@@ -94,3 +94,5 @@ README.md の冒頭の段落 (5 行目) と `## 特徴` の箇条書き (11〜16
 
 ## 登録 Issue
 
+
+- [#1](https://github.com/yofukezaka/utattemix/issues/1) [docs] readme: Phase 4 以降の機能に提供予定の Phase を明記する (f001)
