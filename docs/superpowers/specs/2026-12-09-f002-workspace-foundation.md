@@ -31,13 +31,13 @@ Cargo ワークスペースと 6 つのクレートの骨組み、toolchain の�
 
 ### toolchain
 
-- ルートに `rust-toolchain.toml` を置き、`[toolchain]` の `channel` に実装時点の最新の stable のバージョン番号を `1.N.0` の形で書く。 `components` に `rustfmt` と `clippy` を含める
-- `[workspace.package]` の `rust-version` を、`channel` の `1.N` と一致させる (`"1.N"` または `"1.N.0"`)
+- ルートに `rust-toolchain.toml` を置き、`[toolchain]` の `channel` に、実装時点で確かめた最新の stable のバージョン番号そのものを `1.N.P` の形で書く (最新がパッチ版の `1.91.1` なら `"1.91.1"`、`1.92.0` なら `"1.92.0"`)。 `components` に `rustfmt` と `clippy` を含める
+- `[workspace.package]` の `rust-version` を、`channel` と一致させる。 書き方は `"1.N"` (マイナー版まで) か、`channel` と同じ `"1.N.P"` のどちらかとする
 
 ### ライセンス検査
 
 - ルートに `deny.toml` を置き、`[licenses]` の `allow` に `MIT`、`Apache-2.0`、`BSD-2-Clause`、`BSD-3-Clause`、`ISC`、`Zlib`、`Unicode-3.0` の 7 つを含める
-- この 7 つにないライセンスの依存が入る場合は、その依存を外す設定 (クレートの feature を無効にするなど) を優先する。 外せない場合に限り、ADR に判断を残し、その ADR に `- 許可に加えるライセンス: <SPDX 識別子>` の行を書いてから `allow` に加える
+- この 7 つにないライセンスの依存が入る場合は、その依存を外す設定 (クレートの feature を無効にするなど) を優先する。 ただし、GUI ライブラリの既定のフォント (`### アプリの起動` で、システムフォントが見つからないときに使うもの) は外さない。 既定のフォントのライセンスがこの 7 つにない場合は、外す設定を取らずに次の ADR の手順で扱う。 外せない場合と既定のフォントの場合に限り、ADR に判断を残し、その ADR に `- 許可に加えるライセンス: <SPDX 識別子>` の行を書いてから `allow` に加える
 - `cargo deny check licenses` が成功する
 
 ### CI
@@ -156,7 +156,7 @@ cargo run --release -p vox-app
 
 1. `## テスト` の G1、G2 を含む `cargo test --workspace` が成功し、出力の `test result:` の行に `FAILED` がなく、実行件数の合計が 1 件以上である
 2. `## 検証コマンド` の K1〜K10 が、それぞれ書いた期待値を出力する
-3. `## 境界の確認` の B1〜B19 (B12b、B12c、B12d を含む) が、それぞれ表に書いた期待値を出力する
+3. `## 境界の確認` の B1〜B19 (B8b、B12b、B12c、B12d を含む) が、それぞれ表に書いた期待値を出力する
 4. f002 の PR で `.github/workflows/ci.yml` のワークフローが起動し、4 つの検査のステップがすべて成功する
 5. [workflow-2-implementation-stage.md](../../rules/workflow-2-implementation-stage.md) の手順 4 の 4 つの検査 (`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`cargo deny check licenses`) がローカルで成功する
 6. リポジトリに音声ファイル (`*.wav`、`*.flac`、`*.mp3`、`*.ogg`) を追加していない。 `git diff --name-only origin/main...HEAD` の出力に、これらの拡張子のパスがない
@@ -192,7 +192,8 @@ function Test-InternalDeps($packages) {
 function Test-Toolchain([string]$tc, [string]$ct) {
     $m1 = [regex]::Match($tc, '(?m)^channel\s*=\s*"1\.(\d+)\.(\d+)"\s*$')
     $m2 = [regex]::Match($ct, '(?m)^rust-version\s*=\s*"1\.(\d+)(\.\d+)?"\s*$')
-    $m1.Success -and $m2.Success -and ($m1.Groups[1].Value -ceq $m2.Groups[1].Value) -and $tc.Contains('"rustfmt"') -and $tc.Contains('"clippy"')
+    $patchOk = $m2.Success -and (($m2.Groups[2].Value -ceq '') -or ($m2.Groups[2].Value -ceq ('.' + $m1.Groups[2].Value)))
+    $m1.Success -and $m2.Success -and ($m1.Groups[1].Value -ceq $m2.Groups[1].Value) -and $patchOk -and $tc.Contains('"rustfmt"') -and $tc.Contains('"clippy"')
 }
 function Test-DenyAllow([string]$text) {
     $m = [regex]::Match($text, '(?s)\[licenses\].*?allow\s*=\s*\[(.*?)\]')
@@ -337,6 +338,7 @@ $title
 | B6 | `Test-Toolchain (@('[toolchain]', 'channel = "1.90.0"', 'components = ["rustfmt", "clippy"]') -join [char]10) 'rust-version = "1.90"'` | `True` |
 | B7 | B6 の `channel` を `"stable"` にする | `False` |
 | B8 | B6 の `rust-version` を `"1.89"` にする | `False` |
+| B8b | `Test-Toolchain (@('[toolchain]', 'channel = "1.91.1"', 'components = ["rustfmt", "clippy"]') -join [char]10) X` を、X が (a) `'rust-version = "1.91.1"'` (b) `'rust-version = "1.91"'` (c) `'rust-version = "1.91.0"'` で実行する | (a) `True` (b) `True` (c) `False` |
 | B9 | `Test-DenyAllow '[licenses] allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "Unicode-3.0"]'` | `True` |
 | B10 | B9 の一覧から `"Zlib", ` を除く (6 つ) | `False` |
 | B11 | `Test-Ci ($ciLines -join [char]10)` (`$ciLines` は表の後のコードブロックで定める) | `True` |
