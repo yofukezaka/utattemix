@@ -21,7 +21,19 @@ MIT ライセンスのオープンソースとして、GitHub の公開リポジ
 
 ## 開発コマンドと規約
 
-Phase 1 開発時に実環境に基づいて追記する（ビルド・テスト・lint・フォーマットのコマンド、コーディング規約、コミットメッセージの書き方など）。
+| 用途 | コマンド |
+| --- | --- |
+| ビルド | `cargo build --workspace` |
+| 起動 | `cargo run -p vox-app` |
+| フォーマット | `cargo fmt --all` (検査は `cargo fmt --all -- --check`) |
+| lint | `cargo clippy --workspace --all-targets -- -D warnings` |
+| テスト | `cargo test --workspace` |
+| ライセンス検査 | `cargo deny check licenses` |
+| ADR の検査 | `pwsh scripts/check-adr.ps1` |
+
+- CI (`.github/workflows/ci.yml`) はフォーマット・lint・テスト・ライセンス検査の 4 つを実行する。 ADR の検査は CI では実行しないため、依存を変えた PR では手元で実行する。
+- 依存ライブラリを追加したら、`docs/adr/README.md` のテンプレートで ADR を書く。
+- コミットメッセージは `<種別>: <要約>` の形で、要約を日本語で書く。 種別は `feat`、`fix`、`docs`、`refactor`、`test`、`ci`、`chore` から選ぶ。
 
 ## 目的
 

@@ -1,0 +1,13 @@
+[package]
+name = "vox-app"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT"
+
+[dependencies]
+vox-core = { path = "../vox-core" }
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts"] }
+
+[dev-dependencies]
+egui_kittest = "0.38"

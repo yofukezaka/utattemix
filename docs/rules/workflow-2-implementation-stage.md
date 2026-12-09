@@ -74,7 +74,7 @@ superpowers のスキルが `general-purpose` を dispatch するよう指示し
    - サブエージェントは superpowers:test-driven-development を厳守し、ユニットテストから書く。 RED と認める条件、スタブ、変異による確認と、完了報告に貼る出力は [implementer.md](../../.claude/agents/implementer.md) と [escalation-implementer.md](../../.claude/agents/escalation-implementer.md) の `## 守ること` と `## 完了報告` に従う
    - タスク完了ごとに `gh issue edit` で Issue のチェックボックスを処理済みにする
 4. 完了検証: superpowers:verification-before-completion を実行。 下記の検査をローカルですべて通す。 コマンド出力結果が正常なことを確認せず完了と判断しない
-   - 実行するのは次の 4 つ。 `.github/workflows/ci.yml` を導入した後は、CI と同じ検査になるよう ci.yml を正本として本項を更新する
+   - 実行するのは次の 4 つ。 `.github/workflows/ci.yml` が CI で実行する検査と同じであり、ci.yml を正本とする。 ci.yml の検査を変えるときは、同じ PR で本項も更新する
      1. フォーマット: `cargo fmt --all -- --check`
      2. lint: `cargo clippy --workspace --all-targets -- -D warnings`
      3. テスト: `cargo test --workspace`

@@ -41,7 +41,15 @@
 
 ## ビルド
 
-Rust と egui/eframe で開発しています。ビルド手順は Phase 1 の開発で整え次第、ここに記載します。
+Rust と egui/eframe で開発しています。 ビルドには Windows 10/11 (x64) と次のツールが必要です。
+
+- [rustup](https://rustup.rs/) (Rust のバージョンは `rust-toolchain.toml` で固定しています。 リポジトリのフォルダで `rustup toolchain install` を実行すると、そのバージョンが導入されます)
+- Visual Studio Build Tools の「C++ によるデスクトップ開発」
+
+```powershell
+cargo build --release -p vox-app
+cargo run --release -p vox-app
+```
 
 ## ドキュメント
 
