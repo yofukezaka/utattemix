@@ -19,7 +19,7 @@ README.md を初期リリース (Phase 3 完了時点) で使える機能を基�
 | 1. README.md は、初期リリース（Phase 3 完了時点）で使える機能を基準に書く。Phase 3 までに提供する機能は現在形のままでよい | `### 変更しない行`、`### Phase の表記を追記する 4 項目` | 対象 | T2 (Phase 4 以降の項目に表記がある)、T5 (Phase 3 までの項目が変わらない) |
 | 2. 3 行目の紹介文と、冒頭の段落（5 行目）は変えない | `### 変更しない行` | 対象外 (変えない範囲) | T1 (確認用として持つ) |
 | 3. `## 特徴` のうち Phase 4 以降の機能を含む項目には、その機能の提供予定の Phase を書く。1 つの項目に Phase 3 までの機能と Phase 4 以降の機能が混ざる場合は、Phase 4 以降の部分がどれかを分かるように書く。Phase は CLAUDE.md の「リリース段階」の表と一致させる | `### Phase の表記を追記する 4 項目` | 対象 | T2 |
-| 4. 変更するのは README.md だけとし、`## ロードマップ` の表と、`## 想定する使い方` 以降の節は変えない | `### 変更しない行`、`### 変更しないファイル` | 対象外 (対象ファイルの範囲) | T3、T4、T5 (確認用として持つ) |
+| 4. 変更するのは README.md だけとし、`## ロードマップ` の表と、`## 想定する使い方` 以降の節は変えない | `### 変更しない行`、`### 変更しないファイル` | 対象外 (対象ファイルの範囲) | T3、T4、T5、T6 (確認用として持つ) |
 
 合意要件 5 (既存の Issue #1 のタイトルと本文を直して使う) は設計ステージの手順であり、本 feature には割り当てない (design doc の `## 合意要件の対応表`)。
 
@@ -34,6 +34,7 @@ README.md を初期リリース (Phase 3 完了時点) で使える機能を基�
 - 表記は `（Phase N で提供予定）` とする。 括弧は全角 (`（` `）`)、`Phase` と数字の間と、数字と「で」の間は半角スペース 1 つとする
 - 項目の機能がすべて Phase 4 以降で、Phase が 1 つの場合は、行の末尾 (最後の「。」の後) に表記を 1 つ追記する
 - 項目に Phase 3 までの機能と Phase 4 以降の機能が混ざる場合は、Phase 4 以降の機能を指す語句の直後に表記を挿入する。 Phase 3 までの機能には表記を付けない
+- 項目の機能がすべて Phase 4 以降で Phase が複数の場合は、Phase ごとの機能を指す語句の直後にそれぞれ表記を挿入する
 - 表記の前後の文言は変更しない
 
 | 行 | 項目の行の書き出し | 種別 | 変更の仕方 |
@@ -85,7 +86,7 @@ README.md を初期リリース (Phase 3 完了時点) で使える機能を基�
 
 ## 受け入れ条件
 
-1. T1〜T5 の検証コマンドが、それぞれ `## 検証コマンド` に書いた期待値を出力する
+1. T1〜T6 の検証コマンドが、それぞれ `## 検証コマンド` に書いた期待値を出力する
 2. `## 境界の確認` の B0〜B14 が、それぞれ表に書いた期待値を出力する。 B0〜B8 と B14 は README.md を書き換えず、メモリ上の `$new` だけを差し替えて T1、T2、T4、T5 の判定の境界の両側を確かめる。 B9〜B13 は literal の配列を `Test-ChangedFiles` に渡して T3 の判定の境界の両側を確かめる
 
 ## 検証コマンド
@@ -98,11 +99,11 @@ git fetch origin main
 $old = [string[]]@(git show origin/main:README.md)
 $new = [string[]]@(Get-Content -LiteralPath README.md -Encoding utf8)
 function Find-Line([string[]]$lines, [string]$prefix) {
-    for ($x = 0; $x -lt $lines.Count; $x++) { if ($lines[$x].StartsWith($prefix)) { return $x } }
+    for ($x = 0; $x -lt $lines.Count; $x++) { if ($lines[$x].StartsWith($prefix, [System.StringComparison]::Ordinal)) { return $x } }
     return -1
 }
 function Test-ChangedFiles([string[]]$files) {
-    $rest = @($files | Where-Object { -not $_.StartsWith('docs/superpowers/plans/') -and -not $_.StartsWith('docs/thoughts/') })
+    $rest = @($files | Where-Object { -not $_.StartsWith('docs/superpowers/plans/', [System.StringComparison]::Ordinal) -and -not $_.StartsWith('docs/thoughts/', [System.StringComparison]::Ordinal) })
     ($rest.Count -eq 1) -and ($rest[0] -ceq 'README.md')
 }
 ```
@@ -171,11 +172,21 @@ $targets = @(
     '- **オリジナル基準のピッチ補正**：'
     '- **MIX**：'
 )
-$changedOthers = @(0..($old.Count - 1) | Where-Object { $old[$_] -cne $new[$_] } | Where-Object { $line = $old[$_]; @($targets | Where-Object { $line.StartsWith($_) }).Count -eq 0 })
+$changedOthers = @(0..($old.Count - 1) | Where-Object { $old[$_] -cne $new[$_] } | Where-Object { $line = $old[$_]; @($targets | Where-Object { $line.StartsWith($_, [System.StringComparison]::Ordinal) }).Count -eq 0 })
 ($old.Count -eq $new.Count) -and ($changedOthers.Count -eq 0)
 ```
 
 期待値: `True`
+
+### T6: README.md の変更が 4 行の置き換えだけである (合意要件 4)
+
+T1〜T5 は行の配列で比べるため、改行コードと末尾の改行の変化を検出できない。 T6 は git の差分の行数でこれを確かめる。 T3 と同じく、対象物をコミットした後に実行する。
+
+```powershell
+git diff --numstat origin/main...HEAD -- README.md
+```
+
+期待値: `4	4	README.md` (追加 4 行、削除 4 行、ファイル名をタブで区切った 1 行)
 
 ## 境界の確認
 
