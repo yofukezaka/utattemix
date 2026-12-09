@@ -156,7 +156,7 @@ cargo run --release -p vox-app
 
 1. `## テスト` の G1、G2 を含む `cargo test --workspace` が成功し、出力の `test result:` の行に `FAILED` がなく、実行件数の合計が 1 件以上である
 2. `## 検証コマンド` の K1〜K10 が、それぞれ書いた期待値を出力する
-3. `## 境界の確認` の B1〜B19 (B1b、B8b、B12b、B12c、B12d、B12e を含む) が、それぞれ表に書いた期待値を出力する
+3. `## 境界の確認` の B1〜B19 (B1b、B8b、B10b、B12b、B12c、B12d、B12e を含む) が、それぞれ表に書いた期待値を出力する
 4. f002 の PR で `.github/workflows/ci.yml` のワークフローが起動し、4 つの検査のステップがすべて成功する
 5. [workflow-2-implementation-stage.md](../../rules/workflow-2-implementation-stage.md) の手順 4 の 4 つの検査 (`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`cargo deny check licenses`) がローカルで成功する
 6. リポジトリに音声ファイル (`*.wav`、`*.flac`、`*.mp3`、`*.ogg`) を追加していない。 `git diff --name-only origin/main...HEAD` の出力に、これらの拡張子のパスがない
@@ -201,6 +201,13 @@ function Test-DenyAllow([string]$text) {
     if (-not $m.Success) { return $false }
     $items = @([regex]::Matches($m.Groups[1].Value, '"([^"]+)"') | ForEach-Object { $_.Groups[1].Value })
     @(@('MIT', 'Apache-2.0', 'BSD-2-Clause', 'BSD-3-Clause', 'ISC', 'Zlib', 'Unicode-3.0') | Where-Object { $items -cnotcontains $_ }).Count -eq 0
+}
+function Test-DenyAllowAdr([string]$text, [string[]]$adrLines) {
+    $m = [regex]::Match($text, '(?s)\[licenses\].*?allow\s*=\s*\[(.*?)\]')
+    if (-not $m.Success) { return $false }
+    $items = @([regex]::Matches($m.Groups[1].Value, '"([^"]+)"') | ForEach-Object { $_.Groups[1].Value })
+    $base = @('MIT', 'Apache-2.0', 'BSD-2-Clause', 'BSD-3-Clause', 'ISC', 'Zlib', 'Unicode-3.0')
+    @($items | Where-Object { ($base -cnotcontains $_) -and ($adrLines -cnotcontains ('- 許可に加えるライセンス: ' + $_)) }).Count -eq 0
 }
 function Test-Ci([string]$text) {
     $need = @('docs/**', 'windows-latest', 'cargo fmt --all -- --check', 'cargo clippy --workspace --all-targets -- -D warnings', 'cargo test --workspace', 'cargo deny check licenses', 'cargo install cargo-deny --locked')
@@ -266,13 +273,14 @@ Test-Toolchain (Get-Content -LiteralPath rust-toolchain.toml -Encoding utf8 -Raw
 
 期待値: `True`
 
-### K4: deny.toml の許可一覧が 7 つのライセンスを含む (合意要件 2)
+### K4: deny.toml の許可一覧が 7 つのライセンスを含み、それ以外のライセンスには ADR がある (合意要件 2)
 
 ```powershell
 Test-DenyAllow (Get-Content -LiteralPath deny.toml -Encoding utf8 -Raw)
+Test-DenyAllowAdr (Get-Content -LiteralPath deny.toml -Encoding utf8 -Raw) ([string[]]@(Get-ChildItem docs/adr/*.md | ForEach-Object { Get-Content -LiteralPath $_.FullName -Encoding utf8 }))
 ```
 
-期待値: `True`。 加えて、`allow` に 7 つ以外のライセンスがある場合は、そのそれぞれについて `docs/adr/` に `- 許可に加えるライセンス: <そのライセンス>` の行があることを目視で確かめる
+期待値: `True` が 2 行。 2 行目は、`allow` の各項目が 7 つのどれかであるか、`docs/adr/` のどれかの `.md` に `- 許可に加えるライセンス: <その項目>` と完全に一致する行があることを示す
 
 ### K5: ci.yml が 4 つの検査と契機・ランナーの条件を含む (合意要件 2)
 
@@ -351,6 +359,7 @@ $title
 | B8b | `Test-Toolchain (@('[toolchain]', 'channel = "1.91.1"', 'components = ["rustfmt", "clippy"]') -join [char]10) X` を、X が (a) `'rust-version = "1.91.1"'` (b) `'rust-version = "1.91"'` (c) `'rust-version = "1.91.0"'` で実行する | (a) `True` (b) `True` (c) `False` |
 | B9 | `Test-DenyAllow '[licenses] allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "Unicode-3.0"]'` | `True` |
 | B10 | B9 の一覧から `"Zlib", ` を除く (6 つ) | `False` |
+| B10b | `$a = '[licenses] allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "Unicode-3.0", "MPL-2.0"]'` とし、(a) `Test-DenyAllowAdr $a @('- 許可に加えるライセンス: MPL-2.0')` (b) `Test-DenyAllowAdr $a @('- 許可に加えるライセンス: LGPL-3.0')` (c) `Test-DenyAllowAdr $a @()` (d) `Test-DenyAllowAdr '[licenses] allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "Unicode-3.0"]' @()` を実行する | (a) `True` (b) `False` (c) `False` (d) `True` |
 | B11 | `Test-Ci ($ciLines -join [char]10)` (`$ciLines` は表の後のコードブロックで定める) | `True` |
 | B12 | `Test-Ci (($ciLines[0..3] + $ciLines[5..6] + $ciLines[8..19]) -join [char]10)` (`docs/**` の 2 行がない) | `False` |
 | B12b | `Test-Ci (($ciLines[0..7] + $ciLines[9..19]) -join [char]10)` (`pull_request` の `branches: [main]` の行がない) | `False` |
@@ -365,7 +374,7 @@ $title
 | B18 | B16 と同じフォルダで `& ./scripts/check-adr.ps1 -AdrDirectory $d -Dependencies @()` | `True` の 1 行 |
 | B19 | `Test-Readme @('## ビルド', 'Rust と egui/eframe で開発しています。ビルド手順は Phase 1 の開発で整え次第、ここに記載します。', '## ドキュメント')` (変更前の節) | `False` |
 
-B11〜B12d で使う `$ciLines` は次の 20 行 (添字 0〜19) である。
+B11〜B12e で使う `$ciLines` は次の 20 行 (添字 0〜19) である。
 
 ```powershell
 $ciLines = [string[]]@(
