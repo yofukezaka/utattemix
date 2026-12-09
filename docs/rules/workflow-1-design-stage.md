@@ -12,6 +12,8 @@ design doc / feature doc の執筆は執筆エージェント `spec-writer` が�
 
 `spec-writer` の定義は [spec-writer.md](../../.claude/agents/spec-writer.md) に、`spec-reviewer` の定義は [spec-reviewer.md](../../.claude/agents/spec-reviewer.md) を使用する。
 
+design doc / feature doc の記述深度 (設計で決める範囲と実装計画で決める範囲) は [design-depth.md](design-depth.md) に従う。
+
 ## 手順
 
 1. superpowers:brainstorming を起動し、ユーザーと対話して設計を固める。 対話はオーケストレーターが行い、 design doc の執筆は手順 2 の確認後に `spec-writer` へ委譲する (`## spec-writer への委譲` を参照) 。 保存先は `docs/superpowers/specs/YYYY-MM-DD-<topic>-design.md`。 brainstorming skill が design doc の保存を促しても、オーケストレーターは書かず `spec-writer` に委譲する
@@ -42,7 +44,7 @@ design doc / feature doc の執筆と、要件レビューゲート / 仕様レ�
 
 オーケストレーターは完了報告の対応表 (合意要件の各項目と doc の節の対応) と、design doc の `## 合意要件` が手順 2 で確認済みの文面と一致することを確認してからコミットする。
 
-指摘の反映は、同じ `spec-writer` に `SendMessage` で `spec-reviewer` の指摘全文と対象ファイルのパスを渡して継続する。 セッションの再開などでエージェントが消えている場合は新規に dispatch し、既存 doc のパスと指摘を渡して修正のみを依頼する。
+指摘の反映は、同じ `spec-writer` に `SendMessage` で `spec-reviewer` の指摘全文と対象ファイルのパスを渡して継続する。 計画送りの項目の渡し方は `### 判定の扱い` に従う。 セッションの再開などでエージェントが消えている場合は新規に dispatch し、既存 doc のパスと指摘を渡して修正のみを依頼する。
 
 オーケストレーターが design doc / feature doc を直接編集してよいのは、手順 8 の `## 登録 Issue` 節への Issue 番号の追記と、[CLAUDE.md](../../CLAUDE.md) の原則 3 の例外に当たる機械的な修正 (誤字・脱字の修正、リンク切れの修正、Markdown の書式の修正) だけとする。 design doc の `## 合意要件` 節は、機械的な修正であっても例外の対象外とし、手順 2 と `## エスカレーション` の再転記の定めに従う。 機械的な修正は、本節と `### 判定の扱い` が `spec-writer` に委譲すると定める指摘の反映であっても、オーケストレーターが直接行ってよい。 直接修正した後のレビューの扱いは、`spec-writer` が同じ修正をした場合と同じとする。 機械的な修正についての本段落の定めは、[workflow-2-implementation-stage.md](workflow-2-implementation-stage.md) の `## 対象 Issue の決定` の未付与経路で、本節に従って feature doc を修正するときにも適用する。
 
@@ -58,6 +60,7 @@ design doc / feature doc の執筆と、要件レビューゲート / 仕様レ�
 - 比較対象。 仕様レビューゲートでのみ渡す。 対象 Issue に対応する feature doc のパスを渡す。 観点に要件レビューゲートの観点 2・観点 3 を追加する場合は design doc と全 feature doc のパスも渡す (観点 3 は feature doc 集合全体を検査するため) 。 観点が参照するドキュメントを渡さないと判定不能となり `CHANGES_REQUESTED` でラウンドを消費する
 - design doc の `## 合意要件`
 - 該当するゲートの観点
+- 第 2 ラウンド以降の再レビューでは、前回の指摘全文と、指摘ごとの修正箇所の一覧。 `spec-reviewer` は `Bash` を持たず差分を取れないため、変更した箇所を特定する材料として渡す。 一覧は指摘ごとに `- <指摘の ID>: <ファイルのパスまたは Issue 番号> の <節や箇所>` の 1 行で書く。 `spec-writer` が修正した場合も、オーケストレーターが完了報告から指摘・ファイル・箇所だけを抜き出して、この書式に整える。 オーケストレーターが修正した場合 (Issue 本文の `gh issue edit`、機械的な修正) は、指摘ごとに修正したファイルまたは Issue と箇所を列挙する。 指摘の ID は、前回のレビューの出力の区分と順番で振る (例: Important の 2 件目なら I2)。 一覧には事実だけを書き、修正の理由や設計判断の根拠を含めない
 
 ### 要件レビューゲート: design doc / feature doc (手順 4)
 
@@ -67,9 +70,9 @@ design doc と全 feature doc をまとめて 1 回 dispatch する。 観点は
 2. feature doc が design doc の範囲を超えていないか
 3. design doc に書かれた機能で、どの feature doc にも含まれていないものがないか
 4. feature doc への分割が「独立して実装・マージ可能」な粒度になっているか
-5. TBD / 未定 / 二通りに解釈できる記述が残っていないか
+5. TBD / 未定 / 二通りに解釈できる記述が残っていないか。 対象は (A)〜(D) が変わる記述に限る。 feature doc の `## 実装計画で決めること` の項目は、(A)〜(D) のどれも変わらない項目に限り対象外とする。 (A)〜(D) のどれかが変わる項目は、節に書いてあっても指摘する
 6. 依存に追加済みの外部クレートの仕様に関する記述が実測に基づき、確認したクレート名・バージョン・ファイルパスが示されているか。 Rust の標準ライブラリと、まだ依存に追加していないクレートは対象外
-7. feature doc のテストが次の (a)(b)(c) を満たしているか。 (a) feature doc に割り当てた合意要件の項目のうち、アプリ・規約・CI の振る舞いを変える各項目に、対応するテストがある (b) 期待値を本番コードの関数で計算していない (c) 境界値を両側から確かめている。 構成・対象ファイルの列挙・範囲外・記録だけの合意要件の項目は (a) の対象外とする。 feature doc に割り当てた項目は、design doc と feature doc の合意要件の対応表で決まる。 テストは、feature doc が定める `cargo test` で実行するテストと受け入れ条件の検証コマンドを指し、`cargo test` で検証できない項目 (規約文書・エージェント定義・CI の設定の変更など) は受け入れ条件の検証コマンドを対応するテストとする。 (b) の本番コードはテストの対象であるクレートのコード (`#[cfg(test)]` のモジュールと `tests/` 配下を除く) を指し、期待値は literal で書く。 (c) は境界 (閾値・範囲の端・切り替わりの位置) を持つ振る舞いのテストに適用する。 (a) を満たさない指摘は [spec-reviewer.md](../../.claude/agents/spec-reviewer.md) の `## 合格基準` の条件 5 に当たる。 (b)(c) の不備は同節の条件 1〜3 に当たるかで分類し、当たらなければ Minor とする
+7. feature doc のテストが次の (a)(b) を満たしているか。 (a) feature doc に割り当てた合意要件の項目のうち、アプリ・規約・CI の振る舞いを変える各項目に、対応するテストがある (b) 各検証項目に、確かめること・境界の位置・対応する合意要件が示されている。 構成・対象ファイルの列挙・範囲外・記録だけの合意要件の項目は (a) の対象外とする。 feature doc に割り当てた項目は、design doc と feature doc の合意要件の対応表で決まる。 (a) の「テスト」は、feature doc の検証項目を指す。 検証項目を `cargo test` で確かめるか受け入れ条件の検証コマンドで確かめるか、そのコマンドと期待値 (件数や `True` などの合格の条件を含む) は実装計画で決め、feature doc には書かない。 規約文書・エージェント定義・CI の設定の変更でも同じとする。 (b) の境界の定義と、境界を持たない検証項目の書き方は [design-depth.md](design-depth.md) を参照する。 (a) を満たさない指摘は [spec-reviewer.md](../../.claude/agents/spec-reviewer.md) の `## 合格基準` の条件 5 に当たる。 (b) の不備は同節の条件 1〜3 に当たるかで分類し、当たらなければ Minor とする (計画送りにはしない)
 
 ### 仕様レビューゲート: GitHub Issue (手順 6)
 
@@ -89,8 +92,9 @@ feature doc を修正した場合は、その feature doc を参照する他の 
 
 合格基準の正本は [spec-reviewer.md](../../.claude/agents/spec-reviewer.md) である。 判定の分類と `PASS` / `CHANGES_REQUESTED` の決まり方はそちらを参照する。
 
-- `CHANGES_REQUESTED`: 指摘を反映して再レビューする。 理由に判定不能が含まれる場合は、成果物ではなく dispatch プロンプトの不足であるため、不足していた情報を補い、他の指摘への対応と併せて再レビューする。 補う対象は `### dispatch の方法` に列挙した 4 項目に限る。 渡し済みの項目について判定不能が出た場合は、渡した内容を明示して再 dispatch する。 この再レビューもラウンドを消費する
+- `CHANGES_REQUESTED`: 指摘を反映して再レビューする。 理由に判定不能が含まれる場合は、成果物ではなく dispatch プロンプトの不足であるため、不足していた情報を補い、他の指摘への対応と併せて再レビューする。 補う対象は `### dispatch の方法` に列挙した項目に限る。 渡し済みの項目について判定不能が出た場合は、渡した内容を明示して再 dispatch する。 この再レビューもラウンドを消費する。 第 2 ラウンド以降の再レビューの範囲は [spec-reviewer.md](../../.claude/agents/spec-reviewer.md) の `## 合格基準` の定めに従う
 - `PASS`: 次の手順に進む前に Minor をすべて反映する。 反映しないと判断した Minor は理由を `docs/thoughts/` に記録する。 Minor の反映のみを行った場合、再レビューは不要
+- 計画送り: 計画送りの項目は、オーケストレーターが `spec-writer` に渡し、`spec-writer` が feature doc の `## 実装計画で決めること` に追記する。 オーケストレーターは feature doc を直接編集しない ([CLAUDE.md](../../CLAUDE.md) の原則 3)。 `PASS` の後は Minor の反映と同じ dispatch で行い、再レビューは要しない。 `CHANGES_REQUESTED` の後はほかの指摘の反映と同じ dispatch で行う。 Issue 登録後に追記した場合は、オーケストレーターが Issue 本文の同じ節を合わせる
 
 doc の修正は `spec-writer` が行い (`## spec-writer への委譲`) 、Issue の修正はオーケストレーターが行う。
 
@@ -115,6 +119,7 @@ advisor が存在しない場合、および再試行を含めて呼び出しが
 - `create-github-issue` スキルを使用して本文を書く
 - ラベルは Issue の内容から `enhancement` / `bug` / `documentation` 等適切なものを選択する
 - 本文に、対応する feature doc の受け入れ条件を検証可能な形で転記する
+- feature doc の `## 実装計画で決めること` を、本文の同名の節に転記する。 項目がなければ「なし」と書く
 - 他の Issue の完了を前提とする場合は、本文に `## 依存` 節を設けて依存先の Issue 番号を記載する
 
 ## Issue 承認

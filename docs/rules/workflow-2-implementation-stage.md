@@ -32,6 +32,7 @@ Issue 起点で実装を始めた場合も、 Issue の目的から外れるコ�
 
 未付与経路の共通事項:
 
+- 計画送りは Minor と同じ扱いとする ([workflow-1-design-stage.md](workflow-1-design-stage.md) の `### 判定の扱い`)。 計画送りは feature doc と Issue 本文の両方の `## 実装計画で決めること` に記録するため、計画送りがある `PASS` は表の「リポジトリ内ファイルに及ぶ」行に従う。 「`PASS` (Minor なし)」の行は、Minor も計画送りもない場合に限る
 - doc 修正専用の worktree のブランチ名は `docs-issue-<番号>-spec-gate` とし、main には直接コミットしない。 マージと後始末は `## Issue ごとの手順` の手順 8〜9 を準用する (手順 1 以降に進むという意味ではない)。 PR 本文に `Closes #<番号>` は含めない。 対象 Issue は実装完了時に閉じる
 - この経路で付与の対象となるのは指定された当該 Issue のみとし、設計ステージの一括付与の単位 (全 Issue の `PASS` 後にまとめて付与する) は適用しない
 - doc 修正専用の worktree で feature doc を修正する場合、修正の執筆は [workflow-1-design-stage.md](workflow-1-design-stage.md) の `## spec-writer への委譲` に従い `spec-writer` に委譲する。 ただし、[CLAUDE.md](../../CLAUDE.md) の原則 3 の例外に当たる機械的な修正 (誤字・脱字の修正、リンク切れの修正、Markdown の書式の修正) は、オーケストレーターが worktree 内の feature doc を直接修正してよい。 直接修正した後の仕様レビューゲートの扱いは、`spec-writer` が同じ修正をした場合と同じとする。 `spec-writer` は `Bash` を持たず cd できないため、 dispatch / `SendMessage` には worktree 内の feature doc の絶対パスを渡す (main の作業ツリーのパスを渡すと main を直接編集してしまう) 。 worktree の作成・コミット・PR はオーケストレーターが行う。 `docs/thoughts/` の判断記録はオーケストレーターが書く
@@ -62,6 +63,9 @@ superpowers のスキルが `general-purpose` を dispatch するよう指示し
    - 実装計画は `docs/superpowers/plans/YYYY-MM-DD-<feature-name>.md` に保存する。 `YYYY-MM-DD` は計画を作成した日付、`<feature-name>` は対象 feature を表す英小文字とハイフンの識別子とする (例: Issue #3 の計画は `docs/superpowers/plans/2026-09-21-title-screen.md`)
    - 実装計画は作成した直後にオーケストレーター自身がコミットし、ブランチの最初のコミットとする (`## コミットとプッシュの実施主体`)。 このコミットは手順 7 の PR の差分の一部としてマージする
    - 実装計画にコミットメッセージの例を書く場合、`Co-Authored-By` の行を literal で書かない。 帰属行は、コミットを実行するエージェント自身のセッションの指定に従って付ける
+   - Issue 本文と feature doc の `## 実装計画で決めること` の全項目に、実装計画の中で答える。 設計で決める範囲と実装計画で決める範囲の境界は [design-depth.md](design-depth.md) に従う
+   - 答える途中で (A)〜(D) に関わると分かった項目があれば、手順 3 に進まず設計ステージに差し戻す。 差し戻しは、Issue の `approved` を外し、`## 対象 Issue の決定` の未付与経路のうち feature doc を修正する経路 (doc 修正専用の worktree、`spec-writer` による修正、PR のマージ、要件レビューゲートの観点 2・3 を加えた仕様レビューゲート) で行う。 修正が合意要件そのものに及ぶ場合は、[workflow-1-design-stage.md](workflow-1-design-stage.md) の `## エスカレーション` の合意要件の再確認に従う。 差し戻しの間、実装用の worktree は残す。 `approved` が付き直した後、`git fetch origin main` と `git rebase origin/main` で feature doc の修正を取り込み、ユーザーの実装指示を待たずに手順 2 に戻り、実装計画を作り直して訂正のコミットを積む。 実装指示は差し戻しの前に受けているため、未付与経路の表の「実装指示待ち」は、差し戻した経路には適用しない
+   - 実装計画のテストは、期待値を literal で書き本番コードの関数で計算しないこと、境界を持つ振る舞いは境界の両側の値で確かめることを満たす。 本番コードは、テストの対象であるクレートのコード (`#[cfg(test)]` のモジュールと `tests/` 配下を除く) を指す。 境界の定義は [design-depth.md](design-depth.md) を参照する
 3. 実装: superpowers:subagent-driven-development に従い、各実装タスクをサブエージェントに委譲。 互いに独立なタスクは superpowers:dispatching-parallel-agents で並列実行してよい
    - 実装タスクの dispatch は `subagent_type: implementer` を使う。 最終ブランチレビュー後の修正 dispatch も同じ `implementer` を使う
    - 修正ループ round 4-5 の fresh implementer は `subagent_type: escalation-implementer` を使う
@@ -78,6 +82,7 @@ superpowers のスキルが `general-purpose` を dispatch するよう指示し
    - `cargo test` はテストが 0 件でも exit 0 を返す。 出力の `test result:` の行で、実行件数が 1 件以上であり `FAILED` が無いことを確認する
    - 本手順の 4 つはオーケストレーター自身が実行し、その出力を確認する。 実装者の完了報告を本手順の証拠として扱わない。 実装者が同じ検査を実行して報告していても、オーケストレーターは改めて実行する
 5. コードレビュー: superpowers:requesting-code-review を実行。 コード品質に加え、feature doc および design doc の `## 合意要件` と Issue まで遡って意図どおりの実装になっているか確認する。 superpowers:subagent-driven-development がブランチ全体の最終レビューを実施済みの場合はそれを本手順のレビューと見なし、二重にレビューを実行しない。 ただしこの整合確認が最終レビューに含まれていなかった場合はその観点のみ追加でレビューする
+   - コードレビューの観点に、テストの期待値が literal であることと、境界を持つ振る舞いを境界の両側の値で確かめていることを加える。 実装タスクが 1 件の場合のタスクレビューは、次項の定めにより本手順の観点を含むため、この 2 点も含める
    - 実装計画の実装タスク (ファイルを変更する `### Task N`。検証のみのタスクは数えない) が 1 件だけの場合、そのタスクレビューと最終ブランチレビューは同じ diff を対象とするため 1 回にまとめる。 タスクレビューの dispatch に本手順の観点 (feature doc / design doc の `## 合意要件` / Issue との整合) を含め、最終ブランチレビューは実行しない。 このタスクレビューを本手順のレビューと見なし、requesting-code-review の `code-reviewer` も別途 dispatch しない。 これは superpowers:subagent-driven-development の定めを意図的に上書きするものである
    - requesting-code-review の code-reviewer と、subagent-driven-development の最終ブランチレビューは `subagent_type: code-reviewer` を使う
    - superpowers のスキルが `general-purpose` を dispatch するよう指示している箇所は `code-reviewer` に読み替える
