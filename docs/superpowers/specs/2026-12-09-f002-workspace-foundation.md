@@ -181,7 +181,6 @@ cargo run --release -p vox-app
 | --- | --- | --- | --- |
 | G1 | egui_kittest (vox-app) | アプリの状態を作り、3 フレーム描画する | パニックせずに終わる |
 | G2 | 単体 (vox-app) | フォントの選択に、一時フォルダを探すフォルダとして与える。 一時フォルダに置くものは (a) 空のファイル `YuGothM.ttc`、`meiryo.ttc`、`msgothic.ttc` のすべて (b) 空のファイル `meiryo.ttc` と `msgothic.ttc` (c) 空のファイル `msgothic.ttc` だけ (d) 何も置かない (e) `YuGothM.ttc` という名前のディレクトリと、空のファイル `meiryo.ttc` | (a) `YuGothM.ttc` (b) `meiryo.ttc` (c) `msgothic.ttc` (d) なし (既定のフォントを使う。 パニックしない) (e) `meiryo.ttc` (読み取れない `YuGothM.ttc` を飛ばす) |
-
 | G3 | 単体 (vox-app) | フォントの加え方の関数に、GUI ライブラリの既定のフォント定義と、(a) 読み取れたバイト列 `[0u8, 1, 2, 3]` (b) 読み取れた候補なし、を与える | (a) Proportional と Monospace の family のそれぞれで、最後の要素が `system-jp`、要素の数が既定の定義の同じ family の要素の数 + 1、最後の要素を除いた列が既定の定義の同じ family の列と同じ。 `system-jp` に登録したフォントのバイト列が `[0, 1, 2, 3]` で face 番号が `0` (b) Proportional と Monospace の family の列が既定の定義と同じで、登録したフォントの名前の集合が既定の定義と同じ (`system-jp` がない) |
 
 G1〜G3 は vox-app の `src` の中の `#[cfg(test)]` のモジュールに置く (`### アプリの起動`)。 G2 のテストは、フォントを探すフォルダをテストから与え、選んだファイル名 (なければなし) を確かめる。 G3 の「既定の定義」は、テストの中で GUI ライブラリの既定のフォント定義の値を作って得る (vox-app の関数で求めない)。 空のファイルは 0 バイトを読み取れるため、読み取れた候補として扱う (フォントとしての妥当性は検査しない)。
@@ -482,7 +481,7 @@ Test-LatestStable (Get-Content -LiteralPath rust-toolchain.toml -Encoding utf8 -
 
 表の中のコマンドの `\|` は、Markdown の表のための書き方であり、`|` と読み替えて実行する。
 
-B11〜B12h で使う `$ciLines` は次の 20 行 (添字 0〜19) である。 15 行目 (添字 15) の `0.18.3` は境界の確認のための例であり、実際の ci.yml の版は `### CI` のとおり実装時点で決める。
+B11〜B12i で使う `$ciLines` は次の 20 行 (添字 0〜19) である。 15 行目 (添字 15) の `0.18.3` は境界の確認のための例であり、実際の ci.yml の版は `### CI` のとおり実装時点で決める。
 
 ```powershell
 $ciLines = [string[]]@(
