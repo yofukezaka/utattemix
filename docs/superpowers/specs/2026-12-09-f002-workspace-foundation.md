@@ -16,10 +16,10 @@ Cargo ワークスペースと 6 つのクレートの骨組み、toolchain の�
 | --- | --- | --- | --- |
 | 1. 範囲 (含めない機能) | `## 範囲外` | 対象外 (範囲外) | なし |
 | 2. 基盤 | `### ワークスペースとクレート`、`### toolchain`、`### ライセンス検査`、`### CI`、`### 規約文書・CLAUDE.md・README の更新` | 対象 | K1〜K7、K11、K12、G1 |
-| 9. 画面 (ウィンドウのタイトルと日本語のフォント。 design doc の `### 画面 (f003〜f005)` の 1 つ目の箇条) | `### アプリの起動` | 対象 | G2 (フォントの選択)、K10 (タイトル) |
 | 3. 依存を追加するたびに ADR (書式と検査スクリプトを作る。 本 feature で追加する依存の ADR を書く) | `### ADR の書式と検査スクリプト` | 対象 | K8、K9 |
+| 9. 画面 (ウィンドウのタイトルと日本語のフォント。 design doc の `### 画面 (f003〜f005)` の 1 つ目の箇条) | `### アプリの起動` | 対象 | G2 (フォントの選択)、G3 (フォントの加え方)、K10 (タイトル) |
 | 15. テスト手段 (egui_kittest を導入する。 合成信号だけを使う) | `### アプリの起動`、`## 受け入れ条件` | 対象 | G1 (egui_kittest を使う)、受け入れ条件 6 (音声ファイルを追加していない) |
-| 16. 各 feature のマージ時点でアプリが起動できる | `### アプリの起動` | 対象外 (構成)。 起動は G1 と K10 で確かめる | G1、K10 |
+| 16. 各 feature のマージ時点でアプリが起動できる | `### アプリの起動` | 分割と順序は対象外 (構成)。 起動できることは対象 | G1、K10 |
 
 ## 実装範囲
 
@@ -40,8 +40,11 @@ Cargo ワークスペースと 6 つのクレートの骨組み、toolchain の�
 ### ライセンス検査
 
 - ルートに `deny.toml` を置き、`[licenses]` の `allow` に `MIT`、`Apache-2.0`、`BSD-2-Clause`、`BSD-3-Clause`、`ISC`、`Zlib`、`Unicode-3.0` の 7 つを含める
-- この 7 つにないライセンスの依存が入る場合は、その依存を外す設定 (クレートの feature を無効にするなど) を優先する。 「外せる」とは、f002〜f007 の受け入れ条件と design doc が使う機能を失わずに外せることをいう。 外すと f002〜f007 の受け入れ条件か design doc が使う機能が失われる場合は「外せない」とし、失われる機能を ADR に書く。 ただし、GUI ライブラリの既定のフォント (`### アプリの起動` で、システムフォントが見つからないときに使うもの) は外さない。 既定のフォントのライセンスがこの 7 つにない場合は、外す設定を取らずに次の ADR の手順で扱う。 外せない場合と既定のフォントの場合に限り、ADR に判断を残し、その ADR に `- 許可に加えるライセンス: <識別子>` の行を書いてから `allow` に加える。 `<識別子>` は SPDX 識別子、または `LicenseRef-` で始まる識別子とする
+- この 7 つにないライセンスの依存が入る場合は、その依存を外す設定 (クレートの feature を無効にするなど) を優先する。 「外せる」とは、f002〜f007 の受け入れ条件と design doc が使う機能を失わずに外せることをいう。 外すと f002〜f007 の受け入れ条件か design doc が使う機能が失われる場合は「外せない」とし、失われる機能を ADR に書く。 ただし、GUI ライブラリの既定のフォント (`### アプリの起動` で、欧文の描画と、システムフォントが見つからないときに使うもの) は外さない。 既定のフォントのライセンスがこの 7 つにない場合は、外す設定を取らずに次の ADR の手順で扱う。 外せない場合と既定のフォントの場合に限り、ADR に判断を残し、その ADR に `- 許可に加えるライセンス: <識別子>` の行を書いてから `allow` に加える。 `<識別子>` は SPDX 識別子、または `LicenseRef-` で始まる識別子とする
 - [docs/tech-stack.md](../../tech-stack.md) の `## ライセンス` の「使わない」区分 (GPL、AGPL、非商用限定、ライセンス不明) は、ADR を書いても `allow` に加えない。 その場合は、その依存か候補のクレートを替える。 「個別に判断」区分 (MPL-2.0、LGPL) を加える ADR には、配布形態と、そのライセンスが課す義務 (ソースの開示の範囲など) とその果たし方を書く
+- `allow` には、`GPL-` または `AGPL-` で始まる識別子 (大文字・小文字を区別する。 `LGPL-` で始まる識別子はこれに当たらない) を書かない。 K4 で確かめる
+- `deny.toml` には `exceptions` と `clarify` を、キー (`exceptions = ...`、`clarify = ...`) としても表 (`[[licenses.exceptions]]`、`[[licenses.clarify]]`) としても書かない。 特定のクレートだけに許可を足す設定と、ライセンスの判定を上書きする設定は使わず、許可はすべて `allow` で行う。 K4 で確かめる
+- `deny.toml` の `[graph]` に `targets = ["x86_64-pc-windows-msvc"]` の行を書き、検査の対象をこのターゲットだけにする ([docs/tech-stack.md](../../tech-stack.md) の対象 OS は Windows x64 だけのため)。 K4 で確かめる
 - `cargo deny check licenses` が成功する
 
 ### CI
@@ -99,7 +102,9 @@ Cargo ワークスペースと 6 つのクレートの骨組み、toolchain の�
   2. `meiryo.ttc`
   3. `msgothic.ttc`
 - 探すフォルダはテストから与えられる作りにする (既定は `%WINDIR%\Fonts\`)
-- 読み込んだフォントは、GUI ライブラリの Proportional と Monospace の 2 つの family の両方で、既定のフォントの後ろ (末尾) に加える (欧文は既定のフォントで描き、既定のフォントにない日本語の文字をこのフォントで描く)。 ttc は face 番号 0 を使う
+- 読み込んだフォントは、`system-jp` という名前で GUI ライブラリのフォント定義に登録し、Proportional と Monospace の 2 つの family の両方で、既定のフォントの後ろ (末尾) に加える (欧文は既定のフォントで描き、既定のフォントにない日本語の文字をこのフォントで描く)。 ttc は face 番号 0 を使う。 読み取れた候補がないときは、フォント定義を既定のまま変えない
+- フォントの選択と読み込みは、`main` の中で、GUI ライブラリのイベントループを始める前 (ウィンドウを出す前) に行う (design doc の `### 画面 (f003〜f005)` が UI スレッドでファイルを読んでよいとする「ウィンドウを出す前の起動処理」に当たる)
+- G1〜G3 のテストは、vox-app の `src` の中の `#[cfg(test)]` のモジュールに置く (vox-app はバイナリクレートで lib のターゲットを持たず (K11)、`tests/` から vox-app のコードを使えないため)
 
 ### 規約文書・CLAUDE.md・README の更新
 
@@ -161,9 +166,9 @@ cargo run --release -p vox-app
 
 ## 受け入れ条件
 
-1. `## テスト` の G1、G2 を含む `cargo test --workspace` が成功し、出力の `test result:` の行に `FAILED` がなく、実行件数の合計が 1 件以上である
+1. `## テスト` の G1〜G3 を含む `cargo test --workspace` が成功し、出力の `test result:` の行に `FAILED` がなく、実行件数の合計が 1 件以上である
 2. `## 検証コマンド` の K1〜K12 が、それぞれ書いた期待値を出力する
-3. `## 境界の確認` の B1〜B23 (B1b、B1c、B5b、B8b、B10b、B12b〜B12h、B15b、B15c、B17b、B17c、B19b、B19c を含む) が、それぞれ表に書いた期待値を出力する
+3. `## 境界の確認` の B1〜B24 (B1b、B1c、B5b、B8b、B10b〜B10d、B12b〜B12i、B15b、B15c、B17b、B17c、B19b、B19c を含む) が、それぞれ表に書いた期待値を出力する
 4. f002 の PR で `.github/workflows/ci.yml` のワークフローが起動し、4 つの検査のステップがすべて成功する
 5. [workflow-2-implementation-stage.md](../../rules/workflow-2-implementation-stage.md) の手順 4 の 4 つの検査 (`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`cargo deny check licenses`) がローカルで成功する
 6. リポジトリに音声ファイルを追加していない。 PowerShell 7 で `@(git diff --name-only origin/main...HEAD | Where-Object { $_ -match '(?i)\.(wav|flac|mp3|ogg|m4a|aac)$' }).Count` を実行し、出力が `0` である (拡張子は大文字・小文字を区別しない)
@@ -177,7 +182,9 @@ cargo run --release -p vox-app
 | G1 | egui_kittest (vox-app) | アプリの状態を作り、3 フレーム描画する | パニックせずに終わる |
 | G2 | 単体 (vox-app) | フォントの選択に、一時フォルダを探すフォルダとして与える。 一時フォルダに置くものは (a) 空のファイル `YuGothM.ttc`、`meiryo.ttc`、`msgothic.ttc` のすべて (b) 空のファイル `meiryo.ttc` と `msgothic.ttc` (c) 空のファイル `msgothic.ttc` だけ (d) 何も置かない (e) `YuGothM.ttc` という名前のディレクトリと、空のファイル `meiryo.ttc` | (a) `YuGothM.ttc` (b) `meiryo.ttc` (c) `msgothic.ttc` (d) なし (既定のフォントを使う。 パニックしない) (e) `meiryo.ttc` (読み取れない `YuGothM.ttc` を飛ばす) |
 
-G2 のテストは、フォントを探すフォルダをテストから与え、選んだファイル名 (なければなし) を確かめる。 空のファイルは 0 バイトを読み取れるため、読み取れた候補として扱う (フォントとしての妥当性は検査しない)。
+| G3 | 単体 (vox-app) | フォントの加え方の関数に、GUI ライブラリの既定のフォント定義と、(a) 読み取れたバイト列 `[0u8, 1, 2, 3]` (b) 読み取れた候補なし、を与える | (a) Proportional と Monospace の family のそれぞれで、最後の要素が `system-jp`、要素の数が既定の定義の同じ family の要素の数 + 1、最後の要素を除いた列が既定の定義の同じ family の列と同じ。 `system-jp` に登録したフォントのバイト列が `[0, 1, 2, 3]` で face 番号が `0` (b) Proportional と Monospace の family の列が既定の定義と同じで、登録したフォントの名前の集合が既定の定義と同じ (`system-jp` がない) |
+
+G1〜G3 は vox-app の `src` の中の `#[cfg(test)]` のモジュールに置く (`### アプリの起動`)。 G2 のテストは、フォントを探すフォルダをテストから与え、選んだファイル名 (なければなし) を確かめる。 G3 の「既定の定義」は、テストの中で GUI ライブラリの既定のフォント定義の値を作って得る (vox-app の関数で求めない)。 空のファイルは 0 バイトを読み取れるため、読み取れた候補として扱う (フォントとしての妥当性は検査しない)。
 
 ## 検証コマンド
 
@@ -248,6 +255,15 @@ function Test-DenyAllowAdr([string]$text, [string[]]$adrLines) {
     $base = @('MIT', 'Apache-2.0', 'BSD-2-Clause', 'BSD-3-Clause', 'ISC', 'Zlib', 'Unicode-3.0')
     @($items | Where-Object { ($base -cnotcontains $_) -and ($adrLines -cnotcontains ('- 許可に加えるライセンス: ' + $_)) }).Count -eq 0
 }
+function Test-DenyRules([string]$text) {
+    $m = [regex]::Match($text, '(?s)\[licenses\].*?allow\s*=\s*\[(.*?)\]')
+    if (-not $m.Success) { return $false }
+    $items = @([regex]::Matches($m.Groups[1].Value, '"([^"]+)"') | ForEach-Object { $_.Groups[1].Value })
+    $noGpl = @($items | Where-Object { [regex]::IsMatch($_, '^A?GPL-') }).Count -eq 0
+    $noException = -not [regex]::IsMatch($text, '(?m)^\s*(\[\[licenses\.(exceptions|clarify)\]\]|(exceptions|clarify)\s*=)')
+    $target = [regex]::IsMatch($text, '(?s)\[graph\][^\[]*?\btargets\s*=\s*\[\s*"x86_64-pc-windows-msvc"\s*\]')
+    $noGpl -and $noException -and $target
+}
 function Test-Ci([string]$text) {
     $need = @('docs/**', 'windows-latest')
     $runs = @('cargo fmt --all -- --check', 'cargo clippy --workspace --all-targets -- -D warnings', 'cargo test --workspace', 'cargo deny check licenses')
@@ -258,6 +274,7 @@ function Test-Ci([string]$text) {
     $pr = [regex]::IsMatch($text, '(?m)^\s*pull_request:\s*$')
     $branches = [regex]::Matches($text, '(?m)^\s*branches:\s*\[\s*main\s*\]\s*$').Count
     $ignore = [regex]::Matches($text, '(?m)^\s*paths-ignore:').Count
+    $docs = [regex]::Matches($text, "(?m)^\s*-\s*'?docs/\*\*'?\s*$").Count
     $install = [regex]::IsMatch($text, '(?m)^\s*(-\s*)?run:\s*rustup toolchain install\s*$')
     $lines = $text -split [char]10
     $iInstall = -1; $iCargo = -1
@@ -266,7 +283,7 @@ function Test-Ci([string]$text) {
         if (($iCargo -lt 0) -and [regex]::IsMatch($lines[$k], '^\s*(-\s*)?run:.*\bcargo ')) { $iCargo = $k }
     }
     $order = ($iInstall -ge 0) -and ($iCargo -ge 0) -and ($iInstall -lt $iCargo)
-    $push -and $pr -and ($branches -ge 2) -and ($ignore -ge 2) -and $install -and $order -and $runOk -and $checkout -and $deny -and (@($need | Where-Object { -not $text.Contains($_) }).Count -eq 0)
+    $push -and $pr -and ($branches -ge 2) -and ($ignore -ge 2) -and ($docs -ge 2) -and $install -and $order -and $runOk -and $checkout -and $deny -and (@($need | Where-Object { -not $text.Contains($_) }).Count -eq 0)
 }
 $wf2Old = '   - 実行するのは次の 4 つ。 `.github/workflows/ci.yml` を導入した後は、CI と同じ検査になるよう ci.yml を正本として本項を更新する'
 $wf2New = '   - 実行するのは次の 4 つ。 `.github/workflows/ci.yml` が CI で実行する検査と同じであり、ci.yml を正本とする。 ci.yml の検査を変えるときは、同じ PR で本項も更新する'
@@ -322,10 +339,11 @@ Test-Toolchain (Get-Content -LiteralPath rust-toolchain.toml -Encoding utf8 -Raw
 
 ```powershell
 Test-DenyAllow (Get-Content -LiteralPath deny.toml -Encoding utf8 -Raw)
-Test-DenyAllowAdr (Get-Content -LiteralPath deny.toml -Encoding utf8 -Raw) ([string[]]@(Get-ChildItem docs/adr/*.md | ForEach-Object { Get-Content -LiteralPath $_.FullName -Encoding utf8 }))
+Test-DenyAllowAdr (Get-Content -LiteralPath deny.toml -Encoding utf8 -Raw) ([string[]]@(Get-ChildItem docs/adr/*.md | Where-Object { $_.Name -cne 'README.md' } | ForEach-Object { Get-Content -LiteralPath $_.FullName -Encoding utf8 }))
+Test-DenyRules (Get-Content -LiteralPath deny.toml -Encoding utf8 -Raw)
 ```
 
-期待値: `True` が 2 行。 2 行目は、`allow` の各項目が 7 つのどれかであるか、`docs/adr/` のどれかの `.md` に `- 許可に加えるライセンス: <その項目>` と完全に一致する行があることを示す
+期待値: `True` が 3 行。 2 行目は、`allow` の各項目が 7 つのどれかであるか、`docs/adr/` の `README.md` 以外のどれかの `.md` に `- 許可に加えるライセンス: <その項目>` と完全に一致する行があることを示す (`README.md` の書き方の例は ADR として数えない)。 3 行目は、`allow` に `GPL-` または `AGPL-` で始まる項目がなく、`exceptions` と `clarify` がなく、`[graph]` の `targets` が `["x86_64-pc-windows-msvc"]` であることを示す
 
 ### K5: ci.yml が 4 つの検査と契機・ランナーの条件を含む (合意要件 2)
 
@@ -431,6 +449,8 @@ Test-LatestStable (Get-Content -LiteralPath rust-toolchain.toml -Encoding utf8 -
 | B9 | `Test-DenyAllow '[licenses] allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "Unicode-3.0"]'` | `True` |
 | B10 | B9 の一覧から `"Zlib", ` を除く (6 つ) | `False` |
 | B10b | `$a = '[licenses] allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "Unicode-3.0", "MPL-2.0"]'` とし、(a) `Test-DenyAllowAdr $a @('- 許可に加えるライセンス: MPL-2.0')` (b) `Test-DenyAllowAdr $a @('- 許可に加えるライセンス: LGPL-3.0')` (c) `Test-DenyAllowAdr $a @()` (d) `Test-DenyAllowAdr '[licenses] allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "Unicode-3.0"]' @()` を実行する | (a) `True` (b) `False` (c) `False` (d) `True` |
+| B10c | `$g = '[graph]' + [char]10 + 'targets = ["x86_64-pc-windows-msvc"]' + [char]10 + '[licenses]' + [char]10 + 'allow = ["MIT", X]'` の `X` を、(a) `"LGPL-3.0-only"` (b) `"GPL-3.0-only"` (c) `"AGPL-3.0-or-later"` (d) `"GPL-2.0-or-later"` にした文字列を作り、それぞれ `Test-DenyRules` に渡す | (a) `True` (`LGPL-` は「個別に判断」区分で、この判定では拒まない) (b) `False` (c) `False` (d) `False` |
+| B10d | `$h = '[graph]' + [char]10 + 'targets = ["x86_64-pc-windows-msvc"]' + [char]10 + '[licenses]' + [char]10 + 'allow = ["MIT"]'` とし、(a) `Test-DenyRules $h` (b) `Test-DenyRules ($h + [char]10 + '[[licenses.exceptions]]' + [char]10 + 'crate = "foo"' + [char]10 + 'allow = ["MPL-2.0"]')` (c) `Test-DenyRules ($h + [char]10 + '[[licenses.clarify]]' + [char]10 + 'crate = "foo"')` (d) `Test-DenyRules ($h.Replace('allow = ["MIT"]', 'allow = ["MIT"]' + [char]10 + 'exceptions = []'))` (e) `Test-DenyRules ($h.Replace('targets = ["x86_64-pc-windows-msvc"]', 'targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]'))` (f) `Test-DenyRules ($h.Replace('targets = ["x86_64-pc-windows-msvc"]' + [char]10, ''))` | (a) `True` (b) `False` (c) `False` (d) `False` (e) `False` (f) `False` |
 | B11 | `Test-Ci ($ciLines -join [char]10)` (`$ciLines` は表の後のコードブロックで定める) | `True` |
 | B12 | `Test-Ci (($ciLines[0..3] + $ciLines[5..6] + $ciLines[8..19]) -join [char]10)` (`docs/**` の 2 行がない) | `False` |
 | B12b | `Test-Ci (($ciLines[0..7] + $ciLines[9..19]) -join [char]10)` (`pull_request` の `branches: [main]` の行がない) | `False` |
@@ -440,6 +460,7 @@ Test-LatestStable (Get-Content -LiteralPath rust-toolchain.toml -Encoding utf8 -
 | B12f | `Test-Ci (($ciLines[0..14] + @('      - run: cargo install cargo-deny --locked') + $ciLines[16..19]) -join [char]10)` (cargo-deny の版を固定していない) | `False` |
 | B12g | `Test-Ci (($ciLines[0..12] + $ciLines[14..19]) -join [char]10)` (`actions/checkout` の行がない) | `False` |
 | B12h | `Test-Ci (($ciLines[0..15] + @('      - run: cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings') + $ciLines[18..19]) -join [char]10)` (2 つのコマンドを 1 つの `run:` の行に書いた) | `False` |
+| B12i | (a) `Test-Ci (($ciLines[0..6] + $ciLines[8..19]) -join [char]10)` (`pull_request` の `docs/**` の行だけがない) (b) `Test-Ci (($ciLines[0..3] + $ciLines[5..19]) -join [char]10)` (`push` の `docs/**` の行だけがない) | (a) `False` (b) `False` |
 | B13 | `Test-Wf2 @($wf2New)` | `True` |
 | B14 | `Test-Wf2 @($wf2Old)` | `False` |
 | B15 | `Test-ClaudeMd @('## 開発コマンドと規約', 'Phase 1 開発時に実環境に基づいて追記する（ビルド・テスト・lint・フォーマットのコマンド、コーディング規約、コミットメッセージの書き方など）。', '## 目的')` (変更前の節) | `False` |
@@ -457,6 +478,7 @@ Test-LatestStable (Get-Content -LiteralPath rust-toolchain.toml -Encoding utf8 -
 | B21 | (a) `Test-LatestStable 'channel = "1.92.0"' (@('[pkg.rust]', 'version = "1.92.0 (ded5c06cf 2025-12-08)"') -join [char]10)` (b) `Test-LatestStable 'channel = "1.91.1"' (@('[pkg.rust]', 'version = "1.92.0 (ded5c06cf 2025-12-08)"') -join [char]10)` | (a) `True` (b) `False` |
 | B22 | (a) `Test-OutsideSame @('# A', '## X', 'old', '## Y', 'z') @('# A', '## X', 'new1', 'new2', '## Y', 'z') '## X'` (b) `Test-OutsideSame @('# A', '## X', 'old', '## Y', 'z') @('# A', '## X', 'new1', '## Y', 'z2') '## X'` | (a) `True` (b) `False` |
 | B23 | `@(@('a/b.WAV', 'c/d.m4a', 'e/f.txt', 'g/wav.md') \| Where-Object { $_ -match '(?i)\.(wav\|flac\|mp3\|ogg\|m4a\|aac)$' }).Count` (受け入れ条件 6 の判定) | `2` |
+| B24 | 実装ブランチの作業ツリーのルートで、`$e = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid()))).FullName` で空の一時フォルダを作り、`$out = @(& ./scripts/check-adr.ps1 -AdrDirectory $e)` (`-Dependencies` を省略) を実行して、`$out -ccontains 'egui_kittest'`、`@($out \| Where-Object { $_.StartsWith('vox-', [System.StringComparison]::Ordinal) }).Count`、`$out[-1]` を出力する | `True`、`0`、`False` の 3 行 (省略時は開発の依存 (egui_kittest) を含めて集め、ワークスペースのパッケージ (vox-) を含めない。 ADR がないため最後の行が `False`) |
 
 表の中のコマンドの `\|` は、Markdown の表のための書き方であり、`|` と読み替えて実行する。
 
