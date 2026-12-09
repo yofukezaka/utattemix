@@ -21,3 +21,5 @@ feature doc のテスト ID と Rust のテスト関数を対応付ける規約 
 - 命名規則は実装の細部で、feature doc の振る舞いの定めを変えない。 Phase 1 の要件レビューでは、この粒度の書き足しが新しい指摘を生み続けたため、実装計画で決める方針をとった ([2026-12-10-phase1-review-per-feature.md](2026-12-10-phase1-review-per-feature.md))
 - 実装計画 (superpowers:writing-plans) は feature doc のテスト ID ごとにタスクを作るため、そこでテスト関数名に ID を含める規則を定め、コードレビューで網羅を確かめれば同じ目的を達せられる
 - 「実行件数が 1 件以上」は workflow-2 の手順 4 が既に求めている
+
+Issue #8 の第 2 ラウンドの Minor 2 (同じ指摘) も同じ理由で反映しない。
