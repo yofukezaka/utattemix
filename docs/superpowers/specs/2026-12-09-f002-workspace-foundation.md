@@ -46,7 +46,8 @@ Cargo ワークスペースと 6 つのクレートの骨組み、toolchain の�
 
 - 契機は `main` への `push` と、`main` を対象とする `pull_request` とする。 どちらも `branches: [main]` の行で対象のブランチを指定し、どちらにも `paths-ignore` で `docs/**` を指定する ([workflow-2-implementation-stage.md](../../rules/workflow-2-implementation-stage.md) の手順 8 の前提)
 - ランナーは `windows-latest` とする
-- toolchain は `rust-toolchain.toml` の指定に従って導入する。 ci.yml には toolchain のバージョンを書かず、cargo のコマンドより前に `rustup show` を実行するステップを置く (rustup は `rust-toolchain.toml` を読み、指定のバージョンと components を導入する)
+- toolchain は `rust-toolchain.toml` の指定に従って導入する。 ci.yml には toolchain のバージョンを書かず、cargo のコマンドより前に、引数なしの `rustup toolchain install` を実行するステップを置く
+  - 根拠: rustup 1.29.3 (2026-11-02) の `rustup toolchain install` の help は "Install or update the given toolchains, or by default the active toolchain" であり、引数なしでは有効な (active) toolchain を導入する。 有効な toolchain は `rust-toolchain.toml` が決める。 同じ版の `rustup show` の help は "Show the active and installed toolchains or profiles" であり、toolchain を導入しないため使わない (オーケストレーターが確かめた結果)
 - 次の 4 つのコマンドを、この文字列のまま 1 つずつのステップで実行する
   1. `cargo fmt --all -- --check`
   2. `cargo clippy --workspace --all-targets -- -D warnings`
@@ -138,7 +139,7 @@ Cargo ワークスペースと 6 つのクレートの骨組み、toolchain の�
 ~~~markdown
 Rust と egui/eframe で開発しています。 ビルドには Windows 10/11 (x64) と次のツールが必要です。
 
-- [rustup](https://rustup.rs/) (Rust のバージョンは `rust-toolchain.toml` で固定しており、初回のビルドで自動的に導入されます)
+- [rustup](https://rustup.rs/) (Rust のバージョンは `rust-toolchain.toml` で固定しています。 リポジトリのフォルダで `rustup toolchain install` を実行すると、そのバージョンが導入されます)
 - Visual Studio Build Tools の「C++ によるデスクトップ開発」
 
 ```powershell
@@ -155,7 +156,7 @@ cargo run --release -p vox-app
 
 1. `## テスト` の G1、G2 を含む `cargo test --workspace` が成功し、出力の `test result:` の行に `FAILED` がなく、実行件数の合計が 1 件以上である
 2. `## 検証コマンド` の K1〜K10 が、それぞれ書いた期待値を出力する
-3. `## 境界の確認` の B1〜B19 (B12b、B12c を含む) が、それぞれ表に書いた期待値を出力する
+3. `## 境界の確認` の B1〜B19 (B12b、B12c、B12d を含む) が、それぞれ表に書いた期待値を出力する
 4. f002 の PR で `.github/workflows/ci.yml` のワークフローが起動し、4 つの検査のステップがすべて成功する
 5. [workflow-2-implementation-stage.md](../../rules/workflow-2-implementation-stage.md) の手順 4 の 4 つの検査 (`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`cargo deny check licenses`) がローカルで成功する
 6. リポジトリに音声ファイル (`*.wav`、`*.flac`、`*.mp3`、`*.ogg`) を追加していない。 `git diff --name-only origin/main...HEAD` の出力に、これらの拡張子のパスがない
@@ -200,12 +201,13 @@ function Test-DenyAllow([string]$text) {
     @(@('MIT', 'Apache-2.0', 'BSD-2-Clause', 'BSD-3-Clause', 'ISC', 'Zlib', 'Unicode-3.0') | Where-Object { $items -cnotcontains $_ }).Count -eq 0
 }
 function Test-Ci([string]$text) {
-    $need = @('docs/**', 'windows-latest', 'rustup show', 'cargo fmt --all -- --check', 'cargo clippy --workspace --all-targets -- -D warnings', 'cargo test --workspace', 'cargo deny check licenses', 'cargo install cargo-deny --locked')
+    $need = @('docs/**', 'windows-latest', 'cargo fmt --all -- --check', 'cargo clippy --workspace --all-targets -- -D warnings', 'cargo test --workspace', 'cargo deny check licenses', 'cargo install cargo-deny --locked')
     $push = [regex]::IsMatch($text, '(?m)^\s*push:\s*$')
     $pr = [regex]::IsMatch($text, '(?m)^\s*pull_request:\s*$')
     $branches = [regex]::Matches($text, '(?m)^\s*branches:\s*\[\s*main\s*\]\s*$').Count
     $ignore = [regex]::Matches($text, '(?m)^\s*paths-ignore:').Count
-    $push -and $pr -and ($branches -ge 2) -and ($ignore -ge 2) -and (@($need | Where-Object { -not $text.Contains($_) }).Count -eq 0)
+    $install = [regex]::IsMatch($text, '(?m)^\s*(-\s*)?run:\s*rustup toolchain install\s*$')
+    $push -and $pr -and ($branches -ge 2) -and ($ignore -ge 2) -and $install -and (@($need | Where-Object { -not $text.Contains($_) }).Count -eq 0)
 }
 $wf2Old = '   - 実行するのは次の 4 つ。 `.github/workflows/ci.yml` を導入した後は、CI と同じ検査になるよう ci.yml を正本として本項を更新する'
 $wf2New = '   - 実行するのは次の 4 つ。 `.github/workflows/ci.yml` が CI で実行する検査と同じであり、ci.yml を正本とする。 ci.yml の検査を変えるときは、同じ PR で本項も更新する'
@@ -340,7 +342,8 @@ $title
 | B11 | `Test-Ci ($ciLines -join [char]10)` (`$ciLines` は表の後のコードブロックで定める) | `True` |
 | B12 | `Test-Ci (($ciLines[0..3] + $ciLines[5..6] + $ciLines[8..19]) -join [char]10)` (`docs/**` の 2 行がない) | `False` |
 | B12b | `Test-Ci (($ciLines[0..7] + $ciLines[9..19]) -join [char]10)` (`pull_request` の `branches: [main]` の行がない) | `False` |
-| B12c | `Test-Ci (($ciLines[0..13] + $ciLines[15..19]) -join [char]10)` (`rustup show` の行がない) | `False` |
+| B12c | `Test-Ci (($ciLines[0..13] + $ciLines[15..19]) -join [char]10)` (`rustup toolchain install` の行がない) | `False` |
+| B12d | `Test-Ci (($ciLines[0..13] + @('      - run: rustup toolchain install stable') + $ciLines[15..19]) -join [char]10)` (引数で toolchain を指定している) | `False` |
 | B13 | `Test-Wf2 @($wf2New)` | `True` |
 | B14 | `Test-Wf2 @($wf2Old)` | `False` |
 | B15 | `Test-ClaudeMd @('## 開発コマンドと規約', 'Phase 1 開発時に実環境に基づいて追記する（ビルド・テスト・lint・フォーマットのコマンド、コーディング規約、コミットメッセージの書き方など）。', '## 目的')` (変更前の節) | `False` |
@@ -349,7 +352,7 @@ $title
 | B18 | B16 と同じフォルダで `& ./scripts/check-adr.ps1 -AdrDirectory $d -Dependencies @()` | `True` の 1 行 |
 | B19 | `Test-Readme @('## ビルド', 'Rust と egui/eframe で開発しています。ビルド手順は Phase 1 の開発で整え次第、ここに記載します。', '## ドキュメント')` (変更前の節) | `False` |
 
-B11〜B12c で使う `$ciLines` は次の 20 行 (添字 0〜19) である。
+B11〜B12d で使う `$ciLines` は次の 20 行 (添字 0〜19) である。
 
 ```powershell
 $ciLines = [string[]]@(
@@ -367,7 +370,7 @@ $ciLines = [string[]]@(
     '    runs-on: windows-latest'
     '    steps:'
     '      - uses: actions/checkout@v4'
-    '      - run: rustup show'
+    '      - run: rustup toolchain install'
     '      - run: cargo install cargo-deny --locked'
     '      - run: cargo fmt --all -- --check'
     '      - run: cargo clippy --workspace --all-targets -- -D warnings'
