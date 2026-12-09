@@ -44,9 +44,9 @@ Cargo ワークスペースと 6 つのクレートの骨組み、toolchain の�
 
 `.github/workflows/ci.yml` を次の条件で作る。
 
-- 契機は `main` への `push` と `pull_request` とし、どちらにも `paths-ignore` で `docs/**` を指定する ([workflow-2-implementation-stage.md](../../rules/workflow-2-implementation-stage.md) の手順 8 の前提)
+- 契機は `main` への `push` と、`main` を対象とする `pull_request` とする。 どちらも `branches: [main]` の行で対象のブランチを指定し、どちらにも `paths-ignore` で `docs/**` を指定する ([workflow-2-implementation-stage.md](../../rules/workflow-2-implementation-stage.md) の手順 8 の前提)
 - ランナーは `windows-latest` とする
-- toolchain は `rust-toolchain.toml` の指定に従って導入する
+- toolchain は `rust-toolchain.toml` の指定に従って導入する。 ci.yml には toolchain のバージョンを書かず、cargo のコマンドより前に `rustup show` を実行するステップを置く (rustup は `rust-toolchain.toml` を読み、指定のバージョンと components を導入する)
 - 次の 4 つのコマンドを、この文字列のまま 1 つずつのステップで実行する
   1. `cargo fmt --all -- --check`
   2. `cargo clippy --workspace --all-targets -- -D warnings`
@@ -155,7 +155,7 @@ cargo run --release -p vox-app
 
 1. `## テスト` の G1、G2 を含む `cargo test --workspace` が成功し、出力の `test result:` の行に `FAILED` がなく、実行件数の合計が 1 件以上である
 2. `## 検証コマンド` の K1〜K10 が、それぞれ書いた期待値を出力する
-3. `## 境界の確認` の B1〜B19 が、それぞれ表に書いた期待値を出力する
+3. `## 境界の確認` の B1〜B19 (B12b、B12c を含む) が、それぞれ表に書いた期待値を出力する
 4. f002 の PR で `.github/workflows/ci.yml` のワークフローが起動し、4 つの検査のステップがすべて成功する
 5. [workflow-2-implementation-stage.md](../../rules/workflow-2-implementation-stage.md) の手順 4 の 4 つの検査 (`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`cargo deny check licenses`) がローカルで成功する
 6. リポジトリに音声ファイル (`*.wav`、`*.flac`、`*.mp3`、`*.ogg`) を追加していない。 `git diff --name-only origin/main...HEAD` の出力に、これらの拡張子のパスがない
@@ -200,8 +200,12 @@ function Test-DenyAllow([string]$text) {
     @(@('MIT', 'Apache-2.0', 'BSD-2-Clause', 'BSD-3-Clause', 'ISC', 'Zlib', 'Unicode-3.0') | Where-Object { $items -cnotcontains $_ }).Count -eq 0
 }
 function Test-Ci([string]$text) {
-    $need = @('pull_request', 'push', 'paths-ignore', 'docs/**', 'windows-latest', 'cargo fmt --all -- --check', 'cargo clippy --workspace --all-targets -- -D warnings', 'cargo test --workspace', 'cargo deny check licenses', 'cargo install cargo-deny --locked')
-    @($need | Where-Object { -not $text.Contains($_) }).Count -eq 0
+    $need = @('docs/**', 'windows-latest', 'rustup show', 'cargo fmt --all -- --check', 'cargo clippy --workspace --all-targets -- -D warnings', 'cargo test --workspace', 'cargo deny check licenses', 'cargo install cargo-deny --locked')
+    $push = [regex]::IsMatch($text, '(?m)^\s*push:\s*$')
+    $pr = [regex]::IsMatch($text, '(?m)^\s*pull_request:\s*$')
+    $branches = [regex]::Matches($text, '(?m)^\s*branches:\s*\[\s*main\s*\]\s*$').Count
+    $ignore = [regex]::Matches($text, '(?m)^\s*paths-ignore:').Count
+    $push -and $pr -and ($branches -ge 2) -and ($ignore -ge 2) -and (@($need | Where-Object { -not $text.Contains($_) }).Count -eq 0)
 }
 $wf2Old = '   - 実行するのは次の 4 つ。 `.github/workflows/ci.yml` を導入した後は、CI と同じ検査になるよう ci.yml を正本として本項を更新する'
 $wf2New = '   - 実行するのは次の 4 つ。 `.github/workflows/ci.yml` が CI で実行する検査と同じであり、ci.yml を正本とする。 ci.yml の検査を変えるときは、同じ PR で本項も更新する'
@@ -333,8 +337,10 @@ $title
 | B8 | B6 の `rust-version` を `"1.89"` にする | `False` |
 | B9 | `Test-DenyAllow '[licenses] allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "Unicode-3.0"]'` | `True` |
 | B10 | B9 の一覧から `"Zlib", ` を除く (6 つ) | `False` |
-| B11 | `Test-Ci ((@('pull_request', 'push', 'paths-ignore', 'docs/**', 'windows-latest', 'cargo fmt --all -- --check', 'cargo clippy --workspace --all-targets -- -D warnings', 'cargo test --workspace', 'cargo deny check licenses', 'cargo install cargo-deny --locked')) -join [char]10)` | `True` |
-| B12 | `Test-Ci ((@('pull_request', 'push', 'paths-ignore', 'windows-latest', 'cargo fmt --all -- --check', 'cargo clippy --workspace --all-targets -- -D warnings', 'cargo test --workspace', 'cargo deny check licenses', 'cargo install cargo-deny --locked')) -join [char]10)` (`docs/**` がない) | `False` |
+| B11 | `Test-Ci ($ciLines -join [char]10)` (`$ciLines` は表の後のコードブロックで定める) | `True` |
+| B12 | `Test-Ci (($ciLines[0..3] + $ciLines[5..6] + $ciLines[8..19]) -join [char]10)` (`docs/**` の 2 行がない) | `False` |
+| B12b | `Test-Ci (($ciLines[0..7] + $ciLines[9..19]) -join [char]10)` (`pull_request` の `branches: [main]` の行がない) | `False` |
+| B12c | `Test-Ci (($ciLines[0..13] + $ciLines[15..19]) -join [char]10)` (`rustup show` の行がない) | `False` |
 | B13 | `Test-Wf2 @($wf2New)` | `True` |
 | B14 | `Test-Wf2 @($wf2Old)` | `False` |
 | B15 | `Test-ClaudeMd @('## 開発コマンドと規約', 'Phase 1 開発時に実環境に基づいて追記する（ビルド・テスト・lint・フォーマットのコマンド、コーディング規約、コミットメッセージの書き方など）。', '## 目的')` (変更前の節) | `False` |
@@ -342,6 +348,33 @@ $title
 | B17 | B16 と同じフォルダで `& ./scripts/check-adr.ps1 -AdrDirectory $d -Dependencies @('eframe', 'egui', 'egui_kittest')` | `egui_kittest` と `False` の 2 行 |
 | B18 | B16 と同じフォルダで `& ./scripts/check-adr.ps1 -AdrDirectory $d -Dependencies @()` | `True` の 1 行 |
 | B19 | `Test-Readme @('## ビルド', 'Rust と egui/eframe で開発しています。ビルド手順は Phase 1 の開発で整え次第、ここに記載します。', '## ドキュメント')` (変更前の節) | `False` |
+
+B11〜B12c で使う `$ciLines` は次の 20 行 (添字 0〜19) である。
+
+```powershell
+$ciLines = [string[]]@(
+    'on:'
+    '  push:'
+    '    branches: [main]'
+    '    paths-ignore:'
+    "      - 'docs/**'"
+    '  pull_request:'
+    '    paths-ignore:'
+    "      - 'docs/**'"
+    '    branches: [main]'
+    'jobs:'
+    '  check:'
+    '    runs-on: windows-latest'
+    '    steps:'
+    '      - uses: actions/checkout@v4'
+    '      - run: rustup show'
+    '      - run: cargo install cargo-deny --locked'
+    '      - run: cargo fmt --all -- --check'
+    '      - run: cargo clippy --workspace --all-targets -- -D warnings'
+    '      - run: cargo test --workspace'
+    '      - run: cargo deny check licenses'
+)
+```
 
 ## 範囲外
 
