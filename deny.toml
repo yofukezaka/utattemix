@@ -13,4 +13,6 @@ allow = [
     # eframe の既定のフォント (epaint_default_fonts)。 docs/adr/0001-gui-eframe-egui.md
     "OFL-1.1",
     "Ubuntu-font-1.0",
+    # symphonia (FLAC・MP3・OGG Vorbis のデコード)。 docs/adr/0003-decoder-symphonia.md
+    "MPL-2.0",
 ]

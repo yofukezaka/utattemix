@@ -1,8 +1,20 @@
 mod app;
+#[cfg(test)]
+mod app_tests;
+mod error_window;
+mod file_dialog;
 mod fonts;
+mod interaction;
+mod messages;
+mod panels;
+mod ruler;
+mod status;
+mod timeline;
+mod track_list;
+mod viewport;
+mod wheel;
 
 use eframe::egui;
-use vox_core as _;
 
 const APP_TITLE: &str = "Utattemix";
 

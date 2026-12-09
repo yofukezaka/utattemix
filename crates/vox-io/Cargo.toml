@@ -4,3 +4,10 @@ version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license = "MIT"
+
+[dependencies]
+blake3 = "1"
+memmap2 = "0.9"
+symphonia = { version = "0.6.1", default-features = false, features = ["flac", "mp3", "vorbis", "ogg", "id3v1", "id3v2"] }
+thiserror = "2"
+vox-model = { path = "../vox-model" }

@@ -8,6 +8,7 @@ license = "MIT"
 [dependencies]
 vox-core = { path = "../vox-core" }
 eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts"] }
+rfd = { version = "0.18.0", default-features = false }
 
 [dev-dependencies]
 egui_kittest = "0.38"

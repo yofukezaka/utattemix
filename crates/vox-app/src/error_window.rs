@@ -1,0 +1,54 @@
+//! 「エラー」ウィンドウ。 発生した順にエラーの文を並べる。 モーダルにはしない。
+
+use eframe::egui;
+
+/// ウィンドウの題。
+const TITLE: &str = "エラー";
+/// ウィンドウの幅 (px)。 長い文はこの幅で折り返す。
+const WIDTH: f32 = 480.0;
+
+/// 表示中のエラーの文。 空ならウィンドウは出ない。
+#[derive(Default)]
+pub struct ErrorWindow {
+    messages: Vec<String>,
+}
+
+impl ErrorWindow {
+    /// 文を末尾に加える。 ウィンドウが出ていなければ、この文だけで出る。
+    pub fn push(&mut self, message: String) {
+        self.messages.push(message);
+    }
+
+    #[cfg(test)]
+    pub fn messages(&self) -> &[String] {
+        &self.messages
+    }
+
+    /// ウィンドウを描く。 題の横に閉じるボタン (×) は置かず、「閉じる」を押すと並べた文をすべて消す。
+    pub fn show(&mut self, ctx: &egui::Context) {
+        if self.messages.is_empty() {
+            return;
+        }
+        let mut close = false;
+        egui::Window::new(TITLE)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(WIDTH)
+            // メニューやツールバーに重ならないよう、画面の中央に出す
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
+            .show(ctx, |ui| {
+                ui.set_max_width(WIDTH);
+                for message in &self.messages {
+                    ui.label(message);
+                }
+                ui.add_space(4.0);
+                if ui.button("閉じる").clicked() {
+                    close = true;
+                }
+            });
+        if close {
+            self.messages.clear();
+        }
+    }
+}

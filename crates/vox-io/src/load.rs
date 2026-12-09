@@ -1,0 +1,480 @@
+//! 音声ファイルの読み込み。 ハッシュの計算、デコード、キャッシュファイル (`.pcm`) の書き込みとメモリマップ。
+
+use std::ffi::OsString;
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
+use std::sync::Arc;
+
+use vox_model::{Source, SourceHash};
+
+use crate::cache::{FRAMES_OFFSET, HEADER_LEN, PcmHeader, PcmMap, pcm_path, tmp_path};
+use crate::decode::{AudioFormat, DecodeSink, Decoder, ReadSeek, check_format};
+use crate::error::{DecodeError, LoadError, SinkError};
+use crate::fs_ops::{FileOps, FileStamp};
+use crate::progress::{Flow, LoadObserver, Stage};
+
+/// ハッシュの計算で一度に読むバイト数。 区切りごとに進捗を通知する。
+const HASH_CHUNK_BYTES: usize = 256 * 1024;
+
+/// 読み込みの依頼。
+#[derive(Debug, Clone)]
+pub struct LoadRequest {
+    /// 読み込む元ファイル。
+    pub path: PathBuf,
+    /// キャッシュフォルダ (この下の `pcm` フォルダに `.pcm` を置く)。
+    pub cache_dir: PathBuf,
+    /// アプリの実行中で一意のジョブ ID (一時ファイル名に使う)。
+    pub job_id: u64,
+}
+
+/// 読み込みが使うファイル操作とデコーダー。
+#[derive(Clone)]
+pub struct LoadEnv {
+    pub fs: Arc<dyn FileOps>,
+    pub decoder: Arc<dyn Decoder>,
+}
+
+/// 読み込みの結果。
+#[derive(Debug)]
+pub enum LoadOutcome {
+    /// 読み込めた。 `decoded` はデコードを実行したか。 デコードの前に既存の `.pcm` を使った場合だけ `false`。
+    /// デコードを実行した場合は `true` (リネームに失敗したあと既存の `.pcm` を使った場合を含む)。
+    Loaded {
+        info: Source,
+        pcm: PcmMap,
+        decoded: bool,
+    },
+    /// 通知の戻り値 `Cancel` で止めた。 自分の一時ファイルは消してある。
+    Cancelled,
+}
+
+/// 読み込みを行う。
+///
+/// 手順: 元ファイルの長さと最終更新時刻を読む → blake3 でハッシュを求める → 同じハッシュの正しい `.pcm` が
+/// あればそれを使う → デコードして一時ファイルに書く (ヘッダーを 1 回目、サンプルを 2 回目以降の書き込みで書く)
+/// → 元ファイルが変わっていないか確かめる → `.pcm` にリネームする → メモリマップする。
+/// 成功以外で終わるときは、自分の一時ファイルを必ず消す。
+pub fn load_source(
+    req: &LoadRequest,
+    env: &LoadEnv,
+    obs: &dyn LoadObserver,
+) -> Result<LoadOutcome, LoadError> {
+    let job = Job::new(req, env, obs);
+
+    // エラーの優先順位 1: 元ファイルを開けない・長さと最終更新時刻を読めない・ハッシュの途中で読めない
+    let stamp = job.fs.metadata(&req.path).map_err(|e| job.read_error(&e))?;
+    let mut reader = job
+        .fs
+        .open_read(&req.path)
+        .map_err(|e| job.read_error(&e))?;
+    let Some(hash) = hash_reader(&mut reader, stamp.len, obs).map_err(|e| job.read_error(&e))?
+    else {
+        return Ok(LoadOutcome::Cancelled);
+    };
+    let hash_hex = hash.to_string();
+    let pcm_file = pcm_path(&job.pcm_dir, &hash_hex);
+
+    // 同じハッシュの正しい .pcm があれば、デコードせずに使う。 壊れたものは消して、デコードし直す
+    if job.fs.exists(&pcm_file) {
+        if is_valid_existing(job.fs, &pcm_file) {
+            return job.complete(hash, &pcm_file, false);
+        }
+        remove_if_present(job.fs, &pcm_file).map_err(|_| job.cache_error())?;
+    }
+
+    job.decode_and_store(hash, &hash_hex, &pcm_file, stamp, &mut reader)
+}
+
+/// 1 回の読み込みで共有する値。
+struct Job<'a> {
+    req: &'a LoadRequest,
+    env: &'a LoadEnv,
+    fs: &'a dyn FileOps,
+    obs: &'a dyn LoadObserver,
+    file_name: String,
+    pcm_dir: PathBuf,
+    /// エラーに持たせる、末尾に `\` を付けた絶対パスの `pcm` フォルダ。
+    pcm_dir_for_error: PathBuf,
+}
+
+impl<'a> Job<'a> {
+    fn new(req: &'a LoadRequest, env: &'a LoadEnv, obs: &'a dyn LoadObserver) -> Job<'a> {
+        let pcm_dir = req.cache_dir.join("pcm");
+        let absolute = std::path::absolute(&pcm_dir).unwrap_or_else(|_| pcm_dir.clone());
+        let mut with_separator = absolute.into_os_string();
+        with_separator.push(MAIN_SEPARATOR_STR);
+        Job {
+            req,
+            env,
+            fs: env.fs.as_ref(),
+            obs,
+            file_name: file_name_of(&req.path),
+            pcm_dir,
+            pcm_dir_for_error: PathBuf::from(with_separator),
+        }
+    }
+
+    fn decode_failed(&self) -> LoadError {
+        LoadError::DecodeFailed {
+            file_name: self.file_name.clone(),
+        }
+    }
+
+    fn cache_error(&self) -> LoadError {
+        LoadError::CacheWriteFailed {
+            file_name: self.file_name.clone(),
+            pcm_dir: self.pcm_dir_for_error.clone(),
+        }
+    }
+
+    /// 元ファイルの開く・読む操作のエラー。 ファイルがなければ `NotFound`、それ以外は `ReadFailed`。
+    fn read_error(&self, error: &io::Error) -> LoadError {
+        if error.kind() == io::ErrorKind::NotFound {
+            LoadError::NotFound {
+                path: self.req.path.clone(),
+            }
+        } else {
+            LoadError::ReadFailed {
+                path: self.req.path.clone(),
+            }
+        }
+    }
+
+    /// `.pcm` をメモリマップして結果にする。 デコードの段階をここで完了とする。
+    fn complete(
+        &self,
+        hash: SourceHash,
+        pcm_file: &Path,
+        decoded: bool,
+    ) -> Result<LoadOutcome, LoadError> {
+        let pcm = self.fs.map(pcm_file).map_err(|_| self.cache_error())?;
+        if self.obs.progress(Stage::Decode, 1.0) == Flow::Cancel {
+            return Ok(LoadOutcome::Cancelled);
+        }
+        let info = Source {
+            hash,
+            path: self.req.path.clone(),
+            sample_rate: pcm.sample_rate(),
+            channels: pcm.channels(),
+            frames: pcm.frames(),
+        };
+        Ok(LoadOutcome::Loaded { info, pcm, decoded })
+    }
+
+    fn decode_and_store(
+        &self,
+        hash: SourceHash,
+        hash_hex: &str,
+        pcm_file: &Path,
+        stamp: FileStamp,
+        reader: &mut Box<dyn ReadSeek + Send>,
+    ) -> Result<LoadOutcome, LoadError> {
+        if self.obs.progress(Stage::Decode, 0.0) == Flow::Cancel {
+            return Ok(LoadOutcome::Cancelled);
+        }
+        reader
+            .seek(SeekFrom::Start(0))
+            .map_err(|e| self.read_error(&e))?;
+
+        let tmp_file = tmp_path(&self.pcm_dir, hash_hex, std::process::id(), self.req.job_id);
+        let mut sink = CacheSink::new(self, &tmp_file, stamp.len);
+        let result = self.env.decoder.decode(&mut **reader, stamp.len, &mut sink);
+
+        // 優先順位 2〜5: 先に起きたものを出す。 受け手が記録したエラーを、デコーダーが返したエラーより優先する
+        if sink.cancelled {
+            return Ok(LoadOutcome::Cancelled);
+        }
+        if let Some(failure) = sink.failure.take() {
+            return Err(failure);
+        }
+        match result {
+            Ok(_) => {}
+            Err(DecodeError::Sink(SinkError::Cancelled)) => return Ok(LoadOutcome::Cancelled),
+            Err(DecodeError::Sink(SinkError::Load(error))) => return Err(error),
+            Err(DecodeError::Unsupported | DecodeError::Corrupt | DecodeError::Io(_)) => {
+                return Err(self.decode_failed());
+            }
+        }
+
+        // フレーム数 0 (と、サンプル数がチャンネル数で割り切れない) はデコードできないとする
+        let channels = u64::from(sink.channels);
+        let Some(mut writer) = sink.writer.take() else {
+            return Err(self.decode_failed());
+        };
+        if channels == 0 || sink.total_samples == 0 || !sink.total_samples.is_multiple_of(channels)
+        {
+            return Err(self.decode_failed());
+        }
+        let frames = sink.total_samples / channels;
+        writer.flush().map_err(|_| self.cache_error())?;
+        drop(writer);
+
+        // 元ファイルの長さと最終更新時刻が、ハッシュの計算を始める前と同じことを確かめる
+        match self.fs.metadata(&self.req.path) {
+            Ok(after) if after == stamp => {}
+            _ => {
+                return Err(LoadError::ReadFailed {
+                    path: self.req.path.clone(),
+                });
+            }
+        }
+
+        // ヘッダーのフレーム数を書き込む (デコードが終わるまで分からないため、1 回目の書き込みでは 0 にしてある)
+        self.fs
+            .write_at(&tmp_file, FRAMES_OFFSET, &frames.to_le_bytes())
+            .map_err(|_| self.cache_error())?;
+
+        match self.fs.rename(&tmp_file, pcm_file) {
+            Ok(()) => sink.tmp_pending = false,
+            Err(_) => self.recover_from_rename_failure(&mut sink, &tmp_file, pcm_file)?,
+        }
+        self.complete(hash, pcm_file, true)
+    }
+
+    /// リネームが失敗したとき。 正しい `.pcm` がすでにあればそれを使う。 壊れたものは消して、リネームを 1 回だけやり直す。
+    fn recover_from_rename_failure(
+        &self,
+        sink: &mut CacheSink<'_>,
+        tmp_file: &Path,
+        pcm_file: &Path,
+    ) -> Result<(), LoadError> {
+        if !self.fs.exists(pcm_file) {
+            return Err(self.cache_error());
+        }
+        if is_valid_existing(self.fs, pcm_file) {
+            sink.discard_tmp();
+            return Ok(());
+        }
+        remove_if_present(self.fs, pcm_file).map_err(|_| self.cache_error())?;
+        self.fs
+            .rename(tmp_file, pcm_file)
+            .map_err(|_| self.cache_error())?;
+        sink.tmp_pending = false;
+        Ok(())
+    }
+}
+
+/// 一時ファイルに書く `DecodeSink`。 受け取ったサンプルはそのまま書き、ヒープに溜めない。
+/// 破棄するとき、リネームしていない一時ファイルを消す。
+struct CacheSink<'a> {
+    job: &'a Job<'a>,
+    tmp_file: &'a Path,
+    src_len: u64,
+    writer: Option<Box<dyn Write + Send>>,
+    /// 一時ファイルを作ってあり、まだリネームしていない。
+    tmp_pending: bool,
+    channels: u16,
+    total_samples: u64,
+    last_fraction: f64,
+    bytes: Vec<u8>,
+    /// 最初に起きたエラー。
+    failure: Option<LoadError>,
+    cancelled: bool,
+}
+
+impl<'a> CacheSink<'a> {
+    fn new(job: &'a Job<'a>, tmp_file: &'a Path, src_len: u64) -> CacheSink<'a> {
+        CacheSink {
+            job,
+            tmp_file,
+            src_len,
+            writer: None,
+            tmp_pending: false,
+            channels: 0,
+            total_samples: 0,
+            last_fraction: 0.0,
+            bytes: Vec::new(),
+            failure: None,
+            cancelled: false,
+        }
+    }
+
+    /// 最初のエラーを記録して `SinkError` にする。
+    fn fail(&mut self, error: LoadError) -> SinkError {
+        let first = self.failure.get_or_insert(error);
+        SinkError::Load(first.clone())
+    }
+
+    fn fail_cache(&mut self) -> SinkError {
+        let error = self.job.cache_error();
+        self.fail(error)
+    }
+
+    /// 一時ファイルを消す。 書き込み用に開いたままなら閉じてから消す。
+    fn discard_tmp(&mut self) {
+        self.writer = None;
+        if self.tmp_pending {
+            let _ = self.job.fs.remove_file(self.tmp_file);
+            self.tmp_pending = false;
+        }
+    }
+
+    /// 一時ファイルを新しく作る。 同じ名前が残っていれば (異常終了の跡。 名前はこのジョブだけのもの) 消して作り直す。
+    fn create_tmp(&self) -> io::Result<Box<dyn Write + Send>> {
+        match self.job.fs.create_new(self.tmp_file) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                self.job.fs.remove_file(self.tmp_file)?;
+                self.job.fs.create_new(self.tmp_file)
+            }
+            other => other,
+        }
+    }
+}
+
+impl Drop for CacheSink<'_> {
+    fn drop(&mut self) {
+        self.discard_tmp();
+    }
+}
+
+impl DecodeSink for CacheSink<'_> {
+    fn format(&mut self, f: AudioFormat) -> Result<(), SinkError> {
+        // 優先順位 2〜4 (形式、チャンネル数、サンプルレート) は、キャッシュのエラー (5) より先に確かめる
+        if let Err(error) = check_format(&self.job.file_name, &f) {
+            return Err(self.fail(error));
+        }
+        if self.writer.is_some() {
+            let error = self.job.decode_failed();
+            return Err(self.fail(error));
+        }
+        // pcm フォルダはサンプルを書く前に作る
+        if self.job.fs.create_dir_all(&self.job.pcm_dir).is_err() {
+            return Err(self.fail_cache());
+        }
+        let Ok(mut writer) = self.create_tmp() else {
+            return Err(self.fail_cache());
+        };
+        self.tmp_pending = true;
+        // 1 回目の書き込み: ヘッダーの 32 バイト。 フレーム数はデコードが終わってから書く
+        let header = PcmHeader {
+            sample_rate: f.sample_rate,
+            channels: f.channels,
+            frames: 0,
+        };
+        if writer.write_all(&header.to_bytes()).is_err() {
+            return Err(self.fail_cache());
+        }
+        self.writer = Some(writer);
+        self.channels = f.channels;
+        Ok(())
+    }
+
+    fn samples(&mut self, interleaved: &[f32], bytes_read: u64) -> Result<(), SinkError> {
+        self.bytes.clear();
+        for sample in interleaved {
+            self.bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        let Some(writer) = self.writer.as_mut() else {
+            // 形式の通知より前のサンプルは、デコーダーの契約違反
+            let error = self.job.decode_failed();
+            return Err(self.fail(error));
+        };
+        if writer.write_all(&self.bytes).is_err() {
+            return Err(self.fail_cache());
+        }
+        self.total_samples += interleaved.len() as u64;
+
+        let fraction = fraction_of(bytes_read, self.src_len).max(self.last_fraction);
+        self.last_fraction = fraction;
+        if self.job.obs.progress(Stage::Decode, fraction) == Flow::Cancel {
+            self.cancelled = true;
+            return Err(SinkError::Cancelled);
+        }
+        Ok(())
+    }
+}
+
+/// 同じハッシュの `.pcm` がすでにあるとき、使ってよいか。 ヘッダーとファイルの長さだけを読む。
+/// 開けない・読めないものは使えないものとして扱う。
+fn is_valid_existing(fs: &dyn FileOps, pcm_file: &Path) -> bool {
+    let Ok(mut file) = fs.open_read(pcm_file) else {
+        return false;
+    };
+    let mut head = [0u8; HEADER_LEN];
+    let mut filled = 0;
+    while filled < head.len() {
+        match file.read(&mut head[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => return false,
+        }
+    }
+    let Ok(len) = file.seek(SeekFrom::End(0)) else {
+        return false;
+    };
+    PcmHeader::parse(&head[..filled], len).is_some()
+}
+
+/// ファイルを消す。 すでにないなら成功とする。
+fn remove_if_present(fs: &dyn FileOps, path: &Path) -> io::Result<()> {
+    match fs.remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+fn file_name_of(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// `done` ÷ `total` (0 以上 1 以下)。 `total` が 0 なら 0 で割らずに 0。
+fn fraction_of(done: u64, total: u64) -> f64 {
+    if total == 0 {
+        0.0
+    } else {
+        (done as f64 / total as f64).min(1.0)
+    }
+}
+
+/// `src` の内容全体の blake3 ハッシュを求める。 `len` は進捗の分母 (0 なら 0 で割らない)。
+/// 区切りごとに進捗を通知し、`Cancel` が返ったら `None`。
+pub(crate) fn hash_reader(
+    src: &mut dyn Read,
+    len: u64,
+    obs: &dyn LoadObserver,
+) -> io::Result<Option<SourceHash>> {
+    if obs.progress(Stage::Hash, 0.0) == Flow::Cancel {
+        return Ok(None);
+    }
+    let mut hasher = blake3::Hasher::new();
+    let mut buffer = vec![0u8; HASH_CHUNK_BYTES];
+    let mut done = 0u64;
+    let mut last_fraction = 0.0f64;
+    loop {
+        let read = match src.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        hasher.update(&buffer[..read]);
+        done += read as u64;
+        last_fraction = fraction_of(done, len).max(last_fraction);
+        if obs.progress(Stage::Hash, last_fraction) == Flow::Cancel {
+            return Ok(None);
+        }
+    }
+    // 読み終えた時点で 1 (ファイルの長さが読んでいる間に変わった場合も 1 にする)
+    if obs.progress(Stage::Hash, 1.0) == Flow::Cancel {
+        return Ok(None);
+    }
+    Ok(Some(SourceHash(*hasher.finalize().as_bytes())))
+}
+
+/// キャッシュフォルダの既定: `%LOCALAPPDATA%\Utattemix\cache`。
+pub fn default_cache_dir() -> PathBuf {
+    cache_dir_under(std::env::var_os("LOCALAPPDATA"))
+}
+
+/// `%LOCALAPPDATA%` の値からキャッシュフォルダを決める。 値がない (空を含む) ときは一時フォルダの下にする。
+pub(crate) fn cache_dir_under(local_app_data: Option<OsString>) -> PathBuf {
+    let base = match local_app_data {
+        Some(value) if !value.is_empty() => PathBuf::from(value),
+        _ => std::env::temp_dir(),
+    };
+    base.join("Utattemix").join("cache")
+}

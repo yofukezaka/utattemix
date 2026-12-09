@@ -1,0 +1,1718 @@
+//! `load_source` とハッシュ・キャッシュの置き場所のテスト。 期待値は feature doc の表の literal。
+//! `<ハッシュ>` の期待値は、テストの中で blake3 を直接呼んで求める (vox-io のハッシュの関数は使わない)。
+
+// feature doc の表の値 (例: 0.999969482421875) をそのまま literal で書き、f32 で正確に表せることを読み手が確かめられるようにする
+#![allow(clippy::excessive_precision)]
+
+use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use vox_model::Source;
+
+use crate::cache::PcmMap;
+use crate::decode::{AudioFormat, DecodeSink, Decoder, DefaultDecoder, ReadSeek};
+use crate::error::{DecodeError, LoadError};
+use crate::fs_ops::{FileOps, FileStamp, RealFileOps};
+use crate::load::{
+    LoadEnv, LoadOutcome, LoadRequest, cache_dir_under, default_cache_dir, hash_reader, load_source,
+};
+use crate::progress::{Flow, LoadObserver, Stage};
+use crate::test_support::{L14_BYTES, TempDir};
+use crate::test_wav::{fmt_plain, le_f32, le_i16, le_i32, riff, wav};
+
+const L1_EXPECTED: [f32; 4] = [0.0, 0.5, -1.0, 0.999969482421875];
+
+/// L1: 16 bit 整数 PCM、モノラル、44100 Hz、サンプル `[0, 16384, -32768, 32767]` の WAV。
+fn l1_wav() -> Vec<u8> {
+    wav(
+        fmt_plain(1, 1, 44100, 16),
+        le_i16(&[0, 16384, -32768, 32767]),
+    )
+}
+
+fn blake3_hex(bytes: &[u8]) -> String {
+    blake3::hash(bytes).to_hex().to_string()
+}
+
+// ---- 偽の通知・デコーダー・ファイル操作 ----
+
+/// 呼び出しを記録する通知。 `cancel_at` の段階で割合がその値以上になった最初の呼び出しで `Cancel` を返す。
+struct Recorder {
+    calls: Mutex<Vec<(Stage, f64)>>,
+    cancel_at: Option<(Stage, f64)>,
+}
+
+impl Recorder {
+    fn new() -> Recorder {
+        Recorder {
+            calls: Mutex::new(Vec::new()),
+            cancel_at: None,
+        }
+    }
+
+    fn cancel_at(stage: Stage, fraction: f64) -> Recorder {
+        Recorder {
+            calls: Mutex::new(Vec::new()),
+            cancel_at: Some((stage, fraction)),
+        }
+    }
+
+    fn calls(&self) -> Vec<(Stage, f64)> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    fn fractions(&self, stage: Stage) -> Vec<f64> {
+        self.calls()
+            .into_iter()
+            .filter(|(s, _)| *s == stage)
+            .map(|(_, f)| f)
+            .collect()
+    }
+}
+
+impl LoadObserver for Recorder {
+    fn progress(&self, stage: Stage, fraction: f64) -> Flow {
+        self.calls.lock().unwrap().push((stage, fraction));
+        match self.cancel_at {
+            Some((s, f)) if s == stage && fraction >= f => Flow::Cancel,
+            _ => Flow::Continue,
+        }
+    }
+}
+
+/// クロージャで動く偽のデコーダー。
+struct FnDecoder<F>(F);
+
+impl<F> Decoder for FnDecoder<F>
+where
+    F: Fn(&mut dyn DecodeSink) -> Result<AudioFormat, DecodeError> + Send + Sync,
+{
+    fn decode(
+        &self,
+        _src: &mut dyn ReadSeek,
+        _len: u64,
+        sink: &mut dyn DecodeSink,
+    ) -> Result<AudioFormat, DecodeError> {
+        (self.0)(sink)
+    }
+}
+
+/// 呼ばれた回数を数える `DefaultDecoder`。
+struct CountingDecoder {
+    count: AtomicUsize,
+}
+
+impl CountingDecoder {
+    fn new() -> Arc<CountingDecoder> {
+        Arc::new(CountingDecoder {
+            count: AtomicUsize::new(0),
+        })
+    }
+
+    fn count(&self) -> usize {
+        self.count.load(Ordering::SeqCst)
+    }
+}
+
+impl Decoder for CountingDecoder {
+    fn decode(
+        &self,
+        src: &mut dyn ReadSeek,
+        len: u64,
+        sink: &mut dyn DecodeSink,
+    ) -> Result<AudioFormat, DecodeError> {
+        self.count.fetch_add(1, Ordering::SeqCst);
+        DefaultDecoder.decode(src, len, sink)
+    }
+}
+
+/// 指定したバイト数を読んだ後は、指定した種類のエラーを返す入力。
+struct FailingReader {
+    inner: Box<dyn ReadSeek + Send>,
+    remaining: u64,
+    kind: io::ErrorKind,
+}
+
+impl Read for FailingReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.remaining == 0 {
+            return Err(io::Error::from(self.kind));
+        }
+        let limit = buf.len().min(self.remaining as usize);
+        let read = self.inner.read(&mut buf[..limit])?;
+        self.remaining -= read as u64;
+        Ok(read)
+    }
+}
+
+impl Seek for FailingReader {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.inner.seek(pos)
+    }
+}
+
+/// `fail_on` 回目の `write` を、ディスクの空き不足のエラーにする出力。
+struct FailingWriter {
+    inner: Box<dyn Write + Send>,
+    writes: usize,
+    fail_on: usize,
+}
+
+impl Write for FailingWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.writes += 1;
+        if self.writes == self.fail_on {
+            return Err(io::Error::from(io::ErrorKind::StorageFull));
+        }
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+type StampHook = Box<dyn Fn(usize) -> Option<io::Result<FileStamp>> + Send + Sync>;
+type RenameHook = Box<dyn Fn(usize, &Path, &Path) -> io::Result<()> + Send + Sync>;
+
+/// 個々の操作だけを差し替えられる偽のファイル操作 (差し替えていない操作は実際のファイルシステム)。
+#[derive(Default)]
+struct TestFs {
+    /// `metadata` の 0 始まりの呼び出し番号を受け取り、`Some` なら結果を差し替える。
+    stamp_hook: Option<StampHook>,
+    open_error: Option<io::ErrorKind>,
+    /// (読める最大のバイト数、その後に返すエラーの種類)
+    read_fail_after: Option<(u64, io::ErrorKind)>,
+    create_dir_error: bool,
+    /// 一時ファイルへの `write` の呼び出しのうち、この番号 (1 始まり) のものを失敗させる。
+    fail_write_number: Option<usize>,
+    /// `rename` の 0 始まりの呼び出し番号と引数を受け取り、結果を返す。
+    rename_hook: Option<RenameHook>,
+    remove_error: bool,
+    map_error: bool,
+    metadata_calls: AtomicUsize,
+    rename_calls: AtomicUsize,
+    tmp_paths: Mutex<Vec<PathBuf>>,
+}
+
+impl FileOps for TestFs {
+    fn open_read(&self, path: &Path) -> io::Result<Box<dyn ReadSeek + Send>> {
+        if let Some(kind) = self.open_error {
+            return Err(io::Error::from(kind));
+        }
+        let real = RealFileOps.open_read(path)?;
+        match self.read_fail_after {
+            Some((remaining, kind)) => Ok(Box::new(FailingReader {
+                inner: real,
+                remaining,
+                kind,
+            })),
+            None => Ok(real),
+        }
+    }
+
+    fn metadata(&self, path: &Path) -> io::Result<FileStamp> {
+        let index = self.metadata_calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(hook) = &self.stamp_hook
+            && let Some(result) = hook(index)
+        {
+            return result;
+        }
+        RealFileOps.metadata(path)
+    }
+
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        if self.create_dir_error {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        }
+        RealFileOps.create_dir_all(path)
+    }
+
+    fn create_new(&self, path: &Path) -> io::Result<Box<dyn Write + Send>> {
+        self.tmp_paths.lock().unwrap().push(path.to_path_buf());
+        let real = RealFileOps.create_new(path)?;
+        match self.fail_write_number {
+            Some(fail_on) => Ok(Box::new(FailingWriter {
+                inner: real,
+                writes: 0,
+                fail_on,
+            })),
+            None => Ok(real),
+        }
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let index = self.rename_calls.fetch_add(1, Ordering::SeqCst);
+        match &self.rename_hook {
+            Some(hook) => hook(index, from, to),
+            None => RealFileOps.rename(from, to),
+        }
+    }
+
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        if self.remove_error {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        }
+        RealFileOps.remove_file(path)
+    }
+
+    fn map(&self, path: &Path) -> io::Result<PcmMap> {
+        if self.map_error {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        }
+        RealFileOps.map(path)
+    }
+}
+
+// ---- 場面の準備 ----
+
+/// 元ファイルを置く `src` と、キャッシュフォルダ `cache` (最初は存在しない) を持つ一時フォルダ。
+struct Fixture {
+    tmp: TempDir,
+}
+
+impl Fixture {
+    fn new(label: &str) -> Fixture {
+        let fixture = Fixture {
+            tmp: TempDir::new(label),
+        };
+        std::fs::create_dir_all(fixture.src_dir()).unwrap();
+        fixture
+    }
+
+    fn src_dir(&self) -> PathBuf {
+        self.tmp.path().join("src")
+    }
+
+    fn cache_dir(&self) -> PathBuf {
+        self.tmp.path().join("cache")
+    }
+
+    fn pcm_dir(&self) -> PathBuf {
+        self.cache_dir().join("pcm")
+    }
+
+    fn write(&self, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.src_dir().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    fn request(&self, path: &Path, job_id: u64) -> LoadRequest {
+        LoadRequest {
+            path: path.to_path_buf(),
+            cache_dir: self.cache_dir(),
+            job_id,
+        }
+    }
+
+    /// `pcm` フォルダにあるファイル名 (昇順)。 フォルダがなければ空。
+    fn pcm_files(&self) -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir(self.pcm_dir()) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = entries
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn tmp_files(&self) -> Vec<String> {
+        self.pcm_files()
+            .into_iter()
+            .filter(|n| n.ends_with(".pcm.tmp"))
+            .collect()
+    }
+
+    /// `pcm\<ハッシュ>.pcm` に `bytes` を置く。
+    fn place_pcm(&self, hash_hex: &str, bytes: &[u8]) {
+        std::fs::create_dir_all(self.pcm_dir()).unwrap();
+        std::fs::write(self.pcm_dir().join(format!("{hash_hex}.pcm")), bytes).unwrap();
+    }
+
+    fn read_pcm(&self, hash_hex: &str) -> Vec<u8> {
+        std::fs::read(self.pcm_dir().join(format!("{hash_hex}.pcm"))).unwrap()
+    }
+}
+
+fn real_env() -> LoadEnv {
+    LoadEnv {
+        fs: Arc::new(RealFileOps),
+        decoder: Arc::new(DefaultDecoder),
+    }
+}
+
+fn env_with_fs(fs: Arc<TestFs>) -> LoadEnv {
+    LoadEnv {
+        fs,
+        decoder: Arc::new(DefaultDecoder),
+    }
+}
+
+fn env_with_decoder(decoder: Arc<dyn Decoder>) -> LoadEnv {
+    LoadEnv {
+        fs: Arc::new(RealFileOps),
+        decoder,
+    }
+}
+
+fn load(fx: &Fixture, path: &Path, env: &LoadEnv) -> Result<LoadOutcome, LoadError> {
+    load_source(&fx.request(path, 1), env, &Recorder::new())
+}
+
+struct Loaded {
+    info: Source,
+    pcm: PcmMap,
+    decoded: bool,
+}
+
+fn expect_loaded(result: Result<LoadOutcome, LoadError>) -> Loaded {
+    assert!(
+        matches!(result, Ok(LoadOutcome::Loaded { .. })),
+        "Loaded を期待したが {result:?}"
+    );
+    match result {
+        Ok(LoadOutcome::Loaded { info, pcm, decoded }) => Loaded { info, pcm, decoded },
+        _ => unreachable!("直前の assert で Loaded と確かめた"),
+    }
+}
+
+fn error_of(result: &Result<LoadOutcome, LoadError>) -> Option<&LoadError> {
+    result.as_ref().err()
+}
+
+fn is_cancelled(result: &Result<LoadOutcome, LoadError>) -> bool {
+    matches!(result, Ok(LoadOutcome::Cancelled))
+}
+
+fn decode_failed(file_name: &str) -> LoadError {
+    LoadError::DecodeFailed {
+        file_name: file_name.to_string(),
+    }
+}
+
+/// 末尾に `\` を付けた、キャッシュフォルダの下の `pcm` フォルダ。
+fn pcm_dir_for_error(fx: &Fixture) -> PathBuf {
+    PathBuf::from(format!("{}\\pcm\\", fx.cache_dir().display()))
+}
+
+fn cache_write_failed(fx: &Fixture, file_name: &str) -> LoadError {
+    LoadError::CacheWriteFailed {
+        file_name: file_name.to_string(),
+        pcm_dir: pcm_dir_for_error(fx),
+    }
+}
+
+/// 手で組み立てた有効な `.pcm` (モノラル、44100 Hz、サンプル `[0.25]`)。 L14 とは別の内容。
+fn other_valid_pcm() -> Vec<u8> {
+    let mut bytes = b"VOXPCM01".to_vec();
+    bytes.extend_from_slice(&44100u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&1u64.to_le_bytes());
+    bytes.extend_from_slice(&0u64.to_le_bytes());
+    bytes.extend_from_slice(&0.25f32.to_le_bytes());
+    bytes
+}
+
+/// L23 (a): 先頭 8 バイトを `VOXPCM02` にした L14 のバイト列。
+fn broken_pcm() -> Vec<u8> {
+    let mut bytes = L14_BYTES.to_vec();
+    bytes[7] = b'2';
+    bytes
+}
+
+// ---- L10・L11・L14 ----
+
+#[test]
+fn l10_loading_does_not_change_the_source_file() {
+    let fx = Fixture::new("l10");
+    let path = fx.write("sine.wav", &l1_wav());
+    let bytes_before = std::fs::read(&path).unwrap();
+    let modified_before = std::fs::metadata(&path).unwrap().modified().unwrap();
+
+    let result = load(&fx, &path, &real_env());
+    assert!(
+        matches!(result, Ok(LoadOutcome::Loaded { .. })),
+        "{result:?}"
+    );
+
+    assert_eq!(std::fs::read(&path).unwrap(), bytes_before);
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().modified().unwrap(),
+        modified_before
+    );
+}
+
+#[test]
+fn l11_hash_of_zero_bytes_is_the_known_blake3_value() {
+    let hash = hash_reader(&mut Cursor::new(Vec::<u8>::new()), 0, &Recorder::new())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        hash.to_string(),
+        "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
+    );
+}
+
+#[test]
+fn l11_hash_of_a_zero_length_stream_reports_finite_progress_ending_at_1() {
+    let recorder = Recorder::new();
+    hash_reader(&mut Cursor::new(Vec::<u8>::new()), 0, &recorder)
+        .unwrap()
+        .unwrap();
+    let fractions = recorder.fractions(Stage::Hash);
+    assert!(!fractions.is_empty());
+    assert!(fractions.iter().all(|f| f.is_finite()));
+    assert_eq!(fractions.first(), Some(&0.0));
+    assert_eq!(fractions.last(), Some(&1.0));
+}
+
+#[test]
+fn hash_matches_blake3_over_several_chunks_and_progress_never_decreases() {
+    let data: Vec<u8> = (0..600_000u32).map(|i| (i % 251) as u8).collect();
+    let recorder = Recorder::new();
+    let hash = hash_reader(&mut Cursor::new(data.clone()), data.len() as u64, &recorder)
+        .unwrap()
+        .unwrap();
+    assert_eq!(hash.to_string(), blake3_hex(&data));
+
+    let fractions = recorder.fractions(Stage::Hash);
+    assert!(fractions.len() >= 3, "{fractions:?}");
+    assert_eq!(fractions.first(), Some(&0.0));
+    assert_eq!(fractions.last(), Some(&1.0));
+    assert!(fractions.windows(2).all(|w| w[0] <= w[1]), "{fractions:?}");
+    assert!(fractions.iter().all(|f| (0.0..=1.0).contains(f)));
+}
+
+#[test]
+fn hash_stops_with_none_when_the_observer_cancels() {
+    let data = vec![7u8; 600_000];
+    let recorder = Recorder::cancel_at(Stage::Hash, 0.4);
+    let result = hash_reader(&mut Cursor::new(data.clone()), data.len() as u64, &recorder).unwrap();
+    assert_eq!(result, None);
+    // 最後の通知 (1.0) まで進んでいない
+    assert_eq!(
+        recorder.fractions(Stage::Hash).last().map(|f| *f < 1.0),
+        Some(true)
+    );
+}
+
+#[test]
+fn l14_loaded_file_is_written_to_pcm_dir_with_the_documented_bytes() {
+    let fx = Fixture::new("l14");
+    let l1 = l1_wav();
+    let path = fx.write("sine.wav", &l1);
+    let expected_hash = blake3_hex(&l1);
+
+    let loaded = expect_loaded(load(&fx, &path, &real_env()));
+
+    assert_eq!(fx.pcm_files(), [format!("{expected_hash}.pcm")]);
+    assert_eq!(fx.read_pcm(&expected_hash), L14_BYTES);
+    assert_eq!(loaded.info.hash.to_string(), expected_hash);
+    assert_eq!(loaded.info.path, path);
+    assert_eq!(loaded.info.sample_rate, 44100);
+    assert_eq!(loaded.info.channels, 1);
+    assert_eq!(loaded.info.frames, 4);
+    assert!(loaded.decoded);
+    assert_eq!(loaded.pcm.samples(), L1_EXPECTED);
+    assert_eq!(loaded.pcm.sample_rate(), 44100);
+    assert_eq!(loaded.pcm.channels(), 1);
+    assert_eq!(loaded.pcm.frames(), 4);
+}
+
+#[test]
+fn l14_header_frame_count_is_patched_after_decoding_many_chunks() {
+    let fx = Fixture::new("l14-many");
+    let samples: Vec<i16> = (0..10_000).map(|i| (i % 2000) as i16).collect();
+    let bytes = wav(fmt_plain(1, 1, 44100, 16), le_i16(&samples));
+    let path = fx.write("long.wav", &bytes);
+    let hash = blake3_hex(&bytes);
+
+    let loaded = expect_loaded(load(&fx, &path, &real_env()));
+
+    let cache = fx.read_pcm(&hash);
+    assert_eq!(cache.len(), 32 + 10_000 * 4);
+    // フレーム数 10000 = 0x2710 (u64 のリトルエンディアン)
+    assert_eq!(&cache[16..24], &[0x10, 0x27, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(loaded.info.frames, 10_000);
+    assert_eq!(loaded.pcm.samples().len(), 10_000);
+    // 16 bit の 1999 は 1999 ÷ 32768
+    assert_eq!(loaded.pcm.samples()[1999], 0.061004638671875);
+    assert_eq!(loaded.pcm.samples()[2000], 0.0);
+}
+
+#[test]
+fn stereo_samples_are_interleaved_and_the_frame_count_is_per_channel() {
+    let fx = Fixture::new("stereo");
+    let bytes = wav(
+        fmt_plain(1, 2, 48000, 16),
+        le_i16(&[16384, -16384, 8192, 0]),
+    );
+    let path = fx.write("st.wav", &bytes);
+
+    let loaded = expect_loaded(load(&fx, &path, &real_env()));
+
+    assert_eq!(loaded.info.channels, 2);
+    assert_eq!(loaded.info.frames, 2);
+    assert_eq!(loaded.pcm.samples(), [0.5, -0.5, 0.25, 0.0]);
+    assert_eq!(fx.read_pcm(&blake3_hex(&bytes)).len(), 32 + 2 * 2 * 4);
+}
+
+// ---- 読み込めない入力 (エラーの種類と優先順位) ----
+
+#[test]
+fn l30_zero_byte_file_is_decode_failed_without_panic_and_leaves_no_temp_file() {
+    let fx = Fixture::new("l30");
+    let path = fx.write("zero.wav", &[]);
+    let recorder = Recorder::new();
+
+    let result = load_source(&fx.request(&path, 1), &real_env(), &recorder);
+
+    assert_eq!(error_of(&result), Some(&decode_failed("zero.wav")));
+    assert!(fx.tmp_files().is_empty());
+    // 0 バイトでも進捗は有限の値で、0 で割らない
+    assert!(recorder.calls().iter().all(|(_, f)| f.is_finite()));
+}
+
+#[test]
+fn not_found_file_is_not_found_with_the_given_path() {
+    let fx = Fixture::new("not-found");
+    let path = fx.src_dir().join("missing.wav");
+
+    let result = load(&fx, &path, &real_env());
+
+    assert_eq!(error_of(&result), Some(&LoadError::NotFound { path }));
+    assert!(fx.pcm_files().is_empty());
+}
+
+#[test]
+fn unreadable_file_is_read_failed_when_opening_fails() {
+    let fx = Fixture::new("open-denied");
+    let path = fx.write("sine.wav", &l1_wav());
+    let fs = Arc::new(TestFs {
+        open_error: Some(io::ErrorKind::PermissionDenied),
+        ..TestFs::default()
+    });
+
+    let result = load(&fx, &path, &env_with_fs(fs));
+
+    assert_eq!(error_of(&result), Some(&LoadError::ReadFailed { path }));
+}
+
+#[test]
+fn open_not_found_is_not_found_even_if_the_file_existed_a_moment_ago() {
+    let fx = Fixture::new("open-notfound");
+    let path = fx.write("sine.wav", &l1_wav());
+    let fs = Arc::new(TestFs {
+        open_error: Some(io::ErrorKind::NotFound),
+        ..TestFs::default()
+    });
+
+    let result = load(&fx, &path, &env_with_fs(fs));
+
+    assert_eq!(error_of(&result), Some(&LoadError::NotFound { path }));
+}
+
+#[test]
+fn reading_the_stamp_before_hashing_fails_with_read_failed_or_not_found() {
+    let fx = Fixture::new("stamp-first");
+    let path = fx.write("sine.wav", &l1_wav());
+    let denied = Arc::new(TestFs {
+        stamp_hook: Some(Box::new(|_| {
+            Some(Err(io::Error::from(io::ErrorKind::PermissionDenied)))
+        })),
+        ..TestFs::default()
+    });
+    let result = load(&fx, &path, &env_with_fs(denied));
+    assert_eq!(
+        error_of(&result),
+        Some(&LoadError::ReadFailed { path: path.clone() })
+    );
+
+    let gone = Arc::new(TestFs {
+        stamp_hook: Some(Box::new(|_| {
+            Some(Err(io::Error::from(io::ErrorKind::NotFound)))
+        })),
+        ..TestFs::default()
+    });
+    let result = load(&fx, &path, &env_with_fs(gone));
+    assert_eq!(error_of(&result), Some(&LoadError::NotFound { path }));
+}
+
+#[test]
+fn read_error_in_the_middle_of_hashing_is_read_failed_or_not_found() {
+    let fx = Fixture::new("hash-read-error");
+    let path = fx.write("sine.wav", &l1_wav());
+    let denied = Arc::new(TestFs {
+        read_fail_after: Some((10, io::ErrorKind::PermissionDenied)),
+        ..TestFs::default()
+    });
+    let result = load(&fx, &path, &env_with_fs(denied));
+    assert_eq!(
+        error_of(&result),
+        Some(&LoadError::ReadFailed { path: path.clone() })
+    );
+    assert!(fx.pcm_files().is_empty());
+
+    let gone = Arc::new(TestFs {
+        read_fail_after: Some((10, io::ErrorKind::NotFound)),
+        ..TestFs::default()
+    });
+    let result = load(&fx, &path, &env_with_fs(gone));
+    assert_eq!(error_of(&result), Some(&LoadError::NotFound { path }));
+}
+
+#[test]
+fn l5_and_l7_sample_rate_boundaries_are_checked_on_both_sides() {
+    let fx = Fixture::new("rate-bounds");
+    let rates: [(u32, Option<u32>); 4] = [
+        (7999, Some(7999)),
+        (8000, None),
+        (384000, None),
+        (384001, Some(384001)),
+    ];
+    for (rate, rejected) in rates {
+        let path = fx.write("r.wav", &wav(fmt_plain(1, 1, rate, 16), le_i16(&[1])));
+        let result = load(&fx, &path, &real_env());
+        match rejected {
+            Some(sample_rate) => assert_eq!(
+                error_of(&result),
+                Some(&LoadError::UnsupportedSampleRate {
+                    file_name: "r.wav".to_string(),
+                    sample_rate
+                }),
+                "rate {rate}"
+            ),
+            None => {
+                let loaded = expect_loaded(result);
+                assert_eq!(loaded.info.sample_rate, rate);
+            }
+        }
+    }
+}
+
+#[test]
+fn l8_and_l9_stereo_loads_and_three_channels_are_rejected() {
+    let fx = Fixture::new("channels");
+    let stereo = fx.write("st.wav", &wav(fmt_plain(1, 2, 44100, 16), le_i16(&[1, 2])));
+    assert_eq!(
+        expect_loaded(load(&fx, &stereo, &real_env())).info.channels,
+        2
+    );
+
+    let tri = fx.write(
+        "tri.wav",
+        &wav(fmt_plain(1, 3, 44100, 16), le_i16(&[1, 2, 3])),
+    );
+    let result = load(&fx, &tri, &real_env());
+    assert_eq!(
+        error_of(&result),
+        Some(&LoadError::UnsupportedChannels {
+            file_name: "tri.wav".to_string(),
+            channels: 3
+        })
+    );
+}
+
+#[test]
+fn l19_zero_frames_is_decode_failed_and_one_frame_loads() {
+    let fx = Fixture::new("l19");
+    let empty = fx.write("empty.wav", &wav(fmt_plain(1, 1, 44100, 16), Vec::new()));
+    let result = load(&fx, &empty, &real_env());
+    assert_eq!(error_of(&result), Some(&decode_failed("empty.wav")));
+    assert!(fx.tmp_files().is_empty());
+    assert!(!fx.pcm_files().iter().any(|n| n.ends_with(".pcm")));
+
+    let one = fx.write("one.wav", &wav(fmt_plain(1, 1, 8000, 16), le_i16(&[1])));
+    assert_eq!(expect_loaded(load(&fx, &one, &real_env())).info.frames, 1);
+}
+
+#[test]
+fn l20_unsupported_sample_formats_are_decode_failed() {
+    let fx = Fixture::new("l20");
+    let cases: [(&str, Vec<u8>); 3] = [
+        ("u8.wav", wav(fmt_plain(1, 1, 44100, 8), vec![0x80])),
+        ("i32.wav", wav(fmt_plain(1, 1, 44100, 32), le_i32(&[1]))),
+        (
+            "f64.wav",
+            wav(fmt_plain(3, 1, 44100, 64), 1.0f64.to_le_bytes().to_vec()),
+        ),
+    ];
+    for (name, bytes) in cases {
+        let path = fx.write(name, &bytes);
+        let result = load(&fx, &path, &real_env());
+        assert_eq!(error_of(&result), Some(&decode_failed(name)), "{name}");
+    }
+}
+
+#[test]
+fn l31_error_priority_between_format_channels_rate_and_frame_count() {
+    let fx = Fixture::new("l31");
+    let cases: Vec<(&str, Vec<u8>, LoadError)> = vec![
+        (
+            "ch0.wav",
+            wav(fmt_plain(1, 0, 44100, 16), le_i16(&[1])),
+            decode_failed("ch0.wav"),
+        ),
+        (
+            "tri7999.wav",
+            wav(fmt_plain(1, 3, 7999, 16), le_i16(&[0, 0, 0])),
+            LoadError::UnsupportedChannels {
+                file_name: "tri7999.wav".to_string(),
+                channels: 3,
+            },
+        ),
+        (
+            "tri0.wav",
+            wav(fmt_plain(1, 3, 44100, 16), Vec::new()),
+            LoadError::UnsupportedChannels {
+                file_name: "tri0.wav".to_string(),
+                channels: 3,
+            },
+        ),
+        (
+            "st7999.wav",
+            wav(fmt_plain(1, 2, 7999, 16), le_i16(&[0, 0])),
+            LoadError::UnsupportedSampleRate {
+                file_name: "st7999.wav".to_string(),
+                sample_rate: 7999,
+            },
+        ),
+        (
+            "u8tri.wav",
+            wav(fmt_plain(1, 3, 44100, 8), vec![0x80; 3]),
+            decode_failed("u8tri.wav"),
+        ),
+        (
+            "st7999e.wav",
+            wav(fmt_plain(1, 2, 7999, 16), Vec::new()),
+            LoadError::UnsupportedSampleRate {
+                file_name: "st7999e.wav".to_string(),
+                sample_rate: 7999,
+            },
+        ),
+    ];
+    for (name, bytes, expected) in cases {
+        let path = fx.write(name, &bytes);
+        let result = load(&fx, &path, &real_env());
+        assert_eq!(error_of(&result), Some(&expected), "{name}");
+        assert!(fx.tmp_files().is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn format_errors_take_priority_over_a_cache_folder_that_cannot_be_created() {
+    let fx = Fixture::new("priority-folder");
+    let path = fx.write(
+        "st7999.wav",
+        &wav(fmt_plain(1, 2, 7999, 16), le_i16(&[0, 0])),
+    );
+    let fs = Arc::new(TestFs {
+        create_dir_error: true,
+        ..TestFs::default()
+    });
+
+    let result = load(&fx, &path, &env_with_fs(fs));
+
+    assert_eq!(
+        error_of(&result),
+        Some(&LoadError::UnsupportedSampleRate {
+            file_name: "st7999.wav".to_string(),
+            sample_rate: 7999
+        })
+    );
+}
+
+// ---- デコードの途中のエラー ----
+
+#[test]
+fn l25_decoder_error_on_the_second_packet_is_decode_failed_and_leaves_no_files() {
+    let fx = Fixture::new("l25");
+    let path = fx.write("bad.wav", &l1_wav());
+    let decoder = FnDecoder(|sink: &mut dyn DecodeSink| {
+        sink.format(AudioFormat {
+            sample_rate: 44100,
+            channels: 1,
+        })?;
+        sink.samples(&[0.0, 0.5], 46)?;
+        Err(DecodeError::Corrupt)
+    });
+
+    let result = load(&fx, &path, &env_with_decoder(Arc::new(decoder)));
+
+    assert_eq!(error_of(&result), Some(&decode_failed("bad.wav")));
+    let files = fx.pcm_files();
+    assert!(
+        !files
+            .iter()
+            .any(|n| n.ends_with(".pcm") || n.ends_with(".pcm.tmp")),
+        "{files:?}"
+    );
+}
+
+#[test]
+fn read_errors_and_unsupported_formats_during_decoding_are_decode_failed() {
+    let fx = Fixture::new("decode-errors");
+    let path = fx.write("x.wav", &l1_wav());
+    let io_error = FnDecoder(|_sink: &mut dyn DecodeSink| {
+        Err(DecodeError::Io(io::Error::from(
+            io::ErrorKind::PermissionDenied,
+        )))
+    });
+    let result = load(&fx, &path, &env_with_decoder(Arc::new(io_error)));
+    assert_eq!(error_of(&result), Some(&decode_failed("x.wav")));
+
+    let unsupported = FnDecoder(|_sink: &mut dyn DecodeSink| Err(DecodeError::Unsupported));
+    let result = load(&fx, &path, &env_with_decoder(Arc::new(unsupported)));
+    assert_eq!(error_of(&result), Some(&decode_failed("x.wav")));
+    assert!(fx.tmp_files().is_empty());
+}
+
+#[test]
+fn an_error_recorded_by_the_sink_wins_over_the_decoders_own_error() {
+    let fx = Fixture::new("sink-wins");
+    let path = fx.write("x.wav", &l1_wav());
+    // デコーダーが sink のエラーを握りつぶして別のエラーを返しても、最初に起きた形式のエラーを出す
+    let decoder = FnDecoder(|sink: &mut dyn DecodeSink| {
+        let _ = sink.format(AudioFormat {
+            sample_rate: 7999,
+            channels: 1,
+        });
+        Err(DecodeError::Corrupt)
+    });
+
+    let result = load(&fx, &path, &env_with_decoder(Arc::new(decoder)));
+
+    assert_eq!(
+        error_of(&result),
+        Some(&LoadError::UnsupportedSampleRate {
+            file_name: "x.wav".to_string(),
+            sample_rate: 7999
+        })
+    );
+}
+
+#[test]
+fn a_sample_count_that_is_not_a_multiple_of_the_channel_count_is_decode_failed() {
+    let fx = Fixture::new("odd-samples");
+    let path = fx.write("odd.wav", &l1_wav());
+    let decoder = FnDecoder(|sink: &mut dyn DecodeSink| {
+        let format = AudioFormat {
+            sample_rate: 44100,
+            channels: 2,
+        };
+        sink.format(format)?;
+        sink.samples(&[0.0, 0.1, 0.2], 46)?;
+        Ok(format)
+    });
+
+    let result = load(&fx, &path, &env_with_decoder(Arc::new(decoder)));
+
+    assert_eq!(error_of(&result), Some(&decode_failed("odd.wav")));
+    assert!(fx.tmp_files().is_empty());
+}
+
+// ---- L26・L34: キャッシュファイルを書けない ----
+
+#[test]
+fn l26_failure_of_the_second_write_is_cache_write_failed_and_leaves_no_files() {
+    let fx = Fixture::new("l26");
+    let path = fx.write("sine.wav", &l1_wav());
+    let fs = Arc::new(TestFs {
+        fail_write_number: Some(2),
+        ..TestFs::default()
+    });
+
+    let result = load(&fx, &path, &env_with_fs(fs));
+
+    assert_eq!(
+        error_of(&result),
+        Some(&cache_write_failed(&fx, "sine.wav"))
+    );
+    let files = fx.pcm_files();
+    assert!(
+        !files
+            .iter()
+            .any(|n| n.ends_with(".pcm") || n.ends_with(".pcm.tmp")),
+        "{files:?}"
+    );
+}
+
+#[test]
+fn l26_failure_of_the_first_write_which_is_the_header_is_also_cache_write_failed() {
+    let fx = Fixture::new("l26-first");
+    let path = fx.write("sine.wav", &l1_wav());
+    let fs = Arc::new(TestFs {
+        fail_write_number: Some(1),
+        ..TestFs::default()
+    });
+
+    let result = load(&fx, &path, &env_with_fs(fs));
+
+    assert_eq!(
+        error_of(&result),
+        Some(&cache_write_failed(&fx, "sine.wav"))
+    );
+    assert!(fx.tmp_files().is_empty());
+}
+
+#[test]
+fn l26_header_is_the_first_write_and_the_samples_follow_in_the_second() {
+    // 3 回目の書き込みを失敗させても、L1 は書き込みが 2 回だけなので成功する (境界の反対側)
+    let fx = Fixture::new("l26-third");
+    let path = fx.write("sine.wav", &l1_wav());
+    let fs = Arc::new(TestFs {
+        fail_write_number: Some(3),
+        ..TestFs::default()
+    });
+
+    let loaded = expect_loaded(load(&fx, &path, &env_with_fs(fs)));
+
+    assert_eq!(loaded.pcm.samples(), L1_EXPECTED);
+}
+
+#[test]
+fn l34_pcm_folder_creation_failure_is_cache_write_failed() {
+    let fx = Fixture::new("l34a");
+    let path = fx.write("sine.wav", &l1_wav());
+    let fs = Arc::new(TestFs {
+        create_dir_error: true,
+        ..TestFs::default()
+    });
+
+    let result = load(&fx, &path, &env_with_fs(fs));
+
+    assert_eq!(
+        error_of(&result),
+        Some(&cache_write_failed(&fx, "sine.wav"))
+    );
+    assert!(fx.tmp_files().is_empty());
+}
+
+#[test]
+fn l34_memory_map_failure_is_cache_write_failed_and_keeps_the_renamed_pcm() {
+    let fx = Fixture::new("l34b");
+    let l1 = l1_wav();
+    let path = fx.write("sine.wav", &l1);
+    let fs = Arc::new(TestFs {
+        map_error: true,
+        ..TestFs::default()
+    });
+
+    let result = load(&fx, &path, &env_with_fs(fs));
+
+    assert_eq!(
+        error_of(&result),
+        Some(&cache_write_failed(&fx, "sine.wav"))
+    );
+    assert!(fx.tmp_files().is_empty());
+    // リネーム済みの .pcm は消さない
+    assert_eq!(fx.pcm_files(), [format!("{}.pcm", blake3_hex(&l1))]);
+}
+
+#[test]
+fn nested_cache_folders_are_created_when_missing() {
+    let fx = Fixture::new("nested-cache");
+    let path = fx.write("sine.wav", &l1_wav());
+    let nested = fx.tmp.path().join("a").join("b").join("cache");
+    let request = LoadRequest {
+        path,
+        cache_dir: nested.clone(),
+        job_id: 1,
+    };
+
+    let result = load_source(&request, &real_env(), &Recorder::new());
+
+    assert!(
+        matches!(result, Ok(LoadOutcome::Loaded { .. })),
+        "{result:?}"
+    );
+    assert!(
+        nested
+            .join("pcm")
+            .join(format!("{}.pcm", blake3_hex(&l1_wav())))
+            .is_file()
+    );
+}
+
+#[test]
+fn the_error_value_pcm_dir_is_absolute_and_ends_with_a_backslash() {
+    let fx = Fixture::new("abs-pcm-dir");
+    let path = fx.write("sine.wav", &l1_wav());
+    // 相対パスのキャッシュフォルダでも、エラーに持たせるフォルダは絶対パス
+    let relative = PathBuf::from("utattemix-relative-cache-test");
+    let fs = Arc::new(TestFs {
+        create_dir_error: true,
+        ..TestFs::default()
+    });
+    let request = LoadRequest {
+        path,
+        cache_dir: relative.clone(),
+        job_id: 1,
+    };
+
+    let result = load_source(&request, &env_with_fs(fs), &Recorder::new());
+
+    let Some(LoadError::CacheWriteFailed { pcm_dir, .. }) = error_of(&result) else {
+        panic!("CacheWriteFailed を期待したが {result:?}");
+    };
+    assert!(pcm_dir.is_absolute(), "{pcm_dir:?}");
+    assert!(
+        pcm_dir.to_string_lossy().ends_with("\\pcm\\"),
+        "{pcm_dir:?}"
+    );
+    assert!(
+        pcm_dir
+            .to_string_lossy()
+            .contains("utattemix-relative-cache-test"),
+        "{pcm_dir:?}"
+    );
+}
+
+// ---- L35: 読み込みの間に元ファイルが変わった ----
+
+fn stamp_with(path: &Path, change: fn(FileStamp) -> FileStamp) -> Arc<TestFs> {
+    let real = RealFileOps.metadata(path).unwrap();
+    Arc::new(TestFs {
+        stamp_hook: Some(Box::new(move |index| {
+            (index == 1).then(|| Ok(change(real)))
+        })),
+        ..TestFs::default()
+    })
+}
+
+#[test]
+fn l35_a_changed_modified_time_after_decoding_is_read_failed() {
+    let fx = Fixture::new("l35a");
+    let path = fx.write("sine.wav", &l1_wav());
+    let fs = stamp_with(&path, |s| FileStamp {
+        modified: s.modified + Duration::from_secs(1),
+        ..s
+    });
+
+    let result = load(&fx, &path, &env_with_fs(fs.clone()));
+
+    assert_eq!(error_of(&result), Some(&LoadError::ReadFailed { path }));
+    assert_eq!(fs.metadata_calls.load(Ordering::SeqCst), 2);
+    let files = fx.pcm_files();
+    assert!(
+        !files
+            .iter()
+            .any(|n| n.ends_with(".pcm") || n.ends_with(".pcm.tmp")),
+        "{files:?}"
+    );
+}
+
+#[test]
+fn l35_a_changed_length_after_decoding_is_read_failed() {
+    let fx = Fixture::new("l35b");
+    let path = fx.write("sine.wav", &l1_wav());
+    let fs = stamp_with(&path, |s| FileStamp {
+        len: s.len + 1,
+        ..s
+    });
+
+    let result = load(&fx, &path, &env_with_fs(fs));
+
+    assert_eq!(error_of(&result), Some(&LoadError::ReadFailed { path }));
+    let files = fx.pcm_files();
+    assert!(
+        !files
+            .iter()
+            .any(|n| n.ends_with(".pcm") || n.ends_with(".pcm.tmp")),
+        "{files:?}"
+    );
+}
+
+#[test]
+fn l35_an_unchanged_stamp_loads_and_reads_it_exactly_twice() {
+    let fx = Fixture::new("l35c");
+    let path = fx.write("sine.wav", &l1_wav());
+    let fs = stamp_with(&path, |s| s);
+
+    let loaded = expect_loaded(load(&fx, &path, &env_with_fs(fs.clone())));
+
+    assert_eq!(loaded.pcm.samples(), L1_EXPECTED);
+    assert_eq!(fs.metadata_calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn l35_failing_to_read_the_stamp_after_decoding_is_read_failed() {
+    let fx = Fixture::new("l35d");
+    let path = fx.write("sine.wav", &l1_wav());
+    let fs = Arc::new(TestFs {
+        stamp_hook: Some(Box::new(|index| {
+            (index == 1).then(|| Err(io::Error::from(io::ErrorKind::NotFound)))
+        })),
+        ..TestFs::default()
+    });
+
+    let result = load(&fx, &path, &env_with_fs(fs));
+
+    // 「読めなければ」は NotFound でも「ファイルを読み取れない」
+    assert_eq!(error_of(&result), Some(&LoadError::ReadFailed { path }));
+    assert!(fx.tmp_files().is_empty());
+}
+
+// ---- 既存の .pcm (L23・L27) ----
+
+#[test]
+fn l23_a_valid_existing_pcm_is_used_without_decoding() {
+    let fx = Fixture::new("l23c");
+    let l1 = l1_wav();
+    let path = fx.write("sine.wav", &l1);
+    let hash = blake3_hex(&l1);
+    fx.place_pcm(&hash, &L14_BYTES);
+    let decoder = CountingDecoder::new();
+    let fs = Arc::new(TestFs::default());
+    let env = LoadEnv {
+        fs: fs.clone(),
+        decoder: decoder.clone(),
+    };
+    let recorder = Recorder::new();
+
+    let loaded = expect_loaded(load_source(&fx.request(&path, 1), &env, &recorder));
+
+    assert_eq!(decoder.count(), 0);
+    assert!(!loaded.decoded);
+    assert_eq!(loaded.info.hash.to_string(), hash);
+    assert_eq!(loaded.pcm.samples(), L1_EXPECTED);
+    assert_eq!(fx.read_pcm(&hash), L14_BYTES);
+    assert!(fx.tmp_files().is_empty());
+    // 元ファイルの変更の確かめはデコードしたときだけ
+    assert_eq!(fs.metadata_calls.load(Ordering::SeqCst), 1);
+    // デコードを飛ばした時点でデコードの段階は 1
+    assert_eq!(recorder.fractions(Stage::Decode), [1.0]);
+}
+
+#[test]
+fn l23_a_wrong_version_or_a_truncated_pcm_is_replaced_by_decoding_again() {
+    let truncated: Vec<u8> = L14_BYTES[..44].to_vec();
+    for (label, existing) in [("a", broken_pcm()), ("b", truncated)] {
+        let fx = Fixture::new(&format!("l23-{label}"));
+        let l1 = l1_wav();
+        let path = fx.write("sine.wav", &l1);
+        let hash = blake3_hex(&l1);
+        fx.place_pcm(&hash, &existing);
+        let decoder = CountingDecoder::new();
+        let env = env_with_decoder(decoder.clone());
+
+        let loaded = expect_loaded(load(&fx, &path, &env));
+
+        assert_eq!(decoder.count(), 1, "{label}");
+        assert!(loaded.decoded, "{label}");
+        assert_eq!(fx.read_pcm(&hash), L14_BYTES, "{label}");
+        assert!(fx.tmp_files().is_empty(), "{label}");
+    }
+}
+
+#[test]
+fn l23_d_a_broken_pcm_that_cannot_be_removed_is_cache_write_failed() {
+    let fx = Fixture::new("l23d");
+    let l1 = l1_wav();
+    let path = fx.write("sine.wav", &l1);
+    fx.place_pcm(&blake3_hex(&l1), &broken_pcm());
+    let fs = Arc::new(TestFs {
+        remove_error: true,
+        ..TestFs::default()
+    });
+
+    let result = load(&fx, &path, &env_with_fs(fs));
+
+    assert_eq!(
+        error_of(&result),
+        Some(&cache_write_failed(&fx, "sine.wav"))
+    );
+    assert!(fx.tmp_files().is_empty());
+}
+
+/// L14 のバイト列を `change` で書き換え、`len` があればその長さに切り詰める。
+fn l27_pcm(change: impl FnOnce(&mut Vec<u8>), len: Option<usize>) -> Vec<u8> {
+    let mut bytes = L14_BYTES.to_vec();
+    change(&mut bytes);
+    if let Some(len) = len {
+        bytes.truncate(len);
+    }
+    bytes
+}
+
+#[test]
+fn l27_broken_existing_pcm_files_are_deleted_and_decoded_again() {
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("a channels 3", l27_pcm(|b| b[12] = 3, None)),
+        ("b channels 0", l27_pcm(|b| b[12] = 0, None)),
+        (
+            "c rate 7999",
+            l27_pcm(|b| b[8..12].copy_from_slice(&7999u32.to_le_bytes()), None),
+        ),
+        (
+            "d rate 384001",
+            l27_pcm(|b| b[8..12].copy_from_slice(&384001u32.to_le_bytes()), None),
+        ),
+        ("e frames 0", l27_pcm(|b| b[16] = 0, Some(32))),
+        ("f position 14", l27_pcm(|b| b[14] = 1, None)),
+        ("g position 31", l27_pcm(|b| b[31] = 1, None)),
+    ];
+    for (label, existing) in cases {
+        let fx = Fixture::new("l27-broken");
+        let l1 = l1_wav();
+        let path = fx.write("sine.wav", &l1);
+        let hash = blake3_hex(&l1);
+        fx.place_pcm(&hash, &existing);
+        let decoder = CountingDecoder::new();
+
+        let loaded = expect_loaded(load(&fx, &path, &env_with_decoder(decoder.clone())));
+
+        assert_eq!(decoder.count(), 1, "{label}");
+        assert!(loaded.decoded, "{label}");
+        assert_eq!(fx.read_pcm(&hash), L14_BYTES, "{label}");
+    }
+}
+
+#[test]
+fn l27_valid_existing_pcm_files_are_used_with_their_header_values() {
+    // (ラベル、既存の内容、サンプルレート、チャンネル数、フレーム数)
+    let cases: Vec<(&str, Vec<u8>, u32, u16, u64)> = vec![
+        (
+            "h rate 8000",
+            l27_pcm(|b| b[8..12].copy_from_slice(&8000u32.to_le_bytes()), None),
+            8000,
+            1,
+            4,
+        ),
+        (
+            "i rate 384000",
+            l27_pcm(|b| b[8..12].copy_from_slice(&384000u32.to_le_bytes()), None),
+            384000,
+            1,
+            4,
+        ),
+        (
+            "j stereo 2 frames",
+            l27_pcm(
+                |b| {
+                    b[12] = 2;
+                    b[16] = 2;
+                },
+                None,
+            ),
+            44100,
+            2,
+            2,
+        ),
+        ("k 1 frame", l27_pcm(|b| b[16] = 1, Some(36)), 44100, 1, 1),
+    ];
+    for (label, existing, sample_rate, channels, frames) in cases {
+        let fx = Fixture::new("l27-valid");
+        let l1 = l1_wav();
+        let path = fx.write("sine.wav", &l1);
+        let hash = blake3_hex(&l1);
+        fx.place_pcm(&hash, &existing);
+        let decoder = CountingDecoder::new();
+
+        let loaded = expect_loaded(load(&fx, &path, &env_with_decoder(decoder.clone())));
+
+        assert_eq!(decoder.count(), 0, "{label}");
+        assert!(!loaded.decoded, "{label}");
+        assert_eq!(loaded.info.sample_rate, sample_rate, "{label}");
+        assert_eq!(loaded.info.channels, channels, "{label}");
+        assert_eq!(loaded.info.frames, frames, "{label}");
+        assert_eq!(fx.read_pcm(&hash), existing, "{label}");
+    }
+}
+
+// ---- L18: リネームの失敗 ----
+
+/// 一時ファイル名が `<ハッシュ>.<このプロセスの ID>-<ジョブ ID>.pcm.tmp` の形であること。
+fn assert_tmp_name(fs: &TestFs, hash: &str, job_id: u64) {
+    let paths = fs.tmp_paths.lock().unwrap();
+    assert_eq!(paths.len(), 1, "{paths:?}");
+    let expected = format!("{hash}.{}-{job_id}.pcm.tmp", std::process::id());
+    assert_eq!(
+        paths[0].file_name().unwrap().to_string_lossy(),
+        expected.as_str()
+    );
+}
+
+fn denied() -> io::Error {
+    io::Error::from(io::ErrorKind::PermissionDenied)
+}
+
+#[test]
+fn l18_a_rename_failure_with_a_valid_existing_pcm_uses_the_existing_one() {
+    let fx = Fixture::new("l18a");
+    let l1 = l1_wav();
+    let path = fx.write("sine.wav", &l1);
+    let hash = blake3_hex(&l1);
+    let pcm_file = fx.pcm_dir().join(format!("{hash}.pcm"));
+    let placed = other_valid_pcm();
+    let placed_in_hook = placed.clone();
+    let fs = Arc::new(TestFs {
+        rename_hook: Some(Box::new(move |_, _, _| {
+            std::fs::write(&pcm_file, &placed_in_hook)?;
+            Err(denied())
+        })),
+        ..TestFs::default()
+    });
+
+    let loaded = expect_loaded(load_source(
+        &fx.request(&path, 7),
+        &env_with_fs(fs.clone()),
+        &Recorder::new(),
+    ));
+
+    assert_tmp_name(&fs, &hash, 7);
+    assert!(fx.tmp_files().is_empty());
+    assert_eq!(fx.read_pcm(&hash), placed);
+    assert_eq!(loaded.pcm.samples(), [0.25]);
+    assert_eq!(loaded.info.frames, 1);
+    assert_eq!(fs.rename_calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn l18_b_a_rename_failure_without_an_existing_pcm_is_cache_write_failed() {
+    let fx = Fixture::new("l18b");
+    let l1 = l1_wav();
+    let path = fx.write("sine.wav", &l1);
+    let fs = Arc::new(TestFs {
+        rename_hook: Some(Box::new(|_, _, _| Err(denied()))),
+        ..TestFs::default()
+    });
+
+    let result = load_source(
+        &fx.request(&path, 7),
+        &env_with_fs(fs.clone()),
+        &Recorder::new(),
+    );
+
+    assert_eq!(
+        error_of(&result),
+        Some(&cache_write_failed(&fx, "sine.wav"))
+    );
+    assert_tmp_name(&fs, &blake3_hex(&l1), 7);
+    assert!(fx.pcm_files().is_empty());
+}
+
+#[test]
+fn l18_c_a_broken_existing_pcm_is_removed_and_the_rename_is_retried_once() {
+    let fx = Fixture::new("l18c");
+    let l1 = l1_wav();
+    let path = fx.write("sine.wav", &l1);
+    let hash = blake3_hex(&l1);
+    let pcm_file = fx.pcm_dir().join(format!("{hash}.pcm"));
+    let fs = Arc::new(TestFs {
+        rename_hook: Some(Box::new(move |index, from, to| {
+            if index == 0 {
+                std::fs::write(&pcm_file, broken_pcm())?;
+                Err(denied())
+            } else {
+                std::fs::rename(from, to)
+            }
+        })),
+        ..TestFs::default()
+    });
+
+    let loaded = expect_loaded(load_source(
+        &fx.request(&path, 7),
+        &env_with_fs(fs.clone()),
+        &Recorder::new(),
+    ));
+
+    assert_tmp_name(&fs, &hash, 7);
+    assert_eq!(fs.rename_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(fx.read_pcm(&hash), L14_BYTES);
+    assert_eq!(loaded.pcm.samples(), L1_EXPECTED);
+    assert!(loaded.decoded);
+    assert!(fx.tmp_files().is_empty());
+}
+
+#[test]
+fn l18_d_the_retried_rename_failing_too_is_cache_write_failed() {
+    let fx = Fixture::new("l18d");
+    let l1 = l1_wav();
+    let path = fx.write("sine.wav", &l1);
+    let hash = blake3_hex(&l1);
+    let pcm_file = fx.pcm_dir().join(format!("{hash}.pcm"));
+    let fs = Arc::new(TestFs {
+        rename_hook: Some(Box::new(move |index, _, _| {
+            if index == 0 {
+                std::fs::write(&pcm_file, broken_pcm())?;
+            }
+            Err(denied())
+        })),
+        ..TestFs::default()
+    });
+
+    let result = load_source(
+        &fx.request(&path, 7),
+        &env_with_fs(fs.clone()),
+        &Recorder::new(),
+    );
+
+    assert_eq!(
+        error_of(&result),
+        Some(&cache_write_failed(&fx, "sine.wav"))
+    );
+    // やり直しは 1 回だけ
+    assert_eq!(fs.rename_calls.load(Ordering::SeqCst), 2);
+    assert!(fx.tmp_files().is_empty());
+}
+
+#[test]
+fn l18_e_a_broken_existing_pcm_that_cannot_be_removed_after_a_rename_failure_is_cache_write_failed()
+{
+    let fx = Fixture::new("l18e");
+    let l1 = l1_wav();
+    let path = fx.write("sine.wav", &l1);
+    let pcm_file = fx.pcm_dir().join(format!("{}.pcm", blake3_hex(&l1)));
+    let fs = Arc::new(TestFs {
+        rename_hook: Some(Box::new(move |_, _, _| {
+            std::fs::write(&pcm_file, broken_pcm())?;
+            Err(denied())
+        })),
+        remove_error: true,
+        ..TestFs::default()
+    });
+
+    let result = load_source(
+        &fx.request(&path, 7),
+        &env_with_fs(fs.clone()),
+        &Recorder::new(),
+    );
+
+    assert_eq!(
+        error_of(&result),
+        Some(&cache_write_failed(&fx, "sine.wav"))
+    );
+    // 消せないのでやり直さない
+    assert_eq!(fs.rename_calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn the_temp_file_name_uses_the_process_id_and_the_job_id() {
+    let fx = Fixture::new("tmp-name");
+    let l1 = l1_wav();
+    let path = fx.write("sine.wav", &l1);
+    let fs = Arc::new(TestFs::default());
+
+    expect_loaded(load_source(
+        &fx.request(&path, 123),
+        &env_with_fs(fs.clone()),
+        &Recorder::new(),
+    ));
+
+    assert_tmp_name(&fs, &blake3_hex(&l1), 123);
+    assert!(fx.tmp_files().is_empty());
+}
+
+// ---- キャンセルと進捗の通知 ----
+
+#[test]
+fn cancelling_at_the_start_of_each_stage_leaves_no_files() {
+    for (label, stage) in [("hash", Stage::Hash), ("decode", Stage::Decode)] {
+        let fx = Fixture::new(&format!("cancel-{label}"));
+        let path = fx.write("sine.wav", &l1_wav());
+        let recorder = Recorder::cancel_at(stage, 0.0);
+
+        let result = load_source(&fx.request(&path, 1), &real_env(), &recorder);
+
+        assert!(is_cancelled(&result), "{label}: {result:?}");
+        let files = fx.pcm_files();
+        assert!(
+            !files
+                .iter()
+                .any(|n| n.ends_with(".pcm") || n.ends_with(".pcm.tmp")),
+            "{label}: {files:?}"
+        );
+    }
+}
+
+#[test]
+fn cancelling_in_the_middle_of_decoding_removes_the_temp_file() {
+    let fx = Fixture::new("cancel-mid");
+    let samples: Vec<i16> = vec![100; 10_000];
+    let path = fx.write(
+        "long.wav",
+        &wav(fmt_plain(1, 1, 44100, 16), le_i16(&samples)),
+    );
+    // 最初のサンプルの通知は 8236 ÷ 20044 = 0.41… なので 0.3 で止まる
+    let recorder = Recorder::cancel_at(Stage::Decode, 0.3);
+
+    let result = load_source(&fx.request(&path, 1), &real_env(), &recorder);
+
+    assert!(is_cancelled(&result), "{result:?}");
+    let files = fx.pcm_files();
+    assert!(
+        !files
+            .iter()
+            .any(|n| n.ends_with(".pcm") || n.ends_with(".pcm.tmp")),
+        "{files:?}"
+    );
+}
+
+#[test]
+fn cancelling_at_the_end_of_decoding_keeps_the_renamed_pcm_and_leaves_no_temp_file() {
+    let fx = Fixture::new("cancel-end");
+    // データの後にチャンクを置き、データの途中の通知は 1 未満、最後の通知だけが 1 になるようにする
+    let bytes = riff(&[
+        (b"fmt ", fmt_plain(1, 1, 44100, 16)),
+        (b"data", le_i16(&[0, 16384, -32768, 32767])),
+        (b"LIST", vec![0u8; 100]),
+    ]);
+    let path = fx.write("sine.wav", &bytes);
+    let recorder = Recorder::cancel_at(Stage::Decode, 1.0);
+
+    let result = load_source(&fx.request(&path, 1), &real_env(), &recorder);
+
+    assert!(is_cancelled(&result), "{result:?}");
+    assert_eq!(fx.pcm_files(), [format!("{}.pcm", blake3_hex(&bytes))]);
+}
+
+#[test]
+fn cancelling_when_an_existing_pcm_is_used_keeps_it() {
+    let fx = Fixture::new("cancel-existing");
+    let l1 = l1_wav();
+    let path = fx.write("sine.wav", &l1);
+    let hash = blake3_hex(&l1);
+    fx.place_pcm(&hash, &L14_BYTES);
+    let recorder = Recorder::cancel_at(Stage::Decode, 1.0);
+
+    let result = load_source(&fx.request(&path, 1), &real_env(), &recorder);
+
+    assert!(is_cancelled(&result), "{result:?}");
+    assert_eq!(fx.read_pcm(&hash), L14_BYTES);
+}
+
+#[test]
+fn progress_is_reported_in_stage_order_and_never_decreases() {
+    let fx = Fixture::new("progress-order");
+    let samples: Vec<i16> = vec![100; 10_000];
+    let path = fx.write(
+        "long.wav",
+        &wav(fmt_plain(1, 1, 44100, 16), le_i16(&samples)),
+    );
+    let recorder = Recorder::new();
+
+    expect_loaded(load_source(&fx.request(&path, 1), &real_env(), &recorder));
+
+    let calls = recorder.calls();
+    assert_eq!(calls.first(), Some(&(Stage::Hash, 0.0)));
+    assert_eq!(calls.last(), Some(&(Stage::Decode, 1.0)));
+    assert!(calls.iter().all(|(s, _)| *s != Stage::Peaks));
+    // ハッシュの通知がすべてデコードの通知より前にある
+    let first_decode = calls.iter().position(|(s, _)| *s == Stage::Decode).unwrap();
+    assert!(calls[..first_decode].iter().all(|(s, _)| *s == Stage::Hash));
+    assert!(
+        calls[first_decode..]
+            .iter()
+            .all(|(s, _)| *s == Stage::Decode)
+    );
+    assert_eq!(calls[first_decode], (Stage::Decode, 0.0));
+    for stage in [Stage::Hash, Stage::Decode] {
+        let fractions = recorder.fractions(stage);
+        assert!(fractions.windows(2).all(|w| w[0] <= w[1]), "{stage:?}");
+        assert!(
+            fractions.iter().all(|f| (0.0..=1.0).contains(f)),
+            "{stage:?}"
+        );
+        assert_eq!(fractions.last(), Some(&1.0), "{stage:?}");
+    }
+    // 4096 フレームずつ 3 回 (4096、8192、10000)。 ハッシュの 1.0 と最初の 0.0 のほかに途中の通知がある
+    assert!(recorder.fractions(Stage::Decode).len() >= 5);
+}
+
+#[test]
+fn decode_progress_stays_below_1_until_done_when_a_chunk_follows_the_data() {
+    let fx = Fixture::new("progress-trailing");
+    let samples: Vec<i16> = vec![100; 10_000];
+    let bytes = riff(&[
+        (b"fmt ", fmt_plain(1, 1, 44100, 16)),
+        (b"data", le_i16(&samples)),
+        (b"LIST", vec![0u8; 100]),
+    ]);
+    let path = fx.write("tagged.wav", &bytes);
+    let recorder = Recorder::new();
+
+    expect_loaded(load_source(&fx.request(&path, 1), &real_env(), &recorder));
+
+    let fractions = recorder.fractions(Stage::Decode);
+    let (last, before) = fractions.split_last().unwrap();
+    assert_eq!(*last, 1.0);
+    // データの終わりの位置は 20044 でファイルの長さは 20152。 20044 ÷ 20152 は 1 未満
+    assert!(before.iter().all(|f| *f < 1.0), "{fractions:?}");
+    assert!(before.iter().any(|f| *f > 0.99), "{fractions:?}");
+}
+
+// ---- default_cache_dir ----
+
+#[test]
+fn cache_dir_is_utattemix_cache_under_local_app_data() {
+    let dir = cache_dir_under(Some("C:\\Test\\Local".into()));
+    assert_eq!(dir, PathBuf::from("C:\\Test\\Local\\Utattemix\\cache"));
+}
+
+#[test]
+fn cache_dir_falls_back_to_the_temp_folder_when_local_app_data_is_missing_or_empty() {
+    let expected = std::env::temp_dir().join("Utattemix").join("cache");
+    assert_eq!(cache_dir_under(None), expected);
+    assert_eq!(cache_dir_under(Some("".into())), expected);
+}
+
+#[test]
+fn default_cache_dir_reads_local_app_data() {
+    let expected = match std::env::var_os("LOCALAPPDATA") {
+        Some(value) if !value.is_empty() => PathBuf::from(value).join("Utattemix").join("cache"),
+        _ => std::env::temp_dir().join("Utattemix").join("cache"),
+    };
+    assert_eq!(default_cache_dir(), expected);
+}
+
+// ---- 一時ファイルの共存 ----
+
+#[test]
+fn other_jobs_temp_files_are_left_alone() {
+    let fx = Fixture::new("other-tmp");
+    let l1 = l1_wav();
+    let path = fx.write("sine.wav", &l1);
+    let hash = blake3_hex(&l1);
+    std::fs::create_dir_all(fx.pcm_dir()).unwrap();
+    let other = format!("{hash}.99999-99.pcm.tmp");
+    std::fs::write(fx.pcm_dir().join(&other), b"someone else").unwrap();
+
+    expect_loaded(load(&fx, &path, &real_env()));
+    assert!(fx.tmp_files().contains(&other));
+
+    // 失敗でも触らない (別の内容のファイルをデコードの失敗にする)
+    let bad = fx.write("bad.wav", &wav(fmt_plain(1, 1, 44100, 16), le_i16(&[5])));
+    let result = load(
+        &fx,
+        &bad,
+        &env_with_decoder(Arc::new(FnDecoder(|_: &mut dyn DecodeSink| {
+            Err(DecodeError::Corrupt)
+        }))),
+    );
+    assert_eq!(error_of(&result), Some(&decode_failed("bad.wav")));
+    assert!(fx.tmp_files().contains(&other));
+    assert_eq!(
+        std::fs::read(fx.pcm_dir().join(&other)).unwrap(),
+        b"someone else"
+    );
+}
+
+#[test]
+fn l3_float_wav_values_are_written_to_the_cache_unchanged() {
+    // 32 bit 浮動小数点の WAV も同じ経路でキャッシュに書かれ、値が変わらない (L3)
+    let fx = Fixture::new("float");
+    let bytes = wav(fmt_plain(3, 1, 96000, 32), le_f32(&[0.25, -0.75, 1.5]));
+    let path = fx.write("f.wav", &bytes);
+
+    let loaded = expect_loaded(load(&fx, &path, &real_env()));
+
+    assert_eq!(loaded.pcm.samples(), [0.25, -0.75, 1.5]);
+    assert_eq!(loaded.info.sample_rate, 96000);
+}

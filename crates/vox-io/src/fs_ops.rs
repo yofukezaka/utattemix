@@ -1,0 +1,243 @@
+//! ファイル操作の口。 テストが個々の操作だけを差し替えられるように、`FileOps` の各メソッドは
+//! 既定で `RealFileOps` に委ねる。
+
+use std::fs::{File, OpenOptions};
+use std::io::{self, Seek, SeekFrom, Write};
+use std::path::Path;
+use std::time::SystemTime;
+
+use crate::cache::PcmMap;
+use crate::decode::ReadSeek;
+
+/// ファイルの長さと最終更新時刻。 元ファイルが読み込みの途中で書き換わっていないかの確かめに使う。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileStamp {
+    pub len: u64,
+    pub modified: SystemTime,
+}
+
+/// 読み込みが使うファイル操作。
+pub trait FileOps: Send + Sync {
+    /// 読み取り専用で開く。
+    fn open_read(&self, path: &Path) -> io::Result<Box<dyn ReadSeek + Send>> {
+        RealFileOps.open_read(path)
+    }
+
+    /// 長さと最終更新時刻を読む。
+    fn metadata(&self, path: &Path) -> io::Result<FileStamp> {
+        RealFileOps.metadata(path)
+    }
+
+    /// フォルダを (親も含めて) 作る。 すでにあればそのまま成功する。
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        RealFileOps.create_dir_all(path)
+    }
+
+    /// 新しいファイルを書き込み用に作る。 すでにあれば失敗する。
+    fn create_new(&self, path: &Path) -> io::Result<Box<dyn Write + Send>> {
+        RealFileOps.create_new(path)
+    }
+
+    /// すでにあるファイルの `offset` から `data` を上書きする (長さは変えない)。
+    fn write_at(&self, path: &Path, offset: u64, data: &[u8]) -> io::Result<()> {
+        RealFileOps.write_at(path, offset, data)
+    }
+
+    /// `to` があれば置き換えずに失敗してよい。 Windows ではほかのプロセスがメモリマップしていると失敗する。
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        RealFileOps.rename(from, to)
+    }
+
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        RealFileOps.remove_file(path)
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        RealFileOps.exists(path)
+    }
+
+    /// `.pcm` をメモリマップして開く。
+    fn map(&self, path: &Path) -> io::Result<PcmMap> {
+        RealFileOps.map(path)
+    }
+}
+
+/// OS のファイルシステムに対する実装。
+pub struct RealFileOps;
+
+impl FileOps for RealFileOps {
+    fn open_read(&self, path: &Path) -> io::Result<Box<dyn ReadSeek + Send>> {
+        Ok(Box::new(File::open(path)?))
+    }
+
+    fn metadata(&self, path: &Path) -> io::Result<FileStamp> {
+        let metadata = std::fs::metadata(path)?;
+        Ok(FileStamp {
+            len: metadata.len(),
+            modified: metadata.modified()?,
+        })
+    }
+
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        std::fs::create_dir_all(path)
+    }
+
+    fn create_new(&self, path: &Path) -> io::Result<Box<dyn Write + Send>> {
+        let file = OpenOptions::new().write(true).create_new(true).open(path)?;
+        Ok(Box::new(file))
+    }
+
+    fn write_at(&self, path: &Path, offset: u64, data: &[u8]) -> io::Result<()> {
+        // 新しく作らず、すでにあるファイルだけを開く
+        let mut file = OpenOptions::new().write(true).open(path)?;
+        file.seek(SeekFrom::Start(offset))?;
+        file.write_all(data)?;
+        file.flush()
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        std::fs::rename(from, to)
+    }
+
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        std::fs::remove_file(path)
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        path.exists()
+    }
+
+    fn map(&self, path: &Path) -> io::Result<PcmMap> {
+        PcmMap::open(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TempDir;
+    use std::io::Read;
+
+    #[test]
+    fn open_read_reads_the_file_and_reports_not_found() {
+        let tmp = TempDir::new("fsops-open");
+        let path = tmp.path().join("a.bin");
+        std::fs::write(&path, [1u8, 2, 3]).unwrap();
+
+        let mut bytes = Vec::new();
+        RealFileOps
+            .open_read(&path)
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        assert_eq!(bytes, [1, 2, 3]);
+
+        let missing = RealFileOps.open_read(&tmp.path().join("missing.bin"));
+        assert_eq!(
+            missing.err().map(|e| e.kind()),
+            Some(io::ErrorKind::NotFound)
+        );
+    }
+
+    #[test]
+    fn metadata_returns_the_length_and_the_modified_time() {
+        let tmp = TempDir::new("fsops-meta");
+        let path = tmp.path().join("a.bin");
+        std::fs::write(&path, [0u8; 5]).unwrap();
+
+        let stamp = RealFileOps.metadata(&path).unwrap();
+        assert_eq!(stamp.len, 5);
+        assert_eq!(
+            stamp.modified,
+            std::fs::metadata(&path).unwrap().modified().unwrap()
+        );
+        assert_eq!(
+            RealFileOps
+                .metadata(&tmp.path().join("missing.bin"))
+                .err()
+                .map(|e| e.kind()),
+            Some(io::ErrorKind::NotFound)
+        );
+    }
+
+    #[test]
+    fn create_dir_all_makes_nested_folders_and_accepts_existing_ones() {
+        let tmp = TempDir::new("fsops-dir");
+        let nested = tmp.path().join("a").join("b");
+        RealFileOps.create_dir_all(&nested).unwrap();
+        assert!(nested.is_dir());
+        RealFileOps.create_dir_all(&nested).unwrap();
+    }
+
+    #[test]
+    fn create_new_writes_and_refuses_an_existing_file() {
+        let tmp = TempDir::new("fsops-create");
+        let path = tmp.path().join("a.bin");
+        let mut writer = RealFileOps.create_new(&path).unwrap();
+        writer.write_all(&[9, 8, 7]).unwrap();
+        drop(writer);
+        assert!(path.exists());
+        assert_eq!(std::fs::read(&path).unwrap(), [9, 8, 7]);
+
+        let again = RealFileOps.create_new(&path);
+        assert_eq!(
+            again.err().map(|e| e.kind()),
+            Some(io::ErrorKind::AlreadyExists)
+        );
+    }
+
+    #[test]
+    fn write_at_overwrites_in_place_without_changing_the_length() {
+        let tmp = TempDir::new("fsops-write-at");
+        let path = tmp.path().join("a.bin");
+        std::fs::write(&path, [0u8; 6]).unwrap();
+        RealFileOps.write_at(&path, 2, &[7, 8]).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), [0, 0, 7, 8, 0, 0]);
+
+        let missing = RealFileOps.write_at(&tmp.path().join("missing.bin"), 0, &[1]);
+        assert_eq!(
+            missing.err().map(|e| e.kind()),
+            Some(io::ErrorKind::NotFound)
+        );
+        assert!(!tmp.path().join("missing.bin").exists());
+    }
+
+    #[test]
+    fn rename_remove_and_exists_work_on_real_files() {
+        let tmp = TempDir::new("fsops-rename");
+        let from = tmp.path().join("from.bin");
+        let to = tmp.path().join("to.bin");
+        std::fs::write(&from, [1u8]).unwrap();
+        assert!(RealFileOps.exists(&from));
+        assert!(!RealFileOps.exists(&to));
+
+        RealFileOps.rename(&from, &to).unwrap();
+        assert!(!RealFileOps.exists(&from));
+        assert!(RealFileOps.exists(&to));
+
+        RealFileOps.remove_file(&to).unwrap();
+        assert!(!RealFileOps.exists(&to));
+        assert_eq!(
+            RealFileOps.remove_file(&to).err().map(|e| e.kind()),
+            Some(io::ErrorKind::NotFound)
+        );
+    }
+
+    /// 既定のメソッドが `RealFileOps` に委ねる (差し替えた操作だけが変わる)。
+    #[test]
+    fn default_methods_delegate_to_the_real_file_system() {
+        struct OnlyExistsOverridden;
+        impl FileOps for OnlyExistsOverridden {
+            fn exists(&self, _path: &Path) -> bool {
+                true
+            }
+        }
+        let tmp = TempDir::new("fsops-default");
+        let path = tmp.path().join("a.bin");
+        std::fs::write(&path, [4u8, 5]).unwrap();
+
+        let ops = OnlyExistsOverridden;
+        assert!(ops.exists(&tmp.path().join("missing.bin")));
+        assert_eq!(ops.metadata(&path).unwrap().len, 2);
+    }
+}

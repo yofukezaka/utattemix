@@ -1,0 +1,350 @@
+//! 波形ピークの多段ピラミッドと、段の選択・表示範囲の計算のテスト (feature doc の W1〜W8)。
+
+use std::sync::Mutex;
+
+use vox_io::{Flow, LoadObserver, Stage};
+
+use crate::peaks::{PeakSource, WaveformPeaks, select_level, visible_range};
+
+/// 進捗を記録するだけの受け手。 `cancel_from` 以上の割合で `Cancel` を返す。
+struct Recorder {
+    calls: Mutex<Vec<(Stage, f64)>>,
+    cancel_from: f64,
+}
+
+impl Recorder {
+    fn new() -> Self {
+        Self {
+            calls: Mutex::new(Vec::new()),
+            cancel_from: f64::INFINITY,
+        }
+    }
+
+    fn cancelling_from(cancel_from: f64) -> Self {
+        Self {
+            calls: Mutex::new(Vec::new()),
+            cancel_from,
+        }
+    }
+}
+
+impl LoadObserver for Recorder {
+    fn progress(&self, stage: Stage, fraction: f64) -> Flow {
+        self.calls.lock().unwrap().push((stage, fraction));
+        if fraction >= self.cancel_from {
+            Flow::Cancel
+        } else {
+            Flow::Continue
+        }
+    }
+}
+
+fn build_mono(samples: &[f32]) -> WaveformPeaks {
+    WaveformPeaks::build(samples, 1, &Recorder::new()).expect("キャンセルしていない")
+}
+
+#[test]
+fn w1_pyramid_of_512_mono_samples() {
+    let mut samples = vec![0.0_f32; 512];
+    samples[7] = 0.9;
+    samples[300] = -0.8;
+    let peaks = build_mono(&samples);
+    assert_eq!(peaks.levels(), 8..=9);
+    assert_eq!(peaks.block(0, 8, 0), (0.0, 0.9));
+    assert_eq!(peaks.block(0, 8, 1), (-0.8, 0.0));
+    assert_eq!(peaks.block(0, 9, 0), (-0.8, 0.9));
+}
+
+#[test]
+fn w1_levels_stop_at_the_level_with_a_single_block() {
+    // 256 フレームは段 8 のブロックが 1 つなので段 8 だけ。 257 フレームで段 9 が増える
+    assert_eq!(build_mono(&vec![0.0; 256]).levels(), 8..=8);
+    assert_eq!(build_mono(&vec![0.0; 257]).levels(), 8..=9);
+    // 512 フレームは段 9 でブロックが 1 つ。 513 フレームで段 10 が増える
+    assert_eq!(build_mono(&vec![0.0; 512]).levels(), 8..=9);
+    assert_eq!(build_mono(&vec![0.0; 513]).levels(), 8..=10);
+}
+
+#[test]
+fn w1_empty_input_has_no_levels() {
+    assert!(build_mono(&[]).levels().is_empty());
+}
+
+#[test]
+fn w1_stereo_channels_are_deinterleaved() {
+    // 左は 0.5 と -0.25、右は 0.1 と -0.75 を交互に持つ 300 フレーム
+    let mut samples = Vec::new();
+    for frame in 0..300 {
+        if frame == 10 {
+            samples.extend([0.5, 0.1]);
+        } else if frame == 280 {
+            samples.extend([-0.25, -0.75]);
+        } else {
+            samples.extend([0.0, 0.0]);
+        }
+    }
+    let peaks = WaveformPeaks::build(&samples, 2, &Recorder::new()).unwrap();
+    assert_eq!(peaks.block(0, 8, 0), (0.0, 0.5));
+    assert_eq!(peaks.block(1, 8, 0), (0.0, 0.1));
+    assert_eq!(peaks.block(0, 8, 1), (-0.25, 0.0));
+    assert_eq!(peaks.block(1, 8, 1), (-0.75, 0.0));
+    assert_eq!(peaks.block(0, 9, 0), (-0.25, 0.5));
+    assert_eq!(peaks.block(1, 9, 0), (-0.75, 0.1));
+}
+
+#[test]
+fn w1_block_boundary_samples_belong_to_the_right_block() {
+    // サンプル 255 はブロック 0、サンプル 256 はブロック 1 に入る
+    let mut samples = vec![0.0_f32; 512];
+    samples[255] = 0.7;
+    samples[256] = -0.6;
+    let peaks = build_mono(&samples);
+    assert_eq!(peaks.block(0, 8, 0), (0.0, 0.7));
+    assert_eq!(peaks.block(0, 8, 1), (-0.6, 0.0));
+}
+
+#[test]
+fn w1_build_reports_progress_reaching_one() {
+    let observer = Recorder::new();
+    let samples = vec![0.0_f32; 200_000];
+    WaveformPeaks::build(&samples, 1, &observer).unwrap();
+    let calls = observer.calls.lock().unwrap();
+    assert!(calls.len() >= 2, "途中の通知がある: {}", calls.len());
+    assert!(calls.iter().all(|(stage, _)| *stage == Stage::Peaks));
+    assert!(calls.windows(2).all(|pair| pair[0].1 <= pair[1].1));
+    assert!(
+        calls
+            .iter()
+            .all(|(_, fraction)| (0.0..=1.0).contains(fraction))
+    );
+    assert_eq!(calls.last().unwrap().1, 1.0);
+}
+
+#[test]
+fn w1_build_notifies_completion_even_for_short_input() {
+    let observer = Recorder::new();
+    WaveformPeaks::build(&[0.0; 10], 1, &observer).unwrap();
+    let calls = observer.calls.lock().unwrap();
+    assert_eq!(calls.last().unwrap(), &(Stage::Peaks, 1.0));
+}
+
+#[test]
+fn w1_build_returns_none_when_cancelled_midway() {
+    // 最初の通知 (割合 0 より大きい) で止める
+    let observer = Recorder::cancelling_from(f64::MIN_POSITIVE);
+    let samples = vec![0.0_f32; 200_000];
+    assert!(WaveformPeaks::build(&samples, 1, &observer).is_none());
+    // 止めたのは最後の通知 (割合 1.0) より前で、通知は止めた時点で終わる
+    let calls = observer.calls.lock().unwrap();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert!(calls[0].1 < 1.0, "{calls:?}");
+}
+
+#[test]
+fn w1_build_returns_none_when_cancelled_at_the_last_notification() {
+    let observer = Recorder::cancelling_from(1.0);
+    assert!(WaveformPeaks::build(&[0.0; 10], 1, &observer).is_none());
+}
+
+#[test]
+fn w2_level_selection_at_256_samples_per_pixel() {
+    // s = 48000 ÷ 187.5 = 256 は段 8、拡大率 188 (s ≈ 255.3) はサンプルを直接読む
+    assert_eq!(select_level(48000, 187.5, 25), PeakSource::Level(8));
+    assert_eq!(select_level(48000, 188.0, 25), PeakSource::Samples);
+}
+
+#[test]
+fn w3_level_selection_at_512_samples_per_pixel() {
+    // s = 48000 ÷ 93.75 = 512 は段 9、拡大率 94 (s ≈ 510.6) は段 8
+    assert_eq!(select_level(48000, 93.75, 25), PeakSource::Level(9));
+    assert_eq!(select_level(48000, 94.0, 25), PeakSource::Level(8));
+}
+
+#[test]
+fn w3_level_selection_is_capped_at_the_maximum_level() {
+    // s = 96000 (2^16 ≤ s < 2^17)
+    assert_eq!(select_level(48000, 0.5, 22), PeakSource::Level(16));
+    assert_eq!(select_level(48000, 0.5, 16), PeakSource::Level(16));
+    assert_eq!(select_level(48000, 0.5, 15), PeakSource::Level(15));
+    // 2^17 = 131072 ちょうどは段 17
+    assert_eq!(select_level(131072, 1.0, 25), PeakSource::Level(17));
+    assert_eq!(select_level(131071, 1.0, 25), PeakSource::Level(16));
+}
+
+#[test]
+fn w3_level_selection_without_levels_reads_samples() {
+    // 空のトラックは段を持たない (levels() が空) ので、段の上限は 7 以下になりうる
+    assert_eq!(select_level(48000, 0.5, 7), PeakSource::Samples);
+}
+
+#[test]
+fn w3_level_selection_ignores_invalid_zoom() {
+    assert_eq!(select_level(48000, 0.0, 25), PeakSource::Samples);
+    assert_eq!(select_level(48000, -1.0, 25), PeakSource::Samples);
+    assert_eq!(select_level(48000, f64::NAN, 25), PeakSource::Samples);
+}
+
+const FRAMES_1_MIN: u64 = 2_880_000;
+const FRAMES_10_MIN: u64 = 28_800_000;
+/// 2^22 = 4194304 ≥ 2880000 > 2^21。 ブロックが 1 つになる段
+const MAX_LEVEL_1_MIN: u32 = 22;
+/// 2^25 = 33554432 ≥ 28800000 > 2^24
+const MAX_LEVEL_10_MIN: u32 = 25;
+
+#[test]
+fn w4_blocks_read_do_not_depend_on_track_length() {
+    for (frames, max_level) in [
+        (FRAMES_1_MIN, MAX_LEVEL_1_MIN),
+        (FRAMES_10_MIN, MAX_LEVEL_10_MIN),
+    ] {
+        let source = select_level(48000, 100.0, max_level);
+        assert_eq!(source, PeakSource::Level(8));
+        let range = visible_range(0.0, 1000.0, 100.0, 48000, frames, source);
+        assert_eq!(range, 0..1875);
+    }
+}
+
+#[test]
+fn w4_end_boundary_is_half_open() {
+    // 終わりの時刻 10.0 ちょうどのサンプル 480000 だけを含むブロック 1875 は読まない
+    let exact = visible_range(
+        0.0,
+        1000.0,
+        100.0,
+        48000,
+        FRAMES_1_MIN,
+        PeakSource::Level(8),
+    );
+    assert_eq!(exact, 0..1875);
+    // 終わりが 10.00001 秒 (サンプル 480000.48) なら、サンプル 480000 を含むのでブロック 1875 も読む
+    let over = visible_range(
+        0.0,
+        1000.001,
+        100.0,
+        48000,
+        FRAMES_1_MIN,
+        PeakSource::Level(8),
+    );
+    assert_eq!(over, 0..1876);
+    // 終わりが 9.99999 秒なら最後のサンプルは 479999 で、ブロック 1874 まで
+    let under = visible_range(
+        0.0,
+        999.999,
+        100.0,
+        48000,
+        FRAMES_1_MIN,
+        PeakSource::Level(8),
+    );
+    assert_eq!(under, 0..1875);
+}
+
+#[test]
+fn w4_start_boundary_is_inclusive() {
+    // 開始 255/48000 秒の最初のサンプルは 255 (ブロック 0)、256/48000 秒なら 256 (ブロック 1)
+    let in_block_0 = visible_range(
+        255.0 / 48000.0,
+        1000.0,
+        100.0,
+        48000,
+        FRAMES_1_MIN,
+        PeakSource::Level(8),
+    );
+    assert_eq!(in_block_0.start, 0);
+    let in_block_1 = visible_range(
+        256.0 / 48000.0,
+        1000.0,
+        100.0,
+        48000,
+        FRAMES_1_MIN,
+        PeakSource::Level(8),
+    );
+    assert_eq!(in_block_1.start, 1);
+    // 開始が 255.5/48000 秒なら最初のサンプルは 256 (ブロック 1)
+    let between = visible_range(
+        255.5 / 48000.0,
+        1000.0,
+        100.0,
+        48000,
+        FRAMES_1_MIN,
+        PeakSource::Level(8),
+    );
+    assert_eq!(between.start, 1);
+}
+
+#[test]
+fn w4_float_rounding_does_not_shift_the_first_sample() {
+    // 0.1 × 48000 は浮動小数点で 4800.000000000001 になるが、最初のサンプルは 4800
+    let range = visible_range(0.1, 1.0, 1.0, 48000, FRAMES_1_MIN, PeakSource::Samples);
+    assert_eq!(range.start, 4800);
+    assert_eq!(range.end, 52800);
+}
+
+#[test]
+fn w5_zoomed_out_reads_few_blocks() {
+    for (frames, max_level, upper) in [
+        (FRAMES_1_MIN, MAX_LEVEL_1_MIN, 44),
+        (FRAMES_10_MIN, MAX_LEVEL_10_MIN, 440),
+    ] {
+        let source = select_level(48000, 0.5, max_level);
+        assert_eq!(source, PeakSource::Level(16));
+        let range = visible_range(0.0, 1000.0, 0.5, 48000, frames, source);
+        let count = range.end - range.start;
+        assert!(count <= upper, "{count} <= {upper}");
+        assert!(count <= 2002, "{count} <= 2002");
+        assert_eq!(range.start, 0);
+    }
+}
+
+#[test]
+fn w6_samples_read_when_zoomed_in_far() {
+    // 拡大率 65536 は s = 48000 ÷ 65536 < 256 なのでサンプルを直接読む
+    let source = select_level(48000, 65536.0, MAX_LEVEL_10_MIN);
+    assert_eq!(source, PeakSource::Samples);
+    let range = visible_range(300.0, 1000.0, 65536.0, 48000, FRAMES_10_MIN, source);
+    let count = range.end - range.start;
+    assert!((733..=734).contains(&count), "{count}");
+    assert_eq!(range.start, 14_400_000);
+}
+
+#[test]
+fn w7_level_is_capped_for_a_short_track() {
+    // 1000 フレームは段 8、9、10 を作る
+    let peaks = build_mono(&vec![0.0; 1000]);
+    assert_eq!(peaks.levels(), 8..=10);
+    assert_eq!(
+        select_level(48000, 0.5, *peaks.levels().end()),
+        PeakSource::Level(10)
+    );
+}
+
+#[test]
+fn w7_visible_range_is_clamped_to_the_track() {
+    // 表示範囲が音源の終わりを越えても、存在するブロックだけを返す (1000 フレーム = ブロック 0〜3)
+    let range = visible_range(0.0, 1000.0, 0.5, 48000, 1000, PeakSource::Level(8));
+    assert_eq!(range, 0..4);
+    let samples = visible_range(0.0, 1000.0, 0.5, 48000, 1000, PeakSource::Samples);
+    assert_eq!(samples, 0..1000);
+    // 表示範囲が音源の後ろだけなら空
+    let beyond = visible_range(10.0, 1000.0, 100.0, 48000, 1000, PeakSource::Level(8));
+    assert!(beyond.is_empty());
+    // 負の開始時刻は 0 から数える。 [-1.0, 1.0) 秒は 0 秒以上のサンプルすべて
+    let negative = visible_range(-1.0, 200.0, 100.0, 48000, 1000, PeakSource::Samples);
+    assert_eq!(negative, 0..1000);
+    // [-1.0, 0.0) 秒はサンプルを含まないので空
+    let before = visible_range(-1.0, 100.0, 100.0, 48000, 1000, PeakSource::Samples);
+    assert!(before.is_empty());
+    // 幅が 0 なら空
+    let zero = visible_range(0.0, 0.0, 100.0, 48000, 1000, PeakSource::Level(8));
+    assert!(zero.is_empty());
+}
+
+#[test]
+fn w8_tail_block_uses_only_existing_samples() {
+    // サンプル 0〜255 が 0.5、256〜299 が 0.25
+    let mut samples = vec![0.5_f32; 256];
+    samples.extend(vec![0.25_f32; 44]);
+    let peaks = build_mono(&samples);
+    assert_eq!(peaks.levels(), 8..=9);
+    assert_eq!(peaks.block(0, 8, 1), (0.25, 0.25));
+    assert_eq!(peaks.block(0, 9, 0), (0.25, 0.5));
+}

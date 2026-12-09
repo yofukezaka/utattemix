@@ -4,3 +4,11 @@ version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license = "MIT"
+
+[dependencies]
+crossbeam-channel = "0.5.17"
+vox-io = { path = "../vox-io" }
+vox-model = { path = "../vox-model" }
+
+[dev-dependencies]
+blake3 = "1"

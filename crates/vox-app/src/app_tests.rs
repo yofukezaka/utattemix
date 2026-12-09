@@ -1,0 +1,1783 @@
+//! 画面のテスト (feature doc の `### 画面 (egui_kittest)`、`### エラー表示 (egui_kittest)`、
+//! `### タイムライン` の V8・V12・V20・V22・V23)。
+//!
+//! 期待値は feature doc の表の literal。 ファイルは一時フォルダに書き、キャッシュフォルダにも一時フォルダを与える。
+//! 止まる偽の処理は `observer_hook` で差し込み、同期はチャンネルと条件変数で取る (待ちの上限は止まったテストを
+//! 失敗させるためだけに使う)。
+
+use std::collections::VecDeque;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, Color32, Event, Modifiers, MouseWheelUnit, Pos2, Shape, vec2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use vox_core::{
+    AudioFormat, DecodeError, DecodeSink, Decoder, DefaultDecoder, FileOps, Flow, JobId,
+    LoadObserver, ObserverHook, ReadSeek, RealFileOps, Session, SessionConfig, Stage, TrackRole,
+};
+
+use crate::app::VoxApp;
+use crate::file_dialog::FileDialog;
+use crate::fonts;
+use crate::timeline::{PLAYHEAD_COLOR, TICK_COLOR, WAVEFORM_COLOR};
+
+/// 待ちの上限。 止まったテストを失敗させるためだけに使う。
+const WAIT_LIMIT: Duration = Duration::from_secs(30);
+
+// ---- 一時フォルダと WAV ----
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(label: &str) -> TempDir {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "utattemix-vox-app-{}-{}-{}",
+            std::process::id(),
+            n,
+            label
+        ));
+        std::fs::create_dir_all(&path).expect("一時フォルダを作れる");
+        TempDir { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn cache_dir(&self) -> PathBuf {
+        self.path.join("cache")
+    }
+
+    fn write(&self, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.path.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    /// `pcm` フォルダの `.pcm.tmp` で終わるファイル名。
+    fn tmp_files(&self) -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir(self.cache_dir().join("pcm")) else {
+            return Vec::new();
+        };
+        entries
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".pcm.tmp"))
+            .collect()
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+/// 16 bit 整数 PCM の WAV。
+fn wav_pcm16(channels: u16, sample_rate: u32, samples: &[i16]) -> Vec<u8> {
+    let data_len = (samples.len() * 2) as u32;
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+    bytes.extend_from_slice(b"WAVE");
+    bytes.extend_from_slice(b"fmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&channels.to_le_bytes());
+    bytes.extend_from_slice(&sample_rate.to_le_bytes());
+    bytes.extend_from_slice(&(sample_rate * u32::from(channels) * 2).to_le_bytes());
+    bytes.extend_from_slice(&(channels * 2).to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data_len.to_le_bytes());
+    for sample in samples {
+        bytes.extend_from_slice(&sample.to_le_bytes());
+    }
+    bytes
+}
+
+/// feature doc L1: 16 bit、モノラル、44100 Hz、サンプル `[0, 16384, -32768, 32767]`。
+fn l1_wav() -> Vec<u8> {
+    wav_pcm16(1, 44100, &[0, 16384, -32768, 32767])
+}
+
+/// 8000 Hz、モノラルで `seconds` 秒の無音の WAV。 `peaks` に (フレーム番号, 値) を指定した位置だけ値を置く。
+fn silent_wav(seconds: u32, peaks: &[(usize, i16)]) -> Vec<u8> {
+    let mut samples = vec![0i16; seconds as usize * 8000];
+    for &(index, value) in peaks {
+        samples[index] = value;
+    }
+    wav_pcm16(1, 8000, &samples)
+}
+
+// ---- 偽のファイル選択 ----
+
+/// テストが次の答えを積むファイル選択。 空なら `None` (キャンセル) を返す。
+#[derive(Clone, Default)]
+struct FakeDialog {
+    answers: Arc<Mutex<VecDeque<Option<PathBuf>>>>,
+}
+
+impl FakeDialog {
+    fn push(&self, answer: Option<PathBuf>) {
+        self.answers.lock().unwrap().push_back(answer);
+    }
+}
+
+impl FileDialog for FakeDialog {
+    fn pick_audio(&mut self) -> Option<PathBuf> {
+        self.answers.lock().unwrap().pop_front().flatten()
+    }
+}
+
+// ---- 止まる偽の処理 ----
+
+struct Gate {
+    open: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl Gate {
+    fn new() -> Arc<Gate> {
+        Arc::new(Gate {
+            open: Mutex::new(false),
+            changed: Condvar::new(),
+        })
+    }
+
+    fn wait_open(&self) {
+        let guard = self.open.lock().unwrap();
+        let (guard, timeout) = self
+            .changed
+            .wait_timeout_while(guard, WAIT_LIMIT, |open| !*open)
+            .unwrap();
+        assert!(!timeout.timed_out(), "止まった処理が再開されない");
+        drop(guard);
+    }
+
+    fn open(&self) {
+        *self.open.lock().unwrap() = true;
+        self.changed.notify_all();
+    }
+}
+
+/// デコードの処理済みの割合が 0.5 以上になった最初の通知で、再開されるまで止まる。
+struct Stopper {
+    arrived: SyncSender<()>,
+    gate: Arc<Gate>,
+    fired: AtomicBool,
+}
+
+impl LoadObserver for Stopper {
+    fn progress(&self, stage: Stage, fraction: f64) -> Flow {
+        if stage == Stage::Decode && fraction >= 0.5 && !self.fired.swap(true, Ordering::SeqCst) {
+            let _ = self.arrived.send(());
+            self.gate.wait_open();
+        }
+        Flow::Continue
+    }
+}
+
+/// テストから、止まった処理を見る・再開させる手。
+struct StopHandle {
+    arrived: Mutex<Receiver<()>>,
+    gate: Arc<Gate>,
+}
+
+impl StopHandle {
+    fn wait_arrived(&self) {
+        let message = self.arrived.lock().unwrap().recv_timeout(WAIT_LIMIT);
+        assert!(message.is_ok(), "ジョブが止まる位置に届く: {message:?}");
+    }
+
+    fn release(&self) {
+        self.gate.open();
+    }
+}
+
+type StopHandles = Arc<Mutex<Vec<Arc<StopHandle>>>>;
+
+/// ジョブごとに、デコードの割合 0.5 で止まる偽の処理を差し込む口。 手はジョブを始めた順に入る。
+fn stopping_hook() -> (ObserverHook, StopHandles) {
+    let handles: StopHandles = Arc::new(Mutex::new(Vec::new()));
+    let pushed = Arc::clone(&handles);
+    let hook: ObserverHook = Arc::new(move |_id: JobId| {
+        let (arrived_tx, arrived_rx) = sync_channel(1);
+        let gate = Gate::new();
+        pushed.lock().unwrap().push(Arc::new(StopHandle {
+            arrived: Mutex::new(arrived_rx),
+            gate: Arc::clone(&gate),
+        }));
+        Arc::new(Stopper {
+            arrived: arrived_tx,
+            gate,
+            fired: AtomicBool::new(false),
+        }) as Arc<dyn LoadObserver>
+    });
+    (hook, handles)
+}
+
+/// 元ファイルを読まずに L1 の WAV と同じサンプルを、読み終えたバイト位置が `len` の半分と `len` の 2 回に分けて渡す
+/// (デコードの処理済みの割合 0.5 の通知を作る)。
+struct HalfwayDecoder;
+
+impl Decoder for HalfwayDecoder {
+    fn decode(
+        &self,
+        _src: &mut dyn ReadSeek,
+        len: u64,
+        sink: &mut dyn DecodeSink,
+    ) -> Result<AudioFormat, DecodeError> {
+        let format = AudioFormat {
+            sample_rate: 44100,
+            channels: 1,
+        };
+        sink.format(format)?;
+        sink.samples(&[0.0, 0.5], len / 2)?;
+        sink.samples(&[-1.0, 0.999_969_5], len)?;
+        Ok(format)
+    }
+}
+
+// ---- 偽のファイル操作 (E7) ----
+
+/// `locked.wav` は開くと権限エラー、`flaky.wav` は 2 回目の読み取りで I/O エラーを返す。
+struct FlakyFs;
+
+/// 1 回目の読み取りだけ成功し、2 回目以降は I/O エラーを返す。
+struct SecondReadFails {
+    inner: Box<dyn ReadSeek + Send>,
+    reads: usize,
+}
+
+impl Read for SecondReadFails {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.reads += 1;
+        if self.reads >= 2 {
+            return Err(io::Error::other("読み取りの失敗 (テスト)"));
+        }
+        self.inner.read(buf)
+    }
+}
+
+impl Seek for SecondReadFails {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.inner.seek(pos)
+    }
+}
+
+impl FileOps for FlakyFs {
+    fn open_read(&self, path: &Path) -> io::Result<Box<dyn ReadSeek + Send>> {
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if name == "locked.wav" {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        }
+        let real = RealFileOps.open_read(path)?;
+        if name == "flaky.wav" {
+            return Ok(Box::new(SecondReadFails {
+                inner: real,
+                reads: 0,
+            }));
+        }
+        Ok(real)
+    }
+}
+
+// ---- 画面の準備 ----
+
+/// ウィンドウの最初の大きさ。
+const INITIAL_SIZE: egui::Vec2 = egui::Vec2::new(1400.0, 800.0);
+
+/// 数値の比較の許容誤差 (px)。 ウィンドウの大きさの調整で生じる浮動小数点の丸め。
+const EPSILON: f64 = 1e-3;
+
+struct Fixture {
+    harness: Harness<'static, VoxApp>,
+    tmp: TempDir,
+    dialog: FakeDialog,
+    stops: StopHandles,
+    size: egui::Vec2,
+}
+
+impl Fixture {
+    fn new(label: &str) -> Fixture {
+        Self::with_config(label, |_, _| {})
+    }
+
+    /// 偽の部品を差し込んだセッションの設定で起動する。
+    fn with_config(label: &str, setup: impl FnOnce(&mut SessionConfig, &TempDir)) -> Fixture {
+        let tmp = TempDir::new(label);
+        let mut config = SessionConfig {
+            cache_dir: tmp.cache_dir(),
+            ..SessionConfig::default()
+        };
+        setup(&mut config, &tmp);
+        let dialog = FakeDialog::default();
+        let app = VoxApp::with_parts(Session::new(config), Box::new(dialog.clone()));
+        let font = fonts::select_system_font(&fonts::default_font_dir());
+        let has_font = font.is_some();
+        let mut builder = Harness::builder()
+            .with_size(INITIAL_SIZE)
+            .with_max_steps(30)
+            .with_context_setup(move |ctx| {
+                let mut definitions = egui::FontDefinitions::default();
+                fonts::add_system_font(&mut definitions, font.map(|f| f.bytes));
+                ctx.set_fonts(definitions);
+            });
+        if !has_font {
+            builder = builder.allow_missing_glyphs();
+        }
+        let mut harness = builder.build_ui_state(|ui, app: &mut VoxApp| app.show(ui, None), app);
+        harness.run();
+        let mut fixture = Fixture {
+            harness,
+            tmp,
+            dialog,
+            stops: Arc::new(Mutex::new(Vec::new())),
+            size: INITIAL_SIZE,
+        };
+        // 高さを指定しないテストのウィンドウは、表示の高さが 400 px になる大きさにする
+        fixture.calibrate(None, 400.0);
+        fixture
+    }
+
+    /// 止まる偽の処理を使うセッションで起動する。
+    fn stopping(label: &str) -> Fixture {
+        let (hook, stops) = stopping_hook();
+        let mut fixture = Self::with_config(label, |config, _| {
+            config.decoder = Arc::new(HalfwayDecoder);
+            config.observer_hook = Some(hook);
+        });
+        fixture.stops = stops;
+        fixture
+    }
+
+    fn app(&self) -> &VoxApp {
+        self.harness.state()
+    }
+
+    fn session(&self) -> &Session {
+        self.harness.state().session()
+    }
+
+    fn track_count(&self) -> usize {
+        self.session().document().tracks().len()
+    }
+
+    fn has_label(&self, label: &str) -> bool {
+        self.harness.query_by_label(label).is_some()
+    }
+
+    fn label_count(&self, label: &str) -> usize {
+        self.harness.query_all_by_label(label).count()
+    }
+
+    /// 表示幅 `width` (指定したとき) と表示の高さ `height` になるようにウィンドウの大きさを合わせる
+    /// (feature doc `## テスト`: 1 回描画して読み、差だけ変えてもう 1 回描画し、合ったことを確かめる)。
+    fn calibrate(&mut self, width: Option<f64>, height: f64) {
+        self.harness.run();
+        let dw = width.map_or(0.0, |w| w - self.app().timeline_width());
+        let dh = height - self.app().lanes_view_height();
+        self.size += vec2(dw as f32, dh as f32);
+        let size = self.size;
+        self.harness.set_size(size);
+        self.harness.run();
+        if let Some(width) = width {
+            assert_close(self.app().timeline_width(), width, "表示幅");
+        }
+        assert_close(self.app().lanes_view_height(), height, "表示の高さ");
+    }
+
+    /// 表示の高さを 400 px にして、表示幅も `width` にする。
+    fn calibrate_default(&mut self, width: Option<f64>) {
+        self.calibrate(width, 400.0);
+    }
+
+    /// ボタンの役割のノードだけを押す (トラックの行にも同じ文言のラベルがあるため)。
+    fn click_button(&mut self, label: &str) {
+        let button = self
+            .harness
+            .query_by_role_and_label(egui::accesskit::Role::Button, label);
+        assert!(button.is_some(), "「{label}」のボタンが表示されている");
+        if let Some(button) = button {
+            button.click();
+        }
+        self.harness.run();
+    }
+
+    fn click_label(&mut self, label: &str) {
+        assert!(self.has_label(label), "「{label}」が表示されている");
+        self.harness.get_by_label(label).click();
+        self.harness.run();
+    }
+
+    /// メニュー「ファイル」>「音声を読み込む」>`item` を選ぶ。
+    fn menu_load(&mut self, item: &str) {
+        self.click_label("ファイル");
+        self.click_label("音声を読み込む");
+        self.click_button(item);
+    }
+
+    /// ジョブが終わる (すべて `poll` で反映される) まで描画する。
+    fn wait_jobs(&mut self) {
+        let deadline = Instant::now() + WAIT_LIMIT;
+        while self.session().has_running_jobs() {
+            self.harness.step();
+            assert!(Instant::now() < deadline, "ジョブが終わらない");
+            std::thread::yield_now();
+        }
+        self.harness.run();
+    }
+
+    /// `path` を選ぶ答えを積み、`item` で読み込みを始める (ジョブの完了は待たない)。
+    fn start_load(&mut self, item: &str, path: &Path) {
+        self.dialog.push(Some(path.to_path_buf()));
+        self.menu_load(item);
+    }
+
+    /// 歌ってみたボーカルとして読み込み、ジョブの完了まで描画する。
+    fn load(&mut self, path: &Path) {
+        self.start_load("歌ってみたボーカル", path);
+        self.wait_jobs();
+    }
+
+    /// 長さ 20 秒のファイルを `count` 回読み込む。
+    fn load_long_tracks(&mut self, count: usize) {
+        let path = self.tmp.write("long.wav", &silent_wav(20, &[]));
+        for _ in 0..count {
+            self.load(&path);
+        }
+        assert_eq!(self.track_count(), count);
+    }
+
+    fn stop(&self, index: usize) -> Arc<StopHandle> {
+        Arc::clone(&self.stops.lock().unwrap()[index])
+    }
+
+    // ---- ポインターとホイール ----
+
+    /// 時間ルーラーの上の位置。
+    fn ruler_pos(&self, x: f32) -> Pos2 {
+        let ruler = must(self.app().layout().ruler, "ruler");
+        Pos2::new(ruler.left() + x, ruler.center().y)
+    }
+
+    /// レーンの表示領域の上端から `dy` 下の位置。
+    fn lanes_pos(&self, x: f32, dy: f32) -> Pos2 {
+        let lanes = must(self.app().layout().lanes, "lanes");
+        Pos2::new(lanes.left() + x, lanes.top() + dy)
+    }
+
+    fn scrollbar_pos(&self, x: f32) -> Pos2 {
+        let bar = must(self.app().layout().scrollbar, "scrollbar");
+        Pos2::new(bar.left() + x, bar.center().y)
+    }
+
+    /// 届いたイベントをまとめて 1 フレームで処理させる (実機で押す・動かすが 1 フレームにまとまる場合)。
+    fn frame_with(&mut self, events: Vec<Event>) {
+        self.harness.input_mut().events.extend(events);
+        self.harness.step();
+    }
+
+    fn click_at(&mut self, pos: Pos2) {
+        self.harness.hover_at(pos);
+        self.harness.drag_at(pos);
+        self.harness.drop_at(pos);
+        self.harness.run();
+    }
+
+    /// `points` の順に動かして離す (最初の位置で押す)。
+    fn drag_through(&mut self, points: &[Pos2]) {
+        self.harness.hover_at(points[0]);
+        self.harness.drag_at(points[0]);
+        for point in &points[1..] {
+            self.harness.hover_at(*point);
+        }
+        self.harness.drop_at(*points.last().unwrap());
+        self.harness.run();
+    }
+
+    fn drag(&mut self, from: Pos2, to: Pos2) {
+        self.drag_through(&[from, to]);
+    }
+
+    fn hover(&mut self, pos: Pos2) {
+        self.harness.hover_at(pos);
+        self.harness.run();
+    }
+
+    /// ホイールのイベントを送る。 `toward_user` は手前 (下) が正、水平成分は `horizontal`。
+    fn wheel(&mut self, unit: MouseWheelUnit, toward_user: f32, horizontal: f32, mods: Modifiers) {
+        let event = Event::MouseWheel {
+            unit,
+            delta: vec2(horizontal, -toward_user),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: mods,
+        };
+        self.harness.event_modifiers(event, mods);
+        self.harness.run();
+    }
+
+    fn lines(&mut self, toward_user: f32, mods: Modifiers) {
+        self.wheel(MouseWheelUnit::Line, toward_user, 0.0, mods);
+    }
+
+    fn pixels(&mut self, toward_user: f32, mods: Modifiers) {
+        self.wheel(MouseWheelUnit::Point, toward_user, 0.0, mods);
+    }
+
+    // ---- 描いた図形 ----
+
+    fn shapes(&self) -> Vec<Shape> {
+        fn flatten(shape: &Shape, out: &mut Vec<Shape>) {
+            match shape {
+                Shape::Vec(shapes) => shapes.iter().for_each(|s| flatten(s, out)),
+                other => out.push(other.clone()),
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in &self.harness.output().shapes {
+            flatten(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    fn painted_texts(&self) -> Vec<String> {
+        self.shapes()
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::Text(text) => Some(text.galley.text().to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// 色が `color` の縦線の `(タイムラインの左端からの x, 長さ)`。
+    fn vertical_lines(&self, color: Color32) -> Vec<(f32, f32)> {
+        let origin_x = must(self.app().layout().timeline, "timeline").left();
+        self.shapes()
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::LineSegment { points, stroke }
+                    if stroke.color == color && points[0].x == points[1].x =>
+                {
+                    Some((points[0].x - origin_x, (points[0].y - points[1].y).abs()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn error_messages(&self) -> Vec<String> {
+        self.app().error_messages().to_vec()
+    }
+}
+
+impl Drop for Fixture {
+    /// 止まったままのジョブが残らないように、すべて再開させる。
+    fn drop(&mut self) {
+        for stop in self.stops.lock().unwrap().iter() {
+            stop.release();
+        }
+    }
+}
+
+fn pointer_moved(pos: Pos2) -> Event {
+    Event::PointerMoved(pos)
+}
+
+fn primary_button(pos: Pos2, pressed: bool) -> Event {
+    Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+/// 画面の部品の位置がある (描かれている) ことを確かめて取り出す。
+fn must(rect: Option<egui::Rect>, what: &str) -> egui::Rect {
+    assert!(rect.is_some(), "{what} が描かれている");
+    rect.unwrap_or(egui::Rect::NOTHING)
+}
+
+/// ノードの文言。 ラベルの役割のノードは文言を値に持つ。
+fn node_text(node: &egui_kittest::Node<'_>) -> Option<String> {
+    let access = node.accesskit_node();
+    if access.role() == egui::accesskit::Role::Label {
+        access.value()
+    } else {
+        access.label()
+    }
+}
+
+fn assert_close(actual: f64, expected: f64, what: &str) {
+    assert!(
+        (actual - expected).abs() < EPSILON,
+        "{what}: {actual} は {expected} のはず"
+    );
+}
+
+const NONE: Modifiers = Modifiers::NONE;
+const SHIFT: Modifiers = Modifiers {
+    alt: false,
+    ctrl: false,
+    shift: true,
+    mac_cmd: false,
+    command: false,
+};
+const CTRL: Modifiers = Modifiers {
+    alt: false,
+    ctrl: true,
+    shift: false,
+    mac_cmd: false,
+    command: true,
+};
+const CTRL_SHIFT: Modifiers = Modifiers {
+    alt: false,
+    ctrl: true,
+    shift: true,
+    mac_cmd: false,
+    command: true,
+};
+
+// ---- U1〜U6: 画面の構成 ----
+
+#[test]
+fn u1_the_app_starts_and_shows_menus_and_toolbar() {
+    let mut fixture = Fixture::new("u1");
+    fixture.harness.run_steps(3);
+    for label in ["ファイル", "表示", "拡大", "縮小", "全体を表示"] {
+        assert!(fixture.has_label(label), "「{label}」が表示されている");
+    }
+}
+
+#[test]
+fn u2_the_menu_loads_a_track_with_each_role() {
+    let cases = [
+        ("カラオケ音源", TrackRole::Karaoke),
+        ("オリジナル音源", TrackRole::OriginalMix),
+        ("オリジナルボーカル", TrackRole::OriginalVocal),
+        ("歌ってみたボーカル", TrackRole::CoverVocal),
+    ];
+    for (item, role) in cases {
+        let mut fixture = Fixture::new("u2");
+        let path = fixture.tmp.write("sine.wav", &l1_wav());
+        fixture.start_load(item, &path);
+        fixture.wait_jobs();
+        assert_eq!(fixture.label_count("sine"), 1, "{item}: トラックの名前");
+        assert_eq!(fixture.label_count(item), 1, "{item}: 役割の表示");
+        let tracks = fixture.session().document().tracks().to_vec();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].role, role, "{item}");
+    }
+}
+
+#[test]
+fn u3_the_track_list_can_be_hidden_and_shown() {
+    let mut fixture = Fixture::new("u3");
+    let path = fixture.tmp.write("sine.wav", &l1_wav());
+    fixture.load(&path);
+    assert!(fixture.has_label("sine"));
+    assert_close(fixture.app().track_list_width(), 200.0, "既定の幅");
+
+    fixture.click_label("表示");
+    fixture.click_label("トラック一覧");
+    assert!(!fixture.has_label("sine"));
+    assert_eq!(fixture.app().track_list_width(), 0.0);
+
+    fixture.click_label("表示");
+    fixture.click_label("トラック一覧");
+    assert!(fixture.has_label("sine"));
+    assert_close(fixture.app().track_list_width(), 200.0, "再び表示した幅");
+}
+
+#[test]
+fn u4_the_toolbar_and_the_status_panel_can_be_hidden() {
+    let mut fixture = Fixture::new("u4");
+    assert!(fixture.has_label("拡大"));
+    assert!(fixture.app().layout().toolbar.is_some());
+    assert!(fixture.app().layout().status.is_some());
+
+    fixture.click_label("表示");
+    fixture.click_label("ツールバー");
+    assert!(!fixture.has_label("拡大"));
+    assert!(fixture.app().layout().toolbar.is_none());
+
+    fixture.click_label("表示");
+    fixture.click_label("ステータス表示");
+    assert!(fixture.app().layout().status.is_none());
+}
+
+#[test]
+fn u5_the_track_list_width_follows_the_border_drag_within_120_and_480() {
+    // (境界を動かす量 px, 期待する幅 px)。 それぞれ 200 px の状態から
+    let cases: [(f32, f64); 7] = [
+        (100.0, 300.0),
+        (280.0, 480.0),
+        (281.0, 480.0),
+        (400.0, 480.0),
+        (-80.0, 120.0),
+        (-81.0, 120.0),
+        (-200.0, 120.0),
+    ];
+    for (delta, expected) in cases {
+        let mut fixture = Fixture::new("u5");
+        assert_close(fixture.app().track_list_width(), 200.0, "既定の幅");
+        let handle = must(fixture.app().layout().resize_handle, "resize_handle");
+        let from = handle.center();
+        fixture.drag(from, from + vec2(delta, 0.0));
+        assert_close(
+            fixture.app().track_list_width(),
+            expected,
+            &format!("{delta} px 動かした後の幅"),
+        );
+    }
+}
+
+#[test]
+fn u6_the_ruler_shows_time_labels_and_no_bar_or_beat_labels() {
+    let mut fixture = Fixture::new("u6");
+    let path = fixture.tmp.write("sine.wav", &l1_wav());
+    fixture.load(&path);
+    let texts = fixture.painted_texts();
+    assert!(texts.iter().any(|t| t == "0:00"), "{texts:?}");
+    for word in ["小節", "拍", "BPM"] {
+        assert!(!texts.iter().any(|t| t.contains(word)), "{word}: {texts:?}");
+        assert!(fixture.harness.query_by_label_contains(word).is_none());
+    }
+}
+
+#[test]
+fn u10_no_label_of_out_of_scope_features() {
+    let collect = |fixture: &Fixture| -> Vec<String> {
+        fixture
+            .harness
+            .root()
+            .children_recursive()
+            .filter_map(|node| node_text(&node))
+            .collect()
+    };
+    let mut labels = Vec::new();
+    // 「ファイル」のメニューを最後まで開いた状態
+    let mut file_menu = Fixture::new("u10a");
+    file_menu.click_label("ファイル");
+    file_menu.click_label("音声を読み込む");
+    labels.extend(collect(&file_menu));
+    // 「表示」のメニューを開いた状態
+    let mut view_menu = Fixture::new("u10b");
+    view_menu.click_label("表示");
+    labels.extend(collect(&view_menu));
+    for expected in ["拡大", "カラオケ音源", "ツールバー", "トラック一覧"] {
+        assert!(
+            labels.iter().any(|l| l == expected),
+            "「{expected}」を含む: {labels:?}"
+        );
+    }
+    for word in [
+        "書き出し",
+        "エフェクト",
+        "小節",
+        "拍",
+        "テンポ",
+        "A/B",
+        "左右",
+        "ピッチ",
+    ] {
+        assert!(
+            !labels.iter().any(|l| l.contains(word)),
+            "{word} を含むラベルがある: {labels:?}"
+        );
+    }
+}
+
+// ---- U7、U8、U21、U14、U15、U16: ジョブの表示 ----
+
+#[test]
+fn u7_zoom_works_while_a_job_is_stopped_and_the_status_shows_the_job() {
+    let mut fixture = Fixture::stopping("u7");
+    let path = fixture.tmp.write("sine.wav", &l1_wav());
+    fixture.start_load("歌ってみたボーカル", &path);
+    fixture.stop(0).wait_arrived();
+    fixture.harness.run();
+
+    assert_eq!(fixture.app().viewport().pixels_per_second, 100.0);
+    fixture.click_label("拡大");
+    assert_eq!(fixture.app().viewport().pixels_per_second, 200.0);
+    assert_eq!(fixture.label_count("読み込み中: sine.wav 50%"), 1);
+    assert_eq!(fixture.label_count("キャンセル"), 1);
+
+    fixture.stop(0).release();
+    fixture.wait_jobs();
+}
+
+#[test]
+fn u8_cancel_removes_the_row_and_adds_no_track() {
+    let mut fixture = Fixture::stopping("u8");
+    let path = fixture.tmp.write("sine.wav", &l1_wav());
+    fixture.start_load("歌ってみたボーカル", &path);
+    fixture.stop(0).wait_arrived();
+    fixture.harness.run();
+    assert_eq!(fixture.label_count("読み込み中: sine.wav 50%"), 1);
+
+    fixture.click_label("キャンセル");
+    fixture.stop(0).release();
+    fixture.wait_jobs();
+    assert!(
+        fixture
+            .harness
+            .query_by_label_contains("読み込み中: ")
+            .is_none()
+    );
+    assert_eq!(fixture.track_count(), 0);
+    assert!(fixture.tmp.tmp_files().is_empty());
+}
+
+#[test]
+fn u21_two_jobs_are_listed_in_start_order_and_one_can_be_cancelled() {
+    let mut fixture = Fixture::stopping("u21");
+    let a = fixture.tmp.write("a.wav", &l1_wav());
+    let b = fixture.tmp.write("b.wav", &l1_wav());
+    fixture.start_load("歌ってみたボーカル", &a);
+    fixture.stop(0).wait_arrived();
+    fixture.start_load("歌ってみたボーカル", &b);
+    fixture.stop(1).wait_arrived();
+    fixture.harness.run();
+
+    let rows = |fixture: &Fixture| -> Vec<String> {
+        let mut rows: Vec<(f32, String)> = fixture
+            .harness
+            .query_all_by_label_contains("読み込み中: ")
+            .map(|node| (node.rect().top(), node_text(&node).unwrap_or_default()))
+            .collect();
+        rows.sort_by(|x, y| x.0.total_cmp(&y.0));
+        rows.into_iter().map(|(_, text)| text).collect()
+    };
+    assert_eq!(
+        rows(&fixture),
+        ["読み込み中: a.wav 50%", "読み込み中: b.wav 50%"]
+    );
+    assert_eq!(fixture.label_count("キャンセル"), 2);
+
+    // 上の行 (a.wav) の「キャンセル」を押す
+    let mut buttons: Vec<_> = fixture.harness.query_all_by_label("キャンセル").collect();
+    buttons.sort_by(|x, y| x.rect().top().total_cmp(&y.rect().top()));
+    buttons[0].click();
+    fixture.harness.run();
+    fixture.stop(0).release();
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while fixture.session().jobs().len() != 1 {
+        fixture.harness.step();
+        assert!(Instant::now() < deadline, "a.wav のジョブが終わらない");
+        std::thread::yield_now();
+    }
+    fixture.harness.run();
+    assert_eq!(rows(&fixture), ["読み込み中: b.wav 50%"]);
+    assert_eq!(fixture.label_count("キャンセル"), 1);
+
+    fixture.stop(1).release();
+    fixture.wait_jobs();
+}
+
+#[test]
+fn u14_repaint_is_requested_within_100ms_only_while_a_job_runs() {
+    let mut fixture = Fixture::stopping("u14");
+    let path = fixture.tmp.write("sine.wav", &l1_wav());
+    fixture.start_load("歌ってみたボーカル", &path);
+    fixture.stop(0).wait_arrived();
+    fixture.harness.step();
+    let interval = fixture.app().requested_repaint_after();
+    assert!(
+        interval.is_some_and(|d| d <= Duration::from_millis(100)),
+        "ジョブの実行中: {interval:?}"
+    );
+
+    fixture.stop(0).release();
+    fixture.wait_jobs();
+    fixture.harness.step();
+    let interval = fixture.app().requested_repaint_after();
+    assert!(
+        interval.is_none_or(|d| d > Duration::from_millis(100)),
+        "ジョブが 0 個: {interval:?}"
+    );
+}
+
+#[test]
+fn u14_repaint_is_requested_in_the_frame_that_starts_the_job() {
+    let mut fixture = Fixture::stopping("u14b");
+    let path = fixture.tmp.write("sine.wav", &l1_wav());
+    fixture.dialog.push(Some(path));
+    fixture.click_label("ファイル");
+    fixture.click_label("音声を読み込む");
+    // 項目を押す操作の最後のフレーム (離したフレーム) で読み込みを始める。 そのフレームの値を読む
+    fixture
+        .harness
+        .get_by_role_and_label(egui::accesskit::Role::Button, "歌ってみたボーカル")
+        .click();
+    fixture.harness.step();
+    assert!(fixture.session().has_running_jobs());
+    let interval = fixture.app().requested_repaint_after();
+    assert!(
+        interval.is_some_and(|d| d <= Duration::from_millis(100)),
+        "読み込みを始めたフレーム: {interval:?}"
+    );
+    fixture.stop(0).release();
+    fixture.wait_jobs();
+}
+
+// ---- 押すと動かすが 1 フレームにまとまる場合 ----
+
+#[test]
+fn pointer_in_one_frame_a_press_move_back_release_is_a_drag() {
+    // V13 (a): x = 100 で押し、x = 104 まで動かし、x = 102 に戻して離す。 すべて 1 フレーム
+    let mut fixture = Fixture::new("one_frame_a");
+    fixture.load_long_tracks(1);
+    fixture.calibrate_default(Some(1000.0));
+    let (p100, p104, p102) = (
+        fixture.ruler_pos(100.0),
+        fixture.ruler_pos(104.0),
+        fixture.ruler_pos(102.0),
+    );
+    fixture.frame_with(vec![
+        pointer_moved(p100),
+        primary_button(p100, true),
+        pointer_moved(p104),
+        pointer_moved(p102),
+        primary_button(p102, false),
+    ]);
+    assert_eq!(fixture.app().selection(), Some((1.0, 1.02)));
+    assert_eq!(fixture.app().playhead(), 0.0);
+}
+
+#[test]
+fn pointer_in_one_frame_a_press_and_a_small_move_seek_to_the_press_position() {
+    // x = 100 で押して、同じフレームで x = 102 に動かす。 離すのは次のフレーム。 押した位置の時刻 1.0 が再生位置になる
+    let mut fixture = Fixture::new("one_frame_b");
+    fixture.load_long_tracks(1);
+    fixture.calibrate_default(Some(1000.0));
+    let (p100, p102) = (fixture.ruler_pos(100.0), fixture.ruler_pos(102.0));
+    fixture.frame_with(vec![
+        pointer_moved(p100),
+        primary_button(p100, true),
+        pointer_moved(p102),
+    ]);
+    fixture.frame_with(vec![primary_button(p102, false)]);
+    assert_eq!(fixture.app().playhead(), 1.0);
+    assert_eq!(fixture.app().selection(), None);
+}
+
+#[test]
+fn pointer_in_one_frame_a_press_and_a_large_move_start_the_selection_at_the_press_position() {
+    let mut fixture = Fixture::new("one_frame_c");
+    fixture.load_long_tracks(1);
+    fixture.calibrate_default(Some(1000.0));
+    let (p100, p300) = (fixture.ruler_pos(100.0), fixture.ruler_pos(300.0));
+    fixture.frame_with(vec![
+        pointer_moved(p100),
+        primary_button(p100, true),
+        pointer_moved(p300),
+    ]);
+    fixture.frame_with(vec![primary_button(p300, false)]);
+    assert_eq!(fixture.app().selection(), Some((1.0, 3.0)));
+    assert_eq!(fixture.app().playhead(), 0.0);
+}
+
+#[test]
+fn pointer_in_one_frame_a_press_and_a_move_resize_from_the_press_position() {
+    let mut fixture = Fixture::new("one_frame_d");
+    let handle = must(fixture.app().layout().resize_handle, "resize_handle").center();
+    let moved = handle + vec2(100.0, 0.0);
+    fixture.frame_with(vec![
+        pointer_moved(handle),
+        primary_button(handle, true),
+        pointer_moved(moved),
+    ]);
+    fixture.frame_with(vec![primary_button(moved, false)]);
+    assert_close(
+        fixture.app().track_list_width(),
+        300.0,
+        "押した位置を起点にした幅",
+    );
+}
+
+#[test]
+fn u15_cancelling_the_file_dialog_does_nothing() {
+    let mut fixture = Fixture::new("u15");
+    fixture.dialog.push(None);
+    fixture.menu_load("カラオケ音源");
+    fixture.harness.run_steps(3);
+    assert_eq!(fixture.track_count(), 0);
+    assert!(fixture.session().jobs().is_empty());
+    assert!(
+        fixture
+            .harness
+            .query_by_label_contains("読み込み中: ")
+            .is_none()
+    );
+    assert!(fixture.error_messages().is_empty());
+    assert!(!fixture.has_label("エラー"));
+}
+
+#[test]
+fn u16_closing_the_window_cancels_the_jobs_and_accepts_the_close() {
+    let mut fixture = Fixture::stopping("u16");
+    let path = fixture.tmp.write("sine.wav", &l1_wav());
+    fixture.start_load("歌ってみたボーカル", &path);
+    fixture.stop(0).wait_arrived();
+    assert_eq!(fixture.tmp.tmp_files().len(), 1, "書きかけの一時ファイル");
+
+    fixture
+        .harness
+        .input_mut()
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .events
+        .push(egui::ViewportEvent::Close);
+    let gate = Arc::clone(&fixture.stop(0).gate);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            // ジョブは止まっていて、終わるまで待つ呼び出しは戻れない。 呼び出しが待っている間に再開させる
+            std::thread::sleep(Duration::from_millis(100));
+            gate.open();
+        });
+        fixture.harness.step();
+    });
+
+    assert!(fixture.session().jobs().is_empty());
+    assert!(!fixture.session().has_running_jobs());
+    assert!(
+        fixture.tmp.tmp_files().is_empty(),
+        "{:?}",
+        fixture.tmp.tmp_files()
+    );
+    assert_eq!(fixture.track_count(), 0);
+    let commands = fixture
+        .harness
+        .output()
+        .viewport_output
+        .get(&egui::ViewportId::ROOT)
+        .map(|output| output.commands.clone())
+        .unwrap_or_default();
+    assert!(
+        !commands.contains(&egui::ViewportCommand::CancelClose),
+        "{commands:?}"
+    );
+}
+
+#[test]
+fn u16b_a_load_chosen_in_the_frame_of_the_close_request_does_not_start() {
+    let mut fixture = Fixture::new("u16b");
+    let path = fixture.tmp.write("sine.wav", &l1_wav());
+    fixture.dialog.push(Some(path));
+    fixture.click_label("ファイル");
+    fixture.click_label("音声を読み込む");
+    let button = fixture
+        .harness
+        .query_by_role_and_label(egui::accesskit::Role::Button, "歌ってみたボーカル");
+    assert!(
+        button.is_some(),
+        "「歌ってみたボーカル」のボタンが表示されている"
+    );
+    let pos = button.map_or(Pos2::ZERO, |button| button.rect().center());
+    fixture.frame_with(vec![pointer_moved(pos)]);
+    fixture.frame_with(vec![primary_button(pos, true)]);
+    // 項目を選ぶ操作 (ボタンを離す) と同じフレームに、ウィンドウを閉じる要求を届ける
+    fixture
+        .harness
+        .input_mut()
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .events
+        .push(egui::ViewportEvent::Close);
+    fixture.frame_with(vec![primary_button(pos, false)]);
+
+    assert!(fixture.session().jobs().is_empty());
+    assert!(!fixture.session().has_running_jobs());
+    assert_eq!(fixture.track_count(), 0);
+    assert!(
+        fixture.tmp.tmp_files().is_empty(),
+        "{:?}",
+        fixture.tmp.tmp_files()
+    );
+}
+
+// ---- U9、U12、U13、U17、U18、U19、U20、U11: ホイールとスクロール ----
+
+#[test]
+fn u9_ctrl_wheel_zooms_around_the_pointer() {
+    // (a) 奥 (上) に 1 段
+    let mut a = Fixture::new("u9a");
+    a.load_long_tracks(1);
+    a.calibrate_default(Some(1000.0));
+    let pos = a.lanes_pos(250.0, 10.0);
+    a.hover(pos);
+    a.lines(-1.0, CTRL);
+    assert_eq!(a.app().viewport().pixels_per_second, 200.0);
+    assert_eq!(a.app().viewport().start_sec, 1.25);
+
+    // (b) 手前 (下) に 1 段
+    let mut b = Fixture::new("u9b");
+    b.load_long_tracks(1);
+    b.calibrate_default(Some(1000.0));
+    let pos = b.lanes_pos(250.0, 10.0);
+    b.hover(pos);
+    b.lines(1.0, CTRL);
+    assert_eq!(b.app().viewport().pixels_per_second, 50.0);
+    assert_eq!(b.app().viewport().start_sec, 0.0);
+}
+
+#[test]
+fn u12_shift_wheel_scrolls_horizontally() {
+    let mut fixture = Fixture::new("u12");
+    fixture.load_long_tracks(1);
+    fixture.calibrate_default(Some(1000.0));
+    let pos = fixture.lanes_pos(250.0, 10.0);
+    fixture.hover(pos);
+    fixture.lines(1.0, SHIFT);
+    assert_eq!(fixture.app().viewport().start_sec, 1.0);
+    assert_eq!(fixture.app().viewport().pixels_per_second, 100.0);
+    assert_eq!(fixture.app().vertical_scroll(), 0.0);
+    fixture.lines(-2.0, SHIFT);
+    // 2 段を 1 回のイベントで送ると 2 段動く。 計算では -1.0 で、下限に切り詰める
+    assert_eq!(fixture.app().viewport().start_sec, 0.0);
+    assert_eq!(fixture.app().viewport().pixels_per_second, 100.0);
+    assert_eq!(fixture.app().vertical_scroll(), 0.0);
+}
+
+#[test]
+fn u13_thumb_drag_moves_the_view() {
+    let mut fixture = Fixture::new("u13");
+    fixture.load_long_tracks(1);
+    fixture.calibrate_default(Some(1000.0));
+    let (left, length) = fixture.app().scrollbar_thumb();
+    assert_eq!((left, length), (0.0, 500.0));
+
+    let from = fixture.scrollbar_pos(250.0);
+    fixture.drag(from, from + vec2(100.0, 0.0));
+    assert_eq!(fixture.app().viewport().start_sec, 2.0);
+
+    let (left, length) = fixture.app().scrollbar_thumb();
+    assert_eq!((left, length), (100.0, 500.0));
+    let from = fixture.scrollbar_pos(350.0);
+    fixture.drag(from, from + vec2(1000.0, 0.0));
+    assert_eq!(fixture.app().viewport().start_sec, 10.0);
+}
+
+#[test]
+fn u17_b_clicking_the_groove_moves_one_view_each_way() {
+    let mut fixture = Fixture::new("u17b");
+    fixture.load_long_tracks(1);
+    fixture.calibrate_default(Some(1000.0));
+    let pos = fixture.scrollbar_pos(800.0);
+    fixture.click_at(pos);
+    assert_eq!(fixture.app().viewport().start_sec, 10.0);
+    let pos = fixture.scrollbar_pos(100.0);
+    fixture.click_at(pos);
+    assert_eq!(fixture.app().viewport().start_sec, 0.0);
+}
+
+#[test]
+fn u17_c_a_wide_thumb_fits_in_the_scrollbar_at_the_upper_limit() {
+    let mut fixture = Fixture::new("u17c");
+    let path = fixture.tmp.write("long700.wav", &silent_wav(700, &[]));
+    fixture.load(&path);
+    fixture.calibrate_default(Some(1000.0));
+    // Shift+ホイール 690 段 (1 段 1 秒) で上限の 690.0 にする
+    let pos = fixture.lanes_pos(250.0, 10.0);
+    fixture.hover(pos);
+    fixture.lines(690.0, SHIFT);
+    assert_eq!(fixture.app().viewport().start_sec, 690.0);
+    let (left, length) = fixture.app().scrollbar_thumb();
+    assert_eq!((left, left + length), (984.0, 1000.0));
+
+    let from = fixture.scrollbar_pos(990.0);
+    fixture.drag(from, from - vec2(984.0, 0.0));
+    assert_eq!(fixture.app().viewport().start_sec, 0.0);
+}
+
+#[test]
+fn u17_d_a_zero_upper_limit_does_not_move_the_thumb() {
+    let mut fixture = Fixture::new("u17d");
+    let path = fixture.tmp.write("long10.wav", &silent_wav(10, &[]));
+    fixture.load(&path);
+    fixture.calibrate_default(Some(1000.0));
+    assert_eq!(fixture.app().scrollbar_thumb().0, 0.0);
+    let from = fixture.scrollbar_pos(500.0);
+    fixture.drag(from, from + vec2(100.0, 0.0));
+    assert_eq!(fixture.app().viewport().start_sec, 0.0);
+}
+
+#[test]
+fn u17_e_a_drag_started_in_the_groove_does_nothing() {
+    let mut fixture = Fixture::new("u17e");
+    fixture.load_long_tracks(1);
+    fixture.calibrate_default(Some(1000.0));
+    let from = fixture.scrollbar_pos(800.0);
+    fixture.drag(from, from + vec2(50.0, 0.0));
+    assert_eq!(fixture.app().viewport().start_sec, 0.0);
+}
+
+#[test]
+fn thumb_press_that_ends_as_a_click_does_nothing() {
+    let mut fixture = Fixture::new("u17f");
+    fixture.load_long_tracks(1);
+    fixture.calibrate_default(Some(1000.0));
+    let pos = fixture.scrollbar_pos(250.0);
+    fixture.click_at(pos);
+    assert_eq!(fixture.app().viewport().start_sec, 0.0);
+}
+
+#[test]
+fn u18_wheel_notches_are_counted_per_modifier_state() {
+    // (a) トラック一覧の上で、行単位 1.0 (1 段)
+    let mut a = Fixture::new("u18a");
+    a.load_long_tracks(10);
+    a.calibrate_default(Some(1000.0));
+    let list = must(a.app().layout().track_list, "track_list");
+    a.hover(list.center());
+    a.lines(1.0, NONE);
+    assert_eq!(a.app().vertical_scroll(), 40.0);
+
+    // (b) 0 に戻し、タイムラインの上でピクセル単位 20 px、(c) もう 1 回 20 px
+    let mut b = Fixture::new("u18b");
+    b.load_long_tracks(10);
+    b.calibrate_default(Some(1000.0));
+    let pos = b.lanes_pos(250.0, 10.0);
+    b.hover(pos);
+    b.pixels(20.0, NONE);
+    assert_eq!(b.app().vertical_scroll(), 0.0);
+    b.pixels(20.0, NONE);
+    assert_eq!(b.app().vertical_scroll(), 40.0);
+
+    // (d) 行単位 0.5 を 2 回
+    let mut d = Fixture::new("u18d");
+    d.load_long_tracks(10);
+    d.calibrate_default(Some(1000.0));
+    let pos = d.lanes_pos(250.0, 10.0);
+    d.hover(pos);
+    d.lines(0.5, NONE);
+    assert_eq!(d.app().vertical_scroll(), 0.0);
+    d.lines(0.5, NONE);
+    assert_eq!(d.app().vertical_scroll(), 40.0);
+
+    // (e) Shift のピクセル単位 20 px の後に、修飾キーなしのピクセル単位 20 px。 端数は修飾キーの状態ごと
+    let mut e = Fixture::new("u18e");
+    e.load_long_tracks(10);
+    e.calibrate_default(Some(1000.0));
+    let pos = e.lanes_pos(250.0, 10.0);
+    e.hover(pos);
+    e.pixels(20.0, SHIFT);
+    assert_eq!(e.app().vertical_scroll(), 0.0);
+    assert_eq!(e.app().viewport().start_sec, 0.0);
+    e.pixels(20.0, NONE);
+    assert_eq!(e.app().vertical_scroll(), 0.0);
+    assert_eq!(e.app().viewport().start_sec, 0.0);
+
+    // (f) 手前 20 px、奥 20 px、手前 20 px。 符号付きで足すため、どの後も 0
+    let mut f = Fixture::new("u18f");
+    f.load_long_tracks(10);
+    f.calibrate_default(Some(1000.0));
+    let pos = f.lanes_pos(250.0, 10.0);
+    f.hover(pos);
+    for toward_user in [20.0, -20.0, 20.0] {
+        f.pixels(toward_user, NONE);
+        assert_eq!(f.app().vertical_scroll(), 0.0);
+    }
+
+    // (g) 水平成分だけのイベントは無視する
+    let mut g = Fixture::new("u18g");
+    g.load_long_tracks(10);
+    g.calibrate_default(Some(1000.0));
+    let pos = g.lanes_pos(250.0, 10.0);
+    g.hover(pos);
+    for mods in [NONE, SHIFT] {
+        g.wheel(MouseWheelUnit::Point, 0.0, 80.0, mods);
+        assert_eq!(g.app().vertical_scroll(), 0.0);
+        assert_eq!(g.app().viewport().start_sec, 0.0);
+    }
+}
+
+#[test]
+fn u19_the_first_row_and_the_first_lane_start_at_the_same_y_below_the_ruler() {
+    let mut fixture = Fixture::new("u19");
+    let path = fixture.tmp.write("sine.wav", &l1_wav());
+    fixture.load(&path);
+    assert_eq!(fixture.app().vertical_scroll(), 0.0);
+    let layout = fixture.app().layout();
+    let ruler_top = layout.ruler.unwrap().top();
+    assert_eq!(layout.track_list_row_tops.len(), 1);
+    assert_eq!(layout.lane_tops.len(), 1);
+    assert_eq!(layout.track_list_row_tops[0], layout.lane_tops[0]);
+    assert_eq!(layout.lane_tops[0], ruler_top + 24.0);
+}
+
+#[test]
+fn u20_wheel_areas_and_modifiers() {
+    // (a) トラック一覧の上で Ctrl + 奥に 1 段: 表示幅の中央の時刻を固定点にする
+    let mut a = Fixture::new("u20a");
+    a.load_long_tracks(10);
+    a.calibrate_default(Some(1000.0));
+    let center = must(a.app().layout().track_list, "track_list").center();
+    a.hover(center);
+    a.lines(-1.0, CTRL);
+    assert_eq!(a.app().viewport().pixels_per_second, 200.0);
+    assert_eq!(a.app().viewport().start_sec, 2.5);
+
+    // (b) トラック一覧の上で Shift + 手前に 1 段
+    let mut b = Fixture::new("u20b");
+    b.load_long_tracks(10);
+    b.calibrate_default(Some(1000.0));
+    let center = must(b.app().layout().track_list, "track_list").center();
+    b.hover(center);
+    b.lines(1.0, SHIFT);
+    assert_eq!(b.app().viewport().start_sec, 1.0);
+    assert_eq!(b.app().vertical_scroll(), 0.0);
+
+    // (c) 時間ルーラーの上で修飾キーなし + 手前に 1 段
+    let mut c = Fixture::new("u20c");
+    c.load_long_tracks(10);
+    c.calibrate_default(Some(1000.0));
+    let pos = c.ruler_pos(250.0);
+    c.hover(pos);
+    c.lines(1.0, NONE);
+    assert_eq!(c.app().vertical_scroll(), 40.0);
+    assert_eq!(c.app().viewport().pixels_per_second, 100.0);
+    assert_eq!(c.app().viewport().start_sec, 0.0);
+
+    // (d) Ctrl と Shift を同時に押して奥に 1 段: 拡大として扱う
+    let mut d = Fixture::new("u20d");
+    d.load_long_tracks(10);
+    d.calibrate_default(Some(1000.0));
+    let pos = d.lanes_pos(250.0, 10.0);
+    d.hover(pos);
+    d.lines(-1.0, CTRL_SHIFT);
+    assert_eq!(d.app().viewport().pixels_per_second, 200.0);
+    assert_eq!(d.app().viewport().start_sec, 1.25);
+
+    // (e) Ctrl + 行単位 2.0 (奥向き) を 1 回
+    let mut e = Fixture::new("u20e");
+    e.load_long_tracks(10);
+    e.calibrate_default(Some(1000.0));
+    let pos = e.lanes_pos(250.0, 10.0);
+    e.hover(pos);
+    e.lines(-2.0, CTRL);
+    assert_eq!(e.app().viewport().pixels_per_second, 400.0);
+    assert_eq!(e.app().viewport().start_sec, 1.875);
+
+    // (f) 拡大率を 32768 にしてから同じことをする (2 段目は上限ちょうどのまま)
+    let mut f = Fixture::new("u20f");
+    f.load_long_tracks(10);
+    f.calibrate_default(Some(1000.0));
+    for _ in 0..10 {
+        f.click_label("拡大");
+    }
+    assert_eq!(f.app().viewport().pixels_per_second, 65536.0);
+    f.click_label("縮小");
+    assert_eq!(f.app().viewport().pixels_per_second, 32768.0);
+    let pos = f.lanes_pos(250.0, 10.0);
+    f.hover(pos);
+    f.lines(-2.0, CTRL);
+    assert_eq!(f.app().viewport().pixels_per_second, 65536.0);
+}
+
+#[test]
+fn u20_the_menu_toolbar_and_status_areas_ignore_the_wheel() {
+    let mut fixture = Fixture::new("u20x");
+    fixture.load_long_tracks(10);
+    fixture.calibrate_default(Some(1000.0));
+    let toolbar = must(fixture.app().layout().toolbar, "toolbar");
+    let status = must(fixture.app().layout().status, "status");
+    let menu = Pos2::new(toolbar.center().x, toolbar.top() - 4.0);
+    for pos in [toolbar.center(), status.center(), menu] {
+        fixture.hover(pos);
+        fixture.lines(1.0, NONE);
+        fixture.lines(1.0, SHIFT);
+        fixture.lines(-1.0, CTRL);
+        assert_eq!(fixture.app().vertical_scroll(), 0.0, "{pos:?}");
+        assert_eq!(fixture.app().viewport().start_sec, 0.0, "{pos:?}");
+        assert_eq!(fixture.app().viewport().pixels_per_second, 100.0, "{pos:?}");
+    }
+}
+
+#[test]
+fn u11_the_track_list_scrolls_with_the_timeline_and_the_scroll_is_clamped() {
+    // 手前に 4 段: 3 番目の行と 3 番目のレーンの上端が同じ y で、どちらも 160 px 小さくなる
+    let mut main = Fixture::new("u11");
+    main.load_long_tracks(10);
+    main.calibrate_default(Some(1000.0));
+    let before_rows = main.app().layout().track_list_row_tops.clone();
+    let before_lanes = main.app().layout().lane_tops.clone();
+    let pos = main.lanes_pos(250.0, 10.0);
+    main.hover(pos);
+    for _ in 0..4 {
+        main.lines(1.0, NONE);
+    }
+    assert_eq!(main.app().vertical_scroll(), 160.0);
+    let rows = &main.app().layout().track_list_row_tops;
+    let lanes = &main.app().layout().lane_tops;
+    assert_eq!(rows[2], lanes[2]);
+    assert_eq!(rows[2], before_rows[2] - 160.0);
+    assert_eq!(lanes[2], before_lanes[2] - 160.0);
+
+    // (a) 10 段 (b) 30 段 (c) 続けて奥に 30 段
+    let mut a = Fixture::new("u11a");
+    a.load_long_tracks(10);
+    a.calibrate_default(Some(1000.0));
+    let pos = a.lanes_pos(250.0, 10.0);
+    a.hover(pos);
+    a.lines(10.0, NONE);
+    assert_eq!(a.app().vertical_scroll(), 400.0);
+
+    let mut b = Fixture::new("u11b");
+    b.load_long_tracks(10);
+    b.calibrate_default(Some(1000.0));
+    let pos = b.lanes_pos(250.0, 10.0);
+    b.hover(pos);
+    b.lines(30.0, NONE);
+    assert_eq!(b.app().vertical_scroll(), 400.0);
+    b.lines(-30.0, NONE);
+    assert_eq!(b.app().vertical_scroll(), 0.0);
+
+    // (d) 縦スクロール量 400 の状態で表示の高さを 600 px にする
+    let mut d = Fixture::new("u11d");
+    d.load_long_tracks(10);
+    d.calibrate_default(Some(1000.0));
+    let pos = d.lanes_pos(250.0, 10.0);
+    d.hover(pos);
+    d.lines(10.0, NONE);
+    assert_eq!(d.app().vertical_scroll(), 400.0);
+    d.calibrate(None, 600.0);
+    assert_eq!(d.app().vertical_scroll(), 200.0);
+
+    // (e) 縦スクロール量 200、表示の高さ 400 px の状態で、表示の高さを 600 px にする
+    let mut e = Fixture::new("u11e");
+    e.load_long_tracks(10);
+    e.calibrate_default(Some(1000.0));
+    let pos = e.lanes_pos(250.0, 10.0);
+    e.hover(pos);
+    e.lines(5.0, NONE);
+    assert_eq!(e.app().vertical_scroll(), 200.0);
+    e.calibrate(None, 600.0);
+    assert_eq!(e.app().vertical_scroll(), 200.0);
+}
+
+// ---- V8、V12、V20、V22、V23: 座標とクリック ----
+
+#[test]
+fn v8_a_the_ruler_the_waveform_and_the_playhead_use_the_same_x_at_the_default_zoom() {
+    let mut fixture = Fixture::new("v8a");
+    // 時刻 2.0 のサンプル (8000 Hz の 16000 番目) だけ 0.5 にした 20 秒の信号
+    let path = fixture
+        .tmp
+        .write("peak.wav", &silent_wav(20, &[(16000, 16384)]));
+    fixture.load(&path);
+    fixture.calibrate_default(Some(1000.0));
+    let pos = fixture.ruler_pos(200.0);
+    fixture.click_at(pos);
+    assert_eq!(fixture.app().playhead(), 2.0);
+
+    let ticks = fixture.vertical_lines(TICK_COLOR);
+    let waves = fixture.vertical_lines(WAVEFORM_COLOR);
+    let playheads = fixture.vertical_lines(PLAYHEAD_COLOR);
+    assert!(ticks.iter().any(|&(x, _)| x == 200.0), "{ticks:?}");
+    assert!(
+        waves.iter().any(|&(x, length)| x == 200.0 && length > 5.0),
+        "{waves:?}"
+    );
+    assert!(playheads.iter().any(|&(x, _)| x == 200.0), "{playheads:?}");
+    assert!(fixture.painted_texts().iter().any(|t| t == "0:02"));
+}
+
+#[test]
+fn v8_b_the_ruler_the_waveform_and_the_playhead_use_the_same_x_when_zoomed() {
+    let mut fixture = Fixture::new("v8b");
+    let path = fixture
+        .tmp
+        .write("peak.wav", &silent_wav(20, &[(16000, 16384)]));
+    fixture.load(&path);
+    fixture.calibrate_default(Some(1000.0));
+    // 拡大率 200、表示開始時刻 1.25 にする (Ctrl+ホイールで x = 250 を固定)
+    let pos = fixture.lanes_pos(250.0, 10.0);
+    fixture.hover(pos);
+    fixture.lines(-1.0, CTRL);
+    assert_eq!(fixture.app().viewport().pixels_per_second, 200.0);
+    assert_eq!(fixture.app().viewport().start_sec, 1.25);
+    let pos = fixture.ruler_pos(150.0);
+    fixture.click_at(pos);
+    assert_eq!(fixture.app().playhead(), 2.0);
+
+    let ticks = fixture.vertical_lines(TICK_COLOR);
+    let waves = fixture.vertical_lines(WAVEFORM_COLOR);
+    let playheads = fixture.vertical_lines(PLAYHEAD_COLOR);
+    assert!(ticks.iter().any(|&(x, _)| x == 150.0), "{ticks:?}");
+    assert!(
+        waves.iter().any(|&(x, length)| x == 150.0 && length > 5.0),
+        "{waves:?}"
+    );
+    assert!(playheads.iter().any(|&(x, _)| x == 150.0), "{playheads:?}");
+    assert!(fixture.painted_texts().iter().any(|t| t == "0:02.0"));
+}
+
+/// 範囲選択 1.0〜3.0 を時間ルーラーのドラッグで作る (拡大率 100、表示開始時刻 0)。
+fn select_1_to_3(fixture: &mut Fixture) {
+    let from = fixture.ruler_pos(100.0);
+    let to = fixture.ruler_pos(300.0);
+    fixture.drag(from, to);
+    assert_eq!(fixture.app().selection(), Some((1.0, 3.0)));
+}
+
+#[test]
+fn v22_clicking_the_ruler_seeks_and_clears_the_selection() {
+    let mut fixture = Fixture::new("v22");
+    fixture.load_long_tracks(1);
+    fixture.calibrate_default(Some(1000.0));
+    select_1_to_3(&mut fixture);
+    let pos = fixture.ruler_pos(500.0);
+    fixture.click_at(pos);
+    assert_eq!(fixture.app().playhead(), 5.0);
+    assert_eq!(fixture.app().selection(), None);
+}
+
+#[test]
+fn v12_clicking_a_lane_seeks_and_clears_the_selection() {
+    let mut fixture = Fixture::new("v12");
+    fixture.load_long_tracks(1);
+    fixture.calibrate_default(Some(1000.0));
+    select_1_to_3(&mut fixture);
+    let pos = fixture.lanes_pos(500.0, 40.0);
+    fixture.click_at(pos);
+    assert_eq!(fixture.app().playhead(), 5.0);
+    assert_eq!(fixture.app().selection(), None);
+}
+
+#[test]
+fn v20_dragging_in_a_lane_does_nothing() {
+    let mut fixture = Fixture::new("v20");
+    fixture.load_long_tracks(1);
+    fixture.calibrate_default(Some(1000.0));
+    let from = fixture.lanes_pos(100.0, 40.0);
+    let to = fixture.lanes_pos(300.0, 40.0);
+    fixture.drag(from, to);
+    assert_eq!(fixture.app().selection(), None);
+    assert_eq!(fixture.app().playhead(), 0.0);
+    assert_eq!(fixture.app().viewport().start_sec, 0.0);
+    assert_eq!(fixture.app().viewport().pixels_per_second, 100.0);
+}
+
+#[test]
+fn v23_the_area_below_the_last_lane_behaves_like_a_lane() {
+    let mut fixture = Fixture::new("v23");
+    fixture.load_long_tracks(1);
+    fixture.calibrate_default(Some(1000.0));
+    select_1_to_3(&mut fixture);
+    // (a) 最後のレーンより下 (レーンの表示領域の上端から 200 px 下) をクリック
+    let pos = fixture.lanes_pos(500.0, 200.0);
+    fixture.click_at(pos);
+    assert_eq!(fixture.app().playhead(), 5.0);
+    assert_eq!(fixture.app().selection(), None);
+
+    // (b) 範囲選択を作り直し、同じ高さで x = 100 から x = 300 までドラッグ
+    select_1_to_3(&mut fixture);
+    let from = fixture.lanes_pos(100.0, 200.0);
+    let to = fixture.lanes_pos(300.0, 200.0);
+    fixture.drag(from, to);
+    assert_eq!(fixture.app().selection(), Some((1.0, 3.0)));
+    assert_eq!(fixture.app().playhead(), 5.0);
+
+    // (c) トラックがない状態で、レーンの表示領域の x = 300 をクリック
+    let mut empty = Fixture::new("v23c");
+    empty.calibrate_default(Some(1000.0));
+    let pos = empty.lanes_pos(300.0, 100.0);
+    empty.click_at(pos);
+    assert_eq!(empty.app().playhead(), 3.0);
+    assert_eq!(empty.app().selection(), None);
+}
+
+#[test]
+fn releasing_over_the_ruler_without_pressing_there_does_not_move_the_playhead() {
+    let mut fixture = Fixture::new("release");
+    fixture.load_long_tracks(1);
+    fixture.calibrate_default(Some(1000.0));
+    // 時間ルーラーの外 (ツールバー) で押し、時間ルーラーの上で離す
+    let toolbar = must(fixture.app().layout().toolbar, "toolbar");
+    let from = toolbar.right_center() - vec2(5.0, 0.0);
+    let to = fixture.ruler_pos(500.0);
+    fixture.drag(from, to);
+    assert_eq!(fixture.app().playhead(), 0.0);
+    assert_eq!(fixture.app().selection(), None);
+}
+
+// ---- E1〜E7: エラー表示 ----
+
+const E1_MESSAGE: &str = "「broken.wav」を読み込めませんでした。ファイルが壊れているか、対応していない形式です。WAV、FLAC、MP3、OGG Vorbis のファイルを選んでください。";
+
+const E4_MESSAGE: &str = "「low.wav」はサンプルレートが 7999 Hz のため読み込めません。8000 Hz 以上 384000 Hz 以下のファイルを選んでください。";
+
+fn broken_wav(fixture: &Fixture) -> PathBuf {
+    fixture.tmp.write("broken.wav", b"not audio")
+}
+
+fn low_wav(fixture: &Fixture) -> PathBuf {
+    fixture
+        .tmp
+        .write("low.wav", &wav_pcm16(1, 7999, &[0, 16384, -32768, 32767]))
+}
+
+fn assert_no_job_row(fixture: &Fixture) {
+    assert!(
+        fixture
+            .harness
+            .query_by_label_contains("読み込み中: ")
+            .is_none()
+    );
+}
+
+#[test]
+fn e1_a_broken_file_shows_the_error_window() {
+    let mut fixture = Fixture::new("e1");
+    let path = broken_wav(&fixture);
+    fixture.start_load("歌ってみたボーカル", &path);
+    fixture.wait_jobs();
+    assert_eq!(fixture.label_count(E1_MESSAGE), 1);
+    assert!(fixture.has_label("エラー"));
+    assert_eq!(fixture.track_count(), 0);
+    assert_no_job_row(&fixture);
+}
+
+#[test]
+fn e2_closing_the_window_and_loading_a_good_file() {
+    let mut fixture = Fixture::new("e2");
+    let path = broken_wav(&fixture);
+    fixture.start_load("歌ってみたボーカル", &path);
+    fixture.wait_jobs();
+    assert!(fixture.has_label("エラー"));
+
+    fixture.click_label("閉じる");
+    assert!(!fixture.has_label("エラー"));
+    assert!(fixture.error_messages().is_empty());
+
+    let good = fixture.tmp.write("sine.wav", &l1_wav());
+    fixture.load(&good);
+    assert!(!fixture.has_label("エラー"));
+    assert_eq!(fixture.track_count(), 1);
+}
+
+#[test]
+fn e3_a_missing_file_shows_the_path() {
+    let mut fixture = Fixture::new("e3");
+    let missing = fixture.tmp.path().join("missing.wav");
+    fixture.start_load("歌ってみたボーカル", &missing);
+    fixture.wait_jobs();
+    let expected = format!(
+        "「{}」が見つかりません。ファイルが移動または削除されていないか確かめてください。",
+        missing.display()
+    );
+    assert_eq!(fixture.label_count(&expected), 1);
+    assert_eq!(fixture.track_count(), 0);
+}
+
+#[test]
+fn e4_a_low_sample_rate_file_shows_the_range() {
+    let mut fixture = Fixture::new("e4");
+    let path = low_wav(&fixture);
+    fixture.start_load("歌ってみたボーカル", &path);
+    fixture.wait_jobs();
+    assert_eq!(fixture.label_count(E4_MESSAGE), 1);
+    assert_eq!(fixture.track_count(), 0);
+}
+
+#[test]
+fn e5_an_unwritable_cache_folder_shows_the_pcm_folder() {
+    let mut fixture = Fixture::with_config("e5", |config, tmp| {
+        // `cache` という名前のファイルを置いて、キャッシュフォルダと `pcm` フォルダを作れなくする
+        std::fs::write(tmp.cache_dir(), b"file").unwrap();
+        config.cache_dir = tmp.cache_dir();
+    });
+    let path = fixture.tmp.write("sine.wav", &l1_wav());
+    fixture.start_load("歌ってみたボーカル", &path);
+    fixture.wait_jobs();
+    let expected = format!(
+        "「sine.wav」の一時データを書き込めませんでした。ディスクの空き容量と、フォルダ「{}\\cache\\pcm\\」に書き込めるかを確かめてください。",
+        fixture.tmp.path().display()
+    );
+    assert_eq!(
+        fixture.label_count(&expected),
+        1,
+        "{:?}",
+        fixture.error_messages()
+    );
+    assert_eq!(fixture.track_count(), 0);
+}
+
+#[test]
+fn e6_the_error_window_is_not_modal_and_collects_messages_in_order() {
+    let mut fixture = Fixture::new("e6");
+    let broken = broken_wav(&fixture);
+    fixture.start_load("歌ってみたボーカル", &broken);
+    fixture.wait_jobs();
+    assert_eq!(fixture.error_messages(), [E1_MESSAGE]);
+
+    // 開いたまま「拡大」を押せる
+    assert_eq!(fixture.app().viewport().pixels_per_second, 100.0);
+    fixture.click_label("拡大");
+    assert_eq!(fixture.app().viewport().pixels_per_second, 200.0);
+
+    // 続けて E3 のパスで読み込む
+    let missing = fixture.tmp.path().join("missing.wav");
+    fixture.start_load("歌ってみたボーカル", &missing);
+    fixture.wait_jobs();
+    let e3 = format!(
+        "「{}」が見つかりません。ファイルが移動または削除されていないか確かめてください。",
+        missing.display()
+    );
+    assert_eq!(fixture.error_messages(), [E1_MESSAGE.to_string(), e3]);
+
+    // 「閉じる」の後にもう一度 E4 の WAV を読み込むと、E4 の文だけが並ぶ
+    fixture.click_label("閉じる");
+    let low = low_wav(&fixture);
+    fixture.start_load("歌ってみたボーカル", &low);
+    fixture.wait_jobs();
+    assert_eq!(fixture.error_messages(), [E4_MESSAGE]);
+    assert_eq!(fixture.label_count(E4_MESSAGE), 1);
+    assert!(!fixture.has_label(E1_MESSAGE));
+}
+
+#[test]
+fn e7_read_failures_show_the_path() {
+    let mut fixture = Fixture::with_config("e7", |config, _| {
+        config.fs = Arc::new(FlakyFs);
+        config.decoder = Arc::new(DefaultDecoder);
+    });
+    let locked = fixture.tmp.write("locked.wav", &l1_wav());
+    fixture.start_load("歌ってみたボーカル", &locked);
+    fixture.wait_jobs();
+    let expected = format!(
+        "「{}」を読み取れませんでした。ほかのアプリがファイルを使っていないか、読み取りの権限があるかを確かめてください。",
+        locked.display()
+    );
+    assert_eq!(fixture.error_messages(), [expected]);
+    assert_eq!(fixture.track_count(), 0);
+    assert!(fixture.tmp.tmp_files().is_empty());
+
+    let flaky = fixture.tmp.write("flaky.wav", &l1_wav());
+    fixture.start_load("歌ってみたボーカル", &flaky);
+    fixture.wait_jobs();
+    let messages = fixture.error_messages();
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    let prefix = format!("「{}」を読み取れませんでした。", flaky.display());
+    assert!(messages[1].starts_with(&prefix), "{}", messages[1]);
+    assert_eq!(fixture.track_count(), 0);
+    assert!(fixture.tmp.tmp_files().is_empty());
+}
