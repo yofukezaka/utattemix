@@ -1,0 +1,43 @@
+# Rust のビルド成果物
+/target/
+**/*.rs.bk
+*.pdb
+
+# 配布物の作業領域 (cargo-wix などの出力)
+/dist/
+
+# Claude Code のローカル設定と worktree
+.claude/settings.local.json
+.claude/worktrees/
+
+# superpowers skills の作業領域
+.superpowers/
+
+# 手元だけで使う音源 (docs/test-audio.md)
+/test-audio/local/
+
+# 音源ファイルは test-audio/ の許可した置き場所以外ではコミットしない (docs/test-audio.md)
+*.wav
+*.flac
+*.mp3
+*.ogg
+*.m4a
+*.aac
+!/test-audio/synth/**
+!/test-audio/licensed/**
+!/test-audio/golden/**
+
+# プロジェクトファイル・自動保存 (手元の作業データ)
+*.voxproj/
+
+# 秘密情報
+.env
+.env.*
+
+# OS・エディタ
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+.idea/
+*.swp

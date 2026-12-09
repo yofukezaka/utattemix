@@ -1,0 +1,135 @@
+---
+name: workflow-1-design-stage
+description: 設計ステージ: 要件整理、設計文書作成、 Issue 登録
+---
+
+目的: superpowers:brainstorming skill を使用して design doc を固め、実装単位の GitHub Issue として登録する。
+このステージではコードを一切書かない。
+
+design doc / feature doc の執筆は執筆エージェント `spec-writer` が行う。 成果物の確認と Issue の承認はレビューエージェント `spec-reviewer` が行う。 人間の関与は brainstorming の対話と、合意要件の確認に限る。
+
+## 前提
+
+`spec-writer` の定義は [spec-writer.md](../../.claude/agents/spec-writer.md) に、`spec-reviewer` の定義は [spec-reviewer.md](../../.claude/agents/spec-reviewer.md) を使用する。
+
+## 手順
+
+1. superpowers:brainstorming を起動し、ユーザーと対話して設計を固める。 対話はオーケストレーターが行い、 design doc の執筆は手順 2 の確認後に `spec-writer` へ委譲する (`## spec-writer への委譲` を参照) 。 保存先は `docs/superpowers/specs/YYYY-MM-DD-<topic>-design.md`。 brainstorming skill が design doc の保存を促しても、オーケストレーターは書かず `spec-writer` に委譲する
+2. 対話で合意した要件を箇条書きにしてユーザーに提示し、確認を得る。 確認済みの合意要件は `spec-writer` への dispatch で渡し、 design doc の `## 合意要件` 節への転記は `spec-writer` が行う。 これがレビューの判定基準となる。 確認が得られない場合は指摘を反映して再提示し、確認が得られるまで本手順を繰り返す
+3. `spec-writer` に design doc の内容を「独立して実装・マージ可能な機能の単位」に分割させ、 feature doc として `docs/superpowers/specs/YYYY-MM-DD-<feature-id>-<feature>.md` に保存させる。 design doc への feature doc へのリンクの追加も `spec-writer` が行う。 design doc と feature doc は手順 2 の確認後にひとつの dispatch でまとめて依頼してよい。 分けて依頼する場合は、 feature doc の執筆は同じ `spec-writer` に `SendMessage` で継続する
+4. 要件レビューゲートを実行し、`PASS` を得る
+5. feature doc を `gh issue create` で GitHub Issues に登録する。 Issue には feature doc へのリンクを含める
+6. 仕様レビューゲートを Issue ごとに実行し、すべての Issue で `PASS` を得る
+7. すべての Issue が `PASS` した後に、`gh issue edit <番号> --add-label approved` で全 Issue にラベルを付与する
+8. design doc の `## 登録 Issue` 節に登録した Issue 番号の一覧を記録し、ユーザーに報告する
+9. 設計ステージを終了する。 brainstorming skill は完了後に writing-plans を促すが従わない。 writing-plans は実装ステージで Issue ごとに行う
+
+作成・修正した design doc / feature doc / 判断記録は、その都度 main へ直接コミットする。
+
+## spec-writer への委譲
+
+design doc / feature doc の執筆と、要件レビューゲート / 仕様レビューゲート の指摘の反映 (PASS 後の Minor を含む) は `subagent_type: spec-writer` に委譲する。 model と effort は [spec-writer.md](../../.claude/agents/spec-writer.md) の frontmatter が持つため、dispatch 時に `model` は渡さない。
+
+初回の dispatch プロンプトには次を渡す。
+
+- 手順 2 でユーザーの確認を得た合意要件
+- 対話で検討して却下した代替案と理由
+- 参照すべき既存 doc / コード / 規約のファイルパス
+- 書式の参考にする直近の design doc / feature doc のパス
+- design doc のファイル名、feature doc の feature-id の開始番号 (複数に分割する場合は `spec-writer` が連番で採番する)、feature 分割の方針
+
+依存に追加済みの外部クレートの API 名・型名・設定項目 (feature フラグなど) の裏取りは `spec-writer` の責務である。 `Cargo.lock` が固定するバージョンのクレートのソースを `Read` して確認し、確認したクレート名・バージョン・クレート内のファイルパスを doc に残させる。 `spec-writer` は `Bash` を持たないため、オーケストレーターが `cargo metadata --format-version 1` の `manifest_path` でソースの場所を調べ、dispatch で渡す。 これは要件レビューゲートの観点 6 の判定対象である。 Rust の標準ライブラリと、まだ依存に追加していないクレートは、この裏取りの対象外とする。
+
+オーケストレーターは完了報告の対応表 (合意要件の各項目と doc の節の対応) と、design doc の `## 合意要件` が手順 2 で確認済みの文面と一致することを確認してからコミットする。
+
+指摘の反映は、同じ `spec-writer` に `SendMessage` で `spec-reviewer` の指摘全文と対象ファイルのパスを渡して継続する。 セッションの再開などでエージェントが消えている場合は新規に dispatch し、既存 doc のパスと指摘を渡して修正のみを依頼する。
+
+オーケストレーターが design doc / feature doc を直接編集してよいのは、手順 8 の `## 登録 Issue` 節への Issue 番号の追記と、[CLAUDE.md](../../CLAUDE.md) の原則 3 の例外に当たる機械的な修正 (誤字・脱字の修正、リンク切れの修正、Markdown の書式の修正) だけとする。 design doc の `## 合意要件` 節は、機械的な修正であっても例外の対象外とし、手順 2 と `## エスカレーション` の再転記の定めに従う。 機械的な修正は、本節と `### 判定の扱い` が `spec-writer` に委譲すると定める指摘の反映であっても、オーケストレーターが直接行ってよい。 直接修正した後のレビューの扱いは、`spec-writer` が同じ修正をした場合と同じとする。 機械的な修正についての本段落の定めは、[workflow-2-implementation-stage.md](workflow-2-implementation-stage.md) の `## 対象 Issue の決定` の未付与経路で、本節に従って feature doc を修正するときにも適用する。
+
+## レビューゲート
+
+### dispatch の方法
+
+`subagent_type: spec-reviewer` で dispatch する。 model と effort はいずれも [spec-reviewer.md](../../.claude/agents/spec-reviewer.md) の frontmatter が持つため、dispatch 時に `model` は渡さない。
+
+プロンプトに渡すのは次の項目だけとする。 オーケストレーター自身の設計判断の根拠や弁明は渡さない。
+
+- レビュー対象。 doc はファイルパスで渡す。 Issue は、`gh issue view <番号> --json title,labels,body` の出力を加工せずにファイルへ保存し、そのファイルの絶対パスを渡す (`spec-reviewer` は `Bash` を持たず `gh` を実行できないが、`Read` でファイルを読める) 。 保存先は、オーケストレーターのセッションの環境情報に示されるスクラッチパッドのディレクトリの直下の `spec-gate-issue-<番号>.json` とする。 保存は `Start-Process -FilePath gh -ArgumentList @('issue', 'view', '<番号>', '--json', 'title,labels,body') -NoNewWindow -Wait -PassThru -RedirectStandardOutput <保存先の絶対パス>` で行い、返ったプロセスの `ExitCode` が `0` でなければ dispatch せず、原因を取り除いて保存し直す。 それでも保存できなければ、`## エスカレーション` の「レビュー以外の理由で判断できない場合」に従う。 出力を変数やパイプで受けず、抜き出し・再整形・手での編集をしない。 再レビューを含め、dispatch のたびにその直前に保存し直して上書きする。 Issue のタイトル・本文・ラベルをプロンプトに貼り付けて渡さない。 本文の一部でも全部でも、feature doc など他の文書への参照で代えない。 同一だという根拠を添えても代えない。 Issue の内容がファイルで渡らないと判定不能となり `CHANGES_REQUESTED` でラウンドを消費する
+- 比較対象。 仕様レビューゲートでのみ渡す。 対象 Issue に対応する feature doc のパスを渡す。 観点に要件レビューゲートの観点 2・観点 3 を追加する場合は design doc と全 feature doc のパスも渡す (観点 3 は feature doc 集合全体を検査するため) 。 観点が参照するドキュメントを渡さないと判定不能となり `CHANGES_REQUESTED` でラウンドを消費する
+- design doc の `## 合意要件`
+- 該当するゲートの観点
+
+### 要件レビューゲート: design doc / feature doc (手順 4)
+
+design doc と全 feature doc をまとめて 1 回 dispatch する。 観点は次の 7 つ。
+
+1. design doc が合意要件を漏れなく反映しているか
+2. feature doc が design doc の範囲を超えていないか
+3. design doc に書かれた機能で、どの feature doc にも含まれていないものがないか
+4. feature doc への分割が「独立して実装・マージ可能」な粒度になっているか
+5. TBD / 未定 / 二通りに解釈できる記述が残っていないか
+6. 依存に追加済みの外部クレートの仕様に関する記述が実測に基づき、確認したクレート名・バージョン・ファイルパスが示されているか。 Rust の標準ライブラリと、まだ依存に追加していないクレートは対象外
+7. feature doc のテストが次の (a)(b)(c) を満たしているか。 (a) feature doc に割り当てた合意要件の項目のうち、アプリ・規約・CI の振る舞いを変える各項目に、対応するテストがある (b) 期待値を本番コードの関数で計算していない (c) 境界値を両側から確かめている。 構成・対象ファイルの列挙・範囲外・記録だけの合意要件の項目は (a) の対象外とする。 feature doc に割り当てた項目は、design doc と feature doc の合意要件の対応表で決まる。 テストは、feature doc が定める `cargo test` で実行するテストと受け入れ条件の検証コマンドを指し、`cargo test` で検証できない項目 (規約文書・エージェント定義・CI の設定の変更など) は受け入れ条件の検証コマンドを対応するテストとする。 (b) の本番コードはテストの対象であるクレートのコード (`#[cfg(test)]` のモジュールと `tests/` 配下を除く) を指し、期待値は literal で書く。 (c) は境界 (閾値・範囲の端・切り替わりの位置) を持つ振る舞いのテストに適用する。 (a) を満たさない指摘は [spec-reviewer.md](../../.claude/agents/spec-reviewer.md) の `## 合格基準` の条件 5 に当たる。 (b)(c) の不備は同節の条件 1〜3 に当たるかで分類し、当たらなければ Minor とする
+
+### 仕様レビューゲート: GitHub Issue (手順 6)
+
+Issue ごとに 1 回 dispatch する。 観点は次の 4 つ。
+
+1. Issue 本文が feature doc の内容と一致し、feature doc にない機能を含んでいないか
+2. feature doc へのリンクが含まれているか
+3. ラベルが Issue の内容に対して適切か
+4. 受け入れ条件が検証可能な形で書かれているか
+
+仕様レビューゲートの不一致原因が feature doc 側にある場合は、要件レビューゲートに差し戻さず feature doc と Issue 本文の双方を修正し、仕様レビューゲートで再レビューする。 その際は観点に要件レビューゲートの観点 2 と観点 3 を追加する。
+
+いずれかの Issue がエスカレーションに至った場合は、`PASS` 済みの Issue を含めどの Issue にもラベルを付与せず、設計ステージを中断する。
+feature doc を修正した場合は、その feature doc を参照する他の Issue の仕様レビューゲートも再実行する。
+
+### 判定の扱い
+
+合格基準の正本は [spec-reviewer.md](../../.claude/agents/spec-reviewer.md) である。 判定の分類と `PASS` / `CHANGES_REQUESTED` の決まり方はそちらを参照する。
+
+- `CHANGES_REQUESTED`: 指摘を反映して再レビューする。 理由に判定不能が含まれる場合は、成果物ではなく dispatch プロンプトの不足であるため、不足していた情報を補い、他の指摘への対応と併せて再レビューする。 補う対象は `### dispatch の方法` に列挙した 4 項目に限る。 渡し済みの項目について判定不能が出た場合は、渡した内容を明示して再 dispatch する。 この再レビューもラウンドを消費する
+- `PASS`: 次の手順に進む前に Minor をすべて反映する。 反映しないと判断した Minor は理由を `docs/thoughts/` に記録する。 Minor の反映のみを行った場合、再レビューは不要
+
+doc の修正は `spec-writer` が行い (`## spec-writer への委譲`) 、Issue の修正はオーケストレーターが行う。
+
+## エスカレーション
+
+初回レビューを第 1 ラウンドと数え、同一の dispatch 単位 (要件レビューゲート全体でひとつ、Issue ごとにひとつ) に対するレビューは合計 3 回までとする。
+
+2 回目で `PASS` に至らない場合は advisor に相談する。 advisor の可用性は [advisor-usage.md](advisor-usage.md) が定める 3 状態 (存在しない / 呼び出しが失敗する / 助言が返る) で扱う。 状態の判定方法と、呼び出しが失敗したときの 1 回の再試行は同 doc を正本とする。
+助言が返った場合は、それを反映したうえで 3 回目のレビューを 1 回だけ行う。 それでも `PASS` に至らなければ人間にエスカレーションする。
+advisor が存在しない場合、および再試行を含めて呼び出しが失敗した場合は、相談も追加のレビューも行わず直接人間に質問する。 レビューゲートの経路では 2 回目の終了時点とする。 この扱いは本節のすべての相談の判断点に適用する。
+
+レビューの指摘が合意要件そのもの (矛盾・曖昧さ) に及ぶ場合は、ラウンドを消費せず手順 2 に戻り、修正した合意要件をユーザーに提示して確認を得たうえでゲートを再実行する。 確認を得た合意要件の design doc の `## 合意要件` 節への再転記は、`## spec-writer への委譲` に従い `spec-writer` に依頼する。
+
+要件が矛盾している、破壊的操作が必要になったなど、レビュー以外の理由で判断できない場合も同様に advisor へ相談し、解決しなければ人間に質問する。
+
+サブエージェントの dispatch (`Agent` / `SendMessage`) の呼び出し自体が失敗した場合の扱いは [subagent-dispatch.md](subagent-dispatch.md) を正本とする。 同 doc の定める再試行も失敗したときは、本節のエスカレーション (advisor へ相談し、解決しなければ人間に質問する) に入る。
+
+エスカレーション時は「状況 / 試したこと / 選択肢と推奨案」と、観測した advisor の状態 (存在しない / 呼び出しが失敗する / 助言が返る) を添えること。
+
+## GitHub Issue 記載事項
+
+- `create-github-issue` スキルを使用して本文を書く
+- ラベルは Issue の内容から `enhancement` / `bug` / `documentation` 等適切なものを選択する
+- 本文に、対応する feature doc の受け入れ条件を検証可能な形で転記する
+- 他の Issue の完了を前提とする場合は、本文に `## 依存` 節を設けて依存先の Issue 番号を記載する
+
+## Issue 承認
+
+`approved` ラベルは「設計ステージのレビューを通過した」ことを示す。
+判定は `spec-reviewer` が行い、ラベル付与はオーケストレーターが `gh issue edit <番号> --add-label approved` で行う。
+
+実装ステージ以降の実装作業は `approved` ラベルの付与された Issue に絞り込んで処理を行う。
+
+設計ステージの完了時点では実装ステージに自動では進まない。 ユーザーからの実装依頼を待つ。 `/goal` による自律実行中に設計ステージを実施した場合も、作成した Issue はそのループの対象に含めず次回の実装依頼を待つ。
+
+## 禁止事項
+
+- 要件レビューゲートを通過していない feature doc から Issue を作成すること
+- 仕様レビューゲートの `PASS` なしに `approved` ラベルを付与すること
+- 手順 2 のユーザー確認を経ていない合意要件をレビューの判定基準にすること
+- design doc に書かれていない機能を feature doc に書くこと
+- feature doc に書かれていない機能を Issue に含めること
