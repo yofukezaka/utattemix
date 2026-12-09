@@ -149,3 +149,5 @@ feature doc:
 
 ## 登録 Issue
 
+
+- [#3](https://github.com/yofukezaka/utattemix/issues/3): f008 設計ステージの記述深度の基準を規約に定める
