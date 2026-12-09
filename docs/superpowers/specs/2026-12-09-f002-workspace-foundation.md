@@ -156,7 +156,7 @@ cargo run --release -p vox-app
 
 1. `## テスト` の G1、G2 を含む `cargo test --workspace` が成功し、出力の `test result:` の行に `FAILED` がなく、実行件数の合計が 1 件以上である
 2. `## 検証コマンド` の K1〜K10 が、それぞれ書いた期待値を出力する
-3. `## 境界の確認` の B1〜B19 (B8b、B12b、B12c、B12d を含む) が、それぞれ表に書いた期待値を出力する
+3. `## 境界の確認` の B1〜B19 (B1b、B8b、B12b、B12c、B12d、B12e を含む) が、それぞれ表に書いた期待値を出力する
 4. f002 の PR で `.github/workflows/ci.yml` のワークフローが起動し、4 つの検査のステップがすべて成功する
 5. [workflow-2-implementation-stage.md](../../rules/workflow-2-implementation-stage.md) の手順 4 の 4 つの検査 (`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`cargo deny check licenses`) がローカルで成功する
 6. リポジトリに音声ファイル (`*.wav`、`*.flac`、`*.mp3`、`*.ogg`) を追加していない。 `git diff --name-only origin/main...HEAD` の出力に、これらの拡張子のパスがない
@@ -189,6 +189,7 @@ function Test-InternalDeps($packages) {
     $bad = @(foreach ($p in $packages) { foreach ($d in @($p.dependencies | Where-Object { $_.name.StartsWith('vox-', [System.StringComparison]::Ordinal) })) { if ($allowed[$p.name] -cnotcontains $d.name) { "$($p.name)->$($d.name)" } } })
     $bad.Count -eq 0
 }
+function Test-LicenseLiteral([string[]]$lines) { $lines -ccontains 'license = "MIT"' }
 function Test-Toolchain([string]$tc, [string]$ct) {
     $m1 = [regex]::Match($tc, '(?m)^channel\s*=\s*"1\.(\d+)\.(\d+)"\s*$')
     $m2 = [regex]::Match($ct, '(?m)^rust-version\s*=\s*"1\.(\d+)(\.\d+)?"\s*$')
@@ -208,7 +209,14 @@ function Test-Ci([string]$text) {
     $branches = [regex]::Matches($text, '(?m)^\s*branches:\s*\[\s*main\s*\]\s*$').Count
     $ignore = [regex]::Matches($text, '(?m)^\s*paths-ignore:').Count
     $install = [regex]::IsMatch($text, '(?m)^\s*(-\s*)?run:\s*rustup toolchain install\s*$')
-    $push -and $pr -and ($branches -ge 2) -and ($ignore -ge 2) -and $install -and (@($need | Where-Object { -not $text.Contains($_) }).Count -eq 0)
+    $lines = $text -split [char]10
+    $iInstall = -1; $iCargo = -1
+    for ($k = 0; $k -lt $lines.Count; $k++) {
+        if (($iInstall -lt 0) -and [regex]::IsMatch($lines[$k], '^\s*(-\s*)?run:\s*rustup toolchain install\s*$')) { $iInstall = $k }
+        if (($iCargo -lt 0) -and [regex]::IsMatch($lines[$k], '^\s*(-\s*)?run:.*\bcargo ')) { $iCargo = $k }
+    }
+    $order = ($iInstall -ge 0) -and ($iCargo -ge 0) -and ($iInstall -lt $iCargo)
+    $push -and $pr -and ($branches -ge 2) -and ($ignore -ge 2) -and $install -and $order -and (@($need | Where-Object { -not $text.Contains($_) }).Count -eq 0)
 }
 $wf2Old = '   - 実行するのは次の 4 つ。 `.github/workflows/ci.yml` を導入した後は、CI と同じ検査になるよう ci.yml を正本として本項を更新する'
 $wf2New = '   - 実行するのは次の 4 つ。 `.github/workflows/ci.yml` が CI で実行する検査と同じであり、ci.yml を正本とする。 ci.yml の検査を変えるときは、同じ PR で本項も更新する'
@@ -237,9 +245,10 @@ function Test-Readme([string[]]$lines) {
 
 ```powershell
 Test-Packages $meta.packages
+Get-ChildItem crates/*/Cargo.toml | ForEach-Object { Test-LicenseLiteral (Get-Content -LiteralPath $_.FullName -Encoding utf8) }
 ```
 
-期待値: `True`
+期待値: `True` が 7 行 (1 行目は `Test-Packages`、続く 6 行は 6 つのクレートの `Cargo.toml` のそれぞれ)。 `cargo metadata` は `license.workspace = true` を解決して `MIT` を返すため、`Test-Packages` だけでは継承で書いた場合を見分けられない。 2 つ目のコマンドで、各クレートの `Cargo.toml` に `license = "MIT"` の行が literal であることを確かめる
 
 ### K2: ワークスペース内の依存が許した範囲に収まる (合意要件 2)
 
@@ -331,6 +340,7 @@ $title
 | ID | 実行するコマンド | 期待値 |
 | --- | --- | --- |
 | B1 | `Test-Packages @([pscustomobject]@{name='vox-app';license='MIT';dependencies=@()},[pscustomobject]@{name='vox-core';license='MIT';dependencies=@()},[pscustomobject]@{name='vox-engine';license='MIT';dependencies=@()},[pscustomobject]@{name='vox-io';license='MIT';dependencies=@()},[pscustomobject]@{name='vox-model';license='MIT';dependencies=@()},[pscustomobject]@{name='vox-render';license='MIT';dependencies=@()})` | `True` |
+| B1b | (a) `Test-LicenseLiteral @('[package]', 'name = "vox-model"', 'license = "MIT"')` (b) `Test-LicenseLiteral @('[package]', 'name = "vox-model"', 'license.workspace = true')` | (a) `True` (b) `False` |
 | B2 | B1 の入力の `vox-render` の `license` を `'MIT OR Apache-2.0'` にする | `False` |
 | B3 | B1 の入力から `vox-render` を除く (5 クレート) | `False` |
 | B4 | `Test-InternalDeps @([pscustomobject]@{name='vox-app';dependencies=@([pscustomobject]@{name='vox-core'})})` | `True` |
@@ -346,6 +356,7 @@ $title
 | B12b | `Test-Ci (($ciLines[0..7] + $ciLines[9..19]) -join [char]10)` (`pull_request` の `branches: [main]` の行がない) | `False` |
 | B12c | `Test-Ci (($ciLines[0..13] + $ciLines[15..19]) -join [char]10)` (`rustup toolchain install` の行がない) | `False` |
 | B12d | `Test-Ci (($ciLines[0..13] + @('      - run: rustup toolchain install stable') + $ciLines[15..19]) -join [char]10)` (引数で toolchain を指定している) | `False` |
+| B12e | `Test-Ci (($ciLines[0..13] + $ciLines[15] + $ciLines[14] + $ciLines[16..19]) -join [char]10)` (`rustup toolchain install` の行と、最初に `cargo ` を含む `run:` の行 `cargo install cargo-deny --locked` を入れ替えた) | `False` |
 | B13 | `Test-Wf2 @($wf2New)` | `True` |
 | B14 | `Test-Wf2 @($wf2Old)` | `False` |
 | B15 | `Test-ClaudeMd @('## 開発コマンドと規約', 'Phase 1 開発時に実環境に基づいて追記する（ビルド・テスト・lint・フォーマットのコマンド、コーディング規約、コミットメッセージの書き方など）。', '## 目的')` (変更前の節) | `False` |
