@@ -276,4 +276,12 @@ f019 が、CLAUDE.md、[docs/spec.md](../../spec.md)、[docs/glossary.md](../../
 
 ## 登録 Issue
 
-Issue の登録後に記録する。
+| feature-id | Issue |
+| --- | --- |
+| f019 | #38 |
+| f020 | #39 |
+| f021 | #40 |
+| f022 | #41 |
+| f023 | #42 |
+
+- Issue #33 (Space キーと Ctrl+Shift+Z) は #40 (f021) に含め、#40 の完了とともに閉じる
