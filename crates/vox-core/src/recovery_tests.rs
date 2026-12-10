@@ -6,7 +6,7 @@
 //! 「残ったセッション」は、`Writer` が自動保存した `project.json`・`history.bin`・`session.json` を、`session.lock` を
 //! 開かないフォルダにコピーしたものとする (feature doc の `## テスト` の前文)。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -23,7 +23,7 @@ use crate::autosave_tests::{
 use crate::clock::Clock;
 use crate::project_test_support::{Op as FsOp, ScriptFs};
 use crate::project_tests::{Rig, RigOptions, rewrite_json};
-use crate::test_support::{TempDir, WAIT_LIMIT, l1_wav};
+use crate::test_support::{TempDir, WAIT_LIMIT, l1_wav, wav_f32};
 use crate::{
     Command, JobId, JobKind, LeftoverSession, Migrations, ProjectOpenFailure, Session,
     SessionEvent, TrackId, TrackRole, ViewSettings,
@@ -49,6 +49,21 @@ impl Writer {
         assert!(rig.session().apply(Command::SetVolume {
             track: TrackId(2),
             db: -6.0
+        }));
+        rig.tick_at(s(60));
+        assert_eq!(rig.count(), 1);
+        Writer { rig }
+    }
+
+    /// `files` (ファイル名と WAV のバイト列) のトラックを順に持つドキュメントを自動保存した書き手。
+    fn with_files(files: &[(&str, Vec<u8>)]) -> Writer {
+        let mut rig = AutosaveRig::new();
+        for (name, bytes) in files {
+            rig.rig.add_file(name, bytes);
+        }
+        assert!(rig.session().apply(Command::SetVolume {
+            track: TrackId(1),
+            db: -3.0
         }));
         rig.tick_at(s(60));
         assert_eq!(rig.count(), 1);
@@ -599,6 +614,38 @@ fn a8_recovers_the_document_binds_the_project_path_and_force_autosaves() {
     assert!(app.session().undo());
     assert_eq!(app.volumes(), vec![0.0, 0.0]);
     assert_eq!(app.session().pending_leftover(), None);
+}
+
+#[test]
+fn t7_recovery_drops_sources_only_the_old_document_used() {
+    let base = TempDir::new("recovery");
+    let song = base.path().join("song.voxproj");
+    let mut writer = Writer::with_files(&[
+        ("a.wav", wav_f32(1, 48000, &[0.25; 4])),
+        ("b.wav", wav_f32(1, 48000, &[0.5; 4])),
+    ]);
+    let a = writer.rig.rig.session.document().tracks()[0].source;
+    let b = writer.rig.rig.session.document().tracks()[1].source;
+    assert_ne!(a, b);
+    writer.leftover(&base.path().join("autosave"), "1000-42", 1000, Some(&song));
+    let mut app = App::start(base, vec![writer]);
+    let leftover = app.only();
+    // 復旧の前のセッション: B と C のトラックを持つ
+    app.rig.rig.add_file("b.wav", &wav_f32(1, 48000, &[0.5; 4]));
+    app.rig
+        .rig
+        .add_file("c.wav", &wav_f32(1, 48000, &[0.75; 4]));
+    let c = app.session().document().tracks()[1].source;
+    assert_eq!(app.session().document().tracks()[0].source, b);
+    assert_eq!(app.session().cached_render_sources(), HashSet::from([b, c]));
+    let rendered_before = app.session().render_count();
+
+    app.recover(&leftover);
+    let events = app.settle();
+
+    assert_eq!(recovery_events(&events), vec![recovered(Some(&song))]);
+    assert_eq!(app.session().cached_render_sources(), HashSet::from([a, b]));
+    assert_eq!(app.session().render_count(), rendered_before + 1);
 }
 
 #[test]

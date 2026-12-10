@@ -1976,3 +1976,92 @@ fn s28d_the_registry_values_come_from_the_file_not_from_project_json() {
     assert_eq!(source.channels, 1);
     assert_eq!(source.frames, 48000);
 }
+
+// ---- 差し替えで取り除くレンダリングキャッシュのエントリ: f010 の T6、T8、T9、T10 ----
+
+/// `rig` のドキュメントの `index` 番目のトラックが参照するソースのハッシュ。
+fn source_of(rig: &Rig, index: usize) -> vox_model::SourceHash {
+    rig.session.document().tracks()[index].source
+}
+
+#[test]
+fn t6_open_drops_sources_only_the_old_document_used() {
+    // 保存するプロジェクト: A、B、B (同じ内容の別ファイル) のトラック
+    let mut writer = Rig::new();
+    writer.add_track(&[0.25; 4]);
+    writer.add_track(&[0.5; 4]);
+    writer.add_track(&[0.5; 4]);
+    let a = source_of(&writer, 0);
+    let b = source_of(&writer, 1);
+    assert_eq!(source_of(&writer, 2), b);
+    assert_ne!(a, b);
+    writer.save(&writer.dir("t6"));
+
+    // 開く側: B と C のトラックを持つ
+    let mut rig = Rig::new();
+    rig.add_track(&[0.5; 4]);
+    rig.add_track(&[0.75; 4]);
+    let c = source_of(&rig, 1);
+    assert_eq!(source_of(&rig, 0), b);
+    assert_eq!(
+        rig.session.cached_render_sources(),
+        std::collections::HashSet::from([b, c])
+    );
+    let rendered_before = rig.session.render_count();
+
+    let events = rig.open(&writer.dir("t6.voxproj"));
+
+    assert_eq!(
+        project_events(&events),
+        vec![opened(&writer.dir("t6.voxproj"))]
+    );
+    // C は取り除かれ、A は加わり、B は残る
+    assert_eq!(
+        rig.session.cached_render_sources(),
+        std::collections::HashSet::from([a, b])
+    );
+    // 増えたレンダリングは A の分だけ (B は作り直さない)
+    assert_eq!(rig.session.render_count(), rendered_before + 1);
+}
+
+#[test]
+fn t8_new_project_empties_the_render_cache() {
+    let mut rig = Rig::new();
+    rig.add_track(&[0.25; 4]);
+    rig.add_track(&[0.5; 4]);
+    let a = source_of(&rig, 0);
+    let b = source_of(&rig, 1);
+    assert_eq!(
+        rig.session.cached_render_sources(),
+        std::collections::HashSet::from([a, b])
+    );
+
+    assert!(rig.session.new_project());
+
+    assert!(rig.session.cached_render_sources().is_empty());
+}
+
+#[test]
+fn t9_t10_removing_a_track_keeps_its_source_cached() {
+    let mut rig = Rig::new();
+    let track_a = rig.add_track(&[0.25; 4]);
+    rig.add_track(&[0.5; 4]);
+    let a = source_of(&rig, 0);
+    let b = source_of(&rig, 1);
+    let both = std::collections::HashSet::from([a, b]);
+
+    // どのトラックも A を参照しなくなっても、通常の編集では取り除かない
+    assert!(rig.session.apply(Command::RemoveTrack { track: track_a }));
+    assert_eq!(rig.track_count(), 1);
+    assert_eq!(rig.session.cached_render_sources(), both);
+    let rendered_before = rig.session.render_count();
+
+    // Undo と Redo でも取り除かず、作り直さない
+    assert!(rig.session.undo());
+    assert_eq!(rig.track_count(), 2);
+    assert_eq!(rig.session.cached_render_sources(), both);
+    assert!(rig.session.redo());
+    assert_eq!(rig.track_count(), 1);
+    assert_eq!(rig.session.cached_render_sources(), both);
+    assert_eq!(rig.session.render_count(), rendered_before);
+}

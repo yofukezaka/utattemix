@@ -7,7 +7,7 @@
 //!   最中に受けたトランスポートの操作は、開き直しの結果を反映した後に、受けた順に処理する。
 //! - UI からエンジンへのキューが満杯のときは、送るものを手元に残して次の機会に送り直す (`resend_pending`)。
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -306,6 +306,12 @@ impl Playback {
         self.render_cache.render_count()
     }
 
+    /// レンダリングキャッシュにセグメントがあるソースの集合 (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn cached_render_sources(&self) -> HashSet<SourceHash> {
+        self.render_cache.cached_sources()
+    }
+
     #[cfg(test)]
     pub(crate) fn engine_handle(&self) -> &EngineHandle {
         &self.handle
@@ -473,10 +479,14 @@ impl Playback {
         }
     }
 
-    /// ドキュメントを丸ごと `new` に差し替えるとき (開く、新規プロジェクト) の再生側の処理。 再生を止め、
+    /// ドキュメントを丸ごと `new` に差し替えるとき (開く、新規プロジェクト、自動保存からの復旧) の再生側の処理。 再生を止め、
     /// 再生位置と再生の開始位置を 0 にし、範囲選択を外し、全トラックに新しい入力の版番号を振る
     /// (差し替えの前後で同じ `TrackId` が別のトラックを指しうるため、前の入力を引き継がない)。
+    /// 新しいドキュメントのどのトラックも参照しないソースのセグメントは、レンダリングキャッシュから取り除く
+    /// (`document_changed` で新しいセグメントを得る前に行う)。
     pub(crate) fn document_replaced(&mut self, new: &Document, registry: &SourceRegistry) {
+        let keep: HashSet<SourceHash> = new.tracks().iter().map(|track| track.source).collect();
+        self.render_cache.retain_sources(&keep);
         self.selection = None;
         self.operate(HeldOp::ResetToStart);
         self.tracks.clear();

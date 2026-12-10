@@ -1551,6 +1551,12 @@ impl Session {
         self.playback.render_count()
     }
 
+    /// レンダリングキャッシュにセグメントがあるソースの集合 (vox-core のテスト用)。
+    #[cfg(test)]
+    pub(crate) fn cached_render_sources(&self) -> std::collections::HashSet<vox_model::SourceHash> {
+        self.playback.cached_render_sources()
+    }
+
     /// エンジンの操作口 (vox-core のテスト用)。 送ったメッセージの数え方や異常の検出を崩すため、
     /// テスト以外には公開しない。
     #[cfg(test)]

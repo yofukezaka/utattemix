@@ -1,6 +1,6 @@
 //! セグメントのレンダリングキャッシュ。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use vox_model::SourceHash;
@@ -53,6 +53,18 @@ impl RenderCache {
     /// レンダリングした回数 (キャッシュに当たった呼び出しは数えない)。
     pub fn render_count(&self) -> u64 {
         self.render_count
+    }
+
+    /// `keep` に含まれないソースのセグメントをすべて取り除く。
+    /// ドキュメントの差し替えで、新しいドキュメントが参照しないソースのセグメントを
+    /// 手放すために使う。 `render_count` は累計なので減らさない。
+    pub fn retain_sources(&mut self, keep: &HashSet<SourceHash>) {
+        self.segments.retain(|key, _| keep.contains(&key.source));
+    }
+
+    /// キャッシュにセグメントがあるソースの集合。
+    pub fn cached_sources(&self) -> HashSet<SourceHash> {
+        self.segments.keys().map(|key| key.source).collect()
     }
 }
 
@@ -205,5 +217,63 @@ mod tests {
     #[test]
     fn rd3_key_carries_algorithm_version() {
         assert_eq!(ALGORITHM_VERSION, "identity-1");
+    }
+
+    #[test]
+    fn t1_t2_kept_source_stays_and_dropped_source_goes() {
+        let mut cache = RenderCache::new();
+        let range = ClipRange { start: 0, end: 6 };
+        let kept = cache.render(hash(1), rd1_source(), range);
+        cache.render(hash(2), rd1_source(), range);
+        assert_eq!(cache.render_count(), 2);
+
+        cache.retain_sources(&HashSet::from([hash(1)]));
+
+        assert_eq!(cache.cached_sources(), HashSet::from([hash(1)]));
+        let again = cache.render(hash(1), rd1_source(), range);
+        assert!(Arc::ptr_eq(&kept, &again));
+        assert_eq!(cache.render_count(), 2);
+        cache.render(hash(2), rd1_source(), range);
+        assert_eq!(cache.render_count(), 3);
+    }
+
+    #[test]
+    fn t3_all_ranges_of_a_source_follow_the_source() {
+        let mut cache = RenderCache::new();
+        for source in [hash(1), hash(2)] {
+            cache.render(source, rd1_source(), ClipRange { start: 0, end: 6 });
+            cache.render(source, rd1_source(), ClipRange { start: 2, end: 4 });
+        }
+        assert_eq!(cache.render_count(), 4);
+        cache.retain_sources(&HashSet::from([hash(2)]));
+        assert_eq!(cache.cached_sources(), HashSet::from([hash(2)]));
+        cache.render(hash(2), rd1_source(), ClipRange { start: 0, end: 6 });
+        cache.render(hash(2), rd1_source(), ClipRange { start: 2, end: 4 });
+        assert_eq!(cache.render_count(), 4);
+        cache.render(hash(1), rd1_source(), ClipRange { start: 0, end: 6 });
+        cache.render(hash(1), rd1_source(), ClipRange { start: 2, end: 4 });
+        assert_eq!(cache.render_count(), 6);
+    }
+
+    #[test]
+    fn t4_empty_set_removes_everything() {
+        let mut cache = RenderCache::new();
+        cache.retain_sources(&HashSet::new()); // 空のキャッシュでも失敗しない
+        assert_eq!(cache.cached_sources(), HashSet::new());
+        cache.render(hash(1), rd1_source(), ClipRange { start: 0, end: 6 });
+        cache.render(hash(2), rd1_source(), ClipRange { start: 0, end: 6 });
+        assert_eq!(cache.cached_sources(), HashSet::from([hash(1), hash(2)]));
+        cache.retain_sources(&HashSet::new());
+        assert_eq!(cache.cached_sources(), HashSet::new());
+    }
+
+    #[test]
+    fn t5_retain_does_not_decrease_render_count() {
+        let mut cache = RenderCache::new();
+        cache.render(hash(1), rd1_source(), ClipRange { start: 0, end: 6 });
+        cache.render(hash(2), rd1_source(), ClipRange { start: 0, end: 6 });
+        assert_eq!(cache.render_count(), 2);
+        cache.retain_sources(&HashSet::new());
+        assert_eq!(cache.render_count(), 2);
     }
 }
