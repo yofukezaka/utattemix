@@ -8,6 +8,9 @@ license = "MIT"
 [dependencies]
 blake3 = "1"
 memmap2 = "0.9"
+# project.json と history.bin の読み書き (ADR 0012)。 64 bit 浮動小数点数をビット単位で往復させるため float_roundtrip を使う。
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 symphonia = { version = "0.6.1", default-features = false, features = ["flac", "mp3", "vorbis", "ogg", "id3v1", "id3v2"] }
 thiserror = "2"
 vox-model = { path = "../vox-model" }

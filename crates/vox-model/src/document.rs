@@ -19,6 +19,15 @@ impl Document {
         }
     }
 
+    /// 保存したプロジェクトを読み込むときの組み立て。 トラックの並びと次に振る識別子をそのまま持つ。
+    /// 呼び出し側が、識別子が 1 以上で重ならないこと、`next_track_id` が最大の識別子より大きいことを確かめておく。
+    pub fn from_parts(tracks: Vec<Arc<Track>>, next_track_id: TrackId) -> Document {
+        Document {
+            tracks,
+            next_track_id,
+        }
+    }
+
     pub fn tracks(&self) -> &[Arc<Track>] {
         &self.tracks
     }
@@ -182,6 +191,29 @@ mod tests {
         let mut ghost = (*doc.tracks()[0]).clone();
         ghost.id = TrackId(9);
         assert!(doc.with_track_replaced(ghost).is_none());
+    }
+
+    #[test]
+    fn from_parts_keeps_the_track_order_and_the_next_id() {
+        let source = three_tracks();
+        let tracks: Vec<Arc<Track>> = vec![source.tracks()[2].clone(), source.tracks()[0].clone()];
+        let doc = Document::from_parts(tracks, TrackId(7));
+        let names: Vec<&str> = doc.tracks().iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, vec!["z", "x"]);
+        assert_eq!(doc.next_track_id(), TrackId(7));
+        assert!(Arc::ptr_eq(&doc.tracks()[1], &source.tracks()[0]));
+    }
+
+    #[test]
+    fn from_parts_of_no_tracks_with_next_id_one_equals_a_new_document() {
+        assert_eq!(
+            Document::from_parts(Vec::new(), TrackId(1)),
+            Document::new()
+        );
+        assert_ne!(
+            Document::from_parts(Vec::new(), TrackId(2)),
+            Document::new()
+        );
     }
 
     #[test]

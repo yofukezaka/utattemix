@@ -14,7 +14,8 @@ use crate::test_support::{
     config, l1_wav, load_and_wait, stepping_hook, stopping_hook, wait_events, wait_idle, wav_pcm16,
 };
 use crate::{
-    Command, JobId, JobStatus, LoadError, Session, SessionEvent, SourceHash, TrackId, TrackRole,
+    Command, JobId, JobKind, JobStatus, LoadError, Session, SessionEvent, SourceHash, TrackId,
+    TrackRole,
 };
 
 fn track_names(session: &Session) -> Vec<String> {
@@ -231,11 +232,13 @@ fn l32_tracks_are_appended_in_completion_order_when_jobs_overlap() {
         vec![
             JobStatus {
                 id: id_a,
+                kind: JobKind::Load,
                 file_name: "a.wav".to_string(),
                 percent: 50
             },
             JobStatus {
                 id: id_b,
+                kind: JobKind::Load,
                 file_name: "b.wav".to_string(),
                 percent: 50
             },
@@ -251,6 +254,7 @@ fn l32_tracks_are_appended_in_completion_order_when_jobs_overlap() {
         session.jobs(),
         vec![JobStatus {
             id: id_a,
+            kind: JobKind::Load,
             file_name: "a.wav".to_string(),
             percent: 50
         }]
@@ -284,6 +288,7 @@ fn l15_cancelling_a_stopped_job_adds_no_track_and_leaves_no_cache_file() {
         session.jobs(),
         vec![JobStatus {
             id,
+            kind: JobKind::Load,
             file_name: "sine.wav".to_string(),
             percent: 50
         }]

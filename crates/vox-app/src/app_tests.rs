@@ -8,7 +8,7 @@
 use std::collections::VecDeque;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -30,6 +30,7 @@ use crate::timeline::{PLAYHEAD_COLOR, TICK_COLOR, WAVEFORM_COLOR};
 mod audio;
 mod inspector;
 mod lane;
+mod project;
 
 /// 待ちの上限。 止まったテストを失敗させるためだけに使う。
 const WAIT_LIMIT: Duration = Duration::from_secs(30);
@@ -126,21 +127,56 @@ fn silent_wav(seconds: u32, peaks: &[(usize, i16)]) -> Vec<u8> {
 
 // ---- 偽のファイル選択 ----
 
-/// テストが次の答えを積むファイル選択。 空なら `None` (キャンセル) を返す。
+/// テストが次の答えを積むファイル選択。 空なら `None` (キャンセル) を返す。 保存用とフォルダの選択は別の列で、
+/// 呼ばれた回数を数える。
 #[derive(Clone, Default)]
 struct FakeDialog {
     answers: Arc<Mutex<VecDeque<Option<PathBuf>>>>,
+    save_answers: Arc<Mutex<VecDeque<Option<PathBuf>>>>,
+    folder_answers: Arc<Mutex<VecDeque<Option<PathBuf>>>>,
+    save_calls: Arc<AtomicUsize>,
+    folder_calls: Arc<AtomicUsize>,
 }
 
 impl FakeDialog {
     fn push(&self, answer: Option<PathBuf>) {
         self.answers.lock().unwrap().push_back(answer);
     }
+
+    /// 保存用のダイアログの次の答え。
+    fn push_save(&self, answer: Option<PathBuf>) {
+        self.save_answers.lock().unwrap().push_back(answer);
+    }
+
+    /// フォルダの選択の次の答え。
+    fn push_folder(&self, answer: Option<PathBuf>) {
+        self.folder_answers.lock().unwrap().push_back(answer);
+    }
+
+    /// 保存用のダイアログが呼ばれた回数。
+    fn save_calls(&self) -> usize {
+        self.save_calls.load(Ordering::SeqCst)
+    }
+
+    /// フォルダの選択が呼ばれた回数。
+    fn folder_calls(&self) -> usize {
+        self.folder_calls.load(Ordering::SeqCst)
+    }
 }
 
 impl FileDialog for FakeDialog {
     fn pick_audio(&mut self) -> Option<PathBuf> {
         self.answers.lock().unwrap().pop_front().flatten()
+    }
+
+    fn pick_save_project(&mut self) -> Option<PathBuf> {
+        self.save_calls.fetch_add(1, Ordering::SeqCst);
+        self.save_answers.lock().unwrap().pop_front().flatten()
+    }
+
+    fn pick_project_folder(&mut self) -> Option<PathBuf> {
+        self.folder_calls.fetch_add(1, Ordering::SeqCst);
+        self.folder_answers.lock().unwrap().pop_front().flatten()
     }
 }
 

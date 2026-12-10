@@ -274,7 +274,7 @@ fn a_committed_transaction_after_undo_also_discards_the_redo_history() {
 // ---- H3 ----
 
 /// H3 の生成するコマンド。 識別子は 1〜`tracks`。 値はすべて有限で範囲の中。 トラックは 48000 Hz、1000 フレーム。
-fn command_strategy(tracks: u64) -> BoxedStrategy<Command> {
+pub(crate) fn command_strategy(tracks: u64) -> BoxedStrategy<Command> {
     let id = (1..=tracks).prop_map(TrackId);
     prop_oneof![
         1 => id.clone().prop_map(|track| Command::RemoveTrack { track }).boxed(),

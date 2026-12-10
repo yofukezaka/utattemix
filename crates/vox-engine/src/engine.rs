@@ -651,6 +651,80 @@ mod tests {
     }
 
     #[test]
+    fn reset_while_playing_stops_and_zeroes_position_and_play_start_in_one_message() {
+        let mut rig = Rig::numbered();
+        rig.play(1024);
+        rig.read(512);
+        assert!(rig.is_playing());
+        assert_eq!(rig.position(), 1536);
+        assert_eq!(rig.handle.play_start(), 1024);
+        let before = rig.handle.processed_messages();
+
+        rig.send(TransportCommand::Reset);
+
+        assert_eq!(rig.handle.processed_messages(), before + 1);
+        assert!(!rig.is_playing());
+        assert_eq!(rig.position(), 0);
+        assert_eq!(rig.handle.play_start(), 0);
+        // 範囲もなくなっている: 次の再生は範囲なしの終端まで続く。 リセット後の読み出しは無音
+        assert!(all_zero(&rig.read(256)));
+    }
+
+    #[test]
+    fn reset_while_paused_zeroes_position_and_play_start() {
+        let mut rig = Rig::numbered();
+        rig.play(2048);
+        rig.read(256);
+        rig.send(TransportCommand::Pause);
+        assert!(!rig.is_playing());
+        assert_eq!(rig.position(), 2304);
+
+        rig.send(TransportCommand::Reset);
+
+        assert!(!rig.is_playing());
+        assert_eq!(rig.position(), 0);
+        assert_eq!(rig.handle.play_start(), 0);
+    }
+
+    #[test]
+    fn reset_while_stopped_zeroes_position_and_play_start() {
+        let mut rig = Rig::numbered();
+        rig.send(TransportCommand::Seek(500));
+        rig.play(700);
+        rig.send(TransportCommand::Stop);
+        assert_eq!(rig.position(), 700);
+        assert_eq!(rig.handle.play_start(), 700);
+
+        rig.send(TransportCommand::Reset);
+
+        assert!(!rig.is_playing());
+        assert_eq!(rig.position(), 0);
+        assert_eq!(rig.handle.play_start(), 0);
+        // 次の「停止」は位置 0 に戻る (再生の開始位置が 0 のため)
+        rig.send(TransportCommand::Stop);
+        assert_eq!(rig.position(), 0);
+    }
+
+    #[test]
+    fn reset_keeps_the_loop_setting_and_clears_the_range() {
+        let mut rig = Rig::numbered();
+        rig.send(TransportCommand::SetLoop(true));
+        rig.play_range(100, 200);
+        rig.read(50);
+
+        rig.send(TransportCommand::Reset);
+        // ループは入ったまま: 範囲なしで再生すると、終端で折り返して再生し続ける
+        rig.play(0);
+        let out = left(&rig.read(48256));
+
+        assert!(rig.is_playing());
+        assert_eq!(rig.position(), 256);
+        assert_eq!(out.len(), 48256);
+        // 範囲 [100, 200) は残っていない: 最初の 256 フレームは番号付きの信号がそのまま出る
+        assert_eq!(out[255], 256.0 / 65536.0);
+    }
+
+    #[test]
     fn t8_play_from_start_when_position_was_at_end() {
         let mut rig = Rig::numbered();
         rig.send(TransportCommand::Seek(48000));

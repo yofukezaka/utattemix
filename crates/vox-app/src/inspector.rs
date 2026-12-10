@@ -3,11 +3,11 @@
 use std::sync::Arc;
 
 use eframe::egui::{
-    Align, Color32, EventFilter, Id, Layout, Pos2, Rect, Sense, Stroke, TextEdit, Ui, UiBuilder,
-    WidgetInfo, vec2,
+    self, Align, Color32, EventFilter, Id, Layout, Pos2, Rect, Sense, Stroke, TextEdit, Ui,
+    UiBuilder, WidgetInfo, vec2,
 };
 use vox_core::{
-    Command, OFFSET_LIMIT_SECONDS, PAN_MAX, PAN_MIN, Session, Source, Track, TrackId,
+    Command, OFFSET_LIMIT_SECONDS, PAN_MAX, PAN_MIN, Session, Source, SourceHash, Track, TrackId,
     VOLUME_DB_MAX, VOLUME_DB_MIN,
 };
 
@@ -216,6 +216,8 @@ pub struct InspectorState {
 pub struct SliderLayouts {
     pub volume: Option<SliderLayout>,
     pub pan: Option<SliderLayout>,
+    /// 「再リンク」ボタンが押された、参照切れのソース。
+    pub relink: Option<SourceHash>,
 }
 
 impl InspectorState {
@@ -243,6 +245,12 @@ impl InspectorState {
 
     /// 押している最中のスライダーの操作を捨てる (トランザクションの commit は呼び出し側が行う)。
     pub fn release_all(&mut self) {
+        self.slider = None;
+    }
+
+    /// 入力中の欄とスライダーの操作を、コマンドにせずにすべて捨てる (ドキュメントの差し替えのとき)。
+    pub fn discard_all(&mut self) {
+        self.edit = None;
         self.slider = None;
     }
 
@@ -411,6 +419,18 @@ impl Panel<'_> {
         let label = ui.label("名前");
         self.text_field(ui, Field::Name, label.id, width);
 
+        // 参照切れのソースのトラックには「再リンク」ボタンを出す。 同じソースの再リンクの最中は押せない
+        let mut relink = None;
+        if self.session.missing_source(&self.track.source).is_some() {
+            let running = self.session.relink_running(&self.track.source);
+            if ui
+                .add_enabled(!running, egui::Button::new("再リンク"))
+                .clicked()
+            {
+                relink = Some(self.track.source);
+            }
+        }
+
         let label = ui.label("音量");
         let mut sliders = SliderLayouts::default();
         ui.horizontal(|ui| {
@@ -487,6 +507,7 @@ impl Panel<'_> {
                 NUMBER_FIELD_WIDTH + 24.0,
             );
         });
+        sliders.relink = relink;
         sliders
     }
 

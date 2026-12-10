@@ -18,7 +18,7 @@ const NO_TRACK: &str = "トラックを選んでください";
 const OFFSET_SAMPLES: &str = "サンプル数";
 
 impl Fixture {
-    fn inspector_rect(&self) -> egui::Rect {
+    pub(super) fn inspector_rect(&self) -> egui::Rect {
         must(self.app().layout().inspector, "inspector")
     }
 
@@ -31,7 +31,7 @@ impl Fixture {
             .collect()
     }
 
-    fn inspector_has(&self, label: &str) -> bool {
+    pub(super) fn inspector_has(&self, label: &str) -> bool {
         !self.in_inspector(label).is_empty()
     }
 
@@ -42,18 +42,18 @@ impl Fixture {
         nodes[0]
     }
 
-    fn field_value(&self, label: &str) -> String {
+    pub(super) fn field_value(&self, label: &str) -> String {
         self.field(label).value().unwrap_or_default()
     }
 
     /// 欄をクリックしてフォーカスを置く。
-    fn focus_field(&mut self, label: &str) {
+    pub(super) fn focus_field(&mut self, label: &str) {
         self.field(label).click();
         self.harness.run();
     }
 
     /// 欄にフォーカスを置いて、全部を選んで `text` に書き換える (Enter は押さない)。
-    fn replace_text(&mut self, label: &str, text: &str) {
+    pub(super) fn replace_text(&mut self, label: &str, text: &str) {
         self.focus_field(label);
         self.harness.key_press_modifiers(CTRL, Key::A);
         self.harness.run();
@@ -65,7 +65,7 @@ impl Fixture {
         self.harness.run();
     }
 
-    fn press_enter(&mut self) {
+    pub(super) fn press_enter(&mut self) {
         self.harness.key_press(Key::Enter);
         self.harness.run();
     }
@@ -76,7 +76,7 @@ impl Fixture {
         self.press_enter();
     }
 
-    fn ctrl_z(&mut self) {
+    pub(super) fn ctrl_z(&mut self) {
         self.harness.key_press_modifiers(CTRL, Key::Z);
         self.harness.run();
     }
@@ -134,7 +134,7 @@ impl Fixture {
     }
 
     /// メニューバーのボタン (インスペクターの中にある同じ文言のチェックを除く)。
-    fn click_menu(&mut self, label: &str) {
+    pub(super) fn click_menu(&mut self, label: &str) {
         let panel = self.app().layout().inspector;
         let nodes: Vec<_> = self
             .harness
@@ -153,7 +153,7 @@ impl Fixture {
     }
 
     /// 開いているメニューの項目が無効か。
-    fn item_disabled(&self, item: &str) -> bool {
+    pub(super) fn item_disabled(&self, item: &str) -> bool {
         let button = self
             .harness
             .query_by_role_and_label(egui::accesskit::Role::Button, item);
@@ -170,7 +170,7 @@ impl Fixture {
     }
 
     /// 音量のスライダーの、値が動く範囲の割合 `ratio` の位置。
-    fn volume_slider_at(&self, ratio: f32) -> Pos2 {
+    pub(super) fn volume_slider_at(&self, ratio: f32) -> Pos2 {
         let slider = must_slider(self.app().layout().volume_slider, "volume_slider");
         let (x0, x1) = self.app().volume_slider_range();
         Pos2::new(x0 + (x1 - x0) * ratio, slider.rect.center().y)

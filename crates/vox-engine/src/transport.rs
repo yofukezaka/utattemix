@@ -14,6 +14,8 @@ pub enum TransportCommand {
     Stop,
     Seek(u64),
     SetLoop(bool),
+    /// 1 件で、停止・再生位置 0・再生の開始位置 0・範囲なしにする (ループは変えない)。 ドキュメントの差し替えで使う。
+    Reset,
 }
 
 /// トランスポートの状態の全体。 出力のサンプルレートが変わるとき (ストリームの開き直し) に、フレーム番号の値を
@@ -103,6 +105,13 @@ impl Transport {
                 }
             }
             TransportCommand::SetLoop(enabled) => self.looping = enabled,
+            TransportCommand::Reset => {
+                self.playing = false;
+                self.position = 0;
+                self.play_start = 0;
+                self.range = None;
+                self.wrapped_to = None;
+            }
         }
     }
 

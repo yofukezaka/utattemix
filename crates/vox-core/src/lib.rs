@@ -15,7 +15,15 @@ mod peaks_tests;
 mod playback;
 #[cfg(test)]
 mod playback_tests;
+mod project_session;
+#[cfg(test)]
+mod project_test_support;
+#[cfg(test)]
+mod project_tests;
 mod registry;
+mod relink;
+#[cfg(test)]
+mod relink_tests;
 mod session;
 #[cfg(test)]
 mod session_tests;
@@ -33,10 +41,12 @@ pub use audio_settings::{
     resolve_output,
 };
 pub use command::Command;
-pub use job::{JobId, JobStatus};
+pub use history::VersionId;
+pub use job::{JobId, JobKind, JobStatus};
 pub use peaks::{PeakSource, WaveformPeaks, select_level, visible_range};
 pub use playback::Notice;
-pub use registry::SourceRegistry;
+pub use project_session::ProjectOpenFailure;
+pub use registry::{MissingKind, SourceRegistry};
 pub use session::{ObserverHook, Session, SessionConfig, SessionEvent, default_settings_dir};
 pub use settings_store::{
     RealSettingsFs, SETTINGS_FILE_NAME, SettingsFs, SettingsLoad, SettingsWriteError,
@@ -52,9 +62,11 @@ pub use vox_io::{
     AudioFormat, DecodeError, DecodeSink, Decoder, DefaultDecoder, FileOps, FileStamp, Flow,
     LoadObserver, PcmMap, ReadSeek, RealFileOps, Stage,
 };
+// プロジェクトの保存・開くが使う型。 vox-app は vox-io に依存しない。
+pub use vox_io::project::{Migrations, SaveError, ensure_voxproj_suffix, has_voxproj_suffix};
 pub use vox_model::{
-    Document, OFFSET_LIMIT_SECONDS, PAN_MAX, PAN_MIN, Source, SourceHash, Track, TrackId,
-    TrackRole, VOLUME_DB_MAX, VOLUME_DB_MIN, track_name_from_file_name,
+    Document, OFFSET_LIMIT_SECONDS, PAN_MAX, PAN_MIN, PanelVisibility, Source, SourceHash, Track,
+    TrackId, TrackRole, VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings, track_name_from_file_name,
 };
 
 // テストでは、確保・解放の検出 (assert_no_alloc) を有効にする。 コールバックの中の確保・解放を数える (RT8、RT11)。

@@ -30,19 +30,36 @@ const ROW_SEPARATOR: Color32 = Color32::from_gray(50);
 /// 選んでいるトラックの行の背景。
 const SELECTED_BACKGROUND: Color32 = Color32::from_rgb(40, 62, 92);
 const ROW_PADDING: f32 = 8.0;
+/// `参照切れ` の文字の色。
+const MISSING_COLOR: Color32 = Color32::from_rgb(230, 120, 100);
+
+/// トラック一覧に描くものの入力。
+pub struct TrackListView<'a> {
+    pub tracks: &'a [Arc<Track>],
+    pub vertical_scroll: f64,
+    pub selected: Option<TrackId>,
+    /// トラックごとの参照切れ (ソースのファイルがない・内容が違う・読めない) かどうか。 参照切れのトラックは、
+    /// 名前の横に `参照切れ` を出す。
+    pub missing: &'a [bool],
+}
 
 /// トラック一覧を `rect` に描く。 一番上の `RULER_HEIGHT` は時間ルーラーに合わせた空き。
 /// 各行の上端の y を `row_tops` に、各行のトラックと背景を強調表示したか (`selected` のトラックの行) を `rows` に
-/// 入れる (表示の外の行も含む)。 クリックされた行のトラックを返す (境界をつかむ場所のクリックは行のクリックにしない)。
+/// 入れる (表示の外の行も含む)。
+/// クリックされた行のトラックを返す (境界をつかむ場所のクリックは行のクリックにしない)。
 pub fn show(
     ui: &mut egui::Ui,
     rect: Rect,
-    tracks: &[Arc<Track>],
-    vertical_scroll: f64,
-    selected: Option<TrackId>,
+    view: &TrackListView<'_>,
     row_tops: &mut Vec<f32>,
     rows: &mut Vec<(TrackId, bool)>,
 ) -> Option<TrackId> {
+    let TrackListView {
+        tracks,
+        vertical_scroll,
+        selected,
+        missing,
+    } = *view;
     let header = Rect::from_min_size(rect.min, vec2(rect.width(), RULER_HEIGHT as f32));
     let body = Rect::from_min_max(Pos2::new(rect.left(), header.bottom()), rect.max);
     let painter = ui.painter().with_clip_rect(rect);
@@ -95,7 +112,16 @@ pub fn show(
             // 非表示のトラックは、名前を薄く表示する (行は残す)
             name = name.color(ui.visuals().weak_text_color());
         }
-        row_ui.add(Label::new(name).selectable(false));
+        if missing.get(index).copied().unwrap_or(false) {
+            row_ui.horizontal(|ui| {
+                ui.add(Label::new(name).selectable(false));
+                ui.add(
+                    Label::new(RichText::new("参照切れ").color(MISSING_COLOR)).selectable(false),
+                );
+            });
+        } else {
+            row_ui.add(Label::new(name).selectable(false));
+        }
         row_ui.add(Label::new(role_label(track.role)).selectable(false));
     }
     clicked

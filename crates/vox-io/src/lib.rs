@@ -10,6 +10,10 @@ mod load;
 #[cfg(test)]
 mod load_tests;
 mod progress;
+pub mod project;
+mod project_format;
+#[cfg(test)]
+mod project_tests;
 mod symphonia_decoder;
 #[cfg(test)]
 mod test_support;
@@ -21,5 +25,7 @@ pub use cache::PcmMap;
 pub use decode::{AudioFormat, DecodeSink, Decoder, DefaultDecoder, ReadSeek, check_format};
 pub use error::{DecodeError, LoadError, SinkError};
 pub use fs_ops::{FileOps, FileStamp, RealFileOps};
-pub use load::{LoadEnv, LoadOutcome, LoadRequest, default_cache_dir, load_source};
+pub use load::{
+    LoadEnv, LoadOutcome, LoadRequest, default_cache_dir, load_source, load_source_expecting,
+};
 pub use progress::{Flow, LoadObserver, Stage, percent, percent_of};

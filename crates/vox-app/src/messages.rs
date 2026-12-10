@@ -1,8 +1,10 @@
 //! エラーの文。 下位のクレートは種類と値だけを返し、ユーザー向けの文はここで組み立てる。
 
+use std::path::Path;
+
 use vox_core::{
-    BufferChoice, BufferOption, DeviceChoice, DeviceOption, LoadError, Notice, RateChoice,
-    RateFallback, RateOption,
+    BufferChoice, BufferOption, DeviceChoice, DeviceOption, LoadError, MissingKind, Notice,
+    ProjectOpenFailure, RateChoice, RateFallback, RateOption, SaveError,
 };
 
 /// トラックを選んでいないときの、インスペクターの文。
@@ -106,6 +108,86 @@ pub fn buffer_option_label(option: &BufferOption) -> String {
         (BufferChoice::DeviceDefault, _) => "デバイスの既定値".to_string(),
         (BufferChoice::Fixed(size), true) => format!("{size}"),
         (BufferChoice::Fixed(size), false) => format!("{size} (対応していません)"),
+    }
+}
+
+/// 未保存の変更の確認のダイアログの文。
+pub const UNSAVED_CHANGES_QUESTION: &str = "変更を保存しますか?";
+
+/// 編集履歴を読み込めなかったため、編集履歴なしで開いたときの、ステータス表示の文。
+pub const HISTORY_LOST_NOTICE: &str = "編集履歴を読み込めなかったため、編集履歴なしで開きました。";
+
+/// 別のプロジェクトがある保存先への、上書きの確認のダイアログの文。
+pub fn overwrite_question(path: &Path) -> String {
+    format!(
+        "「{}」には別のプロジェクトがあります。上書きしますか?",
+        path.display()
+    )
+}
+
+/// 保存の失敗の、「エラー」ウィンドウの文。 `path` はプロジェクトのフォルダのパス。
+pub fn save_error_message(path: &Path, error: &SaveError) -> String {
+    match error {
+        SaveError::NotAProjectFolder => format!(
+            "「{}」はプロジェクトではないフォルダのため、保存できません。別の名前を選んでください。",
+            path.display()
+        ),
+        SaveError::WriteFailed => format!(
+            "プロジェクトを「{}」に保存できませんでした。保存先に書き込めるか、ディスクの空き容量を確かめてください。前回保存した内容は変わっていません。",
+            path.display()
+        ),
+    }
+}
+
+/// プロジェクトを開けなかったときの、「エラー」ウィンドウの文。 `path` はプロジェクトのフォルダのパス。
+pub fn open_failure_message(path: &Path, failure: &ProjectOpenFailure) -> String {
+    match failure {
+        ProjectOpenFailure::NotProjectFolderName => format!(
+            "「{}」はプロジェクトとして開けません。プロジェクトのフォルダは名前が .voxproj で終わります。プロジェクトのフォルダを選んでください。",
+            path.display()
+        ),
+        ProjectOpenFailure::CannotOpen => format!(
+            "「{}」はプロジェクトとして開けません。project.json が見つからないか、壊れています。",
+            path.display()
+        ),
+        ProjectOpenFailure::NewerVersion => format!(
+            "「{}」は新しいバージョンの Utattemix で保存されたため開けません。Utattemix を更新してください。",
+            path.display()
+        ),
+    }
+}
+
+/// 再リンクで、選んだファイルの内容が元の音源と違うときの、「エラー」ウィンドウの文。
+pub fn relink_hash_mismatch_message() -> String {
+    "選んだファイルは元の音源と内容が異なるため、再リンクできません。元の音源と同じファイルを選んでください。"
+        .to_string()
+}
+
+/// 再リンクで、選んだファイル `path` を読めないときの、「エラー」ウィンドウの文。
+pub fn relink_unreadable_message(path: &Path) -> String {
+    format!(
+        "「{}」を読み込めなかったため、再リンクできません。ファイルを読み取れるかを確かめてください。",
+        path.display()
+    )
+}
+
+/// 参照切れのソースを使うトラックのレーンに出す文。
+pub fn missing_lane_text(missing: &MissingKind) -> String {
+    match missing {
+        MissingKind::NotFound { path } => format!("音源が見つかりません: {}", path.display()),
+        MissingKind::HashMismatch { path } => {
+            format!("音源の内容が保存時と異なります: {}", path.display())
+        }
+        MissingKind::Unreadable { path } => format!("音源を読み込めません: {}", path.display()),
+    }
+}
+
+/// ステータス表示の、プロジェクトの名前の行。 `name` は保存したプロジェクトのフォルダ名 (一度も保存していなければ `無題`)。
+pub fn project_line(name: &str, dirty: bool) -> String {
+    if dirty {
+        format!("プロジェクト: {name} (未保存の変更あり)")
+    } else {
+        format!("プロジェクト: {name}")
     }
 }
 

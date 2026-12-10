@@ -27,6 +27,9 @@ const RULER_BACKGROUND: Color32 = Color32::from_gray(38);
 const LANE_BACKGROUND: Color32 = Color32::from_gray(24);
 const LANE_BACKGROUND_ALT: Color32 = Color32::from_gray(30);
 const LANE_SEPARATOR: Color32 = Color32::from_gray(50);
+/// 参照切れの理由の文を出す位置の余白 (px) と色。
+const LANE_NOTE_PADDING: f32 = 8.0;
+const LANE_NOTE_COLOR: Color32 = Color32::from_rgb(230, 120, 100);
 const SCROLLBAR_GROOVE: Color32 = Color32::from_gray(34);
 const SCROLLBAR_THUMB: Color32 = Color32::from_gray(110);
 const SELECTION_FILL: Color32 = Color32::from_rgba_premultiplied(40, 70, 110, 90);
@@ -391,6 +394,7 @@ pub fn paint(
     state: &TimelineState,
     project_len_sec: f64,
     lanes: &[Option<LaneSource<'_>>],
+    notes: &[Option<String>],
     lane_tops: &mut Vec<f32>,
 ) {
     let painter = ui.painter();
@@ -420,6 +424,16 @@ pub fn paint(
         );
         if let Some(lane) = lane {
             paint_waveform(&lanes_painter, lane_rect, vp, lane);
+        }
+        // 参照切れのソースのトラックは、波形の代わりに理由の文を出す
+        if let Some(Some(note)) = notes.get(index) {
+            lanes_painter.text(
+                Pos2::new(left + LANE_NOTE_PADDING, top + LANE_NOTE_PADDING),
+                egui::Align2::LEFT_TOP,
+                note,
+                egui::FontId::proportional(13.0),
+                LANE_NOTE_COLOR,
+            );
         }
     }
 

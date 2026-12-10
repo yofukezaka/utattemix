@@ -167,6 +167,7 @@ pub(crate) fn config(cache_dir: PathBuf) -> SessionConfig {
         settings_dir,
         settings_fs: Arc::new(RealSettingsFs),
         engine_config: EngineConfig::default(),
+        migrations: vox_io::project::Migrations::default(),
     }
 }
 
@@ -295,14 +296,14 @@ pub(crate) struct Gate {
 }
 
 impl Gate {
-    fn new() -> Arc<Gate> {
+    pub(crate) fn new() -> Arc<Gate> {
         Arc::new(Gate {
             open: Mutex::new(false),
             changed: Condvar::new(),
         })
     }
 
-    fn wait_open(&self) {
+    pub(crate) fn wait_open(&self) {
         let guard = self.open.lock().unwrap();
         let (guard, timeout) = self
             .changed
@@ -312,7 +313,7 @@ impl Gate {
         drop(guard);
     }
 
-    fn open(&self) {
+    pub(crate) fn open(&self) {
         *self.open.lock().unwrap() = true;
         self.changed.notify_all();
     }
@@ -344,6 +345,10 @@ pub(crate) struct StopHandle {
 }
 
 impl StopHandle {
+    pub(crate) fn new(arrived: Receiver<()>, gate: Arc<Gate>) -> StopHandle {
+        StopHandle { arrived, gate }
+    }
+
     /// ジョブが止まる位置に届くまで待つ。
     pub(crate) fn wait_arrived(&self) {
         let message = self.arrived.recv_timeout(WAIT_LIMIT);

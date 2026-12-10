@@ -2,6 +2,7 @@ mod app;
 #[cfg(test)]
 mod app_tests;
 mod audio_settings_window;
+mod confirm_dialog;
 mod error_window;
 mod file_dialog;
 mod fonts;
@@ -10,6 +11,7 @@ mod interaction;
 mod messages;
 mod number_input;
 mod panels;
+mod project_menu;
 mod ruler;
 mod status;
 mod timeline;

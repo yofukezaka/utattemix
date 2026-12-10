@@ -1,0 +1,1978 @@
+//! プロジェクトの保存・開く・新規・ドキュメントの差し替え・未保存の変更のテスト
+//! (feature doc f006 の `## テスト` の S・U のうち vox-core の部分)。
+//! 期待値は feature doc の表の literal。 止められる偽のファイル操作は `project_test_support::ScriptFs`。
+//! 同期は、チャンネルと条件変数 (`StopHandle`) と、状態の変化を待つ `poll` で取り、時間では待たない。
+// 期待値はサンプルの値を正確に書いた小数 (仕様の値そのまま) で、f32 で正確に表せる。
+#![allow(clippy::excessive_precision)]
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+
+use proptest::prelude::*;
+use serde_json::Value;
+use vox_engine::{DeviceInfo, FakeOutput, fake_device};
+use vox_io::{
+    AudioFormat, DecodeError, DecodeSink, Decoder, FileOps, ReadSeek, RealFileOps, Stage,
+};
+
+use crate::project_test_support::{Op, ScriptFs, stop_job_hook};
+use crate::test_support::{TempDir, WAIT_LIMIT, config, l1_wav, load_and_wait, wav_f32};
+use crate::{
+    Command, JobId, JobKind, Migrations, MissingKind, ObserverHook, PanelVisibility,
+    ProjectOpenFailure, RateChoice, SaveError, Session, SessionEvent, TrackId, TrackRole,
+    ViewSettings,
+};
+
+// ---- 治具 ----
+
+#[derive(Default)]
+pub(crate) struct RigOptions {
+    pub(crate) fs: Option<Arc<dyn FileOps>>,
+    pub(crate) decoder: Option<Arc<dyn Decoder>>,
+    pub(crate) hook: Option<ObserverHook>,
+    pub(crate) migrations: Option<Migrations>,
+    pub(crate) devices: Option<Vec<DeviceInfo>>,
+}
+
+/// 偽のデバイス 1 台 (`rates` に対応)。
+pub(crate) fn device(rates: &[u32]) -> DeviceInfo {
+    DeviceInfo {
+        sample_rates: rates.to_vec(),
+        ..fake_device("Speakers (Test)", true)
+    }
+}
+
+/// デコードで常に失敗するデコーダー。
+pub(crate) struct FailingDecoder;
+
+impl Decoder for FailingDecoder {
+    fn decode(
+        &self,
+        _src: &mut dyn ReadSeek,
+        _len: u64,
+        _sink: &mut dyn DecodeSink,
+    ) -> Result<AudioFormat, DecodeError> {
+        Err(DecodeError::Corrupt)
+    }
+}
+
+/// 偽のデバイスと一時フォルダでセッションを作り、テストが読む・待つ操作をまとめた治具。
+///
+/// フィールドは、セッション (メモリマップを持つ) が一時フォルダより先に捨てられる順に並べる。
+pub(crate) struct Rig {
+    pub(crate) session: Session,
+    pub(crate) fake: FakeOutput,
+    pub(crate) files: usize,
+    pub(crate) tmp: TempDir,
+}
+
+impl Rig {
+    pub(crate) fn new() -> Rig {
+        Rig::with(RigOptions::default())
+    }
+
+    pub(crate) fn with(options: RigOptions) -> Rig {
+        let tmp = TempDir::new("project");
+        let devices = options
+            .devices
+            .unwrap_or_else(|| vec![device(&[44100, 48000])]);
+        let fake = FakeOutput::new(devices);
+        let mut session_config = config(tmp.cache_dir());
+        session_config.output = Arc::new(fake.clone());
+        if let Some(fs) = options.fs {
+            session_config.fs = fs;
+        }
+        if let Some(decoder) = options.decoder {
+            session_config.decoder = decoder;
+        }
+        session_config.observer_hook = options.hook;
+        if let Some(migrations) = options.migrations {
+            session_config.migrations = migrations;
+        }
+        let mut rig = Rig {
+            session: Session::new(session_config),
+            fake,
+            files: 0,
+            tmp,
+        };
+        rig.session.wait_audio_idle();
+        rig
+    }
+
+    pub(crate) fn dir(&self, name: &str) -> PathBuf {
+        self.tmp.path().join(name)
+    }
+
+    /// 一時フォルダの下に `bytes` の WAV を書いて読み込み、できたトラックの識別子を返す。
+    pub(crate) fn add_file(&mut self, name: &str, bytes: &[u8]) -> (PathBuf, TrackId) {
+        let path = self.tmp.write(name, bytes);
+        let (_, events) = load_and_wait(&mut self.session, TrackRole::CoverVocal, &path);
+        let id = events
+            .iter()
+            .find_map(|event| match event {
+                SessionEvent::TrackAdded(id) => Some(*id),
+                _ => None,
+            })
+            .expect("トラックが加わる");
+        (path, id)
+    }
+
+    /// 48000 Hz、モノラルで `samples` のトラックを加える (ファイル名は連番)。
+    pub(crate) fn add_track(&mut self, samples: &[f32]) -> TrackId {
+        self.files += 1;
+        let name = format!("t{}.wav", self.files);
+        self.add_file(&name, &wav_f32(1, 48000, samples)).1
+    }
+
+    /// 「P0」: トラックを 1 つ (音量 0.0) 持つドキュメントを最初の版とする編集履歴 (履歴の件数 0) を
+    /// `<一時フォルダ>\p0` に保存した直後の状態。 保存先のフォルダ (`p0.voxproj`) を返す。
+    pub(crate) fn p0(&mut self) -> PathBuf {
+        self.add_track(&[0.25; 4]);
+        let document = (**self.session.document()).clone();
+        self.session.reset_for_test(document);
+        let saved = self.save(&self.dir("p0"));
+        assert_eq!(
+            saved,
+            vec![SessionEvent::ProjectSaved {
+                path: self.dir("p0.voxproj")
+            }]
+        );
+        self.dir("p0.voxproj")
+    }
+
+    pub(crate) fn save(&mut self, dir: &Path) -> Vec<SessionEvent> {
+        self.save_with(dir, false)
+    }
+
+    pub(crate) fn save_with(&mut self, dir: &Path, confirm_overwrite: bool) -> Vec<SessionEvent> {
+        self.start_save(dir, confirm_overwrite);
+        self.wait_save()
+    }
+
+    pub(crate) fn start_save(&mut self, dir: &Path, confirm_overwrite: bool) {
+        let started = self.session.save_project(
+            dir.to_path_buf(),
+            ViewSettings::default(),
+            self.tmp.path().to_path_buf(),
+            confirm_overwrite,
+        );
+        assert!(started, "保存を始められる");
+    }
+
+    /// 保存が終わるまで `poll` を繰り返し、その間の出来事を返す。
+    pub(crate) fn wait_save(&mut self) -> Vec<SessionEvent> {
+        let deadline = Instant::now() + WAIT_LIMIT;
+        let mut events = Vec::new();
+        while self.session.is_saving() {
+            events.extend(self.session.poll());
+            assert!(Instant::now() < deadline, "保存が終わらない");
+            std::thread::yield_now();
+        }
+        events.extend(self.session.poll());
+        events
+    }
+
+    /// 音量を変えるコマンドを適用する (トラックの識別子は 1)。
+    pub(crate) fn set_volume(&mut self, db: f64) {
+        assert!(self.session.apply(Command::SetVolume {
+            track: TrackId(1),
+            db
+        }));
+    }
+
+    pub(crate) fn volume(&self) -> f64 {
+        self.session.document().tracks()[0].volume_db
+    }
+
+    pub(crate) fn track_count(&self) -> usize {
+        self.session.document().tracks().len()
+    }
+
+    /// 表示設定 `view` を添えて保存する。
+    pub(crate) fn save_view(&mut self, dir: &Path, view: ViewSettings) -> Vec<SessionEvent> {
+        let started = self.session.save_project(
+            dir.to_path_buf(),
+            view,
+            self.tmp.path().to_path_buf(),
+            false,
+        );
+        assert!(started, "保存を始められる");
+        self.wait_save()
+    }
+
+    /// 開くジョブを始める。
+    pub(crate) fn start_open(&mut self, dir: &Path) -> JobId {
+        self.session
+            .open_project(dir.to_path_buf())
+            .expect("開くジョブを始められる")
+    }
+
+    /// 開くジョブ (完了後の差し替えを含む) が終わるまで `poll` を繰り返し、その間の出来事を返す。
+    pub(crate) fn wait_open(&mut self) -> Vec<SessionEvent> {
+        let deadline = Instant::now() + WAIT_LIMIT;
+        let mut events = Vec::new();
+        while self.session.is_opening() {
+            events.extend(self.session.poll());
+            assert!(Instant::now() < deadline, "開くジョブが終わらない");
+            std::thread::yield_now();
+        }
+        events.extend(self.session.poll());
+        self.session.wait_audio_idle();
+        events
+    }
+
+    pub(crate) fn open(&mut self, dir: &Path) -> Vec<SessionEvent> {
+        self.start_open(dir);
+        self.wait_open()
+    }
+
+    /// 読み込みのジョブがなくなるまで `poll` を繰り返す (開くジョブは待たない)。
+    pub(crate) fn wait_loads(&mut self) -> Vec<SessionEvent> {
+        let deadline = Instant::now() + WAIT_LIMIT;
+        let mut events = Vec::new();
+        while self
+            .session
+            .jobs()
+            .iter()
+            .any(|job| job.kind == JobKind::Load)
+        {
+            events.extend(self.session.poll());
+            assert!(Instant::now() < deadline, "読み込みが終わらない");
+            std::thread::yield_now();
+        }
+        events.extend(self.session.poll());
+        events
+    }
+
+    /// コールバックを `frames` フレーム呼び、(左, 右) を返す。
+    pub(crate) fn read(&self, frames: usize) -> (Vec<f32>, Vec<f32>) {
+        let before = assert_no_alloc::violation_count();
+        let out = self.fake.callback(frames).expect("ストリームを開いている");
+        assert_eq!(
+            assert_no_alloc::violation_count(),
+            before,
+            "コールバックが確保・解放した"
+        );
+        assert_eq!(out.len(), frames * 2);
+        (
+            out.iter().step_by(2).copied().collect(),
+            out.iter().skip(1).step_by(2).copied().collect(),
+        )
+    }
+
+    /// 「S4 の 1 つ目のプロジェクト」: トラックを 1 つ (音量 0.0) 持つドキュメントを最初の版とする履歴で、
+    /// 音量を 1.0、2.0、3.0 と変えて `<一時フォルダ>\s4` に保存する。 保存先のフォルダを返す。
+    /// 音源のファイル名は `s4src.wav` (止める偽のファイル操作が見分けるため)。
+    pub(crate) fn s4_project(&mut self) -> PathBuf {
+        self.add_file("s4src.wav", &wav_f32(1, 48000, &[0.25; 4]));
+        let document = (**self.session.document()).clone();
+        self.session.reset_for_test(document);
+        for db in [1.0, 2.0, 3.0] {
+            self.set_volume(db);
+        }
+        let events = self.save(&self.dir("s4"));
+        assert_eq!(events, vec![saved(&self.dir("s4.voxproj"))]);
+        self.dir("s4.voxproj")
+    }
+}
+
+/// `project.json` や `history.bin` の JSON を読み、`edit` で書き換えて書き戻す (`history.bin` は先頭 12 バイトを残す)。
+pub(crate) fn rewrite_json(dir: &Path, name: &str, edit: impl FnOnce(&mut Value)) {
+    let bytes = std::fs::read(dir.join(name)).unwrap();
+    let header_len = if name == "history.bin" { 12 } else { 0 };
+    let mut value: Value = serde_json::from_slice(&bytes[header_len..]).unwrap();
+    edit(&mut value);
+    let mut out = bytes[..header_len].to_vec();
+    out.extend_from_slice(&serde_json::to_vec(&value).unwrap());
+    std::fs::write(dir.join(name), out).unwrap();
+}
+
+/// `events` のうち、プロジェクトに関する出来事だけ。
+pub(crate) fn project_events(events: &[SessionEvent]) -> Vec<SessionEvent> {
+    events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                SessionEvent::ProjectSaved { .. }
+                    | SessionEvent::ProjectSaveFailed { .. }
+                    | SessionEvent::ProjectOverwriteConfirmNeeded { .. }
+                    | SessionEvent::ProjectOpened { .. }
+                    | SessionEvent::ProjectOpenFailed { .. }
+                    | SessionEvent::ProjectOpenedWithoutHistory
+            )
+        })
+        .cloned()
+        .collect()
+}
+
+pub(crate) fn opened(path: &Path) -> SessionEvent {
+    SessionEvent::ProjectOpened {
+        path: path.to_path_buf(),
+        view: ViewSettings::default(),
+    }
+}
+
+pub(crate) fn open_failed(path: &Path, failure: ProjectOpenFailure) -> SessionEvent {
+    SessionEvent::ProjectOpenFailed {
+        path: path.to_path_buf(),
+        failure,
+    }
+}
+
+pub(crate) fn read_json(dir: &Path, name: &str) -> Value {
+    let bytes = std::fs::read(dir.join(name)).expect("ファイルを読める");
+    serde_json::from_slice(&bytes).expect("JSON として読める")
+}
+
+pub(crate) fn read_bytes(dir: &Path, name: &str) -> Vec<u8> {
+    std::fs::read(dir.join(name)).expect("ファイルを読める")
+}
+
+/// フォルダの直下のファイル名 (並べ替え済み)。
+pub(crate) fn file_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .expect("フォルダを読める")
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+pub(crate) fn saved(path: &Path) -> SessionEvent {
+    SessionEvent::ProjectSaved {
+        path: path.to_path_buf(),
+    }
+}
+
+pub(crate) fn save_failed(path: &Path, error: SaveError) -> SessionEvent {
+    SessionEvent::ProjectSaveFailed {
+        path: path.to_path_buf(),
+        error,
+    }
+}
+
+// ---- 保存: S1、S10、S5、S44、S24、S39 ----
+
+#[test]
+fn s1_save_as_creates_the_voxproj_folder_with_only_the_two_files() {
+    let mut rig = Rig::new();
+    rig.add_file("a.wav", &l1_wav());
+
+    let events = rig.save(&rig.dir("song"));
+
+    assert_eq!(events, vec![saved(&rig.dir("song.voxproj"))]);
+    assert_eq!(
+        file_names(&rig.dir("song.voxproj")),
+        ["history.bin", "project.json"]
+    );
+    assert_eq!(
+        rig.session.project_path(),
+        Some(rig.dir("song.voxproj").as_path())
+    );
+    assert!(!rig.session.is_dirty());
+}
+
+#[test]
+fn s10_a_name_ending_in_voxproj_is_kept_in_any_letter_case_and_otherwise_gets_the_suffix() {
+    let mut rig = Rig::new();
+    rig.add_file("a.wav", &l1_wav());
+    let other = TempDir::new("project-other");
+
+    rig.save(&rig.dir("song"));
+    assert!(rig.dir("song.voxproj").join("project.json").exists());
+    rig.save(&rig.dir("song.voxproj"));
+    // `song.voxproj.voxproj` は作らない
+    assert!(!rig.dir("song.voxproj.voxproj").exists());
+    assert!(!file_names(rig.tmp.path()).contains(&"song".to_string()));
+
+    let upper = other.path().join("Song.VOXPROJ");
+    let events = rig.save(&upper);
+    assert_eq!(events, vec![saved(&upper)]);
+    assert!(upper.join("project.json").exists());
+    assert_eq!(file_names(other.path()), ["Song.VOXPROJ"]);
+}
+
+#[test]
+fn s5_history_bin_stores_a_track_that_appears_in_several_versions_once() {
+    let mut rig = Rig::new();
+    rig.add_track(&[0.25; 4]);
+    rig.add_track(&[0.5; 4]);
+    let document = (**rig.session.document()).clone();
+    rig.session.reset_for_test(document);
+    for db in [1.0, 2.0, 3.0] {
+        rig.set_volume(db);
+    }
+
+    rig.save(&rig.dir("song"));
+
+    let bytes = read_bytes(&rig.dir("song.voxproj"), "history.bin");
+    let json: Value = serde_json::from_slice(&bytes[12..]).unwrap();
+    assert_eq!(json["tracks"].as_object().unwrap().len(), 5);
+    assert_eq!(json["versions"].as_array().unwrap().len(), 4);
+    assert_eq!(json["current"], 3);
+}
+
+#[test]
+fn s44_saving_twice_leaves_only_the_two_files_and_the_latest_content() {
+    let mut rig = Rig::new();
+    let dir = rig.p0();
+
+    rig.set_volume(2.0);
+    rig.save(&dir);
+    rig.set_volume(3.0);
+    rig.save(&dir);
+
+    assert_eq!(file_names(&dir), ["history.bin", "project.json"]);
+    assert_eq!(
+        read_json(&dir, "project.json")["document"]["tracks"][0]["volume_db"],
+        3.0
+    );
+}
+
+#[test]
+fn s24_sources_path_is_the_absolute_path_of_the_loaded_file() {
+    let mut rig = Rig::new();
+    let (path, _) = rig.add_file("a.wav", &l1_wav());
+
+    rig.save(&rig.dir("song"));
+
+    let json = read_json(&rig.dir("song.voxproj"), "project.json");
+    let written = json["sources"][0]["path"].as_str().unwrap();
+    assert_eq!(PathBuf::from(written), path);
+    assert!(path.is_absolute());
+    let bytes = written.as_bytes();
+    assert!(bytes[0].is_ascii_alphabetic(), "{written}");
+    assert_eq!(&bytes[1..3], b":\\", "{written}");
+}
+
+#[test]
+fn s39_a_relative_source_path_is_made_absolute_with_the_base_folder() {
+    let tmp_for_base = TempDir::new("project-base");
+    std::fs::create_dir_all(tmp_for_base.path().join("sub")).unwrap();
+    std::fs::write(tmp_for_base.path().join("sub").join("a.wav"), l1_wav()).unwrap();
+    // 相対パスのファイルを、基準のフォルダの下のファイルとして読む偽のファイル操作
+    let fs = ScriptFs::with_base(tmp_for_base.path().to_path_buf());
+    let mut rig = Rig::with(RigOptions {
+        fs: Some(fs),
+        ..RigOptions::default()
+    });
+    load_and_wait(
+        &mut rig.session,
+        TrackRole::CoverVocal,
+        Path::new("sub\\a.wav"),
+    );
+    assert_eq!(
+        rig.session
+            .registry()
+            .get(&rig.session.document().tracks()[0].source)
+            .unwrap()
+            .path,
+        PathBuf::from("sub\\a.wav")
+    );
+
+    assert!(rig.session.save_project(
+        rig.dir("song"),
+        ViewSettings::default(),
+        tmp_for_base.path().to_path_buf(),
+        false,
+    ));
+    rig.wait_save();
+
+    let json = read_json(&rig.dir("song.voxproj"), "project.json");
+    assert_eq!(
+        PathBuf::from(json["sources"][0]["path"].as_str().unwrap()),
+        tmp_for_base.path().join("sub").join("a.wav")
+    );
+}
+
+// ---- 保存の最中: S23、S34、S36 ----
+
+#[test]
+fn s23_a_save_writes_the_version_and_view_at_its_start_and_blocks_other_saves() {
+    let fs = ScriptFs::new();
+    let mut rig = Rig::with(RigOptions {
+        fs: Some(fs.clone()),
+        ..RigOptions::default()
+    });
+    let dir = rig.p0();
+    rig.set_volume(2.0);
+    let saves_before = fs.count(Op::CreateNew, "project.json.tmp");
+    let stop = fs.stop(Op::CreateNew, "project.json.tmp");
+    let view = ViewSettings {
+        pixels_per_second: 123.5,
+        ..ViewSettings::default()
+    };
+
+    assert!(
+        rig.session
+            .save_project(dir.clone(), view, rig.tmp.path().to_path_buf(), false)
+    );
+    stop.wait_arrived();
+
+    // 止まっている間: 保存の最中。 元のドキュメントは編集でき、2 つ目の保存は始まらない
+    assert!(rig.session.is_saving());
+    assert_eq!(rig.session.saving_path(), Some(dir.as_path()));
+    rig.set_volume(4.0);
+    assert!(!rig.session.save_project(
+        dir.clone(),
+        ViewSettings::default(),
+        rig.tmp.path().to_path_buf(),
+        false
+    ));
+    // 保存の開始の回数は 1 (2 つ目の保存は書き込みを始めない)
+    assert_eq!(
+        fs.count(Op::CreateNew, "project.json.tmp"),
+        saves_before + 1
+    );
+    stop.release();
+    let events = rig.wait_save();
+
+    assert_eq!(events, vec![saved(&dir)]);
+    let json = read_json(&dir, "project.json");
+    assert_eq!(json["document"]["tracks"][0]["volume_db"], 2.0);
+    assert_eq!(json["view"]["pixels_per_second"], 123.5);
+    assert!(!rig.session.is_saving());
+    assert_eq!(rig.session.saving_path(), None);
+    // 保存の最中の編集は、保存の後は未保存の変更ありになる
+    assert!(rig.session.is_dirty());
+    assert_eq!(rig.volume(), 4.0);
+}
+
+#[test]
+fn s34_a_transaction_in_progress_is_not_saved_only_the_last_committed_version() {
+    let mut rig = Rig::new();
+    let dir = rig.p0();
+    rig.set_volume(2.0);
+    assert!(rig.session.begin_transaction(TrackId(1)));
+    rig.session.update_transaction(Command::SetVolume {
+        track: TrackId(1),
+        db: -6.0,
+    });
+
+    let events = rig.save(&dir);
+
+    assert_eq!(events, vec![saved(&dir)]);
+    let opened = vox_io::project::read_project(&dir, &RealFileOps, &Migrations::default()).unwrap();
+    assert_eq!(opened.project.document.tracks()[0].volume_db, 2.0);
+    let history = opened.history.expect("編集履歴を読める");
+    assert_eq!(history.versions[history.current], opened.project.document);
+    // ドラッグは続き、離すと -6.0 の版が積まれて未保存の変更になる
+    assert_eq!(rig.volume(), -6.0);
+    assert!(rig.session.commit_transaction());
+    assert_eq!(rig.volume(), -6.0);
+    assert!(rig.session.is_dirty());
+}
+
+#[test]
+fn s36_save_as_changes_the_project_path_only_after_the_save_succeeds() {
+    let fs = ScriptFs::new();
+    let mut rig = Rig::with(RigOptions {
+        fs: Some(fs.clone()),
+        ..RigOptions::default()
+    });
+    rig.add_file("a.wav", &l1_wav());
+    let stop = fs.stop(Op::CreateNew, "project.json.tmp");
+
+    rig.start_save(&rig.dir("song"), false);
+    stop.wait_arrived();
+
+    assert_eq!(
+        rig.session.saving_path(),
+        Some(rig.dir("song.voxproj").as_path())
+    );
+    assert_eq!(rig.session.project_path(), None);
+    assert!(rig.session.is_dirty());
+    stop.release();
+    rig.wait_save();
+    assert_eq!(
+        rig.session.project_path(),
+        Some(rig.dir("song.voxproj").as_path())
+    );
+    assert!(!rig.session.is_dirty());
+}
+
+// ---- 保存の失敗: S6、S11、S11b、S37、S45、S54 ----
+
+#[test]
+fn s6_a_failed_rename_restores_the_previous_files_and_keeps_the_changes_unsaved() {
+    let fs = ScriptFs::new();
+    let mut rig = Rig::with(RigOptions {
+        fs: Some(fs.clone()),
+        ..RigOptions::default()
+    });
+    rig.add_file("a.wav", &l1_wav());
+    rig.set_volume(1.0);
+    let dir = rig.dir("song.voxproj");
+    rig.save(&dir);
+    let project_before = read_bytes(&dir, "project.json");
+    let history_before = read_bytes(&dir, "history.bin");
+    rig.set_volume(2.0);
+    fs.fail(
+        Op::Rename,
+        "project.json.tmp",
+        io::ErrorKind::PermissionDenied,
+        u64::MAX,
+    );
+
+    let events = rig.save(&dir);
+
+    assert_eq!(events, vec![save_failed(&dir, SaveError::WriteFailed)]);
+    assert_eq!(read_bytes(&dir, "project.json"), project_before);
+    assert_eq!(read_bytes(&dir, "history.bin"), history_before);
+    assert_eq!(file_names(&dir), ["history.bin", "project.json"]);
+    assert!(rig.session.is_dirty());
+    assert_eq!(rig.session.project_path(), Some(dir.as_path()));
+}
+
+#[test]
+fn s11_a_non_empty_folder_without_project_json_is_not_saved_into() {
+    let mut rig = Rig::new();
+    rig.add_file("a.wav", &l1_wav());
+    let other = rig.dir("other.voxproj");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("a.txt"), b"x").unwrap();
+
+    let events = rig.save(&other);
+
+    assert_eq!(
+        events,
+        vec![save_failed(&other, SaveError::NotAProjectFolder)]
+    );
+    assert_eq!(file_names(&other), ["a.txt"]);
+    assert_eq!(rig.session.project_path(), None);
+    assert!(rig.session.is_dirty());
+}
+
+#[test]
+fn s11b_an_existing_empty_folder_is_saved_into() {
+    let mut rig = Rig::new();
+    rig.add_file("a.wav", &l1_wav());
+    let target = rig.dir("new.voxproj");
+    std::fs::create_dir_all(&target).unwrap();
+
+    let events = rig.save(&target);
+
+    assert_eq!(events, vec![saved(&target)]);
+    assert_eq!(file_names(&target), ["history.bin", "project.json"]);
+}
+
+#[test]
+fn s37_a_failed_save_as_keeps_the_project_path_and_a_later_save_goes_to_the_old_folder() {
+    let fs = ScriptFs::new();
+    let mut rig = Rig::with(RigOptions {
+        fs: Some(fs.clone()),
+        ..RigOptions::default()
+    });
+    let p0 = rig.p0();
+    rig.set_volume(2.0);
+    fs.fail(
+        Op::Rename,
+        &format!("other.voxproj{}project.json.tmp", std::path::MAIN_SEPARATOR),
+        io::ErrorKind::PermissionDenied,
+        u64::MAX,
+    );
+
+    let other = rig.dir("other.voxproj");
+    let events = rig.save(&rig.dir("other"));
+
+    assert_eq!(events, vec![save_failed(&other, SaveError::WriteFailed)]);
+    assert_eq!(rig.session.project_path(), Some(p0.as_path()));
+    assert!(rig.session.is_dirty());
+    // 続けて「プロジェクトを保存」(元のフォルダ) すると、元のフォルダに保存される
+    let events = rig.save(&p0);
+    assert_eq!(events, vec![saved(&p0)]);
+    assert_eq!(
+        read_json(&p0, "project.json")["document"]["tracks"][0]["volume_db"],
+        2.0
+    );
+    assert!(!other.join("project.json").exists());
+    assert!(!rig.session.is_dirty());
+}
+
+#[test]
+fn s45_failing_to_remove_a_bak_after_the_swap_still_counts_as_saved() {
+    let fs = ScriptFs::new();
+    let mut rig = Rig::with(RigOptions {
+        fs: Some(fs.clone()),
+        ..RigOptions::default()
+    });
+    let dir = rig.p0();
+    rig.set_volume(2.0);
+    fs.fail(
+        Op::RemoveFile,
+        "project.json.bak",
+        io::ErrorKind::PermissionDenied,
+        1,
+    );
+
+    let events = rig.save(&dir);
+
+    assert_eq!(events, vec![saved(&dir)]);
+    assert_eq!(
+        read_json(&dir, "project.json")["document"]["tracks"][0]["volume_db"],
+        2.0
+    );
+    assert!(!rig.session.is_dirty());
+    assert!(file_names(&dir).contains(&"project.json.bak".to_string()));
+    // 次の保存の初めに、残った .bak を消す
+    rig.set_volume(3.0);
+    let events = rig.save(&dir);
+    assert_eq!(events, vec![saved(&dir)]);
+    assert_eq!(file_names(&dir), ["history.bin", "project.json"]);
+}
+
+#[test]
+fn s54_failing_to_remove_a_leftover_bak_fails_the_save_and_changes_nothing() {
+    let fs = ScriptFs::new();
+    let mut rig = Rig::with(RigOptions {
+        fs: Some(fs.clone()),
+        ..RigOptions::default()
+    });
+    let dir = rig.p0();
+    rig.set_volume(2.0);
+    fs.fail(
+        Op::RemoveFile,
+        "project.json.bak",
+        io::ErrorKind::PermissionDenied,
+        1,
+    );
+    rig.save(&dir);
+    let project_after_first = read_bytes(&dir, "project.json");
+    let history_after_first = read_bytes(&dir, "history.bin");
+    rig.set_volume(3.0);
+    fs.fail(
+        Op::RemoveFile,
+        "project.json.bak",
+        io::ErrorKind::PermissionDenied,
+        u64::MAX,
+    );
+
+    let events = rig.save(&dir);
+
+    assert_eq!(events, vec![save_failed(&dir, SaveError::WriteFailed)]);
+    assert_eq!(read_bytes(&dir, "project.json"), project_after_first);
+    assert_eq!(read_bytes(&dir, "history.bin"), history_after_first);
+    assert!(
+        !file_names(&dir).iter().any(|name| name.ends_with(".tmp")),
+        "{:?}",
+        file_names(&dir)
+    );
+    assert!(rig.session.is_dirty());
+}
+
+// ---- 上書きの確認 (U18 の vox-core の部分) ----
+
+#[test]
+fn u18_saving_as_over_another_project_asks_first_and_writes_nothing() {
+    let mut rig = Rig::new();
+    let p0 = rig.p0();
+    rig.set_volume(2.0);
+    let song = rig.dir("song.voxproj");
+    std::fs::create_dir_all(&song).unwrap();
+    std::fs::write(song.join("project.json"), b"{\"other\":true}").unwrap();
+
+    let events = rig.save(&rig.dir("song"));
+
+    assert_eq!(
+        events,
+        vec![SessionEvent::ProjectOverwriteConfirmNeeded { path: song.clone() }]
+    );
+    assert_eq!(read_bytes(&song, "project.json"), b"{\"other\":true}");
+    assert_eq!(file_names(&song), ["project.json"]);
+    assert!(!rig.session.is_saving());
+    assert_eq!(rig.session.project_path(), Some(p0.as_path()));
+    assert!(rig.session.is_dirty());
+
+    // 「上書きする」: 同じ保存先への保存を、確認なしで始め直す
+    let events = rig.save_with(&rig.dir("song"), true);
+    assert_eq!(events, vec![saved(&song)]);
+    assert_eq!(
+        read_json(&song, "project.json")["document"]["tracks"][0]["volume_db"],
+        2.0
+    );
+    assert_eq!(rig.session.project_path(), Some(song.as_path()));
+}
+
+#[test]
+fn u18_saving_into_the_current_project_or_a_folder_without_project_json_needs_no_confirmation() {
+    let mut rig = Rig::new();
+    let p0 = rig.p0();
+    rig.set_volume(3.0);
+
+    // 今のプロジェクトのパス自身 (英字の大文字・小文字を区別せずに比べる)
+    let events = rig.save(&rig.dir("P0.VOXPROJ"));
+    assert_eq!(events, vec![saved(&rig.dir("P0.VOXPROJ"))]);
+    assert_eq!(
+        read_json(&p0, "project.json")["document"]["tracks"][0]["volume_db"],
+        3.0
+    );
+
+    // project.json を持たないフォルダ (まだない・空) は、別のプロジェクトではない
+    let events = rig.save(&rig.dir("fresh"));
+    assert_eq!(events, vec![saved(&rig.dir("fresh.voxproj"))]);
+}
+
+// ---- 未保存の変更: U2、U3、U9 ----
+
+#[test]
+fn u2_u3_the_dirty_flag_follows_the_version_identity() {
+    let mut rig = Rig::new();
+    assert!(!rig.session.is_dirty());
+    rig.add_file("a.wav", &l1_wav());
+    assert!(rig.session.is_dirty());
+
+    rig.save(&rig.dir("song"));
+    assert!(!rig.session.is_dirty());
+    rig.set_volume(-3.0);
+    assert!(rig.session.is_dirty());
+    assert!(rig.session.undo());
+    assert!(!rig.session.is_dirty());
+    assert!(rig.session.redo());
+    assert!(rig.session.is_dirty());
+}
+
+#[test]
+fn u9_setting_a_value_back_by_a_new_command_is_still_unsaved_but_undo_to_the_saved_version_is_not()
+{
+    let mut rig = Rig::new();
+    rig.add_file("a.wav", &l1_wav());
+    rig.set_volume(0.5);
+    rig.save(&rig.dir("song"));
+    let saved_version = rig.session.current_version_id();
+
+    rig.set_volume(3.0);
+    rig.set_volume(0.5);
+
+    // 内容は保存時と同じでも、別の版
+    assert_eq!(rig.volume(), 0.5);
+    assert_ne!(rig.session.current_version_id(), saved_version);
+    assert!(rig.session.is_dirty());
+    assert!(rig.session.undo());
+    assert!(rig.session.undo());
+    assert_eq!(rig.session.current_version_id(), saved_version);
+    assert!(!rig.session.is_dirty());
+}
+
+#[test]
+fn version_ids_are_unique_per_pushed_version_and_equal_after_undo_and_redo() {
+    let mut rig = Rig::new();
+    rig.add_file("a.wav", &l1_wav());
+    let first = rig.session.current_version_id();
+
+    rig.set_volume(1.0);
+    let second = rig.session.current_version_id();
+    assert_ne!(first, second);
+    assert!(rig.session.undo());
+    assert_eq!(rig.session.current_version_id(), first);
+    assert!(rig.session.redo());
+    assert_eq!(rig.session.current_version_id(), second);
+    // Undo の後の新しいコマンドは、Redo で戻れる版とも違う識別子になる
+    assert!(rig.session.undo());
+    rig.set_volume(1.0);
+    assert_ne!(rig.session.current_version_id(), second);
+    assert_ne!(rig.session.current_version_id(), first);
+}
+
+// ---- 開く: S4、S4b、S9、S12、S13、S19、S20、S21、S32、S33、S53 ----
+
+#[test]
+fn s4_after_opening_undo_goes_back_three_versions_and_redo_forward() {
+    let mut writer = Rig::new();
+    let s4 = writer.s4_project();
+    let mut rig = Rig::new();
+
+    let events = rig.open(&s4);
+
+    assert_eq!(project_events(&events), vec![opened(&s4)]);
+    // 開いた直後は未保存の変更なし
+    assert!(!rig.session.is_dirty());
+    assert_eq!(rig.volume(), 3.0);
+    for expected in [2.0, 1.0, 0.0] {
+        assert!(rig.session.undo());
+        assert_eq!(rig.volume(), expected);
+    }
+    assert!(!rig.session.undo());
+    assert!(rig.session.redo());
+    assert_eq!(rig.volume(), 1.0);
+    assert!(rig.session.is_dirty());
+}
+
+#[test]
+fn s4_a_project_saved_after_an_undo_opens_at_that_version_and_redoes_forward() {
+    let mut writer = Rig::new();
+    writer.add_file("s4src.wav", &wav_f32(1, 48000, &[0.25; 4]));
+    let document = (**writer.session.document()).clone();
+    writer.session.reset_for_test(document);
+    for db in [1.0, 2.0, 3.0] {
+        writer.set_volume(db);
+    }
+    assert!(writer.session.undo());
+    writer.save(&writer.dir("s4b"));
+    let mut rig = Rig::new();
+
+    rig.open(&writer.dir("s4b.voxproj"));
+
+    assert_eq!(rig.volume(), 2.0);
+    assert!(rig.session.redo());
+    assert_eq!(rig.volume(), 3.0);
+}
+
+#[test]
+fn s4b_a_track_undone_before_saving_is_still_loaded_so_redo_plays_it() {
+    let mut writer = Rig::new();
+    let (_, id) = writer.add_file("a.wav", &l1_wav());
+    assert_eq!(id, TrackId(1));
+    assert!(writer.session.undo());
+    assert_eq!(writer.track_count(), 0);
+    writer.save(&writer.dir("r"));
+    let json = read_json(&writer.dir("r.voxproj"), "project.json");
+    assert_eq!(json["sources"].as_array().unwrap().len(), 1);
+    let mut rig = Rig::with(RigOptions {
+        devices: Some(vec![device(&[44100])]),
+        ..RigOptions::default()
+    });
+
+    rig.open(&writer.dir("r.voxproj"));
+    assert_eq!(rig.track_count(), 0);
+    assert!(rig.session.redo());
+    rig.session.play();
+    rig.session.wait_audio_idle();
+    let (left, _) = rig.read(2);
+
+    assert_eq!(rig.track_count(), 1);
+    let source = rig.session.document().tracks()[0].source;
+    assert_eq!(rig.session.registry().missing(&source), None);
+    assert_eq!(left, vec![0.0, 0.5]);
+}
+
+#[test]
+fn s9_a_folder_without_project_json_cannot_be_opened_and_changes_nothing() {
+    let mut rig = Rig::new();
+    let p0 = rig.p0();
+    let before = rig.session.current_version_id();
+    let empty = rig.dir("empty.voxproj");
+    std::fs::create_dir_all(&empty).unwrap();
+
+    let events = rig.open(&empty);
+
+    assert_eq!(
+        project_events(&events),
+        vec![open_failed(&empty, ProjectOpenFailure::CannotOpen)]
+    );
+    assert_eq!(rig.track_count(), 1);
+    assert_eq!(rig.session.current_version_id(), before);
+    assert_eq!(rig.session.project_path(), Some(p0.as_path()));
+    assert!(rig.session.jobs().is_empty());
+}
+
+#[test]
+fn s12_the_view_settings_come_back_with_the_opened_project() {
+    let mut rig = Rig::new();
+    rig.add_track(&[0.25; 4]);
+    let view = ViewSettings {
+        pixels_per_second: 200.0,
+        view_start: 12.5,
+        panels: PanelVisibility {
+            inspector: false,
+            ..PanelVisibility::default()
+        },
+        track_list_width: 300.0,
+        ..ViewSettings::default()
+    };
+    rig.save_view(&rig.dir("v"), view);
+    assert!(rig.session.new_project());
+
+    let events = rig.open(&rig.dir("v.voxproj"));
+
+    assert_eq!(
+        project_events(&events),
+        vec![SessionEvent::ProjectOpened {
+            path: rig.dir("v.voxproj"),
+            view
+        }]
+    );
+}
+
+#[test]
+fn s13_a_broken_history_bin_opens_the_current_document_without_history() {
+    let mut writer = Rig::new();
+    let s4 = writer.s4_project();
+    std::fs::write(s4.join("history.bin"), b"broken").unwrap();
+    let mut rig = Rig::new();
+
+    let events = rig.open(&s4);
+
+    assert_eq!(
+        project_events(&events),
+        vec![opened(&s4), SessionEvent::ProjectOpenedWithoutHistory]
+    );
+    assert_eq!(rig.volume(), 3.0);
+    assert!(!rig.session.undo());
+    assert!(rig.session.opened_without_history());
+    assert!(!rig.session.is_dirty());
+}
+
+#[test]
+fn s19_while_opening_the_old_document_stays_editable_and_replacement_drops_the_edit() {
+    let mut writer = Rig::new();
+    let s4 = writer.s4_project();
+    let fs = ScriptFs::new();
+    let mut rig = Rig::with(RigOptions {
+        fs: Some(fs.clone()),
+        ..RigOptions::default()
+    });
+    let p0 = rig.p0();
+    let stop = fs.stop(Op::OpenRead, "s4src.wav");
+
+    let id = rig.start_open(&s4);
+    stop.wait_arrived();
+
+    // 止まっている間: ジョブの行がある。 進捗は (1 + 0) ÷ 2 = 50
+    let jobs = rig.session.jobs();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].id, id);
+    assert_eq!(jobs[0].kind, JobKind::OpenProject);
+    assert_eq!(jobs[0].file_name, "s4.voxproj");
+    assert_eq!(jobs[0].percent, 50);
+    // 元のドキュメントは編集できる。 新規とプロジェクトを開くは始まらない
+    assert!(rig.session.open_project(s4.clone()).is_none());
+    assert!(!rig.session.new_project());
+    rig.set_volume(5.0);
+    assert_eq!(rig.volume(), 5.0);
+    assert_eq!(rig.session.project_path(), Some(p0.as_path()));
+    stop.release();
+    let events = rig.wait_open();
+
+    assert_eq!(project_events(&events), vec![opened(&s4)]);
+    assert_eq!(rig.volume(), 3.0);
+    for expected in [2.0, 1.0, 0.0] {
+        assert!(rig.session.undo());
+        assert_eq!(rig.volume(), expected);
+    }
+    assert!(!rig.session.undo());
+    assert!(rig.session.redo() && rig.session.redo() && rig.session.redo());
+    assert!(!rig.session.is_dirty());
+    assert!(rig.session.jobs().is_empty());
+    assert_eq!(rig.session.project_path(), Some(s4.as_path()));
+}
+
+#[test]
+fn s20_cancelling_the_open_job_leaves_everything_as_it_was() {
+    let mut writer = Rig::new();
+    let s4 = writer.s4_project();
+    let fs = ScriptFs::new();
+    let mut rig = Rig::with(RigOptions {
+        fs: Some(fs.clone()),
+        ..RigOptions::default()
+    });
+    let p0 = rig.p0();
+    rig.set_volume(5.0);
+    let version = rig.session.current_version_id();
+    let stop = fs.stop(Op::OpenRead, "s4src.wav");
+
+    let id = rig.start_open(&s4);
+    stop.wait_arrived();
+    rig.session.cancel_job(id);
+    stop.release();
+    let events = rig.wait_open();
+
+    assert_eq!(project_events(&events), vec![]);
+    assert_eq!(rig.volume(), 5.0);
+    assert_eq!(rig.session.current_version_id(), version);
+    assert!(rig.session.is_dirty());
+    assert_eq!(rig.session.project_path(), Some(p0.as_path()));
+    assert!(rig.session.jobs().is_empty());
+    assert!(rig.session.undo());
+    assert_eq!(rig.volume(), 0.0);
+}
+
+#[test]
+fn s21_a_newer_schema_version_fails_the_job_and_changes_nothing() {
+    let mut writer = Rig::new();
+    let s4 = writer.s4_project();
+    rewrite_json(&s4, "project.json", |json| {
+        json["schema_version"] = 2.into()
+    });
+    let mut rig = Rig::new();
+    let p0 = rig.p0();
+    let version = rig.session.current_version_id();
+
+    let events = rig.open(&s4);
+
+    assert_eq!(
+        project_events(&events),
+        vec![open_failed(&s4, ProjectOpenFailure::NewerVersion)]
+    );
+    assert_eq!(rig.track_count(), 1);
+    assert_eq!(rig.volume(), 0.0);
+    assert_eq!(rig.session.current_version_id(), version);
+    assert_eq!(rig.session.project_path(), Some(p0.as_path()));
+    assert!(!rig.session.is_dirty());
+}
+
+#[test]
+fn s53_an_io_error_reading_project_json_cannot_be_opened() {
+    let mut writer = Rig::new();
+    let s4 = writer.s4_project();
+    let fs = ScriptFs::new();
+    let mut rig = Rig::with(RigOptions {
+        fs: Some(fs.clone()),
+        ..RigOptions::default()
+    });
+    rig.p0();
+    let version = rig.session.current_version_id();
+    fs.fail(
+        Op::OpenRead,
+        "project.json",
+        io::ErrorKind::PermissionDenied,
+        u64::MAX,
+    );
+
+    let events = rig.open(&s4);
+
+    assert_eq!(
+        project_events(&events),
+        vec![open_failed(&s4, ProjectOpenFailure::CannotOpen)]
+    );
+    assert_eq!(rig.volume(), 0.0);
+    assert_eq!(rig.session.current_version_id(), version);
+}
+
+#[test]
+fn s33_a_track_whose_source_is_missing_from_the_sources_list_cannot_be_opened() {
+    let mut writer = Rig::new();
+    let s4 = writer.s4_project();
+    rewrite_json(&s4, "project.json", |json| {
+        json["sources"] = Value::Array(vec![])
+    });
+    let mut rig = Rig::new();
+    rig.p0();
+    let version = rig.session.current_version_id();
+
+    let events = rig.open(&s4);
+
+    assert_eq!(
+        project_events(&events),
+        vec![open_failed(&s4, ProjectOpenFailure::CannotOpen)]
+    );
+    assert_eq!(rig.track_count(), 1);
+    assert_eq!(rig.session.current_version_id(), version);
+}
+
+#[test]
+fn s32_a_folder_name_without_voxproj_is_refused_without_starting_a_job() {
+    let mut writer = Rig::new();
+    let s4 = writer.s4_project();
+    let plain = writer.dir("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    for name in ["project.json", "history.bin"] {
+        std::fs::copy(s4.join(name), plain.join(name)).unwrap();
+    }
+    let upper = writer.dir("Upper.VOXPROJ");
+    std::fs::create_dir_all(&upper).unwrap();
+    for name in ["project.json", "history.bin"] {
+        std::fs::copy(s4.join(name), upper.join(name)).unwrap();
+    }
+    let mut rig = Rig::new();
+    let p0 = rig.p0();
+    let version = rig.session.current_version_id();
+
+    // (a) 名前が .voxproj で終わらない: ジョブを始めない
+    assert_eq!(rig.session.open_project(plain.clone()), None);
+    assert!(rig.session.jobs().is_empty());
+    let events = rig.session.poll();
+    assert_eq!(
+        project_events(&events),
+        vec![open_failed(
+            &plain,
+            ProjectOpenFailure::NotProjectFolderName
+        )]
+    );
+    assert_eq!(rig.track_count(), 1);
+    assert_eq!(rig.volume(), 0.0);
+    assert_eq!(rig.session.current_version_id(), version);
+    assert_eq!(rig.session.project_path(), Some(p0.as_path()));
+
+    // (b) 大文字・小文字を区別せずに .voxproj で終わるなら開ける
+    let events = rig.open(&upper);
+    assert_eq!(project_events(&events), vec![opened(&upper)]);
+    assert_eq!(rig.track_count(), 1);
+    assert_eq!(rig.volume(), 3.0);
+}
+
+// ---- 参照切れ: S14、S16、S22、S49、S52 ----
+
+/// 「S14 のプロジェクト」: `a.wav` (L1) のトラックと、サンプル `[0.25]` が続く別のトラック (48000 Hz、
+/// モノラル) を `<一時フォルダ>\m` に保存する。 `(a.wav のパス, a.wav のソースのハッシュ)` を返す。
+pub(crate) fn missing_project(writer: &mut Rig) -> (PathBuf, vox_model::SourceHash) {
+    let (a_path, a_id) = writer.add_file("a.wav", &l1_wav());
+    let hash = writer.session.document().tracks()[usize::try_from(a_id.0 - 1).unwrap()].source;
+    writer.add_track(&[0.25]);
+    writer.save(&writer.dir("m"));
+    (a_path, hash)
+}
+
+#[test]
+fn s14_a_deleted_source_is_missing_and_plays_silence_while_the_other_track_plays() {
+    let mut writer = Rig::new();
+    let (a_path, hash) = missing_project(&mut writer);
+    std::fs::remove_file(&a_path).unwrap();
+    let mut rig = Rig::with(RigOptions {
+        devices: Some(vec![device(&[48000])]),
+        ..RigOptions::default()
+    });
+
+    let events = rig.open(&writer.dir("m.voxproj"));
+
+    assert_eq!(
+        project_events(&events),
+        vec![opened(&writer.dir("m.voxproj"))]
+    );
+    assert_eq!(rig.track_count(), 2);
+    assert_eq!(
+        rig.session.registry().missing(&hash),
+        Some(&MissingKind::NotFound { path: a_path })
+    );
+    rig.session.play();
+    rig.session.wait_audio_idle();
+    let (left, right) = rig.read(1);
+    assert_eq!(left, vec![0.25]);
+    assert_eq!(right, vec![0.25]);
+    // 参照切れのトラックの設定も Undo/Redo も、ほかのトラックと同じくできる
+    assert!(rig.session.apply(Command::SetVolume {
+        track: TrackId(1),
+        db: -6.0
+    }));
+    assert!(rig.session.undo());
+    assert_eq!(rig.session.document().tracks()[0].volume_db, 0.0);
+}
+
+#[test]
+fn s16_a_source_whose_content_changed_is_missing_with_a_mismatch() {
+    let mut writer = Rig::new();
+    let (a_path, hash) = missing_project(&mut writer);
+    // `b.wav`: `a.wav` の最後のサンプルを 32766 に変えた WAV
+    std::fs::write(
+        &a_path,
+        crate::test_support::wav_pcm16(1, 44100, &[0, 16384, -32768, 32766]),
+    )
+    .unwrap();
+    let mut rig = Rig::new();
+
+    rig.open(&writer.dir("m.voxproj"));
+
+    assert_eq!(
+        rig.session.registry().missing(&hash),
+        Some(&MissingKind::HashMismatch { path: a_path })
+    );
+}
+
+#[test]
+fn s22_a_read_error_on_one_source_makes_only_that_source_missing() {
+    let mut writer = Rig::new();
+    let (a_path, hash) = missing_project(&mut writer);
+    let fs = ScriptFs::new();
+    fs.fail(
+        Op::OpenRead,
+        "a.wav",
+        io::ErrorKind::PermissionDenied,
+        u64::MAX,
+    );
+    let mut rig = Rig::with(RigOptions {
+        fs: Some(fs),
+        devices: Some(vec![device(&[48000])]),
+        ..RigOptions::default()
+    });
+
+    let events = rig.open(&writer.dir("m.voxproj"));
+
+    assert_eq!(
+        project_events(&events),
+        vec![opened(&writer.dir("m.voxproj"))]
+    );
+    assert_eq!(
+        rig.session.registry().missing(&hash),
+        Some(&MissingKind::Unreadable { path: a_path })
+    );
+    let other = rig.session.document().tracks()[1].source;
+    assert_eq!(rig.session.registry().missing(&other), None);
+    rig.session.play();
+    rig.session.wait_audio_idle();
+    let (left, right) = rig.read(1);
+    assert_eq!((left, right), (vec![0.25], vec![0.25]));
+}
+
+#[test]
+fn s49_a_source_that_cannot_be_decoded_is_missing_but_the_project_opens() {
+    let mut writer = Rig::new();
+    let (a_path, hash) = missing_project(&mut writer);
+    let mut rig = Rig::with(RigOptions {
+        decoder: Some(Arc::new(FailingDecoder)),
+        ..RigOptions::default()
+    });
+
+    let events = rig.open(&writer.dir("m.voxproj"));
+
+    assert_eq!(
+        project_events(&events),
+        vec![opened(&writer.dir("m.voxproj"))]
+    );
+    assert_eq!(
+        rig.session.registry().missing(&hash),
+        Some(&MissingKind::Unreadable { path: a_path })
+    );
+    assert_eq!(rig.track_count(), 2);
+}
+
+#[test]
+fn s52_a_relative_source_path_is_missing_without_looking_for_the_file() {
+    let mut writer = Rig::new();
+    let (_, hash) = missing_project(&mut writer);
+    rewrite_json(&writer.dir("m.voxproj"), "project.json", |json| {
+        json["sources"][0]["path"] = "a.wav".into();
+    });
+    let mut rig = Rig::new();
+
+    let events = rig.open(&writer.dir("m.voxproj"));
+
+    assert_eq!(
+        project_events(&events),
+        vec![opened(&writer.dir("m.voxproj"))]
+    );
+    assert_eq!(
+        rig.session.registry().missing(&hash),
+        Some(&MissingKind::NotFound {
+            path: PathBuf::from("a.wav")
+        })
+    );
+}
+
+// ---- 開く最中の割り込み: S27、S29、S31、S40、S41、S46 ----
+
+#[test]
+fn s27_replacing_the_document_cancels_running_load_jobs() {
+    let mut writer = Rig::new();
+    let s4 = writer.s4_project();
+    // 2 つ目のジョブ (p0 の読み込みの次の、止める読み込み) だけ、デコードの最初の通知で止める
+    let (hook, load_handle) = stop_job_hook(1, Stage::Decode);
+    let mut rig = Rig::with(RigOptions {
+        hook: Some(hook),
+        ..RigOptions::default()
+    });
+    rig.p0();
+    let extra = rig.tmp.write("extra.wav", &wav_f32(1, 48000, &[0.5; 4]));
+    rig.session.start_load(TrackRole::Karaoke, extra);
+    load_handle.wait_arrived();
+
+    let events = rig.open(&s4);
+    assert_eq!(project_events(&events), vec![opened(&s4)]);
+    load_handle.release();
+    let events = rig.wait_loads();
+
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, SessionEvent::TrackAdded(_)))
+    );
+    assert_eq!(rig.track_count(), 1);
+    assert!(rig.session.jobs().is_empty());
+}
+
+#[test]
+fn s27_new_project_cancels_running_load_jobs() {
+    let (hook, load_handle) = stop_job_hook(1, Stage::Decode);
+    let mut rig = Rig::with(RigOptions {
+        hook: Some(hook),
+        ..RigOptions::default()
+    });
+    rig.p0();
+    let extra = rig.tmp.write("extra.wav", &wav_f32(1, 48000, &[0.5; 4]));
+    rig.session.start_load(TrackRole::Karaoke, extra);
+    load_handle.wait_arrived();
+
+    assert!(rig.session.new_project());
+    load_handle.release();
+    let events = rig.wait_loads();
+
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, SessionEvent::TrackAdded(_)))
+    );
+    assert_eq!(rig.track_count(), 0);
+    assert!(rig.session.jobs().is_empty());
+}
+#[test]
+fn s27_a_pending_load_add_and_the_transaction_are_dropped_by_the_replacement() {
+    let mut writer = Rig::new();
+    let s4 = writer.s4_project();
+    let fs = ScriptFs::new();
+    let mut rig = Rig::with(RigOptions {
+        fs: Some(fs.clone()),
+        ..RigOptions::default()
+    });
+    rig.p0();
+    let stop = fs.stop(Op::OpenRead, "s4src.wav");
+    rig.start_open(&s4);
+    stop.wait_arrived();
+    // ドラッグの最中に、読み込みが完了する (トラックの追加は保留される)
+    assert!(rig.session.begin_transaction(TrackId(1)));
+    rig.session.update_transaction(Command::SetVolume {
+        track: TrackId(1),
+        db: -6.0,
+    });
+    let extra = rig.tmp.write("extra.wav", &wav_f32(1, 48000, &[0.5; 4]));
+    rig.session.start_load(TrackRole::Karaoke, extra);
+    rig.wait_loads();
+    assert_eq!(rig.track_count(), 1);
+    stop.release();
+
+    let events = rig.wait_open();
+
+    assert_eq!(project_events(&events), vec![opened(&s4)]);
+    assert!(!rig.session.in_transaction());
+    assert_eq!(rig.track_count(), 1);
+    assert_eq!(rig.volume(), 3.0);
+    for _ in 0..3 {
+        assert!(rig.session.undo());
+    }
+    assert!(!rig.session.undo());
+}
+
+/// 再生中のドキュメントの差し替えで、再生が止まり、再生位置と再生の開始位置が 0 に戻る。
+fn playing_rig(options: RigOptions) -> Rig {
+    let mut rig = Rig::with(RigOptions {
+        devices: Some(vec![device(&[44100, 48000])]),
+        ..options
+    });
+    let numbered: Vec<f32> = (0..48000).map(|i| (i + 1) as f32 / 65536.0).collect();
+    rig.add_file("p1.wav", &wav_f32(1, 48000, &numbered));
+    let document = (**rig.session.document()).clone();
+    rig.session.reset_for_test(document);
+    rig.save(&rig.dir("p1"));
+    rig.session.seek(0.5);
+    rig.session.play();
+    rig.session.wait_audio_idle();
+    let (left, _) = rig.read(1024);
+    assert_eq!(left.len(), 1024);
+    assert!(rig.session.is_playing());
+    rig
+}
+
+#[test]
+fn s29_opening_a_project_stops_playback_and_resets_the_position_and_play_start() {
+    let mut writer = Rig::new();
+    let s4 = writer.s4_project();
+    let fs = ScriptFs::new();
+    let mut rig = playing_rig(RigOptions {
+        fs: Some(fs.clone()),
+        ..RigOptions::default()
+    });
+    let stop = fs.stop(Op::OpenRead, "s4src.wav");
+
+    rig.start_open(&s4);
+    stop.wait_arrived();
+    let _ = rig.read(256);
+    // 止まっている間は、再生中のまま
+    assert!(rig.session.is_playing());
+    assert_eq!(rig.session.playhead_frames(), 25280);
+    stop.release();
+    rig.wait_open();
+    // 差し替えで送った操作を、エンジンが取り込む
+    let _ = rig.read(64);
+
+    assert!(!rig.session.is_playing());
+    assert_eq!(rig.session.playhead_frames(), 0);
+    rig.session.stop();
+    rig.session.wait_audio_idle();
+    let _ = rig.read(64);
+    assert_eq!(rig.session.playhead_frames(), 0);
+}
+
+#[test]
+fn s29_a_new_project_stops_playback_and_resets_the_position() {
+    let mut rig = playing_rig(RigOptions::default());
+
+    assert!(rig.session.new_project());
+    let _ = rig.read(64);
+
+    assert!(!rig.session.is_playing());
+    assert_eq!(rig.session.playhead_frames(), 0);
+    assert_eq!(rig.track_count(), 0);
+    rig.session.stop();
+    rig.session.wait_audio_idle();
+    assert_eq!(rig.session.playhead_frames(), 0);
+}
+
+#[test]
+fn s31_replacing_the_document_gives_every_track_a_new_resampler() {
+    let mut rig = Rig::with(RigOptions {
+        devices: Some(vec![device(&[44100, 48000])]),
+        ..RigOptions::default()
+    });
+    rig.session.set_sample_rate(RateChoice::Fixed(48000));
+    rig.session.wait_audio_idle();
+    rig.add_file("q.wav", &wav_f32(1, 44100, &vec![0.25; 44100]));
+    rig.save(&rig.dir("q"));
+    assert!(rig.session.new_project());
+    rig.add_file("r.wav", &wav_f32(1, 44100, &vec![0.5; 44100]));
+    // エンジンのコールバックが、送ったメッセージを取り込む
+    let _ = rig.read(64);
+    assert_eq!(rig.session.engine_handle().resampler_count(), 1);
+    let before = rig.session.playback().rebuilds_sent();
+
+    rig.open(&rig.dir("q.voxproj"));
+    let _ = rig.read(64);
+
+    // 識別子 1 のトラックは同じ識別子のまま別のソースになる。 f004 の RS5 と同じく、使うリサンプラーの
+    // 作り直しの受け渡しだけを数える (トランスポートの操作は数えない)
+    assert_eq!(rig.session.playback().rebuilds_sent() - before, 1);
+    assert_eq!(rig.session.engine_handle().resampler_count(), 1);
+}
+
+#[test]
+fn replacing_the_document_sends_the_transport_reset_as_one_message() {
+    let mut rig = playing_rig(RigOptions::default());
+    let before = rig.session.playback().queue_counts().0;
+
+    assert!(rig.session.new_project());
+
+    // 停止・再生位置 0・再生の開始位置 0 は、途中の状態を作らない 1 件のメッセージ
+    assert_eq!(rig.session.playback().queue_counts().0 - before, 1);
+    assert_eq!(rig.session.playback().queue_counts().1, 0);
+    // 差し替えの直後の最初のコールバックは、旧ドキュメントの音を出さない (確保の検査も通す)
+    let (left, right) = rig.read(64);
+    assert_eq!(left, vec![0.0; 64]);
+    assert_eq!(right, vec![0.0; 64]);
+    assert!(!rig.session.is_playing());
+}
+
+#[test]
+fn s40_an_open_job_that_finishes_during_a_save_replaces_after_the_save() {
+    let mut writer = Rig::new();
+    let s4 = writer.s4_project();
+    let fs = ScriptFs::new();
+    let mut rig = Rig::with(RigOptions {
+        fs: Some(fs.clone()),
+        ..RigOptions::default()
+    });
+    let p0 = rig.p0();
+    let open_stop = fs.stop(Op::OpenRead, "s4src.wav");
+    rig.start_open(&s4);
+    open_stop.wait_arrived();
+    rig.set_volume(5.0);
+    let save_stop = fs.stop(Op::CreateNew, "project.json.tmp");
+    rig.start_save(&p0, false);
+    save_stop.wait_arrived();
+
+    open_stop.release();
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while !rig.session.has_pending_replacement() {
+        rig.session.poll();
+        assert!(Instant::now() < deadline, "開くジョブが終わらない");
+        std::thread::yield_now();
+    }
+
+    // 開くジョブが終わっても、保存が終わるまでは差し替えない
+    assert_eq!(rig.volume(), 5.0);
+    assert_eq!(rig.session.project_path(), Some(p0.as_path()));
+    save_stop.release();
+    let events = rig.wait_save();
+    rig.wait_open();
+
+    assert_eq!(project_events(&events), vec![saved(&p0), opened(&s4)]);
+    assert_eq!(
+        read_json(&p0, "project.json")["document"]["tracks"][0]["volume_db"],
+        5.0
+    );
+    assert_eq!(rig.volume(), 3.0);
+    assert_eq!(rig.session.project_path(), Some(s4.as_path()));
+    assert!(!rig.session.is_dirty());
+}
+
+#[test]
+fn s41_a_replacement_that_changes_the_cover_vocal_rate_reopens_the_stream() {
+    let mut writer = Rig::new();
+    writer.add_file("a.wav", &l1_wav());
+    writer.save(&writer.dir("w"));
+    let mut rig = Rig::with(RigOptions {
+        devices: Some(vec![device(&[44100, 48000])]),
+        ..RigOptions::default()
+    });
+    rig.add_track(&[0.25; 4]);
+    rig.session.wait_audio_idle();
+    assert_eq!(rig.session.output_rate(), 48000);
+    assert_eq!(rig.session.output_open_attempts(), 1);
+
+    rig.open(&writer.dir("w.voxproj"));
+
+    assert_eq!(rig.session.output_open_attempts(), 2);
+    assert_eq!(rig.session.output_rate(), 44100);
+    assert!(!rig.session.is_playing());
+}
+
+#[test]
+fn hold_replacement_defers_the_replacement_until_released() {
+    let mut writer = Rig::new();
+    let s4 = writer.s4_project();
+    let mut rig = Rig::new();
+    rig.p0();
+    rig.session.hold_replacement(true);
+    rig.start_open(&s4);
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while !rig.session.has_pending_replacement() {
+        rig.session.poll();
+        assert!(Instant::now() < deadline, "開くジョブが終わらない");
+        std::thread::yield_now();
+    }
+
+    // 保留している間は差し替えない。 ジョブの行は消えている
+    assert_eq!(rig.volume(), 0.0);
+    assert!(rig.session.jobs().is_empty());
+    assert!(rig.session.is_opening());
+    assert!(!rig.session.new_project());
+    rig.session.hold_replacement(false);
+    let events = rig.wait_open();
+
+    assert_eq!(project_events(&events), vec![opened(&s4)]);
+    assert_eq!(rig.volume(), 3.0);
+}
+
+#[test]
+fn discarding_the_pending_replacement_keeps_the_old_document() {
+    let mut writer = Rig::new();
+    let s4 = writer.s4_project();
+    let mut rig = Rig::new();
+    let p0 = rig.p0();
+    rig.session.hold_replacement(true);
+    rig.start_open(&s4);
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while !rig.session.has_pending_replacement() {
+        rig.session.poll();
+        assert!(Instant::now() < deadline, "開くジョブが終わらない");
+        std::thread::yield_now();
+    }
+
+    rig.session.discard_pending_replacement();
+    rig.session.hold_replacement(false);
+    let events = rig.session.poll();
+
+    assert_eq!(project_events(&events), vec![]);
+    assert_eq!(rig.volume(), 0.0);
+    assert_eq!(rig.session.project_path(), Some(p0.as_path()));
+    assert!(!rig.session.is_opening());
+}
+
+#[test]
+fn s46_a_save_waits_for_an_open_job_reading_the_same_folder() {
+    let fs = ScriptFs::new();
+    let mut rig = Rig::with(RigOptions {
+        fs: Some(fs.clone()),
+        ..RigOptions::default()
+    });
+    let p0 = rig.p0();
+    rig.set_volume(5.0);
+    let stop = fs.stop(Op::OpenRead, "history.bin");
+
+    rig.start_open(&p0);
+    stop.wait_arrived();
+    rig.start_save(&p0, false);
+    // 保存のワーカーは、開くジョブの読み取りが終わるまで書き込みを始めない。 書き込みを始めてしまう誤りを見つけるため、
+    // 始める時間を上限つきで与える
+    let until = Instant::now() + std::time::Duration::from_millis(200);
+    while Instant::now() < until {
+        rig.session.poll();
+        std::thread::yield_now();
+    }
+    assert_eq!(fs.count(Op::CreateNew, "project.json.tmp"), 1);
+    assert!(
+        !file_names(&p0)
+            .iter()
+            .any(|name| name.ends_with(".tmp") || name.ends_with(".bak")),
+        "{:?}",
+        file_names(&p0)
+    );
+    stop.release();
+    let events = rig.wait_save();
+    rig.wait_open();
+
+    assert_eq!(project_events(&events), vec![saved(&p0), opened(&p0)]);
+    // 開くジョブは保存前の内容 (音量 0.0) をそろって読み、保存が終わった後に差し替える
+    assert_eq!(rig.volume(), 0.0);
+    assert_eq!(file_names(&p0), ["history.bin", "project.json"]);
+    // 最後に開くと、保存した音量 5.0 で、編集履歴も読める
+    let events = rig.open(&p0);
+    assert_eq!(project_events(&events), vec![opened(&p0)]);
+    assert_eq!(rig.volume(), 5.0);
+    assert!(!rig.session.opened_without_history());
+}
+
+// ---- 開くジョブの進捗: S43、S47 ----
+
+#[test]
+fn s47_progress_is_one_third_when_only_the_files_are_read_with_two_sources() {
+    let mut writer = Rig::new();
+    writer.add_file("a.wav", &l1_wav());
+    writer.add_file("b.wav", &wav_f32(1, 48000, &[0.25; 4]));
+    writer.save(&writer.dir("two"));
+    let fs = ScriptFs::new();
+    let mut rig = Rig::with(RigOptions {
+        fs: Some(fs.clone()),
+        ..RigOptions::default()
+    });
+    let stop = fs.stop(Op::OpenRead, "a.wav");
+
+    let id = rig.start_open(&writer.dir("two.voxproj"));
+    stop.wait_arrived();
+
+    // (1 + 0 + 0) ÷ 3 × 100 = 33.3…
+    assert_eq!(rig.session.jobs()[0].percent, 33);
+    stop.release();
+    rig.wait_open();
+    let _ = id;
+}
+
+#[test]
+fn s47_progress_is_72_with_one_source_done_and_half_of_the_second_hash() {
+    let mut writer = Rig::new();
+    writer.add_file("a.wav", &l1_wav());
+    // 2 つ目のソースは、ハッシュの読み取りの区切り (256 KiB) を 2 つ持つ大きさ
+    writer.add_file("b.wav", &wav_f32(1, 48000, &vec![0.25; 131072]));
+    writer.save(&writer.dir("two"));
+    let fs = ScriptFs::new();
+    let mut rig = Rig::with(RigOptions {
+        fs: Some(fs.clone()),
+        ..RigOptions::default()
+    });
+    let stop = fs.stop_read_after("b.wav", 262144);
+
+    rig.start_open(&writer.dir("two.voxproj"));
+    stop.wait_arrived();
+
+    // (1 + 1 + 0.5 ÷ 3) ÷ 3 × 100 = 72.2…
+    assert_eq!(rig.session.jobs()[0].percent, 72);
+    stop.release();
+    rig.wait_open();
+}
+
+#[test]
+fn s47_progress_is_zero_before_the_files_are_read_even_without_sources() {
+    let mut rig = Rig::new();
+    assert!(rig.session.save_project(
+        rig.dir("none"),
+        ViewSettings::default(),
+        rig.tmp.path().to_path_buf(),
+        false
+    ));
+    rig.wait_save();
+    let fs = ScriptFs::new();
+    let mut opener = Rig::with(RigOptions {
+        fs: Some(fs.clone()),
+        ..RigOptions::default()
+    });
+    let stop = fs.stop(Op::OpenRead, "project.json");
+
+    opener.start_open(&rig.dir("none.voxproj"));
+    stop.wait_arrived();
+
+    assert_eq!(opener.session.jobs()[0].percent, 0);
+    stop.release();
+    opener.wait_open();
+}
+
+#[test]
+fn s43_the_progress_never_decreases_starts_at_zero_or_more_and_ends_at_100() {
+    let mut writer = Rig::new();
+    missing_project(&mut writer);
+    let mut rig = Rig::new();
+
+    rig.start_open(&writer.dir("m.voxproj"));
+    // `poll` しない間、終わったジョブの行は残る。 進捗の整数を、100 になるまで (上限つきで) 記録する
+    let deadline = Instant::now() + WAIT_LIMIT;
+    let mut seen = Vec::new();
+    loop {
+        let percent = rig.session.jobs()[0].percent;
+        // 値が変わったときだけ記録する (同じ値の繰り返しで列を長くしない)
+        if seen.last() != Some(&percent) {
+            seen.push(percent);
+        }
+        if percent == 100 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "進捗が 100 にならない: {seen:?}");
+        std::thread::yield_now();
+    }
+
+    assert!(seen.windows(2).all(|pair| pair[0] <= pair[1]), "{seen:?}");
+    assert_eq!(seen.last(), Some(&100));
+    // 100 になるのは最後の処理が終わったときだけ: それより前の値はすべて 99 以下
+    assert!(seen[..seen.len() - 1].iter().all(|percent| *percent <= 99));
+    rig.wait_open();
+    assert_eq!(rig.track_count(), 2);
+}
+// ---- 編集履歴なしの文の寿命: S18 の vox-core の部分 ----
+
+#[test]
+fn s18_the_without_history_flag_clears_on_save_new_and_a_good_open_but_not_on_failure() {
+    let mut writer = Rig::new();
+    let s4 = writer.s4_project();
+    let broken = writer.dir("broken.voxproj");
+    std::fs::create_dir_all(&broken).unwrap();
+    for name in ["project.json", "history.bin"] {
+        std::fs::copy(s4.join(name), broken.join(name)).unwrap();
+    }
+    std::fs::write(broken.join("history.bin"), b"broken").unwrap();
+    let empty = writer.dir("empty.voxproj");
+    std::fs::create_dir_all(&empty).unwrap();
+    let mut rig = Rig::new();
+
+    // (e) 開くジョブが失敗しても、文は消えない
+    rig.open(&broken);
+    assert!(rig.session.opened_without_history());
+    rig.open(&empty);
+    assert!(rig.session.opened_without_history());
+    // (a) 保存に成功したら消える
+    rig.set_volume(1.0);
+    rig.save(&rig.dir("kept"));
+    assert!(!rig.session.opened_without_history());
+    // (f) 壊れた別のプロジェクトを開くと、消した後に改めて出る
+    let events = rig.open(&broken);
+    assert_eq!(
+        project_events(&events),
+        vec![opened(&broken), SessionEvent::ProjectOpenedWithoutHistory]
+    );
+    assert!(rig.session.opened_without_history());
+    // (b) 新規プロジェクトで消える
+    assert!(rig.session.new_project());
+    assert!(!rig.session.opened_without_history());
+    // (c) 履歴が正常な別のプロジェクトを開くと消える
+    rig.open(&broken);
+    rig.open(&s4);
+    assert!(!rig.session.opened_without_history());
+}
+
+// ---- 保存して開くと同じ値に戻る: S3 (性質テスト) ----
+
+fn view_strategy() -> impl Strategy<Value = ViewSettings> {
+    (
+        0.5f64..=65536.0,
+        0.0f64..=36000.0,
+        120.0f64..=480.0,
+        200.0f64..=480.0,
+        any::<[bool; 5]>(),
+    )
+        .prop_map(|(pps, start, list, inspector, panels)| ViewSettings {
+            pixels_per_second: pps,
+            view_start: start,
+            panels: PanelVisibility {
+                toolbar: panels[0],
+                track_list: panels[1],
+                inspector: panels[2],
+                transport: panels[3],
+                status: panels[4],
+            },
+            track_list_width: list,
+            inspector_width: inspector,
+        })
+}
+
+/// 2 つのドキュメントが、64 bit 浮動小数点数の値もビット単位で等しいか。
+fn same_bits(a: &vox_model::Document, b: &vox_model::Document) -> bool {
+    a == b
+        && a.tracks().iter().zip(b.tracks()).all(|(x, y)| {
+            x.volume_db.to_bits() == y.volume_db.to_bits() && x.pan.to_bits() == y.pan.to_bits()
+        })
+}
+
+/// トラックの数 (0〜4) と、f005 の H3 と同じ生成器 (RemoveTrack、SetName、フェード、SetVisible、開始位置補正を含む)
+/// のコマンド列 (0〜30 個)。
+fn tracks_and_commands() -> impl Strategy<Value = (u64, Vec<Command>)> {
+    (0u64..=4).prop_flat_map(|tracks| {
+        let commands = if tracks == 0 {
+            Just(Vec::new()).boxed()
+        } else {
+            proptest::collection::vec(crate::history_tests::command_strategy(tracks), 0..=30)
+                .boxed()
+        };
+        (Just(tracks), commands)
+    })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 24,
+        // 失敗の記録のファイル (proptest-regressions) をリポジトリに作らない
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn s3_saving_and_opening_restores_the_document_history_position_and_view(
+        (track_count, commands) in tracks_and_commands(),
+        undos in 0usize..=6,
+        view in view_strategy(),
+    ) {
+        let mut writer = Rig::new();
+        for n in 0..track_count {
+            // 48000 Hz、1000 フレーム (H3 の生成器の値の範囲に合わせる)
+            writer.add_track(&vec![0.25 + n as f32 / 8.0; 1000]);
+        }
+        let document = (**writer.session.document()).clone();
+        writer.session.reset_for_test(document);
+        for command in commands {
+            writer.session.apply(command);
+        }
+        for _ in 0..undos {
+            writer.session.undo();
+        }
+        let events = writer.save_view(&writer.dir("prop"), view);
+        prop_assert_eq!(events, vec![saved(&writer.dir("prop.voxproj"))]);
+        let (versions, position) = writer.session.history_parts();
+
+        let mut rig = Rig::new();
+        let events = rig.open(&writer.dir("prop.voxproj"));
+        let (opened_versions, opened_position) = rig.session.history_parts();
+
+        prop_assert_eq!(
+            project_events(&events),
+            vec![SessionEvent::ProjectOpened { path: writer.dir("prop.voxproj"), view }]
+        );
+        prop_assert_eq!(opened_position, position);
+        prop_assert_eq!(opened_versions.len(), versions.len());
+        for (before, after) in versions.iter().zip(&opened_versions) {
+            prop_assert!(same_bits(before, after), "{:?} != {:?}", before, after);
+        }
+        prop_assert!(same_bits(writer.session.document(), rig.session.document()));
+        prop_assert!(!rig.session.is_dirty());
+    }
+}
+// ---- S28d の最後の文: 登録簿の値は project.json ではなくファイルから用意する ----
+
+#[test]
+fn s28d_the_registry_values_come_from_the_file_not_from_project_json() {
+    let mut writer = Rig::new();
+    writer.add_track(&vec![0.25; 48000]);
+    writer.save(&writer.dir("reg"));
+    let hash = writer.session.document().tracks()[0].source;
+    // 開ける範囲の別の値 (8000 Hz、2 チャンネル、1 フレーム) に書き換える
+    rewrite_json(&writer.dir("reg.voxproj"), "project.json", |json| {
+        json["sources"][0]["sample_rate"] = 8000.into();
+        json["sources"][0]["channels"] = 2.into();
+        json["sources"][0]["frames"] = 1.into();
+    });
+    let mut rig = Rig::new();
+
+    let events = rig.open(&writer.dir("reg.voxproj"));
+
+    assert_eq!(
+        project_events(&events),
+        vec![opened(&writer.dir("reg.voxproj"))]
+    );
+    let source = rig.session.registry().get(&hash).expect("登録している");
+    assert_eq!(source.sample_rate, 48000);
+    assert_eq!(source.channels, 1);
+    assert_eq!(source.frames, 48000);
+}

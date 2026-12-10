@@ -96,6 +96,12 @@ impl ResizableWidth {
         self.width
     }
 
+    /// 幅を `width` (下限と上限の範囲に収める) にし、途中のドラッグをやめる。
+    pub fn set_width(&mut self, width: f32) {
+        self.width = width.clamp(self.min, self.max);
+        self.drag = None;
+    }
+
     /// 境界 `handle` の上で押したら、押した位置と幅を起点にしてドラッグを始める。
     pub fn press(&mut self, handle: Option<Rect>, pos: Pos2) {
         if self.drag.is_none() && handle.is_some_and(|handle| handle.contains(pos)) {

@@ -1,7 +1,7 @@
 //! 編集セッション。 ドキュメント、ソースの登録簿、読み込みのジョブを持つ。
 
 use std::panic::AssertUnwindSafe;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
@@ -9,22 +9,34 @@ use crossbeam_channel::{Receiver, Sender};
 #[cfg(test)]
 use vox_engine::EngineHandle;
 use vox_engine::{AudioOutput, CpalOutput, DeviceInfo, EngineConfig};
+use vox_io::project::{
+    HistoryData, Migrations, SaveError, ensure_voxproj_suffix, has_voxproj_suffix,
+};
 use vox_io::{
     Decoder, DefaultDecoder, FileOps, LoadEnv, LoadError, LoadObserver, LoadRequest, RealFileOps,
 };
-use vox_model::{Document, SourceHash, TrackId, TrackRole, track_name_from_file_name};
+use vox_model::{
+    Document, SourceHash, TrackId, TrackRole, ViewSettings, track_name_from_file_name,
+};
 
 use crate::audio_settings::{AudioSettings, BufferChoice, DeviceChoice, RateChoice};
 use crate::command::Command;
-use crate::history::History;
-use crate::job::{JobEntry, JobId, JobMessage, JobObserver, JobResult, JobStatus, run_job};
+use crate::history::{History, VersionId};
+use crate::job::{
+    EntryKind, JobEntry, JobId, JobKind, JobMessage, JobObserver, JobResult, JobStatus, run_job,
+};
 use crate::peaks::WaveformPeaks;
 use crate::playback::{Notice, Playback};
-use crate::registry::SourceRegistry;
+use crate::project_session::{
+    OpenProgress, OpenRequest, OpenedBundle, ProjectOpenFailure, SaveJob, SaveOutcome, run_open,
+    run_save,
+};
+use crate::registry::{MissingKind, SourceRegistry};
+use crate::relink::run_relink;
 use crate::settings_store::{RealSettingsFs, SettingsFs};
 
 /// `poll` が UI スレッドに返す出来事。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum SessionEvent {
     /// トラックの追加を適用した (読み込みの完了と、`apply` の `Command::AddTrack`。 保留した追加は commit の後)。
     TrackAdded(TrackId),
@@ -34,6 +46,29 @@ pub enum SessionEvent {
     NoOutputDevice,
     /// デバイス `name` で、ストリームを開けない、または開いていたストリームがエラーになった。
     OutputUnusable { name: String },
+    /// `path` (プロジェクトのフォルダ) への保存が成功した。
+    ProjectSaved { path: PathBuf },
+    /// `path` (プロジェクトのフォルダ) への保存が失敗した。 前回保存した内容は変わっていない。
+    ProjectSaveFailed { path: PathBuf, error: SaveError },
+    /// 保存先 `path` に別のプロジェクトがある。 何も書いていない。 UI が確認し、「上書きする」なら
+    /// `save_project` を `confirm_overwrite: true` でもう一度呼ぶ。
+    ProjectOverwriteConfirmNeeded { path: PathBuf },
+    /// 開くジョブが完了し、ドキュメントなどを差し替えた。 `view` は開いたプロジェクトの表示設定
+    /// (範囲の端に切り詰めた後の値)。
+    ProjectOpened { path: PathBuf, view: ViewSettings },
+    /// プロジェクトを開けなかった。 ドキュメントは変わっていない。
+    ProjectOpenFailed {
+        path: PathBuf,
+        failure: ProjectOpenFailure,
+    },
+    /// 編集履歴を読み込めなかったため、編集履歴なしで開いた (`ProjectOpened` の直後に出る)。
+    ProjectOpenedWithoutHistory,
+    /// 再リンクが完了した (ソース `hash` のパスを `path` に変え、参照切れでなくなった)。
+    RelinkCompleted { hash: SourceHash, path: PathBuf },
+    /// 選んだファイル `path` の内容のハッシュがソース `hash` と違うため、再リンクしなかった。
+    RelinkHashMismatch { hash: SourceHash, path: PathBuf },
+    /// 選んだファイル `path` を読めない (I/O エラー) か、サンプルを用意できないため、再リンクしなかった。
+    RelinkUnreadable { hash: SourceHash, path: PathBuf },
 }
 
 /// ジョブごとに、テストが止まる偽の処理を差し込む口。 ジョブの開始時に `start_load` を呼んだスレッドで呼ばれ、
@@ -53,6 +88,8 @@ pub struct SessionConfig {
     /// 設定フォルダのファイル操作 (テストは偽の操作を与える)。
     pub settings_fs: Arc<dyn SettingsFs>,
     pub engine_config: EngineConfig,
+    /// プロジェクトのスキーマバージョンの移行関数の列 (既定は空。 現在の版は 1)。 テストが与える。
+    pub migrations: Migrations,
 }
 
 /// 既定の設定フォルダ `%LOCALAPPDATA%\Utattemix\`。 値がなければ一時フォルダの下にする。
@@ -75,6 +112,7 @@ impl Default for SessionConfig {
             settings_dir: default_settings_dir(),
             settings_fs: Arc::new(RealSettingsFs),
             engine_config: EngineConfig::default(),
+            migrations: Migrations::default(),
         }
     }
 }
@@ -110,16 +148,54 @@ pub struct Session {
     jobs: Vec<JobEntry>,
     sender: Sender<JobMessage>,
     receiver: Receiver<JobMessage>,
+    /// プロジェクトのパス。 一度も保存していない (開いてもいない) なら `None` (無題)。
+    project_path: Option<PathBuf>,
+    /// 最後に保存した (または開いた) ときの版の識別子。 現在の版の識別子と違えば未保存の変更あり。
+    last_saved: VersionId,
+    /// 実行中の保存 (同時に 1 つだけ)。
+    saving: Option<Saving>,
+    save_sender: Sender<SaveOutcome>,
+    save_receiver: Receiver<SaveOutcome>,
+    /// 開くジョブが完了したが、保存の最中か確認のダイアログの表示中のため、まだ差し替えていない中身。
+    pending_replacement: Option<PendingReplacement>,
+    /// 確認のダイアログの表示中 (`hold_replacement(true)`) は、差し替えを保留する。
+    hold: bool,
+    /// 編集履歴を読み込めなかったため、編集履歴なしで開いた状態か。
+    history_lost: bool,
+    /// 完了した再リンク (登録簿のパスの変更。 「音声を読み込む」による再リンクを含む) の回数。 差し替えでは戻さない。
+    relink_count: u64,
+    /// 最後に成功した保存を始めた時点 (開いた後・新規の後は差し替えた時点) の `relink_count`。
+    /// 現在の値と違えば、その後に再リンクが完了しているので、未保存の変更あり。
+    saved_relink_count: u64,
+}
+
+/// 完了した開くジョブの中身と、開いたフォルダ。
+struct PendingReplacement {
+    bundle: Box<OpenedBundle>,
+    dir: PathBuf,
+}
+
+/// 実行中の保存。 `version` は保存を始めた時点の版 (最後に commit した版) の識別子、`relink_count` はそのときの
+/// 完了した再リンクの回数。
+struct Saving {
+    dir: PathBuf,
+    version: VersionId,
+    relink_count: u64,
+    handle: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Session {
     pub fn new(config: SessionConfig) -> Session {
         let (sender, receiver) = crossbeam_channel::unbounded();
+        let (save_sender, save_receiver) = crossbeam_channel::unbounded();
         let playback = Playback::new(&config);
+        let history = History::new(Arc::new(Document::new()));
+        // 起動時のトラックのない最初の版は、「最後に保存した版」と同じに扱う (未保存の変更なし)
+        let last_saved = history.current_id();
         Session {
             config,
             playback,
-            history: History::new(Arc::new(Document::new())),
+            history,
             transaction: None,
             pending_commands: Vec::new(),
             deferred_events: Vec::new(),
@@ -127,6 +203,16 @@ impl Session {
             jobs: Vec::new(),
             sender,
             receiver,
+            project_path: None,
+            last_saved,
+            saving: None,
+            save_sender,
+            save_receiver,
+            pending_replacement: None,
+            hold: false,
+            history_lost: false,
+            relink_count: 0,
+            saved_relink_count: 0,
         }
     }
 
@@ -321,6 +407,7 @@ impl Session {
         self.pending_commands.clear();
         self.deferred_events.clear();
         self.history = History::new(Arc::new(document));
+        self.last_saved = self.history.current_id();
     }
 
     /// 読み込みのジョブを始める。 ハッシュの計算、デコード、ピークの作成はワーカースレッドで動く。
@@ -377,7 +464,7 @@ impl Session {
         };
         self.jobs.push(JobEntry {
             id,
-            role,
+            kind: EntryKind::Load { role },
             file_name,
             cancel,
             percent,
@@ -392,6 +479,7 @@ impl Session {
     /// キャンセルを要求したジョブは、トラックを加えず、出来事にもしない。 終わったジョブの行は消える。
     pub fn poll(&mut self) -> Vec<SessionEvent> {
         let mut events = std::mem::take(&mut self.deferred_events);
+        self.poll_saves(&mut events);
         while let Ok(message) = self.receiver.try_recv() {
             let Some(position) = self.jobs.iter().position(|job| job.id == message.id) else {
                 continue;
@@ -406,10 +494,16 @@ impl Session {
             }
             match message.result {
                 JobResult::Loaded { source, pcm, peaks } => {
+                    let EntryKind::Load { role } = entry.kind else {
+                        continue;
+                    };
                     let hash = source.hash;
-                    self.registry.register(source, pcm, peaks);
+                    // 参照切れのソースと同じハッシュなら、再リンクと同じ扱い (パスを変え、共有するトラックを鳴らす)
+                    if self.registry.register_or_relink(source, pcm, peaks) {
+                        self.source_relinked();
+                    }
                     let add = Command::AddTrack {
-                        role: entry.role,
+                        role,
                         source: hash,
                         name: track_name_from_file_name(&entry.file_name),
                     };
@@ -426,8 +520,45 @@ impl Session {
                 }
                 JobResult::Failed(error) => events.push(SessionEvent::LoadFailed(error)),
                 JobResult::Cancelled => {}
+                JobResult::Relinked { source, pcm, peaks } => {
+                    let hash = source.hash;
+                    let path = source.path.clone();
+                    // 「音声を読み込む」でこのソースの参照切れが解消済みなら、パスを変えない
+                    if self.registry.relink(source, pcm, peaks) {
+                        self.source_relinked();
+                        events.push(SessionEvent::RelinkCompleted { hash, path });
+                    }
+                }
+                JobResult::RelinkHashMismatch | JobResult::RelinkUnreadable => {
+                    let EntryKind::Relink { hash, path } = entry.kind else {
+                        continue;
+                    };
+                    // 解消済みのソースには、失敗を知らせない
+                    if self.registry.missing(&hash).is_none() {
+                        continue;
+                    }
+                    events.push(match message.result {
+                        JobResult::RelinkHashMismatch => {
+                            SessionEvent::RelinkHashMismatch { hash, path }
+                        }
+                        _ => SessionEvent::RelinkUnreadable { hash, path },
+                    });
+                }
+                JobResult::ProjectOpened(bundle) => {
+                    let EntryKind::OpenProject { dir } = entry.kind else {
+                        continue;
+                    };
+                    self.pending_replacement = Some(PendingReplacement { bundle, dir });
+                }
+                JobResult::ProjectFailed(failure) => {
+                    let EntryKind::OpenProject { dir } = entry.kind else {
+                        continue;
+                    };
+                    events.push(SessionEvent::ProjectOpenFailed { path: dir, failure });
+                }
             }
         }
+        self.apply_pending_replacement(&mut events);
         events.extend(self.playback.poll());
         events
     }
@@ -438,6 +569,11 @@ impl Session {
             .iter()
             .map(|job| JobStatus {
                 id: job.id,
+                kind: match job.kind {
+                    EntryKind::Load { .. } => JobKind::Load,
+                    EntryKind::OpenProject { .. } => JobKind::OpenProject,
+                    EntryKind::Relink { .. } => JobKind::Relink,
+                },
                 file_name: job.file_name.clone(),
                 percent: job.percent.load(Ordering::SeqCst),
             })
@@ -468,6 +604,14 @@ impl Session {
             }
         }
         while self.receiver.try_recv().is_ok() {}
+        self.pending_replacement = None;
+        // 保存の最中なら、終わるのを待つ (結果は捨てる。 終了するときだけ使う)
+        if let Some(saving) = self.saving.take()
+            && let Some(handle) = saving.handle
+        {
+            let _ = handle.join();
+        }
+        while self.save_receiver.try_recv().is_ok() {}
     }
 
     /// ソースのサンプル (チャンネルを交互に並べた 32-bit float)。 キャッシュファイルのメモリマップを読む。
@@ -568,6 +712,379 @@ impl Session {
         self.playback.status_notices()
     }
 
+    // ---- プロジェクト (保存・開く・新規) ----
+
+    /// 保存を始める。 `dir` の名前が `.voxproj` で終わらなければ付ける。 保存の最中は何もせず `false`。
+    ///
+    /// 保存するのは、始めた時点の最後に commit した版 (トランザクションの仮の版を含めない)・編集履歴・
+    /// 表示設定 `view`・ソースの登録簿の写しで、ワーカースレッドで書く。 保存先に別のプロジェクトがあり
+    /// `confirm_overwrite` が `false` なら、何も書かずに `ProjectOverwriteConfirmNeeded` を返す。
+    /// `base_dir` は、登録簿の相対パスを絶対パスにする基準のフォルダ。
+    pub fn save_project(
+        &mut self,
+        dir: PathBuf,
+        view: ViewSettings,
+        base_dir: PathBuf,
+        confirm_overwrite: bool,
+    ) -> bool {
+        if self.saving.is_some() {
+            return false;
+        }
+        let dir = ensure_voxproj_suffix(&dir);
+        let version = self.history.current_id();
+        let job = SaveJob {
+            dir: dir.clone(),
+            current_project: self.project_path.clone(),
+            confirm_overwrite,
+            versions: self.history.versions().to_vec(),
+            position: self.history.position(),
+            registry_sources: self.registry.all_sources(),
+            view,
+            base_dir,
+            fs: Arc::clone(&self.config.fs),
+        };
+        let sender = self.save_sender.clone();
+        let panic_sender = self.save_sender.clone();
+        let spawned = std::thread::Builder::new()
+            .name("save-job".to_string())
+            .spawn(move || {
+                // ワーカーの panic は、保存の失敗として報告する (アプリは落とさない)
+                let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| run_save(job)))
+                    .unwrap_or(SaveOutcome::Failed(SaveError::WriteFailed));
+                let _ = sender.send(outcome);
+            });
+        let handle = match spawned {
+            Ok(handle) => Some(handle),
+            Err(_) => {
+                let _ = panic_sender.send(SaveOutcome::Failed(SaveError::WriteFailed));
+                None
+            }
+        };
+        self.saving = Some(Saving {
+            dir,
+            version,
+            relink_count: self.relink_count,
+            handle,
+        });
+        true
+    }
+
+    /// 保存の最中か (終わった保存も、`poll` が結果を受け取るまでは最中に数える)。
+    pub fn is_saving(&self) -> bool {
+        self.saving.is_some()
+    }
+
+    /// 保存の最中の保存先 (`.voxproj` を付けた後のパス)。
+    pub fn saving_path(&self) -> Option<&Path> {
+        self.saving.as_ref().map(|saving| saving.dir.as_path())
+    }
+
+    /// プロジェクトのパス。 一度も保存していない (開いてもいない) なら `None` (無題)。
+    pub fn project_path(&self) -> Option<&Path> {
+        self.project_path.as_deref()
+    }
+
+    /// 未保存の変更があるか。 最後に保存した (または開いた) ときの版の識別子と、現在の版の識別子が違えば `true`。
+    /// 内容の等価では比べない (値を手で元に戻しただけなら別の版)。 Undo/Redo で保存したときの版そのものに戻れば `false`。
+    /// 最後に成功した保存を始めた時点 (開いた後・新規の後は差し替えた時点) より後に再リンクが完了していれば `true`
+    /// (保存の最中に完了した再リンクは、その保存の `sources` に含まれないため、保存の後も `true`)。
+    pub fn is_dirty(&self) -> bool {
+        self.history.current_id() != self.last_saved || self.relink_count != self.saved_relink_count
+    }
+
+    /// 保存のワーカーの結果を受け取って反映する。
+    fn poll_saves(&mut self, events: &mut Vec<SessionEvent>) {
+        while let Ok(outcome) = self.save_receiver.try_recv() {
+            let Some(saving) = self.saving.take() else {
+                continue;
+            };
+            if let Some(handle) = saving.handle {
+                let _ = handle.join();
+            }
+            match outcome {
+                SaveOutcome::Saved => {
+                    // 保存を始めた時点の版を「最後に保存した版」にし、保存先を新しいプロジェクトのパスにする
+                    self.last_saved = saving.version;
+                    self.saved_relink_count = saving.relink_count;
+                    self.project_path = Some(saving.dir.clone());
+                    self.history_lost = false;
+                    events.push(SessionEvent::ProjectSaved { path: saving.dir });
+                }
+                SaveOutcome::Failed(error) => events.push(SessionEvent::ProjectSaveFailed {
+                    path: saving.dir,
+                    error,
+                }),
+                SaveOutcome::NeedsConfirmation => {
+                    events.push(SessionEvent::ProjectOverwriteConfirmNeeded { path: saving.dir });
+                }
+            }
+        }
+    }
+
+    /// 現在の版 (最後に commit した版) の識別子。
+    pub fn current_version_id(&self) -> VersionId {
+        self.history.current_id()
+    }
+
+    /// プロジェクトを開くジョブを始める。 保存の最中、開くジョブの最中、フォルダの名前が `.voxproj` で終わらない
+    /// 場合は始めず `None` (名前が違う場合は `ProjectOpenFailed` を次の `poll` が返す)。
+    pub fn open_project(&mut self, dir: PathBuf) -> Option<JobId> {
+        if self.is_saving() || self.is_opening() {
+            return None;
+        }
+        // 名前の確認は、この経路だけで行う (開くジョブ自体は名前を確かめない)
+        if !has_voxproj_suffix(&dir) {
+            self.deferred_events.push(SessionEvent::ProjectOpenFailed {
+                path: dir,
+                failure: ProjectOpenFailure::NotProjectFolderName,
+            });
+            return None;
+        }
+        Some(self.start_open(dir))
+    }
+
+    /// 開くジョブを始める (名前の確認なし。 f007 の復旧もこれを使う)。
+    pub(crate) fn start_open(&mut self, dir: PathBuf) -> JobId {
+        let id = JobId(NEXT_JOB_ID.fetch_add(1, Ordering::SeqCst));
+        let name = dir
+            .file_name()
+            .unwrap_or(dir.as_os_str())
+            .to_string_lossy()
+            .into_owned();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let percent = Arc::new(AtomicU8::new(0));
+        let extra = self.config.observer_hook.as_ref().map(|hook| hook(id));
+        let progress = OpenProgress::new(Arc::clone(&cancel), Arc::clone(&percent), extra);
+        let request = OpenRequest {
+            dir: dir.clone(),
+            cache_dir: self.config.cache_dir.clone(),
+            job_id: id.0,
+            env: LoadEnv {
+                fs: Arc::clone(&self.config.fs),
+                decoder: Arc::clone(&self.config.decoder),
+            },
+            migrations: self.config.migrations.clone(),
+        };
+        let sender = self.sender.clone();
+        let spawned = std::thread::Builder::new()
+            .name(format!("open-job-{}", id.0))
+            .spawn(move || {
+                // ワーカーの panic は、そのジョブの失敗として報告する (アプリは落とさない)
+                let result =
+                    std::panic::catch_unwind(AssertUnwindSafe(|| run_open(&request, &progress)))
+                        .unwrap_or(JobResult::ProjectFailed(ProjectOpenFailure::CannotOpen));
+                let _ = sender.send(JobMessage { id, result });
+            });
+        let handle = match spawned {
+            Ok(handle) => Some(handle),
+            Err(_) => {
+                let _ = self.sender.send(JobMessage {
+                    id,
+                    result: JobResult::ProjectFailed(ProjectOpenFailure::CannotOpen),
+                });
+                None
+            }
+        };
+        self.jobs.push(JobEntry {
+            id,
+            kind: EntryKind::OpenProject { dir },
+            file_name: name,
+            cancel,
+            percent,
+            handle,
+        });
+        id
+    }
+
+    /// 開くジョブの最中か (完了して、差し替えを保留している間を含む)。
+    pub fn is_opening(&self) -> bool {
+        self.pending_replacement.is_some()
+            || self
+                .jobs
+                .iter()
+                .any(|job| matches!(job.kind, EntryKind::OpenProject { .. }))
+    }
+
+    /// 開くジョブが完了し、差し替えを保留している (保存の最中か、確認のダイアログの表示中) か。
+    pub fn has_pending_replacement(&self) -> bool {
+        self.pending_replacement.is_some()
+    }
+
+    /// 新規プロジェクト: トラックのないドキュメントと空の編集履歴に差し替える。 保存の最中と、開くジョブの最中は
+    /// 何もせず `false`。
+    pub fn new_project(&mut self) -> bool {
+        if self.is_saving() || self.is_opening() {
+            return false;
+        }
+        self.install(Document::new(), None, false, SourceRegistry::new(), None);
+        true
+    }
+
+    /// 開くジョブの完了による差し替えを保留する (`true`) か、保留をやめる (`false`)。 確認のダイアログの表示中に使う。
+    /// 保留をやめると、次の `poll` が (保存の最中でなければ) 差し替える。
+    pub fn hold_replacement(&mut self, hold: bool) {
+        self.hold = hold;
+    }
+
+    /// 保留している差し替えを、適用せずに捨てる (ウィンドウを閉じる操作を続けるとき)。
+    pub fn discard_pending_replacement(&mut self) {
+        self.pending_replacement = None;
+    }
+
+    /// 編集履歴を読み込めなかったため、編集履歴なしで開いた状態か。 次にプロジェクトの保存に成功したとき、
+    /// 新規プロジェクトに差し替えたとき、開くジョブで差し替えたときに消える。
+    pub fn opened_without_history(&self) -> bool {
+        self.history_lost
+    }
+
+    /// 保留している差し替えを、保留をやめていて、保存の最中でもなければ適用する。
+    fn apply_pending_replacement(&mut self, events: &mut Vec<SessionEvent>) {
+        if self.hold || self.saving.is_some() {
+            return;
+        }
+        let Some(PendingReplacement { bundle, dir }) = self.pending_replacement.take() else {
+            return;
+        };
+        let OpenedBundle {
+            document,
+            history,
+            view,
+            registry,
+        } = *bundle;
+        let lost = history.is_none();
+        self.install(document, history, lost, registry, Some(dir.clone()));
+        events.push(SessionEvent::ProjectOpened { path: dir, view });
+        if lost {
+            events.push(SessionEvent::ProjectOpenedWithoutHistory);
+        }
+    }
+
+    /// ドキュメント・編集履歴・ソースの登録簿・プロジェクトのパスを、まとめて差し替える (開く、新規プロジェクト)。
+    ///
+    /// 読み込みのジョブはキャンセルし、トランザクションと保留したコマンドは捨てる。 再生は止めて位置を 0 に戻し、
+    /// 全トラックに新しい入力の版番号を振る。 差し替えた直後は未保存の変更なし。
+    fn install(
+        &mut self,
+        document: Document,
+        history: Option<HistoryData>,
+        history_lost: bool,
+        registry: SourceRegistry,
+        project_path: Option<PathBuf>,
+    ) {
+        // 読み込みと再リンクのジョブはキャンセルする (差し替えた後のドキュメントにトラックを加えたり、パスを変えたりしない)
+        for job in &self.jobs {
+            if matches!(job.kind, EntryKind::Load { .. } | EntryKind::Relink { .. }) {
+                job.cancel.store(true, Ordering::SeqCst);
+            }
+        }
+        self.transaction = None;
+        self.pending_commands.clear();
+        // 差し替える前のドキュメントのトラックの識別子を持つ出来事は捨てる (開けなかった知らせは残す)
+        self.deferred_events
+            .retain(|event| matches!(event, SessionEvent::ProjectOpenFailed { .. }));
+        self.history_lost = history_lost;
+        self.history = match history {
+            Some(data) => History::from_parts(
+                data.versions.into_iter().map(Arc::new).collect(),
+                data.current,
+            ),
+            None => History::new(Arc::new(document)),
+        };
+        self.registry = registry;
+        self.project_path = project_path;
+        self.last_saved = self.history.current_id();
+        // 再リンクによる未保存の変更の判定の起点も、差し替えた時点にする
+        self.saved_relink_count = self.relink_count;
+        let current = Arc::clone(self.history.current());
+        self.playback.document_replaced(&current, &self.registry);
+    }
+
+    // ---- 参照切れと再リンク ----
+
+    /// 参照切れのソースの状態。 参照切れでない (サンプルを用意できた) か、登録していなければ `None`。
+    pub fn missing_source(&self, hash: &SourceHash) -> Option<MissingKind> {
+        self.registry.missing(hash).cloned()
+    }
+
+    /// 参照切れのソース `hash` を、`path` のファイルに再リンクするジョブを始める。 ファイルの内容のハッシュを
+    /// 計算して `hash` と比べ、一致すれば f003 の読み込みと同じ仕組みでサンプルを用意する。 一致しなければ、その時点で
+    /// ジョブを終える。 参照切れでないソース (登録していないものを含む) と、すでに同じソースの再リンクのジョブが
+    /// 実行中のソースは、始めず `None`。
+    ///
+    /// 完了すると `poll` が、ソースのパスを `path` に変え (Undo/Redo の対象外)、そのソースを使うすべてのトラックを
+    /// 鳴らし、`RelinkCompleted` を返す。 以後は未保存の変更あり。 キャンセルしたジョブは何も変えない。
+    pub fn start_relink(&mut self, hash: SourceHash, path: PathBuf) -> Option<JobId> {
+        if self.registry.missing(&hash).is_none() || self.relink_running(&hash) {
+            return None;
+        }
+        let id = JobId(NEXT_JOB_ID.fetch_add(1, Ordering::SeqCst));
+        let file_name = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+            .into_owned();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let percent = Arc::new(AtomicU8::new(0));
+        let extra = self.config.observer_hook.as_ref().map(|hook| hook(id));
+        let observer = JobObserver::new(Arc::clone(&cancel), Arc::clone(&percent), extra);
+        let request = LoadRequest {
+            path: path.clone(),
+            cache_dir: self.config.cache_dir.clone(),
+            job_id: id.0,
+        };
+        let env = LoadEnv {
+            fs: Arc::clone(&self.config.fs),
+            decoder: Arc::clone(&self.config.decoder),
+        };
+        let sender = self.sender.clone();
+        let spawned = std::thread::Builder::new()
+            .name(format!("relink-job-{}", id.0))
+            .spawn(move || {
+                // ワーカーの panic は、そのジョブの失敗 (読めない) として報告する (アプリは落とさない)
+                let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                    run_relink(&request, &env, &observer, hash)
+                }))
+                .unwrap_or(JobResult::RelinkUnreadable);
+                let _ = sender.send(JobMessage { id, result });
+            });
+        let handle = match spawned {
+            Ok(handle) => Some(handle),
+            Err(_) => {
+                let _ = self.sender.send(JobMessage {
+                    id,
+                    result: JobResult::RelinkUnreadable,
+                });
+                None
+            }
+        };
+        self.jobs.push(JobEntry {
+            id,
+            kind: EntryKind::Relink { hash, path },
+            file_name,
+            cancel,
+            percent,
+            handle,
+        });
+        Some(id)
+    }
+
+    /// ソース `hash` の再リンクのジョブが実行中か (終わったジョブも、`poll` が結果を受け取るまでは実行中に数える)。
+    pub fn relink_running(&self, hash: &SourceHash) -> bool {
+        self.jobs.iter().any(
+            |job| matches!(&job.kind, EntryKind::Relink { hash: target, .. } if target == hash),
+        )
+    }
+
+    /// 参照切れのソースのパスを変えて、サンプルを用意できた (再リンクが完了した) ときの後始末。 再リンクの回数を
+    /// 数え (未保存の変更の判定)、そのソースを使うトラックが鳴るよう、再生用スナップショットを作り直す。
+    fn source_relinked(&mut self) {
+        self.relink_count += 1;
+        // 版は変わらない。 参照切れで再生用の入力を持たなかったトラックだけが、新しく入力を持つ
+        let document = Arc::clone(self.document());
+        self.playback
+            .document_changed(&document, &document, &self.registry);
+    }
+
     // ---- テスト・診断用 ----
 
     /// ストリームを開く試みの回数。
@@ -594,6 +1111,12 @@ impl Session {
     #[cfg(test)]
     pub fn engine_handle(&self) -> &EngineHandle {
         self.playback.engine_handle()
+    }
+
+    /// 編集履歴のすべての版 (古い順) と、現在の版の位置 (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn history_parts(&self) -> (Vec<Arc<Document>>, usize) {
+        (self.history.versions().to_vec(), self.history.position())
     }
 
     #[cfg(test)]

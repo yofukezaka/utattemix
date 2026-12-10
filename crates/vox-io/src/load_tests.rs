@@ -10,14 +10,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use vox_model::Source;
+use vox_model::{Source, SourceHash};
 
 use crate::cache::PcmMap;
 use crate::decode::{AudioFormat, DecodeSink, Decoder, DefaultDecoder, ReadSeek};
 use crate::error::{DecodeError, LoadError};
 use crate::fs_ops::{FileOps, FileStamp, RealFileOps};
 use crate::load::{
-    LoadEnv, LoadOutcome, LoadRequest, cache_dir_under, default_cache_dir, hash_reader, load_source,
+    LoadEnv, LoadOutcome, LoadRequest, cache_dir_under, default_cache_dir, hash_reader,
+    load_source, load_source_expecting,
 };
 use crate::progress::{Flow, LoadObserver, Stage};
 use crate::test_support::{L14_BYTES, TempDir};
@@ -1715,4 +1716,57 @@ fn l3_float_wav_values_are_written_to_the_cache_unchanged() {
 
     assert_eq!(loaded.pcm.samples(), [0.25, -0.75, 1.5]);
     assert_eq!(loaded.info.sample_rate, 96000);
+}
+
+// ---- 期待するハッシュを指定した読み込み (プロジェクトを開く f006) ----
+
+#[test]
+fn expecting_a_different_hash_reports_a_mismatch_without_decoding_or_writing_the_cache() {
+    let fx = Fixture::new("expect-mismatch");
+    let l1 = l1_wav();
+    let path = fx.write("sine.wav", &l1);
+    let decoder = CountingDecoder::new();
+    let env = env_with_decoder(decoder.clone());
+    // 期待するハッシュは、内容のハッシュの先頭の 1 ビットだけ違う
+    let mut expected = *blake3::hash(&l1).as_bytes();
+    expected[0] ^= 1;
+
+    let result = load_source_expecting(
+        &fx.request(&path, 1),
+        &env,
+        &Recorder::new(),
+        Some(SourceHash(expected)),
+    );
+
+    assert!(
+        matches!(result, Ok(LoadOutcome::HashMismatch { .. })),
+        "HashMismatch を期待したが {result:?}"
+    );
+    if let Ok(LoadOutcome::HashMismatch { actual }) = result {
+        assert_eq!(actual.to_string(), blake3_hex(&l1));
+    }
+    assert_eq!(decoder.count(), 0);
+    assert!(fx.pcm_files().is_empty(), "{:?}", fx.pcm_files());
+}
+
+#[test]
+fn expecting_the_same_hash_loads_like_load_source() {
+    let fx = Fixture::new("expect-match");
+    let l1 = l1_wav();
+    let path = fx.write("sine.wav", &l1);
+    let decoder = CountingDecoder::new();
+    let env = env_with_decoder(decoder.clone());
+
+    let result = load_source_expecting(
+        &fx.request(&path, 1),
+        &env,
+        &Recorder::new(),
+        Some(SourceHash(*blake3::hash(&l1).as_bytes())),
+    );
+
+    let loaded = expect_loaded(result);
+    assert_eq!(loaded.pcm.samples(), L1_EXPECTED);
+    assert!(loaded.decoded);
+    assert_eq!(decoder.count(), 1);
+    assert_eq!(fx.pcm_files(), vec![format!("{}.pcm", blake3_hex(&l1))]);
 }

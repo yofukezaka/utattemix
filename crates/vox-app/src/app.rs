@@ -3,7 +3,11 @@
 use std::time::Duration;
 
 use eframe::egui::{self, Event, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect};
-use vox_core::{Command, Session, SessionEvent, TrackId};
+use vox_core::{Command, MissingKind, Session, SessionEvent, TrackId};
+
+mod project_flow;
+
+use project_flow::{Env, Flow};
 
 use crate::audio_settings_window::AudioSettingsWindow;
 use crate::error_window::ErrorWindow;
@@ -12,11 +16,14 @@ use crate::inspector::{self, InspectorState, SliderLayout, SliderLayouts};
 use crate::interaction::{
     DEFAULT_PANEL_WIDTH, MAX_PANEL_WIDTH, MIN_PANEL_WIDTH, TimelineEdit, offset_delta_samples,
 };
-use crate::messages::{load_error_message, no_output_device_message, output_unusable_message};
+use crate::messages::{
+    load_error_message, missing_lane_text, no_output_device_message, output_unusable_message,
+};
 use crate::panels::{self, Edge, PanelToggle, ResizableWidth};
+use crate::project_menu::{self, MenuState};
 use crate::status;
 use crate::timeline::{self, LaneDrag, LaneSource, TimelineRects, TimelineState, ToolbarAction};
-use crate::track_list::{self, ROLE_LABELS};
+use crate::track_list::{self, ROLE_LABELS, TrackListView};
 use crate::transport_panel;
 use crate::wheel::{WheelDelta, WheelModifiers};
 
@@ -118,6 +125,8 @@ pub struct VoxApp {
     repaint_after: Option<Duration>,
     /// レーンのドラッグの最中の状態。 UI 状態で、ドキュメントにも履歴にも入れない。
     lane_drag: Option<LaneDragState>,
+    /// プロジェクトの保存・開く・新規・閉じるの流れ (確認のダイアログを含む)。
+    flow: Flow,
 }
 
 impl VoxApp {
@@ -155,6 +164,7 @@ impl VoxApp {
             layout: Layout::default(),
             repaint_after: None,
             lane_drag: None,
+            flow: Flow::default(),
         }
     }
 
@@ -169,19 +179,18 @@ impl VoxApp {
     pub fn show(&mut self, ui: &mut egui::Ui, frame: Option<&eframe::Frame>) {
         let ctx = ui.ctx().clone();
 
-        // ウィンドウを閉じる要求: 実行中のジョブをキャンセルして終わるのを待ち、閉じる操作はそのまま通す。
-        let closing = ctx.input(|i| i.viewport().close_requested());
+        // ウィンドウを閉じる要求: 未保存の変更があれば確認し、保存の最中なら終わるのを待つ。 そのまま閉じてよいときは、
+        // 実行中のジョブをキャンセルして終わるのを待ち、閉じる操作をそのまま通す。
+        let closing = self.handle_close_request(&ctx);
         if closing {
-            // 未確定の入力を確定し、トランザクションを commit してから閉じる
-            self.commit_pending_input();
-            self.finish_lane_drag();
-            self.session.commit_transaction();
-            self.inspector.release_all();
             self.session.cancel_all_and_wait();
         }
 
         // 描画のたびに呼ぶ。 読み込みの完了、出力のワーカーの結果、デバイスのエラーを受け取り、
-        // UI からエンジンへのキューが満杯で送れなかった操作を送り直す (vox-core の `poll` の中で行う)
+        // UI からエンジンへのキューが満杯で送れなかった操作を送り直す (vox-core の `poll` の中で行う)。
+        // 出来事は届いた順に処理する (ドキュメントの差し替えより前に、差し替える前のドキュメントのトラックの
+        // 追加が届くことがあるが、差し替えで選択を外すため、選択は残らない)
+        let env = Env { ctx: &ctx, frame };
         for event in self.session.poll() {
             match event {
                 SessionEvent::LoadFailed(error) => self.errors.push(load_error_message(&error)),
@@ -190,8 +199,10 @@ impl VoxApp {
                     self.errors.push(output_unusable_message(&name));
                 }
                 SessionEvent::TrackAdded(_) => {}
+                other => self.on_project_event(other, env),
             }
         }
+        self.after_poll(env);
 
         self.clear_stale_selection();
         self.handle_input(&ctx);
@@ -199,9 +210,18 @@ impl VoxApp {
         let mut pending_role = None;
         let mut open_audio_settings = false;
         let mut edit_action = None;
+        let mut file_action = std::mem::take(&mut self.flow.save_shortcut)
+            .then_some(crate::project_menu::FileAction::Save);
+        let menu_state = MenuState {
+            saving: self.session.is_saving(),
+            opening: self.session.is_opening(),
+        };
         egui::Panel::top("menu_bar").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("ファイル", |ui| {
+                    if let Some(action) = project_menu::items(ui, menu_state) {
+                        file_action = Some(action);
+                    }
                     ui.menu_button("音声を読み込む", |ui| {
                         for (label, role) in ROLE_LABELS {
                             if ui.button(label).clicked() {
@@ -240,6 +260,9 @@ impl VoxApp {
         if let Some(action) = edit_action {
             self.run_edit_action(action);
         }
+        if let Some(action) = file_action.filter(|_| !closing) {
+            self.run_file_action(action, env);
+        }
 
         let project_len = self.project_len_sec();
 
@@ -268,8 +291,9 @@ impl VoxApp {
         if self.status_toggle.visible {
             let jobs = self.session.jobs();
             let notices = self.session.status_notices();
-            let response =
-                egui::Panel::bottom("status").show(ui, |ui| status::show(ui, &notices, &jobs));
+            let project = self.project_status();
+            let response = egui::Panel::bottom("status")
+                .show(ui, |ui| status::show(ui, &notices, &jobs, &project));
             self.layout.status = Some(response.response.rect);
             for id in response.inner {
                 self.session.cancel_job(id);
@@ -288,6 +312,7 @@ impl VoxApp {
 
         self.errors.show(&ctx);
         self.audio_settings.show(&ctx, &mut self.session);
+        self.show_modals(env);
 
         // ファイル選択ダイアログ (メニューの項目を選んだフレームの最後に開く)。
         // 読み込みを始めてから、再描画の間隔を決める。 閉じる要求のフレームでは、新しいジョブを始めない
@@ -300,12 +325,15 @@ impl VoxApp {
                 self.session.start_load(role, path);
             }
         }
+        if !closing {
+            self.run_relink(env);
+        }
 
         // 再生中は入力がなくても、描画のたびに間隔 0 で次の描画を要求し、再生位置の表示を更新し続ける
         self.repaint_after = if self.session.is_playing() {
             ctx.request_repaint_after(Duration::ZERO);
             Some(Duration::ZERO)
-        } else if self.session.has_running_jobs() {
+        } else if self.session.has_running_jobs() || self.session.is_saving() {
             ctx.request_repaint_after(JOB_REPAINT_INTERVAL);
             Some(JOB_REPAINT_INTERVAL)
         } else {
@@ -356,18 +384,33 @@ impl VoxApp {
                     project_len,
                 );
 
+                // 参照切れのソースを使うトラック (一覧の `参照切れ` と、レーンの理由の文)
+                let missing: Vec<Option<MissingKind>> = tracks
+                    .iter()
+                    .map(|track| self.session.missing_source(&track.source))
+                    .collect();
+                let missing_flags: Vec<bool> = missing.iter().map(Option::is_some).collect();
+                let notes: Vec<Option<String>> = missing
+                    .iter()
+                    .map(|kind| kind.as_ref().map(missing_lane_text))
+                    .collect();
+
                 self.layout.track_list_row_tops.clear();
                 self.layout.track_rows.clear();
                 self.layout.lane_tops.clear();
                 self.layout.track_list = None;
                 self.layout.resize_handle = None;
                 if track_list_visible {
+                    let view = TrackListView {
+                        tracks: &tracks,
+                        vertical_scroll: self.timeline.vertical_scroll,
+                        selected: self.selected_track,
+                        missing: &missing_flags,
+                    };
                     let clicked = track_list::show(
                         ui,
                         list_rect,
-                        &tracks,
-                        self.timeline.vertical_scroll,
-                        self.selected_track,
+                        &view,
                         &mut self.layout.track_list_row_tops,
                         &mut self.layout.track_rows,
                     );
@@ -402,6 +445,7 @@ impl VoxApp {
                     &self.timeline,
                     project_len,
                     &lanes,
+                    &notes,
                     &mut self.layout.lane_tops,
                 );
                 self.layout.timeline = Some(rects.timeline);
@@ -427,6 +471,9 @@ impl VoxApp {
                         Some(panels::handle_rect(inspector_rect, Edge::Left));
                     self.layout.volume_slider = sliders.volume;
                     self.layout.pan_slider = sliders.pan;
+                    if sliders.relink.is_some() {
+                        self.flow.relink = sliders.relink;
+                    }
                 } else {
                     // 隠したら、入力中の欄は確定する
                     self.inspector.commit_pending(&mut self.session);
@@ -483,6 +530,7 @@ impl VoxApp {
                     let sliders = SliderLayouts {
                         volume: self.layout.volume_slider,
                         pan: self.layout.pan_slider,
+                        relink: None,
                     };
                     // 押したスライダーにフォーカスを渡す (キー操作では値を変えない)
                     if let Some(id) =
@@ -591,6 +639,18 @@ impl VoxApp {
     /// Ctrl+Z と Ctrl+Y。 文字列や数値の入力欄にフォーカスがあるときは、その入力欄の中の取り消し・やり直しに
     /// 任せ、ドキュメントの Undo/Redo はしない。 トランザクションの最中は vox-core が何もしない。
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        // 確認のダイアログの表示中は、ショートカットを受け付けない
+        if self.modal_open() {
+            return;
+        }
+        // Ctrl+S は、入力欄にフォーカスがあるときも効く (確定してから保存するのは、実行する側が行う)
+        if ctx.input_mut(|input| consume_exact(input, Modifiers::COMMAND, Key::S)) {
+            // 保存の最中は何もしない (入力欄の確定もしない)
+            if !self.session.is_saving() {
+                self.flow.save_shortcut = true;
+            }
+            return;
+        }
         if ctx.text_edit_focused() {
             return;
         }
@@ -708,6 +768,12 @@ impl VoxApp {
     /// 前のフレームで置いたタイムラインの領域。
     fn timeline_rects(&self) -> Option<TimelineRects> {
         self.layout.timeline.map(TimelineRects::new)
+    }
+
+    /// テストが、画面の操作を通さずに表示開始時刻を置く。
+    #[cfg(test)]
+    pub fn set_view_start(&mut self, start_sec: f64) {
+        self.timeline.viewport.start_sec = start_sec;
     }
 
     #[cfg(test)]
@@ -889,6 +955,14 @@ mod tests {
 
     impl FileDialog for NoDialog {
         fn pick_audio(&mut self) -> Option<std::path::PathBuf> {
+            None
+        }
+
+        fn pick_save_project(&mut self) -> Option<std::path::PathBuf> {
+            None
+        }
+
+        fn pick_project_folder(&mut self) -> Option<std::path::PathBuf> {
             None
         }
     }

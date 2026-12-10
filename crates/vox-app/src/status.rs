@@ -1,20 +1,51 @@
-//! ステータス表示。 オーディオ設定の知らせ (フォールバックなど) と、実行中のジョブを、それぞれ 1 行ずつ出す。
+//! ステータス表示。 プロジェクトの名前、オーディオ設定の知らせ (フォールバックなど)、保存の最中の行、
+//! 実行中のジョブを、それぞれ 1 行ずつ出す。
 
 use eframe::egui;
-use vox_core::{JobId, JobStatus, Notice};
+use vox_core::{JobId, JobKind, JobStatus, Notice};
 
-use crate::messages::notice_message;
+use crate::messages::{HISTORY_LOST_NOTICE, notice_message, project_line};
 
-/// ジョブの行の文。 `読み込み中: <ファイル名> <進捗>%`。
-pub fn job_row_text(job: &JobStatus) -> String {
-    format!("読み込み中: {} {}%", job.file_name, job.percent)
+/// ステータス表示に出すプロジェクトの状態。
+pub struct ProjectStatus {
+    /// プロジェクトの名前 (保存したプロジェクトのフォルダ名。 一度も保存していなければ `無題`)。
+    pub name: String,
+    /// 未保存の変更があるか。
+    pub dirty: bool,
+    /// 保存の最中なら、保存先のフォルダの名前。
+    pub saving: Option<String>,
+    /// 編集履歴を読み込めなかったため、編集履歴なしで開いた状態か。
+    pub history_lost: bool,
 }
 
-/// 知らせの行 (vox-core が返す順。 サンプルレートの文が上、バッファサイズの文が下) と、
-/// ジョブの行と「キャンセル」ボタンを描く。 押された「キャンセル」のジョブを返す。
-pub fn show(ui: &mut egui::Ui, notices: &[Notice], jobs: &[JobStatus]) -> Vec<JobId> {
+/// ジョブの行の文。 読み込みは `読み込み中: <ファイル名> <進捗>%`、プロジェクトを開くジョブは
+/// `プロジェクトを開いています: <名前> <進捗>%`、再リンクは `再リンクしています: <ファイル名> <進捗>%`。
+pub fn job_row_text(job: &JobStatus) -> String {
+    let head = match job.kind {
+        JobKind::Load => "読み込み中",
+        JobKind::OpenProject => "プロジェクトを開いています",
+        JobKind::Relink => "再リンクしています",
+    };
+    format!("{head}: {} {}%", job.file_name, job.percent)
+}
+
+/// プロジェクトの行、知らせの行 (vox-core が返す順。 サンプルレートの文が上、バッファサイズの文が下)、
+/// 保存の最中の行 (「キャンセル」はない)、ジョブの行と「キャンセル」ボタンを描く。 押された「キャンセル」のジョブを返す。
+pub fn show(
+    ui: &mut egui::Ui,
+    notices: &[Notice],
+    jobs: &[JobStatus],
+    project: &ProjectStatus,
+) -> Vec<JobId> {
+    ui.label(project_line(&project.name, project.dirty));
+    if project.history_lost {
+        ui.label(HISTORY_LOST_NOTICE);
+    }
     for notice in notices {
         ui.label(notice_message(notice));
+    }
+    if let Some(name) = &project.saving {
+        ui.label(format!("プロジェクトを保存しています: {name}"));
     }
     let mut cancelled = Vec::new();
     for job in jobs {

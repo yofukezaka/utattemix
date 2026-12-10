@@ -63,6 +63,13 @@ enum HeldOp {
     Stop,
     Seek(f64),
     SetLoop(bool),
+    /// 停止して、再生位置と再生の開始位置を 0 にし、範囲をなくす (ループは変えない)。 ドキュメントの差し替え。
+    ResetToStart,
+}
+
+/// 使うリサンプラーを作り直す受け渡し (`active` を持つ) か。
+fn is_active_delivery(message: &EngineMessage) -> bool {
+    matches!(message, EngineMessage::Resamplers(delivery) if delivery.active.is_some())
 }
 
 /// 秒をフレーム番号にする (出力のサンプルレートを掛けて四捨五入。 0.5 は 0 から遠い方)。
@@ -115,6 +122,8 @@ pub(crate) struct Playback {
     pending: VecDeque<EngineMessage>,
     /// キューに送れたメッセージの累計。
     pushed: u64,
+    /// キューに送れた、使うリサンプラーを作り直す受け渡し (`active` を持つもの) の累計 (予備だけの補充は数えない)。
+    rebuilds_sent: u64,
     /// 最後に送れたトランスポートの操作の番号 (そのときの `pushed`)。 エンジンの取り込み済みの件数がこれ以上なら、
     /// 送った操作はすべて反映済み。 リサンプラーの受け渡しは数えない。
     last_transport_pushed: u64,
@@ -125,6 +134,8 @@ pub(crate) struct Playback {
     // ---- 再生用スナップショット ----
     render_cache: RenderCache,
     tracks: HashMap<TrackId, TrackPlayback>,
+    /// `tracks` の各入力が作られたソース (前の入力を引き継ぐときに、同じソースかを確かめる)。
+    track_sources: HashMap<TrackId, SourceHash>,
     snapshot: Arc<PlaybackSnapshot>,
     /// 入力の版番号のカウンター。 増やすだけで、同じ値を 2 回振らない。
     version_counter: u64,
@@ -218,11 +229,13 @@ impl Playback {
             shadow: TransportState::default(),
             pending: VecDeque::new(),
             pushed: 0,
+            rebuilds_sent: 0,
             last_transport_pushed: 0,
             selection: None,
             rate_check_pending: false,
             render_cache: RenderCache::new(),
             tracks: HashMap::new(),
+            track_sources: HashMap::new(),
             snapshot,
             version_counter: 0,
             delivered: HashMap::new(),
@@ -316,6 +329,13 @@ impl Playback {
         (self.pushed, self.pending.len())
     }
 
+    /// キューに送れた、使うリサンプラーを作り直す受け渡しの累計 (f004 の RS5 と同じく、予備だけの補充と
+    /// トランスポートの操作は数えない)。
+    #[cfg(test)]
+    pub(crate) fn rebuilds_sent(&self) -> u64 {
+        self.rebuilds_sent
+    }
+
     /// UI が読むトランスポートの状態。 ストリームを開いていて、送った操作をエンジンがすべて取り込んだ後なら
     /// エンジンの値、そうでなければ UI 側の写し。
     fn view(&self) -> TransportState {
@@ -382,12 +402,17 @@ impl Playback {
                 track.fade_out,
                 track.offset,
             );
-            // 前の版に同じソースのトラックがあるときだけ、前の入力を引き継げる
+            // 前の版に同じソースのトラックがあり、引き継ぐ入力もそのソースのものであるときだけ、前の入力を引き継げる
+            // (ドキュメントの差し替えの前後で同じ `TrackId` が別のソースを指しても、前の入力を使わない)
             let previous = old
                 .tracks()
                 .iter()
                 .find(|before| before.id == track.id && before.source == track.source);
-            let existing = self.tracks.get(&track.id).cloned();
+            let existing = self
+                .tracks
+                .get(&track.id)
+                .filter(|_| self.track_sources.get(&track.id) == Some(&track.source))
+                .cloned();
             let playback = match (previous, existing) {
                 (Some(before), Some(existing))
                     if before.offset == track.offset
@@ -419,6 +444,12 @@ impl Playback {
         // ドキュメントから消えたトラックの受け渡しの記録は捨てる (戻ってくるトラックには新しい版番号を振る)
         self.delivered.retain(|id, _| kept.contains_key(id));
         self.spare_sent.retain(|id, _| kept.contains_key(id));
+        self.track_sources = new
+            .tracks()
+            .iter()
+            .filter(|track| kept.contains_key(&track.id))
+            .map(|track| (track.id, track.source))
+            .collect();
         self.tracks = kept;
         self.snapshot = Arc::new(PlaybackSnapshot { tracks: ordered });
         self.handle.swap_snapshot(Arc::clone(&self.snapshot));
@@ -440,6 +471,19 @@ impl Playback {
         if rate_may_change {
             self.reevaluate_rate();
         }
+    }
+
+    /// ドキュメントを丸ごと `new` に差し替えるとき (開く、新規プロジェクト) の再生側の処理。 再生を止め、
+    /// 再生位置と再生の開始位置を 0 にし、範囲選択を外し、全トラックに新しい入力の版番号を振る
+    /// (差し替えの前後で同じ `TrackId` が別のトラックを指しうるため、前の入力を引き継がない)。
+    pub(crate) fn document_replaced(&mut self, new: &Document, registry: &SourceRegistry) {
+        self.selection = None;
+        self.operate(HeldOp::ResetToStart);
+        self.tracks.clear();
+        self.track_sources.clear();
+        self.delivered.clear();
+        self.spare_sent.clear();
+        self.document_changed(&Document::new(), new, registry);
     }
 
     /// 次の入力の版番号 (セッションに 1 つのカウンターを 1 増やした値)。
@@ -587,15 +631,19 @@ impl Playback {
             return;
         }
         let is_transport = matches!(message, EngineMessage::Transport(_));
+        let is_rebuild = is_active_delivery(&message);
         match self.handle.send_message(message) {
-            Ok(()) => self.record_sent(is_transport),
+            Ok(()) => self.record_sent(is_transport, is_rebuild),
             Err(message) => self.pending.push_back(message),
         }
     }
 
     /// メッセージを 1 件キューに送れたことを数える。
-    fn record_sent(&mut self, is_transport: bool) {
+    fn record_sent(&mut self, is_transport: bool, is_rebuild: bool) {
         self.pushed += 1;
+        if is_rebuild {
+            self.rebuilds_sent += 1;
+        }
         if is_transport {
             self.last_transport_pushed = self.pushed;
         }
@@ -605,8 +653,9 @@ impl Playback {
     fn flush_pending(&mut self) {
         while let Some(message) = self.pending.pop_front() {
             let is_transport = matches!(message, EngineMessage::Transport(_));
+            let is_rebuild = is_active_delivery(&message);
             match self.handle.send_message(message) {
-                Ok(()) => self.record_sent(is_transport),
+                Ok(()) => self.record_sent(is_transport, is_rebuild),
                 Err(message) => {
                     self.pending.push_front(message);
                     break;
@@ -660,6 +709,7 @@ impl Playback {
             HeldOp::Stop => self.do_stop(),
             HeldOp::Seek(seconds) => self.do_seek(seconds),
             HeldOp::SetLoop(looping) => self.do_set_loop(looping),
+            HeldOp::ResetToStart => self.do_reset_to_start(),
         }
     }
 
@@ -733,6 +783,14 @@ impl Playback {
         self.refresh_shadow();
         let frame = seconds_to_frames(seconds, self.rate);
         self.issue(TransportCommand::Seek(frame));
+    }
+
+    /// 1 件の `Reset` で、停止し、再生位置と再生の開始位置を 0 にし、範囲をなくす (ループは変えない)。
+    /// 途中の状態を作らないため、コールバックが間に入っても旧ドキュメントの音は出ない。
+    fn do_reset_to_start(&mut self) {
+        self.refresh_shadow();
+        self.issue(TransportCommand::Reset);
+        self.after_stop();
     }
 
     fn do_set_loop(&mut self, looping: bool) {

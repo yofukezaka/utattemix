@@ -46,6 +46,9 @@ pub enum LoadOutcome {
     },
     /// 通知の戻り値 `Cancel` で止めた。 自分の一時ファイルは消してある。
     Cancelled,
+    /// 期待したハッシュと内容のハッシュが違う (`load_source_expecting` だけが返す)。 デコードもキャッシュファイルの
+    /// 書き込みもしていない。 `actual` は実際の内容のハッシュ。
+    HashMismatch { actual: SourceHash },
 }
 
 /// 読み込みを行う。
@@ -59,6 +62,18 @@ pub fn load_source(
     env: &LoadEnv,
     obs: &dyn LoadObserver,
 ) -> Result<LoadOutcome, LoadError> {
+    load_source_expecting(req, env, obs, None)
+}
+
+/// `load_source` と同じ手順で、ハッシュの計算の後に `expected` と比べる。 違えばデコードせずに
+/// `LoadOutcome::HashMismatch` を返す (プロジェクトを開くときの、保存時と同じ内容かの確かめに使う)。
+/// `expected` が `None` なら `load_source` と同じ。
+pub fn load_source_expecting(
+    req: &LoadRequest,
+    env: &LoadEnv,
+    obs: &dyn LoadObserver,
+    expected: Option<SourceHash>,
+) -> Result<LoadOutcome, LoadError> {
     let job = Job::new(req, env, obs);
 
     // エラーの優先順位 1: 元ファイルを開けない・長さと最終更新時刻を読めない・ハッシュの途中で読めない
@@ -71,6 +86,9 @@ pub fn load_source(
     else {
         return Ok(LoadOutcome::Cancelled);
     };
+    if expected.is_some_and(|expected| expected != hash) {
+        return Ok(LoadOutcome::HashMismatch { actual: hash });
+    }
     let hash_hex = hash.to_string();
     let pcm_file = pcm_path(&job.pcm_dir, &hash_hex);
 

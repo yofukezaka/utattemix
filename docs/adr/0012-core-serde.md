@@ -42,3 +42,10 @@
 
 - vox-core の `settings.json` の読み書きに serde 1.0.230 (`derive` feature) と serde_json 1.0.157 を使う。 `Cargo.toml` の版の指定はそれぞれ `1.0.230` と `1.0.157` とし、`Cargo.lock` が固定する。
 - `deny.toml` の `allow` に加えるライセンスはない。
+
+## 追記: vox-io のプロジェクトの形式 (project.json と history.bin) にも使う
+
+- 日付: 2026-12-10
+- 対象クレートは変わらない (serde、serde_json)。 新しい依存クレートは加えない。
+- `vox-io` の `project.rs` と `project_format.rs` が、プロジェクトの `project.json` と `history.bin` の JSON の読み書きに serde 1.0.230 (`derive` feature) と serde_json 1.0.157 を使う。 書く側は `#[derive(Serialize)]` の構造体 (フィールドの宣言順がキーの順)、読む側は `Value` を明示的に検査する (上の `### Windows 対応状況と Rust との互換性` と同じ理由)。
+- `vox-io` では serde_json の `float_roundtrip` feature を有効にする (`serde_json-1.0.157\Cargo.toml` の `float_roundtrip = []`、`src\de.rs` の `#[cfg(feature = "float_roundtrip")]`)。 feature を外すと、小数の文字列から 64 bit 浮動小数点数への変換が最後の 1 ビットを外すことがあり (`0.9999999999999999` を読むと `1.0` になることを、`vox-io` のテスト `roundtrip_restores_every_64_bit_float_bit_for_bit` で確かめた)、feature doc の「音量・パンと表示設定の 64 bit 浮動小数点数は、保存して読み込むとビット単位で同じ値に戻る」を満たせない。 書き込みは feature の有無にかかわらず最短の表記で、feature を有効にした読み込みで元の値に戻る。 Cargo の feature は同じビルドの中で統合されるため、`vox-core` の設定ファイルの読み込みにも効く (読み込みが少し遅くなるだけで、読んだ値は正しくなる方向にしか変わらない)。

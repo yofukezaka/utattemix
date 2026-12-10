@@ -3,7 +3,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::cache::PcmMap;
@@ -56,6 +56,12 @@ pub trait FileOps: Send + Sync {
         RealFileOps.exists(path)
     }
 
+    /// フォルダの直下のエントリ (ファイルとフォルダ) のパスを、順序を決めずに返す。
+    /// フォルダがなければ `NotFound`、フォルダでなければそれ以外のエラーで失敗する。
+    fn list_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
+        RealFileOps.list_dir(path)
+    }
+
     /// `.pcm` をメモリマップして開く。
     fn map(&self, path: &Path) -> io::Result<PcmMap> {
         RealFileOps.map(path)
@@ -105,6 +111,12 @@ impl FileOps for RealFileOps {
 
     fn exists(&self, path: &Path) -> bool {
         path.exists()
+    }
+
+    fn list_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
+        std::fs::read_dir(path)?
+            .map(|entry| entry.map(|entry| entry.path()))
+            .collect()
     }
 
     fn map(&self, path: &Path) -> io::Result<PcmMap> {
@@ -219,6 +231,36 @@ mod tests {
         assert!(!RealFileOps.exists(&to));
         assert_eq!(
             RealFileOps.remove_file(&to).err().map(|e| e.kind()),
+            Some(io::ErrorKind::NotFound)
+        );
+    }
+
+    #[test]
+    fn list_dir_returns_the_entries_and_reports_a_missing_folder_and_a_file() {
+        let tmp = TempDir::new("fsops-list");
+        let empty = tmp.path().join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        assert_eq!(RealFileOps.list_dir(&empty).unwrap(), Vec::<PathBuf>::new());
+
+        let full = tmp.path().join("full");
+        std::fs::create_dir(&full).unwrap();
+        std::fs::write(full.join("a.txt"), [1u8]).unwrap();
+        std::fs::create_dir(full.join("sub")).unwrap();
+        let mut entries = RealFileOps.list_dir(&full).unwrap();
+        entries.sort();
+        assert_eq!(entries, vec![full.join("a.txt"), full.join("sub")]);
+
+        assert_eq!(
+            RealFileOps
+                .list_dir(&tmp.path().join("missing"))
+                .err()
+                .map(|e| e.kind()),
+            Some(io::ErrorKind::NotFound)
+        );
+        let on_file = RealFileOps.list_dir(&full.join("a.txt"));
+        assert!(on_file.is_err(), "ファイルはフォルダとして一覧できない");
+        assert_ne!(
+            on_file.err().map(|e| e.kind()),
             Some(io::ErrorKind::NotFound)
         );
     }

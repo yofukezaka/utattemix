@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-/// 音声ファイルを選ばせるダイアログ。
+/// 音声ファイルを選ばせるダイアログ、プロジェクトの保存先を決めるダイアログ、プロジェクトのフォルダを選ばせるダイアログ。
 pub trait FileDialog {
     /// ダイアログを開いて、選んだファイルのパスを返す。 キャンセルした (閉じた) ときは `None`。
     fn pick_audio(&mut self) -> Option<PathBuf>;
@@ -13,25 +13,68 @@ pub trait FileDialog {
         let _ = parent;
         self.pick_audio()
     }
+
+    /// プロジェクトの保存先を決める保存用のダイアログ (まだないフォルダ名を入力できる)。 決めた保存先のパスを返す。
+    /// キャンセルした (閉じた) ときは `None`。
+    fn pick_save_project(&mut self) -> Option<PathBuf>;
+
+    /// `parent` のウィンドウを親にしたモーダルの保存用のダイアログ。 既定は親なしの `pick_save_project`。
+    fn pick_save_project_modal(&mut self, parent: &eframe::Frame) -> Option<PathBuf> {
+        let _ = parent;
+        self.pick_save_project()
+    }
+
+    /// 開くプロジェクトの既存のフォルダを選ばせるダイアログ。 キャンセルした (閉じた) ときは `None`。
+    fn pick_project_folder(&mut self) -> Option<PathBuf>;
+
+    /// `parent` のウィンドウを親にしたモーダルのフォルダの選択。 既定は親なしの `pick_project_folder`。
+    fn pick_project_folder_modal(&mut self, parent: &eframe::Frame) -> Option<PathBuf> {
+        let _ = parent;
+        self.pick_project_folder()
+    }
 }
 
 /// OS のファイル選択ダイアログ (rfd)。
 pub struct RfdFileDialog;
 
 impl RfdFileDialog {
-    fn dialog() -> rfd::FileDialog {
+    fn audio_dialog() -> rfd::FileDialog {
         rfd::FileDialog::new()
             .set_title("音声ファイルを選ぶ")
             .add_filter("音声ファイル", &["wav", "flac", "mp3", "ogg"])
+    }
+
+    fn save_dialog() -> rfd::FileDialog {
+        rfd::FileDialog::new().set_title("プロジェクトの保存先を選ぶ")
+    }
+
+    fn folder_dialog() -> rfd::FileDialog {
+        rfd::FileDialog::new().set_title("開くプロジェクトのフォルダを選ぶ")
     }
 }
 
 impl FileDialog for RfdFileDialog {
     fn pick_audio(&mut self) -> Option<PathBuf> {
-        Self::dialog().pick_file()
+        Self::audio_dialog().pick_file()
     }
 
     fn pick_audio_modal(&mut self, parent: &eframe::Frame) -> Option<PathBuf> {
-        Self::dialog().set_parent(parent).pick_file()
+        Self::audio_dialog().set_parent(parent).pick_file()
+    }
+
+    fn pick_save_project(&mut self) -> Option<PathBuf> {
+        Self::save_dialog().save_file()
+    }
+
+    fn pick_save_project_modal(&mut self, parent: &eframe::Frame) -> Option<PathBuf> {
+        Self::save_dialog().set_parent(parent).save_file()
+    }
+
+    fn pick_project_folder(&mut self) -> Option<PathBuf> {
+        Self::folder_dialog().pick_folder()
+    }
+
+    fn pick_project_folder_modal(&mut self, parent: &eframe::Frame) -> Option<PathBuf> {
+        Self::folder_dialog().set_parent(parent).pick_folder()
     }
 }
