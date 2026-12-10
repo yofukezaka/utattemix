@@ -93,7 +93,7 @@ Phase 2 の解析と編集のテストが使う土台を作る。 合成信号�
 | B1 | M1〜M3 のベンチマークが手元の実行で最後まで動き、時間を出す。 CI の設定 (`.github/workflows/ci.yml`) を変えていない | なし | 17 |
 | B2 | `cargo clippy --workspace --all-targets -- -D warnings` がベンチマークのコードを含めて警告なしで通る | なし | 17 |
 | B3 | `docs/thoughts/` に M3 の大きさごとの時間と測った環境の記録があり、criterion の ADR があり、`pwsh scripts/check-adr.ps1` が `True` を出す | なし | 17 |
-| R1 | f003〜f007・f011 の既存のテストが、期待値 (literal) を変えずに成功する (置き換えたテストを含む) | なし | 1 |
+| R1 | f003〜f007・f010・f011 の既存のテストが、期待値 (literal) を変えずに成功する (置き換えたテストを含む) | なし | 1 |
 
 ## 受け入れ条件
 
