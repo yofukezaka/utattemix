@@ -8,7 +8,7 @@
 #![allow(clippy::excessive_precision)]
 
 use eframe::egui::{Key, Pos2, Shape};
-use vox_core::{Command, FakeOutput};
+use vox_core::{Command, FakeOutput, FrameOffset, Seconds};
 
 use super::audio::{read_left, speakers};
 use super::*;
@@ -31,7 +31,7 @@ impl Fixture {
     }
 
     fn offset_of(&self, index: usize) -> i64 {
-        self.track_at(index).offset
+        self.track_at(index).offset.0
     }
 
     /// 44100 Hz、1 秒のトラックを 1 つ読み込み、表示幅 1000 px、拡大率 100 にそろえる。
@@ -83,7 +83,7 @@ fn o5_a_ten_moves_to_the_right_add_22050_and_one_history() {
     assert_eq!(fixture.history(), before + 1);
     assert_eq!(
         fixture.app().playhead(),
-        0.0,
+        Seconds(0.0),
         "ドラッグは再生位置を変えない"
     );
     assert!(!fixture.session().in_transaction());
@@ -96,7 +96,11 @@ fn o5_b_three_pixels_is_a_click_that_seeks() {
     fixture.lane_drag(0, 100.0, 103.0, 3);
     assert_eq!(fixture.offset_of(0), 0);
     assert_eq!(fixture.history(), before);
-    assert_eq!(fixture.app().playhead(), 1.0, "クリックは再生位置の指定");
+    assert_eq!(
+        fixture.app().playhead(),
+        Seconds(1.0),
+        "クリックは再生位置の指定"
+    );
 }
 
 #[test]
@@ -106,7 +110,7 @@ fn o5_c_four_pixels_is_a_drag_that_adds_1764() {
     fixture.lane_drag(0, 100.0, 104.0, 1);
     assert_eq!(fixture.offset_of(0), 1764);
     assert_eq!(fixture.history(), before + 1);
-    assert_eq!(fixture.app().playhead(), 0.0);
+    assert_eq!(fixture.app().playhead(), Seconds(0.0));
 }
 
 #[test]
@@ -127,7 +131,7 @@ fn o5_d_returning_to_the_press_position_is_still_a_drag_and_changes_nothing() {
     );
     assert_eq!(
         fixture.app().playhead(),
-        0.0,
+        Seconds(0.0),
         "一度 4 px 以上動いたのでドラッグ。 再生位置は変わらない"
     );
     assert!(!fixture.session().in_transaction());
@@ -173,7 +177,7 @@ fn o5_g_a_drag_outside_the_timeline_uses_the_whole_movement() {
         "Δx = 300 px を切り詰めずに使う"
     );
     assert_eq!(fixture.history(), before + 1);
-    assert_eq!(fixture.app().playhead(), 0.0);
+    assert_eq!(fixture.app().playhead(), Seconds(0.0));
 }
 
 #[test]
@@ -300,7 +304,7 @@ fn o6_the_waveform_starts_at_x_100_for_an_offset_of_one_second() {
     let id = fixture.track_id(0);
     fixture.session_mut().apply(Command::SetOffset {
         track: id,
-        samples: 48000,
+        samples: FrameOffset(48000),
     });
     fixture.harness.run();
     let xs: Vec<f32> = fixture
@@ -311,14 +315,14 @@ fn o6_the_waveform_starts_at_x_100_for_an_offset_of_one_second() {
     assert!(!xs.is_empty(), "波形が描かれている");
     let first = xs.iter().copied().fold(f32::INFINITY, f32::min);
     assert_eq!(first, 100.0, "トラックのサンプル 0 は x = 100.0");
-    assert_eq!(fixture.session().project_seconds(), 2.0);
+    assert_eq!(fixture.session().project_seconds(), Seconds(2.0));
 
     fixture.session_mut().apply(Command::SetOffset {
         track: id,
-        samples: -96000,
+        samples: FrameOffset(-96000),
     });
     fixture.harness.run();
-    assert_eq!(fixture.session().project_seconds(), 0.0);
+    assert_eq!(fixture.session().project_seconds(), Seconds(0.0));
 }
 
 #[test]
@@ -327,7 +331,7 @@ fn o6_a_negative_offset_moves_the_waveform_to_the_left() {
     let id = fixture.track_id(0);
     fixture.session_mut().apply(Command::SetOffset {
         track: id,
-        samples: -24000,
+        samples: FrameOffset(-24000),
     });
     fixture.harness.run();
     let xs: Vec<f32> = fixture
@@ -349,29 +353,29 @@ fn o8_the_view_start_follows_the_project_length_after_delete_undo_and_offset() {
     fixture.load_wav("b.wav", 48000, 720000);
     fixture.calibrate_default(Some(1000.0));
     fixture.scroll_start_to(10.0);
-    assert_eq!(fixture.app().viewport().start_sec, 10.0);
-    assert_eq!(fixture.session().project_seconds(), 20.0);
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(10.0));
+    assert_eq!(fixture.session().project_seconds(), Seconds(20.0));
 
     // (a) A を削除する
     fixture.click_row(0);
     fixture.edit_menu("トラックを削除");
-    assert_eq!(fixture.session().project_seconds(), 15.0);
-    assert_eq!(fixture.app().viewport().start_sec, 5.0);
+    assert_eq!(fixture.session().project_seconds(), Seconds(15.0));
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
 
     // (b) 続けて Undo する
     fixture.edit_menu("元に戻す");
-    assert_eq!(fixture.session().project_seconds(), 20.0);
-    assert_eq!(fixture.app().viewport().start_sec, 5.0);
+    assert_eq!(fixture.session().project_seconds(), Seconds(20.0));
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
 
     // (c) 続けて B の開始位置補正を +240000 (5 秒) にする
     let b = fixture.track_id(1);
     fixture.session_mut().apply(Command::SetOffset {
         track: b,
-        samples: 240000,
+        samples: FrameOffset(240000),
     });
     fixture.harness.run();
-    assert_eq!(fixture.session().project_seconds(), 20.0);
-    assert_eq!(fixture.app().viewport().start_sec, 5.0);
+    assert_eq!(fixture.session().project_seconds(), Seconds(20.0));
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
 }
 
 #[test]
@@ -380,15 +384,15 @@ fn o8_a_shorter_project_after_an_offset_change_limits_the_view_start() {
     fixture.load_wav("a.wav", 48000, 960000);
     fixture.calibrate_default(Some(1000.0));
     fixture.scroll_start_to(10.0);
-    assert_eq!(fixture.app().viewport().start_sec, 10.0);
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(10.0));
     let a = fixture.track_id(0);
     fixture.session_mut().apply(Command::SetOffset {
         track: a,
-        samples: -240000,
+        samples: FrameOffset(-240000),
     });
     fixture.harness.run();
-    assert_eq!(fixture.session().project_seconds(), 15.0);
-    assert_eq!(fixture.app().viewport().start_sec, 5.0);
+    assert_eq!(fixture.session().project_seconds(), Seconds(15.0));
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
 }
 
 // ---- O9: 全体を表示 ----
@@ -399,13 +403,13 @@ fn o9_a_fit_all_does_nothing_when_the_length_is_zero() {
     let id = fixture.track_id(0);
     fixture.session_mut().apply(Command::SetOffset {
         track: id,
-        samples: -48000,
+        samples: FrameOffset(-48000),
     });
     fixture.harness.run();
-    assert_eq!(fixture.session().project_seconds(), 0.0);
+    assert_eq!(fixture.session().project_seconds(), Seconds(0.0));
     fixture.click_button("全体を表示");
     assert_eq!(fixture.app().viewport().pixels_per_second, 100.0);
-    assert_eq!(fixture.app().viewport().start_sec, 0.0);
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(0.0));
 }
 
 #[test]
@@ -414,17 +418,17 @@ fn o9_b_fit_all_for_a_length_of_one_sample_clamps_the_zoom() {
     let id = fixture.track_id(0);
     fixture.session_mut().apply(Command::SetOffset {
         track: id,
-        samples: -47999,
+        samples: FrameOffset(-47999),
     });
     fixture.harness.run();
-    assert_eq!(fixture.session().project_seconds(), 1.0 / 48000.0);
+    assert_eq!(fixture.session().project_seconds(), Seconds(1.0 / 48000.0));
     fixture.click_button("全体を表示");
     assert_eq!(
         fixture.app().viewport().pixels_per_second,
         65536.0,
         "計算では 48000000 で、上限に切り詰める"
     );
-    assert_eq!(fixture.app().viewport().start_sec, 0.0);
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(0.0));
 }
 
 // ---- U7: 非表示のトラック ----
@@ -555,7 +559,7 @@ fn u12_c_a_drag_below_the_last_lane_changes_nothing() {
     }
     assert_eq!(fixture.history(), before);
     assert_eq!(fixture.app().selection(), None);
-    assert_eq!(fixture.app().playhead(), 0.0);
+    assert_eq!(fixture.app().playhead(), Seconds(0.0));
     assert!(!fixture.session().in_transaction());
 }
 
@@ -578,7 +582,7 @@ fn p2_playing_during_an_offset_drag_uses_the_draft_and_adds_no_history() {
     fixture.harness.hover_at(to);
     fixture.harness.run_steps(3);
     assert!(fixture.session().in_transaction());
-    assert_eq!(fixture.track_at(0).offset, -4800, "仮の版の開始位置補正");
+    assert_eq!(fixture.track_at(0).offset.0, -4800, "仮の版の開始位置補正");
 
     fixture.session_mut().play();
     fixture.settle();

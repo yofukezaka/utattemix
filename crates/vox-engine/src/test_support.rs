@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
-use vox_model::TrackId;
+use vox_model::{FrameCount, TrackId};
 
 use crate::engine::{Engine, EngineConfig, EngineHandle};
 use crate::prefetch::Prefetcher;
@@ -36,8 +36,8 @@ impl SegmentSamples for TestSegment {
         self.sample_rate
     }
 
-    fn frames(&self) -> u64 {
-        (self.samples.len() / usize::from(self.channels)) as u64
+    fn frames(&self) -> FrameCount {
+        FrameCount((self.samples.len() / usize::from(self.channels)) as u64)
     }
 }
 
@@ -61,8 +61,8 @@ impl SegmentSamples for ProbeSegment {
         self.sample_rate
     }
 
-    fn frames(&self) -> u64 {
-        self.samples.len() as u64
+    fn frames(&self) -> FrameCount {
+        FrameCount(self.samples.len() as u64)
     }
 }
 

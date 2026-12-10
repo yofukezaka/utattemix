@@ -2,6 +2,8 @@
 //!
 //! egui の型を持たない純粋なロジック。 x は表示幅の左端を 0 とする px。
 
+use vox_core::{FrameOffset, Seconds, TrackTimebase};
+
 use crate::viewport::Viewport;
 
 /// クリックとドラッグを分ける水平距離 (px)。 一度でもこの距離以上になったらドラッグ。
@@ -77,8 +79,8 @@ impl DragTracker {
 /// 範囲選択 (時間ルーラーのドラッグで作る)。 始点 ≦ 終点。 UI 状態でドキュメントには入れない。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TimeSelection {
-    pub start_sec: f64,
-    pub end_sec: f64,
+    pub start_sec: Seconds,
+    pub end_sec: Seconds,
 }
 
 /// 操作を受けた場所。
@@ -96,7 +98,7 @@ pub enum TimelineEdit {
     /// 何もしない。
     None,
     /// 再生位置を動かし、範囲選択を消す。
-    Seek { time_sec: f64 },
+    Seek { time_sec: Seconds },
     /// 範囲選択を作る (再生位置は変えない)。
     Select(TimeSelection),
     /// 範囲選択だけを消す (再生位置は変えない)。
@@ -106,7 +108,7 @@ pub enum TimelineEdit {
 /// 離したときの操作を、時間ルーラーまたはレーンの規則で結果にする。
 pub fn resolve_gesture(surface: Surface, gesture: Gesture, vp: &Viewport) -> TimelineEdit {
     // x を 0 以上、表示幅以下に切り詰めてから時刻にする。 時刻は 0 未満にしない。
-    let time_at = |x: f64| vp.x_to_time(x.clamp(0.0, vp.width_px)).max(0.0);
+    let time_at = |x: f64| vp.x_to_time(x.clamp(0.0, vp.width_px)).max(Seconds(0.0));
     match (surface, gesture) {
         (_, Gesture::Click(x)) => TimelineEdit::Seek {
             time_sec: time_at(x),
@@ -130,8 +132,16 @@ pub fn resolve_gesture(surface: Surface, gesture: Gesture, vp: &Viewport) -> Tim
 /// delta_px ÷ 拡大率 × サンプルレート の四捨五入 (0.5 は 0 から遠い方。 負の値も同じ)。
 /// 先に掛けてから割る (1 ÷ 6400 のように 2 進数で表せない中間値を作らず、7.5 ちょうどになる値を保つ)。
 /// 64 bit 整数の範囲を超える値は端にする。
-pub fn offset_delta_samples(delta_px: f64, pixels_per_second: f64, sample_rate: u32) -> i64 {
-    (delta_px * f64::from(sample_rate) / pixels_per_second).round() as i64
+pub fn offset_delta_samples(
+    delta_px: f64,
+    pixels_per_second: f64,
+    sample_rate: u32,
+) -> FrameOffset {
+    FrameOffset(
+        TrackTimebase::new(sample_rate, FrameOffset(0))
+            .frames_per(delta_px, pixels_per_second)
+            .round() as i64,
+    )
 }
 
 #[cfg(test)]
@@ -140,14 +150,17 @@ mod tests {
 
     fn viewport() -> Viewport {
         Viewport {
-            start_sec: 0.0,
+            start_sec: Seconds(0.0),
             pixels_per_second: 100.0,
             width_px: 1000.0,
         }
     }
 
     fn selection(start_sec: f64, end_sec: f64) -> TimelineEdit {
-        TimelineEdit::Select(TimeSelection { start_sec, end_sec })
+        TimelineEdit::Select(TimeSelection {
+            start_sec: Seconds(start_sec),
+            end_sec: Seconds(end_sec),
+        })
     }
 
     fn click_or_drag(press: f64, moves: &[f64], release: f64) -> Gesture {
@@ -165,7 +178,9 @@ mod tests {
         assert_eq!(gesture, Gesture::Click(100.0));
         assert_eq!(
             resolve_gesture(Surface::Ruler, gesture, &viewport()),
-            TimelineEdit::Seek { time_sec: 1.0 }
+            TimelineEdit::Seek {
+                time_sec: Seconds(1.0),
+            }
         );
     }
 
@@ -342,7 +357,7 @@ mod tests {
     #[test]
     fn selection_uses_viewport_start() {
         let vp = Viewport {
-            start_sec: 2.0,
+            start_sec: Seconds(2.0),
             ..viewport()
         };
         let gesture = Gesture::Drag {
@@ -359,7 +374,9 @@ mod tests {
     fn v12_lane_click_seeks_and_clears_selection() {
         assert_eq!(
             resolve_gesture(Surface::LaneArea, Gesture::Click(500.0), &viewport()),
-            TimelineEdit::Seek { time_sec: 5.0 }
+            TimelineEdit::Seek {
+                time_sec: Seconds(5.0),
+            }
         );
     }
 
@@ -367,7 +384,9 @@ mod tests {
     fn v22_ruler_click_seeks() {
         assert_eq!(
             resolve_gesture(Surface::Ruler, Gesture::Click(500.0), &viewport()),
-            TimelineEdit::Seek { time_sec: 5.0 }
+            TimelineEdit::Seek {
+                time_sec: Seconds(5.0),
+            }
         );
     }
 
@@ -387,33 +406,50 @@ mod tests {
     fn v23_c_click_in_empty_lane_area_seeks() {
         assert_eq!(
             resolve_gesture(Surface::LaneArea, Gesture::Click(300.0), &viewport()),
-            TimelineEdit::Seek { time_sec: 3.0 }
+            TimelineEdit::Seek {
+                time_sec: Seconds(3.0),
+            }
         );
     }
 
     #[test]
     fn o5_offset_delta_rounds_half_away_from_zero_on_both_sides_of_the_half() {
         // 4 px ÷ 25600 × 48000 = 7.5 は 0 から遠い方 (8 と -8)。 7.4999... は 7、7.5000... は 8
-        assert_eq!(offset_delta_samples(4.0, 25600.0, 48000), 8);
-        assert_eq!(offset_delta_samples(-4.0, 25600.0, 48000), -8);
-        assert_eq!(offset_delta_samples(3.999, 25600.0, 48000), 7);
-        assert_eq!(offset_delta_samples(-3.999, 25600.0, 48000), -7);
-        assert_eq!(offset_delta_samples(4.001, 25600.0, 48000), 8);
+        assert_eq!(offset_delta_samples(4.0, 25600.0, 48000), FrameOffset(8));
+        assert_eq!(offset_delta_samples(-4.0, 25600.0, 48000), FrameOffset(-8));
+        assert_eq!(offset_delta_samples(3.999, 25600.0, 48000), FrameOffset(7));
+        assert_eq!(
+            offset_delta_samples(-3.999, 25600.0, 48000),
+            FrameOffset(-7)
+        );
+        assert_eq!(offset_delta_samples(4.001, 25600.0, 48000), FrameOffset(8));
     }
 
     #[test]
     fn o5_offset_delta_for_whole_numbers_of_samples() {
-        assert_eq!(offset_delta_samples(50.0, 100.0, 44100), 22050);
-        assert_eq!(offset_delta_samples(4.0, 100.0, 44100), 1764);
-        assert_eq!(offset_delta_samples(300.0, 100.0, 44100), 132300);
-        assert_eq!(offset_delta_samples(-50.0, 100.0, 44100), -22050);
-        assert_eq!(offset_delta_samples(0.0, 100.0, 44100), 0);
+        assert_eq!(offset_delta_samples(50.0, 100.0, 44100), FrameOffset(22050));
+        assert_eq!(offset_delta_samples(4.0, 100.0, 44100), FrameOffset(1764));
+        assert_eq!(
+            offset_delta_samples(300.0, 100.0, 44100),
+            FrameOffset(132300)
+        );
+        assert_eq!(
+            offset_delta_samples(-50.0, 100.0, 44100),
+            FrameOffset(-22050)
+        );
+        assert_eq!(offset_delta_samples(0.0, 100.0, 44100), FrameOffset(0));
     }
 
     #[test]
     fn o5_offset_delta_does_not_overflow_for_huge_movements() {
-        assert_eq!(offset_delta_samples(1e30, 0.5, 384000), i64::MAX);
-        assert_eq!(offset_delta_samples(-1e30, 0.5, 384000), i64::MIN);
+        assert_eq!(
+            offset_delta_samples(1e30, 0.5, 384000),
+            FrameOffset(i64::MAX)
+        );
+        assert_eq!(
+            offset_delta_samples(-1e30, 0.5, 384000),
+            FrameOffset(i64::MIN)
+        );
     }
 
     /// 幅の下限と上限が効くことを、境界のドラッグで確かめる。

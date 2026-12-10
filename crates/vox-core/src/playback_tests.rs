@@ -19,7 +19,7 @@ use crate::settings_store::SettingsFs;
 use crate::test_support::{
     FakeSettingsFs, TempDir, config, load_and_wait, settings_dir_beside, wav_f32,
 };
-use crate::{Command, ObserverHook, TrackId, TrackRole};
+use crate::{Command, FrameOffset, ObserverHook, Seconds, TrackId, TrackRole};
 
 const SPEAKERS: &str = "Speakers (Test)";
 
@@ -180,7 +180,7 @@ impl Rig {
 
     /// 秒でシークし、コールバックを呼んでエンジンに取り込ませる。
     fn seek_and_apply(&mut self, seconds: f64) {
-        self.session.seek(seconds);
+        self.session.seek(Seconds(seconds));
         self.fake.callback(0);
     }
 
@@ -225,7 +225,7 @@ fn t7_seeking_while_playing_continues_from_the_clicked_position() {
     rig.session.play();
     rig.read(1024);
 
-    rig.session.seek(0.5);
+    rig.session.seek(Seconds(0.5));
     let after = rig.read(256);
 
     assert_eq!(after[0], 0.3662261962890625);
@@ -236,7 +236,7 @@ fn t7_seeking_while_playing_continues_from_the_clicked_position() {
 fn t8_playing_at_the_end_starts_from_zero() {
     let mut rig = Rig::new();
     rig.numbered_track(TrackRole::CoverVocal);
-    rig.session.seek(1.0);
+    rig.session.seek(Seconds(1.0));
     rig.fake.callback(0);
     assert_eq!(rig.session.playhead_frames(), 48000);
 
@@ -251,7 +251,7 @@ fn t8_playing_at_the_end_starts_from_zero() {
 fn t8_playing_one_frame_before_the_end_starts_from_that_frame() {
     let mut rig = Rig::new();
     rig.numbered_track(TrackRole::CoverVocal);
-    rig.session.seek(47999.0 / 48000.0);
+    rig.session.seek(Seconds(47999.0 / 48000.0));
     rig.fake.callback(0);
     assert_eq!(rig.session.playhead_frames(), 47999);
 
@@ -276,7 +276,8 @@ fn t10_playing_without_tracks_does_not_start() {
 fn t12_a_selection_past_the_end_is_cut_at_the_end_without_loop() {
     let mut rig = Rig::new();
     rig.numbered_track(TrackRole::CoverVocal);
-    rig.session.set_selection(Some((0.75, 2.0)));
+    rig.session
+        .set_selection(Some((Seconds(0.75), Seconds(2.0))));
     rig.session.play();
 
     let out = rig.read(12256);
@@ -292,7 +293,8 @@ fn t12_a_selection_past_the_end_is_cut_at_the_end_without_loop() {
 fn t12_a_selection_past_the_end_loops_back_to_its_start() {
     let mut rig = Rig::new();
     rig.numbered_track(TrackRole::CoverVocal);
-    rig.session.set_selection(Some((0.75, 2.0)));
+    rig.session
+        .set_selection(Some((Seconds(0.75), Seconds(2.0))));
     rig.session.set_loop(true);
     rig.session.play();
 
@@ -307,7 +309,8 @@ fn t12_a_selection_past_the_end_loops_back_to_its_start() {
 fn t13_a_selection_starting_at_the_end_does_not_play() {
     let mut rig = Rig::new();
     rig.numbered_track(TrackRole::CoverVocal);
-    rig.session.set_selection(Some((1.0, 2.0)));
+    rig.session
+        .set_selection(Some((Seconds(1.0), Seconds(2.0))));
     rig.session.play();
     rig.pump();
 
@@ -319,7 +322,8 @@ fn t13_a_selection_starting_at_the_end_does_not_play() {
 fn t13_a_selection_starting_one_frame_before_the_end_plays_that_frame() {
     let mut rig = Rig::new();
     rig.numbered_track(TrackRole::CoverVocal);
-    rig.session.set_selection(Some((47999.0 / 48000.0, 2.0)));
+    rig.session
+        .set_selection(Some((Seconds(47999.0 / 48000.0), Seconds(2.0))));
     rig.session.play();
 
     let out = rig.read(256);
@@ -337,7 +341,7 @@ fn t15_seeking_to_exactly_the_end_stops_playback_without_loop() {
     rig.session.play();
     rig.read(1024);
 
-    rig.session.seek(1.0);
+    rig.session.seek(Seconds(1.0));
     let after = rig.read(256);
 
     assert!(after.iter().all(|sample| *sample == 0.0));
@@ -350,7 +354,8 @@ fn t16_a_loop_range_that_rounds_to_zero_frames_does_not_play() {
     let mut rig = Rig::new();
     rig.numbered_track(TrackRole::CoverVocal);
     rig.session.set_loop(true);
-    rig.session.set_selection(Some((0.5, 0.50001)));
+    rig.session
+        .set_selection(Some((Seconds(0.5), Seconds(0.50001))));
     rig.session.play();
     rig.pump();
 
@@ -363,7 +368,8 @@ fn t16_a_loop_range_that_rounds_to_one_frame_repeats_that_frame() {
     let mut rig = Rig::new();
     rig.numbered_track(TrackRole::CoverVocal);
     rig.session.set_loop(true);
-    rig.session.set_selection(Some((0.5, 0.50002)));
+    rig.session
+        .set_selection(Some((Seconds(0.5), Seconds(0.50002))));
     rig.session.play();
 
     let out = rig.read(3);
@@ -375,11 +381,13 @@ fn t16_a_loop_range_that_rounds_to_one_frame_repeats_that_frame() {
 fn t19_changing_the_selection_while_playing_keeps_the_original_range() {
     let mut rig = Rig::new();
     rig.numbered_track(TrackRole::CoverVocal);
-    rig.session.set_selection(Some((0.5, 0.75)));
+    rig.session
+        .set_selection(Some((Seconds(0.5), Seconds(0.75))));
     rig.session.play();
     let mut out = rig.read(1024);
 
-    rig.session.set_selection(Some((0.0, 0.25)));
+    rig.session
+        .set_selection(Some((Seconds(0.0), Seconds(0.25))));
     out.extend(rig.read(11232));
 
     assert_eq!(out[11999], 0.54931640625);
@@ -393,7 +401,7 @@ fn t19_changing_the_selection_while_playing_keeps_the_original_range() {
 fn d9_changing_the_rate_right_after_play_keeps_playing_from_the_converted_position() {
     let mut rig = Rig::new();
     rig.numbered_track(TrackRole::CoverVocal);
-    rig.session.seek(0.5);
+    rig.session.seek(Seconds(0.5));
     rig.session.play();
     assert_eq!(rig.session.output_open_attempts(), 1);
 
@@ -461,7 +469,8 @@ fn d12_changing_the_rate_while_stopped_converts_the_position() {
 fn d13_changing_the_rate_while_playing_a_range_converts_the_range() {
     let mut rig = Rig::new();
     rig.numbered_track(TrackRole::CoverVocal);
-    rig.session.set_selection(Some((0.5, 0.75)));
+    rig.session
+        .set_selection(Some((Seconds(0.5), Seconds(0.75))));
     rig.session.play();
     for _ in 0..24 {
         rig.read(250);
@@ -481,7 +490,8 @@ fn d13_changing_the_rate_while_playing_a_range_converts_the_range() {
 fn d13_the_converted_range_ends_at_the_converted_end_not_before() {
     let mut rig = Rig::new();
     rig.numbered_track(TrackRole::CoverVocal);
-    rig.session.set_selection(Some((0.5, 0.75)));
+    rig.session
+        .set_selection(Some((Seconds(0.5), Seconds(0.75))));
     rig.session.play();
     for _ in 0..24 {
         rig.read(250);
@@ -738,7 +748,7 @@ fn d20_seeking_during_a_reopen_applies_after_the_reopen() {
     rig.fake.block_opens();
     rig.session.set_buffer_size(BufferChoice::Fixed(512));
     rig.fake.wait_until_open_blocked();
-    rig.session.seek(0.5);
+    rig.session.seek(Seconds(0.5));
     rig.fake.release_opens();
     rig.pump();
     let out = rig.read(4);
@@ -761,7 +771,7 @@ fn operations_the_ui_kept_because_the_queue_was_full_are_applied_on_reopen_and_l
     rig.numbered_track(TrackRole::CoverVocal);
     // 「再生」でキューが満杯になり、続くシークは手元に残る
     rig.session.play();
-    rig.session.seek(0.5);
+    rig.session.seek(Seconds(0.5));
     assert_eq!(rig.session.playback().queue_counts(), (1, 1));
 
     rig.session.set_buffer_size(BufferChoice::Fixed(512));
@@ -998,12 +1008,14 @@ fn e8_play_requests_that_cannot_start_do_not_try_to_open_the_stream() {
 
     rig.numbered_track(TrackRole::CoverVocal);
     // (b) 範囲の始点が終端と等しい
-    rig.session.set_selection(Some((1.0, 2.0)));
+    rig.session
+        .set_selection(Some((Seconds(1.0), Seconds(2.0))));
     rig.session.play();
     rig.pump();
     assert_eq!(rig.session.output_open_attempts(), 1);
     // (c) 範囲が 0 フレーム
-    rig.session.set_selection(Some((0.5, 0.50001)));
+    rig.session
+        .set_selection(Some((Seconds(0.5), Seconds(0.50001))));
     rig.session.play();
     rig.pump();
     assert_eq!(rig.session.output_open_attempts(), 1);
@@ -1560,7 +1572,7 @@ fn a_spare_is_refilled_once_per_track_until_the_engine_takes_it_in() {
     assert_eq!(rig.session.engine_handle().spare_count(), 1);
 
     // シークで予備が使われ、予備が足りなくなる
-    rig.session.seek(0.25);
+    rig.session.seek(Seconds(0.25));
     rig.read(256);
     assert_eq!(rig.session.engine_handle().tracks_wanting_spare().len(), 1);
     let pushed_before = rig.session.playback().queue_counts().0;
@@ -1592,7 +1604,7 @@ fn the_playhead_follows_the_engine_while_only_a_resampler_delivery_is_waiting_to
     rig.session.play();
     rig.read(256);
     // シークで予備が使われ、予備の補充が要る。 エンジンが位置を 12000 から 12256 へ進めた
-    rig.session.seek(0.25);
+    rig.session.seek(Seconds(0.25));
     rig.read(256);
     assert_eq!(rig.session.engine_handle().tracks_wanting_spare().len(), 1);
     let pushed_before = rig.session.playback().queue_counts().0;
@@ -1614,7 +1626,7 @@ fn the_playhead_stays_on_the_copy_while_a_transport_operation_is_waiting_to_be_t
     rig.read(256);
 
     // シークをエンジンが取り込む前は、写し (シーク先 12000) を示す。 取り込んだ後は、エンジンの値
-    rig.session.seek(0.25);
+    rig.session.seek(Seconds(0.25));
     assert_eq!(rig.session.playhead_frames(), 12000);
     rig.read(256);
     assert_eq!(rig.session.playhead_frames(), 12256);
@@ -1845,7 +1857,7 @@ fn p3_editing_while_playing_never_allocates_in_the_callback() {
         },
         Command::SetOffset {
             track: a,
-            samples: 10,
+            samples: FrameOffset(10),
         },
         Command::SetMute { track: a, on: true },
         Command::SetVolume { track: b, db: -6.0 },
@@ -1863,7 +1875,7 @@ fn p3_editing_while_playing_never_allocates_in_the_callback() {
         },
         Command::SetOffset {
             track: b,
-            samples: 20,
+            samples: FrameOffset(20),
         },
         Command::SetSolo { track: b, on: true },
     ];
@@ -1878,7 +1890,7 @@ fn p3_editing_while_playing_never_allocates_in_the_callback() {
         Command::SetVolume { track: a, db: -9.0 },
         Command::SetOffset {
             track: b,
-            samples: 441,
+            samples: FrameOffset(441),
         },
         Command::SetFadeIn {
             track: b,
@@ -2050,7 +2062,7 @@ fn p7_an_offset_change_rebuilds_the_resampler_once_and_a_pan_change_does_not() {
 
     assert!(rig.session.apply(Command::SetOffset {
         track,
-        samples: 441
+        samples: FrameOffset(441)
     }));
     assert_eq!(rig.read(256).len(), 256);
     assert_eq!(pushed(&rig), before + 1);
@@ -2103,7 +2115,8 @@ fn p9_a_selection_plays_to_its_end_after_the_longest_track_is_removed() {
     let mut rig = Rig::new();
     let long = rig.load(TrackRole::CoverVocal, 48000, &constant(0.5));
     rig.load(TrackRole::Karaoke, 48000, &vec![0.25; 24000]);
-    rig.session.set_selection(Some((0.0, 1.0)));
+    rig.session
+        .set_selection(Some((Seconds(0.0), Seconds(1.0))));
     rig.session.play();
     assert_eq!(rig.read(1024), vec![0.75; 1024]);
 
@@ -2260,20 +2273,23 @@ fn g7_solo_is_released_when_the_solo_track_is_removed() {
 #[test]
 fn o6_the_project_length_is_the_latest_track_end_and_never_below_zero() {
     let mut rig = Rig::new();
-    assert_eq!(rig.session.project_seconds(), 0.0);
+    assert_eq!(rig.session.project_seconds(), Seconds(0.0));
     let a = rig.load(TrackRole::CoverVocal, 48000, &constant(0.5));
-    assert_eq!(rig.session.project_seconds(), 1.0);
+    assert_eq!(rig.session.project_seconds(), Seconds(1.0));
 
-    let offset = |track, samples| Command::SetOffset { track, samples };
+    let offset = |track, samples| Command::SetOffset {
+        track,
+        samples: FrameOffset(samples),
+    };
     assert!(rig.session.apply(offset(a, 48000)));
-    assert_eq!(rig.session.project_seconds(), 2.0);
+    assert_eq!(rig.session.project_seconds(), Seconds(2.0));
     assert!(rig.session.apply(offset(a, -96000)));
-    assert_eq!(rig.session.project_seconds(), 0.0);
+    assert_eq!(rig.session.project_seconds(), Seconds(0.0));
     // ちょうど 0 になる境目と、その 1 サンプル手前
     assert!(rig.session.apply(offset(a, -48000)));
-    assert_eq!(rig.session.project_seconds(), 0.0);
+    assert_eq!(rig.session.project_seconds(), Seconds(0.0));
     assert!(rig.session.apply(offset(a, -47999)));
-    let length = rig.session.project_seconds();
+    let length = rig.session.project_seconds().0;
     assert!((length - 2.0833333333333333e-5).abs() < 1e-12, "{length}");
 }
 
@@ -2284,20 +2300,20 @@ fn o6_the_project_length_is_the_maximum_over_tracks_of_their_own_rates() {
     let b = rig.load(TrackRole::Karaoke, 44100, &vec![0.5; 44100]);
     assert!(rig.session.apply(Command::SetOffset {
         track: a,
-        samples: 24000
+        samples: FrameOffset(24000)
     }));
     assert!(rig.session.apply(Command::SetOffset {
         track: b,
-        samples: 88200
+        samples: FrameOffset(88200)
     }));
-    assert_eq!(rig.session.project_seconds(), 3.0);
+    assert_eq!(rig.session.project_seconds(), Seconds(3.0));
 
     // 一方の終端が 0 未満でも、もう一方の終端が長さになる
     assert!(rig.session.apply(Command::SetOffset {
         track: b,
-        samples: -88200
+        samples: FrameOffset(-88200)
     }));
-    assert_eq!(rig.session.project_seconds(), 1.5);
+    assert_eq!(rig.session.project_seconds(), Seconds(1.5));
 }
 
 #[test]
@@ -2308,11 +2324,11 @@ fn o6_the_project_length_follows_the_draft_of_a_transaction() {
     assert!(rig.session.begin_transaction(a));
     rig.session.update_transaction(Command::SetOffset {
         track: a,
-        samples: 48000,
+        samples: FrameOffset(48000),
     });
-    assert_eq!(rig.session.project_seconds(), 2.0);
+    assert_eq!(rig.session.project_seconds(), Seconds(2.0));
     rig.session.discard_transaction();
-    assert_eq!(rig.session.project_seconds(), 1.0);
+    assert_eq!(rig.session.project_seconds(), Seconds(1.0));
 }
 
 // ---- 入力の版番号 ----
@@ -2353,7 +2369,7 @@ fn input_versions_change_only_for_new_tracks_and_offset_or_fade_changes() {
     // 開始位置補正とフェードの変更ではカウンターを 1 増やした値になる
     assert!(rig.session.apply(Command::SetOffset {
         track: a,
-        samples: 441
+        samples: FrameOffset(441)
     }));
     assert_eq!(input_versions(&rig), vec![(1, 3)]);
     assert!(rig.session.apply(Command::SetFadeIn {
@@ -2399,7 +2415,10 @@ fn input_versions_are_new_for_every_update_of_an_offset_transaction() {
     let mut rig = Rig::new();
     let a = rig.numbered_track(TrackRole::CoverVocal);
     assert_eq!(input_versions(&rig), vec![(1, 1)]);
-    let offset = |samples| Command::SetOffset { track: a, samples };
+    let offset = |samples| Command::SetOffset {
+        track: a,
+        samples: FrameOffset(samples),
+    };
 
     assert!(rig.session.begin_transaction(a));
     rig.session.update_transaction(offset(10));

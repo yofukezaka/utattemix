@@ -3,6 +3,8 @@
 use std::fmt;
 use std::path::PathBuf;
 
+use crate::time::FrameCount;
+
 /// 音源の内容のハッシュ (blake3 の 32 バイト)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SourceHash(pub [u8; 32]);
@@ -47,7 +49,7 @@ pub struct Source {
     pub path: PathBuf,
     pub sample_rate: u32,
     pub channels: u16,
-    pub frames: u64,
+    pub frames: FrameCount,
 }
 
 #[cfg(test)]

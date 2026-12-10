@@ -1,6 +1,6 @@
 //! トラックと、その役割。
 
-use crate::SourceHash;
+use crate::{FrameCount, FrameOffset, SourceHash};
 
 /// トラックの役割。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -38,15 +38,15 @@ pub struct Track {
     /// パン。 -1.0 (左) 以上 1.0 (右) 以下。
     pub pan: f64,
     /// フェードインの長さ (ソースのサンプルレートでのサンプル数)。 0 以上、トラックのフレーム数以下。
-    pub fade_in: u64,
+    pub fade_in: FrameCount,
     /// フェードアウトの長さ (同上)。
-    pub fade_out: u64,
+    pub fade_out: FrameCount,
     pub mute: bool,
     pub solo: bool,
     /// タイムラインに波形を描くか。 非表示でも再生する。
     pub visible: bool,
     /// 開始位置補正 (ソースのサンプルレートでのサンプル数)。 正なら後ろへ、負なら前へずらす。
-    pub offset: i64,
+    pub offset: FrameOffset,
 }
 
 /// ファイル名 (拡張子を含む) からトラックの名前を決める。

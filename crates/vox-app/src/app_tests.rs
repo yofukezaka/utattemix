@@ -18,8 +18,8 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use vox_core::{
     AudioFormat, DecodeError, DecodeSink, Decoder, DefaultDecoder, FakeOutput, FileOps, Flow,
-    JobId, LoadObserver, ObserverHook, ReadSeek, RealFileOps, Session, SessionConfig, Stage,
-    TrackRole, fake_device,
+    JobId, LoadObserver, ObserverHook, ReadSeek, RealFileOps, Seconds, Session, SessionConfig,
+    Stage, TrackRole, fake_device,
 };
 
 use crate::app::VoxApp;
@@ -33,6 +33,7 @@ mod inspector;
 mod lane;
 mod logging;
 mod project;
+mod time_types;
 
 /// 待ちの上限。 止まったテストを失敗させるためだけに使う。
 const WAIT_LIMIT: Duration = Duration::from_secs(30);
@@ -1030,8 +1031,11 @@ fn pointer_in_one_frame_a_press_move_back_release_is_a_drag() {
         pointer_moved(p102),
         primary_button(p102, false),
     ]);
-    assert_eq!(fixture.app().selection(), Some((1.0, 1.02)));
-    assert_eq!(fixture.app().playhead(), 0.0);
+    assert_eq!(
+        fixture.app().selection(),
+        Some((Seconds(1.0), Seconds(1.02)))
+    );
+    assert_eq!(fixture.app().playhead(), Seconds(0.0));
 }
 
 #[test]
@@ -1047,7 +1051,7 @@ fn pointer_in_one_frame_a_press_and_a_small_move_seek_to_the_press_position() {
         pointer_moved(p102),
     ]);
     fixture.frame_with(vec![primary_button(p102, false)]);
-    assert_eq!(fixture.app().playhead(), 1.0);
+    assert_eq!(fixture.app().playhead(), Seconds(1.0));
     assert_eq!(fixture.app().selection(), None);
 }
 
@@ -1063,8 +1067,11 @@ fn pointer_in_one_frame_a_press_and_a_large_move_start_the_selection_at_the_pres
         pointer_moved(p300),
     ]);
     fixture.frame_with(vec![primary_button(p300, false)]);
-    assert_eq!(fixture.app().selection(), Some((1.0, 3.0)));
-    assert_eq!(fixture.app().playhead(), 0.0);
+    assert_eq!(
+        fixture.app().selection(),
+        Some((Seconds(1.0), Seconds(3.0)))
+    );
+    assert_eq!(fixture.app().playhead(), Seconds(0.0));
 }
 
 #[test]
@@ -1200,7 +1207,7 @@ fn u9_ctrl_wheel_zooms_around_the_pointer() {
     a.hover(pos);
     a.lines(-1.0, CTRL);
     assert_eq!(a.app().viewport().pixels_per_second, 200.0);
-    assert_eq!(a.app().viewport().start_sec, 1.25);
+    assert_eq!(a.app().viewport().start_sec, Seconds(1.25));
 
     // (b) 手前 (下) に 1 段
     let mut b = Fixture::new("u9b");
@@ -1210,7 +1217,7 @@ fn u9_ctrl_wheel_zooms_around_the_pointer() {
     b.hover(pos);
     b.lines(1.0, CTRL);
     assert_eq!(b.app().viewport().pixels_per_second, 50.0);
-    assert_eq!(b.app().viewport().start_sec, 0.0);
+    assert_eq!(b.app().viewport().start_sec, Seconds(0.0));
 }
 
 #[test]
@@ -1221,12 +1228,12 @@ fn u12_shift_wheel_scrolls_horizontally() {
     let pos = fixture.lanes_pos(250.0, 10.0);
     fixture.hover(pos);
     fixture.lines(1.0, SHIFT);
-    assert_eq!(fixture.app().viewport().start_sec, 1.0);
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(1.0));
     assert_eq!(fixture.app().viewport().pixels_per_second, 100.0);
     assert_eq!(fixture.app().vertical_scroll(), 0.0);
     fixture.lines(-2.0, SHIFT);
     // 2 段を 1 回のイベントで送ると 2 段動く。 計算では -1.0 で、下限に切り詰める
-    assert_eq!(fixture.app().viewport().start_sec, 0.0);
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(0.0));
     assert_eq!(fixture.app().viewport().pixels_per_second, 100.0);
     assert_eq!(fixture.app().vertical_scroll(), 0.0);
 }
@@ -1241,13 +1248,13 @@ fn u13_thumb_drag_moves_the_view() {
 
     let from = fixture.scrollbar_pos(250.0);
     fixture.drag(from, from + vec2(100.0, 0.0));
-    assert_eq!(fixture.app().viewport().start_sec, 2.0);
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(2.0));
 
     let (left, length) = fixture.app().scrollbar_thumb();
     assert_eq!((left, length), (100.0, 500.0));
     let from = fixture.scrollbar_pos(350.0);
     fixture.drag(from, from + vec2(1000.0, 0.0));
-    assert_eq!(fixture.app().viewport().start_sec, 10.0);
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(10.0));
 }
 
 #[test]
@@ -1257,10 +1264,10 @@ fn u17_b_clicking_the_groove_moves_one_view_each_way() {
     fixture.calibrate_default(Some(1000.0));
     let pos = fixture.scrollbar_pos(800.0);
     fixture.click_at(pos);
-    assert_eq!(fixture.app().viewport().start_sec, 10.0);
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(10.0));
     let pos = fixture.scrollbar_pos(100.0);
     fixture.click_at(pos);
-    assert_eq!(fixture.app().viewport().start_sec, 0.0);
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(0.0));
 }
 
 #[test]
@@ -1273,13 +1280,13 @@ fn u17_c_a_wide_thumb_fits_in_the_scrollbar_at_the_upper_limit() {
     let pos = fixture.lanes_pos(250.0, 10.0);
     fixture.hover(pos);
     fixture.lines(690.0, SHIFT);
-    assert_eq!(fixture.app().viewport().start_sec, 690.0);
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(690.0));
     let (left, length) = fixture.app().scrollbar_thumb();
     assert_eq!((left, left + length), (984.0, 1000.0));
 
     let from = fixture.scrollbar_pos(990.0);
     fixture.drag(from, from - vec2(984.0, 0.0));
-    assert_eq!(fixture.app().viewport().start_sec, 0.0);
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(0.0));
 }
 
 #[test]
@@ -1291,7 +1298,7 @@ fn u17_d_a_zero_upper_limit_does_not_move_the_thumb() {
     assert_eq!(fixture.app().scrollbar_thumb().0, 0.0);
     let from = fixture.scrollbar_pos(500.0);
     fixture.drag(from, from + vec2(100.0, 0.0));
-    assert_eq!(fixture.app().viewport().start_sec, 0.0);
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(0.0));
 }
 
 #[test]
@@ -1301,7 +1308,7 @@ fn u17_e_a_drag_started_in_the_groove_does_nothing() {
     fixture.calibrate_default(Some(1000.0));
     let from = fixture.scrollbar_pos(800.0);
     fixture.drag(from, from + vec2(50.0, 0.0));
-    assert_eq!(fixture.app().viewport().start_sec, 0.0);
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(0.0));
 }
 
 #[test]
@@ -1311,7 +1318,7 @@ fn thumb_press_that_ends_as_a_click_does_nothing() {
     fixture.calibrate_default(Some(1000.0));
     let pos = fixture.scrollbar_pos(250.0);
     fixture.click_at(pos);
-    assert_eq!(fixture.app().viewport().start_sec, 0.0);
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(0.0));
 }
 
 #[test]
@@ -1355,10 +1362,10 @@ fn u18_wheel_notches_are_counted_per_modifier_state() {
     e.hover(pos);
     e.pixels(20.0, SHIFT);
     assert_eq!(e.app().vertical_scroll(), 0.0);
-    assert_eq!(e.app().viewport().start_sec, 0.0);
+    assert_eq!(e.app().viewport().start_sec, Seconds(0.0));
     e.pixels(20.0, NONE);
     assert_eq!(e.app().vertical_scroll(), 0.0);
-    assert_eq!(e.app().viewport().start_sec, 0.0);
+    assert_eq!(e.app().viewport().start_sec, Seconds(0.0));
 
     // (f) 手前 20 px、奥 20 px、手前 20 px。 符号付きで足すため、どの後も 0
     let mut f = Fixture::new("u18f");
@@ -1380,7 +1387,7 @@ fn u18_wheel_notches_are_counted_per_modifier_state() {
     for mods in [NONE, SHIFT] {
         g.wheel(MouseWheelUnit::Point, 0.0, 80.0, mods);
         assert_eq!(g.app().vertical_scroll(), 0.0);
-        assert_eq!(g.app().viewport().start_sec, 0.0);
+        assert_eq!(g.app().viewport().start_sec, Seconds(0.0));
     }
 }
 
@@ -1408,7 +1415,7 @@ fn u20_wheel_areas_and_modifiers() {
     a.hover(center);
     a.lines(-1.0, CTRL);
     assert_eq!(a.app().viewport().pixels_per_second, 200.0);
-    assert_eq!(a.app().viewport().start_sec, 2.5);
+    assert_eq!(a.app().viewport().start_sec, Seconds(2.5));
 
     // (b) トラック一覧の上で Shift + 手前に 1 段
     let mut b = Fixture::new("u20b");
@@ -1417,7 +1424,7 @@ fn u20_wheel_areas_and_modifiers() {
     let center = must(b.app().layout().track_list, "track_list").center();
     b.hover(center);
     b.lines(1.0, SHIFT);
-    assert_eq!(b.app().viewport().start_sec, 1.0);
+    assert_eq!(b.app().viewport().start_sec, Seconds(1.0));
     assert_eq!(b.app().vertical_scroll(), 0.0);
 
     // (c) 時間ルーラーの上で修飾キーなし + 手前に 1 段
@@ -1429,7 +1436,7 @@ fn u20_wheel_areas_and_modifiers() {
     c.lines(1.0, NONE);
     assert_eq!(c.app().vertical_scroll(), 40.0);
     assert_eq!(c.app().viewport().pixels_per_second, 100.0);
-    assert_eq!(c.app().viewport().start_sec, 0.0);
+    assert_eq!(c.app().viewport().start_sec, Seconds(0.0));
 
     // (d) Ctrl と Shift を同時に押して奥に 1 段: 拡大として扱う
     let mut d = Fixture::new("u20d");
@@ -1439,7 +1446,7 @@ fn u20_wheel_areas_and_modifiers() {
     d.hover(pos);
     d.lines(-1.0, CTRL_SHIFT);
     assert_eq!(d.app().viewport().pixels_per_second, 200.0);
-    assert_eq!(d.app().viewport().start_sec, 1.25);
+    assert_eq!(d.app().viewport().start_sec, Seconds(1.25));
 
     // (e) Ctrl + 行単位 2.0 (奥向き) を 1 回
     let mut e = Fixture::new("u20e");
@@ -1449,7 +1456,7 @@ fn u20_wheel_areas_and_modifiers() {
     e.hover(pos);
     e.lines(-2.0, CTRL);
     assert_eq!(e.app().viewport().pixels_per_second, 400.0);
-    assert_eq!(e.app().viewport().start_sec, 1.875);
+    assert_eq!(e.app().viewport().start_sec, Seconds(1.875));
 
     // (f) 拡大率を 32768 にしてから同じことをする (2 段目は上限ちょうどのまま)
     let mut f = Fixture::new("u20f");
@@ -1481,7 +1488,7 @@ fn u20_the_menu_toolbar_and_status_areas_ignore_the_wheel() {
         fixture.lines(1.0, SHIFT);
         fixture.lines(-1.0, CTRL);
         assert_eq!(fixture.app().vertical_scroll(), 0.0, "{pos:?}");
-        assert_eq!(fixture.app().viewport().start_sec, 0.0, "{pos:?}");
+        assert_eq!(fixture.app().viewport().start_sec, Seconds(0.0), "{pos:?}");
         assert_eq!(fixture.app().viewport().pixels_per_second, 100.0, "{pos:?}");
     }
 }
@@ -1561,7 +1568,7 @@ fn v8_a_the_ruler_the_waveform_and_the_playhead_use_the_same_x_at_the_default_zo
     fixture.calibrate_default(Some(1000.0));
     let pos = fixture.ruler_pos(200.0);
     fixture.click_at(pos);
-    assert_eq!(fixture.app().playhead(), 2.0);
+    assert_eq!(fixture.app().playhead(), Seconds(2.0));
 
     let ticks = fixture.vertical_lines(TICK_COLOR);
     let waves = fixture.vertical_lines(WAVEFORM_COLOR);
@@ -1588,10 +1595,10 @@ fn v8_b_the_ruler_the_waveform_and_the_playhead_use_the_same_x_when_zoomed() {
     fixture.hover(pos);
     fixture.lines(-1.0, CTRL);
     assert_eq!(fixture.app().viewport().pixels_per_second, 200.0);
-    assert_eq!(fixture.app().viewport().start_sec, 1.25);
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(1.25));
     let pos = fixture.ruler_pos(150.0);
     fixture.click_at(pos);
-    assert_eq!(fixture.app().playhead(), 2.0);
+    assert_eq!(fixture.app().playhead(), Seconds(2.0));
 
     let ticks = fixture.vertical_lines(TICK_COLOR);
     let waves = fixture.vertical_lines(WAVEFORM_COLOR);
@@ -1610,7 +1617,10 @@ fn select_1_to_3(fixture: &mut Fixture) {
     let from = fixture.ruler_pos(100.0);
     let to = fixture.ruler_pos(300.0);
     fixture.drag(from, to);
-    assert_eq!(fixture.app().selection(), Some((1.0, 3.0)));
+    assert_eq!(
+        fixture.app().selection(),
+        Some((Seconds(1.0), Seconds(3.0)))
+    );
 }
 
 #[test]
@@ -1621,7 +1631,7 @@ fn v22_clicking_the_ruler_seeks_and_clears_the_selection() {
     select_1_to_3(&mut fixture);
     let pos = fixture.ruler_pos(500.0);
     fixture.click_at(pos);
-    assert_eq!(fixture.app().playhead(), 5.0);
+    assert_eq!(fixture.app().playhead(), Seconds(5.0));
     assert_eq!(fixture.app().selection(), None);
 }
 
@@ -1633,7 +1643,7 @@ fn v12_clicking_a_lane_seeks_and_clears_the_selection() {
     select_1_to_3(&mut fixture);
     let pos = fixture.lanes_pos(500.0, 40.0);
     fixture.click_at(pos);
-    assert_eq!(fixture.app().playhead(), 5.0);
+    assert_eq!(fixture.app().playhead(), Seconds(5.0));
     assert_eq!(fixture.app().selection(), None);
 }
 
@@ -1647,8 +1657,8 @@ fn v20_dragging_in_a_lane_changes_neither_the_selection_nor_the_playhead_nor_the
     let to = fixture.lanes_pos(300.0, 40.0);
     fixture.drag(from, to);
     assert_eq!(fixture.app().selection(), None);
-    assert_eq!(fixture.app().playhead(), 0.0);
-    assert_eq!(fixture.app().viewport().start_sec, 0.0);
+    assert_eq!(fixture.app().playhead(), Seconds(0.0));
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(0.0));
     assert_eq!(fixture.app().viewport().pixels_per_second, 100.0);
 }
 
@@ -1661,7 +1671,7 @@ fn v23_the_area_below_the_last_lane_behaves_like_a_lane() {
     // (a) 最後のレーンより下 (レーンの表示領域の上端から 200 px 下) をクリック
     let pos = fixture.lanes_pos(500.0, 200.0);
     fixture.click_at(pos);
-    assert_eq!(fixture.app().playhead(), 5.0);
+    assert_eq!(fixture.app().playhead(), Seconds(5.0));
     assert_eq!(fixture.app().selection(), None);
 
     // (b) 範囲選択を作り直し、同じ高さで x = 100 から x = 300 までドラッグ
@@ -1669,15 +1679,18 @@ fn v23_the_area_below_the_last_lane_behaves_like_a_lane() {
     let from = fixture.lanes_pos(100.0, 200.0);
     let to = fixture.lanes_pos(300.0, 200.0);
     fixture.drag(from, to);
-    assert_eq!(fixture.app().selection(), Some((1.0, 3.0)));
-    assert_eq!(fixture.app().playhead(), 5.0);
+    assert_eq!(
+        fixture.app().selection(),
+        Some((Seconds(1.0), Seconds(3.0)))
+    );
+    assert_eq!(fixture.app().playhead(), Seconds(5.0));
 
     // (c) トラックがない状態で、レーンの表示領域の x = 300 をクリック
     let mut empty = Fixture::new("v23c");
     empty.calibrate_default(Some(1000.0));
     let pos = empty.lanes_pos(300.0, 100.0);
     empty.click_at(pos);
-    assert_eq!(empty.app().playhead(), 3.0);
+    assert_eq!(empty.app().playhead(), Seconds(3.0));
     assert_eq!(empty.app().selection(), None);
 }
 
@@ -1691,7 +1704,7 @@ fn releasing_over_the_ruler_without_pressing_there_does_not_move_the_playhead() 
     let from = toolbar.right_center() - vec2(5.0, 0.0);
     let to = fixture.ruler_pos(500.0);
     fixture.drag(from, to);
-    assert_eq!(fixture.app().playhead(), 0.0);
+    assert_eq!(fixture.app().playhead(), Seconds(0.0));
     assert_eq!(fixture.app().selection(), None);
 }
 

@@ -11,7 +11,7 @@ use vox_engine::{
     PlaybackSnapshot, Resampler, ResamplerDelivery, SegmentSamples, TrackMix, TrackPlayback,
     TransportCommand,
 };
-use vox_model::TrackId;
+use vox_model::{FrameCount, TrackId};
 
 // コールバックの中の確保・解放を検出する (`Engine::process` が `assert_no_alloc` で囲む)。 実デバイスのスレッドで
 // 動くコールバックも、偽のデバイスのテストと同じ検査を受ける。 `assert_no_alloc::violation_count` はスレッドごとの
@@ -95,8 +95,8 @@ impl SegmentSamples for RampSegment {
         self.sample_rate
     }
 
-    fn frames(&self) -> u64 {
-        self.samples.len() as u64
+    fn frames(&self) -> FrameCount {
+        FrameCount(self.samples.len() as u64)
     }
 }
 

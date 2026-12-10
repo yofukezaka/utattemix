@@ -12,7 +12,9 @@ use crate::test_support::{
     CountingDecoder, StopHandle, TempDir, WAIT_LIMIT, config, l1_wav, load_and_wait, stopping_hook,
     wait_idle, wav_pcm16,
 };
-use crate::{Command, Document, Session, SessionEvent, SourceHash, Track, TrackId, TrackRole};
+use crate::{
+    Command, Document, FrameOffset, Session, SessionEvent, SourceHash, Track, TrackId, TrackRole,
+};
 
 const T1: TrackId = TrackId(1);
 const T2: TrackId = TrackId(2);
@@ -168,7 +170,7 @@ fn h1_each_of_the_11_commands_undoes_and_redoes_with_a_history_length_of_1() {
             1,
             Command::SetOffset {
                 track: T1,
-                samples: 441,
+                samples: FrameOffset(441),
             },
         ),
     ];
@@ -303,7 +305,10 @@ pub(crate) fn command_strategy(tracks: u64) -> BoxedStrategy<Command> {
             .prop_map(|(track, visible)| Command::SetVisible { track, visible })
             .boxed(),
         4 => (id, -172_800_000i64..=172_800_000)
-            .prop_map(|(track, samples)| Command::SetOffset { track, samples })
+            .prop_map(|(track, samples)| Command::SetOffset {
+                track,
+                samples: FrameOffset(samples),
+            })
             .boxed(),
     ]
     .boxed()
@@ -406,21 +411,21 @@ fn h13_a_to_g_commands_that_cannot_apply_leave_the_document_and_history_alone() 
     assert!(!session.in_transaction());
     session.update_transaction(Command::SetOffset {
         track: T2,
-        samples: 441,
+        samples: FrameOffset(441),
     });
     assert!(!session.commit_transaction());
     assert!(!session.in_transaction());
     // (g) begin をしていない
     session.update_transaction(Command::SetOffset {
         track: T1,
-        samples: 441,
+        samples: FrameOffset(441),
     });
     assert!(!session.commit_transaction());
     assert!(!session.in_transaction());
 
     assert_eq!(session.document().tracks().len(), 1);
     assert_eq!(track(session, T1).volume_db, 0.0);
-    assert_eq!(track(session, T1).offset, 0);
+    assert_eq!(track(session, T1).offset, FrameOffset(0));
     assert_eq!(snapshot(session), first);
     assert_eq!(session.history_len(), 0);
     assert!(!session.can_undo());

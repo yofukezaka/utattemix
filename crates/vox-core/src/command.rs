@@ -1,7 +1,7 @@
 //! ドキュメントを変更するコマンド。 適用すると新しい版のドキュメントができる。
 
 use vox_model::{
-    Document, OFFSET_LIMIT_SECONDS, PAN_MAX, PAN_MIN, SourceHash, Track, TrackId, TrackRole,
+    Document, FrameCount, FrameOffset, PAN_MAX, PAN_MIN, SourceHash, Track, TrackId, TrackRole,
     VOLUME_DB_MAX, VOLUME_DB_MIN,
 };
 
@@ -61,7 +61,7 @@ pub enum Command {
     /// 開始位置補正 (トラックのソースのサンプルレートでのサンプル数)。
     SetOffset {
         track: TrackId,
-        samples: i64,
+        samples: FrameOffset,
     },
 }
 
@@ -128,7 +128,7 @@ impl Command {
             Command::SetVisible { track, visible } => change(doc, *track, |t| t.visible = *visible),
             Command::SetOffset { track, samples } => {
                 let limit = offset_limit(doc, registry, *track)?;
-                let samples = (*samples).clamp(-limit, limit);
+                let samples = (*samples).clamp(FrameOffset(-limit.0), limit);
                 change(doc, *track, |t| t.offset = samples)
             }
         }
@@ -152,21 +152,21 @@ fn change(doc: &Document, id: TrackId, edit: impl FnOnce(&mut Track)) -> Option<
 }
 
 /// トラックのソースのフレーム数。 トラックがない、またはソースが登録簿になければ `None`。
-fn track_frames(doc: &Document, registry: &SourceRegistry, id: TrackId) -> Option<u64> {
+fn track_frames(doc: &Document, registry: &SourceRegistry, id: TrackId) -> Option<FrameCount> {
     let track = doc.tracks().iter().find(|track| track.id == id)?;
     registry.get(&track.source).map(|source| source.frames)
 }
 
 /// トラックの開始位置補正の上限 (サンプル数)。 トラックがない、またはソースが登録簿になければ `None`。
-fn offset_limit(doc: &Document, registry: &SourceRegistry, id: TrackId) -> Option<i64> {
+fn offset_limit(doc: &Document, registry: &SourceRegistry, id: TrackId) -> Option<FrameOffset> {
     let track = doc.tracks().iter().find(|track| track.id == id)?;
     let source = registry.get(&track.source)?;
-    Some(OFFSET_LIMIT_SECONDS * i64::from(source.sample_rate))
+    Some(FrameOffset::limit(source.sample_rate))
 }
 
 /// フェードの長さを 0 以上 `frames` 以下にする。
-fn clamp_fade(samples: i64, frames: u64) -> u64 {
-    u64::try_from(samples).map_or(0, |samples| samples.min(frames))
+fn clamp_fade(samples: i64, frames: FrameCount) -> FrameCount {
+    FrameCount(u64::try_from(samples).map_or(0, |samples| samples.min(frames.0)))
 }
 
 #[cfg(test)]
@@ -327,7 +327,7 @@ mod tests {
             &doc,
             &reg,
         );
-        only_track(&applied(&command, &base, &reg)).fade_in
+        only_track(&applied(&command, &base, &reg)).fade_in.0
     }
 
     #[test]
@@ -355,7 +355,7 @@ mod tests {
         );
         let after = |samples: i64| {
             let command = Command::SetFadeOut { track: T1, samples };
-            only_track(&applied(&command, &base, &reg)).fade_out
+            only_track(&applied(&command, &base, &reg)).fade_out.0
         };
         assert_eq!(after(10), 10);
         assert_eq!(after(11), 10);
@@ -365,8 +365,11 @@ mod tests {
 
     fn offset_after(rate: u32, samples: i64) -> i64 {
         let (reg, doc) = setup("offset", rate, 10);
-        let command = Command::SetOffset { track: T1, samples };
-        only_track(&applied(&command, &doc, &reg)).offset
+        let command = Command::SetOffset {
+            track: T1,
+            samples: FrameOffset(samples),
+        };
+        only_track(&applied(&command, &doc, &reg)).offset.0
     }
 
     #[test]
@@ -398,7 +401,7 @@ mod tests {
             },
             Command::SetOffset {
                 track: T1,
-                samples: 3,
+                samples: FrameOffset(3),
             },
         ] {
             assert_eq!(command.apply_to(&doc, &reg.registry), None, "{command:?}");
@@ -474,7 +477,7 @@ mod tests {
             },
             Command::SetOffset {
                 track: ghost,
-                samples: 441,
+                samples: FrameOffset(441),
             },
         ];
         for command in commands {
@@ -483,7 +486,7 @@ mod tests {
         // 識別子 1 のトラックは既定のまま
         let track = only_track(&doc);
         assert_eq!(track.volume_db, 0.0);
-        assert_eq!(track.offset, 0);
+        assert_eq!(track.offset, FrameOffset(0));
     }
 
     // ---- 同じ値は変えない / 各設定の適用 ----
@@ -523,7 +526,7 @@ mod tests {
             },
             Command::SetOffset {
                 track: T1,
-                samples: 0,
+                samples: FrameOffset(0),
             },
         ];
         for command in commands {
@@ -581,7 +584,7 @@ mod tests {
                     samples: 4,
                 },
                 Track {
-                    fade_in: 4,
+                    fade_in: FrameCount(4),
                     ..base.clone()
                 },
             ),
@@ -591,7 +594,7 @@ mod tests {
                     samples: 4,
                 },
                 Track {
-                    fade_out: 4,
+                    fade_out: FrameCount(4),
                     ..base.clone()
                 },
             ),
@@ -628,10 +631,10 @@ mod tests {
             (
                 Command::SetOffset {
                     track: T1,
-                    samples: 441,
+                    samples: FrameOffset(441),
                 },
                 Track {
-                    offset: 441,
+                    offset: FrameOffset(441),
                     ..base.clone()
                 },
             ),

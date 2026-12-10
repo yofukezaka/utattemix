@@ -14,7 +14,7 @@ use vox_io::{
 };
 
 use vox_engine::{EngineConfig, FakeOutput, fake_device};
-use vox_model::{Source, SourceHash};
+use vox_model::{FrameCount, Source, SourceHash};
 
 use crate::peaks::WaveformPeaks;
 use crate::registry::SourceRegistry;
@@ -238,7 +238,7 @@ pub(crate) fn registry_with(label: &str, sources: &[(u8, u32, u64)]) -> TestRegi
                 path,
                 sample_rate,
                 channels: 1,
-                frames,
+                frames: FrameCount(frames),
             },
             pcm,
             peaks,

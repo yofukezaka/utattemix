@@ -1,5 +1,7 @@
 //! インスペクターの数値入力の、文字列と数値の変換。 egui の型を持たない純粋な関数。
 
+use vox_core::{FrameOffset, TrackTimebase};
+
 /// 数として読む。 前後の半角の空白とタブを除いた文字列が、`^[+-]?[0-9]+(\.[0-9]*)?$` か `^[+-]?\.[0-9]+$` に
 /// 一致するものだけを 64 bit 浮動小数点数として読む。 桁の多い文字列は無限大になる。
 pub fn parse_number(text: &str) -> Option<f64> {
@@ -68,7 +70,11 @@ pub fn clamp_to_samples(value: f64, min: i64, max: i64) -> i64 {
 /// ミリ秒をサンプル数にする。 ミリ秒 × サンプルレート ÷ 1000 を `f64` で求め、`min` 以上 `max` 以下に切り詰めてから
 /// 四捨五入して整数にする。
 pub fn millis_to_samples_clamped(ms: f64, rate: u32, min: i64, max: i64) -> i64 {
-    clamp_to_samples(ms * f64::from(rate) / 1000.0, min, max)
+    clamp_to_samples(
+        TrackTimebase::new(rate, FrameOffset(0)).frames_per(ms, 1000.0),
+        min,
+        max,
+    )
 }
 
 #[cfg(test)]

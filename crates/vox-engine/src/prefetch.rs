@@ -175,9 +175,10 @@ impl Prefetcher {
                 // 出力時刻のフレームをトラックのサンプル番号にする (開始位置補正を引く)。
                 let convert = |frame: u64| {
                     let time = i128::from(scale_rounded(frame, track_rate, trigger.output_rate));
-                    u64::try_from((time - i128::from(track.mix.offset)).max(0)).unwrap_or(u64::MAX)
+                    u64::try_from((time - i128::from(track.mix.offset.0)).max(0))
+                        .unwrap_or(u64::MAX)
                 };
-                let converted = convert(range.start)..convert(range.end).min(segment.frames());
+                let converted = convert(range.start)..convert(range.end).min(segment.frames().0);
                 if converted.start < converted.end {
                     touch(segment, &converted);
                     ranges.push(converted);

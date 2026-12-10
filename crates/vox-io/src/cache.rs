@@ -10,6 +10,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use memmap2::Mmap;
+use vox_model::FrameCount;
 
 use crate::decode::{MAX_SAMPLE_RATE, MIN_SAMPLE_RATE};
 
@@ -123,8 +124,8 @@ impl PcmMap {
         self.header.channels
     }
 
-    pub fn frames(&self) -> u64 {
-        self.header.frames
+    pub fn frames(&self) -> FrameCount {
+        FrameCount(self.header.frames)
     }
 }
 
@@ -133,7 +134,7 @@ impl fmt::Debug for PcmMap {
         f.debug_struct("PcmMap")
             .field("sample_rate", &self.sample_rate())
             .field("channels", &self.channels())
-            .field("frames", &self.frames())
+            .field("frames", &self.header.frames)
             .finish_non_exhaustive()
     }
 }
@@ -293,7 +294,7 @@ mod tests {
         let map = opened.unwrap();
         assert_eq!(map.sample_rate(), 44100);
         assert_eq!(map.channels(), 1);
-        assert_eq!(map.frames(), 4);
+        assert_eq!(map.frames(), FrameCount(4));
         assert_eq!(map.samples(), [0.0, 0.5, -1.0, 0.999969482421875]);
 
         // サンプルをヒープに複製せず、ファイルのメモリマップを読んでいる

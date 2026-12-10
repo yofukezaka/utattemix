@@ -20,8 +20,8 @@ use vox_engine::{
     Resampler, ResamplerDelivery, TrackMix, TrackPlayback, Transport, TransportCommand,
     TransportState,
 };
-use vox_model::{Document, SourceHash, TrackId};
-use vox_render::{ClipRange, RenderCache, SourceSamples};
+use vox_model::{Document, Seconds, SourceFrame, SourceHash, SourceRange, TrackId};
+use vox_render::{RenderCache, SourceSamples};
 
 use crate::audio_settings::{
     AudioSettings, BufferChoice, DeviceChoice, RateChoice, RateFallback, cover_vocal_rate,
@@ -58,10 +58,10 @@ pub enum Notice {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum HeldOp {
     /// 「再生」を押した時点の範囲選択 (秒) を添える。
-    Play(Option<(f64, f64)>),
+    Play(Option<(Seconds, Seconds)>),
     Pause,
     Stop,
-    Seek(f64),
+    Seek(Seconds),
     SetLoop(bool),
     /// 停止して、再生位置と再生の開始位置を 0 にし、範囲をなくす (ループは変えない)。 ドキュメントの差し替え。
     ResetToStart,
@@ -78,8 +78,8 @@ fn is_active_delivery(message: &EngineMessage) -> bool {
 }
 
 /// 秒をフレーム番号にする (出力のサンプルレートを掛けて四捨五入。 0.5 は 0 から遠い方)。
-fn seconds_to_frames(seconds: f64, rate: u32) -> u64 {
-    let frames = seconds * f64::from(rate);
+fn seconds_to_frames(seconds: Seconds, rate: u32) -> u64 {
+    let frames = seconds.0 * f64::from(rate);
     if frames.is_nan() || frames <= 0.0 {
         0
     } else {
@@ -134,7 +134,7 @@ pub(crate) struct Playback {
     /// 最後に送れたトランスポートの操作の番号 (そのときの `pushed`)。 エンジンの取り込み済みの件数がこれ以上なら、
     /// 送った操作はすべて反映済み。 リサンプラーの受け渡しは数えない。
     last_transport_pushed: u64,
-    selection: Option<(f64, f64)>,
+    selection: Option<(Seconds, Seconds)>,
     /// 再生中にサンプルレートの状況が変わった。 再生が止まった時点で見直す。
     rate_check_pending: bool,
 
@@ -526,9 +526,9 @@ impl Playback {
     ) -> Option<Arc<SegmentView>> {
         let pcm = registry.pcm(&source)?;
         let data: Arc<dyn SourceSamples> = Arc::new(PcmSource(pcm));
-        let range = ClipRange {
-            start: 0,
-            end: data.frames(),
+        let range = SourceRange {
+            start: SourceFrame(0),
+            end: SourceFrame(data.frames().0),
         };
         let segment = self.render_cache.render(source, data, range);
         Some(Arc::new(SegmentView::new(segment)))
@@ -710,7 +710,7 @@ impl Playback {
         self.operate(HeldOp::Stop);
     }
 
-    pub(crate) fn seek_seconds(&mut self, seconds: f64) {
+    pub(crate) fn seek_seconds(&mut self, seconds: Seconds) {
         self.operate(HeldOp::Seek(seconds));
     }
 
@@ -718,7 +718,7 @@ impl Playback {
         self.operate(HeldOp::SetLoop(looping));
     }
 
-    pub(crate) fn set_selection(&mut self, selection: Option<(f64, f64)>) {
+    pub(crate) fn set_selection(&mut self, selection: Option<(Seconds, Seconds)>) {
         self.selection = selection;
     }
 
@@ -749,7 +749,7 @@ impl Playback {
         }
     }
 
-    fn do_play(&mut self, selection: Option<(f64, f64)>) {
+    fn do_play(&mut self, selection: Option<(Seconds, Seconds)>) {
         self.refresh_shadow();
         if self.shadow.playing {
             return;
@@ -804,7 +804,7 @@ impl Playback {
         self.after_stop();
     }
 
-    fn do_seek(&mut self, seconds: f64) {
+    fn do_seek(&mut self, seconds: Seconds) {
         self.refresh_shadow();
         let frame = seconds_to_frames(seconds, self.rate);
         self.issue(TransportCommand::Seek(frame));

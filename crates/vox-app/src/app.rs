@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::{self, Event, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect};
-use vox_core::{Command, MissingKind, Session, SessionEvent, TrackId};
+use vox_core::{Command, FrameOffset, MissingKind, Seconds, Session, SessionEvent, TrackId};
 
 mod project_flow;
 
@@ -103,7 +103,7 @@ enum EditAction {
 #[derive(Debug, Clone, Copy)]
 struct LaneDragState {
     track: TrackId,
-    base_offset: i64,
+    base_offset: FrameOffset,
     sample_rate: u32,
 }
 
@@ -241,7 +241,7 @@ impl VoxApp {
 
     /// プロジェクトの長さ (秒)。 各トラックの終端の出力時刻 (フレーム数 + 開始位置補正) ÷ サンプルレートの最大
     /// (0 未満なら 0)。 ドラッグの最中は仮の版で数える。
-    fn project_len_sec(&self) -> f64 {
+    fn project_len_sec(&self) -> Seconds {
         self.session.project_seconds()
     }
 
@@ -395,7 +395,7 @@ impl VoxApp {
     }
 
     /// トラック一覧とタイムラインの領域を決めて描く。
-    fn show_central(&mut self, ui: &mut egui::Ui, project_len: f64) {
+    fn show_central(&mut self, ui: &mut egui::Ui, project_len: Seconds) {
         let track_list_visible = self.track_list_toggle.visible;
         let inspector_visible = self.inspector_toggle.visible;
         egui::CentralPanel::default()
@@ -824,7 +824,7 @@ impl VoxApp {
 
     /// テストが、画面の操作を通さずに表示開始時刻を置く。
     #[cfg(test)]
-    pub fn set_view_start(&mut self, start_sec: f64) {
+    pub fn set_view_start(&mut self, start_sec: Seconds) {
         self.timeline.viewport.start_sec = start_sec;
     }
 
@@ -876,12 +876,12 @@ impl VoxApp {
     }
 
     #[cfg(test)]
-    pub fn playhead(&self) -> f64 {
+    pub fn playhead(&self) -> Seconds {
         self.timeline.playhead
     }
 
     #[cfg(test)]
-    pub fn selection(&self) -> Option<(f64, f64)> {
+    pub fn selection(&self) -> Option<(Seconds, Seconds)> {
         self.timeline
             .selection
             .map(|selection| (selection.start_sec, selection.end_sec))

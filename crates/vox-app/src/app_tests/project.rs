@@ -12,7 +12,7 @@
 use std::sync::atomic::AtomicU64;
 
 use eframe::egui::{Key, ViewportCommand, ViewportEvent, ViewportId};
-use vox_core::{Command, PanelVisibility, TrackId, ViewSettings};
+use vox_core::{Command, PanelVisibility, Seconds, TrackId, ViewSettings};
 
 use super::audio::wav_f32;
 use super::*;
@@ -2109,7 +2109,10 @@ fn s30_a_replacement_clears_the_selection_the_range_and_the_uncommitted_input() 
     fixture.click_row(0);
     let (from, to) = (fixture.ruler_pos(25.0), fixture.ruler_pos(50.0));
     fixture.drag(from, to);
-    assert_eq!(fixture.app().selection(), Some((0.25, 0.5)));
+    assert_eq!(
+        fixture.app().selection(),
+        Some((Seconds(0.25), Seconds(0.5)))
+    );
     fixture.replace_text("名前", "zz");
     stop.release();
     fixture.wait_jobs();
@@ -2135,7 +2138,10 @@ fn s30_b_new_project_resets_the_vertical_scroll_without_asking() {
     fixture.click_row(2);
     let (from, to) = (fixture.ruler_pos(25.0), fixture.ruler_pos(50.0));
     fixture.drag(from, to);
-    assert_eq!(fixture.app().selection(), Some((0.25, 0.5)));
+    assert_eq!(
+        fixture.app().selection(),
+        Some((Seconds(0.25), Seconds(0.5)))
+    );
 
     fixture.file_item("新規プロジェクト");
     assert!(!fixture.has_label(CONFIRM));
@@ -2259,7 +2265,7 @@ fn s12_the_view_settings_are_saved_and_restored_after_new_project() {
     fixture.load(&long);
     fixture.calibrate_default(Some(1000.0));
     fixture.click_button("拡大");
-    fixture.harness.state_mut().set_view_start(12.5);
+    fixture.harness.state_mut().set_view_start(Seconds(12.5));
     fixture.harness.run();
     fixture.click_label("表示");
     fixture.click_label("インスペクター");
@@ -2273,7 +2279,7 @@ fn s12_the_view_settings_are_saved_and_restored_after_new_project() {
     fixture.open_dir(&song);
     let view = fixture.app().view_settings();
     assert_eq!(view.pixels_per_second, 200.0);
-    assert_eq!(view.view_start, 12.5);
+    assert_eq!(view.view_start, Seconds(12.5));
     assert!(!view.panels.inspector);
     assert_eq!(view.track_list_width, 300.0);
 }
@@ -2286,7 +2292,7 @@ fn s42_new_project_restores_the_default_view_settings() {
     fixture.calibrate_default(Some(1000.0));
     fixture.click_button("拡大");
     fixture.click_button("拡大");
-    fixture.harness.state_mut().set_view_start(3.0);
+    fixture.harness.state_mut().set_view_start(Seconds(3.0));
     fixture.harness.run();
     let handle = must(fixture.app().layout().resize_handle, "resize_handle").center();
     fixture.drag(handle, handle + vec2(100.0, 0.0));
@@ -2300,14 +2306,14 @@ fn s42_new_project_restores_the_default_view_settings() {
     fixture.save_as("custom");
     let before = fixture.app().view_settings();
     assert_eq!(before.pixels_per_second, 400.0);
-    assert_eq!(before.view_start, 3.0);
+    assert_eq!(before.view_start, Seconds(3.0));
     assert_eq!(before.track_list_width, 300.0);
     assert_eq!(before.inspector_width, 400.0);
 
     fixture.file_item("新規プロジェクト");
     let view = fixture.app().view_settings();
     assert_eq!(view.pixels_per_second, 100.0);
-    assert_eq!(view.view_start, 0.0);
+    assert_eq!(view.view_start, Seconds(0.0));
     assert_eq!(view.track_list_width, 200.0);
     assert_eq!(view.inspector_width, 280.0);
     assert_eq!(
@@ -2372,8 +2378,8 @@ fn s28_c_the_view_settings_are_clamped_at_both_edges() {
         ("inspector_width", "200", |v| v.inspector_width, 200.0),
         ("inspector_width", "480", |v| v.inspector_width, 480.0),
         ("inspector_width", "481", |v| v.inspector_width, 480.0),
-        ("view_start", "-0.5", |v| v.view_start, 0.0),
-        ("view_start", "0", |v| v.view_start, 0.0),
+        ("view_start", "-0.5", |v| v.view_start.0, 0.0),
+        ("view_start", "0", |v| v.view_start.0, 0.0),
         (
             "pixels_per_second",
             "65536",
@@ -2473,9 +2479,9 @@ fn s28b_the_track_settings_are_clamped_at_both_edges_without_the_lost_history_me
         match expected {
             Field::Volume(v) => assert_eq!(opened.volume_db, v, "{key} = {value}"),
             Field::Pan(v) => assert_eq!(opened.pan, v, "{key} = {value}"),
-            Field::FadeIn(v) => assert_eq!(opened.fade_in, v, "{key} = {value}"),
-            Field::FadeOut(v) => assert_eq!(opened.fade_out, v, "{key} = {value}"),
-            Field::Offset(v) => assert_eq!(opened.offset, v, "{key} = {value}"),
+            Field::FadeIn(v) => assert_eq!(opened.fade_in.0, v, "{key} = {value}"),
+            Field::FadeOut(v) => assert_eq!(opened.fade_out.0, v, "{key} = {value}"),
+            Field::Offset(v) => assert_eq!(opened.offset.0, v, "{key} = {value}"),
         }
     }
 }
@@ -2686,7 +2692,7 @@ fn s28d_the_source_list_values_have_exact_edges() {
                 .cloned();
             let source = source.expect("ソースが登録されている");
             assert_eq!(
-                (source.sample_rate, source.channels, source.frames),
+                (source.sample_rate, source.channels, source.frames.0),
                 (48000, 1, 48000),
                 "{key} = {value}: ファイルから用意した値"
             );
@@ -2696,7 +2702,7 @@ fn s28d_the_source_list_values_have_exact_edges() {
                 } else {
                     172800000
                 };
-                assert_eq!(fixture.track_at(0).offset, expected, "{key} = {value}");
+                assert_eq!(fixture.track_at(0).offset.0, expected, "{key} = {value}");
             }
         } else {
             assert_eq!(

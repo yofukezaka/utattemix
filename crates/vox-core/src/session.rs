@@ -17,7 +17,8 @@ use vox_io::{
     Decoder, DefaultDecoder, FileOps, LoadEnv, LoadError, LoadObserver, LoadRequest, RealFileOps,
 };
 use vox_model::{
-    Document, SourceHash, TrackId, TrackRole, ViewSettings, track_name_from_file_name,
+    Document, Seconds, SourceFrame, SourceHash, TrackId, TrackRole, TrackTimebase, ViewSettings,
+    track_name_from_file_name,
 };
 
 use crate::audio_settings::{AudioSettings, BufferChoice, DeviceChoice, RateChoice};
@@ -299,17 +300,19 @@ impl Session {
     /// プロジェクトの長さ (秒)。 表示と再生に使う版 (`document`) の各トラックの終端の出力時刻
     /// (トラックのフレーム数 + 開始位置補正) ÷ トラックのサンプルレートの最大値。 最大値が 0 未満なら 0。
     /// トラックがなければ 0。
-    pub fn project_seconds(&self) -> f64 {
+    pub fn project_seconds(&self) -> Seconds {
         self.document()
             .tracks()
             .iter()
             .filter_map(|track| {
                 let source = self.registry.get(&track.source)?;
-                // 64 bit 整数の和が桁あふれしないよう 128 bit で足してから、浮動小数点数にする
-                let end = i128::from(source.frames) + i128::from(track.offset);
-                Some(end as f64 / f64::from(source.sample_rate))
+                // 64 bit 整数の和が桁あふれしないよう、`seconds_at_source` が 128 bit で足してから浮動小数点数にする
+                Some(
+                    TrackTimebase::new(source.sample_rate, track.offset)
+                        .seconds_at_source(SourceFrame(source.frames.0)),
+                )
             })
-            .fold(0.0, f64::max)
+            .fold(Seconds(0.0), Seconds::max)
     }
 
     /// 最後に commit した版 (仮の版を含めない)。 保存・自動保存・未保存の変更の判定はこの版を対象にする。
@@ -780,7 +783,7 @@ impl Session {
     }
 
     /// 再生位置を秒で指定して動かす。
-    pub fn seek(&mut self, seconds: f64) {
+    pub fn seek(&mut self, seconds: Seconds) {
         self.playback.seek_seconds(seconds);
     }
 
@@ -789,7 +792,7 @@ impl Session {
     }
 
     /// 範囲選択 (秒)。 範囲指定再生に使う。 なければ `None`。
-    pub fn set_selection(&mut self, selection: Option<(f64, f64)>) {
+    pub fn set_selection(&mut self, selection: Option<(Seconds, Seconds)>) {
         self.playback.set_selection(selection);
     }
 
@@ -799,8 +802,8 @@ impl Session {
     }
 
     /// 再生位置 (秒)。
-    pub fn playhead_seconds(&self) -> f64 {
-        self.playback.playhead_frames() as f64 / f64::from(self.playback.output_rate())
+    pub fn playhead_seconds(&self) -> Seconds {
+        Seconds(self.playback.playhead_frames() as f64 / f64::from(self.playback.output_rate()))
     }
 
     pub fn is_playing(&self) -> bool {

@@ -6,6 +6,7 @@
 use std::ops::{Range, RangeInclusive};
 
 use vox_io::{Flow, LoadObserver, Stage};
+use vox_model::{FrameCount, Seconds};
 
 /// 作る最小の段。 ブロックは 2^8 = 256 サンプル。
 const MIN_LEVEL: u32 = 8;
@@ -154,17 +155,17 @@ pub fn select_level(sample_rate: u32, pixels_per_second: f64, max_level: u32) ->
 /// 区間の終わりの時刻ちょうどのサンプルだけを含むブロックは含めない。
 /// 範囲は音源の長さ `frames` (フレーム数) で切り詰める。 含むものがなければ空の範囲。
 pub fn visible_range(
-    start_sec: f64,
+    start_sec: Seconds,
     width_px: f64,
     pixels_per_second: f64,
     sample_rate: u32,
-    frames: u64,
+    frames: FrameCount,
     source: PeakSource,
 ) -> Range<u64> {
     let rate = f64::from(sample_rate);
-    let end_sec = start_sec + width_px / pixels_per_second;
-    let first = ceil_sample(start_sec * rate, frames);
-    let end = ceil_sample(end_sec * rate, frames).max(first);
+    let end_sec = start_sec.0 + width_px / pixels_per_second;
+    let first = ceil_sample(start_sec.0 * rate, frames.0);
+    let end = ceil_sample(end_sec * rate, frames.0).max(first);
     if first >= end {
         return first..first;
     }

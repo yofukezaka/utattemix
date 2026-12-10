@@ -4,7 +4,10 @@
 //! 入力 (ホイール・押す・動かす・離す) は egui の型を持たずに状態を変え、描画は状態を読むだけにする。
 
 use eframe::egui::{self, Color32, Pos2, Rect, Shape, Stroke, vec2};
-use vox_core::{PeakSource, Source, TrackId, WaveformPeaks, select_level, visible_range};
+use vox_core::{
+    FrameOffset, PeakSource, Seconds, Source, SourceFrame, TrackId, TrackTimebase, WaveformPeaks,
+    select_level, visible_range,
+};
 
 use crate::interaction::{
     DragTracker, Gesture, Surface, TimeSelection, TimelineEdit, resolve_gesture,
@@ -81,7 +84,7 @@ enum PressTarget {
     },
     /// スクロールバーのつまみ。 押した時点の表示開始時刻を持つ。
     Thumb {
-        start_sec: f64,
+        start_sec: Seconds,
     },
     /// スクロールバーのつまみの外 (溝)。
     Groove,
@@ -116,7 +119,7 @@ pub struct TimelineState {
     pub viewport: Viewport,
     pub vertical_scroll: f64,
     pub view_height: f64,
-    pub playhead: f64,
+    pub playhead: Seconds,
     pub selection: Option<TimeSelection>,
     wheel: WheelAccumulator,
     press: Option<Press>,
@@ -128,7 +131,7 @@ impl TimelineState {
             viewport: Viewport::new(0.0),
             vertical_scroll: 0.0,
             view_height: 0.0,
-            playhead: 0.0,
+            playhead: Seconds(0.0),
             selection: None,
             wheel: WheelAccumulator::new(),
             press: None,
@@ -141,7 +144,7 @@ impl TimelineState {
         width: f64,
         view_height: f64,
         lanes: usize,
-        project_len_sec: f64,
+        project_len_sec: Seconds,
     ) {
         self.viewport.width_px = width;
         self.view_height = view_height;
@@ -149,12 +152,12 @@ impl TimelineState {
     }
 
     /// 表示開始時刻と縦スクロール量の不変条件をかける。
-    pub fn clamp(&mut self, lanes: usize, project_len_sec: f64) {
+    pub fn clamp(&mut self, lanes: usize, project_len_sec: Seconds) {
         self.viewport.clamp(project_len_sec);
         self.vertical_scroll = vertical_scroll_clamp(self.vertical_scroll, lanes, self.view_height);
     }
 
-    pub fn apply_toolbar(&mut self, action: ToolbarAction, project_len_sec: f64) {
+    pub fn apply_toolbar(&mut self, action: ToolbarAction, project_len_sec: Seconds) {
         match action {
             ToolbarAction::ZoomIn => self.viewport.zoom_in(project_len_sec),
             ToolbarAction::ZoomOut => self.viewport.zoom_out(project_len_sec),
@@ -170,7 +173,7 @@ impl TimelineState {
         delta: WheelDelta,
         pointer_x: Option<f64>,
         lanes: usize,
-        project_len_sec: f64,
+        project_len_sec: Seconds,
     ) {
         let notches = self.wheel.feed(modifiers, delta);
         if notches == 0 {
@@ -201,7 +204,7 @@ impl TimelineState {
         rects: &TimelineRects,
         pos: Pos2,
         track_ids: &[TrackId],
-        project_len_sec: f64,
+        project_len_sec: Seconds,
     ) {
         let x = f64::from(pos.x - rects.timeline.left());
         let target = if rects.ruler.contains(pos) {
@@ -240,7 +243,7 @@ impl TimelineState {
     /// 押したまま動いた。 つまみの上で押した操作は、ドラッグになった時点からつまみのドラッグにする。
     /// トラックのレーンの上で押した操作は、ドラッグになった時点から、押した位置からの移動量を返す
     /// (呼び出し側が開始位置補正に写す)。
-    pub fn on_move(&mut self, x: f64, project_len_sec: f64) -> Option<LaneDrag> {
+    pub fn on_move(&mut self, x: f64, project_len_sec: Seconds) -> Option<LaneDrag> {
         let press = self.press.as_mut()?;
         press.tracker.move_to(x);
         if !press.tracker.is_dragging() {
@@ -263,7 +266,7 @@ impl TimelineState {
 
     /// 離した。 押していなければ何もしない。 範囲選択を変えた・再生位置を動かした操作を返す
     /// (呼び出し側が、再生の制御 (セッション) に写す)。
-    pub fn on_release(&mut self, x: f64, project_len_sec: f64) -> TimelineEdit {
+    pub fn on_release(&mut self, x: f64, project_len_sec: Seconds) -> TimelineEdit {
         let Some(mut press) = self.press.take() else {
             return TimelineEdit::None;
         };
@@ -314,7 +317,7 @@ impl TimelineState {
 pub struct LaneSource<'a> {
     pub source: &'a Source,
     /// トラックの開始位置補正 (ソースのサンプルレートでのサンプル数)。 サンプル k は出力時刻 (k + offset) ÷ レート。
-    pub offset: i64,
+    pub offset: FrameOffset,
     pub samples: &'a [f32],
     pub peaks: &'a WaveformPeaks,
 }
@@ -330,16 +333,15 @@ pub struct Column {
 /// チャンネル `channel` の、表示範囲の波形の縦線。 描く範囲のブロック (またはサンプル) だけを読む。
 pub fn waveform_columns(vp: &Viewport, lane: &LaneSource<'_>, channel: usize) -> Vec<Column> {
     let source = lane.source;
-    let rate = f64::from(source.sample_rate);
     let channels = usize::from(source.channels);
     let max_level = *lane.peaks.levels().end();
     let kind = select_level(source.sample_rate, vp.pixels_per_second, max_level);
     // サンプル k は出力時刻 (k + offset) ÷ レート。 表示範囲のサンプルは、表示開始時刻を offset ÷ レートだけ
     // 前にした範囲として求める
-    let offset = i128::from(lane.offset);
-    let frame_time = |frame: u64| (i128::from(frame) + offset) as f64 / rate;
+    let timebase = TrackTimebase::new(source.sample_rate, lane.offset);
+    let frame_time = |frame: u64| timebase.seconds_at_source(SourceFrame(frame));
     let range = visible_range(
-        vp.start_sec - lane.offset as f64 / rate,
+        Seconds(vp.start_sec.0 - timebase.offset_seconds().0),
         vp.width_px,
         vp.pixels_per_second,
         source.sample_rate,
@@ -392,7 +394,7 @@ pub fn paint(
     ui: &egui::Ui,
     rects: &TimelineRects,
     state: &TimelineState,
-    project_len_sec: f64,
+    project_len_sec: Seconds,
     lanes: &[Option<LaneSource<'_>>],
     notes: &[Option<String>],
     lane_tops: &mut Vec<f32>,

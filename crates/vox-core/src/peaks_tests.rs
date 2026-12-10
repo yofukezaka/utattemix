@@ -3,6 +3,7 @@
 use std::sync::Mutex;
 
 use vox_io::{Flow, LoadObserver, Stage};
+use vox_model::{FrameCount, Seconds};
 
 use crate::peaks::{PeakSource, WaveformPeaks, select_level, visible_range};
 
@@ -199,7 +200,14 @@ fn w4_blocks_read_do_not_depend_on_track_length() {
     ] {
         let source = select_level(48000, 100.0, max_level);
         assert_eq!(source, PeakSource::Level(8));
-        let range = visible_range(0.0, 1000.0, 100.0, 48000, frames, source);
+        let range = visible_range(
+            Seconds(0.0),
+            1000.0,
+            100.0,
+            48000,
+            FrameCount(frames),
+            source,
+        );
         assert_eq!(range, 0..1875);
     }
 }
@@ -208,31 +216,31 @@ fn w4_blocks_read_do_not_depend_on_track_length() {
 fn w4_end_boundary_is_half_open() {
     // 終わりの時刻 10.0 ちょうどのサンプル 480000 だけを含むブロック 1875 は読まない
     let exact = visible_range(
-        0.0,
+        Seconds(0.0),
         1000.0,
         100.0,
         48000,
-        FRAMES_1_MIN,
+        FrameCount(FRAMES_1_MIN),
         PeakSource::Level(8),
     );
     assert_eq!(exact, 0..1875);
     // 終わりが 10.00001 秒 (サンプル 480000.48) なら、サンプル 480000 を含むのでブロック 1875 も読む
     let over = visible_range(
-        0.0,
+        Seconds(0.0),
         1000.001,
         100.0,
         48000,
-        FRAMES_1_MIN,
+        FrameCount(FRAMES_1_MIN),
         PeakSource::Level(8),
     );
     assert_eq!(over, 0..1876);
     // 終わりが 9.99999 秒なら最後のサンプルは 479999 で、ブロック 1874 まで
     let under = visible_range(
-        0.0,
+        Seconds(0.0),
         999.999,
         100.0,
         48000,
-        FRAMES_1_MIN,
+        FrameCount(FRAMES_1_MIN),
         PeakSource::Level(8),
     );
     assert_eq!(under, 0..1875);
@@ -242,30 +250,30 @@ fn w4_end_boundary_is_half_open() {
 fn w4_start_boundary_is_inclusive() {
     // 開始 255/48000 秒の最初のサンプルは 255 (ブロック 0)、256/48000 秒なら 256 (ブロック 1)
     let in_block_0 = visible_range(
-        255.0 / 48000.0,
+        Seconds(255.0 / 48000.0),
         1000.0,
         100.0,
         48000,
-        FRAMES_1_MIN,
+        FrameCount(FRAMES_1_MIN),
         PeakSource::Level(8),
     );
     assert_eq!(in_block_0.start, 0);
     let in_block_1 = visible_range(
-        256.0 / 48000.0,
+        Seconds(256.0 / 48000.0),
         1000.0,
         100.0,
         48000,
-        FRAMES_1_MIN,
+        FrameCount(FRAMES_1_MIN),
         PeakSource::Level(8),
     );
     assert_eq!(in_block_1.start, 1);
     // 開始が 255.5/48000 秒なら最初のサンプルは 256 (ブロック 1)
     let between = visible_range(
-        255.5 / 48000.0,
+        Seconds(255.5 / 48000.0),
         1000.0,
         100.0,
         48000,
-        FRAMES_1_MIN,
+        FrameCount(FRAMES_1_MIN),
         PeakSource::Level(8),
     );
     assert_eq!(between.start, 1);
@@ -274,7 +282,14 @@ fn w4_start_boundary_is_inclusive() {
 #[test]
 fn w4_float_rounding_does_not_shift_the_first_sample() {
     // 0.1 × 48000 は浮動小数点で 4800.000000000001 になるが、最初のサンプルは 4800
-    let range = visible_range(0.1, 1.0, 1.0, 48000, FRAMES_1_MIN, PeakSource::Samples);
+    let range = visible_range(
+        Seconds(0.1),
+        1.0,
+        1.0,
+        48000,
+        FrameCount(FRAMES_1_MIN),
+        PeakSource::Samples,
+    );
     assert_eq!(range.start, 4800);
     assert_eq!(range.end, 52800);
 }
@@ -287,7 +302,7 @@ fn w5_zoomed_out_reads_few_blocks() {
     ] {
         let source = select_level(48000, 0.5, max_level);
         assert_eq!(source, PeakSource::Level(16));
-        let range = visible_range(0.0, 1000.0, 0.5, 48000, frames, source);
+        let range = visible_range(Seconds(0.0), 1000.0, 0.5, 48000, FrameCount(frames), source);
         let count = range.end - range.start;
         assert!(count <= upper, "{count} <= {upper}");
         assert!(count <= 2002, "{count} <= 2002");
@@ -300,7 +315,14 @@ fn w6_samples_read_when_zoomed_in_far() {
     // 拡大率 65536 は s = 48000 ÷ 65536 < 256 なのでサンプルを直接読む
     let source = select_level(48000, 65536.0, MAX_LEVEL_10_MIN);
     assert_eq!(source, PeakSource::Samples);
-    let range = visible_range(300.0, 1000.0, 65536.0, 48000, FRAMES_10_MIN, source);
+    let range = visible_range(
+        Seconds(300.0),
+        1000.0,
+        65536.0,
+        48000,
+        FrameCount(FRAMES_10_MIN),
+        source,
+    );
     let count = range.end - range.start;
     assert!((733..=734).contains(&count), "{count}");
     assert_eq!(range.start, 14_400_000);
@@ -320,21 +342,63 @@ fn w7_level_is_capped_for_a_short_track() {
 #[test]
 fn w7_visible_range_is_clamped_to_the_track() {
     // 表示範囲が音源の終わりを越えても、存在するブロックだけを返す (1000 フレーム = ブロック 0〜3)
-    let range = visible_range(0.0, 1000.0, 0.5, 48000, 1000, PeakSource::Level(8));
+    let range = visible_range(
+        Seconds(0.0),
+        1000.0,
+        0.5,
+        48000,
+        FrameCount(1000),
+        PeakSource::Level(8),
+    );
     assert_eq!(range, 0..4);
-    let samples = visible_range(0.0, 1000.0, 0.5, 48000, 1000, PeakSource::Samples);
+    let samples = visible_range(
+        Seconds(0.0),
+        1000.0,
+        0.5,
+        48000,
+        FrameCount(1000),
+        PeakSource::Samples,
+    );
     assert_eq!(samples, 0..1000);
     // 表示範囲が音源の後ろだけなら空
-    let beyond = visible_range(10.0, 1000.0, 100.0, 48000, 1000, PeakSource::Level(8));
+    let beyond = visible_range(
+        Seconds(10.0),
+        1000.0,
+        100.0,
+        48000,
+        FrameCount(1000),
+        PeakSource::Level(8),
+    );
     assert!(beyond.is_empty());
     // 負の開始時刻は 0 から数える。 [-1.0, 1.0) 秒は 0 秒以上のサンプルすべて
-    let negative = visible_range(-1.0, 200.0, 100.0, 48000, 1000, PeakSource::Samples);
+    let negative = visible_range(
+        Seconds(-1.0),
+        200.0,
+        100.0,
+        48000,
+        FrameCount(1000),
+        PeakSource::Samples,
+    );
     assert_eq!(negative, 0..1000);
     // [-1.0, 0.0) 秒はサンプルを含まないので空
-    let before = visible_range(-1.0, 100.0, 100.0, 48000, 1000, PeakSource::Samples);
+    let before = visible_range(
+        Seconds(-1.0),
+        100.0,
+        100.0,
+        48000,
+        FrameCount(1000),
+        PeakSource::Samples,
+    );
     assert!(before.is_empty());
     // 幅が 0 なら空
-    let zero = visible_range(0.0, 0.0, 100.0, 48000, 1000, PeakSource::Level(8));
+    let zero = visible_range(
+        Seconds(0.0),
+        0.0,
+        100.0,
+        48000,
+        FrameCount(1000),
+        PeakSource::Level(8),
+    );
     assert!(zero.is_empty());
 }
 

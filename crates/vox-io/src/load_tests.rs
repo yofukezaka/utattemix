@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use vox_model::{Source, SourceHash};
+use vox_model::{FrameCount, Source, SourceHash};
 
 use crate::cache::PcmMap;
 use crate::decode::{AudioFormat, DecodeSink, Decoder, DefaultDecoder, ReadSeek};
@@ -522,12 +522,12 @@ fn l14_loaded_file_is_written_to_pcm_dir_with_the_documented_bytes() {
     assert_eq!(loaded.info.path, path);
     assert_eq!(loaded.info.sample_rate, 44100);
     assert_eq!(loaded.info.channels, 1);
-    assert_eq!(loaded.info.frames, 4);
+    assert_eq!(loaded.info.frames, FrameCount(4));
     assert!(loaded.decoded);
     assert_eq!(loaded.pcm.samples(), L1_EXPECTED);
     assert_eq!(loaded.pcm.sample_rate(), 44100);
     assert_eq!(loaded.pcm.channels(), 1);
-    assert_eq!(loaded.pcm.frames(), 4);
+    assert_eq!(loaded.pcm.frames(), FrameCount(4));
 }
 
 #[test]
@@ -544,7 +544,7 @@ fn l14_header_frame_count_is_patched_after_decoding_many_chunks() {
     assert_eq!(cache.len(), 32 + 10_000 * 4);
     // フレーム数 10000 = 0x2710 (u64 のリトルエンディアン)
     assert_eq!(&cache[16..24], &[0x10, 0x27, 0, 0, 0, 0, 0, 0]);
-    assert_eq!(loaded.info.frames, 10_000);
+    assert_eq!(loaded.info.frames, FrameCount(10_000));
     assert_eq!(loaded.pcm.samples().len(), 10_000);
     // 16 bit の 1999 は 1999 ÷ 32768
     assert_eq!(loaded.pcm.samples()[1999], 0.061004638671875);
@@ -563,7 +563,7 @@ fn stereo_samples_are_interleaved_and_the_frame_count_is_per_channel() {
     let loaded = expect_loaded(load(&fx, &path, &real_env()));
 
     assert_eq!(loaded.info.channels, 2);
-    assert_eq!(loaded.info.frames, 2);
+    assert_eq!(loaded.info.frames, FrameCount(2));
     assert_eq!(loaded.pcm.samples(), [0.5, -0.5, 0.25, 0.0]);
     assert_eq!(fx.read_pcm(&blake3_hex(&bytes)).len(), 32 + 2 * 2 * 4);
 }
@@ -734,7 +734,10 @@ fn l19_zero_frames_is_decode_failed_and_one_frame_loads() {
     assert!(!fx.pcm_files().iter().any(|n| n.ends_with(".pcm")));
 
     let one = fx.write("one.wav", &wav(fmt_plain(1, 1, 8000, 16), le_i16(&[1])));
-    assert_eq!(expect_loaded(load(&fx, &one, &real_env())).info.frames, 1);
+    assert_eq!(
+        expect_loaded(load(&fx, &one, &real_env())).info.frames,
+        FrameCount(1)
+    );
 }
 
 #[test]
@@ -1326,7 +1329,7 @@ fn l27_valid_existing_pcm_files_are_used_with_their_header_values() {
         assert!(!loaded.decoded, "{label}");
         assert_eq!(loaded.info.sample_rate, sample_rate, "{label}");
         assert_eq!(loaded.info.channels, channels, "{label}");
-        assert_eq!(loaded.info.frames, frames, "{label}");
+        assert_eq!(loaded.info.frames, FrameCount(frames), "{label}");
         assert_eq!(fx.read_pcm(&hash), existing, "{label}");
     }
 }
@@ -1375,7 +1378,7 @@ fn l18_a_rename_failure_with_a_valid_existing_pcm_uses_the_existing_one() {
     assert!(fx.tmp_files().is_empty());
     assert_eq!(fx.read_pcm(&hash), placed);
     assert_eq!(loaded.pcm.samples(), [0.25]);
-    assert_eq!(loaded.info.frames, 1);
+    assert_eq!(loaded.info.frames, FrameCount(1));
     assert_eq!(fs.rename_calls.load(Ordering::SeqCst), 1);
 }
 

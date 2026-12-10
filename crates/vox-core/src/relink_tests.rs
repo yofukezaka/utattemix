@@ -19,7 +19,9 @@ use crate::project_tests::{
     rewrite_json,
 };
 use crate::test_support::{WAIT_LIMIT, l1_wav, load_and_wait, wav_pcm16};
-use crate::{Command, JobId, JobKind, MissingKind, RateChoice, SessionEvent, TrackId, TrackRole};
+use crate::{
+    Command, JobId, JobKind, MissingKind, RateChoice, Seconds, SessionEvent, TrackId, TrackRole,
+};
 
 // ---- 治具 ----
 
@@ -116,7 +118,7 @@ fn relink_completed(hash: SourceHash, path: &std::path::Path) -> SessionEvent {
 /// 再生を先頭から始めて、出力の左の `frames` フレームを読む。
 fn play_from_start_and_read_left(rig: &mut Rig, frames: usize) -> Vec<f32> {
     rig.session.stop();
-    rig.session.seek(0.0);
+    rig.session.seek(Seconds(0.0));
     rig.session.play();
     rig.session.wait_audio_idle();
     rig.read(frames).0

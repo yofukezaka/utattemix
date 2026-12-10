@@ -1,5 +1,7 @@
 //! プロジェクトに保存する表示設定。 Undo/Redo の対象ではない。
 
+use crate::time::Seconds;
+
 /// 拡大率 (1 秒あたりのピクセル数) の下限。
 pub const PIXELS_PER_SECOND_MIN: f64 = 0.5;
 /// 拡大率の上限。
@@ -41,7 +43,7 @@ pub struct ViewSettings {
     /// 拡大率 (1 秒あたりのピクセル数)。
     pub pixels_per_second: f64,
     /// 表示開始時刻 (秒)。 0 以上。
-    pub view_start: f64,
+    pub view_start: Seconds,
     pub panels: PanelVisibility,
     pub track_list_width: f64,
     pub inspector_width: f64,
@@ -51,7 +53,7 @@ impl Default for ViewSettings {
     fn default() -> Self {
         Self {
             pixels_per_second: 100.0,
-            view_start: 0.0,
+            view_start: Seconds(0.0),
             panels: PanelVisibility::default(),
             track_list_width: 200.0,
             inspector_width: 280.0,
@@ -66,7 +68,7 @@ impl ViewSettings {
             pixels_per_second: self
                 .pixels_per_second
                 .clamp(PIXELS_PER_SECOND_MIN, PIXELS_PER_SECOND_MAX),
-            view_start: self.view_start.max(0.0),
+            view_start: self.view_start.max(Seconds(0.0)),
             panels: self.panels,
             track_list_width: self
                 .track_list_width
@@ -86,7 +88,7 @@ mod tests {
     fn default_is_the_f003_and_f005_defaults() {
         let view = ViewSettings::default();
         assert_eq!(view.pixels_per_second, 100.0);
-        assert_eq!(view.view_start, 0.0);
+        assert_eq!(view.view_start, Seconds(0.0));
         assert_eq!(view.track_list_width, 200.0);
         assert_eq!(view.inspector_width, 280.0);
         assert_eq!(
@@ -123,10 +125,22 @@ mod tests {
 
     #[test]
     fn clamped_view_start_has_a_lower_edge_only() {
-        assert_eq!(with(|v| v.view_start = -0.5).view_start, 0.0);
-        assert_eq!(with(|v| v.view_start = 0.0).view_start, 0.0);
-        assert_eq!(with(|v| v.view_start = 36000.0).view_start, 36000.0);
-        assert_eq!(with(|v| v.view_start = 1.0e9).view_start, 1.0e9);
+        assert_eq!(
+            with(|v| v.view_start = Seconds(-0.5)).view_start,
+            Seconds(0.0)
+        );
+        assert_eq!(
+            with(|v| v.view_start = Seconds(0.0)).view_start,
+            Seconds(0.0)
+        );
+        assert_eq!(
+            with(|v| v.view_start = Seconds(36000.0)).view_start,
+            Seconds(36000.0)
+        );
+        assert_eq!(
+            with(|v| v.view_start = Seconds(1.0e9)).view_start,
+            Seconds(1.0e9)
+        );
     }
 
     #[test]

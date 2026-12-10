@@ -7,7 +7,7 @@ use eframe::egui::{
     UiBuilder, WidgetInfo, vec2,
 };
 use vox_core::{
-    Command, OFFSET_LIMIT_SECONDS, PAN_MAX, PAN_MIN, Session, Source, SourceHash, Track, TrackId,
+    Command, FrameOffset, PAN_MAX, PAN_MIN, Session, Source, SourceHash, Track, TrackId,
     VOLUME_DB_MAX, VOLUME_DB_MIN,
 };
 
@@ -35,10 +35,10 @@ pub fn display_text(field: Field, track: &Track, source: &Source) -> String {
     match field {
         Field::Name => track.name.clone(),
         Field::Volume => format_volume(track.volume_db),
-        Field::FadeIn => format_millis(saturating_i64(track.fade_in), rate),
-        Field::FadeOut => format_millis(saturating_i64(track.fade_out), rate),
-        Field::OffsetMillis => format_millis(track.offset, rate),
-        Field::OffsetSamples => track.offset.to_string(),
+        Field::FadeIn => format_millis(saturating_i64(track.fade_in.0), rate),
+        Field::FadeOut => format_millis(saturating_i64(track.fade_out.0), rate),
+        Field::OffsetMillis => format_millis(track.offset.0, rate),
+        Field::OffsetSamples => track.offset.0.to_string(),
     }
 }
 
@@ -47,8 +47,8 @@ pub fn display_text(field: Field, track: &Track, source: &Source) -> String {
 pub fn command_for(field: Field, text: &str, track: &Track, source: &Source) -> Option<Command> {
     let id = track.id;
     let rate = source.sample_rate;
-    let fade_max = saturating_i64(source.frames);
-    let offset_limit = OFFSET_LIMIT_SECONDS * i64::from(rate);
+    let fade_max = saturating_i64(source.frames.0);
+    let offset_limit = FrameOffset::limit(rate).0;
     match field {
         // 名前は文字列のまま渡す (空の名前は vox-core が拒否する)
         Field::Name => Some(Command::SetName {
@@ -69,11 +69,16 @@ pub fn command_for(field: Field, text: &str, track: &Track, source: &Source) -> 
         }),
         Field::OffsetMillis => parse_number(text).map(|value| Command::SetOffset {
             track: id,
-            samples: millis_to_samples_clamped(value, rate, -offset_limit, offset_limit),
+            samples: FrameOffset(millis_to_samples_clamped(
+                value,
+                rate,
+                -offset_limit,
+                offset_limit,
+            )),
         }),
         Field::OffsetSamples => parse_number(text).map(|value| Command::SetOffset {
             track: id,
-            samples: clamp_to_samples(value, -offset_limit, offset_limit),
+            samples: FrameOffset(clamp_to_samples(value, -offset_limit, offset_limit)),
         }),
     }
 }
@@ -625,7 +630,7 @@ fn draw_slider(
 mod tests {
     use std::path::PathBuf;
 
-    use vox_core::{SourceHash, TrackId, TrackRole};
+    use vox_core::{FrameCount, SourceHash, TrackId, TrackRole};
 
     use super::*;
 
@@ -639,12 +644,12 @@ mod tests {
             name: "sine".to_string(),
             volume_db: -6.0,
             pan: 0.0,
-            fade_in: 0,
-            fade_out: 0,
+            fade_in: FrameCount(0),
+            fade_out: FrameCount(0),
             mute: false,
             solo: false,
             visible: true,
-            offset: 0,
+            offset: FrameOffset(0),
         }
     }
 
@@ -654,7 +659,7 @@ mod tests {
             path: PathBuf::from("sine.wav"),
             sample_rate,
             channels: 1,
-            frames,
+            frames: FrameCount(frames),
         }
     }
 
@@ -720,9 +725,9 @@ mod tests {
     #[test]
     fn display_of_each_field() {
         let mut track = track();
-        track.fade_in = 4;
-        track.fade_out = 8;
-        track.offset = -441;
+        track.fade_in = FrameCount(4);
+        track.fade_out = FrameCount(8);
+        track.offset = FrameOffset(-441);
         let source = source(8000, 10);
         assert_eq!(display_text(Field::Name, &track, &source), "sine");
         assert_eq!(display_text(Field::Volume, &track, &source), "-6.0");
@@ -841,14 +846,14 @@ mod tests {
             command(Field::OffsetMillis, "10.000", 44100, 100),
             Command::SetOffset {
                 track: T1,
-                samples: 441
+                samples: FrameOffset(441)
             }
         );
         assert_eq!(
             command(Field::OffsetMillis, "-10.000", 44100, 100),
             Command::SetOffset {
                 track: T1,
-                samples: -441
+                samples: FrameOffset(-441)
             }
         );
         let huge = format!("1{}", "0".repeat(305));
@@ -856,7 +861,7 @@ mod tests {
             command(Field::OffsetMillis, &huge, 44100, 100),
             Command::SetOffset {
                 track: T1,
-                samples: 158_760_000
+                samples: FrameOffset(158_760_000)
             }
         );
         let negative = format!("-{}", "9".repeat(400));
@@ -864,7 +869,7 @@ mod tests {
             command(Field::OffsetMillis, &negative, 44100, 100),
             Command::SetOffset {
                 track: T1,
-                samples: -158_760_000
+                samples: FrameOffset(-158_760_000)
             }
         );
     }
@@ -884,7 +889,10 @@ mod tests {
         for (text, samples) in cases {
             assert_eq!(
                 command(Field::OffsetSamples, text, 44100, 100),
-                Command::SetOffset { track: T1, samples },
+                Command::SetOffset {
+                    track: T1,
+                    samples: FrameOffset(samples),
+                },
                 "{text}"
             );
         }

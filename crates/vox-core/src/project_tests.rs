@@ -20,8 +20,8 @@ use vox_io::{
 use crate::project_test_support::{Op, ScriptFs, stop_job_hook};
 use crate::test_support::{TempDir, WAIT_LIMIT, config, l1_wav, load_and_wait, wav_f32};
 use crate::{
-    Command, JobId, JobKind, Migrations, MissingKind, ObserverHook, PanelVisibility,
-    ProjectOpenFailure, RateChoice, SaveError, Session, SessionEvent, TrackId, TrackRole,
+    Command, FrameCount, JobId, JobKind, Migrations, MissingKind, ObserverHook, PanelVisibility,
+    ProjectOpenFailure, RateChoice, SaveError, Seconds, Session, SessionEvent, TrackId, TrackRole,
     ViewSettings,
 };
 
@@ -1007,7 +1007,7 @@ fn s12_the_view_settings_come_back_with_the_opened_project() {
     rig.add_track(&[0.25; 4]);
     let view = ViewSettings {
         pixels_per_second: 200.0,
-        view_start: 12.5,
+        view_start: Seconds(12.5),
         panels: PanelVisibility {
             inspector: false,
             ..PanelVisibility::default()
@@ -1486,7 +1486,7 @@ fn playing_rig(options: RigOptions) -> Rig {
     let document = (**rig.session.document()).clone();
     rig.session.reset_for_test(document);
     rig.save(&rig.dir("p1"));
-    rig.session.seek(0.5);
+    rig.session.seek(Seconds(0.5));
     rig.session.play();
     rig.session.wait_audio_idle();
     let (left, _) = rig.read(1024);
@@ -1899,7 +1899,7 @@ fn view_strategy() -> impl Strategy<Value = ViewSettings> {
     )
         .prop_map(|(pps, start, list, inspector, panels)| ViewSettings {
             pixels_per_second: pps,
-            view_start: start,
+            view_start: Seconds(start),
             panels: PanelVisibility {
                 toolbar: panels[0],
                 track_list: panels[1],
@@ -2007,7 +2007,7 @@ fn s28d_the_registry_values_come_from_the_file_not_from_project_json() {
     let source = rig.session.registry().get(&hash).expect("登録している");
     assert_eq!(source.sample_rate, 48000);
     assert_eq!(source.channels, 1);
-    assert_eq!(source.frames, 48000);
+    assert_eq!(source.frames, FrameCount(48000));
 }
 
 // ---- 差し替えで取り除くレンダリングキャッシュのエントリ: f010 の T6、T8、T9、T10 ----

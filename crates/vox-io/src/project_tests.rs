@@ -10,7 +10,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
 use vox_model::{
-    Document, PanelVisibility, Source, SourceHash, Track, TrackId, TrackRole, ViewSettings,
+    Document, FrameCount, FrameOffset, PanelVisibility, Seconds, Source, SourceHash, Track,
+    TrackId, TrackRole, ViewSettings,
 };
 
 use crate::fs_ops::{FileOps, RealFileOps};
@@ -36,7 +37,7 @@ fn source_aa() -> Source {
         path: PathBuf::from(r"C:\audio\vocal.wav"),
         sample_rate: 48000,
         channels: 1,
-        frames: 48000,
+        frames: FrameCount(48000),
     }
 }
 
@@ -46,7 +47,7 @@ fn source_bb() -> Source {
         path: PathBuf::from(r"C:\audio\karaoke.wav"),
         sample_rate: 44100,
         channels: 2,
-        frames: 441000,
+        frames: FrameCount(441000),
     }
 }
 
@@ -58,12 +59,12 @@ fn track(id: u64, source: u8, name: &str, volume_db: f64) -> Track {
         name: name.to_string(),
         volume_db,
         pan: 0.0,
-        fade_in: 0,
-        fade_out: 0,
+        fade_in: FrameCount(0),
+        fade_out: FrameCount(0),
         mute: false,
         solo: false,
         visible: true,
-        offset: 0,
+        offset: FrameOffset(0),
     }
 }
 
@@ -529,12 +530,12 @@ fn roundtrip_restores_the_document_every_version_the_current_position_and_the_vi
     let mut second = track(2, 0xbb, "karaoke", -12.5);
     second.role = TrackRole::Karaoke;
     second.pan = -0.25;
-    second.fade_in = 4410;
-    second.fade_out = 441000;
+    second.fade_in = FrameCount(4410);
+    second.fade_out = FrameCount(441000);
     second.mute = true;
     second.solo = true;
     second.visible = false;
-    second.offset = -44100;
+    second.offset = FrameOffset(-44100);
     let version = |volume: f64| {
         Document::from_parts(
             vec![
@@ -550,7 +551,7 @@ fn roundtrip_restores_the_document_every_version_the_current_position_and_the_vi
     };
     let view = ViewSettings {
         pixels_per_second: 250.5,
-        view_start: 12.25,
+        view_start: Seconds(12.25),
         panels: PanelVisibility {
             inspector: false,
             status: false,
@@ -630,21 +631,21 @@ fn roundtrip_restores_every_64_bit_float_bit_for_bit() {
     let document = Document::from_parts(tracks, TrackId(volumes.len() as u64 + 1));
     let view = ViewSettings {
         pixels_per_second: 100.00000000000001,
-        view_start: 0.1 + 0.2,
+        view_start: Seconds(0.1 + 0.2),
         track_list_width: 333.3333333333333,
         inspector_width: 480.0,
         ..ViewSettings::default()
     };
     let edges = ViewSettings {
         pixels_per_second: 65536.0,
-        view_start: 5e-324,
+        view_start: Seconds(5e-324),
         track_list_width: 120.0,
         inspector_width: 200.0,
         ..ViewSettings::default()
     };
     let low_edge = ViewSettings {
         pixels_per_second: 0.5,
-        view_start: 36000.0,
+        view_start: Seconds(36000.0),
         track_list_width: 480.0,
         inspector_width: 200.00000000000003,
         ..ViewSettings::default()
@@ -679,7 +680,7 @@ fn roundtrip_restores_every_64_bit_float_bit_for_bit() {
             v.pixels_per_second.to_bits(),
             view.pixels_per_second.to_bits()
         );
-        assert_eq!(v.view_start.to_bits(), view.view_start.to_bits());
+        assert_eq!(v.view_start.0.to_bits(), view.view_start.0.to_bits());
         assert_eq!(
             v.track_list_width.to_bits(),
             view.track_list_width.to_bits()
@@ -1563,7 +1564,7 @@ fn s28_c_the_view_values_are_clamped_at_both_edges() {
     }
     for (input, expected) in [(-0.5, 0.0), (0.0, 0.0), (36000.0, 36000.0)] {
         let view = view_after_editing("s28-c-start", "view_start", input);
-        assert_eq!(view.view_start, expected, "view_start {input}");
+        assert_eq!(view.view_start, Seconds(expected), "view_start {input}");
     }
     for (input, expected) in [
         (65536.0, 65536.0),
@@ -1675,7 +1676,7 @@ fn s28b_fade_in_is_clamped_to_zero_through_the_source_frames() {
         assert!(result.is_ok(), "{input}: {result:?}");
         let opened = result.unwrap();
         assert_eq!(
-            first_track(&opened).fade_in,
+            first_track(&opened).fade_in.0,
             expected,
             "フェードイン {input}"
         );
@@ -1697,7 +1698,7 @@ fn s28b_fade_out_is_clamped_to_zero_through_the_source_frames() {
         assert!(result.is_ok(), "{input}: {result:?}");
         let opened = result.unwrap();
         assert_eq!(
-            first_track(&opened).fade_out,
+            first_track(&opened).fade_out.0,
             expected,
             "フェードアウト {input}"
         );
@@ -1718,7 +1719,7 @@ fn s28b_offset_is_clamped_to_3600_seconds_of_the_source_rate() {
         assert!(result.is_ok(), "{input}: {result:?}");
         let opened = result.unwrap();
         assert_eq!(
-            first_track(&opened).offset,
+            first_track(&opened).offset.0,
             expected,
             "開始位置補正 {input}"
         );
@@ -1737,9 +1738,9 @@ fn s28b_the_offset_and_fade_limits_follow_the_track_source_not_a_fixed_rate() {
         v["document"]["tracks"][0]["fade_out"] = json!(10);
     });
     let t = first_track(&open_ok(&dir));
-    assert_eq!(t.offset, 28_800_000);
-    assert_eq!(t.fade_in, 10);
-    assert_eq!(t.fade_out, 10);
+    assert_eq!(t.offset.0, 28_800_000);
+    assert_eq!(t.fade_in.0, 10);
+    assert_eq!(t.fade_out.0, 10);
 }
 
 // ---- S28c: 不正な値の組み合わせ ----
@@ -2113,7 +2114,7 @@ fn s28d_f_an_offset_at_the_i64_edges_is_read_and_clamped_or_rejected() {
         "\"offset\": 0",
         "\"offset\": 9223372036854775807",
     );
-    assert_eq!(first_track(&open_ok(&dir)).offset, 172_800_000);
+    assert_eq!(first_track(&open_ok(&dir)).offset.0, 172_800_000);
 
     let (_tmp, dir) = saved("s28d-f-over", &[0.0], 0);
     replace_in_file(
@@ -2132,7 +2133,7 @@ fn s28d_g_an_offset_below_the_i64_minimum_is_rejected_and_the_minimum_is_clamped
         "\"offset\": 0",
         "\"offset\": -9223372036854775808",
     );
-    assert_eq!(first_track(&open_ok(&dir)).offset, -172_800_000);
+    assert_eq!(first_track(&open_ok(&dir)).offset.0, -172_800_000);
 
     let (_tmp, dir) = saved("s28d-g-under", &[0.0], 0);
     replace_in_file(
@@ -2339,10 +2340,10 @@ fn golden_stereo_track_with_a_negative_offset() -> (ProjectData, HistoryData) {
     let mut stereo = track(1, 0xbb, "karaoke", -12.5);
     stereo.role = TrackRole::Karaoke;
     stereo.pan = 0.25;
-    stereo.fade_in = 4410;
-    stereo.fade_out = 8820;
+    stereo.fade_in = FrameCount(4410);
+    stereo.fade_out = FrameCount(8820);
     stereo.mute = true;
-    stereo.offset = -48000;
+    stereo.offset = FrameOffset(-48000);
     golden_project(
         vec![source_bb()],
         Document::from_parts(vec![Arc::new(stereo)], TrackId(2)),
@@ -2371,7 +2372,7 @@ fn golden_extreme_floats() -> (ProjectData, HistoryData) {
     let (mut project, history) = golden_project(vec![source_aa()], document);
     project.view = ViewSettings {
         pixels_per_second: 100.0 / 3.0,
-        view_start: 5e-324,
+        view_start: Seconds(5e-324),
         panels: PanelVisibility {
             toolbar: false,
             track_list: true,
@@ -2764,13 +2765,13 @@ fn p5_i64_max_is_accepted_and_clamped() {
     );
     let opened =
         open_with_literal("p5-fade-in", "fade_in", "0", "9223372036854775807").expect("開ける");
-    assert_eq!(first_track(&opened).fade_in, 48000);
+    assert_eq!(first_track(&opened).fade_in.0, 48000);
     let opened =
         open_with_literal("p5-fade-out", "fade_out", "0", "9223372036854775807").expect("開ける");
-    assert_eq!(first_track(&opened).fade_out, 48000);
+    assert_eq!(first_track(&opened).fade_out.0, 48000);
     let opened =
         open_with_literal("p5-offset", "offset", "0", "9223372036854775807").expect("開ける");
-    assert_eq!(first_track(&opened).offset, 172_800_000);
+    assert_eq!(first_track(&opened).offset.0, 172_800_000);
 }
 
 #[test]
@@ -3008,9 +3009,9 @@ fn p15_a_broken_unreferenced_history_track_is_ignored_and_a_referenced_one_drops
 /// 表示設定に指数の形で書かれる大きな小数、`offset` に `i64` の最大・最小の値を持つ。
 fn golden_large_numbers() -> (ProjectData, HistoryData) {
     let mut largest_offset = track(1, 0xaa, "t", 0.0);
-    largest_offset.offset = i64::MAX;
+    largest_offset.offset = FrameOffset(i64::MAX);
     let mut smallest_offset = track(2, 0xaa, "t", 0.0);
-    smallest_offset.offset = i64::MIN;
+    smallest_offset.offset = FrameOffset(i64::MIN);
     let document = Document::from_parts(
         vec![Arc::new(largest_offset), Arc::new(smallest_offset)],
         TrackId(3),
@@ -3018,7 +3019,7 @@ fn golden_large_numbers() -> (ProjectData, HistoryData) {
     let (mut project, history) = golden_project(vec![source_aa()], document);
     project.view = ViewSettings {
         pixels_per_second: 65536.0,
-        view_start: f64::MAX,
+        view_start: Seconds(f64::MAX),
         panels: PanelVisibility::default(),
         track_list_width: 480.0,
         inspector_width: 480.0,
@@ -3102,8 +3103,8 @@ fn document_with_large(field: &str, value: u64) -> Document {
     let mut next_track_id = 2;
     match field {
         "id" => target.id = TrackId(value),
-        "fade_in" => target.fade_in = value,
-        "fade_out" => target.fade_out = value,
+        "fade_in" => target.fade_in = FrameCount(value),
+        "fade_out" => target.fade_out = FrameCount(value),
         "next_track_id" => next_track_id = value,
         _ => panic!("知らない項目: {field}"),
     }

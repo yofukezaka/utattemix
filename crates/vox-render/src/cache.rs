@@ -3,9 +3,9 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use vox_model::SourceHash;
+use vox_model::{SourceHash, SourceRange};
 
-use crate::segment::{ClipRange, Segment, SourceSamples};
+use crate::segment::{Segment, SourceSamples};
 
 /// レンダリング処理のバージョン。 変えるとキャッシュのキーが変わる。
 pub const ALGORITHM_VERSION: &str = "identity-1";
@@ -14,7 +14,7 @@ pub const ALGORITHM_VERSION: &str = "identity-1";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SegmentKey {
     pub source: SourceHash,
-    pub range: ClipRange,
+    pub range: SourceRange,
     pub algorithm: &'static str,
 }
 
@@ -34,7 +34,7 @@ impl RenderCache {
         &mut self,
         source: SourceHash,
         data: Arc<dyn SourceSamples>,
-        range: ClipRange,
+        range: SourceRange,
     ) -> Arc<Segment> {
         let key = SegmentKey {
             source,
@@ -70,7 +70,16 @@ impl RenderCache {
 
 #[cfg(test)]
 mod tests {
+    use vox_model::{FrameCount, SourceFrame};
+
     use super::*;
+
+    fn span(start: u64, end: u64) -> SourceRange {
+        SourceRange {
+            start: SourceFrame(start),
+            end: SourceFrame(end),
+        }
+    }
 
     struct VecSource {
         samples: Vec<f32>,
@@ -98,8 +107,8 @@ mod tests {
         fn sample_rate(&self) -> u32 {
             self.sample_rate
         }
-        fn frames(&self) -> u64 {
-            (self.samples.len() / self.channels as usize) as u64
+        fn frames(&self) -> FrameCount {
+            FrameCount((self.samples.len() / self.channels as usize) as u64)
         }
     }
 
@@ -118,7 +127,7 @@ mod tests {
     #[test]
     fn rd1_identity_render_is_bit_exact() {
         let mut cache = RenderCache::new();
-        let segment = cache.render(hash(1), rd1_source(), ClipRange { start: 0, end: 6 });
+        let segment = cache.render(hash(1), rd1_source(), span(0, 6));
         assert_eq!(
             bits(segment.samples()),
             vec![
@@ -130,7 +139,7 @@ mod tests {
                 0x0001_16C2
             ]
         );
-        assert_eq!(segment.frames(), 6);
+        assert_eq!(segment.frames(), FrameCount(6));
         assert_eq!(segment.channels(), 1);
         assert_eq!(segment.sample_rate(), 48000);
     }
@@ -140,7 +149,7 @@ mod tests {
         let source = rd1_source();
         let source_ptr = source.interleaved().as_ptr();
         let mut cache = RenderCache::new();
-        let segment = cache.render(hash(1), source, ClipRange { start: 0, end: 6 });
+        let segment = cache.render(hash(1), source, span(0, 6));
         assert_eq!(segment.samples().as_ptr(), source_ptr);
     }
 
@@ -149,9 +158,9 @@ mod tests {
         let source = rd1_source();
         let source_ptr = source.interleaved().as_ptr();
         let mut cache = RenderCache::new();
-        let segment = cache.render(hash(1), source, ClipRange { start: 2, end: 4 });
+        let segment = cache.render(hash(1), source, span(2, 4));
         assert_eq!(bits(segment.samples()), vec![0x3F00_0000, 0xBF80_0000]);
-        assert_eq!(segment.frames(), 2);
+        assert_eq!(segment.frames(), FrameCount(2));
         assert_eq!(segment.samples().as_ptr(), source_ptr.wrapping_add(2));
     }
 
@@ -163,27 +172,27 @@ mod tests {
             sample_rate: 44100,
         });
         let mut cache = RenderCache::new();
-        let segment = cache.render(hash(1), source, ClipRange { start: 1, end: 3 });
+        let segment = cache.render(hash(1), source, span(1, 3));
         assert_eq!(segment.samples(), &[3.0, 4.0, 5.0, 6.0]);
-        assert_eq!(segment.frames(), 2);
+        assert_eq!(segment.frames(), FrameCount(2));
         assert_eq!(segment.channels(), 2);
     }
 
     #[test]
     fn rd1_range_end_beyond_source_is_clamped() {
         let mut cache = RenderCache::new();
-        let segment = cache.render(hash(1), rd1_source(), ClipRange { start: 4, end: 7 });
-        assert_eq!(segment.frames(), 2);
+        let segment = cache.render(hash(1), rd1_source(), span(4, 7));
+        assert_eq!(segment.frames(), FrameCount(2));
         assert_eq!(bits(segment.samples()), vec![0x3FC0_0000, 0x0001_16C2]);
-        let empty = cache.render(hash(1), rd1_source(), ClipRange { start: 6, end: 6 });
-        assert_eq!(empty.frames(), 0);
+        let empty = cache.render(hash(1), rd1_source(), span(6, 6));
+        assert_eq!(empty.frames(), FrameCount(0));
         assert!(empty.samples().is_empty());
     }
 
     #[test]
     fn rd2_same_key_renders_once() {
         let mut cache = RenderCache::new();
-        let range = ClipRange { start: 0, end: 6 };
+        let range = span(0, 6);
         let first = cache.render(hash(1), rd1_source(), range);
         let second = cache.render(hash(1), rd1_source(), range);
         assert_eq!(cache.render_count(), 1);
@@ -193,13 +202,9 @@ mod tests {
     #[test]
     fn rd3_different_source_renders_again() {
         let mut cache = RenderCache::new();
-        let range = ClipRange { start: 0, end: 6 };
+        let range = span(0, 6);
         cache.render(hash(1), rd1_source(), range);
-        let other = cache.render(
-            hash(2),
-            VecSource::mono(vec![0.25]),
-            ClipRange { start: 0, end: 1 },
-        );
+        let other = cache.render(hash(2), VecSource::mono(vec![0.25]), span(0, 1));
         assert_eq!(cache.render_count(), 2);
         assert_eq!(bits(other.samples()), vec![0x3E80_0000]);
     }
@@ -207,10 +212,10 @@ mod tests {
     #[test]
     fn rd3_range_differing_by_one_frame_renders_again() {
         let mut cache = RenderCache::new();
-        cache.render(hash(1), rd1_source(), ClipRange { start: 0, end: 6 });
-        cache.render(hash(1), rd1_source(), ClipRange { start: 0, end: 5 });
+        cache.render(hash(1), rd1_source(), span(0, 6));
+        cache.render(hash(1), rd1_source(), span(0, 5));
         assert_eq!(cache.render_count(), 2);
-        cache.render(hash(1), rd1_source(), ClipRange { start: 1, end: 6 });
+        cache.render(hash(1), rd1_source(), span(1, 6));
         assert_eq!(cache.render_count(), 3);
     }
 
@@ -222,7 +227,7 @@ mod tests {
     #[test]
     fn t1_t2_kept_source_stays_and_dropped_source_goes() {
         let mut cache = RenderCache::new();
-        let range = ClipRange { start: 0, end: 6 };
+        let range = span(0, 6);
         let kept = cache.render(hash(1), rd1_source(), range);
         cache.render(hash(2), rd1_source(), range);
         assert_eq!(cache.render_count(), 2);
@@ -241,17 +246,17 @@ mod tests {
     fn t3_all_ranges_of_a_source_follow_the_source() {
         let mut cache = RenderCache::new();
         for source in [hash(1), hash(2)] {
-            cache.render(source, rd1_source(), ClipRange { start: 0, end: 6 });
-            cache.render(source, rd1_source(), ClipRange { start: 2, end: 4 });
+            cache.render(source, rd1_source(), span(0, 6));
+            cache.render(source, rd1_source(), span(2, 4));
         }
         assert_eq!(cache.render_count(), 4);
         cache.retain_sources(&HashSet::from([hash(2)]));
         assert_eq!(cache.cached_sources(), HashSet::from([hash(2)]));
-        cache.render(hash(2), rd1_source(), ClipRange { start: 0, end: 6 });
-        cache.render(hash(2), rd1_source(), ClipRange { start: 2, end: 4 });
+        cache.render(hash(2), rd1_source(), span(0, 6));
+        cache.render(hash(2), rd1_source(), span(2, 4));
         assert_eq!(cache.render_count(), 4);
-        cache.render(hash(1), rd1_source(), ClipRange { start: 0, end: 6 });
-        cache.render(hash(1), rd1_source(), ClipRange { start: 2, end: 4 });
+        cache.render(hash(1), rd1_source(), span(0, 6));
+        cache.render(hash(1), rd1_source(), span(2, 4));
         assert_eq!(cache.render_count(), 6);
     }
 
@@ -260,8 +265,8 @@ mod tests {
         let mut cache = RenderCache::new();
         cache.retain_sources(&HashSet::new()); // 空のキャッシュでも失敗しない
         assert_eq!(cache.cached_sources(), HashSet::new());
-        cache.render(hash(1), rd1_source(), ClipRange { start: 0, end: 6 });
-        cache.render(hash(2), rd1_source(), ClipRange { start: 0, end: 6 });
+        cache.render(hash(1), rd1_source(), span(0, 6));
+        cache.render(hash(2), rd1_source(), span(0, 6));
         assert_eq!(cache.cached_sources(), HashSet::from([hash(1), hash(2)]));
         cache.retain_sources(&HashSet::new());
         assert_eq!(cache.cached_sources(), HashSet::new());
@@ -270,8 +275,8 @@ mod tests {
     #[test]
     fn t5_retain_does_not_decrease_render_count() {
         let mut cache = RenderCache::new();
-        cache.render(hash(1), rd1_source(), ClipRange { start: 0, end: 6 });
-        cache.render(hash(2), rd1_source(), ClipRange { start: 0, end: 6 });
+        cache.render(hash(1), rd1_source(), span(0, 6));
+        cache.render(hash(2), rd1_source(), span(0, 6));
         assert_eq!(cache.render_count(), 2);
         cache.retain_sources(&HashSet::new());
         assert_eq!(cache.render_count(), 2);

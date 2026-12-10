@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use vox_model::TrackId;
+use vox_model::{FrameCount, FrameOffset, TrackId};
 
 /// エンジンが読むレンダリング済みのサンプル (セグメント)。
 ///
@@ -15,7 +15,7 @@ pub trait SegmentSamples: Send + Sync {
     /// サンプルレート (Hz)。
     fn sample_rate(&self) -> u32;
     /// フレーム数。
-    fn frames(&self) -> u64;
+    fn frames(&self) -> FrameCount;
 }
 
 /// トラックの設定から UI 側で求めた、ミキサーが使う係数。 オーディオコールバックは計算せずに読むだけ。
@@ -26,11 +26,11 @@ pub struct TrackMix {
     /// 右の係数。
     pub right_gain: f32,
     /// フェードインの長さ (トラックのサンプル数)。
-    pub fade_in: u64,
+    pub fade_in: FrameCount,
     /// フェードアウトの長さ (トラックのサンプル数)。
-    pub fade_out: u64,
+    pub fade_out: FrameCount,
     /// 開始位置補正 (トラックのサンプルレートのサンプル数。 正なら後ろへずらす)。
-    pub offset: i64,
+    pub offset: FrameOffset,
 }
 
 impl TrackMix {
@@ -38,9 +38,9 @@ impl TrackMix {
     pub const UNITY: TrackMix = TrackMix {
         left_gain: 1.0,
         right_gain: 1.0,
-        fade_in: 0,
-        fade_out: 0,
-        offset: 0,
+        fade_in: FrameCount(0),
+        fade_out: FrameCount(0),
+        offset: FrameOffset(0),
     };
 
     /// 設定から係数を求める。 係数は `f64` で求めて `f32` にする。
@@ -54,9 +54,9 @@ impl TrackMix {
         volume_db: f64,
         pan: f64,
         audible: bool,
-        fade_in: u64,
-        fade_out: u64,
-        offset: i64,
+        fade_in: FrameCount,
+        fade_out: FrameCount,
+        offset: FrameOffset,
     ) -> TrackMix {
         let (left_gain, right_gain) = if audible {
             let volume = 10.0_f64.powf(volume_db / 20.0);
@@ -107,26 +107,31 @@ impl<'a> TrackInput<'a> {
     pub(crate) fn of(track: &'a TrackPlayback) -> Option<Self> {
         let segment = &*track.segment;
         let channels = usize::from(segment.channels());
-        (1..=2)
-            .contains(&channels)
-            .then(|| Self::new(segment.interleaved(), channels, segment.frames(), track.mix))
+        (1..=2).contains(&channels).then(|| {
+            Self::new(
+                segment.interleaved(),
+                channels,
+                segment.frames().0,
+                track.mix,
+            )
+        })
     }
 
     /// トラックのサンプル `index` のフェードの係数 (どちらのフェードにも当たらなければ 1.0)。
     fn fade_factor(&self, index: u64) -> f32 {
         let mut factor = 1.0_f32;
-        if index < self.mix.fade_in {
-            factor *= (index as f64 / self.mix.fade_in as f64) as f32;
+        if index < self.mix.fade_in.0 {
+            factor *= (index as f64 / self.mix.fade_in.0 as f64) as f32;
         }
-        if self.mix.fade_out > 0 && index >= self.length.saturating_sub(self.mix.fade_out) {
+        if self.mix.fade_out.0 > 0 && index >= self.length.saturating_sub(self.mix.fade_out.0) {
             let remaining = self.length.saturating_sub(1).saturating_sub(index);
-            factor *= (remaining as f64 / self.mix.fade_out as f64) as f32;
+            factor *= (remaining as f64 / self.mix.fade_out.0 as f64) as f32;
         }
         factor
     }
 
     fn has_fade(&self) -> bool {
-        self.mix.fade_in > 0 || self.mix.fade_out > 0
+        self.mix.fade_in.0 > 0 || self.mix.fade_out.0 > 0
     }
 
     /// トラックのサンプル `index` (読める範囲の中) の (左, 右)。 フェードを掛け、音量・パンは掛けない。
@@ -150,7 +155,7 @@ impl<'a> TrackInput<'a> {
     /// 出力時刻のフレーム `time` がトラックのサンプルに当たるなら、その番号。
     /// 開始位置補正の前 (番号が負) と、読める範囲の後ろは `None`。
     pub(crate) fn index_at(&self, time: u64) -> Option<u64> {
-        let index = i64::try_from(time).ok()?.checked_sub(self.mix.offset)?;
+        let index = i64::try_from(time).ok()?.checked_sub(self.mix.offset.0)?;
         u64::try_from(index)
             .ok()
             .filter(|index| *index < self.valid_frames)
@@ -164,7 +169,7 @@ impl<'a> TrackInput<'a> {
         let Ok(first) = i64::try_from(first) else {
             return;
         };
-        let first_index = first.saturating_sub(self.mix.offset);
+        let first_index = first.saturating_sub(self.mix.offset.0);
         // 出力時刻のフレーム `first` から、トラックの先頭までのフレーム数 (補正の前の無音)。
         let skipped = usize::try_from(first_index.saturating_neg().max(0))
             .unwrap_or(usize::MAX)
@@ -208,7 +213,7 @@ impl TrackPlayback {
     /// (トラックのフレーム数 + 開始位置補正) を 0 で下に切り、出力のサンプルレートを掛けて整数で求め、
     /// トラックのサンプルレートで割った商を四捨五入する (小数部がちょうど 0.5 のときは 0 から遠い方に丸める)。
     pub fn end_frame(&self, output_rate: u32) -> u64 {
-        let end = i128::from(self.segment.frames()) + i128::from(self.mix.offset);
+        let end = i128::from(self.segment.frames().0) + i128::from(self.mix.offset.0);
         let end = u64::try_from(end.max(0)).unwrap_or(u64::MAX);
         scale_rounded(end, output_rate, self.segment.sample_rate())
     }
@@ -299,7 +304,7 @@ mod tests {
 
     fn shifted(offset: i64) -> TrackMix {
         TrackMix {
-            offset,
+            offset: FrameOffset(offset),
             ..TrackMix::UNITY
         }
     }
@@ -342,8 +347,8 @@ mod tests {
     fn fill_keeps_the_stereo_channels_apart_and_fades_by_track_sample() {
         let samples = [1.0_f32, -1.0, 1.0, -1.0, 1.0, -1.0];
         let mix = TrackMix {
-            fade_in: 2,
-            offset: 1,
+            fade_in: FrameCount(2),
+            offset: FrameOffset(1),
             ..TrackMix::UNITY
         };
         let input = TrackInput::new(&samples, 2, 3, mix);

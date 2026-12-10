@@ -7,10 +7,18 @@
 
 use crate::snapshot::{PlaybackSnapshot, TrackMix, TrackPlayback};
 use crate::test_support::{Rig, left, mono_track, numbered_track, right, track, with_mix};
+use vox_model::{FrameCount, FrameOffset};
 
 /// 音量・パンが既定でミュートでない係数に、フェードと開始位置補正を足したもの。
 fn mix(fade_in: u64, fade_out: u64, offset: i64) -> TrackMix {
-    TrackMix::new(0.0, 0.0, true, fade_in, fade_out, offset)
+    TrackMix::new(
+        0.0,
+        0.0,
+        true,
+        FrameCount(fade_in),
+        FrameCount(fade_out),
+        FrameOffset(offset),
+    )
 }
 
 /// 0 から `frames` フレームを再生して読み、(左, 右) を返す。
@@ -38,19 +46,36 @@ fn gain_only(gain: f32) -> TrackMix {
 
 #[test]
 fn track_mix_new_gives_unity_for_the_default_settings() {
-    assert_eq!(TrackMix::new(0.0, 0.0, true, 0, 0, 0), TrackMix::UNITY);
+    assert_eq!(
+        TrackMix::new(0.0, 0.0, true, FrameCount(0), FrameCount(0), FrameOffset(0)),
+        TrackMix::UNITY
+    );
     assert_eq!(TrackMix::UNITY.left_gain.to_bits(), 1.0_f32.to_bits());
     assert_eq!(TrackMix::UNITY.right_gain.to_bits(), 1.0_f32.to_bits());
 }
 
 #[test]
 fn track_mix_new_computes_the_volume_coefficient() {
-    let minus_60 = TrackMix::new(-60.0, 0.0, true, 0, 0, 0);
+    let minus_60 = TrackMix::new(
+        -60.0,
+        0.0,
+        true,
+        FrameCount(0),
+        FrameCount(0),
+        FrameOffset(0),
+    );
     assert!((f64::from(minus_60.left_gain) - 0.001).abs() <= 1e-9);
     assert_eq!(minus_60.left_gain, minus_60.right_gain);
-    let plus_6 = TrackMix::new(6.0, 0.0, true, 0, 0, 0);
+    let plus_6 = TrackMix::new(6.0, 0.0, true, FrameCount(0), FrameCount(0), FrameOffset(0));
     assert!((f64::from(plus_6.left_gain) - 1.99526231).abs() <= 1e-6);
-    let minus_6 = TrackMix::new(-6.0, 0.0, true, 0, 0, 0);
+    let minus_6 = TrackMix::new(
+        -6.0,
+        0.0,
+        true,
+        FrameCount(0),
+        FrameCount(0),
+        FrameOffset(0),
+    );
     assert!((f64::from(minus_6.right_gain) - 0.50118723).abs() <= 1e-6);
 }
 
@@ -64,7 +89,7 @@ fn track_mix_new_computes_the_pan_coefficients() {
         (-0.25, 1.0, 0.75),
     ];
     for (pan, expected_left, expected_right) in cases {
-        let mix = TrackMix::new(0.0, pan, true, 0, 0, 0);
+        let mix = TrackMix::new(0.0, pan, true, FrameCount(0), FrameCount(0), FrameOffset(0));
         assert_eq!(mix.left_gain.to_bits(), expected_left.to_bits(), "{pan}");
         assert_eq!(mix.right_gain.to_bits(), expected_right.to_bits(), "{pan}");
     }
@@ -72,18 +97,36 @@ fn track_mix_new_computes_the_pan_coefficients() {
 
 #[test]
 fn track_mix_new_silences_an_inaudible_track_and_keeps_the_other_fields() {
-    let inaudible = TrackMix::new(-6.0, 0.5, false, 7, 9, -3);
+    let inaudible = TrackMix::new(
+        -6.0,
+        0.5,
+        false,
+        FrameCount(7),
+        FrameCount(9),
+        FrameOffset(-3),
+    );
     assert_eq!(inaudible.left_gain, 0.0);
     assert_eq!(inaudible.right_gain, 0.0);
     assert_eq!(
-        (inaudible.fade_in, inaudible.fade_out, inaudible.offset),
+        (
+            inaudible.fade_in.0,
+            inaudible.fade_out.0,
+            inaudible.offset.0
+        ),
         (7, 9, -3)
     );
-    let audible = TrackMix::new(-6.0, 0.5, true, 7, 9, -3);
+    let audible = TrackMix::new(
+        -6.0,
+        0.5,
+        true,
+        FrameCount(7),
+        FrameCount(9),
+        FrameOffset(-3),
+    );
     assert!(audible.left_gain > 0.0);
     assert!(audible.right_gain > 0.0);
     assert_eq!(
-        (audible.fade_in, audible.fade_out, audible.offset),
+        (audible.fade_in.0, audible.fade_out.0, audible.offset.0),
         (7, 9, -3)
     );
 }
@@ -95,7 +138,7 @@ fn g1_volume_scales_both_channels() {
     let at = |db: f64| {
         let track = with_mix(
             mono_track(1, vec![0.5]),
-            TrackMix::new(db, 0.0, true, 0, 0, 0),
+            TrackMix::new(db, 0.0, true, FrameCount(0), FrameCount(0), FrameOffset(0)),
         );
         first_frame(48000, vec![track])
     };
@@ -134,7 +177,7 @@ fn g3_mono_pan_scales_each_side() {
     for (pan, (expected_left, expected_right)) in cases {
         let track = with_mix(
             mono_track(1, vec![0.5]),
-            TrackMix::new(0.0, pan, true, 0, 0, 0),
+            TrackMix::new(0.0, pan, true, FrameCount(0), FrameCount(0), FrameOffset(0)),
         );
         let (l, r) = first_frame(48000, vec![track]);
         assert_eq!(l, expected_left, "pan {pan} left");
@@ -149,7 +192,7 @@ fn g3_stereo_pan_does_not_mix_the_channels() {
     {
         let track = with_mix(
             track(1, vec![0.5, -0.5], 2, 48000),
-            TrackMix::new(0.0, pan, true, 0, 0, 0),
+            TrackMix::new(0.0, pan, true, FrameCount(0), FrameCount(0), FrameOffset(0)),
         );
         let (l, r) = first_frame(48000, vec![track]);
         assert_eq!(l, expected_left, "pan {pan} left");
@@ -240,7 +283,14 @@ fn g7_only_audible_tracks_are_mixed() {
             .map(|(id, (value, audible))| {
                 with_mix(
                     mono_track(id as u64 + 1, vec![value]),
-                    TrackMix::new(0.0, 0.0, audible, 0, 0, 0),
+                    TrackMix::new(
+                        0.0,
+                        0.0,
+                        audible,
+                        FrameCount(0),
+                        FrameCount(0),
+                        FrameOffset(0),
+                    ),
                 )
             })
             .collect();
@@ -420,15 +470,52 @@ fn changing_the_coefficients_in_a_snapshot_swap_does_not_allocate() {
     rig.swap_without_resamplers(vec![
         with_mix(
             numbered_track(),
-            TrackMix::new(-6.0, 0.5, true, 100, 100, 50),
+            TrackMix::new(
+                -6.0,
+                0.5,
+                true,
+                FrameCount(100),
+                FrameCount(100),
+                FrameOffset(50),
+            ),
         ),
-        resampled(0, TrackMix::new(-3.0, -0.5, true, 0, 0, 0)),
+        resampled(
+            0,
+            TrackMix::new(
+                -3.0,
+                -0.5,
+                true,
+                FrameCount(0),
+                FrameCount(0),
+                FrameOffset(0),
+            ),
+        ),
     ]);
     rig.read(256);
     // 開始位置補正の変更は入力の版番号が変わり、新しいリサンプラーが差し替わる。
     rig.swap(vec![
-        with_mix(numbered_track(), TrackMix::new(0.0, 0.0, false, 0, 0, -50)),
-        resampled(1, TrackMix::new(-3.0, -0.5, true, 100, 0, 441)),
+        with_mix(
+            numbered_track(),
+            TrackMix::new(
+                0.0,
+                0.0,
+                false,
+                FrameCount(0),
+                FrameCount(0),
+                FrameOffset(-50),
+            ),
+        ),
+        resampled(
+            1,
+            TrackMix::new(
+                -3.0,
+                -0.5,
+                true,
+                FrameCount(100),
+                FrameCount(0),
+                FrameOffset(441),
+            ),
+        ),
     ]);
     rig.read(256);
     assert_eq!(rig.handle.try_recv_error(), None);

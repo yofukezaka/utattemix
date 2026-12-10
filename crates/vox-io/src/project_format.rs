@@ -15,8 +15,8 @@ use serde::de::{Deserializer, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use vox_model::{
-    Document, OFFSET_LIMIT_SECONDS, PAN_MAX, PAN_MIN, PanelVisibility, Source, SourceHash, Track,
-    TrackId, TrackRole, VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings,
+    Document, FrameCount, FrameOffset, PAN_MAX, PAN_MIN, PanelVisibility, Seconds, Source,
+    SourceHash, Track, TrackId, TrackRole, VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings,
 };
 
 use crate::project::{HistoryData, ProjectData};
@@ -198,12 +198,12 @@ fn track_json(track: &Track) -> Option<TrackJson> {
         name: track.name.clone(),
         volume_db: track.volume_db,
         pan: track.pan,
-        fade_in: i64::try_from(track.fade_in).ok()?,
-        fade_out: i64::try_from(track.fade_out).ok()?,
+        fade_in: i64::try_from(track.fade_in.0).ok()?,
+        fade_out: i64::try_from(track.fade_out.0).ok()?,
         mute: track.mute,
         solo: track.solo,
         visible: track.visible,
-        offset: track.offset,
+        offset: track.offset.0,
     })
 }
 
@@ -240,13 +240,13 @@ pub(crate) fn encode_project(data: &ProjectData, schema_version: u32) -> Option<
                 path: source.path.to_string_lossy().into_owned(),
                 sample_rate: u64::from(source.sample_rate),
                 channels: u64::from(source.channels),
-                frames: source.frames,
+                frames: source.frames.0,
             })
             .collect(),
         document: document_json(&data.document)?,
         view: ViewJson {
             pixels_per_second: view.pixels_per_second,
-            view_start: view.view_start,
+            view_start: view.view_start.0,
             panels: PanelsJson {
                 toolbar: view.panels.toolbar,
                 track_list: view.panels.track_list,
@@ -323,7 +323,7 @@ fn sources_from_json(items: &[SourceJson]) -> Option<Vec<Source>> {
             path: PathBuf::from(&item.path),
             sample_rate: u32::try_from(item.sample_rate).ok()?,
             channels: u16::try_from(item.channels).ok()?,
-            frames: item.frames,
+            frames: FrameCount(item.frames),
         });
     }
     Some(sources)
@@ -358,7 +358,7 @@ fn track_from_json(json: &TrackJson, sources: &[Source]) -> Option<Track> {
     if json.name.is_empty() {
         return None;
     }
-    let offset_limit = OFFSET_LIMIT_SECONDS * i64::from(source.sample_rate);
+    let offset_limit = FrameOffset::limit(source.sample_rate);
     Some(Track {
         id: TrackId(id),
         role,
@@ -371,19 +371,19 @@ fn track_from_json(json: &TrackJson, sources: &[Source]) -> Option<Track> {
         mute: json.mute,
         solo: json.solo,
         visible: json.visible,
-        offset: json.offset.clamp(-offset_limit, offset_limit),
+        offset: FrameOffset(json.offset).clamp(FrameOffset(-offset_limit.0), offset_limit),
     })
 }
 
 /// フェードの長さを 0 以上 `frames` 以下にする。
-fn clamp_fade(samples: i64, frames: u64) -> u64 {
-    u64::try_from(samples).map_or(0, |samples| samples.min(frames))
+fn clamp_fade(samples: i64, frames: FrameCount) -> FrameCount {
+    FrameCount(u64::try_from(samples).map_or(0, |samples| samples.min(frames.0)))
 }
 
 fn view_from_json(json: &ViewJson) -> ViewSettings {
     ViewSettings {
         pixels_per_second: json.pixels_per_second,
-        view_start: json.view_start,
+        view_start: Seconds(json.view_start),
         panels: PanelVisibility {
             toolbar: json.panels.toolbar,
             track_list: json.panels.track_list,

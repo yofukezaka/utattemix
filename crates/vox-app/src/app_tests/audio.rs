@@ -16,7 +16,8 @@ use std::time::Duration;
 
 use eframe::egui;
 use vox_core::{
-    AudioSettings, BufferChoice, DeviceChoice, DeviceInfo, FakeOutput, RateChoice, SettingsFs,
+    AudioSettings, BufferChoice, DeviceChoice, DeviceInfo, FakeOutput, RateChoice, Seconds,
+    SettingsFs,
 };
 
 use super::*;
@@ -455,7 +456,7 @@ fn u5_the_position_is_rounded_to_milliseconds_with_halves_away_from_zero() {
         (2_879_976, "1:00.000"),
     ];
     for (frames, expected) in cases {
-        fixture.session_mut().seek(frames as f64 / 48000.0);
+        fixture.session_mut().seek(Seconds(frames as f64 / 48000.0));
         fixture.harness.run();
         assert_eq!(fixture.session().playhead_frames(), frames);
         assert!(
@@ -523,7 +524,7 @@ fn u6_while_idle_a_slow_repaint_is_requested_so_that_audio_results_reach_the_scr
 fn u6_the_initial_play_start_is_zero() {
     let fake = FakeOutput::new(vec![speakers()]);
     let mut fixture = Fixture::with_audio("au6b", &fake, None);
-    fixture.session_mut().seek(0.5);
+    fixture.session_mut().seek(Seconds(0.5));
     fixture.harness.run();
     assert_eq!(fixture.session().playhead_frames(), 24000);
     fixture.press("停止");
@@ -705,7 +706,10 @@ fn a_ruler_drag_selection_is_what_play_starts_from() {
     fixture.load_numbered("カラオケ音源");
     // 100 px/s で x = 50〜75 は 0.5〜0.75 秒 (フレーム 24000〜36000)
     fixture.drag_ruler(50.0, 75.0);
-    assert_eq!(fixture.app().selection(), Some((0.5, 0.75)));
+    assert_eq!(
+        fixture.app().selection(),
+        Some((Seconds(0.5), Seconds(0.75)))
+    );
     fixture.press("再生");
     fixture.settle();
     assert_eq!(read_left(&fake, 1)[0], 0.3662261962890625);
@@ -732,7 +736,10 @@ fn clicking_the_ruler_drops_the_selection_that_the_next_play_would_use() {
     let mut fixture = Fixture::with_audio("au-t5", &fake, None);
     fixture.load_numbered("カラオケ音源");
     fixture.drag_ruler(50.0, 75.0);
-    assert_eq!(fixture.app().selection(), Some((0.5, 0.75)));
+    assert_eq!(
+        fixture.app().selection(),
+        Some((Seconds(0.5), Seconds(0.75)))
+    );
     // 0.1 秒 (x = 10) をクリックすると範囲選択は消え、再生はクリックした位置 (フレーム 4800) から始まる
     fixture.click_ruler(10.0);
     assert_eq!(fixture.app().selection(), None);
@@ -922,7 +929,7 @@ fn e7_a_device_error_while_stopped_keeps_the_position() {
     let fake = FakeOutput::new(vec![speakers()]);
     let mut fixture = Fixture::with_audio("ae7", &fake, None);
     fixture.load_numbered("カラオケ音源");
-    fixture.session_mut().seek(1024.0 / 48000.0);
+    fixture.session_mut().seek(Seconds(1024.0 / 48000.0));
     fixture.harness.run();
     assert_eq!(fixture.session().playhead_frames(), 1024);
 
@@ -954,14 +961,19 @@ fn e8_play_that_cannot_start_does_not_try_to_open_the_stream() {
     // (b) 範囲選択 1.0〜2.0 秒 (始点が終端 48000 と等しい)
     fixture.load_numbered("カラオケ音源");
     fixture.drag_ruler(100.0, 200.0);
-    assert_eq!(fixture.app().selection(), Some((1.0, 2.0)));
+    assert_eq!(
+        fixture.app().selection(),
+        Some((Seconds(1.0), Seconds(2.0)))
+    );
     fixture.press("再生");
     fixture.settle();
     assert_eq!(fixture.session().output_open_attempts(), 1);
     assert_eq!(fixture.error_messages(), [E1_MESSAGE]);
 
     // (c) 範囲選択 0.5〜0.50001 秒 (フレーム番号にすると a = b = 24000)
-    fixture.session_mut().set_selection(Some((0.5, 0.50001)));
+    fixture
+        .session_mut()
+        .set_selection(Some((Seconds(0.5), Seconds(0.50001))));
     fixture.press("再生");
     fixture.settle();
     assert_eq!(fixture.session().output_open_attempts(), 1);

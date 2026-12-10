@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::{SourceHash, Track, TrackId, TrackRole};
+use crate::{FrameCount, FrameOffset, SourceHash, Track, TrackId, TrackRole};
 
 /// プロジェクトの編集状態を表す不変の値。変更は新しい版を作る。
 #[derive(Debug, Clone, PartialEq)]
@@ -45,12 +45,12 @@ impl Document {
             name,
             volume_db: 0.0,
             pan: 0.0,
-            fade_in: 0,
-            fade_out: 0,
+            fade_in: FrameCount(0),
+            fade_out: FrameCount(0),
             mute: false,
             solo: false,
             visible: true,
-            offset: 0,
+            offset: FrameOffset(0),
         };
         let mut tracks = self.tracks.clone();
         tracks.push(Arc::new(track));
@@ -135,12 +135,12 @@ mod tests {
         let track = &doc.tracks()[0];
         assert_eq!(track.volume_db.to_bits(), 0.0_f64.to_bits());
         assert_eq!(track.pan.to_bits(), 0.0_f64.to_bits());
-        assert_eq!(track.fade_in, 0);
-        assert_eq!(track.fade_out, 0);
+        assert_eq!(track.fade_in, FrameCount(0));
+        assert_eq!(track.fade_out, FrameCount(0));
         assert!(!track.mute);
         assert!(!track.solo);
         assert!(track.visible);
-        assert_eq!(track.offset, 0);
+        assert_eq!(track.offset, FrameOffset(0));
     }
 
     fn three_tracks() -> Document {

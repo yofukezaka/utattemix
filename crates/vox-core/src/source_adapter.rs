@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use vox_engine::SegmentSamples;
 use vox_io::PcmMap;
+use vox_model::FrameCount;
 use vox_render::{Segment, SourceSamples};
 
 /// vox-io の `PcmMap` (メモリマップしたソースのキャッシュ) を、vox-render が読む `SourceSamples` に包む。
@@ -25,7 +26,7 @@ impl SourceSamples for PcmSource {
         self.0.sample_rate()
     }
 
-    fn frames(&self) -> u64 {
+    fn frames(&self) -> FrameCount {
         self.0.frames()
     }
 }
@@ -73,7 +74,7 @@ impl SegmentSamples for SegmentView {
         self.segment.sample_rate()
     }
 
-    fn frames(&self) -> u64 {
+    fn frames(&self) -> FrameCount {
         self.segment.frames()
     }
 }
@@ -85,10 +86,17 @@ mod tests {
     use vox_engine::{
         Engine, EngineConfig, PlaybackSnapshot, TrackMix, TrackPlayback, TransportCommand,
     };
-    use vox_model::{SourceHash, TrackId};
-    use vox_render::{ClipRange, RenderCache};
+    use vox_model::{SourceFrame, SourceHash, SourceRange, TrackId};
+    use vox_render::RenderCache;
 
     use super::*;
+
+    fn span(start: u64, end: u64) -> SourceRange {
+        SourceRange {
+            start: SourceFrame(start),
+            end: SourceFrame(end),
+        }
+    }
 
     /// サンプルの読み出し (`interleaved`) の回数を数える偽のソース。
     struct CountingSource {
@@ -110,8 +118,8 @@ mod tests {
             48000
         }
 
-        fn frames(&self) -> u64 {
-            self.samples.len() as u64
+        fn frames(&self) -> FrameCount {
+            FrameCount(self.samples.len() as u64)
         }
     }
 
@@ -138,14 +146,14 @@ mod tests {
         });
         let source_ptr = source.interleaved().as_ptr();
         let mut cache = RenderCache::new();
-        let segment = cache.render(SourceHash([1; 32]), source, ClipRange { start: 2, end: 5 });
+        let segment = cache.render(SourceHash([1; 32]), source, span(2, 5));
         let view = SegmentView::new(segment);
         assert_eq!(view.interleaved().as_ptr(), source_ptr.wrapping_add(2));
         assert_eq!(
             bits(view.interleaved()),
             vec![0x3F00_0000, 0xBF80_0000, 0x3FC0_0000]
         );
-        assert_eq!(view.frames(), 3);
+        assert_eq!(view.frames(), FrameCount(3));
         assert_eq!(view.channels(), 1);
         assert_eq!(view.sample_rate(), 48000);
     }
@@ -165,7 +173,7 @@ mod tests {
             reads: Arc::clone(&reads),
         });
         let mut cache = RenderCache::new();
-        let segment = cache.render(SourceHash([1; 32]), source, ClipRange { start: 0, end: 6 });
+        let segment = cache.render(SourceHash([1; 32]), source, span(0, 6));
         let (mut engine, handle) = Engine::new(48000, EngineConfig::default());
         handle.swap_snapshot(Arc::new(PlaybackSnapshot {
             tracks: vec![TrackPlayback {

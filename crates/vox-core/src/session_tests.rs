@@ -14,8 +14,8 @@ use crate::test_support::{
     config, l1_wav, load_and_wait, stepping_hook, stopping_hook, wait_events, wait_idle, wav_pcm16,
 };
 use crate::{
-    Command, JobId, JobKind, JobStatus, LoadError, Session, SessionEvent, SourceHash, TrackId,
-    TrackRole,
+    Command, FrameCount, JobId, JobKind, JobStatus, LoadError, Session, SessionEvent, SourceHash,
+    TrackId, TrackRole,
 };
 
 fn track_names(session: &Session) -> Vec<String> {
@@ -714,7 +714,7 @@ fn the_job_builds_the_waveform_peaks_and_registers_the_source_info() {
     assert_eq!(source.path, path);
     assert_eq!(source.sample_rate, 44100);
     assert_eq!(source.channels, 1);
-    assert_eq!(source.frames, 4);
+    assert_eq!(source.frames, FrameCount(4));
 }
 
 // ---- L23 ----
@@ -913,7 +913,7 @@ fn l27_headers_at_the_edge_of_validity_are_used_without_decoding() {
             .clone();
         assert_eq!(source.sample_rate, sample_rate, "{label}");
         assert_eq!(source.channels, channels, "{label}");
-        assert_eq!(source.frames, frames, "{label}");
+        assert_eq!(source.frames, FrameCount(frames), "{label}");
         // 置いた `.pcm` はそのまま
         assert_eq!(
             std::fs::read(pcm_file(&run.tmp, &run.hash_hex)).unwrap(),

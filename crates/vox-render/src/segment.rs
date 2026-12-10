@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use vox_model::{FrameCount, SourceFrame, SourceRange};
+
 /// ソースのサンプルを読む口。 vox-core が vox-io の `PcmMap` を包んで実装する。
 pub trait SourceSamples: Send + Sync {
     /// インターリーブされた全サンプル。 長さは `frames() × channels()`。 同じオブジェクトに対して、
@@ -10,38 +12,31 @@ pub trait SourceSamples: Send + Sync {
     fn channels(&self) -> u16;
     fn sample_rate(&self) -> u32;
     /// フレーム数 (サンプル数 / チャンネル数)。
-    fn frames(&self) -> u64;
-}
-
-/// ソース上のフレーム範囲 `[start, end)`。 Phase 1 はソース全体。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ClipRange {
-    pub start: u64,
-    pub end: u64,
+    fn frames(&self) -> FrameCount;
 }
 
 /// レンダリング済みの区間。 サンプルはコピーせず、ソースの範囲を参照する。
 pub struct Segment {
     data: Arc<dyn SourceSamples>,
-    range: ClipRange,
+    range: SourceRange,
 }
 
 impl Segment {
     /// `range` はソースのフレーム数に収まるよう切り詰める。
-    pub(crate) fn new(data: Arc<dyn SourceSamples>, range: ClipRange) -> Segment {
-        let end = range.end.min(data.frames());
+    pub(crate) fn new(data: Arc<dyn SourceSamples>, range: SourceRange) -> Segment {
+        let end = range.end.min(SourceFrame(data.frames().0));
         let start = range.start.min(end);
         Segment {
             data,
-            range: ClipRange { start, end },
+            range: SourceRange { start, end },
         }
     }
 
     /// セグメントのインターリーブされたサンプル。
     pub fn samples(&self) -> &[f32] {
         let channels = usize::from(self.data.channels());
-        let start = self.range.start as usize * channels;
-        let end = self.range.end as usize * channels;
+        let start = self.range.start.0 as usize * channels;
+        let end = self.range.end.0 as usize * channels;
         &self.data.interleaved()[start..end]
     }
 
@@ -53,7 +48,7 @@ impl Segment {
         self.data.sample_rate()
     }
 
-    pub fn frames(&self) -> u64 {
-        self.range.end - self.range.start
+    pub fn frames(&self) -> FrameCount {
+        self.range.len()
     }
 }

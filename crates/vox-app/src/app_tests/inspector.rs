@@ -9,7 +9,7 @@
 #![allow(clippy::excessive_precision)]
 
 use eframe::egui::{Key, Pos2};
-use vox_core::{Command, FakeOutput, Track, TrackId};
+use vox_core::{Command, FakeOutput, FrameOffset, Seconds, Track, TrackId};
 
 use super::audio::{device, read_left, wav_f32};
 use super::*;
@@ -469,9 +469,10 @@ fn u10_the_start_offset_is_shown_in_milliseconds_and_samples() {
         let mut fixture = Fixture::new("i-u10");
         fixture.load_and_select("sine.wav", 48000, 100);
         let track = fixture.track_id(0);
-        fixture
-            .session_mut()
-            .apply(Command::SetOffset { track, samples });
+        fixture.session_mut().apply(Command::SetOffset {
+            track,
+            samples: FrameOffset(samples),
+        });
         fixture.harness.run();
         assert_eq!(
             fixture.field_value("開始位置"),
@@ -568,8 +569,8 @@ fn g6_the_fade_fields_clamp_to_the_track_length_and_round_half_away_from_zero() 
     fixture.load_and_select("g6.wav", 8000, 10);
     fixture.enter_text("フェードイン", "0.0");
     fixture.enter_text("フェードアウト", "0.0");
-    assert_eq!(fixture.track_at(0).fade_in, 0);
-    assert_eq!(fixture.track_at(0).fade_out, 0);
+    assert_eq!(fixture.track_at(0).fade_in.0, 0);
+    assert_eq!(fixture.track_at(0).fade_out.0, 0);
 
     let fade_in_cases = [
         ("0.0625", 1),
@@ -581,13 +582,17 @@ fn g6_the_fade_fields_clamp_to_the_track_length_and_round_half_away_from_zero() 
     ];
     for (text, expected) in fade_in_cases {
         fixture.enter_text("フェードイン", text);
-        assert_eq!(fixture.track_at(0).fade_in, expected, "フェードイン {text}");
+        assert_eq!(
+            fixture.track_at(0).fade_in.0,
+            expected,
+            "フェードイン {text}"
+        );
     }
     let fade_out_cases = [("1.25", 10), ("1.375", 10), ("-0.125", 0)];
     for (text, expected) in fade_out_cases {
         fixture.enter_text("フェードアウト", text);
         assert_eq!(
-            fixture.track_at(0).fade_out,
+            fixture.track_at(0).fade_out.0,
             expected,
             "フェードアウト {text}"
         );
@@ -608,8 +613,8 @@ fn g6_the_fades_typed_in_the_inspector_reach_the_output() {
     // フェードインとフェードアウトの欄に 0.0 を入れて確定すると、左チャンネルがすべて 1.0
     fixture.enter_text("フェードイン", "0.0");
     fixture.enter_text("フェードアウト", "0.0");
-    assert_eq!(fixture.track_at(0).fade_in, 0);
-    assert_eq!(fixture.track_at(0).fade_out, 0);
+    assert_eq!(fixture.track_at(0).fade_in.0, 0);
+    assert_eq!(fixture.track_at(0).fade_out.0, 0);
     fixture.session_mut().play();
     fixture.session_mut().wait_audio_idle();
     assert_eq!(read_left(&fake, 10), vec![1.0; 10]);
@@ -634,18 +639,18 @@ fn o1_the_start_offset_milliseconds_become_samples() {
     fixture.load_and_select("a.wav", 48000, 100);
     let history = fixture.history();
     fixture.enter_text("開始位置", "0.010");
-    assert_eq!(fixture.track_at(0).offset, 0);
+    assert_eq!(fixture.track_at(0).offset.0, 0);
     assert_eq!(fixture.history(), history, "0 サンプルは変わらない");
     fixture.enter_text("開始位置", "0.011");
-    assert_eq!(fixture.track_at(0).offset, 1);
+    assert_eq!(fixture.track_at(0).offset.0, 1);
     assert_eq!(fixture.history(), history + 1);
 
     let mut fixture = Fixture::new("i-o1b");
     fixture.load_and_select("b.wav", 44100, 100);
     fixture.enter_text("開始位置", "10.000");
-    assert_eq!(fixture.track_at(0).offset, 441);
+    assert_eq!(fixture.track_at(0).offset.0, 441);
     fixture.enter_text("開始位置", "-10.000");
-    assert_eq!(fixture.track_at(0).offset, -441);
+    assert_eq!(fixture.track_at(0).offset.0, -441);
 }
 
 #[test]
@@ -653,7 +658,7 @@ fn o2_the_samples_field_updates_the_milliseconds_field() {
     let mut fixture = Fixture::new("i-o2");
     fixture.load_and_select("a.wav", 44100, 100);
     fixture.enter_text(OFFSET_SAMPLES, "441");
-    assert_eq!(fixture.track_at(0).offset, 441);
+    assert_eq!(fixture.track_at(0).offset.0, 441);
     assert_eq!(fixture.field_value("開始位置"), "10.000");
     assert_eq!(fixture.field_value(OFFSET_SAMPLES), "441");
 }
@@ -670,7 +675,7 @@ fn o3_the_start_offset_samples_are_limited_to_3600_seconds() {
     ];
     for (text, expected) in cases {
         fixture.enter_text(OFFSET_SAMPLES, text);
-        assert_eq!(fixture.track_at(0).offset, expected, "{text}");
+        assert_eq!(fixture.track_at(0).offset.0, expected, "{text}");
     }
 }
 
@@ -690,11 +695,14 @@ fn h4_undo_does_not_change_the_ui_state() {
     let pos = fixture.lanes_pos(250.0, 10.0);
     fixture.hover(pos);
     fixture.lines(-20.0, SHIFT);
-    assert_eq!(fixture.app().viewport().start_sec, 0.0);
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(0.0));
     let from = fixture.ruler_pos(200.0);
     let to = fixture.ruler_pos(400.0);
     fixture.drag(from, to);
-    assert_eq!(fixture.app().selection(), Some((1.0, 2.0)));
+    assert_eq!(
+        fixture.app().selection(),
+        Some((Seconds(1.0), Seconds(2.0)))
+    );
     fixture.click_row(1);
     let selected = fixture.track_id(1);
     assert_eq!(fixture.app().selected_track(), Some(selected));
@@ -705,8 +713,11 @@ fn h4_undo_does_not_change_the_ui_state() {
     fixture.ctrl_z();
     assert_eq!(fixture.track_at(0).volume_db, 0.0, "音量は 0.0 に戻る");
     assert_close(fixture.app().viewport().pixels_per_second, 200.0, "拡大率");
-    assert_eq!(fixture.app().viewport().start_sec, 0.0);
-    assert_eq!(fixture.app().selection(), Some((1.0, 2.0)));
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(0.0));
+    assert_eq!(
+        fixture.app().selection(),
+        Some((Seconds(1.0), Seconds(2.0)))
+    );
     assert_eq!(fixture.app().selected_track(), Some(selected));
     assert!(fixture.app().layout().inspector.is_none());
 }
@@ -862,10 +873,10 @@ fn h11_text_that_is_not_a_number_restores_the_display() {
     assert_eq!(fixture.track_at(0).volume_db, -6.0);
     fixture.enter_text("フェードイン", "abc");
     assert_eq!(fixture.field_value("フェードイン"), "0.000");
-    assert_eq!(fixture.track_at(0).fade_in, 0);
+    assert_eq!(fixture.track_at(0).fade_in.0, 0);
     fixture.enter_text(OFFSET_SAMPLES, "");
     assert_eq!(fixture.field_value(OFFSET_SAMPLES), "0");
-    assert_eq!(fixture.track_at(0).offset, 0);
+    assert_eq!(fixture.track_at(0).offset.0, 0);
     assert_eq!(fixture.history(), history);
 
     for text in ["NaN", "inf", "-Infinity"] {
@@ -1043,7 +1054,7 @@ fn h15_the_samples_field_rounds_and_limits() {
         let mut fixture = Fixture::new("i-h15b");
         fixture.load_and_select("sine.wav", 44100, 100);
         fixture.enter_text(OFFSET_SAMPLES, text);
-        assert_eq!(fixture.track_at(0).offset, expected, "{text}");
+        assert_eq!(fixture.track_at(0).offset.0, expected, "{text}");
     }
 }
 
@@ -1067,10 +1078,10 @@ fn h15_very_long_digit_strings_become_the_ends_of_the_range() {
     fixture.load_and_select("sine.wav", 44100, 100);
     let history = fixture.history();
     fixture.enter_text("開始位置", &format!("-{}", "9".repeat(400)));
-    assert_eq!(fixture.track_at(0).offset, -158_760_000);
+    assert_eq!(fixture.track_at(0).offset.0, -158_760_000);
     assert_eq!(fixture.history(), history + 1);
     fixture.enter_text("開始位置", &format!("1{}", "0".repeat(305)));
-    assert_eq!(fixture.track_at(0).offset, 158_760_000);
+    assert_eq!(fixture.track_at(0).offset.0, 158_760_000);
     assert_eq!(fixture.history(), history + 2);
 }
 
