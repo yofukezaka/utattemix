@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>Utattemix メニューの中身</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 1440px; height: 1000px; box-sizing: border-box; padding: 32px; background: #14161B; color: #E6E8EE; font: 12px/1.4 Inter, 'Noto Sans JP', sans-serif">
+<h1 style="margin: 0 0 4px; font-size: 16px; font-weight: 600">メニューの中身</h1>
+<p style="margin: 0 0 20px; color: #9AA1B2">字下げした項目はサブメニュー。ショートカットは案。</p>
+<div style="display: flex; flex-wrap: wrap; align-items: flex-start; gap: 24px 20px">
+<sc-for list="{{menus}}" as="m" hint-placeholder-count="7">
+<div style="min-width: 190px">
+<div style="display: inline-block; padding: 4px 10px; border-radius: 4px 4px 0 0; background: #2A2F3A; font-weight: 500">{{m.name}}</div>
+<div style="background: #1C1F26; border: 1px solid #323744; border-radius: 0 6px 6px 6px; padding: 6px 0; white-space: nowrap">
+<sc-for list="{{m.items}}" as="it" hint-placeholder-count="8">
+<div style="display: flex; align-items: center; gap: 24px; height: 26px; {{it.style}}"><span style="width: 12px; margin-right: -18px; color: #FF9F45">{{it.check}}</span><span>{{it.label}}</span><span style="margin-left: auto; color: #9AA1B2; font-variant-numeric: tabular-nums">{{it.key}}</span></div>
+</sc-for>
+</div>
+</div>
+</sc-for>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1000}}'>
+class Component extends DCLogic {
+  renderVals() {
+    // [ラベル, ショートカット, 印]  印: s = 上に区切り線, i = サブメニューの項目, c = チェック付き
+    const M = [
+      ['ファイル', [
+        ['新規プロジェクト', 'Ctrl+N'], ['開く…', 'Ctrl+O'], ['最近使ったプロジェクト ▸', ''],
+        ['保存', 'Ctrl+S', 's'], ['名前を付けて保存…', 'Ctrl+Shift+S'],
+        ['MIX 音源を書き出す…', 'Ctrl+E', 's'], ['終了', 'Alt+F4', 's']]],
+      ['編集', [
+        ['元に戻す', 'Ctrl+Z'], ['やり直す', 'Ctrl+Y'],
+        ['すべての音符を選択', 'Ctrl+A', 's'], ['音符を分割', 'S'], ['音符を結合', 'J'], ['音符を無音化', 'Delete'],
+        ['音符を解析値に戻す', '', 's']]],
+      ['トラック', [
+        ['歌ってみたボーカルを読み込む…', ''], ['カラオケ音源を読み込む…', ''],
+        ['オリジナル音源を読み込む…', '', 's'], ['オリジナルボーカルを読み込む…', ''],
+        ['トラックを削除', '', 's']]],
+      ['補正', [
+        ['ボーカルを自動補正', 'Ctrl+1'], ['もっと補正（オリジナル基準）', 'Ctrl+2'],
+        ['声の大きさをそろえる', 'Ctrl+3', 's'], ['バランスと音圧を整える', 'Ctrl+4'],
+        ['補正を取り消す ▸', '', 's'], ['自動補正', '', 'i'], ['もっと補正', '', 'i'], ['声の大きさ', '', 'i'], ['バランスと音圧', '', 'i'],
+        ['解析し直す ▸', '', 's'], ['音符', '', 'i'], ['テンポとキー', '', 'i'], ['歌い出しの位置', '', 'i'], ['お手本の歌声', '', 'i']]],
+      ['再生', [
+        ['再生 / 一時停止', 'Space'], ['停止', 'Esc'], ['先頭へ', 'Home'],
+        ['ループ再生', 'L', 'sc'], ['選択範囲をループ範囲にする', 'Shift+L'],
+        ['比較して聴く ▸', '', 's'], ['比較なし', '', 'ic'], ['補正前', '', 'i'], ['オリジナル', '', 'i'],
+        ['左右で比較', '']]],
+      ['表示', [
+        ['ボーカル編集', 'F2', 'c'], ['ミキサー', 'F3'],
+        ['ガイド', 'F5', 'sc'], ['詳細', 'F6'],
+        ['お手本のピッチ', 'O', 'sc'], ['ピッチカーブ', 'P', 'c'],
+        ['拡大', 'Ctrl++', 's'], ['縮小', 'Ctrl+−'], ['全体を表示', 'Ctrl+0'],
+        ['パネル ▸', '', 's'], ['トラック一覧', '', 'ic'], ['右ペイン', '', 'ic'], ['ステータス表示', '', 'ic']]],
+      ['設定', [
+        ['オーディオ設定…', '']]],
+      ['ヘルプ', [
+        ['使い方', 'F1'], ['ショートカット一覧', ''],
+        ['ライセンス表記', '', 's'], ['バージョン情報', '']]]
+    ];
+    const menus = M.map((m) => ({
+      name: m[0],
+      items: m[1].map((it) => {
+        const f = it[2] || '';
+        const ind = f.includes('i');
+        return {
+          label: it[0], key: it[1], check: f.includes('c') ? '✓' : '',
+          style: 'padding:0 14px 0 ' + (ind ? 44 : 28) + 'px;' + (ind ? 'color:#B4BACA;' : '') + (f.includes('s') ? 'border-top:1px solid #2A2F3A;margin-top:5px;padding-top:5px;' : '')
+        };
+      })
+    }));
+    return { menus };
+  }
+}
+</script>
+</body>
+</html>

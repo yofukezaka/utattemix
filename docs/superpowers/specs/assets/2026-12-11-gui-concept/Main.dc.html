@@ -1,0 +1,500 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>Utattemix メイン画面</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+.bar{display:flex;align-items:center}
+.seg{display:flex;background:#14161B;border:1px solid #323744;border-radius:6px;overflow:hidden}
+.seg button{padding:0 11px;height:28px;color:#B4BACA}
+.seg button.on{background:#FF9F45;color:#1A1206;font-weight:600}
+.ib{width:28px;height:28px;border-radius:6px;display:flex;align-items:center;justify-content:center;color:#B4BACA}
+.ms{width:20px;height:18px;border-radius:3px;background:#2A2F3A;color:#B4BACA;font-size:10px;font-weight:600}
+.row{display:flex;justify-content:space-between;align-items:center;height:25px}
+.k{color:#9AA1B2}
+.v{font-variant-numeric:tabular-nums}
+.sec{padding:10px 14px 12px;border-bottom:1px solid #2A2F3A}
+.sech{font-size:11px;font-weight:600;color:#9AA1B2;letter-spacing:.06em;margin:0 0 6px;display:flex;justify-content:space-between}
+.tag{font-size:10px;padding:1px 6px;border-radius:9px;border:1px solid #323744;color:#B4BACA}
+.sl{position:relative;height:4px;border-radius:2px;background:#323744}
+.ph{font-size:11px;font-weight:600;color:#9AA1B2;letter-spacing:.04em;display:flex;align-items:center;gap:8px;padding:9px 0 2px;border-top:1px solid #2A2F3A;margin-top:4px}
+.phb{width:100%;height:36px;flex:none;display:flex;align-items:center;gap:8px;font-weight:600;border-top:1px solid #2A2F3A;text-align:left}
+.st{display:flex;align-items:flex-start;gap:10px;padding:5px 0}
+.ck{width:20px;height:20px;flex:none;border-radius:10px;background:#5FD38D;display:flex;align-items:center;justify-content:center}
+.no{width:20px;height:20px;flex:none;box-sizing:border-box;border-radius:10px;border:1px solid #6B7285;color:#9AA1B2;font-size:11px;display:flex;align-items:center;justify-content:center}
+.slot{height:20px;border-radius:3px;background:#2A2F3A;font-size:10.5px;display:flex;align-items:center;padding:0 6px;color:#D5D9E3}
+</style>
+</helmet>
+<div style="width: 1440px; height: 900px; box-sizing: border-box; display: flex; flex-direction: column; background: #14161B; color: #E6E8EE; font: 12px/1.4 Inter, 'Noto Sans JP', sans-serif; overflow: hidden">
+
+<!-- メニューバー -->
+<div class="bar" style="height: 30px; flex: none; padding: 0 12px; gap: 18px; background: #1C1F26; border-bottom: 1px solid #2A2F3A">
+<div class="bar" style="gap: 7px; font-weight: 600">
+<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect width="16" height="16" rx="4" fill="#FF9F45"/><path d="M3 8h1.5l1.5-4 2 8 2-6 1 2H13" fill="none" stroke="#1A1206" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+<span>Utattemix</span>
+</div>
+<div class="bar" style="gap: 16px; color: #D5D9E3">
+<span>ファイル</span><span>編集</span><span>トラック</span><span>補正</span><span>再生</span><span>表示</span><span>設定</span><span>ヘルプ</span>
+</div>
+<div style="margin-left: auto; color: #9AA1B2">MySong.voxproj <span style="color: #FF9F45">●</span> 未保存の変更あり</div>
+</div>
+
+<!-- ツールバー + トランスポート -->
+<div class="bar" style="height: 48px; flex: none; padding: 0 12px; gap: 12px; background: #1C1F26; border-bottom: 1px solid #2A2F3A">
+<div class="bar" style="gap: 2px">
+<button class="ib" aria-label="元に戻す"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6L4 11l5 5"/><path d="M4 11h10a5 5 0 010 10h-3"/></svg></button>
+<button class="ib" aria-label="やり直す"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l5 5-5 5"/><path d="M20 11H10a5 5 0 000 10h3"/></svg></button>
+</div>
+<div style="width: 1px; height: 24px; background: #323744"></div>
+<div class="bar" style="gap: 10px">
+<div class="bar" style="gap: 2px">
+<button class="ib" aria-label="先頭へ"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="2.5" height="14"/><path d="M19 5v14L9 12z"/></svg></button>
+<button class="ib" aria-label="停止"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg></button>
+<button class="ib" aria-label="再生" style="background: #FF9F45; color: #1A1206; width: 36px"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg></button>
+<button class="ib" aria-label="ループ再生" style="color: #5BB8FF; background: #1E2C3C"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3l3 3-3 3"/><path d="M4 11V9a3 3 0 013-3h13"/><path d="M7 21l-3-3 3-3"/><path d="M20 13v2a3 3 0 01-3 3H4"/></svg></button>
+</div>
+<div class="bar" style="height: 34px; padding: 0 14px; gap: 16px; background: #0E1014; border: 1px solid #323744; border-radius: 6px; font-variant-numeric: tabular-nums">
+<span style="font-size: 17px; font-weight: 600; letter-spacing: .02em">01:02.437</span>
+<span style="font-size: 13px; color: #B4BACA">34 . 2 . 1</span>
+<span class="k">128.0 BPM</span>
+<span class="k">4/4</span>
+<button style="color: #D5D9E3">C major ▾</button>
+</div>
+</div>
+
+<div class="bar" style="gap: 10px; margin-left: auto">
+<span class="k">比較して聴く</span>
+<button class="bar" style="height: 28px; padding: 0 10px; gap: 14px; background: #14161B; border: 1px solid #323744; border-radius: 6px; white-space: nowrap"><span>比較なし</span><span class="k">▾</span></button>
+<button class="bar" aria-pressed="false" style="gap: 7px; height: 28px; color: #D5D9E3"><span style="width: 14px; height: 14px; box-sizing: border-box; border: 1px solid #6B7285; border-radius: 3px"></span>左右で比較</button></div>
+</div>
+
+<div style="flex: 1; min-height: 0; display: flex">
+<div style="flex: 1; min-width: 0; display: flex; flex-direction: column">
+
+<!-- トラック一覧 + タイムライン -->
+<div style="flex: none; display: flex; border-bottom: 1px solid #323744">
+<div style="width: 232px; flex: none; background: #1C1F26; border-right: 1px solid #2A2F3A">
+<div class="bar" style="height: 22px; padding: 0 10px; justify-content: space-between; border-bottom: 1px solid #2A2F3A; color: #9AA1B2; font-size: 11px"><span>トラック</span><button aria-label="トラックを追加" style="color: #D5D9E3">＋ 追加</button></div>
+<sc-for list="{{tracks}}" as="t" hint-placeholder-count="4">
+<div style="height: 48px; box-sizing: border-box; display: flex; border-bottom: 1px solid #2A2F3A; background: {{t.headBg}}">
+<div style="width: 4px; background: {{t.color}}"></div>
+<div style="flex: 1; padding: 6px 8px 0 8px; min-width: 0">
+<div class="bar" style="gap: 6px"><span style="font-weight: 500; white-space: nowrap">{{t.name}}</span><span class="tag" style="margin-left: auto; white-space: nowrap">{{t.role}}</span></div>
+<div class="bar" style="gap: 5px; margin-top: 6px">
+<button class="ms" aria-label="ミュート" style="{{t.mStyle}}">M</button>
+<button class="ms" aria-label="ソロ" style="{{t.sStyle}}">S</button>
+<div class="sl" style="flex: 1; margin: 0 4px"><div style="position: absolute; left: 0; top: 0; bottom: 0; border-radius: 2px; background: #9AA1B2; width: {{t.volPct}}"></div></div>
+<span class="v k" style="width: 52px; text-align: right; font-size: 11px">{{t.db}} dB</span>
+</div>
+</div>
+</div>
+</sc-for>
+</div>
+
+<div style="flex: 1; min-width: 0; position: relative; background: #111318">
+<div style="height: 22px; position: relative; border-bottom: 1px solid #2A2F3A; background: #1C1F26; font-size: 10px; color: #9AA1B2">
+<sc-for list="{{bars}}" as="b" hint-placeholder-count="12"><span style="position: absolute; top: 4px; padding-left: 4px; border-left: 1px solid #454B5A; height: 18px; left: {{b.left}}">{{b.label}}</span></sc-for>
+<div style="position: absolute; left: 0; width: 100%; top: 0; height: 6px; background: #5BB8FF; border-radius: 0 0 2px 2px" title="ループ範囲"></div>
+</div>
+<sc-for list="{{tracks}}" as="t" hint-placeholder-count="4">
+<div style="height: 48px; box-sizing: border-box; position: relative; border-bottom: 1px solid #22262F; background-image: linear-gradient(90deg, rgba(255,255,255,.05) 1px, transparent 1px); background-size: 6.25% 100%">
+<div style="position: absolute; top: 4px; bottom: 4px; border-radius: 4px; overflow: hidden; left: {{t.clipL}}; width: {{t.clipW}}; background: {{t.clipBg}}; border: 1px solid {{t.clipBorder}}">
+<svg viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true" style="width: 100%; height: 100%; display: block"><path d="{{t.wave}}" fill="{{t.color}}"/></svg>
+</div>
+</div>
+</sc-for>
+<div style="height: 20px; box-sizing: border-box; display: flex; align-items: center; gap: 8px; padding: 0 6px 0 2px; background: #1C1F26; border-top: 1px solid #2A2F3A">
+<div title="横スクロールバー" style="flex: 1; height: 8px; border-radius: 4px; background: #111318; position: relative"><div style="position: absolute; left: 33.3%; width: 4.2%; top: 0; bottom: 0; border-radius: 4px; background: #5A6274"></div></div>
+<div class="bar" title="表示倍率" style="gap: 2px; font-size: 11px; color: #B4BACA"><button aria-label="縮小" style="width: 20px; height: 18px">−</button><button style="height: 18px; padding: 0 6px">全体</button><button aria-label="拡大" style="width: 20px; height: 18px">＋</button></div>
+</div>
+<div style="position: absolute; top: 0; bottom: 20px; left: 32.5%; width: 1px; background: #FFFFFF; pointer-events: none"></div>
+</div>
+</div>
+
+<!-- 下段のタブ -->
+<div class="bar" style="height: 34px; flex: none; padding: 0 10px; gap: 14px; background: #1C1F26; border-bottom: 1px solid #2A2F3A">
+<div class="bar" style="gap: 2px; align-self: stretch">
+<button onClick="{{showPitch}}" style="padding: 0 14px; align-self: stretch; {{pitchTab}}">ボーカル編集</button>
+<button onClick="{{showMixer}}" style="padding: 0 14px; align-self: stretch; {{mixerTab}}">ミキサー</button>
+</div>
+</div>
+
+<!-- ピッチ編集 -->
+<sc-if value="{{isPitch}}" hint-placeholder-val="{{true}}">
+<div style="flex: 1; min-height: 0; display: flex; flex-direction: column">
+<div style="flex: 1; min-height: 0; display: flex; overflow: hidden">
+<div style="width: 56px; flex: none; background: #1C1F26; border-right: 1px solid #2A2F3A; padding: 20px 0 0 176px">
+<sc-for list="{{rows}}" as="r" hint-placeholder-count="22"><div style="height: 19px; box-sizing: border-box; font-size: 10px; text-align: right; padding: 2px 6px 0 0; {{r.keyStyle}}">{{r.label}}</div></sc-for>
+</div>
+<div style="flex: 1; min-width: 0; position: relative">
+<div style="height: 20px; box-sizing: border-box; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); background: #1C1F26; border-bottom: 1px solid #2A2F3A; font-size: 10px; color: #9AA1B2">
+<span style="padding: 3px 0 0 5px; border-left: 1px solid #454B5A">33</span><span style="padding: 3px 0 0 5px; border-left: 1px solid #454B5A">34</span><span style="padding: 3px 0 0 5px; border-left: 1px solid #454B5A">35</span><span style="padding: 3px 0 0 5px; border-left: 1px solid #454B5A">36</span>
+</div>
+<div style="position: relative; height: {{gridH}}">
+<sc-for list="{{rows}}" as="r" hint-placeholder-count="22"><div style="height: 19px; box-sizing: border-box; {{r.rowStyle}}"></div></sc-for>
+<div style="position: absolute; inset: 0; background-image: linear-gradient(90deg, rgba(255,255,255,.16) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.07) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.03) 1px, transparent 1px); background-size: 25% 100%, 6.25% 100%, 1.5625% 100%"></div>
+<sc-for list="{{unvoiced}}" as="u" hint-placeholder-count="3"><div style="position: absolute; bottom: 4px; height: 12px; border-radius: 3px; background: repeating-linear-gradient(135deg, #6B7285 0 2px, transparent 2px 5px); border: 1px solid #4A5062; box-sizing: border-box; left: {{u.left}}; width: {{u.width}}" title="無声・ブレス"></div></sc-for>
+<svg viewBox="0 0 1000 418" preserveAspectRatio="none" role="img" aria-label="音符とピッチカーブ" style="position: absolute; left: 0; top: 0; width: 100%; height: 418px">
+<path d="{{onionBars}}" fill="rgba(91,184,255,.16)"/>
+<path d="{{dNormal}}" fill="rgba(255,159,69,.62)" stroke="#FF9F45" style="stroke-width: 1; vector-effect: non-scaling-stroke"/>
+<path d="{{dLow}}" fill="rgba(255,159,69,.2)" stroke="#FF9F45" style="stroke-width: 1; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke"/>
+<path d="{{dManual}}" fill="rgba(255,190,120,.8)" stroke="#FFD9B0" style="stroke-width: 1; vector-effect: non-scaling-stroke"/>
+<path d="{{dSelected}}" fill="#FFB469" stroke="#FFFFFF" style="stroke-width: 1.5; vector-effect: non-scaling-stroke"/>
+<path d="{{onion}}" fill="none" stroke="#5BB8FF" style="stroke-width: 1.5; vector-effect: non-scaling-stroke"/>
+<path d="{{curve}}" fill="none" stroke="#FFE2C2" style="stroke-width: 1.25; vector-effect: non-scaling-stroke"/>
+</svg>
+<sc-for list="{{marks}}" as="m" hint-placeholder-count="2"><div style="position: absolute; width: 7px; height: 7px; background: #FFFFFF; transform: rotate(45deg); margin: -3.5px 0 0 3px; left: {{m.left}}; top: {{m.top}}" title="手動編集済み"></div></sc-for>
+<div style="position: absolute; border: 1px solid rgba(255,255,255,.7); border-radius: 3px; box-sizing: border-box; height: 26px; left: {{sel.left}}; width: {{sel.width}}; top: {{sel.top}}">
+<div style="position: absolute; left: -3px; top: 8px; width: 5px; height: 8px; background: #FFFFFF; border-radius: 1px"></div>
+<div style="position: absolute; right: -3px; top: 8px; width: 5px; height: 8px; background: #FFFFFF; border-radius: 1px"></div>
+<div style="position: absolute; left: 0; bottom: 30px; white-space: nowrap; background: #0E1014; border: 1px solid #454B5A; border-radius: 4px; padding: 3px 8px; font-size: 11px">D5 <span class="k">解析 +14 cent → 手動 ±0</span></div>
+</div>
+<div style="position: absolute; top: 0; bottom: 0; left: 32.5%; width: 1px; background: #FFFFFF"></div>
+</div>
+</div>
+</div>
+
+<!-- 補正 -->
+<sc-if value="{{isDetail}}" hint-placeholder-val="{{false}}">
+<div style="height: 84px; flex: none; box-sizing: border-box; display: flex; gap: 10px; padding: 9px 10px; background: #1C1F26; border-top: 1px solid #323744">
+<div style="flex: 1; background: #22262F; border-radius: 6px; padding: 8px 12px">
+<div class="bar" style="justify-content: space-between"><span style="font-weight: 500">ピッチ補正</span><span class="tag" style="color: #5BB8FF; border-color: #2F5778">オリジナル基準 ▾</span></div>
+<div class="bar" style="gap: 10px; margin-top: 9px"><div class="sl" style="flex: 1"><div style="position: absolute; left: 0; top: 0; bottom: 0; width: 65%; background: #FF9F45; border-radius: 2px"></div><div style="position: absolute; left: 65%; top: -5px; width: 12px; height: 14px; margin-left: -6px; background: #E6E8EE; border-radius: 3px"></div></div><span class="v" style="width: 36px; text-align: right">65%</span></div>
+<div class="k" style="font-size: 10.5px; margin-top: 7px">音符内の動きを残す 80%</div>
+</div>
+<div style="flex: 1; background: #22262F; border-radius: 6px; padding: 8px 12px">
+<div class="bar" style="justify-content: space-between"><span style="font-weight: 500">拍へのクオンタイズ</span><span class="tag" style="color: #4FD1C5; border-color: #2C6B66">カラオケ基準</span></div>
+<div class="bar" style="gap: 10px; margin-top: 9px"><div class="sl" style="flex: 1"><div style="position: absolute; left: 0; top: 0; bottom: 0; width: 40%; background: #FF9F45; border-radius: 2px"></div><div style="position: absolute; left: 40%; top: -5px; width: 12px; height: 14px; margin-left: -6px; background: #E6E8EE; border-radius: 3px"></div></div><span class="v" style="width: 36px; text-align: right">40%</span></div>
+<div class="k" style="font-size: 10.5px; margin-top: 7px">グリッド 1/16 ▾</div>
+</div>
+<div style="flex: 1; background: #22262F; border-radius: 6px; padding: 8px 12px">
+<div class="bar" style="justify-content: space-between"><span style="font-weight: 500">タイミング補正</span><span class="tag" style="color: #5BB8FF; border-color: #2F5778">オリジナル基準</span></div>
+<div class="bar" style="gap: 10px; margin-top: 9px"><div class="sl" style="flex: 1"><div style="position: absolute; left: 0; top: -5px; width: 12px; height: 14px; margin-left: -6px; background: #E6E8EE; border-radius: 3px"></div></div><span class="v" style="width: 36px; text-align: right">0%</span></div>
+<div class="k" style="font-size: 10.5px; margin-top: 7px">起点: クオンタイズ後の位置</div>
+</div>
+<div style="width: 190px; flex: none; display: flex; flex-direction: column; gap: 7px; justify-content: center">
+<div class="seg"><button class="on" style="flex: 1">選択した音符</button><button style="flex: 1">全体</button></div>
+<button style="height: 26px; border-radius: 6px; border: 1px solid #454B5A; color: #D5D9E3">手動値を消して上書き…</button>
+</div>
+</div>
+</sc-if>
+</div>
+</sc-if>
+
+<!-- ミキサー -->
+<sc-if value="{{isMixer}}" hint-placeholder-val="{{false}}">
+<div style="flex: 1; min-height: 0; display: flex; background: #111318">
+<sc-for list="{{strips}}" as="s" hint-placeholder-count="7">
+<div style="width: 112px; flex: none; box-sizing: border-box; border-right: 1px solid #2A2F3A; padding: 10px 8px; display: flex; flex-direction: column; gap: 8px; background: {{s.bg}}">
+<div style="font-size: 10px; color: #9AA1B2">{{s.insLabel}}</div>
+<div style="display: flex; flex-direction: column; gap: 3px; height: 112px">
+<sc-for list="{{s.ins}}" as="ins" hint-placeholder-count="2"><div class="slot"><span style="width: 6px; height: 6px; border-radius: 3px; background: #5FD38D; margin-right: 6px"></span>{{ins}}</div></sc-for>
+<div class="slot" style="background: none; border: 1px dashed #323744; color: #9AA1B2">＋</div>
+</div>
+<div style="font-size: 10px; color: #9AA1B2">センド</div>
+<div class="row" style="height: 18px; font-size: 10.5px"><span class="k">リバーブ</span><span class="v">{{s.rev}}</span></div>
+<div class="row" style="height: 18px; font-size: 10.5px"><span class="k">ディレイ</span><span class="v">{{s.dly}}</span></div>
+<div class="row" style="height: 18px; font-size: 10.5px"><span class="k">パン</span><span class="v">{{s.pan}}</span></div>
+<div style="flex: 1; min-height: 0; display: flex; justify-content: center; gap: 12px; padding: 4px 0">
+<div style="width: 4px; background: #2A2F3A; border-radius: 2px; position: relative"><div style="position: absolute; left: -10px; width: 24px; height: 12px; margin-bottom: -6px; background: #E6E8EE; border-radius: 3px; bottom: {{s.fader}}"></div></div>
+<div style="width: 6px; background: #1C1F26; border-radius: 2px; position: relative; overflow: hidden"><div style="position: absolute; left: 0; right: 0; bottom: 0; background: linear-gradient(0deg, #5FD38D 0 80%, #F2C94C 80% 94%, #FF6B6B 94%); height: {{s.meterL}}"></div></div>
+<div style="width: 6px; background: #1C1F26; border-radius: 2px; position: relative; overflow: hidden; margin-left: -9px"><div style="position: absolute; left: 0; right: 0; bottom: 0; background: linear-gradient(0deg, #5FD38D 0 80%, #F2C94C 80% 94%, #FF6B6B 94%); height: {{s.meterR}}"></div></div>
+</div>
+<div class="v" style="text-align: center; font-size: 11px">{{s.db}} dB</div>
+<div class="bar" style="justify-content: center; gap: 5px"><button class="ms" aria-label="ミュート">M</button><button class="ms" aria-label="ソロ">S</button></div>
+<div style="text-align: center; font-size: 11px; font-weight: 500; padding-top: 6px; border-top: 3px solid {{s.color}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{s.name}}</div>
+</div>
+</sc-for>
+<div style="flex: 1; min-width: 0; padding: 12px 16px; display: flex; flex-direction: column; gap: 8px">
+<div class="bar" style="justify-content: space-between"><span style="font-weight: 500">EQ <span class="k">— 歌ってみた</span></span><div class="seg"><button class="on">オン</button><button>バイパス</button></div></div>
+<div style="flex: 1; min-height: 0; position: relative; background: #1C1F26; border: 1px solid #2A2F3A; border-radius: 6px; background-image: linear-gradient(90deg, rgba(255,255,255,.05) 1px, transparent 1px), linear-gradient(0deg, rgba(255,255,255,.05) 1px, transparent 1px); background-size: 12.5% 100%, 100% 25%">
+<svg viewBox="0 0 400 200" preserveAspectRatio="none" role="img" aria-label="EQ カーブ" style="position: absolute; inset: 0; width: 100%; height: 100%"><path d="M0 170 C30 168 40 104 70 100 S150 100 170 118 S215 122 240 96 S300 70 330 72 S380 76 400 80 V200 H0 Z" fill="rgba(255,159,69,.14)"/><path d="M0 170 C30 168 40 104 70 100 S150 100 170 118 S215 122 240 96 S300 70 330 72 S380 76 400 80" fill="none" stroke="#FF9F45" style="stroke-width: 1.75; vector-effect: non-scaling-stroke"/></svg>
+<div style="position: absolute; left: 4%; top: 78%; width: 16px; height: 16px; margin: -8px; border-radius: 8px; background: #FF9F45; color: #1A1206; font-size: 10px; font-weight: 600; text-align: center; line-height: 16px">1</div>
+<div style="position: absolute; left: 43%; top: 60%; width: 16px; height: 16px; margin: -8px; border-radius: 8px; background: #FF9F45; color: #1A1206; font-size: 10px; font-weight: 600; text-align: center; line-height: 16px">2</div>
+<div style="position: absolute; left: 80%; top: 36%; width: 16px; height: 16px; margin: -8px; border-radius: 8px; background: #FF9F45; color: #1A1206; font-size: 10px; font-weight: 600; text-align: center; line-height: 16px">3</div>
+</div>
+<div class="bar" style="justify-content: space-between; font-size: 10px; color: #9AA1B2"><span>20 Hz</span><span>100</span><span>1 k</span><span>10 k</span><span>20 kHz</span></div>
+<div class="bar" style="gap: 18px; font-size: 11px"><span><span class="k">1 ローカット</span> 90 Hz</span><span><span class="k">2 ベル</span> 420 Hz −2.5 dB Q 1.4</span><span><span class="k">3 ハイシェルフ</span> 8.0 kHz +3.0 dB</span></div>
+</div>
+</div>
+</sc-if>
+</div>
+
+<!-- インスペクター -->
+<div style="width: 288px; flex: none; background: #1C1F26; border-left: 1px solid #2A2F3A; overflow: hidden; display: flex; flex-direction: column">
+<div class="seg" style="margin: 10px 14px; flex: none"><button class="{{guideCls}}" onClick="{{showGuide}}" style="flex: 1">ガイド</button><button class="{{detailCls}}" onClick="{{showDetail}}" style="flex: 1">詳細</button></div>
+
+<sc-if value="{{isGuide}}" hint-placeholder-val="{{true}}">
+<div style="flex: 1; min-height: 0; padding: 0 14px 14px; display: flex; flex-direction: column">
+
+<button class="phb" onClick="{{open1}}" style="border-top: 0"><span class="k" style="width: 10px">{{c1}}</span><span>① 基本補正</span><span class="k" style="margin-left: auto; font-weight: 400; font-size: 11px">3 / 4</span></button>
+<sc-if value="{{ph1}}" hint-placeholder-val="{{true}}">
+<div style="display: flex; flex-direction: column; gap: 4px; padding-bottom: 10px">
+<div class="st">
+<span class="ck"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#10231A" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
+<div style="min-width: 0; flex: 1"><div style="font-weight: 500">1　歌ってみたボーカルを読み込む</div><div class="bar" style="justify-content: space-between; font-size: 11px"><span class="k">音符に分けました（214 個）</span><button style="color: #D5D9E3; text-decoration: underline">＋ 追加</button></div></div>
+</div>
+<div class="st">
+<span class="ck"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#10231A" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
+<div style="min-width: 0"><div style="font-weight: 500">2　カラオケ音源を読み込む</div><div class="k" style="font-size: 11px">128 BPM・C major と判定しました</div><div class="k" style="font-size: 11px">歌い出しを 0.12 秒うしろに合わせました</div></div>
+</div>
+<div style="border: 1px solid #454B5A; border-radius: 8px; background: #22262F; padding: 10px 12px 12px; margin: 2px 0">
+<div class="bar" style="gap: 10px">
+<span class="ck"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#10231A" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
+<span style="font-weight: 600">3　ボーカルを自動補正</span>
+<span class="tag" style="margin-left: auto; color: #5FD38D; border-color: #2F6B4A; white-space: nowrap">補正済み</span>
+</div>
+<div class="k" style="font-size: 11px; margin-top: 8px">曲のキーとカラオケの拍に合わせて全体を直します</div>
+<div class="bar" style="gap: 8px; margin-top: 12px"><span style="width: 64px; font-size: 11px">ピッチ</span><div class="sl" style="flex: 1"><div style="position: absolute; left: 0; top: 0; bottom: 0; width: 70%; background: #FF9F45; border-radius: 2px"></div><div style="position: absolute; left: 70%; top: -5px; width: 12px; height: 14px; margin-left: -6px; background: #E6E8EE; border-radius: 3px"></div></div><span class="v" style="width: 34px; text-align: right">70%</span></div>
+<div class="bar" style="gap: 8px; margin-top: 12px"><span style="width: 64px; font-size: 11px">タイミング</span><div class="sl" style="flex: 1"><div style="position: absolute; left: 0; top: 0; bottom: 0; width: 50%; background: #FF9F45; border-radius: 2px"></div><div style="position: absolute; left: 50%; top: -5px; width: 12px; height: 14px; margin-left: -6px; background: #E6E8EE; border-radius: 3px"></div></div><span class="v" style="width: 34px; text-align: right">50%</span></div>
+<div class="bar" style="gap: 8px; margin-top: 14px">
+<button style="flex: 1; height: 40px; border-radius: 8px; background: #FF9F45; color: #1A1206; font-weight: 600">この量で再補正</button>
+<button style="width: 84px; height: 40px; border-radius: 8px; border: 1px solid #6B7285; color: #E6E8EE">取り消す</button>
+</div>
+<div style="text-align: right; margin-top: 8px; font-size: 11px"><button onClick="{{showDetail}}" style="color: #D5D9E3; text-decoration: underline">細かく調整</button></div>
+</div>
+<div class="st">
+<span class="no" style="border-color: #FF9F45; background: #FF9F45; color: #1A1206; font-weight: 600">4</span>
+<div style="min-width: 0"><div style="font-weight: 500">気になるところを手で直す</div><div class="k" style="font-size: 11px">音符をドラッグして高さやタイミングを直せます</div>
+<div style="display: flex; flex-direction: column; align-items: flex-start; gap: 7px; margin-top: 8px; font-size: 11px; white-space: nowrap">
+<button class="bar" aria-pressed="true" style="gap: 6px"><span style="width: 14px; height: 14px; border-radius: 3px; background: #FF9F45; display: flex; align-items: center; justify-content: center"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#1A1206" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>拍に合わせる 1/16 ▾</button>
+<button class="bar" aria-pressed="true" style="gap: 6px"><span style="width: 14px; height: 14px; border-radius: 3px; background: #FF9F45; display: flex; align-items: center; justify-content: center"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#1A1206" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>半音に合わせる</button>
+</div></div>
+</div>
+</div>
+</sc-if>
+
+<button class="phb" onClick="{{open2}}"><span class="k" style="width: 10px">{{c2}}</span><span>② もっと補正</span><span class="tag" style="margin-left: auto; font-weight: 400">任意</span></button>
+<sc-if value="{{ph2}}" hint-placeholder-val="{{false}}">
+<div style="display: flex; flex-direction: column; gap: 4px; padding-bottom: 10px">
+<div class="st"><span class="ck"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#10231A" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><div style="min-width: 0; flex: 1"><div style="font-weight: 500">1　オリジナル音源を読み込む</div><div class="k" style="font-size: 11px">お手本の歌声を取り出し、音符に分けました</div><div class="k" style="font-size: 11px">原曲より 3 半音低いキーと判定しました</div>
+<div class="bar" style="gap: 8px; margin-top: 8px; font-size: 11px"><span>原曲とのキーの差</span><div class="seg" style="margin-left: auto"><button aria-label="半音下げる" style="height: 24px; padding: 0 9px">−</button><span class="v" style="width: 34px; line-height: 24px; text-align: center; color: #E6E8EE; border-left: 1px solid #323744; border-right: 1px solid #323744">−3</span><button aria-label="半音上げる" style="height: 24px; padding: 0 9px">＋</button></div><span class="tag" style="white-space: nowrap">自動</span></div></div></div>
+<div style="border: 1px solid #454B5A; border-radius: 8px; background: #22262F; padding: 10px 12px 12px; margin: 2px 0">
+<div class="bar" style="gap: 10px"><span class="no">2</span><span style="font-weight: 600">オリジナル基準で補正</span></div>
+<div class="k" style="font-size: 11px; margin-top: 8px">お手本の歌い方に合わせて全体を直します</div>
+<div class="bar" style="gap: 8px; margin-top: 12px"><span style="width: 64px; font-size: 11px">ピッチ</span><div class="sl" style="flex: 1"><div style="position: absolute; left: 0; top: 0; bottom: 0; width: 50%; background: #5BB8FF; border-radius: 2px"></div><div style="position: absolute; left: 50%; top: -5px; width: 12px; height: 14px; margin-left: -6px; background: #E6E8EE; border-radius: 3px"></div></div><span class="v" style="width: 34px; text-align: right">50%</span></div>
+<div class="bar" style="gap: 8px; margin-top: 12px"><span style="width: 64px; font-size: 11px">タイミング</span><div class="sl" style="flex: 1"><div style="position: absolute; left: 0; top: 0; bottom: 0; width: 50%; background: #5BB8FF; border-radius: 2px"></div><div style="position: absolute; left: 50%; top: -5px; width: 12px; height: 14px; margin-left: -6px; background: #E6E8EE; border-radius: 3px"></div></div><span class="v" style="width: 34px; text-align: right">50%</span></div>
+<div class="bar" style="gap: 8px; margin-top: 14px">
+<button style="flex: 1; height: 40px; border-radius: 8px; background: #5BB8FF; color: #0B1D2B; font-weight: 600">もっと補正</button>
+<button style="width: 84px; height: 40px; border-radius: 8px; border: 1px solid #454B5A; color: #9AA1B2">取り消す</button>
+</div>
+<div class="k" style="font-size: 11px; margin-top: 8px">量を変えて何度でも補正し直せます</div>
+</div>
+</div>
+</sc-if>
+
+<button class="phb" onClick="{{open3}}"><span class="k" style="width: 10px">{{c3}}</span><span>③ MIX</span><span class="k" style="margin-left: auto; font-weight: 400; font-size: 11px">0 / 4</span></button>
+<sc-if value="{{ph3}}" hint-placeholder-val="{{false}}">
+<div style="display: flex; flex-direction: column; gap: 4px; padding-bottom: 10px">
+<div class="st"><span class="no">1</span><div style="min-width: 0; flex: 1"><div style="font-weight: 500">声の大きさをそろえる</div><div class="k" style="font-size: 11px">音符やフレーズごとに音量を自動でならし、小さい声も聞こえるようにします</div>
+<div class="bar" style="gap: 8px; margin-top: 8px"><button style="flex: 1; height: 32px; border-radius: 6px; background: #2A2F3A; font-weight: 500">自動でそろえる</button><button style="width: 72px; height: 32px; border-radius: 6px; border: 1px solid #454B5A; color: #9AA1B2">取り消す</button></div></div></div>
+<div class="st"><span class="no">2</span><div style="min-width: 0"><div style="font-weight: 500">気になるところの音量を手で直す</div><div class="k" style="font-size: 11px">音符ごとに音量を上げ下げできます</div></div></div>
+<div class="st"><span class="no">3</span><div style="min-width: 0"><div style="font-weight: 500">エフェクトをかける</div><div class="k" style="font-size: 11px">EQ・コンプ・リバーブ・ディレイ（エコー）</div></div></div>
+<div class="st"><span class="no">4</span><div style="min-width: 0; flex: 1"><div style="font-weight: 500">バランスと音圧を整える</div><div class="k" style="font-size: 11px">ボーカルとカラオケの音量を合わせ、全体の音圧を適正にします</div>
+<div class="bar" style="gap: 8px; margin-top: 8px"><button style="flex: 1; height: 32px; border-radius: 6px; background: #2A2F3A; font-weight: 500">自動で整える</button><button style="width: 72px; height: 32px; border-radius: 6px; border: 1px solid #454B5A; color: #9AA1B2">取り消す</button></div></div></div>
+</div>
+</sc-if>
+
+<button class="phb" onClick="{{open4}}"><span class="k" style="width: 10px">{{c4}}</span><span>④ 書き出し</span></button>
+<sc-if value="{{ph4}}" hint-placeholder-val="{{false}}">
+<div style="display: flex; flex-direction: column; gap: 4px; padding-bottom: 10px">
+<div class="st"><span class="no">1</span><div style="min-width: 0; flex: 1"><div style="font-weight: 500">MIX 音源を書き出す</div><div class="k" style="font-size: 11px">仕上がったボーカルとカラオケをミックスして WAV に保存します</div>
+<button style="width: 100%; height: 36px; margin-top: 8px; border-radius: 6px; background: #2A2F3A; font-weight: 500">書き出す…</button></div></div>
+</div>
+</sc-if>
+<div style="border-top: 1px solid #2A2F3A"></div>
+</div>
+</sc-if>
+
+<sc-if value="{{isDetail}}" hint-placeholder-val="{{false}}">
+<div style="flex: 1; min-height: 0; overflow: hidden; border-top: 1px solid #2A2F3A">
+<div class="sec">
+<p class="sech"><span>音符</span><span style="font-weight: 400; letter-spacing: 0">1 個を選択中</span></p>
+<div class="row"><span class="k">音高</span><span class="v">D5 <span class="k">±0 cent</span> <span class="tag" style="color: #FFD9B0; border-color: #7A5530">手動</span></span></div>
+<div class="row"><span class="k">開始位置</span><span class="v">35 . 2 . 1 <span class="tag">解析</span></span></div>
+<div class="row"><span class="k">長さ</span><span class="v">0.422 秒 <span class="tag">解析</span></span></div>
+<div class="row"><span class="k">揺れの量</span><span class="v">100%</span></div>
+<div class="row"><span class="k">ドリフトの量</span><span class="v">100%</span></div>
+<div class="row"><span class="k">ゲイン</span><span class="v">0.0 dB</span></div>
+<div class="row"><span class="k">解析信頼度</span><span class="bar" style="gap: 8px"><span class="sl" style="width: 70px"><span style="position: absolute; left: 0; top: 0; bottom: 0; width: 92%; background: #5FD38D; border-radius: 2px"></span></span><span class="v">0.92</span></span></div>
+<div class="row"><span class="k">表現</span><span><span class="tag">しゃくり</span></span></div>
+<div class="bar" style="gap: 6px; margin-top: 8px"><button style="flex: 1; height: 26px; border-radius: 6px; background: #2A2F3A">分割</button><button style="flex: 1; height: 26px; border-radius: 6px; background: #2A2F3A">結合</button><button style="flex: 1; height: 26px; border-radius: 6px; background: #2A2F3A">無音化</button></div>
+</div>
+<div class="sec">
+<p class="sech"><span>トラック</span><span style="font-weight: 400; letter-spacing: 0; color: #FF9F45">■ 歌ってみた</span></p>
+<div class="row"><span class="k">音量</span><span class="v">−3.5 dB</span></div>
+<div class="row"><span class="k">パン</span><span class="v">C</span></div>
+<div class="row"><span class="k">開始位置補正</span><span class="v">+124.50 ms <span class="k">/ 5,976 smp</span></span></div>
+<div class="row"><span class="k">フェードイン</span><span class="v">10 ms</span></div>
+<div class="row"><span class="k">フェードアウト</span><span class="v">250 ms</span></div>
+<div class="row"><span class="k">音源</span><span class="v k">48 kHz / ステレオ / 4:12</span></div>
+</div>
+<div class="sec">
+<p class="sech"><span>エフェクト</span><span style="font-weight: 400; letter-spacing: 0">上から順に適用</span></p>
+<div style="display: flex; flex-direction: column; gap: 4px">
+<div class="slot" style="height: 24px"><span style="width: 6px; height: 6px; border-radius: 3px; background: #5FD38D; margin-right: 8px"></span>ノイズゲート<span class="k" style="margin-left: auto">−48 dB</span></div>
+<div class="slot" style="height: 24px"><span style="width: 6px; height: 6px; border-radius: 3px; background: #5FD38D; margin-right: 8px"></span>EQ<span class="k" style="margin-left: auto">3 バンド</span></div>
+<div class="slot" style="height: 24px"><span style="width: 6px; height: 6px; border-radius: 3px; background: #5FD38D; margin-right: 8px"></span>コンプレッサー<span class="k" style="margin-left: auto">4 : 1</span></div>
+<div class="slot" style="height: 24px"><span style="width: 6px; height: 6px; border-radius: 3px; background: #6B7285; margin-right: 8px"></span><span class="k">ディエッサー (オフ)</span></div>
+<div class="slot" style="height: 24px; background: none; border: 1px dashed #323744; color: #9AA1B2">＋ エフェクトを追加</div>
+</div>
+</div>
+<div class="sec" style="border-bottom: 0">
+<p class="sech"><span>センド</span></p>
+<div class="row"><span class="k">リバーブ</span><span class="bar" style="gap: 8px"><span class="sl" style="width: 90px"><span style="position: absolute; left: 0; top: 0; bottom: 0; width: 55%; background: #9AA1B2; border-radius: 2px"></span></span><span class="v" style="width: 52px; text-align: right">−12.0 dB</span></span></div>
+<div class="row"><span class="k">ディレイ</span><span class="bar" style="gap: 8px"><span class="sl" style="width: 90px"><span style="position: absolute; left: 0; top: 0; bottom: 0; width: 35%; background: #9AA1B2; border-radius: 2px"></span></span><span class="v" style="width: 52px; text-align: right">−18.0 dB</span></span></div>
+</div>
+</div>
+</sc-if>
+</div>
+</div>
+
+<!-- ステータス表示 -->
+<div class="bar" style="height: 26px; flex: none; padding: 0 12px; gap: 14px; background: #1C1F26; border-top: 1px solid #2A2F3A; font-size: 11px; color: #9AA1B2">
+<span class="bar" style="gap: 8px"><span style="color: #D5D9E3">ピッチ解析 (歌ってみた)</span><span class="sl" style="width: 120px"><span style="position: absolute; left: 0; top: 0; bottom: 0; width: 72%; background: #5BB8FF; border-radius: 2px"></span></span><span class="v">72%</span><button style="color: #D5D9E3; text-decoration: underline">キャンセル</button></span>
+<span>ヒント: 音符を上下にドラッグで音高、左右で開始位置、Alt で自由移動</span>
+<span style="margin-left: auto">出力 48 kHz (ボーカル音源に合わせる) / 256 smp</span>
+<span>自動保存 12:04</span>
+</div>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props) { super(props); this.state = { tab: 'pitch', side: 'guide', phase: 1 }; }
+  rng(seed) { let s = seed >>> 0; return () => (s = (s * 1664525 + 1013904223) >>> 0) / 4294967296; }
+  wave(seed, gappy) {
+    const r = this.rng(seed); const n = 280; let top = ''; let bot = '';
+    for (let i = 0; i <= n; i++) {
+      const t = i / n; const x = (t * 1000).toFixed(1);
+      let a = 0.3 + 0.4 * Math.abs(Math.sin(t * 9 + seed)) + 0.3 * r();
+      if (gappy) { const p = Math.sin(t * 52 + seed); a = p > -0.25 ? a * Math.min(1, (p + 0.25) * 2.2) : 0.015; }
+      a *= Math.min(1, t * 40) * Math.min(1, (1 - t) * 40);
+      const h = a * 46;
+      top += (i ? 'L' : 'M') + x + ' ' + (50 - h).toFixed(1);
+      bot = 'L' + x + ' ' + (50 + h).toFixed(1) + bot;
+    }
+    return top + bot + 'Z';
+  }
+  renderVals() {
+    const ROW = 19; const TOP = 77; const BEATS = 16;
+    const X = (b) => b / BEATS * 1000;
+    const Y = (m) => (TOP + 0.5 - m) * ROW;
+    const f = (v) => v.toFixed(1);
+    const names = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+    const black = [1, 3, 6, 8, 10];
+    const rows = [];
+    const detail = this.state.side === 'detail';
+    const rowCount = detail ? 22 : 27;
+    for (let m = TOP; m > TOP - rowCount; m--) {
+      const pc = m % 12; const isB = black.includes(pc); const isC = pc === 0;
+      rows.push({
+        label: isC ? 'C' + (Math.floor(m / 12) - 1) : '',
+        keyStyle: 'background:' + (isB ? '#14161B' : '#2A2F3A') + ';border-bottom:1px solid ' + (isC ? '#5A6274' : '#1C1F26') + ';color:#D5D9E3',
+        rowStyle: 'background:' + (isB ? '#14161B' : '#191C22') + ';border-bottom:1px solid ' + (isC ? '#3A4050' : '#1E2129')
+      });
+    }
+    // [開始拍, 長さ, MIDI, 解析のずれ(cent), 種別, ビブラート]
+    const N = [[0, .9, 69, 12, 'n', 0], [1, .45, 71, -8, 'n', 0], [1.5, 1.4, 72, 22, 'n', 1], [3, .9, 71, -15, 'n', 0],
+      [4, 1.9, 69, 0, 'm', 0], [6, .5, 67, -30, 'n', 0], [6.5, 1.3, 69, 35, 'l', 0], [8.2, .7, 72, 10, 'n', 0],
+      [9, .9, 74, 0, 's', 0], [10, 1.8, 76, -18, 'n', 1], [12, .5, 74, 9, 'n', 0], [12.5, .5, 72, -12, 'n', 0], [13, 2.4, 71, 16, 'n', 1]];
+    const d = { n: '', m: '', l: '', s: '' };
+    let curve = ''; let onion = ''; let onionBars = '';
+    const marks = []; const shifts = [-0.12, 0.06, -0.08, 0.1];
+    N.forEach((nt, idx) => {
+      const s = nt[0], len = nt[1], midi = nt[2], cents = nt[3], kind = nt[4], vib = nt[5];
+      const cy = Y(midi + cents / 100); const K = 24; let top = ''; let bot = '';
+      for (let i = 0; i <= K; i++) {
+        const t = i / K; const e = Math.max(0.24, Math.pow(Math.sin(Math.PI * Math.pow(t, 0.55)), 0.6)); const h = 8 * e;
+        const x = f(X(s + len * t));
+        top += (i ? 'L' : 'M') + x + ' ' + f(cy - h); bot = 'L' + x + ' ' + f(cy + h) + bot;
+      }
+      d[kind] += top + bot + 'Z';
+      if (kind === 'm') marks.push({ left: (s / BEATS * 100).toFixed(2) + '%', top: f(cy) + 'px' });
+      const M = Math.ceil(len * 16);
+      for (let j = 0; j <= M; j++) {
+        const t = j / M; const b = s + len * t;
+        let p = midi + cents / 100 - 0.7 * Math.exp(-t * len * 9) + 0.05 * Math.sin(b * 13);
+        if (vib) p += 0.3 * Math.min(1, Math.max(0, (t - 0.35) * 3)) * Math.sin(b * Math.PI * 5.4);
+        if (idx === N.length - 1 && t > 0.88) p -= (t - 0.88) * 9;
+        curve += (j ? 'L' : 'M') + f(X(b)) + ' ' + f(Y(p));
+      }
+      const os = s + shifts[idx % 4]; const oy = Y(midi);
+      onionBars += 'M' + f(X(os)) + ' ' + f(oy - 4) + 'H' + f(X(os + len)) + 'V' + f(oy + 4) + 'H' + f(X(os)) + 'Z';
+      for (let j = 0; j <= M; j++) {
+        const t = j / M; const b = os + len * t;
+        let p = midi - 0.25 * Math.exp(-t * len * 12);
+        if (vib) p += 0.18 * Math.min(1, Math.max(0, (t - 0.4) * 3)) * Math.sin(b * Math.PI * 5.8);
+        onion += (j ? 'L' : 'M') + f(X(b)) + ' ' + f(Y(p));
+      }
+    });
+    const sn = N[8];
+    const sel = { left: (sn[0] / BEATS * 100).toFixed(2) + '%', width: (sn[1] / BEATS * 100).toFixed(2) + '%', top: f(Y(sn[2]) - 13) + 'px' };
+    const unvoiced = [[2.9, 0.1], [7.8, 0.4], [15.4, 0.6]].map((u) => ({ left: (u[0] / BEATS * 100).toFixed(2) + '%', width: (u[1] / BEATS * 100).toFixed(2) + '%' }));
+
+    const T = [
+      ['歌ってみた', '歌ってみたボーカル', '#FF9F45', 41, true, 0, 100, '−3.5', 74, false],
+      ['カラオケ', 'カラオケ音源', '#4FD1C5', 11, false, 0, 100, '−6.0', 62, false],
+      ['オリジナル', 'オリジナル音源', '#B79CFF', 23, false, 0, 100, '−∞', 0, true],
+      ['オリジナルボーカル (分離)', 'オリジナルボーカル', '#5BB8FF', 37, true, 0, 100, '−∞', 0, true]
+    ];
+    const tracks = T.map((t, i) => ({
+      name: t[0], role: t[1], color: t[2], wave: this.wave(t[3], t[4]),
+      clipL: t[5] + '%', clipW: t[6] + '%', db: t[7], volPct: t[8] + '%',
+      clipBg: i === 0 ? 'rgba(255,159,69,.12)' : 'rgba(255,255,255,.04)',
+      clipBorder: i === 0 ? 'rgba(255,159,69,.6)' : 'rgba(255,255,255,.1)',
+      headBg: i === 0 ? '#262A34' : '#1C1F26',
+      mStyle: t[9] ? 'background:#F2C94C;color:#1A1206' : '',
+      sStyle: ''
+    }));
+    const bars = []; for (let b = 33; b <= 36; b++) bars.push({ label: String(b), left: ((b - 33) / 4 * 100).toFixed(2) + '%' });
+
+    const S = [
+      ['歌ってみた', '#FF9F45', ['ノイズゲート', 'EQ', 'コンプレッサー'], '−12.0', '−18.0', 'C', 74, 78, 76, '−3.5', 'インサート'],
+      ['カラオケ', '#4FD1C5', ['EQ'], '—', '—', 'C', 62, 66, 63, '−6.0', 'インサート'],
+      ['オリジナル', '#B79CFF', [], '—', '—', 'C', 0, 0, 0, '−∞', 'インサート'],
+      ['オリジナルVo', '#5BB8FF', [], '—', '—', 'C', 0, 0, 0, '−∞', 'インサート'],
+      ['リバーブ', '#9AA1B2', ['リバーブ'], '', '', 'C', 70, 42, 45, '0.0', '共有センド'],
+      ['ディレイ', '#9AA1B2', ['ディレイ'], '', '', 'C', 70, 28, 31, '0.0', '共有センド'],
+      ['マスター', '#E6E8EE', ['ノーマライズ', 'マキシマイザー'], '', '', '', 70, 84, 83, '0.0', 'マスター']
+    ];
+    const strips = S.map((s, i) => ({
+      name: s[0], color: s[1], ins: s[2], rev: s[3], dly: s[4], pan: s[5],
+      fader: s[6] + '%', meterL: s[7] + '%', meterR: s[8] + '%', db: s[9], insLabel: s[10],
+      bg: i === 0 ? '#1E222B' : (i === 6 ? '#1C1F26' : 'transparent')
+    }));
+
+    const tab = this.state.tab;
+    const on = 'color:#E6E8EE;font-weight:600;border-bottom:2px solid #FF9F45';
+    const off = 'color:#9AA1B2;border-bottom:2px solid transparent';
+    return {
+      rows, tracks, bars, strips, marks, unvoiced, sel, curve, onion, onionBars,
+      dNormal: d.n, dManual: d.m, dLow: d.l, dSelected: d.s,
+      isPitch: tab === 'pitch', isMixer: tab === 'mixer',
+      pitchTab: tab === 'pitch' ? on : off, mixerTab: tab === 'mixer' ? on : off,
+      gridH: (rowCount * ROW) + 'px',
+      isGuide: !detail, isDetail: detail,
+      guideCls: detail ? '' : 'on', detailCls: detail ? 'on' : '',
+      ph1: this.state.phase === 1, ph2: this.state.phase === 2, ph3: this.state.phase === 3, ph4: this.state.phase === 4,
+      c1: this.state.phase === 1 ? '▾' : '▸', c2: this.state.phase === 2 ? '▾' : '▸',
+      c3: this.state.phase === 3 ? '▾' : '▸', c4: this.state.phase === 4 ? '▾' : '▸',
+      open1: () => this.setState({ phase: 1 }), open2: () => this.setState({ phase: 2 }),
+      open3: () => this.setState({ phase: 3 }), open4: () => this.setState({ phase: 4 }),
+      showGuide: () => this.setState({ side: 'guide' }),
+      showDetail: () => this.setState({ side: 'detail' }),
+      showPitch: () => this.setState({ tab: 'pitch' }),
+      showMixer: () => this.setState({ tab: 'mixer' })
+    };
+  }
+}
+</script>
+</body>
+</html>
