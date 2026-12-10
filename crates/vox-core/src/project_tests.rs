@@ -628,6 +628,39 @@ fn s6_a_failed_rename_restores_the_previous_files_and_keeps_the_changes_unsaved(
 }
 
 #[test]
+fn p11_a_failed_sync_fails_the_save_like_a_failed_write() {
+    let fs = ScriptFs::new();
+    let mut rig = Rig::with(RigOptions {
+        fs: Some(fs.clone()),
+        ..RigOptions::default()
+    });
+    rig.add_file("a.wav", &l1_wav());
+    rig.set_volume(1.0);
+    let dir = rig.dir("song.voxproj");
+    rig.save(&dir);
+    let project_before = read_bytes(&dir, "project.json");
+    let history_before = read_bytes(&dir, "history.bin");
+    rig.set_volume(2.0);
+    fs.fail(
+        Op::SyncAll,
+        "history.bin.tmp",
+        io::ErrorKind::PermissionDenied,
+        u64::MAX,
+    );
+
+    let events = rig.save(&dir);
+
+    assert_eq!(events, vec![save_failed(&dir, SaveError::WriteFailed)]);
+    assert_eq!(fs.count(Op::SyncAll, "history.bin.tmp"), 2);
+    assert_eq!(fs.count(Op::Rename, "history.bin.tmp"), 1);
+    assert_eq!(read_bytes(&dir, "project.json"), project_before);
+    assert_eq!(read_bytes(&dir, "history.bin"), history_before);
+    assert_eq!(file_names(&dir), ["history.bin", "project.json"]);
+    assert!(rig.session.is_dirty());
+    assert_eq!(rig.session.project_path(), Some(dir.as_path()));
+}
+
+#[test]
 fn s11_a_non_empty_folder_without_project_json_is_not_saved_into() {
     let mut rig = Rig::new();
     rig.add_file("a.wav", &l1_wav());
@@ -2064,4 +2097,100 @@ fn t9_t10_removing_a_track_keeps_its_source_cached() {
     assert_eq!(rig.track_count(), 1);
     assert_eq!(rig.session.cached_render_sources(), both);
     assert_eq!(rig.session.render_count(), rendered_before);
+}
+
+// ---- スキーマバージョンの正本: P1、P2 (f014) ----
+
+/// 何もしない移行関数。
+fn identity_migration(value: Value) -> Value {
+    value
+}
+
+/// 移行関数を `project.json` と `history.bin` に 2 つずつ持つ (現在の版は 3)。
+pub(crate) fn two_migrations() -> Migrations {
+    Migrations {
+        project: vec![identity_migration, identity_migration],
+        history: vec![identity_migration, identity_migration],
+    }
+}
+
+/// `history.bin` の先頭 12 バイト。
+pub(crate) fn history_header(dir: &Path) -> Vec<u8> {
+    read_bytes(dir, "history.bin")[..12].to_vec()
+}
+
+/// `dir` のプロジェクトを版 `version` のファイルにする (`project.json` の `schema_version` と
+/// `history.bin` のヘッダーの版の両方を書き換える)。
+fn rewrite_version(dir: &Path, version: u32) {
+    rewrite_json(dir, "project.json", |json| {
+        json["schema_version"] = version.into()
+    });
+    let mut bytes = read_bytes(dir, "history.bin");
+    bytes[8..12].copy_from_slice(&version.to_le_bytes());
+    std::fs::write(dir.join("history.bin"), bytes).unwrap();
+}
+
+#[test]
+fn p1_the_default_session_saves_schema_version_1_in_both_files() {
+    let mut rig = Rig::new();
+    rig.add_file("a.wav", &l1_wav());
+
+    let events = rig.save(&rig.dir("song"));
+
+    assert_eq!(events, vec![saved(&rig.dir("song.voxproj"))]);
+    let dir = rig.dir("song.voxproj");
+    assert_eq!(read_json(&dir, "project.json")["schema_version"], 1);
+    assert_eq!(
+        history_header(&dir),
+        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 1, 0, 0, 0]
+    );
+}
+
+#[test]
+fn p2_a_session_with_two_migrations_saves_version_3_and_opens_it_again() {
+    let options = || RigOptions {
+        migrations: Some(two_migrations()),
+        ..RigOptions::default()
+    };
+    let mut writer = Rig::with(options());
+    let s4 = writer.s4_project();
+
+    assert_eq!(read_json(&s4, "project.json")["schema_version"], 3);
+    assert_eq!(
+        history_header(&s4),
+        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 3, 0, 0, 0]
+    );
+    let mut rig = Rig::with(options());
+    let events = rig.open(&s4);
+    assert_eq!(project_events(&events), vec![opened(&s4)]);
+    assert_eq!(rig.volume(), 3.0);
+    // 編集履歴ごと開いている (「編集履歴を読み込めなかった」にならない)
+    assert!(rig.session.undo());
+    assert_eq!(rig.volume(), 2.0);
+}
+
+#[test]
+fn p2_version_2_is_migrated_and_version_4_is_newer() {
+    let options = || RigOptions {
+        migrations: Some(two_migrations()),
+        ..RigOptions::default()
+    };
+    let mut writer = Rig::with(options());
+    let s4 = writer.s4_project();
+
+    rewrite_version(&s4, 2);
+    let mut rig = Rig::with(options());
+    let events = rig.open(&s4);
+    assert_eq!(project_events(&events), vec![opened(&s4)]);
+    assert_eq!(rig.volume(), 3.0);
+    assert!(rig.session.undo());
+    assert_eq!(rig.volume(), 2.0);
+
+    rewrite_version(&s4, 4);
+    let mut rig = Rig::with(options());
+    let events = rig.open(&s4);
+    assert_eq!(
+        project_events(&events),
+        vec![open_failed(&s4, ProjectOpenFailure::NewerVersion)]
+    );
 }

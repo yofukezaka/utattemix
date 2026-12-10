@@ -1,11 +1,18 @@
-//! `project.json` と `history.bin` の JSON の形。 書く側は直列化用の構造体、読む側は `Value` を明示的に検査する
-//! (キーがない値を `Option` が受け付けてしまわないように、ADR 0012)。 不正な値は `None` にし、種類の判定は呼び出し側が行う。
+//! `project.json` と `history.bin` の JSON の形。 書く側と読む側は、同じ 1 組の型定義 (`Serialize` と `Deserialize` の
+//! 両方を持つ所有する型) を使う。 読む側は `Value` を経由して型へ変換し (`&Value` を `Deserializer` として読む)、範囲の確認と
+//! 範囲の端への切り詰めをモデルへの変換で行う。 欠けたキーは不正にするため、`Option` と `#[serde(default)]` は使わず、
+//! 未知のキーは無視するため `#[serde(deny_unknown_fields)]` も使わない (ADR 0012)。 不正な値は `None` にし、種類の判定は
+//! 呼び出し側が行う。
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
+use std::marker::PhantomData;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use serde::Serialize;
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{Deserializer, MapAccess, Visitor};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use vox_model::{
     Document, OFFSET_LIMIT_SECONDS, PAN_MAX, PAN_MIN, PanelVisibility, Source, SourceHash, Track,
@@ -23,41 +30,45 @@ pub(crate) const HISTORY_HEADER_LEN: usize = 12;
 const SAMPLE_RATE_MIN: u64 = 8000;
 const SAMPLE_RATE_MAX: u64 = 384_000;
 
-// ---- 書く側 ----
+// ---- 型定義 (書く側と読む側で共通) ----
+//
+// フィールドの宣言順がファイルのキーの順になる。 `#[serde(deserialize_with = ...)]` は、構造体のフィールドが
+// 配列 (値を位置で並べたもの) からも読めてしまうのを防ぎ、JSON のオブジェクトだけを受け付けるためのもの。
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct SourceJson {
     hash: String,
     path: String,
-    sample_rate: u32,
-    channels: u16,
+    sample_rate: u64,
+    channels: u64,
     frames: u64,
 }
 
-/// フィールドの宣言順がファイルのキーの順になる。 `history.bin` のトラックのハッシュはこの JSON のバイト列から求める。
-#[derive(Serialize)]
+/// `history.bin` のトラックのハッシュは、この型の JSON (整形なし) のバイト列から求める。
+#[derive(Serialize, Deserialize)]
 struct TrackJson {
-    id: u64,
-    role: &'static str,
+    id: i64,
+    role: String,
     source: String,
     name: String,
     volume_db: f64,
     pan: f64,
-    fade_in: u64,
-    fade_out: u64,
+    fade_in: i64,
+    fade_out: i64,
     mute: bool,
     solo: bool,
     visible: bool,
     offset: i64,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct DocumentJson {
-    next_track_id: u64,
+    next_track_id: i64,
+    #[serde(deserialize_with = "objects")]
     tracks: Vec<TrackJson>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct PanelsJson {
     toolbar: bool,
     track_list: bool,
@@ -66,35 +77,98 @@ struct PanelsJson {
     status: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct ViewJson {
     pixels_per_second: f64,
     view_start: f64,
+    #[serde(deserialize_with = "object")]
     panels: PanelsJson,
     track_list_width: f64,
     inspector_width: f64,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct ProjectJson {
+    /// 読む側でも必須のキーにしてよい。 `read_project` が先に `schema_version` を確かめ、移行が関数を適用するたびに
+    /// 上書きするので、変換の時点で必ず 1 以上・現在の版以下の整数がある。
     schema_version: u32,
+    #[serde(deserialize_with = "objects")]
     sources: Vec<SourceJson>,
+    #[serde(deserialize_with = "object")]
     document: DocumentJson,
+    #[serde(deserialize_with = "object")]
     view: ViewJson,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct VersionJson {
-    next_track_id: u64,
+    next_track_id: i64,
     tracks: Vec<String>,
 }
 
-#[derive(Serialize)]
-struct HistoryJson {
-    tracks: BTreeMap<String, TrackJson>,
+/// `history.bin` の JSON。 `T` は `tracks` の値の型で、書く側は `TrackJson`、読む側は `Value` にする。
+/// 読む側が `Value` にするのは、どの版も参照しない項目を検査しないため (参照される項目だけを `TrackJson` に変換する)。
+#[derive(Serialize, Deserialize)]
+struct HistoryJson<T> {
+    tracks: BTreeMap<String, T>,
+    #[serde(deserialize_with = "objects")]
     versions: Vec<VersionJson>,
-    current: usize,
+    current: u64,
 }
+
+// ---- JSON のオブジェクトだけを受け付ける ----
+
+/// JSON のオブジェクトだけから読める `T`。 derive した構造体は、`Value` の配列 (値を位置で並べたもの) からも
+/// 読めてしまうため、オブジェクトであることを先に確かめる (`Value::deserialize_map` は配列を拒む)。
+struct Object<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(ObjectVisitor(PhantomData))
+    }
+}
+
+struct ObjectVisitor<T>(PhantomData<T>);
+
+impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
+    type Value = Object<T>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("a JSON object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Object<T>, A::Error> {
+        T::deserialize(MapAccessDeserializer::new(map)).map(Object)
+    }
+}
+
+/// `#[serde(deserialize_with = "object")]`: フィールドを JSON のオブジェクトだけから読む。
+fn object<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Object::<T>::deserialize(deserializer).map(|object| object.0)
+}
+
+/// `#[serde(deserialize_with = "objects")]`: フィールドを、JSON のオブジェクトだけを要素とする配列から読む。
+fn objects<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    let items = Vec::<Object<T>>::deserialize(deserializer)?;
+    Ok(items.into_iter().map(|item| item.0).collect())
+}
+
+/// `value` を JSON のオブジェクトから `T` に読む。 配列・オブジェクト以外・型の違い・欠けたキーは `None`。
+/// `&Value` は `Deserializer` を実装していて、`deserialize_map` がオブジェクト以外を拒むため、読む前に `Value` を複製しない
+/// (`serde_json-1.0.157\src\value\de.rs` の 817 行と 999-1007 行)。
+fn from_object<'a, T: Deserialize<'a>>(value: &'a Value) -> Option<T> {
+    Object::<T>::deserialize(value).ok().map(|object| object.0)
+}
+
+// ---- 書く側 ----
 
 fn role_name(role: TrackRole) -> &'static str {
     match role {
@@ -115,32 +189,42 @@ fn role_from_name(name: &str) -> Option<TrackRole> {
     }
 }
 
-fn track_json(track: &Track) -> TrackJson {
-    TrackJson {
-        id: track.id.0,
-        role: role_name(track.role),
+/// 64 bit 符号付き整数に収まらない識別子とフェードの長さは書けない (`None`)。
+fn track_json(track: &Track) -> Option<TrackJson> {
+    Some(TrackJson {
+        id: i64::try_from(track.id.0).ok()?,
+        role: role_name(track.role).to_string(),
         source: track.source.to_string(),
         name: track.name.clone(),
         volume_db: track.volume_db,
         pan: track.pan,
-        fade_in: track.fade_in,
-        fade_out: track.fade_out,
+        fade_in: i64::try_from(track.fade_in).ok()?,
+        fade_out: i64::try_from(track.fade_out).ok()?,
         mute: track.mute,
         solo: track.solo,
         visible: track.visible,
         offset: track.offset,
-    }
+    })
 }
 
-fn document_json(document: &Document) -> DocumentJson {
-    DocumentJson {
-        next_track_id: document.next_track_id().0,
+/// `history.bin` のトラックのハッシュ: そのトラックの JSON (整形なし) の UTF-8 のバイト列の blake3。
+fn track_hash(json: &TrackJson) -> Option<String> {
+    Some(
+        blake3::hash(&serde_json::to_vec(json).ok()?)
+            .to_hex()
+            .to_string(),
+    )
+}
+
+fn document_json(document: &Document) -> Option<DocumentJson> {
+    Some(DocumentJson {
+        next_track_id: i64::try_from(document.next_track_id().0).ok()?,
         tracks: document
             .tracks()
             .iter()
             .map(|track| track_json(track))
-            .collect(),
-    }
+            .collect::<Option<Vec<_>>>()?,
+    })
 }
 
 /// `project.json` のバイト列。 ドキュメントの数値は有限である (NaN と無限大は JSON に書けない) ことを前提にする。
@@ -154,12 +238,12 @@ pub(crate) fn encode_project(data: &ProjectData, schema_version: u32) -> Option<
             .map(|source| SourceJson {
                 hash: source.hash.to_string(),
                 path: source.path.to_string_lossy().into_owned(),
-                sample_rate: source.sample_rate,
-                channels: source.channels,
+                sample_rate: u64::from(source.sample_rate),
+                channels: u64::from(source.channels),
                 frames: source.frames,
             })
             .collect(),
-        document: document_json(&data.document),
+        document: document_json(&data.document)?,
         view: ViewJson {
             pixels_per_second: view.pixels_per_second,
             view_start: view.view_start,
@@ -184,23 +268,20 @@ pub(crate) fn encode_history(history: &HistoryData, schema_version: u32) -> Opti
     for document in &history.versions {
         let mut keys = Vec::with_capacity(document.tracks().len());
         for track in document.tracks() {
-            let json = track_json(track);
-            // トラックのハッシュ: そのトラックの JSON (compact) の UTF-8 のバイト列の blake3
-            let key = blake3::hash(&serde_json::to_vec(&json).ok()?)
-                .to_hex()
-                .to_string();
+            let json = track_json(track)?;
+            let key = track_hash(&json)?;
             tracks.entry(key.clone()).or_insert(json);
             keys.push(key);
         }
         versions.push(VersionJson {
-            next_track_id: document.next_track_id().0,
+            next_track_id: i64::try_from(document.next_track_id().0).ok()?,
             tracks: keys,
         });
     }
     let json = HistoryJson {
         tracks,
         versions,
-        current: history.current,
+        current: u64::try_from(history.current).ok()?,
     };
     let body = serde_json::to_vec(&json).ok()?;
     let mut bytes = Vec::with_capacity(HISTORY_HEADER_LEN + body.len());
@@ -212,47 +293,12 @@ pub(crate) fn encode_history(history: &HistoryData, schema_version: u32) -> Opti
 
 // ---- 読む側 ----
 
-fn field<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
-    value.as_object()?.get(key)
-}
-
-fn string_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    field(value, key)?.as_str()
-}
-
-fn bool_field(value: &Value, key: &str) -> Option<bool> {
-    field(value, key)?.as_bool()
-}
-
-/// 数 (整数の形でも小数の形でも) として読む。
-fn f64_field(value: &Value, key: &str) -> Option<f64> {
-    let number = field(value, key)?;
-    if number.is_number() {
-        number.as_f64()
-    } else {
-        None
-    }
-}
-
-/// 整数の形 (`1.0` や `1e2` でない) で 64 bit 符号付き整数に収まる値として読む。
-fn i64_field(value: &Value, key: &str) -> Option<i64> {
-    field(value, key)?.as_i64()
-}
-
-fn u64_field(value: &Value, key: &str) -> Option<u64> {
-    field(value, key)?.as_u64()
-}
-
-fn array_field<'a>(value: &'a Value, key: &str) -> Option<&'a Vec<Value>> {
-    field(value, key)?.as_array()
-}
-
 /// `project.json` の全体を読む。 範囲の外の値は範囲の端にする。
 pub(crate) fn parse_project(value: &Value) -> Option<ProjectData> {
-    let sources = parse_sources(field(value, "sources")?)?;
-    let document_value = field(value, "document")?;
-    let document = parse_document(document_value, &sources)?;
-    let view = parse_view(field(value, "view")?)?;
+    let json: ProjectJson = from_object(value)?;
+    let sources = sources_from_json(&json.sources)?;
+    let document = document_from_json(&json.document, &sources)?;
+    let view = view_from_json(&json.view);
     Some(ProjectData {
         sources,
         document,
@@ -260,40 +306,35 @@ pub(crate) fn parse_project(value: &Value) -> Option<ProjectData> {
     })
 }
 
-fn parse_sources(value: &Value) -> Option<Vec<Source>> {
+fn sources_from_json(items: &[SourceJson]) -> Option<Vec<Source>> {
     let mut seen = HashSet::new();
     let mut sources = Vec::new();
-    for item in value.as_array()? {
-        let hash = SourceHash::from_hex(string_field(item, "hash")?)?;
-        let path = PathBuf::from(string_field(item, "path")?);
-        let sample_rate = u64_field(item, "sample_rate")?;
-        let channels = u64_field(item, "channels")?;
-        let frames = u64_field(item, "frames")?;
-        if !(SAMPLE_RATE_MIN..=SAMPLE_RATE_MAX).contains(&sample_rate)
-            || !(1..=2).contains(&channels)
-            || frames < 1
+    for item in items {
+        let hash = SourceHash::from_hex(&item.hash)?;
+        if !(SAMPLE_RATE_MIN..=SAMPLE_RATE_MAX).contains(&item.sample_rate)
+            || !(1..=2).contains(&item.channels)
+            || item.frames < 1
             || !seen.insert(hash)
         {
             return None;
         }
         sources.push(Source {
             hash,
-            path,
-            sample_rate: u32::try_from(sample_rate).ok()?,
-            channels: u16::try_from(channels).ok()?,
-            frames,
+            path: PathBuf::from(&item.path),
+            sample_rate: u32::try_from(item.sample_rate).ok()?,
+            channels: u16::try_from(item.channels).ok()?,
+            frames: item.frames,
         });
     }
     Some(sources)
 }
 
-fn parse_document(value: &Value, sources: &[Source]) -> Option<Document> {
-    let next_track_id = i64_field(value, "next_track_id")?;
+fn document_from_json(json: &DocumentJson, sources: &[Source]) -> Option<Document> {
     let mut tracks = Vec::new();
-    for item in array_field(value, "tracks")? {
-        tracks.push(Arc::new(parse_track(item, sources)?));
+    for item in &json.tracks {
+        tracks.push(Arc::new(track_from_json(item, sources)?));
     }
-    build_document(next_track_id, tracks)
+    build_document(json.next_track_id, tracks)
 }
 
 /// 識別子が重ならず、`next_track_id` が 1 以上で最大の識別子より大きいときだけ作る。
@@ -309,36 +350,28 @@ fn build_document(next_track_id: i64, tracks: Vec<Arc<Track>>) -> Option<Documen
 }
 
 /// トラック 1 つを読む。 ソースが `sources` になければ `None`。 範囲の外の値は、そのソースの範囲の端にする。
-fn parse_track(value: &Value, sources: &[Source]) -> Option<Track> {
-    let id = u64::try_from(i64_field(value, "id")?)
-        .ok()
-        .filter(|id| *id >= 1)?;
-    let role = role_from_name(string_field(value, "role")?)?;
-    let source_hash = SourceHash::from_hex(string_field(value, "source")?)?;
+fn track_from_json(json: &TrackJson, sources: &[Source]) -> Option<Track> {
+    let id = u64::try_from(json.id).ok().filter(|id| *id >= 1)?;
+    let role = role_from_name(&json.role)?;
+    let source_hash = SourceHash::from_hex(&json.source)?;
     let source = sources.iter().find(|source| source.hash == source_hash)?;
-    let name = string_field(value, "name")?;
-    if name.is_empty() {
+    if json.name.is_empty() {
         return None;
     }
-    let volume_db = f64_field(value, "volume_db")?;
-    let pan = f64_field(value, "pan")?;
-    let fade_in = i64_field(value, "fade_in")?;
-    let fade_out = i64_field(value, "fade_out")?;
-    let offset = i64_field(value, "offset")?;
     let offset_limit = OFFSET_LIMIT_SECONDS * i64::from(source.sample_rate);
     Some(Track {
         id: TrackId(id),
         role,
         source: source_hash,
-        name: name.to_string(),
-        volume_db: volume_db.clamp(VOLUME_DB_MIN, VOLUME_DB_MAX),
-        pan: pan.clamp(PAN_MIN, PAN_MAX),
-        fade_in: clamp_fade(fade_in, source.frames),
-        fade_out: clamp_fade(fade_out, source.frames),
-        mute: bool_field(value, "mute")?,
-        solo: bool_field(value, "solo")?,
-        visible: bool_field(value, "visible")?,
-        offset: offset.clamp(-offset_limit, offset_limit),
+        name: json.name.clone(),
+        volume_db: json.volume_db.clamp(VOLUME_DB_MIN, VOLUME_DB_MAX),
+        pan: json.pan.clamp(PAN_MIN, PAN_MAX),
+        fade_in: clamp_fade(json.fade_in, source.frames),
+        fade_out: clamp_fade(json.fade_out, source.frames),
+        mute: json.mute,
+        solo: json.solo,
+        visible: json.visible,
+        offset: json.offset.clamp(-offset_limit, offset_limit),
     })
 }
 
@@ -347,52 +380,50 @@ fn clamp_fade(samples: i64, frames: u64) -> u64 {
     u64::try_from(samples).map_or(0, |samples| samples.min(frames))
 }
 
-fn parse_view(value: &Value) -> Option<ViewSettings> {
-    let panels = field(value, "panels")?;
-    let view = ViewSettings {
-        pixels_per_second: f64_field(value, "pixels_per_second")?,
-        view_start: f64_field(value, "view_start")?,
+fn view_from_json(json: &ViewJson) -> ViewSettings {
+    ViewSettings {
+        pixels_per_second: json.pixels_per_second,
+        view_start: json.view_start,
         panels: PanelVisibility {
-            toolbar: bool_field(panels, "toolbar")?,
-            track_list: bool_field(panels, "track_list")?,
-            inspector: bool_field(panels, "inspector")?,
-            transport: bool_field(panels, "transport")?,
-            status: bool_field(panels, "status")?,
+            toolbar: json.panels.toolbar,
+            track_list: json.panels.track_list,
+            inspector: json.panels.inspector,
+            transport: json.panels.transport,
+            status: json.panels.status,
         },
-        track_list_width: f64_field(value, "track_list_width")?,
-        inspector_width: f64_field(value, "inspector_width")?,
-    };
-    Some(view.clamped())
+        track_list_width: json.track_list_width,
+        inspector_width: json.inspector_width,
+    }
+    .clamped()
 }
 
 /// `history.bin` の JSON を読む。 `sources` は `project.json` のもの。
 /// 版・トラックの不正、`current` の範囲外、`tracks` にないハッシュへの参照は `None`。
+/// どの版も参照しない `tracks` の項目は検査しない。
 pub(crate) fn parse_history(value: &Value, sources: &[Source]) -> Option<HistoryData> {
-    let track_values = field(value, "tracks")?.as_object()?;
-    let version_values = array_field(value, "versions")?;
-    let current = usize::try_from(u64_field(value, "current")?).ok()?;
-    if current >= version_values.len() {
+    let json: HistoryJson<Value> = from_object(value)?;
+    let current = usize::try_from(json.current).ok()?;
+    if current >= json.versions.len() {
         return None;
     }
     // 同じトラックを参照する版どうしは、読んだ `Arc` を共有する
     let mut parsed: HashMap<&str, Arc<Track>> = HashMap::new();
-    let mut versions = Vec::with_capacity(version_values.len());
-    for version in version_values {
-        let next_track_id = i64_field(version, "next_track_id")?;
+    let mut versions = Vec::with_capacity(json.versions.len());
+    for version in &json.versions {
         let mut tracks = Vec::new();
-        for key in array_field(version, "tracks")? {
-            let key = key.as_str()?;
-            let track = match parsed.get(key) {
+        for key in &version.tracks {
+            let track = match parsed.get(key.as_str()) {
                 Some(track) => track.clone(),
                 None => {
-                    let track = Arc::new(parse_track(track_values.get(key)?, sources)?);
+                    let track_json: TrackJson = from_object(json.tracks.get(key)?)?;
+                    let track = Arc::new(track_from_json(&track_json, sources)?);
                     parsed.insert(key, track.clone());
                     track
                 }
             };
             tracks.push(track);
         }
-        versions.push(build_document(next_track_id, tracks)?);
+        versions.push(build_document(version.next_track_id, tracks)?);
     }
     Some(HistoryData { versions, current })
 }

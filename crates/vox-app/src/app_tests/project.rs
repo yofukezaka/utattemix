@@ -50,6 +50,8 @@ fn save_failed_message(path: &Path) -> String {
 pub(super) enum Op {
     OpenRead,
     CreateNew,
+    /// 書き込み口を閉じたファイルをディスクに書き出す (名前はファイルの名前で照合する)。
+    SyncAll,
     Rename,
     RemoveFile,
 }
@@ -261,6 +263,11 @@ impl FileOps for ScriptFs {
     fn create_new(&self, path: &Path) -> io::Result<Box<dyn io::Write + Send>> {
         self.apply(Op::CreateNew, path)?;
         RealFileOps.create_new(path)
+    }
+
+    fn sync_all(&self, path: &Path) -> io::Result<()> {
+        self.apply(Op::SyncAll, path)?;
+        RealFileOps.sync_all(path)
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
@@ -1326,6 +1333,33 @@ fn s6_a_failed_save_shows_the_message_and_keeps_the_previous_files() {
     fs.fail(
         Op::Rename,
         "project.json.tmp",
+        io::ErrorKind::PermissionDenied,
+        1,
+    );
+    fixture.set_volume(2.0);
+    fixture.ctrl_s();
+    fixture.wait_saved();
+
+    assert_eq!(std::fs::read(p0_dir.join("project.json")).unwrap(), json);
+    assert_eq!(std::fs::read(p0_dir.join("history.bin")).unwrap(), history);
+    assert_eq!(file_names(&p0_dir), ["history.bin", "project.json"]);
+    assert_eq!(fixture.error_messages(), [save_failed_message(&p0_dir)]);
+    assert!(fixture.project_line_is("プロジェクト: p0.voxproj (未保存の変更あり)"));
+}
+
+#[test]
+fn p11_a_failed_sync_shows_the_same_message_as_a_failed_save() {
+    let (mut fixture, fs) = p0("p-p11");
+    let p0_dir = fixture.tmp.path().join("p0.voxproj");
+    fixture.set_volume(1.0);
+    fixture.ctrl_s();
+    fixture.wait_saved();
+    let json = std::fs::read(p0_dir.join("project.json")).unwrap();
+    let history = std::fs::read(p0_dir.join("history.bin")).unwrap();
+
+    fs.fail(
+        Op::SyncAll,
+        "history.bin.tmp",
         io::ErrorKind::PermissionDenied,
         1,
     );

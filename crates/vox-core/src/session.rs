@@ -138,6 +138,7 @@ fn autosave_snapshot(
     project_path: Option<&Path>,
     relink_count: u64,
     saved_at: i64,
+    schema_version: u32,
 ) -> AutosaveSnapshot {
     AutosaveSnapshot {
         version: history.current_id(),
@@ -150,6 +151,7 @@ fn autosave_snapshot(
             .map(|path| std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())),
         base_dir: std::env::current_dir().unwrap_or_default(),
         saved_at,
+        schema_version,
     }
 }
 
@@ -881,6 +883,7 @@ impl Session {
             view,
             base_dir,
             fs: Arc::clone(&self.config.fs),
+            schema_version: self.config.migrations.current_version(),
         };
         let sender = self.save_sender.clone();
         let panic_sender = self.save_sender.clone();
@@ -1194,6 +1197,7 @@ impl Session {
     /// 60 秒以上たっていて変更があり、書き込みの最中でなければ、書き込みをワーカーで始める。
     pub fn autosave_tick(&mut self) {
         self.pump_autosave();
+        let schema_version = self.config.migrations.current_version();
         let Session {
             autosave,
             history,
@@ -1216,6 +1220,7 @@ impl Session {
                 project_path.as_deref(),
                 relinks,
                 saved_at,
+                schema_version,
             )
         });
     }
@@ -1453,6 +1458,7 @@ impl Session {
 
     /// 開けた後、通常の自動保存の書き込みが終わっていれば、強制の自動保存を始める (終わるまでは始めない)。
     fn advance_recovery(&mut self) {
+        let schema_version = self.config.migrations.current_version();
         let Session {
             autosave,
             recovery,
@@ -1477,6 +1483,7 @@ impl Session {
                 project_path.as_deref(),
                 *relink_count,
                 saved_at,
+                schema_version,
             )
         });
         if started {

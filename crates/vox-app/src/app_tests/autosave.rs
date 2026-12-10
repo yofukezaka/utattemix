@@ -102,6 +102,8 @@ enum AOp {
     CreateDir,
     CreateLock,
     WriteFile,
+    /// 書き込んだ一時ファイルをディスクに書き出す。
+    SyncFile,
     RemoveFile,
 }
 
@@ -208,6 +210,11 @@ impl AutosaveFs for AutoFs {
     fn write_file(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         self.apply(AOp::WriteFile, path)?;
         RealAutosaveFs.write_file(path, bytes)
+    }
+
+    fn sync_file(&self, path: &Path) -> io::Result<()> {
+        self.apply(AOp::SyncFile, path)?;
+        RealAutosaveFs.sync_file(path)
     }
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
@@ -690,6 +697,28 @@ fn a11_a_write_failure_is_shown_in_the_status_and_cleared_by_a_success() {
 
     fs.allow();
     fixture.tick_at(s(180));
+    assert_eq!(fixture.count(), 1);
+    assert!(fixture.failure_lines().is_empty(), "成功したら文が消える");
+}
+
+#[test]
+fn p11_a_failed_autosave_sync_shows_the_same_status_as_a_failed_write() {
+    let fs = AutoFs::new();
+    fs.fail(AOp::SyncFile, "");
+    let mut fixture = AutoFixture::start("a-p11", Opts::new().fs(&fs));
+    assert!(
+        fixture.prepare_lines().is_empty(),
+        "起動時は準備の失敗の文なし"
+    );
+    fixture.load_a();
+
+    fixture.tick_at(s(60));
+    assert_eq!(fixture.failure_lines(), [fixture.write_failure_text()]);
+    assert!(fixture.prepare_lines().is_empty());
+    assert_eq!(fixture.count(), 0);
+
+    fs.allow();
+    fixture.tick_at(s(120));
     assert_eq!(fixture.count(), 1);
     assert!(fixture.failure_lines().is_empty(), "成功したら文が消える");
 }

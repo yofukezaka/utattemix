@@ -43,6 +43,11 @@ pub trait AutosaveFs: Send + Sync {
         RealAutosaveFs.write_file(path, bytes)
     }
 
+    /// すでにあるファイルの内容をディスクに書き出す (`File::sync_all`)。 ファイルがなければ失敗する。
+    fn sync_file(&self, path: &Path) -> io::Result<()> {
+        RealAutosaveFs.sync_file(path)
+    }
+
     /// `to` があれば置き換える。
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         RealAutosaveFs.rename(from, to)
@@ -110,6 +115,11 @@ impl AutosaveFs for RealAutosaveFs {
 
     fn write_file(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         std::fs::write(path, bytes)
+    }
+
+    fn sync_file(&self, path: &Path) -> io::Result<()> {
+        // 書き込みで開き直す (Windows では、読み取り専用で開いたファイルの書き出しは失敗する)。 新しくは作らない
+        OpenOptions::new().write(true).open(path)?.sync_all()
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
@@ -258,8 +268,9 @@ impl SessionDir {
         Ok(())
     }
 
-    /// 3 つのファイルを、`history.bin` → `session.json` → `project.json` の順に書く。 それぞれ一時ファイルに書いてから
-    /// リネームする。 失敗したら、その一時ファイルを消して失敗を返す (すでに置いたファイルはそのまま)。
+    /// 3 つのファイルを、`history.bin` → `session.json` → `project.json` の順に書く。 それぞれ一時ファイルに書き、
+    /// ディスクに書き出してからリネームする。 失敗したら、その一時ファイルを消して失敗を返す (すでに置いたファイルは
+    /// そのまま)。
     pub fn write(&self, fs: &dyn AutosaveFs, files: &AutosaveFiles) -> io::Result<()> {
         let folder = self
             .folder
@@ -274,6 +285,7 @@ impl SessionDir {
             let tmp = folder.join(format!("{name}.tmp"));
             let placed = fs
                 .write_file(&tmp, bytes)
+                .and_then(|()| fs.sync_file(&tmp))
                 .and_then(|()| fs.rename(&tmp, &target));
             if let Err(error) = placed {
                 // 一時ファイルは残さない (消せなくても、次の書き込みが作り直す)
@@ -363,6 +375,22 @@ mod tests {
                 .collect()
         }
 
+        /// 記録した操作のうち `ops` のものを、呼ばれた順に (操作名, ファイル名) で。
+        fn sequence(&self, ops: &[&str]) -> Vec<(String, String)> {
+            self.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(called, _)| ops.contains(called))
+                .map(|(op, path)| {
+                    (
+                        (*op).to_string(),
+                        path.file_name().unwrap().to_string_lossy().into_owned(),
+                    )
+                })
+                .collect()
+        }
+
         fn record(&self, op: &'static str, path: &Path) -> io::Result<()> {
             self.calls.lock().unwrap().push((op, path.to_path_buf()));
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
@@ -402,6 +430,11 @@ mod tests {
         fn write_file(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
             self.record("write_file", path)?;
             RealAutosaveFs.write_file(path, bytes)
+        }
+
+        fn sync_file(&self, path: &Path) -> io::Result<()> {
+            self.record("sync_file", path)?;
+            RealAutosaveFs.sync_file(path)
         }
 
         fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
@@ -635,6 +668,57 @@ mod tests {
     }
 
     #[test]
+    fn p10_autosave_syncs_each_tmp_file_before_its_rename() {
+        let tmp = TempDir::new("autosave-p10");
+        let fs = ScriptFs::new();
+        let dir = written(&tmp, &fs);
+
+        let pair = |op: &str, name: &str| (op.to_string(), name.to_string());
+        assert_eq!(
+            fs.sequence(&["write_file", "sync_file", "rename"]),
+            vec![
+                pair("write_file", "history.bin.tmp"),
+                pair("sync_file", "history.bin.tmp"),
+                pair("rename", "history.bin"),
+                pair("write_file", "session.json.tmp"),
+                pair("sync_file", "session.json.tmp"),
+                pair("rename", "session.json"),
+                pair("write_file", "project.json.tmp"),
+                pair("sync_file", "project.json.tmp"),
+                pair("rename", "project.json"),
+            ]
+        );
+        assert_eq!(
+            std::fs::read(dir.folder().unwrap().join("project.json")).unwrap(),
+            b"project-1"
+        );
+    }
+
+    #[test]
+    fn p11_a_failed_autosave_sync_removes_the_tmp_file_and_writes_nothing_later() {
+        let tmp = TempDir::new("autosave-p11");
+        let fs = ScriptFs::new();
+        fs.fail("sync_file", "session.json.tmp");
+        let mut dir = SessionDir::new();
+        dir.prepare(&fs, &tmp.path().join("autosave"), "1000-42")
+            .unwrap();
+
+        assert!(dir.write(&fs, &files()).is_err());
+
+        // history.bin は置いた後。 session.json.tmp は消え、project.json は書かれない
+        assert_eq!(
+            entries(dir.folder().unwrap()),
+            vec!["history.bin", "session.lock"]
+        );
+        assert_eq!(fs.names("rename"), vec!["history.bin"]);
+        assert!(
+            fs.names("write_file")
+                .iter()
+                .all(|n| n != "project.json.tmp")
+        );
+    }
+
+    #[test]
     fn remove_deletes_project_json_first_then_the_rest_then_the_lock_and_the_folder() {
         let tmp = TempDir::new("autosave-remove");
         let fs = ScriptFs::new();
@@ -813,6 +897,22 @@ mod tests {
         let _held = RealAutosaveFs.create_lock(&path).unwrap();
 
         assert!(RealAutosaveFs.open_lock_existing(&path).is_err());
+    }
+
+    #[test]
+    fn sync_file_succeeds_on_an_existing_file_and_fails_on_a_missing_one_without_creating_it() {
+        let tmp = TempDir::new("autosave-sync-file");
+        let path = tmp.path().join("history.bin.tmp");
+        std::fs::write(&path, b"abc").unwrap();
+        assert!(RealAutosaveFs.sync_file(&path).is_ok());
+        assert_eq!(std::fs::read(&path).unwrap(), b"abc");
+
+        let missing = tmp.path().join("missing.tmp");
+        assert_eq!(
+            RealAutosaveFs.sync_file(&missing).err().map(|e| e.kind()),
+            Some(io::ErrorKind::NotFound)
+        );
+        assert!(!missing.exists());
     }
 
     #[test]

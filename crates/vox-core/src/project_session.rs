@@ -112,6 +112,8 @@ pub(crate) struct SaveJob {
     /// 相対パスを絶対パスにする基準のフォルダ (保存を始めた時点のカレントディレクトリ)。
     pub(crate) base_dir: PathBuf,
     pub(crate) fs: Arc<dyn FileOps>,
+    /// 書くスキーマバージョン (`Migrations::current_version`)。
+    pub(crate) schema_version: u32,
 }
 
 /// 保存のワーカーの結果。
@@ -144,7 +146,13 @@ pub(crate) fn run_save(job: SaveJob) -> SaveOutcome {
     if replaces_another_project {
         return SaveOutcome::NeedsConfirmation;
     }
-    match write_project(&job.dir, &data, &history, job.fs.as_ref()) {
+    match write_project(
+        &job.dir,
+        &data,
+        &history,
+        job.fs.as_ref(),
+        job.schema_version,
+    ) {
         Ok(()) => SaveOutcome::Saved,
         Err(error) => SaveOutcome::Failed(error),
     }

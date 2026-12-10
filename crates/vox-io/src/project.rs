@@ -18,9 +18,6 @@ pub const VOXPROJ_SUFFIX: &str = ".voxproj";
 const PROJECT_FILE: &str = "project.json";
 const HISTORY_FILE: &str = "history.bin";
 
-/// 保存するスキーマバージョン (Phase 1 の版)。
-const SCHEMA_VERSION: u32 = 1;
-
 /// `project.json` の内容。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectData {
@@ -158,13 +155,15 @@ fn sibling(dir: &Path, name: &str, extension: &str) -> PathBuf {
 }
 
 /// `project.json` のバイト列 (f006 の保存と自動保存が共用する)。 直列化できなければ `None`。
-pub fn serialize_project(data: &ProjectData) -> Option<Vec<u8>> {
-    encode_project(data, SCHEMA_VERSION)
+/// `schema_version` は書く版で、呼び出し側が `Migrations::current_version` から決める。
+pub fn serialize_project(data: &ProjectData, schema_version: u32) -> Option<Vec<u8>> {
+    encode_project(data, schema_version)
 }
 
 /// `history.bin` のバイト列 (f006 の保存と自動保存が共用する)。 直列化できなければ `None`。
-pub fn serialize_history(history: &HistoryData) -> Option<Vec<u8>> {
-    encode_history(history, SCHEMA_VERSION)
+/// `schema_version` は先頭のヘッダーに書く版で、`serialize_project` に渡す版と同じにする。
+pub fn serialize_history(history: &HistoryData, schema_version: u32) -> Option<Vec<u8>> {
+    encode_history(history, schema_version)
 }
 
 /// プロジェクトを `dir` に保存する。
@@ -172,15 +171,16 @@ pub fn serialize_history(history: &HistoryData) -> Option<Vec<u8>> {
 /// 手順: 保存先の確認 → `.tmp` を書く → 前の保存から残った `.bak` を消す → 既存のファイルを `.bak` に退避する →
 /// `.tmp` を本来の名前にリネームする (`history.bin`、`project.json` の順) → `.bak` を消す。
 /// 失敗したら、置き換えたファイルを消して退避したファイルを元の名前に戻し、`.tmp` を消す。
-/// 最後の `.bak` の削除の失敗は成功として扱う。
+/// 最後の `.bak` の削除の失敗は成功として扱う。 書く版は `schema_version` (2 つのファイルで同じ)。
 pub fn write_project(
     dir: &Path,
     data: &ProjectData,
     history: &HistoryData,
     fs: &dyn FileOps,
+    schema_version: u32,
 ) -> Result<(), SaveError> {
-    let project_bytes = serialize_project(data).ok_or(SaveError::WriteFailed)?;
-    let history_bytes = serialize_history(history).ok_or(SaveError::WriteFailed)?;
+    let project_bytes = serialize_project(data, schema_version).ok_or(SaveError::WriteFailed)?;
+    let history_bytes = serialize_history(history, schema_version).ok_or(SaveError::WriteFailed)?;
     check_destination(dir, fs)?;
     fs.create_dir_all(dir).map_err(|_| SaveError::WriteFailed)?;
     let mut save = Save::new(dir, fs);
@@ -276,14 +276,16 @@ impl<'a> Save<'a> {
         self.write_new(&self.history.tmp, history_bytes)
     }
 
-    /// `path` に `bytes` を新しく書く。 前の保存が落ちて残った同名のファイルは消す。
+    /// `path` に `bytes` を新しく書き、書き込み口を閉じてからディスクに書き出す。 前の保存が落ちて残った同名のファイルは消す。
     fn write_new(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         if self.fs.exists(path) {
             self.fs.remove_file(path)?;
         }
         let mut writer = self.fs.create_new(path)?;
         writer.write_all(bytes)?;
-        writer.flush()
+        writer.flush()?;
+        drop(writer);
+        self.fs.sync_all(path)
     }
 
     fn remove_stale_baks(&self) -> io::Result<()> {

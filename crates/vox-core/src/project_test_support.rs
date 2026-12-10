@@ -19,6 +19,8 @@ pub(crate) enum Op {
     OpenRead,
     /// 新しいファイルを書き込み用に作る。
     CreateNew,
+    /// 書き込み口を閉じたファイルをディスクに書き出す (名前はファイルの名前で照合する)。
+    SyncAll,
     /// リネーム (名前は元の名前で照合する)。
     Rename,
     RemoveFile,
@@ -257,6 +259,11 @@ impl FileOps for ScriptFs {
     fn create_new(&self, path: &Path) -> io::Result<Box<dyn io::Write + Send>> {
         self.apply(Op::CreateNew, path)?;
         RealFileOps.create_new(path)
+    }
+
+    fn sync_all(&self, path: &Path) -> io::Result<()> {
+        self.apply(Op::SyncAll, path)?;
+        RealFileOps.sync_all(path)
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {

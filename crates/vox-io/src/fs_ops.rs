@@ -43,6 +43,12 @@ pub trait FileOps: Send + Sync {
         RealFileOps.write_at(path, offset, data)
     }
 
+    /// すでにあるファイルの内容をディスクに書き出す (`File::sync_all`)。 ファイルがなければ失敗する。
+    /// 書き込み口を閉じた後、リネームの前に呼ぶ。
+    fn sync_all(&self, path: &Path) -> io::Result<()> {
+        RealFileOps.sync_all(path)
+    }
+
     /// `to` があれば置き換えずに失敗してよい。 Windows ではほかのプロセスがメモリマップしていると失敗する。
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         RealFileOps.rename(from, to)
@@ -99,6 +105,11 @@ impl FileOps for RealFileOps {
         file.seek(SeekFrom::Start(offset))?;
         file.write_all(data)?;
         file.flush()
+    }
+
+    fn sync_all(&self, path: &Path) -> io::Result<()> {
+        // 書き込みで開き直す (Windows では、読み取り専用で開いたファイルの書き出しは失敗する)。 新しくは作らない
+        OpenOptions::new().write(true).open(path)?.sync_all()
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
@@ -212,6 +223,22 @@ mod tests {
             Some(io::ErrorKind::NotFound)
         );
         assert!(!tmp.path().join("missing.bin").exists());
+    }
+
+    #[test]
+    fn sync_all_succeeds_on_an_existing_file_and_fails_on_a_missing_one_without_creating_it() {
+        let tmp = TempDir::new("fsops-sync-all");
+        let path = tmp.path().join("a.bin");
+        std::fs::write(&path, [1u8, 2, 3]).unwrap();
+        assert!(RealFileOps.sync_all(&path).is_ok());
+        assert_eq!(std::fs::read(&path).unwrap(), [1, 2, 3]);
+
+        let missing = tmp.path().join("missing.bin");
+        assert_eq!(
+            RealFileOps.sync_all(&missing).err().map(|e| e.kind()),
+            Some(io::ErrorKind::NotFound)
+        );
+        assert!(!missing.exists());
     }
 
     #[test]

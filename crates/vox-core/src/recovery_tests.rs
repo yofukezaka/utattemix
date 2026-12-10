@@ -22,7 +22,9 @@ use crate::autosave_tests::{
 };
 use crate::clock::Clock;
 use crate::project_test_support::{Op as FsOp, ScriptFs};
-use crate::project_tests::{Rig, RigOptions, rewrite_json};
+use crate::project_tests::{
+    Rig, RigOptions, history_header, read_json, rewrite_json, two_migrations,
+};
 use crate::test_support::{TempDir, WAIT_LIMIT, l1_wav, wav_f32};
 use crate::{
     Command, JobId, JobKind, LeftoverSession, Migrations, ProjectOpenFailure, Session,
@@ -1598,4 +1600,27 @@ fn the_recovered_autosave_is_readable_as_a_project_in_the_f006_format() {
 
     assert_eq!(opened.project.document.tracks().len(), 2);
     assert_eq!(opened.history.expect("編集履歴を読める").versions.len(), 5);
+}
+
+#[test]
+fn p2_the_forced_autosave_carries_the_version_of_the_session_migrations() {
+    let (base, writer, _folder, _song) = a8_setup();
+    let options = RigOptions {
+        migrations: Some(two_migrations()),
+        ..RigOptions::default()
+    };
+    let mut app = App::start_with(base, vec![writer], ScriptAutosaveFs::new(), options);
+    let leftover = app.only();
+
+    app.recover(&leftover);
+    app.settle();
+
+    // 強制の自動保存が 1 回書かれている (残ったセッションは版 1 で、移行を通ってから書き直される)
+    assert_eq!(app.rig.count(), 1);
+    let own = app.rig.folder();
+    assert_eq!(read_json(&own, "project.json")["schema_version"], 3);
+    assert_eq!(
+        history_header(&own),
+        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 3, 0, 0, 0]
+    );
 }

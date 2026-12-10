@@ -90,6 +90,8 @@ pub(crate) struct AutosaveSnapshot {
     pub(crate) base_dir: PathBuf,
     /// 始めた時点の壁時計の時刻 (Unix 秒。 1 秒未満は切り捨て)。
     pub(crate) saved_at: i64,
+    /// 書くスキーマバージョン (`Migrations::current_version`)。
+    pub(crate) schema_version: u32,
 }
 
 /// ワーカーの結果の種類。
@@ -514,8 +516,8 @@ fn build_files(snapshot: &AutosaveSnapshot) -> Option<AutosaveFiles> {
         &snapshot.base_dir,
     );
     Some(AutosaveFiles {
-        project: serialize_project(&data)?,
-        history: serialize_history(&history)?,
+        project: serialize_project(&data, snapshot.schema_version)?,
+        history: serialize_history(&history, snapshot.schema_version)?,
         session: session_json(snapshot.project_path.as_deref(), snapshot.saved_at),
     })
 }

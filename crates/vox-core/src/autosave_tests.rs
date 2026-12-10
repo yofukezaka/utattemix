@@ -16,7 +16,9 @@ use vox_io::project::{OpenedProject, read_project};
 use crate::autosave::{AutosaveSession, AutosaveStatus, default_autosave_dir, format_saved_at};
 use crate::clock::Clock;
 use crate::project_test_support::StopSignal;
-use crate::project_tests::{Rig, missing_project, read_json};
+use crate::project_tests::{
+    Rig, RigOptions, history_header, missing_project, read_json, two_migrations,
+};
 use crate::test_support::{StopHandle, TempDir, WAIT_LIMIT, config, l1_wav, wait_idle};
 use crate::{Command, Migrations, Session, TrackId, ViewSettings};
 
@@ -79,6 +81,8 @@ pub(crate) enum Op {
     CreateDir,
     CreateLock,
     WriteFile,
+    /// 書き込んだ一時ファイルをディスクに書き出す。
+    SyncFile,
     /// 名前は移動先で照合する。
     Rename,
     RemoveFile,
@@ -188,6 +192,11 @@ impl AutosaveFs for ScriptAutosaveFs {
     fn write_file(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         self.apply(Op::WriteFile, path)?;
         RealAutosaveFs.write_file(path, bytes)
+    }
+
+    fn sync_file(&self, path: &Path) -> io::Result<()> {
+        self.apply(Op::SyncFile, path)?;
+        RealAutosaveFs.sync_file(path)
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
@@ -484,6 +493,36 @@ fn a11_a_failed_write_is_reported_and_retried_at_the_next_interval() {
     assert_eq!(rig.count(), 1);
     assert_eq!(rig.rig.session.autosave_status(), AutosaveStatus::Ok);
     assert_eq!(rig.written_volume(), -6.0);
+}
+
+#[test]
+fn p11_a_failed_autosave_sync_is_reported_as_a_write_failure() {
+    let fs = ScriptAutosaveFs::new();
+    let mut rig = AutosaveRig::with_fs(Arc::clone(&fs));
+    rig.rig.add_track(&[0.25; 4]);
+    rig.set_volume(-3.0);
+    fs.fail(Op::SyncFile, "");
+
+    rig.tick_at(s(60));
+
+    assert_eq!(
+        rig.rig.session.autosave_status(),
+        AutosaveStatus::WriteFailed {
+            dir: rig.root.clone()
+        }
+    );
+    assert_eq!(rig.count(), 0);
+    assert_eq!(fs.names(Op::SyncFile), vec!["history.bin.tmp"]);
+    assert!(fs.names(Op::Rename).is_empty());
+    assert_eq!(
+        entries(&rig.root.join(format!("0-{PID}"))),
+        vec!["session.lock"]
+    );
+
+    fs.allow();
+    rig.tick_at(s(120));
+    assert_eq!(rig.count(), 1);
+    assert_eq!(rig.rig.session.autosave_status(), AutosaveStatus::Ok);
 }
 
 #[test]
@@ -1019,4 +1058,44 @@ fn without_an_autosave_session_the_tick_does_nothing() {
     assert_eq!(session.autosave_attempts(), 0);
     assert!(!session.autosave_in_flight());
     assert_eq!(session.autosave_folder(), None);
+}
+
+// ---- スキーマバージョンの正本: P1、P2 (f014) ----
+
+#[test]
+fn p1_the_autosave_files_carry_schema_version_1() {
+    let mut rig = AutosaveRig::new();
+    rig.rig.add_track(&[0.25; 4]);
+    rig.set_volume(-3.0);
+
+    rig.tick_at(s(60));
+
+    assert_eq!(rig.count(), 1);
+    let folder = rig.folder();
+    assert_eq!(read_json(&folder, "project.json")["schema_version"], 1);
+    assert_eq!(
+        history_header(&folder),
+        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 1, 0, 0, 0]
+    );
+}
+
+#[test]
+fn p2_the_autosave_files_carry_the_version_of_the_session_migrations() {
+    let rig = Rig::with(RigOptions {
+        migrations: Some(two_migrations()),
+        ..RigOptions::default()
+    });
+    let mut rig = AutosaveRig::start(rig, ScriptAutosaveFs::new(), 0, "autosave");
+    rig.rig.add_track(&[0.25; 4]);
+    rig.set_volume(-3.0);
+
+    rig.tick_at(s(60));
+
+    assert_eq!(rig.count(), 1);
+    let folder = rig.folder();
+    assert_eq!(read_json(&folder, "project.json")["schema_version"], 3);
+    assert_eq!(
+        history_header(&folder),
+        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 3, 0, 0, 0]
+    );
 }
