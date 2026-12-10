@@ -35,7 +35,7 @@
 
 ### 差し替えで取り除く
 
-- `crates/vox-core/src/playback.rs` の `PlaybackState::document_replaced` で、上の API を呼ぶ。 開く (`Session::apply_pending_replacement` の `recovered` が `None` の分岐)、新規 (`Session::new_project`)、復旧 (同じく `recovered` が `Some` の分岐) の 3 経路は、すべて `Session::install` からここを通る。 経路ごとに処理を書かない
+- `crates/vox-core/src/playback.rs` の `Playback::document_replaced` で、上の API を呼ぶ。 開く (`Session::apply_pending_replacement` の `recovered` が `None` の分岐)、新規 (`Session::new_project`)、復旧 (同じく `recovered` が `Some` の分岐) の 3 経路は、すべて `Session::install` からここを通る。 経路ごとに処理を書かない
 - 呼ぶ時点は、`document_changed(&Document::new(), new, registry)` で新しいドキュメントのセグメントを得る前とする (design doc のオーケストレーターの判断)。 両方のドキュメントが参照するソースのエントリは残るため、続く `document_changed` はキャッシュから得て、作り直さない
 - 残す集合は、新しいドキュメントのトラックが参照する `SourceHash` の集合とする。 登録簿の状態 (登録されているか、参照切れか) では絞らない。 トラックのないドキュメント (新規プロジェクト) では空の集合になり、キャッシュは空になる
 
@@ -76,7 +76,9 @@ vox-render 単体 (T1〜T5) と vox-core の結合 (T6〜T10) の 2 層で確か
 ## 実装計画で決めること
 
 - `RenderCache` に加えるメソッドの名前と、引数の集合の型 (`HashSet<SourceHash>` か、イテレーターを受け取るかなど)
-- vox-render と vox-core で、エントリの有無を観測する手段 (エントリの件数やソースを含むかを返すアクセサなど)。 その名前と公開範囲 (`#[cfg(test)]` に限るか、`#[doc(hidden)]` で公開するかなど)
+- エントリの有無を観測する手段 (エントリの件数やソースを含むかを返すアクセサなど) とその名前。 公開範囲はクレートごとに次のとおり決める
+  - vox-render のアクセサ: T6〜T10 の vox-core のテストのビルドから呼ぶ。 `#[cfg(test)]` はテスト対象のクレートにしか立たないため、`#[cfg(test)]` には限れない。 公開するか、feature で切るかを決める
+  - vox-core 側のアクセサ: `#[cfg(test)]` と `pub(crate)` でよい
 - `document_replaced` の中で、残す集合を作って API を呼ぶ位置 (`tracks` などを空にする処理との前後。 `document_changed` を呼ぶ前であることは変えない)
 - vox-core の結合テストに使う Rig (`playback_tests.rs`、`project_tests.rs`、`recovery_tests.rs` にそれぞれある) と、テストの置き場所
 - 各検証項目を確かめる手段 (`cargo test` か検証コマンドか) と、その期待値

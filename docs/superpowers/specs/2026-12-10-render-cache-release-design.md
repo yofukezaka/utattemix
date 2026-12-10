@@ -13,7 +13,7 @@
   - 開く: `Session::apply_pending_replacement` の `recovered` が `None` の分岐
   - 自動保存からの復旧: `Session::apply_pending_replacement` の `recovered` が `Some(project_path)` の分岐
 - `install` は `self.registry = registry` で登録簿も差し替える。 古い登録簿が持つ `Arc<PcmMap>` はここで落ち、残る持ち主が `RenderCache` である (エンジンが持つ古い再生用スナップショットを除く)
-- `crates/vox-core/src/playback.rs` の `PlaybackState::document_replaced` は、`tracks` などを空にしてから `document_changed(&Document::new(), new, registry)` を呼ぶ。 `document_changed` は `render_segment` → `self.render_cache.render(...)` で、新しいドキュメントのトラックのセグメントを得る
+- `crates/vox-core/src/playback.rs` の `Playback::document_replaced` は、`tracks` などを空にしてから `document_changed(&Document::new(), new, registry)` を呼ぶ。 `document_changed` は `render_segment` → `self.render_cache.render(...)` で、新しいドキュメントのトラックのセグメントを得る
 - `crates/vox-core/src/registry.rs` の `SourceRegistry` は、Undo のため、ドキュメントから消えたソースの `PcmMap` も持ち続ける
 
 ## 合意要件
@@ -31,7 +31,7 @@
 
 ### 取り除く場所と時点 (合意要件 1、2)
 
-- 取り除く処理は `PlaybackState::document_replaced` の中で行う。 開く・新規・復旧の 3 経路はすべて `Session::install` からここを通るため、経路ごとに処理を書かない
+- 取り除く処理は `Playback::document_replaced` の中で行う。 開く・新規・復旧の 3 経路はすべて `Session::install` からここを通るため、経路ごとに処理を書かない
 - オーケストレーターの判断: 取り除く処理は、`document_changed` で新しいドキュメントのセグメントを得る前に行う。 残すのは新しいドキュメントのソースの集合である。 両方のドキュメントが参照するソースのエントリは残るため、続く `document_changed` はキャッシュから得て、作り直さない
 - 残す集合は、新しいドキュメントのトラックが参照する `SourceHash` の集合とする。 登録簿の状態 (登録されているか、参照切れか) では絞らない
 - 取り除く単位はソースとする。 残す集合に入るソースのエントリは、クリップの範囲やアルゴリズムのバージョンによらずすべて残す。 入らないソースのエントリは、範囲やバージョンによらずすべて取り除く
