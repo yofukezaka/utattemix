@@ -28,6 +28,8 @@ use crate::fonts;
 use crate::timeline::{PLAYHEAD_COLOR, TICK_COLOR, WAVEFORM_COLOR};
 
 mod audio;
+mod inspector;
+mod lane;
 
 /// 待ちの上限。 止まったテストを失敗させるためだけに使う。
 const WAIT_LIMIT: Duration = Duration::from_secs(30);
@@ -1585,7 +1587,8 @@ fn v12_clicking_a_lane_seeks_and_clears_the_selection() {
 }
 
 #[test]
-fn v20_dragging_in_a_lane_does_nothing() {
+// f005 以降、レーンのドラッグは開始位置補正を変える (O5)。 範囲選択・再生位置・表示は変えない
+fn v20_dragging_in_a_lane_changes_neither_the_selection_nor_the_playhead_nor_the_view() {
     let mut fixture = Fixture::new("v20");
     fixture.load_long_tracks(1);
     fixture.calibrate_default(Some(1000.0));

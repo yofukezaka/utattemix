@@ -126,9 +126,12 @@ pub fn resolve_gesture(surface: Surface, gesture: Gesture, vp: &Viewport) -> Tim
     }
 }
 
-/// トラック一覧の幅を 120 px 以上 480 px 以下に制限する。
-pub fn clamp_panel_width(width: f32) -> f32 {
-    width.clamp(MIN_PANEL_WIDTH, MAX_PANEL_WIDTH)
+/// レーンのドラッグの移動量 `delta_px` (右へが正) を、開始位置補正に足すサンプル数にする。
+/// delta_px ÷ 拡大率 × サンプルレート の四捨五入 (0.5 は 0 から遠い方。 負の値も同じ)。
+/// 先に掛けてから割る (1 ÷ 6400 のように 2 進数で表せない中間値を作らず、7.5 ちょうどになる値を保つ)。
+/// 64 bit 整数の範囲を超える値は端にする。
+pub fn offset_delta_samples(delta_px: f64, pixels_per_second: f64, sample_rate: u32) -> i64 {
+    (delta_px * f64::from(sample_rate) / pixels_per_second).round() as i64
 }
 
 #[cfg(test)]
@@ -389,28 +392,65 @@ mod tests {
     }
 
     #[test]
+    fn o5_offset_delta_rounds_half_away_from_zero_on_both_sides_of_the_half() {
+        // 4 px ÷ 25600 × 48000 = 7.5 は 0 から遠い方 (8 と -8)。 7.4999... は 7、7.5000... は 8
+        assert_eq!(offset_delta_samples(4.0, 25600.0, 48000), 8);
+        assert_eq!(offset_delta_samples(-4.0, 25600.0, 48000), -8);
+        assert_eq!(offset_delta_samples(3.999, 25600.0, 48000), 7);
+        assert_eq!(offset_delta_samples(-3.999, 25600.0, 48000), -7);
+        assert_eq!(offset_delta_samples(4.001, 25600.0, 48000), 8);
+    }
+
+    #[test]
+    fn o5_offset_delta_for_whole_numbers_of_samples() {
+        assert_eq!(offset_delta_samples(50.0, 100.0, 44100), 22050);
+        assert_eq!(offset_delta_samples(4.0, 100.0, 44100), 1764);
+        assert_eq!(offset_delta_samples(300.0, 100.0, 44100), 132300);
+        assert_eq!(offset_delta_samples(-50.0, 100.0, 44100), -22050);
+        assert_eq!(offset_delta_samples(0.0, 100.0, 44100), 0);
+    }
+
+    #[test]
+    fn o5_offset_delta_does_not_overflow_for_huge_movements() {
+        assert_eq!(offset_delta_samples(1e30, 0.5, 384000), i64::MAX);
+        assert_eq!(offset_delta_samples(-1e30, 0.5, 384000), i64::MIN);
+    }
+
+    /// 幅の下限と上限が効くことを、境界のドラッグで確かめる。
+    fn dragged_width(delta: f32) -> f32 {
+        use crate::panels::{Edge, ResizableWidth};
+        use eframe::egui::{Pos2, Rect, vec2};
+        let mut width = ResizableWidth::new(
+            Edge::Right,
+            DEFAULT_PANEL_WIDTH,
+            MIN_PANEL_WIDTH,
+            MAX_PANEL_WIDTH,
+        );
+        let handle = Rect::from_min_size(Pos2::new(195.0, 0.0), vec2(10.0, 100.0));
+        width.press(Some(handle), Pos2::new(200.0, 10.0));
+        width.move_to(Pos2::new(200.0 + delta, 10.0));
+        width.width()
+    }
+
+    #[test]
     fn u5_panel_width_limits() {
         let cases = [
-            (200.0 + 100.0, 300.0),
-            (200.0 + 280.0, 480.0),
-            (200.0 + 281.0, 480.0),
-            (200.0 + 400.0, 480.0),
-            (200.0 - 80.0, 120.0),
-            (200.0 - 81.0, 120.0),
-            (200.0 - 200.0, 120.0),
+            (100.0, 300.0),
+            (280.0, 480.0),
+            (281.0, 480.0),
+            (400.0, 480.0),
+            (-80.0, 120.0),
+            (-81.0, 120.0),
+            (-200.0, 120.0),
         ];
-        for (requested, expected) in cases {
-            assert_eq!(
-                clamp_panel_width(requested),
-                expected,
-                "requested {requested}"
-            );
+        for (delta, expected) in cases {
+            assert_eq!(dragged_width(delta), expected, "delta {delta}");
         }
     }
 
     #[test]
     fn u5_default_width_is_inside_limits() {
         assert_eq!(DEFAULT_PANEL_WIDTH, 200.0);
-        assert_eq!(clamp_panel_width(DEFAULT_PANEL_WIDTH), 200.0);
+        assert_eq!(dragged_width(0.0), 200.0);
     }
 }

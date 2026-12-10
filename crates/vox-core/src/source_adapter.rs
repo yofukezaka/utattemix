@@ -82,7 +82,9 @@ impl SegmentSamples for SegmentView {
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use vox_engine::{Engine, EngineConfig, PlaybackSnapshot, TrackPlayback, TransportCommand};
+    use vox_engine::{
+        Engine, EngineConfig, PlaybackSnapshot, TrackMix, TrackPlayback, TransportCommand,
+    };
     use vox_model::{SourceHash, TrackId};
     use vox_render::{ClipRange, RenderCache};
 
@@ -170,6 +172,7 @@ mod tests {
                 track: TrackId(1),
                 segment: Arc::new(SegmentView::new(segment)),
                 input_version: 1,
+                mix: TrackMix::UNITY,
             }],
         }));
         engine.process(&mut [], 2);

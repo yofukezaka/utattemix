@@ -2,9 +2,10 @@
 
 use std::sync::Arc;
 
-use eframe::egui::{self, Color32, Pos2, Rect, RichText, UiBuilder, vec2};
-use vox_core::{Track, TrackRole};
+use eframe::egui::{self, Color32, Label, Pos2, Rect, RichText, Sense, UiBuilder, vec2};
+use vox_core::{Track, TrackId, TrackRole};
 
+use crate::panels::HANDLE_WIDTH;
 use crate::viewport::{LANE_HEIGHT, RULER_HEIGHT};
 
 /// 役割の表示名 (メニューの項目と一覧の行で同じ文言を使う)。
@@ -26,42 +27,76 @@ pub fn role_label(role: TrackRole) -> &'static str {
 const BACKGROUND: Color32 = Color32::from_gray(28);
 const HEADER_BACKGROUND: Color32 = Color32::from_gray(38);
 const ROW_SEPARATOR: Color32 = Color32::from_gray(50);
+/// 選んでいるトラックの行の背景。
+const SELECTED_BACKGROUND: Color32 = Color32::from_rgb(40, 62, 92);
 const ROW_PADDING: f32 = 8.0;
 
 /// トラック一覧を `rect` に描く。 一番上の `RULER_HEIGHT` は時間ルーラーに合わせた空き。
-/// 各行の上端の y を `row_tops` に入れる (表示の外の行も含む)。
+/// 各行の上端の y を `row_tops` に、各行のトラックと背景を強調表示したか (`selected` のトラックの行) を `rows` に
+/// 入れる (表示の外の行も含む)。 クリックされた行のトラックを返す (境界をつかむ場所のクリックは行のクリックにしない)。
 pub fn show(
     ui: &mut egui::Ui,
     rect: Rect,
     tracks: &[Arc<Track>],
     vertical_scroll: f64,
+    selected: Option<TrackId>,
     row_tops: &mut Vec<f32>,
-) {
+    rows: &mut Vec<(TrackId, bool)>,
+) -> Option<TrackId> {
     let header = Rect::from_min_size(rect.min, vec2(rect.width(), RULER_HEIGHT as f32));
     let body = Rect::from_min_max(Pos2::new(rect.left(), header.bottom()), rect.max);
     let painter = ui.painter().with_clip_rect(rect);
     painter.rect_filled(rect, 0.0, BACKGROUND);
     painter.rect_filled(header, 0.0, HEADER_BACKGROUND);
 
+    let mut clicked = None;
     let row_height = LANE_HEIGHT as f32;
     for (index, track) in tracks.iter().enumerate() {
         let top = body.top() - vertical_scroll as f32 + index as f32 * row_height;
         row_tops.push(top);
+        let highlighted = selected == Some(track.id);
+        rows.push((track.id, highlighted));
         let row = Rect::from_min_size(Pos2::new(rect.left(), top), vec2(rect.width(), row_height));
         if row.bottom() < body.top() || row.top() > body.bottom() {
             continue;
+        }
+        if highlighted {
+            painter
+                .with_clip_rect(body)
+                .rect_filled(row, 0.0, SELECTED_BACKGROUND);
         }
         painter.with_clip_rect(body).line_segment(
             [row.left_bottom(), row.right_bottom()],
             egui::Stroke::new(1.0, ROW_SEPARATOR),
         );
+        // 境界をつかむ場所 (右端) と、ヘッダーに重なる部分は、行のクリックにしない
+        let hit = Rect::from_min_max(
+            Pos2::new(row.left(), row.top().max(body.top())),
+            Pos2::new(row.right() - HANDLE_WIDTH, row.bottom().min(body.bottom())),
+        );
+        if hit.is_positive() {
+            let response = ui.interact(
+                hit,
+                ui.scope_id().with(("track_row", track.id.0)),
+                Sense::click(),
+            );
+            if response.clicked() {
+                clicked = Some(track.id);
+            }
+        }
         let mut row_ui = ui.new_child(
             UiBuilder::new()
                 .id_salt(("track_row", index))
                 .max_rect(row.shrink(ROW_PADDING)),
         );
         row_ui.set_clip_rect(body.intersect(row));
-        row_ui.label(RichText::new(&track.name).strong());
-        row_ui.label(role_label(track.role));
+        let mut name = RichText::new(&track.name).strong();
+        if !track.visible {
+            // 非表示のトラックは、名前を薄く表示する (行は残す)
+            name = name.color(ui.visuals().weak_text_color());
+        }
+        row_ui.add(Label::new(name).selectable(false));
+        row_ui.add(Label::new(role_label(track.role)).selectable(false));
     }
+    clicked
 }

@@ -15,13 +15,38 @@ pub enum TrackRole {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TrackId(pub u64);
 
+/// 音量 (dB) の下限。
+pub const VOLUME_DB_MIN: f64 = -60.0;
+/// 音量 (dB) の上限。
+pub const VOLUME_DB_MAX: f64 = 6.0;
+/// パンの下限 (左端)。
+pub const PAN_MIN: f64 = -1.0;
+/// パンの上限 (右端)。
+pub const PAN_MAX: f64 = 1.0;
+/// 開始位置補正の上限 (秒)。 下限は符号を反転した値。
+pub const OFFSET_LIMIT_SECONDS: i64 = 3600;
+
 /// ドキュメントに並ぶトラック。ソースはハッシュで参照する。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Track {
     pub id: TrackId,
     pub role: TrackRole,
     pub source: SourceHash,
     pub name: String,
+    /// 音量 (dB)。 `VOLUME_DB_MIN` 以上 `VOLUME_DB_MAX` 以下。
+    pub volume_db: f64,
+    /// パン。 -1.0 (左) 以上 1.0 (右) 以下。
+    pub pan: f64,
+    /// フェードインの長さ (ソースのサンプルレートでのサンプル数)。 0 以上、トラックのフレーム数以下。
+    pub fade_in: u64,
+    /// フェードアウトの長さ (同上)。
+    pub fade_out: u64,
+    pub mute: bool,
+    pub solo: bool,
+    /// タイムラインに波形を描くか。 非表示でも再生する。
+    pub visible: bool,
+    /// 開始位置補正 (ソースのサンプルレートでのサンプル数)。 正なら後ろへ、負なら前へずらす。
+    pub offset: i64,
 }
 
 /// ファイル名 (拡張子を含む) からトラックの名前を決める。

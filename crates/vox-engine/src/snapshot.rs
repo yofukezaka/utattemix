@@ -18,6 +18,179 @@ pub trait SegmentSamples: Send + Sync {
     fn frames(&self) -> u64;
 }
 
+/// トラックの設定から UI 側で求めた、ミキサーが使う係数。 オーディオコールバックは計算せずに読むだけ。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TrackMix {
+    /// 左の係数 (音量とパンとミュート・ソロ (`audible`) を掛けた値)。 リサンプルの後に掛ける。
+    pub left_gain: f32,
+    /// 右の係数。
+    pub right_gain: f32,
+    /// フェードインの長さ (トラックのサンプル数)。
+    pub fade_in: u64,
+    /// フェードアウトの長さ (トラックのサンプル数)。
+    pub fade_out: u64,
+    /// 開始位置補正 (トラックのサンプルレートのサンプル数。 正なら後ろへずらす)。
+    pub offset: i64,
+}
+
+impl TrackMix {
+    /// 既定の設定 (係数 1.0、フェードと開始位置補正なし)。 出力は設定を持たないときと同じ。
+    pub const UNITY: TrackMix = TrackMix {
+        left_gain: 1.0,
+        right_gain: 1.0,
+        fade_in: 0,
+        fade_out: 0,
+        offset: 0,
+    };
+
+    /// 設定から係数を求める。 係数は `f64` で求めて `f32` にする。
+    ///
+    /// 音量は 10^(`volume_db` ÷ 20)、パンの左は min(1.0, 1.0 − `pan`)、右は min(1.0, 1.0 + `pan`)。
+    /// `audible` が偽 (ミュートか、ほかのトラックのソロ) なら左右とも 0.0。
+    ///
+    /// 前提: `pan` は -1.0 以上 1.0 以下、`volume_db` は有限 (どちらもドキュメントのトラックの設定の範囲で、
+    /// vox-core のコマンドが範囲の端にして適用する)。 範囲の外や NaN を渡すと、係数が負や NaN になる。
+    pub fn new(
+        volume_db: f64,
+        pan: f64,
+        audible: bool,
+        fade_in: u64,
+        fade_out: u64,
+        offset: i64,
+    ) -> TrackMix {
+        let (left_gain, right_gain) = if audible {
+            let volume = 10.0_f64.powf(volume_db / 20.0);
+            let left = (1.0_f64 - pan).min(1.0);
+            let right = (1.0_f64 + pan).min(1.0);
+            ((volume * left) as f32, (volume * right) as f32)
+        } else {
+            (0.0, 0.0)
+        };
+        TrackMix {
+            left_gain,
+            right_gain,
+            fade_in,
+            fade_out,
+            offset,
+        }
+    }
+}
+
+/// 1 トラック分の入力の読み出し。 開始位置補正とフェードを、トラックのサンプルレートのサンプルに当てる。
+///
+/// 「出力時刻のフレーム」は、トラックのサンプルレートで数えた出力時刻 (トラックのサンプル + 開始位置補正)。
+/// 補正とフェードはリサンプルの前に当てるため、リサンプラーにはこの値を入れる。 メモリの確保はしない。
+pub(crate) struct TrackInput<'a> {
+    samples: &'a [f32],
+    channels: usize,
+    /// 読めるフレーム数 (トラックのフレーム数と、サンプルの長さから求めたフレーム数の小さい方)。
+    valid_frames: u64,
+    /// フェードアウトの基準になるトラックのフレーム数。
+    length: u64,
+    pub(crate) mix: TrackMix,
+}
+
+impl<'a> TrackInput<'a> {
+    /// `samples` (インターリーブ、`channels` は 1 か 2) の先頭 `frames` フレームを読む。
+    pub(crate) fn new(samples: &'a [f32], channels: usize, frames: u64, mix: TrackMix) -> Self {
+        let channels = channels.max(1);
+        Self {
+            samples,
+            channels,
+            valid_frames: frames.min((samples.len() / channels) as u64),
+            length: frames,
+            mix,
+        }
+    }
+
+    /// トラック `track` の入力。 チャンネル数が 1 か 2 でなければ `None`。
+    pub(crate) fn of(track: &'a TrackPlayback) -> Option<Self> {
+        let segment = &*track.segment;
+        let channels = usize::from(segment.channels());
+        (1..=2)
+            .contains(&channels)
+            .then(|| Self::new(segment.interleaved(), channels, segment.frames(), track.mix))
+    }
+
+    /// トラックのサンプル `index` のフェードの係数 (どちらのフェードにも当たらなければ 1.0)。
+    fn fade_factor(&self, index: u64) -> f32 {
+        let mut factor = 1.0_f32;
+        if index < self.mix.fade_in {
+            factor *= (index as f64 / self.mix.fade_in as f64) as f32;
+        }
+        if self.mix.fade_out > 0 && index >= self.length.saturating_sub(self.mix.fade_out) {
+            let remaining = self.length.saturating_sub(1).saturating_sub(index);
+            factor *= (remaining as f64 / self.mix.fade_out as f64) as f32;
+        }
+        factor
+    }
+
+    fn has_fade(&self) -> bool {
+        self.mix.fade_in > 0 || self.mix.fade_out > 0
+    }
+
+    /// トラックのサンプル `index` (読める範囲の中) の (左, 右)。 フェードを掛け、音量・パンは掛けない。
+    /// モノラルは左右に同じ値を返す。
+    pub(crate) fn frame_at(&self, index: u64) -> (f32, f32) {
+        let base = index as usize * self.channels;
+        let left = self.samples[base];
+        let right = if self.channels == 2 {
+            self.samples[base + 1]
+        } else {
+            left
+        };
+        if self.has_fade() {
+            let factor = self.fade_factor(index);
+            (left * factor, right * factor)
+        } else {
+            (left, right)
+        }
+    }
+
+    /// 出力時刻のフレーム `time` がトラックのサンプルに当たるなら、その番号。
+    /// 開始位置補正の前 (番号が負) と、読める範囲の後ろは `None`。
+    pub(crate) fn index_at(&self, time: u64) -> Option<u64> {
+        let index = i64::try_from(time).ok()?.checked_sub(self.mix.offset)?;
+        u64::try_from(index)
+            .ok()
+            .filter(|index| *index < self.valid_frames)
+    }
+
+    /// 出力時刻のフレーム `first` から `count` フレームを `dst` (インターリーブ、`count × チャンネル数`
+    /// サンプル) に書く。 開始位置補正の前と、トラックの終端の後ろは 0.0。
+    pub(crate) fn fill(&self, dst: &mut [f32], first: u64, count: usize) {
+        let channels = self.channels;
+        dst[..count * channels].fill(0.0);
+        let Ok(first) = i64::try_from(first) else {
+            return;
+        };
+        let first_index = first.saturating_sub(self.mix.offset);
+        // 出力時刻のフレーム `first` から、トラックの先頭までのフレーム数 (補正の前の無音)。
+        let skipped = usize::try_from(first_index.saturating_neg().max(0))
+            .unwrap_or(usize::MAX)
+            .min(count);
+        let start = u64::try_from(first_index).unwrap_or(0);
+        if skipped >= count || start >= self.valid_frames {
+            return;
+        }
+        let copied = ((count - skipped) as u64).min(self.valid_frames - start) as usize;
+        let source = start as usize * channels;
+        let target = skipped * channels;
+        if self.has_fade() {
+            for k in 0..copied {
+                let (left, right) = self.frame_at(start + k as u64);
+                dst[target + k * channels] = left;
+                if channels == 2 {
+                    dst[target + k * channels + 1] = right;
+                }
+            }
+        } else {
+            dst[target..target + copied * channels]
+                .copy_from_slice(&self.samples[source..source + copied * channels]);
+        }
+    }
+}
+
 /// 再生用スナップショットの 1 トラック分。
 #[derive(Clone)]
 pub struct TrackPlayback {
@@ -25,19 +198,19 @@ pub struct TrackPlayback {
     pub segment: Arc<dyn SegmentSamples>,
     /// トラックの入力が不連続になったことをエンジンに知らせる番号 (リサンプラーの作り直しの判定に使う)。
     pub input_version: u64,
+    /// 音量・パン・フェード・開始位置補正の係数。
+    pub mix: TrackMix,
 }
 
 impl TrackPlayback {
     /// トラックの終端の出力のフレーム番号。
     ///
-    /// トラックのフレーム数 × 出力のサンプルレートを整数で求め、トラックのサンプルレートで割った商を
-    /// 四捨五入する (小数部がちょうど 0.5 のときは 0 から遠い方に丸める)。
+    /// (トラックのフレーム数 + 開始位置補正) を 0 で下に切り、出力のサンプルレートを掛けて整数で求め、
+    /// トラックのサンプルレートで割った商を四捨五入する (小数部がちょうど 0.5 のときは 0 から遠い方に丸める)。
     pub fn end_frame(&self, output_rate: u32) -> u64 {
-        scale_rounded(
-            self.segment.frames(),
-            output_rate,
-            self.segment.sample_rate(),
-        )
+        let end = i128::from(self.segment.frames()) + i128::from(self.mix.offset);
+        let end = u64::try_from(end.max(0)).unwrap_or(u64::MAX);
+        scale_rounded(end, output_rate, self.segment.sample_rate())
     }
 }
 
@@ -122,6 +295,75 @@ mod tests {
             ],
         };
         assert_eq!(snapshot.project_end(48000), 96000);
+    }
+
+    fn shifted(offset: i64) -> TrackMix {
+        TrackMix {
+            offset,
+            ..TrackMix::UNITY
+        }
+    }
+
+    fn fill_mono(offset: i64, first: u64, count: usize) -> Vec<f32> {
+        let samples = [1.0_f32, 2.0, 3.0, 4.0];
+        let input = TrackInput::new(&samples, 1, 4, shifted(offset));
+        let mut dst = vec![9.0_f32; count];
+        input.fill(&mut dst, first, count);
+        dst
+    }
+
+    #[test]
+    fn fill_puts_silence_before_a_positive_offset_and_after_the_end() {
+        assert_eq!(fill_mono(2, 0, 8), [0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 0.0, 0.0]);
+        // 補正の手前ちょうど (出力時刻 1) までは無音、2 から 1 つ目。
+        assert_eq!(fill_mono(2, 1, 2), [0.0, 1.0]);
+        assert_eq!(fill_mono(2, 6, 2), [0.0, 0.0]);
+        assert_eq!(fill_mono(2, 5, 2), [4.0, 0.0]);
+    }
+
+    #[test]
+    fn fill_skips_the_head_for_a_negative_offset() {
+        assert_eq!(fill_mono(-1, 0, 5), [2.0, 3.0, 4.0, 0.0, 0.0]);
+        assert_eq!(fill_mono(-3, 0, 2), [4.0, 0.0]);
+        assert_eq!(fill_mono(-4, 0, 2), [0.0, 0.0]);
+        // 開始位置を途中から読む。
+        assert_eq!(fill_mono(2, 3, 3), [2.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn fill_does_not_panic_for_extreme_positions() {
+        assert_eq!(fill_mono(i64::MAX, 0, 2), [0.0, 0.0]);
+        assert_eq!(fill_mono(i64::MIN, 0, 2), [0.0, 0.0]);
+        assert_eq!(fill_mono(0, u64::MAX, 2), [0.0, 0.0]);
+        assert_eq!(fill_mono(0, 0, 0), Vec::<f32>::new());
+    }
+
+    #[test]
+    fn fill_keeps_the_stereo_channels_apart_and_fades_by_track_sample() {
+        let samples = [1.0_f32, -1.0, 1.0, -1.0, 1.0, -1.0];
+        let mix = TrackMix {
+            fade_in: 2,
+            offset: 1,
+            ..TrackMix::UNITY
+        };
+        let input = TrackInput::new(&samples, 2, 3, mix);
+        let mut dst = vec![9.0_f32; 8];
+        input.fill(&mut dst, 0, 4);
+        assert_eq!(dst, [0.0, 0.0, 0.0, -0.0, 0.5, -0.5, 1.0, -1.0]);
+    }
+
+    #[test]
+    fn index_at_is_none_outside_the_shifted_track() {
+        let samples = [1.0_f32; 4];
+        let input = TrackInput::new(&samples, 1, 4, shifted(2));
+        assert_eq!(input.index_at(1), None);
+        assert_eq!(input.index_at(2), Some(0));
+        assert_eq!(input.index_at(5), Some(3));
+        assert_eq!(input.index_at(6), None);
+        let input = TrackInput::new(&samples, 1, 4, shifted(-2));
+        assert_eq!(input.index_at(0), Some(2));
+        assert_eq!(input.index_at(1), Some(3));
+        assert_eq!(input.index_at(2), None);
     }
 
     #[test]

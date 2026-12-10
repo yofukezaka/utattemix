@@ -4,7 +4,7 @@
 //! 入力 (ホイール・押す・動かす・離す) は egui の型を持たずに状態を変え、描画は状態を読むだけにする。
 
 use eframe::egui::{self, Color32, Pos2, Rect, Shape, Stroke, vec2};
-use vox_core::{PeakSource, Source, WaveformPeaks, select_level, visible_range};
+use vox_core::{PeakSource, Source, TrackId, WaveformPeaks, select_level, visible_range};
 
 use crate::interaction::{
     DragTracker, Gesture, Surface, TimeSelection, TimelineEdit, resolve_gesture,
@@ -71,7 +71,11 @@ impl TimelineRects {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum PressTarget {
     Ruler,
-    Lane,
+    /// レーン、およびレーンのない領域。 `track` は押したレーンのトラック (レーンのない領域では `None`)。
+    /// 番号でなく識別子で持つ (押してから動くまでに並びが変わっても、押したトラックを指す)。
+    Lane {
+        track: Option<TrackId>,
+    },
     /// スクロールバーのつまみ。 押した時点の表示開始時刻を持つ。
     Thumb {
         start_sec: f64,
@@ -84,6 +88,16 @@ enum PressTarget {
 struct Press {
     target: PressTarget,
     tracker: DragTracker,
+}
+
+/// レーンを押して水平に 4 px 以上動かしたドラッグの、押した位置からの移動量。
+/// 開始位置補正の対象は押したレーンのトラック。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LaneDrag {
+    /// 押したレーンのトラック (押した時点の識別子)。
+    pub track: TrackId,
+    /// 押した位置から現在の位置までの水平の移動量 (px。 右へが正)。 タイムラインの外に出ても切り詰めない。
+    pub delta_px: f64,
 }
 
 /// ツールバーのボタンの操作。
@@ -178,13 +192,26 @@ impl TimelineState {
     }
 
     /// 押した位置 `x` (タイムラインの左端から) が、時間ルーラー・レーン・スクロールバーのどこかを調べて押し始める。
-    /// どれでもなければ何もしない。
-    pub fn on_press(&mut self, rects: &TimelineRects, pos: Pos2, project_len_sec: f64) {
+    /// どれでもなければ何もしない。 `lanes` はレーン (トラック) の数。
+    pub fn on_press(
+        &mut self,
+        rects: &TimelineRects,
+        pos: Pos2,
+        track_ids: &[TrackId],
+        project_len_sec: f64,
+    ) {
         let x = f64::from(pos.x - rects.timeline.left());
         let target = if rects.ruler.contains(pos) {
             PressTarget::Ruler
         } else if rects.lanes.contains(pos) {
-            PressTarget::Lane
+            let from_top = f64::from(pos.y - rects.lanes.top()) + self.vertical_scroll;
+            let index = (from_top / LANE_HEIGHT).floor();
+            let track = if index >= 0.0 {
+                track_ids.get(index as usize).copied()
+            } else {
+                None
+            };
+            PressTarget::Lane { track }
         } else if rects.scrollbar.contains(pos) {
             let (left, length) = self.viewport.thumb(project_len_sec);
             if x >= left && x <= left + length {
@@ -202,18 +229,32 @@ impl TimelineState {
         self.press = Some(Press { target, tracker });
     }
 
+    /// 押している操作を捨てる (離すイベントが来ないままウィンドウがフォーカスを失ったとき)。
+    pub fn cancel_press(&mut self) {
+        self.press = None;
+    }
+
     /// 押したまま動いた。 つまみの上で押した操作は、ドラッグになった時点からつまみのドラッグにする。
-    pub fn on_move(&mut self, x: f64, project_len_sec: f64) {
-        let Some(press) = self.press.as_mut() else {
-            return;
-        };
+    /// トラックのレーンの上で押した操作は、ドラッグになった時点から、押した位置からの移動量を返す
+    /// (呼び出し側が開始位置補正に写す)。
+    pub fn on_move(&mut self, x: f64, project_len_sec: f64) -> Option<LaneDrag> {
+        let press = self.press.as_mut()?;
         press.tracker.move_to(x);
-        if let PressTarget::Thumb { start_sec } = press.target
-            && press.tracker.is_dragging()
-            && let Some(press_x) = press.tracker.press_x()
-        {
-            self.viewport
-                .drag_thumb(start_sec, x - press_x, project_len_sec);
+        if !press.tracker.is_dragging() {
+            return None;
+        }
+        let press_x = press.tracker.press_x()?;
+        match press.target {
+            PressTarget::Thumb { start_sec } => {
+                self.viewport
+                    .drag_thumb(start_sec, x - press_x, project_len_sec);
+                None
+            }
+            PressTarget::Lane { track: Some(track) } => Some(LaneDrag {
+                track,
+                delta_px: x - press_x,
+            }),
+            _ => None,
         }
     }
 
@@ -230,7 +271,8 @@ impl TimelineState {
             PressTarget::Ruler => {
                 self.apply_edit(resolve_gesture(Surface::Ruler, gesture, &self.viewport))
             }
-            PressTarget::Lane => {
+            // レーンのドラッグは、動かしている間の `on_move` が開始位置補正にしている (ここでは何もしない)
+            PressTarget::Lane { .. } => {
                 self.apply_edit(resolve_gesture(Surface::LaneArea, gesture, &self.viewport))
             }
             PressTarget::Thumb { start_sec } => {
@@ -268,6 +310,8 @@ impl TimelineState {
 /// 1 本のレーンが描くソース。
 pub struct LaneSource<'a> {
     pub source: &'a Source,
+    /// トラックの開始位置補正 (ソースのサンプルレートでのサンプル数)。 サンプル k は出力時刻 (k + offset) ÷ レート。
+    pub offset: i64,
     pub samples: &'a [f32],
     pub peaks: &'a WaveformPeaks,
 }
@@ -287,8 +331,12 @@ pub fn waveform_columns(vp: &Viewport, lane: &LaneSource<'_>, channel: usize) ->
     let channels = usize::from(source.channels);
     let max_level = *lane.peaks.levels().end();
     let kind = select_level(source.sample_rate, vp.pixels_per_second, max_level);
+    // サンプル k は出力時刻 (k + offset) ÷ レート。 表示範囲のサンプルは、表示開始時刻を offset ÷ レートだけ
+    // 前にした範囲として求める
+    let offset = i128::from(lane.offset);
+    let frame_time = |frame: u64| (i128::from(frame) + offset) as f64 / rate;
     let range = visible_range(
-        vp.start_sec,
+        vp.start_sec - lane.offset as f64 / rate,
         vp.width_px,
         vp.pixels_per_second,
         source.sample_rate,
@@ -315,7 +363,7 @@ pub fn waveform_columns(vp: &Viewport, lane: &LaneSource<'_>, channel: usize) ->
             let mut previous: Option<f32> = None;
             for frame in range {
                 let value = lane.samples[frame as usize * channels + channel];
-                let x = vp.time_to_x(frame as f64 / rate);
+                let x = vp.time_to_x(frame_time(frame));
                 // 前のサンプルとつなげて、拡大したときも線が途切れないようにする
                 if let Some(prev) = previous {
                     add(x, prev.min(value), prev.max(value));
@@ -327,7 +375,7 @@ pub fn waveform_columns(vp: &Viewport, lane: &LaneSource<'_>, channel: usize) ->
         PeakSource::Level(level) => {
             for block in range {
                 let (min, max) = lane.peaks.block(channel as u16, level, block);
-                let x = vp.time_to_x(((block << level) as f64) / rate);
+                let x = vp.time_to_x(frame_time(block << level));
                 add(x, min, max);
             }
         }

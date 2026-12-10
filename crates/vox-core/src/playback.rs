@@ -17,9 +17,10 @@ use std::time::Duration;
 use crossbeam_channel::{Receiver, Sender};
 use vox_engine::{
     DeviceInfo, Engine, EngineHandle, EngineMessage, OpenError, PlaybackSnapshot, PrefetchWorker,
-    Resampler, ResamplerDelivery, TrackPlayback, Transport, TransportCommand, TransportState,
+    Resampler, ResamplerDelivery, TrackMix, TrackPlayback, Transport, TransportCommand,
+    TransportState,
 };
-use vox_model::{Document, TrackId};
+use vox_model::{Document, SourceHash, TrackId};
 use vox_render::{ClipRange, RenderCache, SourceSamples};
 
 use crate::audio_settings::{
@@ -297,6 +298,12 @@ impl Playback {
         &self.handle
     }
 
+    /// 再生用スナップショット (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn snapshot(&self) -> &Arc<PlaybackSnapshot> {
+        &self.snapshot
+    }
+
     /// ワーカーを止める旗 (テスト用)。
     #[cfg(test)]
     pub(crate) fn stop_flag(&self) -> Arc<AtomicBool> {
@@ -340,48 +347,122 @@ impl Playback {
         self.shadow = self.view();
     }
 
-    // ---- トラックの追加 ----
+    // ---- ドキュメントの変化 ----
 
-    /// トラックが加わったときに、再生用スナップショットを作り直して差し替える。
-    pub(crate) fn track_added(
+    /// 表示と再生に使うドキュメントの版が `old` から `new` に変わったときに、再生用スナップショットを
+    /// 作り直して差し替える (コマンドの適用、Undo、Redo、トランザクションの update と破棄、読み込みの完了)。
+    ///
+    /// - 各トラックの `TrackMix` は、新しい版の設定から求める。 ミュート・ソロから決める `audible` は、
+    ///   ソロのトラック (ミュートしているものを含む) が 1 つ以上あれば「ソロでミュートでない」、なければ
+    ///   「ミュートでない」。
+    /// - 入力の版番号は、`old` にないトラック (追加と、Undo/Redo で戻るトラック。 ソースが違うトラックも含む)
+    ///   と、開始位置補正・フェードインアウトのどれかが変わったトラックに、セッションのカウンターを 1 増やした
+    ///   値を振る。 それ以外のトラックは前の値のままで、エンジンはリサンプラーを作り直さない。
+    /// - 歌ってみたボーカルのレートと、トラックの増減による「ボーカル音源に合わせる」の見直しも、この経路で行う。
+    pub(crate) fn document_changed(
         &mut self,
-        document: &Document,
+        old: &Document,
+        new: &Document,
         registry: &SourceRegistry,
-        track_id: TrackId,
     ) {
-        if let Some(track) = document.tracks().iter().find(|track| track.id == track_id)
-            && let Some(pcm) = registry.pcm(&track.source)
-        {
-            self.version_counter += 1;
-            let data: Arc<dyn SourceSamples> = Arc::new(PcmSource(pcm));
-            let range = ClipRange {
-                start: 0,
-                end: data.frames(),
+        let any_solo = new.tracks().iter().any(|track| track.solo);
+        let mut kept = HashMap::with_capacity(new.tracks().len());
+        let mut ordered = Vec::with_capacity(new.tracks().len());
+        for track in new.tracks() {
+            let audible = if any_solo {
+                track.solo && !track.mute
+            } else {
+                !track.mute
             };
-            let segment = self.render_cache.render(track.source, data, range);
-            self.tracks.insert(
-                track_id,
-                TrackPlayback {
-                    track: track_id,
-                    segment: Arc::new(SegmentView::new(segment)),
-                    input_version: self.version_counter,
-                },
+            let mix = TrackMix::new(
+                track.volume_db,
+                track.pan,
+                audible,
+                track.fade_in,
+                track.fade_out,
+                track.offset,
             );
+            // 前の版に同じソースのトラックがあるときだけ、前の入力を引き継げる
+            let previous = old
+                .tracks()
+                .iter()
+                .find(|before| before.id == track.id && before.source == track.source);
+            let existing = self.tracks.get(&track.id).cloned();
+            let playback = match (previous, existing) {
+                (Some(before), Some(existing))
+                    if before.offset == track.offset
+                        && before.fade_in == track.fade_in
+                        && before.fade_out == track.fade_out =>
+                {
+                    TrackPlayback { mix, ..existing }
+                }
+                (Some(_), Some(existing)) => TrackPlayback {
+                    input_version: self.next_input_version(),
+                    mix,
+                    ..existing
+                },
+                _ => {
+                    let Some(segment) = self.render_segment(track.source, registry) else {
+                        continue;
+                    };
+                    TrackPlayback {
+                        track: track.id,
+                        segment,
+                        input_version: self.next_input_version(),
+                        mix,
+                    }
+                }
+            };
+            kept.insert(track.id, playback.clone());
+            ordered.push(playback);
         }
-        let tracks = document
-            .tracks()
-            .iter()
-            .filter_map(|track| self.tracks.get(&track.id).cloned())
-            .collect();
-        self.snapshot = Arc::new(PlaybackSnapshot { tracks });
+        // ドキュメントから消えたトラックの受け渡しの記録は捨てる (戻ってくるトラックには新しい版番号を振る)
+        self.delivered.retain(|id, _| kept.contains_key(id));
+        self.spare_sent.retain(|id, _| kept.contains_key(id));
+        self.tracks = kept;
+        self.snapshot = Arc::new(PlaybackSnapshot { tracks: ordered });
         self.handle.swap_snapshot(Arc::clone(&self.snapshot));
-        self.cover_rate = cover_vocal_rate(document.tracks().iter().filter_map(|track| {
+
+        let cover_rate = cover_vocal_rate(new.tracks().iter().filter_map(|track| {
             registry
                 .get(&track.source)
                 .map(|source| (track.role, source.sample_rate))
         }));
+        let rate_may_change = cover_rate != self.cover_rate
+            || old.tracks().len() != new.tracks().len()
+            || old
+                .tracks()
+                .iter()
+                .zip(new.tracks())
+                .any(|(before, after)| before.id != after.id);
+        self.cover_rate = cover_rate;
         self.sync_resamplers();
-        self.reevaluate_rate();
+        if rate_may_change {
+            self.reevaluate_rate();
+        }
+    }
+
+    /// 次の入力の版番号 (セッションに 1 つのカウンターを 1 増やした値)。
+    fn next_input_version(&mut self) -> u64 {
+        self.version_counter += 1;
+        self.version_counter
+    }
+
+    /// ソース全体のセグメントを、レンダリングキャッシュから得る (なければレンダリングする)。
+    /// 登録簿にないソースなら `None`。
+    fn render_segment(
+        &mut self,
+        source: SourceHash,
+        registry: &SourceRegistry,
+    ) -> Option<Arc<SegmentView>> {
+        let pcm = registry.pcm(&source)?;
+        let data: Arc<dyn SourceSamples> = Arc::new(PcmSource(pcm));
+        let range = ClipRange {
+            start: 0,
+            end: data.frames(),
+        };
+        let segment = self.render_cache.render(source, data, range);
+        Some(Arc::new(SegmentView::new(segment)))
     }
 
     /// 「ボーカル音源に合わせる」のレートや、そのフォールバックの状況を見直す。

@@ -172,7 +172,11 @@ impl Prefetcher {
             let segment = &*track.segment;
             let track_rate = segment.sample_rate();
             for range in output_ranges(&trigger).into_iter().flatten() {
-                let convert = |frame: u64| scale_rounded(frame, track_rate, trigger.output_rate);
+                // 出力時刻のフレームをトラックのサンプル番号にする (開始位置補正を引く)。
+                let convert = |frame: u64| {
+                    let time = i128::from(scale_rounded(frame, track_rate, trigger.output_rate));
+                    u64::try_from((time - i128::from(track.mix.offset)).max(0)).unwrap_or(u64::MAX)
+                };
                 let converted = convert(range.start)..convert(range.end).min(segment.frames());
                 if converted.start < converted.end {
                     touch(segment, &converted);

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::{SourceHash, Track, TrackId, TrackRole};
 
 /// プロジェクトの編集状態を表す不変の値。変更は新しい版を作る。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Document {
     tracks: Vec<Arc<Track>>,
     next_track_id: TrackId,
@@ -34,6 +34,14 @@ impl Document {
             role,
             source,
             name,
+            volume_db: 0.0,
+            pan: 0.0,
+            fade_in: 0,
+            fade_out: 0,
+            mute: false,
+            solo: false,
+            visible: true,
+            offset: 0,
         };
         let mut tracks = self.tracks.clone();
         tracks.push(Arc::new(track));
@@ -41,6 +49,30 @@ impl Document {
             tracks,
             next_track_id: TrackId(self.next_track_id.0 + 1),
         }
+    }
+
+    /// 識別子 `id` のトラックを取り除いた新しい版を返す。 `next_track_id` は変えない (識別子を再利用しない)。
+    /// そのトラックがなければ `None`。
+    pub fn with_track_removed(&self, id: TrackId) -> Option<Document> {
+        let position = self.tracks.iter().position(|track| track.id == id)?;
+        let mut tracks = self.tracks.clone();
+        tracks.remove(position);
+        Some(Document {
+            tracks,
+            next_track_id: self.next_track_id,
+        })
+    }
+
+    /// `track` と同じ識別子のトラックを `track` に置き換えた新しい版を返す (並びの位置は変えない)。
+    /// そのトラックがなければ `None`。
+    pub fn with_track_replaced(&self, track: Track) -> Option<Document> {
+        let position = self.tracks.iter().position(|old| old.id == track.id)?;
+        let mut tracks = self.tracks.clone();
+        tracks[position] = Arc::new(track);
+        Some(Document {
+            tracks,
+            next_track_id: self.next_track_id,
+        })
     }
 }
 
@@ -86,6 +118,70 @@ mod tests {
         let _second = first.with_track_added(TrackRole::CoverVocal, hash(2), "b".to_string());
         assert_eq!(first.tracks().len(), 1);
         assert_eq!(first.next_track_id(), TrackId(2));
+    }
+
+    #[test]
+    fn added_track_has_the_default_settings() {
+        let doc = Document::new().with_track_added(TrackRole::Karaoke, hash(1), "a".to_string());
+        let track = &doc.tracks()[0];
+        assert_eq!(track.volume_db.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(track.pan.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(track.fade_in, 0);
+        assert_eq!(track.fade_out, 0);
+        assert!(!track.mute);
+        assert!(!track.solo);
+        assert!(track.visible);
+        assert_eq!(track.offset, 0);
+    }
+
+    fn three_tracks() -> Document {
+        Document::new()
+            .with_track_added(TrackRole::Karaoke, hash(1), "x".to_string())
+            .with_track_added(TrackRole::CoverVocal, hash(2), "y".to_string())
+            .with_track_added(TrackRole::OriginalMix, hash(3), "z".to_string())
+    }
+
+    #[test]
+    fn remove_track_drops_only_that_track_and_keeps_next_id() {
+        let doc = three_tracks();
+        let removed = doc.with_track_removed(TrackId(2));
+        assert!(removed.is_some(), "存在するトラックは取り除ける");
+        let removed = removed.unwrap();
+        let names: Vec<&str> = removed.tracks().iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, vec!["x", "z"]);
+        assert_eq!(removed.next_track_id(), TrackId(4));
+        assert_eq!(doc.tracks().len(), 3);
+        assert!(Arc::ptr_eq(&doc.tracks()[0], &removed.tracks()[0]));
+    }
+
+    #[test]
+    fn remove_unknown_track_is_none() {
+        assert!(three_tracks().with_track_removed(TrackId(9)).is_none());
+        assert!(Document::new().with_track_removed(TrackId(1)).is_none());
+    }
+
+    #[test]
+    fn replace_track_keeps_position_and_shares_the_others() {
+        let doc = three_tracks();
+        let mut changed = (*doc.tracks()[1]).clone();
+        changed.name = "w".to_string();
+        let replaced = doc.with_track_replaced(changed);
+        assert!(replaced.is_some(), "存在するトラックは置き換えられる");
+        let replaced = replaced.unwrap();
+        let names: Vec<&str> = replaced.tracks().iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, vec!["x", "w", "z"]);
+        assert_eq!(doc.tracks()[1].name, "y");
+        assert!(Arc::ptr_eq(&doc.tracks()[0], &replaced.tracks()[0]));
+        assert!(Arc::ptr_eq(&doc.tracks()[2], &replaced.tracks()[2]));
+        assert_eq!(replaced.next_track_id(), TrackId(4));
+    }
+
+    #[test]
+    fn replace_unknown_track_is_none() {
+        let doc = three_tracks();
+        let mut ghost = (*doc.tracks()[0]).clone();
+        ghost.id = TrackId(9);
+        assert!(doc.with_track_replaced(ghost).is_none());
     }
 
     #[test]

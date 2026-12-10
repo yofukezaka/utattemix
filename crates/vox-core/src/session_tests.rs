@@ -965,21 +965,50 @@ fn l34_b_a_failing_memory_map_is_a_cache_write_failure() {
 #[test]
 fn apply_replaces_the_document_with_a_new_version() {
     let tmp = TempDir::new("apply");
+    let path = tmp.write("karaoke.wav", &l1_wav());
     let mut session = Session::new(config(tmp.cache_dir()));
+    load_and_wait(&mut session, TrackRole::Karaoke, &path);
     let before = Arc::clone(session.document());
+    let sources = session.registry().len();
 
-    session.apply(Command::AddTrack {
-        role: TrackRole::Karaoke,
-        source: SourceHash([5; 32]),
-        name: "karaoke".to_string(),
+    let changed = session.apply(Command::SetName {
+        track: TrackId(1),
+        name: "renamed".to_string(),
     });
 
-    assert!(before.tracks().is_empty());
+    assert!(changed);
+    assert_eq!(before.tracks()[0].name, "karaoke");
     assert!(!Arc::ptr_eq(&before, session.document()));
-    assert_eq!(track_names(&session), ["karaoke"]);
+    assert_eq!(track_names(&session), ["renamed"]);
     assert_eq!(track_ids(&session), [1]);
     // コマンドは登録簿を変えない
-    assert_eq!(session.registry().len(), 0);
+    assert_eq!(session.registry().len(), sources);
+}
+
+#[test]
+fn apply_keeps_the_version_when_the_command_does_not_change_the_document() {
+    let tmp = TempDir::new("apply-none");
+    let path = tmp.write("karaoke.wav", &l1_wav());
+    let mut session = Session::new(config(tmp.cache_dir()));
+    load_and_wait(&mut session, TrackRole::Karaoke, &path);
+    let before = Arc::clone(session.document());
+
+    // 同じ値の設定、ドキュメントにないトラック、登録簿にないソースの追加
+    let same = session.apply(Command::SetMute {
+        track: TrackId(1),
+        on: false,
+    });
+    let ghost = session.apply(Command::RemoveTrack { track: TrackId(9) });
+    let unregistered = session.apply(Command::AddTrack {
+        role: TrackRole::Karaoke,
+        source: SourceHash([5; 32]),
+        name: "ghost".to_string(),
+    });
+
+    assert!(!same);
+    assert!(!ghost);
+    assert!(!unregistered);
+    assert!(Arc::ptr_eq(&before, session.document()));
 }
 
 #[test]

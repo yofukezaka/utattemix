@@ -16,6 +16,7 @@ use vox_model::{Document, SourceHash, TrackId, TrackRole, track_name_from_file_n
 
 use crate::audio_settings::{AudioSettings, BufferChoice, DeviceChoice, RateChoice};
 use crate::command::Command;
+use crate::history::History;
 use crate::job::{JobEntry, JobId, JobMessage, JobObserver, JobResult, JobStatus, run_job};
 use crate::peaks::WaveformPeaks;
 use crate::playback::{Notice, Playback};
@@ -25,7 +26,7 @@ use crate::settings_store::{RealSettingsFs, SettingsFs};
 /// `poll` が UI スレッドに返す出来事。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionEvent {
-    /// 読み込みが完了し、トラックを加えた。
+    /// トラックの追加を適用した (読み込みの完了と、`apply` の `Command::AddTrack`。 保留した追加は commit の後)。
     TrackAdded(TrackId),
     /// 読み込みが失敗した (キャンセルは含まない)。
     LoadFailed(LoadError),
@@ -81,14 +82,29 @@ impl Default for SessionConfig {
 /// ジョブの識別子の採番。 アプリの実行中で一意にする (一時ファイル名に使うため、セッションをまたいで重ならない)。
 static NEXT_JOB_ID: AtomicU64 = AtomicU64::new(1);
 
+/// 進行中のトランザクション。 `base` は始めたときの版 (履歴の現在の版と同じ)、`draft` は表示と再生に使う仮の版。
+struct Transaction {
+    track: TrackId,
+    base: Arc<Document>,
+    draft: Arc<Document>,
+}
+
 /// 編集セッション。 UI スレッドから使う。
 ///
-/// ドキュメントは不変の値で、`apply` が新しい版を作って差し替える。 ソースの登録簿はドキュメントの版に入れない。
+/// ドキュメントは不変の値で、`apply` が新しい版を作って履歴に積む。 ソースの登録簿はドキュメントの版に入れない。
 /// 読み込みのジョブはワーカースレッドで動き、終わると結果をチャンネルで送る。 `poll` が終わった順に受け取って反映する。
 pub struct Session {
     config: SessionConfig,
     playback: Playback,
-    document: Arc<Document>,
+    /// 編集履歴。 現在の版が、最後に commit した版 (`committed_document`)。
+    history: History,
+    /// 進行中のトランザクション (ドラッグ)。
+    transaction: Option<Transaction>,
+    /// トランザクションの最中に受けたコマンドと、最中に完了した読み込みのトラックの追加 (受けた順)。
+    /// commit の後に適用する。 破棄では捨てる。
+    pending_commands: Vec<Command>,
+    /// 保留していた追加を適用した結果の出来事。 次の `poll` が返す。
+    deferred_events: Vec<SessionEvent>,
     registry: SourceRegistry,
     /// 実行中のジョブ (始めた順)。 終わったジョブは `poll` が結果を受け取るときに外す。
     jobs: Vec<JobEntry>,
@@ -103,7 +119,10 @@ impl Session {
         Session {
             config,
             playback,
-            document: Arc::new(Document::new()),
+            history: History::new(Arc::new(Document::new())),
+            transaction: None,
+            pending_commands: Vec::new(),
+            deferred_events: Vec::new(),
             registry: SourceRegistry::new(),
             jobs: Vec::new(),
             sender,
@@ -111,17 +130,197 @@ impl Session {
         }
     }
 
+    /// 表示と再生に使う版。 トランザクションの最中は仮の版。
     pub fn document(&self) -> &Arc<Document> {
-        &self.document
+        match &self.transaction {
+            Some(transaction) => &transaction.draft,
+            None => self.history.current(),
+        }
+    }
+
+    /// プロジェクトの長さ (秒)。 表示と再生に使う版 (`document`) の各トラックの終端の出力時刻
+    /// (トラックのフレーム数 + 開始位置補正) ÷ トラックのサンプルレートの最大値。 最大値が 0 未満なら 0。
+    /// トラックがなければ 0。
+    pub fn project_seconds(&self) -> f64 {
+        self.document()
+            .tracks()
+            .iter()
+            .filter_map(|track| {
+                let source = self.registry.get(&track.source)?;
+                // 64 bit 整数の和が桁あふれしないよう 128 bit で足してから、浮動小数点数にする
+                let end = i128::from(source.frames) + i128::from(track.offset);
+                Some(end as f64 / f64::from(source.sample_rate))
+            })
+            .fold(0.0, f64::max)
+    }
+
+    /// 最後に commit した版 (仮の版を含めない)。 保存・自動保存・未保存の変更の判定はこの版を対象にする。
+    pub fn committed_document(&self) -> &Arc<Document> {
+        self.history.current()
     }
 
     pub fn registry(&self) -> &SourceRegistry {
         &self.registry
     }
 
-    /// コマンドを適用して、新しい版のドキュメントに差し替える。
-    pub fn apply(&mut self, cmd: Command) {
-        self.document = Arc::new(cmd.apply_to(&self.document));
+    /// コマンドを適用して、新しい版を履歴に積む。 ドキュメントが変わらなければ (拒んだ場合と、同じ値の設定)
+    /// 版を変えず `false` を返す。 新しいコマンドを積むと、Redo の履歴は捨てる。
+    ///
+    /// トランザクションの最中は、コマンドを適用せずに保留して `false` を返す (戻り値は保留したことを示し、
+    /// ドキュメントが変わらなかったことを意味しない)。 保留したコマンドは、読み込みの完了によるトラックの追加と
+    /// 合わせて、受けた順に commit の後に適用する (履歴はドラッグの commit → 保留した順)。 破棄では捨てる。
+    pub fn apply(&mut self, cmd: Command) -> bool {
+        if self.transaction.is_some() {
+            self.pending_commands.push(cmd);
+            return false;
+        }
+        self.apply_now(&cmd)
+    }
+
+    /// トランザクションの最中でないときに、コマンドを適用して履歴に積む。 版が変わったら再生に知らせる。
+    ///
+    /// トラックの追加は、読み込みの完了・保留した追加の適用・`apply` の直接の呼び出しのどれでも、同じに
+    /// 再生へ知らせ、`TrackAdded` を次の `poll` が返す出来事に積む。
+    fn apply_now(&mut self, cmd: &Command) -> bool {
+        let old = Arc::clone(self.history.current());
+        let Some(next) = cmd.apply_to(&old, &self.registry) else {
+            return false;
+        };
+        let new = Arc::new(next);
+        self.history.push(Arc::clone(&new));
+        self.playback.document_changed(&old, &new, &self.registry);
+        if matches!(cmd, Command::AddTrack { .. }) {
+            self.deferred_events
+                .push(SessionEvent::TrackAdded(old.next_track_id()));
+        }
+        true
+    }
+
+    // ---- Undo/Redo ----
+
+    /// 1 つ前の版に戻す。 戻せなければ、トランザクションの最中は何もせず `false`。
+    pub fn undo(&mut self) -> bool {
+        self.move_in_history(History::undo)
+    }
+
+    /// 1 つ先の版に進める。 進められなければ、トランザクションの最中は何もせず `false`。
+    pub fn redo(&mut self) -> bool {
+        self.move_in_history(History::redo)
+    }
+
+    /// 履歴の現在の位置を `step` で動かし、版が変わったら再生に知らせる (トランザクションの最中は何もしない)。
+    fn move_in_history(&mut self, step: fn(&mut History) -> bool) -> bool {
+        if self.transaction.is_some() {
+            return false;
+        }
+        let old = Arc::clone(self.history.current());
+        if !step(&mut self.history) {
+            return false;
+        }
+        let new = Arc::clone(self.history.current());
+        self.playback.document_changed(&old, &new, &self.registry);
+        true
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.history.can_redo()
+    }
+
+    /// 履歴の件数 (現在の版から Undo できる回数。 Redo の側を含めない)。
+    pub fn history_len(&self) -> usize {
+        self.history.len()
+    }
+
+    // ---- トランザクション (ドラッグ) ----
+
+    /// `track` の設定を連続して変えるトランザクションを始める。 すでに最中、またはドキュメントにないトラックなら
+    /// 始めずに `false`。
+    pub fn begin_transaction(&mut self, track: TrackId) -> bool {
+        let base = Arc::clone(self.history.current());
+        if self.transaction.is_some() || !base.tracks().iter().any(|t| t.id == track) {
+            return false;
+        }
+        self.transaction = Some(Transaction {
+            track,
+            draft: Arc::clone(&base),
+            base,
+        });
+        true
+    }
+
+    /// トランザクションの最中に、対象のトラックの設定を変えるコマンドを適用して仮の版を作る。
+    /// 最中でないとき、ほかのトラックへのコマンド、トラックの追加・削除は何もしない。
+    pub fn update_transaction(&mut self, cmd: Command) {
+        let Some(transaction) = &mut self.transaction else {
+            return;
+        };
+        if cmd.setting_target() != Some(transaction.track) {
+            return;
+        }
+        if let Some(next) = cmd.apply_to(&transaction.draft, &self.registry) {
+            let old = std::mem::replace(&mut transaction.draft, Arc::new(next));
+            self.playback
+                .document_changed(&old, &transaction.draft, &self.registry);
+        }
+    }
+
+    /// トランザクションを確定し、仮の版を 1 つの履歴として積む。 始めたときと同じ版なら積まず `false`。
+    /// そのあと、保留していたコマンドを受けた順に適用する。 最中でなければ何もせず `false`。
+    ///
+    /// 確定で、表示と再生に使う版は変わらない (仮の版が履歴の現在の版になる) ため、確定そのものは再生に
+    /// 知らせない。 保留していたコマンドの適用が、それぞれ知らせる。
+    pub fn commit_transaction(&mut self) -> bool {
+        let Some(transaction) = self.transaction.take() else {
+            return false;
+        };
+        let changed = *transaction.draft != *transaction.base;
+        if changed {
+            self.history.push(transaction.draft);
+        }
+        self.flush_pending_commands();
+        changed
+    }
+
+    /// トランザクションを commit せずに捨てる。 ドキュメントの差し替え (f006・f007) 専用。
+    /// 保留したトラックの追加とコマンドも、適用せずに捨てる。 まだ `poll` が返していない
+    /// 追加の出来事も捨てる。
+    ///
+    /// 表示と再生に使う版は仮の版から履歴の現在の版に戻るため、変わっていれば再生に知らせる。
+    pub fn discard_transaction(&mut self) {
+        let transaction = self.transaction.take();
+        self.pending_commands.clear();
+        self.deferred_events.clear();
+        if let Some(transaction) = transaction
+            && *transaction.draft != **self.history.current()
+        {
+            let current = Arc::clone(self.history.current());
+            self.playback
+                .document_changed(&transaction.draft, &current, &self.registry);
+        }
+    }
+
+    pub fn in_transaction(&self) -> bool {
+        self.transaction.is_some()
+    }
+
+    /// 保留していたコマンドを、受けた順に適用する。 履歴は 1 つずつ積む。
+    fn flush_pending_commands(&mut self) {
+        for cmd in std::mem::take(&mut self.pending_commands) {
+            self.apply_now(&cmd);
+        }
+    }
+
+    /// ドキュメントを `document` に、履歴を空にして差し替える (テスト用。 f006 の差し替えの代わり)。
+    #[cfg(test)]
+    pub(crate) fn reset_for_test(&mut self, document: Document) {
+        self.transaction = None;
+        self.pending_commands.clear();
+        self.deferred_events.clear();
+        self.history = History::new(Arc::new(document));
     }
 
     /// 読み込みのジョブを始める。 ハッシュの計算、デコード、ピークの作成はワーカースレッドで動く。
@@ -192,7 +391,7 @@ impl Session {
     /// 完了したジョブはソースを登録し、トラックの追加のコマンドを適用する (`TrackAdded`)。 失敗は `LoadFailed`。
     /// キャンセルを要求したジョブは、トラックを加えず、出来事にもしない。 終わったジョブの行は消える。
     pub fn poll(&mut self) -> Vec<SessionEvent> {
-        let mut events = Vec::new();
+        let mut events = std::mem::take(&mut self.deferred_events);
         while let Ok(message) = self.receiver.try_recv() {
             let Some(position) = self.jobs.iter().position(|job| job.id == message.id) else {
                 continue;
@@ -209,15 +408,21 @@ impl Session {
                 JobResult::Loaded { source, pcm, peaks } => {
                     let hash = source.hash;
                     self.registry.register(source, pcm, peaks);
-                    let track_id = self.document.next_track_id();
-                    self.apply(Command::AddTrack {
+                    let add = Command::AddTrack {
                         role: entry.role,
                         source: hash,
                         name: track_name_from_file_name(&entry.file_name),
-                    });
-                    self.playback
-                        .track_added(&self.document, &self.registry, track_id);
-                    events.push(SessionEvent::TrackAdded(track_id));
+                    };
+                    if self.transaction.is_some() {
+                        // ドラッグの最中は、ソースの登録だけを済ませ、追加は commit の後に適用する
+                        self.pending_commands.push(add);
+                        continue;
+                    }
+                    let added = self.apply_now(&add);
+                    // 読み込みのファイル名から作る名前は空にならず、ソースは登録したばかりのため、追加は必ず成功する
+                    debug_assert!(added, "読み込みの完了によるトラックの追加は必ず成功する");
+                    // 追加の出来事 (`apply_now` が積む) を、ほかのジョブの結果との順番を保って返す
+                    events.append(&mut self.deferred_events);
                 }
                 JobResult::Failed(error) => events.push(SessionEvent::LoadFailed(error)),
                 JobResult::Cancelled => {}

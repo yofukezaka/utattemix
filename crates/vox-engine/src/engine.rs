@@ -1121,6 +1121,8 @@ mod tests {
 }
 
 #[cfg(test)]
+mod mix_tests;
+#[cfg(test)]
 mod realtime_tests;
 #[cfg(test)]
 mod resample_tests;

@@ -4,6 +4,9 @@ mod audio_settings;
 #[cfg(test)]
 mod audio_settings_tests;
 mod command;
+mod history;
+#[cfg(test)]
+mod history_tests;
 mod job;
 mod output_worker;
 mod peaks;
@@ -50,7 +53,8 @@ pub use vox_io::{
     LoadObserver, PcmMap, ReadSeek, RealFileOps, Stage,
 };
 pub use vox_model::{
-    Document, Source, SourceHash, Track, TrackId, TrackRole, track_name_from_file_name,
+    Document, OFFSET_LIMIT_SECONDS, PAN_MAX, PAN_MIN, Source, SourceHash, Track, TrackId,
+    TrackRole, VOLUME_DB_MAX, VOLUME_DB_MIN, track_name_from_file_name,
 };
 
 // テストでは、確保・解放の検出 (assert_no_alloc) を有効にする。 コールバックの中の確保・解放を数える (RT8、RT11)。

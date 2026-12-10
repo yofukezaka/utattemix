@@ -21,7 +21,7 @@ use rubato::{
 };
 use vox_model::TrackId;
 
-use crate::snapshot::{TrackPlayback, scale_rounded};
+use crate::snapshot::{TrackInput, TrackPlayback, scale_rounded};
 
 /// 入力のバッファの大きさ (1 チャンネルあたりのフレーム数)。
 ///
@@ -283,20 +283,21 @@ impl Resampler {
 
     /// リサンプルした出力を `frames` フレーム、`out` (2 チャンネルのインターリーブ) に足す。
     ///
-    /// `samples` はソースのインターリーブされたサンプルで、`valid_frames` フレームまでが有効 (それより
-    /// 後ろは 0 を入力として与えて flush する)。 入力はこの呼び出しの中で、入力のバッファの先頭から
+    /// `input` はトラックの入力で、開始位置補正とフェードを当てた値をリサンプラーへ入れる (補正の前と
+    /// トラックの終端より後ろは 0 を入力として与えて flush する)。 出力には `input` の左右の係数
+    /// (音量・パン・ミュート・ソロ) を掛けて足す。 入力はこの呼び出しの中で、入力のバッファの先頭から
     /// ブロックごとに並べる。 必要な入力が入力のバッファに収まらなければ `Err` を返す (そのとき内部の状態は
     /// 続きから使えない。 呼び出し側が `invalidate` する)。 メモリの確保・解放をしない。
     fn render_add(
         &mut self,
-        samples: &[f32],
-        valid_frames: u64,
+        input_source: &TrackInput<'_>,
         frames: usize,
         out: &mut [f32],
     ) -> Result<(), ResampleError> {
         if frames == 0 {
             return Ok(());
         }
+        let (left_gain, right_gain) = (input_source.mix.left_gain, input_source.mix.right_gain);
         let channels = self.channels;
         let mut produced = 0;
         let mut used = 0;
@@ -306,16 +307,12 @@ impl Resampler {
                 if used + needed > self.input_capacity {
                     return Err(ResampleError);
                 }
-                // 必要な入力を並べる。 ソースの終端より後ろは 0。
-                let available = valid_frames
-                    .saturating_sub(self.next_source)
-                    .min(needed as u64) as usize;
-                if available > 0 {
-                    let first = self.next_source as usize * channels;
-                    self.input[used * channels..(used + available) * channels]
-                        .copy_from_slice(&samples[first..first + available * channels]);
-                }
-                self.input[(used + available) * channels..(used + needed) * channels].fill(0.0);
+                // 必要な入力を並べる。 開始位置補正の前と、ソースの終端より後ろは 0。
+                input_source.fill(
+                    &mut self.input[used * channels..(used + needed) * channels],
+                    self.next_source,
+                    needed,
+                );
                 self.next_source += needed as u64;
 
                 let input = InterleavedSlice::new(&self.input[..], channels, self.input_capacity)
@@ -348,8 +345,8 @@ impl Resampler {
                     left
                 };
                 let target = (produced + index) * 2;
-                out[target] += left;
-                out[target + 1] += right;
+                out[target] += left * left_gain;
+                out[target + 1] += right * right_gain;
             }
             self.staged_start += taken;
             self.staged_len -= taken;
@@ -712,12 +709,13 @@ impl ResamplerBank {
             }
         }
         let frames = ((out.len() / 2) as u64).min(end - from) as usize;
-        let samples = segment.interleaved();
-        let valid_frames = segment.frames().min((samples.len() / channels) as u64);
+        let Some(input) = TrackInput::of(track) else {
+            return Ok(());
+        };
         let Some(active) = slot.active.as_mut() else {
             return Ok(());
         };
-        let result = active.render_add(samples, valid_frames, frames, out);
+        let result = active.render_add(&input, frames, out);
         if result.is_err() {
             active.invalidate();
         }
@@ -787,12 +785,18 @@ impl ResamplerBank {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::snapshot::TrackMix;
 
     /// 8000 Hz 以上 384000 Hz 以下の、よく使われるサンプルレート。
     const COMMON_RATES: [u32; 14] = [
         8000, 11025, 16000, 22050, 24000, 32000, 44100, 48000, 88200, 96000, 176400, 192000,
         352800, 384000,
     ];
+
+    /// 800000 フレームのモノラルの入力 (設定は既定)。
+    fn plain(samples: &[f32]) -> TrackInput<'_> {
+        TrackInput::new(samples, 1, 800_000, TrackMix::UNITY)
+    }
 
     #[test]
     fn input_buffer_holds_790528_frames_per_channel() {
@@ -896,7 +900,7 @@ mod tests {
             let mut out = vec![0.0_f32; 16384 * 2];
             resampler.start(0, 0);
             resampler
-                .render_add(&samples, 800_000, 16384, &mut out)
+                .render_add(&plain(&samples), 16384, &mut out)
                 .unwrap_or_else(|_| panic!("{track_rate} -> {output_rate}"));
             // 16384 フレームの出力に使った入力は、レートの比 × 16384 以上で、入力のバッファに収まる。
             let minimum = 16384 * track_rate as u64 / u64::from(output_rate);
@@ -925,7 +929,7 @@ mod tests {
             let mut out = vec![0.0_f32; 16384 * 2];
             resampler.start(0, 0);
             resampler
-                .render_add(&samples, 800_000, 16384, &mut out)
+                .render_add(&plain(&samples), 16384, &mut out)
                 .unwrap();
             let left: Vec<f64> = out.chunks(2).map(|frame| f64::from(frame[0])).collect();
             let index = left.iter().position(|value| *value >= 0.5).unwrap();

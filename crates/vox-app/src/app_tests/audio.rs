@@ -24,7 +24,7 @@ use super::*;
 // ---- 信号と偽のデバイス ----
 
 /// 32-bit float (IEEE float) の WAV。 サンプルはビット列を変えずに読み込める。
-fn wav_f32(channels: u16, sample_rate: u32, samples: &[f32]) -> Vec<u8> {
+pub(super) fn wav_f32(channels: u16, sample_rate: u32, samples: &[f32]) -> Vec<u8> {
     let data: Vec<u8> = samples
         .iter()
         .flat_map(|sample| sample.to_le_bytes())
@@ -50,13 +50,13 @@ fn wav_f32(channels: u16, sample_rate: u32, samples: &[f32]) -> Vec<u8> {
 }
 
 /// feature doc の「番号付きの信号」。 48000 Hz、モノラル、48000 フレームで、フレーム i のサンプルが (i + 1) ÷ 65536。
-fn numbered_signal_wav() -> Vec<u8> {
+pub(super) fn numbered_signal_wav() -> Vec<u8> {
     let samples: Vec<f32> = (0..48000).map(|i| (i + 1) as f32 / 65536.0).collect();
     wav_f32(1, 48000, &samples)
 }
 
 /// 偽のデバイス。 既定のサンプルレートは 48000、既定のバッファサイズは 480。
-fn device(
+pub(super) fn device(
     name: &str,
     is_default: bool,
     sample_rates: &[u32],
@@ -73,13 +73,13 @@ fn device(
 }
 
 /// feature doc の `## テスト` の偽のデバイスの既定 (対応するバッファサイズの範囲は 64〜2048)。
-fn speakers() -> DeviceInfo {
+pub(super) fn speakers() -> DeviceInfo {
     device("Speakers (Test)", true, &[44100, 48000], Some((64, 2048)))
 }
 
 /// テストが 256 フレームずつコールバックを呼び、合計が `frames` になるよう最後の 1 回だけ残りのフレーム数で呼ぶ。
 /// 出力の左チャンネルを返す。
-fn read_left(fake: &FakeOutput, frames: usize) -> Vec<f32> {
+pub(super) fn read_left(fake: &FakeOutput, frames: usize) -> Vec<f32> {
     let mut left = Vec::with_capacity(frames);
     let mut remaining = frames;
     while remaining > 0 {
@@ -123,7 +123,7 @@ impl SettingsFs for FailingDirFs {
 
 impl Fixture {
     /// 偽のデバイス `fake` と、あれば `settings.json` の中身で起動する。
-    fn with_audio(label: &str, fake: &FakeOutput, settings: Option<&str>) -> Fixture {
+    pub(super) fn with_audio(label: &str, fake: &FakeOutput, settings: Option<&str>) -> Fixture {
         let fake = fake.clone();
         let settings = settings.map(str::to_string);
         Fixture::with_config(label, move |config, _| {
@@ -146,12 +146,12 @@ impl Fixture {
         )
     }
 
-    fn session_mut(&mut self) -> &mut vox_core::Session {
+    pub(super) fn session_mut(&mut self) -> &mut vox_core::Session {
         self.harness.state_mut().session_mut()
     }
 
     /// ストリームの開き直しと `settings.json` の書き込みが終わるのを待ち、結果を画面に反映する。
-    fn settle(&mut self) {
+    pub(super) fn settle(&mut self) {
         self.session_mut().wait_audio_idle();
         self.harness.run_steps(3);
     }
@@ -180,7 +180,7 @@ impl Fixture {
     }
 
     /// 番号付きの信号のファイルを、役割 `role_item` のトラックとして読み込む。
-    fn load_numbered(&mut self, role_item: &str) {
+    pub(super) fn load_numbered(&mut self, role_item: &str) {
         let path = self.tmp.write("signal.wav", &numbered_signal_wav());
         self.start_load(role_item, &path);
         self.wait_jobs();

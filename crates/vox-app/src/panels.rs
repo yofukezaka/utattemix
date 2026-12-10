@@ -2,10 +2,9 @@
 //!
 //! 後の feature で加えるパネル (トランスポート、インスペクター) も、「表示」メニューの項目 (`PanelToggle`) と
 //! 幅の変更 (`ResizableWidth`) をここから使う。 パネルごとに別の実装を作らない。
+//! トラック一覧は 120 px 以上 480 px 以下 (既定 200 px)、インスペクターは 200 px 以上 480 px 以下 (既定 280 px)。
 
 use eframe::egui::{self, Context, Order, Pos2, Rect};
-
-use crate::interaction::{DEFAULT_PANEL_WIDTH, clamp_panel_width};
 
 /// 「表示」メニューのチェック付きの項目に対応するパネル。 チェックを外すとパネルを隠す。
 pub struct PanelToggle {
@@ -39,6 +38,8 @@ pub const HANDLE_WIDTH: f32 = 6.0;
 pub enum Edge {
     /// パネルの右端が境界 (左のパネル)。 右へ動かすと広がる。
     Right,
+    /// パネルの左端が境界 (右のパネル)。 左へ動かすと広がる。
+    Left,
 }
 
 /// 境界をつかむ場所。 パネルの内側に置く。
@@ -47,6 +48,10 @@ pub fn handle_rect(panel: Rect, edge: Edge) -> Rect {
         Edge::Right => Rect::from_min_max(
             Pos2::new(panel.right() - HANDLE_WIDTH, panel.top()),
             panel.right_bottom(),
+        ),
+        Edge::Left => Rect::from_min_max(
+            panel.left_top(),
+            Pos2::new(panel.left() + HANDLE_WIDTH, panel.bottom()),
         ),
     }
 }
@@ -63,21 +68,25 @@ struct Drag {
     start_x: f32,
 }
 
-/// 境界のドラッグで 120 px 以上 480 px 以下に変えられるパネルの幅。
+/// 境界のドラッグで `min` 以上 `max` 以下に変えられるパネルの幅。
 ///
 /// 押す・動かす・離すのイベントを 1 つずつ順に渡す。 1 フレームにまとまったイベントでも、
 /// 押した位置 (起点) は押したイベントの位置になる。
 pub struct ResizableWidth {
     width: f32,
+    min: f32,
+    max: f32,
     edge: Edge,
     drag: Option<Drag>,
 }
 
 impl ResizableWidth {
-    /// 既定の幅 (200 px) の `ResizableWidth`。
-    pub fn new(edge: Edge) -> Self {
+    /// 既定の幅 `default`、下限 `min`、上限 `max` (px) の `ResizableWidth`。
+    pub fn new(edge: Edge, default: f32, min: f32, max: f32) -> Self {
         Self {
-            width: DEFAULT_PANEL_WIDTH,
+            width: default.clamp(min, max),
+            min,
+            max,
             edge,
             drag: None,
         }
@@ -103,8 +112,9 @@ impl ResizableWidth {
             let moved = pos.x - drag.start_x;
             let signed = match self.edge {
                 Edge::Right => moved,
+                Edge::Left => -moved,
             };
-            self.width = clamp_panel_width(drag.start_width + signed);
+            self.width = (drag.start_width + signed).clamp(self.min, self.max);
         }
     }
 

@@ -5,6 +5,9 @@ use vox_core::{
     RateFallback, RateOption,
 };
 
+/// トラックを選んでいないときの、インスペクターの文。
+pub const NO_TRACK_SELECTED: &str = "トラックを選んでください";
+
 /// 読み込みのエラーのユーザー向けの文。
 ///
 /// `CacheWriteFailed` の `pcm_dir` は、vox-io が末尾に `\` を付けた絶対パスで渡す (ここでは `\` を足さない)。

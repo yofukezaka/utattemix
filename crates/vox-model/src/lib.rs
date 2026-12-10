@@ -6,4 +6,7 @@ mod track;
 
 pub use document::Document;
 pub use source::{Source, SourceHash};
-pub use track::{Track, TrackId, TrackRole, track_name_from_file_name};
+pub use track::{
+    OFFSET_LIMIT_SECONDS, PAN_MAX, PAN_MIN, Track, TrackId, TrackRole, VOLUME_DB_MAX,
+    VOLUME_DB_MIN, track_name_from_file_name,
+};

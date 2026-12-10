@@ -1,0 +1,593 @@
+//! レーンのドラッグ・表示・非表示・表示範囲の制限の画面のテスト (feature doc f005 の `### 開始位置補正` の
+//! O5〜O6・O8〜O9、`### 画面 (egui_kittest)` の U7・U12、`### 再生中の編集の反映` の P2)。
+//!
+//! 期待値は feature doc の表の literal。 ポインターの操作は届いたイベントを 1 フレームにまとめて処理させる
+//! (実機で押す・動かす・離すが 1 フレームにまとまる場合も含め、結果は同じになる)。 待ちは使わない。
+
+// feature doc の表の値 (番号付きの信号の値) をそのまま literal で書く。 f32 で正確に表せる値である
+#![allow(clippy::excessive_precision)]
+
+use eframe::egui::{Key, Pos2, Shape};
+use vox_core::{Command, FakeOutput};
+
+use super::audio::{read_left, speakers};
+use super::*;
+
+impl Fixture {
+    /// `index` 番目のレーンの中ほど (縦スクロールなし) で、タイムラインの左端から `x` の位置。
+    fn lane_pos(&self, x: f32, index: usize) -> Pos2 {
+        self.lanes_pos(x, index as f32 * 80.0 + 40.0)
+    }
+
+    /// `from_x` で押し、`to_x` まで `steps` 回に分けて動かして離す (同じ高さ)。
+    fn lane_drag(&mut self, index: usize, from_x: f32, to_x: f32, steps: usize) {
+        let points: Vec<Pos2> = (0..=steps)
+            .map(|step| {
+                let x = from_x + (to_x - from_x) * step as f32 / steps as f32;
+                self.lane_pos(x, index)
+            })
+            .collect();
+        self.drag_through(&points);
+    }
+
+    fn offset_of(&self, index: usize) -> i64 {
+        self.track_at(index).offset
+    }
+
+    /// 44100 Hz、1 秒のトラックを 1 つ読み込み、表示幅 1000 px、拡大率 100 にそろえる。
+    fn lane_fixture(label: &str, rate: u32) -> Fixture {
+        let mut fixture = Fixture::new(label);
+        fixture.load_wav("lane.wav", rate, rate as usize);
+        fixture.calibrate_default(Some(1000.0));
+        assert_eq!(fixture.app().viewport().pixels_per_second, 100.0);
+        fixture
+    }
+
+    /// 色が `WAVEFORM_COLOR` の縦線のうち、y が `top` 以上 `bottom` 以下にあるものの個数。
+    fn waveform_lines_between(&self, top: f32, bottom: f32) -> usize {
+        self.shapes()
+            .into_iter()
+            .filter(|shape| match shape {
+                Shape::LineSegment { points, stroke } => {
+                    stroke.color == WAVEFORM_COLOR
+                        && points[0].x == points[1].x
+                        && points[0].y >= top
+                        && points[1].y <= bottom
+                }
+                _ => false,
+            })
+            .count()
+    }
+
+    fn lane_waveform_lines(&self, index: usize) -> usize {
+        let top = self.app().layout().lane_tops[index];
+        self.waveform_lines_between(top, top + 80.0)
+    }
+
+    /// 表示開始時刻を `seconds` (拡大率 100、表示幅 1000 px) まで Shift+ホイールで動かす。
+    fn scroll_start_to(&mut self, seconds: f32) {
+        let pos = self.lanes_pos(250.0, 10.0);
+        self.hover(pos);
+        self.lines(seconds, SHIFT);
+    }
+}
+
+// ---- O5: レーンのドラッグ ----
+
+#[test]
+fn o5_a_ten_moves_to_the_right_add_22050_and_one_history() {
+    let mut fixture = Fixture::lane_fixture("o5a", 44100);
+    let before = fixture.history();
+    fixture.lane_drag(0, 100.0, 150.0, 10);
+    assert_eq!(fixture.offset_of(0), 22050);
+    assert_eq!(fixture.history(), before + 1);
+    assert_eq!(
+        fixture.app().playhead(),
+        0.0,
+        "ドラッグは再生位置を変えない"
+    );
+    assert!(!fixture.session().in_transaction());
+}
+
+#[test]
+fn o5_b_three_pixels_is_a_click_that_seeks() {
+    let mut fixture = Fixture::lane_fixture("o5b", 44100);
+    let before = fixture.history();
+    fixture.lane_drag(0, 100.0, 103.0, 3);
+    assert_eq!(fixture.offset_of(0), 0);
+    assert_eq!(fixture.history(), before);
+    assert_eq!(fixture.app().playhead(), 1.0, "クリックは再生位置の指定");
+}
+
+#[test]
+fn o5_c_four_pixels_is_a_drag_that_adds_1764() {
+    let mut fixture = Fixture::lane_fixture("o5c", 44100);
+    let before = fixture.history();
+    fixture.lane_drag(0, 100.0, 104.0, 1);
+    assert_eq!(fixture.offset_of(0), 1764);
+    assert_eq!(fixture.history(), before + 1);
+    assert_eq!(fixture.app().playhead(), 0.0);
+}
+
+#[test]
+fn o5_d_returning_to_the_press_position_is_still_a_drag_and_changes_nothing() {
+    let mut fixture = Fixture::lane_fixture("o5d", 44100);
+    let before = fixture.history();
+    let points = [
+        fixture.lane_pos(100.0, 0),
+        fixture.lane_pos(150.0, 0),
+        fixture.lane_pos(100.0, 0),
+    ];
+    fixture.drag_through(&points);
+    assert_eq!(fixture.offset_of(0), 0);
+    assert_eq!(
+        fixture.history(),
+        before,
+        "変わらないドラッグは履歴に積まない"
+    );
+    assert_eq!(
+        fixture.app().playhead(),
+        0.0,
+        "一度 4 px 以上動いたのでドラッグ。 再生位置は変わらない"
+    );
+    assert!(!fixture.session().in_transaction());
+}
+
+/// 100 から「拡大」を 8 回押して拡大率 25600 にする。
+fn zoom_to_25600(fixture: &mut Fixture) {
+    for _ in 0..8 {
+        fixture.click_button("拡大");
+    }
+    assert_eq!(fixture.app().viewport().pixels_per_second, 25600.0);
+}
+
+#[test]
+fn o5_e_four_pixels_to_the_right_at_25600_add_8() {
+    let mut fixture = Fixture::lane_fixture("o5e", 48000);
+    zoom_to_25600(&mut fixture);
+    fixture.lane_drag(0, 100.0, 104.0, 1);
+    assert_eq!(
+        fixture.offset_of(0),
+        8,
+        "4 ÷ 25600 × 48000 = 7.5 を 0 から遠い方へ"
+    );
+}
+
+#[test]
+fn o5_f_four_pixels_to_the_left_at_25600_add_minus_8() {
+    let mut fixture = Fixture::lane_fixture("o5f", 48000);
+    zoom_to_25600(&mut fixture);
+    fixture.lane_drag(0, 104.0, 100.0, 1);
+    assert_eq!(fixture.offset_of(0), -8, "-7.5 を 0 から遠い方へ");
+}
+
+#[test]
+fn o5_g_a_drag_outside_the_timeline_uses_the_whole_movement() {
+    let mut fixture = Fixture::lane_fixture("o5g", 44100);
+    let before = fixture.history();
+    // x = 900 で押し、タイムラインの右の外 (x = 1200) で離す
+    fixture.lane_drag(0, 900.0, 1200.0, 1);
+    assert_eq!(
+        fixture.offset_of(0),
+        132300,
+        "Δx = 300 px を切り詰めずに使う"
+    );
+    assert_eq!(fixture.history(), before + 1);
+    assert_eq!(fixture.app().playhead(), 0.0);
+}
+
+#[test]
+fn o5_a_drag_in_the_second_lane_changes_only_that_track() {
+    let mut fixture = Fixture::new("o5-second");
+    fixture.load_wav("a.wav", 44100, 44100);
+    fixture.load_wav("b.wav", 44100, 44100);
+    fixture.calibrate_default(Some(1000.0));
+    fixture.lane_drag(1, 100.0, 150.0, 5);
+    assert_eq!(fixture.offset_of(0), 0);
+    assert_eq!(fixture.offset_of(1), 22050);
+}
+
+/// 2 つのトラック (a、b) を読み込み、a を選んで「トラックを削除」で消す (b だけが先頭のレーンになる)。
+fn fixture_with_the_first_track_deleted(label: &str) -> Fixture {
+    let mut fixture = Fixture::new(label);
+    fixture.load_wav("a.wav", 44100, 44100);
+    fixture.load_wav("b.wav", 44100, 44100);
+    fixture.calibrate_default(Some(1000.0));
+    fixture.click_row(0);
+    fixture.edit_menu("トラックを削除");
+    assert_eq!(fixture.track_count(), 1);
+    assert_eq!(fixture.track_at(0).name, "b");
+    fixture
+}
+
+#[test]
+fn o5_the_drag_moves_the_track_pressed_even_if_the_order_changes_before_the_first_move() {
+    let mut fixture = fixture_with_the_first_track_deleted("o5-order");
+    // b のレーン (先頭) を押したまま、Ctrl+Z で a が先頭に戻る (b は 2 番目になる)
+    let press = fixture.lane_pos(100.0, 0);
+    fixture.harness.hover_at(press);
+    fixture.harness.drag_at(press);
+    fixture.harness.run();
+    fixture.harness.key_press_modifiers(CTRL, Key::Z);
+    fixture.harness.run();
+    assert_eq!(fixture.track_count(), 2);
+    assert_eq!(fixture.track_at(0).name, "a");
+
+    let to = fixture.lane_pos(150.0, 0);
+    fixture.harness.hover_at(to);
+    fixture.harness.drop_at(to);
+    fixture.harness.run();
+    assert_eq!(fixture.offset_of(0), 0, "a は動かない");
+    assert_eq!(fixture.offset_of(1), 22050, "押した b が 0.5 秒動く");
+    assert!(!fixture.session().in_transaction());
+}
+
+#[test]
+fn o5_the_drag_does_nothing_if_the_pressed_track_is_gone_before_the_first_move() {
+    let mut fixture = Fixture::new("o5-gone");
+    fixture.load_wav("a.wav", 44100, 44100);
+    fixture.load_wav("b.wav", 44100, 44100);
+    fixture.calibrate_default(Some(1000.0));
+    let history = fixture.history();
+    // b のレーン (2 番目) を押したまま、Ctrl+Z で b の読み込みが取り消される
+    let press = fixture.lane_pos(100.0, 1);
+    fixture.harness.hover_at(press);
+    fixture.harness.drag_at(press);
+    fixture.harness.run();
+    fixture.harness.key_press_modifiers(CTRL, Key::Z);
+    fixture.harness.run();
+    assert_eq!(fixture.track_count(), 1);
+
+    let to = fixture.lane_pos(150.0, 0);
+    fixture.harness.hover_at(to);
+    fixture.harness.drop_at(to);
+    fixture.harness.run();
+    assert_eq!(fixture.offset_of(0), 0, "残った a は動かない");
+    assert_eq!(fixture.history(), history - 1);
+    assert!(!fixture.session().in_transaction());
+}
+
+#[test]
+fn losing_the_window_focus_commits_a_lane_drag() {
+    let mut fixture = Fixture::lane_fixture("o5-focus", 44100);
+    let before = fixture.history();
+    let press = fixture.lane_pos(100.0, 0);
+    fixture.harness.hover_at(press);
+    fixture.harness.drag_at(press);
+    fixture.harness.run();
+    let moved = fixture.lane_pos(150.0, 0);
+    fixture.harness.hover_at(moved);
+    fixture.harness.run();
+    assert!(fixture.session().in_transaction(), "ドラッグの最中");
+
+    // 離すイベントが来ないまま、ウィンドウがフォーカスを失う
+    fixture.harness.event(egui::Event::WindowFocused(false));
+    fixture.harness.run();
+    assert!(!fixture.session().in_transaction());
+    assert_eq!(fixture.offset_of(0), 22050);
+    assert_eq!(fixture.history(), before + 1);
+
+    // そのあとに届く離すイベントは、何も変えない
+    fixture.harness.drop_at(moved);
+    fixture.harness.run();
+    assert_eq!(fixture.offset_of(0), 22050);
+    assert_eq!(fixture.history(), before + 1);
+}
+
+#[test]
+fn o5_a_second_drag_starts_from_the_offset_at_the_press() {
+    let mut fixture = Fixture::lane_fixture("o5-twice", 44100);
+    fixture.lane_drag(0, 100.0, 150.0, 5);
+    fixture.lane_drag(0, 100.0, 120.0, 2);
+    assert_eq!(fixture.offset_of(0), 22050 + 8820);
+    assert_eq!(fixture.history(), 3);
+}
+
+#[test]
+fn o5_the_offset_is_limited_to_3600_seconds_at_the_edge() {
+    let mut fixture = Fixture::lane_fixture("o5-limit", 44100);
+    zoom_to_25600(&mut fixture);
+    // 3600 秒 = 158760000 サンプル。 Δx = 25600 × 3601 px ≈ 9.2e7 px を一度に動かす
+    fixture.lane_drag(0, 100.0, 100.0 + 25600.0 * 3601.0, 1);
+    assert_eq!(fixture.offset_of(0), 158_760_000);
+}
+
+// ---- O6: 波形の位置とプロジェクトの長さ ----
+
+#[test]
+fn o6_the_waveform_starts_at_x_100_for_an_offset_of_one_second() {
+    let mut fixture = Fixture::lane_fixture("o6", 48000);
+    let id = fixture.track_id(0);
+    fixture.session_mut().apply(Command::SetOffset {
+        track: id,
+        samples: 48000,
+    });
+    fixture.harness.run();
+    let xs: Vec<f32> = fixture
+        .vertical_lines(WAVEFORM_COLOR)
+        .into_iter()
+        .map(|(x, _)| x)
+        .collect();
+    assert!(!xs.is_empty(), "波形が描かれている");
+    let first = xs.iter().copied().fold(f32::INFINITY, f32::min);
+    assert_eq!(first, 100.0, "トラックのサンプル 0 は x = 100.0");
+    assert_eq!(fixture.session().project_seconds(), 2.0);
+
+    fixture.session_mut().apply(Command::SetOffset {
+        track: id,
+        samples: -96000,
+    });
+    fixture.harness.run();
+    assert_eq!(fixture.session().project_seconds(), 0.0);
+}
+
+#[test]
+fn o6_a_negative_offset_moves_the_waveform_to_the_left() {
+    let mut fixture = Fixture::lane_fixture("o6-neg", 48000);
+    let id = fixture.track_id(0);
+    fixture.session_mut().apply(Command::SetOffset {
+        track: id,
+        samples: -24000,
+    });
+    fixture.harness.run();
+    let xs: Vec<f32> = fixture
+        .vertical_lines(WAVEFORM_COLOR)
+        .into_iter()
+        .map(|(x, _)| x)
+        .collect();
+    // トラックの終端 (サンプル 48000) は出力時刻 0.5 秒 = x = 50
+    let last = xs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    assert!((49.0..=50.0).contains(&last), "{last}");
+}
+
+// ---- O8: 表示開始時刻の制限 ----
+
+#[test]
+fn o8_the_view_start_follows_the_project_length_after_delete_undo_and_offset() {
+    let mut fixture = Fixture::new("o8");
+    fixture.load_wav("a.wav", 48000, 960000);
+    fixture.load_wav("b.wav", 48000, 720000);
+    fixture.calibrate_default(Some(1000.0));
+    fixture.scroll_start_to(10.0);
+    assert_eq!(fixture.app().viewport().start_sec, 10.0);
+    assert_eq!(fixture.session().project_seconds(), 20.0);
+
+    // (a) A を削除する
+    fixture.click_row(0);
+    fixture.edit_menu("トラックを削除");
+    assert_eq!(fixture.session().project_seconds(), 15.0);
+    assert_eq!(fixture.app().viewport().start_sec, 5.0);
+
+    // (b) 続けて Undo する
+    fixture.edit_menu("元に戻す");
+    assert_eq!(fixture.session().project_seconds(), 20.0);
+    assert_eq!(fixture.app().viewport().start_sec, 5.0);
+
+    // (c) 続けて B の開始位置補正を +240000 (5 秒) にする
+    let b = fixture.track_id(1);
+    fixture.session_mut().apply(Command::SetOffset {
+        track: b,
+        samples: 240000,
+    });
+    fixture.harness.run();
+    assert_eq!(fixture.session().project_seconds(), 20.0);
+    assert_eq!(fixture.app().viewport().start_sec, 5.0);
+}
+
+#[test]
+fn o8_a_shorter_project_after_an_offset_change_limits_the_view_start() {
+    let mut fixture = Fixture::new("o8-offset");
+    fixture.load_wav("a.wav", 48000, 960000);
+    fixture.calibrate_default(Some(1000.0));
+    fixture.scroll_start_to(10.0);
+    assert_eq!(fixture.app().viewport().start_sec, 10.0);
+    let a = fixture.track_id(0);
+    fixture.session_mut().apply(Command::SetOffset {
+        track: a,
+        samples: -240000,
+    });
+    fixture.harness.run();
+    assert_eq!(fixture.session().project_seconds(), 15.0);
+    assert_eq!(fixture.app().viewport().start_sec, 5.0);
+}
+
+// ---- O9: 全体を表示 ----
+
+#[test]
+fn o9_a_fit_all_does_nothing_when_the_length_is_zero() {
+    let mut fixture = Fixture::lane_fixture("o9a", 48000);
+    let id = fixture.track_id(0);
+    fixture.session_mut().apply(Command::SetOffset {
+        track: id,
+        samples: -48000,
+    });
+    fixture.harness.run();
+    assert_eq!(fixture.session().project_seconds(), 0.0);
+    fixture.click_button("全体を表示");
+    assert_eq!(fixture.app().viewport().pixels_per_second, 100.0);
+    assert_eq!(fixture.app().viewport().start_sec, 0.0);
+}
+
+#[test]
+fn o9_b_fit_all_for_a_length_of_one_sample_clamps_the_zoom() {
+    let mut fixture = Fixture::lane_fixture("o9b", 48000);
+    let id = fixture.track_id(0);
+    fixture.session_mut().apply(Command::SetOffset {
+        track: id,
+        samples: -47999,
+    });
+    fixture.harness.run();
+    assert_eq!(fixture.session().project_seconds(), 1.0 / 48000.0);
+    fixture.click_button("全体を表示");
+    assert_eq!(
+        fixture.app().viewport().pixels_per_second,
+        65536.0,
+        "計算では 48000000 で、上限に切り詰める"
+    );
+    assert_eq!(fixture.app().viewport().start_sec, 0.0);
+}
+
+// ---- U7: 非表示のトラック ----
+
+#[test]
+fn u7_a_hidden_track_keeps_its_lane_and_row_but_draws_no_waveform() {
+    let mut fixture = Fixture::new("u7");
+    for name in ["trackA.wav", "trackB.wav", "trackC.wav"] {
+        fixture.load_wav(name, 8000, 8000);
+    }
+    fixture.calibrate_default(Some(1000.0));
+    let lanes_top = must(fixture.app().layout().lanes, "lanes").top();
+    for index in 0..3 {
+        assert!(
+            fixture.lane_waveform_lines(index) > 0,
+            "レーン {index} に波形がある"
+        );
+    }
+
+    fixture.click_row(0);
+    fixture.field("表示").click();
+    fixture.harness.run();
+    assert!(!fixture.track_at(0).visible);
+
+    assert_eq!(fixture.lane_waveform_lines(0), 0, "A の波形は描かれない");
+    assert!(fixture.lane_waveform_lines(1) > 0);
+    assert!(fixture.lane_waveform_lines(2) > 0);
+    assert!(fixture.has_label("trackA"), "トラック一覧に A の名前が残る");
+    let tops = &fixture.app().layout().lane_tops;
+    assert_eq!(tops[1] - lanes_top, 80.0, "B のレーンの上端");
+    assert_eq!(tops[2] - lanes_top, 160.0, "C のレーンの上端");
+    let rows = &fixture.app().layout().track_list_row_tops;
+    assert_eq!(rows[1] - rows[0], 80.0, "トラック一覧の行も詰めない");
+}
+
+#[test]
+fn u7_the_name_of_a_hidden_track_is_dimmed_in_the_track_list() {
+    let mut fixture = Fixture::new("u7-dim");
+    for name in ["trackA.wav", "trackB.wav"] {
+        fixture.load_wav(name, 8000, 8000);
+    }
+    fixture.calibrate_default(Some(1000.0));
+    let visible_color = fixture.name_color("trackA");
+    assert_eq!(fixture.name_color("trackB"), visible_color);
+
+    fixture.click_row(0);
+    fixture.field("表示").click();
+    fixture.harness.run();
+    let dimmed = fixture.name_color("trackA");
+    assert_ne!(dimmed, visible_color, "非表示の名前は薄い色");
+    assert_eq!(fixture.name_color("trackB"), visible_color);
+
+    // 表示に戻すと元の色
+    fixture.field("表示").click();
+    fixture.harness.run();
+    assert_eq!(fixture.name_color("trackA"), visible_color);
+}
+
+impl Fixture {
+    /// トラック一覧に描いたトラック名の文字の色。
+    fn name_color(&self, name: &str) -> Color32 {
+        let list = must(self.app().layout().track_list, "track_list");
+        let colors: Vec<Color32> = self
+            .shapes()
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::Text(text) if text.galley.text() == name && list.contains(text.pos) => {
+                    text.galley.job.sections.first().map(|section| {
+                        let color = section.format.color;
+                        if color == Color32::PLACEHOLDER {
+                            text.fallback_color
+                        } else {
+                            color
+                        }
+                    })
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            colors.len(),
+            1,
+            "トラック一覧に「{name}」が 1 つ描かれている"
+        );
+        colors[0]
+    }
+}
+
+// ---- U12: 縦スクロール量の制限と、レーンのない領域のドラッグ ----
+
+#[test]
+fn u12_the_vertical_scroll_follows_the_track_count_after_delete_and_undo() {
+    let mut fixture = Fixture::new("u12");
+    fixture.load_long_tracks(10);
+    fixture.calibrate_default(Some(1000.0));
+    let pos = fixture.lanes_pos(250.0, 10.0);
+    fixture.hover(pos);
+    fixture.lines(10.0, NONE);
+    assert_eq!(fixture.app().vertical_scroll(), 400.0);
+
+    // (a) 最後のトラックを選んで削除する
+    fixture.click_row(9);
+    assert_eq!(fixture.app().selected_track(), Some(fixture.track_id(9)));
+    fixture.edit_menu("トラックを削除");
+    assert_eq!(fixture.track_count(), 9);
+    assert_eq!(fixture.app().vertical_scroll(), 320.0);
+
+    // (b) 続けて Undo する
+    fixture.edit_menu("元に戻す");
+    assert_eq!(fixture.track_count(), 10);
+    assert_eq!(fixture.app().vertical_scroll(), 320.0);
+}
+
+#[test]
+fn u12_c_a_drag_below_the_last_lane_changes_nothing() {
+    let mut fixture = Fixture::new("u12c");
+    fixture.load_long_tracks(3);
+    fixture.calibrate_default(Some(1000.0));
+    assert_eq!(fixture.app().viewport().pixels_per_second, 100.0);
+    assert_eq!(fixture.app().selection(), None);
+    let before = fixture.history();
+    // 最後のレーンの下端は 240 px。 その下の x = 100 から x = 300 まで動かして離す
+    let from = fixture.lanes_pos(100.0, 300.0);
+    let to = fixture.lanes_pos(300.0, 300.0);
+    fixture.drag(from, to);
+    for index in 0..3 {
+        assert_eq!(fixture.offset_of(index), 0, "トラック {index}");
+    }
+    assert_eq!(fixture.history(), before);
+    assert_eq!(fixture.app().selection(), None);
+    assert_eq!(fixture.app().playhead(), 0.0);
+    assert!(!fixture.session().in_transaction());
+}
+
+// ---- P2: ドラッグの最中の仮の版を再生する ----
+
+#[test]
+fn p2_playing_during_an_offset_drag_uses_the_draft_and_adds_no_history() {
+    let fake = FakeOutput::new(vec![speakers()]);
+    let mut fixture = Fixture::with_audio("p2", &fake, None);
+    fixture.load_numbered("歌ってみたボーカル");
+    fixture.calibrate_default(Some(1000.0));
+    assert_eq!(fixture.app().viewport().pixels_per_second, 100.0);
+    let history = fixture.history();
+
+    // 押して、左へ 10 px 動かし、離さない
+    let from = fixture.lane_pos(300.0, 0);
+    let to = fixture.lane_pos(290.0, 0);
+    fixture.harness.hover_at(from);
+    fixture.harness.drag_at(from);
+    fixture.harness.hover_at(to);
+    fixture.harness.run_steps(3);
+    assert!(fixture.session().in_transaction());
+    assert_eq!(fixture.track_at(0).offset, -4800, "仮の版の開始位置補正");
+
+    fixture.session_mut().play();
+    fixture.settle();
+    assert_eq!(read_left(&fake, 256)[0], 0.0732574462890625);
+    assert_eq!(fixture.history(), history, "履歴は増えていない");
+
+    // 離すと 1 つの履歴になる
+    fixture.harness.drop_at(to);
+    fixture.harness.run_steps(3);
+    assert!(!fixture.session().in_transaction());
+    assert_eq!(fixture.history(), history + 1);
+}

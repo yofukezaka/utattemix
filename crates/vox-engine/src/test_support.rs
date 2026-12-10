@@ -10,7 +10,7 @@ use crate::engine::{Engine, EngineConfig, EngineHandle};
 use crate::prefetch::Prefetcher;
 use crate::queues::EngineMessage;
 use crate::resample::{Resampler, ResamplerDelivery};
-use crate::snapshot::{PlaybackSnapshot, SegmentSamples, TrackPlayback};
+use crate::snapshot::{PlaybackSnapshot, SegmentSamples, TrackMix, TrackPlayback};
 use crate::transport::TransportCommand;
 
 /// 偽のデバイスが 1 回に読むフレーム数の既定値。
@@ -86,6 +86,7 @@ pub fn probe_track(id: u64, samples: Vec<f32>) -> (TrackPlayback, Arc<Mutex<Opti
             dropped_on: Arc::clone(&dropped_on),
         }),
         input_version: 0,
+        mix: TrackMix::UNITY,
     };
     (track, dropped_on)
 }
@@ -123,7 +124,14 @@ pub fn track_v(
             sample_rate,
         }),
         input_version,
+        mix: TrackMix::UNITY,
     }
+}
+
+/// `track` の係数を `mix` にしたトラック。
+pub fn with_mix(mut track: TrackPlayback, mix: TrackMix) -> TrackPlayback {
+    track.mix = mix;
+    track
 }
 
 /// 周波数 `frequency` (Hz)、振幅 `amplitude` の正弦波 (位相 0) の `frames` フレーム。

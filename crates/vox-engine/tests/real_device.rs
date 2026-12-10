@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use vox_engine::{
     AudioOutput, CpalOutput, Engine, EngineConfig, EngineMessage, MAX_OUTPUT_RATE, MIN_OUTPUT_RATE,
-    PlaybackSnapshot, Resampler, ResamplerDelivery, SegmentSamples, TrackPlayback,
+    PlaybackSnapshot, Resampler, ResamplerDelivery, SegmentSamples, TrackMix, TrackPlayback,
     TransportCommand,
 };
 use vox_model::TrackId;
@@ -224,6 +224,7 @@ fn x2_a_resampled_track_plays_through_the_real_device_without_errors_or_allocati
             track: TrackId(1),
             segment,
             input_version: 1,
+            mix: TrackMix::UNITY,
         }],
     }));
     let delivery = ResamplerDelivery {

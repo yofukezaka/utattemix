@@ -19,7 +19,7 @@ use crate::settings_store::SettingsFs;
 use crate::test_support::{
     FakeSettingsFs, TempDir, config, load_and_wait, settings_dir_beside, wav_f32,
 };
-use crate::{ObserverHook, TrackId, TrackRole};
+use crate::{Command, ObserverHook, TrackId, TrackRole};
 
 const SPEAKERS: &str = "Speakers (Test)";
 
@@ -160,6 +160,22 @@ impl Rig {
             "コールバックが確保・解放した"
         );
         left(&out)
+    }
+
+    /// コールバックを `frames` フレーム呼び、(左, 右) を返す。 コールバックの中の確保・解放があれば失敗する。
+    fn read_stereo(&self, frames: usize) -> (Vec<f32>, Vec<f32>) {
+        let before = assert_no_alloc::violation_count();
+        let out = self.fake.callback(frames).expect("ストリームを開いている");
+        assert_eq!(
+            assert_no_alloc::violation_count(),
+            before,
+            "コールバックが確保・解放した"
+        );
+        assert_eq!(out.len(), frames * 2);
+        (
+            out.iter().step_by(2).copied().collect(),
+            out.iter().skip(1).step_by(2).copied().collect(),
+        )
     }
 
     /// 秒でシークし、コールバックを呼んでエンジンに取り込ませる。
@@ -1710,4 +1726,744 @@ fn rt6_the_longest_resampler_input_fits_the_input_buffer() {
     assert_eq!(out.len(), 32768);
     assert_eq!(rig.events, vec![]);
     assert!(rig.session.is_playing());
+}
+
+// ---- 再生中の編集の反映 (P)、ミキサーの設定 (G7)、プロジェクトの長さ (O6) ----
+//
+// 前文: 出力 48000 Hz の偽のデバイスで、すべてのサンプルが同じ値のモノラルのトラック (48000 Hz、48000 フレーム) を
+// 再生し、コールバックの間でコマンドを適用する。
+
+/// すべてのサンプルが `value` の、48000 Hz、モノラル、48000 フレームの信号。
+fn constant(value: f32) -> Vec<f32> {
+    vec![value; 48000]
+}
+
+/// 44100 Hz、モノラル、1000 Hz、振幅 0.5、2 秒 (88200 フレーム) の正弦波。
+fn sine_44100() -> Vec<f32> {
+    (0..88200)
+        .map(|i| {
+            let phase = 2.0 * std::f64::consts::PI * 1000.0 * f64::from(i) / 44100.0;
+            (0.5 * phase.sin()) as f32
+        })
+        .collect()
+}
+
+/// コールバックを 4096 フレームずつ呼び、合計 `frames` フレームの左を集める。
+fn read_many(rig: &Rig, frames: usize) -> Vec<f32> {
+    let mut out = Vec::with_capacity(frames);
+    let mut remaining = frames;
+    while remaining > 0 {
+        let chunk = remaining.min(4096);
+        out.extend(rig.read(chunk));
+        remaining -= chunk;
+    }
+    out
+}
+
+/// 再生用スナップショットの (トラックの識別子, 入力の版番号) の並び。
+fn input_versions(rig: &Rig) -> Vec<(u64, u64)> {
+    rig.session
+        .playback()
+        .snapshot()
+        .tracks
+        .iter()
+        .map(|track| (track.track.0, track.input_version))
+        .collect()
+}
+
+/// キューに送れたメッセージの累計 (リサンプラーの受け渡しと、トランスポートの操作)。
+fn pushed(rig: &Rig) -> u64 {
+    rig.session.playback().queue_counts().0
+}
+
+/// 5120 フレームの左を 64 フレームずつの窓 80 個に分けたとき、どの窓も絶対値の最大が 0.45 以上。
+fn assert_every_window_sounds(left: &[f32]) {
+    assert_eq!(left.len(), 5120);
+    for (index, window) in left.chunks(64).enumerate() {
+        let peak = window.iter().fold(0.0_f32, |best, s| best.max(s.abs()));
+        assert!(peak >= 0.45, "窓 {index}: {peak}");
+    }
+}
+
+#[test]
+fn p1_mute_and_pan_applied_between_callbacks_sound_from_the_next_callback() {
+    let mut rig = Rig::new();
+    let track = rig.load(TrackRole::CoverVocal, 48000, &constant(0.5));
+    rig.session.play();
+
+    let (left, right) = rig.read_stereo(256);
+    assert_eq!(left, vec![0.5; 256]);
+    assert_eq!(right, vec![0.5; 256]);
+
+    assert!(rig.session.apply(Command::SetMute { track, on: true }));
+    let (left, right) = rig.read_stereo(256);
+    assert_eq!(left, vec![0.0; 256]);
+    assert_eq!(right, vec![0.0; 256]);
+
+    assert!(rig.session.apply(Command::SetMute { track, on: false }));
+    assert!(rig.session.apply(Command::SetPan { track, pan: -1.0 }));
+    let (left, right) = rig.read_stereo(256);
+    assert_eq!(left, vec![0.5; 256]);
+    assert_eq!(right, vec![0.0; 256]);
+}
+
+#[test]
+fn p1_volume_applies_to_the_next_callback_and_undo_restores_it() {
+    let mut rig = Rig::new();
+    let track = rig.load(TrackRole::CoverVocal, 48000, &constant(0.5));
+    rig.session.play();
+    rig.read_stereo(256);
+
+    assert!(rig.session.apply(Command::SetVolume { track, db: -60.0 }));
+    let (left, _) = rig.read_stereo(256);
+    assert!(left.iter().all(|s| (s - 0.0005).abs() <= 1e-9), "{left:?}");
+
+    assert!(rig.session.undo());
+    let (left, right) = rig.read_stereo(256);
+    assert_eq!(left, vec![0.5; 256]);
+    assert_eq!(right, vec![0.5; 256]);
+}
+
+#[test]
+fn p3_editing_while_playing_never_allocates_in_the_callback() {
+    let mut rig = Rig::new();
+    let a = rig.load(TrackRole::CoverVocal, 48000, &constant(0.5));
+    let b = rig.load(TrackRole::Karaoke, 44100, &vec![0.5; 44100]);
+    let setup = [
+        Command::SetVolume { track: a, db: -3.0 },
+        Command::SetPan {
+            track: a,
+            pan: 0.25,
+        },
+        Command::SetFadeIn {
+            track: a,
+            samples: 100,
+        },
+        Command::SetFadeOut {
+            track: a,
+            samples: 100,
+        },
+        Command::SetOffset {
+            track: a,
+            samples: 10,
+        },
+        Command::SetMute { track: a, on: true },
+        Command::SetVolume { track: b, db: -6.0 },
+        Command::SetPan {
+            track: b,
+            pan: -0.25,
+        },
+        Command::SetFadeIn {
+            track: b,
+            samples: 200,
+        },
+        Command::SetFadeOut {
+            track: b,
+            samples: 200,
+        },
+        Command::SetOffset {
+            track: b,
+            samples: 20,
+        },
+        Command::SetSolo { track: b, on: true },
+    ];
+    for command in setup {
+        assert!(rig.session.apply(command.clone()), "{command:?}");
+    }
+    rig.session.play();
+    rig.read(256);
+    assert_eq!(rig.session.engine_handle().resampler_count(), 1);
+
+    let steps = [
+        Command::SetVolume { track: a, db: -9.0 },
+        Command::SetOffset {
+            track: b,
+            samples: 441,
+        },
+        Command::SetFadeIn {
+            track: b,
+            samples: 300,
+        },
+        Command::SetPan { track: a, pan: 0.5 },
+        Command::SetMute {
+            track: a,
+            on: false,
+        },
+        Command::SetSolo {
+            track: b,
+            on: false,
+        },
+        Command::RemoveTrack { track: b },
+    ];
+    for command in steps {
+        assert!(rig.session.apply(command.clone()), "{command:?}");
+        rig.read(256);
+    }
+    assert_eq!(rig.session.engine_handle().resampler_count(), 0);
+
+    // 削除の Undo (戻るトラックにリサンプラーと予備を添えて差し替える)、Redo、もう一度 Undo
+    assert!(rig.session.undo());
+    rig.read(256);
+    assert!(rig.session.redo());
+    rig.read(256);
+    assert!(rig.session.undo());
+    rig.read(256);
+    // ここまでの各コマンドの Undo と Redo を合わせて 10 回
+    for _ in 0..5 {
+        assert!(rig.session.undo());
+        rig.read(256);
+    }
+    for _ in 0..5 {
+        assert!(rig.session.redo());
+        rig.read(256);
+    }
+    rig.read(256);
+    assert_eq!(rig.session.engine_handle().resampler_count(), 1);
+}
+
+#[test]
+fn p3_a_resampled_track_returning_by_undo_gets_a_new_resampler_and_sounds_at_its_own_time() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    let spike = rig.load(TrackRole::Karaoke, 44100, &spike_44100());
+    rig.session.play();
+    rig.read(1024);
+    assert_eq!(rig.session.engine_handle().resampler_count(), 1);
+    let before = pushed(&rig);
+
+    assert!(rig.session.apply(Command::RemoveTrack { track: spike }));
+    assert_eq!(pushed(&rig), before);
+    rig.read(1024);
+    assert_eq!(rig.session.engine_handle().resampler_count(), 0);
+
+    assert!(rig.session.undo());
+    assert_eq!(pushed(&rig), before + 1);
+    let peak = read_to_28000_and_find_the_peak(&mut rig, 2048);
+    assert!((23999..=24001).contains(&peak), "{peak}");
+    assert_eq!(rig.session.engine_handle().resampler_count(), 1);
+}
+
+#[test]
+fn p4_removing_a_track_while_playing_drops_it_from_the_next_callback() {
+    let mut rig = Rig::new();
+    rig.load(TrackRole::CoverVocal, 48000, &constant(0.25));
+    let loud = rig.load(TrackRole::Karaoke, 48000, &constant(0.5));
+    rig.session.play();
+
+    let (left, right) = rig.read_stereo(256);
+    assert_eq!(left, vec![0.75; 256]);
+    assert_eq!(right, vec![0.75; 256]);
+
+    assert!(rig.session.apply(Command::RemoveTrack { track: loud }));
+    let (left, right) = rig.read_stereo(256);
+    assert_eq!(left, vec![0.25; 256]);
+    assert_eq!(right, vec![0.25; 256]);
+}
+
+/// P5・P6・P7 の準備: 出力 48000 Hz で、44100 Hz の正弦波のトラックを 0 から再生し、4 回コールバックを呼ぶ。
+fn resampled_sine_rig() -> (Rig, TrackId) {
+    let mut rig = Rig::new();
+    let track = rig.load(TrackRole::Karaoke, 44100, &sine_44100());
+    assert_eq!(rig.session.output_rate(), 48000);
+    rig.session.play();
+    for _ in 0..4 {
+        assert_eq!(rig.read(256).len(), 256);
+    }
+    assert_eq!(rig.session.engine_handle().resampler_count(), 1);
+    (rig, track)
+}
+
+#[test]
+fn p5_renaming_while_playing_keeps_the_resampler_and_the_sound() {
+    let (mut rig, track) = resampled_sine_rig();
+    let before = pushed(&rig);
+    let mut left = Vec::new();
+
+    for n in 1..=20 {
+        let name = format!("n{n}");
+        assert!(rig.session.apply(Command::SetName { track, name }));
+        let out = rig.read(256);
+        assert_eq!(out.len(), 256);
+        left.extend(out);
+    }
+
+    assert_every_window_sounds(&left);
+    // リサンプラーを作り直していない (新しいリサンプラーを送っていない)
+    assert_eq!(pushed(&rig), before);
+    assert_eq!(rig.session.engine_handle().resampler_count(), 1);
+}
+
+#[test]
+fn p6_a_volume_drag_transaction_keeps_the_resampler_and_the_sound() {
+    let (mut rig, track) = resampled_sine_rig();
+    let before = pushed(&rig);
+    let mut left = Vec::new();
+
+    assert!(rig.session.begin_transaction(track));
+    for n in 0..20 {
+        let db = if n % 2 == 0 { 0.0 } else { -0.5 };
+        rig.session
+            .update_transaction(Command::SetVolume { track, db });
+        let out = rig.read(256);
+        assert_eq!(out.len(), 256);
+        left.extend(out);
+    }
+
+    assert_every_window_sounds(&left);
+    assert_eq!(pushed(&rig), before);
+    assert_eq!(rig.session.engine_handle().resampler_count(), 1);
+    assert!(rig.session.commit_transaction());
+}
+
+#[test]
+fn p6_a_transaction_update_applies_from_the_next_callback() {
+    let mut rig = Rig::new();
+    let track = rig.load(TrackRole::CoverVocal, 48000, &constant(0.5));
+    rig.session.play();
+    rig.read(256);
+
+    assert!(rig.session.begin_transaction(track));
+    rig.session
+        .update_transaction(Command::SetMute { track, on: true });
+    let (left, _) = rig.read_stereo(256);
+    assert_eq!(left, vec![0.0; 256]);
+    // commit は見える版を変えないため、音も変わらない
+    assert!(rig.session.commit_transaction());
+    let (left, _) = rig.read_stereo(256);
+    assert_eq!(left, vec![0.0; 256]);
+
+    // 破棄すると、仮の版の前の音に戻る
+    assert!(rig.session.undo());
+    assert!(rig.session.begin_transaction(track));
+    rig.session
+        .update_transaction(Command::SetMute { track, on: true });
+    assert_eq!(rig.read(256), vec![0.0; 256]);
+    rig.session.discard_transaction();
+    assert_eq!(rig.read(256), vec![0.5; 256]);
+}
+
+#[test]
+fn p7_an_offset_change_rebuilds_the_resampler_once_and_a_pan_change_does_not() {
+    let (mut rig, track) = resampled_sine_rig();
+    let before = pushed(&rig);
+    assert_eq!(rig.session.playback().queue_counts().1, 0);
+
+    assert!(rig.session.apply(Command::SetOffset {
+        track,
+        samples: 441
+    }));
+    assert_eq!(rig.read(256).len(), 256);
+    assert_eq!(pushed(&rig), before + 1);
+
+    assert!(rig.session.apply(Command::SetPan { track, pan: 0.5 }));
+    assert_eq!(rig.read(256).len(), 256);
+    assert_eq!(pushed(&rig), before + 1);
+    assert_eq!(rig.session.engine_handle().resampler_count(), 1);
+}
+
+#[test]
+fn p7_a_fade_change_rebuilds_the_resampler_once() {
+    let (mut rig, track) = resampled_sine_rig();
+    let before = pushed(&rig);
+
+    assert!(rig.session.apply(Command::SetFadeOut {
+        track,
+        samples: 100
+    }));
+    assert_eq!(rig.read(256).len(), 256);
+    assert_eq!(pushed(&rig), before + 1);
+
+    assert!(rig.session.apply(Command::SetVolume { track, db: -6.0 }));
+    assert_eq!(rig.read(256).len(), 256);
+    assert_eq!(pushed(&rig), before + 1);
+}
+
+#[test]
+fn p8_removing_the_longest_track_while_playing_shortens_the_end_to_the_latest_one() {
+    let mut rig = Rig::new();
+    let long = rig.load(TrackRole::CoverVocal, 48000, &constant(0.5));
+    rig.load(TrackRole::Karaoke, 48000, &vec![0.25; 24000]);
+    rig.session.play();
+    assert_eq!(rig.read(1024), vec![0.75; 1024]);
+
+    assert!(rig.session.apply(Command::RemoveTrack { track: long }));
+    // 通算フレーム 23999 の手前まで (22975 フレーム): まだ再生中
+    assert_eq!(read_many(&rig, 22975), vec![0.25; 22975]);
+    assert!(rig.session.is_playing());
+    // 通算フレーム 23999 の左が 0.25。 24000 フレームで再生が止まる
+    assert_eq!(rig.read(1), vec![0.25]);
+    assert!(!rig.session.is_playing());
+    assert_eq!(rig.session.playhead_frames(), 24000);
+    assert_eq!(rig.read(256), vec![0.0; 256]);
+    assert_eq!(rig.session.playhead_frames(), 24000);
+}
+
+#[test]
+fn p9_a_selection_plays_to_its_end_after_the_longest_track_is_removed() {
+    let mut rig = Rig::new();
+    let long = rig.load(TrackRole::CoverVocal, 48000, &constant(0.5));
+    rig.load(TrackRole::Karaoke, 48000, &vec![0.25; 24000]);
+    rig.session.set_selection(Some((0.0, 1.0)));
+    rig.session.play();
+    assert_eq!(rig.read(1024), vec![0.75; 1024]);
+
+    assert!(rig.session.apply(Command::RemoveTrack { track: long }));
+    // 通算フレーム 23999 まで 0.25、24000 以降は 0.0
+    let first = read_many(&rig, 22976);
+    assert_eq!(first, vec![0.25; 22976]);
+    let silence = read_many(&rig, 23999);
+    assert_eq!(silence, vec![0.0; 23999]);
+    // 通算 47999 フレームを読んだ時点では、まだ終点に達していない
+    assert!(rig.session.is_playing());
+    // 通算 48000 フレームで終点に達し、止まって、範囲選択の始点に戻る
+    assert_eq!(rig.read(1), vec![0.0]);
+    assert!(!rig.session.is_playing());
+    assert_eq!(rig.session.playhead_frames(), 0);
+}
+
+#[test]
+fn p10_removing_and_restoring_the_cover_vocal_follows_the_rate_rules() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::Karaoke);
+    let cover = rig.load(TrackRole::CoverVocal, 44100, &vec![0.0; 44100]);
+    assert_eq!(rig.session.output_open_attempts(), 2);
+    assert_eq!(rig.session.output_rate(), 44100);
+
+    // (a) 停止中に削除する: 歌ってみたボーカルがなく、既定の 48000 にする
+    assert!(rig.session.apply(Command::RemoveTrack { track: cover }));
+    rig.pump();
+    assert_eq!(rig.session.output_open_attempts(), 3);
+    assert_eq!(rig.session.output_rate(), 48000);
+
+    // (b) 続けて Undo する
+    assert!(rig.session.undo());
+    rig.pump();
+    assert_eq!(rig.session.output_open_attempts(), 4);
+    assert_eq!(rig.session.output_rate(), 44100);
+
+    // (c) 再生中の削除 (Redo) は開き直さない
+    rig.session.play();
+    rig.read(1024);
+    assert!(rig.session.redo());
+    assert_eq!(rig.read(256).len(), 256);
+    assert_eq!(rig.session.output_open_attempts(), 4);
+    assert_eq!(rig.session.output_rate(), 44100);
+    assert!(rig.session.is_playing());
+
+    // (d) 一時停止すると開き直す
+    rig.session.pause();
+    rig.pump();
+    assert_eq!(rig.session.output_open_attempts(), 5);
+    assert_eq!(rig.session.output_rate(), 48000);
+
+    // (e) 再生中に Undo で戻しても開き直さない
+    rig.session.play();
+    rig.read(256);
+    assert!(rig.session.undo());
+    assert_eq!(rig.read(256).len(), 256);
+    assert_eq!(rig.session.output_open_attempts(), 5);
+    assert_eq!(rig.session.output_rate(), 48000);
+    assert!(rig.session.is_playing());
+
+    // (f) 停止すると開き直す
+    rig.session.stop();
+    rig.pump();
+    assert_eq!(rig.session.output_open_attempts(), 6);
+    assert_eq!(rig.session.output_rate(), 44100);
+
+    // (g) 再生中に削除して戻し、元のレートに戻った場合は、一時停止しても開き直さない
+    rig.session.play();
+    rig.read(256);
+    assert!(rig.session.apply(Command::RemoveTrack { track: cover }));
+    rig.read(256);
+    assert!(rig.session.undo());
+    rig.read(256);
+    rig.session.pause();
+    rig.pump();
+    assert_eq!(rig.session.output_open_attempts(), 6);
+    assert_eq!(rig.session.output_rate(), 44100);
+}
+
+/// G7: 0.125、0.25、0.5 のトラック A、B、C を鳴らし、`edit` を適用した後の最初のフレームの (左, 右)。
+fn g7_first_frame(edit: impl FnOnce(&mut Session, [TrackId; 3])) -> (f32, f32) {
+    let mut rig = Rig::new();
+    let a = rig.load(TrackRole::CoverVocal, 48000, &constant(0.125));
+    let b = rig.load(TrackRole::Karaoke, 48000, &constant(0.25));
+    let c = rig.load(TrackRole::OriginalMix, 48000, &constant(0.5));
+    edit(&mut rig.session, [a, b, c]);
+    rig.session.play();
+    let (left, right) = rig.read_stereo(256);
+    (left[0], right[0])
+}
+
+#[test]
+fn g7_a_without_settings_all_tracks_sound() {
+    assert_eq!(g7_first_frame(|_, _| {}), (0.875, 0.875));
+}
+
+#[test]
+fn g7_b_a_muted_track_is_silent() {
+    let result = g7_first_frame(|session, [a, _, _]| {
+        assert!(session.apply(Command::SetMute { track: a, on: true }));
+    });
+    assert_eq!(result, (0.75, 0.75));
+}
+
+#[test]
+fn g7_c_only_the_solo_track_sounds() {
+    let result = g7_first_frame(|session, [_, b, _]| {
+        assert!(session.apply(Command::SetSolo { track: b, on: true }));
+    });
+    assert_eq!(result, (0.25, 0.25));
+}
+
+#[test]
+fn g7_d_a_muted_solo_track_makes_everything_silent() {
+    let result = g7_first_frame(|session, [_, b, _]| {
+        assert!(session.apply(Command::SetSolo { track: b, on: true }));
+        assert!(session.apply(Command::SetMute { track: b, on: true }));
+    });
+    assert_eq!(result, (0.0, 0.0));
+}
+
+#[test]
+fn g7_e_two_solo_tracks_sound_together() {
+    let result = g7_first_frame(|session, [a, b, _]| {
+        assert!(session.apply(Command::SetSolo { track: a, on: true }));
+        assert!(session.apply(Command::SetSolo { track: b, on: true }));
+    });
+    assert_eq!(result, (0.375, 0.375));
+}
+
+#[test]
+fn g7_f_hiding_a_track_does_not_silence_it() {
+    let result = g7_first_frame(|session, [a, _, _]| {
+        assert!(session.apply(Command::SetVisible {
+            track: a,
+            visible: false
+        }));
+    });
+    assert_eq!(result, (0.875, 0.875));
+}
+
+#[test]
+fn g7_solo_is_released_when_the_solo_track_is_removed() {
+    let result = g7_first_frame(|session, [a, b, _]| {
+        assert!(session.apply(Command::SetSolo { track: b, on: true }));
+        assert!(session.apply(Command::RemoveTrack { track: b }));
+        assert!(session.apply(Command::SetMute { track: a, on: true }));
+    });
+    // ソロのトラックが消えたので、ミュートでないトラック (C) だけが鳴る
+    assert_eq!(result, (0.5, 0.5));
+}
+
+#[test]
+fn o6_the_project_length_is_the_latest_track_end_and_never_below_zero() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.session.project_seconds(), 0.0);
+    let a = rig.load(TrackRole::CoverVocal, 48000, &constant(0.5));
+    assert_eq!(rig.session.project_seconds(), 1.0);
+
+    let offset = |track, samples| Command::SetOffset { track, samples };
+    assert!(rig.session.apply(offset(a, 48000)));
+    assert_eq!(rig.session.project_seconds(), 2.0);
+    assert!(rig.session.apply(offset(a, -96000)));
+    assert_eq!(rig.session.project_seconds(), 0.0);
+    // ちょうど 0 になる境目と、その 1 サンプル手前
+    assert!(rig.session.apply(offset(a, -48000)));
+    assert_eq!(rig.session.project_seconds(), 0.0);
+    assert!(rig.session.apply(offset(a, -47999)));
+    let length = rig.session.project_seconds();
+    assert!((length - 2.0833333333333333e-5).abs() < 1e-12, "{length}");
+}
+
+#[test]
+fn o6_the_project_length_is_the_maximum_over_tracks_of_their_own_rates() {
+    let mut rig = Rig::new();
+    let a = rig.load(TrackRole::CoverVocal, 48000, &constant(0.5));
+    let b = rig.load(TrackRole::Karaoke, 44100, &vec![0.5; 44100]);
+    assert!(rig.session.apply(Command::SetOffset {
+        track: a,
+        samples: 24000
+    }));
+    assert!(rig.session.apply(Command::SetOffset {
+        track: b,
+        samples: 88200
+    }));
+    assert_eq!(rig.session.project_seconds(), 3.0);
+
+    // 一方の終端が 0 未満でも、もう一方の終端が長さになる
+    assert!(rig.session.apply(Command::SetOffset {
+        track: b,
+        samples: -88200
+    }));
+    assert_eq!(rig.session.project_seconds(), 1.5);
+}
+
+#[test]
+fn o6_the_project_length_follows_the_draft_of_a_transaction() {
+    let mut rig = Rig::new();
+    let a = rig.load(TrackRole::CoverVocal, 48000, &constant(0.5));
+
+    assert!(rig.session.begin_transaction(a));
+    rig.session.update_transaction(Command::SetOffset {
+        track: a,
+        samples: 48000,
+    });
+    assert_eq!(rig.session.project_seconds(), 2.0);
+    rig.session.discard_transaction();
+    assert_eq!(rig.session.project_seconds(), 1.0);
+}
+
+// ---- 入力の版番号 ----
+
+#[test]
+fn input_versions_change_only_for_new_tracks_and_offset_or_fade_changes() {
+    let mut rig = Rig::new();
+    let a = rig.numbered_track(TrackRole::CoverVocal);
+    assert_eq!(input_versions(&rig), vec![(1, 1)]);
+    let b = rig.load(TrackRole::Karaoke, 44100, &spike_44100());
+    assert_eq!(input_versions(&rig), vec![(1, 1), (2, 2)]);
+    let unchanged = vec![(1, 1), (2, 2)];
+
+    // 名前・音量・パン・ミュート・ソロ・表示の変更では変わらない
+    let settings = [
+        Command::SetName {
+            track: a,
+            name: "x".to_string(),
+        },
+        Command::SetVolume { track: a, db: -6.0 },
+        Command::SetPan { track: a, pan: 0.5 },
+        Command::SetMute { track: a, on: true },
+        Command::SetSolo { track: a, on: true },
+        Command::SetVisible {
+            track: a,
+            visible: false,
+        },
+    ];
+    for command in settings {
+        assert!(rig.session.apply(command.clone()), "{command:?}");
+        assert_eq!(input_versions(&rig), unchanged, "{command:?}");
+    }
+
+    // ほかのトラックの削除では変わらない
+    assert!(rig.session.apply(Command::RemoveTrack { track: b }));
+    assert_eq!(input_versions(&rig), vec![(1, 1)]);
+
+    // 開始位置補正とフェードの変更ではカウンターを 1 増やした値になる
+    assert!(rig.session.apply(Command::SetOffset {
+        track: a,
+        samples: 441
+    }));
+    assert_eq!(input_versions(&rig), vec![(1, 3)]);
+    assert!(rig.session.apply(Command::SetFadeIn {
+        track: a,
+        samples: 100
+    }));
+    assert_eq!(input_versions(&rig), vec![(1, 4)]);
+    assert!(rig.session.apply(Command::SetFadeOut {
+        track: a,
+        samples: 100
+    }));
+    assert_eq!(input_versions(&rig), vec![(1, 5)]);
+    // 同じ値の設定は版を変えず、番号も変えない
+    assert!(!rig.session.apply(Command::SetFadeOut {
+        track: a,
+        samples: 100
+    }));
+    assert_eq!(input_versions(&rig), vec![(1, 5)]);
+
+    // Undo と Redo でも、フェードが変われば新しい番号になる
+    assert!(rig.session.undo());
+    assert_eq!(input_versions(&rig), vec![(1, 6)]);
+    assert!(rig.session.redo());
+    assert_eq!(input_versions(&rig), vec![(1, 7)]);
+
+    // フェードアウト・フェードイン・開始位置補正を戻す (8、9、10)。 続けて、削除の Undo で戻るトラックは新しい番号
+    for expected in [8, 9, 10] {
+        assert!(rig.session.undo());
+        assert_eq!(input_versions(&rig), vec![(1, expected)]);
+    }
+    assert!(rig.session.undo());
+    assert_eq!(input_versions(&rig), vec![(1, 10), (2, 11)]);
+
+    // 設定だけの Undo と Redo では、どの番号も変わらない
+    assert!(rig.session.undo());
+    assert_eq!(input_versions(&rig), vec![(1, 10), (2, 11)]);
+    assert!(rig.session.redo());
+    assert_eq!(input_versions(&rig), vec![(1, 10), (2, 11)]);
+}
+
+#[test]
+fn input_versions_are_new_for_every_update_of_an_offset_transaction() {
+    let mut rig = Rig::new();
+    let a = rig.numbered_track(TrackRole::CoverVocal);
+    assert_eq!(input_versions(&rig), vec![(1, 1)]);
+    let offset = |samples| Command::SetOffset { track: a, samples };
+
+    assert!(rig.session.begin_transaction(a));
+    rig.session.update_transaction(offset(10));
+    assert_eq!(input_versions(&rig), vec![(1, 2)]);
+    rig.session.update_transaction(offset(20));
+    assert_eq!(input_versions(&rig), vec![(1, 3)]);
+    // 開始位置補正とフェードでない更新と、値が変わらない更新では変わらない
+    rig.session
+        .update_transaction(Command::SetVolume { track: a, db: -6.0 });
+    assert_eq!(input_versions(&rig), vec![(1, 3)]);
+    rig.session.update_transaction(offset(20));
+    assert_eq!(input_versions(&rig), vec![(1, 3)]);
+    // commit は見える版を変えないので、番号も変えない
+    assert!(rig.session.commit_transaction());
+    assert_eq!(input_versions(&rig), vec![(1, 3)]);
+
+    // 破棄で見える版が戻れば、戻った開始位置補正に新しい番号を振る
+    assert!(rig.session.begin_transaction(a));
+    rig.session.update_transaction(offset(30));
+    assert_eq!(input_versions(&rig), vec![(1, 4)]);
+    rig.session.discard_transaction();
+    assert_eq!(input_versions(&rig), vec![(1, 5)]);
+}
+
+#[test]
+fn a_reused_track_id_after_undo_gets_a_new_input_version() {
+    let mut rig = Rig::new();
+    let first = rig.numbered_track(TrackRole::CoverVocal);
+    assert_eq!(first, TrackId(1));
+    assert_eq!(input_versions(&rig), vec![(1, 1)]);
+
+    assert!(rig.session.undo());
+    assert_eq!(input_versions(&rig), vec![]);
+    // 識別子は Undo で戻り、別のソースのトラックが同じ識別子を受け取る
+    let second = rig.load(TrackRole::Karaoke, 44100, &spike_44100());
+    assert_eq!(second, TrackId(1));
+    assert_eq!(input_versions(&rig), vec![(1, 2)]);
+}
+
+// ---- トラックの追加の経路 ----
+
+#[test]
+fn applying_an_add_track_command_directly_updates_playback_and_reports_the_addition() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    let source = rig.session.document().tracks()[0].source;
+    let renders = rig.session.render_count();
+    rig.events.clear();
+
+    assert!(rig.session.apply(Command::AddTrack {
+        role: TrackRole::Karaoke,
+        source,
+        name: "copy".to_string(),
+    }));
+
+    assert_eq!(input_versions(&rig), vec![(1, 1), (2, 2)]);
+    // 同じソースのセグメントは、キャッシュから使う
+    assert_eq!(rig.session.render_count(), renders);
+    assert_eq!(
+        rig.session.poll(),
+        vec![SessionEvent::TrackAdded(TrackId(2))]
+    );
+    assert_eq!(rig.session.poll(), vec![]);
+    rig.session.play();
+    let doubled: Vec<f32> = numbered(48000)[..256].iter().map(|s| s * 2.0).collect();
+    assert_eq!(rig.read(256), doubled);
 }
