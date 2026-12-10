@@ -2,7 +2,7 @@
 
 use vox_core::Seconds;
 
-use crate::viewport::Viewport;
+use crate::time_axis::TimeAxis;
 
 /// 目盛りの間隔の候補 (秒)。
 const TICK_INTERVALS: [f64; 19] = [
@@ -39,7 +39,7 @@ pub fn tick_label(index: i64, interval: f64) -> String {
 }
 
 /// 表示範囲に描く目盛りの `(x, ラベル)`。 x が 0 以上、表示幅未満のものだけ。
-pub fn visible_ticks(vp: &Viewport) -> Vec<(f64, String)> {
+pub fn visible_ticks(vp: &TimeAxis) -> Vec<(f64, String)> {
     let interval = tick_interval(vp.pixels_per_second);
     let x_of = |index: i64| vp.time_to_x(Seconds(index as f64 * interval));
     // x が 0 以上になる最初の目盛りの番号。 浮動小数点数の誤差で 1 つずれても直す。
@@ -85,7 +85,7 @@ mod tests {
 
     #[test]
     fn r4_labels_for_visible_ticks() {
-        let vp = Viewport {
+        let vp = TimeAxis {
             start_sec: Seconds(0.0),
             pixels_per_second: 100.0,
             width_px: 500.0,
@@ -93,7 +93,7 @@ mod tests {
         let labels: Vec<String> = visible_ticks(&vp).into_iter().map(|t| t.1).collect();
         assert_eq!(labels, ["0:00", "0:01", "0:02", "0:03", "0:04"]);
 
-        let vp = Viewport {
+        let vp = TimeAxis {
             start_sec: Seconds(0.5),
             ..vp
         };
@@ -106,7 +106,7 @@ mod tests {
 
     #[test]
     fn r4_tick_at_width_is_not_drawn_and_tick_at_zero_is() {
-        let vp = Viewport {
+        let vp = TimeAxis {
             start_sec: Seconds(0.0),
             pixels_per_second: 100.0,
             width_px: 400.0,
@@ -119,7 +119,7 @@ mod tests {
 
     #[test]
     fn v8_tick_x_for_two_seconds() {
-        let vp = Viewport {
+        let vp = TimeAxis {
             start_sec: Seconds(1.25),
             pixels_per_second: 200.0,
             width_px: 1000.0,

@@ -1,12 +1,13 @@
-//! クリックとドラッグの分類、時間ルーラー・レーンの操作の結果、パネル幅の制限。
+//! クリックとドラッグを分ける閾値、時間ルーラー・レーンの操作の結果、パネル幅の制限。
 //!
 //! egui の型を持たない純粋なロジック。 x は表示幅の左端を 0 とする px。
 
 use vox_core::{FrameOffset, Seconds, TrackTimebase};
 
-use crate::viewport::Viewport;
+use crate::time_axis::TimeAxis;
 
-/// クリックとドラッグを分ける水平距離 (px)。 一度でもこの距離以上になったらドラッグ。
+/// クリックとドラッグを分ける水平距離 (px)。 一度でもこの距離以上になったらドラッグ (時間ルーラー・レーン・
+/// スクロールバー・スライダー)。 パネルの境界は閾値を持たない。
 pub const DRAG_THRESHOLD_PX: f64 = 4.0;
 /// トラック一覧の幅の下限 (px)。
 pub const MIN_PANEL_WIDTH: f32 = 120.0;
@@ -22,58 +23,6 @@ pub enum Gesture {
     Click(f64),
     /// ドラッグ。 押した位置の x と、離した位置の x。
     Drag { from: f64, to: f64 },
-}
-
-/// 押してから離すまでの水平距離を見て、クリックとドラッグを分ける。
-/// 押した位置からの水平距離が一度でも 4 px 以上になった時点でドラッグとし、離すまでドラッグのまま。
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct DragTracker {
-    press_x: Option<f64>,
-    dragging: bool,
-}
-
-impl DragTracker {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// 押した。
-    pub fn press(&mut self, x: f64) {
-        self.press_x = Some(x);
-        self.dragging = false;
-    }
-
-    /// 押したまま動いた。
-    pub fn move_to(&mut self, x: f64) {
-        if let Some(press_x) = self.press_x
-            && (x - press_x).abs() >= DRAG_THRESHOLD_PX
-        {
-            self.dragging = true;
-        }
-    }
-
-    /// ドラッグになったか (離すまで変わらない)。
-    pub fn is_dragging(&self) -> bool {
-        self.dragging
-    }
-
-    /// 押した位置の x。
-    pub fn press_x(&self) -> Option<f64> {
-        self.press_x
-    }
-
-    /// 離した。 離した位置も判定に含める。 押していなければ `None` (押していない操作の離しは何も起こさない)。
-    pub fn release(&mut self, x: f64) -> Option<Gesture> {
-        self.move_to(x);
-        let gesture = match self.press_x {
-            Some(from) if self.dragging => Some(Gesture::Drag { from, to: x }),
-            Some(from) => Some(Gesture::Click(from)),
-            None => None,
-        };
-        self.press_x = None;
-        self.dragging = false;
-        gesture
-    }
 }
 
 /// 範囲選択 (時間ルーラーのドラッグで作る)。 始点 ≦ 終点。 UI 状態でドキュメントには入れない。
@@ -106,7 +55,7 @@ pub enum TimelineEdit {
 }
 
 /// 離したときの操作を、時間ルーラーまたはレーンの規則で結果にする。
-pub fn resolve_gesture(surface: Surface, gesture: Gesture, vp: &Viewport) -> TimelineEdit {
+pub fn resolve_gesture(surface: Surface, gesture: Gesture, vp: &TimeAxis) -> TimelineEdit {
     // x を 0 以上、表示幅以下に切り詰めてから時刻にする。 時刻は 0 未満にしない。
     let time_at = |x: f64| vp.x_to_time(x.clamp(0.0, vp.width_px)).max(Seconds(0.0));
     match (surface, gesture) {
@@ -148,8 +97,8 @@ pub fn offset_delta_samples(
 mod tests {
     use super::*;
 
-    fn viewport() -> Viewport {
-        Viewport {
+    fn viewport() -> TimeAxis {
+        TimeAxis {
             start_sec: Seconds(0.0),
             pixels_per_second: 100.0,
             width_px: 1000.0,
@@ -163,21 +112,16 @@ mod tests {
         })
     }
 
-    fn click_or_drag(press: f64, moves: &[f64], release: f64) -> Gesture {
-        let mut tracker = DragTracker::new();
-        tracker.press(press);
-        for x in moves {
-            tracker.move_to(*x);
-        }
-        tracker.release(release).expect("押してから離した")
-    }
+    // クリックとドラッグの分かれ目 (3 px と 4 px、戻ってもドラッグ、離しだけでも位置になる、再び押せる) は
+    // `edit_tool.rs` の `g1_*`・`idle_ignores_*`・`the_machine_can_be_reused_after_a_release` が確かめる。
+    // ここは、分かれた結果 (`Gesture`) から操作の結果を求める部分を確かめる。
 
     #[test]
-    fn v9_three_pixels_is_click() {
-        let gesture = click_or_drag(100.0, &[103.0], 103.0);
-        assert_eq!(gesture, Gesture::Click(100.0));
+    fn v9_a_click_resolves_to_the_press_position() {
+        // 押した位置 x = 100 のクリック (3 px 動かして離しても押した位置になる。 3 px がクリックになる
+        // 閾値の確かめは `edit_tool.rs`)
         assert_eq!(
-            resolve_gesture(Surface::Ruler, gesture, &viewport()),
+            resolve_gesture(Surface::Ruler, Gesture::Click(100.0), &viewport()),
             TimelineEdit::Seek {
                 time_sec: Seconds(1.0),
             }
@@ -185,20 +129,12 @@ mod tests {
     }
 
     #[test]
-    fn v9_three_pixels_to_the_left_is_click() {
-        assert_eq!(click_or_drag(100.0, &[97.0], 97.0), Gesture::Click(100.0));
-    }
-
-    #[test]
-    fn v10_four_pixels_is_drag() {
-        let gesture = click_or_drag(100.0, &[104.0], 104.0);
-        assert_eq!(
-            gesture,
-            Gesture::Drag {
-                from: 100.0,
-                to: 104.0
-            }
-        );
+    fn v10_a_drag_resolves_to_the_range_from_press_to_release() {
+        // x = 100 で押し、x = 104 で離したドラッグ (4 px がドラッグになる閾値の確かめは `edit_tool.rs`)
+        let gesture = Gesture::Drag {
+            from: 100.0,
+            to: 104.0,
+        };
         assert_eq!(
             resolve_gesture(Surface::Ruler, gesture, &viewport()),
             selection(1.0, 1.04)
@@ -206,42 +142,11 @@ mod tests {
     }
 
     #[test]
-    fn v10_release_alone_counts_as_a_position() {
-        let mut tracker = DragTracker::new();
-        tracker.press(100.0);
-        assert_eq!(
-            tracker.release(104.0),
-            Some(Gesture::Drag {
-                from: 100.0,
-                to: 104.0
-            })
-        );
-    }
-
-    #[test]
-    fn release_without_a_press_is_none() {
-        let mut tracker = DragTracker::new();
-        assert_eq!(tracker.release(104.0), None);
-        // 押して離した後の、もう 1 回の離しも None
-        tracker.press(100.0);
-        tracker.release(100.0);
-        assert_eq!(tracker.release(100.0), None);
-    }
-
-    #[test]
-    fn v10_four_pixels_to_the_left_is_drag() {
-        assert_eq!(
-            click_or_drag(100.0, &[96.0], 96.0),
-            Gesture::Drag {
-                from: 100.0,
-                to: 96.0
-            }
-        );
-    }
-
-    #[test]
     fn v11_drag_to_the_left_orders_the_selection() {
-        let gesture = click_or_drag(300.0, &[100.0], 100.0);
+        let gesture = Gesture::Drag {
+            from: 300.0,
+            to: 100.0,
+        };
         assert_eq!(
             resolve_gesture(Surface::Ruler, gesture, &viewport()),
             selection(1.0, 3.0)
@@ -249,15 +154,13 @@ mod tests {
     }
 
     #[test]
-    fn v13_a_drag_stays_a_drag_after_returning() {
-        let gesture = click_or_drag(100.0, &[104.0, 102.0], 102.0);
-        assert_eq!(
-            gesture,
-            Gesture::Drag {
-                from: 100.0,
-                to: 102.0
-            }
-        );
+    fn v13_a_drag_released_near_the_press_resolves_to_the_small_range() {
+        // x = 100 で押し、x = 104 を経て x = 102 に戻して離したドラッグ (ドラッグのままになることの確かめは
+        // `edit_tool.rs`)。 ここは、その `Gesture` が小さな範囲選択になることを確かめる
+        let gesture = Gesture::Drag {
+            from: 100.0,
+            to: 102.0,
+        };
         assert_eq!(
             resolve_gesture(Surface::Ruler, gesture, &viewport()),
             selection(1.0, 1.02)
@@ -266,44 +169,15 @@ mod tests {
 
     #[test]
     fn v13_b_zero_length_drag_clears_selection_only() {
-        let gesture = click_or_drag(100.0, &[104.0, 100.0], 100.0);
-        assert_eq!(
-            gesture,
-            Gesture::Drag {
-                from: 100.0,
-                to: 100.0
-            }
-        );
+        // x = 100 で押し、x = 104 を経て x = 100 に戻して離したドラッグ
+        let gesture = Gesture::Drag {
+            from: 100.0,
+            to: 100.0,
+        };
         assert_eq!(
             resolve_gesture(Surface::Ruler, gesture, &viewport()),
             TimelineEdit::ClearSelection
         );
-    }
-
-    #[test]
-    fn dragging_flag_is_latched_until_release() {
-        let mut tracker = DragTracker::new();
-        tracker.press(100.0);
-        assert!(!tracker.is_dragging());
-        tracker.move_to(103.0);
-        assert!(!tracker.is_dragging());
-        tracker.move_to(104.0);
-        assert!(tracker.is_dragging());
-        tracker.move_to(100.0);
-        assert!(tracker.is_dragging());
-        tracker.release(100.0);
-        assert!(!tracker.is_dragging());
-        assert_eq!(tracker.press_x(), None);
-    }
-
-    #[test]
-    fn tracker_is_reusable_after_release() {
-        let mut tracker = DragTracker::new();
-        tracker.press(0.0);
-        tracker.release(50.0);
-        tracker.press(10.0);
-        assert_eq!(tracker.press_x(), Some(10.0));
-        assert_eq!(tracker.release(11.0), Some(Gesture::Click(10.0)));
     }
 
     #[test]
@@ -356,7 +230,7 @@ mod tests {
 
     #[test]
     fn selection_uses_viewport_start() {
-        let vp = Viewport {
+        let vp = TimeAxis {
             start_sec: Seconds(2.0),
             ..viewport()
         };

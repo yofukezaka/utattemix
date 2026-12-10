@@ -161,7 +161,6 @@ static NEXT_JOB_ID: AtomicU64 = AtomicU64::new(1);
 
 /// 進行中のトランザクション。 `base` は始めたときの版 (履歴の現在の版と同じ)、`draft` は表示と再生に使う仮の版。
 struct Transaction {
-    track: TrackId,
     base: Arc<Document>,
     draft: Arc<Document>,
 }
@@ -398,28 +397,28 @@ impl Session {
 
     // ---- トランザクション (ドラッグ) ----
 
-    /// `track` の設定を連続して変えるトランザクションを始める。 すでに最中、またはドキュメントにないトラックなら
+    /// 対象のトラックを限定せず、トラックの設定を連続して変えるトランザクションを始める。 すでに最中なら
     /// 始めずに `false`。
-    pub fn begin_transaction(&mut self, track: TrackId) -> bool {
-        let base = Arc::clone(self.history.current());
-        if self.transaction.is_some() || !base.tracks().iter().any(|t| t.id == track) {
+    pub fn begin_transaction(&mut self) -> bool {
+        if self.transaction.is_some() {
             return false;
         }
+        let base = Arc::clone(self.history.current());
         self.transaction = Some(Transaction {
-            track,
             draft: Arc::clone(&base),
             base,
         });
         true
     }
 
-    /// トランザクションの最中に、対象のトラックの設定を変えるコマンドを適用して仮の版を作る。
-    /// 最中でないとき、ほかのトラックへのコマンド、トラックの追加・削除は何もしない。
+    /// トランザクションの最中に、トラックの設定を変えるコマンド (どのトラックでも) を適用して仮の版を作る。
+    /// 最中でないとき、AddTrack・RemoveTrack、および適用できないコマンド (ドキュメントにないトラックへの
+    /// コマンドなど) は何もしない。
     pub fn update_transaction(&mut self, cmd: Command) {
         let Some(transaction) = &mut self.transaction else {
             return;
         };
-        if cmd.setting_target() != Some(transaction.track) {
+        if cmd.setting_target().is_none() {
             return;
         }
         if let Some(next) = cmd.apply_to(&transaction.draft, &self.registry) {

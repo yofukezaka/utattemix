@@ -5,8 +5,9 @@ use std::sync::Arc;
 use eframe::egui::{self, Color32, Label, Pos2, Rect, RichText, Sense, UiBuilder, vec2};
 use vox_core::{Track, TrackId, TrackRole};
 
+use crate::lane_axis::{LANE_HEIGHT, LaneAxis};
 use crate::panels::HANDLE_WIDTH;
-use crate::viewport::{LANE_HEIGHT, RULER_HEIGHT};
+use crate::time_axis::RULER_HEIGHT;
 
 /// 役割の表示名 (メニューの項目と一覧の行で同じ文言を使う)。
 pub const ROLE_LABELS: [(&str, TrackRole); 4] = [
@@ -36,7 +37,8 @@ const MISSING_COLOR: Color32 = Color32::from_rgb(230, 120, 100);
 /// トラック一覧に描くものの入力。
 pub struct TrackListView<'a> {
     pub tracks: &'a [Arc<Track>],
-    pub vertical_scroll: f64,
+    /// 行の縦の位置 (レーンと同じ縦スクロール量)。
+    pub lane_axis: LaneAxis,
     pub selected: Option<TrackId>,
     /// トラックごとの参照切れ (ソースのファイルがない・内容が違う・読めない) かどうか。 参照切れのトラックは、
     /// 名前の横に `参照切れ` を出す。
@@ -56,7 +58,7 @@ pub fn show(
 ) -> Option<TrackId> {
     let TrackListView {
         tracks,
-        vertical_scroll,
+        lane_axis,
         selected,
         missing,
     } = *view;
@@ -69,7 +71,7 @@ pub fn show(
     let mut clicked = None;
     let row_height = LANE_HEIGHT as f32;
     for (index, track) in tracks.iter().enumerate() {
-        let top = body.top() - vertical_scroll as f32 + index as f32 * row_height;
+        let top = lane_axis.lane_top(index, body.top());
         row_tops.push(top);
         let highlighted = selected == Some(track.id);
         rows.push((track.id, highlighted));

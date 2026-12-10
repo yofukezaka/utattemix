@@ -645,6 +645,31 @@ fn u6_ctrl_s_saves_to_the_same_folder_or_asks_for_a_folder() {
 }
 
 #[test]
+fn g7_ctrl_shift_s_does_not_start_saving() {
+    let mut fixture = Fixture::new("p-g7");
+    fixture.load_a();
+    fixture.harness.key_press_modifiers(CTRL_SHIFT, Key::S);
+    fixture.harness.run();
+    assert_eq!(
+        fixture.dialog.save_calls(),
+        0,
+        "Ctrl+Shift+S では保存を始めない"
+    );
+    assert!(!fixture.session().is_saving());
+
+    fixture.ctrl_s();
+    assert_eq!(fixture.dialog.save_calls(), 1, "Ctrl+S は保存を始める");
+}
+
+#[test]
+fn g8_the_file_menu_shows_the_save_shortcut_text() {
+    let mut fixture = Fixture::new("p-g8");
+    fixture.click_label("ファイル");
+    let texts = fixture.painted_texts();
+    assert_eq!(texts.iter().filter(|text| *text == "Ctrl+S").count(), 1);
+}
+
+#[test]
 fn u7_save_then_new_writes_the_change_and_clears_the_document() {
     let mut fixture = Fixture::new("p-u7");
     fixture.load_a();
@@ -859,6 +884,54 @@ fn u13_the_dialog_has_no_close_button() {
     for button in ["保存する", "保存しない", "キャンセル"] {
         assert!(fixture.has_button(button), "{button} のボタンがある");
     }
+}
+
+/// G7: 確認のダイアログを出した状態。 履歴は「読み込み」「音量 2.0」の 2 件が元に戻せ、「音量 -6.0」が
+/// やり直せる (Ctrl+Z も Ctrl+Y も、効けばドキュメントか履歴が変わる)。
+fn g7_confirmation_with_undo_and_redo_available(label: &str) -> Fixture {
+    let mut fixture = Fixture::new(label);
+    fixture.load_a();
+    fixture.set_volume(2.0);
+    fixture.set_volume(-6.0);
+    assert!(fixture.session_mut().undo());
+    fixture.harness.run();
+    fixture.file_item("新規プロジェクト");
+    assert!(fixture.has_label(CONFIRM));
+    assert_eq!(fixture.volume(), 2.0);
+    assert_eq!(fixture.session().history_len(), 2);
+    assert!(fixture.session().can_undo());
+    assert!(fixture.session().can_redo());
+    fixture
+}
+
+#[test]
+fn g7_ctrl_z_does_nothing_while_the_confirmation_dialog_is_shown() {
+    let mut fixture = g7_confirmation_with_undo_and_redo_available("p-g7a");
+    let version = fixture.session().current_version_id();
+
+    fixture.harness.key_press_modifiers(CTRL, Key::Z);
+    fixture.harness.run();
+
+    assert!(fixture.has_label(CONFIRM));
+    assert_eq!(fixture.volume(), 2.0);
+    assert_eq!(fixture.session().history_len(), 2);
+    assert!(fixture.session().can_redo());
+    assert_eq!(fixture.session().current_version_id(), version);
+}
+
+#[test]
+fn g7_ctrl_y_does_nothing_while_the_confirmation_dialog_is_shown() {
+    let mut fixture = g7_confirmation_with_undo_and_redo_available("p-g7b");
+    let version = fixture.session().current_version_id();
+
+    fixture.harness.key_press_modifiers(CTRL, Key::Y);
+    fixture.harness.run();
+
+    assert!(fixture.has_label(CONFIRM));
+    assert_eq!(fixture.volume(), 2.0);
+    assert_eq!(fixture.session().history_len(), 2);
+    assert!(fixture.session().can_redo());
+    assert_eq!(fixture.session().current_version_id(), version);
 }
 
 // ---- U14〜U16: 保存の最中 ----
@@ -1241,6 +1314,17 @@ impl Fixture {
     pub(super) fn open_dir(&mut self, dir: &Path) {
         self.dialog.push_folder(Some(dir.to_path_buf()));
         self.file_item("プロジェクトを開く");
+        self.wait_jobs();
+        self.harness.run();
+    }
+
+    /// 一時フォルダの `source_name` (読み込み済みの音源) を 1 つ参照する別のプロジェクトを作り、ファイルの選択を
+    /// 通さずにセッションで開いて、差し替えが済むまで描画する。 ポインターのボタンを押したままでも差し替えられる
+    /// (メニューの操作は押す・離すを届けるため、押している操作の最中の差し替えには使えない)。
+    pub(super) fn replace_by_opening_a_project(&mut self, source_name: &str) {
+        let source = self.tmp.path().join(source_name);
+        let dir = make_project(self.tmp.path(), "replacement", &[&source], &[]);
+        assert!(self.session_mut().open_project(dir).is_some());
         self.wait_jobs();
         self.harness.run();
     }

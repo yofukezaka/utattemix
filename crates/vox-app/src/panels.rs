@@ -5,6 +5,9 @@
 //! トラック一覧は 120 px 以上 480 px 以下 (既定 200 px)、インスペクターは 200 px 以上 480 px 以下 (既定 280 px)。
 
 use eframe::egui::{self, Context, Order, Pos2, Rect};
+use vox_core::Session;
+
+use crate::edit_tool::{CancelKind, EditTool, ToolState};
 
 /// 「表示」メニューのチェック付きの項目に対応するパネル。 チェックを外すとパネルを隠す。
 pub struct PanelToggle {
@@ -56,6 +59,11 @@ pub fn handle_rect(panel: Rect, edge: Edge) -> Rect {
     }
 }
 
+/// 境界 `handle` の上の位置か。 境界を押したかどうかの当たり判定。
+pub fn handle_contains(handle: Option<Rect>, pos: Pos2) -> bool {
+    handle.is_some_and(|handle| handle.contains(pos))
+}
+
 /// 位置 `pos` の一番上の層が、画面の土台 (ほかのウィンドウやメニューが重なっていない) か。
 pub fn is_base_layer_at(ctx: &Context, pos: Pos2) -> bool {
     ctx.layer_id_at(pos)
@@ -104,7 +112,7 @@ impl ResizableWidth {
 
     /// 境界 `handle` の上で押したら、押した位置と幅を起点にしてドラッグを始める。
     pub fn press(&mut self, handle: Option<Rect>, pos: Pos2) {
-        if self.drag.is_none() && handle.is_some_and(|handle| handle.contains(pos)) {
+        if self.drag.is_none() && handle_contains(handle, pos) {
             self.drag = Some(Drag {
                 start_width: self.width,
                 start_x: pos.x,
@@ -135,5 +143,71 @@ impl ResizableWidth {
         if self.drag.is_some() || hovering {
             ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
+    }
+}
+
+/// パネルの境界のドラッグが触るもの。 幅と、境界をつかむ場所 (前のフレームで置いたもの)。
+pub struct PanelBorderEnv<'a> {
+    pub width: &'a mut ResizableWidth,
+    pub handle: Option<Rect>,
+}
+
+/// パネルの境界を押して幅を変える操作。 クリックとドラッグを分ける閾値を持たず (0)、少しでも動けば
+/// ドラッグとして、押した位置を起点に幅を変える。 トランザクションは使わない (幅はドキュメントに入れない)。
+pub struct PanelBorderTool;
+
+impl EditTool for PanelBorderTool {
+    type Env<'a> = PanelBorderEnv<'a>;
+
+    fn threshold(&self) -> f64 {
+        0.0
+    }
+
+    fn distance(&self, press: Pos2, now: Pos2) -> f64 {
+        (f64::from(now.x) - f64::from(press.x)).abs()
+    }
+
+    fn uses_transaction(&self) -> bool {
+        false
+    }
+
+    fn on_press(&mut self, _session: &mut Session, env: &mut PanelBorderEnv<'_>, press: Pos2) {
+        env.width.press(env.handle, press);
+    }
+
+    fn on_drag(
+        &mut self,
+        _session: &mut Session,
+        env: &mut PanelBorderEnv<'_>,
+        _press: Pos2,
+        now: Pos2,
+    ) {
+        env.width.move_to(now);
+    }
+
+    /// 動かさずに離した。 幅は変えない。
+    fn on_click(&mut self, _session: &mut Session, env: &mut PanelBorderEnv<'_>, _press: Pos2) {
+        env.width.release();
+    }
+
+    fn on_drag_end(
+        &mut self,
+        _session: &mut Session,
+        env: &mut PanelBorderEnv<'_>,
+        _press: Pos2,
+        _release: Pos2,
+    ) {
+        env.width.release();
+    }
+
+    /// 取り消した。 幅はその時点のまま、ドラッグを終える。
+    fn on_cancel(
+        &mut self,
+        _session: &mut Session,
+        env: &mut PanelBorderEnv<'_>,
+        _was: ToolState,
+        _kind: CancelKind,
+    ) {
+        env.width.release();
     }
 }

@@ -1585,6 +1585,57 @@ fn a22_the_proposal_is_modal_and_ignores_menus_and_shortcuts() {
     assert!(!fixture.has_button("×") && !fixture.has_button("✖"));
 }
 
+/// G7: 復旧の提案を出した状態。 履歴は「読み込み」「音量 2.0」の 2 件が元に戻せ、「音量 -6.0」がやり直せる
+/// (提案の表示中は受け付けないため、操作はセッションの API で行う)。
+fn g7_proposal_with_undo_and_redo_available(label: &str) -> (AutoFixture, PathBuf) {
+    let (mut fixture, folder) = a22_start(label);
+    let path = fixture.write_a();
+    fixture
+        .session_mut()
+        .start_load(TrackRole::CoverVocal, path);
+    fixture.wait_jobs();
+    fixture.set_volume(2.0);
+    fixture.set_volume(-6.0);
+    assert!(fixture.session_mut().undo());
+    fixture.harness.run();
+    assert!(fixture.proposal_shown());
+    assert_eq!(fixture.volume(), 2.0);
+    assert_eq!(fixture.history(), 2);
+    assert!(fixture.session().can_undo());
+    assert!(fixture.session().can_redo());
+    (fixture, folder)
+}
+
+#[test]
+fn g7_ctrl_z_does_nothing_while_the_proposal_is_shown() {
+    let (mut fixture, _folder) = g7_proposal_with_undo_and_redo_available("a-g7a");
+    let version = fixture.session().current_version_id();
+
+    fixture.harness.key_press_modifiers(CTRL, Key::Z);
+    fixture.harness.run();
+
+    assert!(fixture.proposal_shown());
+    assert_eq!(fixture.volume(), 2.0);
+    assert_eq!(fixture.history(), 2);
+    assert!(fixture.session().can_redo());
+    assert_eq!(fixture.session().current_version_id(), version);
+}
+
+#[test]
+fn g7_ctrl_y_does_nothing_while_the_proposal_is_shown() {
+    let (mut fixture, _folder) = g7_proposal_with_undo_and_redo_available("a-g7b");
+    let version = fixture.session().current_version_id();
+
+    fixture.harness.key_press_modifiers(CTRL, Key::Y);
+    fixture.harness.run();
+
+    assert!(fixture.proposal_shown());
+    assert_eq!(fixture.volume(), 2.0);
+    assert_eq!(fixture.history(), 2);
+    assert!(fixture.session().can_redo());
+    assert_eq!(fixture.session().current_version_id(), version);
+}
+
 #[test]
 fn a22_c_closing_the_window_leaves_the_leftover_undecided() {
     let (mut fixture, folder) = a22_start("a-a22c");
@@ -2270,4 +2321,70 @@ fn input_is_ignored_while_the_shutdown_waits_for_a_stopped_write() {
         AutoFixture::closes(&commands) || AutoFixture::closes(&fixture.commands_over(3)),
         "{commands:?}"
     );
+}
+
+/// G7: 終了の待ちの最中 (止めた書き込みを待っている間)。 保存済みのプロジェクトで音量 2.0 に変えた後、待ちの間に
+/// セッションの API で元に戻し、やり直せて、保存されていない変更がある状態にする (終了の待ちの間は、画面の操作で
+/// 編集も保存もできない)。 履歴は「読み込み」が元に戻せ、「音量 2.0」がやり直せる。
+fn g7_shutdown_wait_with_redo_and_unsaved_change(label: &str) -> (AutoFixture, Arc<StopHandle>) {
+    let fs = AutoFs::new();
+    let mut fixture = AutoFixture::start(label, Opts::new().fs(&fs));
+    fixture.load_a();
+    fixture.click_row(0);
+    fixture.set_volume(2.0);
+    fixture.save_as("p0");
+    let stop = fixture.guard(fs.stop(AOp::WriteFile, "history.bin.tmp"));
+    fixture.at(s(60));
+    stop.wait_arrived();
+    fixture.push_close();
+    fixture.harness.step();
+    assert!(
+        fixture
+            .last_commands()
+            .contains(&ViewportCommand::CancelClose)
+    );
+
+    assert!(fixture.session_mut().undo());
+    fixture.harness.run_steps(2);
+    assert_eq!(fixture.volume(), 0.0);
+    assert_eq!(fixture.history(), 1);
+    assert!(fixture.session().can_redo());
+    assert!(fixture.session().is_dirty());
+    assert!(!fixture.session().is_saving());
+    (fixture, stop)
+}
+
+#[test]
+fn g7_ctrl_y_does_nothing_while_the_shutdown_waits() {
+    let (mut fixture, stop) = g7_shutdown_wait_with_redo_and_unsaved_change("a-g7c");
+
+    fixture.harness.key_press_modifiers(CTRL, Key::Y);
+    fixture.harness.run_steps(2);
+
+    assert!(
+        fixture.session().autosave_in_flight(),
+        "キーを押したあとも、止めた書き込みを待つ終了の待ちにある"
+    );
+    assert_eq!(fixture.volume(), 0.0);
+    assert_eq!(fixture.history(), 1);
+    assert!(fixture.session().can_redo());
+    stop.release();
+}
+
+#[test]
+fn g7_ctrl_s_does_not_save_while_the_shutdown_waits() {
+    let (mut fixture, stop) = g7_shutdown_wait_with_redo_and_unsaved_change("a-g7d");
+
+    fixture.ctrl_s();
+    fixture.harness.run_steps(2);
+
+    assert!(
+        fixture.session().autosave_in_flight(),
+        "キーを押したあとも、止めた書き込みを待つ終了の待ちにある"
+    );
+    assert!(!fixture.session().is_saving());
+    assert!(fixture.session().is_dirty(), "保存が始まっていない");
+    // 保存用のダイアログは、準備で「名前を付けて保存」を選んだ 1 回だけ
+    assert_eq!(fixture.dialog.save_calls(), 1);
+    stop.release();
 }

@@ -16,6 +16,11 @@ use super::*;
 
 const NO_TRACK: &str = "トラックを選んでください";
 const OFFSET_SAMPLES: &str = "サンプル数";
+/// 音量のスライダーの、値が動く範囲の左端と右端の x (1400 px のウィンドウ)。
+const SLIDER_X0: f32 = 1127.0;
+const SLIDER_X1: f32 = 1265.0;
+/// 範囲の 0.5 の位置から 4 px 右の音量 (dB)。
+const SLIDER_FOUR_PX_DB: f64 = -25.087;
 
 impl Fixture {
     pub(super) fn inspector_rect(&self) -> egui::Rect {
@@ -322,6 +327,59 @@ fn u3_ctrl_shift_z_and_ctrl_shift_y_do_not_undo_or_redo() {
     assert!(fixture.track_at(0).mute);
 }
 
+#[test]
+fn g7_shift_z_and_z_alone_do_not_undo() {
+    let mut fixture = Fixture::new("i-g7a");
+    fixture.load_two();
+    fixture.click_row(0);
+    fixture.click_label_in_inspector("ミュート");
+    assert!(fixture.track_at(0).mute);
+    let history = fixture.history();
+
+    fixture.harness.key_press_modifiers(SHIFT, Key::Z);
+    fixture.harness.run();
+    assert!(fixture.track_at(0).mute, "Shift+Z では元に戻さない");
+    fixture.harness.key_press_modifiers(NONE, Key::Z);
+    fixture.harness.run();
+    assert!(fixture.track_at(0).mute, "Z だけでは元に戻さない");
+    assert_eq!(fixture.history(), history);
+
+    fixture.ctrl_z();
+    assert!(!fixture.track_at(0).mute, "Ctrl+Z は元に戻す");
+}
+
+#[test]
+fn g7_ctrl_y_in_a_focused_field_does_not_redo_the_document() {
+    let mut fixture = Fixture::new("i-g7b");
+    fixture.load_and_select("sine.wav", 44100, 100);
+    fixture.click_label_in_inspector("ミュート");
+    assert!(fixture.track_at(0).mute);
+    fixture.ctrl_z();
+    assert!(!fixture.track_at(0).mute);
+
+    fixture.focus_field("名前");
+    fixture.ctrl_y();
+    assert!(
+        !fixture.track_at(0).mute,
+        "入力欄にフォーカスがあるときの Ctrl+Y はドキュメントをやり直さない"
+    );
+    assert!(
+        !fixture.edit_item_disabled("やり直す"),
+        "やり直す履歴は残っている"
+    );
+}
+
+#[test]
+fn g8_the_edit_menu_shows_the_shortcut_texts() {
+    let mut fixture = Fixture::new("i-g8");
+    fixture.load_and_select("sine.wav", 44100, 100);
+    fixture.click_label_in_inspector("ミュート");
+    fixture.click_menu("編集");
+    let texts = fixture.painted_texts();
+    assert_eq!(texts.iter().filter(|text| *text == "Ctrl+Z").count(), 1);
+    assert_eq!(texts.iter().filter(|text| *text == "Ctrl+Y").count(), 1);
+}
+
 impl Fixture {
     fn click_label_in_inspector(&mut self, label: &str) {
         self.field(label).click();
@@ -383,6 +441,43 @@ fn u5_the_inspector_width_follows_the_border_drag_within_200_and_480() {
             &format!("{delta} px 動かした後の幅"),
         );
     }
+}
+
+#[test]
+fn the_inspector_border_has_no_threshold_zero_one_and_three_pixels() {
+    // (境界を左へ動かす量 px, 期待する幅 px)。 280 px の状態から。 境界は 4 px の閾値を持たない
+    let cases: [(f32, f64); 3] = [(0.0, 280.0), (1.0, 281.0), (3.0, 283.0)];
+    for (delta, expected) in cases {
+        let mut fixture = Fixture::new("i-border-threshold");
+        let from = must(fixture.app().layout().inspector_handle, "inspector_handle").center();
+        fixture.drag(from, from - vec2(delta, 0.0));
+        assert_close(
+            fixture.app().inspector_width(),
+            expected,
+            &format!("{delta} px 動かした後の幅"),
+        );
+    }
+}
+
+#[test]
+fn losing_the_window_focus_ends_an_inspector_border_drag_at_the_current_width() {
+    let mut fixture = Fixture::new("i-border-focus");
+    let from = must(fixture.app().layout().inspector_handle, "inspector_handle").center();
+    fixture.harness.hover_at(from);
+    fixture.harness.drag_at(from);
+    fixture.harness.run();
+    fixture.hover(from - vec2(30.0, 0.0));
+    assert_close(fixture.app().inspector_width(), 310.0, "動かした幅");
+
+    fixture.harness.event(egui::Event::WindowFocused(false));
+    fixture.harness.run();
+    assert_close(fixture.app().inspector_width(), 310.0, "その時点の幅のまま");
+
+    fixture.hover(from - vec2(80.0, 0.0));
+    assert_close(fixture.app().inspector_width(), 310.0, "動きは幅を変えない");
+    fixture.harness.drop_at(from - vec2(80.0, 0.0));
+    fixture.harness.run();
+    assert_close(fixture.app().inspector_width(), 310.0, "離しは幅を変えない");
 }
 
 // ---- U6: トラックの削除 ----
@@ -756,6 +851,80 @@ fn h5_dragging_the_volume_slider_is_one_history_and_follows_the_pointer() {
 }
 
 #[test]
+fn a_slider_press_with_three_pixels_is_a_click_and_with_four_pixels_is_a_drag() {
+    let mut fixture = Fixture::new("i-slider-threshold");
+    fixture.load_and_select("sine.wav", 44100, 100);
+    let history = fixture.history();
+    let (x0, x1) = fixture.app().volume_slider_range();
+    assert_eq!((x0, x1), (SLIDER_X0, SLIDER_X1), "スライダーの範囲");
+    let start = fixture.volume_slider_at(0.5);
+
+    // 3 px: クリック。 押した位置の値 (-27 dB) の 1 つの履歴
+    fixture.drag(start, start + vec2(3.0, 0.0));
+    assert!((fixture.track_at(0).volume_db - -27.0).abs() <= 0.01);
+    assert_eq!(fixture.history(), history + 1);
+    assert!(!fixture.session().in_transaction());
+
+    // 4 px: ドラッグ。 離した位置の値の 1 つの履歴
+    fixture.drag(start, start + vec2(4.0, 0.0));
+    assert!((fixture.track_at(0).volume_db - SLIDER_FOUR_PX_DB).abs() <= 0.01);
+    assert_eq!(fixture.history(), history + 2);
+    assert!(!fixture.session().in_transaction());
+}
+
+#[test]
+fn losing_the_window_focus_before_a_slider_becomes_a_drag_applies_nothing() {
+    let mut fixture = Fixture::new("i-slider-focus-early");
+    fixture.load_and_select("sine.wav", 44100, 100);
+    let history = fixture.history();
+    let start = fixture.volume_slider_at(0.5);
+    fixture.harness.hover_at(start);
+    fixture.harness.drag_at(start);
+    fixture.harness.run();
+    fixture.hover(start + vec2(3.0, 0.0));
+
+    fixture.harness.event(egui::Event::WindowFocused(false));
+    fixture.harness.run();
+    assert!(!fixture.session().in_transaction());
+
+    // そのあとの動きと離すイベントは、何も変えない
+    fixture.hover(start + vec2(20.0, 0.0));
+    fixture.harness.drop_at(start + vec2(20.0, 0.0));
+    fixture.harness.run();
+    assert_eq!(fixture.track_at(0).volume_db, 0.0);
+    assert_eq!(fixture.history(), history);
+    assert!(!fixture.session().in_transaction());
+}
+
+#[test]
+fn a_slider_drag_tries_to_begin_only_once() {
+    let mut fixture = Fixture::new("i-slider-once");
+    fixture.load_and_select("sine.wav", 44100, 100);
+    let history = fixture.history();
+    let start = fixture.volume_slider_at(volume_ratio(0.0));
+    fixture.harness.hover_at(start);
+    fixture.harness.drag_at(start);
+    fixture.harness.run();
+    // 押したまま、Ctrl+Z でトラックの追加が取り消される。 そのあとの最初の動きで、始められずに終わる
+    fixture.ctrl_z();
+    assert_eq!(fixture.track_count(), 0);
+    fixture.hover(start + vec2(8.0, 0.0));
+    assert!(!fixture.session().in_transaction());
+
+    // Ctrl+Y でトラックが戻っても、始め直さない
+    fixture.ctrl_y();
+    assert_eq!(fixture.track_count(), 1);
+    assert_eq!(fixture.history(), history);
+    fixture.hover(start + vec2(18.0, 0.0));
+    assert!(!fixture.session().in_transaction());
+    fixture.harness.drop_at(start + vec2(18.0, 0.0));
+    fixture.harness.run();
+    assert!(!fixture.session().in_transaction());
+    assert_eq!(fixture.track_at(0).volume_db, 0.0);
+    assert_eq!(fixture.history(), history);
+}
+
+#[test]
 fn losing_the_window_focus_commits_a_slider_drag() {
     let mut fixture = Fixture::new("i-focus-slider");
     fixture.load_and_select("sine.wav", 44100, 100);
@@ -775,6 +944,99 @@ fn losing_the_window_focus_commits_a_slider_drag() {
     assert!(!fixture.session().in_transaction());
     assert_eq!(fixture.history(), history + 1);
     assert!((fixture.track_at(0).volume_db - -15.0).abs() <= 0.5);
+}
+
+/// 音量のスライダーを範囲の左端で押し、範囲の 0.25 の位置 (-43.5 dB) まで動かして離さない。
+/// そこから離さずに、範囲の 0.75 の位置 (-10.5 dB) を押し直して、その位置を返す。
+fn press_the_volume_slider_again_during_a_drag(fixture: &mut Fixture) -> Pos2 {
+    let start = fixture.volume_slider_at(0.0);
+    fixture.harness.hover_at(start);
+    fixture.harness.drag_at(start);
+    fixture.harness.run();
+    let moved = fixture.volume_slider_at(0.25);
+    fixture.harness.hover_at(moved);
+    fixture.harness.run();
+    assert!(fixture.session().in_transaction(), "ドラッグの最中");
+    assert!((fixture.track_at(0).volume_db - -43.5).abs() <= 0.01);
+
+    // 離す出来事なしに、動きを挟まずに押すイベントだけを届ける
+    let again = fixture.volume_slider_at(0.75);
+    fixture.frame_with(vec![primary_button(again, true)]);
+    fixture.harness.run();
+    again
+}
+
+#[test]
+fn pressing_the_slider_again_during_a_drag_commits_the_drag_and_the_release_is_a_click() {
+    let mut fixture = Fixture::new("i-slider-repress-click");
+    fixture.load_and_select("sine.wav", 44100, 100);
+    let history = fixture.history();
+    let again = press_the_volume_slider_again_during_a_drag(&mut fixture);
+
+    // 前のドラッグは、その時点の値 (-43.5 dB) で 1 つの履歴になる
+    assert!(!fixture.session().in_transaction());
+    assert!((fixture.track_at(0).volume_db - -43.5).abs() <= 0.01);
+    assert_eq!(fixture.history(), history + 1);
+
+    // 動かさずに離すと、新しい押しのクリック。 押した位置の値 (-10.5 dB) の 1 つの履歴
+    fixture.harness.drop_at(again);
+    fixture.harness.run();
+    assert!(!fixture.session().in_transaction());
+    assert!((fixture.track_at(0).volume_db - -10.5).abs() <= 0.01);
+    assert_eq!(fixture.history(), history + 2);
+}
+
+#[test]
+fn pressing_the_slider_again_during_a_drag_commits_the_drag_and_the_next_drag_is_a_new_one() {
+    let mut fixture = Fixture::new("i-slider-repress-drag");
+    fixture.load_and_select("sine.wav", 44100, 100);
+    let history = fixture.history();
+    let again = press_the_volume_slider_again_during_a_drag(&mut fixture);
+    assert!(!fixture.session().in_transaction());
+    assert_eq!(fixture.history(), history + 1);
+
+    // 20 px 動かして離すと、新しい押しのドラッグ。 離した位置の値 (-0.9348 dB) の 1 つの履歴
+    let released = again + vec2(20.0, 0.0);
+    fixture.harness.hover_at(released);
+    fixture.harness.run();
+    assert!(fixture.session().in_transaction(), "新しいドラッグの最中");
+    fixture.harness.drop_at(released);
+    fixture.harness.run();
+    assert!(!fixture.session().in_transaction());
+    assert!((fixture.track_at(0).volume_db - -0.9348).abs() <= 0.01);
+    assert_eq!(fixture.history(), history + 2);
+}
+
+#[test]
+fn a_slider_drag_does_nothing_if_the_track_is_gone_before_the_first_move() {
+    let mut fixture = Fixture::new("i-slider-gone");
+    fixture.load_and_select("sine.wav", 44100, 100);
+    assert_eq!(fixture.track_count(), 1);
+    let history = fixture.history();
+    // 音量のスライダーを押したまま、Ctrl+Z でトラックの追加が取り消される
+    let start = fixture.volume_slider_at(volume_ratio(0.0));
+    fixture.harness.hover_at(start);
+    fixture.harness.drag_at(start);
+    fixture.harness.run();
+    fixture.ctrl_z();
+    assert_eq!(fixture.track_count(), 0);
+    assert_eq!(fixture.history(), history - 1);
+
+    let moved = start + egui::vec2(8.0, 0.0);
+    fixture.harness.hover_at(moved);
+    fixture.harness.run();
+    assert!(
+        !fixture.session().in_transaction(),
+        "ないトラックのドラッグは始まらない"
+    );
+    fixture.harness.drop_at(moved);
+    fixture.harness.run();
+    assert!(!fixture.session().in_transaction());
+    assert_eq!(fixture.history(), history - 1);
+
+    fixture.ctrl_y();
+    assert_eq!(fixture.track_count(), 1, "Redo が効く");
+    assert_eq!(fixture.history(), history);
 }
 
 // ---- H6: 名前 ----
@@ -925,7 +1187,7 @@ fn h12_a_load_waits_for_the_transaction_and_undo_does_nothing_in_the_meantime() 
     fixture.stop(1).wait_arrived();
     fixture.click_row(0);
     let track = fixture.track_id(0);
-    assert!(fixture.session_mut().begin_transaction(track));
+    assert!(fixture.session_mut().begin_transaction());
     fixture
         .session_mut()
         .update_transaction(Command::SetVolume { track, db: -6.0 });
@@ -1128,7 +1390,7 @@ fn closing_the_window_commits_the_typed_text_and_the_transaction() {
     fixture.load_and_select("sine.wav", 44100, 100);
     let track = fixture.track_id(0);
     let history = fixture.history();
-    assert!(fixture.session_mut().begin_transaction(track));
+    assert!(fixture.session_mut().begin_transaction());
     fixture
         .session_mut()
         .update_transaction(Command::SetVolume { track, db: -6.0 });
@@ -1148,6 +1410,120 @@ fn closing_the_window_commits_the_typed_text_and_the_transaction() {
     assert_eq!(fixture.track_at(0).volume_db, -6.0);
     assert_eq!(fixture.track_at(0).name, "zz");
     assert_eq!(fixture.history(), history + 2);
+}
+
+#[test]
+fn closing_the_window_commits_a_slider_drag_and_ends_the_press() {
+    let mut fixture = Fixture::new("i-close-slider");
+    fixture.load_and_select("sine.wav", 44100, 100);
+    let history = fixture.history();
+    let start = fixture.volume_slider_at(volume_ratio(0.0));
+    fixture.harness.hover_at(start);
+    fixture.harness.drag_at(start);
+    fixture.harness.run();
+    let moved = fixture.volume_slider_at(volume_ratio(-15.0));
+    fixture.harness.hover_at(moved);
+    fixture.harness.run();
+    assert!(fixture.session().in_transaction(), "ドラッグの最中");
+
+    // ボタンを押したまま、ウィンドウを閉じる要求が届く
+    fixture.request_close();
+    assert!(!fixture.session().in_transaction());
+    assert_eq!(fixture.history(), history + 1);
+    let committed = fixture.track_at(0).volume_db;
+    assert!(
+        (committed - -15.0).abs() <= 0.5,
+        "その時点の値: {committed}"
+    );
+
+    // 押したまま動かしても、離しても、値を変えず履歴を積まない
+    let later = fixture.volume_slider_at(volume_ratio(-3.0));
+    fixture.harness.hover_at(later);
+    fixture.harness.run();
+    assert!(!fixture.session().in_transaction());
+    fixture.harness.drop_at(later);
+    fixture.harness.run();
+    assert!(!fixture.session().in_transaction());
+    assert_eq!(fixture.track_at(0).volume_db, committed);
+    assert_eq!(fixture.history(), history + 1);
+}
+
+#[test]
+fn closing_the_window_before_a_slider_becomes_a_drag_applies_nothing() {
+    let mut fixture = Fixture::new("i-close-slider-early");
+    fixture.load_and_select("sine.wav", 44100, 100);
+    let history = fixture.history();
+    let start = fixture.volume_slider_at(0.5);
+    fixture.harness.hover_at(start);
+    fixture.harness.drag_at(start);
+    fixture.harness.run();
+    fixture.hover(start + vec2(3.0, 0.0));
+    fixture.request_close();
+
+    // 押したまま 20 px 動かして離しても、クリックにもドラッグにもならない
+    fixture.hover(start + vec2(20.0, 0.0));
+    assert!(!fixture.session().in_transaction());
+    fixture.harness.drop_at(start + vec2(20.0, 0.0));
+    fixture.harness.run();
+    assert_eq!(fixture.track_at(0).volume_db, 0.0);
+    assert_eq!(fixture.history(), history);
+    assert!(!fixture.session().in_transaction());
+}
+
+// ---- ドキュメントの差し替え ----
+
+#[test]
+fn replacing_the_document_during_a_slider_drag_discards_it_and_leaves_the_new_document_alone() {
+    let mut fixture = Fixture::new("i-replace-slider-drag");
+    fixture.load_and_select("sine.wav", 44100, 100);
+    let start = fixture.volume_slider_at(volume_ratio(0.0));
+    fixture.harness.hover_at(start);
+    fixture.harness.drag_at(start);
+    fixture.harness.run();
+    let moved = fixture.volume_slider_at(volume_ratio(-15.0));
+    fixture.harness.hover_at(moved);
+    fixture.harness.run();
+    assert!(fixture.session().in_transaction(), "ドラッグの最中");
+
+    fixture.replace_by_opening_a_project("sine.wav");
+    assert!(!fixture.session().in_transaction());
+    assert_eq!(fixture.track_at(0).volume_db, 0.0, "新しいドキュメントの値");
+    let history = fixture.history();
+
+    // 押したまま動かしても、離しても、新しいドキュメントを変えない
+    let later = moved + vec2(30.0, 0.0);
+    fixture.harness.hover_at(later);
+    fixture.harness.run();
+    assert!(!fixture.session().in_transaction());
+    fixture.harness.drop_at(later);
+    fixture.harness.run();
+    assert!(!fixture.session().in_transaction());
+    assert_eq!(fixture.track_at(0).volume_db, 0.0);
+    assert_eq!(fixture.history(), history);
+}
+
+#[test]
+fn replacing_the_document_before_a_slider_becomes_a_drag_leaves_the_new_document_alone() {
+    let mut fixture = Fixture::new("i-replace-slider-press");
+    fixture.load_and_select("sine.wav", 44100, 100);
+    let start = fixture.volume_slider_at(0.5);
+    fixture.harness.hover_at(start);
+    fixture.harness.drag_at(start);
+    fixture.harness.run();
+    fixture.hover(start + vec2(3.0, 0.0));
+    assert!(!fixture.session().in_transaction());
+
+    fixture.replace_by_opening_a_project("sine.wav");
+    let history = fixture.history();
+
+    // 同じ識別子のトラックが新しいドキュメントにあっても、動かしてドラッグを始めない
+    fixture.hover(start + vec2(20.0, 0.0));
+    assert!(!fixture.session().in_transaction());
+    fixture.harness.drop_at(start + vec2(20.0, 0.0));
+    fixture.harness.run();
+    assert!(!fixture.session().in_transaction());
+    assert_eq!(fixture.track_at(0).volume_db, 0.0);
+    assert_eq!(fixture.history(), history);
 }
 
 // ---- f003 の U10 (受け入れ条件 5): 本 feature で加えたメニュー項目とパネルを含む状態 ----

@@ -2011,7 +2011,7 @@ fn p6_a_volume_drag_transaction_keeps_the_resampler_and_the_sound() {
     let before = pushed(&rig);
     let mut left = Vec::new();
 
-    assert!(rig.session.begin_transaction(track));
+    assert!(rig.session.begin_transaction());
     for n in 0..20 {
         let db = if n % 2 == 0 { 0.0 } else { -0.5 };
         rig.session
@@ -2034,7 +2034,7 @@ fn p6_a_transaction_update_applies_from_the_next_callback() {
     rig.session.play();
     rig.read(256);
 
-    assert!(rig.session.begin_transaction(track));
+    assert!(rig.session.begin_transaction());
     rig.session
         .update_transaction(Command::SetMute { track, on: true });
     let (left, _) = rig.read_stereo(256);
@@ -2046,7 +2046,7 @@ fn p6_a_transaction_update_applies_from_the_next_callback() {
 
     // 破棄すると、仮の版の前の音に戻る
     assert!(rig.session.undo());
-    assert!(rig.session.begin_transaction(track));
+    assert!(rig.session.begin_transaction());
     rig.session
         .update_transaction(Command::SetMute { track, on: true });
     assert_eq!(rig.read(256), vec![0.0; 256]);
@@ -2321,7 +2321,7 @@ fn o6_the_project_length_follows_the_draft_of_a_transaction() {
     let mut rig = Rig::new();
     let a = rig.load(TrackRole::CoverVocal, 48000, &constant(0.5));
 
-    assert!(rig.session.begin_transaction(a));
+    assert!(rig.session.begin_transaction());
     rig.session.update_transaction(Command::SetOffset {
         track: a,
         samples: FrameOffset(48000),
@@ -2420,7 +2420,7 @@ fn input_versions_are_new_for_every_update_of_an_offset_transaction() {
         samples: FrameOffset(samples),
     };
 
-    assert!(rig.session.begin_transaction(a));
+    assert!(rig.session.begin_transaction());
     rig.session.update_transaction(offset(10));
     assert_eq!(input_versions(&rig), vec![(1, 2)]);
     rig.session.update_transaction(offset(20));
@@ -2436,7 +2436,7 @@ fn input_versions_are_new_for_every_update_of_an_offset_transaction() {
     assert_eq!(input_versions(&rig), vec![(1, 3)]);
 
     // 破棄で見える版が戻れば、戻った開始位置補正に新しい番号を振る
-    assert!(rig.session.begin_transaction(a));
+    assert!(rig.session.begin_transaction());
     rig.session.update_transaction(offset(30));
     assert_eq!(input_versions(&rig), vec![(1, 4)]);
     rig.session.discard_transaction();

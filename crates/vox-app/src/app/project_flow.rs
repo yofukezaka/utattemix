@@ -8,13 +8,12 @@ use eframe::egui::{self, ViewportCommand};
 use vox_core::{PanelVisibility, SessionEvent, SourceHash, ViewSettings};
 
 use super::VoxApp;
-use crate::confirm_dialog::{self, OverwriteChoice, UnsavedChoice};
+use crate::edit_tool::{self, CancelKind};
 use crate::messages::{
     autosave_status_message, open_failure_message, relink_hash_mismatch_message,
     relink_unreadable_message, save_error_message,
 };
 use crate::project_menu::FileAction;
-use crate::recovery_dialog::{self, RecoveryChoice};
 use crate::status::ProjectStatus;
 
 /// プロジェクトの名前を持たない (一度も保存していない) ときの名前。
@@ -34,8 +33,8 @@ pub(super) enum Operation {
 /// 始めた保存の要求。 上書きの確認の後に同じ要求をもう一度出せるよう、保存先と、保存を始めた時点の表示設定を持つ。
 #[derive(Debug, Clone)]
 pub(super) struct SaveRequest {
-    dir: PathBuf,
-    view: ViewSettings,
+    pub(super) dir: PathBuf,
+    pub(super) view: ViewSettings,
     /// 保存が成功したら続ける元の操作 (未保存の変更の確認で「保存する」を選んだとき)。
     then: Option<Operation>,
 }
@@ -61,11 +60,11 @@ pub(super) struct Flow {
     /// このフレームは閉じる途中 (閉じる操作を通した、または自動保存の書き込みを待っている)。 新しいジョブを始めない。
     pub(super) closing: bool,
     /// 未保存の変更の確認を出している、元の操作。
-    confirm: Option<Operation>,
+    pub(super) confirm: Option<Operation>,
     /// 上書きの確認を出している、保存先。
-    overwrite: Option<PathBuf>,
+    pub(super) overwrite: Option<PathBuf>,
     /// 実行中 (または上書きの確認の待ち) の保存の要求。
-    save: Option<SaveRequest>,
+    pub(super) save: Option<SaveRequest>,
     /// 保存の最中にウィンドウを閉じる操作があった (保存が終わってから進める)。
     close_waiting: bool,
     /// 閉じる操作を進めると決め、`Close` を送った (届き直す閉じる要求をそのまま受け入れる)。
@@ -156,14 +155,15 @@ impl VoxApp {
     }
 
     /// ドキュメントを差し替えたあとの UI 状態の初期化。 同じ `TrackId` が別のトラックを指しうるため、選択、範囲選択、
-    /// インスペクターの未確定の入力とスライダーの操作、レーンのドラッグ、縦スクロールを引き継がない。
+    /// インスペクターの未確定の入力、押している操作 (スライダー、レーン、パネルの境界など)、縦スクロールを引き継がない。
     fn reset_for_replacement(&mut self, ctx: &egui::Context, view: ViewSettings) {
         self.selected_track = None;
-        self.inspector.discard_all();
-        self.lane_drag = None;
+        self.inspector.discard_edit();
         self.timeline.selection = None;
-        self.timeline.cancel_press();
-        self.timeline.vertical_scroll = 0.0;
+        // 押している操作は、確定せずに終える (vox-core は差し替えでトランザクションを捨てている)。
+        // 境界の幅は、次の `apply_view` が表示設定の値にする
+        self.cancel_tools(CancelKind::Discard);
+        self.timeline.lane_axis.vertical_scroll = 0.0;
         self.apply_view(view);
         ctx.memory_mut(|memory| {
             if let Some(id) = memory.focused() {
@@ -182,9 +182,8 @@ impl VoxApp {
         }
         // 未確定の入力を確定し、トランザクションを commit する (未保存の変更かどうかは、その後に決める)
         self.commit_pending_input();
-        self.finish_lane_drag();
-        self.session.commit_transaction();
-        self.inspector.release_all();
+        self.cancel_tools(CancelKind::Commit);
+        edit_tool::commit_open_transaction(&mut self.session);
         match self.flow.shutdown {
             Shutdown::Done => return true,
             Shutdown::Waiting => {
@@ -322,7 +321,7 @@ impl VoxApp {
     }
 
     /// 開くジョブの差し替えを保留するか。 確認のダイアログの表示中と、閉じる操作を続けるための保存の最中は保留する。
-    fn sync_hold(&mut self) {
+    pub(super) fn sync_hold(&mut self) {
         let hold = self.confirm_open()
             || self
                 .flow
@@ -378,7 +377,7 @@ impl VoxApp {
     }
 
     /// 確認を済ませた元の操作を実行する。
-    fn perform(&mut self, operation: Operation, env: Env<'_>) {
+    pub(super) fn perform(&mut self, operation: Operation, env: Env<'_>) {
         match operation {
             Operation::Close => {
                 // 保留した差し替えは適用せずに捨て、閉じる操作を進める
@@ -406,7 +405,7 @@ impl VoxApp {
     }
 
     /// 保存用のダイアログで保存先を決めて保存を始める。 キャンセルしたら何もしない (`then` の元の操作もやめる)。
-    fn save_to_chosen_folder(&mut self, then: Option<Operation>, env: Env<'_>) {
+    pub(super) fn save_to_chosen_folder(&mut self, then: Option<Operation>, env: Env<'_>) {
         let picked = match env.frame {
             Some(frame) => self.dialog.pick_save_project_modal(frame),
             None => self.dialog.pick_save_project(),
@@ -417,7 +416,7 @@ impl VoxApp {
     }
 
     /// 今の表示設定を写し取って、保存を始める。 始められなければ (保存の最中) `false`。
-    fn start_save(&mut self, dir: PathBuf, then: Option<Operation>) -> bool {
+    pub(super) fn start_save(&mut self, dir: PathBuf, then: Option<Operation>) -> bool {
         let view = self.view_settings();
         let base_dir = std::env::current_dir().unwrap_or_default();
         let started = self
@@ -428,57 +427,6 @@ impl VoxApp {
         }
         self.sync_hold();
         started
-    }
-
-    /// 開いている確認のダイアログを描き、選ばれた操作を実行する。
-    pub(super) fn show_modals(&mut self, env: Env<'_>) {
-        if let Some(operation) = self.flow.confirm {
-            let Some(choice) = confirm_dialog::unsaved_changes(env.ctx) else {
-                return;
-            };
-            self.flow.confirm = None;
-            match choice {
-                UnsavedChoice::Save => {
-                    self.commit_pending_input();
-                    match self.session.project_path().map(PathBuf::from) {
-                        Some(dir) => {
-                            self.start_save(dir, Some(operation));
-                        }
-                        None => self.save_to_chosen_folder(Some(operation), env),
-                    }
-                }
-                UnsavedChoice::Discard => self.perform(operation, env),
-                UnsavedChoice::Cancel => {}
-            }
-            self.sync_hold();
-        } else if let Some(path) = self.flow.overwrite.clone() {
-            let Some(choice) = confirm_dialog::overwrite(env.ctx, &path) else {
-                return;
-            };
-            self.flow.overwrite = None;
-            match (choice, self.flow.save.clone()) {
-                (OverwriteChoice::Overwrite, Some(request)) => {
-                    let base_dir = std::env::current_dir().unwrap_or_default();
-                    // 保存を始めた時点の表示設定のまま、上書きの確認をつけて保存し直す
-                    self.session
-                        .save_project(request.dir, request.view, base_dir, true);
-                }
-                // 「キャンセル」は保存をやめる (元の操作もやめる)
-                _ => self.flow.save = None,
-            }
-            self.sync_hold();
-        } else if !self.shutting_down()
-            && let Some(leftover) = self.session.pending_leftover()
-        {
-            let offset = self.local_offset.offset_seconds();
-            match recovery_dialog::show(env.ctx, &leftover, offset) {
-                Some(RecoveryChoice::Recover) => {
-                    self.session.recover(&leftover);
-                }
-                Some(RecoveryChoice::Discard) => self.session.discard_leftover(&leftover),
-                None => {}
-            }
-        }
     }
 
     /// インスペクターの「再リンク」が押されていれば、ファイルを選ばせて再リンクのジョブを始める。

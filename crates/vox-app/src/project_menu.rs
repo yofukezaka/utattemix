@@ -2,6 +2,8 @@
 
 use eframe::egui;
 
+use crate::shortcut_table::{ShortcutAction, ShortcutTable};
+
 /// 「ファイル」メニューのプロジェクトの操作。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileAction {
@@ -26,7 +28,7 @@ pub fn items(ui: &mut egui::Ui, state: MenuState) -> Option<FileAction> {
         ("プロジェクトを開く", None, !busy_replace, FileAction::Open),
         (
             "プロジェクトを保存",
-            Some("Ctrl+S"),
+            Some(ShortcutTable::menu_text(ShortcutAction::SaveProject)),
             !state.saving,
             FileAction::Save,
         ),

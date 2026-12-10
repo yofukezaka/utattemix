@@ -66,7 +66,7 @@ pub enum Command {
 }
 
 impl Command {
-    /// 設定を変えるコマンドの対象のトラック。 トラックの追加と削除は `None` (トランザクションの対象にならない)。
+    /// 設定を変えるコマンドの対象のトラック。 トラックの追加と削除は `None` (トランザクションが受けない)。
     pub(crate) fn setting_target(&self) -> Option<TrackId> {
         match self {
             Command::AddTrack { .. } | Command::RemoveTrack { .. } => None,

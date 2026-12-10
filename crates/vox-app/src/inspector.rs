@@ -11,7 +11,8 @@ use vox_core::{
     VOLUME_DB_MAX, VOLUME_DB_MIN,
 };
 
-use crate::interaction::{DragTracker, Gesture};
+use crate::edit_tool::{CancelKind, EditTool, ToolEvent, ToolMachine};
+use crate::interaction::DRAG_THRESHOLD_PX;
 use crate::messages::NO_TRACK_SELECTED;
 use crate::number_input::{
     clamp_to_samples, format_millis, format_pan, format_volume, millis_to_samples_clamped,
@@ -195,25 +196,97 @@ struct FieldEdit {
     text: String,
 }
 
-/// 押したスライダーの操作。 クリックとドラッグは `DragTracker` で分ける。
-#[derive(Debug, Clone, Copy)]
-struct SliderGesture {
+/// スライダーを押す操作。 クリックは押した x の値にする 1 つのコマンド、水平に 4 px 以上動かしたドラッグは、
+/// トランザクションで動くたびに値を仮の版に反映する。 押すスライダーは、押す前に `arm` で渡す。
+pub struct SliderTool {
     kind: SliderKind,
     track: TrackId,
-    tracker: DragTracker,
     x0: f32,
     x1: f32,
-    /// トランザクションを始めようとしたか (始められなかったときに、動くたびに始め直さない)。
+    /// ドラッグを始めようとしたか (始められなかったときに、動くたびに始め直さない)。
     tried: bool,
-    /// トランザクションを始めたか。
-    began: bool,
+}
+
+impl SliderTool {
+    fn new() -> Self {
+        Self {
+            kind: SliderKind::Volume,
+            track: TrackId(0),
+            x0: 0.0,
+            x1: 0.0,
+            tried: false,
+        }
+    }
+
+    /// 次に押すスライダーを渡す (`Press` を渡す前に呼ぶ)。
+    fn arm(&mut self, kind: SliderKind, track: TrackId, x0: f32, x1: f32) {
+        self.kind = kind;
+        self.track = track;
+        self.x0 = x0;
+        self.x1 = x1;
+        self.tried = false;
+    }
+
+    /// x の値を表すコマンド。
+    fn command_at(&self, x: f32) -> Command {
+        self.kind.command(self.track, x, self.x0, self.x1)
+    }
+}
+
+impl EditTool for SliderTool {
+    type Env<'a> = ();
+
+    fn threshold(&self) -> f64 {
+        DRAG_THRESHOLD_PX
+    }
+
+    /// スライダーは、画面上の x (絶対位置) の差だけで測る。
+    fn distance(&self, press: Pos2, now: Pos2) -> f64 {
+        (f64::from(now.x) - f64::from(press.x)).abs()
+    }
+
+    fn uses_transaction(&self) -> bool {
+        true
+    }
+
+    /// 始めるのは 1 回だけ試す。 押してから動くまでに対象のトラックが消えていたら (Ctrl+Z など)、始めない。
+    /// 始められなかったら、そのあとの動きでも始め直さない。
+    fn can_begin(&mut self, session: &Session, _env: &()) -> bool {
+        if self.tried {
+            return false;
+        }
+        self.tried = true;
+        session
+            .document()
+            .tracks()
+            .iter()
+            .any(|track| track.id == self.track)
+    }
+
+    /// ドラッグ中の x の値を、トランザクションの仮の版に反映する。
+    fn on_drag(&mut self, session: &mut Session, _env: &mut (), _press: Pos2, now: Pos2) {
+        session.update_transaction(self.command_at(now.x));
+    }
+
+    /// クリックは、押した x の値にする 1 つのコマンド。
+    fn on_click(&mut self, session: &mut Session, _env: &mut (), press: Pos2) {
+        session.apply(self.command_at(press.x));
+    }
 }
 
 /// インスペクターの UI 状態 (ドキュメントに入れない)。
-#[derive(Debug, Default)]
 pub struct InspectorState {
     edit: Option<FieldEdit>,
-    slider: Option<SliderGesture>,
+    slider: ToolMachine<SliderTool>,
+}
+
+impl Default for InspectorState {
+    fn default() -> Self {
+        Self {
+            edit: None,
+            slider: ToolMachine::new(SliderTool::new()),
+        }
+    }
 }
 
 /// 直近の描画で置いた 2 つのスライダー。
@@ -248,28 +321,21 @@ impl InspectorState {
         }
     }
 
-    /// 押している最中のスライダーの操作を捨てる (トランザクションの commit は呼び出し側が行う)。
-    pub fn release_all(&mut self) {
-        self.slider = None;
-    }
-
-    /// 入力中の欄とスライダーの操作を、コマンドにせずにすべて捨てる (ドキュメントの差し替えのとき)。
-    pub fn discard_all(&mut self) {
+    /// 入力中の欄を、コマンドにせずに捨てる (ドキュメントの差し替えのとき)。
+    pub fn discard_edit(&mut self) {
         self.edit = None;
-        self.slider = None;
     }
 
-    /// 離すイベントが来ないままスライダーのドラッグが終わったとき (ウィンドウがフォーカスを失った場合など)、
-    /// 始めていたトランザクションを今の値で確定する。 クリックかどうかの判定中なら、何もせず捨てる。
-    pub fn finish_drag(&mut self, session: &mut Session) {
-        if let Some(gesture) = self.slider.take()
-            && gesture.began
-        {
-            session.commit_transaction();
-        }
+    /// 押している最中のスライダーの操作を取り消す (押していなければ何も起こらない)。 `Commit` はドラッグを
+    /// その時点の値で確定し (離すイベントが来ないままドラッグが終わったとき、ウィンドウを閉じるとき)、
+    /// `Discard` は確定せずに捨てる (ドキュメントの差し替えのとき)。
+    pub fn cancel_slider(&mut self, session: &mut Session, kind: CancelKind) {
+        self.slider
+            .handle(session, &mut (), ToolEvent::Cancel(kind));
     }
 
     /// スライダーの上で押した。 押したスライダーがあればその識別子 (フォーカスを渡す先) を返す。
+    /// 残っている前の押しは、新しい押しで置き換える (その時点の値で確定する)。
     pub fn press(
         &mut self,
         pos: Pos2,
@@ -290,65 +356,24 @@ impl InspectorState {
         });
         let (kind, slider) = hit?;
         self.commit_pending(session);
-        let mut tracker = DragTracker::new();
-        tracker.press(f64::from(pos.x));
-        self.slider = Some(SliderGesture {
-            kind,
-            track,
-            tracker,
-            x0: slider.x0,
-            x1: slider.x1,
-            tried: false,
-            began: false,
-        });
+        self.cancel_slider(session, CancelKind::Commit);
+        self.slider
+            .tool_mut()
+            .arm(kind, track, slider.x0, slider.x1);
+        self.slider.handle(session, &mut (), ToolEvent::Press(pos));
         Some(slider.id)
     }
 
     /// 押したまま動いた。 4 px 以上動いたらドラッグとして、トランザクションを始めて値を仮の版に反映する。
-    pub fn move_to(&mut self, x: f32, session: &mut Session) {
-        let Some(gesture) = &mut self.slider else {
-            return;
-        };
-        gesture.tracker.move_to(f64::from(x));
-        if gesture.tracker.is_dragging() {
-            gesture.follow(x, session);
-        }
+    pub fn move_to(&mut self, pos: Pos2, session: &mut Session) {
+        self.slider.handle(session, &mut (), ToolEvent::Move(pos));
     }
 
-    /// 離した。 クリックなら押した x の値にする 1 つのコマンド、ドラッグならトランザクションの commit。
-    pub fn release(&mut self, x: f32, session: &mut Session) {
-        let Some(mut gesture) = self.slider.take() else {
-            return;
-        };
-        match gesture.tracker.release(f64::from(x)) {
-            Some(Gesture::Click(from)) => {
-                let command =
-                    gesture
-                        .kind
-                        .command(gesture.track, from as f32, gesture.x0, gesture.x1);
-                session.apply(command);
-            }
-            Some(Gesture::Drag { .. }) => {
-                gesture.follow(x, session);
-                if gesture.began {
-                    session.commit_transaction();
-                }
-            }
-            None => {}
-        }
-    }
-}
-
-impl SliderGesture {
-    /// ドラッグ中の x の値を、トランザクションの仮の版に反映する (始まっていなければ始める)。
-    fn follow(&mut self, x: f32, session: &mut Session) {
-        if !self.tried {
-            self.tried = true;
-            self.began = session.begin_transaction(self.track);
-        }
-        if self.began {
-            session.update_transaction(self.kind.command(self.track, x, self.x0, self.x1));
-        }
+    /// 離した。 クリックなら押した x の値にする 1 つのコマンド、ドラッグなら離した位置まで動かして
+    /// トランザクションを確定する。
+    pub fn release(&mut self, pos: Pos2, session: &mut Session) {
+        self.slider
+            .handle(session, &mut (), ToolEvent::Release(pos));
     }
 }
 

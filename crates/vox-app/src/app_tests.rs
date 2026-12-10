@@ -1092,6 +1092,226 @@ fn pointer_in_one_frame_a_press_and_a_move_resize_from_the_press_position() {
     );
 }
 
+// ---- 押す・動かす・離すの操作の境界と取り消し ----
+
+#[test]
+fn the_track_list_border_has_no_threshold_zero_one_and_three_pixels() {
+    // (境界を右へ動かす量 px, 期待する幅 px)。 200 px の状態から。 境界は 4 px の閾値を持たない
+    let cases: [(f32, f64); 3] = [(0.0, 200.0), (1.0, 201.0), (3.0, 203.0)];
+    for (delta, expected) in cases {
+        let mut fixture = Fixture::new("border_threshold");
+        let from = must(fixture.app().layout().resize_handle, "resize_handle").center();
+        fixture.drag(from, from + vec2(delta, 0.0));
+        assert_close(
+            fixture.app().track_list_width(),
+            expected,
+            &format!("{delta} px 動かした後の幅"),
+        );
+    }
+}
+
+#[test]
+fn losing_the_window_focus_ends_a_track_list_border_drag_at_the_current_width() {
+    let mut fixture = Fixture::new("border_focus");
+    let from = must(fixture.app().layout().resize_handle, "resize_handle").center();
+    fixture.harness.hover_at(from);
+    fixture.harness.drag_at(from);
+    fixture.harness.run();
+    fixture.hover(from + vec2(30.0, 0.0));
+    assert_close(fixture.app().track_list_width(), 230.0, "動かした幅");
+
+    fixture.harness.event(egui::Event::WindowFocused(false));
+    fixture.harness.run();
+    assert_close(
+        fixture.app().track_list_width(),
+        230.0,
+        "その時点の幅のまま",
+    );
+
+    // そのあとの動きと離すイベントは、幅を変えない
+    fixture.hover(from + vec2(80.0, 0.0));
+    assert_close(
+        fixture.app().track_list_width(),
+        230.0,
+        "動きは幅を変えない",
+    );
+    fixture.harness.drop_at(from + vec2(80.0, 0.0));
+    fixture.harness.run();
+    assert_close(
+        fixture.app().track_list_width(),
+        230.0,
+        "離しは幅を変えない",
+    );
+}
+
+#[test]
+fn thumb_drag_three_pixels_does_nothing_and_four_pixels_moves_the_view() {
+    // 表示幅 1000 px、20 秒のトラック: つまみの長さは 500 px、1 px は 10 ÷ 500 = 0.02 秒
+    let mut fixture = Fixture::new("thumb_threshold");
+    fixture.load_long_tracks(1);
+    fixture.calibrate_default(Some(1000.0));
+    let from = fixture.scrollbar_pos(250.0);
+    fixture.drag(from, from + vec2(3.0, 0.0));
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(0.0));
+    fixture.drag(from, from + vec2(4.0, 0.0));
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(0.08));
+}
+
+#[test]
+fn losing_the_window_focus_ends_a_thumb_drag_at_the_current_position() {
+    let mut fixture = Fixture::new("thumb_focus");
+    fixture.load_long_tracks(1);
+    fixture.calibrate_default(Some(1000.0));
+    let from = fixture.scrollbar_pos(250.0);
+    fixture.harness.hover_at(from);
+    fixture.harness.drag_at(from);
+    fixture.harness.run();
+    fixture.hover(from + vec2(100.0, 0.0));
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(2.0));
+
+    fixture.harness.event(egui::Event::WindowFocused(false));
+    fixture.harness.run();
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(2.0));
+
+    fixture.hover(from + vec2(200.0, 0.0));
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(2.0));
+    fixture.harness.drop_at(from + vec2(200.0, 0.0));
+    fixture.harness.run();
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(2.0));
+}
+
+#[test]
+fn groove_press_three_pixels_is_a_click_and_four_pixels_does_nothing() {
+    let mut fixture = Fixture::new("groove_threshold");
+    fixture.load_long_tracks(1);
+    fixture.calibrate_default(Some(1000.0));
+    // 溝で押して 4 px 動かしてドラッグになると何もしない
+    let from = fixture.scrollbar_pos(800.0);
+    fixture.drag(from, from + vec2(4.0, 0.0));
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(0.0));
+    // 3 px はクリックで、1 画面ぶん動く
+    fixture.drag(from, from + vec2(3.0, 0.0));
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(10.0));
+}
+
+#[test]
+fn ruler_press_three_pixels_is_a_click_and_four_pixels_selects() {
+    let mut fixture = Fixture::new("ruler_threshold");
+    fixture.load_long_tracks(1);
+    fixture.calibrate_default(Some(1000.0));
+    let (p100, p103, p104) = (
+        fixture.ruler_pos(100.0),
+        fixture.ruler_pos(103.0),
+        fixture.ruler_pos(104.0),
+    );
+    fixture.drag(p100, p103);
+    assert_eq!(fixture.app().playhead(), Seconds(1.0));
+    assert_eq!(fixture.app().selection(), None);
+    fixture.drag(p100, p104);
+    assert_eq!(
+        fixture.app().selection(),
+        Some((Seconds(1.0), Seconds(1.04)))
+    );
+}
+
+#[test]
+fn losing_the_window_focus_after_a_ruler_press_applies_nothing() {
+    let mut fixture = Fixture::new("ruler_focus");
+    fixture.load_long_tracks(1);
+    fixture.calibrate_default(Some(1000.0));
+    let (p100, p300) = (fixture.ruler_pos(100.0), fixture.ruler_pos(300.0));
+    fixture.harness.hover_at(p100);
+    fixture.harness.drag_at(p100);
+    fixture.harness.run();
+    fixture.harness.event(egui::Event::WindowFocused(false));
+    fixture.harness.run();
+    fixture.harness.hover_at(p300);
+    fixture.harness.drop_at(p300);
+    fixture.harness.run();
+    assert_eq!(fixture.app().playhead(), Seconds(0.0));
+    assert_eq!(fixture.app().selection(), None);
+}
+
+#[test]
+fn closing_the_window_ends_a_ruler_press_and_the_selection_does_not_change_after_it() {
+    let mut fixture = Fixture::new("ruler_close");
+    fixture.load_long_tracks(1);
+    fixture.calibrate_default(Some(1000.0));
+    let (p100, p200, p300) = (
+        fixture.ruler_pos(100.0),
+        fixture.ruler_pos(200.0),
+        fixture.ruler_pos(300.0),
+    );
+    // 押して 100 px 動かしたところで、閉じる要求が届く。 離すときの範囲選択はまだない
+    fixture.harness.hover_at(p100);
+    fixture.harness.drag_at(p100);
+    fixture.harness.run();
+    fixture.hover(p200);
+    assert_eq!(fixture.app().selection(), None);
+    fixture.request_close();
+
+    // そのあとの動きと離すは、範囲選択も再生位置も変えない
+    fixture.hover(p300);
+    fixture.harness.drop_at(p300);
+    fixture.harness.run();
+    assert_eq!(fixture.app().selection(), None);
+    assert_eq!(fixture.app().playhead(), Seconds(0.0));
+}
+
+#[test]
+fn closing_the_window_ends_a_track_list_border_drag_at_the_current_width() {
+    let mut fixture = Fixture::new("border_close");
+    // 未保存の変更があるので、閉じる要求で確認のダイアログが出て、ウィンドウは閉じない
+    fixture.load_long_tracks(1);
+    let from = must(fixture.app().layout().resize_handle, "resize_handle").center();
+    fixture.harness.hover_at(from);
+    fixture.harness.drag_at(from);
+    fixture.harness.run();
+    fixture.hover(from + vec2(30.0, 0.0));
+    assert_close(fixture.app().track_list_width(), 230.0, "動かした幅");
+    fixture.request_close();
+    assert_close(
+        fixture.app().track_list_width(),
+        230.0,
+        "閉じる要求の時点の幅のまま",
+    );
+
+    fixture.hover(from + vec2(80.0, 0.0));
+    assert_close(
+        fixture.app().track_list_width(),
+        230.0,
+        "動きは幅を変えない",
+    );
+    fixture.harness.drop_at(from + vec2(80.0, 0.0));
+    fixture.harness.run();
+    assert_close(
+        fixture.app().track_list_width(),
+        230.0,
+        "離しは幅を変えない",
+    );
+}
+
+#[test]
+fn closing_the_window_ends_a_thumb_drag_at_the_current_position() {
+    let mut fixture = Fixture::new("thumb_close");
+    fixture.load_long_tracks(1);
+    fixture.calibrate_default(Some(1000.0));
+    let from = fixture.scrollbar_pos(250.0);
+    fixture.harness.hover_at(from);
+    fixture.harness.drag_at(from);
+    fixture.harness.run();
+    fixture.hover(from + vec2(100.0, 0.0));
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(2.0));
+    fixture.request_close();
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(2.0));
+
+    fixture.hover(from + vec2(200.0, 0.0));
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(2.0));
+    fixture.harness.drop_at(from + vec2(200.0, 0.0));
+    fixture.harness.run();
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(2.0));
+}
+
 #[test]
 fn u15_cancelling_the_file_dialog_does_nothing() {
     let mut fixture = Fixture::new("u15");

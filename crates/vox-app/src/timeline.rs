@@ -1,22 +1,23 @@
 //! タイムラインの状態・入力・描画。
 //!
-//! 座標の変換はすべて `Viewport` に任せる。 x は表示幅の左端を 0 とする px。
-//! 入力 (ホイール・押す・動かす・離す) は egui の型を持たずに状態を変え、描画は状態を読むだけにする。
+//! 横方向の座標の変換は `TimeAxis`、縦方向のレーンの位置は `LaneAxis` に任せる。 x は表示幅の左端を 0 とする px。
+//! ホイールは egui の型を持たずに状態を変え、押す・動かす・離す (時間ルーラー・レーン・スクロールバー) は
+//! `EditTool` の状態機械 (`TimelineTools`) が動かす。 描画は状態を読むだけにする。
 
 use eframe::egui::{self, Color32, Pos2, Rect, Shape, Stroke, vec2};
 use vox_core::{
-    FrameOffset, PeakSource, Seconds, Source, SourceFrame, TrackId, TrackTimebase, WaveformPeaks,
-    select_level, visible_range,
+    Command, FrameOffset, PeakSource, Seconds, Session, Source, SourceFrame, TrackId,
+    TrackTimebase, WaveformPeaks, select_level, visible_range,
 };
 
+use crate::edit_tool::{CancelKind, EditTool, ToolEvent, ToolMachine};
 use crate::interaction::{
-    DragTracker, Gesture, Surface, TimeSelection, TimelineEdit, resolve_gesture,
+    DRAG_THRESHOLD_PX, Gesture, Surface, TimeSelection, TimelineEdit, offset_delta_samples,
+    resolve_gesture,
 };
+use crate::lane_axis::{LANE_HEIGHT, LaneAxis};
 use crate::ruler::visible_ticks;
-use crate::viewport::{
-    LANE_HEIGHT, RULER_HEIGHT, SCROLLBAR_HEIGHT, Viewport, amplitude_to_y,
-    vertical_scroll_by_notches, vertical_scroll_clamp,
-};
+use crate::time_axis::{RULER_HEIGHT, SCROLLBAR_HEIGHT, TimeAxis, amplitude_to_y};
 use crate::wheel::{WheelAccumulator, WheelDelta, WheelModifiers};
 
 /// 波形の色。
@@ -41,6 +42,15 @@ const TICK_LABEL_COLOR: Color32 = Color32::from_gray(200);
 const TICK_LENGTH: f32 = 8.0;
 /// 波形の 1 本の線の最小の長さ (px)。 振幅が 0 のところも線にして見えるようにする。
 const MIN_WAVEFORM_LINE: f32 = 1.0;
+
+/// 押した場所 (領域)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimelineRegion {
+    Ruler,
+    /// レーン、およびレーンのない領域。
+    Lanes,
+    Scrollbar,
+}
 
 /// タイムラインの各領域。 すべて画面上の座標。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -71,39 +81,25 @@ impl TimelineRects {
     pub fn view_height(&self) -> f64 {
         f64::from(self.lanes.height())
     }
-}
 
-/// 押した場所。
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum PressTarget {
-    Ruler,
-    /// レーン、およびレーンのない領域。 `track` は押したレーンのトラック (レーンのない領域では `None`)。
-    /// 番号でなく識別子で持つ (押してから動くまでに並びが変わっても、押したトラックを指す)。
-    Lane {
-        track: Option<TrackId>,
-    },
-    /// スクロールバーのつまみ。 押した時点の表示開始時刻を持つ。
-    Thumb {
-        start_sec: Seconds,
-    },
-    /// スクロールバーのつまみの外 (溝)。
-    Groove,
-}
+    /// 画面上の位置 `pos` を、タイムラインの左端を 0 とした x の位置にする。 時間ルーラー・レーン・
+    /// スクロールバーの操作はこの位置を受け取る (4 px の判定は、この x の差で行う)。
+    pub fn local_pos(&self, pos: Pos2) -> Pos2 {
+        Pos2::new(pos.x - self.timeline.left(), pos.y)
+    }
 
-#[derive(Debug, Clone, Copy)]
-struct Press {
-    target: PressTarget,
-    tracker: DragTracker,
-}
-
-/// レーンを押して水平に 4 px 以上動かしたドラッグの、押した位置からの移動量。
-/// 開始位置補正の対象は押したレーンのトラック。
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct LaneDrag {
-    /// 押したレーンのトラック (押した時点の識別子)。
-    pub track: TrackId,
-    /// 押した位置から現在の位置までの水平の移動量 (px。 右へが正)。 タイムラインの外に出ても切り詰めない。
-    pub delta_px: f64,
+    /// `pos` が、時間ルーラー・レーン・スクロールバーのどこかを調べる。 どれでもなければ `None`。
+    pub fn region_at(&self, pos: Pos2) -> Option<TimelineRegion> {
+        if self.ruler.contains(pos) {
+            Some(TimelineRegion::Ruler)
+        } else if self.lanes.contains(pos) {
+            Some(TimelineRegion::Lanes)
+        } else if self.scrollbar.contains(pos) {
+            Some(TimelineRegion::Scrollbar)
+        } else {
+            None
+        }
+    }
 }
 
 /// ツールバーのボタンの操作。
@@ -116,25 +112,21 @@ pub enum ToolbarAction {
 
 /// タイムラインの UI 状態。 ドキュメントには入れない。
 pub struct TimelineState {
-    pub viewport: Viewport,
-    pub vertical_scroll: f64,
-    pub view_height: f64,
+    pub viewport: TimeAxis,
+    pub lane_axis: LaneAxis,
     pub playhead: Seconds,
     pub selection: Option<TimeSelection>,
     wheel: WheelAccumulator,
-    press: Option<Press>,
 }
 
 impl TimelineState {
     pub fn new() -> Self {
         Self {
-            viewport: Viewport::new(0.0),
-            vertical_scroll: 0.0,
-            view_height: 0.0,
+            viewport: TimeAxis::new(0.0),
+            lane_axis: LaneAxis::new(),
             playhead: Seconds(0.0),
             selection: None,
             wheel: WheelAccumulator::new(),
-            press: None,
         }
     }
 
@@ -147,14 +139,14 @@ impl TimelineState {
         project_len_sec: Seconds,
     ) {
         self.viewport.width_px = width;
-        self.view_height = view_height;
+        self.lane_axis.view_height = view_height;
         self.clamp(lanes, project_len_sec);
     }
 
     /// 表示開始時刻と縦スクロール量の不変条件をかける。
     pub fn clamp(&mut self, lanes: usize, project_len_sec: Seconds) {
         self.viewport.clamp(project_len_sec);
-        self.vertical_scroll = vertical_scroll_clamp(self.vertical_scroll, lanes, self.view_height);
+        self.lane_axis.clamp(lanes);
     }
 
     pub fn apply_toolbar(&mut self, action: ToolbarAction, project_len_sec: Seconds) {
@@ -181,12 +173,7 @@ impl TimelineState {
         }
         match modifiers {
             WheelModifiers::None => {
-                self.vertical_scroll = vertical_scroll_by_notches(
-                    self.vertical_scroll,
-                    notches,
-                    lanes,
-                    self.view_height,
-                );
+                self.lane_axis.scroll_by_notches(notches, lanes);
             }
             WheelModifiers::Shift => self.viewport.scroll_by_notches(notches, project_len_sec),
             WheelModifiers::Ctrl => {
@@ -197,119 +184,349 @@ impl TimelineState {
         }
     }
 
-    /// 押した位置 `x` (タイムラインの左端から) が、時間ルーラー・レーン・スクロールバーのどこかを調べて押し始める。
-    /// どれでもなければ何もしない。 `lanes` はレーン (トラック) の数。
-    pub fn on_press(
-        &mut self,
+    /// `pos` にあるレーンのトラック。 レーンのない領域 (最後のレーンより下) では `None`。
+    /// 番号でなく識別子で返す (押してから動くまでに並びが変わっても、押したトラックを指す)。
+    pub fn track_at(
+        &self,
         rects: &TimelineRects,
         pos: Pos2,
         track_ids: &[TrackId],
-        project_len_sec: Seconds,
+    ) -> Option<TrackId> {
+        self.lane_axis
+            .lane_index_at(f64::from(pos.y - rects.lanes.top()))
+            .and_then(|index| track_ids.get(index).copied())
+    }
+}
+
+/// タイムラインの操作 (時間ルーラー・レーン・スクロールバー) が触る状態。
+pub struct TimelineEnv<'a> {
+    pub timeline: &'a mut TimelineState,
+    /// このフレームのはじめに求めたプロジェクトの長さ。
+    pub project_len: Seconds,
+}
+
+/// 時間ルーラー・レーン・スクロールバーが受け取る位置は、タイムラインの左端を 0 とした x (`Pos2` の x)。
+/// 水平の距離を、2 つの x を `f64` にしてから引いて求める。
+fn horizontal_distance(press: Pos2, now: Pos2) -> f64 {
+    (f64::from(now.x) - f64::from(press.x)).abs()
+}
+
+/// 時間ルーラー・レーンの操作の結果を、タイムラインの表示と再生の制御 (セッション) に写す。 クリックは
+/// 再生位置の移動 (範囲選択は消える)、ルーラーのドラッグは範囲選択 (範囲指定再生の範囲になる)。
+fn apply_timeline_edit(session: &mut Session, timeline: &mut TimelineState, edit: TimelineEdit) {
+    match edit {
+        TimelineEdit::None => {}
+        TimelineEdit::Seek { time_sec } => {
+            timeline.playhead = time_sec;
+            timeline.selection = None;
+            session.set_selection(None);
+            session.seek(time_sec);
+        }
+        TimelineEdit::Select(selection) => {
+            timeline.selection = Some(selection);
+            session.set_selection(Some((selection.start_sec, selection.end_sec)));
+        }
+        TimelineEdit::ClearSelection => {
+            timeline.selection = None;
+            session.set_selection(None);
+        }
+    }
+}
+
+/// 時間ルーラーを押す操作。 クリックは再生位置の移動、ドラッグは離したときに範囲選択を作る。
+pub struct RulerTool;
+
+impl EditTool for RulerTool {
+    type Env<'a> = TimelineEnv<'a>;
+
+    fn threshold(&self) -> f64 {
+        DRAG_THRESHOLD_PX
+    }
+
+    fn distance(&self, press: Pos2, now: Pos2) -> f64 {
+        horizontal_distance(press, now)
+    }
+
+    fn uses_transaction(&self) -> bool {
+        false
+    }
+
+    /// ドラッグの最中は何もしない (離したときに範囲選択にする)。
+    fn on_drag(
+        &mut self,
+        _session: &mut Session,
+        _env: &mut TimelineEnv<'_>,
+        _press: Pos2,
+        _now: Pos2,
     ) {
-        let x = f64::from(pos.x - rects.timeline.left());
-        let target = if rects.ruler.contains(pos) {
-            PressTarget::Ruler
-        } else if rects.lanes.contains(pos) {
-            let from_top = f64::from(pos.y - rects.lanes.top()) + self.vertical_scroll;
-            let index = (from_top / LANE_HEIGHT).floor();
-            let track = if index >= 0.0 {
-                track_ids.get(index as usize).copied()
-            } else {
-                None
-            };
-            PressTarget::Lane { track }
-        } else if rects.scrollbar.contains(pos) {
-            let (left, length) = self.viewport.thumb(project_len_sec);
-            if x >= left && x <= left + length {
-                PressTarget::Thumb {
-                    start_sec: self.viewport.start_sec,
-                }
-            } else {
-                PressTarget::Groove
+    }
+
+    fn on_click(&mut self, session: &mut Session, env: &mut TimelineEnv<'_>, press: Pos2) {
+        let edit = resolve_gesture(
+            Surface::Ruler,
+            Gesture::Click(f64::from(press.x)),
+            &env.timeline.viewport,
+        );
+        apply_timeline_edit(session, env.timeline, edit);
+    }
+
+    fn on_drag_end(
+        &mut self,
+        session: &mut Session,
+        env: &mut TimelineEnv<'_>,
+        press: Pos2,
+        release: Pos2,
+    ) {
+        let gesture = Gesture::Drag {
+            from: f64::from(press.x),
+            to: f64::from(release.x),
+        };
+        let edit = resolve_gesture(Surface::Ruler, gesture, &env.timeline.viewport);
+        apply_timeline_edit(session, env.timeline, edit);
+    }
+}
+
+/// スクロールバーで押した場所。
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Grab {
+    /// つまみ。 押した時点の表示開始時刻を持つ。
+    Thumb { start_sec: Seconds },
+    /// つまみの外 (溝)。
+    Groove,
+}
+
+/// スクロールバーを押す操作。 つまみのドラッグは表示開始時刻を動かし、溝のクリックは 1 画面ぶん動かす
+/// (溝で押してドラッグになった操作は何もしない)。
+pub struct ScrollbarTool {
+    grab: Grab,
+}
+
+impl ScrollbarTool {
+    pub fn new() -> Self {
+        Self { grab: Grab::Groove }
+    }
+}
+
+impl EditTool for ScrollbarTool {
+    type Env<'a> = TimelineEnv<'a>;
+
+    fn threshold(&self) -> f64 {
+        DRAG_THRESHOLD_PX
+    }
+
+    fn distance(&self, press: Pos2, now: Pos2) -> f64 {
+        horizontal_distance(press, now)
+    }
+
+    fn uses_transaction(&self) -> bool {
+        false
+    }
+
+    /// つまみの上で押したか、溝で押したか。 つまみの上なら、押した時点の表示開始時刻を取っておく。
+    fn on_press(&mut self, _session: &mut Session, env: &mut TimelineEnv<'_>, press: Pos2) {
+        let x = f64::from(press.x);
+        let (left, length) = env.timeline.viewport.thumb(env.project_len);
+        self.grab = if x >= left && x <= left + length {
+            Grab::Thumb {
+                start_sec: env.timeline.viewport.start_sec,
             }
         } else {
+            Grab::Groove
+        };
+    }
+
+    fn on_drag(
+        &mut self,
+        _session: &mut Session,
+        env: &mut TimelineEnv<'_>,
+        press: Pos2,
+        now: Pos2,
+    ) {
+        if let Grab::Thumb { start_sec } = self.grab {
+            env.timeline.viewport.drag_thumb(
+                start_sec,
+                f64::from(now.x) - f64::from(press.x),
+                env.project_len,
+            );
+        }
+    }
+
+    fn on_click(&mut self, _session: &mut Session, env: &mut TimelineEnv<'_>, press: Pos2) {
+        if self.grab == Grab::Groove {
+            env.timeline
+                .viewport
+                .click_groove(f64::from(press.x), env.project_len);
+        }
+    }
+}
+
+/// レーンを押す操作。 クリックは再生位置の移動、水平に動かしたドラッグは、押したトラックの開始位置補正を
+/// トランザクションで変える。
+pub struct LaneTool {
+    /// 押したレーンのトラック (レーンのない領域では `None`)。 押す前に `arm` で渡す。
+    pressed: Option<TrackId>,
+    /// ドラッグを始めた時点の、開始位置補正を変えるトラックの値。
+    begun: Option<LaneBegun>,
+}
+
+/// ドラッグを始めた時点のトラックの値。
+#[derive(Debug, Clone, Copy)]
+struct LaneBegun {
+    track: TrackId,
+    base_offset: FrameOffset,
+    sample_rate: u32,
+}
+
+impl LaneTool {
+    pub fn new() -> Self {
+        Self {
+            pressed: None,
+            begun: None,
+        }
+    }
+
+    /// 次に押すレーンのトラックを渡す (`Press` を渡す前に呼ぶ)。
+    pub fn arm(&mut self, track: Option<TrackId>) {
+        self.pressed = track;
+        self.begun = None;
+    }
+}
+
+impl EditTool for LaneTool {
+    type Env<'a> = TimelineEnv<'a>;
+
+    fn threshold(&self) -> f64 {
+        DRAG_THRESHOLD_PX
+    }
+
+    fn distance(&self, press: Pos2, now: Pos2) -> f64 {
+        horizontal_distance(press, now)
+    }
+
+    fn uses_transaction(&self) -> bool {
+        true
+    }
+
+    /// 押したトラックがドキュメントにあり、そのソースが登録簿にあるときだけ始める (押してから動くまでに
+    /// 消えていたら、何もしない)。 始める時点の開始位置補正とサンプルレートを取っておく。
+    fn can_begin(&mut self, session: &Session, _env: &TimelineEnv<'_>) -> bool {
+        let Some(id) = self.pressed else {
+            return false;
+        };
+        let Some(track) = session
+            .document()
+            .tracks()
+            .iter()
+            .find(|track| track.id == id)
+        else {
+            return false;
+        };
+        let Some(source) = session.registry().get(&track.source) else {
+            return false;
+        };
+        self.begun = Some(LaneBegun {
+            track: track.id,
+            base_offset: track.offset,
+            sample_rate: source.sample_rate,
+        });
+        true
+    }
+
+    /// 押した位置からの移動量を、始めたときの開始位置補正に足した値を仮の版にする。 再生位置は変えない。
+    fn on_drag(
+        &mut self,
+        session: &mut Session,
+        env: &mut TimelineEnv<'_>,
+        press: Pos2,
+        now: Pos2,
+    ) {
+        let Some(begun) = self.begun else {
             return;
         };
-        let mut tracker = DragTracker::new();
-        tracker.press(x);
-        self.press = Some(Press { target, tracker });
+        let delta = offset_delta_samples(
+            f64::from(now.x) - f64::from(press.x),
+            env.timeline.viewport.pixels_per_second,
+            begun.sample_rate,
+        );
+        session.update_transaction(Command::SetOffset {
+            track: begun.track,
+            samples: begun.base_offset.saturating_add(delta),
+        });
     }
 
-    /// 押している操作を捨てる (離すイベントが来ないままウィンドウがフォーカスを失ったとき)。
-    pub fn cancel_press(&mut self) {
-        self.press = None;
+    fn on_click(&mut self, session: &mut Session, env: &mut TimelineEnv<'_>, press: Pos2) {
+        let edit = resolve_gesture(
+            Surface::LaneArea,
+            Gesture::Click(f64::from(press.x)),
+            &env.timeline.viewport,
+        );
+        apply_timeline_edit(session, env.timeline, edit);
     }
+}
 
-    /// 押したまま動いた。 つまみの上で押した操作は、ドラッグになった時点からつまみのドラッグにする。
-    /// トラックのレーンの上で押した操作は、ドラッグになった時点から、押した位置からの移動量を返す
-    /// (呼び出し側が開始位置補正に写す)。
-    pub fn on_move(&mut self, x: f64, project_len_sec: Seconds) -> Option<LaneDrag> {
-        let press = self.press.as_mut()?;
-        press.tracker.move_to(x);
-        if !press.tracker.is_dragging() {
-            return None;
-        }
-        let press_x = press.tracker.press_x()?;
-        match press.target {
-            PressTarget::Thumb { start_sec } => {
-                self.viewport
-                    .drag_thumb(start_sec, x - press_x, project_len_sec);
-                None
-            }
-            PressTarget::Lane { track: Some(track) } => Some(LaneDrag {
-                track,
-                delta_px: x - press_x,
-            }),
-            _ => None,
-        }
-    }
+/// タイムラインの 3 つの操作 (時間ルーラー・レーン・スクロールバー)。 同時に押しているのは高々 1 つ。
+pub struct TimelineTools {
+    ruler: ToolMachine<RulerTool>,
+    lane: ToolMachine<LaneTool>,
+    scrollbar: ToolMachine<ScrollbarTool>,
+}
 
-    /// 離した。 押していなければ何もしない。 範囲選択を変えた・再生位置を動かした操作を返す
-    /// (呼び出し側が、再生の制御 (セッション) に写す)。
-    pub fn on_release(&mut self, x: f64, project_len_sec: Seconds) -> TimelineEdit {
-        let Some(mut press) = self.press.take() else {
-            return TimelineEdit::None;
-        };
-        let Some(gesture) = press.tracker.release(x) else {
-            return TimelineEdit::None;
-        };
-        match press.target {
-            PressTarget::Ruler => {
-                self.apply_edit(resolve_gesture(Surface::Ruler, gesture, &self.viewport))
-            }
-            // レーンのドラッグは、動かしている間の `on_move` が開始位置補正にしている (ここでは何もしない)
-            PressTarget::Lane { .. } => {
-                self.apply_edit(resolve_gesture(Surface::LaneArea, gesture, &self.viewport))
-            }
-            PressTarget::Thumb { start_sec } => {
-                // クリックで終わった場合は何もしない。 ドラッグは離した位置まで動かす
-                if let Gesture::Drag { from, to } = gesture {
-                    self.viewport
-                        .drag_thumb(start_sec, to - from, project_len_sec);
-                }
-                TimelineEdit::None
-            }
-            PressTarget::Groove => {
-                // 溝で押してドラッグになった操作は何もしない
-                if let Gesture::Click(x) = gesture {
-                    self.viewport.click_groove(x, project_len_sec);
-                }
-                TimelineEdit::None
-            }
+impl TimelineTools {
+    pub fn new() -> Self {
+        Self {
+            ruler: ToolMachine::new(RulerTool),
+            lane: ToolMachine::new(LaneTool::new()),
+            scrollbar: ToolMachine::new(ScrollbarTool::new()),
         }
     }
 
-    fn apply_edit(&mut self, edit: TimelineEdit) -> TimelineEdit {
-        match edit {
-            TimelineEdit::None => {}
-            TimelineEdit::Seek { time_sec } => {
-                self.playhead = time_sec;
-                self.selection = None;
+    /// 新しい押しの前に、レーンの操作を終える。 離されずに残っていたレーンのドラッグは確定し、ドラッグになる
+    /// 前の押下は何も適用せずに捨てて、待機に戻す。
+    pub fn finish_lane_drag(&mut self, session: &mut Session, env: &mut TimelineEnv<'_>) {
+        self.lane
+            .handle(session, env, ToolEvent::Cancel(CancelKind::Commit));
+    }
+
+    /// `region` で押した。 残っている押しは、新しい押しで置き換える (その時点の値で確定してから押し始める)。
+    /// `pos` はタイムラインの左端を 0 とした x の位置、`track` は押したレーンのトラック。
+    pub fn press(
+        &mut self,
+        session: &mut Session,
+        env: &mut TimelineEnv<'_>,
+        region: TimelineRegion,
+        pos: Pos2,
+        track: Option<TrackId>,
+    ) {
+        self.cancel(session, env, CancelKind::Commit);
+        match region {
+            TimelineRegion::Ruler => self.ruler.handle(session, env, ToolEvent::Press(pos)),
+            TimelineRegion::Lanes => {
+                self.lane.tool_mut().arm(track);
+                self.lane.handle(session, env, ToolEvent::Press(pos));
             }
-            TimelineEdit::Select(selection) => self.selection = Some(selection),
-            TimelineEdit::ClearSelection => self.selection = None,
+            TimelineRegion::Scrollbar => self.scrollbar.handle(session, env, ToolEvent::Press(pos)),
         }
-        edit
+    }
+
+    /// 動いた。 `pos` はタイムラインの左端を 0 とした x の位置。
+    pub fn move_to(&mut self, session: &mut Session, env: &mut TimelineEnv<'_>, pos: Pos2) {
+        self.send(session, env, ToolEvent::Move(pos));
+    }
+
+    /// 離した。 離した位置まで動かしてから離す。
+    pub fn release(&mut self, session: &mut Session, env: &mut TimelineEnv<'_>, pos: Pos2) {
+        self.send(session, env, ToolEvent::Release(pos));
+    }
+
+    /// 押している操作を取り消す。
+    pub fn cancel(&mut self, session: &mut Session, env: &mut TimelineEnv<'_>, kind: CancelKind) {
+        self.send(session, env, ToolEvent::Cancel(kind));
+    }
+
+    fn send(&mut self, session: &mut Session, env: &mut TimelineEnv<'_>, event: ToolEvent) {
+        self.ruler.handle(session, env, event);
+        self.lane.handle(session, env, event);
+        self.scrollbar.handle(session, env, event);
     }
 }
 
@@ -331,7 +548,7 @@ pub struct Column {
 }
 
 /// チャンネル `channel` の、表示範囲の波形の縦線。 描く範囲のブロック (またはサンプル) だけを読む。
-pub fn waveform_columns(vp: &Viewport, lane: &LaneSource<'_>, channel: usize) -> Vec<Column> {
+pub fn waveform_columns(vp: &TimeAxis, lane: &LaneSource<'_>, channel: usize) -> Vec<Column> {
     let source = lane.source;
     let channels = usize::from(source.channels);
     let max_level = *lane.peaks.levels().end();
@@ -408,7 +625,7 @@ pub fn paint(
     lanes_painter.rect_filled(rects.lanes, 0.0, LANE_BACKGROUND);
     let lane_height = LANE_HEIGHT as f32;
     for (index, lane) in lanes.iter().enumerate() {
-        let top = rects.lanes.top() - state.vertical_scroll as f32 + index as f32 * lane_height;
+        let top = state.lane_axis.lane_top(index, rects.lanes.top());
         lane_tops.push(top);
         let lane_rect = Rect::from_min_size(
             Pos2::new(left, top),
@@ -499,7 +716,7 @@ pub fn paint(
 }
 
 /// 1 本のレーンの波形。 ステレオは上下に分けて左右のチャンネルを描く。
-fn paint_waveform(painter: &egui::Painter, lane_rect: Rect, vp: &Viewport, lane: &LaneSource<'_>) {
+fn paint_waveform(painter: &egui::Painter, lane_rect: Rect, vp: &TimeAxis, lane: &LaneSource<'_>) {
     let channels = usize::from(lane.source.channels);
     for channel in 0..channels {
         let region = if channels == 2 {

@@ -279,6 +279,188 @@ fn losing_the_window_focus_commits_a_lane_drag() {
 }
 
 #[test]
+fn closing_the_window_during_a_lane_drag_commits_it_and_ends_the_press() {
+    let mut fixture = Fixture::lane_fixture("o5-close", 44100);
+    let before = fixture.history();
+    let press = fixture.lane_pos(100.0, 0);
+    fixture.harness.hover_at(press);
+    fixture.harness.drag_at(press);
+    fixture.harness.run();
+    let moved = fixture.lane_pos(150.0, 0);
+    fixture.harness.hover_at(moved);
+    fixture.harness.run();
+    assert!(fixture.session().in_transaction(), "ドラッグの最中");
+
+    // ボタンを押したまま、ウィンドウを閉じる要求が届く (確認のダイアログが出る)
+    fixture
+        .harness
+        .input_mut()
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .events
+        .push(egui::ViewportEvent::Close);
+    fixture.harness.step();
+    assert!(!fixture.session().in_transaction());
+    assert_eq!(fixture.offset_of(0), 22050, "その時点の値で確定する");
+    assert_eq!(fixture.history(), before + 1);
+
+    // 押したまま動かしても、新しいトランザクションを始めず、開始位置補正を変えない
+    let later = fixture.lane_pos(250.0, 0);
+    fixture.harness.hover_at(later);
+    fixture.harness.run();
+    assert!(!fixture.session().in_transaction());
+    assert_eq!(fixture.offset_of(0), 22050);
+
+    fixture.harness.drop_at(later);
+    fixture.harness.run();
+    assert!(!fixture.session().in_transaction());
+    assert_eq!(fixture.offset_of(0), 22050);
+    assert_eq!(fixture.history(), before + 1);
+    assert_eq!(fixture.app().playhead(), Seconds(0.0));
+}
+
+#[test]
+fn losing_the_window_focus_before_a_lane_drag_applies_nothing() {
+    let mut fixture = Fixture::lane_fixture("o5-focus-early", 44100);
+    let before = fixture.history();
+    let press = fixture.lane_pos(100.0, 0);
+    fixture.harness.hover_at(press);
+    fixture.harness.drag_at(press);
+    fixture.harness.run();
+    fixture.hover(fixture.lane_pos(102.0, 0));
+
+    // ドラッグになる前 (2 px) に、離すイベントが来ないまま、ウィンドウがフォーカスを失う
+    fixture.harness.event(egui::Event::WindowFocused(false));
+    fixture.harness.run();
+
+    // そのあとの動きと離すイベントは、開始位置補正も再生位置も変えない
+    let later = fixture.lane_pos(250.0, 0);
+    fixture.hover(later);
+    assert!(!fixture.session().in_transaction());
+    fixture.harness.drop_at(later);
+    fixture.harness.run();
+    assert_eq!(fixture.offset_of(0), 0);
+    assert_eq!(fixture.history(), before);
+    assert_eq!(fixture.app().playhead(), Seconds(0.0));
+    assert!(!fixture.session().in_transaction());
+}
+
+#[test]
+fn a_press_outside_the_timeline_ends_the_lane_press_without_applying_it() {
+    let mut fixture = Fixture::lane_fixture("o5-press-outside", 44100);
+    let before = fixture.history();
+    let press = fixture.lane_pos(100.0, 0);
+    fixture.harness.hover_at(press);
+    fixture.harness.drag_at(press);
+    fixture.harness.run();
+
+    // 離さずに、タイムラインの外 (トラック一覧との境界) を押す。 動きを挟まずに押すイベントだけを届けるので、
+    // レーンはドラッグにならないまま押下が残っている。 新しい押下で、レーンの押下は終わる
+    let border = must(fixture.app().layout().resize_handle, "resize_handle").center();
+    fixture.frame_with(vec![primary_button(border, true)]);
+    fixture.harness.run();
+    assert!(!fixture.session().in_transaction());
+
+    // 動かして離しても、開始位置補正を変えず、履歴を積まない
+    let later = fixture.lane_pos(250.0, 0);
+    fixture.hover(later);
+    assert!(!fixture.session().in_transaction());
+    fixture.harness.drop_at(later);
+    fixture.harness.run();
+    assert_eq!(fixture.offset_of(0), 0);
+    assert_eq!(fixture.history(), before);
+    assert!(!fixture.session().in_transaction());
+}
+
+#[test]
+fn a_press_outside_the_timeline_during_a_lane_drag_commits_it_at_the_current_value() {
+    let mut fixture = Fixture::lane_fixture("o5-press-outside-drag", 44100);
+    let before = fixture.history();
+    let press = fixture.lane_pos(100.0, 0);
+    fixture.harness.hover_at(press);
+    fixture.harness.drag_at(press);
+    fixture.harness.run();
+    let moved = fixture.lane_pos(150.0, 0);
+    fixture.harness.hover_at(moved);
+    fixture.harness.run();
+    assert!(fixture.session().in_transaction(), "ドラッグの最中");
+    assert_eq!(fixture.offset_of(0), 22050, "仮の版");
+
+    // 離さずに、タイムラインの外 (トラック一覧との境界) を押す。 ドラッグはその時点の値で確定する
+    let border = must(fixture.app().layout().resize_handle, "resize_handle").center();
+    fixture.frame_with(vec![primary_button(border, true)]);
+    fixture.harness.run();
+    assert!(!fixture.session().in_transaction());
+    assert_eq!(fixture.offset_of(0), 22050);
+    assert_eq!(fixture.history(), before + 1);
+
+    // そのあとに動かして離しても、開始位置補正を変えず、履歴を積まない
+    let later = fixture.lane_pos(250.0, 0);
+    fixture.hover(later);
+    assert!(!fixture.session().in_transaction());
+    fixture.harness.drop_at(later);
+    fixture.harness.run();
+    assert!(!fixture.session().in_transaction());
+    assert_eq!(fixture.offset_of(0), 22050);
+    assert_eq!(fixture.history(), before + 1);
+    assert_eq!(fixture.app().playhead(), Seconds(0.0));
+}
+
+#[test]
+fn replacing_the_document_during_a_lane_drag_discards_it_and_leaves_the_new_document_alone() {
+    let mut fixture = Fixture::lane_fixture("o5-replace-drag", 44100);
+    let press = fixture.lane_pos(100.0, 0);
+    fixture.harness.hover_at(press);
+    fixture.harness.drag_at(press);
+    fixture.harness.run();
+    fixture.hover(fixture.lane_pos(150.0, 0));
+    assert!(fixture.session().in_transaction(), "ドラッグの最中");
+    assert_eq!(fixture.offset_of(0), 22050, "仮の版");
+
+    fixture.replace_by_opening_a_project("lane.wav");
+    assert!(!fixture.session().in_transaction());
+    assert_eq!(fixture.offset_of(0), 0, "新しいドキュメントの値");
+    let history = fixture.history();
+
+    // 押したまま動かしても、離しても、新しいドキュメントを変えない
+    let later = fixture.lane_pos(250.0, 0);
+    fixture.hover(later);
+    assert!(!fixture.session().in_transaction());
+    assert_eq!(fixture.offset_of(0), 0);
+    fixture.harness.drop_at(later);
+    fixture.harness.run();
+    assert!(!fixture.session().in_transaction());
+    assert_eq!(fixture.offset_of(0), 0);
+    assert_eq!(fixture.history(), history);
+    assert_eq!(fixture.app().playhead(), Seconds(0.0));
+}
+
+#[test]
+fn replacing_the_document_before_a_lane_drag_leaves_the_new_document_alone() {
+    let mut fixture = Fixture::lane_fixture("o5-replace-press", 44100);
+    let press = fixture.lane_pos(100.0, 0);
+    fixture.harness.hover_at(press);
+    fixture.harness.drag_at(press);
+    fixture.harness.run();
+    fixture.hover(fixture.lane_pos(102.0, 0));
+
+    fixture.replace_by_opening_a_project("lane.wav");
+    let history = fixture.history();
+
+    // 同じ識別子のトラックが新しいドキュメントにあっても、動かしてドラッグを始めない。 離してもクリックにならない
+    let later = fixture.lane_pos(250.0, 0);
+    fixture.hover(later);
+    assert!(!fixture.session().in_transaction());
+    fixture.harness.drop_at(later);
+    fixture.harness.run();
+    assert_eq!(fixture.offset_of(0), 0);
+    assert_eq!(fixture.history(), history);
+    assert_eq!(fixture.app().playhead(), Seconds(0.0));
+    assert!(!fixture.session().in_transaction());
+}
+
+#[test]
 fn o5_a_second_drag_starts_from_the_offset_at_the_press() {
     let mut fixture = Fixture::lane_fixture("o5-twice", 44100);
     fixture.lane_drag(0, 100.0, 150.0, 5);

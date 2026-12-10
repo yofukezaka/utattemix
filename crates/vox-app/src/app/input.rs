@@ -1,0 +1,274 @@
+//! 入力処理。 ホイール・押す・動かす・離すを、前のフレームで置いた部品の位置で振り分け、キーボードの
+//! ショートカット (Ctrl+S・Ctrl+Z・Ctrl+Y) を処理する。 押す・動かす・離すの 5 つの操作 (パネルの境界、
+//! 時間ルーラー、レーン、スクロールバー、スライダー) は `EditTool` の状態機械で動かし、ここは出来事を届ける。
+//! `VoxApp` の子モジュールのため、`VoxApp` の非公開のフィールドを読み書きできる。
+
+use eframe::egui::{self, Event, MouseWheelUnit, PointerButton, Pos2};
+use vox_core::TrackId;
+
+use super::VoxApp;
+use super::menu::EditAction;
+use crate::edit_tool::{CancelKind, ToolEvent};
+use crate::inspector::SliderLayouts;
+use crate::panels::{self, PanelBorderEnv};
+use crate::shortcut_table::{ShortcutAction, ShortcutTable};
+use crate::timeline::{TimelineEnv, TimelineRects, TimelineRegion};
+use crate::wheel::{WheelDelta, WheelModifiers};
+
+/// 1 フレームに届いた入力のうち、タイムラインとパネルが使うもの。 届いた順に処理する。
+#[derive(Debug, Clone, Copy)]
+enum InputEvent {
+    Wheel(WheelModifiers, WheelDelta),
+    Press(Pos2),
+    Move(Pos2),
+    Release(Pos2),
+    /// ウィンドウがフォーカスを失った (離すイベントが来ないままドラッグが終わる場合がある)。
+    FocusLost,
+}
+
+impl VoxApp {
+    /// ホイール・押す・動かす・離すを、前のフレームで置いた部品の位置で振り分ける。
+    /// イベントは届いた順に 1 つずつ処理する。 押した位置と、4 px の判定に使う動きは、
+    /// 1 フレームにまとまっていても押したイベントと移動のイベントの位置による。
+    pub(super) fn handle_input(&mut self, ctx: &egui::Context) {
+        self.handle_shortcuts(ctx);
+        let (events, pos) = ctx.input(|i| {
+            let events: Vec<InputEvent> = i.events.iter().filter_map(input_event).collect();
+            (events, i.pointer.latest_pos())
+        });
+
+        let track_ids: Vec<TrackId> = self
+            .session
+            .document()
+            .tracks()
+            .iter()
+            .map(|track| track.id)
+            .collect();
+        let tracks = track_ids.len();
+        let project_len = self.project_len_sec();
+        let timeline_rects = self.timeline_rects();
+        let timeline_left = timeline_rects.map(|rects| rects.timeline.left());
+        let x_of = |pos: Pos2| timeline_left.map(|left| f64::from(pos.x - left));
+
+        for event in events {
+            match event {
+                InputEvent::Wheel(modifiers, delta) => {
+                    // ホイール: トラック一覧とタイムラインの上だけ。 ツールバー・メニュー・ステータス表示の上は無視する
+                    let Some(pos) = pos.filter(|pos| panels::is_base_layer_at(ctx, *pos)) else {
+                        continue;
+                    };
+                    let over_timeline = self.layout.timeline.is_some_and(|r| r.contains(pos));
+                    let over_list = self.layout.track_list.is_some_and(|r| r.contains(pos));
+                    if over_timeline || over_list {
+                        let pointer_x = if over_timeline { x_of(pos) } else { None };
+                        self.timeline
+                            .on_wheel(modifiers, delta, pointer_x, tracks, project_len);
+                    }
+                }
+                InputEvent::Press(pos) => {
+                    if !panels::is_base_layer_at(ctx, pos) {
+                        continue;
+                    }
+                    self.press_borders(pos);
+                    // 前のドラッグが離されずに残っていたら、新しい押しの前に確定する
+                    let mut env = TimelineEnv {
+                        timeline: &mut self.timeline,
+                        project_len,
+                    };
+                    self.timeline_tools
+                        .finish_lane_drag(&mut self.session, &mut env);
+                    let sliders = SliderLayouts {
+                        volume: self.layout.volume_slider,
+                        pan: self.layout.pan_slider,
+                        relink: None,
+                    };
+                    // 押したスライダーにフォーカスを渡す (キー操作では値を変えない)
+                    if let Some(id) =
+                        self.inspector
+                            .press(pos, &sliders, self.selected_track, &mut self.session)
+                    {
+                        ctx.memory_mut(|memory| memory.request_focus(id));
+                    }
+                    if let Some(rects) = timeline_rects
+                        && let Some(region) = rects.region_at(pos)
+                    {
+                        let track = (region == TimelineRegion::Lanes)
+                            .then(|| self.timeline.track_at(&rects, pos, &track_ids))
+                            .flatten();
+                        let mut env = TimelineEnv {
+                            timeline: &mut self.timeline,
+                            project_len,
+                        };
+                        self.timeline_tools.press(
+                            &mut self.session,
+                            &mut env,
+                            region,
+                            rects.local_pos(pos),
+                            track,
+                        );
+                    }
+                }
+                InputEvent::Move(pos) => {
+                    self.send_to_borders(ToolEvent::Move(pos));
+                    self.inspector.move_to(pos, &mut self.session);
+                    if let Some(rects) = timeline_rects {
+                        let mut env = TimelineEnv {
+                            timeline: &mut self.timeline,
+                            project_len,
+                        };
+                        self.timeline_tools.move_to(
+                            &mut self.session,
+                            &mut env,
+                            rects.local_pos(pos),
+                        );
+                    }
+                }
+                InputEvent::Release(pos) => {
+                    self.send_to_borders(ToolEvent::Release(pos));
+                    self.inspector.release(pos, &mut self.session);
+                    if let Some(rects) = timeline_rects {
+                        let mut env = TimelineEnv {
+                            timeline: &mut self.timeline,
+                            project_len,
+                        };
+                        self.timeline_tools.release(
+                            &mut self.session,
+                            &mut env,
+                            rects.local_pos(pos),
+                        );
+                    }
+                }
+                InputEvent::FocusLost => {
+                    // 離すイベントが来ないままドラッグが終わる。 トランザクションを開いたままにしない
+                    self.cancel_tools(CancelKind::Commit);
+                }
+            }
+        }
+        self.track_list_width
+            .show_cursor(ctx, self.layout.resize_handle, pos);
+        self.inspector_width
+            .show_cursor(ctx, self.layout.inspector_handle, pos);
+        // ドラッグで開始位置補正が変わると、プロジェクトの長さが変わる
+        self.timeline.clamp(tracks, self.project_len_sec());
+    }
+
+    /// パネルの境界の上で押した。 境界ごとに、押した位置が境界の上なら押し始める (どちらも判定する)。
+    fn press_borders(&mut self, pos: Pos2) {
+        let list_handle = self.layout.resize_handle;
+        if panels::handle_contains(list_handle, pos) {
+            let mut env = PanelBorderEnv {
+                width: &mut self.track_list_width,
+                handle: list_handle,
+            };
+            self.track_list_border
+                .handle(&mut self.session, &mut env, ToolEvent::Press(pos));
+        }
+        let inspector_handle = self.layout.inspector_handle;
+        if panels::handle_contains(inspector_handle, pos) {
+            let mut env = PanelBorderEnv {
+                width: &mut self.inspector_width,
+                handle: inspector_handle,
+            };
+            self.inspector_border
+                .handle(&mut self.session, &mut env, ToolEvent::Press(pos));
+        }
+    }
+
+    /// 動く・離す・取り消しを、2 つのパネルの境界の操作に渡す (押していなければ何も起こらない)。
+    fn send_to_borders(&mut self, event: ToolEvent) {
+        let mut env = PanelBorderEnv {
+            width: &mut self.track_list_width,
+            handle: self.layout.resize_handle,
+        };
+        self.track_list_border
+            .handle(&mut self.session, &mut env, event);
+        let mut env = PanelBorderEnv {
+            width: &mut self.inspector_width,
+            handle: self.layout.inspector_handle,
+        };
+        self.inspector_border
+            .handle(&mut self.session, &mut env, event);
+    }
+
+    /// 押している操作を、すべて取り消す (パネルの境界・時間ルーラー・レーン・スクロールバー・スライダー)。
+    /// `Commit` はその時点の値で確定して終え (フォーカスを失った、閉じる要求)、`Discard` は確定せずに捨てる
+    /// (ドキュメントの差し替え)。 押していない操作には何も起こらない。
+    pub(super) fn cancel_tools(&mut self, kind: CancelKind) {
+        let project_len = self.project_len_sec();
+        let mut env = TimelineEnv {
+            timeline: &mut self.timeline,
+            project_len,
+        };
+        self.timeline_tools
+            .cancel(&mut self.session, &mut env, kind);
+        self.inspector.cancel_slider(&mut self.session, kind);
+        self.send_to_borders(ToolEvent::Cancel(kind));
+    }
+
+    /// キーボードのショートカット (キーの割り当ては `ShortcutTable`)。 保存は、入力欄にフォーカスがあるときも
+    /// 効く (確定してから保存するのは、実行する側が行う)。 文字列や数値の入力欄にフォーカスがあるときの
+    /// 「元に戻す」「やり直す」は、その入力欄の中の取り消し・やり直しに任せ、ドキュメントの Undo/Redo はしない。
+    /// トランザクションの最中は vox-core が何もしない。
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        // 確認のダイアログの表示中は、ショートカットを受け付けない
+        if self.modal_open() {
+            return;
+        }
+        let text_edit_focused = ctx.text_edit_focused();
+        match ctx.input_mut(|input| ShortcutTable::consume(input, text_edit_focused)) {
+            Some(ShortcutAction::SaveProject) => {
+                // 保存の最中は何もしない (入力欄の確定もしない)
+                if !self.session.is_saving() {
+                    self.flow.save_shortcut = true;
+                }
+            }
+            Some(ShortcutAction::Undo) => self.run_edit_action(EditAction::Undo),
+            Some(ShortcutAction::Redo) => self.run_edit_action(EditAction::Redo),
+            None => {}
+        }
+    }
+
+    /// 前のフレームで置いたタイムラインの領域。
+    fn timeline_rects(&self) -> Option<TimelineRects> {
+        self.layout.timeline.map(TimelineRects::new)
+    }
+}
+
+/// egui のイベントのうち、タイムラインとパネルが使うものを `InputEvent` にする。
+fn input_event(event: &Event) -> Option<InputEvent> {
+    match event {
+        Event::MouseWheel {
+            unit,
+            delta,
+            modifiers,
+            ..
+        } => {
+            // egui の垂直成分は、ホイールを奥へ回すと正。 手前 (下) を正にそろえるため符号を逆にする
+            let toward_user = -f64::from(delta.y);
+            if toward_user == 0.0 {
+                return None;
+            }
+            let delta = match unit {
+                MouseWheelUnit::Point => WheelDelta::Pixels(toward_user),
+                MouseWheelUnit::Line | MouseWheelUnit::Page => WheelDelta::Lines(toward_user),
+            };
+            Some(InputEvent::Wheel(
+                WheelModifiers::from_flags(modifiers.ctrl || modifiers.command, modifiers.shift),
+                delta,
+            ))
+        }
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            ..
+        } => Some(if *pressed {
+            InputEvent::Press(*pos)
+        } else {
+            InputEvent::Release(*pos)
+        }),
+        Event::PointerMoved(pos) => Some(InputEvent::Move(*pos)),
+        Event::WindowFocused(false) => Some(InputEvent::FocusLost),
+        _ => None,
+    }
+}

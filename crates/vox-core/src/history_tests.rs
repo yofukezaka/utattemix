@@ -265,7 +265,7 @@ fn a_committed_transaction_after_undo_also_discards_the_redo_history() {
     assert!(session.undo());
     assert!(session.can_redo());
 
-    assert!(session.begin_transaction(T1));
+    assert!(session.begin_transaction());
     session.update_transaction(set_volume(T1, -6.0));
     assert!(session.commit_transaction());
 
@@ -406,13 +406,13 @@ fn h13_a_to_g_commands_that_cannot_apply_leave_the_document_and_history_alone() 
     // (d) (e)
     assert!(!session.undo());
     assert!(!session.redo());
-    // (f) 識別子 2 のトラックはない。 トランザクションは始まらない
-    assert!(!session.begin_transaction(T2));
-    assert!(!session.in_transaction());
+    // (f) 識別子 2 のトラックはない。 ないトラックへのコマンドは、仮の版を変えない
+    assert!(session.begin_transaction());
     session.update_transaction(Command::SetOffset {
         track: T2,
         samples: FrameOffset(441),
     });
+    assert_eq!(snapshot(session), first);
     assert!(!session.commit_transaction());
     assert!(!session.in_transaction());
     // (g) begin をしていない
@@ -440,7 +440,7 @@ fn a_drag_with_many_updates_is_one_history_entry_and_the_draft_is_shown() {
     fixture.reset(1);
     let session = &mut fixture.session;
 
-    assert!(session.begin_transaction(T1));
+    assert!(session.begin_transaction());
     assert!(session.in_transaction());
     for (db, expected_len) in [(-3.0, 0), (-6.0, 0), (-9.0, 0)] {
         session.update_transaction(set_volume(T1, db));
@@ -465,7 +465,7 @@ fn committed_document_does_not_include_the_draft() {
     let committed = Arc::clone(session.committed_document());
     assert!(Arc::ptr_eq(&committed, session.document()));
 
-    assert!(session.begin_transaction(T1));
+    assert!(session.begin_transaction());
     session.update_transaction(set_volume(T1, -6.0));
 
     assert_eq!(track(session, T1).volume_db, -6.0);
@@ -486,7 +486,7 @@ fn commit_with_the_value_at_begin_pushes_nothing() {
     let session = &mut fixture.session;
     assert!(session.apply(set_volume(T1, -3.0)));
 
-    assert!(session.begin_transaction(T1));
+    assert!(session.begin_transaction());
     session.update_transaction(set_volume(T1, -9.0));
     session.update_transaction(set_volume(T1, -3.0));
     assert!(!session.commit_transaction());
@@ -495,23 +495,23 @@ fn commit_with_the_value_at_begin_pushes_nothing() {
     assert_eq!(session.history_len(), 1);
     assert_eq!(track(session, T1).volume_db, -3.0);
     // 何も update しない commit も積まない
-    assert!(session.begin_transaction(T1));
+    assert!(session.begin_transaction());
     assert!(!session.commit_transaction());
     assert_eq!(session.history_len(), 1);
 }
 
 #[test]
-fn a_transaction_accepts_only_setting_commands_for_its_track() {
+fn a_transaction_accepts_setting_commands_for_any_track_but_not_adding_or_removing() {
     let mut fixture = Fixture::new("target");
     fixture.reset(2);
     let source = fixture.source;
     let session = &mut fixture.session;
-    assert!(session.begin_transaction(T1));
+    assert!(session.begin_transaction());
     // 2 回目の begin は始めない (最初のトランザクションは続く)
-    assert!(!session.begin_transaction(T2));
+    assert!(!session.begin_transaction());
     session.update_transaction(set_volume(T1, -6.0));
 
-    // 別のトラック、トラックの追加・削除は、仮の版を変えない
+    // どのトラックの設定でも受ける。 トラックの追加・削除は、仮の版を変えない
     session.update_transaction(set_volume(T2, -12.0));
     session.update_transaction(Command::AddTrack {
         role: TrackRole::Karaoke,
@@ -521,7 +521,7 @@ fn a_transaction_accepts_only_setting_commands_for_its_track() {
     session.update_transaction(Command::RemoveTrack { track: T1 });
 
     assert_eq!(track(session, T1).volume_db, -6.0);
-    assert_eq!(track(session, T2).volume_db, 0.0);
+    assert_eq!(track(session, T2).volume_db, -12.0);
     assert_eq!(track_names(session), ["t1", "t2"]);
     assert!(session.commit_transaction());
     assert_eq!(session.history_len(), 1);
@@ -530,12 +530,36 @@ fn a_transaction_accepts_only_setting_commands_for_its_track() {
 }
 
 #[test]
+fn g5_a_transaction_over_two_tracks_is_one_history_entry_and_one_undo_restores_both() {
+    let mut fixture = Fixture::new("g5");
+    fixture.reset(2);
+    let session = &mut fixture.session;
+
+    assert!(session.begin_transaction());
+    session.update_transaction(set_volume(T1, -6.0));
+    session.update_transaction(set_volume(T2, -12.0));
+    assert_eq!(track(session, T1).volume_db, -6.0);
+    assert_eq!(track(session, T2).volume_db, -12.0);
+    assert_eq!(session.history_len(), 0);
+
+    assert!(session.commit_transaction());
+    assert_eq!(session.history_len(), 1);
+    assert_eq!(track(session, T1).volume_db, -6.0);
+    assert_eq!(track(session, T2).volume_db, -12.0);
+
+    assert!(session.undo());
+    assert_eq!(track(session, T1).volume_db, 0.0);
+    assert_eq!(track(session, T2).volume_db, 0.0);
+    assert!(!session.can_undo());
+}
+
+#[test]
 fn apply_during_a_transaction_defers_every_command_and_applies_them_in_order_after_commit() {
     let mut fixture = Fixture::new("apply-in-tx");
     fixture.reset(1);
     let source = fixture.source;
     let session = &mut fixture.session;
-    assert!(session.begin_transaction(T1));
+    assert!(session.begin_transaction());
     session.update_transaction(set_volume(T1, -6.0));
 
     // 最中は、保留して false。 受けた順に、トラックの追加、パンの設定、ミュートの設定
@@ -583,7 +607,7 @@ fn a_command_applied_during_a_transaction_is_applied_after_a_commit_that_pushes_
     let mut fixture = Fixture::new("apply-in-tx-nochange");
     fixture.reset(1);
     let session = &mut fixture.session;
-    assert!(session.begin_transaction(T1));
+    assert!(session.begin_transaction());
     assert!(!session.apply(Command::SetMute {
         track: T1,
         on: true
@@ -603,7 +627,7 @@ fn discard_transaction_drops_the_draft_and_the_deferred_additions() {
     let session = &mut fixture.session;
     let first = snapshot(session);
 
-    assert!(session.begin_transaction(T1));
+    assert!(session.begin_transaction());
     session.update_transaction(set_volume(T1, -6.0));
     session.apply(Command::AddTrack {
         role: TrackRole::Karaoke,
@@ -620,7 +644,7 @@ fn discard_transaction_drops_the_draft_and_the_deferred_additions() {
     assert_eq!(snapshot(session), first);
     assert_eq!(session.history_len(), 0);
     // 破棄の後は、新しいトランザクションを始められ、捨てた追加は適用されない
-    assert!(session.begin_transaction(T1));
+    assert!(session.begin_transaction());
     assert!(!session.commit_transaction());
     assert_eq!(track_names(session), ["t1"]);
     assert!(!track(session, T1).mute);
@@ -639,7 +663,7 @@ fn discard_transaction_and_reset_drop_the_events_of_additions_applied_by_commit(
     };
 
     // commit が保留の追加を適用すると、出来事が次の poll を待つ。 破棄はそれを捨てる
-    assert!(fixture.session.begin_transaction(T1));
+    assert!(fixture.session.begin_transaction());
     assert!(!fixture.session.apply(add()));
     assert!(!fixture.session.commit_transaction());
     assert_eq!(track_names(&fixture.session), ["t1", "added"]);
@@ -647,14 +671,14 @@ fn discard_transaction_and_reset_drop_the_events_of_additions_applied_by_commit(
     assert_eq!(fixture.session.poll(), vec![]);
 
     // ドキュメントの差し替え (テスト用の reset) も同じ
-    assert!(fixture.session.begin_transaction(T1));
+    assert!(fixture.session.begin_transaction());
     assert!(!fixture.session.apply(add()));
     assert!(!fixture.session.commit_transaction());
     fixture.reset(1);
     assert_eq!(fixture.session.poll(), vec![]);
 
     // 捨てなければ、出来事は次の poll が返す
-    assert!(fixture.session.begin_transaction(T1));
+    assert!(fixture.session.begin_transaction());
     assert!(!fixture.session.apply(add()));
     assert!(!fixture.session.commit_transaction());
     assert_eq!(
@@ -690,7 +714,7 @@ fn h12_undo_redo_do_nothing_during_a_transaction_and_a_load_is_applied_after_com
     second_stop.wait_arrived();
 
     // トランザクションの begin と update で `sine` の音量を -6.0 にする (commit しない)
-    assert!(session.begin_transaction(T1));
+    assert!(session.begin_transaction());
     session.update_transaction(set_volume(T1, -6.0));
 
     // (a) (b) Undo と Redo は何もしない
@@ -749,7 +773,7 @@ fn loads_completed_during_a_transaction_are_applied_in_completion_order_after_co
     let b_stop = stop_handle(&handles, 2);
     a_stop.wait_arrived();
     b_stop.wait_arrived();
-    assert!(session.begin_transaction(T1));
+    assert!(session.begin_transaction());
     session.update_transaction(set_volume(T1, -6.0));
 
     b_stop.release();

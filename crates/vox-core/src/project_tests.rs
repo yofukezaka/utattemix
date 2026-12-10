@@ -546,7 +546,7 @@ fn s34_a_transaction_in_progress_is_not_saved_only_the_last_committed_version() 
     let mut rig = Rig::new();
     let dir = rig.p0();
     rig.set_volume(2.0);
-    assert!(rig.session.begin_transaction(TrackId(1)));
+    assert!(rig.session.begin_transaction());
     rig.session.update_transaction(Command::SetVolume {
         track: TrackId(1),
         db: -6.0,
@@ -1452,7 +1452,7 @@ fn s27_a_pending_load_add_and_the_transaction_are_dropped_by_the_replacement() {
     rig.start_open(&s4);
     stop.wait_arrived();
     // ドラッグの最中に、読み込みが完了する (トラックの追加は保留される)
-    assert!(rig.session.begin_transaction(TrackId(1)));
+    assert!(rig.session.begin_transaction());
     rig.session.update_transaction(Command::SetVolume {
         track: TrackId(1),
         db: -6.0,

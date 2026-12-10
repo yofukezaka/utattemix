@@ -1,0 +1,289 @@
+//! キーボードのショートカットの表。 キーの割り当てと、それが効く条件、メニューに出す表記を 1 か所に集める。
+//! キーの処理 (`handle_shortcuts`) とメニューの項目の表記は、どちらもこの表から作る。
+//! モーダルの表示中に効かないことは、表ではなく呼ぶ側 (`handle_shortcuts`) が先に戻ることで保つ。
+
+use eframe::egui;
+
+/// ショートカットで起こす操作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShortcutAction {
+    Undo,
+    Redo,
+    SaveProject,
+}
+
+impl ShortcutAction {
+    /// すべての操作。 操作を足したら、ここに加える (単体テストが、表の行が 1 つずつあることを確かめる)。
+    #[cfg(test)]
+    pub const ALL: [ShortcutAction; 3] = [
+        ShortcutAction::Undo,
+        ShortcutAction::Redo,
+        ShortcutAction::SaveProject,
+    ];
+}
+
+/// 表の 1 行。
+#[derive(Debug, Clone, Copy)]
+pub struct Shortcut {
+    pub action: ShortcutAction,
+    /// 完全に一致したときだけ効く (Ctrl+Shift+Z は Ctrl+Z として扱わない)。
+    pub modifiers: egui::Modifiers,
+    pub key: egui::Key,
+    /// 文字の入力欄にフォーカスがあるときも効くか。
+    pub in_text_edit: bool,
+}
+
+/// ショートカットの表。
+pub struct ShortcutTable;
+
+impl ShortcutTable {
+    /// 評価する順に並べた表 (保存、元に戻す、やり直す)。
+    pub const ROWS: [Shortcut; 3] = [
+        Shortcut {
+            action: ShortcutAction::SaveProject,
+            modifiers: egui::Modifiers::COMMAND,
+            key: egui::Key::S,
+            in_text_edit: true,
+        },
+        Shortcut {
+            action: ShortcutAction::Undo,
+            modifiers: egui::Modifiers::COMMAND,
+            key: egui::Key::Z,
+            in_text_edit: false,
+        },
+        Shortcut {
+            action: ShortcutAction::Redo,
+            modifiers: egui::Modifiers::COMMAND,
+            key: egui::Key::Y,
+            in_text_edit: false,
+        },
+    ];
+
+    /// メニューに出す表記 ("Ctrl+Z" など)。
+    /// OS によって記号に変わる `Context::format_shortcut` は使わず、どの OS でも同じ文字列にする。
+    /// 表のすべての操作に行が 1 つずつあることは、単体テストが守る (行がなければ panic して気づけるようにする)。
+    pub fn menu_text(action: ShortcutAction) -> String {
+        let row = Self::ROWS
+            .iter()
+            .find(|row| row.action == action)
+            .expect("すべての操作に表の行がある");
+        egui::KeyboardShortcut::new(row.modifiers, row.key)
+            .format(&egui::ModifierNames::NAMES, false)
+    }
+
+    /// このフレームの入力から、表の順で最初に当たった操作を 1 つ取り出して消費する。
+    /// `text_edit_focused` が真のときは `in_text_edit` の行だけを見る。
+    /// 「元に戻す」が当たったときは、同じフレームの「やり直す」も消費する (両方が届いても元に戻すだけを行う)。
+    pub fn consume(
+        input: &mut egui::InputState,
+        text_edit_focused: bool,
+    ) -> Option<ShortcutAction> {
+        let matched = Self::ROWS
+            .iter()
+            .filter(|row| row.in_text_edit || !text_edit_focused)
+            .find(|row| consume_exact(input, row.modifiers, row.key))?;
+        if matched.action == ShortcutAction::Undo {
+            for redo in Self::ROWS
+                .iter()
+                .filter(|row| row.action == ShortcutAction::Redo)
+            {
+                consume_exact(input, redo.modifiers, redo.key);
+            }
+        }
+        Some(matched.action)
+    }
+}
+
+/// `modifiers` と `key` のキー押下を、修飾キーの完全一致で 1 つ取り出す。 `InputState::consume_key` は余分な
+/// Shift を無視するため、Ctrl+Shift+Z を Ctrl+Z として扱ってしまう。
+fn consume_exact(input: &mut egui::InputState, modifiers: egui::Modifiers, key: egui::Key) -> bool {
+    let found = input.events.iter().position(|event| {
+        matches!(
+            event,
+            egui::Event::Key { key: pressed, pressed: true, modifiers: held, .. }
+                if *pressed == key && held.matches_exact(modifiers)
+        )
+    });
+    found.is_some_and(|index| {
+        input.events.remove(index);
+        true
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::{Event, InputState, Key, Modifiers};
+
+    use super::{ShortcutAction, ShortcutTable};
+
+    const CTRL: Modifiers = Modifiers {
+        alt: false,
+        ctrl: true,
+        shift: false,
+        mac_cmd: false,
+        command: true,
+    };
+    const CTRL_SHIFT: Modifiers = Modifiers {
+        alt: false,
+        ctrl: true,
+        shift: true,
+        mac_cmd: false,
+        command: true,
+    };
+    const SHIFT: Modifiers = Modifiers {
+        alt: false,
+        ctrl: false,
+        shift: true,
+        mac_cmd: false,
+        command: false,
+    };
+
+    fn key_press(key: Key, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    fn input_with(events: Vec<Event>) -> InputState {
+        let mut input = InputState::default();
+        input.events = events;
+        input
+    }
+
+    fn consume_one(
+        key: Key,
+        modifiers: Modifiers,
+        text_edit_focused: bool,
+    ) -> Option<ShortcutAction> {
+        let mut input = input_with(vec![key_press(key, modifiers)]);
+        ShortcutTable::consume(&mut input, text_edit_focused)
+    }
+
+    #[test]
+    fn g8_menu_texts() {
+        assert_eq!(ShortcutTable::menu_text(ShortcutAction::Undo), "Ctrl+Z");
+        assert_eq!(ShortcutTable::menu_text(ShortcutAction::Redo), "Ctrl+Y");
+        assert_eq!(
+            ShortcutTable::menu_text(ShortcutAction::SaveProject),
+            "Ctrl+S"
+        );
+    }
+
+    /// すべての操作が `ShortcutAction::ALL` にちょうど 1 回ずつあること。 `match` は網羅なので、操作を足すと
+    /// ここがコンパイルエラーになり、`ALL` への入れ忘れに気づく。
+    #[test]
+    fn all_lists_every_action_once() {
+        let number = |action: ShortcutAction| match action {
+            ShortcutAction::Undo => 0,
+            ShortcutAction::Redo => 1,
+            ShortcutAction::SaveProject => 2,
+        };
+        let mut numbers = ShortcutAction::ALL.map(number);
+        numbers.sort_unstable();
+        assert_eq!(numbers, [0, 1, 2]);
+    }
+
+    #[test]
+    fn every_action_has_exactly_one_row() {
+        for action in ShortcutAction::ALL {
+            let rows = ShortcutTable::ROWS
+                .iter()
+                .filter(|row| row.action == action)
+                .count();
+            assert_eq!(rows, 1, "{action:?} の行");
+        }
+    }
+
+    #[test]
+    fn g7_consume_matches_modifiers_exactly() {
+        assert_eq!(consume_one(Key::Z, CTRL, false), Some(ShortcutAction::Undo));
+        assert_eq!(consume_one(Key::Y, CTRL, false), Some(ShortcutAction::Redo));
+        assert_eq!(
+            consume_one(Key::S, CTRL, false),
+            Some(ShortcutAction::SaveProject)
+        );
+        assert_eq!(consume_one(Key::Z, CTRL_SHIFT, false), None);
+        assert_eq!(consume_one(Key::Y, CTRL_SHIFT, false), None);
+        assert_eq!(consume_one(Key::Z, SHIFT, false), None);
+        assert_eq!(consume_one(Key::Z, Modifiers::NONE, false), None);
+        assert_eq!(consume_one(Key::S, CTRL_SHIFT, false), None);
+        assert_eq!(consume_one(Key::S, SHIFT, false), None);
+    }
+
+    #[test]
+    fn consume_ignores_key_releases() {
+        let mut input = input_with(vec![Event::Key {
+            key: Key::Z,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: CTRL,
+        }]);
+        assert_eq!(ShortcutTable::consume(&mut input, false), None);
+        assert_eq!(input.events.len(), 1);
+    }
+
+    #[test]
+    fn g7_text_edit_focus_keeps_only_save() {
+        assert_eq!(consume_one(Key::Z, CTRL, true), None);
+        assert_eq!(consume_one(Key::Y, CTRL, true), None);
+        assert_eq!(
+            consume_one(Key::S, CTRL, true),
+            Some(ShortcutAction::SaveProject)
+        );
+        // 入力欄の中の取り消しに任せるため、Ctrl+Z の出来事は残る
+        let mut input = input_with(vec![key_press(Key::Z, CTRL)]);
+        ShortcutTable::consume(&mut input, true);
+        assert_eq!(input.events.len(), 1);
+    }
+
+    #[test]
+    fn consume_takes_save_first_and_leaves_the_rest() {
+        let mut input = input_with(vec![key_press(Key::Z, CTRL), key_press(Key::S, CTRL)]);
+        assert_eq!(
+            ShortcutTable::consume(&mut input, false),
+            Some(ShortcutAction::SaveProject)
+        );
+        assert_eq!(input.events.len(), 1);
+        assert!(matches!(input.events[0], Event::Key { key: Key::Z, .. }));
+    }
+
+    #[test]
+    fn consume_takes_one_save_per_call() {
+        let mut input = input_with(vec![key_press(Key::S, CTRL), key_press(Key::S, CTRL)]);
+        assert_eq!(
+            ShortcutTable::consume(&mut input, false),
+            Some(ShortcutAction::SaveProject)
+        );
+        assert_eq!(input.events.len(), 1);
+    }
+
+    #[test]
+    fn consume_takes_both_when_undo_and_redo_arrive_together() {
+        for events in [
+            vec![key_press(Key::Z, CTRL), key_press(Key::Y, CTRL)],
+            vec![key_press(Key::Y, CTRL), key_press(Key::Z, CTRL)],
+        ] {
+            let mut input = input_with(events);
+            assert_eq!(
+                ShortcutTable::consume(&mut input, false),
+                Some(ShortcutAction::Undo)
+            );
+            assert!(input.events.is_empty(), "Ctrl+Y も消費する");
+        }
+    }
+
+    #[test]
+    fn consume_takes_only_redo_when_it_arrives_alone() {
+        let mut input = input_with(vec![key_press(Key::Y, CTRL), key_press(Key::A, CTRL)]);
+        assert_eq!(
+            ShortcutTable::consume(&mut input, false),
+            Some(ShortcutAction::Redo)
+        );
+        assert_eq!(input.events.len(), 1);
+    }
+}

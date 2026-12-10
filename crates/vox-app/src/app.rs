@@ -3,31 +3,33 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use eframe::egui::{self, Event, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect};
-use vox_core::{Command, FrameOffset, MissingKind, Seconds, Session, SessionEvent, TrackId};
+use eframe::egui::{self, Pos2, Rect};
+use vox_core::{MissingKind, Seconds, Session, SessionEvent, TrackId};
 
+mod dialogs;
+mod input;
+mod menu;
 mod project_flow;
 
 use project_flow::{Env, Flow};
 
 use crate::audio_settings_window::AudioSettingsWindow;
+use crate::edit_tool::ToolMachine;
 use crate::error_window::ErrorWindow;
 use crate::file_dialog::{FileDialog, RfdFileDialog};
-use crate::inspector::{self, InspectorState, SliderLayout, SliderLayouts};
-use crate::interaction::{
-    DEFAULT_PANEL_WIDTH, MAX_PANEL_WIDTH, MIN_PANEL_WIDTH, TimelineEdit, offset_delta_samples,
-};
+use crate::inspector::{self, InspectorState, SliderLayout};
+use crate::interaction::{DEFAULT_PANEL_WIDTH, MAX_PANEL_WIDTH, MIN_PANEL_WIDTH};
 use crate::local_offset::{LocalOffset, SystemLocalOffset};
 use crate::messages::{
     load_error_message, missing_lane_text, no_output_device_message, output_unusable_message,
 };
-use crate::panels::{self, Edge, PanelToggle, ResizableWidth};
-use crate::project_menu::{self, MenuState};
+use crate::panels::{self, Edge, PanelBorderTool, PanelToggle, ResizableWidth};
 use crate::status;
-use crate::timeline::{self, LaneDrag, LaneSource, TimelineRects, TimelineState, ToolbarAction};
-use crate::track_list::{self, ROLE_LABELS, TrackListView};
+use crate::timeline::{
+    self, LaneSource, TimelineRects, TimelineState, TimelineTools, ToolbarAction,
+};
+use crate::track_list::{self, TrackListView};
 use crate::transport_panel;
-use crate::wheel::{WheelDelta, WheelModifiers};
 
 /// 停止中 (再生もジョブもない間) に、次の描画を要求する間隔。 入力がなくても、オーディオ出力のワーカーの結果
 /// (開き直しの成否、デバイスのエラー、設定の保存の失敗、デバイスの一覧の取り直し) が画面に出るようにする。
@@ -63,57 +65,17 @@ pub struct Layout {
     pub lane_tops: Vec<f32>,
 }
 
-/// 1 フレームに届いた入力のうち、タイムラインとパネルが使うもの。 届いた順に処理する。
-#[derive(Debug, Clone, Copy)]
-enum InputEvent {
-    Wheel(WheelModifiers, WheelDelta),
-    Press(Pos2),
-    Move(Pos2),
-    Release(Pos2),
-    /// ウィンドウがフォーカスを失った (離すイベントが来ないままドラッグが終わる場合がある)。
-    FocusLost,
-}
-
-/// `modifiers` と `key` のキー押下を、修飾キーの完全一致で 1 つ取り出す。 `InputState::consume_key` は余分な
-/// Shift を無視するため、Ctrl+Shift+Z を Ctrl+Z として扱ってしまう。
-fn consume_exact(input: &mut egui::InputState, modifiers: Modifiers, key: Key) -> bool {
-    let found = input.events.iter().position(|event| {
-        matches!(
-            event,
-            Event::Key { key: pressed, pressed: true, modifiers: held, .. }
-                if *pressed == key && held.matches_exact(modifiers)
-        )
-    });
-    found.is_some_and(|index| {
-        input.events.remove(index);
-        true
-    })
-}
-
-/// 「編集」メニューの項目。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EditAction {
-    Undo,
-    Redo,
-    DeleteTrack,
-}
-
-/// レーンのドラッグで開始位置補正を変えている間の状態。 トランザクションの対象のトラックと、ドラッグを
-/// 始めたときの開始位置補正、そのトラックのソースのサンプルレート。
-#[derive(Debug, Clone, Copy)]
-struct LaneDragState {
-    track: TrackId,
-    base_offset: FrameOffset,
-    sample_rate: u32,
-}
-
 pub struct VoxApp {
     session: Session,
     dialog: Box<dyn FileDialog>,
     timeline: TimelineState,
     track_list_width: ResizableWidth,
+    /// トラック一覧の境界を押して幅を変える操作。
+    track_list_border: ToolMachine<PanelBorderTool>,
     track_list_toggle: PanelToggle,
     inspector_width: ResizableWidth,
+    /// インスペクターの境界を押して幅を変える操作。
+    inspector_border: ToolMachine<PanelBorderTool>,
     inspector_toggle: PanelToggle,
     /// トラック一覧で選んでいるトラック。 UI 状態で、ドキュメントにも履歴にも入れない。
     selected_track: Option<TrackId>,
@@ -125,8 +87,8 @@ pub struct VoxApp {
     audio_settings: AudioSettingsWindow,
     layout: Layout,
     repaint_after: Option<Duration>,
-    /// レーンのドラッグの最中の状態。 UI 状態で、ドキュメントにも履歴にも入れない。
-    lane_drag: Option<LaneDragState>,
+    /// 時間ルーラー・レーン・スクロールバーを押す操作。
+    timeline_tools: TimelineTools,
     /// プロジェクトの保存・開く・新規・閉じるの流れ (確認のダイアログを含む)。
     flow: Flow,
     /// 復旧の提案の日時を書式にする、ローカル時刻の時差の取得元 (提案を出す時点の時差を得る)。
@@ -150,6 +112,7 @@ impl VoxApp {
                 MIN_PANEL_WIDTH,
                 MAX_PANEL_WIDTH,
             ),
+            track_list_border: ToolMachine::new(PanelBorderTool),
             track_list_toggle: PanelToggle::shown("トラック一覧"),
             inspector_width: ResizableWidth::new(
                 Edge::Left,
@@ -157,6 +120,7 @@ impl VoxApp {
                 INSPECTOR_MIN_WIDTH,
                 INSPECTOR_MAX_WIDTH,
             ),
+            inspector_border: ToolMachine::new(PanelBorderTool),
             inspector_toggle: PanelToggle::shown("インスペクター"),
             selected_track: None,
             inspector: InspectorState::default(),
@@ -167,7 +131,7 @@ impl VoxApp {
             audio_settings: AudioSettingsWindow::default(),
             layout: Layout::default(),
             repaint_after: None,
-            lane_drag: None,
+            timeline_tools: TimelineTools::new(),
             flow: Flow::default(),
             local_offset: Arc::new(SystemLocalOffset),
         }
@@ -268,62 +232,8 @@ impl VoxApp {
             self.handle_input(&ctx);
         }
 
-        let mut pending_role = None;
-        let mut open_audio_settings = false;
-        let mut edit_action = None;
-        let mut file_action = std::mem::take(&mut self.flow.save_shortcut)
-            .then_some(crate::project_menu::FileAction::Save);
-        let menu_state = MenuState {
-            saving: self.session.is_saving(),
-            opening: self.session.is_opening(),
-        };
-        egui::Panel::top("menu_bar").show(ui, |ui| {
-            egui::MenuBar::new().ui(ui, |ui| {
-                ui.menu_button("ファイル", |ui| {
-                    if let Some(action) = project_menu::items(ui, menu_state) {
-                        file_action = Some(action);
-                    }
-                    ui.menu_button("音声を読み込む", |ui| {
-                        for (label, role) in ROLE_LABELS {
-                            if ui.button(label).clicked() {
-                                pending_role = Some(role);
-                                ui.close();
-                            }
-                        }
-                    });
-                });
-                ui.menu_button("編集", |ui| {
-                    edit_action = self.edit_menu_items(ui);
-                });
-                ui.menu_button("表示", |ui| {
-                    panels::view_menu_items(
-                        ui,
-                        &mut [
-                            &mut self.toolbar_toggle,
-                            &mut self.track_list_toggle,
-                            &mut self.inspector_toggle,
-                            &mut self.transport_toggle,
-                            &mut self.status_toggle,
-                        ],
-                    );
-                });
-                ui.menu_button("設定", |ui| {
-                    if ui.button("オーディオ設定").clicked() {
-                        open_audio_settings = true;
-                        ui.close();
-                    }
-                });
-            });
-        });
-        if open_audio_settings {
-            self.audio_settings.open(&mut self.session);
-        }
-        if let Some(action) = edit_action {
-            self.run_edit_action(action);
-        }
-        if let Some(action) = file_action.filter(|_| !closing) {
-            self.run_file_action(action, env);
-        }
+        let menu = self.menu_bar(ui);
+        self.run_menu_outcome(&menu, closing, env);
 
         let project_len = self.project_len_sec();
 
@@ -371,24 +281,7 @@ impl VoxApp {
         self.timeline.playhead = self.session.playhead_seconds();
         self.show_central(ui, project_len);
 
-        self.errors.show(&ctx, self.proposal_open());
-        self.audio_settings.show(&ctx, &mut self.session);
-        self.show_modals(env);
-
-        // ファイル選択ダイアログ (メニューの項目を選んだフレームの最後に開く)。
-        // 読み込みを始めてから、再描画の間隔を決める。 閉じる要求のフレームでは、新しいジョブを始めない
-        if let Some(role) = pending_role.filter(|_| !closing) {
-            let picked = match frame {
-                Some(frame) => self.dialog.pick_audio_modal(frame),
-                None => self.dialog.pick_audio(),
-            };
-            if let Some(path) = picked {
-                self.session.start_load(role, path);
-            }
-        }
-        if !closing {
-            self.run_relink(env);
-        }
+        self.show_dialogs(env, menu.pending_role, closing);
 
         // 描画の中で始めたジョブ (読み込みなど) も数えて、次の描画の間隔を決め直す
         self.schedule_repaint(&ctx);
@@ -455,7 +348,7 @@ impl VoxApp {
                 if track_list_visible {
                     let view = TrackListView {
                         tracks: &tracks,
-                        vertical_scroll: self.timeline.vertical_scroll,
+                        lane_axis: self.timeline.lane_axis,
                         selected: self.selected_track,
                         missing: &missing_flags,
                     };
@@ -533,255 +426,6 @@ impl VoxApp {
             });
     }
 
-    /// ホイール・押す・動かす・離すを、前のフレームで置いた部品の位置で振り分ける。
-    /// イベントは届いた順に 1 つずつ処理する。 押した位置と、4 px の判定に使う動きは、
-    /// 1 フレームにまとまっていても押したイベントと移動のイベントの位置による。
-    fn handle_input(&mut self, ctx: &egui::Context) {
-        self.handle_shortcuts(ctx);
-        let (events, pos) = ctx.input(|i| {
-            let events: Vec<InputEvent> = i.events.iter().filter_map(input_event).collect();
-            (events, i.pointer.latest_pos())
-        });
-
-        let track_ids: Vec<TrackId> = self
-            .session
-            .document()
-            .tracks()
-            .iter()
-            .map(|track| track.id)
-            .collect();
-        let tracks = track_ids.len();
-        let project_len = self.project_len_sec();
-        let timeline_left = self.layout.timeline.map(|r| r.left());
-        let x_of = |pos: Pos2| timeline_left.map(|left| f64::from(pos.x - left));
-
-        for event in events {
-            match event {
-                InputEvent::Wheel(modifiers, delta) => {
-                    // ホイール: トラック一覧とタイムラインの上だけ。 ツールバー・メニュー・ステータス表示の上は無視する
-                    let Some(pos) = pos.filter(|pos| panels::is_base_layer_at(ctx, *pos)) else {
-                        continue;
-                    };
-                    let over_timeline = self.layout.timeline.is_some_and(|r| r.contains(pos));
-                    let over_list = self.layout.track_list.is_some_and(|r| r.contains(pos));
-                    if over_timeline || over_list {
-                        let pointer_x = if over_timeline { x_of(pos) } else { None };
-                        self.timeline
-                            .on_wheel(modifiers, delta, pointer_x, tracks, project_len);
-                    }
-                }
-                InputEvent::Press(pos) => {
-                    if !panels::is_base_layer_at(ctx, pos) {
-                        continue;
-                    }
-                    self.track_list_width.press(self.layout.resize_handle, pos);
-                    self.inspector_width
-                        .press(self.layout.inspector_handle, pos);
-                    // 前のドラッグが離されずに残っていたら、新しい押しの前に確定する
-                    self.finish_lane_drag();
-                    let sliders = SliderLayouts {
-                        volume: self.layout.volume_slider,
-                        pan: self.layout.pan_slider,
-                        relink: None,
-                    };
-                    // 押したスライダーにフォーカスを渡す (キー操作では値を変えない)
-                    if let Some(id) =
-                        self.inspector
-                            .press(pos, &sliders, self.selected_track, &mut self.session)
-                    {
-                        ctx.memory_mut(|memory| memory.request_focus(id));
-                    }
-                    if let Some(rects) = self.timeline_rects() {
-                        self.timeline.on_press(&rects, pos, &track_ids, project_len);
-                    }
-                }
-                InputEvent::Move(pos) => {
-                    self.track_list_width.move_to(pos);
-                    self.inspector_width.move_to(pos);
-                    self.inspector.move_to(pos.x, &mut self.session);
-                    if let Some(x) = x_of(pos)
-                        && let Some(drag) = self.timeline.on_move(x, project_len)
-                    {
-                        self.update_lane_drag(drag);
-                    }
-                }
-                InputEvent::Release(pos) => {
-                    self.track_list_width.move_to(pos);
-                    self.track_list_width.release();
-                    self.inspector_width.move_to(pos);
-                    self.inspector_width.release();
-                    self.inspector.release(pos.x, &mut self.session);
-                    if let Some(x) = x_of(pos) {
-                        if let Some(drag) = self.timeline.on_move(x, project_len) {
-                            self.update_lane_drag(drag);
-                        }
-                        let edit = self.timeline.on_release(x, project_len);
-                        self.apply_timeline_edit(edit);
-                        self.finish_lane_drag();
-                    }
-                }
-                InputEvent::FocusLost => {
-                    // 離すイベントが来ないままドラッグが終わる。 トランザクションを開いたままにしない
-                    self.finish_lane_drag();
-                    self.inspector.finish_drag(&mut self.session);
-                    self.timeline.cancel_press();
-                    self.track_list_width.release();
-                    self.inspector_width.release();
-                }
-            }
-        }
-        self.track_list_width
-            .show_cursor(ctx, self.layout.resize_handle, pos);
-        self.inspector_width
-            .show_cursor(ctx, self.layout.inspector_handle, pos);
-        // ドラッグで開始位置補正が変わると、プロジェクトの長さが変わる
-        self.timeline.clamp(tracks, self.project_len_sec());
-    }
-
-    /// レーンのドラッグの、押した位置からの移動量を、開始位置補正のトランザクションに写す。 ドラッグになった
-    /// 最初の動きでトランザクションを始め、動くたびに、始めたときの開始位置補正に移動量のサンプル数を足した
-    /// 値を仮の版にする。 再生位置は変えない。
-    fn update_lane_drag(&mut self, drag: LaneDrag) {
-        if self.lane_drag.is_none() {
-            // 押したトラック (識別子) を探す。 押してから動くまでに消えていたら、何もしない
-            let Some(track) = self
-                .session
-                .document()
-                .tracks()
-                .iter()
-                .find(|track| track.id == drag.track)
-                .cloned()
-            else {
-                return;
-            };
-            let Some(source) = self.session.registry().get(&track.source) else {
-                return;
-            };
-            let sample_rate = source.sample_rate;
-            if !self.session.begin_transaction(track.id) {
-                return;
-            }
-            self.lane_drag = Some(LaneDragState {
-                track: track.id,
-                base_offset: track.offset,
-                sample_rate,
-            });
-        }
-        let Some(state) = self.lane_drag else {
-            return;
-        };
-        let delta = offset_delta_samples(
-            drag.delta_px,
-            self.timeline.viewport.pixels_per_second,
-            state.sample_rate,
-        );
-        self.session.update_transaction(Command::SetOffset {
-            track: state.track,
-            samples: state.base_offset.saturating_add(delta),
-        });
-    }
-
-    /// レーンのドラッグが続いていれば、トランザクションを確定する (変わっていなければ履歴に積まない)。
-    fn finish_lane_drag(&mut self) {
-        if self.lane_drag.take().is_some() {
-            self.session.commit_transaction();
-        }
-    }
-
-    /// Ctrl+Z と Ctrl+Y。 文字列や数値の入力欄にフォーカスがあるときは、その入力欄の中の取り消し・やり直しに
-    /// 任せ、ドキュメントの Undo/Redo はしない。 トランザクションの最中は vox-core が何もしない。
-    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        // 確認のダイアログの表示中は、ショートカットを受け付けない
-        if self.modal_open() {
-            return;
-        }
-        // Ctrl+S は、入力欄にフォーカスがあるときも効く (確定してから保存するのは、実行する側が行う)
-        if ctx.input_mut(|input| consume_exact(input, Modifiers::COMMAND, Key::S)) {
-            // 保存の最中は何もしない (入力欄の確定もしない)
-            if !self.session.is_saving() {
-                self.flow.save_shortcut = true;
-            }
-            return;
-        }
-        if ctx.text_edit_focused() {
-            return;
-        }
-        let (undo, redo) = ctx.input_mut(|input| {
-            (
-                consume_exact(input, Modifiers::COMMAND, Key::Z),
-                consume_exact(input, Modifiers::COMMAND, Key::Y),
-            )
-        });
-        if undo {
-            self.run_edit_action(EditAction::Undo);
-        } else if redo {
-            self.run_edit_action(EditAction::Redo);
-        }
-    }
-
-    /// 「編集」メニューの項目を並べ、選ばれた項目を返す。 履歴がないときは「元に戻す」「やり直す」を、
-    /// トラックを選んでいないときは「トラックを削除」を無効にする。
-    fn edit_menu_items(&self, ui: &mut egui::Ui) -> Option<EditAction> {
-        let mut action = None;
-        let items = [
-            (
-                "元に戻す",
-                "Ctrl+Z",
-                self.session.can_undo(),
-                EditAction::Undo,
-            ),
-            (
-                "やり直す",
-                "Ctrl+Y",
-                self.session.can_redo(),
-                EditAction::Redo,
-            ),
-        ];
-        for (label, shortcut, enabled, item_action) in items {
-            let response =
-                ui.add_enabled(enabled, egui::Button::new(label).shortcut_text(shortcut));
-            // ショートカットの文字を含めず、項目の名前だけを読み上げの名前にする
-            response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::accesskit::Role::Button, enabled, label)
-            });
-            if response.clicked() {
-                action = Some(item_action);
-                ui.close();
-            }
-        }
-        ui.separator();
-        if ui
-            .add_enabled(
-                self.selected_track.is_some(),
-                egui::Button::new("トラックを削除"),
-            )
-            .clicked()
-        {
-            action = Some(EditAction::DeleteTrack);
-            ui.close();
-        }
-        action
-    }
-
-    /// 「編集」の操作を行う。 入力中の欄があれば、先に確定する。
-    fn run_edit_action(&mut self, action: EditAction) {
-        self.commit_pending_input();
-        match action {
-            EditAction::Undo => {
-                self.session.undo();
-            }
-            EditAction::Redo => {
-                self.session.redo();
-            }
-            EditAction::DeleteTrack => {
-                if let Some(track) = self.selected_track.take() {
-                    self.session.apply(Command::RemoveTrack { track });
-                }
-            }
-        }
-        self.clear_stale_selection();
-    }
-
     /// 入力中の欄があれば、フォーカスを得たときに選んでいたトラックに確定する。
     fn commit_pending_input(&mut self) {
         self.inspector.commit_pending(&mut self.session);
@@ -799,27 +443,6 @@ impl VoxApp {
         {
             self.selected_track = None;
         }
-    }
-
-    /// 時間ルーラー・レーンの操作を、再生の制御に写す。 クリックは再生位置の移動 (範囲選択は消える)、
-    /// ルーラーのドラッグは範囲選択 (範囲指定再生の範囲になる)。
-    fn apply_timeline_edit(&mut self, edit: TimelineEdit) {
-        match edit {
-            TimelineEdit::None => {}
-            TimelineEdit::Seek { time_sec } => {
-                self.session.set_selection(None);
-                self.session.seek(time_sec);
-            }
-            TimelineEdit::Select(selection) => self
-                .session
-                .set_selection(Some((selection.start_sec, selection.end_sec))),
-            TimelineEdit::ClearSelection => self.session.set_selection(None),
-        }
-    }
-
-    /// 前のフレームで置いたタイムラインの領域。
-    fn timeline_rects(&self) -> Option<TimelineRects> {
-        self.layout.timeline.map(TimelineRects::new)
     }
 
     /// テストが、画面の操作を通さずに表示開始時刻を置く。
@@ -840,13 +463,13 @@ impl VoxApp {
     }
 
     #[cfg(test)]
-    pub fn viewport(&self) -> crate::viewport::Viewport {
+    pub fn viewport(&self) -> crate::time_axis::TimeAxis {
         self.timeline.viewport
     }
 
     #[cfg(test)]
     pub fn vertical_scroll(&self) -> f64 {
-        self.timeline.vertical_scroll
+        self.timeline.lane_axis.vertical_scroll
     }
 
     #[cfg(test)]
@@ -856,7 +479,7 @@ impl VoxApp {
 
     #[cfg(test)]
     pub fn lanes_view_height(&self) -> f64 {
-        self.timeline.view_height
+        self.timeline.lane_axis.view_height
     }
 
     /// トラック一覧の幅 (px)。 隠しているときは 0。
@@ -942,45 +565,6 @@ impl VoxApp {
     #[cfg(test)]
     pub fn scrollbar_thumb(&self) -> (f64, f64) {
         self.timeline.viewport.thumb(self.project_len_sec())
-    }
-}
-
-/// egui のイベントのうち、タイムラインとパネルが使うものを `InputEvent` にする。
-fn input_event(event: &Event) -> Option<InputEvent> {
-    match event {
-        Event::MouseWheel {
-            unit,
-            delta,
-            modifiers,
-            ..
-        } => {
-            // egui の垂直成分は、ホイールを奥へ回すと正。 手前 (下) を正にそろえるため符号を逆にする
-            let toward_user = -f64::from(delta.y);
-            if toward_user == 0.0 {
-                return None;
-            }
-            let delta = match unit {
-                MouseWheelUnit::Point => WheelDelta::Pixels(toward_user),
-                MouseWheelUnit::Line | MouseWheelUnit::Page => WheelDelta::Lines(toward_user),
-            };
-            Some(InputEvent::Wheel(
-                WheelModifiers::from_flags(modifiers.ctrl || modifiers.command, modifiers.shift),
-                delta,
-            ))
-        }
-        Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed,
-            ..
-        } => Some(if *pressed {
-            InputEvent::Press(*pos)
-        } else {
-            InputEvent::Release(*pos)
-        }),
-        Event::PointerMoved(pos) => Some(InputEvent::Move(*pos)),
-        Event::WindowFocused(false) => Some(InputEvent::FocusLost),
-        _ => None,
     }
 }
 

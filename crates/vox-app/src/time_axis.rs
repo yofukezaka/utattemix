@@ -1,4 +1,4 @@
-//! タイムラインの座標変換 (`Viewport`)、スクロールバーの計算、縦スクロールの制限、振幅から y への変換。
+//! タイムラインの横軸 (`TimeAxis`。 時刻と x の変換)、スクロールバーの計算、振幅から y への変換。
 //!
 //! egui の型を持たない純粋なロジック。 時刻は出力時刻 (秒)、x は表示幅の左端を 0 とする px。
 //! 表示開始時刻の制限 (`clamp`) は、表示開始時刻を動かす操作のたびにかける。
@@ -12,16 +12,12 @@ pub const MIN_PIXELS_PER_SECOND: f64 = 0.5;
 pub const MAX_PIXELS_PER_SECOND: f64 = 65536.0;
 /// 拡大率の既定値 (1 秒あたりの px)。
 pub const DEFAULT_PIXELS_PER_SECOND: f64 = 100.0;
-/// レーン (トラックごとの波形の段) の高さ (px)。
-pub const LANE_HEIGHT: f64 = 80.0;
 /// 時間ルーラーの高さ (px)。
 pub const RULER_HEIGHT: f64 = 24.0;
 /// 横スクロールバーの高さ (px)。
 pub const SCROLLBAR_HEIGHT: f64 = 16.0;
 /// スクロールバーのつまみの最小の長さ (px)。
 pub const MIN_THUMB_LENGTH: f64 = 16.0;
-/// 縦スクロールの 1 段 (1 ノッチ) の量 (px)。
-pub const VERTICAL_SCROLL_STEP_PX: f64 = 40.0;
 /// 横スクロール (Shift+ホイール) の 1 段で動かす割合 (表示している時間に対する)。
 const HORIZONTAL_SCROLL_STEP_RATIO: f64 = 0.1;
 /// 「拡大」「縮小」の倍率。
@@ -29,7 +25,7 @@ const ZOOM_FACTOR: f64 = 2.0;
 
 /// 表示開始時刻と拡大率と表示幅。 x = (時刻 − 表示開始時刻) × 拡大率。
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Viewport {
+pub struct TimeAxis {
     /// 表示開始時刻 (秒、出力時刻)。
     pub start_sec: Seconds,
     /// 拡大率 (1 秒あたりの px)。
@@ -38,8 +34,8 @@ pub struct Viewport {
     pub width_px: f64,
 }
 
-impl Viewport {
-    /// 表示開始時刻 0、既定の拡大率の `Viewport`。
+impl TimeAxis {
+    /// 表示開始時刻 0、既定の拡大率の `TimeAxis`。
     pub fn new(width_px: f64) -> Self {
         Self {
             start_sec: Seconds(0.0),
@@ -196,26 +192,6 @@ impl Viewport {
     }
 }
 
-/// 縦スクロール量の不変条件。 0 以上、`max(0, レーンの高さの合計 − 表示の高さ)` 以下にする。
-pub fn vertical_scroll_clamp(offset: f64, lanes: usize, view_height: f64) -> f64 {
-    let upper = (lanes as f64 * LANE_HEIGHT - view_height).max(0.0);
-    offset.max(0.0).min(upper)
-}
-
-/// 縦スクロール量を `notches` 段 (手前 (下) が正) 動かし、制限をかけた値を返す。
-pub fn vertical_scroll_by_notches(
-    offset: f64,
-    notches: i32,
-    lanes: usize,
-    view_height: f64,
-) -> f64 {
-    vertical_scroll_clamp(
-        offset + f64::from(notches) * VERTICAL_SCROLL_STEP_PX,
-        lanes,
-        view_height,
-    )
-}
-
 /// 振幅からレーン内の y 座標を求める。 +1.0 が `top`、-1.0 が `top + height`。 ±1 を超える振幅は切り詰める。
 pub fn amplitude_to_y(amp: f32, top: f32, height: f32) -> f32 {
     let amp = if amp.is_nan() {
@@ -230,8 +206,8 @@ pub fn amplitude_to_y(amp: f32, top: f32, height: f32) -> f32 {
 mod tests {
     use super::*;
 
-    fn viewport(start_sec: f64, pixels_per_second: f64, width_px: f64) -> Viewport {
-        Viewport {
+    fn viewport(start_sec: f64, pixels_per_second: f64, width_px: f64) -> TimeAxis {
+        TimeAxis {
             start_sec: Seconds(start_sec),
             pixels_per_second,
             width_px,
@@ -517,29 +493,6 @@ mod tests {
         let vp = viewport(5.0, 100.0, 1000.0);
         // T = 500、M = 10、左端 = 500 × 5 ÷ 10。
         assert_eq!(vp.thumb(Seconds(20.0)), (250.0, 500.0));
-    }
-
-    #[test]
-    fn u11_vertical_scroll_clamp_bounds() {
-        // 10 レーン = 800 px、表示の高さ 400 px → 上限 400。
-        assert_eq!(vertical_scroll_clamp(400.0, 10, 400.0), 400.0);
-        assert_eq!(vertical_scroll_clamp(401.0, 10, 400.0), 400.0);
-        assert_eq!(vertical_scroll_clamp(-1.0, 10, 400.0), 0.0);
-        assert_eq!(vertical_scroll_clamp(0.0, 10, 400.0), 0.0);
-        // (d) 表示の高さ 600 → 上限 200。 (e) 200 のまま。
-        assert_eq!(vertical_scroll_clamp(400.0, 10, 600.0), 200.0);
-        assert_eq!(vertical_scroll_clamp(200.0, 10, 600.0), 200.0);
-        // レーンが表示に収まるなら 0。
-        assert_eq!(vertical_scroll_clamp(50.0, 1, 400.0), 0.0);
-        assert_eq!(vertical_scroll_clamp(50.0, 0, 400.0), 0.0);
-    }
-
-    #[test]
-    fn u11_vertical_scroll_by_notches() {
-        assert_eq!(vertical_scroll_by_notches(0.0, 4, 10, 400.0), 160.0);
-        assert_eq!(vertical_scroll_by_notches(0.0, 10, 10, 400.0), 400.0);
-        assert_eq!(vertical_scroll_by_notches(0.0, 30, 10, 400.0), 400.0);
-        assert_eq!(vertical_scroll_by_notches(400.0, -30, 10, 400.0), 0.0);
     }
 
     #[test]
