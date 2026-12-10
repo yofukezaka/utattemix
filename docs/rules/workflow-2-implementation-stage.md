@@ -64,7 +64,16 @@ superpowers のスキルが `general-purpose` を dispatch するよう指示し
    - 実装計画は作成した直後にオーケストレーター自身がコミットし、ブランチの最初のコミットとする (`## コミットとプッシュの実施主体`)。 このコミットは手順 7 の PR の差分の一部としてマージする
    - 実装計画にコミットメッセージの例を書く場合、`Co-Authored-By` の行を literal で書かない。 帰属行は、コミットを実行するエージェント自身のセッションの指定に従って付ける
    - Issue 本文と feature doc の `## 実装計画で決めること` の全項目に、実装計画の中で答える。 設計で決める範囲と実装計画で決める範囲の境界は [design-depth.md](design-depth.md) に従う
-   - 答える途中で (A)〜(D) に関わると分かった項目があれば、手順 3 に進まず設計ステージに差し戻す。 差し戻しは、Issue の `approved` を外し、`## 対象 Issue の決定` の未付与経路のうち feature doc を修正する経路 (doc 修正専用の worktree、`spec-writer` による修正、PR のマージ、要件レビューゲートの観点 2・3 を加えた仕様レビューゲート) で行う。 修正が合意要件そのものに及ぶ場合は、[workflow-1-design-stage.md](workflow-1-design-stage.md) の `## エスカレーション` の合意要件の再確認に従う。 差し戻しの間、実装用の worktree は残す。 `approved` が付き直した後、`git fetch origin main` と `git rebase origin/main` で feature doc の修正を取り込み、ユーザーの実装指示を待たずに手順 2 に戻り、実装計画を作り直して訂正のコミットを積む。 実装指示は差し戻しの前に受けているため、未付与経路の表の「実装指示待ち」は、差し戻した経路には適用しない
+   - 答える途中で (A)〜(D) に関わると分かった項目があれば、手順 3 に進まず設計ステージに差し戻す。 差し戻しは、次の順序で行う。 worktree のセッションの中からは EnterWorktree の `name` で新しい worktree を作れないため、実装用の worktree を削除してから、doc 修正専用の worktree を作る
+     - Issue の `approved` を外す
+     - 実装用の worktree を ExitWorktree で削除し、main のチェックアウトに戻る。 ユーザーに確認せず削除してよい条件は、この下の箇条に定める
+     - main に戻ってから、`git branch -D <改名したブランチ>` で改名したローカルブランチを消す。 手順 7 までプッシュしないため、この時点でリモートにブランチはなく、リモートのブランチは削除しない
+     - `## 対象 Issue の決定` の未付与経路のうち feature doc を修正する経路 (doc 修正専用の worktree、`spec-writer` による修正、PR のマージ、要件レビューゲートの観点 2・3 を加えた仕様レビューゲート) で修正する
+   - 修正が合意要件そのものに及ぶ場合は、[workflow-1-design-stage.md](workflow-1-design-stage.md) の `## エスカレーション` の合意要件の再確認に従う
+   - 差し戻しの修正を終えて `approved` が付き直した後は、ユーザーの実装指示を待たずに手順 1 からやり直す。 実装指示は差し戻しの前に受けているため、未付与経路の表の「実装指示待ち」は、差し戻した経路には適用しない
+   - 差し戻しで実装用の worktree を削除するときは、次の 2 つを両方満たせば、ユーザーに確認せず、ExitWorktree の `action: "remove"` に `discard_changes: true` を付けて実行してよい。 どちらかを満たさなければユーザーに確認する。 この条件は差し戻しの削除だけに使い、手順 9 の削除条件とは別とする
+     - ブランチのコミットが実装計画のコミットだけである。 worktree 内で `git log --name-only --format= origin/main..HEAD` を実行し、出力の空でない行がすべて `docs/superpowers/plans/` 配下のファイルだけを指していれば満たす。 `docs/superpowers/plans/` 配下以外のファイル (`docs/thoughts/` の判断記録など) を変更したコミットが 1 つでもあれば、実装計画と同じコミットで変更した場合も含めて満たさない。 ブランチのコミットが 0 件で出力が空の場合は満たす
+     - worktree 内で実行した `git status --porcelain` の出力が空である
    - 実装計画のテストは、期待値を literal で書き本番コードの関数で計算しないこと、境界を持つ振る舞いは境界の両側の値で確かめることを満たす。 本番コードは、テストの対象であるクレートのコード (`#[cfg(test)]` のモジュールと `tests/` 配下を除く) を指す。 境界の定義は [design-depth.md](design-depth.md) を参照する
 3. 実装: superpowers:subagent-driven-development に従い、各実装タスクをサブエージェントに委譲。 互いに独立なタスクは superpowers:dispatching-parallel-agents で並列実行してよい
    - 実装タスクの dispatch は `subagent_type: implementer` を使う。 最終ブランチレビュー後の修正 dispatch も同じ `implementer` を使う
@@ -93,7 +102,7 @@ superpowers のスキルが `general-purpose` を dispatch するよう指示し
    - worktree セッションで `gh pr merge` に `--delete-branch` を付けると `failed to run git: fatal: 'main' is already used by worktree at '<main checkout>'` で失敗するが、サーバー側のマージは成功している。 このエラーをマージの失敗と誤判定しないよう `--delete-branch` は付けず、マージの結果は `gh pr view` で確かめる。 マージが失敗したまま head ブランチを消すと PR が閉じるため、ブランチの削除は `MERGED` を確かめてから行う。 `<branch>` は PR の head ブランチの名前である
 9. クリーンアップ: worktree を ExitWorktree で削除し、main を最新化する
    - worktree 内でバックグラウンドのコマンド (`gh run watch` など) が動いている間は、worktree を削除しない。 完了前に削除すると、コマンドの本体が成功していても exit 1 で終わる
-   - ExitWorktree の `action: "remove"` は、EnterWorktree の時点から追加したコミットがある worktree では、squash マージ済みでもユーザーへの確認を求めて止まる。 PR が `MERGED` であること、`git fetch origin main` のあと worktree 内で実行した `git diff --stat HEAD origin/main` の出力が空 (worktree のブランチ先端と `origin/main` の差分が 0 件) であること、worktree 内で実行した `git status --porcelain` の出力が空であることの 3 つを満たせば、`discard_changes: true` を付けてユーザーへの確認なしで実行してよい。 1 つでも満たさなければユーザーに確認する。 `discard_changes: true` はコミットしていない変更も捨てるが、`git diff` はコミット済みの内容しか比べないため、`git status --porcelain` でコミットしていない変更が無いことを確かめる
+   - ExitWorktree の `action: "remove"` は、EnterWorktree の時点から追加したコミットがある worktree では、squash マージ済みでもユーザーへの確認を求めて止まる。 PR が `MERGED` であること、ブランチで変更したファイルに限って HEAD と `origin/main` の差分が空であること、worktree 内で実行した `git status --porcelain` の出力が空であることの 3 つを満たせば、`discard_changes: true` を付けてユーザーへの確認なしで実行してよい。 1 つでも満たさなければユーザーに確認する。 差分の比べ方は次のとおり。 `git fetch origin main` のあと、worktree 内で `git -c core.quotePath=false diff --name-only --no-renames origin/main...HEAD` を実行して、ブランチで変更したファイル (分岐点から HEAD までに変えたファイル) の一覧を得る。 `--no-renames` は、`git diff` が既定でリネームを検出してリネーム元のパスを出さないことを避けるために付ける。 `core.quotePath=false` は、非 ASCII のパスが引用符付きでエスケープされて pathspec と一致しないことを避けるために付ける。 `gh pr view --json files` では代えない。 一覧のファイルをパスに並べて `git diff --name-only HEAD origin/main -- <ファイル> ...` を実行し、出力が空であれば満たす。 ブランチで変更していないファイルが HEAD と `origin/main` で異なっていても、条件を妨げない。 ブランチで変更したファイルに差分が残る場合 (別セッションが同じファイルを後から変えた場合など) は、ユーザーに確認する。 一覧が空の場合は、パスを指定しない `git diff` が全ファイルを比べてしまうため、比べずにユーザーに確認する。 `discard_changes: true` はコミットしていない変更も捨てるが、`git diff` はコミット済みの内容しか比べないため、`git status --porcelain` でコミットしていない変更が無いことを確かめる
    - ExitWorktree で削除するとセッションは main のチェックアウトに戻るが、改名したローカルブランチは残るため、main に戻ってから `git branch -D <改名したブランチ>` で消す。 そのあと `git pull` で main を最新化する
 10. `gh issue list --state open --label approved` を実行し、残 Issue 一覧をそのまま出力する (`/goal` 評価器の判定材料) 。残っていれば次の Issue へ。無ければ全体サマリ (処理した Issue / PR / 残課題) を報告して終了
 
