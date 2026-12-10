@@ -19,7 +19,7 @@ vox-app（GUI）
             └─ vox-model
 ```
 
-- Phase 1 で作ったクレートは vox-model、vox-io、vox-render、vox-engine、vox-core、vox-app である。まだ作っていない vox-dsp、vox-analysis は Phase 2 以降、vox-separator は Phase 4 で作る（`## フェーズごとの実装の要点`）。
+- Phase 1 で作ったクレートは vox-model、vox-io、vox-render、vox-engine、vox-core、vox-app である。このほかに、テスト専用の vox-testkit がある（上の図には描かない。`## クレート構成`）。まだ作っていない vox-dsp、vox-analysis は Phase 2 以降、vox-separator は Phase 4 で作る（`## フェーズごとの実装の要点`）。
 
 ## クレート構成
 
@@ -32,10 +32,12 @@ vox-app（GUI）
 | vox-engine | リアルタイム再生、デバイス管理、ミキサー。レンダリング済みバッファを読むだけ | vox-model、cpal | Phase 1 で作成 |
 | vox-io | 音声のデコード・書き出し、ソース管理、プロジェクトの保存・読み込み | vox-model | Phase 1 で作成 |
 | vox-core | 編集セッション。コマンド処理、Undo/Redo、ジョブ管理、GUI向けAPI | 上記すべて | Phase 1 で作成 |
-| vox-app | egui/eframe による GUI | vox-core のみ | Phase 1 で作成 |
+| vox-app | egui/eframe による GUI | vox-core のみ（開発用の依存として vox-testkit を使う） | Phase 1 で作成 |
+| vox-testkit | テストとベンチマークが使う合成信号（正弦波、グライド、ビブラート、パルス列、乱数波形、無音）と WAV のバイト列の組み立て、一時フォルダ | なし（ワークスペースのほかのクレートにも外部のクレートにも依存しない）。開発用の依存（`[dev-dependencies]`）としてだけ使う | Phase 2 の準備で作成 |
 | vox-separator | ボーカル分離を行う別プロセスの実行ファイル | ort | 未作成 |
 
 - 機能クレート（vox-analysis、vox-render、vox-engine、vox-io）どうしは互いに依存しない。
+- vox-testkit はテストとベンチマークだけが使う。どのクレートの `[dependencies]` にも入れず、`[dev-dependencies]` にだけ入れる。製品のバイナリには入らない。`publish = false` とする（[ADR 0025](adr/0025-criterion-and-testkit.md)）。
 - vox-core より下のクレートは、GUI なしでテスト・再利用できる。将来プラグインや別GUIから使う場合は vox-core を入口にする。
 - リサンプルは、vox-dsp を作るまで vox-engine の内部（`crates/vox-engine/src/resample.rs`）に置く。vox-dsp を作るときに、vox-dsp へ移す（[ADR 0009](adr/0009-resampler-location.md)）。
 
@@ -231,14 +233,14 @@ struct TimingLayers {
 
 | 種類 | 対象 | 方法 |
 | --- | --- | --- |
-| 単体テスト | DSP部品、解析 | 合成信号（正弦波、既知のグライド、ビブラート付きの音、パルス列）で、誤差が許容範囲に入るか確かめる |
+| 単体テスト | DSP部品、解析 | 合成信号（正弦波、既知のグライド、ビブラート付きの音、パルス列）で、誤差が許容範囲に入るか確かめる。合成信号と WAV の組み立ては、クレートごとに書かずに vox-testkit の共有部品を使う |
 | 性質テスト | Undo/Redo、保存・読み込み、時間マップ | proptest で任意のコマンド列を生成し「全部Undoすると最初の版に戻る」「保存して読むと同じ値になる」「時間マップは単調」を確かめる |
-| ヌルテスト | 補正率0%、未編集区間 | 書き出し結果が元音源とビット一致するか |
+| ヌルテスト | 補正率0%、未編集区間 | ファイルの読み込みからエンジンの出力までを通し、元のサンプルとビット一致するか（書き出しは Phase 3） |
 | 音質の回帰テスト | ピッチシフト、時間伸縮 | 参照音源の結果を保存し、F0誤差（セント）とスペクトル距離が悪化していないかを比べる。節目では聴感チェックリストも使う |
 | 解析の精度評価 | F0、発音、拍 | 既知の MIDI から合成した歌声と、ライセンスを確認したラベル付きデータで測る |
 | リアルタイム安全性 | エンジン | assert_no_alloc、長時間再生でのメモリ推移 |
 | GUIテスト | 読み込み→表示→ドラッグ→Undo→保存 | egui_kittest |
-| 性能 | 10分音源の解析・レンダリング時間 | criterion のベンチマークを CI で記録する |
+| 性能 | 10分音源の読み込み・波形ピークの作成・プロジェクトの保存の時間（Phase 1 で測る対象）。解析・レンダリングの時間は Phase 2 以降で対象に足す | criterion のベンチマークを手元で実行し、結果を `docs/thoughts/` に記録する（CI では実行しない。[ADR 0025](adr/0025-criterion-and-testkit.md)） |
 
 ## 配布
 

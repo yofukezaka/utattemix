@@ -134,16 +134,6 @@ pub fn with_mix(mut track: TrackPlayback, mix: TrackMix) -> TrackPlayback {
     track
 }
 
-/// 周波数 `frequency` (Hz)、振幅 `amplitude` の正弦波 (位相 0) の `frames` フレーム。
-pub fn sine(sample_rate: u32, frequency: f64, amplitude: f64, frames: usize) -> Vec<f32> {
-    (0..frames)
-        .map(|i| {
-            let phase = 2.0 * std::f64::consts::PI * frequency * i as f64 / f64::from(sample_rate);
-            (amplitude * phase.sin()) as f32
-        })
-        .collect()
-}
-
 /// 長さ `frames` で、`impulses` のフレームだけが 1.0 (ほかは 0.0) のモノラルのサンプル。
 pub fn impulses(frames: usize, impulses: &[usize]) -> Vec<f32> {
     let mut samples = vec![0.0; frames];

@@ -16,10 +16,9 @@ use crate::audio_settings::{BufferChoice, DeviceChoice, RateChoice, RateFallback
 use crate::playback::Notice;
 use crate::session::{Session, SessionEvent};
 use crate::settings_store::SettingsFs;
-use crate::test_support::{
-    FakeSettingsFs, TempDir, config, load_and_wait, settings_dir_beside, wav_f32,
-};
+use crate::test_support::{FakeSettingsFs, TempDir, config, load_and_wait, settings_dir_beside};
 use crate::{Command, FrameOffset, ObserverHook, Seconds, TrackId, TrackRole};
+use vox_testkit::wav_f32;
 
 const SPEAKERS: &str = "Speakers (Test)";
 
@@ -1750,16 +1749,6 @@ fn constant(value: f32) -> Vec<f32> {
     vec![value; 48000]
 }
 
-/// 44100 Hz、モノラル、1000 Hz、振幅 0.5、2 秒 (88200 フレーム) の正弦波。
-fn sine_44100() -> Vec<f32> {
-    (0..88200)
-        .map(|i| {
-            let phase = 2.0 * std::f64::consts::PI * 1000.0 * f64::from(i) / 44100.0;
-            (0.5 * phase.sin()) as f32
-        })
-        .collect()
-}
-
 /// コールバックを 4096 フレームずつ呼び、合計 `frames` フレームの左を集める。
 fn read_many(rig: &Rig, frames: usize) -> Vec<f32> {
     let mut out = Vec::with_capacity(frames);
@@ -1975,7 +1964,11 @@ fn p4_removing_a_track_while_playing_drops_it_from_the_next_callback() {
 /// P5・P6・P7 の準備: 出力 48000 Hz で、44100 Hz の正弦波のトラックを 0 から再生し、4 回コールバックを呼ぶ。
 fn resampled_sine_rig() -> (Rig, TrackId) {
     let mut rig = Rig::new();
-    let track = rig.load(TrackRole::Karaoke, 44100, &sine_44100());
+    let track = rig.load(
+        TrackRole::Karaoke,
+        44100,
+        &vox_testkit::sine(44100, 1000.0, 0.5, 88200),
+    );
     assert_eq!(rig.session.output_rate(), 48000);
     rig.session.play();
     for _ in 0..4 {

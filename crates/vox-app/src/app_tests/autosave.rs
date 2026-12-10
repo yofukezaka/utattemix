@@ -17,7 +17,6 @@ use vox_core::{
     AutosaveFs, AutosaveSession, Clock, Command, JobKind, LockHandle, RealAutosaveFs, TrackId,
 };
 
-use super::audio::wav_f32;
 use super::project::{
     CONFIRM, LOST_HISTORY, Op as SrcOp, ScriptFs, StopSignal, UNSAVED, accepts_close, json_field,
     make_project, newer_version_message, poll_until,
@@ -25,6 +24,7 @@ use super::project::{
 use super::*;
 use crate::local_offset::LocalOffset;
 use crate::startup;
+use vox_testkit::wav_f32;
 
 /// 自分のセッションのフォルダ名に入るプロセス ID。
 const PID: u32 = 4242;

@@ -1,0 +1,443 @@
+//! ヌルテスト (feature doc f018 の N1〜N6)。 WAV ファイルを読み込んでから、偽のデバイスのコールバックを呼んで
+//! 出力を集め、元のサンプルとビット単位で一致するかを確かめる。 原則 2「編集していない部分は、元の音と
+//! ビット単位で同一に再生される」を、ファイルの読み込みからエンジンの出力まで通して確かめる (書き出しは Phase 3)。
+//!
+//! 比較はすべて `to_bits()` で行う。 `-0.0` と `0.0`、非正規化数の違いを見逃さないため。
+//! 信号は 48000 Hz、4097 フレーム。 偽のデバイスの既定のレートは 44100 Hz だが、出力のレートは既定の
+//! 「ボーカル音源に合わせる」で 48000 Hz になり、リサンプルは入らない (読み込みの後に確かめる)。
+// 期待値はサンプルの値を正確に書いた小数 (変換規則の値そのまま) で、f32 で正確に表せる。
+#![allow(clippy::excessive_precision)]
+
+use std::path::Path;
+use std::sync::Arc;
+
+use vox_engine::{DeviceInfo, FakeOutput, fake_device};
+use vox_testkit::{noise, wav_f32, wav_pcm16, wav_pcm24};
+
+use crate::test_support::{CountingDecoder, TempDir, config, load_and_wait};
+use crate::{Command, FrameOffset, Seconds, Session, SessionEvent, TrackId, TrackRole};
+
+const RATE: u32 = 48000;
+const FRAMES: usize = 4097;
+
+// ---- 信号 ----
+
+/// 4097 フレームのモノラルの f32。 乱数波形の要所を、符号つきのゼロ・非正規化数・最大値・最小値に置き換える。
+fn mono_f32() -> Vec<f32> {
+    let mut samples = noise(1, 0.5, FRAMES);
+    for (index, value) in [
+        (0, -0.0),
+        (1, f32::from_bits(1)),
+        (2, -f32::from_bits(1)),
+        (3, f32::MIN_POSITIVE / 2.0),
+        (2048, 1.0),
+        (4095, -1.0),
+        (4096, -0.0),
+    ] {
+        samples[index] = value;
+    }
+    samples
+}
+
+/// 4097 フレームのステレオの f32 の右 (`mono_f32` が左)。
+fn right_f32() -> Vec<f32> {
+    let mut samples = noise(2, 0.5, FRAMES);
+    samples[0] = 1.0;
+    samples[4096] = f32::from_bits(1);
+    samples
+}
+
+fn interleave<T: Copy>(left: &[T], right: &[T]) -> Vec<T> {
+    left.iter().zip(right).flat_map(|(l, r)| [*l, *r]).collect()
+}
+
+/// `table` を `shift` つずらして繰り返した 4097 個。
+fn cycled<T: Copy>(table: &[T; 6], shift: usize) -> Vec<T> {
+    (0..FRAMES).map(|i| table[(i + shift) % 6]).collect()
+}
+
+const PCM16: [i16; 6] = [-32768, -1, 0, 1, 32767, 16384];
+/// `PCM16` を読み込んだ結果 (変換規則 `÷ 32768`)。
+const PCM16_EXPECTED: [f32; 6] = [
+    -1.0,
+    -0.000030517578125,
+    0.0,
+    0.000030517578125,
+    0.999969482421875,
+    0.5,
+];
+const PCM24: [i32; 6] = [-8388608, -1, 0, 1, 8388607, 4194304];
+/// `PCM24` を読み込んだ結果 (変換規則 `÷ 8388608`)。
+const PCM24_EXPECTED: [f32; 6] = [
+    -1.0,
+    -1.1920928955078125e-7,
+    0.0,
+    1.1920928955078125e-7,
+    0.99999988079071044921875,
+    0.5,
+];
+
+// ---- 比較 ----
+
+/// 長さかビットが最初に違うフレームの番号。 一致すれば `None`。
+fn first_mismatch(actual: &[f32], expected: &[f32]) -> Option<usize> {
+    if actual.len() != expected.len() {
+        return Some(actual.len().min(expected.len()));
+    }
+    actual
+        .iter()
+        .zip(expected)
+        .position(|(a, e)| a.to_bits() != e.to_bits())
+}
+
+#[track_caller]
+fn assert_bit_identical(actual: &[f32], expected: &[f32], what: &str) {
+    assert_eq!(actual.len(), expected.len(), "{what}: 長さ");
+    if let Some(index) = first_mismatch(actual, expected) {
+        panic!(
+            "{what}: フレーム {index} がビット単位で違う: {:e} ({:#010x}) != {:e} ({:#010x})",
+            actual[index],
+            actual[index].to_bits(),
+            expected[index],
+            expected[index].to_bits(),
+        );
+    }
+}
+
+/// 出力が「何も鳴らしていない」まま通らないように、0 でないサンプルがあることを確かめる。
+#[track_caller]
+fn assert_not_silent(samples: &[f32], what: &str) {
+    assert!(
+        samples.iter().any(|s| s.to_bits() & 0x7FFF_FFFF != 0),
+        "{what}: 出力がすべて 0"
+    );
+}
+
+// ---- 治具 ----
+
+/// 出力 (左右に分けたもの)。
+struct Output {
+    left: Vec<f32>,
+    right: Vec<f32>,
+}
+
+/// 既定のサンプルレートが 44100 Hz で、44100・48000 Hz に対応する偽のデバイス。 トラックを読む前の出力は
+/// 44100 Hz なので、読んだ後に 48000 Hz になっていれば、「ボーカル音源に合わせる」が働いたと分かる。
+fn device_defaulting_to_44100() -> DeviceInfo {
+    DeviceInfo {
+        default_sample_rate: 44100,
+        ..fake_device("既定のデバイス", true)
+    }
+}
+
+/// 偽のデバイスと、読み込んだ 1 本のトラックを持つセッション。 セッションが `TempDir` より先に
+/// 捨てられるよう、`TempDir` はテストが先に作って借りる (Windows では、開いているファイルがあると
+/// 一時フォルダを消せない)。
+struct Loaded {
+    session: Session,
+    fake: FakeOutput,
+    track: TrackId,
+    frames: usize,
+}
+
+impl Loaded {
+    /// `tmp` の下に `name` で WAV を書き (すでにあれば上書きする)、同じ一時フォルダのキャッシュを使う
+    /// セッションに歌ってみたボーカルとして読み込む。
+    fn start(
+        tmp: &TempDir,
+        name: &str,
+        wav: &[u8],
+        frames: usize,
+        decoder: Option<Arc<CountingDecoder>>,
+    ) -> Loaded {
+        let path = tmp.write(name, wav);
+        Loaded::load(tmp, &path, frames, decoder)
+    }
+
+    fn load(
+        tmp: &TempDir,
+        path: &Path,
+        frames: usize,
+        decoder: Option<Arc<CountingDecoder>>,
+    ) -> Loaded {
+        let fake = FakeOutput::new(vec![device_defaulting_to_44100()]);
+        let mut session_config = config(tmp.cache_dir());
+        session_config.output = Arc::new(fake.clone());
+        if let Some(decoder) = decoder {
+            session_config.decoder = decoder;
+        }
+        let mut session = Session::new(session_config);
+        session.wait_audio_idle();
+        assert_eq!(session.output_rate(), 44100, "読む前の出力のレート");
+        let (_, events) = load_and_wait(&mut session, TrackRole::CoverVocal, path);
+        let track = events
+            .iter()
+            .find_map(|event| match event {
+                SessionEvent::TrackAdded(id) => Some(*id),
+                _ => None,
+            })
+            .expect("トラックが加わる");
+        let mut loaded = Loaded {
+            session,
+            fake,
+            track,
+            frames,
+        };
+        loaded.pump();
+        assert_eq!(loaded.session.output_rate(), RATE, "出力のレート");
+        loaded
+    }
+
+    /// ワーカーの結果を待つ。
+    fn pump(&mut self) {
+        self.session.poll();
+        self.session.wait_audio_idle();
+        self.session.poll();
+    }
+
+    /// トラックの開始位置補正を `frames` フレームにして、再生に反映されるのを待つ。
+    fn set_offset(&mut self, frames: i64) {
+        let applied = self.session.apply(Command::SetOffset {
+            track: self.track,
+            samples: FrameOffset(frames),
+        });
+        assert_eq!(applied, frames != 0, "補正 {frames}");
+        self.pump();
+    }
+
+    /// 先頭へシークして再生し、`buffer` フレームずつコールバックを呼んで、トラックの長さ + 正の補正の
+    /// フレーム数だけ集める。
+    fn play_from_the_start(&mut self, buffer: usize, offset: i64) -> Output {
+        self.pump();
+        self.session.seek(Seconds(0.0));
+        self.fake.callback(0).expect("ストリームを開いている");
+        self.session.play();
+        let target = self.frames + usize::try_from(offset.max(0)).unwrap();
+        let mut left = Vec::with_capacity(target + buffer);
+        let mut right = Vec::with_capacity(target + buffer);
+        while left.len() < target {
+            let out = self.fake.callback(buffer).expect("ストリームを開いている");
+            assert_eq!(out.len(), buffer * 2);
+            left.extend(out.iter().step_by(2));
+            right.extend(out.iter().skip(1).step_by(2));
+        }
+        left.truncate(target);
+        right.truncate(target);
+        Output { left, right }
+    }
+}
+
+/// 既定のバッファ (100 フレーム) で、補正なしの再生を集める。
+fn play(tmp: &TempDir, name: &str, wav: &[u8]) -> Output {
+    Loaded::start(tmp, name, wav, FRAMES, None).play_from_the_start(100, 0)
+}
+
+// ---- N1: 32-bit float ----
+
+#[test]
+fn n1_f32_mono_is_bit_identical() {
+    let tmp = TempDir::new("null");
+    let source = mono_f32();
+
+    let out = play(&tmp, "mono.wav", &wav_f32(1, RATE, &source));
+
+    assert_bit_identical(&out.left, &source, "左");
+    assert_bit_identical(&out.right, &source, "右");
+    assert_not_silent(&out.left, "左");
+}
+
+#[test]
+fn n1_f32_stereo_is_bit_identical() {
+    let tmp = TempDir::new("null");
+    let (left, right) = (mono_f32(), right_f32());
+
+    let out = play(
+        &tmp,
+        "stereo.wav",
+        &wav_f32(2, RATE, &interleave(&left, &right)),
+    );
+
+    assert_bit_identical(&out.left, &left, "左");
+    assert_bit_identical(&out.right, &right, "右");
+    assert_not_silent(&out.right, "右");
+}
+
+// ---- N2: 整数 PCM ----
+
+#[test]
+fn n2_pcm16_mono_and_stereo_are_bit_identical() {
+    let tmp = TempDir::new("null");
+    let expected = cycled(&PCM16_EXPECTED, 0);
+    let expected_right = cycled(&PCM16_EXPECTED, 1);
+
+    let mono = play(&tmp, "mono.wav", &wav_pcm16(1, RATE, &cycled(&PCM16, 0)));
+    assert_bit_identical(&mono.left, &expected, "モノラルの左");
+    assert_bit_identical(&mono.right, &expected, "モノラルの右");
+
+    let stereo = play(
+        &tmp,
+        "stereo.wav",
+        &wav_pcm16(2, RATE, &interleave(&cycled(&PCM16, 0), &cycled(&PCM16, 1))),
+    );
+    assert_bit_identical(&stereo.left, &expected, "ステレオの左");
+    assert_bit_identical(&stereo.right, &expected_right, "ステレオの右");
+    assert_not_silent(&stereo.right, "ステレオの右");
+}
+
+#[test]
+fn n2_pcm24_mono_and_stereo_are_bit_identical() {
+    let tmp = TempDir::new("null");
+    let expected = cycled(&PCM24_EXPECTED, 0);
+    let expected_right = cycled(&PCM24_EXPECTED, 1);
+
+    let mono = play(&tmp, "mono.wav", &wav_pcm24(1, RATE, &cycled(&PCM24, 0)));
+    assert_bit_identical(&mono.left, &expected, "モノラルの左");
+    assert_bit_identical(&mono.right, &expected, "モノラルの右");
+
+    let stereo = play(
+        &tmp,
+        "stereo.wav",
+        &wav_pcm24(2, RATE, &interleave(&cycled(&PCM24, 0), &cycled(&PCM24, 1))),
+    );
+    assert_bit_identical(&stereo.left, &expected, "ステレオの左");
+    assert_bit_identical(&stereo.right, &expected_right, "ステレオの右");
+    assert_not_silent(&stereo.right, "ステレオの右");
+}
+
+// ---- N3: 開始位置補正 ----
+
+#[test]
+fn n3_offset_shifts_the_output_by_whole_frames() {
+    let source = mono_f32();
+    for offset in [0_i64, 1, -1, 100, -100] {
+        let tmp = TempDir::new("null");
+        let mut loaded =
+            Loaded::start(&tmp, "offset.wav", &wav_f32(1, RATE, &source), FRAMES, None);
+        loaded.set_offset(offset);
+
+        let out = loaded.play_from_the_start(100, offset);
+
+        let shift = offset.unsigned_abs() as usize;
+        let (from_source, to_output, count) = if offset >= 0 {
+            // 出力 [i + offset] = 元 [i] (i = 0..4097)
+            (0, shift, FRAMES)
+        } else {
+            // 出力 [i] = 元 [i + |offset|] (i = 0..4097 - |offset|)
+            (shift, 0, FRAMES - shift)
+        };
+        for (what, channel) in [("左", &out.left), ("右", &out.right)] {
+            assert_bit_identical(
+                &channel[to_output..to_output + count],
+                &source[from_source..from_source + count],
+                &format!("補正 {offset} の{what}"),
+            );
+            // 元のないフレームは鳴らない (0 でないサンプルは、元の音だけ)
+            let silent: Vec<f32> = if offset >= 0 {
+                channel[..shift].to_vec()
+            } else {
+                channel[count..].to_vec()
+            };
+            assert_eq!(silent.len(), shift, "補正 {offset} の{what}の無音の長さ");
+            assert!(
+                silent.iter().all(|s| *s == 0.0),
+                "補正 {offset} の{what}の無音の区間が鳴っている"
+            );
+        }
+        assert_not_silent(&out.left, "左");
+    }
+}
+
+// ---- N4: バッファの大きさとキャッシュ ----
+
+#[test]
+fn n4_the_buffer_size_does_not_change_the_output() {
+    let tmp = TempDir::new("null");
+    let source = mono_f32();
+    let mut loaded = Loaded::start(&tmp, "buffer.wav", &wav_f32(1, RATE, &source), FRAMES, None);
+
+    let mut first: Option<Vec<f32>> = None;
+    for buffer in [1, 64, 100, 4096, 4097, 16384] {
+        let out = loaded.play_from_the_start(buffer, 0);
+
+        assert_bit_identical(&out.left, &source, &format!("バッファ {buffer} の左"));
+        assert_bit_identical(&out.right, &source, &format!("バッファ {buffer} の右"));
+        match &first {
+            None => first = Some(out.left),
+            Some(first) => {
+                assert_bit_identical(&out.left, first, &format!("バッファ {buffer} と 1 の左"));
+            }
+        }
+    }
+}
+
+#[test]
+fn n4_the_second_load_uses_the_cache_and_is_bit_identical() {
+    let source = mono_f32();
+    assert_second_load_uses_the_cache(&wav_f32(1, RATE, &source), &source, &source);
+}
+
+#[test]
+fn n4_the_second_load_of_a_stereo_file_uses_the_cache_and_is_bit_identical() {
+    let (left, right) = (mono_f32(), right_f32());
+    assert_second_load_uses_the_cache(&wav_f32(2, RATE, &interleave(&left, &right)), &left, &right);
+}
+
+/// `wav` を 2 回読み込み、2 回目はデコードせずキャッシュを使い、左右が `left`・`right` とビット一致することを確かめる。
+#[track_caller]
+fn assert_second_load_uses_the_cache(wav: &[u8], left: &[f32], right: &[f32]) {
+    let tmp = TempDir::new("null");
+    let path = tmp.write("cache.wav", wav);
+
+    // 1 回目: デコードしてキャッシュを作る
+    let first_decoder = CountingDecoder::new();
+    let first = {
+        let mut loaded = Loaded::load(&tmp, &path, FRAMES, Some(first_decoder.clone()));
+        loaded.play_from_the_start(100, 0)
+    };
+    assert_eq!(first_decoder.count(), 1, "1 回目はデコードする");
+    let cache_files = tmp.pcm_files();
+    assert_eq!(cache_files.len(), 1, "{cache_files:?}");
+
+    // 2 回目: 同じキャッシュフォルダの別のセッション。 デコードせず、キャッシュを使う
+    let second_decoder = CountingDecoder::new();
+    let mut loaded = Loaded::load(&tmp, &path, FRAMES, Some(second_decoder.clone()));
+    let second = loaded.play_from_the_start(100, 0);
+
+    assert_eq!(second_decoder.count(), 0, "2 回目はデコードしない");
+    assert_eq!(
+        tmp.pcm_files(),
+        cache_files,
+        "キャッシュのファイルは増えない"
+    );
+    assert_bit_identical(&second.left, left, "2 回目の左");
+    assert_bit_identical(&second.right, right, "2 回目の右");
+    assert_bit_identical(&second.left, &first.left, "1 回目と 2 回目の左");
+    assert_bit_identical(&second.right, &first.right, "1 回目と 2 回目の右");
+}
+
+// ---- N5: 比較が働くこと ----
+
+#[test]
+fn n5_a_volume_change_is_detected() {
+    let tmp = TempDir::new("null");
+    let source = mono_f32();
+    let mut loaded = Loaded::start(&tmp, "volume.wav", &wav_f32(1, RATE, &source), FRAMES, None);
+
+    // 音量 0 dB では一致する
+    let unity = loaded.play_from_the_start(100, 0);
+    assert_eq!(first_mismatch(&unity.left, &source), None);
+
+    // -0.01 dB (係数は約 0.99885) にすると、ビットが違うフレームができる
+    assert!(loaded.session.apply(Command::SetVolume {
+        track: loaded.track,
+        db: -0.01,
+    }));
+    let quieter = loaded.play_from_the_start(100, 0);
+
+    assert!(
+        first_mismatch(&quieter.left, &source).is_some(),
+        "音量を変えても一致のまま"
+    );
+    assert_ne!(quieter.left[5].to_bits(), source[5].to_bits());
+    assert_not_silent(&quieter.left, "音量を変えた左");
+}

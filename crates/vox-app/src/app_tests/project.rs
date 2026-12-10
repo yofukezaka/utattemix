@@ -14,8 +14,8 @@ use std::sync::atomic::AtomicU64;
 use eframe::egui::{Key, ViewportCommand, ViewportEvent, ViewportId};
 use vox_core::{Command, PanelVisibility, Seconds, TrackId, ViewSettings};
 
-use super::audio::wav_f32;
 use super::*;
+use vox_testkit::wav_f32;
 
 /// 編集履歴なしで開いたときのステータス表示の文。
 pub(super) const LOST_HISTORY: &str = "編集履歴を読み込めなかったため、編集履歴なしで開きました。";

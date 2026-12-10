@@ -95,32 +95,9 @@ impl Drop for TempDir {
     }
 }
 
-/// 16 bit 整数 PCM の WAV。
-pub(crate) fn wav_pcm16(channels: u16, sample_rate: u32, samples: &[i16]) -> Vec<u8> {
-    let data_len = (samples.len() * 2) as u32;
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(b"RIFF");
-    bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
-    bytes.extend_from_slice(b"WAVE");
-    bytes.extend_from_slice(b"fmt ");
-    bytes.extend_from_slice(&16u32.to_le_bytes());
-    bytes.extend_from_slice(&1u16.to_le_bytes());
-    bytes.extend_from_slice(&channels.to_le_bytes());
-    bytes.extend_from_slice(&sample_rate.to_le_bytes());
-    bytes.extend_from_slice(&(sample_rate * u32::from(channels) * 2).to_le_bytes());
-    bytes.extend_from_slice(&(channels * 2).to_le_bytes());
-    bytes.extend_from_slice(&16u16.to_le_bytes());
-    bytes.extend_from_slice(b"data");
-    bytes.extend_from_slice(&data_len.to_le_bytes());
-    for sample in samples {
-        bytes.extend_from_slice(&sample.to_le_bytes());
-    }
-    bytes
-}
-
 /// feature doc L1: 16 bit、モノラル、44100 Hz、サンプル `[0, 16384, -32768, 32767]`。
 pub(crate) fn l1_wav() -> Vec<u8> {
-    wav_pcm16(1, 44100, &[0, 16384, -32768, 32767])
+    vox_testkit::wav_pcm16(1, 44100, &[0, 16384, -32768, 32767])
 }
 
 /// L1 の WAV を読み込んだ結果のサンプル。
@@ -169,32 +146,6 @@ pub(crate) fn config(cache_dir: PathBuf) -> SessionConfig {
         engine_config: EngineConfig::default(),
         migrations: vox_io::project::Migrations::default(),
     }
-}
-
-/// 32-bit float (IEEE float) の WAV。 サンプルはそのまま (ビット列を変えず) 読み込める。
-pub(crate) fn wav_f32(channels: u16, sample_rate: u32, samples: &[f32]) -> Vec<u8> {
-    let data: Vec<u8> = samples
-        .iter()
-        .flat_map(|sample| sample.to_le_bytes())
-        .collect();
-    let block_align = channels * 4;
-    let mut fmt = Vec::new();
-    fmt.extend_from_slice(&3u16.to_le_bytes());
-    fmt.extend_from_slice(&channels.to_le_bytes());
-    fmt.extend_from_slice(&sample_rate.to_le_bytes());
-    fmt.extend_from_slice(&(sample_rate * u32::from(block_align)).to_le_bytes());
-    fmt.extend_from_slice(&block_align.to_le_bytes());
-    fmt.extend_from_slice(&32u16.to_le_bytes());
-    let mut body = b"WAVE".to_vec();
-    for (id, chunk) in [(b"fmt ", &fmt), (b"data", &data)] {
-        body.extend_from_slice(id);
-        body.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
-        body.extend_from_slice(chunk);
-    }
-    let mut out = b"RIFF".to_vec();
-    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
-    out.extend_from_slice(&body);
-    out
 }
 
 // ---- ソースの登録簿 ----

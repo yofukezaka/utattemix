@@ -17,6 +17,8 @@ pub mod logging;
 mod logging_events_tests;
 #[cfg(test)]
 mod logging_tests;
+#[cfg(test)]
+mod null_tests;
 mod output_worker;
 mod peaks;
 #[cfg(test)]

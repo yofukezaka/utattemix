@@ -19,36 +19,11 @@ use vox_core::{
     AudioSettings, BufferChoice, DeviceChoice, DeviceInfo, FakeOutput, RateChoice, Seconds,
     SettingsFs,
 };
+use vox_testkit::wav_f32;
 
 use super::*;
 
 // ---- 信号と偽のデバイス ----
-
-/// 32-bit float (IEEE float) の WAV。 サンプルはビット列を変えずに読み込める。
-pub(super) fn wav_f32(channels: u16, sample_rate: u32, samples: &[f32]) -> Vec<u8> {
-    let data: Vec<u8> = samples
-        .iter()
-        .flat_map(|sample| sample.to_le_bytes())
-        .collect();
-    let block_align = channels * 4;
-    let mut fmt = Vec::new();
-    fmt.extend_from_slice(&3u16.to_le_bytes());
-    fmt.extend_from_slice(&channels.to_le_bytes());
-    fmt.extend_from_slice(&sample_rate.to_le_bytes());
-    fmt.extend_from_slice(&(sample_rate * u32::from(block_align)).to_le_bytes());
-    fmt.extend_from_slice(&block_align.to_le_bytes());
-    fmt.extend_from_slice(&32u16.to_le_bytes());
-    let mut body = b"WAVE".to_vec();
-    for (id, chunk) in [(b"fmt ", &fmt), (b"data", &data)] {
-        body.extend_from_slice(id);
-        body.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
-        body.extend_from_slice(chunk);
-    }
-    let mut out = b"RIFF".to_vec();
-    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
-    out.extend_from_slice(&body);
-    out
-}
 
 /// feature doc の「番号付きの信号」。 48000 Hz、モノラル、48000 フレームで、フレーム i のサンプルが (i + 1) ÷ 65536。
 pub(super) fn numbered_signal_wav() -> Vec<u8> {

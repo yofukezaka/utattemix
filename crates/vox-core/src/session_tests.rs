@@ -11,12 +11,13 @@ use vox_io::Stage;
 
 use crate::test_support::{
     CountingDecoder, FakeFs, L1_SAMPLES, L14_BYTES, StopHandle, TempDir, WAIT_LIMIT, blake3_hex,
-    config, l1_wav, load_and_wait, stepping_hook, stopping_hook, wait_events, wait_idle, wav_pcm16,
+    config, l1_wav, load_and_wait, stepping_hook, stopping_hook, wait_events, wait_idle,
 };
 use crate::{
     Command, FrameCount, JobId, JobKind, JobStatus, LoadError, Session, SessionEvent, SourceHash,
     TrackId, TrackRole,
 };
+use vox_testkit::wav_pcm16;
 
 fn track_names(session: &Session) -> Vec<String> {
     session

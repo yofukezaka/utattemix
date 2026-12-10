@@ -10,11 +10,12 @@ use vox_io::Stage;
 
 use crate::test_support::{
     CountingDecoder, StopHandle, TempDir, WAIT_LIMIT, config, l1_wav, load_and_wait, stopping_hook,
-    wait_idle, wav_pcm16,
+    wait_idle,
 };
 use crate::{
     Command, Document, FrameOffset, Session, SessionEvent, SourceHash, Track, TrackId, TrackRole,
 };
+use vox_testkit::wav_pcm16;
 
 const T1: TrackId = TrackId(1);
 const T2: TrackId = TrackId(2);

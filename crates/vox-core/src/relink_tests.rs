@@ -18,10 +18,11 @@ use crate::project_tests::{
     FailingDecoder, Rig, RigOptions, device, missing_project, project_events, read_json,
     rewrite_json,
 };
-use crate::test_support::{WAIT_LIMIT, l1_wav, load_and_wait, wav_pcm16};
+use crate::test_support::{WAIT_LIMIT, l1_wav, load_and_wait};
 use crate::{
     Command, JobId, JobKind, MissingKind, RateChoice, Seconds, SessionEvent, TrackId, TrackRole,
 };
+use vox_testkit::wav_pcm16;
 
 // ---- 治具 ----
 

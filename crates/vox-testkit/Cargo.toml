@@ -1,0 +1,8 @@
+[package]
+name = "vox-testkit"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT"
+publish = false
+description = "Test-only helpers (synthetic signals, WAV bytes, temp dir). Never add to [dependencies]."

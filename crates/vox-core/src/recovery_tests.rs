@@ -25,11 +25,12 @@ use crate::project_test_support::{Op as FsOp, ScriptFs};
 use crate::project_tests::{
     Rig, RigOptions, history_header, read_json, rewrite_json, two_migrations,
 };
-use crate::test_support::{TempDir, WAIT_LIMIT, l1_wav, wav_f32};
+use crate::test_support::{TempDir, WAIT_LIMIT, l1_wav};
 use crate::{
     Command, JobId, JobKind, LeftoverSession, Migrations, ProjectOpenFailure, Session,
     SessionEvent, TrackId, TrackRole, ViewSettings,
 };
+use vox_testkit::wav_f32;
 
 // ---- 残ったセッションを作る側 ----
 

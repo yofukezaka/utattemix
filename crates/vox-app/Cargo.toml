@@ -18,3 +18,5 @@ windows-sys = { version = "0.61", default-features = false, features = ["Win32_S
 
 [dev-dependencies]
 egui_kittest = "0.38"
+# テスト専用の部品 (合成信号、WAV の組み立て、一時フォルダ)。 [dependencies] には入れない
+vox-testkit = { path = "../vox-testkit" }

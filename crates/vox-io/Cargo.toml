@@ -14,3 +14,7 @@ serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 symphonia = { version = "0.6.1", default-features = false, features = ["flac", "mp3", "vorbis", "ogg", "id3v1", "id3v2"] }
 thiserror = "2"
 vox-model = { path = "../vox-model" }
+
+[dev-dependencies]
+# テスト専用の部品 (合成信号、WAV の組み立て、一時フォルダ)。 [dependencies] には入れない
+vox-testkit = { path = "../vox-testkit" }

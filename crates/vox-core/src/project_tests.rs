@@ -18,12 +18,13 @@ use vox_io::{
 };
 
 use crate::project_test_support::{Op, ScriptFs, stop_job_hook};
-use crate::test_support::{TempDir, WAIT_LIMIT, config, l1_wav, load_and_wait, wav_f32};
+use crate::test_support::{TempDir, WAIT_LIMIT, config, l1_wav, load_and_wait};
 use crate::{
     Command, FrameCount, JobId, JobKind, Migrations, MissingKind, ObserverHook, PanelVisibility,
     ProjectOpenFailure, RateChoice, SaveError, Seconds, Session, SessionEvent, TrackId, TrackRole,
     ViewSettings,
 };
+use vox_testkit::{wav_f32, wav_pcm16};
 
 // ---- 治具 ----
 
@@ -1288,11 +1289,7 @@ fn s16_a_source_whose_content_changed_is_missing_with_a_mismatch() {
     let mut writer = Rig::new();
     let (a_path, hash) = missing_project(&mut writer);
     // `b.wav`: `a.wav` の最後のサンプルを 32766 に変えた WAV
-    std::fs::write(
-        &a_path,
-        crate::test_support::wav_pcm16(1, 44100, &[0, 16384, -32768, 32766]),
-    )
-    .unwrap();
+    std::fs::write(&a_path, wav_pcm16(1, 44100, &[0, 16384, -32768, 32766])).unwrap();
     let mut rig = Rig::new();
 
     rig.open(&writer.dir("m.voxproj"));

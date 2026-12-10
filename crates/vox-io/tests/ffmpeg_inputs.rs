@@ -16,6 +16,7 @@ use vox_io::{
     AudioFormat, DecodeError, DecodeSink, Decoder, DefaultDecoder, LoadError, SinkError,
     check_format,
 };
+use vox_testkit::{sine_pcm16, wav_pcm16};
 
 /// テストごとの一時フォルダ。 `Drop` で中身ごと消す。
 struct TempDir(PathBuf);
@@ -38,40 +39,6 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
-}
-
-/// 16 bit 整数 PCM、モノラルの WAV のバイト列。
-fn mono_wav16(sample_rate: u32, samples: &[i16]) -> Vec<u8> {
-    let data_len = (samples.len() * 2) as u32;
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(b"RIFF");
-    bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
-    bytes.extend_from_slice(b"WAVE");
-    bytes.extend_from_slice(b"fmt ");
-    bytes.extend_from_slice(&16u32.to_le_bytes());
-    bytes.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    bytes.extend_from_slice(&1u16.to_le_bytes()); // チャンネル数
-    bytes.extend_from_slice(&sample_rate.to_le_bytes());
-    bytes.extend_from_slice(&(sample_rate * 2).to_le_bytes());
-    bytes.extend_from_slice(&2u16.to_le_bytes()); // ブロックサイズ
-    bytes.extend_from_slice(&16u16.to_le_bytes()); // ビット数
-    bytes.extend_from_slice(b"data");
-    bytes.extend_from_slice(&data_len.to_le_bytes());
-    for s in samples {
-        bytes.extend_from_slice(&s.to_le_bytes());
-    }
-    bytes
-}
-
-/// X2 の入力: 44100 Hz、1 秒、1000 Hz、振幅 0.5 の正弦波。
-fn sine_wav() -> Vec<u8> {
-    let samples: Vec<i16> = (0..44100)
-        .map(|n| {
-            let phase = 2.0 * std::f64::consts::PI * 1000.0 * f64::from(n) / 44100.0;
-            (0.5 * 32768.0 * phase.sin()).round() as i16
-        })
-        .collect();
-    mono_wav16(44100, &samples)
 }
 
 /// ffmpeg で `input` を `output` に変換する。 `codec_args` は `-c:a` 以降の引数。
@@ -217,7 +184,7 @@ fn assert_x2_expectations(decoded: &Decoded) {
 fn x1_flac_from_ffmpeg() {
     let dir = TempDir::new("x1");
     let wav = dir.path("in.wav");
-    fs::write(&wav, mono_wav16(44100, &[0, 16384, -32768, 32767])).expect("書ける");
+    fs::write(&wav, wav_pcm16(1, 44100, &[0, 16384, -32768, 32767])).expect("書ける");
     let flac = dir.path("out.flac");
     ffmpeg_convert(&wav, &flac, &["-c:a", "flac"]);
 
@@ -228,12 +195,17 @@ fn x1_flac_from_ffmpeg() {
     assert_eq!(decoded.format.channels, 1);
 }
 
+/// X2〜X5 の入力: 1 kHz・振幅 0.5・1 秒・モノラル・44.1 kHz の 16 bit WAV。
+fn x2_input_wav() -> Vec<u8> {
+    wav_pcm16(1, 44100, &sine_pcm16(44100, 1000.0, 0.5, 44100))
+}
+
 #[test]
 #[ignore = "ffmpeg が必要"]
 fn x2_mp3_from_ffmpeg_removes_delay_and_padding() {
     let dir = TempDir::new("x2");
     let wav = dir.path("in.wav");
-    fs::write(&wav, sine_wav()).expect("書ける");
+    fs::write(&wav, x2_input_wav()).expect("書ける");
     let mp3 = dir.path("out.mp3");
     ffmpeg_convert(&wav, &mp3, &["-c:a", "libmp3lame", "-b:a", "192k"]);
 
@@ -247,7 +219,7 @@ fn x2_mp3_from_ffmpeg_removes_delay_and_padding() {
 fn x3_ogg_vorbis_from_ffmpeg() {
     let dir = TempDir::new("x3");
     let wav = dir.path("in.wav");
-    fs::write(&wav, sine_wav()).expect("書ける");
+    fs::write(&wav, x2_input_wav()).expect("書ける");
     let ogg = dir.path("out.ogg");
     ffmpeg_convert(&wav, &ogg, &["-c:a", "libvorbis", "-q:a", "6"]);
 
@@ -274,7 +246,7 @@ fn x3_ogg_vorbis_from_ffmpeg() {
 fn x4_mp3_with_wav_extension_is_read_as_mp3() {
     let dir = TempDir::new("x4");
     let wav = dir.path("in.wav");
-    fs::write(&wav, sine_wav()).expect("書ける");
+    fs::write(&wav, x2_input_wav()).expect("書ける");
     let mp3 = dir.path("out.mp3");
     ffmpeg_convert(&wav, &mp3, &["-c:a", "libmp3lame", "-b:a", "192k"]);
     let renamed = dir.path("mp3inside.wav");
@@ -291,7 +263,7 @@ fn x4_mp3_with_wav_extension_is_read_as_mp3() {
 fn x5_ogg_flac_is_unsupported_before_format() {
     let dir = TempDir::new("x5");
     let wav = dir.path("in.wav");
-    fs::write(&wav, sine_wav()).expect("書ける");
+    fs::write(&wav, x2_input_wav()).expect("書ける");
     let ogg_flac = dir.path("flac-in-ogg.ogg");
     ffmpeg_convert(&wav, &ogg_flac, &["-c:a", "flac", "-f", "ogg"]);
     let mut file = File::open(&ogg_flac).expect("ファイルを開ける");

@@ -11,8 +11,9 @@
 use eframe::egui::{Key, Pos2};
 use vox_core::{Command, FakeOutput, FrameOffset, Seconds, Track, TrackId};
 
-use super::audio::{device, read_left, wav_f32};
+use super::audio::{device, read_left};
 use super::*;
+use vox_testkit::wav_f32;
 
 const NO_TRACK: &str = "トラックを選んでください";
 const OFFSET_SAMPLES: &str = "サンプル数";

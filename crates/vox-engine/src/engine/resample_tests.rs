@@ -1,12 +1,13 @@
 //! リサンプルのテスト (feature doc の RS1〜RS6、RT9、T17 と、リサンプラーの受け渡しの不変条件)。
 
 use vox_model::TrackId;
+use vox_testkit::sine;
 
 use crate::resample::{Resampler, ResamplerDelivery};
 use crate::snapshot::TrackPlayback;
 use crate::test_support::{
-    Rig, argmax_abs, impulses, left, mono_track, numbered_samples, numbered_track, right, sine,
-    track, track_v,
+    Rig, argmax_abs, impulses, left, mono_track, numbered_samples, numbered_track, right, track,
+    track_v,
 };
 use crate::transport::TransportCommand;
 

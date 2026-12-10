@@ -22,3 +22,11 @@ blake3 = "1"
 assert_no_alloc = { version = "1.1.2", features = ["warn_debug"] }
 # 性質テスト (ADR 0013)。 fork・timeout は使わない (別プロセスを起こさない) ため既定の機能を外す。
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+# テスト専用の部品 (合成信号、WAV の組み立て、一時フォルダ)。 [dependencies] には入れない
+vox-testkit = { path = "../vox-testkit" }
+# ベンチマーク (ADR 0025)。 rayon・plotters の feature は外す。 CI では実行しない
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "baseline"
+harness = false

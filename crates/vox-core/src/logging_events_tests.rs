@@ -20,12 +20,13 @@ use crate::project_test_support::{Op as FileOp, ScriptFs};
 use crate::project_tests::{Rig, RigOptions, device, missing_project};
 use crate::test_support::{
     CountingDecoder, FakeFs, FakeSettingsFs, TempDir, WAIT_LIMIT, config, l1_wav, load_and_wait,
-    settings_dir_beside, stopping_hook, wait_idle, wav_pcm16,
+    settings_dir_beside, stopping_hook, wait_idle,
 };
 use crate::{
     AutosaveFs, BufferChoice, JobId, JobKind, ObserverHook, RateChoice, RealAutosaveFs, Session,
     SettingsFs, TrackRole,
 };
+use vox_testkit::wav_pcm16;
 
 const FLUSH_LIMIT: Duration = Duration::from_secs(10);
 
