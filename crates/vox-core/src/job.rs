@@ -1,7 +1,7 @@
 //! 読み込みのジョブ。 ハッシュの計算、デコードとキャッシュファイルの書き込み、波形ピークの作成を、
 //! 1 つのバックグラウンドのジョブとして実行する。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -166,12 +166,31 @@ pub(crate) fn run_job(req: &LoadRequest, env: &LoadEnv, observer: &JobObserver) 
 
 /// 実行中のジョブの種類と、結果を反映するときに要る情報。
 pub(crate) enum EntryKind {
-    /// 読み込み。 完了したら、この役割のトラックを加える。
-    Load { role: TrackRole },
+    /// 読み込み。 完了したら、この役割のトラックを加える。 `path` は読み込むファイル (ログに書く)。
+    Load { role: TrackRole, path: PathBuf },
     /// プロジェクトを開く。 `dir` は開くフォルダ。
     OpenProject { dir: PathBuf },
     /// 参照切れのソース `hash` を、`path` のファイルに再リンクする。
     Relink { hash: SourceHash, path: PathBuf },
+}
+
+impl EntryKind {
+    /// ログに書くジョブの種類の名前。
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            EntryKind::Load { .. } => "load",
+            EntryKind::OpenProject { .. } => "open_project",
+            EntryKind::Relink { .. } => "relink",
+        }
+    }
+
+    /// ログに書く、ジョブの対象のパス (読み込むファイル、開くフォルダ、再リンク先のファイル)。
+    pub(crate) fn path(&self) -> &Path {
+        match self {
+            EntryKind::Load { path, .. } | EntryKind::Relink { path, .. } => path,
+            EntryKind::OpenProject { dir } => dir,
+        }
+    }
 }
 
 /// ジョブを始めたときに決まる、UI スレッド側が持つ情報。

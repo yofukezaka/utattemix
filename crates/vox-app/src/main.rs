@@ -34,6 +34,18 @@ const APP_TITLE: &str = "Utattemix";
 static ALLOCATOR: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
 
 fn main() -> eframe::Result {
+    // ログは、ウィンドウを出す前、`Session` を作る前に始める。 全体の購読者の設定はここで 1 回だけ行う
+    // (設定できなかったら、ログを書かずに続ける)。 ログのフォルダを作れないなどの失敗も表示しない
+    let pid = std::process::id();
+    let logging = startup::start_logging(
+        vox_core::logging::default_log_dir(),
+        &vox_core::SystemClock::new(),
+        pid,
+    );
+    let _ = tracing::dispatcher::set_global_default(logging.dispatch());
+    startup::log_started(pid);
+    let log_guard = logging.into_guard();
+
     // フォントの読み込みはイベントループを始める前 (ウィンドウを出す前) に行う。
     let selected = fonts::select_system_font(&fonts::default_font_dir());
     let mut font_definitions = egui::FontDefinitions::default();
@@ -47,7 +59,7 @@ fn main() -> eframe::Result {
         startup::default_dir(),
         std::sync::Arc::new(vox_core::SystemClock::new()),
         std::sync::Arc::new(vox_core::RealAutosaveFs),
-        std::process::id(),
+        pid,
     );
 
     let options = eframe::NativeOptions {
@@ -55,12 +67,16 @@ fn main() -> eframe::Result {
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         APP_TITLE,
         options,
         Box::new(move |cc| {
             cc.egui_ctx.set_fonts(font_definitions);
             Ok(Box::new(app::VoxApp::new(cc, session)))
         }),
-    )
+    );
+    startup::log_exited(pid);
+    // 渡したログの行を書き終えるのを待ってから終わる (最大 2 秒)
+    drop(log_guard);
+    result
 }

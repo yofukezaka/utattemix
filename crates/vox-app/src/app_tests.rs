@@ -31,6 +31,7 @@ mod audio;
 mod autosave;
 mod inspector;
 mod lane;
+mod logging;
 mod project;
 
 /// 待ちの上限。 止まったテストを失敗させるためだけに使う。

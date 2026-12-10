@@ -22,7 +22,9 @@ use vox_engine::{
 };
 use vox_model::TrackId;
 
-use crate::audio_settings::{AudioSettings, DeviceChoice, ResolvedOutput, resolve_output};
+use crate::audio_settings::{
+    AudioSettings, BufferChoice, DeviceChoice, RateChoice, ResolvedOutput, resolve_output,
+};
 
 /// ストリームを開いていない間の出力のサンプルレートのうち、出力デバイスが 1 つもない場合と、決めたレートが
 /// 範囲の外の場合の値。
@@ -144,6 +146,10 @@ pub(crate) struct Opened {
 /// ストリームを開けなかった。 ストリームは開いていない状態になる。
 pub(crate) struct OpenFailed {
     pub(crate) error: OpenError,
+    /// 開こうとしたときの、サンプルレートの選択 (結果を受け取るまでに設定が変わっても、試した値を残す)。
+    pub(crate) tried_rate: RateChoice,
+    /// 開こうとしたときの、バッファサイズの選択。
+    pub(crate) tried_buffer: BufferChoice,
     /// 開いていない間の出力のサンプルレート。
     pub(crate) closed_rate: u32,
     /// トランスポートの状態 (`closed_rate` でのフレーム番号。 再生は止まっている)。
@@ -225,6 +231,8 @@ impl OutputController {
             chained,
             tracks,
         } = request;
+        let tried_rate = settings.rate;
+        let tried_buffer = settings.buffer;
 
         // ストリームを閉じ、エンジンの今の状態 (閉じた時点の再生位置など) を取り出す。 ストリームが
         // 開いていなければ、UI が持つ状態を使う。
@@ -237,6 +245,8 @@ impl OutputController {
             // エンジンがない (ありえない) ときは、開けないものとして扱う
             return Outcome::OpenFailed(OpenFailed {
                 error: OpenError::NoDevice,
+                tried_rate,
+                tried_buffer,
                 closed_rate: FALLBACK_CLOSED_RATE,
                 state: TransportState {
                     playing: false,
@@ -273,6 +283,8 @@ impl OutputController {
                 self.failed_state = Some((state, closed_rate));
                 return Outcome::OpenFailed(OpenFailed {
                     error,
+                    tried_rate,
+                    tried_buffer,
                     closed_rate,
                     state,
                     devices,
@@ -328,6 +340,8 @@ impl OutputController {
                 self.failed_state = Some((stopped(state), rate));
                 Outcome::OpenFailed(OpenFailed {
                     error,
+                    tried_rate,
+                    tried_buffer,
                     closed_rate: rate,
                     state: stopped(state),
                     devices,

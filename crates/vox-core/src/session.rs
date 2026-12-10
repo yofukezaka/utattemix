@@ -27,6 +27,7 @@ use crate::history::{History, VersionId};
 use crate::job::{
     EntryKind, JobEntry, JobId, JobKind, JobMessage, JobObserver, JobResult, JobStatus, run_job,
 };
+use crate::logging;
 use crate::peaks::WaveformPeaks;
 use crate::playback::{Notice, Playback};
 use crate::project_session::{
@@ -483,6 +484,7 @@ impl Session {
     /// 完了すると、`poll` がトラックを加える。
     pub fn start_load(&mut self, role: TrackRole, path: PathBuf) -> JobId {
         let id = JobId(NEXT_JOB_ID.fetch_add(1, Ordering::SeqCst));
+        tracing::info!(kind = %"load", job = id.0, path = %path.display(), "job started");
         let file_name = path
             .file_name()
             .unwrap_or(path.as_os_str())
@@ -494,7 +496,7 @@ impl Session {
         let extra = self.config.observer_hook.as_ref().map(|hook| hook(id));
         let observer = JobObserver::new(Arc::clone(&cancel), Arc::clone(&percent), extra);
         let request = LoadRequest {
-            path,
+            path: path.clone(),
             cache_dir: self.config.cache_dir.clone(),
             job_id: id.0,
         };
@@ -506,18 +508,19 @@ impl Session {
         let name_for_panic = file_name.clone();
         let spawned = std::thread::Builder::new()
             .name(format!("load-job-{}", id.0))
-            .spawn(move || {
+            .spawn(logging::inherit(move || {
                 // ワーカーの panic は、そのジョブの失敗として報告する (アプリは落とさない)
                 let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
                     run_job(&request, &env, &observer)
                 }))
-                .unwrap_or_else(|_| {
+                .unwrap_or_else(|payload| {
+                    logging::log_panic("load", payload.as_ref());
                     JobResult::Failed(LoadError::DecodeFailed {
                         file_name: name_for_panic,
                     })
                 });
                 let _ = sender.send(JobMessage { id, result });
-            });
+            }));
         let handle = match spawned {
             Ok(handle) => Some(handle),
             Err(_) => {
@@ -533,7 +536,7 @@ impl Session {
         };
         self.jobs.push(JobEntry {
             id,
-            kind: EntryKind::Load { role },
+            kind: EntryKind::Load { role, path },
             file_name,
             cancel,
             percent,
@@ -559,7 +562,11 @@ impl Session {
                 // 結果を送った後のスレッドは、すぐ終わる
                 let _ = handle.join();
             }
+            let kind = entry.kind.name();
+            let job = message.id.0;
+            let job_path = entry.kind.path().to_path_buf();
             if entry.cancel.load(Ordering::SeqCst) {
+                tracing::info!(kind = %kind, job, path = %job_path.display(), "job cancelled");
                 if self.is_recovery_job(message.id) {
                     self.recovery_cancelled();
                 }
@@ -567,7 +574,8 @@ impl Session {
             }
             match message.result {
                 JobResult::Loaded { source, pcm, peaks } => {
-                    let EntryKind::Load { role } = entry.kind else {
+                    tracing::info!(kind = %kind, job, path = %job_path.display(), "job completed");
+                    let EntryKind::Load { role, .. } = entry.kind else {
                         continue;
                     };
                     let hash = source.hash;
@@ -591,9 +599,17 @@ impl Session {
                     // 追加の出来事 (`apply_now` が積む) を、ほかのジョブの結果との順番を保って返す
                     events.append(&mut self.deferred_events);
                 }
-                JobResult::Failed(error) => events.push(SessionEvent::LoadFailed(error)),
-                JobResult::Cancelled => {}
+                JobResult::Failed(error) => {
+                    tracing::warn!(
+                        kind = %kind, job, path = %job_path.display(), error = ?error, "job failed"
+                    );
+                    events.push(SessionEvent::LoadFailed(error));
+                }
+                JobResult::Cancelled => {
+                    tracing::info!(kind = %kind, job, path = %job_path.display(), "job cancelled");
+                }
                 JobResult::Relinked { source, pcm, peaks } => {
+                    tracing::info!(kind = %kind, job, path = %job_path.display(), "job completed");
                     let hash = source.hash;
                     let path = source.path.clone();
                     // 「音声を読み込む」でこのソースの参照切れが解消済みなら、パスを変えない
@@ -603,6 +619,13 @@ impl Session {
                     }
                 }
                 JobResult::RelinkHashMismatch | JobResult::RelinkUnreadable => {
+                    let error = match message.result {
+                        JobResult::RelinkHashMismatch => "RelinkHashMismatch",
+                        _ => "RelinkUnreadable",
+                    };
+                    tracing::warn!(
+                        kind = %kind, job, path = %job_path.display(), error = %error, "job failed"
+                    );
                     let EntryKind::Relink { hash, path } = entry.kind else {
                         continue;
                     };
@@ -618,6 +641,7 @@ impl Session {
                     });
                 }
                 JobResult::ProjectOpened(bundle) => {
+                    tracing::info!(kind = %kind, job, path = %job_path.display(), "job completed");
                     let EntryKind::OpenProject { dir } = entry.kind else {
                         continue;
                     };
@@ -633,6 +657,9 @@ impl Session {
                     });
                 }
                 JobResult::ProjectFailed(failure) => {
+                    tracing::warn!(
+                        kind = %kind, job, path = %job_path.display(), error = ?failure, "job failed"
+                    );
                     let EntryKind::OpenProject { dir } = entry.kind else {
                         continue;
                     };
@@ -644,6 +671,10 @@ impl Session {
                     }
                 }
                 JobResult::ProjectAborted => {
+                    tracing::warn!(
+                        kind = %kind, job, path = %job_path.display(), error = %"ProjectAborted",
+                        "job failed"
+                    );
                     let EntryKind::OpenProject { dir } = entry.kind else {
                         continue;
                     };
@@ -703,6 +734,13 @@ impl Session {
             if let Some(handle) = job.handle {
                 let _ = handle.join();
             }
+            // 結果は捨てるので、`poll` は書かない。 キャンセルして捨てたジョブとして、ここで 1 行ずつ書く
+            tracing::info!(
+                kind = %job.kind.name(),
+                job = job.id.0,
+                path = %job.kind.path().display(),
+                "job cancelled"
+            );
         }
         while self.receiver.try_recv().is_ok() {}
         self.pending_replacement = None;
@@ -848,12 +886,15 @@ impl Session {
         let panic_sender = self.save_sender.clone();
         let spawned = std::thread::Builder::new()
             .name("save-job".to_string())
-            .spawn(move || {
+            .spawn(logging::inherit(move || {
                 // ワーカーの panic は、保存の失敗として報告する (アプリは落とさない)
                 let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| run_save(job)))
-                    .unwrap_or(SaveOutcome::Failed(SaveError::WriteFailed));
+                    .unwrap_or_else(|payload| {
+                        logging::log_panic("save", payload.as_ref());
+                        SaveOutcome::Failed(SaveError::WriteFailed)
+                    });
                 let _ = sender.send(outcome);
-            });
+            }));
         let handle = match spawned {
             Ok(handle) => Some(handle),
             Err(_) => {
@@ -912,12 +953,18 @@ impl Session {
                     self.project_path = Some(saving.dir.clone());
                     self.history_lost = false;
                     self.recovered_dirty = false;
+                    tracing::info!(path = %saving.dir.display(), "project saved");
                     events.push(SessionEvent::ProjectSaved { path: saving.dir });
                 }
-                SaveOutcome::Failed(error) => events.push(SessionEvent::ProjectSaveFailed {
-                    path: saving.dir,
-                    error,
-                }),
+                SaveOutcome::Failed(error) => {
+                    tracing::warn!(
+                        path = %saving.dir.display(), error = ?error, "project save failed"
+                    );
+                    events.push(SessionEvent::ProjectSaveFailed {
+                        path: saving.dir,
+                        error,
+                    });
+                }
                 SaveOutcome::NeedsConfirmation => {
                     events.push(SessionEvent::ProjectOverwriteConfirmNeeded { path: saving.dir });
                 }
@@ -960,6 +1007,7 @@ impl Session {
     /// `dir` を開くジョブを、ステータス表示の行の名前 `name` で始める (f007 の復旧もこれを使う)。
     fn start_open_named(&mut self, dir: PathBuf, name: String) -> JobId {
         let id = JobId(NEXT_JOB_ID.fetch_add(1, Ordering::SeqCst));
+        tracing::info!(kind = %"open_project", job = id.0, path = %dir.display(), "job started");
         let cancel = Arc::new(AtomicBool::new(false));
         let percent = Arc::new(AtomicU8::new(0));
         let extra = self.config.observer_hook.as_ref().map(|hook| hook(id));
@@ -977,13 +1025,16 @@ impl Session {
         let sender = self.sender.clone();
         let spawned = std::thread::Builder::new()
             .name(format!("open-job-{}", id.0))
-            .spawn(move || {
+            .spawn(logging::inherit(move || {
                 // ワーカーの panic は、そのジョブの失敗として報告する (アプリは落とさない)
                 let result =
                     std::panic::catch_unwind(AssertUnwindSafe(|| run_open(&request, &progress)))
-                        .unwrap_or(JobResult::ProjectAborted);
+                        .unwrap_or_else(|payload| {
+                            logging::log_panic("open_project", payload.as_ref());
+                            JobResult::ProjectAborted
+                        });
                 let _ = sender.send(JobMessage { id, result });
-            });
+            }));
         let handle = match spawned {
             Ok(handle) => Some(handle),
             Err(_) => {
@@ -1463,6 +1514,7 @@ impl Session {
             return None;
         }
         let id = JobId(NEXT_JOB_ID.fetch_add(1, Ordering::SeqCst));
+        tracing::info!(kind = %"relink", job = id.0, path = %path.display(), "job started");
         let file_name = path
             .file_name()
             .unwrap_or(path.as_os_str())
@@ -1484,14 +1536,17 @@ impl Session {
         let sender = self.sender.clone();
         let spawned = std::thread::Builder::new()
             .name(format!("relink-job-{}", id.0))
-            .spawn(move || {
+            .spawn(logging::inherit(move || {
                 // ワーカーの panic は、そのジョブの失敗 (読めない) として報告する (アプリは落とさない)
                 let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
                     run_relink(&request, &env, &observer, hash)
                 }))
-                .unwrap_or(JobResult::RelinkUnreadable);
+                .unwrap_or_else(|payload| {
+                    logging::log_panic("relink", payload.as_ref());
+                    JobResult::RelinkUnreadable
+                });
                 let _ = sender.send(JobMessage { id, result });
-            });
+            }));
         let handle = match spawned {
             Ok(handle) => Some(handle),
             Err(_) => {

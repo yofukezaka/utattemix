@@ -16,6 +16,7 @@ pub struct ErrorWindow {
 impl ErrorWindow {
     /// 文を末尾に加える。 ウィンドウが出ていなければ、この文だけで出る。
     pub fn push(&mut self, message: String) {
+        tracing::warn!(text = %message, "error shown");
         self.messages.push(message);
     }
 

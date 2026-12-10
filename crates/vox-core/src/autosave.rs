@@ -14,6 +14,7 @@ use vox_model::{Document, Source, ViewSettings};
 
 use crate::clock::Clock;
 use crate::history::VersionId;
+use crate::logging;
 use crate::project_session::build_project_data;
 use crate::recovery::{self, Held, LeftoverSession};
 
@@ -165,6 +166,7 @@ impl AutosaveSession {
         let status = if prepared.is_ok() {
             AutosaveStatus::Ok
         } else {
+            log_autosave_failed(&dir, WriteResult::PrepareFailed);
             AutosaveStatus::PrepareFailed { dir: dir.clone() }
         };
         let mut session = AutosaveSession {
@@ -242,12 +244,15 @@ impl AutosaveSession {
         let fs = Arc::clone(&self.fs);
         let spawned = std::thread::Builder::new()
             .name("autosave-cleanup".to_string())
-            .spawn(move || {
+            .spawn(logging::inherit(move || {
                 // ワーカーの panic は、消せなかったものとして扱う (アプリは落とさない)
-                let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
                     dir.remove(fs.as_ref());
                 }));
-            });
+                if let Err(payload) = result {
+                    logging::log_panic("autosave_cleanup", payload.as_ref());
+                }
+            }));
         if let Ok(handle) = spawned {
             self.cleanups.push(handle);
         }
@@ -321,11 +326,13 @@ impl AutosaveSession {
                     self.status = AutosaveStatus::Ok;
                 }
                 WriteResult::WriteFailed => {
+                    log_autosave_failed(&self.root, WriteResult::WriteFailed);
                     self.status = AutosaveStatus::WriteFailed {
                         dir: self.root.clone(),
                     };
                 }
                 WriteResult::PrepareFailed => {
+                    log_autosave_failed(&self.root, WriteResult::PrepareFailed);
                     self.status = AutosaveStatus::PrepareFailed {
                         dir: self.root.clone(),
                     };
@@ -402,7 +409,7 @@ impl AutosaveSession {
         let relink_count = snapshot.relink_count;
         let spawned = std::thread::Builder::new()
             .name("autosave-write".to_string())
-            .spawn(move || {
+            .spawn(logging::inherit(move || {
                 let mut session_dir = std::mem::take(&mut *lock(&dir));
                 // ワーカーの panic は、書き込みの失敗として報告する (アプリは落とさない)
                 let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -414,7 +421,10 @@ impl AutosaveSession {
                         &snapshot,
                     )
                 }))
-                .unwrap_or(WriteResult::WriteFailed);
+                .unwrap_or_else(|payload| {
+                    logging::log_panic("autosave_write", payload.as_ref());
+                    WriteResult::WriteFailed
+                });
                 *lock(&dir) = session_dir;
                 let _ = sender.send(WriteOutcome {
                     result,
@@ -422,7 +432,7 @@ impl AutosaveSession {
                     relink_count,
                     forced,
                 });
-            });
+            }));
         match spawned {
             Ok(handle) => self.in_flight = Some(handle),
             Err(_) => {
@@ -462,6 +472,11 @@ impl AutosaveSession {
         lock(&self.dir).remove(self.fs.as_ref());
         self.mirror_dir();
     }
+}
+
+/// 自動保存の失敗 (`WriteFailed` か `PrepareFailed`) を書く。 `dir` は自動保存のフォルダ。
+fn log_autosave_failed(dir: &Path, error: WriteResult) {
+    tracing::warn!(path = %dir.display(), error = ?error, "autosave failed");
 }
 
 fn lock(dir: &Mutex<SessionDir>) -> MutexGuard<'_, SessionDir> {

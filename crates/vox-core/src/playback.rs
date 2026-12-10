@@ -67,6 +67,11 @@ enum HeldOp {
     ResetToStart,
 }
 
+/// ログに書くバッファサイズ。 デバイスの既定値 (`None`) は `default`。
+fn buffer_text(buffer: Option<u32>) -> String {
+    buffer.map_or_else(|| "default".to_string(), |frames| frames.to_string())
+}
+
 /// 使うリサンプラーを作り直す受け渡し (`active` を持つ) か。
 fn is_active_delivery(message: &EngineMessage) -> bool {
     matches!(message, EngineMessage::Resamplers(delivery) if delivery.active.is_some())
@@ -113,6 +118,8 @@ pub(crate) struct Playback {
     stream_open: bool,
     stream_serial: u64,
     device_name: String,
+    /// 開いているストリームのバッファサイズ (開いたときの値。 `None` はデバイスの既定値)。 ログに書く。
+    output_buffer: Option<u32>,
     /// 出力のサンプルレート (フレーム番号で持つ値のレート)。 ストリームを開いていない間は、設定とデバイスの
     /// 一覧から決めたレート。
     rate: u32,
@@ -148,12 +155,19 @@ pub(crate) struct Playback {
 impl Playback {
     /// 設定を読み、最初のストリームを開く (ウィンドウを出す前の起動処理として、UI スレッドで行う)。
     pub(crate) fn new(config: &SessionConfig) -> Playback {
-        let (settings, unreadable) =
-            match read_settings(&config.settings_dir, config.settings_fs.as_ref()) {
-                SettingsLoad::Missing => (AudioSettings::default(), false),
-                SettingsLoad::Loaded(settings) => (settings, false),
-                SettingsLoad::Invalid => (AudioSettings::default(), true),
-            };
+        let (settings, unreadable) = match read_settings(
+            &config.settings_dir,
+            config.settings_fs.as_ref(),
+        ) {
+            SettingsLoad::Missing => (AudioSettings::default(), false),
+            SettingsLoad::Loaded(settings) => (settings, false),
+            SettingsLoad::Invalid => {
+                tracing::warn!(
+                    path = %config.settings_dir.display(), error = %"Invalid", "settings unreadable"
+                );
+                (AudioSettings::default(), true)
+            }
+        };
 
         let (engine, handle) = Engine::new(FALLBACK_CLOSED_RATE, config.engine_config);
         let handle = Arc::new(handle);
@@ -225,6 +239,7 @@ impl Playback {
             stream_open: false,
             stream_serial: 0,
             device_name: String::new(),
+            output_buffer: None,
             rate: FALLBACK_CLOSED_RATE,
             shadow: TransportState::default(),
             pending: VecDeque::new(),
@@ -920,6 +935,12 @@ impl Playback {
             pushed,
             transport_pushed,
         } = opened;
+        tracing::info!(
+            device = %device_name,
+            rate,
+            buffer = %buffer_text(resolved.buffer),
+            "output stream opened"
+        );
         // 古いストリームのエラーの通知は、通し番号が合わないので `check_output_errors` が除く。 ここで消すと、
         // この結果を処理する前に新しいストリームが出したエラーまで消えてしまう
         self.finish_reopen();
@@ -927,6 +948,7 @@ impl Playback {
         self.stream_open = true;
         self.stream_serial = serial;
         self.device_name = device_name;
+        self.output_buffer = resolved.buffer;
         self.rate = rate;
         self.shadow = state;
         self.rate_fallback = resolved.rate_fallback;
@@ -945,10 +967,18 @@ impl Playback {
     fn open_failed(&mut self, failed: OpenFailed) {
         let OpenFailed {
             error,
+            tried_rate,
+            tried_buffer,
             closed_rate,
             state,
             devices,
         } = failed;
+        tracing::warn!(
+            error = ?error,
+            rate = ?tried_rate,
+            buffer = ?tried_buffer,
+            "output stream open failed"
+        );
         self.finish_reopen();
         self.devices = devices;
         self.stream_open = false;
@@ -997,7 +1027,10 @@ impl Playback {
         while let Some(result) = self.writer.try_recv_result() {
             self.not_saved = match result {
                 Ok(()) => None,
-                Err(error) => Some(error.dir),
+                Err(error) => {
+                    tracing::warn!(path = %error.dir.display(), "settings not saved");
+                    Some(error.dir)
+                }
             };
         }
     }
@@ -1030,6 +1063,12 @@ impl Playback {
     /// 出力デバイスのエラー: 再生を止め、ストリームを閉じて、開いていない状態にする。 再生位置は
     /// エラーを受けた時点の位置に留める。
     fn fail_output(&mut self) {
+        tracing::warn!(
+            device = %self.device_name,
+            rate = self.rate,
+            buffer = %buffer_text(self.output_buffer),
+            "output stream error"
+        );
         self.refresh_shadow();
         self.shadow.playing = false;
         self.stream_open = false;

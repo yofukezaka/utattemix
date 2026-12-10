@@ -19,6 +19,7 @@ use serde_json::Value;
 use crate::audio_settings::{
     AudioSettings, BUFFER_CHOICES, BufferChoice, DeviceChoice, RATE_CHOICES, RateChoice,
 };
+use crate::logging;
 
 /// 設定のファイル名。
 pub const SETTINGS_FILE_NAME: &str = "settings.json";
@@ -281,17 +282,20 @@ impl SettingsWriter {
         let worker_pending = Arc::clone(&pending);
         let worker = std::thread::Builder::new()
             .name("settings-writer".to_string())
-            .spawn(move || {
+            .spawn(logging::inherit(move || {
                 for settings in requests_rx {
                     // ワーカーのパニックは失敗として報告し、次の書き込みを続ける
                     let result = catch_unwind(AssertUnwindSafe(|| {
                         write_settings(&worker_dir, &settings, fs.as_ref())
                     }))
-                    .unwrap_or_else(|_| Err(SettingsWriteError::for_dir(&worker_dir)));
+                    .unwrap_or_else(|payload| {
+                        logging::log_panic("settings_write", payload.as_ref());
+                        Err(SettingsWriteError::for_dir(&worker_dir))
+                    });
                     let _ = worker_results.send(result);
                     finish_one(&worker_pending);
                 }
-            })
+            }))
             .ok();
 
         SettingsWriter {
