@@ -16,6 +16,8 @@ pub struct ProjectStatus {
     pub saving: Option<String>,
     /// 編集履歴を読み込めなかったため、編集履歴なしで開いた状態か。
     pub history_lost: bool,
+    /// 自動保存が失敗しているときの、ステータス表示の文 (失敗していなければ `None`)。
+    pub autosave: Option<String>,
 }
 
 /// ジョブの行の文。 読み込みは `読み込み中: <ファイル名> <進捗>%`、プロジェクトを開くジョブは
@@ -46,6 +48,9 @@ pub fn show(
     }
     if let Some(name) = &project.saving {
         ui.label(format!("プロジェクトを保存しています: {name}"));
+    }
+    if let Some(message) = &project.autosave {
+        ui.label(message);
     }
     let mut cancelled = Vec::new();
     for job in jobs {

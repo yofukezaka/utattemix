@@ -1,5 +1,6 @@
 //! vox-io: 音声のデコード・書き出し、ソース管理、プロジェクトの保存・読み込み。
 
+pub mod autosave_files;
 mod cache;
 mod decode;
 #[cfg(test)]

@@ -1,0 +1,40 @@
+//! 復旧の提案のダイアログ。 異常終了で残った自動保存のセッションを 1 つずつ提案し、「復旧する」か「破棄する」を選ばせる。
+//! モーダルで、題の横に閉じるボタン (×) は置かない。 Esc キーと背景のクリックでは閉じない (選ばずにウィンドウを
+//! 閉じると、そのセッションは決めないまま残る)。
+
+use eframe::egui;
+use vox_core::LeftoverSession;
+
+use crate::messages::{RECOVERY_QUESTION, recovery_project_line, recovery_saved_at_line};
+
+/// 提案で選んだもの。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryChoice {
+    Recover,
+    Discard,
+}
+
+/// 提案のダイアログを描く。 `offset_seconds` は、自動保存した日時をローカル時刻にする時差 (秒)。
+/// 選ばれたら、その選択を返す。
+pub fn show(
+    ctx: &egui::Context,
+    leftover: &LeftoverSession,
+    offset_seconds: i32,
+) -> Option<RecoveryChoice> {
+    let mut choice = None;
+    egui::Modal::new(egui::Id::unique("recovery_proposal_dialog")).show(ctx, |ui| {
+        ui.label(RECOVERY_QUESTION);
+        ui.label(recovery_saved_at_line(leftover.saved_at, offset_seconds));
+        ui.label(recovery_project_line(leftover.project_path.as_deref()));
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.button("復旧する").clicked() {
+                choice = Some(RecoveryChoice::Recover);
+            }
+            if ui.button("破棄する").clicked() {
+                choice = Some(RecoveryChoice::Discard);
+            }
+        });
+    });
+    choice
+}

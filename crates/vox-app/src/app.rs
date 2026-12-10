@@ -1,5 +1,6 @@
 //! アプリのルート。 画面の骨組み (メニュー、ツールバー、トラック一覧、タイムライン、ステータス表示) を組み立てる。
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::{self, Event, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect};
@@ -16,6 +17,7 @@ use crate::inspector::{self, InspectorState, SliderLayout, SliderLayouts};
 use crate::interaction::{
     DEFAULT_PANEL_WIDTH, MAX_PANEL_WIDTH, MIN_PANEL_WIDTH, TimelineEdit, offset_delta_samples,
 };
+use crate::local_offset::{LocalOffset, SystemLocalOffset};
 use crate::messages::{
     load_error_message, missing_lane_text, no_output_device_message, output_unusable_message,
 };
@@ -127,6 +129,8 @@ pub struct VoxApp {
     lane_drag: Option<LaneDragState>,
     /// プロジェクトの保存・開く・新規・閉じるの流れ (確認のダイアログを含む)。
     flow: Flow,
+    /// 復旧の提案の日時を書式にする、ローカル時刻の時差の取得元 (提案を出す時点の時差を得る)。
+    local_offset: Arc<dyn LocalOffset>,
 }
 
 impl VoxApp {
@@ -165,32 +169,30 @@ impl VoxApp {
             repaint_after: None,
             lane_drag: None,
             flow: Flow::default(),
+            local_offset: Arc::new(SystemLocalOffset),
         }
     }
 
-    /// プロジェクトの長さ (秒)。 各トラックの終端の出力時刻 (フレーム数 + 開始位置補正) ÷ サンプルレートの最大
-    /// (0 未満なら 0)。 ドラッグの最中は仮の版で数える。
-    fn project_len_sec(&self) -> f64 {
-        self.session.project_seconds()
+    /// 時差の取得元を差し替える (テストが時差を与える)。
+    #[cfg(test)]
+    pub fn with_local_offset(mut self, local_offset: Arc<dyn LocalOffset>) -> Self {
+        self.local_offset = local_offset;
+        self
     }
 
-    /// 1 フレーム分の描画。 `eframe::App::ui` とテストが同じ関数を使う。
-    /// `frame` はファイル選択ダイアログの親ウィンドウ (テストでは `None`)。
-    pub fn show(&mut self, ui: &mut egui::Ui, frame: Option<&eframe::Frame>) {
-        let ctx = ui.ctx().clone();
-
+    /// 描画の前に毎回行う処理 (出来事の処理、自動保存の判定、描画の要求)。 `eframe::App::logic` と `show` が呼ぶ。
+    /// ウィンドウが最小化・非表示のときは `App::ui` が呼ばれず、これだけが呼ばれる。 自動保存の判定と終了の処理は
+    /// ここで行い、描画に頼らない。
+    pub fn logic_pass(&mut self, ctx: &egui::Context, frame: Option<&eframe::Frame>) {
         // ウィンドウを閉じる要求: 未保存の変更があれば確認し、保存の最中なら終わるのを待つ。 そのまま閉じてよいときは、
-        // 実行中のジョブをキャンセルして終わるのを待ち、閉じる操作をそのまま通す。
-        let closing = self.handle_close_request(&ctx);
-        if closing {
-            self.session.cancel_all_and_wait();
-        }
+        // 実行中のジョブをキャンセルして終わるのを待ち、自動保存の書き込みが終わるまで待ってから閉じる操作を通す
+        let passing = self.handle_close_request(ctx);
 
         // 描画のたびに呼ぶ。 読み込みの完了、出力のワーカーの結果、デバイスのエラーを受け取り、
         // UI からエンジンへのキューが満杯で送れなかった操作を送り直す (vox-core の `poll` の中で行う)。
         // 出来事は届いた順に処理する (ドキュメントの差し替えより前に、差し替える前のドキュメントのトラックの
         // 追加が届くことがあるが、差し替えで選択を外すため、選択は残らない)
-        let env = Env { ctx: &ctx, frame };
+        let env = Env { ctx, frame };
         for event in self.session.poll() {
             match event {
                 SessionEvent::LoadFailed(error) => self.errors.push(load_error_message(&error)),
@@ -203,9 +205,68 @@ impl VoxApp {
             }
         }
         self.after_poll(env);
+        self.advance_shutdown(ctx);
+
+        // 自動保存の判定。 表示設定を知らせてから判定する。 閉じる途中は新しく始めない
+        if !self.shutting_down() {
+            self.session.set_autosave_view(self.view_settings());
+            self.session.autosave_tick();
+        }
+        self.flow.closing = passing || self.shutting_down();
+        self.schedule_repaint(ctx);
+    }
+
+    /// 次の描画を要求する間隔を決める。 再生中は入力がなくても、描画のたびに間隔 0 で次の描画を要求し、再生位置の表示を
+    /// 更新し続ける。 ジョブ・保存・自動保存の書き込み・復旧・終了の待ちの間は短い間隔、それ以外は長い間隔で要求し、
+    /// 入力がなくても自動保存の判定と出来事の処理が進むようにする。
+    fn schedule_repaint(&mut self, ctx: &egui::Context) {
+        let session = &self.session;
+        self.repaint_after = if session.is_playing() {
+            ctx.request_repaint_after(Duration::ZERO);
+            Some(Duration::ZERO)
+        } else if session.has_running_jobs()
+            || session.is_saving()
+            || session.autosave_in_flight()
+            || session.recovery_in_progress()
+            || session.leftover_cleanup_running()
+            || self.shutting_down()
+        {
+            ctx.request_repaint_after(JOB_REPAINT_INTERVAL);
+            Some(JOB_REPAINT_INTERVAL)
+        } else {
+            ctx.request_repaint_after(IDLE_REPAINT_INTERVAL);
+            Some(IDLE_REPAINT_INTERVAL)
+        };
+    }
+
+    /// プロジェクトの長さ (秒)。 各トラックの終端の出力時刻 (フレーム数 + 開始位置補正) ÷ サンプルレートの最大
+    /// (0 未満なら 0)。 ドラッグの最中は仮の版で数える。
+    fn project_len_sec(&self) -> f64 {
+        self.session.project_seconds()
+    }
+
+    /// 1 フレーム分の処理 (`logic_pass` と `draw`)。 テストが使う。 実アプリでは eframe が `App::logic` と `App::ui` を
+    /// 順に呼ぶ。 `frame` はファイル選択ダイアログの親ウィンドウ (テストでは `None`)。
+    #[cfg(test)]
+    pub fn show(&mut self, ui: &mut egui::Ui, frame: Option<&eframe::Frame>) {
+        let ctx = ui.ctx().clone();
+        self.logic_pass(&ctx, frame);
+        self.draw(ui, frame);
+    }
+
+    /// 1 フレーム分の描画。 `eframe::App::ui` が呼ぶ。 出来事の処理と自動保存の判定は `logic_pass` で済んでいる。
+    fn draw(&mut self, ui: &mut egui::Ui, frame: Option<&eframe::Frame>) {
+        let ctx = ui.ctx().clone();
+        let closing = self.flow.closing;
+        let env = Env { ctx: &ctx, frame };
 
         self.clear_stale_selection();
-        self.handle_input(&ctx);
+        if self.shutting_down() {
+            // 終了の待ちの間は、確認なしで編集を捨てないよう、入力を受け付けない (メニュー・パネルの部品も操作できない)
+            ui.disable();
+        } else {
+            self.handle_input(&ctx);
+        }
 
         let mut pending_role = None;
         let mut open_audio_settings = false;
@@ -310,7 +371,7 @@ impl VoxApp {
         self.timeline.playhead = self.session.playhead_seconds();
         self.show_central(ui, project_len);
 
-        self.errors.show(&ctx);
+        self.errors.show(&ctx, self.proposal_open());
         self.audio_settings.show(&ctx, &mut self.session);
         self.show_modals(env);
 
@@ -329,17 +390,8 @@ impl VoxApp {
             self.run_relink(env);
         }
 
-        // 再生中は入力がなくても、描画のたびに間隔 0 で次の描画を要求し、再生位置の表示を更新し続ける
-        self.repaint_after = if self.session.is_playing() {
-            ctx.request_repaint_after(Duration::ZERO);
-            Some(Duration::ZERO)
-        } else if self.session.has_running_jobs() || self.session.is_saving() {
-            ctx.request_repaint_after(JOB_REPAINT_INTERVAL);
-            Some(JOB_REPAINT_INTERVAL)
-        } else {
-            ctx.request_repaint_after(IDLE_REPAINT_INTERVAL);
-            Some(IDLE_REPAINT_INTERVAL)
-        };
+        // 描画の中で始めたジョブ (読み込みなど) も数えて、次の描画の間隔を決め直す
+        self.schedule_repaint(&ctx);
     }
 
     /// トラック一覧とタイムラインの領域を決めて描く。
@@ -933,13 +985,20 @@ fn input_event(event: &Event) -> Option<InputEvent> {
 }
 
 impl eframe::App for VoxApp {
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        self.show(ui, Some(frame));
+    /// 描画の前に、出来事の処理・自動保存の判定・終了の処理をする。 ウィンドウが最小化されて `ui` が呼ばれない間も、
+    /// 次の描画の要求で呼ばれる。
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.logic_pass(ctx, Some(frame));
     }
 
-    /// 終了するとき。 閉じる要求を経ない終了でも、実行中のジョブをキャンセルして一時ファイルを消す。
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.draw(ui, Some(frame));
+    }
+
+    /// 終了するとき。 閉じる要求を経ない終了でも、実行中のジョブをキャンセルして一時ファイルを消し、自動保存の
+    /// セッションのフォルダを片付ける (閉じる要求を経ていれば、済んでいる)。
     fn on_exit(&mut self) {
-        self.session.cancel_all_and_wait();
+        self.finish_shutdown();
     }
 }
 

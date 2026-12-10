@@ -2795,6 +2795,7 @@ dependencies = [
  "egui_kittest",
  "rfd",
  "vox-core",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

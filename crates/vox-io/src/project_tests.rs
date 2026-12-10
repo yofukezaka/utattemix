@@ -15,7 +15,8 @@ use vox_model::{
 use crate::fs_ops::{FileOps, RealFileOps};
 use crate::project::{
     HistoryData, Migrations, OpenError, OpenedProject, ProjectData, SaveError,
-    ensure_voxproj_suffix, has_voxproj_suffix, read_project, write_project,
+    ensure_voxproj_suffix, has_voxproj_suffix, read_project, serialize_history, serialize_project,
+    write_project,
 };
 use crate::test_support::TempDir;
 
@@ -2139,4 +2140,21 @@ fn opening_does_not_write_anything_when_the_files_are_consistent() {
     let (_tmp, dir, project, history) = saved_volume_one("open-readonly");
     open_ok(&dir);
     assert_previous_save_untouched(&dir, &project, &history);
+}
+
+#[test]
+fn serialized_bytes_are_exactly_the_bytes_that_write_project_puts_in_the_files() {
+    let (_tmp, dir) = saved("serialize-shared", &[0.0, 1.0], 1);
+
+    let project_bytes = serialize_project(&project_with(doc(1.0))).expect("直列化できる");
+    let history_bytes = serialize_history(&history_of(&[0.0, 1.0], 1)).expect("直列化できる");
+
+    assert_eq!(
+        project_bytes,
+        std::fs::read(dir.join("project.json")).unwrap()
+    );
+    assert_eq!(
+        history_bytes,
+        std::fs::read(dir.join("history.bin")).unwrap()
+    );
 }

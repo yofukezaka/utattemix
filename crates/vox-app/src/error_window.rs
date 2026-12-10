@@ -25,12 +25,20 @@ impl ErrorWindow {
     }
 
     /// ウィンドウを描く。 題の横に閉じるボタン (×) は置かず、「閉じる」を押すと並べた文をすべて消す。
-    pub fn show(&mut self, ctx: &egui::Context) {
+    pub fn show(&mut self, ctx: &egui::Context, over_proposal: bool) {
         if self.messages.is_empty() {
             return;
         }
         let mut close = false;
+        // 復旧の提案のモーダルのダイアログ (前面の層) の表示中だけ、「閉じる」を押せるよう、その上の層に置く。
+        // f006 の確認のダイアログの表示中を含め、それ以外は、ほかのウィンドウと同じ層に置く
+        let order = if over_proposal {
+            egui::Order::Tooltip
+        } else {
+            egui::Order::Middle
+        };
         egui::Window::new(TITLE)
+            .order(order)
             .collapsible(false)
             .resizable(false)
             .default_width(WIDTH)

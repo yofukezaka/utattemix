@@ -26,6 +26,8 @@ pub enum ProjectOpenFailure {
     CannotOpen,
     /// アプリより新しい版で保存されている。
     NewerVersion,
+    /// 復旧するセッションの `project.json` を読めない (自動保存のデータが壊れている)。 復旧の開くジョブだけが返す。
+    RecoveryBroken,
 }
 
 /// 開くジョブが用意した、差し替える中身。
@@ -124,27 +126,13 @@ pub(crate) enum SaveOutcome {
 /// 保存の本体 (ワーカースレッドで動く)。
 pub(crate) fn run_save(job: SaveJob) -> SaveOutcome {
     // 保存するのは最後に commit した版 (トランザクションの仮の版ではない)
-    let document = job
-        .versions
-        .get(job.position)
-        .map(|version| (**version).clone())
-        .unwrap_or_default();
-    let history = HistoryData {
-        versions: job
-            .versions
-            .iter()
-            .map(|version| (**version).clone())
-            .collect(),
-        current: job.position,
-    };
-    let data = ProjectData {
-        sources: referenced_sources(&job),
-        document,
-        view: job.view,
-    };
-    // `write_project` の前提: `history.bin` の `versions[current]` と `project.json` の `document` は同じ内容
-    debug_assert!(history.current < history.versions.len());
-    debug_assert!(history.versions[history.current] == data.document);
+    let (data, history) = build_project_data(
+        &job.versions,
+        job.position,
+        &job.registry_sources,
+        job.view,
+        &job.base_dir,
+    );
 
     let _guard = lock_folder(&job.dir);
     let replaces_another_project = !job.confirm_overwrite
@@ -162,11 +150,43 @@ pub(crate) fn run_save(job: SaveJob) -> SaveOutcome {
     }
 }
 
+/// 保存・自動保存が書くドキュメントと編集履歴を、編集履歴の版 (古い順) と現在の版の位置から作る。
+/// 保存するソースは、編集履歴のどれかの版のトラックが参照するもの (`registry_sources` の写しから)。
+pub(crate) fn build_project_data(
+    versions: &[Arc<Document>],
+    position: usize,
+    registry_sources: &[Source],
+    view: ViewSettings,
+    base_dir: &Path,
+) -> (ProjectData, HistoryData) {
+    let document = versions
+        .get(position)
+        .map(|version| (**version).clone())
+        .unwrap_or_default();
+    let history = HistoryData {
+        versions: versions.iter().map(|version| (**version).clone()).collect(),
+        current: position,
+    };
+    let data = ProjectData {
+        sources: referenced_sources(versions, registry_sources, base_dir),
+        document,
+        view,
+    };
+    // `write_project` の前提: `history.bin` の `versions[current]` と `project.json` の `document` は同じ内容
+    debug_assert!(history.current < history.versions.len());
+    debug_assert!(history.versions[history.current] == data.document);
+    (data, history)
+}
+
 /// 編集履歴のどれかの版のトラックが参照するソース (登録簿の写しから。 古い版から順に、初めて参照した順)。
 /// 相対パスは `base_dir` を基準にした絶対パスにする。
-fn referenced_sources(job: &SaveJob) -> Vec<Source> {
+fn referenced_sources(
+    versions: &[Arc<Document>],
+    registry_sources: &[Source],
+    base_dir: &Path,
+) -> Vec<Source> {
     let mut hashes: Vec<SourceHash> = Vec::new();
-    for version in &job.versions {
+    for version in versions {
         for track in version.tracks() {
             if !hashes.contains(&track.source) {
                 hashes.push(track.source);
@@ -176,10 +196,7 @@ fn referenced_sources(job: &SaveJob) -> Vec<Source> {
     hashes
         .iter()
         .filter_map(|hash| {
-            let found = job
-                .registry_sources
-                .iter()
-                .find(|source| source.hash == *hash);
+            let found = registry_sources.iter().find(|source| source.hash == *hash);
             // 履歴のトラックが参照するソースは、必ず登録簿にある (読み込みの失敗した参照切れも登録する)
             debug_assert!(
                 found.is_some(),
@@ -190,7 +207,7 @@ fn referenced_sources(job: &SaveJob) -> Vec<Source> {
         .map(|source| {
             let mut source = source.clone();
             if source.path.is_relative() {
-                let joined = job.base_dir.join(&source.path);
+                let joined = base_dir.join(&source.path);
                 source.path = std::path::absolute(&joined).unwrap_or(joined);
             }
             source

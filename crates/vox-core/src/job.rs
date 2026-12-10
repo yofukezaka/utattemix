@@ -66,6 +66,8 @@ pub(crate) enum JobResult {
     ProjectOpened(Box<OpenedBundle>),
     /// プロジェクトを開くジョブが失敗した。
     ProjectFailed(ProjectOpenFailure),
+    /// プロジェクトを開くジョブのワーカーが panic したか、スレッドを作れなかった (読み取りの失敗ではない)。
+    ProjectAborted,
 }
 
 /// ワーカースレッドが、ジョブの最後に UI スレッドへ送る知らせ。

@@ -3,6 +3,10 @@
 mod audio_settings;
 #[cfg(test)]
 mod audio_settings_tests;
+mod autosave;
+#[cfg(test)]
+mod autosave_tests;
+mod clock;
 mod command;
 mod history;
 #[cfg(test)]
@@ -20,6 +24,9 @@ mod project_session;
 mod project_test_support;
 #[cfg(test)]
 mod project_tests;
+mod recovery;
+#[cfg(test)]
+mod recovery_tests;
 mod registry;
 mod relink;
 #[cfg(test)]
@@ -40,12 +47,17 @@ pub use audio_settings::{
     cover_vocal_rate, device_options, find_device, missing_device_name, rate_options,
     resolve_output,
 };
+pub use autosave::{
+    AUTOSAVE_INTERVAL_NS, AutosaveSession, AutosaveStatus, default_autosave_dir, format_saved_at,
+};
+pub use clock::{Clock, SystemClock};
 pub use command::Command;
 pub use history::VersionId;
 pub use job::{JobId, JobKind, JobStatus};
 pub use peaks::{PeakSource, WaveformPeaks, select_level, visible_range};
 pub use playback::Notice;
 pub use project_session::ProjectOpenFailure;
+pub use recovery::LeftoverSession;
 pub use registry::{MissingKind, SourceRegistry};
 pub use session::{ObserverHook, Session, SessionConfig, SessionEvent, default_settings_dir};
 pub use settings_store::{
@@ -63,6 +75,7 @@ pub use vox_io::{
     LoadObserver, PcmMap, ReadSeek, RealFileOps, Stage,
 };
 // プロジェクトの保存・開くが使う型。 vox-app は vox-io に依存しない。
+pub use vox_io::autosave_files::{AutosaveFs, LockHandle, RealAutosaveFs};
 pub use vox_io::project::{Migrations, SaveError, ensure_voxproj_suffix, has_voxproj_suffix};
 pub use vox_model::{
     Document, OFFSET_LIMIT_SECONDS, PAN_MAX, PAN_MIN, PanelVisibility, Source, SourceHash, Track,

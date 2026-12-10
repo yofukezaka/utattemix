@@ -8,11 +8,14 @@ mod file_dialog;
 mod fonts;
 mod inspector;
 mod interaction;
+mod local_offset;
 mod messages;
 mod number_input;
 mod panels;
 mod project_menu;
+mod recovery_dialog;
 mod ruler;
+mod startup;
 mod status;
 mod timeline;
 mod track_list;
@@ -37,7 +40,15 @@ fn main() -> eframe::Result {
     fonts::add_system_font(&mut font_definitions, selected.map(|font| font.bytes));
 
     // 設定の読み込みと出力のストリームを開く処理も、ウィンドウを出す前に済ませる (UI スレッドで 1 回だけ行ってよい)
-    let session = vox_core::Session::new(Default::default());
+    let mut session = vox_core::Session::new(Default::default());
+    // 自動保存のセッションのフォルダと `session.lock` を作り、異常終了で残ったセッションを調べる (これも UI スレッドで 1 回)
+    startup::start_autosave(
+        &mut session,
+        startup::default_dir(),
+        std::sync::Arc::new(vox_core::SystemClock::new()),
+        std::sync::Arc::new(vox_core::RealAutosaveFs),
+        std::process::id(),
+    );
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_title(APP_TITLE),

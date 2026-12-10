@@ -28,6 +28,7 @@ use crate::fonts;
 use crate::timeline::{PLAYHEAD_COLOR, TICK_COLOR, WAVEFORM_COLOR};
 
 mod audio;
+mod autosave;
 mod inspector;
 mod lane;
 mod project;
@@ -356,6 +357,17 @@ impl Fixture {
 
     /// 偽の部品を差し込んだセッションの設定で起動する。
     fn with_config(label: &str, setup: impl FnOnce(&mut SessionConfig, &TempDir)) -> Fixture {
+        Self::with_parts(label, setup, |_, _| {}, |app| app)
+    }
+
+    /// `with_config` に加え、セッションを作った後 (アプリを作る前) に `prepare_session` で組み込みをし、
+    /// アプリを作った後に `customize_app` で差し替える。
+    fn with_parts(
+        label: &str,
+        setup: impl FnOnce(&mut SessionConfig, &TempDir),
+        prepare_session: impl FnOnce(&mut Session, &TempDir),
+        customize_app: impl FnOnce(VoxApp) -> VoxApp,
+    ) -> Fixture {
         let tmp = TempDir::new(label);
         // 偽のデバイスと一時フォルダの設定で動かす (実デバイスと利用者の設定には触れない)
         let mut config = SessionConfig {
@@ -366,7 +378,9 @@ impl Fixture {
         };
         setup(&mut config, &tmp);
         let dialog = FakeDialog::default();
-        let app = VoxApp::with_parts(Session::new(config), Box::new(dialog.clone()));
+        let mut session = Session::new(config);
+        prepare_session(&mut session, &tmp);
+        let app = customize_app(VoxApp::with_parts(session, Box::new(dialog.clone())));
         let font = fonts::select_system_font(&fonts::default_font_dir());
         let has_font = font.is_some();
         let mut builder = Harness::builder()

@@ -9,6 +9,7 @@ use crossbeam_channel::{Receiver, Sender};
 #[cfg(test)]
 use vox_engine::EngineHandle;
 use vox_engine::{AudioOutput, CpalOutput, DeviceInfo, EngineConfig};
+use vox_io::autosave_files::SessionDir;
 use vox_io::project::{
     HistoryData, Migrations, SaveError, ensure_voxproj_suffix, has_voxproj_suffix,
 };
@@ -20,6 +21,7 @@ use vox_model::{
 };
 
 use crate::audio_settings::{AudioSettings, BufferChoice, DeviceChoice, RateChoice};
+use crate::autosave::{AutosaveSession, AutosaveSnapshot, AutosaveStatus};
 use crate::command::Command;
 use crate::history::{History, VersionId};
 use crate::job::{
@@ -31,6 +33,7 @@ use crate::project_session::{
     OpenProgress, OpenRequest, OpenedBundle, ProjectOpenFailure, SaveJob, SaveOutcome, run_open,
     run_save,
 };
+use crate::recovery::LeftoverSession;
 use crate::registry::{MissingKind, SourceRegistry};
 use crate::relink::run_relink;
 use crate::settings_store::{RealSettingsFs, SettingsFs};
@@ -63,6 +66,12 @@ pub enum SessionEvent {
     },
     /// 編集履歴を読み込めなかったため、編集履歴なしで開いた (`ProjectOpened` の直後に出る)。
     ProjectOpenedWithoutHistory,
+    /// 復旧の開くジョブが完了し、ドキュメントなどを差し替えた。 `project_path` は元のプロジェクトのパス
+    /// (一度も保存していなければ `None`)。 `view` は復旧した表示設定 (範囲の端に切り詰めた後の値)。
+    ProjectRecovered {
+        project_path: Option<PathBuf>,
+        view: ViewSettings,
+    },
     /// 再リンクが完了した (ソース `hash` のパスを `path` に変え、参照切れでなくなった)。
     RelinkCompleted { hash: SourceHash, path: PathBuf },
     /// 選んだファイル `path` の内容のハッシュがソース `hash` と違うため、再リンクしなかった。
@@ -117,6 +126,32 @@ impl Default for SessionConfig {
     }
 }
 
+/// プロジェクトのパスを持たない (一度も保存していない) ときの、ジョブの行の名前。
+const UNTITLED_NAME: &str = "無題";
+
+/// 自動保存を始めた時点の写し (最後に commit した版、編集履歴、登録簿のパス、表示設定)。
+fn autosave_snapshot(
+    history: &History,
+    registry: &SourceRegistry,
+    view: ViewSettings,
+    project_path: Option<&Path>,
+    relink_count: u64,
+    saved_at: i64,
+) -> AutosaveSnapshot {
+    AutosaveSnapshot {
+        version: history.current_id(),
+        relink_count,
+        versions: history.versions().to_vec(),
+        position: history.position(),
+        registry_sources: registry.all_sources(),
+        view,
+        project_path: project_path
+            .map(|path| std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())),
+        base_dir: std::env::current_dir().unwrap_or_default(),
+        saved_at,
+    }
+}
+
 /// ジョブの識別子の採番。 アプリの実行中で一意にする (一時ファイル名に使うため、セッションをまたいで重ならない)。
 static NEXT_JOB_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -167,12 +202,42 @@ pub struct Session {
     /// 最後に成功した保存を始めた時点 (開いた後・新規の後は差し替えた時点) の `relink_count`。
     /// 現在の値と違えば、その後に再リンクが完了しているので、未保存の変更あり。
     saved_relink_count: u64,
+    /// 自動保存のセッション (f007)。 組み込んでいなければ自動保存しない。
+    autosave: Option<AutosaveSession>,
+    /// 自動保存が `project.json` に書く表示設定。 UI が変えるたびに `set_autosave_view` で知らせる。
+    autosave_view: ViewSettings,
+    /// 復旧の最中の状態 (開くジョブから、元のセッションのフォルダの扱いが決まるまで)。
+    recovery: Option<Recovery>,
+    /// 復旧した後で「最後に保存した版」を持たない状態か。 この間は、どの版でも未保存の変更あり。 次にプロジェクトの
+    /// 保存に成功したとき、または開くジョブ (復旧を除く) の完了か新規プロジェクトで差し替えたときに終わる。
+    recovered_dirty: bool,
+}
+
+/// 復旧の進み具合。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecoveryPhase {
+    /// 復旧の開くジョブの最中 (完了して、差し替えを保留している間を含む)。
+    Opening,
+    /// 開けた。 通常の自動保存の書き込みが終わるのを待って、強制の自動保存を始める。
+    WaitingForForcedAutosave,
+    /// 強制の自動保存の書き込みの最中。
+    ForcedAutosaveInFlight,
+}
+
+/// 復旧の最中のセッション。 `dir` は元のセッションのフォルダと、開いたままの `session.lock`。
+struct Recovery {
+    job: JobId,
+    leftover: LeftoverSession,
+    dir: SessionDir,
+    phase: RecoveryPhase,
 }
 
 /// 完了した開くジョブの中身と、開いたフォルダ。
 struct PendingReplacement {
     bundle: Box<OpenedBundle>,
     dir: PathBuf,
+    /// 復旧の開くジョブの完了か。 そうなら、元のプロジェクトのパス (一度も保存していなければ `None`)。
+    recovered: Option<Option<PathBuf>>,
 }
 
 /// 実行中の保存。 `version` は保存を始めた時点の版 (最後に commit した版) の識別子、`relink_count` はそのときの
@@ -213,6 +278,10 @@ impl Session {
             history_lost: false,
             relink_count: 0,
             saved_relink_count: 0,
+            autosave: None,
+            autosave_view: ViewSettings::default(),
+            recovery: None,
+            recovered_dirty: false,
         }
     }
 
@@ -480,6 +549,7 @@ impl Session {
     pub fn poll(&mut self) -> Vec<SessionEvent> {
         let mut events = std::mem::take(&mut self.deferred_events);
         self.poll_saves(&mut events);
+        self.pump_autosave();
         while let Ok(message) = self.receiver.try_recv() {
             let Some(position) = self.jobs.iter().position(|job| job.id == message.id) else {
                 continue;
@@ -490,6 +560,9 @@ impl Session {
                 let _ = handle.join();
             }
             if entry.cancel.load(Ordering::SeqCst) {
+                if self.is_recovery_job(message.id) {
+                    self.recovery_cancelled();
+                }
                 continue;
             }
             match message.result {
@@ -548,17 +621,45 @@ impl Session {
                     let EntryKind::OpenProject { dir } = entry.kind else {
                         continue;
                     };
-                    self.pending_replacement = Some(PendingReplacement { bundle, dir });
+                    let recovered = self
+                        .recovery
+                        .as_ref()
+                        .filter(|recovery| recovery.job == message.id)
+                        .map(|recovery| recovery.leftover.project_path.clone());
+                    self.pending_replacement = Some(PendingReplacement {
+                        bundle,
+                        dir,
+                        recovered,
+                    });
                 }
                 JobResult::ProjectFailed(failure) => {
                     let EntryKind::OpenProject { dir } = entry.kind else {
                         continue;
                     };
-                    events.push(SessionEvent::ProjectOpenFailed { path: dir, failure });
+                    if self.is_recovery_job(message.id) {
+                        let keep = failure == ProjectOpenFailure::NewerVersion;
+                        self.recovery_failed(failure, dir, keep, &mut events);
+                    } else {
+                        events.push(SessionEvent::ProjectOpenFailed { path: dir, failure });
+                    }
+                }
+                JobResult::ProjectAborted => {
+                    let EntryKind::OpenProject { dir } = entry.kind else {
+                        continue;
+                    };
+                    let failure = ProjectOpenFailure::CannotOpen;
+                    if self.is_recovery_job(message.id) {
+                        // 読み取りの失敗ではないので、元のセッションのフォルダは消さずに残す
+                        self.recovery_failed(failure, dir, true, &mut events);
+                    } else {
+                        events.push(SessionEvent::ProjectOpenFailed { path: dir, failure });
+                    }
                 }
             }
         }
         self.apply_pending_replacement(&mut events);
+        // 復旧の開くジョブが完了して差し替えたなら、通常の自動保存の書き込みの最中でなければ強制の自動保存を始める
+        self.advance_recovery();
         events.extend(self.playback.poll());
         events
     }
@@ -789,7 +890,9 @@ impl Session {
     /// 最後に成功した保存を始めた時点 (開いた後・新規の後は差し替えた時点) より後に再リンクが完了していれば `true`
     /// (保存の最中に完了した再リンクは、その保存の `sources` に含まれないため、保存の後も `true`)。
     pub fn is_dirty(&self) -> bool {
-        self.history.current_id() != self.last_saved || self.relink_count != self.saved_relink_count
+        self.recovered_dirty
+            || self.history.current_id() != self.last_saved
+            || self.relink_count != self.saved_relink_count
     }
 
     /// 保存のワーカーの結果を受け取って反映する。
@@ -808,6 +911,7 @@ impl Session {
                     self.saved_relink_count = saving.relink_count;
                     self.project_path = Some(saving.dir.clone());
                     self.history_lost = false;
+                    self.recovered_dirty = false;
                     events.push(SessionEvent::ProjectSaved { path: saving.dir });
                 }
                 SaveOutcome::Failed(error) => events.push(SessionEvent::ProjectSaveFailed {
@@ -843,14 +947,19 @@ impl Session {
         Some(self.start_open(dir))
     }
 
-    /// 開くジョブを始める (名前の確認なし。 f007 の復旧もこれを使う)。
-    pub(crate) fn start_open(&mut self, dir: PathBuf) -> JobId {
-        let id = JobId(NEXT_JOB_ID.fetch_add(1, Ordering::SeqCst));
+    /// 開くジョブを始める (名前の確認なし)。
+    fn start_open(&mut self, dir: PathBuf) -> JobId {
         let name = dir
             .file_name()
             .unwrap_or(dir.as_os_str())
             .to_string_lossy()
             .into_owned();
+        self.start_open_named(dir, name)
+    }
+
+    /// `dir` を開くジョブを、ステータス表示の行の名前 `name` で始める (f007 の復旧もこれを使う)。
+    fn start_open_named(&mut self, dir: PathBuf, name: String) -> JobId {
+        let id = JobId(NEXT_JOB_ID.fetch_add(1, Ordering::SeqCst));
         let cancel = Arc::new(AtomicBool::new(false));
         let percent = Arc::new(AtomicU8::new(0));
         let extra = self.config.observer_hook.as_ref().map(|hook| hook(id));
@@ -872,7 +981,7 @@ impl Session {
                 // ワーカーの panic は、そのジョブの失敗として報告する (アプリは落とさない)
                 let result =
                     std::panic::catch_unwind(AssertUnwindSafe(|| run_open(&request, &progress)))
-                        .unwrap_or(JobResult::ProjectFailed(ProjectOpenFailure::CannotOpen));
+                        .unwrap_or(JobResult::ProjectAborted);
                 let _ = sender.send(JobMessage { id, result });
             });
         let handle = match spawned {
@@ -880,7 +989,7 @@ impl Session {
             Err(_) => {
                 let _ = self.sender.send(JobMessage {
                     id,
-                    result: JobResult::ProjectFailed(ProjectOpenFailure::CannotOpen),
+                    result: JobResult::ProjectAborted,
                 });
                 None
             }
@@ -942,7 +1051,12 @@ impl Session {
         if self.hold || self.saving.is_some() {
             return;
         }
-        let Some(PendingReplacement { bundle, dir }) = self.pending_replacement.take() else {
+        let Some(PendingReplacement {
+            bundle,
+            dir,
+            recovered,
+        }) = self.pending_replacement.take()
+        else {
             return;
         };
         let OpenedBundle {
@@ -952,8 +1066,19 @@ impl Session {
             registry,
         } = *bundle;
         let lost = history.is_none();
-        self.install(document, history, lost, registry, Some(dir.clone()));
-        events.push(SessionEvent::ProjectOpened { path: dir, view });
+        match recovered {
+            Some(project_path) => {
+                // 復旧: 元のプロジェクトに結び付け (セッションのフォルダのパスは使わない)、「最後に保存した版」を持たない
+                self.install(document, history, lost, registry, project_path.clone());
+                self.recovered_dirty = true;
+                self.recovery_opened();
+                events.push(SessionEvent::ProjectRecovered { project_path, view });
+            }
+            None => {
+                self.install(document, history, lost, registry, Some(dir.clone()));
+                events.push(SessionEvent::ProjectOpened { path: dir, view });
+            }
+        }
         if lost {
             events.push(SessionEvent::ProjectOpenedWithoutHistory);
         }
@@ -983,6 +1108,8 @@ impl Session {
         self.deferred_events
             .retain(|event| matches!(event, SessionEvent::ProjectOpenFailed { .. }));
         self.history_lost = history_lost;
+        // 差し替えた後の版を基準にする。 復旧の差し替えは、呼び出し側が直後に立てる
+        self.recovered_dirty = false;
         self.history = match history {
             Some(data) => History::from_parts(
                 data.versions.into_iter().map(Arc::new).collect(),
@@ -997,6 +1124,324 @@ impl Session {
         self.saved_relink_count = self.relink_count;
         let current = Arc::clone(self.history.current());
         self.playback.document_replaced(&current, &self.registry);
+    }
+
+    // ---- 自動保存 (f007) ----
+
+    /// 自動保存のセッションを組み込む。 変更の判定の基準は、組み込んだ時点の現在の版と再リンクの回数にする。
+    pub fn attach_autosave(&mut self, mut autosave: AutosaveSession) {
+        autosave.set_baseline(self.history.current_id(), self.relink_count);
+        self.autosave = Some(autosave);
+    }
+
+    /// 自動保存が `project.json` に書く表示設定を知らせる。
+    pub fn set_autosave_view(&mut self, view: ViewSettings) {
+        self.autosave_view = view;
+    }
+
+    /// 自動保存の判定。 UI の描画のたびに (`poll` と同じ場所から) 呼ぶ。 書き込みの結果を受け取り、基準時刻から
+    /// 60 秒以上たっていて変更があり、書き込みの最中でなければ、書き込みをワーカーで始める。
+    pub fn autosave_tick(&mut self) {
+        self.pump_autosave();
+        let Session {
+            autosave,
+            history,
+            registry,
+            project_path,
+            autosave_view,
+            relink_count,
+            ..
+        } = self;
+        let Some(autosave) = autosave else {
+            return;
+        };
+        let version = history.current_id();
+        let relinks = *relink_count;
+        autosave.try_start(version, relinks, |saved_at| {
+            autosave_snapshot(
+                history,
+                registry,
+                *autosave_view,
+                project_path.as_deref(),
+                relinks,
+                saved_at,
+            )
+        });
+    }
+
+    /// 自動保存のワーカーの結果を受け取る。 復旧の強制の自動保存が終わっていれば、元のセッションのフォルダの
+    /// 扱いを決め、まだ始めていなければ強制の自動保存を始める。
+    fn pump_autosave(&mut self) {
+        let forced = match &mut self.autosave {
+            Some(autosave) => {
+                autosave.poll();
+                autosave.take_forced_result()
+            }
+            None => return,
+        };
+        if let Some(succeeded) = forced {
+            self.finish_forced_autosave(succeeded);
+        }
+        self.advance_recovery();
+    }
+
+    /// 自動保存の状態。 自動保存を組み込んでいなければ `Ok`。
+    pub fn autosave_status(&self) -> AutosaveStatus {
+        self.autosave
+            .as_ref()
+            .map_or(AutosaveStatus::Ok, |autosave| autosave.status().clone())
+    }
+
+    /// 自動保存の回数 (セッションのフォルダに `project.json` を書いた回数)。
+    pub fn autosave_count(&self) -> u64 {
+        self.autosave.as_ref().map_or(0, AutosaveSession::count)
+    }
+
+    /// 自動保存の書き込みの試みの回数 (失敗を含む。 最中の判定は数えない)。
+    pub fn autosave_attempts(&self) -> u64 {
+        self.autosave.as_ref().map_or(0, AutosaveSession::attempts)
+    }
+
+    /// 起動の後に、セッションのフォルダか `session.lock` の作成を試み直した回数。
+    pub fn autosave_prepare_retries(&self) -> u64 {
+        self.autosave
+            .as_ref()
+            .map_or(0, AutosaveSession::prepare_retries)
+    }
+
+    /// 自動保存の書き込みの最中か (終わった書き込みも、`poll` が結果を受け取るまでは最中に数える)。
+    pub fn autosave_in_flight(&self) -> bool {
+        self.autosave
+            .as_ref()
+            .is_some_and(AutosaveSession::in_flight)
+    }
+
+    /// 自分のセッションのフォルダ。 まだ作っていなければ `None`。
+    pub fn autosave_folder(&self) -> Option<PathBuf> {
+        self.autosave
+            .as_ref()
+            .and_then(|autosave| autosave.folder().map(Path::to_path_buf))
+    }
+
+    /// 終了の 1 段目 (待たずに戻る)。 以後、通常の自動保存も復旧の強制の自動保存も新しく始めない。
+    /// まだ決めていない残りのセッションと、復旧の開くジョブの最中・強制の自動保存を待っている間の元のセッションは、
+    /// `session.lock` を閉じてフォルダを残す (開くジョブはキャンセルする)。 書き込みの最中のもの (通常の書き込みと、
+    /// 強制の自動保存の書き込み) は続き、強制の自動保存が成功していれば、結果を受け取った `poll` が元のセッションの
+    /// フォルダを消し、失敗していれば残す。
+    pub fn begin_shutdown_autosave(&mut self) {
+        let Some(autosave) = &mut self.autosave else {
+            return;
+        };
+        autosave.begin_shutdown();
+        let in_flight = self
+            .recovery
+            .as_ref()
+            .is_some_and(|recovery| recovery.phase == RecoveryPhase::ForcedAutosaveInFlight);
+        if in_flight {
+            return;
+        }
+        if let Some(recovery) = self.recovery.take() {
+            // 開くジョブの最中なら、完了しても差し替えない
+            self.cancel_job(recovery.job);
+            if self
+                .pending_replacement
+                .as_ref()
+                .is_some_and(|pending| pending.recovered.is_some())
+            {
+                self.pending_replacement = None;
+            }
+        }
+    }
+
+    /// 正常な終了の 2 段目: 自動保存の書き込みの最中ならその完了を待ってから、自分のセッションのフォルダを消す。
+    /// 消せなくても知らせない。 以後、自動保存は何も始めない。 書き込みの最中に呼ぶと UI スレッドが止まる。
+    ///
+    /// アプリは、ジョブをキャンセルして終わるのを待ち、`begin_shutdown_autosave` を呼んでから、`autosave_in_flight` が
+    /// `false` になるまで `poll` を続け、そのあとで本メソッドを呼ぶ。 1 段目を呼ばずに呼んでも、1 段目を先に行う。
+    /// 強制の自動保存の書き込みの最中なら、終わるのを待ち、成功していれば元のセッションのフォルダを消し、失敗して
+    /// いれば残す。
+    pub fn shutdown_autosave(&mut self) {
+        self.begin_shutdown_autosave();
+        let Some(autosave) = &mut self.autosave else {
+            return;
+        };
+        let writing = self.recovery.take();
+        autosave.shutdown();
+        if let Some(mut recovery) = writing
+            && autosave.take_forced_result() == Some(true)
+        {
+            autosave.remove_now(&mut recovery.dir);
+        }
+    }
+
+    // ---- 異常終了で残った自動保存の復旧 (f007) ----
+
+    /// いま提案するセッション。 復旧の最中、または提案するものがなければ `None`。
+    pub fn pending_leftover(&self) -> Option<LeftoverSession> {
+        if self.recovery.is_some() {
+            return None;
+        }
+        self.autosave.as_ref()?.pending_leftover()
+    }
+
+    /// 提案したセッションを復旧する。 `leftover` の `project.json` と `history.bin` を、プロジェクトを開く
+    /// (f006) のと同じ開くジョブで開く。 ジョブの行の名前は、`project_path` のフォルダ名 (`None` なら `無題`)。
+    /// 開けたら、`project_path` のプロジェクトに結び付け (`None` ならプロジェクトのパスを持たず)、「最後に保存した版」を
+    /// 持たない状態 (未保存の変更あり) にして `ProjectRecovered` を返し、直後に強制の自動保存をする。 強制の自動保存が
+    /// 成功したら元のセッションのフォルダを消し、失敗したら残して `session.lock` を閉じる。
+    ///
+    /// 保存の最中、開くジョブの最中、復旧の最中、`leftover` が提案するセッションにない場合は始めず `None`。
+    pub fn recover(&mut self, leftover: &LeftoverSession) -> Option<JobId> {
+        if self.recovery.is_some() || self.is_saving() || self.is_opening() {
+            return None;
+        }
+        let held = self.autosave.as_mut()?.take_leftover(&leftover.folder)?;
+        let name = held
+            .leftover
+            .project_path
+            .as_deref()
+            .and_then(Path::file_name)
+            .map_or_else(
+                || UNTITLED_NAME.to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+        let job = self.start_open_named(held.leftover.folder.clone(), name);
+        self.recovery = Some(Recovery {
+            job,
+            leftover: held.leftover,
+            dir: held.dir,
+            phase: RecoveryPhase::Opening,
+        });
+        Some(job)
+    }
+
+    /// 提案したセッションを破棄する (フォルダをワーカーで消す)。 次の提案は `pending_leftover` で得る。
+    pub fn discard_leftover(&mut self, leftover: &LeftoverSession) {
+        let Some(autosave) = &mut self.autosave else {
+            return;
+        };
+        if let Some(held) = autosave.take_leftover(&leftover.folder) {
+            autosave.spawn_cleanup(held.dir);
+        }
+    }
+
+    /// まだ提案していない残りのセッションの `session.lock` を閉じる (フォルダは残す)。
+    pub fn close_leftovers(&mut self) {
+        if let Some(autosave) = &mut self.autosave {
+            autosave.close_leftovers();
+        }
+    }
+
+    /// 復旧の最中か (開くジョブから、元のセッションのフォルダの扱いが決まるまで)。
+    pub fn recovery_in_progress(&self) -> bool {
+        self.recovery.is_some()
+    }
+
+    /// 残ったセッションのフォルダを消すワーカーが動いているか。
+    pub fn leftover_cleanup_running(&self) -> bool {
+        self.autosave
+            .as_ref()
+            .is_some_and(AutosaveSession::cleanup_running)
+    }
+
+    fn is_recovery_job(&self, id: JobId) -> bool {
+        self.recovery
+            .as_ref()
+            .is_some_and(|recovery| recovery.job == id)
+    }
+
+    /// 復旧の開くジョブをキャンセルした: ドキュメントは変えず、元のセッションのフォルダを残して `session.lock` を閉じ、
+    /// 残りの提案もこの起動では出さない (それらの `session.lock` も閉じる)。
+    fn recovery_cancelled(&mut self) {
+        self.recovery = None;
+        self.close_leftovers();
+    }
+
+    /// 復旧の開くジョブが失敗した。 `keep_folder` なら (アプリより新しい版、または読み取り以外の失敗: ワーカーの
+    /// panic やスレッドを作れなかった場合) 元のセッションのフォルダを残して `session.lock` を閉じ、`failure` を知らせる。
+    /// そうでなければ (`project.json` を読めない) `RecoveryBroken` を知らせ、フォルダを消す。 ドキュメントは変えない。
+    /// 未保存の変更があれば (ジョブの最中に編集した場合)、その編集を確認なしに捨てないよう、残りの提案はこの起動では
+    /// 出さない。
+    fn recovery_failed(
+        &mut self,
+        failure: ProjectOpenFailure,
+        folder: PathBuf,
+        keep_folder: bool,
+        events: &mut Vec<SessionEvent>,
+    ) {
+        let Some(recovery) = self.recovery.take() else {
+            return;
+        };
+        if keep_folder {
+            events.push(SessionEvent::ProjectOpenFailed {
+                path: folder,
+                failure,
+            });
+            // `recovery` を捨てて `session.lock` を閉じ、フォルダを残す
+        } else {
+            events.push(SessionEvent::ProjectOpenFailed {
+                path: folder,
+                failure: ProjectOpenFailure::RecoveryBroken,
+            });
+            if let Some(autosave) = &mut self.autosave {
+                autosave.spawn_cleanup(recovery.dir);
+            }
+        }
+        if self.is_dirty() {
+            self.close_leftovers();
+        }
+    }
+
+    /// 復旧の開くジョブの完了で差し替えた。 残りの提案はこの起動では出さない (それらの `session.lock` は閉じる)。
+    fn recovery_opened(&mut self) {
+        if let Some(recovery) = &mut self.recovery {
+            recovery.phase = RecoveryPhase::WaitingForForcedAutosave;
+        }
+        self.close_leftovers();
+    }
+
+    /// 開けた後、通常の自動保存の書き込みが終わっていれば、強制の自動保存を始める (終わるまでは始めない)。
+    fn advance_recovery(&mut self) {
+        let Session {
+            autosave,
+            recovery,
+            history,
+            registry,
+            project_path,
+            autosave_view,
+            relink_count,
+            ..
+        } = self;
+        let (Some(autosave), Some(recovery)) = (autosave.as_mut(), recovery.as_mut()) else {
+            return;
+        };
+        if recovery.phase != RecoveryPhase::WaitingForForcedAutosave {
+            return;
+        }
+        let started = autosave.start_forced(|saved_at| {
+            autosave_snapshot(
+                history,
+                registry,
+                *autosave_view,
+                project_path.as_deref(),
+                *relink_count,
+                saved_at,
+            )
+        });
+        if started {
+            recovery.phase = RecoveryPhase::ForcedAutosaveInFlight;
+        }
+    }
+
+    /// 強制の自動保存が終わった。 成功したら元のセッションのフォルダをワーカーで消し、失敗したら残して
+    /// `session.lock` を閉じる (次回の起動で再び提案される)。
+    fn finish_forced_autosave(&mut self, succeeded: bool) {
+        let Some(recovery) = self.recovery.take() else {
+            return;
+        };
+        if succeeded && let Some(autosave) = &mut self.autosave {
+            autosave.spawn_cleanup(recovery.dir);
+        }
     }
 
     // ---- 参照切れと再リンク ----

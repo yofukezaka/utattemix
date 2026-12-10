@@ -157,6 +157,16 @@ fn sibling(dir: &Path, name: &str, extension: &str) -> PathBuf {
     dir.join(format!("{name}.{extension}"))
 }
 
+/// `project.json` のバイト列 (f006 の保存と自動保存が共用する)。 直列化できなければ `None`。
+pub fn serialize_project(data: &ProjectData) -> Option<Vec<u8>> {
+    encode_project(data, SCHEMA_VERSION)
+}
+
+/// `history.bin` のバイト列 (f006 の保存と自動保存が共用する)。 直列化できなければ `None`。
+pub fn serialize_history(history: &HistoryData) -> Option<Vec<u8>> {
+    encode_history(history, SCHEMA_VERSION)
+}
+
 /// プロジェクトを `dir` に保存する。
 ///
 /// 手順: 保存先の確認 → `.tmp` を書く → 前の保存から残った `.bak` を消す → 既存のファイルを `.bak` に退避する →
@@ -169,8 +179,8 @@ pub fn write_project(
     history: &HistoryData,
     fs: &dyn FileOps,
 ) -> Result<(), SaveError> {
-    let project_bytes = encode_project(data, SCHEMA_VERSION).ok_or(SaveError::WriteFailed)?;
-    let history_bytes = encode_history(history, SCHEMA_VERSION).ok_or(SaveError::WriteFailed)?;
+    let project_bytes = serialize_project(data).ok_or(SaveError::WriteFailed)?;
+    let history_bytes = serialize_history(history).ok_or(SaveError::WriteFailed)?;
     check_destination(dir, fs)?;
     fs.create_dir_all(dir).map_err(|_| SaveError::WriteFailed)?;
     let mut save = Save::new(dir, fs);

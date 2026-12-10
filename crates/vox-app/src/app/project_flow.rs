@@ -10,10 +10,11 @@ use vox_core::{PanelVisibility, SessionEvent, SourceHash, ViewSettings};
 use super::VoxApp;
 use crate::confirm_dialog::{self, OverwriteChoice, UnsavedChoice};
 use crate::messages::{
-    open_failure_message, relink_hash_mismatch_message, relink_unreadable_message,
-    save_error_message,
+    autosave_status_message, open_failure_message, relink_hash_mismatch_message,
+    relink_unreadable_message, save_error_message,
 };
 use crate::project_menu::FileAction;
+use crate::recovery_dialog::{self, RecoveryChoice};
 use crate::status::ProjectStatus;
 
 /// プロジェクトの名前を持たない (一度も保存していない) ときの名前。
@@ -39,9 +40,26 @@ pub(super) struct SaveRequest {
     then: Option<Operation>,
 }
 
+/// 終了の進み具合 (2 段)。 閉じると決めた後に、ジョブのキャンセルと自動保存の 1 段目を済ませ、自動保存の書き込みが
+/// 終わるのを描画しながら待ち (UI スレッドを止めない)、終わってから 2 段目でセッションのフォルダを消す。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Shutdown {
+    /// 閉じると決めていない。
+    #[default]
+    Idle,
+    /// 1 段目を済ませ、自動保存の書き込みが終わるのを待っている。
+    Waiting,
+    /// 2 段目まで済ませた。 届く閉じる要求をそのまま受け入れる。
+    Done,
+}
+
 /// プロジェクトの流れの UI 状態。 ドキュメントにも履歴にも入れない。
 #[derive(Debug, Default)]
 pub(super) struct Flow {
+    /// 終了の進み具合。
+    shutdown: Shutdown,
+    /// このフレームは閉じる途中 (閉じる操作を通した、または自動保存の書き込みを待っている)。 新しいジョブを始めない。
+    pub(super) closing: bool,
     /// 未保存の変更の確認を出している、元の操作。
     confirm: Option<Operation>,
     /// 上書きの確認を出している、保存先。
@@ -68,8 +86,19 @@ pub(super) struct Env<'a> {
 impl VoxApp {
     /// 確認のダイアログ (未保存の変更、上書き) を出しているか。 出している間は、メニュー、パネル、ショートカット、
     /// ウィンドウを閉じる操作を受け付けない。
-    pub(super) fn modal_open(&self) -> bool {
+    fn confirm_open(&self) -> bool {
         self.flow.confirm.is_some() || self.flow.overwrite.is_some()
+    }
+
+    /// 復旧の提案のダイアログを出しているか。 確認のダイアログが出ている間は、提案を後に回す。
+    pub(super) fn proposal_open(&self) -> bool {
+        !self.confirm_open() && self.session.pending_leftover().is_some()
+    }
+
+    /// モーダルのダイアログ (確認、復旧の提案) を出しているか、終了の待ちの最中か。 その間は、メニュー、パネル、
+    /// ショートカットを受け付けない。 ウィンドウを閉じる操作は、確認のダイアログの間だけ受け付けない (提案は決めないまま閉じられる)。
+    pub(super) fn modal_open(&self) -> bool {
+        self.confirm_open() || self.proposal_open() || self.shutting_down()
     }
 
     /// ステータス表示に出す、プロジェクトの状態。
@@ -88,6 +117,7 @@ impl VoxApp {
             dirty: self.session.is_dirty(),
             saving: self.session.saving_path().map(name_of),
             history_lost: self.session.opened_without_history(),
+            autosave: autosave_status_message(&self.session.autosave_status()),
         }
     }
 
@@ -143,8 +173,9 @@ impl VoxApp {
     }
 
     /// ウィンドウを閉じる要求を扱う。 閉じる操作をそのまま通すとき (未保存の変更も保存の最中もない、または確認を済ませて
-    /// `Close` を送った後) に `true` を返す。 そうでなければ閉じる操作を取り消し、保存の最中なら終わるのを待ち、
-    /// 未保存の変更があれば確認のダイアログを出す。
+    /// 終了を進めた後) に `true` を返す。 そうでなければ閉じる操作を取り消し、保存の最中なら終わるのを待ち、
+    /// 未保存の変更があれば確認のダイアログを出す。 閉じると決めたときは、ジョブをキャンセルして終わるのを待ち、
+    /// 自動保存の書き込みが終わるまで閉じる操作を取り消して描画を続ける (`advance_shutdown`)。
     pub(super) fn handle_close_request(&mut self, ctx: &egui::Context) -> bool {
         if !ctx.input(|input| input.viewport().close_requested()) {
             return false;
@@ -154,15 +185,23 @@ impl VoxApp {
         self.finish_lane_drag();
         self.session.commit_transaction();
         self.inspector.release_all();
-        if self.flow.close_confirmed {
-            return true;
+        match self.flow.shutdown {
+            Shutdown::Done => return true,
+            Shutdown::Waiting => {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                return false;
+            }
+            Shutdown::Idle => {}
         }
-        if self.modal_open() {
+        if self.flow.close_confirmed {
+            return self.close_request_or_wait(ctx);
+        }
+        if self.confirm_open() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             return false;
         }
         if !self.session.is_saving() && !self.session.is_dirty() {
-            return true;
+            return self.close_request_or_wait(ctx);
         }
         ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         if self.session.is_saving() {
@@ -172,6 +211,64 @@ impl VoxApp {
             self.sync_hold();
         }
         false
+    }
+
+    /// 閉じる要求に対して、閉じると決めた後の終了の 1 段目を行う (`close_or_wait`)。 すぐ閉じられなければ、閉じる要求を
+    /// 取り消し (ウィンドウを閉じず、UI スレッドで待たない)、描画を続けて `advance_shutdown` が終えるのを待つ。
+    fn close_request_or_wait(&mut self, ctx: &egui::Context) -> bool {
+        let closable = self.close_or_wait();
+        if !closable {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        }
+        closable
+    }
+
+    /// 閉じると決めた後の終了の 1 段目 (閉じる要求を経ない終了でも同じ)。 実行中のジョブをキャンセルして終わるのを待ち、
+    /// 自動保存の 1 段目を呼ぶ。 自動保存の書き込みも、残ったセッションを消すワーカー (「破棄する」の直後など) も
+    /// 動いていなければ、2 段目まで済ませて `true` (閉じてよい) を返す。 動いていれば `Waiting` にして `false` を返し、
+    /// `advance_shutdown` が終わるのを待つ (2 段目はどちらの完了も UI スレッドで待つため)。
+    fn close_or_wait(&mut self) -> bool {
+        self.session.cancel_all_and_wait();
+        self.session.begin_shutdown_autosave();
+        if self.shutdown_blocked() {
+            self.flow.shutdown = Shutdown::Waiting;
+            return false;
+        }
+        self.session.shutdown_autosave();
+        self.flow.shutdown = Shutdown::Done;
+        true
+    }
+
+    /// 終了の 2 段目が UI スレッドで待つ処理 (自動保存の書き込み、残ったセッションを消すワーカー) が動いているか。
+    fn shutdown_blocked(&self) -> bool {
+        self.session.autosave_in_flight() || self.session.leftover_cleanup_running()
+    }
+
+    /// 自動保存の書き込みと残ったセッションを消すワーカーの終わりを待っている終了を進める。 `poll` の後に毎回呼ぶ。
+    /// 終わっていれば 2 段目を行い、閉じる操作を送る (届き直す閉じる要求はそのまま受け入れる)。
+    pub(super) fn advance_shutdown(&mut self, ctx: &egui::Context) {
+        if self.flow.shutdown == Shutdown::Waiting && !self.shutdown_blocked() {
+            self.session.shutdown_autosave();
+            self.flow.shutdown = Shutdown::Done;
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+    }
+
+    /// 終了の途中か (自動保存の書き込みを待っている、または 2 段目まで済ませた)。
+    pub(super) fn shutting_down(&self) -> bool {
+        self.flow.shutdown != Shutdown::Idle
+    }
+
+    /// 閉じる要求を経ない終了 (`on_exit`) で、まだ終えていない終了の処理を済ませる。 ウィンドウはもうないため、
+    /// 自動保存の書き込みの最中でも終わるのを待つ。
+    pub(super) fn finish_shutdown(&mut self) {
+        if self.flow.shutdown == Shutdown::Done {
+            return;
+        }
+        self.session.cancel_all_and_wait();
+        self.session.begin_shutdown_autosave();
+        self.session.shutdown_autosave();
+        self.flow.shutdown = Shutdown::Done;
     }
 
     /// セッションの出来事のうち、プロジェクトの保存・開く・再リンクに関するものを扱う。
@@ -193,7 +290,10 @@ impl VoxApp {
                 self.flow.overwrite = Some(path);
                 self.sync_hold();
             }
-            SessionEvent::ProjectOpened { view, .. } => self.reset_for_replacement(env.ctx, view),
+            SessionEvent::ProjectOpened { view, .. }
+            | SessionEvent::ProjectRecovered { view, .. } => {
+                self.reset_for_replacement(env.ctx, view);
+            }
             SessionEvent::ProjectOpenFailed { path, failure } => {
                 self.errors.push(open_failure_message(&path, &failure));
             }
@@ -223,7 +323,7 @@ impl VoxApp {
 
     /// 開くジョブの差し替えを保留するか。 確認のダイアログの表示中と、閉じる操作を続けるための保存の最中は保留する。
     fn sync_hold(&mut self) {
-        let hold = self.modal_open()
+        let hold = self.confirm_open()
             || self
                 .flow
                 .save
@@ -284,7 +384,9 @@ impl VoxApp {
                 // 保留した差し替えは適用せずに捨て、閉じる操作を進める
                 self.session.discard_pending_replacement();
                 self.flow.close_confirmed = true;
-                env.ctx.send_viewport_cmd(ViewportCommand::Close);
+                if self.close_or_wait() {
+                    env.ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
             }
             Operation::New => {
                 if self.session.new_project() {
@@ -365,6 +467,17 @@ impl VoxApp {
                 _ => self.flow.save = None,
             }
             self.sync_hold();
+        } else if !self.shutting_down()
+            && let Some(leftover) = self.session.pending_leftover()
+        {
+            let offset = self.local_offset.offset_seconds();
+            match recovery_dialog::show(env.ctx, &leftover, offset) {
+                Some(RecoveryChoice::Recover) => {
+                    self.session.recover(&leftover);
+                }
+                Some(RecoveryChoice::Discard) => self.session.discard_leftover(&leftover),
+                None => {}
+            }
         }
     }
 

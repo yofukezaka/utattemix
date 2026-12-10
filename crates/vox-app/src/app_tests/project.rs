@@ -18,10 +18,10 @@ use super::audio::wav_f32;
 use super::*;
 
 /// 編集履歴なしで開いたときのステータス表示の文。
-const LOST_HISTORY: &str = "編集履歴を読み込めなかったため、編集履歴なしで開きました。";
+pub(super) const LOST_HISTORY: &str = "編集履歴を読み込めなかったため、編集履歴なしで開きました。";
 /// 未保存の変更の確認のダイアログの文。
-const CONFIRM: &str = "変更を保存しますか?";
-const UNSAVED: &str = " (未保存の変更あり)";
+pub(super) const CONFIRM: &str = "変更を保存しますか?";
+pub(super) const UNSAVED: &str = " (未保存の変更あり)";
 
 fn cannot_open_message(path: &Path) -> String {
     format!(
@@ -30,7 +30,7 @@ fn cannot_open_message(path: &Path) -> String {
     )
 }
 
-fn newer_version_message(path: &Path) -> String {
+pub(super) fn newer_version_message(path: &Path) -> String {
     format!(
         "「{}」は新しいバージョンの Utattemix で保存されたため開けません。Utattemix を更新してください。",
         path.display()
@@ -47,7 +47,7 @@ fn save_failed_message(path: &Path) -> String {
 // ---- 止まる・失敗する偽のファイル操作 ----
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Op {
+pub(super) enum Op {
     OpenRead,
     CreateNew,
     Rename,
@@ -64,14 +64,14 @@ fn path_matches(path: &Path, pattern: &str) -> bool {
 }
 
 /// 最初の 1 回だけ、テストが再開させるまで止まる。
-struct StopSignal {
+pub(super) struct StopSignal {
     arrived: SyncSender<()>,
     gate: Arc<Gate>,
     fired: AtomicBool,
 }
 
 impl StopSignal {
-    fn new() -> (Arc<StopSignal>, Arc<StopHandle>) {
+    pub(super) fn new() -> (Arc<StopSignal>, Arc<StopHandle>) {
         let (arrived_tx, arrived_rx) = sync_channel(1);
         let gate = Gate::new();
         let handle = Arc::new(StopHandle {
@@ -86,7 +86,7 @@ impl StopSignal {
         (signal, handle)
     }
 
-    fn fire(&self) {
+    pub(super) fn fire(&self) {
         if !self.fired.swap(true, Ordering::SeqCst) {
             let _ = self.arrived.send(());
             self.gate.wait_open();
@@ -116,19 +116,19 @@ struct ReadStop {
 
 /// 規則に従って、止まる・失敗する偽のファイル操作。 規則のない操作は実ファイルに委ねる。
 #[derive(Default)]
-struct ScriptFs {
+pub(super) struct ScriptFs {
     rules: Mutex<Vec<Rule>>,
     read_stops: Mutex<Vec<Arc<ReadStop>>>,
     calls: Mutex<Vec<(Op, PathBuf)>>,
 }
 
 impl ScriptFs {
-    fn new() -> Arc<ScriptFs> {
+    pub(super) fn new() -> Arc<ScriptFs> {
         Arc::new(ScriptFs::default())
     }
 
     /// `op` で `pattern` に合うパスの操作を、`times` 回 (`u64::MAX` なら常に) `kind` のエラーで失敗させる。
-    fn fail(&self, op: Op, pattern: &str, kind: io::ErrorKind, times: u64) {
+    pub(super) fn fail(&self, op: Op, pattern: &str, kind: io::ErrorKind, times: u64) {
         self.rules.lock().unwrap().push(Rule {
             op,
             pattern: pattern.to_string(),
@@ -138,7 +138,7 @@ impl ScriptFs {
     }
 
     /// `op` で `pattern` に合うパスの最初の操作を、テストが再開させるまで止める。
-    fn stop(&self, op: Op, pattern: &str) -> Arc<StopHandle> {
+    pub(super) fn stop(&self, op: Op, pattern: &str) -> Arc<StopHandle> {
         let (signal, handle) = StopSignal::new();
         self.rules.lock().unwrap().push(Rule {
             op,
@@ -150,7 +150,7 @@ impl ScriptFs {
     }
 
     /// `pattern` に合うファイルの最初の読み取りを、`bytes` バイト読んだ後で止める。
-    fn stop_read_after(&self, pattern: &str, bytes: u64) -> Arc<StopHandle> {
+    pub(super) fn stop_read_after(&self, pattern: &str, bytes: u64) -> Arc<StopHandle> {
         let (signal, handle) = StopSignal::new();
         self.read_stops.lock().unwrap().push(Arc::new(ReadStop {
             pattern: pattern.to_string(),
@@ -161,7 +161,7 @@ impl ScriptFs {
     }
 
     /// `op` で `pattern` に合うパスの操作が呼ばれた回数 (規則で失敗・停止したものを含む)。
-    fn count(&self, op: Op, pattern: &str) -> usize {
+    pub(super) fn count(&self, op: Op, pattern: &str) -> usize {
         self.calls
             .lock()
             .unwrap()
@@ -278,7 +278,7 @@ impl FileOps for ScriptFs {
 
 /// 画面を通さず、別のセッションで `sources` を歌ってみたボーカルとして順に読み込み (識別子は 1 から)、
 /// 識別子 1 のトラックの音量を `volumes` の順に変えて、`<root>\<name>` に保存する。 保存先 (`.voxproj` を付けた後) を返す。
-fn make_project(root: &Path, name: &str, sources: &[&Path], volumes: &[f64]) -> PathBuf {
+pub(super) fn make_project(root: &Path, name: &str, sources: &[&Path], volumes: &[f64]) -> PathBuf {
     make_project_undone(root, name, sources, volumes, 0)
 }
 
@@ -323,7 +323,7 @@ fn make_project_undone(
 }
 
 /// `done` が真になるまで、セッションの `poll` を繰り返す (上限つき)。
-fn poll_until(session: &mut Session, done: impl Fn(&Session) -> bool) {
+pub(super) fn poll_until(session: &mut Session, done: impl Fn(&Session) -> bool) {
     let deadline = Instant::now() + WAIT_LIMIT;
     while !done(session) {
         session.poll();
@@ -334,7 +334,7 @@ fn poll_until(session: &mut Session, done: impl Fn(&Session) -> bool) {
 }
 
 /// `project.json` や `history.bin` のテキストから、キー `key` の値 (最初の 1 つ) の文字列。
-fn json_field(dir: &Path, key: &str) -> String {
+pub(super) fn json_field(dir: &Path, key: &str) -> String {
     let text = std::fs::read_to_string(dir.join("project.json")).expect("project.json を読める");
     let marker = format!("\"{key}\": ");
     let start = text.find(&marker).unwrap_or_else(|| {
@@ -345,7 +345,7 @@ fn json_field(dir: &Path, key: &str) -> String {
     rest[..end].trim().to_string()
 }
 
-fn file_names(dir: &Path) -> Vec<String> {
+pub(super) fn file_names(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
@@ -358,18 +358,18 @@ fn file_names(dir: &Path) -> Vec<String> {
 
 impl Fixture {
     /// `fs` を差し込んだ画面で起動する。 `fs` が止める手は、画面を捨てるときに再開する。
-    fn with_fs(label: &str, fs: Arc<ScriptFs>) -> Fixture {
+    pub(super) fn with_fs(label: &str, fs: Arc<ScriptFs>) -> Fixture {
         Fixture::with_config(label, move |config, _| config.fs = fs)
     }
 
     /// 止める手を、画面を捨てるときに再開するようにして返す。
-    fn guard(&self, handle: Arc<StopHandle>) -> Arc<StopHandle> {
+    pub(super) fn guard(&self, handle: Arc<StopHandle>) -> Arc<StopHandle> {
         self.stops.lock().unwrap().push(Arc::clone(&handle));
         handle
     }
 
     /// `done` が真になるまで描画を進める (上限つき)。
-    fn step_until(&mut self, what: &str, done: impl Fn(&Fixture) -> bool) {
+    pub(super) fn step_until(&mut self, what: &str, done: impl Fn(&Fixture) -> bool) {
         let deadline = Instant::now() + WAIT_LIMIT;
         while !done(self) {
             self.harness.step();
@@ -379,33 +379,33 @@ impl Fixture {
         self.harness.run();
     }
 
-    fn wait_saved(&mut self) {
+    pub(super) fn wait_saved(&mut self) {
         self.step_until("保存が終わらない", |fixture| {
             !fixture.session().is_saving()
         });
     }
 
     /// 長さ 4 フレームの `a.wav` (L1) を一時フォルダに書く。
-    fn write_a(&self) -> PathBuf {
+    pub(super) fn write_a(&self) -> PathBuf {
         self.tmp.write("a.wav", &l1_wav())
     }
 
     /// `a.wav` を歌ってみたボーカルとして読み込む。
-    fn load_a(&mut self) -> PathBuf {
+    pub(super) fn load_a(&mut self) -> PathBuf {
         let path = self.write_a();
         self.load(&path);
         path
     }
 
     /// 「ファイル」メニューの項目を選ぶ (保存・開く・新規の項目。 ダイアログや保存は完了を待たない)。
-    fn file_item(&mut self, item: &str) {
+    pub(super) fn file_item(&mut self, item: &str) {
         self.click_label("ファイル");
         self.click_button(item);
     }
 
     /// 保存用のダイアログが `<一時フォルダ>\<name>` を返すようにして「名前を付けて保存」し、保存の終わりを待つ。
     /// 保存先 (`.voxproj` を付けた後) を返す。
-    fn save_as(&mut self, name: &str) -> PathBuf {
+    pub(super) fn save_as(&mut self, name: &str) -> PathBuf {
         let dir = self.tmp.path().join(name);
         self.dialog.push_save(Some(dir));
         self.file_item("名前を付けて保存");
@@ -414,7 +414,7 @@ impl Fixture {
     }
 
     /// 識別子 1 のトラックの音量を変える (コマンドとして履歴に積む)。
-    fn set_volume(&mut self, db: f64) {
+    pub(super) fn set_volume(&mut self, db: f64) {
         self.session_mut().apply(Command::SetVolume {
             track: TrackId(1),
             db,
@@ -422,12 +422,12 @@ impl Fixture {
         self.harness.run();
     }
 
-    fn volume(&self) -> f64 {
+    pub(super) fn volume(&self) -> f64 {
         self.track_at(0).volume_db
     }
 
     /// 「プロジェクト: 」で始まるステータス表示の行 (「プロジェクトを…」の行は含まない)。
-    fn project_line(&self) -> Option<String> {
+    pub(super) fn project_line(&self) -> Option<String> {
         let lines: Vec<String> = self
             .harness
             .query_all_by_label_contains("プロジェクト: ")
@@ -439,7 +439,7 @@ impl Fixture {
     }
 
     /// 文言が `prefix` で始まるラベル。
-    fn labels_starting_with(&self, prefix: &str) -> Vec<String> {
+    pub(super) fn labels_starting_with(&self, prefix: &str) -> Vec<String> {
         self.harness
             .query_all_by_label_contains(prefix)
             .filter_map(|node| node_text(&node))
@@ -447,13 +447,13 @@ impl Fixture {
             .collect()
     }
 
-    fn ctrl_s(&mut self) {
+    pub(super) fn ctrl_s(&mut self) {
         self.harness.key_press_modifiers(CTRL, Key::S);
         self.harness.run();
     }
 
     /// 閉じる要求を出す。
-    fn push_close(&mut self) {
+    pub(super) fn push_close(&mut self) {
         self.harness
             .input_mut()
             .viewports
@@ -464,7 +464,7 @@ impl Fixture {
     }
 
     /// 直近の描画で出たビューポートのコマンド。
-    fn last_commands(&self) -> Vec<ViewportCommand> {
+    pub(super) fn last_commands(&self) -> Vec<ViewportCommand> {
         self.harness
             .output()
             .viewport_output
@@ -474,7 +474,7 @@ impl Fixture {
     }
 
     /// 閉じる要求を出して 1 回描画し、その描画で出たコマンドを返す。
-    fn request_close(&mut self) -> Vec<ViewportCommand> {
+    pub(super) fn request_close(&mut self) -> Vec<ViewportCommand> {
         self.push_close();
         self.harness.step();
         let commands = self.last_commands();
@@ -484,7 +484,7 @@ impl Fixture {
     }
 
     /// 描画を `frames` 回進めて、出たコマンドをすべて返す。
-    fn commands_over(&mut self, frames: usize) -> Vec<ViewportCommand> {
+    pub(super) fn commands_over(&mut self, frames: usize) -> Vec<ViewportCommand> {
         let mut all = Vec::new();
         for _ in 0..frames {
             self.harness.step();
@@ -494,7 +494,7 @@ impl Fixture {
     }
 
     /// `done` が真になるまで描画を進め、その間に出たコマンドをすべて返す (上限つき)。
-    fn commands_until(
+    pub(super) fn commands_until(
         &mut self,
         what: &str,
         done: impl Fn(&Fixture) -> bool,
@@ -512,7 +512,7 @@ impl Fixture {
     }
 
     /// ボタンを押して、その後の数フレームで出たコマンドをすべて返す。
-    fn click_button_commands(&mut self, label: &str) -> Vec<ViewportCommand> {
+    pub(super) fn click_button_commands(&mut self, label: &str) -> Vec<ViewportCommand> {
         let button = self
             .harness
             .query_by_role_and_label(egui::accesskit::Role::Button, label);
@@ -524,19 +524,19 @@ impl Fixture {
     }
 
     /// メニューの項目が無効か (メニューは開いたままにする)。
-    fn file_item_disabled(&self, item: &str) -> bool {
+    pub(super) fn file_item_disabled(&self, item: &str) -> bool {
         self.item_disabled(item)
     }
 
     /// ボタンが表示されているか。
-    fn has_button(&self, label: &str) -> bool {
+    pub(super) fn has_button(&self, label: &str) -> bool {
         self.harness
             .query_by_role_and_label(egui::accesskit::Role::Button, label)
             .is_some()
     }
 }
 
-fn accepts_close(commands: &[ViewportCommand]) -> bool {
+pub(super) fn accepts_close(commands: &[ViewportCommand]) -> bool {
     !commands.contains(&ViewportCommand::CancelClose)
 }
 
@@ -1128,7 +1128,7 @@ fn u10_no_label_of_out_of_scope_features_in_the_file_menu() {
 // ---- 手で書き換えるファイル ----
 
 /// `dir` の `file` のテキストを `edit` で書き換える。 書き換えで内容が変わらなければテストを失敗させる。
-fn edit_text(dir: &Path, file: &str, edit: impl FnOnce(&str) -> String) {
+pub(super) fn edit_text(dir: &Path, file: &str, edit: impl FnOnce(&str) -> String) {
     let path = dir.join(file);
     let before = std::fs::read_to_string(&path).expect("ファイルを読める");
     let after = edit(&before);
@@ -1136,7 +1136,7 @@ fn edit_text(dir: &Path, file: &str, edit: impl FnOnce(&str) -> String) {
     std::fs::write(&path, after).unwrap();
 }
 
-fn edit_project(dir: &Path, edit: impl FnOnce(&str) -> String) {
+pub(super) fn edit_project(dir: &Path, edit: impl FnOnce(&str) -> String) {
     edit_text(dir, "project.json", edit);
 }
 
@@ -1169,7 +1169,7 @@ fn set_history_header_version(dir: &Path, version: u32) {
 }
 
 /// JSON のテキストで、キー `key` の最初の値 (`"key": 値` か `"key":値` の値) を `value` に置き換える。
-fn set_value(text: &str, key: &str, value: &str) -> String {
+pub(super) fn set_value(text: &str, key: &str, value: &str) -> String {
     let marker = format!("\"{key}\":");
     let start = text
         .find(&marker)
@@ -1231,7 +1231,7 @@ enum Outcome {
 impl Fixture {
     /// 保存したことのない、まだ何も読み込んでいない状態から、フォルダの選択が `dir` を返すようにして開く。
     /// ジョブの完了まで描画する。
-    fn open_dir(&mut self, dir: &Path) {
+    pub(super) fn open_dir(&mut self, dir: &Path) {
         self.dialog.push_folder(Some(dir.to_path_buf()));
         self.file_item("プロジェクトを開く");
         self.wait_jobs();

@@ -1,0 +1,1554 @@
+//! 異常終了で残った自動保存の検出と復旧のテスト (feature doc f007 の `## テスト` の A のうち、vox-core の部分)。
+//! 期待値は feature doc の表の literal。 時刻はテストから整数のナノ秒で与える。 止められる偽のファイル操作は、
+//! 自動保存の側が `ScriptAutosaveFs`、開くジョブの側が `ScriptFs`。 同期は、チャンネルと条件変数 (`StopHandle`) と、
+//! 状態の変化を待つ `poll` で取り、時間では待たない。 画面の文を読むテストは vox-app が持つ。
+//!
+//! 「残ったセッション」は、`Writer` が自動保存した `project.json`・`history.bin`・`session.json` を、`session.lock` を
+//! 開かないフォルダにコピーしたものとする (feature doc の `## テスト` の前文)。
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+
+use serde_json::{Value, json};
+use vox_io::RealFileOps;
+use vox_io::autosave_files::{AutosaveFs, RealAutosaveFs};
+use vox_io::project::read_project;
+
+use crate::autosave::{AutosaveSession, AutosaveStatus};
+use crate::autosave_tests::{
+    AutosaveRig, FakeClock, Op, PID, ScriptAutosaveFs, entries, lock_is_free, ms, s,
+};
+use crate::clock::Clock;
+use crate::project_test_support::{Op as FsOp, ScriptFs};
+use crate::project_tests::{Rig, RigOptions, rewrite_json};
+use crate::test_support::{TempDir, WAIT_LIMIT, l1_wav};
+use crate::{
+    Command, JobId, JobKind, LeftoverSession, Migrations, ProjectOpenFailure, Session,
+    SessionEvent, TrackId, TrackRole, ViewSettings,
+};
+
+// ---- 残ったセッションを作る側 ----
+
+/// 「A8 と同じ内容」を自動保存した書き手。 トラック 2 つ (`sine`、`sine2`) と音量の変更 2 回 (-3.0、-6.0)。
+/// 音源の WAV は書き手の一時フォルダにあるため、復旧するテストが終わるまで残す。
+struct Writer {
+    rig: AutosaveRig,
+}
+
+impl Writer {
+    fn new() -> Writer {
+        let mut rig = AutosaveRig::new();
+        rig.rig.add_file("sine.wav", &l1_wav());
+        rig.rig.add_file("sine2.wav", &l1_wav());
+        assert!(rig.session().apply(Command::SetVolume {
+            track: TrackId(1),
+            db: -3.0
+        }));
+        assert!(rig.session().apply(Command::SetVolume {
+            track: TrackId(2),
+            db: -6.0
+        }));
+        rig.tick_at(s(60));
+        assert_eq!(rig.count(), 1);
+        Writer { rig }
+    }
+
+    /// 自動保存のフォルダ `root` の下に、残ったセッションのフォルダ `name` を作る。 `session.json` は
+    /// `saved_at` と `project_path` で書き直し、`session.lock` は空のファイルで、開かない。
+    fn leftover(
+        &mut self,
+        root: &Path,
+        name: &str,
+        saved_at: i64,
+        project_path: Option<&Path>,
+    ) -> PathBuf {
+        let from = self.rig.folder();
+        let to = root.join(name);
+        std::fs::create_dir_all(&to).unwrap();
+        for file in ["project.json", "history.bin"] {
+            std::fs::copy(from.join(file), to.join(file)).unwrap();
+        }
+        std::fs::write(to.join("session.lock"), b"").unwrap();
+        put_session_json(
+            &to,
+            &json!({
+                "project_path": project_path.map(|path| path.to_string_lossy().into_owned()),
+                "saved_at": saved_at,
+            }),
+        );
+        to
+    }
+
+    /// 音量の変更をもう 1 回 (計 3 回。 3 回目は 1 つ目のトラックの音量を -9.0 にする) して自動保存し、
+    /// そのときの `history.bin` のバイト列を返す。
+    fn history_after_a_third_edit(&mut self) -> Vec<u8> {
+        assert!(self.rig.session().apply(Command::SetVolume {
+            track: TrackId(1),
+            db: -9.0
+        }));
+        self.rig.tick_at(s(120));
+        assert_eq!(self.rig.count(), 2);
+        std::fs::read(self.rig.folder().join("history.bin")).unwrap()
+    }
+}
+
+fn put_session_json(folder: &Path, value: &Value) {
+    std::fs::write(
+        folder.join("session.json"),
+        serde_json::to_vec(value).unwrap(),
+    )
+    .unwrap();
+}
+
+/// フォルダの直下のファイルの、名前と全バイト。
+fn snapshot(folder: &Path) -> BTreeMap<String, Vec<u8>> {
+    std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            (
+                entry.file_name().to_string_lossy().into_owned(),
+                std::fs::read(entry.path()).unwrap(),
+            )
+        })
+        .collect()
+}
+
+// ---- 復旧するアプリ ----
+
+/// 残ったセッションがある自動保存のフォルダで起動したアプリ。 フィールドは、セッション (ロックを持つ) が
+/// 一時フォルダより先に捨てられる順に並べる。
+struct App {
+    rig: AutosaveRig,
+    /// 起動時に調べた、提案する順の残ったセッション。
+    leftovers: Vec<LeftoverSession>,
+    _writers: Vec<Writer>,
+    /// 自動保存のフォルダ (`autosave`) を置く一時フォルダ。
+    _base: TempDir,
+}
+
+impl App {
+    fn start(base: TempDir, writers: Vec<Writer>) -> App {
+        App::start_with(
+            base,
+            writers,
+            ScriptAutosaveFs::new(),
+            RigOptions::default(),
+        )
+    }
+
+    fn start_with(
+        base: TempDir,
+        writers: Vec<Writer>,
+        fs: Arc<ScriptAutosaveFs>,
+        options: RigOptions,
+    ) -> App {
+        let root = base.path().join("autosave");
+        let mut rig = Rig::with(options);
+        let clock = FakeClock::new(0);
+        let mut autosave = AutosaveSession::start(
+            root.clone(),
+            Arc::clone(&clock) as Arc<dyn Clock>,
+            fs as Arc<dyn AutosaveFs>,
+            PID,
+        );
+        let leftovers = autosave.scan_leftovers();
+        rig.session.attach_autosave(autosave);
+        App {
+            rig: AutosaveRig { rig, clock, root },
+            leftovers,
+            _writers: writers,
+            _base: base,
+        }
+    }
+
+    fn session(&mut self) -> &mut Session {
+        &mut self.rig.rig.session
+    }
+
+    fn root(&self) -> PathBuf {
+        self.rig.root.clone()
+    }
+
+    /// 残ったセッションがちょうど 1 つあるとして、それを返す。
+    fn only(&self) -> LeftoverSession {
+        assert_eq!(
+            self.leftovers.len(),
+            1,
+            "残ったセッションが 1 つ: {:?}",
+            self.leftovers
+        );
+        self.leftovers[0].clone()
+    }
+
+    /// 提案する順の `index` 番目の残ったセッション。
+    fn leftover(&self, index: usize) -> LeftoverSession {
+        assert!(
+            self.leftovers.len() > index,
+            "残ったセッションが {} 個以上ある: {:?}",
+            index + 1,
+            self.leftovers
+        );
+        self.leftovers[index].clone()
+    }
+
+    /// 復旧を始める。
+    fn recover(&mut self, leftover: &LeftoverSession) -> JobId {
+        let job = self.session().recover(leftover);
+        assert!(job.is_some(), "復旧の開くジョブを始められる");
+        job.unwrap()
+    }
+
+    /// 条件が成り立つまで `poll` を繰り返し、その間の出来事を返す。
+    fn poll_until(
+        &mut self,
+        what: &str,
+        mut done: impl FnMut(&mut Session) -> bool,
+    ) -> Vec<SessionEvent> {
+        let deadline = Instant::now() + WAIT_LIMIT;
+        let mut events = Vec::new();
+        loop {
+            events.extend(self.session().poll());
+            if done(self.session()) {
+                return events;
+            }
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::yield_now();
+        }
+    }
+
+    /// 開くジョブと復旧 (強制の自動保存と、元のフォルダの扱い) と、フォルダを消すワーカーが終わるまで待つ。
+    fn settle(&mut self) -> Vec<SessionEvent> {
+        self.poll_until("復旧が終わらない", |session| {
+            !(session.is_opening()
+                || session.recovery_in_progress()
+                || session.leftover_cleanup_running()
+                || session.autosave_in_flight())
+        })
+    }
+
+    fn track_count(&mut self) -> usize {
+        self.session().document().tracks().len()
+    }
+
+    fn volumes(&mut self) -> Vec<f64> {
+        self.session()
+            .document()
+            .tracks()
+            .iter()
+            .map(|track| track.volume_db)
+            .collect()
+    }
+}
+
+/// 復旧に関する出来事だけ。
+fn recovery_events(events: &[SessionEvent]) -> Vec<SessionEvent> {
+    events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                SessionEvent::ProjectRecovered { .. }
+                    | SessionEvent::ProjectOpenFailed { .. }
+                    | SessionEvent::ProjectOpenedWithoutHistory
+            )
+        })
+        .cloned()
+        .collect()
+}
+
+fn recovered(project_path: Option<&Path>) -> SessionEvent {
+    SessionEvent::ProjectRecovered {
+        project_path: project_path.map(Path::to_path_buf),
+        view: ViewSettings::default(),
+    }
+}
+
+fn leftover_of(folder: &Path, saved_at: i64, project_path: Option<&Path>) -> LeftoverSession {
+    LeftoverSession {
+        folder: folder.to_path_buf(),
+        saved_at,
+        project_path: project_path.map(Path::to_path_buf),
+    }
+}
+
+/// A8 と同じ残ったセッション 1 つ (`1000-42`、`saved_at` 1000、`project_path` は一時フォルダの `song.voxproj`) で
+/// 起動する前の用意。 `(一時フォルダ, 書き手, 残ったセッションのフォルダ, song.voxproj)`。
+fn a8_setup() -> (TempDir, Writer, PathBuf, PathBuf) {
+    let base = TempDir::new("recovery");
+    let song = base.path().join("song.voxproj");
+    let mut writer = Writer::new();
+    let folder = writer.leftover(&base.path().join("autosave"), "1000-42", 1000, Some(&song));
+    (base, writer, folder, song)
+}
+
+/// 排他で開く (開いている間は、アプリが `session.lock` を開けない)。
+fn hold_exclusively(path: &Path) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .share_mode(0)
+        .open(path)
+        .expect("排他で開ける")
+}
+
+// ---- A7: 起動時の検出 ----
+
+#[test]
+fn a7a_proposes_a_leftover_session_and_keeps_its_lock_open() {
+    let (base, writer, folder, song) = a8_setup();
+    let mut app = App::start(base, vec![writer]);
+
+    assert_eq!(app.leftovers, vec![leftover_of(&folder, 1000, Some(&song))]);
+    assert_eq!(
+        app.session().pending_leftover(),
+        Some(leftover_of(&folder, 1000, Some(&song)))
+    );
+    assert!(
+        !lock_is_free(&folder.join("session.lock")),
+        "扱いが決まるまで lock を開いたまま"
+    );
+}
+
+#[test]
+fn a7b_leaves_a_session_whose_lock_another_process_holds() {
+    let base = TempDir::new("a7b");
+    let mut writer = Writer::new();
+    let folder = writer.leftover(&base.path().join("autosave"), "1000-42", 1000, None);
+    let before = snapshot(&folder);
+    let held = hold_exclusively(&folder.join("session.lock"));
+
+    let mut app = App::start(base, vec![writer]);
+
+    assert_eq!(app.leftovers, Vec::<LeftoverSession>::new());
+    assert_eq!(app.session().pending_leftover(), None);
+    // 開いている lock は、ほかのプロセスが開いている間は読めない。 閉じてから、フォルダが変わっていないか確かめる
+    drop(held);
+    assert_eq!(snapshot(&folder), before);
+}
+
+#[test]
+fn a7c_no_session_folder_means_no_proposal() {
+    let mut app = App::start(TempDir::new("a7c"), Vec::new());
+
+    assert_eq!(app.leftovers, Vec::<LeftoverSession>::new());
+    assert_eq!(app.session().pending_leftover(), None);
+}
+
+#[test]
+fn a7d_deletes_a_leftover_session_without_project_json_and_proposes_nothing() {
+    let base = TempDir::new("a7d");
+    let mut writer = Writer::new();
+    let folder = writer.leftover(&base.path().join("autosave"), "1000-42", 1000, None);
+    std::fs::remove_file(folder.join("project.json")).unwrap();
+
+    let app = App::start(base, vec![writer]);
+
+    assert_eq!(app.leftovers, Vec::<LeftoverSession>::new());
+    assert!(!folder.exists(), "project.json のないフォルダは消える");
+}
+
+#[test]
+fn a7e_ignores_a_folder_without_a_lock_and_does_not_create_one() {
+    let base = TempDir::new("a7e");
+    let mut writer = Writer::new();
+    let folder = writer.leftover(&base.path().join("autosave"), "1000-42", 1000, None);
+    std::fs::remove_file(folder.join("session.lock")).unwrap();
+    let before = snapshot(&folder);
+
+    let app = App::start(base, vec![writer]);
+
+    assert_eq!(app.leftovers, Vec::<LeftoverSession>::new());
+    assert_eq!(snapshot(&folder), before);
+    assert!(!folder.join("session.lock").exists());
+}
+
+#[test]
+fn a7fgjkop_ignores_a_session_json_that_is_missing_or_invalid_and_closes_the_lock() {
+    let base = TempDir::new("a7-invalid");
+    let root = base.path().join("autosave");
+    let mut writer = Writer::new();
+    let song = base.path().join("song.voxproj");
+    // 名前 → session.json の中身 (None は session.json を置かない)
+    let cases: Vec<(&str, Option<&str>)> = vec![
+        ("1000-1", None),
+        ("1000-2", Some("{")),
+        ("1000-3", Some(r#"{"project_path": null, "saved_at": "x"}"#)),
+        ("1000-4", Some(r#"{"project_path": null, "saved_at": 1.5}"#)),
+        (
+            "1000-5",
+            Some(r#"{"project_path": null, "saved_at": 1000.0}"#),
+        ),
+        ("1000-6", Some(r#"{"project_path": null, "saved_at": 1e3}"#)),
+        ("1000-7", Some(r#"{"project_path": 1, "saved_at": 1000}"#)),
+        ("1000-8", Some(r#"{"saved_at": 1000}"#)),
+        ("1000-9", Some(r#"{"project_path": "", "saved_at": 1000}"#)),
+        (
+            "1000-10",
+            Some(r#"{"project_path": "song.voxproj", "saved_at": 1000}"#),
+        ),
+        ("1000-11", Some(r#"{"project_path": null}"#)),
+        ("1000-12", Some("[]")),
+        (
+            "1000-13",
+            Some(r#"{"project_path": null, "saved_at": null}"#),
+        ),
+        (
+            "1000-14",
+            Some(r#"{"project_path": "\\song.voxproj", "saved_at": 1000}"#),
+        ),
+    ];
+    let mut folders = Vec::new();
+    for (name, content) in &cases {
+        let folder = writer.leftover(&root, name, 1000, Some(&song));
+        match content {
+            Some(content) => std::fs::write(folder.join("session.json"), content).unwrap(),
+            None => std::fs::remove_file(folder.join("session.json")).unwrap(),
+        }
+        folders.push((folder.clone(), snapshot(&folder)));
+    }
+
+    let app = App::start(base, vec![writer]);
+
+    assert_eq!(app.leftovers, Vec::<LeftoverSession>::new());
+    for (folder, before) in &folders {
+        assert_eq!(&snapshot(folder), before, "{}", folder.display());
+        assert!(
+            lock_is_free(&folder.join("session.lock")),
+            "アプリが閉じている: {}",
+            folder.display()
+        );
+    }
+}
+
+#[test]
+fn a7hi_mn_ignores_names_that_do_not_match_and_files_in_the_autosave_folder() {
+    let base = TempDir::new("a7-names");
+    let root = base.path().join("autosave");
+    let mut writer = Writer::new();
+    let mut before = Vec::new();
+    for name in ["backup", "1000-42-2-3", "1000-x", "x-1000", "1000", "-1-2"] {
+        let folder = writer.leftover(&root, name, 1000, None);
+        before.push((folder.clone(), snapshot(&folder)));
+    }
+    std::fs::write(root.join("note.txt"), b"memo").unwrap();
+
+    let app = App::start(base, vec![writer]);
+
+    assert_eq!(app.leftovers, Vec::<LeftoverSession>::new());
+    for (folder, snapshot_before) in &before {
+        assert_eq!(&snapshot(folder), snapshot_before, "{}", folder.display());
+        assert!(lock_is_free(&folder.join("session.lock")));
+    }
+    assert_eq!(std::fs::read(root.join("note.txt")).unwrap(), b"memo");
+}
+
+#[test]
+fn a7l_proposes_a_session_whose_name_has_a_collision_number() {
+    let base = TempDir::new("a7l");
+    let mut writer = Writer::new();
+    let folder = writer.leftover(&base.path().join("autosave"), "1000-42-2", 1000, None);
+
+    let app = App::start(base, vec![writer]);
+
+    assert_eq!(app.leftovers, vec![leftover_of(&folder, 1000, None)]);
+}
+
+#[test]
+fn a7_a_file_named_like_a_session_is_not_a_session() {
+    let base = TempDir::new("a7-file");
+    let root = base.path().join("autosave");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("1000-42"), b"not a folder").unwrap();
+
+    let app = App::start(base, Vec::new());
+
+    assert_eq!(app.leftovers, Vec::<LeftoverSession>::new());
+    assert_eq!(
+        std::fs::read(root.join("1000-42")).unwrap(),
+        b"not a folder"
+    );
+}
+
+#[test]
+fn a7_does_not_treat_its_own_session_folder_as_a_leftover() {
+    let app = App::start(TempDir::new("a7-own"), Vec::new());
+
+    assert_eq!(app.leftovers, Vec::<LeftoverSession>::new());
+    assert_eq!(entries(&app.root()), vec![format!("0-{PID}")]);
+}
+
+// ---- A34: 並べ替えと saved_at の範囲 ----
+
+#[test]
+fn a34_orders_by_saved_at_descending_then_folder_name_descending() {
+    let base = TempDir::new("a34-order");
+    let root = base.path().join("autosave");
+    let mut writer = Writer::new();
+    let a = writer.leftover(&root, "5000-1", 1000, None);
+    let b = writer.leftover(&root, "6000-1", 1000, None);
+    let c = writer.leftover(&root, "1000-42", 3000, None);
+    let d = writer.leftover(&root, "7000-1", 2000, None);
+    let mut app = App::start(base, vec![writer]);
+
+    assert_eq!(
+        app.leftovers,
+        vec![
+            leftover_of(&c, 3000, None),
+            leftover_of(&d, 2000, None),
+            leftover_of(&b, 1000, None),
+            leftover_of(&a, 1000, None),
+        ]
+    );
+    assert_eq!(
+        app.session().pending_leftover(),
+        Some(leftover_of(&c, 3000, None))
+    );
+}
+
+#[test]
+fn a34_discarding_the_first_proposes_the_next_in_the_same_order() {
+    let base = TempDir::new("a34-discard");
+    let root = base.path().join("autosave");
+    let mut writer = Writer::new();
+    let five = writer.leftover(&root, "5000-1", 1000, None);
+    let six = writer.leftover(&root, "6000-1", 1000, None);
+    let mut app = App::start(base, vec![writer]);
+    let first = app.leftover(0);
+    assert_eq!(first, leftover_of(&six, 1000, None));
+
+    app.session().discard_leftover(&first);
+    app.settle();
+
+    assert!(!six.exists(), "6000-1 が消える");
+    assert!(five.exists(), "5000-1 が残る");
+    assert_eq!(
+        app.session().pending_leftover(),
+        Some(leftover_of(&five, 1000, None))
+    );
+}
+
+#[test]
+fn a34_proposes_saved_at_0_but_ignores_minus_1() {
+    let base = TempDir::new("a34-low");
+    let root = base.path().join("autosave");
+    let mut writer = Writer::new();
+    let zero = writer.leftover(&root, "1000-1", 0, None);
+    let minus = writer.leftover(&root, "1000-2", -1, None);
+    let before = snapshot(&minus);
+
+    let app = App::start(base, vec![writer]);
+
+    assert_eq!(app.leftovers, vec![leftover_of(&zero, 0, None)]);
+    assert_eq!(snapshot(&minus), before);
+    assert!(lock_is_free(&minus.join("session.lock")));
+}
+
+#[test]
+fn a34_proposes_saved_at_253402300799_but_ignores_253402300800() {
+    let base = TempDir::new("a34-high");
+    let root = base.path().join("autosave");
+    let mut writer = Writer::new();
+    let max = writer.leftover(&root, "1000-1", 253_402_300_799, None);
+    let over = writer.leftover(&root, "1000-2", 253_402_300_800, None);
+    let before = snapshot(&over);
+
+    let app = App::start(base, vec![writer]);
+
+    assert_eq!(
+        app.leftovers,
+        vec![leftover_of(&max, 253_402_300_799, None)]
+    );
+    assert_eq!(snapshot(&over), before);
+    assert!(lock_is_free(&over.join("session.lock")));
+}
+
+// ---- A8、A8b: 復旧 ----
+
+#[test]
+fn a8_recovers_the_document_binds_the_project_path_and_force_autosaves() {
+    let (base, writer, folder, song) = a8_setup();
+    let mut app = App::start(base, vec![writer]);
+    let leftover = app.only();
+
+    app.recover(&leftover);
+    let events = app.settle();
+
+    assert_eq!(recovery_events(&events), vec![recovered(Some(&song))]);
+    assert_eq!(app.track_count(), 2);
+    assert_eq!(app.volumes(), vec![-3.0, -6.0]);
+    assert_eq!(app.session().project_path(), Some(song.as_path()));
+    assert!(app.session().is_dirty());
+    // 時刻を進めずに、今回のセッションに 1 回自動保存する
+    assert_eq!(app.rig.count(), 1);
+    assert_eq!(app.session().autosave_attempts(), 1);
+    let own = app.rig.folder();
+    assert!(own.join("project.json").is_file());
+    let session_json: Value =
+        serde_json::from_slice(&std::fs::read(own.join("session.json")).unwrap()).unwrap();
+    assert_eq!(
+        session_json["project_path"],
+        Value::String(song.to_string_lossy().into_owned())
+    );
+    // その後に、元のセッションのフォルダが消える
+    assert!(!folder.exists());
+    // 編集履歴ごと復旧している: Undo を 2 回すると音量が 0.0 に戻る
+    assert!(app.session().undo());
+    assert!(app.session().undo());
+    assert_eq!(app.volumes(), vec![0.0, 0.0]);
+    assert_eq!(app.session().pending_leftover(), None);
+}
+
+#[test]
+fn a8b_keeps_the_original_and_closes_its_lock_when_the_forced_autosave_fails() {
+    let (base, writer, folder, _song) = a8_setup();
+    let fs = ScriptAutosaveFs::new();
+    fs.fail(Op::WriteFile, "");
+    let mut app = App::start_with(base, vec![writer], fs, RigOptions::default());
+    let leftover = app.only();
+    let root = app.root();
+
+    app.recover(&leftover);
+    app.settle();
+
+    assert_eq!(app.track_count(), 2);
+    assert!(folder.exists(), "元のセッションのフォルダは残る");
+    assert!(lock_is_free(&folder.join("session.lock")));
+    assert_eq!(
+        app.session().autosave_status(),
+        AutosaveStatus::WriteFailed { dir: root }
+    );
+    assert_eq!(app.rig.count(), 0);
+    assert_eq!(app.session().autosave_attempts(), 1);
+    assert_eq!(app.session().pending_leftover(), None);
+}
+
+#[test]
+fn a8_the_forced_autosave_does_not_wait_for_the_interval() {
+    let (base, writer, folder, _song) = a8_setup();
+    let mut app = App::start(base, vec![writer]);
+    let leftover = app.only();
+    app.rig.clock.set(ms(1));
+
+    app.recover(&leftover);
+    app.settle();
+
+    assert_eq!(app.rig.count(), 1);
+    assert!(!folder.exists());
+}
+
+// ---- A9: 破棄 ----
+
+#[test]
+fn a9a_discard_deletes_the_folder_and_keeps_the_document_empty() {
+    let (base, writer, folder, _song) = a8_setup();
+    let mut app = App::start(base, vec![writer]);
+    let leftover = app.only();
+    assert!(
+        !lock_is_free(&folder.join("session.lock")),
+        "提案が出ている間は開けない"
+    );
+
+    app.session().discard_leftover(&leftover);
+    app.settle();
+
+    assert!(!folder.exists());
+    assert_eq!(app.track_count(), 0);
+    assert_eq!(app.session().pending_leftover(), None);
+}
+
+fn two_leftovers() -> (TempDir, Writer, PathBuf, PathBuf) {
+    let base = TempDir::new("a9-two");
+    let root = base.path().join("autosave");
+    let mut writer = Writer::new();
+    let older = writer.leftover(&root, "1000-42", 1000, None);
+    let newer = writer.leftover(&root, "2000-42", 2000, None);
+    (base, writer, older, newer)
+}
+
+#[test]
+fn a9b_discard_then_recover_leaves_neither_folder() {
+    let (base, writer, older, newer) = two_leftovers();
+    let mut app = App::start(base, vec![writer]);
+    let first = app.leftover(0);
+    assert_eq!(
+        first,
+        leftover_of(&newer, 2000, None),
+        "最初は saved_at 2000"
+    );
+
+    app.session().discard_leftover(&first);
+    let second = app.session().pending_leftover();
+    assert_eq!(second, Some(leftover_of(&older, 1000, None)));
+    app.recover(&second.unwrap());
+    app.settle();
+
+    assert_eq!(app.track_count(), 2);
+    assert!(!newer.exists());
+    assert!(!older.exists());
+}
+
+#[test]
+fn a9c_recovering_the_first_closes_the_rest_and_keeps_their_folders() {
+    let (base, writer, older, newer) = two_leftovers();
+    let mut app = App::start(base, vec![writer]);
+    let first = app.leftover(0);
+    assert_eq!(first, leftover_of(&newer, 2000, None));
+
+    app.recover(&first);
+    app.settle();
+
+    assert_eq!(app.track_count(), 2);
+    assert!(!newer.exists(), "復旧した 2000 のフォルダは消える");
+    assert!(older.exists(), "1000 のフォルダは残る");
+    assert!(lock_is_free(&older.join("session.lock")));
+    assert_eq!(app.session().pending_leftover(), None);
+}
+
+#[test]
+fn close_leftovers_closes_every_lock_and_keeps_the_folders() {
+    let (base, writer, older, newer) = two_leftovers();
+    let mut app = App::start(base, vec![writer]);
+    assert!(!lock_is_free(&older.join("session.lock")));
+    assert!(!lock_is_free(&newer.join("session.lock")));
+
+    app.session().close_leftovers();
+
+    assert!(older.join("project.json").is_file());
+    assert!(newer.join("project.json").is_file());
+    assert!(lock_is_free(&older.join("session.lock")));
+    assert!(lock_is_free(&newer.join("session.lock")));
+    assert_eq!(app.session().pending_leftover(), None);
+}
+
+#[test]
+fn recover_refuses_a_session_that_is_not_a_proposal() {
+    let (base, writer, _folder, _song) = a8_setup();
+    let mut app = App::start(base, vec![writer]);
+    let real = app.only();
+    let unknown = leftover_of(&app.root().join("9999-9"), 5, None);
+
+    assert_eq!(app.session().recover(&unknown), None);
+    app.recover(&real);
+    // 復旧の最中は、もう 1 つは始めない
+    assert_eq!(app.session().recover(&real), None);
+    app.settle();
+}
+
+// ---- A12、A17、A23: 失敗 ----
+
+#[test]
+fn a12_a_broken_project_json_is_reported_as_broken_and_the_folder_is_deleted() {
+    let (base, writer, folder, _song) = a8_setup();
+    std::fs::write(folder.join("project.json"), b"broken").unwrap();
+    let mut app = App::start(base, vec![writer]);
+    let leftover = app.only();
+
+    app.recover(&leftover);
+    let events = app.settle();
+
+    assert_eq!(
+        recovery_events(&events),
+        vec![SessionEvent::ProjectOpenFailed {
+            path: folder.clone(),
+            failure: ProjectOpenFailure::RecoveryBroken
+        }]
+    );
+    assert!(!folder.exists(), "復旧できなかったフォルダは消える");
+    assert_eq!(app.track_count(), 0);
+    assert!(!app.session().is_dirty());
+    assert_eq!(app.session().pending_leftover(), None);
+}
+
+#[test]
+fn a17_a_newer_version_keeps_the_folder_and_proposes_the_next() {
+    let base = TempDir::new("a17");
+    let root = base.path().join("autosave");
+    let mut writer = Writer::new();
+    let older = writer.leftover(&root, "1000-42", 1000, None);
+    let newer = writer.leftover(&root, "2000-42", 2000, None);
+    rewrite_json(&newer, "project.json", |value| {
+        value["schema_version"] = json!(2);
+    });
+    let before = snapshot(&newer);
+    let mut app = App::start(base, vec![writer]);
+    let first = app.leftover(0);
+    assert_eq!(first, leftover_of(&newer, 2000, None));
+
+    app.recover(&first);
+    let events = app.settle();
+
+    assert_eq!(
+        recovery_events(&events),
+        vec![SessionEvent::ProjectOpenFailed {
+            path: newer.clone(),
+            failure: ProjectOpenFailure::NewerVersion
+        }]
+    );
+    assert_eq!(
+        snapshot(&newer),
+        before,
+        "新しい版のフォルダは消さず、変えない"
+    );
+    assert!(lock_is_free(&newer.join("session.lock")));
+    assert_eq!(
+        app.session().pending_leftover(),
+        Some(leftover_of(&older, 1000, None)),
+        "続けて saved_at 1000 のものを提案する"
+    );
+    assert_eq!(app.track_count(), 0);
+}
+
+#[test]
+fn a23_an_edit_during_the_open_job_stops_the_remaining_proposals_after_a_failure() {
+    let base = TempDir::new("a23");
+    let root = base.path().join("autosave");
+    let mut writer = Writer::new();
+    let older = writer.leftover(&root, "1000-1", 1000, None);
+    let broken = writer.leftover(&root, "2000-1", 2000, None);
+    std::fs::write(broken.join("project.json"), b"broken").unwrap();
+    let fs = ScriptFs::new();
+    let stopped = fs.stop(FsOp::OpenRead, r"2000-1\project.json");
+    let mut app = App::start_with(
+        base,
+        vec![writer],
+        ScriptAutosaveFs::new(),
+        RigOptions {
+            fs: Some(fs.clone()),
+            ..RigOptions::default()
+        },
+    );
+    let first = app.leftover(0);
+    assert_eq!(first, leftover_of(&broken, 2000, None));
+
+    app.recover(&first);
+    stopped.wait_arrived();
+    assert_eq!(
+        app.session().pending_leftover(),
+        None,
+        "開くジョブの最中は、次のセッションを提案しない"
+    );
+    // 開くジョブの最中に、L1 の WAV を読み込む
+    let wav = app.rig.rig.tmp.write("edit.wav", &l1_wav());
+    app.session().start_load(TrackRole::Karaoke, wav);
+    app.rig.rig.wait_loads();
+    assert_eq!(app.track_count(), 1);
+    stopped.release();
+    let events = app.settle();
+
+    assert_eq!(
+        recovery_events(&events),
+        vec![SessionEvent::ProjectOpenFailed {
+            path: broken.clone(),
+            failure: ProjectOpenFailure::RecoveryBroken
+        }]
+    );
+    assert_eq!(app.track_count(), 1, "読み込んだトラックが残る");
+    assert_eq!(app.session().pending_leftover(), None, "2 つ目は提案しない");
+    assert!(!broken.exists());
+    assert!(older.exists());
+    assert!(lock_is_free(&older.join("session.lock")));
+}
+
+// ---- A16、A37: 開くジョブの最中 ----
+
+/// A8 と同じ残ったセッションで、ソース `sine.wav` の最初の読み取りで止まる偽のファイル操作を使って起動する。
+fn stopped_open_app(
+    project_path: Option<bool>,
+) -> (App, PathBuf, Arc<crate::test_support::StopHandle>) {
+    let base = TempDir::new("stopped-open");
+    let root = base.path().join("autosave");
+    let song = base.path().join("song.voxproj");
+    let mut writer = Writer::new();
+    let folder = writer.leftover(
+        &root,
+        "1000-42",
+        1000,
+        project_path.unwrap_or(true).then_some(song.as_path()),
+    );
+    let fs = ScriptFs::new();
+    let stopped = fs.stop(FsOp::OpenRead, "sine.wav");
+    let app = App::start_with(
+        base,
+        vec![writer],
+        ScriptAutosaveFs::new(),
+        RigOptions {
+            fs: Some(fs.clone()),
+            ..RigOptions::default()
+        },
+    );
+    (app, folder, stopped)
+}
+
+#[test]
+fn a16a_cancelling_the_open_job_keeps_the_document_and_the_folder_and_closes_the_rest() {
+    let (mut app, folder, stopped) = stopped_open_app(None);
+    let leftover = app.only();
+
+    let job = app.recover(&leftover);
+    stopped.wait_arrived();
+    let jobs = app.session().jobs();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].id, job);
+    assert_eq!(jobs[0].kind, JobKind::OpenProject);
+    assert_eq!(jobs[0].file_name, "song.voxproj");
+    app.session().cancel_job(job);
+    stopped.release();
+    let events = app.settle();
+
+    assert_eq!(recovery_events(&events), Vec::<SessionEvent>::new());
+    assert_eq!(app.track_count(), 0);
+    assert_eq!(app.session().project_path(), None);
+    assert!(!app.session().is_dirty());
+    assert!(folder.exists(), "元のセッションのフォルダは残る");
+    assert!(lock_is_free(&folder.join("session.lock")));
+    assert_eq!(app.rig.count(), 0);
+    assert_eq!(app.session().autosave_attempts(), 0);
+    assert_eq!(app.session().pending_leftover(), None);
+}
+
+#[test]
+fn a16b_an_edit_during_the_open_job_stays_after_the_cancel() {
+    let (mut app, folder, stopped) = stopped_open_app(None);
+    let leftover = app.only();
+
+    let job = app.recover(&leftover);
+    stopped.wait_arrived();
+    let wav = app.rig.rig.tmp.write("extra.wav", &l1_wav());
+    app.session().start_load(TrackRole::Karaoke, wav);
+    app.rig.rig.wait_loads();
+    assert_eq!(app.track_count(), 1);
+    app.session().cancel_job(job);
+    stopped.release();
+    app.settle();
+
+    assert_eq!(app.track_count(), 1, "読み込んだトラックが残る");
+    assert!(app.session().is_dirty());
+    assert_eq!(app.session().project_path(), None);
+    assert!(folder.exists());
+    assert!(lock_is_free(&folder.join("session.lock")));
+}
+
+#[test]
+fn a37_the_open_job_row_is_named_untitled_when_the_project_path_is_null() {
+    let (mut app, _folder, stopped) = stopped_open_app(Some(false));
+    let leftover = app.only();
+    assert_eq!(leftover.project_path, None);
+
+    let job = app.recover(&leftover);
+    stopped.wait_arrived();
+    let jobs = app.session().jobs();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].kind, JobKind::OpenProject);
+    assert_eq!(jobs[0].file_name, "無題");
+    app.session().cancel_job(job);
+    stopped.release();
+    app.settle();
+}
+
+// ---- A28: 編集履歴を読み込めない ----
+
+#[test]
+fn a28_a_history_written_after_the_project_opens_without_history() {
+    let base = TempDir::new("a28");
+    let root = base.path().join("autosave");
+    let mut writer = Writer::new();
+    let folder = writer.leftover(&root, "1000-42", 1000, None);
+    // 2 回目の自動保存で `history.bin` と `session.json` を書いた後、`project.json` を書く前に落ちた状態
+    let history = writer.history_after_a_third_edit();
+    std::fs::write(folder.join("history.bin"), history).unwrap();
+    let mut app = App::start(base, vec![writer]);
+    let leftover = app.only();
+
+    app.recover(&leftover);
+    let events = app.settle();
+
+    assert_eq!(
+        recovery_events(&events),
+        vec![recovered(None), SessionEvent::ProjectOpenedWithoutHistory]
+    );
+    assert_eq!(app.track_count(), 2);
+    assert!(app.session().opened_without_history());
+    assert!(!app.session().can_undo());
+}
+
+// ---- A32、A36、A43: 復旧した後の状態 ----
+
+#[test]
+fn a32_a_recovery_without_a_project_path_is_untitled_and_unsaved() {
+    let base = TempDir::new("a32");
+    let mut writer = Writer::new();
+    writer.leftover(&base.path().join("autosave"), "1000-42", 1000, None);
+    let mut app = App::start(base, vec![writer]);
+    let leftover = app.only();
+
+    app.recover(&leftover);
+    let events = app.settle();
+
+    assert_eq!(recovery_events(&events), vec![recovered(None)]);
+    assert_eq!(app.track_count(), 2);
+    assert_eq!(app.session().project_path(), None);
+    assert!(app.session().is_dirty());
+    assert!(!app.session().opened_without_history());
+}
+
+#[test]
+fn a36_a_recovered_session_is_dirty_for_every_version_until_it_is_saved() {
+    let (base, writer, _folder, _song) = a8_setup();
+    let mut app = App::start(base, vec![writer]);
+    let leftover = app.only();
+    app.recover(&leftover);
+    app.settle();
+    assert!(app.session().is_dirty());
+
+    // Undo を 2 回、Redo を 2 回: 復旧した直後の版に戻っても、未保存の変更あり
+    assert!(app.session().undo());
+    assert!(app.session().undo());
+    assert!(app.session().is_dirty());
+    assert!(app.session().redo());
+    assert!(app.session().redo());
+    assert!(app.session().is_dirty(), "復旧した直後の版に戻っても");
+
+    // プロジェクトの保存に成功すると終わる
+    let target = app.rig.rig.dir("saved");
+    let events = app.rig.rig.save(&target);
+    assert_eq!(
+        events,
+        vec![SessionEvent::ProjectSaved {
+            path: app.rig.rig.dir("saved.voxproj")
+        }]
+    );
+    assert!(!app.session().is_dirty());
+}
+
+#[test]
+fn a43a_a_new_project_ends_the_state_without_a_saved_version() {
+    let (base, writer, _folder, _song) = a8_setup();
+    let mut app = App::start(base, vec![writer]);
+    let leftover = app.only();
+    app.recover(&leftover);
+    app.settle();
+    assert!(app.session().is_dirty());
+
+    assert!(app.session().new_project());
+
+    assert!(!app.session().is_dirty());
+    assert_eq!(app.session().project_path(), None);
+}
+
+#[test]
+fn a43b_opening_a_project_ends_the_state_without_a_saved_version() {
+    let mut s4_writer = Rig::new();
+    let s4 = s4_writer.s4_project();
+    let (base, writer, _folder, _song) = a8_setup();
+    let mut app = App::start(base, vec![writer]);
+    let leftover = app.only();
+    app.recover(&leftover);
+    app.settle();
+    assert!(app.session().is_dirty());
+
+    assert!(app.session().open_project(s4.clone()).is_some());
+    app.settle();
+
+    assert!(!app.session().is_dirty());
+    assert_eq!(app.session().project_path(), Some(s4.as_path()));
+}
+
+// ---- A44: 強制の自動保存と基準時刻 ----
+
+#[test]
+fn a44_the_base_time_is_when_the_forced_autosave_started() {
+    let (base, writer, _folder, _song) = a8_setup();
+    let mut app = App::start(base, vec![writer]);
+    let leftover = app.only();
+    app.rig.clock.set(s(10));
+    app.recover(&leftover);
+    app.settle();
+    assert_eq!(app.rig.count(), 1);
+    app.rig.clock.set(s(20));
+    app.rig.set_volume(-9.0);
+
+    app.rig.tick_at(ms(69_999));
+    assert_eq!(app.rig.count(), 1);
+
+    app.rig.tick_at(ms(70_000));
+    assert_eq!(app.rig.count(), 2);
+}
+
+// ---- A31、A38: 通常の自動保存の書き込み中の復旧と終了 ----
+
+/// A31 の途中まで: A8 と同じ残ったセッションで、10 秒に復旧を始めて開くジョブのソースの読み取りを止め、20 秒に L1 の
+/// WAV を読み込み、80 秒の判定で通常の自動保存を始めてその書き込みを止める。 続けて開くジョブを再開し、完了
+/// (ドキュメントの差し替え) まで進める。
+struct WaitingForForced {
+    app: App,
+    original: PathBuf,
+    before: BTreeMap<String, Vec<u8>>,
+    write_stop: Arc<crate::test_support::StopHandle>,
+}
+
+fn waiting_for_the_forced_autosave() -> WaitingForForced {
+    let base = TempDir::new("a31");
+    let root = base.path().join("autosave");
+    let mut writer = Writer::new();
+    let original = writer.leftover(&root, "1000-42", 1000, None);
+    let before = snapshot(&original);
+    let open_fs = ScriptFs::new();
+    let open_stop = open_fs.stop(FsOp::OpenRead, "sine.wav");
+    let write_fs = ScriptAutosaveFs::new();
+    let write_stop = write_fs.stop(Op::WriteFile, "history.bin.tmp");
+    let mut app = App::start_with(
+        base,
+        vec![writer],
+        write_fs,
+        RigOptions {
+            fs: Some(open_fs.clone()),
+            ..RigOptions::default()
+        },
+    );
+    let leftover = app.only();
+    app.rig.clock.set(s(10));
+    app.recover(&leftover);
+    open_stop.wait_arrived();
+    // 起動直後のドキュメントへの変更になる
+    app.rig.clock.set(s(20));
+    let wav = app.rig.rig.tmp.write("edit.wav", &l1_wav());
+    app.session().start_load(TrackRole::Karaoke, wav);
+    app.rig.rig.wait_loads();
+    assert_eq!(app.track_count(), 1);
+    // 80 秒の判定で、通常の自動保存を始めて止める
+    app.rig.tick_without_waiting(s(80));
+    write_stop.wait_arrived();
+    assert_eq!(app.session().autosave_attempts(), 1);
+    // 開くジョブを再開して、完了させる
+    open_stop.release();
+    app.poll_until("開くジョブが終わらない", |session| {
+        !session.is_opening()
+    });
+    WaitingForForced {
+        app,
+        original,
+        before,
+        write_stop,
+    }
+}
+
+#[test]
+fn a31_the_forced_autosave_waits_for_the_normal_write_in_flight() {
+    let WaitingForForced {
+        mut app,
+        original,
+        write_stop,
+        ..
+    } = waiting_for_the_forced_autosave();
+
+    // 通常の自動保存の書き込みが止まっている間: 強制の自動保存はまだ始まらない
+    assert_eq!(
+        app.track_count(),
+        2,
+        "復旧したドキュメントに差し替わっている"
+    );
+    assert_eq!(app.rig.count(), 0);
+    assert_eq!(app.session().autosave_attempts(), 1);
+    assert!(app.session().autosave_in_flight());
+    assert!(app.session().recovery_in_progress());
+    assert!(original.exists(), "元のセッションのフォルダは残る");
+
+    // 通常の自動保存の再開の後: 通常の自動保存が終わってから強制の自動保存が行われる
+    write_stop.release();
+    app.settle();
+
+    assert_eq!(app.rig.count(), 2);
+    assert_eq!(app.session().autosave_attempts(), 2);
+    assert_eq!(app.rig.read_project().project.document.tracks().len(), 2);
+    assert!(
+        !original.exists(),
+        "強制の自動保存の後に元のフォルダが消える"
+    );
+}
+
+#[test]
+fn a38_closing_while_waiting_for_the_forced_autosave_does_not_start_it_and_keeps_the_original() {
+    let WaitingForForced {
+        mut app,
+        original,
+        before,
+        write_stop,
+    } = waiting_for_the_forced_autosave();
+    let own = app.rig.folder();
+    assert!(app.session().autosave_in_flight(), "書き込みの完了を待つ");
+    assert!(original.exists());
+
+    // ウィンドウを閉じる操作の 1 段目: 待たずに戻る
+    app.session().cancel_all_and_wait();
+    app.session().begin_shutdown_autosave();
+    assert!(
+        app.session().autosave_in_flight(),
+        "通常の書き込みはまだ最中"
+    );
+    assert!(
+        original.exists(),
+        "再開の前は、元のセッションのフォルダが残っている"
+    );
+    assert_eq!(app.session().autosave_attempts(), 1);
+    // 通常の書き込みを再開させ、アプリの描画ループと同じに、終わるまで poll する
+    write_stop.release();
+    app.poll_until("通常の書き込みが終わらない", |session| {
+        !session.autosave_in_flight()
+    });
+    assert_eq!(
+        app.session().autosave_attempts(),
+        1,
+        "強制の自動保存は始めない"
+    );
+    // 2 段目
+    app.session().shutdown_autosave();
+
+    assert_eq!(app.session().autosave_attempts(), 1);
+    assert!(!own.exists(), "このセッションのフォルダは消える");
+    assert_eq!(
+        snapshot(&original),
+        before,
+        "元のフォルダのファイルは起動前と同じ"
+    );
+    assert!(lock_is_free(&original.join("session.lock")));
+    assert!(!app.session().recovery_in_progress());
+}
+
+#[test]
+fn begin_shutdown_stops_the_normal_autosave_from_starting() {
+    let mut rig = AutosaveRig::new();
+    rig.rig.add_track(&[0.25; 4]);
+    rig.set_volume(-3.0);
+
+    rig.rig.session.begin_shutdown_autosave();
+    rig.tick_without_waiting(s(60));
+
+    assert_eq!(rig.rig.session.autosave_attempts(), 0);
+    assert!(!rig.rig.session.autosave_in_flight());
+    assert_eq!(rig.count(), 0);
+}
+
+#[test]
+fn a_normal_autosave_starts_at_60_seconds_without_begin_shutdown() {
+    let mut rig = AutosaveRig::new();
+    rig.rig.add_track(&[0.25; 4]);
+    rig.set_volume(-3.0);
+
+    rig.tick_at(s(60));
+
+    assert_eq!(rig.rig.session.autosave_attempts(), 1);
+    assert_eq!(rig.count(), 1);
+}
+
+// ---- A46、終了の途中の扱い ----
+
+#[test]
+fn a46_closing_during_the_open_job_keeps_the_original_and_closes_the_locks() {
+    let base = TempDir::new("a46");
+    let root = base.path().join("autosave");
+    let mut writer = Writer::new();
+    let older = writer.leftover(&root, "1000-42", 1000, None);
+    let newer = writer.leftover(&root, "2000-42", 2000, None);
+    let before_older = snapshot(&older);
+    let before_newer = snapshot(&newer);
+    let fs = ScriptFs::new();
+    let stopped = fs.stop(FsOp::OpenRead, "sine.wav");
+    let mut app = App::start_with(
+        base,
+        vec![writer],
+        ScriptAutosaveFs::new(),
+        RigOptions {
+            fs: Some(fs.clone()),
+            ..RigOptions::default()
+        },
+    );
+    let first = app.leftover(0);
+    assert_eq!(first, leftover_of(&newer, 2000, None));
+    let own = app.rig.folder();
+
+    let job = app.recover(&first);
+    stopped.wait_arrived();
+    // ウィンドウを閉じる操作: ジョブを止めて終わるのを待ち、終了処理をする
+    app.session().cancel_job(job);
+    stopped.release();
+    app.session().cancel_all_and_wait();
+    app.session().shutdown_autosave();
+
+    assert_eq!(
+        snapshot(&newer),
+        before_newer,
+        "復旧中のフォルダは残り、変わらない"
+    );
+    assert_eq!(
+        snapshot(&older),
+        before_older,
+        "まだ提案していないフォルダも残る"
+    );
+    assert!(lock_is_free(&newer.join("session.lock")));
+    assert!(lock_is_free(&older.join("session.lock")));
+    assert!(!own.exists(), "このセッションのフォルダは残っていない");
+    assert!(!app.session().recovery_in_progress());
+}
+
+#[test]
+fn closing_while_a_proposal_is_shown_keeps_every_folder_and_closes_the_locks() {
+    let (base, writer, older, newer) = two_leftovers();
+    let before_older = snapshot(&older);
+    let before_newer = snapshot(&newer);
+    let mut app = App::start(base, vec![writer]);
+    let own = app.rig.folder();
+
+    app.session().shutdown_autosave();
+
+    assert_eq!(snapshot(&older), before_older);
+    assert_eq!(snapshot(&newer), before_newer);
+    assert!(lock_is_free(&older.join("session.lock")));
+    assert!(lock_is_free(&newer.join("session.lock")));
+    assert!(!own.exists());
+}
+
+/// 強制の自動保存の書き込みが止まっている状態 (書き込みの最中) まで進める。
+fn forced_write_in_flight(
+    fail_the_write: bool,
+) -> (
+    App,
+    PathBuf,
+    BTreeMap<String, Vec<u8>>,
+    Arc<crate::test_support::StopHandle>,
+) {
+    let (base, writer, original, _song) = a8_setup();
+    let before = snapshot(&original);
+    let fs = ScriptAutosaveFs::new();
+    let stopped = fs.stop(Op::WriteFile, "history.bin.tmp");
+    if fail_the_write {
+        fs.fail(Op::WriteFile, "history.bin.tmp");
+    }
+    let mut app = App::start_with(base, vec![writer], fs, RigOptions::default());
+    let leftover = app.only();
+    app.recover(&leftover);
+    app.poll_until("強制の自動保存が始まらない", |session| {
+        session.autosave_in_flight()
+    });
+    stopped.wait_arrived();
+    (app, original, before, stopped)
+}
+
+#[test]
+fn closing_during_the_forced_write_removes_the_original_when_it_succeeds() {
+    let (mut app, original, _before, stopped) = forced_write_in_flight(false);
+    let own = app.rig.folder();
+
+    app.session().cancel_all_and_wait();
+    app.session().begin_shutdown_autosave();
+    assert!(app.session().autosave_in_flight());
+    assert!(
+        original.exists(),
+        "書き込みが終わるまで、元のフォルダは残っている"
+    );
+    stopped.release();
+    app.poll_until("強制の書き込みが終わらない", |session| {
+        !session.autosave_in_flight()
+    });
+    app.session().shutdown_autosave();
+
+    assert_eq!(app.session().autosave_attempts(), 1);
+    assert!(!original.exists(), "成功していれば元のフォルダを消す");
+    assert!(!own.exists());
+}
+
+#[test]
+fn closing_during_the_forced_write_keeps_the_original_when_it_fails() {
+    let (mut app, original, before, stopped) = forced_write_in_flight(true);
+    let own = app.rig.folder();
+
+    app.session().cancel_all_and_wait();
+    app.session().begin_shutdown_autosave();
+    stopped.release();
+    app.poll_until("強制の書き込みが終わらない", |session| {
+        !session.autosave_in_flight()
+    });
+    app.session().shutdown_autosave();
+
+    assert_eq!(app.session().autosave_attempts(), 1);
+    assert_eq!(snapshot(&original), before, "失敗していれば残す");
+    assert!(lock_is_free(&original.join("session.lock")));
+    assert!(!own.exists());
+}
+
+#[test]
+fn shutdown_alone_still_waits_for_the_forced_write_and_removes_the_original() {
+    let (mut app, original, _before, stopped) = forced_write_in_flight(false);
+    let own = app.rig.folder();
+
+    let still_there = std::thread::scope(|scope| {
+        let waiter = scope.spawn(|| {
+            let still_there = original.exists();
+            stopped.release();
+            still_there
+        });
+        app.session().cancel_all_and_wait();
+        app.session().shutdown_autosave();
+        waiter.join().unwrap()
+    });
+
+    assert!(still_there);
+    assert!(!original.exists());
+    assert!(!own.exists());
+}
+
+// ---- 開くジョブの panic ----
+
+/// 進捗の通知で panic する偽の処理を差し込む口 (開くジョブのワーカーが panic する)。
+fn panicking_hook() -> crate::ObserverHook {
+    struct Boom;
+    impl vox_io::LoadObserver for Boom {
+        fn progress(&self, _stage: vox_io::Stage, _fraction: f64) -> vox_io::Flow {
+            panic!("テストが起こした panic");
+        }
+    }
+    Arc::new(|_id: JobId| Arc::new(Boom) as Arc<dyn vox_io::LoadObserver>)
+}
+
+#[test]
+fn a_panic_in_the_open_job_keeps_the_original_and_is_not_reported_as_broken() {
+    let (base, writer, folder, _song) = a8_setup();
+    let before = snapshot(&folder);
+    let mut app = App::start_with(
+        base,
+        vec![writer],
+        ScriptAutosaveFs::new(),
+        RigOptions {
+            hook: Some(panicking_hook()),
+            ..RigOptions::default()
+        },
+    );
+    let leftover = app.only();
+
+    app.recover(&leftover);
+    let events = app.settle();
+
+    assert_eq!(
+        recovery_events(&events),
+        vec![SessionEvent::ProjectOpenFailed {
+            path: folder.clone(),
+            failure: ProjectOpenFailure::CannotOpen
+        }]
+    );
+    assert_eq!(snapshot(&folder), before, "元のフォルダは残り、変わらない");
+    assert!(lock_is_free(&folder.join("session.lock")));
+    assert_eq!(app.track_count(), 0);
+    assert!(!app.session().recovery_in_progress());
+}
+
+// ---- 自分のフォルダを提案しない ----
+
+/// `session.lock` を、開いたままにしない (作って閉じる) 偽のファイル操作。 自分のフォルダの lock を、検査が
+/// 開けてしまう状態を作る。
+struct ClosedLockFs;
+
+struct NoLock;
+impl vox_io::autosave_files::LockHandle for NoLock {}
+
+impl AutosaveFs for ClosedLockFs {
+    fn create_lock(
+        &self,
+        path: &Path,
+    ) -> std::io::Result<Box<dyn vox_io::autosave_files::LockHandle>> {
+        std::fs::File::create_new(path)?;
+        Ok(Box::new(NoLock))
+    }
+}
+
+#[test]
+fn a7_the_own_session_folder_is_not_scanned_even_when_its_lock_can_be_opened() {
+    let base = TempDir::new("a7-own-open");
+    let root = base.path().join("autosave");
+    let mut autosave = AutosaveSession::start(
+        root.clone(),
+        FakeClock::new(0) as Arc<dyn Clock>,
+        Arc::new(ClosedLockFs) as Arc<dyn AutosaveFs>,
+        PID,
+    );
+    let own = root.join(format!("0-{PID}"));
+    assert!(
+        lock_is_free(&own.join("session.lock")),
+        "前提: lock を開ける"
+    );
+
+    let found = autosave.scan_leftovers();
+
+    assert_eq!(found, Vec::<LeftoverSession>::new());
+    assert!(own.is_dir(), "自分のフォルダは消さない");
+    assert!(own.join("session.lock").is_file());
+}
+
+// ---- A41: 終了の削除の最中に起動した別のアプリ ----
+
+#[test]
+fn a41_another_app_does_not_touch_a_session_folder_that_is_being_deleted() {
+    let fs = ScriptAutosaveFs::new();
+    let mut app1 = AutosaveRigFor::new(Arc::clone(&fs));
+    let folder = app1.rig.folder();
+    let root = app1.rig.root.clone();
+    // `project.json` を消した直後 (`history.bin` を消そうとするところ) で止める
+    let stopped = fs.stop(Op::RemoveFile, "history.bin");
+
+    let (found, lock_was_free, existed) = std::thread::scope(|scope| {
+        let second = scope.spawn(|| {
+            stopped.wait_arrived();
+            let mut next = AutosaveSession::start(
+                root.clone(),
+                FakeClock::new(1000) as Arc<dyn Clock>,
+                Arc::new(RealAutosaveFs) as Arc<dyn AutosaveFs>,
+                PID,
+            );
+            let found = next.scan_leftovers();
+            let lock_was_free = lock_is_free(&folder.join("session.lock"));
+            let existed = folder.exists();
+            stopped.release();
+            (found, lock_was_free, existed)
+        });
+        app1.rig.session().shutdown_autosave();
+        second.join().unwrap()
+    });
+
+    assert_eq!(found, Vec::<LeftoverSession>::new(), "提案は出ない");
+    assert!(!lock_was_free, "アプリ 1 の lock を開けない");
+    assert!(existed, "止めている間、フォルダに触らない");
+    assert!(!folder.exists(), "再開の後、アプリ 1 のフォルダが消える");
+}
+
+/// アプリ 1: 10 秒に音量を変えて 60 秒に自動保存した状態。
+struct AutosaveRigFor {
+    rig: AutosaveRig,
+}
+
+impl AutosaveRigFor {
+    fn new(fs: Arc<ScriptAutosaveFs>) -> AutosaveRigFor {
+        let mut rig = AutosaveRig::with_fs(fs);
+        rig.rig.add_track(&[0.25; 4]);
+        rig.set_volume(-3.0);
+        rig.tick_at(s(60));
+        assert_eq!(rig.count(), 1);
+        AutosaveRigFor { rig }
+    }
+}
+
+// ---- 残ったセッションを復旧した後の内容 ----
+
+#[test]
+fn the_recovered_autosave_is_readable_as_a_project_in_the_f006_format() {
+    let (base, writer, _folder, _song) = a8_setup();
+    let mut app = App::start(base, vec![writer]);
+    let leftover = app.only();
+    app.recover(&leftover);
+    app.settle();
+
+    let opened = read_project(&app.rig.folder(), &RealFileOps, &Migrations::default()).unwrap();
+
+    assert_eq!(opened.project.document.tracks().len(), 2);
+    assert_eq!(opened.history.expect("編集履歴を読める").versions.len(), 5);
+}

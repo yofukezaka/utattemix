@@ -34,14 +34,14 @@ fn path_matches(path: &Path, pattern: &str) -> bool {
 }
 
 /// 最初の 1 回だけ、テストが再開させるまで止まる。
-struct StopSignal {
+pub(crate) struct StopSignal {
     arrived: Sender<()>,
     gate: Arc<Gate>,
     fired: AtomicBool,
 }
 
 impl StopSignal {
-    fn new() -> (Arc<StopSignal>, Arc<StopHandle>) {
+    pub(crate) fn new() -> (Arc<StopSignal>, Arc<StopHandle>) {
         let (arrived_tx, arrived_rx) = bounded(1);
         let gate = Gate::new();
         let handle = Arc::new(StopHandle::new(arrived_rx, Arc::clone(&gate)));
@@ -53,7 +53,7 @@ impl StopSignal {
         (signal, handle)
     }
 
-    fn fire(&self) {
+    pub(crate) fn fire(&self) {
         if !self.fired.swap(true, Ordering::SeqCst) {
             let _ = self.arrived.send(());
             self.gate.wait_open();

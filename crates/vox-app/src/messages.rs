@@ -3,8 +3,8 @@
 use std::path::Path;
 
 use vox_core::{
-    BufferChoice, BufferOption, DeviceChoice, DeviceOption, LoadError, MissingKind, Notice,
-    ProjectOpenFailure, RateChoice, RateFallback, RateOption, SaveError,
+    AutosaveStatus, BufferChoice, BufferOption, DeviceChoice, DeviceOption, LoadError, MissingKind,
+    Notice, ProjectOpenFailure, RateChoice, RateFallback, RateOption, SaveError, format_saved_at,
 };
 
 /// トラックを選んでいないときの、インスペクターの文。
@@ -154,6 +154,10 @@ pub fn open_failure_message(path: &Path, failure: &ProjectOpenFailure) -> String
             "「{}」は新しいバージョンの Utattemix で保存されたため開けません。Utattemix を更新してください。",
             path.display()
         ),
+        // 復旧するセッションの `project.json` を読めない: f006 の「開けない」の文は出さず、この文だけを出す
+        ProjectOpenFailure::RecoveryBroken => {
+            "自動保存した作業を復旧できませんでした。自動保存のデータが壊れています。".to_string()
+        }
     }
 }
 
@@ -182,6 +186,41 @@ pub fn missing_lane_text(missing: &MissingKind) -> String {
     }
 }
 
+/// ステータス表示に出す、自動保存の失敗の文。 失敗していなければ `None`。 `dir` は自動保存のフォルダ。
+pub fn autosave_status_message(status: &AutosaveStatus) -> Option<String> {
+    match status {
+        AutosaveStatus::Ok => None,
+        AutosaveStatus::WriteFailed { dir } => Some(format!(
+            "自動保存に失敗しました。ディスクの空き容量と、フォルダ「{}」に書き込めるかを確かめてください。編集は続けられます。",
+            dir.display()
+        )),
+        AutosaveStatus::PrepareFailed { dir } => Some(format!(
+            "自動保存の準備ができませんでした。フォルダ「{}」に書き込めるかを確かめてください。編集は続けられますが、異常終了したときに作業を復旧できません。",
+            dir.display()
+        )),
+    }
+}
+
+/// 復旧の提案のダイアログの 1 行目。
+pub const RECOVERY_QUESTION: &str =
+    "前回、Utattemix が正常に終了しなかったため、自動保存した作業が残っています。復旧しますか?";
+
+/// 復旧の提案のダイアログの 2 行目。 `saved_at` (Unix 秒) を、時差 `offset_seconds` のローカル時刻にする。
+pub fn recovery_saved_at_line(saved_at: i64, offset_seconds: i32) -> String {
+    format!(
+        "自動保存した日時: {}",
+        format_saved_at(saved_at, offset_seconds)
+    )
+}
+
+/// 復旧の提案のダイアログの 3 行目。 `project_path` は元のプロジェクト (一度も保存していなければ `None`)。
+pub fn recovery_project_line(project_path: Option<&Path>) -> String {
+    match project_path {
+        Some(path) => format!("元のプロジェクト: {}", path.display()),
+        None => "元のプロジェクト: 無題".to_string(),
+    }
+}
+
 /// ステータス表示の、プロジェクトの名前の行。 `name` は保存したプロジェクトのフォルダ名 (一度も保存していなければ `無題`)。
 pub fn project_line(name: &str, dirty: bool) -> String {
     if dirty {
@@ -202,6 +241,66 @@ mod tests {
 
     fn message_for(err: LoadError) -> String {
         load_error_message(&err)
+    }
+
+    #[test]
+    fn a12_recovery_broken_is_the_corrupt_autosave_sentence_only() {
+        // 復旧するセッションの `project.json` を読めないときは、f006 の「開けない」の文を出さず、この文だけを出す
+        assert_eq!(
+            open_failure_message(
+                Path::new(r"C:\L\Utattemix\autosave\1000-42"),
+                &ProjectOpenFailure::RecoveryBroken
+            ),
+            "自動保存した作業を復旧できませんでした。自動保存のデータが壊れています。"
+        );
+    }
+
+    // ---- 自動保存の文 (feature doc f007: `### エラーの文`、A11、A14、A25) ----
+
+    #[test]
+    fn a11_a_write_failure_names_the_autosave_folder() {
+        assert_eq!(
+            autosave_status_message(&AutosaveStatus::WriteFailed {
+                dir: PathBuf::from(r"C:\t\autosave")
+            }),
+            Some("自動保存に失敗しました。ディスクの空き容量と、フォルダ「C:\\t\\autosave」に書き込めるかを確かめてください。編集は続けられます。".to_string())
+        );
+    }
+
+    #[test]
+    fn a14_a_prepare_failure_names_the_autosave_folder() {
+        assert_eq!(
+            autosave_status_message(&AutosaveStatus::PrepareFailed {
+                dir: PathBuf::from(r"C:\t\autosave")
+            }),
+            Some("自動保存の準備ができませんでした。フォルダ「C:\\t\\autosave」に書き込めるかを確かめてください。編集は続けられますが、異常終了したときに作業を復旧できません。".to_string())
+        );
+    }
+
+    #[test]
+    fn a11_a_healthy_autosave_has_no_sentence() {
+        assert_eq!(autosave_status_message(&AutosaveStatus::Ok), None);
+    }
+
+    #[test]
+    fn a25_the_proposal_lines_use_the_given_offset_and_the_project_path() {
+        assert_eq!(
+            RECOVERY_QUESTION,
+            "前回、Utattemix が正常に終了しなかったため、自動保存した作業が残っています。復旧しますか?"
+        );
+        assert_eq!(
+            recovery_saved_at_line(1_767_225_600, 32400),
+            "自動保存した日時: 2026-01-01 09:00:00"
+        );
+        assert_eq!(
+            recovery_saved_at_line(1_767_225_600, 0),
+            "自動保存した日時: 2026-01-01 00:00:00"
+        );
+        assert_eq!(
+            recovery_project_line(Some(Path::new(r"C:\t\song.voxproj"))),
+            "元のプロジェクト: C:\\t\\song.voxproj"
+        );
+        assert_eq!(recovery_project_line(None), "元のプロジェクト: 無題");
     }
 
     #[test]
