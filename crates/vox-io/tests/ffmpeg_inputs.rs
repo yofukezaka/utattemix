@@ -12,7 +12,10 @@ use std::io::{self, Cursor};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use vox_io::{AudioFormat, DecodeError, DecodeSink, Decoder, DefaultDecoder, SinkError};
+use vox_io::{
+    AudioFormat, DecodeError, DecodeSink, Decoder, DefaultDecoder, LoadError, SinkError,
+    check_format,
+};
 
 /// テストごとの一時フォルダ。 `Drop` で中身ごと消す。
 struct TempDir(PathBuf);
@@ -308,6 +311,111 @@ fn x5_ogg_flac_is_unsupported_before_format() {
     );
     assert_eq!(sink.format_calls, 0, "format を呼ばない");
     assert!(sink.samples.is_empty());
+}
+
+/// `format` で `check_format` を呼ぶ受け手 (読み込みの処理と同じ使い方)。
+struct CheckingSink;
+
+impl DecodeSink for CheckingSink {
+    fn format(&mut self, f: AudioFormat) -> Result<(), SinkError> {
+        check_format("n5.ogg", &f)?;
+        Ok(())
+    }
+
+    fn samples(&mut self, _interleaved: &[f32], _bytes_read: u64) -> Result<(), SinkError> {
+        Ok(())
+    }
+}
+
+fn decode_with_check(path: &Path) -> Result<AudioFormat, DecodeError> {
+    let mut file = File::open(path).expect("ファイルを開ける");
+    let len = file.metadata().expect("長さを読める").len();
+    DefaultDecoder.decode(&mut file, len, &mut CheckingSink)
+}
+
+/// 3 チャンネルの WAV のバイト列 (16 bit、44100 Hz、1 秒、チャンネルごとに別の周波数)。
+fn three_channel_wav() -> Vec<u8> {
+    let frames = 44100u32;
+    let data_len = frames * 3 * 2;
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+    bytes.extend_from_slice(b"WAVE");
+    bytes.extend_from_slice(b"fmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    bytes.extend_from_slice(&3u16.to_le_bytes()); // チャンネル数
+    bytes.extend_from_slice(&44100u32.to_le_bytes());
+    bytes.extend_from_slice(&(44100u32 * 6).to_le_bytes());
+    bytes.extend_from_slice(&6u16.to_le_bytes()); // ブロックサイズ
+    bytes.extend_from_slice(&16u16.to_le_bytes()); // ビット数
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data_len.to_le_bytes());
+    for n in 0..frames {
+        for frequency in [440.0f64, 660.0, 880.0] {
+            let phase = 2.0 * std::f64::consts::PI * frequency * f64::from(n) / 44100.0;
+            let sample = (0.3 * 32768.0 * phase.sin()).round() as i16;
+            bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+    }
+    bytes
+}
+
+/// N5: 3 チャンネルの Ogg Vorbis は、そのままなら `UnsupportedChannels`、途中のページの本体を 1 バイト壊すと
+/// `Corrupt` (読み込みでは `DecodeFailed`)。 ページの CRC が合わなくなるため、チャンネル数の確かめより前に決まる。
+#[test]
+#[ignore = "ffmpeg が必要"]
+fn n5_three_channel_vorbis_with_a_corrupt_page() {
+    let dir = TempDir::new("n5");
+    let wav = dir.path("in.wav");
+    fs::write(&wav, three_channel_wav()).expect("書ける");
+    let ogg = dir.path("three.ogg");
+    ffmpeg_convert(&wav, &ogg, &["-c:a", "libvorbis"]);
+
+    // そのままのもの
+    let result = decode_with_check(&ogg);
+    assert!(
+        matches!(
+            result,
+            Err(DecodeError::Sink(SinkError::Load(
+                LoadError::UnsupportedChannels { channels: 3, .. }
+            )))
+        ),
+        "{result:?}"
+    );
+
+    // ヘッダーのページ (先頭の 2 ページ) より後の、途中のページの本体の 1 バイトを XOR 0x01 する。
+    // ページは先頭から ヘッダー 27 バイト + segment table + 本体 の長さで順にたどる
+    let mut bytes = fs::read(&ogg).expect("読める");
+    let mut pages: Vec<(usize, usize)> = Vec::new(); // (本体の始まり, 本体の長さ)
+    let mut pos = 0;
+    while pos + 27 <= bytes.len() && &bytes[pos..pos + 4] == b"OggS" {
+        let segment_count = usize::from(bytes[pos + 26]);
+        let table_end = pos + 27 + segment_count;
+        let body_len: usize = bytes[pos + 27..table_end]
+            .iter()
+            .map(|&b| usize::from(b))
+            .sum();
+        pages.push((table_end, body_len));
+        pos = table_end + body_len;
+    }
+    assert_eq!(pos, bytes.len(), "全体がページの列である");
+    assert!(pages.len() >= 3, "ページが 3 つ以上ある: {}", pages.len());
+    // 添字 max(2, 半分) のページから後ろで、本体が空でない最初のページ。 なければ添字 2 から
+    let start_index = (pages.len() / 2).max(2).min(pages.len() - 1);
+    let (body_start, body_len) = pages[start_index..]
+        .iter()
+        .chain(pages[2..start_index].iter())
+        .copied()
+        .find(|&(_, body_len)| body_len > 0)
+        .expect("本体のあるページがある");
+    assert!(body_start + body_len <= bytes.len());
+    bytes[body_start] ^= 0x01;
+    let broken = dir.path("three-broken.ogg");
+    fs::write(&broken, &bytes).expect("書ける");
+
+    let result = decode_with_check(&broken);
+    assert!(matches!(result, Err(DecodeError::Corrupt)), "{result:?}");
 }
 
 /// WAV でも既知の形式でもない 9 バイトは、サンプルをデコードせず `Unsupported` を返す。

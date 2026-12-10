@@ -6,16 +6,25 @@ mod decode;
 #[cfg(test)]
 mod decode_tests;
 mod error;
+#[cfg(test)]
+mod flac_ogg_tests;
 mod fs_ops;
 mod load;
 #[cfg(test)]
 mod load_tests;
+mod ogg_scan;
+#[cfg(test)]
+mod ogg_scan_tests;
 mod progress;
 pub mod project;
 mod project_format;
 #[cfg(test)]
 mod project_tests;
 mod symphonia_decoder;
+#[cfg(test)]
+mod test_flac;
+#[cfg(test)]
+mod test_ogg;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]

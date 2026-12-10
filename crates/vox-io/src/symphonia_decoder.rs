@@ -14,12 +14,13 @@ use symphonia::core::codecs::audio::{AudioCodecId, AudioDecoderOptions};
 use symphonia::core::errors::Error;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::well_known::{FORMAT_ID_FLAC, FORMAT_ID_MP3, FORMAT_ID_OGG};
-use symphonia::core::formats::{FormatId, FormatOptions, TrackType};
+use symphonia::core::formats::{FormatId, FormatOptions, FormatReader, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 
 use crate::decode::{AudioFormat, DecodeSink, ReadSeek};
 use crate::error::DecodeError;
+use crate::ogg_scan::{OggVerdict, scan_ogg_pages};
 
 /// 読み取りの状態。 `Source` と呼び出し側で共有する。
 #[derive(Default)]
@@ -123,15 +124,63 @@ fn map_decode_error(state: &SharedState) -> DecodeError {
     }
 }
 
-/// 先頭に置いた `src` からデコードする。 WAV 以外 (FLAC・MP3・OGG Vorbis) のための入口。
+/// FLAC のデコードの途中と終わりの判定。 パケットの時刻の連続性と、デコードした総フレーム数を確かめる。
 ///
-/// 対応しない形式、対応しないコーデック、チャンネル数 0 は、`sink.format` を呼ぶ前に `Unsupported` を返す。
-pub(crate) fn decode_symphonia(
-    src: &mut dyn ReadSeek,
+/// 欠けたフレームは時刻の飛びとして、末尾の切れは総フレーム数の不足として見える。
+/// STREAMINFO の総サンプル数が 0 (`Track::num_frames` が `None`) のときは総フレーム数を比べない。
+/// 使った API の確認先は `docs/superpowers/specs/2026-12-10-f011-corrupt-flac-ogg-detection.md` の
+/// `### symphonia の挙動の確認` にある。
+struct FlacCheck {
+    /// STREAMINFO の総サンプル数。
+    expected_frames: Option<u64>,
+    /// 次のパケットの始まりの時刻。 先頭のパケットは 0 から始まることを確かめる。
+    next_pts: i64,
+    /// デコードした総フレーム数。
+    decoded_frames: u64,
+}
+
+impl FlacCheck {
+    fn new(expected_frames: Option<u64>) -> FlacCheck {
+        FlacCheck {
+            expected_frames,
+            next_pts: 0,
+            decoded_frames: 0,
+        }
+    }
+
+    /// パケットの始まりが、前のパケットの終わり (先頭は 0) と一致することを確かめる。
+    fn check_packet(&mut self, pts: i64, dur: u64) -> Result<(), DecodeError> {
+        if pts != self.next_pts {
+            return Err(DecodeError::Corrupt);
+        }
+        self.next_pts = i64::try_from(dur)
+            .ok()
+            .and_then(|dur| pts.checked_add(dur))
+            .ok_or(DecodeError::Corrupt)?;
+        Ok(())
+    }
+
+    /// デコードしたサンプル数 (全チャンネルの合計) をフレーム数にして足す。
+    fn add_decoded(&mut self, interleaved_samples: usize, channels: usize) {
+        self.decoded_frames += (interleaved_samples / channels) as u64;
+    }
+
+    /// パケットを返し終えた後に、総フレーム数がヘッダーと一致することを確かめる。
+    fn finish(&self) -> Result<(), DecodeError> {
+        match self.expected_frames {
+            Some(expected) if expected != self.decoded_frames => Err(DecodeError::Corrupt),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// `start` から形式を判定する (probe)。 読み取りの状態は新しく作って返す。
+/// 失敗しても `src` の借用は返ってくる (symphonia が入力を手放すため)。
+fn open_format<'a>(
+    src: &'a mut dyn ReadSeek,
     len: u64,
-    sink: &mut dyn DecodeSink,
-) -> Result<AudioFormat, DecodeError> {
-    let start = src.stream_position()?;
+    start: u64,
+) -> (Result<Box<dyn FormatReader + 'a>, Error>, Arc<SharedState>) {
     let state = Arc::new(SharedState::default());
     state.position.store(start, Ordering::Relaxed);
     let source = Source {
@@ -143,20 +192,73 @@ pub(crate) fn decode_symphonia(
 
     // 拡張子のヒントは与えない。 内容で判定する
     let hint = Hint::new();
-    let mut format = symphonia::default::get_probe()
-        .probe(
-            &hint,
-            stream,
-            FormatOptions::default(),
-            MetadataOptions::default(),
-        )
-        .map_err(|e| map_probe_error(&e, &state))?;
+    let probed = symphonia::default::get_probe().probe(
+        &hint,
+        stream,
+        FormatOptions::default(),
+        MetadataOptions::default(),
+    );
+    (probed, state)
+}
+
+/// 位置 0 から Ogg のページを走査する。 読み取りのエラーは `DecodeError::Io`。
+/// 走査は進捗に数えず、キャンセルも確かめない。 走査の後の読み位置は呼び出し側が戻す。
+fn scan_verdict(src: &mut dyn ReadSeek) -> Result<OggVerdict, DecodeError> {
+    src.seek(SeekFrom::Start(0))?;
+    Ok(scan_ogg_pages(src)?)
+}
+
+/// 先頭に置いた `src` からデコードする。 WAV 以外 (FLAC・MP3・OGG Vorbis) のための入口。
+///
+/// probe がコンテナを Ogg と判定したときと、probe が失敗したときは、デコードの前に Ogg のページを走査する。
+/// 壊れていれば `Corrupt` を返す (コンテナとコーデックの組の確かめと `sink.format` より前)。
+/// probe が Ogg 以外 (FLAC・MP3) と判定したときは走査しない。
+/// 対応しない形式、対応しないコーデック、チャンネル数 0 は、`sink.format` を呼ぶ前に `Unsupported` を返す。
+pub(crate) fn decode_symphonia(
+    src: &mut dyn ReadSeek,
+    len: u64,
+    sink: &mut dyn DecodeSink,
+) -> Result<AudioFormat, DecodeError> {
+    let start = src.stream_position()?;
+    let (probed, mut state) = open_format(&mut *src, len, start);
+    // 入力を走査に使う経路では、その前に `format` を `drop` して借用を手放す
+    let probe_error = probed.as_ref().err().map(|e| map_probe_error(e, &state));
+    let format = probed.ok();
+    let is_ogg = format
+        .as_ref()
+        .is_some_and(|f| f.format_info().format == FORMAT_ID_OGG);
+    if let Some(mapped) = probe_error {
+        // probe の失敗。 読み取りのエラーはそのまま返し、ほかは走査で壊れていれば `Corrupt` にする
+        drop(format);
+        if matches!(mapped, DecodeError::Io(_)) {
+            return Err(mapped);
+        }
+        return match scan_verdict(src)? {
+            OggVerdict::Corrupt => Err(DecodeError::Corrupt),
+            OggVerdict::Intact => Err(mapped),
+        };
+    }
+    let mut format = if is_ogg {
+        // 走査のために入力の借用を手放し、壊れていなければ新しい読み取りの状態で probe をやり直す
+        drop(format);
+        if scan_verdict(src)? == OggVerdict::Corrupt {
+            return Err(DecodeError::Corrupt);
+        }
+        src.seek(SeekFrom::Start(start))?;
+        let (reprobed, new_state) = open_format(&mut *src, len, start);
+        state = new_state;
+        reprobed.map_err(|e| map_probe_error(&e, &state))?
+    } else {
+        // probe が成功していれば `format` は `Some`。 `None` は上の `probe_error` で返し済み
+        format.ok_or(DecodeError::Unsupported)?
+    };
 
     let container = format.format_info().format;
     let track = format
         .default_track(TrackType::Audio)
         .ok_or(DecodeError::Unsupported)?;
     let track_id = track.id;
+    let expected_frames = track.num_frames;
     let params = track
         .codec_params
         .as_ref()
@@ -189,6 +291,8 @@ pub(crate) fn decode_symphonia(
 
     sink.format(audio_format)?;
 
+    // FLAC のときだけ、時刻の連続性と総フレーム数を確かめる
+    let mut flac_check = (container == FORMAT_ID_FLAC).then(|| FlacCheck::new(expected_frames));
     let mut interleaved: Vec<f32> = Vec::new();
     let mut reported: u64 = 0;
     loop {
@@ -200,6 +304,9 @@ pub(crate) fn decode_symphonia(
         if packet.track_id != track_id {
             continue;
         }
+        if let Some(check) = flac_check.as_mut() {
+            check.check_packet(packet.pts.get(), packet.dur.get())?;
+        }
         let decoded = decoder
             .decode(&packet)
             .map_err(|_| map_decode_error(&state))?;
@@ -210,6 +317,9 @@ pub(crate) fn decode_symphonia(
             return Err(DecodeError::Corrupt);
         }
         let sample_count = decoded.samples_interleaved();
+        if let Some(check) = flac_check.as_mut() {
+            check.add_decoded(sample_count, channel_count);
+        }
         if sample_count == 0 {
             continue;
         }
@@ -218,6 +328,9 @@ pub(crate) fn decode_symphonia(
         // 元ファイルの読み取り位置。 減らさず、ファイルの長さを超えない
         reported = reported.max(state.position.load(Ordering::Relaxed).min(len));
         sink.samples(&interleaved, reported)?;
+    }
+    if let Some(check) = &flac_check {
+        check.finish()?;
     }
     Ok(audio_format)
 }

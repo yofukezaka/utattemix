@@ -21,6 +21,10 @@ use crate::load::{
     load_source, load_source_expecting,
 };
 use crate::progress::{Flow, LoadObserver, Stage};
+use crate::test_flac::{FlacSpec, build_flac, corrupt_frame};
+use crate::test_ogg::{
+    byte_between_pages_stream, leading_bytes_and_missing_page, skipped_sequence_stream,
+};
 use crate::test_support::{L14_BYTES, TempDir};
 use crate::test_wav::{fmt_plain, le_f32, le_i16, le_i32, riff, wav};
 
@@ -1769,4 +1773,75 @@ fn expecting_the_same_hash_loads_like_load_source() {
     assert!(loaded.decoded);
     assert_eq!(decoder.count(), 1);
     assert_eq!(fx.pcm_files(), vec![format!("{}.pcm", blake3_hex(&l1))]);
+}
+
+#[test]
+fn f2_corrupt_flac_load_leaves_no_cache_files() {
+    let fx = Fixture::new("f2-corrupt-flac");
+    let built = build_flac(
+        &FlacSpec {
+            channels: 1,
+            block_size: 16,
+            frames: 4,
+            total_samples_in_header: 64,
+        },
+        &[],
+    );
+    let mut bytes = built.bytes.clone();
+    corrupt_frame(&mut bytes, &built, 1);
+    let path = fx.write("broken.flac", &bytes);
+
+    let result = load(&fx, &path, &real_env());
+
+    assert_eq!(error_of(&result), Some(&decode_failed("broken.flac")));
+    let files = fx.pcm_files();
+    assert!(
+        !files
+            .iter()
+            .any(|n| n.ends_with(".pcm") || n.ends_with(".pcm.tmp")),
+        "{files:?}"
+    );
+}
+
+/// `bytes` を `file_name` で書いて読み込み、`DecodeFailed` になり、`.pcm` と `.pcm.tmp` が残らないことを確かめる。
+fn assert_corrupt_ogg_load_fails_cleanly(fixture_name: &str, file_name: &str, bytes: &[u8]) {
+    let fx = Fixture::new(fixture_name);
+    let path = fx.write(file_name, bytes);
+
+    let result = load(&fx, &path, &real_env());
+
+    assert_eq!(error_of(&result), Some(&decode_failed(file_name)));
+    let files = fx.pcm_files();
+    assert!(
+        !files
+            .iter()
+            .any(|n| n.ends_with(".pcm") || n.ends_with(".pcm.tmp")),
+        "{files:?}"
+    );
+}
+
+#[test]
+fn w1_corrupt_ogg_load_leaves_no_cache_files() {
+    // O3: 2 つ目と 3 つ目のページの間で sequence を飛ばした Ogg
+    assert_corrupt_ogg_load_fails_cleanly(
+        "w1-skipped-sequence",
+        "broken.ogg",
+        &skipped_sequence_stream(),
+    );
+    // O7: 1 つ目と 2 つ目のページの間に 1 バイトある Ogg
+    assert_corrupt_ogg_load_fails_cleanly(
+        "w1-byte-between-pages",
+        "broken.ogg",
+        &byte_between_pages_stream(),
+    );
+}
+
+#[test]
+fn w4_leading_bytes_and_missing_page_load_is_decode_failed() {
+    // O11: 先頭の 5 バイトの後に、4 ページのうち 2 つ目を欠いた列
+    assert_corrupt_ogg_load_fails_cleanly(
+        "w4-leading-bytes-ogg",
+        "leading.ogg",
+        &leading_bytes_and_missing_page(),
+    );
 }
