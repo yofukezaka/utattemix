@@ -79,7 +79,7 @@ vox-model に次の型を作り、vox-core が vox-app 向けに再公開する 
 | T2 | `SourceFrame` と `TrackFrame` の間に `From`・`Into` の実装がなく、2 つの間の変換を持つのは `TrackTimebase` だけである | なし | 5 |
 | T3 | `TrackTimebase` の秒からフレームへの変換が、ちょうど半分 (正と負) を 0 から遠い方に、半分より小さい端数を近い方に丸める (例: 1 Hz の時間軸で 2.5 秒・2.4999… 秒・-2.5 秒) | 端数がちょうど半分と、その前後 | 5 |
 | T4 | 開始位置補正が正・0・負の `TrackTimebase` で、元音源時刻から出力時刻、出力時刻から元音源時刻への変換が往復し、出力時刻が補正の手前 (元音源時刻が 0 より前) になる値は「音源の外」になる | 元音源時刻 0 に当たる出力時刻と、その 1 つ前 | 5 |
-| T5 | `crates/` の中に `ClipRange` の名前が残っておらず、vox-render のセグメントの範囲とキャッシュキーが `SourceRange` である。 vox-render の RD1〜RD3 と T1〜T5 のテストが期待値を変えずに成功する | なし | 14 |
+| T5 | `crates/` の中に `ClipRange` の名前が残っておらず、vox-render のセグメントの範囲とキャッシュキーが `SourceRange` である。 vox-render の f004 の RD1〜RD3 と f010 の T1〜T5 のテストが期待値を変えずに成功する | なし | 14 |
 | T6 | `Track` の `offset` が `FrameOffset`、`fade_in`・`fade_out` が `FrameCount` であり、`Command::SetOffset` の引数が `FrameOffset` である。 f005 の範囲の端にするテスト (負のフェード、フレーム数を超えるフェード、±3600 秒を超える開始位置補正) が期待値を変えずに成功する | 範囲の端の内側と外側 (f005 の検証項目のとおり) | 1、14 |
 | T7 | vox-core の公開 API のうち、`### 載せ替える規則` のトラックをまたぐ時刻に当たるものが `Seconds` を受け渡し、素の `f64` の秒を受け渡すものが残っていない (例外は `playhead_frames` と `output_rate`) | なし | 14 |
 | T8 | 本 feature の前と後で、同じドキュメントを保存した `project.json` と `history.bin` のバイト列が一致する (負の開始位置補正とフェードを持つトラックを含む)。 f006 の保存と読み込みの proptest (S3) が成功する | なし | 1 |
