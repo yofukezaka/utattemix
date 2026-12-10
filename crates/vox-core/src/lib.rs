@@ -1,22 +1,48 @@
 //! vox-core: 編集セッション・コマンド処理・Undo/Redo・ジョブ管理・GUI 向け API。
 
+mod audio_settings;
+#[cfg(test)]
+mod audio_settings_tests;
 mod command;
 mod job;
+mod output_worker;
 mod peaks;
 #[cfg(test)]
 mod peaks_tests;
+mod playback;
+#[cfg(test)]
+mod playback_tests;
 mod registry;
 mod session;
 #[cfg(test)]
 mod session_tests;
+mod settings_store;
+#[cfg(test)]
+mod settings_store_tests;
+mod source_adapter;
 #[cfg(test)]
 mod test_support;
 
+pub use audio_settings::{
+    AudioSettings, BUFFER_CHOICES, BufferChoice, BufferOption, DeviceChoice, DeviceOption,
+    RATE_CHOICES, RateChoice, RateFallback, RateOption, ResolvedOutput, buffer_options,
+    cover_vocal_rate, device_options, find_device, missing_device_name, rate_options,
+    resolve_output,
+};
 pub use command::Command;
 pub use job::{JobId, JobStatus};
 pub use peaks::{PeakSource, WaveformPeaks, select_level, visible_range};
+pub use playback::Notice;
 pub use registry::SourceRegistry;
-pub use session::{ObserverHook, Session, SessionConfig, SessionEvent};
+pub use session::{ObserverHook, Session, SessionConfig, SessionEvent, default_settings_dir};
+pub use settings_store::{
+    RealSettingsFs, SETTINGS_FILE_NAME, SettingsFs, SettingsLoad, SettingsWriteError,
+    SettingsWriter, read_settings, write_settings,
+};
+pub use vox_engine::{
+    AudioOutput, DeviceInfo, EngineConfig, FakeOutput, OpenError, OpenFailure, OutputStream,
+    fake_device,
+};
 pub use vox_io::LoadError;
 // `SessionConfig` に差し込む部品の型。 vox-app は vox-io に依存せず、テストの偽の部品を vox-core 経由で作る。
 pub use vox_io::{
@@ -26,3 +52,8 @@ pub use vox_io::{
 pub use vox_model::{
     Document, Source, SourceHash, Track, TrackId, TrackRole, track_name_from_file_name,
 };
+
+// テストでは、確保・解放の検出 (assert_no_alloc) を有効にする。 コールバックの中の確保・解放を数える (RT8、RT11)。
+#[cfg(all(test, debug_assertions))]
+#[global_allocator]
+static ALLOCATOR: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;

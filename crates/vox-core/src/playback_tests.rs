@@ -1,0 +1,1713 @@
+//! 再生の制御のテスト (feature doc f004 の T・D・E・S・RT・RD 系)。 偽のデバイスのコールバックを直接呼んで、
+//! 決まった順に駆動する (時間に頼って待たない)。 「番号付きの信号」は 48000 Hz、モノラル、48000 フレームで、
+//! フレーム i のサンプルが (i + 1) ÷ 65536。
+// 期待値はサンプルの値を正確に書いた小数 (仕様の値そのまま) で、f32 で正確に表せる。
+#![allow(clippy::excessive_precision)]
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use serde_json::json;
+use vox_engine::{DeviceInfo, EngineConfig, EngineError, FakeOutput, fake_device};
+
+use crate::audio_settings::{BufferChoice, DeviceChoice, RateChoice, RateFallback};
+use crate::playback::Notice;
+use crate::session::{Session, SessionEvent};
+use crate::settings_store::SettingsFs;
+use crate::test_support::{
+    FakeSettingsFs, TempDir, config, load_and_wait, settings_dir_beside, wav_f32,
+};
+use crate::{ObserverHook, TrackId, TrackRole};
+
+const SPEAKERS: &str = "Speakers (Test)";
+
+/// 番号付きの信号 (フレーム i が (i + 1) ÷ 65536) の `frames` フレーム。
+fn numbered(frames: usize) -> Vec<f32> {
+    (0..frames).map(|i| (i + 1) as f32 / 65536.0).collect()
+}
+
+/// 偽のデバイス 1 台 (`rates` に対応。 既定のサンプルレートは 48000)。
+fn device(name: &str, is_default: bool, rates: &[u32]) -> DeviceInfo {
+    DeviceInfo {
+        sample_rates: rates.to_vec(),
+        ..fake_device(name, is_default)
+    }
+}
+
+/// 2 チャンネルのコールバックの出力から左を取り出す。
+fn left(out: &[f32]) -> Vec<f32> {
+    out.iter().step_by(2).copied().collect()
+}
+
+struct RigOptions {
+    devices: Vec<DeviceInfo>,
+    settings_json: Option<&'static str>,
+    settings_fs: Option<Arc<dyn SettingsFs>>,
+    engine_config: EngineConfig,
+    open_fails: bool,
+    observer_hook: Option<ObserverHook>,
+}
+
+impl Default for RigOptions {
+    fn default() -> Self {
+        RigOptions {
+            devices: vec![device(SPEAKERS, true, &[44100, 48000])],
+            settings_json: None,
+            settings_fs: None,
+            engine_config: EngineConfig::default(),
+            open_fails: false,
+            observer_hook: None,
+        }
+    }
+}
+
+/// 偽のデバイスと一時フォルダでセッションを作り、テストが読む・待つ操作をまとめた治具。
+///
+/// フィールドは、セッションが一時フォルダより先に捨てられる順に並べる (Windows では、開いているファイルが
+/// あると一時フォルダを消せない)。
+struct Rig {
+    session: Session,
+    fake: FakeOutput,
+    events: Vec<SessionEvent>,
+    files: usize,
+    tmp: TempDir,
+}
+
+impl Drop for Rig {
+    /// 止めたままの開く操作があっても、セッションを捨てるときにワーカーが戻れるようにする。
+    fn drop(&mut self) {
+        self.fake.release_opens();
+    }
+}
+
+impl Rig {
+    fn new() -> Rig {
+        Rig::start(RigOptions::default())
+    }
+
+    fn start(options: RigOptions) -> Rig {
+        let tmp = TempDir::new("playback");
+        let fake = FakeOutput::new(options.devices);
+        fake.set_open_fails(options.open_fails);
+        let mut session_config = config(tmp.cache_dir());
+        session_config.output = Arc::new(fake.clone());
+        session_config.engine_config = options.engine_config;
+        session_config.observer_hook = options.observer_hook;
+        if let Some(fs) = options.settings_fs {
+            session_config.settings_fs = fs;
+        }
+        if let Some(json) = options.settings_json {
+            std::fs::create_dir_all(&session_config.settings_dir).unwrap();
+            std::fs::write(session_config.settings_dir.join("settings.json"), json).unwrap();
+        }
+        let session = Session::new(session_config);
+        let mut rig = Rig {
+            session,
+            fake,
+            events: Vec::new(),
+            files: 0,
+            tmp,
+        };
+        rig.pump();
+        rig
+    }
+
+    fn settings_json_path(&self) -> PathBuf {
+        settings_dir_beside(&self.tmp.cache_dir()).join("settings.json")
+    }
+
+    /// ワーカーの結果と設定の書き込みを待ち、セッションの出来事を集める。
+    ///
+    /// 先に 1 回 `poll` するのは、`poll` が始める開き直し (再生が終端で止まったときなど) も待つため。
+    fn pump(&mut self) {
+        self.events.extend(self.session.poll());
+        self.session.wait_audio_idle();
+        self.events.extend(self.session.poll());
+    }
+
+    /// 32-bit float の WAV を読み込み、トラックを加える。
+    fn load(&mut self, role: TrackRole, rate: u32, samples: &[f32]) -> TrackId {
+        self.files += 1;
+        let path = self
+            .tmp
+            .write(&format!("t{}.wav", self.files), &wav_f32(1, rate, samples));
+        let (_, events) = load_and_wait(&mut self.session, role, &path);
+        let id = events
+            .iter()
+            .find_map(|event| match event {
+                SessionEvent::TrackAdded(id) => Some(*id),
+                _ => None,
+            })
+            .expect("トラックが加わる");
+        self.events.extend(events);
+        self.pump();
+        id
+    }
+
+    fn numbered_track(&mut self, role: TrackRole) -> TrackId {
+        self.load(role, 48000, &numbered(48000))
+    }
+
+    /// コールバックを `frames` フレーム呼び、左を返す。 コールバックの中の確保・解放があれば失敗する。
+    fn read(&self, frames: usize) -> Vec<f32> {
+        let before = assert_no_alloc::violation_count();
+        let out = self.fake.callback(frames).expect("ストリームを開いている");
+        assert_eq!(
+            assert_no_alloc::violation_count(),
+            before,
+            "コールバックが確保・解放した"
+        );
+        left(&out)
+    }
+
+    /// 秒でシークし、コールバックを呼んでエンジンに取り込ませる。
+    fn seek_and_apply(&mut self, seconds: f64) {
+        self.session.seek(seconds);
+        self.fake.callback(0);
+    }
+
+    /// 偽のデバイスのストリームが開くまで待つ (開いた結果を UI が処理する前の状態を作る)。
+    fn wait_until_the_fake_stream_is_open(&self) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !self.fake.is_open() {
+            assert!(Instant::now() < deadline, "ストリームが開かない");
+            std::thread::yield_now();
+        }
+    }
+
+    fn error_sentences(&self) -> Vec<&SessionEvent> {
+        self.events
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    SessionEvent::OutputUnusable { .. } | SessionEvent::NoOutputDevice
+                )
+            })
+            .collect()
+    }
+
+    fn unusable(name: &str) -> SessionEvent {
+        SessionEvent::OutputUnusable {
+            name: name.to_string(),
+        }
+    }
+
+    fn read_json(&self) -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(self.settings_json_path()).unwrap()).unwrap()
+    }
+}
+
+// ---- トランスポート (T) ----
+
+#[test]
+fn t7_seeking_while_playing_continues_from_the_clicked_position() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.session.play();
+    rig.read(1024);
+
+    rig.session.seek(0.5);
+    let after = rig.read(256);
+
+    assert_eq!(after[0], 0.3662261962890625);
+    assert!(rig.session.is_playing());
+}
+
+#[test]
+fn t8_playing_at_the_end_starts_from_zero() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.session.seek(1.0);
+    rig.fake.callback(0);
+    assert_eq!(rig.session.playhead_frames(), 48000);
+
+    rig.session.play();
+    let out = rig.read(4);
+
+    assert_eq!(out[0], 0.0000152587890625);
+    assert!(rig.session.is_playing());
+}
+
+#[test]
+fn t8_playing_one_frame_before_the_end_starts_from_that_frame() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.session.seek(47999.0 / 48000.0);
+    rig.fake.callback(0);
+    assert_eq!(rig.session.playhead_frames(), 47999);
+
+    rig.session.play();
+    let out = rig.read(4);
+
+    assert_eq!(out[0], 0.732421875);
+    assert_eq!(out[1], 0.0);
+}
+
+#[test]
+fn t10_playing_without_tracks_does_not_start() {
+    let mut rig = Rig::new();
+    rig.session.play();
+    rig.pump();
+
+    assert!(!rig.session.is_playing());
+    assert_eq!(rig.session.output_open_attempts(), 1);
+}
+
+#[test]
+fn t12_a_selection_past_the_end_is_cut_at_the_end_without_loop() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.session.set_selection(Some((0.75, 2.0)));
+    rig.session.play();
+
+    let out = rig.read(12256);
+
+    assert_eq!(out[0], 0.5493316650390625);
+    assert_eq!(out[11999], 0.732421875);
+    assert!(out[12000..].iter().all(|sample| *sample == 0.0));
+    assert!(!rig.session.is_playing());
+    assert_eq!(rig.session.playhead_frames(), 36000);
+}
+
+#[test]
+fn t12_a_selection_past_the_end_loops_back_to_its_start() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.session.set_selection(Some((0.75, 2.0)));
+    rig.session.set_loop(true);
+    rig.session.play();
+
+    let out = rig.read(12256);
+
+    assert_eq!(out[11999], 0.732421875);
+    assert_eq!(out[12000], 0.5493316650390625);
+    assert!(rig.session.is_playing());
+}
+
+#[test]
+fn t13_a_selection_starting_at_the_end_does_not_play() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.session.set_selection(Some((1.0, 2.0)));
+    rig.session.play();
+    rig.pump();
+
+    assert!(!rig.session.is_playing());
+    assert_eq!(rig.session.playhead_frames(), 0);
+}
+
+#[test]
+fn t13_a_selection_starting_one_frame_before_the_end_plays_that_frame() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.session.set_selection(Some((47999.0 / 48000.0, 2.0)));
+    rig.session.play();
+
+    let out = rig.read(256);
+
+    assert_eq!(out[0], 0.732421875);
+    assert!(out[1..].iter().all(|sample| *sample == 0.0));
+    assert!(!rig.session.is_playing());
+    assert_eq!(rig.session.playhead_frames(), 47999);
+}
+
+#[test]
+fn t15_seeking_to_exactly_the_end_stops_playback_without_loop() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.session.play();
+    rig.read(1024);
+
+    rig.session.seek(1.0);
+    let after = rig.read(256);
+
+    assert!(after.iter().all(|sample| *sample == 0.0));
+    assert!(!rig.session.is_playing());
+    assert_eq!(rig.session.playhead_frames(), 48000);
+}
+
+#[test]
+fn t16_a_loop_range_that_rounds_to_zero_frames_does_not_play() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.session.set_loop(true);
+    rig.session.set_selection(Some((0.5, 0.50001)));
+    rig.session.play();
+    rig.pump();
+
+    assert!(!rig.session.is_playing());
+    assert_eq!(rig.session.playhead_frames(), 0);
+}
+
+#[test]
+fn t16_a_loop_range_that_rounds_to_one_frame_repeats_that_frame() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.session.set_loop(true);
+    rig.session.set_selection(Some((0.5, 0.50002)));
+    rig.session.play();
+
+    let out = rig.read(3);
+
+    assert_eq!(out, vec![0.3662261962890625; 3]);
+}
+
+#[test]
+fn t19_changing_the_selection_while_playing_keeps_the_original_range() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.session.set_selection(Some((0.5, 0.75)));
+    rig.session.play();
+    let mut out = rig.read(1024);
+
+    rig.session.set_selection(Some((0.0, 0.25)));
+    out.extend(rig.read(11232));
+
+    assert_eq!(out[11999], 0.54931640625);
+    assert!(!rig.session.is_playing());
+    assert_eq!(rig.session.playhead_frames(), 24000);
+}
+
+// ---- サンプルレートが変わるときの変換 (D) ----
+
+#[test]
+fn d9_changing_the_rate_right_after_play_keeps_playing_from_the_converted_position() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.session.seek(0.5);
+    rig.session.play();
+    assert_eq!(rig.session.output_open_attempts(), 1);
+
+    rig.session.set_sample_rate(RateChoice::Fixed(44100));
+    rig.pump();
+
+    assert_eq!(rig.session.output_open_attempts(), 2);
+    assert!(rig.session.is_playing());
+    assert_eq!(rig.session.playhead_frames(), 22050);
+}
+
+#[test]
+fn d10_adding_the_cover_vocal_while_stopped_reopens_at_its_rate() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.session.output_rate(), 48000);
+
+    rig.load(TrackRole::CoverVocal, 44100, &vec![0.0; 44100]);
+
+    assert_eq!(rig.session.output_open_attempts(), 2);
+    assert_eq!(rig.session.output_rate(), 44100);
+    assert!(!rig.session.is_playing());
+}
+
+#[test]
+fn d11_switching_to_a_device_that_supports_the_rate_clears_the_fallback_notice() {
+    let mut rig = Rig::start(RigOptions {
+        devices: vec![
+            device(SPEAKERS, true, &[48000]),
+            device("Speakers B", false, &[44100, 48000]),
+        ],
+        ..RigOptions::default()
+    });
+    rig.load(TrackRole::CoverVocal, 44100, &vec![0.0; 44100]);
+    assert_eq!(
+        rig.session.status_notices(),
+        vec![Notice::RateFallback(RateFallback::Unsupported {
+            requested: 44100,
+            default: 48000,
+        })]
+    );
+
+    rig.session
+        .set_output_device(DeviceChoice::Named("Speakers B".to_string()));
+    rig.pump();
+
+    assert_eq!(rig.session.output_rate(), 44100);
+    assert_eq!(rig.session.status_notices(), vec![]);
+}
+
+#[test]
+fn d12_changing_the_rate_while_stopped_converts_the_position() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.seek_and_apply(0.5);
+    assert_eq!(rig.session.playhead_frames(), 24000);
+
+    rig.session.set_sample_rate(RateChoice::Fixed(44100));
+    rig.pump();
+
+    assert!(!rig.session.is_playing());
+    assert_eq!(rig.session.playhead_frames(), 22050);
+}
+
+#[test]
+fn d13_changing_the_rate_while_playing_a_range_converts_the_range() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.session.set_selection(Some((0.5, 0.75)));
+    rig.session.play();
+    for _ in 0..24 {
+        rig.read(250);
+    }
+    assert_eq!(rig.session.playhead_frames(), 30000);
+
+    rig.session.set_sample_rate(RateChoice::Fixed(44100));
+    rig.pump();
+    assert_eq!(rig.session.playhead_frames(), 27563);
+
+    rig.read(5512);
+    assert!(!rig.session.is_playing());
+    assert_eq!(rig.session.playhead_frames(), 22050);
+}
+
+#[test]
+fn d13_the_converted_range_ends_at_the_converted_end_not_before() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.session.set_selection(Some((0.5, 0.75)));
+    rig.session.play();
+    for _ in 0..24 {
+        rig.read(250);
+    }
+    rig.session.set_sample_rate(RateChoice::Fixed(44100));
+    rig.pump();
+
+    // 27563 から 5511 フレーム読んでも、範囲の終点 33075 の 1 フレーム手前なので再生中
+    rig.read(5511);
+    assert!(rig.session.is_playing());
+    assert_eq!(rig.session.playhead_frames(), 33074);
+}
+
+#[test]
+fn d14_stopping_after_a_rate_change_returns_to_the_converted_play_start() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.seek_and_apply(1024.0 / 48000.0);
+    rig.session.play();
+    rig.read(256);
+
+    rig.session.set_sample_rate(RateChoice::Fixed(44100));
+    rig.pump();
+    rig.session.stop();
+    rig.fake.callback(0);
+
+    assert_eq!(rig.session.playhead_frames(), 941);
+}
+
+#[test]
+fn d15_a_converted_position_rounds_to_the_nearest_frame_on_both_sides() {
+    for (position, expected) in [(1004_u32, 922_u64), (1003, 922)] {
+        let mut rig = Rig::new();
+        rig.numbered_track(TrackRole::CoverVocal);
+        rig.seek_and_apply(f64::from(position) / 48000.0);
+        assert_eq!(rig.session.playhead_frames(), u64::from(position));
+
+        rig.session.set_sample_rate(RateChoice::Fixed(44100));
+        rig.pump();
+
+        assert_eq!(rig.session.playhead_frames(), expected, "{position}");
+    }
+}
+
+#[test]
+fn d16_changing_the_buffer_size_keeps_playing_from_the_same_position() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.seek_and_apply(0.5);
+    rig.session.play();
+    rig.read(256);
+
+    rig.session.set_buffer_size(BufferChoice::Fixed(512));
+    rig.pump();
+    let out = rig.read(256);
+
+    assert_eq!(rig.session.output_open_attempts(), 2);
+    assert!(rig.session.is_playing());
+    assert_eq!(out[0], 0.3701324462890625);
+}
+
+#[test]
+fn d16_changing_the_device_keeps_playing_from_the_same_position() {
+    let mut rig = Rig::start(RigOptions {
+        devices: vec![
+            device(SPEAKERS, true, &[44100, 48000]),
+            device("Speakers B", false, &[48000]),
+        ],
+        ..RigOptions::default()
+    });
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.seek_and_apply(0.5);
+    rig.session.play();
+    rig.read(256);
+
+    rig.session
+        .set_output_device(DeviceChoice::Named("Speakers B".to_string()));
+    rig.pump();
+    let out = rig.read(256);
+
+    assert_eq!(rig.session.output_open_attempts(), 2);
+    assert!(rig.session.is_playing());
+    assert_eq!(out[0], 0.3701324462890625);
+    assert_eq!(
+        rig.fake.open_requests().last().unwrap().device.as_deref(),
+        Some("Speakers B")
+    );
+}
+
+#[test]
+fn d18_the_cover_vocal_rate_applies_after_pause_not_during_playback() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::Karaoke);
+    rig.session.play();
+    rig.read(1024);
+
+    rig.load(TrackRole::CoverVocal, 44100, &vec![0.0; 44100]);
+    let after_load = rig.read(256);
+
+    assert_eq!(rig.session.output_open_attempts(), 1);
+    assert_eq!(rig.session.output_rate(), 48000);
+    assert!(rig.session.is_playing());
+    assert_eq!(after_load[0], 0.0156402587890625);
+    assert_eq!(
+        after_load,
+        numbered(48000)[1024..1280].to_vec(),
+        "途切れずに続く"
+    );
+
+    rig.session.pause();
+    rig.pump();
+    assert_eq!(rig.session.output_open_attempts(), 2);
+    assert_eq!(rig.session.output_rate(), 44100);
+    assert_eq!(rig.session.playhead_frames(), 1176);
+
+    rig.session.play();
+    rig.pump();
+    assert_eq!(rig.session.output_open_attempts(), 2);
+    assert!(rig.session.is_playing());
+}
+
+#[test]
+fn d16_the_system_default_device_is_opened_without_a_name_so_a_same_named_device_cannot_be_taken() {
+    // 同じ名前のデバイスが 2 台あり、2 台目が既定のデバイス。 名前を渡すと、1 台目を開きかねない
+    let rig = Rig::start(RigOptions {
+        devices: vec![
+            device(SPEAKERS, false, &[44100, 48000]),
+            device(SPEAKERS, true, &[44100, 48000]),
+        ],
+        ..RigOptions::default()
+    });
+
+    assert_eq!(rig.session.output_open_attempts(), 1);
+    assert_eq!(rig.fake.open_requests().last().unwrap().device, None);
+}
+
+#[test]
+fn d16_a_named_device_is_opened_by_its_name_and_a_missing_named_device_without_one() {
+    let mut rig = Rig::start(RigOptions {
+        devices: vec![
+            device(SPEAKERS, true, &[44100, 48000]),
+            device("Speakers B", false, &[48000]),
+        ],
+        ..RigOptions::default()
+    });
+
+    rig.session
+        .set_output_device(DeviceChoice::Named("Speakers B".to_string()));
+    rig.pump();
+    assert_eq!(
+        rig.fake.open_requests().last().unwrap().device.as_deref(),
+        Some("Speakers B")
+    );
+
+    // 一覧にない名前は、システムの既定のデバイスで開く (名前では渡さない)
+    rig.session
+        .set_output_device(DeviceChoice::Named("Speakers C".to_string()));
+    rig.pump();
+    assert_eq!(rig.session.output_open_attempts(), 3);
+    assert_eq!(rig.fake.open_requests().last().unwrap().device, None);
+}
+
+#[test]
+fn d18_a_resampled_track_sounds_from_the_first_callback_after_a_reopen_that_changes_the_rate() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.session.play();
+    rig.read(256);
+
+    // 48000 Hz のトラックは、44100 Hz の出力ではリサンプルされる。 開いた結果を UI が処理する前の、最初の
+    // コールバックから鳴る
+    rig.fake.block_opens();
+    rig.session.set_sample_rate(RateChoice::Fixed(44100));
+    rig.fake.wait_until_open_blocked();
+    rig.fake.release_opens();
+    rig.wait_until_the_fake_stream_is_open();
+    let first = left(&rig.fake.callback(1024).unwrap());
+
+    assert!(
+        first.iter().any(|sample| sample.abs() > 0.003),
+        "{:?}",
+        &first[..8]
+    );
+}
+
+#[test]
+fn d18_the_resamplers_the_worker_delivered_are_not_sent_again_after_the_reopen() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.session.play();
+    rig.read(256);
+
+    rig.session.set_sample_rate(RateChoice::Fixed(44100));
+    rig.pump();
+
+    // 送った累計は、再生の操作 1 件と、ワーカーが渡したリサンプラーの受け渡し 1 件 (使うリサンプラーと予備)。
+    // UI は重ねて送らない
+    assert_eq!(rig.session.playback().queue_counts(), (2, 0));
+    rig.read(256);
+    for _ in 0..3 {
+        rig.events.extend(rig.session.poll());
+    }
+    assert_eq!(rig.session.playback().queue_counts(), (2, 0));
+    assert_eq!(rig.session.engine_handle().resampler_count(), 1);
+    assert_eq!(rig.session.engine_handle().spare_count(), 1);
+}
+
+#[test]
+fn d19_a_failing_reopen_stops_playback_and_keeps_the_position() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.session.play();
+    rig.read(256);
+    rig.events.clear();
+
+    rig.fake.set_open_fails(true);
+    rig.session.set_buffer_size(BufferChoice::Fixed(512));
+    rig.pump();
+
+    assert_eq!(rig.events, vec![Rig::unusable(SPEAKERS)]);
+    assert!(!rig.session.is_playing());
+    assert!(!rig.session.output_open());
+    assert_eq!(rig.session.playhead_frames(), 256);
+}
+
+#[test]
+fn d20_stopping_during_a_reopen_applies_after_the_reopen() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.seek_and_apply(1024.0 / 48000.0);
+    rig.session.play();
+    rig.read(256);
+
+    rig.fake.block_opens();
+    rig.session.set_buffer_size(BufferChoice::Fixed(512));
+    rig.fake.wait_until_open_blocked();
+    rig.session.stop();
+    rig.fake.release_opens();
+    rig.pump();
+
+    assert!(!rig.session.is_playing());
+    assert_eq!(rig.session.playhead_frames(), 1024);
+    assert_eq!(rig.session.output_open_attempts(), 2);
+}
+
+#[test]
+fn d20_seeking_during_a_reopen_applies_after_the_reopen() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.seek_and_apply(1024.0 / 48000.0);
+    rig.session.play();
+    rig.read(256);
+
+    rig.fake.block_opens();
+    rig.session.set_buffer_size(BufferChoice::Fixed(512));
+    rig.fake.wait_until_open_blocked();
+    rig.session.seek(0.5);
+    rig.fake.release_opens();
+    rig.pump();
+    let out = rig.read(4);
+
+    assert!(rig.session.is_playing());
+    assert_eq!(out[0], 0.3662261962890625);
+    assert_eq!(rig.session.output_open_attempts(), 2);
+}
+
+#[test]
+fn operations_the_ui_kept_because_the_queue_was_full_are_applied_on_reopen_and_later_ones_show_at_once()
+ {
+    let mut rig = Rig::start(RigOptions {
+        engine_config: EngineConfig {
+            command_capacity: 1,
+            ..EngineConfig::default()
+        },
+        ..RigOptions::default()
+    });
+    rig.numbered_track(TrackRole::CoverVocal);
+    // 「再生」でキューが満杯になり、続くシークは手元に残る
+    rig.session.play();
+    rig.session.seek(0.5);
+    assert_eq!(rig.session.playback().queue_counts(), (1, 1));
+
+    rig.session.set_buffer_size(BufferChoice::Fixed(512));
+    rig.pump();
+    assert!(rig.session.is_playing());
+    assert_eq!(rig.session.playhead_frames(), 24000);
+
+    // 開き直しの後に押した「停止」は、コールバックを待たずに画面に出る
+    rig.session.stop();
+    assert!(!rig.session.is_playing());
+    assert_eq!(rig.session.playhead_frames(), 24000);
+}
+
+#[test]
+fn d21_a_missing_saved_device_is_looked_up_again_and_the_saved_name_is_kept() {
+    let mut rig = Rig::start(RigOptions {
+        devices: vec![
+            device(SPEAKERS, true, &[44100, 48000]),
+            device("Speakers B", false, &[48000]),
+        ],
+        ..RigOptions::default()
+    });
+    rig.session
+        .set_output_device(DeviceChoice::Named("Speakers B".to_string()));
+    rig.pump();
+    rig.fake
+        .set_devices(vec![device(SPEAKERS, true, &[44100, 48000])]);
+
+    rig.session.set_buffer_size(BufferChoice::Fixed(512));
+    rig.pump();
+
+    // 選んだデバイスが一覧にないので、名前を渡さず、システムの既定のデバイス (SPEAKERS) で開く
+    assert_eq!(rig.fake.open_requests().last().unwrap().device, None);
+    assert_eq!(rig.read_json()["output_device"], json!("Speakers B"));
+}
+
+#[test]
+fn d24_the_missing_cover_vocal_notice_disappears_when_a_same_rate_cover_vocal_is_added() {
+    let mut rig = Rig::new();
+    rig.load(TrackRole::Karaoke, 44100, &vec![0.0; 44100]);
+    let notice = Notice::RateFallback(RateFallback::NoCoverVocal { default: 48000 });
+    assert_eq!(rig.session.status_notices(), vec![notice]);
+
+    rig.numbered_track(TrackRole::CoverVocal);
+
+    assert_eq!(rig.session.output_rate(), 48000);
+    assert_eq!(rig.session.output_open_attempts(), 1);
+    assert_eq!(rig.session.status_notices(), vec![]);
+}
+
+#[test]
+fn d24_during_playback_the_notice_stays_until_pause() {
+    let mut rig = Rig::new();
+    rig.load(TrackRole::Karaoke, 44100, &vec![0.0; 44100]);
+    let notice = Notice::RateFallback(RateFallback::NoCoverVocal { default: 48000 });
+    rig.session.play();
+    rig.read(256);
+
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.read(256);
+    assert_eq!(rig.session.status_notices(), vec![notice]);
+
+    rig.session.pause();
+    rig.pump();
+    assert_eq!(rig.session.status_notices(), vec![]);
+    assert_eq!(rig.session.output_open_attempts(), 1);
+}
+
+#[test]
+fn d25_the_notice_changes_from_missing_cover_vocal_to_unsupported_rate_without_reopening() {
+    let mut rig = Rig::start(RigOptions {
+        devices: vec![device(SPEAKERS, true, &[48000])],
+        ..RigOptions::default()
+    });
+    rig.load(TrackRole::Karaoke, 44100, &vec![0.0; 44100]);
+    assert_eq!(
+        rig.session.status_notices(),
+        vec![Notice::RateFallback(RateFallback::NoCoverVocal {
+            default: 48000
+        })]
+    );
+
+    rig.load(TrackRole::CoverVocal, 44100, &vec![0.0; 44100]);
+
+    assert_eq!(rig.session.output_rate(), 48000);
+    assert_eq!(rig.session.output_open_attempts(), 1);
+    assert_eq!(
+        rig.session.status_notices(),
+        vec![Notice::RateFallback(RateFallback::Unsupported {
+            requested: 44100,
+            default: 48000,
+        })]
+    );
+}
+
+#[test]
+fn d26_choosing_match_cover_vocal_keeps_an_unsupported_saved_buffer_size() {
+    let mut rig = Rig::start(RigOptions {
+        devices: vec![DeviceInfo {
+            buffer_range: Some((128, 2048)),
+            default_buffer: 480,
+            ..device(SPEAKERS, true, &[48000])
+        }],
+        settings_json: Some(
+            r#"{"output_device": null, "sample_rate": 48000, "buffer_size": 4096}"#,
+        ),
+        ..RigOptions::default()
+    });
+
+    rig.session.set_sample_rate(RateChoice::MatchCoverVocal);
+    rig.pump();
+
+    assert_eq!(rig.read_json()["buffer_size"], json!(4096));
+}
+
+#[test]
+fn d27_stopping_after_a_deferred_rate_change_returns_to_zero() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::Karaoke);
+    rig.session.play();
+    rig.read(1024);
+    rig.load(TrackRole::CoverVocal, 44100, &vec![0.0; 44100]);
+    rig.read(256);
+
+    rig.session.stop();
+    rig.pump();
+
+    assert_eq!(rig.session.output_open_attempts(), 2);
+    assert_eq!(rig.session.output_rate(), 44100);
+    assert_eq!(rig.session.playhead_frames(), 0);
+}
+
+#[test]
+fn d27_reaching_the_end_applies_the_deferred_rate_change_and_converts_the_end() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::Karaoke);
+    rig.session.play();
+    rig.read(1024);
+    rig.load(TrackRole::CoverVocal, 44100, &vec![0.0; 44100]);
+    // 1 回のコールバックは 16384 フレームまでなので、256 フレームずつ読む
+    for _ in 0..(48256 - 1024) / 256 {
+        rig.read(256);
+    }
+
+    rig.pump();
+
+    assert_eq!(rig.session.output_open_attempts(), 2);
+    assert_eq!(rig.session.output_rate(), 44100);
+    assert!(!rig.session.is_playing());
+    assert_eq!(rig.session.playhead_frames(), 44100);
+}
+
+// ---- エラーと、開いていない間 (E) ----
+
+#[test]
+fn e2_a_device_error_while_playing_stops_playback_and_replay_reopens() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.session.play();
+    rig.read(256);
+    rig.events.clear();
+
+    assert!(rig.fake.report_error());
+    rig.pump();
+    assert_eq!(rig.events, vec![Rig::unusable(SPEAKERS)]);
+    assert!(!rig.session.is_playing());
+    assert!(!rig.session.output_open());
+
+    rig.numbered_track(TrackRole::Karaoke);
+    assert_eq!(rig.session.document().tracks().len(), 2);
+
+    rig.session.play();
+    rig.pump();
+    assert_eq!(rig.session.output_open_attempts(), 2);
+    assert!(rig.session.is_playing());
+}
+
+#[test]
+fn e4_the_rate_follows_the_cover_vocal_while_the_stream_is_not_open_without_a_new_attempt() {
+    let mut rig = Rig::start(RigOptions {
+        devices: vec![device("Broken Device", true, &[44100, 48000])],
+        open_fails: true,
+        ..RigOptions::default()
+    });
+    assert_eq!(rig.session.output_open_attempts(), 1);
+    assert_eq!(rig.session.output_rate(), 48000);
+
+    rig.load(TrackRole::CoverVocal, 44100, &vec![0.0; 44100]);
+    assert_eq!(rig.session.output_rate(), 44100);
+    assert_eq!(rig.session.output_open_attempts(), 1);
+    assert_eq!(rig.error_sentences().len(), 1);
+    assert_eq!(rig.session.status_notices(), vec![]);
+
+    rig.load(TrackRole::CoverVocal, 48000, &numbered(48000));
+    assert_eq!(rig.session.output_rate(), 44100);
+    assert_eq!(rig.session.output_open_attempts(), 1);
+    assert_eq!(rig.error_sentences().len(), 1);
+    assert_eq!(rig.session.status_notices(), vec![]);
+}
+
+#[test]
+fn e7_a_device_error_while_stopped_keeps_the_position_and_replay_reopens() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.seek_and_apply(1024.0 / 48000.0);
+    rig.events.clear();
+
+    assert!(rig.fake.report_error());
+    rig.pump();
+    assert_eq!(rig.events, vec![Rig::unusable(SPEAKERS)]);
+    assert!(!rig.session.output_open());
+    assert_eq!(rig.session.playhead_frames(), 1024);
+
+    rig.session.play();
+    rig.pump();
+    assert_eq!(rig.session.output_open_attempts(), 2);
+    assert!(rig.session.is_playing());
+    assert_eq!(rig.read(1)[0], 0.0156402587890625);
+}
+
+#[test]
+fn e8_play_requests_that_cannot_start_do_not_try_to_open_the_stream() {
+    let mut rig = Rig::start(RigOptions {
+        devices: vec![device("Broken Device", true, &[48000])],
+        open_fails: true,
+        ..RigOptions::default()
+    });
+    assert_eq!(rig.session.output_open_attempts(), 1);
+
+    // (a) トラックがない
+    rig.session.play();
+    rig.pump();
+    assert_eq!(rig.session.output_open_attempts(), 1);
+
+    rig.numbered_track(TrackRole::CoverVocal);
+    // (b) 範囲の始点が終端と等しい
+    rig.session.set_selection(Some((1.0, 2.0)));
+    rig.session.play();
+    rig.pump();
+    assert_eq!(rig.session.output_open_attempts(), 1);
+    // (c) 範囲が 0 フレーム
+    rig.session.set_selection(Some((0.5, 0.50001)));
+    rig.session.play();
+    rig.pump();
+    assert_eq!(rig.session.output_open_attempts(), 1);
+    assert_eq!(rig.error_sentences().len(), 1);
+
+    // (d) 範囲を消すと開き直しを試みる
+    rig.session.set_selection(None);
+    rig.session.play();
+    rig.pump();
+    assert_eq!(rig.session.output_open_attempts(), 2);
+}
+
+// ---- 開き直しの競合・エラーの通知・取っておいた操作 (修正ラウンド 1) ----
+
+#[test]
+fn a_device_error_reported_before_the_ui_handles_the_open_result_is_not_lost() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.session.play();
+    rig.read(256);
+    rig.events.clear();
+
+    rig.fake.block_opens();
+    rig.session.set_buffer_size(BufferChoice::Fixed(512));
+    rig.fake.wait_until_open_blocked();
+    rig.fake.release_opens();
+    // 新しいストリームが開いた後、開いた結果を UI が処理する前に、デバイスがエラーを報告する
+    rig.wait_until_the_fake_stream_is_open();
+    assert!(rig.fake.report_error());
+    rig.pump();
+
+    assert_eq!(rig.events, vec![Rig::unusable(SPEAKERS)]);
+    assert!(!rig.session.output_open());
+    assert!(!rig.session.is_playing());
+}
+
+#[test]
+fn an_error_from_a_stream_that_was_replaced_does_not_close_the_new_stream() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.events.clear();
+
+    // 最初のストリームのエラーを UI が処理する前に、開き直す
+    assert!(rig.fake.report_error());
+    rig.session.set_buffer_size(BufferChoice::Fixed(512));
+    rig.pump();
+
+    assert_eq!(rig.events, vec![]);
+    assert!(rig.session.output_open());
+    assert_eq!(rig.session.output_open_attempts(), 2);
+}
+
+#[test]
+fn a_callback_anomaly_of_a_stream_that_was_replaced_does_not_close_the_new_stream() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.session.play();
+    rig.read(256);
+    rig.events.clear();
+
+    // 古いストリームのコールバックの異常 (出力が 1 チャンネル) が、UI が見る前にエンジンのキューに残る
+    let out = rig.fake.callback_with_channels(256, 1).unwrap();
+    assert!(out.iter().all(|sample| *sample == 0.0));
+    rig.session.set_buffer_size(BufferChoice::Fixed(512));
+    rig.pump();
+
+    // 開き直した新しいストリームの異常と見なして閉じたりせず、再生を続ける
+    assert_eq!(rig.events, vec![]);
+    assert!(rig.session.output_open());
+    assert!(rig.session.is_playing());
+    assert_eq!(rig.session.output_open_attempts(), 2);
+    assert_eq!(rig.session.engine_handle().try_recv_error(), None);
+}
+
+#[test]
+fn dropping_the_session_skips_the_queued_reopen_requests_the_worker_has_not_started() {
+    let tmp = TempDir::new("playback");
+    let fake = FakeOutput::new(vec![device(SPEAKERS, true, &[44100, 48000])]);
+    let mut session_config = config(tmp.cache_dir());
+    session_config.output = Arc::new(fake.clone());
+    let mut session = Session::new(session_config);
+    session.wait_audio_idle();
+    assert_eq!(fake.open_attempts(), 1);
+
+    // 開き直しを 3 件出す。 1 件目は、開く操作が止まっている間に始まり、残りの 2 件は待っている
+    fake.block_opens();
+    session.set_buffer_size(BufferChoice::Fixed(512));
+    fake.wait_until_open_blocked();
+    session.set_buffer_size(BufferChoice::Fixed(256));
+    session.set_buffer_size(BufferChoice::Fixed(128));
+    let stop = session.playback().stop_flag();
+
+    // 別のスレッドでセッションを捨てる (ワーカーが止まっているので、捨てる側は待つ)
+    let dropper = std::thread::spawn(move || drop(session));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !stop.load(Ordering::SeqCst) && Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    let stop_was_requested = stop.load(Ordering::SeqCst);
+    fake.release_opens();
+    dropper.join().unwrap();
+
+    assert!(
+        stop_was_requested,
+        "捨てるときにワーカーを止める旗が立たない"
+    );
+    assert_eq!(fake.open_attempts(), 2, "待っていた要求を実行した");
+}
+
+#[test]
+fn a_play_held_during_a_reopen_that_fails_does_not_request_another_reopen() {
+    let mut rig = Rig::start(RigOptions {
+        devices: vec![device("Broken Device", true, &[48000])],
+        open_fails: true,
+        ..RigOptions::default()
+    });
+    rig.numbered_track(TrackRole::CoverVocal);
+    assert_eq!(rig.session.output_open_attempts(), 1);
+    rig.events.clear();
+
+    rig.fake.block_opens();
+    rig.session.set_buffer_size(BufferChoice::Fixed(512));
+    rig.fake.wait_until_open_blocked();
+    rig.session.play();
+    rig.fake.release_opens();
+    rig.pump();
+
+    assert_eq!(rig.session.output_open_attempts(), 2);
+    assert_eq!(rig.events, vec![Rig::unusable("Broken Device")]);
+    assert!(!rig.session.is_playing());
+}
+
+#[test]
+fn pause_and_loop_toggle_during_a_reopen_apply_in_order_after_it() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.session.play();
+    rig.read(256);
+
+    rig.fake.block_opens();
+    rig.session.set_buffer_size(BufferChoice::Fixed(512));
+    rig.fake.wait_until_open_blocked();
+    rig.session.pause();
+    rig.session.set_loop(true);
+    rig.fake.release_opens();
+    rig.pump();
+
+    assert!(!rig.session.is_playing());
+    assert!(rig.session.is_looping());
+    assert_eq!(rig.session.playhead_frames(), 256);
+    assert_eq!(rig.session.output_open_attempts(), 2);
+}
+
+#[test]
+fn two_reopen_requests_in_a_row_both_run_and_the_last_settings_win() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.session.play();
+    rig.read(256);
+
+    rig.fake.block_opens();
+    rig.session.set_buffer_size(BufferChoice::Fixed(512));
+    rig.fake.wait_until_open_blocked();
+    rig.session.set_buffer_size(BufferChoice::Fixed(256));
+    rig.fake.release_opens();
+    rig.pump();
+
+    assert_eq!(rig.session.output_open_attempts(), 3);
+    assert_eq!(rig.fake.open_requests().last().unwrap().buffer, Some(256));
+    assert!(rig.session.is_playing());
+    assert_eq!(rig.session.playhead_frames(), 256);
+    assert_eq!(rig.read(1)[0], 0.0039215087890625);
+}
+
+#[test]
+fn a_second_reopen_after_a_failed_first_does_not_resume_playback() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.session.play();
+    rig.read(256);
+    rig.events.clear();
+
+    rig.fake.block_opens();
+    rig.fake.fail_next_opens(1);
+    rig.session.set_buffer_size(BufferChoice::Fixed(512));
+    rig.fake.wait_until_open_blocked();
+    // 1 回目が止まっている間に、続けて開き直しを求める (UI の写しは「再生中」のまま)
+    rig.session.set_buffer_size(BufferChoice::Fixed(256));
+    rig.fake.release_opens();
+    rig.pump();
+
+    assert_eq!(rig.events, vec![Rig::unusable(SPEAKERS)]);
+    assert_eq!(rig.session.output_open_attempts(), 3);
+    assert!(rig.session.output_open());
+    assert!(!rig.session.is_playing());
+    assert_eq!(rig.session.playhead_frames(), 256);
+}
+
+#[test]
+fn a_device_error_converts_the_position_to_the_rate_used_while_the_stream_is_closed() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::Karaoke);
+    rig.session.play();
+    rig.read(1024);
+    rig.load(TrackRole::CoverVocal, 44100, &vec![0.0; 44100]);
+    rig.read(256);
+    assert_eq!(rig.session.output_rate(), 48000);
+    rig.events.clear();
+
+    assert!(rig.fake.report_error());
+    rig.pump();
+
+    assert_eq!(rig.events, vec![Rig::unusable(SPEAKERS)]);
+    assert!(!rig.session.output_open());
+    assert_eq!(rig.session.output_rate(), 44100);
+    assert_eq!(rig.session.playhead_frames(), 1176);
+    assert_eq!(rig.session.output_open_attempts(), 1);
+}
+
+// ---- 起動時の設定と知らせ (S) ----
+
+fn speakers_settings() -> &'static str {
+    r#"{"output_device": "Speakers (Test)", "sample_rate": 48000, "buffer_size": 512}"#
+}
+
+fn no_cover_vocal_notice() -> Notice {
+    Notice::RateFallback(RateFallback::NoCoverVocal { default: 48000 })
+}
+
+#[test]
+fn s2_a_missing_saved_device_is_reported_and_kept_in_the_settings_when_another_value_changes() {
+    let mut rig = Rig::start(RigOptions {
+        devices: vec![device("Other", true, &[48000])],
+        settings_json: Some(speakers_settings()),
+        ..RigOptions::default()
+    });
+    assert_eq!(
+        rig.session.status_notices(),
+        vec![Notice::SavedDeviceMissing {
+            name: SPEAKERS.to_string()
+        }]
+    );
+
+    rig.session.set_buffer_size(BufferChoice::Fixed(256));
+    rig.pump();
+
+    assert_eq!(rig.session.status_notices(), vec![]);
+    assert_eq!(
+        rig.read_json(),
+        json!({"output_device": "Speakers (Test)", "sample_rate": 48000, "buffer_size": 256})
+    );
+}
+
+#[test]
+fn s3_without_settings_json_the_defaults_are_used_and_only_the_rate_notice_shows() {
+    let rig = Rig::new();
+
+    assert_eq!(rig.session.audio_settings(), &Default::default());
+    assert_eq!(rig.session.status_notices(), vec![no_cover_vocal_notice()]);
+}
+
+#[test]
+fn s4_an_unparseable_settings_json_uses_the_defaults_and_reports_it_until_a_setting_is_chosen() {
+    let mut rig = Rig::start(RigOptions {
+        settings_json: Some("{"),
+        ..RigOptions::default()
+    });
+    assert_eq!(rig.session.audio_settings(), &Default::default());
+    assert_eq!(
+        rig.session.status_notices(),
+        vec![Notice::SettingsUnreadable, no_cover_vocal_notice()]
+    );
+
+    rig.session.set_buffer_size(BufferChoice::Fixed(512));
+    rig.pump();
+
+    assert_eq!(rig.session.status_notices(), vec![no_cover_vocal_notice()]);
+}
+
+#[test]
+fn s7_values_outside_the_choices_are_unreadable() {
+    for json in [
+        r#"{"output_device": null, "sample_rate": 22050, "buffer_size": "device_default"}"#,
+        r#"{"output_device": null, "sample_rate": "match_cover_vocal", "buffer_size": 100}"#,
+    ] {
+        let rig = Rig::start(RigOptions {
+            settings_json: Some(json),
+            ..RigOptions::default()
+        });
+        assert_eq!(rig.session.audio_settings(), &Default::default(), "{json}");
+        assert!(
+            rig.session
+                .status_notices()
+                .contains(&Notice::SettingsUnreadable),
+            "{json}"
+        );
+    }
+}
+
+#[test]
+fn s9_a_missing_key_is_unreadable_and_an_extra_key_is_ignored() {
+    let missing = Rig::start(RigOptions {
+        settings_json: Some(r#"{"output_device": null, "sample_rate": 48000}"#),
+        ..RigOptions::default()
+    });
+    assert_eq!(missing.session.audio_settings(), &Default::default());
+    assert!(
+        missing
+            .session
+            .status_notices()
+            .contains(&Notice::SettingsUnreadable)
+    );
+
+    let extra = Rig::start(RigOptions {
+        settings_json: Some(
+            r#"{"output_device": null, "sample_rate": 48000, "buffer_size": 512, "extra": 1}"#,
+        ),
+        ..RigOptions::default()
+    });
+    assert_eq!(
+        extra.session.audio_settings().rate,
+        RateChoice::Fixed(48000)
+    );
+    assert_eq!(
+        extra.session.audio_settings().buffer,
+        BufferChoice::Fixed(512)
+    );
+    assert!(
+        !extra
+            .session
+            .status_notices()
+            .contains(&Notice::SettingsUnreadable)
+    );
+}
+
+#[test]
+fn s5_a_write_failure_is_reported_and_clears_after_the_next_successful_write() {
+    let fs = FakeSettingsFs::new();
+    fs.set_fail_create_dir_all(true);
+    let mut rig = Rig::start(RigOptions {
+        settings_fs: Some(Arc::clone(&fs) as Arc<dyn SettingsFs>),
+        ..RigOptions::default()
+    });
+    let dir = settings_dir_beside(&rig.tmp.cache_dir());
+    let expected_dir = PathBuf::from(format!("{}\\", dir.display()));
+
+    rig.session.set_buffer_size(BufferChoice::Fixed(512));
+    rig.pump();
+    assert_eq!(rig.fake.open_requests().last().unwrap().buffer, Some(512));
+    assert!(
+        rig.session
+            .status_notices()
+            .contains(&Notice::SettingsNotSaved {
+                dir: expected_dir.clone()
+            })
+    );
+
+    fs.set_fail_create_dir_all(false);
+    rig.session.set_buffer_size(BufferChoice::Fixed(256));
+    rig.pump();
+
+    assert_eq!(rig.read_json()["buffer_size"], json!(256));
+    assert!(
+        !rig.session
+            .status_notices()
+            .contains(&Notice::SettingsNotSaved { dir: expected_dir })
+    );
+    let leftovers: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+        .collect();
+    assert!(leftovers.is_empty());
+}
+
+// ---- 描画と独立したコールバック (RT) ----
+
+struct NoopObserver;
+
+impl vox_io::LoadObserver for NoopObserver {
+    fn progress(&self, _stage: vox_io::Stage, _fraction: f64) -> vox_io::Flow {
+        vox_io::Flow::Continue
+    }
+}
+
+#[test]
+fn rt3_the_callback_is_not_blocked_while_the_ui_thread_is_inside_a_slow_session_call() {
+    let slow = Arc::new(AtomicBool::new(false));
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    // セッションの操作 (読み込みの開始) の途中で 500 ms 眠る偽の処理
+    let hook: ObserverHook = {
+        let slow = Arc::clone(&slow);
+        Arc::new(move |_| {
+            if slow.load(Ordering::SeqCst) {
+                let _ = entered_tx.send(());
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            Arc::new(NoopObserver)
+        })
+    };
+    let mut rig = Rig::start(RigOptions {
+        observer_hook: Some(hook),
+        ..RigOptions::default()
+    });
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.session.play();
+    rig.read(256);
+    let path = rig
+        .tmp
+        .write("slow.wav", &wav_f32(1, 48000, &numbered(48000)));
+
+    slow.store(true, Ordering::SeqCst);
+    let fake = rig.fake.clone();
+    let worker = std::thread::spawn(move || {
+        entered_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("セッションの操作が始まる");
+        let started = Instant::now();
+        let out = fake.callback(256).expect("ストリームを開いている");
+        (started.elapsed(), out)
+    });
+    let started = Instant::now();
+    rig.session.start_load(TrackRole::Karaoke, path);
+    let ui_elapsed = started.elapsed();
+    let (elapsed, out) = worker.join().unwrap();
+
+    assert!(ui_elapsed >= Duration::from_millis(500), "{ui_elapsed:?}");
+    assert!(elapsed < Duration::from_millis(100), "{elapsed:?}");
+    assert!(out.iter().any(|sample| *sample != 0.0));
+}
+
+/// RT8・RT11 の準備: キューの容量 1、番号付きの信号のトラック A を再生位置 0 から再生して 1024 フレーム読み、
+/// キューをループの切替の操作で埋める。
+fn queue_full_rig() -> Rig {
+    let mut rig = Rig::start(RigOptions {
+        engine_config: EngineConfig {
+            command_capacity: 1,
+            ..EngineConfig::default()
+        },
+        ..RigOptions::default()
+    });
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.session.play();
+    let first = rig.read(1024);
+    assert_eq!(first, numbered(48000)[..1024].to_vec());
+    rig.session.set_loop(true);
+    rig
+}
+
+/// 44100 Hz、モノラル、44100 フレームで、フレーム 22050 だけが 1.0 のトラックの信号。
+fn spike_44100() -> Vec<f32> {
+    let mut samples = vec![0.0; 44100];
+    samples[22050] = 1.0;
+    samples
+}
+
+/// 通算 28000 フレームまで 256 フレームずつ読み、そのたびに送り直す。 通算のフレーム 20000 以上 28000 未満で、
+/// 左と番号付きの信号の差の絶対値が最大になるフレーム番号を返す。
+fn read_to_28000_and_find_the_peak(rig: &mut Rig, mut total: usize) -> usize {
+    let signal = numbered(48000);
+    let mut best = (0.0_f32, 0_usize);
+    while total < 28000 {
+        let frames = 256.min(28000 - total);
+        rig.events.extend(rig.session.poll());
+        let out = rig.read(frames);
+        for (offset, sample) in out.iter().enumerate() {
+            let frame = total + offset;
+            if frame >= 20000 {
+                let difference = (sample - signal[frame % 48000]).abs();
+                if difference > best.0 {
+                    best = (difference, frame);
+                }
+            }
+        }
+        total += frames;
+    }
+    best.1
+}
+
+#[test]
+fn rt8_a_track_added_while_the_queue_is_full_is_sent_later_without_a_gap_or_shift() {
+    let mut rig = queue_full_rig();
+    rig.load(TrackRole::Karaoke, 44100, &spike_44100());
+    assert!(rig.session.playback().queue_counts().1 >= 1);
+
+    let before_resend = rig.read(256);
+    assert_eq!(before_resend, numbered(48000)[1024..1280].to_vec());
+
+    let peak = read_to_28000_and_find_the_peak(&mut rig, 1280);
+    assert!((23999..=24001).contains(&peak), "{peak}");
+}
+
+#[test]
+fn rt11_two_tracks_added_while_the_queue_is_full_become_audible_together() {
+    let mut rig = queue_full_rig();
+    let b = rig.load(TrackRole::Karaoke, 44100, &spike_44100());
+    let c = rig.load(TrackRole::OriginalMix, 44100, &spike_44100());
+    assert_ne!(b, c);
+    assert_eq!(rig.session.engine_handle().resampler_count(), 0);
+
+    let before_resend = rig.read(256);
+    assert_eq!(before_resend, numbered(48000)[1024..1280].to_vec());
+    assert_eq!(rig.session.engine_handle().resampler_count(), 0);
+
+    let signal = numbered(48000);
+    let mut total = 1280;
+    let mut best = (0.0_f32, 0_usize);
+    while total < 28000 {
+        let frames = 256.min(28000 - total);
+        rig.events.extend(rig.session.poll());
+        let out = rig.read(frames);
+        let count = rig.session.engine_handle().resampler_count();
+        assert!(count == 0 || count == 2, "{count}");
+        for (offset, sample) in out.iter().enumerate() {
+            let frame = total + offset;
+            if frame >= 20000 {
+                let difference = (sample - signal[frame % 48000]).abs();
+                if difference > best.0 {
+                    best = (difference, frame);
+                }
+            }
+        }
+        total += frames;
+    }
+
+    assert!((23999..=24001).contains(&best.1), "{}", best.1);
+    assert_eq!(rig.session.engine_handle().resampler_count(), 2);
+}
+
+#[test]
+fn rt11_a_replacement_that_needs_no_new_resampler_is_sent_after_the_pending_delivery() {
+    let mut rig = queue_full_rig();
+    rig.load(TrackRole::Karaoke, 44100, &spike_44100());
+    rig.load(TrackRole::OriginalMix, 48000, &vec![0.0; 48000]);
+
+    let before_resend = rig.read(256);
+    assert_eq!(before_resend, numbered(48000)[1024..1280].to_vec());
+
+    let peak = read_to_28000_and_find_the_peak(&mut rig, 1280);
+    assert!((23999..=24001).contains(&peak), "{peak}");
+    assert_eq!(rig.session.engine_handle().resampler_count(), 1);
+}
+
+// ---- 予備のリサンプラーの補充 (UI の生存性) ----
+
+#[test]
+fn a_spare_is_refilled_once_per_track_until_the_engine_takes_it_in() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.load(TrackRole::Karaoke, 44100, &spike_44100());
+    rig.session.play();
+    rig.read(256);
+    assert_eq!(rig.session.engine_handle().resampler_count(), 1);
+    assert_eq!(rig.session.engine_handle().spare_count(), 1);
+
+    // シークで予備が使われ、予備が足りなくなる
+    rig.session.seek(0.25);
+    rig.read(256);
+    assert_eq!(rig.session.engine_handle().tracks_wanting_spare().len(), 1);
+    let pushed_before = rig.session.playback().queue_counts().0;
+
+    rig.events.extend(rig.session.poll());
+    let pushed_after_first = rig.session.playback().queue_counts().0;
+    for _ in 0..5 {
+        rig.events.extend(rig.session.poll());
+    }
+    let pushed_after_repeats = rig.session.playback().queue_counts().0;
+    assert_eq!(pushed_after_first, pushed_before + 1);
+    assert_eq!(pushed_after_repeats, pushed_after_first);
+
+    // エンジンが取り込んだ後は、補充が要らなくなる
+    rig.read(256);
+    rig.events.extend(rig.session.poll());
+    assert_eq!(rig.session.engine_handle().tracks_wanting_spare(), vec![]);
+    assert_eq!(
+        rig.session.playback().queue_counts().0,
+        pushed_after_repeats
+    );
+}
+
+#[test]
+fn the_playhead_follows_the_engine_while_only_a_resampler_delivery_is_waiting_to_be_taken_in() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.load(TrackRole::Karaoke, 44100, &spike_44100());
+    rig.session.play();
+    rig.read(256);
+    // シークで予備が使われ、予備の補充が要る。 エンジンが位置を 12000 から 12256 へ進めた
+    rig.session.seek(0.25);
+    rig.read(256);
+    assert_eq!(rig.session.engine_handle().tracks_wanting_spare().len(), 1);
+    let pushed_before = rig.session.playback().queue_counts().0;
+
+    // 予備の補充を送った (エンジンはまだ取り込んでいない)。 操作はすべて取り込み済みなので、
+    // 再生位置は、シーク時点の写し (12000) に戻らず、エンジンの値 (12256) を示す
+    rig.events.extend(rig.session.poll());
+
+    assert_eq!(rig.session.playback().queue_counts().0, pushed_before + 1);
+    assert_eq!(rig.session.playhead_frames(), 12256);
+    assert!(rig.session.is_playing());
+}
+
+#[test]
+fn the_playhead_stays_on_the_copy_while_a_transport_operation_is_waiting_to_be_taken_in() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.session.play();
+    rig.read(256);
+
+    // シークをエンジンが取り込む前は、写し (シーク先 12000) を示す。 取り込んだ後は、エンジンの値
+    rig.session.seek(0.25);
+    assert_eq!(rig.session.playhead_frames(), 12000);
+    rig.read(256);
+    assert_eq!(rig.session.playhead_frames(), 12256);
+}
+
+#[test]
+fn no_resampler_is_sent_for_a_track_that_needs_none_and_one_is_sent_once_for_a_track_that_does() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    assert_eq!(rig.session.playback().queue_counts(), (0, 0));
+    assert_eq!(rig.session.engine_handle().tracks_wanting_spare(), vec![]);
+
+    rig.load(TrackRole::Karaoke, 44100, &spike_44100());
+    assert_eq!(rig.session.playback().queue_counts(), (1, 0));
+    for _ in 0..3 {
+        rig.events.extend(rig.session.poll());
+    }
+    assert_eq!(rig.session.playback().queue_counts(), (1, 0));
+}
+
+// ---- 出力デバイスのコールバックの異常 (RT6) ----
+
+#[test]
+fn rt6_a_one_channel_callback_stops_playback_and_reports_the_device_as_unusable() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.session.play();
+    rig.read(256);
+    rig.events.clear();
+
+    let out = rig.fake.callback_with_channels(256, 1).unwrap();
+    assert!(out.iter().all(|sample| *sample == 0.0));
+    rig.events.extend(rig.session.poll());
+    rig.pump();
+
+    assert_eq!(rig.events, vec![Rig::unusable(SPEAKERS)]);
+    assert!(!rig.session.is_playing());
+    assert!(!rig.session.output_open());
+    assert_eq!(rig.session.engine_handle().try_recv_error(), None);
+}
+
+#[test]
+fn rt6_a_callback_over_the_frame_limit_stops_playback_and_one_at_the_limit_does_not() {
+    let mut over = Rig::new();
+    over.numbered_track(TrackRole::CoverVocal);
+    over.session.play();
+    over.events.clear();
+    let out = over.fake.callback(16385).unwrap();
+    assert!(out.iter().all(|sample| *sample == 0.0));
+    assert_eq!(
+        over.session.engine_handle().try_recv_error(),
+        Some(EngineError::TooManyFrames)
+    );
+    // 取り出した後でも、UI がコールバックの異常として処理できるよう、もう一度起こす
+    let mut over = Rig::new();
+    over.numbered_track(TrackRole::CoverVocal);
+    over.session.play();
+    over.events.clear();
+    let out = over.fake.callback(16385).unwrap();
+    assert!(out.iter().all(|sample| *sample == 0.0));
+    over.pump();
+    assert_eq!(over.events, vec![Rig::unusable(SPEAKERS)]);
+    assert!(!over.session.is_playing());
+    assert!(!over.session.output_open());
+
+    let mut at_limit = Rig::new();
+    at_limit.numbered_track(TrackRole::CoverVocal);
+    at_limit.session.play();
+    at_limit.events.clear();
+    let out = at_limit.read(16384);
+    assert_eq!(at_limit.session.engine_handle().try_recv_error(), None);
+    at_limit.pump();
+    assert_eq!(out[0], 0.0000152587890625);
+    assert_eq!(out[16383], 0.25);
+    assert_eq!(at_limit.events, vec![]);
+    assert!(at_limit.session.is_playing());
+}
+
+#[test]
+fn rt6_a_one_channel_callback_while_stopped_reports_and_keeps_the_position() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.events.clear();
+
+    let out = rig.fake.callback_with_channels(256, 1).unwrap();
+    assert!(out.iter().all(|sample| *sample == 0.0));
+    rig.pump();
+
+    assert_eq!(rig.events, vec![Rig::unusable(SPEAKERS)]);
+    assert!(!rig.session.output_open());
+    assert_eq!(rig.session.playhead_frames(), 0);
+}
+
+#[test]
+fn rt6_the_longest_resampler_input_fits_the_input_buffer() {
+    let mut rig = Rig::start(RigOptions {
+        devices: vec![device(SPEAKERS, true, &[8000, 48000])],
+        ..RigOptions::default()
+    });
+    rig.load(TrackRole::CoverVocal, 8000, &vec![0.0; 40000]);
+    rig.load(TrackRole::Karaoke, 384000, &vec![0.0; 800000]);
+    assert_eq!(rig.session.output_rate(), 8000);
+    rig.session.play();
+    rig.events.clear();
+
+    let out = rig.fake.callback(16384).unwrap();
+    rig.pump();
+
+    assert_eq!(out.len(), 32768);
+    assert_eq!(rig.events, vec![]);
+    assert!(rig.session.is_playing());
+}

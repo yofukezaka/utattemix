@@ -1,6 +1,7 @@
 //! ソースの登録簿。 ドキュメントの版には入れず、Undo/Redo で変わらない。
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use vox_io::PcmMap;
 use vox_model::{Source, SourceHash};
@@ -10,7 +11,7 @@ use crate::peaks::WaveformPeaks;
 /// 登録したソースと、そのサンプル (メモリマップ) と波形ピーク。
 struct Entry {
     source: Source,
-    pcm: PcmMap,
+    pcm: Arc<PcmMap>,
     peaks: WaveformPeaks,
 }
 
@@ -43,9 +44,16 @@ impl SourceRegistry {
 
     /// 同じハッシュがなければ登録する。 すでにあれば何も変えない (パスも最初のまま)。
     pub(crate) fn register(&mut self, source: Source, pcm: PcmMap, peaks: WaveformPeaks) {
-        self.entries
-            .entry(source.hash)
-            .or_insert(Entry { source, pcm, peaks });
+        self.entries.entry(source.hash).or_insert(Entry {
+            source,
+            pcm: Arc::new(pcm),
+            peaks,
+        });
+    }
+
+    /// ソースのサンプルのメモリマップ (レンダリングが読む。 登録簿が生きている間、共有して持つ)。
+    pub(crate) fn pcm(&self, hash: &SourceHash) -> Option<Arc<PcmMap>> {
+        self.entries.get(hash).map(|entry| Arc::clone(&entry.pcm))
     }
 
     /// キャッシュファイルをメモリマップして読むサンプル (チャンネルを交互に並べた 32-bit float)。

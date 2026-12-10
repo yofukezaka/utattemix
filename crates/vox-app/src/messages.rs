@@ -1,6 +1,9 @@
 //! エラーの文。 下位のクレートは種類と値だけを返し、ユーザー向けの文はここで組み立てる。
 
-use vox_core::LoadError;
+use vox_core::{
+    BufferChoice, BufferOption, DeviceChoice, DeviceOption, LoadError, Notice, RateChoice,
+    RateFallback, RateOption,
+};
 
 /// 読み込みのエラーのユーザー向けの文。
 ///
@@ -34,6 +37,72 @@ pub fn load_error_message(err: &LoadError) -> String {
             "「{file_name}」の一時データを書き込めませんでした。ディスクの空き容量と、フォルダ「{}」に書き込めるかを確かめてください。",
             pcm_dir.display()
         ),
+    }
+}
+
+/// ステータス表示に出す知らせの文。 vox-core は種類と値だけを返し、文はここで組み立てる。
+///
+/// `SettingsNotSaved` の `dir` は、vox-core が末尾に `\` を付けた絶対パスで渡す (ここでは `\` を足さない)。
+pub fn notice_message(notice: &Notice) -> String {
+    match notice {
+        Notice::SettingsUnreadable => {
+            "オーディオ設定を読み込めなかったため、既定の設定を使います。".to_string()
+        }
+        Notice::SavedDeviceMissing { name } => format!(
+            "保存されていた出力デバイス「{name}」が見つからないため、システムの既定のデバイスを使います。"
+        ),
+        Notice::RateFallback(RateFallback::NoCoverVocal { default }) => format!(
+            "歌ってみたボーカルのトラックがないため、出力デバイスの既定のサンプルレート ({default} Hz) で再生しています。"
+        ),
+        Notice::RateFallback(RateFallback::Unsupported { requested, default }) => format!(
+            "出力デバイスが {requested} Hz に対応していないため、出力デバイスの既定のサンプルレート ({default} Hz) で再生しています。"
+        ),
+        Notice::BufferFallback { requested } => format!(
+            "出力デバイスがバッファサイズ {requested} に対応していないため、デバイスの既定値で再生しています。"
+        ),
+        Notice::SettingsNotSaved { dir } => format!(
+            "オーディオ設定を保存できませんでした。フォルダ「{}」に書き込めるかを確かめてください。今回選んだ設定は、次回の起動時には使われません。",
+            dir.display()
+        ),
+    }
+}
+
+/// 出力デバイスを使えないときの、「エラー」ウィンドウの文。
+pub fn output_unusable_message(name: &str) -> String {
+    format!(
+        "出力デバイス「{name}」を使えません。デバイスの接続を確かめるか、オーディオ設定で別のデバイスを選んでください。"
+    )
+}
+
+/// 出力デバイスが 1 つもないときの、「エラー」ウィンドウの文 (デバイスの名前がないため、別の文にする)。
+pub fn no_output_device_message() -> String {
+    "出力デバイスが見つかりません。デバイスの接続を確かめてください。".to_string()
+}
+
+/// 「出力デバイス」の選択肢の文言。
+pub fn device_option_label(option: &DeviceOption) -> String {
+    match (&option.choice, option.available) {
+        (DeviceChoice::SystemDefault, _) => "システムの既定のデバイス".to_string(),
+        (DeviceChoice::Named(name), true) => name.clone(),
+        (DeviceChoice::Named(name), false) => format!("{name} (見つかりません)"),
+    }
+}
+
+/// 「サンプルレート」の選択肢の文言。
+pub fn rate_option_label(option: &RateOption) -> String {
+    match (option.choice, option.supported) {
+        (RateChoice::MatchCoverVocal, _) => "ボーカル音源に合わせる".to_string(),
+        (RateChoice::Fixed(rate), true) => format!("{rate} Hz"),
+        (RateChoice::Fixed(rate), false) => format!("{rate} Hz (対応していません)"),
+    }
+}
+
+/// 「バッファサイズ」の選択肢の文言。
+pub fn buffer_option_label(option: &BufferOption) -> String {
+    match (option.choice, option.supported) {
+        (BufferChoice::DeviceDefault, _) => "デバイスの既定値".to_string(),
+        (BufferChoice::Fixed(size), true) => format!("{size}"),
+        (BufferChoice::Fixed(size), false) => format!("{size} (対応していません)"),
     }
 }
 
@@ -110,6 +179,128 @@ mod tests {
                 pcm_dir: PathBuf::from(PCM_DIR)
             }),
             "「a.wav」の一時データを書き込めませんでした。ディスクの空き容量と、フォルダ「C:\\c\\pcm\\」に書き込めるかを確かめてください。"
+        );
+    }
+
+    // ---- ステータス表示の知らせ (feature doc f004: D2、D3、D5、D8、S2、S4、S5 の文) ----
+
+    #[test]
+    fn notice_rate_fallback_without_a_cover_vocal_track() {
+        assert_eq!(
+            notice_message(&Notice::RateFallback(RateFallback::NoCoverVocal {
+                default: 48000
+            })),
+            "歌ってみたボーカルのトラックがないため、出力デバイスの既定のサンプルレート (48000 Hz) で再生しています。"
+        );
+    }
+
+    #[test]
+    fn notice_rate_fallback_for_an_unsupported_rate() {
+        assert_eq!(
+            notice_message(&Notice::RateFallback(RateFallback::Unsupported {
+                requested: 44100,
+                default: 48000
+            })),
+            "出力デバイスが 44100 Hz に対応していないため、出力デバイスの既定のサンプルレート (48000 Hz) で再生しています。"
+        );
+    }
+
+    #[test]
+    fn notice_buffer_fallback() {
+        assert_eq!(
+            notice_message(&Notice::BufferFallback { requested: 4096 }),
+            "出力デバイスがバッファサイズ 4096 に対応していないため、デバイスの既定値で再生しています。"
+        );
+    }
+
+    #[test]
+    fn notice_settings_unreadable() {
+        assert_eq!(
+            notice_message(&Notice::SettingsUnreadable),
+            "オーディオ設定を読み込めなかったため、既定の設定を使います。"
+        );
+    }
+
+    #[test]
+    fn notice_saved_device_missing() {
+        assert_eq!(
+            notice_message(&Notice::SavedDeviceMissing {
+                name: "Speakers (Test)".to_string()
+            }),
+            "保存されていた出力デバイス「Speakers (Test)」が見つからないため、システムの既定のデバイスを使います。"
+        );
+    }
+
+    #[test]
+    fn notice_settings_not_saved_shows_the_folder_as_given() {
+        // 設定フォルダは vox-core が末尾に `\` を付けた絶対パスで渡す (ここでは `\` を足さない)
+        assert_eq!(
+            notice_message(&Notice::SettingsNotSaved {
+                dir: PathBuf::from(r"C:\s\settings\")
+            }),
+            "オーディオ設定を保存できませんでした。フォルダ「C:\\s\\settings\\」に書き込めるかを確かめてください。今回選んだ設定は、次回の起動時には使われません。"
+        );
+    }
+
+    // ---- 出力デバイスのエラー (E1、E6、E7、D19 の文) ----
+
+    #[test]
+    fn output_unusable_names_the_device_and_the_remedy() {
+        assert_eq!(
+            output_unusable_message("Broken Device"),
+            "出力デバイス「Broken Device」を使えません。デバイスの接続を確かめるか、オーディオ設定で別のデバイスを選んでください。"
+        );
+    }
+
+    #[test]
+    fn no_output_device_has_its_own_sentence() {
+        assert_eq!(
+            no_output_device_message(),
+            "出力デバイスが見つかりません。デバイスの接続を確かめてください。"
+        );
+    }
+
+    // ---- 「オーディオ設定」ウィンドウの選択肢 (D6、D7、U4、U8、U9) ----
+
+    #[test]
+    fn device_option_labels() {
+        let label = |choice, available| device_option_label(&DeviceOption { choice, available });
+        assert_eq!(
+            label(DeviceChoice::SystemDefault, true),
+            "システムの既定のデバイス"
+        );
+        assert_eq!(
+            label(DeviceChoice::Named("Speakers (Test)".to_string()), true),
+            "Speakers (Test)"
+        );
+        assert_eq!(
+            label(DeviceChoice::Named("Speakers (Test)".to_string()), false),
+            "Speakers (Test) (見つかりません)"
+        );
+    }
+
+    #[test]
+    fn rate_option_labels() {
+        let label = |choice, supported| rate_option_label(&RateOption { choice, supported });
+        assert_eq!(
+            label(RateChoice::MatchCoverVocal, true),
+            "ボーカル音源に合わせる"
+        );
+        assert_eq!(label(RateChoice::Fixed(44100), true), "44100 Hz");
+        assert_eq!(
+            label(RateChoice::Fixed(96000), false),
+            "96000 Hz (対応していません)"
+        );
+    }
+
+    #[test]
+    fn buffer_option_labels() {
+        let label = |choice, supported| buffer_option_label(&BufferOption { choice, supported });
+        assert_eq!(label(BufferChoice::DeviceDefault, true), "デバイスの既定値");
+        assert_eq!(label(BufferChoice::Fixed(64), true), "64");
+        assert_eq!(
+            label(BufferChoice::Fixed(4096), false),
+            "4096 (対応していません)"
         );
     }
 }

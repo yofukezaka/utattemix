@@ -1,0 +1,945 @@
+//! 再生の制御。 セッションが持つ、トランスポート・再生用スナップショット・オーディオ設定・出力の状態。
+//!
+//! - 再生位置などの状態は、出力のサンプルレートでの整数のフレーム番号で持つ。 ストリームを開いている間の
+//!   正本はエンジンで、UI はエンジンが原子変数で返す値を読む。 ただし、送った操作をエンジンがまだ取り込んで
+//!   いない間は、UI 側の写し (`shadow`) を読む。 ストリームを開いていない間は、写しが正本になる。
+//! - ストリームを開く・閉じる操作は、UI スレッドで行わずワーカー (`output_worker.rs`) に頼む。 開き直しの
+//!   最中に受けたトランスポートの操作は、開き直しの結果を反映した後に、受けた順に処理する。
+//! - UI からエンジンへのキューが満杯のときは、送るものを手元に残して次の機会に送り直す (`resend_pending`)。
+
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use crossbeam_channel::{Receiver, Sender};
+use vox_engine::{
+    DeviceInfo, Engine, EngineHandle, EngineMessage, OpenError, PlaybackSnapshot, PrefetchWorker,
+    Resampler, ResamplerDelivery, TrackPlayback, Transport, TransportCommand, TransportState,
+};
+use vox_model::{Document, TrackId};
+use vox_render::{ClipRange, RenderCache, SourceSamples};
+
+use crate::audio_settings::{
+    AudioSettings, BufferChoice, DeviceChoice, RateChoice, RateFallback, cover_vocal_rate,
+    missing_device_name, resolve_output,
+};
+use crate::output_worker::{
+    DeliveryKey, FALLBACK_CLOSED_RATE, OpenFailed, Opened, Outcome, OutputController,
+    ReopenRequest, Request, TrackToResample, closed_rate_of, convert_state, needs_resampler,
+};
+use crate::registry::SourceRegistry;
+use crate::session::{SessionConfig, SessionEvent};
+use crate::settings_store::{SettingsLoad, SettingsWriter, read_settings};
+use crate::source_adapter::{PcmSource, SegmentView};
+
+/// 待ちの上限。 止まったテストを失敗させるためだけの値。
+const WAIT_LIMIT: Duration = Duration::from_secs(30);
+
+/// ステータス表示に出す知らせ。 種類と値だけを返し、文は vox-app が組み立てる。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Notice {
+    /// `settings.json` を読めなかったため、既定の設定を使う。
+    SettingsUnreadable,
+    /// 保存されていた出力デバイスが見つからないため、システムの既定のデバイスを使う。
+    SavedDeviceMissing { name: String },
+    /// サンプルレートが、出力デバイスの既定のサンプルレートにフォールバックした。
+    RateFallback(RateFallback),
+    /// 選んだバッファサイズ `requested` に出力デバイスが対応せず、デバイスの既定値にした。
+    BufferFallback { requested: u32 },
+    /// `settings.json` を書けなかった。 `dir` は設定フォルダの絶対パス (末尾に `\` を付けてある)。
+    SettingsNotSaved { dir: PathBuf },
+}
+
+/// 開き直しの最中に受けて、結果を反映した後に処理する操作。
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum HeldOp {
+    /// 「再生」を押した時点の範囲選択 (秒) を添える。
+    Play(Option<(f64, f64)>),
+    Pause,
+    Stop,
+    Seek(f64),
+    SetLoop(bool),
+}
+
+/// 秒をフレーム番号にする (出力のサンプルレートを掛けて四捨五入。 0.5 は 0 から遠い方)。
+fn seconds_to_frames(seconds: f64, rate: u32) -> u64 {
+    let frames = seconds * f64::from(rate);
+    if frames.is_nan() || frames <= 0.0 {
+        0
+    } else {
+        frames.round() as u64
+    }
+}
+
+pub(crate) struct Playback {
+    // ---- オーディオ設定 ----
+    settings: AudioSettings,
+    writer: SettingsWriter,
+    devices: Vec<DeviceInfo>,
+    unreadable: bool,
+    saved_device_missing: Option<String>,
+    rate_fallback: Option<RateFallback>,
+    buffer_fallback: Option<u32>,
+    not_saved: Option<PathBuf>,
+    cover_rate: Option<u32>,
+
+    // ---- ワーカーとエンジン ----
+    handle: Arc<EngineHandle>,
+    _prefetch: PrefetchWorker,
+    requests: Option<Sender<Request>>,
+    outcomes: Receiver<Outcome>,
+    worker: Option<JoinHandle<()>>,
+    /// 立てると、ワーカーは、まだ取り出していない要求を実行せずに終わる (捨てるとき)。
+    stop: Arc<AtomicBool>,
+    attempts: Arc<AtomicUsize>,
+    error_flag: Arc<AtomicU64>,
+    /// 結果をまだ受け取っていない要求の数と、そのうち開き直しの数。
+    in_flight: usize,
+    reopen_in_flight: usize,
+    held: Vec<HeldOp>,
+
+    // ---- 出力とトランスポートの状態 ----
+    stream_open: bool,
+    stream_serial: u64,
+    device_name: String,
+    /// 出力のサンプルレート (フレーム番号で持つ値のレート)。 ストリームを開いていない間は、設定とデバイスの
+    /// 一覧から決めたレート。
+    rate: u32,
+    /// UI 側のトランスポートの写し。
+    shadow: TransportState,
+    /// エンジンのキューに送れずに手元に残しているメッセージ (送る順)。
+    pending: VecDeque<EngineMessage>,
+    /// キューに送れたメッセージの累計。
+    pushed: u64,
+    /// 最後に送れたトランスポートの操作の番号 (そのときの `pushed`)。 エンジンの取り込み済みの件数がこれ以上なら、
+    /// 送った操作はすべて反映済み。 リサンプラーの受け渡しは数えない。
+    last_transport_pushed: u64,
+    selection: Option<(f64, f64)>,
+    /// 再生中にサンプルレートの状況が変わった。 再生が止まった時点で見直す。
+    rate_check_pending: bool,
+
+    // ---- 再生用スナップショット ----
+    render_cache: RenderCache,
+    tracks: HashMap<TrackId, TrackPlayback>,
+    snapshot: Arc<PlaybackSnapshot>,
+    /// 入力の版番号のカウンター。 増やすだけで、同じ値を 2 回振らない。
+    version_counter: u64,
+    delivered: HashMap<TrackId, DeliveryKey>,
+    spare_sent: HashMap<TrackId, (DeliveryKey, u64)>,
+
+    events: Vec<SessionEvent>,
+}
+
+impl Playback {
+    /// 設定を読み、最初のストリームを開く (ウィンドウを出す前の起動処理として、UI スレッドで行う)。
+    pub(crate) fn new(config: &SessionConfig) -> Playback {
+        let (settings, unreadable) =
+            match read_settings(&config.settings_dir, config.settings_fs.as_ref()) {
+                SettingsLoad::Missing => (AudioSettings::default(), false),
+                SettingsLoad::Loaded(settings) => (settings, false),
+                SettingsLoad::Invalid => (AudioSettings::default(), true),
+            };
+
+        let (engine, handle) = Engine::new(FALLBACK_CLOSED_RATE, config.engine_config);
+        let handle = Arc::new(handle);
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let error_flag = Arc::new(AtomicU64::new(0));
+        let mut controller = OutputController::new(
+            Arc::clone(&config.output),
+            engine,
+            Arc::clone(&handle),
+            FALLBACK_CLOSED_RATE,
+            Arc::clone(&attempts),
+            Arc::clone(&error_flag),
+        );
+        let first = controller.handle(Request::Reopen(ReopenRequest {
+            settings: settings.clone(),
+            cover_rate: None,
+            state: TransportState::default(),
+            frame_rate: FALLBACK_CLOSED_RATE,
+            pending_transport: Vec::new(),
+            chained: false,
+            tracks: Vec::new(),
+        }));
+
+        let (request_tx, request_rx) = crossbeam_channel::unbounded::<Request>();
+        let (outcome_tx, outcome_rx) = crossbeam_channel::unbounded::<Outcome>();
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop);
+        let worker = std::thread::Builder::new()
+            .name("vox-output".to_string())
+            .spawn(move || {
+                for request in request_rx {
+                    // 捨てるときは、まだ取り出していない要求を実行しない (実デバイスを何度も開き直さない)
+                    if worker_stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let outcome = controller.handle(request);
+                    if outcome_tx.send(outcome).is_err() {
+                        break;
+                    }
+                }
+            })
+            .ok();
+
+        let snapshot = Arc::new(PlaybackSnapshot::default());
+        let mut playback = Playback {
+            settings,
+            writer: SettingsWriter::new(
+                config.settings_dir.clone(),
+                Arc::clone(&config.settings_fs),
+            ),
+            devices: Vec::new(),
+            unreadable,
+            saved_device_missing: None,
+            rate_fallback: None,
+            buffer_fallback: None,
+            not_saved: None,
+            cover_rate: None,
+            _prefetch: handle.prefetcher().spawn_worker(),
+            handle,
+            requests: worker.as_ref().map(|_| request_tx),
+            outcomes: outcome_rx,
+            worker,
+            stop,
+            attempts,
+            error_flag,
+            in_flight: 0,
+            reopen_in_flight: 0,
+            held: Vec::new(),
+            stream_open: false,
+            stream_serial: 0,
+            device_name: String::new(),
+            rate: FALLBACK_CLOSED_RATE,
+            shadow: TransportState::default(),
+            pending: VecDeque::new(),
+            pushed: 0,
+            last_transport_pushed: 0,
+            selection: None,
+            rate_check_pending: false,
+            render_cache: RenderCache::new(),
+            tracks: HashMap::new(),
+            snapshot,
+            version_counter: 0,
+            delivered: HashMap::new(),
+            spare_sent: HashMap::new(),
+            events: Vec::new(),
+        };
+        playback.apply_outcome(first);
+        // 保存されていた出力デバイスが見つからない知らせは、起動時の 1 回だけ作る
+        playback.saved_device_missing = missing_device_name(&playback.settings, &playback.devices);
+        playback
+    }
+
+    // ---- 読み出し ----
+
+    pub(crate) fn audio_settings(&self) -> &AudioSettings {
+        &self.settings
+    }
+
+    pub(crate) fn device_list(&self) -> &[DeviceInfo] {
+        &self.devices
+    }
+
+    pub(crate) fn status_notices(&self) -> Vec<Notice> {
+        let mut notices = Vec::new();
+        if self.unreadable {
+            notices.push(Notice::SettingsUnreadable);
+        }
+        if let Some(name) = &self.saved_device_missing {
+            notices.push(Notice::SavedDeviceMissing { name: name.clone() });
+        }
+        if let Some(fallback) = self.rate_fallback {
+            notices.push(Notice::RateFallback(fallback));
+        }
+        if let Some(requested) = self.buffer_fallback {
+            notices.push(Notice::BufferFallback { requested });
+        }
+        if let Some(dir) = &self.not_saved {
+            notices.push(Notice::SettingsNotSaved { dir: dir.clone() });
+        }
+        notices
+    }
+
+    pub(crate) fn output_rate(&self) -> u32 {
+        self.rate
+    }
+
+    pub(crate) fn stream_open(&self) -> bool {
+        self.stream_open
+    }
+
+    pub(crate) fn open_attempts(&self) -> usize {
+        self.attempts.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn playhead_frames(&self) -> u64 {
+        self.view().position
+    }
+
+    pub(crate) fn is_playing(&self) -> bool {
+        self.view().playing
+    }
+
+    pub(crate) fn is_looping(&self) -> bool {
+        self.shadow.looping
+    }
+
+    pub(crate) fn render_count(&self) -> u64 {
+        self.render_cache.render_count()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn engine_handle(&self) -> &EngineHandle {
+        &self.handle
+    }
+
+    /// ワーカーを止める旗 (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn stop_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.stop)
+    }
+
+    /// 送れたメッセージの累計と、手元に残しているメッセージの数 (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn queue_counts(&self) -> (u64, usize) {
+        (self.pushed, self.pending.len())
+    }
+
+    /// UI が読むトランスポートの状態。 ストリームを開いていて、送った操作をエンジンがすべて取り込んだ後なら
+    /// エンジンの値、そうでなければ UI 側の写し。
+    fn view(&self) -> TransportState {
+        if self.engine_state_is_current() {
+            TransportState {
+                playing: self.handle.is_playing(),
+                position: self.handle.position(),
+                play_start: self.handle.play_start(),
+                ..self.shadow
+            }
+        } else {
+            self.shadow
+        }
+    }
+
+    /// エンジンの原子変数の値が、送ったトランスポートの操作を反映済みか。 リサンプラーの受け渡しは、再生位置などを
+    /// 変えないので、取り込み待ちでも反映済みと見なす (補充のたびに表示が写しへ戻らないように)。
+    fn engine_state_is_current(&self) -> bool {
+        self.stream_open
+            && self.reopen_in_flight == 0
+            && !self
+                .pending
+                .iter()
+                .any(|message| matches!(message, EngineMessage::Transport(_)))
+            && self.handle.processed_messages() >= self.last_transport_pushed
+    }
+
+    fn refresh_shadow(&mut self) {
+        self.shadow = self.view();
+    }
+
+    // ---- トラックの追加 ----
+
+    /// トラックが加わったときに、再生用スナップショットを作り直して差し替える。
+    pub(crate) fn track_added(
+        &mut self,
+        document: &Document,
+        registry: &SourceRegistry,
+        track_id: TrackId,
+    ) {
+        if let Some(track) = document.tracks().iter().find(|track| track.id == track_id)
+            && let Some(pcm) = registry.pcm(&track.source)
+        {
+            self.version_counter += 1;
+            let data: Arc<dyn SourceSamples> = Arc::new(PcmSource(pcm));
+            let range = ClipRange {
+                start: 0,
+                end: data.frames(),
+            };
+            let segment = self.render_cache.render(track.source, data, range);
+            self.tracks.insert(
+                track_id,
+                TrackPlayback {
+                    track: track_id,
+                    segment: Arc::new(SegmentView::new(segment)),
+                    input_version: self.version_counter,
+                },
+            );
+        }
+        let tracks = document
+            .tracks()
+            .iter()
+            .filter_map(|track| self.tracks.get(&track.id).cloned())
+            .collect();
+        self.snapshot = Arc::new(PlaybackSnapshot { tracks });
+        self.handle.swap_snapshot(Arc::clone(&self.snapshot));
+        self.cover_rate = cover_vocal_rate(document.tracks().iter().filter_map(|track| {
+            registry
+                .get(&track.source)
+                .map(|source| (track.role, source.sample_rate))
+        }));
+        self.sync_resamplers();
+        self.reevaluate_rate();
+    }
+
+    /// 「ボーカル音源に合わせる」のレートや、そのフォールバックの状況を見直す。
+    fn reevaluate_rate(&mut self) {
+        if self.reopen_in_flight > 0 {
+            return;
+        }
+        let resolved = resolve_output(&self.settings, &self.devices, self.cover_rate);
+        if !self.stream_open {
+            // 開いていない間は、開き直しを試みず、使うレートだけを決め直す (文は出さない)
+            self.set_frame_rate(closed_rate_of(&resolved));
+            return;
+        }
+        self.refresh_shadow();
+        if self.shadow.playing {
+            // 再生中は開き直さず、今の文もそのままにする。 再生が止まった時点で見直す
+            self.rate_check_pending = true;
+            return;
+        }
+        if let Ok(resolved) = resolved {
+            if resolved.rate == self.rate {
+                self.rate_fallback = resolved.rate_fallback;
+            } else {
+                self.request_reopen();
+            }
+        }
+    }
+
+    /// 再生が止まったときの後始末 (再生中に変わったサンプルレートの状況を見直す)。
+    fn after_stop(&mut self) {
+        if self.rate_check_pending {
+            self.rate_check_pending = false;
+            self.reevaluate_rate();
+        }
+    }
+
+    /// 出力のサンプルレートを変え、フレーム番号で持つ値を変換する。
+    fn set_frame_rate(&mut self, rate: u32) {
+        if rate != self.rate {
+            self.shadow = convert_state(self.shadow, self.rate, rate);
+            self.rate = rate;
+        }
+    }
+
+    // ---- リサンプラーとキュー ----
+
+    /// 再生用スナップショットのリサンプルするトラックのうち、まだ渡していないものに、新しいリサンプラーと予備を渡す。
+    fn sync_resamplers(&mut self) {
+        if !self.stream_open || self.reopen_in_flight > 0 {
+            return;
+        }
+        let output_rate = self.rate;
+        let tracks = self.snapshot.tracks.clone();
+        for track in tracks {
+            let track_rate = track.segment.sample_rate();
+            let channels = track.segment.channels();
+            if !needs_resampler(track_rate, channels, output_rate) {
+                continue;
+            }
+            let key = (track.input_version, track_rate, output_rate);
+            if self.delivered.get(&track.track) == Some(&key) {
+                continue;
+            }
+            self.delivered.insert(track.track, key);
+            self.push_message(EngineMessage::Resamplers(ResamplerDelivery {
+                track: track.track,
+                input_version: track.input_version,
+                track_rate,
+                output_rate,
+                active: Some(Box::new(Resampler::new(track_rate, output_rate, channels))),
+                spare: Some(Box::new(Resampler::new(track_rate, output_rate, channels))),
+            }));
+        }
+    }
+
+    /// 使うリサンプラーがあり予備がないトラックに、予備を補充する。 同じトラックには、エンジンが前に送った
+    /// 補充を取り込むまで、重ねて送らない。
+    fn refill_spares(&mut self) {
+        if !self.stream_open || self.reopen_in_flight > 0 {
+            return;
+        }
+        // 取り込み済みの件数を先に読む (その後に読むトラックの一覧は、その件数と同じかより新しい)
+        let processed = self.handle.processed_messages();
+        let output_rate = self.rate;
+        for id in self.handle.tracks_wanting_spare() {
+            // スナップショットにないトラック (まだ公開していない、または外れた) には送らない
+            let Some(track) = self
+                .snapshot
+                .tracks
+                .iter()
+                .find(|track| track.track == id)
+                .cloned()
+            else {
+                continue;
+            };
+            let track_rate = track.segment.sample_rate();
+            let channels = track.segment.channels();
+            let key = (track.input_version, track_rate, output_rate);
+            if let Some((sent_key, at)) = self.spare_sent.get(&id)
+                && *sent_key == key
+                && processed < *at
+            {
+                continue;
+            }
+            self.push_message(EngineMessage::Resamplers(ResamplerDelivery {
+                track: id,
+                input_version: track.input_version,
+                track_rate,
+                output_rate,
+                active: None,
+                spare: Some(Box::new(Resampler::new(track_rate, output_rate, channels))),
+            }));
+            let at = self.pushed + self.pending.len() as u64;
+            self.spare_sent.insert(id, (key, at));
+        }
+    }
+
+    /// メッセージを順番を保ってキューに送る。 満杯なら手元に残す。
+    fn push_message(&mut self, message: EngineMessage) {
+        if !self.pending.is_empty() {
+            self.pending.push_back(message);
+            return;
+        }
+        let is_transport = matches!(message, EngineMessage::Transport(_));
+        match self.handle.send_message(message) {
+            Ok(()) => self.record_sent(is_transport),
+            Err(message) => self.pending.push_back(message),
+        }
+    }
+
+    /// メッセージを 1 件キューに送れたことを数える。
+    fn record_sent(&mut self, is_transport: bool) {
+        self.pushed += 1;
+        if is_transport {
+            self.last_transport_pushed = self.pushed;
+        }
+    }
+
+    /// 手元に残しているメッセージを、順番を保って送り直す。
+    fn flush_pending(&mut self) {
+        while let Some(message) = self.pending.pop_front() {
+            let is_transport = matches!(message, EngineMessage::Transport(_));
+            match self.handle.send_message(message) {
+                Ok(()) => self.record_sent(is_transport),
+                Err(message) => {
+                    self.pending.push_front(message);
+                    break;
+                }
+            }
+        }
+    }
+
+    /// 送り直しと、予備の補充。 描画のたびに呼ぶ。
+    pub(crate) fn resend_pending(&mut self) {
+        self.flush_pending();
+        self.refill_spares();
+    }
+
+    // ---- トランスポート ----
+
+    pub(crate) fn play(&mut self) {
+        let selection = self.selection;
+        self.operate(HeldOp::Play(selection));
+    }
+
+    pub(crate) fn pause(&mut self) {
+        self.operate(HeldOp::Pause);
+    }
+
+    pub(crate) fn stop(&mut self) {
+        self.operate(HeldOp::Stop);
+    }
+
+    pub(crate) fn seek_seconds(&mut self, seconds: f64) {
+        self.operate(HeldOp::Seek(seconds));
+    }
+
+    pub(crate) fn set_loop(&mut self, looping: bool) {
+        self.operate(HeldOp::SetLoop(looping));
+    }
+
+    pub(crate) fn set_selection(&mut self, selection: Option<(f64, f64)>) {
+        self.selection = selection;
+    }
+
+    /// 開き直しの最中なら受けた順に取っておき、そうでなければすぐ処理する。
+    fn operate(&mut self, op: HeldOp) {
+        if self.reopen_in_flight > 0 {
+            self.held.push(op);
+            return;
+        }
+        match op {
+            HeldOp::Play(selection) => self.do_play(selection),
+            HeldOp::Pause => self.do_pause(),
+            HeldOp::Stop => self.do_stop(),
+            HeldOp::Seek(seconds) => self.do_seek(seconds),
+            HeldOp::SetLoop(looping) => self.do_set_loop(looping),
+        }
+    }
+
+    /// 操作を UI 側の写しに適用し、ストリームが開いていればエンジンに送る。
+    fn issue(&mut self, command: TransportCommand) {
+        let mut transport = Transport::default();
+        transport.restore(self.shadow);
+        transport.apply(command);
+        self.shadow = transport.state();
+        if self.stream_open {
+            self.push_message(EngineMessage::Transport(command));
+        }
+    }
+
+    fn do_play(&mut self, selection: Option<(f64, f64)>) {
+        self.refresh_shadow();
+        if self.shadow.playing {
+            return;
+        }
+        let rate = self.rate;
+        let end = self.snapshot.project_end(rate);
+        // トラックがなければ何もしない
+        if self.snapshot.tracks.is_empty() || end == 0 {
+            return;
+        }
+        let (range, start) = match selection {
+            Some((from, to)) => {
+                let from = seconds_to_frames(from, rate);
+                let to = seconds_to_frames(to, rate).min(end);
+                if from >= end || from >= to {
+                    return;
+                }
+                (Some((from, to)), from)
+            }
+            None => {
+                let position = self.shadow.position;
+                (None, if position >= end { 0 } else { position })
+            }
+        };
+        if self.stream_open {
+            self.issue(TransportCommand::Play { range, start });
+        } else {
+            // ストリームを開き直し、開けたらそのまま再生を始める
+            self.shadow = TransportState {
+                playing: true,
+                position: start,
+                play_start: start,
+                range,
+                ..self.shadow
+            };
+            self.request_reopen();
+        }
+    }
+
+    fn do_pause(&mut self) {
+        self.refresh_shadow();
+        if !self.shadow.playing {
+            return;
+        }
+        self.issue(TransportCommand::Pause);
+        self.after_stop();
+    }
+
+    fn do_stop(&mut self) {
+        self.refresh_shadow();
+        self.issue(TransportCommand::Stop);
+        self.after_stop();
+    }
+
+    fn do_seek(&mut self, seconds: f64) {
+        self.refresh_shadow();
+        let frame = seconds_to_frames(seconds, self.rate);
+        self.issue(TransportCommand::Seek(frame));
+    }
+
+    fn do_set_loop(&mut self, looping: bool) {
+        self.refresh_shadow();
+        self.issue(TransportCommand::SetLoop(looping));
+    }
+
+    // ---- オーディオ設定 ----
+
+    pub(crate) fn set_device(&mut self, device: DeviceChoice) {
+        self.change_settings(|settings| settings.device = device);
+    }
+
+    pub(crate) fn set_rate(&mut self, rate: RateChoice) {
+        self.change_settings(|settings| settings.rate = rate);
+    }
+
+    pub(crate) fn set_buffer(&mut self, buffer: BufferChoice) {
+        self.change_settings(|settings| settings.buffer = buffer);
+    }
+
+    /// 設定を選んだとき: 起動時の設定の読み込みの知らせを消し、`settings.json` に書き (ワーカー)、
+    /// 再生中かどうかによらず、新しい設定でストリームを開き直す。
+    fn change_settings(&mut self, change: impl FnOnce(&mut AudioSettings)) {
+        change(&mut self.settings);
+        self.unreadable = false;
+        self.saved_device_missing = None;
+        self.writer.write(self.settings.clone());
+        self.request_reopen();
+    }
+
+    pub(crate) fn refresh_devices(&mut self) {
+        self.send_request(Request::RefreshDevices, false);
+    }
+
+    /// ストリームを開き直す要求を出す。
+    fn request_reopen(&mut self) {
+        self.refresh_shadow();
+        // 送れずに残していた操作は、閉じた後のエンジンに続けて取り込ませる。 リサンプラーの受け渡しは、
+        // 開き直したレートで作り直す
+        let pending_transport = self
+            .pending
+            .drain(..)
+            .filter_map(|message| match message {
+                EngineMessage::Transport(command) => Some(command),
+                EngineMessage::Resamplers(_) => None,
+            })
+            .collect();
+        self.delivered.clear();
+        self.spare_sent.clear();
+        let request = Request::Reopen(ReopenRequest {
+            settings: self.settings.clone(),
+            cover_rate: self.cover_rate,
+            state: self.shadow,
+            frame_rate: self.rate,
+            pending_transport,
+            chained: self.reopen_in_flight > 0,
+            tracks: self
+                .snapshot
+                .tracks
+                .iter()
+                .map(|track| TrackToResample {
+                    track: track.track,
+                    input_version: track.input_version,
+                    track_rate: track.segment.sample_rate(),
+                    channels: track.segment.channels(),
+                })
+                .collect(),
+        });
+        self.send_request(request, true);
+    }
+
+    fn send_request(&mut self, request: Request, reopen: bool) {
+        let Some(requests) = &self.requests else {
+            return;
+        };
+        if requests.send(request).is_ok() {
+            self.in_flight += 1;
+            if reopen {
+                self.reopen_in_flight += 1;
+            }
+        }
+    }
+
+    // ---- ワーカーの結果 ----
+
+    fn apply_outcome(&mut self, outcome: Outcome) {
+        match outcome {
+            Outcome::Opened(opened) => self.opened(opened),
+            Outcome::OpenFailed(failed) => self.open_failed(failed),
+            Outcome::Closed => self.in_flight = self.in_flight.saturating_sub(1),
+            Outcome::Devices(devices) => {
+                self.in_flight = self.in_flight.saturating_sub(1);
+                self.devices = devices;
+                if self.stream_open {
+                    return;
+                }
+                self.reevaluate_rate();
+            }
+        }
+    }
+
+    fn finish_reopen(&mut self) {
+        self.in_flight = self.in_flight.saturating_sub(1);
+        self.reopen_in_flight = self.reopen_in_flight.saturating_sub(1);
+    }
+
+    fn opened(&mut self, opened: Opened) {
+        let Opened {
+            resolved,
+            device_name,
+            rate,
+            serial,
+            state,
+            devices,
+            delivered,
+            pushed,
+            transport_pushed,
+        } = opened;
+        // 古いストリームのエラーの通知は、通し番号が合わないので `check_output_errors` が除く。 ここで消すと、
+        // この結果を処理する前に新しいストリームが出したエラーまで消えてしまう
+        self.finish_reopen();
+        self.devices = devices;
+        self.stream_open = true;
+        self.stream_serial = serial;
+        self.device_name = device_name;
+        self.rate = rate;
+        self.shadow = state;
+        self.rate_fallback = resolved.rate_fallback;
+        self.buffer_fallback = resolved.buffer_fallback;
+        self.pending.clear();
+        // ワーカーは、閉じるときにエンジンへ 1 回だけメッセージを取り込ませ (エンジンが断ったものはキューに残り
+        // うる。 その分は最初のコールバックが取り込む)、使うリサンプラーを渡した。 渡した分は重ねて送らない。
+        // 送った累計は、ワーカーが閉じた時点の取り込み済みの件数に、渡した件数を足した値にそろえる
+        self.delivered = delivered.into_iter().collect();
+        self.spare_sent.clear();
+        self.pushed = pushed;
+        self.last_transport_pushed = transport_pushed;
+        self.settle();
+    }
+
+    fn open_failed(&mut self, failed: OpenFailed) {
+        let OpenFailed {
+            error,
+            closed_rate,
+            state,
+            devices,
+        } = failed;
+        self.finish_reopen();
+        self.devices = devices;
+        self.stream_open = false;
+        self.rate = closed_rate;
+        self.shadow = state;
+        self.rate_fallback = None;
+        self.buffer_fallback = None;
+        self.pending.clear();
+        self.delivered.clear();
+        self.spare_sent.clear();
+        self.pushed = self.handle.processed_messages();
+        self.last_transport_pushed = self.pushed;
+        self.events.push(match error {
+            OpenError::NoDevice => SessionEvent::NoOutputDevice,
+            OpenError::Unusable { name } => SessionEvent::OutputUnusable { name },
+        });
+        self.settle();
+    }
+
+    /// 開き直しがすべて終わったら、リサンプラーを渡し、開き直しの最中に受けた操作を処理し、サンプルレートの
+    /// 状況を見直す。
+    fn settle(&mut self) {
+        if self.reopen_in_flight > 0 {
+            return;
+        }
+        self.sync_resamplers();
+        for op in std::mem::take(&mut self.held) {
+            if let HeldOp::Play(_) = op
+                && !self.stream_open
+            {
+                // 開き直しに失敗した後の「再生」は、開き直しを重ねて要求しない
+                continue;
+            }
+            self.operate(op);
+        }
+        self.reevaluate_rate();
+    }
+
+    fn process_outcomes(&mut self) {
+        while let Ok(outcome) = self.outcomes.try_recv() {
+            self.apply_outcome(outcome);
+        }
+    }
+
+    fn process_writer_results(&mut self) {
+        while let Some(result) = self.writer.try_recv_result() {
+            self.not_saved = match result {
+                Ok(()) => None,
+                Err(error) => Some(error.dir),
+            };
+        }
+    }
+
+    /// デバイスのエラーとコールバックの異常を見て、あればストリームを閉じる。
+    ///
+    /// 開き直しの最中は何も取り出さない (開き直した新しいストリームが、その結果を処理する前に出したエラーを、
+    /// 結果を処理した後で見るため)。 エラーの通知は、通し番号が今のストリームと合うときだけ扱い、
+    /// 合わないもの (開き直す前の古いストリームのもの) は捨てる。
+    fn check_output_errors(&mut self) {
+        if self.reopen_in_flight > 0 {
+            return;
+        }
+        let flagged = self.error_flag.load(Ordering::SeqCst);
+        if flagged != 0 {
+            // 取り出す間に新しい通知が書かれていれば、消さずに残す
+            let _ =
+                self.error_flag
+                    .compare_exchange(flagged, 0, Ordering::SeqCst, Ordering::SeqCst);
+        }
+        let mut anomaly = false;
+        while self.handle.try_recv_error().is_some() {
+            anomaly = true;
+        }
+        if self.stream_open && (anomaly || (flagged != 0 && flagged == self.stream_serial)) {
+            self.fail_output();
+        }
+    }
+
+    /// 出力デバイスのエラー: 再生を止め、ストリームを閉じて、開いていない状態にする。 再生位置は
+    /// エラーを受けた時点の位置に留める。
+    fn fail_output(&mut self) {
+        self.refresh_shadow();
+        self.shadow.playing = false;
+        self.stream_open = false;
+        self.pending.clear();
+        self.delivered.clear();
+        self.spare_sent.clear();
+        self.rate_fallback = None;
+        self.buffer_fallback = None;
+        self.events.push(SessionEvent::OutputUnusable {
+            name: self.device_name.clone(),
+        });
+        self.send_request(Request::Close, false);
+        let resolved = resolve_output(&self.settings, &self.devices, self.cover_rate);
+        self.set_frame_rate(closed_rate_of(&resolved));
+    }
+
+    /// 毎フレームの処理。 ワーカーの結果、設定の書き込みの結果、デバイスのエラー、送り直し、再生が止まった
+    /// ことの検出。 出来事を返す。
+    pub(crate) fn poll(&mut self) -> Vec<SessionEvent> {
+        self.process_outcomes();
+        self.process_writer_results();
+        self.check_output_errors();
+        self.resend_pending();
+        // エンジンが終端や範囲の終点で再生を止めたら、サンプルレートの状況を見直す
+        if self.stream_open && self.shadow.playing && self.engine_state_is_current() {
+            self.refresh_shadow();
+            if !self.shadow.playing {
+                self.after_stop();
+            }
+        }
+        std::mem::take(&mut self.events)
+    }
+
+    /// ワーカーに出した要求の結果と、設定の書き込みがすべて終わるまで待つ (テスト用)。
+    ///
+    /// 30 秒待っても終わらなければ、パニックする。
+    pub(crate) fn wait_audio_idle(&mut self) {
+        loop {
+            self.process_outcomes();
+            if self.in_flight == 0 {
+                break;
+            }
+            match self.outcomes.recv_timeout(WAIT_LIMIT) {
+                Ok(outcome) => self.apply_outcome(outcome),
+                Err(error) => panic!("オーディオ出力のワーカーの結果が届かない: {error}"),
+            }
+        }
+        assert!(self.writer.wait_idle(), "設定の書き込みが終わらない");
+        self.process_writer_results();
+    }
+}
+
+impl Drop for Playback {
+    /// ワーカーを止めて、開いているストリームを閉じる。
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        self.requests = None;
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}

@@ -1,0 +1,1126 @@
+//! エンジン。オーディオコールバックの本体 (`Engine::process`) と、UI 側の操作口 (`EngineHandle`)。
+//!
+//! UI とエンジンの間の受け渡しは、コールバックが待たない形に限る。
+//!
+//! - UI → エンジン: 操作 (`TransportCommand`) とリサンプラー (`ResamplerDelivery`) は、ロックのない
+//!   単一生産者・単一消費者のキュー (rtrb) に `EngineMessage` として送る。 スナップショットは arc-swap で
+//!   差し替える。
+//! - エンジン → UI: 再生位置などは原子変数、コールバックの異常はエラーのキュー (rtrb) で返す。
+//! - エンジン → 回収スレッド: 使い終えたスナップショット・リサンプラーは、回収スレッドへのキューで
+//!   手放す (`reclaim.rs`)。 コールバックの中でメモリの確保・解放をしない。
+//!
+//! 新しいスナップショットが必要とするリサンプラーがすべてそろうまで、エンジンはそのスナップショットを
+//! 採用しない (今のもので鳴らし続ける)。
+
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use arc_swap::ArcSwap;
+use assert_no_alloc::{assert_no_alloc, permit_alloc};
+use rtrb::{Consumer, Producer, PushError, RingBuffer};
+use vox_model::TrackId;
+
+use crate::mixer::Mixer;
+use crate::prefetch::{PrefetchState, PrefetchTrigger, Prefetcher};
+use crate::queues::{EngineError, EngineMessage, ErrorSender};
+use crate::reclaim::{ReclaimControl, ReclaimSender, Reclaimed};
+use crate::resample::{ResamplerBank, ResamplerDelivery};
+use crate::snapshot::PlaybackSnapshot;
+use crate::transport::{Transport, TransportCommand, TransportState};
+
+/// 1 回のコールバックで処理するフレーム数の上限。
+pub const MAX_CALLBACK_FRAMES: usize = 16384;
+
+/// 予備の補充を知らせる原子変数の数 (リサンプルするトラック数の上限と同じ)。
+const SPARE_WANTED_SLOTS: usize = 256;
+
+/// エンジンの設定。キューの容量はテストから小さい値を与えられる。
+#[derive(Debug, Clone, Copy)]
+pub struct EngineConfig {
+    /// UI からエンジンへのキューの容量。
+    pub command_capacity: usize,
+    /// エンジンから回収スレッドへのキューの容量。
+    pub reclaim_capacity: usize,
+    /// エンジンから UI へのエラーのキューの容量。
+    pub error_capacity: usize,
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        Self {
+            command_capacity: 256,
+            reclaim_capacity: 256,
+            error_capacity: 16,
+        }
+    }
+}
+
+/// UI 側とコールバック側で共有する状態。
+pub(crate) struct Shared {
+    /// UI が最後に差し替えたスナップショット。 エンジンは `generation` が変わったときだけ読む。
+    pub(crate) latest: ArcSwap<PlaybackSnapshot>,
+    generation: AtomicU64,
+    position: AtomicU64,
+    play_start: AtomicU64,
+    /// エンジンが取り込み終えたメッセージの累計 (`publish` で、ほかの値の後に書く)。
+    processed_messages: AtomicU64,
+    playing: AtomicBool,
+    resampler_count: AtomicUsize,
+    spare_count: AtomicUsize,
+    /// 予備の補充が要るトラックの識別子 + 1 (不要な要素は 0)。 コールバックのたびに書き直す。
+    spare_wanted: Box<[AtomicU64]>,
+    pub(crate) prefetch: PrefetchState,
+    reclaim: Arc<ReclaimControl>,
+}
+
+/// UI 側のロック。 コールバックは取らない。
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// オーディオコールバックの本体。メモリの確保・解放、待つロック、ファイル I/O、ログ出力をしない。
+pub struct Engine {
+    shared: Arc<Shared>,
+    output_rate: u32,
+    transport: Transport,
+    mixer: Mixer,
+    bank: ResamplerBank,
+    /// 出力に使っているスナップショット。
+    current: Arc<PlaybackSnapshot>,
+    /// 取り込んだが、必要なリサンプラーがそろっていないため、まだ採用していないスナップショット。
+    candidate: Option<Arc<PlaybackSnapshot>>,
+    /// 取り込み済みの `Shared::generation`。
+    seen_generation: u64,
+    messages: Consumer<EngineMessage>,
+    reclaim: ReclaimSender,
+    errors: ErrorSender,
+    /// 取り込み終えたメッセージの累計 (`publish` で `Shared::processed_messages` に写す)。
+    messages_taken: u64,
+    /// 次のコールバックの終わりに先読みのきっかけを置くときの起点。
+    prefetch_request: Option<u64>,
+    /// 前回の先読みの起点。
+    last_prefetch_start: u64,
+}
+
+/// UI 側からエンジンを操作する口。
+pub struct EngineHandle {
+    shared: Arc<Shared>,
+    messages: Mutex<Producer<EngineMessage>>,
+    errors: Mutex<Consumer<EngineError>>,
+}
+
+impl Engine {
+    /// 出力のサンプルレート `output_rate` (Hz) のエンジンと、その操作口を作る。 回収スレッドも作る
+    /// (エンジンを捨てると、回収スレッドは残りを解放して終わる)。
+    pub fn new(output_rate: u32, config: EngineConfig) -> (Engine, EngineHandle) {
+        let (message_producer, message_consumer) = RingBuffer::new(config.command_capacity);
+        let (error_producer, error_consumer) = RingBuffer::new(config.error_capacity);
+        let initial = Arc::new(PlaybackSnapshot::default());
+        let reclaim_control = Arc::new(ReclaimControl::new());
+        let shared = Arc::new(Shared {
+            latest: ArcSwap::from(Arc::clone(&initial)),
+            generation: AtomicU64::new(0),
+            position: AtomicU64::new(0),
+            play_start: AtomicU64::new(0),
+            processed_messages: AtomicU64::new(0),
+            playing: AtomicBool::new(false),
+            resampler_count: AtomicUsize::new(0),
+            spare_count: AtomicUsize::new(0),
+            spare_wanted: (0..SPARE_WANTED_SLOTS).map(|_| AtomicU64::new(0)).collect(),
+            prefetch: PrefetchState::new(),
+            reclaim: Arc::clone(&reclaim_control),
+        });
+        let engine = Engine {
+            shared: Arc::clone(&shared),
+            output_rate,
+            transport: Transport::default(),
+            mixer: Mixer::new(output_rate),
+            bank: ResamplerBank::new(output_rate),
+            current: initial,
+            candidate: None,
+            seen_generation: 0,
+            messages: message_consumer,
+            reclaim: ReclaimSender::spawn(config.reclaim_capacity, reclaim_control),
+            errors: ErrorSender::new(error_producer),
+            messages_taken: 0,
+            prefetch_request: None,
+            last_prefetch_start: 0,
+        };
+        let handle = EngineHandle {
+            shared,
+            messages: Mutex::new(message_producer),
+            errors: Mutex::new(error_consumer),
+        };
+        (engine, handle)
+    }
+
+    /// 出力のサンプルレートを変える (ストリームを別のレートで開き直すとき。 コールバックの外で呼ぶ)。
+    ///
+    /// リサンプラーはすべて使い終えたものとして、ここで解放する (新しいレートのリサンプラーが
+    /// `EngineMessage::Resamplers` で届くまで、リサンプルするトラックは鳴らさない)。 再生位置などの
+    /// フレーム番号の変換は呼び出し側が `TransportCommand` で行う。
+    pub fn set_output_rate(&mut self, output_rate: u32) {
+        self.output_rate = output_rate;
+        self.mixer = Mixer::new(output_rate);
+        self.bank.set_output_rate(output_rate);
+        self.bank.drop_retired();
+        self.publish();
+    }
+
+    /// トランスポートの状態の全体 (コールバックの外で呼ぶ。 UI から送った操作は、次のコールバック
+    /// (0 フレームのコールバックでもよい) で取り込まれるまで含まない)。
+    pub fn transport_state(&self) -> TransportState {
+        self.transport.state()
+    }
+
+    /// トランスポートの状態の全体を `state` にして、UI から読める値にも反映する (ストリームを別のレートで開き直す
+    /// ときに、変換したフレーム番号を戻す。 コールバックの外で呼ぶ)。 再生中の状態なら、先読みのきっかけも置く。
+    pub fn restore_transport(&mut self, state: TransportState) {
+        self.transport.restore(state);
+        self.last_prefetch_start = state.position;
+        self.prefetch_request = state.playing.then_some(state.position);
+        self.publish();
+    }
+
+    /// オーディオコールバック。`out` は `channels` チャンネルのインターリーブされた出力のバッファ。
+    ///
+    /// 異常 (出力のチャンネル数が 2 でない場合、フレーム数が `MAX_CALLBACK_FRAMES` を超える場合、
+    /// リサンプラーに必要な入力が入力のバッファに収まらない場合) は、出力をすべて無音にして再生位置を
+    /// 進めず (UI からの操作の取り込みとスナップショットの採用は行う)、1 回の異常につき 1 件の
+    /// `EngineError` をエラーのキューで UI に知らせる。
+    ///
+    /// デバッグビルドでは `assert_no_alloc` で囲み、確保・解放を検出する (検出は、実行ファイルが
+    /// `assert_no_alloc::AllocDisabler` をグローバルアロケーターにしているときに働く)。
+    pub fn process(&mut self, out: &mut [f32], channels: usize) {
+        assert_no_alloc(|| self.process_inner(out, channels));
+    }
+
+    fn process_inner(&mut self, out: &mut [f32], channels: usize) {
+        self.reclaim.flush_pending();
+        self.drain_retired();
+        self.errors.flush();
+        self.receive_messages();
+        self.adopt_snapshot();
+
+        if channels != 2 || !out.len().is_multiple_of(2) {
+            self.abnormal(out, EngineError::WrongChannels);
+            return;
+        }
+        if out.len() / 2 > MAX_CALLBACK_FRAMES {
+            self.abnormal(out, EngineError::TooManyFrames);
+            return;
+        }
+
+        // リサンプラーの入れ替えで手放せる分 (ここまでの操作で手放した分はすでに送り口にある)。
+        self.bank.set_retire_budget(self.reclaim.free_room());
+        let frames = out.len() / 2;
+        let project_end = self.current.project_end(self.output_rate);
+        let transport_at_start = self.transport.clone();
+        let mut done = 0;
+        while done < frames {
+            let Some((from, chunk)) = self.transport.next_chunk(frames - done, project_end) else {
+                break;
+            };
+            if let Some(wrapped_to) = self.transport.take_wrap() {
+                self.prefetch_request = Some(wrapped_to);
+            }
+            let region = &mut out[done * 2..(done + chunk) * 2];
+            if self
+                .mixer
+                .mix(&mut self.bank, &self.current.tracks, from, region)
+                .is_err()
+            {
+                self.transport = transport_at_start;
+                self.bank.invalidate_all();
+                self.abnormal(out, EngineError::ResamplerInputOverflow);
+                return;
+            }
+            done += chunk;
+        }
+        // 終端の判定は、チャンクの最後のフレームで達した場合も `next_chunk` の中で済んでいる。
+        // ここでまだ達していない再生は続く。 終端に達して止まった (または折り返した) 後のフレームは無音。
+        out[done * 2..].fill(0.0);
+        self.update_prefetch(project_end);
+        self.drain_retired();
+        self.publish();
+    }
+
+    /// コールバックの異常。出力をすべて無音にして、エラーを 1 件知らせる。
+    fn abnormal(&mut self, out: &mut [f32], error: EngineError) {
+        out.fill(0.0);
+        self.errors.report(error);
+        self.drain_retired();
+        self.publish();
+    }
+
+    /// UI から届いているメッセージを、届いた順に処理する。 リサンプラーを受け取るときは、使い終えた
+    /// ものを手放す場所が要る。 その場所がないとき (保留の場所が満杯)、またはリサンプラーの置き場が
+    /// 満杯のときは、そのメッセージと後ろのものを受け取らず、キューに残す。 置き場が満杯のときは、
+    /// 先に、二度と使われないもの (版が古いもの、どのスナップショットにもないトラックのもの) を手放す。
+    fn receive_messages(&mut self) {
+        loop {
+            let (is_delivery, full) = match self.messages.peek() {
+                Err(_) => break,
+                Ok(EngineMessage::Transport(_)) => (false, false),
+                Ok(EngineMessage::Resamplers(delivery)) => (true, !self.bank.can_receive(delivery)),
+            };
+            if full {
+                let candidate = self.candidate.as_ref().map_or(&[][..], |next| &next.tracks);
+                self.bank
+                    .purge_stale_inbox(&self.current.tracks, candidate, true);
+                self.drain_retired();
+            }
+            if is_delivery {
+                let receivable = match self.messages.peek() {
+                    Ok(EngineMessage::Resamplers(delivery)) => self.bank.can_receive(delivery),
+                    _ => false,
+                };
+                if !receivable || self.reclaim.free_room() < ResamplerBank::RETIRE_ON_DELIVER {
+                    break;
+                }
+            }
+            let Ok(message) = self.messages.pop() else {
+                break;
+            };
+            self.messages_taken += 1;
+            match message {
+                EngineMessage::Transport(command) => self.apply_transport(command),
+                EngineMessage::Resamplers(delivery) => self.receive_delivery(delivery),
+            }
+        }
+    }
+
+    fn apply_transport(&mut self, command: TransportCommand) {
+        let was_playing = self.transport.is_playing();
+        self.transport.apply(command);
+        match command {
+            TransportCommand::Play { .. } if !was_playing && self.transport.is_playing() => {
+                self.prefetch_request = Some(self.transport.position());
+            }
+            TransportCommand::Seek(target) => self.prefetch_request = Some(target),
+            _ => {}
+        }
+    }
+
+    /// 届いたリサンプラーを受け取る。 採用済みのスナップショットのトラックのものなら、そのまま使い始める。
+    fn receive_delivery(&mut self, delivery: ResamplerDelivery) {
+        self.bank.deliver(delivery);
+        self.bank.adopt_arrived(&self.current.tracks);
+        self.drain_retired();
+    }
+
+    /// UI が差し替えたスナップショットを取り込み、必要なリサンプラーがそろっていれば採用する。
+    ///
+    /// 古いものは回収スレッドへ送る (コールバックの中で解放しない)。 手放す場所がなければ、取り込みも
+    /// 採用もせず、今のものを使い続ける。
+    fn adopt_snapshot(&mut self) {
+        let generation = self.shared.generation.load(Ordering::Acquire);
+        if generation != self.seen_generation {
+            let displaced = usize::from(self.candidate.is_some());
+            if self.reclaim.free_room() >= displaced {
+                // arc-swap は、スレッドごとの最初の読み出しで管理用の領域を確保する (一度きり)。
+                let latest = permit_alloc(|| self.shared.latest.load_full());
+                if let Some(old) = self.candidate.replace(latest) {
+                    self.reclaim.send(Reclaimed::Snapshot(old));
+                }
+                self.seen_generation = generation;
+            }
+        }
+        let Some(next) = self.candidate.as_ref() else {
+            return;
+        };
+        // 手放す場所は、古いスナップショット 1 件分があればよい。 採用で手放すリサンプラーが多くて送りきれない
+        // 分は、`bank` に残し、コールバックのたびに送り直す (その間は次の手放しをしない)。
+        if !self.bank.can_adopt(&next.tracks) || self.reclaim.free_room() < 1 {
+            return;
+        }
+        let Some(next) = self.candidate.take() else {
+            return;
+        };
+        self.bank.adopt(&next.tracks);
+        let old = std::mem::replace(&mut self.current, next);
+        self.reclaim.send(Reclaimed::Snapshot(old));
+        // どのスナップショットでも二度と使われない、版が古い受け渡しを手放す。
+        self.bank
+            .purge_stale_inbox(&self.current.tracks, &[], false);
+        self.drain_retired();
+    }
+
+    /// 使い終えたリサンプラーを、回収スレッドへ送る。 手放す場所がなくなったら止め、残りは次の
+    /// コールバックで送り直す (解放しない)。
+    fn drain_retired(&mut self) {
+        while self.reclaim.free_room() > 0 {
+            let Some(resampler) = self.bank.pop_retired() else {
+                break;
+            };
+            self.reclaim.send(Reclaimed::Resampler(resampler));
+        }
+    }
+
+    /// 先読みのきっかけを置く。 再生を始めたとき、シークの直後、ループの折り返しの直後 (`prefetch_request`)
+    /// と、再生位置が前回の先読みの起点から 1 秒分以上進んだとき。
+    fn update_prefetch(&mut self, project_end: u64) {
+        let position = self.transport.position();
+        let start = self.prefetch_request.take().or_else(|| {
+            let progressed = position.checked_sub(self.last_prefetch_start);
+            (self.transport.is_playing()
+                && progressed.is_some_and(|frames| frames >= u64::from(self.output_rate)))
+            .then_some(position)
+        });
+        if let Some(start) = start {
+            let (limit, wrap_to) = self.transport.limits(project_end);
+            self.shared.prefetch.publish(PrefetchTrigger {
+                start,
+                limit,
+                wrap_to,
+                looping: self.transport.is_looping(),
+                output_rate: self.output_rate,
+            });
+            self.last_prefetch_start = start;
+        }
+    }
+
+    /// 再生位置などを UI から読めるようにする。
+    fn publish(&self) {
+        self.shared
+            .position
+            .store(self.transport.position(), Ordering::Relaxed);
+        self.shared
+            .play_start
+            .store(self.transport.play_start(), Ordering::Relaxed);
+        self.shared
+            .playing
+            .store(self.transport.is_playing(), Ordering::Relaxed);
+        self.shared
+            .resampler_count
+            .store(self.bank.active_count(), Ordering::Relaxed);
+        self.shared
+            .spare_count
+            .store(self.bank.spare_count(), Ordering::Relaxed);
+        self.bank.publish_spare_wanted(&self.shared.spare_wanted);
+        // ほかの値の後に書く: これを読んだ UI は、ここまでの値も読める
+        self.shared
+            .processed_messages
+            .store(self.messages_taken, Ordering::Release);
+    }
+
+    /// テスト用: トラックの今のリサンプラーの通し番号。
+    #[cfg(test)]
+    pub(crate) fn active_serial(&self, track: vox_model::TrackId) -> Option<u64> {
+        self.bank.active_serial(track)
+    }
+}
+
+impl EngineHandle {
+    /// UI からエンジンへのキューにメッセージを送る。 満杯ならメッセージをそのまま返す (呼び出し側が
+    /// 手元に残して、順番を保って送り直す)。 待たない。
+    pub fn send_message(&self, message: EngineMessage) -> Result<(), EngineMessage> {
+        match lock(&self.messages).push(message) {
+            Ok(()) => Ok(()),
+            Err(PushError::Full(message)) => Err(message),
+        }
+    }
+
+    /// トランスポートの操作を送る。 満杯なら操作をそのまま返す (`send_message` の簡易版)。
+    pub fn send(&self, command: TransportCommand) -> Result<(), TransportCommand> {
+        self.send_message(EngineMessage::Transport(command))
+            .map_err(|message| match message {
+                EngineMessage::Transport(command) => command,
+                // 送ったのは `Transport` なので、返ってくるのも `Transport`。
+                EngineMessage::Resamplers(_) => command,
+            })
+    }
+
+    /// 再生用スナップショットを差し替える (待たない)。 エンジンは、必要なリサンプラーがそろったときに
+    /// 採用し、使い終えた古いものは回収スレッドで解放する。
+    pub fn swap_snapshot(&self, snapshot: Arc<PlaybackSnapshot>) {
+        self.shared.latest.store(snapshot);
+        self.shared.generation.fetch_add(1, Ordering::Release);
+    }
+
+    /// エンジンが送ったコールバックの異常を 1 件取り出す。 なければ `None`。
+    pub fn try_recv_error(&self) -> Option<EngineError> {
+        lock(&self.errors).pop().ok()
+    }
+
+    /// 先読みのワーカーの 1 回分の処理を持つ値を作る (`Prefetcher::spawn_worker` でスレッドにできる)。
+    pub fn prefetcher(&self) -> Prefetcher {
+        Prefetcher::new(Arc::clone(&self.shared))
+    }
+
+    /// エンジンが取り込み終えたメッセージ (操作とリサンプラーの受け渡し) の累計。 UI が送った件数と比べて、
+    /// 送ったものがすべて取り込まれたか (再生位置などの原子変数が、送った操作を反映済みか) を知る。
+    pub fn processed_messages(&self) -> u64 {
+        self.shared.processed_messages.load(Ordering::Acquire)
+    }
+
+    /// 再生位置 (出力のフレーム番号)。
+    pub fn position(&self) -> u64 {
+        self.shared.position.load(Ordering::Relaxed)
+    }
+
+    /// 再生の開始位置 (最後に再生を始めた位置。出力のフレーム番号)。
+    pub fn play_start(&self) -> u64 {
+        self.shared.play_start.load(Ordering::Relaxed)
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.shared.playing.load(Ordering::Relaxed)
+    }
+
+    /// エンジンが再生に使っているリサンプラーの数 (予備を含まない)。
+    pub fn resampler_count(&self) -> usize {
+        self.shared.resampler_count.load(Ordering::Relaxed)
+    }
+
+    /// エンジンが持っている予備のリサンプラーの数。
+    pub fn spare_count(&self) -> usize {
+        self.shared.spare_count.load(Ordering::Relaxed)
+    }
+
+    /// 予備の補充が要るトラック (使うリサンプラーがあり、予備がないトラック)。 シークやループの折り返しで
+    /// 予備に入れ替えた後に現れ、`ResamplerDelivery { active: None, spare: Some(..) }` を送って
+    /// エンジンが受け取ると消える。 エンジンがコールバックのたびに更新するので、UI は描画のたびに読む。
+    pub fn tracks_wanting_spare(&self) -> Vec<TrackId> {
+        self.shared
+            .spare_wanted
+            .iter()
+            .map(|cell| cell.load(Ordering::Relaxed))
+            .filter(|value| *value != 0)
+            .map(|value| TrackId(value - 1))
+            .collect()
+    }
+
+    /// 回収スレッドが解放した件数 (スナップショットとリサンプラーの合計)。
+    pub fn reclaimed_count(&self) -> u64 {
+        self.shared.reclaim.reclaimed()
+    }
+
+    /// テスト用: 回収スレッドを止める・再開する。
+    #[cfg(test)]
+    pub(crate) fn set_reclaim_paused(&self, paused: bool) {
+        self.shared.reclaim.set_paused(paused);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // feature doc の表の値 (例: 0.3662261962890625) をそのまま literal で書く
+    #![allow(clippy::excessive_precision)]
+
+    use super::*;
+    use crate::test_support::{Rig, left, mono_track, numbered_track, right, track};
+
+    fn bits(values: &[f32]) -> Vec<u32> {
+        values.iter().map(|v| v.to_bits()).collect()
+    }
+
+    fn all_zero(values: &[f32]) -> bool {
+        values.iter().all(|v| *v == 0.0)
+    }
+
+    // ---- ミキサー (M1〜M4) ----
+
+    #[test]
+    fn m1_single_mono_track_is_bit_identical_on_both_sides() {
+        let samples = vec![0.0, -0.0, 0.5, -1.0, 1.5, 1.0e-40];
+        let mut rig = Rig::new(48000, vec![mono_track(1, samples)]);
+        rig.play(0);
+        let out = rig.read(6);
+        let expected = vec![
+            0x0000_0000,
+            0x8000_0000,
+            0x3F00_0000,
+            0xBF80_0000,
+            0x3FC0_0000,
+            0x0001_16C2,
+        ];
+        assert_eq!(bits(&left(&out)), expected);
+        assert_eq!(bits(&right(&out)), expected);
+    }
+
+    #[test]
+    fn m2_two_mono_tracks_are_summed() {
+        let mut rig = Rig::new(
+            48000,
+            vec![mono_track(1, vec![0.25]), mono_track(2, vec![0.5])],
+        );
+        rig.play(0);
+        let out = rig.read(1);
+        assert_eq!(left(&out), vec![0.75]);
+        assert_eq!(right(&out), vec![0.75]);
+    }
+
+    #[test]
+    fn m3_stereo_track_keeps_sides_and_mono_goes_to_both() {
+        let mut rig = Rig::new(
+            48000,
+            vec![
+                track(1, vec![0.5, -0.5], 2, 48000),
+                mono_track(2, vec![0.25]),
+            ],
+        );
+        rig.play(0);
+        let out = rig.read(1);
+        assert_eq!(left(&out), vec![0.75]);
+        assert_eq!(right(&out), vec![-0.25]);
+    }
+
+    #[test]
+    fn m4_sum_over_one_is_not_clipped() {
+        let mut rig = Rig::new(
+            48000,
+            vec![mono_track(1, vec![0.75]), mono_track(2, vec![0.5])],
+        );
+        rig.play(0);
+        let out = rig.read(1);
+        assert_eq!(left(&out), vec![1.25]);
+        assert_eq!(right(&out), vec![1.25]);
+    }
+
+    // ---- トランスポート (T1〜T20) ----
+
+    #[test]
+    fn t1_stops_at_project_end_without_range_or_loop() {
+        let mut rig = Rig::numbered();
+        rig.play(0);
+        let first = rig.read(48000);
+        assert_eq!(left(&first)[47999], 0.732421875);
+        let after = rig.read(256);
+        assert!(all_zero(&after));
+        assert!(!rig.is_playing());
+        assert_eq!(rig.position(), 48000);
+    }
+
+    #[test]
+    fn t2_loops_back_to_zero_at_project_end() {
+        let mut rig = Rig::numbered();
+        rig.send(TransportCommand::SetLoop(true));
+        rig.play(0);
+        let out = left(&rig.read(48256));
+        assert_eq!(out[47999], 0.732421875);
+        assert_eq!(out[48000], 0.0000152587890625);
+        assert!(rig.is_playing());
+    }
+
+    #[test]
+    fn t3_range_play_stops_before_b_and_returns_to_a() {
+        let mut rig = Rig::numbered();
+        rig.play_range(24000, 36000);
+        let out = left(&rig.read(12256));
+        assert_eq!(out[0], 0.3662261962890625);
+        assert_eq!(out[11999], 0.54931640625);
+        assert!(all_zero(&out[12000..]));
+        assert!(!rig.is_playing());
+        assert_eq!(rig.position(), 24000);
+    }
+
+    #[test]
+    fn t4_range_loop_returns_to_a() {
+        let mut rig = Rig::numbered();
+        rig.send(TransportCommand::SetLoop(true));
+        rig.play_range(24000, 36000);
+        let out = left(&rig.read(12256));
+        assert_eq!(out[11999], 0.54931640625);
+        assert_eq!(out[12000], 0.3662261962890625);
+        assert!(rig.is_playing());
+    }
+
+    #[test]
+    fn t5_pause_keeps_position() {
+        let mut rig = Rig::numbered();
+        rig.play(0);
+        rig.read(1024);
+        rig.send(TransportCommand::Pause);
+        assert!(!rig.is_playing());
+        assert_eq!(rig.position(), 1024);
+    }
+
+    #[test]
+    fn t6_resume_continues_and_stop_returns_to_last_play_start() {
+        let mut rig = Rig::numbered();
+        rig.play(0);
+        rig.read(1024);
+        rig.send(TransportCommand::Pause);
+        rig.play(1024);
+        let out = left(&rig.read(1024));
+        assert_eq!(out[0], 0.0156402587890625);
+        rig.send(TransportCommand::Stop);
+        assert!(!rig.is_playing());
+        assert_eq!(rig.position(), 1024);
+    }
+
+    #[test]
+    fn t8_play_from_start_when_position_was_at_end() {
+        let mut rig = Rig::numbered();
+        rig.send(TransportCommand::Seek(48000));
+        assert_eq!(rig.position(), 48000);
+        rig.play(0);
+        let out = left(&rig.read(256));
+        assert_eq!(out[0], 0.0000152587890625);
+        assert_eq!(rig.handle.play_start(), 0);
+    }
+
+    #[test]
+    fn t9_last_frame_is_played_then_stops() {
+        let mut rig = Rig::numbered();
+        rig.play(47999);
+        let out = left(&rig.read(256));
+        assert_eq!(out[0], 0.732421875);
+        assert!(all_zero(&out[1..]));
+        assert!(!rig.is_playing());
+        assert_eq!(rig.position(), 48000);
+    }
+
+    #[test]
+    fn t11_loop_toggle_applies_from_the_next_callback() {
+        let mut on = Rig::numbered();
+        on.play(47488);
+        on.read(256);
+        on.send(TransportCommand::SetLoop(true));
+        let out = left(&on.read(512));
+        assert_eq!(out[255], 0.732421875);
+        assert_eq!(out[256], 0.0000152587890625);
+
+        let mut off = Rig::numbered();
+        off.send(TransportCommand::SetLoop(true));
+        off.play(47488);
+        off.read(256);
+        off.send(TransportCommand::SetLoop(false));
+        let out = left(&off.read(512));
+        assert_eq!(out[255], 0.732421875);
+        assert!(all_zero(&out[256..]));
+        assert!(!off.is_playing());
+    }
+
+    #[test]
+    fn t12_range_ending_at_project_end() {
+        let mut stop = Rig::numbered();
+        stop.play_range(36000, 48000);
+        let out = left(&stop.read(12256));
+        assert_eq!(out[0], 0.5493316650390625);
+        assert_eq!(out[11999], 0.732421875);
+        assert!(all_zero(&out[12000..]));
+        assert!(!stop.is_playing());
+        assert_eq!(stop.position(), 36000);
+
+        let mut looped = Rig::numbered();
+        looped.send(TransportCommand::SetLoop(true));
+        looped.play_range(36000, 48000);
+        let out = left(&looped.read(12256));
+        assert_eq!(out[11999], 0.732421875);
+        assert_eq!(out[12000], 0.5493316650390625);
+    }
+
+    #[test]
+    fn t13b_range_starting_at_last_frame() {
+        let mut rig = Rig::numbered();
+        rig.play_range(47999, 48000);
+        let out = left(&rig.read(256));
+        assert_eq!(out[0], 0.732421875);
+        assert!(all_zero(&out[1..]));
+        assert!(!rig.is_playing());
+        assert_eq!(rig.position(), 47999);
+    }
+
+    #[test]
+    fn t14a_rangeless_play_follows_the_latest_project_end() {
+        let mut rig = Rig::numbered();
+        rig.play(0);
+        let mut out = left(&rig.read(1024));
+        rig.swap(vec![numbered_track(), mono_track(2, vec![0.25; 96000])]);
+        out.extend(left(&rig.read(95232)));
+        assert_eq!(out[47999], 0.982421875);
+        assert_eq!(out[48000], 0.25);
+        assert_eq!(out[95999], 0.25);
+        assert!(all_zero(&out[96000..]));
+        assert!(!rig.is_playing());
+        assert_eq!(rig.position(), 96000);
+    }
+
+    #[test]
+    fn t14b_range_play_keeps_b_when_the_project_end_grows() {
+        let mut rig = Rig::numbered();
+        rig.play_range(24000, 48000);
+        let mut out = left(&rig.read(1024));
+        rig.swap(vec![numbered_track(), mono_track(2, vec![0.25; 96000])]);
+        out.extend(left(&rig.read(23232)));
+        assert_eq!(out[23999], 0.982421875);
+        assert!(all_zero(&out[24000..]));
+        assert!(!rig.is_playing());
+        assert_eq!(rig.position(), 24000);
+    }
+
+    #[test]
+    fn t14c_range_play_plays_silence_up_to_b_when_the_project_end_shrinks() {
+        let mut rig = Rig::numbered();
+        rig.play_range(36000, 48000);
+        rig.read(1024);
+        rig.swap(vec![mono_track(1, vec![0.5; 40000])]);
+        // 元のフレーム 40000 以降 (通算 4000 以降) は終端を過ぎて無音。b = 48000 までは再生中のまま続く。
+        let first = left(&rig.read(5000));
+        assert_eq!(first[2975], 0.5);
+        assert!(all_zero(&first[2976..]));
+        assert!(rig.is_playing());
+        rig.read(6232);
+        assert!(!rig.is_playing());
+        assert_eq!(rig.position(), 36000);
+    }
+
+    #[test]
+    fn t15a_seek_beyond_end_without_loop_stops_at_end() {
+        let mut rig = Rig::numbered();
+        rig.play(0);
+        rig.read(1024);
+        rig.send(TransportCommand::Seek(72000));
+        let out = left(&rig.read(256));
+        assert!(all_zero(&out));
+        assert!(!rig.is_playing());
+        assert_eq!(rig.position(), 48000);
+    }
+
+    #[test]
+    fn t15b_seek_beyond_end_with_loop_continues_from_zero() {
+        let mut rig = Rig::numbered();
+        rig.send(TransportCommand::SetLoop(true));
+        rig.play(0);
+        rig.read(1024);
+        rig.send(TransportCommand::Seek(72000));
+        let out = left(&rig.read(256));
+        assert_eq!(out[0], 0.0000152587890625);
+        assert!(rig.is_playing());
+    }
+
+    #[test]
+    fn t15c_seek_exactly_at_end_is_the_same_as_beyond_end() {
+        let mut rig = Rig::numbered();
+        rig.play(0);
+        rig.read(1024);
+        rig.send(TransportCommand::Seek(48000));
+        let out = left(&rig.read(256));
+        assert!(all_zero(&out));
+        assert!(!rig.is_playing());
+        assert_eq!(rig.position(), 48000);
+    }
+
+    #[test]
+    fn t15d_stop_after_seek_beyond_end_returns_to_the_clicked_frame() {
+        let mut rig = Rig::numbered();
+        rig.play(0);
+        rig.read(1024);
+        rig.send(TransportCommand::Seek(72000));
+        rig.read(256);
+        rig.send(TransportCommand::Stop);
+        assert_eq!(rig.position(), 72000);
+    }
+
+    #[test]
+    fn t16b_one_frame_range_with_loop_repeats_the_frame() {
+        let mut rig = Rig::numbered();
+        rig.send(TransportCommand::SetLoop(true));
+        rig.play_range(24000, 24001);
+        let out = left(&rig.read(3));
+        assert_eq!(
+            out,
+            vec![0.3662261962890625, 0.3662261962890625, 0.3662261962890625]
+        );
+    }
+
+    #[test]
+    fn t18a_pause_while_not_playing_changes_nothing() {
+        let mut rig = Rig::numbered();
+        rig.play(0);
+        rig.read(1024);
+        rig.send(TransportCommand::Pause);
+        rig.send(TransportCommand::Pause);
+        assert!(!rig.is_playing());
+        assert_eq!(rig.position(), 1024);
+        rig.send(TransportCommand::Stop);
+        assert_eq!(rig.position(), 0);
+    }
+
+    #[test]
+    fn t18b_pause_while_stopped_keeps_position_and_play_start() {
+        let mut rig = Rig::numbered();
+        rig.send(TransportCommand::Seek(2048));
+        rig.send(TransportCommand::Pause);
+        assert!(!rig.is_playing());
+        assert_eq!(rig.position(), 2048);
+        rig.send(TransportCommand::Stop);
+        assert_eq!(rig.position(), 0);
+    }
+
+    #[test]
+    fn t20_seek_during_range_play_clears_the_range() {
+        let mut rig = Rig::numbered();
+        rig.play_range(24000, 36000);
+        rig.read(1024);
+        rig.send(TransportCommand::Seek(28800));
+        let out = left(&rig.read(19456));
+        assert_eq!(out[0], 0.4394683837890625);
+        assert_eq!(out[7200], 0.5493316650390625);
+        assert_eq!(out[19199], 0.732421875);
+        assert!(all_zero(&out[19200..]));
+        assert!(!rig.is_playing());
+        assert_eq!(rig.position(), 48000);
+    }
+
+    // ---- 終端・範囲の終点・折り返しの即時判定 (そのコールバックの最後のフレームで達した場合) ----
+
+    #[test]
+    fn a_callback_ending_exactly_at_the_project_end_stops_in_that_callback() {
+        let mut rig = Rig::numbered();
+        rig.play(47744);
+        let out = left(&rig.read_one_callback(256));
+        assert_eq!(out[255], 0.732421875);
+        assert!(!rig.is_playing());
+        assert_eq!(rig.position(), 48000);
+    }
+
+    #[test]
+    fn a_callback_ending_one_frame_before_the_project_end_keeps_playing() {
+        let mut rig = Rig::numbered();
+        rig.play(47744);
+        rig.read_one_callback(255);
+        assert!(rig.is_playing());
+        assert_eq!(rig.position(), 47999);
+    }
+
+    #[test]
+    fn a_callback_ending_exactly_at_the_range_end_returns_to_the_range_start_in_that_callback() {
+        let mut stopped = Rig::numbered();
+        stopped.play_range(24000, 36000);
+        let out = left(&stopped.read_one_callback(12000));
+        assert_eq!(out[11999], 0.54931640625);
+        assert!(!stopped.is_playing());
+        assert_eq!(stopped.position(), 24000);
+
+        let mut before = Rig::numbered();
+        before.play_range(24000, 36000);
+        before.read_one_callback(11999);
+        assert!(before.is_playing());
+        assert_eq!(before.position(), 35999);
+    }
+
+    #[test]
+    fn a_callback_ending_exactly_at_the_loop_end_wraps_in_that_callback() {
+        let mut whole = Rig::numbered();
+        whole.send(TransportCommand::SetLoop(true));
+        whole.play(47744);
+        whole.read_one_callback(256);
+        assert!(whole.is_playing());
+        assert_eq!(whole.position(), 0);
+
+        let mut ranged = Rig::numbered();
+        ranged.send(TransportCommand::SetLoop(true));
+        ranged.play_range(24000, 36000);
+        ranged.read_one_callback(12000);
+        assert!(ranged.is_playing());
+        assert_eq!(ranged.position(), 24000);
+        let out = left(&ranged.read_one_callback(1));
+        assert_eq!(out[0], 0.3662261962890625);
+    }
+
+    // ---- コマンドの扱い (表の補足) ----
+
+    #[test]
+    fn play_while_playing_is_ignored() {
+        let mut rig = Rig::numbered();
+        rig.play(0);
+        rig.read(1024);
+        rig.play(30000);
+        assert_eq!(rig.position(), 1024);
+        assert_eq!(rig.handle.play_start(), 0);
+    }
+
+    #[test]
+    fn play_with_an_empty_range_is_ignored() {
+        let mut rig = Rig::numbered();
+        rig.send(TransportCommand::Play {
+            range: Some((24000, 24000)),
+            start: 24000,
+        });
+        assert!(!rig.is_playing());
+        assert_eq!(rig.position(), 0);
+    }
+
+    #[test]
+    fn commands_are_applied_at_the_next_callback() {
+        let mut rig = Rig::numbered();
+        rig.handle
+            .send(TransportCommand::Play {
+                range: None,
+                start: 0,
+            })
+            .unwrap();
+        assert!(!rig.is_playing());
+        rig.read(1);
+        assert!(rig.is_playing());
+    }
+
+    #[test]
+    fn send_returns_the_command_when_the_queue_is_full() {
+        let (_engine, handle) = Engine::new(
+            48000,
+            EngineConfig {
+                command_capacity: 1,
+                ..EngineConfig::default()
+            },
+        );
+        assert_eq!(handle.send(TransportCommand::Pause), Ok(()));
+        assert_eq!(
+            handle.send(TransportCommand::Stop),
+            Err(TransportCommand::Stop)
+        );
+    }
+
+    // ---- コールバックの異常 ----
+
+    #[test]
+    fn callback_with_one_channel_outputs_silence_and_does_not_advance() {
+        let mut rig = Rig::numbered();
+        rig.play(0);
+        let mut buffer = vec![1.0_f32; 256];
+        rig.callback(&mut buffer, 1);
+        assert!(all_zero(&buffer));
+        assert_eq!(rig.position(), 0);
+    }
+
+    #[test]
+    fn callback_over_the_frame_limit_outputs_silence() {
+        let mut rig = Rig::numbered();
+        rig.play(0);
+        let out = rig.read_one_callback(16385);
+        assert!(all_zero(&out));
+        assert_eq!(rig.position(), 0);
+    }
+
+    // ---- 開き直しのための状態の取り出しと復元 ----
+
+    #[test]
+    fn transport_state_is_the_state_after_the_queued_commands_are_applied() {
+        let mut rig = Rig::numbered();
+        rig.handle
+            .send(TransportCommand::Play {
+                range: Some((24000, 36000)),
+                start: 24000,
+            })
+            .unwrap();
+        rig.handle.send(TransportCommand::SetLoop(true)).unwrap();
+        // 取り込む前は、何も変わっていない
+        assert_eq!(rig.engine.transport_state(), TransportState::default());
+        rig.apply_pending();
+        assert_eq!(
+            rig.engine.transport_state(),
+            TransportState {
+                playing: true,
+                position: 24000,
+                play_start: 24000,
+                range: Some((24000, 36000)),
+                looping: true,
+            }
+        );
+    }
+
+    #[test]
+    fn restore_transport_resumes_from_the_given_position_inside_the_given_range() {
+        let mut rig = Rig::numbered();
+        rig.engine.restore_transport(TransportState {
+            playing: true,
+            position: 30000,
+            play_start: 24000,
+            range: Some((24000, 36000)),
+            looping: false,
+        });
+        // UI から読める値にもすぐ反映される
+        assert!(rig.is_playing());
+        assert_eq!(rig.position(), 30000);
+        assert_eq!(rig.handle.play_start(), 24000);
+        let out = left(&rig.read(6000 + 256));
+        // フレーム 30000 の番号付きの信号は 30001 ÷ 65536、範囲の最後のフレーム 35999 は 36000 ÷ 65536
+        assert_eq!(out[0], 0.4577789306640625);
+        assert_eq!(out[5999], 0.54931640625);
+        assert!(all_zero(&out[6000..]));
+        // 範囲の終点に達して止まり、再生位置は範囲の始点 (復元した範囲を使っている)
+        assert!(!rig.is_playing());
+        assert_eq!(rig.position(), 24000);
+    }
+
+    #[test]
+    fn restore_transport_keeps_the_loop_setting_it_was_given() {
+        let mut rig = Rig::numbered();
+        rig.engine.restore_transport(TransportState {
+            playing: true,
+            position: 47744,
+            play_start: 0,
+            range: None,
+            looping: true,
+        });
+        let out = left(&rig.read(512));
+        // 終端 48000 で 0 に折り返す
+        assert_eq!(out[255], 0.732421875);
+        assert_eq!(out[256], 0.0000152587890625);
+        assert!(rig.is_playing());
+    }
+
+    #[test]
+    fn restore_transport_while_stopped_sets_the_position_and_the_play_start() {
+        let mut rig = Rig::numbered();
+        rig.engine.restore_transport(TransportState {
+            playing: false,
+            position: 1000,
+            play_start: 500,
+            range: None,
+            looping: false,
+        });
+        assert!(!rig.is_playing());
+        assert_eq!(rig.position(), 1000);
+        assert_eq!(rig.handle.play_start(), 500);
+        rig.send(TransportCommand::Stop);
+        assert_eq!(rig.position(), 500);
+    }
+
+    #[test]
+    fn processed_messages_counts_what_the_callback_has_taken_in() {
+        let mut rig = Rig::numbered();
+        let before = rig.handle.processed_messages();
+        rig.handle
+            .send(TransportCommand::Play {
+                range: None,
+                start: 0,
+            })
+            .unwrap();
+        rig.handle.send(TransportCommand::SetLoop(true)).unwrap();
+        // 送っただけでは増えない
+        assert_eq!(rig.handle.processed_messages(), before);
+        rig.apply_pending();
+        assert_eq!(rig.handle.processed_messages(), before + 2);
+        // 取り込むものがないコールバックでは増えない
+        rig.read(256);
+        assert_eq!(rig.handle.processed_messages(), before + 2);
+    }
+
+    #[test]
+    fn processed_messages_counts_resampler_deliveries_too() {
+        let mut rig = Rig::numbered();
+        let before = rig.handle.processed_messages();
+        let other = track(2, vec![0.5; 44100], 1, 44100);
+        rig.deliver(&other, true, true);
+        assert_eq!(rig.handle.processed_messages(), before + 1);
+    }
+
+    #[test]
+    fn callback_at_the_frame_limit_plays() {
+        let mut rig = Rig::numbered();
+        rig.play(0);
+        let out = left(&rig.read_one_callback(16384));
+        assert_eq!(out[0], 0.0000152587890625);
+        assert_eq!(out[16383], 0.25);
+        assert!(rig.is_playing());
+    }
+}
+
+#[cfg(test)]
+mod realtime_tests;
+#[cfg(test)]
+mod resample_tests;

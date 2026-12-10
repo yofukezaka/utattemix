@@ -17,14 +17,17 @@ use eframe::egui::{self, Color32, Event, Modifiers, MouseWheelUnit, Pos2, Shape,
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use vox_core::{
-    AudioFormat, DecodeError, DecodeSink, Decoder, DefaultDecoder, FileOps, Flow, JobId,
-    LoadObserver, ObserverHook, ReadSeek, RealFileOps, Session, SessionConfig, Stage, TrackRole,
+    AudioFormat, DecodeError, DecodeSink, Decoder, DefaultDecoder, FakeOutput, FileOps, Flow,
+    JobId, LoadObserver, ObserverHook, ReadSeek, RealFileOps, Session, SessionConfig, Stage,
+    TrackRole, fake_device,
 };
 
 use crate::app::VoxApp;
 use crate::file_dialog::FileDialog;
 use crate::fonts;
 use crate::timeline::{PLAYHEAD_COLOR, TICK_COLOR, WAVEFORM_COLOR};
+
+mod audio;
 
 /// 待ちの上限。 止まったテストを失敗させるためだけに使う。
 const WAIT_LIMIT: Duration = Duration::from_secs(30);
@@ -316,8 +319,11 @@ impl Fixture {
     /// 偽の部品を差し込んだセッションの設定で起動する。
     fn with_config(label: &str, setup: impl FnOnce(&mut SessionConfig, &TempDir)) -> Fixture {
         let tmp = TempDir::new(label);
+        // 偽のデバイスと一時フォルダの設定で動かす (実デバイスと利用者の設定には触れない)
         let mut config = SessionConfig {
             cache_dir: tmp.cache_dir(),
+            output: Arc::new(FakeOutput::new(vec![fake_device("Speakers (Test)", true)])),
+            settings_dir: tmp.path().join("settings"),
             ..SessionConfig::default()
         };
         setup(&mut config, &tmp);
@@ -778,7 +784,23 @@ fn u10_no_label_of_out_of_scope_features() {
     let mut view_menu = Fixture::new("u10b");
     view_menu.click_label("表示");
     labels.extend(collect(&view_menu));
-    for expected in ["拡大", "カラオケ音源", "ツールバー", "トラック一覧"] {
+    // f004 で加えた「設定」のメニューと、「オーディオ設定」ウィンドウを開いた状態 (トランスポートのパネルは常に表示されている)
+    let mut settings_menu = Fixture::new("u10c");
+    settings_menu.click_label("設定");
+    labels.extend(collect(&settings_menu));
+    settings_menu.click_button("オーディオ設定");
+    labels.extend(collect(&settings_menu));
+    for expected in [
+        "拡大",
+        "カラオケ音源",
+        "ツールバー",
+        "トラック一覧",
+        "トランスポート",
+        "再生",
+        "設定",
+        "オーディオ設定",
+        "出力デバイス",
+    ] {
         assert!(
             labels.iter().any(|l| l == expected),
             "「{expected}」を含む: {labels:?}"

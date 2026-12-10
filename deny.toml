@@ -15,4 +15,6 @@ allow = [
     "Ubuntu-font-1.0",
     # symphonia (FLAC・MP3・OGG Vorbis のデコード)。 docs/adr/0003-decoder-symphonia.md
     "MPL-2.0",
+    # assert_no_alloc (コールバックの確保の検出)。 docs/adr/0010-engine-realtime.md
+    "BSD-1-Clause",
 ]

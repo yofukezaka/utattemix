@@ -1,0 +1,32 @@
+# 0009: リサンプルを vox-dsp ではなく vox-engine の内部に置く
+
+- 日付: 2026-12-10
+- 対象クレート: なし
+- 状態: 採用
+
+## 背景
+
+[docs/tech-spec.md](../tech-spec.md) の `## クレート構成` は、リサンプルを vox-dsp (状態を明示した純粋な DSP 部品。 STFT、窓関数、PSOLA、クロスフェード、リサンプル、ディザ) の責務と定めている。 Phase 1 は vox-dsp を作らない ([design doc](../superpowers/specs/2026-12-09-phase1-foundation-design.md) の合意要件 2 のクレート一覧に vox-dsp がない)。 一方 f004 (全トラックの同時再生とオーディオ設定) は、トラックのサンプルレートが出力と違うときのリサンプルをエンジンに入れる。 [docs/tech-spec.md](../tech-spec.md) は、内容を変えた場合に理由を `docs/adr/` に残すと定めるため、本 ADR に残す (design doc の `### tech-spec からの変更`)。
+
+## 選択肢
+
+| 選択肢 | 内容 | 採否 |
+| --- | --- | --- |
+| A. vox-dsp に置く | tech-spec のとおり。 vox-dsp を新しく作り、リサンプルの部品をそこへ置く | 採らない |
+| B. vox-engine の内部に置く | `crates/vox-engine/src/resample.rs` に rubato を包む `Resampler` を置く | 採る |
+
+## 決定
+
+B を採る。 リサンプルは vox-engine の内部 (`crates/vox-engine/src/resample.rs`) に置く。 vox-dsp を作る Phase (STFT、PSOLA などが入る Phase 2 以降) で、このリサンプルを vox-dsp へ移す。
+
+## 理由
+
+- Phase 1 のクレート一覧に vox-dsp がない。 リサンプルのためだけに vox-dsp を作ると、合意した構成を変えることになる。
+- Phase 1 でリサンプルを使うのは、再生 (エンジン) のトラックごとのリサンプラーだけである。 リサンプラーは、遅延の補償に必要な状態 (読み始めのソースのフレーム、捨てる遅延の残り、出力のブロックの持ち越し) と入力のバッファをエンジンの再生位置と一緒に持つ。 エンジンと切り離した「状態を明示した純粋な部品」にするには、この状態の持ち方を後の Phase の使い方 (書き出し、PSOLA との組み合わせ) に合わせて決める必要があり、Phase 1 では判断の材料が足りない。
+- vox-engine は vox-model 以外のワークスペースのクレートに依存しないため、リサンプルを vox-engine に置いても依存の向きは変わらない ([docs/tech-spec.md](../tech-spec.md) の `## クレート構成`)。
+
+## 影響と扱い
+
+- `Resampler` と `ResamplerDelivery` は vox-engine の公開 API である。 vox-core が UI 側でリサンプラーを作り、エンジンへ渡す。
+- vox-dsp を作るときは、`Resampler` からエンジンの状態 (再生位置との対応) を切り離し、rubato を包む部分だけを vox-dsp へ移す。 エンジンは vox-dsp のリサンプラーを使う側になる。 そのとき、vox-engine の依存に vox-dsp を加える ([docs/tech-spec.md](../tech-spec.md) の「依存してよいもの」の表は、vox-engine が vox-model と cpal だけに依存すると定めている。 この表の更新も、そのとき ADR に残す)。
+- rubato の依存の判断は [0008-engine-rubato.md](0008-engine-rubato.md) に残す。

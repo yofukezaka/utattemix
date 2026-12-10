@@ -7,8 +7,14 @@ license = "MIT"
 
 [dependencies]
 crossbeam-channel = "0.5.17"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+vox-engine = { path = "../vox-engine" }
 vox-io = { path = "../vox-io" }
 vox-model = { path = "../vox-model" }
+vox-render = { path = "../vox-render" }
 
 [dev-dependencies]
 blake3 = "1"
+# テストでは、確保・解放の検出を abort でなく数えるだけにして (`warn_debug`)、アサーションで落とす (ADR 0010)。
+assert_no_alloc = { version = "1.1.2", features = ["warn_debug"] }

@@ -5,14 +5,22 @@ use std::time::Duration;
 use eframe::egui::{self, Event, MouseWheelUnit, PointerButton, Pos2, Rect};
 use vox_core::{Session, SessionEvent};
 
+use crate::audio_settings_window::AudioSettingsWindow;
 use crate::error_window::ErrorWindow;
 use crate::file_dialog::{FileDialog, RfdFileDialog};
-use crate::messages::load_error_message;
+use crate::interaction::TimelineEdit;
+use crate::messages::{load_error_message, no_output_device_message, output_unusable_message};
 use crate::panels::{self, Edge, PanelToggle, ResizableWidth};
 use crate::status;
 use crate::timeline::{self, LaneSource, TimelineRects, TimelineState, ToolbarAction};
 use crate::track_list::{self, ROLE_LABELS};
+use crate::transport_panel;
 use crate::wheel::{WheelDelta, WheelModifiers};
+
+/// 停止中 (再生もジョブもない間) に、次の描画を要求する間隔。 入力がなくても、オーディオ出力のワーカーの結果
+/// (開き直しの成否、デバイスのエラー、設定の保存の失敗、デバイスの一覧の取り直し) が画面に出るようにする。
+/// オーディオコールバックからは描画を要求しない。 100 ms より長い (f003 の U14)。
+const IDLE_REPAINT_INTERVAL: Duration = Duration::from_millis(250);
 
 /// ジョブの実行中に画面を更新する間隔の上限。
 const JOB_REPAINT_INTERVAL: Duration = Duration::from_millis(100);
@@ -48,15 +56,18 @@ pub struct VoxApp {
     track_list_width: ResizableWidth,
     track_list_toggle: PanelToggle,
     toolbar_toggle: PanelToggle,
+    transport_toggle: PanelToggle,
     status_toggle: PanelToggle,
     errors: ErrorWindow,
+    audio_settings: AudioSettingsWindow,
     layout: Layout,
     repaint_after: Option<Duration>,
 }
 
 impl VoxApp {
-    pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
-        Self::with_parts(Session::new(Default::default()), Box::new(RfdFileDialog))
+    /// `session` は、ウィンドウを出す前の起動処理 (設定の読み込みと出力のストリームを開く) を済ませたもの。
+    pub fn new(_cc: &eframe::CreationContext<'_>, session: Session) -> Self {
+        Self::with_parts(session, Box::new(RfdFileDialog))
     }
 
     pub fn with_parts(session: Session, dialog: Box<dyn FileDialog>) -> Self {
@@ -67,8 +78,10 @@ impl VoxApp {
             track_list_width: ResizableWidth::new(Edge::Right),
             track_list_toggle: PanelToggle::shown("トラック一覧"),
             toolbar_toggle: PanelToggle::shown("ツールバー"),
+            transport_toggle: PanelToggle::shown("トランスポート"),
             status_toggle: PanelToggle::shown("ステータス表示"),
             errors: ErrorWindow::default(),
+            audio_settings: AudioSettingsWindow::default(),
             layout: Layout::default(),
             repaint_after: None,
         }
@@ -96,15 +109,23 @@ impl VoxApp {
             self.session.cancel_all_and_wait();
         }
 
+        // 描画のたびに呼ぶ。 読み込みの完了、出力のワーカーの結果、デバイスのエラーを受け取り、
+        // UI からエンジンへのキューが満杯で送れなかった操作を送り直す (vox-core の `poll` の中で行う)
         for event in self.session.poll() {
-            if let SessionEvent::LoadFailed(error) = event {
-                self.errors.push(load_error_message(&error));
+            match event {
+                SessionEvent::LoadFailed(error) => self.errors.push(load_error_message(&error)),
+                SessionEvent::NoOutputDevice => self.errors.push(no_output_device_message()),
+                SessionEvent::OutputUnusable { name } => {
+                    self.errors.push(output_unusable_message(&name));
+                }
+                SessionEvent::TrackAdded(_) => {}
             }
         }
 
         self.handle_input(&ctx);
 
         let mut pending_role = None;
+        let mut open_audio_settings = false;
         egui::Panel::top("menu_bar").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("ファイル", |ui| {
@@ -123,12 +144,22 @@ impl VoxApp {
                         &mut [
                             &mut self.toolbar_toggle,
                             &mut self.track_list_toggle,
+                            &mut self.transport_toggle,
                             &mut self.status_toggle,
                         ],
                     );
                 });
+                ui.menu_button("設定", |ui| {
+                    if ui.button("オーディオ設定").clicked() {
+                        open_audio_settings = true;
+                        ui.close();
+                    }
+                });
             });
         });
+        if open_audio_settings {
+            self.audio_settings.open(&mut self.session);
+        }
 
         let project_len = self.project_len_sec();
 
@@ -156,17 +187,27 @@ impl VoxApp {
         self.layout.status = None;
         if self.status_toggle.visible {
             let jobs = self.session.jobs();
+            let notices = self.session.status_notices();
             let response =
-                egui::Panel::bottom("status").show(ui, |ui| status::show_jobs(ui, &jobs));
+                egui::Panel::bottom("status").show(ui, |ui| status::show(ui, &notices, &jobs));
             self.layout.status = Some(response.response.rect);
             for id in response.inner {
                 self.session.cancel_job(id);
             }
         }
 
+        // トランスポートのパネルは、ステータス表示の上に置く (下の端のパネルは、先に置いたものが外側になる)
+        if self.transport_toggle.visible {
+            egui::Panel::bottom("transport")
+                .show(ui, |ui| transport_panel::show(ui, &mut self.session));
+        }
+
+        // タイムラインの再生位置の縦線は、セッションの再生位置 (出力のフレーム番号 ÷ 出力のサンプルレート) に従う
+        self.timeline.playhead = self.session.playhead_seconds();
         self.show_central(ui, project_len);
 
         self.errors.show(&ctx);
+        self.audio_settings.show(&ctx, &mut self.session);
 
         // ファイル選択ダイアログ (メニューの項目を選んだフレームの最後に開く)。
         // 読み込みを始めてから、再描画の間隔を決める。 閉じる要求のフレームでは、新しいジョブを始めない
@@ -180,11 +221,16 @@ impl VoxApp {
             }
         }
 
-        self.repaint_after = if self.session.has_running_jobs() {
+        // 再生中は入力がなくても、描画のたびに間隔 0 で次の描画を要求し、再生位置の表示を更新し続ける
+        self.repaint_after = if self.session.is_playing() {
+            ctx.request_repaint_after(Duration::ZERO);
+            Some(Duration::ZERO)
+        } else if self.session.has_running_jobs() {
             ctx.request_repaint_after(JOB_REPAINT_INTERVAL);
             Some(JOB_REPAINT_INTERVAL)
         } else {
-            None
+            ctx.request_repaint_after(IDLE_REPAINT_INTERVAL);
+            Some(IDLE_REPAINT_INTERVAL)
         };
     }
 
@@ -306,7 +352,8 @@ impl VoxApp {
                     self.track_list_width.release();
                     if let Some(x) = x_of(pos) {
                         self.timeline.on_move(x, project_len);
-                        self.timeline.on_release(x, project_len);
+                        let edit = self.timeline.on_release(x, project_len);
+                        self.apply_timeline_edit(edit);
                     }
                 }
             }
@@ -314,6 +361,22 @@ impl VoxApp {
         self.track_list_width
             .show_cursor(ctx, self.layout.resize_handle, pos);
         self.timeline.clamp(tracks, project_len);
+    }
+
+    /// 時間ルーラー・レーンの操作を、再生の制御に写す。 クリックは再生位置の移動 (範囲選択は消える)、
+    /// ルーラーのドラッグは範囲選択 (範囲指定再生の範囲になる)。
+    fn apply_timeline_edit(&mut self, edit: TimelineEdit) {
+        match edit {
+            TimelineEdit::None => {}
+            TimelineEdit::Seek { time_sec } => {
+                self.session.set_selection(None);
+                self.session.seek(time_sec);
+            }
+            TimelineEdit::Select(selection) => self
+                .session
+                .set_selection(Some((selection.start_sec, selection.end_sec))),
+            TimelineEdit::ClearSelection => self.session.set_selection(None),
+        }
     }
 
     /// 前のフレームで置いたタイムラインの領域。
@@ -324,6 +387,12 @@ impl VoxApp {
     #[cfg(test)]
     pub fn session(&self) -> &Session {
         &self.session
+    }
+
+    /// テストが、画面の操作を通さずにセッションを操作する (偽のデバイスの待ちなど)。
+    #[cfg(test)]
+    pub fn session_mut(&mut self) -> &mut Session {
+        &mut self.session
     }
 
     #[cfg(test)]
@@ -459,8 +528,14 @@ mod tests {
     #[test]
     fn g1_app_renders_three_frames() {
         let dir = std::env::temp_dir().join(format!("utattemix-g1-{}", std::process::id()));
+        // 偽のデバイスと一時フォルダの設定で動かす (実デバイスと利用者の設定には触れない)
         let config = vox_core::SessionConfig {
             cache_dir: dir.clone(),
+            output: std::sync::Arc::new(vox_core::FakeOutput::new(vec![vox_core::fake_device(
+                "Speakers (Test)",
+                true,
+            )])),
+            settings_dir: dir.join("settings"),
             ..Default::default()
         };
         let mut app = VoxApp::with_parts(Session::new(config), Box::new(NoDialog));

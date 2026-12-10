@@ -13,7 +13,12 @@ use vox_io::{
     PcmMap, ReadSeek, RealFileOps, Stage,
 };
 
-use crate::{JobId, ObserverHook, Session, SessionConfig, SessionEvent, TrackRole};
+use vox_engine::{EngineConfig, FakeOutput, fake_device};
+
+use crate::{
+    JobId, ObserverHook, RealSettingsFs, Session, SessionConfig, SessionEvent, SettingsFs,
+    TrackRole,
+};
 
 /// 待ちの上限。 同期はチャンネルと条件変数で取り、この時間は止まったテストを失敗させるためだけに使う。
 pub(crate) const WAIT_LIMIT: Duration = Duration::from_secs(30);
@@ -139,14 +144,53 @@ pub(crate) fn blake3_hex(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
 }
 
+/// キャッシュフォルダの隣の設定フォルダ (テストで `settings.json` を置く)。
+pub(crate) fn settings_dir_beside(cache_dir: &Path) -> PathBuf {
+    cache_dir
+        .parent()
+        .unwrap_or(cache_dir)
+        .join("settings-for-test")
+}
+
 /// 既定のファイル操作とデコーダーで、`cache_dir` をキャッシュフォルダにした設定。
 pub(crate) fn config(cache_dir: PathBuf) -> SessionConfig {
+    let settings_dir = settings_dir_beside(&cache_dir);
     SessionConfig {
         cache_dir,
         fs: Arc::new(RealFileOps),
         decoder: Arc::new(DefaultDecoder),
         observer_hook: None,
+        output: Arc::new(FakeOutput::new(vec![fake_device("既定のデバイス", true)])),
+        settings_dir,
+        settings_fs: Arc::new(RealSettingsFs),
+        engine_config: EngineConfig::default(),
     }
+}
+
+/// 32-bit float (IEEE float) の WAV。 サンプルはそのまま (ビット列を変えず) 読み込める。
+pub(crate) fn wav_f32(channels: u16, sample_rate: u32, samples: &[f32]) -> Vec<u8> {
+    let data: Vec<u8> = samples
+        .iter()
+        .flat_map(|sample| sample.to_le_bytes())
+        .collect();
+    let block_align = channels * 4;
+    let mut fmt = Vec::new();
+    fmt.extend_from_slice(&3u16.to_le_bytes());
+    fmt.extend_from_slice(&channels.to_le_bytes());
+    fmt.extend_from_slice(&sample_rate.to_le_bytes());
+    fmt.extend_from_slice(&(sample_rate * u32::from(block_align)).to_le_bytes());
+    fmt.extend_from_slice(&block_align.to_le_bytes());
+    fmt.extend_from_slice(&32u16.to_le_bytes());
+    let mut body = b"WAVE".to_vec();
+    for (id, chunk) in [(b"fmt ", &fmt), (b"data", &data)] {
+        body.extend_from_slice(id);
+        body.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
+        body.extend_from_slice(chunk);
+    }
+    let mut out = b"RIFF".to_vec();
+    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    out.extend_from_slice(&body);
+    out
 }
 
 // ---- 待ち ----
@@ -403,5 +447,128 @@ impl FileOps for FakeFs {
         } else {
             RealFileOps.map(path)
         }
+    }
+}
+
+// ---- 設定ファイルの操作 ----
+
+/// 書き込みの途中で必ず失敗する `Write`。
+struct FailingWriter;
+
+impl io::Write for FailingWriter {
+    fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+        Err(io::Error::other("書き込みの失敗 (テスト)"))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// 個々の操作だけを差し替えられる設定ファイルの操作。 差し替えない操作は実ファイルに委ねる。
+/// 差し替えは原子変数なので、動いているワーカーに対してもテストがいつでも切り替えられる。
+#[derive(Default)]
+pub(crate) struct FakeSettingsFs {
+    /// `Some` なら、`read` がこの種類のエラーを返す。
+    pub(crate) read_error: Mutex<Option<io::ErrorKind>>,
+    pub(crate) fail_create_dir_all: AtomicBool,
+    /// 一時ファイルを作る操作そのものを失敗させる。
+    pub(crate) fail_create_new: AtomicBool,
+    /// 一時ファイルは実際に作るが、書き込みの呼び出しを失敗させる。
+    pub(crate) fail_write: AtomicBool,
+    pub(crate) fail_rename: AtomicBool,
+    pub(crate) fail_remove_file: AtomicBool,
+    /// `create_new` が受けたパス (受けた順)。
+    pub(crate) created: Mutex<Vec<PathBuf>>,
+    /// `Some` なら、`create_new` に入った時点で到着を知らせ、門が開くまで止まる。
+    block: Mutex<Option<(Sender<()>, Arc<Gate>)>>,
+}
+
+impl FakeSettingsFs {
+    pub(crate) fn new() -> Arc<FakeSettingsFs> {
+        Arc::new(FakeSettingsFs::default())
+    }
+
+    /// 以後の `create_new` を、テストが `release` するまで止める。 止まったことは `wait_arrived` で待てる。
+    pub(crate) fn block_create_new(&self) -> StopHandle {
+        let (arrived_tx, arrived_rx) = bounded(16);
+        let gate = Gate::new();
+        *self.block.lock().unwrap() = Some((arrived_tx, Arc::clone(&gate)));
+        StopHandle {
+            arrived: arrived_rx,
+            gate,
+        }
+    }
+
+    fn set(flag: &AtomicBool, value: bool) {
+        flag.store(value, Ordering::SeqCst);
+    }
+
+    pub(crate) fn set_fail_create_dir_all(&self, value: bool) {
+        Self::set(&self.fail_create_dir_all, value);
+    }
+
+    pub(crate) fn set_fail_create_new(&self, value: bool) {
+        Self::set(&self.fail_create_new, value);
+    }
+
+    pub(crate) fn set_fail_write(&self, value: bool) {
+        Self::set(&self.fail_write, value);
+    }
+
+    pub(crate) fn set_fail_rename(&self, value: bool) {
+        Self::set(&self.fail_rename, value);
+    }
+
+    pub(crate) fn set_fail_remove_file(&self, value: bool) {
+        Self::set(&self.fail_remove_file, value);
+    }
+
+    fn failing(flag: &AtomicBool, what: &str) -> io::Result<()> {
+        if flag.load(Ordering::SeqCst) {
+            Err(io::Error::other(format!("{what}の失敗 (テスト)")))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl SettingsFs for FakeSettingsFs {
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        if let Some(kind) = *self.read_error.lock().unwrap() {
+            return Err(io::Error::from(kind));
+        }
+        RealSettingsFs.read(path)
+    }
+
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        Self::failing(&self.fail_create_dir_all, "フォルダの作成")?;
+        RealSettingsFs.create_dir_all(path)
+    }
+
+    fn create_new(&self, path: &Path) -> io::Result<Box<dyn io::Write + Send>> {
+        self.created.lock().unwrap().push(path.to_path_buf());
+        let block = self.block.lock().unwrap().clone();
+        if let Some((arrived, gate)) = block {
+            let _ = arrived.send(());
+            gate.wait_open();
+        }
+        Self::failing(&self.fail_create_new, "ファイルの作成")?;
+        let file = RealSettingsFs.create_new(path)?;
+        if self.fail_write.load(Ordering::SeqCst) {
+            Ok(Box::new(FailingWriter))
+        } else {
+            Ok(file)
+        }
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        Self::failing(&self.fail_rename, "リネーム")?;
+        RealSettingsFs.rename(from, to)
+    }
+
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        Self::failing(&self.fail_remove_file, "ファイルの削除")?;
+        RealSettingsFs.remove_file(path)
     }
 }

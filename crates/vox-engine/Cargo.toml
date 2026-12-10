@@ -4,3 +4,15 @@ version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license = "MIT"
+
+[dependencies]
+arc-swap = "1.9.5"
+assert_no_alloc = { version = "1.1.2", features = ["disable_release"] }
+cpal = { version = "0.18.2", default-features = false }
+rtrb = "0.4.1"
+rubato = "5.1.0"
+vox-model = { path = "../vox-model" }
+
+[dev-dependencies]
+# テストでは、確保・解放の検出を abort でなく数えるだけにして (`warn_debug`)、アサーションで落とす。
+assert_no_alloc = { version = "1.1.2", features = ["warn_debug"] }

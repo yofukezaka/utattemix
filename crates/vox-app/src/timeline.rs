@@ -217,13 +217,14 @@ impl TimelineState {
         }
     }
 
-    /// 離した。 押していなければ何もしない。
-    pub fn on_release(&mut self, x: f64, project_len_sec: f64) {
+    /// 離した。 押していなければ何もしない。 範囲選択を変えた・再生位置を動かした操作を返す
+    /// (呼び出し側が、再生の制御 (セッション) に写す)。
+    pub fn on_release(&mut self, x: f64, project_len_sec: f64) -> TimelineEdit {
         let Some(mut press) = self.press.take() else {
-            return;
+            return TimelineEdit::None;
         };
         let Some(gesture) = press.tracker.release(x) else {
-            return;
+            return TimelineEdit::None;
         };
         match press.target {
             PressTarget::Ruler => {
@@ -238,17 +239,19 @@ impl TimelineState {
                     self.viewport
                         .drag_thumb(start_sec, to - from, project_len_sec);
                 }
+                TimelineEdit::None
             }
             PressTarget::Groove => {
                 // 溝で押してドラッグになった操作は何もしない
                 if let Gesture::Click(x) = gesture {
                     self.viewport.click_groove(x, project_len_sec);
                 }
+                TimelineEdit::None
             }
         }
     }
 
-    fn apply_edit(&mut self, edit: TimelineEdit) {
+    fn apply_edit(&mut self, edit: TimelineEdit) -> TimelineEdit {
         match edit {
             TimelineEdit::None => {}
             TimelineEdit::Seek { time_sec } => {
@@ -258,6 +261,7 @@ impl TimelineState {
             TimelineEdit::Select(selection) => self.selection = Some(selection),
             TimelineEdit::ClearSelection => self.selection = None,
         }
+        edit
     }
 }
 
