@@ -111,3 +111,5 @@
 
 ## 登録 Issue
 
+
+- #17 [docs] workflow-2: 差し戻しと手順 9 の worktree の扱いを直す (f009)
