@@ -33,6 +33,9 @@ const PITCH_CHANGE_COST: f64 = 8.0;
 const SAME_PITCH_NEW_NOTE_COST: f64 = 6.0;
 /// 発音位置の候補で音符を続ける費用の係数。
 const ONSET_STAY_GAIN: f64 = 20.0;
+/// しゃくり・フォールとして結合する音符自身が、最初から最後までに動く音高 (セント) の下限。 平らな短い音符
+/// (速い上行・下行の途中の音符) を結合しないため。
+const MIN_SLIDE_CENTS: f64 = 30.0;
 /// 結合してよい境界の音量の上昇 (dB)。 これ未満なら結合する。
 const MERGE_MAX_RISE_DB: f64 = 6.0;
 
@@ -298,7 +301,8 @@ fn boundary_rise_db(loudness_db: &[f32], boundary: usize) -> f64 {
 }
 
 /// しゃくりの結合: 音符 A の直後に隙間なく音符 B が続き、A が 250 ms 以下で、A の最初の F0 が B の F0 の
-/// 中央値より 50 セント以上低く、A のすべての F0 が B の F0 の中央値 + 20 セント未満で、境界の音量の上昇が
+/// 中央値より 50 セント以上低く、A 自身が最初から最後までに 30 セント以上上がり、A のすべての F0 が
+/// B の F0 の中央値 + 20 セント未満で、境界の音量の上昇が
 /// `MERGE_MAX_RISE_DB` 未満なら、A を B に含める。
 fn merge_scoops(
     notes: &mut Vec<FrameRange>,
@@ -314,6 +318,7 @@ fn merge_scoops(
         let merge = touching && is_at_most_ms(a, hop, sample_rate, 250) && {
             let median_b = median(&note_f0s(f0, b));
             frame_f0(f0, a.first) <= median_b - 50.0
+                && frame_f0(f0, a.last) - frame_f0(f0, a.first) >= MIN_SLIDE_CENTS
                 && note_f0s(f0, a).iter().all(|value| *value < median_b + 20.0)
                 && boundary_rise_db(loudness_db, b.first) < MERGE_MAX_RISE_DB
         };
@@ -327,7 +332,8 @@ fn merge_scoops(
 }
 
 /// フォールの結合: 音符 A の直後に隙間なく音符 B が続き、B の後が有声でない (または音源の終わり) で、B が
-/// 300 ms 以下で、B の最後の F0 が A の F0 の中央値より 100 セント以上低く、B のすべての F0 が A の F0 の
+/// 300 ms 以下で、B の最後の F0 が A の F0 の中央値より 100 セント以上低く、B 自身が最初から最後までに
+/// 30 セント以上下がり、B のすべての F0 が A の F0 の
 /// 中央値 + 20 セント未満で、境界の音量の上昇が `MERGE_MAX_RISE_DB` 未満なら、B を A に含める。
 fn merge_falls(
     notes: &mut Vec<FrameRange>,
@@ -344,6 +350,7 @@ fn merge_falls(
         let merge = touching && ends_voicing && is_at_most_ms(b, hop, sample_rate, 300) && {
             let median_a = median(&note_f0s(f0, a));
             frame_f0(f0, b.last) <= median_a - 100.0
+                && frame_f0(f0, b.first) - frame_f0(f0, b.last) >= MIN_SLIDE_CENTS
                 && note_f0s(f0, b).iter().all(|value| *value < median_a + 20.0)
                 && boundary_rise_db(loudness_db, b.first) < MERGE_MAX_RISE_DB
         };
@@ -413,6 +420,13 @@ mod tests {
     /// `value` セントの有声のフレームが `len` 個。
     fn run(value: f64, len: usize) -> Vec<Option<Cents>> {
         vec![Some(Cents(value)); len]
+    }
+
+    /// `from` から `to` へ直線で変わる有声のフレームが `len` 個 (最初が `from`、最後が `to`)。
+    fn ramp(from: f64, to: f64, len: usize) -> Vec<Option<Cents>> {
+        (0..len)
+            .map(|i| Some(Cents(from + (to - from) * i as f64 / (len - 1) as f64)))
+            .collect()
     }
 
     fn gap(len: usize) -> Vec<Option<Cents>> {
@@ -794,6 +808,76 @@ mod tests {
     }
 
     #[test]
+    fn a_flat_short_note_before_a_higher_note_is_not_a_scoop() {
+        // 6900 の平らな 200 ms (40 フレーム) の直後に 7200 の 500 ms (100 フレーム): 2 つの音符のまま。
+        let mut f0 = run(6900.0, 40);
+        f0.extend(run(7200.0, 100));
+        assert_eq!(
+            merged(&[(0, 39), (40, 139)], &f0, &flat_loudness(140)),
+            vec![(0, 39), (40, 139)]
+        );
+        // 6900 から 7180 へ上がる 200 ms の後に 7200 の 500 ms: 1 つの音符に含める。
+        let mut f0 = ramp(6900.0, 7180.0, 40);
+        f0.extend(run(7200.0, 100));
+        assert_eq!(
+            merged(&[(0, 39), (40, 139)], &f0, &flat_loudness(140)),
+            vec![(0, 139)]
+        );
+    }
+
+    #[test]
+    fn scoop_merge_needs_the_note_itself_to_rise_by_30_cents() {
+        // A の最後 − 最初が 30 セントなら結合し、29.5 セントなら結合しない (A の中は 6900 から 6930 / 6929.5)。
+        for (last, want) in [(6930.0, vec![(0, 79)]), (6929.5, vec![(0, 19), (20, 79)])] {
+            let mut f0 = run(6900.0, 20);
+            f0[19] = Some(Cents(last));
+            f0.extend(run(7000.0, 60));
+            assert_eq!(
+                merged(&[(0, 19), (20, 79)], &f0, &flat_loudness(80)),
+                want,
+                "A の最後 {last}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_flat_short_note_after_a_higher_note_is_not_a_fall() {
+        // 7200 の 500 ms の直後に 7000 の平らな 200 ms、その後は有声でない: 2 つの音符のまま。
+        let mut f0 = run(7200.0, 100);
+        f0.extend(run(7000.0, 40));
+        f0.extend(gap(5));
+        assert_eq!(
+            merged(&[(0, 99), (100, 139)], &f0, &flat_loudness(145)),
+            vec![(0, 99), (100, 139)]
+        );
+        // 7180 から 7000 へ下がる 200 ms の後に有声でない: 1 つの音符に含める。
+        let mut f0 = run(7200.0, 100);
+        f0.extend(ramp(7180.0, 7000.0, 40));
+        f0.extend(gap(5));
+        assert_eq!(
+            merged(&[(0, 99), (100, 139)], &f0, &flat_loudness(145)),
+            vec![(0, 139)]
+        );
+    }
+
+    #[test]
+    fn fall_merge_needs_the_note_itself_to_fall_by_30_cents() {
+        // B の最初 − 最後が 30 セントなら結合し、29.5 セントなら結合しない (A の中央値 7000、B の最後は 6900)。
+        for (first, want) in [(6930.0, vec![(0, 79)]), (6929.5, vec![(0, 59), (60, 79)])] {
+            let mut f0 = run(7000.0, 60);
+            let mut tail = run(6900.0, 20);
+            tail[0] = Some(Cents(first));
+            f0.extend(tail);
+            f0.extend(gap(5));
+            assert_eq!(
+                merged(&[(0, 59), (60, 79)], &f0, &flat_loudness(85)),
+                want,
+                "B の最初 {first}"
+            );
+        }
+    }
+
+    #[test]
     fn a_note_shorter_than_30_ms_joins_the_previous_note_when_touching() {
         // 5 フレームは短く、前の音符に含める。 6 フレームは含めない。
         let mut f0 = run(7000.0, 20);
@@ -866,8 +950,8 @@ mod tests {
                 }
             ])
         );
-        // 前の音符が 30 フレーム (150 ms) なら、しゃくりの規則で後ろの音符に含める。
-        let mut f0 = run(6900.0, 30);
+        // 前の音符が 30 フレーム (150 ms) で 6900 から 7180 へ上がっていれば、しゃくりの規則で後ろの音符に含める。
+        let mut f0 = ramp(6900.0, 7180.0, 30);
         f0.extend(run(7200.0, 60));
         let result = segment_notes(
             &f0,

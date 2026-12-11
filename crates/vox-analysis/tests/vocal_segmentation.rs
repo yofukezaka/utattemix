@@ -358,12 +358,9 @@ fn n11_scripted_f0_becomes_the_notes() {
         },
         125,
     );
-    // PCM は音量の違う 2 つの区間 (推定器は PCM を使わない。 音量だけが境界の規則に効く)。 前半 0.05、後半 0.2
-    // (+12 dB) の直流にする。 音量が同じだと、250 ms ちょうどで 300 セント低い前半は、境界の規則 1 (しゃくりの
-    // 結合) で後半に含められる (境界の音量の上昇が 6 dB 未満のため)。
-    let mut pcm = vec![0.0_f32; 30000];
-    pcm[2400..14400].fill(0.05);
-    pcm[14400..26400].fill(0.2);
+    // PCM は一定の振幅の直流 (推定器は PCM を使わない。 音量が一定なので、境界の音量の上昇は 0)。
+    // 前半 (250 ms で平ら) は、しゃくりの結合 (音符自身が 30 セント以上上がる) の対象ではない。
+    let pcm = vec![0.1_f32; 30000];
     let output = analyze(&pcm, &estimator);
     assert_output_invariants(&output, pcm.len());
     let found: Vec<(u64, u64, f64)> = output
@@ -376,14 +373,6 @@ fn n11_scripted_f0_becomes_the_notes() {
         vec![(2400, 14400, 6900.0), (14400, 26400, 7200.0)],
         "音符"
     );
-    // 音量が同じ (PCM が無音) なら、前半はしゃくりとして後半に含められる。
-    let output = analyze(&vec![0.0_f32; 30000], &estimator);
-    let found: Vec<(u64, u64)> = output
-        .notes
-        .iter()
-        .map(|note| (note.src.start.0, note.src.end.0))
-        .collect();
-    assert_eq!(found, vec![(2400, 26400)], "音量が同じなら 1 つの音符");
 }
 
 #[test]
