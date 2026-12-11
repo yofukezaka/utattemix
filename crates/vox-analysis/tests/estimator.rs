@@ -81,7 +81,13 @@ fn empty_track_is_empty() {
 #[test]
 fn zero_hop_panics() {
     // `#[should_panic]` は、panic しなかったときの失敗がアサーションによらないため、
-    // `catch_unwind` で panic したことを `assert!` で確かめる。
+    // `catch_unwind` で panic したことと、メッセージが hop に触れることを `assert!` で確かめる。
     let result = std::panic::catch_unwind(|| F0Track::new(FrameCount(0), Vec::new()));
-    assert!(result.is_err(), "hop が 0 なら panic する");
+    let payload = result.expect_err("hop が 0 なら panic する");
+    let message = payload
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .expect("panic のメッセージは文字列");
+    assert!(message.contains("hop"), "message = {message}");
 }

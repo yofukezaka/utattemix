@@ -23,6 +23,12 @@ fn dependency_keys(manifest: &str) -> Vec<String> {
     keys
 }
 
+/// `dependency_keys` が読めない書き方 (`[dependencies.foo]` の表、`[target.'cfg(..)'.dependencies]`) を
+/// 使っていないか。 使っていると依存を見落とすので、テストを失敗させる。
+fn uses_only_plain_dependencies_table(manifest: &str) -> bool {
+    !manifest.contains("[dependencies.") && !manifest.contains(".dependencies]")
+}
+
 fn sorted(mut keys: Vec<String>) -> Vec<String> {
     keys.sort();
     keys
@@ -54,6 +60,22 @@ fn dsp_depends_only_on_realfft_and_rustfft() {
 fn both_crates_declare_the_mit_license() {
     assert!(has_mit_license(ANALYSIS_MANIFEST));
     assert!(has_mit_license(DSP_MANIFEST));
+}
+
+#[test]
+fn manifests_use_only_the_plain_dependencies_table() {
+    assert!(uses_only_plain_dependencies_table(ANALYSIS_MANIFEST));
+    assert!(uses_only_plain_dependencies_table(DSP_MANIFEST));
+}
+
+#[test]
+fn plain_table_check_rejects_unreadable_forms() {
+    let plain = "[dependencies]\nfoo = \"1\"\n\n[dev-dependencies]\nbar = \"1\"\n";
+    assert!(uses_only_plain_dependencies_table(plain));
+    let table = "[dependencies]\nfoo = \"1\"\n\n[dependencies.serde]\nversion = \"1\"\n";
+    assert!(!uses_only_plain_dependencies_table(table));
+    let target = "[target.'cfg(windows)'.dependencies]\nwindows-sys = \"0.59\"\n";
+    assert!(!uses_only_plain_dependencies_table(target));
 }
 
 #[test]
