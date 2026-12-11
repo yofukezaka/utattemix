@@ -126,10 +126,11 @@ impl VoxApp {
             pixels_per_second: self.timeline.viewport.pixels_per_second,
             view_start: self.timeline.viewport.start_sec,
             panels: PanelVisibility {
-                toolbar: self.toolbar_toggle.visible,
+                // ツールバーは常に表示する。 保存形式 (版 1) の値は、常に true を書く
+                toolbar: true,
                 track_list: self.track_list_toggle.visible,
                 inspector: self.inspector_toggle.visible,
-                transport: self.transport_toggle.visible,
+                transport: true,
                 status: self.status_toggle.visible,
             },
             track_list_width: f64::from(self.track_list_width.width()),
@@ -144,10 +145,9 @@ impl VoxApp {
         self.timeline.viewport.start_sec = view.view_start;
         let project_len = self.project_len_sec();
         self.timeline.viewport.clamp(project_len);
-        self.toolbar_toggle.visible = view.panels.toolbar;
+        // ツールバーとトランスポートの値は、どちらでも読まない (常に表示する)
         self.track_list_toggle.visible = view.panels.track_list;
         self.inspector_toggle.visible = view.panels.inspector;
-        self.transport_toggle.visible = view.panels.transport;
         self.status_toggle.visible = view.panels.status;
         self.track_list_width
             .set_width(view.track_list_width as f32);

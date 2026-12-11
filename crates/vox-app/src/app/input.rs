@@ -1,6 +1,7 @@
 //! 入力処理。 ホイール・押す・動かす・離すを、前のフレームで置いた部品の位置で振り分け、キーボードの
-//! ショートカット (Ctrl+S・Ctrl+Z・Ctrl+Y) を処理する。 押す・動かす・離すの 5 つの操作 (パネルの境界、
-//! 時間ルーラー、レーン、スクロールバー、スライダー) は `EditTool` の状態機械で動かし、ここは出来事を届ける。
+//! ショートカット (Ctrl+S・Ctrl+Z・Ctrl+Y・Ctrl+Shift+Z・Space。 割り当ては `ShortcutTable`) を処理する。
+//! 押す・動かす・離すの 5 つの操作 (パネルの境界、時間ルーラー、レーン、スクロールバー、スライダー) は
+//! `EditTool` の状態機械で動かし、ここは出来事を届ける。
 //! `VoxApp` の子モジュールのため、`VoxApp` の非公開のフィールドを読み書きできる。
 
 use eframe::egui::{self, Event, MouseWheelUnit, PointerButton, Pos2};
@@ -223,6 +224,7 @@ impl VoxApp {
             }
             Some(ShortcutAction::Undo) => self.run_edit_action(EditAction::Undo),
             Some(ShortcutAction::Redo) => self.run_edit_action(EditAction::Redo),
+            Some(ShortcutAction::PlayPause) => self.toggle_play_pause(),
             None => {}
         }
     }

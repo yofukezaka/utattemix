@@ -133,7 +133,7 @@ impl Fixture {
     }
 
     /// ボタンを押して描画する。 再生中は次の描画が間隔 0 で要求され続けるため、描画の回数を決めて進める。
-    fn press(&mut self, label: &str) {
+    pub(super) fn press(&mut self, label: &str) {
         let button = self
             .harness
             .query_by_role_and_label(egui::accesskit::Role::Button, label);
@@ -163,7 +163,7 @@ impl Fixture {
     }
 
     /// 時間ルーラーの位置 `x` をクリックする (再生中でも使える)。
-    fn click_ruler(&mut self, x: f32) {
+    pub(super) fn click_ruler(&mut self, x: f32) {
         let pos = self.ruler_pos(x);
         self.harness.hover_at(pos);
         self.harness.drag_at(pos);
@@ -172,7 +172,7 @@ impl Fixture {
     }
 
     /// 時間ルーラーの `from` から `to` までドラッグする。
-    fn drag_ruler(&mut self, from: f32, to: f32) {
+    pub(super) fn drag_ruler(&mut self, from: f32, to: f32) {
         let (from, to) = (self.ruler_pos(from), self.ruler_pos(to));
         self.harness.hover_at(from);
         self.harness.drag_at(from);
@@ -293,32 +293,31 @@ fn assert_no_fallback_sentence(fixture: &Fixture) {
     );
 }
 
-// ---- U1〜U3: トランスポートのパネルとウィンドウ ----
+// ---- U1〜U3: ツールバーの再生コントローラーとウィンドウ ----
 
 #[test]
-fn u1_the_app_starts_and_shows_the_transport_panel() {
+fn u1_the_app_starts_and_shows_the_playback_controls_in_the_toolbar() {
+    // f021: トランスポートのパネルはツールバーに統合した。 停止中は `再生` のボタンだけがあり、`一時停止` は再生中の名前になる
     let fake = FakeOutput::new(vec![speakers()]);
     let mut fixture = Fixture::with_audio("au1", &fake, None);
     fixture.harness.run_steps(3);
-    for label in ["再生", "一時停止", "停止", "ループ", "0:00.000"] {
+    for label in ["再生", "停止", "ループ再生", "0:00.000"] {
         assert!(fixture.has_label(label), "「{label}」が表示されている");
     }
+    assert!(!fixture.has_label("一時停止"));
 }
 
 #[test]
-fn u2_the_transport_panel_can_be_hidden_and_shown() {
+fn u2_the_toolbar_is_always_shown() {
+    // f021: 「表示」メニューに「トランスポート」の項目はなく、再生コントローラーと再生位置は常に表示される
     let fake = FakeOutput::new(vec![speakers()]);
     let mut fixture = Fixture::with_audio("au2", &fake, None);
     assert!(fixture.has_label("再生"));
 
     fixture.click_label("表示");
-    fixture.click_label("トランスポート");
-    assert!(!fixture.has_label("再生"));
-    assert!(!fixture.has_label("0:00.000"));
-
-    fixture.click_label("表示");
-    fixture.click_label("トランスポート");
+    assert!(!fixture.has_label("トランスポート"));
     assert!(fixture.has_label("再生"));
+    assert!(fixture.has_label("0:00.000"));
 }
 
 #[test]
@@ -516,10 +515,10 @@ fn u7_the_window_is_not_modal_closes_with_the_button_and_opens_only_once() {
     fixture.choose("バッファサイズ", "512");
     assert_eq!(fixture.audio_settings().buffer, BufferChoice::Fixed(512));
 
-    // ウィンドウを開いたまま「表示」>「トランスポート」のチェックを外せる
+    // ウィンドウを開いたまま「表示」>「ステータス表示」のチェックを外せる
     fixture.click_label("表示");
-    fixture.click_label("トランスポート");
-    assert!(!fixture.has_label("再生"));
+    fixture.click_label("ステータス表示");
+    assert!(fixture.app().layout().status.is_none());
     assert!(fixture.has_label("バッファサイズ"));
 
     // 閉じるボタン (×)。 閉じても設定は変わらない
@@ -664,13 +663,13 @@ fn the_transport_buttons_play_pause_and_stop_the_session() {
 }
 
 #[test]
-fn the_loop_check_box_switches_looping() {
+fn the_loop_button_switches_looping() {
     let fake = FakeOutput::new(vec![speakers()]);
     let mut fixture = Fixture::with_audio("au-t2", &fake, None);
     assert!(!fixture.session().is_looping());
-    fixture.click_label("ループ");
+    fixture.click_button("ループ再生");
     assert!(fixture.session().is_looping());
-    fixture.click_label("ループ");
+    fixture.click_button("ループ再生");
     assert!(!fixture.session().is_looping());
 }
 

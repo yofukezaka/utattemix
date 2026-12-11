@@ -34,8 +34,11 @@ mod inspector;
 mod lane;
 mod logging;
 mod project;
+mod scrollbar;
+mod shortcuts;
 mod theme;
 mod time_types;
+mod toolbar;
 
 /// 役割の色の literal (feature doc f020 の `### 役割の色`)。 波形の縦線とトラック一覧の帯の色。
 const COVER_VOCAL_COLOR: Color32 = Color32::from_rgb(0xFF, 0x9F, 0x45);
@@ -677,6 +680,37 @@ impl Fixture {
     fn error_messages(&self) -> Vec<String> {
         self.app().error_messages().to_vec()
     }
+
+    /// ツールバーの領域の外にあるノードの文言。 ツールバーの部品は `app_tests/toolbar.rs` (B12) で確かめるため、
+    /// Phase 2 以降の機能の文言がないことを確かめるテスト (f003 の U10 とそれを再実行するもの) は、これで集める。
+    fn texts_outside_toolbar(&self) -> Vec<String> {
+        let toolbar = self.app().layout().toolbar.map(|rect| rect.expand(1.0));
+        self.harness
+            .root()
+            .children_recursive()
+            .filter(|node| {
+                // メニューのポップアップはツールバーの領域に重なるが、ツールバーの部品ではない
+                let inside = node.accesskit_node().bounding_box().is_some()
+                    && toolbar.is_some_and(|toolbar| toolbar.contains_rect(node.rect()))
+                    && !in_menu_popup(node);
+                !inside
+            })
+            .filter_map(|node| node_text(&node))
+            .collect()
+    }
+
+    /// 描いた文字のうち、領域 `area` の中にあるもの。
+    fn painted_texts_in(&self, area: egui::Rect) -> Vec<String> {
+        self.shapes()
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::Text(text) if area.contains_rect(text.visual_bounding_rect()) => {
+                    Some(text.galley.text().to_string())
+                }
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 impl Drop for Fixture {
@@ -705,6 +739,12 @@ fn primary_button(pos: Pos2, pressed: bool) -> Event {
 fn must(rect: Option<egui::Rect>, what: &str) -> egui::Rect {
     assert!(rect.is_some(), "{what} が描かれている");
     rect.unwrap_or(egui::Rect::NOTHING)
+}
+
+/// ノードが、メニューのポップアップの中にあるか。
+fn in_menu_popup(node: &egui_kittest::Node<'_>) -> bool {
+    std::iter::successors(node.accesskit_node().parent(), |parent| parent.parent())
+        .any(|ancestor| ancestor.role() == egui::accesskit::Role::Menu)
 }
 
 /// ノードの文言。 ラベルの役割のノードは文言を値に持つ。
@@ -799,16 +839,10 @@ fn u3_the_track_list_can_be_hidden_and_shown() {
 }
 
 #[test]
-fn u4_the_toolbar_and_the_status_panel_can_be_hidden() {
+fn u4_the_status_panel_can_be_hidden() {
+    // f021: ツールバーは常に表示する (「表示」メニューに項目はない)
     let mut fixture = Fixture::new("u4");
-    assert!(fixture.has_label("拡大"));
-    assert!(fixture.app().layout().toolbar.is_some());
     assert!(fixture.app().layout().status.is_some());
-
-    fixture.click_label("表示");
-    fixture.click_label("ツールバー");
-    assert!(!fixture.has_label("拡大"));
-    assert!(fixture.app().layout().toolbar.is_none());
 
     fixture.click_label("表示");
     fixture.click_label("ステータス表示");
@@ -846,11 +880,20 @@ fn u6_the_ruler_shows_time_labels_and_no_bar_or_beat_labels() {
     let mut fixture = Fixture::new("u6");
     let path = fixture.tmp.write("sine.wav", &l1_wav());
     fixture.load(&path);
-    let texts = fixture.painted_texts();
+    // f021: `BPM` などの置き場所はツールバーにある。 含まないことを確かめる範囲は、タイムラインに限る
+    let timeline = must(fixture.app().layout().timeline, "timeline");
+    let texts = fixture.painted_texts_in(timeline);
     assert!(texts.iter().any(|t| t == "0:00"), "{texts:?}");
+    let nodes_in_timeline = |word: &str| {
+        fixture
+            .harness
+            .query_all_by_label_contains(word)
+            .filter(|node| timeline.contains_rect(node.rect()))
+            .count()
+    };
     for word in ["小節", "拍", "BPM"] {
         assert!(!texts.iter().any(|t| t.contains(word)), "{word}: {texts:?}");
-        assert!(fixture.harness.query_by_label_contains(word).is_none());
+        assert_eq!(nodes_in_timeline(word), 0, "{word}");
     }
 }
 
@@ -865,27 +908,31 @@ fn u10_no_label_of_out_of_scope_features() {
             .collect()
     };
     let mut labels = Vec::new();
+    // 禁止語を探す範囲からは、ツールバー (比較の部品の `左右で比較` など) を除く。 ツールバーは B12 で確かめる
+    let mut labels_outside_toolbar = Vec::new();
     // 「ファイル」のメニューを最後まで開いた状態
     let mut file_menu = Fixture::new("u10a");
     file_menu.click_label("ファイル");
     file_menu.click_label("音声を読み込む");
     labels.extend(collect(&file_menu));
+    labels_outside_toolbar.extend(file_menu.texts_outside_toolbar());
     // 「表示」のメニューを開いた状態
     let mut view_menu = Fixture::new("u10b");
     view_menu.click_label("表示");
     labels.extend(collect(&view_menu));
-    // f004 で加えた「設定」のメニューと、「オーディオ設定」ウィンドウを開いた状態 (トランスポートのパネルは常に表示されている)
+    labels_outside_toolbar.extend(view_menu.texts_outside_toolbar());
+    // f004 で加えた「設定」のメニューと、「オーディオ設定」ウィンドウを開いた状態 (再生コントローラーは常に表示されている)
     let mut settings_menu = Fixture::new("u10c");
     settings_menu.click_label("設定");
     labels.extend(collect(&settings_menu));
+    labels_outside_toolbar.extend(settings_menu.texts_outside_toolbar());
     settings_menu.click_button("オーディオ設定");
     labels.extend(collect(&settings_menu));
+    labels_outside_toolbar.extend(settings_menu.texts_outside_toolbar());
     for expected in [
         "拡大",
         "カラオケ音源",
-        "ツールバー",
         "トラック一覧",
-        "トランスポート",
         "再生",
         "設定",
         "オーディオ設定",
@@ -907,8 +954,8 @@ fn u10_no_label_of_out_of_scope_features() {
         "ピッチ",
     ] {
         assert!(
-            !labels.iter().any(|l| l.contains(word)),
-            "{word} を含むラベルがある: {labels:?}"
+            !labels_outside_toolbar.iter().any(|l| l.contains(word)),
+            "{word} を含むラベルがある: {labels_outside_toolbar:?}"
         );
     }
 }
@@ -1182,7 +1229,8 @@ fn losing_the_window_focus_ends_a_track_list_border_drag_at_the_current_width() 
 
 #[test]
 fn thumb_drag_three_pixels_does_nothing_and_four_pixels_moves_the_view() {
-    // 表示幅 1000 px、20 秒のトラック: つまみの長さは 500 px、1 px は 10 ÷ 500 = 0.02 秒
+    // 表示幅 1000 px、20 秒のトラック: S = 1000 − 72 = 928、つまみの長さは T = 928 × 10 ÷ 20 = 464 px、
+    // M = 20 − 10 = 10、1 px は 10 ÷ (928 − 464) = 10 ÷ 464 秒
     let mut fixture = Fixture::new("thumb_threshold");
     fixture.load_long_tracks(1);
     fixture.calibrate_default(Some(1000.0));
@@ -1190,7 +1238,8 @@ fn thumb_drag_three_pixels_does_nothing_and_four_pixels_moves_the_view() {
     fixture.drag(from, from + vec2(3.0, 0.0));
     assert_eq!(fixture.app().viewport().start_sec, Seconds(0.0));
     fixture.drag(from, from + vec2(4.0, 0.0));
-    assert_eq!(fixture.app().viewport().start_sec, Seconds(0.08));
+    // 4 px × 10 ÷ 464
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(40.0 / 464.0));
 }
 
 #[test]
@@ -1202,18 +1251,19 @@ fn losing_the_window_focus_ends_a_thumb_drag_at_the_current_position() {
     fixture.harness.hover_at(from);
     fixture.harness.drag_at(from);
     fixture.harness.run();
-    fixture.hover(from + vec2(100.0, 0.0));
-    assert_eq!(fixture.app().viewport().start_sec, Seconds(2.0));
+    // S = 928、T = 464、M = 10: 232 px × 10 ÷ 464 = 5 秒
+    fixture.hover(from + vec2(232.0, 0.0));
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
 
     fixture.harness.event(egui::Event::WindowFocused(false));
     fixture.harness.run();
-    assert_eq!(fixture.app().viewport().start_sec, Seconds(2.0));
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
 
-    fixture.hover(from + vec2(200.0, 0.0));
-    assert_eq!(fixture.app().viewport().start_sec, Seconds(2.0));
-    fixture.harness.drop_at(from + vec2(200.0, 0.0));
+    fixture.hover(from + vec2(464.0, 0.0));
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
+    fixture.harness.drop_at(from + vec2(464.0, 0.0));
     fixture.harness.run();
-    assert_eq!(fixture.app().viewport().start_sec, Seconds(2.0));
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
 }
 
 #[test]
@@ -1336,16 +1386,17 @@ fn closing_the_window_ends_a_thumb_drag_at_the_current_position() {
     fixture.harness.hover_at(from);
     fixture.harness.drag_at(from);
     fixture.harness.run();
-    fixture.hover(from + vec2(100.0, 0.0));
-    assert_eq!(fixture.app().viewport().start_sec, Seconds(2.0));
+    // S = 928、T = 464、M = 10: 232 px × 10 ÷ 464 = 5 秒
+    fixture.hover(from + vec2(232.0, 0.0));
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
     fixture.request_close();
-    assert_eq!(fixture.app().viewport().start_sec, Seconds(2.0));
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
 
-    fixture.hover(from + vec2(200.0, 0.0));
-    assert_eq!(fixture.app().viewport().start_sec, Seconds(2.0));
-    fixture.harness.drop_at(from + vec2(200.0, 0.0));
+    fixture.hover(from + vec2(464.0, 0.0));
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
+    fixture.harness.drop_at(from + vec2(464.0, 0.0));
     fixture.harness.run();
-    assert_eq!(fixture.app().viewport().start_sec, Seconds(2.0));
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
 }
 
 #[test]
@@ -1499,15 +1550,17 @@ fn u13_thumb_drag_moves_the_view() {
     let mut fixture = Fixture::new("u13");
     fixture.load_long_tracks(1);
     fixture.calibrate_default(Some(1000.0));
+    // S = 1000 − 72 = 928、T = 928 × 10 ÷ 20 = 464、M = 10、S − T = 464
     let (left, length) = fixture.app().scrollbar_thumb();
-    assert_eq!((left, length), (0.0, 500.0));
+    assert_eq!((left, length), (0.0, 464.0));
 
+    // 232 px × 10 ÷ 464 = 5 秒。 つまみの左端は 464 × 5 ÷ 10 = 232
     let from = fixture.scrollbar_pos(250.0);
-    fixture.drag(from, from + vec2(100.0, 0.0));
-    assert_eq!(fixture.app().viewport().start_sec, Seconds(2.0));
+    fixture.drag(from, from + vec2(232.0, 0.0));
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
 
     let (left, length) = fixture.app().scrollbar_thumb();
-    assert_eq!((left, length), (100.0, 500.0));
+    assert_eq!((left, length), (232.0, 464.0));
     let from = fixture.scrollbar_pos(350.0);
     fixture.drag(from, from + vec2(1000.0, 0.0));
     assert_eq!(fixture.app().viewport().start_sec, Seconds(10.0));
@@ -1537,11 +1590,12 @@ fn u17_c_a_wide_thumb_fits_in_the_scrollbar_at_the_upper_limit() {
     fixture.hover(pos);
     fixture.lines(690.0, SHIFT);
     assert_eq!(fixture.app().viewport().start_sec, Seconds(690.0));
+    // S = 928、T = 928 × 10 ÷ 700 = 13.3 (下限の 16 に切り上げ)、左端 = (928 − 16) × 690 ÷ 690 = 912
     let (left, length) = fixture.app().scrollbar_thumb();
-    assert_eq!((left, left + length), (984.0, 1000.0));
+    assert_eq!((left, left + length), (912.0, 928.0));
 
-    let from = fixture.scrollbar_pos(990.0);
-    fixture.drag(from, from - vec2(984.0, 0.0));
+    let from = fixture.scrollbar_pos(920.0);
+    fixture.drag(from, from - vec2(912.0, 0.0));
     assert_eq!(fixture.app().viewport().start_sec, Seconds(0.0));
 }
 

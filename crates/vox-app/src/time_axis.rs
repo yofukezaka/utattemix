@@ -18,6 +18,8 @@ pub const RULER_HEIGHT: f64 = 24.0;
 pub const SCROLLBAR_HEIGHT: f64 = 16.0;
 /// スクロールバーのつまみの最小の長さ (px)。
 pub const MIN_THUMB_LENGTH: f64 = 16.0;
+/// スクロールバーの行の右端に置く、拡大・縮小のボタン 3 つ (24 px ずつ) の領域の幅 (px)。
+pub const ZOOM_BUTTONS_WIDTH: f64 = 72.0;
 /// 横スクロール (Shift+ホイール) の 1 段で動かす割合 (表示している時間に対する)。
 const HORIZONTAL_SCROLL_STEP_RATIO: f64 = 0.1;
 /// 「拡大」「縮小」の倍率。
@@ -57,6 +59,11 @@ impl TimeAxis {
     /// 表示している時間 (秒) = 表示幅 ÷ 拡大率。
     pub fn view_sec(&self) -> Seconds {
         Seconds(self.width_px / self.pixels_per_second)
+    }
+
+    /// スクロールバー (つまみと溝) の全長 S (px)。 表示幅から拡大・縮小のボタンの領域の幅を除いた長さ (0 以上)。
+    pub fn scrollbar_px(&self) -> f64 {
+        (self.width_px - ZOOM_BUTTONS_WIDTH).max(0.0)
     }
 
     /// 表示幅の中央の x。
@@ -144,20 +151,22 @@ impl TimeAxis {
         self.scroll_by(Seconds(f64::from(notches) * step), project_len_sec);
     }
 
-    /// つまみの長さ T。 `W × V ÷ L` を 16 px 以上 W 以下にする (L が 0 以下なら W)。
+    /// つまみの長さ T。 `S × V ÷ L` を 16 px 以上 S 以下にする (L が 0 以下なら S)。 S はスクロールバーの全長
+    /// (`scrollbar_px`)、V は表示している時間、L はプロジェクトの長さ。
     fn thumb_length(&self, project_len_sec: Seconds) -> f64 {
+        let scrollbar = self.scrollbar_px();
         if project_len_sec.0 <= 0.0 {
-            return self.width_px;
+            return scrollbar;
         }
-        let length = self.width_px * self.view_sec().0 / project_len_sec.0;
-        length.max(MIN_THUMB_LENGTH).min(self.width_px)
+        let length = scrollbar * self.view_sec().0 / project_len_sec.0;
+        length.max(MIN_THUMB_LENGTH).min(scrollbar)
     }
 
     /// つまみの `(左端の x, 長さ)`。
     pub fn thumb(&self, project_len_sec: Seconds) -> (f64, f64) {
         let length = self.thumb_length(project_len_sec);
         let max_start = self.max_start_sec(project_len_sec);
-        let travel = self.width_px - length;
+        let travel = self.scrollbar_px() - length;
         let left = if max_start.0 <= 0.0 || travel <= 0.0 {
             0.0
         } else {
@@ -167,12 +176,12 @@ impl TimeAxis {
     }
 
     /// つまみのドラッグ。 押した時点の表示開始時刻に、水平方向の移動量の累計 `delta_px` から求めた秒数を足す。
-    /// `delta_px × M ÷ (W − T)` を求めるときは、先に `delta_px × M` を計算してから割る。
-    /// M が 0 以下、または W − T が 0 以下の場合は動かさない。
+    /// `delta_px × M ÷ (S − T)` を求めるときは、先に `delta_px × M` を計算してから割る。
+    /// M が 0 以下、または S − T が 0 以下の場合は動かさない。
     pub fn drag_thumb(&mut self, start_at_press: Seconds, delta_px: f64, project_len_sec: Seconds) {
         let length = self.thumb_length(project_len_sec);
         let max_start = self.max_start_sec(project_len_sec);
-        let travel = self.width_px - length;
+        let travel = self.scrollbar_px() - length;
         if max_start.0 <= 0.0 || travel <= 0.0 {
             return;
         }
@@ -404,95 +413,190 @@ mod tests {
         assert_eq!(vp.pixels_per_second, 100.0);
     }
 
+    // ---- スクロールバー (B7・B8)。 f003 の U13・U17 を S で計算し直した値 ----
+    //
+    // 以下は表示幅 W = 1100 px、拡大率 100 (V = 11 秒)、S = 1100 − 72 = 1028 px の場合の手計算。
+    //   プロジェクトの長さ L = 22 秒: M = 22 − 11 = 11、T = 1028 × 11 ÷ 22 = 514、S − T = 514
+    //   プロジェクトの長さ L = 44 秒: M = 33、T = 1028 × 11 ÷ 44 = 257、S − T = 771
+
+    #[test]
+    fn b8_scrollbar_px_is_width_minus_72_and_never_negative() {
+        for (width, expected) in [
+            (1100.0, 1028.0),
+            (1000.0, 928.0),
+            (73.0, 1.0),
+            (72.0, 0.0),
+            (50.0, 0.0),
+            (0.0, 0.0),
+        ] {
+            assert_eq!(
+                viewport(0.0, 100.0, width).scrollbar_px(),
+                expected,
+                "width {width}"
+            );
+        }
+    }
+
     #[test]
     fn u17_a_thumb_length() {
-        let vp = viewport(0.0, 100.0, 1000.0);
+        let vp = viewport(0.0, 100.0, 1100.0);
+        // L = 22: 1028 × 11 ÷ 22 = 514。 L = 44: 1028 × 11 ÷ 44 = 257
+        for (len, expected) in [(22.0, 514.0), (44.0, 257.0)] {
+            assert_eq!(vp.thumb(Seconds(len)).1, expected, "len {len}");
+        }
+    }
+
+    #[test]
+    fn b8_thumb_length_is_clamped_between_16_and_s() {
+        let vp = viewport(0.0, 100.0, 1100.0);
+        // 下限 16: 1028 × 11 ÷ L = 16 となる L は 706.75。
+        //   L = 704 は 11308 ÷ 704 = 16.0625 (下限の内側)、L = 706.75 はちょうど 16、
+        //   L = 707 は 15.994... (16 に切り上げ)、L = 2000 は 5.654 (16 に切り上げ)
         for (len, expected) in [
-            (20.0, 500.0),
-            (625.0, 16.0),
-            (700.0, 16.0),
-            (5.0, 1000.0),
-            (0.0, 1000.0),
+            (704.0, 16.0625),
+            (706.75, 16.0),
+            (707.0, 16.0),
+            (2000.0, 16.0),
+        ] {
+            assert_eq!(vp.thumb(Seconds(len)).1, expected, "len {len}");
+        }
+        // 上限 S = 1028: L = 11 (V と同じ) は 1028 × 11 ÷ 11 = 1028 でちょうど S。
+        //   L = 5 は 2261.6 (S に切り詰め)、L = 10.9 は 1037.5... (S に切り詰め)。 L = 0 以下は S
+        for (len, expected) in [
+            (11.0, 1028.0),
+            (5.0, 1028.0),
+            (10.9, 1028.0),
+            (0.0, 1028.0),
+            (-1.0, 1028.0),
         ] {
             assert_eq!(vp.thumb(Seconds(len)).1, expected, "len {len}");
         }
     }
 
     #[test]
+    fn b7_zero_length_project_thumb_is_s() {
+        assert_eq!(
+            viewport(0.0, 100.0, 1100.0).thumb(Seconds(0.0)),
+            (0.0, 1028.0)
+        );
+        // 表示幅が 72 px 以下なら S = 0 で、つまみの長さも 0
+        assert_eq!(viewport(0.0, 100.0, 72.0).thumb(Seconds(0.0)), (0.0, 0.0));
+    }
+
+    #[test]
+    fn b8_thumb_right_edge_reaches_s_at_the_upper_limit() {
+        // 表示開始時刻が上限 M のとき、つまみの左端 + 長さ = S = 1028
+        //   L = 22 (M = 11): T = 514、左端 = (1028 − 514) × 11 ÷ 11 = 514
+        //   L = 44 (M = 33): T = 257、左端 = (1028 − 257) × 33 ÷ 33 = 771
+        //   L = 800 (M = 789): T = 16 (下限)、左端 = (1028 − 16) × 789 ÷ 789 = 1012
+        for (len, upper, left, length) in [
+            (22.0, 11.0, 514.0, 514.0),
+            (44.0, 33.0, 771.0, 257.0),
+            (800.0, 789.0, 1012.0, 16.0),
+        ] {
+            let vp = viewport(upper, 100.0, 1100.0);
+            let (thumb_left, thumb_length) = vp.thumb(Seconds(len));
+            assert_eq!((thumb_left, thumb_length), (left, length), "len {len}");
+            assert_eq!(thumb_left + thumb_length, 1028.0, "len {len}");
+        }
+    }
+
+    #[test]
     fn u17_b_click_groove_moves_one_view() {
-        let mut vp = viewport(0.0, 100.0, 1000.0);
-        vp.click_groove(800.0, Seconds(20.0));
-        assert_eq!(vp.start_sec, Seconds(10.0));
-        vp.click_groove(100.0, Seconds(20.0));
+        // L = 22: つまみは 0..514、1 画面 = 11 秒
+        let mut vp = viewport(0.0, 100.0, 1100.0);
+        vp.click_groove(800.0, Seconds(22.0));
+        assert_eq!(vp.start_sec, Seconds(11.0));
+        // start = 11 (M) ではつまみは 514..1028。 その左の 100 は溝
+        vp.click_groove(100.0, Seconds(22.0));
         assert_eq!(vp.start_sec, Seconds(0.0));
     }
 
     #[test]
     fn u17_b_click_on_thumb_does_nothing() {
-        let mut vp = viewport(0.0, 100.0, 1000.0);
-        vp.click_groove(499.0, Seconds(20.0));
+        // L = 22: start = 0 でつまみは 0..514。 両端 (514 を含む) は何もしない。 515 は溝で 1 画面ぶん動く
+        let mut vp = viewport(0.0, 100.0, 1100.0);
+        vp.click_groove(513.0, Seconds(22.0));
         assert_eq!(vp.start_sec, Seconds(0.0));
-        vp.click_groove(500.0, Seconds(20.0));
+        vp.click_groove(514.0, Seconds(22.0));
         assert_eq!(vp.start_sec, Seconds(0.0));
-        vp.start_sec = Seconds(10.0);
-        vp.click_groove(500.0, Seconds(20.0));
-        assert_eq!(vp.start_sec, Seconds(10.0));
-        vp.click_groove(1000.0, Seconds(20.0));
-        assert_eq!(vp.start_sec, Seconds(10.0));
+        vp.click_groove(515.0, Seconds(22.0));
+        assert_eq!(vp.start_sec, Seconds(11.0));
+        // start = 11 (M) でつまみは 514..1028。 両端 (514 を含む、1028 を含む) は何もしない。 513 は溝
+        vp.click_groove(514.0, Seconds(22.0));
+        assert_eq!(vp.start_sec, Seconds(11.0));
+        vp.click_groove(1028.0, Seconds(22.0));
+        assert_eq!(vp.start_sec, Seconds(11.0));
+        vp.click_groove(513.0, Seconds(22.0));
+        assert_eq!(vp.start_sec, Seconds(0.0));
     }
 
     #[test]
     fn u17_c_wide_thumb_fits_in_scrollbar_and_drag_left() {
-        let mut vp = viewport(690.0, 100.0, 1000.0);
-        let (left, length) = vp.thumb(Seconds(700.0));
-        assert_eq!(left, 984.0);
-        assert_eq!(left + length, 1000.0);
+        // L = 800: M = 789、T = 16 (下限)。 上限ではつまみは 1012..1028
+        let mut vp = viewport(789.0, 100.0, 1100.0);
+        let (left, length) = vp.thumb(Seconds(800.0));
+        assert_eq!(left, 1012.0);
+        assert_eq!(left + length, 1028.0);
+        // 1012 px 左へ: 789 − 1012 × 789 ÷ 1012 = 0
         let start_at_press = vp.start_sec;
-        vp.drag_thumb(start_at_press, -984.0, Seconds(700.0));
+        vp.drag_thumb(start_at_press, -1012.0, Seconds(800.0));
         assert_eq!(vp.start_sec, Seconds(0.0));
     }
 
     #[test]
     fn u17_d_zero_upper_limit_does_not_divide_by_zero() {
-        let mut vp = viewport(0.0, 100.0, 1000.0);
-        let (left, _) = vp.thumb(Seconds(10.0));
+        // L = 11 = V: M = 0
+        let mut vp = viewport(0.0, 100.0, 1100.0);
+        let (left, _) = vp.thumb(Seconds(11.0));
         assert_eq!(left, 0.0);
-        vp.drag_thumb(Seconds(0.0), 100.0, Seconds(10.0));
+        vp.drag_thumb(Seconds(0.0), 100.0, Seconds(11.0));
         assert_eq!(vp.start_sec, Seconds(0.0));
     }
 
     #[test]
     fn u17_d_full_width_thumb_does_not_divide_by_zero() {
-        // 長さ 5 秒: つまみが表示幅いっぱい (W − T = 0)。
-        let mut vp = viewport(0.0, 100.0, 1000.0);
+        // 長さ 5 秒: つまみが S いっぱい (S − T = 0)。
+        let mut vp = viewport(0.0, 100.0, 1100.0);
         vp.drag_thumb(Seconds(0.0), 100.0, Seconds(5.0));
         assert_eq!(vp.start_sec, Seconds(0.0));
     }
 
     #[test]
     fn u17_narrow_scrollbar_does_not_divide_by_zero() {
-        // 表示幅 10 px では、つまみを 16 px に広げても W に切り詰めるため W − T = 0 (表示開始時刻の上限は 0 より大きい)。
-        let mut vp = viewport(5.0, 100.0, 10.0);
-        assert_eq!(vp.thumb(Seconds(20.0)), (0.0, 10.0));
+        // 表示幅 80 px では S = 8。 つまみを 16 px に広げても S に切り詰めるため S − T = 0
+        // (V = 0.8、L = 20 で M = 19.2 > 0)
+        let mut vp = viewport(5.0, 100.0, 80.0);
+        assert_eq!(vp.thumb(Seconds(20.0)), (0.0, 8.0));
+        vp.drag_thumb(Seconds(5.0), 100.0, Seconds(20.0));
+        assert_eq!(vp.start_sec, Seconds(5.0));
+        // 表示幅 72 px 以下では S = 0 で、つまみの長さも 0
+        let mut vp = viewport(5.0, 100.0, 72.0);
+        assert_eq!(vp.thumb(Seconds(20.0)), (0.0, 0.0));
         vp.drag_thumb(Seconds(5.0), 100.0, Seconds(20.0));
         assert_eq!(vp.start_sec, Seconds(5.0));
     }
 
     #[test]
     fn u13_thumb_drag_and_clamp() {
-        let mut vp = viewport(0.0, 100.0, 1000.0);
-        vp.drag_thumb(Seconds(0.0), 100.0, Seconds(20.0));
-        assert_eq!(vp.start_sec, Seconds(2.0));
+        // L = 22: S − T = 514、M = 11。 257 px 動かすと 257 × 11 ÷ 514 = 5.5 秒
+        let mut vp = viewport(0.0, 100.0, 1100.0);
+        vp.drag_thumb(Seconds(0.0), 257.0, Seconds(22.0));
+        assert_eq!(vp.start_sec, Seconds(5.5));
+        // 押した時点の 5.5 から 1000 px 右へは 5.5 + 21.4... = 26.9... で、上限 11 に切り詰める
         let start_at_press = vp.start_sec;
-        vp.drag_thumb(start_at_press, 1000.0, Seconds(20.0));
-        assert_eq!(vp.start_sec, Seconds(10.0));
+        vp.drag_thumb(start_at_press, 1000.0, Seconds(22.0));
+        assert_eq!(vp.start_sec, Seconds(11.0));
+        // 左へは 5.5 − 21.4... で、下限 0 に切り詰める
+        vp.drag_thumb(start_at_press, -1000.0, Seconds(22.0));
+        assert_eq!(vp.start_sec, Seconds(0.0));
     }
 
     #[test]
     fn u17_thumb_left_is_proportional() {
-        let vp = viewport(5.0, 100.0, 1000.0);
-        // T = 500、M = 10、左端 = 500 × 5 ÷ 10。
-        assert_eq!(vp.thumb(Seconds(20.0)), (250.0, 500.0));
+        let vp = viewport(5.5, 100.0, 1100.0);
+        // T = 514、M = 11、左端 = (1028 − 514) × 5.5 ÷ 11 = 257。
+        assert_eq!(vp.thumb(Seconds(22.0)), (257.0, 514.0));
     }
 
     #[test]

@@ -12,6 +12,7 @@ mod interaction;
 mod lane_axis;
 mod local_offset;
 mod messages;
+mod named_button;
 mod number_input;
 mod panels;
 mod project_menu;
@@ -23,8 +24,8 @@ mod status;
 mod theme;
 mod time_axis;
 mod timeline;
+mod toolbar;
 mod track_list;
-mod transport_panel;
 mod wheel;
 
 use eframe::egui;

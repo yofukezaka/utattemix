@@ -11,6 +11,7 @@ mod input;
 mod menu;
 mod project_flow;
 
+use menu::EditAction;
 use project_flow::{Env, Flow};
 
 use crate::audio_settings_window::AudioSettingsWindow;
@@ -23,14 +24,14 @@ use crate::local_offset::{LocalOffset, SystemLocalOffset};
 use crate::messages::{
     load_error_message, missing_lane_text, no_output_device_message, output_unusable_message,
 };
+use crate::named_button;
 use crate::panels::{self, Edge, PanelBorderTool, PanelToggle, ResizableWidth};
 use crate::status;
 use crate::theme;
-use crate::timeline::{
-    self, LaneSource, TimelineRects, TimelineState, TimelineTools, ToolbarAction,
-};
+use crate::time_axis::ZOOM_BUTTONS_WIDTH;
+use crate::timeline::{self, LaneSource, TimelineRects, TimelineState, TimelineTools, ZoomAction};
+use crate::toolbar::{self, ToolbarCommand, ToolbarState};
 use crate::track_list::{self, TrackListView};
-use crate::transport_panel;
 
 /// 停止中 (再生もジョブもない間) に、次の描画を要求する間隔。 入力がなくても、オーディオ出力のワーカーの結果
 /// (開き直しの成否、デバイスのエラー、設定の保存の失敗、デバイスの一覧の取り直し) が画面に出るようにする。
@@ -41,6 +42,11 @@ const IDLE_REPAINT_INTERVAL: Duration = Duration::from_millis(250);
 const INSPECTOR_DEFAULT_WIDTH: f32 = 280.0;
 const INSPECTOR_MIN_WIDTH: f32 = 200.0;
 const INSPECTOR_MAX_WIDTH: f32 = 480.0;
+
+/// 拡大・縮小のボタン 1 つの幅 (px)。 3 つで `time_axis::ZOOM_BUTTONS_WIDTH` (72 px) になる (1 か所で定義した値から導く)。
+const ZOOM_BUTTON_WIDTH: f32 = ZOOM_BUTTONS_WIDTH as f32 / 3.0;
+/// 拡大・縮小のボタンの記号の文字の大きさ。
+const ZOOM_BUTTON_FONT_SIZE: f32 = 11.0;
 
 /// ジョブの実行中に画面を更新する間隔の上限。
 const JOB_REPAINT_INTERVAL: Duration = Duration::from_millis(100);
@@ -56,6 +62,8 @@ pub struct Layout {
     pub ruler: Option<Rect>,
     pub lanes: Option<Rect>,
     pub scrollbar: Option<Rect>,
+    /// スクロールバーの行の右端の、拡大・縮小のボタンの領域。
+    pub zoom_buttons: Option<Rect>,
     pub inspector: Option<Rect>,
     pub inspector_handle: Option<Rect>,
     pub volume_slider: Option<SliderLayout>,
@@ -83,8 +91,6 @@ pub struct VoxApp {
     /// トラック一覧で選んでいるトラック。 UI 状態で、ドキュメントにも履歴にも入れない。
     selected_track: Option<TrackId>,
     inspector: InspectorState,
-    toolbar_toggle: PanelToggle,
-    transport_toggle: PanelToggle,
     status_toggle: PanelToggle,
     errors: ErrorWindow,
     audio_settings: AudioSettingsWindow,
@@ -131,8 +137,6 @@ impl VoxApp {
             inspector_toggle: PanelToggle::shown("インスペクター"),
             selected_track: None,
             inspector: InspectorState::default(),
-            toolbar_toggle: PanelToggle::shown("ツールバー"),
-            transport_toggle: PanelToggle::shown("トランスポート"),
             status_toggle: PanelToggle::shown("ステータス表示"),
             errors: ErrorWindow::default(),
             audio_settings: AudioSettingsWindow::default(),
@@ -247,28 +251,16 @@ impl VoxApp {
         let menu = self.menu_bar(ui);
         self.run_menu_outcome(&menu, closing, env);
 
-        let project_len = self.project_len_sec();
-
-        self.layout.toolbar = None;
-        if self.toolbar_toggle.visible {
-            let response = egui::Panel::top("toolbar").show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if ui.button("拡大").clicked() {
-                        self.timeline
-                            .apply_toolbar(ToolbarAction::ZoomIn, project_len);
-                    }
-                    if ui.button("縮小").clicked() {
-                        self.timeline
-                            .apply_toolbar(ToolbarAction::ZoomOut, project_len);
-                    }
-                    if ui.button("全体を表示").clicked() {
-                        self.timeline
-                            .apply_toolbar(ToolbarAction::FitAll, project_len);
-                    }
-                });
-            });
-            self.layout.toolbar = Some(response.response.rect);
+        // ツールバーは常に表示する。 押されたボタンは、パネルを描いた後に実行する
+        let toolbar_state = self.toolbar_state();
+        let response = egui::Panel::top("toolbar").show(ui, |ui| toolbar::show(ui, &toolbar_state));
+        self.layout.toolbar = Some(response.response.rect);
+        if let Some(command) = response.inner {
+            self.run_toolbar_command(command);
         }
+
+        // 元に戻す・やり直すでプロジェクトの長さが変わるため、ツールバーの操作の後に求める
+        let project_len = self.project_len_sec();
 
         self.layout.status = None;
         if self.status_toggle.visible {
@@ -283,12 +275,6 @@ impl VoxApp {
             }
         }
 
-        // トランスポートのパネルは、ステータス表示の上に置く (下の端のパネルは、先に置いたものが外側になる)
-        if self.transport_toggle.visible {
-            egui::Panel::bottom("transport")
-                .show(ui, |ui| transport_panel::show(ui, &mut self.session));
-        }
-
         // タイムラインの再生位置の縦線は、セッションの再生位置 (出力のフレーム番号 ÷ 出力のサンプルレート) に従う
         self.timeline.playhead = self.session.playhead_seconds();
         self.show_central(ui, project_len);
@@ -297,6 +283,35 @@ impl VoxApp {
 
         // 描画の中で始めたジョブ (読み込みなど) も数えて、次の描画の間隔を決め直す
         self.schedule_repaint(&ctx);
+    }
+
+    /// ツールバーが描くために読む、再生と履歴の状態。 再生位置は、描画のたびに読み直す。
+    fn toolbar_state(&self) -> ToolbarState {
+        ToolbarState {
+            can_undo: self.session.can_undo(),
+            can_redo: self.session.can_redo(),
+            playing: self.session.is_playing(),
+            looping: self.session.is_looping(),
+            position: toolbar::format_position(
+                self.session.playhead_frames(),
+                self.session.output_rate(),
+            ),
+        }
+    }
+
+    /// ツールバーで押されたボタンを実行する。 元に戻す・やり直すは「編集」メニューと同じ操作 (入力中の欄の確定を含む)、
+    /// 先頭へは時間ルーラーの時刻 0 のクリックと同じ操作、再生・一時停止は Space と同じ操作である。
+    fn run_toolbar_command(&mut self, command: ToolbarCommand) {
+        match command {
+            ToolbarCommand::Undo => self.run_edit_action(EditAction::Undo),
+            ToolbarCommand::Redo => self.run_edit_action(EditAction::Redo),
+            ToolbarCommand::ToStart => {
+                timeline::seek(&mut self.session, &mut self.timeline, Seconds(0.0));
+            }
+            ToolbarCommand::Stop => self.session.stop(),
+            ToolbarCommand::PlayPause => self.toggle_play_pause(),
+            ToolbarCommand::SetLoop(looping) => self.session.set_loop(looping),
+        }
     }
 
     /// トラック一覧とタイムラインの領域を決めて描く。
@@ -341,6 +356,8 @@ impl VoxApp {
                     tracks.len(),
                     project_len,
                 );
+                // 拡大・縮小のボタン。 表示の前に置き、押した結果を同じフレームの表示に反映する
+                self.show_zoom_buttons(ui, rects.zoom_buttons, project_len);
 
                 // 参照切れのソースを使うトラック (一覧の `参照切れ` と、レーンの理由の文)
                 let missing: Vec<Option<MissingKind>> = tracks
@@ -413,6 +430,7 @@ impl VoxApp {
                 self.layout.ruler = Some(rects.ruler);
                 self.layout.lanes = Some(rects.lanes);
                 self.layout.scrollbar = Some(rects.scrollbar);
+                self.layout.zoom_buttons = Some(rects.zoom_buttons);
 
                 self.layout.inspector = None;
                 self.layout.inspector_handle = None;
@@ -440,6 +458,42 @@ impl VoxApp {
                     self.inspector.commit_pending(&mut self.session);
                 }
             });
+    }
+
+    /// スクロールバーの行の右端 (`zoom_rect`) に、左から縮小・全体を表示・拡大のボタンを 24 px ずつ置く。
+    /// 名前の文字は描かず、記号の文字だけを描く (名前は読み上げとツールチップで出す)。
+    fn show_zoom_buttons(&mut self, ui: &mut egui::Ui, zoom_rect: Rect, project_len: Seconds) {
+        const BUTTONS: [(&str, &str, ZoomAction); 3] = [
+            ("−", "縮小", ZoomAction::ZoomOut),
+            ("全体", "全体を表示", ZoomAction::FitAll),
+            ("＋", "拡大", ZoomAction::ZoomIn),
+        ];
+        for (index, (symbol, name, action)) in BUTTONS.into_iter().enumerate() {
+            let slot = Rect::from_min_size(
+                Pos2::new(
+                    zoom_rect.left() + ZOOM_BUTTON_WIDTH * index as f32,
+                    zoom_rect.top(),
+                ),
+                egui::vec2(ZOOM_BUTTON_WIDTH, zoom_rect.height()),
+            )
+            .intersect(zoom_rect);
+            if !slot.is_positive() {
+                continue;
+            }
+            let response =
+                named_button::show(ui, slot, name, true, false, |painter, rect, color, _| {
+                    painter.text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        symbol,
+                        egui::FontId::proportional(ZOOM_BUTTON_FONT_SIZE),
+                        color,
+                    );
+                });
+            if response.clicked() {
+                self.timeline.apply_zoom(action, project_len);
+            }
+        }
     }
 
     /// 入力中の欄があれば、フォーカスを得たときに選んでいたトラックに確定する。
