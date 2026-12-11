@@ -7,6 +7,7 @@ use vox_core::{Track, TrackId, TrackRole};
 
 use crate::lane_axis::{LANE_HEIGHT, LaneAxis};
 use crate::panels::HANDLE_WIDTH;
+use crate::theme;
 use crate::time_axis::RULER_HEIGHT;
 
 /// 役割の表示名 (メニューの項目と一覧の行で同じ文言を使う)。
@@ -25,11 +26,11 @@ pub fn role_label(role: TrackRole) -> &'static str {
         .map_or("", |(label, _)| label)
 }
 
-const BACKGROUND: Color32 = Color32::from_gray(28);
-const HEADER_BACKGROUND: Color32 = Color32::from_gray(38);
-const ROW_SEPARATOR: Color32 = Color32::from_gray(50);
+const BACKGROUND: Color32 = theme::PANEL_BACKGROUND;
+const HEADER_BACKGROUND: Color32 = theme::PANEL_BACKGROUND;
+const ROW_SEPARATOR: Color32 = theme::BORDER;
 /// 選んでいるトラックの行の背景。
-const SELECTED_BACKGROUND: Color32 = Color32::from_rgb(40, 62, 92);
+const SELECTED_BACKGROUND: Color32 = theme::SELECTED_ROW;
 const ROW_PADDING: f32 = 8.0;
 /// `参照切れ` の文字の色。
 const MISSING_COLOR: Color32 = Color32::from_rgb(230, 120, 100);

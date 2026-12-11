@@ -34,6 +34,7 @@ mod inspector;
 mod lane;
 mod logging;
 mod project;
+mod theme;
 mod time_types;
 
 /// 待ちの上限。 止まったテストを失敗させるためだけに使う。
@@ -348,6 +349,22 @@ impl Fixture {
         prepare_session: impl FnOnce(&mut Session, &TempDir),
         customize_app: impl FnOnce(VoxApp) -> VoxApp,
     ) -> Fixture {
+        Self::with_parts_and_theme(label, setup, prepare_session, customize_app, None)
+    }
+
+    /// システムのテーマ (OS の明暗の設定) を `theme` にして起動する。
+    fn with_system_theme(label: &str, theme: egui::Theme) -> Fixture {
+        Self::with_parts_and_theme(label, |_, _| {}, |_, _| {}, |app| app, Some(theme))
+    }
+
+    /// `with_parts` に加え、`system_theme` があればその egui のテーマで harness を起動する。
+    fn with_parts_and_theme(
+        label: &str,
+        setup: impl FnOnce(&mut SessionConfig, &TempDir),
+        prepare_session: impl FnOnce(&mut Session, &TempDir),
+        customize_app: impl FnOnce(VoxApp) -> VoxApp,
+        system_theme: Option<egui::Theme>,
+    ) -> Fixture {
         let tmp = TempDir::new(label);
         // 偽のデバイスと一時フォルダの設定で動かす (実デバイスと利用者の設定には触れない)
         let mut config = SessionConfig {
@@ -373,6 +390,9 @@ impl Fixture {
             });
         if !has_font {
             builder = builder.allow_missing_glyphs();
+        }
+        if let Some(theme) = system_theme {
+            builder = builder.with_theme(theme);
         }
         let mut harness = builder.build_ui_state(|ui, app: &mut VoxApp| app.show(ui, None), app);
         harness.run();

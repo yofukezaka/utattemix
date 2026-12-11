@@ -25,6 +25,7 @@ use crate::messages::{
 };
 use crate::panels::{self, Edge, PanelBorderTool, PanelToggle, ResizableWidth};
 use crate::status;
+use crate::theme;
 use crate::timeline::{
     self, LaneSource, TimelineRects, TimelineState, TimelineTools, ToolbarAction,
 };
@@ -93,6 +94,8 @@ pub struct VoxApp {
     flow: Flow,
     /// 復旧の提案の日時を書式にする、ローカル時刻の時差の取得元 (提案を出す時点の時差を得る)。
     local_offset: Arc<dyn LocalOffset>,
+    /// ダーク基調の配色を egui に設定したか。 最初の `logic_pass` で 1 回だけ設定する。
+    theme_applied: bool,
 }
 
 impl VoxApp {
@@ -134,6 +137,7 @@ impl VoxApp {
             timeline_tools: TimelineTools::new(),
             flow: Flow::default(),
             local_offset: Arc::new(SystemLocalOffset),
+            theme_applied: false,
         }
     }
 
@@ -148,6 +152,10 @@ impl VoxApp {
     /// ウィンドウが最小化・非表示のときは `App::ui` が呼ばれず、これだけが呼ばれる。 自動保存の判定と終了の処理は
     /// ここで行い、描画に頼らない。
     pub fn logic_pass(&mut self, ctx: &egui::Context, frame: Option<&eframe::Frame>) {
+        if !self.theme_applied {
+            theme::apply(ctx);
+            self.theme_applied = true;
+        }
         // ウィンドウを閉じる要求: 未保存の変更があれば確認し、保存の最中なら終わるのを待つ。 そのまま閉じてよいときは、
         // 実行中のジョブをキャンセルして終わるのを待ち、自動保存の書き込みが終わるまで待ってから閉じる操作を通す
         let passing = self.handle_close_request(ctx);
@@ -292,7 +300,7 @@ impl VoxApp {
         let track_list_visible = self.track_list_toggle.visible;
         let inspector_visible = self.inspector_toggle.visible;
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE)
+            .frame(egui::Frame::NONE.fill(theme::WINDOW_BACKGROUND))
             .show(ui, |ui| {
                 let rect = ui.max_rect();
                 let list_width = if track_list_visible {

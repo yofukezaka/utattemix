@@ -20,6 +20,7 @@ mod ruler;
 mod shortcut_table;
 mod startup;
 mod status;
+mod theme;
 mod time_axis;
 mod timeline;
 mod track_list;
