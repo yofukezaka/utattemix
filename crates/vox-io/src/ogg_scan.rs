@@ -123,10 +123,8 @@ impl From<SinkError> for ScanError {
     }
 }
 
-/// 入力の先頭 (位置 0) から Ogg のページを走査し、壊れているかを判定する。
-///
-/// 読み位置は戻さない (呼び出し側が戻す)。 `Interrupted` は読み直し、
-/// それ以外の読み取りのエラーは `Err` で返す。 キャンセルを確かめない (常に続ける)。
+/// `scan_ogg_pages_checked` を、キャンセルを確かめない (常に続ける) `check` で呼ぶ。
+/// 読み取りのエラーは `io::Error` で返す。
 /// 走査の単体テストだけが使う (デコーダーは `scan_ogg_pages_checked` を使う)。
 #[cfg(test)]
 pub(crate) fn scan_ogg_pages(src: &mut dyn ReadSeek) -> io::Result<OggVerdict> {
@@ -137,9 +135,13 @@ pub(crate) fn scan_ogg_pages(src: &mut dyn ReadSeek) -> io::Result<OggVerdict> {
     }
 }
 
-/// `scan_ogg_pages` に、元ファイルを読むひとまとまりの操作の直前ごとに `check` を呼ぶ確かめを足したもの。
+/// 入力の先頭 (位置 0) から Ogg のページを走査し、壊れているかを判定する。
 ///
-/// `check` が `Err` を返したら、それ以上読まずに `ScanError::Sink` で返す。
+/// 読み位置は戻さない (呼び出し側が戻す)。 `Interrupted` は読み直し、
+/// それ以外の読み取りのエラーは `ScanError::Io` で返す。
+///
+/// `check` は、元ファイルを読むひとまとまりの操作の直前ごとに呼ぶ。 `check` が `Err` を返したら、
+/// それ以上読まずに `ScanError::Sink` で返す。
 pub(crate) fn scan_ogg_pages_checked(
     src: &mut dyn ReadSeek,
     check: &mut dyn FnMut() -> Result<(), SinkError>,
