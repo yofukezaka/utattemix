@@ -3,6 +3,12 @@
 //!
 //! 期待値は literal。 ログのフォルダは一時フォルダで、`%LOCALAPPDATA%` には書かない。 全体の購読者は設定せず、テストの
 //! スレッドだけの購読者 (`tracing::dispatcher::set_default`) を使う。
+//! 購読者を設定する前に `keep_interest_dispatch` を呼び、購読者のない Dispatch を生かし続ける。
+//! 購読者のない別のスレッドが先に出力箇所を通ったときに、callsite の interest が never にキャッシュされて
+//! 行を取りこぼさないためである (f026)。
+
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use vox_core::SystemClock;
 use vox_core::logging::Logging;
@@ -36,6 +42,61 @@ fn sorted_texts(fixture: &Fixture) -> Vec<String> {
     texts
 }
 
+// ---- f026: 購読者のない別のスレッドが先に通った出力箇所 ----
+
+static KEEP_INTEREST_DISPATCH: OnceLock<tracing::Dispatch> = OnceLock::new();
+static KEEP_INTEREST_CREATED: AtomicUsize = AtomicUsize::new(0);
+
+/// 購読者のない `Dispatch` を 1 つ作り、捨てずに持ち続ける。 ログを読むテストは、スレッドだけの購読者を設定する
+/// 前に呼ぶ。 生きている `Dispatch` が常に 2 つ以上になり、tracing-core の callsite の interest は全 `Dispatch`
+/// を合わせて決まる (never と always の `and` は sometimes)。 購読者のない別のスレッドが先に出力箇所を通っても、
+/// interest が never にキャッシュされず、行を取りこぼさない (f026)。
+fn keep_interest_dispatch() -> &'static tracing::Dispatch {
+    KEEP_INTEREST_DISPATCH.get_or_init(|| {
+        KEEP_INTEREST_CREATED.fetch_add(1, Ordering::SeqCst);
+        tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new())
+    })
+}
+
+/// `keep_interest_dispatch` が `Dispatch` を作った回数 (テスト用)。
+fn keep_interest_created() -> usize {
+    KEEP_INTEREST_CREATED.load(Ordering::SeqCst)
+}
+
+fn interest_probe(n: u32) {
+    tracing::info!(n, "f026 interest probe app");
+}
+
+#[test]
+fn f026_a_line_first_passed_by_a_thread_without_a_subscriber_is_still_read_in_the_app() {
+    let dir = TempDir::new("log-f026");
+    let logging = start_in(dir.path(), 4242);
+    keep_interest_dispatch();
+    let guard = tracing::dispatcher::set_default(&logging.dispatch());
+
+    // 購読者のない別のスレッドが、出力箇所を先に通って終わる
+    std::thread::spawn(|| interest_probe(0)).join().unwrap();
+    for n in 1..=3 {
+        interest_probe(n);
+    }
+    let text = written(&logging, dir.path());
+    drop(guard);
+
+    let lines = lines_with(&text, "f026 interest probe app");
+    assert_eq!(lines.len(), 3, "{text}");
+    assert!(lines[0].contains("n=1"), "{}", lines[0]);
+    assert!(lines[2].contains("n=3"), "{}", lines[2]);
+}
+
+#[test]
+fn f026_keep_interest_dispatch_creates_one_dispatch_in_the_app() {
+    let first = keep_interest_dispatch();
+    let second = keep_interest_dispatch();
+
+    assert!(std::ptr::eq(first, second));
+    assert_eq!(keep_interest_created(), 1);
+}
+
 #[test]
 fn e1_started_and_exited_lines_carry_the_version_and_pid() {
     let dir = TempDir::new("log-e1");
@@ -43,6 +104,7 @@ fn e1_started_and_exited_lines_carry_the_version_and_pid() {
     let log_dir = dir.path().join("logs");
     assert!(!log_dir.exists());
     let logging = start_in(&log_dir, 4242);
+    keep_interest_dispatch();
     let _guard = tracing::dispatcher::set_default(&logging.dispatch());
 
     startup::log_started(4242);
@@ -72,6 +134,7 @@ fn e1_started_and_exited_lines_carry_the_version_and_pid() {
 fn e6_a_message_in_the_error_window_is_logged_once() {
     let dir = TempDir::new("log-e6");
     let logging = start_in(dir.path(), 4242);
+    keep_interest_dispatch();
     let _guard = tracing::dispatcher::set_default(&logging.dispatch());
 
     let mut fixture = Fixture::new("log-e6-app");
@@ -104,6 +167,7 @@ fn l9_the_app_runs_when_the_log_folder_cannot_be_created() {
     let blocked_parent = TempDir::new("log-l9");
     let blocked = blocked_parent.write("blocked", b"not a folder");
     let logging = start_in(&blocked, 4242);
+    keep_interest_dispatch();
     let _guard = tracing::dispatcher::set_default(&logging.dispatch());
 
     let mut fixture = Fixture::new("log-l9-app");
@@ -138,6 +202,7 @@ fn l9_the_screen_is_the_same_when_the_log_folder_can_be_created() {
     let parent = TempDir::new("log-l9-ok");
     let log_dir = parent.path().join("logs");
     let logging = start_in(&log_dir, 4242);
+    keep_interest_dispatch();
     let _guard = tracing::dispatcher::set_default(&logging.dispatch());
 
     let mut fixture = Fixture::new("log-l9-ok-app");
@@ -157,6 +222,7 @@ fn l9_the_screen_is_the_same_when_the_log_folder_can_be_created() {
 fn l6_one_session_writes_the_core_events_into_the_same_file() {
     let dir = TempDir::new("log-l6");
     let logging = start_in(dir.path(), 4242);
+    keep_interest_dispatch();
     let _guard = tracing::dispatcher::set_default(&logging.dispatch());
 
     let mut fixture = Fixture::new("log-l6-app");
