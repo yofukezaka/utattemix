@@ -305,9 +305,19 @@ struct FaultyFs {
     fail_open_read: Option<&'static str>,
     /// この名前のファイルの書き出し (`sync_all`) が失敗する。
     fail_sync_all: Option<&'static str>,
+    /// このパスのファイルを新しく作ると失敗する (名前の末尾などで合わせる)。
+    fail_create_new_if: Option<PathPredicate>,
+    /// このパスのファイルの削除が常に失敗する。
+    fail_remove_if: Option<PathPredicate>,
+    /// フォルダの削除 (`remove_dir`) が常に失敗する。
+    fail_remove_dir: bool,
     /// 書き出しとリネームの記録 (呼ばれた順の (操作名, ファイル名)。 リネームは元のファイル名)。
+    /// フォルダの削除 (`remove_dir`) も、フォルダの名前で記録する。
     log: Mutex<Vec<(&'static str, String)>>,
 }
+
+/// パスで操作の失敗を決める条件。
+type PathPredicate = Box<dyn Fn(&Path) -> bool + Send + Sync>;
 
 fn injected(kind: io::ErrorKind) -> io::Error {
     io::Error::new(kind, "injected failure")
@@ -353,6 +363,20 @@ impl FaultyFs {
         }
     }
 
+    fn create_new_if(failing: impl Fn(&Path) -> bool + Send + Sync + 'static) -> FaultyFs {
+        FaultyFs {
+            fail_create_new_if: Some(Box::new(failing)),
+            ..FaultyFs::default()
+        }
+    }
+
+    fn remove_file_if(failing: impl Fn(&Path) -> bool + Send + Sync + 'static) -> FaultyFs {
+        FaultyFs {
+            fail_remove_if: Some(Box::new(failing)),
+            ..FaultyFs::default()
+        }
+    }
+
     fn record(&self, op: &'static str, path: &Path) {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         self.log.lock().unwrap().push((op, name));
@@ -369,6 +393,13 @@ impl FileOps for FaultyFs {
         if self
             .fail_create_new
             .is_some_and(|name| is_named(path, name))
+        {
+            return Err(injected(io::ErrorKind::Other));
+        }
+        if self
+            .fail_create_new_if
+            .as_ref()
+            .is_some_and(|failing| failing(path))
         {
             return Err(injected(io::ErrorKind::Other));
         }
@@ -394,7 +425,22 @@ impl FileOps for FaultyFs {
         RealFileOps.rename(from, to)
     }
 
+    fn remove_dir(&self, path: &Path) -> io::Result<()> {
+        self.record("remove_dir", path);
+        if self.fail_remove_dir {
+            return Err(injected(io::ErrorKind::PermissionDenied));
+        }
+        RealFileOps.remove_dir(path)
+    }
+
     fn remove_file(&self, path: &Path) -> io::Result<()> {
+        if self
+            .fail_remove_if
+            .as_ref()
+            .is_some_and(|failing| failing(path))
+        {
+            return Err(injected(io::ErrorKind::PermissionDenied));
+        }
         if let Some((name, remaining)) = &self.fail_remove
             && is_named(path, name)
         {
@@ -4392,4 +4438,773 @@ fn the_v1_to_v2_migrations_add_analysis_and_phrases() {
     // 形が違うものはそのまま通す (読む側が不正として扱う)
     assert_eq!(migrate_project_v1_to_v2(json!(7)), json!(7));
     assert_eq!(migrate_history_v1_to_v2(json!([1])), json!([1]));
+}
+
+// ---- f030: 解析結果のファイル (A3〜A7、A9 のファイルの段) ----
+// 期待値は feature doc (f030) の `### ファイルの形式`・`### 保存`・`### 開く・復旧` から手で書いた literal。
+// ファイルの名前は、literal のバイト列の blake3 (blake3 クレート) で求める。
+
+mod f030 {
+    use super::*;
+    use crate::project::{AnalysisLoad, read_project_analysis, write_project_with_analysis};
+    use vox_model::{AnalysisFrames, FrameClass};
+
+    /// 解析結果の違い (サンプルレートと、1 つ目のフレームの F0)。
+    type Spec = (u32, f64);
+
+    /// 版 0 が参照する解析結果 F。
+    const F: Spec = (48000, 6900.0);
+    /// 版 1 が参照する解析結果 G。
+    const G: Spec = (48000, 7000.0);
+
+    /// 2 フレームのファイルの全バイトを、feature doc の表の順に literal の値から組み立てる。
+    fn bytes_of(spec: Spec) -> Vec<u8> {
+        let (sample_rate, center) = spec;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"VOXANLS1");
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&sample_rate.to_le_bytes());
+        bytes.extend_from_slice(&480u32.to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&2u64.to_le_bytes());
+        for f0 in [center, f64::NAN] {
+            bytes.extend_from_slice(&f0.to_le_bytes());
+        }
+        for drift in [1.5, f64::NAN] {
+            bytes.extend_from_slice(&drift.to_le_bytes());
+        }
+        for probability in [0.9f32, 0.1] {
+            bytes.extend_from_slice(&probability.to_le_bytes());
+        }
+        for loudness in [-20.0f32, -30.0] {
+            bytes.extend_from_slice(&loudness.to_le_bytes());
+        }
+        bytes.extend_from_slice(&[2u8, 1]);
+        bytes
+    }
+
+    /// `bytes_of(spec)` と同じ値の `AnalysisFrames`。
+    fn frames_of(spec: Spec) -> Arc<AnalysisFrames> {
+        let (sample_rate, center) = spec;
+        let frames = AnalysisFrames::new(
+            sample_rate,
+            480,
+            1,
+            vec![Some(Cents(center)), None],
+            vec![Some(Cents(1.5)), None],
+            vec![0.9, 0.1],
+            vec![-20.0, -30.0],
+            vec![FrameClass::Voiced, FrameClass::Unvoiced],
+        );
+        assert!(frames.is_some(), "正しい列");
+        Arc::new(frames.unwrap())
+    }
+
+    fn hash_of(spec: Spec) -> AnalysisHash {
+        AnalysisHash(*blake3::hash(&bytes_of(spec)).as_bytes())
+    }
+
+    fn hex_of(spec: Spec) -> String {
+        blake3::hash(&bytes_of(spec)).to_hex().to_string()
+    }
+
+    /// 解析結果のファイルの名前 (`<64 桁の小文字の 16 進>.bin`)。
+    fn name_of(spec: Spec) -> String {
+        format!("{}.bin", hex_of(spec))
+    }
+
+    fn leaked(text: String) -> &'static str {
+        Box::leak(text.into_boxed_str())
+    }
+
+    /// 保存する内容。 版 i のトラックが `specs[i]` の解析結果を参照し、現在の版は最後。
+    struct Built {
+        data: ProjectData,
+        history: HistoryData,
+        analysis: Vec<Arc<AnalysisFrames>>,
+    }
+
+    fn build(specs: &[Spec]) -> Built {
+        let versions: Vec<Document> = specs
+            .iter()
+            .map(|spec| {
+                doc_with_analysis(Some(VocalAnalysis {
+                    frames: hash_of(*spec),
+                    ..two_phrase_analysis()
+                }))
+            })
+            .collect();
+        let current = versions.len() - 1;
+        Built {
+            data: project_with(versions[current].clone()),
+            history: HistoryData { versions, current },
+            analysis: specs.iter().map(|spec| frames_of(*spec)).collect(),
+        }
+    }
+
+    fn save(dir: &Path, built: &Built, fs: &dyn FileOps) -> Result<(), SaveError> {
+        write_project_with_analysis(dir, &built.data, &built.history, &built.analysis, fs, 2)
+    }
+
+    fn analysis_dir(dir: &Path) -> PathBuf {
+        dir.join("analysis")
+    }
+
+    fn analysis_names(dir: &Path) -> Vec<String> {
+        file_names(&analysis_dir(dir))
+    }
+
+    fn sorted(mut names: Vec<String>) -> Vec<String> {
+        names.sort();
+        names
+    }
+
+    /// F と G を保存した一時フォルダ。
+    fn saved_f_g(label: &str) -> (TempDir, PathBuf) {
+        let tmp = TempDir::new(label);
+        let dir = tmp.path().join("song.voxproj");
+        assert_eq!(save(&dir, &build(&[F, G]), &RealFileOps), Ok(()));
+        (tmp, dir)
+    }
+
+    fn open_with_analysis(dir: &Path, fs: &dyn FileOps) -> (OpenedProject, AnalysisLoad) {
+        let mut opened = open_ok(dir);
+        let load = read_project_analysis(dir, &mut opened, fs);
+        (opened, load)
+    }
+
+    fn first_track_analysis(opened: &OpenedProject) -> Option<AnalysisHash> {
+        opened.project.document.tracks()[0]
+            .analysis
+            .as_ref()
+            .map(|analysis| analysis.frames)
+    }
+
+    fn entry(spec: Spec) -> (AnalysisHash, AnalysisFrames) {
+        (hash_of(spec), (*frames_of(spec)).clone())
+    }
+
+    // ---- A3: 保存が書くファイル ----
+
+    #[test]
+    fn a3_save_writes_one_file_per_referenced_analysis_named_by_its_blake3() {
+        let (_tmp, dir) = saved_f_g("f030-a3");
+        assert_eq!(
+            file_names(&dir),
+            vec!["analysis", "history.bin", "project.json"]
+        );
+        assert_eq!(
+            analysis_names(&dir),
+            sorted(vec![name_of(F), name_of(G)]),
+            "名前は blake3 の 64 桁の小文字の 16 進 + .bin"
+        );
+        assert_eq!(name_of(F).len(), 64 + ".bin".len());
+        assert_eq!(
+            read_bytes(&analysis_dir(&dir).join(name_of(F))),
+            bytes_of(F)
+        );
+        assert_eq!(
+            read_bytes(&analysis_dir(&dir).join(name_of(G))),
+            bytes_of(G)
+        );
+    }
+
+    #[test]
+    fn a3_the_saved_project_reads_back_with_the_original_values() {
+        let (_tmp, dir) = saved_f_g("f030-a3-read");
+        let (opened, load) = open_with_analysis(&dir, &RealFileOps);
+        assert!(opened.history.is_some(), "編集履歴はそのまま");
+        assert_eq!(first_track_analysis(&opened), Some(hash_of(G)));
+        assert_eq!(load.frames, vec![entry(F), entry(G)], "版の順");
+    }
+
+    #[test]
+    fn a3_write_project_without_analysis_is_the_same_as_an_empty_slice() {
+        let tmp = TempDir::new("f030-a3-delegate");
+        let (first, second) = (tmp.path().join("a"), tmp.path().join("b"));
+        let built = build(&[F, G]);
+        assert_eq!(
+            write_project(&first, &built.data, &built.history, &RealFileOps, 2),
+            Ok(())
+        );
+        assert_eq!(
+            write_project_with_analysis(&second, &built.data, &built.history, &[], &RealFileOps, 2),
+            Ok(())
+        );
+        for name in ["project.json", "history.bin"] {
+            assert_eq!(
+                read_bytes(&first.join(name)),
+                read_bytes(&second.join(name))
+            );
+        }
+        assert_eq!(file_names(&first), vec!["history.bin", "project.json"]);
+    }
+
+    // ---- A4: 同じ名前のファイルは書かない ----
+
+    #[test]
+    fn a4_a_second_save_does_not_rewrite_the_existing_files() {
+        let (_tmp, dir) = saved_f_g("f030-a4");
+        let stamp = |spec: Spec| {
+            let path = analysis_dir(&dir).join(name_of(spec));
+            (
+                std::fs::metadata(&path).unwrap().modified().unwrap(),
+                read_bytes(&path),
+            )
+        };
+        let before = (stamp(F), stamp(G));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let fs = FaultyFs::default();
+        assert_eq!(save(&dir, &build(&[F, G]), &fs), Ok(()));
+        assert_eq!((stamp(F), stamp(G)), before, "更新時刻もバイト列も同じ");
+        let renamed: Vec<String> = fs.log().into_iter().map(|(_, name)| name).collect();
+        assert!(
+            !renamed.iter().any(|name| name.ends_with(".bin.tmp")
+                && name != "history.bin.tmp"
+                && name != "project.json.tmp"),
+            "解析結果の .tmp を書いていない: {renamed:?}"
+        );
+        assert_eq!(analysis_names(&dir), sorted(vec![name_of(F), name_of(G)]));
+    }
+
+    #[test]
+    fn a4_saving_to_another_folder_writes_both_files() {
+        let (tmp, _dir) = saved_f_g("f030-a4-other");
+        let other = tmp.path().join("copy.voxproj");
+        assert_eq!(save(&other, &build(&[F, G]), &RealFileOps), Ok(()));
+        assert_eq!(analysis_names(&other), sorted(vec![name_of(F), name_of(G)]));
+        assert_eq!(
+            read_bytes(&analysis_dir(&other).join(name_of(G))),
+            bytes_of(G)
+        );
+    }
+
+    #[test]
+    fn a4_a_save_writes_only_the_missing_file() {
+        let (_tmp, dir) = saved_f_g("f030-a4-missing");
+        std::fs::remove_file(analysis_dir(&dir).join(name_of(F))).unwrap();
+        let g_before = std::fs::metadata(analysis_dir(&dir).join(name_of(G)))
+            .unwrap()
+            .modified()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(save(&dir, &build(&[F, G]), &RealFileOps), Ok(()));
+        assert_eq!(
+            read_bytes(&analysis_dir(&dir).join(name_of(F))),
+            bytes_of(F)
+        );
+        let g_after = std::fs::metadata(analysis_dir(&dir).join(name_of(G)))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(g_before, g_after);
+    }
+
+    // ---- A5: 保存の途中の失敗 ----
+
+    /// 解析結果のフォルダの中の、`.bin.tmp` で終わるファイルか。
+    fn is_analysis_tmp(path: &Path) -> bool {
+        path.parent()
+            .is_some_and(|parent| is_named(parent, "analysis"))
+            && path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().ends_with(".bin.tmp"))
+    }
+
+    /// 保存の途中の失敗の差し込み。 (見出し、失敗させるファイル操作、保存済みの `history.bin` が要るか)。
+    fn faults() -> Vec<(&'static str, FaultyFs, bool)> {
+        let g_tmp = format!("{}.tmp", name_of(G));
+        let g_tmp_for_create = g_tmp.clone();
+        vec![
+            (
+                "解析結果の .bin.tmp の作成",
+                FaultyFs::create_new_if(is_analysis_tmp),
+                false,
+            ),
+            (
+                "2 つ目の解析結果 (G) の .bin.tmp の作成",
+                FaultyFs::create_new_if(move |path| is_named(path, &g_tmp_for_create)),
+                false,
+            ),
+            (
+                "2 つ目の解析結果 (G) の .bin.tmp の書き出し",
+                FaultyFs::sync_all_of(leaked(g_tmp.clone())),
+                false,
+            ),
+            (
+                "2 つ目の解析結果 (G) のリネーム",
+                FaultyFs::rename_from(leaked(g_tmp)),
+                false,
+            ),
+            (
+                "project.json.tmp の作成",
+                FaultyFs::create_new_of("project.json.tmp"),
+                false,
+            ),
+            (
+                "history.bin.tmp のリネーム",
+                FaultyFs::rename_from("history.bin.tmp"),
+                false,
+            ),
+            (
+                "project.json.tmp のリネーム",
+                FaultyFs::rename_from("project.json.tmp"),
+                false,
+            ),
+            (
+                "history.bin の .bak への退避",
+                FaultyFs::rename_from("history.bin"),
+                true,
+            ),
+            (
+                "project.json の .bak への退避",
+                FaultyFs::rename_from("project.json"),
+                true,
+            ),
+        ]
+    }
+
+    #[test]
+    fn a5_a_failed_first_save_leaves_nothing_and_the_next_save_succeeds() {
+        for (label, fs, needs_previous) in faults() {
+            if needs_previous {
+                continue;
+            }
+            let tmp = TempDir::new("f030-a5-first");
+            let dir = tmp.path().join("song.voxproj");
+            let built = build(&[F, G]);
+            assert_eq!(
+                save(&dir, &built, &fs),
+                Err(SaveError::WriteFailed),
+                "{label}"
+            );
+            assert_eq!(
+                file_names(&dir),
+                Vec::<String>::new(),
+                "{label}: project.json・history.bin・analysis\\ のどれもない"
+            );
+            let removed: Vec<_> = fs
+                .log()
+                .into_iter()
+                .filter(|(op, _)| *op == "remove_dir")
+                .collect();
+            assert_eq!(
+                removed,
+                vec![("remove_dir", "analysis".to_string())],
+                "{label}: 作った analysis\\ を消す"
+            );
+            // 失敗を差し込まない次の保存は、保存先の確認で拒まれずに成功する
+            assert_eq!(
+                save(&dir, &built, &RealFileOps),
+                Ok(()),
+                "{label}: 次の保存"
+            );
+            assert_eq!(analysis_names(&dir), sorted(vec![name_of(F), name_of(G)]));
+        }
+    }
+
+    #[test]
+    fn a5_a_failed_save_keeps_the_previous_save_and_its_analysis_files() {
+        for (label, fs, _) in faults() {
+            let tmp = TempDir::new("f030-a5-previous");
+            let dir = tmp.path().join("song.voxproj");
+            assert_eq!(save(&dir, &build(&[F]), &RealFileOps), Ok(()));
+            let project_before = read_bytes(&dir.join("project.json"));
+            let history_before = read_bytes(&dir.join("history.bin"));
+
+            assert_eq!(
+                save(&dir, &build(&[F, G]), &fs),
+                Err(SaveError::WriteFailed),
+                "{label}"
+            );
+            assert_eq!(
+                read_bytes(&dir.join("project.json")),
+                project_before,
+                "{label}"
+            );
+            assert_eq!(
+                read_bytes(&dir.join("history.bin")),
+                history_before,
+                "{label}"
+            );
+            assert_eq!(
+                file_names(&dir),
+                vec!["analysis", "history.bin", "project.json"],
+                "{label}: .tmp も .bak も残らない"
+            );
+            assert_eq!(
+                analysis_names(&dir),
+                vec![name_of(F)],
+                "{label}: 前と同じファイルだけ"
+            );
+            assert!(
+                !fs.log().iter().any(|(op, _)| *op == "remove_dir"),
+                "{label}: 前からある analysis\\ は消さない"
+            );
+        }
+    }
+
+    #[test]
+    fn a5_a_failed_save_after_a_save_without_analysis_removes_the_new_folder_and_files() {
+        for (label, fs, _) in faults() {
+            let tmp = TempDir::new("f030-a5-plain");
+            let dir = tmp.path().join("song.voxproj");
+            let plain = ProjectData {
+                sources: vec![source_aa()],
+                document: doc(0.0),
+                view: ViewSettings::default(),
+            };
+            assert_eq!(
+                write_project(&dir, &plain, &history_of(&[0.0], 0), &RealFileOps, 2),
+                Ok(())
+            );
+            let project_before = read_bytes(&dir.join("project.json"));
+            let history_before = read_bytes(&dir.join("history.bin"));
+
+            assert_eq!(
+                save(&dir, &build(&[F, G]), &fs),
+                Err(SaveError::WriteFailed),
+                "{label}"
+            );
+            assert_eq!(read_bytes(&dir.join("project.json")), project_before);
+            assert_eq!(read_bytes(&dir.join("history.bin")), history_before);
+            assert_eq!(
+                file_names(&dir),
+                vec!["history.bin", "project.json"],
+                "{label}: analysis\\ も .tmp も .bak もない"
+            );
+        }
+    }
+
+    #[test]
+    fn a5_a_rollback_that_cannot_remove_the_folder_still_reports_the_save_failure() {
+        let tmp = TempDir::new("f030-a5-remove-dir");
+        let dir = tmp.path().join("song.voxproj");
+        let fs = FaultyFs {
+            fail_rename_from: Some("project.json.tmp"),
+            fail_remove_dir: true,
+            ..FaultyFs::default()
+        };
+        assert_eq!(
+            save(&dir, &build(&[F, G]), &fs),
+            Err(SaveError::WriteFailed)
+        );
+        assert!(fs.log().contains(&("remove_dir", "analysis".to_string())));
+        assert!(!dir.join("project.json").exists());
+        assert!(!dir.join("history.bin").exists());
+        assert_eq!(
+            analysis_names(&dir),
+            Vec::<String>::new(),
+            "書いたファイルは消す"
+        );
+    }
+
+    // ---- A6: 使われなくなったファイルの掃除 ----
+
+    fn hex_of_byte(byte: &str) -> String {
+        byte.repeat(32)
+    }
+
+    /// 掃除の対象になる 2 つ (参照されない `<64 桁の小文字>.bin` と `.bin.tmp`) と、対象にならない 5 つを置く。
+    /// 戻り値は対象にならないものの名前。
+    fn seed_analysis_dir(dir: &Path) -> Vec<String> {
+        let folder = analysis_dir(dir);
+        std::fs::create_dir_all(&folder).unwrap();
+        write_bytes(&folder.join(format!("{}.bin", hex_of_byte("11"))), &[1]);
+        write_bytes(&folder.join(format!("{}.bin.tmp", hex_of_byte("22"))), &[2]);
+        let kept = vec![
+            "notes.txt".to_string(),
+            format!("{}.bin", "3".repeat(63)),
+            format!("{}.bin", hex_of_byte("AB")),
+            format!("{}.tmp", hex_of_byte("66")),
+            "sub".to_string(),
+        ];
+        for name in &kept {
+            if name == "sub" {
+                std::fs::create_dir_all(folder.join("sub")).unwrap();
+                write_bytes(
+                    &folder
+                        .join("sub")
+                        .join(format!("{}.bin", hex_of_byte("55"))),
+                    &[5],
+                );
+            } else {
+                write_bytes(&folder.join(name), &[9]);
+            }
+        }
+        kept
+    }
+
+    #[test]
+    fn a6_a_save_removes_only_unreferenced_files_that_match_the_name_rule() {
+        let tmp = TempDir::new("f030-a6");
+        let dir = tmp.path().join("song.voxproj");
+        assert_eq!(save(&dir, &build(&[F]), &RealFileOps), Ok(()));
+        let kept = seed_analysis_dir(&dir);
+
+        assert_eq!(save(&dir, &build(&[F, G]), &RealFileOps), Ok(()));
+        let mut expected = kept;
+        expected.push(name_of(F));
+        expected.push(name_of(G));
+        assert_eq!(analysis_names(&dir), sorted(expected));
+        assert_eq!(
+            read_bytes(
+                &analysis_dir(&dir)
+                    .join("sub")
+                    .join(format!("{}.bin", hex_of_byte("55")))
+            ),
+            vec![5],
+            "サブフォルダの中は触らない"
+        );
+        assert_eq!(
+            read_bytes(&analysis_dir(&dir).join("notes.txt")),
+            vec![9],
+            "名前の規則に合わないファイルは変えない"
+        );
+    }
+
+    #[test]
+    fn a6_a_file_that_an_older_version_references_is_kept_and_one_no_version_references_is_removed()
+    {
+        let (_tmp, dir) = saved_f_g("f030-a6-versions");
+        // 版 0 (F) を履歴から外した保存。 F はどの版も参照しない
+        assert_eq!(save(&dir, &build(&[G]), &RealFileOps), Ok(()));
+        assert_eq!(analysis_names(&dir), vec![name_of(G)]);
+    }
+
+    #[test]
+    fn a6_a_cleanup_that_cannot_remove_files_does_not_fail_the_save() {
+        let tmp = TempDir::new("f030-a6-fail");
+        let dir = tmp.path().join("song.voxproj");
+        assert_eq!(save(&dir, &build(&[F]), &RealFileOps), Ok(()));
+        let kept = seed_analysis_dir(&dir);
+        let fs = FaultyFs::remove_file_if(|path| {
+            path.parent()
+                .is_some_and(|parent| is_named(parent, "analysis"))
+        });
+        assert_eq!(save(&dir, &build(&[F, G]), &fs), Ok(()));
+
+        let mut expected = kept;
+        expected.push(name_of(F));
+        expected.push(name_of(G));
+        expected.push(format!("{}.bin", hex_of_byte("11")));
+        expected.push(format!("{}.bin.tmp", hex_of_byte("22")));
+        assert_eq!(
+            analysis_names(&dir),
+            sorted(expected),
+            "消せなかったものが残る"
+        );
+        let (opened, load) = open_with_analysis(&dir, &RealFileOps);
+        assert!(opened.history.is_some());
+        assert_eq!(load.frames, vec![entry(F), entry(G)]);
+    }
+
+    // ---- A7: 解析結果がなければ analysis\ を作らない ----
+
+    #[test]
+    fn a7_a_document_without_analysis_does_not_make_the_analysis_folder() {
+        let tmp = TempDir::new("f030-a7");
+        let dir = tmp.path().join("song.voxproj");
+        let plain = ProjectData {
+            sources: vec![source_aa()],
+            document: doc(0.0),
+            view: ViewSettings::default(),
+        };
+        assert_eq!(
+            write_project_with_analysis(&dir, &plain, &history_of(&[0.0], 0), &[], &RealFileOps, 2),
+            Ok(())
+        );
+        assert_eq!(file_names(&dir), vec!["history.bin", "project.json"]);
+    }
+
+    #[test]
+    fn a7_a_reference_without_the_values_does_not_make_the_analysis_folder() {
+        let tmp = TempDir::new("f030-a7-empty");
+        let dir = tmp.path().join("song.voxproj");
+        let built = build(&[F, G]);
+        assert_eq!(
+            write_project_with_analysis(&dir, &built.data, &built.history, &[], &RealFileOps, 2),
+            Ok(())
+        );
+        assert_eq!(file_names(&dir), vec!["history.bin", "project.json"]);
+    }
+
+    // ---- A9 (ファイルの段): 欠けた・壊れたファイル ----
+
+    fn assert_current_analysis_lost(opened: &OpenedProject, label: &str) {
+        assert_eq!(first_track_analysis(opened), None, "{label}: 解析結果なし");
+        assert_eq!(opened.project.document.tracks().len(), 1, "{label}");
+        assert_eq!(opened.project.document.tracks()[0].name, "vocal", "{label}");
+        assert_eq!(opened.history, None, "{label}: 編集履歴を読み込めなかった");
+    }
+
+    #[test]
+    fn a9_nothing_broken_keeps_the_history_and_returns_both_files() {
+        let (_tmp, dir) = saved_f_g("f030-a9-intact");
+        let (opened, load) = open_with_analysis(&dir, &RealFileOps);
+        assert!(opened.history.is_some());
+        assert_eq!(first_track_analysis(&opened), Some(hash_of(G)));
+        assert_eq!(load.frames, vec![entry(F), entry(G)]);
+    }
+
+    #[test]
+    fn a9_a_missing_file_of_the_current_version_loses_its_analysis_and_the_history() {
+        let (_tmp, dir) = saved_f_g("f030-a9-missing-g");
+        std::fs::remove_file(analysis_dir(&dir).join(name_of(G))).unwrap();
+        let (opened, load) = open_with_analysis(&dir, &RealFileOps);
+        assert_current_analysis_lost(&opened, "G がない");
+        assert_eq!(load.frames, Vec::new(), "F も、使われないので入れない");
+    }
+
+    #[test]
+    fn a9_a_file_with_one_changed_byte_is_treated_as_broken() {
+        let (_tmp, dir) = saved_f_g("f030-a9-corrupt-g");
+        let path = analysis_dir(&dir).join(name_of(G));
+        let mut bytes = read_bytes(&path);
+        // F0 の値の 1 バイト。 形式としては正しいままで、名前のハッシュだけが合わなくなる
+        bytes[40] ^= 1;
+        write_bytes(&path, &bytes);
+        let (opened, load) = open_with_analysis(&dir, &RealFileOps);
+        assert_current_analysis_lost(&opened, "G の 1 バイトが違う");
+        assert_eq!(load.frames, Vec::new());
+    }
+
+    #[test]
+    fn a9_a_file_that_cannot_be_read_is_treated_as_missing() {
+        let (_tmp, dir) = saved_f_g("f030-a9-denied-g");
+        let fs = FaultyFs::open_read_denied(leaked(name_of(G)));
+        let (opened, load) = open_with_analysis(&dir, &fs);
+        assert_current_analysis_lost(&opened, "G を読めない");
+        assert_eq!(load.frames, Vec::new());
+    }
+
+    #[test]
+    fn a9_a_file_that_is_not_in_the_format_is_treated_as_broken() {
+        let (_tmp, dir) = saved_f_g("f030-a9-garbage-g");
+        write_bytes(
+            &analysis_dir(&dir).join(name_of(G)),
+            b"not an analysis file",
+        );
+        let (opened, load) = open_with_analysis(&dir, &RealFileOps);
+        assert_current_analysis_lost(&opened, "G が形式でない");
+        assert_eq!(load.frames, Vec::new());
+    }
+
+    #[test]
+    fn a9_a_missing_file_of_an_older_version_loses_only_the_history() {
+        let (_tmp, dir) = saved_f_g("f030-a9-missing-f");
+        std::fs::remove_file(analysis_dir(&dir).join(name_of(F))).unwrap();
+        let (opened, load) = open_with_analysis(&dir, &RealFileOps);
+        assert_eq!(opened.history, None, "編集履歴を読み込めなかった");
+        assert_eq!(
+            first_track_analysis(&opened),
+            Some(hash_of(G)),
+            "現在の版の解析結果は残る"
+        );
+        assert_eq!(load.frames, vec![entry(G)], "F はない");
+    }
+
+    /// G のファイルを `edit` で書き換え、書き換えたバイト列の blake3 の名前を付け直し、
+    /// `project.json` と `history.bin` の参照も新しいハッシュにする。
+    fn rewrite_g(dir: &Path, edit: impl FnOnce(&mut Vec<u8>)) {
+        let folder = analysis_dir(dir);
+        let mut bytes = read_bytes(&folder.join(name_of(G)));
+        edit(&mut bytes);
+        let new_hex = blake3::hash(&bytes).to_hex().to_string();
+        std::fs::remove_file(folder.join(name_of(G))).unwrap();
+        write_bytes(&folder.join(format!("{new_hex}.bin")), &bytes);
+        for name in ["project.json", "history.bin"] {
+            let before = read_bytes(&dir.join(name));
+            let after = replace_all(&before, hex_of(G).as_bytes(), new_hex.as_bytes());
+            assert_ne!(before, after, "{name} が G を参照している");
+            write_bytes(&dir.join(name), &after);
+        }
+    }
+
+    fn replace_all(haystack: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+        assert_eq!(from.len(), to.len());
+        let mut out = haystack.to_vec();
+        let mut at = 0;
+        while at + from.len() <= out.len() {
+            if out[at..at + from.len()] == *from {
+                out[at..at + from.len()].copy_from_slice(to);
+                at += from.len();
+            } else {
+                at += 1;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a9_a_renamed_file_with_the_same_sample_rate_as_the_source_is_usable() {
+        // 対照: 値を変えて名前を付け直しても、サンプルレートがソースと同じなら使える
+        let (_tmp, dir) = saved_f_g("f030-a9-renamed-ok");
+        rewrite_g(&dir, |bytes| bytes[32] ^= 1);
+        let (opened, load) = open_with_analysis(&dir, &RealFileOps);
+        assert!(opened.history.is_some(), "編集履歴はそのまま");
+        assert_eq!(load.frames.len(), 2);
+        assert_eq!(load.frames[1].1.sample_rate(), 48000);
+    }
+
+    #[test]
+    fn a9_a_file_whose_sample_rate_differs_from_the_source_is_treated_as_broken() {
+        let (_tmp, dir) = saved_f_g("f030-a9-rate");
+        assert_eq!(source_aa().sample_rate, 48000);
+        rewrite_g(&dir, |bytes| {
+            bytes[12..16].copy_from_slice(&44100u32.to_le_bytes());
+        });
+        let (opened, load) = open_with_analysis(&dir, &RealFileOps);
+        assert_current_analysis_lost(&opened, "サンプルレートが違う");
+        assert_eq!(load.frames, Vec::new());
+    }
+
+    #[test]
+    fn a9_without_a_history_only_the_current_document_is_checked() {
+        let (_tmp, dir) = saved_f_g("f030-a9-no-history");
+        std::fs::remove_file(dir.join("history.bin")).unwrap();
+        std::fs::remove_file(analysis_dir(&dir).join(name_of(F))).unwrap();
+        let (opened, load) = open_with_analysis(&dir, &RealFileOps);
+        assert_eq!(opened.history, None);
+        assert_eq!(first_track_analysis(&opened), Some(hash_of(G)));
+        assert_eq!(load.frames, vec![entry(G)]);
+    }
+
+    #[test]
+    fn a9_without_a_history_a_missing_current_file_loses_only_the_analysis() {
+        let (_tmp, dir) = saved_f_g("f030-a9-no-history-missing");
+        std::fs::remove_file(dir.join("history.bin")).unwrap();
+        std::fs::remove_file(analysis_dir(&dir).join(name_of(G))).unwrap();
+        let (opened, load) = open_with_analysis(&dir, &RealFileOps);
+        assert_current_analysis_lost(&opened, "履歴がなく G もない");
+        assert_eq!(load.frames, Vec::new(), "F は読まない");
+    }
+
+    #[test]
+    fn a9_a_missing_analysis_folder_loses_the_analysis_and_the_history() {
+        let (_tmp, dir) = saved_f_g("f030-a9-no-folder");
+        std::fs::remove_dir_all(analysis_dir(&dir)).unwrap();
+        let (opened, load) = open_with_analysis(&dir, &RealFileOps);
+        assert_current_analysis_lost(&opened, "analysis\\ がない");
+        assert_eq!(load.frames, Vec::new());
+    }
+
+    #[test]
+    fn a9_a_hash_that_many_versions_reference_is_listed_once() {
+        let tmp = TempDir::new("f030-a9-dedupe");
+        let dir = tmp.path().join("song.voxproj");
+        assert_eq!(save(&dir, &build(&[F, G, F]), &RealFileOps), Ok(()));
+        let (opened, load) = open_with_analysis(&dir, &RealFileOps);
+        assert!(opened.history.is_some());
+        assert_eq!(first_track_analysis(&opened), Some(hash_of(F)));
+        assert_eq!(load.frames, vec![entry(F), entry(G)]);
+    }
+
+    #[test]
+    fn a9_a_project_without_analysis_returns_nothing() {
+        let (_tmp, dir) = saved("f030-a9-plain", &[0.0, 1.0], 1);
+        let (opened, load) = open_with_analysis(&dir, &RealFileOps);
+        assert!(opened.history.is_some());
+        assert_eq!(load.frames, Vec::new());
+    }
 }

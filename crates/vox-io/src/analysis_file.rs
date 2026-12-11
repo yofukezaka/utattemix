@@ -54,7 +54,8 @@ pub fn encode_analysis_frames(frames: &AnalysisFrames) -> Vec<u8> {
 /// 壊れたファイルは、マジックが違う、形式の版が 1 でない、長さがヘッダーから決まる長さと違う、
 /// サンプルレートが 8000 以上 384000 以下でない、区別の値が 0〜2 でない、のほか、
 /// `AnalysisFrames::new` が受け付けない値 (ホップ 0、F0 と区別の不一致、F0 とドリフトの ±∞、
-/// 有声確率の範囲外と NaN、音量の NaN と ±∞) を持つもの。 F0 とドリフトの NaN は値なしになる。
+/// 有声確率の範囲外と NaN、音量の NaN と ±∞) を持つもの。 F0 とドリフトの `f64::NAN` のビット列は値なしになる。
+/// `f64::NAN` と違うビット列の NaN は壊れたファイルとする (書き直すとバイト列とハッシュが変わるため)。
 pub fn decode_analysis_frames(bytes: &[u8]) -> Option<AnalysisFrames> {
     let mut reader = Reader { bytes, position: 0 };
     if reader.take(MAGIC.len())? != MAGIC {
@@ -146,19 +147,21 @@ impl<'a> Reader<'a> {
         Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
     }
 
-    /// セントの列を読む。 NaN は値なしにする。
+    /// セントの列を読む。 `f64::NAN` のビット列は値なしにする。 ほかのビット列の NaN は壊れたファイル (`None`)。
     fn read_cents_column(&mut self, count: usize) -> Option<Vec<Option<Cents>>> {
         let raw = self.take(count.checked_mul(8)?)?;
         let (chunks, _) = raw.as_chunks::<8>();
-        Some(
-            chunks
-                .iter()
-                .map(|chunk| {
-                    let value = f64::from_le_bytes(*chunk);
-                    (!value.is_nan()).then_some(Cents(value))
-                })
-                .collect(),
-        )
+        chunks
+            .iter()
+            .map(|chunk| {
+                let value = f64::from_le_bytes(*chunk);
+                if value.is_nan() {
+                    (value.to_bits() == f64::NAN.to_bits()).then_some(None)
+                } else {
+                    Some(Some(Cents(value)))
+                }
+            })
+            .collect()
     }
 
     fn read_f32_column(&mut self, count: usize) -> Option<Vec<f32>> {
@@ -430,6 +433,33 @@ mod tests {
         let decoded = decode_changed(|bytes| put(bytes, DRIFT_START, &f64::NAN.to_le_bytes()));
         assert!(decoded.is_some());
         assert_eq!(decoded.expect("正しいファイル").drift()[0], None);
+    }
+
+    #[test]
+    fn decode_rejects_a_nan_whose_bits_differ_from_the_standard_nan() {
+        let other_nan = f64::from_bits(0x7ff8_0000_0000_0001);
+        assert!(other_nan.is_nan());
+        assert_ne!(other_nan.to_bits(), f64::NAN.to_bits());
+        // F0 の値なし (2 つ目のフレーム) とドリフトの値なし (2 つ目のフレーム)
+        assert_eq!(
+            decode_changed(|bytes| put(bytes, F0_START + 8, &other_nan.to_le_bytes())),
+            None,
+            "F0"
+        );
+        assert_eq!(
+            decode_changed(|bytes| put(bytes, DRIFT_START + 8, &other_nan.to_le_bytes())),
+            None,
+            "ドリフト"
+        );
+        // 標準の NaN のビット列なら正しい
+        let canonical = f64::NAN.to_le_bytes();
+        assert_eq!(
+            decode_changed(|bytes| {
+                put(bytes, F0_START + 8, &canonical);
+                put(bytes, DRIFT_START + 8, &canonical);
+            }),
+            Some(sample_frames())
+        );
     }
 
     #[test]

@@ -58,6 +58,11 @@ pub trait FileOps: Send + Sync {
         RealFileOps.remove_file(path)
     }
 
+    /// 空のフォルダを消す。 中身があれば失敗する。
+    fn remove_dir(&self, path: &Path) -> io::Result<()> {
+        RealFileOps.remove_dir(path)
+    }
+
     fn exists(&self, path: &Path) -> bool {
         RealFileOps.exists(path)
     }
@@ -118,6 +123,10 @@ impl FileOps for RealFileOps {
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         std::fs::remove_file(path)
+    }
+
+    fn remove_dir(&self, path: &Path) -> io::Result<()> {
+        std::fs::remove_dir(path)
     }
 
     fn exists(&self, path: &Path) -> bool {
@@ -263,6 +272,29 @@ mod tests {
     }
 
     #[test]
+    fn remove_dir_removes_an_empty_folder_and_refuses_a_folder_with_contents_or_a_missing_one() {
+        let tmp = TempDir::new("fsops-remove-dir");
+        let empty = tmp.path().join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        RealFileOps.remove_dir(&empty).unwrap();
+        assert!(!empty.exists());
+
+        let full = tmp.path().join("full");
+        std::fs::create_dir(&full).unwrap();
+        std::fs::write(full.join("a.txt"), [1u8]).unwrap();
+        assert!(RealFileOps.remove_dir(&full).is_err());
+        assert!(full.join("a.txt").exists(), "中身は消えない");
+
+        assert_eq!(
+            RealFileOps
+                .remove_dir(&tmp.path().join("missing"))
+                .err()
+                .map(|e| e.kind()),
+            Some(io::ErrorKind::NotFound)
+        );
+    }
+
+    #[test]
     fn list_dir_returns_the_entries_and_reports_a_missing_folder_and_a_file() {
         let tmp = TempDir::new("fsops-list");
         let empty = tmp.path().join("empty");
@@ -308,5 +340,9 @@ mod tests {
         let ops = OnlyExistsOverridden;
         assert!(ops.exists(&tmp.path().join("missing.bin")));
         assert_eq!(ops.metadata(&path).unwrap().len, 2);
+        let folder = tmp.path().join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        ops.remove_dir(&folder).unwrap();
+        assert!(!folder.exists(), "remove_dir も RealFileOps に委ねる");
     }
 }
