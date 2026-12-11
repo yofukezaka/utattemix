@@ -179,18 +179,47 @@ fn assert_x2_expectations(decoded: &Decoded) {
     assert!((0.45..=0.55).contains(&peak), "振幅の最大 {peak}");
 }
 
+/// 入力は 16 サンプル。 ffmpeg 9.1 の FLAC のエンコーダーは 16 (FLAC の最小のブロックサイズ) より短い入力を変換できない (4 と 15 は失敗した)。
 #[test]
 #[ignore = "ffmpeg が必要"]
 fn x1_flac_from_ffmpeg() {
     let dir = TempDir::new("x1");
     let wav = dir.path("in.wav");
-    fs::write(&wav, wav_pcm16(1, 44100, &[0, 16384, -32768, 32767])).expect("書ける");
+    fs::write(
+        &wav,
+        wav_pcm16(
+            1,
+            44100,
+            &[0, 16384, -32768, 32767, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        ),
+    )
+    .expect("書ける");
     let flac = dir.path("out.flac");
     ffmpeg_convert(&wav, &flac, &["-c:a", "flac"]);
 
     let decoded = decode_ok(&flac);
 
-    assert_eq!(decoded.samples, [0.0, 0.5, -1.0, 0.999969482421875]);
+    assert_eq!(
+        decoded.samples,
+        [
+            0.0,
+            0.5,
+            -1.0,
+            0.999969482421875,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+        ]
+    );
     assert_eq!(decoded.format.sample_rate, 44100);
     assert_eq!(decoded.format.channels, 1);
 }
