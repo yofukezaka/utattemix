@@ -12,6 +12,7 @@ use symphonia::core::checksum::Crc32;
 use symphonia::core::io::Monitor;
 
 use crate::decode::ReadSeek;
+use crate::error::SinkError;
 
 /// 走査の結果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,13 +102,48 @@ impl Streams {
     }
 }
 
+/// `scan_ogg_pages_checked` の失敗。
+#[derive(Debug)]
+pub(crate) enum ScanError {
+    /// 読み取りのエラー (`Interrupted` 以外)。
+    Io(io::Error),
+    /// 確かめの手段が `Err` を返した。 それ以上は元ファイルを読まない。
+    Sink(SinkError),
+}
+
+impl From<io::Error> for ScanError {
+    fn from(error: io::Error) -> Self {
+        ScanError::Io(error)
+    }
+}
+
+impl From<SinkError> for ScanError {
+    fn from(error: SinkError) -> Self {
+        ScanError::Sink(error)
+    }
+}
+
 /// 入力の先頭 (位置 0) から Ogg のページを走査し、壊れているかを判定する。
 ///
 /// 読み位置は戻さない (呼び出し側が戻す)。 `Interrupted` は読み直し、
-/// それ以外の読み取りのエラーは `Err` で返す。
+/// それ以外の読み取りのエラーは `Err` で返す。 キャンセルを確かめない (常に続ける)。
 pub(crate) fn scan_ogg_pages(src: &mut dyn ReadSeek) -> io::Result<OggVerdict> {
+    match scan_ogg_pages_checked(src, &mut || Ok(())) {
+        Ok(verdict) => Ok(verdict),
+        Err(ScanError::Io(error)) => Err(error),
+        Err(ScanError::Sink(error)) => unreachable!("常に Ok を返す確かめが止めた: {error}"),
+    }
+}
+
+/// `scan_ogg_pages` に、元ファイルを読むひとまとまりの操作の直前ごとに `check` を呼ぶ確かめを足したもの。
+///
+/// `check` が `Err` を返したら、それ以上読まずに `ScanError::Sink` で返す。
+pub(crate) fn scan_ogg_pages_checked(
+    src: &mut dyn ReadSeek,
+    check: &mut dyn FnMut() -> Result<(), SinkError>,
+) -> Result<OggVerdict, ScanError> {
     let mut page_buf = Vec::with_capacity(MAX_PAGE_LEN);
-    let Some((mut pos, mut page)) = find_first_page(src, &mut page_buf)? else {
+    let Some((mut pos, mut page)) = find_first_page(src, &mut page_buf, check)? else {
         return Ok(OggVerdict::Intact);
     };
     let mut streams = Streams::default();
@@ -116,9 +152,13 @@ pub(crate) fn scan_ogg_pages(src: &mut dyn ReadSeek) -> io::Result<OggVerdict> {
             return Ok(OggVerdict::Corrupt);
         }
         pos += page.len;
-        if streams.all_ended() && !starts_with_capture_pattern(src, pos)? {
-            return Ok(OggVerdict::Intact);
+        if streams.all_ended() {
+            check()?;
+            if !starts_with_capture_pattern(src, pos)? {
+                return Ok(OggVerdict::Intact);
+            }
         }
+        check()?;
         match read_page(src, pos, &mut page_buf)? {
             Some(next) => page = next,
             None => return Ok(OggVerdict::Corrupt),
@@ -127,13 +167,16 @@ pub(crate) fn scan_ogg_pages(src: &mut dyn ReadSeek) -> io::Result<OggVerdict> {
 }
 
 /// 位置 0 から 1 バイトずつ進め、最初に始まる完全なページとその位置を返す。 なければ `None`。
+/// 探索の読み取り 1 回の前と、候補のページを読む前ごとに `check` を呼ぶ。
 fn find_first_page(
     src: &mut dyn ReadSeek,
     page_buf: &mut Vec<u8>,
-) -> io::Result<Option<(u64, Page)>> {
+    check: &mut dyn FnMut() -> Result<(), SinkError>,
+) -> Result<Option<(u64, Page)>, ScanError> {
     let mut chunk = vec![0u8; SEARCH_LEN];
     let mut base = 0u64;
     loop {
+        check()?;
         seek_to(src, base)?;
         let len = fill(src, &mut chunk)?;
         for offset in 0..len.saturating_sub(CAPTURE_PATTERN.len() - 1) {
@@ -141,6 +184,7 @@ fn find_first_page(
                 continue;
             }
             let candidate = base + offset as u64;
+            check()?;
             if let Some(page) = read_page(src, candidate, page_buf)? {
                 return Ok(Some((candidate, page)));
             }
