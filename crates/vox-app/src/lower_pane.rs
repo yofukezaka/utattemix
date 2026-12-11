@@ -185,6 +185,8 @@ pub struct LowerRects {
     pub tabs: Rect,
     /// 見出しのボタンを置く範囲。 見出しの行のうち、境界をつかむ場所 (上端の `HANDLE_HEIGHT`) より下。
     pub tab_buttons: Rect,
+    /// 見出しの行のうち、境界をつかむ場所 (上端の `HANDLE_HEIGHT`)。
+    pub tab_border: Rect,
     pub content: Rect,
 }
 
@@ -199,6 +201,7 @@ impl LowerRects {
                 Pos2::new(tabs.left(), buttons_top),
                 tabs.right_bottom(),
             ),
+            tab_border: Rect::from_min_max(tabs.min, Pos2::new(tabs.right(), buttons_top)),
             content: Rect::from_min_max(Pos2::new(lower.left(), tabs_bottom), lower.max),
         }
     }
@@ -206,13 +209,18 @@ impl LowerRects {
 
 /// `rect` にタブの見出しの行を描く。 `tabs` の見出しを `buttons` の中に左から並べ、押した見出しを `current` にする。
 /// `buttons` は `rect` の内側で、行の境界をつかむ場所 (下段は上端の 6 px、右ペインは左端の 6 px) を除いた範囲。
-/// 見出しのボタンが境界をつかむ場所に重ならないようにする。
+/// 見出しのボタンが境界をつかむ場所に重ならないようにする。 `border` はその境界をつかむ場所 (`rect` の内側)。
+/// `border` の上で押した操作は、離した位置にかかわらず境界のものとして、見出しを押したことにしない
+/// (egui は、ボタンの近く (`interact_radius`) の押下をボタンのものとして扱うため、`border` に見出しより先に
+/// 押下を受ける部品を置く)。 `id_salt` は行ごとに変えない固定の名前 (境界のドラッグで行が動いても、押している部品が変わらない)。
 /// 選んでいる見出しは文字を `theme::TEXT`、ほかは `theme::WEAK_TEXT` にし、選んでいる見出しの下端に
 /// `theme::ACCENT` の線を引く。 行の背景は `theme::PANEL_BACKGROUND`、下端に `theme::BORDER` の線を引く。
 pub fn show_tab_row<T: Copy + PartialEq>(
     ui: &mut egui::Ui,
+    id_salt: &str,
     rect: Rect,
     buttons: Rect,
+    border: Rect,
     tabs: &[(T, &str)],
     current: &mut T,
 ) {
@@ -232,9 +240,13 @@ pub fn show_tab_row<T: Copy + PartialEq>(
             .max_rect(buttons)
             .layout(Layout::left_to_right(Align::Center)),
     );
-    let in_handle = ui
-        .input(|input| input.pointer.interact_pos())
-        .is_some_and(|pos| rect.contains(pos) && !buttons.contains(pos));
+    // 境界をつかむ場所の上の押下を受ける部品。 見出しのボタンより先に置く (egui は、ボタンの近くの押下もボタンの
+    // ものとして扱うが、部品の範囲の中の押下は、その部品のものにする)
+    ui.interact(
+        border,
+        egui::Id::unique(("tab_row_border", id_salt)),
+        egui::Sense::drag(),
+    );
     let mut selected_rect = None;
     for (tab, label) in tabs {
         let selected = *tab == *current;
@@ -249,9 +261,7 @@ pub fn show_tab_row<T: Copy + PartialEq>(
         if selected {
             selected_rect = Some(response.rect);
         }
-        // egui は、ボタンの近く (`interact_radius`) のポインターもボタンのものとして扱う。 境界をつかむ場所
-        // (行の中でボタンの範囲の外) の上の押す操作は、境界のドラッグのもので、見出しを押したことにしない
-        if response.clicked() && !in_handle {
+        if response.clicked() {
             *current = *tab;
         }
     }

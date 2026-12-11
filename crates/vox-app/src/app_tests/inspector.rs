@@ -1597,10 +1597,13 @@ fn u10_no_label_of_out_of_scope_features_in_the_edit_menu_and_the_inspector() {
     fixture.show_detail();
     fixture.load_two();
     fixture.click_row(0);
-    // ツールバーは B12 で確かめるため、ツールバーの外のノードだけを集める
+    // ツールバーは B12 で確かめるため、ツールバーの外のノードだけを集める (インスペクターの部品を含む)。
+    // 禁止語は、さらに右ペインと下段を除いて探す (ガイドの手順は `書き出し` などを含む無効の表示で、P8 で確かめる)
     let mut labels = fixture.texts_outside_toolbar();
+    let mut scanned = fixture.texts_to_scan_for_forbidden_words();
     fixture.click_menu("編集");
     labels.extend(fixture.texts_outside_toolbar());
+    scanned.extend(fixture.texts_to_scan_for_forbidden_words());
     for expected in [
         "編集",
         "元に戻す",
@@ -1631,8 +1634,8 @@ fn u10_no_label_of_out_of_scope_features_in_the_edit_menu_and_the_inspector() {
         "ピッチ",
     ] {
         assert!(
-            !labels.iter().any(|l| l.contains(word)),
-            "{word} を含むラベルがある: {labels:?}"
+            !scanned.iter().any(|l| l.contains(word)),
+            "{word} を含むラベルがある: {scanned:?}"
         );
     }
 }

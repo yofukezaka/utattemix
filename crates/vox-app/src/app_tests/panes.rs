@@ -6,6 +6,7 @@
 use egui::accesskit::{Role, Toggled};
 
 use super::*;
+use crate::guide::GuideStage;
 use crate::lower_pane::LowerTab;
 use crate::side_pane::SidePaneMode;
 use crate::theme;
@@ -14,12 +15,15 @@ use crate::theme;
 const NO_TRACK: &str = "トラックを選んでください";
 
 /// `Fixture` の既定の大きさ (表示の高さ 400 px になる大きさ) での、上段の高さ (px)。 時間ルーラー 24 px + 表示の
-/// 高さ 400 px + 横スクロールバー 16 px。
+/// 高さ 400 px + 横スクロールバー 16 px。 行の高さ (ルーラー 24 px、スクロールバー 16 px) は固定の値で、フォントに
+/// 依存しない。
 const DEFAULT_UPPER_HEIGHT: f64 = 440.0;
 /// `Fixture` の既定の大きさでの、下段の高さ (px。 タブの見出しを含む)。 最初の描画の左の列の高さ (705 px) の半分で
-/// 決まり、そのあとウィンドウの大きさを合わせても保たれる。
+/// 決まり、そのあとウィンドウの大きさを合わせても保たれる。 最初の描画の左の列の高さは、ツールバー・ステータス表示の
+/// 行の高さで決まり、その行の高さは egui に組み込みのフォントの metrics で決まる。 システムフォントの選び方には依存しない。
 const DEFAULT_LOWER_HEIGHT: f64 = 352.5;
-/// `Fixture` の既定の大きさでの、左の列と右ペインの高さ (px)。 上段 + 下段。
+/// `Fixture` の既定の大きさでの、左の列と右ペインの高さ (px)。 上段 + 下段。 `DEFAULT_LOWER_HEIGHT` と同じく、
+/// 行の高さは egui に組み込みのフォントの metrics で決まり、システムフォントの選び方には依存しない。
 const DEFAULT_COLUMN_HEIGHT: f64 = 792.5;
 
 impl Fixture {
@@ -41,6 +45,28 @@ impl Fixture {
     /// 右ペインを「詳細」に切り替える (「詳細」を押して 1 回描く)。
     pub(super) fn show_detail(&mut self) {
         self.click_button("詳細");
+    }
+
+    /// `from` で押し、1 フレームごとに `to` へ動かして離す (押す・動かす・離すを別のフレームにする)。
+    fn drag_frame_by_frame(&mut self, from: Pos2, to: Pos2) {
+        // 押してから離すまでの描画は 1 回ずつ (`run` は何回も描画し、egui のクリックの長さの上限 (0.8 秒) を越える)。
+        // 離すイベントのあとに `PointerGone` も送らない (egui は、ポインターのない描画の押下をクリックと数えない)
+        self.harness.hover_at(from);
+        self.frame_with(vec![primary_button(from, true)]);
+        self.harness.hover_at(to);
+        self.harness.step();
+        self.frame_with(vec![primary_button(to, false)]);
+        self.harness.run();
+    }
+
+    /// ボタン `label` を、ポインターを動かさずに押す (読み上げ・キーボードによる押下と同じ、ポインターを使わない経路)。
+    fn press_button_without_pointer(&mut self, label: &str) {
+        let button = self.harness.query_by_role_and_label(Role::Button, label);
+        assert!(button.is_some(), "「{label}」のボタンが表示されている");
+        if let Some(button) = button {
+            button.click_accesskit();
+        }
+        self.harness.run();
     }
 
     /// 「表示」メニューのチェック付きの項目 `item` を切り替える。
@@ -520,6 +546,29 @@ fn p4_tab_buttons_do_not_overlap_the_border_handle() {
     );
 }
 
+#[test]
+fn p4_press_in_the_border_band_and_release_on_a_button_only_drags_the_border() {
+    // 下段を最小の高さ (120 px) にして、境界が動けないようにする。 境界の帯の中 (下段の上端から 3 px) で押し、
+    // 5 px 下の見出しのボタンの範囲 (上端から 8 px) で離す: 境界のドラッグだけが起き (高さは 120 px のまま)、
+    // 見出しは押されない
+    let mut fixture = Fixture::new("p4f");
+    let handle = fixture.lower_handle_center();
+    fixture.drag(handle, handle + vec2(0.0, 300.0));
+    assert_close(fixture.lower_height_px(), 120.0, "最小の高さ");
+    let lower = must(fixture.app().layout().lower, "lower");
+    let mixer_x = fixture.button_rect("ミキサー").center().x;
+    let press = Pos2::new(mixer_x, lower.top() + 3.0);
+    fixture.drag_frame_by_frame(press, press + vec2(0.0, 5.0));
+    assert_close(fixture.lower_height_px(), 120.0, "動けない境界");
+    assert_eq!(fixture.app().lower_tab(), LowerTab::VocalEditor);
+
+    // 境界の帯の上にポインターがあっても、ポインターを使わない押下 (キーボードなど) は見出しを押す
+    let lower = must(fixture.app().layout().lower, "lower");
+    fixture.hover(Pos2::new(mixer_x, lower.top() + 3.0));
+    fixture.press_button_without_pointer("ミキサー");
+    assert_eq!(fixture.app().lower_tab(), LowerTab::MixerTab);
+}
+
 // ---- 下段の上のホイールと押す操作 ----
 
 #[test]
@@ -678,6 +727,56 @@ fn p5_mode_buttons_do_not_overlap_the_border_handle() {
     assert_eq!(fixture.app().side_pane_mode(), SidePaneMode::Guide);
 }
 
+#[test]
+fn p5_press_in_the_border_band_and_release_on_a_button_only_drags_the_border() {
+    // 「詳細」で、右ペインを最小の幅 (200 px) にして、境界が動けないようにする。 境界の帯の中 (左端から 3 px) で
+    // 押し、5 px 右の「ガイド」のボタンの範囲 (左端から 8 px) で離す: 境界のドラッグだけが起き (幅は 200 px のまま)、
+    // 「ガイド」は押されない
+    let mut fixture = Fixture::new("p5f");
+    fixture.show_detail();
+    let handle = must(fixture.app().layout().side_pane_handle, "side_pane_handle").center();
+    fixture.drag(handle, handle + vec2(100.0, 0.0));
+    assert_close(fixture.app().side_pane_width(), 200.0, "最小の幅");
+    let side = must(fixture.app().layout().side_pane, "side_pane");
+    let tabs = must(fixture.app().layout().side_pane_tabs, "side_pane_tabs");
+    let press = Pos2::new(side.left() + 3.0, tabs.center().y);
+    fixture.drag_frame_by_frame(press, press + vec2(5.0, 0.0));
+    assert_close(fixture.app().side_pane_width(), 200.0, "動けない境界");
+    assert_eq!(fixture.app().side_pane_mode(), SidePaneMode::Detail);
+
+    // 境界の帯の上にポインターがあっても、ポインターを使わない押下 (キーボードなど) は切り替えを押す
+    let side = must(fixture.app().layout().side_pane, "side_pane");
+    fixture.hover(Pos2::new(side.left() + 3.0, tabs.center().y));
+    fixture.press_button_without_pointer("ガイド");
+    assert_eq!(fixture.app().side_pane_mode(), SidePaneMode::Guide);
+}
+
+#[test]
+fn p5_the_left_separator_spans_the_whole_side_pane_in_both_modes() {
+    // 右ペインの左端の区切り線は、「ガイド」でも「詳細」でも、右ペインの上端から下端まで引く
+    let mut fixture = Fixture::new("p5g");
+    let separator_spans = |fixture: &Fixture, what: &str| {
+        let side = must(fixture.app().layout().side_pane, "side_pane");
+        let found = fixture.shapes().into_iter().any(|shape| match shape {
+            Shape::LineSegment { points, stroke } => {
+                stroke.color == theme::BORDER
+                    && stroke.width == 1.0
+                    && points[0].x == side.left()
+                    && points[1].x == side.left()
+                    && points[0].y.min(points[1].y) == side.top()
+                    && points[0].y.max(points[1].y) == side.bottom()
+            }
+            _ => false,
+        });
+        assert!(found, "{what}: 左端の区切り線が上端から下端まである");
+    };
+    separator_spans(&fixture, "ガイド");
+    fixture.show_detail();
+    separator_spans(&fixture, "詳細");
+    fixture.click_button("ガイド");
+    separator_spans(&fixture, "ガイドに戻した後");
+}
+
 // ---- P6: 「詳細」から「ガイド」への切り替えと、「ガイド」での選択 ----
 
 #[test]
@@ -773,6 +872,7 @@ fn p10_ui_states_survive_new_and_open() {
     let mut fixture = Fixture::new("p10");
     fixture.load_wav("a.wav", 44100, 100);
     fixture.click_button("ミキサー");
+    fixture.click_button("▸ ③ MIX");
     fixture.show_detail();
     let handle = fixture.lower_handle_center();
     fixture.drag(handle, handle - vec2(0.0, 50.0));
@@ -792,6 +892,7 @@ fn p10_ui_states_survive_new_and_open() {
             SidePaneMode::Detail,
             "{what}"
         );
+        assert_eq!(fixture.app().guide_stage(), GuideStage::Mix, "{what}");
         assert_close(fixture.lower_height_px(), 402.5, what);
     };
     fixture.file_item("新規プロジェクト");

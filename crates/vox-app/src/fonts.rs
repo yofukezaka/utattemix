@@ -58,6 +58,35 @@ pub fn add_system_font(defs: &mut egui::FontDefinitions, bytes: Option<Vec<u8>>)
     }
 }
 
+/// 記号 (`▾` `▸` など、日本語のフォントにない文字) を描くためのシステムフォントのファイル名。
+pub const SYMBOL_FONT_FILE: &str = "seguisym.ttf";
+
+/// 記号のフォントをフォント定義に登録するときの名前。
+pub const SYMBOL_FONT_NAME: &str = "system-symbol";
+
+/// `dir` の下の記号のフォントの全バイト。 読み取れなければ `None`。
+pub fn read_symbol_font(dir: &Path) -> Option<Vec<u8>> {
+    std::fs::read(dir.join(SYMBOL_FONT_FILE)).ok()
+}
+
+/// `bytes` が `Some` のとき、`system-symbol` として登録し、Proportional と Monospace の末尾に加える
+/// (日本語のフォントの後ろ。 日本語のフォントが持つ文字は、日本語のフォントで描く)。 `None` のときは何もしない。
+pub fn add_symbol_font(defs: &mut egui::FontDefinitions, bytes: Option<Vec<u8>>) {
+    let Some(bytes) = bytes else {
+        return;
+    };
+    defs.font_data.insert(
+        SYMBOL_FONT_NAME.to_owned(),
+        Arc::new(egui::FontData::from_owned(bytes)),
+    );
+    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        defs.families
+            .entry(family)
+            .or_default()
+            .push(SYMBOL_FONT_NAME.to_owned());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,5 +207,41 @@ mod tests {
         let default_names: Vec<&String> = default_defs.font_data.keys().collect();
         assert_eq!(names, default_names);
         assert!(!defs.font_data.contains_key("system-jp"));
+    }
+
+    #[test]
+    fn g4_read_symbol_font_reads_the_file_or_none() {
+        let dir = TempDir::new();
+        assert_eq!(read_symbol_font(&dir.0), None);
+        fs::write(dir.0.join("seguisym.ttf"), [5u8, 6]).unwrap();
+        assert_eq!(read_symbol_font(&dir.0), Some(vec![5u8, 6]));
+    }
+
+    #[test]
+    fn g4_add_symbol_font_goes_after_the_japanese_font() {
+        let default_defs = egui::FontDefinitions::default();
+        let mut defs = egui::FontDefinitions::default();
+        add_system_font(&mut defs, Some(vec![9u8]));
+        add_symbol_font(&mut defs, Some(vec![0u8, 1, 2]));
+
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            let default_names = &default_defs.families[&family];
+            let names = &defs.families[&family];
+            assert_eq!(names.len(), default_names.len() + 2);
+            assert_eq!(names[names.len() - 2], "system-jp");
+            assert_eq!(names[names.len() - 1], "system-symbol");
+        }
+        assert_eq!(defs.font_data["system-symbol"].bytes(), &[0u8, 1, 2]);
+    }
+
+    #[test]
+    fn g4_add_symbol_font_none_changes_nothing() {
+        let default_defs = egui::FontDefinitions::default();
+        let mut defs = egui::FontDefinitions::default();
+        add_symbol_font(&mut defs, None);
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            assert_eq!(defs.families[&family], default_defs.families[&family]);
+        }
+        assert!(!defs.font_data.contains_key("system-symbol"));
     }
 }

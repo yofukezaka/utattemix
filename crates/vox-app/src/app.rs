@@ -18,6 +18,7 @@ use crate::audio_settings_window::AudioSettingsWindow;
 use crate::edit_tool::ToolMachine;
 use crate::error_window::ErrorWindow;
 use crate::file_dialog::{FileDialog, RfdFileDialog};
+use crate::guide::{self, GuideStage};
 use crate::inspector::{self, InspectorState, SliderLayout};
 use crate::interaction::{DEFAULT_PANEL_WIDTH, MAX_PANEL_WIDTH, MIN_PANEL_WIDTH};
 use crate::local_offset::{LocalOffset, SystemLocalOffset};
@@ -110,6 +111,8 @@ pub struct VoxApp {
     side_pane_toggle: PanelToggle,
     /// 右ペインの表示 (「ガイド」か「詳細」)。 UI 状態で、保存しない。
     side_pane_mode: SidePaneMode,
+    /// ガイドで開いている段階。 UI 状態で、保存しない。
+    guide_stage: GuideStage,
     /// 下段で選んでいるタブ。 UI 状態で、保存しない。
     lower_tab: LowerTab,
     /// 下段の高さ (タブの見出しを含む)。 UI 状態で、履歴にもプロジェクトにも入れない。
@@ -164,6 +167,7 @@ impl VoxApp {
             side_pane_border: ToolMachine::new(PanelBorderTool),
             side_pane_toggle: PanelToggle::shown("右ペイン"),
             side_pane_mode: SidePaneMode::default(),
+            guide_stage: GuideStage::default(),
             lower_tab: LowerTab::default(),
             lower_height: LowerPaneHeight::new(),
             lower_border: ToolMachine::new(LowerBorderTool::default()),
@@ -480,7 +484,7 @@ impl VoxApp {
     }
 
     /// 右ペイン (`side_pane_rect`。 隠していれば `None`) に、切り替えの行と、その下の領域を描く。 「詳細」のときだけ
-    /// インスペクターを出し、「ガイド」のときは背景だけを描く (中身は別の feature で描く)。
+    /// インスペクターを出し、「ガイド」のときはガイドの枠を出す。 左端の区切り線は、どちらも右ペインの全体の高さに引く。
     fn show_side_pane(&mut self, ui: &mut egui::Ui, side_pane_rect: Option<Rect>) {
         self.layout.side_pane = None;
         self.layout.side_pane_tabs = None;
@@ -519,10 +523,11 @@ impl VoxApp {
             SidePaneMode::Guide => {
                 // 「詳細」から「ガイド」に切り替えたら、入力中の欄は確定する
                 self.inspector.commit_pending(&mut self.session);
-                side_pane::paint_guide(ui, rects.content);
+                guide::show(ui, rects.content, &mut self.guide_stage);
                 self.layout.guide = Some(rects.content);
             }
         }
+        side_pane::paint_left_separator(ui, side_pane_rect);
     }
 
     /// 下段 (`lower_rect`) に、タブの見出しの行と、中身の背景を描く。 「ボーカル編集」の右の領域は、タイムライン
@@ -532,8 +537,10 @@ impl VoxApp {
         let tabs = [LowerTab::VocalEditor, LowerTab::MixerTab].map(|tab| (tab, tab.label()));
         lower_pane::show_tab_row(
             ui,
+            "lower_tabs",
             rects.tabs,
             rects.tab_buttons,
+            rects.tab_border,
             &tabs,
             &mut self.lower_tab,
         );
@@ -713,6 +720,12 @@ impl VoxApp {
     #[cfg(test)]
     pub fn side_pane_mode(&self) -> SidePaneMode {
         self.side_pane_mode
+    }
+
+    /// ガイドで開いている段階。
+    #[cfg(test)]
+    pub fn guide_stage(&self) -> GuideStage {
+        self.guide_stage
     }
 
     /// 右ペインの幅 (px)。 隠しているときは 0。

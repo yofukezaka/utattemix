@@ -1161,9 +1161,9 @@ fn u10_no_label_of_out_of_scope_features_in_the_file_menu() {
     let mut fixture = Fixture::new("p-f003-u10");
     fixture.click_label("ファイル");
     // ツールバーは B12 で確かめるため、ツールバーの外のノードだけを集める
-    let mut labels = fixture.texts_outside_toolbar();
+    let mut labels = fixture.texts_to_scan_for_forbidden_words();
     fixture.click_label("音声を読み込む");
-    labels.extend(fixture.texts_outside_toolbar());
+    labels.extend(fixture.texts_to_scan_for_forbidden_words());
     for expected in [
         "新規プロジェクト",
         "プロジェクトを開く",

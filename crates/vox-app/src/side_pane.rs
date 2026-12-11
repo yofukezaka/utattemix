@@ -3,7 +3,7 @@
 //! 切り替えの行の見た目は、下段のタブの見出しの行と同じ (`lower_pane::show_tab_row` を共有する)。 右ペインの表示は
 //! UI 状態で、履歴にもプロジェクトにも入れない。
 
-use eframe::egui::{self, Pos2, Rect};
+use eframe::egui::{self, Pos2, Rect, Stroke};
 
 use crate::lower_pane::{self, TAB_ROW_HEIGHT};
 use crate::panels::HANDLE_WIDTH;
@@ -34,6 +34,8 @@ pub struct SidePaneRects {
     pub tabs: Rect,
     /// 切り替えのボタンを置く範囲。 行のうち、境界をつかむ場所 (左端の `HANDLE_WIDTH`) より右。
     pub tab_buttons: Rect,
+    /// 切り替えの行のうち、境界をつかむ場所 (左端の `HANDLE_WIDTH`)。
+    pub tab_border: Rect,
     /// 切り替えの行より下の領域 (「ガイド」の枠か、インスペクター)。
     pub content: Rect,
 }
@@ -46,6 +48,7 @@ impl SidePaneRects {
         Self {
             tabs,
             tab_buttons: Rect::from_min_max(Pos2::new(buttons_left, tabs.top()), tabs.max),
+            tab_border: Rect::from_min_max(tabs.min, Pos2::new(buttons_left, tabs.bottom())),
             content: Rect::from_min_max(Pos2::new(side_pane.left(), tabs_bottom), side_pane.max),
         }
     }
@@ -54,11 +57,22 @@ impl SidePaneRects {
 /// 切り替えの行を描き、押した方を `mode` にする。
 pub fn show_mode_row(ui: &mut egui::Ui, rects: &SidePaneRects, mode: &mut SidePaneMode) {
     let tabs = [SidePaneMode::Guide, SidePaneMode::Detail].map(|mode| (mode, mode.label()));
-    lower_pane::show_tab_row(ui, rects.tabs, rects.tab_buttons, &tabs, mode);
+    lower_pane::show_tab_row(
+        ui,
+        "side_pane_tabs",
+        rects.tabs,
+        rects.tab_buttons,
+        rects.tab_border,
+        &tabs,
+        mode,
+    );
 }
 
-/// 「ガイド」の領域に背景だけを描く (中身は別の feature で描く)。
-pub fn paint_guide(ui: &egui::Ui, content: Rect) {
-    ui.painter()
-        .rect_filled(content, 0.0, theme::PANEL_BACKGROUND);
+/// 右ペインの左端の区切り線を、右ペイン (`side_pane`) の上端から下端まで引く。 「ガイド」「詳細」のどちらでも同じ。
+/// 切り替えの行と、その下の領域を描いた後に呼ぶ (描いた背景の上に重ねる)。
+pub fn paint_left_separator(ui: &egui::Ui, side_pane: Rect) {
+    ui.painter().line_segment(
+        [side_pane.left_top(), side_pane.left_bottom()],
+        Stroke::new(1.0, theme::BORDER),
+    );
 }
