@@ -1,0 +1,15 @@
+[package]
+name = "vox-dsp"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT"
+publish = false
+description = "Signal-processing building blocks (window, STFT, YIN difference function)."
+
+[dependencies]
+realfft = "3.5.1"
+rustfft = "6.4.1"
+
+[dev-dependencies]
+vox-testkit = { path = "../vox-testkit" }

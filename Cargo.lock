@@ -3044,6 +3044,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "vox-dsp"
+version = "0.1.0"
+dependencies = [
+ "realfft",
+ "rustfft",
+ "vox-testkit",
+]
+
+[[package]]
 name = "vox-engine"
 version = "0.1.0"
 dependencies = [
