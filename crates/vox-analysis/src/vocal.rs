@@ -5,10 +5,10 @@ use std::collections::BTreeSet;
 
 use vox_model::{AnalysisFrames, Cents, ExpressionTag, SourceFrame, SourceRange};
 
+use crate::expression::decompose;
 use crate::loudness::{classify, frame_loudness_db};
 use crate::onset::onset_strength;
 use crate::segment::{FrameRange, segment_notes};
-use crate::stats::median;
 use crate::{AnalysisProgress, F0Estimator};
 
 /// 解析の手法の版。 解析の結果が変わる変更をするたびに 1 増やす。
@@ -188,7 +188,14 @@ pub fn analyze_vocal(
         .zip(&loudness_db)
         .map(|(frame, loudness)| classify(frame.is_voiced(), *loudness))
         .collect();
-    let (notes, drift) = build_notes(&ranges, &f0, hop_samples, pcm.len());
+    let (notes, drift) = build_notes(
+        &ranges,
+        &f0,
+        &voiced_probability,
+        hop_samples,
+        sample_rate,
+        pcm.len(),
+    );
     let frames = AnalysisFrames::new(
         sample_rate,
         hop,
@@ -209,11 +216,14 @@ pub fn analyze_vocal(
 ///
 /// 範囲は `src.start` = 最初のフレーム × hop、`src.end` = min((最後のフレーム + 1) × hop, PCM のフレーム数)。
 /// 範囲が空になる音符 (最初のフレームが PCM の外) は作らない。
-/// 中心音高は音符の F0 の中央値、信頼度は 0.0、タグは空、ドリフトは 0 (暫定の値)。
+/// 中心音高・ドリフト・タグ・信頼度は `expression::decompose` で求める (音符のフレームの F0 と、保存する
+/// `f32` の有声確率から)。
 fn build_notes(
     ranges: &[FrameRange],
     f0: &[Option<Cents>],
+    voiced_probability: &[f32],
     hop: usize,
+    sample_rate: u32,
     pcm_len: usize,
 ) -> (Vec<AnalyzedNote>, Vec<Option<Cents>>) {
     let mut notes = Vec::with_capacity(ranges.len());
@@ -229,15 +239,26 @@ fn build_notes(
             .iter()
             .map(|frame| frame.expect("音符のフレームは有声").0)
             .collect();
-        drift[range.first..last_exclusive].fill(Some(Cents(0.0)));
+        let decomposed = decompose(
+            &values,
+            &voiced_probability[range.first..last_exclusive],
+            hop,
+            sample_rate,
+        );
+        for (slot, value) in drift[range.first..last_exclusive]
+            .iter_mut()
+            .zip(&decomposed.drift)
+        {
+            *slot = Some(Cents(*value));
+        }
         notes.push(AnalyzedNote {
             src: SourceRange {
                 start: SourceFrame(start as u64),
                 end: SourceFrame(end as u64),
             },
-            center: Cents(median(&values)),
-            confidence: 0.0,
-            tags: BTreeSet::new(),
+            center: Cents(decomposed.center),
+            confidence: decomposed.confidence,
+            tags: decomposed.tags,
         });
     }
     (notes, drift)

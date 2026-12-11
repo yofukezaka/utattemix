@@ -1,5 +1,6 @@
 //! vox-analysis: 音声の解析 (F0 推定と音符分割)。
 
+mod expression;
 mod f0;
 mod loudness;
 mod onset;
