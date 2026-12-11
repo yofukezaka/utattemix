@@ -147,7 +147,7 @@ struct TimingLayers {
 - 内部処理はすべて 32-bit float 以上で行い、途中で整数PCMにしない。
 - リサンプルは「再生時：トラックのサンプルレート → デバイスのレート」「書き出し時：→ 指定レート」の各1回に限る。再生時のリサンプラーには、セグメントの列をつないだ連続した入力を渡す。
 - エフェクト（EQ、コンプなど）はレンダリング後のミキサー段で、再生と書き出しで同じ実装を使う。
-- 編集前後の比較（A/B切替、左右振り分け）はミキサーの出力ルーティングとして実装し、編集前の音は元音源のバッファをそのまま読む。
+- 比較（比較対象の補正前・オリジナルと補正後）は、左右に分けるか重ねるかのミキサーの出力ルーティングとして実装し、補正前の音は元音源のバッファをそのまま読む（[ADR 0026](adr/0026-beginner-screen-layout.md)）。
 
 ## ボーカル処理（ピッチシフト・時間伸縮）
 
@@ -193,13 +193,14 @@ struct TimingLayers {
 
 ## GUI の実装
 
-- 座標変換は、すべてのレーンで共有する横軸 `TimeAxis`（時刻⇔x）と、領域ごとの縦軸（波形のレーンの `LaneAxis`、ピッチ編集エリアの音高の `PitchAxis`（セント⇔y））に分ける。波形・音符・グリッドは同じ `TimeAxis` を使う。拡大しても位置がずれないことはこれで保証する。
-- ピッチ編集エリア（`PitchEditor`）は、中央領域を上下に分けた下側に置く。上側は時間ルーラーと波形のレーンである。横軸を波形のレーンと共有し、表示切替とサイズ変更ができる。表示の対象は、選んだ歌ってみたボーカルのトラックである。
+- 座標変換は、すべてのレーンで共有する横軸 `TimeAxis`（時刻⇔x）と、領域ごとの縦軸（波形のレーンの `LaneAxis`、ボーカル編集の音高の `PitchAxis`（セント⇔y））に分ける。波形・音符・グリッドは同じ `TimeAxis` を使う。拡大しても位置がずれないことはこれで保証する。
+- ボーカル編集（`VocalEditor`）は下段のタブ（`LowerTab`）の1つで、上段（トラック一覧とタイムライン）と横軸を共有する。表示切替はタブで行い、上段との境界のドラッグで高さを変えられる。表示の対象は、選んだ歌ってみたボーカルのトラックである（[ADR 0023](adr/0023-pitch-editor-layout-and-axes.md)、[ADR 0026](adr/0026-beginner-screen-layout.md)）。
+- 右ペイン（`SidePane`）は「ガイド」（`Guide`）と「詳細」（`Detail`）を切り替える（`SidePaneMode`）。既定は「ガイド」で、インスペクターは「詳細」のときだけ出す（[ADR 0026](adr/0026-beginner-screen-layout.md)）。
 - 選択状態（`SelectionState`：選んだトラック、時間の範囲、選んだ音符）は、ドキュメントの外の1つの値として vox-app が持ち、Undo/Redo の対象にしない。補正の部分適用（`selection`）とは別のものである。
-- `TimeAxis` の独立は Phase 2 の準備で、ピッチ編集エリアと `PitchAxis` は Phase 2 で実装する。出典：[ADR 0023](adr/0023-pitch-editor-layout-and-axes.md)。
-- ピッチ編集エリア（ピアノロール）と波形は egui の Painter で自前描画する。表示範囲の外は描かない。
+- `TimeAxis` の独立は Phase 2 の準備で、ボーカル編集と `PitchAxis` は Phase 2 で実装する。出典：[ADR 0023](adr/0023-pitch-editor-layout-and-axes.md)。
+- ボーカル編集（ピアノロール）と波形は egui の Painter で自前描画する。表示範囲の外は描かない。
 - 波形は min/max のピークを2の累乗ごとに前計算した多段ピラミッドから、拡大率に合う段を選んで描く。ピッチカーブも拡大率に応じて間引く。
-- 編集ツール（選択、ピッチ、タイミング、分割、カーブ描画）は状態機械として実装し、ドラッグは「編集と Undo/Redo」のトランザクションAPIにつなぐ。
+- 編集ツールはユーザーが選ばず、ポインターの下にあるもの（音符の本体、端など）で決まる。状態機械（`EditTool`）として実装し、ドラッグは「編集と Undo/Redo」のトランザクションAPIにつなぐ。ピッチカーブの描き直しの切り替えは、右ペインが「詳細」のときだけ出す（[ADR 0026](adr/0026-beginner-screen-layout.md)）。
 
 ## 永続化
 
@@ -224,7 +225,7 @@ struct TimingLayers {
 
 数値の目標は未定。決まったらここに書き、ベンチマークとテストで確かめる。
 
-- 10分程度の音源でも、波形・ピッチ編集画面の操作が重くならない。
+- 10分程度の音源でも、波形・ボーカル編集の操作が重くならない（[ADR 0026](adr/0026-beginner-screen-layout.md)）。
 - 補正率や音符を変えたら、できる限りすぐに再生に反映される。
 - 長時間再生してもメモリ使用量が増え続けない。
 - オーディオ設定（`docs/spec.md` の「設定画面」）の変更は、エンジンのデバイスストリームを作り直して反映する。サンプルレートが「ボーカル音源に合わせる」の場合、ボーカルトラックのリサンプル段は通さない。
@@ -249,7 +250,7 @@ struct TimingLayers {
 ## フェーズごとの実装の要点
 
 - **Phase 1**：vox-model、vox-io、vox-render、vox-engine、vox-core、vox-app を作る（vox-dsp は作らない）。レンダラーは「未編集はそのまま返す」経路だけを先に作り、再生は最初からレンダリングキャッシュ経由にする。Phase 1 は1トラック1セグメントで、音源をコピーせずメモリマップを参照する。リサンプルは vox-engine の内部に置き（[ADR 0009](adr/0009-resampler-location.md)）、デコード済みPCMのキャッシュはアプリ全体のキャッシュのフォルダに（[ADR 0005](adr/0005-pcm-cache-location.md)）、開始位置補正はトラックの値として（[ADR 0014](adr/0014-track-offset.md)）、自動保存はアプリ全体の自動保存のフォルダに（[ADR 0015](adr/0015-autosave-location.md)）置く。後のフェーズは処理を足すだけで済む。
-- **Phase 2**：F0推定、発音検出（音符分割の内部でだけ使う）、音符分割、`Layered` の手動層、PSOLA と比較候補の評価。`TimingLayers` の型と保存形式（`base` だけを使う。[ADR 0021](adr/0021-onset-detection-and-timing-layers.md)）、音符列のフレーズの塊と保存形式の版2（[ADR 0018](adr/0018-phrase-structural-sharing.md)）、解析結果の保存（`analysis\`。[ADR 0019](adr/0019-analysis-storage-and-cache.md)）、再生経路のセグメント化とクロスフェードの切り替え、ワーカープール（rayon。[ADR 0020](adr/0020-segment-list-and-live-switch.md)）、ピッチ編集エリアと音高軸（[ADR 0023](adr/0023-pitch-editor-layout-and-axes.md)）。
+- **Phase 2**：F0推定、発音検出（音符分割の内部でだけ使う）、音符分割、`Layered` の手動層、PSOLA と比較候補の評価。`TimingLayers` の型と保存形式（`base` だけを使う。[ADR 0021](adr/0021-onset-detection-and-timing-layers.md)）、音符列のフレーズの塊と保存形式の版2（[ADR 0018](adr/0018-phrase-structural-sharing.md)）、解析結果の保存（`analysis\`。[ADR 0019](adr/0019-analysis-storage-and-cache.md)）、再生経路のセグメント化とクロスフェードの切り替え、ワーカープール（rayon。[ADR 0020](adr/0020-segment-list-and-live-switch.md)）、ボーカル編集と音高軸（[ADR 0023](adr/0023-pitch-editor-layout-and-axes.md)、[ADR 0026](adr/0026-beginner-screen-layout.md)）。
 - **Phase 3**：時間マップ、発音位置の表示と修正、拍追跡、時間伸縮、クオンタイズ層。
 - **Phase 4**：分離プロセス、キー推定、DTW同期、オニオンスキン表示。
 - **Phase 5**：オリジナル基準の補正層を埋める処理。補正は値を書くだけで、音を作る処理は Phase 2・3 のものをそのまま使う。
