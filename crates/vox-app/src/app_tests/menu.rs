@@ -753,6 +753,30 @@ fn m5_stop_item_while_stopped_returns_to_the_play_start_like_the_toolbar() {
 }
 
 #[test]
+fn m5_stop_item_while_stopped_returns_to_a_nonzero_play_start() {
+    let fake = FakeOutput::new(vec![speakers()]);
+    let mut fixture = Fixture::with_audio("m5-stop-nonzero", &fake, None);
+    fixture.load_numbered("カラオケ音源");
+    // 再生位置を 0.5 秒 (24000) に動かしてから再生を始める。 再生の開始位置は 24000 になる
+    fixture.click_ruler(50.0);
+    assert_eq!(fixture.session().playhead_frames(), 24000);
+    fixture.choose_menu_item_stepping("再生", "再生 / 一時停止");
+    fixture.settle();
+    assert!(fixture.session().is_playing());
+    assert_eq!(read_left(&fake, 1024).len(), 1024);
+    fixture.harness.run_steps(2);
+    // 開始位置より先で一時停止する
+    fixture.choose_menu_item_stepping("再生", "再生 / 一時停止");
+    assert!(!fixture.session().is_playing());
+    assert_eq!(fixture.session().playhead_frames(), 25024);
+    // 停止中に「停止」を選ぶと、0 ではなく再生の開始位置 (24000) に戻り、停止のまま
+    fixture.choose_menu_item_stepping("再生", "停止");
+    assert_eq!(fixture.session().playhead_frames(), 24000);
+    assert_eq!(fixture.app().playhead(), Seconds(0.5));
+    assert!(!fixture.session().is_playing());
+}
+
+#[test]
 fn m5_to_start_item_while_playing_seeks_to_zero_and_keeps_playing_like_the_toolbar() {
     let fake = FakeOutput::new(vec![speakers()]);
     let mut fixture = Fixture::with_audio("m5-start-playing", &fake, None);
