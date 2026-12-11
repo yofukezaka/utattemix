@@ -22,7 +22,7 @@ const TAIL_TRIM_CENTS: f64 = 50.0;
 /// ドリフトの低域通過の遮断周波数 (Hz)。
 const DRIFT_CUTOFF_HZ: f64 = 3.0;
 /// 低域通過の前後に足す、奇の折り返しのフレーム数の上限。
-const REFLECT_FRAMES: usize = 12;
+const REFLECT_FRAMES: usize = 60;
 
 /// ビブラートの半周期の振れ幅の下限 (セント。 山と谷の差)。
 const VIBRATO_MIN_SWING_CENTS: f64 = 30.0;
@@ -178,7 +178,7 @@ impl Biquad {
 }
 
 /// 4 次 Butterworth の低域通過 (遮断 3 Hz。 レートは解析のフレームのレート `frame_rate`) を前向きと後ろ向きに
-/// かける (位相ずれなし)。 端は奇の折り返し (2 x0 − x[i]) で min(12, 長さ − 1) フレームを足してからかけ、
+/// かける (位相ずれなし)。 端は奇の折り返し (2 x0 − x[i]) で min(60, 長さ − 1) フレームを足してからかけ、
 /// 足した分を捨てる。
 ///
 /// 4 次は Q = 1 / (2 cos(π/8)) と Q = 1 / (2 cos(3π/8)) の 2 次の 2 つ。 前後でかけた後の振幅の比は
@@ -491,14 +491,14 @@ mod tests {
 
     #[test]
     fn lowpass_follows_a_slow_sway_with_no_phase_shift_and_a_bounded_edge_error() {
-        // 1 Hz・振れ幅 100 (1 周期の 201 フレーム)。 端から 0.2 s (40 フレーム) を除けば 3 セント以内。 端は過渡応答
-        // (奇の折り返しの 12 フレームでは抑えきれない。 測った値は右端の最後のフレームで 24 セント) があるので、
-        // 30 セント以内 (振れ幅 50 より小さい) だけを確かめる。
+        // 1 Hz・振れ幅 100 (1 周期の 201 フレーム)。 端から 0.2 s (40 フレーム) を除く内側は 0.5 セント未満
+        // (測った値 0.19)、端 (最後のフレームが最大) も 1.5 セント未満 (測った値 0.99)。 奇の折り返しが 60 フレーム
+        // (300 ms) あるので、端の過渡応答が小さい (折り返しが 12 フレームのときは右端の最後のフレームで 24 セント)。
         let input = sine_frames(201, 1.0, 100.0, 0, 200);
         let output = zero_phase_lowpass(&input, FRAME_RATE);
         for k in 0..201 {
             let error = (output[k] - input[k]).abs();
-            let limit = if (40..=160).contains(&k) { 3.0 } else { 30.0 };
+            let limit = if (40..=160).contains(&k) { 0.5 } else { 1.5 };
             assert!(error < limit, "フレーム {k}: {} と {}", output[k], input[k]);
         }
     }

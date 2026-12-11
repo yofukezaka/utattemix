@@ -127,13 +127,14 @@ fn n7_vibrato_goes_to_modulation_and_slow_sway_to_drift() {
             let drift = output.frames.drift()[frame].expect("ドリフトがある").0;
             let f0 = output.frames.f0()[frame].expect("有声のフレーム").0;
             if name == "5.5 Hz" {
+                // 折り返しの長さ (60 フレーム) の都合で 6.5 (コントローラーの裁定。 理由は thoughts)。
                 assert!(
-                    drift.abs() <= 5.0,
+                    drift.abs() <= 6.5,
                     "{name}: フレーム {frame}: |ドリフト| {drift}"
                 );
-                // 中心音高 + ドリフトは、揺れの中心の 6900 から 5 セント以内。
+                // 中心音高 + ドリフトは、揺れの中心の 6900 から 6.5 セント以内 (折り返し 60 での測定値は端から 0.2 s のフレームで -5.64)。
                 assert!(
-                    (note.center.0 + drift - 6900.0).abs() <= 5.0,
+                    (note.center.0 + drift - 6900.0).abs() <= 6.5,
                     "{name}: フレーム {frame}: 中心音高 {} + ドリフト {drift}",
                     note.center.0
                 );
@@ -279,6 +280,26 @@ fn n9_scoop_and_fall_tag_boundaries() {
         tags_of(&last_high(61), 1),
         (false, false),
         "7000 を最後に取るのが 305 ms 前"
+    );
+}
+
+#[test]
+fn drift_at_the_note_end_follows_a_fall_instead_of_leaking_into_modulation() {
+    // 7000 を保ち、最後の 200 ms (40 フレーム) で 100 セント下がって終わる 1.0 s の音符。 最後のフレームで
+    // ドリフトが「F0 − 中心音高」を 10 セント以内で追う (折り返しが短いと、ドリフトが追えず -56 セント付近になり、
+    // 差がモジュレーションに漏れる)。
+    let f0 = frames_of(200, |k| 7000.0 - 100.0 * (k as f64 - 160.0).max(0.0) / 39.0);
+    let (output, _) = analyze_note(&f0);
+    let note = only_note(&output);
+    assert_eq!(note.center.0, 7000.0);
+    let last = frame_range(note).end - 1;
+    let drift = output.frames.drift()[last]
+        .expect("音符のフレームはドリフトを持つ")
+        .0;
+    let swing = output.frames.f0()[last].expect("有声のフレーム").0 - note.center.0;
+    assert!(
+        (drift - swing).abs() <= 10.0,
+        "最後のフレーム: ドリフト {drift}、F0 - 中心音高 {swing}"
     );
 }
 
