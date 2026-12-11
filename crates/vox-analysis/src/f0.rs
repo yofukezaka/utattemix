@@ -18,7 +18,7 @@ pub trait AnalysisProgress {
 pub trait F0Estimator {
     /// モノラルの PCM (32-bit float) の F0 を推定する。
     ///
-    /// `sample_rate` は 8000 Hz 以上 384000 Hz 以下。 推定する音高の範囲は 55 Hz 以上 1760 Hz 以下。
+    /// `sample_rate` は 8000 Hz 以上 384000 Hz 以下。 推定する音高の範囲は推定器ごとに決める (`Pyin` は 55 Hz 以上 1760 Hz 以下)。
     /// 進捗は `progress` に報告し、キャンセルが要求されたら `None` を返す (部分的な結果は返さない)。
     /// 同じ入力からは、並列の計算に使うスレッドの数によらず、ビット単位で同じ `F0Track` を返す。
     fn estimate(

@@ -39,7 +39,7 @@ rayon は、`Cargo.lock` が固定する版 (1.12.0。 内部の rayon-core は 
 ### 未成熟・実験的な場合のリスクと撤退方法
 
 - 成熟したクレートで、実験的ではない。 API は安定している (1.x)。
-- 撤退する場合は、vox-analysis の並列の計算 (`par_iter().map(..).collect()` の 1 か所) を、`std::thread::scope` による区切りの分割か、逐次の `iter()` に置き換える。 計算がフレームごとに独立で、結果の集め方は順番を保つだけなので、`F0Track` の値は変わらない (速度だけが変わる)。 vox-core のワーカープール (f032) の撤退は、その feature の ADR・PR で扱う。
+- 撤退する場合は、vox-analysis の並列の計算 (`into_par_iter().map_init(..).collect()` の 1 か所) を、`std::thread::scope` による区切りの分割か、逐次の `iter()` に置き換える。 計算がフレームごとに独立で、結果の集め方は順番を保つだけなので、`F0Track` の値は変わらない (速度だけが変わる)。 vox-core のワーカープール (f032) の撤退は、その feature の ADR・PR で扱う。
 
 ## 決定
 
