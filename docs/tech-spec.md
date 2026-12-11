@@ -72,7 +72,7 @@ struct Note {
     drift_scale: Layered<f64>,        // ドリフトの倍率（base = 1.0）
     gain_db: Layered<f64>,            // 音量（base = 0.0 dB）
     confidence: f64,                  // 解析信頼度（0.0〜1.0）
-    tags: Vec<ExpressionTag>,         // Vibrato、Scoop、Fall
+    tags: BTreeSet<ExpressionTag>,    // Vibrato、Scoop、Fall（この順に並べて保存する）
     timing: TimingLayers,             // 出力上の開始位置と長さ
     muted: bool,                      // 無音化
 }
@@ -224,9 +224,9 @@ struct TimingLayers {
 
 - プロジェクトはフォルダ形式（例：`MySong.voxproj/`）とする。
   - `project.json`：スキーマバージョンとドキュメント
-  - `history.bin`：編集履歴。ハッシュを取った内容アドレス方式で保存し、同じ内容は1回だけ書く。重複除去の単位は、版1ではトラック、版2（Phase 2）ではフレーズの塊とする（[ADR 0018](adr/0018-phrase-structural-sharing.md)）。版2では、フレーズを内容のハッシュで1回だけ書き、トラックはフレーズのハッシュの列で参照する。フレーズのハッシュは、そのフレーズの JSON（整形なし）の UTF-8 のバイト列の blake3 とし、トラックのハッシュは、フレーズのハッシュの列を含むトラックの JSON から求める
+  - `history.bin`：編集履歴。ハッシュを取った内容アドレス方式で保存し、同じ内容は1回だけ書く。重複除去の単位は、版1ではトラック、版2（Phase 2）ではフレーズの塊とする（[ADR 0018](adr/0018-phrase-structural-sharing.md)）。版2では、`history.bin` の `phrases` に、フレーズを内容のハッシュで1回だけ書き、トラックはフレーズのハッシュの列で参照する。フレーズのハッシュは、そのフレーズの JSON（整形なし）の UTF-8 のバイト列の blake3 とし、トラックのハッシュは、フレーズのハッシュの列を含むトラックの JSON から求める
   - `analysis\`：音の生成が依存する解析結果。内容のハッシュを名前にした変更不可のファイル（Phase 2 で作る。[ADR 0019](adr/0019-analysis-storage-and-cache.md)）。名前は `<ハッシュの64桁の16進（小文字）>.bin` で、ハッシュはファイルの全バイトの blake3 とする。形式は独自の単純なバイナリ形式（先頭のマジック、形式の版、ヘッダー、リトルエンディアンの数値の列）とし、詳細は f030 で決める
-- 保存形式の版2：`project.json` と `history.bin` のスキーマバージョンを2にする。版1のプロジェクトは移行関数で版2にしてから読み、版1の移行ではすべてのトラックに「解析結果なし」（`analysis` が `null`）を加える。`project.json` のトラックは、`analysis` に、ハッシュ、次に振る音符の識別子、フレーズの列（各フレーズは音符の列）をそのまま持つ。音符の層の鍵は、補正（round 3 以降）で使う形をそろえ、round 1 は `auto`・`quantize`・`original`・`curve_override` を常に `null` で書き、読むときに `null` 以外なら不正とする。不正の扱いは版1と同じで、`project.json` の不正は「開けない」、`history.bin` の不正は「編集履歴を読み込めなかった」とし、未知のキーは無視する。版のスタックの仕組みは変えず、読み込んだ版どうしで同じフレーズは `Arc` を共有する（[ADR 0018](adr/0018-phrase-structural-sharing.md)、[ADR 0021](adr/0021-onset-detection-and-timing-layers.md)、[ADR 0027](adr/0027-phase2-round1-analysis-model-and-worker-pool.md)）。
+- 保存形式の版2：`project.json` と `history.bin` のスキーマバージョンを2にする。版1のプロジェクトは移行関数で版2にしてから読み、版1の移行（`project.json` と `history.bin` の両方）ではすべてのトラックに「解析結果なし」（`analysis` が `null`）を加え、`history.bin` には空の `phrases` を加える。移行した `history.bin` のトラックの鍵（ハッシュ）は版1のままとする（読むときの名前にしか使わないため。次に保存すると版2のハッシュで書き直す）。`project.json` のトラックは、`analysis` に、解析のフレームの値のファイルのハッシュ（`frames`。64桁の16進）、次に振る音符の識別子（`next_note_id`）、フレーズの列（`phrases`。各フレーズは音符の列）をそのまま持つ。解析結果を持てるのは歌ってみたボーカルのトラックだけで、ほかの役割のトラックが持つ `project.json` は不正とする。音符の層の鍵は、補正（round 3 以降）で使う形をそろえ、round 1 は `auto`・`quantize`・`original`・`curve_override` を常に `null` で書き、読むときに `null` 以外なら不正とする。不正の扱いは版1と同じで、`project.json` の不正は「開けない」、`history.bin` の不正は「編集履歴を読み込めなかった」とし、未知のキーは無視する。音符は、識別子が1以上で、トラックの中で重ならず、`next_note_id` 未満であること、`src` の始まりが終わりより前で、終わりがソースのフレーム数以下であること、タイミングの長さが1以上であること、元音源時刻の順に並んで（フレーズをまたいでも）重ならないこと、フレーズが1つ以上の音符を持つことを、読むときに確かめ、満たさなければ不正とする（`confidence` は 0.0〜1.0 に丸め、未知の名前の表現のタグは捨てる）。版のスタックの仕組みは変えず、読み込んだ版どうしで同じフレーズは `Arc` を共有する（[ADR 0018](adr/0018-phrase-structural-sharing.md)、[ADR 0021](adr/0021-onset-detection-and-timing-layers.md)、[ADR 0027](adr/0027-phase2-round1-analysis-model-and-worker-pool.md)）。
 - 解析結果のファイルの扱い（[ADR 0019](adr/0019-analysis-storage-and-cache.md)、[ADR 0027](adr/0027-phase2-round1-analysis-model-and-worker-pool.md)）：
   - 保存（名前を付けて保存を含む）は、どれかの版が参照するファイルのうち、保存先の `analysis\` にないものを書いてから、`project.json`・`history.bin` の保存の手順に入る。同じ名前のファイルがすでにあれば書かない（名前が内容を表すため）。ファイルを書けなければ保存全体を失敗とし、`project.json`・`history.bin` は変えない。
   - 保存に成功した後、どの版からも参照されないファイルを `analysis\` から消す。消すのは名前の規則に合うファイルだけで、ほかのファイルとフォルダには触れない。消せなくても保存は成功とする。
