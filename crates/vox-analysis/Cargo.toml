@@ -1,0 +1,16 @@
+[package]
+name = "vox-analysis"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT"
+publish = false
+description = "Audio analysis (F0 estimation). Depends only on vox-dsp, vox-model and rayon."
+
+[dependencies]
+rayon = "1.12.0"
+vox-dsp = { path = "../vox-dsp" }
+vox-model = { path = "../vox-model" }
+
+[dev-dependencies]
+vox-testkit = { path = "../vox-testkit" }
