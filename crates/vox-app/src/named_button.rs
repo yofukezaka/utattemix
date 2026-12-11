@@ -9,7 +9,7 @@
 use eframe::egui::{Color32, Painter, Rect, Response, Role, Sense, Ui, UiBuilder, WidgetInfo};
 
 /// `rect` に、名前が `name` のボタンを置く。 押せるのは `enabled` のときだけで、無効のときは押せず、無効の見た目にする。
-/// `selected` のときは、押した状態の見た目にする (読み上げには出さない。 切り替えのボタンは `show_toggle`)。
+/// 押した状態の見た目が要るボタン (切り替えのボタン) は `show_toggle` を使う。
 /// 背景は部品の状態 (押下・ホバーなど) の色で塗り、中身は `paint` が描く。 `paint` には、描く先、ボタンの領域、
 /// 中身を描く文字・線の色、部品の応答 (ホバー・押下の判定) を渡す。
 pub fn show(
@@ -17,10 +17,9 @@ pub fn show(
     rect: Rect,
     name: &str,
     enabled: bool,
-    selected: bool,
     paint: impl FnOnce(&Painter, Rect, Color32, &Response),
 ) -> Response {
-    place(ui, rect, name, enabled, selected, None, paint)
+    place(ui, rect, name, enabled, false, None, paint)
 }
 
 /// `show` と同じだが、オンとオフを切り替えるボタン。 `on` のときは押した状態の見た目にし、読み上げにも

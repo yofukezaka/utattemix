@@ -575,16 +575,15 @@ impl VoxApp {
             if !slot.is_positive() {
                 continue;
             }
-            let response =
-                named_button::show(ui, slot, name, true, false, |painter, rect, color, _| {
-                    painter.text(
-                        rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        symbol,
-                        egui::FontId::proportional(ZOOM_BUTTON_FONT_SIZE),
-                        color,
-                    );
-                });
+            let response = named_button::show(ui, slot, name, true, |painter, rect, color, _| {
+                painter.text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    symbol,
+                    egui::FontId::proportional(ZOOM_BUTTON_FONT_SIZE),
+                    color,
+                );
+            });
             if response.clicked() {
                 self.timeline.apply_zoom(action, project_len);
             }

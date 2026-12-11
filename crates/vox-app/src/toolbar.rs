@@ -150,16 +150,9 @@ pub fn show(ui: &mut Ui, state: &ToolbarState) -> Option<ToolbarCommand> {
 /// 背景を強調の色 (ホバーで明るく、押している間は暗く)、アイコンを濃い色で描く。
 fn icon_button(ui: &mut Ui, name: &str, enabled: bool, icon: Icon) -> bool {
     let rect = button_rect(ui);
-    named_button::show(
-        ui,
-        rect,
-        name,
-        enabled,
-        false,
-        |painter, rect, color, response| {
-            paint_button_icon(painter, rect, color, response, icon);
-        },
-    )
+    named_button::show(ui, rect, name, enabled, |painter, rect, color, response| {
+        paint_button_icon(painter, rect, color, response, icon);
+    })
     .clicked()
 }
 
