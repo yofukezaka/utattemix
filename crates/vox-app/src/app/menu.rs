@@ -62,10 +62,8 @@ impl VoxApp {
                     panels::view_menu_items(
                         ui,
                         &mut [
-                            &mut self.toolbar_toggle,
                             &mut self.track_list_toggle,
                             &mut self.inspector_toggle,
-                            &mut self.transport_toggle,
                             &mut self.status_toggle,
                         ],
                     );

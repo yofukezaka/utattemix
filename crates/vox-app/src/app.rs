@@ -11,6 +11,7 @@ mod input;
 mod menu;
 mod project_flow;
 
+use menu::EditAction;
 use project_flow::{Env, Flow};
 
 use crate::audio_settings_window::AudioSettingsWindow;
@@ -27,11 +28,12 @@ use crate::named_button;
 use crate::panels::{self, Edge, PanelBorderTool, PanelToggle, ResizableWidth};
 use crate::status;
 use crate::theme;
+use crate::time_axis::ZOOM_BUTTONS_WIDTH;
 use crate::timeline::{
     self, LaneSource, TimelineRects, TimelineState, TimelineTools, ToolbarAction,
 };
+use crate::toolbar::{self, ToolbarCommand, ToolbarState};
 use crate::track_list::{self, TrackListView};
-use crate::transport_panel;
 
 /// 停止中 (再生もジョブもない間) に、次の描画を要求する間隔。 入力がなくても、オーディオ出力のワーカーの結果
 /// (開き直しの成否、デバイスのエラー、設定の保存の失敗、デバイスの一覧の取り直し) が画面に出るようにする。
@@ -43,8 +45,8 @@ const INSPECTOR_DEFAULT_WIDTH: f32 = 280.0;
 const INSPECTOR_MIN_WIDTH: f32 = 200.0;
 const INSPECTOR_MAX_WIDTH: f32 = 480.0;
 
-/// 拡大・縮小のボタン 1 つの幅 (px)。 3 つで `time_axis::ZOOM_BUTTONS_WIDTH` (72 px)。
-const ZOOM_BUTTON_WIDTH: f32 = 24.0;
+/// 拡大・縮小のボタン 1 つの幅 (px)。 3 つで `time_axis::ZOOM_BUTTONS_WIDTH` (72 px) になる (1 か所で定義した値から導く)。
+const ZOOM_BUTTON_WIDTH: f32 = ZOOM_BUTTONS_WIDTH as f32 / 3.0;
 /// 拡大・縮小のボタンの記号の文字の大きさ。
 const ZOOM_BUTTON_FONT_SIZE: f32 = 11.0;
 
@@ -91,8 +93,6 @@ pub struct VoxApp {
     /// トラック一覧で選んでいるトラック。 UI 状態で、ドキュメントにも履歴にも入れない。
     selected_track: Option<TrackId>,
     inspector: InspectorState,
-    toolbar_toggle: PanelToggle,
-    transport_toggle: PanelToggle,
     status_toggle: PanelToggle,
     errors: ErrorWindow,
     audio_settings: AudioSettingsWindow,
@@ -139,8 +139,6 @@ impl VoxApp {
             inspector_toggle: PanelToggle::shown("インスペクター"),
             selected_track: None,
             inspector: InspectorState::default(),
-            toolbar_toggle: PanelToggle::shown("ツールバー"),
-            transport_toggle: PanelToggle::shown("トランスポート"),
             status_toggle: PanelToggle::shown("ステータス表示"),
             errors: ErrorWindow::default(),
             audio_settings: AudioSettingsWindow::default(),
@@ -257,11 +255,12 @@ impl VoxApp {
 
         let project_len = self.project_len_sec();
 
-        self.layout.toolbar = None;
-        if self.toolbar_toggle.visible {
-            // 部品は後で置く (拡大・縮小のボタンはスクロールバーの行の右端に移った)
-            let response = egui::Panel::top("toolbar").show(ui, |_ui| {});
-            self.layout.toolbar = Some(response.response.rect);
+        // ツールバーは常に表示する。 押されたボタンは、パネルを描いた後に実行する
+        let toolbar_state = self.toolbar_state();
+        let response = egui::Panel::top("toolbar").show(ui, |ui| toolbar::show(ui, &toolbar_state));
+        self.layout.toolbar = Some(response.response.rect);
+        if let Some(command) = response.inner {
+            self.run_toolbar_command(command);
         }
 
         self.layout.status = None;
@@ -277,12 +276,6 @@ impl VoxApp {
             }
         }
 
-        // トランスポートのパネルは、ステータス表示の上に置く (下の端のパネルは、先に置いたものが外側になる)
-        if self.transport_toggle.visible {
-            egui::Panel::bottom("transport")
-                .show(ui, |ui| transport_panel::show(ui, &mut self.session));
-        }
-
         // タイムラインの再生位置の縦線は、セッションの再生位置 (出力のフレーム番号 ÷ 出力のサンプルレート) に従う
         self.timeline.playhead = self.session.playhead_seconds();
         self.show_central(ui, project_len);
@@ -291,6 +284,35 @@ impl VoxApp {
 
         // 描画の中で始めたジョブ (読み込みなど) も数えて、次の描画の間隔を決め直す
         self.schedule_repaint(&ctx);
+    }
+
+    /// ツールバーが描くために読む、再生と履歴の状態。 再生位置は、描画のたびに読み直す。
+    fn toolbar_state(&self) -> ToolbarState {
+        ToolbarState {
+            can_undo: self.session.can_undo(),
+            can_redo: self.session.can_redo(),
+            playing: self.session.is_playing(),
+            looping: self.session.is_looping(),
+            position: toolbar::format_position(
+                self.session.playhead_frames(),
+                self.session.output_rate(),
+            ),
+        }
+    }
+
+    /// ツールバーで押されたボタンを実行する。 元に戻す・やり直すは「編集」メニューと同じ操作 (入力中の欄の確定を含む)、
+    /// 先頭へは時間ルーラーの時刻 0 のクリックと同じ操作、再生・一時停止は Space と同じ操作である。
+    fn run_toolbar_command(&mut self, command: ToolbarCommand) {
+        match command {
+            ToolbarCommand::Undo => self.run_edit_action(EditAction::Undo),
+            ToolbarCommand::Redo => self.run_edit_action(EditAction::Redo),
+            ToolbarCommand::ToStart => {
+                timeline::seek(&mut self.session, &mut self.timeline, Seconds(0.0));
+            }
+            ToolbarCommand::Stop => self.session.stop(),
+            ToolbarCommand::PlayPause => self.toggle_play_pause(),
+            ToolbarCommand::SetLoop(looping) => self.session.set_loop(looping),
+        }
     }
 
     /// トラック一覧とタイムラインの領域を決めて描く。

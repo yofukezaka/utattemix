@@ -12,7 +12,7 @@
 use std::sync::atomic::AtomicU64;
 
 use eframe::egui::{Key, ViewportCommand, ViewportEvent, ViewportId};
-use vox_core::{Command, PanelVisibility, Seconds, TrackId, ViewSettings};
+use vox_core::{Command, Seconds, TrackId, ViewSettings};
 
 use super::*;
 use vox_testkit::wav_f32;
@@ -1158,20 +1158,10 @@ fn u18_c_saving_over_the_current_project_does_not_ask() {
 fn u10_no_label_of_out_of_scope_features_in_the_file_menu() {
     let mut fixture = Fixture::new("p-f003-u10");
     fixture.click_label("ファイル");
-    let mut labels: Vec<String> = fixture
-        .harness
-        .root()
-        .children_recursive()
-        .filter_map(|node| node_text(&node))
-        .collect();
+    // ツールバーは B12 で確かめるため、ツールバーの外のノードだけを集める
+    let mut labels = fixture.texts_outside_toolbar();
     fixture.click_label("音声を読み込む");
-    labels.extend(
-        fixture
-            .harness
-            .root()
-            .children_recursive()
-            .filter_map(|node| node_text(&node)),
-    );
+    labels.extend(fixture.texts_outside_toolbar());
     for expected in [
         "新規プロジェクト",
         "プロジェクトを開く",
@@ -2384,8 +2374,6 @@ fn s42_new_project_restores_the_default_view_settings() {
         must(fixture.app().layout().inspector_handle, "inspector_handle").center();
     fixture.drag(inspector_handle, inspector_handle - vec2(120.0, 0.0));
     fixture.click_label("表示");
-    fixture.click_label("ツールバー");
-    fixture.click_label("表示");
     fixture.click_label("ステータス表示");
     fixture.save_as("custom");
     let before = fixture.app().view_settings();
@@ -2400,16 +2388,10 @@ fn s42_new_project_restores_the_default_view_settings() {
     assert_eq!(view.view_start, Seconds(0.0));
     assert_eq!(view.track_list_width, 200.0);
     assert_eq!(view.inspector_width, 280.0);
-    assert_eq!(
-        view.panels,
-        PanelVisibility {
-            toolbar: true,
-            track_list: true,
-            inspector: true,
-            transport: true,
-            status: true,
-        }
-    );
+    // f021: ツールバーとトランスポートは常に表示するため、この 2 つの値は確かめない (保存する値は B9 で確かめる)
+    assert!(view.panels.track_list);
+    assert!(view.panels.inspector);
+    assert!(view.panels.status);
 }
 
 // ---- S28、S28b、S28c、S28d: 手で書き換えたファイル ----

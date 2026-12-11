@@ -1,0 +1,454 @@
+//! ツールバーの画面のテスト (feature doc f021 の `### ツールバーの中身`・`### 再生コントローラー`・`### 表示`・
+//! `### 比較の部品`・`### 表示切替と表示設定`、検証項目 B1〜B6・B9・B12)。
+//!
+//! 期待値は feature doc の表の literal。 再生の状態は偽のデバイス (`FakeOutput`) のコールバックをテストが直接呼んで進める。
+
+// 番号付きの信号の値 (例: 0.0156402587890625) をそのまま literal で書く。 f32 で正確に表せる値である
+#![allow(clippy::excessive_precision)]
+
+use egui::accesskit::{Role, Toggled};
+
+use super::audio::{read_left, speakers};
+use super::project::{edit_project, make_project, set_value};
+use super::*;
+
+impl Fixture {
+    /// 役割が `role` で名前が `name` の部品。 なければ失敗する。
+    fn part<'a>(&'a self, role: Role, name: &'a str) -> egui_kittest::Node<'a> {
+        let node = self.harness.query_by_role_and_label(role, name);
+        assert!(node.is_some(), "{role:?}「{name}」が表示されている");
+        node.expect("直前の assert で存在を確かめた")
+    }
+
+    /// 名前が `label` の部品の領域。 なければ失敗する。
+    fn label_rect(&self, label: &str) -> egui::Rect {
+        let node = self.harness.query_by_label(label);
+        assert!(node.is_some(), "「{label}」が表示されている");
+        node.map_or(egui::Rect::NOTHING, |node| node.rect())
+    }
+
+    /// ツールバーの領域の中にある、無効でない部品 (ボタン・チェック・選択) の名前の集合。 選択は選んでいる文言を名前とする。
+    fn enabled_toolbar_parts(&self) -> std::collections::BTreeSet<String> {
+        let toolbar = must(self.app().layout().toolbar, "toolbar").expand(1.0);
+        self.harness
+            .root()
+            .children_recursive()
+            .filter(|node| {
+                let access = node.accesskit_node();
+                matches!(
+                    access.role(),
+                    Role::Button | Role::CheckBox | Role::ComboBox
+                ) && !access.is_disabled()
+                    && node.accesskit_node().bounding_box().is_some()
+                    && toolbar.contains_rect(node.rect())
+            })
+            .map(|node| {
+                let access = node.accesskit_node();
+                if access.role() == Role::ComboBox {
+                    access.value().unwrap_or_default()
+                } else {
+                    access.label().unwrap_or_default()
+                }
+            })
+            .collect()
+    }
+
+    /// 役割がラベルで文言が `text` のノードの数。 (名前の文字を画面に描いていないことの確認に使う。)
+    fn painted_label_count(&self, text: &str) -> usize {
+        self.harness
+            .root()
+            .children_recursive()
+            .filter(|node| {
+                let access = node.accesskit_node();
+                access.role() == Role::Label && access.value().as_deref() == Some(text)
+            })
+            .count()
+    }
+
+    /// 役割が選択 (コンボボックス) で、選んでいる文言が `text` のノード。
+    fn combo_with_value(&self, text: &str) -> Option<egui_kittest::Node<'_>> {
+        self.harness.root().children_recursive().find(|node| {
+            let access = node.accesskit_node();
+            access.role() == Role::ComboBox && access.value().as_deref() == Some(text)
+        })
+    }
+
+    /// 偽のデバイスで起動し、番号付きの信号のカラオケ音源を 1 つ読み込む。
+    fn with_numbered_track(label: &str) -> (Fixture, FakeOutput) {
+        let fake = FakeOutput::new(vec![speakers()]);
+        let mut fixture = Fixture::with_audio(label, &fake, None);
+        fixture.load_numbered("カラオケ音源");
+        (fixture, fake)
+    }
+}
+
+// ---- B1: 部品の並び ----
+
+#[test]
+fn b1_toolbar_has_the_parts_in_order() {
+    let mut fixture = Fixture::new("tb-b1a");
+    fixture.harness.run_steps(3);
+    let toolbar = must(fixture.app().layout().toolbar, "toolbar");
+
+    // 左から、履歴、再生コントローラーのボタン。 大きさは 28 × 24 px
+    let names = [
+        "元に戻す",
+        "やり直す",
+        "先頭へ",
+        "停止",
+        "再生",
+        "ループ再生",
+    ];
+    let rects: Vec<egui::Rect> = names.iter().map(|name| fixture.button_rect(name)).collect();
+    for (name, rect) in names.iter().zip(&rects) {
+        assert_close(f64::from(rect.width()), 28.0, &format!("{name} の幅"));
+        assert_close(f64::from(rect.height()), 24.0, &format!("{name} の高さ"));
+        assert!(
+            toolbar.contains_rect(*rect),
+            "{name} はツールバーの中: {rect:?}"
+        );
+    }
+    for pair in rects.windows(2) {
+        assert!(pair[0].right() < pair[1].left(), "左から順: {pair:?}");
+    }
+    // 区分の間は 12 px
+    assert_close(
+        f64::from(rects[2].left() - rects[1].right()),
+        12.0,
+        "履歴と再生コントローラーの間",
+    );
+
+    // その右に表示 (再生位置、小節、BPM、拍子)、さらに右端に比較の部品
+    let position = fixture.label_rect("0:00.000");
+    let bpm = fixture.label_rect("— BPM");
+    let compare = fixture.label_rect("比較して聴く");
+    let side_by_side = fixture.label_rect("左右で比較");
+    assert!(rects[5].right() < position.left(), "再生位置は右");
+    assert!(position.right() < bpm.left(), "BPM は再生位置の右");
+    assert!(bpm.right() < compare.left(), "比較して聴くは表示の右");
+    assert!(
+        compare.right() < side_by_side.left(),
+        "左右で比較は比較して聴くの右"
+    );
+    assert!(
+        toolbar.right() - side_by_side.right() < 16.0,
+        "左右で比較は右端: {side_by_side:?} {toolbar:?}"
+    );
+
+    // 名前の文字は描かない (読み上げの名前はある)。 旧トランスポートのパネルのチェック「ループ」もない
+    let texts = fixture.painted_texts();
+    for name in names {
+        assert_eq!(fixture.painted_label_count(name), 0, "{name}: ラベルがない");
+        assert!(!texts.iter().any(|t| t == name), "{name}: {texts:?}");
+    }
+    assert!(!fixture.has_label("ループ"));
+    // 停止中は「一時停止」の名前はない
+    assert!(
+        fixture
+            .harness
+            .query_by_role_and_label(Role::Button, "一時停止")
+            .is_none()
+    );
+}
+
+#[test]
+fn b1_the_button_name_is_shown_as_a_tooltip_on_hover() {
+    let mut fixture = Fixture::new("tb-b1b");
+    fixture.harness.run_steps(3);
+    // ホバーする前はツールチップのラベルがない
+    assert_eq!(fixture.painted_label_count("先頭へ"), 0);
+    let button = fixture.part(Role::Button, "先頭へ");
+    button.hover();
+    fixture.harness.run_steps(10);
+    assert_eq!(
+        fixture.painted_label_count("先頭へ"),
+        1,
+        "ホバーでツールチップに名前が出る"
+    );
+}
+
+#[test]
+fn a_disabled_button_also_shows_its_name_as_a_tooltip() {
+    // 履歴がないため無効の `元に戻す`。 無効の部品でも、ホバーで名前が出る (`named_button` の共通の経路)
+    let mut fixture = Fixture::new("tb-b1c");
+    fixture.harness.run_steps(3);
+    assert_eq!(fixture.painted_label_count("元に戻す"), 0);
+    let button = fixture.part(Role::Button, "元に戻す");
+    assert!(button.accesskit_node().is_disabled());
+    button.hover();
+    fixture.harness.run_steps(10);
+    assert_eq!(fixture.painted_label_count("元に戻す"), 1);
+}
+
+#[test]
+fn the_zoom_button_of_the_scrollbar_shows_its_name_as_a_tooltip_on_hover() {
+    let mut fixture = Fixture::new("tb-b1d");
+    fixture.harness.run_steps(3);
+    assert_eq!(fixture.painted_label_count("拡大"), 0);
+    fixture.part(Role::Button, "拡大").hover();
+    fixture.harness.run_steps(10);
+    assert_eq!(fixture.painted_label_count("拡大"), 1);
+}
+
+// ---- B2: 元に戻す・やり直す ----
+
+#[test]
+fn b2_undo_redo_buttons_follow_history() {
+    let mut fixture = Fixture::new("tb-b2a");
+    let disabled = |fixture: &Fixture, name: &str| {
+        fixture
+            .part(Role::Button, name)
+            .accesskit_node()
+            .is_disabled()
+    };
+    // 履歴 0 件: どちらも無効
+    assert_eq!(fixture.history(), 0);
+    assert!(disabled(&fixture, "元に戻す"));
+    assert!(disabled(&fixture, "やり直す"));
+
+    // 履歴 1 件 (トラックの追加): 元に戻すが有効
+    fixture.load_wav("sine.wav", 44100, 44100);
+    assert_eq!(fixture.history(), 1);
+    assert!(!disabled(&fixture, "元に戻す"));
+    assert!(disabled(&fixture, "やり直す"));
+
+    // 名前を変える編集の後、押すと Undo し、やり直すで Redo する
+    fixture.rename_selected("renamed");
+    assert_eq!(fixture.track_at(0).name, "renamed");
+    fixture.click_button("元に戻す");
+    assert_eq!(fixture.track_at(0).name, "sine");
+    assert!(!disabled(&fixture, "やり直す"));
+    fixture.click_button("やり直す");
+    assert_eq!(fixture.track_at(0).name, "renamed");
+    assert!(disabled(&fixture, "やり直す"));
+}
+
+#[test]
+fn b2_undo_commits_the_pending_input_before_undoing() {
+    let mut fixture = Fixture::new("tb-b2b");
+    fixture.load_wav("sine.wav", 44100, 44100);
+    fixture.click_row(0);
+    // 名前の欄に未確定の入力がある (Enter を押していない)
+    fixture.replace_text("名前", "typed");
+    assert_eq!(fixture.track_at(0).name, "sine");
+    assert_eq!(fixture.history(), 1);
+
+    fixture.click_button("元に戻す");
+    // 入力を確定した版 (名前 typed) が履歴に積まれ、それが戻る。 名前は元の `sine`、やり直すと `typed`
+    assert_eq!(fixture.track_at(0).name, "sine");
+    assert!(fixture.session().can_redo());
+    fixture.click_button("やり直す");
+    assert_eq!(fixture.track_at(0).name, "typed");
+}
+
+// ---- B3: 再生・一時停止・停止・ループ再生 ----
+
+#[test]
+fn b3_play_button_toggles_and_others_match_f004() {
+    let (mut fixture, fake) = Fixture::with_numbered_track("tb-b3a");
+    let has_button = |fixture: &Fixture, name: &str| {
+        fixture
+            .harness
+            .query_by_role_and_label(Role::Button, name)
+            .is_some()
+    };
+    assert!(has_button(&fixture, "再生"));
+    assert!(!has_button(&fixture, "一時停止"));
+
+    fixture.press("再生");
+    fixture.settle();
+    assert!(fixture.session().is_playing());
+    assert!(!has_button(&fixture, "再生"));
+    assert!(has_button(&fixture, "一時停止"));
+    assert_eq!(read_left(&fake, 1024).len(), 1024);
+    fixture.harness.run_steps(2);
+    assert_eq!(fixture.session().playhead_frames(), 1024);
+
+    // 一時停止: 再生位置はその場に留まる。 名前は `再生` に戻る
+    fixture.press("一時停止");
+    assert!(!fixture.session().is_playing());
+    assert_eq!(fixture.session().playhead_frames(), 1024);
+    assert!(has_button(&fixture, "再生"));
+    assert!(!has_button(&fixture, "一時停止"));
+
+    // 再生は停めた位置から再開し、停止は再生の開始位置 (1024) に戻る (f004 の「停止」と同じ)
+    fixture.press("再生");
+    fixture.settle();
+    assert_eq!(read_left(&fake, 1024)[0], 0.0156402587890625);
+    fixture.harness.run_steps(2);
+    fixture.press("停止");
+    assert!(!fixture.session().is_playing());
+    assert_eq!(fixture.session().playhead_frames(), 1024);
+}
+
+#[test]
+fn b3_loop_button_switches_looping() {
+    let mut fixture = Fixture::new("tb-b3b");
+    assert!(!fixture.session().is_looping());
+    fixture.press("ループ再生");
+    assert!(fixture.session().is_looping());
+    fixture.press("ループ再生");
+    assert!(!fixture.session().is_looping());
+}
+
+// ---- B4: 先頭へ ----
+
+#[test]
+fn b4_to_start_seeks_to_zero() {
+    // (a) 停止中: 範囲選択と再生位置が 0 でない状態から
+    let (mut fixture, _fake) = Fixture::with_numbered_track("tb-b4a");
+    fixture.click_ruler(50.0);
+    fixture.drag_ruler(50.0, 75.0);
+    assert_eq!(fixture.session().playhead_frames(), 24000);
+    assert_eq!(
+        fixture.app().selection(),
+        Some((Seconds(0.5), Seconds(0.75)))
+    );
+    fixture.press("先頭へ");
+    assert_eq!(fixture.session().playhead_frames(), 0);
+    assert_eq!(fixture.app().playhead(), Seconds(0.0));
+    assert_eq!(fixture.app().selection(), None);
+    assert!(!fixture.session().is_playing());
+
+    // (b) 再生中: 再生中のまま、再生位置が 0 付近から進む
+    let (mut fixture, fake) = Fixture::with_numbered_track("tb-b4b");
+    fixture.press("再生");
+    fixture.settle();
+    assert_eq!(read_left(&fake, 1024).len(), 1024);
+    fixture.press("先頭へ");
+    assert!(fixture.session().is_playing());
+    // 0 から続ける: フレーム 0 のサンプルは 1 ÷ 65536
+    assert_eq!(read_left(&fake, 256)[0], 0.0000152587890625);
+    fixture.harness.run_steps(2);
+    assert_eq!(fixture.session().playhead_frames(), 256);
+}
+
+// ---- B5: 表示 ----
+
+#[test]
+fn b5_readouts_show_placeholders() {
+    let mut fixture = Fixture::new("tb-b5");
+    let check = |fixture: &Fixture, when: &str| {
+        assert_eq!(fixture.label_count("0:00.000"), 1, "{when}: 再生位置");
+        assert_eq!(fixture.label_count("— BPM"), 1, "{when}: BPM");
+        // 小節と拍子の `—` は 2 つのラベル、キーの `—` は無効の選択
+        assert_eq!(fixture.painted_label_count("—"), 2, "{when}: 小節と拍子");
+        let key = fixture.combo_with_value("—");
+        assert!(key.is_some(), "{when}: キーの選択がある");
+        assert!(
+            key.is_some_and(|node| node.accesskit_node().is_disabled()),
+            "{when}: キーの選択は無効"
+        );
+    };
+    fixture.harness.run_steps(3);
+    check(&fixture, "起動直後");
+    fixture.load_wav("sine.wav", 44100, 44100);
+    check(&fixture, "トラックを読み込んだ後");
+}
+
+// ---- B6: 比較の部品 ----
+
+#[test]
+fn b6_compare_parts_are_disabled() {
+    let mut fixture = Fixture::new("tb-b6");
+    fixture.harness.run_steps(3);
+    let combo = fixture.combo_with_value("比較なし");
+    assert!(combo.is_some(), "比較対象の選択が `比較なし` を表示する");
+    assert!(combo.is_some_and(|node| node.accesskit_node().is_disabled()));
+
+    // 押しても選択肢は開かない
+    if let Some(node) = fixture.combo_with_value("比較なし") {
+        node.click();
+    }
+    fixture.harness.run_steps(3);
+    for item in ["補正前", "オリジナル"] {
+        assert!(!fixture.has_label(item), "{item} は現れない");
+    }
+    assert!(fixture.combo_with_value("比較なし").is_some());
+
+    // 「左右で比較」は無効でオフ。 押してもオフのまま
+    let checkbox = |fixture: &Fixture| {
+        fixture
+            .part(Role::CheckBox, "左右で比較")
+            .accesskit_node()
+            .toggled()
+    };
+    assert!(
+        fixture
+            .part(Role::CheckBox, "左右で比較")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert_eq!(checkbox(&fixture), Some(Toggled::False));
+    fixture.part(Role::CheckBox, "左右で比較").click();
+    fixture.harness.run_steps(3);
+    assert_eq!(checkbox(&fixture), Some(Toggled::False));
+}
+
+// ---- B9: 「表示」メニューと表示設定 ----
+
+#[test]
+fn b9_view_menu_has_no_toolbar_or_transport_items() {
+    let mut fixture = Fixture::new("tb-b9a");
+    fixture.click_label("表示");
+    for item in ["トラック一覧", "インスペクター", "ステータス表示"] {
+        assert!(fixture.has_label(item), "「{item}」がある");
+    }
+    for item in ["ツールバー", "トランスポート"] {
+        assert!(!fixture.has_label(item), "「{item}」はない");
+    }
+}
+
+#[test]
+fn b9_opening_a_project_with_hidden_toolbar_shows_it_and_saving_writes_true() {
+    let mut fixture = Fixture::new("tb-b9b");
+    let source = fixture.write_a();
+    let dir = make_project(fixture.tmp.path(), "hidden", &[&source], &[]);
+    edit_project(&dir, |text| {
+        set_value(&set_value(text, "toolbar", "false"), "transport", "false")
+    });
+    fixture.open_dir(&dir);
+    // 値が `false` でも開け、ツールバーが表示される
+    assert!(fixture.app().layout().toolbar.is_some());
+    assert!(fixture.has_label("0:00.000"));
+
+    // 保存した project.json の 2 つの値は true
+    let saved = fixture.save_as("shown");
+    let text = std::fs::read_to_string(saved.join("project.json")).unwrap();
+    assert!(text.contains("\"toolbar\": true"), "{text}");
+    assert!(text.contains("\"transport\": true"), "{text}");
+}
+
+#[test]
+fn b9_saving_keeps_the_other_panel_values() {
+    let mut fixture = Fixture::new("tb-b9c");
+    fixture.load_wav("sine.wav", 44100, 44100);
+    fixture.click_label("表示");
+    fixture.click_label("インスペクター");
+    let saved = fixture.save_as("view");
+    let text = std::fs::read_to_string(saved.join("project.json")).unwrap();
+    assert!(text.contains("\"toolbar\": true"), "{text}");
+    assert!(text.contains("\"inspector\": false"), "{text}");
+    assert!(text.contains("\"transport\": true"), "{text}");
+}
+
+// ---- B12: 有効な部品 ----
+
+#[test]
+fn b12_only_the_expected_toolbar_parts_are_enabled() {
+    let mut fixture = Fixture::new("tb-b12");
+    fixture.harness.run_steps(3);
+    let base = ["先頭へ", "停止", "再生", "ループ再生"];
+    // 履歴 0 件
+    assert_eq!(fixture.history(), 0);
+    let expected: std::collections::BTreeSet<String> =
+        base.iter().map(|name| (*name).to_string()).collect();
+    assert_eq!(fixture.enabled_toolbar_parts(), expected);
+
+    // 履歴 1 件: 元に戻すが加わる
+    fixture.load_wav("sine.wav", 44100, 44100);
+    assert_eq!(fixture.history(), 1);
+    let mut expected = expected;
+    expected.insert("元に戻す".to_string());
+    assert_eq!(fixture.enabled_toolbar_parts(), expected);
+}

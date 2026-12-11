@@ -23,7 +23,7 @@ impl Fixture {
     }
 
     /// 名前の欄に `text` を入れて Enter を押し、確定する (履歴が 1 つ積まれる)。
-    fn rename_selected(&mut self, text: &str) {
+    pub(super) fn rename_selected(&mut self, text: &str) {
         self.click_row(0);
         self.replace_text("名前", text);
         self.press_enter();
@@ -96,6 +96,13 @@ fn b10_space_with_a_focused_button_only_plays() {
         .get_by_role_and_label(egui::accesskit::Role::Button, "停止")
         .focus();
     fixture.harness.run();
+    assert!(
+        fixture
+            .harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, "停止")
+            .is_focused(),
+        "「停止」のボタンにフォーカスが付いている"
+    );
 
     fixture.press_key(NONE, Key::Space);
     assert!(

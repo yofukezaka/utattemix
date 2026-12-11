@@ -227,17 +227,20 @@ fn horizontal_distance(press: Pos2, now: Pos2) -> f64 {
     (f64::from(now.x) - f64::from(press.x)).abs()
 }
 
+/// 再生位置を `time_sec` に移し、範囲選択を消す。 時間ルーラーのクリックと、ツールバーの「先頭へ」が行う。
+pub fn seek(session: &mut Session, timeline: &mut TimelineState, time_sec: Seconds) {
+    timeline.playhead = time_sec;
+    timeline.selection = None;
+    session.set_selection(None);
+    session.seek(time_sec);
+}
+
 /// 時間ルーラー・レーンの操作の結果を、タイムラインの表示と再生の制御 (セッション) に写す。 クリックは
 /// 再生位置の移動 (範囲選択は消える)、ルーラーのドラッグは範囲選択 (範囲指定再生の範囲になる)。
 fn apply_timeline_edit(session: &mut Session, timeline: &mut TimelineState, edit: TimelineEdit) {
     match edit {
         TimelineEdit::None => {}
-        TimelineEdit::Seek { time_sec } => {
-            timeline.playhead = time_sec;
-            timeline.selection = None;
-            session.set_selection(None);
-            session.seek(time_sec);
-        }
+        TimelineEdit::Seek { time_sec } => seek(session, timeline, time_sec),
         TimelineEdit::Select(selection) => {
             timeline.selection = Some(selection);
             session.set_selection(Some((selection.start_sec, selection.end_sec)));

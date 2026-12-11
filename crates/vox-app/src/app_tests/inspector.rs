@@ -155,14 +155,25 @@ impl Fixture {
     /// 「編集」メニューの項目を選ぶ。
     pub(super) fn edit_menu(&mut self, item: &str) {
         self.click_menu("編集");
-        self.click_button(item);
+        let menu_item = self.menu_item(item);
+        assert!(menu_item.is_some(), "「{item}」の項目が表示されている");
+        if let Some(menu_item) = menu_item {
+            menu_item.click();
+        }
+        self.harness.run();
+    }
+
+    /// 開いているメニューの項目 (ボタン) のノード。 ツールバーに同じ名前のボタン (`元に戻す` など) があるため、
+    /// メニューのポップアップの中にあるものを選ぶ (メニューのポップアップは、ツールバーの領域に重なる)。
+    pub(super) fn menu_item<'a>(&'a self, item: &'a str) -> Option<egui_kittest::Node<'a>> {
+        self.harness
+            .query_all_by_role_and_label(egui::accesskit::Role::Button, item)
+            .find(in_menu_popup)
     }
 
     /// 開いているメニューの項目が無効か。
     pub(super) fn item_disabled(&self, item: &str) -> bool {
-        let button = self
-            .harness
-            .query_by_role_and_label(egui::accesskit::Role::Button, item);
+        let button = self.menu_item(item);
         assert!(button.is_some(), "「{item}」の項目が表示されている");
         button.is_some_and(|button| button.accesskit_node().is_disabled())
     }
@@ -1537,20 +1548,10 @@ fn u10_no_label_of_out_of_scope_features_in_the_edit_menu_and_the_inspector() {
     let mut fixture = Fixture::new("i-u10");
     fixture.load_two();
     fixture.click_row(0);
-    let mut labels: Vec<String> = fixture
-        .harness
-        .root()
-        .children_recursive()
-        .filter_map(|node| node_text(&node))
-        .collect();
+    // ツールバーは B12 で確かめるため、ツールバーの外のノードだけを集める
+    let mut labels = fixture.texts_outside_toolbar();
     fixture.click_menu("編集");
-    labels.extend(
-        fixture
-            .harness
-            .root()
-            .children_recursive()
-            .filter_map(|node| node_text(&node)),
-    );
+    labels.extend(fixture.texts_outside_toolbar());
     for expected in [
         "編集",
         "元に戻す",
