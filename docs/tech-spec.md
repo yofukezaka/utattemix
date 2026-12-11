@@ -225,7 +225,7 @@ struct TimingLayers {
 
 数値の目標は未定。決まったらここに書き、ベンチマークとテストで確かめる。
 
-- 10分程度の音源でも、波形・ボーカル編集の操作が重くならない。
+- 10分程度の音源でも、波形・ボーカル編集の操作が重くならない（[ADR 0026](adr/0026-beginner-screen-layout.md)）。
 - 補正率や音符を変えたら、できる限りすぐに再生に反映される。
 - 長時間再生してもメモリ使用量が増え続けない。
 - オーディオ設定（`docs/spec.md` の「設定画面」）の変更は、エンジンのデバイスストリームを作り直して反映する。サンプルレートが「ボーカル音源に合わせる」の場合、ボーカルトラックのリサンプル段は通さない。
@@ -250,7 +250,7 @@ struct TimingLayers {
 ## フェーズごとの実装の要点
 
 - **Phase 1**：vox-model、vox-io、vox-render、vox-engine、vox-core、vox-app を作る（vox-dsp は作らない）。レンダラーは「未編集はそのまま返す」経路だけを先に作り、再生は最初からレンダリングキャッシュ経由にする。Phase 1 は1トラック1セグメントで、音源をコピーせずメモリマップを参照する。リサンプルは vox-engine の内部に置き（[ADR 0009](adr/0009-resampler-location.md)）、デコード済みPCMのキャッシュはアプリ全体のキャッシュのフォルダに（[ADR 0005](adr/0005-pcm-cache-location.md)）、開始位置補正はトラックの値として（[ADR 0014](adr/0014-track-offset.md)）、自動保存はアプリ全体の自動保存のフォルダに（[ADR 0015](adr/0015-autosave-location.md)）置く。後のフェーズは処理を足すだけで済む。
-- **Phase 2**：F0推定、発音検出（音符分割の内部でだけ使う）、音符分割、`Layered` の手動層、PSOLA と比較候補の評価。`TimingLayers` の型と保存形式（`base` だけを使う。[ADR 0021](adr/0021-onset-detection-and-timing-layers.md)）、音符列のフレーズの塊と保存形式の版2（[ADR 0018](adr/0018-phrase-structural-sharing.md)）、解析結果の保存（`analysis\`。[ADR 0019](adr/0019-analysis-storage-and-cache.md)）、再生経路のセグメント化とクロスフェードの切り替え、ワーカープール（rayon。[ADR 0020](adr/0020-segment-list-and-live-switch.md)）、ボーカル編集と音高軸（[ADR 0023](adr/0023-pitch-editor-layout-and-axes.md)）。
+- **Phase 2**：F0推定、発音検出（音符分割の内部でだけ使う）、音符分割、`Layered` の手動層、PSOLA と比較候補の評価。`TimingLayers` の型と保存形式（`base` だけを使う。[ADR 0021](adr/0021-onset-detection-and-timing-layers.md)）、音符列のフレーズの塊と保存形式の版2（[ADR 0018](adr/0018-phrase-structural-sharing.md)）、解析結果の保存（`analysis\`。[ADR 0019](adr/0019-analysis-storage-and-cache.md)）、再生経路のセグメント化とクロスフェードの切り替え、ワーカープール（rayon。[ADR 0020](adr/0020-segment-list-and-live-switch.md)）、ボーカル編集と音高軸（[ADR 0023](adr/0023-pitch-editor-layout-and-axes.md)、[ADR 0026](adr/0026-beginner-screen-layout.md)）。
 - **Phase 3**：時間マップ、発音位置の表示と修正、拍追跡、時間伸縮、クオンタイズ層。
 - **Phase 4**：分離プロセス、キー推定、DTW同期、オニオンスキン表示。
 - **Phase 5**：オリジナル基準の補正層を埋める処理。補正は値を書くだけで、音を作る処理は Phase 2・3 のものをそのまま使う。
