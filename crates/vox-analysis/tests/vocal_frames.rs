@@ -1,5 +1,5 @@
 //! f028 の `analyze_vocal` の骨組み: フレームの音量と区別 (N5)、キャンセルと進捗とスレッドの数 (N11)、
-//! 音符が 0 個になる入力 (N15 の一部)。 この段階では音符は作らない。
+//! 音符が 0 個になる入力 (N15 の一部)。 音符の分割そのものは `vocal_segmentation.rs` が確かめる。
 
 mod common;
 
@@ -111,7 +111,10 @@ fn scripted_f0_is_passed_through_to_the_frames() {
     );
     assert!((frames.loudness_db()[4] + 12.0412).abs() < 1e-3);
     assert_eq!(frames.loudness_db()[5], -120.0);
-    assert!(output.notes.is_empty(), "この段階では音符を作らない");
+    assert!(
+        output.notes.is_empty(),
+        "有声のフレームは隣り合わないので音符にならない"
+    );
     assert_output_invariants(&output, pcm.len());
 }
 

@@ -107,10 +107,17 @@ impl AnalysisProgress for RecordingProgress {
 /// - 音符の始まりはフレームの境界 (ホップの倍数) にあり、音符のフレームはすべて `Voiced`
 /// - ドリフトは音符のフレームだけが持つ
 /// - 中心音高は有限、信頼度は 0.0 以上 1.0 以下
+/// - 音量 (dBFS) は有限で、下限 -120.0 以上
 /// - `vox_model::group_phrases` に音符を渡して panic しない
 pub fn assert_output_invariants(output: &VocalAnalysisOutput, pcm_len: usize) {
     let frames = &output.frames;
     let hop = frames.hop() as usize;
+    for (frame, loudness) in frames.loudness_db().iter().enumerate() {
+        assert!(
+            loudness.is_finite() && *loudness >= -120.0,
+            "フレーム {frame}: 音量 {loudness} が有限でないか、下限 -120.0 を下回る"
+        );
+    }
     let mut in_note = vec![false; frames.len()];
     let mut previous_end = 0_u64;
     for (index, note) in output.notes.iter().enumerate() {

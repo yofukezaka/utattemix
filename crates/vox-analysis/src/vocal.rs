@@ -3,9 +3,12 @@
 use std::cell::Cell;
 use std::collections::BTreeSet;
 
-use vox_model::{AnalysisFrames, Cents, ExpressionTag, SourceRange};
+use vox_model::{AnalysisFrames, Cents, ExpressionTag, SourceFrame, SourceRange};
 
 use crate::loudness::{classify, frame_loudness_db};
+use crate::onset::onset_strength;
+use crate::segment::{FrameRange, segment_notes};
+use crate::stats::median;
 use crate::{AnalysisProgress, F0Estimator};
 
 /// 解析の手法の版。 解析の結果が変わる変更をするたびに 1 増やす。
@@ -19,7 +22,12 @@ const MAX_SAMPLE_RATE: u32 = 384_000;
 /// 進捗の重み: F0 推定は 0.0 以上 `F0_END` 以下。
 const F0_END: f64 = 0.80;
 /// 進捗の重み: 音量は `F0_END` 以上 `LOUDNESS_END` 以下。
-const LOUDNESS_END: f64 = 0.90;
+const LOUDNESS_END: f64 = 0.82;
+/// 進捗の重み: 発音の強さは `LOUDNESS_END` 以上 `ONSET_END` 以下。
+const ONSET_END: f64 = 0.90;
+/// 進捗の重み: 音符の HMM は `ONSET_END` 以上 `SEGMENT_END` 以下。 残り (`SEGMENT_END` から 1.0) は、
+/// 音符とフレームの値の組み立て。
+const SEGMENT_END: f64 = 0.95;
 
 /// 解析した音符。
 ///
@@ -89,11 +97,14 @@ impl AnalysisProgress for StageProgress<'_> {
 /// モノラルの PCM (32-bit float) を解析して、解析のフレームの値と音符を返す。
 ///
 /// F0 は `estimator` が推定する (`Pyin` 以外の推定器も渡せる)。 フレームごとの音量 (dBFS) と区別
-/// (`FrameClass`) は、F0 推定の結果と PCM から求める。 ドリフトは音符の中のフレームだけが持つ。
-/// 有限でないサンプルは 0 として扱う。 同じ入力からは、スレッドの数によらずビット単位で同じ結果を返す。
+/// (`FrameClass`) は、F0 推定の結果と PCM から求める。 音符は、発音の強さと HMM (ビタビ) で有声のフレームを
+/// 分け、境界の規則 (しゃくり・フォールの結合、短い音符) を適用して作る。 ドリフトは音符の中のフレームだけが持つ。
+/// 有限でない (NaN・無限大の) サンプルは、音量と発音の強さの計算では 0 として扱う。 F0 の推定は推定器に従う
+/// (`Pyin` は 0 として扱う)。 同じ入力からは、スレッドの数によらずビット単位で同じ結果を返す。
 ///
 /// 進捗は全体の処理済みの割合 (0.0 以上 1.0 以下、減らない) を `progress` に報告する。 最初に 0.0、最後に 1.0 を
-/// 報告し、F0 推定が 0.0 から 0.80、音量が 0.80 から 0.90。 キャンセルは各段の前と、段の中の区切りごとに
+/// 報告し、F0 推定が 0.0 から 0.80、音量が 0.80 から 0.82、発音の強さが 0.82 から 0.90、音符の HMM が 0.90 から
+/// 0.95、残りが音符とフレームの値の組み立て。 キャンセルは各段の前と、段の中の区切りごとに
 /// 確かめ、要求されていたら `None` を返す (部分的な結果は返さない)。
 ///
 /// # Panics
@@ -132,11 +143,44 @@ pub fn analyze_vocal(
     }
 
     let hop = u32::try_from(track.hop().0).expect("F0Track のホップは u32 に入る");
-    let loudness_db = frame_loudness_db(pcm, hop as usize, track.len(), &mut |done| {
+    let hop_samples = hop as usize;
+    let loudness_db = frame_loudness_db(pcm, hop_samples, track.len(), &mut |done| {
         overall.report(F0_END + (LOUDNESS_END - F0_END) * done);
         overall.is_cancelled()
     })?;
     overall.report(LOUDNESS_END);
+
+    let voiced_probability: Vec<f32> = track
+        .frames()
+        .iter()
+        .map(|frame| frame.voiced_probability as f32)
+        .collect();
+    let onset = onset_strength(
+        pcm,
+        sample_rate,
+        hop_samples,
+        &loudness_db,
+        &voiced_probability,
+        &mut |done| {
+            overall.report(LOUDNESS_END + (ONSET_END - LOUDNESS_END) * done);
+            overall.is_cancelled()
+        },
+    )?;
+    overall.report(ONSET_END);
+
+    let f0: Vec<Option<Cents>> = track.frames().iter().map(|frame| frame.f0).collect();
+    let ranges = segment_notes(
+        &f0,
+        &loudness_db,
+        &onset,
+        hop_samples,
+        sample_rate,
+        &mut |done| {
+            overall.report(ONSET_END + (SEGMENT_END - ONSET_END) * done);
+            overall.is_cancelled()
+        },
+    )?;
+    overall.report(SEGMENT_END);
 
     let class = track
         .frames()
@@ -144,27 +188,59 @@ pub fn analyze_vocal(
         .zip(&loudness_db)
         .map(|(frame, loudness)| classify(frame.is_voiced(), *loudness))
         .collect();
+    let (notes, drift) = build_notes(&ranges, &f0, hop_samples, pcm.len());
     let frames = AnalysisFrames::new(
         sample_rate,
         hop,
         METHOD_VERSION,
-        track.frames().iter().map(|frame| frame.f0).collect(),
-        vec![None; track.len()],
-        track
-            .frames()
-            .iter()
-            .map(|frame| frame.voiced_probability as f32)
-            .collect(),
+        f0,
+        drift,
+        voiced_probability,
         loudness_db,
         class,
     )
     .expect("F0Track の値の範囲の契約を満たす列から作るので、AnalysisFrames の条件を満たす");
 
     overall.report(1.0);
-    Some(VocalAnalysisOutput {
-        frames,
-        notes: Vec::new(),
-    })
+    Some(VocalAnalysisOutput { frames, notes })
+}
+
+/// 音符のフレームの範囲から、音符とフレームごとのドリフトを作る。
+///
+/// 範囲は `src.start` = 最初のフレーム × hop、`src.end` = min((最後のフレーム + 1) × hop, PCM のフレーム数)。
+/// 範囲が空になる音符 (最初のフレームが PCM の外) は作らない。
+/// 中心音高は音符の F0 の中央値、信頼度は 0.0、タグは空、ドリフトは 0 (暫定の値)。
+fn build_notes(
+    ranges: &[FrameRange],
+    f0: &[Option<Cents>],
+    hop: usize,
+    pcm_len: usize,
+) -> (Vec<AnalyzedNote>, Vec<Option<Cents>>) {
+    let mut notes = Vec::with_capacity(ranges.len());
+    let mut drift = vec![None; f0.len()];
+    for range in ranges {
+        let start = range.first * hop;
+        let end = ((range.last + 1) * hop).min(pcm_len);
+        if start >= end {
+            continue;
+        }
+        let last_exclusive = end.div_ceil(hop);
+        let values: Vec<f64> = f0[range.first..last_exclusive]
+            .iter()
+            .map(|frame| frame.expect("音符のフレームは有声").0)
+            .collect();
+        drift[range.first..last_exclusive].fill(Some(Cents(0.0)));
+        notes.push(AnalyzedNote {
+            src: SourceRange {
+                start: SourceFrame(start as u64),
+                end: SourceFrame(end as u64),
+            },
+            center: Cents(median(&values)),
+            confidence: 0.0,
+            tags: BTreeSet::new(),
+        });
+    }
+    (notes, drift)
 }
 
 /// 音符の `frame` 番目のフレームのモジュレーション (F0 − 中心音高 − ドリフト)。 保存しない値で、
