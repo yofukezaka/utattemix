@@ -100,23 +100,6 @@ impl Fixture {
         fixture
     }
 
-    /// 色が `color` の縦線のうち、2 点の y がどちらも `top` 以上 `bottom` 以下にあるものの個数。
-    fn lines_between(&self, color: Color32, top: f32, bottom: f32) -> usize {
-        self.shapes()
-            .into_iter()
-            .filter(|shape| match shape {
-                Shape::LineSegment { points, stroke } => {
-                    stroke.color == color
-                        && points[0].x == points[1].x
-                        && points
-                            .iter()
-                            .all(|point| point.y >= top && point.y <= bottom)
-                }
-                _ => false,
-            })
-            .count()
-    }
-
     /// 表示の `index` 段目のレーンにある、色が `color` の縦線の個数。
     fn lane_lines(&self, color: Color32, index: usize) -> usize {
         let top = self.app().layout().lane_tops[index];
@@ -239,6 +222,45 @@ fn c5_clicks_and_drags_follow_the_display_order() {
             (TrackId(4), FrameOffset(0)),
         ]
     );
+
+    // 表示の 2 段目 (2 つ目の歌ってみたボーカル = TrackId(4)) を 0.5 秒 (4000 フレーム) ドラッグ: そのトラックだけ変わる
+    let from = fixture.lanes_pos(100.0, 80.0 + 40.0);
+    let to = fixture.lanes_pos(150.0, 80.0 + 40.0);
+    fixture.drag(from, to);
+    assert_eq!(
+        fixture_offsets(&fixture),
+        [
+            (TrackId(1), FrameOffset(8000)),
+            (TrackId(2), FrameOffset(0)),
+            (TrackId(3), FrameOffset(0)),
+            (TrackId(4), FrameOffset(4000)),
+        ]
+    );
+
+    // 表示の 1 段目 (1 つ目の歌ってみたボーカル = TrackId(2)) を 0.25 秒 (2000 フレーム) ドラッグ: そのトラックだけ変わる
+    let from = fixture.lanes_pos(100.0, 40.0);
+    let to = fixture.lanes_pos(125.0, 40.0);
+    fixture.drag(from, to);
+    assert_eq!(
+        fixture_offsets(&fixture),
+        [
+            (TrackId(1), FrameOffset(8000)),
+            (TrackId(2), FrameOffset(2000)),
+            (TrackId(3), FrameOffset(0)),
+            (TrackId(4), FrameOffset(4000)),
+        ]
+    );
+}
+
+/// ドキュメントの順の各トラックの `(識別子, 開始位置補正)`。
+fn fixture_offsets(fixture: &Fixture) -> Vec<(TrackId, FrameOffset)> {
+    fixture
+        .session()
+        .document()
+        .tracks()
+        .iter()
+        .map(|track| (track.id, track.offset))
+        .collect()
 }
 
 #[test]

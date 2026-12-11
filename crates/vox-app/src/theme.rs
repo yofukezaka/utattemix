@@ -58,6 +58,8 @@ fn visuals() -> egui::Visuals {
     widgets.inactive.bg_fill = BORDER;
     widgets.inactive.weak_bg_fill = BORDER;
     widgets.inactive.fg_stroke.color = TEXT;
+    // 太字の文字 (トラック名など) は `strong_text_color` = これ。 表の文字の色にそろえる
+    widgets.active.fg_stroke.color = TEXT;
     widgets.hovered.bg_fill = Color32::from_rgb(0x32, 0x37, 0x44);
     widgets.hovered.weak_bg_fill = Color32::from_rgb(0x32, 0x37, 0x44);
     widgets.hovered.bg_stroke.color = Color32::from_rgb(0x45, 0x4B, 0x5A);
@@ -84,6 +86,10 @@ mod tests {
         assert_eq!(
             visuals.weak_text_color(),
             Color32::from_rgb(0x9A, 0xA1, 0xB2)
+        );
+        assert_eq!(
+            visuals.strong_text_color(),
+            Color32::from_rgb(0xE6, 0xE8, 0xEE)
         );
         assert_eq!(visuals.panel_fill, Color32::from_rgb(0x1C, 0x1F, 0x26));
         assert_eq!(visuals.window_fill, Color32::from_rgb(0x1C, 0x1F, 0x26));

@@ -649,6 +649,23 @@ impl Fixture {
             .collect()
     }
 
+    /// 色が `color` の縦線のうち、2 点の y がどちらも `top` 以上 `bottom` 以下にあるものの個数。
+    fn lines_between(&self, color: Color32, top: f32, bottom: f32) -> usize {
+        self.shapes()
+            .into_iter()
+            .filter(|shape| match shape {
+                Shape::LineSegment { points, stroke } => {
+                    stroke.color == color
+                        && points[0].x == points[1].x
+                        && points
+                            .iter()
+                            .all(|point| point.y >= top && point.y <= bottom)
+                }
+                _ => false,
+            })
+            .count()
+    }
+
     /// 波形の縦線 (役割の色 4 つのどれかの縦線) の `(タイムラインの左端からの x, 長さ)`。
     fn waveform_lines(&self) -> Vec<(f32, f32)> {
         ROLE_COLORS

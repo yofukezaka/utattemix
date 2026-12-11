@@ -40,7 +40,6 @@ pub fn display_order(tracks: &[Arc<Track>]) -> Vec<Arc<Track>> {
 }
 
 const BACKGROUND: Color32 = theme::PANEL_BACKGROUND;
-const HEADER_BACKGROUND: Color32 = theme::PANEL_BACKGROUND;
 const ROW_SEPARATOR: Color32 = theme::BORDER;
 /// 選んでいるトラックの行の背景。
 const SELECTED_BACKGROUND: Color32 = theme::SELECTED_ROW;
@@ -81,7 +80,6 @@ pub fn show(
     let body = Rect::from_min_max(Pos2::new(rect.left(), header.bottom()), rect.max);
     let painter = ui.painter().with_clip_rect(rect);
     painter.rect_filled(rect, 0.0, BACKGROUND);
-    painter.rect_filled(header, 0.0, HEADER_BACKGROUND);
 
     let mut clicked = None;
     let row_height = LANE_HEIGHT as f32;

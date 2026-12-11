@@ -43,20 +43,12 @@ impl Fixture {
         fixture
     }
 
-    /// 色が役割の色 4 つのどれかの縦線 (波形)のうち、y が `top` 以上 `bottom` 以下にあるものの個数。
+    /// 色が役割の色 4 つのどれかの縦線 (波形) のうち、y が `top` 以上 `bottom` 以下にあるものの個数。
     fn waveform_lines_between(&self, top: f32, bottom: f32) -> usize {
-        self.shapes()
+        ROLE_COLORS
             .into_iter()
-            .filter(|shape| match shape {
-                Shape::LineSegment { points, stroke } => {
-                    ROLE_COLORS.contains(&stroke.color)
-                        && points[0].x == points[1].x
-                        && points[0].y >= top
-                        && points[1].y <= bottom
-                }
-                _ => false,
-            })
-            .count()
+            .map(|color| self.lines_between(color, top, bottom))
+            .sum()
     }
 
     fn lane_waveform_lines(&self, index: usize) -> usize {
