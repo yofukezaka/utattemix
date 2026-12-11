@@ -372,6 +372,7 @@ fn track_from_json(json: &TrackJson, sources: &[Source]) -> Option<Track> {
         solo: json.solo,
         visible: json.visible,
         offset: FrameOffset(json.offset).clamp(FrameOffset(-offset_limit.0), offset_limit),
+        analysis: None,
     })
 }
 

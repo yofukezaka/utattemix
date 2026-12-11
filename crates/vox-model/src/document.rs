@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::{FrameCount, FrameOffset, SourceHash, Track, TrackId, TrackRole};
+use crate::{FrameCount, FrameOffset, SourceHash, Track, TrackId, TrackRole, VocalAnalysis};
 
 /// プロジェクトの編集状態を表す不変の値。変更は新しい版を作る。
 #[derive(Debug, Clone, PartialEq)]
@@ -51,6 +51,7 @@ impl Document {
             solo: false,
             visible: true,
             offset: FrameOffset(0),
+            analysis: None,
         };
         let mut tracks = self.tracks.clone();
         tracks.push(Arc::new(track));
@@ -83,6 +84,20 @@ impl Document {
             next_track_id: self.next_track_id,
         })
     }
+
+    /// 識別子 `id` のトラックの解析結果を `analysis` に置き換えた新しい版を返す。
+    /// ほかのトラックの `Arc` と、渡された `VocalAnalysis` のフレーズの `Arc` は共有する。
+    /// そのトラックがなければ `None`。
+    pub fn with_track_analysis(
+        &self,
+        id: TrackId,
+        analysis: Option<VocalAnalysis>,
+    ) -> Option<Document> {
+        let track = self.tracks.iter().find(|track| track.id == id)?;
+        let mut replaced = (**track).clone();
+        replaced.analysis = analysis;
+        self.with_track_replaced(replaced)
+    }
 }
 
 impl Default for Document {
@@ -94,6 +109,8 @@ impl Default for Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::analysis::fixtures;
+    use crate::{AnalysisHash, NoteId, Phrase};
 
     fn hash(byte: u8) -> SourceHash {
         SourceHash([byte; 32])
@@ -214,6 +231,69 @@ mod tests {
             Document::from_parts(Vec::new(), TrackId(2)),
             Document::new()
         );
+    }
+
+    fn sample_analysis() -> VocalAnalysis {
+        let first = fixtures::expect_some(Phrase::new(vec![fixtures::note1()]), "フレーズ 1");
+        let second = fixtures::expect_some(Phrase::new(vec![fixtures::note2()]), "フレーズ 2");
+        VocalAnalysis {
+            frames: AnalysisHash([0xab; 32]),
+            phrases: vec![Arc::new(first), Arc::new(second)],
+            next_note_id: NoteId(3),
+        }
+    }
+
+    #[test]
+    fn with_track_analysis_shares_other_tracks_and_given_phrases() {
+        let doc = three_tracks();
+        let analysis = sample_analysis();
+        let replaced = fixtures::expect_some(
+            doc.with_track_analysis(TrackId(2), Some(analysis.clone())),
+            "存在するトラックは置き換えられる",
+        );
+        // ほかのトラックの Arc は共有される。
+        assert!(Arc::ptr_eq(&doc.tracks()[0], &replaced.tracks()[0]));
+        assert!(Arc::ptr_eq(&doc.tracks()[2], &replaced.tracks()[2]));
+        // 渡したフレーズの Arc は共有される。
+        let stored =
+            fixtures::expect_some(replaced.tracks()[1].analysis.as_ref(), "解析結果が置かれる");
+        assert_eq!(stored.phrases.len(), 2);
+        for (given, kept) in analysis.phrases.iter().zip(&stored.phrases) {
+            assert!(Arc::ptr_eq(given, kept));
+        }
+        assert_eq!(stored.frames, analysis.frames);
+        assert_eq!(stored.next_note_id, NoteId(3));
+        // 置き換えたのは解析結果だけで、並びと元の版は変わらない。
+        let names: Vec<&str> = replaced.tracks().iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, vec!["x", "y", "z"]);
+        assert_eq!(replaced.next_track_id(), TrackId(4));
+        assert_eq!(doc.tracks()[1].analysis, None);
+        // 解析結果を取り除くこともできる。
+        let cleared = fixtures::expect_some(
+            replaced.with_track_analysis(TrackId(2), None),
+            "存在するトラックは置き換えられる",
+        );
+        assert_eq!(cleared.tracks()[1].analysis, None);
+    }
+
+    #[test]
+    fn with_track_analysis_of_an_unknown_track_is_none() {
+        assert!(
+            three_tracks()
+                .with_track_analysis(TrackId(9), Some(sample_analysis()))
+                .is_none()
+        );
+        assert!(
+            Document::new()
+                .with_track_analysis(TrackId(1), None)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn added_track_has_no_analysis() {
+        let doc = Document::new().with_track_added(TrackRole::CoverVocal, hash(1), "a".to_string());
+        assert_eq!(doc.tracks()[0].analysis, None);
     }
 
     #[test]

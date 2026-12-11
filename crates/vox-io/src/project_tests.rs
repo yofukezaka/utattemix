@@ -65,6 +65,7 @@ fn track(id: u64, source: u8, name: &str, volume_db: f64) -> Track {
         solo: false,
         visible: true,
         offset: FrameOffset(0),
+        analysis: None,
     }
 }
 

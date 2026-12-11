@@ -1,0 +1,785 @@
+//! ボーカルの解析結果 (音符、フレーズ、解析のフレームの値) のデータ型。
+//!
+//! 浮動小数点の値はすべて有限とする。 保存形式 (JSON) が有限でない値を持てないため、
+//! 作る側がこれを守る。 この制約は型では強制しない (`AnalysisFrames::new` だけが検査する)。
+
+use std::collections::BTreeSet;
+use std::fmt;
+use std::sync::Arc;
+
+use crate::source::hex_digit;
+use crate::{Cents, FrameCount, FrameOffset, SourceRange, TrackFrame};
+
+/// トラックの中で一意な音符の識別子。 1 以上で、`VocalAnalysis::next_note_id` より小さい。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NoteId(pub u64);
+
+/// 解析値 (`base`) と手動値 (`manual`) の層を持つ値。 有効値は `manual` があればそれ、なければ `base`。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Layered<T> {
+    pub base: T,
+    pub manual: Option<T>,
+}
+
+impl<T: Copy> Layered<T> {
+    /// 有効値。 `manual` があれば `manual`、なければ `base`。
+    pub fn effective(&self) -> T {
+        self.manual.unwrap_or(self.base)
+    }
+}
+
+/// 出力上の範囲。 開始位置 (`TrackFrame`) と長さ (`FrameCount`)。 長さは 1 以上。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutputSpan {
+    pub start: TrackFrame,
+    pub len: FrameCount,
+}
+
+/// 音符の出力上の位置と長さの層。 Phase 2 round 1 は `base` と `manual` だけを持つ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimingLayers {
+    pub base: OutputSpan,
+    pub manual: Option<OutputSpan>,
+}
+
+impl TimingLayers {
+    /// 有効値。 `manual` があれば `manual`、なければ `base`。
+    pub fn effective(&self) -> OutputSpan {
+        self.manual.unwrap_or(self.base)
+    }
+}
+
+/// 音符につける表現の種類。 `Ord` の順 (`Vibrato`、`Scoop`、`Fall`) で書き出す。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ExpressionTag {
+    Vibrato,
+    Scoop,
+    Fall,
+}
+
+/// ボーカル編集で操作する音符。
+///
+/// `center`・`modulation_scale`・`drift_scale`・`gain_db` の `base` と `manual`、`confidence` は
+/// すべて有限の値とし、`confidence` は 0.0 以上 1.0 以下とする。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Note {
+    pub id: NoteId,
+    /// 元音源上の範囲。
+    pub src: SourceRange,
+    pub center: Layered<Cents>,
+    pub modulation_scale: Layered<f64>,
+    pub drift_scale: Layered<f64>,
+    pub gain_db: Layered<f64>,
+    pub confidence: f64,
+    pub tags: BTreeSet<ExpressionTag>,
+    pub timing: TimingLayers,
+    pub muted: bool,
+}
+
+impl Note {
+    /// 手で直した値を持つか。 `Layered` のどれかの `manual`、または `timing.manual` が値を持つか、
+    /// `muted` が真なら真。
+    pub fn has_manual_edit(&self) -> bool {
+        self.center.manual.is_some()
+            || self.modulation_scale.manual.is_some()
+            || self.drift_scale.manual.is_some()
+            || self.gain_db.manual.is_some()
+            || self.timing.manual.is_some()
+            || self.muted
+    }
+}
+
+/// 1 つ以上の音符の列 (元音源時刻の順で重ならない)。 `Arc` で共有する単位。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Phrase {
+    notes: Vec<Note>,
+}
+
+impl Phrase {
+    /// 音符の列からフレーズを作る。 空の列、元音源時刻の順でない列、
+    /// 前の音符の `src.end` が次の音符の `src.start` より大きい (重なる) 列は `None`。
+    pub fn new(notes: Vec<Note>) -> Option<Phrase> {
+        if notes.is_empty() {
+            return None;
+        }
+        let in_order = notes
+            .windows(2)
+            .all(|pair| pair[0].src.end <= pair[1].src.start);
+        in_order.then_some(Phrase { notes })
+    }
+
+    pub fn notes(&self) -> &[Note] {
+        &self.notes
+    }
+}
+
+/// 解析のフレームの値のファイルの内容のハッシュ (blake3 の 32 バイト)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct AnalysisHash(pub [u8; 32]);
+
+impl fmt::Display for AnalysisHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for byte in self.0 {
+            write!(f, "{byte:02x}")?;
+        }
+        Ok(())
+    }
+}
+
+impl AnalysisHash {
+    /// 64 桁の小文字 16 進数から作る。 桁数が違う、大文字を含む、16 進数でない文字を含む場合は `None`。
+    pub fn from_hex(text: &str) -> Option<AnalysisHash> {
+        let bytes = text.as_bytes();
+        if bytes.len() != 64 {
+            return None;
+        }
+        let mut out = [0u8; 32];
+        for (index, byte) in out.iter_mut().enumerate() {
+            *byte = (hex_digit(bytes[2 * index])? << 4) | hex_digit(bytes[2 * index + 1])?;
+        }
+        Some(AnalysisHash(out))
+    }
+}
+
+/// 歌ってみたボーカルのトラックが持つ解析結果。
+#[derive(Debug, Clone, PartialEq)]
+pub struct VocalAnalysis {
+    /// 解析のフレームの値のファイルのハッシュ。
+    pub frames: AnalysisHash,
+    /// フレーズの列。 空でもよい (解析して音符が 0 個だったトラック)。
+    pub phrases: Vec<Arc<Phrase>>,
+    /// 次に振る音符の識別子 (再利用しない)。
+    pub next_note_id: NoteId,
+}
+
+impl VocalAnalysis {
+    /// すべての音符の `timing.base.start` と、値があれば `timing.manual` の開始位置を `delta` だけ
+    /// ずらした解析結果。 `src` は変えない。
+    pub fn shifted(&self, delta: FrameOffset) -> VocalAnalysis {
+        let phrases = self
+            .phrases
+            .iter()
+            .map(|phrase| {
+                let notes = phrase
+                    .notes
+                    .iter()
+                    .map(|note| {
+                        let mut shifted = note.clone();
+                        shifted.timing.base.start = shift_frame(note.timing.base.start, delta);
+                        shifted.timing.manual = note.timing.manual.map(|span| OutputSpan {
+                            start: shift_frame(span.start, delta),
+                            ..span
+                        });
+                        shifted
+                    })
+                    .collect();
+                Arc::new(Phrase { notes })
+            })
+            .collect();
+        VocalAnalysis {
+            frames: self.frames,
+            phrases,
+            next_note_id: self.next_note_id,
+        }
+    }
+}
+
+/// `frame` を `delta` だけずらす (`i64` の端で止める)。
+fn shift_frame(frame: TrackFrame, delta: FrameOffset) -> TrackFrame {
+    TrackFrame(frame.0.saturating_add(delta.0))
+}
+
+/// 解析のフレームの区別。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameClass {
+    Voiced,
+    Unvoiced,
+    Silence,
+}
+
+/// 解析のフレームごとの値 (列ごとに持つ)。 i 番目のフレームは元音源時刻 i × ホップ。
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnalysisFrames {
+    sample_rate: u32,
+    hop: u32,
+    method_version: u32,
+    f0: Vec<Option<Cents>>,
+    drift: Vec<Option<Cents>>,
+    voiced_probability: Vec<f32>,
+    loudness_db: Vec<f32>,
+    class: Vec<FrameClass>,
+}
+
+impl AnalysisFrames {
+    /// 列からフレームの値を作る。 次の場合は `None`。
+    /// 列の長さが違う、`hop` が 0、`Voiced` のフレームが F0 を持たない、
+    /// `Voiced` でないフレームが F0 を持つ、F0 かドリフトが有限でない、
+    /// 有声確率が 0.0〜1.0 の外か NaN、音量が有限でない。
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        sample_rate: u32,
+        hop: u32,
+        method_version: u32,
+        f0: Vec<Option<Cents>>,
+        drift: Vec<Option<Cents>>,
+        voiced_probability: Vec<f32>,
+        loudness_db: Vec<f32>,
+        class: Vec<FrameClass>,
+    ) -> Option<AnalysisFrames> {
+        let len = class.len();
+        let same_length = f0.len() == len
+            && drift.len() == len
+            && voiced_probability.len() == len
+            && loudness_db.len() == len;
+        let f0_matches_class = f0
+            .iter()
+            .zip(&class)
+            .all(|(value, class)| value.is_some() == (*class == FrameClass::Voiced));
+        let f0_is_finite = f0.iter().flatten().all(|cents| cents.0.is_finite());
+        let drift_is_finite = drift.iter().flatten().all(|cents| cents.0.is_finite());
+        let probability_in_range = voiced_probability
+            .iter()
+            .all(|probability| (0.0..=1.0).contains(probability));
+        let loudness_is_finite = loudness_db.iter().all(|loudness| loudness.is_finite());
+        let valid = hop >= 1
+            && same_length
+            && f0_matches_class
+            && f0_is_finite
+            && drift_is_finite
+            && probability_in_range
+            && loudness_is_finite;
+        valid.then_some(AnalysisFrames {
+            sample_rate,
+            hop,
+            method_version,
+            f0,
+            drift,
+            voiced_probability,
+            loudness_db,
+            class,
+        })
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    pub fn hop(&self) -> u32 {
+        self.hop
+    }
+
+    pub fn method_version(&self) -> u32 {
+        self.method_version
+    }
+
+    pub fn f0(&self) -> &[Option<Cents>] {
+        &self.f0
+    }
+
+    pub fn drift(&self) -> &[Option<Cents>] {
+        &self.drift
+    }
+
+    pub fn voiced_probability(&self) -> &[f32] {
+        &self.voiced_probability
+    }
+
+    pub fn loudness_db(&self) -> &[f32] {
+        &self.loudness_db
+    }
+
+    pub fn class(&self) -> &[FrameClass] {
+        &self.class
+    }
+
+    /// フレーム数。
+    pub fn len(&self) -> usize {
+        self.class.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// 元音源時刻の順に並んだ音符の列をフレーズの塊に分ける。
+/// 前の音符の `src.end` から次の音符の `src.start` までのフレーム数 × 10 が `sample_rate` 以上
+/// (100 ms 以上離れている) なら次のフレーズにする。 空の列なら空を返す。
+///
+/// # Panics
+///
+/// 音符が元音源時刻の順でない、または重なる (前の `src.end` が次の `src.start` より大きい) とき。
+pub fn group_phrases(notes: Vec<Note>, sample_rate: u32) -> Vec<Arc<Phrase>> {
+    let mut phrases = Vec::new();
+    let mut current: Vec<Note> = Vec::new();
+    for note in notes {
+        if let Some(previous) = current.last() {
+            assert!(
+                previous.src.end <= note.src.start,
+                "group_phrases: 音符の src が元音源時刻の順でないか、重なっている ({:?} の後に {:?})",
+                previous.src,
+                note.src
+            );
+            let gap = note.src.start.0 - previous.src.end.0;
+            if gap.saturating_mul(10) >= u64::from(sample_rate) {
+                phrases.push(Arc::new(Phrase {
+                    notes: std::mem::take(&mut current),
+                }));
+            }
+        }
+        current.push(note);
+    }
+    if !current.is_empty() {
+        phrases.push(Arc::new(Phrase { notes: current }));
+    }
+    phrases
+}
+
+#[cfg(test)]
+pub(crate) mod fixtures {
+    use super::*;
+    use crate::SourceFrame;
+
+    /// `Some` であることを確かめて中身を返す。 `None` なら、呼び出し側の行でアサーションが失敗する。
+    #[track_caller]
+    pub(crate) fn expect_some<T>(value: Option<T>, what: &str) -> T {
+        assert!(value.is_some());
+        value.expect(what)
+    }
+
+    pub(crate) fn layered(base: f64) -> Layered<f64> {
+        Layered { base, manual: None }
+    }
+
+    /// 音符 1。 id 1、`src` 4800..9600 (48000 Hz)。
+    pub(crate) fn note1() -> Note {
+        Note {
+            id: NoteId(1),
+            src: SourceRange {
+                start: SourceFrame(4800),
+                end: SourceFrame(9600),
+            },
+            center: Layered {
+                base: Cents(6900.0),
+                manual: None,
+            },
+            modulation_scale: layered(1.0),
+            drift_scale: layered(1.0),
+            gain_db: layered(0.0),
+            confidence: 0.75,
+            tags: BTreeSet::from([ExpressionTag::Vibrato]),
+            timing: TimingLayers {
+                base: OutputSpan {
+                    start: TrackFrame(4800),
+                    len: FrameCount(4800),
+                },
+                manual: None,
+            },
+            muted: false,
+        }
+    }
+
+    /// 音符 2。 id 2、`src` 14400..19200、`center.manual` と `timing.manual` を持つ。
+    pub(crate) fn note2() -> Note {
+        Note {
+            id: NoteId(2),
+            src: SourceRange {
+                start: SourceFrame(14400),
+                end: SourceFrame(19200),
+            },
+            center: Layered {
+                base: Cents(7100.0),
+                manual: Some(Cents(7000.0)),
+            },
+            confidence: 0.5,
+            tags: BTreeSet::from([ExpressionTag::Scoop, ExpressionTag::Fall]),
+            timing: TimingLayers {
+                base: OutputSpan {
+                    start: TrackFrame(14400),
+                    len: FrameCount(4800),
+                },
+                manual: Some(OutputSpan {
+                    start: TrackFrame(14000),
+                    len: FrameCount(5000),
+                }),
+            },
+            ..note1()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fixtures::*;
+    use super::*;
+    use crate::SourceFrame;
+
+    /// `src` を `start..end` にした音符 (id は `start` から決める)。
+    fn note_at(start: u64, end: u64) -> Note {
+        Note {
+            id: NoteId(start + 1),
+            src: SourceRange {
+                start: SourceFrame(start),
+                end: SourceFrame(end),
+            },
+            ..note1()
+        }
+    }
+
+    fn phrase_sizes(phrases: &[Arc<Phrase>]) -> Vec<usize> {
+        phrases.iter().map(|phrase| phrase.notes().len()).collect()
+    }
+
+    #[test]
+    fn group_phrases_splits_at_exactly_100_ms() {
+        // 44100 Hz: 間 4410 フレーム = 100 ms ちょうどで分かれ、4409 では分かれない。
+        let split = group_phrases(vec![note_at(0, 4410), note_at(8820, 13230)], 44100);
+        assert_eq!(phrase_sizes(&split), vec![1, 1]);
+        let joined = group_phrases(vec![note_at(0, 4410), note_at(8819, 13230)], 44100);
+        assert_eq!(phrase_sizes(&joined), vec![2]);
+        // 48000 Hz: 間 4800 フレームで分かれ、4799 では分かれない。
+        let split = group_phrases(vec![note_at(0, 4800), note_at(9600, 14400)], 48000);
+        assert_eq!(phrase_sizes(&split), vec![1, 1]);
+        let joined = group_phrases(vec![note_at(0, 4800), note_at(9599, 14400)], 48000);
+        assert_eq!(phrase_sizes(&joined), vec![2]);
+        // 空の列は空。
+        assert!(group_phrases(Vec::new(), 48000).is_empty());
+    }
+
+    #[test]
+    fn group_phrases_keeps_the_notes_in_order_across_phrases() {
+        let notes = vec![
+            note_at(0, 1000),
+            note_at(1000, 2000),
+            note_at(20000, 21000),
+            note_at(21500, 22000),
+        ];
+        let phrases = group_phrases(notes.clone(), 48000);
+        assert_eq!(phrase_sizes(&phrases), vec![2, 2]);
+        let flattened: Vec<Note> = phrases
+            .iter()
+            .flat_map(|phrase| phrase.notes().to_vec())
+            .collect();
+        assert_eq!(flattened, notes);
+    }
+
+    /// `group_phrases` が panic したか。
+    fn group_phrases_panics(notes: Vec<Note>) -> bool {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| group_phrases(notes, 48000)))
+            .is_err()
+    }
+
+    #[test]
+    fn group_phrases_panics_when_the_notes_overlap_or_are_out_of_order() {
+        // 重なる (前の end が次の start より 1 大きい)
+        assert!(group_phrases_panics(vec![
+            note_at(0, 1000),
+            note_at(999, 2000)
+        ]));
+        // 順でない
+        assert!(group_phrases_panics(vec![
+            note_at(50000, 51000),
+            note_at(0, 1000)
+        ]));
+        // 接する (前の end == 次の start) 列は panic しない
+        assert!(!group_phrases_panics(vec![
+            note_at(0, 1000),
+            note_at(1000, 2000)
+        ]));
+    }
+
+    fn manual_variants() -> Vec<(&'static str, Note)> {
+        let manual = Some(2.0);
+        vec![
+            (
+                "center",
+                Note {
+                    center: Layered {
+                        base: Cents(6900.0),
+                        manual: Some(Cents(7000.0)),
+                    },
+                    ..note1()
+                },
+            ),
+            (
+                "modulation_scale",
+                Note {
+                    modulation_scale: Layered { base: 1.0, manual },
+                    ..note1()
+                },
+            ),
+            (
+                "drift_scale",
+                Note {
+                    drift_scale: Layered { base: 1.0, manual },
+                    ..note1()
+                },
+            ),
+            (
+                "gain_db",
+                Note {
+                    gain_db: Layered { base: 0.0, manual },
+                    ..note1()
+                },
+            ),
+            (
+                "timing",
+                Note {
+                    timing: TimingLayers {
+                        manual: Some(OutputSpan {
+                            start: TrackFrame(1),
+                            len: FrameCount(1),
+                        }),
+                        ..note1().timing
+                    },
+                    ..note1()
+                },
+            ),
+            (
+                "muted",
+                Note {
+                    muted: true,
+                    ..note1()
+                },
+            ),
+        ]
+    }
+
+    #[test]
+    fn has_manual_edit_is_true_for_each_single_manual_value_and_muted() {
+        assert!(!note1().has_manual_edit());
+        // base だけを持つ音符 2 に相当する。 手動値は center と timing だけ。
+        assert!(note2().has_manual_edit());
+        for (name, note) in manual_variants() {
+            assert!(note.has_manual_edit(), "{name} だけを持つ音符は真");
+        }
+    }
+
+    #[test]
+    fn layered_and_timing_effective_values_prefer_manual() {
+        assert_eq!(note1().center.effective(), Cents(6900.0));
+        assert_eq!(note2().center.effective(), Cents(7000.0));
+        assert_eq!(
+            note1().timing.effective(),
+            OutputSpan {
+                start: TrackFrame(4800),
+                len: FrameCount(4800)
+            }
+        );
+        assert_eq!(
+            note2().timing.effective(),
+            OutputSpan {
+                start: TrackFrame(14000),
+                len: FrameCount(5000)
+            }
+        );
+    }
+
+    #[test]
+    fn phrase_new_rejects_empty_unordered_and_overlapping() {
+        assert_eq!(Phrase::new(Vec::new()), None);
+        // 順でない
+        assert_eq!(
+            Phrase::new(vec![note_at(1000, 2000), note_at(0, 500)]),
+            None
+        );
+        // 重なる (前の end が次の start より 1 大きい)
+        assert_eq!(
+            Phrase::new(vec![note_at(0, 1001), note_at(1000, 2000)]),
+            None
+        );
+        // 接する (前の end == 次の start)
+        assert!(Phrase::new(vec![note_at(0, 1000), note_at(1000, 2000)]).is_some());
+        // 離れている
+        assert!(Phrase::new(vec![note_at(0, 1000), note_at(1001, 2000)]).is_some());
+        // 1 つだけ
+        let single = expect_some(
+            Phrase::new(vec![note_at(0, 1000)]),
+            "1 つの音符はフレーズになる",
+        );
+        assert_eq!(single.notes().len(), 1);
+    }
+
+    #[test]
+    fn shifted_moves_base_and_manual_starts_and_keeps_src() {
+        let analysis = VocalAnalysis {
+            frames: AnalysisHash([0xab; 32]),
+            phrases: vec![
+                Arc::new(expect_some(Phrase::new(vec![note1()]), "フレーズ 1")),
+                Arc::new(expect_some(Phrase::new(vec![note2()]), "フレーズ 2")),
+            ],
+            next_note_id: NoteId(3),
+        };
+        let shifted = analysis.shifted(FrameOffset(-300));
+        let first = &shifted.phrases[0].notes()[0];
+        let second = &shifted.phrases[1].notes()[0];
+        assert_eq!(first.timing.base.start, TrackFrame(4500));
+        assert_eq!(first.timing.base.len, FrameCount(4800));
+        assert_eq!(first.timing.manual, None);
+        assert_eq!(first.src, note1().src);
+        assert_eq!(second.timing.base.start, TrackFrame(14100));
+        assert_eq!(
+            second.timing.manual.map(|span| span.start),
+            Some(TrackFrame(13700))
+        );
+        assert_eq!(
+            second.timing.manual.map(|span| span.len),
+            Some(FrameCount(5000))
+        );
+        assert_eq!(second.src, note2().src);
+        // ほかの値は変わらず、元の解析結果も変わらない。
+        assert_eq!(shifted.frames, analysis.frames);
+        assert_eq!(shifted.next_note_id, NoteId(3));
+        assert_eq!(first.center, note1().center);
+        assert_eq!(analysis.phrases[0].notes()[0], note1());
+        assert_eq!(analysis.phrases[1].notes()[0], note2());
+    }
+
+    /// F0、ドリフト、有声確率、音量、区別の列。
+    type Columns = (
+        Vec<Option<Cents>>,
+        Vec<Option<Cents>>,
+        Vec<f32>,
+        Vec<f32>,
+        Vec<FrameClass>,
+    );
+
+    fn valid_frame_columns() -> Columns {
+        (
+            vec![Some(Cents(6900.0)), None],
+            vec![Some(Cents(1.5)), None],
+            vec![0.9, 0.1],
+            vec![-20.0, -60.0],
+            vec![FrameClass::Voiced, FrameClass::Silence],
+        )
+    }
+
+    fn frames_from(columns: Columns, hop: u32) -> Option<AnalysisFrames> {
+        let (f0, drift, probability, loudness, class) = columns;
+        AnalysisFrames::new(44100, hop, 1, f0, drift, probability, loudness, class)
+    }
+
+    #[test]
+    fn analysis_frames_new_accepts_valid_columns_and_exposes_them() {
+        let frames = expect_some(frames_from(valid_frame_columns(), 512), "正しい列");
+        assert_eq!(frames.len(), 2);
+        assert!(!frames.is_empty());
+        assert_eq!(frames.sample_rate(), 44100);
+        assert_eq!(frames.hop(), 512);
+        assert_eq!(frames.method_version(), 1);
+        assert_eq!(frames.f0(), &[Some(Cents(6900.0)), None]);
+        assert_eq!(frames.drift(), &[Some(Cents(1.5)), None]);
+        assert_eq!(frames.voiced_probability(), &[0.9, 0.1]);
+        assert_eq!(frames.loudness_db(), &[-20.0, -60.0]);
+        assert_eq!(frames.class(), &[FrameClass::Voiced, FrameClass::Silence]);
+    }
+
+    #[test]
+    fn analysis_frames_new_checks_the_contract() {
+        // 長さが違う列 (各列について)
+        let mut short_f0 = valid_frame_columns();
+        short_f0.0.pop();
+        assert_eq!(frames_from(short_f0, 512), None);
+        let mut short_drift = valid_frame_columns();
+        short_drift.1.pop();
+        assert_eq!(frames_from(short_drift, 512), None);
+        let mut short_probability = valid_frame_columns();
+        short_probability.2.pop();
+        assert_eq!(frames_from(short_probability, 512), None);
+        let mut short_loudness = valid_frame_columns();
+        short_loudness.3.pop();
+        assert_eq!(frames_from(short_loudness, 512), None);
+        let mut short_class = valid_frame_columns();
+        short_class.4.pop();
+        assert_eq!(frames_from(short_class, 512), None);
+        // hop 0 は不正、1 は正しい
+        assert_eq!(frames_from(valid_frame_columns(), 0), None);
+        assert!(frames_from(valid_frame_columns(), 1).is_some());
+        // Voiced で F0 なし
+        let mut voiced_without_f0 = valid_frame_columns();
+        voiced_without_f0.0[0] = None;
+        assert_eq!(frames_from(voiced_without_f0, 512), None);
+        // Unvoiced で F0 あり
+        let mut unvoiced_with_f0 = valid_frame_columns();
+        unvoiced_with_f0.0[1] = Some(Cents(6900.0));
+        unvoiced_with_f0.4[1] = FrameClass::Unvoiced;
+        assert_eq!(frames_from(unvoiced_with_f0, 512), None);
+        // Silence で F0 あり
+        let mut silence_with_f0 = valid_frame_columns();
+        silence_with_f0.0[1] = Some(Cents(6900.0));
+        assert_eq!(frames_from(silence_with_f0, 512), None);
+        // F0 とドリフトが有限でない
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut bad_f0 = valid_frame_columns();
+            bad_f0.0[0] = Some(Cents(bad));
+            assert_eq!(frames_from(bad_f0, 512), None, "F0 = {bad}");
+            let mut bad_drift = valid_frame_columns();
+            bad_drift.1[0] = Some(Cents(bad));
+            assert_eq!(frames_from(bad_drift, 512), None, "ドリフト = {bad}");
+        }
+        // 有声確率: 範囲の外と NaN は不正、端の 0.0 と 1.0 は正しい
+        for bad in [1.0001_f32, -0.0001, f32::NAN, f32::INFINITY] {
+            let mut bad_probability = valid_frame_columns();
+            bad_probability.2[0] = bad;
+            assert_eq!(frames_from(bad_probability, 512), None, "有声確率 = {bad}");
+        }
+        for good in [0.0_f32, 1.0] {
+            let mut good_probability = valid_frame_columns();
+            good_probability.2[0] = good;
+            assert!(
+                frames_from(good_probability, 512).is_some(),
+                "有声確率 = {good}"
+            );
+        }
+        // 音量が有限でない
+        for bad in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+            let mut bad_loudness = valid_frame_columns();
+            bad_loudness.3[1] = bad;
+            assert_eq!(frames_from(bad_loudness, 512), None, "音量 = {bad}");
+        }
+    }
+
+    #[test]
+    fn analysis_frames_new_accepts_no_frames() {
+        let frames = expect_some(
+            AnalysisFrames::new(
+                48000,
+                512,
+                1,
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            ),
+            "フレームが 0 個の列",
+        );
+        assert_eq!(frames.len(), 0);
+        assert!(frames.is_empty());
+    }
+
+    #[test]
+    fn analysis_hash_round_trips_lowercase_hex() {
+        let text = "ab".repeat(32);
+        let hash = expect_some(AnalysisHash::from_hex(&text), "64 桁の小文字 16 進");
+        assert_eq!(hash, AnalysisHash([0xab; 32]));
+        assert_eq!(hash.to_string(), text);
+        assert_eq!(AnalysisHash::from_hex(&"a".repeat(63)), None);
+        assert_eq!(
+            AnalysisHash::from_hex(&format!("{}a", "ab".repeat(32))),
+            None
+        );
+        assert_eq!(
+            AnalysisHash::from_hex(&format!("{}g", "a".repeat(63))),
+            None
+        );
+        assert_eq!(AnalysisHash::from_hex(&"AB".repeat(32)), None);
+        let mut bytes = [0u8; 32];
+        bytes[0] = 0x01;
+        bytes[31] = 0xf0;
+        assert_eq!(
+            AnalysisHash(bytes).to_string(),
+            "01000000000000000000000000000000000000000000000000000000000000f0"
+        );
+    }
+}
