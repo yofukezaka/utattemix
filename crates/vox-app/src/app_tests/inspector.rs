@@ -306,7 +306,7 @@ fn u3_ctrl_z_and_ctrl_y_undo_and_redo_the_mute() {
 }
 
 #[test]
-fn u3_ctrl_shift_z_and_ctrl_shift_y_do_not_undo_or_redo() {
+fn u3_ctrl_shift_z_does_not_undo_and_ctrl_shift_y_does_nothing() {
     let mut fixture = Fixture::new("i-u3b");
     fixture.load_two();
     fixture.click_row(0);
@@ -316,7 +316,10 @@ fn u3_ctrl_shift_z_and_ctrl_shift_y_do_not_undo_or_redo() {
 
     fixture.harness.key_press_modifiers(CTRL_SHIFT, Key::Z);
     fixture.harness.run();
-    assert!(fixture.track_at(0).mute, "Ctrl+Shift+Z では元に戻さない");
+    assert!(
+        fixture.track_at(0).mute,
+        "Ctrl+Shift+Z は元に戻さない (やり直す履歴がなければ何も起きない)"
+    );
     assert_eq!(fixture.history(), history);
 
     fixture.ctrl_z();

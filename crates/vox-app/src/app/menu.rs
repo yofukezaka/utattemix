@@ -144,6 +144,16 @@ impl VoxApp {
         action
     }
 
+    /// 再生中なら一時停止し、そうでなければ再生する。
+    /// ツールバーの再生のボタンと、Space が呼ぶ。
+    pub(super) fn toggle_play_pause(&mut self) {
+        if self.session.is_playing() {
+            self.session.pause();
+        } else {
+            self.session.play();
+        }
+    }
+
     /// 「編集」の操作を行う。 入力中の欄があれば、先に確定する。
     pub(super) fn run_edit_action(&mut self, action: EditAction) {
         self.commit_pending_input();

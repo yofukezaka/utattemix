@@ -223,6 +223,7 @@ impl VoxApp {
             }
             Some(ShortcutAction::Undo) => self.run_edit_action(EditAction::Undo),
             Some(ShortcutAction::Redo) => self.run_edit_action(EditAction::Redo),
+            Some(ShortcutAction::PlayPause) => self.toggle_play_pause(),
             None => {}
         }
     }

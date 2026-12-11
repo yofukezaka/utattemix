@@ -34,6 +34,7 @@ mod inspector;
 mod lane;
 mod logging;
 mod project;
+mod shortcuts;
 mod theme;
 mod time_types;
 
