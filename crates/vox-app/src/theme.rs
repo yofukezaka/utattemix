@@ -23,8 +23,6 @@ pub const SELECTED_ROW: Color32 = Color32::from_rgb(0x26, 0x2A, 0x34);
 pub const PLAYHEAD: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
 
 /// トラックの役割の色。 色は役割だけで決まる。
-// トラック一覧の帯とレーンの波形が使う (同じ feature の次のタスク)。 それまでは製品のコードから呼ばれない
-#[allow(dead_code)]
 pub fn role_color(role: TrackRole) -> Color32 {
     match role {
         TrackRole::CoverVocal => Color32::from_rgb(0xFF, 0x9F, 0x45),

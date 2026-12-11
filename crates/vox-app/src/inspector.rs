@@ -18,6 +18,7 @@ use crate::number_input::{
     clamp_to_samples, format_millis, format_pan, format_volume, millis_to_samples_clamped,
     parse_number,
 };
+use crate::theme;
 
 /// 文字列の入力欄。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -147,8 +148,8 @@ pub struct SliderLayout {
 
 // ---- 画面 ----
 
-const BACKGROUND: Color32 = Color32::from_gray(28);
-const SEPARATOR: Color32 = Color32::from_gray(50);
+const BACKGROUND: Color32 = theme::PANEL_BACKGROUND;
+const SEPARATOR: Color32 = theme::BORDER;
 const RAIL: Color32 = Color32::from_gray(90);
 const RAIL_FILLED: Color32 = Color32::from_rgb(90, 140, 200);
 const KNOB: Color32 = Color32::from_gray(210);

@@ -21,8 +21,6 @@ use crate::theme;
 use crate::time_axis::{RULER_HEIGHT, SCROLLBAR_HEIGHT, TimeAxis, amplitude_to_y};
 use crate::wheel::{WheelAccumulator, WheelDelta, WheelModifiers};
 
-/// 波形の色。
-pub const WAVEFORM_COLOR: Color32 = Color32::from_rgb(110, 190, 240);
 /// 再生位置の縦線の色。
 pub const PLAYHEAD_COLOR: Color32 = theme::PLAYHEAD;
 /// 時間ルーラーの目盛りの色。
@@ -38,10 +36,8 @@ const LANE_NOTE_COLOR: Color32 = Color32::from_rgb(230, 120, 100);
 const SCROLLBAR_GROOVE: Color32 = theme::LANE_BACKGROUND;
 const SCROLLBAR_THUMB: Color32 = Color32::from_rgb(0x3A, 0x40, 0x50);
 const TICK_LABEL_COLOR: Color32 = theme::WEAK_TEXT;
-/// 範囲選択の帯の色 (強調の色の半透明)。 `from_rgba_unmultiplied` は `const fn` でないため関数にする。
-fn selection_fill() -> Color32 {
-    Color32::from_rgba_unmultiplied(0xFF, 0x9F, 0x45, 40)
-}
+/// 範囲選択の帯の色 (強調の色の半透明)。
+const SELECTION_FILL: Color32 = Color32::from_rgba_unmultiplied_const(0xFF, 0x9F, 0x45, 40);
 /// 目盛りの線の長さ (px)。
 const TICK_LENGTH: f32 = 8.0;
 /// 波形の 1 本の線の最小の長さ (px)。 振幅が 0 のところも線にして見えるようにする。
@@ -541,6 +537,8 @@ pub struct LaneSource<'a> {
     pub offset: FrameOffset,
     pub samples: &'a [f32],
     pub peaks: &'a WaveformPeaks,
+    /// 波形の色 (トラックの役割の色)。
+    pub color: Color32,
 }
 
 /// 波形の縦線 1 本。 `x` は表示幅の左端から数えた px の列 (整数)。 `min`・`max` は振幅。
@@ -671,7 +669,7 @@ pub fn paint(
             );
             painter
                 .with_clip_rect(rects.timeline)
-                .rect_filled(band, 0.0, selection_fill());
+                .rect_filled(band, 0.0, SELECTION_FILL);
         }
     }
 
@@ -741,7 +739,7 @@ fn paint_waveform(painter: &egui::Painter, lane_rect: Rect, vp: &TimeAxis, lane:
                     .max(top + MIN_WAVEFORM_LINE);
                 Shape::line_segment(
                     [Pos2::new(x, top), Pos2::new(x, bottom)],
-                    Stroke::new(1.0, WAVEFORM_COLOR),
+                    Stroke::new(1.0, lane.color),
                 )
             })
             .collect();

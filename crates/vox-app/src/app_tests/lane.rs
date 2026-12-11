@@ -43,13 +43,13 @@ impl Fixture {
         fixture
     }
 
-    /// 色が `WAVEFORM_COLOR` の縦線のうち、y が `top` 以上 `bottom` 以下にあるものの個数。
+    /// 色が役割の色 4 つのどれかの縦線 (波形)のうち、y が `top` 以上 `bottom` 以下にあるものの個数。
     fn waveform_lines_between(&self, top: f32, bottom: f32) -> usize {
         self.shapes()
             .into_iter()
             .filter(|shape| match shape {
                 Shape::LineSegment { points, stroke } => {
-                    stroke.color == WAVEFORM_COLOR
+                    ROLE_COLORS.contains(&stroke.color)
                         && points[0].x == points[1].x
                         && points[0].y >= top
                         && points[1].y <= bottom
@@ -490,7 +490,7 @@ fn o6_the_waveform_starts_at_x_100_for_an_offset_of_one_second() {
     });
     fixture.harness.run();
     let xs: Vec<f32> = fixture
-        .vertical_lines(WAVEFORM_COLOR)
+        .waveform_lines()
         .into_iter()
         .map(|(x, _)| x)
         .collect();
@@ -517,7 +517,7 @@ fn o6_a_negative_offset_moves_the_waveform_to_the_left() {
     });
     fixture.harness.run();
     let xs: Vec<f32> = fixture
-        .vertical_lines(WAVEFORM_COLOR)
+        .waveform_lines()
         .into_iter()
         .map(|(x, _)| x)
         .collect();

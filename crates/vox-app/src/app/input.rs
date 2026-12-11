@@ -13,6 +13,7 @@ use crate::inspector::SliderLayouts;
 use crate::panels::{self, PanelBorderEnv};
 use crate::shortcut_table::{ShortcutAction, ShortcutTable};
 use crate::timeline::{TimelineEnv, TimelineRects, TimelineRegion};
+use crate::track_list;
 use crate::wheel::{WheelDelta, WheelModifiers};
 
 /// 1 フレームに届いた入力のうち、タイムラインとパネルが使うもの。 届いた順に処理する。
@@ -37,10 +38,8 @@ impl VoxApp {
             (events, i.pointer.latest_pos())
         });
 
-        let track_ids: Vec<TrackId> = self
-            .session
-            .document()
-            .tracks()
+        // レーンは表示の順に並ぶ (歌ってみたボーカルが先)
+        let track_ids: Vec<TrackId> = track_list::display_order(self.session.document().tracks())
             .iter()
             .map(|track| track.id)
             .collect();

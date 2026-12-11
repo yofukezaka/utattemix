@@ -1,8 +1,12 @@
-//! 配色の画面のテスト (feature doc f020 の C1)。 OS のテーマがライトでもダークでも、ダーク基調で起動する。
+//! 配色と並びの画面のテスト (feature doc f020 の C1、C3〜C6)。 OS のテーマがライトでもダークでも、ダーク基調で
+//! 起動する。 役割の色の帯と波形、歌ってみたボーカルを最上部に並べる表示の順。
 //!
-//! 期待値は feature doc の `### 配色` の表の literal。
+//! 期待値は feature doc の `### 配色`・`### 役割の色` の表の literal。
+
+use std::path::{Path, PathBuf};
 
 use eframe::egui::{Rect, Shape};
+use vox_core::{Command, FrameOffset, TrackId};
 
 use super::*;
 
@@ -55,4 +59,286 @@ fn c1_light_system_theme_starts_dark() {
 fn c1_dark_system_theme_starts_dark() {
     let fixture = Fixture::with_system_theme("c1-dark", egui::Theme::Dark);
     assert_dark_theme(&fixture);
+}
+
+// ---- C3〜C6: 役割の色と、歌ってみたボーカルを最上部に並べる ----
+
+/// 「音声を読み込む」のメニューの項目の名前 (役割の表示名)。
+const KARAOKE_ITEM: &str = "カラオケ音源";
+const COVER_VOCAL_ITEM: &str = "歌ってみたボーカル";
+const ORIGINAL_MIX_ITEM: &str = "オリジナル音源";
+const ORIGINAL_VOCAL_ITEM: &str = "オリジナルボーカル";
+
+impl Fixture {
+    /// `items` の順に、メニューの項目で役割を選んで 1 つずつ読み込む。 ファイルは `role<n>.wav` (8000 Hz、
+    /// モノラル、1 秒。 振幅が互いに違い、内容のハッシュも違う)。 読み込んだファイルのパスを返す。
+    fn load_roles(&mut self, items: &[&str]) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        for (index, item) in items.iter().enumerate() {
+            let level = 1000 + index as i16 * 100;
+            let path = self.tmp.write(
+                &format!("role{index}.wav"),
+                &wav_pcm16(1, 8000, &vec![level; 8000]),
+            );
+            self.start_load(item, &path);
+            self.wait_jobs();
+            paths.push(path);
+        }
+        assert_eq!(self.track_count(), items.len());
+        paths
+    }
+
+    /// カラオケ音源、歌ってみたボーカル、オリジナル音源、歌ってみたボーカルの順に読み込む (C4 の状態)。
+    fn c4_fixture(label: &str) -> Fixture {
+        let mut fixture = Fixture::new(label);
+        fixture.load_roles(&[
+            KARAOKE_ITEM,
+            COVER_VOCAL_ITEM,
+            ORIGINAL_MIX_ITEM,
+            COVER_VOCAL_ITEM,
+        ]);
+        fixture
+    }
+
+    /// 色が `color` の縦線のうち、2 点の y がどちらも `top` 以上 `bottom` 以下にあるものの個数。
+    fn lines_between(&self, color: Color32, top: f32, bottom: f32) -> usize {
+        self.shapes()
+            .into_iter()
+            .filter(|shape| match shape {
+                Shape::LineSegment { points, stroke } => {
+                    stroke.color == color
+                        && points[0].x == points[1].x
+                        && points
+                            .iter()
+                            .all(|point| point.y >= top && point.y <= bottom)
+                }
+                _ => false,
+            })
+            .count()
+    }
+
+    /// 表示の `index` 段目のレーンにある、色が `color` の縦線の個数。
+    fn lane_lines(&self, color: Color32, index: usize) -> usize {
+        let top = self.app().layout().lane_tops[index];
+        self.lines_between(color, top, top + 80.0)
+    }
+
+    /// 上端が `row_top` の行に、色 `color`、幅 4 px、高さ 80 px の帯 (行の左端) を塗っているか。
+    fn has_strip(&self, color: Color32, row_top: f32) -> bool {
+        let left = must(self.app().layout().track_list, "track_list").left();
+        self.has_rect(color, |rect| {
+            rect.left() == left
+                && rect.width() == 4.0
+                && rect.top() == row_top
+                && rect.height() == 80.0
+        })
+    }
+}
+
+#[test]
+fn c3_strips_and_waveforms_use_the_role_colors() {
+    let mut fixture = Fixture::new("c3");
+    // 読み込み順 (ドキュメントの順): Karaoke(1)、CoverVocal(2)、OriginalMix(3)、OriginalVocal(4)
+    fixture.load_roles(&[
+        KARAOKE_ITEM,
+        COVER_VOCAL_ITEM,
+        ORIGINAL_MIX_ITEM,
+        ORIGINAL_VOCAL_ITEM,
+    ]);
+    // 表示の順: CoverVocal(2)、Karaoke(1)、OriginalMix(3)、OriginalVocal(4)
+    let expected = [
+        (TrackId(2), COVER_VOCAL_COLOR),
+        (TrackId(1), KARAOKE_COLOR),
+        (TrackId(3), ORIGINAL_MIX_COLOR),
+        (TrackId(4), ORIGINAL_VOCAL_COLOR),
+    ];
+    assert_eq!(fixture.app().layout().track_strips, expected);
+    let tops = fixture.app().layout().track_list_row_tops.clone();
+    for (index, (_, color)) in expected.iter().enumerate() {
+        assert!(fixture.has_strip(*color, tops[index]), "{index} 行目の帯");
+        assert!(
+            fixture.lane_lines(*color, index) >= 1,
+            "{index} 段目のレーンの波形は役割の色"
+        );
+        for other in ROLE_COLORS.iter().filter(|other| *other != color) {
+            assert_eq!(
+                fixture.lane_lines(*other, index),
+                0,
+                "{index} 段目のレーンにほかの役割の色の波形はない"
+            );
+        }
+    }
+
+    // カラオケ音源 (表示の 2 段目) を非表示にする: 帯は変わらず、波形は描かない
+    fixture.session_mut().apply(Command::SetVisible {
+        track: TrackId(1),
+        visible: false,
+    });
+    fixture.harness.run();
+    assert_eq!(fixture.app().layout().track_strips, expected);
+    let tops = fixture.app().layout().track_list_row_tops.clone();
+    assert!(
+        fixture.has_strip(KARAOKE_COLOR, tops[1]),
+        "非表示でも帯は描く"
+    );
+    for color in ROLE_COLORS {
+        assert_eq!(
+            fixture.lane_lines(color, 1),
+            0,
+            "非表示のレーンに波形はない"
+        );
+    }
+    // 表示しているレーンの波形は残る
+    assert!(fixture.lane_lines(COVER_VOCAL_COLOR, 0) >= 1);
+    assert!(fixture.lane_lines(ORIGINAL_MIX_COLOR, 2) >= 1);
+}
+
+#[test]
+fn c4_cover_vocals_are_listed_first() {
+    let fixture = Fixture::c4_fixture("c4");
+    let layout = fixture.app().layout();
+    let ids: Vec<TrackId> = layout.track_rows.iter().map(|(id, _)| *id).collect();
+    assert_eq!(ids, [TrackId(2), TrackId(4), TrackId(1), TrackId(3)]);
+    assert_eq!(layout.lane_tops.len(), 4);
+    assert_eq!(layout.track_list_row_tops, layout.lane_tops);
+}
+
+#[test]
+fn c5_clicks_and_drags_follow_the_display_order() {
+    let mut fixture = Fixture::c4_fixture("c5");
+    // 表示の 1 行目 = 2 番目に読み込んだトラック
+    fixture.click_row(0);
+    assert_eq!(fixture.app().selected_track(), Some(TrackId(2)));
+    assert!(fixture.app().track_row_highlighted(TrackId(2)));
+    assert!(!fixture.app().track_row_highlighted(TrackId(1)));
+    // 表示の 3 行目 = 1 番目に読み込んだトラック (カラオケ音源)
+    fixture.click_row(2);
+    assert_eq!(fixture.app().selected_track(), Some(TrackId(1)));
+    assert!(fixture.app().track_row_highlighted(TrackId(1)));
+    assert!(!fixture.app().track_row_highlighted(TrackId(2)));
+
+    // 表示の 3 段目のレーンを横にドラッグ (拡大率 100: 100 px = 1 秒 = 8000 フレーム)
+    fixture.calibrate_default(Some(1000.0));
+    assert_eq!(fixture.app().viewport().pixels_per_second, 100.0);
+    let from = fixture.lanes_pos(100.0, 2.0 * 80.0 + 40.0);
+    let to = fixture.lanes_pos(200.0, 2.0 * 80.0 + 40.0);
+    fixture.drag(from, to);
+    let offsets: Vec<(TrackId, FrameOffset)> = fixture
+        .session()
+        .document()
+        .tracks()
+        .iter()
+        .map(|track| (track.id, track.offset))
+        .collect();
+    assert_eq!(
+        offsets,
+        [
+            (TrackId(1), FrameOffset(8000)),
+            (TrackId(2), FrameOffset(0)),
+            (TrackId(3), FrameOffset(0)),
+            (TrackId(4), FrameOffset(0)),
+        ]
+    );
+}
+
+#[test]
+fn c5b_missing_note_is_on_the_lane_of_its_track() {
+    let mut fixture = Fixture::c4_fixture("c5b");
+    let project = fixture.save_as("c5b-project");
+    // ドキュメントの 1 番目 (カラオケ音源) の音源を消し、別のセッションで開く
+    std::fs::remove_file(fixture.tmp.path().join("role0.wav")).unwrap();
+    let mut opened = Fixture::new("c5b-open");
+    opened.open_dir(&project);
+    assert_eq!(opened.track_count(), 4);
+    assert_eq!(opened.track_at(0).role, TrackRole::Karaoke);
+
+    let layout = opened.app().layout();
+    assert_eq!(
+        layout.track_rows[2].0,
+        TrackId(1),
+        "表示の 3 段目はカラオケ音源"
+    );
+    let lane_top = layout.lane_tops[2];
+    let row_top = layout.track_list_row_tops[2];
+    let notes: Vec<f32> = opened
+        .shapes()
+        .into_iter()
+        .filter_map(|shape| match shape {
+            Shape::Text(text) if text.galley.text().starts_with("音源が見つかりません: ") => {
+                Some(text.pos.y)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notes.len(), 1, "参照切れの文は 1 つ");
+    assert!(
+        notes[0] >= lane_top && notes[0] < lane_top + 80.0,
+        "参照切れの文 (y = {}) は表示の 3 段目のレーン (y = {lane_top}) にある",
+        notes[0]
+    );
+    // 一覧の `参照切れ` も同じ 3 行目にある
+    let labels: Vec<f32> = opened
+        .harness
+        .query_all_by_label("参照切れ")
+        .map(|node| node.rect().center().y)
+        .collect();
+    assert_eq!(labels.len(), 1);
+    assert!(labels[0] >= row_top && labels[0] < row_top + 80.0);
+}
+
+/// `project.json` の `"role": "..."` の並び (トラックの順)。
+fn saved_roles(dir: &Path) -> Vec<String> {
+    let text = std::fs::read_to_string(dir.join("project.json")).expect("project.json を読める");
+    let marker = "\"role\": \"";
+    text.match_indices(marker)
+        .map(|(index, _)| {
+            let rest = &text[index + marker.len()..];
+            rest[..rest.find('"').expect("文字列の終わり")].to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn c6_reorder_is_display_only() {
+    let mut fixture = Fixture::c4_fixture("c6");
+    let project = fixture.save_as("c6-project");
+    assert_eq!(
+        saved_roles(&project),
+        ["Karaoke", "CoverVocal", "OriginalMix", "CoverVocal"]
+    );
+    let document_roles: Vec<TrackRole> = fixture
+        .session()
+        .document()
+        .tracks()
+        .iter()
+        .map(|track| track.role)
+        .collect();
+    assert_eq!(
+        document_roles,
+        [
+            TrackRole::Karaoke,
+            TrackRole::CoverVocal,
+            TrackRole::OriginalMix,
+            TrackRole::CoverVocal,
+        ]
+    );
+
+    // 表示の 1 行目の歌ってみたボーカル (TrackId(2)) を選んで削除する
+    fixture.click_row(0);
+    assert_eq!(fixture.app().selected_track(), Some(TrackId(2)));
+    fixture.edit_menu("トラックを削除");
+    assert_eq!(fixture.track_count(), 3);
+    assert_eq!(fixture.app().layout().track_rows[0].0, TrackId(4));
+
+    // Undo すると、削除したトラックが表示の 1 行目に戻り、ドキュメントの順も元に戻る
+    fixture.edit_menu("元に戻す");
+    assert_eq!(fixture.app().layout().track_rows[0].0, TrackId(2));
+    let ids: Vec<TrackId> = fixture
+        .session()
+        .document()
+        .tracks()
+        .iter()
+        .map(|track| track.id)
+        .collect();
+    assert_eq!(ids, [TrackId(1), TrackId(2), TrackId(3), TrackId(4)]);
 }
