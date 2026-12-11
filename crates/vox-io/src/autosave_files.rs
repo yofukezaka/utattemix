@@ -344,7 +344,9 @@ impl SessionDir {
     /// ディスクに書き出してからリネームする。 失敗したら、その一時ファイルを消して失敗を返す (すでに置いたファイルは
     /// そのまま)。
     ///
-    /// 解析結果は渡さない (`write_with_analysis` に空を渡すのと同じ。 `analysis\` に名前の規則に合うファイルがあれば消す)。
+    /// テスト専用。 解析結果は渡さない (`write_with_analysis` に空を渡すのと同じで、`analysis\` に名前の規則に合うファイルがあれば消す)。
+    /// 本番は `write_with_analysis` を使う。
+    #[cfg(test)]
     pub fn write(&self, fs: &dyn AutosaveFs, files: &AutosaveFiles) -> io::Result<()> {
         self.write_with_analysis(fs, files, &[], &[])
     }
