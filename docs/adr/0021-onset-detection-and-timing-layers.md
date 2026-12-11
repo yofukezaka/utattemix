@@ -34,3 +34,10 @@ B と D を採る。
 
 - Phase 3 で層を埋めるときに保存形式の版を上げるかは、その時点の設計で決める。 Phase 2 の版 2 は、空の層を読み書きできる形にしておく ([ADR 0018](0018-phrase-structural-sharing.md) の版 2)。
 - 実装は Phase 2 の該当 feature で行う。 Phase 2 準備 (f013〜f018) では実装しない。
+
+## 追記 (2026-12-12)
+
+Phase 2 round 1 (解析と表示) の設計 ([design doc](../superpowers/specs/2026-12-12-phase2-analysis-display-design.md)、[ADR 0027](0027-phase2-round1-analysis-model-and-worker-pool.md)) で、タイミングの層の扱いを次のとおり具体化した。 上の決定は変えない。
+
+- `quantize`・`original` の層の型は、それぞれの補正を設計するとき (Phase 3 以降) に加える。 round 1 の `TimingLayers` は `base` と `manual` だけを持つ。
+- round 1 は、保存形式 (版 2) に `quantize`・`original` の鍵だけを常に `null` で置く。 読むときに `null` 以外なら不正とする。 `auto`・`curve_override` の鍵も同じ扱いとする。

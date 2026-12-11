@@ -11,27 +11,27 @@
 ```text
 vox-app（GUI）
   └─ vox-core（編集セッション・Undo/Redo・ジョブ管理・GUI向けAPI） ── vox-separator（未作成。別プロセス）
-       ├─ vox-analysis（未作成）
+       ├─ vox-analysis（Phase 2 で作成）
        ├─ vox-render
        ├─ vox-engine
        └─ vox-io
-            ├─ vox-dsp（未作成）
+            ├─ vox-dsp（Phase 2 で作成）
             └─ vox-model
 ```
 
-- Phase 1 で作ったクレートは vox-model、vox-io、vox-render、vox-engine、vox-core、vox-app である。このほかに、テスト専用の vox-testkit がある（上の図には描かない。`## クレート構成`）。まだ作っていない vox-dsp、vox-analysis は Phase 2 以降、vox-separator は Phase 4 で作る（`## フェーズごとの実装の要点`）。
+- Phase 1 で作ったクレートは vox-model、vox-io、vox-render、vox-engine、vox-core、vox-app である。このほかに、テスト専用の vox-testkit がある（上の図には描かない。`## クレート構成`）。vox-dsp と vox-analysis は Phase 2 の round 1 で作る。まだ作っていない vox-separator は Phase 4 で作る（`## フェーズごとの実装の要点`、[ADR 0027](adr/0027-phase2-round1-analysis-model-and-worker-pool.md)）。
 
 ## クレート構成
 
 | クレート | 責務 | 依存してよいもの | 状態 |
 | --- | --- | --- | --- |
 | vox-model | ドキュメントのデータ型（トラック、音符、テンポマップ、同期マップ）、時間と音高の型（`### 時間と音高の型`）と不変条件。I/O・GUI・DSPを持たない純粋なデータ | serde のみ | Phase 1 で作成 |
-| vox-dsp | 状態を明示した純粋なDSP部品（STFT、窓関数、PSOLA、クロスフェード、リサンプル、ディザ） | 数値系ライブラリ | 未作成 |
-| vox-analysis | F0推定、音符分割、発音検出、拍・テンポ推定、キー推定、DTW同期 | vox-dsp、vox-model | 未作成 |
+| vox-dsp | 状態を明示した純粋なDSP部品（STFT、窓関数、PSOLA、クロスフェード、リサンプル、ディザ） | rustfft、realfft | Phase 2 で作成 |
+| vox-analysis | F0推定、音符分割、発音検出、拍・テンポ推定、キー推定、DTW同期 | vox-dsp、vox-model、rayon | Phase 2 で作成 |
 | vox-render | ドキュメントから音声を作る。セグメント分割、レンダリング、キャッシュ、書き出し | vox-dsp、vox-model | Phase 1 で作成 |
 | vox-engine | リアルタイム再生、デバイス管理、ミキサー。レンダリング済みバッファを読むだけ | vox-model、cpal | Phase 1 で作成 |
 | vox-io | 音声のデコード・書き出し、ソース管理、プロジェクトの保存・読み込み | vox-model | Phase 1 で作成 |
-| vox-core | 編集セッション。コマンド処理、Undo/Redo、ジョブ管理、GUI向けAPI | 上記すべて | Phase 1 で作成 |
+| vox-core | 編集セッション。コマンド処理、Undo/Redo、ジョブ管理、GUI向けAPI。ワーカープール（rayon のスレッドプール）を作る | 上記すべて、rayon | Phase 1 で作成 |
 | vox-app | egui/eframe による GUI | vox-core のみ（開発用の依存として vox-testkit を使う） | Phase 1 で作成 |
 | vox-testkit | テストとベンチマークが使う合成信号（正弦波、グライド、ビブラート、パルス列、乱数波形、無音）と WAV のバイト列の組み立て、一時フォルダ | なし（ワークスペースのほかのクレートにも外部のクレートにも依存しない）。開発用の依存（`[dev-dependencies]`）としてだけ使う | Phase 2 の準備で作成 |
 | vox-separator | ボーカル分離を行う別プロセスの実行ファイル | ort | 未作成 |
@@ -39,7 +39,8 @@ vox-app（GUI）
 - 機能クレート（vox-analysis、vox-render、vox-engine、vox-io）どうしは互いに依存しない。
 - vox-testkit はテストとベンチマークだけが使う。どのクレートの `[dependencies]` にも入れず、`[dev-dependencies]` にだけ入れる。製品のバイナリには入らない。`publish = false` とする（[ADR 0025](adr/0025-criterion-and-testkit.md)）。
 - vox-core より下のクレートは、GUI なしでテスト・再利用できる。将来プラグインや別GUIから使う場合は vox-core を入口にする。
-- リサンプルは、vox-dsp を作るまで vox-engine の内部（`crates/vox-engine/src/resample.rs`）に置く。vox-dsp を作るときに、vox-dsp へ移す（[ADR 0009](adr/0009-resampler-location.md)）。
+- vox-analysis は vox-io・vox-core に依存しない。解析のジョブの進捗とキャンセルは、vox-analysis が `AnalysisProgress` のトレイトで受け、vox-core が実装する（[ADR 0027](adr/0027-phase2-round1-analysis-model-and-worker-pool.md)）。
+- リサンプルは、round 1 では vox-engine の内部（`crates/vox-engine/src/resample.rs`）に置いたままとし、round 2 で再生経路をセグメント化するときに vox-dsp へ移す（[ADR 0009](adr/0009-resampler-location.md)）。round 1 は音を変えないため、再生経路のコードに触れない。
 
 ## データモデル
 
@@ -55,48 +56,54 @@ vox-app（GUI）
 - プロジェクトの編集状態すべてを持つ不変の値。トラック単位と、トラックの音符列を構成するフレーズ（`Phrase`）の塊の単位で `Arc` による構造共有をし、変更は変わった部分だけを複製する（copy-on-write。[ADR 0018](adr/0018-phrase-structural-sharing.md)）。
 - 構成：トラック一覧、テンポマップ、同期マップ（オリジナル⇔歌ってみた）、移調量、エフェクト設定。
 - `Clip` 型は作らず、1トラック = 1音源とする（[ADR 0017](adr/0017-one-source-per-track-and-time-types.md)）。
+- 歌ってみたボーカルのトラックは、解析結果（`VocalAnalysis`）を持つ。`VocalAnalysis` は、解析のフレームの値のファイルのハッシュ（`AnalysisHash`）、フレーズの塊の列（`Vec<Arc<Phrase>>`）、次に振る音符の識別子を持つ。フレーズの塊の列は空でもよい（解析して音符が 0 個だったトラック）。`Track::analysis` は `Option<VocalAnalysis>` で、解析していないトラックは `None` とする。解析のフレームの値（`AnalysisFrames`）そのものはドキュメントに入れず、`analysis\` のファイルに置いてハッシュで参照する（`## 永続化`。[ADR 0019](adr/0019-analysis-storage-and-cache.md)、[ADR 0027](adr/0027-phase2-round1-analysis-model-and-worker-pool.md)）。
 - 表示設定（`ViewSettings`）はドキュメントの外に置き、プロジェクトに保存する。Undo の対象にしない。ソースの登録簿（`SourceRegistry`）もドキュメントの版の外に置く。再リンクでパスを変えても、Undo/Redo で古いパスに戻らないためである（[ADR 0022](adr/0022-phase1-changes-from-tech-spec.md)）。
 
 ### 音符（Note）
 
-音高は周波数ではなくセント（MIDIノート番号×100）で持つ。F0カーブは「中心音高＋ドリフト（ゆっくりした変化）＋モジュレーション（ビブラートなど速い揺れ）」に分解して保存し、補正は中心音高にだけ作用させる。これで原則6「歌唱表現を残す」を実現する。
+音高は周波数ではなくセント（MIDIノート番号×100）で持つ。F0カーブは「中心音高＋ドリフト（ゆっくりした変化）＋モジュレーション（ビブラートなど速い揺れ）」に分解し、補正は中心音高にだけ作用させる。これで原則6「歌唱表現を残す」を実現する。中心音高は音符が持ち、ドリフトは解析のフレームの値（`AnalysisFrames`）に置く。モジュレーションは「F0 − 中心音高 − ドリフト」で求め、保存しない。
 
 ```rust
 struct Note {
-    id: NoteId,
-    src: SourceRange,               // 元音源上の範囲（不変）
-    analysis: NoteAnalysis,         // 中心音高、ドリフト、モジュレーション、信頼度、表現タグ
-    center: Layered<Cents>,         // 中心音高のずらし量
-    modulation_scale: Layered<f32>, // 揺れの倍率（1.0 = そのまま）
-    drift_scale: Layered<f32>,
-    curve_override: Option<Curve>,  // 手描きのピッチカーブ（常に手動扱い）
-    timing: TimingLayers,           // 出力上の開始位置と長さ
-    gain_db: Layered<f32>,
-    muted: bool,
+    id: NoteId,                       // トラックの中で一意
+    src: SourceRange,                 // 元音源上の範囲（不変）
+    center: Layered<Cents>,           // 中心音高そのもの（セントの絶対値）。base は解析した中心音高
+    modulation_scale: Layered<f64>,   // 揺れの倍率（base = 1.0 でそのまま）
+    drift_scale: Layered<f64>,        // ドリフトの倍率（base = 1.0）
+    gain_db: Layered<f64>,            // 音量（base = 0.0 dB）
+    confidence: f64,                  // 解析信頼度（0.0〜1.0）
+    tags: Vec<ExpressionTag>,         // Vibrato、Scoop、Fall
+    timing: TimingLayers,             // 出力上の開始位置と長さ
+    muted: bool,                      // 無音化
 }
 
+// Phase 2 round 1 の層は base と manual だけを持つ
 struct Layered<T> {
     base: T,               // 解析値（再解析で更新される）
-    auto: Option<Auto<T>>, // 自動補正値と、その補正率・基準
     manual: Option<T>,     // 手動値
+    // 自動補正値（auto）の型は、補正（round 3）を設計するときに加える
 }
-// 有効値 = manual → auto → base の順に最初に存在するもの
+// 有効値 = manual → base の順に最初に存在するもの
+// 補正を加えた後は manual → auto → base の順になる
 
 struct TimingLayers {
     base: OutputSpan,                      // 解析値
-    quantize: Option<Auto<OutputSpan>>,    // 拍へのクオンタイズ
-    original: Option<Auto<OutputSpan>>,    // オリジナル基準の補正（起点 = quantize があればその値、なければ base）
     manual: Option<OutputSpan>,            // 手動値
+    // quantize（拍へのクオンタイズ）と original（オリジナル基準の補正。
+    // 起点 = quantize があればその値、なければ base）の型は、それぞれの補正を設計するときに加える
 }
-// 有効値 = manual → original → quantize → base の順に最初に存在するもの
+// 有効値 = manual → base の順に最初に存在するもの
+// 補正を加えた後は manual → original → quantize → base の順になる
 ```
 
 - `OutputSpan` は、出力上の開始位置（`TrackFrame`）と長さ（`FrameCount`）の組である。時刻と音高の値は `### 時間と音高の型` の型で書く（`src` の型 `SourceRange` を含む。出典：[ADR 0017](adr/0017-one-source-per-track-and-time-types.md)）。
-- 自動補正は `auto`（タイミングは `quantize` と `original`）だけを書き換え、`manual` には触れない。原則3「手動編集が優先」はこの型で保証する。ユーザーが明示的に上書きを選んだときだけ `manual` を消す。
-- `quantize` を変更・削除したら、`original` は新しい起点から計算し直す。
-- 再解析は `base` だけを更新する。手動値を持つ音符がある区間は再分割しない。
-- タイミングの層（`TimingLayers`）は、Phase 2 で型と保存形式に入れ、解析値（`base`）だけを使う。`quantize`・`original`・`manual` は Phase 2 では常に空とし、Phase 3 以降で埋める（[ADR 0021](adr/0021-onset-detection-and-timing-layers.md)）。
-- トラックの音符列は、フレーズ（`Phrase`）の塊の列とし、塊ごとに `Arc` で共有する。フレーズは、無声区間で区切った音符のまとまりで、レンダリングのセグメントと同じ単位である（[ADR 0018](adr/0018-phrase-structural-sharing.md)）。
+- 補正の層を加えた後は、自動補正は `auto`（タイミングは `quantize` と `original`）だけを書き換え、`manual` には触れない。原則3「手動編集が優先」はこの型で保証する。ユーザーが明示的に上書きを選んだときだけ `manual` を消す。
+- 補正の層を加えた後は、`quantize` を変更・削除したら、`original` は新しい起点から計算し直す。
+- round 1 の `Layered` と `TimingLayers` は `base` と `manual` だけを持つ。自動補正値・クオンタイズ・オリジナル基準の層と手描きのピッチカーブ（`curve_override`）の型は、それぞれの補正を設計するときに加える。保存形式には round 1 から、`auto`・`quantize`・`original`・`curve_override` の鍵を常に `null` で置く（`## 永続化`。[ADR 0021](adr/0021-onset-detection-and-timing-layers.md)、[ADR 0027](adr/0027-phase2-round1-analysis-model-and-worker-pool.md)）。
+- `base` は、解析した値である。`center` の `base` は解析した中心音高（安定部分の中央値）、揺れの倍率とドリフトの倍率の `base` は 1.0、音量の `base` は 0.0 dB、`TimingLayers` の `base` は音符の元音源上の範囲を開始位置補正で出力時刻にした値とする。round 1 では、どの層の `manual` も `None`、`muted` は偽である。
+- 手で直した値を持つ音符は、`Layered` のどれかの `manual`、または `TimingLayers` の `manual` が値を持つか、`muted` が真の音符とする。再解析（「解析し直す → 音符」）は、手で直した値を持つ音符を含むフレーズを、音符の境界・識別子・すべての層の値を変えずに残し、それ以外の区間だけを分け直す。新しい音符の識別子は、次に振る音符の識別子から振り、再利用しない。
+- 開始位置補正（`Track::offset`）を変えるコマンドは、そのトラックのすべての音符の `TimingLayers`（`base` と、値があれば `manual`）の開始位置を、補正の変化と同じ量だけずらした版を作る。`TrackFrame` が「元音源時刻 + 開始位置補正」である関係を保つためである（[ADR 0017](adr/0017-one-source-per-track-and-time-types.md)）。
+- トラックの音符列は、フレーズ（`Phrase`）の塊の列とし、塊ごとに `Arc` で共有する。フレーズは、無声区間で区切った音符のまとまりで、レンダリングのセグメントと同じ単位である（[ADR 0018](adr/0018-phrase-structural-sharing.md)）。フレーズの規則は、元音源時刻の順に並べた音符で、前の音符の終わりから次の音符の始まりまでが 100 ms 以上離れていれば、そこで次のフレーズにする。音符の列からフレーズの塊を組み立てる関数（`group_phrases`）は vox-model に置く。
 
 ### 時間と音高の型
 
@@ -129,6 +136,7 @@ struct TimingLayers {
 ## 編集と Undo/Redo
 
 - すべての変更は `Command`（列挙型）として vox-core に渡す。vox-core はコマンドを適用して新しいドキュメントを作り、現在の版と差し替える。
+- 解析の結果は、そのトラックの解析結果を置き換えた新しい版として、1つの履歴に積む。Undo 1回で解析の前に戻り、Redo でやり直せる。「解析し直す → 音符」の結果も、同じく1つの履歴に積み、Undo 1回で前の音符に戻る（`## スレッド設計`。[ADR 0027](adr/0027-phase2-round1-analysis-model-and-worker-pool.md)）。
 - Undo/Redo は版のスタックで実装する。構造共有のため、1版あたりのメモリは変更部分だけで済む。音符の編集では、複製されるのは変更した音符を含むフレーズの塊だけである（[ADR 0018](adr/0018-phrase-structural-sharing.md)）。逆操作を個別に書く必要がなく、Undo の不具合が起きにくい。版のスタックの仕組みは変えない。
 - ドラッグはトランザクションとして扱う（begin → update を何度も → commit）。ドラッグ中は仮の版を表示・再生に使い、確定時に1つの履歴として積む。
 - 選択範囲・ズーム・ツールなどのUI状態はドキュメントに入れず、Undo の対象にしない。
@@ -173,20 +181,27 @@ struct TimingLayers {
 | ボーカル分離 | 別プロセスで ONNX の分離モデルを実行 | モデルは差し替え可能 | 分離したボーカル音声 |
 
 - 発音検出は Phase 2 で作り、音符分割の内部でだけ使う。発音位置の表示と修正は Phase 3 で行う（[ADR 0021](adr/0021-onset-detection-and-timing-layers.md)）。
+- ボーカルの解析は、歌ってみたボーカル（`CoverVocal`）のトラックの音源全体を、1つのジョブで最後まで処理してから結果を反映する。入力はソースキャッシュのデコード済み PCM を音源のサンプルレートのまま使い、ステレオは2チャンネルの平均をモノラルにする。解析の時間の単位は、音源のサンプルレートで数えたフレーム番号（`SourceFrame`）とし、解析のフレーム（F0 などを求める単位）は一定の間隔（ホップ）で並べる。i 番目の解析のフレームは元音源時刻 i × ホップに当たる。
+- F0 推定は pYIN を自前で実装し、推定器のトレイト（`F0Estimator`）の裏に置いて差し替えられる形にする。推定する音高の範囲は 55 Hz（A1）以上 1760 Hz（A6）以下とする。
+- 解析のフレームは、有声（pYIN が有声と判定）、無音（有声でなく、音量が無音の閾値未満）、無声（有声でも無音でもない。子音・ブレス）に分ける（`FrameClass`）。音符は有声のフレームだけからなり、無声・無音の区間には音高を割り当てない。
+- 音符の信頼度は、その音符の範囲のフレームの有声確率の平均（0.0 以上 1.0 以下）とする。音符の中心音高は安定部分の中央値、ドリフトはゆっくりした変化、モジュレーションは「F0 − 中心音高 − ドリフト」とする。
+- 解析結果は、解析のフレームの値（`AnalysisFrames`：ホップ、F0、有声確率、音量、有声・無声・無音の区別、ドリフト、解析の手法の版）と音符に分けて持つ。解析のフレームの値は、フレームの数が多い（10分で約12万）ため `analysis\` のファイルに置き、音符は編集と Undo の対象のためドキュメントのトラックに置く（`### ドキュメント（Document）`、`## 永続化`。[ADR 0019](adr/0019-analysis-storage-and-cache.md)、[ADR 0027](adr/0027-phase2-round1-analysis-model-and-worker-pool.md)）。
 - ユーザーが置いた同期アンカーは問題を区間に分ける。DTW はアンカー間で独立に解くため、アンカーを1つ動かしても他の区間の結果は変わらない。
 - ボーカル分離は vox-separator.exe として別プロセスで動かす。入出力は一時WAVファイル、進捗は標準出力の JSON 行で受け取り、キャンセルはプロセス終了で行う。分離モデルが落ちても本体は落ちず、メモリも本体から切り離せる。
-- 音の生成が依存する解析結果は、プロジェクトのフォルダの `analysis\` に、内容のハッシュ（blake3）を名前にした変更不可のファイルとして保存し、ドキュメントはハッシュで参照する。アプリを更新して解析の手法が変わっても、保存済みのプロジェクトの音が変わらないようにするためである（[ADR 0019](adr/0019-analysis-storage-and-cache.md)）。ファイルの形式などの細目は、Phase 2 の該当 feature で決める。
+- 音の生成が依存する解析結果は、プロジェクトのフォルダの `analysis\` に、内容のハッシュ（blake3）を名前にした変更不可のファイルとして保存し、ドキュメントはハッシュで参照する。アプリを更新して解析の手法が変わっても、保存済みのプロジェクトの音が変わらないようにするためである（[ADR 0019](adr/0019-analysis-storage-and-cache.md)）。ファイルの形式などの細目は、Phase 2 の該当 feature（f030）で決める。
 
 ## スレッド設計
 
 | スレッド | 役割 | してはいけないこと |
 | --- | --- | --- |
 | UIスレッド | 入力処理、描画、vox-core の呼び出し（コマンド適用は軽い） | 重い計算、ブロッキングI/O、レンダリング |
-| ワーカープール | 解析、レンダリング、波形ピークの作成、保存 | — |
+| ワーカープール | 解析の重い計算（round 1）、レンダリング（round 2 で作る。[ADR 0020](adr/0020-segment-list-and-live-switch.md)）。波形ピークの作成・保存は、それぞれを作るときに載せるか決める | — |
 | オーディオコールバック | ミキシング、エフェクト、レンダリング済みバッファの読み出し | メモリ確保・解放、ロック、ファイルI/O、ログ出力 |
 | 分離プロセス | ボーカル分離 | — |
 
-- Phase 1 のジョブ（読み込み、プロジェクトを開く、再リンク）は、1ジョブ1スレッドで動かす。ワーカープールは Phase 2 で rayon により作り、そのとき ADR を書く（[ADR 0022](adr/0022-phase1-changes-from-tech-spec.md)）。UI スレッドではレンダリングしない（[ADR 0020](adr/0020-segment-list-and-live-switch.md)）。ジョブの進捗・キャンセル・panic の捕捉・結果の受け渡しは、vox-core の共通の部品（`JobDefinition`・`JobContext`）が行い、種類ごとの定義は、本体・進捗の段階と重み・結果の型・反映の処理を持つ。
+- ワーカープールは、vox-core が作る rayon のスレッドプール1つで、アプリで共有する。ジョブ（読み込み、プロジェクトを開く、再リンク、解析）の本体は、今のとおり1ジョブ1スレッドで動かし、重い計算（解析のフレームの計算）だけをワーカープールに出す。解析が長くかかっても、読み込みのジョブの開始は待たされない。レンダリングは、round 2 で作るときにワーカープールで行う（`## レンダリングとキャッシュ`。[ADR 0020](adr/0020-segment-list-and-live-switch.md)）。波形ピーク・保存をワーカープールに載せるかは、それぞれを作るときに決める（[ADR 0022](adr/0022-phase1-changes-from-tech-spec.md)、[ADR 0027](adr/0027-phase2-round1-analysis-model-and-worker-pool.md)）。UI スレッドではレンダリングしない（[ADR 0020](adr/0020-segment-list-and-live-switch.md)）。ジョブの進捗・キャンセル・panic の捕捉・結果の受け渡しは、vox-core の共通の部品（`JobDefinition`・`JobContext`）が行い、種類ごとの定義は、本体・進捗の段階と重み・結果の型・反映の処理を持つ。
+- 解析のジョブ（`JobKind::Analyze`）は、共通の部品（`JobDefinition`・`JobContext`）で作り、1トラックにつき1つとする。同じトラックの解析のジョブが動いている間は、そのトラックの新しい解析のジョブを始めない。vox-analysis は vox-core に依存しないため、進捗の報告とキャンセルの確認は `AnalysisProgress` のトレイトで受け、vox-core が実装する。
+- 解析を自動で始めるのは、読み込みのジョブが歌ってみたボーカルのトラックを加えたとき、プロジェクトを開くジョブ（復旧を含む）が完了してドキュメントを差し替えたとき（解析結果のないトラックごと）、再リンクが完了したとき（そのソースを参照する、解析結果のないトラックごと）である。いずれも、音源が参照切れでなく、そのトラックの解析のジョブが動いていない場合に限る。解析の結果は、完了の時点の版にそのトラック（同じ `TrackId` で同じソース）があるときだけ反映し、なければ捨てる。ドキュメントの差し替えでは、動いている解析のジョブをすべてキャンセルする（[ADR 0027](adr/0027-phase2-round1-analysis-model-and-worker-pool.md)）。
 - vox-core → エンジン：再生用スナップショット（トラック設定とセグメントの列の一覧）を `arc-swap` で差し替える。古いスナップショットはエンジンからリングバッファ経由で回収スレッドに返し、そこで解放する。オーディオスレッドでの解放を防ぐため。
 - 再生・停止・シークなどの操作は rtrb の SPSC キューで送る。再生位置は原子変数で、メーター値はリングバッファで UI に返す。
 - デバッグビルドでは assert_no_alloc でコールバック内のメモリ確保を検出する。
@@ -194,7 +209,10 @@ struct TimingLayers {
 ## GUI の実装
 
 - 座標変換は、すべてのレーンで共有する横軸 `TimeAxis`（時刻⇔x）と、領域ごとの縦軸（波形のレーンの `LaneAxis`、ボーカル編集の音高の `PitchAxis`（セント⇔y））に分ける。波形・音符・グリッドは同じ `TimeAxis` を使う。拡大しても位置がずれないことはこれで保証する。
-- ボーカル編集（`VocalEditor`）は下段のタブ（`LowerTab`）の1つで、上段（トラック一覧とタイムライン）と横軸を共有する。表示切替はタブで行い、上段との境界のドラッグで高さを変えられる。表示の対象は、選んだ歌ってみたボーカルのトラックである（[ADR 0023](adr/0023-pitch-editor-layout-and-axes.md)、[ADR 0026](adr/0026-beginner-screen-layout.md)）。
+- ボーカル編集（`VocalEditor`）は下段のタブ（`LowerTab`）の1つで、上段（トラック一覧とタイムライン）と横軸を共有する。表示切替はタブで行い、上段との境界のドラッグで高さを変えられる（[ADR 0023](adr/0023-pitch-editor-layout-and-axes.md)、[ADR 0026](adr/0026-beginner-screen-layout.md)）。
+- 表示の対象（`vocal_editor_target`）は、選んでいるトラック（`SelectionState` のトラック）が歌ってみたボーカルならそのトラック、そうでなければトラック一覧の表示順で最も上の歌ってみたボーカルのトラックとし、歌ってみたボーカルのトラックがなければ表示対象はない。ボーカル編集、ガイドの ①-1、「解析し直す → 音符」の対象は、この規則で決まる1つのトラックである（出典：Phase 2 round 1 の design doc の `### 表示対象のトラック`）。
+- `PitchAxis` は、セントと y の変換に加えて、表示できる音高の範囲と縦の拡大率（1半音あたりの px）を持つ。縦の表示位置と拡大率は UI 状態とし、保存しない。
+- ボーカル編集のマウスホイールは、修飾キーなしで縦のスクロール、Shift で横のスクロール、Ctrl で横の拡大・縮小（横の2つはタイムラインと同じ `TimeAxis` を動かす）、Alt で縦の拡大・縮小とする（出典：Phase 2 round 1 の design doc の `### ボーカル編集の表示`）。
 - 右ペイン（`SidePane`）は「ガイド」（`Guide`）と「詳細」（`Detail`）を切り替える（`SidePaneMode`）。既定は「ガイド」で、インスペクターは「詳細」のときだけ出す（[ADR 0026](adr/0026-beginner-screen-layout.md)）。
 - 選択状態（`SelectionState`：選んだトラック、時間の範囲、選んだ音符）は、ドキュメントの外の1つの値として vox-app が持ち、Undo/Redo の対象にしない。補正の部分適用（`selection`）とは別のものである。
 - `TimeAxis` の独立は Phase 2 の準備で、ボーカル編集と `PitchAxis` は Phase 2 で実装する。出典：[ADR 0023](adr/0023-pitch-editor-layout-and-axes.md)。
@@ -206,8 +224,15 @@ struct TimingLayers {
 
 - プロジェクトはフォルダ形式（例：`MySong.voxproj/`）とする。
   - `project.json`：スキーマバージョンとドキュメント
-  - `history.bin`：編集履歴。ハッシュを取った内容アドレス方式で保存し、同じ内容は1回だけ書く。重複除去の単位は、版1ではトラック、版2（Phase 2）ではフレーズの塊とする（[ADR 0018](adr/0018-phrase-structural-sharing.md)）
-  - `analysis\`：音の生成が依存する解析結果。内容のハッシュを名前にした変更不可のファイル（Phase 2 で作る。[ADR 0019](adr/0019-analysis-storage-and-cache.md)）
+  - `history.bin`：編集履歴。ハッシュを取った内容アドレス方式で保存し、同じ内容は1回だけ書く。重複除去の単位は、版1ではトラック、版2（Phase 2）ではフレーズの塊とする（[ADR 0018](adr/0018-phrase-structural-sharing.md)）。版2では、フレーズを内容のハッシュで1回だけ書き、トラックはフレーズのハッシュの列で参照する。フレーズのハッシュは、そのフレーズの JSON（整形なし）の UTF-8 のバイト列の blake3 とし、トラックのハッシュは、フレーズのハッシュの列を含むトラックの JSON から求める
+  - `analysis\`：音の生成が依存する解析結果。内容のハッシュを名前にした変更不可のファイル（Phase 2 で作る。[ADR 0019](adr/0019-analysis-storage-and-cache.md)）。名前は `<ハッシュの64桁の16進（小文字）>.bin` で、ハッシュはファイルの全バイトの blake3 とする。形式は独自の単純なバイナリ形式（先頭のマジック、形式の版、ヘッダー、リトルエンディアンの数値の列）とし、詳細は f030 で決める
+- 保存形式の版2：`project.json` と `history.bin` のスキーマバージョンを2にする。版1のプロジェクトは移行関数で版2にしてから読み、版1の移行ではすべてのトラックに「解析結果なし」（`analysis` が `null`）を加える。`project.json` のトラックは、`analysis` に、ハッシュ、次に振る音符の識別子、フレーズの列（各フレーズは音符の列）をそのまま持つ。音符の層の鍵は、補正（round 3 以降）で使う形をそろえ、round 1 は `auto`・`quantize`・`original`・`curve_override` を常に `null` で書き、読むときに `null` 以外なら不正とする。不正の扱いは版1と同じで、`project.json` の不正は「開けない」、`history.bin` の不正は「編集履歴を読み込めなかった」とし、未知のキーは無視する。版のスタックの仕組みは変えず、読み込んだ版どうしで同じフレーズは `Arc` を共有する（[ADR 0018](adr/0018-phrase-structural-sharing.md)、[ADR 0021](adr/0021-onset-detection-and-timing-layers.md)、[ADR 0027](adr/0027-phase2-round1-analysis-model-and-worker-pool.md)）。
+- 解析結果のファイルの扱い（[ADR 0019](adr/0019-analysis-storage-and-cache.md)、[ADR 0027](adr/0027-phase2-round1-analysis-model-and-worker-pool.md)）：
+  - 保存（名前を付けて保存を含む）は、どれかの版が参照するファイルのうち、保存先の `analysis\` にないものを書いてから、`project.json`・`history.bin` の保存の手順に入る。同じ名前のファイルがすでにあれば書かない（名前が内容を表すため）。ファイルを書けなければ保存全体を失敗とし、`project.json`・`history.bin` は変えない。
+  - 保存に成功した後、どの版からも参照されないファイルを `analysis\` から消す。消すのは名前の規則に合うファイルだけで、ほかのファイルとフォルダには触れない。消せなくても保存は成功とする。
+  - 自動保存は、自動保存のセッションのフォルダの `analysis\` に、同じ規則で書く。復旧はそのフォルダから読む。異常終了の後も解析をやり直さずに解析結果を戻せる。
+  - 開くとき（復旧を含む）は、どれかの版が参照するファイルを読み、名前とハッシュの一致と形式を確かめる。ファイルが欠けているか壊れている場合は、プロジェクトは開き、現在の版でそのファイルを参照するトラックを解析結果のないトラックとして開き、編集履歴は「編集履歴を読み込めなかった」場合として扱う。解析結果のないトラックは自動で解析し直す。
+  - セッション（vox-core）は、読み込んだ・解析した `AnalysisFrames` を、ハッシュから引ける形でドキュメントの版の外に持つ。ソースの登録簿と同じく、Undo/Redo で変わらない。
 - アプリ全体のキャッシュのフォルダ（`%LOCALAPPDATA%\Utattemix\cache\`）には、作り直せるもの（デコード済みPCM、波形ピーク、レンダリング結果）だけを置き、プロジェクトの中には置かない。消しても再生成できる（[ADR 0005](adr/0005-pcm-cache-location.md)、[ADR 0019](adr/0019-analysis-storage-and-cache.md)）。
 - 保存は一時ファイルに書いてからリネームする（途中で落ちても前の保存が壊れない）。
 - スキーマバージョンごとに移行関数を用意し、v1→v2→… と順に適用して古いプロジェクトを開く。
@@ -238,10 +263,10 @@ struct TimingLayers {
 | 性質テスト | Undo/Redo、保存・読み込み、時間マップ | proptest で任意のコマンド列を生成し「全部Undoすると最初の版に戻る」「保存して読むと同じ値になる」「時間マップは単調」を確かめる |
 | ヌルテスト | 補正率0%、未編集区間 | ファイルの読み込みからエンジンの出力までを通し、元のサンプルとビット一致するか（書き出しは Phase 3） |
 | 音質の回帰テスト | ピッチシフト、時間伸縮 | 参照音源の結果を保存し、F0誤差（セント）とスペクトル距離が悪化していないかを比べる。節目では聴感チェックリストも使う |
-| 解析の精度評価 | F0、発音、拍 | 既知の MIDI から合成した歌声と、ライセンスを確認したラベル付きデータで測る |
+| 解析の精度評価 | F0、発音、拍 | 既知の MIDI から合成した歌声と、ライセンスを確認したラベル付きデータで測る。Phase 2 round 1 は、合成信号（vox-testkit の共有部品。倍音を持つ音や音符の列は vox-testkit に足す）で、F0 の誤差（セント）、音符の境界の誤差、中心音高の誤差、音符の数を数値で確かめる（許容値は各 feature doc の `### 精度の目標`） |
 | リアルタイム安全性 | エンジン | assert_no_alloc、長時間再生でのメモリ推移 |
 | GUIテスト | 読み込み→表示→ドラッグ→Undo→保存 | egui_kittest |
-| 性能 | 10分音源の読み込み・波形ピークの作成・プロジェクトの保存の時間（Phase 1 で測る対象）。解析・レンダリングの時間は Phase 2 以降で対象に足す | criterion のベンチマークを手元で実行し、結果を `docs/thoughts/` に記録する（CI では実行しない。[ADR 0025](adr/0025-criterion-and-testkit.md)） |
+| 性能 | 10分音源の読み込み・波形ピークの作成・プロジェクトの保存の時間（Phase 1 で測る対象）。解析（`analyze_vocal`）の時間は Phase 2 round 1 で、10分の合成ボーカルで対象に足す（数値の目標は決めない）。レンダリングの時間は round 2 以降で対象に足す | criterion のベンチマークを手元で実行し、結果を `docs/thoughts/` に記録する（CI では実行しない。[ADR 0025](adr/0025-criterion-and-testkit.md)） |
 
 ## 配布
 
@@ -250,7 +275,10 @@ struct TimingLayers {
 ## フェーズごとの実装の要点
 
 - **Phase 1**：vox-model、vox-io、vox-render、vox-engine、vox-core、vox-app を作る（vox-dsp は作らない）。レンダラーは「未編集はそのまま返す」経路だけを先に作り、再生は最初からレンダリングキャッシュ経由にする。Phase 1 は1トラック1セグメントで、音源をコピーせずメモリマップを参照する。リサンプルは vox-engine の内部に置き（[ADR 0009](adr/0009-resampler-location.md)）、デコード済みPCMのキャッシュはアプリ全体のキャッシュのフォルダに（[ADR 0005](adr/0005-pcm-cache-location.md)）、開始位置補正はトラックの値として（[ADR 0014](adr/0014-track-offset.md)）、自動保存はアプリ全体の自動保存のフォルダに（[ADR 0015](adr/0015-autosave-location.md)）置く。後のフェーズは処理を足すだけで済む。
-- **Phase 2**：F0推定、発音検出（音符分割の内部でだけ使う）、音符分割、`Layered` の手動層、PSOLA と比較候補の評価。`TimingLayers` の型と保存形式（`base` だけを使う。[ADR 0021](adr/0021-onset-detection-and-timing-layers.md)）、音符列のフレーズの塊と保存形式の版2（[ADR 0018](adr/0018-phrase-structural-sharing.md)）、解析結果の保存（`analysis\`。[ADR 0019](adr/0019-analysis-storage-and-cache.md)）、再生経路のセグメント化とクロスフェードの切り替え、ワーカープール（rayon。[ADR 0020](adr/0020-segment-list-and-live-switch.md)）、ボーカル編集と音高軸（[ADR 0023](adr/0023-pitch-editor-layout-and-axes.md)、[ADR 0026](adr/0026-beginner-screen-layout.md)）。
+- **Phase 2**：3回（round）に分ける（[ADR 0027](adr/0027-phase2-round1-analysis-model-and-worker-pool.md)）。
+  - round 1（解析と表示）：vox-dsp と vox-analysis を作る。F0推定（pYIN。推定器は差し替えられる）、発音検出（音符分割の内部でだけ使う）、音符分割、ドリフトとモジュレーションへの分解、表現のタグ、信頼度を作る。音符のデータ型（`Layered` は `base` と `manual`、`TimingLayers` の型と保存形式は `base` と `manual`。[ADR 0021](adr/0021-onset-detection-and-timing-layers.md)）、音符列のフレーズの塊と保存形式の版2（[ADR 0018](adr/0018-phrase-structural-sharing.md)）、解析結果の保存（`analysis\`。[ADR 0019](adr/0019-analysis-storage-and-cache.md)）、ワーカープール（rayon）と解析のジョブ、ボーカル編集の表示と音高軸（[ADR 0023](adr/0023-pitch-editor-layout-and-axes.md)、[ADR 0026](adr/0026-beginner-screen-layout.md)）、ガイドの ①-1 を作る。音は変えない（再生される音は Phase 1 と同じで、ヌルテストはそのまま通る）。
+  - round 2（音を変える基盤）：`VoiceRenderer` と PSOLA・比較候補の評価、再生経路のセグメント化とクロスフェードの切り替え、レンダリングキャッシュ（[ADR 0020](adr/0020-segment-list-and-live-switch.md)）、リサンプラーの vox-dsp への移動（[ADR 0009](adr/0009-resampler-location.md)）。
+  - round 3（編集と補正）：音符の編集（音高変更、分割・結合、ピッチカーブ編集、揺れの量の調整、削除、複数選択）、お手本なしのピッチ補正（`auto` の層）、ガイドの ①-3・①-4。
 - **Phase 3**：時間マップ、発音位置の表示と修正、拍追跡、時間伸縮、クオンタイズ層。
 - **Phase 4**：分離プロセス、キー推定、DTW同期、オニオンスキン表示。
 - **Phase 5**：オリジナル基準の補正層を埋める処理。補正は値を書くだけで、音を作る処理は Phase 2・3 のものをそのまま使う。
