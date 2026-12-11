@@ -1,13 +1,19 @@
 //! メニューバーの画面のテスト (feature doc f023 の `### メニューの中身`・`### ショートカットの表記` の
-//! 検証項目 M1〜M4・M9)。 「補正」「再生」「表示」「ヘルプ」の中身の M5〜M8 は、これらのメニューを組み直す Task で足す。
+//! 検証項目 M1〜M9)。
 //!
 //! 期待値は feature doc の表の literal。 項目の位置は読み上げのノードの領域で、区切り線は描いた水平の線の y で読む。
 
-use egui::ViewportCommand;
-use egui::accesskit::Role;
+// 番号付きの信号の値 (例: 0.0156402587890625) をそのまま literal で書く。 f32 で正確に表せる値である
+#![allow(clippy::excessive_precision)]
 
+use egui::ViewportCommand;
+use egui::accesskit::{Role, Toggled};
+
+use super::audio::{read_left, speakers};
 use super::project::{CONFIRM, Op, ScriptFs, accepts_close, make_project};
 use super::*;
+use crate::lower_pane::LowerTab;
+use crate::side_pane::SidePaneMode;
 
 /// 開いているメニューの項目 1 つ。
 struct PopupItem {
@@ -42,7 +48,7 @@ impl Fixture {
     }
 
     /// `path` の順にメニューとサブメニューを開く。 先頭はメニューバーのボタン、2 つ目からは開いたメニューの中の項目。
-    fn open_menu(&mut self, path: &[&str]) {
+    pub(super) fn open_menu(&mut self, path: &[&str]) {
         assert!(!path.is_empty(), "開くメニューを 1 つ以上指す");
         self.click_menu(path[0]);
         for label in &path[1..] {
@@ -64,6 +70,76 @@ impl Fixture {
             node.click();
         }
         self.harness.run();
+    }
+
+    /// 開いているメニューの、チェック付きの項目のノード。
+    fn menu_check<'a>(&'a self, item: &'a str) -> Option<egui_kittest::Node<'a>> {
+        self.harness
+            .query_all_by_role_and_label(Role::CheckBox, item)
+            .find(in_menu_popup)
+    }
+
+    /// 開いているメニューのチェック付きの項目のチェックの状態。 項目がなければ失敗する。
+    fn menu_checked(&self, item: &str) -> Option<Toggled> {
+        let node = self.menu_check(item);
+        assert!(node.is_some(), "「{item}」のチェック付きの項目がある");
+        node.and_then(|node| node.accesskit_node().toggled())
+    }
+
+    /// 開いているメニューの、ボタンまたはチェック付きの項目のノード。
+    fn menu_part<'a>(&'a self, item: &'a str) -> Option<egui_kittest::Node<'a>> {
+        self.menu_item(item).or_else(|| self.menu_check(item))
+    }
+
+    /// 描画されているメニュー (メニューバーと、開いているメニューとサブメニューのポップアップ) の数。
+    /// 押す前と後で比べて、サブメニューが開いたかを知る。
+    fn menu_count(&self) -> usize {
+        self.harness
+            .root()
+            .children_recursive()
+            .filter(|node| node.accesskit_node().role() == Role::Menu)
+            .count()
+    }
+
+    /// メニュー `menu` を開いて、チェック付きの項目 `item` を押す。
+    fn choose_menu_check(&mut self, menu: &str, item: &str) {
+        self.click_menu(menu);
+        let node = self.menu_check(item);
+        assert!(node.is_some(), "「{item}」のチェック付きの項目がある");
+        if let Some(node) = node {
+            node.click();
+        }
+        self.harness.run();
+    }
+
+    /// 「表示」>「パネル」の項目 `item` (`トラック一覧`・`右ペイン`・`ステータス表示`) を押して、パネルを隠す・出す。
+    pub(super) fn toggle_panel(&mut self, item: &str) {
+        self.open_menu(&["表示", "パネル"]);
+        let node = self.menu_check(item);
+        assert!(node.is_some(), "「パネル」に「{item}」の項目がある");
+        if let Some(node) = node {
+            node.click();
+        }
+        self.harness.run();
+    }
+
+    /// 再生を始める・再生中の項目にも使える `choose_menu_item` (再生中は次の描画が要求され続けるため、描画の回数を決めて進める)。
+    fn choose_menu_item_stepping(&mut self, menu: &str, item: &str) {
+        let bar = self
+            .harness
+            .query_all_by_label(menu)
+            .find(|node| self.is_menu_bar_button(node));
+        assert!(bar.is_some(), "メニュー「{menu}」がある");
+        if let Some(bar) = bar {
+            bar.click();
+        }
+        self.harness.run_steps(3);
+        let node = self.menu_item(item);
+        assert!(node.is_some(), "「{item}」の項目が表示されている");
+        if let Some(node) = node {
+            node.click();
+        }
+        self.harness.run_steps(3);
     }
 
     /// 開いているメニューの項目 (上から)。 メニューバーのボタンは含めない。
@@ -201,29 +277,14 @@ fn m2_file_menu_items() {
         fixture.popup_disabled_labels(),
         ["最近使ったプロジェクト", "MIX 音源を書き出す…"]
     );
-    // 無効の親の項目は、押してもサブメニューを開かない (開いていれば、ファイルの 7 項目のほかの項目が出る)
+    // 無効の親の項目は、押してもサブメニューを開かない (開いたメニューの数が増えない)
+    let menus = fixture.menu_count();
     fixture
         .menu_item("最近使ったプロジェクト")
         .expect("項目が表示されている")
         .click();
     fixture.harness.run();
-    let file_items = [
-        "新規プロジェクト",
-        "開く…",
-        "最近使ったプロジェクト",
-        "保存",
-        "名前を付けて保存…",
-        "MIX 音源を書き出す…",
-        "終了",
-    ];
-    assert!(
-        fixture
-            .popup_labels()
-            .iter()
-            .all(|label| file_items.contains(&label.as_str())),
-        "{:?}",
-        fixture.popup_labels()
-    );
+    assert!(fixture.menu_count() <= menus, "{}", fixture.menu_count());
 }
 
 #[test]
@@ -292,6 +353,137 @@ fn m2_settings_menu_items() {
     assert_eq!(fixture.popup_disabled_labels(), strings(&[]));
 }
 
+#[test]
+fn m2_correction_menu_items() {
+    let mut fixture = Fixture::new("m2-correction");
+    fixture.open_menu(&["補正"]);
+    let labels = [
+        "ボーカルを自動補正",
+        "もっと補正（オリジナル基準）",
+        "声の大きさをそろえる",
+        "バランスと音圧を整える",
+        "補正を取り消す",
+        "解析し直す",
+    ];
+    assert_eq!(fixture.popup_labels(), labels);
+    assert_eq!(
+        fixture.popup_separators(),
+        pairs(&[
+            ("もっと補正（オリジナル基準）", "声の大きさをそろえる"),
+            ("バランスと音圧を整える", "補正を取り消す"),
+            ("補正を取り消す", "解析し直す"),
+        ])
+    );
+    assert_eq!(fixture.popup_disabled_labels(), labels);
+}
+
+#[test]
+fn m2_playback_menu_items() {
+    let mut fixture = Fixture::new("m2-playback");
+    fixture.open_menu(&["再生"]);
+    assert_eq!(
+        fixture.popup_labels(),
+        [
+            "再生 / 一時停止",
+            "停止",
+            "先頭へ",
+            "ループ再生",
+            "選択範囲をループ範囲にする",
+            "比較して聴く",
+            "左右で比較"
+        ]
+    );
+    assert_eq!(
+        fixture.popup_separators(),
+        pairs(&[
+            ("先頭へ", "ループ再生"),
+            ("選択範囲をループ範囲にする", "比較して聴く"),
+        ])
+    );
+    assert_eq!(
+        fixture.popup_disabled_labels(),
+        ["選択範囲をループ範囲にする", "比較して聴く", "左右で比較"]
+    );
+}
+
+#[test]
+fn m2_view_menu_items() {
+    let mut fixture = Fixture::new("m2-view");
+    fixture.open_menu(&["表示"]);
+    assert_eq!(
+        fixture.popup_labels(),
+        [
+            "ボーカル編集",
+            "ミキサー",
+            "ガイド",
+            "詳細",
+            "お手本のピッチ",
+            "ピッチカーブ",
+            "拡大",
+            "縮小",
+            "全体を表示",
+            "パネル"
+        ]
+    );
+    assert_eq!(
+        fixture.popup_separators(),
+        pairs(&[
+            ("ミキサー", "ガイド"),
+            ("詳細", "お手本のピッチ"),
+            ("ピッチカーブ", "拡大"),
+            ("全体を表示", "パネル"),
+        ])
+    );
+    assert_eq!(
+        fixture.popup_disabled_labels(),
+        ["お手本のピッチ", "ピッチカーブ"]
+    );
+    // 無効の 2 つはチェックを付けない
+    assert_eq!(fixture.menu_checked("お手本のピッチ"), Some(Toggled::False));
+    assert_eq!(fixture.menu_checked("ピッチカーブ"), Some(Toggled::False));
+
+    // 「パネル」を開くと 3 つのチェック付きの項目が出る (有効で、起動時はどれもチェックあり)。 開いたメニューが増える
+    let menus = fixture.menu_count();
+    fixture
+        .menu_item("パネル")
+        .expect("項目が表示されている")
+        .click();
+    fixture.harness.run();
+    assert_eq!(fixture.menu_count(), menus + 1);
+    for item in ["トラック一覧", "右ペイン", "ステータス表示"] {
+        assert_eq!(fixture.menu_checked(item), Some(Toggled::True), "{item}");
+        let node = fixture.menu_check(item);
+        assert!(
+            node.is_some_and(|node| !node.accesskit_node().is_disabled()),
+            "「{item}」は有効"
+        );
+    }
+    let labels = fixture.popup_labels();
+    let panel_rows: Vec<&String> = labels
+        .iter()
+        .filter(|label| ["トラック一覧", "右ペイン", "ステータス表示"].contains(&label.as_str()))
+        .collect();
+    assert_eq!(panel_rows, ["トラック一覧", "右ペイン", "ステータス表示"]);
+}
+
+#[test]
+fn m2_help_menu_items() {
+    let mut fixture = Fixture::new("m2-help");
+    fixture.open_menu(&["ヘルプ"]);
+    let labels = [
+        "使い方",
+        "ショートカット一覧",
+        "ライセンス表記",
+        "バージョン情報",
+    ];
+    assert_eq!(fixture.popup_labels(), labels);
+    assert_eq!(
+        fixture.popup_separators(),
+        pairs(&[("ショートカット一覧", "ライセンス表記")])
+    );
+    assert_eq!(fixture.popup_disabled_labels(), labels);
+}
+
 // ---- M3: 「トラック」の読み込みと削除 ----
 
 #[test]
@@ -350,6 +542,9 @@ fn m4_quit_without_changes_closes() {
     let commands = fixture.click_button_commands("終了");
     assert!(commands.contains(&ViewportCommand::Close), "{commands:?}");
     assert!(!fixture.has_label(CONFIRM));
+    // 閉じる要求が届けば、受け入れて終了に進む
+    let commands = fixture.request_close();
+    assert!(accepts_close(&commands), "{commands:?}");
 }
 
 #[test]
@@ -409,6 +604,9 @@ fn m4_quit_while_saving_waits_like_close() {
     let commands = fixture.commands_until("保存が終わらない", |f| !f.session().is_saving());
     assert!(commands.contains(&ViewportCommand::Close), "{commands:?}");
     assert!(!fixture.has_label(CONFIRM), "保存した版が現在の版");
+    // 閉じる要求が届けば、受け入れて終了に進む
+    let commands = fixture.request_close();
+    assert!(accepts_close(&commands), "{commands:?}");
 }
 
 // ---- M9: 保存・開くジョブの最中の無効 ----
@@ -465,4 +663,451 @@ fn m9_file_items_disabled_while_saving_or_opening() {
     opening.open_menu(&["ファイル"]);
     stop.release();
     opening.wait_jobs();
+}
+
+// ---- M5: 「再生」 ----
+
+#[test]
+fn m5_play_pause_stop_items_match_the_toolbar() {
+    let fake = FakeOutput::new(vec![speakers()]);
+    let mut fixture = Fixture::with_audio("m5-play", &fake, None);
+    fixture.load_numbered("カラオケ音源");
+
+    // 停止中: 再生する
+    fixture.open_menu(&["再生"]);
+    assert!(fixture.menu_item("再生 / 一時停止").is_some());
+    fixture.open_menu(&["再生"]);
+    fixture.choose_menu_item_stepping("再生", "再生 / 一時停止");
+    fixture.settle();
+    assert!(fixture.session().is_playing());
+    assert_eq!(read_left(&fake, 1024).len(), 1024);
+    fixture.harness.run_steps(2);
+    assert_eq!(fixture.session().playhead_frames(), 1024);
+
+    // 再生中: 項目の名前は同じ `再生 / 一時停止` で、押すと一時停止する。 再生位置はその場に留まる
+    fixture.choose_menu_item_stepping("再生", "再生 / 一時停止");
+    assert!(!fixture.session().is_playing());
+    assert_eq!(fixture.session().playhead_frames(), 1024);
+    fixture.harness.run_steps(3);
+    assert!(
+        fixture.has_button("再生"),
+        "ツールバーの名前は `再生` に戻る"
+    );
+
+    // 再生は停めた位置から再開し、停止は再生の開始位置 (1024) に戻る
+    fixture.choose_menu_item_stepping("再生", "再生 / 一時停止");
+    fixture.settle();
+    assert_eq!(read_left(&fake, 1024)[0], 0.0156402587890625);
+    fixture.harness.run_steps(2);
+    fixture.choose_menu_item_stepping("再生", "停止");
+    assert!(!fixture.session().is_playing());
+    assert_eq!(fixture.session().playhead_frames(), 1024);
+}
+
+#[test]
+fn m5_the_play_pause_item_keeps_its_name_while_playing() {
+    let fake = FakeOutput::new(vec![speakers()]);
+    let mut fixture = Fixture::with_audio("m5-name", &fake, None);
+    fixture.load_numbered("カラオケ音源");
+    fixture.choose_menu_item_stepping("再生", "再生 / 一時停止");
+    fixture.settle();
+    assert!(fixture.session().is_playing());
+    assert!(!fixture.has_button("再生"), "ツールバーの名前は `一時停止`");
+    fixture.choose_menu_item_stepping("再生", "再生 / 一時停止");
+    assert!(!fixture.session().is_playing());
+}
+
+#[test]
+fn m5_to_start_item_seeks_to_zero_like_the_toolbar() {
+    let fake = FakeOutput::new(vec![speakers()]);
+    let mut fixture = Fixture::with_audio("m5-start", &fake, None);
+    fixture.load_numbered("カラオケ音源");
+    fixture.click_ruler(50.0);
+    fixture.drag_ruler(50.0, 75.0);
+    assert_eq!(fixture.session().playhead_frames(), 24000);
+    assert_eq!(
+        fixture.app().selection(),
+        Some((Seconds(0.5), Seconds(0.75)))
+    );
+    fixture.choose_menu_item("再生", "先頭へ");
+    assert_eq!(fixture.session().playhead_frames(), 0);
+    assert_eq!(fixture.app().playhead(), Seconds(0.0));
+    assert_eq!(fixture.app().selection(), None);
+    assert!(!fixture.session().is_playing());
+}
+
+#[test]
+fn m5_loop_item_is_checked_while_looping_and_switches_the_toolbar_button() {
+    let mut fixture = Fixture::new("m5-loop");
+    let toolbar_loop = |fixture: &Fixture| {
+        fixture
+            .query_part(Role::Button, "ループ再生")
+            .and_then(|node| node.accesskit_node().toggled())
+    };
+    // オフ
+    fixture.open_menu(&["再生"]);
+    assert_eq!(fixture.menu_checked("ループ再生"), Some(Toggled::False));
+    fixture.open_menu(&["再生"]);
+    // ツールバーのボタンでオンにした後はチェックあり、オフにした後はチェックなし
+    fixture.press("ループ再生");
+    assert!(fixture.session().is_looping());
+    fixture.open_menu(&["再生"]);
+    assert_eq!(fixture.menu_checked("ループ再生"), Some(Toggled::True));
+    fixture.open_menu(&["再生"]);
+    fixture.press("ループ再生");
+    assert!(!fixture.session().is_looping());
+    fixture.open_menu(&["再生"]);
+    assert_eq!(fixture.menu_checked("ループ再生"), Some(Toggled::False));
+    fixture.open_menu(&["再生"]);
+
+    // 項目で切り替えると、ツールバーのボタンも同じ状態になる
+    fixture.choose_menu_check("再生", "ループ再生");
+    assert!(fixture.session().is_looping());
+    assert_eq!(toolbar_loop(&fixture), Some(Toggled::True));
+    fixture.choose_menu_check("再生", "ループ再生");
+    assert!(!fixture.session().is_looping());
+    assert_eq!(toolbar_loop(&fixture), Some(Toggled::False));
+}
+
+// ---- M6: 「表示」 ----
+
+#[test]
+fn m6_view_tab_and_side_pane_items() {
+    let mut fixture = Fixture::new("m6-tabs");
+    // 起動時は「ボーカル編集」と「ガイド」
+    fixture.open_menu(&["表示"]);
+    assert_eq!(fixture.menu_checked("ボーカル編集"), Some(Toggled::True));
+    assert_eq!(fixture.menu_checked("ミキサー"), Some(Toggled::False));
+    assert_eq!(fixture.menu_checked("ガイド"), Some(Toggled::True));
+    assert_eq!(fixture.menu_checked("詳細"), Some(Toggled::False));
+    fixture.open_menu(&["表示"]);
+
+    // 下段のタブの見出しで「ミキサー」にした後
+    fixture.click_button("ミキサー");
+    assert_eq!(fixture.app().lower_tab(), LowerTab::MixerTab);
+    fixture.open_menu(&["表示"]);
+    assert_eq!(fixture.menu_checked("ミキサー"), Some(Toggled::True));
+    assert_eq!(fixture.menu_checked("ボーカル編集"), Some(Toggled::False));
+    fixture.open_menu(&["表示"]);
+    // メニューで「ボーカル編集」を選ぶと、タブが戻る
+    fixture.choose_menu_check("表示", "ボーカル編集");
+    assert_eq!(fixture.app().lower_tab(), LowerTab::VocalEditor);
+    // 選んでいるタブをもう一度選んでも、そのまま
+    fixture.choose_menu_check("表示", "ボーカル編集");
+    assert_eq!(fixture.app().lower_tab(), LowerTab::VocalEditor);
+    fixture.choose_menu_check("表示", "ミキサー");
+    assert_eq!(fixture.app().lower_tab(), LowerTab::MixerTab);
+
+    // 右ペインの切り替えで「詳細」にした後
+    fixture.show_detail();
+    assert_eq!(fixture.app().side_pane_mode(), SidePaneMode::Detail);
+    fixture.open_menu(&["表示"]);
+    assert_eq!(fixture.menu_checked("詳細"), Some(Toggled::True));
+    assert_eq!(fixture.menu_checked("ガイド"), Some(Toggled::False));
+    fixture.open_menu(&["表示"]);
+    fixture.choose_menu_check("表示", "ガイド");
+    assert_eq!(fixture.app().side_pane_mode(), SidePaneMode::Guide);
+    fixture.choose_menu_check("表示", "詳細");
+    assert_eq!(fixture.app().side_pane_mode(), SidePaneMode::Detail);
+
+    // 右ペインを隠した状態で「詳細」を選ぶと、右ペインが「詳細」で出る。 「ガイド」を選ぶと「ガイド」で出る
+    fixture.toggle_panel("右ペイン");
+    assert!(fixture.app().layout().side_pane.is_none());
+    fixture.choose_menu_check("表示", "詳細");
+    assert!(fixture.app().layout().side_pane.is_some());
+    assert_eq!(fixture.app().side_pane_mode(), SidePaneMode::Detail);
+    assert!(fixture.app().layout().inspector.is_some());
+    fixture.toggle_panel("右ペイン");
+    assert!(fixture.app().layout().side_pane.is_none());
+    fixture.choose_menu_check("表示", "ガイド");
+    assert!(fixture.app().layout().side_pane.is_some());
+    assert_eq!(fixture.app().side_pane_mode(), SidePaneMode::Guide);
+    assert!(fixture.app().layout().guide.is_some());
+}
+
+#[test]
+fn m6_choosing_guide_from_the_menu_commits_the_pending_name() {
+    let mut fixture = Fixture::new("m6-commit");
+    fixture.load_wav("a.wav", 44100, 100);
+    fixture.click_row(0);
+    fixture.show_detail();
+    let history = fixture.history();
+    fixture.replace_text("名前", "renamed");
+    assert_eq!(fixture.history(), history, "確定していない");
+    assert_eq!(fixture.track_at(0).name, "a");
+
+    // ポインターを使わずに (読み上げ・キーボードによる押下と同じ経路で) 項目を選ぶ。 入力欄のフォーカスが外れて確定する
+    // 経路を通らず、項目を選んだことだけで確定する
+    let bar = fixture
+        .harness
+        .query_all_by_label("表示")
+        .find(|node| fixture.is_menu_bar_button(node));
+    assert!(bar.is_some(), "メニュー「表示」がある");
+    if let Some(bar) = bar {
+        bar.click_accesskit();
+    }
+    fixture.harness.run();
+    let item = fixture.menu_check("ガイド");
+    assert!(item.is_some(), "「ガイド」の項目がある");
+    if let Some(item) = item {
+        item.click_accesskit();
+    }
+    fixture.harness.run();
+    assert_eq!(fixture.app().side_pane_mode(), SidePaneMode::Guide);
+    assert_eq!(fixture.track_at(0).name, "renamed");
+    assert_eq!(fixture.history(), history + 1);
+}
+
+#[test]
+fn m6_zoom_items_match_the_buttons() {
+    let mut fixture = Fixture::new("m6-zoom");
+    let long = fixture.tmp.write("long30.wav", &silent_wav(30, &[]));
+    fixture.load(&long);
+    fixture.calibrate_default(Some(1000.0));
+    fixture.harness.state_mut().set_view_start(Seconds(12.5));
+    fixture.harness.run();
+    assert_eq!(fixture.app().viewport().pixels_per_second, 100.0);
+
+    // 拡大: 表示幅の中央 (17.5 秒) を保ち、拡大率が 2 倍の 200、表示開始時刻が 15.0 秒になる
+    fixture.choose_menu_item("表示", "拡大");
+    assert_eq!(fixture.app().viewport().pixels_per_second, 200.0);
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(15.0));
+    // 縮小: 100 と 12.5 秒に戻る
+    fixture.choose_menu_item("表示", "縮小");
+    assert_eq!(fixture.app().viewport().pixels_per_second, 100.0);
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(12.5));
+    // 全体を表示: 表示幅 1000 px にプロジェクトの全体 (30 秒) が収まる拡大率で、先頭から
+    fixture.choose_menu_item("表示", "全体を表示");
+    assert_close(
+        fixture.app().viewport().pixels_per_second,
+        33.333333333333336,
+        "全体を表示の拡大率",
+    );
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(0.0));
+
+    // スクロールバーの右端のボタンと同じ結果
+    let mut buttons = Fixture::new("m6-zoom-buttons");
+    let long = buttons.tmp.write("long30.wav", &silent_wav(30, &[]));
+    buttons.load(&long);
+    buttons.calibrate_default(Some(1000.0));
+    buttons.harness.state_mut().set_view_start(Seconds(12.5));
+    buttons.harness.run();
+    buttons.click_button("拡大");
+    assert_eq!(buttons.app().viewport().pixels_per_second, 200.0);
+    assert_eq!(buttons.app().viewport().start_sec, Seconds(15.0));
+    buttons.click_button("縮小");
+    assert_eq!(buttons.app().viewport().pixels_per_second, 100.0);
+    assert_eq!(buttons.app().viewport().start_sec, Seconds(12.5));
+    buttons.click_button("全体を表示");
+    assert_close(
+        buttons.app().viewport().pixels_per_second,
+        33.333333333333336,
+        "全体を表示のボタンの拡大率",
+    );
+    assert_eq!(buttons.app().viewport().start_sec, Seconds(0.0));
+}
+
+#[test]
+fn m6_fit_all_without_a_track_changes_nothing() {
+    // 境界: プロジェクトの長さが 0 のとき、全体を表示は拡大率と表示開始時刻を変えない
+    let mut fixture = Fixture::new("m6-fit-empty");
+    fixture.choose_menu_item("表示", "全体を表示");
+    assert_eq!(fixture.app().viewport().pixels_per_second, 100.0);
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(0.0));
+}
+
+#[test]
+fn m6_panel_items_toggle_panels() {
+    let mut fixture = Fixture::new("m6-panels");
+    fixture.load_wav("a.wav", 44100, 100);
+    assert_close(fixture.app().track_list_width(), 200.0, "既定の幅");
+    assert!(fixture.app().layout().side_pane.is_some());
+    assert!(fixture.app().layout().status.is_some());
+
+    // 隠す
+    fixture.toggle_panel("トラック一覧");
+    assert_eq!(fixture.app().track_list_width(), 0.0);
+    fixture.toggle_panel("右ペイン");
+    assert!(fixture.app().layout().side_pane.is_none());
+    fixture.toggle_panel("ステータス表示");
+    assert!(fixture.app().layout().status.is_none());
+    // 隠した状態では、3 つともチェックなし
+    fixture.open_menu(&["表示", "パネル"]);
+    for item in ["トラック一覧", "右ペイン", "ステータス表示"] {
+        assert_eq!(fixture.menu_checked(item), Some(Toggled::False), "{item}");
+    }
+    fixture.open_menu(&["表示"]);
+
+    // 出す
+    fixture.toggle_panel("トラック一覧");
+    assert_close(fixture.app().track_list_width(), 200.0, "再び表示した幅");
+    fixture.toggle_panel("右ペイン");
+    assert!(fixture.app().layout().side_pane.is_some());
+    fixture.toggle_panel("ステータス表示");
+    assert!(fixture.app().layout().status.is_some());
+}
+
+// ---- M7: 無効の項目 ----
+
+/// 画面の状態のうち、無効の項目を押しても変わらないもの。
+#[derive(Debug, PartialEq)]
+struct Snapshot {
+    document: Vec<usize>,
+    history: usize,
+    playing: bool,
+    playhead_frames: u64,
+    looping: bool,
+    pixels_per_second: f64,
+    view_start: Seconds,
+    lower_tab: LowerTab,
+    side_pane_mode: SidePaneMode,
+    side_pane_shown: bool,
+    track_list_shown: bool,
+    status_shown: bool,
+}
+
+impl Fixture {
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            document: self
+                .session()
+                .document()
+                .tracks()
+                .iter()
+                .map(|track| Arc::as_ptr(track) as usize)
+                .collect(),
+            history: self.history(),
+            playing: self.session().is_playing(),
+            playhead_frames: self.session().playhead_frames(),
+            looping: self.session().is_looping(),
+            pixels_per_second: self.app().viewport().pixels_per_second,
+            view_start: self.app().viewport().start_sec,
+            lower_tab: self.app().lower_tab(),
+            side_pane_mode: self.app().side_pane_mode(),
+            side_pane_shown: self.app().layout().side_pane.is_some(),
+            track_list_shown: self.app().track_list_width() > 0.0,
+            status_shown: self.app().layout().status.is_some(),
+        }
+    }
+}
+
+/// 表の「無効」の項目 (メニュー, 項目)。 条件で無効になる項目 (「元に戻す」など) は含めない。
+const DISABLED_ITEMS: [(&str, &str); 22] = [
+    ("ファイル", "最近使ったプロジェクト"),
+    ("ファイル", "MIX 音源を書き出す…"),
+    ("編集", "すべての音符を選択"),
+    ("編集", "音符を分割"),
+    ("編集", "音符を結合"),
+    ("編集", "音符を無音化"),
+    ("編集", "音符を解析値に戻す"),
+    ("補正", "ボーカルを自動補正"),
+    ("補正", "もっと補正（オリジナル基準）"),
+    ("補正", "声の大きさをそろえる"),
+    ("補正", "バランスと音圧を整える"),
+    ("補正", "補正を取り消す"),
+    ("補正", "解析し直す"),
+    ("再生", "選択範囲をループ範囲にする"),
+    ("再生", "比較して聴く"),
+    ("再生", "左右で比較"),
+    ("表示", "お手本のピッチ"),
+    ("表示", "ピッチカーブ"),
+    ("ヘルプ", "使い方"),
+    ("ヘルプ", "ショートカット一覧"),
+    ("ヘルプ", "ライセンス表記"),
+    ("ヘルプ", "バージョン情報"),
+];
+
+#[test]
+fn m7_disabled_items_do_nothing() {
+    let mut fixture = Fixture::new("m7");
+    fixture.load_a();
+    fixture.click_row(0);
+    for (menu, item) in DISABLED_ITEMS {
+        fixture.click_menu(menu);
+        let node = fixture.menu_part(item);
+        assert!(node.is_some(), "「{menu}」に「{item}」の項目がある");
+        let Some(node) = node else { continue };
+        assert!(node.accesskit_node().is_disabled(), "「{item}」は無効");
+        let before = fixture.snapshot();
+        let menus = fixture.menu_count();
+        let items = fixture.popup_labels().len();
+        node.click();
+        fixture.harness.run();
+        assert_eq!(fixture.snapshot(), before, "「{item}」を押しても変わらない");
+        // サブメニューを持つ項目 (「最近使ったプロジェクト」など) も開かない (メニューも項目も増えない。
+        // 無効の項目を押すとメニューが閉じることはある)
+        assert!(fixture.menu_count() <= menus, "「{item}」でメニューが開く");
+        assert!(
+            fixture.popup_labels().len() <= items,
+            "「{item}」でサブメニューの項目が出る"
+        );
+        // 開いたままなら閉じてから次へ
+        if fixture.menu_count() > 1 {
+            fixture.click_menu(menu);
+        }
+    }
+}
+
+// ---- M8: ショートカットの表記 ----
+
+#[test]
+fn m8_shortcut_text_only_on_four_items() {
+    let expected = [
+        ("編集", "元に戻す", "Ctrl+Z"),
+        ("編集", "やり直す", "Ctrl+Y"),
+        ("ファイル", "保存", "Ctrl+S"),
+        ("再生", "再生 / 一時停止", "Space"),
+    ];
+    let mut fixture = Fixture::new("m8");
+    fixture.load_a();
+    // メニューが重なるツールバーなどの、メニューを開いていないときから描かれている文字は、項目の文字に数えない
+    let baseline = fixture.painted_texts();
+    for menu in [
+        "ファイル",
+        "編集",
+        "トラック",
+        "補正",
+        "再生",
+        "表示",
+        "設定",
+        "ヘルプ",
+    ] {
+        fixture.click_menu(menu);
+        for item in fixture.popup_items() {
+            // 項目の行の中に描かれた、項目の名前以外の文字 (ショートカットの表記)
+            let extra: Vec<String> = fixture
+                .painted_texts_in(item.rect)
+                .into_iter()
+                .filter(|text| *text != item.label && !baseline.contains(text))
+                .collect();
+            let shortcut = expected
+                .iter()
+                .find(|(expected_menu, label, _)| *expected_menu == menu && *label == item.label)
+                .map(|(_, _, text)| *text);
+            match shortcut {
+                Some(text) => assert_eq!(extra, [text], "{menu}>{}", item.label),
+                // サブメニューの矢印は、文字ではなく図形で描かれる
+                None => assert!(
+                    extra.is_empty(),
+                    "{menu}>{} に表記がある: {extra:?}",
+                    item.label
+                ),
+            }
+        }
+        fixture.click_menu(menu);
+    }
+    // 読み上げの名前に表記が含まれない
+    for (menu, label, text) in expected {
+        fixture.click_menu(menu);
+        assert!(fixture.menu_item(label).is_some(), "{menu}>{label}");
+        assert!(
+            fixture
+                .harness
+                .query_all_by_label_contains(text)
+                .next()
+                .is_none(),
+            "{menu}>{label}: 読み上げの名前に「{text}」が含まれる"
+        );
+        fixture.click_menu(menu);
+    }
 }

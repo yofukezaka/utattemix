@@ -490,7 +490,7 @@ fn b6_compare_parts_are_disabled() {
 #[test]
 fn b9_view_menu_has_no_toolbar_or_transport_items() {
     let mut fixture = Fixture::new("tb-b9a");
-    fixture.click_label("表示");
+    fixture.open_menu(&["表示", "パネル"]);
     for item in ["トラック一覧", "右ペイン", "ステータス表示"] {
         assert!(fixture.has_label(item), "「{item}」がある");
     }
@@ -545,8 +545,7 @@ fn b9_the_toolbar_is_shown_for_every_pair_of_saved_values() {
 fn b9_saving_keeps_the_other_panel_values() {
     let mut fixture = Fixture::new("tb-b9c");
     fixture.load_wav("sine.wav", 44100, 44100);
-    fixture.click_label("表示");
-    fixture.click_label("右ペイン");
+    fixture.toggle_panel("右ペイン");
     let saved = fixture.save_as("view");
     let text = std::fs::read_to_string(saved.join("project.json")).unwrap();
     assert!(text.contains("\"toolbar\": true"), "{text}");

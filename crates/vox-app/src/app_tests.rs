@@ -734,10 +734,11 @@ impl Fixture {
     }
 
     /// 禁止語 (Phase 2 以降の機能の文言) を探すために集める、ノードの文言。 `texts_outside_toolbar` の範囲から、
-    /// さらにガイド (`Layout::guide`) と下段 (`Layout::lower`) の内側を除く。 ガイドは `書き出し` や
-    /// `エフェクトをかける` などの手順を無効の表示で出し、下段の見出しは Phase 2 以降の機能の名前を持つため。
-    /// ガイドの手順が無効であることは `app_tests/guide.rs` の P8 で確かめる。 「詳細」のインスペクターは集める。
-    /// メニューのポップアップと浮動ウィンドウは、ガイドや下段に重なっても集める。
+    /// さらにメニューのポップアップ、ガイド (`Layout::guide`)、下段 (`Layout::lower`) の内側を除く。
+    /// メニューのポップアップは、Phase 2 以降の機能の項目を無効の表示で並べる (メニューは `app_tests/menu.rs` の M2・M7 で
+    /// 確かめる)。 ガイドは `書き出し` や `エフェクトをかける` などの手順を無効の表示で出し、下段の見出しは
+    /// Phase 2 以降の機能の名前を持つ。 ガイドの手順が無効であることは `app_tests/guide.rs` の P8 で確かめる。
+    /// メニューバーのボタン、「詳細」のインスペクター、浮動ウィンドウは、ガイドや下段に重なっても集める。
     fn texts_to_scan_for_forbidden_words(&self) -> Vec<String> {
         let toolbar = self.app().layout().toolbar.map(|rect| rect.expand(1.0));
         let panes = [self.app().layout().guide, self.app().layout().lower];
@@ -746,17 +747,18 @@ impl Fixture {
             .children_recursive()
             .filter(|node| {
                 let has_rect = node.accesskit_node().bounding_box().is_some();
-                let popup = in_menu_popup(node) || in_window(node);
+                let menu_popup = in_menu_popup(node) && !self.is_menu_bar_button(node);
+                let floating = in_window(node);
                 let in_toolbar = has_rect
                     && toolbar.is_some_and(|toolbar| toolbar.contains_rect(node.rect()))
-                    && !popup;
+                    && !floating;
                 let in_pane = has_rect
-                    && !popup
+                    && !floating
                     && panes
                         .iter()
                         .flatten()
                         .any(|pane| pane.contains(node.rect().center()));
-                !in_toolbar && !in_pane
+                !menu_popup && !in_toolbar && !in_pane
             })
             .filter_map(|node| node_text(&node))
             .collect()
@@ -898,13 +900,11 @@ fn u3_the_track_list_can_be_hidden_and_shown() {
     assert!(fixture.has_label("sine"));
     assert_close(fixture.app().track_list_width(), 200.0, "既定の幅");
 
-    fixture.click_label("表示");
-    fixture.click_label("トラック一覧");
+    fixture.toggle_panel("トラック一覧");
     assert!(!fixture.has_label("sine"));
     assert_eq!(fixture.app().track_list_width(), 0.0);
 
-    fixture.click_label("表示");
-    fixture.click_label("トラック一覧");
+    fixture.toggle_panel("トラック一覧");
     assert!(fixture.has_label("sine"));
     assert_close(fixture.app().track_list_width(), 200.0, "再び表示した幅");
 }
@@ -915,8 +915,7 @@ fn u4_the_status_panel_can_be_hidden() {
     let mut fixture = Fixture::new("u4");
     assert!(fixture.app().layout().status.is_some());
 
-    fixture.click_label("表示");
-    fixture.click_label("ステータス表示");
+    fixture.toggle_panel("ステータス表示");
     assert!(fixture.app().layout().status.is_none());
 }
 
@@ -979,7 +978,8 @@ fn u10_no_label_of_out_of_scope_features() {
             .collect()
     };
     let mut labels = Vec::new();
-    // 禁止語を探す範囲からは、ツールバー (比較の部品の `左右で比較` など) を除く。 ツールバーは B12 で確かめる。
+    // 禁止語を探す範囲からは、メニューのポップアップ (無効の項目を並べる。 M2・M7 で確かめる) と、
+    // ツールバー (比較の部品の `左右で比較` など。 B12 で確かめる) を除く。
     // ガイドと下段も除く (右ペインや下段に重なる浮動ウィンドウは走査する)。
     // ガイドの手順は `書き出し` などを含む無効の表示で、P8 で確かめる
     let mut labels_outside_toolbar = Vec::new();
@@ -993,9 +993,9 @@ fn u10_no_label_of_out_of_scope_features() {
     file_menu.click_label("トラック");
     labels.extend(collect(&file_menu));
     labels_outside_toolbar.extend(file_menu.texts_to_scan_for_forbidden_words());
-    // 「表示」のメニューを開いた状態
+    // 「表示」>「パネル」のメニューを開いた状態
     let mut view_menu = Fixture::new("u10b");
-    view_menu.click_label("表示");
+    view_menu.open_menu(&["表示", "パネル"]);
     labels.extend(collect(&view_menu));
     labels_outside_toolbar.extend(view_menu.texts_to_scan_for_forbidden_words());
     // f004 で加えた「設定」のメニューと、「オーディオ設定」ウィンドウを開いた状態 (再生コントローラーは常に表示されている)

@@ -40,9 +40,11 @@ pub fn disabled_submenu(ui: &mut egui::Ui, label: &str, children: &[&str]) {
     });
 }
 
-/// チェック付きの項目。 押して値が変わったら、新しい値を返す。 `enabled` が偽なら押せない。
-pub fn check_item(ui: &mut egui::Ui, label: &str, enabled: bool, checked: bool) -> Option<bool> {
+/// チェック付きの項目。 `checked` が真ならチェックを付けて描く。 押されたら `true` を返す (値の切り替えは呼び出し側が行う。
+/// 選んでいる方にチェックを付ける項目では、選んでいる項目を押しても、呼び出し側がそのまま選び続ける)。
+/// `enabled` が偽なら押せない。
+pub fn check_item(ui: &mut egui::Ui, label: &str, enabled: bool, checked: bool) -> bool {
     let mut value = checked;
-    let response = ui.add_enabled(enabled, egui::Checkbox::new(&mut value, label));
-    response.changed().then_some(value)
+    ui.add_enabled(enabled, egui::Checkbox::new(&mut value, label))
+        .changed()
 }

@@ -517,8 +517,7 @@ fn u7_the_window_is_not_modal_closes_with_the_button_and_opens_only_once() {
     assert_eq!(fixture.audio_settings().buffer, BufferChoice::Fixed(512));
 
     // ウィンドウを開いたまま「表示」>「ステータス表示」のチェックを外せる
-    fixture.click_label("表示");
-    fixture.click_label("ステータス表示");
+    fixture.toggle_panel("ステータス表示");
     assert!(fixture.app().layout().status.is_none());
     assert!(fixture.has_label("バッファサイズ"));
 

@@ -1,6 +1,6 @@
 //! パネルの表示切替とサイズ変更の共用コード。
 //!
-//! 後の feature で加えるパネル (右ペインなど) も、「表示」メニューの項目 (`PanelToggle`) と
+//! 後の feature で加えるパネル (右ペインなど) も、「表示」>「パネル」の項目 (`PanelToggle`) と
 //! 幅の変更 (`ResizableWidth`) をここから使う。 パネルごとに別の実装を作らない。
 //! トラック一覧は 120 px 以上 480 px 以下 (既定 200 px)、右ペインは 200 px 以上 480 px 以下 (既定 280 px。 Phase 1 のインスペクターの幅と同じ)。
 
@@ -10,7 +10,7 @@ use vox_core::Session;
 use crate::edit_tool::{CancelKind, EditTool, ToolState};
 use crate::menu_items;
 
-/// 「表示」メニューのチェック付きの項目に対応するパネル。 チェックを外すとパネルを隠す。
+/// 「表示」>「パネル」のチェック付きの項目に対応するパネル。 チェックを外すとパネルを隠す。
 pub struct PanelToggle {
     /// メニューの項目の文言。
     pub label: &'static str,
@@ -27,11 +27,11 @@ impl PanelToggle {
     }
 }
 
-/// 「表示」メニューの中身。 パネルごとにチェック付きの項目を並べる。
+/// 「表示」>「パネル」のサブメニューの中身。 パネルごとにチェック付きの項目を並べ、押された項目のパネルを隠す・出す。
 pub fn view_menu_items(ui: &mut egui::Ui, toggles: &mut [&mut PanelToggle]) {
     for toggle in toggles {
-        if let Some(visible) = menu_items::check_item(ui, toggle.label, true, toggle.visible) {
-            toggle.visible = visible;
+        if menu_items::check_item(ui, toggle.label, true, toggle.visible) {
+            toggle.visible = !toggle.visible;
         }
     }
 }

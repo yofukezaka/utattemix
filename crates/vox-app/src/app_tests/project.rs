@@ -15,6 +15,7 @@ use eframe::egui::{Key, ViewportCommand, ViewportEvent, ViewportId};
 use vox_core::{Command, Seconds, TrackId, ViewSettings};
 
 use super::*;
+use crate::shortcut_table::{ShortcutAction, ShortcutTable};
 use vox_testkit::wav_f32;
 
 /// 編集履歴なしで開いたときのステータス表示の文。
@@ -662,8 +663,11 @@ fn g7_ctrl_shift_s_does_not_start_saving() {
 fn g8_the_file_menu_shows_the_save_shortcut_text() {
     let mut fixture = Fixture::new("p-g8");
     fixture.click_label("ファイル");
+    // 表記は `ShortcutTable` から作り、文字列は `Ctrl+S` (表記を出す項目は M8 で確かめる)
+    let save = ShortcutTable::menu_text(ShortcutAction::SaveProject);
+    assert_eq!(save, "Ctrl+S");
     let texts = fixture.painted_texts();
-    assert_eq!(texts.iter().filter(|text| *text == "Ctrl+S").count(), 1);
+    assert_eq!(texts.iter().filter(|text| **text == save).count(), 1);
 }
 
 #[test]
@@ -1151,13 +1155,17 @@ fn u18_c_saving_over_the_current_project_does_not_ask() {
 #[test]
 fn u10_no_label_of_out_of_scope_features_in_the_file_menu() {
     let mut fixture = Fixture::new("p-f003-u10");
-    fixture.click_label("ファイル");
+    fixture.click_menu("ファイル");
+    // あるはずのラベルは、メニューのポップアップを含めて集める (ツールバーの外のノード)
+    let mut labels = fixture.texts_outside_toolbar();
+    // 禁止語を探す範囲からは、メニューのポップアップを除く (メニューの項目は M2・M7 で確かめる)。
     // ツールバーは B12 で確かめるため、ツールバーの外のノードだけを集める
-    let mut labels = fixture.texts_to_scan_for_forbidden_words();
+    let mut scanned = fixture.texts_to_scan_for_forbidden_words();
     // 読み込みの項目は「トラック」メニューに移った
-    fixture.click_label("ファイル");
-    fixture.click_label("トラック");
-    labels.extend(fixture.texts_to_scan_for_forbidden_words());
+    fixture.click_menu("ファイル");
+    fixture.click_menu("トラック");
+    labels.extend(fixture.texts_outside_toolbar());
+    scanned.extend(fixture.texts_to_scan_for_forbidden_words());
     for expected in [
         "新規プロジェクト",
         "開く…",
@@ -1185,8 +1193,8 @@ fn u10_no_label_of_out_of_scope_features_in_the_file_menu() {
         "最近",
     ] {
         assert!(
-            !labels.iter().any(|l| l.contains(word)),
-            "{word} を含むラベルがある: {labels:?}"
+            !scanned.iter().any(|l| l.contains(word)),
+            "{word} を含むラベルがある: {scanned:?}"
         );
     }
 }
@@ -2341,8 +2349,7 @@ fn s12_the_view_settings_are_saved_and_restored_after_new_project() {
     fixture.click_button("拡大");
     fixture.harness.state_mut().set_view_start(Seconds(12.5));
     fixture.harness.run();
-    fixture.click_label("表示");
-    fixture.click_label("右ペイン");
+    fixture.toggle_panel("右ペイン");
     let handle = must(fixture.app().layout().resize_handle, "resize_handle").center();
     fixture.drag(handle, handle + vec2(100.0, 0.0));
     let song = fixture.save_as("view");
@@ -2373,8 +2380,7 @@ fn s42_new_project_restores_the_default_view_settings() {
     let inspector_handle =
         must(fixture.app().layout().side_pane_handle, "side_pane_handle").center();
     fixture.drag(inspector_handle, inspector_handle - vec2(120.0, 0.0));
-    fixture.click_label("表示");
-    fixture.click_label("ステータス表示");
+    fixture.toggle_panel("ステータス表示");
     fixture.save_as("custom");
     let before = fixture.app().view_settings();
     assert_eq!(before.pixels_per_second, 400.0);
