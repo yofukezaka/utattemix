@@ -88,6 +88,7 @@ fn f026_a_line_first_passed_by_a_thread_without_a_subscriber_is_still_read() {
         .collect();
     assert_eq!(lines.len(), 3, "{text}");
     assert!(lines[0].contains("n=1"), "{}", lines[0]);
+    assert!(lines[1].contains("n=2"), "{}", lines[1]);
     assert!(lines[2].contains("n=3"), "{}", lines[2]);
 }
 

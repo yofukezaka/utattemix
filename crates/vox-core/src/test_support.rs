@@ -230,9 +230,9 @@ static KEEP_INTEREST_DISPATCH: OnceLock<tracing::Dispatch> = OnceLock::new();
 static KEEP_INTEREST_CREATED: AtomicUsize = AtomicUsize::new(0);
 
 /// 購読者のない `Dispatch` を 1 つ作り、捨てずに持ち続ける。 ログを読むテストは、スレッドだけの購読者を設定する
-/// 前に呼ぶ。 生きている `Dispatch` が常に 2 つ以上になり、tracing-core の callsite の interest は全 `Dispatch`
-/// を合わせて決まる (never と always の `and` は sometimes)。 購読者のない別のスレッドが先に出力箇所を通っても、
-/// interest が never にキャッシュされず、行を取りこぼさない (f026)。
+/// 前に呼ぶ。 テストの購読者の `Dispatch` が生きている間は、生きている `Dispatch` が 2 つ以上になり、tracing-core の
+/// callsite の interest は全 `Dispatch` を合わせて決まる (never と always の `and` は sometimes)。 購読者のない別の
+/// スレッドが先に出力箇所を通っても、interest が never にキャッシュされず、行を取りこぼさない (f026)。
 pub(crate) fn keep_interest_dispatch() -> &'static tracing::Dispatch {
     KEEP_INTEREST_DISPATCH.get_or_init(|| {
         KEEP_INTEREST_CREATED.fetch_add(1, Ordering::SeqCst);

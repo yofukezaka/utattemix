@@ -48,9 +48,9 @@ static KEEP_INTEREST_DISPATCH: OnceLock<tracing::Dispatch> = OnceLock::new();
 static KEEP_INTEREST_CREATED: AtomicUsize = AtomicUsize::new(0);
 
 /// 購読者のない `Dispatch` を 1 つ作り、捨てずに持ち続ける。 ログを読むテストは、スレッドだけの購読者を設定する
-/// 前に呼ぶ。 生きている `Dispatch` が常に 2 つ以上になり、tracing-core の callsite の interest は全 `Dispatch`
-/// を合わせて決まる (never と always の `and` は sometimes)。 購読者のない別のスレッドが先に出力箇所を通っても、
-/// interest が never にキャッシュされず、行を取りこぼさない (f026)。
+/// 前に呼ぶ。 テストの購読者の `Dispatch` が生きている間は、生きている `Dispatch` が 2 つ以上になり、tracing-core の
+/// callsite の interest は全 `Dispatch` を合わせて決まる (never と always の `and` は sometimes)。 購読者のない別の
+/// スレッドが先に出力箇所を通っても、interest が never にキャッシュされず、行を取りこぼさない (f026)。
 fn keep_interest_dispatch() -> &'static tracing::Dispatch {
     KEEP_INTEREST_DISPATCH.get_or_init(|| {
         KEEP_INTEREST_CREATED.fetch_add(1, Ordering::SeqCst);
@@ -85,6 +85,7 @@ fn f026_a_line_first_passed_by_a_thread_without_a_subscriber_is_still_read_in_th
     let lines = lines_with(&text, "f026 interest probe app");
     assert_eq!(lines.len(), 3, "{text}");
     assert!(lines[0].contains("n=1"), "{}", lines[0]);
+    assert!(lines[1].contains("n=2"), "{}", lines[1]);
     assert!(lines[2].contains("n=3"), "{}", lines[2]);
 }
 
