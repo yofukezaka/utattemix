@@ -1,6 +1,9 @@
 //! ログの専用のスレッドと購読者のテスト (feature doc f013 の L1〜L5・L7 と、失敗しても止まらないこと)。
 //! 期待値は literal。 ファイルを書くテストは、テストごとの一時フォルダを使い `%LOCALAPPDATA%` に書かない。
 //! 全体の購読者は設定せず、テストのスレッドだけの購読者 (`set_default`) を使う。
+//! 購読者を設定する前に `keep_interest_dispatch` を呼び、購読者のない Dispatch を生かし続ける。
+//! 購読者のない別のスレッドが先に出力箇所を通ったときに、callsite の interest が never にキャッシュされて
+//! 行を取りこぼさないためである (f026)。
 
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -11,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use crate::autosave_tests::FakeClock;
 use crate::logging::{LogFs, Logging, RealLogFs, inherit, log_dir_under, panic_message, start};
-use crate::test_support::TempDir;
+use crate::test_support::{TempDir, keep_interest_created, keep_interest_dispatch};
 
 const FLUSH_LIMIT: Duration = Duration::from_secs(10);
 
@@ -55,6 +58,48 @@ fn line_count(text: &str) -> usize {
     text.lines().count()
 }
 
+// ---- f026: 購読者のない別のスレッドが先に通った出力箇所 ----
+
+fn interest_probe(n: u32) {
+    tracing::info!(n, "f026 interest probe core");
+}
+
+#[test]
+fn f026_a_line_first_passed_by_a_thread_without_a_subscriber_is_still_read() {
+    let temp = TempDir::new("log-f026");
+    let dir = temp.path().join("logs");
+    let logging = start_real(&dir, 1_700_000_000_000_000_000, 4242);
+    keep_interest_dispatch();
+    let guard = tracing::dispatcher::set_default(&logging.dispatch());
+
+    // 購読者のない別のスレッドが、出力箇所を先に通って終わる
+    std::thread::spawn(|| interest_probe(0)).join().unwrap();
+    for n in 1..=3 {
+        interest_probe(n);
+    }
+    let flushed = logging.flush(FLUSH_LIMIT);
+    drop(guard);
+
+    assert!(flushed);
+    let text = text_of(&dir, logging.file_name());
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("f026 interest probe core"))
+        .collect();
+    assert_eq!(lines.len(), 3, "{text}");
+    assert!(lines[0].contains("n=1"), "{}", lines[0]);
+    assert!(lines[2].contains("n=3"), "{}", lines[2]);
+}
+
+#[test]
+fn f026_keep_interest_dispatch_creates_one_dispatch_however_many_times_it_is_called() {
+    let first = keep_interest_dispatch();
+    let second = keep_interest_dispatch();
+
+    assert!(std::ptr::eq(first, second));
+    assert_eq!(keep_interest_created(), 1);
+}
+
 // ---- L2: 既定のログのフォルダ ----
 
 #[test]
@@ -82,6 +127,7 @@ fn l1_start_creates_the_folder_and_one_log_file() {
     assert!(!dir.exists(), "始める前はフォルダがない");
 
     let logging = start_real(&dir, 1_700_000_000_123_456_789, 4242);
+    keep_interest_dispatch();
     let guard = tracing::dispatcher::set_default(&logging.dispatch());
     tracing::info!("hello");
     let flushed = logging.flush(FLUSH_LIMIT);
@@ -104,6 +150,7 @@ fn l1_start_uses_an_existing_folder() {
     std::fs::write(dir.join("keep.txt"), b"kept").unwrap();
 
     let logging = start_real(&dir, 1_700_000_000_123_456_789, 4242);
+    keep_interest_dispatch();
     let guard = tracing::dispatcher::set_default(&logging.dispatch());
     tracing::info!("hello");
     let flushed = logging.flush(FLUSH_LIMIT);
@@ -127,6 +174,7 @@ fn names_after_start_with(existing: u32) -> Vec<String> {
     seed_numbered_files(&dir, existing);
 
     let logging = start_real(&dir, 9_000_000_000, 7);
+    keep_interest_dispatch();
     let guard = tracing::dispatcher::set_default(&logging.dispatch());
     tracing::info!("hello");
     assert!(logging.flush(FLUSH_LIMIT));
@@ -215,6 +263,7 @@ fn l3_pruning_orders_by_the_number_not_by_the_text() {
     std::fs::write(dir.join("999-1.log"), b"old\n").unwrap();
 
     let logging = start_real(&dir, 9_000_000_000, 7);
+    keep_interest_dispatch();
     let guard = tracing::dispatcher::set_default(&logging.dispatch());
     tracing::info!("hello");
     assert!(logging.flush(FLUSH_LIMIT));
@@ -250,6 +299,7 @@ fn l4_names_outside_the_rule_are_neither_removed_nor_counted() {
     std::fs::create_dir(dir.join("2000-5.log")).unwrap();
 
     let logging = start_real(&dir, 9_000_000_000, 7);
+    keep_interest_dispatch();
     let guard = tracing::dispatcher::set_default(&logging.dispatch());
     tracing::info!("hello");
     assert!(logging.flush(FLUSH_LIMIT));
@@ -372,6 +422,7 @@ fn text_when_file_len_fails_with(kind: io::ErrorKind) -> String {
     let dir = temp.path().join("logs");
     let clock = FakeClock::new(6_000_000_000);
     let logging = start(dir.clone(), &*clock, 1, Arc::new(FailingLenFs { kind }));
+    keep_interest_dispatch();
     let subscription = tracing::dispatcher::set_default(&logging.dispatch());
     tracing::info!("hello");
     let flushed = logging.flush(FLUSH_LIMIT);
@@ -484,6 +535,7 @@ fn l7_emitting_does_not_wait_for_a_blocked_writer() {
     );
 
     // 行を渡す側が戻らなければ、ここでテストを失敗させる (止まったままにしない)
+    keep_interest_dispatch();
     let guard = tracing::dispatcher::set_default(&logging.dispatch());
     let (returned_tx, returned_rx) = crossbeam_channel::bounded(1);
     std::thread::spawn(inherit(move || {
@@ -514,6 +566,7 @@ fn a_folder_that_cannot_be_created_drops_every_line_without_panicking() {
     let blocker = temp.write("logs", b"not a folder");
 
     let logging = start_real(&blocker, 1_000_000_000, 1);
+    keep_interest_dispatch();
     let guard = tracing::dispatcher::set_default(&logging.dispatch());
     tracing::info!("hello");
     let flushed = logging.flush(FLUSH_LIMIT);
@@ -562,6 +615,7 @@ fn a_file_that_cannot_be_removed_is_left_and_logging_goes_on() {
     });
 
     let logging = start(dir.clone(), &*clock, 7, fs.clone());
+    keep_interest_dispatch();
     let guard = tracing::dispatcher::set_default(&logging.dispatch());
     tracing::info!("hello");
     let flushed = logging.flush(FLUSH_LIMIT);
@@ -614,6 +668,7 @@ fn a_guard_waits_for_the_queued_lines_when_it_is_dropped() {
             gate: Arc::clone(&gate),
         }),
     );
+    keep_interest_dispatch();
     let subscription = tracing::dispatcher::set_default(&logging.dispatch());
     tracing::info!("last words");
     drop(subscription);
@@ -640,6 +695,7 @@ fn a_guard_gives_up_waiting_after_a_limit_when_the_writer_is_blocked() {
             gate: Arc::clone(&gate),
         }),
     );
+    keep_interest_dispatch();
     let subscription = tracing::dispatcher::set_default(&logging.dispatch());
     tracing::info!("never written");
     drop(subscription);
@@ -678,6 +734,7 @@ fn inherit_carries_the_dispatch_into_another_thread() {
     let dir = temp.path().join("logs");
     let logging = start_real(&dir, 2_000_000_000, 1);
 
+    keep_interest_dispatch();
     let guard = tracing::dispatcher::set_default(&logging.dispatch());
     let task = inherit(|| tracing::info!("from worker"));
     std::thread::spawn(task).join().unwrap();
@@ -708,6 +765,7 @@ fn only_vox_core_and_vox_app_events_at_info_or_above_are_written() {
     let dir = temp.path().join("logs");
     let logging = start_real(&dir, 8_000_000_000, 1);
 
+    keep_interest_dispatch();
     let subscription = tracing::dispatcher::set_default(&logging.dispatch());
     tracing::info!(target: "vox_core::job", "kept core info");
     tracing::warn!(target: "vox_core::job", "kept core warn");
