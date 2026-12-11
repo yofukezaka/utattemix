@@ -31,6 +31,7 @@ mod timeline;
 mod toolbar;
 mod track_list;
 mod vocal_editor;
+mod vocal_editor_view;
 mod wheel;
 
 use eframe::egui;

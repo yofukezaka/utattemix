@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::{self, Color32, Pos2, Rect};
-use vox_core::{MissingKind, Seconds, Session, SessionEvent, TrackId};
+use vox_core::{MissingKind, Seconds, Session, SessionEvent, TrackId, TrackTimebase};
 
 mod dialogs;
 mod input;
@@ -35,6 +35,8 @@ use crate::time_axis::ZOOM_BUTTONS_WIDTH;
 use crate::timeline::{self, LaneSource, TimelineRects, TimelineState, TimelineTools, ZoomAction};
 use crate::toolbar::{self, ToolbarCommand, ToolbarState};
 use crate::track_list::{self, TrackListView};
+use crate::vocal_editor::{VocalEditorState, vocal_editor_target};
+use crate::vocal_editor_view::{self, AnalysisView, VocalEditorView};
 
 /// 停止中 (再生もジョブもない間) に、次の描画を要求する間隔。 入力がなくても、オーディオ出力のワーカーの結果
 /// (開き直しの成否、デバイスのエラー、設定の保存の失敗、デバイスの一覧の取り直し) が画面に出るようにする。
@@ -69,6 +71,9 @@ pub struct Layout {
     pub lower_tabs: Option<Rect>,
     /// 「ボーカル編集」の中身の右の領域 (x の範囲はタイムラインと同じ)。 「ミキサー」のときは `None`。
     pub vocal_editor_area: Option<Rect>,
+    /// 「ボーカル編集」の中身の左の列 (音高の目盛り。 トラック一覧と同じ幅)。 「ミキサー」のときと、
+    /// トラック一覧を隠していて幅が 0 のときは `None`。
+    pub vocal_editor_keys: Option<Rect>,
     /// 右ペイン全体。 隠したら `None`。
     pub side_pane: Option<Rect>,
     pub track_list: Option<Rect>,
@@ -117,6 +122,8 @@ pub struct VoxApp {
     lower_tab: LowerTab,
     /// 下段の高さ (タブの見出しを含む)。 UI 状態で、履歴にもプロジェクトにも入れない。
     lower_height: LowerPaneHeight,
+    /// ボーカル編集の縦軸とピッチカーブの表示。 UI 状態で、保存しない。
+    vocal_editor: VocalEditorState,
     /// 上段と下段の境界を押して下段の高さを変える操作。
     lower_border: ToolMachine<LowerBorderTool>,
     /// トラック一覧で選んでいるトラック。 UI 状態で、ドキュメントにも履歴にも入れない。
@@ -170,6 +177,7 @@ impl VoxApp {
             guide_stage: GuideStage::default(),
             lower_tab: LowerTab::default(),
             lower_height: LowerPaneHeight::new(),
+            vocal_editor: VocalEditorState::new(),
             lower_border: ToolMachine::new(LowerBorderTool::default()),
             selected_track: None,
             inspector: InspectorState::default(),
@@ -530,8 +538,9 @@ impl VoxApp {
         side_pane::paint_left_separator(ui, side_pane_rect);
     }
 
-    /// 下段 (`lower_rect`) に、タブの見出しの行と、中身の背景を描く。 「ボーカル編集」の右の領域は、タイムライン
-    /// (`timeline_rect`) と同じ x の範囲にする。 Phase 1 の中身は背景だけで、文字も部品も置かない。
+    /// 下段 (`lower_rect`) に、タブの見出しの行と、中身を描く。 「ボーカル編集」の右の領域は、タイムライン
+    /// (`timeline_rect`) と同じ x の範囲にし、左の列 (トラック一覧と同じ幅。 隠していれば幅 0) と合わせて、
+    /// 表示対象があれば目盛り・音符・ピッチカーブなどを描く (`show_vocal_editor`)。
     fn show_lower_pane(&mut self, ui: &mut egui::Ui, lower_rect: Rect, timeline_rect: Rect) {
         let rects = LowerRects::new(lower_rect);
         let tabs = [LowerTab::VocalEditor, LowerTab::MixerTab].map(|tab| (tab, tab.label()));
@@ -550,9 +559,63 @@ impl VoxApp {
                 Pos2::new(timeline_rect.right(), rects.content.bottom()),
             )
         });
+        let vocal_editor_keys = vocal_editor_area
+            .map(|area| {
+                Rect::from_min_max(
+                    Pos2::new(rects.content.left(), area.top()),
+                    Pos2::new(area.left(), area.bottom()),
+                )
+            })
+            .filter(|keys| keys.width() > 0.0);
         lower_pane::paint_content(ui, rects.content, vocal_editor_area);
+        if let Some(area) = vocal_editor_area {
+            self.show_vocal_editor(ui, vocal_editor_keys, area);
+        }
         self.layout.lower_tabs = Some(rects.tabs);
         self.layout.vocal_editor_area = vocal_editor_area;
+        self.layout.vocal_editor_keys = vocal_editor_keys;
+    }
+
+    /// 「ボーカル編集」の中身を描く。 表示対象 (`vocal_editor_target`) がなければ、背景だけ (描かない)。
+    /// 描く前に、縦の表示の高さを設定し、縦の表示位置を置き直すか判定する。 `keys` は左の列、`area` は右の領域。
+    fn show_vocal_editor(&mut self, ui: &egui::Ui, keys: Option<Rect>, area: Rect) {
+        let document = Arc::clone(self.session.document());
+        let target = vocal_editor_target(self.selected_track, &document);
+        let track = target.and_then(|id| document.tracks().iter().find(|track| track.id == id));
+        let analysis = track.and_then(|track| track.analysis.as_ref());
+        let notes = || {
+            analysis
+                .into_iter()
+                .flat_map(|analysis| analysis.phrases.iter())
+                .flat_map(|phrase| phrase.notes())
+        };
+        self.vocal_editor
+            .prepare(target, f64::from(area.height()), notes().count(), || {
+                notes().map(|note| note.center.effective()).collect()
+            });
+        let Some(track) = track else {
+            return;
+        };
+        // 音符の位置を秒にするには、ソースのサンプルレートがいる。 ソースがなければ、音符もカーブも描かない
+        let source = self.session.registry().get(&track.source);
+        let frames = analysis.and_then(|analysis| self.session.analysis_frames(&analysis.frames));
+        let analysis_view = analysis.zip(source).map(|(analysis, source)| AnalysisView {
+            timebase: TrackTimebase::new(source.sample_rate, track.offset),
+            analysis,
+            frames: frames.as_deref(),
+        });
+        vocal_editor_view::paint(
+            ui,
+            &VocalEditorView {
+                keys,
+                area,
+                axis: &self.vocal_editor.axis,
+                time: &self.timeline.viewport,
+                playhead: self.timeline.playhead,
+                show_curve: self.vocal_editor.show_curve,
+                analysis: analysis_view,
+            },
+        );
     }
 
     /// スクロールバーの行の右端 (`zoom_rect`) に、左から縮小・全体を表示・拡大のボタンを 24 px ずつ置く。
@@ -672,6 +735,18 @@ impl VoxApp {
         self.timeline
             .selection
             .map(|selection| (selection.start_sec, selection.end_sec))
+    }
+
+    /// ボーカル編集の UI 状態。
+    #[cfg(test)]
+    pub fn vocal_editor(&self) -> &VocalEditorState {
+        &self.vocal_editor
+    }
+
+    /// テストが、画面の操作を通さずにボーカル編集の縦の表示位置などを置く。
+    #[cfg(test)]
+    pub fn vocal_editor_mut(&mut self) -> &mut VocalEditorState {
+        &mut self.vocal_editor
     }
 
     #[cfg(test)]

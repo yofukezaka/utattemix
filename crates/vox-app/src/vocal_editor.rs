@@ -18,6 +18,8 @@ pub const DEFAULT_PX_PER_SEMITONE: f64 = 19.0;
 pub const MIN_PX_PER_SEMITONE: f64 = 8.0;
 /// 縦の拡大率の上限 (px)。
 pub const MAX_PX_PER_SEMITONE: f64 = 48.0;
+/// 音符がないときに表示の高さの中央に置く音高 (セント)。 C4 (MIDI ノート番号 60)。
+pub const DEFAULT_CENTER_CENTS: Cents = Cents(6000.0);
 /// 縦の拡大・縮小の 1 段 (1 ノッチ) の倍率。
 pub const ZOOM_FACTOR: f64 = 1.25;
 /// 縦のスクロールの 1 段 (1 ノッチ) の量 (px)。
@@ -165,6 +167,52 @@ impl VocalEditorState {
             last_had_notes: false,
             recenter_pending: false,
         }
+    }
+
+    /// 毎フレームの描く前に呼ぶ。 表示の高さを設定して制限をかけ、縦の表示位置を置き直すか判定する。
+    /// 置き直すのは、表示対象 `target` が前回と違うとき、`request_recenter` の後、前回は音符が 0 個で今回は
+    /// 1 個以上のとき。 置き直しでは、`centers` (音符の有効な中心音高。 `note_count` 個) の中央値を表示の
+    /// 高さの中央に置く。 音符がなければ 6000 セント。 `centers` は、置き直すときだけ呼ぶ。
+    pub fn prepare(
+        &mut self,
+        target: Option<TrackId>,
+        view_height: f64,
+        note_count: usize,
+        centers: impl FnOnce() -> Vec<Cents>,
+    ) {
+        self.axis.set_view_height(view_height);
+        let has_notes = note_count > 0;
+        let recenter = self.recenter_pending
+            || target != self.last_target
+            || (!self.last_had_notes && has_notes);
+        if recenter {
+            let center = if has_notes {
+                median_cents(centers())
+            } else {
+                None
+            };
+            self.axis.center_on(center.unwrap_or(DEFAULT_CENTER_CENTS));
+        }
+        self.last_target = target;
+        self.last_had_notes = has_notes;
+        self.recenter_pending = false;
+    }
+
+    /// 次の `prepare` で、縦の表示位置を置き直す。 ドキュメントの差し替え (新規・開く・復旧) の後に呼ぶ。
+    /// 拡大率と `show_curve` は変えない。
+    pub fn request_recenter(&mut self) {
+        self.recenter_pending = true;
+    }
+}
+
+/// 音高の中央値。 偶数個なら中央の 2 つの平均。 空なら `None`。
+fn median_cents(mut centers: Vec<Cents>) -> Option<Cents> {
+    centers.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let middle = centers.len() / 2;
+    match centers.len() {
+        0 => None,
+        len if len % 2 == 1 => Some(centers[middle]),
+        _ => Some(Cents((centers[middle - 1].0 + centers[middle].0) / 2.0)),
     }
 }
 
@@ -580,6 +628,187 @@ mod tests {
         assert!(!state.last_had_notes);
         assert!(!state.recenter_pending);
         assert_eq!(VocalEditorState::default(), state);
+    }
+
+    // ---- median_cents ----
+
+    #[test]
+    fn median_of_an_odd_count_is_the_middle_value_regardless_of_order() {
+        assert_eq!(median_cents(Vec::new()), None);
+        assert_eq!(median_cents(vec![Cents(5000.0)]), Some(Cents(5000.0)));
+        assert_eq!(
+            median_cents(vec![Cents(7000.0), Cents(6000.0), Cents(6500.0)]),
+            Some(Cents(6500.0))
+        );
+        assert_eq!(
+            median_cents(vec![Cents(6000.0), Cents(6000.0), Cents(9000.0)]),
+            Some(Cents(6000.0))
+        );
+    }
+
+    #[test]
+    fn median_of_an_even_count_is_the_mean_of_the_middle_two() {
+        assert_eq!(
+            median_cents(vec![Cents(6100.0), Cents(6000.0)]),
+            Some(Cents(6050.0))
+        );
+        assert_eq!(
+            median_cents(vec![
+                Cents(9000.0),
+                Cents(6000.0),
+                Cents(7000.0),
+                Cents(1000.0)
+            ]),
+            Some(Cents(6500.0))
+        );
+    }
+
+    // ---- VocalEditorState::prepare と request_recenter ----
+
+    /// `prepare` を、音符の中心音高の取得が呼ばれたかを返す形で呼ぶ。
+    fn prepare(
+        state: &mut VocalEditorState,
+        target: Option<TrackId>,
+        view_height: f64,
+        centers: &[f64],
+    ) -> bool {
+        let called = std::cell::Cell::new(false);
+        state.prepare(target, view_height, centers.len(), || {
+            called.set(true);
+            centers.iter().copied().map(Cents).collect()
+        });
+        called.get()
+    }
+
+    #[test]
+    fn prepare_sets_the_view_height_and_keeps_the_scroll_without_a_target() {
+        let mut state = VocalEditorState::new();
+        assert!(!prepare(&mut state, None, 400.0, &[]));
+        assert_eq!(state.axis.view_height(), 400.0);
+        assert_eq!(state.axis.scroll_px(), 0.0);
+        assert!(!prepare(&mut state, None, 400.0, &[]));
+        assert_eq!(state.axis.scroll_px(), 0.0);
+    }
+
+    #[test]
+    fn prepare_centers_c4_when_the_target_appears_without_notes() {
+        let mut state = VocalEditorState::new();
+        prepare(&mut state, None, 400.0, &[]);
+        assert!(!prepare(&mut state, Some(TrackId(1)), 400.0, &[]));
+        // 48.5 半音 × 19 − 200 = 721.5。
+        assert_eq!(state.axis.scroll_px(), 721.5);
+        assert_eq!(state.axis.cents_to_y(Cents(6000.0)), 200.0);
+    }
+
+    #[test]
+    fn prepare_keeps_the_scroll_while_the_target_and_the_note_presence_stay() {
+        let mut state = VocalEditorState::new();
+        prepare(&mut state, Some(TrackId(1)), 400.0, &[]);
+        state.axis.scroll_by_notches(2);
+        assert_eq!(state.axis.scroll_px(), 801.5);
+        assert!(!prepare(&mut state, Some(TrackId(1)), 400.0, &[]));
+        assert_eq!(state.axis.scroll_px(), 801.5);
+    }
+
+    #[test]
+    fn prepare_recenters_on_the_median_when_notes_go_from_zero_to_some() {
+        let mut state = VocalEditorState::new();
+        prepare(&mut state, Some(TrackId(1)), 400.0, &[]);
+        state.axis.scroll_by_notches(2);
+        assert!(prepare(
+            &mut state,
+            Some(TrackId(1)),
+            400.0,
+            &[6200.0, 6000.0, 6400.0]
+        ));
+        // 中央値 6200: (10850 − 6200) ÷ 100 × 19 − 200 = 683.5。
+        assert_eq!(state.axis.scroll_px(), 683.5);
+        // 音符が 1 個以上のまま変わっても、置き直さない (スクロールの後)。
+        state.axis.scroll_by_notches(1);
+        assert!(!prepare(
+            &mut state,
+            Some(TrackId(1)),
+            400.0,
+            &[5000.0, 5100.0]
+        ));
+        assert_eq!(state.axis.scroll_px(), 723.5);
+    }
+
+    #[test]
+    fn prepare_uses_the_mean_of_the_middle_two_for_an_even_note_count() {
+        let mut state = VocalEditorState::new();
+        prepare(&mut state, Some(TrackId(1)), 400.0, &[6100.0, 6000.0]);
+        // 中央値 6050: (10850 − 6050) ÷ 100 × 19 − 200 = 712。
+        assert_eq!(state.axis.scroll_px(), 712.0);
+    }
+
+    #[test]
+    fn prepare_recenters_again_after_the_notes_disappear_and_return() {
+        let mut state = VocalEditorState::new();
+        prepare(&mut state, Some(TrackId(1)), 400.0, &[6000.0]);
+        assert_eq!(state.axis.scroll_px(), 721.5);
+        // 音符が 0 個になったときは、置き直さない。
+        state.axis.scroll_by_notches(1);
+        assert!(!prepare(&mut state, Some(TrackId(1)), 400.0, &[]));
+        assert_eq!(state.axis.scroll_px(), 761.5);
+        // 0 個から 1 個以上になると置き直す。
+        assert!(prepare(&mut state, Some(TrackId(1)), 400.0, &[6200.0]));
+        assert_eq!(state.axis.scroll_px(), 683.5);
+    }
+
+    #[test]
+    fn prepare_recenters_when_the_target_changes_even_with_notes() {
+        let mut state = VocalEditorState::new();
+        prepare(&mut state, Some(TrackId(1)), 400.0, &[6200.0]);
+        state.axis.scroll_by_notches(3);
+        assert!(prepare(&mut state, Some(TrackId(2)), 400.0, &[6000.0]));
+        assert_eq!(state.axis.scroll_px(), 721.5);
+        // 表示対象がなくなったときも、表示対象の変化。 音符がないので C4 を中央に置く。
+        state.axis.scroll_by_notches(3);
+        assert!(!prepare(&mut state, None, 400.0, &[]));
+        assert_eq!(state.axis.scroll_px(), 721.5);
+        // 同じ TrackId に戻ったときも、変化 (None → Some)。
+        state.axis.scroll_by_notches(3);
+        assert!(prepare(&mut state, Some(TrackId(2)), 400.0, &[6200.0]));
+        assert_eq!(state.axis.scroll_px(), 683.5);
+    }
+
+    #[test]
+    fn request_recenter_recenters_once_even_with_the_same_target_and_notes() {
+        let mut state = VocalEditorState::new();
+        prepare(&mut state, Some(TrackId(1)), 400.0, &[6200.0]);
+        state.axis.scroll_by_notches(3);
+        state.request_recenter();
+        assert!(prepare(&mut state, Some(TrackId(1)), 400.0, &[6000.0]));
+        assert_eq!(state.axis.scroll_px(), 721.5);
+        // 1 回だけ。
+        state.axis.scroll_by_notches(3);
+        assert!(!prepare(&mut state, Some(TrackId(1)), 400.0, &[6000.0]));
+        assert_eq!(state.axis.scroll_px(), 841.5);
+    }
+
+    #[test]
+    fn request_recenter_keeps_the_zoom_and_the_curve_visibility() {
+        let mut state = VocalEditorState::new();
+        prepare(&mut state, Some(TrackId(1)), 400.0, &[]);
+        state.axis.zoom_by_notches_at(0.0, -1);
+        state.show_curve = false;
+        state.request_recenter();
+        prepare(&mut state, Some(TrackId(1)), 400.0, &[]);
+        assert_eq!(state.axis.px_per_semitone(), 23.75);
+        assert!(!state.show_curve);
+    }
+
+    #[test]
+    fn prepare_reapplies_the_limit_for_a_new_view_height() {
+        let mut state = VocalEditorState::new();
+        prepare(&mut state, Some(TrackId(1)), 400.0, &[]);
+        state.axis.scroll_by_notches(100);
+        assert_eq!(state.axis.scroll_px(), 1272.0);
+        // 88 × 19 − 800 = 872。
+        prepare(&mut state, Some(TrackId(1)), 800.0, &[]);
+        assert_eq!(state.axis.view_height(), 800.0);
+        assert_eq!(state.axis.scroll_px(), 872.0);
     }
 
     // ---- thin_curve ----
