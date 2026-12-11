@@ -39,6 +39,34 @@ pub fn sine_pcm16(sample_rate: u32, frequency: f64, amplitude: f64, frames: usiz
         .collect()
 }
 
+/// 基本周波数 `frequency` の倍音を持つ音。 1 倍音 (基本周波数) から `harmonics` 倍音までを足し合わせる。
+///
+/// k 倍音は振幅 `amplitude / k` の正弦波 (`sine` と同じ式)。 周波数 `k × frequency` がナイキスト周波数
+/// (`sample_rate / 2`) 以上になる倍音は入れない。 f64 で足し合わせて、最後に `as f32` にする。
+pub fn harmonic(
+    sample_rate: u32,
+    frequency: f64,
+    harmonics: usize,
+    amplitude: f64,
+    frames: usize,
+) -> Vec<f32> {
+    let nyquist = f64::from(sample_rate) / 2.0;
+    (0..frames)
+        .map(|i| {
+            let mut sum = 0.0_f64;
+            for k in 1..=harmonics {
+                let partial = k as f64 * frequency;
+                if partial >= nyquist {
+                    break;
+                }
+                let phase = 2.0 * PI * partial * i as f64 / f64::from(sample_rate);
+                sum += amplitude / k as f64 * phase.sin();
+            }
+            sum as f32
+        })
+        .collect()
+}
+
 /// 周波数 (Hz) の音高 (セント。 MIDI ノート番号 × 100)。
 fn cents_of(frequency: f64) -> f64 {
     6900.0 + 1200.0 * (frequency / 440.0).log2()
@@ -277,6 +305,39 @@ mod tests {
             ],
             9600,
         );
+    }
+
+    #[test]
+    fn k1_harmonic_sums_sines_below_nyquist() {
+        // 8000 Hz のナイキスト周波数は 4000 Hz。 4 倍音 (4000 Hz) 以上は入れないので、3 倍音までの和になる。
+        let h = harmonic(8000, 1000.0, 5, 1.0, 8);
+        let a = sine(8000, 1000.0, 1.0, 8);
+        let b = sine(8000, 2000.0, 0.5, 8);
+        let c = sine(8000, 3000.0, 1.0 / 3.0, 8);
+        assert_eq!(h.len(), 8);
+        for i in 0..8 {
+            assert_close(h[i], a[i] + b[i] + c[i], &format!("[{i}]"));
+        }
+        // 非自明な値を持つ (全 0 のスタブでは通らない)。 1 サンプル目 (i = 1) は
+        // sin(π/4) + 0.5 sin(π/2) + sin(3π/4)/3 = 0.70710678 + 0.5 + 0.23570226 = 1.44280904。
+        assert_close(h[1], 1.442_809, "[1]");
+    }
+
+    #[test]
+    fn k1_harmonic_single_harmonic_is_a_sine() {
+        let h = harmonic(48000, 1000.0, 1, 0.5, 48);
+        let s = sine(48000, 1000.0, 0.5, 48);
+        assert_eq!(h.len(), 48);
+        for i in 0..48 {
+            assert_close(h[i], s[i], &format!("[{i}]"));
+        }
+        assert_close(h[12], 0.5, "[12]");
+    }
+
+    #[test]
+    fn k1_harmonic_with_no_harmonics_is_silence() {
+        let h = harmonic(48000, 1000.0, 0, 0.5, 4);
+        assert_eq!(h, vec![0.0; 4]);
     }
 
     #[test]

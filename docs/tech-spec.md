@@ -26,14 +26,14 @@ vox-app（GUI）
 | クレート | 責務 | 依存してよいもの | 状態 |
 | --- | --- | --- | --- |
 | vox-model | ドキュメントのデータ型（トラック、音符、テンポマップ、同期マップ）、時間と音高の型（`### 時間と音高の型`）と不変条件。I/O・GUI・DSPを持たない純粋なデータ | serde のみ | Phase 1 で作成 |
-| vox-dsp | 状態を明示した純粋なDSP部品（STFT、窓関数、PSOLA、クロスフェード、リサンプル、ディザ） | rustfft、realfft | Phase 2 で作成 |
+| vox-dsp | 状態を明示した純粋なDSP部品（STFT、窓関数、YIN の差分関数（FFT）、PSOLA、クロスフェード、リサンプル、ディザ） | rustfft、realfft | Phase 2 で作成 |
 | vox-analysis | F0推定、音符分割、発音検出、拍・テンポ推定、キー推定、DTW同期 | vox-dsp、vox-model、rayon | Phase 2 で作成 |
 | vox-render | ドキュメントから音声を作る。セグメント分割、レンダリング、キャッシュ、書き出し | vox-dsp、vox-model | Phase 1 で作成 |
 | vox-engine | リアルタイム再生、デバイス管理、ミキサー。レンダリング済みバッファを読むだけ | vox-model、cpal | Phase 1 で作成 |
 | vox-io | 音声のデコード・書き出し、ソース管理、プロジェクトの保存・読み込み | vox-model | Phase 1 で作成 |
 | vox-core | 編集セッション。コマンド処理、Undo/Redo、ジョブ管理、GUI向けAPI。ワーカープール（rayon のスレッドプール）を作る | 上記すべて、rayon | Phase 1 で作成 |
 | vox-app | egui/eframe による GUI | vox-core のみ（開発用の依存として vox-testkit を使う） | Phase 1 で作成 |
-| vox-testkit | テストとベンチマークが使う合成信号（正弦波、グライド、ビブラート、パルス列、乱数波形、無音）と WAV のバイト列の組み立て、一時フォルダ | なし（ワークスペースのほかのクレートにも外部のクレートにも依存しない）。開発用の依存（`[dev-dependencies]`）としてだけ使う | Phase 2 の準備で作成 |
+| vox-testkit | テストとベンチマークが使う合成信号（正弦波、倍音を持つ音、グライド、ビブラート、パルス列、乱数波形、無音）と WAV のバイト列の組み立て、一時フォルダ | なし（ワークスペースのほかのクレートにも外部のクレートにも依存しない）。開発用の依存（`[dev-dependencies]`）としてだけ使う | Phase 2 の準備で作成 |
 | vox-separator | ボーカル分離を行う別プロセスの実行ファイル | ort | 未作成 |
 
 - 機能クレート（vox-analysis、vox-render、vox-engine、vox-io）どうしは互いに依存しない。
