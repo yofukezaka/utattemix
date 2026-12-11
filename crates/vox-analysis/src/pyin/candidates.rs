@@ -81,27 +81,38 @@ fn walk_to_local_minimum(d_prime: &[f64], mut lag: usize, upper: usize) -> usize
     lag
 }
 
-/// `d'` の 3 点 (`lag − 1`・`lag`・`lag + 1`) による放物線補間で、極小の位置を小数にする。
+/// `values` の 3 点 (`lag − 1`・`lag`・`lag + 1`) による放物線の頂点の位置。
 ///
-/// 3 点が揃わない、`lag` が極小でない、放物線の分母が 0 のときは、整数の `lag` のまま。
-fn refine_lag(d_prime: &[f64], lag: usize) -> f64 {
-    if lag == 0 || lag + 1 >= d_prime.len() {
-        return lag as f64;
+/// 3 点が揃い、`lag` が極小 (両隣以下) で、放物線の分母が正のときだけ `Some` (頂点は `lag ± 0.5` の中)。
+fn parabolic_vertex(values: &[f64], lag: usize) -> Option<f64> {
+    if lag == 0 || lag + 1 >= values.len() {
+        return None;
     }
-    let (left, middle, right) = (d_prime[lag - 1], d_prime[lag], d_prime[lag + 1]);
+    let (left, middle, right) = (values[lag - 1], values[lag], values[lag + 1]);
     let denominator = 2.0 * (left - 2.0 * middle + right);
-    if middle <= left && middle <= right && denominator > 0.0 {
-        lag as f64 + (left - right) / denominator
-    } else {
-        lag as f64
-    }
+    (middle <= left && middle <= right && denominator > 0.0)
+        .then(|| lag as f64 + (left - right) / denominator)
+}
+
+/// 極小の位置 `lag` を、放物線補間で小数にする。
+///
+/// 補間は、累積平均で割る前の差分関数 `d` (`difference`) の 3 点で行う。 `d'` は τ が大きいほど累積平均の分母が
+/// 変わるため、谷の左右が非対称になり、1 周期のサンプル数が少ないとき (8000 Hz の 1000 Hz で 8 サンプル) に
+/// 谷の位置を数セントから十数セントずらす。 `d` は周期的な信号で谷の左右がほぼ対称。
+/// `d` が `lag` で極小でないとき (`d'` の谷と `d` の谷がずれるとき) は、`d'` の 3 点の補間にする。
+/// どちらも使えないときは、整数の `lag` のまま。
+fn refine_lag(d_prime: &[f64], difference: &[f64], lag: usize) -> f64 {
+    parabolic_vertex(difference, lag)
+        .or_else(|| parabolic_vertex(d_prime, lag))
+        .unwrap_or(lag as f64)
 }
 
 /// `d'` の `tau_min..=tau_max` から、F0 の候補を遅れ (τ) の小さい順に返す。
 ///
 /// 閾値 `0.01 × k` (k = 1..=100) ごとに、`d'` が閾値未満になる最初の τ から増えに転じるまで進めた極小を候補にし、
 /// その閾値の重みを足す。 どの閾値でも見つからない分の重みの和の 0.01 倍は、`d'` が最小の τ (同じ値なら小さい τ) に足す。
-/// 同じ τ の候補は確率を合わせる。 候補の τ は放物線補間で小数にする。
+/// 同じ τ の候補は確率を合わせる。 候補の τ は放物線補間で小数にする (補間は差分関数 `difference` の 3 点。 `refine_lag` を参照)。
+/// `difference` は `d'` の元の差分関数 `d` で、`d_prime` と同じ長さ。
 /// 範囲が空 (`tau_min > tau_max`、または `d_prime` が `tau_min` に届かない) なら空を返す。
 /// 重みが 0 の閾値 (1.0) だけで見つかった谷は、確率 0 の候補を作らない。
 /// 候補の音高は 3300 セント (55 Hz) 以上 9300 セント (1760 Hz) 以下に収める。
@@ -111,6 +122,7 @@ fn refine_lag(d_prime: &[f64], lag: usize) -> f64 {
 /// `tau_min` が 0 のとき (debug ビルドのみ。 周波数が無限大になる)。 `tau_min` は 1 以上でなければならない。
 pub(crate) fn frame_candidates(
     d_prime: &[f64],
+    difference: &[f64],
     tau_min: usize,
     tau_max: usize,
     sample_rate: u32,
@@ -173,7 +185,7 @@ pub(crate) fn frame_candidates(
     merged
         .into_iter()
         .map(|(lag, probability)| {
-            let frequency = f64::from(sample_rate) / refine_lag(d_prime, lag);
+            let frequency = f64::from(sample_rate) / refine_lag(d_prime, difference, lag);
             Candidate {
                 cents: (6900.0 + 1200.0 * (frequency / 440.0).log2()).clamp(MIN_CENTS, MAX_CENTS),
                 probability,
@@ -209,7 +221,7 @@ mod tests {
         d_prime[9] = 0.5;
         d_prime[10] = 0.05;
         d_prime[11] = 0.5;
-        let c = frame_candidates(&d_prime, 2, 20, 1000);
+        let c = frame_candidates(&d_prime, &d_prime, 2, 20, 1000);
         assert_eq!(c.len(), 1);
         assert!((c[0].cents - 4_334.995_771_5).abs() < 1e-6);
         assert!(c[0].probability > 0.70 && c[0].probability < 0.80);
@@ -227,7 +239,7 @@ mod tests {
     #[test]
     fn dip_just_below_a_threshold_is_found_by_that_threshold() {
         // 閾値は 0.01 × k。 深さ 0.0499 は k = 5 (0.05) 以上で見つかり、k = 1..=4 の重みの 0.01 倍だけが最小の τ に足される
-        let c = frame_candidates(&dip_at_ten(0.0499), 2, 20, 1000);
+        let c = frame_candidates(&dip_at_ten(0.0499), &dip_at_ten(0.0499), 2, 20, 1000);
         assert_eq!(c.len(), 1);
         assert!(
             (c[0].probability - 0.794_662_304_3).abs() < 1e-9,
@@ -239,7 +251,7 @@ mod tests {
     #[test]
     fn dip_just_above_a_threshold_is_not_found_by_that_threshold() {
         // 深さ 0.0501 は k = 6 (0.06) 以上で見つかる。 k = 1..=5 は見つからず、その重みの 0.01 倍だけが足される
-        let c = frame_candidates(&dip_at_ten(0.0501), 2, 20, 1000);
+        let c = frame_candidates(&dip_at_ten(0.0501), &dip_at_ten(0.0501), 2, 20, 1000);
         assert_eq!(c.len(), 1);
         assert!(
             (c[0].probability - 0.723_676_678_6).abs() < 1e-9,
@@ -251,7 +263,7 @@ mod tests {
     #[test]
     fn dip_equal_to_a_threshold_is_not_found_by_that_threshold() {
         // 閾値は「未満」。 深さ 0.05 は k = 5 (0.01 × 5 = 0.05 ちょうど) では見つからず、k = 6 以上で見つかる
-        let c = frame_candidates(&dip_at_ten(0.05), 2, 20, 1000);
+        let c = frame_candidates(&dip_at_ten(0.05), &dip_at_ten(0.05), 2, 20, 1000);
         assert_eq!(c.len(), 1);
         assert!(
             (c[0].probability - 0.723_676_678_6).abs() < 1e-9,
@@ -264,7 +276,7 @@ mod tests {
     fn no_dip_gives_only_the_fallback_at_the_smallest_value() {
         // すべて 1.0 の d' はどの閾値 (最大 1.0) でも「未満」にならない。 確率は全重みの和 (1.0) の 0.01 倍で、
         // 同じ値のときは最小の τ (tau_min = 2。 sample_rate 1000 なら 500 Hz) に足される
-        let c = frame_candidates(&[1.0; 21], 2, 20, 1000);
+        let c = frame_candidates(&[1.0; 21], &[1.0; 21], 2, 20, 1000);
         assert_eq!(c.len(), 1);
         assert!((c[0].probability - 0.01).abs() < 1e-12);
         assert!((c[0].cents - 7_121.309_485_4).abs() < 1e-6);
@@ -281,7 +293,7 @@ mod tests {
         d_prime[13] = 0.9;
         d_prime[14] = 0.025;
         d_prime[15] = 0.9;
-        let c = frame_candidates(&d_prime, 2, 20, 1000);
+        let c = frame_candidates(&d_prime, &d_prime, 2, 20, 1000);
         assert_eq!(c.len(), 2);
         // τ の小さい順 = 音高の高い順
         assert!((c[0].cents - 5_219.354_484_5).abs() < 1e-6);
@@ -298,7 +310,7 @@ mod tests {
         d_prime[9] = 0.2;
         d_prime[10] = 0.02;
         d_prime[11] = 0.4;
-        let c = frame_candidates(&d_prime, 2, 20, 1000);
+        let c = frame_candidates(&d_prime, &d_prime, 2, 20, 1000);
         // 谷の途中 (τ = 8・9) の候補は残らず、τ = 10 の 1 つにまとまる。 補間の移動量は (0.2 − 0.4) / (2 (0.2 − 0.04 + 0.4)) で τ = 9.8214...
         assert_eq!(c.len(), 1);
         assert!(
@@ -321,7 +333,49 @@ mod tests {
         d_prime[9] = 0.2;
         d_prime[10] = 0.05;
         d_prime[11] = 0.5;
-        let c = frame_candidates(&d_prime, 2, 20, 1000);
+        let c = frame_candidates(&d_prime, &d_prime, 2, 20, 1000);
+        assert_eq!(c.len(), 1);
+        assert!(
+            (c[0].cents - 4_378.826_822_7).abs() < 1e-6,
+            "{}",
+            c[0].cents
+        );
+    }
+
+    #[test]
+    fn interpolation_uses_the_difference_function_when_it_has_a_local_minimum() {
+        // 累積平均で割った `d'` は谷の左右で非対称になり、補間が谷の位置をずらす。 補間は割る前の `d` の 3 点で行う。
+        // `d'` は τ = 10 を中心に対称 (0.5、0.05、0.5) で、`d` は (4、1、3) の谷。
+        // 移動量は (4 − 3) / (2 (4 − 2 + 3)) = 0.1 なので τ = 10.1 (1000 / 10.1 Hz)
+        let mut d_prime = vec![1.0; 21];
+        d_prime[9] = 0.5;
+        d_prime[10] = 0.05;
+        d_prime[11] = 0.5;
+        let mut difference = vec![5.0; 21];
+        difference[9] = 4.0;
+        difference[10] = 1.0;
+        difference[11] = 3.0;
+        let c = frame_candidates(&d_prime, &difference, 2, 20, 1000);
+        assert_eq!(c.len(), 1);
+        assert!(
+            (c[0].cents - 4_317.769_419_9).abs() < 1e-6,
+            "{}",
+            c[0].cents
+        );
+    }
+
+    #[test]
+    fn interpolation_falls_back_to_the_normalized_difference_when_d_has_no_local_minimum() {
+        // `d` が τ = 10 で極小でない (右下がり) ときは、`d'` の 3 点 (0.2、0.05、0.5) の補間 (τ = 9.75) にする
+        let mut d_prime = vec![1.0; 21];
+        d_prime[9] = 0.2;
+        d_prime[10] = 0.05;
+        d_prime[11] = 0.5;
+        let mut difference = vec![5.0; 21];
+        difference[9] = 3.0;
+        difference[10] = 2.0;
+        difference[11] = 1.0;
+        let c = frame_candidates(&d_prime, &difference, 2, 20, 1000);
         assert_eq!(c.len(), 1);
         assert!(
             (c[0].cents - 4_378.826_822_7).abs() < 1e-6,
@@ -335,7 +389,7 @@ mod tests {
         // a = b = c (放物線の分母が 0) のときは整数の τ のまま。 τ = tau_min = 2 の 500 Hz
         let mut d_prime = vec![0.05; 21];
         d_prime[0] = 1.0;
-        let c = frame_candidates(&d_prime, 2, 20, 1000);
+        let c = frame_candidates(&d_prime, &d_prime, 2, 20, 1000);
         assert_eq!(c.len(), 1);
         assert!(
             (c[0].cents - 7_121.309_485_4).abs() < 1e-6,
@@ -351,7 +405,7 @@ mod tests {
         let mut d_prime = vec![1.0; 21];
         d_prime[1] = 0.0;
         d_prime[2] = 0.04;
-        let c = frame_candidates(&d_prime, 2, 20, 1000);
+        let c = frame_candidates(&d_prime, &d_prime, 2, 20, 1000);
         assert!(!c.is_empty());
         assert!(
             (c[0].cents - 7_121.309_485_4).abs() < 1e-6,
@@ -366,7 +420,7 @@ mod tests {
         let mut d_prime = vec![1.0; 21];
         d_prime[19] = 0.5;
         d_prime[20] = 0.05;
-        let c = frame_candidates(&d_prime, 2, 20, 2000);
+        let c = frame_candidates(&d_prime, &d_prime, 2, 20, 2000);
         assert_eq!(c.len(), 1);
         assert!(
             (c[0].cents - 4_334.995_771_5).abs() < 1e-6,
@@ -382,7 +436,7 @@ mod tests {
         d_prime[3] = 0.5;
         d_prime[4] = 0.05;
         d_prime[5] = 0.5;
-        let c = frame_candidates(&d_prime, 4, 146, 8000);
+        let c = frame_candidates(&d_prime, &d_prime, 4, 146, 8000);
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].cents, 9300.0);
     }
@@ -394,7 +448,7 @@ mod tests {
         d_prime[24] = 0.2;
         d_prime[25] = 0.05;
         d_prime[26] = 0.5;
-        let c = frame_candidates(&d_prime, 25, 802, 44100);
+        let c = frame_candidates(&d_prime, &d_prime, 25, 802, 44100);
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].cents, 9300.0);
     }
@@ -405,7 +459,7 @@ mod tests {
         let mut d_prime = vec![1.0; 803];
         d_prime[801] = 0.5;
         d_prime[802] = 0.05;
-        let c = frame_candidates(&d_prime, 25, 802, 44100);
+        let c = frame_candidates(&d_prime, &d_prime, 25, 802, 44100);
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].cents, 3300.0);
     }
@@ -417,7 +471,7 @@ mod tests {
         d_prime[99] = 0.5;
         d_prime[100] = 0.05;
         d_prime[101] = 0.5;
-        let c = frame_candidates(&d_prime, 25, 802, 44100);
+        let c = frame_candidates(&d_prime, &d_prime, 25, 802, 44100);
         assert_eq!(c.len(), 1);
         assert!(
             (c[0].cents - 6_903.930_158_4).abs() < 1e-6,
@@ -433,7 +487,7 @@ mod tests {
         let mut d_prime = vec![1.0; 21];
         d_prime[6] = 0.995;
         d_prime[14] = 0.5;
-        let c = frame_candidates(&d_prime, 2, 20, 1000);
+        let c = frame_candidates(&d_prime, &d_prime, 2, 20, 1000);
         assert_eq!(c.len(), 1);
         assert!(
             (c[0].cents - 3_752.483_578_9).abs() < 1e-6,
@@ -447,6 +501,6 @@ mod tests {
     #[cfg(debug_assertions)]
     #[should_panic(expected = "tau_min")]
     fn zero_tau_min_is_rejected_in_debug_builds() {
-        let _ = frame_candidates(&[1.0; 21], 0, 20, 1000);
+        let _ = frame_candidates(&[1.0; 21], &[1.0; 21], 0, 20, 1000);
     }
 }

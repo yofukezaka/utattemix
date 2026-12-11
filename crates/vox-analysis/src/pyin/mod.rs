@@ -1,8 +1,12 @@
 //! pYIN (確率的 YIN) による F0 推定。
 
 mod candidates;
+mod viterbi;
 
+use crate::{AnalysisProgress, F0Estimator, F0Frame, F0Track};
+use rayon::prelude::*;
 use vox_dsp::YinDifference;
+use vox_model::{Cents, FrameCount};
 
 pub(crate) use candidates::{Candidate, cumulative_mean_normalized, frame_candidates};
 
@@ -16,8 +20,17 @@ const MIN_FREQUENCY: u32 = 55;
 const MAX_FREQUENCY: u32 = 1760;
 /// ホップは `sample_rate / HOPS_PER_SECOND` (約 5 ms)。
 const HOPS_PER_SECOND: u32 = 200;
+/// 解析のフレームを区切る数。 区切りの前ごとにキャンセルを確かめ、後ごとに進捗を報告する。
+const CHUNK_FRAMES: usize = 256;
+/// 進捗のうち、候補の計算が占める割合 (0.0〜0.9)。 残り (0.9〜1.0) はビタビが使う。
+const CANDIDATE_PROGRESS_SHARE: f64 = 0.9;
 /// フレームのエネルギー `Σ x²` がこの値以下なら無音として、候補を作らない。
 const SILENCE_ENERGY: f64 = 1e-12;
+
+/// フレームの間隔 (元音源のサンプル数。 `max(1, sample_rate / 200)`)。
+fn hop_of(sample_rate: u32) -> usize {
+    ((sample_rate / HOPS_PER_SECOND) as usize).max(1)
+}
 
 /// pYIN の 1 フレームぶんの解析器。 フレームの切り出し、無音の扱い、差分関数、F0 の候補までを行う。
 ///
@@ -53,7 +66,7 @@ impl PyinFrameAnalyzer {
         let yin = YinDifference::new(tau_max, tau_max);
         PyinFrameAnalyzer {
             sample_rate,
-            hop: ((sample_rate / HOPS_PER_SECOND) as usize).max(1),
+            hop: hop_of(sample_rate),
             tau_min,
             tau_max,
             frame: vec![0.0; yin.frame_len()],
@@ -61,11 +74,6 @@ impl PyinFrameAnalyzer {
             normalized: vec![0.0; tau_max + 1],
             yin,
         }
-    }
-
-    /// フレームの間隔 (元音源のサンプル数。 `max(1, sample_rate / 200)`)。
-    pub(crate) fn hop(&self) -> usize {
-        self.hop
     }
 
     /// i 番目 (`frame`) の解析のフレームの F0 の候補を、遅れの小さい順に返す。 無音なら空。
@@ -100,10 +108,111 @@ impl PyinFrameAnalyzer {
         cumulative_mean_normalized(&self.difference, &mut self.normalized);
         frame_candidates(
             &self.normalized,
+            &self.difference,
             self.tau_min,
             self.tau_max,
             self.sample_rate,
         )
+    }
+}
+
+/// pYIN による F0 推定器。
+///
+/// フレームごとの F0 の候補 (確率つき) を並列に計算し、HMM とビタビで有声・無声と音高の経路を決める。
+/// 並列の計算は呼び出し側の rayon のスレッドプールの中で動く (この型はスレッドプールを作らない)。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Pyin;
+
+impl Pyin {
+    /// 推定器を作る。
+    pub fn new() -> Pyin {
+        Pyin
+    }
+}
+
+impl F0Estimator for Pyin {
+    /// pYIN で F0 を推定する。
+    ///
+    /// フレームの間隔 (ホップ) は `max(1, sample_rate / 200)` (約 5 ms)。 フレームの数は PCM が空なら 0、
+    /// そうでなければ `ceil(pcm.len() / hop)`。 解析のフレームは 256 個ずつの区間に分け、区間の前ごとに
+    /// キャンセルを確かめ、区間の後ごとに進捗を報告する (候補の計算が 0.0〜0.9、ビタビが 0.9〜1.0)。
+    /// 1 つのフレームの計算は 1 つのスレッドの中で閉じ、結果は順番を保って集めるので、
+    /// スレッドの数によらずビット単位で同じ結果になる。
+    ///
+    /// # Panics
+    ///
+    /// `sample_rate` が 8000 Hz 未満、または 384000 Hz を超えるとき。
+    fn estimate(
+        &self,
+        pcm: &[f32],
+        sample_rate: u32,
+        progress: &dyn AnalysisProgress,
+    ) -> Option<F0Track> {
+        assert!(
+            (MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&sample_rate),
+            "sample_rate は 8000 Hz 以上 384000 Hz 以下にしてください"
+        );
+        let hop = hop_of(sample_rate);
+        let hop_frames = FrameCount(hop as u64);
+        progress.report(0.0);
+        if pcm.is_empty() {
+            progress.report(1.0);
+            return Some(F0Track::new(hop_frames, Vec::new()));
+        }
+
+        let frame_count = pcm.len().div_ceil(hop);
+        let mut candidates: Vec<Vec<Candidate>> = Vec::with_capacity(frame_count);
+        for start in (0..frame_count).step_by(CHUNK_FRAMES) {
+            if progress.is_cancelled() {
+                return None;
+            }
+            let end = (start + CHUNK_FRAMES).min(frame_count);
+            // 解析器 (FFT の作業領域) は、並列の計算の単位ごとに 1 つ。 フレームの候補はほかのフレームに依存しない
+            let chunk: Vec<Vec<Candidate>> = (start..end)
+                .into_par_iter()
+                .map_init(
+                    || PyinFrameAnalyzer::new(sample_rate),
+                    |analyzer, frame| analyzer.analyze(pcm, frame),
+                )
+                .collect();
+            candidates.extend(chunk);
+            progress.report(CANDIDATE_PROGRESS_SHARE * (end as f64 / frame_count as f64));
+        }
+
+        let path = viterbi::decode(&candidates, progress)?;
+        let frames = candidates
+            .iter()
+            .zip(&path)
+            .map(|(frame_candidates, bin)| output_frame(frame_candidates, *bin))
+            .collect();
+        progress.report(1.0);
+        Some(F0Track::new(hop_frames, frames))
+    }
+}
+
+/// 経路が有声のビン `bin` にいるフレームの出力。 F0 は、候補のうち音高がビンの中心に最も近いもの。
+/// 有声確率は候補の確率の和を 0.0〜1.0 に収めた値 (無声のフレームも持つ)。
+fn output_frame(candidates: &[Candidate], bin: Option<usize>) -> F0Frame {
+    let voiced_probability = candidates
+        .iter()
+        .map(|candidate| candidate.probability)
+        .sum::<f64>()
+        .clamp(0.0, 1.0);
+    let f0 = bin.and_then(|bin| {
+        let center = viterbi::bin_center(bin);
+        let mut nearest: Option<&Candidate> = None;
+        for candidate in candidates {
+            let closer = nearest
+                .is_none_or(|best| (candidate.cents - center).abs() < (best.cents - center).abs());
+            if closer {
+                nearest = Some(candidate);
+            }
+        }
+        nearest.map(|candidate| Cents(candidate.cents))
+    });
+    F0Frame {
+        f0,
+        voiced_probability,
     }
 }
 
@@ -114,7 +223,7 @@ mod tests {
     #[test]
     fn hop_is_five_milliseconds_rounded_down() {
         for (sample_rate, want) in [(8000, 40), (44100, 220), (48000, 240), (384000, 1920)] {
-            assert_eq!(PyinFrameAnalyzer::new(sample_rate).hop(), want);
+            assert_eq!(hop_of(sample_rate), want);
         }
     }
 

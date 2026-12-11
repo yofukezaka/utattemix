@@ -1,7 +1,7 @@
 //! F6: `F0Estimator` をトレイトとして受け取る口で、実装した推定器の値が返る。
 
 use std::cell::Cell;
-use vox_analysis::{AnalysisProgress, F0Estimator, F0Frame, F0Track};
+use vox_analysis::{AnalysisProgress, F0Estimator, F0Frame, F0Track, Pyin};
 use vox_model::{Cents, FrameCount};
 
 struct FixedEstimator;
@@ -90,4 +90,13 @@ fn zero_hop_panics() {
         .or_else(|| payload.downcast_ref::<String>().cloned())
         .expect("panic のメッセージは文字列");
     assert!(message.contains("hop"), "message = {message}");
+}
+
+#[test]
+fn run_accepts_pyin_through_the_trait() {
+    let pcm = vox_testkit::sine(44100, 440.0, 0.5, 44100);
+    let track = run(&Pyin::new(), &pcm).expect("Pyin は結果を返す");
+    assert_eq!(track.hop(), FrameCount(220));
+    // 44100 / 220 = 200.45 を切り上げて 201
+    assert_eq!(track.len(), 201);
 }

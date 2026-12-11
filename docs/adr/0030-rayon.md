@@ -13,9 +13,9 @@ rayon は、`Cargo.lock` が固定する版 (1.12.0。 内部の rayon-core は 
 
 ### Windows 対応状況と Rust との互換性
 
-- rayon 1.12.0 と rayon-core 1.13.0 (`Cargo.toml`: `rust-version` 1.80)。 プロジェクトの 1.100 より低い。 スレッドは `std::thread` で作り、Windows 固有のコードを持たないため、Windows (x64) で動く。 vox-analysis の `cargo test -p vox-analysis` を Windows 11 で実行して確かめる (Task 4 の `thread_count_does_not_change_result` が、スレッドの数 1 と複数のプールで結果が同じことを確かめる)。
+- rayon 1.12.0 と rayon-core 1.13.0 (`Cargo.toml`: `rust-version` 1.80)。 プロジェクトの 1.100 より低い。 スレッドは `std::thread` で作り、Windows 固有のコードを持たないため、Windows (x64) で動く。 vox-analysis の `cargo test -p vox-analysis` を Windows 11 Pro (10.0.26300) で実行し、すべて通ることを確かめた (`thread_count_does_not_change_result` が、スレッドの数 1 と 4 のプールで `F0Track` が `to_bits` で同じことを確かめる)。
 - feature は既定のままとする。 rayon-core の `web_spin_lock` (WebAssembly 用。 任意の依存 `wasm_sync` を有効にする) は使わない。
-- 使う API: `rayon::prelude::*` の `IntoParallelRefIterator::par_iter`、`ParallelIterator::map`、`ParallelIterator::collect::<Vec<_>>()` (indexed な `par_iter` から集めるため、元の順番を保つ)、`rayon::ThreadPoolBuilder`・`ThreadPool::install` (f032 と、スレッドの数を変えるテスト)。
+- 使う API: `rayon::prelude::*` の `IntoParallelIterator::into_par_iter` (フレームの番号の `Range`)、`ParallelIterator::map_init` (並列の計算の単位ごとに解析器を 1 つ作る)、`ParallelIterator::collect::<Vec<_>>()` (indexed な並列イテレーターから集めるため、元の順番を保つ)、`rayon::ThreadPoolBuilder`・`ThreadPool::install` (f032 と、スレッドの数を変えるテスト)。
 - 依存するクレートは、rayon-core 1.13.0 (`crossbeam-deque` 0.8.8、`crossbeam-utils` 0.8.23)、`either` 1.19.0、`crossbeam-epoch` 0.9.21 (`crossbeam-deque` の依存) である (`cargo tree -p vox-analysis -e normal`)。 `either` と `crossbeam-utils` は、すでに `Cargo.lock` にある。 本 ADR の変更で `Cargo.lock` に加わるのは、`rayon`、`rayon-core`、`crossbeam-deque`、`crossbeam-epoch` と、`vox-analysis` のパッケージの項目である (`git diff Cargo.lock` で確かめた)。
 
 ### メンテナンス状況
