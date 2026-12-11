@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license = "MIT"
 publish = false
-description = "Audio analysis (F0 estimation). Depends only on vox-dsp, vox-model and rayon."
+description = "Audio analysis (F0 estimation and note segmentation). Depends only on vox-dsp, vox-model and rayon."
 
 [dependencies]
 rayon = "1.12.0"

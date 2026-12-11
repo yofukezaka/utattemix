@@ -197,6 +197,137 @@ pub fn silence(frames: usize) -> Vec<f32> {
     vec![0.0; frames]
 }
 
+/// 音高 (セント) の周波数 (Hz)。 `cents_of` の逆。
+fn frequency_of(cents: f64) -> f64 {
+    440.0 * 2f64.powf((cents - 6900.0) / 1200.0)
+}
+
+/// サンプルごとの音高 (セント) と振幅で決まる、倍音を持つ音。
+///
+/// サンプル i の基本周波数は `pitch_cents(i)` の周波数で、位相は基本周波数をサンプルごとに足し合わせる
+/// (`vibrato` と同じ前進の足し方。 サンプル 0 の位相は 0)。 k 倍音は振幅 `amplitude(i) / k` で、
+/// 位相は基本周波数の位相の k 倍。 周波数 `k × 基本周波数` がナイキスト周波数 (`sample_rate / 2`) 以上になる
+/// 倍音は、そのサンプルに入れない。 f64 で足し合わせて、最後に `as f32` にする。
+pub fn voice(
+    sample_rate: u32,
+    frames: usize,
+    harmonics: usize,
+    pitch_cents: impl Fn(usize) -> f64,
+    amplitude: impl Fn(usize) -> f64,
+) -> Vec<f32> {
+    let mut phase = 0.0_f64;
+    (0..frames)
+        .map(|i| {
+            let frequency = frequency_of(pitch_cents(i));
+            let sample = harmonic_sample(sample_rate, frequency, harmonics, amplitude(i), phase);
+            phase += 2.0 * PI * frequency / f64::from(sample_rate);
+            sample as f32
+        })
+        .collect()
+}
+
+/// 基本周波数の位相が `phase` のときの、倍音の和 (k 倍音は振幅 `amplitude / k`、ナイキスト以上は入れない)。
+fn harmonic_sample(
+    sample_rate: u32,
+    frequency: f64,
+    harmonics: usize,
+    amplitude: f64,
+    phase: f64,
+) -> f64 {
+    let nyquist = f64::from(sample_rate) / 2.0;
+    let mut sum = 0.0_f64;
+    for k in 1..=harmonics {
+        if k as f64 * frequency >= nyquist {
+            break;
+        }
+        sum += amplitude / k as f64 * (k as f64 * phase).sin();
+    }
+    sum
+}
+
+/// `note_sequence` に並べる音符 1 つ。 時刻は秒。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SynthNote {
+    /// 始まり (秒)。
+    pub start: f64,
+    /// 終わり (秒)。 始まりより大きい。
+    pub end: f64,
+    /// 音高 (セント)。
+    pub cents: f64,
+}
+
+/// `note_sequence` の振幅 (1 倍音の振幅)。
+const NOTE_AMPLITUDE: f64 = 0.3;
+/// `note_sequence` の倍音の数。
+const NOTE_HARMONICS: usize = 8;
+/// `note_sequence` の上げ下げの長さ (秒)。
+const NOTE_RAMP_SECONDS: f64 = 0.005;
+
+/// 音符の列を、8 倍音の音 (1 倍音の振幅 0.3) で並べた信号。 音符の外は 0。
+///
+/// 長さは `round(total_seconds × sample_rate)` サンプル。 音符 `n` のサンプル範囲は
+/// `[round(start × sample_rate), round(end × sample_rate))` で、音符の始まりの位相は 0。
+/// 始まりに `round(0.005 × sample_rate)` サンプルかけて、終わりの手前の同じ長さで、余弦の形
+/// (`0.5 × (1 − cos(π × j / 長さ))`) で振幅を上げ下げする。 上げは始まりのサンプルが `j = 0`、
+/// 下げは音符の最後のサンプルが `j = 1` (終わりのサンプル番号から数えて何番目か) になる。
+/// 音符が上げ下げの長さの 2 倍より短いときは、上げと下げの積になる。
+///
+/// 前の音符の `end` が次の音符の `start` と等しい (接する) ときは、その境界に上げ下げを入れず、
+/// 位相も前の音符から続けて、音高だけを変える。
+///
+/// # Panics
+///
+/// 音符が `start < end` でない、始まりの順に並んでいない、重なっている、`[0, total_seconds]` の外にあるとき。
+pub fn note_sequence(sample_rate: u32, total_seconds: f64, notes: &[SynthNote]) -> Vec<f32> {
+    let rate = f64::from(sample_rate);
+    let total = (total_seconds * rate).round() as usize;
+    let ramp = (NOTE_RAMP_SECONDS * rate).round() as usize;
+    let mut out = vec![0.0_f32; total];
+    let mut phase = 0.0_f64;
+    for (index, note) in notes.iter().enumerate() {
+        assert!(
+            0.0 <= note.start && note.start < note.end && note.end <= total_seconds,
+            "音符は 0 <= start < end <= total_seconds にしてください: {note:?}"
+        );
+        if index > 0 {
+            assert!(
+                notes[index - 1].end <= note.start,
+                "音符は始まりの順で重ならないようにしてください: {:?} の後に {note:?}",
+                notes[index - 1]
+            );
+        }
+        let touches_previous = index > 0 && notes[index - 1].end == note.start;
+        let touches_next = index + 1 < notes.len() && notes[index + 1].start == note.end;
+        if !touches_previous {
+            phase = 0.0;
+        }
+        let start = (note.start * rate).round() as usize;
+        let end = ((note.end * rate).round() as usize).min(total);
+        let frequency = frequency_of(note.cents);
+        let step = 2.0 * PI * frequency / rate;
+        for (up, slot) in out[start..end].iter_mut().enumerate() {
+            let down = end - start - up;
+            let mut envelope = 1.0;
+            if !touches_previous && up < ramp {
+                envelope *= 0.5 * (1.0 - (PI * up as f64 / ramp as f64).cos());
+            }
+            if !touches_next && down <= ramp {
+                envelope *= 0.5 * (1.0 - (PI * down as f64 / ramp as f64).cos());
+            }
+            let sample = harmonic_sample(
+                sample_rate,
+                frequency,
+                NOTE_HARMONICS,
+                NOTE_AMPLITUDE * envelope,
+                phase,
+            );
+            *slot = sample as f32;
+            phase += step;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -395,5 +526,207 @@ mod tests {
         let zero = noise(1, 0.0, 8);
         assert_eq!(zero.len(), 8);
         assert!(zero.iter().all(|v| *v == 0.0));
+    }
+
+    #[test]
+    fn voice_with_constant_pitch_matches_harmonic() {
+        let v = voice(48000, 4800, 8, |_| 6900.0, |_| 0.3);
+        let h = harmonic(48000, 440.0, 8, 0.3, 4800);
+        assert_eq!(v.len(), 4800);
+        for i in 0..4800 {
+            assert!((v[i] - h[i]).abs() <= 1e-6, "[{i}]: {} != {}", v[i], h[i]);
+        }
+        // 非自明な値を持つ (全 0 では通らない)。
+        assert!(v.iter().any(|x| x.abs() > 0.3));
+    }
+
+    #[test]
+    fn voice_follows_the_pitch_and_amplitude_per_sample() {
+        // 振幅 0 のサンプルは 0、半分のサンプルは半分の大きさ。
+        let full = voice(48000, 480, 4, |_| 7200.0, |_| 0.4);
+        let shaped = voice(
+            48000,
+            480,
+            4,
+            |_| 7200.0,
+            |i| if i < 240 { 0.0 } else { 0.2 },
+        );
+        assert_eq!(shaped.len(), 480);
+        assert!(shaped[..240].iter().all(|x| *x == 0.0));
+        for i in 240..480 {
+            assert!(
+                (shaped[i] - full[i] / 2.0).abs() <= 1e-6,
+                "[{i}]: {} != {}",
+                shaped[i],
+                full[i] / 2.0
+            );
+        }
+        // 音高が 1200 セント上がると基本周波数が 2 倍になり、1 周期の長さが半分になる。
+        let octave = voice(48000, 480, 1, |_| 8400.0, |_| 1.0);
+        let base = voice(48000, 480, 1, |_| 7200.0, |_| 1.0);
+        assert_eq!(octave.len(), 480);
+        for i in 0..240 {
+            assert!(
+                (octave[i] - base[2 * i]).abs() <= 1e-5,
+                "[{i}]: {} != {}",
+                octave[i],
+                base[2 * i]
+            );
+        }
+    }
+
+    #[test]
+    fn voice_skips_harmonics_at_or_above_nyquist() {
+        // 8000 Hz のナイキスト周波数は 4000 Hz。 1000 Hz の 4 倍音 (4000 Hz) 以上は入れない。
+        let cents = 6900.0 + 1200.0 * (1000.0_f64 / 440.0).log2();
+        let v = voice(8000, 8, 5, |_| cents, |_| 1.0);
+        let h = harmonic(8000, 1000.0, 5, 1.0, 8);
+        assert_eq!(v.len(), 8);
+        for i in 0..8 {
+            assert!((v[i] - h[i]).abs() <= 1e-5, "[{i}]: {} != {}", v[i], h[i]);
+        }
+    }
+
+    fn assert_close_slice(actual: &[f32], expected: &[f32], tolerance: f32, what: &str) {
+        assert_eq!(actual.len(), expected.len(), "{what}: length");
+        for (i, (a, e)) in actual.iter().zip(expected).enumerate() {
+            assert!((a - e).abs() <= tolerance, "{what}[{i}]: {a} != {e}");
+        }
+    }
+
+    fn ramp(index: usize) -> f64 {
+        0.5 * (1.0 - (PI * index as f64 / 240.0).cos())
+    }
+
+    #[test]
+    fn note_sequence_is_silent_outside_notes_and_ramps_in_5_ms() {
+        let notes = [SynthNote {
+            start: 0.10,
+            end: 0.50,
+            cents: 6900.0,
+        }];
+        let s = note_sequence(48000, 0.60, &notes);
+        assert_eq!(s.len(), 28800);
+        // 0.0-0.10 s と 0.50 s 以降は 0。
+        assert!(s[..4800].iter().all(|x| *x == 0.0));
+        assert!(s[24000..].iter().all(|x| *x == 0.0));
+        // 0.10 s (サンプル 4800) から 240 サンプルで余弦の形に上がり、その後は一定の振幅。
+        let steady = harmonic(48000, 440.0, 8, 0.3, 19200);
+        for j in 0..960 {
+            let envelope = if j < 240 { ramp(j) } else { 1.0 };
+            let expected = steady[j] * envelope as f32;
+            assert!(
+                (s[4800 + j] - expected).abs() <= 1e-6,
+                "up [{j}]: {} != {expected}",
+                s[4800 + j]
+            );
+        }
+        // 終わりの 240 サンプルで下がる。 サンプル 24000 - k (k = 1..=240) の大きさは余弦の形。
+        for k in 1..=240_usize {
+            let index = 24000 - k;
+            let expected = steady[index - 4800] * ramp(k) as f32;
+            assert!(
+                (s[index] - expected).abs() <= 1e-6,
+                "down [{k}]: {} != {expected}",
+                s[index]
+            );
+        }
+        // 上がり始めは小さく、上がり終わりは大きい (一定の値のスタブでは通らない)。
+        let early = s[4800..4848].iter().fold(0.0_f32, |m, x| m.max(x.abs()));
+        let late = s[5000..5040].iter().fold(0.0_f32, |m, x| m.max(x.abs()));
+        assert!(early < 0.05, "early = {early}");
+        assert!(late > 0.3, "late = {late}");
+    }
+
+    #[test]
+    fn touching_notes_have_no_ramp_between_them() {
+        // 同じ音高で接する 2 つの音符は、1 つの長い音符と同じ (上げ下げも位相の飛びもない)。
+        let touching = note_sequence(
+            48000,
+            0.60,
+            &[
+                SynthNote {
+                    start: 0.10,
+                    end: 0.30,
+                    cents: 6900.0,
+                },
+                SynthNote {
+                    start: 0.30,
+                    end: 0.50,
+                    cents: 6900.0,
+                },
+            ],
+        );
+        let single = note_sequence(
+            48000,
+            0.60,
+            &[SynthNote {
+                start: 0.10,
+                end: 0.50,
+                cents: 6900.0,
+            }],
+        );
+        assert_close_slice(&touching, &single, 1e-6, "touching");
+        // 音高が違っても、境界 (サンプル 14400) のまわりで音量が落ちない。
+        let legato = note_sequence(
+            48000,
+            0.60,
+            &[
+                SynthNote {
+                    start: 0.10,
+                    end: 0.30,
+                    cents: 6900.0,
+                },
+                SynthNote {
+                    start: 0.30,
+                    end: 0.50,
+                    cents: 7200.0,
+                },
+            ],
+        );
+        assert_eq!(legato.len(), 28800);
+        let rms = |window: &[f32]| {
+            (window.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>() / window.len() as f64).sqrt()
+        };
+        let boundary = rms(&legato[14352..14448]);
+        let steady = rms(&legato[9600..9696]);
+        assert!(boundary > 0.9 * steady, "{boundary} vs {steady}");
+        // 隙間のある 2 つの音符 (0.30 s で終わり 0.31 s で始まる) は、境界で音量が落ちて上がり直す。
+        let gap = note_sequence(
+            48000,
+            0.60,
+            &[
+                SynthNote {
+                    start: 0.10,
+                    end: 0.30,
+                    cents: 6900.0,
+                },
+                SynthNote {
+                    start: 0.31,
+                    end: 0.50,
+                    cents: 6900.0,
+                },
+            ],
+        );
+        assert_eq!(gap.len(), 28800);
+        assert!(gap[14400..14880].iter().all(|x| *x == 0.0));
+    }
+
+    #[test]
+    #[should_panic(expected = "重ならない")]
+    fn note_sequence_rejects_overlapping_notes() {
+        let notes = [
+            SynthNote {
+                start: 0.1,
+                end: 0.3,
+                cents: 6900.0,
+            },
+            SynthNote {
+                start: 0.2,
+                end: 0.4,
+                cents: 6900.0,
+            },
+        ];
+        let _ = note_sequence(48000, 0.5, &notes);
     }
 }
