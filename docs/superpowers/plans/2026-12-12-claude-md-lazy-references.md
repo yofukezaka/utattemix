@@ -111,7 +111,7 @@ Expected: V1〜V9 がすべて `True`。
 ```powershell
 git diff --stat origin/main...HEAD -- CLAUDE.md
 ```
-Expected: `CLAUDE.md | 13 +++++++------` 前後 (11 行の置き換えと 2 行の追加。 全行が変わる数字なら改行コードが変わっている)。
+Expected: `1 file changed, 13 insertions(+), 11 deletions(-)` (11 行の置き換えと 2 行の追加。 全行が変わる数字なら改行コードが変わっている)。
 
 - [ ] **Step 4: コミット**
 
