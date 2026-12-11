@@ -10,13 +10,19 @@ const BETA_ALPHA: i32 = 2;
 const BETA_BETA: i32 = 18;
 /// どの閾値でも谷が見つからなかった分の重みに掛け、`d'` が最小の τ に足す係数。
 const FALLBACK_SCALE: f64 = 0.01;
+/// 候補の音高の下限 (セント。 55 Hz)。
+const MIN_CENTS: f64 = 3300.0;
+/// 候補の音高の上限 (セント。 1760 Hz)。
+const MAX_CENTS: f64 = 9300.0;
 
 /// F0 の候補 1 つ。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Candidate {
-    /// 音高 (セント。 `6900 + 1200 × log2(f / 440)`)。
+    /// 音高 (セント。 `6900 + 1200 × log2(f / 440)`)。 常に 3300 セント (55 Hz) 以上 9300 セント (1760 Hz) 以下で、有限。
+    /// 遅れの範囲が外へ丸められる分と、放物線補間で動く分は、この範囲に収める。
     pub cents: f64,
-    /// この候補が F0 である確率 (そのフレームの候補の確率の和は 1.0 以下)。
+    /// この候補が F0 である確率 (0.0 より大きい)。 そのフレームの候補の確率の和は、丸めの誤差の範囲で 1.0 以下。
+    /// 使う側で 0.0〜1.0 に収める。
     pub probability: f64,
 }
 
@@ -97,12 +103,19 @@ fn refine_lag(d_prime: &[f64], lag: usize) -> f64 {
 /// その閾値の重みを足す。 どの閾値でも見つからない分の重みの和の 0.01 倍は、`d'` が最小の τ (同じ値なら小さい τ) に足す。
 /// 同じ τ の候補は確率を合わせる。 候補の τ は放物線補間で小数にする。
 /// 範囲が空 (`tau_min > tau_max`、または `d_prime` が `tau_min` に届かない) なら空を返す。
+/// 重みが 0 の閾値 (1.0) だけで見つかった谷は、確率 0 の候補を作らない。
+/// 候補の音高は 3300 セント (55 Hz) 以上 9300 セント (1760 Hz) 以下に収める。
+///
+/// # Panics
+///
+/// `tau_min` が 0 のとき (debug ビルドのみ。 周波数が無限大になる)。 `tau_min` は 1 以上でなければならない。
 pub(crate) fn frame_candidates(
     d_prime: &[f64],
     tau_min: usize,
     tau_max: usize,
     sample_rate: u32,
 ) -> Vec<Candidate> {
+    debug_assert!(tau_min >= 1, "tau_min must be at least 1");
     let upper = tau_max.min(d_prime.len().saturating_sub(1));
     if d_prime.is_empty() || tau_min > upper {
         return Vec::new();
@@ -131,9 +144,15 @@ pub(crate) fn frame_candidates(
 
     // 同じ τ の候補は確率を合わせる (整数の τ で合わせてから補間する)
     let mut merged: Vec<(usize, f64)> = Vec::new();
-    let mut add = |lag: usize, probability: f64| match merged.iter_mut().find(|(l, _)| *l == lag) {
-        Some((_, total)) => *total += probability,
-        None => merged.push((lag, probability)),
+    // 重みが 0 の閾値 (1.0) だけで見つかった谷は、確率 0 の候補を作らない
+    let mut add = |lag: usize, probability: f64| {
+        if probability <= 0.0 {
+            return;
+        }
+        match merged.iter_mut().find(|(l, _)| *l == lag) {
+            Some((_, total)) => *total += probability,
+            None => merged.push((lag, probability)),
+        }
     };
     let mut previous: Option<(usize, usize)> = None;
     for k in lowest_found..=THRESHOLD_COUNT {
@@ -156,7 +175,7 @@ pub(crate) fn frame_candidates(
         .map(|(lag, probability)| {
             let frequency = f64::from(sample_rate) / refine_lag(d_prime, lag);
             Candidate {
-                cents: 6900.0 + 1200.0 * (frequency / 440.0).log2(),
+                cents: (6900.0 + 1200.0 * (frequency / 440.0).log2()).clamp(MIN_CENTS, MAX_CENTS),
                 probability,
             }
         })
@@ -343,16 +362,91 @@ mod tests {
 
     #[test]
     fn dip_at_the_last_lag_does_not_read_past_the_end() {
-        // τ = tau_max = 20 (配列の最後) の谷は、右隣がないので整数の τ のまま (1000 / 20 = 50 Hz)
+        // τ = tau_max = 20 (配列の最後) の谷は、右隣がないので整数の τ のまま (sample_rate 2000 なら 2000 / 20 = 100 Hz)
         let mut d_prime = vec![1.0; 21];
         d_prime[19] = 0.5;
         d_prime[20] = 0.05;
-        let c = frame_candidates(&d_prime, 2, 20, 1000);
+        let c = frame_candidates(&d_prime, 2, 20, 2000);
         assert_eq!(c.len(), 1);
         assert!(
-            (c[0].cents - 3_134.995_771_5).abs() < 1e-6,
+            (c[0].cents - 4_334.995_771_5).abs() < 1e-6,
             "{}",
             c[0].cents
         );
+    }
+
+    #[test]
+    fn cents_above_the_upper_limit_are_clamped_to_1760_hz() {
+        // 8000 Hz では tau_min = 4 (2000 Hz = 約 9521 セント)。 1760 Hz = 9300 セントに収める
+        let mut d_prime = vec![1.0; 147];
+        d_prime[3] = 0.5;
+        d_prime[4] = 0.05;
+        d_prime[5] = 0.5;
+        let c = frame_candidates(&d_prime, 4, 146, 8000);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].cents, 9300.0);
+    }
+
+    #[test]
+    fn interpolation_past_the_upper_limit_is_clamped_to_1760_hz() {
+        // 44100 Hz では tau_min = 25 (1764 Hz)。 τ = 25 の谷を補間で小さい側へ (τ = 24.75、約 1782 Hz) 動かしても 9300 セント
+        let mut d_prime = vec![1.0; 803];
+        d_prime[24] = 0.2;
+        d_prime[25] = 0.05;
+        d_prime[26] = 0.5;
+        let c = frame_candidates(&d_prime, 25, 802, 44100);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].cents, 9300.0);
+    }
+
+    #[test]
+    fn cents_below_the_lower_limit_are_clamped_to_55_hz() {
+        // 44100 Hz では tau_max = 802 (約 54.99 Hz = 約 3299.6 セント)。 55 Hz = 3300 セントに収める
+        let mut d_prime = vec![1.0; 803];
+        d_prime[801] = 0.5;
+        d_prime[802] = 0.05;
+        let c = frame_candidates(&d_prime, 25, 802, 44100);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].cents, 3300.0);
+    }
+
+    #[test]
+    fn cents_inside_the_range_are_not_changed_by_the_clamp() {
+        // 44100 Hz の τ = 100 は 441 Hz = 約 6903.93 セント
+        let mut d_prime = vec![1.0; 803];
+        d_prime[99] = 0.5;
+        d_prime[100] = 0.05;
+        d_prime[101] = 0.5;
+        let c = frame_candidates(&d_prime, 25, 802, 44100);
+        assert_eq!(c.len(), 1);
+        assert!(
+            (c[0].cents - 6_903.930_158_4).abs() < 1e-6,
+            "{}",
+            c[0].cents
+        );
+    }
+
+    #[test]
+    fn dip_found_only_by_the_zero_weight_threshold_gives_no_candidate() {
+        // 閾値 1.0 (k = 100) の重みは 0。 τ = 6 の深さ 0.995 は k = 100 でしか見つからないので、確率 0.0 の候補を作らない。
+        // τ = 14 の深さ 0.5 は k = 51 以上で見つかる
+        let mut d_prime = vec![1.0; 21];
+        d_prime[6] = 0.995;
+        d_prime[14] = 0.5;
+        let c = frame_candidates(&d_prime, 2, 20, 1000);
+        assert_eq!(c.len(), 1);
+        assert!(
+            (c[0].cents - 3_752.483_578_9).abs() < 1e-6,
+            "{}",
+            c[0].cents
+        );
+        assert!(c[0].probability > 0.0);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "tau_min")]
+    fn zero_tau_min_is_rejected_in_debug_builds() {
+        let _ = frame_candidates(&[1.0; 21], 0, 20, 1000);
     }
 }
