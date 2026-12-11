@@ -41,12 +41,12 @@
 - テストのプロセスごとに、購読者のない `Dispatch` を 1 つ作り、プロセスの終わりまで捨てずに持つ (static に置く)。 これを「生かし続ける Dispatch」と呼ぶ。 テストごとに作って捨てる形にはしない。 捨てた `Dispatch` は、次に `Dispatch` を作るときに数から除かれるためである
 - 作り方は `tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new())` とする。 `Dispatch::none()` は `register_dispatch` を呼ばず、生きている `Dispatch` の数に入らないため使わない (tracing-core 0.1.36 の `src\dispatcher.rs` の `Dispatch::none` と `Dispatch::new`)
 - 生かし続ける Dispatch がある間は、テストの購読者の `Dispatch` を作ると、生きている `Dispatch` が 2 つ以上になり、以後の callsite の登録は `Rebuilder::Read` を通る。 生かし続ける Dispatch の interest は never なので、`Interest::and` で合わせた結果は、テストの購読者の interest が never でない callsite で never にならない。 購読者のないスレッドが先に通っても never にキャッシュされない
-- 生かし続ける Dispatch を作る時点か、テストの購読者の `Dispatch` を作る時点で、全 callsite の interest が作り直される。 そのため、生かし続ける Dispatch を作る前に never にキャッシュされた callsite も戻る。 テストの `Dispatch` は `Logging` を始めたとき (`logging::start` の `Dispatch::new`。 `Logging::dispatch` はその clone を返す) に作られ、`set_default` より前にある。 生かし続ける Dispatch とテストの `Dispatch` のどちらを先に作っても結果は同じであり、守る順序は「ログを読むテストのスレッドが、読む行を書く前に、生かし続ける Dispatch がある」ことだけである
+- 生かし続ける Dispatch を作る時点か、テストの購読者の `Dispatch` を作る時点で、全 callsite の interest が作り直される。 そのため、生かし続ける Dispatch を作る前に never にキャッシュされた callsite も戻る。 テストの `Dispatch` は `Logging` を始めたとき (`logging::start` の `Dispatch::new`。 `Logging::dispatch` はその clone を返す) に作られ、`set_default` より前にある。 生かし続ける Dispatch とテストの `Dispatch` のどちらを先に作っても結果は同じであり、守る順序は「読む行が (`logging::inherit` で包んだワーカーのスレッドで書かれるものを含め) 書かれる前に、生かし続ける Dispatch がある」ことだけである
 - 生かし続ける Dispatch は購読者を持たないため、どのスレッドの既定にもしない。 出来事の書き先は変わらない
 
 ### 対象 (合意要件 3)
 
-- テストのコードでスレッドだけの購読者を設定するすべての箇所で、読む行を書く前に、生かし続ける Dispatch があるようにする。 箇所の一覧は f026 の `### 対象の箇所` で定める
+- テストのコードでスレッドだけの購読者を設定するすべての箇所で、読む行が (`logging::inherit` で包んだワーカーのスレッドで書かれるものを含め) 書かれる前に、生かし続ける Dispatch があるようにする。 箇所の一覧は f026 の `### 対象の箇所` で定める
 - `Capture` を使うテスト (`logging_events_tests.rs` など) は、`Capture` を通して対象に入る
 
 ### 補助の置き場所 (合意要件 4)
