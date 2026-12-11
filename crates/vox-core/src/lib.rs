@@ -12,6 +12,9 @@ mod history;
 #[cfg(test)]
 mod history_tests;
 mod job;
+#[cfg(test)]
+mod job_tests;
+mod load_job;
 pub mod logging;
 #[cfg(test)]
 mod logging_events_tests;

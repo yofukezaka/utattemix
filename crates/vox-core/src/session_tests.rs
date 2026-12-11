@@ -10,12 +10,13 @@ use std::time::Duration;
 use vox_io::Stage;
 
 use crate::test_support::{
-    CountingDecoder, FakeFs, L1_SAMPLES, L14_BYTES, StopHandle, TempDir, WAIT_LIMIT, blake3_hex,
-    config, l1_wav, load_and_wait, stepping_hook, stopping_hook, wait_events, wait_idle,
+    Capture, CountingDecoder, FakeFs, Gate, L1_SAMPLES, L14_BYTES, StopHandle, TempDir, WAIT_LIMIT,
+    blake3_hex, config, l1_wav, load_and_wait, long_wav, panicking_hook, pcm_file, place_pcm,
+    stepping_hook, stopping_hook, wait_events, wait_idle,
 };
 use crate::{
-    Command, FrameCount, JobId, JobKind, JobStatus, LoadError, Session, SessionEvent, SourceHash,
-    TrackId, TrackRole,
+    Command, FrameCount, JobId, JobKind, JobStatus, LoadError, ObserverHook, Session, SessionEvent,
+    SourceHash, TrackId, TrackRole,
 };
 use vox_testkit::wav_pcm16;
 
@@ -88,27 +89,11 @@ fn stop_handles(handles: &Mutex<Vec<Arc<StopHandle>>>, expected: usize) -> Vec<A
     handles
 }
 
-/// `pcm\<ハッシュ>.pcm` の位置。
-fn pcm_file(tmp: &TempDir, hash_hex: &str) -> std::path::PathBuf {
-    tmp.pcm_dir().join(format!("{hash_hex}.pcm"))
-}
-
-/// テストが事前に `.pcm` を置く (`pcm` フォルダを作る)。
-fn place_pcm(tmp: &TempDir, hash_hex: &str, bytes: &[u8]) {
-    std::fs::create_dir_all(tmp.pcm_dir()).unwrap();
-    std::fs::write(pcm_file(tmp, hash_hex), bytes).unwrap();
-}
-
 /// L14 の先頭 8 バイトを `VOXPCM02` にしたバイト列 (L23 (a) の壊れた内容)。
 fn l23_a_bytes() -> Vec<u8> {
     let mut bytes = L14_BYTES.to_vec();
     bytes[..8].copy_from_slice(b"VOXPCM02");
     bytes
-}
-
-/// ピークの作成の途中 (処理済みの割合 0.5) で止められる WAV: 131072 フレーム (段 8 のブロック 512 個)。
-fn long_wav() -> Vec<u8> {
-    wav_pcm16(1, 44100, &vec![0i16; 131072])
 }
 
 // ---- L12、L13、L33 ----
@@ -1047,4 +1032,125 @@ fn cancel_all_and_wait_stops_every_job_and_removes_the_tmp_files() {
     assert!(session.poll().is_empty());
     assert_eq!(track_count(&session), 0);
     assert_eq!(session.registry().len(), 0);
+}
+
+// ---- 読み込みのジョブの panic と、セッションを捨てるときの挙動: 今の挙動の特性のテスト (f016 の J4) ----
+
+#[test]
+fn j4_a_panicking_load_reports_decode_failed_with_the_file_name() {
+    let tmp = TempDir::new("j4-load");
+    let path = tmp.write("song.wav", &l1_wav());
+    let (hook, armed) = panicking_hook(false);
+    let mut cfg = config(tmp.cache_dir());
+    cfg.observer_hook = Some(hook);
+    let mut session = Session::new(cfg);
+    armed.store(true, Ordering::SeqCst);
+
+    let (_, events) = load_and_wait(&mut session, TrackRole::CoverVocal, &path);
+
+    assert_eq!(
+        events,
+        [SessionEvent::LoadFailed(LoadError::DecodeFailed {
+            file_name: "song.wav".to_string()
+        })]
+    );
+    assert_eq!(track_count(&session), 0);
+    assert_eq!(session.registry().len(), 0);
+    assert!(session.jobs().is_empty());
+}
+
+/// 進捗の通知を数え、デコードの割合 0.5 の最初の通知で、テストが再開させるまで止まる受け手。
+/// ワーカーのスレッドが終わって受け手を捨てたとき、`done` に知らせる。
+struct CountingStopper {
+    calls: Arc<AtomicUsize>,
+    fired: AtomicBool,
+    arrived: crossbeam_channel::Sender<()>,
+    gate: Arc<Gate>,
+    done: crossbeam_channel::Sender<()>,
+}
+
+impl vox_io::LoadObserver for CountingStopper {
+    fn progress(&self, stage: Stage, fraction: f64) -> vox_io::Flow {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if stage == Stage::Decode && fraction >= 0.5 && !self.fired.swap(true, Ordering::SeqCst) {
+            let _ = self.arrived.send(());
+            self.gate.wait_open();
+        }
+        vox_io::Flow::Continue
+    }
+}
+
+impl Drop for CountingStopper {
+    fn drop(&mut self) {
+        let _ = self.done.send(());
+    }
+}
+
+#[test]
+fn dropping_the_session_requests_cancel_and_does_not_wait() {
+    let tmp = TempDir::new("drop-session");
+    let path = tmp.write("sine.wav", &l1_wav());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let gate = Gate::new();
+    let (arrived_tx, arrived_rx) = crossbeam_channel::bounded(1);
+    let (done_tx, done_rx) = crossbeam_channel::bounded(1);
+    let hook: ObserverHook = {
+        let calls = Arc::clone(&calls);
+        let gate = Arc::clone(&gate);
+        Arc::new(move |_id: JobId| {
+            Arc::new(CountingStopper {
+                calls: Arc::clone(&calls),
+                fired: AtomicBool::new(false),
+                arrived: arrived_tx.clone(),
+                gate: Arc::clone(&gate),
+                done: done_tx.clone(),
+            }) as Arc<dyn vox_io::LoadObserver>
+        })
+    };
+    let mut cfg = config(tmp.cache_dir());
+    cfg.decoder = CountingDecoder::halfway();
+    cfg.observer_hook = Some(hook);
+    let mut session = Session::new(cfg);
+    session.start_load(TrackRole::CoverVocal, path);
+    let arrived = arrived_rx.recv_timeout(WAIT_LIMIT);
+    assert!(arrived.is_ok(), "ジョブが止まる位置に届く: {arrived:?}");
+    let calls_at_stop = calls.load(Ordering::SeqCst);
+
+    // ジョブは止まったまま。 捨てる操作は、ジョブが終わるのを待たずに戻る
+    drop(session);
+    assert!(
+        done_rx.try_recv().is_err(),
+        "ジョブが終わるのを待って戻った"
+    );
+
+    // 再開させると、通知の後でキャンセルが見つかり、これ以上通知を受けずに終わる
+    gate.open();
+    let done = done_rx.recv_timeout(WAIT_LIMIT);
+    assert!(done.is_ok(), "ジョブが終わる: {done:?}");
+    assert_eq!(calls.load(Ordering::SeqCst), calls_at_stop);
+}
+
+#[test]
+fn j4_a_spawn_failure_of_load_reports_decode_failed_with_the_file_name() {
+    let capture = Capture::start();
+    let tmp = TempDir::new("j4-load-spawn");
+    let path = tmp.write("song.wav", &l1_wav());
+    let mut session = Session::new(config(tmp.cache_dir()));
+    session.job_host().fail_next_spawn();
+
+    let (_, events) = load_and_wait(&mut session, TrackRole::CoverVocal, &path);
+
+    assert_eq!(
+        events,
+        [SessionEvent::LoadFailed(LoadError::DecodeFailed {
+            file_name: "song.wav".to_string()
+        })]
+    );
+    assert_eq!(track_count(&session), 0);
+    assert_eq!(session.registry().len(), 0);
+    assert!(session.jobs().is_empty());
+    // スレッドを作れなかったので、panic を捕まえていない
+    assert_eq!(capture.lines("panic caught").len(), 0);
+    assert_eq!(capture.lines("job started").len(), 1);
+    assert_eq!(capture.lines("job failed").len(), 1);
 }

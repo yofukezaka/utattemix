@@ -8,6 +8,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use proptest::prelude::*;
@@ -17,8 +18,13 @@ use vox_io::{
     AudioFormat, DecodeError, DecodeSink, Decoder, FileOps, ReadSeek, RealFileOps, Stage,
 };
 
+use crate::job::StageProgress;
+use crate::project_session::open_percent;
 use crate::project_test_support::{Op, ScriptFs, stop_job_hook};
-use crate::test_support::{TempDir, WAIT_LIMIT, config, l1_wav, load_and_wait};
+use crate::test_support::{
+    Capture, StopHandle, TempDir, WAIT_LIMIT, config, l1_wav, load_and_wait, panicking_hook,
+    stopping_hook,
+};
 use crate::{
     Command, FrameCount, JobId, JobKind, Migrations, MissingKind, ObserverHook, PanelVisibility,
     ProjectOpenFailure, RateChoice, SaveError, Seconds, Session, SessionEvent, TrackId, TrackRole,
@@ -2190,4 +2196,333 @@ fn p2_version_2_is_migrated_and_version_4_is_newer() {
         project_events(&events),
         vec![open_failed(&s4, ProjectOpenFailure::NewerVersion)]
     );
+}
+
+// ---- 開くジョブの進捗と panic: 今の挙動の特性のテスト (f016 の J3、J4) ----
+
+/// ソースを 1 つ (`a.wav`、内容は `bytes`) だけ持つプロジェクトを `<一時フォルダ>\one` に保存した治具。
+fn one_source_project(bytes: &[u8]) -> Rig {
+    let mut writer = Rig::new();
+    writer.add_file("a.wav", bytes);
+    writer.save(&writer.dir("one"));
+    writer
+}
+
+/// ジョブを 1 つ始めて止めた直後の、開くジョブの進捗の整数を読み、止めた処理を再開させて開き終える。
+fn open_percent_while_stopped(opener: &mut Rig, project: &Path, stop: &StopHandle) -> u8 {
+    opener.start_open(project);
+    stop.wait_arrived();
+    let jobs = opener.session.jobs();
+    assert_eq!(jobs.len(), 1, "{jobs:?}");
+    assert_eq!(jobs[0].kind, JobKind::OpenProject);
+    let percent = jobs[0].percent;
+    stop.release();
+    opener.wait_open();
+    percent
+}
+
+#[test]
+fn j3_open_progress_with_one_source_is_50_when_only_the_file_is_read() {
+    let writer = one_source_project(&l1_wav());
+    let fs = ScriptFs::new();
+    let mut opener = Rig::with(RigOptions {
+        fs: Some(fs.clone()),
+        ..RigOptions::default()
+    });
+    let stop = fs.stop(Op::OpenRead, "a.wav");
+
+    // (1 + 0) ÷ 2 × 100 = 50
+    let percent = open_percent_while_stopped(&mut opener, &writer.dir("one.voxproj"), &stop);
+
+    assert_eq!(percent, 50);
+}
+
+#[test]
+fn j3_open_progress_with_one_source_is_58_when_the_hash_is_half_done() {
+    let writer = one_source_project(&wav_f32(1, 48000, &vec![0.25; 131072]));
+    let fs = ScriptFs::new();
+    let mut opener = Rig::with(RigOptions {
+        fs: Some(fs.clone()),
+        ..RigOptions::default()
+    });
+    // ハッシュは 256 KiB ずつ読むため、1 回目の区切りで割合がほぼ 0.5 になる
+    let stop = fs.stop_read_after("a.wav", 262144);
+
+    // (1 + 0.5 ÷ 3) ÷ 2 × 100 = 58.3…
+    let percent = open_percent_while_stopped(&mut opener, &writer.dir("one.voxproj"), &stop);
+
+    assert_eq!(percent, 58);
+}
+
+#[test]
+fn j3_open_progress_with_one_source_is_91_when_peaks_are_half_done() {
+    let writer = one_source_project(&wav_pcm16(1, 44100, &vec![0i16; 131072]));
+    let (hook, handles) = stopping_hook(Stage::Peaks, 0.5);
+    let mut opener = Rig::with(RigOptions {
+        hook: Some(hook),
+        ..RigOptions::default()
+    });
+    opener.start_open(&writer.dir("one.voxproj"));
+    let stop = handles.lock().unwrap()[0].clone();
+    stop.wait_arrived();
+
+    // (1 + (1 + 1 + 0.5) ÷ 3) ÷ 2 × 100 = 91.6…
+    let jobs = opener.session.jobs();
+    assert_eq!(jobs.len(), 1, "{jobs:?}");
+    assert_eq!(jobs[0].percent, 91);
+    stop.release();
+    opener.wait_open();
+}
+
+#[test]
+fn j3_open_progress_with_one_source_is_99_at_the_last_notification() {
+    let writer = one_source_project(&l1_wav());
+    let (hook, handles) = stopping_hook(Stage::Peaks, 1.0);
+    let mut opener = Rig::with(RigOptions {
+        hook: Some(hook),
+        ..RigOptions::default()
+    });
+    opener.start_open(&writer.dir("one.voxproj"));
+    let stop = handles.lock().unwrap()[0].clone();
+    stop.wait_arrived();
+
+    // すべての処理済みの割合が 1 でも、最後の処理が終わるまでは 99 で止まる
+    let jobs = opener.session.jobs();
+    assert_eq!(jobs.len(), 1, "{jobs:?}");
+    assert_eq!(jobs[0].percent, 99);
+    stop.release();
+    // 最後の処理が終わると 100 になる (結果を受け取るまで、ジョブの行は残る)
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while opener.session.jobs()[0].percent != 100 {
+        assert!(Instant::now() < deadline, "進捗が 100 にならない");
+        std::thread::yield_now();
+    }
+    opener.wait_open();
+    assert!(opener.session.jobs().is_empty());
+}
+
+/// ソースを持たないプロジェクトを `<一時フォルダ>\none` に保存した治具。
+fn no_source_project() -> Rig {
+    let mut writer = Rig::new();
+    writer.save(&writer.dir("none"));
+    writer
+}
+
+#[test]
+fn j3_open_progress_with_no_source_is_0_before_the_project_is_read() {
+    let writer = no_source_project();
+    let fs = ScriptFs::new();
+    let mut opener = Rig::with(RigOptions {
+        fs: Some(fs.clone()),
+        ..RigOptions::default()
+    });
+    let stop = fs.stop(Op::OpenRead, "project.json");
+
+    let percent = open_percent_while_stopped(&mut opener, &writer.dir("none.voxproj"), &stop);
+
+    assert_eq!(percent, 0);
+}
+
+#[test]
+fn j3_open_progress_with_no_source_reaches_100_and_the_job_leaves_on_the_result() {
+    let writer = no_source_project();
+    let fs = ScriptFs::new();
+    let mut opener = Rig::with(RigOptions {
+        fs: Some(fs.clone()),
+        ..RigOptions::default()
+    });
+    let stop = fs.stop(Op::OpenRead, "project.json");
+    opener.start_open(&writer.dir("none.voxproj"));
+    stop.wait_arrived();
+    // 読み取りの前は 0
+    assert_eq!(opener.session.jobs()[0].percent, 0);
+    stop.release();
+
+    // `poll` しない間、終わったジョブの行は残る。 進捗の整数を、100 になるまで (上限つきで) 記録する。
+    // ソース 0 個で最後の処理の前が 99 になること (N = 0、F = 1 → 99) は、`open_percent_at_the_literal_points` の
+    // literal の点が確かめる。 ここは、0 から始まって 100 に届き、結果を受け取るとジョブがなくなることを確かめる
+    let deadline = Instant::now() + WAIT_LIMIT;
+    let mut seen = Vec::new();
+    loop {
+        let percent = opener.session.jobs()[0].percent;
+        if seen.last() != Some(&percent) {
+            seen.push(percent);
+        }
+        if percent == 100 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "進捗が 100 にならない: {seen:?}");
+        std::thread::yield_now();
+    }
+    // 100 に届いた (ループを抜けた) ときの値の並びは、減らない
+    assert!(seen.windows(2).all(|pair| pair[0] <= pair[1]), "{seen:?}");
+    // 結果を受け取ると、行は消え、差し替わる
+    let events = opener.wait_open();
+
+    assert_eq!(
+        project_events(&events),
+        vec![opened(&writer.dir("none.voxproj"))]
+    );
+    assert!(opener.session.jobs().is_empty());
+    assert!(!opener.session.is_opening());
+}
+
+#[test]
+fn j4_a_panicking_open_reports_cannot_open() {
+    let mut writer = Rig::new();
+    let project = writer.p0();
+    let (hook, armed) = panicking_hook(false);
+    let mut opener = Rig::with(RigOptions {
+        hook: Some(hook),
+        ..RigOptions::default()
+    });
+    // 開く前のドキュメントにトラックが 1 つある (開くジョブが panic しても変わらない)
+    opener.add_track(&[0.5; 4]);
+    let before = Arc::clone(opener.session.document());
+    armed.store(true, Ordering::SeqCst);
+
+    let events = opener.open(&project);
+
+    assert_eq!(
+        project_events(&events),
+        vec![open_failed(&project, ProjectOpenFailure::CannotOpen)]
+    );
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert!(Arc::ptr_eq(&before, opener.session.document()));
+    assert_eq!(opener.track_count(), 1);
+    assert_eq!(opener.session.project_path(), None);
+    assert!(opener.session.jobs().is_empty());
+    assert!(!opener.session.is_opening());
+}
+
+#[test]
+fn j4_a_spawn_failure_of_open_reports_cannot_open() {
+    let capture = Capture::start();
+    let mut writer = Rig::new();
+    let project = writer.p0();
+    let mut opener = Rig::new();
+    opener.add_track(&[0.5; 4]);
+    let before = Arc::clone(opener.session.document());
+    opener.session.job_host().fail_next_spawn();
+
+    let events = opener.open(&project);
+
+    assert_eq!(
+        project_events(&events),
+        vec![open_failed(&project, ProjectOpenFailure::CannotOpen)]
+    );
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert!(Arc::ptr_eq(&before, opener.session.document()));
+    assert_eq!(opener.track_count(), 1);
+    assert_eq!(opener.session.project_path(), None);
+    assert!(opener.session.jobs().is_empty());
+    assert!(!opener.session.is_opening());
+    assert_eq!(capture.lines("panic caught").len(), 0);
+    assert_eq!(capture.lines("job failed").len(), 1);
+}
+
+// ---- 開くジョブの進捗の式 (f016 の J3) ----
+
+/// 開くジョブの進捗の今の式 (F + Σ((h + d + p) ÷ 3)) ÷ (N + 1) × 100 の小数部を、ごく小さい値 1e-9 を足してから
+/// 切り捨て、0〜99 に収める。 本番のコードを使わずに、テストの中に写したもの。
+fn old_open_percent(file: f64, sources: &[[f64; 3]]) -> u8 {
+    let count = sources.len() as f64;
+    let done: f64 = sources
+        .iter()
+        .map(|fractions| fractions.iter().sum::<f64>() / 3.0)
+        .sum();
+    let ratio = (file + done) / (count + 1.0);
+    ((ratio * 100.0 + 1e-9).floor().clamp(0.0, 99.0)) as u8
+}
+
+/// 開くジョブの段階の列: 読み取り (重み 1) と、ソースごとの 3 段階 (重み 1/3)。
+fn open_stages(file: f64, sources: &[[f64; 3]]) -> Vec<StageProgress> {
+    let mut stages = vec![StageProgress {
+        weight: 1.0,
+        fraction: file,
+    }];
+    for fractions in sources {
+        for &fraction in fractions {
+            stages.push(StageProgress {
+                weight: 1.0 / 3.0,
+                fraction,
+            });
+        }
+    }
+    stages
+}
+
+#[test]
+fn open_percent_at_the_literal_points() {
+    // (F, ソースごとの (ハッシュ, デコード, ピーク), 期待する整数)
+    let cases: [(f64, Vec<[f64; 3]>, u8); 8] = [
+        // 読み取りの前
+        (0.0, vec![], 0),
+        // ソース 0 個で読み取りが終わっても、最後の処理が終わるまでは 99 で止まる
+        (1.0, vec![], 99),
+        // N = 2 で F = 1 だけ: 1 ÷ 3 × 100 = 33.3
+        (1.0, vec![[0.0; 3]; 2], 33),
+        // N = 2 で F = 1、1 つ目が全部 1、2 つ目のハッシュ 0.5: (1 + 1 + 1/6) ÷ 3 × 100 = 72.2
+        (1.0, vec![[1.0; 3], [0.5, 0.0, 0.0]], 72),
+        // N = 1 で全部 1 でも 99
+        (1.0, vec![[1.0; 3]], 99),
+        // N = 1、F = 1、ピーク 0.5: (1 + 2.5 / 3) ÷ 2 × 100 = 91.6
+        (1.0, vec![[1.0, 1.0, 0.5]], 91),
+        // 1e-9 を足さないと 56 になる点: (1 + 0.42 ÷ 3) ÷ 2 × 100 は 56.99999999999999
+        (1.0, vec![[0.0, 0.0, 0.42]], 57),
+        // 1e-9 を足さないと 13 になる点: 0.84 ÷ 3 ÷ 2 × 100 は 13.999999999999998
+        (0.0, vec![[0.0, 0.0, 0.84]], 14),
+    ];
+    for (file, sources, expected) in cases {
+        let actual = open_percent(&open_stages(file, &sources));
+        assert_eq!(actual, expected, "F = {file}, ソース = {sources:?}");
+    }
+}
+
+#[test]
+fn open_percent_matches_the_old_formula() {
+    let quarters = [0.0, 0.25, 0.5, 0.75, 1.0];
+    let fine: Vec<f64> = (0..=100).map(|step| f64::from(step) / 100.0).collect();
+    let coarse = [0.0, 0.25, 0.5, 1.0];
+    // ソースごとの 3 つの割合の組み合わせ
+    let triples = |values: &[f64]| -> Vec<[f64; 3]> {
+        let mut all = Vec::new();
+        for &hash in values {
+            for &decode in values {
+                for &peaks in values {
+                    all.push([hash, decode, peaks]);
+                }
+            }
+        }
+        all
+    };
+    let check = |file: f64, sources: &[[f64; 3]]| {
+        let actual = open_percent(&open_stages(file, sources));
+        let expected = old_open_percent(file, sources);
+        assert_eq!(actual, expected, "F = {file}, ソース = {sources:?}");
+    };
+    for file in [0.0, 1.0] {
+        // N = 0
+        check(file, &[]);
+        // N = 1: 1/100 刻み
+        for triple in triples(&fine) {
+            check(file, &[triple]);
+        }
+        // N = 2: 1/4 刻み
+        let quarter_triples = triples(&quarters);
+        for first in &quarter_triples {
+            for second in &quarter_triples {
+                check(file, &[*first, *second]);
+            }
+        }
+        // N = 3: 0、1/4、1/2、1 の組み合わせ
+        let coarse_triples = triples(&coarse);
+        for first in &coarse_triples {
+            for second in &coarse_triples {
+                for third in &coarse_triples {
+                    check(file, &[*first, *second, *third]);
+                }
+            }
+        }
+    }
 }

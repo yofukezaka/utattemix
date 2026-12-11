@@ -8,9 +8,11 @@
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use serde_json::Value;
+use vox_io::Stage;
 use vox_model::SourceHash;
 
 use crate::project_test_support::{Op, ScriptFs};
@@ -18,7 +20,10 @@ use crate::project_tests::{
     FailingDecoder, Rig, RigOptions, device, missing_project, project_events, read_json,
     rewrite_json,
 };
-use crate::test_support::{WAIT_LIMIT, l1_wav, load_and_wait};
+use crate::test_support::{
+    Capture, CountingDecoder, L14_BYTES, WAIT_LIMIT, blake3_hex, l1_wav, load_and_wait, long_wav,
+    only_for_job, panicking_hook, place_pcm, stepping_hook, stopping_hook,
+};
 use crate::{
     Command, JobId, JobKind, MissingKind, RateChoice, Seconds, SessionEvent, TrackId, TrackRole,
 };
@@ -704,4 +709,209 @@ fn s38_a_new_project_resets_the_baseline_of_the_relink_dirtiness() {
     assert!(rig.session.new_project());
 
     assert!(!rig.session.is_dirty());
+}
+
+// ---- 再リンクの進捗と panic: 今の挙動の特性のテスト (f016 の J2、J4) ----
+
+/// `a.wav` に `bytes` を使い、保存してから消した状態 (`Fixture::new` の `a.wav` を差し替えたもの)。
+fn fixture_with_a_wav(bytes: &[u8]) -> Fixture {
+    let mut writer = Rig::new();
+    let (a_path, a_id) = writer.add_file("a.wav", bytes);
+    let hash = writer.session.document().tracks()[usize::try_from(a_id.0 - 1).unwrap()].source;
+    writer.add_track(&[0.25]);
+    writer.save(&writer.dir("m"));
+    std::fs::remove_file(&a_path).unwrap();
+    Fixture {
+        writer,
+        a_path,
+        hash,
+    }
+}
+
+/// 参照切れのソースの再リンクを、`stage` の処理済みの割合が `at` 以上になった最初の通知で止め、そのときの
+/// 再リンクのジョブの進捗の整数を読む (読んだ後はキャンセルして終わらせる)。 開くジョブは止めない。
+/// `existing_pcm` があれば、再リンクの前に、そのバイト列を同じ内容のキャッシュファイルとして置く。
+/// 進捗の整数と、再リンクのジョブがデコーダーを呼んだ回数を返す。
+fn relink_percent_while_stopped(
+    fx: &Fixture,
+    copy_name: &str,
+    copy_bytes: &[u8],
+    stage: Stage,
+    at: f64,
+    existing_pcm: Option<&[u8]>,
+) -> (u8, usize) {
+    let (hook, handles) = stopping_hook(stage, at);
+    let decoder = CountingDecoder::new();
+    // 開くジョブが 1 番目、再リンクのジョブが 2 番目
+    let mut rig = fx.open(RigOptions {
+        hook: Some(only_for_job(1, hook)),
+        decoder: Some(decoder.clone()),
+        ..RigOptions::default()
+    });
+    let copy = write_copy(&rig, copy_name, copy_bytes);
+    if let Some(pcm) = existing_pcm {
+        place_pcm(&rig.tmp, &blake3_hex(&l1_wav()), pcm);
+    }
+
+    // 開くジョブがほかのソース (参照切れでないもの) をデコードした回数を、数えから除く
+    let decoded_before = decoder.count();
+    let id = start_relink(&mut rig, fx.hash, copy);
+    let stop = handles.lock().unwrap()[0].clone();
+    stop.wait_arrived();
+    let jobs = rig.session.jobs();
+    assert_eq!(jobs.len(), 1, "{jobs:?}");
+    assert_eq!(jobs[0].kind, JobKind::Relink);
+    let percent = jobs[0].percent;
+    rig.session.cancel_job(id);
+    stop.release();
+    wait_relink(&mut rig);
+    (percent, decoder.count() - decoded_before)
+}
+
+#[test]
+fn j2_relink_progress_is_16_when_the_hash_is_half_done() {
+    let fx = Fixture::new();
+    // 512 KiB のファイル。 ハッシュは 256 KiB ずつ読むため、1 回目の区切りで割合 0.5 になる
+    let (percent, _) =
+        relink_percent_while_stopped(&fx, "big.bin", &vec![0u8; 524_288], Stage::Hash, 0.5, None);
+    assert_eq!(percent, 16);
+}
+
+#[test]
+fn j2_relink_progress_is_33_when_the_hash_is_done_and_decode_has_not_started() {
+    let fx = Fixture::new();
+    let (percent, _) =
+        relink_percent_while_stopped(&fx, "a-copy.wav", &l1_wav(), Stage::Decode, 0.0, None);
+    assert_eq!(percent, 33);
+}
+
+#[test]
+fn j2_relink_progress_is_83_when_peaks_are_half_done() {
+    let fx = fixture_with_a_wav(&long_wav());
+    let (percent, _) =
+        relink_percent_while_stopped(&fx, "long-copy.wav", &long_wav(), Stage::Peaks, 0.5, None);
+    assert_eq!(percent, 83);
+}
+
+#[test]
+fn j2_relink_progress_counts_decode_as_done_when_an_existing_pcm_is_used() {
+    let fx = Fixture::new();
+    let (percent, decode_count) = relink_percent_while_stopped(
+        &fx,
+        "a-copy.wav",
+        &l1_wav(),
+        Stage::Peaks,
+        0.0,
+        Some(&L14_BYTES),
+    );
+    assert_eq!(percent, 66);
+    // 既存のキャッシュファイルを使ったので、デコーダーは呼ばれない
+    assert_eq!(decode_count, 0);
+}
+
+#[test]
+fn j2_relink_progress_never_decreases_and_ends_at_100() {
+    let fx = Fixture::new();
+    let (hook, arrived, go) = stepping_hook();
+    let mut rig = fx.open(RigOptions {
+        hook: Some(only_for_job(1, hook)),
+        ..RigOptions::default()
+    });
+    let copy = write_copy(&rig, "a-copy.wav", &l1_wav());
+
+    start_relink(&mut rig, fx.hash, copy.clone());
+    // 通知のたびにジョブが止まる。 通知の直後の進捗を読んで、次へ進める。 最後の通知はピークの作成が終わったとき
+    let mut percents: Vec<u8> = Vec::new();
+    loop {
+        let message = arrived.recv_timeout(WAIT_LIMIT);
+        assert!(message.is_ok(), "通知が届く: {message:?}");
+        let (stage, fraction) = message.unwrap();
+        let jobs = rig.session.jobs();
+        assert_eq!(jobs.len(), 1, "{jobs:?}");
+        assert_eq!(jobs[0].kind, JobKind::Relink);
+        percents.push(jobs[0].percent);
+        go.send(()).unwrap();
+        if stage == Stage::Peaks && fraction >= 1.0 {
+            break;
+        }
+    }
+    let events = wait_relink(&mut rig);
+
+    assert_eq!(
+        relink_events(&events),
+        vec![relink_completed(fx.hash, &copy)]
+    );
+    assert!(percents.len() >= 4, "{percents:?}");
+    assert!(
+        percents.windows(2).all(|pair| pair[0] <= pair[1]),
+        "{percents:?}"
+    );
+    assert_eq!(*percents.last().unwrap(), 100);
+    // 100 はジョブの最後の処理が終わったときだけ
+    assert!(
+        percents[..percents.len() - 1].iter().all(|p| *p <= 99),
+        "{percents:?}"
+    );
+}
+
+#[test]
+fn j4_a_panicking_relink_reports_unreadable() {
+    let fx = Fixture::new();
+    let (hook, armed) = panicking_hook(false);
+    let mut rig = fx.open(RigOptions {
+        hook: Some(hook),
+        ..RigOptions::default()
+    });
+    let copy = write_copy(&rig, "a-copy.wav", &l1_wav());
+    // 開くジョブは終わっている。 ここからの再リンクのジョブだけが panic する
+    armed.store(true, Ordering::SeqCst);
+
+    start_relink(&mut rig, fx.hash, copy.clone());
+    let events = wait_relink(&mut rig);
+
+    assert_eq!(
+        events,
+        vec![SessionEvent::RelinkUnreadable {
+            hash: fx.hash,
+            path: copy
+        }]
+    );
+    // 参照切れのまま
+    assert_eq!(
+        rig.session.missing_source(&fx.hash),
+        Some(MissingKind::NotFound {
+            path: fx.a_path.clone()
+        })
+    );
+    assert!(rig.session.jobs().is_empty());
+}
+
+#[test]
+fn j4_a_spawn_failure_of_relink_reports_unreadable() {
+    let capture = Capture::start();
+    let fx = Fixture::new();
+    let mut rig = fx.open_default();
+    let copy = write_copy(&rig, "a-copy.wav", &l1_wav());
+    rig.session.job_host().fail_next_spawn();
+
+    start_relink(&mut rig, fx.hash, copy.clone());
+    let events = wait_relink(&mut rig);
+
+    assert_eq!(
+        events,
+        vec![SessionEvent::RelinkUnreadable {
+            hash: fx.hash,
+            path: copy
+        }]
+    );
+    // 参照切れのまま
+    assert_eq!(
+        rig.session.missing_source(&fx.hash),
+        Some(MissingKind::NotFound {
+            path: fx.a_path.clone()
+        })
+    );
+    assert!(rig.session.jobs().is_empty());
+    assert_eq!(capture.lines("panic caught").len(), 0);
+    assert_eq!(capture.lines("job failed").len(), 1);
 }

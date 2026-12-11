@@ -3,7 +3,7 @@
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crossbeam_channel::{Receiver, Sender};
 #[cfg(test)]
@@ -13,9 +13,7 @@ use vox_io::autosave_files::SessionDir;
 use vox_io::project::{
     HistoryData, Migrations, SaveError, ensure_voxproj_suffix, has_voxproj_suffix,
 };
-use vox_io::{
-    Decoder, DefaultDecoder, FileOps, LoadEnv, LoadError, LoadObserver, LoadRequest, RealFileOps,
-};
+use vox_io::{Decoder, DefaultDecoder, FileOps, LoadEnv, LoadError, LoadObserver, RealFileOps};
 use vox_model::{
     Document, Seconds, SourceFrame, SourceHash, TrackId, TrackRole, TrackTimebase, ViewSettings,
     track_name_from_file_name,
@@ -25,19 +23,17 @@ use crate::audio_settings::{AudioSettings, BufferChoice, DeviceChoice, RateChoic
 use crate::autosave::{AutosaveSession, AutosaveSnapshot, AutosaveStatus};
 use crate::command::Command;
 use crate::history::{History, VersionId};
-use crate::job::{
-    EntryKind, JobEntry, JobId, JobKind, JobMessage, JobObserver, JobResult, JobStatus, run_job,
-};
+use crate::job::{JobDefinition, JobHost, JobId, JobKind, JobStatus, handle_done};
+use crate::load_job::LoadJob;
 use crate::logging;
 use crate::peaks::WaveformPeaks;
 use crate::playback::{Notice, Playback};
 use crate::project_session::{
-    OpenProgress, OpenRequest, OpenedBundle, ProjectOpenFailure, SaveJob, SaveOutcome, run_open,
-    run_save,
+    OpenJob, OpenedBundle, ProjectOpenFailure, SaveJob, SaveOutcome, run_save,
 };
 use crate::recovery::LeftoverSession;
 use crate::registry::{MissingKind, SourceRegistry};
-use crate::relink::run_relink;
+use crate::relink::RelinkJob;
 use crate::settings_store::{RealSettingsFs, SettingsFs};
 
 /// `poll` が UI スレッドに返す出来事。
@@ -182,10 +178,9 @@ pub struct Session {
     /// 保留していた追加を適用した結果の出来事。 次の `poll` が返す。
     deferred_events: Vec<SessionEvent>,
     registry: SourceRegistry,
-    /// 実行中のジョブ (始めた順)。 終わったジョブは `poll` が結果を受け取るときに外す。
-    jobs: Vec<JobEntry>,
-    sender: Sender<JobMessage>,
-    receiver: Receiver<JobMessage>,
+    /// 実行中のジョブ (始めた順) と、結果を受け取る 1 本のチャンネル。 終わったジョブは `poll` が結果を
+    /// 受け取るときに外す。
+    host: JobHost,
     /// プロジェクトのパス。 一度も保存していない (開いてもいない) なら `None` (無題)。
     project_path: Option<PathBuf>,
     /// 最後に保存した (または開いた) ときの版の識別子。 現在の版の識別子と違えば未保存の変更あり。
@@ -254,7 +249,6 @@ struct Saving {
 
 impl Session {
     pub fn new(config: SessionConfig) -> Session {
-        let (sender, receiver) = crossbeam_channel::unbounded();
         let (save_sender, save_receiver) = crossbeam_channel::unbounded();
         let playback = Playback::new(&config);
         let history = History::new(Arc::new(Document::new()));
@@ -268,9 +262,7 @@ impl Session {
             pending_commands: Vec::new(),
             deferred_events: Vec::new(),
             registry: SourceRegistry::new(),
-            jobs: Vec::new(),
-            sender,
-            receiver,
+            host: JobHost::new(),
             project_path: None,
             last_saved,
             saving: None,
@@ -487,210 +479,43 @@ impl Session {
     /// 読み込みのジョブを始める。 ハッシュの計算、デコード、ピークの作成はワーカースレッドで動く。
     /// 完了すると、`poll` がトラックを加える。
     pub fn start_load(&mut self, role: TrackRole, path: PathBuf) -> JobId {
-        let id = JobId(NEXT_JOB_ID.fetch_add(1, Ordering::SeqCst));
-        tracing::info!(kind = %"load", job = id.0, path = %path.display(), "job started");
-        let file_name = path
-            .file_name()
-            .unwrap_or(path.as_os_str())
-            .to_string_lossy()
-            .into_owned();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let percent = Arc::new(AtomicU8::new(0));
-        // テストの偽の処理はジョブを始めたスレッドで作るため、ジョブを始めた順に作られる
-        let extra = self.config.observer_hook.as_ref().map(|hook| hook(id));
-        let observer = JobObserver::new(Arc::clone(&cancel), Arc::clone(&percent), extra);
-        let request = LoadRequest {
-            path: path.clone(),
-            cache_dir: self.config.cache_dir.clone(),
-            job_id: id.0,
-        };
-        let env = LoadEnv {
+        let job = LoadJob::new(role, path, self.config.cache_dir.clone(), self.load_env());
+        self.start_job(job)
+    }
+
+    /// ジョブのワーカーが使うファイル操作とデコーダー。
+    fn load_env(&self) -> LoadEnv {
+        LoadEnv {
             fs: Arc::clone(&self.config.fs),
             decoder: Arc::clone(&self.config.decoder),
-        };
-        let sender = self.sender.clone();
-        let name_for_panic = file_name.clone();
-        let spawned = std::thread::Builder::new()
-            .name(format!("load-job-{}", id.0))
-            .spawn(logging::inherit(move || {
-                // ワーカーの panic は、そのジョブの失敗として報告する (アプリは落とさない)
-                let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                    run_job(&request, &env, &observer)
-                }))
-                .unwrap_or_else(|payload| {
-                    logging::log_panic("load", payload.as_ref());
-                    JobResult::Failed(LoadError::DecodeFailed {
-                        file_name: name_for_panic,
-                    })
-                });
-                let _ = sender.send(JobMessage { id, result });
-            }));
-        let handle = match spawned {
-            Ok(handle) => Some(handle),
-            Err(_) => {
-                // スレッドを作れなかったジョブも、失敗として `poll` に知らせる
-                let _ = self.sender.send(JobMessage {
-                    id,
-                    result: JobResult::Failed(LoadError::DecodeFailed {
-                        file_name: file_name.clone(),
-                    }),
-                });
-                None
-            }
-        };
-        self.jobs.push(JobEntry {
-            id,
-            kind: EntryKind::Load { role, path },
-            file_name,
-            cancel,
-            percent,
-            handle,
-        });
+        }
+    }
+
+    /// 共通の部品でジョブを始める。 採番 → 「job started」 → `ObserverHook` → スレッドの作成の順。
+    pub(crate) fn start_job<D: JobDefinition>(&mut self, definition: D) -> JobId {
+        let id = JobId(NEXT_JOB_ID.fetch_add(1, Ordering::SeqCst));
+        // テストの偽の処理はジョブを始めたスレッドで、「job started」の後に作るため、ジョブを始めた順に作られる
+        let hook = self.config.observer_hook.clone();
+        self.host
+            .start(id, definition, move || hook.map(|hook| hook(id)));
         id
     }
 
     /// 終わったジョブを、終わった順に反映する。 UI スレッドから毎フレーム呼ぶ。 待たない。
     ///
-    /// 完了したジョブはソースを登録し、トラックの追加のコマンドを適用する (`TrackAdded`)。 失敗は `LoadFailed`。
-    /// キャンセルを要求したジョブは、トラックを加えず、出来事にもしない。 終わったジョブの行は消える。
+    /// 結果の反映は、ジョブの種類ごとの定義 (`JobDefinition::apply`) が行う。 読み込みの完了はソースを登録し、
+    /// トラックの追加のコマンドを適用する (`TrackAdded`)。 失敗は `LoadFailed`。 キャンセルを要求したジョブは、
+    /// 何も反映せず、出来事にもしない。 終わったジョブの行は消える。
     pub fn poll(&mut self) -> Vec<SessionEvent> {
         let mut events = std::mem::take(&mut self.deferred_events);
         self.poll_saves(&mut events);
         self.pump_autosave();
-        while let Ok(message) = self.receiver.try_recv() {
-            let Some(position) = self.jobs.iter().position(|job| job.id == message.id) else {
+        // 終わったジョブの結果を、届いた順に、その種類の定義の反映の処理に渡す
+        while let Some(done) = self.host.try_recv() {
+            let Some(entry) = self.host.take(done.id) else {
                 continue;
             };
-            let entry = self.jobs.remove(position);
-            if let Some(handle) = entry.handle {
-                // 結果を送った後のスレッドは、すぐ終わる
-                let _ = handle.join();
-            }
-            let kind = entry.kind.name();
-            let job = message.id.0;
-            let job_path = entry.kind.path().to_path_buf();
-            if entry.cancel.load(Ordering::SeqCst) {
-                tracing::info!(kind = %kind, job, path = %job_path.display(), "job cancelled");
-                if self.is_recovery_job(message.id) {
-                    self.recovery_cancelled();
-                }
-                continue;
-            }
-            match message.result {
-                JobResult::Loaded { source, pcm, peaks } => {
-                    tracing::info!(kind = %kind, job, path = %job_path.display(), "job completed");
-                    let EntryKind::Load { role, .. } = entry.kind else {
-                        continue;
-                    };
-                    let hash = source.hash;
-                    // 参照切れのソースと同じハッシュなら、再リンクと同じ扱い (パスを変え、共有するトラックを鳴らす)
-                    if self.registry.register_or_relink(source, pcm, peaks) {
-                        self.source_relinked();
-                    }
-                    let add = Command::AddTrack {
-                        role,
-                        source: hash,
-                        name: track_name_from_file_name(&entry.file_name),
-                    };
-                    if self.transaction.is_some() {
-                        // ドラッグの最中は、ソースの登録だけを済ませ、追加は commit の後に適用する
-                        self.pending_commands.push(add);
-                        continue;
-                    }
-                    let added = self.apply_now(&add);
-                    // 読み込みのファイル名から作る名前は空にならず、ソースは登録したばかりのため、追加は必ず成功する
-                    debug_assert!(added, "読み込みの完了によるトラックの追加は必ず成功する");
-                    // 追加の出来事 (`apply_now` が積む) を、ほかのジョブの結果との順番を保って返す
-                    events.append(&mut self.deferred_events);
-                }
-                JobResult::Failed(error) => {
-                    tracing::warn!(
-                        kind = %kind, job, path = %job_path.display(), error = ?error, "job failed"
-                    );
-                    events.push(SessionEvent::LoadFailed(error));
-                }
-                JobResult::Cancelled => {
-                    tracing::info!(kind = %kind, job, path = %job_path.display(), "job cancelled");
-                }
-                JobResult::Relinked { source, pcm, peaks } => {
-                    tracing::info!(kind = %kind, job, path = %job_path.display(), "job completed");
-                    let hash = source.hash;
-                    let path = source.path.clone();
-                    // 「音声を読み込む」でこのソースの参照切れが解消済みなら、パスを変えない
-                    if self.registry.relink(source, pcm, peaks) {
-                        self.source_relinked();
-                        events.push(SessionEvent::RelinkCompleted { hash, path });
-                    }
-                }
-                JobResult::RelinkHashMismatch | JobResult::RelinkUnreadable => {
-                    let error = match message.result {
-                        JobResult::RelinkHashMismatch => "RelinkHashMismatch",
-                        _ => "RelinkUnreadable",
-                    };
-                    tracing::warn!(
-                        kind = %kind, job, path = %job_path.display(), error = %error, "job failed"
-                    );
-                    let EntryKind::Relink { hash, path } = entry.kind else {
-                        continue;
-                    };
-                    // 解消済みのソースには、失敗を知らせない
-                    if self.registry.missing(&hash).is_none() {
-                        continue;
-                    }
-                    events.push(match message.result {
-                        JobResult::RelinkHashMismatch => {
-                            SessionEvent::RelinkHashMismatch { hash, path }
-                        }
-                        _ => SessionEvent::RelinkUnreadable { hash, path },
-                    });
-                }
-                JobResult::ProjectOpened(bundle) => {
-                    tracing::info!(kind = %kind, job, path = %job_path.display(), "job completed");
-                    let EntryKind::OpenProject { dir } = entry.kind else {
-                        continue;
-                    };
-                    let recovered = self
-                        .recovery
-                        .as_ref()
-                        .filter(|recovery| recovery.job == message.id)
-                        .map(|recovery| recovery.leftover.project_path.clone());
-                    self.pending_replacement = Some(PendingReplacement {
-                        bundle,
-                        dir,
-                        recovered,
-                    });
-                }
-                JobResult::ProjectFailed(failure) => {
-                    tracing::warn!(
-                        kind = %kind, job, path = %job_path.display(), error = ?failure, "job failed"
-                    );
-                    let EntryKind::OpenProject { dir } = entry.kind else {
-                        continue;
-                    };
-                    if self.is_recovery_job(message.id) {
-                        let keep = failure == ProjectOpenFailure::NewerVersion;
-                        self.recovery_failed(failure, dir, keep, &mut events);
-                    } else {
-                        events.push(SessionEvent::ProjectOpenFailed { path: dir, failure });
-                    }
-                }
-                JobResult::ProjectAborted => {
-                    tracing::warn!(
-                        kind = %kind, job, path = %job_path.display(), error = %"ProjectAborted",
-                        "job failed"
-                    );
-                    let EntryKind::OpenProject { dir } = entry.kind else {
-                        continue;
-                    };
-                    let failure = ProjectOpenFailure::CannotOpen;
-                    if self.is_recovery_job(message.id) {
-                        // 読み取りの失敗ではないので、元のセッションのフォルダは消さずに残す
-                        self.recovery_failed(failure, dir, true, &mut events);
-                    } else {
-                        events.push(SessionEvent::ProjectOpenFailed { path: dir, failure });
-                    }
-                }
-            }
+            handle_done(done, entry, self, &mut events);
         }
         self.apply_pending_replacement(&mut events);
         // 復旧の開くジョブが完了して差し替えたなら、通常の自動保存の書き込みの最中でなければ強制の自動保存を始める
@@ -701,52 +526,24 @@ impl Session {
 
     /// 実行中のジョブの状態 (始めた順)。
     pub fn jobs(&self) -> Vec<JobStatus> {
-        self.jobs
-            .iter()
-            .map(|job| JobStatus {
-                id: job.id,
-                kind: match job.kind {
-                    EntryKind::Load { .. } => JobKind::Load,
-                    EntryKind::OpenProject { .. } => JobKind::OpenProject,
-                    EntryKind::Relink { .. } => JobKind::Relink,
-                },
-                file_name: job.file_name.clone(),
-                percent: job.percent.load(Ordering::SeqCst),
-            })
-            .collect()
+        self.host.statuses()
     }
 
     /// ジョブが 1 つ以上実行中か (終わったジョブも、`poll` が結果を受け取るまでは実行中に数える)。
     pub fn has_running_jobs(&self) -> bool {
-        !self.jobs.is_empty()
+        self.host.has_running()
     }
 
     /// ジョブのキャンセルを要求する。 ジョブは次の通知の区切りで止まり、トラックを加えない。
     pub fn cancel_job(&mut self, id: JobId) {
-        if let Some(job) = self.jobs.iter().find(|job| job.id == id) {
-            job.cancel.store(true, Ordering::SeqCst);
-        }
+        self.host.cancel(id);
     }
 
     /// すべてのジョブをキャンセルし、終わる (一時ファイルの削除まで) のを待つ。 ウィンドウを閉じるときに使う。
     /// 結果は捨てる (トラックは加えない)。
     pub fn cancel_all_and_wait(&mut self) {
-        for job in &self.jobs {
-            job.cancel.store(true, Ordering::SeqCst);
-        }
-        for job in self.jobs.drain(..) {
-            if let Some(handle) = job.handle {
-                let _ = handle.join();
-            }
-            // 結果は捨てるので、`poll` は書かない。 キャンセルして捨てたジョブとして、ここで 1 行ずつ書く
-            tracing::info!(
-                kind = %job.kind.name(),
-                job = job.id.0,
-                path = %job.kind.path().display(),
-                "job cancelled"
-            );
-        }
-        while self.receiver.try_recv().is_ok() {}
+        self.host.cancel_all();
+        self.host.wait_all_and_discard();
         self.pending_replacement = None;
         // 保存の最中なら、終わるのを待つ (結果は捨てる。 終了するときだけ使う)
         if let Some(saving) = self.saving.take()
@@ -1001,73 +798,25 @@ impl Session {
 
     /// 開くジョブを始める (名前の確認なし)。
     fn start_open(&mut self, dir: PathBuf) -> JobId {
-        let name = dir
-            .file_name()
-            .unwrap_or(dir.as_os_str())
-            .to_string_lossy()
-            .into_owned();
+        let name = OpenJob::name_of(&dir);
         self.start_open_named(dir, name)
     }
 
     /// `dir` を開くジョブを、ステータス表示の行の名前 `name` で始める (f007 の復旧もこれを使う)。
     fn start_open_named(&mut self, dir: PathBuf, name: String) -> JobId {
-        let id = JobId(NEXT_JOB_ID.fetch_add(1, Ordering::SeqCst));
-        tracing::info!(kind = %"open_project", job = id.0, path = %dir.display(), "job started");
-        let cancel = Arc::new(AtomicBool::new(false));
-        let percent = Arc::new(AtomicU8::new(0));
-        let extra = self.config.observer_hook.as_ref().map(|hook| hook(id));
-        let progress = OpenProgress::new(Arc::clone(&cancel), Arc::clone(&percent), extra);
-        let request = OpenRequest {
-            dir: dir.clone(),
-            cache_dir: self.config.cache_dir.clone(),
-            job_id: id.0,
-            env: LoadEnv {
-                fs: Arc::clone(&self.config.fs),
-                decoder: Arc::clone(&self.config.decoder),
-            },
-            migrations: self.config.migrations.clone(),
-        };
-        let sender = self.sender.clone();
-        let spawned = std::thread::Builder::new()
-            .name(format!("open-job-{}", id.0))
-            .spawn(logging::inherit(move || {
-                // ワーカーの panic は、そのジョブの失敗として報告する (アプリは落とさない)
-                let result =
-                    std::panic::catch_unwind(AssertUnwindSafe(|| run_open(&request, &progress)))
-                        .unwrap_or_else(|payload| {
-                            logging::log_panic("open_project", payload.as_ref());
-                            JobResult::ProjectAborted
-                        });
-                let _ = sender.send(JobMessage { id, result });
-            }));
-        let handle = match spawned {
-            Ok(handle) => Some(handle),
-            Err(_) => {
-                let _ = self.sender.send(JobMessage {
-                    id,
-                    result: JobResult::ProjectAborted,
-                });
-                None
-            }
-        };
-        self.jobs.push(JobEntry {
-            id,
-            kind: EntryKind::OpenProject { dir },
-            file_name: name,
-            cancel,
-            percent,
-            handle,
-        });
-        id
+        let job = OpenJob::new(
+            dir,
+            name,
+            self.config.cache_dir.clone(),
+            self.load_env(),
+            self.config.migrations.clone(),
+        );
+        self.start_job(job)
     }
 
     /// 開くジョブの最中か (完了して、差し替えを保留している間を含む)。
     pub fn is_opening(&self) -> bool {
-        self.pending_replacement.is_some()
-            || self
-                .jobs
-                .iter()
-                .any(|job| matches!(job.kind, EntryKind::OpenProject { .. }))
+        self.pending_replacement.is_some() || self.host.any_of::<OpenJob>(|_| true)
     }
 
     /// 開くジョブが完了し、差し替えを保留している (保存の最中か、確認のダイアログの表示中) か。
@@ -1153,11 +902,10 @@ impl Session {
         project_path: Option<PathBuf>,
     ) {
         // 読み込みと再リンクのジョブはキャンセルする (差し替えた後のドキュメントにトラックを加えたり、パスを変えたりしない)
-        for job in &self.jobs {
-            if matches!(job.kind, EntryKind::Load { .. } | EntryKind::Relink { .. }) {
-                job.cancel.store(true, Ordering::SeqCst);
-            }
-        }
+        self.host.cancel_matching(|kind| match kind {
+            JobKind::Load | JobKind::Relink => true,
+            JobKind::OpenProject => false,
+        });
         self.transaction = None;
         self.pending_commands.clear();
         // 差し替える前のドキュメントのトラックの識別子を持つ出来事は捨てる (開けなかった知らせは残す)
@@ -1522,66 +1270,13 @@ impl Session {
         if self.registry.missing(&hash).is_none() || self.relink_running(&hash) {
             return None;
         }
-        let id = JobId(NEXT_JOB_ID.fetch_add(1, Ordering::SeqCst));
-        tracing::info!(kind = %"relink", job = id.0, path = %path.display(), "job started");
-        let file_name = path
-            .file_name()
-            .unwrap_or(path.as_os_str())
-            .to_string_lossy()
-            .into_owned();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let percent = Arc::new(AtomicU8::new(0));
-        let extra = self.config.observer_hook.as_ref().map(|hook| hook(id));
-        let observer = JobObserver::new(Arc::clone(&cancel), Arc::clone(&percent), extra);
-        let request = LoadRequest {
-            path: path.clone(),
-            cache_dir: self.config.cache_dir.clone(),
-            job_id: id.0,
-        };
-        let env = LoadEnv {
-            fs: Arc::clone(&self.config.fs),
-            decoder: Arc::clone(&self.config.decoder),
-        };
-        let sender = self.sender.clone();
-        let spawned = std::thread::Builder::new()
-            .name(format!("relink-job-{}", id.0))
-            .spawn(logging::inherit(move || {
-                // ワーカーの panic は、そのジョブの失敗 (読めない) として報告する (アプリは落とさない)
-                let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                    run_relink(&request, &env, &observer, hash)
-                }))
-                .unwrap_or_else(|payload| {
-                    logging::log_panic("relink", payload.as_ref());
-                    JobResult::RelinkUnreadable
-                });
-                let _ = sender.send(JobMessage { id, result });
-            }));
-        let handle = match spawned {
-            Ok(handle) => Some(handle),
-            Err(_) => {
-                let _ = self.sender.send(JobMessage {
-                    id,
-                    result: JobResult::RelinkUnreadable,
-                });
-                None
-            }
-        };
-        self.jobs.push(JobEntry {
-            id,
-            kind: EntryKind::Relink { hash, path },
-            file_name,
-            cancel,
-            percent,
-            handle,
-        });
-        Some(id)
+        let job = RelinkJob::new(hash, path, self.config.cache_dir.clone(), self.load_env());
+        Some(self.start_job(job))
     }
 
     /// ソース `hash` の再リンクのジョブが実行中か (終わったジョブも、`poll` が結果を受け取るまでは実行中に数える)。
     pub fn relink_running(&self, hash: &SourceHash) -> bool {
-        self.jobs.iter().any(
-            |job| matches!(&job.kind, EntryKind::Relink { hash: target, .. } if target == hash),
-        )
+        self.host.any_of::<RelinkJob>(|job| job.hash() == *hash)
     }
 
     /// 参照切れのソースのパスを変えて、サンプルを用意できた (再リンクが完了した) ときの後始末。 再リンクの回数を
@@ -1592,6 +1287,101 @@ impl Session {
         let document = Arc::clone(self.document());
         self.playback
             .document_changed(&document, &document, &self.registry);
+    }
+
+    // ---- ジョブの結果の反映 (`JobDefinition::apply` が呼ぶ) ----
+
+    /// 読み込みの完了を反映する: ソースを登録し、`role` のトラックを加える。 ドラッグの最中は、ソースの登録だけを
+    /// 済ませ、追加は commit の後に適用する。
+    pub(crate) fn complete_load(
+        &mut self,
+        role: TrackRole,
+        file_name: &str,
+        source: vox_model::Source,
+        pcm: vox_io::PcmMap,
+        peaks: WaveformPeaks,
+        events: &mut Vec<SessionEvent>,
+    ) {
+        let hash = source.hash;
+        // 参照切れのソースと同じハッシュなら、再リンクと同じ扱い (パスを変え、共有するトラックを鳴らす)
+        if self.registry.register_or_relink(source, pcm, peaks) {
+            self.source_relinked();
+        }
+        let add = Command::AddTrack {
+            role,
+            source: hash,
+            name: track_name_from_file_name(file_name),
+        };
+        if self.transaction.is_some() {
+            // ドラッグの最中は、ソースの登録だけを済ませ、追加は commit の後に適用する
+            self.pending_commands.push(add);
+            return;
+        }
+        let added = self.apply_now(&add);
+        // 読み込みのファイル名から作る名前は空にならず、ソースは登録したばかりのため、追加は必ず成功する
+        debug_assert!(added, "読み込みの完了によるトラックの追加は必ず成功する");
+        // 追加の出来事 (`apply_now` が積む) を、ほかのジョブの結果との順番を保って返す
+        events.append(&mut self.deferred_events);
+    }
+
+    /// 再リンクの完了を反映する: 「音声を読み込む」でこのソースの参照切れが解消済みなら、パスを変えない。
+    pub(crate) fn complete_relink(
+        &mut self,
+        source: vox_model::Source,
+        pcm: vox_io::PcmMap,
+        peaks: WaveformPeaks,
+        events: &mut Vec<SessionEvent>,
+    ) {
+        let hash = source.hash;
+        let path = source.path.clone();
+        if self.registry.relink(source, pcm, peaks) {
+            self.source_relinked();
+            events.push(SessionEvent::RelinkCompleted { hash, path });
+        }
+    }
+
+    /// 開くジョブの完了を反映する: 差し替えを保留する (保存の最中と確認のダイアログの表示中の後に差し替える)。
+    /// 復旧のジョブなら、元のプロジェクトのパスを持たせる。
+    pub(crate) fn stage_opened_project(
+        &mut self,
+        id: JobId,
+        bundle: Box<OpenedBundle>,
+        dir: PathBuf,
+    ) {
+        let recovered = self
+            .recovery
+            .as_ref()
+            .filter(|recovery| recovery.job == id)
+            .map(|recovery| recovery.leftover.project_path.clone());
+        self.pending_replacement = Some(PendingReplacement {
+            bundle,
+            dir,
+            recovered,
+        });
+    }
+
+    /// 開くジョブの失敗を反映する。 復旧のジョブなら、`keep_folder` のとき元のセッションのフォルダを残す
+    /// (そうでなければ壊れたものとして消す)。
+    pub(crate) fn open_failed(
+        &mut self,
+        id: JobId,
+        dir: PathBuf,
+        failure: ProjectOpenFailure,
+        keep_folder: bool,
+        events: &mut Vec<SessionEvent>,
+    ) {
+        if self.is_recovery_job(id) {
+            self.recovery_failed(failure, dir, keep_folder, events);
+        } else {
+            events.push(SessionEvent::ProjectOpenFailed { path: dir, failure });
+        }
+    }
+
+    /// キャンセルを要求した開くジョブの結果を捨てた。 復旧のジョブなら、復旧のキャンセルの扱いにする。
+    pub(crate) fn open_job_discarded(&mut self, id: JobId) {
+        if self.is_recovery_job(id) {
+            self.recovery_cancelled();
+        }
     }
 
     // ---- テスト・診断用 ----
@@ -1634,6 +1424,12 @@ impl Session {
         (self.history.versions().to_vec(), self.history.position())
     }
 
+    /// 共通の部品のジョブの一覧 (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn job_host(&mut self) -> &mut JobHost {
+        &mut self.host
+    }
+
     #[cfg(test)]
     pub(crate) fn playback(&self) -> &Playback {
         &self.playback
@@ -1643,8 +1439,6 @@ impl Session {
 impl Drop for Session {
     /// 実行中のジョブにキャンセルを要求する (待たない)。
     fn drop(&mut self) {
-        for job in &self.jobs {
-            job.cancel.store(true, Ordering::SeqCst);
-        }
+        self.host.cancel_all();
     }
 }

@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use serde_json::{Value, json};
@@ -25,7 +26,9 @@ use crate::project_test_support::{Op as FsOp, ScriptFs};
 use crate::project_tests::{
     Rig, RigOptions, history_header, read_json, rewrite_json, two_migrations,
 };
-use crate::test_support::{TempDir, WAIT_LIMIT, l1_wav};
+use crate::test_support::{
+    Capture, StopHandle, TempDir, WAIT_LIMIT, cancelling_hook, l1_wav, panicking_hook,
+};
 use crate::{
     Command, JobId, JobKind, LeftoverSession, Migrations, ProjectOpenFailure, Session,
     SessionEvent, TrackId, TrackRole, ViewSettings,
@@ -905,9 +908,7 @@ fn a23_an_edit_during_the_open_job_stops_the_remaining_proposals_after_a_failure
 // ---- A16、A37: 開くジョブの最中 ----
 
 /// A8 と同じ残ったセッションで、ソース `sine.wav` の最初の読み取りで止まる偽のファイル操作を使って起動する。
-fn stopped_open_app(
-    project_path: Option<bool>,
-) -> (App, PathBuf, Arc<crate::test_support::StopHandle>) {
+fn stopped_open_app(project_path: Option<bool>) -> (App, PathBuf, Arc<StopHandle>) {
     let base = TempDir::new("stopped-open");
     let root = base.path().join("autosave");
     let song = base.path().join("song.voxproj");
@@ -1136,7 +1137,7 @@ struct WaitingForForced {
     app: App,
     original: PathBuf,
     before: BTreeMap<String, Vec<u8>>,
-    write_stop: Arc<crate::test_support::StopHandle>,
+    write_stop: Arc<StopHandle>,
 }
 
 fn waiting_for_the_forced_autosave() -> WaitingForForced {
@@ -1363,12 +1364,7 @@ fn closing_while_a_proposal_is_shown_keeps_every_folder_and_closes_the_locks() {
 /// 強制の自動保存の書き込みが止まっている状態 (書き込みの最中) まで進める。
 fn forced_write_in_flight(
     fail_the_write: bool,
-) -> (
-    App,
-    PathBuf,
-    BTreeMap<String, Vec<u8>>,
-    Arc<crate::test_support::StopHandle>,
-) {
+) -> (App, PathBuf, BTreeMap<String, Vec<u8>>, Arc<StopHandle>) {
     let (base, writer, original, _song) = a8_setup();
     let before = snapshot(&original);
     let fs = ScriptAutosaveFs::new();
@@ -1451,27 +1447,19 @@ fn shutdown_alone_still_waits_for_the_forced_write_and_removes_the_original() {
 
 // ---- 開くジョブの panic ----
 
-/// 進捗の通知で panic する偽の処理を差し込む口 (開くジョブのワーカーが panic する)。
-fn panicking_hook() -> crate::ObserverHook {
-    struct Boom;
-    impl vox_io::LoadObserver for Boom {
-        fn progress(&self, _stage: vox_io::Stage, _fraction: f64) -> vox_io::Flow {
-            panic!("テストが起こした panic");
-        }
-    }
-    Arc::new(|_id: JobId| Arc::new(Boom) as Arc<dyn vox_io::LoadObserver>)
-}
-
 #[test]
 fn a_panic_in_the_open_job_keeps_the_original_and_is_not_reported_as_broken() {
     let (base, writer, folder, _song) = a8_setup();
     let before = snapshot(&folder);
+    // 開くジョブのワーカーが、進捗の通知で panic する
+    let (hook, armed) = panicking_hook(false);
+    armed.store(true, Ordering::SeqCst);
     let mut app = App::start_with(
         base,
         vec![writer],
         ScriptAutosaveFs::new(),
         RigOptions {
-            hook: Some(panicking_hook()),
+            hook: Some(hook),
             ..RigOptions::default()
         },
     );
@@ -1624,4 +1612,65 @@ fn p2_the_forced_autosave_carries_the_version_of_the_session_migrations() {
         history_header(&own),
         [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 3, 0, 0, 0]
     );
+}
+
+// ---- 開くジョブがスレッドを作れなかった場合・自分でキャンセルを返した場合 (f016 の J4) ----
+
+#[test]
+fn j4_a_spawn_failure_of_the_recovery_open_job_keeps_the_original() {
+    let capture = Capture::start();
+    let (base, writer, folder, _song) = a8_setup();
+    let before = snapshot(&folder);
+    let mut app = App::start(base, vec![writer]);
+    let leftover = app.only();
+    app.session().job_host().fail_next_spawn();
+
+    app.recover(&leftover);
+    let events = app.settle();
+
+    assert_eq!(
+        recovery_events(&events),
+        vec![SessionEvent::ProjectOpenFailed {
+            path: folder.clone(),
+            failure: ProjectOpenFailure::CannotOpen
+        }]
+    );
+    assert_eq!(snapshot(&folder), before, "元のフォルダは残り、変わらない");
+    assert!(lock_is_free(&folder.join("session.lock")));
+    assert_eq!(app.track_count(), 0);
+    assert!(!app.session().recovery_in_progress());
+    assert_eq!(capture.lines("panic caught").len(), 0);
+    assert_eq!(capture.lines("job failed").len(), 1);
+}
+
+#[test]
+fn a_job_that_returns_cancelled_by_itself_during_recovery_is_only_logged() {
+    let capture = Capture::start();
+    let (base, writer, folder, _song) = a8_setup();
+    let mut app = App::start_with(
+        base,
+        vec![writer],
+        ScriptAutosaveFs::new(),
+        RigOptions {
+            hook: Some(cancelling_hook()),
+            ..RigOptions::default()
+        },
+    );
+    let leftover = app.only();
+
+    app.recover(&leftover);
+    // 本体は、キャンセルの旗が立っていないのに、進捗の通知を受けてキャンセルの結果を返す
+    let events = app.poll_until("開くジョブが終わらない", |session| {
+        !session.is_opening()
+    });
+
+    assert_eq!(recovery_events(&events), Vec::<SessionEvent>::new());
+    assert_eq!(capture.lines("job cancelled").len(), 1);
+    assert_eq!(capture.lines("job failed").len(), 0);
+    // 元のフォルダは消されていない (`session.lock` を開いたままなので、中身は読まない)
+    assert!(folder.join("project.json").is_file());
+    assert!(folder.join("history.bin").is_file());
+    assert_eq!(app.track_count(), 0);
+    // 旗を立てたキャンセルではないので、復旧のキャンセルの扱いはしない (復旧の最中のまま。 今の挙動)
+    assert!(app.session().recovery_in_progress());
 }

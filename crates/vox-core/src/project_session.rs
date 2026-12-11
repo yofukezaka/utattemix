@@ -1,7 +1,6 @@
 //! プロジェクトの保存のワーカー、開くジョブ、同じフォルダの保存と読み取りの排他。
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use vox_io::project::{
@@ -13,9 +12,12 @@ use vox_io::{
 };
 use vox_model::{Document, Source, SourceHash, ViewSettings};
 
-use crate::job::JobResult;
+use crate::job::{
+    JobContext, JobDefinition, JobId, JobKind, JobOutcome, StageProgress, file_name_of,
+};
 use crate::peaks::WaveformPeaks;
 use crate::registry::{MissingKind, SourceRegistry};
+use crate::session::{Session, SessionEvent};
 
 /// プロジェクトを開けなかった理由の種類。 ユーザー向けの文は vox-app が組み立てる。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -225,218 +227,231 @@ fn referenced_sources(
 
 // ---- 開く ----
 
-/// 開くジョブの進捗とキャンセルの受け渡し。
+/// 開くジョブの進捗の整数。 処理済みの割合は (F + s1 + … + sN) ÷ (N + 1)。 F は `.bak` の復元と `project.json`・
+/// `history.bin` の読み取りが終わったら 1 (段階 0)。 si はソースのハッシュ・デコード・ピークの 3 段階の割合の
+/// 平均で、参照切れと決まったら 1 (段階 `1 + 3 × (i - 1)` から 3 つ)。 整数は × 100 の小数部を切り捨てた値で、
+/// `JobContext::finish` までは 99 を超えない。 100 は `finish` だけが出す。
 ///
-/// 処理済みの割合は (F + s1 + … + sN) ÷ (N + 1)。 F は `.bak` の復元と `project.json`・`history.bin` の読み取りが
-/// 終わったら 1。 si はソースのハッシュ・デコード・ピークの 3 段階の割合の平均で、参照切れと決まったら 1。
-/// 進捗の整数は × 100 の小数部を切り捨てた値で、減らさず、`finish` までは 99 を超えない。
-pub(crate) struct OpenProgress {
-    cancel: Arc<AtomicBool>,
-    percent: Arc<AtomicU8>,
-    state: Mutex<ProgressState>,
-    extra: Option<Arc<dyn LoadObserver>>,
+/// 元の式の演算の順を保つため、段階の重み (`StageProgress::weight`) は使わない。 宣言した重み (読み取り 1、各ソースの
+/// 3 段階が 1/3 ずつ) と数学的には同じ値になる。 判断の記録は
+/// `docs/thoughts/2026-12-11-f016-percent-formula-per-definition.md`。
+pub(crate) fn open_percent(stages: &[StageProgress]) -> u8 {
+    let file = stages.first().map_or(0.0, |stage| stage.fraction);
+    let sources = stages.get(1..).unwrap_or(&[]);
+    let count = (sources.len() / 3) as f64;
+    let done: f64 = sources
+        .chunks(3)
+        .map(|chunk| chunk.iter().map(|stage| stage.fraction).sum::<f64>() / 3.0)
+        .sum();
+    let ratio = (file + done) / (count + 1.0);
+    // 浮動小数点の誤差で 1 下がらないよう、ごく小さい値を足してから切り捨てる
+    ((ratio * 100.0 + 1e-9).floor().clamp(0.0, 99.0)) as u8
 }
 
-struct ProgressState {
-    file_done: bool,
-    /// ソースごとの 3 段階の割合 (ハッシュ、デコード、ピーク)。 参照切れは 3 つとも 1。
-    sources: Vec<[f64; 3]>,
+/// 開くジョブの結果。
+pub(crate) enum OpenOutput {
+    /// 完了した。
+    Opened(Box<OpenedBundle>),
+    /// 読み取りに失敗した。
+    Failed(ProjectOpenFailure),
+    /// キャンセルで止まった。
+    Cancelled,
+    /// ワーカーが panic したか、スレッドを作れなかった (読み取りの失敗ではない)。
+    Aborted,
 }
 
-impl OpenProgress {
+/// プロジェクトを開くジョブ。 `dir` は開くフォルダ、`name` はステータス表示の行の名前。
+pub(crate) struct OpenJob {
+    dir: PathBuf,
+    name: String,
+    cache_dir: PathBuf,
+    env: LoadEnv,
+    migrations: Migrations,
+}
+
+impl OpenJob {
     pub(crate) fn new(
-        cancel: Arc<AtomicBool>,
-        percent: Arc<AtomicU8>,
-        extra: Option<Arc<dyn LoadObserver>>,
-    ) -> Arc<OpenProgress> {
-        Arc::new(OpenProgress {
-            cancel,
-            percent,
-            state: Mutex::new(ProgressState {
-                file_done: false,
-                sources: Vec::new(),
-            }),
-            extra,
-        })
-    }
-
-    fn cancelled(&self) -> bool {
-        self.cancel.load(Ordering::SeqCst)
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, ProgressState> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// 進捗の整数を求めて、減らさずに書く。
-    fn publish(&self, state: &ProgressState) {
-        let count = state.sources.len() as f64;
-        let done: f64 = state
-            .sources
-            .iter()
-            .map(|fractions| fractions.iter().sum::<f64>() / 3.0)
-            .sum();
-        let file = if state.file_done { 1.0 } else { 0.0 };
-        let ratio = (file + done) / (count + 1.0);
-        // 浮動小数点の誤差で 1 下がらないよう、ごく小さい値を足してから切り捨てる
-        let value = ((ratio * 100.0 + 1e-9).floor().clamp(0.0, 99.0)) as u8;
-        self.percent.fetch_max(value, Ordering::SeqCst);
-    }
-
-    /// 読み取りと検査が終わった。 ソースが `count` 件。
-    fn file_done(&self, count: usize) {
-        let mut state = self.lock();
-        state.file_done = true;
-        state.sources = vec![[0.0; 3]; count];
-        self.publish(&state);
-    }
-
-    fn missing(&self, index: usize) {
-        let mut state = self.lock();
-        if let Some(fractions) = state.sources.get_mut(index) {
-            *fractions = [1.0; 3];
+        dir: PathBuf,
+        name: String,
+        cache_dir: PathBuf,
+        env: LoadEnv,
+        migrations: Migrations,
+    ) -> OpenJob {
+        OpenJob {
+            dir,
+            name,
+            cache_dir,
+            env,
+            migrations,
         }
-        self.publish(&state);
     }
 
-    /// 最後の処理が終わった。 進捗を 100 にする。
-    fn finish(&self) {
-        self.percent.store(100, Ordering::SeqCst);
-    }
-
-    fn observer(self: &Arc<Self>, index: usize) -> SourceObserver {
-        SourceObserver {
-            progress: Arc::clone(self),
-            index,
-        }
+    /// ステータス表示の行の名前を、フォルダの名前にする。
+    pub(crate) fn name_of(dir: &Path) -> String {
+        file_name_of(dir)
     }
 }
 
-/// 1 つのソースの読み込みの通知を、開くジョブの進捗とキャンセルにつなぐ。
-pub(crate) struct SourceObserver {
-    progress: Arc<OpenProgress>,
-    index: usize,
-}
+impl JobDefinition for OpenJob {
+    type Output = OpenOutput;
 
-impl LoadObserver for SourceObserver {
-    fn progress(&self, stage: Stage, fraction: f64) -> Flow {
-        let stage_index = match stage {
-            Stage::Hash => 0,
-            Stage::Decode => 1,
-            Stage::Peaks => 2,
+    fn kind(&self) -> JobKind {
+        JobKind::OpenProject
+    }
+
+    fn row_name(&self) -> String {
+        self.name.clone()
+    }
+
+    fn log_path(&self) -> &Path {
+        &self.dir
+    }
+
+    fn thread_prefix(&self) -> &'static str {
+        "open-job"
+    }
+
+    /// 読み取り (重み 1)。 読み取りの後に、ソースごとの 3 段階 (重みの和が 1) を足す。
+    fn stages(&self) -> Vec<f64> {
+        vec![1.0]
+    }
+
+    fn percent(&self, stages: &[StageProgress]) -> u8 {
+        open_percent(stages)
+    }
+
+    fn run(&self, ctx: &JobContext) -> OpenOutput {
+        if ctx.is_cancelled() {
+            return OpenOutput::Cancelled;
+        }
+        // `.bak` の復元と読み取りは、同じフォルダの保存の手順 1〜4 と同時に行わない
+        let read = {
+            let _guard = lock_folder(&self.dir);
+            read_project(&self.dir, self.env.fs.as_ref(), &self.migrations)
         };
-        {
-            let mut state = self.progress.lock();
-            if let Some(fractions) = state.sources.get_mut(self.index)
-                && fraction.is_finite()
-            {
-                fractions[stage_index] = fractions[stage_index].max(fraction.clamp(0.0, 1.0));
+        let opened = match read {
+            Ok(opened) => opened,
+            Err(OpenError::CannotOpen) => {
+                return OpenOutput::Failed(ProjectOpenFailure::CannotOpen);
             }
-            self.progress.publish(&state);
-        }
-        if self.progress.cancelled() {
-            return Flow::Cancel;
-        }
-        if let Some(extra) = &self.progress.extra
-            && extra.progress(stage, fraction) == Flow::Cancel
-        {
-            return Flow::Cancel;
-        }
-        // 差し込んだ受け手が止まっている間に、キャンセルが要求されたかもしれない
-        if self.progress.cancelled() {
-            return Flow::Cancel;
-        }
-        Flow::Continue
-    }
-}
-
-/// 開くジョブの依頼。
-pub(crate) struct OpenRequest {
-    pub(crate) dir: PathBuf,
-    pub(crate) cache_dir: PathBuf,
-    pub(crate) job_id: u64,
-    pub(crate) env: LoadEnv,
-    pub(crate) migrations: Migrations,
-}
-
-/// 開くジョブの本体 (ワーカースレッドで動く)。
-pub(crate) fn run_open(req: &OpenRequest, progress: &Arc<OpenProgress>) -> JobResult {
-    if progress.cancelled() {
-        return JobResult::Cancelled;
-    }
-    // `.bak` の復元と読み取りは、同じフォルダの保存の手順 1〜4 と同時に行わない
-    let read = {
-        let _guard = lock_folder(&req.dir);
-        read_project(&req.dir, req.env.fs.as_ref(), &req.migrations)
-    };
-    let opened = match read {
-        Ok(opened) => opened,
-        Err(OpenError::CannotOpen) => {
-            return JobResult::ProjectFailed(ProjectOpenFailure::CannotOpen);
-        }
-        Err(OpenError::NewerVersion) => {
-            return JobResult::ProjectFailed(ProjectOpenFailure::NewerVersion);
-        }
-    };
-    if progress.cancelled() {
-        return JobResult::Cancelled;
-    }
-    progress.file_done(opened.project.sources.len());
-
-    let mut registry = SourceRegistry::new();
-    for (index, source) in opened.project.sources.iter().enumerate() {
-        if progress.cancelled() {
-            return JobResult::Cancelled;
-        }
-        let path = source.path.clone();
-        // 絶対パスでないパスは、ファイルを探さずに、ファイルがない場合と同じ参照切れにする
-        if !path.is_absolute() {
-            registry.register_missing(source.clone(), MissingKind::NotFound { path });
-            progress.missing(index);
-            continue;
-        }
-        let request = LoadRequest {
-            path: path.clone(),
-            cache_dir: req.cache_dir.clone(),
-            job_id: req.job_id,
+            Err(OpenError::NewerVersion) => {
+                return OpenOutput::Failed(ProjectOpenFailure::NewerVersion);
+            }
         };
-        let observer = progress.observer(index);
-        match load_source_expecting(&request, &req.env, &observer, Some(source.hash)) {
-            Ok(LoadOutcome::Cancelled) => return JobResult::Cancelled,
-            Ok(LoadOutcome::HashMismatch { .. }) => {
-                registry.register_missing(source.clone(), MissingKind::HashMismatch { path });
-                progress.missing(index);
+        if ctx.is_cancelled() {
+            return OpenOutput::Cancelled;
+        }
+        // ソースの数が決まったので、ソースごとの 3 段階を足してから、読み取りの割合を 1 にする
+        // (逆にすると、段階を足す前の整数が 99 になる)
+        let sources = &opened.project.sources;
+        let first_stage = ctx.add_stages(&vec![1.0 / 3.0; sources.len() * 3]);
+        ctx.report(0, 1.0);
+
+        let mut registry = SourceRegistry::new();
+        for (index, source) in sources.iter().enumerate() {
+            if ctx.is_cancelled() {
+                return OpenOutput::Cancelled;
             }
-            Ok(LoadOutcome::Loaded { info, pcm, .. }) => {
-                // ピークの段階の開始を通知する (ここで止められる)
-                if observer.progress(Stage::Peaks, 0.0) == Flow::Cancel {
-                    return JobResult::Cancelled;
-                }
-                match WaveformPeaks::build(pcm.samples(), info.channels, &observer) {
-                    // サンプルレート・チャンネル数・フレーム数は、用意で得た値を使う
-                    Some(peaks) => registry.register(info, pcm, peaks),
-                    None => return JobResult::Cancelled,
-                }
-            }
-            Err(LoadError::NotFound { .. }) => {
+            let base = first_stage + index * 3;
+            let path = source.path.clone();
+            // 絶対パスでないパスは、ファイルを探さずに、ファイルがない場合と同じ参照切れにする
+            if !path.is_absolute() {
                 registry.register_missing(source.clone(), MissingKind::NotFound { path });
-                progress.missing(index);
+                report_missing(ctx, base);
+                continue;
             }
-            Err(_) => {
-                registry.register_missing(source.clone(), MissingKind::Unreadable { path });
-                progress.missing(index);
+            let request = LoadRequest {
+                path: path.clone(),
+                cache_dir: self.cache_dir.clone(),
+                job_id: ctx.id().0,
+            };
+            let observer = ctx.observer(base);
+            match load_source_expecting(&request, &self.env, &observer, Some(source.hash)) {
+                Ok(LoadOutcome::Cancelled) => return OpenOutput::Cancelled,
+                Ok(LoadOutcome::HashMismatch { .. }) => {
+                    registry.register_missing(source.clone(), MissingKind::HashMismatch { path });
+                    report_missing(ctx, base);
+                }
+                Ok(LoadOutcome::Loaded { info, pcm, .. }) => {
+                    // ピークの段階の開始を通知する (ここで止められる)
+                    if observer.progress(Stage::Peaks, 0.0) == Flow::Cancel {
+                        return OpenOutput::Cancelled;
+                    }
+                    match WaveformPeaks::build(pcm.samples(), info.channels, &observer) {
+                        // サンプルレート・チャンネル数・フレーム数は、用意で得た値を使う
+                        Some(peaks) => registry.register(info, pcm, peaks),
+                        None => return OpenOutput::Cancelled,
+                    }
+                }
+                Err(LoadError::NotFound { .. }) => {
+                    registry.register_missing(source.clone(), MissingKind::NotFound { path });
+                    report_missing(ctx, base);
+                }
+                Err(_) => {
+                    registry.register_missing(source.clone(), MissingKind::Unreadable { path });
+                    report_missing(ctx, base);
+                }
             }
         }
+        if ctx.is_cancelled() {
+            return OpenOutput::Cancelled;
+        }
+        let bundle = OpenedBundle {
+            document: opened.project.document,
+            history: opened.history,
+            view: opened.project.view,
+            registry,
+        };
+        ctx.finish();
+        OpenOutput::Opened(Box::new(bundle))
     }
-    if progress.cancelled() {
-        return JobResult::Cancelled;
+
+    fn on_panic(&self) -> OpenOutput {
+        OpenOutput::Aborted
     }
-    let bundle = OpenedBundle {
-        document: opened.project.document,
-        history: opened.history,
-        view: opened.project.view,
-        registry,
-    };
-    progress.finish();
-    JobResult::ProjectOpened(Box::new(bundle))
+
+    fn on_spawn_failed(&self) -> OpenOutput {
+        OpenOutput::Aborted
+    }
+
+    fn outcome(&self, output: &OpenOutput) -> JobOutcome {
+        match output {
+            OpenOutput::Opened(_) => JobOutcome::Completed,
+            OpenOutput::Failed(failure) => JobOutcome::Failed(format!("{failure:?}")),
+            OpenOutput::Aborted => JobOutcome::Failed("ProjectAborted".to_string()),
+            OpenOutput::Cancelled => JobOutcome::Cancelled,
+        }
+    }
+
+    fn apply(
+        &self,
+        id: JobId,
+        output: OpenOutput,
+        session: &mut Session,
+        events: &mut Vec<SessionEvent>,
+    ) {
+        let dir = self.dir.clone();
+        match output {
+            OpenOutput::Opened(bundle) => session.stage_opened_project(id, bundle, dir),
+            // アプリより新しい版のときだけ、復旧の元のセッションのフォルダを残す
+            OpenOutput::Failed(failure) => {
+                let keep_folder = failure == ProjectOpenFailure::NewerVersion;
+                session.open_failed(id, dir, failure, keep_folder, events);
+            }
+            // 読み取りの失敗ではないので、復旧の元のセッションのフォルダは消さずに残す
+            OpenOutput::Aborted => {
+                session.open_failed(id, dir, ProjectOpenFailure::CannotOpen, true, events);
+            }
+            OpenOutput::Cancelled => {}
+        }
+    }
+
+    fn discarded(&self, id: JobId, session: &mut Session) {
+        session.open_job_discarded(id);
+    }
+}
+
+/// 参照切れと決まったソース (段階 `base` から 3 つ) の割合を、1 回で、すべて 1 にする (途中の整数を出さない)。
+fn report_missing(ctx: &JobContext, base: usize) {
+    ctx.report_many(&[(base, 1.0), (base + 1, 1.0), (base + 2, 1.0)]);
 }

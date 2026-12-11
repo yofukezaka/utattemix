@@ -3,13 +3,13 @@
 
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crossbeam_channel::{Sender, bounded};
 use vox_io::{FileOps, FileStamp, Flow, LoadObserver, ReadSeek, RealFileOps, Stage};
 
-use crate::test_support::{Gate, StopHandle};
+use crate::test_support::{Gate, StopHandle, only_for_job};
 use crate::{JobId, ObserverHook};
 
 /// 差し替えられるファイル操作の種類。
@@ -280,12 +280,6 @@ impl FileOps for ScriptFs {
 /// ジョブを始めた順に数え、`index` 番目 (0 始まり) のジョブだけ、`stage` の最初の通知で、テストが再開させるまで
 /// 止まる偽の処理を差し込む口。
 pub(crate) fn stop_job_hook(index: usize, stage: Stage) -> (ObserverHook, Arc<StopHandle>) {
-    struct Silent;
-    impl LoadObserver for Silent {
-        fn progress(&self, _stage: Stage, _fraction: f64) -> Flow {
-            Flow::Continue
-        }
-    }
     struct StopAt {
         stage: Stage,
         signal: Arc<StopSignal>,
@@ -299,16 +293,11 @@ pub(crate) fn stop_job_hook(index: usize, stage: Stage) -> (ObserverHook, Arc<St
         }
     }
     let (signal, handle) = StopSignal::new();
-    let started = AtomicUsize::new(0);
-    let hook: ObserverHook = Arc::new(move |_id: JobId| {
-        if started.fetch_add(1, Ordering::SeqCst) == index {
-            Arc::new(StopAt {
-                stage,
-                signal: Arc::clone(&signal),
-            }) as Arc<dyn LoadObserver>
-        } else {
-            Arc::new(Silent) as Arc<dyn LoadObserver>
-        }
+    let inner: ObserverHook = Arc::new(move |_id: JobId| {
+        Arc::new(StopAt {
+            stage,
+            signal: Arc::clone(&signal),
+        }) as Arc<dyn LoadObserver>
     });
-    (hook, handle)
+    (only_for_job(index, inner), handle)
 }

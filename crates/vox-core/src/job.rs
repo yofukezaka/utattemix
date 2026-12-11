@@ -1,18 +1,29 @@
-//! 読み込みのジョブ。 ハッシュの計算、デコードとキャッシュファイルの書き込み、波形ピークの作成を、
-//! 1 つのバックグラウンドのジョブとして実行する。
+//! ジョブの共通の部品 (f016)。 ジョブの種類ごとの定義 (`JobDefinition`)、本体に渡す口 (`JobContext`)、ジョブの
+//! 一覧と結果の 1 本のチャンネルを持つ `JobHost` を置く。 進捗・キャンセル・panic の捕捉・結果の受け渡しは、
+//! ここだけが行う。 読み込み・プロジェクトを開く・再リンクの 3 種の定義は、それぞれ `load_job.rs`・
+//! `project_session.rs`・`relink.rs` にある。
 
-use std::path::{Path, PathBuf};
+use std::any::Any;
+use std::panic::AssertUnwindSafe;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 
-use vox_io::{
-    Flow, LoadEnv, LoadError, LoadObserver, LoadOutcome, LoadRequest, PcmMap, Stage, load_source,
-    percent,
-};
-use vox_model::{Source, SourceHash, TrackRole};
+use crossbeam_channel::{Receiver, Sender};
 
-use crate::peaks::WaveformPeaks;
-use crate::project_session::{OpenedBundle, ProjectOpenFailure};
+use vox_io::{Flow, LoadObserver, Stage};
+
+use crate::logging;
+use crate::session::{Session, SessionEvent};
+
+/// ステータス表示の行に出す、拡張子を含むファイル名 (パスの最後の要素。 なければパス全体)。
+pub(crate) fn file_name_of(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
 
 /// ジョブの識別子 (アプリの実行中で一意)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -40,165 +51,521 @@ pub struct JobStatus {
     pub percent: u8,
 }
 
-/// ジョブの終わり方。
-pub(crate) enum JobResult {
-    /// 読み込みが完了した。
-    Loaded {
-        source: Source,
-        pcm: PcmMap,
-        peaks: WaveformPeaks,
-    },
-    /// 失敗した。
-    Failed(LoadError),
-    /// キャンセルで止まった。
+/// 段階の宣言と、処理済みの割合。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct StageProgress {
+    /// 段階の重み。
+    pub(crate) weight: f64,
+    /// 処理済みの割合 (0 以上 1 以下。 減らさない)。
+    pub(crate) fraction: f64,
+}
+
+/// 本体が返した結果の見立て。 ログと、結果を反映するかどうかを決める。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum JobOutcome {
+    /// 完了した。
+    Completed,
+    /// 失敗した。 文字列はログの `error`。
+    Failed(String),
+    /// 本体が自分でキャンセルを返した。
     Cancelled,
-    /// 再リンクのジョブが完了した (ハッシュが一致し、サンプルを用意できた)。
-    Relinked {
-        source: Source,
-        pcm: PcmMap,
-        peaks: WaveformPeaks,
-    },
-    /// 再リンクで選んだファイルの内容のハッシュが、ソースのハッシュと違う。
-    RelinkHashMismatch,
-    /// 再リンクで選んだファイルを読めない (I/O エラー) か、サンプルを用意できない。
-    RelinkUnreadable,
-    /// プロジェクトを開くジョブが完了した。
-    ProjectOpened(Box<OpenedBundle>),
-    /// プロジェクトを開くジョブが失敗した。
-    ProjectFailed(ProjectOpenFailure),
-    /// プロジェクトを開くジョブのワーカーが panic したか、スレッドを作れなかった (読み取りの失敗ではない)。
-    ProjectAborted,
 }
 
-/// ワーカースレッドが、ジョブの最後に UI スレッドへ送る知らせ。
-pub(crate) struct JobMessage {
-    pub(crate) id: JobId,
-    pub(crate) result: JobResult,
+/// 段階の列から進捗の整数を求める既定の式。 `Σ(重み × 割合) × 100 ÷ Σ重み` の小数部を切り捨てる。 全段階の割合が
+/// 1.0 以上のときだけ 100、それ以外は 99 以下。 段階がなければ 0。
+pub(crate) fn default_percent(stages: &[StageProgress]) -> u8 {
+    if stages.is_empty() {
+        return 0;
+    }
+    if stages.iter().all(|stage| stage.fraction >= 1.0) {
+        return 100;
+    }
+    let total: f64 = stages.iter().map(|stage| stage.weight).sum();
+    if total.is_nan() || total <= 0.0 {
+        return 0;
+    }
+    let done: f64 = stages
+        .iter()
+        .map(|stage| stage.weight * stage.fraction)
+        .sum();
+    // 浮動小数点の丸めで 100 にならないよう、すべて終わっていなければ 99 で止める
+    ((done * 100.0 / total).floor() as u8).min(99)
 }
 
-/// ジョブの進捗とキャンセルの受け渡し。 ジョブの 3 つの段階の処理済みの割合から、全体の進捗を求める。
-///
-/// 通知のたびに、段階の割合 (減らさない) を更新し、進捗の整数を更新してから、テストが差し込んだ受け手
-/// (`extra`) を呼ぶ。 `extra` が止まっている間も、進捗の整数は止まる直前の値を読める。
-pub(crate) struct JobObserver {
-    cancel: Arc<AtomicBool>,
-    percent: Arc<AtomicU8>,
-    fractions: Mutex<[f64; 3]>,
-    extra: Option<Arc<dyn LoadObserver>>,
+/// ジョブの種類ごとの定義。 結果の型を持ち、結果を UI スレッドで反映する処理までを 1 か所に集める。
+pub(crate) trait JobDefinition: Send + Sync + 'static {
+    /// 本体が返す結果。
+    type Output: Send + 'static;
+    fn kind(&self) -> JobKind;
+    /// ステータス表示の行の名前 (`JobStatus::file_name`)。
+    fn row_name(&self) -> String;
+    /// ログの `path`。
+    fn log_path(&self) -> &Path;
+    /// ワーカースレッドの名前の接頭辞。 名前は `{prefix}-{id}`。
+    fn thread_prefix(&self) -> &'static str;
+    /// 始めの段階の重み。 本体が `JobContext::add_stages` で足してもよい。
+    fn stages(&self) -> Vec<f64>;
+    /// 進捗の整数。 既定は `default_percent`。
+    fn percent(&self, stages: &[StageProgress]) -> u8 {
+        default_percent(stages)
+    }
+    /// 本体 (ワーカースレッドで動く)。
+    fn run(&self, ctx: &JobContext) -> Self::Output;
+    /// 本体が panic したときの結果。
+    fn on_panic(&self) -> Self::Output;
+    /// スレッドを作れなかったときの結果。
+    fn on_spawn_failed(&self) -> Self::Output;
+    /// 結果の見立て (ログ用)。
+    fn outcome(&self, output: &Self::Output) -> JobOutcome;
+    /// 結果を反映する (UI スレッドで動く)。 旗を立てたジョブと、`Cancelled` の結果には呼ばない。
+    fn apply(
+        &self,
+        id: JobId,
+        output: Self::Output,
+        session: &mut Session,
+        events: &mut Vec<SessionEvent>,
+    );
+    /// 旗を立てたジョブの結果を捨てたときに呼ぶ。
+    fn discarded(&self, _id: JobId, _session: &mut Session) {}
 }
 
-impl JobObserver {
-    pub(crate) fn new(
-        cancel: Arc<AtomicBool>,
-        percent: Arc<AtomicU8>,
-        extra: Option<Arc<dyn LoadObserver>>,
-    ) -> JobObserver {
-        JobObserver {
-            cancel,
-            percent,
-            fractions: Mutex::new([0.0; 3]),
-            extra,
+/// 型を消した `JobDefinition`。 結果は `Box<dyn Any + Send>` で受け渡す。
+trait ErasedJob: Send + Sync {
+    fn as_any(&self) -> &dyn Any;
+    fn kind(&self) -> JobKind;
+    fn row_name(&self) -> String;
+    fn log_path(&self) -> &Path;
+    fn thread_prefix(&self) -> &'static str;
+    fn stages(&self) -> Vec<f64>;
+    fn percent(&self, stages: &[StageProgress]) -> u8;
+    fn spawn_failed_output(&self) -> Box<dyn Any + Send>;
+    fn outcome(&self, output: &(dyn Any + Send)) -> JobOutcome;
+    fn apply(
+        &self,
+        id: JobId,
+        output: Box<dyn Any + Send>,
+        session: &mut Session,
+        events: &mut Vec<SessionEvent>,
+    );
+    fn discarded(&self, id: JobId, session: &mut Session);
+}
+
+impl<D: JobDefinition> ErasedJob for D {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn kind(&self) -> JobKind {
+        JobDefinition::kind(self)
+    }
+
+    fn row_name(&self) -> String {
+        JobDefinition::row_name(self)
+    }
+
+    fn log_path(&self) -> &Path {
+        JobDefinition::log_path(self)
+    }
+
+    fn thread_prefix(&self) -> &'static str {
+        JobDefinition::thread_prefix(self)
+    }
+
+    fn stages(&self) -> Vec<f64> {
+        JobDefinition::stages(self)
+    }
+
+    fn percent(&self, stages: &[StageProgress]) -> u8 {
+        JobDefinition::percent(self, stages)
+    }
+
+    fn spawn_failed_output(&self) -> Box<dyn Any + Send> {
+        Box::new(JobDefinition::on_spawn_failed(self))
+    }
+
+    fn outcome(&self, output: &(dyn Any + Send)) -> JobOutcome {
+        match output.downcast_ref::<D::Output>() {
+            Some(output) => JobDefinition::outcome(self, output),
+            // 自分が作った結果の型と違うことはない
+            None => {
+                debug_assert!(false, "結果の型が定義の型と違う");
+                JobOutcome::Failed("unexpected job output type".to_string())
+            }
         }
     }
 
-    fn cancelled(&self) -> bool {
+    fn apply(
+        &self,
+        id: JobId,
+        output: Box<dyn Any + Send>,
+        session: &mut Session,
+        events: &mut Vec<SessionEvent>,
+    ) {
+        match output.downcast::<D::Output>() {
+            Ok(output) => JobDefinition::apply(self, id, *output, session, events),
+            // 自分が作った結果の型と違うことはない
+            Err(_) => debug_assert!(false, "結果の型が定義の型と違う"),
+        }
+    }
+
+    fn discarded(&self, id: JobId, session: &mut Session) {
+        JobDefinition::discarded(self, id, session);
+    }
+}
+
+/// ログに書くジョブの種類の名前。
+fn kind_name(kind: JobKind) -> &'static str {
+    match kind {
+        JobKind::Load => "load",
+        JobKind::OpenProject => "open_project",
+        JobKind::Relink => "relink",
+    }
+}
+
+/// 本体に渡す口。 段階の処理済みの割合の報告、キャンセルの確認、段階の追加を行う。
+pub(crate) struct JobContext {
+    id: JobId,
+    cancel: Arc<AtomicBool>,
+    percent: Arc<AtomicU8>,
+    stages: Mutex<Vec<StageProgress>>,
+    definition: Arc<dyn ErasedJob>,
+    /// `ObserverHook` が返した受け手。
+    extra: Option<Arc<dyn LoadObserver>>,
+}
+
+impl JobContext {
+    pub(crate) fn id(&self) -> JobId {
+        self.id
+    }
+
+    /// キャンセルが要求されたか。
+    pub(crate) fn is_cancelled(&self) -> bool {
         self.cancel.load(Ordering::SeqCst)
     }
 
-    fn update(&self, stage: Stage, fraction: f64) {
-        let index = match stage {
+    fn lock_stages(&self) -> std::sync::MutexGuard<'_, Vec<StageProgress>> {
+        self.stages.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 段階 `stage` の処理済みの割合を報告する。 割合は 0 以上 1 以下に収め、有限でない値と、ない段階への報告は
+    /// 無視する。 段階の割合も進捗の整数も減らさない。 `extra` は呼ばない。
+    pub(crate) fn report(&self, stage: usize, fraction: f64) {
+        self.report_many(&[(stage, fraction)]);
+    }
+
+    /// 複数の段階 `(段階の番号, 処理済みの割合)` を、1 回のロックでまとめて報告し、進捗の整数を 1 回だけ更新する
+    /// (途中の組み合わせの整数を出さない)。 各割合の扱いは `report` と同じ。
+    pub(crate) fn report_many(&self, updates: &[(usize, f64)]) {
+        let mut stages = self.lock_stages();
+        for &(stage, fraction) in updates {
+            if let Some(progress) = stages.get_mut(stage)
+                && fraction.is_finite()
+            {
+                progress.fraction = progress.fraction.max(fraction.clamp(0.0, 1.0));
+            }
+        }
+        let value = self.definition.percent(&stages);
+        self.percent.fetch_max(value, Ordering::SeqCst);
+    }
+
+    /// 段階を足す。 足した最初の段階の番号を返す。
+    pub(crate) fn add_stages(&self, weights: &[f64]) -> usize {
+        let mut stages = self.lock_stages();
+        let first = stages.len();
+        stages.extend(weights.iter().map(|&weight| StageProgress {
+            weight,
+            fraction: 0.0,
+        }));
+        first
+    }
+
+    /// 進捗の整数を 100 にする (最後の処理が終わった)。
+    pub(crate) fn finish(&self) {
+        self.percent.store(100, Ordering::SeqCst);
+    }
+
+    /// vox-io の `LoadObserver` として使う口。 `Stage::Hash`・`Decode`・`Peaks` を、段階 `base`・`base + 1`・
+    /// `base + 2` に写す。 通知のたびに、進捗の整数を更新し、キャンセルの旗を見て、`extra` を呼び、もう一度旗を見る。
+    pub(crate) fn observer(&self, base: usize) -> impl LoadObserver + '_ {
+        StageObserver { ctx: self, base }
+    }
+}
+
+struct StageObserver<'a> {
+    ctx: &'a JobContext,
+    base: usize,
+}
+
+impl LoadObserver for StageObserver<'_> {
+    fn progress(&self, stage: Stage, fraction: f64) -> Flow {
+        let offset = match stage {
             Stage::Hash => 0,
             Stage::Decode => 1,
             Stage::Peaks => 2,
         };
-        let mut fractions = self.fractions.lock().unwrap_or_else(|e| e.into_inner());
-        if fraction.is_finite() {
-            fractions[index] = fractions[index].max(fraction.clamp(0.0, 1.0));
-        }
-        let value = percent(fractions[0], fractions[1], fractions[2]);
-        // 進捗は減らさない
-        self.percent.fetch_max(value, Ordering::SeqCst);
-    }
-}
-
-impl LoadObserver for JobObserver {
-    fn progress(&self, stage: Stage, fraction: f64) -> Flow {
-        self.update(stage, fraction);
-        if self.cancelled() {
+        self.ctx.report(self.base + offset, fraction);
+        if self.ctx.is_cancelled() {
             return Flow::Cancel;
         }
-        if let Some(extra) = &self.extra
+        if let Some(extra) = &self.ctx.extra
             && extra.progress(stage, fraction) == Flow::Cancel
         {
             return Flow::Cancel;
         }
         // 差し込んだ受け手が止まっている間に、キャンセルが要求されたかもしれない
-        if self.cancelled() {
+        if self.ctx.is_cancelled() {
             return Flow::Cancel;
         }
         Flow::Continue
     }
 }
 
-/// ジョブの本体 (ワーカースレッドで動く)。 ハッシュの計算とデコード (`load_source`) の後、波形ピークを作る。
-pub(crate) fn run_job(req: &LoadRequest, env: &LoadEnv, observer: &JobObserver) -> JobResult {
-    match load_source(req, env, observer) {
-        Err(error) => JobResult::Failed(error),
-        Ok(LoadOutcome::Cancelled) => JobResult::Cancelled,
-        // 期待するハッシュを渡さない読み込みでは起きない
-        Ok(LoadOutcome::HashMismatch { .. }) => JobResult::Cancelled,
-        Ok(LoadOutcome::Loaded { info, pcm, .. }) => {
-            // ピークの段階の開始を通知する (ここで止められる)
-            if observer.progress(Stage::Peaks, 0.0) == Flow::Cancel {
-                return JobResult::Cancelled;
-            }
-            match WaveformPeaks::build(pcm.samples(), info.channels, observer) {
-                Some(peaks) => JobResult::Loaded {
-                    source: info,
-                    pcm,
-                    peaks,
-                },
-                None => JobResult::Cancelled,
-            }
-        }
-    }
-}
-
-/// 実行中のジョブの種類と、結果を反映するときに要る情報。
-pub(crate) enum EntryKind {
-    /// 読み込み。 完了したら、この役割のトラックを加える。 `path` は読み込むファイル (ログに書く)。
-    Load { role: TrackRole, path: PathBuf },
-    /// プロジェクトを開く。 `dir` は開くフォルダ。
-    OpenProject { dir: PathBuf },
-    /// 参照切れのソース `hash` を、`path` のファイルに再リンクする。
-    Relink { hash: SourceHash, path: PathBuf },
-}
-
-impl EntryKind {
-    /// ログに書くジョブの種類の名前。
-    pub(crate) fn name(&self) -> &'static str {
-        match self {
-            EntryKind::Load { .. } => "load",
-            EntryKind::OpenProject { .. } => "open_project",
-            EntryKind::Relink { .. } => "relink",
-        }
-    }
-
-    /// ログに書く、ジョブの対象のパス (読み込むファイル、開くフォルダ、再リンク先のファイル)。
-    pub(crate) fn path(&self) -> &Path {
-        match self {
-            EntryKind::Load { path, .. } | EntryKind::Relink { path, .. } => path,
-            EntryKind::OpenProject { dir } => dir,
-        }
-    }
-}
-
-/// ジョブを始めたときに決まる、UI スレッド側が持つ情報。
-pub(crate) struct JobEntry {
+/// ワーカースレッドが、結果を送る知らせ。
+pub(crate) struct JobDone {
     pub(crate) id: JobId,
-    pub(crate) kind: EntryKind,
-    pub(crate) file_name: String,
-    pub(crate) cancel: Arc<AtomicBool>,
-    pub(crate) percent: Arc<AtomicU8>,
-    pub(crate) handle: Option<std::thread::JoinHandle<()>>,
+    output: Box<dyn Any + Send>,
+}
+
+/// 実行中のジョブ。
+pub(crate) struct HostEntry {
+    id: JobId,
+    definition: Arc<dyn ErasedJob>,
+    cancel: Arc<AtomicBool>,
+    percent: Arc<AtomicU8>,
+    handle: Option<JoinHandle<()>>,
+}
+
+/// 実行中のジョブの一覧と、結果を受け取る 1 本のチャンネル。 `Session` が 1 つ持つ。
+pub(crate) struct JobHost {
+    entries: Vec<HostEntry>,
+    sender: Sender<JobDone>,
+    receiver: Receiver<JobDone>,
+    #[cfg(test)]
+    fail_next_spawn: bool,
+}
+
+impl JobHost {
+    pub(crate) fn new() -> JobHost {
+        let (sender, receiver) = crossbeam_channel::unbounded();
+        JobHost {
+            entries: Vec::new(),
+            sender,
+            receiver,
+            #[cfg(test)]
+            fail_next_spawn: false,
+        }
+    }
+
+    /// ジョブを始める。 「job started」を書き、`make_extra` (`ObserverHook` を呼んで受け手を得る) を呼び、
+    /// ワーカースレッドで本体を動かす (この順)。 スレッドを作れなければ、`on_spawn_failed` の結果を届ける
+    /// (「panic caught」は書かない)。
+    pub(crate) fn start<D: JobDefinition>(
+        &mut self,
+        id: JobId,
+        definition: D,
+        make_extra: impl FnOnce() -> Option<Arc<dyn LoadObserver>>,
+    ) {
+        let definition = Arc::new(definition);
+        let erased: Arc<dyn ErasedJob> = definition.clone();
+        let name = kind_name(erased.kind());
+        tracing::info!(
+            kind = %name, job = id.0, path = %erased.log_path().display(), "job started"
+        );
+        let extra = make_extra();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let percent = Arc::new(AtomicU8::new(0));
+        let stages = erased
+            .stages()
+            .into_iter()
+            .map(|weight| StageProgress {
+                weight,
+                fraction: 0.0,
+            })
+            .collect();
+        let ctx = JobContext {
+            id,
+            cancel: Arc::clone(&cancel),
+            percent: Arc::clone(&percent),
+            stages: Mutex::new(stages),
+            definition: Arc::clone(&erased),
+            extra,
+        };
+        let sender = self.sender.clone();
+        let worker = logging::inherit(move || {
+            // ワーカーの panic は、その種類の「panic したときの結果」として届ける (アプリは落とさない)
+            let output = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                JobDefinition::run(&*definition, &ctx)
+            }))
+            .unwrap_or_else(|payload| {
+                logging::log_panic(name, payload.as_ref());
+                JobDefinition::on_panic(&*definition)
+            });
+            let _ = sender.send(JobDone {
+                id,
+                output: Box::new(output),
+            });
+        });
+        let builder =
+            std::thread::Builder::new().name(format!("{}-{}", erased.thread_prefix(), id.0));
+        #[cfg(test)]
+        let spawned = if std::mem::take(&mut self.fail_next_spawn) {
+            drop(worker);
+            Err(std::io::Error::other("スレッドの作成の失敗 (テスト)"))
+        } else {
+            builder.spawn(worker)
+        };
+        #[cfg(not(test))]
+        let spawned = builder.spawn(worker);
+        let handle = match spawned {
+            Ok(handle) => Some(handle),
+            Err(_) => {
+                // スレッドを作れなかったジョブも、結果として `poll` に知らせる
+                let _ = self.sender.send(JobDone {
+                    id,
+                    output: erased.spawn_failed_output(),
+                });
+                None
+            }
+        };
+        self.entries.push(HostEntry {
+            id,
+            definition: erased,
+            cancel,
+            percent,
+            handle,
+        });
+    }
+
+    /// 届いた結果を 1 つ受け取る。 待たない。
+    pub(crate) fn try_recv(&self) -> Option<JobDone> {
+        self.receiver.try_recv().ok()
+    }
+
+    /// 結果を受け取ったジョブを一覧から外す。 一覧にないジョブ (捨てたもの) なら `None`。
+    pub(crate) fn take(&mut self, id: JobId) -> Option<HostEntry> {
+        let position = self.entries.iter().position(|entry| entry.id == id)?;
+        Some(self.entries.remove(position))
+    }
+
+    /// 実行中のジョブの状態 (始めた順)。
+    pub(crate) fn statuses(&self) -> Vec<JobStatus> {
+        self.entries
+            .iter()
+            .map(|entry| JobStatus {
+                id: entry.id,
+                kind: entry.definition.kind(),
+                file_name: entry.definition.row_name(),
+                percent: entry.percent.load(Ordering::SeqCst),
+            })
+            .collect()
+    }
+
+    /// ジョブが 1 つ以上実行中か (終わったジョブも、結果を受け取るまでは実行中に数える)。
+    pub(crate) fn has_running(&self) -> bool {
+        !self.entries.is_empty()
+    }
+
+    /// ジョブ `id` にキャンセルを要求する。
+    pub(crate) fn cancel(&self, id: JobId) {
+        if let Some(entry) = self.entries.iter().find(|entry| entry.id == id) {
+            entry.cancel.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// すべてのジョブにキャンセルを要求する (待たない)。
+    pub(crate) fn cancel_all(&self) {
+        for entry in &self.entries {
+            entry.cancel.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// 種類が条件に合うジョブにキャンセルを要求する。
+    pub(crate) fn cancel_matching(&self, matches: impl Fn(JobKind) -> bool) {
+        for entry in &self.entries {
+            if matches(entry.definition.kind()) {
+                entry.cancel.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// 定義の型が `D` で、条件に合うジョブがあるか。
+    pub(crate) fn any_of<D: JobDefinition>(&self, matches: impl Fn(&D) -> bool) -> bool {
+        self.entries.iter().any(|entry| {
+            entry
+                .definition
+                .as_any()
+                .downcast_ref::<D>()
+                .is_some_and(&matches)
+        })
+    }
+
+    /// すべてのジョブが終わるのを待ち、1 つにつき「job cancelled」を書き、届いていた結果を捨てる。 旗を立てるのは
+    /// 呼び出す側が先に行う (`cancel_all`)。
+    pub(crate) fn wait_all_and_discard(&mut self) {
+        for mut entry in self.entries.drain(..) {
+            if let Some(handle) = entry.handle.take() {
+                let _ = handle.join();
+            }
+            // 結果は捨てるので、`poll` は書かない。 キャンセルして捨てたジョブとして、ここで 1 行ずつ書く
+            tracing::info!(
+                kind = %kind_name(entry.definition.kind()),
+                job = entry.id.0,
+                path = %entry.definition.log_path().display(),
+                "job cancelled"
+            );
+        }
+        while self.receiver.try_recv().is_ok() {}
+    }
+
+    /// ジョブ `id` の結果として `output` が届いたことにする (テスト用)。 一覧にないジョブの結果を捨てる経路を試す。
+    #[cfg(test)]
+    pub(crate) fn send_for_test(&self, id: JobId, output: Box<dyn Any + Send>) {
+        let _ = self.sender.send(JobDone { id, output });
+    }
+
+    /// 次の 1 回だけ、スレッドの作成を失敗させる (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn fail_next_spawn(&mut self) {
+        self.fail_next_spawn = true;
+    }
+}
+
+/// 届いた結果を 1 つ処理する (UI スレッドで動く)。 旗が立っていれば、結果によらず「job cancelled」を書いて
+/// `discarded` を呼び、反映しない。 立っていなければ `outcome` に従ってログを書き、`Cancelled` 以外は `apply` を呼ぶ。
+pub(crate) fn handle_done(
+    done: JobDone,
+    mut entry: HostEntry,
+    session: &mut Session,
+    events: &mut Vec<SessionEvent>,
+) {
+    if let Some(handle) = entry.handle.take() {
+        // 結果を送った後のスレッドは、すぐ終わる
+        let _ = handle.join();
+    }
+    let id = entry.id;
+    let kind = kind_name(entry.definition.kind());
+    let job = id.0;
+    let job_path = entry.definition.log_path().to_path_buf();
+    if entry.cancel.load(Ordering::SeqCst) {
+        tracing::info!(kind = %kind, job, path = %job_path.display(), "job cancelled");
+        entry.definition.discarded(id, session);
+        return;
+    }
+    let outcome = entry.definition.outcome(&*done.output);
+    match &outcome {
+        JobOutcome::Completed => {
+            tracing::info!(kind = %kind, job, path = %job_path.display(), "job completed");
+        }
+        JobOutcome::Failed(error) => {
+            tracing::warn!(
+                kind = %kind, job, path = %job_path.display(), error = %error, "job failed"
+            );
+        }
+        JobOutcome::Cancelled => {
+            tracing::info!(kind = %kind, job, path = %job_path.display(), "job cancelled");
+        }
+    }
+    if outcome != JobOutcome::Cancelled {
+        entry.definition.apply(id, done.output, session, events);
+    }
 }

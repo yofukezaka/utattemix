@@ -15,7 +15,12 @@ use vox_io::{
 
 use vox_engine::{EngineConfig, FakeOutput, fake_device};
 use vox_model::{FrameCount, Source, SourceHash};
+use vox_testkit::wav_pcm16;
 
+use tracing::dispatcher::DefaultGuard;
+
+use crate::autosave_tests::FakeClock;
+use crate::logging::{Logging, RealLogFs, start};
 use crate::peaks::WaveformPeaks;
 use crate::registry::SourceRegistry;
 use crate::{
@@ -124,6 +129,22 @@ pub(crate) fn blake3_hex(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
 }
 
+/// ピークの作成の途中 (処理済みの割合 0.5) で止められる WAV: 131072 フレーム (段 8 のブロック 512 個)。
+pub(crate) fn long_wav() -> Vec<u8> {
+    wav_pcm16(1, 44100, &vec![0i16; 131072])
+}
+
+/// `pcm\<ハッシュ>.pcm` の位置。
+pub(crate) fn pcm_file(tmp: &TempDir, hash_hex: &str) -> PathBuf {
+    tmp.pcm_dir().join(format!("{hash_hex}.pcm"))
+}
+
+/// テストが事前に `.pcm` を置く (`pcm` フォルダを作る)。
+pub(crate) fn place_pcm(tmp: &TempDir, hash_hex: &str, bytes: &[u8]) {
+    std::fs::create_dir_all(tmp.pcm_dir()).unwrap();
+    std::fs::write(pcm_file(tmp, hash_hex), bytes).unwrap();
+}
+
 /// キャッシュフォルダの隣の設定フォルダ (テストで `settings.json` を置く)。
 pub(crate) fn settings_dir_beside(cache_dir: &Path) -> PathBuf {
     cache_dir
@@ -198,6 +219,45 @@ pub(crate) fn registry_with(label: &str, sources: &[(u8, u32, u64)]) -> TestRegi
     TestRegistry {
         registry,
         _tmp: tmp,
+    }
+}
+
+// ---- ログの取り込み ----
+
+const FLUSH_LIMIT: Duration = Duration::from_secs(10);
+
+/// 一時フォルダにログを書く購読者を、このテストのスレッドの既定にする。 ログを読む側。
+///
+/// フィールドは、購読者の設定の解除、ログ、一時フォルダの順に捨てる。 このテストの `Session` などは、これより後に
+/// 作る (先に捨てられる)。
+pub(crate) struct Capture {
+    _guard: DefaultGuard,
+    logging: Logging,
+    dir: TempDir,
+}
+
+impl Capture {
+    pub(crate) fn start() -> Capture {
+        let dir = TempDir::new("log-events");
+        let clock = FakeClock::new(1_000_000_000);
+        let logging = start(dir.path().join("logs"), &*clock, 1, Arc::new(RealLogFs));
+        let guard = tracing::dispatcher::set_default(&logging.dispatch());
+        Capture {
+            _guard: guard,
+            logging,
+            dir,
+        }
+    }
+
+    /// 渡し済みの行を書き終えるのを待ち、`message` を含む行を書かれた順に返す。
+    pub(crate) fn lines(&self, message: &str) -> Vec<String> {
+        assert!(self.logging.flush(FLUSH_LIMIT), "ログを書き終えない");
+        let path = self.dir.path().join("logs").join(self.logging.file_name());
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        text.lines()
+            .filter(|line| line.contains(message))
+            .map(str::to_string)
+            .collect()
     }
 }
 
@@ -363,6 +423,66 @@ pub(crate) fn stepping_hook() -> (ObserverHook, Receiver<(Stage, f64)>, Sender<(
         }) as Arc<dyn LoadObserver>
     });
     (hook, arrived_rx, go_tx)
+}
+
+/// `inner` の口を、ジョブを始めた順の `index` 番目 (0 始まり) のジョブにだけ使い、ほかのジョブには何もしない
+/// 受け手を渡す口。 開くジョブの後に始める再リンクのジョブだけを止めたいときなどに使う。
+pub(crate) fn only_for_job(index: usize, inner: ObserverHook) -> ObserverHook {
+    let started = AtomicUsize::new(0);
+    Arc::new(move |id: JobId| {
+        if started.fetch_add(1, Ordering::SeqCst) == index {
+            inner(id)
+        } else {
+            Arc::new(Silent) as Arc<dyn LoadObserver>
+        }
+    })
+}
+
+/// 進捗の通知で panic する偽の処理。 `armed` が立っている間だけ panic する。
+struct Boom {
+    armed: Arc<AtomicBool>,
+    non_string: bool,
+}
+
+impl LoadObserver for Boom {
+    fn progress(&self, _stage: Stage, _fraction: f64) -> Flow {
+        if self.armed.load(Ordering::SeqCst) {
+            if self.non_string {
+                std::panic::panic_any(7_u32);
+            }
+            panic!("boom in worker");
+        }
+        Flow::Continue
+    }
+}
+
+/// ジョブの進捗の通知で panic する偽の処理を差し込む口と、その旗 (立てるまで panic しない)。
+/// `non_string` が真のときは、文字列でない内容で panic する。
+pub(crate) fn panicking_hook(non_string: bool) -> (ObserverHook, Arc<AtomicBool>) {
+    let armed = Arc::new(AtomicBool::new(false));
+    let shared = Arc::clone(&armed);
+    let hook: ObserverHook = Arc::new(move |_id: JobId| {
+        Arc::new(Boom {
+            armed: Arc::clone(&shared),
+            non_string,
+        }) as Arc<dyn LoadObserver>
+    });
+    (hook, armed)
+}
+
+/// 進捗の通知で、いつも `Flow::Cancel` を返す偽の処理 (キャンセルの旗は立てない)。
+struct CancelNow;
+
+impl LoadObserver for CancelNow {
+    fn progress(&self, _stage: Stage, _fraction: f64) -> Flow {
+        Flow::Cancel
+    }
+}
+
+/// ジョブの進捗の通知で、いつも `Flow::Cancel` を返す偽の処理を差し込む口。 ジョブの本体は、キャンセルの旗が
+/// 立っていないのに、自分でキャンセルの結果を返す。
+pub(crate) fn cancelling_hook() -> ObserverHook {
+    Arc::new(|_id: JobId| Arc::new(CancelNow) as Arc<dyn LoadObserver>)
 }
 
 // ---- デコーダー ----

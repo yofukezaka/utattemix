@@ -9,100 +9,27 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use tracing::dispatcher::DefaultGuard;
-use vox_io::{Flow, LoadObserver, Stage};
+use vox_io::Stage;
 
 use crate::autosave::AutosaveSession;
 use crate::autosave_tests::{AutosaveRig, FakeClock, Op as AutosaveOp, ScriptAutosaveFs, s};
 use crate::clock::Clock;
-use crate::logging::{Logging, RealLogFs, start};
 use crate::project_test_support::{Op as FileOp, ScriptFs};
 use crate::project_tests::{Rig, RigOptions, device, missing_project};
 use crate::test_support::{
-    CountingDecoder, FakeFs, FakeSettingsFs, TempDir, WAIT_LIMIT, config, l1_wav, load_and_wait,
-    settings_dir_beside, stopping_hook, wait_idle,
+    Capture, CountingDecoder, FakeFs, FakeSettingsFs, TempDir, WAIT_LIMIT, config, l1_wav,
+    load_and_wait, panicking_hook, settings_dir_beside, stopping_hook, wait_idle,
 };
 use crate::{
-    AutosaveFs, BufferChoice, JobId, JobKind, ObserverHook, RateChoice, RealAutosaveFs, Session,
-    SettingsFs, TrackRole,
+    AutosaveFs, BufferChoice, JobKind, RateChoice, RealAutosaveFs, Session, SettingsFs, TrackRole,
 };
 use vox_testkit::wav_pcm16;
-
-const FLUSH_LIMIT: Duration = Duration::from_secs(10);
-
-/// 一時フォルダにログを書く購読者を、このテストのスレッドの既定にする。 ログを読む側。
-///
-/// フィールドは、購読者の設定の解除、ログ、一時フォルダの順に捨てる。 このテストの `Session` などは、これより後に
-/// 作る (先に捨てられる)。
-struct Capture {
-    _guard: DefaultGuard,
-    logging: Logging,
-    dir: TempDir,
-}
-
-impl Capture {
-    fn start() -> Capture {
-        let dir = TempDir::new("log-events");
-        let clock = FakeClock::new(1_000_000_000);
-        let logging = start(dir.path().join("logs"), &*clock, 1, Arc::new(RealLogFs));
-        let guard = tracing::dispatcher::set_default(&logging.dispatch());
-        Capture {
-            _guard: guard,
-            logging,
-            dir,
-        }
-    }
-
-    /// 渡し済みの行を書き終えるのを待ち、`message` を含む行を書かれた順に返す。
-    fn lines(&self, message: &str) -> Vec<String> {
-        assert!(self.logging.flush(FLUSH_LIMIT), "ログを書き終えない");
-        let path = self.dir.path().join("logs").join(self.logging.file_name());
-        let text = std::fs::read_to_string(path).unwrap_or_default();
-        text.lines()
-            .filter(|line| line.contains(message))
-            .map(str::to_string)
-            .collect()
-    }
-}
 
 /// `line` が `needles` をすべて含むことを確かめる (失敗したときに行を出す)。
 fn assert_line_has(line: &str, needles: &[&str]) {
     for needle in needles {
         assert!(line.contains(needle), "{needle:?} がない: {line}");
     }
-}
-
-// ---- 進捗の通知で panic する偽の処理 ----
-
-/// `armed` が立っている間、進捗の通知で、`payload` の内容で panic する。
-struct Boom {
-    armed: Arc<AtomicBool>,
-    non_string: bool,
-}
-
-impl LoadObserver for Boom {
-    fn progress(&self, _stage: Stage, _fraction: f64) -> Flow {
-        if self.armed.load(Ordering::SeqCst) {
-            if self.non_string {
-                std::panic::panic_any(7_u32);
-            }
-            panic!("boom in worker");
-        }
-        Flow::Continue
-    }
-}
-
-/// ジョブの進捗の通知で panic する偽の処理を差し込む口と、その旗 (立てるまで panic しない)。
-fn panicking_hook(non_string: bool) -> (ObserverHook, Arc<AtomicBool>) {
-    let armed = Arc::new(AtomicBool::new(false));
-    let shared = Arc::clone(&armed);
-    let hook: ObserverHook = Arc::new(move |_id: JobId| {
-        Arc::new(Boom {
-            armed: Arc::clone(&shared),
-            non_string,
-        }) as Arc<dyn LoadObserver>
-    });
-    (hook, armed)
 }
 
 /// 再リンクのジョブがなくなるまで `poll` を繰り返す。
