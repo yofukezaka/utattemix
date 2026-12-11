@@ -3052,6 +3052,7 @@ dependencies = [
 name = "vox-analysis"
 version = "0.1.0"
 dependencies = [
+ "criterion",
  "rayon",
  "vox-dsp",
  "vox-model",

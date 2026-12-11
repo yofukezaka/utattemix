@@ -50,3 +50,11 @@ criterion は、`Cargo.lock` が固定する版 (0.8.2) のソースを読んで
 - ベンチマークは CI で実行しない。 手元で `cargo bench -p vox-core --bench baseline` として実行し、結果を `docs/thoughts/` に記録する。 `docs/tech-spec.md` の `## テスト戦略` の「CI で記録する」からの変更である。 理由は、10 分の音源を使うため 1 回の実行に数分かかることと、CI の共有ランナーでは同じ処理でも時間が安定せず、前回との比較に使えないことである。 CI の lint (`cargo clippy --workspace --all-targets`) はベンチマークのコードをビルドするため、コードが壊れていないことは CI で確かめる。 `.github/workflows/ci.yml` は変えない。
 - テスト専用のクレート vox-testkit (`crates/vox-testkit`) を加える。 `docs/tech-spec.md` の `## クレート構成` からの変更である。 合成信号 (正弦波、グライド、ビブラート、パルス列、乱数波形、無音)、WAV のバイト列の組み立て、一時フォルダを、vox-io・vox-engine・vox-core・vox-app のテストとベンチマークが同じ実装で使うための共有部品である。 ワークスペースのほかのクレートにも外部のクレートにも依存せず (`[dependencies]` なし)、使うクレートは `[dev-dependencies]` にだけ入れる。 `license = "MIT"`、`publish = false`。 外部のクレートに依存しないため、このクレートの追加では ADR の対象になる依存が増えない (`- 対象クレート` は criterion だけ)。
 - `deny.toml` の `allow` に加えるライセンスはない。
+
+## 追記 (2026-12-12)
+
+Phase 2 round 1 の解析 (f028。 `analyze_vocal`) の時間を測るため、vox-analysis の開発用の依存 (`[dev-dependencies]`) にも criterion を加える。 上の決定は変えない。
+
+- 指定は vox-core と同じ (`criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }`)。 `[dependencies]` には入れない (rayon・vox-dsp・vox-model のまま)。 `Cargo.lock` に加わるのは `vox-analysis` の依存の行だけで、新しいクレートは増えない (criterion とその推移依存は vox-core がすでに加えている)。 ライセンスの検査の対象も増えない。
+- ベンチマークは `crates/vox-analysis/benches/analyze.rs` (`[[bench]] name = "analyze"`、`harness = false`)。 10 分・48000 Hz の合成ボーカルの `analyze_vocal` と `Pyin::estimate` を、1 スレッドと既定のスレッドの数で測る。 手元で `cargo bench -p vox-analysis --bench analyze` として実行し、結果を `docs/thoughts/2026-12-12-analysis-benchmark.md` に記録する。 数値の目標は決めない。 CI では実行しない (lint がコードのビルドだけを確かめる点は上の決定のとおり)。
+- 撤退する場合は、vox-core と同じく criterion と `[[bench]]` を消し、`std::time::Instant` による手書きの計測に置き換える。

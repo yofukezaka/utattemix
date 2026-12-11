@@ -14,3 +14,9 @@ vox-model = { path = "../vox-model" }
 
 [dev-dependencies]
 vox-testkit = { path = "../vox-testkit" }
+# ベンチマーク (ADR 0025)。 rayon・plotters の feature は外す。 CI では実行しない
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "analyze"
+harness = false
