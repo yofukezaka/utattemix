@@ -168,7 +168,8 @@
 | ソースの登録簿 | `SourceRegistry` | セッションが持つ、ソースのハッシュからパス・サンプルレート・チャンネル数・フレーム数への対応。 ドキュメントの版の外にある |
 | ソースキャッシュ | `SourceCache` | デコード済み PCM を置くキャッシュファイルの集まり |
 | 解析結果のファイル | `analysis` | プロジェクトのフォルダの中の、音の生成が依存する解析結果のファイル。 内容のハッシュで参照する変更不可のファイル |
-| 解析のフレームの値を引く・加える | `Session::analysis_frames`、`Session::insert_analysis_frames` | セッションが持つ、解析のフレームの値 (`AnalysisFrames`) をハッシュから引く・加える操作。 ソースの登録簿と同じく、ドキュメントの版の外にあり、Undo/Redo で変わらない |
+| 解析のフレームの値を引く・加える | `Session::analysis_frames`、`Session::insert_analysis_frames` | セッションが持つ、解析のフレームの値 (`AnalysisFrames`) をハッシュから引く・加える操作。 引くのは `Option<Arc<AnalysisFrames>>` を返し、加えるのは `encode_analysis_frames` のバイト列の `analysis_hash` を返す (同じハッシュがあれば加えない)。 ソースの登録簿と同じく、ドキュメントの版の外にあり、Undo/Redo で変わらない |
+| 解析のフレームの値の保持の場所 | `AnalysisStore` | セッションが持つ、ハッシュから `Arc<AnalysisFrames>` への対応 (vox-core の内部の型)。 手放すのはドキュメントを差し替える `install` (新規プロジェクト、開く、復旧) だけで、版を作るときと Undo/Redo では手放さない。 保存と自動保存には、編集履歴のどれかの版が参照するものだけを `Arc` の複製で渡す |
 | 解析結果のファイルのバイト列の作成・読み取り・ハッシュ | `encode_analysis_frames`、`decode_analysis_frames`、`analysis_hash` | `AnalysisFrames` を `analysis\` のファイルのバイト列にする・バイト列から読む・バイト列のハッシュを求める vox-io の関数 |
 | 解析結果のファイルの名前・フォルダ | `analysis_file_name`、`ANALYSIS_DIR` | ハッシュから `<64 桁の小文字の 16 進>.bin` の名前を作る vox-io の関数と、プロジェクトのフォルダの中の解析結果のファイルのフォルダの名前 (`analysis`) |
 | 解析のジョブ | `JobKind::Analyze` | 1 つの歌ってみたボーカルのトラックを解析するジョブの種類。 1 トラックにつき 1 つで、結果は 1 つの履歴として積む |

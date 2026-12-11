@@ -4,14 +4,16 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 
 use vox_io::project::{
-    HistoryData, Migrations, OpenError, ProjectData, SaveError, read_project, write_project,
+    HistoryData, Migrations, OpenError, ProjectData, SaveError, read_project,
+    read_project_analysis, write_project_with_analysis,
 };
 use vox_io::{
     FileOps, Flow, LoadEnv, LoadError, LoadObserver, LoadOutcome, LoadRequest, Stage,
     load_source_expecting,
 };
-use vox_model::{Document, Source, SourceHash, ViewSettings};
+use vox_model::{AnalysisFrames, Document, Source, SourceHash, ViewSettings};
 
+use crate::analysis_store::AnalysisStore;
 use crate::job::{
     JobContext, JobDefinition, JobId, JobKind, JobOutcome, StageProgress, file_name_of,
 };
@@ -39,6 +41,8 @@ pub(crate) struct OpenedBundle {
     pub(crate) history: Option<HistoryData>,
     pub(crate) view: ViewSettings,
     pub(crate) registry: SourceRegistry,
+    /// 読んだ解析のフレームの値 (差し替えた後のドキュメントと編集履歴が参照するもの)。
+    pub(crate) analysis: AnalysisStore,
 }
 
 // ---- 同じフォルダの排他 ----
@@ -110,6 +114,8 @@ pub(crate) struct SaveJob {
     pub(crate) position: usize,
     /// ソースの登録簿の全ソース (各ソースのパスを含む。 保存を始めた時点の写し)。
     pub(crate) registry_sources: Vec<Source>,
+    /// 編集履歴のどれかの版が参照する解析のフレームの値 (保持の場所から `Arc` を複製しただけ。 エンコードはワーカー)。
+    pub(crate) analysis: Vec<Arc<AnalysisFrames>>,
     pub(crate) view: ViewSettings,
     /// 相対パスを絶対パスにする基準のフォルダ (保存を始めた時点のカレントディレクトリ)。
     pub(crate) base_dir: PathBuf,
@@ -148,10 +154,11 @@ pub(crate) fn run_save(job: SaveJob) -> SaveOutcome {
     if replaces_another_project {
         return SaveOutcome::NeedsConfirmation;
     }
-    match write_project(
+    match write_project_with_analysis(
         &job.dir,
         &data,
         &history,
+        &job.analysis,
         job.fs.as_ref(),
         job.schema_version,
     ) {
@@ -182,7 +189,7 @@ pub(crate) fn build_project_data(
         document,
         view,
     };
-    // `write_project` の前提: `history.bin` の `versions[current]` と `project.json` の `document` は同じ内容
+    // `write_project_with_analysis` の前提: `history.bin` の `versions[current]` と `project.json` の `document` は同じ内容
     debug_assert!(history.current < history.versions.len());
     debug_assert!(history.versions[history.current] == data.document);
     (data, history)
@@ -324,13 +331,17 @@ impl JobDefinition for OpenJob {
         if ctx.is_cancelled() {
             return OpenOutput::Cancelled;
         }
-        // `.bak` の復元と読み取りは、同じフォルダの保存の手順 1〜4 と同時に行わない
+        // `.bak` の復元と読み取り (`analysis\` のファイルを含む) は、同じフォルダの保存の手順 1〜4 と同時に行わない。
+        // 解析結果のファイルの読み取りに進捗の刻みは足さない (進捗の式と段階を保つ)
         let read = {
             let _guard = lock_folder(&self.dir);
-            read_project(&self.dir, self.env.fs.as_ref(), &self.migrations)
+            read_project(&self.dir, self.env.fs.as_ref(), &self.migrations).map(|mut opened| {
+                let load = read_project_analysis(&self.dir, &mut opened, self.env.fs.as_ref());
+                (opened, load)
+            })
         };
-        let opened = match read {
-            Ok(opened) => opened,
+        let (opened, analysis_load) = match read {
+            Ok(read) => read,
             Err(OpenError::CannotOpen) => {
                 return OpenOutput::Failed(ProjectOpenFailure::CannotOpen);
             }
@@ -401,6 +412,7 @@ impl JobDefinition for OpenJob {
             history: opened.history,
             view: opened.project.view,
             registry,
+            analysis: AnalysisStore::from_load(analysis_load),
         };
         ctx.finish();
         OpenOutput::Opened(Box::new(bundle))
