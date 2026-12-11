@@ -19,12 +19,18 @@ const BUTTON_WIDTH: f32 = 28.0;
 const BUTTON_HEIGHT: f32 = 24.0;
 /// 同じ区分のボタンの間 (px)。
 const BUTTON_GAP: f32 = 4.0;
-/// 区分の間 (px)。 ボタンの端どうしの間隔 (前後のボタンの間隔 2 つぶんを含む)。
+/// 区分の間 (px)。 ボタンの端どうしの間隔 (直前のボタンの後ろの間隔 `BUTTON_GAP` を含む)。
 const SECTION_GAP: f32 = 12.0;
 /// 再生位置の表示の最小の幅 (px)。 数字が増減しても、後ろの部品が動かないようにする。
 const POSITION_MIN_WIDTH: f32 = 64.0;
 /// 表示の部品の枠の角丸 (px)。
 const READOUT_CORNER_RADIUS: u8 = 4;
+/// 再生のボタンの角丸 (px)。
+const PLAY_BUTTON_CORNER_RADIUS: u8 = 4;
+/// 再生のボタンの背景の色。 通常は強調の色、ホバーは明るく、押している間は暗くする。
+const PLAY_BUTTON_FILL: Color32 = theme::ACCENT;
+const PLAY_BUTTON_FILL_HOVERED: Color32 = Color32::from_rgb(0xFF, 0xB2, 0x6A);
+const PLAY_BUTTON_FILL_PRESSED: Color32 = Color32::from_rgb(0xE0, 0x86, 0x30);
 /// 小節・BPM・拍子・キーの、値がないときの表示。
 const NO_VALUE: &str = "—";
 const NO_BPM: &str = "— BPM";
@@ -74,19 +80,19 @@ pub fn show(ui: &mut Ui, state: &ToolbarState) -> Option<ToolbarCommand> {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = BUTTON_GAP;
         // 履歴
-        if icon_button(ui, "元に戻す", state.can_undo, false, Icon::Undo) {
+        if icon_button(ui, "元に戻す", state.can_undo, Icon::Undo) {
             command = Some(ToolbarCommand::Undo);
         }
-        if icon_button(ui, "やり直す", state.can_redo, false, Icon::Redo) {
+        if icon_button(ui, "やり直す", state.can_redo, Icon::Redo) {
             command = Some(ToolbarCommand::Redo);
         }
-        ui.add_space(SECTION_GAP - 2.0 * BUTTON_GAP);
+        ui.add_space(SECTION_GAP - BUTTON_GAP);
 
         // 再生コントローラー
-        if icon_button(ui, "先頭へ", true, false, Icon::ToStart) {
+        if icon_button(ui, "先頭へ", true, Icon::ToStart) {
             command = Some(ToolbarCommand::ToStart);
         }
-        if icon_button(ui, "停止", true, false, Icon::Stop) {
+        if icon_button(ui, "停止", true, Icon::Stop) {
             command = Some(ToolbarCommand::Stop);
         }
         let (name, icon) = if state.playing {
@@ -94,13 +100,13 @@ pub fn show(ui: &mut Ui, state: &ToolbarState) -> Option<ToolbarCommand> {
         } else {
             ("再生", Icon::Play)
         };
-        if icon_button(ui, name, true, false, icon) {
+        if icon_button(ui, name, true, icon) {
             command = Some(ToolbarCommand::PlayPause);
         }
-        if icon_button(ui, "ループ再生", true, state.looping, Icon::Loop) {
+        if loop_button(ui, state.looping) {
             command = Some(ToolbarCommand::SetLoop(!state.looping));
         }
-        ui.add_space(SECTION_GAP - 2.0 * BUTTON_GAP);
+        ui.add_space(SECTION_GAP - BUTTON_GAP);
 
         // 表示
         readout(ui, &state.position, POSITION_MIN_WIDTH);
@@ -141,22 +147,63 @@ pub fn show(ui: &mut Ui, state: &ToolbarState) -> Option<ToolbarCommand> {
 }
 
 /// 名前が `name` のアイコンのボタンを 28 × 24 px で置き、押されたかを返す。 再生のボタン (再生・一時停止) は、
-/// 背景を強調の色、アイコンを濃い色で描く。
-fn icon_button(ui: &mut Ui, name: &str, enabled: bool, selected: bool, icon: Icon) -> bool {
-    let (_, rect) = ui.allocate_space(vec2(BUTTON_WIDTH, BUTTON_HEIGHT));
-    named_button::show(ui, rect, name, enabled, selected, |painter, rect, color| {
-        if matches!(icon, Icon::Play | Icon::Pause) {
-            painter.rect_filled(
-                rect,
-                CornerRadius::same(READOUT_CORNER_RADIUS),
-                theme::ACCENT,
-            );
-            paint_icon(painter, rect, theme::WINDOW_BACKGROUND, icon);
-        } else {
-            paint_icon(painter, rect, color, icon);
-        }
-    })
+/// 背景を強調の色 (ホバーで明るく、押している間は暗く)、アイコンを濃い色で描く。
+fn icon_button(ui: &mut Ui, name: &str, enabled: bool, icon: Icon) -> bool {
+    let rect = button_rect(ui);
+    named_button::show(
+        ui,
+        rect,
+        name,
+        enabled,
+        false,
+        |painter, rect, color, response| {
+            paint_button_icon(painter, rect, color, response, icon);
+        },
+    )
     .clicked()
+}
+
+/// ループ再生のボタン。 オンの間は押した状態の見た目で、読み上げにもオンを出す。
+fn loop_button(ui: &mut Ui, looping: bool) -> bool {
+    let rect = button_rect(ui);
+    named_button::show_toggle(
+        ui,
+        rect,
+        "ループ再生",
+        true,
+        looping,
+        |painter, rect, color, _| {
+            paint_icon(painter, rect, color, Icon::Loop);
+        },
+    )
+    .clicked()
+}
+
+/// ボタンを置く 28 × 24 px の場所を、配置のカーソルから取る。
+fn button_rect(ui: &mut Ui) -> Rect {
+    ui.allocate_space(vec2(BUTTON_WIDTH, BUTTON_HEIGHT)).1
+}
+
+fn paint_button_icon(
+    painter: &Painter,
+    rect: Rect,
+    color: Color32,
+    response: &egui::Response,
+    icon: Icon,
+) {
+    if matches!(icon, Icon::Play | Icon::Pause) {
+        let fill = if response.is_pointer_button_down_on() {
+            PLAY_BUTTON_FILL_PRESSED
+        } else if response.hovered() {
+            PLAY_BUTTON_FILL_HOVERED
+        } else {
+            PLAY_BUTTON_FILL
+        };
+        painter.rect_filled(rect, CornerRadius::same(PLAY_BUTTON_CORNER_RADIUS), fill);
+        paint_icon(painter, rect, theme::WINDOW_BACKGROUND, icon);
+    } else {
+        paint_icon(painter, rect, color, icon);
+    }
 }
 
 /// 枠線 (`theme::BORDER`、角丸 4) の中に文字だけを置く表示の部品。 `min_width` は文字の最小の幅 (0 なら指定なし)。

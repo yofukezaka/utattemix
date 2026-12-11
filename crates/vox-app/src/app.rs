@@ -29,9 +29,7 @@ use crate::panels::{self, Edge, PanelBorderTool, PanelToggle, ResizableWidth};
 use crate::status;
 use crate::theme;
 use crate::time_axis::ZOOM_BUTTONS_WIDTH;
-use crate::timeline::{
-    self, LaneSource, TimelineRects, TimelineState, TimelineTools, ToolbarAction,
-};
+use crate::timeline::{self, LaneSource, TimelineRects, TimelineState, TimelineTools, ZoomAction};
 use crate::toolbar::{self, ToolbarCommand, ToolbarState};
 use crate::track_list::{self, TrackListView};
 
@@ -253,8 +251,6 @@ impl VoxApp {
         let menu = self.menu_bar(ui);
         self.run_menu_outcome(&menu, closing, env);
 
-        let project_len = self.project_len_sec();
-
         // ツールバーは常に表示する。 押されたボタンは、パネルを描いた後に実行する
         let toolbar_state = self.toolbar_state();
         let response = egui::Panel::top("toolbar").show(ui, |ui| toolbar::show(ui, &toolbar_state));
@@ -262,6 +258,9 @@ impl VoxApp {
         if let Some(command) = response.inner {
             self.run_toolbar_command(command);
         }
+
+        // 元に戻す・やり直すでプロジェクトの長さが変わるため、ツールバーの操作の後に求める
+        let project_len = self.project_len_sec();
 
         self.layout.status = None;
         if self.status_toggle.visible {
@@ -464,10 +463,10 @@ impl VoxApp {
     /// スクロールバーの行の右端 (`zoom_rect`) に、左から縮小・全体を表示・拡大のボタンを 24 px ずつ置く。
     /// 名前の文字は描かず、記号の文字だけを描く (名前は読み上げとツールチップで出す)。
     fn show_zoom_buttons(&mut self, ui: &mut egui::Ui, zoom_rect: Rect, project_len: Seconds) {
-        const BUTTONS: [(&str, &str, ToolbarAction); 3] = [
-            ("−", "縮小", ToolbarAction::ZoomOut),
-            ("全体", "全体を表示", ToolbarAction::FitAll),
-            ("＋", "拡大", ToolbarAction::ZoomIn),
+        const BUTTONS: [(&str, &str, ZoomAction); 3] = [
+            ("−", "縮小", ZoomAction::ZoomOut),
+            ("全体", "全体を表示", ZoomAction::FitAll),
+            ("＋", "拡大", ZoomAction::ZoomIn),
         ];
         for (index, (symbol, name, action)) in BUTTONS.into_iter().enumerate() {
             let slot = Rect::from_min_size(
@@ -482,7 +481,7 @@ impl VoxApp {
                 continue;
             }
             let response =
-                named_button::show(ui, slot, name, true, false, |painter, rect, color| {
+                named_button::show(ui, slot, name, true, false, |painter, rect, color, _| {
                     painter.text(
                         rect.center(),
                         egui::Align2::CENTER_CENTER,
@@ -492,7 +491,7 @@ impl VoxApp {
                     );
                 });
             if response.clicked() {
-                self.timeline.apply_toolbar(action, project_len);
+                self.timeline.apply_zoom(action, project_len);
             }
         }
     }

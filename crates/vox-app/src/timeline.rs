@@ -118,9 +118,9 @@ impl TimelineRects {
     }
 }
 
-/// ツールバーのボタンの操作。
+/// 拡大・縮小のボタン (スクロールバーの右端) の操作。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ToolbarAction {
+pub enum ZoomAction {
     ZoomIn,
     ZoomOut,
     FitAll,
@@ -165,11 +165,12 @@ impl TimelineState {
         self.lane_axis.clamp(lanes);
     }
 
-    pub fn apply_toolbar(&mut self, action: ToolbarAction, project_len_sec: Seconds) {
+    /// 拡大・縮小のボタンの操作を、表示の拡大率と表示開始時刻に反映する。
+    pub fn apply_zoom(&mut self, action: ZoomAction, project_len_sec: Seconds) {
         match action {
-            ToolbarAction::ZoomIn => self.viewport.zoom_in(project_len_sec),
-            ToolbarAction::ZoomOut => self.viewport.zoom_out(project_len_sec),
-            ToolbarAction::FitAll => self.viewport.fit_all(project_len_sec),
+            ZoomAction::ZoomIn => self.viewport.zoom_in(project_len_sec),
+            ZoomAction::ZoomOut => self.viewport.zoom_out(project_len_sec),
+            ZoomAction::FitAll => self.viewport.fit_all(project_len_sec),
         }
     }
 

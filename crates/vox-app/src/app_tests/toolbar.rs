@@ -7,6 +7,7 @@
 #![allow(clippy::excessive_precision)]
 
 use egui::accesskit::{Role, Toggled};
+use egui::{Color32, Shape};
 
 use super::audio::{read_left, speakers};
 use super::project::{edit_project, make_project, set_value};
@@ -111,24 +112,51 @@ fn b1_toolbar_has_the_parts_in_order() {
     for pair in rects.windows(2) {
         assert!(pair[0].right() < pair[1].left(), "左から順: {pair:?}");
     }
-    // 区分の間は 12 px
-    assert_close(
-        f64::from(rects[2].left() - rects[1].right()),
-        12.0,
-        "履歴と再生コントローラーの間",
-    );
+    // 同じ区分のボタンの間は 4 px、区分の間は 12 px
+    let gaps = [(0, 4.0), (1, 12.0), (2, 4.0), (3, 4.0), (4, 4.0)];
+    for (index, expected) in gaps {
+        assert_close(
+            f64::from(rects[index + 1].left() - rects[index].right()),
+            expected,
+            &format!("{} と {} の間", names[index], names[index + 1]),
+        );
+    }
 
-    // その右に表示 (再生位置、小節、BPM、拍子)、さらに右端に比較の部品
+    // その右に表示 (再生位置、小節、BPM、拍子、キー)、さらに右端に比較の部品
     let position = fixture.label_rect("0:00.000");
     let bpm = fixture.label_rect("— BPM");
     let compare = fixture.label_rect("比較して聴く");
     let side_by_side = fixture.label_rect("左右で比較");
-    assert!(rects[5].right() < position.left(), "再生位置は右");
-    assert!(position.right() < bpm.left(), "BPM は再生位置の右");
-    assert!(bpm.right() < compare.left(), "比較して聴くは表示の右");
+    // 再生コントローラーと表示の間も 12 px。 表示の枠の左端から文字までは、内側の余白 8 px と枠線 1 px
+    assert_close(
+        f64::from(position.left() - rects[5].right()),
+        12.0 + 8.0 + 1.0,
+        "再生コントローラーと表示の間",
+    );
+    let mut dashes: Vec<egui::Rect> = fixture
+        .harness
+        .query_all_by_label("—")
+        .map(|node| node.rect())
+        .collect();
+    dashes.sort_by(|a, b| a.left().total_cmp(&b.left()));
+    assert_eq!(dashes.len(), 2, "小節と拍子の `—`");
+    let key = fixture.combo_with_value("—").map(|node| node.rect());
+    let key = must(key, "キーの選択");
+    assert!(position.right() < dashes[0].left(), "小節は再生位置の右");
+    assert!(dashes[0].right() < bpm.left(), "BPM は小節の右");
+    assert!(bpm.right() < dashes[1].left(), "拍子は BPM の右");
+    assert!(dashes[1].right() < key.left(), "キーは拍子の右");
+    // 右端の比較の部品は、左から 比較して聴く → 比較対象の選択 → 左右で比較
+    let target = fixture.combo_with_value("比較なし").map(|node| node.rect());
+    let target = must(target, "比較対象の選択");
+    assert!(key.right() < compare.left(), "比較して聴くは表示の右");
     assert!(
-        compare.right() < side_by_side.left(),
-        "左右で比較は比較して聴くの右"
+        compare.right() < target.left(),
+        "比較対象は比較して聴くの右"
+    );
+    assert!(
+        target.right() < side_by_side.left(),
+        "左右で比較は比較対象の右"
     );
     assert!(
         toolbar.right() - side_by_side.right() < 16.0,
@@ -190,7 +218,71 @@ fn the_zoom_button_of_the_scrollbar_shows_its_name_as_a_tooltip_on_hover() {
     assert_eq!(fixture.painted_label_count("拡大"), 1);
 }
 
+// ---- 再生のボタンの色 ----
+
+impl Fixture {
+    /// `button` の領域を塗っている長方形の色 (背景と、その上に重ねた色の両方)。
+    fn fills_at(&self, button: egui::Rect) -> Vec<Color32> {
+        self.shapes()
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::Rect(rect)
+                    if (rect.rect.center() - button.center()).length() < 0.5
+                        && (rect.rect.width() - button.width()).abs() < 0.5 =>
+                {
+                    Some(rect.fill)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// 再生のボタンの色の literal。 通常 = 強調の色、ホバー = 明るく、押下 = 暗く。
+const PLAY_NORMAL: Color32 = Color32::from_rgb(0xFF, 0x9F, 0x45);
+const PLAY_HOVER: Color32 = Color32::from_rgb(0xFF, 0xB2, 0x6A);
+const PLAY_PRESSED: Color32 = Color32::from_rgb(0xE0, 0x86, 0x30);
+
+#[test]
+fn the_play_button_changes_its_color_on_hover_and_press() {
+    let mut fixture = Fixture::new("tb-play-color");
+    fixture.harness.run_steps(3);
+    let rect = fixture.button_rect("再生");
+    let fills = fixture.fills_at(rect);
+    assert!(fills.contains(&PLAY_NORMAL), "通常: {fills:?}");
+    assert!(!fills.contains(&PLAY_HOVER) && !fills.contains(&PLAY_PRESSED));
+
+    fixture.hover(rect.center());
+    let fills = fixture.fills_at(rect);
+    assert!(fills.contains(&PLAY_HOVER), "ホバー: {fills:?}");
+    assert!(!fills.contains(&PLAY_NORMAL) && !fills.contains(&PLAY_PRESSED));
+
+    // 押している間 (離さない)
+    fixture.harness.drag_at(rect.center());
+    fixture.harness.step();
+    let fills = fixture.fills_at(rect);
+    assert!(fills.contains(&PLAY_PRESSED), "押下: {fills:?}");
+    assert!(!fills.contains(&PLAY_NORMAL) && !fills.contains(&PLAY_HOVER));
+}
+
 // ---- B2: 元に戻す・やり直す ----
+
+#[test]
+fn b2_toolbar_undo_uses_the_project_length_of_the_same_frame() {
+    // 20 秒のトラックを読み込み、表示開始時刻を上限 10 秒 (= 20 − 10) にする。 読み込みを元に戻すとプロジェクトの長さが
+    // 0 になり、表示開始時刻の上限も 0 になる。 元に戻したフレームの表示に、そのフレームの長さを使う
+    let mut fixture = Fixture::new("tb-b2c");
+    fixture.load_long_tracks(1);
+    fixture.calibrate_default(Some(1000.0));
+    fixture.harness.state_mut().set_view_start(Seconds(10.0));
+    fixture.harness.run();
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(10.0));
+
+    fixture.part(Role::Button, "元に戻す").click();
+    fixture.harness.step();
+    assert_eq!(fixture.track_count(), 0);
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(0.0));
+}
 
 #[test]
 fn b2_undo_redo_buttons_follow_history() {
@@ -284,11 +376,19 @@ fn b3_play_button_toggles_and_others_match_f004() {
 #[test]
 fn b3_loop_button_switches_looping() {
     let mut fixture = Fixture::new("tb-b3b");
+    let toggled = |fixture: &Fixture, name: &'static str| {
+        fixture.part(Role::Button, name).accesskit_node().toggled()
+    };
     assert!(!fixture.session().is_looping());
+    // オフ: 押した状態ではない。 ほかのボタンは切り替えの状態を持たない
+    assert_eq!(toggled(&fixture, "ループ再生"), Some(Toggled::False));
+    assert_eq!(toggled(&fixture, "再生"), None);
     fixture.press("ループ再生");
     assert!(fixture.session().is_looping());
+    assert_eq!(toggled(&fixture, "ループ再生"), Some(Toggled::True));
     fixture.press("ループ再生");
     assert!(!fixture.session().is_looping());
+    assert_eq!(toggled(&fixture, "ループ再生"), Some(Toggled::False));
 }
 
 // ---- B4: 先頭へ ----
@@ -420,6 +520,28 @@ fn b9_opening_a_project_with_hidden_toolbar_shows_it_and_saving_writes_true() {
 }
 
 #[test]
+fn b9_the_toolbar_is_shown_for_every_pair_of_saved_values() {
+    // 開いたファイルの toolbar・transport の値が true と false のどちらの組み合わせでも、ツールバーが表示される
+    for (toolbar, transport) in [("true", "true"), ("true", "false"), ("false", "true")] {
+        let mut fixture = Fixture::new("tb-b9d");
+        let source = fixture.write_a();
+        let dir = make_project(fixture.tmp.path(), "pair", &[&source], &[]);
+        // 書き出した値はどちらも true。 false の側だけを書き換える (書き換えで内容が変わらないとテストが失敗するため)
+        for (key, value) in [("toolbar", toolbar), ("transport", transport)] {
+            if value == "false" {
+                edit_project(&dir, |text| set_value(text, key, "false"));
+            }
+        }
+        fixture.open_dir(&dir);
+        assert!(
+            fixture.app().layout().toolbar.is_some(),
+            "toolbar={toolbar} transport={transport}"
+        );
+        assert!(fixture.has_label("0:00.000"), "{toolbar} {transport}");
+    }
+}
+
+#[test]
 fn b9_saving_keeps_the_other_panel_values() {
     let mut fixture = Fixture::new("tb-b9c");
     fixture.load_wav("sine.wav", 44100, 44100);
@@ -450,5 +572,13 @@ fn b12_only_the_expected_toolbar_parts_are_enabled() {
     assert_eq!(fixture.history(), 1);
     let mut expected = expected;
     expected.insert("元に戻す".to_string());
+    assert_eq!(fixture.enabled_toolbar_parts(), expected);
+
+    // 読み込みを元に戻した状態 (戻せる履歴 0 件、やり直せる履歴 1 件): 元に戻すが外れ、やり直すが加わる
+    fixture.click_button("元に戻す");
+    assert_eq!(fixture.history(), 0);
+    assert!(fixture.session().can_redo());
+    expected.remove("元に戻す");
+    expected.insert("やり直す".to_string());
     assert_eq!(fixture.enabled_toolbar_parts(), expected);
 }
