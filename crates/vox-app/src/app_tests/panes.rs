@@ -885,6 +885,26 @@ fn the_side_pane_and_lower_borders_do_not_start_together_at_their_corner() {
 }
 
 #[test]
+fn the_cursor_at_the_corner_matches_the_border_that_starts() {
+    // 右ペインの左端の線の上の、下段の境界と重なる点: 押すと右ペインの境界が動くため、カーソルも左右
+    let mut fixture = Fixture::new("bc3");
+    let side = must(fixture.app().layout().side_pane, "side_pane");
+    let lower = must(fixture.app().layout().lower, "lower");
+    fixture.hover(Pos2::new(side.left(), lower.top() + 3.0));
+    assert_eq!(
+        fixture.harness.output().platform_output.cursor_icon,
+        egui::CursorIcon::ResizeHorizontal
+    );
+    // 上段と下段の境の線の上の、トラック一覧の境界と重なる点: 押すと下段の境界が動くため、カーソルも上下
+    let list = must(fixture.app().layout().resize_handle, "resize_handle");
+    fixture.hover(Pos2::new(list.center().x, lower.top()));
+    assert_eq!(
+        fixture.harness.output().platform_output.cursor_icon,
+        egui::CursorIcon::ResizeVertical
+    );
+}
+
+#[test]
 fn the_track_list_and_lower_borders_do_not_start_together_at_their_corner() {
     // 上段と下段の境の線 (y = 下段の上端) は、トラック一覧の境界の下端と下段の境界の上端が重なる。
     // その線の上で押して右上へ動かすと、下段の高さだけが変わり、トラック一覧の幅は変わらない
@@ -906,7 +926,7 @@ fn the_track_list_and_lower_borders_do_not_start_together_at_their_corner() {
 #[test]
 fn the_forbidden_word_scan_includes_a_window_over_the_lower_pane() {
     // 「オーディオ設定」のウィンドウが下段に重なっていても、その部品は走査に入る
-    // (メニューのポップアップと同じく、右ペインと下段の内側として除かない)
+    // (メニューのポップアップと同じく、ガイドと下段の内側として除かない)
     let mut fixture = Fixture::new("fw1");
     // 下段を高くして (上端を 200 px 上げる)、画面の中央に出るウィンドウの部品が下段の内側に入るようにする
     let handle = fixture.lower_handle_center();

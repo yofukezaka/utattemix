@@ -145,12 +145,14 @@ impl VoxApp {
                 }
             }
         }
+        // 境界が重なる点では、最後に設定したカーソルが勝つ。 押したときに押し始める境界 (`press_borders`。
+        // 右ペイン、下段、トラック一覧の順) と同じ境界のカーソルになるように、優先の低い方から設定する
         self.track_list_width
             .show_cursor(ctx, self.layout.resize_handle, pos);
-        self.side_pane_width
-            .show_cursor(ctx, self.layout.side_pane_handle, pos);
         self.lower_height
             .show_cursor(ctx, self.layout.lower_handle, pos);
+        self.side_pane_width
+            .show_cursor(ctx, self.layout.side_pane_handle, pos);
         // ドラッグで開始位置補正が変わると、プロジェクトの長さが変わる
         self.timeline.clamp(tracks, self.project_len_sec());
     }

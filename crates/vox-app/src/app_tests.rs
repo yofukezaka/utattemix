@@ -950,7 +950,8 @@ fn u10_no_label_of_out_of_scope_features() {
     };
     let mut labels = Vec::new();
     // 禁止語を探す範囲からは、ツールバー (比較の部品の `左右で比較` など) を除く。 ツールバーは B12 で確かめる。
-    // 右ペインと下段も除く (ガイドの手順は `書き出し` などを含む無効の表示で、P8 で確かめる)
+    // ガイドと下段も除く (右ペインや下段に重なる浮動ウィンドウは走査する)。
+    // ガイドの手順は `書き出し` などを含む無効の表示で、P8 で確かめる
     let mut labels_outside_toolbar = Vec::new();
     // 「ファイル」のメニューを最後まで開いた状態
     let mut file_menu = Fixture::new("u10a");
