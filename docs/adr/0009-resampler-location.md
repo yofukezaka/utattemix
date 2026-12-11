@@ -30,3 +30,10 @@ B を採る。 リサンプルは vox-engine の内部 (`crates/vox-engine/src/r
 - `Resampler` と `ResamplerDelivery` は vox-engine の公開 API である。 vox-core が UI 側でリサンプラーを作り、エンジンへ渡す。
 - vox-dsp を作るときは、`Resampler` からエンジンの状態 (再生位置との対応) を切り離し、rubato を包む部分だけを vox-dsp へ移す。 エンジンは vox-dsp のリサンプラーを使う側になる。 そのとき、vox-engine の依存に vox-dsp を加える ([docs/tech-spec.md](../tech-spec.md) の「依存してよいもの」の表は、vox-engine が vox-model と cpal だけに依存すると定めている。 この表の更新も、そのとき ADR に残す)。
 - rubato の依存の判断は [0008-engine-rubato.md](0008-engine-rubato.md) に残す。
+
+## 追記 (2026-12-12)
+
+Phase 2 round 1 (解析と表示) の設計 ([design doc](../superpowers/specs/2026-12-12-phase2-analysis-display-design.md)、[ADR 0027](0027-phase2-round1-analysis-model-and-worker-pool.md)) で、round 1 が vox-dsp と vox-analysis を作る。 上の決定は変えず、移す時期を次のとおり定める。
+
+- round 1 では、vox-dsp を作っても `Resampler` を移さず、vox-engine の内部に置いたままとする。 round 1 は音を変えない (ヌルテストを変えずに通す) ため、再生経路のコードに触れない。
+- `Resampler` は、再生経路をセグメント化する round 2 で vox-dsp へ移す。 そのとき、vox-engine の依存に vox-dsp を加え、tech-spec の `## クレート構成` の表を更新する。
