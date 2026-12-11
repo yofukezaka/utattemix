@@ -4,7 +4,7 @@
 
 **Goal:** スレッドだけの購読者でログを読むテストが、購読者のない別のスレッドが先に同じ出力箇所を通っても行を取りこぼさないようにする (Issue #62)。
 
-**Architecture:** 購読者のない `Dispatch` (`NoSubscriber`) を `OnceLock` に 1 つ作って捨てずに持ち、生きている `Dispatch` を常に 2 つ以上にする。 これで tracing-core の callsite の interest は `Rebuilder::Read` で全 `Dispatch` を合わせて決まり (never と always の `and` は sometimes)、never にキャッシュされない。 ログを読むテストは、`set_default` の直前に補助を呼ぶ。
+**Architecture:** 購読者のない `Dispatch` (`NoSubscriber`) を `OnceLock` に 1 つ作って捨てずに持ち、テストの購読者の `Dispatch` が生きている間、生きている `Dispatch` を 2 つ以上にする。 これで tracing-core の callsite の interest は `Rebuilder::Read` で全 `Dispatch` を合わせて決まり (never と always の `and` は sometimes)、never にキャッシュされない。 ログを読むテストは、`set_default` の直前に補助を呼ぶ。
 
 **Tech Stack:** Rust、tracing 0.1.44、tracing-core 0.1.36 (裏取りは feature doc の `## 外部クレートの裏取り`)
 
