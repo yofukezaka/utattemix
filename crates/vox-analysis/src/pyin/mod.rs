@@ -1,0 +1,249 @@
+//! pYIN (確率的 YIN) による F0 推定。
+
+mod candidates;
+
+use vox_dsp::YinDifference;
+
+pub(crate) use candidates::{Candidate, cumulative_mean_normalized, frame_candidates};
+
+/// 受け付けるサンプルレートの下限 (Hz)。
+const MIN_SAMPLE_RATE: u32 = 8000;
+/// 受け付けるサンプルレートの上限 (Hz)。
+const MAX_SAMPLE_RATE: u32 = 384_000;
+/// 推定する音高の下限 (Hz)。 最大の遅れ `tau_max` を決める。
+const MIN_FREQUENCY: u32 = 55;
+/// 推定する音高の上限 (Hz)。 最小の遅れ `tau_min` を決める。
+const MAX_FREQUENCY: u32 = 1760;
+/// ホップは `sample_rate / HOPS_PER_SECOND` (約 5 ms)。
+const HOPS_PER_SECOND: u32 = 200;
+/// フレームのエネルギー `Σ x²` がこの値以下なら無音として、候補を作らない。
+const SILENCE_ENERGY: f64 = 1e-12;
+
+/// pYIN の 1 フレームぶんの解析器。 フレームの切り出し、無音の扱い、差分関数、F0 の候補までを行う。
+///
+/// フレームの候補は、そのフレームの値だけで決まる (フレームの間で状態を持たない)。
+/// 作業用のバッファは自分で持つので、並列の計算ではスレッドごとに 1 つ作って使い回す。
+pub(crate) struct PyinFrameAnalyzer {
+    sample_rate: u32,
+    hop: usize,
+    tau_min: usize,
+    tau_max: usize,
+    yin: YinDifference,
+    frame: Vec<f32>,
+    difference: Vec<f64>,
+    normalized: Vec<f64>,
+}
+
+impl PyinFrameAnalyzer {
+    /// `sample_rate` (8000 Hz 以上 384000 Hz 以下) 用の解析器を作る。
+    ///
+    /// 最大の遅れ `tau_max = ceil(sample_rate / 55)`、最小の遅れ `tau_min = max(2, floor(sample_rate / 1760))`、
+    /// 差分関数の積分の長さ `W = tau_max`、フレームの長さ `W + tau_max + 1`。
+    ///
+    /// # Panics
+    ///
+    /// `sample_rate` が 8000 Hz 未満、または 384000 Hz を超えるとき。
+    pub(crate) fn new(sample_rate: u32) -> PyinFrameAnalyzer {
+        assert!(
+            (MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&sample_rate),
+            "sample_rate は 8000 Hz 以上 384000 Hz 以下にしてください"
+        );
+        let tau_max = sample_rate.div_ceil(MIN_FREQUENCY) as usize;
+        let tau_min = ((sample_rate / MAX_FREQUENCY) as usize).max(2);
+        let yin = YinDifference::new(tau_max, tau_max);
+        PyinFrameAnalyzer {
+            sample_rate,
+            hop: ((sample_rate / HOPS_PER_SECOND) as usize).max(1),
+            tau_min,
+            tau_max,
+            frame: vec![0.0; yin.frame_len()],
+            difference: vec![0.0; tau_max + 1],
+            normalized: vec![0.0; tau_max + 1],
+            yin,
+        }
+    }
+
+    /// フレームの間隔 (元音源のサンプル数。 `max(1, sample_rate / 200)`)。
+    pub(crate) fn hop(&self) -> usize {
+        self.hop
+    }
+
+    /// i 番目 (`frame`) の解析のフレームの F0 の候補を、遅れの小さい順に返す。 無音なら空。
+    ///
+    /// フレームは元音源のサンプル `frame × hop − フレームの長さ / 2` から始まるフレームの長さの区間で、
+    /// 音源の外は 0 で埋める (フレームの中央が元音源時刻 `frame × hop` に来る)。
+    /// 有限でないサンプルは 0 として扱う。
+    pub(crate) fn analyze(&mut self, pcm: &[f32], frame: usize) -> Vec<Candidate> {
+        let frame_len = self.frame.len();
+        let start = (frame as i64) * (self.hop as i64) - (frame_len / 2) as i64;
+        self.frame.fill(0.0);
+        let source_start = start.max(0) as usize;
+        let source_end = (start + frame_len as i64).clamp(0, pcm.len() as i64) as usize;
+        if source_start < source_end {
+            let offset = (source_start as i64 - start) as usize;
+            let target = &mut self.frame[offset..offset + (source_end - source_start)];
+            for (slot, &sample) in target.iter_mut().zip(&pcm[source_start..source_end]) {
+                *slot = if sample.is_finite() { sample } else { 0.0 };
+            }
+        }
+
+        let energy: f64 = self
+            .frame
+            .iter()
+            .map(|&sample| f64::from(sample) * f64::from(sample))
+            .sum();
+        if energy <= SILENCE_ENERGY {
+            return Vec::new();
+        }
+
+        self.yin.compute(&self.frame, &mut self.difference);
+        cumulative_mean_normalized(&self.difference, &mut self.normalized);
+        frame_candidates(
+            &self.normalized,
+            self.tau_min,
+            self.tau_max,
+            self.sample_rate,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hop_is_five_milliseconds_rounded_down() {
+        for (sample_rate, want) in [(8000, 40), (44100, 220), (48000, 240), (384000, 1920)] {
+            assert_eq!(PyinFrameAnalyzer::new(sample_rate).hop(), want);
+        }
+    }
+
+    #[test]
+    fn zero_frame_has_no_candidates() {
+        let pcm = vec![0.0_f32; 44100];
+        let mut analyzer = PyinFrameAnalyzer::new(44100);
+        for frame in [0, 100, 199] {
+            assert!(analyzer.analyze(&pcm, frame).is_empty(), "frame {frame}");
+        }
+    }
+
+    #[test]
+    fn sine_frame_has_a_candidate_near_its_pitch() {
+        // 440 Hz = 6900 セント
+        let pcm = vox_testkit::sine(44100, 440.0, 0.5, 44100);
+        let mut analyzer = PyinFrameAnalyzer::new(44100);
+        let candidates = analyzer.analyze(&pcm, 100);
+        assert!(!candidates.is_empty(), "a sine has candidates");
+        let best = candidates
+            .iter()
+            .max_by(|a, b| a.probability.total_cmp(&b.probability))
+            .unwrap();
+        assert!((best.cents - 6900.0).abs() <= 5.0, "{}", best.cents);
+        let total: f64 = candidates.iter().map(|c| c.probability).sum();
+        assert!(total > 0.0 && total <= 1.0, "{total}");
+    }
+
+    /// 全体が 0 で、1 サンプルだけ `value` を持つ 44100 サンプルの PCM。
+    fn single_impulse(position: usize, value: f32) -> Vec<f32> {
+        let mut pcm = vec![0.0_f32; 44100];
+        pcm[position] = value;
+        pcm
+    }
+
+    #[test]
+    fn frame_covers_its_length_centered_on_the_hop_position() {
+        // 44100 Hz: tau_max = 802、W = 802、フレームの長さ 1605。 フレーム 100 の中央は 100 × 220 = 22000 で、
+        // 区間は 22000 − 802 = 21198 以上 21198 + 1605 = 22803 未満。 1 サンプルだけの音で、区間の両端の内と外を確かめる
+        let mut analyzer = PyinFrameAnalyzer::new(44100);
+        for (position, inside) in [(21197, false), (21198, true), (22802, true), (22803, false)] {
+            let candidates = analyzer.analyze(&single_impulse(position, 0.5), 100);
+            assert_eq!(!candidates.is_empty(), inside, "position {position}");
+        }
+    }
+
+    #[test]
+    fn silence_threshold_is_energy_of_1e_minus_12() {
+        // 1 サンプルの音のエネルギーは value²。 2^-20 の 2 乗 (約 9.09e-13) は 1e-12 以下で無音、
+        // 1.1e-6 の 2 乗 (約 1.21e-12) は 1e-12 を超えるので無音ではない
+        let mut analyzer = PyinFrameAnalyzer::new(44100);
+        assert!(
+            analyzer
+                .analyze(&single_impulse(22000, 9.536_743e-7), 100)
+                .is_empty()
+        );
+        assert!(
+            !analyzer
+                .analyze(&single_impulse(22000, 1.1e-6), 100)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn frames_before_the_start_and_past_the_end_are_padded_with_zeros() {
+        let pcm = vox_testkit::sine(44100, 440.0, 0.5, 4410);
+        let mut analyzer = PyinFrameAnalyzer::new(44100);
+        // フレーム 0 は前半が音源の外 (0 で埋める)。 後半に音があるので候補がある
+        assert!(!analyzer.analyze(&pcm, 0).is_empty());
+        // 最後のフレーム (4410 / 220 を切り上げた 21 個の 20 番目) は後半が音源の外
+        assert!(!analyzer.analyze(&pcm, 20).is_empty());
+        // フレームの区間が音源の外にだけある (フレームの始まりが 4410 以上) と無音
+        assert!(analyzer.analyze(&pcm, 30).is_empty());
+        assert!(analyzer.analyze(&[], 0).is_empty());
+    }
+
+    #[test]
+    fn non_finite_samples_are_treated_as_silence() {
+        let mut pcm = vec![0.0_f32; 44100];
+        pcm[22000] = f32::NAN;
+        pcm[22001] = f32::INFINITY;
+        pcm[22002] = f32::NEG_INFINITY;
+        let mut analyzer = PyinFrameAnalyzer::new(44100);
+        assert!(analyzer.analyze(&pcm, 100).is_empty());
+    }
+
+    #[test]
+    fn candidates_do_not_depend_on_earlier_frames() {
+        // 並列の計算の結果をスレッドの数によらず同じにするため、フレームの候補はそのフレームの値だけで決まる
+        let pcm = vox_testkit::sine(44100, 330.0, 0.5, 44100);
+        let mut fresh = PyinFrameAnalyzer::new(44100);
+        let want = fresh.analyze(&pcm, 100);
+        let mut used = PyinFrameAnalyzer::new(44100);
+        let _ = used.analyze(&pcm, 30);
+        let _ = used.analyze(&vox_testkit::sine(44100, 1000.0, 0.9, 44100), 100);
+        let _ = used.analyze(&[], 5);
+        assert_eq!(used.analyze(&pcm, 100), want);
+    }
+
+    #[test]
+    fn analyzer_can_move_to_another_thread() {
+        fn assert_send<T: Send>() {}
+        assert_send::<PyinFrameAnalyzer>();
+    }
+
+    #[test]
+    fn candidates_are_valid_at_both_ends_of_the_sample_rate_range() {
+        for (sample_rate, frequency) in [(8000, 220.0), (384000, 440.0)] {
+            let pcm = vox_testkit::sine(sample_rate, frequency, 0.5, sample_rate as usize / 2);
+            let mut analyzer = PyinFrameAnalyzer::new(sample_rate);
+            let candidates = analyzer.analyze(&pcm, 50);
+            assert!(!candidates.is_empty(), "sample rate {sample_rate}");
+            let total: f64 = candidates.iter().map(|c| c.probability).sum();
+            assert!(total > 0.0 && total <= 1.0 + 1e-12, "{total}");
+            for candidate in &candidates {
+                assert!(candidate.cents.is_finite() && candidate.probability >= 0.0);
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "sample_rate")]
+    fn new_rejects_a_sample_rate_below_the_supported_range() {
+        let _ = PyinFrameAnalyzer::new(7999);
+    }
+
+    #[test]
+    #[should_panic(expected = "sample_rate")]
+    fn new_rejects_a_sample_rate_above_the_supported_range() {
+        let _ = PyinFrameAnalyzer::new(384001);
+    }
+}

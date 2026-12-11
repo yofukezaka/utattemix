@@ -1,0 +1,358 @@
+//! pYIN の 1 フレームぶんの F0 の候補。 累積平均正規化差分から、閾値ごとの最初の極小を候補にする。
+
+use std::sync::OnceLock;
+
+/// 閾値の数。 閾値は `0.01 × k` (k = 1..=100)。
+const THRESHOLD_COUNT: usize = 100;
+/// 閾値を引いた分布 Beta(α, β) の α。 確率密度は `x^(α−1) (1−x)^(β−1)`。
+const BETA_ALPHA: i32 = 2;
+/// 閾値を引いた分布 Beta(α, β) の β。
+const BETA_BETA: i32 = 18;
+/// どの閾値でも谷が見つからなかった分の重みに掛け、`d'` が最小の τ に足す係数。
+const FALLBACK_SCALE: f64 = 0.01;
+
+/// F0 の候補 1 つ。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Candidate {
+    /// 音高 (セント。 `6900 + 1200 × log2(f / 440)`)。
+    pub cents: f64,
+    /// この候補が F0 である確率 (そのフレームの候補の確率の和は 1.0 以下)。
+    pub probability: f64,
+}
+
+/// 差分関数 `d` から累積平均正規化差分 `d'` を `out` に書く。
+///
+/// `d'(0) = 1`、`d'(τ) = d(τ) / ((1/τ) Σ_{j=1}^{τ} d(j))`。 累積の和が 0 のときは `d'(τ) = 1` とする (0 で割らない)。
+///
+/// # Panics
+///
+/// `d` と `out` の長さが違うとき。
+pub(crate) fn cumulative_mean_normalized(d: &[f64], out: &mut [f64]) {
+    assert_eq!(d.len(), out.len(), "d and out must have the same length");
+    let Some(first) = out.first_mut() else {
+        return;
+    };
+    *first = 1.0;
+    let mut running_sum = 0.0;
+    for lag in 1..d.len() {
+        running_sum += d[lag];
+        out[lag] = if running_sum > 0.0 {
+            d[lag] * lag as f64 / running_sum
+        } else {
+            1.0
+        };
+    }
+}
+
+/// k 番目 (1 始まり) の閾値。
+fn threshold(k: usize) -> f64 {
+    0.01 * k as f64
+}
+
+/// 閾値ごとの重み (Beta(2, 18) の確率密度を各閾値で求め、和が 1 になるように割ったもの)。
+/// 添字は `k − 1`。 ベータ関数の定数は割ると消えるので計算しない。
+fn threshold_weights() -> &'static [f64; THRESHOLD_COUNT] {
+    static WEIGHTS: OnceLock<[f64; THRESHOLD_COUNT]> = OnceLock::new();
+    WEIGHTS.get_or_init(|| {
+        let mut weights = [0.0; THRESHOLD_COUNT];
+        for (index, slot) in weights.iter_mut().enumerate() {
+            let x = threshold(index + 1);
+            *slot = x.powi(BETA_ALPHA - 1) * (1.0 - x).max(0.0).powi(BETA_BETA - 1);
+        }
+        let total: f64 = weights.iter().sum();
+        for slot in &mut weights {
+            *slot /= total;
+        }
+        weights
+    })
+}
+
+/// `lag` から `d'` が増えに転じるまで (`upper` まで) 進めた、極小の位置。
+fn walk_to_local_minimum(d_prime: &[f64], mut lag: usize, upper: usize) -> usize {
+    while lag < upper && d_prime[lag + 1] < d_prime[lag] {
+        lag += 1;
+    }
+    lag
+}
+
+/// `d'` の 3 点 (`lag − 1`・`lag`・`lag + 1`) による放物線補間で、極小の位置を小数にする。
+///
+/// 3 点が揃わない、`lag` が極小でない、放物線の分母が 0 のときは、整数の `lag` のまま。
+fn refine_lag(d_prime: &[f64], lag: usize) -> f64 {
+    if lag == 0 || lag + 1 >= d_prime.len() {
+        return lag as f64;
+    }
+    let (left, middle, right) = (d_prime[lag - 1], d_prime[lag], d_prime[lag + 1]);
+    let denominator = 2.0 * (left - 2.0 * middle + right);
+    if middle <= left && middle <= right && denominator > 0.0 {
+        lag as f64 + (left - right) / denominator
+    } else {
+        lag as f64
+    }
+}
+
+/// `d'` の `tau_min..=tau_max` から、F0 の候補を遅れ (τ) の小さい順に返す。
+///
+/// 閾値 `0.01 × k` (k = 1..=100) ごとに、`d'` が閾値未満になる最初の τ から増えに転じるまで進めた極小を候補にし、
+/// その閾値の重みを足す。 どの閾値でも見つからない分の重みの和の 0.01 倍は、`d'` が最小の τ (同じ値なら小さい τ) に足す。
+/// 同じ τ の候補は確率を合わせる。 候補の τ は放物線補間で小数にする。
+/// 範囲が空 (`tau_min > tau_max`、または `d_prime` が `tau_min` に届かない) なら空を返す。
+pub(crate) fn frame_candidates(
+    d_prime: &[f64],
+    tau_min: usize,
+    tau_max: usize,
+    sample_rate: u32,
+) -> Vec<Candidate> {
+    let upper = tau_max.min(d_prime.len().saturating_sub(1));
+    if d_prime.is_empty() || tau_min > upper {
+        return Vec::new();
+    }
+    let weights = threshold_weights();
+
+    // 閾値を 1 回の走査で割り当てる。 大きい閾値ほど早く下回るので、割り当て済みの k は
+    // `lowest_found..=THRESHOLD_COUNT` の連続した範囲になる (`first_lag[k − 1]` が k の最初の τ)
+    let mut first_lag = [0_usize; THRESHOLD_COUNT];
+    let mut lowest_found = THRESHOLD_COUNT + 1;
+    let mut best_lag = tau_min;
+    let mut best_value = d_prime[tau_min];
+    for (lag, &value) in d_prime.iter().enumerate().take(upper + 1).skip(tau_min) {
+        if value < best_value {
+            best_value = value;
+            best_lag = lag;
+        }
+        while lowest_found > 1 && value < threshold(lowest_found - 1) {
+            lowest_found -= 1;
+            first_lag[lowest_found - 1] = lag;
+        }
+        if lowest_found == 1 {
+            break;
+        }
+    }
+
+    // 同じ τ の候補は確率を合わせる (整数の τ で合わせてから補間する)
+    let mut merged: Vec<(usize, f64)> = Vec::new();
+    let mut add = |lag: usize, probability: f64| match merged.iter_mut().find(|(l, _)| *l == lag) {
+        Some((_, total)) => *total += probability,
+        None => merged.push((lag, probability)),
+    };
+    let mut previous: Option<(usize, usize)> = None;
+    for k in lowest_found..=THRESHOLD_COUNT {
+        let start = first_lag[k - 1];
+        let lag = match previous {
+            Some((previous_start, previous_lag)) if previous_start == start => previous_lag,
+            _ => walk_to_local_minimum(d_prime, start, upper),
+        };
+        previous = Some((start, lag));
+        add(lag, weights[k - 1]);
+    }
+    if lowest_found > 1 {
+        let not_found: f64 = weights[..lowest_found - 1].iter().sum();
+        add(best_lag, FALLBACK_SCALE * not_found);
+    }
+
+    merged.sort_by_key(|&(lag, _)| lag);
+    merged
+        .into_iter()
+        .map(|(lag, probability)| {
+            let frequency = f64::from(sample_rate) / refine_lag(d_prime, lag);
+            Candidate {
+                cents: 6900.0 + 1200.0 * (frequency / 440.0).log2(),
+                probability,
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cumulative_mean_normalized_matches_hand_computed_values() {
+        let mut out = [0.0; 5];
+        cumulative_mean_normalized(&[0.0, 4.0, 8.0, 4.0, 0.0], &mut out);
+        for (got, want) in out.iter().zip([1.0, 1.0, 4.0 / 3.0, 0.75, 0.0]) {
+            assert!((got - want).abs() < 1e-12, "{got} != {want}");
+        }
+    }
+
+    #[test]
+    fn zero_difference_does_not_divide_by_zero() {
+        let mut out = [0.0; 4];
+        cumulative_mean_normalized(&[0.0, 0.0, 0.0, 0.0], &mut out);
+        assert_eq!(out, [1.0, 1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn single_symmetric_dip_gives_one_candidate_at_its_lag() {
+        // τ = 10 に深さ 0.05 の対称な谷。 sample_rate 1000 なら 100 Hz = 6900 + 1200 × log2(100 / 440) セント
+        let mut d_prime = vec![1.0; 21];
+        d_prime[9] = 0.5;
+        d_prime[10] = 0.05;
+        d_prime[11] = 0.5;
+        let c = frame_candidates(&d_prime, 2, 20, 1000);
+        assert_eq!(c.len(), 1);
+        assert!((c[0].cents - 4_334.995_771_5).abs() < 1e-6);
+        assert!(c[0].probability > 0.70 && c[0].probability < 0.80);
+    }
+
+    /// 谷が 1 つだけの `d'` (谷の底は τ = 10) を作る。 まわりの値は 1.0、隣は 0.5。
+    fn dip_at_ten(depth: f64) -> Vec<f64> {
+        let mut d_prime = vec![1.0; 21];
+        d_prime[9] = 0.5;
+        d_prime[10] = depth;
+        d_prime[11] = 0.5;
+        d_prime
+    }
+
+    #[test]
+    fn dip_just_below_a_threshold_is_found_by_that_threshold() {
+        // 閾値は 0.01 × k。 深さ 0.0499 は k = 5 (0.05) 以上で見つかり、k = 1..=4 の重みの 0.01 倍だけが最小の τ に足される
+        let c = frame_candidates(&dip_at_ten(0.0499), 2, 20, 1000);
+        assert_eq!(c.len(), 1);
+        assert!(
+            (c[0].probability - 0.794_662_304_3).abs() < 1e-9,
+            "{}",
+            c[0].probability
+        );
+    }
+
+    #[test]
+    fn dip_just_above_a_threshold_is_not_found_by_that_threshold() {
+        // 深さ 0.0501 は k = 6 (0.06) 以上で見つかる。 k = 1..=5 は見つからず、その重みの 0.01 倍だけが足される
+        let c = frame_candidates(&dip_at_ten(0.0501), 2, 20, 1000);
+        assert_eq!(c.len(), 1);
+        assert!(
+            (c[0].probability - 0.723_676_678_6).abs() < 1e-9,
+            "{}",
+            c[0].probability
+        );
+    }
+
+    #[test]
+    fn dip_equal_to_a_threshold_is_not_found_by_that_threshold() {
+        // 閾値は「未満」。 深さ 0.05 は k = 5 (0.01 × 5 = 0.05 ちょうど) では見つからず、k = 6 以上で見つかる
+        let c = frame_candidates(&dip_at_ten(0.05), 2, 20, 1000);
+        assert_eq!(c.len(), 1);
+        assert!(
+            (c[0].probability - 0.723_676_678_6).abs() < 1e-9,
+            "{}",
+            c[0].probability
+        );
+    }
+
+    #[test]
+    fn no_dip_gives_only_the_fallback_at_the_smallest_value() {
+        // すべて 1.0 の d' はどの閾値 (最大 1.0) でも「未満」にならない。 確率は全重みの和 (1.0) の 0.01 倍で、
+        // 同じ値のときは最小の τ (tau_min = 2。 sample_rate 1000 なら 500 Hz) に足される
+        let c = frame_candidates(&[1.0; 21], 2, 20, 1000);
+        assert_eq!(c.len(), 1);
+        assert!((c[0].probability - 0.01).abs() < 1e-12);
+        assert!((c[0].cents - 7_121.309_485_4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn two_dips_give_two_candidates_in_lag_order() {
+        // τ = 6 の深さ 0.155 (k = 16 以上で見つかる) と、τ = 14 の深さ 0.025 (k = 3 以上で見つかる)。
+        // k = 3..=15 は先に τ = 14 の谷が閾値を下回り、k = 1・2 は見つからず、その重みの 0.01 倍が最小の τ = 14 に足される
+        let mut d_prime = vec![1.0; 21];
+        d_prime[5] = 0.9;
+        d_prime[6] = 0.155;
+        d_prime[7] = 0.9;
+        d_prime[13] = 0.9;
+        d_prime[14] = 0.025;
+        d_prime[15] = 0.9;
+        let c = frame_candidates(&d_prime, 2, 20, 1000);
+        assert_eq!(c.len(), 2);
+        // τ の小さい順 = 音高の高い順
+        assert!((c[0].cents - 5_219.354_484_5).abs() < 1e-6);
+        assert!((c[1].cents - 3_752.483_578_9).abs() < 1e-6);
+        assert!((c[0].probability - 0.183_184_275_1).abs() < 1e-9);
+        assert!((c[1].probability - 0.740_024_363_6).abs() < 1e-9);
+    }
+
+    #[test]
+    fn walk_goes_down_the_slope_to_the_local_minimum() {
+        // 閾値を最初に下回るのは τ = 8 (0.4) だが、そこから d' が増えに転じる τ = 10 (0.02) まで進める
+        let mut d_prime = vec![1.0; 21];
+        d_prime[8] = 0.4;
+        d_prime[9] = 0.2;
+        d_prime[10] = 0.02;
+        d_prime[11] = 0.4;
+        let c = frame_candidates(&d_prime, 2, 20, 1000);
+        // 谷の途中 (τ = 8・9) の候補は残らず、τ = 10 の 1 つにまとまる。 補間の移動量は (0.2 − 0.4) / (2 (0.2 − 0.04 + 0.4)) で τ = 9.8214...
+        assert_eq!(c.len(), 1);
+        assert!(
+            (c[0].cents - 4_366.190_021_7).abs() < 1e-6,
+            "{}",
+            c[0].cents
+        );
+        // k = 1・2 (閾値 0.01・0.02) は見つからず、その重みの 0.01 倍だけが足される
+        assert!(
+            (c[0].probability - 0.923_208_638_7).abs() < 1e-9,
+            "{}",
+            c[0].probability
+        );
+    }
+
+    #[test]
+    fn parabolic_interpolation_shifts_the_lag() {
+        // a = 0.2、b = 0.05、c = 0.5 の谷。 補間の移動量は (a − c) / (2 (a − 2b + c)) = −0.25 なので τ = 9.75 (1000 / 9.75 Hz)
+        let mut d_prime = vec![1.0; 21];
+        d_prime[9] = 0.2;
+        d_prime[10] = 0.05;
+        d_prime[11] = 0.5;
+        let c = frame_candidates(&d_prime, 2, 20, 1000);
+        assert_eq!(c.len(), 1);
+        assert!(
+            (c[0].cents - 4_378.826_822_7).abs() < 1e-6,
+            "{}",
+            c[0].cents
+        );
+    }
+
+    #[test]
+    fn flat_bottom_keeps_the_integer_lag() {
+        // a = b = c (放物線の分母が 0) のときは整数の τ のまま。 τ = tau_min = 2 の 500 Hz
+        let mut d_prime = vec![0.05; 21];
+        d_prime[0] = 1.0;
+        let c = frame_candidates(&d_prime, 2, 20, 1000);
+        assert_eq!(c.len(), 1);
+        assert!(
+            (c[0].cents - 7_121.309_485_4).abs() < 1e-6,
+            "{}",
+            c[0].cents
+        );
+        assert!(c[0].cents.is_finite());
+    }
+
+    #[test]
+    fn minimum_outside_the_search_range_is_not_interpolated_toward() {
+        // tau_min = 2 の左隣 (τ = 1) が 0.0 で、τ = 2 (0.04) の谷ではない。 谷でないので整数の τ = 2 のまま (500 Hz)
+        let mut d_prime = vec![1.0; 21];
+        d_prime[1] = 0.0;
+        d_prime[2] = 0.04;
+        let c = frame_candidates(&d_prime, 2, 20, 1000);
+        assert!(!c.is_empty());
+        assert!(
+            (c[0].cents - 7_121.309_485_4).abs() < 1e-6,
+            "{}",
+            c[0].cents
+        );
+    }
+
+    #[test]
+    fn dip_at_the_last_lag_does_not_read_past_the_end() {
+        // τ = tau_max = 20 (配列の最後) の谷は、右隣がないので整数の τ のまま (1000 / 20 = 50 Hz)
+        let mut d_prime = vec![1.0; 21];
+        d_prime[19] = 0.5;
+        d_prime[20] = 0.05;
+        let c = frame_candidates(&d_prime, 2, 20, 1000);
+        assert_eq!(c.len(), 1);
+        assert!(
+            (c[0].cents - 3_134.995_771_5).abs() < 1e-6,
+            "{}",
+            c[0].cents
+        );
+    }
+}
