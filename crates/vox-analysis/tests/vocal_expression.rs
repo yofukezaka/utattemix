@@ -131,6 +131,12 @@ fn n7_vibrato_goes_to_modulation_and_slow_sway_to_drift() {
                     drift.abs() <= 5.0,
                     "{name}: フレーム {frame}: |ドリフト| {drift}"
                 );
+                // 中心音高 + ドリフトは、揺れの中心の 6900 から 5 セント以内。
+                assert!(
+                    (note.center.0 + drift - 6900.0).abs() <= 5.0,
+                    "{name}: フレーム {frame}: 中心音高 {} + ドリフト {drift}",
+                    note.center.0
+                );
             } else {
                 let sway = f0 - note.center.0;
                 assert!(
@@ -249,9 +255,9 @@ fn n9_scoop_and_fall_tag_boundaries() {
         })
     };
     assert_eq!(tags_of(&fall(6900.0), 1), (false, true), "終わりが 6900");
-    // 終わりが 6901 だと、フォールの結合の規則 (音符の最後が中心音高 − 100 以下) に合わず、下がった尾が別の音符になる。
-    // どちらの音符にもフォールは付かない。
-    assert_eq!(tags_of(&fall(6901.0), 2), (false, false), "終わりが 6901");
+    // 終わりが 6901 (中心音高 − 99) の尾も、音符分割のフォールの結合 (音符の最後が中央値 − 50 以下) で 1 つの音符に
+    // 含まれ、タグの閾値 (中心音高 − 100 以下) を満たさないのでフォールは付かない。
+    assert_eq!(tags_of(&fall(6901.0), 1), (false, false), "終わりが 6901");
     // 7000 を最後に取るのが、最後のフレームの n フレーム前。 その次のフレームは 6979、そこから終わりの 6900 へ直線。
     let last_high = |frames_before_end: usize| {
         scoop_fall_note(no_head, move |j| {

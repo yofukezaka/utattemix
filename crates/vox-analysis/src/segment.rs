@@ -332,7 +332,8 @@ fn merge_scoops(
 }
 
 /// フォールの結合: 音符 A の直後に隙間なく音符 B が続き、B の後が有声でない (または音源の終わり) で、B が
-/// 300 ms 以下で、B の最後の F0 が A の F0 の中央値より 100 セント以上低く、B 自身が最初から最後までに
+/// 300 ms 以下で、B の最後の F0 が A の F0 の中央値より 50 セント以上低く (しゃくりの結合と対称。 HMM の
+/// 音高の状態は 50 セントで分かれるため)、B 自身が最初から最後までに
 /// 30 セント以上下がり、B のすべての F0 が A の F0 の
 /// 中央値 + 20 セント未満で、境界の音量の上昇が `MERGE_MAX_RISE_DB` 未満なら、B を A に含める。
 fn merge_falls(
@@ -349,7 +350,7 @@ fn merge_falls(
         let ends_voicing = f0.get(b.last + 1).is_none_or(|frame| frame.is_none());
         let merge = touching && ends_voicing && is_at_most_ms(b, hop, sample_rate, 300) && {
             let median_a = median(&note_f0s(f0, a));
-            frame_f0(f0, b.last) <= median_a - 100.0
+            frame_f0(f0, b.last) <= median_a - 50.0
                 && frame_f0(f0, b.first) - frame_f0(f0, b.last) >= MIN_SLIDE_CENTS
                 && note_f0s(f0, b).iter().all(|value| *value < median_a + 20.0)
                 && boundary_rise_db(loudness_db, b.first) < MERGE_MAX_RISE_DB
@@ -728,10 +729,10 @@ mod tests {
         );
     }
 
-    /// A (60 フレーム、7000) と B (`b_len` フレーム。 最後が `last`、残りが 6950)、その後ろに無声が 5 フレーム。
+    /// A (60 フレーム、7000) と B (`b_len` フレーム。 最後が `last`、残りが 7000)、その後ろに無声が 5 フレーム。
     fn fall(last: f64, b_len: usize) -> Vec<Option<Cents>> {
         let mut f0 = run(7000.0, 60);
-        let mut tail = run(6950.0, b_len);
+        let mut tail = run(7000.0, b_len);
         tail[b_len - 1] = Some(Cents(last));
         f0.extend(tail);
         f0.extend(gap(5));
@@ -740,13 +741,16 @@ mod tests {
 
     #[test]
     fn fall_note_is_merged_into_the_previous_note() {
-        // A の中央値 7000 - 100 = 6900 ちょうど。
-        let f0 = fall(6900.0, 20);
-        assert_eq!(
-            merged(&[(0, 59), (60, 79)], &f0, &flat_loudness(85)),
-            vec![(0, 79)]
-        );
-        let f0 = fall(6900.5, 20);
+        // A の中央値 7000 - 50 = 6950 ちょうどは結合し (50〜99 セントの尾も結合する)、6950.5 は結合しない。
+        for last in [6950.0, 6900.0] {
+            let f0 = fall(last, 20);
+            assert_eq!(
+                merged(&[(0, 59), (60, 79)], &f0, &flat_loudness(85)),
+                vec![(0, 79)],
+                "B の最後 {last}"
+            );
+        }
+        let f0 = fall(6950.5, 20);
         assert_eq!(
             merged(&[(0, 59), (60, 79)], &f0, &flat_loudness(85)),
             vec![(0, 59), (60, 79)]

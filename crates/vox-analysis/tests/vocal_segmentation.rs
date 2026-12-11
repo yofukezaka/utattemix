@@ -401,8 +401,8 @@ fn n11_progress_reports_every_stage_boundary_and_each_stage_can_be_cancelled() {
         "段の順に報告する: {reports:?}"
     );
     assert!(reports.windows(2).all(|pair| pair[0] <= pair[1]));
-    // 発音の強さの段と HMM の段の前でも取り消せる (取り消しの要求を見たら、その段に進まない)。
-    for (limit, stage) in [(0.82, "発音の強さ"), (0.9, "HMM")] {
+    // 発音の強さの段・HMM の段・分解の段の前でも取り消せる (取り消しの要求を見たら、その段に進まない)。
+    for (limit, stage) in [(0.82, "発音の強さ"), (0.9, "HMM"), (0.95, "分解")] {
         let progress = RecordingProgress::cancel_at_fraction(limit);
         let result = analyze_vocal(&pcm, SAMPLE_RATE, &estimator, &progress);
         assert_eq!(result, None, "{stage} の前で取り消す");

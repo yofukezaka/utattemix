@@ -181,6 +181,9 @@ pub fn analyze_vocal(
         },
     )?;
     overall.report(SEGMENT_END);
+    if overall.is_cancelled() {
+        return None;
+    }
 
     let class = track
         .frames()
