@@ -18,7 +18,9 @@ use crate::interaction::{
 use crate::lane_axis::{LANE_HEIGHT, LaneAxis};
 use crate::ruler::visible_ticks;
 use crate::theme;
-use crate::time_axis::{RULER_HEIGHT, SCROLLBAR_HEIGHT, TimeAxis, amplitude_to_y};
+use crate::time_axis::{
+    RULER_HEIGHT, SCROLLBAR_HEIGHT, TimeAxis, ZOOM_BUTTONS_WIDTH, amplitude_to_y,
+};
 use crate::wheel::{WheelAccumulator, WheelDelta, WheelModifiers};
 
 /// 再生位置の縦線の色。
@@ -59,13 +61,17 @@ pub struct TimelineRects {
     pub ruler: Rect,
     pub lanes: Rect,
     pub scrollbar: Rect,
+    /// スクロールバーの行の右端の、拡大・縮小のボタンの領域。
+    pub zoom_buttons: Rect,
 }
 
 impl TimelineRects {
-    /// タイムライン全体の領域を、上から時間ルーラー (24 px)、レーンの表示領域、横スクロールバー (16 px) に分ける。
+    /// タイムライン全体の領域を、上から時間ルーラー (24 px)、レーンの表示領域、横スクロールバーの行 (16 px) に分ける。
+    /// 行は左から、スクロールバー (幅 S = 幅 − 72 px)、拡大・縮小のボタンの領域 (幅 72 px) に分ける。
     pub fn new(timeline: Rect) -> Self {
         let ruler_bottom = (timeline.top() + RULER_HEIGHT as f32).min(timeline.bottom());
         let lanes_bottom = (timeline.bottom() - SCROLLBAR_HEIGHT as f32).max(ruler_bottom);
+        let scrollbar_right = (timeline.right() - ZOOM_BUTTONS_WIDTH as f32).max(timeline.left());
         Self {
             timeline,
             ruler: Rect::from_min_max(timeline.min, Pos2::new(timeline.right(), ruler_bottom)),
@@ -73,7 +79,14 @@ impl TimelineRects {
                 Pos2::new(timeline.left(), ruler_bottom),
                 Pos2::new(timeline.right(), lanes_bottom),
             ),
-            scrollbar: Rect::from_min_max(Pos2::new(timeline.left(), lanes_bottom), timeline.max),
+            scrollbar: Rect::from_min_max(
+                Pos2::new(timeline.left(), lanes_bottom),
+                Pos2::new(scrollbar_right, timeline.bottom()),
+            ),
+            zoom_buttons: Rect::from_min_max(
+                Pos2::new(scrollbar_right, lanes_bottom),
+                timeline.max,
+            ),
         }
     }
 
@@ -89,11 +102,14 @@ impl TimelineRects {
     }
 
     /// `pos` が、時間ルーラー・レーン・スクロールバーのどこかを調べる。 どれでもなければ `None`。
+    /// 拡大・縮小のボタンの領域の上は、スクロールバーの操作にしないため `None` を返す。
     pub fn region_at(&self, pos: Pos2) -> Option<TimelineRegion> {
         if self.ruler.contains(pos) {
             Some(TimelineRegion::Ruler)
         } else if self.lanes.contains(pos) {
             Some(TimelineRegion::Lanes)
+        } else if self.zoom_buttons.contains(pos) {
+            None
         } else if self.scrollbar.contains(pos) {
             Some(TimelineRegion::Scrollbar)
         } else {
@@ -744,5 +760,70 @@ fn paint_waveform(painter: &egui::Painter, lane_rect: Rect, vp: &TimeAxis, lane:
             })
             .collect();
         painter.extend(shapes);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 左端 200、上端 50、幅 1000、高さ 400 のタイムライン。
+    fn rects() -> TimelineRects {
+        TimelineRects::new(Rect::from_min_max(
+            Pos2::new(200.0, 50.0),
+            Pos2::new(1200.0, 450.0),
+        ))
+    }
+
+    #[test]
+    fn b7_scrollbar_row_is_split_into_the_scrollbar_and_the_zoom_buttons() {
+        // 下端の 16 px (y 434..450) の行。 右端の 72 px (x 1128..1200) が拡大・縮小のボタン、残り (幅 928) がスクロールバー
+        let rects = rects();
+        assert_eq!(
+            rects.scrollbar,
+            Rect::from_min_max(Pos2::new(200.0, 434.0), Pos2::new(1128.0, 450.0))
+        );
+        assert_eq!(
+            rects.zoom_buttons,
+            Rect::from_min_max(Pos2::new(1128.0, 434.0), Pos2::new(1200.0, 450.0))
+        );
+    }
+
+    #[test]
+    fn b7_region_at_zoom_buttons_is_none_and_just_left_of_them_is_the_scrollbar() {
+        let rects = rects();
+        // 境界 x = 1128: 左 (1127.5) はスクロールバー、境界とその右はボタンの領域でどの領域でもない
+        assert_eq!(
+            rects.region_at(Pos2::new(1127.5, 442.0)),
+            Some(TimelineRegion::Scrollbar)
+        );
+        for x in [1128.0, 1129.0, 1164.0, 1199.0, 1200.0] {
+            assert_eq!(rects.region_at(Pos2::new(x, 442.0)), None, "x {x}");
+        }
+        // スクロールバーの左端と、時間ルーラー・レーンは変わらない
+        assert_eq!(
+            rects.region_at(Pos2::new(200.0, 442.0)),
+            Some(TimelineRegion::Scrollbar)
+        );
+        assert_eq!(
+            rects.region_at(Pos2::new(700.0, 60.0)),
+            Some(TimelineRegion::Ruler)
+        );
+        assert_eq!(
+            rects.region_at(Pos2::new(1190.0, 200.0)),
+            Some(TimelineRegion::Lanes)
+        );
+    }
+
+    #[test]
+    fn b8_a_timeline_narrower_than_the_buttons_has_an_empty_scrollbar() {
+        // 幅 50 px: スクロールバーは幅 0、ボタンの領域はタイムライン全体 (50 px)
+        let rects = TimelineRects::new(Rect::from_min_max(
+            Pos2::new(0.0, 0.0),
+            Pos2::new(50.0, 100.0),
+        ));
+        assert_eq!(rects.scrollbar.width(), 0.0);
+        assert_eq!(rects.zoom_buttons.left(), 0.0);
+        assert_eq!(rects.zoom_buttons.right(), 50.0);
     }
 }

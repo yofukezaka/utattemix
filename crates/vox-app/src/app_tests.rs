@@ -34,6 +34,7 @@ mod inspector;
 mod lane;
 mod logging;
 mod project;
+mod scrollbar;
 mod shortcuts;
 mod theme;
 mod time_types;
@@ -802,13 +803,13 @@ fn u3_the_track_list_can_be_hidden_and_shown() {
 #[test]
 fn u4_the_toolbar_and_the_status_panel_can_be_hidden() {
     let mut fixture = Fixture::new("u4");
-    assert!(fixture.has_label("拡大"));
     assert!(fixture.app().layout().toolbar.is_some());
     assert!(fixture.app().layout().status.is_some());
 
     fixture.click_label("表示");
     fixture.click_label("ツールバー");
-    assert!(!fixture.has_label("拡大"));
+    // 拡大・縮小のボタンはツールバーでなくスクロールバーの右端にあるため、ツールバーを隠しても残る
+    assert!(fixture.has_label("拡大"));
     assert!(fixture.app().layout().toolbar.is_none());
 
     fixture.click_label("表示");
@@ -1183,7 +1184,8 @@ fn losing_the_window_focus_ends_a_track_list_border_drag_at_the_current_width() 
 
 #[test]
 fn thumb_drag_three_pixels_does_nothing_and_four_pixels_moves_the_view() {
-    // 表示幅 1000 px、20 秒のトラック: つまみの長さは 500 px、1 px は 10 ÷ 500 = 0.02 秒
+    // 表示幅 1000 px、20 秒のトラック: S = 1000 − 72 = 928、つまみの長さは T = 928 × 10 ÷ 20 = 464 px、
+    // M = 20 − 10 = 10、1 px は 10 ÷ (928 − 464) = 10 ÷ 464 秒
     let mut fixture = Fixture::new("thumb_threshold");
     fixture.load_long_tracks(1);
     fixture.calibrate_default(Some(1000.0));
@@ -1191,7 +1193,8 @@ fn thumb_drag_three_pixels_does_nothing_and_four_pixels_moves_the_view() {
     fixture.drag(from, from + vec2(3.0, 0.0));
     assert_eq!(fixture.app().viewport().start_sec, Seconds(0.0));
     fixture.drag(from, from + vec2(4.0, 0.0));
-    assert_eq!(fixture.app().viewport().start_sec, Seconds(0.08));
+    // 4 px × 10 ÷ 464
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(40.0 / 464.0));
 }
 
 #[test]
@@ -1203,18 +1206,19 @@ fn losing_the_window_focus_ends_a_thumb_drag_at_the_current_position() {
     fixture.harness.hover_at(from);
     fixture.harness.drag_at(from);
     fixture.harness.run();
-    fixture.hover(from + vec2(100.0, 0.0));
-    assert_eq!(fixture.app().viewport().start_sec, Seconds(2.0));
+    // S = 928、T = 464、M = 10: 232 px × 10 ÷ 464 = 5 秒
+    fixture.hover(from + vec2(232.0, 0.0));
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
 
     fixture.harness.event(egui::Event::WindowFocused(false));
     fixture.harness.run();
-    assert_eq!(fixture.app().viewport().start_sec, Seconds(2.0));
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
 
-    fixture.hover(from + vec2(200.0, 0.0));
-    assert_eq!(fixture.app().viewport().start_sec, Seconds(2.0));
-    fixture.harness.drop_at(from + vec2(200.0, 0.0));
+    fixture.hover(from + vec2(464.0, 0.0));
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
+    fixture.harness.drop_at(from + vec2(464.0, 0.0));
     fixture.harness.run();
-    assert_eq!(fixture.app().viewport().start_sec, Seconds(2.0));
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
 }
 
 #[test]
@@ -1337,16 +1341,17 @@ fn closing_the_window_ends_a_thumb_drag_at_the_current_position() {
     fixture.harness.hover_at(from);
     fixture.harness.drag_at(from);
     fixture.harness.run();
-    fixture.hover(from + vec2(100.0, 0.0));
-    assert_eq!(fixture.app().viewport().start_sec, Seconds(2.0));
+    // S = 928、T = 464、M = 10: 232 px × 10 ÷ 464 = 5 秒
+    fixture.hover(from + vec2(232.0, 0.0));
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
     fixture.request_close();
-    assert_eq!(fixture.app().viewport().start_sec, Seconds(2.0));
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
 
-    fixture.hover(from + vec2(200.0, 0.0));
-    assert_eq!(fixture.app().viewport().start_sec, Seconds(2.0));
-    fixture.harness.drop_at(from + vec2(200.0, 0.0));
+    fixture.hover(from + vec2(464.0, 0.0));
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
+    fixture.harness.drop_at(from + vec2(464.0, 0.0));
     fixture.harness.run();
-    assert_eq!(fixture.app().viewport().start_sec, Seconds(2.0));
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
 }
 
 #[test]
@@ -1500,15 +1505,17 @@ fn u13_thumb_drag_moves_the_view() {
     let mut fixture = Fixture::new("u13");
     fixture.load_long_tracks(1);
     fixture.calibrate_default(Some(1000.0));
+    // S = 1000 − 72 = 928、T = 928 × 10 ÷ 20 = 464、M = 10、S − T = 464
     let (left, length) = fixture.app().scrollbar_thumb();
-    assert_eq!((left, length), (0.0, 500.0));
+    assert_eq!((left, length), (0.0, 464.0));
 
+    // 232 px × 10 ÷ 464 = 5 秒。 つまみの左端は 464 × 5 ÷ 10 = 232
     let from = fixture.scrollbar_pos(250.0);
-    fixture.drag(from, from + vec2(100.0, 0.0));
-    assert_eq!(fixture.app().viewport().start_sec, Seconds(2.0));
+    fixture.drag(from, from + vec2(232.0, 0.0));
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
 
     let (left, length) = fixture.app().scrollbar_thumb();
-    assert_eq!((left, length), (100.0, 500.0));
+    assert_eq!((left, length), (232.0, 464.0));
     let from = fixture.scrollbar_pos(350.0);
     fixture.drag(from, from + vec2(1000.0, 0.0));
     assert_eq!(fixture.app().viewport().start_sec, Seconds(10.0));
@@ -1538,11 +1545,12 @@ fn u17_c_a_wide_thumb_fits_in_the_scrollbar_at_the_upper_limit() {
     fixture.hover(pos);
     fixture.lines(690.0, SHIFT);
     assert_eq!(fixture.app().viewport().start_sec, Seconds(690.0));
+    // S = 928、T = 928 × 10 ÷ 700 = 13.3 (下限の 16 に切り上げ)、左端 = (928 − 16) × 690 ÷ 690 = 912
     let (left, length) = fixture.app().scrollbar_thumb();
-    assert_eq!((left, left + length), (984.0, 1000.0));
+    assert_eq!((left, left + length), (912.0, 928.0));
 
-    let from = fixture.scrollbar_pos(990.0);
-    fixture.drag(from, from - vec2(984.0, 0.0));
+    let from = fixture.scrollbar_pos(920.0);
+    fixture.drag(from, from - vec2(912.0, 0.0));
     assert_eq!(fixture.app().viewport().start_sec, Seconds(0.0));
 }
 
