@@ -1,11 +1,13 @@
-//! `scan_ogg_pages` のテスト。 判定の規則は
+//! `scan_ogg_pages` と `scan_ogg_pages_checked` のテスト。 判定の規則は
 //! `docs/superpowers/specs/2026-12-10-f011-corrupt-flac-ogg-detection.md` の `### Ogg の判定` にある。
 
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
-use crate::ogg_scan::{OggVerdict, scan_ogg_pages};
+use crate::error::SinkError;
+use crate::ogg_scan::{OggVerdict, ScanError, scan_ogg_pages, scan_ogg_pages_checked};
 use crate::test_ogg::{
-    BOS, EOS, FIVE_BYTES, FailingReader, concat, ogg_page, ogg_page_with_body, refresh_crc,
+    BOS, CancelAtCheck, CountingReader, EOS, FIVE_BYTES, FailingReader, bad_version_candidates,
+    bytes_without_capture_pattern, concat, max_len_page, ogg_page, ogg_page_with_body, refresh_crc,
     small_page, stream,
 };
 
@@ -311,4 +313,177 @@ fn interrupted_reads_are_retried() {
         scan_ogg_pages(&mut reader).expect("Interrupted は読み直す"),
         OggVerdict::Intact
     );
+}
+
+// ---- 確かめの間隔 (C4) と、確かめでのキャンセル (C5) ----
+
+/// 連続する 2 回の確かめの間 (最初の読み取りの前から最初の確かめまで、最後の確かめから
+/// 走査の終わりまでを含む) に読んだ区間。
+struct Interval {
+    bytes: u64,
+    /// 区間に探索の 1 回の読み取り (バッファ 65,536 バイト) を含むか。
+    has_search_read: bool,
+}
+
+/// `bytes` を確かめつきで走査し、確かめごとの区間を返す。 走査は壊れていないと判定する。
+fn intervals_of(bytes: Vec<u8>) -> Vec<Interval> {
+    let (mut reader, stats) = CountingReader::new(bytes);
+    let mut intervals = Vec::new();
+    let mut last_total = 0u64;
+    let verdict = {
+        let mut record = || -> Result<(), SinkError> {
+            let total = stats.bytes();
+            intervals.push(Interval {
+                bytes: total - last_total,
+                has_search_read: stats.take_largest_request() == 65_536,
+            });
+            last_total = total;
+            Ok(())
+        };
+        scan_ogg_pages_checked(&mut reader, &mut record).expect("読み取りは失敗しない")
+    };
+    assert_eq!(verdict, OggVerdict::Intact);
+    intervals.push(Interval {
+        bytes: stats.bytes() - last_total,
+        has_search_read: stats.take_largest_request() == 65_536,
+    });
+    intervals
+}
+
+/// どの区間も、探索の読み取りを含むなら 65,536 以下、含まないなら 65,307 以下。
+fn assert_within_limits(name: &str, intervals: &[Interval]) {
+    for (index, interval) in intervals.iter().enumerate() {
+        let limit = if interval.has_search_read {
+            65_536
+        } else {
+            65_307
+        };
+        assert!(
+            interval.bytes <= limit,
+            "{name}: 区間 {index} が {} バイト (上限 {limit}, 探索の読み取り {})",
+            interval.bytes,
+            interval.has_search_read
+        );
+    }
+    assert!(intervals.len() >= 2, "{name}: 確かめが 1 回以上ある");
+}
+
+/// 上限ちょうどの区間 (ページ 1 つの 65,307 バイト) が実際にある。
+fn assert_has_full_page_interval(name: &str, intervals: &[Interval]) {
+    assert!(
+        intervals
+            .iter()
+            .any(|interval| interval.bytes == 65_307 && !interval.has_search_read),
+        "{name}: 65,307 バイトの区間がある"
+    );
+}
+
+#[test]
+fn c4_max_len_pages_stay_within_limits() {
+    let pages = [
+        max_len_page(BOS, 1, 0, 0x11),
+        max_len_page(0, 1, 1, 0x22),
+        max_len_page(EOS, 1, 2, 0x33),
+    ];
+    let intervals = intervals_of(concat(&pages));
+    assert_within_limits("3 pages", &intervals);
+    assert_has_full_page_interval("3 pages", &intervals);
+    // 探索の読み取りは満杯 (ファイルは 195,921 バイトある) なので、65,536 バイトちょうどの区間もある
+    assert!(
+        intervals
+            .iter()
+            .any(|interval| interval.bytes == 65_536 && interval.has_search_read)
+    );
+}
+
+#[test]
+fn c4_chain_with_max_len_pages_stays_within_limits() {
+    let pages = [
+        max_len_page(BOS, 1, 0, 0x11),
+        max_len_page(EOS, 1, 1, 0x22),
+        max_len_page(BOS, 2, 0, 0x33),
+        small_page(EOS, 2, 1),
+    ];
+    let intervals = intervals_of(concat(&pages));
+    assert_within_limits("chain", &intervals);
+    assert_has_full_page_interval("chain", &intervals);
+}
+
+#[test]
+fn c4_long_leading_bytes_stay_within_limits() {
+    let mut bytes = bytes_without_capture_pattern(70_000);
+    bytes.extend(concat(&[
+        max_len_page(BOS, 1, 0, 0x11),
+        max_len_page(0, 1, 1, 0x22),
+        max_len_page(EOS, 1, 2, 0x33),
+    ]));
+    let intervals = intervals_of(bytes);
+    assert_within_limits("leading bytes", &intervals);
+    assert_has_full_page_interval("leading bytes", &intervals);
+    // 探索の読み取りが 2 回あり、それぞれが別の区間になる
+    let full_search_reads = intervals
+        .iter()
+        .filter(|interval| interval.bytes == 65_536 && interval.has_search_read)
+        .count();
+    assert_eq!(full_search_reads, 2);
+}
+
+#[test]
+fn c4_many_page_candidates_stay_within_limits() {
+    // CRC が合わない最大の長さのページ 2 つ (どちらの `OggS` も最初の探索の読み取りの中にある)、
+    // version が 0 でない `OggS` を 5,000 個、その後に正しい列
+    let mut broken_first = max_len_page(BOS, 9, 0, 0x44);
+    broken_first[22] ^= 0x01;
+    let mut broken_second = max_len_page(BOS, 9, 1, 0x55);
+    broken_second[22] ^= 0x01;
+    let mut bytes = concat(&[broken_first, broken_second]);
+    bytes.extend(bad_version_candidates(5_000));
+    bytes.extend(concat(&stream(1, 3)));
+    let intervals = intervals_of(bytes);
+    assert_within_limits("candidates", &intervals);
+    assert_has_full_page_interval("candidates", &intervals);
+}
+
+#[test]
+fn c5_cancel_at_nth_check_stops_without_reading() {
+    for cancel_at in 1..=3usize {
+        let (mut reader, stats) = CountingReader::new(concat(&stream(1, 3)));
+        let mut cancel = CancelAtCheck::new(cancel_at, stats);
+        let result = scan_ogg_pages_checked(&mut reader, &mut || cancel.check());
+        assert!(
+            matches!(result, Err(ScanError::Sink(SinkError::Cancelled))),
+            "cancel_at = {cancel_at}: {result:?}"
+        );
+        // n - 1 回目までは止まらず、n 回目で止まる
+        assert_eq!(cancel.calls(), cancel_at, "cancel_at = {cancel_at}");
+        // n 回目の後は元ファイルを読まない
+        assert_eq!(
+            cancel.bytes_read_after_cancel(),
+            Some(0),
+            "cancel_at = {cancel_at}"
+        );
+    }
+}
+
+#[test]
+fn c5_cancel_before_the_four_byte_read_after_the_last_page_stops_without_reading() {
+    // 1 ページ (BOS かつ EOS) の入力。 確かめは、探索の読み取りの前 (1 回目)、最初のページの候補 (2 回目)、
+    // 全ストリームが終わった後の 4 バイトの読み取りの前 (3 回目) の 3 回
+    let bytes = concat(&stream(1, 1));
+    let (mut reader, stats) = CountingReader::new(bytes.clone());
+    let mut cancel = CancelAtCheck::new(3, stats);
+    let result = scan_ogg_pages_checked(&mut reader, &mut || cancel.check());
+    assert!(
+        matches!(result, Err(ScanError::Sink(SinkError::Cancelled))),
+        "{result:?}"
+    );
+    assert_eq!(cancel.calls(), 3);
+    assert_eq!(cancel.bytes_read_after_cancel(), Some(0));
+
+    // 境界の反対側: 4 回目でキャンセルする確かめは、走査が 3 回で終わるため呼ばれず、壊れていないと判定される
+    let (mut reader, stats) = CountingReader::new(bytes);
+    let mut cancel = CancelAtCheck::new(4, stats);
+    let result = scan_ogg_pages_checked(&mut reader, &mut || cancel.check());
+    assert_eq!(result.expect("読み取りは失敗しない"), OggVerdict::Intact);
+    assert_eq!(cancel.calls(), 3);
 }

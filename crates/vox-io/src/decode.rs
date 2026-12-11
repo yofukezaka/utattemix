@@ -24,6 +24,11 @@ pub trait DecodeSink {
     fn format(&mut self, f: AudioFormat) -> Result<(), SinkError>;
     /// インターリーブした 32-bit float のサンプルを渡す。 `bytes_read` は元ファイルを読み終えたバイト位置。
     fn samples(&mut self, interleaved: &[f32], bytes_read: u64) -> Result<(), SinkError>;
+    /// キャンセルが要求されていれば `Err(SinkError::Cancelled)` を返す。 デコーダーは時間のかかる前処理の途中で呼ぶ。
+    /// `format` の前にも呼ばれうる。 既定の実装は常に `Ok(())` (キャンセルしない)。
+    fn check_cancel(&mut self) -> Result<(), SinkError> {
+        Ok(())
+    }
 }
 
 /// 音声ファイルのデコーダー。
@@ -33,6 +38,8 @@ pub trait DecodeSink {
 /// - チャンネル数 0 の形式は、`sink.format` を呼ぶ前に弾く (`Unsupported` か `Corrupt`)。
 /// - `sink.format` は形式が分かった時点で 1 回だけ呼び、`sink.samples` はその後にだけ呼ぶ。
 /// - `sink.samples` の `bytes_read` は、元ファイルの読み取り位置 (バイト) とし、減らさず `len` 以下にする。
+/// - `sink.check_cancel` は `sink.format` の前にも呼んでよい。
+/// - `sink.check_cancel` が `Err` を返したら、それ以上読まずに `DecodeError::Sink` でそのエラーを返す。
 pub trait Decoder: Send + Sync {
     /// `src` の先頭からデコードする。 `len` は元ファイルのバイト数。
     fn decode(
