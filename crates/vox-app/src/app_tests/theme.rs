@@ -366,7 +366,7 @@ fn c6_reorder_is_display_only() {
     // 表示の 1 行目の歌ってみたボーカル (TrackId(2)) を選んで削除する
     fixture.click_row(0);
     assert_eq!(fixture.app().selected_track(), Some(TrackId(2)));
-    fixture.edit_menu("トラックを削除");
+    fixture.track_menu("トラックを削除");
     assert_eq!(fixture.track_count(), 3);
     assert_eq!(fixture.app().layout().track_rows[0].0, TrackId(4));
 

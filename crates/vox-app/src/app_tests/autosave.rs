@@ -1561,7 +1561,7 @@ fn a22_the_proposal_is_modal_and_ignores_menus_and_shortcuts() {
     // (a) メニューバーの「ファイル」をクリックしても、メニューは開かない
     fixture.click_label("ファイル");
     assert!(
-        !fixture.has_button("名前を付けて保存"),
+        !fixture.has_button("名前を付けて保存…"),
         "メニューは開かない"
     );
     // (b) Esc を押しても、提案は出たまま
@@ -1980,7 +1980,7 @@ fn a43_the_unsaved_state_ends_with_a_new_project_or_an_opened_one() {
     let a = fixture.write_a();
     let s4 = make_project(fixture.tmp.path(), "s4a", &[&a], &[1.0, 2.0, 3.0]);
     fixture.dialog.push_folder(Some(s4));
-    fixture.file_item("プロジェクトを開く");
+    fixture.file_item("開く…");
     fixture.click_button("保存しない");
     fixture.wait_jobs();
     assert_eq!(
@@ -2389,5 +2389,40 @@ fn g7_ctrl_s_does_not_save_while_the_shutdown_waits() {
     assert!(fixture.session().is_dirty(), "保存が始まっていない");
     // 保存用のダイアログは、準備で「名前を付けて保存」を選んだ 1 回だけ
     assert_eq!(fixture.dialog.save_calls(), 1);
+    stop.release();
+}
+
+/// M9 (f023): 終了の待ちの間は、メニューのボタンを押しても項目が開かず、何も起きない。
+#[test]
+fn m9_menu_is_disabled_while_shutting_down() {
+    let (mut fixture, stop) = g7_shutdown_wait_with_redo_and_unsaved_change("a-m9");
+    let history = fixture.history();
+
+    for (menu, item) in [
+        ("ファイル", "終了"),
+        ("編集", "やり直す"),
+        ("トラック", "トラックを削除"),
+    ] {
+        fixture.click_menu(menu);
+        assert!(
+            fixture.menu_item(item).is_none(),
+            "終了の待ちの間は「{menu}」が開かない"
+        );
+    }
+    fixture.harness.run_steps(2);
+
+    assert!(
+        fixture.session().autosave_in_flight(),
+        "メニューを押したあとも、止めた書き込みを待つ終了の待ちにある"
+    );
+    assert_eq!(fixture.history(), history);
+    assert!(fixture.session().can_redo(), "やり直しが実行されない");
+    assert_eq!(fixture.volume(), 0.0);
+    assert_eq!(fixture.track_count(), 1);
+    assert!(!fixture.has_label(CONFIRM));
+    assert!(
+        !fixture.commands_over(2).contains(&ViewportCommand::Close),
+        "書き込みが終わるまで閉じない"
+    );
     stop.release();
 }

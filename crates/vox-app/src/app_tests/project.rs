@@ -415,7 +415,7 @@ impl Fixture {
     pub(super) fn save_as(&mut self, name: &str) -> PathBuf {
         let dir = self.tmp.path().join(name);
         self.dialog.push_save(Some(dir));
-        self.file_item("名前を付けて保存");
+        self.file_item("名前を付けて保存…");
         self.wait_saved();
         self.tmp.path().join(format!("{name}.voxproj"))
     }
@@ -520,9 +520,7 @@ impl Fixture {
 
     /// ボタンを押して、その後の数フレームで出たコマンドをすべて返す。
     pub(super) fn click_button_commands(&mut self, label: &str) -> Vec<ViewportCommand> {
-        let button = self
-            .harness
-            .query_by_role_and_label(egui::accesskit::Role::Button, label);
+        let button = self.query_part(egui::accesskit::Role::Button, label);
         assert!(button.is_some(), "「{label}」のボタンが表示されている");
         if let Some(button) = button {
             button.click();
@@ -537,8 +535,7 @@ impl Fixture {
 
     /// ボタンが表示されているか。
     pub(super) fn has_button(&self, label: &str) -> bool {
-        self.harness
-            .query_by_role_and_label(egui::accesskit::Role::Button, label)
+        self.query_part(egui::accesskit::Role::Button, label)
             .is_some()
     }
 }
@@ -723,11 +720,11 @@ fn u10_ctrl_s_commits_the_focused_input_before_saving() {
 fn u11_the_menu_items_call_the_save_and_folder_dialogs() {
     let mut fixture = Fixture::new("p-u11");
     fixture.dialog.push_save(None);
-    fixture.file_item("名前を付けて保存");
+    fixture.file_item("名前を付けて保存…");
     assert_eq!(fixture.dialog.save_calls(), 1);
     assert_eq!(fixture.dialog.folder_calls(), 0);
     fixture.dialog.push_folder(None);
-    fixture.file_item("プロジェクトを開く");
+    fixture.file_item("開く…");
     assert_eq!(fixture.dialog.folder_calls(), 1);
 }
 
@@ -752,7 +749,7 @@ fn u8_a_closing_asks_and_cancel_keeps_the_app_running() {
 fn u8_b_cancel_on_open_keeps_the_document_and_skips_the_folder_dialog() {
     let mut fixture = Fixture::new("p-u8b");
     fixture.load_a();
-    fixture.file_item("プロジェクトを開く");
+    fixture.file_item("開く…");
     assert!(fixture.has_label(CONFIRM));
     fixture.click_button("キャンセル");
     assert_eq!(fixture.track_count(), 1);
@@ -765,7 +762,7 @@ fn u8_c_discarding_then_opening_another_project_opens_it() {
     let a = fixture.write_a();
     let other = make_project(fixture.tmp.path(), "other", &[&a], &[2.0]);
     fixture.load_a();
-    fixture.file_item("プロジェクトを開く");
+    fixture.file_item("開く…");
     fixture.dialog.push_folder(Some(other));
     fixture.click_button("保存しない");
     fixture.wait_jobs();
@@ -810,7 +807,7 @@ fn u12_cancelling_the_save_dialog_abandons_the_original_operation() {
 
     let mut open = Fixture::new("p-u12c");
     open.load_a();
-    open.file_item("プロジェクトを開く");
+    open.file_item("開く…");
     open.click_button("保存する");
     assert_eq!(open.dialog.save_calls(), 1);
     assert_eq!(open.dialog.folder_calls(), 0);
@@ -827,7 +824,7 @@ fn u12_cancelling_the_save_dialog_abandons_the_original_operation() {
     // 「保存しない」を選び、フォルダの選択がキャンセルを返す
     let mut folder = Fixture::new("p-u12d");
     folder.load_a();
-    folder.file_item("プロジェクトを開く");
+    folder.file_item("開く…");
     folder.click_button("保存しない");
     assert_eq!(folder.dialog.folder_calls(), 1);
     assert!(
@@ -857,7 +854,7 @@ fn u13_the_confirmation_dialog_is_modal_and_escape_cancels() {
     // (b) メニューバーの「ファイル」は開かない
     fixture.harness.get_by_label("ファイル").click();
     fixture.harness.run();
-    assert!(!fixture.has_button("プロジェクトを開く"));
+    assert!(!fixture.has_button("開く…"));
     // (c) ウィンドウを閉じる操作を受け付けず、ダイアログは 1 つのまま
     let commands = fixture.request_close();
     assert!(!accepts_close(&commands), "{commands:?}");
@@ -951,7 +948,7 @@ fn p0_with_stopping_save(label: &str) -> (Fixture, Arc<ScriptFs>, Arc<StopHandle
 #[test]
 fn u14_repaint_is_requested_within_100ms_while_saving() {
     let (mut fixture, _fs, stop) = p0_with_stopping_save("p-u14");
-    fixture.file_item("プロジェクトを保存");
+    fixture.file_item("保存");
     stop.wait_arrived();
     assert!(fixture.session().is_saving());
     fixture.harness.step();
@@ -974,7 +971,7 @@ fn u14_repaint_is_requested_within_100ms_while_saving() {
 fn u15_the_save_items_are_disabled_and_ctrl_s_does_nothing_while_saving() {
     let (mut fixture, fs, stop) = p0_with_stopping_save("p-u15");
     fixture.show_detail();
-    fixture.file_item("プロジェクトを保存");
+    fixture.file_item("保存");
     stop.wait_arrived();
     fixture.harness.run();
     let started = fs.count(Op::CreateNew, "project.json.tmp");
@@ -988,12 +985,7 @@ fn u15_the_save_items_are_disabled_and_ctrl_s_does_nothing_while_saving() {
     );
 
     fixture.click_label("ファイル");
-    for item in [
-        "プロジェクトを保存",
-        "名前を付けて保存",
-        "新規プロジェクト",
-        "プロジェクトを開く",
-    ] {
+    for item in ["保存", "名前を付けて保存…", "新規プロジェクト", "開く…"] {
         assert!(fixture.file_item_disabled(item), "「{item}」は無効");
     }
     // メニューを閉じる
@@ -1017,7 +1009,7 @@ fn u15_the_save_items_are_disabled_and_ctrl_s_does_nothing_while_saving() {
 #[test]
 fn u16_closing_waits_for_the_save_and_then_accepts_the_close() {
     let (mut fixture, _fs, stop) = p0_with_stopping_save("p-u16");
-    fixture.file_item("プロジェクトを保存");
+    fixture.file_item("保存");
     stop.wait_arrived();
     let commands = fixture.request_close();
     assert!(!accepts_close(&commands), "{commands:?}");
@@ -1046,7 +1038,7 @@ fn u17_setup(label: &str) -> (Fixture, PathBuf) {
     fixture.set_volume(5.0);
     let stop = fixture.guard(fs.stop(Op::OpenRead, "a.wav"));
     fixture.dialog.push_folder(Some(s4.clone()));
-    fixture.file_item("プロジェクトを開く");
+    fixture.file_item("開く…");
     fixture.click_button("保存しない");
     stop.wait_arrived();
     fixture.harness.run();
@@ -1098,7 +1090,7 @@ fn u18_setup(label: &str) -> (Fixture, PathBuf, PathBuf) {
     let song = make_project(fixture.tmp.path(), "song", &[&a], &[]);
     fixture.set_volume(2.0);
     fixture.dialog.push_save(Some(song.clone()));
-    fixture.file_item("名前を付けて保存");
+    fixture.file_item("名前を付けて保存…");
     let text = format!(
         "「{}」には別のプロジェクトがあります。上書きしますか?",
         song.display()
@@ -1143,7 +1135,7 @@ fn u18_c_saving_over_the_current_project_does_not_ask() {
     let p0 = fixture.save_as("p0");
     fixture.set_volume(3.0);
     fixture.dialog.push_save(Some(p0.clone()));
-    fixture.file_item("名前を付けて保存");
+    fixture.file_item("名前を付けて保存…");
     fixture.wait_saved();
     assert!(
         fixture
@@ -1162,15 +1154,17 @@ fn u10_no_label_of_out_of_scope_features_in_the_file_menu() {
     fixture.click_label("ファイル");
     // ツールバーは B12 で確かめるため、ツールバーの外のノードだけを集める
     let mut labels = fixture.texts_to_scan_for_forbidden_words();
-    fixture.click_label("音声を読み込む");
+    // 読み込みの項目は「トラック」メニューに移った
+    fixture.click_label("ファイル");
+    fixture.click_label("トラック");
     labels.extend(fixture.texts_to_scan_for_forbidden_words());
     for expected in [
         "新規プロジェクト",
-        "プロジェクトを開く",
-        "プロジェクトを保存",
-        "名前を付けて保存",
-        "音声を読み込む",
-        "カラオケ音源",
+        "開く…",
+        "保存",
+        "名前を付けて保存…",
+        "トラック",
+        "カラオケ音源を読み込む…",
     ] {
         assert!(
             labels.iter().any(|l| l == expected),
@@ -1305,7 +1299,7 @@ impl Fixture {
     /// ジョブの完了まで描画する。
     pub(super) fn open_dir(&mut self, dir: &Path) {
         self.dialog.push_folder(Some(dir.to_path_buf()));
-        self.file_item("プロジェクトを開く");
+        self.file_item("開く…");
         self.wait_jobs();
         self.harness.run();
     }
@@ -1499,7 +1493,7 @@ fn s11_a_folder_that_is_not_a_project_is_not_saved_to() {
     std::fs::create_dir_all(&other).unwrap();
     std::fs::write(other.join("a.txt"), b"x").unwrap();
     fixture.dialog.push_save(Some(other.clone()));
-    fixture.file_item("名前を付けて保存");
+    fixture.file_item("名前を付けて保存…");
     fixture.wait_saved();
     assert_eq!(
         fixture.error_messages(),
@@ -1519,7 +1513,7 @@ fn s11b_an_existing_empty_folder_is_saved_to_without_an_error() {
     let new = fixture.tmp.path().join("new.voxproj");
     std::fs::create_dir_all(&new).unwrap();
     fixture.dialog.push_save(Some(new.clone()));
-    fixture.file_item("名前を付けて保存");
+    fixture.file_item("名前を付けて保存…");
     fixture.wait_saved();
     assert_eq!(file_names(&new), ["history.bin", "project.json"]);
     assert!(fixture.error_messages().is_empty());
@@ -1561,7 +1555,7 @@ fn s37_a_failed_save_as_keeps_the_old_name_and_ctrl_s_saves_to_it() {
     fixture
         .dialog
         .push_save(Some(fixture.tmp.path().join("other")));
-    fixture.file_item("名前を付けて保存");
+    fixture.file_item("名前を付けて保存…");
     fixture.wait_saved();
     assert_eq!(fixture.error_messages(), [save_failed_message(&other)]);
     assert!(fixture.project_line_is("プロジェクト: p0.voxproj (未保存の変更あり)"));
@@ -1670,7 +1664,7 @@ fn s36_the_saving_row_shows_the_target_name_and_the_project_name_changes_after_i
     fixture
         .dialog
         .push_save(Some(fixture.tmp.path().join("song")));
-    fixture.file_item("名前を付けて保存");
+    fixture.file_item("名前を付けて保存…");
     stop.wait_arrived();
     fixture.harness.run();
     assert_eq!(
@@ -1694,7 +1688,7 @@ fn s23_a_save_writes_the_version_and_view_from_its_start() {
     let p0_dir = fixture.tmp.path().join("p0.voxproj");
     fixture.set_volume(2.0);
     let stop = fixture.guard(fs.stop(Op::CreateNew, "project.json.tmp"));
-    fixture.file_item("プロジェクトを保存");
+    fixture.file_item("保存");
     stop.wait_arrived();
     let started = fs.count(Op::CreateNew, "project.json.tmp");
     assert_eq!(fixture.app().viewport().pixels_per_second, 100.0);
@@ -1734,7 +1728,7 @@ fn s38_a_relink_completed_during_a_save_leaves_the_project_changed() {
     std::fs::write(&copy, l1_wav()).unwrap();
     let rl = fixture.save_as("rl");
     let stop = fixture.guard(fs.stop(Op::CreateNew, "project.json.tmp"));
-    fixture.file_item("プロジェクトを保存");
+    fixture.file_item("保存");
     stop.wait_arrived();
 
     fixture.click_row(0);
@@ -1770,11 +1764,11 @@ fn s40_a_replacement_waits_for_a_running_save() {
     let p0_dir = fixture.tmp.path().join("p0.voxproj");
     let open_stop = fixture.guard(fs.stop(Op::OpenRead, "a.wav"));
     fixture.dialog.push_folder(Some(s4));
-    fixture.file_item("プロジェクトを開く");
+    fixture.file_item("開く…");
     open_stop.wait_arrived();
     fixture.set_volume(5.0);
     let save_stop = fixture.guard(fs.stop(Op::CreateNew, "project.json.tmp"));
-    fixture.file_item("プロジェクトを保存");
+    fixture.file_item("保存");
     save_stop.wait_arrived();
 
     open_stop.release();
@@ -1801,14 +1795,14 @@ fn s46_a_save_waits_for_the_open_job_that_is_reading_the_same_folder() {
         fixture.set_volume(5.0);
         let stop = fixture.guard(fs.stop(Op::OpenRead, "history.bin"));
         fixture.dialog.push_folder(Some(p0_dir.clone()));
-        fixture.file_item("プロジェクトを開く");
+        fixture.file_item("開く…");
         fixture.click_button("保存しない");
         stop.wait_arrived();
         fixture.harness.run();
 
         if via_save_as {
             fixture.dialog.push_save(Some(p0_dir.clone()));
-            fixture.file_item("名前を付けて保存");
+            fixture.file_item("名前を付けて保存…");
         } else {
             fixture.ctrl_s();
         }
@@ -1947,7 +1941,7 @@ fn s32_a_folder_whose_name_is_not_voxproj_is_refused_without_a_job() {
         }
         let version = fixture.session().current_version_id();
         fixture.dialog.push_folder(Some(copy.clone()));
-        fixture.file_item("プロジェクトを開く");
+        fixture.file_item("開く…");
         // 開くジョブを始めないため、ステータス表示の行は一度も出ない
         for _ in 0..3 {
             assert!(!fixture.session().is_opening() || opens);
@@ -2040,7 +2034,7 @@ fn s19_the_open_job_row_and_cancel_button_show_while_the_old_document_stays_edit
     let s4 = make_project(fixture.tmp.path(), "s4a", &[&a], &[1.0, 2.0, 3.0]);
     let stop = fixture.guard(fs.stop(Op::OpenRead, "a.wav"));
     fixture.dialog.push_folder(Some(s4));
-    fixture.file_item("プロジェクトを開く");
+    fixture.file_item("開く…");
     stop.wait_arrived();
     fixture.harness.run();
 
@@ -2056,7 +2050,7 @@ fn s19_the_open_job_row_and_cancel_button_show_while_the_old_document_stays_edit
     assert_eq!(fixture.volume(), 5.0);
     fixture.click_label("ファイル");
     assert!(fixture.file_item_disabled("新規プロジェクト"));
-    assert!(fixture.file_item_disabled("プロジェクトを開く"));
+    assert!(fixture.file_item_disabled("開く…"));
     fixture.click_label("ファイル");
 
     stop.release();
@@ -2092,7 +2086,7 @@ fn s20_cancelling_the_open_job_keeps_everything() {
     fixture.set_volume(5.0);
     let stop = fixture.guard(fs.stop(Op::OpenRead, "a.wav"));
     fixture.dialog.push_folder(Some(s4));
-    fixture.file_item("プロジェクトを開く");
+    fixture.file_item("開く…");
     fixture.click_button("保存しない");
     stop.wait_arrived();
     let version = fixture.session().current_version_id();
@@ -2123,7 +2117,7 @@ fn s47_the_progress_text_follows_the_processed_share() {
     let two = make_project(fixture.tmp.path(), "two", &[&a, &b], &[]);
     let stop = fixture.guard(fs.stop(Op::OpenRead, "a.wav"));
     fixture.dialog.push_folder(Some(two.clone()));
-    fixture.file_item("プロジェクトを開く");
+    fixture.file_item("開く…");
     stop.wait_arrived();
     fixture.harness.run();
     assert_eq!(
@@ -2143,7 +2137,7 @@ fn s47_the_progress_text_follows_the_processed_share() {
     let two = make_project(fixture.tmp.path(), "two", &[&a, &b], &[]);
     let stop = fixture.guard(fs.stop_read_after("b.wav", 262144));
     fixture.dialog.push_folder(Some(two));
-    fixture.file_item("プロジェクトを開く");
+    fixture.file_item("開く…");
     stop.wait_arrived();
     fixture.harness.run();
     assert_eq!(
@@ -2159,7 +2153,7 @@ fn s47_the_progress_text_follows_the_processed_share() {
     let none = make_project(fixture.tmp.path(), "none", &[], &[]);
     let stop = fixture.guard(fs.stop(Op::OpenRead, "project.json"));
     fixture.dialog.push_folder(Some(none));
-    fixture.file_item("プロジェクトを開く");
+    fixture.file_item("開く…");
     stop.wait_arrived();
     fixture.harness.run();
     assert_eq!(
@@ -2181,7 +2175,7 @@ fn s30_a_replacement_clears_the_selection_the_range_and_the_uncommitted_input() 
     let s4 = make_project(fixture.tmp.path(), "s4a", &[&long], &[1.0, 2.0, 3.0]);
     let stop = fixture.guard(fs.stop(Op::OpenRead, "long.wav"));
     fixture.dialog.push_folder(Some(s4));
-    fixture.file_item("プロジェクトを開く");
+    fixture.file_item("開く…");
     stop.wait_arrived();
 
     fixture.click_row(0);
@@ -2283,7 +2277,7 @@ fn s13_state(label: &str) -> (Fixture, PathBuf) {
 fn s18_the_lost_history_message_clears_on_save_new_and_a_good_open() {
     // (a) 保存
     let (mut fixture, _) = s13_state("p-s18a");
-    fixture.file_item("プロジェクトを保存");
+    fixture.file_item("保存");
     fixture.wait_saved();
     assert!(!fixture.has_label(LOST_HISTORY));
     // (b) 新規
@@ -2312,7 +2306,7 @@ fn s18_the_lost_history_message_stays_after_a_cancelled_or_failed_open_and_retur
     let good = make_project(fixture.tmp.path(), "good", &[&a], &[1.0]);
     let stop = fixture.guard(fs.stop(Op::OpenRead, "a.wav"));
     fixture.dialog.push_folder(Some(good));
-    fixture.file_item("プロジェクトを開く");
+    fixture.file_item("開く…");
     stop.wait_arrived();
     fixture.harness.run();
     fixture.click_button("キャンセル");

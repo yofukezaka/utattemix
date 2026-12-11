@@ -190,7 +190,7 @@ fn fixture_with_the_first_track_deleted(label: &str) -> Fixture {
     fixture.load_wav("b.wav", 44100, 44100);
     fixture.calibrate_default(Some(1000.0));
     fixture.click_row(0);
-    fixture.edit_menu("トラックを削除");
+    fixture.track_menu("トラックを削除");
     assert_eq!(fixture.track_count(), 1);
     assert_eq!(fixture.track_at(0).name, "b");
     fixture
@@ -532,7 +532,7 @@ fn o8_the_view_start_follows_the_project_length_after_delete_undo_and_offset() {
 
     // (a) A を削除する
     fixture.click_row(0);
-    fixture.edit_menu("トラックを削除");
+    fixture.track_menu("トラックを削除");
     assert_eq!(fixture.session().project_seconds(), Seconds(15.0));
     assert_eq!(fixture.app().viewport().start_sec, Seconds(5.0));
 
@@ -708,7 +708,7 @@ fn u12_the_vertical_scroll_follows_the_track_count_after_delete_and_undo() {
     // (a) 最後のトラックを選んで削除する
     fixture.click_row(9);
     assert_eq!(fixture.app().selected_track(), Some(fixture.track_id(9)));
-    fixture.edit_menu("トラックを削除");
+    fixture.track_menu("トラックを削除");
     assert_eq!(fixture.track_count(), 9);
     assert_eq!(fixture.app().vertical_scroll(), 320.0);
 

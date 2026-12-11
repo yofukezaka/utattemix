@@ -11,7 +11,7 @@ use super::*;
 impl Fixture {
     /// 名前が `name` のボタンの、画面上の領域。
     pub(super) fn button_rect(&self, name: &str) -> egui::Rect {
-        let node = self.harness.query_by_role_and_label(Role::Button, name);
+        let node = self.query_part(Role::Button, name);
         assert!(node.is_some(), "「{name}」のボタンが表示されている");
         node.map_or(egui::Rect::NOTHING, |node| node.rect())
     }

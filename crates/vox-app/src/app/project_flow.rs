@@ -69,8 +69,11 @@ pub(super) struct Flow {
     close_waiting: bool,
     /// 閉じる操作を進めると決め、`Close` を送った (届き直す閉じる要求をそのまま受け入れる)。
     close_confirmed: bool,
-    /// Ctrl+S が押された (メニューの「プロジェクトを保存」と同じに扱う)。
+    /// Ctrl+S が押された (メニューの「保存」と同じに扱う)。
     pub(super) save_shortcut: bool,
+    /// メニューの「終了」が選ばれた。 次の `handle_close_request` が、ウィンドウの閉じる要求と同じに扱う
+    /// (そこで下ろす。 確認のダイアログで「キャンセル」を選んだときも、下りたまま)。
+    pub(super) quit_requested: bool,
     /// インスペクターの「再リンク」が押された、参照切れのソース。
     pub(super) relink: Option<SourceHash>,
 }
@@ -177,10 +180,23 @@ impl VoxApp {
     /// 終了を進めた後) に `true` を返す。 そうでなければ閉じる操作を取り消し、保存の最中なら終わるのを待ち、
     /// 未保存の変更があれば確認のダイアログを出す。 閉じると決めたときは、ジョブをキャンセルして終わるのを待ち、
     /// 自動保存の書き込みが終わるまで閉じる操作を取り消して描画を続ける (`advance_shutdown`)。
+    ///
+    /// メニューの「終了」(`quit_requested`) も、閉じる要求と同じに扱う。 そのまま閉じてよいときは、閉じる要求が
+    /// 届いていないため、閉じる操作 (`ViewportCommand::Close`) を自分で送る (届いた閉じる要求は、次のフレームで受け入れる)。
     pub(super) fn handle_close_request(&mut self, ctx: &egui::Context) -> bool {
-        if !ctx.input(|input| input.viewport().close_requested()) {
+        let quit = std::mem::take(&mut self.flow.quit_requested);
+        if !quit && !ctx.input(|input| input.viewport().close_requested()) {
             return false;
         }
+        let passing = self.process_close_request(ctx);
+        if quit && passing {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+        passing
+    }
+
+    /// 閉じる要求 (または「終了」) を扱う本体。 `handle_close_request` を参照。
+    fn process_close_request(&mut self, ctx: &egui::Context) -> bool {
         // 未確定の入力を確定し、トランザクションを commit する (未保存の変更かどうかは、その後に決める)
         self.commit_pending_input();
         self.cancel_tools(CancelKind::Commit);
@@ -332,9 +348,14 @@ impl VoxApp {
         self.session.hold_replacement(hold);
     }
 
-    /// 「ファイル」メニューのプロジェクトの項目を実行する。
+    /// 「ファイル」メニューの項目を実行する。
     pub(super) fn run_file_action(&mut self, action: FileAction, env: Env<'_>) {
         match action {
+            FileAction::Quit => {
+                self.flow.quit_requested = true;
+                // 次の `logic_pass` で閉じる要求として扱う
+                env.ctx.request_repaint();
+            }
             FileAction::Save => {
                 if self.session.is_saving() {
                     return;

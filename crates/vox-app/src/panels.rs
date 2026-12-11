@@ -8,6 +8,7 @@ use eframe::egui::{self, Context, Order, Pos2, Rect};
 use vox_core::Session;
 
 use crate::edit_tool::{CancelKind, EditTool, ToolState};
+use crate::menu_items;
 
 /// 「表示」メニューのチェック付きの項目に対応するパネル。 チェックを外すとパネルを隠す。
 pub struct PanelToggle {
@@ -29,7 +30,9 @@ impl PanelToggle {
 /// 「表示」メニューの中身。 パネルごとにチェック付きの項目を並べる。
 pub fn view_menu_items(ui: &mut egui::Ui, toggles: &mut [&mut PanelToggle]) {
     for toggle in toggles {
-        ui.checkbox(&mut toggle.visible, toggle.label);
+        if let Some(visible) = menu_items::check_item(ui, toggle.label, true, toggle.visible) {
+            toggle.visible = visible;
+        }
     }
 }
 

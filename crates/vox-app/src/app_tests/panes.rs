@@ -61,7 +61,7 @@ impl Fixture {
 
     /// ボタン `label` を、ポインターを動かさずに押す (読み上げ・キーボードによる押下と同じ、ポインターを使わない経路)。
     fn press_button_without_pointer(&mut self, label: &str) {
-        let button = self.harness.query_by_role_and_label(Role::Button, label);
+        let button = self.query_part(Role::Button, label);
         assert!(button.is_some(), "「{label}」のボタンが表示されている");
         if let Some(button) = button {
             button.click_accesskit();
@@ -932,7 +932,7 @@ fn the_forbidden_word_scan_includes_a_window_over_the_lower_pane() {
     let handle = fixture.lower_handle_center();
     fixture.drag(handle, handle - vec2(0.0, 200.0));
     fixture.click_menu("設定");
-    fixture.click_button("オーディオ設定");
+    fixture.click_button("オーディオ設定…");
     let window = fixture
         .harness
         .query_by_role_and_label(Role::Window, "オーディオ設定")
