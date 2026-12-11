@@ -20,6 +20,7 @@ mod project_menu;
 mod recovery_dialog;
 mod ruler;
 mod shortcut_table;
+mod side_pane;
 mod startup;
 mod status;
 mod theme;

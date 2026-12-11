@@ -287,6 +287,7 @@ fn b2_toolbar_undo_uses_the_project_length_of_the_same_frame() {
 #[test]
 fn b2_undo_redo_buttons_follow_history() {
     let mut fixture = Fixture::new("tb-b2a");
+    fixture.show_detail();
     let disabled = |fixture: &Fixture, name: &str| {
         fixture
             .part(Role::Button, name)
@@ -318,6 +319,7 @@ fn b2_undo_redo_buttons_follow_history() {
 #[test]
 fn b2_undo_commits_the_pending_input_before_undoing() {
     let mut fixture = Fixture::new("tb-b2b");
+    fixture.show_detail();
     fixture.load_wav("sine.wav", 44100, 44100);
     fixture.click_row(0);
     // 名前の欄に未確定の入力がある (Enter を押していない)
@@ -491,7 +493,7 @@ fn b6_compare_parts_are_disabled() {
 fn b9_view_menu_has_no_toolbar_or_transport_items() {
     let mut fixture = Fixture::new("tb-b9a");
     fixture.click_label("表示");
-    for item in ["トラック一覧", "インスペクター", "ステータス表示"] {
+    for item in ["トラック一覧", "右ペイン", "ステータス表示"] {
         assert!(fixture.has_label(item), "「{item}」がある");
     }
     for item in ["ツールバー", "トランスポート"] {
@@ -546,7 +548,7 @@ fn b9_saving_keeps_the_other_panel_values() {
     let mut fixture = Fixture::new("tb-b9c");
     fixture.load_wav("sine.wav", 44100, 44100);
     fixture.click_label("表示");
-    fixture.click_label("インスペクター");
+    fixture.click_label("右ペイン");
     let saved = fixture.save_as("view");
     let text = std::fs::read_to_string(saved.join("project.json")).unwrap();
     assert!(text.contains("\"toolbar\": true"), "{text}");

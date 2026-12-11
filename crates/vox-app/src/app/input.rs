@@ -147,8 +147,8 @@ impl VoxApp {
         }
         self.track_list_width
             .show_cursor(ctx, self.layout.resize_handle, pos);
-        self.inspector_width
-            .show_cursor(ctx, self.layout.inspector_handle, pos);
+        self.side_pane_width
+            .show_cursor(ctx, self.layout.side_pane_handle, pos);
         self.lower_height
             .show_cursor(ctx, self.layout.lower_handle, pos);
         // ドラッグで開始位置補正が変わると、プロジェクトの長さが変わる
@@ -166,13 +166,13 @@ impl VoxApp {
             self.track_list_border
                 .handle(&mut self.session, &mut env, ToolEvent::Press(pos));
         }
-        let inspector_handle = self.layout.inspector_handle;
-        if panels::handle_contains(inspector_handle, pos) {
+        let side_pane_handle = self.layout.side_pane_handle;
+        if panels::handle_contains(side_pane_handle, pos) {
             let mut env = PanelBorderEnv {
-                width: &mut self.inspector_width,
-                handle: inspector_handle,
+                width: &mut self.side_pane_width,
+                handle: side_pane_handle,
             };
-            self.inspector_border
+            self.side_pane_border
                 .handle(&mut self.session, &mut env, ToolEvent::Press(pos));
         }
         let lower_handle = self.layout.lower_handle;
@@ -196,10 +196,10 @@ impl VoxApp {
         self.track_list_border
             .handle(&mut self.session, &mut env, event);
         let mut env = PanelBorderEnv {
-            width: &mut self.inspector_width,
-            handle: self.layout.inspector_handle,
+            width: &mut self.side_pane_width,
+            handle: self.layout.side_pane_handle,
         };
-        self.inspector_border
+        self.side_pane_border
             .handle(&mut self.session, &mut env, event);
         let mut env = LowerBorderEnv {
             height: &mut self.lower_height,

@@ -63,7 +63,7 @@ impl VoxApp {
                         ui,
                         &mut [
                             &mut self.track_list_toggle,
-                            &mut self.inspector_toggle,
+                            &mut self.side_pane_toggle,
                             &mut self.status_toggle,
                         ],
                     );

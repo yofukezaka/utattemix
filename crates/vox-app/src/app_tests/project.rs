@@ -703,6 +703,7 @@ fn u9_returning_the_value_by_a_new_command_is_still_a_change() {
 #[test]
 fn u10_ctrl_s_commits_the_focused_input_before_saving() {
     let mut fixture = Fixture::new("p-u10");
+    fixture.show_detail();
     fixture.load_a();
     let song = fixture.save_as("song");
     fixture.click_row(0);
@@ -972,6 +973,7 @@ fn u14_repaint_is_requested_within_100ms_while_saving() {
 #[test]
 fn u15_the_save_items_are_disabled_and_ctrl_s_does_nothing_while_saving() {
     let (mut fixture, fs, stop) = p0_with_stopping_save("p-u15");
+    fixture.show_detail();
     fixture.file_item("プロジェクトを保存");
     stop.wait_arrived();
     fixture.harness.run();
@@ -1725,6 +1727,7 @@ fn s23_a_save_writes_the_version_and_view_from_its_start() {
 fn s38_a_relink_completed_during_a_save_leaves_the_project_changed() {
     let fs = ScriptFs::new();
     let (mut fixture, a, _project) = s14("p-s38", Some(Arc::clone(&fs)));
+    fixture.show_detail();
     let copy_dir = fixture.tmp.path().join("copies");
     std::fs::create_dir_all(&copy_dir).unwrap();
     let copy = copy_dir.join("a-copy.wav");
@@ -2171,6 +2174,7 @@ fn s47_the_progress_text_follows_the_processed_share() {
 fn s30_a_replacement_clears_the_selection_the_range_and_the_uncommitted_input() {
     let fs = ScriptFs::new();
     let mut fixture = Fixture::with_fs("p-s30a", Arc::clone(&fs));
+    fixture.show_detail();
     let long = fixture.tmp.write("long.wav", &silent_wav(2, &[]));
     fixture.load(&long);
     fixture.save_as("p0");
@@ -2203,6 +2207,7 @@ fn s30_a_replacement_clears_the_selection_the_range_and_the_uncommitted_input() 
 #[test]
 fn s30_b_new_project_resets_the_vertical_scroll_without_asking() {
     let mut fixture = Fixture::new("p-s30b");
+    fixture.show_detail();
     fixture.load_long_tracks(10);
     fixture.save_as("ten");
     let lanes = fixture.lanes_pos(100.0, 50.0);
@@ -2228,6 +2233,7 @@ fn s30_b_new_project_resets_the_vertical_scroll_without_asking() {
 #[test]
 fn s34_a_save_during_a_drag_writes_the_committed_version() {
     let mut fixture = Fixture::new("p-s34");
+    fixture.show_detail();
     fixture.load_a();
     let p0_dir = fixture.save_as("p0");
     fixture.set_volume(2.0);
@@ -2342,7 +2348,7 @@ fn s12_the_view_settings_are_saved_and_restored_after_new_project() {
     fixture.harness.state_mut().set_view_start(Seconds(12.5));
     fixture.harness.run();
     fixture.click_label("表示");
-    fixture.click_label("インスペクター");
+    fixture.click_label("右ペイン");
     let handle = must(fixture.app().layout().resize_handle, "resize_handle").center();
     fixture.drag(handle, handle + vec2(100.0, 0.0));
     let song = fixture.save_as("view");
@@ -2371,7 +2377,7 @@ fn s42_new_project_restores_the_default_view_settings() {
     let handle = must(fixture.app().layout().resize_handle, "resize_handle").center();
     fixture.drag(handle, handle + vec2(100.0, 0.0));
     let inspector_handle =
-        must(fixture.app().layout().inspector_handle, "inspector_handle").center();
+        must(fixture.app().layout().side_pane_handle, "side_pane_handle").center();
     fixture.drag(inspector_handle, inspector_handle - vec2(120.0, 0.0));
     fixture.click_label("表示");
     fixture.click_label("ステータス表示");
@@ -2823,6 +2829,7 @@ fn s14_a_deleted_source_shows_the_missing_label_and_the_lane_text() {
 #[test]
 fn s15_relinking_with_a_copy_clears_the_missing_state_and_marks_the_project_changed() {
     let (mut fixture, a, _project) = s14("p-s15", None);
+    fixture.show_detail();
     let copy_dir = fixture.tmp.path().join("copies");
     std::fs::create_dir_all(&copy_dir).unwrap();
     let copy = copy_dir.join("a-copy.wav");
@@ -2847,6 +2854,7 @@ fn s15_relinking_with_a_copy_clears_the_missing_state_and_marks_the_project_chan
 #[test]
 fn s15_relinking_with_a_different_file_shows_the_message_and_keeps_the_missing_state() {
     let (mut fixture, a, _project) = s14("p-s15b", None);
+    fixture.show_detail();
     let mut other = l1_wav();
     // b.wav: a.wav の最後のサンプルを 32766 に変えた WAV
     let len = other.len();
@@ -2910,6 +2918,7 @@ fn s26_the_relink_job_row_has_a_cancel_button_and_an_unreadable_file_shows_the_m
     // (a) 読み取りを止め、止まっている間に「キャンセル」を押す
     let fs = ScriptFs::new();
     let (mut fixture, a, _project) = s14("p-s26a", Some(Arc::clone(&fs)));
+    fixture.show_detail();
     let copy_dir = fixture.tmp.path().join("copies");
     std::fs::create_dir_all(&copy_dir).unwrap();
     let copy = copy_dir.join("a-copy.wav");
@@ -2940,6 +2949,7 @@ fn s26_the_relink_job_row_has_a_cancel_button_and_an_unreadable_file_shows_the_m
     // (b) a-copy.wav の読み取りが I/O エラーになる
     let fs = ScriptFs::new();
     let (mut fixture, a, _project) = s14("p-s26b", Some(Arc::clone(&fs)));
+    fixture.show_detail();
     let copy_dir = fixture.tmp.path().join("copies");
     std::fs::create_dir_all(&copy_dir).unwrap();
     let copy = copy_dir.join("a-copy.wav");
@@ -3025,6 +3035,7 @@ fn s49_a_source_whose_decoding_fails_opens_as_missing_without_an_error() {
 fn s51_the_relink_button_is_disabled_while_that_source_relinks_and_a_load_resolves_it() {
     let fs = ScriptFs::new();
     let (mut fixture, _a, _project) = s14("p-s51", Some(Arc::clone(&fs)));
+    fixture.show_detail();
     let copy_dir = fixture.tmp.path().join("copies");
     std::fs::create_dir_all(&copy_dir).unwrap();
     let copy = copy_dir.join("a-copy.wav");
@@ -3067,6 +3078,7 @@ fn s51_the_relink_button_is_disabled_while_that_source_relinks_and_a_load_resolv
 #[test]
 fn s51_the_relink_button_is_shown_only_for_a_missing_track() {
     let (mut fixture, _a, _project) = s14("p-s51b", None);
+    fixture.show_detail();
     fixture.click_row(1);
     assert!(!fixture.has_button("再リンク"));
     fixture.click_row(0);

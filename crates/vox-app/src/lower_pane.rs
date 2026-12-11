@@ -58,9 +58,13 @@ impl LowerPaneHeight {
 
     /// 左の列の高さが `column_height` のときの下段の高さ。 未決定なら半分で決める。 決まっていれば、上段と下段が
     /// それぞれ `MIN_PANE_HEIGHT` 以上残るように切り詰め、切り詰めた値を保つ。 列が `MIN_PANE_HEIGHT` の 2 倍に
-    /// 満たないときは半分ずつにし、保っている値は変えない (列が広がったときに px を保つため)。
+    /// 満たないときは半分ずつにし、保っている値は `MIN_PANE_HEIGHT` に切り詰める (列がどれだけ狭くなっても、
+    /// 広がったときの高さが 240 px 以上の列のときと同じになるように)。 まだ決まっていなければ決めない。
     pub fn resolve(&mut self, column_height: f32) -> f32 {
         if column_height < MIN_PANE_HEIGHT * 2.0 {
+            if self.px.is_some() {
+                self.px = Some(MIN_PANE_HEIGHT);
+            }
             return column_height / 2.0;
         }
         let height = self
@@ -179,25 +183,36 @@ impl EditTool for LowerBorderTool {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LowerRects {
     pub tabs: Rect,
+    /// 見出しのボタンを置く範囲。 見出しの行のうち、境界をつかむ場所 (上端の `HANDLE_HEIGHT`) より下。
+    pub tab_buttons: Rect,
     pub content: Rect,
 }
 
 impl LowerRects {
     pub fn new(lower: Rect) -> Self {
         let tabs_bottom = (lower.top() + TAB_ROW_HEIGHT).min(lower.bottom());
+        let tabs = Rect::from_min_max(lower.min, Pos2::new(lower.right(), tabs_bottom));
+        let buttons_top = handle_rect(lower).bottom().min(tabs_bottom);
         Self {
-            tabs: Rect::from_min_max(lower.min, Pos2::new(lower.right(), tabs_bottom)),
+            tabs,
+            tab_buttons: Rect::from_min_max(
+                Pos2::new(tabs.left(), buttons_top),
+                tabs.right_bottom(),
+            ),
             content: Rect::from_min_max(Pos2::new(lower.left(), tabs_bottom), lower.max),
         }
     }
 }
 
-/// `rect` にタブの見出しの行を描く。 `tabs` の見出しを左から並べ、押した見出しを `current` にする。
+/// `rect` にタブの見出しの行を描く。 `tabs` の見出しを `buttons` の中に左から並べ、押した見出しを `current` にする。
+/// `buttons` は `rect` の内側で、行の境界をつかむ場所 (下段は上端の 6 px、右ペインは左端の 6 px) を除いた範囲。
+/// 見出しのボタンが境界をつかむ場所に重ならないようにする。
 /// 選んでいる見出しは文字を `theme::TEXT`、ほかは `theme::WEAK_TEXT` にし、選んでいる見出しの下端に
 /// `theme::ACCENT` の線を引く。 行の背景は `theme::PANEL_BACKGROUND`、下端に `theme::BORDER` の線を引く。
 pub fn show_tab_row<T: Copy + PartialEq>(
     ui: &mut egui::Ui,
     rect: Rect,
+    buttons: Rect,
     tabs: &[(T, &str)],
     current: &mut T,
 ) {
@@ -214,9 +229,12 @@ pub fn show_tab_row<T: Copy + PartialEq>(
 
     let mut child = ui.new_child(
         UiBuilder::new()
-            .max_rect(rect)
+            .max_rect(buttons)
             .layout(Layout::left_to_right(Align::Center)),
     );
+    let in_handle = ui
+        .input(|input| input.pointer.interact_pos())
+        .is_some_and(|pos| rect.contains(pos) && !buttons.contains(pos));
     let mut selected_rect = None;
     for (tab, label) in tabs {
         let selected = *tab == *current;
@@ -226,12 +244,14 @@ pub fn show_tab_row<T: Copy + PartialEq>(
             theme::WEAK_TEXT
         };
         let button = egui::Button::selectable(selected, RichText::new(*label).color(color))
-            .min_size(egui::vec2(0.0, TAB_ROW_HEIGHT));
+            .min_size(egui::vec2(0.0, buttons.height()));
         let response = child.add(button);
         if selected {
             selected_rect = Some(response.rect);
         }
-        if response.clicked() {
+        // egui は、ボタンの近く (`interact_radius`) のポインターもボタンのものとして扱う。 境界をつかむ場所
+        // (行の中でボタンの範囲の外) の上の押す操作は、境界のドラッグのもので、見出しを押したことにしない
+        if response.clicked() && !in_handle {
             *current = *tab;
         }
     }
@@ -306,5 +326,28 @@ mod tests {
         assert_eq!(height.resolve(400.0), 280.0);
         // 切り詰めた値を保つ (広がっても 300 には戻らない)
         assert_eq!(height.resolve(800.0), 280.0);
+    }
+
+    #[test]
+    fn small_column_clamps_the_kept_value_too() {
+        // 列が 240 px 未満のときも、保っている値を切り詰める (400 px のときと同じく、広がっても元には戻らない)
+        for (small, expected) in [(239.0, 120.0), (240.0, 120.0), (200.0, 120.0)] {
+            let mut height = LowerPaneHeight::new();
+            height.set_dragged(300.0, 800.0);
+            assert_eq!(height.resolve(small), small / 2.0, "{small} px の列");
+            assert_eq!(
+                height.resolve(800.0),
+                expected,
+                "{small} px の列のあとに 800 px へ広げる"
+            );
+        }
+    }
+
+    #[test]
+    fn small_column_keeps_an_undecided_height_undecided() {
+        // まだ決まっていなければ、小さい列を通っても、広がったときの既定は列の半分
+        let mut height = LowerPaneHeight::new();
+        assert_eq!(height.resolve(200.0), 100.0);
+        assert_eq!(height.resolve(800.0), 400.0);
     }
 }
