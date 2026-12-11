@@ -10,7 +10,8 @@ use serde_json::Value;
 use vox_model::{AnalysisFrames, AnalysisHash, Document, Source, SourceHash, ViewSettings};
 
 use crate::analysis_file::{
-    ANALYSIS_DIR, analysis_file_name, analysis_hash, decode_analysis_frames, encode_analysis_frames,
+    ANALYSIS_DIR, analysis_file_name, analysis_hash, analysis_hash_in_file_name,
+    decode_analysis_frames, encode_analysis_frames,
 };
 use crate::fs_ops::FileOps;
 use crate::project_format::{
@@ -372,11 +373,7 @@ fn remove_unreferenced_analysis(
         let hash = path
             .file_name()
             .and_then(|name| name.to_str())
-            .and_then(|name| {
-                name.strip_suffix(".bin.tmp")
-                    .or_else(|| name.strip_suffix(".bin"))
-            })
-            .and_then(AnalysisHash::from_hex);
+            .and_then(analysis_hash_in_file_name);
         if hash.is_some_and(|hash| !referenced.contains(&hash)) {
             let _ = fs.remove_file(&path);
         }

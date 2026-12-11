@@ -10,8 +10,9 @@ use std::thread::JoinHandle;
 use crossbeam_channel::{Receiver, Sender};
 use vox_io::autosave_files::{AutosaveFiles, AutosaveFs, SessionDir, session_json};
 use vox_io::project::{serialize_history, serialize_project};
-use vox_model::{Document, Source, ViewSettings};
+use vox_model::{AnalysisFrames, Document, Source, ViewSettings};
 
+use crate::analysis_store::referenced_hashes;
 use crate::clock::Clock;
 use crate::history::VersionId;
 use crate::logging;
@@ -81,6 +82,8 @@ pub(crate) struct AutosaveSnapshot {
     /// 編集履歴のすべての版 (古い順) と、現在の版の位置。
     pub(crate) versions: Vec<Arc<Document>>,
     pub(crate) position: usize,
+    /// 編集履歴のどれかの版が参照する解析結果 (保持の場所が持つものだけ。 `Arc` の複製で、エンコードはワーカーが行う)。
+    pub(crate) analysis: Vec<Arc<AnalysisFrames>>,
     /// ソースの登録簿の全ソースの写し。
     pub(crate) registry_sources: Vec<Source>,
     pub(crate) view: ViewSettings,
@@ -486,7 +489,7 @@ fn lock(dir: &Mutex<SessionDir>) -> MutexGuard<'_, SessionDir> {
 }
 
 /// 書き込み 1 回ぶん (ワーカースレッドで動く)。 セッションのフォルダか `session.lock` がなければ作ってから、
-/// 3 つのファイルを書く。
+/// 解析結果のファイル、続けて 3 つのファイルを書き、どの版も参照しない解析結果のファイルを消す。
 fn write_once(
     dir: &mut SessionDir,
     fs: &dyn AutosaveFs,
@@ -500,7 +503,8 @@ fn write_once(
     let Some(files) = build_files(snapshot) else {
         return WriteResult::WriteFailed;
     };
-    match dir.write(fs, &files) {
+    let referenced = referenced_hashes(&snapshot.versions);
+    match dir.write_with_analysis(fs, &files, &snapshot.analysis, &referenced) {
         Ok(()) => WriteResult::Written,
         Err(_) => WriteResult::WriteFailed,
     }

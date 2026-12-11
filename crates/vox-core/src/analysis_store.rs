@@ -45,22 +45,25 @@ impl AnalysisStore {
     /// `versions` のどれかのトラックが参照する値の複製 (`Arc` の複製だけ。 古い版から順、初めて参照した順)。
     /// 保存と自動保存のワーカーに渡す。 持っていないハッシュは含めない。
     pub(crate) fn referenced_by(&self, versions: &[Arc<Document>]) -> Vec<Arc<AnalysisFrames>> {
-        let mut seen: Vec<AnalysisHash> = Vec::new();
-        let mut frames = Vec::new();
-        for version in versions {
-            for track in version.tracks() {
-                let Some(analysis) = &track.analysis else {
-                    continue;
-                };
-                if seen.contains(&analysis.frames) {
-                    continue;
-                }
-                seen.push(analysis.frames);
-                if let Some(found) = self.entries.get(&analysis.frames) {
-                    frames.push(Arc::clone(found));
-                }
+        referenced_hashes(versions)
+            .iter()
+            .filter_map(|hash| self.entries.get(hash).map(Arc::clone))
+            .collect()
+    }
+}
+
+/// `versions` のどれかのトラックが参照する解析結果のハッシュ (重複なし。 古い版から順、初めて参照した順)。
+/// 保持の場所が持っているかは問わない。
+pub(crate) fn referenced_hashes(versions: &[Arc<Document>]) -> Vec<AnalysisHash> {
+    let mut hashes: Vec<AnalysisHash> = Vec::new();
+    for version in versions {
+        for track in version.tracks() {
+            if let Some(analysis) = &track.analysis
+                && !hashes.contains(&analysis.frames)
+            {
+                hashes.push(analysis.frames);
             }
         }
-        frames
     }
+    hashes
 }

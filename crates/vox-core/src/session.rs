@@ -128,10 +128,12 @@ impl Default for SessionConfig {
 /// プロジェクトのパスを持たない (一度も保存していない) ときの、ジョブの行の名前。
 const UNTITLED_NAME: &str = "無題";
 
-/// 自動保存を始めた時点の写し (最後に commit した版、編集履歴、登録簿のパス、表示設定)。
+/// 自動保存を始めた時点の写し (最後に commit した版、編集履歴、編集履歴が参照する解析結果、登録簿のパス、表示設定)。
+#[allow(clippy::too_many_arguments)]
 fn autosave_snapshot(
     history: &History,
     registry: &SourceRegistry,
+    analysis: &AnalysisStore,
     view: ViewSettings,
     project_path: Option<&Path>,
     relink_count: u64,
@@ -143,6 +145,7 @@ fn autosave_snapshot(
         relink_count,
         versions: history.versions().to_vec(),
         position: history.position(),
+        analysis: analysis.referenced_by(history.versions()),
         registry_sources: registry.all_sources(),
         view,
         project_path: project_path
@@ -1000,6 +1003,7 @@ impl Session {
             autosave,
             history,
             registry,
+            analysis,
             project_path,
             autosave_view,
             relink_count,
@@ -1014,6 +1018,7 @@ impl Session {
             autosave_snapshot(
                 history,
                 registry,
+                analysis,
                 *autosave_view,
                 project_path.as_deref(),
                 relinks,
@@ -1262,6 +1267,7 @@ impl Session {
             recovery,
             history,
             registry,
+            analysis,
             project_path,
             autosave_view,
             relink_count,
@@ -1277,6 +1283,7 @@ impl Session {
             autosave_snapshot(
                 history,
                 registry,
+                analysis,
                 *autosave_view,
                 project_path.as_deref(),
                 *relink_count,

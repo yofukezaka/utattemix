@@ -108,6 +108,14 @@ pub fn analysis_file_name(hash: &AnalysisHash) -> String {
     format!("{hash}.bin")
 }
 
+/// `<64 桁の小文字の 16 進>.bin` と `<64 桁の小文字の 16 進>.bin.tmp` の名前から、ハッシュを取り出す。
+/// 名前の規則に合わなければ `None`。 掃除が消してよいファイルの判定に使う。
+pub(crate) fn analysis_hash_in_file_name(name: &str) -> Option<AnalysisHash> {
+    name.strip_suffix(".bin.tmp")
+        .or_else(|| name.strip_suffix(".bin"))
+        .and_then(AnalysisHash::from_hex)
+}
+
 fn class_to_byte(class: FrameClass) -> u8 {
     match class {
         FrameClass::Silence => 0,

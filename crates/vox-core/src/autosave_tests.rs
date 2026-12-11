@@ -93,7 +93,7 @@ pub(crate) enum Op {
 /// 規則のファイル名 `pattern` は、空なら任意のパスに合う。
 pub(crate) struct ScriptAutosaveFs {
     calls: Mutex<Vec<(Op, PathBuf)>>,
-    failing: Mutex<Vec<(Op, &'static str)>>,
+    failing: Mutex<Vec<(Op, String)>>,
     stops: Mutex<Vec<(Op, &'static str, Arc<StopSignal>)>>,
 }
 
@@ -107,8 +107,8 @@ impl ScriptAutosaveFs {
     }
 
     /// `op` で `pattern` に合うパスの操作を、`allow` を呼ぶまで失敗させる。
-    pub(crate) fn fail(&self, op: Op, pattern: &'static str) {
-        self.failing.lock().unwrap().push((op, pattern));
+    pub(crate) fn fail(&self, op: Op, pattern: &str) {
+        self.failing.lock().unwrap().push((op, pattern.to_string()));
     }
 
     /// 失敗させる規則をすべて外す。
@@ -1098,4 +1098,219 @@ fn p2_the_autosave_files_carry_the_version_of_the_session_migrations() {
         history_header(&folder),
         [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 3, 0, 0, 0]
     );
+}
+
+// ---- 解析結果のファイル (f030): A10 の自動保存の段、A11、A14 の自分のセッションのフォルダ ----
+
+mod analysis_files {
+    use super::*;
+    use crate::project_tests::f030::{
+        F, G, H, analysis_names, bytes_of, frames_of, load_f_and_g, name_of, sorted,
+    };
+
+    /// 版 0 が F、版 1 が G を参照する編集履歴のセッションに、自動保存を組み込んだもの。
+    fn autosaving_f_and_g(fs: &Arc<ScriptAutosaveFs>) -> AutosaveRig {
+        let mut rig = AutosaveRig::start(Rig::new(), Arc::clone(fs), 0, "autosave");
+        // 自動保存を組み込んだ後に編集履歴を作る (自動保存から見て変更がある)
+        load_f_and_g(&mut rig.rig);
+        rig
+    }
+
+    fn tmp_name_of(spec: crate::project_tests::f030::Spec) -> String {
+        format!("{}.tmp", name_of(spec))
+    }
+
+    #[test]
+    fn a10_autosave_writes_both_analysis_files_before_the_three_files() {
+        let fs = ScriptAutosaveFs::new();
+        let mut rig = autosaving_f_and_g(&fs);
+        // H は保持の場所にあるが、どの版も参照しないので書かない
+        rig.session().insert_analysis_frames(frames_of(H));
+        rig.tick_at(s(60));
+        rig.tick_at(s(60));
+
+        assert_eq!(rig.count(), 1);
+        let folder = rig.folder();
+        assert_eq!(
+            analysis_names(&folder),
+            sorted(vec![name_of(F), name_of(G)])
+        );
+        assert_eq!(
+            std::fs::read(folder.join("analysis").join(name_of(F))).unwrap(),
+            bytes_of(F)
+        );
+        assert_eq!(
+            std::fs::read(folder.join("analysis").join(name_of(G))).unwrap(),
+            bytes_of(G)
+        );
+        // 解析結果のファイルが先、続けて history.bin → session.json → project.json
+        assert_eq!(
+            fs.names(Op::Rename),
+            vec![
+                name_of(F),
+                name_of(G),
+                "history.bin".to_string(),
+                "session.json".to_string(),
+                "project.json".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn autosave_without_analysis_does_not_make_the_analysis_folder() {
+        let mut rig = AutosaveRig::new();
+        rig.rig.add_track(&[0.25; 4]);
+        rig.set_volume(-3.0);
+
+        rig.tick_at(s(60));
+
+        assert_eq!(rig.count(), 1);
+        assert_eq!(
+            entries(&rig.folder()),
+            vec![
+                "history.bin",
+                "project.json",
+                "session.json",
+                "session.lock"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_next_autosave_does_not_rewrite_the_files_and_removes_the_one_no_version_references() {
+        let fs = ScriptAutosaveFs::new();
+        let mut rig = autosaving_f_and_g(&fs);
+        rig.tick_at(s(60));
+        assert_eq!(rig.count(), 1);
+        // Undo して新しい版を作ると、Redo の先 (G を参照する版) が捨てられる
+        assert!(rig.session().undo());
+        rig.set_volume(-3.0);
+
+        rig.tick_at(s(120));
+
+        assert_eq!(rig.count(), 2);
+        let folder = rig.folder();
+        assert_eq!(analysis_names(&folder), vec![name_of(F)]);
+        // F は 1 回目に書いたきりで、書き直さない
+        let rewritten: Vec<String> = fs
+            .names(Op::Rename)
+            .into_iter()
+            .filter(|name| *name == name_of(F))
+            .collect();
+        assert_eq!(rewritten, vec![name_of(F)]);
+        // 保持の場所は手放さない
+        assert!(
+            rig.session()
+                .analysis_frames(&crate::project_tests::f030::hash_of(G))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a11_a_failed_analysis_write_is_a_write_failure_and_writes_none_of_the_three_files() {
+        let fs = ScriptAutosaveFs::new();
+        let mut rig = autosaving_f_and_g(&fs);
+        // 2 つ目 (G) の `.tmp` の書き込みを失敗させる
+        fs.fail(Op::WriteFile, &tmp_name_of(G));
+
+        rig.tick_at(s(60));
+
+        assert_eq!(
+            rig.rig.session.autosave_status(),
+            AutosaveStatus::WriteFailed {
+                dir: rig.root.clone()
+            }
+        );
+        assert_eq!(rig.count(), 0);
+        let folder = rig.folder();
+        assert_eq!(entries(&folder), vec!["analysis", "session.lock"]);
+        // 書けた F は残り、失敗した G の `.tmp` は残らない
+        assert_eq!(analysis_names(&folder), vec![name_of(F)]);
+
+        // 失敗を外すと、次の間隔で書ける。 F は書き直さない
+        fs.allow();
+        rig.tick_at(s(120));
+
+        assert_eq!(rig.count(), 1);
+        assert_eq!(rig.rig.session.autosave_status(), AutosaveStatus::Ok);
+        assert_eq!(
+            analysis_names(&folder),
+            sorted(vec![name_of(F), name_of(G)])
+        );
+        assert!(folder.join("project.json").is_file());
+        let tmp_writes: Vec<String> = fs
+            .names(Op::WriteFile)
+            .into_iter()
+            .filter(|name| *name == tmp_name_of(F))
+            .collect();
+        assert_eq!(tmp_writes, vec![tmp_name_of(F)]);
+    }
+
+    #[test]
+    fn a11_a_failure_at_each_step_of_the_first_analysis_file_writes_none_of_the_three_files() {
+        for (op, name) in [
+            (Op::WriteFile, tmp_name_of(F)),
+            (Op::SyncFile, tmp_name_of(F)),
+            (Op::Rename, name_of(F)),
+        ] {
+            let fs = ScriptAutosaveFs::new();
+            let mut rig = autosaving_f_and_g(&fs);
+            fs.fail(op, &name);
+
+            rig.tick_at(s(60));
+
+            assert_eq!(
+                rig.rig.session.autosave_status(),
+                AutosaveStatus::WriteFailed {
+                    dir: rig.root.clone()
+                },
+                "{op:?}"
+            );
+            let folder = rig.folder();
+            assert_eq!(entries(&folder), vec!["analysis", "session.lock"], "{op:?}");
+            assert_eq!(analysis_names(&folder), Vec::<String>::new(), "{op:?}");
+        }
+    }
+
+    #[test]
+    fn a14_a_normal_shutdown_removes_the_session_folder_that_has_the_analysis_folder() {
+        let fs = ScriptAutosaveFs::new();
+        let mut rig = autosaving_f_and_g(&fs);
+        rig.tick_at(s(60));
+        let folder = rig.folder();
+        assert_eq!(
+            analysis_names(&folder),
+            sorted(vec![name_of(F), name_of(G)])
+        );
+
+        rig.session().shutdown_autosave();
+
+        assert!(!folder.exists());
+        assert_eq!(entries(&rig.root), Vec::<String>::new());
+        let mut removed_files = vec!["project.json".to_string()];
+        removed_files.extend(sorted(vec![name_of(F), name_of(G)]));
+        removed_files.extend(["history.bin", "session.json", "session.lock"].map(String::from));
+        assert_eq!(fs.names(Op::RemoveFile), removed_files);
+        assert_eq!(
+            fs.names(Op::RemoveDir),
+            vec!["analysis".to_string(), format!("0-{PID}")]
+        );
+    }
+
+    #[test]
+    fn a14_a_failed_removal_of_an_analysis_file_keeps_the_folder_and_the_lock_closed() {
+        let fs = ScriptAutosaveFs::new();
+        let mut rig = autosaving_f_and_g(&fs);
+        rig.tick_at(s(60));
+        let folder = rig.folder();
+        fs.fail(Op::RemoveFile, &name_of(F));
+
+        rig.session().shutdown_autosave();
+
+        // 残りは消し、F と `analysis\` と `session.lock` が残る
+        assert!(folder.exists(), "消せなかったので、フォルダは残る");
+        assert_eq!(entries(&folder), vec!["analysis", "session.lock"]);
+        assert_eq!(analysis_names(&folder), vec![name_of(F)]);
+        assert!(lock_is_free(&folder.join("session.lock")));
+    }
 }

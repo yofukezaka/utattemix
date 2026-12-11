@@ -2529,24 +2529,24 @@ fn open_percent_matches_the_old_formula() {
 
 // ---- 解析結果のファイル (f030): セッションの保持の場所、保存、開く ----
 
-mod f030 {
+pub(crate) mod f030 {
     use super::*;
     use crate::test_support::example_analysis;
     use crate::{AnalysisFrames, AnalysisHash, Cents, Document};
     use vox_model::{FrameClass, VocalAnalysis};
 
     /// 解析結果の違い (サンプルレートと、1 つ目のフレームの F0)。
-    type Spec = (u32, f64);
+    pub(crate) type Spec = (u32, f64);
 
     /// 版 0 が参照する解析結果 F。
-    const F: Spec = (48000, 6900.0);
+    pub(crate) const F: Spec = (48000, 6900.0);
     /// 版 1 が参照する解析結果 G。
-    const G: Spec = (48000, 7000.0);
+    pub(crate) const G: Spec = (48000, 7000.0);
     /// どの版も参照しない解析結果 H。
-    const H: Spec = (48000, 7100.0);
+    pub(crate) const H: Spec = (48000, 7100.0);
 
     /// 2 フレームのファイルの全バイトを、feature doc の表の順に literal の値から組み立てる。
-    fn bytes_of(spec: Spec) -> Vec<u8> {
+    pub(crate) fn bytes_of(spec: Spec) -> Vec<u8> {
         let (sample_rate, center) = spec;
         let mut bytes = Vec::new();
         bytes.extend_from_slice(b"VOXANLS1");
@@ -2572,7 +2572,7 @@ mod f030 {
     }
 
     /// `bytes_of(spec)` と同じ値の `AnalysisFrames`。
-    fn frames_of(spec: Spec) -> AnalysisFrames {
+    pub(crate) fn frames_of(spec: Spec) -> AnalysisFrames {
         let (sample_rate, center) = spec;
         let frames = AnalysisFrames::new(
             sample_rate,
@@ -2588,12 +2588,12 @@ mod f030 {
         frames.unwrap()
     }
 
-    fn hash_of(spec: Spec) -> AnalysisHash {
+    pub(crate) fn hash_of(spec: Spec) -> AnalysisHash {
         AnalysisHash(*blake3::hash(&bytes_of(spec)).as_bytes())
     }
 
     /// 解析結果のファイルの名前 (`<64 桁の小文字の 16 進>.bin`)。
-    fn name_of(spec: Spec) -> String {
+    pub(crate) fn name_of(spec: Spec) -> String {
         format!("{}.bin", blake3::hash(&bytes_of(spec)).to_hex())
     }
 
@@ -2616,7 +2616,7 @@ mod f030 {
     }
 
     /// `analysis\` の中のファイル名 (並べ替え済み)。 `analysis\` がなければ空。
-    fn analysis_names(dir: &Path) -> Vec<String> {
+    pub(crate) fn analysis_names(dir: &Path) -> Vec<String> {
         let folder = dir.join("analysis");
         if folder.exists() {
             file_names(&folder)
@@ -2625,15 +2625,22 @@ mod f030 {
         }
     }
 
-    fn sorted(mut names: Vec<String>) -> Vec<String> {
+    pub(crate) fn sorted(mut names: Vec<String>) -> Vec<String> {
         names.sort();
         names
     }
 
     /// 1 トラック (48000 Hz、48000 フレーム) のセッション。 `F`・`G` を保持の場所に入れ、版 0 が F、版 1 が G を
     /// 参照する編集履歴にする。 まだ保存しない。
-    fn rig_with_f_and_g(options: RigOptions) -> (Rig, TrackId) {
+    pub(crate) fn rig_with_f_and_g(options: RigOptions) -> (Rig, TrackId) {
         let mut rig = Rig::with(options);
+        let id = load_f_and_g(&mut rig);
+        (rig, id)
+    }
+
+    /// `rig` に 1 トラック (48000 Hz、48000 フレーム) を加え、`rig_with_f_and_g` と同じ編集履歴にする。
+    /// 自動保存を組み込んだ後に呼ぶと、自動保存から見て変更がある状態になる。
+    pub(crate) fn load_f_and_g(rig: &mut Rig) -> TrackId {
         let (_, id) = rig.add_file("f030.wav", &wav_f32(1, 48000, &[0.25; 48000]));
         let base = (**rig.session.document()).clone();
         rig.session.insert_analysis_frames(frames_of(F));
@@ -2641,7 +2648,7 @@ mod f030 {
         rig.session.reset_for_test(document_with(&base, id, F));
         rig.session
             .push_version_for_test(document_with(&base, id, G));
-        (rig, id)
+        id
     }
 
     /// `rig_with_f_and_g` を `song.voxproj` に保存したもの。
