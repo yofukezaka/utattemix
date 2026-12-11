@@ -4446,6 +4446,7 @@ fn the_v1_to_v2_migrations_add_analysis_and_phrases() {
 
 mod f030 {
     use super::*;
+    use crate::analysis_file::decode_analysis_frames;
     use crate::project::{AnalysisLoad, read_project_analysis, write_project_with_analysis};
     use vox_model::{AnalysisFrames, FrameClass};
 
@@ -5061,8 +5062,12 @@ mod f030 {
         let (_tmp, dir) = saved_f_g("f030-a9-corrupt-g");
         let path = analysis_dir(&dir).join(name_of(G));
         let mut bytes = read_bytes(&path);
-        // F0 の値の 1 バイト。 形式としては正しいままで、名前のハッシュだけが合わなくなる
-        bytes[40] ^= 1;
+        // 1 つ目のフレームの F0 (有限の値) の 1 バイト。 形式としては正しいままで、名前のハッシュだけが合わなくなる
+        bytes[32] ^= 1;
+        assert!(
+            decode_analysis_frames(&bytes).is_some(),
+            "形式としては正しいままである"
+        );
         write_bytes(&path, &bytes);
         let (opened, load) = open_with_analysis(&dir, &RealFileOps);
         assert_current_analysis_lost(&opened, "G の 1 バイトが違う");
@@ -5156,6 +5161,77 @@ mod f030 {
         });
         let (opened, load) = open_with_analysis(&dir, &RealFileOps);
         assert_current_analysis_lost(&opened, "サンプルレートが違う");
+        assert_eq!(load.frames, Vec::new());
+    }
+
+    /// 解析結果 G を、ソース aa (48000 Hz) のトラックと、サンプルレートが `second_rate` のソースのトラックの
+    /// 2 つが参照するプロジェクトを保存して開く。
+    fn open_with_two_sources(second_rate: u32, label: &str) -> (OpenedProject, AnalysisLoad) {
+        let tmp = TempDir::new(label);
+        let dir = tmp.path().join("song.voxproj");
+        let analysis = VocalAnalysis {
+            frames: hash_of(G),
+            ..two_phrase_analysis()
+        };
+        let document = Document::from_parts(
+            vec![
+                Arc::new(cover_with(1, "vocal", Some(analysis.clone()))),
+                Arc::new(Track {
+                    analysis: Some(analysis),
+                    ..track(2, 0xbb, "other", 0.0)
+                }),
+            ],
+            TrackId(3),
+        );
+        let data = ProjectData {
+            sources: vec![
+                source_aa(),
+                Source {
+                    sample_rate: second_rate,
+                    ..source_bb()
+                },
+            ],
+            document: document.clone(),
+            view: ViewSettings::default(),
+        };
+        let history = HistoryData {
+            versions: vec![document],
+            current: 0,
+        };
+        assert_eq!(
+            write_project_with_analysis(&dir, &data, &history, &[frames_of(G)], &RealFileOps, 2),
+            Ok(())
+        );
+        open_with_analysis(&dir, &RealFileOps)
+    }
+
+    #[test]
+    fn a9_a_file_that_two_sources_share_is_usable_only_if_every_source_matches() {
+        // 両方のソースが 48000 Hz なら使える
+        let (opened, load) = open_with_two_sources(48000, "f030-a9-two-ok");
+        assert!(opened.history.is_some());
+        assert_eq!(load.frames, vec![entry(G)]);
+        assert!(
+            opened
+                .project
+                .document
+                .tracks()
+                .iter()
+                .all(|track| track.analysis.is_some())
+        );
+
+        // 片方のソースだけ 44100 Hz なら、どちらのトラックも解析結果を失う
+        let (opened, load) = open_with_two_sources(44100, "f030-a9-two-mismatch");
+        assert_eq!(opened.history, None);
+        assert_eq!(opened.project.document.tracks().len(), 2);
+        assert!(
+            opened
+                .project
+                .document
+                .tracks()
+                .iter()
+                .all(|track| track.analysis.is_none())
+        );
         assert_eq!(load.frames, Vec::new());
     }
 

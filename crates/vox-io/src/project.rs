@@ -231,7 +231,7 @@ pub fn write_project(
 ///
 /// 手順: 保存先の確認 → 保存先のフォルダの作成 → `analysis` の各要素を `analysis\<ハッシュ>.bin` に書く
 /// (同じ名前があれば書かない。 `.tmp` に書いて書き出し、リネームする) → `write_project` の手順 → 編集履歴のどの版も
-/// 参照しない解析結果のファイルを消す (消せなくても成功)。 解析結果の書き込みか `write_project` の手順が失敗したら、
+/// (と `project.json` のドキュメントも) 参照しない解析結果のファイルを消す (消せなくても成功)。 解析結果の書き込みか `write_project` の手順が失敗したら、
 /// この保存で書いた解析結果のファイルと、この保存で作った `analysis\` を消す (消せなくても `WriteFailed`)。
 /// `analysis` に何も書くものがなければ `analysis\` は作らない。
 pub fn write_project_with_analysis(
@@ -351,7 +351,7 @@ fn write_new_file(fs: &dyn FileOps, path: &Path, bytes: &[u8]) -> io::Result<()>
 }
 
 /// `analysis\` の中の、名前が `<64 桁の小文字の 16 進>.bin` か `<64 桁の小文字の 16 進>.bin.tmp` で、
-/// 編集履歴のどの版も参照しないファイルを消す。 そのほかのファイルとフォルダには触れない。 失敗は無視する。
+/// 編集履歴のどの版も (と `project.json` のドキュメントも) 参照しないファイルを消す。 そのほかのファイルとフォルダには触れない。 失敗は無視する。
 fn remove_unreferenced_analysis(
     dir: &Path,
     data: &ProjectData,
