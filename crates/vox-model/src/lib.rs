@@ -1,11 +1,16 @@
 //! vox-model: ドキュメントのデータ型と不変条件。
 
+mod analysis;
 mod document;
 mod source;
 mod time;
 mod track;
 mod view;
 
+pub use analysis::{
+    AnalysisFrames, AnalysisHash, ExpressionTag, FrameClass, Layered, Note, NoteId, OutputSpan,
+    Phrase, TimingLayers, VocalAnalysis, group_phrases,
+};
 pub use document::Document;
 pub use source::{Source, SourceHash};
 pub use time::{

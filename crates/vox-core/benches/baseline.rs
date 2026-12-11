@@ -180,6 +180,7 @@ fn project_of(versions: usize, tracks: usize) -> (ProjectData, HistoryData) {
                 solo: false,
                 visible: true,
                 offset: FrameOffset(0),
+                analysis: None,
             })
         })
         .collect();

@@ -1,6 +1,7 @@
 //! テストの補助。 一時フォルダ、WAV の作成、止まる偽の処理、差し替えられるファイル操作、デコード回数を数えるデコーダー。
 //! vox-io の内部のテスト補助は使わず、vox-io の公開 API だけで作る。
 
+use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -14,7 +15,10 @@ use vox_io::{
 };
 
 use vox_engine::{EngineConfig, FakeOutput, fake_device};
-use vox_model::{FrameCount, Source, SourceHash};
+use vox_model::{
+    AnalysisHash, Cents, ExpressionTag, FrameCount, Layered, Note, NoteId, OutputSpan, Phrase,
+    Source, SourceFrame, SourceHash, SourceRange, TimingLayers, TrackFrame, VocalAnalysis,
+};
 use vox_testkit::wav_pcm16;
 
 use tracing::dispatcher::DefaultGuard;
@@ -219,6 +223,81 @@ pub(crate) fn registry_with(label: &str, sources: &[(u8, u32, u64)]) -> TestRegi
     TestRegistry {
         registry,
         _tmp: tmp,
+    }
+}
+
+// ---- 解析結果 ----
+
+fn layered(base: f64) -> Layered<f64> {
+    Layered { base, manual: None }
+}
+
+/// 音符 1 (feature doc f029 の「テストで使う値」)。 id 1、`src` 4800..9600、`timing.base` start 4800・len 4800、
+/// 手動値なし。
+fn example_note1() -> Note {
+    Note {
+        id: NoteId(1),
+        src: SourceRange {
+            start: SourceFrame(4800),
+            end: SourceFrame(9600),
+        },
+        center: Layered {
+            base: Cents(6900.0),
+            manual: None,
+        },
+        modulation_scale: layered(1.0),
+        drift_scale: layered(1.0),
+        gain_db: layered(0.0),
+        confidence: 0.75,
+        tags: BTreeSet::from([ExpressionTag::Vibrato]),
+        timing: TimingLayers {
+            base: OutputSpan {
+                start: TrackFrame(4800),
+                len: FrameCount(4800),
+            },
+            manual: None,
+        },
+        muted: false,
+    }
+}
+
+/// 音符 2。 id 2、`src` 14400..19200、`timing.base` start 14400・len 4800、`timing.manual` start 14000・len 5000。
+fn example_note2() -> Note {
+    Note {
+        id: NoteId(2),
+        src: SourceRange {
+            start: SourceFrame(14400),
+            end: SourceFrame(19200),
+        },
+        center: Layered {
+            base: Cents(7100.0),
+            manual: Some(Cents(7000.0)),
+        },
+        confidence: 0.5,
+        tags: BTreeSet::from([ExpressionTag::Scoop, ExpressionTag::Fall]),
+        timing: TimingLayers {
+            base: OutputSpan {
+                start: TrackFrame(14400),
+                len: FrameCount(4800),
+            },
+            manual: Some(OutputSpan {
+                start: TrackFrame(14000),
+                len: FrameCount(5000),
+            }),
+        },
+        ..example_note1()
+    }
+}
+
+/// 2 つの音符 (別のフレーズ) を持つ解析結果 (ソースは 48000 Hz・48000 フレームを想定)。
+pub(crate) fn example_analysis() -> VocalAnalysis {
+    let first = Phrase::new(vec![example_note1()]);
+    let second = Phrase::new(vec![example_note2()]);
+    assert!(first.is_some() && second.is_some());
+    VocalAnalysis {
+        frames: AnalysisHash([0xab; 32]),
+        phrases: vec![Arc::new(first.unwrap()), Arc::new(second.unwrap())],
+        next_note_id: NoteId(3),
     }
 }
 

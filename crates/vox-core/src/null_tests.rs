@@ -14,7 +14,7 @@ use std::sync::Arc;
 use vox_engine::{DeviceInfo, FakeOutput, fake_device};
 use vox_testkit::{noise, wav_f32, wav_pcm16, wav_pcm24};
 
-use crate::test_support::{CountingDecoder, TempDir, config, load_and_wait};
+use crate::test_support::{CountingDecoder, TempDir, config, example_analysis, load_and_wait};
 use crate::{Command, FrameOffset, Seconds, Session, SessionEvent, TrackId, TrackRole};
 
 const RATE: u32 = 48000;
@@ -440,4 +440,96 @@ fn n5_a_volume_change_is_detected() {
     );
     assert_ne!(quieter.left[5].to_bits(), source[5].to_bits());
     assert_not_silent(&quieter.left, "音量を変えた左");
+}
+
+// ---- V12 (f029): 解析結果は再生に影響しない ----
+
+/// 再生用スナップショットの各トラックの値 (トラックの識別子、入力の版番号、ミキサーの係数、元のフレーム数とレート)。
+fn playback_values(session: &Session) -> Vec<(u64, u64, vox_engine::TrackMix, u64, u32)> {
+    session
+        .playback()
+        .snapshot()
+        .tracks
+        .iter()
+        .map(|track| {
+            (
+                track.track.0,
+                track.input_version,
+                track.mix,
+                track.segment.frames().0,
+                track.segment.sample_rate(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn notes_do_not_change_the_playback() {
+    // 解析結果の音符の `src` (最大 19200) が収まる長さ (48000 フレーム) の歌ってみたボーカル
+    const LONG: usize = 48000;
+    let tmp = TempDir::new("null");
+    let wav = wav_f32(1, RATE, &noise(1, 0.5, LONG));
+    let mut plain = Loaded::start(&tmp, "plain.wav", &wav, LONG, None);
+    let mut noted = Loaded::start(&tmp, "noted.wav", &wav, LONG, None);
+    let with_analysis = noted
+        .session
+        .document()
+        .with_track_analysis(noted.track, Some(example_analysis()))
+        .expect("トラックがある");
+    noted.session.reset_for_test(with_analysis);
+    // 前提: 音符を持つドキュメントと持たないドキュメント
+    assert_eq!(plain.session.document().tracks()[0].analysis, None);
+    assert_eq!(
+        noted.session.document().tracks()[0].analysis,
+        Some(example_analysis())
+    );
+
+    // 同じ編集 (音量と開始位置補正) をして、再生が新しい版に追従した後を比べる
+    for loaded in [&mut plain, &mut noted] {
+        assert!(loaded.session.apply(Command::SetVolume {
+            track: loaded.track,
+            db: -6.0,
+        }));
+        loaded.set_offset(100);
+    }
+
+    let plain_values = playback_values(&plain.session);
+    assert_eq!(plain_values.len(), 1);
+    assert_eq!(plain_values[0].1, 2, "読み込みと開始位置補正で 2");
+    assert_eq!(playback_values(&noted.session), plain_values);
+    let plain_out = plain.play_from_the_start(100, 100);
+    let noted_out = noted.play_from_the_start(100, 100);
+    assert_bit_identical(&noted_out.left, &plain_out.left, "左");
+    assert_bit_identical(&noted_out.right, &plain_out.right, "右");
+    assert_not_silent(&noted_out.left, "左");
+}
+
+#[test]
+fn an_analysis_only_change_keeps_the_playback_input_and_the_output() {
+    const LONG: usize = 48000;
+    let tmp = TempDir::new("null");
+    let source = noise(1, 0.5, LONG);
+    let mut loaded = Loaded::start(&tmp, "analysis.wav", &wav_f32(1, RATE, &source), LONG, None);
+    let without = (**loaded.session.document()).clone();
+    let with = without
+        .with_track_analysis(loaded.track, Some(example_analysis()))
+        .expect("トラックがある");
+    // 前提: 2 つのドキュメントは解析結果だけが違う
+    assert_eq!(without.tracks()[0].analysis, None);
+    assert_eq!(with.tracks()[0].analysis, Some(example_analysis()));
+    let before = playback_values(&loaded.session);
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].1, 1, "読み込みで 1");
+
+    // 解析結果なし → あり
+    loaded.session.notify_playback_for_test(&without, &with);
+    assert_eq!(playback_values(&loaded.session), before, "なし → あり");
+    // 解析結果あり → なし
+    loaded.session.notify_playback_for_test(&with, &without);
+    assert_eq!(playback_values(&loaded.session), before, "あり → なし");
+
+    let out = loaded.play_from_the_start(100, 0);
+    assert_bit_identical(&out.left, &source, "左");
+    assert_bit_identical(&out.right, &source, "右");
+    assert_not_silent(&out.left, "左");
 }

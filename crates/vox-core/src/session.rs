@@ -1434,6 +1434,12 @@ impl Session {
     pub(crate) fn playback(&self) -> &Playback {
         &self.playback
     }
+
+    /// 再生に、ドキュメントが `old` から `new` に変わったと知らせる (テスト用。 履歴は変えない)。
+    #[cfg(test)]
+    pub(crate) fn notify_playback_for_test(&mut self, old: &Document, new: &Document) {
+        self.playback.document_changed(old, new, &self.registry);
+    }
 }
 
 impl Drop for Session {

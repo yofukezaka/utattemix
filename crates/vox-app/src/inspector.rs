@@ -671,6 +671,7 @@ mod tests {
             solo: false,
             visible: true,
             offset: FrameOffset(0),
+            analysis: None,
         }
     }
 

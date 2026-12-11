@@ -1063,7 +1063,7 @@ fn without_an_autosave_session_the_tick_does_nothing() {
 // ---- スキーマバージョンの正本: P1、P2 (f014) ----
 
 #[test]
-fn p1_the_autosave_files_carry_schema_version_1() {
+fn p1_the_autosave_files_carry_schema_version_2() {
     let mut rig = AutosaveRig::new();
     rig.rig.add_track(&[0.25; 4]);
     rig.set_volume(-3.0);
@@ -1072,10 +1072,10 @@ fn p1_the_autosave_files_carry_schema_version_1() {
 
     assert_eq!(rig.count(), 1);
     let folder = rig.folder();
-    assert_eq!(read_json(&folder, "project.json")["schema_version"], 1);
+    assert_eq!(read_json(&folder, "project.json")["schema_version"], 2);
     assert_eq!(
         history_header(&folder),
-        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 1, 0, 0, 0]
+        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 2, 0, 0, 0]
     );
 }
 

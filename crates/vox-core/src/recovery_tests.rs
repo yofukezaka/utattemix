@@ -622,6 +622,86 @@ fn a8_recovers_the_document_binds_the_project_path_and_force_autosaves() {
     assert_eq!(app.session().pending_leftover(), None);
 }
 
+/// 版 2 で自動保存したフォルダ `dir` の `project.json` と `history.bin` を版 1 の形にする (トラックの `analysis` の
+/// キーと `history.bin` の `phrases` を除き、`schema_version` とヘッダーの版を 1 にする)。 解析結果を持たない
+/// ドキュメントでだけ使う。 リポジトリには版 1 のファイルを置かないため、版 1 のセッションはこの関数で作る。
+fn downgrade_to_v1(dir: &Path) {
+    rewrite_json(dir, "project.json", |project| {
+        project["schema_version"] = json!(1);
+        for track in project["document"]["tracks"].as_array_mut().unwrap() {
+            assert_eq!(track["analysis"], Value::Null, "解析結果を持たない");
+            assert!(track.as_object_mut().unwrap().remove("analysis").is_some());
+        }
+    });
+    rewrite_json(dir, "history.bin", |history| {
+        assert_eq!(history["phrases"], json!({}), "フレーズを持たない");
+        assert!(history.as_object_mut().unwrap().remove("phrases").is_some());
+        for track in history["tracks"].as_object_mut().unwrap().values_mut() {
+            assert_eq!(track["analysis"], Value::Null, "解析結果を持たない");
+            assert!(track.as_object_mut().unwrap().remove("analysis").is_some());
+        }
+    });
+    let path = dir.join("history.bin");
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[8..12].copy_from_slice(&1u32.to_le_bytes());
+    std::fs::write(&path, bytes).unwrap();
+}
+
+#[test]
+fn a_v1_autosave_session_recovers_like_a_v1_project() {
+    let base = TempDir::new("v9");
+    let mut writer = Writer::new();
+    downgrade_to_v1(&writer.rig.folder());
+    // 前提: 残ったセッションは版 1 の形になっている
+    let source = writer.rig.folder();
+    assert_eq!(read_json(&source, "project.json")["schema_version"], 1);
+    assert!(
+        read_json(&source, "project.json")["document"]["tracks"][0]
+            .get("analysis")
+            .is_none()
+    );
+    assert_eq!(
+        history_header(&source),
+        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 1, 0, 0, 0]
+    );
+    writer.leftover(&base.path().join("autosave"), "1000-42", 1000, None);
+    let mut app = App::start(base, vec![writer]);
+    let leftover = app.only();
+
+    app.recover(&leftover);
+    let events = app.settle();
+
+    // 編集履歴ごと開く (「編集履歴を読み込めなかった」にならない)
+    assert_eq!(recovery_events(&events), vec![recovered(None)]);
+    assert!(!app.session().opened_without_history());
+    assert_eq!(app.track_count(), 2);
+    assert!(
+        app.session()
+            .document()
+            .tracks()
+            .iter()
+            .all(|track| track.analysis.is_none()),
+        "すべてのトラックが解析結果なし"
+    );
+    assert_eq!(app.volumes(), vec![-3.0, -6.0]);
+    // 復旧の強制の自動保存は版 2 で書く
+    let own = app.rig.folder();
+    assert_eq!(read_json(&own, "project.json")["schema_version"], 2);
+    // Undo で前の版 (2 つ目のトラックの音量の変更の前) に戻る
+    assert!(app.session().undo());
+    assert_eq!(app.volumes(), vec![-3.0, 0.0]);
+    // もう 1 回の Undo で、音量の変更の前 (トラック 2 つ) に戻る。 さらに 2 回で、トラックを加える前 (空) に戻り、
+    // それより前はない
+    assert!(app.session().undo());
+    assert_eq!(app.volumes(), vec![0.0, 0.0]);
+    assert!(app.session().can_undo());
+    assert!(app.session().undo());
+    assert_eq!(app.track_count(), 1);
+    assert!(app.session().undo());
+    assert_eq!(app.track_count(), 0);
+    assert!(!app.session().can_undo());
+}
+
 #[test]
 fn t7_recovery_drops_sources_only_the_old_document_used() {
     let base = TempDir::new("recovery");
@@ -823,7 +903,7 @@ fn a17_a_newer_version_keeps_the_folder_and_proposes_the_next() {
     let older = writer.leftover(&root, "1000-42", 1000, None);
     let newer = writer.leftover(&root, "2000-42", 2000, None);
     rewrite_json(&newer, "project.json", |value| {
-        value["schema_version"] = json!(2);
+        value["schema_version"] = json!(3);
     });
     let before = snapshot(&newer);
     let mut app = App::start(base, vec![writer]);

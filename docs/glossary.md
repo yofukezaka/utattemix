@@ -36,6 +36,7 @@
 | 解析のフレームの値 | `AnalysisFrames` | 解析のフレーム (一定のホップで並べた、F0 などを求める単位。 i 番目は元音源時刻 i × ホップ) ごとの F0、有声確率、音量、`FrameClass`、ドリフトと、ホップ、解析の手法の版。 `analysis\` のファイルに置き、ドキュメントには入れない |
 | フレームの区別 | `FrameClass` | 解析のフレームの区別。 有声 (`Voiced`。 pYIN が有声と判定)、無声 (`Unvoiced`。 子音・ブレス)、無音 (`Silence`。 有声でなく、音量が無音の閾値未満) |
 | 解析結果のハッシュ | `AnalysisHash` | 解析結果のファイルの内容の blake3 ハッシュ (32 バイト)。 ドキュメントが解析のフレームの値を参照するときの名前 |
+| 層を持つ値 | `Layered<T>` | 解析値 (`base`) と手動値 (`manual: Option<T>`) を持つ値。 有効値 (`effective`) は `manual` があれば `manual`、なければ `base`。 `Note` の `center`・`modulation_scale`・`drift_scale`・`gain_db` が使う |
 | 出力上の範囲 | `OutputSpan` | 出力上の開始位置 (`TrackFrame`) と長さ (`FrameCount`) の組。 音符のタイミングの層が持つ |
 | 表現のタグ | `ExpressionTag` | 音符につける表現の種類。 `Vibrato`、`Scoop`、`Fall` |
 | 解析した音符 | `AnalyzedNote` | 解析が返す音符。 元音源上の範囲、中心音高、信頼度、タグを持つ。 ドキュメントの `Note` に入れるときに層と出力時刻が加わる |
@@ -43,6 +44,9 @@
 | 解析のフレームの F0 | `F0Frame` | `F0Track` の 1 フレーム分の値。 F0 (`f0`。 セント。 有声のフレームだけが持つ) と有声確率 (`voiced_probability`) の組。 有声の判定は `is_voiced` で、F0 を持つかどうかで決まる |
 | トラックの解析結果の置き換え | `Document::with_track_analysis` | 指定したトラックの解析結果 (`VocalAnalysis`) を置き換えた新しいドキュメントを返す。 解析の結果と解析し直した結果を、1 つの履歴として積むために使う |
 | 手で直した値を持つか | `Note::has_manual_edit` | `Layered` のどれかの `manual`、または `TimingLayers` の `manual` が値を持つか、無音化 (`muted`) されている音符か。 解析し直しで、この音符を含むフレーズは分け直さない |
+| フレーズの組み立て | `Phrase::new` | 音符の列からフレーズを作る。 空の列、元音源時刻の順でない列、重なる列は `None` を返し、接する列 (前の `src.end` が次の `src.start` と等しい) は作れる |
+| 解析のフレームの値の組み立て | `AnalysisFrames::new` | 列からフレームの値を作る。 列の長さの不一致、ホップ 0、F0 と `FrameClass::Voiced` の不一致、有限でない値、範囲外の有声確率は `None` を返す |
+| 開始位置補正に合わせた音符のずらし | `VocalAnalysis::shifted` | すべての音符の `timing.base.start` と、値があれば `timing.manual` の開始位置を、指定した量 (`FrameOffset`) だけずらした解析結果を返す。 `src` は変えない。 開始位置補正の変更で使う |
 
 ## 時間とテンポ
 

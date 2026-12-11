@@ -1,6 +1,6 @@
 //! トラックと、その役割。
 
-use crate::{FrameCount, FrameOffset, SourceHash};
+use crate::{FrameCount, FrameOffset, SourceHash, VocalAnalysis};
 
 /// トラックの役割。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -47,6 +47,8 @@ pub struct Track {
     pub visible: bool,
     /// 開始位置補正 (ソースのサンプルレートでのサンプル数)。 正なら後ろへ、負なら前へずらす。
     pub offset: FrameOffset,
+    /// 歌ってみたボーカルの解析結果。 解析していないトラックと、歌ってみたボーカル以外のトラックは `None`。
+    pub analysis: Option<VocalAnalysis>,
 }
 
 /// ファイル名 (拡張子を含む) からトラックの名前を決める。
