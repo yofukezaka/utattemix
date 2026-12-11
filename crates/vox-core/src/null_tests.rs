@@ -503,3 +503,33 @@ fn notes_do_not_change_the_playback() {
     assert_bit_identical(&noted_out.right, &plain_out.right, "右");
     assert_not_silent(&noted_out.left, "左");
 }
+
+#[test]
+fn an_analysis_only_change_keeps_the_playback_input_and_the_output() {
+    const LONG: usize = 48000;
+    let tmp = TempDir::new("null");
+    let source = noise(1, 0.5, LONG);
+    let mut loaded = Loaded::start(&tmp, "analysis.wav", &wav_f32(1, RATE, &source), LONG, None);
+    let without = (**loaded.session.document()).clone();
+    let with = without
+        .with_track_analysis(loaded.track, Some(example_analysis()))
+        .expect("トラックがある");
+    // 前提: 2 つのドキュメントは解析結果だけが違う
+    assert_eq!(without.tracks()[0].analysis, None);
+    assert_eq!(with.tracks()[0].analysis, Some(example_analysis()));
+    let before = playback_values(&loaded.session);
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].1, 1, "読み込みで 1");
+
+    // 解析結果なし → あり
+    loaded.session.notify_playback_for_test(&without, &with);
+    assert_eq!(playback_values(&loaded.session), before, "なし → あり");
+    // 解析結果あり → なし
+    loaded.session.notify_playback_for_test(&with, &without);
+    assert_eq!(playback_values(&loaded.session), before, "あり → なし");
+
+    let out = loaded.play_from_the_start(100, 0);
+    assert_bit_identical(&out.left, &source, "左");
+    assert_bit_identical(&out.right, &source, "右");
+    assert_not_silent(&out.left, "左");
+}

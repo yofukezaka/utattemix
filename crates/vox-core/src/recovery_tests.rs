@@ -637,6 +637,7 @@ fn downgrade_to_v1(dir: &Path) {
         assert_eq!(history["phrases"], json!({}), "フレーズを持たない");
         assert!(history.as_object_mut().unwrap().remove("phrases").is_some());
         for track in history["tracks"].as_object_mut().unwrap().values_mut() {
+            assert_eq!(track["analysis"], Value::Null, "解析結果を持たない");
             assert!(track.as_object_mut().unwrap().remove("analysis").is_some());
         }
     });
@@ -689,6 +690,16 @@ fn a_v1_autosave_session_recovers_like_a_v1_project() {
     // Undo で前の版 (2 つ目のトラックの音量の変更の前) に戻る
     assert!(app.session().undo());
     assert_eq!(app.volumes(), vec![-3.0, 0.0]);
+    // もう 1 回の Undo で、音量の変更の前 (トラック 2 つ) に戻る。 さらに 2 回で、トラックを加える前 (空) に戻り、
+    // それより前はない
+    assert!(app.session().undo());
+    assert_eq!(app.volumes(), vec![0.0, 0.0]);
+    assert!(app.session().can_undo());
+    assert!(app.session().undo());
+    assert_eq!(app.track_count(), 1);
+    assert!(app.session().undo());
+    assert_eq!(app.track_count(), 0);
+    assert!(!app.session().can_undo());
 }
 
 #[test]
