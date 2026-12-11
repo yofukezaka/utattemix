@@ -33,7 +33,7 @@ CLAUDE.md の現在の Phase を 2 にし、Phase 2 の行に round 3 で作る 
 
 | 節 | 書き換える内容 | design doc の節 |
 | --- | --- | --- |
-| `## 全体構成`・`## クレート構成` | vox-dsp と vox-analysis を「Phase 2 で作成」にする。 vox-dsp の依存を rustfft・realfft、vox-analysis の依存を vox-dsp・vox-model・rayon とする。 リサンプルは round 1 では vox-engine の内部に置いたままとし、round 2 で vox-dsp へ移す | `### クレートと依存の追加` |
+| `## 全体構成`・`## クレート構成` | vox-dsp と vox-analysis を「Phase 2 で作成」にする。 vox-dsp の依存を rustfft・realfft、vox-analysis の依存を vox-dsp・vox-model・rayon とする。 vox-core の依存に rayon (ワーカープール) を加える。 リサンプルは round 1 では vox-engine の内部に置いたままとし、round 2 で vox-dsp へ移す | `### クレートと依存の追加` |
 | `### ドキュメント（Document）` | トラックが解析結果 (`VocalAnalysis`。 解析のフレームの値のファイルのハッシュと、フレーズの塊の列) を持つ | `### 解析結果の持ち方` |
 | `### 音符（Note）` | 構造体の例を、design doc の `### 解析結果の持ち方` の形 (`center` は中心音高そのもの、ドリフトとモジュレーションの値は解析のフレームの値に置く、round 1 の `Layered` は `base` と `manual`、`TimingLayers` は `base` と `manual`) に改める。 自動補正値・クオンタイズ・オリジナル基準の層の型は、それぞれの補正を設計するときに加え、保存形式には round 1 から `null` の鍵を置くことを書く。 開始位置補正を変えると音符の出力時刻をずらすこと、手で直した値を持つ音符の定め、フレーズの規則 (100 ms) を書く | `### 解析結果の持ち方`、`### 保存形式の版 2` |
 | `## 編集と Undo/Redo` | 解析の結果と解析し直した結果は、それぞれ 1 つの履歴として積むことを書く | `### 解析のジョブ`、`### 解析し直す` |
@@ -61,13 +61,17 @@ CLAUDE.md の現在の Phase を 2 にし、Phase 2 の行に round 3 で作る 
 | 表現のタグ | `ExpressionTag` |
 | F0 推定器 | `F0Estimator` |
 | pYIN | `Pyin` |
+| 解析の進捗の口 | `AnalysisProgress` |
+| ボーカルの解析 | `analyze_vocal` |
+| ボーカルの解析の出力 | `VocalAnalysisOutput` |
+| フレーズへのまとめ | `group_phrases` |
 | 解析のジョブ | `JobKind::Analyze` |
 | ワーカープール | `worker pool` |
 | 解析し直す | `reanalyze` |
-| 表示対象 (ボーカル編集) | `vocal editor target` |
+| 表示対象 (ボーカル編集) | `vocal_editor_target` |
 
 - 上の表は、複数の feature が使う名前と、設計の説明に使う名前に限る。 1 つの feature の中だけで使う名前 (`F0Track`、`AnalyzedNote`、`Stft`、`PitchAxis` の細部の型など) は、その feature の PR で glossary に加える
-- 既存の `Layered` の行 (`base`、`auto`、`manual`) と `TimingLayers` の行に、round 1 は `base` と `manual` だけを持つことを加える。 `中心音高` (`center`) の行を、中心音高そのものの層である意味に合わせる
+- 既存の「解析値・自動補正値・手動値」(`base`、`auto`、`manual`) の行と「タイミングの層」(`TimingLayers`) の行に、round 1 は `base` と `manual` だけを持つことを加える。 `中心音高` (`center`) の行を、中心音高そのものの層である意味に合わせる
 
 ### ADR
 
@@ -90,10 +94,10 @@ CLAUDE.md の現在の Phase を 2 にし、Phase 2 の行に round 3 で作る 
 | D1 | CLAUDE.md の現在の Phase が 2 である | 1 と 2 の切り替わり | 3 |
 | D2 | CLAUDE.md の Phase 表の Phase 2 の行が「揺れの量の調整」「削除 (無音化)」「複数選択」を含み、書き換え前の Phase 2 の行の項目がすべて残っている。 Phase 1・Phase 3〜6 の行と、CLAUDE.md のほかの節が変わっていない | 加えた 3 つと既存の項目 | 3 |
 | D3 | tech-spec の `### tech-spec.md の書き換え` の表の各節が、表の内容を書いており、design doc の `## 設計` の該当節と矛盾しない | なし | なし (規約の定め) |
-| D4 | tech-spec の `## クレート構成` で、vox-dsp と vox-analysis が作成済みの扱いで、依存が表のとおりであり、リサンプルの置き場所が round 2 で移す記述になっている | round 1 (移さない) と round 2 (移す) の切り分け | なし (規約の定め) |
-| D5 | glossary に `### glossary.md の書き換え` の表の行がすべてあり、`Layered`・`TimingLayers`・`center` の行が表の下の箇条のとおりに改められている | なし | なし (規約の定め) |
+| D4 | tech-spec の `## クレート構成` で、vox-dsp と vox-analysis が作成済みの扱いで、依存が表のとおり (vox-core が rayon に依存することを含む) であり、リサンプルの置き場所が round 2 で移す記述になっている | round 1 (移さない) と round 2 (移す) の切り分け | なし (規約の定め) |
+| D5 | glossary に `### glossary.md の書き換え` の表の行がすべてあり、「解析値・自動補正値・手動値」・「タイミングの層」・「中心音高」の行が表の下の箇条のとおりに改められている | なし | なし (規約の定め) |
 | D6 | `docs/adr/` に `### ADR` の表の ADR があり、`- 対象クレート: なし` の行と、背景・選択肢・決定・理由・影響と扱いを持つ。 ADR 0021 と ADR 0009 に追記があり、既存の記述が残っている。 tech-spec の書き換えた各節が出典の ADR にリンクしている | なし | なし (規約の定め) |
-| D7 | `pwsh scripts/check-adr.ps1` の結果が変わらない (依存を変えていない) | なし | なし (規約の定め) |
+| D7 | ADR の検査を通る (依存を変えていない) | なし | なし (規約の定め) |
 | D8 | 本 feature の変更が `CLAUDE.md`、`docs/tech-spec.md`、`docs/glossary.md`、`docs/adr/` だけに収まり、コード (`crates/`) と `docs/spec.md` を変えていない | なし | 3 |
 
 ## 受け入れ条件

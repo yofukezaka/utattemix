@@ -27,7 +27,7 @@ vox-model に次の型を置く (feature 間の契約。 f028・f030・f031・f0
 | 型 | 中身 |
 | --- | --- |
 | `Track::analysis` | `Option<VocalAnalysis>`。 Phase 1 のトラックの既存の項目の後に加える。 解析していないトラックと、歌ってみたボーカル以外のトラックは `None` |
-| `VocalAnalysis` | `frames: AnalysisHash` (解析のフレームの値のファイル)、`phrases: Vec<Arc<Phrase>>`、`next_note_id: NoteId` |
+| `VocalAnalysis` | `frames: AnalysisHash` (解析のフレームの値のファイル)、`phrases: Vec<Arc<Phrase>>`、`next_note_id: NoteId`。 `phrases` は空でもよい (解析して音符が 0 個だったトラック) |
 | `Phrase` | 1 つ以上の `Note` の列 (元音源時刻の順で重ならない) |
 | `Note` | `id: NoteId`、`src: SourceRange`、`center: Layered<Cents>`、`modulation_scale: Layered<f64>`、`drift_scale: Layered<f64>`、`gain_db: Layered<f64>`、`confidence: f64`、`tags` (`ExpressionTag` の集まり)、`timing: TimingLayers`、`muted: bool` |
 | `NoteId` | トラックの中で一意な整数 (1 以上)。 `VocalAnalysis::next_note_id` より小さい |
@@ -36,7 +36,7 @@ vox-model に次の型を置く (feature 間の契約。 f028・f030・f031・f0
 | `OutputSpan` | `start: TrackFrame`、`len: FrameCount` (1 以上) |
 | `ExpressionTag` | `Vibrato`、`Scoop`、`Fall` |
 | `AnalysisHash` | 32 バイトの値 (解析結果のファイルの内容の blake3)。 64 桁の 16 進 (小文字) で表す |
-| `AnalysisFrames` | サンプルレート、ホップ (1 以上)、解析の手法の版、解析のフレームごとの F0 (`Option<Cents>`)・有声確率・音量 (dBFS)・区別 (`FrameClass`)・ドリフト (`Option<Cents>`)。 F0 は区別が `Voiced` のフレームだけが持つ |
+| `AnalysisFrames` | サンプルレート (`u32`)、ホップ (`u32`。 1 以上)、解析の手法の版 (`u32`)、解析のフレームごとの F0 (`Option<Cents>`。 `Cents` は `f64`)・ドリフト (`Option<Cents>`)・有声確率 (`f32`)・音量 (dBFS。 `f32`)・区別 (`FrameClass`)。 F0 は区別が `Voiced` のフレームだけが持つ。 型は f030 のファイルの形式の表と同じ |
 | `FrameClass` | `Voiced`、`Unvoiced`、`Silence` |
 
 - 次の 3 つの操作を置く (feature 間の契約。 f032 が解析の結果の反映と「解析し直す」で使い、f031 のテストが表示対象の解析結果を入れるのに使う)
@@ -80,7 +80,7 @@ vox-model に次の型を置く (feature 間の契約。 f028・f030・f031・f0
 版 1 の検査 (f006・f014) に加えて、次を不正とする。 `project.json` の不正は「開けない」、`history.bin` の不正は「編集履歴を読み込めなかった」とする。
 
 - `analysis` が歌ってみたボーカル以外のトラックで `null` でない
-- `frames` が 64 桁の 16 進でない。 `phrases` が空でない配列でない。 フレーズの `notes` が空
+- `frames` が 64 桁の 16 進でない。 `phrases` が配列でない (空の配列は正しい)。 フレーズの `notes` が空
 - 音符の `src_start` が `src_end` 以上、`src_end` がソースのフレーム数より大きい。 トラックの中で音符が元音源時刻の順に並んでいない、または範囲が重なる
 - 音符の `id` が 1 未満、トラックの中で重なる、`next_note_id` 以上
 - `auto`・`quantize`・`original`・`curve_override` が `null` でない
@@ -117,13 +117,13 @@ vox-model に次の型を置く (feature 間の契約。 f028・f030・f031・f0
 
 | ID | 確かめること | 境界の位置 | 対応する合意要件 |
 | --- | --- | --- | --- |
-| V1 | 解析結果を持つ歌ってみたボーカルのトラックと、持たないトラックを含むドキュメントを保存すると、`project.json` の `schema_version` と `history.bin` のヘッダーの版が 2 で、`analysis` と音符のキーが `### project.json` の表のとおりである。 `auto`・`quantize`・`original`・`curve_override` が `null` である | 解析結果の有無 | 11 |
-| V2 | V1 のプロジェクトを開くと、ドキュメント (音符のすべての値と、フレーズの区切り) と編集履歴が保存したものと等しい | なし | 11 |
+| V1 | 解析結果を持つ歌ってみたボーカルのトラック、音符が 0 個の解析結果 (`phrases` が空) を持つトラック、解析結果を持たないトラックを含むドキュメントを保存すると、`project.json` の `schema_version` と `history.bin` のヘッダーの版が 2 で、`analysis` と音符のキーが `### project.json` の表のとおりである (音符が 0 個のトラックは `phrases` が空の配列)。 `auto`・`quantize`・`original`・`curve_override` が `null` である | 解析結果の有無。 音符の 0 個と 1 個以上 | 11 |
+| V2 | V1 のプロジェクトを開くと、ドキュメント (音符のすべての値と、フレーズの区切り、音符が 0 個の解析結果を含む) と編集履歴が保存したものと等しい | 音符の 0 個と 1 個以上 | 11 |
 | V3 | 1 つのフレーズの音符だけが違う 2 つの版を含む編集履歴を保存すると、`history.bin` の `phrases` に、変わらないフレーズが 1 回だけ、変わったフレーズが 2 通り書かれる。 開くと、2 つの版の変わらないフレーズが同じ `Arc` を共有する | 変わったフレーズと変わらないフレーズ | 11 |
 | V4 | フレーズのハッシュとトラックのハッシュが、`### history.bin` の求め方の値と一致する | なし | 11 |
 | V5 | ドキュメントで 1 つのトラックの解析結果を置き換えると、ほかのトラックの `Arc` と、置き換えた解析結果の渡されたフレーズの `Arc` が共有される | なし | 11 |
 | V6 | 音符の列を `group_phrases` で分けると、音符の間が 100 ms ちょうどのところでフレーズが分かれ、100 ms より 1 フレーム短いところでは分かれない (サンプルレート 44100 Hz と 48000 Hz) | 100 ms と、それより 1 フレーム短い間 | 11 |
-| V7 | `### 読むときの検査` の各不正を 1 つずつ含む `project.json` は「開けない」になり、同じ不正を `versions[current]` 以外の版にだけ含む `history.bin` は「編集履歴を読み込めなかった」になる。 `confidence` が 1.0 を超える値は 1.0 に、0.0 未満は 0.0 になる。 未知のキーと `tags` の未知の文字列は無視して開ける | `confidence` の 0.0 と 1.0。 `src_end` がソースのフレーム数に等しい場合 (正しい) と 1 大きい場合 (不正) | 11 |
+| V7 | `### 読むときの検査` の各不正を 1 つずつ含む `project.json` は「開けない」になり、同じ不正を `versions[current]` 以外の版にだけ含む `history.bin` は「編集履歴を読み込めなかった」になる。 `confidence` が 1.0 を超える値は 1.0 に、0.0 未満は 0.0 になる。 未知のキーと `tags` の未知の文字列は無視して開ける | `confidence` の 0.0 と 1.0。 `src_end` がソースのフレーム数に等しい場合 (正しい) と 1 大きい場合 (不正)。 `phrases` が空の配列 (正しい) と、`notes` が空のフレーズ (不正) | 11 |
 | V8 | 版 1 の `project.json` と `history.bin` (Phase 1 で保存したもの) を開くと、すべてのトラックが解析結果なしで開け、Undo で版 1 の編集履歴をたどれる。 保存すると版 2 で書かれる | 版 1 と版 2 | 11 |
 | V9 | 版 1 の自動保存のセッションのフォルダから復旧すると、V8 と同じく開ける | なし | 11 |
 | V10 | 解析結果を持つトラックの開始位置補正をコマンドで変えると、すべての音符の `timing.base.start` が補正の変化と同じ量だけずれ、`src` は変わらない。 Undo で元に戻る。 開始位置補正のドラッグ (トランザクション) でも同じで、確定は 1 つの履歴である。 音量を変えるコマンドでは音符が変わらない | 補正の正と負の変化 | 11 |
