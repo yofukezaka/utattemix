@@ -283,6 +283,57 @@ fn p8_step_rows_are_28_px_high_with_the_circle_left_of_the_title() {
 }
 
 #[test]
+fn p8_a_long_title_is_truncated_inside_a_narrow_side_pane() {
+    const LONG: &str = "気になるところの音量を手で直す";
+    // 最小の幅 (200 px) にすると、題は省略記号付きで右ペインの内側に 1 行で収まる。 読み上げの文言は全文のまま
+    let mut fixture = Fixture::new("p8d");
+    fixture.click_button(&heading(2, false));
+    let handle = must(fixture.app().layout().side_pane_handle, "side_pane_handle").center();
+    fixture.drag(handle, handle + vec2(100.0, 0.0));
+    assert_close(fixture.app().side_pane_width(), 200.0, "最小の幅");
+    let side = must(fixture.app().layout().side_pane, "side_pane");
+    let titled: Vec<_> = fixture
+        .shapes()
+        .into_iter()
+        .filter_map(|shape| match shape {
+            Shape::Text(text) if text.galley.text() == LONG => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(titled.len(), 1, "題を描いた文字が 1 つ");
+    assert_eq!(titled[0].galley.rows.len(), 1, "1 行");
+    assert!(
+        titled[0].galley.rows[0].text().ends_with('…'),
+        "省略記号で終わる: {:?}",
+        titled[0].galley.rows[0].text()
+    );
+    assert!(
+        titled[0].visual_bounding_rect().right() <= side.right(),
+        "題 {:?} は右ペイン {side:?} の内側",
+        titled[0].visual_bounding_rect()
+    );
+    assert!(
+        fixture
+            .guide_step_titles()
+            .iter()
+            .any(|(text, _)| text == LONG),
+        "読み上げの文言は全文"
+    );
+
+    // 既定の幅 (280 px) では収まり、省略しない
+    let handle = must(fixture.app().layout().side_pane_handle, "side_pane_handle").center();
+    fixture.drag(handle, handle - vec2(80.0, 0.0));
+    assert_close(fixture.app().side_pane_width(), 280.0, "既定の幅");
+    let row_text = fixture.shapes().into_iter().find_map(|shape| match shape {
+        Shape::Text(text) if text.galley.text() == LONG => {
+            Some(text.galley.rows[0].text().to_string())
+        }
+        _ => None,
+    });
+    assert_eq!(row_text.as_deref(), Some(LONG));
+}
+
+#[test]
 fn p8_the_guide_does_not_overlap_the_border_handle() {
     let fixture = Fixture::new("p8c");
     let handle = must(fixture.app().layout().side_pane_handle, "side_pane_handle");

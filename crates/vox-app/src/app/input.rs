@@ -155,18 +155,13 @@ impl VoxApp {
         self.timeline.clamp(tracks, self.project_len_sec());
     }
 
-    /// パネルの境界の上で押した。 境界ごとに、押した位置が境界の上なら押し始める (どちらも判定する)。
+    /// パネルの境界の上で押した。 押した位置が境界の上なら押し始める。 `Rect::contains` は両端を含むため、境界どうしが
+    /// 線上で重なる位置 (右ペインの左端の線の上の下段の境界の右端、上段と下段の境の線の上のトラック一覧の境界の下端)
+    /// では、同時に 1 つだけ押し始める。 先に当たるのは、右ペイン、下段、トラック一覧の順。
     fn press_borders(&mut self, pos: Pos2) {
-        let list_handle = self.layout.resize_handle;
-        if panels::handle_contains(list_handle, pos) {
-            let mut env = PanelBorderEnv {
-                width: &mut self.track_list_width,
-                handle: list_handle,
-            };
-            self.track_list_border
-                .handle(&mut self.session, &mut env, ToolEvent::Press(pos));
-        }
         let side_pane_handle = self.layout.side_pane_handle;
+        let lower_handle = self.layout.lower_handle;
+        let list_handle = self.layout.resize_handle;
         if panels::handle_contains(side_pane_handle, pos) {
             let mut env = PanelBorderEnv {
                 width: &mut self.side_pane_width,
@@ -174,14 +169,19 @@ impl VoxApp {
             };
             self.side_pane_border
                 .handle(&mut self.session, &mut env, ToolEvent::Press(pos));
-        }
-        let lower_handle = self.layout.lower_handle;
-        if panels::handle_contains(lower_handle, pos) {
+        } else if panels::handle_contains(lower_handle, pos) {
             let mut env = LowerBorderEnv {
                 height: &mut self.lower_height,
                 column_height: column_height(&self.layout),
             };
             self.lower_border
+                .handle(&mut self.session, &mut env, ToolEvent::Press(pos));
+        } else if panels::handle_contains(list_handle, pos) {
+            let mut env = PanelBorderEnv {
+                width: &mut self.track_list_width,
+                handle: list_handle,
+            };
+            self.track_list_border
                 .handle(&mut self.session, &mut env, ToolEvent::Press(pos));
         }
     }

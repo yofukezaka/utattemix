@@ -212,5 +212,9 @@ fn show_step(ui: &mut egui::Ui, step: &GuideStep) {
             ))
             .layout(Layout::left_to_right(Align::Center)),
     );
-    title_ui.add_enabled(false, egui::Label::new(step.title).selectable(false));
+    // 右ペインが狭いときは、右端で途中から欠けずに、省略記号で終える (読み上げの文言は全文)
+    title_ui.add_enabled(
+        false,
+        egui::Label::new(step.title).selectable(false).truncate(),
+    );
 }

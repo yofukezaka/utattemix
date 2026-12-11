@@ -865,6 +865,86 @@ fn p9_view_menu_toggles_the_side_pane_and_width_is_saved() {
     assert_close(f64::from(side.width()), 300.0, "出した右ペインの幅");
 }
 
+// ---- 境界の重なる点 ----
+
+#[test]
+fn the_side_pane_and_lower_borders_do_not_start_together_at_their_corner() {
+    // 右ペインの左端の線 (x = 右ペインの左端) は、右ペインの境界の左端と下段の境界の右端が重なる。
+    // その線の上で押して左上へ動かすと、右ペインの幅だけが変わり、下段の高さは変わらない
+    let mut fixture = Fixture::new("bc1");
+    let side = must(fixture.app().layout().side_pane, "side_pane");
+    let lower = must(fixture.app().layout().lower, "lower");
+    let press = Pos2::new(side.left(), lower.top() + 3.0);
+    fixture.drag(press, press - vec2(10.0, 10.0));
+    assert_close(fixture.app().side_pane_width(), 290.0, "右ペインの幅");
+    assert_close(
+        fixture.lower_height_px(),
+        DEFAULT_LOWER_HEIGHT,
+        "下段の高さ",
+    );
+}
+
+#[test]
+fn the_track_list_and_lower_borders_do_not_start_together_at_their_corner() {
+    // 上段と下段の境の線 (y = 下段の上端) は、トラック一覧の境界の下端と下段の境界の上端が重なる。
+    // その線の上で押して右上へ動かすと、下段の高さだけが変わり、トラック一覧の幅は変わらない
+    let mut fixture = Fixture::new("bc2");
+    let list = must(fixture.app().layout().resize_handle, "resize_handle");
+    let lower = must(fixture.app().layout().lower, "lower");
+    let press = Pos2::new(list.center().x, lower.top());
+    fixture.drag(press, press + vec2(10.0, -10.0));
+    assert_close(
+        fixture.lower_height_px(),
+        DEFAULT_LOWER_HEIGHT + 10.0,
+        "下段の高さ",
+    );
+    assert_close(fixture.app().track_list_width(), 200.0, "トラック一覧の幅");
+}
+
+// ---- 浮動ウィンドウと禁止語の走査 ----
+
+#[test]
+fn the_forbidden_word_scan_includes_a_window_over_the_lower_pane() {
+    // 「オーディオ設定」のウィンドウが下段に重なっていても、その部品は走査に入る
+    // (メニューのポップアップと同じく、右ペインと下段の内側として除かない)
+    let mut fixture = Fixture::new("fw1");
+    // 下段を高くして (上端を 200 px 上げる)、画面の中央に出るウィンドウの部品が下段の内側に入るようにする
+    let handle = fixture.lower_handle_center();
+    fixture.drag(handle, handle - vec2(0.0, 200.0));
+    fixture.click_menu("設定");
+    fixture.click_button("オーディオ設定");
+    let window = fixture
+        .harness
+        .query_by_role_and_label(Role::Window, "オーディオ設定")
+        .map(|node| node.rect());
+    let lower = must(fixture.app().layout().lower, "lower");
+    let window = window.unwrap_or(egui::Rect::NOTHING);
+    assert!(
+        lower.contains_rect(window),
+        "ウィンドウ {window:?} が下段 {lower:?} の内側にある"
+    );
+    let texts = fixture.texts_to_scan_for_forbidden_words();
+    assert!(
+        texts.iter().any(|text| text == "出力デバイス"),
+        "ウィンドウの部品が走査に入る: {texts:?}"
+    );
+    // 下段の見出しとガイドは入らない
+    assert!(!texts.iter().any(|text| text == "ミキサー"), "{texts:?}");
+    assert!(
+        !texts.iter().any(|text| text.contains("基本補正")),
+        "{texts:?}"
+    );
+}
+
+#[test]
+fn the_forbidden_word_scan_includes_the_inspector_in_detail() {
+    // 除くのはガイドと下段だけ。 「詳細」のインスペクターは走査に入る
+    let mut fixture = Fixture::new("fw2");
+    fixture.show_detail();
+    let texts = fixture.texts_to_scan_for_forbidden_words();
+    assert!(texts.iter().any(|text| text == NO_TRACK), "{texts:?}");
+}
+
 // ---- P10: 保存しない UI 状態 ----
 
 #[test]

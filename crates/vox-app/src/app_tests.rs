@@ -704,19 +704,19 @@ impl Fixture {
     }
 
     /// 禁止語 (Phase 2 以降の機能の文言) を探すために集める、ノードの文言。 `texts_outside_toolbar` の範囲から、
-    /// さらに右ペイン (`Layout::side_pane`) と下段 (`Layout::lower`) の内側を除く。 右ペインのガイドは `書き出し` や
+    /// さらにガイド (`Layout::guide`) と下段 (`Layout::lower`) の内側を除く。 ガイドは `書き出し` や
     /// `エフェクトをかける` などの手順を無効の表示で出し、下段の見出しは Phase 2 以降の機能の名前を持つため。
-    /// ガイドの手順が無効であることは `app_tests/guide.rs` の P8 で確かめる。
-    /// メニューのポップアップは、右ペインや下段に重なっても集める。
+    /// ガイドの手順が無効であることは `app_tests/guide.rs` の P8 で確かめる。 「詳細」のインスペクターは集める。
+    /// メニューのポップアップと浮動ウィンドウは、ガイドや下段に重なっても集める。
     fn texts_to_scan_for_forbidden_words(&self) -> Vec<String> {
         let toolbar = self.app().layout().toolbar.map(|rect| rect.expand(1.0));
-        let panes = [self.app().layout().side_pane, self.app().layout().lower];
+        let panes = [self.app().layout().guide, self.app().layout().lower];
         self.harness
             .root()
             .children_recursive()
             .filter(|node| {
                 let has_rect = node.accesskit_node().bounding_box().is_some();
-                let popup = in_menu_popup(node);
+                let popup = in_menu_popup(node) || in_window(node);
                 let in_toolbar = has_rect
                     && toolbar.is_some_and(|toolbar| toolbar.contains_rect(node.rect()))
                     && !popup;
@@ -778,6 +778,14 @@ fn must(rect: Option<egui::Rect>, what: &str) -> egui::Rect {
 fn in_menu_popup(node: &egui_kittest::Node<'_>) -> bool {
     std::iter::successors(node.accesskit_node().parent(), |parent| parent.parent())
         .any(|ancestor| ancestor.role() == egui::accesskit::Role::Menu)
+}
+
+/// ノードが、浮動ウィンドウ (オーディオ設定など) の中にあるか。 ウィンドウ自身を含む。 画面全体の根のノードも
+/// `Window` の役割だが、親がないため浮動ウィンドウに数えない。
+fn in_window(node: &egui_kittest::Node<'_>) -> bool {
+    std::iter::successors(Some(node.accesskit_node()), |current| current.parent()).any(|ancestor| {
+        ancestor.role() == egui::accesskit::Role::Window && ancestor.parent().is_some()
+    })
 }
 
 /// ノードの文言。 ラベルの役割のノードは文言を値に持つ。
