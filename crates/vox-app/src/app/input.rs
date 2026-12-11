@@ -7,10 +7,11 @@
 use eframe::egui::{self, Event, MouseWheelUnit, PointerButton, Pos2};
 use vox_core::TrackId;
 
-use super::VoxApp;
 use super::menu::EditAction;
+use super::{Layout, VoxApp};
 use crate::edit_tool::{CancelKind, ToolEvent};
 use crate::inspector::SliderLayouts;
+use crate::lower_pane::LowerBorderEnv;
 use crate::panels::{self, PanelBorderEnv};
 use crate::shortcut_table::{ShortcutAction, ShortcutTable};
 use crate::timeline::{TimelineEnv, TimelineRects, TimelineRegion};
@@ -148,6 +149,8 @@ impl VoxApp {
             .show_cursor(ctx, self.layout.resize_handle, pos);
         self.inspector_width
             .show_cursor(ctx, self.layout.inspector_handle, pos);
+        self.lower_height
+            .show_cursor(ctx, self.layout.lower_handle, pos);
         // ドラッグで開始位置補正が変わると、プロジェクトの長さが変わる
         self.timeline.clamp(tracks, self.project_len_sec());
     }
@@ -172,9 +175,19 @@ impl VoxApp {
             self.inspector_border
                 .handle(&mut self.session, &mut env, ToolEvent::Press(pos));
         }
+        let lower_handle = self.layout.lower_handle;
+        if panels::handle_contains(lower_handle, pos) {
+            let mut env = LowerBorderEnv {
+                height: &mut self.lower_height,
+                column_height: column_height(&self.layout),
+            };
+            self.lower_border
+                .handle(&mut self.session, &mut env, ToolEvent::Press(pos));
+        }
     }
 
-    /// 動く・離す・取り消しを、2 つのパネルの境界の操作に渡す (押していなければ何も起こらない)。
+    /// 動く・離す・取り消しを、3 つの境界 (トラック一覧・右ペイン・上段と下段) の操作に渡す
+    /// (押していなければ何も起こらない)。
     fn send_to_borders(&mut self, event: ToolEvent) {
         let mut env = PanelBorderEnv {
             width: &mut self.track_list_width,
@@ -188,6 +201,11 @@ impl VoxApp {
         };
         self.inspector_border
             .handle(&mut self.session, &mut env, event);
+        let mut env = LowerBorderEnv {
+            height: &mut self.lower_height,
+            column_height: column_height(&self.layout),
+        };
+        self.lower_border.handle(&mut self.session, &mut env, event);
     }
 
     /// 押している操作を、すべて取り消す (パネルの境界・時間ルーラー・レーン・スクロールバー・スライダー)。
@@ -233,6 +251,14 @@ impl VoxApp {
     fn timeline_rects(&self) -> Option<TimelineRects> {
         self.layout.timeline.map(TimelineRects::new)
     }
+}
+
+/// 前のフレームで置いた、左の列の高さ (上段と下段の高さの和)。 まだ描いていなければ 0。
+fn column_height(layout: &Layout) -> f32 {
+    layout
+        .upper
+        .zip(layout.lower)
+        .map_or(0.0, |(upper, lower)| upper.height() + lower.height())
 }
 
 /// egui のイベントのうち、タイムラインとパネルが使うものを `InputEvent` にする。

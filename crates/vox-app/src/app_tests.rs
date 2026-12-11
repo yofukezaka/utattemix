@@ -33,6 +33,7 @@ mod autosave;
 mod inspector;
 mod lane;
 mod logging;
+mod panes;
 mod project;
 mod scrollbar;
 mod shortcuts;

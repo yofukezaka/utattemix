@@ -21,6 +21,7 @@ use crate::file_dialog::{FileDialog, RfdFileDialog};
 use crate::inspector::{self, InspectorState, SliderLayout};
 use crate::interaction::{DEFAULT_PANEL_WIDTH, MAX_PANEL_WIDTH, MIN_PANEL_WIDTH};
 use crate::local_offset::{LocalOffset, SystemLocalOffset};
+use crate::lower_pane::{self, LowerBorderTool, LowerPaneHeight, LowerRects, LowerTab};
 use crate::messages::{
     load_error_message, missing_lane_text, no_output_device_message, output_unusable_message,
 };
@@ -56,6 +57,18 @@ const JOB_REPAINT_INTERVAL: Duration = Duration::from_millis(100);
 pub struct Layout {
     pub toolbar: Option<Rect>,
     pub status: Option<Rect>,
+    /// 左の列の上段 (トラック一覧とタイムライン)。
+    pub upper: Option<Rect>,
+    /// 左の列の下段 (タブの見出しの行と中身)。
+    pub lower: Option<Rect>,
+    /// 上段との境界をつかむ場所 (下段の上端の内側)。
+    pub lower_handle: Option<Rect>,
+    /// 下段のタブの見出しの行。
+    pub lower_tabs: Option<Rect>,
+    /// 「ボーカル編集」の中身の右の領域 (x の範囲はタイムラインと同じ)。 「ミキサー」のときは `None`。
+    pub vocal_editor_area: Option<Rect>,
+    /// 右ペイン全体。 隠したら `None`。
+    pub side_pane: Option<Rect>,
     pub track_list: Option<Rect>,
     pub resize_handle: Option<Rect>,
     pub timeline: Option<Rect>,
@@ -88,6 +101,12 @@ pub struct VoxApp {
     /// インスペクターの境界を押して幅を変える操作。
     inspector_border: ToolMachine<PanelBorderTool>,
     inspector_toggle: PanelToggle,
+    /// 下段で選んでいるタブ。 UI 状態で、保存しない。
+    lower_tab: LowerTab,
+    /// 下段の高さ (タブの見出しを含む)。 UI 状態で、履歴にもプロジェクトにも入れない。
+    lower_height: LowerPaneHeight,
+    /// 上段と下段の境界を押して下段の高さを変える操作。
+    lower_border: ToolMachine<LowerBorderTool>,
     /// トラック一覧で選んでいるトラック。 UI 状態で、ドキュメントにも履歴にも入れない。
     selected_track: Option<TrackId>,
     inspector: InspectorState,
@@ -135,6 +154,9 @@ impl VoxApp {
             ),
             inspector_border: ToolMachine::new(PanelBorderTool),
             inspector_toggle: PanelToggle::shown("インスペクター"),
+            lower_tab: LowerTab::default(),
+            lower_height: LowerPaneHeight::new(),
+            lower_border: ToolMachine::new(LowerBorderTool::default()),
             selected_track: None,
             inspector: InspectorState::default(),
             status_toggle: PanelToggle::shown("ステータス表示"),
@@ -314,7 +336,8 @@ impl VoxApp {
         }
     }
 
-    /// トラック一覧とタイムラインの領域を決めて描く。
+    /// 中央の領域を、左の列 (上段と下段) と右ペインに分けて描く。 上段にトラック一覧とタイムライン、
+    /// 下段にタブの見出しと中身を置く。 右ペインは上段の上端から下段の下端まで置く。
     fn show_central(&mut self, ui: &mut egui::Ui, project_len: Seconds) {
         let track_list_visible = self.track_list_toggle.visible;
         let inspector_visible = self.inspector_toggle.visible;
@@ -327,26 +350,34 @@ impl VoxApp {
                 } else {
                     0.0
                 };
-                let list_rect = Rect::from_min_max(
-                    rect.min,
-                    Pos2::new(rect.left() + list_width, rect.bottom()),
-                );
+                let list_right = rect.left() + list_width;
                 let inspector_rect = Rect::from_min_max(
                     Pos2::new(
-                        (rect.right() - self.inspector_width.width()).max(list_rect.right()),
+                        (rect.right() - self.inspector_width.width()).max(list_right),
                         rect.top(),
                     ),
                     rect.max,
                 );
-                let timeline_right = if inspector_visible {
+                // 左の列: 右ペインの左までを、上段と下段に分ける
+                let column_right = if inspector_visible {
                     inspector_rect.left()
                 } else {
                     rect.right()
                 };
-                let timeline_rect = Rect::from_min_max(
-                    Pos2::new(list_rect.right(), rect.top()),
-                    Pos2::new(timeline_right, rect.bottom()),
+                let lower_height = self.lower_height.resolve(rect.height());
+                let split_y = rect.bottom() - lower_height;
+                let upper_rect = Rect::from_min_max(rect.min, Pos2::new(column_right, split_y));
+                let lower_rect = Rect::from_min_max(
+                    Pos2::new(rect.left(), split_y),
+                    Pos2::new(column_right, rect.bottom()),
                 );
+                let list_rect =
+                    Rect::from_min_max(upper_rect.min, Pos2::new(list_right, upper_rect.bottom()));
+                let timeline_rect =
+                    Rect::from_min_max(Pos2::new(list_right, upper_rect.top()), upper_rect.max);
+                self.layout.upper = Some(upper_rect);
+                self.layout.lower = Some(lower_rect);
+                self.layout.lower_handle = Some(lower_pane::handle_rect(lower_rect));
                 let rects = TimelineRects::new(timeline_rect);
                 // 表示の順 (歌ってみたボーカルが先)。 行・レーン・参照切れの表示は、この順で作る
                 let tracks = track_list::display_order(self.session.document().tracks());
@@ -432,6 +463,9 @@ impl VoxApp {
                 self.layout.scrollbar = Some(rects.scrollbar);
                 self.layout.zoom_buttons = Some(rects.zoom_buttons);
 
+                self.show_lower_pane(ui, lower_rect, timeline_rect);
+
+                self.layout.side_pane = None;
                 self.layout.inspector = None;
                 self.layout.inspector_handle = None;
                 self.layout.volume_slider = None;
@@ -445,6 +479,7 @@ impl VoxApp {
                         self.selected_track,
                         &mut self.inspector,
                     );
+                    self.layout.side_pane = Some(inspector_rect);
                     self.layout.inspector = Some(inspector_rect);
                     self.layout.inspector_handle =
                         Some(panels::handle_rect(inspector_rect, Edge::Left));
@@ -458,6 +493,23 @@ impl VoxApp {
                     self.inspector.commit_pending(&mut self.session);
                 }
             });
+    }
+
+    /// 下段 (`lower_rect`) に、タブの見出しの行と、中身の背景を描く。 「ボーカル編集」の右の領域は、タイムライン
+    /// (`timeline_rect`) と同じ x の範囲にする。 Phase 1 の中身は背景だけで、文字も部品も置かない。
+    fn show_lower_pane(&mut self, ui: &mut egui::Ui, lower_rect: Rect, timeline_rect: Rect) {
+        let rects = LowerRects::new(lower_rect);
+        let tabs = [LowerTab::VocalEditor, LowerTab::MixerTab].map(|tab| (tab, tab.label()));
+        lower_pane::show_tab_row(ui, rects.tabs, &tabs, &mut self.lower_tab);
+        let vocal_editor_area = (self.lower_tab == LowerTab::VocalEditor).then(|| {
+            Rect::from_min_max(
+                Pos2::new(timeline_rect.left(), rects.content.top()),
+                Pos2::new(timeline_rect.right(), rects.content.bottom()),
+            )
+        });
+        lower_pane::paint_content(ui, rects.content, vocal_editor_area);
+        self.layout.lower_tabs = Some(rects.tabs);
+        self.layout.vocal_editor_area = vocal_editor_area;
     }
 
     /// スクロールバーの行の右端 (`zoom_rect`) に、左から縮小・全体を表示・拡大のボタンを 24 px ずつ置く。
@@ -629,6 +681,18 @@ impl VoxApp {
         } else {
             0.0
         }
+    }
+
+    /// 下段で選んでいるタブ。
+    #[cfg(test)]
+    pub fn lower_tab(&self) -> LowerTab {
+        self.lower_tab
+    }
+
+    /// 下段の高さ (px。 タブの見出しを含む)。 直近の描画で置いた下段の高さ。
+    #[cfg(test)]
+    pub fn lower_height(&self) -> f32 {
+        self.layout.lower.map_or(0.0, |lower| lower.height())
     }
 
     /// 横スクロールバーのつまみの (左端の x, 長さ)。
