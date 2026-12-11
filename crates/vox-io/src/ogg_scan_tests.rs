@@ -464,3 +464,26 @@ fn c5_cancel_at_nth_check_stops_without_reading() {
         );
     }
 }
+
+#[test]
+fn c5_cancel_before_the_four_byte_read_after_the_last_page_stops_without_reading() {
+    // 1 ページ (BOS かつ EOS) の入力。 確かめは、探索の読み取りの前 (1 回目)、最初のページの候補 (2 回目)、
+    // 全ストリームが終わった後の 4 バイトの読み取りの前 (3 回目) の 3 回
+    let bytes = concat(&stream(1, 1));
+    let (mut reader, stats) = CountingReader::new(bytes.clone());
+    let mut cancel = CancelAtCheck::new(3, stats);
+    let result = scan_ogg_pages_checked(&mut reader, &mut || cancel.check());
+    assert!(
+        matches!(result, Err(ScanError::Sink(SinkError::Cancelled))),
+        "{result:?}"
+    );
+    assert_eq!(cancel.calls(), 3);
+    assert_eq!(cancel.bytes_read_after_cancel(), Some(0));
+
+    // 境界の反対側: 4 回目でキャンセルする確かめは、走査が 3 回で終わるため呼ばれず、壊れていないと判定される
+    let (mut reader, stats) = CountingReader::new(bytes);
+    let mut cancel = CancelAtCheck::new(4, stats);
+    let result = scan_ogg_pages_checked(&mut reader, &mut || cancel.check());
+    assert_eq!(result.expect("読み取りは失敗しない"), OggVerdict::Intact);
+    assert_eq!(cancel.calls(), 3);
+}

@@ -14,6 +14,8 @@ mod load;
 mod load_tests;
 mod ogg_scan;
 #[cfg(test)]
+mod ogg_scan_cancel_tests;
+#[cfg(test)]
 mod ogg_scan_tests;
 mod progress;
 pub mod project;

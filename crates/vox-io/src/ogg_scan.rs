@@ -127,6 +127,8 @@ impl From<SinkError> for ScanError {
 ///
 /// 読み位置は戻さない (呼び出し側が戻す)。 `Interrupted` は読み直し、
 /// それ以外の読み取りのエラーは `Err` で返す。 キャンセルを確かめない (常に続ける)。
+/// 走査の単体テストだけが使う (デコーダーは `scan_ogg_pages_checked` を使う)。
+#[cfg(test)]
 pub(crate) fn scan_ogg_pages(src: &mut dyn ReadSeek) -> io::Result<OggVerdict> {
     match scan_ogg_pages_checked(src, &mut || Ok(())) {
         Ok(verdict) => Ok(verdict),

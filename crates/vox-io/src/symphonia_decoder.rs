@@ -20,7 +20,7 @@ use symphonia::core::meta::MetadataOptions;
 
 use crate::decode::{AudioFormat, DecodeSink, ReadSeek};
 use crate::error::DecodeError;
-use crate::ogg_scan::{OggVerdict, scan_ogg_pages};
+use crate::ogg_scan::{OggVerdict, ScanError, scan_ogg_pages_checked};
 
 /// 読み取りの状態。 `Source` と呼び出し側で共有する。
 #[derive(Default)]
@@ -202,16 +202,24 @@ fn open_format<'a>(
 }
 
 /// 位置 0 から Ogg のページを走査する。 読み取りのエラーは `DecodeError::Io`。
-/// 走査は進捗に数えず、キャンセルも確かめない。 走査の後の読み位置は呼び出し側が戻す。
-fn scan_verdict(src: &mut dyn ReadSeek) -> Result<OggVerdict, DecodeError> {
+/// 走査は進捗に数えない。 元ファイルを読む操作の前ごとに `sink.check_cancel` を呼び、キャンセルなら
+/// `DecodeError::Sink(SinkError::Cancelled)` を返す。 走査の後の読み位置は呼び出し側が戻す。
+fn scan_verdict(
+    src: &mut dyn ReadSeek,
+    sink: &mut dyn DecodeSink,
+) -> Result<OggVerdict, DecodeError> {
     src.seek(SeekFrom::Start(0))?;
-    Ok(scan_ogg_pages(src)?)
+    scan_ogg_pages_checked(src, &mut || sink.check_cancel()).map_err(|error| match error {
+        ScanError::Io(error) => DecodeError::Io(error),
+        ScanError::Sink(error) => DecodeError::Sink(error),
+    })
 }
 
 /// 先頭に置いた `src` からデコードする。 WAV 以外 (FLAC・MP3・OGG Vorbis) のための入口。
 ///
 /// probe がコンテナを Ogg と判定したときと、probe が失敗したときは、デコードの前に Ogg のページを走査する。
 /// 壊れていれば `Corrupt` を返す (コンテナとコーデックの組の確かめと `sink.format` より前)。
+/// 走査の途中でキャンセルが要求されたら (`sink.check_cancel` が `Err`)、`DecodeError::Sink` で返す。
 /// probe が Ogg 以外 (FLAC・MP3) と判定したときは走査しない。
 /// 対応しない形式、対応しないコーデック、チャンネル数 0 は、`sink.format` を呼ぶ前に `Unsupported` を返す。
 pub(crate) fn decode_symphonia(
@@ -233,7 +241,7 @@ pub(crate) fn decode_symphonia(
         if matches!(mapped, DecodeError::Io(_)) {
             return Err(mapped);
         }
-        return match scan_verdict(src)? {
+        return match scan_verdict(src, sink)? {
             OggVerdict::Corrupt => Err(DecodeError::Corrupt),
             OggVerdict::Intact => Err(mapped),
         };
@@ -241,7 +249,7 @@ pub(crate) fn decode_symphonia(
     let mut format = if is_ogg {
         // 走査のために入力の借用を手放し、壊れていなければ新しい読み取りの状態で probe をやり直す
         drop(format);
-        if scan_verdict(src)? == OggVerdict::Corrupt {
+        if scan_verdict(src, sink)? == OggVerdict::Corrupt {
             return Err(DecodeError::Corrupt);
         }
         src.seek(SeekFrom::Start(start))?;

@@ -400,6 +400,15 @@ impl DecodeSink for CacheSink<'_> {
         }
         Ok(())
     }
+
+    /// これまでに通知したデコードの段階の最後の割合 (走査の間は 0) で通知し、`Cancel` ならキャンセルの印を付ける。
+    fn check_cancel(&mut self) -> Result<(), SinkError> {
+        if self.job.obs.progress(Stage::Decode, self.last_fraction) == Flow::Cancel {
+            self.cancelled = true;
+            return Err(SinkError::Cancelled);
+        }
+        Ok(())
+    }
 }
 
 /// 同じハッシュの `.pcm` がすでにあるとき、使ってよいか。 ヘッダーとファイルの長さだけを読む。

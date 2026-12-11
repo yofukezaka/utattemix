@@ -7,7 +7,8 @@ use crate::error::{DecodeError, LoadError, SinkError};
 use crate::test_flac::{BuiltFlac, FlacSpec, build_flac, corrupt_frame};
 use crate::test_ogg::{
     BOS, EOS, FIVE_BYTES, FailingReader, byte_between_pages_stream, concat,
-    leading_bytes_and_missing_page, ogg_page, ogg_page_with_body, skipped_sequence_stream, stream,
+    leading_bytes_and_missing_page, ogg_flac_id_packet, ogg_page, ogg_page_with_body,
+    skipped_sequence_stream, stream,
 };
 
 /// `DefaultDecoder` の結果。
@@ -371,19 +372,6 @@ fn w5_ogg_like_bytes_in_flac_padding_still_read_as_flac() {
     let padding = ogg_page_with_body(0, 9, 3, b"x");
     let built = build_flac(&f1_spec(), &padding);
     assert_eq!(sample_count("w5.flac", built.bytes), 64);
-}
-
-/// Ogg FLAC の最初のパケット (51 バイトの識別ヘッダー)。 STREAMINFO は `built` のもの。
-fn ogg_flac_id_packet(built: &BuiltFlac) -> Vec<u8> {
-    let mut id_packet = vec![0x7F];
-    id_packet.extend_from_slice(b"FLAC");
-    id_packet.extend_from_slice(&[1, 0]); // マッピングの版
-    id_packet.extend_from_slice(&[0, 0]); // 続くヘッダーパケットの数 (不明)
-    id_packet.extend_from_slice(b"fLaC");
-    // STREAMINFO のブロックのヘッダー 4 バイトと本体 34 バイト
-    id_packet.extend_from_slice(&built.bytes[4..4 + 38]);
-    assert_eq!(id_packet.len(), 51);
-    id_packet
 }
 
 /// Ogg コンテナに入れた FLAC。 最初のパケット (51 バイトの識別ヘッダー) の後に、フレームを 1 つずつページに入れる。

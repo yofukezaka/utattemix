@@ -11,10 +11,12 @@ use std::fs::{self, File};
 use std::io::{self, Cursor};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 
 use vox_io::{
-    AudioFormat, DecodeError, DecodeSink, Decoder, DefaultDecoder, LoadError, SinkError,
-    check_format,
+    AudioFormat, DecodeError, DecodeSink, Decoder, DefaultDecoder, Flow, LoadEnv, LoadError,
+    LoadObserver, LoadOutcome, LoadRequest, RealFileOps, SinkError, Stage, check_format,
+    load_source,
 };
 use vox_testkit::{sine_pcm16, wav_pcm16};
 
@@ -442,4 +444,170 @@ fn not_audio_nine_bytes_is_unsupported() {
         "形式が分からないので format を呼ばない"
     );
     assert!(sink.samples.is_empty());
+}
+
+// ---- Ogg の走査の途中のキャンセル (f025 の C6・C7・C9) ----
+
+/// `CollectSink` に、`check_cancel` の呼び出しを数える (常にキャンセルしない) 実装を足した受け手。
+struct CheckCountingSink {
+    inner: CollectSink,
+    check_calls: usize,
+}
+
+impl CheckCountingSink {
+    fn new() -> CheckCountingSink {
+        CheckCountingSink {
+            inner: CollectSink {
+                format_calls: 0,
+                samples_before_format: false,
+                samples: Vec::new(),
+                positions: Vec::new(),
+            },
+            check_calls: 0,
+        }
+    }
+}
+
+impl DecodeSink for CheckCountingSink {
+    fn format(&mut self, f: AudioFormat) -> Result<(), SinkError> {
+        self.inner.format(f)
+    }
+
+    fn samples(&mut self, interleaved: &[f32], bytes_read: u64) -> Result<(), SinkError> {
+        self.inner.samples(interleaved, bytes_read)
+    }
+
+    fn check_cancel(&mut self) -> Result<(), SinkError> {
+        self.check_calls += 1;
+        Ok(())
+    }
+}
+
+fn decode_counting_checks(path: &Path) -> (AudioFormat, CheckCountingSink) {
+    let mut file = File::open(path).expect("ファイルを開ける");
+    let len = file.metadata().expect("長さを読める").len();
+    let mut sink = CheckCountingSink::new();
+    let format = DefaultDecoder
+        .decode(&mut file, len, &mut sink)
+        .expect("デコードできる");
+    (format, sink)
+}
+
+/// C9: probe が MP3 と判定する入力は、走査をしないため `check_cancel` を 1 回も呼ばず、結果は今と同じ (X2 と同じ期待値)。
+#[test]
+#[ignore = "ffmpeg が必要"]
+fn c9_mp3_from_ffmpeg_does_not_call_check_cancel() {
+    let dir = TempDir::new("c9-mp3");
+    let wav = dir.path("in.wav");
+    fs::write(&wav, x2_input_wav()).expect("書ける");
+    let mp3 = dir.path("out.mp3");
+    ffmpeg_convert(&wav, &mp3, &["-c:a", "libmp3lame", "-b:a", "192k"]);
+
+    let (format, sink) = decode_counting_checks(&mp3);
+
+    assert_eq!(sink.check_calls, 0);
+    assert_eq!(
+        format,
+        AudioFormat {
+            sample_rate: 44100,
+            channels: 1
+        }
+    );
+    assert_eq!(sink.inner.samples.len(), 44100);
+    let frequency = zero_cross_frequency(&sink.inner.samples, 44100);
+    assert!(
+        (990.0..=1010.0).contains(&frequency),
+        "周波数 {frequency} Hz"
+    );
+    let peak = max_abs(&sink.inner.samples);
+    assert!((0.45..=0.55).contains(&peak), "振幅の最大 {peak}");
+}
+
+/// C7: `check_cancel` を実装しない受け手 (`CollectSink`) と、キャンセルしない `check_cancel` を実装した受け手で、
+/// ffmpeg の Ogg Vorbis を読むと、形式もサンプルも同じになる。 後者は走査の途中で `check_cancel` を呼ぶ。
+#[test]
+#[ignore = "ffmpeg が必要"]
+fn c7_ogg_vorbis_gives_the_same_result_with_and_without_check_cancel() {
+    let dir = TempDir::new("c7-ogg");
+    let wav = dir.path("in.wav");
+    fs::write(&wav, x2_input_wav()).expect("書ける");
+    let ogg = dir.path("out.ogg");
+    ffmpeg_convert(&wav, &ogg, &["-c:a", "libvorbis", "-q:a", "6"]);
+
+    let without_check_cancel = decode_ok(&ogg);
+    let (format, with_check_cancel) = decode_counting_checks(&ogg);
+
+    let expected_format = AudioFormat {
+        sample_rate: 44100,
+        channels: 1,
+    };
+    assert_eq!(without_check_cancel.format, expected_format);
+    assert_eq!(format, expected_format);
+    assert!(
+        (43000..=46000).contains(&without_check_cancel.samples.len()),
+        "フレーム数 {}",
+        without_check_cancel.samples.len()
+    );
+    assert_eq!(
+        without_check_cancel.samples,
+        with_check_cancel.inner.samples
+    );
+    // 最初のページまでに 2 回と、終わりの 4 バイトの前に 1 回に、ページの読み取りの前ごとの確かめが加わる (ページは 3 つ以上)
+    assert!(
+        with_check_cancel.check_calls >= 5,
+        "確かめの回数 {}",
+        with_check_cancel.check_calls
+    );
+}
+
+/// `Stage::Decode` の通知の割合を記録する、キャンセルしない通知。
+struct DecodeFractions(Mutex<Vec<f64>>);
+
+impl LoadObserver for DecodeFractions {
+    fn progress(&self, stage: Stage, fraction: f64) -> Flow {
+        if stage == Stage::Decode {
+            self.0.lock().unwrap().push(fraction);
+        }
+        Flow::Continue
+    }
+}
+
+/// C6: ffmpeg の Ogg Vorbis を読み込むと、走査の間のデコードの段階の割合は 0 のままで、全体を通して減らず、最後は 1 になる。
+#[test]
+#[ignore = "ffmpeg が必要"]
+fn c6_ogg_vorbis_load_reports_zero_during_the_scan_and_never_decreases() {
+    let dir = TempDir::new("c6-ogg");
+    let wav = dir.path("in.wav");
+    fs::write(&wav, x2_input_wav()).expect("書ける");
+    let ogg = dir.path("out.ogg");
+    ffmpeg_convert(&wav, &ogg, &["-c:a", "libvorbis", "-q:a", "6"]);
+    let request = LoadRequest {
+        path: ogg,
+        cache_dir: dir.path("cache"),
+        job_id: 1,
+    };
+    let env = LoadEnv {
+        fs: Arc::new(RealFileOps),
+        decoder: Arc::new(DefaultDecoder),
+    };
+    let observer = DecodeFractions(Mutex::new(Vec::new()));
+
+    let result = load_source(&request, &env, &observer);
+
+    assert!(
+        matches!(result, Ok(LoadOutcome::Loaded { .. })),
+        "{result:?}"
+    );
+    let fractions = observer.0.lock().unwrap().clone();
+    // 読み込みの始まりの 0 と、走査の確かめ (5 回以上) の 0 が先頭に並ぶ
+    let leading_zeros = fractions.iter().take_while(|f| **f == 0.0).count();
+    assert!(
+        leading_zeros >= 6,
+        "先頭の 0 が {leading_zeros} 個: {fractions:?}"
+    );
+    assert!(
+        fractions.windows(2).all(|w| w[0] <= w[1]),
+        "減らない: {fractions:?}"
+    );
+    assert_eq!(fractions.last(), Some(&1.0));
 }

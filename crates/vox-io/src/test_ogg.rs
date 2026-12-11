@@ -8,6 +8,7 @@ use symphonia::core::checksum::Crc32;
 use symphonia::core::io::Monitor;
 
 use crate::error::SinkError;
+use crate::test_flac::BuiltFlac;
 
 pub(crate) const BOS: u8 = 0x02;
 pub(crate) const EOS: u8 = 0x04;
@@ -262,4 +263,17 @@ impl CancelAtCheck {
         self.bytes_at_cancel
             .map(|at_cancel| self.stats.bytes() - at_cancel)
     }
+}
+
+/// Ogg FLAC の最初のパケット (51 バイトの識別ヘッダー)。 STREAMINFO は `built` のもの。
+pub(crate) fn ogg_flac_id_packet(built: &BuiltFlac) -> Vec<u8> {
+    let mut id_packet = vec![0x7F];
+    id_packet.extend_from_slice(b"FLAC");
+    id_packet.extend_from_slice(&[1, 0]); // マッピングの版
+    id_packet.extend_from_slice(&[0, 0]); // 続くヘッダーパケットの数 (不明)
+    id_packet.extend_from_slice(b"fLaC");
+    // STREAMINFO のブロックのヘッダー 4 バイトと本体 34 バイト
+    id_packet.extend_from_slice(&built.bytes[4..4 + 38]);
+    assert_eq!(id_packet.len(), 51);
+    id_packet
 }
