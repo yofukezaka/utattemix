@@ -66,6 +66,7 @@
 worktree のルートで PowerShell から実行する。 期待値は literal で書いてあり、本番の文書から計算しない。
 
 ```powershell
+[Console]::OutputEncoding = [Text.Encoding]::UTF8  # git show の日本語を化けさせない
 $t = Get-Content CLAUDE.md -Raw -Encoding utf8
 $orig = git show origin/main:CLAUDE.md
 $r = [ordered]@{}
