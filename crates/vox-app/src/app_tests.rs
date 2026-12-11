@@ -860,6 +860,27 @@ const CTRL_SHIFT: Modifiers = Modifiers {
     mac_cmd: false,
     command: true,
 };
+const ALT: Modifiers = Modifiers {
+    alt: true,
+    ctrl: false,
+    shift: false,
+    mac_cmd: false,
+    command: false,
+};
+const ALT_SHIFT: Modifiers = Modifiers {
+    alt: true,
+    ctrl: false,
+    shift: true,
+    mac_cmd: false,
+    command: false,
+};
+const CTRL_ALT: Modifiers = Modifiers {
+    alt: true,
+    ctrl: true,
+    shift: false,
+    mac_cmd: false,
+    command: true,
+};
 
 // ---- U1〜U6: 画面の構成 ----
 

@@ -371,19 +371,39 @@ fn paint_band(painter: &Painter, area: Rect, left: f32, right: f32) {
 }
 
 /// `rect` の中の 135 度の斜線 (左下から右上へ上がる線)。 線 2 px、線の中心の間隔は線に垂直に 5 px (線 2 px + 間 3 px)。
-/// 左上の角から数えて、1 本目の中心は線に垂直に 1 px の位置。 線は `rect` の中で切る。
+/// 左上の角から数えて、1 本目の中心線は線に垂直に 1 px の位置 (x + y = √2 × (1 + 5 × 番号))。
+///
+/// 線の幅 2 px の四角 (端は線に垂直) が、角の丸み 3 px の帯の中に収まるよう、中心線の端点を切る。 中心線は、
+/// `rect` を 1 px 内側にした四角の中に、さらに 4 つの角を、円弧の両端 (角から 3 px) を結ぶ弦で斜めに切った八角形の中に
+/// 収める (八角形は、`rect` を 1 px 内側にして角の丸みを 2 px にした図形の中に入る。 線の端の角は中心線の端点から
+/// 1 px 以内なので、帯の角丸の中に入る)。 左上と右下の角の弦は斜線と平行なので、その外の線は描かない。
 fn hatch_lines(rect: Rect) -> Vec<Shape> {
+    // 線の半分の太さ (四角を内側にする量) と、角を切る弦の位置。 1 px 内側にした角丸 (丸み 2 px) の円弧の両端は、
+    // 角から 1 px + 2 px と 1 px の位置にある。 その 2 点を結ぶ弦は、角から (x + y) で 4 px 内側 (= 1 + 3)
+    const INSET: f32 = HATCH_WIDTH / 2.0;
+    const CHORD: f32 = INSET + BAND_RADIUS as f32;
     let (width, height) = (rect.width(), rect.height());
     let stroke = Stroke::new(HATCH_WIDTH, HATCH_COLOR);
     let mut lines = Vec::new();
     for index in 0u16.. {
         // 左上の角からの (x + y) = √2 × (線に垂直な距離)
         let sum = std::f32::consts::SQRT_2 * (1.0 + HATCH_PERIOD * f32::from(index));
-        if sum >= width + height {
+        if sum > width + height - CHORD {
             break;
         }
-        let bottom_y = sum.min(height);
-        let top_y = (sum - width).max(0.0);
+        if sum < CHORD {
+            continue;
+        }
+        // 中心線上の点は (sum − y, y)。 y の範囲は、1 px 内側の四角と、右上・左下の角の弦で決まる
+        let top_y = INSET
+            .max(sum - (width - INSET))
+            .max((sum - width + CHORD) / 2.0);
+        let bottom_y = (height - INSET)
+            .min(sum - INSET)
+            .min((sum + height - CHORD) / 2.0);
+        if bottom_y - top_y < 1e-3 {
+            continue;
+        }
         lines.push(Shape::line_segment(
             [
                 Pos2::new(rect.left() + sum - bottom_y, rect.top() + bottom_y),

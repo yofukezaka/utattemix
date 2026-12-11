@@ -1,4 +1,4 @@
-//! ボーカル編集の描画の画面のテスト (feature doc f031 の `### 描くもの`、検証項目 E1〜E6、E13)。
+//! ボーカル編集の画面のテスト (feature doc f031 の `### 描くもの`、検証項目 E1〜E11、E13)。
 //!
 //! 期待値は feature doc の表の literal。 解析結果は、テストが `Session::insert_analysis_frames` と
 //! `Document::with_track_analysis`、`Session::push_version_for_test` で直接入れる (解析のジョブは f032)。
@@ -15,16 +15,18 @@
 
 use std::collections::BTreeSet;
 
+use egui::accesskit::Toggled;
 use egui::epaint::{ColorMode, PathShape, RectShape};
 use egui::{Rect, Stroke, StrokeKind};
 use vox_core::{
     AnalysisFrames, AnalysisHash, Cents, Command, FrameClass, FrameCount, FrameOffset, Layered,
-    Note, NoteId, OutputSpan, Phrase, SourceFrame, SourceRange, TimingLayers, TrackFrame,
+    Note, NoteId, OutputSpan, Phrase, SourceFrame, SourceRange, TimingLayers, TrackFrame, TrackId,
     VocalAnalysis,
 };
 
 use super::audio::{read_left, speakers};
 use super::*;
+use crate::lower_pane::LowerTab;
 
 const RATE: u32 = 48000;
 const HOP: u32 = 240;
@@ -165,7 +167,17 @@ impl Fixture {
 
     /// 先頭のトラックの解析結果を置き換える。 `frames` が `None` のときは、セッションが持たないハッシュを指す。
     fn install_analysis(&mut self, notes: Vec<Note>, frames: Option<AnalysisFrames>) {
-        let id = self.track_id(0);
+        self.install_analysis_on(0, notes, frames);
+    }
+
+    /// `index` 番目のトラックの解析結果を置き換える。
+    fn install_analysis_on(
+        &mut self,
+        index: usize,
+        notes: Vec<Note>,
+        frames: Option<AnalysisFrames>,
+    ) {
+        let id = self.track_id(index);
         let hash = match frames {
             Some(frames) => self.session_mut().insert_analysis_frames(frames),
             None => AnalysisHash([7; 32]),
@@ -790,7 +802,8 @@ fn e6_each_unvoiced_run_has_one_hatched_band_and_the_other_frames_have_none() {
         assert_eq!(shape.stroke_kind, StrokeKind::Inside);
         assert_eq!(shape.corner_radius, egui::CornerRadius::same(3));
     }
-    // 斜線: 2 px の線、135 度 (右上がり)。 幅 50 px、高さ 12 px の最初の帯に 9 本
+    // 斜線: 2 px の線、135 度 (右上がり)。 幅 50 px、高さ 12 px の最初の帯に 8 本
+    // (線の中心の x + y が √2 × (1 + 5k) の 9 本のうち、左上の角の k = 0 の 1 本は、角の丸みの外に出るため描かない)
     let hatch: Vec<[Pos2; 2]> = fixture
         .segments()
         .into_iter()
@@ -801,7 +814,7 @@ fn e6_each_unvoiced_run_has_one_hatched_band_and_the_other_frames_have_none() {
         .iter()
         .filter(|points| points[0].x < area.left() + 150.5)
         .collect();
-    assert_eq!(in_first.len(), 9, "{hatch:?}");
+    assert_eq!(in_first.len(), 8, "{hatch:?}");
     // 斜線はすべて、いずれかの帯の四角の中にあり、傾きは 45 度 (右上がり)
     for points in &hatch {
         let in_band = sorted.iter().any(|shape| {
@@ -811,27 +824,113 @@ fn e6_each_unvoiced_run_has_one_hatched_band_and_the_other_frames_have_none() {
         assert!(in_band, "{points:?}");
         assert!(near(points[1].x - points[0].x, points[0].y - points[1].y));
     }
-    // 1 本目: 帯の左上から斜めに √2 px 離れた線 (0, √2) から (√2, 0)
+    // 2 本目の中心線 (k = 1: x + y = 6√2 + ... ではなく √2 × 6): 帯の左の辺の 1 px 内側から上の辺の 1 px 内側まで
     let band = sorted[0].rect;
     let sqrt2 = std::f32::consts::SQRT_2;
     let first = in_first
         .iter()
-        .find(|points| near(points[0].x, band.left()))
+        .find(|points| near(points[0].x, band.left() + 1.0))
         .copied();
-    assert!(first.is_some(), "帯の左端に始まる斜線がある");
+    assert!(first.is_some(), "帯の左端の 1 px 内側に始まる斜線がある");
     if let Some(first) = first {
-        assert!(near(first[0].y, band.top() + sqrt2), "{first:?}");
-        assert!(near(first[1].x, band.left() + sqrt2), "{first:?}");
-        assert!(near(first[1].y, band.top()), "{first:?}");
+        assert!(
+            near(first[0].y, band.top() + 6.0 * sqrt2 - 1.0),
+            "{first:?}"
+        );
+        assert!(
+            near(first[1].x, band.left() + 6.0 * sqrt2 - 1.0),
+            "{first:?}"
+        );
+        assert!(near(first[1].y, band.top() + 1.0), "{first:?}");
     }
-    // 4 本目 (間隔は 5 px の √2 倍): 上の辺の x = 帯の左端 + √2 × 16、下の辺の x = その 12 px 左
-    let fourth_top = band.left() + sqrt2 * 16.0;
+    // 4 本目の中心線 (k = 3。 間隔は 5 px の √2 倍): 上の辺の 1 px 内側の x = 帯の左端 + √2 × 16 − 1
+    let fourth_top = band.left() + sqrt2 * 16.0 - 1.0;
     assert!(
         in_first
             .iter()
-            .any(|points| near(points[1].y, band.top()) && near(points[1].x, fourth_top)),
+            .any(|points| near(points[1].y, band.top() + 1.0) && near(points[1].x, fourth_top)),
         "上の辺に 4 本目がある"
     );
+}
+
+/// `point` が、`rect` を角の丸み `radius` の角丸四角にした図形の中にあるか (境界を含む。 1e-3 の余裕)。
+fn inside_rounded_rect(rect: Rect, radius: f32, point: Pos2) -> bool {
+    let eps = 1e-3;
+    if point.x < rect.left() - eps
+        || point.x > rect.right() + eps
+        || point.y < rect.top() - eps
+        || point.y > rect.bottom() + eps
+    {
+        return false;
+    }
+    // 角の正方形の中にあるときは、円弧の中心からの距離が radius 以下
+    let center = Pos2::new(
+        point.x.clamp(rect.left() + radius, rect.right() - radius),
+        point.y.clamp(rect.top() + radius, rect.bottom() - radius),
+    );
+    (point - center).length() <= radius + eps
+}
+
+#[test]
+fn e6_the_hatch_stays_inside_the_rounded_band_including_its_2_px_stroke() {
+    let fixture = Fixture::vocal_fixture("vocal-e6-hatch");
+    let bands: Vec<Rect> = fixture
+        .rect_shapes()
+        .into_iter()
+        .filter(|shape| shape.stroke.color == BAND_OUTLINE)
+        .map(|shape| shape.rect)
+        .collect();
+    assert_eq!(bands.len(), 2);
+    let hatch: Vec<[Pos2; 2]> = fixture
+        .segments()
+        .into_iter()
+        .filter(|(_, stroke)| *stroke == Stroke::new(2.0, HATCH))
+        .map(|(points, _)| points)
+        .collect();
+    // 幅 50 px の帯に 8 本 (k = 1〜8)、幅 30 px の帯に 5 本 (k = 1〜5。 k = 0 は左上の角、k = 6 の x + y = √2 × 31 = 43.8 は
+    // 右下の角の外)
+    assert_eq!(hatch.len(), 13);
+    // 線の太さ 2 px の四角の 4 つの角 (端点を、線に垂直に ±1 px 動かした点) が、角の丸みの内側にある
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    for points in &hatch {
+        let band = bands
+            .iter()
+            .find(|band| band.expand(1e-3).contains(points[0]))
+            .copied();
+        assert!(band.is_some(), "{points:?} は帯の中");
+        let Some(band) = band else { continue };
+        for end in points {
+            for sign in [-1.0f32, 1.0] {
+                let corner = Pos2::new(end.x + sign * half, end.y + sign * half);
+                assert!(
+                    inside_rounded_rect(band, 3.0, corner),
+                    "{points:?} の角 {corner:?} は帯 {band:?} の外"
+                );
+            }
+        }
+    }
+    // 検査の関数自体が、角の外 (角丸の外) を外と判定する
+    let band = bands[0];
+    assert!(!inside_rounded_rect(
+        band,
+        3.0,
+        band.left_top() + vec2(0.3, 0.3)
+    ));
+    assert!(inside_rounded_rect(
+        band,
+        3.0,
+        band.left_top() + vec2(3.0, 0.0)
+    ));
+    assert!(inside_rounded_rect(
+        band,
+        3.0,
+        band.left_top() + vec2(1.0, 2.0)
+    ));
+    assert!(!inside_rounded_rect(
+        band,
+        3.0,
+        band.left_top() - vec2(0.1, 0.0)
+    ));
 }
 
 // ---- 描く順 ----
@@ -1049,4 +1148,596 @@ fn e13_the_playhead_matches_the_timeline_playhead_after_a_click_and_while_playin
     assert!(near(vocal[0], 260.0), "{vocal:?}");
     assert_eq!(vocal, timeline_xs);
     fixture.press("停止");
+}
+
+// ---- E7〜E9: マウスホイール ----
+
+/// 縦軸 (`PitchAxis`) の範囲の高さ。 88 段 × 拡大率 19 px。
+const RANGE_HEIGHT_19: f64 = 1672.0;
+
+impl Fixture {
+    fn scroll_px(&self) -> f64 {
+        self.app().vocal_editor().axis.scroll_px()
+    }
+
+    fn px_per_semitone(&self) -> f64 {
+        self.app().vocal_editor().axis.px_per_semitone()
+    }
+
+    /// 右の領域の、左端から `x`、上端から `y` の位置。
+    fn vocal_pos(&self, x: f32, y: f32) -> Pos2 {
+        let area = self.vocal_area();
+        Pos2::new(area.left() + x, area.top() + y)
+    }
+
+    /// 左の列の、左端から `x`、上端から `y` の位置。
+    fn keys_pos(&self, x: f32, y: f32) -> Pos2 {
+        let keys = self.vocal_keys();
+        Pos2::new(keys.left() + x, keys.top() + y)
+    }
+
+    /// 「表示」>「ピッチカーブ」の項目を押す。
+    fn click_curve_item(&mut self) {
+        self.open_menu(&["表示"]);
+        let node = self.menu_check("ピッチカーブ");
+        assert!(node.is_some(), "「ピッチカーブ」の項目がある");
+        if let Some(node) = node {
+            node.click();
+        }
+        self.harness.run();
+    }
+
+    /// 「表示」>「ピッチカーブ」のチェックの状態。 見た後にメニューを閉じる。
+    fn curve_item_checked(&mut self) -> Option<Toggled> {
+        self.open_menu(&["表示"]);
+        let checked = self.menu_checked("ピッチカーブ");
+        self.click_menu("表示");
+        assert_eq!(self.menu_count(), 1, "メニューを閉じた (メニューバーだけ)");
+        checked
+    }
+
+    /// ウィンドウの高さを `height` にして描き直す。
+    fn resize_height(&mut self, height: f32) {
+        self.size.y = height;
+        let size = self.size;
+        self.harness.set_size(size);
+        self.harness.run();
+    }
+}
+
+#[test]
+fn e7_the_wheel_scrolls_the_pitch_axis_by_40_px_per_notch_toward_lower_pitches() {
+    let mut fixture = Fixture::vocal_fixture("vocal-e7a");
+    let area = fixture.vocal_area();
+    fixture.hover(area.center());
+    assert_eq!(fixture.scroll_px(), 880.0);
+    // 手前に 1 段: 40 px。 C4 の段の上端 (6050 セント) は y = 32 から −8 に動き、低い音高が見える
+    fixture.lines(1.0, NONE);
+    assert_eq!(fixture.scroll_px(), 920.0);
+    assert_eq!(
+        fixture.app().vocal_editor().axis.cents_to_y(Cents(6050.0)),
+        -8.0
+    );
+    // 奥に 2 段
+    fixture.lines(-2.0, NONE);
+    assert_eq!(fixture.scroll_px(), 840.0);
+    // ピクセル単位は 40 px で 1 段 (端数は持ち越す)
+    fixture.pixels(20.0, NONE);
+    assert_eq!(fixture.scroll_px(), 840.0);
+    fixture.pixels(20.0, NONE);
+    assert_eq!(fixture.scroll_px(), 880.0);
+    // 横は動かない
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(0.0));
+    assert_eq!(fixture.px_per_semitone(), 19.0);
+    // 左の列の上でも同じ
+    let keys = fixture.vocal_keys();
+    fixture.hover(keys.center());
+    fixture.lines(1.0, NONE);
+    assert_eq!(fixture.scroll_px(), 920.0);
+}
+
+#[test]
+fn e7_the_scroll_stops_at_the_top_and_the_bottom_of_the_range() {
+    // 上端
+    let mut fixture = Fixture::vocal_fixture("vocal-e7b");
+    let area = fixture.vocal_area();
+    fixture.scroll_vocal_to(1);
+    assert_eq!(fixture.scroll_px(), 40.0);
+    fixture.hover(area.center());
+    fixture.lines(-1.0, NONE);
+    assert_eq!(fixture.scroll_px(), 0.0);
+    fixture.lines(-1.0, NONE);
+    assert_eq!(fixture.scroll_px(), 0.0);
+    fixture.lines(-5.0, NONE);
+    assert_eq!(fixture.scroll_px(), 0.0);
+    assert_eq!(
+        fixture.app().vocal_editor().axis.cents_to_y(Cents(10850.0)),
+        0.0
+    );
+    // 下端: 範囲の下端 (2050 セント) が表示の下端に来る
+    let height = f64::from(area.height());
+    fixture.scroll_vocal_to(1000);
+    let bottom = RANGE_HEIGHT_19 - height;
+    assert_close(fixture.scroll_px(), bottom, "下端");
+    fixture.lines(1.0, NONE);
+    assert_close(fixture.scroll_px(), bottom, "下端でさらに手前に回す");
+    fixture.lines(-1.0, NONE);
+    assert_close(fixture.scroll_px(), bottom - 40.0, "奥に 1 段");
+    fixture.lines(1.0, NONE);
+    assert_close(fixture.scroll_px(), bottom, "手前に 1 段で下端");
+    assert_close(
+        fixture.app().vocal_editor().axis.cents_to_y(Cents(2050.0)),
+        height,
+        "範囲の下端の y",
+    );
+}
+
+#[test]
+fn e7_a_taller_lower_pane_never_shows_below_the_range_and_a_short_range_sits_at_the_top() {
+    let mut fixture = Fixture::vocal_fixture("vocal-e7c");
+    let area = fixture.vocal_area();
+    let height = f64::from(area.height());
+    fixture.scroll_vocal_to(1000);
+    assert_close(fixture.scroll_px(), RANGE_HEIGHT_19 - height, "下端");
+    // ウィンドウを高くし、上段と下段の境界を上へ動かして下段を高くすると、範囲の下端が表示の下端のまま (範囲の外が見えない)
+    fixture.resize_height(1900.0);
+    let handle = must(fixture.app().layout().lower_handle, "lower_handle").center();
+    fixture.drag(handle, handle - vec2(0.0, 700.0));
+    let taller = f64::from(fixture.vocal_area().height());
+    assert!(taller > height && taller > 704.0, "{height} → {taller}");
+    assert_eq!(fixture.app().vocal_editor().axis.view_height(), taller);
+    assert_close(fixture.scroll_px(), RANGE_HEIGHT_19 - taller, "高くした後");
+    assert_close(
+        fixture.app().vocal_editor().axis.cents_to_y(Cents(2050.0)),
+        taller,
+        "範囲の下端の y",
+    );
+    // 拡大率を 8 px にすると、範囲 (704 px) が表示の高さより小さくなり、範囲の上端が表示の上端に来る
+    let center = fixture.vocal_area().center();
+    fixture.hover(center);
+    fixture.lines(20.0, ALT);
+    assert_eq!(fixture.px_per_semitone(), 8.0);
+    assert_eq!(fixture.scroll_px(), 0.0);
+    assert_eq!(
+        fixture.app().vocal_editor().axis.cents_to_y(Cents(10850.0)),
+        0.0
+    );
+    // その状態では縦にスクロールできない
+    fixture.lines(3.0, NONE);
+    assert_eq!(fixture.scroll_px(), 0.0);
+    fixture.lines(-3.0, NONE);
+    assert_eq!(fixture.scroll_px(), 0.0);
+}
+
+#[test]
+fn e8_alt_wheel_zooms_vertically_keeping_the_pitch_under_the_pointer() {
+    let mut fixture = Fixture::vocal_fixture("vocal-e8a");
+    // y = 32 は C4 の段の上端 (6050 セント)
+    let pos = fixture.vocal_pos(500.0, 32.0);
+    fixture.hover(pos);
+    assert_eq!(fixture.px_per_semitone(), 19.0);
+    // 奥に 1 段: 1.25 倍。 6050 セントは y = 32 のまま: 48 半音 × 23.75 − 32 = 1108
+    fixture.lines(-1.0, ALT);
+    assert_eq!(fixture.px_per_semitone(), 23.75);
+    assert_close(fixture.scroll_px(), 1108.0, "ポインターの音高を保つ");
+    assert_close(
+        fixture.app().vocal_editor().axis.cents_to_y(Cents(6050.0)),
+        32.0,
+        "6050 セントの y",
+    );
+    // 手前に 1 段: 1 ÷ 1.25 倍で元に戻る
+    fixture.lines(1.0, ALT);
+    assert_close(fixture.px_per_semitone(), 19.0, "元の拡大率");
+    assert_close(fixture.scroll_px(), 880.0, "元の縦の表示位置");
+    // 横は動かない
+    assert_eq!(fixture.app().viewport().pixels_per_second, 100.0);
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(0.0));
+}
+
+#[test]
+fn e8_alt_wheel_stops_at_8_px_and_48_px() {
+    let mut fixture = Fixture::vocal_fixture("vocal-e8b");
+    let pos = fixture.vocal_pos(500.0, 32.0);
+    fixture.hover(pos);
+    fixture.lines(-20.0, ALT);
+    assert_eq!(fixture.px_per_semitone(), 48.0);
+    fixture.lines(-1.0, ALT);
+    assert_eq!(fixture.px_per_semitone(), 48.0);
+    // 上限から 1 段縮小: 48 ÷ 1.25 = 38.4
+    fixture.lines(1.0, ALT);
+    assert_close(fixture.px_per_semitone(), 38.4, "上限から 1 段");
+    fixture.lines(20.0, ALT);
+    assert_eq!(fixture.px_per_semitone(), 8.0);
+    fixture.lines(1.0, ALT);
+    assert_eq!(fixture.px_per_semitone(), 8.0);
+    // 下限から 1 段拡大: 8 × 1.25 = 10
+    fixture.lines(-1.0, ALT);
+    assert_close(fixture.px_per_semitone(), 10.0, "下限から 1 段");
+}
+
+#[test]
+fn e8_alt_shift_wheel_is_also_a_vertical_zoom_and_the_left_column_zooms_too() {
+    let mut fixture = Fixture::vocal_fixture("vocal-e8c");
+    let pos = fixture.vocal_pos(500.0, 32.0);
+    fixture.hover(pos);
+    fixture.lines(-1.0, ALT_SHIFT);
+    assert_eq!(fixture.px_per_semitone(), 23.75);
+    assert_eq!(
+        fixture.app().viewport().start_sec,
+        Seconds(0.0),
+        "横は動かない"
+    );
+    // 左の列の上で、ポインターの y の音高を保つ
+    let pos = fixture.keys_pos(20.0, 32.0);
+    fixture.hover(pos);
+    fixture.lines(1.0, ALT);
+    assert_close(fixture.px_per_semitone(), 19.0, "左の列で縮小");
+    assert_close(
+        fixture.scroll_px(),
+        880.0,
+        "左の列で縮小した後の縦の表示位置",
+    );
+    // Ctrl を押していれば Alt があっても横の拡大・縮小 (縦は動かない)
+    let pos = fixture.vocal_pos(400.0, 32.0);
+    fixture.hover(pos);
+    fixture.lines(-1.0, CTRL_ALT);
+    assert_eq!(fixture.app().viewport().pixels_per_second, 200.0);
+    assert_close(fixture.px_per_semitone(), 19.0, "縦の拡大率は変わらない");
+}
+
+#[test]
+fn e8_the_alt_fraction_is_separate_from_the_plain_fraction() {
+    let mut fixture = Fixture::vocal_fixture("vocal-e8d");
+    let pos = fixture.vocal_pos(500.0, 32.0);
+    fixture.hover(pos);
+    fixture.pixels(-20.0, ALT);
+    assert_eq!(fixture.px_per_semitone(), 19.0, "半段では動かない");
+    // 修飾キーなしの −20 px は、Alt の端数と合わさらない (縦のスクロールは 1 段にならない)
+    fixture.pixels(-20.0, NONE);
+    assert_eq!(fixture.scroll_px(), 880.0);
+    assert_eq!(fixture.px_per_semitone(), 19.0);
+    // Alt の端数は −0.5 のまま。 もう 1 回足すと 1 段 (拡大)
+    fixture.pixels(-20.0, ALT);
+    assert_eq!(fixture.px_per_semitone(), 23.75);
+}
+
+/// タイムラインの上 (x = 400) と、ボーカル編集の右の領域の上 (x = 400) で、同じ `steps` (修飾キーと、手前を正にした
+/// 行数) を順に回したあとの拡大率と表示開始時刻 (`(タイムライン, ボーカル編集)`)。
+fn viewports_after(label: &str, steps: &[(Modifiers, f32)]) -> ((f64, Seconds), (f64, Seconds)) {
+    let mut on_timeline = Fixture::vocal_fixture(&format!("{label}-t"));
+    let pos = on_timeline.lanes_pos(400.0, 10.0);
+    on_timeline.hover(pos);
+    for (mods, toward_user) in steps {
+        on_timeline.lines(*toward_user, *mods);
+    }
+    let viewport = on_timeline.app().viewport();
+    let timeline = (viewport.pixels_per_second, viewport.start_sec);
+
+    let mut on_editor = Fixture::vocal_fixture(&format!("{label}-v"));
+    let pos = on_editor.vocal_pos(400.0, 100.0);
+    on_editor.hover(pos);
+    for (mods, toward_user) in steps {
+        on_editor.lines(*toward_user, *mods);
+    }
+    let viewport = on_editor.app().viewport();
+    (timeline, (viewport.pixels_per_second, viewport.start_sec))
+}
+
+#[test]
+fn e9_ctrl_and_shift_wheel_over_the_right_area_match_the_timeline() {
+    // Ctrl + 奥に 1 段: x = 400 (4 秒) を固定点に 200 px/秒。 表示開始 = 4 − 400 ÷ 200 = 2 秒
+    let (timeline, editor) = viewports_after("vocal-e9a", &[(CTRL, -1.0)]);
+    assert_eq!(timeline, (200.0, Seconds(2.0)));
+    assert_eq!(editor, timeline);
+    // Ctrl + 手前に 1 段: 50 px/秒。 表示開始 = 4 − 400 ÷ 50 = −4 を 0 に制限
+    let (timeline, editor) = viewports_after("vocal-e9b", &[(CTRL, 1.0)]);
+    assert_eq!(timeline, (50.0, Seconds(0.0)));
+    assert_eq!(editor, timeline);
+    // 拡大した後の Shift + 手前に 1 段: 表示幅 5 秒の 10% = 0.5 秒だけ後ろ
+    let (timeline, editor) = viewports_after("vocal-e9c", &[(CTRL, -1.0), (SHIFT, 1.0)]);
+    assert_eq!(timeline, (200.0, Seconds(2.5)));
+    assert_eq!(editor, timeline);
+    // Shift + 奥に 1 段: 0.5 秒だけ前
+    let (timeline, editor) = viewports_after("vocal-e9d", &[(CTRL, -1.0), (SHIFT, -1.0)]);
+    assert_eq!(timeline, (200.0, Seconds(1.5)));
+    assert_eq!(editor, timeline);
+}
+
+#[test]
+fn e9_ctrl_wheel_over_the_left_column_zooms_about_the_center_of_the_view() {
+    let mut fixture = Fixture::vocal_fixture("vocal-e9e");
+    let pos = fixture.keys_pos(20.0, 100.0);
+    fixture.hover(pos);
+    // 表示幅 1000 px の中央 (x = 500) の 5 秒を固定点にする: 5 − 500 ÷ 200 = 2.5
+    fixture.lines(-1.0, CTRL);
+    let viewport = fixture.app().viewport();
+    assert_eq!(viewport.pixels_per_second, 200.0);
+    assert_eq!(viewport.start_sec, Seconds(2.5));
+    assert_eq!(viewport.x_to_time(viewport.center_x()), Seconds(5.0));
+    // 縦は動かない
+    assert_eq!(fixture.scroll_px(), 880.0);
+    // Shift は左の列の上でも横のスクロール: 表示幅 5 秒の 10% = 0.5 秒
+    fixture.lines(1.0, SHIFT);
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(3.0));
+}
+
+#[test]
+fn e9_the_wheel_over_the_mixer_tab_does_nothing() {
+    let mut fixture = Fixture::vocal_fixture("vocal-e9f");
+    fixture.click_button("ミキサー");
+    assert_eq!(fixture.app().lower_tab(), LowerTab::MixerTab);
+    let lower = must(fixture.app().layout().lower, "lower");
+    let tabs = must(fixture.app().layout().lower_tabs, "lower_tabs");
+    let timeline = must(fixture.app().layout().timeline, "timeline");
+    let content_y = (tabs.bottom() + lower.bottom()) / 2.0;
+    let axis = fixture.app().vocal_editor().axis;
+    let viewport = fixture.app().viewport();
+    // 右の領域の位置と、左の列の位置
+    for x in [timeline.center().x, lower.left() + 10.0] {
+        fixture.hover(Pos2::new(x, content_y));
+        for mods in [NONE, SHIFT, CTRL, ALT, ALT_SHIFT, CTRL_ALT] {
+            fixture.lines(2.0, mods);
+            fixture.lines(-2.0, mods);
+            fixture.pixels(40.0, mods);
+        }
+    }
+    assert_eq!(fixture.app().vocal_editor().axis, axis);
+    assert_eq!(fixture.app().viewport(), viewport);
+    assert_eq!(fixture.app().vertical_scroll(), 0.0);
+}
+
+#[test]
+fn e9_alt_wheel_over_the_timeline_and_the_track_list_is_the_lane_scroll_as_before() {
+    let mut fixture = Fixture::new("vocal-e9g");
+    fixture.load_long_tracks(10);
+    fixture.calibrate_default(Some(1000.0));
+    let axis = fixture.app().vocal_editor().axis;
+    let pos = fixture.lanes_pos(250.0, 10.0);
+    fixture.hover(pos);
+    fixture.lines(1.0, ALT);
+    assert_eq!(fixture.app().vertical_scroll(), 40.0);
+    // 端数は修飾キーなしと共有する: Alt の 20 px と、なしの 20 px で 1 段
+    fixture.pixels(20.0, ALT);
+    assert_eq!(fixture.app().vertical_scroll(), 40.0);
+    fixture.pixels(20.0, NONE);
+    assert_eq!(fixture.app().vertical_scroll(), 80.0);
+    // Alt と Shift は Shift (横のスクロール): 表示幅 10 秒の 10% = 1 秒
+    fixture.lines(1.0, ALT_SHIFT);
+    assert_eq!(fixture.app().vertical_scroll(), 80.0);
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(1.0));
+    // トラック一覧の上でも同じ
+    let list = must(fixture.app().layout().track_list, "track_list");
+    fixture.hover(list.center());
+    fixture.lines(1.0, ALT);
+    assert_eq!(fixture.app().vertical_scroll(), 120.0);
+    // 縦軸は動かない
+    assert_eq!(fixture.app().vocal_editor().axis, axis);
+}
+
+// ---- E10: 「表示」>「ピッチカーブ」 ----
+
+#[test]
+fn e10_the_pitch_curve_item_is_enabled_checked_and_toggles_the_curve() {
+    let mut fixture = Fixture::vocal_fixture("vocal-e10a");
+    assert!(fixture.app().vocal_editor().show_curve);
+    assert_eq!(curve_paths(&fixture).len(), 2, "起動直後はカーブが描かれる");
+    fixture.open_menu(&["表示"]);
+    assert_eq!(fixture.menu_checked("ピッチカーブ"), Some(Toggled::True));
+    assert!(
+        fixture
+            .menu_check("ピッチカーブ")
+            .is_some_and(|node| !node.accesskit_node().is_disabled()),
+        "「ピッチカーブ」は有効"
+    );
+    // 「お手本のピッチ」は無効のまま
+    assert_eq!(fixture.menu_checked("お手本のピッチ"), Some(Toggled::False));
+    assert_eq!(fixture.popup_disabled_labels(), ["お手本のピッチ"]);
+    fixture.click_menu("表示");
+
+    // 押すとカーブが消えてチェックが外れる
+    fixture.click_curve_item();
+    assert!(!fixture.app().vocal_editor().show_curve);
+    assert!(curve_paths(&fixture).is_empty(), "カーブの線が消える");
+    // 音符・無声区間・目盛りは残る
+    assert_eq!(note_rects(&fixture, note_fill()).len(), 1);
+    assert!(
+        fixture
+            .rect_shapes()
+            .iter()
+            .any(|shape| shape.stroke.color == BAND_OUTLINE)
+    );
+    assert_eq!(fixture.curve_item_checked(), Some(Toggled::False));
+
+    // もう一度押すと戻る
+    fixture.click_curve_item();
+    assert!(fixture.app().vocal_editor().show_curve);
+    assert_eq!(curve_paths(&fixture).len(), 2, "カーブの線が戻る");
+    assert_eq!(fixture.curve_item_checked(), Some(Toggled::True));
+}
+
+#[test]
+fn e10_the_curve_visibility_is_not_saved_and_survives_new_and_open() {
+    let mut fixture = Fixture::vocal_fixture("vocal-e10b");
+    fixture.click_curve_item();
+    assert!(!fixture.app().vocal_editor().show_curve);
+    let song = fixture.save_as("e10");
+    // 保存した project.json に、この状態のキーがない
+    let json = std::fs::read_to_string(song.join("project.json")).unwrap();
+    for key in [
+        "show_curve",
+        "pitch_curve",
+        "px_per_semitone",
+        "scroll_px",
+        "ピッチカーブ",
+    ] {
+        assert!(!json.contains(key), "project.json に「{key}」がある");
+    }
+    fixture.file_item("新規プロジェクト");
+    assert_eq!(fixture.track_count(), 0);
+    assert!(!fixture.app().vocal_editor().show_curve, "新規のあと");
+    assert_eq!(fixture.curve_item_checked(), Some(Toggled::False));
+    fixture.open_dir(&song);
+    assert_eq!(fixture.track_count(), 1);
+    assert!(!fixture.app().vocal_editor().show_curve, "開いたあと");
+    assert_eq!(fixture.curve_item_checked(), Some(Toggled::False));
+    // 開いた解析結果のカーブは、非表示のままでは描かれず、表示に戻すと描かれる
+    assert!(curve_paths(&fixture).is_empty());
+    fixture.click_curve_item();
+    assert_eq!(curve_paths(&fixture).len(), 2);
+}
+
+// ---- E11: 縦の表示位置の置き直し ----
+
+/// 解析のフレームを持つ 1 つの音符のリスト。 中心音高が `centers` の音符を、時刻 1 秒から 0.5 秒ずつ並べる。
+fn notes_with_centers(centers: &[f64]) -> Vec<Note> {
+    centers
+        .iter()
+        .enumerate()
+        .map(|(index, center)| {
+            note(
+                index as u64 + 1,
+                48000 + 24000 * index as i64,
+                24000,
+                *center,
+                1.0,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn e11_a_new_target_centers_the_median_pitch_and_no_notes_centers_c4() {
+    let mut fixture = Fixture::vocal_fixture_without_analysis("vocal-e11a");
+    fixture.load_wav("b.wav", RATE, RATE as usize * 10);
+    fixture.load_wav("c.wav", RATE, RATE as usize * 10);
+    fixture.install_analysis_on(0, notes_with_centers(&[6000.0, 6100.0]), Some(frames()));
+    fixture.install_analysis_on(
+        1,
+        notes_with_centers(&[7000.0, 7200.0, 7400.0]),
+        Some(frames()),
+    );
+    let height = f64::from(fixture.vocal_area().height());
+    // 表示対象は先頭 (6000, 6100 の中央値 6050)。 0 個から 2 個になって置き直した
+    assert_close(
+        fixture.app().vocal_editor().axis.cents_to_y(Cents(6050.0)),
+        height / 2.0,
+        "先頭のトラックの中央値 6050",
+    );
+    // 縦にスクロールした後、表示対象を 2 番目のトラックに変える: 中央値 7200 が中央
+    fixture.scroll_vocal_to(5);
+    fixture.click_row(1);
+    assert_eq!(fixture.app().selected_track(), Some(fixture.track_id(1)));
+    assert_close(
+        fixture.app().vocal_editor().axis.cents_to_y(Cents(7200.0)),
+        height / 2.0,
+        "2 番目のトラックの中央値 7200",
+    );
+    // (10850 − 7200) ÷ 100 × 19 − 高さ ÷ 2 = 693.5 − 高さ ÷ 2
+    assert_close(fixture.scroll_px(), 693.5 - height / 2.0, "縦の表示位置");
+    // 音符のないトラックでは C4 (6000 セント) が中央
+    fixture.click_row(2);
+    assert_close(
+        fixture.app().vocal_editor().axis.cents_to_y(Cents(6000.0)),
+        height / 2.0,
+        "音符がないと C4",
+    );
+    assert_close(
+        fixture.scroll_px(),
+        921.5 - height / 2.0,
+        "縦の表示位置 (C4)",
+    );
+}
+
+#[test]
+fn e11_notes_going_from_zero_to_some_recenter_but_other_changes_keep_the_scroll() {
+    let mut fixture = Fixture::vocal_fixture_without_analysis("vocal-e11b");
+    let height = f64::from(fixture.vocal_area().height());
+    // 解析結果がない (音符 0 個): C4 が中央
+    assert_close(fixture.scroll_px(), 921.5 - height / 2.0, "音符がない");
+    // 解析結果だけで音符がない状態にしても、置き直さない (0 個のまま)
+    fixture.scroll_vocal_to(3);
+    fixture.install_analysis(Vec::new(), Some(frames()));
+    assert_eq!(fixture.scroll_px(), 120.0, "0 個のまま");
+    // 0 個から 1 個以上になると、中央値が中央に来る: 6400 → 845.5 − 高さ ÷ 2
+    fixture.install_analysis(notes_with_centers(&[6400.0]), Some(frames()));
+    assert_close(fixture.scroll_px(), 845.5 - height / 2.0, "0 個から 1 個");
+    // 縦にスクロールした後、音符が変わっても (1 個以上のまま) 動かない
+    fixture.scroll_vocal_to(7);
+    fixture.install_analysis(notes_with_centers(&[5000.0, 5200.0]), Some(frames()));
+    assert_eq!(fixture.scroll_px(), 280.0, "1 個以上のまま音符が変わった");
+    // 音符が 0 個に戻っても動かない。 また 1 個以上になると置き直す
+    fixture.install_analysis(Vec::new(), Some(frames()));
+    assert_eq!(fixture.scroll_px(), 280.0, "0 個に戻った");
+    fixture.install_analysis(notes_with_centers(&[6400.0]), Some(frames()));
+    assert_close(
+        fixture.scroll_px(),
+        845.5 - height / 2.0,
+        "もう一度 0 個から 1 個",
+    );
+}
+
+#[test]
+fn e11_opening_a_project_with_the_same_track_id_recenters_and_keeps_the_zoom() {
+    let mut fixture = Fixture::vocal_fixture_without_analysis("vocal-e11c");
+    // 開く側のプロジェクト: TrackId 1 の歌ってみたボーカルで、音符の中央値は 7200 セント
+    fixture.install_analysis(
+        notes_with_centers(&[7100.0, 7200.0, 7300.0]),
+        Some(frames()),
+    );
+    let other = fixture.save_as("other");
+    // 今のプロジェクト: 同じ TrackId 1 で、音符の中央値は 6050 セント。 保存して未保存の変更をなくす
+    fixture.install_analysis(vec![note_a(), note_b()], Some(frames()));
+    let current = fixture.save_as("current");
+    assert!(current.exists());
+    // 縦にスクロールし、拡大率を変え、カーブを隠す
+    fixture.scroll_vocal_to(30);
+    let pos = fixture.vocal_pos(500.0, 32.0);
+    fixture.hover(pos);
+    fixture.lines(-2.0, ALT);
+    assert_eq!(fixture.px_per_semitone(), 29.6875);
+    fixture.click_curve_item();
+    assert!(!fixture.app().vocal_editor().show_curve);
+    let height = f64::from(fixture.vocal_area().height());
+    let target = fixture.app().selected_track();
+    assert_eq!(target, None);
+    assert_eq!(fixture.track_id(0), TrackId(1));
+
+    fixture.open_dir(&other);
+    // 開いたプロジェクトの解析結果が読み込まれている (TrackId は同じ)
+    assert_eq!(fixture.track_id(0), TrackId(1));
+    let phrases = fixture
+        .track_at(0)
+        .analysis
+        .as_ref()
+        .map(|analysis| analysis.phrases.len());
+    assert_eq!(phrases, Some(3), "解析結果を開いた");
+    // 中央値 7200 セントが表示の高さの中央。 拡大率とカーブの表示は変わらない
+    assert_close(
+        fixture.app().vocal_editor().axis.cents_to_y(Cents(7200.0)),
+        height / 2.0,
+        "開いたプロジェクトの中央値",
+    );
+    assert_eq!(fixture.px_per_semitone(), 29.6875);
+    assert!(!fixture.app().vocal_editor().show_curve);
+}
+
+#[test]
+fn e11_a_new_project_keeps_the_zoom_and_the_curve_visibility() {
+    let mut fixture = Fixture::vocal_fixture("vocal-e11d");
+    let pos = fixture.vocal_pos(500.0, 32.0);
+    fixture.hover(pos);
+    fixture.lines(-2.0, ALT);
+    fixture.click_curve_item();
+    fixture.save_as("e11d");
+    fixture.file_item("新規プロジェクト");
+    assert_eq!(fixture.track_count(), 0);
+    assert_eq!(fixture.px_per_semitone(), 29.6875);
+    assert!(!fixture.app().vocal_editor().show_curve);
+    // 表示対象がなくなったので、C4 が中央に来る
+    let height = f64::from(fixture.vocal_area().height());
+    assert_close(
+        fixture.app().vocal_editor().axis.cents_to_y(Cents(6000.0)),
+        height / 2.0,
+        "新規のあと",
+    );
 }

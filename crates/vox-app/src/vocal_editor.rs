@@ -1,8 +1,6 @@
 //! ボーカル編集の表示対象と縦軸 (`vocal_editor_target`、`PitchAxis`、`VocalEditorState`) と、ピッチカーブの間引き。
 //!
-//! egui の型を持たない純粋なロジック。 描画 (f031 の Task 2) とマウスホイール・置き直し (Task 3) がこれを使う。
-// 描く側 (Task 2) と、ホイールと置き直しの側 (Task 3) が使うまで、本番のビルドでは使われない。
-#![cfg_attr(not(test), expect(dead_code))]
+//! egui の型を持たない純粋なロジック。 描画 (`vocal_editor_view`) とマウスホイール・置き直し (`app`) がこれを使う。
 
 use vox_core::{Cents, Document, TrackId, TrackRole};
 
@@ -67,17 +65,20 @@ impl PitchAxis {
         }
     }
 
-    /// 縦の拡大率 (1 半音あたりの px)。
+    /// 縦の拡大率 (1 半音あたりの px)。 テストが読む。
+    #[cfg(test)]
     pub fn px_per_semitone(&self) -> f64 {
         self.px_per_semitone
     }
 
-    /// 範囲の上端から表示の上端までの距離 (px)。
+    /// 範囲の上端から表示の上端までの距離 (px)。 テストが読む。
+    #[cfg(test)]
     pub fn scroll_px(&self) -> f64 {
         self.scroll_px
     }
 
-    /// 表示の高さ (px)。
+    /// 表示の高さ (px)。 テストが読む。
+    #[cfg(test)]
     pub fn view_height(&self) -> f64 {
         self.view_height
     }

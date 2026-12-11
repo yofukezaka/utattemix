@@ -14,7 +14,8 @@ use std::os::windows::fs::OpenOptionsExt;
 
 use eframe::egui::{Key, ViewportCommand};
 use vox_core::{
-    AutosaveFs, AutosaveSession, Clock, Command, JobKind, LockHandle, RealAutosaveFs, TrackId,
+    AutosaveFs, AutosaveSession, Cents, Clock, Command, JobKind, LockHandle, RealAutosaveFs,
+    TrackId,
 };
 
 use super::project::{
@@ -1682,6 +1683,32 @@ fn a8_recovering_opens_the_work_and_writes_a_forced_autosave_before_removing_the
     fixture.edit_menu("元に戻す");
     assert_eq!(fixture.track_at(0).volume_db, 0.0, "Undo を 2 回すると戻る");
     assert_eq!(fixture.track_at(1).volume_db, 0.0);
+}
+
+/// f031 (E10・E11): 復旧しても、ボーカル編集の縦の拡大率とカーブの表示は変わらず、縦の表示位置は置き直す。
+#[test]
+fn a8_recovering_keeps_the_pitch_zoom_and_the_curve_visibility_and_recenters_the_pitch_axis() {
+    let (mut fixture, _folder) = a8_start("a-a8-f031", Opts::new());
+    {
+        let state = fixture.harness.state_mut().vocal_editor_mut();
+        state.axis.zoom_by_notches_at(0.0, -2);
+        state.show_curve = false;
+    }
+    fixture.harness.run();
+    assert_eq!(fixture.app().vocal_editor().axis.px_per_semitone(), 29.6875);
+    fixture.recover();
+    fixture.wait_recovered();
+    assert_eq!(fixture.track_count(), 2);
+    let vocal_editor = fixture.app().vocal_editor();
+    assert_eq!(vocal_editor.axis.px_per_semitone(), 29.6875);
+    assert!(!vocal_editor.show_curve);
+    // 復旧したトラックには音符がないので、C4 (6000 セント) が表示の高さの中央に来る
+    let height = f64::from(must(fixture.app().layout().vocal_editor_area, "area").height());
+    assert_close(
+        vocal_editor.axis.cents_to_y(Cents(6000.0)),
+        height / 2.0,
+        "復旧のあとの C4",
+    );
 }
 
 #[test]
