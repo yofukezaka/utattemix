@@ -14,9 +14,17 @@ param(
 $ErrorActionPreference = 'Stop'
 
 if (-not $PSBoundParameters.ContainsKey('Dependencies')) {
-    $json = cargo metadata --format-version 1 --no-deps
-    if ($LASTEXITCODE -ne 0) {
-        throw "cargo metadata が失敗した (exit $LASTEXITCODE)"
+    # cargo は UTF-8 で出力するため、コンソールの文字コードが 932 などでも非 ASCII が化けないよう、実行の間だけ UTF-8 にする
+    $previousEncoding = [Console]::OutputEncoding
+    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    try {
+        $json = cargo metadata --format-version 1 --no-deps
+        $exitCode = $LASTEXITCODE
+    } finally {
+        [Console]::OutputEncoding = $previousEncoding
+    }
+    if ($exitCode -ne 0) {
+        throw "cargo metadata が失敗した (exit $exitCode)"
     }
     $meta = ($json -join "`n") | ConvertFrom-Json
     $workspaceNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
