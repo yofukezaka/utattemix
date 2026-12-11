@@ -1,4 +1,5 @@
-//! メニューバー。 「ファイル」「編集」「表示」「設定」のメニューを組み立て、選ばれた項目を実行する。
+//! メニューバー。 8 つのメニューを左から並べ、各メニューの項目を組み立て、選ばれた項目を実行する。
+//! メニューごとに組み立ての関数 (`file_menu` など) を持つ。
 //! `VoxApp` の子モジュールのため、`VoxApp` の非公開のフィールドを読み書きできる。
 
 use eframe::egui;
@@ -6,36 +7,74 @@ use vox_core::{Command, TrackRole};
 
 use super::VoxApp;
 use super::project_flow::Env;
+use crate::lower_pane::LowerTab;
+use crate::menu_items;
 use crate::panels;
-use crate::project_menu::{self, FileAction, MenuState};
+use crate::project_menu::{FileAction, MenuState};
 use crate::shortcut_table::{ShortcutAction, ShortcutTable};
-use crate::track_list::ROLE_LABELS;
+use crate::side_pane::SidePaneMode;
+use crate::timeline::ZoomAction;
+use crate::toolbar::ToolbarCommand;
+use crate::track_list::role_label;
 
 /// 「編集」メニューの項目。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum EditAction {
     Undo,
     Redo,
-    DeleteTrack,
 }
 
+/// 「トラック」メニューの項目。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TrackAction {
+    /// その役割のトラックを読み込む。 ファイル選択ダイアログは、このフレームの最後に開く。
+    Load(TrackRole),
+    /// 選んでいるトラックを削除する。
+    Delete,
+}
+
+/// 「トラック」メニューの、読み込みの項目 (上から) と、区切り線の位置。 `true` の項目の前に区切り線を置く。
+const LOAD_ITEMS: [(TrackRole, bool); 4] = [
+    (TrackRole::CoverVocal, false),
+    (TrackRole::Karaoke, false),
+    (TrackRole::OriginalMix, true),
+    (TrackRole::OriginalVocal, false),
+];
+
 /// メニューバーで選ばれた項目。 実行は `run_menu_outcome` と、ダイアログを出す側 (`show_dialogs`) が行う。
+#[derive(Default)]
 pub(super) struct MenuOutcome {
-    /// 「音声を読み込む」で選ばれた役割。 ファイル選択ダイアログは、このフレームの最後に開く。
-    pub(super) pending_role: Option<TrackRole>,
     open_audio_settings: bool,
     edit_action: Option<EditAction>,
+    track_action: Option<TrackAction>,
     file_action: Option<FileAction>,
+    /// 「再生」で選ばれた操作。 ツールバーの同じ操作のボタンと同じ `ToolbarCommand` で表す。
+    playback: Option<ToolbarCommand>,
+    /// 「表示」の「拡大」「縮小」「全体を表示」で選ばれた操作。
+    zoom: Option<ZoomAction>,
+    /// 「表示」で選ばれた下段のタブ。
+    lower_tab: Option<LowerTab>,
+    /// 「表示」で選ばれた右ペインの表示。
+    side_pane_mode: Option<SidePaneMode>,
+}
+
+impl MenuOutcome {
+    /// 「トラック」の読み込みで選ばれた役割。
+    pub(super) fn pending_role(&self) -> Option<TrackRole> {
+        match self.track_action {
+            Some(TrackAction::Load(role)) => Some(role),
+            _ => None,
+        }
+    }
 }
 
 impl VoxApp {
-    /// メニューバーを描き、選ばれた項目を返す。 Ctrl+S が押されていれば、「プロジェクトを保存」が選ばれたものとして扱う。
+    /// メニューバーを描き、選ばれた項目を返す。 Ctrl+S が押されていれば、「保存」が選ばれたものとして扱う。
     pub(super) fn menu_bar(&mut self, ui: &mut egui::Ui) -> MenuOutcome {
-        let mut pending_role = None;
-        let mut open_audio_settings = false;
-        let mut edit_action = None;
-        let mut file_action =
-            std::mem::take(&mut self.flow.save_shortcut).then_some(FileAction::Save);
+        let mut outcome = MenuOutcome {
+            file_action: std::mem::take(&mut self.flow.save_shortcut).then_some(FileAction::Save),
+            ..MenuOutcome::default()
+        };
         let menu_state = MenuState {
             saving: self.session.is_saving(),
             opening: self.session.is_opening(),
@@ -43,49 +82,34 @@ impl VoxApp {
         egui::Panel::top("menu_bar").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("ファイル", |ui| {
-                    if let Some(action) = project_menu::items(ui, menu_state) {
-                        file_action = Some(action);
+                    if let Some(action) = self.file_menu(ui, menu_state) {
+                        outcome.file_action = Some(action);
                     }
-                    ui.menu_button("音声を読み込む", |ui| {
-                        for (label, role) in ROLE_LABELS {
-                            if ui.button(label).clicked() {
-                                pending_role = Some(role);
-                                ui.close();
-                            }
-                        }
-                    });
                 });
                 ui.menu_button("編集", |ui| {
-                    edit_action = self.edit_menu_items(ui);
+                    outcome.edit_action = self.edit_menu(ui);
+                });
+                ui.menu_button("トラック", |ui| {
+                    outcome.track_action = self.track_menu(ui);
+                });
+                ui.menu_button("補正", Self::correction_menu);
+                ui.menu_button("再生", |ui| {
+                    outcome.playback = self.playback_menu(ui);
                 });
                 ui.menu_button("表示", |ui| {
-                    panels::view_menu_items(
-                        ui,
-                        &mut [
-                            &mut self.track_list_toggle,
-                            &mut self.side_pane_toggle,
-                            &mut self.status_toggle,
-                        ],
-                    );
+                    self.view_menu(ui, &mut outcome);
                 });
                 ui.menu_button("設定", |ui| {
-                    if ui.button("オーディオ設定").clicked() {
-                        open_audio_settings = true;
-                        ui.close();
-                    }
+                    outcome.open_audio_settings = Self::settings_menu(ui);
                 });
+                ui.menu_button("ヘルプ", Self::help_menu);
             });
         });
-        MenuOutcome {
-            pending_role,
-            open_audio_settings,
-            edit_action,
-            file_action,
-        }
+        outcome
     }
 
-    /// 選ばれた項目のうち、メニューバーの直後に実行するもの (オーディオ設定を開く、編集、ファイル) を、この順で
-    /// 実行する。 閉じる途中 (`closing`) のフレームでは、ファイルの操作を実行しない。
+    /// 選ばれた項目のうち、メニューバーの直後に実行するもの (オーディオ設定を開く、編集、トラックの削除、ファイル、
+    /// 再生、表示) を、この順で実行する。 閉じる途中 (`closing`) のフレームでは、ファイルの操作を実行しない。
     pub(super) fn run_menu_outcome(&mut self, outcome: &MenuOutcome, closing: bool, env: Env<'_>) {
         if outcome.open_audio_settings {
             self.audio_settings.open(&mut self.session);
@@ -93,53 +117,216 @@ impl VoxApp {
         if let Some(action) = outcome.edit_action {
             self.run_edit_action(action);
         }
+        if outcome.track_action == Some(TrackAction::Delete) {
+            self.delete_selected_track();
+        }
         if let Some(action) = outcome.file_action.filter(|_| !closing) {
             self.run_file_action(action, env);
         }
+        if let Some(command) = outcome.playback {
+            self.run_toolbar_command(command);
+        }
+        self.run_view_outcome(outcome);
     }
 
-    /// 「編集」メニューの項目を並べ、選ばれた項目を返す。 履歴がないときは「元に戻す」「やり直す」を、
-    /// トラックを選んでいないときは「トラックを削除」を無効にする。
-    fn edit_menu_items(&self, ui: &mut egui::Ui) -> Option<EditAction> {
+    /// 「表示」で選ばれた項目 (拡大・縮小、下段のタブ、右ペインの表示) を実行する。
+    fn run_view_outcome(&mut self, outcome: &MenuOutcome) {
+        if let Some(action) = outcome.zoom {
+            let project_len = self.project_len_sec();
+            self.timeline.apply_zoom(action, project_len);
+        }
+        if let Some(tab) = outcome.lower_tab {
+            self.lower_tab = tab;
+        }
+        if let Some(mode) = outcome.side_pane_mode {
+            // 「詳細」から「ガイド」に切り替えたときの、入力中の欄の確定は、右ペインを描く側 (`show_side_pane`) が
+            // 「ガイド」を描くときに行う。 右ペインの切り替えの見出しと同じ経路である
+            self.side_pane_mode = mode;
+            // 右ペインを隠していれば、選んだ表示で出す
+            self.side_pane_toggle.visible = true;
+        }
+    }
+
+    /// 「ファイル」メニューの項目を並べ、選ばれた項目を返す。 保存の最中は 4 つとも、開くジョブの最中は
+    /// 「新規プロジェクト」と「開く…」を無効にする。 「保存」にだけショートカットの表記を出す。
+    fn file_menu(&self, ui: &mut egui::Ui, state: MenuState) -> Option<FileAction> {
+        let replaceable = !state.saving && !state.opening;
         let mut action = None;
-        let items = [
-            (
-                "元に戻す",
-                ShortcutTable::menu_text(ShortcutAction::Undo),
-                self.session.can_undo(),
-                EditAction::Undo,
-            ),
-            (
-                "やり直す",
-                ShortcutTable::menu_text(ShortcutAction::Redo),
-                self.session.can_redo(),
-                EditAction::Redo,
-            ),
-        ];
-        for (label, shortcut, enabled, item_action) in items {
-            let response =
-                ui.add_enabled(enabled, egui::Button::new(label).shortcut_text(shortcut));
-            // ショートカットの文字を含めず、項目の名前だけを読み上げの名前にする
-            response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::accesskit::Role::Button, enabled, label)
-            });
-            if response.clicked() {
-                action = Some(item_action);
-                ui.close();
+        if menu_items::item(ui, "新規プロジェクト", replaceable, None) {
+            action = Some(FileAction::New);
+        }
+        if menu_items::item(ui, "開く…", replaceable, None) {
+            action = Some(FileAction::Open);
+        }
+        menu_items::disabled_submenu(ui, "最近使ったプロジェクト", &[]);
+        ui.separator();
+        let save_shortcut = Some(ShortcutTable::menu_text(ShortcutAction::SaveProject));
+        if menu_items::item(ui, "保存", !state.saving, save_shortcut) {
+            action = Some(FileAction::Save);
+        }
+        if menu_items::item(ui, "名前を付けて保存…", !state.saving, None) {
+            action = Some(FileAction::SaveAs);
+        }
+        ui.separator();
+        menu_items::disabled_item(ui, "MIX 音源を書き出す…");
+        ui.separator();
+        if menu_items::item(ui, "終了", true, None) {
+            action = Some(FileAction::Quit);
+        }
+        action
+    }
+
+    /// 「編集」メニューの項目を並べ、選ばれた項目を返す。 履歴がないときは「元に戻す」「やり直す」を無効にする。
+    /// 音符の項目は常に無効で、押しても何も起きない。
+    fn edit_menu(&self, ui: &mut egui::Ui) -> Option<EditAction> {
+        let mut action = None;
+        let undo_shortcut = Some(ShortcutTable::menu_text(ShortcutAction::Undo));
+        if menu_items::item(ui, "元に戻す", self.session.can_undo(), undo_shortcut) {
+            action = Some(EditAction::Undo);
+        }
+        let redo_shortcut = Some(ShortcutTable::menu_text(ShortcutAction::Redo));
+        if menu_items::item(ui, "やり直す", self.session.can_redo(), redo_shortcut) {
+            action = Some(EditAction::Redo);
+        }
+        ui.separator();
+        for label in [
+            "すべての音符を選択",
+            "音符を分割",
+            "音符を結合",
+            "音符を無音化",
+        ] {
+            menu_items::disabled_item(ui, label);
+        }
+        ui.separator();
+        menu_items::disabled_item(ui, "音符を解析値に戻す");
+        action
+    }
+
+    /// 「トラック」メニューの項目を並べ、選ばれた項目を返す。 トラックを選んでいないときは「トラックを削除」を無効にする。
+    fn track_menu(&self, ui: &mut egui::Ui) -> Option<TrackAction> {
+        let mut action = None;
+        for (role, separated) in LOAD_ITEMS {
+            if separated {
+                ui.separator();
+            }
+            let label = format!("{}を読み込む…", role_label(role));
+            if menu_items::item(ui, &label, true, None) {
+                action = Some(TrackAction::Load(role));
             }
         }
         ui.separator();
-        if ui
-            .add_enabled(
-                self.selected_track.is_some(),
-                egui::Button::new("トラックを削除"),
-            )
-            .clicked()
-        {
-            action = Some(EditAction::DeleteTrack);
-            ui.close();
+        if menu_items::item(ui, "トラックを削除", self.selected_track.is_some(), None) {
+            action = Some(TrackAction::Delete);
         }
         action
+    }
+
+    /// 「補正」メニューの項目を並べる。 Phase 2 以降の機能のため、6 つとも常に無効で、押しても何も起きない。
+    /// 「補正を取り消す」「解析し直す」は、サブメニューを持つが、無効のため開かない。
+    fn correction_menu(ui: &mut egui::Ui) {
+        for label in ["ボーカルを自動補正", "もっと補正（オリジナル基準）"] {
+            menu_items::disabled_item(ui, label);
+        }
+        ui.separator();
+        for label in ["声の大きさをそろえる", "バランスと音圧を整える"] {
+            menu_items::disabled_item(ui, label);
+        }
+        ui.separator();
+        menu_items::disabled_submenu(
+            ui,
+            "補正を取り消す",
+            &["自動補正", "もっと補正", "声の大きさ", "バランスと音圧"],
+        );
+        ui.separator();
+        menu_items::disabled_submenu(
+            ui,
+            "解析し直す",
+            &["音符", "テンポとキー", "歌い出しの位置", "お手本の歌声"],
+        );
+    }
+
+    /// 「再生」メニューの項目を並べ、選ばれた操作を返す。 4 つの有効な項目は、ツールバーの同じ操作のボタンと
+    /// 同じ操作 (`run_toolbar_command`) で、「再生 / 一時停止」の名前は再生中かどうかによらない。
+    /// 「ループ再生」は、オンの間チェックを付ける。 「再生 / 一時停止」にだけショートカットの表記を出す。
+    fn playback_menu(&self, ui: &mut egui::Ui) -> Option<ToolbarCommand> {
+        let mut command = None;
+        let play_shortcut = Some(ShortcutTable::menu_text(ShortcutAction::PlayPause));
+        if menu_items::item(ui, "再生 / 一時停止", true, play_shortcut) {
+            command = Some(ToolbarCommand::PlayPause);
+        }
+        if menu_items::item(ui, "停止", true, None) {
+            command = Some(ToolbarCommand::Stop);
+        }
+        if menu_items::item(ui, "先頭へ", true, None) {
+            command = Some(ToolbarCommand::ToStart);
+        }
+        ui.separator();
+        let looping = self.session.is_looping();
+        if menu_items::check_item(ui, "ループ再生", true, looping) {
+            command = Some(ToolbarCommand::SetLoop(!looping));
+        }
+        menu_items::disabled_item(ui, "選択範囲をループ範囲にする");
+        ui.separator();
+        menu_items::disabled_submenu(ui, "比較して聴く", &["比較なし", "補正前", "オリジナル"]);
+        menu_items::disabled_item(ui, "左右で比較");
+        command
+    }
+
+    /// 「表示」メニューの項目を並べ、選ばれた項目を `outcome` に入れる。 下段のタブと右ペインの表示は、
+    /// メニューを開いた時点の状態にチェックを付ける。 「パネル」のサブメニューの項目は、パネルを直接隠す・出す。
+    fn view_menu(&mut self, ui: &mut egui::Ui, outcome: &mut MenuOutcome) {
+        for tab in [LowerTab::VocalEditor, LowerTab::MixerTab] {
+            if menu_items::check_item(ui, tab.label(), true, self.lower_tab == tab) {
+                outcome.lower_tab = Some(tab);
+            }
+        }
+        ui.separator();
+        for mode in [SidePaneMode::Guide, SidePaneMode::Detail] {
+            if menu_items::check_item(ui, mode.label(), true, self.side_pane_mode == mode) {
+                outcome.side_pane_mode = Some(mode);
+            }
+        }
+        ui.separator();
+        for label in ["お手本のピッチ", "ピッチカーブ"] {
+            menu_items::check_item(ui, label, false, false);
+        }
+        ui.separator();
+        for (label, action) in [
+            ("拡大", ZoomAction::ZoomIn),
+            ("縮小", ZoomAction::ZoomOut),
+            ("全体を表示", ZoomAction::FitAll),
+        ] {
+            if menu_items::item(ui, label, true, None) {
+                outcome.zoom = Some(action);
+            }
+        }
+        ui.separator();
+        ui.menu_button("パネル", |ui| {
+            panels::view_menu_items(
+                ui,
+                &mut [
+                    &mut self.track_list_toggle,
+                    &mut self.side_pane_toggle,
+                    &mut self.status_toggle,
+                ],
+            );
+        });
+    }
+
+    /// 「設定」メニューの項目を並べ、「オーディオ設定…」が選ばれたかを返す。
+    fn settings_menu(ui: &mut egui::Ui) -> bool {
+        menu_items::item(ui, "オーディオ設定…", true, None)
+    }
+
+    /// 「ヘルプ」メニューの項目を並べる。 機能の設計がまだないため、4 つとも常に無効で、押しても何も起きない。
+    fn help_menu(ui: &mut egui::Ui) {
+        for label in ["使い方", "ショートカット一覧"] {
+            menu_items::disabled_item(ui, label);
+        }
+        ui.separator();
+        for label in ["ライセンス表記", "バージョン情報"] {
+            menu_items::disabled_item(ui, label);
+        }
     }
 
     /// 再生中なら一時停止し、そうでなければ再生する。
@@ -162,11 +349,15 @@ impl VoxApp {
             EditAction::Redo => {
                 self.session.redo();
             }
-            EditAction::DeleteTrack => {
-                if let Some(track) = self.selected_track.take() {
-                    self.session.apply(Command::RemoveTrack { track });
-                }
-            }
+        }
+        self.clear_stale_selection();
+    }
+
+    /// 選んでいるトラックを削除する。 入力中の欄があれば、先に確定する。
+    fn delete_selected_track(&mut self) {
+        self.commit_pending_input();
+        if let Some(track) = self.selected_track.take() {
+            self.session.apply(Command::RemoveTrack { track });
         }
         self.clear_stale_selection();
     }

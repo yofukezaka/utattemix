@@ -34,6 +34,7 @@ mod guide;
 mod inspector;
 mod lane;
 mod logging;
+mod menu;
 mod panes;
 mod project;
 mod scrollbar;
@@ -455,6 +456,13 @@ impl Fixture {
         self.harness.query_by_label(label).is_some()
     }
 
+    /// メニューバーのボタンを除いて、名前が `label` のノードがあるか (「再生」はメニューとツールバーの両方にある)。
+    fn has_label_outside_menu_bar(&self, label: &str) -> bool {
+        self.harness
+            .query_all_by_label(label)
+            .any(|node| !self.is_menu_bar_button(&node))
+    }
+
     fn label_count(&self, label: &str) -> usize {
         self.harness.query_all_by_label(label).count()
     }
@@ -480,11 +488,34 @@ impl Fixture {
         self.calibrate(width, 400.0);
     }
 
+    /// ノードが、メニューバーのボタンか (メニューバーはツールバーより上にある)。 メニューバーには「再生」のように、
+    /// ツールバーのボタンと同じ名前のボタンがあるため、ボタンの検索 (`query_part`) はメニューバーのボタンを除く。
+    /// メニューは `click_label` や `click_menu` で開く。
+    fn is_menu_bar_button(&self, node: &egui_kittest::Node<'_>) -> bool {
+        let toolbar_top = self.app().layout().toolbar.map(|rect| rect.top());
+        node.accesskit_node().bounding_box().is_some()
+            && toolbar_top.is_some_and(|top| node.rect().bottom() <= top)
+            && in_menu_popup(node)
+    }
+
+    /// 役割が `role` で名前が `label` の部品 (メニューバーのボタンを除く)。 複数あれば失敗する。
+    fn query_part<'a>(
+        &'a self,
+        role: egui::accesskit::Role,
+        label: &'a str,
+    ) -> Option<egui_kittest::Node<'a>> {
+        let mut nodes = self
+            .harness
+            .query_all_by_role_and_label(role, label)
+            .filter(|node| !self.is_menu_bar_button(node));
+        let first = nodes.next();
+        assert!(nodes.next().is_none(), "{role:?}「{label}」が 2 つ以上ある");
+        first
+    }
+
     /// ボタンの役割のノードだけを押す (トラックの行にも同じ文言のラベルがあるため)。
     fn click_button(&mut self, label: &str) {
-        let button = self
-            .harness
-            .query_by_role_and_label(egui::accesskit::Role::Button, label);
+        let button = self.query_part(egui::accesskit::Role::Button, label);
         assert!(button.is_some(), "「{label}」のボタンが表示されている");
         if let Some(button) = button {
             button.click();
@@ -498,11 +529,10 @@ impl Fixture {
         self.harness.run();
     }
 
-    /// メニュー「ファイル」>「音声を読み込む」>`item` を選ぶ。
+    /// メニュー「トラック」>「`item`を読み込む…」を選ぶ (`item` は役割の名前)。
     fn menu_load(&mut self, item: &str) {
-        self.click_label("ファイル");
-        self.click_label("音声を読み込む");
-        self.click_button(item);
+        self.click_label("トラック");
+        self.click_button(&format!("{item}を読み込む…"));
     }
 
     /// ジョブが終わる (すべて `poll` で反映される) まで描画する。
@@ -704,10 +734,11 @@ impl Fixture {
     }
 
     /// 禁止語 (Phase 2 以降の機能の文言) を探すために集める、ノードの文言。 `texts_outside_toolbar` の範囲から、
-    /// さらにガイド (`Layout::guide`) と下段 (`Layout::lower`) の内側を除く。 ガイドは `書き出し` や
-    /// `エフェクトをかける` などの手順を無効の表示で出し、下段の見出しは Phase 2 以降の機能の名前を持つため。
-    /// ガイドの手順が無効であることは `app_tests/guide.rs` の P8 で確かめる。 「詳細」のインスペクターは集める。
-    /// メニューのポップアップと浮動ウィンドウは、ガイドや下段に重なっても集める。
+    /// さらにメニューのポップアップ、ガイド (`Layout::guide`)、下段 (`Layout::lower`) の内側を除く。
+    /// メニューのポップアップは、Phase 2 以降の機能の項目を無効の表示で並べる (メニューは `app_tests/menu.rs` の M2・M7 で
+    /// 確かめる)。 ガイドは `書き出し` や `エフェクトをかける` などの手順を無効の表示で出し、下段の見出しは
+    /// Phase 2 以降の機能の名前を持つ。 ガイドの手順が無効であることは `app_tests/guide.rs` の P8 で確かめる。
+    /// メニューバーのボタン、「詳細」のインスペクター、浮動ウィンドウは、ガイドや下段に重なっても集める。
     fn texts_to_scan_for_forbidden_words(&self) -> Vec<String> {
         let toolbar = self.app().layout().toolbar.map(|rect| rect.expand(1.0));
         let panes = [self.app().layout().guide, self.app().layout().lower];
@@ -716,17 +747,18 @@ impl Fixture {
             .children_recursive()
             .filter(|node| {
                 let has_rect = node.accesskit_node().bounding_box().is_some();
-                let popup = in_menu_popup(node) || in_window(node);
+                let menu_popup = in_menu_popup(node) && !self.is_menu_bar_button(node);
+                let floating = in_window(node);
                 let in_toolbar = has_rect
                     && toolbar.is_some_and(|toolbar| toolbar.contains_rect(node.rect()))
-                    && !popup;
+                    && !floating;
                 let in_pane = has_rect
-                    && !popup
+                    && !floating
                     && panes
                         .iter()
                         .flatten()
                         .any(|pane| pane.contains(node.rect().center()));
-                !in_toolbar && !in_pane
+                !menu_popup && !in_toolbar && !in_pane
             })
             .filter_map(|node| node_text(&node))
             .collect()
@@ -868,13 +900,11 @@ fn u3_the_track_list_can_be_hidden_and_shown() {
     assert!(fixture.has_label("sine"));
     assert_close(fixture.app().track_list_width(), 200.0, "既定の幅");
 
-    fixture.click_label("表示");
-    fixture.click_label("トラック一覧");
+    fixture.toggle_panel("トラック一覧");
     assert!(!fixture.has_label("sine"));
     assert_eq!(fixture.app().track_list_width(), 0.0);
 
-    fixture.click_label("表示");
-    fixture.click_label("トラック一覧");
+    fixture.toggle_panel("トラック一覧");
     assert!(fixture.has_label("sine"));
     assert_close(fixture.app().track_list_width(), 200.0, "再び表示した幅");
 }
@@ -885,8 +915,7 @@ fn u4_the_status_panel_can_be_hidden() {
     let mut fixture = Fixture::new("u4");
     assert!(fixture.app().layout().status.is_some());
 
-    fixture.click_label("表示");
-    fixture.click_label("ステータス表示");
+    fixture.toggle_panel("ステータス表示");
     assert!(fixture.app().layout().status.is_none());
 }
 
@@ -949,19 +978,24 @@ fn u10_no_label_of_out_of_scope_features() {
             .collect()
     };
     let mut labels = Vec::new();
-    // 禁止語を探す範囲からは、ツールバー (比較の部品の `左右で比較` など) を除く。 ツールバーは B12 で確かめる。
+    // 禁止語を探す範囲からは、メニューのポップアップ (無効の項目を並べる。 M2・M7 で確かめる) と、
+    // ツールバー (比較の部品の `左右で比較` など。 B12 で確かめる) を除く。
     // ガイドと下段も除く (右ペインや下段に重なる浮動ウィンドウは走査する)。
     // ガイドの手順は `書き出し` などを含む無効の表示で、P8 で確かめる
     let mut labels_outside_toolbar = Vec::new();
     // 「ファイル」のメニューを最後まで開いた状態
     let mut file_menu = Fixture::new("u10a");
     file_menu.click_label("ファイル");
-    file_menu.click_label("音声を読み込む");
     labels.extend(collect(&file_menu));
     labels_outside_toolbar.extend(file_menu.texts_to_scan_for_forbidden_words());
-    // 「表示」のメニューを開いた状態
+    // 読み込みの項目は「トラック」メニューに移った
+    file_menu.click_label("ファイル");
+    file_menu.click_label("トラック");
+    labels.extend(collect(&file_menu));
+    labels_outside_toolbar.extend(file_menu.texts_to_scan_for_forbidden_words());
+    // 「表示」>「パネル」のメニューを開いた状態
     let mut view_menu = Fixture::new("u10b");
-    view_menu.click_label("表示");
+    view_menu.open_menu(&["表示", "パネル"]);
     labels.extend(collect(&view_menu));
     labels_outside_toolbar.extend(view_menu.texts_to_scan_for_forbidden_words());
     // f004 で加えた「設定」のメニューと、「オーディオ設定」ウィンドウを開いた状態 (再生コントローラーは常に表示されている)
@@ -969,12 +1003,12 @@ fn u10_no_label_of_out_of_scope_features() {
     settings_menu.click_label("設定");
     labels.extend(collect(&settings_menu));
     labels_outside_toolbar.extend(settings_menu.texts_to_scan_for_forbidden_words());
-    settings_menu.click_button("オーディオ設定");
+    settings_menu.click_button("オーディオ設定…");
     labels.extend(collect(&settings_menu));
     labels_outside_toolbar.extend(settings_menu.texts_to_scan_for_forbidden_words());
     for expected in [
         "拡大",
-        "カラオケ音源",
+        "カラオケ音源を読み込む…",
         "トラック一覧",
         "再生",
         "設定",
@@ -1119,12 +1153,14 @@ fn u14_repaint_is_requested_in_the_frame_that_starts_the_job() {
     let mut fixture = Fixture::stopping("u14b");
     let path = fixture.tmp.write("sine.wav", &l1_wav());
     fixture.dialog.push(Some(path));
-    fixture.click_label("ファイル");
-    fixture.click_label("音声を読み込む");
+    fixture.click_label("トラック");
     // 項目を押す操作の最後のフレーム (離したフレーム) で読み込みを始める。 そのフレームの値を読む
     fixture
         .harness
-        .get_by_role_and_label(egui::accesskit::Role::Button, "歌ってみたボーカル")
+        .get_by_role_and_label(
+            egui::accesskit::Role::Button,
+            "歌ってみたボーカルを読み込む…",
+        )
         .click();
     fixture.harness.step();
     assert!(fixture.session().has_running_jobs());
@@ -1512,14 +1548,14 @@ fn u16b_a_load_chosen_in_the_frame_of_the_close_request_does_not_start() {
     let mut fixture = Fixture::new("u16b");
     let path = fixture.tmp.write("sine.wav", &l1_wav());
     fixture.dialog.push(Some(path));
-    fixture.click_label("ファイル");
-    fixture.click_label("音声を読み込む");
-    let button = fixture
-        .harness
-        .query_by_role_and_label(egui::accesskit::Role::Button, "歌ってみたボーカル");
+    fixture.click_label("トラック");
+    let button = fixture.harness.query_by_role_and_label(
+        egui::accesskit::Role::Button,
+        "歌ってみたボーカルを読み込む…",
+    );
     assert!(
         button.is_some(),
-        "「歌ってみたボーカル」のボタンが表示されている"
+        "「歌ってみたボーカルを読み込む…」のボタンが表示されている"
     );
     let pos = button.map_or(Pos2::ZERO, |button| button.rect().center());
     fixture.frame_with(vec![pointer_moved(pos)]);

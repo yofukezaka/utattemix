@@ -315,7 +315,7 @@ impl VoxApp {
         self.timeline.playhead = self.session.playhead_seconds();
         self.show_central(ui, project_len);
 
-        self.show_dialogs(env, menu.pending_role, closing);
+        self.show_dialogs(env, menu.pending_role(), closing);
 
         // 描画の中で始めたジョブ (読み込みなど) も数えて、次の描画の間隔を決め直す
         self.schedule_repaint(&ctx);

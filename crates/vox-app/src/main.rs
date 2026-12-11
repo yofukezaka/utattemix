@@ -13,6 +13,7 @@ mod interaction;
 mod lane_axis;
 mod local_offset;
 mod lower_pane;
+mod menu_items;
 mod messages;
 mod named_button;
 mod number_input;

@@ -61,7 +61,7 @@ impl Fixture {
 
     /// ボタン `label` を、ポインターを動かさずに押す (読み上げ・キーボードによる押下と同じ、ポインターを使わない経路)。
     fn press_button_without_pointer(&mut self, label: &str) {
-        let button = self.harness.query_by_role_and_label(Role::Button, label);
+        let button = self.query_part(Role::Button, label);
         assert!(button.is_some(), "「{label}」のボタンが表示されている");
         if let Some(button) = button {
             button.click_accesskit();
@@ -69,10 +69,9 @@ impl Fixture {
         self.harness.run();
     }
 
-    /// 「表示」メニューのチェック付きの項目 `item` を切り替える。
+    /// 「表示」>「パネル」のチェック付きの項目 `item` を切り替える。
     fn toggle_view_item(&mut self, item: &str) {
-        self.click_menu("表示");
-        self.click_label(item);
+        self.toggle_panel(item);
     }
 
     /// 下段の見出し `label` のボタンの、読み上げの選択の状態。
@@ -818,7 +817,7 @@ fn p9_view_menu_toggles_the_side_pane_and_width_is_saved() {
     let mut fixture = Fixture::new("p9");
     fixture.load_wav("a.wav", 44100, 100);
     // メニューの項目は「右ペイン」。 既定はチェックあり
-    fixture.click_menu("表示");
+    fixture.open_menu(&["表示", "パネル"]);
     let item = fixture
         .harness
         .query_by_role_and_label(Role::CheckBox, "右ペイン");
@@ -932,7 +931,7 @@ fn the_forbidden_word_scan_includes_a_window_over_the_lower_pane() {
     let handle = fixture.lower_handle_center();
     fixture.drag(handle, handle - vec2(0.0, 200.0));
     fixture.click_menu("設定");
-    fixture.click_button("オーディオ設定");
+    fixture.click_button("オーディオ設定…");
     let window = fixture
         .harness
         .query_by_role_and_label(Role::Window, "オーディオ設定")

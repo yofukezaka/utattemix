@@ -13,6 +13,7 @@ use vox_core::{Command, FakeOutput, FrameOffset, Seconds, Track, TrackId};
 
 use super::audio::{device, read_left};
 use super::*;
+use crate::shortcut_table::{ShortcutAction, ShortcutTable};
 use vox_testkit::wav_f32;
 
 const NO_TRACK: &str = "トラックを選んでください";
@@ -139,13 +140,13 @@ impl Fixture {
         assert_eq!(self.app().selected_track(), Some(self.track_id(0)));
     }
 
-    /// メニューバーのボタン (インスペクターの中にある同じ文言のチェックを除く)。
+    /// メニューバーのボタンを押す。 ツールバーやインスペクターに同じ名前の部品 (`再生`、`表示`) があっても、
+    /// メニューバーのボタンだけを選ぶ。
     pub(super) fn click_menu(&mut self, label: &str) {
-        let panel = self.app().layout().inspector;
         let nodes: Vec<_> = self
             .harness
             .query_all_by_label(label)
-            .filter(|node| panel.is_none_or(|panel| !panel.contains(node.rect().center())))
+            .filter(|node| self.is_menu_bar_button(node))
             .collect();
         assert_eq!(nodes.len(), 1, "メニュー「{label}」が 1 つある");
         nodes[0].click();
@@ -155,6 +156,17 @@ impl Fixture {
     /// 「編集」メニューの項目を選ぶ。
     pub(super) fn edit_menu(&mut self, item: &str) {
         self.click_menu("編集");
+        let menu_item = self.menu_item(item);
+        assert!(menu_item.is_some(), "「{item}」の項目が表示されている");
+        if let Some(menu_item) = menu_item {
+            menu_item.click();
+        }
+        self.harness.run();
+    }
+
+    /// 「トラック」メニューの項目を選ぶ。
+    pub(super) fn track_menu(&mut self, item: &str) {
+        self.click_menu("トラック");
         let menu_item = self.menu_item(item);
         assert!(menu_item.is_some(), "「{item}」の項目が表示されている");
         if let Some(menu_item) = menu_item {
@@ -183,6 +195,14 @@ impl Fixture {
         self.click_menu("編集");
         let disabled = self.item_disabled(item);
         self.click_menu("編集");
+        disabled
+    }
+
+    /// 「トラック」メニューを開いて、項目が無効かを読み、閉じる。
+    fn track_item_disabled(&mut self, item: &str) -> bool {
+        self.click_menu("トラック");
+        let disabled = self.item_disabled(item);
+        self.click_menu("トラック");
         disabled
     }
 
@@ -400,9 +420,14 @@ fn g8_the_edit_menu_shows_the_shortcut_texts() {
     fixture.load_and_select("sine.wav", 44100, 100);
     fixture.click_label_in_inspector("ミュート");
     fixture.click_menu("編集");
+    // 表記は `ShortcutTable` から作り、文字列は `Ctrl+Z`・`Ctrl+Y` (表記を出す項目は M8 で確かめる)
+    let undo = ShortcutTable::menu_text(ShortcutAction::Undo);
+    let redo = ShortcutTable::menu_text(ShortcutAction::Redo);
+    assert_eq!(undo, "Ctrl+Z");
+    assert_eq!(redo, "Ctrl+Y");
     let texts = fixture.painted_texts();
-    assert_eq!(texts.iter().filter(|text| *text == "Ctrl+Z").count(), 1);
-    assert_eq!(texts.iter().filter(|text| *text == "Ctrl+Y").count(), 1);
+    assert_eq!(texts.iter().filter(|text| **text == undo).count(), 1);
+    assert_eq!(texts.iter().filter(|text| **text == redo).count(), 1);
 }
 
 impl Fixture {
@@ -419,7 +444,7 @@ fn u4_the_inspector_can_be_hidden_and_shown_from_the_view_menu() {
     let mut fixture = Fixture::new("i-u4");
     fixture.show_detail();
     assert!(fixture.app().layout().inspector.is_some());
-    fixture.click_menu("表示");
+    fixture.open_menu(&["表示", "パネル"]);
     let item = fixture
         .harness
         .query_by_role_and_label(egui::accesskit::Role::CheckBox, "右ペイン");
@@ -435,8 +460,7 @@ fn u4_the_inspector_can_be_hidden_and_shown_from_the_view_menu() {
     assert!(!fixture.has_label(NO_TRACK));
     assert_eq!(fixture.app().side_pane_width(), 0.0);
 
-    fixture.click_menu("表示");
-    fixture.click_label("右ペイン");
+    fixture.toggle_panel("右ペイン");
     assert!(fixture.app().layout().inspector.is_some());
     assert!(fixture.has_label(NO_TRACK));
 }
@@ -514,12 +538,12 @@ fn u6_the_edit_menu_deletes_the_selected_track() {
     fixture.show_detail();
     fixture.load_two();
     assert!(
-        fixture.edit_item_disabled("トラックを削除"),
+        fixture.track_item_disabled("トラックを削除"),
         "選んでいないときは無効"
     );
     fixture.click_row(0);
-    assert!(!fixture.edit_item_disabled("トラックを削除"));
-    fixture.edit_menu("トラックを削除");
+    assert!(!fixture.track_item_disabled("トラックを削除"));
+    fixture.track_menu("トラックを削除");
     assert_eq!(fixture.track_count(), 1);
     assert_eq!(fixture.label_count("sine"), 0);
     assert_eq!(fixture.label_count("sine2"), 1);
@@ -839,8 +863,7 @@ fn h4_undo_does_not_change_the_ui_state() {
     fixture.click_row(1);
     let selected = fixture.track_id(1);
     assert_eq!(fixture.app().selected_track(), Some(selected));
-    fixture.click_menu("表示");
-    fixture.click_label("右ペイン");
+    fixture.toggle_panel("右ペイン");
     assert!(fixture.app().layout().inspector.is_none());
 
     fixture.ctrl_z();
@@ -1603,6 +1626,11 @@ fn u10_no_label_of_out_of_scope_features_in_the_edit_menu_and_the_inspector() {
     let mut labels = fixture.texts_outside_toolbar();
     let mut scanned = fixture.texts_to_scan_for_forbidden_words();
     fixture.click_menu("編集");
+    labels.extend(fixture.texts_outside_toolbar());
+    scanned.extend(fixture.texts_to_scan_for_forbidden_words());
+    // 「トラックを削除」は「トラック」メニューに移った
+    fixture.click_menu("編集");
+    fixture.click_menu("トラック");
     labels.extend(fixture.texts_outside_toolbar());
     scanned.extend(fixture.texts_to_scan_for_forbidden_words());
     for expected in [

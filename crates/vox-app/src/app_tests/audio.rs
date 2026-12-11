@@ -134,9 +134,7 @@ impl Fixture {
 
     /// ボタンを押して描画する。 再生中は次の描画が間隔 0 で要求され続けるため、描画の回数を決めて進める。
     pub(super) fn press(&mut self, label: &str) {
-        let button = self
-            .harness
-            .query_by_role_and_label(egui::accesskit::Role::Button, label);
+        let button = self.query_part(egui::accesskit::Role::Button, label);
         assert!(button.is_some(), "「{label}」のボタンが表示されている");
         if let Some(button) = button {
             button.click();
@@ -151,7 +149,7 @@ impl Fixture {
     }
 
     fn open_audio_settings(&mut self) {
-        self.pick_menu("設定", "オーディオ設定");
+        self.pick_menu("設定", "オーディオ設定…");
         self.settle();
     }
 
@@ -302,7 +300,10 @@ fn u1_the_app_starts_and_shows_the_playback_controls_in_the_toolbar() {
     let mut fixture = Fixture::with_audio("au1", &fake, None);
     fixture.harness.run_steps(3);
     for label in ["再生", "停止", "ループ再生", "0:00.000"] {
-        assert!(fixture.has_label(label), "「{label}」が表示されている");
+        assert!(
+            fixture.has_label_outside_menu_bar(label),
+            "「{label}」が表示されている"
+        );
     }
     assert!(!fixture.has_label("一時停止"));
 }
@@ -312,11 +313,11 @@ fn u2_the_toolbar_is_always_shown() {
     // f021: 「表示」メニューに「トランスポート」の項目はなく、再生コントローラーと再生位置は常に表示される
     let fake = FakeOutput::new(vec![speakers()]);
     let mut fixture = Fixture::with_audio("au2", &fake, None);
-    assert!(fixture.has_label("再生"));
+    assert!(fixture.has_label_outside_menu_bar("再生"));
 
     fixture.click_label("表示");
     assert!(!fixture.has_label("トランスポート"));
-    assert!(fixture.has_label("再生"));
+    assert!(fixture.has_label_outside_menu_bar("再生"));
     assert!(fixture.has_label("0:00.000"));
 }
 
@@ -516,8 +517,7 @@ fn u7_the_window_is_not_modal_closes_with_the_button_and_opens_only_once() {
     assert_eq!(fixture.audio_settings().buffer, BufferChoice::Fixed(512));
 
     // ウィンドウを開いたまま「表示」>「ステータス表示」のチェックを外せる
-    fixture.click_label("表示");
-    fixture.click_label("ステータス表示");
+    fixture.toggle_panel("ステータス表示");
     assert!(fixture.app().layout().status.is_none());
     assert!(fixture.has_label("バッファサイズ"));
 
@@ -527,8 +527,8 @@ fn u7_the_window_is_not_modal_closes_with_the_button_and_opens_only_once() {
     assert_eq!(fixture.audio_settings().buffer, BufferChoice::Fixed(512));
 
     // 2 回選んでも、ウィンドウは 1 つ
-    fixture.pick_menu("設定", "オーディオ設定");
-    fixture.pick_menu("設定", "オーディオ設定");
+    fixture.pick_menu("設定", "オーディオ設定…");
+    fixture.pick_menu("設定", "オーディオ設定…");
     assert_eq!(fixture.audio_settings_windows(), 1);
 }
 

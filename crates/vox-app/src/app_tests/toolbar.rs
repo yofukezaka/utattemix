@@ -16,7 +16,7 @@ use super::*;
 impl Fixture {
     /// 役割が `role` で名前が `name` の部品。 なければ失敗する。
     fn part<'a>(&'a self, role: Role, name: &'a str) -> egui_kittest::Node<'a> {
-        let node = self.harness.query_by_role_and_label(role, name);
+        let node = self.query_part(role, name);
         assert!(node.is_some(), "{role:?}「{name}」が表示されている");
         node.expect("直前の assert で存在を確かめた")
     }
@@ -164,7 +164,10 @@ fn b1_toolbar_has_the_parts_in_order() {
     );
 
     // 名前の文字は描かない (読み上げの名前はある)。 旧トランスポートのパネルのチェック「ループ」もない
-    let texts = fixture.painted_texts();
+    // (メニューバーは、ボタンの名前の文字を描く。 ツールバーより下だけを見る)
+    let below_menu_bar =
+        egui::Rect::from_min_max(egui::pos2(0.0, toolbar.top()), egui::pos2(1.0e6, 1.0e6));
+    let texts = fixture.painted_texts_in(below_menu_bar);
     for name in names {
         assert_eq!(fixture.painted_label_count(name), 0, "{name}: ラベルがない");
         assert!(!texts.iter().any(|t| t == name), "{name}: {texts:?}");
@@ -340,12 +343,7 @@ fn b2_undo_commits_the_pending_input_before_undoing() {
 #[test]
 fn b3_play_button_toggles_and_others_match_f004() {
     let (mut fixture, fake) = Fixture::with_numbered_track("tb-b3a");
-    let has_button = |fixture: &Fixture, name: &str| {
-        fixture
-            .harness
-            .query_by_role_and_label(Role::Button, name)
-            .is_some()
-    };
+    let has_button = |fixture: &Fixture, name: &str| fixture.has_button(name);
     assert!(has_button(&fixture, "再生"));
     assert!(!has_button(&fixture, "一時停止"));
 
@@ -492,7 +490,7 @@ fn b6_compare_parts_are_disabled() {
 #[test]
 fn b9_view_menu_has_no_toolbar_or_transport_items() {
     let mut fixture = Fixture::new("tb-b9a");
-    fixture.click_label("表示");
+    fixture.open_menu(&["表示", "パネル"]);
     for item in ["トラック一覧", "右ペイン", "ステータス表示"] {
         assert!(fixture.has_label(item), "「{item}」がある");
     }
@@ -547,8 +545,7 @@ fn b9_the_toolbar_is_shown_for_every_pair_of_saved_values() {
 fn b9_saving_keeps_the_other_panel_values() {
     let mut fixture = Fixture::new("tb-b9c");
     fixture.load_wav("sine.wav", 44100, 44100);
-    fixture.click_label("表示");
-    fixture.click_label("右ペイン");
+    fixture.toggle_panel("右ペイン");
     let saved = fixture.save_as("view");
     let text = std::fs::read_to_string(saved.join("project.json")).unwrap();
     assert!(text.contains("\"toolbar\": true"), "{text}");
