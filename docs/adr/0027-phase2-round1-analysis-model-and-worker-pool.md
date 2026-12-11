@@ -6,30 +6,30 @@
 
 ## 背景
 
-[docs/tech-spec.md](../tech-spec.md) の `### 音符（Note）` は、`Note` の `center` を「中心音高のずらし量」とし、解析の結果を `analysis: NoteAnalysis` として音符が持つと定めていた。 `Layered` と `TimingLayers` はすべての層 (`auto`、`quantize`、`original` など) の型を持つとし、`## スレッド設計` はワーカープールが解析・レンダリング・波形ピーク・保存を行うと定めていた。 Phase 2 の 1 回目 (round 1。 解析と表示) の設計 ([design doc](../superpowers/specs/2026-12-12-phase2-analysis-display-design.md)) は、この 3 点を次の理由で変える。 [docs/tech-spec.md](../tech-spec.md) は、内容を変えた場合に理由を `docs/adr/` に残すと定めるため、本 ADR に残す (design doc の `### 解析結果の持ち方`、`### 保存形式の版 2`、`### 解析のジョブ`)。
+[docs/tech-spec.md](../tech-spec.md) の `### 音符（Note）` は、`Note` の `center` を「中心音高のずらし量」とし、解析の結果を `analysis: NoteAnalysis` として音符が持つと定めていた。 `Layered` と `TimingLayers` はすべての層 (`auto`、`quantize`、`original` など) の型を持つとし、`## スレッド設計` はワーカープールが解析・レンダリング・波形ピーク・保存を行うと定めていた。 Phase 2 の 1 回目 (round 1。 解析と表示) の設計 ([design doc](../superpowers/specs/2026-12-12-phase2-analysis-display-design.md)) は、次の点を変え、加える。 [docs/tech-spec.md](../tech-spec.md) は、内容を変えた場合に理由を `docs/adr/` に残すと定めるため、本 ADR に残す (design doc の `### 解析結果の持ち方`、`### 保存形式の版 2`、`### 解析のジョブ`)。
 
 ## 選択肢
 
 | 選択肢 | 内容 | 採否 |
 | --- | --- | --- |
 | A. tech-spec のとおりにする | `center` は中心音高のずらし量で、`analysis: NoteAnalysis` を持つ。 `Layered` と `TimingLayers` はすべての層を持つ。 ワーカープールが解析・レンダリング・波形ピーク・保存を行う | 採らない |
-| B. 解析結果と層とジョブの持ち方を、round 1 の範囲に合わせて変える | `center` は中心音高そのもの (解析値と手動値の層)。 ドリフトとモジュレーションの値は解析のフレームの値に置く。 round 1 の層は `base` と `manual` だけで、ほかの層の型は補正とともに加える。 解析の結果は 1 つの履歴として積む。 開始位置補正を変えると音符の出力時刻をずらす。 ワーカープールは重い計算だけを受け、ジョブは 1 ジョブ 1 スレッドのまま | 採る |
+| B. 解析結果と層とジョブの持ち方を、round 1 の範囲に合わせて変える | `center` は中心音高そのもの (解析値と手動値の層)。 ドリフトの値は解析のフレームの値に置き、モジュレーションは保存しない。 round 1 の層は `base` と `manual` だけで、ほかの層の型は補正とともに加える。 解析の結果は 1 つの履歴として積む。 開始位置補正を変えると音符の出力時刻をずらす。 ワーカープールは重い計算だけを受け、ジョブは 1 ジョブ 1 スレッドのまま | 採る |
 
 ## 決定
 
 B を採る。
 
-- `Note` の `center` は、中心音高そのもの (セントの絶対値) を持つ `Layered<Cents>` とする。 `analysis: NoteAnalysis` は持たない。 ドリフト (ゆっくりした変化) とモジュレーション (速い揺れ) の値は、解析のフレームの値 (`AnalysisFrames`) に置く。 `AnalysisFrames` は `analysis\` の、内容のハッシュ (`AnalysisHash`) を名前にした変更不可のファイルに保存し、ドキュメントのトラックの `VocalAnalysis` がハッシュで参照する ([ADR 0019](0019-analysis-storage-and-cache.md))。 音符は信頼度とタグ (`ExpressionTag`) を持つ。
+- `Note` の `center` は、中心音高そのもの (セントの絶対値) を持つ `Layered<Cents>` とする。 `analysis: NoteAnalysis` は持たない。 ドリフト (ゆっくりした変化) の値は、解析のフレームの値 (`AnalysisFrames`) に置く。 モジュレーション (速い揺れ) は、F0・中心音高・ドリフトから「F0 − 中心音高 − ドリフト」で求め、保存しない。 `AnalysisFrames` は `analysis\` の、内容のハッシュ (`AnalysisHash`) を名前にした変更不可のファイルに保存し、ドキュメントのトラックの `VocalAnalysis` がハッシュで参照する ([ADR 0019](0019-analysis-storage-and-cache.md))。 音符は信頼度とタグ (`ExpressionTag`) を持つ。
 - round 1 の `Layered<T>` は解析値 (`base`) と手動値 (`manual`) だけを持ち、`TimingLayers` は `base` と `manual` だけを持つ。 自動補正値 (`auto`)、クオンタイズ (`quantize`)、オリジナル基準 (`original`)、手描きのピッチカーブ (`curve_override`) の型は、それぞれの補正を設計するときに加える。 保存形式には、round 1 から `auto`・`quantize`・`original`・`curve_override` の鍵を常に `null` で置き、読むときに `null` 以外なら不正とする ([ADR 0021](0021-onset-detection-and-timing-layers.md))。
 - 解析の結果 (ジョブが返した音符) は、そのトラックの解析結果を置き換えた新しい版として、1 つの履歴に積む。 「解析し直す → 音符」の結果も 1 つの履歴に積む。 解析し直しでは、手で直した値を持つ音符を含むフレーズを、境界・識別子・すべての層の値を変えずに残す。
 - 開始位置補正 (`Track::offset`) を変えるコマンドは、そのトラックのすべての音符の `TimingLayers` (`base` と、値があれば `manual`) の開始位置を、補正の変化と同じ量だけずらした版を作る。 `TrackFrame` が「元音源時刻 + 開始位置補正」である関係を保つためである ([ADR 0017](0017-one-source-per-track-and-time-types.md))。
-- ワーカープールは、vox-core が作る rayon のスレッドプール 1 つとする。 ジョブ (読み込み、プロジェクトを開く、再リンク、解析) の本体は 1 ジョブ 1 スレッドのまま動かし、重い計算 (解析のフレームの計算) だけをワーカープールに出す。 解析のジョブ (`JobKind::Analyze`) は、1 トラックにつき 1 つとする。 レンダリング・波形ピーク・保存をワーカープールに載せるかは、それぞれを作るときに決める ([ADR 0020](0020-segment-list-and-live-switch.md))。
+- ワーカープールは、vox-core が作る rayon のスレッドプール 1 つとする。 ジョブ (読み込み、プロジェクトを開く、再リンク、解析) の本体は 1 ジョブ 1 スレッドのまま動かし、重い計算 (解析のフレームの計算) だけをワーカープールに出す。 解析のジョブ (`JobKind::Analyze`) は、1 トラックにつき 1 つとする。 レンダリングは、round 2 で作るときにワーカープールで行う ([ADR 0020](0020-segment-list-and-live-switch.md) がレンダリングをワーカーで行い、並列実行に rayon を使うと定める)。 波形ピーク・保存をワーカープールに載せるかは、それぞれを作るときに決める。
 
 ## 理由
 
 - 音符の `center` を「ずらし量」にすると、解析値の層 (`base`) が常に 0 になり、再解析で `base` を更新する定め ([docs/tech-spec.md](../tech-spec.md) の `### 音符（Note）`) が意味を持たない。 中心音高そのものを層で持てば、解析値と手動値の比較が同じ単位になり、補正 (round 3) が中心音高に作用する形がそのまま書ける。
-- ドリフトとモジュレーションの値は、フレームの数が多い (10 分で約 12 万フレーム)。 音符ごとに持つと `project.json` が大きくなり、JSON の保存と読み込みが重くなる。 [docs/tech-stack.md](../tech-stack.md) の解析キャッシュは独自の単純なバイナリ形式であり、解析のフレームの値は `analysis\` のファイルに置く。 解析の手法が変わっても保存済みのプロジェクトの値が変わらない ([ADR 0019](0019-analysis-storage-and-cache.md))。
-- 層の型を先に全部入れず、使う層だけにする。 round 1 に使い道のない `auto`・`quantize`・`original` の型を置くと、補正の設計で型を変えたときに保存形式の移行が要る。 鍵だけ `null` で置けば、補正を加えるときに鍵の位置を変えずに済む。
+- ドリフトは、フレームの数が多い (10 分で約 12 万フレーム)。 音符ごとに持つと `project.json` が大きくなり、JSON の保存と読み込みが重くなる。 [docs/tech-stack.md](../tech-stack.md) の解析キャッシュは独自の単純なバイナリ形式であり、解析のフレームの値は `analysis\` のファイルに置く。 解析の手法が変わっても保存済みのプロジェクトの値が変わらない ([ADR 0019](0019-analysis-storage-and-cache.md))。
+- 層の型は、round 1 で使う `base` と `manual` だけにする。 `auto`・`quantize`・`original` の型は、それぞれの補正を設計するときに加える ([ADR 0021](0021-onset-detection-and-timing-layers.md) と同じ扱い)。 保存形式には、補正で使う形をそろえて鍵だけ `null` で置く。
 - 解析の結果を履歴に積まず、トラックを加えた版から後のすべての版に書き込む案は、版が不変の値で、保存済みの版の判定 (「未保存の変更あり」) と自動保存の判定が版の識別子で決まるため、どちらの判定も別の仕組みが要る。 解析し直しは原則 1 (非破壊) により Undo で戻せる必要があり、最初の解析も同じ扱いにする方が単純である。 この挙動 (解析の完了後の最初の Ctrl+Z が音符を消すこと、Redo の履歴が消えること、Phase 1 のプロジェクトを開くと「未保存の変更あり」になること) はユーザー確認済みである。
 - 音符の出力時刻 (`TimingLayers` の `base`) を開始位置補正を含めない値で持つ案は、[ADR 0017](0017-one-source-per-track-and-time-types.md) の `TrackFrame` (元音源時刻 + 開始位置補正) と意味が食い違い、Phase 3 の時間マップへの移行で読み替えが要る。
 - 読み込みのジョブの中で解析まで行い、解析が終わってからトラックを加える案は、10 分の音源では波形が出るまでの時間が長くなる。 プロジェクトを開くとき (解析結果のないトラックを自動で解析する) と解析し直すときは別のジョブが要り、仕組みが 2 つになる。
