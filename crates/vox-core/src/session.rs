@@ -496,8 +496,9 @@ impl Session {
 
     /// 新しい版 `document` を履歴に積む (テスト用。 コマンドでは作れない、解析結果の違う版を作る)。
     /// 再生には知らせない。 `reset_for_test` と同じく、保持の場所は変えない。
-    #[cfg(test)]
-    pub(crate) fn push_version_for_test(&mut self, document: Document) {
+    /// 機能 `test-hooks` を有効にすると、別のクレートのテストからも呼べる (本番のビルドには入らない)。
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn push_version_for_test(&mut self, document: Document) {
         self.history.push(Arc::new(document));
     }
 

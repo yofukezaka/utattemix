@@ -17,6 +17,8 @@ assert_no_alloc = { version = "1.1.2", features = ["disable_release"] }
 windows-sys = { version = "0.61", default-features = false, features = ["Win32_System_Time"] }
 
 [dev-dependencies]
+# テストが解析結果の違う版を履歴に積む口 (`Session::push_version_for_test`) を使う。 本番のビルドには入らない
+vox-core = { path = "../vox-core", features = ["test-hooks"] }
 egui_kittest = "0.38"
 # テスト専用の部品 (合成信号、WAV の組み立て、一時フォルダ)。 [dependencies] には入れない
 vox-testkit = { path = "../vox-testkit" }

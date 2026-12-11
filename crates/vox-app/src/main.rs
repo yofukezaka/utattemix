@@ -30,6 +30,7 @@ mod time_axis;
 mod timeline;
 mod toolbar;
 mod track_list;
+mod vocal_editor;
 mod wheel;
 
 use eframe::egui;

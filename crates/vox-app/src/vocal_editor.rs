@@ -1,0 +1,716 @@
+//! ボーカル編集の表示対象と縦軸 (`vocal_editor_target`、`PitchAxis`、`VocalEditorState`) と、ピッチカーブの間引き。
+//!
+//! egui の型を持たない純粋なロジック。 描画 (f031 の Task 2) とマウスホイール・置き直し (Task 3) がこれを使う。
+// 描く側 (Task 2) と、ホイールと置き直しの側 (Task 3) が使うまで、本番のビルドでは使われない。
+#![cfg_attr(not(test), expect(dead_code))]
+
+use vox_core::{Cents, Document, TrackId, TrackRole};
+
+use crate::track_list::display_order;
+
+/// 表示できる音高の範囲の上端 (セント)。 MIDI ノート番号 108 (C8) の段の上端。
+pub const PITCH_TOP_CENTS: f64 = 10850.0;
+/// 表示できる音高の範囲の下端 (セント)。 MIDI ノート番号 21 (A0) の段の下端。
+pub const PITCH_BOTTOM_CENTS: f64 = 2050.0;
+/// 縦の拡大率 (1 半音あたりの px) の既定。
+pub const DEFAULT_PX_PER_SEMITONE: f64 = 19.0;
+/// 縦の拡大率の下限 (px)。
+pub const MIN_PX_PER_SEMITONE: f64 = 8.0;
+/// 縦の拡大率の上限 (px)。
+pub const MAX_PX_PER_SEMITONE: f64 = 48.0;
+/// 縦の拡大・縮小の 1 段 (1 ノッチ) の倍率。
+pub const ZOOM_FACTOR: f64 = 1.25;
+/// 縦のスクロールの 1 段 (1 ノッチ) の量 (px)。
+pub const SCROLL_STEP_PX: f64 = 40.0;
+
+/// 表示対象の歌ってみたボーカルのトラック。 ボーカル編集、ガイドの ①-1、「解析し直す → 音符」の対象。
+///
+/// 選んでいるトラック (`selected`) が歌ってみたボーカルならそのトラック。 そうでなければ (カラオケ音源を選んでいる、
+/// 選んでいない、ドキュメントにない `TrackId` を選んでいる) トラック一覧の表示順で最も上の歌ってみたボーカル。
+/// 歌ってみたボーカルがなければ `None`。
+pub fn vocal_editor_target(selected: Option<TrackId>, document: &Document) -> Option<TrackId> {
+    let tracks = document.tracks();
+    let selected_cover_vocal = selected.filter(|id| {
+        tracks
+            .iter()
+            .any(|track| track.id == *id && track.role == TrackRole::CoverVocal)
+    });
+    selected_cover_vocal.or_else(|| {
+        display_order(tracks)
+            .iter()
+            .find(|track| track.role == TrackRole::CoverVocal)
+            .map(|track| track.id)
+    })
+}
+
+/// 縦軸。 セント ⇔ y の変換と、縦の表示位置、縦の拡大率。 UI 状態で、保存しない。
+///
+/// y = (範囲の上端 (10850 セント) − セント) ÷ 100 × `px_per_semitone` − `scroll_px`。 y は、ボーカル編集の
+/// 中身の領域の上端からの距離 (px)。 `scroll_px` は、範囲の上端から表示の上端までの距離 (px) で、
+/// 0 以上、`max(0, 範囲の高さ − 表示の高さ)` 以下に制限する。 範囲の高さは 88 段 × `px_per_semitone`。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PitchAxis {
+    px_per_semitone: f64,
+    scroll_px: f64,
+    view_height: f64,
+}
+
+impl PitchAxis {
+    /// 拡大率が既定 (19 px)、縦の表示位置が範囲の上端、表示の高さが 0 の縦軸。
+    pub fn new() -> Self {
+        Self {
+            px_per_semitone: DEFAULT_PX_PER_SEMITONE,
+            scroll_px: 0.0,
+            view_height: 0.0,
+        }
+    }
+
+    /// 縦の拡大率 (1 半音あたりの px)。
+    pub fn px_per_semitone(&self) -> f64 {
+        self.px_per_semitone
+    }
+
+    /// 範囲の上端から表示の上端までの距離 (px)。
+    pub fn scroll_px(&self) -> f64 {
+        self.scroll_px
+    }
+
+    /// 表示の高さ (px)。
+    pub fn view_height(&self) -> f64 {
+        self.view_height
+    }
+
+    /// 音高 `cents` の y。 範囲の外の音高は、表示の外の y になる。
+    pub fn cents_to_y(&self, cents: Cents) -> f64 {
+        (PITCH_TOP_CENTS - cents.0) / 100.0 * self.px_per_semitone - self.scroll_px
+    }
+
+    /// y の音高。 `cents_to_y` の逆。
+    pub fn y_to_cents(&self, y: f64) -> Cents {
+        Cents(PITCH_TOP_CENTS - (y + self.scroll_px) / self.px_per_semitone * 100.0)
+    }
+
+    /// 表示の高さを設定し、制限をかけ直す。 負の値と有限でない値は 0 として扱う。
+    pub fn set_view_height(&mut self, view_height: f64) {
+        self.view_height = if view_height.is_finite() {
+            view_height.max(0.0)
+        } else {
+            0.0
+        };
+        self.clamp();
+    }
+
+    /// `notches` 段 (手前 (下) が正) スクロールする。 手前に回すと、低い音高が見える。 1 段 40 px。
+    pub fn scroll_by_notches(&mut self, notches: i32) {
+        self.scroll_px += f64::from(notches) * SCROLL_STEP_PX;
+        self.clamp();
+    }
+
+    /// 縦の拡大・縮小。 `notches` は手前 (下) が正で、`TimeAxis::zoom_by_notches_at` と同じ向き。
+    /// 負 (奥) なら拡大、正 (手前) なら縮小を `|notches|` 回行う。 1 段で 1.25 倍 (縮小は 1 ÷ 1.25 倍) し、
+    /// 8 px と 48 px で止める。 `y` (領域の上端からの距離) の音高を、同じ y に保つ。 1 段ごとに制限をかける。
+    pub fn zoom_by_notches_at(&mut self, y: f64, notches: i32) {
+        for _ in 0..notches.unsigned_abs() {
+            let cents_at_y = self.y_to_cents(y);
+            let factor = if notches < 0 {
+                ZOOM_FACTOR
+            } else {
+                1.0 / ZOOM_FACTOR
+            };
+            self.px_per_semitone =
+                (self.px_per_semitone * factor).clamp(MIN_PX_PER_SEMITONE, MAX_PX_PER_SEMITONE);
+            self.scroll_px = (PITCH_TOP_CENTS - cents_at_y.0) / 100.0 * self.px_per_semitone - y;
+            self.clamp();
+        }
+    }
+
+    /// 音高 `cents` を表示の高さの中央に置く。 その後に制限をかける。
+    pub fn center_on(&mut self, cents: Cents) {
+        self.scroll_px =
+            (PITCH_TOP_CENTS - cents.0) / 100.0 * self.px_per_semitone - self.view_height / 2.0;
+        self.clamp();
+    }
+
+    /// `scroll_px` の不変条件。 0 以上、`max(0, 範囲の高さ − 表示の高さ)` 以下にする。
+    fn clamp(&mut self) {
+        let range_height = (PITCH_TOP_CENTS - PITCH_BOTTOM_CENTS) / 100.0 * self.px_per_semitone;
+        let upper = (range_height - self.view_height).max(0.0);
+        self.scroll_px = self.scroll_px.max(0.0).min(upper);
+    }
+}
+
+impl Default for PitchAxis {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// ボーカル編集の UI 状態。 保存しない。
+#[derive(Debug, Clone, PartialEq)]
+pub struct VocalEditorState {
+    pub axis: PitchAxis,
+    /// 「表示」>「ピッチカーブ」。
+    pub show_curve: bool,
+    last_target: Option<TrackId>,
+    last_had_notes: bool,
+    recenter_pending: bool,
+}
+
+impl VocalEditorState {
+    pub fn new() -> Self {
+        Self {
+            axis: PitchAxis::new(),
+            show_curve: true,
+            last_target: None,
+            last_had_notes: false,
+            recenter_pending: false,
+        }
+    }
+}
+
+impl Default for VocalEditorState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// 1 区間 (有声の連続) の (x, y) の点を、1 px の列 (x の整数部が同じ連続した点) ごとに間引く。
+/// 列ごとに、最初・y が最小 (同じ値なら先の点)・y が最大 (同じ値なら先の点)・最後の点を、時刻の順に残す。
+/// 同じ点は 1 回だけ残す。 1 px に 1 点以下の入力は、そのまま返す。 `points` は時刻の順で、x は昇順とする。
+pub fn thin_curve(points: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let mut thinned = Vec::with_capacity(points.len());
+    let mut start = 0;
+    while start < points.len() {
+        let column = points[start].0.floor();
+        let end = start
+            + points[start..]
+                .iter()
+                .take_while(|point| point.0.floor() == column)
+                .count()
+                .max(1);
+        let group = &points[start..end];
+        let mut min_index = 0;
+        let mut max_index = 0;
+        for (index, point) in group.iter().enumerate() {
+            if point.1 < group[min_index].1 {
+                min_index = index;
+            }
+            if point.1 > group[max_index].1 {
+                max_index = index;
+            }
+        }
+        let mut kept = [0, min_index, max_index, group.len() - 1];
+        kept.sort_unstable();
+        for (position, &index) in kept.iter().enumerate() {
+            if position == 0 || kept[position - 1] != index {
+                thinned.push(group[index]);
+            }
+        }
+        start = end;
+    }
+    thinned
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use vox_core::{
+        AnalysisFrames, FakeOutput, FrameClass, NoteId, Session, SessionConfig, SourceHash,
+        TrackRole, VocalAnalysis, fake_device,
+    };
+    use vox_testkit::TempDir;
+
+    /// 役割の並びからドキュメントを作る。 トラックの識別子は 1 から順に振られる。
+    fn document(roles: &[TrackRole]) -> Document {
+        roles.iter().fold(Document::new(), |document, role| {
+            document.with_track_added(*role, SourceHash([0; 32]), String::new())
+        })
+    }
+
+    fn assert_close(actual: f64, expected: f64) {
+        assert!(
+            (actual - expected).abs() < 1e-9,
+            "actual {actual} expected {expected}"
+        );
+    }
+
+    /// 拡大率 19 px、表示の高さ 400 px の縦軸 (範囲 1672 px、`scroll_px` の上限は 1272)。
+    fn axis_19_400() -> PitchAxis {
+        let mut axis = PitchAxis::new();
+        axis.set_view_height(400.0);
+        axis
+    }
+
+    // ---- vocal_editor_target ----
+
+    #[test]
+    fn target_is_the_selected_cover_vocal() {
+        let doc = document(&[
+            TrackRole::Karaoke,
+            TrackRole::CoverVocal,
+            TrackRole::CoverVocal,
+        ]);
+        assert_eq!(
+            vocal_editor_target(Some(TrackId(3)), &doc),
+            Some(TrackId(3))
+        );
+        assert_eq!(
+            vocal_editor_target(Some(TrackId(2)), &doc),
+            Some(TrackId(2))
+        );
+    }
+
+    #[test]
+    fn target_falls_back_to_the_top_cover_vocal_in_display_order() {
+        // ドキュメントの順では Karaoke(1) が先頭だが、表示順は歌ってみたボーカルが先。
+        let doc = document(&[
+            TrackRole::Karaoke,
+            TrackRole::CoverVocal,
+            TrackRole::CoverVocal,
+        ]);
+        // カラオケを選ぶ。
+        assert_eq!(
+            vocal_editor_target(Some(TrackId(1)), &doc),
+            Some(TrackId(2))
+        );
+        // 選んでいない。
+        assert_eq!(vocal_editor_target(None, &doc), Some(TrackId(2)));
+        // 存在しない TrackId を選んでいる。
+        assert_eq!(
+            vocal_editor_target(Some(TrackId(99)), &doc),
+            Some(TrackId(2))
+        );
+    }
+
+    #[test]
+    fn target_ignores_other_roles_and_is_none_without_a_cover_vocal() {
+        let doc = document(&[
+            TrackRole::Karaoke,
+            TrackRole::OriginalMix,
+            TrackRole::OriginalVocal,
+        ]);
+        assert_eq!(vocal_editor_target(Some(TrackId(2)), &doc), None);
+        assert_eq!(vocal_editor_target(Some(TrackId(3)), &doc), None);
+        assert_eq!(vocal_editor_target(None, &doc), None);
+        assert_eq!(vocal_editor_target(None, &Document::new()), None);
+    }
+
+    #[test]
+    fn target_with_a_selected_non_cover_track_picks_the_cover_vocal() {
+        let doc = document(&[TrackRole::OriginalMix, TrackRole::CoverVocal]);
+        assert_eq!(
+            vocal_editor_target(Some(TrackId(1)), &doc),
+            Some(TrackId(2))
+        );
+    }
+
+    // ---- PitchAxis ----
+
+    #[test]
+    fn new_axis_has_the_default_zoom_and_no_scroll() {
+        let axis = PitchAxis::new();
+        assert_eq!(axis.px_per_semitone(), 19.0);
+        assert_eq!(axis.scroll_px(), 0.0);
+        assert_eq!(axis.view_height(), 0.0);
+        assert_eq!(PitchAxis::default(), axis);
+    }
+
+    #[test]
+    fn cents_to_y_puts_the_top_of_the_range_at_zero() {
+        let axis = axis_19_400();
+        assert_eq!(axis.cents_to_y(Cents(10850.0)), 0.0);
+        assert_eq!(axis.cents_to_y(Cents(10750.0)), 19.0);
+        // MIDI 21 の段の下端は範囲の下端: 88 × 19 = 1672 px。
+        assert_eq!(axis.cents_to_y(Cents(2050.0)), 1672.0);
+    }
+
+    #[test]
+    fn cents_to_y_subtracts_the_scroll() {
+        let mut axis = axis_19_400();
+        axis.scroll_px = 100.0;
+        assert_eq!(axis.cents_to_y(Cents(10850.0)), -100.0);
+        assert_eq!(axis.cents_to_y(Cents(10750.0)), -81.0);
+    }
+
+    #[test]
+    fn y_to_cents_is_the_inverse_of_cents_to_y() {
+        let mut axis = axis_19_400();
+        axis.scroll_px = 160.0;
+        // (30 + 160) / 19 = 10 半音 = 1000 セント下。
+        assert_eq!(axis.y_to_cents(30.0), Cents(9850.0));
+        assert_eq!(axis.cents_to_y(Cents(9850.0)), 30.0);
+        axis.scroll_px = 0.0;
+        assert_eq!(axis.y_to_cents(0.0), Cents(10850.0));
+        assert_eq!(axis.y_to_cents(19.0), Cents(10750.0));
+    }
+
+    #[test]
+    fn scroll_by_one_notch_moves_40_px_and_stops_at_the_top() {
+        let mut axis = axis_19_400();
+        axis.scroll_by_notches(1);
+        assert_eq!(axis.scroll_px(), 40.0);
+        axis.scroll_by_notches(2);
+        assert_eq!(axis.scroll_px(), 120.0);
+        axis.scroll_by_notches(-1);
+        assert_eq!(axis.scroll_px(), 80.0);
+        // 上端 (0) の両側。
+        axis.scroll_px = 41.0;
+        axis.scroll_by_notches(-1);
+        assert_eq!(axis.scroll_px(), 1.0);
+        axis.scroll_px = 40.0;
+        axis.scroll_by_notches(-1);
+        assert_eq!(axis.scroll_px(), 0.0);
+        axis.scroll_px = 39.0;
+        axis.scroll_by_notches(-1);
+        assert_eq!(axis.scroll_px(), 0.0);
+        axis.scroll_by_notches(-3);
+        assert_eq!(axis.scroll_px(), 0.0);
+    }
+
+    #[test]
+    fn scroll_stops_at_the_bottom_1272() {
+        // 88 × 19 − 400 = 1272。 下端の両側。
+        let mut axis = axis_19_400();
+        axis.scroll_px = 1231.0;
+        axis.scroll_by_notches(1);
+        assert_eq!(axis.scroll_px(), 1271.0);
+        axis.scroll_px = 1232.0;
+        axis.scroll_by_notches(1);
+        assert_eq!(axis.scroll_px(), 1272.0);
+        axis.scroll_px = 1233.0;
+        axis.scroll_by_notches(1);
+        assert_eq!(axis.scroll_px(), 1272.0);
+        axis.scroll_by_notches(5);
+        assert_eq!(axis.scroll_px(), 1272.0);
+    }
+
+    #[test]
+    fn scroll_is_always_zero_when_the_range_is_shorter_than_the_view() {
+        // 8 px: 範囲 88 × 8 = 704 px < 表示の高さ 800 px。
+        let mut axis = PitchAxis::new();
+        axis.px_per_semitone = 8.0;
+        axis.set_view_height(800.0);
+        axis.scroll_by_notches(3);
+        assert_eq!(axis.scroll_px(), 0.0);
+        axis.scroll_by_notches(-3);
+        assert_eq!(axis.scroll_px(), 0.0);
+        axis.center_on(Cents(6000.0));
+        assert_eq!(axis.scroll_px(), 0.0);
+        assert_eq!(axis.cents_to_y(Cents(10850.0)), 0.0);
+        // 範囲 704 px より表示の高さが 1 px 小さいとき、動けるのは 1 px 分だけ。
+        axis.set_view_height(703.0);
+        axis.scroll_by_notches(1);
+        assert_eq!(axis.scroll_px(), 1.0);
+        // 表示の高さが範囲と同じ 704 px になると、動けない。
+        axis.set_view_height(704.0);
+        assert_eq!(axis.scroll_px(), 0.0);
+    }
+
+    #[test]
+    fn set_view_height_reapplies_the_bottom_limit() {
+        let mut axis = PitchAxis::new();
+        axis.set_view_height(200.0);
+        axis.scroll_by_notches(100);
+        // 88 × 19 − 200 = 1472。
+        assert_eq!(axis.scroll_px(), 1472.0);
+        // 表示の高さを大きくすると下端が上がり、スクロールの量が戻る。
+        axis.set_view_height(400.0);
+        assert_eq!(axis.scroll_px(), 1272.0);
+        // 小さくすると下端が下がるが、スクロールの量は増えない。
+        axis.set_view_height(200.0);
+        assert_eq!(axis.scroll_px(), 1272.0);
+    }
+
+    #[test]
+    fn set_view_height_treats_negative_and_non_finite_as_zero() {
+        let mut axis = PitchAxis::new();
+        axis.set_view_height(-5.0);
+        assert_eq!(axis.view_height(), 0.0);
+        axis.set_view_height(f64::NAN);
+        assert_eq!(axis.view_height(), 0.0);
+        axis.set_view_height(f64::INFINITY);
+        assert_eq!(axis.view_height(), 0.0);
+        // 表示の高さ 0 のとき、スクロールの上限は範囲の高さ 1672。
+        axis.scroll_by_notches(1000);
+        assert_eq!(axis.scroll_px(), 1672.0);
+    }
+
+    #[test]
+    fn zoom_in_one_notch_multiplies_by_1_25_and_keeps_the_pitch_under_the_pointer() {
+        let mut axis = axis_19_400();
+        axis.scroll_px = 160.0;
+        // y = 30 の音高は 9850 セント。
+        assert_eq!(axis.y_to_cents(30.0), Cents(9850.0));
+        axis.zoom_by_notches_at(30.0, -1);
+        assert_eq!(axis.px_per_semitone(), 23.75);
+        // 10 半音 × 23.75 − 30 = 207.5。
+        assert_close(axis.scroll_px(), 207.5);
+        assert_close(axis.cents_to_y(Cents(9850.0)), 30.0);
+    }
+
+    #[test]
+    fn zoom_out_one_notch_divides_by_1_25_and_keeps_the_pitch_under_the_pointer() {
+        let mut axis = axis_19_400();
+        axis.scroll_px = 160.0;
+        axis.zoom_by_notches_at(30.0, 1);
+        assert_close(axis.px_per_semitone(), 15.2);
+        // 10 半音 × 15.2 − 30 = 122。
+        assert_close(axis.scroll_px(), 122.0);
+        assert_close(axis.cents_to_y(Cents(9850.0)), 30.0);
+    }
+
+    #[test]
+    fn zoom_by_several_notches_compounds() {
+        let mut axis = axis_19_400();
+        axis.zoom_by_notches_at(0.0, -2);
+        assert_close(axis.px_per_semitone(), 29.6875);
+        axis.zoom_by_notches_at(0.0, 2);
+        assert_close(axis.px_per_semitone(), 19.0);
+    }
+
+    #[test]
+    fn zoom_stops_at_the_upper_limit_48() {
+        let mut axis = axis_19_400();
+        axis.zoom_by_notches_at(0.0, -4);
+        assert_close(axis.px_per_semitone(), 46.38671875);
+        axis.zoom_by_notches_at(0.0, -1);
+        assert_eq!(axis.px_per_semitone(), 48.0);
+        axis.zoom_by_notches_at(0.0, -1);
+        assert_eq!(axis.px_per_semitone(), 48.0);
+        axis.zoom_by_notches_at(0.0, -10);
+        assert_eq!(axis.px_per_semitone(), 48.0);
+        // 47 × 1.25 = 58.75 は 48 で止まる。
+        axis.px_per_semitone = 47.0;
+        axis.zoom_by_notches_at(0.0, -1);
+        assert_eq!(axis.px_per_semitone(), 48.0);
+        // 38.3 × 1.25 = 47.875 は止まらない。
+        axis.px_per_semitone = 38.3;
+        axis.zoom_by_notches_at(0.0, -1);
+        assert_close(axis.px_per_semitone(), 47.875);
+    }
+
+    #[test]
+    fn zoom_stops_at_the_lower_limit_8() {
+        let mut axis = axis_19_400();
+        axis.zoom_by_notches_at(0.0, 3);
+        assert_close(axis.px_per_semitone(), 9.728);
+        axis.zoom_by_notches_at(0.0, 1);
+        assert_eq!(axis.px_per_semitone(), 8.0);
+        axis.zoom_by_notches_at(0.0, 1);
+        assert_eq!(axis.px_per_semitone(), 8.0);
+        axis.zoom_by_notches_at(0.0, 10);
+        assert_eq!(axis.px_per_semitone(), 8.0);
+        // 9 ÷ 1.25 = 7.2 は 8 で止まる (9 ではない)。
+        axis.px_per_semitone = 9.0;
+        axis.zoom_by_notches_at(0.0, 1);
+        assert_eq!(axis.px_per_semitone(), 8.0);
+        // 10 ÷ 1.25 = 8 ちょうど。
+        axis.px_per_semitone = 10.0;
+        axis.zoom_by_notches_at(0.0, 1);
+        assert_eq!(axis.px_per_semitone(), 8.0);
+    }
+
+    #[test]
+    fn zoom_out_to_a_short_range_resets_the_scroll_to_zero() {
+        let mut axis = PitchAxis::new();
+        axis.set_view_height(800.0);
+        axis.scroll_by_notches(100);
+        // 88 × 19 − 800 = 872。
+        assert_eq!(axis.scroll_px(), 872.0);
+        axis.zoom_by_notches_at(400.0, 10);
+        assert_eq!(axis.px_per_semitone(), 8.0);
+        assert_eq!(axis.scroll_px(), 0.0);
+    }
+
+    #[test]
+    fn zoom_keeps_the_scroll_within_the_limits() {
+        // 下端 (1272) で拡大する。 下端の制限は 88 × 23.75 − 400 = 1690。
+        // y = 399 の音高を保つと 1671 × 1.25 − 399 = 1689.75 で、制限の内側。
+        let mut axis = axis_19_400();
+        axis.scroll_by_notches(100);
+        assert_eq!(axis.scroll_px(), 1272.0);
+        axis.zoom_by_notches_at(399.0, -1);
+        assert_close(axis.scroll_px(), 1689.75);
+        // y = 450 (表示の下) の音高を保つと 1702.5 になるが、1690 で止まる。
+        let mut axis = axis_19_400();
+        axis.scroll_by_notches(100);
+        axis.zoom_by_notches_at(450.0, -1);
+        assert_eq!(axis.scroll_px(), 1690.0);
+        // 上端のポインターで拡大しても、上端 (0) より上は見せない。
+        let mut axis = axis_19_400();
+        axis.zoom_by_notches_at(0.0, -1);
+        assert_eq!(axis.scroll_px(), 0.0);
+        axis.zoom_by_notches_at(300.0, 1);
+        assert_eq!(axis.scroll_px(), 0.0);
+    }
+
+    #[test]
+    fn center_on_places_the_pitch_at_the_middle_of_the_view() {
+        let mut axis = axis_19_400();
+        axis.center_on(Cents(6000.0));
+        // 48.5 半音 × 19 − 200 = 721.5。
+        assert_eq!(axis.scroll_px(), 721.5);
+        assert_eq!(axis.cents_to_y(Cents(6000.0)), 200.0);
+        assert_eq!(axis.y_to_cents(200.0), Cents(6000.0));
+    }
+
+    #[test]
+    fn center_on_is_limited_at_both_ends() {
+        let mut axis = axis_19_400();
+        axis.center_on(Cents(10850.0));
+        assert_eq!(axis.scroll_px(), 0.0);
+        axis.center_on(Cents(2050.0));
+        assert_eq!(axis.scroll_px(), 1272.0);
+        // 上端から表示の中央 (200 px) だけ下の音高は、制限にかからない境界。
+        axis.center_on(Cents(10850.0 - 100.0 * 200.0 / 19.0));
+        assert_close(axis.scroll_px(), 0.0);
+        axis.center_on(Cents(10850.0 - 100.0 * 201.0 / 19.0));
+        assert_close(axis.scroll_px(), 1.0);
+    }
+
+    // ---- VocalEditorState ----
+
+    #[test]
+    fn new_state_shows_the_curve_and_has_no_pending_recenter() {
+        let state = VocalEditorState::new();
+        assert!(state.show_curve);
+        assert_eq!(state.axis, PitchAxis::new());
+        assert_eq!(state.last_target, None);
+        assert!(!state.last_had_notes);
+        assert!(!state.recenter_pending);
+        assert_eq!(VocalEditorState::default(), state);
+    }
+
+    // ---- thin_curve ----
+
+    #[test]
+    fn thin_curve_keeps_input_with_at_most_one_point_per_pixel() {
+        let points = [(0.0, 5.0), (1.5, 9.0), (2.2, 1.0), (3.9, 4.0), (4.0, 7.0)];
+        assert_eq!(thin_curve(&points), points.to_vec());
+        assert_eq!(thin_curve(&[]), Vec::<(f64, f64)>::new());
+        assert_eq!(thin_curve(&[(3.3, 2.0)]), vec![(3.3, 2.0)]);
+    }
+
+    #[test]
+    fn thin_curve_keeps_first_min_max_last_of_each_pixel_column_in_time_order() {
+        let points = [
+            // 列 0: 最初 5、最小 1、最大 9、最後 4 (間の 3 と 7 は落ちる)。
+            (0.0, 5.0),
+            (0.1, 9.0),
+            (0.2, 1.0),
+            (0.3, 3.0),
+            (0.4, 7.0),
+            (0.5, 4.0),
+            // 列 1: すべて同じ y。 最初と最後だけ。
+            (1.0, 2.0),
+            (1.5, 2.0),
+            (1.9, 2.0),
+            // 列 2: 1 点。
+            (2.3, 8.0),
+            // 列 3: 最初が最小、最後が最大。 3 点とも残る。
+            (3.0, 1.0),
+            (3.4, 5.0),
+            (3.8, 9.0),
+        ];
+        assert_eq!(
+            thin_curve(&points),
+            vec![
+                (0.0, 5.0),
+                (0.1, 9.0),
+                (0.2, 1.0),
+                (0.5, 4.0),
+                (1.0, 2.0),
+                (1.9, 2.0),
+                (2.3, 8.0),
+                (3.0, 1.0),
+                (3.8, 9.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn thin_curve_keeps_the_extremes_of_a_dense_curve() {
+        // 1 列に 20 点 (x = i / 20)、y は 0〜9 を 2 回繰り返す鋸歯。 10 列。
+        let points: Vec<(f64, f64)> = (0..200)
+            .map(|i| (f64::from(i) / 20.0, f64::from(i % 10)))
+            .collect();
+        let thinned = thin_curve(&points);
+        // 各列で、最初 (y 0、最小も同じ点)、最初の最大 (y 9)、最後 (y 9) の 3 点が残る。
+        assert_eq!(thinned.len(), 30);
+        for column in 0..10 {
+            let in_column: Vec<(f64, f64)> = thinned
+                .iter()
+                .copied()
+                .filter(|point| point.0.floor() as i64 == column)
+                .collect();
+            let base = f64::from(column as i32);
+            assert_eq!(
+                in_column,
+                vec![
+                    (base, 0.0),
+                    (base + 9.0 / 20.0, 9.0),
+                    (base + 19.0 / 20.0, 9.0)
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn thin_curve_treats_negative_x_columns_by_floor() {
+        // floor(-0.2) = -1、floor(0.2) = 0: 別の列。
+        let points = [(-0.8, 3.0), (-0.2, 4.0), (0.2, 5.0), (0.7, 6.0)];
+        assert_eq!(thin_curve(&points), points.to_vec());
+        // 列 -1 の 3 点: 最初 3 (最小)、最大 9、最後 4。 すべて残る。
+        let points = [(-0.9, 3.0), (-0.5, 9.0), (-0.1, 4.0)];
+        assert_eq!(thin_curve(&points), points.to_vec());
+        // 4 点では、最初でも最小でも最大でも最後でもない 5 が落ちる。
+        let points = [(-0.9, 3.0), (-0.7, 5.0), (-0.5, 9.0), (-0.1, 4.0)];
+        assert_eq!(
+            thin_curve(&points),
+            vec![(-0.9, 3.0), (-0.5, 9.0), (-0.1, 4.0)]
+        );
+    }
+
+    // ---- vox-core の再公開と test-hooks ----
+
+    #[test]
+    fn analysis_types_and_the_test_hook_are_reachable_from_vox_app() {
+        let tmp = TempDir::new("vocal-editor-hooks");
+        let mut session = Session::new(SessionConfig {
+            cache_dir: tmp.path().join("cache"),
+            output: Arc::new(FakeOutput::new(vec![fake_device("Speakers (Test)", true)])),
+            settings_dir: tmp.path().join("settings"),
+            ..SessionConfig::default()
+        });
+        let frames = AnalysisFrames::new(
+            8000,
+            40,
+            1,
+            vec![Some(Cents(6000.0))],
+            vec![Some(Cents(0.0))],
+            vec![1.0],
+            vec![-20.0],
+            vec![FrameClass::Voiced],
+        )
+        .expect("列の長さがそろっている");
+        let hash = session.insert_analysis_frames(frames);
+        let base = document(&[TrackRole::CoverVocal]);
+        let analysis = VocalAnalysis {
+            frames: hash,
+            phrases: Vec::new(),
+            next_note_id: NoteId(1),
+        };
+        let with_analysis = base
+            .with_track_analysis(TrackId(1), Some(analysis))
+            .expect("トラックがある");
+        session.push_version_for_test(with_analysis);
+        let stored = session.document().tracks()[0].analysis.as_ref();
+        assert_eq!(stored.map(|analysis| analysis.frames), Some(hash));
+        let held = session.analysis_frames(&hash);
+        assert_eq!(
+            held.map(|frames| frames.class().to_vec()),
+            Some(vec![FrameClass::Voiced])
+        );
+    }
+}
