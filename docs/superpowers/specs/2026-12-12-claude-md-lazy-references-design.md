@@ -82,4 +82,4 @@
 
 | feature-id | Issue |
 | --- | --- |
-| f040 | (未登録) |
+| f040 | [#67](https://github.com/yofukezaka/utattemix/issues/67) |
