@@ -65,12 +65,20 @@ CLAUDE.md の現在の Phase を 2 にし、Phase 2 の行に round 3 で作る 
 | ボーカルの解析 | `analyze_vocal` |
 | ボーカルの解析の出力 | `VocalAnalysisOutput` |
 | フレーズへのまとめ | `group_phrases` |
+| F0 推定の結果 | `F0Track` |
+| 解析した音符 | `AnalyzedNote` |
+| 短時間フーリエ変換 | `Stft` |
+| ハン窓 | `hann` |
+| トラックの解析結果の置き換え | `Document::with_track_analysis` |
+| 手で直した値を持つか | `Note::has_manual_edit` |
+| 解析のフレームの値を引く・加える | `Session::analysis_frames`、`Session::insert_analysis_frames` |
+| 解析結果のファイルのバイト列の作成・読み取り・ハッシュ | `encode_analysis_frames`、`decode_analysis_frames`、`analysis_hash` |
 | 解析のジョブ | `JobKind::Analyze` |
 | ワーカープール | `worker pool` |
 | 解析し直す | `reanalyze` |
 | 表示対象 (ボーカル編集) | `vocal_editor_target` |
 
-- 上の表は、複数の feature が使う名前と、設計の説明に使う名前に限る。 1 つの feature の中だけで使う名前 (`F0Track`、`AnalyzedNote`、`Stft`、`PitchAxis` の細部の型など) は、その feature の PR で glossary に加える
+- 上の表は、複数の feature が使う名前と、設計の説明に使う名前に限る。 1 つの feature の中だけで使う名前 (f027 の pYIN の内部の型、f028 の発音検出と HMM の内部の型、f031 の描画の内部の型など、実装計画で名前を決めるもの) は、その feature の PR で glossary に加える
 - 既存の「解析値・自動補正値・手動値」(`base`、`auto`、`manual`) の行と「タイミングの層」(`TimingLayers`) の行に、round 1 は `base` と `manual` だけを持つことを加える。 `中心音高` (`center`) の行を、中心音高そのものの層である意味に合わせる
 
 ### ADR

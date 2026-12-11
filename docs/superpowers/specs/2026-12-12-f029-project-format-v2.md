@@ -36,8 +36,11 @@ vox-model に次の型を置く (feature 間の契約。 f028・f030・f031・f0
 | `OutputSpan` | `start: TrackFrame`、`len: FrameCount` (1 以上) |
 | `ExpressionTag` | `Vibrato`、`Scoop`、`Fall` |
 | `AnalysisHash` | 32 バイトの値 (解析結果のファイルの内容の blake3)。 64 桁の 16 進 (小文字) で表す |
-| `AnalysisFrames` | サンプルレート (`u32`)、ホップ (`u32`。 1 以上)、解析の手法の版 (`u32`)、解析のフレームごとの F0 (`Option<Cents>`。 `Cents` は `f64`)・ドリフト (`Option<Cents>`)・有声確率 (`f32`)・音量 (dBFS。 `f32`)・区別 (`FrameClass`)。 F0 は区別が `Voiced` のフレームだけが持つ。 型は f030 のファイルの形式の表と同じ |
+| `AnalysisFrames` | サンプルレート (`u32`)、ホップ (`u32`。 1 以上)、解析の手法の版 (`u32`)、解析のフレームごとの F0 (`Option<Cents>`。 `Cents` は `f64`)・ドリフト (`Option<Cents>`)・有声確率 (`f32`)・音量 (dBFS。 `f32`)・区別 (`FrameClass`)。 F0 は区別が `Voiced` のフレームだけが持つ。 F0 とドリフトは値を持つとき有限、有声確率は 0.0 以上 1.0 以下 (NaN でない)、音量は有限の値とする。 型は f030 のファイルの形式の表と同じ |
 | `FrameClass` | `Voiced`、`Unvoiced`、`Silence` |
+
+- `Note` の浮動小数点の値 (`center`・`modulation_scale`・`drift_scale`・`gain_db` の `base` と `manual`、`confidence`) は、すべて有限の値とする。 `confidence` は 0.0 以上 1.0 以下とする。 作る側 (f028 の `### 値の範囲`、f032 の結果の反映) がこれを守る
+- 有限の値に限るのは、保存形式が有限でない値を保存できないためである。 serde_json 1.0.157 は、NaN と ±∞ の `f32`・`f64` を `null` として書き出す (`src\ser.rs` の 155-180 行の `serialize_f32`・`serialize_f64` が、`FpCategory::Nan`・`FpCategory::Infinite` のとき `write_null` を呼ぶ)。 `null` を数として読むと型の誤りになる (`src\de.rs` の 1628 行の `deserialize_f64` が使う 319-343 行の `deserialize_number` で、数でない値は 269-277 行の `peek_invalid_type` によって誤りになる)。 そのため、有限でない値を持つドキュメントを保存すると、`base` と `confidence` は読むときの検査 (`### 読むときの検査`) で不正になり、`manual` は手動値なしに変わってしまう
 
 - 次の 3 つの操作を置く (feature 間の契約。 f032 が解析の結果の反映と「解析し直す」で使い、f031 のテストが表示対象の解析結果を入れるのに使う)
 
@@ -84,7 +87,7 @@ vox-model に次の型を置く (feature 間の契約。 f028・f030・f031・f0
 - 音符の `src_start` が `src_end` 以上、`src_end` がソースのフレーム数より大きい。 トラックの中で音符が元音源時刻の順に並んでいない、または範囲が重なる
 - 音符の `id` が 1 未満、トラックの中で重なる、`next_note_id` 以上
 - `auto`・`quantize`・`original`・`curve_override` が `null` でない
-- タイミングの層の `len` が 1 未満。 層の値と `confidence` が数でない
+- タイミングの層の `len` が 1 未満。 層の `base` と `confidence` が数でない (`null` を含む)。 層の `manual` が `null` でも数でもない
 - `history.bin` のトラックが `phrases` にないハッシュを参照する
 
 範囲の外の値は、版 1 と同じく範囲の端にする: `confidence` は 0.0 以上 1.0 以下。 未知のキーと、`tags` の未知の文字列は無視する。
@@ -123,7 +126,7 @@ vox-model に次の型を置く (feature 間の契約。 f028・f030・f031・f0
 | V4 | フレーズのハッシュとトラックのハッシュが、`### history.bin` の求め方の値と一致する | なし | 11 |
 | V5 | ドキュメントで 1 つのトラックの解析結果を置き換えると、ほかのトラックの `Arc` と、置き換えた解析結果の渡されたフレーズの `Arc` が共有される | なし | 11 |
 | V6 | 音符の列を `group_phrases` で分けると、音符の間が 100 ms ちょうどのところでフレーズが分かれ、100 ms より 1 フレーム短いところでは分かれない (サンプルレート 44100 Hz と 48000 Hz) | 100 ms と、それより 1 フレーム短い間 | 11 |
-| V7 | `### 読むときの検査` の各不正を 1 つずつ含む `project.json` は「開けない」になり、同じ不正を `versions[current]` 以外の版にだけ含む `history.bin` は「編集履歴を読み込めなかった」になる。 `confidence` が 1.0 を超える値は 1.0 に、0.0 未満は 0.0 になる。 未知のキーと `tags` の未知の文字列は無視して開ける | `confidence` の 0.0 と 1.0。 `src_end` がソースのフレーム数に等しい場合 (正しい) と 1 大きい場合 (不正)。 `phrases` が空の配列 (正しい) と、`notes` が空のフレーズ (不正) | 11 |
+| V7 | `### 読むときの検査` の各不正を 1 つずつ含む `project.json` は「開けない」になり、同じ不正を `versions[current]` 以外の版にだけ含む `history.bin` は「編集履歴を読み込めなかった」になる。 `confidence` が 1.0 を超える値は 1.0 に、0.0 未満は 0.0 になる。 未知のキーと `tags` の未知の文字列は無視して開ける | `confidence` の 0.0 と 1.0。 `src_end` がソースのフレーム数に等しい場合 (正しい) と 1 大きい場合 (不正)。 `phrases` が空の配列 (正しい) と、`notes` が空のフレーズ (不正)。 層の `base` と `confidence` が `null` (不正。 `manual` の `null` は手動値なしで正しい) | 11 |
 | V8 | 版 1 の `project.json` と `history.bin` (Phase 1 で保存したもの) を開くと、すべてのトラックが解析結果なしで開け、Undo で版 1 の編集履歴をたどれる。 保存すると版 2 で書かれる | 版 1 と版 2 | 11 |
 | V9 | 版 1 の自動保存のセッションのフォルダから復旧すると、V8 と同じく開ける | なし | 11 |
 | V10 | 解析結果を持つトラックの開始位置補正をコマンドで変えると、すべての音符の `timing.base.start` が補正の変化と同じ量だけずれ、`src` は変わらない。 Undo で元に戻る。 開始位置補正のドラッグ (トランザクション) でも同じで、確定は 1 つの履歴である。 音量を変えるコマンドでは音符が変わらない | 補正の正と負の変化 | 11 |
