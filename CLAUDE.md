@@ -6,18 +6,20 @@
 
 MIT ライセンスのオープンソースとして、GitHub の公開リポジトリで公開する（[LICENSE.md](LICENSE.md)）。
 
-- 依存ライブラリと同梱するモデルは、MIT で配布できるライセンスのものに限る。判断基準は @docs/tech-stack.md の「ライセンス」を参照。
+- 依存ライブラリと同梱するモデルは、MIT で配布できるライセンスのものに限る。判断基準は [docs/tech-stack.md](docs/tech-stack.md) の「ライセンス」を参照。 依存ライブラリや同梱するモデルのライセンスを判断するときに読む。
 - 公開リポジトリなので、秘密情報（APIキー、個人のパス、手元の音源）をコミットしない。
 
 ## 関連ドキュメント
 
 必要になったときに読むこと。
 
-- @docs/spec.md ：機能仕様。機能を実装・変更するときに読む。
-- @docs/tech-stack.md ：技術スタックとライブラリ選定基準。依存ライブラリを追加・変更するときに読む。
-- @docs/tech-spec.md ：内部仕様（クレート構成、データモデル、レンダリング、スレッド設計、テスト戦略など）。設計に関わる実装や、新しいクレート・モジュールを作るときに読む。
-- @docs/glossary.md ：用語とコード上の名前の対応表。新しい型・関数・UI の文言に名前を付けるときに読む。
-- @docs/test-audio.md ：テスト用音源の方針。音声ファイルをリポジトリに追加する前、音源を使うテストを書く前に必ず読む。
+CLAUDE.md では `@` インポートを使わず、通常のリンクで参照する。 `@` の直後にパスを書くと、セッション開始時に参照先の全文が読み込まれるため。
+
+- [docs/spec.md](docs/spec.md) ：機能仕様。機能を実装・変更するときに読む。
+- [docs/tech-stack.md](docs/tech-stack.md) ：技術スタックとライブラリ選定基準。依存ライブラリを追加・変更するときに読む。
+- [docs/tech-spec.md](docs/tech-spec.md) ：内部仕様（クレート構成、データモデル、レンダリング、スレッド設計、テスト戦略など）。設計に関わる実装や、新しいクレート・モジュールを作るときに読む。
+- [docs/glossary.md](docs/glossary.md) ：用語とコード上の名前の対応表。新しい型・関数・UI の文言に名前を付けるときに読む。
+- [docs/test-audio.md](docs/test-audio.md) ：テスト用音源の方針。音声ファイルをリポジトリに追加する前、音源を使うテストを書く前に必ず読む。
 
 ## 開発コマンドと規約
 
@@ -79,10 +81,10 @@ MIT ライセンスのオープンソースとして、GitHub の公開リポジ
 
 ### ステージ規約
 
-- 設計ステージ: @docs/rules/workflow-1-design-stage.md
-- 実装ステージ: @docs/rules/workflow-2-implementation-stage.md
+- 設計ステージ: [docs/rules/workflow-1-design-stage.md](docs/rules/workflow-1-design-stage.md)
+- 実装ステージ: [docs/rules/workflow-2-implementation-stage.md](docs/rules/workflow-2-implementation-stage.md)
 
-判定: 新しい機能・変更の相談を受けたら設計ステージ、 GitHub Issue の実装依頼を受けたら実装ステージ。 規約文書 (`docs/rules/`) とエージェント定義・スキル (`.claude/`) の変更もこの判定に従う
+判定: 新しい機能・変更の相談を受けたら設計ステージ、 GitHub Issue の実装依頼を受けたら実装ステージ。 規約文書 (`docs/rules/`) とエージェント定義・スキル (`.claude/`) の変更もこの判定に従う。 どちらのステージかを判定したら、着手前に該当する規約のファイルを Read する。
 
 ### 設計と実装の原則
 
@@ -120,8 +122,8 @@ spec-reviewer と code-reviewer を opus にしているのは、Max x5 プラ�
 
 ## サブエージェントの dispatch の失敗
 
-サブエージェントの dispatch (`Agent` / `SendMessage`) の呼び出し自体が失敗したときの扱いは @docs/rules/subagent-dispatch.md に従う。
+サブエージェントの dispatch (`Agent` / `SendMessage`) の呼び出し自体が失敗したときの扱いは [docs/rules/subagent-dispatch.md](docs/rules/subagent-dispatch.md) に従う。 dispatch が失敗したときに subagent-dispatch.md を読む。
 
 ## `advisor` ツールの使用
 
-サブエージェントは Claude Code にビルトインされた `advisor` ツールを活用すること。 呼び出し条件と利用方法は @docs/rules/advisor-usage.md に従う。
+サブエージェントは Claude Code にビルトインされた `advisor` ツールを活用すること。 呼び出し条件と利用方法は [docs/rules/advisor-usage.md](docs/rules/advisor-usage.md) に従う。 advisor を呼ぶかを判断する前に advisor-usage.md を読む。
