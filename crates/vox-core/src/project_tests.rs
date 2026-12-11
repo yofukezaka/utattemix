@@ -2526,3 +2526,542 @@ fn open_percent_matches_the_old_formula() {
         }
     }
 }
+
+// ---- 解析結果のファイル (f030): セッションの保持の場所、保存、開く ----
+
+pub(crate) mod f030 {
+    use super::*;
+    use crate::test_support::example_analysis;
+    use crate::{AnalysisFrames, AnalysisHash, Cents, Document};
+    use vox_model::{FrameClass, VocalAnalysis};
+
+    /// 解析結果の違い (サンプルレートと、1 つ目のフレームの F0)。
+    pub(crate) type Spec = (u32, f64);
+
+    /// 版 0 が参照する解析結果 F。
+    pub(crate) const F: Spec = (48000, 6900.0);
+    /// 版 1 が参照する解析結果 G。
+    pub(crate) const G: Spec = (48000, 7000.0);
+    /// どの版も参照しない解析結果 H。
+    pub(crate) const H: Spec = (48000, 7100.0);
+
+    /// 2 フレームのファイルの全バイトを、feature doc の表の順に literal の値から組み立てる。
+    pub(crate) fn bytes_of(spec: Spec) -> Vec<u8> {
+        let (sample_rate, center) = spec;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"VOXANLS1");
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&sample_rate.to_le_bytes());
+        bytes.extend_from_slice(&480u32.to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&2u64.to_le_bytes());
+        for f0 in [center, f64::NAN] {
+            bytes.extend_from_slice(&f0.to_le_bytes());
+        }
+        for drift in [1.5, f64::NAN] {
+            bytes.extend_from_slice(&drift.to_le_bytes());
+        }
+        for probability in [0.9f32, 0.1] {
+            bytes.extend_from_slice(&probability.to_le_bytes());
+        }
+        for loudness in [-20.0f32, -30.0] {
+            bytes.extend_from_slice(&loudness.to_le_bytes());
+        }
+        bytes.extend_from_slice(&[2u8, 1]);
+        bytes
+    }
+
+    /// `bytes_of(spec)` と同じ値の `AnalysisFrames`。
+    pub(crate) fn frames_of(spec: Spec) -> AnalysisFrames {
+        let (sample_rate, center) = spec;
+        let frames = AnalysisFrames::new(
+            sample_rate,
+            480,
+            1,
+            vec![Some(Cents(center)), None],
+            vec![Some(Cents(1.5)), None],
+            vec![0.9, 0.1],
+            vec![-20.0, -30.0],
+            vec![FrameClass::Voiced, FrameClass::Unvoiced],
+        );
+        assert!(frames.is_some(), "正しい列");
+        frames.unwrap()
+    }
+
+    pub(crate) fn hash_of(spec: Spec) -> AnalysisHash {
+        AnalysisHash(*blake3::hash(&bytes_of(spec)).as_bytes())
+    }
+
+    /// 解析結果のファイルの名前 (`<64 桁の小文字の 16 進>.bin`)。
+    pub(crate) fn name_of(spec: Spec) -> String {
+        format!("{}.bin", blake3::hash(&bytes_of(spec)).to_hex())
+    }
+
+    /// `spec` の解析結果を参照するドキュメント (`base` のトラック `id` の解析結果を置き換える)。
+    fn document_with(base: &Document, id: TrackId, spec: Spec) -> Document {
+        let analysis = VocalAnalysis {
+            frames: hash_of(spec),
+            ..example_analysis()
+        };
+        let document = base.with_track_analysis(id, Some(analysis));
+        assert!(document.is_some(), "トラックがある");
+        document.unwrap()
+    }
+
+    fn referenced_by_current(rig: &Rig) -> Option<AnalysisHash> {
+        rig.session.document().tracks()[0]
+            .analysis
+            .as_ref()
+            .map(|analysis| analysis.frames)
+    }
+
+    /// `analysis\` の中のファイル名 (並べ替え済み)。 `analysis\` がなければ空。
+    pub(crate) fn analysis_names(dir: &Path) -> Vec<String> {
+        let folder = dir.join("analysis");
+        if folder.exists() {
+            file_names(&folder)
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub(crate) fn sorted(mut names: Vec<String>) -> Vec<String> {
+        names.sort();
+        names
+    }
+
+    /// 1 トラック (48000 Hz、48000 フレーム) のセッション。 `F`・`G` を保持の場所に入れ、版 0 が F、版 1 が G を
+    /// 参照する編集履歴にする。 まだ保存しない。
+    pub(crate) fn rig_with_f_and_g(options: RigOptions) -> (Rig, TrackId) {
+        let mut rig = Rig::with(options);
+        let id = load_f_and_g(&mut rig);
+        (rig, id)
+    }
+
+    /// `rig` に 1 トラック (48000 Hz、48000 フレーム) を加え、`rig_with_f_and_g` と同じ編集履歴にする。
+    /// 自動保存を組み込んだ後に呼ぶと、自動保存から見て変更がある状態になる。
+    pub(crate) fn load_f_and_g(rig: &mut Rig) -> TrackId {
+        let (_, id) = rig.add_file("f030.wav", &wav_f32(1, 48000, &[0.25; 48000]));
+        let base = (**rig.session.document()).clone();
+        rig.session.insert_analysis_frames(frames_of(F));
+        rig.session.insert_analysis_frames(frames_of(G));
+        rig.session.reset_for_test(document_with(&base, id, F));
+        rig.session
+            .push_version_for_test(document_with(&base, id, G));
+        id
+    }
+
+    /// `rig_with_f_and_g` を `song.voxproj` に保存したもの。
+    fn saved_f_and_g() -> (Rig, PathBuf) {
+        let (mut rig, _) = rig_with_f_and_g(RigOptions::default());
+        let dir = rig.dir("song.voxproj");
+        assert_eq!(rig.save(&dir), vec![saved(&dir)]);
+        assert_eq!(analysis_names(&dir), sorted(vec![name_of(F), name_of(G)]));
+        (rig, dir)
+    }
+
+    /// 別のセッションで `dir` を開く。
+    fn opened_in_new_session(dir: &Path) -> Rig {
+        let mut reader = Rig::new();
+        let events = reader.open(dir);
+        assert!(
+            events.contains(&opened(dir)),
+            "プロジェクトを開ける: {events:?}"
+        );
+        reader
+    }
+
+    // ---- 保持の場所 ----
+
+    #[test]
+    fn insert_returns_the_blake3_hash_of_the_file_bytes_and_lookup_finds_it() {
+        let mut rig = Rig::new();
+        assert!(rig.session.analysis_frames(&hash_of(F)).is_none());
+
+        let hash = rig.session.insert_analysis_frames(frames_of(F));
+
+        assert_eq!(hash, hash_of(F));
+        let found = rig.session.analysis_frames(&hash_of(F));
+        assert!(found.is_some());
+        assert_eq!(*found.unwrap(), frames_of(F));
+        // 別の値は別のハッシュで、入れていないものは引けない
+        assert!(rig.session.analysis_frames(&hash_of(G)).is_none());
+        assert!(
+            rig.session
+                .analysis_frames(&AnalysisHash([0; 32]))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn inserting_the_same_frames_again_returns_the_same_hash_and_keeps_the_stored_value() {
+        let mut rig = Rig::new();
+        let first = rig.session.insert_analysis_frames(frames_of(F));
+        let stored = rig.session.analysis_frames(&first);
+        assert!(stored.is_some());
+        let stored = stored.unwrap();
+
+        let second = rig.session.insert_analysis_frames(frames_of(F));
+
+        assert_eq!(first, hash_of(F));
+        assert_eq!(second, hash_of(F));
+        let after = rig.session.analysis_frames(&second);
+        assert!(after.is_some());
+        assert!(Arc::ptr_eq(&stored, &after.unwrap()), "加え直さない");
+    }
+
+    #[test]
+    fn two_different_frames_are_both_found() {
+        let mut rig = Rig::new();
+        let first = rig.session.insert_analysis_frames(frames_of(F));
+        let second = rig.session.insert_analysis_frames(frames_of(G));
+
+        assert_eq!((first, second), (hash_of(F), hash_of(G)));
+        assert_eq!(
+            rig.session.analysis_frames(&first).as_deref(),
+            Some(&frames_of(F))
+        );
+        assert_eq!(
+            rig.session.analysis_frames(&second).as_deref(),
+            Some(&frames_of(G))
+        );
+    }
+
+    #[test]
+    fn undo_and_redo_do_not_change_what_can_be_looked_up() {
+        let (mut rig, _) = rig_with_f_and_g(RigOptions::default());
+        assert_eq!(referenced_by_current(&rig), Some(hash_of(G)));
+
+        assert!(rig.session.undo());
+        assert_eq!(referenced_by_current(&rig), Some(hash_of(F)));
+        assert!(rig.session.analysis_frames(&hash_of(F)).is_some());
+        assert!(rig.session.analysis_frames(&hash_of(G)).is_some());
+
+        assert!(rig.session.redo());
+        assert_eq!(referenced_by_current(&rig), Some(hash_of(G)));
+        assert!(rig.session.analysis_frames(&hash_of(F)).is_some());
+        assert!(rig.session.analysis_frames(&hash_of(G)).is_some());
+    }
+
+    #[test]
+    fn making_a_version_does_not_release_frames_that_no_version_references() {
+        let (mut rig, _) = rig_with_f_and_g(RigOptions::default());
+        // H はどの版も参照しない (f032 が加えてから、参照する版を作る間の状態)
+        rig.session.insert_analysis_frames(frames_of(H));
+        // Redo の先を捨てる版を作っても、手放さない
+        assert!(rig.session.undo());
+        rig.set_volume(1.0);
+
+        assert!(rig.session.analysis_frames(&hash_of(F)).is_some());
+        assert!(rig.session.analysis_frames(&hash_of(G)).is_some());
+        assert!(rig.session.analysis_frames(&hash_of(H)).is_some());
+    }
+
+    // ---- 保存 (A3 の経路、A7 の経路) ----
+
+    #[test]
+    fn save_writes_only_the_frames_that_a_version_references() {
+        let (mut rig, _) = rig_with_f_and_g(RigOptions::default());
+        // H は保持の場所にあるが、どの版も参照しないので書かない
+        rig.session.insert_analysis_frames(frames_of(H));
+        let dir = rig.dir("song.voxproj");
+
+        assert_eq!(rig.save(&dir), vec![saved(&dir)]);
+
+        assert_eq!(analysis_names(&dir), sorted(vec![name_of(F), name_of(G)]));
+        assert_eq!(read_bytes(&dir.join("analysis"), &name_of(F)), bytes_of(F));
+        assert_eq!(read_bytes(&dir.join("analysis"), &name_of(G)), bytes_of(G));
+    }
+
+    #[test]
+    fn save_does_not_fail_for_a_referenced_hash_that_the_session_does_not_hold() {
+        let mut rig = Rig::new();
+        let (_, id) = rig.add_file("f030.wav", &wav_f32(1, 48000, &[0.25; 48000]));
+        let base = (**rig.session.document()).clone();
+        // 保持の場所に入れていない解析結果を参照する
+        rig.session.reset_for_test(document_with(&base, id, F));
+        let dir = rig.dir("song.voxproj");
+
+        assert_eq!(rig.save(&dir), vec![saved(&dir)]);
+
+        assert_eq!(file_names(&dir), ["history.bin", "project.json"]);
+    }
+
+    #[test]
+    fn save_without_analysis_does_not_create_the_analysis_folder() {
+        let mut rig = Rig::new();
+        rig.add_file("a.wav", &l1_wav());
+        let dir = rig.dir("song.voxproj");
+        // 参照されない解析結果を持っていても作らない
+        rig.session.insert_analysis_frames(frames_of(F));
+
+        assert_eq!(rig.save(&dir), vec![saved(&dir)]);
+
+        assert_eq!(file_names(&dir), ["history.bin", "project.json"]);
+    }
+
+    // ---- 開く (A8、A9 のセッションの段) ----
+
+    #[test]
+    fn a8_opening_the_saved_project_restores_both_frames_the_document_and_the_history() {
+        let (writer, dir) = saved_f_and_g();
+        let (versions, position) = writer.session.history_parts();
+
+        let reader = opened_in_new_session(&dir);
+
+        assert_eq!(
+            reader.session.analysis_frames(&hash_of(F)).as_deref(),
+            Some(&frames_of(F))
+        );
+        assert_eq!(
+            reader.session.analysis_frames(&hash_of(G)).as_deref(),
+            Some(&frames_of(G))
+        );
+        let (opened_versions, opened_position) = reader.session.history_parts();
+        assert_eq!(opened_versions, versions);
+        assert_eq!(opened_position, position);
+        assert_eq!(reader.session.document(), writer.session.document());
+        assert!(!reader.session.opened_without_history());
+        assert!(reader.session.can_undo());
+    }
+
+    #[test]
+    fn a9_a_missing_file_of_the_current_version_opens_without_analysis_and_without_history() {
+        let (_writer, dir) = saved_f_and_g();
+        std::fs::remove_file(dir.join("analysis").join(name_of(G))).unwrap();
+        let mut reader = Rig::new();
+
+        let events = reader.open(&dir);
+
+        assert_eq!(
+            project_events(&events),
+            vec![opened(&dir), SessionEvent::ProjectOpenedWithoutHistory]
+        );
+        assert_eq!(referenced_by_current(&reader), None);
+        assert!(reader.session.document().tracks()[0].analysis.is_none());
+        assert!(!reader.session.can_undo());
+        assert!(reader.session.opened_without_history());
+        // 差し替えた後のドキュメントが参照しないので、F も保持しない
+        assert!(reader.session.analysis_frames(&hash_of(F)).is_none());
+        assert!(reader.session.analysis_frames(&hash_of(G)).is_none());
+    }
+
+    #[test]
+    fn a9_a_missing_file_of_an_old_version_only_opens_without_history_and_keeps_the_current_analysis()
+     {
+        let (_writer, dir) = saved_f_and_g();
+        std::fs::remove_file(dir.join("analysis").join(name_of(F))).unwrap();
+        let mut reader = Rig::new();
+
+        let events = reader.open(&dir);
+
+        assert_eq!(
+            project_events(&events),
+            vec![opened(&dir), SessionEvent::ProjectOpenedWithoutHistory]
+        );
+        assert_eq!(referenced_by_current(&reader), Some(hash_of(G)));
+        assert!(!reader.session.can_undo());
+        assert!(reader.session.opened_without_history());
+        assert_eq!(
+            reader.session.analysis_frames(&hash_of(G)).as_deref(),
+            Some(&frames_of(G))
+        );
+        assert!(reader.session.analysis_frames(&hash_of(F)).is_none());
+    }
+
+    #[test]
+    fn a9_a_corrupt_file_of_the_current_version_opens_without_analysis_and_without_history() {
+        let (_writer, dir) = saved_f_and_g();
+        let path = dir.join("analysis").join(name_of(G));
+        let mut bytes = std::fs::read(&path).unwrap();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0x01;
+        std::fs::write(&path, bytes).unwrap();
+        let mut reader = Rig::new();
+
+        let events = reader.open(&dir);
+
+        assert_eq!(
+            project_events(&events),
+            vec![opened(&dir), SessionEvent::ProjectOpenedWithoutHistory]
+        );
+        assert_eq!(referenced_by_current(&reader), None);
+        assert!(!reader.session.can_undo());
+        assert!(reader.session.opened_without_history());
+    }
+
+    #[test]
+    fn an_unreadable_history_file_loads_only_the_frames_that_the_current_document_references() {
+        let (_writer, dir) = saved_f_and_g();
+        std::fs::remove_file(dir.join("history.bin")).unwrap();
+        let mut reader = Rig::new();
+
+        let events = reader.open(&dir);
+
+        assert_eq!(
+            project_events(&events),
+            vec![opened(&dir), SessionEvent::ProjectOpenedWithoutHistory]
+        );
+        assert_eq!(referenced_by_current(&reader), Some(hash_of(G)));
+        assert_eq!(
+            reader.session.analysis_frames(&hash_of(G)).as_deref(),
+            Some(&frames_of(G))
+        );
+        // 編集履歴がないので、古い版だけが参照する F は読まない
+        assert!(reader.session.analysis_frames(&hash_of(F)).is_none());
+    }
+
+    #[test]
+    fn an_unreadable_history_file_and_a_missing_current_file_open_without_analysis() {
+        let (_writer, dir) = saved_f_and_g();
+        std::fs::remove_file(dir.join("history.bin")).unwrap();
+        std::fs::remove_file(dir.join("analysis").join(name_of(G))).unwrap();
+        let mut reader = Rig::new();
+
+        let events = reader.open(&dir);
+
+        assert_eq!(
+            project_events(&events),
+            vec![opened(&dir), SessionEvent::ProjectOpenedWithoutHistory]
+        );
+        assert_eq!(referenced_by_current(&reader), None);
+        assert!(!reader.session.can_undo());
+        assert!(reader.session.analysis_frames(&hash_of(G)).is_none());
+    }
+
+    // ---- 保存の失敗 (A5 のセッションの経路) ----
+
+    #[test]
+    fn a5_a_failed_analysis_write_fails_the_save_and_leaves_the_previous_files() {
+        let fs = ScriptFs::new();
+        let (mut rig, id) = rig_with_f_and_g(RigOptions {
+            fs: Some(fs.clone()),
+            ..RigOptions::default()
+        });
+        // 版 0 だけを保存した状態にする
+        let base = (**rig.session.document()).clone();
+        rig.session.reset_for_test(document_with(&base, id, F));
+        let dir = rig.dir("song.voxproj");
+        assert_eq!(rig.save(&dir), vec![saved(&dir)]);
+        let project_before = read_bytes(&dir, "project.json");
+        let history_before = read_bytes(&dir, "history.bin");
+        // G を参照する版を積む。 G のファイルを書けない
+        rig.session
+            .push_version_for_test(document_with(&base, id, G));
+        let g_tmp = format!("{}.tmp", name_of(G));
+        fs.fail(
+            Op::CreateNew,
+            &g_tmp,
+            io::ErrorKind::PermissionDenied,
+            u64::MAX,
+        );
+
+        let events = rig.save(&dir);
+
+        assert_eq!(events, vec![save_failed(&dir, SaveError::WriteFailed)]);
+        assert_eq!(fs.count(Op::CreateNew, &g_tmp), 1);
+        assert_eq!(read_bytes(&dir, "project.json"), project_before);
+        assert_eq!(read_bytes(&dir, "history.bin"), history_before);
+        assert_eq!(
+            file_names(&dir),
+            ["analysis", "history.bin", "project.json"]
+        );
+        assert_eq!(analysis_names(&dir), vec![name_of(F)]);
+        assert!(rig.session.is_dirty());
+    }
+
+    #[test]
+    fn a5_a_failed_first_save_to_a_new_folder_leaves_it_empty_and_the_next_save_succeeds() {
+        let fs = ScriptFs::new();
+        let (mut rig, _) = rig_with_f_and_g(RigOptions {
+            fs: Some(fs.clone()),
+            ..RigOptions::default()
+        });
+        let dir = rig.dir("song.voxproj");
+        // G の書き込みで 1 回だけ失敗する (F のファイルは書いた後で消す)
+        fs.fail(
+            Op::CreateNew,
+            &format!("{}.tmp", name_of(G)),
+            io::ErrorKind::PermissionDenied,
+            1,
+        );
+
+        let events = rig.save(&dir);
+
+        assert_eq!(events, vec![save_failed(&dir, SaveError::WriteFailed)]);
+        assert_eq!(file_names(&dir), Vec::<String>::new());
+
+        // 失敗を差し込まない次の保存は、f006 の確認で拒まれずに成功する
+        assert_eq!(rig.save(&dir), vec![saved(&dir)]);
+        assert_eq!(
+            file_names(&dir),
+            ["analysis", "history.bin", "project.json"]
+        );
+        assert_eq!(analysis_names(&dir), sorted(vec![name_of(F), name_of(G)]));
+    }
+
+    #[test]
+    fn a5_a_failed_project_json_rename_after_the_analysis_files_leaves_the_folder_as_before() {
+        let fs = ScriptFs::new();
+        let (mut rig, _) = rig_with_f_and_g(RigOptions {
+            fs: Some(fs.clone()),
+            ..RigOptions::default()
+        });
+        let dir = rig.dir("song.voxproj");
+        fs.fail(
+            Op::Rename,
+            "project.json.tmp",
+            io::ErrorKind::PermissionDenied,
+            1,
+        );
+
+        let events = rig.save(&dir);
+
+        assert_eq!(events, vec![save_failed(&dir, SaveError::WriteFailed)]);
+        assert_eq!(file_names(&dir), Vec::<String>::new());
+        assert_eq!(rig.save(&dir), vec![saved(&dir)]);
+        assert_eq!(analysis_names(&dir), sorted(vec![name_of(F), name_of(G)]));
+    }
+
+    // ---- 差し替え (A12) ----
+
+    #[test]
+    fn a12_a_new_project_releases_the_frames_of_the_previous_project() {
+        let (mut rig, _) = rig_with_f_and_g(RigOptions::default());
+        assert!(rig.session.analysis_frames(&hash_of(F)).is_some());
+
+        assert!(rig.session.new_project());
+
+        assert!(rig.session.analysis_frames(&hash_of(F)).is_none());
+        assert!(rig.session.analysis_frames(&hash_of(G)).is_none());
+    }
+
+    #[test]
+    fn a12_opening_another_project_replaces_the_held_frames_with_that_projects() {
+        // F だけを持つプロジェクトと、G だけを持つプロジェクト
+        let mut writer = Rig::new();
+        let (_, id) = writer.add_file("f030.wav", &wav_f32(1, 48000, &[0.25; 48000]));
+        let base = (**writer.session.document()).clone();
+        writer.session.insert_analysis_frames(frames_of(F));
+        writer.session.insert_analysis_frames(frames_of(G));
+        writer.session.reset_for_test(document_with(&base, id, F));
+        let only_f = writer.dir("only-f.voxproj");
+        assert_eq!(writer.save(&only_f), vec![saved(&only_f)]);
+        writer.session.reset_for_test(document_with(&base, id, G));
+        let only_g = writer.dir("only-g.voxproj");
+        assert_eq!(writer.save(&only_g), vec![saved(&only_g)]);
+
+        let mut reader = opened_in_new_session(&only_f);
+        assert!(reader.session.analysis_frames(&hash_of(F)).is_some());
+        assert!(reader.session.analysis_frames(&hash_of(G)).is_none());
+
+        let events = reader.open(&only_g);
+
+        assert_eq!(project_events(&events), vec![opened(&only_g)]);
+        assert!(reader.session.analysis_frames(&hash_of(F)).is_none());
+        assert_eq!(
+            reader.session.analysis_frames(&hash_of(G)).as_deref(),
+            Some(&frames_of(G))
+        );
+    }
+}

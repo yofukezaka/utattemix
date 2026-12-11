@@ -1,12 +1,18 @@
 //! プロジェクト (フォルダ形式) の保存と読み込み。 `project.json` と `history.bin` の形式、保存の手順、
 //! 開くときの `.bak` の復元と検査、スキーマバージョンの移行を持つ。 ユーザー向けの文は持たず、種類だけを返す。
 
+use std::collections::HashSet;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde_json::Value;
-use vox_model::{Document, Source, ViewSettings};
+use vox_model::{AnalysisFrames, AnalysisHash, Document, Source, SourceHash, ViewSettings};
 
+use crate::analysis_file::{
+    ANALYSIS_DIR, analysis_file_name, analysis_hash, analysis_hash_in_file_name,
+    decode_analysis_frames, encode_analysis_frames,
+};
 use crate::fs_ops::FileOps;
 use crate::project_format::{
     HISTORY_HEADER_LEN, HISTORY_MAGIC, encode_history, encode_project, parse_history, parse_project,
@@ -219,12 +225,40 @@ pub fn write_project(
     fs: &dyn FileOps,
     schema_version: u32,
 ) -> Result<(), SaveError> {
+    write_project_with_analysis(dir, data, history, &[], fs, schema_version)
+}
+
+/// `write_project` に解析結果のファイル (`analysis\`) の書き込みと掃除を加えたもの。
+///
+/// 手順: 保存先の確認 → 保存先のフォルダの作成 → `analysis` の各要素を `analysis\<ハッシュ>.bin` に書く
+/// (同じ名前があれば書かない。 `.tmp` に書いて書き出し、リネームする) → `write_project` の手順 → 編集履歴のどの版も
+/// (と `project.json` のドキュメントも) 参照しない解析結果のファイルを消す (消せなくても成功)。 解析結果の書き込みか `write_project` の手順が失敗したら、
+/// この保存で書いた解析結果のファイルと、この保存で作った `analysis\` を消す (消せなくても `WriteFailed`)。
+/// `analysis` に何も書くものがなければ `analysis\` は作らない。
+pub fn write_project_with_analysis(
+    dir: &Path,
+    data: &ProjectData,
+    history: &HistoryData,
+    analysis: &[Arc<AnalysisFrames>],
+    fs: &dyn FileOps,
+    schema_version: u32,
+) -> Result<(), SaveError> {
     let project_bytes = serialize_project(data, schema_version).ok_or(SaveError::WriteFailed)?;
     let history_bytes = serialize_history(history, schema_version).ok_or(SaveError::WriteFailed)?;
     check_destination(dir, fs)?;
     fs.create_dir_all(dir).map_err(|_| SaveError::WriteFailed)?;
+    let mut placement = AnalysisPlacement::new(dir, fs);
+    if placement.write(analysis).is_err() {
+        placement.roll_back();
+        return Err(SaveError::WriteFailed);
+    }
     let mut save = Save::new(dir, fs);
-    save.run(&history_bytes, &project_bytes)
+    if let Err(error) = save.run(&history_bytes, &project_bytes) {
+        placement.roll_back();
+        return Err(error);
+    }
+    remove_unreferenced_analysis(dir, data, history, fs);
+    Ok(())
 }
 
 /// 保存先が、`project.json` を持たない空でないフォルダなら保存しない。
@@ -239,6 +273,110 @@ fn check_destination(dir: &Path, fs: &dyn FileOps) -> Result<(), SaveError> {
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(_) => Err(SaveError::WriteFailed),
+    }
+}
+
+/// 保存 1 回ぶんの解析結果のファイルの書き込み。 失敗したときに、この保存で書いたものだけを消せるようにする。
+struct AnalysisPlacement<'a> {
+    fs: &'a dyn FileOps,
+    folder: PathBuf,
+    /// この保存で `analysis\` を作った (作る前になかった)。
+    created_folder: bool,
+    /// この保存で本来の名前にリネームしたファイル。
+    placed: Vec<PathBuf>,
+    /// 書いている途中の `.tmp`。
+    writing: Option<PathBuf>,
+}
+
+impl<'a> AnalysisPlacement<'a> {
+    fn new(dir: &Path, fs: &'a dyn FileOps) -> AnalysisPlacement<'a> {
+        AnalysisPlacement {
+            fs,
+            folder: dir.join(ANALYSIS_DIR),
+            created_folder: false,
+            placed: Vec::new(),
+            writing: None,
+        }
+    }
+
+    /// 同じ名前のファイルがない解析結果だけを、`<名前>.tmp` → 書き出し → リネームの順で書く。
+    /// 書くものが 1 つもなければ `analysis\` を作らない。
+    fn write(&mut self, analysis: &[Arc<AnalysisFrames>]) -> io::Result<()> {
+        for frames in analysis {
+            let bytes = encode_analysis_frames(frames);
+            let name = analysis_file_name(&analysis_hash(&bytes));
+            let path = self.folder.join(&name);
+            if self.fs.exists(&path) {
+                continue;
+            }
+            if !self.created_folder && !self.fs.exists(&self.folder) {
+                self.created_folder = true;
+                self.fs.create_dir_all(&self.folder)?;
+            }
+            let tmp = self.folder.join(format!("{name}.tmp"));
+            self.writing = Some(tmp.clone());
+            write_new_file(self.fs, &tmp, &bytes)?;
+            self.fs.rename(&tmp, &path)?;
+            self.writing = None;
+            self.placed.push(path);
+        }
+        Ok(())
+    }
+
+    /// この保存で書いたファイルと `.tmp` を消し、この保存で作った `analysis\` を消す。 失敗は扱わない。
+    fn roll_back(&self) {
+        if let Some(tmp) = &self.writing
+            && self.fs.exists(tmp)
+        {
+            let _ = self.fs.remove_file(tmp);
+        }
+        for path in &self.placed {
+            let _ = self.fs.remove_file(path);
+        }
+        if self.created_folder {
+            let _ = self.fs.remove_dir(&self.folder);
+        }
+    }
+}
+
+/// `path` に `bytes` を新しく書き、書き込み口を閉じてからディスクに書き出す。 前の保存が落ちて残った同名のファイルは消す。
+fn write_new_file(fs: &dyn FileOps, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if fs.exists(path) {
+        fs.remove_file(path)?;
+    }
+    let mut writer = fs.create_new(path)?;
+    writer.write_all(bytes)?;
+    writer.flush()?;
+    drop(writer);
+    fs.sync_all(path)
+}
+
+/// `analysis\` の中の、名前が `<64 桁の小文字の 16 進>.bin` か `<64 桁の小文字の 16 進>.bin.tmp` で、
+/// 編集履歴のどの版も (と `project.json` のドキュメントも) 参照しないファイルを消す。 そのほかのファイルとフォルダには触れない。 失敗は無視する。
+fn remove_unreferenced_analysis(
+    dir: &Path,
+    data: &ProjectData,
+    history: &HistoryData,
+    fs: &dyn FileOps,
+) {
+    let Ok(entries) = fs.list_dir(&dir.join(ANALYSIS_DIR)) else {
+        return;
+    };
+    let referenced: HashSet<AnalysisHash> = history
+        .versions
+        .iter()
+        .chain(std::iter::once(&data.document))
+        .flat_map(|document| document.tracks())
+        .filter_map(|track| track.analysis.as_ref().map(|analysis| analysis.frames))
+        .collect();
+    for path in entries {
+        let hash = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(analysis_hash_in_file_name);
+        if hash.is_some_and(|hash| !referenced.contains(&hash)) {
+            let _ = fs.remove_file(&path);
+        }
     }
 }
 
@@ -316,16 +454,8 @@ impl<'a> Save<'a> {
         self.write_new(&self.history.tmp, history_bytes)
     }
 
-    /// `path` に `bytes` を新しく書き、書き込み口を閉じてからディスクに書き出す。 前の保存が落ちて残った同名のファイルは消す。
     fn write_new(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        if self.fs.exists(path) {
-            self.fs.remove_file(path)?;
-        }
-        let mut writer = self.fs.create_new(path)?;
-        writer.write_all(bytes)?;
-        writer.flush()?;
-        drop(writer);
-        self.fs.sync_all(path)
+        write_new_file(self.fs, path, bytes)
     }
 
     fn remove_stale_baks(&self) -> io::Result<()> {
@@ -422,6 +552,116 @@ pub fn read_project(
     // (4)(5)
     let history = read_history(dir, fs, migrations, file_version, &project)?;
     Ok(OpenedProject { project, history })
+}
+
+/// 解析結果のファイルを読んだ結果。
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnalysisLoad {
+    /// 使えた解析結果 (ハッシュと値)。 参照が現れる版の順 (古い順)、トラックの順。
+    pub frames: Vec<(AnalysisHash, AnalysisFrames)>,
+}
+
+/// 開いたプロジェクトが参照する解析結果のファイル (`analysis\<ハッシュ>.bin`) を読み、検査する。
+///
+/// 読む対象は、`opened.history` があれば全版、なければ `opened.project.document` だけが参照するもの。
+/// 読めない、形式として壊れている、全バイトの blake3 が名前と違う、参照するトラックのソースのサンプルレートと
+/// 違う、のどれかのファイルは使えない。 使えないファイルが 1 つでもあれば、`opened.project.document` でそれを
+/// 参照するトラックを解析結果なしにし、`opened.history` を `None` (編集履歴を読み込めなかった) にする。
+/// 戻り値には、使えたもののうち、結果の `opened.project.document` が参照するものだけを入れる。
+pub fn read_project_analysis(
+    dir: &Path,
+    opened: &mut OpenedProject,
+    fs: &dyn FileOps,
+) -> AnalysisLoad {
+    let references = analysis_references(opened);
+    let mut usable: Vec<(AnalysisHash, AnalysisFrames)> = Vec::new();
+    let mut unusable: HashSet<AnalysisHash> = HashSet::new();
+    for (hash, source_hashes) in references {
+        let frames = read_analysis_file(dir, &hash, fs).filter(|frames| {
+            source_hashes.iter().all(|source_hash| {
+                opened
+                    .project
+                    .sources
+                    .iter()
+                    .find(|source| source.hash == *source_hash)
+                    .is_some_and(|source| source.sample_rate == frames.sample_rate())
+            })
+        });
+        match frames {
+            Some(frames) => usable.push((hash, frames)),
+            None => {
+                unusable.insert(hash);
+            }
+        }
+    }
+    if unusable.is_empty() {
+        return AnalysisLoad { frames: usable };
+    }
+    let affected: Vec<_> = opened
+        .project
+        .document
+        .tracks()
+        .iter()
+        .filter(|track| {
+            track
+                .analysis
+                .as_ref()
+                .is_some_and(|analysis| unusable.contains(&analysis.frames))
+        })
+        .map(|track| track.id)
+        .collect();
+    for id in affected {
+        if let Some(document) = opened.project.document.with_track_analysis(id, None) {
+            opened.project.document = document;
+        }
+    }
+    // 使えないファイルは、`history` がある場合は必ずどれかの版が参照している
+    opened.history = None;
+    let kept: HashSet<AnalysisHash> = opened
+        .project
+        .document
+        .tracks()
+        .iter()
+        .filter_map(|track| track.analysis.as_ref().map(|analysis| analysis.frames))
+        .collect();
+    usable.retain(|(hash, _)| kept.contains(hash));
+    AnalysisLoad { frames: usable }
+}
+
+/// 読む対象の解析結果のハッシュと、それを参照するトラックのソースのハッシュ。 重複なく、参照が現れる順。
+fn analysis_references(opened: &OpenedProject) -> Vec<(AnalysisHash, Vec<SourceHash>)> {
+    let documents: Vec<&Document> = match &opened.history {
+        Some(history) => history.versions.iter().collect(),
+        None => vec![&opened.project.document],
+    };
+    let mut references: Vec<(AnalysisHash, Vec<SourceHash>)> = Vec::new();
+    for track in documents.iter().flat_map(|document| document.tracks()) {
+        let Some(analysis) = &track.analysis else {
+            continue;
+        };
+        match references
+            .iter_mut()
+            .find(|(hash, _)| *hash == analysis.frames)
+        {
+            Some((_, sources)) => {
+                if !sources.contains(&track.source) {
+                    sources.push(track.source);
+                }
+            }
+            None => references.push((analysis.frames, vec![track.source])),
+        }
+    }
+    references
+}
+
+/// `analysis\<ハッシュ>.bin` を読み、全バイトの blake3 が名前と合い、形式として正しければ値を返す。
+fn read_analysis_file(dir: &Path, hash: &AnalysisHash, fs: &dyn FileOps) -> Option<AnalysisFrames> {
+    let path = dir.join(ANALYSIS_DIR).join(analysis_file_name(hash));
+    let bytes = read_all(fs, &path).ok()?;
+    if analysis_hash(&bytes) != *hash {
+        return None;
+    }
+    decode_analysis_frames(&bytes)
 }
 
 /// 前の保存や戻す処理が途中で落ちて残った `.bak` を元の名前に戻す。 戻す処理の失敗は無視する (そのあとの読み取りが失敗として扱う)。

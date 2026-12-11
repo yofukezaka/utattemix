@@ -15,10 +15,11 @@ use vox_io::project::{
 };
 use vox_io::{Decoder, DefaultDecoder, FileOps, LoadEnv, LoadError, LoadObserver, RealFileOps};
 use vox_model::{
-    Document, Seconds, SourceFrame, SourceHash, TrackId, TrackRole, TrackTimebase, ViewSettings,
-    track_name_from_file_name,
+    AnalysisFrames, AnalysisHash, Document, Seconds, SourceFrame, SourceHash, TrackId, TrackRole,
+    TrackTimebase, ViewSettings, track_name_from_file_name,
 };
 
+use crate::analysis_store::AnalysisStore;
 use crate::audio_settings::{AudioSettings, BufferChoice, DeviceChoice, RateChoice};
 use crate::autosave::{AutosaveSession, AutosaveSnapshot, AutosaveStatus};
 use crate::command::Command;
@@ -127,10 +128,12 @@ impl Default for SessionConfig {
 /// プロジェクトのパスを持たない (一度も保存していない) ときの、ジョブの行の名前。
 const UNTITLED_NAME: &str = "無題";
 
-/// 自動保存を始めた時点の写し (最後に commit した版、編集履歴、登録簿のパス、表示設定)。
+/// 自動保存を始めた時点の写し (最後に commit した版、編集履歴、編集履歴が参照する解析結果、登録簿のパス、表示設定)。
+#[allow(clippy::too_many_arguments)]
 fn autosave_snapshot(
     history: &History,
     registry: &SourceRegistry,
+    analysis: &AnalysisStore,
     view: ViewSettings,
     project_path: Option<&Path>,
     relink_count: u64,
@@ -142,6 +145,7 @@ fn autosave_snapshot(
         relink_count,
         versions: history.versions().to_vec(),
         position: history.position(),
+        analysis: analysis.referenced_by(history.versions()),
         registry_sources: registry.all_sources(),
         view,
         project_path: project_path
@@ -178,6 +182,8 @@ pub struct Session {
     /// 保留していた追加を適用した結果の出来事。 次の `poll` が返す。
     deferred_events: Vec<SessionEvent>,
     registry: SourceRegistry,
+    /// 解析のフレームの値の保持の場所。 ドキュメントの版の外にあり、Undo/Redo で変わらない。 `install` だけが差し替える。
+    analysis: AnalysisStore,
     /// 実行中のジョブ (始めた順) と、結果を受け取る 1 本のチャンネル。 終わったジョブは `poll` が結果を
     /// 受け取るときに外す。
     host: JobHost,
@@ -262,6 +268,7 @@ impl Session {
             pending_commands: Vec::new(),
             deferred_events: Vec::new(),
             registry: SourceRegistry::new(),
+            analysis: AnalysisStore::default(),
             host: JobHost::new(),
             project_path: None,
             last_saved,
@@ -313,6 +320,17 @@ impl Session {
 
     pub fn registry(&self) -> &SourceRegistry {
         &self.registry
+    }
+
+    /// `hash` の解析のフレームの値。 保持していなければ `None`。
+    pub fn analysis_frames(&self, hash: &AnalysisHash) -> Option<Arc<AnalysisFrames>> {
+        self.analysis.get(hash)
+    }
+
+    /// `frames` を保持の場所に加え、`encode_analysis_frames` のバイト列の `analysis_hash` を返す。
+    /// 同じハッシュがすでにあれば加えずに同じハッシュを返す。
+    pub fn insert_analysis_frames(&mut self, frames: AnalysisFrames) -> AnalysisHash {
+        self.analysis.insert(frames)
     }
 
     /// コマンドを適用して、新しい版を履歴に積む。 ドキュメントが変わらなければ (拒んだ場合と、同じ値の設定)
@@ -474,6 +492,13 @@ impl Session {
         self.deferred_events.clear();
         self.history = History::new(Arc::new(document));
         self.last_saved = self.history.current_id();
+    }
+
+    /// 新しい版 `document` を履歴に積む (テスト用。 コマンドでは作れない、解析結果の違う版を作る)。
+    /// 再生には知らせない。 `reset_for_test` と同じく、保持の場所は変えない。
+    #[cfg(test)]
+    pub(crate) fn push_version_for_test(&mut self, document: Document) {
+        self.history.push(Arc::new(document));
     }
 
     /// 読み込みのジョブを始める。 ハッシュの計算、デコード、ピークの作成はワーカースレッドで動く。
@@ -679,6 +704,7 @@ impl Session {
             versions: self.history.versions().to_vec(),
             position: self.history.position(),
             registry_sources: self.registry.all_sources(),
+            analysis: self.analysis.referenced_by(self.history.versions()),
             view,
             base_dir,
             fs: Arc::clone(&self.config.fs),
@@ -830,7 +856,14 @@ impl Session {
         if self.is_saving() || self.is_opening() {
             return false;
         }
-        self.install(Document::new(), None, false, SourceRegistry::new(), None);
+        self.install(
+            Document::new(),
+            None,
+            false,
+            SourceRegistry::new(),
+            AnalysisStore::default(),
+            None,
+        );
         true
     }
 
@@ -869,18 +902,33 @@ impl Session {
             history,
             view,
             registry,
+            analysis,
         } = *bundle;
         let lost = history.is_none();
         match recovered {
             Some(project_path) => {
                 // 復旧: 元のプロジェクトに結び付け (セッションのフォルダのパスは使わない)、「最後に保存した版」を持たない
-                self.install(document, history, lost, registry, project_path.clone());
+                self.install(
+                    document,
+                    history,
+                    lost,
+                    registry,
+                    analysis,
+                    project_path.clone(),
+                );
                 self.recovered_dirty = true;
                 self.recovery_opened();
                 events.push(SessionEvent::ProjectRecovered { project_path, view });
             }
             None => {
-                self.install(document, history, lost, registry, Some(dir.clone()));
+                self.install(
+                    document,
+                    history,
+                    lost,
+                    registry,
+                    analysis,
+                    Some(dir.clone()),
+                );
                 events.push(SessionEvent::ProjectOpened { path: dir, view });
             }
         }
@@ -889,7 +937,8 @@ impl Session {
         }
     }
 
-    /// ドキュメント・編集履歴・ソースの登録簿・プロジェクトのパスを、まとめて差し替える (開く、新規プロジェクト)。
+    /// ドキュメント・編集履歴・ソースの登録簿・解析のフレームの値の保持の場所・プロジェクトのパスを、まとめて
+    /// 差し替える (開く、新規プロジェクト)。 解析のフレームの値を手放すのは、ここだけ。
     ///
     /// 読み込みのジョブはキャンセルし、トランザクションと保留したコマンドは捨てる。 再生は止めて位置を 0 に戻し、
     /// 全トラックに新しい入力の版番号を振る。 差し替えた直後は未保存の変更なし。
@@ -899,6 +948,7 @@ impl Session {
         history: Option<HistoryData>,
         history_lost: bool,
         registry: SourceRegistry,
+        analysis: AnalysisStore,
         project_path: Option<PathBuf>,
     ) {
         // 読み込みと再リンクのジョブはキャンセルする (差し替えた後のドキュメントにトラックを加えたり、パスを変えたりしない)
@@ -922,6 +972,7 @@ impl Session {
             None => History::new(Arc::new(document)),
         };
         self.registry = registry;
+        self.analysis = analysis;
         self.project_path = project_path;
         self.last_saved = self.history.current_id();
         // 再リンクによる未保存の変更の判定の起点も、差し替えた時点にする
@@ -952,6 +1003,7 @@ impl Session {
             autosave,
             history,
             registry,
+            analysis,
             project_path,
             autosave_view,
             relink_count,
@@ -966,6 +1018,7 @@ impl Session {
             autosave_snapshot(
                 history,
                 registry,
+                analysis,
                 *autosave_view,
                 project_path.as_deref(),
                 relinks,
@@ -1214,6 +1267,7 @@ impl Session {
             recovery,
             history,
             registry,
+            analysis,
             project_path,
             autosave_view,
             relink_count,
@@ -1229,6 +1283,7 @@ impl Session {
             autosave_snapshot(
                 history,
                 registry,
+                analysis,
                 *autosave_view,
                 project_path.as_deref(),
                 *relink_count,

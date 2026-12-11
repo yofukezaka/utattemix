@@ -5,6 +5,14 @@
 use std::fs::OpenOptions;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use vox_model::{AnalysisFrames, AnalysisHash};
+
+use crate::analysis_file::{
+    ANALYSIS_DIR, analysis_file_name, analysis_hash, analysis_hash_in_file_name,
+    encode_analysis_frames,
+};
 
 /// セッションのフォルダの中の `session.lock`。
 pub const LOCK_FILE: &str = "session.lock";
@@ -183,6 +191,70 @@ fn removed(result: io::Result<()>) -> bool {
     }
 }
 
+/// `analysis\` の中のファイルを名前の順にすべて消してから、`analysis\` を消す。 1 つ失敗しても残りのファイルは
+/// 試みる。 すべて消せたら `true`。
+fn remove_analysis_dir(fs: &dyn AutosaveFs, dir: &Path) -> bool {
+    let mut files = match fs.list_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(_) => return false,
+    };
+    files.sort();
+    let mut all_removed = true;
+    for path in files {
+        all_removed &= removed(fs.remove_file(&path));
+    }
+    all_removed && removed(fs.remove_dir(dir))
+}
+
+/// `analysis` の各解析結果を、`dir` (`analysis\`) に書く。 同じ名前のファイルがあれば書かない。 なければ `dir` を
+/// (なければ) 作り、`<名前>.tmp` に書いてディスクに書き出し、リネームする。 失敗したら、その `.tmp` を消して失敗を返す。
+fn write_analysis_files(
+    fs: &dyn AutosaveFs,
+    dir: &Path,
+    analysis: &[Arc<AnalysisFrames>],
+) -> io::Result<()> {
+    for frames in analysis {
+        let bytes = encode_analysis_frames(frames);
+        let name = analysis_file_name(&analysis_hash(&bytes));
+        let target = dir.join(&name);
+        if fs.exists(&target) {
+            continue;
+        }
+        if !fs.is_dir(dir) {
+            fs.create_dir_all(dir)?;
+        }
+        let tmp = dir.join(format!("{name}.tmp"));
+        let placed = fs
+            .write_file(&tmp, &bytes)
+            .and_then(|()| fs.sync_file(&tmp))
+            .and_then(|()| fs.rename(&tmp, &target));
+        if let Err(error) = placed {
+            // 一時ファイルは残さない (消せなくても、次の書き込みが作り直す)
+            let _ = fs.remove_file(&tmp);
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+/// `dir` (`analysis\`) の中の、名前が `<64 桁の小文字の 16 進>.bin` か `.bin.tmp` で、ハッシュが `referenced` にない
+/// ファイルを消す。 そのほかのファイルとフォルダには触れない。 失敗は無視する。
+fn remove_unreferenced_analysis(fs: &dyn AutosaveFs, dir: &Path, referenced: &[AnalysisHash]) {
+    let Ok(entries) = fs.list_dir(dir) else {
+        return;
+    };
+    for path in entries {
+        let hash = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(analysis_hash_in_file_name);
+        if hash.is_some_and(|hash| !referenced.contains(&hash)) {
+            let _ = fs.remove_file(&path);
+        }
+    }
+}
+
 /// 同じ名前のフォルダがあれば `-2`、`-3`、… を付けて、まだない名前のフォルダを作る。
 fn create_unique_folder(fs: &dyn AutosaveFs, root: &Path, base_name: &str) -> io::Result<PathBuf> {
     // 同じ名前の衝突が果てしなく続く (偽のファイル操作など) 場合に止める
@@ -271,11 +343,33 @@ impl SessionDir {
     /// 3 つのファイルを、`history.bin` → `session.json` → `project.json` の順に書く。 それぞれ一時ファイルに書き、
     /// ディスクに書き出してからリネームする。 失敗したら、その一時ファイルを消して失敗を返す (すでに置いたファイルは
     /// そのまま)。
+    ///
+    /// テスト専用。 解析結果は渡さない (`write_with_analysis` に空を渡すのと同じで、`analysis\` に名前の規則に合うファイルがあれば消す)。
+    /// 本番は `write_with_analysis` を使う。
+    #[cfg(test)]
     pub fn write(&self, fs: &dyn AutosaveFs, files: &AutosaveFiles) -> io::Result<()> {
+        self.write_with_analysis(fs, files, &[], &[])
+    }
+
+    /// 解析結果のファイル (`analysis\<ハッシュ>.bin`) を先に書き、続けて `write` と同じ 3 つのファイルを書き、最後に
+    /// `referenced` にない解析結果のファイルを消す。 解析結果のファイルは、同じ名前があれば書かず、なければ
+    /// `<名前>.tmp` に書いてディスクに書き出し、リネームする。 書くものがなければ `analysis\` は作らない。
+    /// 解析結果のファイルを書けなければ、3 つのファイルを書かずに失敗を返す (すでに置いた解析結果のファイルは
+    /// 残す。 失敗した `.tmp` は消す)。 消す対象は名前が `<64 桁の小文字の 16 進>.bin` か `.bin.tmp` のものだけで、
+    /// 消せなくても成功とする。
+    pub fn write_with_analysis(
+        &self,
+        fs: &dyn AutosaveFs,
+        files: &AutosaveFiles,
+        analysis: &[Arc<AnalysisFrames>],
+        referenced: &[AnalysisHash],
+    ) -> io::Result<()> {
         let folder = self
             .folder
             .as_deref()
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        let analysis_dir = folder.join(ANALYSIS_DIR);
+        write_analysis_files(fs, &analysis_dir, analysis)?;
         for (name, bytes) in [
             (HISTORY_FILE, &files.history),
             (SESSION_FILE, &files.session),
@@ -293,6 +387,7 @@ impl SessionDir {
                 return Err(error);
             }
         }
+        remove_unreferenced_analysis(fs, &analysis_dir, referenced);
         Ok(())
     }
 
@@ -320,7 +415,13 @@ impl SessionDir {
         remaining.sort();
         let mut all_removed = true;
         for path in remaining {
-            all_removed &= removed(fs.remove_file(&path));
+            let is_analysis_dir =
+                path.file_name().is_some_and(|name| name == ANALYSIS_DIR) && fs.is_dir(&path);
+            all_removed &= if is_analysis_dir {
+                remove_analysis_dir(fs, &path)
+            } else {
+                removed(fs.remove_file(&path))
+            };
         }
         // 3. `session.lock` を閉じてから、`session.lock` とフォルダを消す
         self.lock = None;
@@ -345,7 +446,7 @@ mod tests {
     struct ScriptFs {
         calls: Mutex<Vec<(&'static str, PathBuf)>>,
         /// 失敗させる (操作名, ファイル名)。 ファイル名は、リネームでは移動先のもの。
-        failing: Mutex<Vec<(&'static str, &'static str)>>,
+        failing: Mutex<Vec<(&'static str, String)>>,
     }
 
     impl ScriptFs {
@@ -356,8 +457,8 @@ mod tests {
             }
         }
 
-        fn fail(&self, op: &'static str, name: &'static str) {
-            self.failing.lock().unwrap().push((op, name));
+        fn fail(&self, op: &'static str, name: &str) {
+            self.failing.lock().unwrap().push((op, name.to_string()));
         }
 
         fn stop_failing(&self) {
@@ -981,5 +1082,427 @@ mod tests {
             serde_json::json!({"project_path": r"C:\music\song.voxproj", "saved_at": 1767225600})
         );
         assert!(with["saved_at"].is_i64(), "整数の形で書く");
+    }
+
+    // ---- 解析結果のファイル (f030) ----
+
+    /// 2 フレームの解析結果のファイルの全バイトを、feature doc の表の順に literal の値から組み立てる。
+    fn analysis_bytes(center: f64) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"VOXANLS1");
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&48000u32.to_le_bytes());
+        bytes.extend_from_slice(&480u32.to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&2u64.to_le_bytes());
+        for f0 in [center, f64::NAN] {
+            bytes.extend_from_slice(&f0.to_le_bytes());
+        }
+        for drift in [1.5, f64::NAN] {
+            bytes.extend_from_slice(&drift.to_le_bytes());
+        }
+        for probability in [0.9f32, 0.1] {
+            bytes.extend_from_slice(&probability.to_le_bytes());
+        }
+        for loudness in [-20.0f32, -30.0] {
+            bytes.extend_from_slice(&loudness.to_le_bytes());
+        }
+        bytes.extend_from_slice(&[2u8, 1]);
+        bytes
+    }
+
+    /// `analysis_bytes(center)` と同じ値。
+    fn analysis_frames(center: f64) -> Arc<AnalysisFrames> {
+        use vox_model::{Cents, FrameClass};
+        let frames = AnalysisFrames::new(
+            48000,
+            480,
+            1,
+            vec![Some(Cents(center)), None],
+            vec![Some(Cents(1.5)), None],
+            vec![0.9, 0.1],
+            vec![-20.0, -30.0],
+            vec![FrameClass::Voiced, FrameClass::Unvoiced],
+        );
+        assert!(frames.is_some(), "正しい列");
+        Arc::new(frames.unwrap())
+    }
+
+    const F: f64 = 6900.0;
+    const G: f64 = 7000.0;
+    const H: f64 = 7100.0;
+
+    fn hex_of(center: f64) -> String {
+        blake3::hash(&analysis_bytes(center)).to_hex().to_string()
+    }
+
+    fn hash_of(center: f64) -> AnalysisHash {
+        AnalysisHash(*blake3::hash(&analysis_bytes(center)).as_bytes())
+    }
+
+    /// 解析結果のファイルの名前 (`<64 桁の小文字の 16 進>.bin`)。
+    fn name_of(center: f64) -> String {
+        format!("{}.bin", hex_of(center))
+    }
+
+    fn tmp_name_of(center: f64) -> String {
+        format!("{}.bin.tmp", hex_of(center))
+    }
+
+    fn sorted(mut names: Vec<String>) -> Vec<String> {
+        names.sort();
+        names
+    }
+
+    /// 準備して、`centers` の解析結果を渡して 3 つのファイルを書いた状態。
+    fn written_with(tmp: &TempDir, fs: &dyn AutosaveFs, centers: &[f64]) -> SessionDir {
+        let mut dir = SessionDir::new();
+        dir.prepare(fs, &tmp.path().join("autosave"), "1000-42")
+            .unwrap();
+        let analysis: Vec<_> = centers.iter().map(|c| analysis_frames(*c)).collect();
+        let referenced: Vec<_> = centers.iter().map(|c| hash_of(*c)).collect();
+        dir.write_with_analysis(fs, &files(), &analysis, &referenced)
+            .unwrap();
+        dir
+    }
+
+    #[test]
+    fn write_with_analysis_puts_the_analysis_files_before_the_three_files() {
+        let tmp = TempDir::new("autosave-analysis-order");
+        let fs = ScriptFs::new();
+        let dir = written_with(&tmp, &fs, &[F, G]);
+        let folder = dir.folder().unwrap().to_path_buf();
+
+        let pair = |op: &str, name: String| (op.to_string(), name);
+        assert_eq!(
+            fs.sequence(&["write_file", "sync_file", "rename"]),
+            vec![
+                pair("write_file", tmp_name_of(F)),
+                pair("sync_file", tmp_name_of(F)),
+                pair("rename", name_of(F)),
+                pair("write_file", tmp_name_of(G)),
+                pair("sync_file", tmp_name_of(G)),
+                pair("rename", name_of(G)),
+                pair("write_file", "history.bin.tmp".to_string()),
+                pair("sync_file", "history.bin.tmp".to_string()),
+                pair("rename", "history.bin".to_string()),
+                pair("write_file", "session.json.tmp".to_string()),
+                pair("sync_file", "session.json.tmp".to_string()),
+                pair("rename", "session.json".to_string()),
+                pair("write_file", "project.json.tmp".to_string()),
+                pair("sync_file", "project.json.tmp".to_string()),
+                pair("rename", "project.json".to_string()),
+            ]
+        );
+        assert_eq!(
+            entries(&folder),
+            vec![
+                "analysis",
+                "history.bin",
+                "project.json",
+                "session.json",
+                "session.lock"
+            ]
+        );
+        assert_eq!(
+            entries(&folder.join("analysis")),
+            sorted(vec![name_of(F), name_of(G)])
+        );
+        assert_eq!(
+            std::fs::read(folder.join("analysis").join(name_of(F))).unwrap(),
+            analysis_bytes(F)
+        );
+        assert_eq!(
+            std::fs::read(folder.join("analysis").join(name_of(G))).unwrap(),
+            analysis_bytes(G)
+        );
+    }
+
+    #[test]
+    fn write_with_analysis_does_not_write_a_file_whose_name_already_exists() {
+        let tmp = TempDir::new("autosave-analysis-existing");
+        let fs = ScriptFs::new();
+        let mut dir = SessionDir::new();
+        dir.prepare(&fs, &tmp.path().join("autosave"), "1000-42")
+            .unwrap();
+        let folder = dir.folder().unwrap().to_path_buf();
+        // F は同じ名前のファイルがある (中身は違っても、名前が同じなら書かない)。 G はない
+        std::fs::create_dir(folder.join("analysis")).unwrap();
+        std::fs::write(folder.join("analysis").join(name_of(F)), b"existing").unwrap();
+
+        dir.write_with_analysis(
+            &fs,
+            &files(),
+            &[analysis_frames(F), analysis_frames(G)],
+            &[hash_of(F), hash_of(G)],
+        )
+        .unwrap();
+
+        let written_tmp: Vec<String> = fs
+            .names("write_file")
+            .into_iter()
+            .filter(|name| name.len() == 64 + ".bin.tmp".len())
+            .collect();
+        assert_eq!(written_tmp, vec![tmp_name_of(G)]);
+        assert_eq!(
+            std::fs::read(folder.join("analysis").join(name_of(F))).unwrap(),
+            b"existing"
+        );
+        assert_eq!(
+            std::fs::read(folder.join("analysis").join(name_of(G))).unwrap(),
+            analysis_bytes(G)
+        );
+    }
+
+    #[test]
+    fn write_with_analysis_does_not_make_the_analysis_folder_when_there_is_nothing_to_write() {
+        let tmp = TempDir::new("autosave-analysis-none");
+        let fs = ScriptFs::new();
+        let mut dir = SessionDir::new();
+        dir.prepare(&fs, &tmp.path().join("autosave"), "1000-42")
+            .unwrap();
+
+        dir.write_with_analysis(&fs, &files(), &[], &[]).unwrap();
+
+        assert_eq!(
+            entries(dir.folder().unwrap()),
+            vec![
+                "history.bin",
+                "project.json",
+                "session.json",
+                "session.lock"
+            ]
+        );
+        assert!(!fs.names("create_dir_all").contains(&"analysis".to_string()));
+    }
+
+    #[test]
+    fn a_failure_writing_an_analysis_file_writes_none_of_the_three_files() {
+        // 2 つ目のファイル (G) の書き込み・書き出し・リネームのどこで失敗しても、3 つのファイルは書かれず、
+        // 失敗した `.tmp` は残らず、すでに置いた F は残る
+        for (op, name) in [
+            ("write_file", tmp_name_of(G)),
+            ("sync_file", tmp_name_of(G)),
+            ("rename", name_of(G)),
+        ] {
+            let tmp = TempDir::new("autosave-analysis-fails");
+            let fs = ScriptFs::new();
+            fs.fail(op, &name);
+            let mut dir = SessionDir::new();
+            dir.prepare(&fs, &tmp.path().join("autosave"), "1000-42")
+                .unwrap();
+            let folder = dir.folder().unwrap().to_path_buf();
+
+            let result = dir.write_with_analysis(
+                &fs,
+                &files(),
+                &[analysis_frames(F), analysis_frames(G)],
+                &[hash_of(F), hash_of(G)],
+            );
+
+            assert!(result.is_err(), "{op} {name}");
+            assert_eq!(entries(&folder), vec!["analysis", "session.lock"], "{op}");
+            assert_eq!(
+                entries(&folder.join("analysis")),
+                vec![name_of(F)],
+                "{op}: 書けた F は残り、失敗した G の .tmp は残らない"
+            );
+            assert!(
+                fs.names("rename")
+                    .iter()
+                    .all(|renamed| renamed != "history.bin"
+                        && renamed != "session.json"
+                        && renamed != "project.json"),
+                "{op}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failure_making_the_analysis_folder_writes_none_of_the_three_files() {
+        let tmp = TempDir::new("autosave-analysis-folder-fails");
+        let fs = ScriptFs::new();
+        fs.fail("create_dir_all", "analysis");
+        let mut dir = SessionDir::new();
+        dir.prepare(&fs, &tmp.path().join("autosave"), "1000-42")
+            .unwrap();
+
+        let result = dir.write_with_analysis(&fs, &files(), &[analysis_frames(F)], &[hash_of(F)]);
+
+        assert!(result.is_err());
+        assert_eq!(entries(dir.folder().unwrap()), vec!["session.lock"]);
+    }
+
+    #[test]
+    fn write_with_analysis_removes_only_unreferenced_files_that_follow_the_name_rule() {
+        let tmp = TempDir::new("autosave-analysis-cleanup");
+        let fs = ScriptFs::new();
+        let mut dir = SessionDir::new();
+        dir.prepare(&fs, &tmp.path().join("autosave"), "1000-42")
+            .unwrap();
+        let folder = dir.folder().unwrap().to_path_buf();
+        let analysis_dir = folder.join("analysis");
+        std::fs::create_dir(&analysis_dir).unwrap();
+        let other_hex = blake3::hash(b"other").to_hex().to_string();
+        let put = |name: &str| std::fs::write(analysis_dir.join(name), b"x").unwrap();
+        // どの版も参照しない、名前の規則に合うファイル (消える): H の .bin と .bin.tmp
+        put(&name_of(H));
+        put(&tmp_name_of(H));
+        // 参照するが、渡された解析結果にない G のファイル (残る)
+        put(&name_of(G));
+        // 名前の規則に合わないもの (残る): 63 桁、大文字の 16 進、`.txt`、サブフォルダ
+        put(&format!("{}.bin", &other_hex[..63]));
+        put(&format!("{}.bin", other_hex.to_uppercase()));
+        put("notes.txt");
+        std::fs::create_dir(analysis_dir.join("sub")).unwrap();
+
+        dir.write_with_analysis(
+            &fs,
+            &files(),
+            &[analysis_frames(F)],
+            &[hash_of(F), hash_of(G)],
+        )
+        .unwrap();
+
+        assert_eq!(
+            entries(&analysis_dir),
+            sorted(vec![
+                name_of(F),
+                name_of(G),
+                format!("{}.bin", &other_hex[..63]),
+                format!("{}.bin", other_hex.to_uppercase()),
+                "notes.txt".to_string(),
+                "sub".to_string(),
+            ])
+        );
+    }
+
+    #[test]
+    fn the_cleanup_runs_after_the_three_files_and_its_failure_does_not_fail_the_write() {
+        let tmp = TempDir::new("autosave-analysis-cleanup-order");
+        let fs = ScriptFs::new();
+        let mut dir = SessionDir::new();
+        dir.prepare(&fs, &tmp.path().join("autosave"), "1000-42")
+            .unwrap();
+        let folder = dir.folder().unwrap().to_path_buf();
+        std::fs::create_dir(folder.join("analysis")).unwrap();
+        std::fs::write(folder.join("analysis").join(name_of(H)), b"x").unwrap();
+        fs.fail("remove_file", &name_of(H));
+
+        let result = dir.write_with_analysis(&fs, &files(), &[analysis_frames(F)], &[hash_of(F)]);
+
+        assert!(result.is_ok(), "掃除の失敗は書き込みの失敗にしない");
+        assert!(folder.join("analysis").join(name_of(H)).exists());
+        // 消そうとしたのは、3 つのファイルを置いた後 (最後の操作)
+        let last = fs.sequence(&["rename", "remove_file"]).pop();
+        assert_eq!(last, Some(("remove_file".to_string(), name_of(H))));
+    }
+
+    #[test]
+    fn a_failed_analysis_write_does_not_clean_up() {
+        let tmp = TempDir::new("autosave-analysis-no-cleanup");
+        let fs = ScriptFs::new();
+        let mut dir = SessionDir::new();
+        dir.prepare(&fs, &tmp.path().join("autosave"), "1000-42")
+            .unwrap();
+        let folder = dir.folder().unwrap().to_path_buf();
+        std::fs::create_dir(folder.join("analysis")).unwrap();
+        std::fs::write(folder.join("analysis").join(name_of(H)), b"x").unwrap();
+        fs.fail("write_file", &tmp_name_of(F));
+
+        let result = dir.write_with_analysis(&fs, &files(), &[analysis_frames(F)], &[hash_of(F)]);
+
+        assert!(result.is_err());
+        assert!(folder.join("analysis").join(name_of(H)).exists());
+    }
+
+    #[test]
+    fn remove_deletes_the_files_in_the_analysis_folder_then_the_folder() {
+        let tmp = TempDir::new("autosave-remove-analysis");
+        let fs = ScriptFs::new();
+        let mut dir = written_with(&tmp, &fs, &[F, G]);
+        let folder = dir.folder().unwrap().to_path_buf();
+        let before = fs.names("remove_file").len();
+
+        let outcome = dir.remove(&fs);
+
+        assert_eq!(outcome, RemoveOutcome::Removed);
+        let mut expected = vec!["project.json".to_string()];
+        expected.extend(sorted(vec![name_of(F), name_of(G)]));
+        expected.extend(["history.bin", "session.json", "session.lock"].map(String::from));
+        assert_eq!(fs.names("remove_file")[before..], expected[..]);
+        assert_eq!(fs.names("remove_dir"), vec!["analysis", "1000-42"]);
+        assert!(!folder.exists());
+    }
+
+    #[test]
+    fn remove_keeps_partial_when_a_file_in_the_analysis_folder_cannot_be_removed() {
+        let tmp = TempDir::new("autosave-remove-analysis-fails");
+        let fs = ScriptFs::new();
+        let mut dir = written_with(&tmp, &fs, &[F, G]);
+        let folder = dir.folder().unwrap().to_path_buf();
+        fs.fail("remove_file", &name_of(F));
+
+        let outcome = dir.remove(&fs);
+
+        assert_eq!(outcome, RemoveOutcome::KeptPartial);
+        // 残りは消し (G、history.bin、session.json)、F とフォルダと session.lock が残る
+        assert_eq!(entries(&folder), vec!["analysis", "session.lock"]);
+        assert_eq!(entries(&folder.join("analysis")), vec![name_of(F)]);
+        assert!(can_open_exclusively(&folder.join("session.lock")));
+        assert!(!dir.has_lock());
+        assert!(fs.names("remove_dir").is_empty());
+    }
+
+    #[test]
+    fn remove_keeps_partial_when_the_analysis_folder_cannot_be_removed() {
+        let tmp = TempDir::new("autosave-remove-analysis-dir-fails");
+        let fs = ScriptFs::new();
+        let mut dir = written_with(&tmp, &fs, &[F]);
+        let folder = dir.folder().unwrap().to_path_buf();
+        fs.fail("remove_dir", "analysis");
+
+        let outcome = dir.remove(&fs);
+
+        assert_eq!(outcome, RemoveOutcome::KeptPartial);
+        assert_eq!(entries(&folder), vec!["analysis", "session.lock"]);
+        assert_eq!(entries(&folder.join("analysis")), Vec::<String>::new());
+    }
+
+    #[test]
+    fn remove_deletes_an_empty_analysis_folder() {
+        let tmp = TempDir::new("autosave-remove-analysis-empty");
+        let fs = ScriptFs::new();
+        let mut dir = written(&tmp, &fs);
+        let folder = dir.folder().unwrap().to_path_buf();
+        std::fs::create_dir(folder.join("analysis")).unwrap();
+
+        assert_eq!(dir.remove(&fs), RemoveOutcome::Removed);
+        assert!(!folder.exists());
+    }
+
+    #[test]
+    fn remove_treats_a_file_named_analysis_as_an_ordinary_file() {
+        let tmp = TempDir::new("autosave-remove-analysis-file");
+        let fs = ScriptFs::new();
+        let mut dir = written(&tmp, &fs);
+        let folder = dir.folder().unwrap().to_path_buf();
+        std::fs::write(folder.join("analysis"), b"x").unwrap();
+
+        assert_eq!(dir.remove(&fs), RemoveOutcome::Removed);
+        assert_eq!(fs.names("remove_dir"), vec!["1000-42"]);
+        assert!(!folder.exists());
+    }
+
+    #[test]
+    fn remove_keeps_partial_for_an_unknown_subfolder_as_before() {
+        let tmp = TempDir::new("autosave-remove-unknown-subfolder");
+        let fs = ScriptFs::new();
+        let mut dir = written(&tmp, &fs);
+        let folder = dir.folder().unwrap().to_path_buf();
+        std::fs::create_dir(folder.join("other")).unwrap();
+
+        assert_eq!(dir.remove(&fs), RemoveOutcome::KeptPartial);
+        assert!(folder.join("other").is_dir());
     }
 }

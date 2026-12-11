@@ -23,6 +23,9 @@ use crate::autosave_tests::{
 };
 use crate::clock::Clock;
 use crate::project_test_support::{Op as FsOp, ScriptFs};
+use crate::project_tests::f030::{
+    F, G, analysis_names, bytes_of, frames_of, hash_of, load_f_and_g, name_of, sorted,
+};
 use crate::project_tests::{
     Rig, RigOptions, history_header, read_json, rewrite_json, two_migrations,
 };
@@ -76,8 +79,20 @@ impl Writer {
         Writer { rig }
     }
 
+    /// 版 0 が解析結果 F、版 1 が解析結果 G を参照する編集履歴 (トラック 1 つ) を自動保存した書き手。
+    /// 自動保存のセッションのフォルダの `analysis\` に F と G のファイルがある。
+    fn with_analysis() -> Writer {
+        let mut rig = AutosaveRig::start(Rig::new(), ScriptAutosaveFs::new(), 0, "autosave");
+        // 自動保存を組み込んだ後に編集履歴を作る (自動保存から見て変更がある)
+        load_f_and_g(&mut rig.rig);
+        rig.tick_at(s(60));
+        assert_eq!(rig.count(), 1);
+        Writer { rig }
+    }
+
     /// 自動保存のフォルダ `root` の下に、残ったセッションのフォルダ `name` を作る。 `session.json` は
-    /// `saved_at` と `project_path` で書き直し、`session.lock` は空のファイルで、開かない。
+    /// `saved_at` と `project_path` で書き直し、`session.lock` は空のファイルで、開かない。 `analysis\` があれば、
+    /// 中のファイルもコピーする。
     fn leftover(
         &mut self,
         root: &Path,
@@ -90,6 +105,17 @@ impl Writer {
         std::fs::create_dir_all(&to).unwrap();
         for file in ["project.json", "history.bin"] {
             std::fs::copy(from.join(file), to.join(file)).unwrap();
+        }
+        if from.join("analysis").is_dir() {
+            std::fs::create_dir_all(to.join("analysis")).unwrap();
+            for entry in std::fs::read_dir(from.join("analysis")).unwrap() {
+                let name = entry.unwrap().file_name();
+                std::fs::copy(
+                    from.join("analysis").join(&name),
+                    to.join("analysis").join(&name),
+                )
+                .unwrap();
+            }
         }
         std::fs::write(to.join("session.lock"), b"").unwrap();
         put_session_json(
@@ -123,18 +149,22 @@ fn put_session_json(folder: &Path, value: &Value) {
     .unwrap();
 }
 
-/// フォルダの直下のファイルの、名前と全バイト。
+/// フォルダの直下のファイルの、名前と全バイト。 サブフォルダ (`analysis\`) の中のファイルは、
+/// `<フォルダ名>\<ファイル名>` の名前で加える。
 fn snapshot(folder: &Path) -> BTreeMap<String, Vec<u8>> {
-    std::fs::read_dir(folder)
-        .unwrap()
-        .map(|entry| {
-            let entry = entry.unwrap();
-            (
-                entry.file_name().to_string_lossy().into_owned(),
-                std::fs::read(entry.path()).unwrap(),
-            )
-        })
-        .collect()
+    let mut files = BTreeMap::new();
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if entry.path().is_dir() {
+            for (inner, bytes) in snapshot(&entry.path()) {
+                files.insert(format!("{name}\\{inner}"), bytes);
+            }
+        } else {
+            files.insert(name, std::fs::read(entry.path()).unwrap());
+        }
+    }
+    files
 }
 
 // ---- 復旧するアプリ ----
@@ -1753,4 +1783,98 @@ fn a_job_that_returns_cancelled_by_itself_during_recovery_is_only_logged() {
     assert_eq!(app.track_count(), 0);
     // 旗を立てたキャンセルではないので、復旧のキャンセルの扱いはしない (復旧の最中のまま。 今の挙動)
     assert!(app.session().recovery_in_progress());
+}
+
+// ---- 解析結果のファイル (f030): A10 の復旧の段、A14 の残ったセッションのフォルダ ----
+
+/// 現在の版の 1 つ目のトラックが参照する解析結果のハッシュ。
+fn current_analysis(session: &Session) -> Option<vox_model::AnalysisHash> {
+    session.document().tracks()[0]
+        .analysis
+        .as_ref()
+        .map(|analysis| analysis.frames)
+}
+
+#[test]
+fn f030_a10_recovery_restores_the_analysis_and_the_forced_autosave_writes_it_into_the_own_folder() {
+    let base = TempDir::new("f030-recovery");
+    let mut writer = Writer::with_analysis();
+    let folder = writer.leftover(&base.path().join("autosave"), "1000-42", 1000, None);
+    // 前提: 残ったセッションの `analysis\` に F と G のファイルがある
+    assert_eq!(
+        analysis_names(&folder),
+        sorted(vec![name_of(F), name_of(G)])
+    );
+    let mut app = App::start(base, vec![writer]);
+    let leftover = app.only();
+
+    app.recover(&leftover);
+    let events = app.settle();
+
+    // 編集履歴ごと復旧する (「編集履歴を読み込めなかった」にならない)
+    assert_eq!(recovery_events(&events), vec![recovered(None)]);
+    assert!(!app.session().opened_without_history());
+    // 解析をやり直さずに、現在の版 (G) の解析結果が戻る (解析のジョブはまだない)
+    assert_eq!(current_analysis(app.session()), Some(hash_of(G)));
+    assert_eq!(
+        app.session().analysis_frames(&hash_of(G)).as_deref(),
+        Some(&frames_of(G))
+    );
+    // 自分のフォルダの `analysis\` に、2 つのファイルが書き直されている
+    let own = app.rig.folder();
+    assert_eq!(analysis_names(&own), sorted(vec![name_of(F), name_of(G)]));
+    assert_eq!(
+        std::fs::read(own.join("analysis").join(name_of(F))).unwrap(),
+        bytes_of(F)
+    );
+    assert_eq!(
+        std::fs::read(own.join("analysis").join(name_of(G))).unwrap(),
+        bytes_of(G)
+    );
+    // その後に、元のフォルダが (`analysis\` ごと) 消える
+    assert!(!folder.exists());
+    // Undo で、F を参照する版に戻れ、F を引ける
+    assert!(app.session().undo());
+    assert_eq!(current_analysis(app.session()), Some(hash_of(F)));
+    assert_eq!(
+        app.session().analysis_frames(&hash_of(F)).as_deref(),
+        Some(&frames_of(F))
+    );
+}
+
+#[test]
+fn f030_a14_a_leftover_session_with_the_analysis_folder_is_proposed_and_discarding_it_deletes_it() {
+    let base = TempDir::new("f030-discard");
+    let mut writer = Writer::with_analysis();
+    let folder = writer.leftover(&base.path().join("autosave"), "1000-42", 1000, None);
+    assert_eq!(
+        analysis_names(&folder),
+        sorted(vec![name_of(F), name_of(G)])
+    );
+    let mut app = App::start(base, vec![writer]);
+
+    // `analysis\` があっても提案される
+    let leftover = app.only();
+    assert_eq!(leftover, leftover_of(&folder, 1000, None));
+    assert!(folder.join("analysis").is_dir());
+
+    app.session().discard_leftover(&leftover);
+    app.settle();
+
+    assert!(!folder.exists());
+    assert_eq!(app.track_count(), 0);
+}
+
+#[test]
+fn f030_a14_a_leftover_session_without_project_json_but_with_the_analysis_folder_is_deleted() {
+    let base = TempDir::new("f030-no-project");
+    let mut writer = Writer::with_analysis();
+    let folder = writer.leftover(&base.path().join("autosave"), "1000-42", 1000, None);
+    std::fs::remove_file(folder.join("project.json")).unwrap();
+    assert!(folder.join("analysis").is_dir());
+
+    let app = App::start(base, vec![writer]);
+
+    assert_eq!(app.leftovers, Vec::<LeftoverSession>::new());
+    assert!(!folder.exists(), "project.json のないフォルダは消える");
 }
