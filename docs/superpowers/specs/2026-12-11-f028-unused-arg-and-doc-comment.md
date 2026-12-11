@@ -49,7 +49,7 @@
 | --- | --- | --- | --- |
 | T1 | `named_button::show` が引数 `selected` を持たず、呼び出しのすべてがそれに合っている。 `show` の doc コメントが `selected` に触れず、押した状態の見た目には `show_toggle` を使うと書いている | なし | 5 |
 | T2 | `scan_ogg_pages_checked` の doc コメントが `scan_ogg_pages` に触れず、`### scan_ogg_pages_checked の doc コメント` の 4 点を説明している | なし | 6 |
-| T3 | 既存のテストが、入力と期待値を変えずにすべて通る (`named_button` を使うツールバーとメニューの GUI のテスト、`ogg_scan` の走査とキャンセルのテストを含む) | なし | 7 |
+| T3 | 既存のテストが、入力と期待値を変えずにすべて通る (`named_button` を使うツールバーと拡大・縮小のボタンの GUI のテスト、`ogg_scan` の走査とキャンセルのテストを含む) | なし | 7 |
 
 ## 受け入れ条件
 
