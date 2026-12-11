@@ -18,14 +18,17 @@ use crate::audio_settings_window::AudioSettingsWindow;
 use crate::edit_tool::ToolMachine;
 use crate::error_window::ErrorWindow;
 use crate::file_dialog::{FileDialog, RfdFileDialog};
+use crate::guide::{self, GuideStage};
 use crate::inspector::{self, InspectorState, SliderLayout};
 use crate::interaction::{DEFAULT_PANEL_WIDTH, MAX_PANEL_WIDTH, MIN_PANEL_WIDTH};
 use crate::local_offset::{LocalOffset, SystemLocalOffset};
+use crate::lower_pane::{self, LowerBorderTool, LowerPaneHeight, LowerRects, LowerTab};
 use crate::messages::{
     load_error_message, missing_lane_text, no_output_device_message, output_unusable_message,
 };
 use crate::named_button;
 use crate::panels::{self, Edge, PanelBorderTool, PanelToggle, ResizableWidth};
+use crate::side_pane::{self, SidePaneMode, SidePaneRects};
 use crate::status;
 use crate::theme;
 use crate::time_axis::ZOOM_BUTTONS_WIDTH;
@@ -38,10 +41,10 @@ use crate::track_list::{self, TrackListView};
 /// オーディオコールバックからは描画を要求しない。 100 ms より長い (f003 の U14)。
 const IDLE_REPAINT_INTERVAL: Duration = Duration::from_millis(250);
 
-/// インスペクターの幅 (px)。 既定、下限、上限。
-const INSPECTOR_DEFAULT_WIDTH: f32 = 280.0;
-const INSPECTOR_MIN_WIDTH: f32 = 200.0;
-const INSPECTOR_MAX_WIDTH: f32 = 480.0;
+/// 右ペインの幅 (px)。 既定、下限、上限 (Phase 1 のインスペクターの幅と同じ)。
+const SIDE_PANE_DEFAULT_WIDTH: f32 = 280.0;
+const SIDE_PANE_MIN_WIDTH: f32 = 200.0;
+const SIDE_PANE_MAX_WIDTH: f32 = 480.0;
 
 /// 拡大・縮小のボタン 1 つの幅 (px)。 3 つで `time_axis::ZOOM_BUTTONS_WIDTH` (72 px) になる (1 か所で定義した値から導く)。
 const ZOOM_BUTTON_WIDTH: f32 = ZOOM_BUTTONS_WIDTH as f32 / 3.0;
@@ -56,6 +59,18 @@ const JOB_REPAINT_INTERVAL: Duration = Duration::from_millis(100);
 pub struct Layout {
     pub toolbar: Option<Rect>,
     pub status: Option<Rect>,
+    /// 左の列の上段 (トラック一覧とタイムライン)。
+    pub upper: Option<Rect>,
+    /// 左の列の下段 (タブの見出しの行と中身)。
+    pub lower: Option<Rect>,
+    /// 上段との境界をつかむ場所 (下段の上端の内側)。
+    pub lower_handle: Option<Rect>,
+    /// 下段のタブの見出しの行。
+    pub lower_tabs: Option<Rect>,
+    /// 「ボーカル編集」の中身の右の領域 (x の範囲はタイムラインと同じ)。 「ミキサー」のときは `None`。
+    pub vocal_editor_area: Option<Rect>,
+    /// 右ペイン全体。 隠したら `None`。
+    pub side_pane: Option<Rect>,
     pub track_list: Option<Rect>,
     pub resize_handle: Option<Rect>,
     pub timeline: Option<Rect>,
@@ -64,8 +79,14 @@ pub struct Layout {
     pub scrollbar: Option<Rect>,
     /// スクロールバーの行の右端の、拡大・縮小のボタンの領域。
     pub zoom_buttons: Option<Rect>,
+    /// 「詳細」のときの、切り替えの行より下の領域 (インスペクター)。 「ガイド」のときは `None`。
     pub inspector: Option<Rect>,
-    pub inspector_handle: Option<Rect>,
+    /// 右ペインの切り替えの行。
+    pub side_pane_tabs: Option<Rect>,
+    /// 右ペインの境界をつかむ場所。
+    pub side_pane_handle: Option<Rect>,
+    /// 「ガイド」のときの、切り替えの行より下の領域。
+    pub guide: Option<Rect>,
     pub volume_slider: Option<SliderLayout>,
     pub pan_slider: Option<SliderLayout>,
     /// トラック一覧の各行 (トラックの識別子と、背景を強調表示したか)。
@@ -84,10 +105,20 @@ pub struct VoxApp {
     /// トラック一覧の境界を押して幅を変える操作。
     track_list_border: ToolMachine<PanelBorderTool>,
     track_list_toggle: PanelToggle,
-    inspector_width: ResizableWidth,
-    /// インスペクターの境界を押して幅を変える操作。
-    inspector_border: ToolMachine<PanelBorderTool>,
-    inspector_toggle: PanelToggle,
+    side_pane_width: ResizableWidth,
+    /// 右ペインの境界を押して幅を変える操作。
+    side_pane_border: ToolMachine<PanelBorderTool>,
+    side_pane_toggle: PanelToggle,
+    /// 右ペインの表示 (「ガイド」か「詳細」)。 UI 状態で、保存しない。
+    side_pane_mode: SidePaneMode,
+    /// ガイドで開いている段階。 UI 状態で、保存しない。
+    guide_stage: GuideStage,
+    /// 下段で選んでいるタブ。 UI 状態で、保存しない。
+    lower_tab: LowerTab,
+    /// 下段の高さ (タブの見出しを含む)。 UI 状態で、履歴にもプロジェクトにも入れない。
+    lower_height: LowerPaneHeight,
+    /// 上段と下段の境界を押して下段の高さを変える操作。
+    lower_border: ToolMachine<LowerBorderTool>,
     /// トラック一覧で選んでいるトラック。 UI 状態で、ドキュメントにも履歴にも入れない。
     selected_track: Option<TrackId>,
     inspector: InspectorState,
@@ -127,14 +158,19 @@ impl VoxApp {
             ),
             track_list_border: ToolMachine::new(PanelBorderTool),
             track_list_toggle: PanelToggle::shown("トラック一覧"),
-            inspector_width: ResizableWidth::new(
+            side_pane_width: ResizableWidth::new(
                 Edge::Left,
-                INSPECTOR_DEFAULT_WIDTH,
-                INSPECTOR_MIN_WIDTH,
-                INSPECTOR_MAX_WIDTH,
+                SIDE_PANE_DEFAULT_WIDTH,
+                SIDE_PANE_MIN_WIDTH,
+                SIDE_PANE_MAX_WIDTH,
             ),
-            inspector_border: ToolMachine::new(PanelBorderTool),
-            inspector_toggle: PanelToggle::shown("インスペクター"),
+            side_pane_border: ToolMachine::new(PanelBorderTool),
+            side_pane_toggle: PanelToggle::shown("右ペイン"),
+            side_pane_mode: SidePaneMode::default(),
+            guide_stage: GuideStage::default(),
+            lower_tab: LowerTab::default(),
+            lower_height: LowerPaneHeight::new(),
+            lower_border: ToolMachine::new(LowerBorderTool::default()),
             selected_track: None,
             inspector: InspectorState::default(),
             status_toggle: PanelToggle::shown("ステータス表示"),
@@ -314,10 +350,11 @@ impl VoxApp {
         }
     }
 
-    /// トラック一覧とタイムラインの領域を決めて描く。
+    /// 中央の領域を、左の列 (上段と下段) と右ペインに分けて描く。 上段にトラック一覧とタイムライン、
+    /// 下段にタブの見出しと中身を置く。 右ペインは上段の上端から下段の下端まで置く。
     fn show_central(&mut self, ui: &mut egui::Ui, project_len: Seconds) {
         let track_list_visible = self.track_list_toggle.visible;
-        let inspector_visible = self.inspector_toggle.visible;
+        let side_pane_visible = self.side_pane_toggle.visible;
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(theme::WINDOW_BACKGROUND))
             .show(ui, |ui| {
@@ -327,26 +364,34 @@ impl VoxApp {
                 } else {
                     0.0
                 };
-                let list_rect = Rect::from_min_max(
-                    rect.min,
-                    Pos2::new(rect.left() + list_width, rect.bottom()),
-                );
-                let inspector_rect = Rect::from_min_max(
+                let list_right = rect.left() + list_width;
+                let side_pane_rect = Rect::from_min_max(
                     Pos2::new(
-                        (rect.right() - self.inspector_width.width()).max(list_rect.right()),
+                        (rect.right() - self.side_pane_width.width()).max(list_right),
                         rect.top(),
                     ),
                     rect.max,
                 );
-                let timeline_right = if inspector_visible {
-                    inspector_rect.left()
+                // 左の列: 右ペインの左までを、上段と下段に分ける
+                let column_right = if side_pane_visible {
+                    side_pane_rect.left()
                 } else {
                     rect.right()
                 };
-                let timeline_rect = Rect::from_min_max(
-                    Pos2::new(list_rect.right(), rect.top()),
-                    Pos2::new(timeline_right, rect.bottom()),
+                let lower_height = self.lower_height.resolve(rect.height());
+                let split_y = rect.bottom() - lower_height;
+                let upper_rect = Rect::from_min_max(rect.min, Pos2::new(column_right, split_y));
+                let lower_rect = Rect::from_min_max(
+                    Pos2::new(rect.left(), split_y),
+                    Pos2::new(column_right, rect.bottom()),
                 );
+                let list_rect =
+                    Rect::from_min_max(upper_rect.min, Pos2::new(list_right, upper_rect.bottom()));
+                let timeline_rect =
+                    Rect::from_min_max(Pos2::new(list_right, upper_rect.top()), upper_rect.max);
+                self.layout.upper = Some(upper_rect);
+                self.layout.lower = Some(lower_rect);
+                self.layout.lower_handle = Some(lower_pane::handle_rect(lower_rect));
                 let rects = TimelineRects::new(timeline_rect);
                 // 表示の順 (歌ってみたボーカルが先)。 行・レーン・参照切れの表示は、この順で作る
                 let tracks = track_list::display_order(self.session.document().tracks());
@@ -432,32 +477,82 @@ impl VoxApp {
                 self.layout.scrollbar = Some(rects.scrollbar);
                 self.layout.zoom_buttons = Some(rects.zoom_buttons);
 
-                self.layout.inspector = None;
-                self.layout.inspector_handle = None;
-                self.layout.volume_slider = None;
-                self.layout.pan_slider = None;
-                if inspector_visible {
-                    self.clear_stale_selection();
-                    let sliders = inspector::show(
-                        ui,
-                        inspector_rect,
-                        &mut self.session,
-                        self.selected_track,
-                        &mut self.inspector,
-                    );
-                    self.layout.inspector = Some(inspector_rect);
-                    self.layout.inspector_handle =
-                        Some(panels::handle_rect(inspector_rect, Edge::Left));
-                    self.layout.volume_slider = sliders.volume;
-                    self.layout.pan_slider = sliders.pan;
-                    if sliders.relink.is_some() {
-                        self.flow.relink = sliders.relink;
-                    }
-                } else {
-                    // 隠したら、入力中の欄は確定する
-                    self.inspector.commit_pending(&mut self.session);
-                }
+                self.show_lower_pane(ui, lower_rect, timeline_rect);
+
+                self.show_side_pane(ui, side_pane_visible.then_some(side_pane_rect));
             });
+    }
+
+    /// 右ペイン (`side_pane_rect`。 隠していれば `None`) に、切り替えの行と、その下の領域を描く。 「詳細」のときだけ
+    /// インスペクターを出し、「ガイド」のときはガイドの枠を出す。 左端の区切り線は、どちらも右ペインの全体の高さに引く。
+    fn show_side_pane(&mut self, ui: &mut egui::Ui, side_pane_rect: Option<Rect>) {
+        self.layout.side_pane = None;
+        self.layout.side_pane_tabs = None;
+        self.layout.side_pane_handle = None;
+        self.layout.inspector = None;
+        self.layout.guide = None;
+        self.layout.volume_slider = None;
+        self.layout.pan_slider = None;
+        let Some(side_pane_rect) = side_pane_rect else {
+            // 隠したら、入力中の欄は確定する
+            self.inspector.commit_pending(&mut self.session);
+            return;
+        };
+        let rects = SidePaneRects::new(side_pane_rect);
+        side_pane::show_mode_row(ui, &rects, &mut self.side_pane_mode);
+        self.layout.side_pane = Some(side_pane_rect);
+        self.layout.side_pane_tabs = Some(rects.tabs);
+        self.layout.side_pane_handle = Some(panels::handle_rect(side_pane_rect, Edge::Left));
+        match self.side_pane_mode {
+            SidePaneMode::Detail => {
+                self.clear_stale_selection();
+                let sliders = inspector::show(
+                    ui,
+                    rects.content,
+                    &mut self.session,
+                    self.selected_track,
+                    &mut self.inspector,
+                );
+                self.layout.inspector = Some(rects.content);
+                self.layout.volume_slider = sliders.volume;
+                self.layout.pan_slider = sliders.pan;
+                if sliders.relink.is_some() {
+                    self.flow.relink = sliders.relink;
+                }
+            }
+            SidePaneMode::Guide => {
+                // 「詳細」から「ガイド」に切り替えたら、入力中の欄は確定する
+                self.inspector.commit_pending(&mut self.session);
+                guide::show(ui, rects.content, &mut self.guide_stage);
+                self.layout.guide = Some(rects.content);
+            }
+        }
+        side_pane::paint_left_separator(ui, side_pane_rect);
+    }
+
+    /// 下段 (`lower_rect`) に、タブの見出しの行と、中身の背景を描く。 「ボーカル編集」の右の領域は、タイムライン
+    /// (`timeline_rect`) と同じ x の範囲にする。 Phase 1 の中身は背景だけで、文字も部品も置かない。
+    fn show_lower_pane(&mut self, ui: &mut egui::Ui, lower_rect: Rect, timeline_rect: Rect) {
+        let rects = LowerRects::new(lower_rect);
+        let tabs = [LowerTab::VocalEditor, LowerTab::MixerTab].map(|tab| (tab, tab.label()));
+        lower_pane::show_tab_row(
+            ui,
+            "lower_tabs",
+            rects.tabs,
+            rects.tab_buttons,
+            rects.tab_border,
+            &tabs,
+            &mut self.lower_tab,
+        );
+        let vocal_editor_area = (self.lower_tab == LowerTab::VocalEditor).then(|| {
+            Rect::from_min_max(
+                Pos2::new(timeline_rect.left(), rects.content.top()),
+                Pos2::new(timeline_rect.right(), rects.content.bottom()),
+            )
+        });
+        lower_pane::paint_content(ui, rects.content, vocal_editor_area);
+        self.layout.lower_tabs = Some(rects.tabs);
+        self.layout.vocal_editor_area = vocal_editor_area;
     }
 
     /// スクロールバーの行の右端 (`zoom_rect`) に、左から縮小・全体を表示・拡大のボタンを 24 px ずつ置く。
@@ -621,14 +716,38 @@ impl VoxApp {
             .map_or((0.0, 0.0), |slider| (slider.x0, slider.x1))
     }
 
-    /// インスペクターの幅 (px)。 隠しているときは 0。
+    /// 右ペインの表示。
     #[cfg(test)]
-    pub fn inspector_width(&self) -> f64 {
-        if self.inspector_toggle.visible {
-            f64::from(self.inspector_width.width())
+    pub fn side_pane_mode(&self) -> SidePaneMode {
+        self.side_pane_mode
+    }
+
+    /// ガイドで開いている段階。
+    #[cfg(test)]
+    pub fn guide_stage(&self) -> GuideStage {
+        self.guide_stage
+    }
+
+    /// 右ペインの幅 (px)。 隠しているときは 0。
+    #[cfg(test)]
+    pub fn side_pane_width(&self) -> f64 {
+        if self.side_pane_toggle.visible {
+            f64::from(self.side_pane_width.width())
         } else {
             0.0
         }
+    }
+
+    /// 下段で選んでいるタブ。
+    #[cfg(test)]
+    pub fn lower_tab(&self) -> LowerTab {
+        self.lower_tab
+    }
+
+    /// 下段の高さ (px。 タブの見出しを含む)。 直近の描画で置いた下段の高さ。
+    #[cfg(test)]
+    pub fn lower_height(&self) -> f32 {
+        self.layout.lower.map_or(0.0, |lower| lower.height())
     }
 
     /// 横スクロールバーのつまみの (左端の x, 長さ)。

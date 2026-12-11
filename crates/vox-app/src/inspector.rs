@@ -149,7 +149,6 @@ pub struct SliderLayout {
 // ---- 画面 ----
 
 const BACKGROUND: Color32 = theme::PANEL_BACKGROUND;
-const SEPARATOR: Color32 = theme::BORDER;
 const RAIL: Color32 = Color32::from_gray(90);
 const RAIL_FILLED: Color32 = Color32::from_rgb(90, 140, 200);
 const KNOB: Color32 = Color32::from_gray(210);
@@ -399,10 +398,6 @@ pub fn show(
 ) -> SliderLayouts {
     let painter = ui.painter().with_clip_rect(rect);
     painter.rect_filled(rect, 0.0, BACKGROUND);
-    painter.line_segment(
-        [rect.left_top(), rect.left_bottom()],
-        Stroke::new(1.0, SEPARATOR),
-    );
     let inner = rect.shrink(PADDING);
     let mut child = ui.new_child(
         UiBuilder::new()

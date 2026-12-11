@@ -1,8 +1,8 @@
 //! パネルの表示切替とサイズ変更の共用コード。
 //!
-//! 後の feature で加えるパネル (インスペクターなど) も、「表示」メニューの項目 (`PanelToggle`) と
+//! 後の feature で加えるパネル (右ペインなど) も、「表示」メニューの項目 (`PanelToggle`) と
 //! 幅の変更 (`ResizableWidth`) をここから使う。 パネルごとに別の実装を作らない。
-//! トラック一覧は 120 px 以上 480 px 以下 (既定 200 px)、インスペクターは 200 px 以上 480 px 以下 (既定 280 px)。
+//! トラック一覧は 120 px 以上 480 px 以下 (既定 200 px)、右ペインは 200 px 以上 480 px 以下 (既定 280 px。 Phase 1 のインスペクターの幅と同じ)。
 
 use eframe::egui::{self, Context, Order, Pos2, Rect};
 use vox_core::Session;

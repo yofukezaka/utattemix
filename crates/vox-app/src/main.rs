@@ -7,10 +7,12 @@ mod edit_tool;
 mod error_window;
 mod file_dialog;
 mod fonts;
+mod guide;
 mod inspector;
 mod interaction;
 mod lane_axis;
 mod local_offset;
+mod lower_pane;
 mod messages;
 mod named_button;
 mod number_input;
@@ -19,6 +21,7 @@ mod project_menu;
 mod recovery_dialog;
 mod ruler;
 mod shortcut_table;
+mod side_pane;
 mod startup;
 mod status;
 mod theme;
@@ -55,6 +58,10 @@ fn main() -> eframe::Result {
     let selected = fonts::select_system_font(&fonts::default_font_dir());
     let mut font_definitions = egui::FontDefinitions::default();
     fonts::add_system_font(&mut font_definitions, selected.map(|font| font.bytes));
+    fonts::add_symbol_font(
+        &mut font_definitions,
+        fonts::read_symbol_font(&fonts::default_font_dir()),
+    );
 
     // 設定の読み込みと出力のストリームを開く処理も、ウィンドウを出す前に済ませる (UI スレッドで 1 回だけ行ってよい)
     let mut session = vox_core::Session::new(Default::default());

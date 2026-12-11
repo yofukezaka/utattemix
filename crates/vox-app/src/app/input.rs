@@ -7,10 +7,11 @@
 use eframe::egui::{self, Event, MouseWheelUnit, PointerButton, Pos2};
 use vox_core::TrackId;
 
-use super::VoxApp;
 use super::menu::EditAction;
+use super::{Layout, VoxApp};
 use crate::edit_tool::{CancelKind, ToolEvent};
 use crate::inspector::SliderLayouts;
+use crate::lower_pane::LowerBorderEnv;
 use crate::panels::{self, PanelBorderEnv};
 use crate::shortcut_table::{ShortcutAction, ShortcutTable};
 use crate::timeline::{TimelineEnv, TimelineRects, TimelineRegion};
@@ -144,18 +145,40 @@ impl VoxApp {
                 }
             }
         }
+        // 境界が重なる点では、最後に設定したカーソルが勝つ。 押したときに押し始める境界 (`press_borders`。
+        // 右ペイン、下段、トラック一覧の順) と同じ境界のカーソルになるように、優先の低い方から設定する
         self.track_list_width
             .show_cursor(ctx, self.layout.resize_handle, pos);
-        self.inspector_width
-            .show_cursor(ctx, self.layout.inspector_handle, pos);
+        self.lower_height
+            .show_cursor(ctx, self.layout.lower_handle, pos);
+        self.side_pane_width
+            .show_cursor(ctx, self.layout.side_pane_handle, pos);
         // ドラッグで開始位置補正が変わると、プロジェクトの長さが変わる
         self.timeline.clamp(tracks, self.project_len_sec());
     }
 
-    /// パネルの境界の上で押した。 境界ごとに、押した位置が境界の上なら押し始める (どちらも判定する)。
+    /// パネルの境界の上で押した。 押した位置が境界の上なら押し始める。 `Rect::contains` は両端を含むため、境界どうしが
+    /// 線上で重なる位置 (右ペインの左端の線の上の下段の境界の右端、上段と下段の境の線の上のトラック一覧の境界の下端)
+    /// では、同時に 1 つだけ押し始める。 先に当たるのは、右ペイン、下段、トラック一覧の順。
     fn press_borders(&mut self, pos: Pos2) {
+        let side_pane_handle = self.layout.side_pane_handle;
+        let lower_handle = self.layout.lower_handle;
         let list_handle = self.layout.resize_handle;
-        if panels::handle_contains(list_handle, pos) {
+        if panels::handle_contains(side_pane_handle, pos) {
+            let mut env = PanelBorderEnv {
+                width: &mut self.side_pane_width,
+                handle: side_pane_handle,
+            };
+            self.side_pane_border
+                .handle(&mut self.session, &mut env, ToolEvent::Press(pos));
+        } else if panels::handle_contains(lower_handle, pos) {
+            let mut env = LowerBorderEnv {
+                height: &mut self.lower_height,
+                column_height: column_height(&self.layout),
+            };
+            self.lower_border
+                .handle(&mut self.session, &mut env, ToolEvent::Press(pos));
+        } else if panels::handle_contains(list_handle, pos) {
             let mut env = PanelBorderEnv {
                 width: &mut self.track_list_width,
                 handle: list_handle,
@@ -163,18 +186,10 @@ impl VoxApp {
             self.track_list_border
                 .handle(&mut self.session, &mut env, ToolEvent::Press(pos));
         }
-        let inspector_handle = self.layout.inspector_handle;
-        if panels::handle_contains(inspector_handle, pos) {
-            let mut env = PanelBorderEnv {
-                width: &mut self.inspector_width,
-                handle: inspector_handle,
-            };
-            self.inspector_border
-                .handle(&mut self.session, &mut env, ToolEvent::Press(pos));
-        }
     }
 
-    /// 動く・離す・取り消しを、2 つのパネルの境界の操作に渡す (押していなければ何も起こらない)。
+    /// 動く・離す・取り消しを、3 つの境界 (トラック一覧・右ペイン・上段と下段) の操作に渡す
+    /// (押していなければ何も起こらない)。
     fn send_to_borders(&mut self, event: ToolEvent) {
         let mut env = PanelBorderEnv {
             width: &mut self.track_list_width,
@@ -183,11 +198,16 @@ impl VoxApp {
         self.track_list_border
             .handle(&mut self.session, &mut env, event);
         let mut env = PanelBorderEnv {
-            width: &mut self.inspector_width,
-            handle: self.layout.inspector_handle,
+            width: &mut self.side_pane_width,
+            handle: self.layout.side_pane_handle,
         };
-        self.inspector_border
+        self.side_pane_border
             .handle(&mut self.session, &mut env, event);
+        let mut env = LowerBorderEnv {
+            height: &mut self.lower_height,
+            column_height: column_height(&self.layout),
+        };
+        self.lower_border.handle(&mut self.session, &mut env, event);
     }
 
     /// 押している操作を、すべて取り消す (パネルの境界・時間ルーラー・レーン・スクロールバー・スライダー)。
@@ -233,6 +253,14 @@ impl VoxApp {
     fn timeline_rects(&self) -> Option<TimelineRects> {
         self.layout.timeline.map(TimelineRects::new)
     }
+}
+
+/// 前のフレームで置いた、左の列の高さ (上段と下段の高さの和)。 まだ描いていなければ 0。
+fn column_height(layout: &Layout) -> f32 {
+    layout
+        .upper
+        .zip(layout.lower)
+        .map_or(0.0, |(upper, lower)| upper.height() + lower.height())
 }
 
 /// egui のイベントのうち、タイムラインとパネルが使うものを `InputEvent` にする。

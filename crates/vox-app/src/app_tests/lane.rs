@@ -610,6 +610,7 @@ fn o9_b_fit_all_for_a_length_of_one_sample_clamps_the_zoom() {
 #[test]
 fn u7_a_hidden_track_keeps_its_lane_and_row_but_draws_no_waveform() {
     let mut fixture = Fixture::new("u7");
+    fixture.show_detail();
     for name in ["trackA.wav", "trackB.wav", "trackC.wav"] {
         fixture.load_wav(name, 8000, 8000);
     }
@@ -641,6 +642,7 @@ fn u7_a_hidden_track_keeps_its_lane_and_row_but_draws_no_waveform() {
 #[test]
 fn u7_the_name_of_a_hidden_track_is_dimmed_in_the_track_list() {
     let mut fixture = Fixture::new("u7-dim");
+    fixture.show_detail();
     for name in ["trackA.wav", "trackB.wav"] {
         fixture.load_wav(name, 8000, 8000);
     }

@@ -236,6 +236,9 @@ fn volume_ratio(db: f32) -> f32 {
 fn u1_the_inspector_asks_for_a_track_when_none_is_selected() {
     let mut fixture = Fixture::new("i-u1");
     fixture.harness.run_steps(3);
+    // 右ペインは「ガイド」で始まるため、起動直後は出さない。 「詳細」に切り替えると出す
+    assert!(!fixture.has_label(NO_TRACK));
+    fixture.show_detail();
     assert!(fixture.inspector_has(NO_TRACK));
     assert_eq!(fixture.app().selected_track(), None);
 }
@@ -243,6 +246,7 @@ fn u1_the_inspector_asks_for_a_track_when_none_is_selected() {
 #[test]
 fn u2_clicking_a_row_selects_the_track_and_shows_its_settings() {
     let mut fixture = Fixture::new("i-u2");
+    fixture.show_detail();
     fixture.load_two();
     let (sine, sine2) = (fixture.track_id(0), fixture.track_id(1));
     assert!(!fixture.app().track_row_highlighted(sine));
@@ -277,6 +281,7 @@ fn u2_clicking_a_row_selects_the_track_and_shows_its_settings() {
 #[test]
 fn u2_clicking_another_row_moves_the_highlight_and_the_inspector() {
     let mut fixture = Fixture::new("i-u2b");
+    fixture.show_detail();
     fixture.load_two();
     fixture.click_row(0);
     fixture.click_row(1);
@@ -291,6 +296,7 @@ fn u2_clicking_another_row_moves_the_highlight_and_the_inspector() {
 #[test]
 fn u3_ctrl_z_and_ctrl_y_undo_and_redo_the_mute() {
     let mut fixture = Fixture::new("i-u3");
+    fixture.show_detail();
     assert!(
         fixture.edit_item_disabled("元に戻す"),
         "トラックを読み込む前は無効"
@@ -319,6 +325,7 @@ fn u3_ctrl_z_and_ctrl_y_undo_and_redo_the_mute() {
 #[test]
 fn u3_ctrl_shift_z_does_not_undo_and_ctrl_shift_y_does_nothing() {
     let mut fixture = Fixture::new("i-u3b");
+    fixture.show_detail();
     fixture.load_two();
     fixture.click_row(0);
     fixture.click_label_in_inspector("ミュート");
@@ -345,6 +352,7 @@ fn u3_ctrl_shift_z_does_not_undo_and_ctrl_shift_y_does_nothing() {
 #[test]
 fn g7_shift_z_and_z_alone_do_not_undo() {
     let mut fixture = Fixture::new("i-g7a");
+    fixture.show_detail();
     fixture.load_two();
     fixture.click_row(0);
     fixture.click_label_in_inspector("ミュート");
@@ -366,6 +374,7 @@ fn g7_shift_z_and_z_alone_do_not_undo() {
 #[test]
 fn g7_ctrl_y_in_a_focused_field_does_not_redo_the_document() {
     let mut fixture = Fixture::new("i-g7b");
+    fixture.show_detail();
     fixture.load_and_select("sine.wav", 44100, 100);
     fixture.click_label_in_inspector("ミュート");
     assert!(fixture.track_at(0).mute);
@@ -387,6 +396,7 @@ fn g7_ctrl_y_in_a_focused_field_does_not_redo_the_document() {
 #[test]
 fn g8_the_edit_menu_shows_the_shortcut_texts() {
     let mut fixture = Fixture::new("i-g8");
+    fixture.show_detail();
     fixture.load_and_select("sine.wav", 44100, 100);
     fixture.click_label_in_inspector("ミュート");
     fixture.click_menu("編集");
@@ -402,30 +412,31 @@ impl Fixture {
     }
 }
 
-// ---- U4: 「表示」メニューの「インスペクター」 ----
+// ---- U4: 「表示」メニューの「右ペイン」 ----
 
 #[test]
 fn u4_the_inspector_can_be_hidden_and_shown_from_the_view_menu() {
     let mut fixture = Fixture::new("i-u4");
+    fixture.show_detail();
     assert!(fixture.app().layout().inspector.is_some());
     fixture.click_menu("表示");
     let item = fixture
         .harness
-        .query_by_role_and_label(egui::accesskit::Role::CheckBox, "インスペクター");
-    assert!(item.is_some(), "「インスペクター」の項目がある");
+        .query_by_role_and_label(egui::accesskit::Role::CheckBox, "右ペイン");
+    assert!(item.is_some(), "「右ペイン」の項目がある");
     assert_eq!(
         item.and_then(|item| item.accesskit_node().toggled()),
         Some(egui::accesskit::Toggled::True),
         "既定はチェックあり"
     );
 
-    fixture.click_label("インスペクター");
+    fixture.click_label("右ペイン");
     assert!(fixture.app().layout().inspector.is_none());
     assert!(!fixture.has_label(NO_TRACK));
-    assert_eq!(fixture.app().inspector_width(), 0.0);
+    assert_eq!(fixture.app().side_pane_width(), 0.0);
 
     fixture.click_menu("表示");
-    fixture.click_label("インスペクター");
+    fixture.click_label("右ペイン");
     assert!(fixture.app().layout().inspector.is_some());
     assert!(fixture.has_label(NO_TRACK));
 }
@@ -446,12 +457,12 @@ fn u5_the_inspector_width_follows_the_border_drag_within_200_and_480() {
     ];
     for (delta, expected) in cases {
         let mut fixture = Fixture::new("i-u5");
-        assert_close(fixture.app().inspector_width(), 280.0, "既定の幅");
-        let handle = must(fixture.app().layout().inspector_handle, "inspector_handle");
+        assert_close(fixture.app().side_pane_width(), 280.0, "既定の幅");
+        let handle = must(fixture.app().layout().side_pane_handle, "side_pane_handle");
         let from = handle.center();
         fixture.drag(from, from + vec2(delta, 0.0));
         assert_close(
-            fixture.app().inspector_width(),
+            fixture.app().side_pane_width(),
             expected,
             &format!("{delta} px 動かした後の幅"),
         );
@@ -464,10 +475,10 @@ fn the_inspector_border_has_no_threshold_zero_one_and_three_pixels() {
     let cases: [(f32, f64); 3] = [(0.0, 280.0), (1.0, 281.0), (3.0, 283.0)];
     for (delta, expected) in cases {
         let mut fixture = Fixture::new("i-border-threshold");
-        let from = must(fixture.app().layout().inspector_handle, "inspector_handle").center();
+        let from = must(fixture.app().layout().side_pane_handle, "side_pane_handle").center();
         fixture.drag(from, from - vec2(delta, 0.0));
         assert_close(
-            fixture.app().inspector_width(),
+            fixture.app().side_pane_width(),
             expected,
             &format!("{delta} px 動かした後の幅"),
         );
@@ -477,22 +488,22 @@ fn the_inspector_border_has_no_threshold_zero_one_and_three_pixels() {
 #[test]
 fn losing_the_window_focus_ends_an_inspector_border_drag_at_the_current_width() {
     let mut fixture = Fixture::new("i-border-focus");
-    let from = must(fixture.app().layout().inspector_handle, "inspector_handle").center();
+    let from = must(fixture.app().layout().side_pane_handle, "side_pane_handle").center();
     fixture.harness.hover_at(from);
     fixture.harness.drag_at(from);
     fixture.harness.run();
     fixture.hover(from - vec2(30.0, 0.0));
-    assert_close(fixture.app().inspector_width(), 310.0, "動かした幅");
+    assert_close(fixture.app().side_pane_width(), 310.0, "動かした幅");
 
     fixture.harness.event(egui::Event::WindowFocused(false));
     fixture.harness.run();
-    assert_close(fixture.app().inspector_width(), 310.0, "その時点の幅のまま");
+    assert_close(fixture.app().side_pane_width(), 310.0, "その時点の幅のまま");
 
     fixture.hover(from - vec2(80.0, 0.0));
-    assert_close(fixture.app().inspector_width(), 310.0, "動きは幅を変えない");
+    assert_close(fixture.app().side_pane_width(), 310.0, "動きは幅を変えない");
     fixture.harness.drop_at(from - vec2(80.0, 0.0));
     fixture.harness.run();
-    assert_close(fixture.app().inspector_width(), 310.0, "離しは幅を変えない");
+    assert_close(fixture.app().side_pane_width(), 310.0, "離しは幅を変えない");
 }
 
 // ---- U6: トラックの削除 ----
@@ -500,6 +511,7 @@ fn losing_the_window_focus_ends_an_inspector_border_drag_at_the_current_width() 
 #[test]
 fn u6_the_edit_menu_deletes_the_selected_track() {
     let mut fixture = Fixture::new("i-u6");
+    fixture.show_detail();
     fixture.load_two();
     assert!(
         fixture.edit_item_disabled("トラックを削除"),
@@ -530,6 +542,7 @@ fn u8_the_pan_is_shown_as_c_l_or_r() {
     ];
     for (pan, expected) in cases {
         let mut fixture = Fixture::new("i-u8");
+        fixture.show_detail();
         fixture.load_and_select("sine.wav", 44100, 100);
         let track = fixture.track_id(0);
         fixture.session_mut().apply(Command::SetPan { track, pan });
@@ -555,6 +568,7 @@ fn u9_the_volume_is_shown_with_one_decimal() {
     ];
     for (db, expected) in cases {
         let mut fixture = Fixture::new("i-u9");
+        fixture.show_detail();
         fixture.load_and_select("sine.wav", 44100, 100);
         let track = fixture.track_id(0);
         fixture
@@ -577,6 +591,7 @@ fn u10_the_start_offset_is_shown_in_milliseconds_and_samples() {
     ];
     for (samples, millis, expected_samples) in cases {
         let mut fixture = Fixture::new("i-u10");
+        fixture.show_detail();
         fixture.load_and_select("sine.wav", 48000, 100);
         let track = fixture.track_id(0);
         fixture.session_mut().apply(Command::SetOffset {
@@ -602,6 +617,7 @@ fn u10_the_start_offset_is_shown_in_milliseconds_and_samples() {
 #[test]
 fn u11_the_sliders_map_x_linearly_and_ignore_the_keyboard() {
     let mut fixture = Fixture::new("i-u11");
+    fixture.show_detail();
     fixture.load_and_select("sine.wav", 44100, 100);
     assert_eq!(fixture.history(), 1);
     let volume = |fixture: &Fixture| fixture.track_at(0).volume_db;
@@ -675,6 +691,7 @@ fn u11_the_sliders_map_x_linearly_and_ignore_the_keyboard() {
 #[test]
 fn g6_the_fade_fields_clamp_to_the_track_length_and_round_half_away_from_zero() {
     let mut fixture = Fixture::new("i-g6");
+    fixture.show_detail();
     // 8000 Hz、10 サンプルのトラック
     fixture.load_and_select("g6.wav", 8000, 10);
     fixture.enter_text("フェードイン", "0.0");
@@ -716,6 +733,7 @@ fn g6_the_fades_typed_in_the_inspector_reach_the_output() {
     let mut fixture = Fixture::with_config("i-g6b", move |config, _| {
         config.output = Arc::new(config_fake);
     });
+    fixture.show_detail();
     let path = fixture.tmp.write("g5.wav", &wav_f32(1, 8000, &[1.0; 10]));
     fixture.load(&path);
     fixture.click_row(0);
@@ -746,6 +764,7 @@ fn g6_the_fades_typed_in_the_inspector_reach_the_output() {
 #[test]
 fn o1_the_start_offset_milliseconds_become_samples() {
     let mut fixture = Fixture::new("i-o1a");
+    fixture.show_detail();
     fixture.load_and_select("a.wav", 48000, 100);
     let history = fixture.history();
     fixture.enter_text("開始位置", "0.010");
@@ -756,6 +775,7 @@ fn o1_the_start_offset_milliseconds_become_samples() {
     assert_eq!(fixture.history(), history + 1);
 
     let mut fixture = Fixture::new("i-o1b");
+    fixture.show_detail();
     fixture.load_and_select("b.wav", 44100, 100);
     fixture.enter_text("開始位置", "10.000");
     assert_eq!(fixture.track_at(0).offset.0, 441);
@@ -766,6 +786,7 @@ fn o1_the_start_offset_milliseconds_become_samples() {
 #[test]
 fn o2_the_samples_field_updates_the_milliseconds_field() {
     let mut fixture = Fixture::new("i-o2");
+    fixture.show_detail();
     fixture.load_and_select("a.wav", 44100, 100);
     fixture.enter_text(OFFSET_SAMPLES, "441");
     assert_eq!(fixture.track_at(0).offset.0, 441);
@@ -776,6 +797,7 @@ fn o2_the_samples_field_updates_the_milliseconds_field() {
 #[test]
 fn o3_the_start_offset_samples_are_limited_to_3600_seconds() {
     let mut fixture = Fixture::new("i-o3");
+    fixture.show_detail();
     fixture.load_and_select("a.wav", 48000, 100);
     let cases = [
         ("172800000", 172_800_000),
@@ -794,6 +816,7 @@ fn o3_the_start_offset_samples_are_limited_to_3600_seconds() {
 #[test]
 fn h4_undo_does_not_change_the_ui_state() {
     let mut fixture = Fixture::new("i-h4");
+    fixture.show_detail();
     fixture.load_long_tracks(2);
     fixture.click_row(0);
     fixture.enter_text("音量", "3.0");
@@ -817,7 +840,7 @@ fn h4_undo_does_not_change_the_ui_state() {
     let selected = fixture.track_id(1);
     assert_eq!(fixture.app().selected_track(), Some(selected));
     fixture.click_menu("表示");
-    fixture.click_label("インスペクター");
+    fixture.click_label("右ペイン");
     assert!(fixture.app().layout().inspector.is_none());
 
     fixture.ctrl_z();
@@ -837,6 +860,7 @@ fn h4_undo_does_not_change_the_ui_state() {
 #[test]
 fn h5_dragging_the_volume_slider_is_one_history_and_follows_the_pointer() {
     let mut fixture = Fixture::new("i-h5");
+    fixture.show_detail();
     fixture.load_and_select("sine.wav", 44100, 100);
     let history = fixture.history();
     let start = fixture.volume_slider_at(volume_ratio(0.0));
@@ -868,6 +892,7 @@ fn h5_dragging_the_volume_slider_is_one_history_and_follows_the_pointer() {
 #[test]
 fn a_slider_press_with_three_pixels_is_a_click_and_with_four_pixels_is_a_drag() {
     let mut fixture = Fixture::new("i-slider-threshold");
+    fixture.show_detail();
     fixture.load_and_select("sine.wav", 44100, 100);
     let history = fixture.history();
     let (x0, x1) = fixture.app().volume_slider_range();
@@ -890,6 +915,7 @@ fn a_slider_press_with_three_pixels_is_a_click_and_with_four_pixels_is_a_drag() 
 #[test]
 fn losing_the_window_focus_before_a_slider_becomes_a_drag_applies_nothing() {
     let mut fixture = Fixture::new("i-slider-focus-early");
+    fixture.show_detail();
     fixture.load_and_select("sine.wav", 44100, 100);
     let history = fixture.history();
     let start = fixture.volume_slider_at(0.5);
@@ -914,6 +940,7 @@ fn losing_the_window_focus_before_a_slider_becomes_a_drag_applies_nothing() {
 #[test]
 fn a_slider_drag_tries_to_begin_only_once() {
     let mut fixture = Fixture::new("i-slider-once");
+    fixture.show_detail();
     fixture.load_and_select("sine.wav", 44100, 100);
     let history = fixture.history();
     let start = fixture.volume_slider_at(volume_ratio(0.0));
@@ -942,6 +969,7 @@ fn a_slider_drag_tries_to_begin_only_once() {
 #[test]
 fn losing_the_window_focus_commits_a_slider_drag() {
     let mut fixture = Fixture::new("i-focus-slider");
+    fixture.show_detail();
     fixture.load_and_select("sine.wav", 44100, 100);
     let history = fixture.history();
     let start = fixture.volume_slider_at(volume_ratio(0.0));
@@ -984,6 +1012,7 @@ fn press_the_volume_slider_again_during_a_drag(fixture: &mut Fixture) -> Pos2 {
 #[test]
 fn pressing_the_slider_again_during_a_drag_commits_the_drag_and_the_release_is_a_click() {
     let mut fixture = Fixture::new("i-slider-repress-click");
+    fixture.show_detail();
     fixture.load_and_select("sine.wav", 44100, 100);
     let history = fixture.history();
     let again = press_the_volume_slider_again_during_a_drag(&mut fixture);
@@ -1004,6 +1033,7 @@ fn pressing_the_slider_again_during_a_drag_commits_the_drag_and_the_release_is_a
 #[test]
 fn pressing_the_slider_again_during_a_drag_commits_the_drag_and_the_next_drag_is_a_new_one() {
     let mut fixture = Fixture::new("i-slider-repress-drag");
+    fixture.show_detail();
     fixture.load_and_select("sine.wav", 44100, 100);
     let history = fixture.history();
     let again = press_the_volume_slider_again_during_a_drag(&mut fixture);
@@ -1025,6 +1055,7 @@ fn pressing_the_slider_again_during_a_drag_commits_the_drag_and_the_next_drag_is
 #[test]
 fn a_slider_drag_does_nothing_if_the_track_is_gone_before_the_first_move() {
     let mut fixture = Fixture::new("i-slider-gone");
+    fixture.show_detail();
     fixture.load_and_select("sine.wav", 44100, 100);
     assert_eq!(fixture.track_count(), 1);
     let history = fixture.history();
@@ -1059,6 +1090,7 @@ fn a_slider_drag_does_nothing_if_the_track_is_gone_before_the_first_move() {
 #[test]
 fn h6_an_empty_name_is_rejected_and_a_name_is_applied() {
     let mut fixture = Fixture::new("i-h6");
+    fixture.show_detail();
     fixture.load_and_select("sine.wav", 44100, 100);
     let history = fixture.history();
     fixture.enter_text("名前", "");
@@ -1076,6 +1108,7 @@ fn h6_an_empty_name_is_rejected_and_a_name_is_applied() {
 #[test]
 fn h8_undoing_the_load_of_the_selected_track_clears_the_selection() {
     let mut fixture = Fixture::new("i-h8");
+    fixture.show_detail();
     fixture.load_and_select("sine.wav", 44100, 100);
     fixture.ctrl_z();
     assert_eq!(fixture.track_count(), 0);
@@ -1092,6 +1125,7 @@ fn h8_undoing_the_load_of_the_selected_track_clears_the_selection() {
 #[test]
 fn h9_moving_the_focus_to_another_field_commits_the_typed_text() {
     let mut fixture = Fixture::new("i-h9");
+    fixture.show_detail();
     fixture.load_and_select("sine.wav", 44100, 100);
     let history = fixture.history();
     fixture.replace_text("名前", "bc");
@@ -1112,6 +1146,7 @@ fn h9_moving_the_focus_to_another_field_commits_the_typed_text() {
 #[test]
 fn h10_ctrl_z_in_a_focused_field_undoes_the_typing_not_the_document() {
     let mut fixture = Fixture::new("i-h10");
+    fixture.show_detail();
     fixture.load_and_select("sine.wav", 44100, 100);
     let history = fixture.history();
     fixture.focus_field("名前");
@@ -1137,6 +1172,7 @@ fn h10_ctrl_z_in_a_focused_field_undoes_the_typing_not_the_document() {
 #[test]
 fn h11_text_that_is_not_a_number_restores_the_display() {
     let mut fixture = Fixture::new("i-h11");
+    fixture.show_detail();
     fixture.load_and_select("sine.wav", 44100, 100);
     let track = fixture.track_id(0);
     fixture
@@ -1188,6 +1224,7 @@ fn h11_vox_core_rejects_a_nan_volume_and_an_infinite_pan() {
 #[test]
 fn h12_a_load_waits_for_the_transaction_and_undo_does_nothing_in_the_meantime() {
     let mut fixture = Fixture::stopping("i-h12");
+    fixture.show_detail();
     let first = fixture.tmp.write("sine.wav", &l1_wav());
     // 1 つ目の読み込みは途中で止まるが、すぐ再開して完了させる
     fixture.start_load("歌ってみたボーカル", &first);
@@ -1247,6 +1284,7 @@ fn h12_a_load_waits_for_the_transaction_and_undo_does_nothing_in_the_meantime() 
 #[test]
 fn h14_an_unchanged_text_does_not_become_a_command() {
     let mut fixture = Fixture::new("i-h14");
+    fixture.show_detail();
     fixture.load_and_select("sine.wav", 44100, 100);
     let track = fixture.track_id(0);
     fixture
@@ -1292,6 +1330,7 @@ fn h14_an_unchanged_text_does_not_become_a_command() {
 /// 音量 -6.0 のトラックの音量の欄に `text` を入れて Enter を押した結果 (音量、履歴の増えた数、欄の表示)。
 fn volume_case(initial: f64, text: &str) -> (f64, usize, String) {
     let mut fixture = Fixture::new("i-h15");
+    fixture.show_detail();
     fixture.load_and_select("sine.wav", 44100, 100);
     let track = fixture.track_id(0);
     fixture
@@ -1329,6 +1368,7 @@ fn h15_the_samples_field_rounds_and_limits() {
     ];
     for (text, expected) in cases {
         let mut fixture = Fixture::new("i-h15b");
+        fixture.show_detail();
         fixture.load_and_select("sine.wav", 44100, 100);
         fixture.enter_text(OFFSET_SAMPLES, text);
         assert_eq!(fixture.track_at(0).offset.0, expected, "{text}");
@@ -1352,6 +1392,7 @@ fn h15_very_long_digit_strings_become_the_ends_of_the_range() {
 
     // (l) ミリ秒の欄の負の無限大 (m) 有限でも変換で無限大になる値
     let mut fixture = Fixture::new("i-h15c");
+    fixture.show_detail();
     fixture.load_and_select("sine.wav", 44100, 100);
     let history = fixture.history();
     fixture.enter_text("開始位置", &format!("-{}", "9".repeat(400)));
@@ -1366,6 +1407,7 @@ fn h15_very_long_digit_strings_become_the_ends_of_the_range() {
 fn h15_negative_zero_is_zero_and_does_not_make_a_history() {
     // (o) 音量 0.0 のトラックに `-0`
     let mut fixture = Fixture::new("i-h15d");
+    fixture.show_detail();
     fixture.load_and_select("sine.wav", 44100, 100);
     let history = fixture.history();
     fixture.enter_text("音量", "-0");
@@ -1382,6 +1424,7 @@ fn h15_negative_zero_is_zero_and_does_not_make_a_history() {
 #[test]
 fn h16_clicking_another_row_commits_the_typed_text_to_the_track_that_was_selected() {
     let mut fixture = Fixture::new("i-h16");
+    fixture.show_detail();
     for name in ["a.wav", "b.wav"] {
         let path = fixture.tmp.write(name, &l1_wav());
         fixture.load(&path);
@@ -1402,6 +1445,7 @@ fn h16_clicking_another_row_commits_the_typed_text_to_the_track_that_was_selecte
 #[test]
 fn closing_the_window_commits_the_typed_text_and_the_transaction() {
     let mut fixture = Fixture::new("i-close");
+    fixture.show_detail();
     fixture.load_and_select("sine.wav", 44100, 100);
     let track = fixture.track_id(0);
     let history = fixture.history();
@@ -1430,6 +1474,7 @@ fn closing_the_window_commits_the_typed_text_and_the_transaction() {
 #[test]
 fn closing_the_window_commits_a_slider_drag_and_ends_the_press() {
     let mut fixture = Fixture::new("i-close-slider");
+    fixture.show_detail();
     fixture.load_and_select("sine.wav", 44100, 100);
     let history = fixture.history();
     let start = fixture.volume_slider_at(volume_ratio(0.0));
@@ -1466,6 +1511,7 @@ fn closing_the_window_commits_a_slider_drag_and_ends_the_press() {
 #[test]
 fn closing_the_window_before_a_slider_becomes_a_drag_applies_nothing() {
     let mut fixture = Fixture::new("i-close-slider-early");
+    fixture.show_detail();
     fixture.load_and_select("sine.wav", 44100, 100);
     let history = fixture.history();
     let start = fixture.volume_slider_at(0.5);
@@ -1490,6 +1536,7 @@ fn closing_the_window_before_a_slider_becomes_a_drag_applies_nothing() {
 #[test]
 fn replacing_the_document_during_a_slider_drag_discards_it_and_leaves_the_new_document_alone() {
     let mut fixture = Fixture::new("i-replace-slider-drag");
+    fixture.show_detail();
     fixture.load_and_select("sine.wav", 44100, 100);
     let start = fixture.volume_slider_at(volume_ratio(0.0));
     fixture.harness.hover_at(start);
@@ -1520,6 +1567,7 @@ fn replacing_the_document_during_a_slider_drag_discards_it_and_leaves_the_new_do
 #[test]
 fn replacing_the_document_before_a_slider_becomes_a_drag_leaves_the_new_document_alone() {
     let mut fixture = Fixture::new("i-replace-slider-press");
+    fixture.show_detail();
     fixture.load_and_select("sine.wav", 44100, 100);
     let start = fixture.volume_slider_at(0.5);
     fixture.harness.hover_at(start);
@@ -1546,12 +1594,17 @@ fn replacing_the_document_before_a_slider_becomes_a_drag_leaves_the_new_document
 #[test]
 fn u10_no_label_of_out_of_scope_features_in_the_edit_menu_and_the_inspector() {
     let mut fixture = Fixture::new("i-u10");
+    fixture.show_detail();
     fixture.load_two();
     fixture.click_row(0);
-    // ツールバーは B12 で確かめるため、ツールバーの外のノードだけを集める
+    // ツールバーは B12 で確かめるため、ツールバーの外のノードだけを集める (インスペクターの部品を含む)。
+    // 禁止語は、さらにガイドと下段を除いて探す (右ペインや下段に重なる浮動ウィンドウは走査する)。
+    // ガイドの手順は `書き出し` などを含む無効の表示で、P8 で確かめる
     let mut labels = fixture.texts_outside_toolbar();
+    let mut scanned = fixture.texts_to_scan_for_forbidden_words();
     fixture.click_menu("編集");
     labels.extend(fixture.texts_outside_toolbar());
+    scanned.extend(fixture.texts_to_scan_for_forbidden_words());
     for expected in [
         "編集",
         "元に戻す",
@@ -1582,8 +1635,8 @@ fn u10_no_label_of_out_of_scope_features_in_the_edit_menu_and_the_inspector() {
         "ピッチ",
     ] {
         assert!(
-            !labels.iter().any(|l| l.contains(word)),
-            "{word} を含むラベルがある: {labels:?}"
+            !scanned.iter().any(|l| l.contains(word)),
+            "{word} を含むラベルがある: {scanned:?}"
         );
     }
 }

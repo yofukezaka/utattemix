@@ -30,9 +30,11 @@ use crate::timeline::{PLAYHEAD_COLOR, TICK_COLOR};
 
 mod audio;
 mod autosave;
+mod guide;
 mod inspector;
 mod lane;
 mod logging;
+mod panes;
 mod project;
 mod scrollbar;
 mod shortcuts;
@@ -395,13 +397,15 @@ impl Fixture {
         prepare_session(&mut session, &tmp);
         let app = customize_app(VoxApp::with_parts(session, Box::new(dialog.clone())));
         let font = fonts::select_system_font(&fonts::default_font_dir());
-        let has_font = font.is_some();
+        let symbol_font = fonts::read_symbol_font(&fonts::default_font_dir());
+        let has_font = font.is_some() && symbol_font.is_some();
         let mut builder = Harness::builder()
             .with_size(INITIAL_SIZE)
             .with_max_steps(30)
             .with_context_setup(move |ctx| {
                 let mut definitions = egui::FontDefinitions::default();
                 fonts::add_system_font(&mut definitions, font.map(|f| f.bytes));
+                fonts::add_symbol_font(&mut definitions, symbol_font);
                 ctx.set_fonts(definitions);
             });
         if !has_font {
@@ -699,6 +703,35 @@ impl Fixture {
             .collect()
     }
 
+    /// 禁止語 (Phase 2 以降の機能の文言) を探すために集める、ノードの文言。 `texts_outside_toolbar` の範囲から、
+    /// さらにガイド (`Layout::guide`) と下段 (`Layout::lower`) の内側を除く。 ガイドは `書き出し` や
+    /// `エフェクトをかける` などの手順を無効の表示で出し、下段の見出しは Phase 2 以降の機能の名前を持つため。
+    /// ガイドの手順が無効であることは `app_tests/guide.rs` の P8 で確かめる。 「詳細」のインスペクターは集める。
+    /// メニューのポップアップと浮動ウィンドウは、ガイドや下段に重なっても集める。
+    fn texts_to_scan_for_forbidden_words(&self) -> Vec<String> {
+        let toolbar = self.app().layout().toolbar.map(|rect| rect.expand(1.0));
+        let panes = [self.app().layout().guide, self.app().layout().lower];
+        self.harness
+            .root()
+            .children_recursive()
+            .filter(|node| {
+                let has_rect = node.accesskit_node().bounding_box().is_some();
+                let popup = in_menu_popup(node) || in_window(node);
+                let in_toolbar = has_rect
+                    && toolbar.is_some_and(|toolbar| toolbar.contains_rect(node.rect()))
+                    && !popup;
+                let in_pane = has_rect
+                    && !popup
+                    && panes
+                        .iter()
+                        .flatten()
+                        .any(|pane| pane.contains(node.rect().center()));
+                !in_toolbar && !in_pane
+            })
+            .filter_map(|node| node_text(&node))
+            .collect()
+    }
+
     /// 描いた文字のうち、領域 `area` の中にあるもの。
     fn painted_texts_in(&self, area: egui::Rect) -> Vec<String> {
         self.shapes()
@@ -745,6 +778,14 @@ fn must(rect: Option<egui::Rect>, what: &str) -> egui::Rect {
 fn in_menu_popup(node: &egui_kittest::Node<'_>) -> bool {
     std::iter::successors(node.accesskit_node().parent(), |parent| parent.parent())
         .any(|ancestor| ancestor.role() == egui::accesskit::Role::Menu)
+}
+
+/// ノードが、浮動ウィンドウ (オーディオ設定など) の中にあるか。 ウィンドウ自身を含む。 画面全体の根のノードも
+/// `Window` の役割だが、親がないため浮動ウィンドウに数えない。
+fn in_window(node: &egui_kittest::Node<'_>) -> bool {
+    std::iter::successors(Some(node.accesskit_node()), |current| current.parent()).any(|ancestor| {
+        ancestor.role() == egui::accesskit::Role::Window && ancestor.parent().is_some()
+    })
 }
 
 /// ノードの文言。 ラベルの役割のノードは文言を値に持つ。
@@ -908,27 +949,29 @@ fn u10_no_label_of_out_of_scope_features() {
             .collect()
     };
     let mut labels = Vec::new();
-    // 禁止語を探す範囲からは、ツールバー (比較の部品の `左右で比較` など) を除く。 ツールバーは B12 で確かめる
+    // 禁止語を探す範囲からは、ツールバー (比較の部品の `左右で比較` など) を除く。 ツールバーは B12 で確かめる。
+    // ガイドと下段も除く (右ペインや下段に重なる浮動ウィンドウは走査する)。
+    // ガイドの手順は `書き出し` などを含む無効の表示で、P8 で確かめる
     let mut labels_outside_toolbar = Vec::new();
     // 「ファイル」のメニューを最後まで開いた状態
     let mut file_menu = Fixture::new("u10a");
     file_menu.click_label("ファイル");
     file_menu.click_label("音声を読み込む");
     labels.extend(collect(&file_menu));
-    labels_outside_toolbar.extend(file_menu.texts_outside_toolbar());
+    labels_outside_toolbar.extend(file_menu.texts_to_scan_for_forbidden_words());
     // 「表示」のメニューを開いた状態
     let mut view_menu = Fixture::new("u10b");
     view_menu.click_label("表示");
     labels.extend(collect(&view_menu));
-    labels_outside_toolbar.extend(view_menu.texts_outside_toolbar());
+    labels_outside_toolbar.extend(view_menu.texts_to_scan_for_forbidden_words());
     // f004 で加えた「設定」のメニューと、「オーディオ設定」ウィンドウを開いた状態 (再生コントローラーは常に表示されている)
     let mut settings_menu = Fixture::new("u10c");
     settings_menu.click_label("設定");
     labels.extend(collect(&settings_menu));
-    labels_outside_toolbar.extend(settings_menu.texts_outside_toolbar());
+    labels_outside_toolbar.extend(settings_menu.texts_to_scan_for_forbidden_words());
     settings_menu.click_button("オーディオ設定");
     labels.extend(collect(&settings_menu));
-    labels_outside_toolbar.extend(settings_menu.texts_outside_toolbar());
+    labels_outside_toolbar.extend(settings_menu.texts_to_scan_for_forbidden_words());
     for expected in [
         "拡大",
         "カラオケ音源",

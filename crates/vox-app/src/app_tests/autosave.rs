@@ -833,6 +833,7 @@ fn a18_nothing_is_shown_while_a_write_is_stopped_and_the_second_judgement_waits(
 #[test]
 fn a24_a_drag_in_progress_is_not_written_and_continues() {
     let mut fixture = AutoFixture::new("a-a24");
+    fixture.show_detail();
     fixture.load_a();
     fixture.click_row(0);
     fixture.at(s(10));
@@ -2101,6 +2102,7 @@ fn a26_start(label: &str) -> (AutoFixture, PathBuf) {
 #[test]
 fn a26_a_completed_relink_is_a_change_and_the_new_path_is_written() {
     let (mut fixture, copy) = a26_start("a-a26a");
+    fixture.show_detail();
     fixture.tick_at(s(60));
     assert_eq!(fixture.count(), 1);
     let first = std::fs::read_to_string(fixture.folder().join("project.json")).unwrap();
@@ -2277,6 +2279,7 @@ fn a41_a_second_app_does_not_touch_a_session_that_is_being_removed() {
 fn input_is_ignored_while_the_shutdown_waits_for_a_stopped_write() {
     let fs = AutoFs::new();
     let mut fixture = AutoFixture::start("a-wait-input", Opts::new().fs(&fs));
+    fixture.show_detail();
     fixture.load_a();
     fixture.click_row(0);
     fixture.set_volume(2.0);

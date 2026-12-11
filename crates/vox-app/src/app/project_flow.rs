@@ -129,12 +129,13 @@ impl VoxApp {
                 // ツールバーは常に表示する。 保存形式 (版 1) の値は、常に true を書く
                 toolbar: true,
                 track_list: self.track_list_toggle.visible,
-                inspector: self.inspector_toggle.visible,
+                // 保存形式は変えない。 `inspector` の値を右ペインの表示に使う (幅も `inspector_width`)
+                inspector: self.side_pane_toggle.visible,
                 transport: true,
                 status: self.status_toggle.visible,
             },
             track_list_width: f64::from(self.track_list_width.width()),
-            inspector_width: f64::from(self.inspector_width.width()),
+            inspector_width: f64::from(self.side_pane_width.width()),
         }
     }
 
@@ -147,11 +148,11 @@ impl VoxApp {
         self.timeline.viewport.clamp(project_len);
         // ツールバーとトランスポートの値は、どちらでも読まない (常に表示する)
         self.track_list_toggle.visible = view.panels.track_list;
-        self.inspector_toggle.visible = view.panels.inspector;
+        self.side_pane_toggle.visible = view.panels.inspector;
         self.status_toggle.visible = view.panels.status;
         self.track_list_width
             .set_width(view.track_list_width as f32);
-        self.inspector_width.set_width(view.inspector_width as f32);
+        self.side_pane_width.set_width(view.inspector_width as f32);
     }
 
     /// ドキュメントを差し替えたあとの UI 状態の初期化。 同じ `TrackId` が別のトラックを指しうるため、選択、範囲選択、

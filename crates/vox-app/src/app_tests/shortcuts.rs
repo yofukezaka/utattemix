@@ -63,6 +63,7 @@ fn b10_space_with_a_modifier_does_nothing() {
 #[test]
 fn b10_space_is_ignored_in_text_edit_and_modal() {
     let mut fixture = Fixture::new("sc-b10c");
+    fixture.show_detail();
     fixture.load_for_playback();
 
     // 名前の欄にフォーカスがあるとき
@@ -114,6 +115,7 @@ fn b10_space_with_a_focused_button_only_plays() {
 #[test]
 fn b11_ctrl_shift_z_redoes_like_ctrl_y() {
     let mut fixture = Fixture::new("sc-b11a");
+    fixture.show_detail();
     fixture.load_for_playback();
     fixture.rename_selected("renamed");
     assert_eq!(fixture.track_at(0).name, "renamed");
@@ -141,6 +143,7 @@ fn b11_ctrl_shift_z_redoes_like_ctrl_y() {
 #[test]
 fn b11_ctrl_shift_z_is_ignored_in_text_edit_and_modal() {
     let mut fixture = Fixture::new("sc-b11b");
+    fixture.show_detail();
     fixture.load_for_playback();
     fixture.rename_selected("renamed");
     fixture.ctrl_z();
