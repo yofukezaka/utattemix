@@ -824,7 +824,7 @@ fn e6_each_unvoiced_run_has_one_hatched_band_and_the_other_frames_have_none() {
         assert!(in_band, "{points:?}");
         assert!(near(points[1].x - points[0].x, points[0].y - points[1].y));
     }
-    // 2 本目の中心線 (k = 1: x + y = 6√2 + ... ではなく √2 × 6): 帯の左の辺の 1 px 内側から上の辺の 1 px 内側まで
+    // 2 本目の中心線 (k = 1: 帯の左上の角から x + y = √2 × 6): 帯の左の辺の 1 px 内側から上の辺の 1 px 内側まで
     let band = sorted[0].rect;
     let sqrt2 = std::f32::consts::SQRT_2;
     let first = in_first
@@ -1099,6 +1099,24 @@ fn a_tiny_lower_pane_with_the_track_list_hidden_does_not_panic_and_keeps_the_lim
         );
         let area = fixture.vocal_area();
         assert_eq!(axis.view_height(), f64::from(area.height()), "{height}");
+        // ホイールもパニックせず、縦軸の制限を保つ (左の列の幅は 0 なので、右の領域の上で回す)
+        fixture.hover(area.center());
+        for mods in [NONE, ALT, CTRL] {
+            fixture.lines(3.0, mods);
+            fixture.lines(-30.0, mods);
+            fixture.lines(30.0, mods);
+        }
+        let axis = fixture.app().vocal_editor().axis;
+        assert!(
+            (8.0..=48.0).contains(&axis.px_per_semitone()),
+            "{height}: 拡大率 {}",
+            axis.px_per_semitone()
+        );
+        assert!(
+            (0.0..=88.0 * axis.px_per_semitone()).contains(&axis.scroll_px()),
+            "{height}: ホイールの後のスクロール量 {}",
+            axis.scroll_px()
+        );
     }
 }
 
