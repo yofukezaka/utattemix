@@ -4,7 +4,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, bounded};
@@ -226,7 +226,29 @@ pub(crate) fn registry_with(label: &str, sources: &[(u8, u32, u64)]) -> TestRegi
 
 const FLUSH_LIMIT: Duration = Duration::from_secs(10);
 
+static KEEP_INTEREST_DISPATCH: OnceLock<tracing::Dispatch> = OnceLock::new();
+static KEEP_INTEREST_CREATED: AtomicUsize = AtomicUsize::new(0);
+
+/// 購読者のない `Dispatch` を 1 つ作り、捨てずに持ち続ける。 ログを読むテストは、スレッドだけの購読者を設定する
+/// 前に呼ぶ。 テストの購読者の `Dispatch` が生きている間は、生きている `Dispatch` が 2 つ以上になり、tracing-core の
+/// callsite の interest は全 `Dispatch` を合わせて決まる (never と always の `and` は sometimes)。 購読者のない別の
+/// スレッドが先に出力箇所を通っても、interest が never にキャッシュされず、行を取りこぼさない (f026)。
+pub(crate) fn keep_interest_dispatch() -> &'static tracing::Dispatch {
+    KEEP_INTEREST_DISPATCH.get_or_init(|| {
+        KEEP_INTEREST_CREATED.fetch_add(1, Ordering::SeqCst);
+        tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new())
+    })
+}
+
+/// `keep_interest_dispatch` が `Dispatch` を作った回数 (テスト用)。
+pub(crate) fn keep_interest_created() -> usize {
+    KEEP_INTEREST_CREATED.load(Ordering::SeqCst)
+}
+
 /// 一時フォルダにログを書く購読者を、このテストのスレッドの既定にする。 ログを読む側。
+///
+/// 購読者を設定する前に `keep_interest_dispatch` を呼ぶ。 購読者のない別のスレッドが先に出力箇所を通ったときに、
+/// callsite の interest が never にキャッシュされて行を取りこぼさないためである (f026)。
 ///
 /// フィールドは、購読者の設定の解除、ログ、一時フォルダの順に捨てる。 このテストの `Session` などは、これより後に
 /// 作る (先に捨てられる)。
@@ -241,6 +263,7 @@ impl Capture {
         let dir = TempDir::new("log-events");
         let clock = FakeClock::new(1_000_000_000);
         let logging = start(dir.path().join("logs"), &*clock, 1, Arc::new(RealLogFs));
+        keep_interest_dispatch();
         let guard = tracing::dispatcher::set_default(&logging.dispatch());
         Capture {
             _guard: guard,
