@@ -36,11 +36,11 @@ vox-model に次の型を置く (feature 間の契約。 f028・f030・f031・f0
 | `OutputSpan` | `start: TrackFrame`、`len: FrameCount` (1 以上) |
 | `ExpressionTag` | `Vibrato`、`Scoop`、`Fall` |
 | `AnalysisHash` | 32 バイトの値 (解析結果のファイルの内容の blake3)。 64 桁の 16 進 (小文字) で表す |
-| `AnalysisFrames` | サンプルレート (`u32`)、ホップ (`u32`。 1 以上)、解析の手法の版 (`u32`)、解析のフレームごとの F0 (`Option<Cents>`。 `Cents` は `f64`)・ドリフト (`Option<Cents>`)・有声確率 (`f32`)・音量 (dBFS。 `f32`)・区別 (`FrameClass`)。 F0 は区別が `Voiced` のフレームだけが持つ。 F0 とドリフトは値を持つとき有限、有声確率は 0.0 以上 1.0 以下 (NaN でない)、音量は有限の値とする。 型は f030 のファイルの形式の表と同じ |
+| `AnalysisFrames` | サンプルレート (`u32`)、ホップ (`u32`。 1 以上)、解析の手法の版 (`u32`)、解析のフレームごとの F0 (`Option<Cents>`。 `Cents` は `f64`)・ドリフト (`Option<Cents>`)・有声確率 (`f32`)・音量 (dBFS。 `f32`)・区別 (`FrameClass`)。 F0 は区別が `Voiced` のフレームだけが持ち、`Voiced` のフレームは必ず F0 を持つ。 F0 とドリフトは値を持つとき有限、有声確率は 0.0 以上 1.0 以下 (NaN でない)、音量は有限の値とする。 型は f030 のファイルの形式の表と同じ |
 | `FrameClass` | `Voiced`、`Unvoiced`、`Silence` |
 
 - `Note` の浮動小数点の値 (`center`・`modulation_scale`・`drift_scale`・`gain_db` の `base` と `manual`、`confidence`) は、すべて有限の値とする。 `confidence` は 0.0 以上 1.0 以下とする。 作る側 (f028 の `### 値の範囲`、f032 の結果の反映) がこれを守る
-- 有限の値に限るのは、保存形式が有限でない値を保存できないためである。 serde_json 1.0.157 は、NaN と ±∞ の `f32`・`f64` を `null` として書き出す (`src\ser.rs` の 155-180 行の `serialize_f32`・`serialize_f64` が、`FpCategory::Nan`・`FpCategory::Infinite` のとき `write_null` を呼ぶ)。 `null` を数として読むと型の誤りになる (`src\de.rs` の 1628 行の `deserialize_f64` が使う 319-343 行の `deserialize_number` で、数でない値は 269-277 行の `peek_invalid_type` によって誤りになる)。 そのため、有限でない値を持つドキュメントを保存すると、`base` と `confidence` は読むときの検査 (`### 読むときの検査`) で不正になり、`manual` は手動値なしに変わってしまう
+- 有限の値に限るのは、保存形式が有限でない値を保存できないためである。 serde_json 1.0.157 は、NaN と ±∞ の `f32`・`f64` を `null` として書き出す (`src\ser.rs` の 155-180 行の `serialize_f32`・`serialize_f64` が、`FpCategory::Nan`・`FpCategory::Infinite` のとき `write_null` を呼ぶ)。 `project.json` と `history.bin` は、バイト列をいったん `serde_json::Value` に読み (`crates\vox-io\src\project.rs` の 368 行・434 行)、その `&Value` を `Deserializer` として型へ変換する (`crates\vox-io\src\project_format.rs` の冒頭のコメントと 167 行の `from_object`)。 この経路で `null` を数として読むと型の誤りになる (serde_json 1.0.157 の `src\value\de.rs` の 845 行の `deserialize_value_ref_number!(deserialize_f64)` は、705-716 行の展開で `Value::Number` 以外を `invalid_type` にする)。 `Option` の値は、847-855 行の `deserialize_option` が `Value::Null` を値なし (`visit_none`) にする。 バイト列を型へ直接読む経路 (`src\de.rs` の 1628 行の `deserialize_f64` が使う 319-343 行の `deserialize_number` と、269-277 行の `peek_invalid_type`) でも、`null` を数として読むと型の誤りになり、結果は同じである。 そのため、有限でない値を持つドキュメントを保存すると、`base` と `confidence` は読むときの検査 (`### 読むときの検査`) で不正になり、`manual` は手動値なしに変わってしまう
 
 - 次の 3 つの操作を置く (feature 間の契約。 f032 が解析の結果の反映と「解析し直す」で使い、f031 のテストが表示対象の解析結果を入れるのに使う)
 
