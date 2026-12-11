@@ -106,6 +106,27 @@ impl Fixture {
         self.lines_between(color, top, top + 80.0)
     }
 
+    /// 表示の `index` 段目のレーンにある、色が `color` の縦線の x (タイムラインの左端から) の最小値。
+    fn lane_first_line_x(&self, color: Color32, index: usize) -> Option<f32> {
+        let left = must(self.app().layout().timeline, "timeline").left();
+        let top = self.app().layout().lane_tops[index];
+        self.shapes()
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::LineSegment { points, stroke }
+                    if stroke.color == color
+                        && points[0].x == points[1].x
+                        && points
+                            .iter()
+                            .all(|point| point.y >= top && point.y <= top + 80.0) =>
+                {
+                    Some(points[0].x - left)
+                }
+                _ => None,
+            })
+            .min_by(f32::total_cmp)
+    }
+
     /// 上端が `row_top` の行に、色 `color`、幅 4 px、高さ 80 px の帯 (行の左端) を塗っているか。
     fn has_strip(&self, color: Color32, row_top: f32) -> bool {
         let left = must(self.app().layout().track_list, "track_list").left();
@@ -206,15 +227,8 @@ fn c5_clicks_and_drags_follow_the_display_order() {
     let from = fixture.lanes_pos(100.0, 2.0 * 80.0 + 40.0);
     let to = fixture.lanes_pos(200.0, 2.0 * 80.0 + 40.0);
     fixture.drag(from, to);
-    let offsets: Vec<(TrackId, FrameOffset)> = fixture
-        .session()
-        .document()
-        .tracks()
-        .iter()
-        .map(|track| (track.id, track.offset))
-        .collect();
     assert_eq!(
-        offsets,
+        fixture_offsets(&fixture),
         [
             (TrackId(1), FrameOffset(8000)),
             (TrackId(2), FrameOffset(0)),
@@ -250,6 +264,10 @@ fn c5_clicks_and_drags_follow_the_display_order() {
             (TrackId(4), FrameOffset(4000)),
         ]
     );
+
+    // レーンの描画も同じ順: 表示の 0 段目 (TrackId(2)、+25 px) と 1 段目 (TrackId(4)、+50 px) の波形の左端
+    assert_eq!(fixture.lane_first_line_x(COVER_VOCAL_COLOR, 0), Some(25.0));
+    assert_eq!(fixture.lane_first_line_x(COVER_VOCAL_COLOR, 1), Some(50.0));
 }
 
 /// ドキュメントの順の各トラックの `(識別子, 開始位置補正)`。
