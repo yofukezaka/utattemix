@@ -737,6 +737,41 @@ fn m5_to_start_item_seeks_to_zero_like_the_toolbar() {
 }
 
 #[test]
+fn m5_stop_item_while_stopped_returns_to_the_play_start_like_the_toolbar() {
+    let fake = FakeOutput::new(vec![speakers()]);
+    let mut fixture = Fixture::with_audio("m5-stop", &fake, None);
+    fixture.load_numbered("カラオケ音源");
+    // 再生を始めていないので、再生の開始位置は 0。 ルーラーで動かした再生位置は 24000
+    fixture.click_ruler(50.0);
+    assert_eq!(fixture.session().playhead_frames(), 24000);
+    assert!(!fixture.session().is_playing());
+    // 停止中に「停止」を選んでも、ツールバーの「停止」と同じ結果 (再生位置 0、停止のまま) になる
+    fixture.choose_menu_item_stepping("再生", "停止");
+    assert_eq!(fixture.session().playhead_frames(), 0);
+    assert_eq!(fixture.app().playhead(), Seconds(0.0));
+    assert!(!fixture.session().is_playing());
+}
+
+#[test]
+fn m5_to_start_item_while_playing_seeks_to_zero_and_keeps_playing_like_the_toolbar() {
+    let fake = FakeOutput::new(vec![speakers()]);
+    let mut fixture = Fixture::with_audio("m5-start-playing", &fake, None);
+    fixture.load_numbered("カラオケ音源");
+    fixture.choose_menu_item_stepping("再生", "再生 / 一時停止");
+    fixture.settle();
+    assert_eq!(read_left(&fake, 1024).len(), 1024);
+    fixture.harness.run_steps(2);
+    assert_eq!(fixture.session().playhead_frames(), 1024);
+    assert!(fixture.session().is_playing());
+    // 再生中に「先頭へ」を選ぶと、ツールバーの「先頭へ」と同じ結果 (再生位置 0、再生のまま) になる
+    fixture.choose_menu_item_stepping("再生", "先頭へ");
+    fixture.settle();
+    assert_eq!(fixture.session().playhead_frames(), 0);
+    assert_eq!(fixture.app().playhead(), Seconds(0.0));
+    assert!(fixture.session().is_playing());
+}
+
+#[test]
 fn m5_loop_item_is_checked_while_looping_and_switches_the_toolbar_button() {
     let mut fixture = Fixture::new("m5-loop");
     let toolbar_loop = |fixture: &Fixture| {
@@ -1017,6 +1052,43 @@ const DISABLED_ITEMS: [(&str, &str); 22] = [
     ("ヘルプ", "バージョン情報"),
 ];
 
+/// 無効のサブメニューの親の項目と、押しても出てはいけない子の項目の名前。
+const DISABLED_SUBMENU_CHILDREN: [(&str, &[&str]); 3] = [
+    (
+        "補正を取り消す",
+        &["自動補正", "もっと補正", "声の大きさ", "バランスと音圧"],
+    ),
+    (
+        "解析し直す",
+        &["音符", "テンポとキー", "歌い出しの位置", "お手本の歌声"],
+    ),
+    ("比較して聴く", &["比較なし", "補正前", "オリジナル"]),
+];
+
+impl Fixture {
+    /// 描かれている文字と、その文字の領域。
+    fn painted_text_rects(&self) -> Vec<(String, egui::Rect)> {
+        self.shapes()
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::Text(text) => {
+                    Some((text.galley.text().to_string(), text.visual_bounding_rect()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// メニューのポップアップ (`Role::Menu` の子孫) の中に、名前が `label` のノードがあるか。 メニューの外の画面に
+    /// 同じ文字があっても数えない。
+    fn menu_popup_has_node(&self, label: &str) -> bool {
+        self.harness
+            .root()
+            .children_recursive()
+            .any(|node| in_menu_popup(&node) && node_text(&node).as_deref() == Some(label))
+    }
+}
+
 #[test]
 fn m7_disabled_items_do_nothing() {
     let mut fixture = Fixture::new("m7");
@@ -1041,6 +1113,18 @@ fn m7_disabled_items_do_nothing() {
             fixture.popup_labels().len() <= items,
             "「{item}」でサブメニューの項目が出る"
         );
+        // サブメニューの子の名前のノードが、メニューのポップアップの中に出ない
+        let children = DISABLED_SUBMENU_CHILDREN
+            .iter()
+            .find(|(parent, _)| *parent == item);
+        if let Some((_, children)) = children {
+            for child in children.iter() {
+                assert!(
+                    !fixture.menu_popup_has_node(child),
+                    "「{item}」を押したあとにメニューの中に「{child}」が出る"
+                );
+            }
+        }
         // 開いたままなら閉じてから次へ
         if fixture.menu_count() > 1 {
             fixture.click_menu(menu);
@@ -1060,8 +1144,9 @@ fn m8_shortcut_text_only_on_four_items() {
     ];
     let mut fixture = Fixture::new("m8");
     fixture.load_a();
-    // メニューが重なるツールバーなどの、メニューを開いていないときから描かれている文字は、項目の文字に数えない
-    let baseline = fixture.painted_texts();
+    // メニューが重なるツールバーなどの、メニューを開いていないときから描かれている文字 (文字と領域)。
+    // 項目の行の範囲の中にあったものだけを、その項目の文字に数えない
+    let baseline = fixture.painted_text_rects();
     for menu in [
         "ファイル",
         "編集",
@@ -1078,7 +1163,12 @@ fn m8_shortcut_text_only_on_four_items() {
             let extra: Vec<String> = fixture
                 .painted_texts_in(item.rect)
                 .into_iter()
-                .filter(|text| *text != item.label && !baseline.contains(text))
+                .filter(|text| {
+                    *text != item.label
+                        && !baseline
+                            .iter()
+                            .any(|(base, rect)| base == text && item.rect.contains_rect(*rect))
+                })
                 .collect();
             let shortcut = expected
                 .iter()
