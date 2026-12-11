@@ -129,7 +129,14 @@ impl Command {
             Command::SetOffset { track, samples } => {
                 let limit = offset_limit(doc, registry, *track)?;
                 let samples = (*samples).clamp(FrameOffset(-limit.0), limit);
-                change(doc, *track, |t| t.offset = samples)
+                change(doc, *track, |t| {
+                    // 音符の出力時刻は、切り詰めた後の開始位置補正の変化量だけずらす
+                    let delta = FrameOffset(samples.0.saturating_sub(t.offset.0));
+                    t.offset = samples;
+                    if delta != FrameOffset(0) {
+                        t.analysis = t.analysis.as_ref().map(|analysis| analysis.shifted(delta));
+                    }
+                })
             }
         }
     }
@@ -172,7 +179,7 @@ fn clamp_fade(samples: i64, frames: FrameCount) -> FrameCount {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{TestRegistry, registry_with};
+    use crate::test_support::{TestRegistry, example_analysis, registry_with};
 
     fn hash(byte: u8) -> SourceHash {
         SourceHash([byte; 32])
@@ -716,5 +723,115 @@ mod tests {
     fn a_tiny_negative_value_is_kept_as_is() {
         // -0.0 だけを 0.0 にする。 -1e-300 は 0.0 にしない
         assert_eq!(volume_after(-1e-300), -1e-300);
+    }
+
+    // ---- SetOffset と音符 (f029 V10) ----
+
+    /// 解析結果 (2 つの音符) を持つ、48000 Hz・48000 フレームのソースのトラック 1 つの登録簿とドキュメント。
+    fn vocal_setup(label: &str) -> (TestRegistry, Document) {
+        let (reg, doc) = setup(label, 48000, 48000);
+        let with_analysis = doc.with_track_analysis(T1, Some(example_analysis()));
+        assert!(with_analysis.is_some());
+        (reg, with_analysis.unwrap())
+    }
+
+    /// `(音符 1 の timing.base.start、音符 2 の timing.base.start、音符 2 の timing.manual.start)`。
+    fn note_starts(doc: &Document) -> (i64, i64, i64) {
+        let track = only_track(doc);
+        let analysis = track.analysis.as_ref();
+        assert!(analysis.is_some());
+        let phrases = &analysis.unwrap().phrases;
+        assert_eq!(phrases.len(), 2);
+        let first = &phrases[0].notes()[0];
+        let second = &phrases[1].notes()[0];
+        assert!(second.timing.manual.is_some());
+        (
+            first.timing.base.start.0,
+            second.timing.base.start.0,
+            second.timing.manual.unwrap().start.0,
+        )
+    }
+
+    /// 音符の `src` (音符 1 の開始と終了、音符 2 の開始と終了)。
+    fn note_sources(doc: &Document) -> [u64; 4] {
+        let track = only_track(doc);
+        let analysis = track.analysis.as_ref();
+        assert!(analysis.is_some());
+        let phrases = &analysis.unwrap().phrases;
+        let first = &phrases[0].notes()[0].src;
+        let second = &phrases[1].notes()[0].src;
+        [first.start.0, first.end.0, second.start.0, second.end.0]
+    }
+
+    fn set_offset(samples: i64) -> Command {
+        Command::SetOffset {
+            track: T1,
+            samples: FrameOffset(samples),
+        }
+    }
+
+    #[test]
+    fn set_offset_shifts_every_note_by_the_offset_change() {
+        let (reg, doc) = vocal_setup("shift");
+        let later = applied(&set_offset(1000), &doc, &reg);
+        assert_eq!(note_starts(&later), (5800, 15400, 15000));
+        assert_eq!(note_sources(&later), [4800, 9600, 14400, 19200]);
+        let earlier = applied(&set_offset(-500), &doc, &reg);
+        assert_eq!(note_starts(&earlier), (4300, 13900, 13500));
+        assert_eq!(note_sources(&earlier), [4800, 9600, 14400, 19200]);
+    }
+
+    #[test]
+    fn set_offset_shifts_by_the_difference_from_the_current_offset() {
+        let (reg, doc) = vocal_setup("shiftdiff");
+        let at_1000 = applied(&set_offset(1000), &doc, &reg);
+        // 1000 → 400 は -600 だけずれる
+        let at_400 = applied(&set_offset(400), &at_1000, &reg);
+        assert_eq!(note_starts(&at_400), (5200, 14800, 14400));
+        // 400 → 0 で、音符は元の位置に戻る
+        let at_0 = applied(&set_offset(0), &at_400, &reg);
+        assert_eq!(note_starts(&at_0), (4800, 14400, 14000));
+    }
+
+    #[test]
+    fn set_offset_beyond_the_limit_shifts_by_the_clamped_change_only() {
+        let (reg, doc) = vocal_setup("shiftclamp");
+        // 上限は 172_800_000。 0 から上限の外を指定すると、上限までの変化量だけずれる
+        let over = applied(&set_offset(172_900_000), &doc, &reg);
+        assert_eq!(only_track(&over).offset, FrameOffset(172_800_000));
+        assert_eq!(note_starts(&over), (172_804_800, 172_814_400, 172_814_000));
+        let under = applied(&set_offset(-172_900_000), &doc, &reg);
+        assert_eq!(only_track(&under).offset, FrameOffset(-172_800_000));
+        assert_eq!(
+            note_starts(&under),
+            (-172_795_200, -172_785_600, -172_786_000)
+        );
+        // 上限の手前から上限の外を指定すると、残りの 1000 だけずれる
+        let near = applied(&set_offset(172_799_000), &doc, &reg);
+        assert_eq!(note_starts(&near), (172_803_800, 172_813_400, 172_813_000));
+        let clamped = applied(&set_offset(172_900_000), &near, &reg);
+        assert_eq!(
+            note_starts(&clamped),
+            (172_804_800, 172_814_400, 172_814_000)
+        );
+    }
+
+    #[test]
+    fn set_volume_does_not_touch_notes() {
+        let (reg, doc) = vocal_setup("shiftvolume");
+        let louder = applied(
+            &Command::SetVolume {
+                track: T1,
+                db: -6.0,
+            },
+            &doc,
+            &reg,
+        );
+        let before = only_track(&doc).analysis.unwrap();
+        let after = only_track(&louder).analysis.unwrap();
+        assert_eq!(before.phrases.len(), 2);
+        for (old, new) in before.phrases.iter().zip(&after.phrases) {
+            assert!(std::sync::Arc::ptr_eq(old, new));
+        }
     }
 }

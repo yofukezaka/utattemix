@@ -9,8 +9,8 @@ use proptest::test_runner::{Config, TestRunner};
 use vox_io::Stage;
 
 use crate::test_support::{
-    CountingDecoder, StopHandle, TempDir, WAIT_LIMIT, config, l1_wav, load_and_wait, stopping_hook,
-    wait_idle,
+    CountingDecoder, StopHandle, TempDir, WAIT_LIMIT, config, example_analysis, l1_wav,
+    load_and_wait, stopping_hook, wait_idle,
 };
 use crate::{
     Command, Document, FrameOffset, Session, SessionEvent, SourceHash, Track, TrackId, TrackRole,
@@ -455,6 +455,68 @@ fn a_drag_with_many_updates_is_one_history_entry_and_the_draft_is_shown() {
     assert_eq!(session.history_len(), 1);
     assert!(session.undo());
     assert_eq!(track(session, T1).volume_db, 0.0);
+}
+
+/// 解析結果 (2 つの音符) を持つトラック 1 つのドキュメントにして、履歴を空にする。
+fn reset_with_analysis(fixture: &mut Fixture) {
+    let doc = Document::new().with_track_added(TrackRole::CoverVocal, fixture.source, "t1".into());
+    let doc = doc.with_track_analysis(T1, Some(example_analysis()));
+    assert!(doc.is_some());
+    fixture.session.reset_for_test(doc.unwrap());
+}
+
+/// トラックの音符 1 の `timing.base.start`。
+fn first_note_start(session: &Session, id: TrackId) -> i64 {
+    let analysis = track(session, id).analysis;
+    assert!(analysis.is_some());
+    analysis.unwrap().phrases[0].notes()[0].timing.base.start.0
+}
+
+fn set_offset(track: TrackId, samples: i64) -> Command {
+    Command::SetOffset {
+        track,
+        samples: FrameOffset(samples),
+    }
+}
+
+#[test]
+fn undo_restores_the_notes() {
+    let mut fixture = Fixture::new("undonotes");
+    reset_with_analysis(&mut fixture);
+    let session = &mut fixture.session;
+    let before = track(session, T1).analysis;
+    assert!(before.is_some());
+
+    assert!(session.apply(set_offset(T1, 1000)));
+    assert_eq!(first_note_start(session, T1), 5800);
+    assert!(session.undo());
+
+    assert_eq!(track(session, T1).analysis, before);
+    assert_eq!(first_note_start(session, T1), 4800);
+    // Redo で、ずれた音符に戻る
+    assert!(session.redo());
+    assert_eq!(first_note_start(session, T1), 5800);
+}
+
+#[test]
+fn drag_shifts_notes_by_the_net_change_once() {
+    let mut fixture = Fixture::new("dragnotes");
+    reset_with_analysis(&mut fixture);
+    let session = &mut fixture.session;
+
+    assert!(session.begin_transaction());
+    // 仮の版に積み重ねて適用するので、+100 → +300 → +700 の最後の値だけ (差の合計) ずれる
+    for (offset, expected_start) in [(100, 4900), (300, 5100), (700, 5500)] {
+        session.update_transaction(set_offset(T1, offset));
+        assert_eq!(first_note_start(session, T1), expected_start);
+    }
+    assert_eq!(session.history_len(), 0);
+    assert!(session.commit_transaction());
+
+    assert_eq!(first_note_start(session, T1), 5500);
+    assert_eq!(session.history_len(), 1);
+    assert!(session.undo());
+    assert_eq!(first_note_start(session, T1), 4800);
 }
 
 #[test]
