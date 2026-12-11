@@ -258,6 +258,26 @@ fn n4_vibrato_and_scoop_meet_targets() {
     assert_meets_truth("(e)", &output, &truth, pcm.len());
 }
 
+/// 0.10-0.90 s の音。 0.10 s の 7300 セントから、150 ms で 7000 へ直線で下がって (下がって入る)、7000 を保つ。
+fn sequence_descent() -> (Vec<f32>, Truth) {
+    let len = (1.0 * f64::from(SAMPLE_RATE)) as usize;
+    let pcm = voice(
+        SAMPLE_RATE,
+        len,
+        8,
+        |i| 7300.0 - 300.0 * ((seconds(i) - 0.10) / 0.15).clamp(0.0, 1.0),
+        |i| 0.3 * gate(seconds(i), 0.10, 0.90),
+    );
+    (pcm, vec![(0.10, 0.90, 7000.0)])
+}
+
+#[test]
+fn a_note_entered_by_a_downward_glide_is_one_note() {
+    let (pcm, truth) = sequence_descent();
+    let output = pyin_analyze(&pcm);
+    assert_meets_truth("(descent)", &output, &truth, pcm.len());
+}
+
 #[test]
 fn n6_no_note_contains_a_non_voiced_frame() {
     let inputs = [

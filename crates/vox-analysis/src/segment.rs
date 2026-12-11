@@ -331,6 +331,37 @@ fn merge_scoops(
     }
 }
 
+/// 上から下がって入る音符の結合 (しゃくりの結合と対称): 音符 A の直後に隙間なく音符 B が続き、A が 250 ms 以下で、
+/// A の最初の F0 が B の F0 の中央値より 50 セント以上高く、A 自身が最初から最後までに 30 セント以上下がり、
+/// A のすべての F0 が B の F0 の中央値 − 20 セントより高く、境界の音量の上昇が `MERGE_MAX_RISE_DB` 未満なら、
+/// A を B に含める。 しゃくりと違い、タグは付けない (しゃくりのタグは上がる表現だけ)。
+fn merge_descents(
+    notes: &mut Vec<FrameRange>,
+    f0: &[Option<Cents>],
+    loudness_db: &[f32],
+    hop: usize,
+    sample_rate: u32,
+) {
+    let mut index = 0;
+    while index + 1 < notes.len() {
+        let (a, b) = (notes[index], notes[index + 1]);
+        let touching = a.last + 1 == b.first;
+        let merge = touching && is_at_most_ms(a, hop, sample_rate, 250) && {
+            let median_b = median(&note_f0s(f0, b));
+            frame_f0(f0, a.first) >= median_b + 50.0
+                && frame_f0(f0, a.first) - frame_f0(f0, a.last) >= MIN_SLIDE_CENTS
+                && note_f0s(f0, a).iter().all(|value| *value > median_b - 20.0)
+                && boundary_rise_db(loudness_db, b.first) < MERGE_MAX_RISE_DB
+        };
+        if merge {
+            notes[index + 1].first = a.first;
+            notes.remove(index);
+        } else {
+            index += 1;
+        }
+    }
+}
+
 /// フォールの結合: 音符 A の直後に隙間なく音符 B が続き、B の後が有声でない (または音源の終わり) で、B が
 /// 300 ms 以下で、B の最後の F0 が A の F0 の中央値より 50 セント以上低く (しゃくりの結合と対称。 HMM の
 /// 音高の状態は 50 セントで分かれるため)、B 自身が最初から最後までに
@@ -384,7 +415,7 @@ fn merge_short_notes(notes: &mut Vec<FrameRange>, min_frames: usize) {
     }
 }
 
-/// 境界の規則 (しゃくりの結合、フォールの結合、短い音符) を、この順に適用する。
+/// 境界の規則 (しゃくりの結合、上から下がって入る音符の結合、フォールの結合、短い音符) を、この順に適用する。
 ///
 /// `f0` は音符のフレームがすべて有声であること。 `loudness_db` は `f0` と同じ長さ。
 pub(crate) fn merge_boundaries(
@@ -395,6 +426,7 @@ pub(crate) fn merge_boundaries(
     sample_rate: u32,
 ) -> Vec<FrameRange> {
     merge_scoops(&mut notes, f0, loudness_db, hop, sample_rate);
+    merge_descents(&mut notes, f0, loudness_db, hop, sample_rate);
     merge_falls(&mut notes, f0, loudness_db, hop, sample_rate);
     merge_short_notes(&mut notes, min_note_frames(hop, sample_rate));
     notes
@@ -780,10 +812,11 @@ mod tests {
 
     #[test]
     fn fall_merge_needs_no_voiced_frame_after_it_and_accepts_the_end_of_the_source() {
-        // B の直後に 6900 セントの音符 C が続くなら、B は結合しない。
+        // B の直後に 7000 セントの音符 C が続くなら、B は結合しない (C を 6900 にすると、B は C に下がって入る音符として
+        // 結合される。 ここはフォールの結合だけを確かめるので、下がって入る結合の対象にならない 7000 にする)。
         let mut f0 = fall(6900.0, 20);
         f0.truncate(80);
-        f0.extend(run(6900.0, 30));
+        f0.extend(run(7000.0, 30));
         assert_eq!(
             merged(&[(0, 59), (60, 79), (80, 109)], &f0, &flat_loudness(110)),
             vec![(0, 59), (60, 79), (80, 109)]
@@ -879,6 +912,122 @@ mod tests {
                 "B の最初 {first}"
             );
         }
+    }
+
+    /// A (`a_len` フレーム。 最初が `first`、最後が `last`、その間が 7010) と B (60 フレーム、7000)。
+    /// A は 2 フレーム以上。
+    fn descent(first: f64, last: f64, a_len: usize) -> Vec<Option<Cents>> {
+        let mut f0 = run(7010.0, a_len);
+        f0[0] = Some(Cents(first));
+        f0[a_len - 1] = Some(Cents(last));
+        f0.extend(run(7000.0, 60));
+        f0
+    }
+
+    #[test]
+    fn descent_note_is_merged_into_the_next_note() {
+        // A = 0..=19、B = 20..=79。 A の最初が B の中央値 7000 + 50 = 7050 ちょうどは結合し、7049.5 は結合しない。
+        let f0 = descent(7050.0, 7010.0, 20);
+        assert_eq!(
+            merged(&[(0, 19), (20, 79)], &f0, &flat_loudness(80)),
+            vec![(0, 79)]
+        );
+        let f0 = descent(7049.5, 7010.0, 20);
+        assert_eq!(
+            merged(&[(0, 19), (20, 79)], &f0, &flat_loudness(80)),
+            vec![(0, 19), (20, 79)]
+        );
+    }
+
+    #[test]
+    fn descent_merge_needs_every_f0_above_the_median_minus_20() {
+        // B の中央値 7000 - 20 = 6980 ちょうどは結合せず、6980.5 は結合する。
+        let mut f0 = descent(7100.0, 7010.0, 20);
+        f0[10] = Some(Cents(6980.5));
+        assert_eq!(
+            merged(&[(0, 19), (20, 79)], &f0, &flat_loudness(80)),
+            vec![(0, 79)]
+        );
+        f0[10] = Some(Cents(6980.0));
+        assert_eq!(
+            merged(&[(0, 19), (20, 79)], &f0, &flat_loudness(80)),
+            vec![(0, 19), (20, 79)]
+        );
+    }
+
+    #[test]
+    fn descent_merge_needs_a_note_of_at_most_250_ms() {
+        // 50 フレーム = 250 ms は結合し、51 フレームは結合しない。
+        let f0 = descent(7100.0, 7010.0, 50);
+        assert_eq!(
+            merged(&[(0, 49), (50, 109)], &f0, &flat_loudness(110)),
+            vec![(0, 109)]
+        );
+        let f0 = descent(7100.0, 7010.0, 51);
+        assert_eq!(
+            merged(&[(0, 50), (51, 110)], &f0, &flat_loudness(111)),
+            vec![(0, 50), (51, 110)]
+        );
+    }
+
+    #[test]
+    fn descent_merge_needs_the_note_itself_to_fall_by_30_cents() {
+        // A の最初 − 最後が 30 セントなら結合し、29.5 セントなら結合しない (A の最初は 7100)。
+        for (last, want) in [(7070.0, vec![(0, 79)]), (7070.5, vec![(0, 19), (20, 79)])] {
+            let f0 = descent(7100.0, last, 20);
+            assert_eq!(
+                merged(&[(0, 19), (20, 79)], &f0, &flat_loudness(80)),
+                want,
+                "A の最後 {last}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_flat_short_note_before_a_lower_note_is_not_a_descent() {
+        // 7300 の平らな 200 ms (40 フレーム) の直後に 7000 の 500 ms (100 フレーム): 2 つの音符のまま。
+        let mut f0 = run(7300.0, 40);
+        f0.extend(run(7000.0, 100));
+        assert_eq!(
+            merged(&[(0, 39), (40, 139)], &f0, &flat_loudness(140)),
+            vec![(0, 39), (40, 139)]
+        );
+        // 7300 から 7020 へ下がる 200 ms の後に 7000 の 500 ms: 1 つの音符に含める。
+        let mut f0 = ramp(7300.0, 7020.0, 40);
+        f0.extend(run(7000.0, 100));
+        assert_eq!(
+            merged(&[(0, 39), (40, 139)], &f0, &flat_loudness(140)),
+            vec![(0, 139)]
+        );
+    }
+
+    #[test]
+    fn descent_merge_needs_a_loudness_rise_below_6_db_at_the_boundary() {
+        let f0 = descent(7100.0, 7010.0, 20);
+        // 境界はフレーム 20。 上昇は フレーム 22 の音量 - フレーム 18 の音量。
+        let mut loudness = flat_loudness(80);
+        loudness[22..].fill(-14.1);
+        assert_eq!(
+            merged(&[(0, 19), (20, 79)], &f0, &loudness),
+            vec![(0, 79)],
+            "5.9 dB の上昇は結合する"
+        );
+        loudness[22..].fill(-14.0);
+        assert_eq!(
+            merged(&[(0, 19), (20, 79)], &f0, &loudness),
+            vec![(0, 19), (20, 79)],
+            "6.0 dB の上昇は結合しない"
+        );
+    }
+
+    #[test]
+    fn descent_merge_needs_the_notes_to_touch() {
+        let f0 = descent(7100.0, 7010.0, 20);
+        // B の前に 1 フレームの隙間があるものとして範囲だけを渡す。
+        assert_eq!(
+            merged(&[(0, 19), (21, 79)], &f0, &flat_loudness(80)),
+            vec![(0, 19), (21, 79)]
+        );
     }
 
     #[test]
