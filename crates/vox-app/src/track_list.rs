@@ -7,6 +7,7 @@ use vox_core::{Track, TrackId, TrackRole};
 
 use crate::lane_axis::{LANE_HEIGHT, LaneAxis};
 use crate::panels::HANDLE_WIDTH;
+use crate::theme;
 use crate::time_axis::RULER_HEIGHT;
 
 /// 役割の表示名 (メニューの項目と一覧の行で同じ文言を使う)。
@@ -25,11 +26,23 @@ pub fn role_label(role: TrackRole) -> &'static str {
         .map_or("", |(label, _)| label)
 }
 
-const BACKGROUND: Color32 = Color32::from_gray(28);
-const HEADER_BACKGROUND: Color32 = Color32::from_gray(38);
-const ROW_SEPARATOR: Color32 = Color32::from_gray(50);
+/// 行の左端の役割の色の帯の幅 (px)。
+pub const ROLE_STRIP_WIDTH: f32 = 4.0;
+
+/// 表示の順のトラック。 歌ってみたボーカル (`CoverVocal`) を先に、ほかの役割を後にする。 それぞれの区分の中は
+/// ドキュメントの順。 トラック一覧・レーン・入力処理はこの順だけを使う。
+pub fn display_order(tracks: &[Arc<Track>]) -> Vec<Arc<Track>> {
+    let (cover_vocals, others): (Vec<_>, Vec<_>) = tracks
+        .iter()
+        .cloned()
+        .partition(|track| track.role == TrackRole::CoverVocal);
+    cover_vocals.into_iter().chain(others).collect()
+}
+
+const BACKGROUND: Color32 = theme::PANEL_BACKGROUND;
+const ROW_SEPARATOR: Color32 = theme::BORDER;
 /// 選んでいるトラックの行の背景。
-const SELECTED_BACKGROUND: Color32 = Color32::from_rgb(40, 62, 92);
+const SELECTED_BACKGROUND: Color32 = theme::SELECTED_ROW;
 const ROW_PADDING: f32 = 8.0;
 /// `参照切れ` の文字の色。
 const MISSING_COLOR: Color32 = Color32::from_rgb(230, 120, 100);
@@ -46,8 +59,8 @@ pub struct TrackListView<'a> {
 }
 
 /// トラック一覧を `rect` に描く。 一番上の `RULER_HEIGHT` は時間ルーラーに合わせた空き。
-/// 各行の上端の y を `row_tops` に、各行のトラックと背景を強調表示したか (`selected` のトラックの行) を `rows` に
-/// 入れる (表示の外の行も含む)。
+/// 各行の上端の y を `row_tops` に、各行のトラックと背景を強調表示したか (`selected` のトラックの行) を `rows` に、
+/// 各行の左端の役割の色の帯を `strips` に入れる (表示の外の行も含む)。 `view.tracks` は表示の順 (`display_order`)。
 /// クリックされた行のトラックを返す (境界をつかむ場所のクリックは行のクリックにしない)。
 pub fn show(
     ui: &mut egui::Ui,
@@ -55,6 +68,7 @@ pub fn show(
     view: &TrackListView<'_>,
     row_tops: &mut Vec<f32>,
     rows: &mut Vec<(TrackId, bool)>,
+    strips: &mut Vec<(TrackId, Color32)>,
 ) -> Option<TrackId> {
     let TrackListView {
         tracks,
@@ -66,7 +80,6 @@ pub fn show(
     let body = Rect::from_min_max(Pos2::new(rect.left(), header.bottom()), rect.max);
     let painter = ui.painter().with_clip_rect(rect);
     painter.rect_filled(rect, 0.0, BACKGROUND);
-    painter.rect_filled(header, 0.0, HEADER_BACKGROUND);
 
     let mut clicked = None;
     let row_height = LANE_HEIGHT as f32;
@@ -75,6 +88,8 @@ pub fn show(
         row_tops.push(top);
         let highlighted = selected == Some(track.id);
         rows.push((track.id, highlighted));
+        let role_color = theme::role_color(track.role);
+        strips.push((track.id, role_color));
         let row = Rect::from_min_size(Pos2::new(rect.left(), top), vec2(rect.width(), row_height));
         if row.bottom() < body.top() || row.top() > body.bottom() {
             continue;
@@ -84,6 +99,12 @@ pub fn show(
                 .with_clip_rect(body)
                 .rect_filled(row, 0.0, SELECTED_BACKGROUND);
         }
+        // 行の左端の役割の色の帯 (非表示のトラックでも描く)
+        painter.with_clip_rect(body).rect_filled(
+            Rect::from_min_size(row.min, vec2(ROLE_STRIP_WIDTH, row_height)),
+            0.0,
+            role_color,
+        );
         painter.with_clip_rect(body).line_segment(
             [row.left_bottom(), row.right_bottom()],
             egui::Stroke::new(1.0, ROW_SEPARATOR),
@@ -127,4 +148,52 @@ pub fn show(
         row_ui.add(Label::new(role_label(track.role)).selectable(false));
     }
     clicked
+}
+
+#[cfg(test)]
+mod tests {
+    use vox_core::{FrameCount, FrameOffset, SourceHash};
+
+    use super::*;
+
+    fn track(id: u64, role: TrackRole) -> Arc<Track> {
+        Arc::new(Track {
+            id: TrackId(id),
+            role,
+            source: SourceHash([0; 32]),
+            name: String::new(),
+            volume_db: 0.0,
+            pan: 0.0,
+            fade_in: FrameCount(0),
+            fade_out: FrameCount(0),
+            mute: false,
+            solo: false,
+            visible: true,
+            offset: FrameOffset(0),
+        })
+    }
+
+    fn ids(tracks: &[Arc<Track>]) -> Vec<u64> {
+        tracks.iter().map(|track| track.id.0).collect()
+    }
+
+    #[test]
+    fn display_order_puts_cover_vocals_first_in_document_order() {
+        let tracks = [
+            track(1, TrackRole::Karaoke),
+            track(2, TrackRole::CoverVocal),
+            track(3, TrackRole::OriginalMix),
+            track(4, TrackRole::CoverVocal),
+        ];
+        assert_eq!(ids(&display_order(&tracks)), [2, 4, 1, 3]);
+    }
+
+    #[test]
+    fn display_order_keeps_document_order_without_cover_vocals() {
+        let tracks = [
+            track(1, TrackRole::Karaoke),
+            track(2, TrackRole::OriginalVocal),
+        ];
+        assert_eq!(ids(&display_order(&tracks)), [1, 2]);
+    }
 }

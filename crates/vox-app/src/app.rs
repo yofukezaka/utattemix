@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use eframe::egui::{self, Pos2, Rect};
+use eframe::egui::{self, Color32, Pos2, Rect};
 use vox_core::{MissingKind, Seconds, Session, SessionEvent, TrackId};
 
 mod dialogs;
@@ -25,6 +25,7 @@ use crate::messages::{
 };
 use crate::panels::{self, Edge, PanelBorderTool, PanelToggle, ResizableWidth};
 use crate::status;
+use crate::theme;
 use crate::timeline::{
     self, LaneSource, TimelineRects, TimelineState, TimelineTools, ToolbarAction,
 };
@@ -62,6 +63,8 @@ pub struct Layout {
     /// トラック一覧の各行 (トラックの識別子と、背景を強調表示したか)。
     pub track_rows: Vec<(TrackId, bool)>,
     pub track_list_row_tops: Vec<f32>,
+    /// トラック一覧の各行の左端の役割の色の帯 (表示の順。 表示の外の行も含む)。
+    pub track_strips: Vec<(TrackId, Color32)>,
     pub lane_tops: Vec<f32>,
 }
 
@@ -93,11 +96,15 @@ pub struct VoxApp {
     flow: Flow,
     /// 復旧の提案の日時を書式にする、ローカル時刻の時差の取得元 (提案を出す時点の時差を得る)。
     local_offset: Arc<dyn LocalOffset>,
+    /// ダーク基調の配色を egui に設定したか。 最初の `logic_pass` で 1 回だけ設定する。
+    theme_applied: bool,
 }
 
 impl VoxApp {
     /// `session` は、ウィンドウを出す前の起動処理 (設定の読み込みと出力のストリームを開く) を済ませたもの。
-    pub fn new(_cc: &eframe::CreationContext<'_>, session: Session) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, session: Session) -> Self {
+        // 起動直後の最初のフレームから、ダーク基調にする (`logic_pass` でも 1 回適用する)
+        theme::apply(&cc.egui_ctx);
         Self::with_parts(session, Box::new(RfdFileDialog))
     }
 
@@ -134,6 +141,7 @@ impl VoxApp {
             timeline_tools: TimelineTools::new(),
             flow: Flow::default(),
             local_offset: Arc::new(SystemLocalOffset),
+            theme_applied: false,
         }
     }
 
@@ -148,6 +156,10 @@ impl VoxApp {
     /// ウィンドウが最小化・非表示のときは `App::ui` が呼ばれず、これだけが呼ばれる。 自動保存の判定と終了の処理は
     /// ここで行い、描画に頼らない。
     pub fn logic_pass(&mut self, ctx: &egui::Context, frame: Option<&eframe::Frame>) {
+        if !self.theme_applied {
+            theme::apply(ctx);
+            self.theme_applied = true;
+        }
         // ウィンドウを閉じる要求: 未保存の変更があれば確認し、保存の最中なら終わるのを待つ。 そのまま閉じてよいときは、
         // 実行中のジョブをキャンセルして終わるのを待ち、自動保存の書き込みが終わるまで待ってから閉じる操作を通す
         let passing = self.handle_close_request(ctx);
@@ -292,7 +304,7 @@ impl VoxApp {
         let track_list_visible = self.track_list_toggle.visible;
         let inspector_visible = self.inspector_toggle.visible;
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE)
+            .frame(egui::Frame::NONE.fill(theme::WINDOW_BACKGROUND))
             .show(ui, |ui| {
                 let rect = ui.max_rect();
                 let list_width = if track_list_visible {
@@ -321,7 +333,8 @@ impl VoxApp {
                     Pos2::new(timeline_right, rect.bottom()),
                 );
                 let rects = TimelineRects::new(timeline_rect);
-                let tracks = self.session.document().tracks().to_vec();
+                // 表示の順 (歌ってみたボーカルが先)。 行・レーン・参照切れの表示は、この順で作る
+                let tracks = track_list::display_order(self.session.document().tracks());
                 self.timeline.set_geometry(
                     f64::from(timeline_rect.width()),
                     rects.view_height(),
@@ -341,6 +354,7 @@ impl VoxApp {
                     .collect();
 
                 self.layout.track_list_row_tops.clear();
+                self.layout.track_strips.clear();
                 self.layout.track_rows.clear();
                 self.layout.lane_tops.clear();
                 self.layout.track_list = None;
@@ -358,6 +372,7 @@ impl VoxApp {
                         &view,
                         &mut self.layout.track_list_row_tops,
                         &mut self.layout.track_rows,
+                        &mut self.layout.track_strips,
                     );
                     if let Some(id) = clicked {
                         // 入力中の欄は、フォーカスを得たときに選んでいたトラックに確定してから、行のトラックを選ぶ
@@ -381,6 +396,7 @@ impl VoxApp {
                             offset: track.offset,
                             samples: self.session.source_samples(&track.source)?,
                             peaks: self.session.peaks(&track.source)?,
+                            color: theme::role_color(track.role),
                         })
                     })
                     .collect();

@@ -17,27 +17,27 @@ use crate::interaction::{
 };
 use crate::lane_axis::{LANE_HEIGHT, LaneAxis};
 use crate::ruler::visible_ticks;
+use crate::theme;
 use crate::time_axis::{RULER_HEIGHT, SCROLLBAR_HEIGHT, TimeAxis, amplitude_to_y};
 use crate::wheel::{WheelAccumulator, WheelDelta, WheelModifiers};
 
-/// 波形の色。
-pub const WAVEFORM_COLOR: Color32 = Color32::from_rgb(110, 190, 240);
 /// 再生位置の縦線の色。
-pub const PLAYHEAD_COLOR: Color32 = Color32::from_rgb(240, 80, 80);
+pub const PLAYHEAD_COLOR: Color32 = theme::PLAYHEAD;
 /// 時間ルーラーの目盛りの色。
-pub const TICK_COLOR: Color32 = Color32::from_rgb(170, 170, 120);
+pub const TICK_COLOR: Color32 = theme::WEAK_TEXT;
 
-const RULER_BACKGROUND: Color32 = Color32::from_gray(38);
-const LANE_BACKGROUND: Color32 = Color32::from_gray(24);
-const LANE_BACKGROUND_ALT: Color32 = Color32::from_gray(30);
-const LANE_SEPARATOR: Color32 = Color32::from_gray(50);
+const RULER_BACKGROUND: Color32 = theme::PANEL_BACKGROUND;
+const LANE_BACKGROUND: Color32 = theme::LANE_BACKGROUND;
+const LANE_BACKGROUND_ALT: Color32 = Color32::from_rgb(0x15, 0x17, 0x1D);
+const LANE_SEPARATOR: Color32 = theme::BORDER;
 /// 参照切れの理由の文を出す位置の余白 (px) と色。
 const LANE_NOTE_PADDING: f32 = 8.0;
 const LANE_NOTE_COLOR: Color32 = Color32::from_rgb(230, 120, 100);
-const SCROLLBAR_GROOVE: Color32 = Color32::from_gray(34);
-const SCROLLBAR_THUMB: Color32 = Color32::from_gray(110);
-const SELECTION_FILL: Color32 = Color32::from_rgba_premultiplied(40, 70, 110, 90);
-const TICK_LABEL_COLOR: Color32 = Color32::from_gray(200);
+const SCROLLBAR_GROOVE: Color32 = theme::LANE_BACKGROUND;
+const SCROLLBAR_THUMB: Color32 = Color32::from_rgb(0x3A, 0x40, 0x50);
+const TICK_LABEL_COLOR: Color32 = theme::WEAK_TEXT;
+/// 範囲選択の帯の色 (強調の色の半透明)。
+const SELECTION_FILL: Color32 = Color32::from_rgba_unmultiplied_const(0xFF, 0x9F, 0x45, 40);
 /// 目盛りの線の長さ (px)。
 const TICK_LENGTH: f32 = 8.0;
 /// 波形の 1 本の線の最小の長さ (px)。 振幅が 0 のところも線にして見えるようにする。
@@ -537,6 +537,8 @@ pub struct LaneSource<'a> {
     pub offset: FrameOffset,
     pub samples: &'a [f32],
     pub peaks: &'a WaveformPeaks,
+    /// 波形の色 (トラックの役割の色)。
+    pub color: Color32,
 }
 
 /// 波形の縦線 1 本。 `x` は表示幅の左端から数えた px の列 (整数)。 `min`・`max` は振幅。
@@ -737,7 +739,7 @@ fn paint_waveform(painter: &egui::Painter, lane_rect: Rect, vp: &TimeAxis, lane:
                     .max(top + MIN_WAVEFORM_LINE);
                 Shape::line_segment(
                     [Pos2::new(x, top), Pos2::new(x, bottom)],
-                    Stroke::new(1.0, WAVEFORM_COLOR),
+                    Stroke::new(1.0, lane.color),
                 )
             })
             .collect();

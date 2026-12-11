@@ -26,7 +26,7 @@ use vox_testkit::wav_pcm16;
 use crate::app::VoxApp;
 use crate::file_dialog::FileDialog;
 use crate::fonts;
-use crate::timeline::{PLAYHEAD_COLOR, TICK_COLOR, WAVEFORM_COLOR};
+use crate::timeline::{PLAYHEAD_COLOR, TICK_COLOR};
 
 mod audio;
 mod autosave;
@@ -34,7 +34,21 @@ mod inspector;
 mod lane;
 mod logging;
 mod project;
+mod theme;
 mod time_types;
+
+/// 役割の色の literal (feature doc f020 の `### 役割の色`)。 波形の縦線とトラック一覧の帯の色。
+const COVER_VOCAL_COLOR: Color32 = Color32::from_rgb(0xFF, 0x9F, 0x45);
+const KARAOKE_COLOR: Color32 = Color32::from_rgb(0x4F, 0xD1, 0xC5);
+const ORIGINAL_MIX_COLOR: Color32 = Color32::from_rgb(0xB7, 0x9C, 0xFF);
+const ORIGINAL_VOCAL_COLOR: Color32 = Color32::from_rgb(0x5B, 0xB8, 0xFF);
+/// 4 つの役割の色 (波形を見つけるときに、どの役割の色でもよい場合に使う)。
+const ROLE_COLORS: [Color32; 4] = [
+    COVER_VOCAL_COLOR,
+    KARAOKE_COLOR,
+    ORIGINAL_MIX_COLOR,
+    ORIGINAL_VOCAL_COLOR,
+];
 
 /// 待ちの上限。 止まったテストを失敗させるためだけに使う。
 const WAIT_LIMIT: Duration = Duration::from_secs(30);
@@ -348,6 +362,22 @@ impl Fixture {
         prepare_session: impl FnOnce(&mut Session, &TempDir),
         customize_app: impl FnOnce(VoxApp) -> VoxApp,
     ) -> Fixture {
+        Self::with_parts_and_theme(label, setup, prepare_session, customize_app, None)
+    }
+
+    /// egui の `ThemePreference` を `theme` (Light または Dark) に設定して起動する (OS の明暗の設定の代わり)。
+    fn with_system_theme(label: &str, theme: egui::Theme) -> Fixture {
+        Self::with_parts_and_theme(label, |_, _| {}, |_, _| {}, |app| app, Some(theme))
+    }
+
+    /// `with_parts` に加え、`system_theme` があれば、egui の `ThemePreference` をそのテーマにして harness を起動する。
+    fn with_parts_and_theme(
+        label: &str,
+        setup: impl FnOnce(&mut SessionConfig, &TempDir),
+        prepare_session: impl FnOnce(&mut Session, &TempDir),
+        customize_app: impl FnOnce(VoxApp) -> VoxApp,
+        system_theme: Option<egui::Theme>,
+    ) -> Fixture {
         let tmp = TempDir::new(label);
         // 偽のデバイスと一時フォルダの設定で動かす (実デバイスと利用者の設定には触れない)
         let mut config = SessionConfig {
@@ -373,6 +403,9 @@ impl Fixture {
             });
         if !has_font {
             builder = builder.allow_missing_glyphs();
+        }
+        if let Some(theme) = system_theme {
+            builder = builder.with_theme(theme);
         }
         let mut harness = builder.build_ui_state(|ui, app: &mut VoxApp| app.show(ui, None), app);
         harness.run();
@@ -613,6 +646,31 @@ impl Fixture {
                 }
                 _ => None,
             })
+            .collect()
+    }
+
+    /// 色が `color` の縦線のうち、2 点の y がどちらも `top` 以上 `bottom` 以下にあるものの個数。
+    fn lines_between(&self, color: Color32, top: f32, bottom: f32) -> usize {
+        self.shapes()
+            .into_iter()
+            .filter(|shape| match shape {
+                Shape::LineSegment { points, stroke } => {
+                    stroke.color == color
+                        && points[0].x == points[1].x
+                        && points
+                            .iter()
+                            .all(|point| point.y >= top && point.y <= bottom)
+                }
+                _ => false,
+            })
+            .count()
+    }
+
+    /// 波形の縦線 (役割の色 4 つのどれかの縦線) の `(タイムラインの左端からの x, 長さ)`。
+    fn waveform_lines(&self) -> Vec<(f32, f32)> {
+        ROLE_COLORS
+            .into_iter()
+            .flat_map(|color| self.vertical_lines(color))
             .collect()
     }
 
@@ -1769,7 +1827,7 @@ fn v8_a_the_ruler_the_waveform_and_the_playhead_use_the_same_x_at_the_default_zo
     assert_eq!(fixture.app().playhead(), Seconds(2.0));
 
     let ticks = fixture.vertical_lines(TICK_COLOR);
-    let waves = fixture.vertical_lines(WAVEFORM_COLOR);
+    let waves = fixture.waveform_lines();
     let playheads = fixture.vertical_lines(PLAYHEAD_COLOR);
     assert!(ticks.iter().any(|&(x, _)| x == 200.0), "{ticks:?}");
     assert!(
@@ -1799,7 +1857,7 @@ fn v8_b_the_ruler_the_waveform_and_the_playhead_use_the_same_x_when_zoomed() {
     assert_eq!(fixture.app().playhead(), Seconds(2.0));
 
     let ticks = fixture.vertical_lines(TICK_COLOR);
-    let waves = fixture.vertical_lines(WAVEFORM_COLOR);
+    let waves = fixture.waveform_lines();
     let playheads = fixture.vertical_lines(PLAYHEAD_COLOR);
     assert!(ticks.iter().any(|&(x, _)| x == 150.0), "{ticks:?}");
     assert!(

@@ -1,0 +1,143 @@
+//! 画面の配色と、トラックの役割の色。 ダーク基調に固定し、OS の明暗の設定には従わない。
+
+use eframe::egui::{self, Color32};
+use vox_core::TrackRole;
+
+/// ウィンドウの背景。
+pub const WINDOW_BACKGROUND: Color32 = Color32::from_rgb(0x14, 0x16, 0x1B);
+/// パネルの背景 (メニューバー、ツールバー、トラック一覧、右ペイン、ステータス表示)。
+pub const PANEL_BACKGROUND: Color32 = Color32::from_rgb(0x1C, 0x1F, 0x26);
+/// タイムラインのレーンの背景。
+pub const LANE_BACKGROUND: Color32 = Color32::from_rgb(0x11, 0x13, 0x18);
+/// 境界線。
+pub const BORDER: Color32 = Color32::from_rgb(0x2A, 0x2F, 0x3A);
+/// 文字。
+pub const TEXT: Color32 = Color32::from_rgb(0xE6, 0xE8, 0xEE);
+/// 補足・無効の文字。
+pub const WEAK_TEXT: Color32 = Color32::from_rgb(0x9A, 0xA1, 0xB2);
+/// 強調。
+pub const ACCENT: Color32 = Color32::from_rgb(0xFF, 0x9F, 0x45);
+/// トラック一覧の選んでいる行の背景。
+pub const SELECTED_ROW: Color32 = Color32::from_rgb(0x26, 0x2A, 0x34);
+/// 再生位置の縦線。
+pub const PLAYHEAD: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+
+/// トラックの役割の色。 色は役割だけで決まる。
+pub fn role_color(role: TrackRole) -> Color32 {
+    match role {
+        TrackRole::CoverVocal => Color32::from_rgb(0xFF, 0x9F, 0x45),
+        TrackRole::Karaoke => Color32::from_rgb(0x4F, 0xD1, 0xC5),
+        TrackRole::OriginalMix => Color32::from_rgb(0xB7, 0x9C, 0xFF),
+        TrackRole::OriginalVocal => Color32::from_rgb(0x5B, 0xB8, 0xFF),
+    }
+}
+
+/// ダーク基調の配色を egui に設定する。 egui のテーマの選択を OS に従わせず、暗い方に固定する。
+pub fn apply(ctx: &egui::Context) {
+    ctx.set_theme(egui::ThemePreference::Dark);
+    ctx.set_visuals_of(egui::Theme::Dark, visuals());
+}
+
+/// ダーク基調の `Visuals`。 表にない部品 (ボタン、入力欄、選択) の色は、表の色と矛盾しない暗い値にする。
+fn visuals() -> egui::Visuals {
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = PANEL_BACKGROUND;
+    visuals.window_fill = PANEL_BACKGROUND;
+    visuals.extreme_bg_color = LANE_BACKGROUND;
+    visuals.faint_bg_color = Color32::from_rgb(0x18, 0x1B, 0x21);
+    visuals.window_stroke.color = BORDER;
+    // 文字は一律に `TEXT`。 補足・無効の文字は egui の `weak_text_color` で決まる
+    visuals.override_text_color = Some(TEXT);
+    visuals.weak_text_color = Some(WEAK_TEXT);
+
+    let widgets = &mut visuals.widgets;
+    widgets.noninteractive.bg_fill = PANEL_BACKGROUND;
+    widgets.noninteractive.weak_bg_fill = PANEL_BACKGROUND;
+    widgets.noninteractive.bg_stroke.color = BORDER;
+    widgets.noninteractive.fg_stroke.color = WEAK_TEXT;
+    widgets.inactive.bg_fill = BORDER;
+    widgets.inactive.weak_bg_fill = BORDER;
+    widgets.inactive.fg_stroke.color = TEXT;
+    // 太字の文字 (トラック名など) は `strong_text_color` = これ。 表の文字の色にそろえる
+    widgets.active.fg_stroke.color = TEXT;
+    widgets.hovered.bg_fill = Color32::from_rgb(0x32, 0x37, 0x44);
+    widgets.hovered.weak_bg_fill = Color32::from_rgb(0x32, 0x37, 0x44);
+    widgets.hovered.bg_stroke.color = Color32::from_rgb(0x45, 0x4B, 0x5A);
+    for pressed in [&mut widgets.active, &mut widgets.open] {
+        pressed.bg_fill = Color32::from_rgb(0x3A, 0x40, 0x50);
+        pressed.weak_bg_fill = Color32::from_rgb(0x3A, 0x40, 0x50);
+    }
+
+    visuals.selection.bg_fill = Color32::from_rgb(0x5A, 0x3B, 0x1F);
+    visuals.selection.stroke.color = ACCENT;
+    visuals
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    #[test]
+    fn visuals_use_the_text_colors_and_the_accent() {
+        let visuals = visuals();
+        assert_eq!(visuals.text_color(), Color32::from_rgb(0xE6, 0xE8, 0xEE));
+        assert_eq!(
+            visuals.weak_text_color(),
+            Color32::from_rgb(0x9A, 0xA1, 0xB2)
+        );
+        assert_eq!(
+            visuals.strong_text_color(),
+            Color32::from_rgb(0xE6, 0xE8, 0xEE)
+        );
+        assert_eq!(visuals.panel_fill, Color32::from_rgb(0x1C, 0x1F, 0x26));
+        assert_eq!(visuals.window_fill, Color32::from_rgb(0x1C, 0x1F, 0x26));
+        assert_eq!(
+            visuals.extreme_bg_color,
+            Color32::from_rgb(0x11, 0x13, 0x18)
+        );
+        assert_eq!(
+            visuals.window_stroke.color,
+            Color32::from_rgb(0x2A, 0x2F, 0x3A)
+        );
+        assert_eq!(
+            visuals.selection.stroke.color,
+            Color32::from_rgb(0xFF, 0x9F, 0x45)
+        );
+        assert_eq!(
+            visuals.selection.bg_fill,
+            Color32::from_rgb(0x5A, 0x3B, 0x1F)
+        );
+    }
+
+    #[test]
+    fn c2_role_colors_are_the_fixed_values_and_distinct() {
+        assert_eq!(
+            role_color(TrackRole::CoverVocal),
+            Color32::from_rgb(0xFF, 0x9F, 0x45)
+        );
+        assert_eq!(
+            role_color(TrackRole::Karaoke),
+            Color32::from_rgb(0x4F, 0xD1, 0xC5)
+        );
+        assert_eq!(
+            role_color(TrackRole::OriginalMix),
+            Color32::from_rgb(0xB7, 0x9C, 0xFF)
+        );
+        assert_eq!(
+            role_color(TrackRole::OriginalVocal),
+            Color32::from_rgb(0x5B, 0xB8, 0xFF)
+        );
+        let distinct: HashSet<Color32> = [
+            TrackRole::CoverVocal,
+            TrackRole::Karaoke,
+            TrackRole::OriginalMix,
+            TrackRole::OriginalVocal,
+        ]
+        .into_iter()
+        .map(role_color)
+        .collect();
+        assert_eq!(distinct.len(), 4);
+    }
+}
