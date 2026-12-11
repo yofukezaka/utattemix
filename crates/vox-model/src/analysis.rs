@@ -548,7 +548,7 @@ mod tests {
     #[test]
     fn has_manual_edit_is_true_for_each_single_manual_value_and_muted() {
         assert!(!note1().has_manual_edit());
-        // base だけを持つ音符 2 に相当する。 手動値は center と timing だけ。
+        // 音符 2 (center と timing の manual を持つ) は真。
         assert!(note2().has_manual_edit());
         for (name, note) in manual_variants() {
             assert!(note.has_manual_edit(), "{name} だけを持つ音符は真");

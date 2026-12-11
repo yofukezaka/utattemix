@@ -3997,7 +3997,7 @@ fn invalid_analysis_cases() -> Vec<(String, TrackEdit)> {
             note_of(t, 1, 0)["id"] = json!(1)
         }),
         edit_case("同じフレーズの中で id が重なる", |t| {
-            push_note(t, 0, 1, 20000, 21000)
+            push_note(t, 0, 1, 10000, 11000)
         }),
         edit_case("id が next_note_id と等しい", |t| {
             note_of(t, 1, 0)["id"] = json!(10)
