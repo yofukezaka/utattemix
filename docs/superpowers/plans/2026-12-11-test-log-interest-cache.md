@@ -65,10 +65,10 @@ fn interest_probe(n: u32) {
 
 #[test]
 fn f026_a_line_first_passed_by_a_thread_without_a_subscriber_is_still_read() {
-    keep_interest_dispatch();
     let temp = TempDir::new("log-f026");
     let dir = temp.path().join("logs");
     let logging = start_real(&dir, 1_700_000_000_000_000_000, 4242);
+    keep_interest_dispatch();
     let guard = tracing::dispatcher::set_default(&logging.dispatch());
 
     // 購読者のない別のスレッドが、出力箇所を先に通って終わる
@@ -80,7 +80,7 @@ fn f026_a_line_first_passed_by_a_thread_without_a_subscriber_is_still_read() {
     drop(guard);
 
     assert!(flushed);
-    let text = text_of(&dir, &logging.file_name());
+    let text = text_of(&dir, logging.file_name());
     let lines: Vec<&str> = text.lines().filter(|line| line.contains("f026 interest probe core")).collect();
     assert_eq!(lines.len(), 3, "{text}");
     assert!(lines[0].contains("n=1"), "{}", lines[0]);
