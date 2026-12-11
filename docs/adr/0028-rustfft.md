@@ -41,5 +41,5 @@ rustfft は、`Cargo.lock` が固定する版 (6.4.1) のソースと `Cargo.tom
 ## 決定
 
 - vox-dsp の `[dependencies]` に rustfft 6.4.1 (feature は既定のまま) を加える。 `Cargo.lock` が版を固定する。
-- 窓関数・STFT・YIN の差分関数の FFT は、rustfft (と realfft) で行う。
+- STFT と YIN の差分関数の FFT は、rustfft (と realfft) で行う。
 - `deny.toml` の `allow` に加えるライセンスはない。

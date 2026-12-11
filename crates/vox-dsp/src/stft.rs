@@ -130,12 +130,32 @@ mod tests {
         // フレーム 1: 窓の始まりは 0。 [1, 1, 1, 1] → 1.5
         stft.magnitudes(&signal, 1, &mut out);
         assert!((out[0] - 1.5).abs() < 1e-12, "{}", out[0]);
-        // フレーム 4 (最後。 frame_count(8) = 4 を超えた位置): 窓の始まりは 6。 [1, 1, 0, 0] → 0.75
+        // 範囲外のフレーム 4 (frame_count(8) = 4 なので有効なのは 0〜3): 窓の始まりは 6。 [1, 1, 0, 0] → 0.75
         stft.magnitudes(&signal, 4, &mut out);
         assert!((out[0] - 0.75).abs() < 1e-12, "{}", out[0]);
         // 信号がすべて外のフレームは 0
         stft.magnitudes(&signal, 100, &mut out);
         assert!(out.iter().all(|&value| value == 0.0));
+    }
+
+    #[test]
+    fn last_valid_frame_overhanging_the_signal_end_is_zero_padded() {
+        // frame_len 5 のハン窓は [0, 0.5, 1, 0.5, 0]。 長さ 7、hop 3 → frame_count = 3 で、最後の有効なフレームは 2
+        let signal = [1.0_f32; 7];
+        let mut stft = Stft::new(5, 3);
+        assert_eq!(stft.frame_count(signal.len()), 3);
+        let mut out = vec![0.0; stft.bin_count()];
+        // フレーム 2: 中央は 6、窓の始まりは 6 − 2 = 4。 [1, 1, 1, 0, 0] → 0.5 + 1.0 = 1.5 (窓の中に収まれば 2.0)
+        stft.magnitudes(&signal, 2, &mut out);
+        assert!((out[0] - 1.5).abs() < 1e-12, "{}", out[0]);
+    }
+
+    #[test]
+    fn smallest_valid_size_constructs() {
+        let stft = Stft::new(2, 1);
+        assert_eq!(stft.frame_len(), 2);
+        assert_eq!(stft.hop(), 1);
+        assert_eq!(stft.bin_count(), 2);
     }
 
     #[test]

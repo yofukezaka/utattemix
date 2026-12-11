@@ -62,9 +62,12 @@ impl YinDifference {
 
     /// 差分関数 `d(0..=max_lag)` を `out` に書く。 丸めで負になった値は 0 にする。
     ///
+    /// `frame` の値はすべて有限でなければならない (NaN や ±∞ を含むと、realfft がエラーを返し panic する)。
+    ///
     /// # Panics
     ///
     /// `frame` の長さが `window + max_lag + 1` でない、または `out` の長さが `max_lag + 1` でないとき。
+    /// `frame` に有限でない値を含むとき。
     pub fn compute(&mut self, frame: &[f32], out: &mut [f64]) {
         assert_eq!(
             frame.len(),
@@ -92,10 +95,10 @@ impl YinDifference {
         // r(τ) = IFFT(conj(FFT(head)) · FFT(whole))[τ]
         self.forward
             .process_with_scratch(&mut self.head, &mut self.head_spectrum, &mut self.scratch)
-            .expect("buffer lengths come from the planned FFT");
+            .expect("FFT buffers are planned and frame samples are finite");
         self.forward
             .process_with_scratch(&mut self.whole, &mut self.whole_spectrum, &mut self.scratch)
-            .expect("buffer lengths come from the planned FFT");
+            .expect("FFT buffers are planned and frame samples are finite");
         for (product, head) in self.whole_spectrum.iter_mut().zip(&self.head_spectrum) {
             *product *= head.conj();
         }
@@ -105,7 +108,7 @@ impl YinDifference {
                 &mut self.correlation,
                 &mut self.scratch,
             )
-            .expect("buffer lengths come from the planned FFT");
+            .expect("FFT buffers are planned and frame samples are finite");
 
         // realfft の逆変換は 1/fft_len を掛けない
         let scale = 1.0 / self.fft_len as f64;
@@ -136,7 +139,7 @@ mod tests {
 
     #[test]
     fn fft_result_matches_the_direct_sum_at_realistic_sizes() {
-        // 窓 100、最大の遅れ 60 (FFT の長さは 256)。 定義 Σ (x_j − x_{j+τ})² を直接足した値と比べる
+        // 窓 100、最大の遅れ 60 (フレームは 161 サンプル、FFT の長さは 161 + 100 以上の 2 のべきで 512)。 定義 Σ (x_j − x_{j+τ})² を直接足した値と比べる
         let frame = vox_testkit::sine(8000, 440.0, 0.5, 100 + 60 + 1);
         let mut yin = YinDifference::new(100, 60);
         let mut out = vec![0.0; 61];
@@ -173,6 +176,22 @@ mod tests {
         for value in out {
             assert!(value.abs() < 1e-9, "{value}");
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "window")]
+    fn new_rejects_zero_window() {
+        let _ = YinDifference::new(0, 4);
+    }
+
+    #[test]
+    fn smallest_valid_sizes_work() {
+        // window 1、max_lag 0。 d(0) = (x_0 − x_0)² = 0
+        let mut yin = YinDifference::new(1, 0);
+        assert_eq!(yin.frame_len(), 2);
+        let mut out = [1.0];
+        yin.compute(&[1.0, 1.0], &mut out);
+        assert_eq!(out, [0.0]);
     }
 
     #[test]
