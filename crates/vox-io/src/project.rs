@@ -70,13 +70,53 @@ pub enum OpenError {
 /// 版 n の JSON を版 n + 1 の JSON にする関数。
 pub type MigrationFn = fn(Value) -> Value;
 
-/// スキーマバージョンの移行関数の列。 Phase 1 では空で、現在の版は 1。 テストから列を与えられる。
-#[derive(Debug, Clone, Default)]
+/// スキーマバージョンの移行関数の列。 テストから列を与えられる。 `Default` は現在の版 (2) までの移行関数を持つ。
+#[derive(Debug, Clone)]
 pub struct Migrations {
     /// `project.json` 用。 `project[n - 1]` が版 n → n + 1。 長さがアプリの現在の版 - 1 になる。
     pub project: Vec<MigrationFn>,
     /// `history.bin` の JSON 用。 `history[n - 1]` が版 n → n + 1。 足りない版は変えずに通す。
     pub history: Vec<MigrationFn>,
+}
+
+impl Default for Migrations {
+    fn default() -> Migrations {
+        Migrations {
+            project: vec![migrate_project_v1_to_v2],
+            history: vec![migrate_history_v1_to_v2],
+        }
+    }
+}
+
+/// トラックの JSON に `analysis: null` を置く (版 1 では未知のキーだった `analysis` があれば `null` に置き換える)。
+/// オブジェクト以外は変えない (読む側が不正として扱う)。
+fn set_analysis_null(track: &mut Value) {
+    if let Some(track) = track.as_object_mut() {
+        track.insert("analysis".to_string(), Value::Null);
+    }
+}
+
+/// `project.json` の版 1 → 版 2。 `document.tracks` の各トラックに `analysis: null` を加える。
+pub fn migrate_project_v1_to_v2(mut value: Value) -> Value {
+    if let Some(tracks) = value
+        .pointer_mut("/document/tracks")
+        .and_then(Value::as_array_mut)
+    {
+        tracks.iter_mut().for_each(set_analysis_null);
+    }
+    value
+}
+
+/// `history.bin` の JSON の版 1 → 版 2。 `tracks` の各トラックに `analysis: null` を加え、空の `phrases` を加える。
+/// 移行したトラックの鍵 (ハッシュ) は版 1 のまま (読むときの名前にしか使わない)。
+pub fn migrate_history_v1_to_v2(mut value: Value) -> Value {
+    if let Some(object) = value.as_object_mut() {
+        if let Some(tracks) = object.get_mut("tracks").and_then(Value::as_object_mut) {
+            tracks.values_mut().for_each(set_analysis_null);
+        }
+        object.insert("phrases".to_string(), Value::Object(Default::default()));
+    }
+    value
 }
 
 impl Migrations {

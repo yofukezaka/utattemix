@@ -1,10 +1,10 @@
 //! `project.json` と `history.bin` の JSON の形。 書く側と読む側は、同じ 1 組の型定義 (`Serialize` と `Deserialize` の
 //! 両方を持つ所有する型) を使う。 読む側は `Value` を経由して型へ変換し (`&Value` を `Deserializer` として読む)、範囲の確認と
-//! 範囲の端への切り詰めをモデルへの変換で行う。 欠けたキーは不正にするため、`Option` と `#[serde(default)]` は使わず、
-//! 未知のキーは無視するため `#[serde(deny_unknown_fields)]` も使わない (ADR 0012)。 不正な値は `None` にし、種類の判定は
-//! 呼び出し側が行う。
+//! 範囲の端への切り詰めをモデルへの変換で行う。 欠けたキーは不正にするため、`#[serde(default)]` は使わず、`Option` の
+//! フィールドは `deserialize_with` を付けて (キーが欠けたら `Option` でも誤りにして) 読む。 未知のキーは無視するため
+//! `#[serde(deny_unknown_fields)]` も使わない (ADR 0012)。 不正な値は `None` にし、種類の判定は呼び出し側が行う。
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::marker::PhantomData;
 use std::path::PathBuf;
@@ -12,11 +12,13 @@ use std::sync::Arc;
 
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{Deserializer, MapAccess, Visitor};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use vox_model::{
-    Document, FrameCount, FrameOffset, PAN_MAX, PAN_MIN, PanelVisibility, Seconds, Source,
-    SourceHash, Track, TrackId, TrackRole, VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings,
+    AnalysisHash, Cents, Document, ExpressionTag, FrameCount, FrameOffset, Layered, Note, NoteId,
+    OutputSpan, PAN_MAX, PAN_MIN, PanelVisibility, Phrase, Seconds, Source, SourceFrame,
+    SourceHash, SourceRange, TimingLayers, Track, TrackFrame, TrackId, TrackRole, VOLUME_DB_MAX,
+    VOLUME_DB_MIN, ViewSettings, VocalAnalysis,
 };
 
 use crate::project::{HistoryData, ProjectData};
@@ -44,9 +46,117 @@ struct SourceJson {
     frames: u64,
 }
 
-/// `history.bin` のトラックのハッシュは、この型の JSON (整形なし) のバイト列から求める。
+/// 常に `null` で書き、`null` だけを読む値 (`auto`・`quantize`・`original`・`curve_override`)。
+/// キーが欠けたとき・`null` 以外のときは誤りになる。
+struct Null;
+
+impl Serialize for Null {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_unit()
+    }
+}
+
+impl<'de> Deserialize<'de> for Null {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_unit(NullVisitor)
+    }
+}
+
+struct NullVisitor;
+
+impl Visitor<'_> for NullVisitor {
+    type Value = Null;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("null")
+    }
+
+    fn visit_unit<E>(self) -> Result<Null, E> {
+        Ok(Null)
+    }
+}
+
+/// 出力上の範囲。
 #[derive(Serialize, Deserialize)]
-struct TrackJson {
+struct SpanJson {
+    start: i64,
+    len: i64,
+}
+
+/// タイミングの層。 round 1 は `base` と `manual` だけを使い、`quantize` と `original` は常に `null`。
+#[derive(Serialize, Deserialize)]
+struct TimingJson {
+    #[serde(deserialize_with = "object")]
+    base: SpanJson,
+    quantize: Null,
+    original: Null,
+    #[serde(deserialize_with = "required_option_object")]
+    manual: Option<SpanJson>,
+}
+
+/// 値の層。 `auto` は常に `null`。
+#[derive(Serialize, Deserialize)]
+struct LayerJson {
+    base: f64,
+    auto: Null,
+    #[serde(deserialize_with = "required_option")]
+    manual: Option<f64>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct NoteJson {
+    id: i64,
+    src_start: i64,
+    src_end: i64,
+    #[serde(deserialize_with = "object")]
+    center: LayerJson,
+    #[serde(deserialize_with = "object")]
+    modulation_scale: LayerJson,
+    #[serde(deserialize_with = "object")]
+    drift_scale: LayerJson,
+    #[serde(deserialize_with = "object")]
+    gain_db: LayerJson,
+    confidence: f64,
+    tags: Vec<String>,
+    #[serde(deserialize_with = "object")]
+    timing: TimingJson,
+    curve_override: Null,
+    muted: bool,
+}
+
+/// フレーズ。 `history.bin` のフレーズのハッシュは、この型の JSON (整形なし) のバイト列から求める。
+#[derive(Serialize)]
+struct PhraseJson {
+    notes: Vec<NoteJson>,
+}
+
+/// `PhraseJson` の読む側の形。 JSON のオブジェクトだけから読むため、`PhraseJson` の `Deserialize` が経由する。
+#[derive(Deserialize)]
+struct PhraseFields {
+    #[serde(deserialize_with = "objects")]
+    notes: Vec<NoteJson>,
+}
+
+impl<'de> Deserialize<'de> for PhraseJson {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Object::<PhraseFields>::deserialize(deserializer).map(|fields| PhraseJson {
+            notes: fields.0.notes,
+        })
+    }
+}
+
+/// トラックの解析結果。 `P` はフレーズの表し方で、`project.json` は `PhraseJson`、`history.bin` はフレーズのハッシュ。
+#[derive(Serialize, Deserialize)]
+struct AnalysisJson<P> {
+    frames: String,
+    next_note_id: i64,
+    phrases: Vec<P>,
+}
+
+/// `history.bin` のトラックのハッシュは、この型 (`P` はフレーズのハッシュ) の JSON (整形なし) のバイト列から求める。
+#[derive(Serialize, Deserialize)]
+#[serde(bound(deserialize = "P: Deserialize<'de>"))]
+struct TrackJson<P> {
     id: i64,
     role: String,
     source: String,
@@ -59,13 +169,16 @@ struct TrackJson {
     solo: bool,
     visible: bool,
     offset: i64,
+    /// 解析結果のない (`null`) トラックでもキーは必須。
+    #[serde(deserialize_with = "required_option_object")]
+    analysis: Option<AnalysisJson<P>>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct DocumentJson {
     next_track_id: i64,
     #[serde(deserialize_with = "objects")]
-    tracks: Vec<TrackJson>,
+    tracks: Vec<TrackJson<PhraseJson>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -106,10 +219,12 @@ struct VersionJson {
     tracks: Vec<String>,
 }
 
-/// `history.bin` の JSON。 `T` は `tracks` の値の型で、書く側は `TrackJson`、読む側は `Value` にする。
-/// 読む側が `Value` にするのは、どの版も参照しない項目を検査しないため (参照される項目だけを `TrackJson` に変換する)。
+/// `history.bin` の JSON。 `T` は `tracks` の値の型、`P` は `phrases` の値の型で、書く側は `TrackJson<String>` と
+/// `PhraseJson`、読む側はどちらも `Value` にする。 読む側が `Value` にするのは、どの版も参照しない項目を検査しないため
+/// (参照される項目だけを変換する)。
 #[derive(Serialize, Deserialize)]
-struct HistoryJson<T> {
+struct HistoryJson<T, P> {
+    phrases: BTreeMap<String, P>,
     tracks: BTreeMap<String, T>,
     #[serde(deserialize_with = "objects")]
     versions: Vec<VersionJson>,
@@ -161,6 +276,25 @@ where
     Ok(items.into_iter().map(|item| item.0).collect())
 }
 
+/// `#[serde(deserialize_with = "required_option")]`: `Option` のフィールドを、キーが欠けたら誤りにして読む。
+/// (`deserialize_with` を付けると、serde は欠けたキーを `None` にせず誤りにする。 `null` は `None`。)
+fn required_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer)
+}
+
+/// `#[serde(deserialize_with = "required_option_object")]`: `required_option` で、値があるときは JSON のオブジェクトだけを受け付ける。
+fn required_option_object<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<Object<T>>::deserialize(deserializer).map(|value| value.map(|object| object.0))
+}
+
 /// `value` を JSON のオブジェクトから `T` に読む。 配列・オブジェクト以外・型の違い・欠けたキーは `None`。
 /// `&Value` は `Deserializer` を実装していて、`deserialize_map` がオブジェクト以外を拒むため、読む前に `Value` を複製しない
 /// (`serde_json-1.0.157\src\value\de.rs` の 817 行と 999-1007 行)。
@@ -189,8 +323,110 @@ fn role_from_name(name: &str) -> Option<TrackRole> {
     }
 }
 
-/// 64 bit 符号付き整数に収まらない識別子とフェードの長さは書けない (`None`)。
-fn track_json(track: &Track) -> Option<TrackJson> {
+fn tag_name(tag: ExpressionTag) -> &'static str {
+    match tag {
+        ExpressionTag::Vibrato => "Vibrato",
+        ExpressionTag::Scoop => "Scoop",
+        ExpressionTag::Fall => "Fall",
+    }
+}
+
+/// 知らない名前は `None` (読むときは無視する)。
+fn tag_from_name(name: &str) -> Option<ExpressionTag> {
+    match name {
+        "Vibrato" => Some(ExpressionTag::Vibrato),
+        "Scoop" => Some(ExpressionTag::Scoop),
+        "Fall" => Some(ExpressionTag::Fall),
+        _ => None,
+    }
+}
+
+fn layer_json(base: f64, manual: Option<f64>) -> LayerJson {
+    LayerJson {
+        base,
+        auto: Null,
+        manual,
+    }
+}
+
+/// 64 bit 符号付き整数に収まらない長さは書けない (`None`)。
+fn span_json(span: OutputSpan) -> Option<SpanJson> {
+    Some(SpanJson {
+        start: span.start.0,
+        len: i64::try_from(span.len.0).ok()?,
+    })
+}
+
+/// 64 bit 符号付き整数に収まらない識別子と元音源時刻、長さは書けない (`None`)。
+fn note_json(note: &Note) -> Option<NoteJson> {
+    Some(NoteJson {
+        id: i64::try_from(note.id.0).ok()?,
+        src_start: i64::try_from(note.src.start.0).ok()?,
+        src_end: i64::try_from(note.src.end.0).ok()?,
+        center: layer_json(note.center.base.0, note.center.manual.map(|cents| cents.0)),
+        modulation_scale: layer_json(note.modulation_scale.base, note.modulation_scale.manual),
+        drift_scale: layer_json(note.drift_scale.base, note.drift_scale.manual),
+        gain_db: layer_json(note.gain_db.base, note.gain_db.manual),
+        confidence: note.confidence,
+        tags: note
+            .tags
+            .iter()
+            .map(|tag| tag_name(*tag).to_string())
+            .collect(),
+        timing: TimingJson {
+            base: span_json(note.timing.base)?,
+            quantize: Null,
+            original: Null,
+            manual: match note.timing.manual {
+                Some(span) => Some(span_json(span)?),
+                None => None,
+            },
+        },
+        curve_override: Null,
+        muted: note.muted,
+    })
+}
+
+fn phrase_json(phrase: &Phrase) -> Option<PhraseJson> {
+    Some(PhraseJson {
+        notes: phrase
+            .notes()
+            .iter()
+            .map(note_json)
+            .collect::<Option<Vec<_>>>()?,
+    })
+}
+
+/// フレーズの JSON (整形なし) の UTF-8 のバイト列の blake3 の 16 進。
+fn phrase_hash(json: &PhraseJson) -> Option<String> {
+    Some(
+        blake3::hash(&serde_json::to_vec(json).ok()?)
+            .to_hex()
+            .to_string(),
+    )
+}
+
+fn analysis_json<P>(
+    analysis: &VocalAnalysis,
+    mut phrase: impl FnMut(&Arc<Phrase>) -> Option<P>,
+) -> Option<AnalysisJson<P>> {
+    Some(AnalysisJson {
+        frames: analysis.frames.to_string(),
+        next_note_id: i64::try_from(analysis.next_note_id.0).ok()?,
+        phrases: analysis
+            .phrases
+            .iter()
+            .map(&mut phrase)
+            .collect::<Option<Vec<_>>>()?,
+    })
+}
+
+/// 64 bit 符号付き整数に収まらない識別子とフェードの長さは書けない (`None`)。 `phrase` はフレーズを `P` にする
+/// (`project.json` は `PhraseJson`、`history.bin` はフレーズのハッシュ)。
+fn track_json<P>(
+    track: &Track,
+    phrase: impl FnMut(&Arc<Phrase>) -> Option<P>,
+) -> Option<TrackJson<P>> {
     Some(TrackJson {
         id: i64::try_from(track.id.0).ok()?,
         role: role_name(track.role).to_string(),
@@ -204,11 +440,15 @@ fn track_json(track: &Track) -> Option<TrackJson> {
         solo: track.solo,
         visible: track.visible,
         offset: track.offset.0,
+        analysis: match &track.analysis {
+            Some(analysis) => Some(analysis_json(analysis, phrase)?),
+            None => None,
+        },
     })
 }
 
 /// `history.bin` のトラックのハッシュ: そのトラックの JSON (整形なし) の UTF-8 のバイト列の blake3。
-fn track_hash(json: &TrackJson) -> Option<String> {
+fn track_hash(json: &TrackJson<String>) -> Option<String> {
     Some(
         blake3::hash(&serde_json::to_vec(json).ok()?)
             .to_hex()
@@ -222,7 +462,7 @@ fn document_json(document: &Document) -> Option<DocumentJson> {
         tracks: document
             .tracks()
             .iter()
-            .map(|track| track_json(track))
+            .map(|track| track_json(track, |phrase| phrase_json(phrase)))
             .collect::<Option<Vec<_>>>()?,
     })
 }
@@ -261,14 +501,27 @@ pub(crate) fn encode_project(data: &ProjectData, schema_version: u32) -> Option<
     serde_json::to_vec_pretty(&json).ok()
 }
 
-/// `history.bin` のバイト列 (ヘッダーと JSON)。 同じ内容のトラックは `tracks` に 1 回だけ書く。
+/// `history.bin` のバイト列 (ヘッダーと JSON)。 同じ内容のフレーズとトラックは、`phrases` と `tracks` に 1 回だけ書く。
 pub(crate) fn encode_history(history: &HistoryData, schema_version: u32) -> Option<Vec<u8>> {
-    let mut tracks: BTreeMap<String, TrackJson> = BTreeMap::new();
+    let mut phrases: BTreeMap<String, PhraseJson> = BTreeMap::new();
+    // `Arc` が同じフレーズは、JSON にしてハッシュを求めるのを 1 回で済ませる (`history` が `Arc` を持つ間、ポインタは変わらない)
+    let mut phrase_keys: HashMap<*const Phrase, String> = HashMap::new();
+    let mut tracks: BTreeMap<String, TrackJson<String>> = BTreeMap::new();
     let mut versions = Vec::with_capacity(history.versions.len());
     for document in &history.versions {
         let mut keys = Vec::with_capacity(document.tracks().len());
         for track in document.tracks() {
-            let json = track_json(track)?;
+            let json = track_json(track, |phrase| {
+                let pointer = Arc::as_ptr(phrase);
+                if let Some(key) = phrase_keys.get(&pointer) {
+                    return Some(key.clone());
+                }
+                let json = phrase_json(phrase)?;
+                let key = phrase_hash(&json)?;
+                phrases.entry(key.clone()).or_insert(json);
+                phrase_keys.insert(pointer, key.clone());
+                Some(key)
+            })?;
             let key = track_hash(&json)?;
             tracks.entry(key.clone()).or_insert(json);
             keys.push(key);
@@ -279,6 +532,7 @@ pub(crate) fn encode_history(history: &HistoryData, schema_version: u32) -> Opti
         });
     }
     let json = HistoryJson {
+        phrases,
         tracks,
         versions,
         current: u64::try_from(history.current).ok()?,
@@ -332,7 +586,10 @@ fn sources_from_json(items: &[SourceJson]) -> Option<Vec<Source>> {
 fn document_from_json(json: &DocumentJson, sources: &[Source]) -> Option<Document> {
     let mut tracks = Vec::new();
     for item in &json.tracks {
-        tracks.push(Arc::new(track_from_json(item, sources)?));
+        let track = track_from_json(item, sources, |phrase| {
+            Some(Arc::new(phrase_from_json(phrase)?))
+        })?;
+        tracks.push(Arc::new(track));
     }
     build_document(json.next_track_id, tracks)
 }
@@ -349,8 +606,107 @@ fn build_document(next_track_id: i64, tracks: Vec<Arc<Track>>) -> Option<Documen
     Some(Document::from_parts(tracks, TrackId(next_track_id)))
 }
 
+/// 音符 1 つを読む。 識別子が 1 未満、`src_start` が `src_end` 以上、タイミングの `len` が 1 未満なら `None`。
+/// `confidence` は 0.0 以上 1.0 以下にする。 トラックの中での順序・重なり・識別子の重なり、ソースのフレーム数との
+/// 比較は、トラック全体を見る `analysis_from_json` が行う。
+fn note_from_json(json: &NoteJson) -> Option<Note> {
+    let span = |span: &SpanJson| -> Option<OutputSpan> {
+        Some(OutputSpan {
+            start: TrackFrame(span.start),
+            len: FrameCount(u64::try_from(span.len).ok().filter(|len| *len >= 1)?),
+        })
+    };
+    let src_start = u64::try_from(json.src_start).ok()?;
+    let src_end = u64::try_from(json.src_end).ok()?;
+    if src_start >= src_end {
+        return None;
+    }
+    let layer = |layer: &LayerJson| Layered {
+        base: layer.base,
+        manual: layer.manual,
+    };
+    let center = &json.center;
+    Some(Note {
+        id: NoteId(u64::try_from(json.id).ok().filter(|id| *id >= 1)?),
+        src: SourceRange {
+            start: SourceFrame(src_start),
+            end: SourceFrame(src_end),
+        },
+        center: Layered {
+            base: Cents(center.base),
+            manual: center.manual.map(Cents),
+        },
+        modulation_scale: layer(&json.modulation_scale),
+        drift_scale: layer(&json.drift_scale),
+        gain_db: layer(&json.gain_db),
+        confidence: json.confidence.clamp(0.0, 1.0),
+        tags: json
+            .tags
+            .iter()
+            .filter_map(|name| tag_from_name(name))
+            .collect::<BTreeSet<_>>(),
+        timing: TimingLayers {
+            base: span(&json.timing.base)?,
+            manual: match &json.timing.manual {
+                Some(manual) => Some(span(manual)?),
+                None => None,
+            },
+        },
+        muted: json.muted,
+    })
+}
+
+/// フレーズ 1 つを読む。 `notes` が空、音符が元音源時刻の順でない・重なるときは `None`。
+fn phrase_from_json(json: &PhraseJson) -> Option<Phrase> {
+    let notes = json
+        .notes
+        .iter()
+        .map(note_from_json)
+        .collect::<Option<Vec<_>>>()?;
+    Phrase::new(notes)
+}
+
+/// 解析結果を読む。 `resolve` はフレーズの表し方 (`P`) からフレーズを得る。 `source_frames` はトラックのソースのフレーム数。
+/// 音符の順序と重なり・識別子の重なり・識別子と `next_note_id` の関係・`src_end` とソースのフレーム数の関係を、
+/// フレーズをまたいでトラック全体で確かめる。
+fn analysis_from_json<P>(
+    json: &AnalysisJson<P>,
+    source_frames: FrameCount,
+    mut resolve: impl FnMut(&P) -> Option<Arc<Phrase>>,
+) -> Option<VocalAnalysis> {
+    let frames = AnalysisHash::from_hex(&json.frames)?;
+    let next_note_id = u64::try_from(json.next_note_id).ok()?;
+    let phrases = json
+        .phrases
+        .iter()
+        .map(&mut resolve)
+        .collect::<Option<Vec<_>>>()?;
+    let mut ids = HashSet::new();
+    let mut previous_end = 0;
+    for note in phrases.iter().flat_map(|phrase| phrase.notes()) {
+        if note.src.end.0 > source_frames.0
+            || note.id.0 >= next_note_id
+            || !ids.insert(note.id)
+            || note.src.start.0 < previous_end
+        {
+            return None;
+        }
+        previous_end = note.src.end.0;
+    }
+    Some(VocalAnalysis {
+        frames,
+        phrases,
+        next_note_id: NoteId(next_note_id),
+    })
+}
+
 /// トラック 1 つを読む。 ソースが `sources` になければ `None`。 範囲の外の値は、そのソースの範囲の端にする。
-fn track_from_json(json: &TrackJson, sources: &[Source]) -> Option<Track> {
+/// `resolve` は解析結果のフレーズの表し方 (`P`) からフレーズを得る。
+fn track_from_json<P>(
+    json: &TrackJson<P>,
+    sources: &[Source],
+    resolve: impl FnMut(&P) -> Option<Arc<Phrase>>,
+) -> Option<Track> {
     let id = u64::try_from(json.id).ok().filter(|id| *id >= 1)?;
     let role = role_from_name(&json.role)?;
     let source_hash = SourceHash::from_hex(&json.source)?;
@@ -359,6 +715,14 @@ fn track_from_json(json: &TrackJson, sources: &[Source]) -> Option<Track> {
         return None;
     }
     let offset_limit = FrameOffset::limit(source.sample_rate);
+    // 解析結果は歌ってみたボーカルのトラックだけが持つ
+    let analysis = match &json.analysis {
+        Some(analysis) if role == TrackRole::CoverVocal => {
+            Some(analysis_from_json(analysis, source.frames, resolve)?)
+        }
+        Some(_) => return None,
+        None => None,
+    };
     Some(Track {
         id: TrackId(id),
         role,
@@ -372,7 +736,7 @@ fn track_from_json(json: &TrackJson, sources: &[Source]) -> Option<Track> {
         solo: json.solo,
         visible: json.visible,
         offset: FrameOffset(json.offset).clamp(FrameOffset(-offset_limit.0), offset_limit),
-        analysis: None,
+        analysis,
     })
 }
 
@@ -400,15 +764,16 @@ fn view_from_json(json: &ViewJson) -> ViewSettings {
 
 /// `history.bin` の JSON を読む。 `sources` は `project.json` のもの。
 /// 版・トラックの不正、`current` の範囲外、`tracks` にないハッシュへの参照は `None`。
-/// どの版も参照しない `tracks` の項目は検査しない。
+/// どの版も参照しない `tracks` と `phrases` の項目は検査しない。
 pub(crate) fn parse_history(value: &Value, sources: &[Source]) -> Option<HistoryData> {
-    let json: HistoryJson<Value> = from_object(value)?;
+    let json: HistoryJson<Value, Value> = from_object(value)?;
     let current = usize::try_from(json.current).ok()?;
     if current >= json.versions.len() {
         return None;
     }
-    // 同じトラックを参照する版どうしは、読んだ `Arc` を共有する
+    // 同じトラック・同じフレーズを参照する版どうしは、読んだ `Arc` を共有する
     let mut parsed: HashMap<&str, Arc<Track>> = HashMap::new();
+    let mut parsed_phrases: HashMap<&str, Arc<Phrase>> = HashMap::new();
     let mut versions = Vec::with_capacity(json.versions.len());
     for version in &json.versions {
         let mut tracks = Vec::new();
@@ -416,8 +781,17 @@ pub(crate) fn parse_history(value: &Value, sources: &[Source]) -> Option<History
             let track = match parsed.get(key.as_str()) {
                 Some(track) => track.clone(),
                 None => {
-                    let track_json: TrackJson = from_object(json.tracks.get(key)?)?;
-                    let track = Arc::new(track_from_json(&track_json, sources)?);
+                    let track_json: TrackJson<String> = from_object(json.tracks.get(key)?)?;
+                    let track = track_from_json(&track_json, sources, |hash| {
+                        if let Some(phrase) = parsed_phrases.get(hash.as_str()) {
+                            return Some(phrase.clone());
+                        }
+                        let (name, value) = json.phrases.get_key_value(hash)?;
+                        let phrase = Arc::new(phrase_from_json(&from_object(value)?)?);
+                        parsed_phrases.insert(name, phrase.clone());
+                        Some(phrase)
+                    })?;
+                    let track = Arc::new(track);
                     parsed.insert(key, track.clone());
                     track
                 }
