@@ -1,0 +1,807 @@
+//! `PsolaRenderer` の結合テスト (R4・R5・R6・R8・R9・R10・R11)。 音質 (F0・包絡) は vox-core の回帰テストで確かめる。
+
+use std::collections::BTreeSet;
+
+use vox_model::{
+    AnalysisFrames, AnalysisHash, Cents, FrameClass, FrameCount, Layered, Note, NoteId, OutputSpan,
+    Phrase, PitchMarks, SourceFrame, SourceHash, SourceRange, TimingLayers, TrackFrame,
+};
+use vox_render::{PhraseRenderInput, PsolaRenderer, RenderedSegment, SourceSamples, VoiceRenderer};
+use vox_testkit::{formant_voice, noise, silence};
+
+const RATE: u32 = 48_000;
+const HOP: usize = 240;
+/// 母音 (有声の区間) の始まりと終わり。 フレーム 40 から 120。
+const VOICED_START: u64 = 9_600;
+const VOICED_END: u64 = 28_800;
+const TOTAL: usize = 38_400;
+/// 母音の音高 (220 Hz)。
+const PITCH: f64 = 5_700.0;
+/// 20 ms
+const MARGIN: u64 = 960;
+/// 標準のレンダリングの範囲。 母音の前後に 20 ms ののりしろ。
+const WIDE: SourceRange = SourceRange {
+    start: SourceFrame(VOICED_START - MARGIN),
+    end: SourceFrame(VOICED_END + MARGIN),
+};
+
+struct VecSource {
+    samples: Vec<f32>,
+    channels: u16,
+}
+
+impl SourceSamples for VecSource {
+    fn interleaved(&self) -> &[f32] {
+        &self.samples
+    }
+    fn channels(&self) -> u16 {
+        self.channels
+    }
+    fn sample_rate(&self) -> u32 {
+        RATE
+    }
+    fn frames(&self) -> FrameCount {
+        FrameCount((self.samples.len() / usize::from(self.channels)) as u64)
+    }
+}
+
+struct Fixture {
+    source: VecSource,
+    frames: AnalysisFrames,
+    marks: PitchMarks,
+}
+
+/// 0..20 無音、20..40 無声 (雑音)、40..120 有声、120..140 無声 (雑音)、140..160 無音のフレームの区別。
+fn standard_class() -> Vec<FrameClass> {
+    (0..TOTAL / HOP)
+        .map(|frame| match frame {
+            40..120 => FrameClass::Voiced,
+            20..40 | 120..140 => FrameClass::Unvoiced,
+            _ => FrameClass::Silence,
+        })
+        .collect()
+}
+
+/// 無音・雑音・母音・雑音・無音の並び。 母音のピッチマークの正解を一緒に返す。
+fn standard_mono() -> (Vec<f32>, Vec<usize>) {
+    let vowel = formant_voice(
+        RATE,
+        (VOICED_END - VOICED_START) as usize,
+        |_| PITCH,
+        |_| 1.0,
+    );
+    let mut samples = silence(4_800);
+    samples.extend(noise(1, 0.2, 4_800));
+    samples.extend(&vowel.samples);
+    samples.extend(noise(2, 0.2, 4_800));
+    samples.extend(silence(4_800));
+    assert_eq!(samples.len(), TOTAL);
+    let marks = vowel
+        .cycle_starts
+        .iter()
+        .map(|start| start + VOICED_START as usize)
+        .collect();
+    (samples, marks)
+}
+
+fn build(channels: &[Vec<f32>], marks: &[usize], class: Vec<FrameClass>) -> Fixture {
+    let frame_count = channels[0].len();
+    let mut interleaved = Vec::with_capacity(frame_count * channels.len());
+    for frame in 0..frame_count {
+        for channel in channels {
+            interleaved.push(channel[frame]);
+        }
+    }
+    let voiced = |class: &FrameClass| *class == FrameClass::Voiced;
+    let f0 = class
+        .iter()
+        .map(|class| voiced(class).then_some(Cents(PITCH)))
+        .collect();
+    let drift = class
+        .iter()
+        .map(|class| voiced(class).then_some(Cents(0.0)))
+        .collect();
+    let len = class.len();
+    let frames = AnalysisFrames::new(
+        RATE,
+        HOP as u32,
+        1,
+        f0,
+        drift,
+        vec![0.5; len],
+        vec![-20.0; len],
+        class,
+    )
+    .expect("解析のフレームの値");
+    let marks = PitchMarks::new(
+        SourceHash([1; 32]),
+        AnalysisHash([2; 32]),
+        RATE,
+        1,
+        marks.iter().map(|mark| SourceFrame(*mark as u64)).collect(),
+    )
+    .expect("狭義に増えるマーク");
+    Fixture {
+        source: VecSource {
+            samples: interleaved,
+            channels: channels.len() as u16,
+        },
+        frames,
+        marks,
+    }
+}
+
+fn mono_fixture() -> Fixture {
+    let (samples, marks) = standard_mono();
+    build(&[samples], &marks, standard_class())
+}
+
+fn note(id: u64, start: u64, end: u64) -> Note {
+    Note {
+        id: NoteId(id),
+        src: span(start, end),
+        center: Layered {
+            base: Cents(PITCH),
+            manual: None,
+        },
+        modulation_scale: Layered {
+            base: 1.0,
+            manual: None,
+        },
+        drift_scale: Layered {
+            base: 1.0,
+            manual: None,
+        },
+        gain_db: Layered {
+            base: 0.0,
+            manual: None,
+        },
+        confidence: 1.0,
+        tags: BTreeSet::new(),
+        timing: TimingLayers {
+            base: OutputSpan {
+                start: TrackFrame(start as i64),
+                len: FrameCount(end - start),
+            },
+            manual: None,
+        },
+        muted: false,
+    }
+}
+
+/// 中心音高を `cents` だけ上げる。
+fn raised(mut note: Note, cents: f64) -> Note {
+    note.center.manual = Some(Cents(PITCH + cents));
+    note
+}
+
+fn muted(mut note: Note) -> Note {
+    note.muted = true;
+    note
+}
+
+fn phrase(notes: Vec<Note>) -> Phrase {
+    Phrase::new(notes).expect("順に並んだ音符")
+}
+
+/// 母音の全体を 1 つの音符にして、200 セント上げたフレーズ。
+fn raised_phrase() -> Phrase {
+    phrase(vec![raised(note(1, VOICED_START, VOICED_END), 200.0)])
+}
+
+fn span(start: u64, end: u64) -> SourceRange {
+    SourceRange {
+        start: SourceFrame(start),
+        end: SourceFrame(end),
+    }
+}
+
+fn render(fixture: &Fixture, phrase: &Phrase, range: SourceRange) -> RenderedSegment {
+    PsolaRenderer.render(&PhraseRenderInput {
+        source: &fixture.source,
+        phrase,
+        range,
+        frames: &fixture.frames,
+        pitch_marks: &fixture.marks,
+    })
+}
+
+fn bits(samples: &[f32]) -> Vec<u32> {
+    samples.iter().map(|sample| sample.to_bits()).collect()
+}
+
+/// `range` の音源のサンプル (インターリーブ)。
+fn source_slice(fixture: &Fixture, range: SourceRange) -> Vec<f32> {
+    let channels = usize::from(fixture.source.channels);
+    fixture.source.samples[range.start.0 as usize * channels..range.end.0 as usize * channels]
+        .to_vec()
+}
+
+fn differing(left: &[f32], right: &[f32]) -> usize {
+    left.iter()
+        .zip(right)
+        .filter(|(a, b)| a.to_bits() != b.to_bits())
+        .count()
+}
+
+#[test]
+fn the_method_name_carries_the_version() {
+    assert_eq!(PsolaRenderer.method(), "psola-1");
+}
+
+/// R10: テスト用の `VoiceRenderer` を `PsolaRenderer` と同じ口で使える。
+struct HalvingRenderer;
+
+impl VoiceRenderer for HalvingRenderer {
+    fn method(&self) -> &'static str {
+        "halving-1"
+    }
+    fn render(&self, input: &PhraseRenderInput<'_>) -> RenderedSegment {
+        let channels = usize::from(input.source.channels());
+        let samples = input.source.interleaved()
+            [input.range.start.0 as usize * channels..input.range.end.0 as usize * channels]
+            .iter()
+            .map(|sample| sample * 0.5)
+            .collect();
+        RenderedSegment {
+            range: input.range,
+            samples,
+        }
+    }
+}
+
+fn render_through(
+    renderer: &dyn VoiceRenderer,
+    fixture: &Fixture,
+    phrase: &Phrase,
+) -> (&'static str, RenderedSegment) {
+    let input = PhraseRenderInput {
+        source: &fixture.source,
+        phrase,
+        range: WIDE,
+        frames: &fixture.frames,
+        pitch_marks: &fixture.marks,
+    };
+    (renderer.method(), renderer.render(&input))
+}
+
+#[test]
+fn a_test_renderer_is_used_through_the_same_trait_object_as_psola() {
+    let fixture = mono_fixture();
+    let phrase = raised_phrase();
+    let renderers: [&dyn VoiceRenderer; 2] = [&PsolaRenderer, &HalvingRenderer];
+    let results: Vec<_> = renderers
+        .iter()
+        .map(|renderer| render_through(*renderer, &fixture, &phrase))
+        .collect();
+    assert_eq!(results[0].0, "psola-1");
+    assert_eq!(results[1].0, "halving-1");
+    for (_, segment) in &results {
+        assert_eq!(segment.range, WIDE);
+        assert_eq!(segment.samples.len(), 21_120);
+    }
+    let source = source_slice(&fixture, WIDE);
+    assert_eq!(results[1].1.samples[1_000], source[1_000] * 0.5);
+}
+
+/// R5: 有声の区間から離れた無声・無音のサンプルは、元のサンプルとビット単位で同じ。
+#[test]
+fn unvoiced_and_silent_samples_stay_bit_identical() {
+    let fixture = mono_fixture();
+    // 無音 (0..4800) と雑音 (4800..9600、28800..33600) を含む範囲
+    let range = span(4_800, 33_600);
+    let rendered = render(&fixture, &raised_phrase(), range);
+    let source = source_slice(&fixture, range);
+    let offset = range.start.0 as usize;
+    let mut checked = 0;
+    for frame in range.start.0 as usize..range.end.0 as usize {
+        // 有声の区間の外は、10 ms (480) より離れたところも近いところも元のまま
+        if frame < VOICED_START as usize || frame >= VOICED_END as usize {
+            assert_eq!(
+                rendered.samples[frame - offset].to_bits(),
+                source[frame - offset].to_bits(),
+                "フレーム {frame}"
+            );
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 4_800 + 4_800);
+    // 10 ms ちょうどの前後
+    for frame in [9_119, 9_120, 9_121, 29_279, 29_280, 29_281] {
+        assert_eq!(
+            rendered.samples[frame - offset].to_bits(),
+            source[frame - offset].to_bits(),
+            "10 ms の境界 {frame}"
+        );
+    }
+}
+
+/// 有声の区間の中は PSOLA で変わる (R5 の対になる確認)。
+#[test]
+fn the_voiced_run_is_processed() {
+    let fixture = mono_fixture();
+    let rendered = render(&fixture, &raised_phrase(), WIDE);
+    let source = source_slice(&fixture, WIDE);
+    let offset = WIDE.start.0 as usize;
+    let inside = VOICED_START as usize + 2_400 - offset..VOICED_END as usize - 2_400 - offset;
+    let changed = differing(&rendered.samples[inside.clone()], &source[inside.clone()]);
+    assert!(changed * 2 > inside.len(), "{changed} / {}", inside.len());
+}
+
+/// 200 セント上げる有声の区間の周期が、実際に短くなる (1200 セント上げて周期が半分)。
+#[test]
+fn raising_an_octave_halves_the_period() {
+    let fixture = mono_fixture();
+    let phrase = phrase(vec![raised(note(1, VOICED_START, VOICED_END), 1_200.0)]);
+    let rendered = render(&fixture, &phrase, WIDE);
+    let offset = WIDE.start.0 as usize;
+    let start = VOICED_START as usize + 4_800 - offset;
+    let window = &rendered.samples[start..start + 4_800];
+    let correlation = |lag: usize| {
+        let (mut product, mut left, mut right) = (0.0_f64, 0.0_f64, 0.0_f64);
+        for index in 0..window.len() - lag {
+            let (a, b) = (f64::from(window[index]), f64::from(window[index + lag]));
+            product += a * b;
+            left += a * a;
+            right += b * b;
+        }
+        product / (left * right).sqrt()
+    };
+    let best = (50..160)
+        .max_by(|a, b| correlation(*a).total_cmp(&correlation(*b)))
+        .expect("ラグの候補");
+    // 220 Hz の周期は 218.2 サンプル、440 Hz の周期は 109.1 サンプル
+    assert!((108..=110).contains(&best), "最良のラグ {best}");
+    assert!(correlation(best) > 0.9, "{}", correlation(best));
+}
+
+/// R4: 無音化した音符の内側の 5 ms の両端を除いて 0、両端で係数が線形、範囲の外は変わらない。
+fn mute_case(length: u64) {
+    let start = 15_000;
+    let end = start + length;
+    let build_phrase = |mute: bool| {
+        let middle = note(2, start, end);
+        phrase(vec![
+            note(1, VOICED_START, start),
+            if mute { muted(middle) } else { middle },
+            note(3, end, VOICED_END),
+        ])
+    };
+    let fixture = mono_fixture();
+    let plain = render(&fixture, &build_phrase(false), WIDE);
+    let silenced = render(&fixture, &build_phrase(true), WIDE);
+    let offset = WIDE.start.0 as usize;
+    assert_eq!(silenced.samples.len(), plain.samples.len());
+    let ramp = 240.min(length as usize / 2);
+    let mut sensitive = 0;
+    for frame in WIDE.start.0 as usize..WIDE.end.0 as usize {
+        let (muted_sample, plain_sample) = (
+            silenced.samples[frame - offset],
+            plain.samples[frame - offset],
+        );
+        if frame < start as usize || frame >= end as usize {
+            assert_eq!(
+                muted_sample.to_bits(),
+                plain_sample.to_bits(),
+                "範囲の外 {frame}"
+            );
+            continue;
+        }
+        let position = frame - start as usize;
+        let edge = position.min(length as usize - 1 - position);
+        if edge >= ramp {
+            assert_eq!(muted_sample, 0.0, "内側 {frame}");
+        } else {
+            let coefficient = 1.0 - edge as f64 / ramp as f64;
+            let expected = f64::from(plain_sample) * coefficient;
+            assert!(
+                (f64::from(muted_sample) - expected).abs() < 1e-6,
+                "{frame}: {muted_sample} {expected}"
+            );
+            if plain_sample.abs() > 0.02 {
+                sensitive += 1;
+            }
+        }
+    }
+    assert!(sensitive > ramp / 2, "{sensitive}");
+}
+
+#[test]
+fn a_muted_note_is_silent_between_5ms_ramps() {
+    mute_case(1_000);
+}
+
+#[test]
+fn a_muted_note_of_exactly_10ms_is_split_in_halves() {
+    mute_case(480);
+}
+
+#[test]
+fn a_muted_note_one_frame_over_10ms_has_one_silent_sample() {
+    mute_case(481);
+}
+
+#[test]
+fn a_muted_note_of_8ms_is_split_in_halves() {
+    mute_case(384);
+}
+
+#[test]
+fn the_ramp_coefficients_of_a_muted_note_match_literal_values() {
+    let fixture = mono_fixture();
+    let middle = note(2, 15_000, 16_000);
+    let plain_phrase = phrase(vec![
+        note(1, VOICED_START, 15_000),
+        middle.clone(),
+        note(3, 16_000, VOICED_END),
+    ]);
+    let muted_phrase = phrase(vec![
+        note(1, VOICED_START, 15_000),
+        muted(middle),
+        note(3, 16_000, VOICED_END),
+    ]);
+    let plain = render(&fixture, &plain_phrase, WIDE);
+    let silenced = render(&fixture, &muted_phrase, WIDE);
+    let offset = WIDE.start.0 as usize;
+    let spots = [
+        (0, 1.0),
+        (120, 0.5),
+        (239, 1.0 / 240.0),
+        (240, 0.0),
+        (500, 0.0),
+        (759, 0.0),
+        (760, 1.0 / 240.0),
+        (879, 0.5),
+        (999, 1.0),
+    ];
+    for (position, coefficient) in spots {
+        let index = 15_000 + position - offset;
+        let (plain_sample, muted_sample) = (plain.samples[index], silenced.samples[index]);
+        let expected = f64::from(plain_sample) * coefficient;
+        assert!(
+            (f64::from(muted_sample) - expected).abs() < 1e-6,
+            "位置 {position}: {muted_sample} {expected}"
+        );
+    }
+}
+
+/// 無音化した音符の直前の無声 (雑音) は無音にならない。
+#[test]
+fn noise_before_a_muted_note_is_kept() {
+    let fixture = mono_fixture();
+    let phrase = phrase(vec![muted(note(1, VOICED_START, VOICED_END))]);
+    let rendered = render(&fixture, &phrase, WIDE);
+    let source = source_slice(&fixture, WIDE);
+    let before = 0..MARGIN as usize;
+    assert_eq!(
+        bits(&rendered.samples[before.clone()]),
+        bits(&source[before.clone()])
+    );
+    assert!(
+        rendered.samples[before]
+            .iter()
+            .any(|sample| sample.abs() > 0.05)
+    );
+    let inside = MARGIN as usize + 240..MARGIN as usize + 19_200 - 240;
+    assert!(rendered.samples[inside].iter().all(|sample| *sample == 0.0));
+}
+
+/// R6: 音量の `manual` は結果を変えない。
+#[test]
+fn a_gain_manual_does_not_change_the_render() {
+    let fixture = mono_fixture();
+    let without = render(&fixture, &raised_phrase(), WIDE);
+    let mut with_gain = raised(note(1, VOICED_START, VOICED_END), 200.0);
+    with_gain.gain_db.manual = Some(-6.0);
+    let with = render(&fixture, &phrase(vec![with_gain]), WIDE);
+    assert_eq!(bits(&with.samples), bits(&without.samples));
+}
+
+/// R8: 長さ、のりしろの端。
+#[test]
+fn the_output_covers_the_range_and_meets_the_source_at_the_margins() {
+    let fixture = mono_fixture();
+    let rendered = render(&fixture, &raised_phrase(), WIDE);
+    let source = source_slice(&fixture, WIDE);
+    assert_eq!(rendered.range, WIDE);
+    assert_eq!(rendered.samples.len(), 21_120);
+    assert_eq!(
+        rendered.samples[0].to_bits(),
+        source[0].to_bits(),
+        "最初のサンプル"
+    );
+    let last = source.len() - 1;
+    assert_eq!(
+        rendered.samples[last].to_bits(),
+        source[last].to_bits(),
+        "最後のサンプル"
+    );
+}
+
+/// 有声の区間の端のサンプルは、PSOLA の出力でなく元のサンプルと等しい (5 ms のつなぎが端で 0)。
+#[test]
+fn the_voiced_run_meets_the_source_at_both_ends() {
+    let fixture = mono_fixture();
+    let range = span(VOICED_START, VOICED_END);
+    let rendered = render(&fixture, &raised_phrase(), range);
+    let source = source_slice(&fixture, range);
+    let last = source.len() - 1;
+    assert_eq!(rendered.samples[0].to_bits(), source[0].to_bits());
+    assert_eq!(rendered.samples[last].to_bits(), source[last].to_bits());
+    // 端から離れると PSOLA の出力に移っている
+    assert!(differing(&rendered.samples[240..2_400], &source[240..2_400]) > 1_000);
+    assert!(
+        differing(
+            &rendered.samples[last - 2_400..last - 240],
+            &source[last - 2_400..last - 240]
+        ) > 1_000
+    );
+}
+
+/// 有声の区間が音符の外へ続くとき、のりしろの PSOLA の出力は元のサンプルとずれる。 範囲の端で元の音に戻り、
+/// その間は元の音から徐々に離れる。
+#[test]
+fn the_end_margin_fades_from_the_processed_voice_to_the_source() {
+    let (vowel, marks) = {
+        let vowel = formant_voice(RATE, 28_800, |_| PITCH, |_| 1.0);
+        let marks: Vec<usize> = vowel
+            .cycle_starts
+            .iter()
+            .map(|start| start + 4_800)
+            .collect();
+        (vowel.samples, marks)
+    };
+    let mut samples = silence(4_800);
+    samples.extend(&vowel);
+    samples.extend(silence(4_800));
+    let class = (0..TOTAL / HOP)
+        .map(|frame| {
+            if (20..140).contains(&frame) {
+                FrameClass::Voiced
+            } else {
+                FrameClass::Silence
+            }
+        })
+        .collect();
+    let fixture = build(&[samples], &marks, class);
+    // 音符は有声の区間の途中。 後ろののりしろ (24000..24960) も有声の区間の中にある
+    let phrase = phrase(vec![raised(note(1, 14_400, 24_000), 200.0)]);
+    let range = span(13_440, 24_960);
+    let rendered = render(&fixture, &phrase, range);
+    let source = source_slice(&fixture, range);
+    let last = source.len() - 1;
+    assert_eq!(rendered.samples[last].to_bits(), source[last].to_bits());
+    let deviation = |from: usize, to: usize| -> f64 {
+        (from..to)
+            .map(|index| f64::from((rendered.samples[index] - source[index]).abs()))
+            .sum::<f64>()
+            / (to - from) as f64
+    };
+    // のりしろは 10560..11520。 前半より後半の方が元の音に近い
+    let (early, late) = (
+        deviation(10_560 + 50, 10_560 + 400),
+        deviation(11_100, 11_500),
+    );
+    assert!(early > 0.001, "{early}");
+    assert!(late < early * 0.5, "{late} {early}");
+}
+
+/// のりしろは音符の外だけに効き、音符の範囲はのりしろの有無で変わらない。 範囲の端が音符の中にあれば、その端も処理される。
+#[test]
+fn margins_do_not_change_the_samples_inside_the_notes() {
+    let fixture = mono_fixture();
+    let phrase = raised_phrase();
+    let wide = render(&fixture, &phrase, WIDE);
+    let tight = render(&fixture, &phrase, span(VOICED_START, VOICED_END));
+    assert_eq!(tight.samples.len(), 19_200);
+    assert_eq!(
+        bits(&tight.samples),
+        bits(&wide.samples[MARGIN as usize..MARGIN as usize + 19_200])
+    );
+}
+
+/// Review Focus: 有声の区間が範囲の外まで続くとき、範囲の外のサンプルは出力に入らず、
+/// 区間の全体を処理した結果の一部になる。
+#[test]
+fn a_voiced_run_continuing_past_the_range_is_processed_as_a_whole() {
+    let fixture = mono_fixture();
+    let phrase = raised_phrase();
+    let whole = render(&fixture, &phrase, span(VOICED_START, VOICED_END));
+    let narrow_range = span(12_000, 20_000);
+    let narrow = render(&fixture, &phrase, narrow_range);
+    assert_eq!(narrow.range, narrow_range);
+    assert_eq!(narrow.samples.len(), 8_000);
+    let from = (12_000 - VOICED_START) as usize;
+    assert_eq!(
+        bits(&narrow.samples),
+        bits(&whole.samples[from..from + 8_000])
+    );
+    let source = source_slice(&fixture, narrow_range);
+    assert!(
+        differing(&narrow.samples[..100], &source[..100]) > 50,
+        "範囲の端も処理される"
+    );
+}
+
+/// R8: 編集していない音符も PSOLA を通る。 編集した音符との境の 50 ms のつなぎは、元のサンプルと違う。
+#[test]
+fn the_unedited_note_next_to_an_edited_one_is_processed() {
+    let fixture = mono_fixture();
+    let phrase = phrase(vec![
+        raised(note(1, VOICED_START, 19_200), 200.0),
+        note(2, 19_200, VOICED_END),
+    ]);
+    let rendered = render(&fixture, &phrase, WIDE);
+    let source = source_slice(&fixture, WIDE);
+    let offset = WIDE.start.0 as usize;
+    let unedited = 19_200 - offset..VOICED_END as usize - offset;
+    let changed = differing(
+        &rendered.samples[unedited.clone()],
+        &source[unedited.clone()],
+    );
+    assert!(changed > 0, "{changed}");
+    // 長さと端は R8 のとおり
+    assert_eq!(rendered.samples.len(), 21_120);
+    assert_eq!(rendered.samples[0].to_bits(), source[0].to_bits());
+}
+
+/// R8: 同じ入力を 2 回と、スレッドの数 1・4 でレンダリングしても、結果がビット単位で同じ。
+#[test]
+fn the_result_is_bit_identical_across_runs_and_thread_counts() {
+    let fixture = mono_fixture();
+    let phrase = raised_phrase();
+    let reference = render(&fixture, &phrase, WIDE);
+    assert_eq!(
+        bits(&render(&fixture, &phrase, WIDE).samples),
+        bits(&reference.samples)
+    );
+    for threads in [1, 4] {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .expect("スレッドプール");
+        let result = pool.install(|| render(&fixture, &phrase, WIDE));
+        assert_eq!(
+            bits(&result.samples),
+            bits(&reference.samples),
+            "スレッド {threads}"
+        );
+    }
+}
+
+/// R9: 左右が同じステレオは、左右の結果がビット単位で同じで、モノラルの結果と同じ。
+#[test]
+fn identical_channels_give_identical_results() {
+    let (samples, marks) = standard_mono();
+    let stereo = build(
+        &[samples.clone(), samples.clone()],
+        &marks,
+        standard_class(),
+    );
+    let mono = mono_fixture();
+    let phrase = raised_phrase();
+    let rendered = render(&stereo, &phrase, WIDE);
+    let reference = render(&mono, &phrase, WIDE);
+    assert_eq!(rendered.samples.len(), 2 * 21_120);
+    for (index, sample) in reference.samples.iter().enumerate() {
+        assert_eq!(rendered.samples[2 * index].to_bits(), sample.to_bits());
+        assert_eq!(rendered.samples[2 * index + 1].to_bits(), sample.to_bits());
+    }
+}
+
+/// R9: 左右が違う信号でも、両チャンネルに同じピッチマークと比を使う。 右が左の -0.5 倍なら、結果も -0.5 倍になる
+/// (2 のべきの倍率は丸め誤差を足さない)。
+#[test]
+fn both_channels_use_the_same_marks() {
+    let (left, marks) = standard_mono();
+    let right: Vec<f32> = left.iter().map(|sample| sample * -0.5).collect();
+    let stereo = build(&[left, right], &marks, standard_class());
+    let rendered = render(&stereo, &raised_phrase(), WIDE);
+    assert_eq!(rendered.samples.len(), 2 * 21_120);
+    let mut moved = 0;
+    for frame in 0..21_120 {
+        let (left, right) = (rendered.samples[2 * frame], rendered.samples[2 * frame + 1]);
+        assert_eq!(right, left * -0.5, "フレーム {frame}");
+        if left != 0.0 {
+            moved += 1;
+        }
+    }
+    assert!(moved > 10_000, "{moved}");
+}
+
+/// R11: 有声のフレームが 0 個のフレーズは、範囲のサンプルが元とビット単位で同じ。
+#[test]
+fn a_phrase_without_voiced_frames_returns_the_source() {
+    let (samples, marks) = standard_mono();
+    let class = standard_class()
+        .into_iter()
+        .map(|class| match class {
+            FrameClass::Voiced => FrameClass::Unvoiced,
+            other => other,
+        })
+        .collect();
+    let fixture = build(&[samples], &marks, class);
+    let rendered = render(&fixture, &raised_phrase(), WIDE);
+    assert_eq!(bits(&rendered.samples), bits(&source_slice(&fixture, WIDE)));
+}
+
+/// R11: 空のピッチマークや 1 つだけのピッチマークでも panic せず、元のサンプルを返す。
+#[test]
+fn too_few_pitch_marks_return_the_source() {
+    let (samples, _) = standard_mono();
+    for marks in [vec![], vec![12_000]] {
+        let fixture = build(std::slice::from_ref(&samples), &marks, standard_class());
+        let rendered = render(&fixture, &raised_phrase(), WIDE);
+        assert_eq!(
+            bits(&rendered.samples),
+            bits(&source_slice(&fixture, WIDE)),
+            "マーク {marks:?}"
+        );
+    }
+}
+
+/// 前提が破られた範囲 (音符を含まない、音符の始まりより後に始まる、空) でも panic しない。
+#[test]
+fn ranges_that_do_not_fit_the_notes_do_not_panic() {
+    let fixture = mono_fixture();
+    let phrase = raised_phrase();
+    let source = &fixture.source.samples;
+    // 音符の前だけ・後だけの範囲は、有声の区間にかからず、元のサンプルのまま
+    for (start, end) in [(0, 5_000), (30_000, 38_400)] {
+        let rendered = render(&fixture, &phrase, span(start, end));
+        assert_eq!(
+            bits(&rendered.samples),
+            bits(&source[start as usize..end as usize])
+        );
+    }
+    // 音符の途中から始まる、途中で終わる
+    for (start, end) in [(12_000, 40_000.min(TOTAL as u64)), (0, 20_000)] {
+        let rendered = render(&fixture, &phrase, span(start, end));
+        assert_eq!(rendered.samples.len(), (end - start) as usize);
+    }
+    let empty = render(&fixture, &phrase, span(100, 100));
+    assert!(empty.samples.is_empty());
+    assert_eq!(empty.range, span(100, 100));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "PsolaRenderer")]
+fn a_range_past_the_source_is_rejected_in_debug_builds() {
+    let fixture = mono_fixture();
+    render(&fixture, &raised_phrase(), span(0, TOTAL as u64 + 1));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "PsolaRenderer")]
+fn a_sample_rate_mismatch_is_rejected_in_debug_builds() {
+    let mut fixture = mono_fixture();
+    let class = standard_class();
+    let len = class.len();
+    fixture.frames = AnalysisFrames::new(
+        44_100,
+        HOP as u32,
+        1,
+        vec![None; len],
+        vec![None; len],
+        vec![0.0; len],
+        vec![-20.0; len],
+        vec![FrameClass::Silence; len],
+    )
+    .expect("解析のフレームの値");
+    render(&fixture, &raised_phrase(), WIDE);
+}
+
+#[cfg(not(debug_assertions))]
+#[test]
+fn a_range_past_the_source_is_clamped_in_release_builds() {
+    let fixture = mono_fixture();
+    let rendered = render(
+        &fixture,
+        &raised_phrase(),
+        span(30_000, TOTAL as u64 + 5_000),
+    );
+    assert_eq!(rendered.range, span(30_000, TOTAL as u64));
+    assert_eq!(rendered.samples.len(), TOTAL - 30_000);
+}
