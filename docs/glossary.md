@@ -36,6 +36,8 @@
 | 解析のフレームの値 | `AnalysisFrames` | 解析のフレーム (一定のホップで並べた、F0 などを求める単位。 i 番目は元音源時刻 i × ホップ) ごとの F0、有声確率、音量、`FrameClass`、ドリフトと、ホップ、解析の手法の版。 `analysis\` のファイルに置き、ドキュメントには入れない |
 | フレームの区別 | `FrameClass` | 解析のフレームの区別。 有声 (`Voiced`。 F0 推定器が有声と判定)、無声 (`Unvoiced`。 子音・ブレス)、無音 (`Silence`。 有声でなく、音量が無音の閾値 (-50 dBFS) 未満) |
 | 解析結果のハッシュ | `AnalysisHash` | 解析結果のファイルの内容の blake3 ハッシュ (32 バイト)。 ドキュメントが解析のフレームの値を参照するときの名前 |
+| ピッチマーク | `PitchMarks` | 声の 1 周期ごとの基準点と、その作り元。 音源のハッシュ (`SourceHash`)、解析のフレームの値のハッシュ (`AnalysisHash`)、サンプルレート、求め方の版、マークの列 (`SourceFrame`。 狭義に増える) を持つ。 マークの列が狭義に増えない値は `PitchMarks::new` が `None` を返す。 ドキュメントの版 (`VocalAnalysis`) には入れず、(音源のハッシュ、解析のフレームの値のハッシュ) の組で引く |
+| ピッチマークのハッシュ | `PitchMarksHash` | ピッチマークのファイルの内容の blake3 ハッシュ (32 バイト)。 `project.json` の `pitch_marks` が参照するときの名前で、ファイルの名前になる |
 | 層を持つ値 | `Layered<T>` | 解析値 (`base`) と手動値 (`manual: Option<T>`) を持つ値。 有効値 (`effective`) は `manual` があれば `manual`、なければ `base`。 `Note` の `center`・`modulation_scale`・`drift_scale`・`gain_db` が使う |
 | 出力上の範囲 | `OutputSpan` | 出力上の開始位置 (`TrackFrame`) と長さ (`FrameCount`) の組。 音符のタイミングの層が持つ |
 | 表現のタグ | `ExpressionTag` | 音符につける表現の種類。 `Vibrato`、`Scoop`、`Fall` |
@@ -96,6 +98,8 @@
 | ボーカルの解析 | `analyze_vocal` | モノラルの PCM・サンプルレート・推定器・`AnalysisProgress` を受け取り、`VocalAnalysisOutput` を返す関数。 キャンセルされたら結果を返さない |
 | ボーカルの解析の出力 | `VocalAnalysisOutput` | `analyze_vocal` の結果。 解析のフレームの値 (`AnalysisFrames`) と、音符の列 (`AnalyzedNote`) |
 | 解析の手法の版 | `METHOD_VERSION` | 解析の結果が変わる変更をするたびに 1 増やす整数 (`u32`)。 `AnalysisFrames` の解析の手法の版に入る。 初版は 1 |
+| ピッチマークを求める関数 | `estimate_pitch_marks` | モノラルの PCM・サンプルレート・解析のフレームの値 (`AnalysisFrames`)・`AnalysisProgress` を受け取り、ピッチマーク (`SourceFrame` の列) を返す vox-analysis の関数。 有声の区間ごとに、F0 から決まる周期ごとに波形の正の極大の位置へマークを置く。 キャンセルされたら結果を返さない |
+| ピッチマークの求め方の版 | `PITCH_MARK_METHOD_VERSION` | ピッチマークの求め方の結果が変わる変更をするたびに 1 増やす整数 (`u32`)。 `PitchMarks` とファイルに記録する。 初版は 1 |
 | 音符分割 | `segment_notes` | 有声のフレームを、発音の強さと HMM (ビタビ) で音符に分け、境界の規則 (しゃくりの結合、上から下がって入る音符の結合、フォールの結合、短い音符の吸収) で整める vox-analysis の内部の関数。 公開しない |
 | 音程のずれの推定 | `estimate_tuning_offset` | トラックの有声のフレームの F0 から、音程の半音からのずれ (セント。 -50 を超え +50 以下。 向きが定まらなければ 0) を 1 つ推定する vox-analysis の内部の関数。 音符分割の HMM の音高の状態をずらすためだけに使い、結果には入れない。 公開しない |
 | 発音の強さ | `onset_strength` | フレームごとの 0.0〜1.0 の値 (SuperFlux・音量の立ち上がり・有声化の変化の重み付きの和)。 音符分割の HMM には、強さが 0.5 以上で前後 6 フレームの中の最大のフレーム (発音位置の候補) だけがその強さで渡り、ほかのフレームは 0.0 になる。 HMM は、同じ音高の音符を区切る手がかりに使う vox-analysis の内部の値で、結果としては返さない (Phase 3 で発音位置として返す) |
@@ -182,6 +186,10 @@
 | 解析のフレームの値を引く・加える | `Session::analysis_frames`、`Session::insert_analysis_frames` | セッションが持つ、解析のフレームの値 (`AnalysisFrames`) をハッシュから引く・加える操作。 引くのは `Option<Arc<AnalysisFrames>>` を返し、加えるのは `encode_analysis_frames` のバイト列の `analysis_hash` を返す (同じハッシュがあれば加えない)。 ソースの登録簿と同じく、ドキュメントの版の外にあり、Undo/Redo で変わらない |
 | 解析のフレームの値の保持の場所 | `AnalysisStore` | セッションが持つ、ハッシュから `Arc<AnalysisFrames>` への対応 (vox-core の内部の型)。 手放すのはドキュメントを差し替える `install` (新規プロジェクト、開く、復旧) だけで、版を作るときと Undo/Redo では手放さない。 保存と自動保存には、編集履歴のどれかの版が参照するものだけを `Arc` の複製で渡す |
 | 解析結果のファイルのバイト列の作成・読み取り・ハッシュ | `encode_analysis_frames`、`decode_analysis_frames`、`analysis_hash` | `AnalysisFrames` を `analysis\` のファイルのバイト列にする・バイト列から読む・バイト列のハッシュを求める vox-io の関数 |
+| ピッチマークを引く・加える | `Session::pitch_marks`、`Session::insert_pitch_marks` | セッションが持つ、ピッチマークを (音源のハッシュ、解析のフレームの値のハッシュ) の組から引く・加える操作。 引くのは `PitchMarks` とそのファイルのハッシュ (`PitchMarksHash`) の組を返し (持っていなければ値なし)、加えるのは `PitchMarksHash` を返す (同じ組があれば加えず、あるもののハッシュを返す)。 ドキュメントの版の外にあり、Undo/Redo で変わらない。 加えても版は増えず、「未保存の変更あり」にならない |
+| ピッチマークの保持の場所 | `PitchMarkStore` | セッションが持つ、(音源のハッシュ、解析のフレームの値のハッシュ) の組から `PitchMarks` とそのファイルのハッシュへの対応 (vox-core の内部の型)。 手放すのはドキュメントを差し替える `install` だけで、版を作るときと Undo/Redo では手放さない。 保存と自動保存には、編集履歴のどれかの版が参照するものだけを `PitchMarksHash` の昇順で `Arc` の複製として渡す |
+| ピッチマークのファイルのバイト列の作成・読み取り・ハッシュ・名前 | `encode_pitch_marks`、`decode_pitch_marks`、`pitch_marks_hash`、`pitch_marks_file_name` | `PitchMarks` を `analysis\` のファイル (マジック `VOXPMRK1`) のバイト列にする・バイト列から読む (壊れたファイルは `None`。 名前との一致は見ない)・バイト列のハッシュを求める・ハッシュから `<64 桁の小文字の 16 進>.bin` の名前を作る vox-io の関数 |
+| ピッチマークだけを求めるジョブ | `JobKind::PitchMarks`、`PitchMarkJob` | ピッチマークのない (音源、解析のフレームの値) の組のピッチマークだけを、画面に出さずに求めるジョブの種類と定義。 プロジェクトを開く・復旧・再リンクの後に自動で始まる。 `Session::jobs()` は返さず (ステータス表示に行がない)、失敗はログの警告だけで `SessionEvent` を出さない。 失敗した組は `pitch_marks_failed` に入れ、開き直すか再リンクするまで求め直さない |
 | 保存先の同じ名前の解析結果のファイルの確かめ | `check_existing_analysis_file` | 保存と自動保存で、保存先の `analysis\` に同じ名前のものがあるとき、名前と中身が一致するか (`Matching`)・一致しないか (`Mismatched`)・読めないか (`Unreadable`) を決める vox-io の関数 (ない場合は `Absent`)。 全バイトの `analysis_hash` を名前のハッシュと比べる。 一致すれば書かず、一致しなければ置き換え、読めなければ書かない |
 | 解析結果のファイルの名前・フォルダ | `analysis_file_name`、`ANALYSIS_DIR` | ハッシュから `<64 桁の小文字の 16 進>.bin` の名前を作る vox-io の関数と、プロジェクトのフォルダの中の解析結果のファイルのフォルダの名前 (`analysis`) |
 | 自動保存で解析結果のファイルを書く | `SessionDir::write_with_analysis` | 自動保存のセッションのフォルダの `analysis\` に解析結果のファイルを書いてから `history.bin`・`session.json`・`project.json` を書き、どの版も参照しないファイルを消す vox-io の操作。 `AutosaveSnapshot::analysis` (vox-core の内部) がワーカーに渡す解析結果を持つ |
@@ -189,7 +197,7 @@
 | 解析の開始・動作中・開始できるか | `Session::start_analysis`、`Session::analysis_running`、`Session::can_start_analysis` | セッションの、トラックの解析のジョブを始める・動いているか (キャンセルを要求したジョブは数えない)・始める条件を満たすかを返す操作。 「解析し直す」>「音符」と自動の解析が `start_analysis` を使う |
 | 解析結果を入れるコマンド | `Command::ApplyAnalysis` | 解析のジョブの結果 (解析のフレームの値のハッシュと音符) をトラックに入れるコマンド。 手で直した値を持つフレーズは残して合わせる (`merge_analysis`)。 設定の変更ではない (`setting_target()` は `None`) |
 | 解析の失敗の通知 | `SessionEvent::AnalysisFailed` | 解析のジョブが失敗したことをトラックの名前つきで知らせるセッションのイベント。 vox-app は「エラー」ウィンドウの `### 解析のジョブ` に出す。 キャンセルでは出ない |
-| 自動の解析の設定 | `SessionConfig::auto_analyze`、`SessionConfig::analysis_estimator` | `auto_analyze` は、読み込み・プロジェクトを開く・復旧・再リンクの後に歌ってみたボーカルを自動で解析するか (既定は `true`。 テストは `false` にする)。 `analysis_estimator` は解析に使う F0 推定器の差し込み口 (既定の `None` は `Pyin`) |
+| 自動の解析の設定 | `SessionConfig::auto_analyze`、`SessionConfig::analysis_estimator` | `auto_analyze` は、読み込み・プロジェクトを開く・復旧・再リンクの後に歌ってみたボーカルを自動で解析するか (ピッチマークだけを求めるジョブを自動で始めるかも同じ設定で決まる。 既定は `true`。 テストは `false` にする)。 `analysis_estimator` は解析に使う F0 推定器の差し込み口 (既定の `None` は `Pyin`) |
 | ワーカープール | `worker pool` | vox-core が作る rayon のスレッドプール 1 つ。 ジョブの本体は 1 ジョブ 1 スレッドのまま動き、解析のフレームの計算のような重い計算だけをここに出す。 最初の解析のジョブを始めるときに `Session` が作り (`Option<Arc<rayon::ThreadPool>>`)、スレッドの数は `max(1, available_parallelism − 1)`、スレッドの名前は `analysis-pool-{index}` |
 | 解析し直す | `reanalyze` | 「補正」>「解析し直す」>「音符」の操作。 手で直した値を持つ音符を含むフレーズは分け直さず、残りの区間だけ新しく音符に分ける |
 | ジョブ | `Job` | バックグラウンドで実行し、進捗の表示とキャンセルができる処理 |
