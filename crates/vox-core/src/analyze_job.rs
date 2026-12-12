@@ -57,9 +57,9 @@ pub(crate) struct AnalyzeJob {
 pub(crate) type PitchMarkStageHook = Arc<dyn Fn() + Send + Sync>;
 
 /// ジョブの口を、解析の進捗の口につなぐ。 `stage` は、報告を受けるジョブの段階の番号。
-struct JobProgress<'a> {
-    ctx: &'a JobContext,
-    stage: usize,
+pub(crate) struct JobProgress<'a> {
+    pub(crate) ctx: &'a JobContext,
+    pub(crate) stage: usize,
 }
 
 impl AnalysisProgress for JobProgress<'_> {
@@ -74,7 +74,7 @@ impl AnalysisProgress for JobProgress<'_> {
 
 /// チャンネルを交互に並べたサンプルを、モノラルにする。 モノラルはそのまま、ステレオは 2 チャンネルの平均
 /// `(l + r) * 0.5`。
-fn to_mono(samples: &[f32], channels: u16) -> Cow<'_, [f32]> {
+pub(crate) fn to_mono(samples: &[f32], channels: u16) -> Cow<'_, [f32]> {
     if channels <= 1 {
         return Cow::Borrowed(samples);
     }

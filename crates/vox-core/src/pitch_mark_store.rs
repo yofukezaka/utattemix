@@ -39,9 +39,7 @@ impl PitchMarkStore {
         hash
     }
 
-    /// 組を持っているか。
-    // 読み込みのジョブが始める前の確かめ (Task 7) が使う。
-    #[cfg_attr(not(test), expect(dead_code))]
+    /// 組を持っているか (ピッチマークだけを求めるジョブを始める前の確かめが使う)。
     pub(crate) fn contains(&self, source: &SourceHash, analysis: &AnalysisHash) -> bool {
         self.entries.contains_key(&(*source, *analysis))
     }

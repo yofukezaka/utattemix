@@ -680,6 +680,27 @@ pub(crate) fn downgrade_to_v1(dir: &Path) {
     std::fs::write(&path, bytes).unwrap();
 }
 
+/// 版 3 で保存・自動保存したフォルダ `dir` の `project.json` と `history.bin` を版 2 の形にする (`project.json` の
+/// `pitch_marks` のキーを除き、`schema_version` とヘッダーの版を 2 にする)。 `history.bin` の JSON は版 3 と同じ。
+/// リポジトリには版 2 のファイルを置かないため、版 2 のプロジェクトとセッションはこの関数で作る。
+pub(crate) fn downgrade_to_v2(dir: &Path) {
+    rewrite_json(dir, "project.json", |project| {
+        project["schema_version"] = json!(2);
+        assert!(
+            project
+                .as_object_mut()
+                .unwrap()
+                .remove("pitch_marks")
+                .is_some(),
+            "版 3 のファイルは pitch_marks を持つ"
+        );
+    });
+    let path = dir.join("history.bin");
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[8..12].copy_from_slice(&2u32.to_le_bytes());
+    std::fs::write(&path, bytes).unwrap();
+}
+
 #[test]
 fn a_v1_autosave_session_recovers_like_a_v1_project() {
     let base = TempDir::new("v9");
@@ -2095,7 +2116,16 @@ fn f046_p11_recovery_restores_the_pitch_marks_without_a_job_and_the_forced_autos
         Some(2)
     );
     assert_eq!(analysis_names(&folder).len(), 4);
-    let mut app = App::start(base, vec![writer]);
+    // ピッチマークだけを求めるジョブを自動で始める設定。 始めるべき組がなければ、ジョブは 1 つも始まらない
+    let mut app = App::start_with(
+        base,
+        vec![writer],
+        ScriptAutosaveFs::new(),
+        RigOptions {
+            auto_analyze: true,
+            ..RigOptions::default()
+        },
+    );
     let leftover = app.only();
 
     app.recover(&leftover);
@@ -2112,6 +2142,11 @@ fn f046_p11_recovery_restores_the_pitch_marks_without_a_job_and_the_forced_autos
     assert_eq!(
         *found_f.unwrap().0,
         pitch_marks_for(source, F, &[100, 209, 318])
+    );
+    assert_eq!(
+        app.session()
+            .started_job_count_for_test(JobKind::PitchMarks),
+        0
     );
     assert!(app.session().jobs().is_empty());
     // 自分のフォルダにも書き直されている
@@ -2145,4 +2180,89 @@ fn f046_a_pair_inserted_before_a_recovery_cannot_be_looked_up_after_it() {
     assert_eq!(recovery_events(&events), vec![recovered(None)]);
     assert_eq!(current_analysis(app.session()), Some(hash_of(G)));
     assert!(app.session().pitch_marks(&source, &hash_of(G)).is_none());
+}
+
+#[test]
+fn f046_p9_recovering_a_v2_autosave_session_starts_one_pitch_mark_job_per_pair() {
+    let base = TempDir::new("f046-recovery-v2");
+    let mut writer = Writer::with_analysis();
+    let source = writer.source();
+    let expected_history = writer.rig.session().history_parts();
+    let folder = writer.leftover(&base.path().join("autosave"), "1000-42", 1000, None);
+    // round 1 のアプリが残した版 2 のセッションにする (ピッチマークの並びもファイルもない)
+    downgrade_to_v2(&folder);
+    let project = read_json(&folder, "project.json");
+    assert_eq!(project["schema_version"], json!(2));
+    assert!(project.get("pitch_marks").is_none());
+    assert_eq!(&history_header(&folder)[8..], &[2, 0, 0, 0]);
+    assert_eq!(
+        analysis_names(&folder),
+        sorted(vec![name_of(F), name_of(G)])
+    );
+    let mut app = App::start_with(
+        base,
+        vec![writer],
+        ScriptAutosaveFs::new(),
+        RigOptions {
+            auto_analyze: true,
+            ..RigOptions::default()
+        },
+    );
+    let leftover = app.only();
+
+    app.recover(&leftover);
+    let events = app.settle();
+
+    // 版 3 に移行して開け、編集履歴ごと復旧する。 組 (F、G) ごとに 1 つのジョブが始まる
+    assert_eq!(recovery_events(&events), vec![recovered(None)]);
+    assert!(!app.session().opened_without_history());
+    assert_eq!(
+        app.session()
+            .started_job_count_for_test(JobKind::PitchMarks),
+        2
+    );
+    assert_eq!(app.session().history_parts(), expected_history);
+    assert!(app.session().is_dirty(), "復旧した後は未保存の変更あり");
+
+    let events = crate::test_support::wait_idle(app.session());
+
+    // 完了しても、画面に出る出来事はなく、版・Undo の段・「未保存の変更あり」は変わらない
+    assert_eq!(events, Vec::<SessionEvent>::new());
+    let found_f = app.session().pitch_marks(&source, &hash_of(F));
+    assert!(found_f.is_some());
+    assert_eq!(
+        found_f
+            .unwrap()
+            .0
+            .marks()
+            .iter()
+            .map(|mark| mark.0)
+            .collect::<Vec<u64>>(),
+        vec![0, 82, 164, 246, 328, 410]
+    );
+    let found_g = app.session().pitch_marks(&source, &hash_of(G));
+    assert!(found_g.is_some());
+    assert_eq!(
+        found_g
+            .unwrap()
+            .0
+            .marks()
+            .iter()
+            .map(|mark| mark.0)
+            .collect::<Vec<u64>>(),
+        vec![0, 78, 156, 234, 312, 390]
+    );
+    assert_eq!(app.session().history_parts(), expected_history);
+    assert!(app.session().can_undo());
+    assert!(app.session().is_dirty());
+    assert_eq!(
+        app.session()
+            .started_job_count_for_test(JobKind::PitchMarks),
+        2
+    );
+    // 自動保存は版 3 で書く
+    assert_eq!(
+        read_json(&app.rig.folder(), "project.json")["schema_version"],
+        json!(3)
+    );
 }
