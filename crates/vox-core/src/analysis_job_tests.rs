@@ -25,7 +25,7 @@ use crate::{
 };
 
 /// 1 秒・48000 Hz の歌声の合成信号 (2 つの音符)。
-fn voice_samples() -> Vec<f32> {
+pub(crate) fn voice_samples() -> Vec<f32> {
     note_sequence(
         48000,
         1.0,
@@ -58,16 +58,16 @@ impl AnalysisProgress for NoProgress {
 /// `vocal.wav` (歌ってみたボーカル) を読み込んだセッションと、解析を止める推定器。
 ///
 /// フィールドは、セッション (メモリマップを持つ) が一時フォルダより先に捨てられる順に並べる。
-struct Fixture {
-    session: Session,
-    gate: Arc<GatedEstimator>,
+pub(crate) struct Fixture {
+    pub(crate) session: Session,
+    pub(crate) gate: Arc<GatedEstimator>,
     fake: FakeOutput,
     tmp: TempDir,
-    track: TrackId,
+    pub(crate) track: TrackId,
 }
 
 impl Fixture {
-    fn new() -> Fixture {
+    pub(crate) fn new() -> Fixture {
         let tmp = TempDir::new("analysis-job");
         let gate = GatedEstimator::new(Pyin::new());
         let fake = FakeOutput::new(vec![device(&[48000])]);
@@ -107,12 +107,12 @@ impl Fixture {
     }
 
     /// 止めた推定器を放し、ジョブが終わるまで待つ。 その間の出来事を返す。
-    fn release_and_wait(&mut self) -> Vec<SessionEvent> {
+    pub(crate) fn release_and_wait(&mut self) -> Vec<SessionEvent> {
         self.gate.release();
         wait_idle(&mut self.session)
     }
 
-    fn track_analysis_is_some(&self) -> bool {
+    pub(crate) fn track_analysis_is_some(&self) -> bool {
         self.session.committed_document().tracks()[0]
             .analysis
             .is_some()

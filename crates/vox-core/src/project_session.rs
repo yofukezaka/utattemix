@@ -5,19 +5,22 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use vox_io::project::{
     HistoryData, Migrations, OpenError, ProjectData, SaveError, read_project,
-    read_project_analysis, write_project_with_analysis,
+    read_project_analysis, read_project_pitch_marks, write_project_with_analysis,
 };
 use vox_io::{
     FileOps, Flow, LoadEnv, LoadError, LoadObserver, LoadOutcome, LoadRequest, Stage,
     load_source_expecting,
 };
-use vox_model::{AnalysisFrames, Document, Source, SourceHash, ViewSettings};
+use vox_model::{
+    AnalysisFrames, Document, PitchMarks, PitchMarksHash, Source, SourceHash, ViewSettings,
+};
 
 use crate::analysis_store::AnalysisStore;
 use crate::job::{
     JobContext, JobDefinition, JobId, JobKind, JobOutcome, StageProgress, file_name_of,
 };
 use crate::peaks::WaveformPeaks;
+use crate::pitch_mark_store::PitchMarkStore;
 use crate::registry::{MissingKind, SourceRegistry};
 use crate::session::{Session, SessionEvent};
 
@@ -43,6 +46,8 @@ pub(crate) struct OpenedBundle {
     pub(crate) registry: SourceRegistry,
     /// 読んだ解析のフレームの値 (差し替えた後のドキュメントと編集履歴が参照するもの)。
     pub(crate) analysis: AnalysisStore,
+    /// 読んだピッチマーク (使えたファイルだけ)。
+    pub(crate) pitch_marks: PitchMarkStore,
 }
 
 // ---- 同じフォルダの排他 ----
@@ -116,6 +121,9 @@ pub(crate) struct SaveJob {
     pub(crate) registry_sources: Vec<Source>,
     /// 編集履歴のどれかの版が参照する解析のフレームの値 (保持の場所から `Arc` を複製しただけ。 エンコードはワーカー)。
     pub(crate) analysis: Vec<Arc<AnalysisFrames>>,
+    /// 編集履歴のどれかの版が参照する組のピッチマーク (保持の場所から `Arc` を複製しただけ。 エンコードはワーカー。
+    /// `PitchMarksHash` の昇順)。
+    pub(crate) pitch_marks: Vec<(Arc<PitchMarks>, PitchMarksHash)>,
     pub(crate) view: ViewSettings,
     /// 相対パスを絶対パスにする基準のフォルダ (保存を始めた時点のカレントディレクトリ)。
     pub(crate) base_dir: PathBuf,
@@ -140,6 +148,7 @@ pub(crate) fn run_save(job: SaveJob) -> SaveOutcome {
         &job.versions,
         job.position,
         &job.registry_sources,
+        &job.pitch_marks,
         job.view,
         &job.base_dir,
     );
@@ -159,6 +168,7 @@ pub(crate) fn run_save(job: SaveJob) -> SaveOutcome {
         &data,
         &history,
         &job.analysis,
+        &job.pitch_marks,
         job.fs.as_ref(),
         job.schema_version,
     ) {
@@ -169,10 +179,12 @@ pub(crate) fn run_save(job: SaveJob) -> SaveOutcome {
 
 /// 保存・自動保存が書くドキュメントと編集履歴を、編集履歴の版 (古い順) と現在の版の位置から作る。
 /// 保存するソースは、編集履歴のどれかの版のトラックが参照するもの (`registry_sources` の写しから)。
+/// `project.json` の `pitch_marks` には、`pitch_marks` のファイルのハッシュを渡された順に並べる。
 pub(crate) fn build_project_data(
     versions: &[Arc<Document>],
     position: usize,
     registry_sources: &[Source],
+    pitch_marks: &[(Arc<PitchMarks>, PitchMarksHash)],
     view: ViewSettings,
     base_dir: &Path,
 ) -> (ProjectData, HistoryData) {
@@ -188,6 +200,7 @@ pub(crate) fn build_project_data(
         sources: referenced_sources(versions, registry_sources, base_dir),
         document,
         view,
+        pitch_marks: pitch_marks.iter().map(|(_, hash)| *hash).collect(),
     };
     // `write_project_with_analysis` の前提: `history.bin` の `versions[current]` と `project.json` の `document` は同じ内容
     debug_assert!(history.current < history.versions.len());
@@ -337,10 +350,13 @@ impl JobDefinition for OpenJob {
             let _guard = lock_folder(&self.dir);
             read_project(&self.dir, self.env.fs.as_ref(), &self.migrations).map(|mut opened| {
                 let load = read_project_analysis(&self.dir, &mut opened, self.env.fs.as_ref());
-                (opened, load)
+                // 解析結果のファイルの後に、ピッチマークのファイルを読む (捨てても `opened` は変えない)
+                let pitch_marks =
+                    read_project_pitch_marks(&self.dir, &opened, self.env.fs.as_ref());
+                (opened, load, pitch_marks)
             })
         };
-        let (opened, analysis_load) = match read {
+        let (opened, analysis_load, pitch_marks_load) = match read {
             Ok(read) => read,
             Err(OpenError::CannotOpen) => {
                 return OpenOutput::Failed(ProjectOpenFailure::CannotOpen);
@@ -413,6 +429,7 @@ impl JobDefinition for OpenJob {
             view: opened.project.view,
             registry,
             analysis: AnalysisStore::from_load(analysis_load),
+            pitch_marks: PitchMarkStore::from_load(pitch_marks_load),
         };
         ctx.finish();
         OpenOutput::Opened(Box::new(bundle))

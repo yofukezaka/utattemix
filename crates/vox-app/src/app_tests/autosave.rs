@@ -1865,7 +1865,7 @@ fn two_leftovers(
 fn a17_a_newer_version_is_reported_and_kept_and_the_next_is_proposed() {
     let (mut fixture, folders) = two_leftovers("a-a17", Opts::new(), |folder| {
         super::project::edit_project(folder, |text| {
-            super::project::set_value(text, "schema_version", "3")
+            super::project::set_value(text, "schema_version", "4")
         });
     });
     assert_eq!(
@@ -1894,7 +1894,7 @@ fn a17_a_newer_version_is_reported_and_kept_and_the_next_is_proposed() {
 fn a39_the_error_window_can_be_closed_while_the_proposal_is_shown() {
     let (mut fixture, _folders) = two_leftovers("a-a39", Opts::new(), |folder| {
         super::project::edit_project(folder, |text| {
-            super::project::set_value(text, "schema_version", "3")
+            super::project::set_value(text, "schema_version", "4")
         });
     });
     fixture.recover();

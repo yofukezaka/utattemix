@@ -84,6 +84,7 @@ fn project_with(document: Document) -> ProjectData {
         sources: vec![source_aa()],
         document,
         view: ViewSettings::default(),
+        pitch_marks: Vec::new(),
     }
 }
 
@@ -115,6 +116,16 @@ fn write_project_v2(
     write_project(dir, data, history, fs, 2)
 }
 
+/// 保存形式の版 3 で `write_project` を呼ぶ (f046 の保存の版)。
+fn write_project_v3(
+    dir: &Path,
+    data: &ProjectData,
+    history: &HistoryData,
+    fs: &dyn FileOps,
+) -> Result<(), SaveError> {
+    write_project(dir, data, history, fs, 3)
+}
+
 /// 音量が `volumes` の版を持ち、現在の版が `current` の履歴を保存する。
 fn save_volumes(dir: &Path, volumes: &[f64], current: usize) {
     let result = write_project_v1(
@@ -131,6 +142,20 @@ fn saved(label: &str, volumes: &[f64], current: usize) -> (TempDir, PathBuf) {
     let tmp = TempDir::new(label);
     let dir = tmp.path().join("song.voxproj");
     save_volumes(&dir, volumes, current);
+    (tmp, dir)
+}
+
+/// `saved` の版 3 版。 音量が `volumes` の履歴を、版 3 で保存済み。
+fn saved_v3(label: &str, volumes: &[f64], current: usize) -> (TempDir, PathBuf) {
+    let tmp = TempDir::new(label);
+    let dir = tmp.path().join("song.voxproj");
+    let result = write_project_v3(
+        &dir,
+        &project_with(doc(volumes[current])),
+        &history_of(volumes, current),
+        &RealFileOps,
+    );
+    assert_eq!(result, Ok(()), "保存できる");
     (tmp, dir)
 }
 
@@ -502,9 +527,9 @@ fn s1_save_makes_the_folder_with_exactly_the_two_files() {
 
 #[test]
 fn s1_project_json_has_exactly_the_documented_keys_and_values() {
-    let (_tmp, dir) = saved_v2("s1-json", &[0.0], 0);
+    let (_tmp, dir) = saved_v3("s1-json", &[0.0], 0);
     let expected = json!({
-        "schema_version": 2,
+        "schema_version": 3,
         "sources": [
             { "hash": HASH_AA, "path": "C:\\audio\\vocal.wav", "sample_rate": 48000, "channels": 1, "frames": 48000 }
         ],
@@ -515,7 +540,8 @@ fn s1_project_json_has_exactly_the_documented_keys_and_values() {
             "panels": { "toolbar": true, "track_list": true, "inspector": true, "transport": true, "status": true },
             "track_list_width": 200.0,
             "inspector_width": 280.0
-        }
+        },
+        "pitch_marks": []
     });
     assert_eq!(read_json(&dir, "project.json"), expected);
 }
@@ -560,13 +586,13 @@ fn s1_project_json_writes_every_role_name() {
 }
 
 #[test]
-fn s2_schema_version_is_2_and_the_history_header_is_12_literal_bytes() {
-    let (_tmp, dir) = saved_v2("s2", &[0.0], 0);
-    assert_eq!(read_json(&dir, "project.json")["schema_version"], json!(2));
+fn s2_schema_version_is_3_and_the_history_header_is_12_literal_bytes() {
+    let (_tmp, dir) = saved_v3("s2", &[0.0], 0);
+    assert_eq!(read_json(&dir, "project.json")["schema_version"], json!(3));
     assert_eq!(
         history_header(&dir),
         vec![
-            0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 0x02, 0x00, 0x00, 0x00
+            0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 0x03, 0x00, 0x00, 0x00
         ]
     );
 }
@@ -663,6 +689,7 @@ fn roundtrip_restores_the_document_every_version_the_current_position_and_the_vi
         sources: vec![source_aa(), source_bb()],
         document: version(1.5),
         view,
+        pitch_marks: Vec::new(),
     };
     assert_eq!(
         write_project_v1(&dir, &project, &history, &RealFileOps),
@@ -757,6 +784,7 @@ fn roundtrip_restores_every_64_bit_float_bit_for_bit() {
             sources: vec![source_aa()],
             document: document.clone(),
             view,
+            pitch_marks: Vec::new(),
         };
         let history = HistoryData {
             versions: vec![document.clone()],
@@ -1245,8 +1273,8 @@ fn s7_history_migration_uses_its_own_list_and_adds_no_schema_version() {
 }
 
 #[test]
-fn the_default_migrations_have_current_version_2() {
-    assert_eq!(Migrations::default().current_version(), 2);
+fn the_default_migrations_have_current_version_3() {
+    assert_eq!(Migrations::default().current_version(), 3);
 }
 
 #[test]
@@ -1258,7 +1286,7 @@ fn s8_schema_version_1_opens() {
 #[test]
 fn s8_a_newer_schema_version_is_not_opened() {
     let (_tmp, dir) = saved("s8-newer", &[0.0], 0);
-    edit_json(&dir, "project.json", |v| v["schema_version"] = json!(3));
+    edit_json(&dir, "project.json", |v| v["schema_version"] = json!(4));
     assert_eq!(open(&dir).err(), Some(OpenError::NewerVersion));
 }
 
@@ -1304,7 +1332,7 @@ fn s8_an_invalid_project_json_wins_over_a_newer_history_header() {
         v["document"]["tracks"][0]["name"] = json!("")
     });
     let mut bytes = read_bytes(&dir.join("history.bin"));
-    bytes[8..12].copy_from_slice(&3u32.to_le_bytes());
+    bytes[8..12].copy_from_slice(&4u32.to_le_bytes());
     write_bytes(&dir.join("history.bin"), &bytes);
     assert_eq!(open(&dir).err(), Some(OpenError::CannotOpen));
 }
@@ -1314,7 +1342,7 @@ fn s8_a_newer_project_json_wins_over_other_invalid_values() {
     // (2) は (3) より先
     let (_tmp, dir) = saved("s8-order-2", &[0.0], 0);
     edit_json(&dir, "project.json", |v| {
-        v["schema_version"] = json!(3);
+        v["schema_version"] = json!(4);
         v["document"]["tracks"][0]["name"] = json!("");
     });
     assert_eq!(open(&dir).err(), Some(OpenError::NewerVersion));
@@ -1329,7 +1357,7 @@ fn set_history_header_version(dir: &Path, version: u32) {
 #[test]
 fn s8b_a_newer_history_header_does_not_open_the_whole_project() {
     let (_tmp, dir) = saved("s8b-a", &[0.0], 0);
-    set_history_header_version(&dir, 3);
+    set_history_header_version(&dir, 4);
     assert_eq!(open(&dir).err(), Some(OpenError::NewerVersion));
 }
 
@@ -1951,7 +1979,7 @@ fn s28c_j_an_invalid_project_json_wins_over_a_newer_history_header() {
     edit_json(&dir, "project.json", |v| {
         v["document"]["tracks"][0]["name"] = json!("")
     });
-    set_history_header_version(&dir, 3);
+    set_history_header_version(&dir, 4);
     assert_eq!(open(&dir).err(), Some(OpenError::CannotOpen));
 }
 
@@ -1963,6 +1991,7 @@ fn saved_empty(label: &str) -> (TempDir, PathBuf) {
         sources: Vec::new(),
         document: Document::new(),
         view: ViewSettings::default(),
+        pitch_marks: Vec::new(),
     };
     let history = HistoryData {
         versions: vec![Document::new()],
@@ -2264,6 +2293,7 @@ fn the_source_values_of_project_json_are_returned_as_written() {
         sources: vec![source_bb(), source_aa()],
         document: doc(0.0),
         view: ViewSettings::default(),
+        pitch_marks: Vec::new(),
     };
     assert_eq!(
         write_project_v1(&dir, &project, &history_of(&[0.0], 0), &RealFileOps),
@@ -2289,6 +2319,7 @@ fn a_source_not_used_by_the_current_document_is_kept() {
         sources: vec![source_aa(), source_bb()],
         document: doc(0.0),
         view: ViewSettings::default(),
+        pitch_marks: Vec::new(),
     };
     assert_eq!(
         write_project_v1(&dir, &project, &history, &RealFileOps),
@@ -2390,13 +2421,13 @@ fn p2_write_project_writes_the_given_version_to_both_files() {
     );
 }
 
-// ---- P3: 保存形式 (版 2) のバイト列のゴールデン ----
+// ---- P3: 保存形式 (版 3) のバイト列のゴールデン ----
 // 期待値は、feature doc (f029) の表から手で書いた literal (トラックのハッシュは、literal のトラックの JSON の blake3)。
 // 型定義を変えても同じバイト列が出ることを確かめる。
 
-/// 版 2 の `history.bin` の先頭 12 バイト。
+/// 版 3 の `history.bin` の先頭 12 バイト。
 const GOLDEN_HISTORY_HEADER: [u8; 12] = [
-    0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 0x02, 0x00, 0x00, 0x00,
+    0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 0x03, 0x00, 0x00, 0x00,
 ];
 
 fn golden_project(sources: Vec<Source>, document: Document) -> (ProjectData, HistoryData) {
@@ -2409,6 +2440,7 @@ fn golden_project(sources: Vec<Source>, document: Document) -> (ProjectData, His
             sources,
             document,
             view: ViewSettings::default(),
+            pitch_marks: Vec::new(),
         },
         history,
     )
@@ -2438,6 +2470,7 @@ fn golden_versions_sharing_a_track() -> (ProjectData, HistoryData) {
         sources: vec![source_aa()],
         document: versions[1].clone(),
         view: ViewSettings::default(),
+        pitch_marks: Vec::new(),
     };
     (
         project,
@@ -2504,12 +2537,12 @@ fn assert_golden(
     expected_project: &str,
     expected_history_body: &str,
 ) {
-    let project_bytes = crate::project_format::encode_project(&project, 2).expect("直列化できる");
+    let project_bytes = crate::project_format::encode_project(&project, 3).expect("直列化できる");
     assert_eq!(
         String::from_utf8(project_bytes).expect("UTF-8"),
         expected_project
     );
-    let history_bytes = crate::project_format::encode_history(&history, 2).expect("直列化できる");
+    let history_bytes = crate::project_format::encode_history(&history, 3).expect("直列化できる");
     assert_eq!(history_bytes[..12], GOLDEN_HISTORY_HEADER);
     assert_eq!(
         String::from_utf8(history_bytes[12..].to_vec()).expect("UTF-8"),
@@ -2559,7 +2592,7 @@ fn p3_golden_bytes_of_extreme_floats() {
 }
 
 const GOLDEN_EMPTY_PROJECT: &str = r#"{
-  "schema_version": 2,
+  "schema_version": 3,
   "sources": [],
   "document": {
     "next_track_id": 1,
@@ -2577,14 +2610,15 @@ const GOLDEN_EMPTY_PROJECT: &str = r#"{
     },
     "track_list_width": 200.0,
     "inspector_width": 280.0
-  }
+  },
+  "pitch_marks": []
 }"#;
 
 const GOLDEN_EMPTY_HISTORY: &str =
     r#"{"phrases":{},"tracks":{},"versions":[{"next_track_id":1,"tracks":[]}],"current":0}"#;
 
 const GOLDEN_ONE_MONO_TRACK_PROJECT: &str = r#"{
-  "schema_version": 2,
+  "schema_version": 3,
   "sources": [
     {
       "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -2626,13 +2660,14 @@ const GOLDEN_ONE_MONO_TRACK_PROJECT: &str = r#"{
     },
     "track_list_width": 200.0,
     "inspector_width": 280.0
-  }
+  },
+  "pitch_marks": []
 }"#;
 
 const GOLDEN_ONE_MONO_TRACK_HISTORY: &str = r#"{"phrases":{},"tracks":{"8ebed6b78b435d01ff5111520b5c4dc1f890f980a0da88065e88a78869e4f7fc":{"id":1,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"vocal","volume_db":0.0,"pan":0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":0,"analysis":null}},"versions":[{"next_track_id":2,"tracks":["8ebed6b78b435d01ff5111520b5c4dc1f890f980a0da88065e88a78869e4f7fc"]}],"current":0}"#;
 
 const GOLDEN_VERSIONS_SHARING_A_TRACK_PROJECT: &str = r#"{
-  "schema_version": 2,
+  "schema_version": 3,
   "sources": [
     {
       "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -2689,13 +2724,14 @@ const GOLDEN_VERSIONS_SHARING_A_TRACK_PROJECT: &str = r#"{
     },
     "track_list_width": 200.0,
     "inspector_width": 280.0
-  }
+  },
+  "pitch_marks": []
 }"#;
 
 const GOLDEN_VERSIONS_SHARING_A_TRACK_HISTORY: &str = r#"{"phrases":{},"tracks":{"2dab8121fa33d2bd6862634cf4a5d4216b718f1af65d29cc089fbccb71156c4d":{"id":1,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"a","volume_db":1.5,"pan":0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":0,"analysis":null},"37bceed54f2855ef53ad0374d44da30de2039bee79221d35f410e77fba15ee54":{"id":2,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"b","volume_db":-3.0,"pan":0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":0,"analysis":null},"cdc22740a065cc5c65ec350a83bf036b1237fb6559b8f43b7b7874aa0228b18a":{"id":1,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"a","volume_db":0.0,"pan":0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":0,"analysis":null}},"versions":[{"next_track_id":2,"tracks":["cdc22740a065cc5c65ec350a83bf036b1237fb6559b8f43b7b7874aa0228b18a"]},{"next_track_id":3,"tracks":["cdc22740a065cc5c65ec350a83bf036b1237fb6559b8f43b7b7874aa0228b18a","37bceed54f2855ef53ad0374d44da30de2039bee79221d35f410e77fba15ee54"]},{"next_track_id":3,"tracks":["2dab8121fa33d2bd6862634cf4a5d4216b718f1af65d29cc089fbccb71156c4d","37bceed54f2855ef53ad0374d44da30de2039bee79221d35f410e77fba15ee54"]}],"current":1}"#;
 
 const GOLDEN_STEREO_NEGATIVE_OFFSET_PROJECT: &str = r#"{
-  "schema_version": 2,
+  "schema_version": 3,
   "sources": [
     {
       "hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
@@ -2737,13 +2773,14 @@ const GOLDEN_STEREO_NEGATIVE_OFFSET_PROJECT: &str = r#"{
     },
     "track_list_width": 200.0,
     "inspector_width": 280.0
-  }
+  },
+  "pitch_marks": []
 }"#;
 
 const GOLDEN_STEREO_NEGATIVE_OFFSET_HISTORY: &str = r#"{"phrases":{},"tracks":{"17b88761756f327702bcdb5561b287744c12b4e724c4564b8b6ce5aa51ca6df1":{"id":1,"role":"Karaoke","source":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","name":"karaoke","volume_db":-12.5,"pan":0.25,"fade_in":4410,"fade_out":8820,"mute":true,"solo":false,"visible":true,"offset":-48000,"analysis":null}},"versions":[{"next_track_id":2,"tracks":["17b88761756f327702bcdb5561b287744c12b4e724c4564b8b6ce5aa51ca6df1"]}],"current":0}"#;
 
 const GOLDEN_EXTREME_FLOATS_PROJECT: &str = r#"{
-  "schema_version": 2,
+  "schema_version": 3,
   "sources": [
     {
       "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -2830,7 +2867,8 @@ const GOLDEN_EXTREME_FLOATS_PROJECT: &str = r#"{
     },
     "track_list_width": 333.3333333333333,
     "inspector_width": 200.33333333333334
-  }
+  },
+  "pitch_marks": []
 }"#;
 
 const GOLDEN_EXTREME_FLOATS_HISTORY: &str = r#"{"phrases":{},"tracks":{"4954f341df7b4bc357cc1c869b7f98041f00d35f9704fc92bba06c557ed07988":{"id":3,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"t","volume_db":0.30000000000000004,"pan":-0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":false,"offset":0,"analysis":null},"bf1765e1b99fdbbedbf9b60024b4634914beac48c8061ac3869cc8747bac7c88":{"id":2,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"t","volume_db":6.0,"pan":1.0,"fade_in":0,"fade_out":0,"mute":false,"solo":true,"visible":true,"offset":0,"analysis":null},"ce7f3cd0c1d39018e4e393373ed051b3efce4b45e7d591520e824faf4ede39da":{"id":4,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"t","volume_db":-0.0,"pan":0.3333333333333333,"fade_in":0,"fade_out":0,"mute":false,"solo":true,"visible":true,"offset":0,"analysis":null},"e241a7500edb7c4e242b4514693ca0c61b3941e6015230f71e781d8f0d3d5878":{"id":1,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"t","volume_db":-60.0,"pan":-1.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":0,"analysis":null}},"versions":[{"next_track_id":5,"tracks":["e241a7500edb7c4e242b4514693ca0c61b3941e6015230f71e781d8f0d3d5878","bf1765e1b99fdbbedbf9b60024b4634914beac48c8061ac3869cc8747bac7c88","4954f341df7b4bc357cc1c869b7f98041f00d35f9704fc92bba06c557ed07988","ce7f3cd0c1d39018e4e393373ed051b3efce4b45e7d591520e824faf4ede39da"]}],"current":0}"#;
@@ -3167,7 +3205,7 @@ fn p3_golden_bytes_of_large_numbers() {
 }
 
 const GOLDEN_LARGE_NUMBERS_PROJECT: &str = r#"{
-  "schema_version": 2,
+  "schema_version": 3,
   "sources": [
     {
       "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -3224,7 +3262,8 @@ const GOLDEN_LARGE_NUMBERS_PROJECT: &str = r#"{
     },
     "track_list_width": 480.0,
     "inspector_width": 480.0
-  }
+  },
+  "pitch_marks": []
 }"#;
 
 const GOLDEN_LARGE_NUMBERS_HISTORY: &str = r#"{"phrases":{},"tracks":{"61a580c01b951606152b4c3b03d41ba37d9690c79e8d72cbecfb41740ef1e570":{"id":2,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"t","volume_db":0.0,"pan":0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":-9223372036854775808,"analysis":null},"d80805a41093cae9bbcfa8c43de55cc36e7f9718cdb2d6475a5d540e22bd39b2":{"id":1,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"t","volume_db":0.0,"pan":0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":9223372036854775807,"analysis":null}},"versions":[{"next_track_id":3,"tracks":["d80805a41093cae9bbcfa8c43de55cc36e7f9718cdb2d6475a5d540e22bd39b2","61a580c01b951606152b4c3b03d41ba37d9690c79e8d72cbecfb41740ef1e570"]}],"current":0}"#;
@@ -3551,14 +3590,17 @@ fn v2_project_json_has_the_documented_analysis_keys() {
         versions: vec![document.clone()],
         current: 0,
     };
-    let (_tmp, dir) = save_to_new_dir("v1-keys", &project_with(document), &history);
+    let tmp = TempDir::new("v1-keys");
+    let dir = tmp.path().join("song.voxproj");
+    let result = write_project_v3(&dir, &project_with(document), &history, &RealFileOps);
+    assert_eq!(result, Ok(()), "保存できる");
 
     let project = read_json(&dir, "project.json");
-    assert_eq!(project["schema_version"], json!(2));
+    assert_eq!(project["schema_version"], json!(3));
     assert_eq!(
         history_header(&dir),
         vec![
-            0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 0x02, 0x00, 0x00, 0x00
+            0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 0x03, 0x00, 0x00, 0x00
         ]
     );
     let base = |id: u64, role: &str, name: &str| {
@@ -3726,7 +3768,7 @@ fn phrase_and_track_hashes_are_the_blake3_of_their_compact_json() {
     assert_eq!(read_history_json(&dir), expected);
 }
 
-/// 解析結果を持つトラック 1 つ (2 音符・2 フレーズ) の版 2 の保存の golden。
+/// 解析結果を持つトラック 1 つ (2 音符・2 フレーズ) の版 3 の保存の golden。
 #[test]
 fn p3_golden_bytes_of_a_track_with_analysis() {
     let first_text = phrase_text(NOTE1_TEXT);
@@ -3757,7 +3799,7 @@ fn p3_golden_bytes_of_a_track_with_analysis() {
 }
 
 const GOLDEN_TRACK_WITH_ANALYSIS_PROJECT: &str = r#"{
-  "schema_version": 2,
+  "schema_version": 3,
   "sources": [
     {
       "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -3896,7 +3938,8 @@ const GOLDEN_TRACK_WITH_ANALYSIS_PROJECT: &str = r#"{
     },
     "track_list_width": 200.0,
     "inspector_width": 280.0
-  }
+  },
+  "pitch_marks": []
 }"#;
 
 // ---- V7: 読むときの検査 ----
@@ -4336,11 +4379,13 @@ fn every_required_analysis_key_is_required() {
 
 // ---- V8: 版 1 のファイルの移行 ----
 
-/// 版 2 で保存したファイルを版 1 の形にする (`analysis` のキーと `history.bin` の `phrases` を除き、
+/// 版 2 か版 3 で保存したファイルを版 1 の形にする (`analysis` と `pitch_marks` のキーと `history.bin` の `phrases` を除き、
 /// `schema_version` とヘッダーの版を 1 にする)。 解析結果を持たないドキュメントでだけ使う。
 fn downgrade_to_v1(dir: &Path) {
     edit_json(dir, "project.json", |project| {
         project["schema_version"] = json!(1);
+        // 版 3 で加わった `pitch_marks` も除く (版 1 にはない)
+        project.as_object_mut().unwrap().remove("pitch_marks");
         for track in project["document"]["tracks"]
             .as_array_mut()
             .expect("tracks は配列")
@@ -4363,11 +4408,11 @@ fn downgrade_to_v1(dir: &Path) {
 }
 
 #[test]
-fn a_v1_project_opens_without_analysis_and_saves_as_v2() {
+fn a_v1_project_opens_without_analysis_and_saves_as_v3() {
     let tmp = TempDir::new("v8");
     let dir = tmp.path().join("song.voxproj");
     let history = history_of(&[0.0, 1.0], 1);
-    let result = write_project_v2(&dir, &project_with(doc(1.0)), &history, &RealFileOps);
+    let result = write_project_v3(&dir, &project_with(doc(1.0)), &history, &RealFileOps);
     assert_eq!(result, Ok(()));
     downgrade_to_v1(&dir);
     // 前提: 版 1 の形になっている
@@ -4375,6 +4420,7 @@ fn a_v1_project_opens_without_analysis_and_saves_as_v2() {
     assert_eq!(project["schema_version"], json!(1));
     assert!(project["document"]["tracks"][0].get("analysis").is_none());
     assert_eq!(&history_header(&dir)[8..], &[1, 0, 0, 0]);
+    assert!(project.get("pitch_marks").is_none());
     assert!(read_history_json(&dir).get("phrases").is_none());
 
     let opened = open_ok(&dir);
@@ -4392,15 +4438,19 @@ fn a_v1_project_opens_without_analysis_and_saves_as_v2() {
     assert_eq!(read.current, 1);
     assert_eq!(read.versions[read.current - 1].tracks()[0].volume_db, 0.0);
 
-    // 保存すると版 2 で書かれる
+    // 保存すると版 3 で書かれる
     let resaved = tmp.path().join("resaved.voxproj");
-    let result = write_project_v2(&resaved, &opened.project, &read, &RealFileOps);
+    let result = write_project_v3(&resaved, &opened.project, &read, &RealFileOps);
     assert_eq!(result, Ok(()));
     assert_eq!(
         read_json(&resaved, "project.json")["schema_version"],
-        json!(2)
+        json!(3)
     );
-    assert_eq!(&history_header(&resaved)[8..], &[2, 0, 0, 0]);
+    assert_eq!(
+        read_json(&resaved, "project.json")["pitch_marks"],
+        json!([])
+    );
+    assert_eq!(&history_header(&resaved)[8..], &[3, 0, 0, 0]);
     assert!(read_json(&resaved, "project.json")["document"]["tracks"][0]["analysis"].is_null());
     assert!(read_history_json(&resaved)["phrases"].is_object());
     let reopened = open_ok(&resaved);
@@ -4561,7 +4611,15 @@ mod f030 {
     }
 
     pub(super) fn save(dir: &Path, built: &Built, fs: &dyn FileOps) -> Result<(), SaveError> {
-        write_project_with_analysis(dir, &built.data, &built.history, &built.analysis, fs, 2)
+        write_project_with_analysis(
+            dir,
+            &built.data,
+            &built.history,
+            &built.analysis,
+            &[],
+            fs,
+            2,
+        )
     }
 
     pub(super) fn analysis_dir(dir: &Path) -> PathBuf {
@@ -4649,7 +4707,15 @@ mod f030 {
             Ok(())
         );
         assert_eq!(
-            write_project_with_analysis(&second, &built.data, &built.history, &[], &RealFileOps, 2),
+            write_project_with_analysis(
+                &second,
+                &built.data,
+                &built.history,
+                &[],
+                &[],
+                &RealFileOps,
+                2
+            ),
             Ok(())
         );
         for name in ["project.json", "history.bin"] {
@@ -4874,6 +4940,7 @@ mod f030 {
                 sources: vec![source_aa()],
                 document: doc(0.0),
                 view: ViewSettings::default(),
+                pitch_marks: Vec::new(),
             };
             assert_eq!(
                 write_project(&dir, &plain, &history_of(&[0.0], 0), &RealFileOps, 2),
@@ -5030,9 +5097,18 @@ mod f030 {
             sources: vec![source_aa()],
             document: doc(0.0),
             view: ViewSettings::default(),
+            pitch_marks: Vec::new(),
         };
         assert_eq!(
-            write_project_with_analysis(&dir, &plain, &history_of(&[0.0], 0), &[], &RealFileOps, 2),
+            write_project_with_analysis(
+                &dir,
+                &plain,
+                &history_of(&[0.0], 0),
+                &[],
+                &[],
+                &RealFileOps,
+                2
+            ),
             Ok(())
         );
         assert_eq!(file_names(&dir), vec!["history.bin", "project.json"]);
@@ -5044,7 +5120,15 @@ mod f030 {
         let dir = tmp.path().join("song.voxproj");
         let built = build(&[F, G]);
         assert_eq!(
-            write_project_with_analysis(&dir, &built.data, &built.history, &[], &RealFileOps, 2),
+            write_project_with_analysis(
+                &dir,
+                &built.data,
+                &built.history,
+                &[],
+                &[],
+                &RealFileOps,
+                2
+            ),
             Ok(())
         );
         assert_eq!(file_names(&dir), vec!["history.bin", "project.json"]);
@@ -5213,13 +5297,22 @@ mod f030 {
             ],
             document: document.clone(),
             view: ViewSettings::default(),
+            pitch_marks: Vec::new(),
         };
         let history = HistoryData {
             versions: vec![document],
             current: 0,
         };
         assert_eq!(
-            write_project_with_analysis(&dir, &data, &history, &[frames_of(G)], &RealFileOps, 2),
+            write_project_with_analysis(
+                &dir,
+                &data,
+                &history,
+                &[frames_of(G)],
+                &[],
+                &RealFileOps,
+                2
+            ),
             Ok(())
         );
         open_with_analysis(&dir, &RealFileOps)
@@ -5588,5 +5681,913 @@ mod f033 {
         assert_eq!(read_bytes(&path_of(&dir, G)), bytes_of(G));
         assert!(!tmp_path.exists(), ".tmp は残らない");
         assert_eq!(analysis_names(&dir), sorted(vec![name_of(F), name_of(G)]));
+    }
+}
+
+// ---- f046: ピッチマークのファイルと保存形式の版 3 (P6・P7・P10・移行) ----
+// 期待値は feature doc (f046) の `### ファイルの形式`・`### 保存形式の版 3`・`### 保存・自動保存` から手で書いた literal。
+// ファイルの名前は、literal のバイト列の blake3 (blake3 クレート) で求める。
+
+mod f046 {
+    use super::f030::{
+        F, G, Spec, analysis_dir, analysis_names, build, bytes_of, hash_of, name_of, sorted,
+    };
+    use super::*;
+    use crate::project::{
+        Migrations, migrate_history_v2_to_v3, migrate_project_v2_to_v3, read_project_analysis,
+        read_project_pitch_marks, write_project_with_analysis,
+    };
+    use vox_model::{PitchMarks, PitchMarksHash};
+
+    /// 保存の版 (版 3)。
+    const V3: u32 = 3;
+
+    /// どの版も参照しない解析結果 H。
+    const H: Spec = (48000, 7100.0);
+
+    /// 解析 `spec` の組のピッチマーク (音源 `[0xaa; 32]`、48000 Hz、版 1) のファイルの全バイトを、feature doc の表の順に
+    /// literal の値から組み立てる。
+    fn pitch_bytes_of(spec: Spec, marks: &[u64]) -> Vec<u8> {
+        pitch_bytes_with(0xaa, spec, 48000, marks)
+    }
+
+    /// `pitch_bytes_of` の、音源 (`[source_byte; 32]`) とサンプルレートを選べる形。
+    fn pitch_bytes_with(source_byte: u8, spec: Spec, sample_rate: u32, marks: &[u64]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"VOXPMRK1");
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&sample_rate.to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&[source_byte; 32]);
+        bytes.extend_from_slice(&hash_of(spec).0);
+        bytes.extend_from_slice(&(marks.len() as u64).to_le_bytes());
+        for mark in marks {
+            bytes.extend_from_slice(&mark.to_le_bytes());
+        }
+        bytes
+    }
+
+    /// 解析 F の組のマーク。
+    const MARKS_F: [u64; 3] = [100, 209, 318];
+    /// 解析 G の組のマーク。
+    const MARKS_G: [u64; 2] = [7, 8];
+    /// 解析 H の組のマーク。
+    const MARKS_H: [u64; 1] = [5];
+
+    type Marks = (Arc<PitchMarks>, PitchMarksHash);
+
+    /// `pitch_bytes_of(spec, values)` と同じ値のピッチマークと、そのファイルのハッシュ。
+    fn marks_of(spec: Spec, values: &[u64]) -> Marks {
+        let marks = PitchMarks::new(
+            SourceHash([0xaa; 32]),
+            hash_of(spec),
+            48000,
+            1,
+            values.iter().map(|value| SourceFrame(*value)).collect(),
+        );
+        assert!(marks.is_some(), "狭義に増える列");
+        let hash = PitchMarksHash(*blake3::hash(&pitch_bytes_of(spec, values)).as_bytes());
+        (Arc::new(marks.unwrap()), hash)
+    }
+
+    fn marks_f() -> Marks {
+        marks_of(F, &MARKS_F)
+    }
+
+    fn marks_g() -> Marks {
+        marks_of(G, &MARKS_G)
+    }
+
+    fn marks_h() -> Marks {
+        marks_of(H, &MARKS_H)
+    }
+
+    /// ピッチマークのファイルの名前 (`<64 桁の小文字の 16 進>.bin`)。
+    fn pitch_name(marks: &Marks) -> String {
+        format!("{}.bin", blake3::Hash::from_bytes(marks.1.0).to_hex())
+    }
+
+    fn pitch_path(dir: &Path, marks: &Marks) -> PathBuf {
+        analysis_dir(dir).join(pitch_name(marks))
+    }
+
+    /// `<64 桁の 16 進>.bin.tmp` の形の名前か (`history.bin.tmp` は含めない)。
+    fn is_hashed_tmp(name: &str) -> bool {
+        name.len() == 64 + ".bin.tmp".len() && name.ends_with(".bin.tmp")
+    }
+
+    fn stamp(path: &Path) -> (std::time::SystemTime, Vec<u8>) {
+        (
+            std::fs::metadata(path).unwrap().modified().unwrap(),
+            read_bytes(path),
+        )
+    }
+
+    /// 保存する内容。 `project.json` の `pitch_marks` には、渡したピッチマークのハッシュを昇順に並べる。
+    struct Marked {
+        built: super::f030::Built,
+        marks: Vec<Marks>,
+    }
+
+    fn marked(specs: &[Spec], marks: Vec<Marks>) -> Marked {
+        let mut built = build(specs);
+        let mut hashes: Vec<PitchMarksHash> = marks.iter().map(|(_, hash)| *hash).collect();
+        hashes.sort();
+        built.data.pitch_marks = hashes;
+        Marked { built, marks }
+    }
+
+    fn save_marked(dir: &Path, marked: &Marked, fs: &dyn FileOps) -> Result<(), SaveError> {
+        write_project_with_analysis(
+            dir,
+            &marked.built.data,
+            &marked.built.history,
+            &marked.built.analysis,
+            &marked.marks,
+            fs,
+            V3,
+        )
+    }
+
+    /// F と G のピッチマーク付きで保存した一時フォルダ。
+    fn saved_with_marks(label: &str) -> (TempDir, PathBuf) {
+        let tmp = TempDir::new(label);
+        let dir = tmp.path().join("song.voxproj");
+        let content = marked(&[F, G], vec![marks_f(), marks_g()]);
+        assert_eq!(save_marked(&dir, &content, &RealFileOps), Ok(()));
+        (tmp, dir)
+    }
+
+    /// 解析結果 F・G のファイルと、ピッチマーク `marks` のファイルの名前 (並べ替え済み)。
+    fn expected_names(marks: &[&Marks]) -> Vec<String> {
+        let mut names = vec![name_of(F), name_of(G)];
+        names.extend(marks.iter().map(|marks| pitch_name(marks)));
+        sorted(names)
+    }
+
+    fn listed_hexes(dir: &Path) -> Vec<String> {
+        read_json(dir, "project.json")["pitch_marks"]
+            .as_array()
+            .expect("pitch_marks は配列")
+            .iter()
+            .map(|hash| hash.as_str().expect("文字列").to_string())
+            .collect()
+    }
+
+    // ---- P6: 保存が書くファイル ----
+
+    #[test]
+    fn p6_save_writes_one_file_per_pitch_marks_named_by_its_blake3_and_lists_them_ascending() {
+        let (_tmp, dir) = saved_with_marks("f046-p6");
+        let (f, g) = (marks_f(), marks_g());
+        assert_eq!(analysis_names(&dir), expected_names(&[&f, &g]));
+        assert_eq!(
+            read_bytes(&pitch_path(&dir, &f)),
+            pitch_bytes_of(F, &MARKS_F),
+            "ファイルの中身は表の順の literal のバイト列"
+        );
+        assert_eq!(
+            read_bytes(&pitch_path(&dir, &g)),
+            pitch_bytes_of(G, &MARKS_G)
+        );
+        // 名前は 64 桁の小文字の 16 進 + .bin
+        assert_eq!(pitch_name(&f).len(), 64 + ".bin".len());
+        // `project.json` の最上位に、ハッシュの 16 進が昇順で並ぶ
+        let mut expected = vec![
+            blake3::hash(&pitch_bytes_of(F, &MARKS_F))
+                .to_hex()
+                .to_string(),
+            blake3::hash(&pitch_bytes_of(G, &MARKS_G))
+                .to_hex()
+                .to_string(),
+        ];
+        expected.sort();
+        assert_eq!(listed_hexes(&dir), expected);
+        // 読み戻すと、`ProjectData` に同じ順でハッシュが入る
+        let opened = open_ok(&dir);
+        let mut hashes = vec![f.1, g.1];
+        hashes.sort();
+        assert_eq!(opened.project.pitch_marks, hashes);
+    }
+
+    #[test]
+    fn p6_a_second_save_does_not_rewrite_the_pitch_marks_files() {
+        let (_tmp, dir) = saved_with_marks("f046-p6-twice");
+        let (f, g) = (marks_f(), marks_g());
+        let before = [stamp(&pitch_path(&dir, &f)), stamp(&pitch_path(&dir, &g))];
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let fs = FaultyFs::default();
+
+        let again = marked(&[F, G], vec![marks_f(), marks_g()]);
+        assert_eq!(save_marked(&dir, &again, &fs), Ok(()));
+
+        let after = [stamp(&pitch_path(&dir, &f)), stamp(&pitch_path(&dir, &g))];
+        assert_eq!(after, before, "更新時刻もバイト列も同じ");
+        let renamed: Vec<String> = fs.log().into_iter().map(|(_, name)| name).collect();
+        assert!(
+            !renamed.iter().any(|name| is_hashed_tmp(name)),
+            "解析結果にもピッチマークにも .tmp を書いていない: {renamed:?}"
+        );
+        assert_eq!(analysis_names(&dir), expected_names(&[&f, &g]));
+    }
+
+    #[test]
+    fn p6_saving_to_another_folder_writes_the_pitch_marks_files_there() {
+        let (tmp, _dir) = saved_with_marks("f046-p6-other");
+        let other = tmp.path().join("copy.voxproj");
+        let again = marked(&[F, G], vec![marks_f(), marks_g()]);
+        assert_eq!(save_marked(&other, &again, &RealFileOps), Ok(()));
+        let (f, g) = (marks_f(), marks_g());
+        assert_eq!(analysis_names(&other), expected_names(&[&f, &g]));
+        assert_eq!(
+            read_bytes(&pitch_path(&other, &g)),
+            pitch_bytes_of(G, &MARKS_G)
+        );
+    }
+
+    #[test]
+    fn p6_the_cleanup_removes_unlisted_pitch_marks_files_and_keeps_listed_ones() {
+        let (_tmp, dir) = saved_with_marks("f046-p6-clean");
+        let (f, g, h) = (marks_f(), marks_g(), marks_h());
+        // どの版も参照しない組のピッチマークのファイル (前の保存の残り) を置く
+        write_bytes(&pitch_path(&dir, &h), &pitch_bytes_of(H, &MARKS_H));
+        assert!(pitch_path(&dir, &h).exists());
+
+        // F の組だけを並べて保存する。 G と H のピッチマークのファイルは並べないので消え、F のものは残る
+        let only_f = marked(&[F, G], vec![marks_f()]);
+        assert_eq!(save_marked(&dir, &only_f, &RealFileOps), Ok(()));
+
+        assert!(pitch_path(&dir, &f).exists(), "並べたものは消えない");
+        assert!(!pitch_path(&dir, &g).exists(), "並べないものは消える");
+        assert!(!pitch_path(&dir, &h).exists(), "並べないものは消える");
+        assert_eq!(analysis_names(&dir), expected_names(&[&f]));
+        assert_eq!(listed_hexes(&dir), vec![f.1.to_string()]);
+    }
+
+    #[test]
+    fn p6_the_cleanup_keeps_a_listed_file_that_no_analysis_hash_names_and_removes_a_stray_analysis_file()
+     {
+        // ピッチマークのファイルは解析結果のファイルと同じ名前の形。 解析結果の参照だけで掃除すると消えてしまう
+        let tmp = TempDir::new("f046-p6-clean-names");
+        let dir = tmp.path().join("song.voxproj");
+        let f = marks_f();
+        let only_f = marked(&[F], vec![marks_f()]);
+        assert_eq!(save_marked(&dir, &only_f, &RealFileOps), Ok(()));
+        assert_eq!(
+            analysis_names(&dir),
+            sorted(vec![name_of(F), pitch_name(&f)])
+        );
+
+        // どの版も参照しない解析結果のファイル (名前の形は同じ) は、従来どおり消える
+        let stray = analysis_dir(&dir).join(name_of(G));
+        write_bytes(&stray, &bytes_of(G));
+        assert_eq!(save_marked(&dir, &only_f, &RealFileOps), Ok(()));
+        assert!(!stray.exists());
+        assert!(pitch_path(&dir, &f).exists());
+    }
+
+    #[test]
+    fn p6_without_pitch_marks_no_pitch_marks_file_is_written_and_the_list_is_empty() {
+        let tmp = TempDir::new("f046-p6-none");
+        let dir = tmp.path().join("song.voxproj");
+        let none = marked(&[F, G], Vec::new());
+        assert_eq!(save_marked(&dir, &none, &RealFileOps), Ok(()));
+        assert_eq!(analysis_names(&dir), expected_names(&[]));
+        assert_eq!(read_json(&dir, "project.json")["pitch_marks"], json!([]));
+    }
+
+    #[test]
+    fn p6_a_failure_writing_a_pitch_marks_file_is_write_failed_and_changes_neither_project_json_nor_history_bin()
+     {
+        let tmp = TempDir::new("f046-p6-fail");
+        let dir = tmp.path().join("song.voxproj");
+        let (f, g) = (marks_f(), marks_g());
+        assert_eq!(
+            save_marked(&dir, &marked(&[F, G], vec![marks_f()]), &RealFileOps),
+            Ok(())
+        );
+        let project_before = read_bytes(&dir.join("project.json"));
+        let history_before = read_bytes(&dir.join("history.bin"));
+
+        // G のピッチマークのファイルの `.tmp` を作れない
+        let failing_name = format!("{}.tmp", pitch_name(&g));
+        let fs = FaultyFs::create_new_if(move |path| is_named(path, &failing_name));
+        assert_eq!(
+            save_marked(&dir, &marked(&[F, G], vec![marks_f(), marks_g()]), &fs),
+            Err(SaveError::WriteFailed)
+        );
+
+        assert_eq!(read_bytes(&dir.join("project.json")), project_before);
+        assert_eq!(read_bytes(&dir.join("history.bin")), history_before);
+        assert_eq!(
+            analysis_names(&dir),
+            expected_names(&[&f]),
+            "G のファイルも .tmp も残らない"
+        );
+    }
+
+    #[test]
+    fn p6_a_failure_after_the_pitch_marks_files_removes_the_ones_this_save_wrote() {
+        let tmp = TempDir::new("f046-p6-fail-later");
+        let dir = tmp.path().join("song.voxproj");
+        let (f, g) = (marks_f(), marks_g());
+        assert_eq!(
+            save_marked(&dir, &marked(&[F, G], vec![marks_f()]), &RealFileOps),
+            Ok(())
+        );
+        let project_before = read_bytes(&dir.join("project.json"));
+        let history_before = read_bytes(&dir.join("history.bin"));
+
+        let fs = FaultyFs::rename_from("project.json.tmp");
+        assert_eq!(
+            save_marked(&dir, &marked(&[F, G], vec![marks_f(), marks_g()]), &fs),
+            Err(SaveError::WriteFailed)
+        );
+
+        assert_eq!(read_bytes(&dir.join("project.json")), project_before);
+        assert_eq!(read_bytes(&dir.join("history.bin")), history_before);
+        assert_eq!(
+            analysis_names(&dir),
+            expected_names(&[&f]),
+            "この保存で新しく書いた G のピッチマークのファイルは消える"
+        );
+        assert!(!pitch_path(&dir, &g).exists());
+    }
+
+    #[test]
+    fn p6_a_failed_first_save_leaves_no_analysis_folder() {
+        let tmp = TempDir::new("f046-p6-fail-first");
+        let dir = tmp.path().join("song.voxproj");
+        let g = marks_g();
+        let failing_name = format!("{}.tmp", pitch_name(&g));
+        let fs = FaultyFs::create_new_if(move |path| is_named(path, &failing_name));
+
+        assert_eq!(
+            save_marked(&dir, &marked(&[F, G], vec![marks_f(), marks_g()]), &fs),
+            Err(SaveError::WriteFailed)
+        );
+
+        assert!(
+            !analysis_dir(&dir).exists(),
+            "この保存で作った analysis\\ は消える"
+        );
+        assert!(!dir.join("project.json").exists());
+    }
+
+    // ---- P7: 同じ名前のファイルの確かめと置き換え ----
+
+    #[test]
+    fn p7_a_pitch_marks_file_whose_content_does_not_match_its_name_is_replaced() {
+        let (_tmp, dir) = saved_with_marks("f046-p7");
+        let (f, g) = (marks_f(), marks_g());
+        write_bytes(&pitch_path(&dir, &g), b"existing");
+        let f_stamp = stamp(&pitch_path(&dir, &f));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let fs = FaultyFs::default();
+
+        let again = marked(&[F, G], vec![marks_f(), marks_g()]);
+        assert_eq!(save_marked(&dir, &again, &fs), Ok(()));
+
+        assert_eq!(
+            read_bytes(&pitch_path(&dir, &g)),
+            pitch_bytes_of(G, &MARKS_G),
+            "名前と合わないファイルは置き換わる"
+        );
+        assert_eq!(
+            stamp(&pitch_path(&dir, &f)),
+            f_stamp,
+            "名前と中身が合うファイルは書き直さない"
+        );
+        let renamed: Vec<String> = fs
+            .log()
+            .into_iter()
+            .filter(|(op, name)| *op == "rename" && is_hashed_tmp(name))
+            .map(|(_, name)| name)
+            .collect();
+        assert_eq!(renamed, vec![format!("{}.tmp", pitch_name(&g))]);
+    }
+
+    #[test]
+    fn p7_an_unreadable_pitch_marks_file_of_the_same_name_is_left_alone() {
+        let (_tmp, dir) = saved_with_marks("f046-p7-unreadable");
+        let g = marks_g();
+        let name: &'static str = Box::leak(pitch_name(&g).into_boxed_str());
+        let fs = FaultyFs::read_all_denied(name);
+
+        let again = marked(&[F, G], vec![marks_f(), marks_g()]);
+        assert_eq!(save_marked(&dir, &again, &fs), Ok(()));
+
+        assert_eq!(
+            read_bytes(&pitch_path(&dir, &g)),
+            pitch_bytes_of(G, &MARKS_G)
+        );
+        assert!(
+            !fs.log().iter().any(|(_, name)| is_hashed_tmp(name)),
+            "読めないものは書かない"
+        );
+    }
+
+    // ---- P10: 版 3 の `pitch_marks` の検査 ----
+
+    /// F と G を保存した版 3 のフォルダで、`project.json` の `pitch_marks` を `edit` で書き換えて開く。
+    fn open_with_pitch_marks(label: &str, edit: impl FnOnce(&mut Value)) -> Result<(), OpenError> {
+        let (_tmp, dir) = saved_with_marks(label);
+        edit_json(&dir, "project.json", edit);
+        open(&dir).map(|_| ())
+    }
+
+    fn set_pitch_marks(value: Value) -> impl FnOnce(&mut Value) {
+        move |project| project["pitch_marks"] = value
+    }
+
+    fn lowercase(len: usize) -> String {
+        "a".repeat(len)
+    }
+
+    #[test]
+    fn p10_a_missing_pitch_marks_key_cannot_be_opened() {
+        let result = open_with_pitch_marks("f046-p10-missing", |project| {
+            assert!(
+                project
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("pitch_marks")
+                    .is_some()
+            );
+        });
+        assert_eq!(result, Err(OpenError::CannotOpen));
+    }
+
+    #[test]
+    fn p10_a_pitch_marks_value_that_is_not_an_array_cannot_be_opened() {
+        for (label, value) in [
+            ("object", json!({})),
+            ("string", json!("a")),
+            ("null", Value::Null),
+            ("number", json!(1)),
+        ] {
+            let result = open_with_pitch_marks("f046-p10-not-array", set_pitch_marks(value));
+            assert_eq!(result, Err(OpenError::CannotOpen), "{label}");
+        }
+    }
+
+    #[test]
+    fn p10_an_element_that_is_not_a_string_cannot_be_opened() {
+        for (label, value) in [
+            ("number", json!([1])),
+            ("null", json!([null])),
+            ("object", json!([{}])),
+        ] {
+            let result = open_with_pitch_marks("f046-p10-element", set_pitch_marks(value));
+            assert_eq!(result, Err(OpenError::CannotOpen), "{label}");
+        }
+    }
+
+    #[test]
+    fn p10_the_hash_length_boundary_is_64_digits() {
+        // 63 桁と 65 桁は開けず、64 桁の小文字は開ける
+        for len in [63usize, 65] {
+            let result =
+                open_with_pitch_marks("f046-p10-length", set_pitch_marks(json!([lowercase(len)])));
+            assert_eq!(result, Err(OpenError::CannotOpen), "{len} 桁");
+        }
+        let result = open_with_pitch_marks(
+            "f046-p10-length-ok",
+            set_pitch_marks(json!([lowercase(64)])),
+        );
+        assert_eq!(result, Ok(()), "64 桁の小文字");
+    }
+
+    #[test]
+    fn p10_an_uppercase_hash_cannot_be_opened_and_a_lowercase_one_can() {
+        let upper = "A".repeat(64);
+        let mixed = format!("{}A", lowercase(63));
+        for (label, text) in [("すべて大文字", upper), ("1 桁だけ大文字", mixed)] {
+            let result = open_with_pitch_marks("f046-p10-upper", set_pitch_marks(json!([text])));
+            assert_eq!(result, Err(OpenError::CannotOpen), "{label}");
+        }
+        let non_hex = format!("{}g", lowercase(63));
+        let result = open_with_pitch_marks("f046-p10-non-hex", set_pitch_marks(json!([non_hex])));
+        assert_eq!(result, Err(OpenError::CannotOpen), "16 進でない文字");
+        let lower = format!("{}f", "0".repeat(63));
+        let result = open_with_pitch_marks("f046-p10-lower", set_pitch_marks(json!([lower])));
+        assert_eq!(result, Ok(()), "小文字の 16 進");
+    }
+
+    #[test]
+    fn p10_the_same_hash_twice_cannot_be_opened_and_two_different_ones_can() {
+        let (a, b) = (lowercase(64), "b".repeat(64));
+        let result = open_with_pitch_marks(
+            "f046-p10-duplicate",
+            set_pitch_marks(json!([a.clone(), a.clone()])),
+        );
+        assert_eq!(result, Err(OpenError::CannotOpen));
+        let result = open_with_pitch_marks("f046-p10-distinct", set_pitch_marks(json!([a, b])));
+        assert_eq!(result, Ok(()));
+    }
+
+    #[test]
+    fn p10_an_empty_array_can_be_opened_and_reads_back_empty() {
+        let (_tmp, dir) = saved_with_marks("f046-p10-empty");
+        edit_json(&dir, "project.json", |project| {
+            project["pitch_marks"] = json!([]);
+        });
+        let opened = open_ok(&dir);
+        assert_eq!(opened.project.pitch_marks, Vec::<PitchMarksHash>::new());
+        assert!(opened.history.is_some(), "編集履歴は読める");
+    }
+
+    #[test]
+    fn p10_one_lowercase_hash_reads_back_as_that_hash() {
+        let (_tmp, dir) = saved_with_marks("f046-p10-one");
+        edit_json(&dir, "project.json", |project| {
+            project["pitch_marks"] = json!([lowercase(64)]);
+        });
+        let opened = open_ok(&dir);
+        assert_eq!(opened.project.pitch_marks, vec![PitchMarksHash([0xaa; 32])]);
+    }
+
+    #[test]
+    fn p10_an_unknown_top_level_key_is_still_ignored() {
+        let (_tmp, dir) = saved_with_marks("f046-p10-unknown");
+        edit_json(&dir, "project.json", |project| {
+            project["future_key"] = json!(1);
+        });
+        assert!(open(&dir).is_ok());
+    }
+
+    // ---- 版 2 → 版 3 の移行 ----
+
+    #[test]
+    fn the_v2_to_v3_project_migration_adds_an_empty_pitch_marks_array_and_keeps_the_rest() {
+        let input = json!({ "schema_version": 2, "sources": [], "view": {} });
+        assert_eq!(
+            migrate_project_v2_to_v3(input),
+            json!({ "schema_version": 2, "sources": [], "view": {}, "pitch_marks": [] })
+        );
+        // 形が違うものはそのまま通す
+        assert_eq!(migrate_project_v2_to_v3(json!(7)), json!(7));
+    }
+
+    #[test]
+    fn the_v2_to_v3_history_migration_is_the_identity() {
+        let input = json!({ "phrases": {}, "tracks": {}, "versions": [], "current": 0 });
+        assert_eq!(migrate_history_v2_to_v3(input.clone()), input);
+        assert_eq!(migrate_history_v2_to_v3(json!([1])), json!([1]));
+    }
+
+    /// 版 3 で保存したフォルダを版 2 の形にする (`project.json` の `pitch_marks` を除き、`schema_version` とヘッダーの版を
+    /// 2 にする)。 `history.bin` の JSON は変えない。
+    fn downgrade_to_v2(dir: &Path) {
+        edit_json(dir, "project.json", |project| {
+            project["schema_version"] = json!(2);
+            assert!(
+                project
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("pitch_marks")
+                    .is_some()
+            );
+        });
+        super::set_history_header_version(dir, 2);
+    }
+
+    #[test]
+    fn a_v2_project_opens_as_v3_with_no_pitch_marks_and_an_unchanged_history_json() {
+        let (_tmp, dir) = saved_with_marks("f046-v2");
+        downgrade_to_v2(&dir);
+        // 前提: 版 2 の形になっている
+        let project = read_json(&dir, "project.json");
+        assert_eq!(project["schema_version"], json!(2));
+        assert!(project.get("pitch_marks").is_none());
+        assert_eq!(&history_header(&dir)[8..], &[2, 0, 0, 0]);
+        let history_before = read_history_json(&dir);
+
+        let opened = open_ok(&dir);
+
+        assert_eq!(opened.project.pitch_marks, Vec::<PitchMarksHash>::new());
+        assert!(opened.history.is_some(), "編集履歴を読める");
+        let migrations = Migrations::default();
+        assert_eq!(migrations.current_version(), 3);
+        assert_eq!(
+            migrations.migrate_history(history_before.clone(), 2),
+            history_before,
+            "history.bin の JSON は移行で変わらない"
+        );
+        // 版 2 の project.json を移行すると `pitch_marks` が `[]`、版が 3
+        let migrated = migrations.migrate_project(project, 2);
+        assert_eq!(migrated["pitch_marks"], json!([]));
+        assert_eq!(migrated["schema_version"], json!(3));
+    }
+
+    #[test]
+    fn saving_an_opened_v2_project_writes_version_3_with_an_empty_pitch_marks_array() {
+        let (tmp, dir) = saved_with_marks("f046-v2-resave");
+        downgrade_to_v2(&dir);
+        let opened = open_ok(&dir);
+        let history = opened.history.clone().expect("編集履歴を読める");
+
+        let resaved = tmp.path().join("resaved.voxproj");
+        assert_eq!(
+            write_project(&resaved, &opened.project, &history, &RealFileOps, 3),
+            Ok(())
+        );
+
+        let project = read_json(&resaved, "project.json");
+        assert_eq!(project["schema_version"], json!(3));
+        assert_eq!(project["pitch_marks"], json!([]));
+        assert_eq!(&history_header(&resaved)[8..], &[3, 0, 0, 0]);
+    }
+
+    // ---- P8: 開くときに読む (`read_project_pitch_marks`) ----
+
+    type Loaded = Vec<(PitchMarks, PitchMarksHash)>;
+
+    /// `dir` を開き、解析結果のファイルを読んだ後に、ピッチマークのファイルを読む。
+    fn read_pitch(dir: &Path, fs: &dyn FileOps) -> (OpenedProject, Loaded) {
+        let mut opened = open_ok(dir);
+        read_project_analysis(dir, &mut opened, fs);
+        let loaded = read_project_pitch_marks(dir, &opened, fs);
+        (opened, loaded)
+    }
+
+    /// 読んだ結果のハッシュ (16 進) を、読んだ順に並べたもの。
+    fn loaded_hexes(loaded: &Loaded) -> Vec<String> {
+        loaded.iter().map(|(_, hash)| hash.to_string()).collect()
+    }
+
+    fn hex_of_marks(marks: &Marks) -> String {
+        marks.1.to_string()
+    }
+
+    /// 読んだ結果が、`expected` の値とハッシュの組だけであること (順は `pitch_marks` の並びのとおりで、別に確かめる)。
+    fn assert_loaded_set(loaded: &Loaded, expected: &[&Marks]) {
+        let mut actual: Loaded = loaded.clone();
+        actual.sort_by_key(|(_, hash)| *hash);
+        let mut wanted: Loaded = expected
+            .iter()
+            .map(|marks| ((*marks.0).clone(), marks.1))
+            .collect();
+        wanted.sort_by_key(|(_, hash)| *hash);
+        assert_eq!(actual, wanted);
+    }
+
+    /// `bytes` を、内容の blake3 の名前で `analysis\` に書き、その名前の 16 進を返す。
+    fn put_pitch_file(dir: &Path, bytes: &[u8]) -> String {
+        let hex = blake3::hash(bytes).to_hex().to_string();
+        write_bytes(&analysis_dir(dir).join(format!("{hex}.bin")), bytes);
+        hex
+    }
+
+    /// `project.json` の `pitch_marks` を `hexes` (この順) にする。
+    fn set_listed(dir: &Path, hexes: &[String]) {
+        edit_json(dir, "project.json", |project| {
+            project["pitch_marks"] = json!(hexes);
+        });
+    }
+
+    /// `old` のファイルを消し、`new_bytes` を内容の blake3 の名前で書いて、`pitch_marks` の同じ位置に並べ替える。
+    fn swap_listed(dir: &Path, old: &Marks, new_bytes: &[u8]) -> String {
+        std::fs::remove_file(pitch_path(dir, old)).unwrap();
+        let hex = put_pitch_file(dir, new_bytes);
+        let old_hex = hex_of_marks(old);
+        let mut listed = listed_hexes(dir);
+        let position = listed.iter().position(|item| *item == old_hex);
+        assert!(position.is_some(), "並んでいる");
+        listed[position.unwrap()] = hex.clone();
+        set_listed(dir, &listed);
+        hex
+    }
+
+    #[test]
+    fn p8_both_pairs_are_read_in_the_listed_order_with_their_values_and_hashes() {
+        let (_tmp, dir) = saved_with_marks("f046-p8");
+        let (f, g) = (marks_f(), marks_g());
+
+        let (_, loaded) = read_pitch(&dir, &RealFileOps);
+
+        assert_loaded_set(&loaded, &[&f, &g]);
+        assert_eq!(loaded_hexes(&loaded), listed_hexes(&dir), "並びの順");
+        assert_eq!(loaded.len(), 2);
+    }
+
+    #[test]
+    fn p8_a_project_without_pitch_marks_returns_nothing() {
+        let tmp = TempDir::new("f046-p8-none");
+        let dir = tmp.path().join("song.voxproj");
+        let content = marked(&[F, G], Vec::new());
+        assert_eq!(save_marked(&dir, &content, &RealFileOps), Ok(()));
+
+        let (_, loaded) = read_pitch(&dir, &RealFileOps);
+
+        assert_eq!(loaded, Vec::new());
+    }
+
+    #[test]
+    fn p8_a_missing_file_is_dropped_and_the_other_pair_is_kept() {
+        let (_tmp, dir) = saved_with_marks("f046-p8-a");
+        let (f, g) = (marks_f(), marks_g());
+        std::fs::remove_file(pitch_path(&dir, &f)).unwrap();
+
+        let (opened, loaded) = read_pitch(&dir, &RealFileOps);
+
+        assert_loaded_set(&loaded, &[&g]);
+        assert!(opened.history.is_some(), "編集履歴を失わない");
+    }
+
+    #[test]
+    fn p8_a_file_with_one_byte_changed_is_dropped() {
+        let (_tmp, dir) = saved_with_marks("f046-p8-b");
+        let (f, g) = (marks_f(), marks_g());
+        let path = pitch_path(&dir, &f);
+        let mut bytes = read_bytes(&path);
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0x01;
+        write_bytes(&path, &bytes);
+
+        let (opened, loaded) = read_pitch(&dir, &RealFileOps);
+
+        assert_loaded_set(&loaded, &[&g]);
+        assert!(opened.history.is_some(), "編集履歴を失わない");
+    }
+
+    #[test]
+    fn p8_a_file_that_cannot_be_read_is_dropped() {
+        let (_tmp, dir) = saved_with_marks("f046-p8-unreadable");
+        let (f, g) = (marks_f(), marks_g());
+        let name: &'static str = Box::leak(pitch_name(&f).into_boxed_str());
+        let fs = FaultyFs::open_read_denied(name);
+
+        let (opened, loaded) = read_pitch(&dir, &fs);
+
+        assert_loaded_set(&loaded, &[&g]);
+        assert!(opened.history.is_some(), "編集履歴を失わない");
+    }
+
+    #[test]
+    fn p8_a_file_that_is_not_in_the_format_is_dropped_even_if_its_name_matches() {
+        let (_tmp, dir) = saved_with_marks("f046-p8-format");
+        let (f, g) = (marks_f(), marks_g());
+        let garbage = b"not a pitch marks file".to_vec();
+        swap_listed(&dir, &f, &garbage);
+
+        let (_, loaded) = read_pitch(&dir, &RealFileOps);
+
+        assert_loaded_set(&loaded, &[&g]);
+    }
+
+    #[test]
+    fn p8_a_valid_file_under_a_name_that_is_not_its_blake3_is_dropped() {
+        let (_tmp, dir) = saved_with_marks("f046-p8-name");
+        let (f, g) = (marks_f(), marks_g());
+        // 中身は正しい (デコードできる) F の組のファイルを、blake3 と違う 64 桁の名前に置き換える
+        std::fs::remove_file(pitch_path(&dir, &f)).unwrap();
+        let wrong = "c".repeat(64);
+        assert_ne!(wrong, hex_of_marks(&f));
+        write_bytes(
+            &analysis_dir(&dir).join(format!("{wrong}.bin")),
+            &pitch_bytes_of(F, &MARKS_F),
+        );
+        let old_hex = hex_of_marks(&f);
+        let listed: Vec<String> = listed_hexes(&dir)
+            .into_iter()
+            .map(|hex| if hex == old_hex { wrong.clone() } else { hex })
+            .collect();
+        set_listed(&dir, &listed);
+
+        let (_, loaded) = read_pitch(&dir, &RealFileOps);
+
+        assert_loaded_set(&loaded, &[&g]);
+    }
+
+    #[test]
+    fn p8_a_pair_that_no_version_references_is_dropped() {
+        let (_tmp, dir) = saved_with_marks("f046-p8-c");
+        let (f, g, h) = (marks_f(), marks_g(), marks_h());
+        // 正しい形の H の組のファイルを、名前を blake3 に合わせて `pitch_marks` に並べる。 H はどの版も参照しない
+        let hex = put_pitch_file(&dir, &pitch_bytes_of(H, &MARKS_H));
+        assert_eq!(hex, hex_of_marks(&h), "前提: 名前は blake3");
+        let mut listed = listed_hexes(&dir);
+        listed.push(hex);
+        set_listed(&dir, &listed);
+
+        let (_, loaded) = read_pitch(&dir, &RealFileOps);
+
+        assert_loaded_set(&loaded, &[&f, &g]);
+    }
+
+    #[test]
+    fn p8_a_pair_of_a_source_that_the_tracks_do_not_use_is_dropped() {
+        let (_tmp, dir) = saved_with_marks("f046-p8-source");
+        let (f, g) = (marks_f(), marks_g());
+        // 解析 F は同じでも、音源 (0xbb) が違う組 (トラックの音源は 0xaa) はどのトラックも参照しない
+        swap_listed(&dir, &f, &pitch_bytes_with(0xbb, F, 48000, &MARKS_F));
+
+        let (_, loaded) = read_pitch(&dir, &RealFileOps);
+
+        assert_loaded_set(&loaded, &[&g]);
+    }
+
+    #[test]
+    fn p8_a_file_whose_sample_rate_differs_from_the_source_is_dropped() {
+        let (_tmp, dir) = saved_with_marks("f046-p8-d");
+        let (f, g) = (marks_f(), marks_g());
+        // 音源は 48000 Hz。 F の組を 44100 Hz のファイルにする
+        swap_listed(&dir, &f, &pitch_bytes_with(0xaa, F, 44100, &MARKS_F));
+
+        let (opened, loaded) = read_pitch(&dir, &RealFileOps);
+
+        assert_loaded_set(&loaded, &[&g]);
+        assert!(opened.history.is_some(), "編集履歴を失わない");
+    }
+
+    #[test]
+    fn p8_the_last_mark_must_be_below_the_source_frame_count() {
+        let (_tmp, dir) = saved_with_marks("f046-p8-e");
+        let (f, g) = (marks_f(), marks_g());
+        // 音源は 48000 フレーム。 F の組は最後のマークが 47999 (使う)、G の組は 48000 (捨てる)
+        let hex_f = swap_listed(&dir, &f, &pitch_bytes_of(F, &[100, 47999]));
+        swap_listed(&dir, &g, &pitch_bytes_of(G, &[7, 48000]));
+
+        let (opened, loaded) = read_pitch(&dir, &RealFileOps);
+
+        assert_eq!(loaded_hexes(&loaded), vec![hex_f]);
+        assert_eq!(loaded[0].0.marks(), &[SourceFrame(100), SourceFrame(47999)]);
+        assert!(opened.history.is_some(), "編集履歴を失わない");
+    }
+
+    #[test]
+    fn p8_a_last_mark_far_above_the_frame_count_is_dropped() {
+        let (_tmp, dir) = saved_with_marks("f046-p8-e-large");
+        let (f, g) = (marks_f(), marks_g());
+        swap_listed(&dir, &f, &pitch_bytes_of(F, &[100, 48001]));
+
+        let (_, loaded) = read_pitch(&dir, &RealFileOps);
+
+        assert_loaded_set(&loaded, &[&g]);
+    }
+
+    #[test]
+    fn p8_a_pair_listed_twice_uses_the_first_file_in_either_order() {
+        let (_tmp, dir) = saved_with_marks("f046-p8-dup");
+        let first_bytes = pitch_bytes_of(F, &[100, 209, 318]);
+        let second_bytes = pitch_bytes_of(F, &[100, 209]);
+        let first_hex = put_pitch_file(&dir, &first_bytes);
+        let second_hex = put_pitch_file(&dir, &second_bytes);
+        assert_ne!(first_hex, second_hex);
+
+        set_listed(&dir, &[first_hex.clone(), second_hex.clone()]);
+        let (_, loaded) = read_pitch(&dir, &RealFileOps);
+        assert_eq!(loaded_hexes(&loaded), vec![first_hex.clone()]);
+        assert_eq!(loaded[0].0.marks().len(), 3);
+
+        set_listed(&dir, &[second_hex.clone(), first_hex]);
+        let (_, loaded) = read_pitch(&dir, &RealFileOps);
+        assert_eq!(loaded_hexes(&loaded), vec![second_hex]);
+        assert_eq!(loaded[0].0.marks().len(), 2);
+    }
+
+    #[test]
+    fn p8_an_unusable_first_file_of_a_pair_does_not_hide_a_usable_second_one() {
+        let (_tmp, dir) = saved_with_marks("f046-p8-dup-unusable");
+        let (f, g) = (marks_f(), marks_g());
+        // 1 つ目は最後のマークが音源のフレーム数と等しく、捨てる。 2 つ目は使える
+        let bad_hex = put_pitch_file(&dir, &pitch_bytes_of(F, &[100, 48000]));
+        set_listed(&dir, &[bad_hex, hex_of_marks(&f), hex_of_marks(&g)]);
+
+        let (_, loaded) = read_pitch(&dir, &RealFileOps);
+
+        assert_loaded_set(&loaded, &[&f, &g]);
+    }
+
+    #[test]
+    fn p8_without_a_history_only_the_current_document_decides_the_references() {
+        let (_tmp, dir) = saved_with_marks("f046-p8-nohistory");
+        let (f, g) = (marks_f(), marks_g());
+        // 前提: 編集履歴があれば、現在の版 (G) も古い版 (F) も参照する
+        let (_, with_history) = read_pitch(&dir, &RealFileOps);
+        assert_loaded_set(&with_history, &[&f, &g]);
+        std::fs::remove_file(dir.join("history.bin")).unwrap();
+
+        let (opened, loaded) = read_pitch(&dir, &RealFileOps);
+
+        assert!(opened.history.is_none(), "前提: 編集履歴なし");
+        assert_loaded_set(&loaded, &[&g]);
+    }
+
+    #[test]
+    fn p8_reading_does_not_change_the_opened_project() {
+        let (_tmp, dir) = saved_with_marks("f046-p8-unchanged");
+        let f = marks_f();
+        std::fs::remove_file(pitch_path(&dir, &f)).unwrap();
+        let mut opened = open_ok(&dir);
+        read_project_analysis(&dir, &mut opened, &RealFileOps);
+        let before = opened.clone();
+
+        let loaded = read_project_pitch_marks(&dir, &opened, &RealFileOps);
+
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(opened, before);
+        assert!(opened.history.is_some());
     }
 }

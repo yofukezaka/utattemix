@@ -1,12 +1,13 @@
 //! 編集セッション。 ドキュメント、ソースの登録簿、読み込みのジョブを持つ。
 
+use std::collections::HashSet;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crossbeam_channel::{Receiver, Sender};
-use vox_analysis::{F0Estimator, VocalAnalysisOutput};
+use vox_analysis::{F0Estimator, PITCH_MARK_METHOD_VERSION, VocalAnalysisOutput};
 #[cfg(test)]
 use vox_engine::EngineHandle;
 use vox_engine::{AudioOutput, CpalOutput, DeviceInfo, EngineConfig};
@@ -16,8 +17,8 @@ use vox_io::project::{
 };
 use vox_io::{Decoder, DefaultDecoder, FileOps, LoadEnv, LoadError, LoadObserver, RealFileOps};
 use vox_model::{
-    AnalysisFrames, AnalysisHash, Document, Seconds, SourceFrame, SourceHash, Track, TrackId,
-    TrackRole, TrackTimebase, ViewSettings, track_name_from_file_name,
+    AnalysisFrames, AnalysisHash, Document, PitchMarks, PitchMarksHash, Seconds, SourceFrame,
+    SourceHash, Track, TrackId, TrackRole, TrackTimebase, ViewSettings, track_name_from_file_name,
 };
 
 use crate::analysis_store::AnalysisStore;
@@ -30,6 +31,8 @@ use crate::job::{JobDefinition, JobHost, JobId, JobKind, JobStatus, handle_done}
 use crate::load_job::LoadJob;
 use crate::logging;
 use crate::peaks::WaveformPeaks;
+use crate::pitch_mark_job::PitchMarkJob;
+use crate::pitch_mark_store::PitchMarkStore;
 use crate::playback::{Notice, Playback};
 use crate::project_session::{
     OpenJob, OpenedBundle, ProjectOpenFailure, SaveJob, SaveOutcome, run_save,
@@ -145,6 +148,7 @@ fn autosave_snapshot(
     history: &History,
     registry: &SourceRegistry,
     analysis: &AnalysisStore,
+    pitch_marks: &PitchMarkStore,
     view: ViewSettings,
     project_path: Option<&Path>,
     relink_count: u64,
@@ -157,6 +161,7 @@ fn autosave_snapshot(
         versions: history.versions().to_vec(),
         position: history.position(),
         analysis: analysis.referenced_by(history.versions()),
+        pitch_marks: pitch_marks.referenced_by(history.versions()),
         registry_sources: registry.all_sources(),
         view,
         project_path: project_path
@@ -202,11 +207,26 @@ pub struct Session {
     registry: SourceRegistry,
     /// 解析のフレームの値の保持の場所。 ドキュメントの版の外にあり、Undo/Redo で変わらない。 `install` だけが差し替える。
     analysis: AnalysisStore,
+    /// ピッチマークの保持の場所。 ドキュメントの版の外にあり、Undo/Redo で変わらない。 加えても版・「未保存の変更あり」・
+    /// 自動保存の契機は変わらない。 `install` だけが差し替える。
+    pitch_marks: PitchMarkStore,
+    /// ピッチマークだけを求めるジョブが失敗した組。 `install` で空にし、`source_relinked` でその音源の組を除く。
+    /// ここにある組は、自動では求め直さない。
+    pitch_marks_failed: HashSet<(SourceHash, AnalysisHash)>,
     /// 実行中のジョブ (始めた順) と、結果を受け取る 1 本のチャンネル。 終わったジョブは `poll` が結果を
     /// 受け取るときに外す。
     host: JobHost,
     /// 解析のワーカープール。 最初の解析のジョブを始めるときに作る。
     pool: Option<Arc<rayon::ThreadPool>>,
+    /// 解析のジョブのピッチマークの段の始めに呼ぶ処理 (テストが、その時点で止めるために差し込む)。
+    #[cfg(test)]
+    pitch_mark_stage_hook: Option<crate::analyze_job::PitchMarkStageHook>,
+    /// ピッチマークだけを求めるジョブの本体の始めに呼ぶ処理 (テストが、その時点で止める・panic させるために差し込む)。
+    #[cfg(test)]
+    pitch_mark_job_hook: Option<crate::pitch_mark_job::PitchMarkJobHook>,
+    /// ピッチマークだけを求めるジョブに、PCM を読めない状態を差し込むか (テスト用)。
+    #[cfg(test)]
+    pitch_mark_pcm_unreadable: bool,
     /// プロジェクトのパス。 一度も保存していない (開いてもいない) なら `None` (無題)。
     project_path: Option<PathBuf>,
     /// 最後に保存した (または開いた) ときの版の識別子。 現在の版の識別子と違えば未保存の変更あり。
@@ -289,8 +309,16 @@ impl Session {
             deferred_events: Vec::new(),
             registry: SourceRegistry::new(),
             analysis: AnalysisStore::default(),
+            pitch_marks: PitchMarkStore::default(),
+            pitch_marks_failed: HashSet::new(),
             host: JobHost::new(),
             pool: None,
+            #[cfg(test)]
+            pitch_mark_stage_hook: None,
+            #[cfg(test)]
+            pitch_mark_job_hook: None,
+            #[cfg(test)]
+            pitch_mark_pcm_unreadable: false,
             project_path: None,
             last_saved,
             saving: None,
@@ -352,6 +380,22 @@ impl Session {
     /// 同じハッシュがすでにあれば加えずに同じハッシュを返す。
     pub fn insert_analysis_frames(&mut self, frames: AnalysisFrames) -> AnalysisHash {
         self.analysis.insert(frames)
+    }
+
+    /// (`source`、`analysis`) のピッチマークと、そのファイルのハッシュ (`PitchMarksHash`)。 保持していなければ `None`。
+    pub fn pitch_marks(
+        &self,
+        source: &SourceHash,
+        analysis: &AnalysisHash,
+    ) -> Option<(Arc<PitchMarks>, PitchMarksHash)> {
+        self.pitch_marks.get(source, analysis)
+    }
+
+    /// `marks` を保持の場所に加え、そのファイルのハッシュ (`encode_pitch_marks` のバイト列の `pitch_marks_hash`) を返す。
+    /// 同じ組 (音源のハッシュ、解析のフレームの値のハッシュ) がすでにあれば加えずに、あるもののハッシュを返す。
+    /// ドキュメントの版ではないので、版は増えず、Undo の段も「未保存の変更あり」も変わらない。
+    pub fn insert_pitch_marks(&mut self, marks: PitchMarks) -> PitchMarksHash {
+        self.pitch_marks.insert(marks)
     }
 
     /// コマンドを適用して、新しい版を履歴に積む。 ドキュメントが変わらなければ (拒んだ場合と、同じ値の設定)
@@ -556,7 +600,18 @@ impl Session {
             pool,
             self.config.analysis_estimator.clone(),
         );
+        #[cfg(test)]
+        let job = job.with_pitch_mark_stage_hook(self.pitch_mark_stage_hook.clone());
         Some(self.start_job(job))
+    }
+
+    /// 解析のジョブのピッチマークの段の始めに `hook` を呼ぶ (テスト用。 次の解析のジョブから効く)。
+    #[cfg(test)]
+    pub(crate) fn set_pitch_mark_stage_hook_for_test(
+        &mut self,
+        hook: Option<crate::analyze_job::PitchMarkStageHook>,
+    ) {
+        self.pitch_mark_stage_hook = hook;
     }
 
     /// トラック `track` の解析のジョブが動いているか。 キャンセルを要求したジョブは、結果を受け取る前でも数えない。
@@ -629,13 +684,16 @@ impl Session {
     }
 
     /// 解析の完了を反映する: 最後に commit した版にそのトラック (同じ識別子で同じソース) がなければ捨てる。
-    /// あれば、解析のフレームの値を保持の場所に加え、`ApplyAnalysis` を適用する (トランザクションの最中は
-    /// 保留して、commit の後に適用する)。
+    /// あれば、解析のフレームの値とそのピッチマーク `marks` を保持の場所に加え (この順)、`ApplyAnalysis` を
+    /// 適用する (トランザクションの最中は保留して、commit の後に適用する)。 ピッチマークはドキュメントの版ではない。
+    /// `marks` が狭義に増えない列 (起きないはずの入力) のときは、ピッチマークだけを加えずに警告をログに書き、解析は
+    /// 反映する (ピッチマークのない組は、あとで別の手順で求められる)。
     pub(crate) fn complete_analysis(
         &mut self,
         track: TrackId,
         source: SourceHash,
         output: VocalAnalysisOutput,
+        marks: Vec<SourceFrame>,
     ) {
         let present = self
             .history
@@ -647,7 +705,20 @@ impl Session {
             return;
         }
         let VocalAnalysisOutput { frames, notes } = output;
+        let sample_rate = frames.sample_rate();
         let frames = self.insert_analysis_frames(frames);
+        match PitchMarks::new(
+            source,
+            frames,
+            sample_rate,
+            PITCH_MARK_METHOD_VERSION,
+            marks,
+        ) {
+            Some(marks) => {
+                self.insert_pitch_marks(marks);
+            }
+            None => tracing::warn!("pitch marks of the analysis are not strictly increasing"),
+        }
         self.apply(Command::ApplyAnalysis {
             track,
             source,
@@ -674,6 +745,134 @@ impl Session {
                 track_name: track_name.to_string(),
             });
         }
+    }
+
+    /// ピッチマークだけを求めるジョブを、対象の組ごとに始める (設定 `auto_analyze` が有効なときだけ)。 対象は、編集履歴の
+    /// どれかの版のトラックが参照する (音源、解析のフレームの値) の組のうち、保持の場所にピッチマークがなく、音源の PCM を
+    /// 読め (参照切れでなく)、解析のフレームの値を保持の場所に持ち、その組のジョブが動いておらず (キャンセルを要求した
+    /// ものは数えない)、失敗した組 (`pitch_marks_failed`) でない組。 `only` が `Some` なら、その音源の組だけを対象にする
+    /// (再リンクの完了)。
+    fn start_missing_pitch_marks(&mut self, only: Option<SourceHash>) {
+        if !self.config.auto_analyze {
+            return;
+        }
+        let mut pairs: Vec<(SourceHash, AnalysisHash)> = Vec::new();
+        for version in self.history.versions() {
+            for track in version.tracks() {
+                if only.is_some_and(|source| source != track.source) {
+                    continue;
+                }
+                if let Some(analysis) = &track.analysis {
+                    let pair = (track.source, analysis.frames);
+                    if !pairs.contains(&pair) {
+                        pairs.push(pair);
+                    }
+                }
+            }
+        }
+        for pair in pairs {
+            let (source, analysis) = pair;
+            if self.pitch_marks.contains(&source, &analysis)
+                || self.pitch_marks_failed.contains(&pair)
+                || self
+                    .host
+                    .any_active_of::<PitchMarkJob>(|job| job.pair() == pair)
+            {
+                continue;
+            }
+            let (Some(pcm), Some(info), Some(frames)) = (
+                self.registry.pcm(&source),
+                self.registry.get(&source).cloned(),
+                self.analysis.get(&analysis),
+            ) else {
+                continue;
+            };
+            let pcm = Some(pcm);
+            #[cfg(test)]
+            let pcm = pcm.filter(|_| !self.pitch_mark_pcm_unreadable);
+            let pool = self.analysis_pool();
+            let job = PitchMarkJob::new(
+                source,
+                analysis,
+                info.path,
+                info.sample_rate,
+                info.channels,
+                pcm,
+                frames,
+                pool,
+            );
+            #[cfg(test)]
+            let job = job.with_hook(self.pitch_mark_job_hook.clone());
+            self.start_job(job);
+        }
+    }
+
+    /// ピッチマークだけを求めるジョブの完了を反映する: その組を今の編集履歴のどれかの版が参照するときだけ、保持の場所に
+    /// 加える (ドキュメントの版・Undo・「未保存の変更あり」は変えない)。
+    pub(crate) fn complete_pitch_marks(
+        &mut self,
+        source: SourceHash,
+        analysis: AnalysisHash,
+        sample_rate: u32,
+        marks: Vec<SourceFrame>,
+    ) {
+        if !self.pair_is_referenced(&source, &analysis) {
+            return;
+        }
+        match PitchMarks::new(
+            source,
+            analysis,
+            sample_rate,
+            PITCH_MARK_METHOD_VERSION,
+            marks,
+        ) {
+            Some(marks) => {
+                self.insert_pitch_marks(marks);
+            }
+            None => {
+                // 起きないはずの入力。 求め直しを繰り返さないよう、失敗した組に数える
+                tracing::warn!("pitch marks of the job are not strictly increasing");
+                self.pitch_marks_failed.insert((source, analysis));
+            }
+        }
+    }
+
+    /// ピッチマークだけを求めるジョブの失敗を反映する: 組を、次にプロジェクトを開くか再リンクするまで求め直さない
+    /// 組に数える。 `SessionEvent` は積まない (ログは共通の部品が書く)。
+    pub(crate) fn record_pitch_marks_failure(
+        &mut self,
+        source: SourceHash,
+        analysis: AnalysisHash,
+    ) {
+        self.pitch_marks_failed.insert((source, analysis));
+    }
+
+    /// 編集履歴のどれかの版のトラックが、(音源、解析のフレームの値) の組を参照するか。
+    fn pair_is_referenced(&self, source: &SourceHash, analysis: &AnalysisHash) -> bool {
+        self.history.versions().iter().any(|version| {
+            version.tracks().iter().any(|track| {
+                track.source == *source
+                    && track
+                        .analysis
+                        .as_ref()
+                        .is_some_and(|found| found.frames == *analysis)
+            })
+        })
+    }
+
+    /// ピッチマークだけを求めるジョブの本体の始めに `hook` を呼ぶ (テスト用。 次のジョブから効く)。
+    #[cfg(test)]
+    pub(crate) fn set_pitch_mark_job_hook_for_test(
+        &mut self,
+        hook: Option<crate::pitch_mark_job::PitchMarkJobHook>,
+    ) {
+        self.pitch_mark_job_hook = hook;
+    }
+
+    /// 次のジョブから、ピッチマークだけを求めるジョブが PCM を読めない状態にする (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn set_pitch_mark_pcm_unreadable_for_test(&mut self, unreadable: bool) {
+        self.pitch_mark_pcm_unreadable = unreadable;
     }
 
     /// ジョブのワーカーが使うファイル操作とデコーダー。
@@ -717,9 +916,30 @@ impl Session {
         events
     }
 
-    /// 実行中のジョブの状態 (始めた順)。
+    /// 実行中のジョブの状態 (始めた順)。 ピッチマークだけを求めるジョブは含めない (ステータス表示に出さない)。
     pub fn jobs(&self) -> Vec<JobStatus> {
-        self.host.statuses()
+        // ピッチマークだけを求めるジョブは、ステータス表示に出さない
+        self.host
+            .statuses()
+            .into_iter()
+            .filter(|status| status.kind != JobKind::PitchMarks)
+            .collect()
+    }
+
+    /// 種類 `kind` のジョブをこれまでに始めた回数 (テスト用。 終わったジョブも数える)。
+    #[cfg(test)]
+    pub(crate) fn started_job_count_for_test(&self, kind: JobKind) -> usize {
+        self.host.started_count(kind)
+    }
+
+    /// 実行中のジョブの種類 (始めた順。 テスト用。 `jobs` が除くジョブも含む)。
+    #[cfg(test)]
+    pub(crate) fn running_job_kinds_for_test(&self) -> Vec<JobKind> {
+        self.host
+            .statuses()
+            .into_iter()
+            .map(|status| status.kind)
+            .collect()
     }
 
     /// ジョブが 1 つ以上実行中か (終わったジョブも、`poll` が結果を受け取るまでは実行中に数える)。
@@ -873,6 +1093,7 @@ impl Session {
             position: self.history.position(),
             registry_sources: self.registry.all_sources(),
             analysis: self.analysis.referenced_by(self.history.versions()),
+            pitch_marks: self.pitch_marks.referenced_by(self.history.versions()),
             view,
             base_dir,
             fs: Arc::clone(&self.config.fs),
@@ -1030,6 +1251,7 @@ impl Session {
             false,
             SourceRegistry::new(),
             AnalysisStore::default(),
+            PitchMarkStore::default(),
             None,
         );
         true
@@ -1071,6 +1293,7 @@ impl Session {
             view,
             registry,
             analysis,
+            pitch_marks,
         } = *bundle;
         let lost = history.is_none();
         match recovered {
@@ -1082,6 +1305,7 @@ impl Session {
                     lost,
                     registry,
                     analysis,
+                    pitch_marks,
                     project_path.clone(),
                 );
                 self.recovered_dirty = true;
@@ -1095,6 +1319,7 @@ impl Session {
                     lost,
                     registry,
                     analysis,
+                    pitch_marks,
                     Some(dir.clone()),
                 );
                 events.push(SessionEvent::ProjectOpened { path: dir, view });
@@ -1105,13 +1330,16 @@ impl Session {
         }
         // 差し替えた後のドキュメントの、解析結果のない歌ってみたボーカルを自動で解析する
         self.auto_analyze_tracks(|_| true);
+        // ピッチマークのない組のピッチマークを求める
+        self.start_missing_pitch_marks(None);
     }
 
-    /// ドキュメント・編集履歴・ソースの登録簿・解析のフレームの値の保持の場所・プロジェクトのパスを、まとめて
-    /// 差し替える (開く、新規プロジェクト)。 解析のフレームの値を手放すのは、ここだけ。
+    /// ドキュメント・編集履歴・ソースの登録簿・解析のフレームの値とピッチマークの保持の場所・プロジェクトのパスを、
+    /// まとめて差し替える (開く、新規プロジェクト)。 解析のフレームの値とピッチマークを手放すのは、ここだけ。
     ///
     /// 読み込み・再リンク・解析のジョブはキャンセルし、トランザクションと保留したコマンドは捨てる。 再生は止めて位置を 0 に戻し、
     /// 全トラックに新しい入力の版番号を振る。 差し替えた直後は未保存の変更なし。
+    #[allow(clippy::too_many_arguments)]
     fn install(
         &mut self,
         document: Document,
@@ -1119,12 +1347,13 @@ impl Session {
         history_lost: bool,
         registry: SourceRegistry,
         analysis: AnalysisStore,
+        pitch_marks: PitchMarkStore,
         project_path: Option<PathBuf>,
     ) {
         // 読み込み・再リンク・解析のジョブはキャンセルする (差し替えた後のドキュメントにトラックを加えたり、パスを変えたり、
         // 解析結果を入れたりしない)
         self.host.cancel_matching(|kind| match kind {
-            JobKind::Load | JobKind::Relink | JobKind::Analyze => true,
+            JobKind::Load | JobKind::Relink | JobKind::Analyze | JobKind::PitchMarks => true,
             JobKind::OpenProject => false,
         });
         self.transaction = None;
@@ -1144,6 +1373,9 @@ impl Session {
         };
         self.registry = registry;
         self.analysis = analysis;
+        self.pitch_marks = pitch_marks;
+        // ピッチマークだけを求めるジョブが失敗した組は、開き直した (差し替えた) ら、もう一度求める
+        self.pitch_marks_failed.clear();
         self.project_path = project_path;
         self.last_saved = self.history.current_id();
         // 再リンクによる未保存の変更の判定の起点も、差し替えた時点にする
@@ -1175,6 +1407,7 @@ impl Session {
             history,
             registry,
             analysis,
+            pitch_marks,
             project_path,
             autosave_view,
             relink_count,
@@ -1190,6 +1423,7 @@ impl Session {
                 history,
                 registry,
                 analysis,
+                pitch_marks,
                 *autosave_view,
                 project_path.as_deref(),
                 relinks,
@@ -1439,6 +1673,7 @@ impl Session {
             history,
             registry,
             analysis,
+            pitch_marks,
             project_path,
             autosave_view,
             relink_count,
@@ -1455,6 +1690,7 @@ impl Session {
                 history,
                 registry,
                 analysis,
+                pitch_marks,
                 *autosave_view,
                 project_path.as_deref(),
                 *relink_count,
@@ -1515,6 +1751,10 @@ impl Session {
             .document_changed(&document, &document, &self.registry);
         // そのソースを使う、解析結果のない歌ってみたボーカルを自動で解析する
         self.auto_analyze_tracks(|track| track.source == hash);
+        // 再リンクしたソースの組は、以前に失敗していても、もう一度求める
+        self.pitch_marks_failed
+            .retain(|(source, _)| *source != hash);
+        self.start_missing_pitch_marks(Some(hash));
     }
 
     // ---- ジョブの結果の反映 (`JobDefinition::apply` が呼ぶ) ----

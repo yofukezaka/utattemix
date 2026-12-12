@@ -40,6 +40,9 @@ pub enum JobKind {
     Relink,
     /// ボーカルの解析。 `file_name` はトラックの名前 (ジョブを始めた時点の名前)。
     Analyze,
+    /// ピッチマークだけを求める (f046)。 ステータス表示に行を出さず (`Session::jobs` が除く)、失敗はログだけ。
+    /// `file_name` は音源のファイル名。
+    PitchMarks,
 }
 
 /// ステータス表示の 1 行に出すジョブの状態。
@@ -222,6 +225,7 @@ fn kind_name(kind: JobKind) -> &'static str {
         JobKind::OpenProject => "open_project",
         JobKind::Relink => "relink",
         JobKind::Analyze => "analyze",
+        JobKind::PitchMarks => "pitch_marks",
     }
 }
 
@@ -345,6 +349,9 @@ pub(crate) struct JobHost {
     receiver: Receiver<JobDone>,
     #[cfg(test)]
     fail_next_spawn: bool,
+    /// これまでに始めたジョブの種類 (始めた順。 終わったジョブも残る)。
+    #[cfg(test)]
+    started_kinds: Vec<JobKind>,
 }
 
 impl JobHost {
@@ -356,6 +363,8 @@ impl JobHost {
             receiver,
             #[cfg(test)]
             fail_next_spawn: false,
+            #[cfg(test)]
+            started_kinds: Vec::new(),
         }
     }
 
@@ -371,6 +380,8 @@ impl JobHost {
         let definition = Arc::new(definition);
         let erased: Arc<dyn ErasedJob> = definition.clone();
         let name = kind_name(erased.kind());
+        #[cfg(test)]
+        self.started_kinds.push(erased.kind());
         tracing::info!(
             kind = %name, job = id.0, path = %erased.log_path().display(), "job started"
         );
@@ -461,6 +472,12 @@ impl JobHost {
                 percent: entry.percent.load(Ordering::SeqCst),
             })
             .collect()
+    }
+
+    /// 種類 `kind` のジョブをこれまでに始めた回数 (テスト用。 終わったジョブも数える)。
+    #[cfg(test)]
+    pub(crate) fn started_count(&self, kind: JobKind) -> usize {
+        self.started_kinds.iter().filter(|&&k| k == kind).count()
     }
 
     /// ジョブが 1 つ以上実行中か (終わったジョブも、結果を受け取るまでは実行中に数える)。

@@ -21,13 +21,17 @@ pub struct ProjectStatus {
 }
 
 /// ジョブの行の文。 読み込みは `読み込み中: <ファイル名> <進捗>%`、プロジェクトを開くジョブは
-/// `プロジェクトを開いています: <名前> <進捗>%`、再リンクは `再リンクしています: <ファイル名> <進捗>%`。
+/// `プロジェクトを開いています: <名前> <進捗>%`、再リンクは `再リンクしています: <ファイル名> <進捗>%`、
+/// 解析は `解析しています: <名前> <進捗>%`。 ピッチマークだけを求めるジョブは行を出さない (`Session::jobs` が除くため到達しない。
+/// 到達しても空の文)。
 pub fn job_row_text(job: &JobStatus) -> String {
     let head = match job.kind {
         JobKind::Load => "読み込み中",
         JobKind::OpenProject => "プロジェクトを開いています",
         JobKind::Relink => "再リンクしています",
         JobKind::Analyze => "解析しています",
+        // ステータス表示に出さないジョブ (`Session::jobs` が除く)。 到達しない
+        JobKind::PitchMarks => return String::new(),
     };
     format!("{head}: {} {}%", job.file_name, job.percent)
 }
@@ -99,6 +103,15 @@ mod tests {
         assert_eq!(
             job_row_text(&job(JobKind::Relink, "b.wav", 0)),
             "再リンクしています: b.wav 0%"
+        );
+    }
+
+    #[test]
+    fn the_pitch_mark_job_has_no_row_sentence() {
+        // `Session::jobs` が除くため、画面には出ない。 到達しても何も書かない
+        assert_eq!(
+            job_row_text(&job(JobKind::PitchMarks, "song.wav", 30)),
+            String::new()
         );
     }
 }
