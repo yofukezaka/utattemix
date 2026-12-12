@@ -1121,9 +1121,117 @@ fn j17_new_project_cancels_and_drops_the_result() {
     assert!(fx.session.jobs().is_empty());
 }
 
+#[test]
+fn j11_reanalysis_with_a_kept_phrase_saves_and_opens() {
+    use std::collections::BTreeSet;
+
+    use vox_analysis::AnalyzedNote;
+    use vox_model::{Cents, FrameCount, NoteId, OutputSpan, Phrase, SourceFrame, SourceRange};
+    use vox_model::{TrackFrame, VocalAnalysis};
+
+    use crate::project_tests::f030::{F, frames_of};
+    use crate::test_support::example_analysis;
+
+    fn analyzed(start: u64, end: u64) -> AnalyzedNote {
+        AnalyzedNote {
+            src: SourceRange {
+                start: SourceFrame(start),
+                end: SourceFrame(end),
+            },
+            center: Cents(6900.0),
+            confidence: 0.75,
+            tags: BTreeSet::new(),
+        }
+    }
+
+    let mut rig = Rig::new();
+    let (_, track) = rig.add_file("j11.wav", &wav_f32(1, 48000, &[0.25; 48000]));
+    let source = rig.session.document().tracks()[0].source;
+
+    // 版 0: 手で直していない音符 1 (4800..9600) と、手で直した短い音符 K (id 2、14400..15600、中心音高を手で 7000) の
+    // 2 つのフレーズ (K の `src` と出力時刻だけ、見本の音符 2 から短くする)
+    let template = example_analysis();
+    let mut kept_note = template.phrases[1].notes()[0].clone();
+    kept_note.src = SourceRange {
+        start: SourceFrame(14400),
+        end: SourceFrame(15600),
+    };
+    kept_note.timing.base = OutputSpan {
+        start: TrackFrame(14400),
+        len: FrameCount(1200),
+    };
+    kept_note.timing.manual = None;
+    assert_eq!(kept_note.center.manual, Some(Cents(7000.0)));
+    let kept = Phrase::new(vec![kept_note.clone()]).expect("音符が 1 つ");
+    let base = (**rig.session.document()).clone();
+    rig.session.insert_analysis_frames(frames_of(F));
+    let version0 = base
+        .with_track_analysis(
+            track,
+            Some(VocalAnalysis {
+                frames: hash_of(F),
+                phrases: vec![template.phrases[0].clone(), Arc::new(kept)],
+                next_note_id: NoteId(3),
+            }),
+        )
+        .expect("トラックがある");
+    rig.session.reset_for_test(version0);
+
+    // 新しい音符は K の直前 (10000..13400) と直後 (16600..20000)。 K との間は 1000 フレーム (100 ms 未満)、
+    // 2 つの間は 3200 フレームで、K がなければ同じフレーズになる
+    rig.session.insert_analysis_frames(frames_of(G));
+    assert!(rig.session.apply(Command::ApplyAnalysis {
+        track,
+        source,
+        frames: hash_of(G),
+        notes: vec![analyzed(10000, 13400), analyzed(16600, 20000)],
+    }));
+    let before = rig.session.document().tracks()[0]
+        .analysis
+        .clone()
+        .expect("反映した");
+    let starts_of = |analysis: &VocalAnalysis| -> Vec<Vec<u64>> {
+        analysis
+            .phrases
+            .iter()
+            .map(|phrase| phrase.notes().iter().map(|note| note.src.start.0).collect())
+            .collect()
+    };
+    assert_eq!(
+        starts_of(&before),
+        [vec![10000], vec![14400], vec![16600]],
+        "K は 1 つのフレーズのまま、前後の音符は別のフレーズ"
+    );
+    assert_eq!(before.phrases[1].notes(), [kept_note.clone()]);
+    assert_eq!(before.frames, hash_of(G));
+
+    let dir = rig.dir("j11.voxproj");
+    assert_eq!(rig.save(&dir), vec![saved(&dir)]);
+    let mut reader = Rig::new();
+    let events = reader.open(&dir);
+
+    assert_eq!(project_events(&events), vec![opened(&dir)]);
+    assert!(!reader.session.opened_without_history());
+    let after = reader.session.document().tracks()[0]
+        .analysis
+        .clone()
+        .expect("開いたトラックに解析結果がある");
+    assert_eq!(after, before);
+    assert!(reader.session.analysis_frames(&hash_of(G)).is_some());
+    let flat: Vec<u64> = after
+        .phrases
+        .iter()
+        .flat_map(|phrase| phrase.notes().iter().map(|note| note.src.start.0))
+        .collect();
+    assert_eq!(flat, [10000, 14400, 16600]);
+    assert!(flat.windows(2).all(|pair| pair[0] < pair[1]));
+    assert_eq!(after.phrases[1].notes(), [kept_note]);
+}
+
 /// `samples` の歌ってみたボーカルを読み込んで解析し (自動)、保存して別のセッションで開く。 開いたトラックの
-/// 解析結果が保存前と等しく、解析のジョブが始まらず、解析のフレームを引けることを確かめて、解析結果を返す。
-fn round_trip(samples: &[f32]) -> vox_model::VocalAnalysis {
+/// 解析結果が保存前と等しく、解析のジョブが始まらず、解析のフレームを引けることを確かめて、解析結果と、開いた
+/// セッションから引いた解析のフレームを返す。
+fn round_trip(samples: &[f32]) -> (vox_model::VocalAnalysis, Arc<vox_model::AnalysisFrames>) {
     let mut writer = Rig::with(RigOptions {
         auto_analyze: true,
         ..RigOptions::default()
@@ -1149,8 +1257,9 @@ fn round_trip(samples: &[f32]) -> vox_model::VocalAnalysis {
         reader.session.document().tracks()[0].analysis,
         Some(before.clone())
     );
-    assert!(reader.session.analysis_frames(&before.frames).is_some());
-    before
+    let frames = reader.session.analysis_frames(&before.frames);
+    assert!(frames.is_some());
+    (before, frames.unwrap())
 }
 
 #[test]
@@ -1158,10 +1267,13 @@ fn j18_edge_audio_round_trips_through_save_and_open() {
     // (a) 末尾まで有声で、フレーム数がホップ (240) の倍数でない
     let tail_voiced = vox_testkit::sine(48000, 220.0, 0.5, 48000 + 17);
     assert_ne!(tail_voiced.len() % 240, 0);
-    assert!(!round_trip(&tail_voiced).phrases.is_empty());
+    let (analysis, frames) = round_trip(&tail_voiced);
+    assert!(!analysis.phrases.is_empty());
+    // 開いた後のフレームでも、末尾のフレームまで有声
+    assert_eq!(frames.class().last(), Some(&vox_model::FrameClass::Voiced));
 
     // (b) 全サンプルが 0 (音符が 0 個)
-    assert!(round_trip(&vec![0.0; 48000]).phrases.is_empty());
+    assert!(round_trip(&vec![0.0; 48000]).0.phrases.is_empty());
 
     // (c) 頭と末尾の 0.2 秒が 0
     let padded = note_sequence(
@@ -1175,5 +1287,5 @@ fn j18_edge_audio_round_trips_through_save_and_open() {
     );
     assert!(padded[..9600].iter().all(|sample| *sample == 0.0));
     assert!(padded[48000 - 9600..].iter().all(|sample| *sample == 0.0));
-    assert!(!round_trip(&padded).phrases.is_empty());
+    assert!(!round_trip(&padded).0.phrases.is_empty());
 }
