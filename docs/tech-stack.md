@@ -28,7 +28,7 @@ Windows 10/11（x64）向けに、Rust と egui/eframe で作る。下表の採�
 | シリアライズ | serde + serde_json（編集データ）、独自の単純なバイナリ形式（解析結果のファイル） | 汎用バイナリ形式のクレートを使う場合は保守状況を確認する |
 | ハッシュ | blake3 | 音源の同一性確認、レンダリングキャッシュのキー |
 | エラー処理・ログ | thiserror、tracing、tracing-subscriber | |
-| ファイル選択ダイアログ | rfd | 音源とプロジェクトのファイルを選ぶ、OS のネイティブのダイアログ |
+| ファイル選択ダイアログ | rfd | 音声ファイル、プロジェクトの保存先、開くプロジェクトのフォルダを選ぶ、OS のネイティブのダイアログ |
 | Windows API の呼び出し | windows-sys | ローカル時刻の UTC からの時差の取得 |
 | テスト | cargo test、proptest、criterion、egui_kittest、assert_no_alloc | |
 | ライセンス検査 | cargo-deny | 依存ライブラリのライセンスを CI で検査する |
