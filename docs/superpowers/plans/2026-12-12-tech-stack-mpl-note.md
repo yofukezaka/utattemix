@@ -24,7 +24,7 @@ feature doc の `## 実装計画で決めること` は 1 項目である。
 
 | 項目 | 決めたこと |
 | --- | --- |
-| V1〜V4 を確かめる手段 | V1〜V3 は Step 1 と Step 3 の `git grep` で確かめる (変更後の行の全体を固定文字列で探す)。 V4 は `git diff --numstat` と `git diff --name-only` で確かめる。 「区分」と「例」の列が変更前と同じであることは、変更後の行の全体の一致で確かめる (行の全体に 2 つの列が含まれる) |
+| V1〜V4 を確かめる手段 | V1〜V3 は Step 1 と Step 3 の `git grep` で確かめる (変更後の行の全体を固定文字列で探す)。 V4 は `git diff --numstat` と `git diff --name-status` で確かめる。 「区分」と「例」の列が変更前と同じであることは、変更後の行の全体の一致で確かめる (行の全体に 2 つの列が含まれる) |
 
 ## Review Focus
 
@@ -106,5 +106,5 @@ git commit -m "docs: tech-stack のライセンス表に MPL-2.0 の許可を書
 ファイルは変えない。 Task 1 のコミットの後に、オーケストレーターが次を実行する。
 
 - [ ] Step 3 の `git grep` を、コミット済みの内容に対して実行し直す
-- [ ] V4: `git diff --numstat origin/main...HEAD` の出力が、`1	1	docs/tech-stack.md` と本ファイルの行 (と、判断記録を書いた場合は `docs/thoughts/` の新しいファイルの行) だけである
+- [ ] V4: `git diff --name-status origin/main...HEAD` の出力が、`A	docs/superpowers/plans/2026-12-12-tech-stack-mpl-note.md` と `M	docs/tech-stack.md` の 2 行 (と、判断記録を書いた場合は `A	docs/thoughts/` で始まる行) だけである。 `git diff --numstat origin/main...HEAD -- docs/tech-stack.md` の出力が `1	1	docs/tech-stack.md` である
 - [ ] `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`cargo deny check licenses` がすべて通る
