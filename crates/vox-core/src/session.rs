@@ -750,14 +750,18 @@ impl Session {
     /// ピッチマークだけを求めるジョブを、対象の組ごとに始める (設定 `auto_analyze` が有効なときだけ)。 対象は、編集履歴の
     /// どれかの版のトラックが参照する (音源、解析のフレームの値) の組のうち、保持の場所にピッチマークがなく、音源の PCM を
     /// 読め (参照切れでなく)、解析のフレームの値を保持の場所に持ち、その組のジョブが動いておらず (キャンセルを要求した
-    /// ものは数えない)、失敗した組 (`pitch_marks_failed`) でない組。
-    fn start_missing_pitch_marks(&mut self) {
+    /// ものは数えない)、失敗した組 (`pitch_marks_failed`) でない組。 `only` が `Some` なら、その音源の組だけを対象にする
+    /// (再リンクの完了)。
+    fn start_missing_pitch_marks(&mut self, only: Option<SourceHash>) {
         if !self.config.auto_analyze {
             return;
         }
         let mut pairs: Vec<(SourceHash, AnalysisHash)> = Vec::new();
         for version in self.history.versions() {
             for track in version.tracks() {
+                if only.is_some_and(|source| source != track.source) {
+                    continue;
+                }
                 if let Some(analysis) = &track.analysis {
                     let pair = (track.source, analysis.frames);
                     if !pairs.contains(&pair) {
@@ -1327,7 +1331,7 @@ impl Session {
         // 差し替えた後のドキュメントの、解析結果のない歌ってみたボーカルを自動で解析する
         self.auto_analyze_tracks(|_| true);
         // ピッチマークのない組のピッチマークを求める
-        self.start_missing_pitch_marks();
+        self.start_missing_pitch_marks(None);
     }
 
     /// ドキュメント・編集履歴・ソースの登録簿・解析のフレームの値とピッチマークの保持の場所・プロジェクトのパスを、
@@ -1750,7 +1754,7 @@ impl Session {
         // 再リンクしたソースの組は、以前に失敗していても、もう一度求める
         self.pitch_marks_failed
             .retain(|(source, _)| *source != hash);
-        self.start_missing_pitch_marks();
+        self.start_missing_pitch_marks(Some(hash));
     }
 
     // ---- ジョブの結果の反映 (`JobDefinition::apply` が呼ぶ) ----

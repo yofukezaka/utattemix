@@ -1076,7 +1076,9 @@ mod pitch_mark_job {
         F, G, H, Spec, analysis_names, document_with, frames_of, hash_of, name_of,
         rig_with_f_and_g, saved_f_and_g, sorted,
     };
-    use crate::project_tests::{RigOptions, history_header, project_events, read_json, saved};
+    use crate::project_tests::{
+        RigOptions, history_header, project_events, read_json, rewrite_json, saved,
+    };
     use crate::recovery_tests::{downgrade_to_v1, downgrade_to_v2};
     use crate::test_support::{Capture, l1_wav, load_and_wait, wait_idle};
     use crate::{JobKind, SessionEvent, TrackRole};
@@ -1773,7 +1775,9 @@ mod pitch_mark_job {
     }
 
     #[test]
-    fn p13_a_result_of_a_job_started_before_a_new_project_does_not_enter_the_new_store() {
+    fn p13_a_result_of_a_job_started_before_a_new_project_is_dropped_as_an_unreferenced_pair() {
+        // 新規プロジェクトのドキュメントはどのトラックも持たず、組を参照しない。 そのため、古いジョブの結果は参照確認で捨てられる
+        // (キャンセル要求だけを確かめるのは、同じ組を参照する別のプロジェクトを開く次のテスト)
         let (_writer, dir, source) = saved_with_marks();
         std::fs::remove_file(dir.join("analysis").join(pitch_name(source, F, &MARKS_F))).unwrap();
         let mut reader = auto_rig();
@@ -1794,24 +1798,34 @@ mod pitch_mark_job {
     }
 
     #[test]
-    fn p13_a_result_of_a_job_started_before_opening_another_project_does_not_enter_the_new_store() {
-        let (_writer, dir, source) = saved_with_marks();
+    fn p13_a_result_of_a_job_started_before_opening_another_project_that_references_the_pair_is_not_applied()
+     {
+        let (mut writer, dir, source) = saved_with_marks();
         std::fs::remove_file(dir.join("analysis").join(pitch_name(source, F, &MARKS_F))).unwrap();
-        let mut other_writer = Rig::new();
-        let other = other_writer.p0();
+        // 同じ音源と解析 F・G を参照する別のプロジェクト。 F の組のファイルがなく、音源の参照切れのため、新しいジョブは始まらない
+        let other = writer.dir("other.voxproj");
+        assert_eq!(writer.save(&other), vec![saved(&other)]);
+        std::fs::remove_file(other.join("analysis").join(pitch_name(source, F, &MARKS_F))).unwrap();
+        let gone = writer.dir("gone.wav");
+        rewrite_json(&other, "project.json", |project| {
+            project["sources"][0]["path"] = serde_json::json!(gone.to_string_lossy());
+        });
         let mut reader = auto_rig();
         let hold = JobHold::first(1);
         hold.install(&mut reader.session);
         reader.open(&dir);
         hold.wait_arrived(1);
+        assert_eq!(pitch_job_count(&reader), 1, "A の F の組");
 
         reader.open(&other);
+        assert!(reader.session.missing_source(&source).is_some());
+        assert_eq!(pitch_job_count(&reader), 1, "新しいジョブは始まらない");
         hold.release();
         wait_idle(&mut reader.session);
 
+        // 古いジョブが計算を終えても、F の組 (新しいドキュメントの版が参照する) は入らない。 G はファイルの値
         assert_not_found(&reader, source, F);
-        assert_not_found(&reader, source, G);
-        assert_eq!(pitch_job_count(&reader), 1);
+        assert_found(&reader, source, G);
     }
 
     #[test]
@@ -1872,5 +1886,73 @@ mod pitch_mark_job {
             found.unwrap().0.marks(),
             &[SourceFrame(10), SourceFrame(11)]
         );
+    }
+
+    #[test]
+    fn p13_a_relink_starts_jobs_only_for_the_pairs_of_the_relinked_source() {
+        let (_writer, dir, first, second, second_bytes) = project_with_a_deleted_second_source();
+        let mut reader = auto_rig();
+        // 1 つ目の音源の組 (F、G) のジョブを、キャンセルして終える (ピッチマークも失敗の記録もない組にする)
+        let hold = JobHold::first(2);
+        hold.install(&mut reader.session);
+        reader.open(&dir);
+        hold.wait_arrived(2);
+        let ids: Vec<_> = reader
+            .session
+            .job_host()
+            .statuses()
+            .iter()
+            .map(|status| status.id)
+            .collect();
+        assert_eq!(ids.len(), 2);
+        for id in ids {
+            reader.session.cancel_job(id);
+        }
+        hold.release();
+        wait_idle(&mut reader.session);
+        assert_eq!(pitch_job_count(&reader), 2);
+        assert_not_found(&reader, first, F);
+        assert_not_found(&reader, first, G);
+
+        // 2 つ目の音源を再リンクすると、その音源の組 (H) だけが始まる。 F・G は、ピッチマークがなくても始まらない
+        let copy = reader.tmp.write("second_copy.wav", &second_bytes);
+        assert!(reader.session.start_relink(second, copy).is_some());
+        wait_idle(&mut reader.session);
+
+        assert_eq!(pitch_job_count(&reader), 3, "H の 1 つだけが増える");
+        assert_marks(&reader, second, H, &JOB_MARKS_H);
+        assert_not_found(&reader, first, F);
+        assert_not_found(&reader, first, G);
+    }
+
+    #[test]
+    fn p13_closing_the_window_cancels_a_running_job_and_applies_nothing() {
+        let capture = Capture::start();
+        let (_writer, dir, source) = saved_with_marks();
+        std::fs::remove_file(dir.join("analysis").join(pitch_name(source, F, &MARKS_F))).unwrap();
+        let mut reader = auto_rig();
+        let hold = JobHold::first(1);
+        hold.install(&mut reader.session);
+        reader.open(&dir);
+        hold.wait_arrived(1);
+        assert_eq!(pitch_job_count(&reader), 1);
+
+        // 止まっていたジョブを進めてから、ウィンドウを閉じる。 閉じる処理は、終わるのを待ち、結果を捨てる
+        hold.release();
+        reader.session.cancel_all_and_wait();
+        let events = reader.session.poll();
+
+        assert_eq!(events, Vec::<SessionEvent>::new());
+        assert!(!reader.session.has_running_jobs());
+        assert_not_found(&reader, source, F);
+        let pitch_lines = |message: &str| {
+            capture
+                .lines(message)
+                .into_iter()
+                .filter(|line| line.contains("kind=pitch_marks"))
+                .count()
+        };
+        assert_eq!(pitch_lines("job cancelled"), 1);
+        assert_eq!(pitch_lines("job completed"), 0);
     }
 }
