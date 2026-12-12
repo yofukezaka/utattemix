@@ -116,18 +116,19 @@ pub(crate) enum ExistingAnalysisFile {
     Unreadable,
 }
 
-/// 保存先の、解析結果のファイルと同じ名前のものを確かめる。 `exists` が偽なら `read` は呼ばない。
-/// 比べるのはハッシュだけで、形式の検査 (`decode_analysis_frames`) はしない。
+/// 保存先の、解析結果のファイルやピッチマークのファイルと同じ名前のものを確かめる。
+/// `exists` が偽なら `read` は呼ばない。 `expected` は名前のハッシュ (全バイトの blake3 の 32 バイト)。
+/// 比べるのはハッシュだけで、形式の検査 (`decode_analysis_frames` など) はしない。
 pub(crate) fn check_existing_analysis_file(
     exists: bool,
     read: impl FnOnce() -> std::io::Result<Vec<u8>>,
-    expected: &AnalysisHash,
+    expected: &[u8; 32],
 ) -> ExistingAnalysisFile {
     if !exists {
         return ExistingAnalysisFile::Absent;
     }
     match read() {
-        Ok(bytes) if analysis_hash(&bytes) == *expected => ExistingAnalysisFile::Matching,
+        Ok(bytes) if blake3::hash(&bytes).as_bytes() == expected => ExistingAnalysisFile::Matching,
         Ok(_) => ExistingAnalysisFile::Mismatched,
         Err(_) => ExistingAnalysisFile::Unreadable,
     }
@@ -544,7 +545,7 @@ mod tests {
         exists: bool,
         read: impl FnOnce() -> std::io::Result<Vec<u8>>,
     ) -> ExistingAnalysisFile {
-        check_existing_analysis_file(exists, read, &expected_hash())
+        check_existing_analysis_file(exists, read, &expected_hash().0)
     }
 
     #[test]

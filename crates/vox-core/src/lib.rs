@@ -98,9 +98,9 @@ pub use vox_io::project::{Migrations, SaveError, ensure_voxproj_suffix, has_voxp
 pub use vox_model::{
     AnalysisFrames, AnalysisHash, Cents, Document, ExpressionTag, FrameClass, FrameCount,
     FrameOffset, Layered, Note, NoteId, OFFSET_LIMIT_SECONDS, OutputSpan, PAN_MAX, PAN_MIN,
-    PanelVisibility, Phrase, Seconds, Source, SourceFrame, SourceHash, SourceRange, TimingLayers,
-    Track, TrackFrame, TrackId, TrackRole, TrackTimebase, VOLUME_DB_MAX, VOLUME_DB_MIN,
-    ViewSettings, VocalAnalysis, track_name_from_file_name,
+    PanelVisibility, Phrase, PitchMarks, PitchMarksHash, Seconds, Source, SourceFrame, SourceHash,
+    SourceRange, TimingLayers, Track, TrackFrame, TrackId, TrackRole, TrackTimebase, VOLUME_DB_MAX,
+    VOLUME_DB_MIN, ViewSettings, VocalAnalysis, track_name_from_file_name,
 };
 
 // テストでは、確保・解放の検出 (assert_no_alloc) を有効にする。 コールバックの中の確保・解放を数える (RT8、RT11)。

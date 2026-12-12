@@ -2,6 +2,7 @@
 
 mod analysis;
 mod document;
+mod pitch_marks;
 mod source;
 mod time;
 mod track;
@@ -12,6 +13,7 @@ pub use analysis::{
     Phrase, TimingLayers, VocalAnalysis, group_phrases,
 };
 pub use document::Document;
+pub use pitch_marks::{PitchMarks, PitchMarksHash};
 pub use source::{Source, SourceHash};
 pub use time::{
     Cents, FrameCount, FrameOffset, Seconds, SourceFrame, SourceRange, TrackFrame, TrackTimebase,

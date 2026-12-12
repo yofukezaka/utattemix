@@ -314,7 +314,7 @@ impl<'a> AnalysisPlacement<'a> {
             let existing = check_existing_analysis_file(
                 self.fs.exists(&path),
                 || self.fs.read_all(&path),
-                &hash,
+                &hash.0,
             );
             if matches!(
                 existing,

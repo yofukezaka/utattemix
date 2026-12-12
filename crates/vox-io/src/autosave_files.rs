@@ -222,7 +222,7 @@ fn write_analysis_files(
         let hash = analysis_hash(&bytes);
         let name = analysis_file_name(&hash);
         let target = dir.join(&name);
-        match check_existing_analysis_file(fs.exists(&target), || fs.read_file(&target), &hash) {
+        match check_existing_analysis_file(fs.exists(&target), || fs.read_file(&target), &hash.0) {
             ExistingAnalysisFile::Matching | ExistingAnalysisFile::Unreadable => continue,
             ExistingAnalysisFile::Absent | ExistingAnalysisFile::Mismatched => {}
         }
