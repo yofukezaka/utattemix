@@ -117,6 +117,8 @@ impl StreamResampler {
     /// チャンネル数) と出力の 1 ブロックをここで確保する。 UI かワーカーで作る (コールバックの中で作らない)。
     ///
     /// 方式の選択 (`Fft` か `Async` か) は、渡された容量ではなく `INPUT_BUFFER_FRAMES` で判定する。
+    ///
+    /// 使い始める前に `reset` を呼ぶこと。 生成しただけでは、遅延の分の出力を捨てない。
     pub fn new(
         source_rate: u32,
         target_rate: u32,
@@ -214,7 +216,9 @@ impl StreamResampler {
         (self.delay + output_frames).div_ceil(self.block_out) * self.kernel.input_frames_next()
     }
 
-    /// 内部の状態を初期化し、遅延の分の出力を捨て直す。
+    /// 内部の状態を初期化し、次の `render` の先頭で遅延の分の出力を捨てる状態にする。 使い始める前と、
+    /// 入力の位置が飛ぶとき (シーク、ループの折り返し、`render` の失敗の後) に呼ぶ。 生成しただけでは、
+    /// 遅延の分を捨てる状態にならない。
     pub fn reset(&mut self) {
         self.kernel.reset();
         self.staged_start = 0;
@@ -222,7 +226,8 @@ impl StreamResampler {
         self.to_discard = self.delay;
     }
 
-    /// `frames` フレームの出力を作る。
+    /// `frames` フレームの出力を作る。 使い始める前に `reset` を呼ぶこと (生成しただけでは、遅延の分の
+    /// 出力を捨てない)。
     ///
     /// 入力のブロックが要るたびに、`fill(dst, n)` を呼ぶ。 `dst` は入力のバッファの次の `n × channels`
     /// サンプル (インターリーブ) で、呼び出し側が書く。 出力は、捨てる遅延を除いて、連続する区間ごとに

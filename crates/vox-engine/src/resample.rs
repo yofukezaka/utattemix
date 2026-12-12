@@ -133,7 +133,7 @@ impl Resampler {
         out: &mut [f32],
     ) -> Result<(), ResampleError> {
         let (left_gain, right_gain) = (input_source.mix.left_gain, input_source.mix.right_gain);
-        let channels = self.core.channels();
+        let channels = self.channels();
         let next_source = &mut self.next_source;
         self.core.render(
             frames,
