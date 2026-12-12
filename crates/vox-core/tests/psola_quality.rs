@@ -1,0 +1,755 @@
+//! PSOLA の音質の回帰テスト (R1・R2・R3・R8 の音質・R9 の F0・R17)。
+//!
+//! 合成信号 (フォルマントを持つ母音) を `PsolaRenderer` で変換し、変換後の音の F0 と倍音の振幅を、
+//! 変換に使ったピッチマークに頼らない方法で測って、目標のピッチカーブと合成に使ったスペクトル包絡と比べる。
+//!
+//! - F0: `Pyin` (vox-analysis) で測る。
+//! - 倍音の振幅: 目標の周期の 4 倍の長さの Hann 窓で切り出し、このファイルの中の直接の DFT (Goertzel) で、
+//!   目標の F0 の k 倍の ±F0/2 を 1 Hz 刻みで評価した最大を取る。
+//!
+//! 測定器の確かめ (`the_measurement_recovers_the_truth_of_unconverted_signals`) を最初に置く。 変換しない元の
+//! 信号を同じ方法で測り、F0 の誤差の中央値が 1 セント以下、包絡の差が 0.5 dB 以下であることを確かめる。
+//!
+//! # Pyin の時刻の取り方
+//!
+//! `F0Track` の文書は、フレーム i を元音源時刻 `i × hop` に当たると書く。 しかし `Pyin` の F0 は、
+//! そのフレームが切り出す区間 (`crates/vox-analysis/src/pyin/mod.rs` の `PyinFrameAnalyzer::analyze`) の
+//! 差分関数 `d(τ) = Σ_{j<W} (x[s + j] − x[s + j + τ])²` から求める。 `s = i × hop − フレームの長さ / 2`、
+//! `W = tau_max = ceil(sample_rate / 55)`。 `x[s + j]` と `x[s + j + τ]` の組が周期 τ を支持するので、F0 は
+//! 時刻 `s + j + τ / 2` (j は 0 から W − 1) の音高の平均を表し、その中心は `s + (W + τ) / 2`、幅は W である。
+//! 220 Hz (τ ≈ 218) では中心が `i × hop` より約 6.8 ms 早い。 ビブラートの音を `i × hop` の瞬時の音高と比べると
+//! 中央値で約 8 セントの差が出るのは、この差による。 そこで、Pyin の F0 と比べる正解と目標は、この区間の中の
+//! 平均の音高にする (`expected_pyin_cents`)。
+//!
+//! 一方、レンダラーに渡す `AnalysisFrames` の F0 は、`F0Track` の文書と `pitch_shift_curve` の前提どおり、
+//! サンプル `i × hop` の瞬時の音高にする (フレームの時刻が `i × hop` だと仮定した変化量を、同じ時刻の音に
+//! 掛けるため。 Pyin のずれた時刻の値を渡すと、倍率 0 の揺れの除去に Pyin のずれの分の揺れが残る)。
+
+use std::collections::BTreeSet;
+use std::f64::consts::PI;
+
+use rayon::prelude::*;
+use vox_analysis::{AnalysisProgress, F0Estimator, Pyin};
+use vox_model::{
+    AnalysisFrames, AnalysisHash, Cents, FrameClass, FrameCount, Layered, Note, NoteId, OutputSpan,
+    Phrase, PitchMarks, SourceFrame, SourceHash, SourceRange, TimingLayers, TrackFrame,
+};
+use vox_render::{
+    PhraseRenderInput, PsolaRenderer, SourceSamples, VoiceRenderer, target_pitch_curve,
+};
+use vox_testkit::{formant_envelope_db, formant_voice};
+
+const RATE: u32 = 48_000;
+const HOP: usize = 240;
+/// 母音の前後の無音 (0.1 秒)。
+const LEAD: usize = 4_800;
+/// 母音の長さ (1.0 秒)。
+const VOWEL_LEN: usize = 48_000;
+const TOTAL: usize = LEAD + VOWEL_LEN + LEAD;
+const VOWEL_END: usize = LEAD + VOWEL_LEN;
+/// 母音の始まりと終わりの上げ下げ (5 ms)。
+const FADE: usize = 240;
+/// 判定の対象から除く、音符の端の長さ (50 ms)。
+const EDGE: usize = 2_400;
+/// レンダリングの範囲が音符の外へ広がる長さ (のりしろ。 20 ms)。
+const MARGIN: usize = 960;
+/// 倍音の振幅を測る時刻の間隔 (10 ms)。
+const ENVELOPE_STEP: usize = 480;
+/// 倍音を測る上限 (Hz)。
+const ENVELOPE_LIMIT_HZ: f64 = 5_000.0;
+/// `Pyin` の積分の長さ `W = ceil(sample_rate / 55)`。
+const PYIN_WINDOW: f64 = 873.0;
+const SHIFTS: [f64; 8] = [-400.0, -200.0, -100.0, -50.0, 50.0, 100.0, 200.0, 400.0];
+
+fn cents_of(hz: f64) -> f64 {
+    6900.0 + 1200.0 * (hz / 440.0).log2()
+}
+
+fn hz_of(cents: f64) -> f64 {
+    440.0 * ((cents - 6900.0) / 1200.0).exp2()
+}
+
+/// 合成する母音の音高の種類。
+#[derive(Clone, Copy, Debug)]
+enum Kind {
+    /// 一定の音高 (Hz)。
+    Steady(f64),
+    /// 220 Hz を中心にした、5.5 Hz・±50 セントのビブラート。
+    Vibrato,
+    /// ビブラートに、1 秒で +60 セントの直線のドリフトを足したもの。
+    VibratoDrift,
+}
+
+impl Kind {
+    /// 時刻 `time` (音源のサンプル。 小数でよい) の瞬時の音高 (セント)。
+    fn pitch(self, time: f64) -> f64 {
+        let local = time - LEAD as f64;
+        let vibrato = 50.0 * (2.0 * PI * 5.5 * local / f64::from(RATE)).sin();
+        match self {
+            Kind::Steady(hz) => cents_of(hz),
+            Kind::Vibrato => cents_of(220.0) + vibrato,
+            Kind::VibratoDrift => cents_of(220.0) + 60.0 * local / f64::from(RATE) + vibrato,
+        }
+    }
+
+    /// 音符の中心音高の解析値 (母音の全体の平均の音高)。
+    fn center(self) -> f64 {
+        match self {
+            Kind::Steady(hz) => cents_of(hz),
+            Kind::Vibrato => cents_of(220.0),
+            Kind::VibratoDrift => cents_of(220.0) + 30.0,
+        }
+    }
+
+    /// 時刻 `time` のドリフト (中心音高からの直線の分)。
+    fn drift(self, time: f64) -> f64 {
+        match self {
+            Kind::VibratoDrift => 60.0 * (time - LEAD as f64) / f64::from(RATE) - 30.0,
+            _ => 0.0,
+        }
+    }
+}
+
+/// 始まりと終わりの 5 ms を線形に上げ下げする振幅。
+fn fade(index: usize) -> f64 {
+    (index.min(VOWEL_LEN - index) as f64 / FADE as f64).min(1.0)
+}
+
+struct Vowel {
+    samples: Vec<f32>,
+    /// 母音の中のピッチマークの正解 (音源の時刻)。
+    marks: Vec<usize>,
+}
+
+/// 母音 1 つ (前後に無音)。
+fn vowel(kind: Kind) -> Vowel {
+    let voice = formant_voice(RATE, VOWEL_LEN, |i| kind.pitch((LEAD + i) as f64), fade);
+    let mut samples = vec![0.0_f32; LEAD];
+    samples.extend(&voice.samples);
+    samples.extend(vec![0.0_f32; LEAD]);
+    assert_eq!(samples.len(), TOTAL);
+    Vowel {
+        samples,
+        marks: voice
+            .cycle_starts
+            .iter()
+            .map(|start| start + LEAD)
+            .collect(),
+    }
+}
+
+/// 右のチャンネル用: 左と同じ音高の列で、各倍音の位相を 90 度ずらし、倍音の振幅を 1/k にした信号。
+fn quadrature_vowel(kind: Kind) -> Vec<f32> {
+    let limit = 0.9 * f64::from(RATE) / 2.0;
+    let mut phase = 0.0_f64;
+    let mut raw = vec![0.0_f64; TOTAL];
+    for i in 0..VOWEL_LEN {
+        let frequency = hz_of(kind.pitch((LEAD + i) as f64));
+        let mut sum = 0.0;
+        let mut k = 1.0_f64;
+        while k * frequency <= limit {
+            sum += (k * phase + PI / 2.0).sin() / k;
+            k += 1.0;
+        }
+        raw[LEAD + i] = sum * fade(i);
+        phase += 2.0 * PI * frequency / f64::from(RATE);
+    }
+    let largest = raw.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    raw.iter().map(|x| (x * 0.3 / largest) as f32).collect()
+}
+
+struct VecSource {
+    samples: Vec<f32>,
+    channels: u16,
+}
+
+impl SourceSamples for VecSource {
+    fn interleaved(&self) -> &[f32] {
+        &self.samples
+    }
+    fn channels(&self) -> u16 {
+        self.channels
+    }
+    fn sample_rate(&self) -> u32 {
+        RATE
+    }
+    fn frames(&self) -> FrameCount {
+        FrameCount((self.samples.len() / usize::from(self.channels)) as u64)
+    }
+}
+
+/// 母音の 1 つ以上のチャンネルと、レンダラーに渡す解析の値とピッチマーク。
+struct Fixture {
+    kind: Kind,
+    channels: Vec<Vec<f32>>,
+    source: VecSource,
+    frames: AnalysisFrames,
+    marks: PitchMarks,
+}
+
+fn fixture(kind: Kind, channels: Vec<Vec<f32>>, marks: &[usize]) -> Fixture {
+    let mut interleaved = Vec::with_capacity(TOTAL * channels.len());
+    for i in 0..TOTAL {
+        for channel in &channels {
+            interleaved.push(channel[i]);
+        }
+    }
+    let count = TOTAL / HOP;
+    let is_voiced = |i: usize| (LEAD..VOWEL_END).contains(&(i * HOP));
+    let class: Vec<FrameClass> = (0..count)
+        .map(|i| {
+            if is_voiced(i) {
+                FrameClass::Voiced
+            } else {
+                FrameClass::Silence
+            }
+        })
+        .collect();
+    let f0 = (0..count)
+        .map(|i| is_voiced(i).then(|| Cents(kind.pitch((i * HOP) as f64))))
+        .collect();
+    let drift = (0..count)
+        .map(|i| is_voiced(i).then(|| Cents(kind.drift((i * HOP) as f64))))
+        .collect();
+    let frames = AnalysisFrames::new(
+        RATE,
+        HOP as u32,
+        1,
+        f0,
+        drift,
+        vec![0.5; count],
+        vec![-20.0; count],
+        class,
+    )
+    .expect("解析のフレームの値");
+    let pitch_marks = PitchMarks::new(
+        SourceHash([1; 32]),
+        AnalysisHash([2; 32]),
+        RATE,
+        1,
+        marks.iter().map(|mark| SourceFrame(*mark as u64)).collect(),
+    )
+    .expect("狭義に増えるマーク");
+    Fixture {
+        kind,
+        source: VecSource {
+            samples: interleaved,
+            channels: channels.len() as u16,
+        },
+        channels,
+        frames,
+        marks: pitch_marks,
+    }
+}
+
+fn mono_fixture(kind: Kind) -> Fixture {
+    let voice = vowel(kind);
+    fixture(kind, vec![voice.samples], &voice.marks)
+}
+
+fn range(start: usize, end: usize) -> SourceRange {
+    SourceRange {
+        start: SourceFrame(start as u64),
+        end: SourceFrame(end as u64),
+    }
+}
+
+/// 母音を `start..end` の音符にする。 中心音高の解析値は `kind.center()`。
+fn note(kind: Kind, id: u64, start: usize, end: usize) -> Note {
+    Note {
+        id: NoteId(id),
+        src: range(start, end),
+        center: Layered {
+            base: Cents(kind.center()),
+            manual: None,
+        },
+        modulation_scale: Layered {
+            base: 1.0,
+            manual: None,
+        },
+        drift_scale: Layered {
+            base: 1.0,
+            manual: None,
+        },
+        gain_db: Layered {
+            base: 0.0,
+            manual: None,
+        },
+        confidence: 1.0,
+        tags: BTreeSet::new(),
+        timing: TimingLayers {
+            base: OutputSpan {
+                start: TrackFrame(start as i64),
+                len: FrameCount((end - start) as u64),
+            },
+            manual: None,
+        },
+        muted: false,
+    }
+}
+
+/// 中心音高の `manual` を、解析値 + `shift` セントにする。
+fn shifted(mut note: Note, shift: f64) -> Note {
+    note.center.manual = Some(Cents(note.center.base.0 + shift));
+    note
+}
+
+fn scaled(mut note: Note, modulation: f64, drift: f64) -> Note {
+    note.modulation_scale.manual = Some(modulation);
+    note.drift_scale.manual = Some(drift);
+    note
+}
+
+fn phrase(notes: Vec<Note>) -> Phrase {
+    Phrase::new(notes).expect("順に並んだ音符")
+}
+
+/// 母音の全体を 1 つの音符にして、`shift` セント動かしたフレーズ。
+fn vowel_phrase(kind: Kind, shift: f64) -> Phrase {
+    phrase(vec![shifted(note(kind, 1, LEAD, VOWEL_END), shift)])
+}
+
+/// `phrase` を、母音の前後に 20 ms のりしろを足した範囲でレンダリングして、音源の残りは元のままつないだ
+/// 全体 (チャンネルごと) を返す。
+fn render(fixture: &Fixture, phrase: &Phrase) -> Vec<Vec<f32>> {
+    let range = range(LEAD - MARGIN, VOWEL_END + MARGIN);
+    let rendered = PsolaRenderer.render(&PhraseRenderInput {
+        source: &fixture.source,
+        phrase,
+        range,
+        frames: &fixture.frames,
+        pitch_marks: &fixture.marks,
+    });
+    assert_eq!(rendered.range, range);
+    let count = fixture.channels.len();
+    let mut output = fixture.channels.clone();
+    for (offset, frame) in (LEAD - MARGIN..VOWEL_END + MARGIN).enumerate() {
+        for (channel, samples) in output.iter_mut().enumerate() {
+            samples[frame] = rendered.samples[offset * count + channel];
+        }
+    }
+    output
+}
+
+struct Quiet;
+
+impl AnalysisProgress for Quiet {
+    fn report(&self, _fraction: f64) {}
+    fn is_cancelled(&self) -> bool {
+        false
+    }
+}
+
+/// `Pyin` で測った、解析のフレームごとの F0 (セント)。 有声でないフレームは `None`。
+fn measure_f0(samples: &[f32]) -> Vec<Option<f64>> {
+    let track = Pyin::new()
+        .estimate(samples, RATE, &Quiet)
+        .expect("キャンセルしない");
+    assert_eq!(track.hop().0, HOP as u64);
+    track
+        .frames()
+        .iter()
+        .map(|frame| frame.f0.map(|cents| cents.0))
+        .collect()
+}
+
+/// 解析のフレーム `frame` の `Pyin` の F0 が表す音高。 `pitch` (時刻 → セント) を、`Pyin` が F0 に使う区間
+/// (幅 W、中心 `i × hop − フレームの長さ / 2 + (W + τ) / 2`) で平均した値。 モジュールの文書を参照。
+fn expected_pyin_cents(pitch: &dyn Fn(f64) -> f64, frame: usize) -> f64 {
+    let at = (frame * HOP) as f64;
+    let period = f64::from(RATE) / hz_of(pitch(at));
+    let center = at - PYIN_WINDOW + (PYIN_WINDOW + period) / 2.0;
+    let steps = 36;
+    (0..steps)
+        .map(|step| pitch(center + PYIN_WINDOW * ((step as f64 + 0.5) / f64::from(steps) - 0.5)))
+        .sum::<f64>()
+        / f64::from(steps)
+}
+
+/// 目標のピッチカーブ (解析のフレームごと) を、フレームの間は線形に補間した時刻 → セントの関数にする。
+fn interpolated(curve: Vec<Option<Cents>>) -> impl Fn(f64) -> f64 {
+    move |time: f64| {
+        let position = (time / HOP as f64).max(0.0);
+        let low = (position.floor() as usize).min(curve.len() - 1);
+        let high = (low + 1).min(curve.len() - 1);
+        let fraction = position - position.floor();
+        match (curve[low], curve[high]) {
+            (Some(a), Some(b)) => a.0 + (b.0 - a.0) * fraction,
+            (Some(a), None) => a.0,
+            (None, Some(b)) => b.0,
+            (None, None) => panic!("有声でないフレームの目標: 時刻 {time}"),
+        }
+    }
+}
+
+/// 判定の対象の解析のフレーム (始まりが `start + 50 ms` 以上、`end − 50 ms` 以下)。
+fn judged_frames(start: usize, end: usize) -> Vec<usize> {
+    (0..TOTAL / HOP)
+        .filter(|i| (start + EDGE..=end - EDGE).contains(&(i * HOP)))
+        .collect()
+}
+
+fn median(mut values: Vec<f64>) -> f64 {
+    values.sort_by(f64::total_cmp);
+    let middle = values.len() / 2;
+    if values.len() % 2 == 1 {
+        values[middle]
+    } else {
+        (values[middle - 1] + values[middle]) / 2.0
+    }
+}
+
+/// 判定の対象のフレームの、`|Pyin の F0 − 正解|` の中央値 (セント)。 判定のフレームが 1 つでも有声と
+/// 判定されなければ panic する。
+fn f0_error_median(samples: &[f32], pitch: &dyn Fn(f64) -> f64, frames: &[usize]) -> f64 {
+    let measured = measure_f0(samples);
+    let errors = frames
+        .iter()
+        .map(|&frame| {
+            let value = measured[frame].unwrap_or_else(|| panic!("フレーム {frame} が有声でない"));
+            (value - expected_pyin_cents(pitch, frame)).abs()
+        })
+        .collect();
+    median(errors)
+}
+
+/// 周波数 `hz` の成分の `windowed` の DFT の大きさの 2 乗 (Goertzel)。
+fn goertzel_power(windowed: &[f64], hz: f64) -> f64 {
+    let coefficient = 2.0 * (2.0 * PI * hz / f64::from(RATE)).cos();
+    let (mut s1, mut s2) = (0.0_f64, 0.0_f64);
+    for &x in windowed {
+        let s0 = x + coefficient * s1 - s2;
+        s2 = s1;
+        s1 = s0;
+    }
+    s1 * s1 + s2 * s2 - coefficient * s1 * s2
+}
+
+/// 時刻 `time` を中心に、基本周波数 `hz` の周期の 4 倍の Hann 窓で切り出した各倍音 (5 kHz 以下) の
+/// 振幅 (dB) と、その周波数の合成の包絡 (dB) の差。 倍音 k の振幅は、k × `hz` の ±`hz` / 2 を 1 Hz 刻みで
+/// 評価した DFT の最大。
+fn envelope_differences(samples: &[f32], time: usize, hz: f64) -> Vec<f64> {
+    let length = (4.0 * f64::from(RATE) / hz).round() as usize;
+    let first = time - length / 2;
+    let window: Vec<f64> = (0..length)
+        .map(|n| 0.5 * (1.0 - (2.0 * PI * n as f64 / (length - 1) as f64).cos()))
+        .collect();
+    let windowed: Vec<f64> = window
+        .iter()
+        .enumerate()
+        .map(|(n, w)| w * f64::from(samples[first + n]))
+        .collect();
+    let window_sum: f64 = window.iter().sum();
+    let mut differences = Vec::new();
+    let mut k = 1.0_f64;
+    while k * hz <= ENVELOPE_LIMIT_HZ {
+        let low = k * hz - hz / 2.0;
+        let mut best = 0.0_f64;
+        let mut candidate = low;
+        while candidate <= k * hz + hz / 2.0 {
+            best = best.max(goertzel_power(&windowed, candidate));
+            candidate += 1.0;
+        }
+        let amplitude = 2.0 * best.sqrt() / window_sum;
+        differences.push(20.0 * (amplitude + 1e-12).log10() - formant_envelope_db(k * hz));
+        k += 1.0;
+    }
+    differences
+}
+
+/// 判定の範囲 `start + 50 ms` から `end − 50 ms` を 10 ms ごとに測った、スペクトル包絡の差 (dB。
+/// 振幅と包絡の差から全体の平均を引いた値の二乗平均の平方根)。 `pitch` は目標の音高 (時刻 → セント)。
+fn envelope_rms(samples: &[f32], pitch: &dyn Fn(f64) -> f64, start: usize, end: usize) -> f64 {
+    let targets: Vec<(usize, f64)> = (start + EDGE..=end - EDGE)
+        .step_by(ENVELOPE_STEP)
+        .map(|time| (time, hz_of(pitch(time as f64))))
+        .collect();
+    let differences: Vec<f64> = targets
+        .par_iter()
+        .map(|&(time, hz)| envelope_differences(samples, time, hz))
+        .collect::<Vec<_>>()
+        .into_iter()
+        .flatten()
+        .collect();
+    let mean = differences.iter().sum::<f64>() / differences.len() as f64;
+    (differences.iter().map(|d| (d - mean).powi(2)).sum::<f64>() / differences.len() as f64).sqrt()
+}
+
+/// 包絡の差の基準 (dB): ±50・±100 セントで 2、±200 で 3、±400 で 4。
+fn envelope_limit(shift: f64) -> f64 {
+    match shift.abs() {
+        s if s <= 100.0 => 2.0,
+        s if s <= 200.0 => 3.0,
+        _ => 4.0,
+    }
+}
+
+const F0_LIMIT: f64 = 5.0;
+
+/// 失敗を集めておいて最後にまとめて落とす (移調量ごとの実測値を 1 回の実行で見るため)。
+#[derive(Default)]
+struct Report {
+    failures: Vec<String>,
+}
+
+impl Report {
+    fn check(&mut self, label: &str, value: f64, limit: f64, unit: &str) {
+        let verdict = if value <= limit { "ok" } else { "FAIL" };
+        println!("{label}: {value:.3} {unit} (基準 {limit}) {verdict}");
+        if value > limit || value.is_nan() {
+            self.failures
+                .push(format!("{label}: {value:.3} {unit} > {limit}"));
+        }
+    }
+
+    fn finish(self) {
+        assert!(
+            self.failures.is_empty(),
+            "基準を満たさない測定: {:#?}",
+            self.failures
+        );
+    }
+}
+
+/// 測定器の確かめ: 変換しない元の信号を同じ方法で測り、F0 の誤差の中央値が 1 セント以下、包絡の差が
+/// 0.5 dB 以下であること。 これを満たさない測り方では PSOLA の合否を判定できない。
+#[test]
+fn the_measurement_recovers_the_truth_of_unconverted_signals() {
+    let mut report = Report::default();
+    for (name, kind) in [
+        ("100 Hz", Kind::Steady(100.0)),
+        ("220 Hz", Kind::Steady(220.0)),
+        ("400 Hz", Kind::Steady(400.0)),
+        ("ビブラート", Kind::Vibrato),
+        ("ドリフト", Kind::VibratoDrift),
+    ] {
+        let voice = vowel(kind);
+        let pitch = |time: f64| kind.pitch(time);
+        let frames = judged_frames(LEAD, VOWEL_END);
+        let f0 = f0_error_median(&voice.samples, &pitch, &frames);
+        report.check(
+            &format!("[測定器 {name}] F0 の誤差の中央値"),
+            f0,
+            1.0,
+            "セント",
+        );
+        let envelope = envelope_rms(&voice.samples, &pitch, LEAD, VOWEL_END);
+        report.check(&format!("[測定器 {name}] 包絡の差"), envelope, 0.5, "dB");
+    }
+    report.finish();
+}
+
+/// 変換後の音の目標の音高 (時刻 → セント)。 `target_pitch_curve` を、フレームの間は線形に補間する。
+fn target_of(fixture: &Fixture, phrase: &Phrase) -> impl Fn(f64) -> f64 {
+    interpolated(target_pitch_curve(phrase, &fixture.frames))
+}
+
+/// 母音の全体を `shift` セント動かして変換し、判定の対象の F0 の誤差の中央値 (セント) と包絡の差 (dB) を返す。
+/// 判定の対象のフレームで、目標のピッチカーブが `F0 + shift` であることも確かめる。
+fn convert_and_measure(
+    fixture: &Fixture,
+    shift: f64,
+    channel: usize,
+    envelope: bool,
+) -> (f64, f64) {
+    let phrase = vowel_phrase(fixture.kind, shift);
+    let curve = target_pitch_curve(&phrase, &fixture.frames);
+    let frames = judged_frames(LEAD, VOWEL_END);
+    for &frame in &frames {
+        let expected = fixture.frames.f0()[frame].expect("有声").0 + shift;
+        let actual = curve[frame].expect("有声").0;
+        assert!(
+            (actual - expected).abs() < 1e-9,
+            "フレーム {frame}: {actual} != {expected}"
+        );
+    }
+    let target = interpolated(curve);
+    let output = render(fixture, &phrase);
+    let f0 = f0_error_median(&output[channel], &target, &frames);
+    let envelope = if envelope {
+        envelope_rms(&output[channel], &target, LEAD, VOWEL_END)
+    } else {
+        0.0
+    };
+    (f0, envelope)
+}
+
+fn check_all_shifts(report: &mut Report, name: &str, fixture: &Fixture) {
+    for shift in SHIFTS {
+        let (f0, envelope) = convert_and_measure(fixture, shift, 0, true);
+        let label = format!("[{name} {shift:+}]");
+        report.check(
+            &format!("{label} F0 の誤差の中央値"),
+            f0,
+            F0_LIMIT,
+            "セント",
+        );
+        report.check(
+            &format!("{label} 包絡の差"),
+            envelope,
+            envelope_limit(shift),
+            "dB",
+        );
+    }
+}
+
+/// R1: 一定の音高の母音 (100・220・400 Hz) で、8 通りの移調量のそれぞれが F0 と包絡の基準を満たす。
+#[test]
+fn steady_vowels_meet_the_f0_and_envelope_limits_for_all_shifts() {
+    let mut report = Report::default();
+    for hz in [100.0, 220.0, 400.0] {
+        check_all_shifts(
+            &mut report,
+            &format!("R1 {hz} Hz"),
+            &mono_fixture(Kind::Steady(hz)),
+        );
+    }
+    report.finish();
+}
+
+/// R2: ビブラートの母音で R1 と同じ (目標のピッチカーブはビブラートを保つ)。
+#[test]
+fn a_vibrato_vowel_meets_the_f0_and_envelope_limits_for_all_shifts() {
+    let mut report = Report::default();
+    check_all_shifts(&mut report, "R2 ビブラート", &mono_fixture(Kind::Vibrato));
+    report.finish();
+}
+
+/// R3: ビブラートとドリフトを持つ母音を、揺れの倍率とドリフトの倍率をそれぞれ 0・0.5・1・2 にして
+/// `PsolaRenderer` で直接レンダリングし (`plan_segments` を通さない)、目標との差の中央値が 5 セント以下。
+/// 倍率 0 の目標には揺れ (またはドリフト) がないので、この基準は揺れ (またはドリフト) が残らないことを表す。
+/// 中心音高の `manual` (+100) と倍率を同時に持つ音符でも同じ。
+#[test]
+fn modulation_and_drift_scales_follow_the_target() {
+    let fixture = mono_fixture(Kind::VibratoDrift);
+    let frames = judged_frames(LEAD, VOWEL_END);
+    let mut report = Report::default();
+    let scales = [0.0, 0.5, 1.0, 2.0];
+    let combinations: Vec<(f64, f64)> = scales
+        .iter()
+        .map(|&scale| (scale, 1.0))
+        .chain(scales.iter().map(|&scale| (1.0, scale)))
+        .chain([(0.0, 0.0), (2.0, 2.0)])
+        .collect();
+    for shift in [0.0, 100.0] {
+        for &(modulation, drift) in &combinations {
+            let edited = scaled(note(fixture.kind, 1, LEAD, VOWEL_END), modulation, drift);
+            let phrase = phrase(vec![shifted(edited, shift)]);
+            let target = target_of(&fixture, &phrase);
+            let output = render(&fixture, &phrase);
+            let f0 = f0_error_median(&output[0], &target, &frames);
+            report.check(
+                &format!(
+                    "[R3 揺れ {modulation} ドリフト {drift} 移調 {shift:+}] F0 と目標の差の中央値"
+                ),
+                f0,
+                F0_LIMIT,
+                "セント",
+            );
+        }
+    }
+    report.finish();
+}
+
+/// 2 つの音符 (前半は編集しない、後半は +200 セント) を並べたフレーズ。
+fn two_note_phrase(kind: Kind, middle: usize) -> Phrase {
+    phrase(vec![
+        note(kind, 1, LEAD, middle),
+        shifted(note(kind, 2, middle, VOWEL_END), 200.0),
+    ])
+}
+
+/// R8 (音質): 2 音符のうち 1 つだけ +200 のフレーズで、編集していない音符の範囲の F0 の誤差 (目標は元の F0) と
+/// 包絡の差が、±50 セントの基準 (5 セント・2 dB) を満たす。
+#[test]
+fn the_unedited_note_of_an_edited_phrase_keeps_its_pitch_and_envelope() {
+    let kind = Kind::Steady(220.0);
+    let fixture = mono_fixture(kind);
+    let middle = LEAD + VOWEL_LEN / 2;
+    let output = render(&fixture, &two_note_phrase(kind, middle));
+    let original = |time: f64| kind.pitch(time);
+    let frames = judged_frames(LEAD, middle);
+    let mut report = Report::default();
+    report.check(
+        "[R8 編集していない音符] F0 の誤差の中央値",
+        f0_error_median(&output[0], &original, &frames),
+        F0_LIMIT,
+        "セント",
+    );
+    report.check(
+        "[R8 編集していない音符] 包絡の差",
+        envelope_rms(&output[0], &original, LEAD, middle),
+        2.0,
+        "dB",
+    );
+    report.finish();
+}
+
+/// R9 (F0): 左右が違う信号のステレオで、両チャンネルを同じピッチマーク (左の `cycle_starts`) で処理しても、
+/// 左右とも R1 の F0 の基準を満たす。 右は、左と同じ音高の列で、各倍音の位相を 90 度ずらし、振幅を 1/k にした信号。
+#[test]
+fn both_channels_of_a_stereo_source_meet_the_f0_limit() {
+    let kind = Kind::Steady(220.0);
+    let left = vowel(kind);
+    let right = quadrature_vowel(kind);
+    assert_ne!(left.samples, right);
+    let fixture = fixture(kind, vec![left.samples, right], &left.marks);
+    let mut report = Report::default();
+    for shift in SHIFTS {
+        for (channel, name) in [(0, "左"), (1, "右")] {
+            let (f0, _) = convert_and_measure(&fixture, shift, channel, false);
+            report.check(
+                &format!("[R9 {name} {shift:+}] F0 の誤差の中央値"),
+                f0,
+                F0_LIMIT,
+                "セント",
+            );
+        }
+    }
+    report.finish();
+}
+
+/// R17: 同じ有声の区間で隣り合う 2 音符 (後ろだけ +200) をレンダリングすると、境界の前後 50 ms の中で隣り合う
+/// 解析のフレームの変換後の F0 の差が 200 セントより小さく (段差がない)、50 ms より離れたフレームでは目標との
+/// 差が 5 セント以下。
+#[test]
+fn a_boundary_between_notes_has_no_pitch_step() {
+    let kind = Kind::Steady(220.0);
+    let fixture = mono_fixture(kind);
+    let middle = LEAD + VOWEL_LEN / 2;
+    let phrase = two_note_phrase(kind, middle);
+    let target = target_of(&fixture, &phrase);
+    let output = render(&fixture, &phrase);
+    let measured = measure_f0(&output[0]);
+    let near = |frame: usize| (frame * HOP).abs_diff(middle) <= EDGE;
+    let mut largest_step = 0.0_f64;
+    for frame in (0..measured.len() - 1).filter(|&frame| near(frame) && near(frame + 1)) {
+        let (a, b) = (
+            measured[frame].expect("有声"),
+            measured[frame + 1].expect("有声"),
+        );
+        largest_step = largest_step.max((b - a).abs());
+    }
+    let mut largest_error = 0.0_f64;
+    for frame in judged_frames(LEAD, VOWEL_END) {
+        if (frame * HOP).abs_diff(middle) > EDGE {
+            let value = measured[frame].expect("有声");
+            largest_error = largest_error.max((value - expected_pyin_cents(&target, frame)).abs());
+        }
+    }
+    let mut report = Report::default();
+    // 段差の基準は 200 セント未満。 「以下」で見るために、1 セント引く
+    report.check(
+        "[R17 境界の前後 50 ms の隣り合うフレームの差の最大]",
+        largest_step,
+        199.0,
+        "セント",
+    );
+    report.check(
+        "[R17 境界から離れたフレームの目標との差の最大]",
+        largest_error,
+        F0_LIMIT,
+        "セント",
+    );
+    report.finish();
+}
