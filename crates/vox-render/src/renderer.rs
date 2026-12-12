@@ -281,19 +281,17 @@ fn run_blend_weight(position: usize, len: usize, ramp: usize) -> f64 {
 }
 
 /// 無音化の係数。 範囲の長さ `len`、範囲の中の位置 `position`、つなぎの長さの上限 `ramp_max` から、
-/// 始まりと終わりの `min(ramp_max, len / 2)` で 1 から 0 へ線形に下げて上げ、その間は 0 を返す。
-/// 端のサンプルが 1、端から `ramp` 離れたサンプルが 0。 つなぎが 0 (範囲が 1 サンプル以下) なら 0。
+/// 始まりと終わりの `ramp = min(ramp_max, len / 2)` で 1 から 0 へ線形に下げて上げ、その間は 0 を返す。
+/// 端からの距離 `edge` (端のサンプルが 0) のサンプルは `1 − (edge + 1) / ramp`。 端のサンプルが
+/// `1 − 1/ramp`、端から `ramp − 1` 離れたサンプルが 0 になるので、範囲が 10 ms 以下でも真ん中が 0 になる。
+/// つなぎが 0 (範囲が 1 サンプル以下) なら 0。
 fn mute_coefficient(position: usize, len: usize, ramp_max: usize) -> f64 {
     let ramp = ramp_max.min(len / 2);
     if ramp == 0 || position >= len {
         return 0.0;
     }
     let edge = position.min(len - 1 - position);
-    if edge >= ramp {
-        0.0
-    } else {
-        1.0 - edge as f64 / ramp as f64
-    }
+    (1.0 - (edge + 1) as f64 / ramp as f64).max(0.0)
 }
 
 /// のりしろのクロスフェードで、レンダリング結果に掛ける重み。 範囲の端からの距離 `distance` (端のサンプルが 0)、
@@ -334,40 +332,62 @@ mod tests {
     }
 
     #[test]
-    fn mute_coefficient_ramps_down_and_up_over_5ms_with_zeros_between() {
-        // 長さ 1000、つなぎの上限 240
-        assert!(close(mute_coefficient(0, 1000, 240), 1.0));
-        assert!(close(mute_coefficient(120, 1000, 240), 0.5));
-        assert!(close(mute_coefficient(239, 1000, 240), 1.0 / 240.0));
+    fn mute_coefficient_reaches_zero_at_the_last_sample_of_each_ramp() {
+        // 長さ 1000、つなぎの上限 240。 端のサンプルは 239/240、端から 239 離れたサンプルが 0
+        assert!(close(mute_coefficient(0, 1000, 240), 239.0 / 240.0));
+        assert!(close(mute_coefficient(1, 1000, 240), 238.0 / 240.0));
+        assert!(close(mute_coefficient(120, 1000, 240), 119.0 / 240.0));
+        assert!(close(mute_coefficient(238, 1000, 240), 1.0 / 240.0));
+        assert!(close(mute_coefficient(239, 1000, 240), 0.0));
         assert!(close(mute_coefficient(240, 1000, 240), 0.0));
         assert!(close(mute_coefficient(500, 1000, 240), 0.0));
         assert!(close(mute_coefficient(759, 1000, 240), 0.0));
-        assert!(close(mute_coefficient(760, 1000, 240), 1.0 / 240.0));
-        assert!(close(mute_coefficient(879, 1000, 240), 0.5));
-        assert!(close(mute_coefficient(999, 1000, 240), 1.0));
+        assert!(close(mute_coefficient(760, 1000, 240), 0.0));
+        assert!(close(mute_coefficient(761, 1000, 240), 1.0 / 240.0));
+        assert!(close(mute_coefficient(879, 1000, 240), 119.0 / 240.0));
+        assert!(close(mute_coefficient(998, 1000, 240), 238.0 / 240.0));
+        assert!(close(mute_coefficient(999, 1000, 240), 239.0 / 240.0));
     }
 
     #[test]
-    fn mute_coefficient_splits_a_short_range_into_halves() {
-        // 10 ms ちょうど (480): 半分ずつ。 0 にはならない
-        assert!(close(mute_coefficient(0, 480, 240), 1.0));
-        assert!(close(mute_coefficient(239, 480, 240), 1.0 / 240.0));
-        assert!(close(mute_coefficient(240, 480, 240), 1.0 / 240.0));
-        assert!(close(mute_coefficient(479, 480, 240), 1.0));
-        // 10 ms を 1 フレーム超える (481): 真ん中の 1 サンプルが 0
-        assert!(close(mute_coefficient(239, 481, 240), 1.0 / 240.0));
+    fn mute_coefficient_splits_a_short_range_into_halves_with_zeros_in_the_middle() {
+        // 10 ms ちょうど (480): 半分ずつ。 真ん中の 2 サンプルが 0
+        assert!(close(mute_coefficient(0, 480, 240), 239.0 / 240.0));
+        assert!(close(mute_coefficient(238, 480, 240), 1.0 / 240.0));
+        assert!(close(mute_coefficient(239, 480, 240), 0.0));
+        assert!(close(mute_coefficient(240, 480, 240), 0.0));
+        assert!(close(mute_coefficient(241, 480, 240), 1.0 / 240.0));
+        assert!(close(mute_coefficient(479, 480, 240), 239.0 / 240.0));
+        // 10 ms を 1 フレーム超える (481): 真ん中の 3 サンプルが 0
+        assert!(close(mute_coefficient(238, 481, 240), 1.0 / 240.0));
+        assert!(close(mute_coefficient(239, 481, 240), 0.0));
         assert!(close(mute_coefficient(240, 481, 240), 0.0));
-        assert!(close(mute_coefficient(241, 481, 240), 1.0 / 240.0));
+        assert!(close(mute_coefficient(241, 481, 240), 0.0));
+        assert!(close(mute_coefficient(242, 481, 240), 1.0 / 240.0));
         // 8 ms (384): 半分の 192 ずつ
-        assert!(close(mute_coefficient(0, 384, 240), 1.0));
-        assert!(close(mute_coefficient(191, 384, 240), 1.0 / 192.0));
-        assert!(close(mute_coefficient(192, 384, 240), 1.0 / 192.0));
-        assert!(close(mute_coefficient(383, 384, 240), 1.0));
+        assert!(close(mute_coefficient(0, 384, 240), 191.0 / 192.0));
+        assert!(close(mute_coefficient(190, 384, 240), 1.0 / 192.0));
+        assert!(close(mute_coefficient(191, 384, 240), 0.0));
+        assert!(close(mute_coefficient(192, 384, 240), 0.0));
+        assert!(close(mute_coefficient(193, 384, 240), 1.0 / 192.0));
+        assert!(close(mute_coefficient(383, 384, 240), 191.0 / 192.0));
     }
 
     #[test]
-    fn mute_coefficient_is_zero_for_a_one_sample_range() {
-        assert!(close(mute_coefficient(0, 1, 240), 0.0));
+    fn mute_coefficient_is_zero_for_ranges_of_one_to_three_samples() {
+        for len in 0..=3 {
+            for position in 0..len {
+                assert!(
+                    close(mute_coefficient(position, len, 240), 0.0),
+                    "{len} {position}"
+                );
+            }
+        }
+        // 長さ 4 はつなぎ 2: 端が 1/2、その内側が 0
+        assert!(close(mute_coefficient(0, 4, 240), 0.5));
+        assert!(close(mute_coefficient(1, 4, 240), 0.0));
+        assert!(close(mute_coefficient(2, 4, 240), 0.0));
+        assert!(close(mute_coefficient(3, 4, 240), 0.5));
     }
 
     #[test]
@@ -395,6 +415,93 @@ mod tests {
     fn shift_at_returns_zero_for_frames_outside_the_curve() {
         assert!(close(shift_at(&[1.0, 2.0], 5, 6, 240, 100), 0.0));
         assert!(close(shift_at(&[], 0, 0, 240, 0), 0.0));
+    }
+
+    fn test_note(start: u64, end: u64) -> vox_model::Note {
+        use vox_model::{
+            Cents, FrameCount, Layered, Note, NoteId, OutputSpan, TimingLayers, TrackFrame,
+        };
+        let layered = |base| Layered { base, manual: None };
+        Note {
+            id: NoteId(1),
+            src: SourceRange {
+                start: SourceFrame(start),
+                end: SourceFrame(end),
+            },
+            center: Layered {
+                base: Cents(6000.0),
+                manual: None,
+            },
+            modulation_scale: layered(1.0),
+            drift_scale: layered(1.0),
+            gain_db: layered(0.0),
+            confidence: 1.0,
+            tags: std::collections::BTreeSet::new(),
+            timing: TimingLayers {
+                base: OutputSpan {
+                    start: TrackFrame(start as i64),
+                    len: FrameCount(end - start),
+                },
+                manual: None,
+            },
+            muted: false,
+        }
+    }
+
+    /// 元のサンプルがすべて 0、レンダリング結果がすべて 1 のとき、のりしろの結果はそのまま重みになる。
+    fn crossfaded(range: (usize, usize), note: (u64, u64)) -> Vec<f32> {
+        let original = vec![0.0_f32; 3_000];
+        let context = Context {
+            interleaved: &original,
+            channels: 1,
+            start: range.0,
+            end: range.1,
+            total: 3_000,
+            ramp_max: 240,
+        };
+        let phrase = Phrase::new(vec![test_note(note.0, note.1)]).expect("1 音符");
+        let mut samples = vec![1.0_f32; range.1 - range.0];
+        context.crossfade_margins(&phrase, &mut samples);
+        samples
+    }
+
+    #[test]
+    fn crossfade_margins_ramps_in_before_the_first_note() {
+        // 範囲 1000..2000、音符 1200..1700。 前ののりしろは 200 フレーム、後ろは 300 フレーム
+        let samples = crossfaded((1_000, 2_000), (1_200, 1_700));
+        assert_eq!(samples[0], 0.0);
+        assert!((samples[1] - 1.0 / 200.0).abs() < 1e-6);
+        assert!((samples[100] - 0.5).abs() < 1e-6);
+        assert!((samples[199] - 199.0 / 200.0).abs() < 1e-6);
+        // 音符の始まりから終わりまでは手を付けない
+        assert_eq!(samples[200], 1.0);
+        assert_eq!(samples[500], 1.0);
+        assert_eq!(samples[699], 1.0);
+    }
+
+    #[test]
+    fn crossfade_margins_ramps_out_after_the_last_note() {
+        let samples = crossfaded((1_000, 2_000), (1_200, 1_700));
+        // 音符の終わり (範囲の 700) から範囲の終わりまで。 最後のサンプルが元の音
+        assert!((samples[700] - 299.0 / 300.0).abs() < 1e-6);
+        assert!((samples[850] - 149.0 / 300.0).abs() < 1e-6);
+        assert!((samples[998] - 1.0 / 300.0).abs() < 1e-6);
+        assert_eq!(samples[999], 0.0);
+    }
+
+    #[test]
+    fn crossfade_margins_does_nothing_on_a_side_without_margin() {
+        // 範囲の始まりが音符の始まりと同じ、または後ろにあれば、前ののりしろはない
+        for start in [1_200, 1_300] {
+            let samples = crossfaded((start, 2_000), (1_200, 1_800));
+            assert_eq!(samples[0], 1.0, "{start}");
+            assert_eq!(samples[1_799 - start], 1.0);
+        }
+        // 範囲の終わりが音符の終わり以前なら、後ろののりしろはない
+        for end in [1_800, 1_700] {
+            let samples = crossfaded((1_000, end), (1_200, 1_800));
+            assert_eq!(*samples.last().expect("空でない"), 1.0, "{end}");
+        }
     }
 
     #[test]

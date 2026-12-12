@@ -389,10 +389,11 @@ fn mute_case(length: u64) {
         }
         let position = frame - start as usize;
         let edge = position.min(length as usize - 1 - position);
-        if edge >= ramp {
+        // 端から ramp − 1 離れたサンプルまでが下げて上げる区間で、その最後のサンプルが 0
+        if edge + 1 >= ramp {
             assert_eq!(muted_sample, 0.0, "内側 {frame}");
         } else {
-            let coefficient = 1.0 - edge as f64 / ramp as f64;
+            let coefficient = 1.0 - (edge + 1) as f64 / ramp as f64;
             let expected = f64::from(plain_sample) * coefficient;
             assert!(
                 (f64::from(muted_sample) - expected).abs() < 1e-6,
@@ -426,43 +427,83 @@ fn a_muted_note_of_8ms_is_split_in_halves() {
     mute_case(384);
 }
 
-#[test]
-fn the_ramp_coefficients_of_a_muted_note_match_literal_values() {
+/// 長さ `length` の音符を無音化し、係数を literal の値で確かめる (`spots` は (音符の中の位置, 係数))。
+fn assert_literal_mute_coefficients(length: u64, spots: &[(u64, f64)]) {
     let fixture = mono_fixture();
-    let middle = note(2, 15_000, 16_000);
-    let plain_phrase = phrase(vec![
-        note(1, VOICED_START, 15_000),
-        middle.clone(),
-        note(3, 16_000, VOICED_END),
-    ]);
-    let muted_phrase = phrase(vec![
-        note(1, VOICED_START, 15_000),
-        muted(middle),
-        note(3, 16_000, VOICED_END),
-    ]);
-    let plain = render(&fixture, &plain_phrase, WIDE);
-    let silenced = render(&fixture, &muted_phrase, WIDE);
+    let (start, end) = (15_000, 15_000 + length);
+    let build_phrase = |mute: bool| {
+        let middle = note(2, start, end);
+        phrase(vec![
+            note(1, VOICED_START, start),
+            if mute { muted(middle) } else { middle },
+            note(3, end, VOICED_END),
+        ])
+    };
+    let plain = render(&fixture, &build_phrase(false), WIDE);
+    let silenced = render(&fixture, &build_phrase(true), WIDE);
     let offset = WIDE.start.0 as usize;
-    let spots = [
-        (0, 1.0),
-        (120, 0.5),
-        (239, 1.0 / 240.0),
-        (240, 0.0),
-        (500, 0.0),
-        (759, 0.0),
-        (760, 1.0 / 240.0),
-        (879, 0.5),
-        (999, 1.0),
-    ];
+    let mut sensitive = 0;
     for (position, coefficient) in spots {
-        let index = 15_000 + position - offset;
+        let index = (start + position) as usize - offset;
         let (plain_sample, muted_sample) = (plain.samples[index], silenced.samples[index]);
         let expected = f64::from(plain_sample) * coefficient;
         assert!(
             (f64::from(muted_sample) - expected).abs() < 1e-6,
-            "位置 {position}: {muted_sample} {expected}"
+            "長さ {length} の位置 {position}: {muted_sample} {expected}"
         );
+        if *coefficient > 0.0 && plain_sample.abs() > 0.02 {
+            sensitive += 1;
+        }
     }
+    assert!(sensitive >= 2, "{sensitive}");
+}
+
+#[test]
+fn the_ramp_coefficients_of_a_muted_note_match_literal_values() {
+    assert_literal_mute_coefficients(
+        1_000,
+        &[
+            (0, 239.0 / 240.0),
+            (1, 238.0 / 240.0),
+            (120, 119.0 / 240.0),
+            (238, 1.0 / 240.0),
+            (239, 0.0),
+            (500, 0.0),
+            (760, 0.0),
+            (761, 1.0 / 240.0),
+            (879, 119.0 / 240.0),
+            (998, 238.0 / 240.0),
+            (999, 239.0 / 240.0),
+        ],
+    );
+}
+
+#[test]
+fn the_ramp_coefficients_of_a_muted_note_of_10ms_and_8ms_match_literal_values() {
+    assert_literal_mute_coefficients(
+        480,
+        &[
+            (0, 239.0 / 240.0),
+            (100, 139.0 / 240.0),
+            (238, 1.0 / 240.0),
+            (239, 0.0),
+            (240, 0.0),
+            (241, 1.0 / 240.0),
+            (479, 239.0 / 240.0),
+        ],
+    );
+    assert_literal_mute_coefficients(
+        384,
+        &[
+            (0, 191.0 / 192.0),
+            (96, 95.0 / 192.0),
+            (190, 1.0 / 192.0),
+            (191, 0.0),
+            (192, 0.0),
+            (193, 1.0 / 192.0),
+            (383, 191.0 / 192.0),
+        ],
+    );
 }
 
 /// 無音化した音符の直前の無声 (雑音) は無音にならない。
@@ -536,6 +577,39 @@ fn the_voiced_run_meets_the_source_at_both_ends() {
             &source[last - 2_400..last - 240]
         ) > 1_000
     );
+}
+
+/// 有声の区間の端から 120 サンプル (5 ms の半分) の位置は、元のサンプルと PSOLA の出力の中点になる
+/// (60 と 180 では 1/4 と 3/4)。 PSOLA の出力は `psola_shift` を直接呼んで得る。
+#[test]
+fn the_voiced_run_edge_blends_linearly_between_the_source_and_the_psola_output() {
+    let (samples, marks) = standard_mono();
+    let fixture = mono_fixture();
+    let run = VOICED_START as usize..VOICED_END as usize;
+    let signal = &samples[run.clone()];
+    let relative: Vec<usize> = marks.iter().map(|mark| mark - run.start).collect();
+    let ratios = vec![(200.0_f64 / 1200.0).exp2(); relative.len()];
+    let mut shifted = vec![0.0_f32; signal.len()];
+    vox_dsp::psola_shift(signal, &relative, &ratios, &mut shifted);
+    let rendered = render(&fixture, &raised_phrase(), WIDE);
+    let offset = WIDE.start.0 as usize;
+    let last = signal.len() - 1;
+    let mut sensitive = 0;
+    for (distance, weight) in [(60, 0.25), (120, 0.5), (180, 0.75)] {
+        for position in [distance, last - distance] {
+            let (source, processed) = (f64::from(signal[position]), f64::from(shifted[position]));
+            let expected = source + (processed - source) * weight;
+            let actual = f64::from(rendered.samples[run.start + position - offset]);
+            assert!(
+                (actual - expected).abs() < 1e-6,
+                "位置 {position}: {actual} {expected}"
+            );
+            if (processed - source).abs() > 0.01 {
+                sensitive += 1;
+            }
+        }
+    }
+    assert!(sensitive >= 4, "{sensitive}");
 }
 
 /// 有声の区間が音符の外へ続くとき、のりしろの PSOLA の出力は元のサンプルとずれる。 範囲の端で元の音に戻り、
