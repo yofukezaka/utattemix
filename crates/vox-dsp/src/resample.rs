@@ -69,7 +69,7 @@ pub struct StreamResampler {
     /// `staging` の読み出し位置と、読み出していないフレーム数。
     staged_start: usize,
     staged_len: usize,
-    /// 初期化してからまだ捨てていない遅延のフレーム数。
+    /// 生成または初期化してからまだ捨てていない遅延のフレーム数。
     to_discard: usize,
 }
 
@@ -118,7 +118,7 @@ impl StreamResampler {
     ///
     /// 方式の選択 (`Fft` か `Async` か) は、渡された容量ではなく `INPUT_BUFFER_FRAMES` で判定する。
     ///
-    /// 使い始める前に `reset` を呼ぶこと。 生成しただけでは、遅延の分の出力を捨てない。
+    /// 生成した直後は、`reset` の後と同じく、先頭の遅延の分の出力を捨てる状態にある。
     pub fn new(
         source_rate: u32,
         target_rate: u32,
@@ -183,7 +183,7 @@ impl StreamResampler {
             staging: vec![0.0; block_out * channels],
             staged_start: 0,
             staged_len: 0,
-            to_discard: 0,
+            to_discard: delay,
         }
     }
 
@@ -216,9 +216,9 @@ impl StreamResampler {
         (self.delay + output_frames).div_ceil(self.block_out) * self.kernel.input_frames_next()
     }
 
-    /// 内部の状態を初期化し、次の `render` の先頭で遅延の分の出力を捨てる状態にする。 使い始める前と、
-    /// 入力の位置が飛ぶとき (シーク、ループの折り返し、`render` の失敗の後) に呼ぶ。 生成しただけでは、
-    /// 遅延の分を捨てる状態にならない。
+    /// 内部の状態を初期化し、次の `render` の先頭で遅延の分の出力を捨てる状態にする。 入力の位置が
+    /// 飛ぶとき (シーク、ループの折り返し、`render` の失敗の後) に呼ぶ。 生成した直後も同じ状態なので、
+    /// 最初の使い始めには要らない。
     pub fn reset(&mut self) {
         self.kernel.reset();
         self.staged_start = 0;
@@ -226,8 +226,8 @@ impl StreamResampler {
         self.to_discard = self.delay;
     }
 
-    /// `frames` フレームの出力を作る。 使い始める前に `reset` を呼ぶこと (生成しただけでは、遅延の分の
-    /// 出力を捨てない)。
+    /// `frames` フレームの出力を作る。 生成した直後と `reset` の後の最初の呼び出しでは、先頭の遅延の分の
+    /// 出力を捨てる。
     ///
     /// 入力のブロックが要るたびに、`fill(dst, n)` を呼ぶ。 `dst` は入力のバッファの次の `n × channels`
     /// サンプル (インターリーブ) で、呼び出し側が書く。 出力は、捨てる遅延を除いて、連続する区間ごとに
@@ -421,7 +421,7 @@ mod tests {
     fn render_skips_the_latency_and_hands_over_contiguous_output() {
         // 44100 → 48000 (入力のブロック 294、出力のブロック 320、遅延 160)。 入力はすべて 0.0。
         let mut r = StreamResampler::new(44100, 48000, 1, INPUT_BUFFER_FRAMES);
-        // 使い始めは `reset` で遅延の分の破棄を始める (生成しただけでは破棄しない)。
+        // `reset` の後も、生成直後と同じく遅延の分から破棄する。
         r.reset();
         let mut requested = Vec::new();
         let mut emitted = Vec::new();
@@ -438,6 +438,46 @@ mod tests {
         assert_eq!(requested, vec![294, 294]);
         // 1 ブロック目の残り 160 フレームと、2 ブロック目の先頭 40 フレーム。
         assert_eq!(emitted, vec![(0, 160), (160, 40)]);
+    }
+
+    #[test]
+    fn a_new_resampler_discards_the_latency_without_reset() {
+        // 生成直後も、`reset` の後と同じく、先頭の遅延の分 (160 フレーム) を捨てる。
+        let mut r = StreamResampler::new(44100, 48000, 1, INPUT_BUFFER_FRAMES);
+        let mut requested = Vec::new();
+        let mut emitted = Vec::new();
+        r.render(
+            200,
+            |dst, n| {
+                requested.push(n);
+                dst.fill(0.0);
+            },
+            |offset, s| emitted.push((offset, s.len())),
+        )
+        .unwrap();
+        assert_eq!(requested, vec![294, 294]);
+        assert_eq!(emitted, vec![(0, 160), (160, 40)]);
+    }
+
+    #[test]
+    fn the_latency_boundary_160_and_161_frames_needs_one_and_two_input_blocks() {
+        // 44100 → 48000 (入力のブロック 294、出力のブロック 320、遅延 160)。
+        // 遅延 160 + 160 = 320 フレームはちょうど 1 ブロック。 161 フレームなら 2 ブロック。
+        for (frames, expected) in [(160, vec![294]), (161, vec![294, 294])] {
+            let mut r = StreamResampler::new(44100, 48000, 1, INPUT_BUFFER_FRAMES);
+            r.reset();
+            let mut requested = Vec::new();
+            r.render(
+                frames,
+                |dst, n| {
+                    requested.push(n);
+                    dst.fill(0.0);
+                },
+                |_, _| {},
+            )
+            .unwrap();
+            assert_eq!(requested, expected, "{frames} frames");
+        }
     }
 
     #[test]
