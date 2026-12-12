@@ -7,13 +7,16 @@ mod common;
 use std::f64::consts::PI;
 use std::ops::Range;
 
-use common::{ScriptedEstimator, assert_output_invariants, matches_truth};
+use common::{
+    ScriptedEstimator, assert_output_invariants, matches_truth, sequence_a, sequence_b, sequence_c,
+    sequence_d, sequence_e,
+};
 use vox_analysis::{
     AnalysisProgress, AnalyzedNote, F0Estimator, F0Frame, Pyin, VocalAnalysisOutput, analyze_vocal,
     modulation,
 };
 use vox_model::{Cents, ExpressionTag};
-use vox_testkit::{SynthNote, note_sequence, voice};
+use vox_testkit::{SynthNote, note_sequence};
 
 const SAMPLE_RATE: u32 = 48000;
 /// 48000 Hz のホップ (`sample_rate / 200`)。 1 フレームは 5 ms。
@@ -127,14 +130,15 @@ fn n7_vibrato_goes_to_modulation_and_slow_sway_to_drift() {
             let drift = output.frames.drift()[frame].expect("ドリフトがある").0;
             let f0 = output.frames.f0()[frame].expect("有声のフレーム").0;
             if name == "5.5 Hz" {
-                // 折り返しの長さ (60 フレーム) の都合で 6.5 (コントローラーの裁定。 理由は thoughts)。
+                // 端の傾きを延ばした直線で埋めるので、端から 0.2 s のフレームでも小さい (測った値は 0.96)。
+                // 奇の折り返し 60 フレームのときは 5.64 で、限界を 6.5 にしていた。
                 assert!(
-                    drift.abs() <= 6.5,
+                    drift.abs() < 2.0,
                     "{name}: フレーム {frame}: |ドリフト| {drift}"
                 );
-                // 中心音高 + ドリフトは、揺れの中心の 6900 から 6.5 セント以内 (折り返し 60 での測定値は端から 0.2 s のフレームで -5.64)。
+                // 中心音高 + ドリフトは、揺れの中心の 6900 から 1.5 セント未満 (測った値は 0.61)。
                 assert!(
-                    (note.center.0 + drift - 6900.0).abs() <= 6.5,
+                    (note.center.0 + drift - 6900.0).abs() < 1.5,
                     "{name}: フレーム {frame}: 中心音高 {} + ドリフト {drift}",
                     note.center.0
                 );
@@ -385,39 +389,9 @@ fn n15_values_stay_in_range() {
     assert_values_in_range("しゃくりとフォールだけ", &output, pcm_len);
 }
 
-/// (e) 0.10-0.90 s に中心 6900・5.5 Hz・振れ幅 100 セントのビブラートの音、1.00-1.60 s に 6900 から 7100 へ
-/// 120 ms で直線に上がって 7100 を保つ音。
-fn sequence_e() -> Vec<f32> {
-    let gate = |t: f64, start: f64, end: f64| {
-        if t < start || t >= end {
-            return 0.0;
-        }
-        let fade = |x: f64| 0.5 * (1.0 - (PI * x.clamp(0.0, 1.0)).cos());
-        fade((t - start) / 0.005) * fade((end - t) / 0.005)
-    };
-    let seconds = |i: usize| i as f64 / f64::from(SAMPLE_RATE);
-    voice(
-        SAMPLE_RATE,
-        (1.7 * f64::from(SAMPLE_RATE)) as usize,
-        8,
-        |i| {
-            let t = seconds(i);
-            if t < 0.95 {
-                6900.0 + 50.0 * (2.0 * PI * 5.5 * (t - 0.10)).sin()
-            } else {
-                6900.0 + 200.0 * ((t - 1.00) / 0.12).clamp(0.0, 1.0)
-            }
-        },
-        |i| {
-            let t = seconds(i);
-            0.3 * gate(t, 0.10, 0.90).max(gate(t, 1.00, 1.60))
-        },
-    )
-}
-
 #[test]
 fn n4_vibrato_and_scoop_notes_meet_targets() {
-    let pcm = sequence_e();
+    let pcm = sequence_e().0;
     let output = analyze(&pcm, &Pyin::new());
     assert_output_invariants(&output, pcm.len());
     let truth = vec![(0.10, 0.90, 6900.0), (1.00, 1.60, 7100.0)];
@@ -438,5 +412,122 @@ fn n4_vibrato_and_scoop_notes_meet_targets() {
         output.notes[1].center.0 - 7100.0,
         output.notes[0].tags,
         output.notes[1].tags
+    );
+}
+
+/// 音符のすべてのフレームで、中心音高 + ドリフト + モジュレーションが F0 と 1e-9 以内で一致する。
+fn assert_f0_is_recomposed(name: &str, output: &VocalAnalysisOutput) {
+    for note in &output.notes {
+        for frame in frame_range(note) {
+            let drift = output.frames.drift()[frame]
+                .expect("音符のフレームはドリフトを持つ")
+                .0;
+            let modulation = modulation(&output.frames, note, frame)
+                .expect("音符のフレームはモジュレーションを持つ")
+                .0;
+            let f0 = output.frames.f0()[frame].expect("有声のフレーム").0;
+            assert!(
+                (note.center.0 + drift + modulation - f0).abs() <= 1e-9,
+                "{name}: フレーム {frame}: 中心音高 + ドリフト + モジュレーションが F0 と違う"
+            );
+        }
+    }
+}
+
+/// 中心 7000 の 5.5 Hz・振れ幅 `2 amp` (山と谷の差) の揺れ。 最初のフレームの位相は `phase` (周期の何倍か)。
+fn vibrato_frames(len: usize, amp: f64, phase: f64) -> Vec<f64> {
+    frames_of(len, |k| {
+        7000.0 + amp * (2.0 * PI * (5.5 * k as f64 * HOP_SECONDS + phase)).sin()
+    })
+}
+
+/// `vibrato_frames` に、しゃくり (最初の 40 フレームで 7000 − 150 から直線で上がる) と、フォール
+/// (最後の 51 フレームで 0 から −200 へ直線で下がる) を足した列。
+fn scoop_vibrato_fall_frames(len: usize, amp: f64, phase: f64) -> Vec<f64> {
+    let fall_start = len - 51;
+    let vibrato = vibrato_frames(len, amp, phase);
+    frames_of(len, |k| {
+        let scoop = if k < 40 {
+            -150.0 * (1.0 - k as f64 / 40.0)
+        } else {
+            0.0
+        };
+        let fall = if k >= fall_start {
+            -200.0 * (k - fall_start) as f64 / 50.0
+        } else {
+            0.0
+        };
+        vibrato[k] + scoop + fall
+    })
+}
+
+#[test]
+fn d4_every_frame_keeps_center_plus_drift_plus_modulation_equal_to_f0() {
+    // f028 の列 (a)〜(e) を pYIN で解析した結果。
+    let sequences = [
+        ("(a) 頭と末尾が無音", sequence_a_with_silence()),
+        ("(a)", sequence_a().0),
+        ("(b)", sequence_b().0),
+        ("(c) 再アタックあり", sequence_c(true).0),
+        ("(c) 再アタックなし", sequence_c(false).0),
+        ("(d)", sequence_d().0),
+        ("(e)", sequence_e().0),
+    ];
+    for (name, pcm) in sequences {
+        let output = analyze(&pcm, &Pyin::new());
+        assert_output_invariants(&output, pcm.len());
+        assert!(!output.notes.is_empty(), "{name}: 音符が 1 つ以上ある");
+        assert_f0_is_recomposed(name, &output);
+    }
+    // 区間ごとのドリフトの検証項目 (D1・D3・D5・D6・D10) の音符。
+    let mut notes: Vec<(String, Vec<f64>)> = vec![
+        (
+            "d1 ビブラートあり".into(),
+            scoop_vibrato_fall_frames(240, 50.0, 0.0),
+        ),
+        (
+            "d1 ビブラートなし".into(),
+            scoop_vibrato_fall_frames(240, 0.0, 0.0),
+        ),
+        ("d6 山と山".into(), vibrato_frames(183, 50.0, 0.25)),
+        ("d6 山で始まる".into(), vibrato_frames(201, 50.0, 0.25)),
+        ("d6 先頭の浅い谷".into(), vibrato_frames(201, 15.0, 0.75)),
+        ("d6 末尾の浅い谷".into(), vibrato_frames(201, 45.0, 0.25)),
+        ("d10 先頭の深い谷".into(), vibrato_frames(201, 50.0, 0.75)),
+        ("d10 末尾の深い谷".into(), vibrato_frames(201, 60.0, 0.25)),
+        ("d10 先頭 A = 20".into(), vibrato_frames(201, 20.0, 0.75)),
+        ("d10 先頭 A = 25".into(), vibrato_frames(201, 25.0, 0.75)),
+        ("d10 末尾 A = 50".into(), vibrato_frames(201, 50.0, 0.25)),
+        ("d10 末尾 A = 55".into(), vibrato_frames(201, 55.0, 0.25)),
+    ];
+    for i in 0..48 {
+        notes.push((
+            format!("d3・d5 位相 {i}/48"),
+            scoop_vibrato_fall_frames(240, 50.0, f64::from(i) / 48.0),
+        ));
+    }
+    for (name, f0) in notes {
+        let (output, _) = analyze_note(&f0);
+        assert!(!output.notes.is_empty(), "{name}: 音符が 1 つ以上ある");
+        assert_f0_is_recomposed(&name, &output);
+    }
+}
+
+#[test]
+fn d4_the_center_is_the_median_of_the_stable_part() {
+    // しゃくり・フォール付きで、ビブラートなし: 安定した部分 (フレーム 35〜201) の 167 個の中央値は 7000
+    // (7000 より低いのは、しゃくりの 5 個とフォールの 12 個だけで、残りの 150 個は 7000 ちょうど)。
+    let (output, _) = analyze_note(&scoop_vibrato_fall_frames(240, 0.0, 0.0));
+    let note = only_note(&output);
+    assert_eq!(frame_range(note), LEAD..LEAD + 240);
+    assert_eq!(note.center.0, 7000.0);
+    // ビブラートあり (位相 0): 安定した部分 (フレーム 34〜202) の 169 個の中央値は、信号から手で求めた値。
+    let (output, _) = analyze_note(&scoop_vibrato_fall_frames(240, 50.0, 0.0));
+    let note = only_note(&output);
+    assert_eq!(frame_range(note), LEAD..LEAD + 240);
+    assert!(
+        (note.center.0 - 7002.355322535482).abs() < 1e-6,
+        "{}",
+        note.center.0
     );
 }

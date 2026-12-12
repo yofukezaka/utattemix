@@ -1,4 +1,8 @@
-//! 音符の表現の分解: 中心音高 (安定した部分の中央値)、ドリフト (3 Hz 以下の低域通過)、タグ、信頼度。
+//! 音符の表現の分解: 中心音高 (安定した部分の中央値)、ドリフト、タグ、信頼度。
+//!
+//! ドリフトは音符を 3 つの区間に分けて求める。 先頭のしゃくりと末尾のフォールの区間 (安定した部分から外した
+//! フレーム) は「F0 − 中心音高」そのもので、安定した区間は、端の傾きを延ばした直線で前後を埋めた 3 Hz の
+//! 低域通過に、境目の近くで前後の区間の値からのつなぎを足したもの。
 //!
 //! 解釈 (閾値の境界の扱い) は `docs/thoughts/2026-12-12-f028-expression-tag-interpretation.md` に記録している。
 
@@ -21,8 +25,20 @@ const TAIL_TRIM_CENTS: f64 = 50.0;
 
 /// ドリフトの低域通過の遮断周波数 (Hz)。
 const DRIFT_CUTOFF_HZ: f64 = 3.0;
-/// 低域通過の前後に足す、奇の折り返しのフレーム数の上限。
-const REFLECT_FRAMES: usize = 60;
+/// 低域通過の前後を直線で埋めるフレーム数 (200 フレーム/s で 300 ms)。
+const EDGE_PAD_FRAMES: usize = 60;
+/// 端の直線の短い当てはめ (一様重み) の長さ (フレーム数。 200 フレーム/s で 180 ms)。
+const EDGE_FIT_SHORT_FRAMES: usize = 36;
+/// 端の直線の長い当てはめ (Hann 重み) の長さ (フレーム数。 200 フレーム/s で 540 ms)。
+const EDGE_FIT_LONG_FRAMES: usize = 108;
+/// 短い当てはめの残差の二乗平均平方根 (セント) がこれ以下なら、短い当てはめだけを使う。
+const EDGE_FIT_RESIDUAL_LOW_CENTS: f64 = 3.0;
+/// 短い当てはめの残差の二乗平均平方根 (セント) がこれ以上なら、長い当てはめだけを使う。
+const EDGE_FIT_RESIDUAL_HIGH_CENTS: f64 = 6.0;
+/// 端の直線の当てはめに必要な最少のフレーム数。 これ未満なら、傾き 0・窓の平均とする。
+const EDGE_FIT_MIN_FRAMES: usize = 4;
+/// 区間の境目から、安定した区間のドリフトを前後の区間の値からつなぐ範囲 (ms)。
+const BLEND_MS: u64 = 180;
 
 /// ビブラートの半周期の振れ幅の下限 (セント。 山と谷の差)。
 const VIBRATO_MIN_SWING_CENTS: f64 = 30.0;
@@ -52,8 +68,9 @@ pub(crate) struct Decomposition {
 /// 音符のフレームごとの F0 (セント) と有声確率から、中心音高・ドリフト・タグ・信頼度を求める。
 ///
 /// 中心音高は安定した部分 (先頭のしゃくりと末尾のフォールの部分を外した残り) の F0 の中央値。 ドリフトは
-/// 「F0 − 中心音高」を 3 Hz の低域通過に通した値、モジュレーションは「F0 − 中心音高 − ドリフト」で、タグは
-/// 中心音高とモジュレーションから決める。 `hop` は音源のサンプルレート `sample_rate` で数えたフレームの間隔。
+/// 「F0 − 中心音高」を区間ごとに求めた値 (`drift_by_parts`。 外した部分は「F0 − 中心音高」、安定した部分は
+/// 3 Hz の低域通過とつなぎ)、モジュレーションは「F0 − 中心音高 − ドリフト」で、タグは中心音高と
+/// モジュレーションから決める。 `hop` は音源のサンプルレート `sample_rate` で数えたフレームの間隔。
 ///
 /// 前提: `f0` は空でなく有限、`voiced_probability` は 0.0 以上 1.0 以下で `f0` と同じ長さ、`hop` は 1 以上、
 /// `sample_rate` は 0 でない。
@@ -68,11 +85,16 @@ pub(crate) fn decompose(
     let center = if range.is_empty() {
         median(f0)
     } else {
-        median(&f0[range])
+        median(&f0[range.clone()])
     };
     let frame_rate = f64::from(sample_rate) / hop as f64;
     let swing: Vec<f64> = f0.iter().map(|cents| cents - center).collect();
-    let drift = zero_phase_lowpass(&swing, frame_rate);
+    let drift = drift_by_parts(
+        &swing,
+        range,
+        frame_rate,
+        frames_within(BLEND_MS, hop, sample_rate),
+    );
     let modulation: Vec<f64> = swing
         .iter()
         .zip(&drift)
@@ -178,8 +200,8 @@ impl Biquad {
 }
 
 /// 4 次 Butterworth の低域通過 (遮断 3 Hz。 レートは解析のフレームのレート `frame_rate`) を前向きと後ろ向きに
-/// かける (位相ずれなし)。 端は奇の折り返し (2 x0 − x[i]) で min(60, 長さ − 1) フレームを足してからかけ、
-/// 足した分を捨てる。
+/// かける (位相ずれなし)。 端は、端の傾きを延ばした直線 (`edge_line`) で 60 フレームを足してからかけ、足した分を
+/// 捨てる。
 ///
 /// 4 次は Q = 1 / (2 cos(π/8)) と Q = 1 / (2 cos(3π/8)) の 2 次の 2 つ。 前後でかけた後の振幅の比は
 /// 1 / (1 + (f / 3)^8) (双一次変換のひずみ補正で、遮断の 3 Hz はどのレートでも 0.5)。
@@ -199,13 +221,17 @@ fn zero_phase_lowpass(values: &[f64], frame_rate: f64) -> Vec<f64> {
             1.0 / (2.0 * (3.0 * PI / 8.0).cos()),
         ),
     ];
-    let pad = REFLECT_FRAMES.min(values.len() - 1);
-    let first = values[0];
-    let last = values[values.len() - 1];
+    let pad = EDGE_PAD_FRAMES;
+    let start = edge_line(values, true);
+    let end = edge_line(values, false);
     let mut extended = Vec::with_capacity(values.len() + 2 * pad);
-    extended.extend((1..=pad).rev().map(|i| 2.0 * first - values[i]));
+    extended.extend(
+        (1..=pad)
+            .rev()
+            .map(|i| start.value - start.slope * i as f64),
+    );
     extended.extend_from_slice(values);
-    extended.extend((1..=pad).map(|i| 2.0 * last - values[values.len() - 1 - i]));
+    extended.extend((1..=pad).map(|i| end.value - end.slope * i as f64));
 
     let pass = |input: Vec<f64>| {
         sections
@@ -217,6 +243,180 @@ fn zero_phase_lowpass(values: &[f64], frame_rate: f64) -> Vec<f64> {
     let mut backward = pass(forward);
     backward.reverse();
     backward[pad..pad + values.len()].to_vec()
+}
+
+/// 区間の端から延ばす直線。 端のフレームを x = 0、内側へ 1 フレーム進むごとに x を 1 増やしたときの、
+/// 当てはめた直線 y = `value` + `slope` · x。 外側へ i フレーム延ばした値は `value` − `slope` · i。
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct EdgeLine {
+    /// 端 (x = 0) での値 (端のフレームの値ではなく、当てはめた直線の値)。
+    value: f64,
+    /// 内側へ進むときの 1 フレームあたりの傾き。
+    slope: f64,
+}
+
+/// 区間 `values` の端 (`from_start` が真なら先頭、偽なら末尾。 末尾は内側へ向きを反転して数える) から延ばす直線。
+///
+/// 端から内側の短い窓 (一様重み、`EDGE_FIT_SHORT_FRAMES`) と長い窓 (Hann 重み、`EDGE_FIT_LONG_FRAMES`) の、
+/// 2 本の重み付き最小二乗の直線を作り、短い当てはめの残差の二乗平均平方根 r から
+/// λ = clamp((6 − r) / (6 − 3), 0, 1) を求めて λ · 短 + (1 − λ) · 長 とする。 山・谷・中心を横切る位相によらず
+/// ビブラートの端の傾きを小さくしつつ (短い当てはめは残差が大きいので長い当てはめに寄る)、1 Hz のような
+/// ゆっくりした揺れの傾きを追う (残差が小さいので短い当てはめに寄る)。 窓の長さは区間の長さまで。
+/// 窓が 4 フレーム未満なら傾き 0・窓の平均、1 フレームなら傾き 0・そのフレームの値。
+fn edge_line(values: &[f64], from_start: bool) -> EdgeLine {
+    let inward: Vec<f64> = if from_start {
+        values.to_vec()
+    } else {
+        values.iter().rev().copied().collect()
+    };
+    let short_window = &inward[..EDGE_FIT_SHORT_FRAMES.min(inward.len())];
+    let long_window = &inward[..EDGE_FIT_LONG_FRAMES.min(inward.len())];
+    let short = fit_line(short_window, false);
+    let long = fit_line(long_window, true);
+    let residual = residual_rms(short_window, short);
+    let short_weight = ((EDGE_FIT_RESIDUAL_HIGH_CENTS - residual)
+        / (EDGE_FIT_RESIDUAL_HIGH_CENTS - EDGE_FIT_RESIDUAL_LOW_CENTS))
+        .clamp(0.0, 1.0);
+    EdgeLine {
+        value: short_weight * short.value + (1.0 - short_weight) * long.value,
+        slope: short_weight * short.slope + (1.0 - short_weight) * long.slope,
+    }
+}
+
+/// `window` (先頭が x = 0) への重み付き最小二乗の直線。 重みは、`hann` なら sin²(π (x + 0.5) / 窓の長さ)、
+/// そうでなければ一様。 窓が `EDGE_FIT_MIN_FRAMES` 未満なら、傾き 0・窓の平均 (空なら 0)。
+fn fit_line(window: &[f64], hann: bool) -> EdgeLine {
+    let len = window.len();
+    if len < EDGE_FIT_MIN_FRAMES {
+        let mean = if len == 0 {
+            0.0
+        } else {
+            window.iter().sum::<f64>() / len as f64
+        };
+        return EdgeLine {
+            value: mean,
+            slope: 0.0,
+        };
+    }
+    let weights: Vec<f64> = (0..len)
+        .map(|x| {
+            if hann {
+                (PI * (x as f64 + 0.5) / len as f64).sin().powi(2)
+            } else {
+                1.0
+            }
+        })
+        .collect();
+    let total: f64 = weights.iter().sum();
+    let mean_x = weights
+        .iter()
+        .enumerate()
+        .map(|(x, weight)| weight * x as f64)
+        .sum::<f64>()
+        / total;
+    let mean_y = weights
+        .iter()
+        .zip(window)
+        .map(|(weight, y)| weight * y)
+        .sum::<f64>()
+        / total;
+    let mut covariance = 0.0;
+    let mut variance = 0.0;
+    for (x, (weight, y)) in weights.iter().zip(window).enumerate() {
+        let dx = x as f64 - mean_x;
+        covariance += weight * dx * (y - mean_y);
+        variance += weight * dx * dx;
+    }
+    let slope = if variance > 0.0 {
+        covariance / variance
+    } else {
+        0.0
+    };
+    EdgeLine {
+        value: mean_y - slope * mean_x,
+        slope,
+    }
+}
+
+/// `window` (先頭が x = 0) と直線 `line` の差の二乗平均平方根。 窓が `EDGE_FIT_MIN_FRAMES` 未満なら 0。
+fn residual_rms(window: &[f64], line: EdgeLine) -> f64 {
+    if window.len() < EDGE_FIT_MIN_FRAMES {
+        return 0.0;
+    }
+    let sum: f64 = window
+        .iter()
+        .enumerate()
+        .map(|(x, y)| (y - (line.value + line.slope * x as f64)).powi(2))
+        .sum();
+    (sum / window.len() as f64).sqrt()
+}
+
+/// 安定した区間の低域通過の値 `lowpassed` の、境目に近いフレームを、前後の区間の値からつなぐ。
+///
+/// `lead` はしゃくりの区間の最後のフレームの swing、`tail` はフォールの区間の最初のフレームの swing (その
+/// 区間がなければ `None`)。 境目に接するフレームを 0 とした番号 j の重みは w(j) = 1 − j / B (j ≥ B なら 0)、
+/// drift[j] = lp[j] + w_lead(j) · (lead − lp[0]) + w_tail(j) · (tail − lp[n − 1])。 境目に接するフレームでは
+/// ドリフトが隣の区間の swing と等しくなり、B フレームかけて低域通過の値へ戻る。 各側の B は
+/// min(`blend_frames`, ceil(n / 2)) に制限し、2 つの重みの和が 1 を超えるフレームでは、両方を和で割る。
+fn blend_edges(lowpassed: &mut [f64], lead: Option<f64>, tail: Option<f64>, blend_frames: usize) {
+    let len = lowpassed.len();
+    if len == 0 {
+        return;
+    }
+    let blend = blend_frames.min(len.div_ceil(2));
+    let ramp = |distance: usize| {
+        if distance >= blend {
+            0.0
+        } else {
+            1.0 - distance as f64 / blend as f64
+        }
+    };
+    let lead_offset = lead.map(|swing| swing - lowpassed[0]);
+    let tail_offset = tail.map(|swing| swing - lowpassed[len - 1]);
+    for (index, value) in lowpassed.iter_mut().enumerate() {
+        let mut lead_weight = if lead_offset.is_some() {
+            ramp(index)
+        } else {
+            0.0
+        };
+        let mut tail_weight = if tail_offset.is_some() {
+            ramp(len - 1 - index)
+        } else {
+            0.0
+        };
+        let sum = lead_weight + tail_weight;
+        if sum > 1.0 {
+            lead_weight /= sum;
+            tail_weight /= sum;
+        }
+        *value +=
+            lead_weight * lead_offset.unwrap_or(0.0) + tail_weight * tail_offset.unwrap_or(0.0);
+    }
+}
+
+/// 音符のフレームごとの swing (F0 − 中心音高) から、区間ごとにドリフトを求める。
+///
+/// `range` は安定した区間 (空なら音符全体)。 その前 (しゃくり) と後 (フォール) の区間のドリフトは swing
+/// そのもの。 安定した区間は、`zero_phase_lowpass` に `blend_edges` でつなぎを足したもの (`blend_frames` は
+/// つなぎの範囲のフレーム数)。
+fn drift_by_parts(
+    swing: &[f64],
+    range: Range<usize>,
+    frame_rate: f64,
+    blend_frames: usize,
+) -> Vec<f64> {
+    let range = if range.is_empty() {
+        0..swing.len()
+    } else {
+        range
+    };
+    let mut drift = swing.to_vec();
+    let mut stable = zero_phase_lowpass(&swing[range.clone()], frame_rate);
+    let lead = (range.start > 0).then(|| swing[range.start - 1]);
+    let tail = (range.end < swing.len()).then(|| swing[range.end]);
+    blend_edges(&mut stable, lead, tail, blend_frames);
+    drift[range].copy_from_slice(&stable);
+    drift
 }
 
 /// 保存した `f32` の有声確率の平均 (逐次の和。 `f64` で足す)。 空なら 0.0。
@@ -491,14 +691,15 @@ mod tests {
 
     #[test]
     fn lowpass_follows_a_slow_sway_with_no_phase_shift_and_a_bounded_edge_error() {
-        // 1 Hz・振れ幅 100 (1 周期の 201 フレーム)。 端から 0.2 s (40 フレーム) を除く内側は 0.5 セント未満
-        // (測った値 0.19)、端 (最後のフレームが最大) も 1.5 セント未満 (測った値 0.99)。 奇の折り返しが 60 フレーム
-        // (300 ms) あるので、端の過渡応答が小さい (折り返しが 12 フレームのときは右端の最後のフレームで 24 セント)。
+        // 1 Hz・振れ幅 100 (1 周期の 201 フレーム)。 端から 0.2 s (40 フレーム) を除く内側は 0.6 セント未満
+        // (測った値 0.299)、端 (最後のフレームが最大) も 5.5 セント未満 (測った値 2.607)。 端は、奇の折り返しを
+        // やめて、端の傾きを延ばした直線 (短い当てはめと長い当てはめを混ぜる) で埋めるので、奇の折り返しのとき
+        // (内側 0.19、端 0.99) より大きい。
         let input = sine_frames(201, 1.0, 100.0, 0, 200);
         let output = zero_phase_lowpass(&input, FRAME_RATE);
         for k in 0..201 {
             let error = (output[k] - input[k]).abs();
-            let limit = if (40..=160).contains(&k) { 0.5 } else { 1.5 };
+            let limit = if (40..=160).contains(&k) { 0.6 } else { 5.5 };
             assert!(error < limit, "フレーム {k}: {} と {}", output[k], input[k]);
         }
     }
@@ -731,5 +932,503 @@ mod tests {
         f0.extend([7000.0; 50]);
         let result = decompose(&f0, &[1.0; 100], HOP, SAMPLE_RATE);
         assert_eq!(result.center, 7000.0);
+    }
+
+    #[test]
+    fn edge_line_of_a_straight_line_is_exact() {
+        let values: Vec<f64> = (0..200).map(|k| 10.0 + 0.5 * k as f64).collect();
+        let start = edge_line(&values, true);
+        assert!((start.value - 10.0).abs() < 1e-9, "{start:?}");
+        assert!((start.slope - 0.5).abs() < 1e-9, "{start:?}");
+        // 末尾は内側 (値が小さくなる向き) へ数えるので、傾きの符号が逆。
+        let end = edge_line(&values, false);
+        assert!((end.value - 109.5).abs() < 1e-9, "{end:?}");
+        assert!((end.slope - -0.5).abs() < 1e-9, "{end:?}");
+    }
+
+    #[test]
+    fn edge_line_of_short_inputs() {
+        for from_start in [true, false] {
+            let single = edge_line(&[3.0], from_start);
+            assert_eq!((single.value, single.slope), (3.0, 0.0));
+            // 窓が 4 フレーム未満なら、平均と傾き 0。
+            let three = edge_line(&[1.0, 2.0, 6.0], from_start);
+            assert!((three.value - 3.0).abs() < 1e-9, "{three:?}");
+            assert_eq!(three.slope, 0.0);
+        }
+    }
+
+    #[test]
+    fn blend_edges_moves_from_the_boundary_value_to_the_lowpass_linearly() {
+        let mut drift = vec![0.0; 100];
+        blend_edges(&mut drift, Some(10.0), None, 36);
+        assert!((drift[0] - 10.0).abs() < 1e-12, "{}", drift[0]);
+        assert!((drift[18] - 5.0).abs() < 1e-12, "{}", drift[18]);
+        assert!((drift[35] - 10.0 / 36.0).abs() < 1e-12, "{}", drift[35]);
+        assert!(drift[36].abs() < 1e-12, "{}", drift[36]);
+        assert!(drift[99].abs() < 1e-12, "{}", drift[99]);
+        // 末尾側は、最後のフレームから内側へ同じ形。
+        let mut drift = vec![0.0; 100];
+        blend_edges(&mut drift, None, Some(-10.0), 36);
+        assert!((drift[99] - -10.0).abs() < 1e-12, "{}", drift[99]);
+        assert!((drift[81] - -5.0).abs() < 1e-12, "{}", drift[81]);
+        assert!((drift[64] - -10.0 / 36.0).abs() < 1e-12, "{}", drift[64]);
+        assert!(drift[63].abs() < 1e-12, "{}", drift[63]);
+    }
+
+    #[test]
+    fn blend_edges_limits_each_side_to_half_and_normalizes() {
+        let expected: [(usize, Vec<f64>); 3] = [
+            (1, vec![-5.0]),
+            (2, vec![10.0, -20.0]),
+            (5, vec![10.0, 20.0 / 3.0, -10.0 / 3.0, -40.0 / 3.0, -20.0]),
+        ];
+        for (len, want) in expected {
+            let mut drift = vec![0.0; len];
+            blend_edges(&mut drift, Some(10.0), Some(-20.0), 36);
+            assert_eq!(drift.len(), want.len());
+            for (k, (got, want)) in drift.iter().zip(&want).enumerate() {
+                assert!(
+                    (got - want).abs() < 1e-12,
+                    "長さ {len}、{k} 番目: {got} と {want}"
+                );
+            }
+        }
+    }
+
+    /// `7000 + amp · sin(2π (hz · k / 200 + phase))` の `len` フレーム (セント)。
+    fn vib(len: usize, amp: f64, hz: f64, phase: f64) -> Vec<f64> {
+        (0..len)
+            .map(|k| 7000.0 + amp * (2.0 * PI * (hz * k as f64 / FRAME_RATE + phase)).sin())
+            .collect()
+    }
+
+    /// しゃくり (k < 40 で 7000 − 150 から直線で上がる)、5.5 Hz・振れ幅 `2 amp` の揺れ、フォール
+    /// (最後の 51 フレームで 0 から −200 へ直線で下がる) を足した `len` フレーム。
+    fn scoop_vibrato_fall(len: usize, amp: f64, phase: f64) -> Vec<f64> {
+        let fall_start = len - 51;
+        (0..len)
+            .map(|k| {
+                let scoop = if k < 40 {
+                    -150.0 * (1.0 - k as f64 / 40.0)
+                } else {
+                    0.0
+                };
+                let fall = if k >= fall_start {
+                    -200.0 * (k - fall_start) as f64 / 50.0
+                } else {
+                    0.0
+                };
+                7000.0
+                    + amp * (2.0 * PI * (5.5 * k as f64 / FRAME_RATE + phase)).sin()
+                    + scoop
+                    + fall
+            })
+            .collect()
+    }
+
+    /// `decompose` の結果と、そこから求めた swing (F0 − 中心音高)・モジュレーション (swing − ドリフト)。
+    struct Parts {
+        center: f64,
+        swing: Vec<f64>,
+        drift: Vec<f64>,
+        modulation: Vec<f64>,
+    }
+
+    impl Parts {
+        /// 中心が 7000 の信号で、「中心音高 + ドリフト」が 7000 から外れた量。
+        fn dev(&self, frame: usize) -> f64 {
+            (self.center + self.drift[frame] - 7000.0).abs()
+        }
+    }
+
+    fn parts_of(f0: &[f64]) -> Parts {
+        let result = decompose(f0, &vec![1.0; f0.len()], HOP, SAMPLE_RATE);
+        let swing: Vec<f64> = f0.iter().map(|cents| cents - result.center).collect();
+        let modulation = swing
+            .iter()
+            .zip(&result.drift)
+            .map(|(swing, drift)| swing - drift)
+            .collect();
+        Parts {
+            center: result.center,
+            swing,
+            drift: result.drift,
+            modulation,
+        }
+    }
+
+    /// 最大と最小の差。
+    fn spread(values: &[f64]) -> f64 {
+        let max = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let min = values.iter().copied().fold(f64::INFINITY, f64::min);
+        max - min
+    }
+
+    #[test]
+    fn d1_scoop_and_fall_frames_take_the_swing_and_no_modulation() {
+        // (振れ幅 A、安定した部分の開始、終了)。 範囲は stable_range の結果 (手で数えた値)。
+        for (amp, start, end) in [(50.0, 34, 203), (0.0, 35, 202)] {
+            let f0 = scoop_vibrato_fall(240, amp, 0.0);
+            assert_eq!(range_of(&f0), (start, end), "A = {amp}: 安定した部分");
+            let parts = parts_of(&f0);
+            assert_eq!(parts.drift.len(), 240);
+            for k in (0..start).chain(end..240) {
+                assert!(
+                    (parts.drift[k] - parts.swing[k]).abs() <= 1e-9,
+                    "A = {amp}: フレーム {k}: ドリフト {}、swing {}",
+                    parts.drift[k],
+                    parts.swing[k]
+                );
+                assert!(
+                    parts.modulation[k].abs() <= 1e-9,
+                    "A = {amp}: フレーム {k}: モジュレーション {}",
+                    parts.modulation[k]
+                );
+            }
+            if amp > 0.0 {
+                // つなぎの範囲 (境目から 36 フレーム) より内側では、揺れがモジュレーションに入る。
+                let inner = &parts.modulation[start + 36..end - 36];
+                assert!(
+                    spread(inner) >= 70.0,
+                    "A = {amp}: 内側のモジュレーションの幅 {}",
+                    spread(inner)
+                );
+            }
+        }
+        // しゃくり・フォールのない音符では、どのフレームも区間に入らない。
+        assert_eq!(range_of(&vib(200, 50.0, 5.5, 0.25)), (0, 200));
+    }
+
+    #[test]
+    fn d1_trim_boundaries_are_the_f028_ones() {
+        // 7000 が 95 フレーム (中央値 7000) と、先頭か末尾の 5 フレーム。
+        let lead = |cents: f64| {
+            let mut f0 = vec![7000.0; 100];
+            f0[..5].fill(cents);
+            f0
+        };
+        let tail = |cents: f64| {
+            let mut f0 = vec![7000.0; 100];
+            f0[95..].fill(cents);
+            f0
+        };
+        let worst = |parts: &Parts, frames: Range<usize>| {
+            frames
+                .map(|k| (parts.drift[k] - parts.swing[k]).abs())
+                .fold(0.0, f64::max)
+        };
+        // 中央値 − 20 ちょうどは区間に入らない (ドリフトは低域通過の値で、swing と離れる)。
+        let parts = parts_of(&lead(6980.0));
+        assert_eq!(range_of(&lead(6980.0)), (0, 100));
+        assert!(worst(&parts, 0..5) > 1.0, "{}", worst(&parts, 0..5));
+        // − 20.5 は区間に入り、ドリフト = swing。
+        let parts = parts_of(&lead(6979.5));
+        assert_eq!(range_of(&lead(6979.5)), (5, 100));
+        assert!(worst(&parts, 0..5) <= 1e-9, "{}", worst(&parts, 0..5));
+        // 末尾は − 50 ちょうどが区間に入らず、− 50.5 が入る。
+        let parts = parts_of(&tail(6950.0));
+        assert_eq!(range_of(&tail(6950.0)), (0, 100));
+        assert!(worst(&parts, 95..100) > 1.0, "{}", worst(&parts, 95..100));
+        let parts = parts_of(&tail(6949.5));
+        assert_eq!(range_of(&tail(6949.5)), (0, 95));
+        assert!(worst(&parts, 95..100) <= 1e-9, "{}", worst(&parts, 95..100));
+    }
+
+    #[test]
+    fn d2_vibrato_crossing_phases_do_not_leave_the_swing_in_the_edge_drift() {
+        // 中心を上りと下りで横切る位相で始まる・終わる音符 (f028 でも通る位相)。
+        for (len, phase) in [
+            (201, 0.0),
+            (201, 0.5),
+            (200, 0.0),
+            (200, 0.5),
+            (128, 0.0),
+            (128, 0.5),
+        ] {
+            let f0 = vib(len, 50.0, 5.5, phase);
+            assert_eq!(range_of(&f0), (0, len), "長さ {len}、位相 {phase}");
+            let parts = parts_of(&f0);
+            for (name, frames) in [("先頭", 0..36), ("末尾", len - 36..len)] {
+                for k in frames.clone() {
+                    assert!(
+                        parts.dev(k) < 17.0,
+                        "長さ {len}、位相 {phase}、{name}、フレーム {k}: dev {}",
+                        parts.dev(k)
+                    );
+                    assert!(
+                        parts.drift[k].abs() < 20.0,
+                        "長さ {len}、位相 {phase}、{name}、フレーム {k}: |ドリフト| {}",
+                        parts.drift[k].abs()
+                    );
+                }
+                assert!(
+                    spread(&parts.modulation[frames]) >= 60.0,
+                    "長さ {len}、位相 {phase}、{name}: モジュレーションの幅"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn d2_a_one_hertz_sway_stays_in_the_drift() {
+        for len in [201, 401] {
+            let f0 = vib(len, 50.0, 1.0, 0.0);
+            let parts = parts_of(&f0);
+            for k in 0..len {
+                assert!(
+                    (parts.drift[k] - parts.swing[k]).abs() < 5.5,
+                    "長さ {len}、フレーム {k}: ドリフト {}、swing {}",
+                    parts.drift[k],
+                    parts.swing[k]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn d6_peaks_and_untrimmed_troughs_at_the_edges_stay_out_of_the_drift() {
+        // (名前、F0、先頭を確かめる、末尾を確かめる、dev の限界、|ドリフト| の限界)。
+        // |ドリフト| の限界は、実装で測った最悪 (山と山 3.477、山で始まる 2.680、先頭の浅い谷 0.804、
+        // 末尾の浅い谷 2.390) の約 2 倍を小数 1 桁に切り上げた値。 f028 (奇の折り返し) の最悪は 49.562、
+        // 50.378、15.113、44.428 で、どの限界も超える。
+        let cases = [
+            ("山と山", vib(183, 50.0, 5.5, 0.25), true, true, 6.0, 7.0),
+            (
+                "山で始まる",
+                vib(201, 50.0, 5.5, 0.25),
+                true,
+                false,
+                6.0,
+                5.4,
+            ),
+            (
+                "先頭の浅い谷",
+                vib(201, 15.0, 5.5, 0.75),
+                true,
+                false,
+                2.5,
+                1.7,
+            ),
+            (
+                "末尾の浅い谷",
+                vib(201, 45.0, 5.5, 0.25),
+                false,
+                true,
+                7.0,
+                4.8,
+            ),
+        ];
+        for (name, f0, check_lead, check_tail, dev_limit, drift_limit) in cases {
+            let len = f0.len();
+            assert_eq!(range_of(&f0), (0, len), "{name}: 区間に入らない");
+            let parts = parts_of(&f0);
+            let mut frames = Vec::new();
+            if check_lead {
+                frames.extend(0..36);
+            }
+            if check_tail {
+                frames.extend(len - 36..len);
+            }
+            for k in frames {
+                assert!(
+                    parts.dev(k) < dev_limit,
+                    "{name}: フレーム {k}: dev {}",
+                    parts.dev(k)
+                );
+                assert!(
+                    parts.drift[k].abs() < drift_limit,
+                    "{name}: フレーム {k}: |ドリフト| {}",
+                    parts.drift[k].abs()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn d10_deep_troughs_become_scoop_and_fall_frames() {
+        // 先頭: 深い谷で始まる。 フレーム 0〜6 が区間に入る。
+        let f0 = vib(201, 50.0, 5.5, 0.75);
+        assert_eq!(range_of(&f0), (7, 201));
+        let parts = parts_of(&f0);
+        for k in 0..7 {
+            assert!(
+                (parts.drift[k] - parts.swing[k]).abs() <= 1e-9,
+                "先頭: フレーム {k}"
+            );
+            assert!(parts.modulation[k].abs() <= 1e-9, "先頭: フレーム {k}");
+        }
+        // 安定した区間の最初のフレーム (7) のドリフトは、区間の最後のフレーム (6) の swing から始まる。
+        assert!((parts.drift[7] - parts.swing[6]).abs() <= 1e-9);
+        assert!(parts.modulation[7].abs() > 0.01, "{}", parts.modulation[7]);
+        for (k, drift) in parts.drift.iter().enumerate().take(201 - 36).skip(7 + 36) {
+            assert!(
+                drift.abs() < 8.0,
+                "先頭: フレーム {k}: |ドリフト| {}",
+                drift.abs()
+            );
+        }
+
+        // 末尾: 深い谷で終わる。 フレーム 197〜200 が区間に入る。
+        let f0 = vib(201, 60.0, 5.5, 0.25);
+        assert_eq!(range_of(&f0), (0, 197));
+        let parts = parts_of(&f0);
+        for k in 197..201 {
+            assert!(
+                (parts.drift[k] - parts.swing[k]).abs() <= 1e-9,
+                "末尾: フレーム {k}"
+            );
+            assert!(parts.modulation[k].abs() <= 1e-9, "末尾: フレーム {k}");
+        }
+        assert!((parts.drift[196] - parts.swing[197]).abs() <= 1e-9);
+        assert!(
+            parts.modulation[196].abs() > 0.01,
+            "{}",
+            parts.modulation[196]
+        );
+        for (k, drift) in parts.drift.iter().enumerate().take(197 - 36).skip(36) {
+            assert!(
+                drift.abs() < 8.0,
+                "末尾: フレーム {k}: |ドリフト| {}",
+                drift.abs()
+            );
+        }
+    }
+
+    #[test]
+    fn d10_trough_depth_boundaries_decide_which_frames_are_scoop_and_fall() {
+        // 先頭の深さの境界 (測った値): 振れ幅 20 は区間に入らず (0 フレーム)、25 は先頭の 4 フレームが入る。
+        for (amp, scoop_frames) in [(20.0, 0), (25.0, 4)] {
+            let f0 = vib(201, amp, 5.5, 0.75);
+            assert_eq!(range_of(&f0).0, scoop_frames, "A = {amp}");
+            let parts = parts_of(&f0);
+            for k in 0..scoop_frames {
+                assert!(
+                    (parts.drift[k] - parts.swing[k]).abs() <= 1e-9,
+                    "A = {amp}: フレーム {k}"
+                );
+                assert!(parts.modulation[k].abs() <= 1e-9, "A = {amp}: フレーム {k}");
+            }
+            if scoop_frames == 0 {
+                // 区間に入らない谷のフレームでは、ドリフトが swing に固定されない。
+                assert!(
+                    parts.modulation[0].abs() > 1.0,
+                    "A = {amp}: {}",
+                    parts.modulation[0]
+                );
+            }
+        }
+        // 末尾の深さの境界: 振れ幅 50 は区間に入らず、55 は末尾の 3 フレームが入る。
+        for (amp, fall_frames) in [(50.0, 0), (55.0, 3)] {
+            let f0 = vib(201, amp, 5.5, 0.25);
+            assert_eq!(range_of(&f0).1, 201 - fall_frames, "A = {amp}");
+            let parts = parts_of(&f0);
+            for k in 201 - fall_frames..201 {
+                assert!(
+                    (parts.drift[k] - parts.swing[k]).abs() <= 1e-9,
+                    "A = {amp}: フレーム {k}"
+                );
+                assert!(parts.modulation[k].abs() <= 1e-9, "A = {amp}: フレーム {k}");
+            }
+            if fall_frames == 0 {
+                assert!(
+                    parts.modulation[200].abs() > 1.0,
+                    "A = {amp}: {}",
+                    parts.modulation[200]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn d3_the_drift_does_not_jump_at_the_boundaries() {
+        for i in 0..48 {
+            let phase = f64::from(i) / 48.0;
+            let f0 = scoop_vibrato_fall(240, 50.0, phase);
+            let (start, end) = range_of(&f0);
+            assert!(start > 0 && end < 240, "位相 {i}/48: ({start}, {end})");
+            let parts = parts_of(&f0);
+            for (before, after) in [(start - 1, start), (end - 1, end)] {
+                let drift_step = (parts.drift[after] - parts.drift[before]).abs();
+                let f0_step = (f0[after] - f0[before]).abs();
+                assert!(
+                    drift_step <= f0_step + 1.0,
+                    "位相 {i}/48: フレーム {before}→{after}: ドリフトの差 {drift_step}、F0 の差 {f0_step}"
+                );
+            }
+            for k in start - 1..end {
+                let step = (parts.drift[k + 1] - parts.drift[k]).abs();
+                assert!(step < 6.0, "位相 {i}/48: フレーム {k}→{}: {step}", k + 1);
+            }
+            for k in (0..start).chain(end..240) {
+                assert!(
+                    parts.modulation[k].abs() <= 1e-9,
+                    "位相 {i}/48: フレーム {k}: {}",
+                    parts.modulation[k]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn d5_center_plus_drift_has_no_vibrato_inside_and_equals_f0_outside() {
+        for i in 0..48 {
+            let phase = f64::from(i) / 48.0;
+            let f0 = scoop_vibrato_fall(240, 50.0, phase);
+            let (start, end) = range_of(&f0);
+            let parts = parts_of(&f0);
+            for k in 76..152 {
+                assert!(
+                    parts.dev(k) < 8.5,
+                    "位相 {i}/48: フレーム {k}: dev {}",
+                    parts.dev(k)
+                );
+            }
+            for k in (0..start).chain(end..240) {
+                assert!(
+                    (parts.center + parts.drift[k] - f0[k]).abs() <= 1e-9,
+                    "位相 {i}/48: フレーム {k}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn short_stable_parts_stay_finite_and_continuous() {
+        for stable_len in [1_usize, 2, 5, 20, 40, 72] {
+            for i in 0..16 {
+                let phase = f64::from(i) / 16.0;
+                // 中心 7000 からの差 (swing)。 しゃくり 20 フレーム、安定した部分、フォール 30 フレーム。
+                let mut swing: Vec<f64> = (0..20).map(|k| -150.0 + 6.5 * f64::from(k)).collect();
+                swing.extend(
+                    (0..stable_len)
+                        .map(|j| 50.0 * (2.0 * PI * (5.5 * j as f64 / FRAME_RATE + phase)).sin()),
+                );
+                swing.extend((0..30).map(|k| -60.0 - 7.0 * f64::from(k)));
+                let range = 20..20 + stable_len;
+                let drift = drift_by_parts(&swing, range.clone(), FRAME_RATE, 36);
+                assert_eq!(drift.len(), swing.len(), "長さ {stable_len}、位相 {i}/16");
+                assert!(
+                    drift.iter().all(|value| value.is_finite()),
+                    "長さ {stable_len}、位相 {i}/16"
+                );
+                for k in (0..range.start).chain(range.end..swing.len()) {
+                    assert!(
+                        (drift[k] - swing[k]).abs() <= 1e-9,
+                        "長さ {stable_len}、位相 {i}/16: フレーム {k}"
+                    );
+                }
+                let allowance = if stable_len == 1 { 20.0 } else { 1.0 };
+                for (before, after) in [(range.start - 1, range.start), (range.end - 1, range.end)]
+                {
+                    let drift_step = (drift[after] - drift[before]).abs();
+                    let f0_step = (swing[after] - swing[before]).abs();
+                    assert!(
+                        drift_step <= f0_step + allowance,
+                        "長さ {stable_len}、位相 {i}/16: フレーム {before}→{after}: ドリフトの差 {drift_step}、F0 の差 {f0_step}"
+                    );
+                }
+            }
+        }
     }
 }

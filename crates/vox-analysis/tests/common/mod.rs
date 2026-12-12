@@ -4,12 +4,14 @@
 #![allow(dead_code)]
 
 use std::cell::RefCell;
+use std::f64::consts::PI;
 
 use vox_analysis::{AnalysisProgress, F0Estimator, F0Frame, F0Track, VocalAnalysisOutput};
 use vox_model::{
     FrameClass, FrameCount, Layered, Note, NoteId, OutputSpan, TimingLayers, TrackFrame,
     group_phrases,
 };
+use vox_testkit::{SynthNote, noise, note_sequence, voice};
 
 /// 決まった F0 を返すテスト用の推定器。 進捗は 0.0 と 1.0 を報告し、キャンセルされていたら `None` を返す。
 /// PCM とサンプルレートは使わない (pYIN の誤差を入れずに、閾値の境界を確かめるため)。
@@ -256,4 +258,143 @@ pub fn matches_truth(
         }
     }
     Ok(())
+}
+
+// ---- 合成の音符の列 (a)〜(e)。 音符分割のテストと、表現の分解のテストが使う。 ----
+
+/// 合成音源のサンプルレート。
+const SAMPLE_RATE: u32 = 48000;
+
+/// 正解の音符 (開始 (秒)、終了 (秒)、中心音高 (セント)) の列。
+pub type Truth = Vec<(f64, f64, f64)>;
+
+/// 時刻 `t` (秒) の振幅の包絡。 `start` 以上 `end` 未満で 1.0、両端に 5 ms の余弦の上げ下げ。
+pub fn gate(t: f64, start: f64, end: f64) -> f64 {
+    if t < start || t >= end {
+        return 0.0;
+    }
+    let fade = |x: f64| 0.5 * (1.0 - (PI * x.clamp(0.0, 1.0)).cos());
+    fade((t - start) / 0.005) * fade((end - t) / 0.005)
+}
+
+pub fn seconds(i: usize) -> f64 {
+    i as f64 / f64::from(SAMPLE_RATE)
+}
+
+pub fn synth(start: f64, end: f64, cents: f64) -> SynthNote {
+    SynthNote { start, end, cents }
+}
+
+/// (a) 無音で区切った音符。
+pub fn sequence_a() -> (Vec<f32>, Truth) {
+    let pcm = note_sequence(
+        SAMPLE_RATE,
+        1.80,
+        &[
+            synth(0.10, 0.50, 6900.0),
+            synth(0.60, 1.00, 7200.0),
+            synth(1.10, 1.60, 6700.0),
+        ],
+    );
+    let truth = vec![
+        (0.10, 0.50, 6900.0),
+        (0.60, 1.00, 7200.0),
+        (1.10, 1.60, 6700.0),
+    ];
+    (pcm, truth)
+}
+
+/// (b) レガート。
+pub fn sequence_b() -> (Vec<f32>, Truth) {
+    let pcm = note_sequence(
+        SAMPLE_RATE,
+        1.50,
+        &[
+            synth(0.10, 0.50, 6900.0),
+            synth(0.50, 0.90, 7100.0),
+            synth(0.90, 1.30, 6600.0),
+        ],
+    );
+    let truth = vec![
+        (0.10, 0.50, 6900.0),
+        (0.50, 0.90, 7100.0),
+        (0.90, 1.30, 6600.0),
+    ];
+    (pcm, truth)
+}
+
+/// (c) 6900 の音を 0.10-0.90 s に置く。 `reattack` なら、振幅を 0.48-0.50 s で 0.3 から 0.03 へ直線で下げ、
+/// 0.50-0.505 s で 0.3 へ戻す。
+pub fn sequence_c(reattack: bool) -> (Vec<f32>, Truth) {
+    let mut pcm = note_sequence(SAMPLE_RATE, 1.0, &[synth(0.10, 0.90, 6900.0)]);
+    if reattack {
+        for (i, sample) in pcm.iter_mut().enumerate() {
+            let t = seconds(i);
+            let gain = if (0.48..0.50).contains(&t) {
+                1.0 - 0.9 * (t - 0.48) / 0.02
+            } else if (0.50..0.505).contains(&t) {
+                0.1 + 0.9 * (t - 0.50) / 0.005
+            } else {
+                1.0
+            };
+            // 0.50-0.505 s の上がり始めは 0.1 倍、下がり終わりも 0.1 倍。
+            *sample = (f64::from(*sample) * gain) as f32;
+        }
+    }
+    let truth = if reattack {
+        vec![(0.10, 0.50, 6900.0), (0.50, 0.90, 6900.0)]
+    } else {
+        vec![(0.10, 0.90, 6900.0)]
+    };
+    (pcm, truth)
+}
+
+/// (d) 音符と音符の間にブレス (白色雑音 0.55-0.70 s)。
+pub fn sequence_d() -> (Vec<f32>, Truth) {
+    let mut pcm = note_sequence(
+        SAMPLE_RATE,
+        1.30,
+        &[synth(0.10, 0.50, 6900.0), synth(0.75, 1.15, 7100.0)],
+    );
+    let breath = noise(7, 0.05, 7200);
+    for (offset, sample) in breath.iter().enumerate() {
+        pcm[26400 + offset] += *sample;
+    }
+    let truth = vec![(0.10, 0.50, 6900.0), (0.75, 1.15, 7100.0)];
+    (pcm, truth)
+}
+
+/// (e) の前半: 0.10-0.90 s に、中心 6900、5.5 Hz、振れ幅 100 セント (山と谷の差) のビブラートの音。
+pub fn vibrato_note(total_seconds: f64) -> Vec<f32> {
+    voice(
+        SAMPLE_RATE,
+        (total_seconds * f64::from(SAMPLE_RATE)) as usize,
+        8,
+        |i| 6900.0 + 50.0 * (2.0 * PI * 5.5 * (seconds(i) - 0.10)).sin(),
+        |i| 0.3 * gate(seconds(i), 0.10, 0.90),
+    )
+}
+
+/// (e) ビブラートの音と、1.00-1.60 s に 6900 から 7100 へ 120 ms で直線に上がって 7100 を保つ音。
+pub fn sequence_e() -> (Vec<f32>, Truth) {
+    let len = (1.7 * f64::from(SAMPLE_RATE)) as usize;
+    let pcm = voice(
+        SAMPLE_RATE,
+        len,
+        8,
+        |i| {
+            let t = seconds(i);
+            if t < 0.95 {
+                6900.0 + 50.0 * (2.0 * PI * 5.5 * (t - 0.10)).sin()
+            } else {
+                6900.0 + 200.0 * ((t - 1.00) / 0.12).clamp(0.0, 1.0)
+            }
+        },
+        |i| {
+            let t = seconds(i);
+            0.3 * gate(t, 0.10, 0.90).max(gate(t, 1.00, 1.60))
+        },
+    );
+    let truth = vec![(0.10, 0.90, 6900.0), (1.00, 1.60, 7100.0)];
+    (pcm, truth)
 }
