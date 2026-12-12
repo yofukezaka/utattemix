@@ -1,8 +1,8 @@
 //! トラックごとのリサンプラー。
 //!
-//! `Resampler` は rubato の `Fft` (固定比の同期リサンプラー。 入力のブロックが入力のバッファに収まらない
-//! レートの組だけ `Async` の sinc 補間) を包み、遅延の補償に必要な状態
-//! (読み始めのソースのフレーム、捨てる遅延の残り、出力のブロックの持ち越し) を持つ。
+//! `Resampler` は vox-dsp の `StreamResampler` (rubato を包む本体) を 1 つ持ち、再生位置との対応
+//! (読み始めのソースのフレーム、次に出す出力のフレーム)、トラックの入力の読み出し、左右の係数を掛けて
+//! 出力に足す処理を受け持つ。
 //! `ResamplerBank` はエンジンがトラックごとに持つリサンプラー (使っているものと予備) の置き場で、
 //! スナップショットの差し替えをまたいだ引き継ぎ、作り直し、予備への入れ替えを扱う。
 //!
@@ -14,48 +14,10 @@
 // (使い終えたリサンプラーはコールバックの外で、箱ごと解放する)。
 #![allow(clippy::vec_box)]
 
-use rubato::audioadapter_buffers::direct::InterleavedSlice;
-use rubato::{
-    Async, Fft, FixedAsync, FixedSync, Indexing, Resampler as RubatoResampler,
-    SincInterpolationParameters, WindowFunction,
-};
+use vox_dsp::{INPUT_BUFFER_FRAMES, ResampleError, StreamResampler};
 use vox_model::TrackId;
 
 use crate::snapshot::{TrackInput, TrackPlayback, scale_rounded};
-
-/// 入力のバッファの大きさ (1 チャンネルあたりのフレーム数)。
-///
-/// 1 回のコールバックの最大のフレーム数 16384 に、レートの比の最大 48 (384000 Hz ÷ 8000 Hz) を掛けた
-/// 786432 フレームに、遅延のために余分に要る入力の余裕 4096 フレームを足したもの。
-pub const INPUT_BUFFER_FRAMES: usize = 790_528;
-
-/// 入力のブロック (最小の単位の整数倍) の大きさの目安。 rubato の既定の「サブチャンクの大きさ 256 フレーム
-/// 前後」に合わせる。 小さいほど遅延と、使い始めに捨てる分の処理が小さい。
-const TARGET_INPUT_BLOCK_FRAMES: usize = 256;
-
-/// 出力のブロックの大きさの下限の目安。 rubato の遮断周波数の近似式 (`calculate_cutoff`) は、窓の長さ
-/// 32 以上で使うことを前提にしている (rubato 5.1.0 の `src/windows.rs`)。 レートの比が大きいときは、
-/// 小さい側のブロックをこの値以上にする。
-const MIN_BLOCK_FRAMES: usize = 32;
-
-/// 1 回のコールバックの最大のフレーム数 (出力側)。 `Fft` で足りるかどうかの判定に使う。
-const MAX_CALLBACK_FRAMES: usize = 16_384;
-
-/// `Async` (sinc 補間) を使うときの、出力のブロックの大きさ。 ブロックの切り上げで余分に要る入力
-/// (最大でブロック 1 つ分の入力) を小さくするために小さくする。
-const ASYNC_OUTPUT_BLOCK_FRAMES: usize = 32;
-
-/// `Async` を使うときの sinc フィルターの長さ (入力のフレーム数) の基準。 入力のレートが出力より高い
-/// ときは、比に比例して長くする (遷移帯域を出力のナイキスト周波数に対して一定に保つため)。
-const ASYNC_SINC_LEN: usize = 128;
-
-/// sinc フィルターを長くする比の上限 (フィルターの長さの上限は `ASYNC_SINC_LEN × 16 = 2048`)。
-/// 使い始めの区間でフィルターの長さの分だけ余分に入力が要るため、長くすると、レートの比が 48 のときに
-/// 16384 フレームの出力に要る入力が `INPUT_BUFFER_FRAMES` に収まらなくなる。
-const ASYNC_MAX_SINC_RATIO: f64 = 16.0;
-
-/// `Async` の sinc フィルターの、1 サンプルあたりの中間点の数。
-const ASYNC_OVERSAMPLING: usize = 128;
 
 /// 1 つのエンジンが持つリサンプルするトラックの数の上限。 超える分のトラックは鳴らさない。
 const MAX_RESAMPLER_TRACKS: usize = 256;
@@ -71,30 +33,13 @@ const INBOX_CAPACITY: usize = 512;
 /// 手放した分だけ `bank` から出るので、置き場の中の数がこれを超えて増えることはない)。
 const RETIRED_CAPACITY: usize = 2048;
 
-/// リサンプルの処理が失敗した。 リサンプラーに必要な入力が入力のバッファに収まらない場合と、
-/// rubato が処理を断った場合 (起こらない) で、コールバックの異常として扱う。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ResampleError;
-
 /// トラックのレートから出力のレートへの、1 トラック分のリサンプラー。
+///
+/// rubato を包む本体 (方式の選択、遅延、入力のバッファ、出力のブロック、ブロックの処理、遅延の破棄) は
+/// vox-dsp の `StreamResampler` が持つ。 ここは、再生位置との対応 (次に入力するソースのフレーム、次に出す
+/// 出力のフレーム)、トラックの入力の読み出し (開始位置補正とフェード)、左右の係数を掛けて出力に足す処理を持つ。
 pub struct Resampler {
-    kernel: Box<dyn RubatoResampler<f32> + Send>,
-    /// `Fft` (固定比。 整数の比で正確) なら `true`。 `Fft` では入力のブロックが収まらない組だけ `Async`。
-    #[cfg_attr(not(test), allow(dead_code))]
-    uses_fft: bool,
-    channels: usize,
-    block_out: usize,
-    delay: usize,
-    /// 入力のバッファ (インターリーブ。 `input_capacity × channels` サンプル)。
-    input: Vec<f32>,
-    input_capacity: usize,
-    /// 出力の 1 ブロック (インターリーブ。 `block_out × channels` サンプル)。
-    staging: Vec<f32>,
-    /// `staging` の読み出し位置と、読み出していないフレーム数。
-    staged_start: usize,
-    staged_len: usize,
-    /// 使い始めてからまだ捨てていない遅延のフレーム数。
-    to_discard: usize,
+    core: StreamResampler,
     /// 次にリサンプラーへ入力するソースのフレーム番号。
     next_source: u64,
     /// 次に出す出力のフレーム番号 (トラックの出力時刻)。
@@ -102,44 +47,6 @@ pub struct Resampler {
     started: bool,
     #[cfg(test)]
     serial: u64,
-}
-
-fn gcd(mut a: u32, mut b: u32) -> u32 {
-    while b != 0 {
-        (a, b) = (b, a % b);
-    }
-    a
-}
-
-/// `Fft` (`FixedSync::Both`) のブロックの大きさ。 レートの組の最小の単位 (`レート ÷ gcd`) の整数倍になる。
-struct FftPlan {
-    block_in: usize,
-    block_out: usize,
-}
-
-impl FftPlan {
-    fn new(track_rate: u32, output_rate: u32) -> Self {
-        let divisor = gcd(track_rate, output_rate);
-        let min_in = (track_rate / divisor) as usize;
-        let min_out = (output_rate / divisor) as usize;
-        let blocks = TARGET_INPUT_BLOCK_FRAMES
-            .div_ceil(min_in)
-            .max(MIN_BLOCK_FRAMES.div_ceil(min_out))
-            .max(1);
-        Self {
-            block_in: blocks * min_in,
-            block_out: blocks * min_out,
-        }
-    }
-
-    /// 使い始めの区間で 16384 フレームを出すのに要る入力 (遅延 `block_out / 2` の分を含め、入力のブロックの
-    /// 整数倍) が、入力のバッファ `INPUT_BUFFER_FRAMES` に収まるか。
-    fn fits_input_buffer(&self) -> bool {
-        let blocks = (self.block_out / 2 + MAX_CALLBACK_FRAMES).div_ceil(self.block_out);
-        blocks
-            .checked_mul(self.block_in)
-            .is_some_and(|needed| needed <= INPUT_BUFFER_FRAMES)
-    }
 }
 
 impl Resampler {
@@ -159,65 +66,8 @@ impl Resampler {
         channels: u16,
         input_frames: usize,
     ) -> Resampler {
-        let track_rate = track_rate.max(1);
-        let output_rate = output_rate.max(1);
-        let channels = usize::from(channels.max(1));
-        let plan = FftPlan::new(track_rate, output_rate);
-        let (kernel, uses_fft, delay): (Box<dyn RubatoResampler<f32> + Send>, bool, usize) = if plan
-            .fits_input_buffer()
-        {
-            // `FixedSync::Both` では、入力と出力の両方が 1 回の処理で FFT のブロック 1 つ分に決まる。
-            let fft = Fft::<f32>::new_custom(
-                track_rate as usize,
-                output_rate as usize,
-                plan.block_in,
-                1,
-                channels,
-                WindowFunction::BlackmanHarris2,
-                FixedSync::Both,
-            )
-            .expect("the rates and the chunk size are never zero");
-            debug_assert_eq!(fft.input_frames_next(), plan.block_in);
-            debug_assert_eq!(fft.output_frames_next(), plan.block_out);
-            let delay = fft.output_delay();
-            (Box::new(fft), true, delay)
-        } else {
-            // 入力の最小の単位が大きすぎる組 (レートの最大公約数が小さい組)。 比は浮動小数点になる。
-            let ratio = f64::from(output_rate) / f64::from(track_rate);
-            let sinc_len = (ASYNC_SINC_LEN as f64 * (1.0 / ratio).clamp(1.0, ASYNC_MAX_SINC_RATIO))
-                .ceil() as usize;
-            let sinc_len = sinc_len.div_ceil(8) * 8;
-            let parameters =
-                SincInterpolationParameters::new(sinc_len, WindowFunction::BlackmanHarris2)
-                    .oversampling_factor(ASYNC_OVERSAMPLING);
-            let async_resampler = Async::<f32>::new_sinc(
-                ratio,
-                1.0,
-                &parameters,
-                ASYNC_OUTPUT_BLOCK_FRAMES,
-                channels,
-                FixedAsync::Output,
-            )
-            .expect("the ratio is finite and positive, and the chunk size is not zero");
-            // 先頭の出力に対する遅延 (出力のフレーム数)。 rubato の `output_delay` はフィルターの長さの半分
-            // `sinc_len × 比 ÷ 2` だが、階段状の入力で測ると実際の遅延はそれより 1 フレーム前後 (±0.1) 短い
-            // (`async_resampler_delay_matches_the_position_of_a_step`)。 測った値に合わせ、四捨五入する。
-            let delay = (sinc_len as f64 * ratio / 2.0 - 1.0).round().max(0.0) as usize;
-            (Box::new(async_resampler), false, delay)
-        };
-        let block_out = kernel.output_frames_next();
         Resampler {
-            kernel,
-            uses_fft,
-            channels,
-            block_out,
-            delay,
-            input: vec![0.0; input_frames * channels],
-            input_capacity: input_frames,
-            staging: vec![0.0; block_out * channels],
-            staged_start: 0,
-            staged_len: 0,
-            to_discard: 0,
+            core: StreamResampler::new(track_rate, output_rate, channels, input_frames),
             next_source: 0,
             next_out: 0,
             started: false,
@@ -228,31 +78,22 @@ impl Resampler {
 
     /// リサンプラーの出力の遅延 (出力のフレーム数)。 使い始めるとき、この分だけ先頭の出力を捨てる。
     pub fn latency_frames(&self) -> usize {
-        self.delay
-    }
-
-    /// 使い始めてから `output_frames` フレームを取り出すのに要る入力のフレーム数
-    /// (遅延の分も含め、入力のブロックの整数倍)。 `Fft` を使うリサンプラーだけで意味を持つ
-    /// (`Async` は入力のブロックの大きさが変わる)。
-    #[cfg(test)]
-    pub(crate) fn input_frames_for(&self, output_frames: usize) -> usize {
-        debug_assert!(self.uses_fft);
-        (self.delay + output_frames).div_ceil(self.block_out) * self.kernel.input_frames_next()
+        self.core.latency_frames()
     }
 
     /// `Fft` を使っているか (`false` なら `Async`)。
     #[cfg(test)]
     pub(crate) fn uses_fft(&self) -> bool {
-        self.uses_fft
+        self.core.uses_fft()
     }
 
     /// 入力のバッファの大きさ (1 チャンネルあたりのフレーム数)。
     pub fn input_capacity_frames(&self) -> usize {
-        self.input_capacity
+        self.core.input_capacity_frames()
     }
 
     fn channels(&self) -> usize {
-        self.channels
+        self.core.channels()
     }
 
     /// すでに使い始めていて、次の出力が出力のフレーム `from` から続くなら `true`。
@@ -267,10 +108,7 @@ impl Resampler {
     /// 使い始める。 出力のフレーム `out_frame` に当たるソースのフレーム `source_frame` から入力を与え、
     /// 遅延の分の先頭の出力を捨てる。 内部の状態は捨てる。
     fn start(&mut self, out_frame: u64, source_frame: u64) {
-        self.kernel.reset();
-        self.staged_start = 0;
-        self.staged_len = 0;
-        self.to_discard = self.delay;
+        self.core.reset();
         self.next_source = source_frame;
         self.next_out = out_frame;
         self.started = true;
@@ -294,64 +132,26 @@ impl Resampler {
         frames: usize,
         out: &mut [f32],
     ) -> Result<(), ResampleError> {
-        if frames == 0 {
-            return Ok(());
-        }
         let (left_gain, right_gain) = (input_source.mix.left_gain, input_source.mix.right_gain);
-        let channels = self.channels;
-        let mut produced = 0;
-        let mut used = 0;
-        while produced < frames {
-            if self.staged_len == 0 {
-                let needed = self.kernel.input_frames_next();
-                if used + needed > self.input_capacity {
-                    return Err(ResampleError);
-                }
+        let channels = self.core.channels();
+        let next_source = &mut self.next_source;
+        self.core.render(
+            frames,
+            |dst, needed| {
                 // 必要な入力を並べる。 開始位置補正の前と、ソースの終端より後ろは 0。
-                input_source.fill(
-                    &mut self.input[used * channels..(used + needed) * channels],
-                    self.next_source,
-                    needed,
-                );
-                self.next_source += needed as u64;
-
-                let input = InterleavedSlice::new(&self.input[..], channels, self.input_capacity)
-                    .map_err(|_| ResampleError)?;
-                let mut output =
-                    InterleavedSlice::new_mut(&mut self.staging[..], channels, self.block_out)
-                        .map_err(|_| ResampleError)?;
-                let indexing = Indexing::new().input_offset(used);
-                self.kernel
-                    .process_into_buffer(&input, &mut output, Some(&indexing))
-                    .map_err(|_| ResampleError)?;
-                used += needed;
-                self.staged_start = 0;
-                self.staged_len = self.block_out;
-            }
-            if self.to_discard > 0 {
-                let discarded = self.to_discard.min(self.staged_len);
-                self.staged_start += discarded;
-                self.staged_len -= discarded;
-                self.to_discard -= discarded;
-                continue;
-            }
-            let taken = (frames - produced).min(self.staged_len);
-            for index in 0..taken {
-                let base = (self.staged_start + index) * channels;
-                let left = self.staging[base];
-                let right = if channels == 2 {
-                    self.staging[base + 1]
-                } else {
-                    left
-                };
-                let target = (produced + index) * 2;
-                out[target] += left * left_gain;
-                out[target + 1] += right * right_gain;
-            }
-            self.staged_start += taken;
-            self.staged_len -= taken;
-            produced += taken;
-        }
+                input_source.fill(dst, *next_source, needed);
+                *next_source += needed as u64;
+            },
+            |produced, samples| {
+                for (index, frame) in samples.chunks_exact(channels).enumerate() {
+                    let left = frame[0];
+                    let right = if channels == 2 { frame[1] } else { left };
+                    let target = (produced + index) * 2;
+                    out[target] += left * left_gain;
+                    out[target + 1] += right * right_gain;
+                }
+            },
+        )?;
         self.next_out += frames as u64;
         Ok(())
     }
@@ -787,12 +587,6 @@ mod tests {
     use super::*;
     use crate::snapshot::TrackMix;
 
-    /// 8000 Hz 以上 384000 Hz 以下の、よく使われるサンプルレート。
-    const COMMON_RATES: [u32; 14] = [
-        8000, 11025, 16000, 22050, 24000, 32000, 44100, 48000, 88200, 96000, 176400, 192000,
-        352800, 384000,
-    ];
-
     /// 800000 フレームのモノラルの入力 (設定は既定)。
     fn plain(samples: &[f32]) -> TrackInput<'_> {
         TrackInput::new(samples, 1, 800_000, TrackMix::UNITY)
@@ -805,90 +599,6 @@ mod tests {
             Resampler::new(44100, 48000, 2).input_capacity_frames(),
             790_528
         );
-    }
-
-    #[test]
-    fn latency_is_half_of_the_output_block() {
-        // 44100 → 48000 は 147 フレームと 160 フレームの最小のブロックの 2 倍 (入力 294、出力 320)。
-        assert_eq!(Resampler::new(44100, 48000, 1).latency_frames(), 160);
-        // 48000 → 44100 は 160 と 147 の 2 倍 (入力 320、出力 294)。
-        assert_eq!(Resampler::new(48000, 44100, 1).latency_frames(), 147);
-        // 384000 → 8000 は出力のブロックを 32 フレームにする (入力 1536)。
-        assert_eq!(Resampler::new(384000, 8000, 1).latency_frames(), 16);
-        // 8000 → 384000 は入力のブロックを 256 フレームにする (出力 12288)。
-        assert_eq!(Resampler::new(8000, 384000, 1).latency_frames(), 6144);
-    }
-
-    #[test]
-    fn input_needed_for_the_first_output_includes_the_latency_and_whole_blocks() {
-        let resampler = Resampler::new(44100, 48000, 1);
-        // 遅延 160 + 出力 256 = 416 フレームは、320 フレームのブロック 2 つ = 入力 294 × 2。
-        assert_eq!(resampler.input_frames_for(256), 588);
-        // 遅延 160 + 出力 160 = 320 フレームはちょうど 1 ブロック。 1 フレーム増えると 2 ブロック。
-        assert_eq!(resampler.input_frames_for(160), 294);
-        assert_eq!(resampler.input_frames_for(161), 588);
-    }
-
-    #[test]
-    fn largest_ratio_needs_787968_input_frames_for_16384_output_frames() {
-        // 384000 → 8000: 出力のブロック 32、入力のブロック 1536、遅延 16。
-        // (16384 + 16) ÷ 32 = 512.5 → 513 ブロック × 1536 = 787968 (上限 790528 以下)。
-        let resampler = Resampler::new(384000, 8000, 1);
-        assert_eq!(resampler.input_frames_for(16384), 787_968);
-    }
-
-    #[test]
-    fn every_common_rate_pair_fits_16384_output_frames_in_the_input_buffer() {
-        for track_rate in COMMON_RATES {
-            for output_rate in COMMON_RATES {
-                if track_rate == output_rate {
-                    continue;
-                }
-                let resampler = Resampler::new(track_rate, output_rate, 1);
-                let needed = resampler.input_frames_for(16384);
-                // 16384 フレームの出力を作るのに最低限要る入力 (レートの比 × 16384 の切り捨て) 以上で、
-                // 入力のバッファに収まる。
-                let minimum = 16384 * track_rate as usize / output_rate as usize;
-                assert!(
-                    (minimum..=INPUT_BUFFER_FRAMES).contains(&needed),
-                    "{track_rate} -> {output_rate}: {needed}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn every_common_rate_pair_uses_the_fft_resampler() {
-        for track_rate in COMMON_RATES {
-            for output_rate in COMMON_RATES {
-                if track_rate != output_rate {
-                    assert!(
-                        Resampler::new(track_rate, output_rate, 1).uses_fft(),
-                        "{track_rate} -> {output_rate}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn async_resampler_is_used_only_when_the_fft_blocks_exceed_the_input_buffer() {
-        // 263509 Hz → 8000 Hz は最大公約数が 1 で、出力のブロック 8000、遅延 4000。
-        // (4000 + 16384) ÷ 8000 を切り上げた 3 ブロック × 263509 = 790527 は上限 790528 に収まる。
-        assert!(Resampler::new(263_509, 8000, 1).uses_fft());
-        // 263511 Hz は 3 ブロック × 263511 = 790533 で上限を 5 フレーム超える。
-        assert!(!Resampler::new(263_511, 8000, 1).uses_fft());
-        assert!(!Resampler::new(383_999, 8000, 1).uses_fft());
-        assert!(!Resampler::new(383_999, 8001, 1).uses_fft());
-    }
-
-    #[test]
-    fn async_resampler_latency_follows_the_sinc_filter_length() {
-        // 383999 Hz → 8000 Hz: フィルターの長さは上限の 128 × 16 = 2048 フレーム。
-        // 遅延は 2048 × (8000 ÷ 383999) ÷ 2 - 1 = 20.33 → 20 フレーム。
-        assert_eq!(Resampler::new(383_999, 8000, 1).latency_frames(), 20);
-        // 263511 Hz → 8000 Hz: 同じく 2048 フレーム。 2048 × (8000 ÷ 263511) ÷ 2 - 1 = 30.09 → 30 フレーム。
-        assert_eq!(Resampler::new(263_511, 8000, 1).latency_frames(), 30);
     }
 
     #[test]

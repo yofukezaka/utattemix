@@ -1,7 +1,8 @@
 //! ミキサー。全トラックのセグメントを足し合わせる。
 
-use crate::resample::{ResampleError, ResamplerBank};
+use crate::resample::ResamplerBank;
 use crate::snapshot::{TrackInput, TrackPlayback};
+use vox_dsp::ResampleError;
 
 /// 全トラックを足し合わせる。出力は 2 チャンネルのインターリーブ。
 ///

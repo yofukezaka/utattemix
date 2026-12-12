@@ -5,10 +5,11 @@ edition.workspace = true
 rust-version.workspace = true
 license = "MIT"
 publish = false
-description = "Signal-processing building blocks (window, STFT, YIN difference function)."
+description = "Signal-processing building blocks (window, STFT, YIN difference function, stream resampler)."
 
 [dependencies]
 realfft = "3.5.1"
+rubato = "5.1.0"
 rustfft = "6.4.1"
 
 [dev-dependencies]

@@ -27,9 +27,10 @@ pub use output::{
 };
 pub use prefetch::{PrefetchWorker, Prefetcher};
 pub use queues::{EngineError, EngineMessage};
-pub use resample::{INPUT_BUFFER_FRAMES, Resampler, ResamplerDelivery};
+pub use resample::{Resampler, ResamplerDelivery};
 pub use snapshot::{PlaybackSnapshot, SegmentSamples, TrackMix, TrackPlayback};
 pub use transport::{Transport, TransportCommand, TransportState};
+pub use vox_dsp::INPUT_BUFFER_FRAMES;
 
 /// テストでは、確保・解放の検出 (`assert_no_alloc`) を有効にする。 コールバックの外の確保は検出しない。
 #[cfg(all(test, debug_assertions))]
