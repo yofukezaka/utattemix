@@ -2,6 +2,7 @@
 targets = ["x86_64-pc-windows-msvc"]
 
 [licenses]
+# docs/tech-stack.md の「個別に判断」区分のライセンスはここに加えず、下の例外でクレートごとに許可する (docs/adr/README.md)
 allow = [
     "MIT",
     "Apache-2.0",
@@ -10,11 +11,47 @@ allow = [
     "ISC",
     "Zlib",
     "Unicode-3.0",
-    # eframe の既定のフォント (epaint_default_fonts)。 docs/adr/0001-gui-eframe-egui.md
-    "OFL-1.1",
-    "Ubuntu-font-1.0",
-    # symphonia (FLAC・MP3・OGG Vorbis のデコード)。 docs/adr/0003-decoder-symphonia.md
-    "MPL-2.0",
-    # assert_no_alloc (コールバックの確保の検出)。 docs/adr/0010-engine-realtime.md
-    "BSD-1-Clause",
 ]
+
+# eframe の既定のフォント (epaint_default_fonts)。 docs/adr/0001-gui-eframe-egui.md
+[[licenses.exceptions]]
+crate = "epaint_default_fonts"
+allow = ["OFL-1.1", "Ubuntu-font-1.0"]
+
+# symphonia (FLAC・MP3・OGG Vorbis のデコード)。 docs/adr/0003-decoder-symphonia.md
+[[licenses.exceptions]]
+crate = "symphonia"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "symphonia-core"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "symphonia-common"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "symphonia-metadata"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "symphonia-bundle-flac"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "symphonia-bundle-mp3"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "symphonia-codec-vorbis"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+crate = "symphonia-format-ogg"
+allow = ["MPL-2.0"]
+
+# assert_no_alloc (コールバックの確保の検出)。 docs/adr/0010-engine-realtime.md
+[[licenses.exceptions]]
+crate = "assert_no_alloc"
+allow = ["BSD-1-Clause"]
