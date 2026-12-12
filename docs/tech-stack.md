@@ -52,7 +52,7 @@ Windows 10/11（x64）向けに、Rust と egui/eframe で作る。下表の採�
 | 区分 | 例 | 扱い |
 | --- | --- | --- |
 | 使ってよい | MIT、Apache-2.0、BSD-2-Clause、BSD-3-Clause、ISC、Zlib、Unicode-3.0 | そのまま使える。配布物にライセンス表記を含める |
-| 個別に判断 | MPL-2.0、LGPL、OFL-1.1、Ubuntu-font-1.0、BSD-1-Clause | 採用前に ADR で、配布形態と義務を整理してから決める。OFL-1.1、Ubuntu-font-1.0、BSD-1-Clause は ADR で許可した（OFL-1.1 と Ubuntu-font-1.0 は [ADR 0001](adr/0001-gui-eframe-egui.md)、BSD-1-Clause は [ADR 0010](adr/0010-engine-realtime.md)） |
+| 個別に判断 | MPL-2.0、LGPL、OFL-1.1、Ubuntu-font-1.0、BSD-1-Clause | 採用前に ADR で、配布形態と義務を整理してから決める。MPL-2.0、OFL-1.1、Ubuntu-font-1.0、BSD-1-Clause は ADR で許可した（MPL-2.0 は [ADR 0003](adr/0003-decoder-symphonia.md)、OFL-1.1 と Ubuntu-font-1.0 は [ADR 0001](adr/0001-gui-eframe-egui.md)、BSD-1-Clause は [ADR 0010](adr/0010-engine-realtime.md)） |
 | 使わない | GPL、AGPL（例：Rubber Band）、非商用限定、ライセンス不明 | 採用しない |
 
 - cargo-deny で許可するライセンスの一覧を設定し、CI で検査する。
