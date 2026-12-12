@@ -16,8 +16,8 @@ use vox_io::project::{
 };
 use vox_io::{Decoder, DefaultDecoder, FileOps, LoadEnv, LoadError, LoadObserver, RealFileOps};
 use vox_model::{
-    AnalysisFrames, AnalysisHash, Document, Seconds, SourceFrame, SourceHash, Track, TrackId,
-    TrackRole, TrackTimebase, ViewSettings, track_name_from_file_name,
+    AnalysisFrames, AnalysisHash, Document, PitchMarks, PitchMarksHash, Seconds, SourceFrame,
+    SourceHash, Track, TrackId, TrackRole, TrackTimebase, ViewSettings, track_name_from_file_name,
 };
 
 use crate::analysis_store::AnalysisStore;
@@ -30,6 +30,7 @@ use crate::job::{JobDefinition, JobHost, JobId, JobKind, JobStatus, handle_done}
 use crate::load_job::LoadJob;
 use crate::logging;
 use crate::peaks::WaveformPeaks;
+use crate::pitch_mark_store::PitchMarkStore;
 use crate::playback::{Notice, Playback};
 use crate::project_session::{
     OpenJob, OpenedBundle, ProjectOpenFailure, SaveJob, SaveOutcome, run_save,
@@ -202,6 +203,9 @@ pub struct Session {
     registry: SourceRegistry,
     /// 解析のフレームの値の保持の場所。 ドキュメントの版の外にあり、Undo/Redo で変わらない。 `install` だけが差し替える。
     analysis: AnalysisStore,
+    /// ピッチマークの保持の場所。 ドキュメントの版の外にあり、Undo/Redo で変わらない。 加えても版・「未保存の変更あり」・
+    /// 自動保存の契機は変わらない。 `install` だけが差し替える。
+    pitch_marks: PitchMarkStore,
     /// 実行中のジョブ (始めた順) と、結果を受け取る 1 本のチャンネル。 終わったジョブは `poll` が結果を
     /// 受け取るときに外す。
     host: JobHost,
@@ -289,6 +293,7 @@ impl Session {
             deferred_events: Vec::new(),
             registry: SourceRegistry::new(),
             analysis: AnalysisStore::default(),
+            pitch_marks: PitchMarkStore::default(),
             host: JobHost::new(),
             pool: None,
             project_path: None,
@@ -352,6 +357,22 @@ impl Session {
     /// 同じハッシュがすでにあれば加えずに同じハッシュを返す。
     pub fn insert_analysis_frames(&mut self, frames: AnalysisFrames) -> AnalysisHash {
         self.analysis.insert(frames)
+    }
+
+    /// (`source`、`analysis`) のピッチマークと、そのファイルのハッシュ (`PitchMarksHash`)。 保持していなければ `None`。
+    pub fn pitch_marks(
+        &self,
+        source: &SourceHash,
+        analysis: &AnalysisHash,
+    ) -> Option<(Arc<PitchMarks>, PitchMarksHash)> {
+        self.pitch_marks.get(source, analysis)
+    }
+
+    /// `marks` を保持の場所に加え、そのファイルのハッシュ (`encode_pitch_marks` のバイト列の `pitch_marks_hash`) を返す。
+    /// 同じ組 (音源のハッシュ、解析のフレームの値のハッシュ) がすでにあれば加えずに、あるもののハッシュを返す。
+    /// ドキュメントの版ではないので、版は増えず、Undo の段も「未保存の変更あり」も変わらない。
+    pub fn insert_pitch_marks(&mut self, marks: PitchMarks) -> PitchMarksHash {
+        self.pitch_marks.insert(marks)
     }
 
     /// コマンドを適用して、新しい版を履歴に積む。 ドキュメントが変わらなければ (拒んだ場合と、同じ値の設定)
@@ -1030,6 +1051,7 @@ impl Session {
             false,
             SourceRegistry::new(),
             AnalysisStore::default(),
+            PitchMarkStore::default(),
             None,
         );
         true
@@ -1082,6 +1104,7 @@ impl Session {
                     lost,
                     registry,
                     analysis,
+                    PitchMarkStore::default(),
                     project_path.clone(),
                 );
                 self.recovered_dirty = true;
@@ -1095,6 +1118,7 @@ impl Session {
                     lost,
                     registry,
                     analysis,
+                    PitchMarkStore::default(),
                     Some(dir.clone()),
                 );
                 events.push(SessionEvent::ProjectOpened { path: dir, view });
@@ -1107,11 +1131,12 @@ impl Session {
         self.auto_analyze_tracks(|_| true);
     }
 
-    /// ドキュメント・編集履歴・ソースの登録簿・解析のフレームの値の保持の場所・プロジェクトのパスを、まとめて
-    /// 差し替える (開く、新規プロジェクト)。 解析のフレームの値を手放すのは、ここだけ。
+    /// ドキュメント・編集履歴・ソースの登録簿・解析のフレームの値とピッチマークの保持の場所・プロジェクトのパスを、
+    /// まとめて差し替える (開く、新規プロジェクト)。 解析のフレームの値とピッチマークを手放すのは、ここだけ。
     ///
     /// 読み込み・再リンク・解析のジョブはキャンセルし、トランザクションと保留したコマンドは捨てる。 再生は止めて位置を 0 に戻し、
     /// 全トラックに新しい入力の版番号を振る。 差し替えた直後は未保存の変更なし。
+    #[allow(clippy::too_many_arguments)]
     fn install(
         &mut self,
         document: Document,
@@ -1119,6 +1144,7 @@ impl Session {
         history_lost: bool,
         registry: SourceRegistry,
         analysis: AnalysisStore,
+        pitch_marks: PitchMarkStore,
         project_path: Option<PathBuf>,
     ) {
         // 読み込み・再リンク・解析のジョブはキャンセルする (差し替えた後のドキュメントにトラックを加えたり、パスを変えたり、
@@ -1144,6 +1170,7 @@ impl Session {
         };
         self.registry = registry;
         self.analysis = analysis;
+        self.pitch_marks = pitch_marks;
         self.project_path = project_path;
         self.last_saved = self.history.current_id();
         // 再リンクによる未保存の変更の判定の起点も、差し替えた時点にする

@@ -31,6 +31,9 @@ mod output_worker;
 mod peaks;
 #[cfg(test)]
 mod peaks_tests;
+mod pitch_mark_store;
+#[cfg(test)]
+mod pitch_marks_tests;
 mod playback;
 #[cfg(test)]
 mod playback_tests;
