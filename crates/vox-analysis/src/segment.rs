@@ -121,10 +121,10 @@ pub(crate) fn best_into_begin(
     best
 }
 
-/// 有声のフレームの観測の費用: 音高の状態 `pitch` (3300 + 100 × pitch セント) から `f0` までの距離の 2 乗を
-/// 幅で割った値 (距離は `OBS_CAP_CENTS` で頭打ち)。
-fn observation_cost(f0: f64, pitch: usize) -> f64 {
-    let distance = f0 - (3300.0 + 100.0 * pitch as f64);
+/// 有声のフレームの観測の費用: 音高の状態 `pitch` (3300 + `tuning_offset` + 100 × pitch セント) から `f0`
+/// までの距離の 2 乗を幅で割った値 (距離は `OBS_CAP_CENTS` で頭打ち)。
+fn observation_cost(f0: f64, pitch: usize, tuning_offset: f64) -> f64 {
+    let distance = f0 - (3300.0 + tuning_offset + 100.0 * pitch as f64);
     (distance * distance).min(OBS_CAP_CENTS * OBS_CAP_CENTS)
         / (2.0 * OBS_SIGMA_CENTS * OBS_SIGMA_CENTS)
 }
@@ -141,6 +141,9 @@ const CHUNK_FRAMES: usize = 4096;
 /// 同じ費用なら番号の小さい状態を選ぶ (後ろ向きの手がかりは `u8`)。
 ///
 /// `f0[n]` は有声なら F0。 `onset[n]` は発音位置の候補の強さ (候補でなければ 0.0)。 `f0` と `onset` は同じ長さ。
+/// `tuning_offset` (セント) は、音高の状態をずらす量で、状態 p の音高は 3300 + `tuning_offset` + 100 p になる。
+/// 範囲の端も含めて 61 の状態をすべてずらし、端の外の F0 は観測の費用の上限で頭打ちになる。 状態の数・間隔と、
+/// 遷移・観測の費用の形は、`tuning_offset` によらない (0.0 なら半音ちょうどの状態)。
 /// `stop` は先頭のフレームの前と、4096 フレームごとの前に、済んだ割合 (0.0 以上 1.0 未満) を渡して呼ぶ
 /// (フレームがなければ呼ばない)。 `true` を返すと `None` を返す。
 ///
@@ -150,6 +153,7 @@ const CHUNK_FRAMES: usize = 4096;
 pub(crate) fn viterbi_states(
     f0: &[Option<Cents>],
     onset: &[f64],
+    tuning_offset: f64,
     stop: &mut dyn FnMut(f64) -> bool,
 ) -> Option<Vec<u8>> {
     assert_eq!(
@@ -168,7 +172,7 @@ pub(crate) fn viterbi_states(
         return None;
     }
     // 先頭のフレーム: 音符の外か、音符の始まりから始める。
-    fill_first_frame(f0[0], &mut current);
+    fill_first_frame(f0[0], tuning_offset, &mut current);
     for n in 1..frame_count {
         if n % CHUNK_FRAMES == 0 && stop(n as f64 / frame_count as f64) {
             return None;
@@ -195,7 +199,7 @@ pub(crate) fn viterbi_states(
                 current[OUTSIDE] = VOICED_OUTSIDE_COST + into_outside;
                 let stay = ONSET_STAY_GAIN * onset[n];
                 for pitch in 0..PITCH_COUNT {
-                    let observation = observation_cost(cents.0, pitch);
+                    let observation = observation_cost(cents.0, pitch, tuning_offset);
                     let (begin_cost, begin_from) =
                         best_into_begin(previous[OUTSIDE], previous_continue, &smallest, pitch);
                     current[begin_state(pitch)] = observation + begin_cost;
@@ -232,14 +236,14 @@ pub(crate) fn viterbi_states(
 }
 
 /// 先頭のフレームの費用を `costs` に書く (有声でなければ音符の外だけ、有声なら外と各音高の「始まり」)。
-fn fill_first_frame(f0: Option<Cents>, costs: &mut [f64]) {
+fn fill_first_frame(f0: Option<Cents>, tuning_offset: f64, costs: &mut [f64]) {
     costs.fill(f64::INFINITY);
     match f0 {
         None => costs[OUTSIDE] = 0.0,
         Some(cents) => {
             costs[OUTSIDE] = VOICED_OUTSIDE_COST;
             for pitch in 0..PITCH_COUNT {
-                costs[begin_state(pitch)] = observation_cost(cents.0, pitch);
+                costs[begin_state(pitch)] = observation_cost(cents.0, pitch, tuning_offset);
             }
         }
     }
@@ -433,15 +437,19 @@ pub(crate) fn merge_boundaries(
 }
 
 /// F0 と発音位置の候補から音符のフレームの範囲を求める。 音符は有声のフレームだけからなる。
+///
+/// `tuning_offset` (セント) は HMM の音高の状態をずらす量で、観測の費用で状態の音高と F0 を比べるところだけに
+/// 使う。 境界の規則は、ずらさない `f0` を使う。
 pub(crate) fn segment_notes(
     f0: &[Option<Cents>],
     loudness_db: &[f32],
     onset: &[f64],
     hop: usize,
     sample_rate: u32,
+    tuning_offset: f64,
     stop: &mut dyn FnMut(f64) -> bool,
 ) -> Option<Vec<FrameRange>> {
-    let states = viterbi_states(f0, onset, stop)?;
+    let states = viterbi_states(f0, onset, tuning_offset, stop)?;
     let notes = notes_from_states(&states);
     Some(merge_boundaries(notes, f0, loudness_db, hop, sample_rate))
 }
@@ -467,7 +475,7 @@ mod tests {
     }
 
     fn states_of(f0: &[Option<Cents>], onset: &[f64]) -> Vec<u8> {
-        let result = viterbi_states(f0, onset, &mut |_| false);
+        let result = viterbi_states(f0, onset, 0.0, &mut |_| false);
         assert!(result.is_some(), "キャンセルしない");
         result.expect("キャンセルしない")
     }
@@ -500,6 +508,25 @@ mod tests {
     }
 
     // ----- ビタビ -----
+
+    #[test]
+    fn a_tuning_offset_shifts_every_pitch_state() {
+        // 6950 セントは、ずれ +50 なら p = 36 の状態 (3300 + 50 + 3600) に、ずれ -50 なら p = 37 の状態
+        // (3300 - 50 + 3700) に、ちょうど重なる。
+        let f0 = run(6950.0, 30);
+        for (offset, pitch) in [(50.0, 36), (-50.0, 37)] {
+            let result = viterbi_states(&f0, &vec![0.0; 30], offset, &mut |_| false);
+            assert!(result.is_some(), "キャンセルしない");
+            let states = result.expect("キャンセルしない");
+            assert_eq!(usize::from(states[0]), begin_state(pitch), "ずれ {offset}");
+            assert!(
+                states[1..]
+                    .iter()
+                    .all(|s| usize::from(*s) == continue_state(pitch)),
+                "ずれ {offset}: {states:?}"
+            );
+        }
+    }
 
     #[test]
     fn unvoiced_frames_are_outside_and_a_steady_voice_is_one_note() {
@@ -563,14 +590,14 @@ mod tests {
         let f0 = run(6900.0, 10000);
         let onset = vec![0.0; 10000];
         let mut asked = Vec::new();
-        let result = viterbi_states(&f0, &onset, &mut |done| {
+        let result = viterbi_states(&f0, &onset, 0.0, &mut |done| {
             asked.push(done);
             false
         });
         assert!(result.is_some());
         assert_eq!(asked, vec![0.0, 4096.0 / 10000.0, 8192.0 / 10000.0]);
         let mut calls = 0;
-        let result = viterbi_states(&f0, &onset, &mut |_| {
+        let result = viterbi_states(&f0, &onset, 0.0, &mut |_| {
             calls += 1;
             true
         });
@@ -1091,6 +1118,7 @@ mod tests {
             &vec![0.0; 120],
             HOP,
             RATE,
+            0.0,
             &mut |_| false,
         );
         assert_eq!(
@@ -1112,6 +1140,7 @@ mod tests {
             &vec![0.0; 90],
             HOP,
             RATE,
+            0.0,
             &mut |_| false,
         );
         assert_eq!(result, Some(vec![FrameRange { first: 0, last: 89 }]));

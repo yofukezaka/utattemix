@@ -9,6 +9,7 @@ use crate::expression::decompose;
 use crate::loudness::{classify, frame_loudness_db};
 use crate::onset::onset_strength;
 use crate::segment::{FrameRange, segment_notes};
+use crate::tuning::estimate_tuning_offset;
 use crate::{AnalysisProgress, F0Estimator};
 
 /// 解析の手法の版。 解析の結果が変わる変更をするたびに 1 増やす。
@@ -98,13 +99,15 @@ impl AnalysisProgress for StageProgress<'_> {
 ///
 /// F0 は `estimator` が推定する (`Pyin` 以外の推定器も渡せる)。 フレームごとの音量 (dBFS) と区別
 /// (`FrameClass`) は、F0 推定の結果と PCM から求める。 音符は、発音の強さと HMM (ビタビ) で有声のフレームを
-/// 分け、境界の規則 (しゃくり・フォールの結合、短い音符) を適用して作る。 ドリフトは音符の中のフレームだけが持つ。
+/// 分け、境界の規則 (しゃくり・フォールの結合、短い音符) を適用して作る。 HMM の音高の状態は、F0 から推定した
+/// トラックの音程の半音からのずれだけずらす (ずれは分割の内部だけで使い、返さない。 中心音高・ドリフト・
+/// `AnalysisFrames` の F0 はずらさない)。 ドリフトは音符の中のフレームだけが持つ。
 /// 有限でない (NaN・無限大の) サンプルは、音量と発音の強さの計算では 0 として扱う。 F0 の推定は推定器に従う
 /// (`Pyin` は 0 として扱う)。 同じ入力からは、スレッドの数によらずビット単位で同じ結果を返す。
 ///
 /// 進捗は全体の処理済みの割合 (0.0 以上 1.0 以下、減らない) を `progress` に報告する。 最初に 0.0、最後に 1.0 を
 /// 報告し、F0 推定が 0.0 から 0.80、音量が 0.80 から 0.82、発音の強さが 0.82 から 0.90、音符の HMM が 0.90 から
-/// 0.95、残りが音符とフレームの値の組み立て。 キャンセルは各段の前と、段の中の区切りごとに
+/// 0.95 (音程のずれの推定は、この段の初めに行う)、残りが音符とフレームの値の組み立て。 キャンセルは各段の前と、段の中の区切りごとに
 /// 確かめ、要求されていたら `None` を返す (部分的な結果は返さない)。
 ///
 /// # Panics
@@ -117,6 +120,27 @@ pub fn analyze_vocal(
     sample_rate: u32,
     estimator: &dyn F0Estimator,
     progress: &dyn AnalysisProgress,
+) -> Option<VocalAnalysisOutput> {
+    analyze_with_tuning(pcm, sample_rate, estimator, progress, Tuning::Estimate)
+}
+
+/// 音符分割の HMM に使う音程のずれ。
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Tuning {
+    /// F0 から推定する (`analyze_vocal` が使う)。
+    Estimate,
+    /// 決めた値 (セント) を使う。 テストが、ずれを 0 にして分けた場合と比べるために使う。
+    #[cfg_attr(not(test), allow(dead_code))]
+    Fixed(f64),
+}
+
+/// `analyze_vocal` の本体。 HMM に使う音程のずれを `tuning` で決める。
+fn analyze_with_tuning(
+    pcm: &[f32],
+    sample_rate: u32,
+    estimator: &dyn F0Estimator,
+    progress: &dyn AnalysisProgress,
+    tuning: Tuning,
 ) -> Option<VocalAnalysisOutput> {
     assert!(
         (MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&sample_rate),
@@ -169,12 +193,17 @@ pub fn analyze_vocal(
     overall.report(ONSET_END);
 
     let f0: Vec<Option<Cents>> = track.frames().iter().map(|frame| frame.f0).collect();
+    let tuning_offset = match tuning {
+        Tuning::Estimate => estimate_tuning_offset(&f0, hop_samples, sample_rate),
+        Tuning::Fixed(offset) => offset,
+    };
     let ranges = segment_notes(
         &f0,
         &loudness_db,
         &onset,
         hop_samples,
         sample_rate,
+        tuning_offset,
         &mut |done| {
             overall.report(ONSET_END + (SEGMENT_END - ONSET_END) * done);
             overall.is_cancelled()
@@ -281,7 +310,9 @@ pub fn modulation(frames: &AnalysisFrames, note: &AnalyzedNote, frame: usize) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vox_model::{FrameClass, SourceFrame};
+    use crate::F0Frame;
+    use crate::F0Track;
+    use vox_model::{FrameClass, FrameCount, SourceFrame};
 
     fn note(center: f64) -> AnalyzedNote {
         AnalyzedNote {
@@ -331,5 +362,112 @@ mod tests {
     #[test]
     fn method_version_is_1() {
         assert_eq!(METHOD_VERSION, 1);
+    }
+
+    // ----- T2: 音程のずれたビブラートの音 -----
+
+    const SAMPLE_RATE: u32 = 48000;
+    const HOP: usize = 240;
+
+    /// 決まった F0 を返す推定器 (PCM は見ない)。
+    struct FixedEstimator {
+        frames: Vec<F0Frame>,
+    }
+
+    impl F0Estimator for FixedEstimator {
+        fn estimate(
+            &self,
+            _pcm: &[f32],
+            _sample_rate: u32,
+            _progress: &dyn AnalysisProgress,
+        ) -> Option<F0Track> {
+            Some(F0Track::new(FrameCount(HOP as u64), self.frames.clone()))
+        }
+    }
+
+    struct NoProgress;
+
+    impl AnalysisProgress for NoProgress {
+        fn report(&self, _fraction: f64) {}
+
+        fn is_cancelled(&self) -> bool {
+            false
+        }
+    }
+
+    /// 時刻 `t` (秒) の振幅の包絡。 `start` 以上 `end` 未満で 1.0、両端に 5 ms の余弦の上げ下げ。
+    fn gate(t: f64, start: f64, end: f64) -> f64 {
+        if t < start || t >= end {
+            return 0.0;
+        }
+        let fade = |x: f64| 0.5 * (1.0 - (std::f64::consts::PI * x.clamp(0.0, 1.0)).cos());
+        fade((t - start) / 0.005) * fade((end - t) / 0.005)
+    }
+
+    /// 0.1〜1.3 s に 6900 + `offset` セントを中心とする 5.5 Hz のビブラート (半振幅 `amplitude`) の音がある
+    /// 1.4 s の入力 (PCM と、同じ F0 を返す推定器) を、ずれ `tuning` で解析した音符の数。
+    fn note_count(offset: f64, amplitude: f64, tuning: Tuning) -> usize {
+        let pitch = |t: f64| {
+            6900.0 + offset + amplitude * (2.0 * std::f64::consts::PI * 5.5 * (t - 0.1)).sin()
+        };
+        let len = (1.4 * f64::from(SAMPLE_RATE)) as usize;
+        let pcm = vox_testkit::voice(
+            SAMPLE_RATE,
+            len,
+            8,
+            |i| pitch(i as f64 / f64::from(SAMPLE_RATE)),
+            |i| 0.3 * gate(i as f64 / f64::from(SAMPLE_RATE), 0.1, 1.3),
+        );
+        let frames = (0..len.div_ceil(HOP))
+            .map(|i| {
+                let t = (i * HOP) as f64 / f64::from(SAMPLE_RATE);
+                let voiced = gate(t, 0.1, 1.3) > 0.0;
+                F0Frame {
+                    f0: voiced.then(|| Cents(pitch(t))),
+                    voiced_probability: if voiced { 1.0 } else { 0.0 },
+                }
+            })
+            .collect();
+        let output = analyze_with_tuning(
+            &pcm,
+            SAMPLE_RATE,
+            &FixedEstimator { frames },
+            &NoProgress,
+            tuning,
+        );
+        assert!(output.is_some(), "キャンセルされない解析は結果を返す");
+        output
+            .expect("キャンセルされない解析は結果を返す")
+            .notes
+            .len()
+    }
+
+    #[test]
+    fn t2_an_offset_vibrato_is_one_note_with_the_estimate() {
+        // 振れ幅 80・90・98 セントで、ずれが +50 (状態の境目) と +49。
+        for (offset, amplitude) in [(50.0, 40.0), (49.0, 40.0), (50.0, 45.0), (50.0, 49.0)] {
+            // ずれを 0 として分けると、入力が問題を再現して複数の音符に分かれる。
+            let unshifted = note_count(offset, amplitude, Tuning::Fixed(0.0));
+            assert!(
+                unshifted >= 2,
+                "d = {offset}, A = {amplitude}: ずれ 0 で {unshifted} 音"
+            );
+            let estimated = note_count(offset, amplitude, Tuning::Estimate);
+            assert_eq!(estimated, 1, "d = {offset}, A = {amplitude}");
+        }
+    }
+
+    #[test]
+    fn t2_a_wide_vibrato_without_offset_stays_one_note() {
+        for amplitude in [40.0, 45.0, 49.0] {
+            let estimated = note_count(0.0, amplitude, Tuning::Estimate);
+            assert_eq!(estimated, 1, "d = 0, A = {amplitude}");
+        }
+    }
+
+    #[test]
+    fn t2_a_narrow_vibrato_does_not_reproduce_the_split() {
+        // 振れ幅 60 セントは、分割を再現する下限 (80 セント) の外側。 ずれ 0 でも 1 音。
+        assert_eq!(note_count(50.0, 30.0, Tuning::Fixed(0.0)), 1);
     }
 }
