@@ -4,7 +4,7 @@ use vox_model::Cents;
 
 use crate::stats::median;
 
-/// 半音ごとの音高の数 (3300 + 100 p セント、p = 0..=60)。
+/// 半音ごとの音高の数 (3300 + `tuning_offset` + 100 p セント、p = 0..=60。 `tuning_offset` は `viterbi_states` を参照)。
 pub(crate) const PITCH_COUNT: usize = 61;
 /// 状態の数: 音符の外 1、音高ごとの「始まり」と「続き」。
 pub(crate) const STATE_COUNT: usize = 1 + 2 * PITCH_COUNT;

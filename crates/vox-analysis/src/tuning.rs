@@ -274,6 +274,33 @@ mod tests {
     }
 
     #[test]
+    fn the_seam_at_minus_50_is_returned_as_plus_50() {
+        // 角度がちょうど −π (cos < 0、sin = −0.0) のとき atan2 は −50 を返すので、+50 にする。
+        let on_the_seam = FractionSums {
+            cos: -100.0,
+            sin: -0.0,
+            count: 100,
+        };
+        assert_eq!(offset_from_sums(on_the_seam, 20), 50.0);
+        // 継ぎ目のすぐ内側 (sin < 0) は、−50 を超える値のまま (−100 / 6.28 ≒ −49.84)。
+        let inside = FractionSums {
+            cos: -100.0,
+            sin: -1.0,
+            count: 100,
+        };
+        let found = offset_from_sums(inside, 20);
+        assert!((found - -49.841).abs() <= 1e-3, "{found}");
+        // 反対側のすぐ内側 (sin > 0) は +49.84。
+        let other_side = FractionSums {
+            cos: -100.0,
+            sin: 1.0,
+            count: 100,
+        };
+        let found = offset_from_sums(other_side, 20);
+        assert!((found - 49.841).abs() <= 1e-3, "{found}");
+    }
+
+    #[test]
     fn resultant_threshold_is_0_3() {
         let sums_of = |resultant: f64| FractionSums {
             cos: resultant * 100.0 * (0.4 * PI).cos(),

@@ -107,8 +107,8 @@ impl AnalysisProgress for StageProgress<'_> {
 ///
 /// 進捗は全体の処理済みの割合 (0.0 以上 1.0 以下、減らない) を `progress` に報告する。 最初に 0.0、最後に 1.0 を
 /// 報告し、F0 推定が 0.0 から 0.80、音量が 0.80 から 0.82、発音の強さが 0.82 から 0.90、音符の HMM が 0.90 から
-/// 0.95 (音程のずれの推定は、この段の初めに行う)、残りが音符とフレームの値の組み立て。 キャンセルは各段の前と、段の中の区切りごとに
-/// 確かめ、要求されていたら `None` を返す (部分的な結果は返さない)。
+/// 0.95 (音程のずれの推定は、この段の初めに行う)、残りが音符とフレームの値の組み立て。 キャンセルは各段の前と、
+/// 段の中の区切りごとに確かめ、要求されていたら `None` を返す (部分的な結果は返さない)。
 ///
 /// # Panics
 ///
@@ -405,8 +405,8 @@ mod tests {
     }
 
     /// 0.1〜1.3 s に 6900 + `offset` セントを中心とする 5.5 Hz のビブラート (半振幅 `amplitude`) の音がある
-    /// 1.4 s の入力 (PCM と、同じ F0 を返す推定器) を、ずれ `tuning` で解析した音符の数。
-    fn note_count(offset: f64, amplitude: f64, tuning: Tuning) -> usize {
+    /// 1.4 s の入力 (PCM と、同じ F0 を返す推定器) を、ずれ `tuning` で解析した音符。
+    fn analyzed_notes(offset: f64, amplitude: f64, tuning: Tuning) -> Vec<AnalyzedNote> {
         let pitch = |t: f64| {
             6900.0 + offset + amplitude * (2.0 * std::f64::consts::PI * 5.5 * (t - 0.1)).sin()
         };
@@ -436,10 +436,18 @@ mod tests {
             tuning,
         );
         assert!(output.is_some(), "キャンセルされない解析は結果を返す");
-        output
-            .expect("キャンセルされない解析は結果を返す")
-            .notes
-            .len()
+        output.expect("キャンセルされない解析は結果を返す").notes
+    }
+
+    /// 音符が 1 つで、その中心音高が `6900 + offset` に 10.0 セント以内であること (T4)。
+    fn assert_one_note_at(notes: &[AnalyzedNote], offset: f64, label: &str) {
+        assert_eq!(notes.len(), 1, "{label}");
+        let center = notes[0].center.0;
+        assert!(
+            (center - (6900.0 + offset)).abs() <= 10.0,
+            "{label}: 中心音高 {center}、正解 {}",
+            6900.0 + offset
+        );
     }
 
     #[test]
@@ -447,27 +455,31 @@ mod tests {
         // 振れ幅 80・90・98 セントで、ずれが +50 (状態の境目) と +49。
         for (offset, amplitude) in [(50.0, 40.0), (49.0, 40.0), (50.0, 45.0), (50.0, 49.0)] {
             // ずれを 0 として分けると、入力が問題を再現して複数の音符に分かれる。
-            let unshifted = note_count(offset, amplitude, Tuning::Fixed(0.0));
+            let unshifted = analyzed_notes(offset, amplitude, Tuning::Fixed(0.0)).len();
             assert!(
                 unshifted >= 2,
                 "d = {offset}, A = {amplitude}: ずれ 0 で {unshifted} 音"
             );
-            let estimated = note_count(offset, amplitude, Tuning::Estimate);
-            assert_eq!(estimated, 1, "d = {offset}, A = {amplitude}");
+            let estimated = analyzed_notes(offset, amplitude, Tuning::Estimate);
+            assert_one_note_at(
+                &estimated,
+                offset,
+                &format!("d = {offset}, A = {amplitude}"),
+            );
         }
     }
 
     #[test]
     fn t2_a_wide_vibrato_without_offset_stays_one_note() {
         for amplitude in [40.0, 45.0, 49.0] {
-            let estimated = note_count(0.0, amplitude, Tuning::Estimate);
-            assert_eq!(estimated, 1, "d = 0, A = {amplitude}");
+            let estimated = analyzed_notes(0.0, amplitude, Tuning::Estimate);
+            assert_one_note_at(&estimated, 0.0, &format!("d = 0, A = {amplitude}"));
         }
     }
 
     #[test]
     fn t2_a_narrow_vibrato_does_not_reproduce_the_split() {
         // 振れ幅 60 セントは、分割を再現する下限 (80 セント) の外側。 ずれ 0 でも 1 音。
-        assert_eq!(note_count(50.0, 30.0, Tuning::Fixed(0.0)), 1);
+        assert_eq!(analyzed_notes(50.0, 30.0, Tuning::Fixed(0.0)).len(), 1);
     }
 }
