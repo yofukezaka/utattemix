@@ -226,7 +226,7 @@ mod tests {
         );
         for pair in voice.cycle_starts.windows(2) {
             let gap = pair[1] - pair[0];
-            assert!((205..=232).contains(&gap), "gap {gap}");
+            assert!((211..=226).contains(&gap), "gap {gap}");
         }
     }
 }

@@ -8,6 +8,10 @@ use std::f64::consts::PI;
 /// 重ね合わせた窓の和がこの値以下のサンプルは、重ね合わせの結果でなく入力を使う。
 const MIN_WINDOW_SUM: f64 = 1e-6;
 
+/// 比の下限と上限 (0.5 未満では隣り合う窓の和が 0 になる隙間ができるため)。
+const MIN_RATIO: f64 = 0.5;
+const MAX_RATIO: f64 = 2.0;
+
 /// 有声の区間 `signal` の音高を、マークごとの周波数の比 `ratios` で変えて `out` に書く。
 ///
 /// `signal` は 1 チャンネルの有声の区間、`marks` はその中のピッチマークの位置 (狭義に増える。 `signal.len()` 未満)、
@@ -15,14 +19,20 @@ const MIN_WINDOW_SUM: f64 = 1e-6;
 ///
 /// 1. 分析のマーク `m_i` の切り出しは、左の幅 `m_i − m_{i−1}`・右の幅 `m_{i+1} − m_i` の非対称な Hann 窓
 ///    (端のマークは内側の幅を両側に使う)。
-/// 2. 合成のマークは `t_0 = m_0`、`t_{k+1} = t_k + round(P(t_k) / ratio(t_k))`。 `P` と `ratio` は `t_k` に
-///    最も近い分析のマークの局所周期 (両隣のマークの間隔の平均) と比。 `t_k` が最後の分析のマークを超えたら止める。
-/// 3. 各合成のマークに、最も近い分析のマークの切り出しを中心を合わせて足し、同じ位置に窓の値も足す。
+/// 2. 合成の位置は f64 で積算する: `τ_0 = m_0`、`τ_{k+1} = τ_k + D_j / ratio_j`。 `j` は `round(τ_k)` に
+///    最も近い分析のマーク (同じ距離なら前)、`D_j` は前方の間隔 `m_{j+1} − m_j` (最後のマークでは
+///    `m_j − m_{j−1}`)。 切り出しを置く位置は `round(τ_k)` で、切り出しの窓の左の端が `signal.len()` に届くまで置く (信号の終わりまで窓が途切れない)。
+///    最後の分析のマークより後は、最後のマークの切り出しを使う。
+/// 3. 各合成の位置に、`j` の切り出しを中心を合わせて足し、同じ位置に窓の値も足す。
 /// 4. 窓の和が 1e-6 より大きいサンプルは和で割る。 和がそれ以下のサンプルは `signal` の値を使う。
 ///
+/// 比は `[0.5, 2.0]` に収める (0.5 未満では隣り合う窓の和が 0 になる隙間ができるため)。 有限の正の数でない
+/// 比 (NaN・0・負・無限大) と、`ratios` がマークより短いときの足りない比は 1 として扱う。
+///
 /// マークが 2 つ未満、マークが狭義に増えていない、`signal` の外にある、`signal` と `out` の長さが違うときは、
-/// 変換せずに `signal` を `out` に写す (panic しない)。 比が有限の正の数でないマークは比 1 として扱う。
-/// 比が 1 で、マークの間隔が一定のとき、`out` は `signal` と 1e-6 以内で一致する。
+/// 変換せずに `signal` を `out` に写す (長さが違うときは短い方の長さまで。 panic しない)。
+/// 比が 1 のとき、マークの間隔によらず、最初と最後のマークの間で `out` は `signal` と 1e-6 以内で一致する
+/// (`τ_k` が分析のマークに一致し続け、隣り合う窓の和が 1 になる)。
 ///
 /// 同じ入力からビット単位で同じ結果を返す。
 pub fn psola_shift(signal: &[f32], marks: &[usize], ratios: &[f64], out: &mut [f32]) {
@@ -32,37 +42,42 @@ pub fn psola_shift(signal: &[f32], marks: &[usize], ratios: &[f64], out: &mut [f
         return;
     }
     let len = signal.len();
-    let periods = local_periods(marks);
     let mut accumulated = vec![0.0_f64; len];
     let mut window_sum = vec![0.0_f64; len];
-    let last_mark = marks[marks.len() - 1];
+    let last = marks.len() - 1;
     let mut nearest = 0;
-    let mut synthesis = marks[0];
+    let mut position = marks[0] as f64;
     loop {
-        while nearest + 1 < marks.len()
-            && synthesis.abs_diff(marks[nearest + 1]) < synthesis.abs_diff(marks[nearest])
+        let placed = position.round() as usize;
+        while nearest < last
+            && placed.abs_diff(marks[nearest + 1]) < placed.abs_diff(marks[nearest])
         {
             nearest += 1;
+        }
+        // 窓の左の端が信号の終わりに届くまで置く (終わりの手前で窓が途切れて元の信号へ飛ばないように)
+        if placed.saturating_sub(window_widths(marks, nearest).0) >= len {
+            break;
         }
         overlap_add(
             signal,
             marks,
             nearest,
-            synthesis,
+            placed,
             &mut accumulated,
             &mut window_sum,
         );
         let ratio = ratios.get(nearest).copied().unwrap_or(1.0);
         let ratio = if ratio.is_finite() && ratio > 0.0 {
-            ratio
+            ratio.clamp(MIN_RATIO, MAX_RATIO)
         } else {
             1.0
         };
-        let step = ((periods[nearest] / ratio).round() as usize).max(1);
-        synthesis += step;
-        if synthesis > last_mark {
-            break;
-        }
+        let interval = if nearest < last {
+            marks[nearest + 1] - marks[nearest]
+        } else {
+            marks[last] - marks[last - 1]
+        };
+        position += interval as f64 / ratio;
     }
     for (index, slot) in out.iter_mut().enumerate() {
         if window_sum[index] > MIN_WINDOW_SUM {
@@ -78,28 +93,21 @@ fn is_usable(marks: &[usize], len: usize) -> bool {
         && marks[marks.len() - 1] < len
 }
 
-/// マークごとの局所周期 (両隣のマークの間隔の平均。 端は内側の間隔)。
-fn local_periods(marks: &[usize]) -> Vec<f64> {
-    let last = marks.len() - 1;
-    (0..=last)
-        .map(|index| {
-            let before = if index > 0 {
-                Some((marks[index] - marks[index - 1]) as f64)
-            } else {
-                None
-            };
-            let after = if index < last {
-                Some((marks[index + 1] - marks[index]) as f64)
-            } else {
-                None
-            };
-            match (before, after) {
-                (Some(before), Some(after)) => (before + after) / 2.0,
-                (Some(only), None) | (None, Some(only)) => only,
-                (None, None) => unreachable!("マークは 2 つ以上"),
-            }
-        })
-        .collect()
+/// 分析のマーク `index` の窓の左と右の幅。 端のマークは内側の間隔を両側に使う。
+fn window_widths(marks: &[usize], index: usize) -> (usize, usize) {
+    if index == 0 {
+        (marks[1] - marks[0], marks[1] - marks[0])
+    } else if index == marks.len() - 1 {
+        (
+            marks[index] - marks[index - 1],
+            marks[index] - marks[index - 1],
+        )
+    } else {
+        (
+            marks[index] - marks[index - 1],
+            marks[index + 1] - marks[index],
+        )
+    }
 }
 
 /// 分析のマーク `index` の切り出しを、中心を `synthesis` に合わせて `accumulated` に足し、窓の値を `window_sum` に足す。
@@ -112,13 +120,7 @@ fn overlap_add(
     window_sum: &mut [f64],
 ) {
     let center = marks[index];
-    let (left, right) = if index == 0 {
-        (marks[1] - marks[0], marks[1] - marks[0])
-    } else if index == marks.len() - 1 {
-        (center - marks[index - 1], center - marks[index - 1])
-    } else {
-        (center - marks[index - 1], marks[index + 1] - center)
-    };
+    let (left, right) = window_widths(marks, index);
     let first = center.saturating_sub(left);
     let last = (center + right).min(signal.len() - 1);
     for (source, &sample) in signal.iter().enumerate().take(last + 1).skip(first) {
@@ -143,7 +145,7 @@ fn overlap_add(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vox_testkit::{noise, pulse_train};
+    use vox_testkit::{noise, pulse_train, sine};
 
     /// 200 セント上げる周波数の比 `2^(200/1200)`。
     fn up_200() -> f64 {
@@ -182,13 +184,14 @@ mod tests {
     }
 
     #[test]
-    fn raising_a_pulse_train_by_200_cents_gives_a_period_of_428() {
-        // round(480 / 2^(1/6)) = round(427.64) = 428
+    fn raising_a_pulse_train_by_200_cents_gives_a_period_of_427_64() {
+        // 480 / 2^(1/6) = 427.64。 位置は丸めて置くので、間隔は 427 か 428
         let signal = pulse_train(480, 1.0, 4800);
         let marks = uniform_marks(480, 10);
         let out = shift(&signal, &marks, &[up_200(); 10]);
         let found = peaks(&out);
-        assert_eq!(found.len(), 11, "{found:?}");
+        // 合成の位置は 427.64 おき。 最後の分析のマーク (4320) より後も信号の終わりまで置く
+        assert_eq!(found.len(), 12, "{found:?}");
         assert_eq!(found[0], 0);
         for pair in found.windows(2) {
             let gap = pair[1] - pair[0];
@@ -200,8 +203,8 @@ mod tests {
     }
 
     #[test]
-    fn lowering_a_pulse_train_by_200_cents_gives_a_period_of_539() {
-        // round(480 × 2^(1/6)) = round(538.78) = 539
+    fn lowering_a_pulse_train_by_200_cents_gives_a_period_of_538_78() {
+        // 480 × 2^(1/6) = 538.78。 位置は丸めて置くので、間隔は 538 か 539
         let signal = pulse_train(480, 1.0, 4800);
         let marks = uniform_marks(480, 10);
         let ratio = 1.0 / up_200();
@@ -240,7 +243,7 @@ mod tests {
         let signal = noise(3, 0.5, 1500);
         // 比 1 では入力のまま
         let same = shift(&signal, &[400, 900], &[1.0, 1.0]);
-        assert_close(&same, &signal, 1e-6, "two marks, ratio 1");
+        assert_close(&same[0..=900], &signal[0..=900], 1e-6, "two marks, ratio 1");
         // 比 1.5 では変わる
         let moved = shift(&signal, &[400, 900], &[1.5, 1.5]);
         assert!(moved.iter().all(|x| x.is_finite()));
@@ -279,5 +282,117 @@ mod tests {
                 .zip(&second)
                 .all(|(a, b)| a.to_bits() == b.to_bits())
         );
+    }
+
+    #[test]
+    fn ratio_one_reproduces_the_input_with_uneven_marks() {
+        let signal = noise(6, 0.5, 2900);
+        let marks = [0, 470, 955, 1430, 1925, 2400];
+        let out = shift(&signal, &marks, &[1.0; 6]);
+        assert_close(&out[0..=2400], &signal[0..=2400], 1e-6, "uneven marks");
+    }
+
+    #[test]
+    fn a_small_shift_keeps_the_average_period() {
+        // 120 / 2^(50/1200) = 116.58。 毎周期を整数に丸めると 117 になる
+        let signal = pulse_train(120, 1.0, 4800);
+        let marks = uniform_marks(120, 40);
+        let ratio = 2f64.powf(50.0 / 1200.0);
+        let found = peaks(&shift(&signal, &marks, &[ratio; 40]));
+        assert!(found.len() > 30, "{found:?}");
+        let average = (found[found.len() - 1] - found[0]) as f64 / (found.len() - 1) as f64;
+        assert!((average - 116.58).abs() < 0.1, "average {average}");
+    }
+
+    #[test]
+    fn the_output_after_the_last_mark_has_no_jump() {
+        // 周期 480 の正弦波。 最後のマークは 4320、信号の長さは 4800
+        let signal = sine(48000, 100.0, 0.5, 4800);
+        let marks = uniform_marks(480, 10);
+        let largest_step = |samples: &[f32]| {
+            samples
+                .windows(2)
+                .fold(0.0_f32, |m, pair| m.max((pair[1] - pair[0]).abs()))
+        };
+        let natural = largest_step(&signal);
+        for ratio in [1.0, up_200(), 1.0 / up_200()] {
+            let out = shift(&signal, &marks, &[ratio; 10]);
+            let after = largest_step(&out[4320..]);
+            assert!(after < 2.0 * natural, "ratio {ratio}: {after} vs {natural}");
+            assert!(after < 1.0, "ratio {ratio}: {after}");
+        }
+    }
+
+    #[test]
+    fn the_last_mark_may_be_the_last_sample() {
+        let signal = noise(7, 0.5, 1000);
+        let marks = [0, 250, 500, 750, 999];
+        let out = shift(&signal, &marks, &[1.0; 5]);
+        assert_close(&out[0..=999], &signal[0..=999], 1e-6, "last sample");
+        let moved = shift(&signal, &marks, &[up_200(); 5]);
+        assert!(moved.iter().all(|x| x.is_finite()));
+        assert_eq!(moved.len(), 1000);
+    }
+
+    #[test]
+    fn mismatched_lengths_copy_what_fits() {
+        let signal = noise(8, 0.5, 100);
+        let marks = [0, 50];
+        let mut longer = vec![9.0_f32; 120];
+        psola_shift(&signal, &marks, &[1.5, 1.5], &mut longer);
+        assert_eq!(&longer[..100], &signal[..]);
+        assert!(longer[100..].iter().all(|x| *x == 9.0));
+        let mut shorter = vec![9.0_f32; 60];
+        psola_shift(&signal, &marks, &[1.5, 1.5], &mut shorter);
+        assert_eq!(&shorter[..], &signal[..60]);
+    }
+
+    #[test]
+    fn an_invalid_ratio_is_treated_as_one() {
+        let signal = noise(9, 0.5, 4800);
+        let marks = uniform_marks(480, 10);
+        let reference = shift(&signal, &marks, &[1.0; 10]);
+        for bad in [f64::NAN, 0.0, -1.0, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut ratios = vec![1.0; 10];
+            ratios[4] = bad;
+            let out = shift(&signal, &marks, &ratios);
+            assert!(
+                out.iter()
+                    .zip(&reference)
+                    .all(|(a, b)| a.to_bits() == b.to_bits()),
+                "ratio {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_ratio_is_treated_as_one() {
+        let signal = noise(10, 0.5, 4800);
+        let marks = uniform_marks(480, 10);
+        let mut padded = vec![up_200(); 4];
+        padded.extend([1.0; 6]);
+        let reference = shift(&signal, &marks, &padded);
+        let short = shift(&signal, &marks, &[up_200(); 4]);
+        assert!(reference.iter().zip(&signal).any(|(a, b)| a != b));
+        assert!(
+            short
+                .iter()
+                .zip(&reference)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+    }
+
+    #[test]
+    fn ratios_are_limited_to_half_and_double() {
+        let signal = pulse_train(480, 1.0, 4800);
+        let marks = uniform_marks(480, 10);
+        let same = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits());
+        let at_half = shift(&signal, &marks, &[0.5; 10]);
+        assert!(same(&shift(&signal, &marks, &[0.3; 10]), &at_half));
+        let at_double = shift(&signal, &marks, &[2.0; 10]);
+        assert!(same(&shift(&signal, &marks, &[5.0; 10]), &at_double));
+        // 境界の内側の値は丸められない
+        assert!(!same(&shift(&signal, &marks, &[0.6; 10]), &at_half));
+        assert!(!same(&shift(&signal, &marks, &[1.9; 10]), &at_double));
     }
 }
