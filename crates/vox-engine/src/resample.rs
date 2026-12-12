@@ -943,3 +943,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "resample_golden_tests.rs"]
+mod golden_tests;
