@@ -7,9 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rayon::ThreadPool;
-use vox_analysis::{AnalysisProgress, F0Estimator, Pyin, VocalAnalysisOutput, analyze_vocal};
+use vox_analysis::{
+    AnalysisProgress, F0Estimator, Pyin, VocalAnalysisOutput, analyze_vocal, estimate_pitch_marks,
+};
 use vox_io::PcmMap;
-use vox_model::{SourceHash, TrackId};
+use vox_model::{SourceFrame, SourceHash, TrackId};
 
 use crate::job::{JobContext, JobDefinition, JobId, JobKind, JobOutcome};
 use crate::session::{Session, SessionEvent};
@@ -19,8 +21,11 @@ const SAMPLE_RATE_RANGE: std::ops::RangeInclusive<u32> = 8000..=384_000;
 
 /// 解析のジョブの結果。
 pub(crate) enum AnalyzeOutput {
-    /// 解析が完了した。
-    Analyzed(VocalAnalysisOutput),
+    /// 解析が完了した。 `marks` は、結果の解析のフレームの値から求めたピッチマーク。
+    Analyzed {
+        output: VocalAnalysisOutput,
+        marks: Vec<SourceFrame>,
+    },
     /// 失敗した (PCM を読めない、プールを作れない、本体の panic、スレッドを作れなかった場合を含む)。
     Failed,
     /// キャンセルで止まった。
@@ -42,16 +47,24 @@ pub(crate) struct AnalyzeJob {
     pool: Option<Arc<ThreadPool>>,
     /// 差し込んだ推定器。 `None` なら `Pyin`。
     estimator: Option<Arc<dyn F0Estimator + Send + Sync>>,
+    /// ピッチマークの段の始めに、ジョブのスレッドで呼ぶ (テストが、その時点で止めるために差し込む)。
+    #[cfg(test)]
+    pitch_mark_stage_hook: Option<PitchMarkStageHook>,
 }
 
-/// ジョブの口を、解析の進捗の口につなぐ。 段階は 1 つ (番号 0)。
+/// ピッチマークの段の始めに呼ぶ、テストが差し込む処理。
+#[cfg(test)]
+pub(crate) type PitchMarkStageHook = Arc<dyn Fn() + Send + Sync>;
+
+/// ジョブの口を、解析の進捗の口につなぐ。 `stage` は、報告を受けるジョブの段階の番号。
 struct JobProgress<'a> {
     ctx: &'a JobContext,
+    stage: usize,
 }
 
 impl AnalysisProgress for JobProgress<'_> {
     fn report(&self, fraction: f64) {
-        self.ctx.report(0, fraction);
+        self.ctx.report(self.stage, fraction);
     }
 
     fn is_cancelled(&self) -> bool {
@@ -97,7 +110,16 @@ impl AnalyzeJob {
             pcm,
             pool,
             estimator,
+            #[cfg(test)]
+            pitch_mark_stage_hook: None,
         }
+    }
+
+    /// ピッチマークの段の始めに `hook` を呼ぶようにする (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn with_pitch_mark_stage_hook(mut self, hook: Option<PitchMarkStageHook>) -> Self {
+        self.pitch_mark_stage_hook = hook;
+        self
     }
 
     /// 解析するトラックの識別子。
@@ -125,12 +147,13 @@ impl JobDefinition for AnalyzeJob {
         "analysis-job"
     }
 
-    /// 解析の進捗が 1 つの段階 (重み 1)。
+    /// 解析の進捗が 2 つの段階。 音符 (重み 0.99) とピッチマーク (重み 0.01)。 ピッチマークの段は短いので、
+    /// 音符の段が終わった後の進捗の整数は 99 で、ピッチマークの段が終わると 100 になる。
     fn stages(&self) -> Vec<f64> {
-        vec![1.0]
+        vec![0.99, 0.01]
     }
 
-    /// モノラルにした PCM を、プールの中で解析する。 PCM かプールがない、サンプルレートが範囲の外なら `Failed`。
+    /// モノラルにした PCM を、プールの中で解析し (音符の段)、その解析のフレームの値からピッチマークを求める (ピッチマークの段)。 PCM かプールがない、サンプルレートが範囲の外なら `Failed`。
     /// キャンセルで止まれば `Cancelled`。 終わったら進捗を 100 にする。
     fn run(&self, ctx: &JobContext) -> AnalyzeOutput {
         let (Some(pcm), Some(pool)) = (&self.pcm, &self.pool) else {
@@ -150,12 +173,29 @@ impl JobDefinition for AnalyzeJob {
         };
         let sample_rate = self.sample_rate;
         // 推定器 (フレームごとの計算) は、プールのスレッドで動く。 panic はここから呼び出し元に伝わり、共通の部品が捕らえる
-        let output =
-            pool.install(|| analyze_vocal(&mono, sample_rate, estimator, &JobProgress { ctx }));
+        let output = pool.install(|| {
+            let analyzed = analyze_vocal(
+                &mono,
+                sample_rate,
+                estimator,
+                &JobProgress { ctx, stage: 0 },
+            )?;
+            #[cfg(test)]
+            if let Some(hook) = &self.pitch_mark_stage_hook {
+                hook();
+            }
+            let marks = estimate_pitch_marks(
+                &mono,
+                sample_rate,
+                &analyzed.frames,
+                &JobProgress { ctx, stage: 1 },
+            )?;
+            Some((analyzed, marks))
+        });
         match output {
-            Some(output) => {
+            Some((output, marks)) => {
                 ctx.finish();
-                AnalyzeOutput::Analyzed(output)
+                AnalyzeOutput::Analyzed { output, marks }
             }
             None => AnalyzeOutput::Cancelled,
         }
@@ -171,7 +211,7 @@ impl JobDefinition for AnalyzeJob {
 
     fn outcome(&self, output: &AnalyzeOutput) -> JobOutcome {
         match output {
-            AnalyzeOutput::Analyzed(_) => JobOutcome::Completed,
+            AnalyzeOutput::Analyzed { .. } => JobOutcome::Completed,
             AnalyzeOutput::Failed => JobOutcome::Failed("AnalysisFailed".to_string()),
             AnalyzeOutput::Cancelled => JobOutcome::Cancelled,
         }
@@ -185,8 +225,8 @@ impl JobDefinition for AnalyzeJob {
         events: &mut Vec<SessionEvent>,
     ) {
         match output {
-            AnalyzeOutput::Analyzed(output) => {
-                session.complete_analysis(self.track, self.source, output);
+            AnalyzeOutput::Analyzed { output, marks } => {
+                session.complete_analysis(self.track, self.source, output, marks);
             }
             AnalyzeOutput::Failed => session.analysis_failed(self.track, &self.track_name, events),
             AnalyzeOutput::Cancelled => {}

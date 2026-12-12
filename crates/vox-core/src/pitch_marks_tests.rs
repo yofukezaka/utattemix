@@ -729,3 +729,242 @@ mod opening {
         );
     }
 }
+
+// ---- 解析のジョブ (Task 6。 P12) ----
+
+mod analysis_job {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::{Duration, Instant};
+
+    use vox_analysis::{AnalysisProgress, Pyin, analyze_vocal};
+    use vox_model::{AnalysisHash, NoteId, SourceFrame, SourceHash, VocalAnalysis};
+
+    use crate::analysis_job_tests::{Fixture, voice_samples};
+    use crate::project_tests::f030::{F, frames_of, hash_of};
+    use crate::test_support::{WAIT_LIMIT, wait_idle};
+    use crate::{JobKind, SessionEvent};
+
+    /// ピッチマークの段の始めで止まる処理。 入ったことを知らせ、`release` されるまで待つ。
+    struct StageGate {
+        entered: AtomicBool,
+        released: Mutex<bool>,
+        changed: Condvar,
+    }
+
+    impl StageGate {
+        fn new() -> Arc<StageGate> {
+            Arc::new(StageGate {
+                entered: AtomicBool::new(false),
+                released: Mutex::new(false),
+                changed: Condvar::new(),
+            })
+        }
+
+        /// ジョブのスレッドで呼ぶ。
+        fn enter(&self) {
+            self.entered.store(true, Ordering::SeqCst);
+            let deadline = Instant::now() + WAIT_LIMIT;
+            let mut released = self.released.lock().unwrap_or_else(|e| e.into_inner());
+            while !*released {
+                assert!(Instant::now() < deadline, "止めた段が解放されない");
+                released = self
+                    .changed
+                    .wait_timeout(released, Duration::from_millis(5))
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0;
+            }
+        }
+
+        fn release(&self) {
+            *self.released.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            self.changed.notify_all();
+        }
+
+        fn wait_entered(&self) {
+            let deadline = Instant::now() + WAIT_LIMIT;
+            while !self.entered.load(Ordering::SeqCst) {
+                assert!(
+                    Instant::now() < deadline,
+                    "ピッチマークの段に入らない (解析のジョブが段の始めの処理を呼ばない)"
+                );
+                std::thread::yield_now();
+            }
+        }
+    }
+
+    struct NoProgress;
+
+    impl AnalysisProgress for NoProgress {
+        fn report(&self, _fraction: f64) {}
+
+        fn is_cancelled(&self) -> bool {
+            false
+        }
+    }
+
+    /// 解析を放し、ピッチマークの段の始めで止まる状態にしたフィクスチャ。
+    fn fixture_stopped_at_the_pitch_mark_stage() -> (Fixture, Arc<StageGate>) {
+        let mut fx = Fixture::new();
+        let stage = StageGate::new();
+        let hook_stage = Arc::clone(&stage);
+        fx.session
+            .set_pitch_mark_stage_hook_for_test(Some(Arc::new(move || hook_stage.enter())));
+        fx.gate.release();
+        assert!(fx.session.start_analysis(fx.track).is_some());
+        stage.wait_entered();
+        (fx, stage)
+    }
+
+    /// 最後に commit した版の、トラックの (音源、解析のフレームの値) の組。
+    fn pair_of(fx: &Fixture) -> (SourceHash, AnalysisHash) {
+        let track = &fx.session.committed_document().tracks()[0];
+        let analysis = track.analysis.as_ref();
+        assert!(analysis.is_some(), "解析の結果を反映している");
+        (track.source, analysis.unwrap().frames)
+    }
+
+    #[test]
+    fn p12_the_job_applies_after_the_pitch_mark_stage_and_not_before() {
+        let (mut fx, stage) = fixture_stopped_at_the_pitch_mark_stage();
+        assert_eq!(fx.session.history_len(), 1, "読み込みだけ");
+        let jobs = fx.session.jobs();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].kind, JobKind::Analyze);
+        assert_eq!(jobs[0].file_name, "vocal");
+        assert_eq!(
+            jobs[0].percent, 99,
+            "音符の段が終わり、ピッチマークの段の始め: {jobs:?}"
+        );
+        assert!(!fx.track_analysis_is_some(), "poll するまで反映しない");
+
+        stage.release();
+        let events = wait_idle(&mut fx.session);
+
+        assert_eq!(events, Vec::<SessionEvent>::new());
+        assert_eq!(fx.session.history_len(), 2, "解析の 1 版");
+        assert!(fx.track_analysis_is_some());
+        assert!(fx.session.jobs().is_empty());
+    }
+
+    #[test]
+    fn p12_completing_the_analysis_stores_the_pitch_marks_of_the_pair_in_one_version() {
+        let mut fx = Fixture::new();
+        fx.gate.release();
+        assert_eq!(fx.session.history_len(), 1, "読み込みだけ");
+        assert!(fx.session.start_analysis(fx.track).is_some());
+
+        let events = wait_idle(&mut fx.session);
+
+        assert_eq!(events, Vec::<SessionEvent>::new());
+        assert_eq!(fx.session.history_len(), 2, "版が 1 つだけ増える");
+        let (source, frames) = pair_of(&fx);
+        let found = fx.session.pitch_marks(&source, &frames);
+        assert!(found.is_some(), "組のピッチマークを引ける");
+        let (marks, _) = found.unwrap();
+        assert_eq!(*marks.source(), source);
+        assert_eq!(*marks.analysis(), frames);
+        assert_eq!(marks.sample_rate(), 48000);
+        assert_eq!(marks.method_version(), 1);
+        // 0.1 秒から 0.9 秒の 2 つの音符 (440 Hz と 494 Hz) の声。 マークは音源の中に狭義に増えて並ぶ
+        // (期待値は、この入力で一度求めた値。 アルゴリズムを変えたら見直す)
+        let values: Vec<u64> = marks.marks().iter().map(|mark| mark.0).collect();
+        assert_eq!(values.len(), 384);
+        assert_eq!(values[..3], [5133, 5242, 5352]);
+        assert_eq!(values[values.len() - 3..], [43954, 44026, 44098]);
+        assert!(fx.session.jobs().is_empty());
+    }
+
+    #[test]
+    fn p12_reanalysis_stores_the_pitch_marks_of_the_new_pair() {
+        let mut fx = Fixture::new();
+        fx.gate.release();
+        // 前提: 別の解析のフレームの値 (F) を持つ版から解析し直す
+        let source = fx.session.committed_document().tracks()[0].source;
+        let analyzed = (**fx.session.committed_document())
+            .clone()
+            .with_track_analysis(
+                fx.track,
+                Some(VocalAnalysis {
+                    frames: hash_of(F),
+                    phrases: Vec::new(),
+                    next_note_id: NoteId(1),
+                }),
+            )
+            .expect("トラックがある");
+        fx.session.insert_analysis_frames(frames_of(F));
+        fx.session.reset_for_test(analyzed);
+        assert!(fx.session.pitch_marks(&source, &hash_of(F)).is_none());
+
+        assert!(fx.session.start_analysis(fx.track).is_some());
+        let events = wait_idle(&mut fx.session);
+
+        assert_eq!(events, Vec::<SessionEvent>::new());
+        let (source, frames) = pair_of(&fx);
+        assert_ne!(frames, hash_of(F), "新しい解析のフレームの値");
+        assert!(fx.session.pitch_marks(&source, &frames).is_some());
+        assert!(
+            fx.session.pitch_marks(&source, &hash_of(F)).is_none(),
+            "前の組には加わらない"
+        );
+    }
+
+    #[test]
+    fn p12_cancelling_in_the_pitch_mark_stage_leaves_the_document_and_history_unchanged() {
+        let (mut fx, stage) = fixture_stopped_at_the_pitch_mark_stage();
+        let before = Arc::clone(fx.session.committed_document());
+        let history_len = fx.session.history_len();
+        let id = fx.session.jobs()[0].id;
+
+        fx.session.cancel_job(id);
+        stage.release();
+        let events = wait_idle(&mut fx.session);
+
+        assert_eq!(events, Vec::<SessionEvent>::new());
+        assert_eq!(fx.session.history_len(), history_len);
+        assert!(Arc::ptr_eq(fx.session.committed_document(), &before));
+        assert!(!fx.track_analysis_is_some());
+        assert!(fx.session.jobs().is_empty());
+    }
+
+    #[test]
+    fn p12_the_note_stage_weighs_99_percent_and_the_pitch_mark_stage_1_percent() {
+        let mut fx = Fixture::new();
+        // 推定器の推定を終えた後 (F0 の段の終わり。 全体の 0.80) で止める
+        fx.gate.set_late(true);
+        assert!(fx.session.start_analysis(fx.track).is_some());
+        let deadline = Instant::now() + WAIT_LIMIT;
+        while !fx.gate.inner_done() {
+            assert!(Instant::now() < deadline, "推定器が推定を終えない");
+            std::thread::yield_now();
+        }
+
+        let jobs = fx.session.jobs();
+        assert_eq!(jobs.len(), 1);
+        // 0.80 × 0.99 = 0.792 → 79 (音符の段だけの重みなら 80)
+        assert_eq!(jobs[0].percent, 79, "{jobs:?}");
+
+        fx.gate.release();
+        wait_idle(&mut fx.session);
+    }
+
+    #[test]
+    fn p12_marks_that_do_not_increase_do_not_stop_the_analysis_from_being_applied() {
+        let mut fx = Fixture::new();
+        let output = analyze_vocal(&voice_samples(), 48000, &Pyin::new(), &NoProgress)
+            .expect("キャンセルしない解析は結果を返す");
+        let source = fx.session.committed_document().tracks()[0].source;
+
+        // 狭義に増えない列 (起きないはずの入力)
+        fx.session.complete_analysis(
+            fx.track,
+            source,
+            output,
+            vec![SourceFrame(10), SourceFrame(10)],
+        );
+
+        assert_eq!(fx.session.history_len(), 2, "解析は反映する");
+        let (source, frames) = pair_of(&fx);
+        assert!(fx.session.pitch_marks(&source, &frames).is_none());
+    }
+}

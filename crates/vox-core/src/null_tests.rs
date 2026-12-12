@@ -591,3 +591,56 @@ fn j15_playback_after_analysis_is_bit_identical() {
     assert_bit_identical(&out.right, &source, "右");
     assert_not_silent(&out.left, "左");
 }
+
+// ---- P12 (f046): ピッチマークを求めた後の再生 ----
+
+#[test]
+fn p12_playback_is_bit_identical_before_and_after_the_pitch_marks_are_found() {
+    use vox_testkit::{SynthNote, note_sequence};
+    const LONG: usize = 48000;
+    let tmp = TempDir::new("null");
+    let source = note_sequence(
+        RATE,
+        1.0,
+        &[
+            SynthNote {
+                start: 0.1,
+                end: 0.5,
+                cents: 6900.0,
+            },
+            SynthNote {
+                start: 0.5,
+                end: 0.9,
+                cents: 7100.0,
+            },
+        ],
+    );
+    let path = tmp.write("pitch-marked.wav", &wav_f32(1, RATE, &source));
+    // 自動の解析なし: 解析の前の再生
+    let mut loaded = Loaded::load_with(&tmp, &path, LONG, None, false);
+    let before = loaded.play_from_the_start(100, 0);
+    assert_bit_identical(&before.left, &source, "解析の前の左");
+    assert_not_silent(&before.left, "解析の前の左");
+    let history_len = loaded.session.history_len();
+    let values_before = playback_values(&loaded.session);
+
+    assert!(loaded.session.start_analysis(loaded.track).is_some());
+    crate::test_support::wait_idle(&mut loaded.session);
+
+    // 前提: 解析の結果とピッチマークがある
+    let track = &loaded.session.document().tracks()[0];
+    let frames = track.analysis.as_ref().expect("解析の結果がある").frames;
+    assert!(
+        loaded
+            .session
+            .pitch_marks(&track.source, &frames)
+            .is_some_and(|(marks, _)| !marks.marks().is_empty())
+    );
+    assert_eq!(loaded.session.history_len(), history_len + 1);
+    // 再生用のスナップショットの入力は変わらない (ピッチマークは再生に使わない)
+    assert_eq!(playback_values(&loaded.session), values_before);
+    let after = loaded.play_from_the_start(100, 0);
+    assert_bit_identical(&after.left, &source, "解析の後の左");
+    assert_bit_identical(&after.right, &source, "解析の後の右");
+    assert_bit_identical(&after.left, &before.left, "解析の前後の左");
+}

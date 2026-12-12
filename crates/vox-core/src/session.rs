@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crossbeam_channel::{Receiver, Sender};
-use vox_analysis::{F0Estimator, VocalAnalysisOutput};
+use vox_analysis::{F0Estimator, PITCH_MARK_METHOD_VERSION, VocalAnalysisOutput};
 #[cfg(test)]
 use vox_engine::EngineHandle;
 use vox_engine::{AudioOutput, CpalOutput, DeviceInfo, EngineConfig};
@@ -213,6 +213,9 @@ pub struct Session {
     host: JobHost,
     /// 解析のワーカープール。 最初の解析のジョブを始めるときに作る。
     pool: Option<Arc<rayon::ThreadPool>>,
+    /// 解析のジョブのピッチマークの段の始めに呼ぶ処理 (テストが、その時点で止めるために差し込む)。
+    #[cfg(test)]
+    pitch_mark_stage_hook: Option<crate::analyze_job::PitchMarkStageHook>,
     /// プロジェクトのパス。 一度も保存していない (開いてもいない) なら `None` (無題)。
     project_path: Option<PathBuf>,
     /// 最後に保存した (または開いた) ときの版の識別子。 現在の版の識別子と違えば未保存の変更あり。
@@ -298,6 +301,8 @@ impl Session {
             pitch_marks: PitchMarkStore::default(),
             host: JobHost::new(),
             pool: None,
+            #[cfg(test)]
+            pitch_mark_stage_hook: None,
             project_path: None,
             last_saved,
             saving: None,
@@ -579,7 +584,18 @@ impl Session {
             pool,
             self.config.analysis_estimator.clone(),
         );
+        #[cfg(test)]
+        let job = job.with_pitch_mark_stage_hook(self.pitch_mark_stage_hook.clone());
         Some(self.start_job(job))
+    }
+
+    /// 解析のジョブのピッチマークの段の始めに `hook` を呼ぶ (テスト用。 次の解析のジョブから効く)。
+    #[cfg(test)]
+    pub(crate) fn set_pitch_mark_stage_hook_for_test(
+        &mut self,
+        hook: Option<crate::analyze_job::PitchMarkStageHook>,
+    ) {
+        self.pitch_mark_stage_hook = hook;
     }
 
     /// トラック `track` の解析のジョブが動いているか。 キャンセルを要求したジョブは、結果を受け取る前でも数えない。
@@ -652,13 +668,16 @@ impl Session {
     }
 
     /// 解析の完了を反映する: 最後に commit した版にそのトラック (同じ識別子で同じソース) がなければ捨てる。
-    /// あれば、解析のフレームの値を保持の場所に加え、`ApplyAnalysis` を適用する (トランザクションの最中は
-    /// 保留して、commit の後に適用する)。
+    /// あれば、解析のフレームの値とそのピッチマーク `marks` を保持の場所に加え (この順)、`ApplyAnalysis` を
+    /// 適用する (トランザクションの最中は保留して、commit の後に適用する)。 ピッチマークはドキュメントの版ではない。
+    /// `marks` が狭義に増えない列 (起きないはずの入力) のときは、ピッチマークだけを加えずに警告をログに書き、解析は
+    /// 反映する (ピッチマークのない組は、あとで別の手順で求められる)。
     pub(crate) fn complete_analysis(
         &mut self,
         track: TrackId,
         source: SourceHash,
         output: VocalAnalysisOutput,
+        marks: Vec<SourceFrame>,
     ) {
         let present = self
             .history
@@ -670,7 +689,20 @@ impl Session {
             return;
         }
         let VocalAnalysisOutput { frames, notes } = output;
+        let sample_rate = frames.sample_rate();
         let frames = self.insert_analysis_frames(frames);
+        match PitchMarks::new(
+            source,
+            frames,
+            sample_rate,
+            PITCH_MARK_METHOD_VERSION,
+            marks,
+        ) {
+            Some(marks) => {
+                self.insert_pitch_marks(marks);
+            }
+            None => tracing::warn!("pitch marks of the analysis are not strictly increasing"),
+        }
         self.apply(Command::ApplyAnalysis {
             track,
             source,
