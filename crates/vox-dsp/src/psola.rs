@@ -49,6 +49,8 @@ pub fn psola_shift(signal: &[f32], marks: &[usize], ratios: &[f64], out: &mut [f
 ///      と、そのマークの差を補正量とし、アンカーの手前 `align_span` サンプルの中の、比が 1 でないマークの間隔へ、
 ///      Hann の重みで配る。 1 マークあたりの補正は、そのマークの間隔の 5% まで。 上限を超えた分は、同じ窓の中の、
 ///      まだ上限に届いていないマークへ、Hann の重みの比で配り直す (窓が受け持てる量は、窓の中のマークの数 × 5%)。
+///      補正すると `τ` の最も近いマークが入れ替わり、先読みした位置と実際に届く位置がずれるので、補正の配り方は、
+///      窓の中の毎マーク、実際に進んだ `τ` から決め直す (差が窓の受け持てる量に収まれば、`τ` はアンカーにちょうど届く)。
 ///      窓の中のマークがすべて上限に届いても配りきれない分は、アンカーの後ろの
 ///      比が 1 のマーク (比がちょうど 1.0 のマークが 2 つ以上続く区間) で、毎回の間隔を `τ` と最も近いマークの差だけ
 ///      補正して持ち越す。 上限は同じ 5% だが、持ち越しの始まりは 4 歩かけて上限の 1/4、2/4、3/4、4/4 と上げる。 差が上限以内になったら、`τ` は分析のマークにちょうど重なる。 補正した後の
@@ -66,7 +68,8 @@ pub fn psola_shift(signal: &[f32], marks: &[usize], ratios: &[f64], out: &mut [f
 /// マークが 2 つ未満、マークが狭義に増えていない、`signal` の外にある、`signal` と `out` の長さが違うときは、
 /// 変換せずに `signal` を `out` に写す (長さが違うときは短い方の長さまで。 panic しない)。
 /// 比が 1 のマークの連続の中では、マークの間隔によらず、`out` は `signal` と 1e-6 以内で一致する。 ただし、
-/// 編集した範囲の後は、位相を合わせ終えた後から (アンカーの 1 周期ほど後から。 持ち越しがあれば、その分だけ後)。
+/// 編集した範囲の後は、位相を合わせ終えた後から (窓の中で合わせ終えれば、アンカーの次のマークから。 持ち越しが
+/// あれば、その分だけ後)。
 ///
 /// 同じ入力からビット単位で同じ結果を返す。
 pub fn psola_shift_with_span(
@@ -156,8 +159,9 @@ fn synthesis_marks(
     let mut position = marks[0] as f64;
     let mut nearest = 0;
     let mut anchor_index = 0;
-    let mut planned_anchor = None;
+    // 合わせ直しの計画 (これからの各ステップの補正量) と、その計画を立てたときの、アンカーで合わせる差
     let mut plan: VecDeque<f64> = VecDeque::new();
+    let mut planned = 0.0_f64;
     let mut carry_steps = 0_usize;
     loop {
         let placed = position.round() as usize;
@@ -194,17 +198,24 @@ fn synthesis_marks(
             anchor_index += 1;
             plan.clear();
         }
+        // 計画は、窓の中の毎ステップ、実際に進んだ位置から立て直す。 補正すると最も近いマークが入れ替わり、
+        // 先読みした軌道と実際の軌道がずれるので、最初の計画のままではアンカーにちょうど届かない。
+        // ただし、立て直した差が、続けている計画の差から間隔の半分より離れているときは、先読みの届くマークが
+        // 隣へ入れ替わっている (差が周期の半分に近いと起きる。 補正で変わる差は、多くても間隔の半分)。
+        // そこで向きを変えると、それまでの補正が無駄になるので、続けている計画をそのまま進める
         if let Some(&anchor) = anchors.get(anchor_index)
-            && planned_anchor != Some(anchor)
             && align_span > 0
             && position >= marks[anchor] as f64 - align_span as f64
-        {
-            planned_anchor = Some(anchor);
-            plan = plan_corrections(
+            && let Some((needed, corrections)) = plan_corrections(
                 marks, ratios, &in_run, anchor, position, nearest, align_span,
-            );
+            )
+            && (plan.is_empty() || (needed - planned).abs() <= step_interval / 2.0)
+        {
+            plan = corrections;
+            planned = needed;
         }
-        // 補正は予測した軌道の間隔で決めるので、最も近いマークが入れ替わったときのために、実際の間隔でも収める
+        // 続けている計画の補正は、前に予測した軌道の間隔で決めたものなので、最も近いマークが入れ替わったときの
+        // ために、実際の間隔でも収める
         let correction = plan.pop_front().unwrap_or(0.0).clamp(
             -MAX_CORRECTION * step_interval,
             MAX_CORRECTION * step_interval,
@@ -228,10 +239,11 @@ fn run_flags(ratios: &[f64]) -> Vec<bool> {
         .collect()
 }
 
-/// アンカーの手前の、補正しなければ届く位置を先読みし、その位置を最も近いマークへ重ねるための、
+/// アンカーの手前の、補正しなければ届く位置を先読みし、その位置を最も近いマークへ重ねるための差 (マーク − 位置) と、
 /// 手前の各ステップの補正量 (先頭が現在のステップ)。 補正は `align_span` の中の比が 1 でないステップへ
 /// Hann の重みで配り、1 ステップあたり間隔の 5% までとする。 上限を超えた分は、同じ窓の中の、まだ上限に
-/// 届いていないステップへ配り直す ([`distribute`])。
+/// 届いていないステップへ配り直す ([`distribute`])。 補正できるステップがないときと、届くマークが比 1 の区間の
+/// 中にないときは `None`。
 fn plan_corrections(
     marks: &[usize],
     ratios: &[f64],
@@ -240,7 +252,7 @@ fn plan_corrections(
     mut position: f64,
     mut nearest: usize,
     align_span: usize,
-) -> VecDeque<f64> {
+) -> Option<(f64, VecDeque<f64>)> {
     let window_start = marks[anchor] as f64 - align_span as f64;
     // 各ステップの (重み, 間隔)
     let mut steps: Vec<(f64, f64)> = Vec::new();
@@ -261,10 +273,10 @@ fn plan_corrections(
     }
     let total: f64 = steps.iter().map(|(weight, _)| weight).sum();
     if total <= 0.0 || nearest + 1 >= marks.len() || !in_run[nearest] {
-        return VecDeque::new();
+        return None;
     }
     let needed = marks[nearest] as f64 - position;
-    distribute(needed, &steps).into()
+    Some((needed, distribute(needed, &steps).into()))
 }
 
 /// `needed` を、`steps` の各ステップ (重み, 間隔) へ重みの比で配る。 1 ステップあたり間隔の 5% までとし、
@@ -837,7 +849,7 @@ mod tests {
         let mut ratios = vec![ratio; 10];
         ratios.extend([1.0; 20]);
         let in_run = run_flags(&ratios);
-        let plan = plan_corrections(&marks, &ratios, &in_run, 10, 0.0, 0, 1000);
+        let (_, plan) = plan_corrections(&marks, &ratios, &in_run, 10, 0.0, 0, 1000).expect("計画");
         assert_eq!(plan.len(), 10);
         // 重みは位置 u = τ / 1000 の Hann: 0.5 − 0.5 cos(2π u)。 補正は重みに比例する
         let weight = |step: usize| {
@@ -871,7 +883,7 @@ mod tests {
         let mut ratios = vec![ratio; 10];
         ratios.extend([1.0; 20]);
         let in_run = run_flags(&ratios);
-        let plan = plan_corrections(&marks, &ratios, &in_run, 10, 0.0, 0, 1000);
+        let (_, plan) = plan_corrections(&marks, &ratios, &in_run, 10, 0.0, 0, 1000).expect("計画");
         assert_eq!(plan.len(), 10);
         let weight = |step: usize| {
             let u = step as f64 * 100.0 / ratio / 1000.0;
@@ -924,11 +936,82 @@ mod tests {
         ratios.extend([1.0; 21]);
         let in_run = run_flags(&ratios);
         // 9 ステップ × 105.95 = 953.5。 最も近いマークは 10 (位置 1000) で、差は 46.5。 アンカーはマーク 9
-        let plan = plan_corrections(&marks, &ratios, &in_run, 9, 0.0, 0, 900);
+        let (_, plan) = plan_corrections(&marks, &ratios, &in_run, 9, 0.0, 0, 900).expect("計画");
         assert_eq!(plan.len(), 9);
         assert_eq!(plan[0], 0.0);
         for (step, correction) in plan.iter().enumerate().skip(1) {
             assert_eq!(*correction, 5.0, "step {step}: {plan:?}");
+        }
+    }
+
+    #[test]
+    fn the_realignment_finishes_by_the_anchor_at_220_and_400_hz() {
+        // 220 Hz (周期 218 ± 5) と 400 Hz (周期 120 ± 3)。 比は 1 → r → 50 ms の線形のつなぎ → 1。
+        // 編集の長さを振って、アンカーで合わせる差 (補正しなければ残る位相のずれ) を、周期の半分まで振る
+        for (period, amplitude) in [(218_usize, 5_usize), (120, 3)] {
+            let marks = jittered_marks_by(period, 60000 / period, amplitude);
+            let last = marks[marks.len() - 1];
+            let len = last + 500;
+            let signal = noise(14, 0.5, len);
+            for cents in [25.0, 50.0, -200.0] {
+                // 窓が受け持てる量は、50 ms の窓の中のステップの数 × 5%。 220 Hz の −200 セントでは 1 ステップが
+                // 230〜245 サンプルに伸び、窓に入るのは 9〜10 ステップ (周期の 45〜50%) なので、周期の 35% までの差で
+                // 確かめる。 ほかの組み合わせは、すべての差 (周期の半分まで) で確かめる
+                let limit = if period == 218 && cents < 0.0 {
+                    0.35
+                } else {
+                    1.0
+                };
+                let mut largest_checked = 0.0_f64;
+                for ramp_start in (9600_usize..26400).step_by(240) {
+                    let what = format!("period {period}, {cents} cents, ramp from {ramp_start}");
+                    let ratios = edit_ratios(&marks, cents, 4800, ramp_start, ramp_start + 2400);
+                    let anchor = first_anchor(&ratios);
+                    let before = uncorrected_error(&marks, &ratios, anchor);
+                    let relative = before.abs() / period as f64;
+                    if relative > limit {
+                        continue;
+                    }
+                    largest_checked = largest_checked.max(relative);
+                    let positions = synthesis_marks(&marks, &ratios, len, DEFAULT_ALIGN_SPAN);
+                    // アンカーに届いた合成の位置が、アンカーのマークに重なる
+                    let (arrival, nearest) = *positions
+                        .iter()
+                        .find(|(_, nearest)| *nearest >= anchor)
+                        .expect("アンカーに届く");
+                    assert_eq!(nearest, anchor, "{what}");
+                    assert!(
+                        (arrival - marks[anchor] as f64).abs() <= 1e-9,
+                        "{what}: arrival {arrival}, anchor at {}, uncorrected {before}",
+                        marks[anchor]
+                    );
+                    // アンカーより後ろへ補正を持ち越さない
+                    for pair in positions.windows(2).filter(|pair| pair[0].1 >= anchor) {
+                        let (position, nearest) = pair[0];
+                        let plain = interval(&marks, nearest) / ratios[nearest];
+                        assert!(
+                            (pair[1].0 - position - plain).abs() <= 1e-9,
+                            "{what}: carried at {position}"
+                        );
+                    }
+                    // アンカーの次のマークから後は、出力が入力と一致する (時間がかかるので、5 通りに 1 通りで確かめる)
+                    if ramp_start % 1200 != 0 {
+                        continue;
+                    }
+                    let out = shift(&signal, &marks, &ratios);
+                    let settled = settled_from(&out, &signal, last);
+                    assert!(
+                        settled <= marks[anchor + 1],
+                        "{what}: settled at {settled}, anchor at {}",
+                        marks[anchor]
+                    );
+                }
+                // 上限に近い差 (ほかは、周期の半分に近い差) を含む
+                assert!(
+                    largest_checked > limit.min(0.5) - 0.05,
+                    "period {period}, {cents} cents: largest {largest_checked}"
+                );
+            }
         }
     }
 }
