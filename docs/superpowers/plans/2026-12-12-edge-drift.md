@@ -113,7 +113,7 @@ tech-spec と glossary のドリフトの説明を、区間ごとの求め方に
 
 ### Task 2: 手元の歌声 3 本の測り直し (D8 の数値)
 
-**Files:** リポジトリのファイルは変えない。 測るコードはスクラッチのフォルダ (`D:/Users/syn/AppData/Local/Temp/claude/s/325950255678/scratchpad/edgedrift-measure/`) に置く。
+**Files:** リポジトリのファイルは変えない。 測るコードはスクラッチのフォルダの `edgedrift-measure/` に置く。
 
 - [ ] **Step 1: 測るコードを作る**
 
