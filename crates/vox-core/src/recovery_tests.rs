@@ -28,7 +28,7 @@ use crate::project_tests::f030::{
 };
 use crate::project_tests::f033::{corrupt_last_byte, path_of};
 use crate::project_tests::{
-    Rig, RigOptions, history_header, read_json, rewrite_json, two_migrations,
+    Rig, RigOptions, history_header, read_json, rewrite_json, three_migrations,
 };
 use crate::test_support::{
     Capture, StopHandle, TempDir, WAIT_LIMIT, cancelling_hook, l1_wav, panicking_hook,
@@ -653,12 +653,14 @@ fn a8_recovers_the_document_binds_the_project_path_and_force_autosaves() {
     assert_eq!(app.session().pending_leftover(), None);
 }
 
-/// 版 2 で自動保存したフォルダ `dir` の `project.json` と `history.bin` を版 1 の形にする (トラックの `analysis` の
-/// キーと `history.bin` の `phrases` を除き、`schema_version` とヘッダーの版を 1 にする)。 解析結果を持たない
+/// 版 3 で自動保存したフォルダ `dir` の `project.json` と `history.bin` を版 1 の形にする (トラックの `analysis` と
+/// `pitch_marks` のキーと `history.bin` の `phrases` を除き、`schema_version` とヘッダーの版を 1 にする)。 解析結果を持たない
 /// ドキュメントでだけ使う。 リポジトリには版 1 のファイルを置かないため、版 1 のセッションはこの関数で作る。
 pub(crate) fn downgrade_to_v1(dir: &Path) {
     rewrite_json(dir, "project.json", |project| {
         project["schema_version"] = json!(1);
+        // 版 3 で加わった `pitch_marks` も除く (版 1 にはない)
+        project.as_object_mut().unwrap().remove("pitch_marks");
         for track in project["document"]["tracks"].as_array_mut().unwrap() {
             assert_eq!(track["analysis"], Value::Null, "解析結果を持たない");
             assert!(track.as_object_mut().unwrap().remove("analysis").is_some());
@@ -715,9 +717,9 @@ fn a_v1_autosave_session_recovers_like_a_v1_project() {
         "すべてのトラックが解析結果なし"
     );
     assert_eq!(app.volumes(), vec![-3.0, -6.0]);
-    // 復旧の強制の自動保存は版 2 で書く
+    // 復旧の強制の自動保存は版 3 で書く
     let own = app.rig.folder();
-    assert_eq!(read_json(&own, "project.json")["schema_version"], 2);
+    assert_eq!(read_json(&own, "project.json")["schema_version"], 3);
     // Undo で前の版 (2 つ目のトラックの音量の変更の前) に戻る
     assert!(app.session().undo());
     assert_eq!(app.volumes(), vec![-3.0, 0.0]);
@@ -934,7 +936,7 @@ fn a17_a_newer_version_keeps_the_folder_and_proposes_the_next() {
     let older = writer.leftover(&root, "1000-42", 1000, None);
     let newer = writer.leftover(&root, "2000-42", 2000, None);
     rewrite_json(&newer, "project.json", |value| {
-        value["schema_version"] = json!(3);
+        value["schema_version"] = json!(4);
     });
     let before = snapshot(&newer);
     let mut app = App::start(base, vec![writer]);
@@ -1706,7 +1708,7 @@ fn the_recovered_autosave_is_readable_as_a_project_in_the_f006_format() {
 fn p2_the_forced_autosave_carries_the_version_of_the_session_migrations() {
     let (base, writer, _folder, _song) = a8_setup();
     let options = RigOptions {
-        migrations: Some(two_migrations()),
+        migrations: Some(three_migrations()),
         ..RigOptions::default()
     };
     let mut app = App::start_with(base, vec![writer], ScriptAutosaveFs::new(), options);
@@ -1718,10 +1720,10 @@ fn p2_the_forced_autosave_carries_the_version_of_the_session_migrations() {
     // 強制の自動保存が 1 回書かれている (残ったセッションは版 1 で、移行を通ってから書き直される)
     assert_eq!(app.rig.count(), 1);
     let own = app.rig.folder();
-    assert_eq!(read_json(&own, "project.json")["schema_version"], 3);
+    assert_eq!(read_json(&own, "project.json")["schema_version"], 4);
     assert_eq!(
         history_header(&own),
-        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 3, 0, 0, 0]
+        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 4, 0, 0, 0]
     );
 }
 

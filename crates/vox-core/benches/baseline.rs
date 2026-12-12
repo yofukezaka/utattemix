@@ -196,6 +196,7 @@ fn project_of(versions: usize, tracks: usize) -> (ProjectData, HistoryData) {
         sources,
         document,
         view: ViewSettings::default(),
+        pitch_marks: Vec::new(),
     };
     let history = HistoryData {
         versions: history_versions,

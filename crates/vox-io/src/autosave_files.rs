@@ -7,12 +7,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use vox_model::{AnalysisFrames, AnalysisHash};
+use vox_model::{AnalysisFrames, AnalysisHash, PitchMarks, PitchMarksHash};
 
 use crate::analysis_file::{
     ANALYSIS_DIR, ExistingAnalysisFile, analysis_file_name, analysis_hash,
     analysis_hash_in_file_name, check_existing_analysis_file, encode_analysis_frames,
 };
+use crate::pitch_marks_file::{encode_pitch_marks, pitch_marks_file_name};
 
 /// セッションのフォルダの中の `session.lock`。
 pub const LOCK_FILE: &str = "session.lock";
@@ -220,32 +221,63 @@ fn write_analysis_files(
     for frames in analysis {
         let bytes = encode_analysis_frames(frames);
         let hash = analysis_hash(&bytes);
-        let name = analysis_file_name(&hash);
-        let target = dir.join(&name);
-        match check_existing_analysis_file(fs.exists(&target), || fs.read_file(&target), &hash.0) {
-            ExistingAnalysisFile::Matching | ExistingAnalysisFile::Unreadable => continue,
-            ExistingAnalysisFile::Absent | ExistingAnalysisFile::Mismatched => {}
-        }
-        if !fs.is_dir(dir) {
-            fs.create_dir_all(dir)?;
-        }
-        let tmp = dir.join(format!("{name}.tmp"));
-        let placed = fs
-            .write_file(&tmp, &bytes)
-            .and_then(|()| fs.sync_file(&tmp))
-            .and_then(|()| fs.rename(&tmp, &target));
-        if let Err(error) = placed {
-            // 一時ファイルは残さない (消せなくても、次の書き込みが作り直す)
-            let _ = fs.remove_file(&tmp);
-            return Err(error);
-        }
+        write_hashed_file(fs, dir, &analysis_file_name(&hash), &bytes, &hash.0)?;
     }
     Ok(())
 }
 
-/// `dir` (`analysis\`) の中の、名前が `<64 桁の小文字の 16 進>.bin` か `.bin.tmp` で、ハッシュが `referenced` にない
-/// ファイルを消す。 そのほかのファイルとフォルダには触れない。 失敗は無視する。
-fn remove_unreferenced_analysis(fs: &dyn AutosaveFs, dir: &Path, referenced: &[AnalysisHash]) {
+/// `pitch_marks` の各ピッチマークを、解析結果と同じ規則 (`write_analysis_files` の説明) で `dir` (`analysis\`) に書く。
+/// 名前は渡された `PitchMarksHash` で、中身はエンコードしたバイト列。
+fn write_pitch_marks_files(
+    fs: &dyn AutosaveFs,
+    dir: &Path,
+    pitch_marks: &[(Arc<PitchMarks>, PitchMarksHash)],
+) -> io::Result<()> {
+    for (marks, hash) in pitch_marks {
+        let bytes = encode_pitch_marks(marks);
+        write_hashed_file(fs, dir, &pitch_marks_file_name(hash), &bytes, &hash.0)?;
+    }
+    Ok(())
+}
+
+/// `dir` の `name` のファイルに `bytes` を書く。 同じ名前のものがあれば全バイトを読んで blake3 を `expected` (名前のハッシュ)
+/// と比べ、一致すれば書かず、一致しなければ置き換え、読めなければ書かない。
+fn write_hashed_file(
+    fs: &dyn AutosaveFs,
+    dir: &Path,
+    name: &str,
+    bytes: &[u8],
+    expected: &[u8; 32],
+) -> io::Result<()> {
+    let target = dir.join(name);
+    match check_existing_analysis_file(fs.exists(&target), || fs.read_file(&target), expected) {
+        ExistingAnalysisFile::Matching | ExistingAnalysisFile::Unreadable => return Ok(()),
+        ExistingAnalysisFile::Absent | ExistingAnalysisFile::Mismatched => {}
+    }
+    if !fs.is_dir(dir) {
+        fs.create_dir_all(dir)?;
+    }
+    let tmp = dir.join(format!("{name}.tmp"));
+    let placed = fs
+        .write_file(&tmp, bytes)
+        .and_then(|()| fs.sync_file(&tmp))
+        .and_then(|()| fs.rename(&tmp, &target));
+    if let Err(error) = placed {
+        // 一時ファイルは残さない (消せなくても、次の書き込みが作り直す)
+        let _ = fs.remove_file(&tmp);
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// `dir` (`analysis\`) の中の、名前が `<64 桁の小文字の 16 進>.bin` か `.bin.tmp` で、ハッシュが `referenced` (解析結果) にも
+/// `pitch_marks` (ピッチマーク) にもないファイルを消す。 そのほかのファイルとフォルダには触れない。 失敗は無視する。
+fn remove_unreferenced_analysis(
+    fs: &dyn AutosaveFs,
+    dir: &Path,
+    referenced: &[AnalysisHash],
+    pitch_marks: &[(Arc<PitchMarks>, PitchMarksHash)],
+) {
     let Ok(entries) = fs.list_dir(dir) else {
         return;
     };
@@ -254,7 +286,10 @@ fn remove_unreferenced_analysis(fs: &dyn AutosaveFs, dir: &Path, referenced: &[A
             .file_name()
             .and_then(|name| name.to_str())
             .and_then(analysis_hash_in_file_name);
-        if hash.is_some_and(|hash| !referenced.contains(&hash)) {
+        let kept = |hash: &AnalysisHash| {
+            referenced.contains(hash) || pitch_marks.iter().any(|(_, listed)| listed.0 == hash.0)
+        };
+        if hash.is_some_and(|hash| !kept(&hash)) {
             let _ = fs.remove_file(&path);
         }
     }
@@ -353,22 +388,24 @@ impl SessionDir {
     /// 本番は `write_with_analysis` を使う。
     #[cfg(test)]
     pub fn write(&self, fs: &dyn AutosaveFs, files: &AutosaveFiles) -> io::Result<()> {
-        self.write_with_analysis(fs, files, &[], &[])
+        self.write_with_analysis(fs, files, &[], &[], &[])
     }
 
     /// 解析結果のファイル (`analysis\<ハッシュ>.bin`) を先に書き、続けて `write` と同じ 3 つのファイルを書き、最後に
     /// `referenced` にない解析結果のファイルを消す。 解析結果のファイルは、同じ名前があれば全バイトを読んで
     /// 名前のハッシュと比べ、一致すれば書かず、一致しなければ置き換え、読めなければ書かない (f033)。 書くときは
     /// `<名前>.tmp` に書いてディスクに書き出し、リネームする。 書くものがなければ `analysis\` は作らない。
-    /// 解析結果のファイルを書けなければ、3 つのファイルを書かずに失敗を返す (すでに置いた・置き換えた解析結果の
-    /// ファイルは残す。 失敗した `.tmp` は消す)。 消す対象は名前が `<64 桁の小文字の 16 進>.bin` か `.bin.tmp` のものだけで、
-    /// 消せなくても成功とする。
+    /// 解析結果のファイルの後に、ピッチマークのファイル (`analysis\<ハッシュ>.bin`) を同じ規則で書く。
+    /// 解析結果かピッチマークのファイルを書けなければ、3 つのファイルを書かずに失敗を返す (すでに置いた・置き換えた
+    /// ファイルは残す。 失敗した `.tmp` は消す)。 消す対象は名前が `<64 桁の小文字の 16 進>.bin` か `.bin.tmp` のもので、
+    /// ハッシュが `referenced` にも `pitch_marks` にもないものだけで、消せなくても成功とする。
     pub fn write_with_analysis(
         &self,
         fs: &dyn AutosaveFs,
         files: &AutosaveFiles,
         analysis: &[Arc<AnalysisFrames>],
         referenced: &[AnalysisHash],
+        pitch_marks: &[(Arc<PitchMarks>, PitchMarksHash)],
     ) -> io::Result<()> {
         let folder = self
             .folder
@@ -376,6 +413,7 @@ impl SessionDir {
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
         let analysis_dir = folder.join(ANALYSIS_DIR);
         write_analysis_files(fs, &analysis_dir, analysis)?;
+        write_pitch_marks_files(fs, &analysis_dir, pitch_marks)?;
         for (name, bytes) in [
             (HISTORY_FILE, &files.history),
             (SESSION_FILE, &files.session),
@@ -393,7 +431,7 @@ impl SessionDir {
                 return Err(error);
             }
         }
-        remove_unreferenced_analysis(fs, &analysis_dir, referenced);
+        remove_unreferenced_analysis(fs, &analysis_dir, referenced, pitch_marks);
         Ok(())
     }
 
@@ -1186,7 +1224,7 @@ mod tests {
             .unwrap();
         let analysis: Vec<_> = centers.iter().map(|c| analysis_frames(*c)).collect();
         let referenced: Vec<_> = centers.iter().map(|c| hash_of(*c)).collect();
-        dir.write_with_analysis(fs, &files(), &analysis, &referenced)
+        dir.write_with_analysis(fs, &files(), &analysis, &referenced, &[])
             .unwrap();
         dir
     }
@@ -1260,6 +1298,7 @@ mod tests {
             &files(),
             &[analysis_frames(F), analysis_frames(G)],
             &[hash_of(F), hash_of(G)],
+            &[],
         )
         .unwrap();
 
@@ -1290,7 +1329,7 @@ mod tests {
     fn write_again(dir: &SessionDir, fs: &dyn AutosaveFs, centers: &[f64]) -> io::Result<()> {
         let analysis: Vec<_> = centers.iter().map(|c| analysis_frames(*c)).collect();
         let referenced: Vec<_> = centers.iter().map(|c| hash_of(*c)).collect();
-        dir.write_with_analysis(fs, &files(), &analysis, &referenced)
+        dir.write_with_analysis(fs, &files(), &analysis, &referenced, &[])
     }
 
     /// 記録した `write_file` のうち、解析結果の `.tmp` (名前が 64 桁 + `.bin.tmp`) のもの。
@@ -1492,7 +1531,8 @@ mod tests {
         dir.prepare(&fs, &tmp.path().join("autosave"), "1000-42")
             .unwrap();
 
-        dir.write_with_analysis(&fs, &files(), &[], &[]).unwrap();
+        dir.write_with_analysis(&fs, &files(), &[], &[], &[])
+            .unwrap();
 
         assert_eq!(
             entries(dir.folder().unwrap()),
@@ -1528,6 +1568,7 @@ mod tests {
                 &files(),
                 &[analysis_frames(F), analysis_frames(G)],
                 &[hash_of(F), hash_of(G)],
+                &[],
             );
 
             assert!(result.is_err(), "{op} {name}");
@@ -1557,7 +1598,8 @@ mod tests {
         dir.prepare(&fs, &tmp.path().join("autosave"), "1000-42")
             .unwrap();
 
-        let result = dir.write_with_analysis(&fs, &files(), &[analysis_frames(F)], &[hash_of(F)]);
+        let result =
+            dir.write_with_analysis(&fs, &files(), &[analysis_frames(F)], &[hash_of(F)], &[]);
 
         assert!(result.is_err());
         assert_eq!(entries(dir.folder().unwrap()), vec!["session.lock"]);
@@ -1591,6 +1633,7 @@ mod tests {
             &files(),
             &[analysis_frames(F)],
             &[hash_of(F), hash_of(G)],
+            &[],
         )
         .unwrap();
 
@@ -1607,6 +1650,221 @@ mod tests {
         );
     }
 
+    // ---- ピッチマークのファイル (f046) ----
+
+    /// 解析 `center` の組のピッチマーク (音源 `[1; 32]`、48000 Hz、版 1) のファイルの全バイトを、feature doc の表の順に
+    /// literal の値から組み立てる。
+    fn pitch_bytes(center: f64, marks: &[u64]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"VOXPMRK1");
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&48000u32.to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&[1; 32]);
+        bytes.extend_from_slice(&hash_of(center).0);
+        bytes.extend_from_slice(&(marks.len() as u64).to_le_bytes());
+        for mark in marks {
+            bytes.extend_from_slice(&mark.to_le_bytes());
+        }
+        bytes
+    }
+
+    /// `pitch_bytes(center, values)` と同じ値のピッチマークと、そのファイルのハッシュ。
+    fn pitch_marks(center: f64, values: &[u64]) -> (Arc<PitchMarks>, PitchMarksHash) {
+        let marks = PitchMarks::new(
+            vox_model::SourceHash([1; 32]),
+            hash_of(center),
+            48000,
+            1,
+            values
+                .iter()
+                .map(|value| vox_model::SourceFrame(*value))
+                .collect(),
+        );
+        assert!(marks.is_some(), "狭義に増える列");
+        let hash = PitchMarksHash(*blake3::hash(&pitch_bytes(center, values)).as_bytes());
+        (Arc::new(marks.unwrap()), hash)
+    }
+
+    fn pitch_name(marks: &(Arc<PitchMarks>, PitchMarksHash)) -> String {
+        format!("{}.bin", blake3::Hash::from_bytes(marks.1.0).to_hex())
+    }
+
+    const PF: [u64; 3] = [100, 209, 318];
+    const PG: [u64; 2] = [7, 8];
+
+    #[test]
+    fn write_with_analysis_puts_the_pitch_marks_files_after_the_analysis_files_and_before_the_three_files()
+     {
+        let tmp = TempDir::new("autosave-pitch-order");
+        let fs = ScriptFs::new();
+        let mut dir = SessionDir::new();
+        dir.prepare(&fs, &tmp.path().join("autosave"), "1000-42")
+            .unwrap();
+        let folder = dir.folder().unwrap().to_path_buf();
+        let (pf, pg) = (pitch_marks(F, &PF), pitch_marks(G, &PG));
+
+        dir.write_with_analysis(
+            &fs,
+            &files(),
+            &[analysis_frames(F), analysis_frames(G)],
+            &[hash_of(F), hash_of(G)],
+            &[pf.clone(), pg.clone()],
+        )
+        .unwrap();
+
+        assert_eq!(
+            fs.names("rename"),
+            vec![
+                name_of(F),
+                name_of(G),
+                pitch_name(&pf),
+                pitch_name(&pg),
+                "history.bin".to_string(),
+                "session.json".to_string(),
+                "project.json".to_string(),
+            ]
+        );
+        assert_eq!(
+            entries(&folder.join("analysis")),
+            sorted(vec![
+                name_of(F),
+                name_of(G),
+                pitch_name(&pf),
+                pitch_name(&pg)
+            ])
+        );
+        assert_eq!(
+            std::fs::read(folder.join("analysis").join(pitch_name(&pf))).unwrap(),
+            pitch_bytes(F, &PF)
+        );
+        assert_eq!(
+            std::fs::read(folder.join("analysis").join(pitch_name(&pg))).unwrap(),
+            pitch_bytes(G, &PG)
+        );
+    }
+
+    #[test]
+    fn write_with_analysis_replaces_a_pitch_marks_file_whose_name_matches_but_content_does_not_and_keeps_a_matching_one()
+     {
+        let tmp = TempDir::new("autosave-pitch-existing");
+        let fs = ScriptFs::new();
+        let mut dir = SessionDir::new();
+        dir.prepare(&fs, &tmp.path().join("autosave"), "1000-42")
+            .unwrap();
+        let folder = dir.folder().unwrap().to_path_buf();
+        let analysis_dir = folder.join("analysis");
+        let (pf, pg) = (pitch_marks(F, &PF), pitch_marks(G, &PG));
+        // PF は名前と中身が合う。 PG は同じ名前のファイルがあるが、中身が合わない
+        std::fs::create_dir(&analysis_dir).unwrap();
+        std::fs::write(analysis_dir.join(pitch_name(&pf)), pitch_bytes(F, &PF)).unwrap();
+        std::fs::write(analysis_dir.join(pitch_name(&pg)), b"existing").unwrap();
+
+        dir.write_with_analysis(&fs, &files(), &[], &[], &[pf.clone(), pg.clone()])
+            .unwrap();
+
+        let written_tmp: Vec<String> = fs
+            .names("write_file")
+            .into_iter()
+            .filter(|name| name.len() == 64 + ".bin.tmp".len())
+            .collect();
+        assert_eq!(
+            written_tmp,
+            vec![format!("{}.tmp", pitch_name(&pg))],
+            "合わない PG だけを書く"
+        );
+        assert_eq!(
+            std::fs::read(analysis_dir.join(pitch_name(&pg))).unwrap(),
+            pitch_bytes(G, &PG)
+        );
+        assert_eq!(
+            std::fs::read(analysis_dir.join(pitch_name(&pf))).unwrap(),
+            pitch_bytes(F, &PF)
+        );
+    }
+
+    #[test]
+    fn write_with_analysis_leaves_an_unreadable_pitch_marks_file_alone() {
+        let tmp = TempDir::new("autosave-pitch-unreadable");
+        let fs = ScriptFs::new();
+        let mut dir = SessionDir::new();
+        dir.prepare(&fs, &tmp.path().join("autosave"), "1000-42")
+            .unwrap();
+        let analysis_dir = dir.folder().unwrap().join("analysis");
+        let pf = pitch_marks(F, &PF);
+        std::fs::create_dir(&analysis_dir).unwrap();
+        std::fs::write(analysis_dir.join(pitch_name(&pf)), b"existing").unwrap();
+        fs.fail_read(&pitch_name(&pf));
+
+        let result = dir.write_with_analysis(&fs, &files(), &[], &[], std::slice::from_ref(&pf));
+
+        assert!(result.is_ok(), "読めないファイルは自動保存の失敗にしない");
+        assert_eq!(
+            std::fs::read(analysis_dir.join(pitch_name(&pf))).unwrap(),
+            b"existing"
+        );
+    }
+
+    #[test]
+    fn a_failure_writing_a_pitch_marks_file_writes_none_of_the_three_files() {
+        for (op, failing) in [("write_file", true), ("sync_file", true), ("rename", false)] {
+            let tmp = TempDir::new("autosave-pitch-fails");
+            let fs = ScriptFs::new();
+            let mut dir = SessionDir::new();
+            dir.prepare(&fs, &tmp.path().join("autosave"), "1000-42")
+                .unwrap();
+            let folder = dir.folder().unwrap().to_path_buf();
+            let (pf, pg) = (pitch_marks(F, &PF), pitch_marks(G, &PG));
+            let name = if failing {
+                format!("{}.tmp", pitch_name(&pg))
+            } else {
+                pitch_name(&pg)
+            };
+            fs.fail(op, &name);
+
+            let result = dir.write_with_analysis(
+                &fs,
+                &files(),
+                &[analysis_frames(F)],
+                &[hash_of(F), hash_of(G)],
+                &[pf.clone(), pg.clone()],
+            );
+
+            assert!(result.is_err(), "{op}");
+            assert_eq!(entries(&folder), vec!["analysis", "session.lock"], "{op}");
+            assert_eq!(
+                entries(&folder.join("analysis")),
+                sorted(vec![name_of(F), pitch_name(&pf)]),
+                "{op}: 書けたものは残り、失敗した PG の .tmp は残らない"
+            );
+        }
+    }
+
+    #[test]
+    fn the_cleanup_keeps_the_pitch_marks_files_it_was_given_and_removes_the_others_of_the_same_name_form()
+     {
+        let tmp = TempDir::new("autosave-pitch-cleanup");
+        let fs = ScriptFs::new();
+        let mut dir = SessionDir::new();
+        dir.prepare(&fs, &tmp.path().join("autosave"), "1000-42")
+            .unwrap();
+        let analysis_dir = dir.folder().unwrap().join("analysis");
+        let (pf, pg) = (pitch_marks(F, &PF), pitch_marks(G, &PG));
+        std::fs::create_dir(&analysis_dir).unwrap();
+        // 前の書き込みの残りのピッチマークのファイル (今回は渡さない) と、その `.tmp`
+        std::fs::write(analysis_dir.join(pitch_name(&pg)), pitch_bytes(G, &PG)).unwrap();
+        std::fs::write(
+            analysis_dir.join(format!("{}.tmp", pitch_name(&pg))),
+            b"leftover",
+        )
+        .unwrap();
+
+        dir.write_with_analysis(&fs, &files(), &[], &[], std::slice::from_ref(&pf))
+            .unwrap();
+
+        assert_eq!(entries(&analysis_dir), vec![pitch_name(&pf)]);
+    }
+
     #[test]
     fn the_cleanup_runs_after_the_three_files_and_its_failure_does_not_fail_the_write() {
         let tmp = TempDir::new("autosave-analysis-cleanup-order");
@@ -1619,7 +1877,8 @@ mod tests {
         std::fs::write(folder.join("analysis").join(name_of(H)), b"x").unwrap();
         fs.fail("remove_file", &name_of(H));
 
-        let result = dir.write_with_analysis(&fs, &files(), &[analysis_frames(F)], &[hash_of(F)]);
+        let result =
+            dir.write_with_analysis(&fs, &files(), &[analysis_frames(F)], &[hash_of(F)], &[]);
 
         assert!(result.is_ok(), "掃除の失敗は書き込みの失敗にしない");
         assert!(folder.join("analysis").join(name_of(H)).exists());
@@ -1640,7 +1899,8 @@ mod tests {
         std::fs::write(folder.join("analysis").join(name_of(H)), b"x").unwrap();
         fs.fail("write_file", &tmp_name_of(F));
 
-        let result = dir.write_with_analysis(&fs, &files(), &[analysis_frames(F)], &[hash_of(F)]);
+        let result =
+            dir.write_with_analysis(&fs, &files(), &[analysis_frames(F)], &[hash_of(F)], &[]);
 
         assert!(result.is_err());
         assert!(folder.join("analysis").join(name_of(H)).exists());

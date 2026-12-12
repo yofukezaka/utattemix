@@ -61,8 +61,6 @@ impl PitchMarkStore {
 
     /// `versions` のどれかのトラックが参照する組の値 (`Arc` の複製だけ。 `PitchMarksHash` の昇順)。
     /// 保存と自動保存のワーカーに渡す。 持っていない組は含めない。
-    // 保存・自動保存 (Task 4) が使う。
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn referenced_by(
         &self,
         versions: &[Arc<Document>],

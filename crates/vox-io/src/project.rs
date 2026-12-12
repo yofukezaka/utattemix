@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::Value;
-use vox_model::{AnalysisFrames, AnalysisHash, Document, Source, SourceHash, ViewSettings};
+use vox_model::{
+    AnalysisFrames, AnalysisHash, Document, PitchMarks, PitchMarksHash, Source, SourceHash,
+    ViewSettings,
+};
 
 use crate::analysis_file::{
     ANALYSIS_DIR, ExistingAnalysisFile, analysis_file_name, analysis_hash,
@@ -15,6 +18,7 @@ use crate::analysis_file::{
     encode_analysis_frames,
 };
 use crate::fs_ops::FileOps;
+use crate::pitch_marks_file::{encode_pitch_marks, pitch_marks_file_name};
 use crate::project_format::{
     HISTORY_HEADER_LEN, HISTORY_MAGIC, encode_history, encode_project, parse_history, parse_project,
 };
@@ -33,6 +37,9 @@ pub struct ProjectData {
     /// 現在の版。
     pub document: Document,
     pub view: ViewSettings,
+    /// `analysis\` に書いたピッチマークのファイルのハッシュ (`project.json` の最上位の `pitch_marks`)。
+    /// ドキュメントの版には入れない。
+    pub pitch_marks: Vec<PitchMarksHash>,
 }
 
 /// `history.bin` の内容。
@@ -77,7 +84,7 @@ pub enum OpenError {
 /// 版 n の JSON を版 n + 1 の JSON にする関数。
 pub type MigrationFn = fn(Value) -> Value;
 
-/// スキーマバージョンの移行関数の列。 テストから列を与えられる。 `Default` は現在の版 (2) までの移行関数を持つ。
+/// スキーマバージョンの移行関数の列。 テストから列を与えられる。 `Default` は現在の版 (3) までの移行関数を持つ。
 #[derive(Debug, Clone)]
 pub struct Migrations {
     /// `project.json` 用。 `project[n - 1]` が版 n → n + 1。 長さがアプリの現在の版 - 1 になる。
@@ -89,8 +96,8 @@ pub struct Migrations {
 impl Default for Migrations {
     fn default() -> Migrations {
         Migrations {
-            project: vec![migrate_project_v1_to_v2],
-            history: vec![migrate_history_v1_to_v2],
+            project: vec![migrate_project_v1_to_v2, migrate_project_v2_to_v3],
+            history: vec![migrate_history_v1_to_v2, migrate_history_v2_to_v3],
         }
     }
 }
@@ -123,6 +130,20 @@ pub fn migrate_history_v1_to_v2(mut value: Value) -> Value {
         }
         object.insert("phrases".to_string(), Value::Object(Default::default()));
     }
+    value
+}
+
+/// `project.json` の版 2 → 版 3。 最上位に空の `pitch_marks` を置く (版 2 では未知のキーだった `pitch_marks` があれば
+/// 空に置き換える)。 オブジェクト以外は変えない (読む側が不正として扱う)。
+pub fn migrate_project_v2_to_v3(mut value: Value) -> Value {
+    if let Some(object) = value.as_object_mut() {
+        object.insert("pitch_marks".to_string(), Value::Array(Vec::new()));
+    }
+    value
+}
+
+/// `history.bin` の JSON の版 2 → 版 3。 中身を変えない。
+pub fn migrate_history_v2_to_v3(value: Value) -> Value {
     value
 }
 
@@ -226,22 +247,25 @@ pub fn write_project(
     fs: &dyn FileOps,
     schema_version: u32,
 ) -> Result<(), SaveError> {
-    write_project_with_analysis(dir, data, history, &[], fs, schema_version)
+    write_project_with_analysis(dir, data, history, &[], &[], fs, schema_version)
 }
 
 /// `write_project` に解析結果のファイル (`analysis\`) の書き込みと掃除を加えたもの。
 ///
 /// 手順: 保存先の確認 → 保存先のフォルダの作成 → `analysis` の各要素を `analysis\<ハッシュ>.bin` に書く
 /// (同じ名前のものがあれば全バイトを読んで `analysis_hash` を名前と比べ、一致すれば書かず、読めなければ書かず、
-/// 一致しなければ置き換える。 `.tmp` に書いて書き出し、リネームする) → `write_project` の手順 → 編集履歴のどの版も
-/// (と `project.json` のドキュメントも) 参照しない解析結果のファイルを消す (消せなくても成功)。 解析結果の書き込みか `write_project` の手順が失敗したら、
-/// この保存で新しく書いた解析結果のファイル (置き換えたものは残す) と、この保存で作った `analysis\` を消す (消せなくても `WriteFailed`)。
-/// `analysis` に何も書くものがなければ `analysis\` は作らない。
+/// 一致しなければ置き換える。 `.tmp` に書いて書き出し、リネームする) → `pitch_marks` の各要素を同じ規則で
+/// `analysis\<ハッシュ>.bin` に書く → `write_project` の手順 → 編集履歴のどの版も (と `project.json` のドキュメントも)
+/// 参照しない解析結果のファイルと、`data.pitch_marks` に並べていないピッチマークのファイルを消す (消せなくても成功)。
+/// 解析結果かピッチマークの書き込みか `write_project` の手順が失敗したら、この保存で新しく書いたファイル (置き換えたものは残す) と、
+/// この保存で作った `analysis\` を消す (消せなくても `WriteFailed`)。 書くものがなければ `analysis\` は作らない。
+/// `data.pitch_marks` は、`pitch_marks` のハッシュを並べたものである (呼び出し側がそろえる)。
 pub fn write_project_with_analysis(
     dir: &Path,
     data: &ProjectData,
     history: &HistoryData,
     analysis: &[Arc<AnalysisFrames>],
+    pitch_marks: &[(Arc<PitchMarks>, PitchMarksHash)],
     fs: &dyn FileOps,
     schema_version: u32,
 ) -> Result<(), SaveError> {
@@ -250,7 +274,7 @@ pub fn write_project_with_analysis(
     check_destination(dir, fs)?;
     fs.create_dir_all(dir).map_err(|_| SaveError::WriteFailed)?;
     let mut placement = AnalysisPlacement::new(dir, fs);
-    if placement.write(analysis).is_err() {
+    if placement.write(analysis).is_err() || placement.write_pitch_marks(pitch_marks).is_err() {
         placement.roll_back();
         return Err(SaveError::WriteFailed);
     }
@@ -309,32 +333,51 @@ impl<'a> AnalysisPlacement<'a> {
         for frames in analysis {
             let bytes = encode_analysis_frames(frames);
             let hash = analysis_hash(&bytes);
-            let name = analysis_file_name(&hash);
-            let path = self.folder.join(&name);
-            let existing = check_existing_analysis_file(
-                self.fs.exists(&path),
-                || self.fs.read_all(&path),
-                &hash.0,
-            );
-            if matches!(
-                existing,
-                ExistingAnalysisFile::Matching | ExistingAnalysisFile::Unreadable
-            ) {
-                continue;
-            }
-            if !self.created_folder && !self.fs.exists(&self.folder) {
-                self.created_folder = true;
-                self.fs.create_dir_all(&self.folder)?;
-            }
-            let tmp = self.folder.join(format!("{name}.tmp"));
-            self.writing = Some(tmp.clone());
-            write_new_file(self.fs, &tmp, &bytes)?;
-            self.fs.rename(&tmp, &path)?;
-            self.writing = None;
-            // 置き換えたファイルは、失敗しても消さない (置き換える前の壊れたファイルは、リネームで失われて戻せない)
-            if existing == ExistingAnalysisFile::Absent {
-                self.placed.push(path);
-            }
+            self.place(&analysis_file_name(&hash), &bytes, &hash.0)?;
+        }
+        Ok(())
+    }
+
+    /// ピッチマークごとに、解析結果と同じ規則 (`write` の説明) で `analysis\<ハッシュ>.bin` を書く。 名前は渡された
+    /// `PitchMarksHash` で、中身はエンコードしたバイト列 (名前と一致しなければ、確かめで置き換え対象になる)。
+    fn write_pitch_marks(
+        &mut self,
+        pitch_marks: &[(Arc<PitchMarks>, PitchMarksHash)],
+    ) -> io::Result<()> {
+        for (marks, hash) in pitch_marks {
+            let bytes = encode_pitch_marks(marks);
+            self.place(&pitch_marks_file_name(hash), &bytes, &hash.0)?;
+        }
+        Ok(())
+    }
+
+    /// `name` のファイルに `bytes` を書く。 同じ名前のものを確かめ (`check_existing_analysis_file`。 `expected` は名前のハッシュ)、
+    /// 名前と中身が一致するもの (`Matching`) と読めないもの (`Unreadable`) は書かない。
+    fn place(&mut self, name: &str, bytes: &[u8], expected: &[u8; 32]) -> io::Result<()> {
+        let path = self.folder.join(name);
+        let existing = check_existing_analysis_file(
+            self.fs.exists(&path),
+            || self.fs.read_all(&path),
+            expected,
+        );
+        if matches!(
+            existing,
+            ExistingAnalysisFile::Matching | ExistingAnalysisFile::Unreadable
+        ) {
+            return Ok(());
+        }
+        if !self.created_folder && !self.fs.exists(&self.folder) {
+            self.created_folder = true;
+            self.fs.create_dir_all(&self.folder)?;
+        }
+        let tmp = self.folder.join(format!("{name}.tmp"));
+        self.writing = Some(tmp.clone());
+        write_new_file(self.fs, &tmp, bytes)?;
+        self.fs.rename(&tmp, &path)?;
+        self.writing = None;
+        // 置き換えたファイルは、失敗しても消さない (置き換える前の壊れたファイルは、リネームで失われて戻せない)
+        if existing == ExistingAnalysisFile::Absent {
+            self.placed.push(path);
         }
         Ok(())
     }
@@ -368,7 +411,8 @@ fn write_new_file(fs: &dyn FileOps, path: &Path, bytes: &[u8]) -> io::Result<()>
 }
 
 /// `analysis\` の中の、名前が `<64 桁の小文字の 16 進>.bin` か `<64 桁の小文字の 16 進>.bin.tmp` で、
-/// 編集履歴のどの版も (と `project.json` のドキュメントも) 参照しないファイルを消す。 そのほかのファイルとフォルダには触れない。 失敗は無視する。
+/// 編集履歴のどの版も (と `project.json` のドキュメントも) 参照する解析結果のハッシュでも、`data.pitch_marks` に並べた
+/// ピッチマークのハッシュでもないファイルを消す。 そのほかのファイルとフォルダには触れない。 失敗は無視する。
 fn remove_unreferenced_analysis(
     dir: &Path,
     data: &ProjectData,
@@ -378,19 +422,20 @@ fn remove_unreferenced_analysis(
     let Ok(entries) = fs.list_dir(&dir.join(ANALYSIS_DIR)) else {
         return;
     };
-    let referenced: HashSet<AnalysisHash> = history
+    let mut referenced: HashSet<[u8; 32]> = history
         .versions
         .iter()
         .chain(std::iter::once(&data.document))
         .flat_map(|document| document.tracks())
-        .filter_map(|track| track.analysis.as_ref().map(|analysis| analysis.frames))
+        .filter_map(|track| track.analysis.as_ref().map(|analysis| analysis.frames.0))
         .collect();
+    referenced.extend(data.pitch_marks.iter().map(|hash| hash.0));
     for path in entries {
         let hash = path
             .file_name()
             .and_then(|name| name.to_str())
             .and_then(analysis_hash_in_file_name);
-        if hash.is_some_and(|hash| !referenced.contains(&hash)) {
+        if hash.is_some_and(|hash| !referenced.contains(&hash.0)) {
             let _ = fs.remove_file(&path);
         }
     }

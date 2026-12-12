@@ -16,9 +16,9 @@ use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use vox_model::{
     AnalysisHash, Cents, Document, ExpressionTag, FrameCount, FrameOffset, Layered, Note, NoteId,
-    OutputSpan, PAN_MAX, PAN_MIN, PanelVisibility, Phrase, Seconds, Source, SourceFrame,
-    SourceHash, SourceRange, TimingLayers, Track, TrackFrame, TrackId, TrackRole, VOLUME_DB_MAX,
-    VOLUME_DB_MIN, ViewSettings, VocalAnalysis,
+    OutputSpan, PAN_MAX, PAN_MIN, PanelVisibility, Phrase, PitchMarksHash, Seconds, Source,
+    SourceFrame, SourceHash, SourceRange, TimingLayers, Track, TrackFrame, TrackId, TrackRole,
+    VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings, VocalAnalysis,
 };
 
 use crate::project::{HistoryData, ProjectData};
@@ -211,6 +211,8 @@ struct ProjectJson {
     document: DocumentJson,
     #[serde(deserialize_with = "object")]
     view: ViewJson,
+    /// ピッチマークのファイルのハッシュ (64 桁の小文字の 16 進)。 欠けたキーは不正 (`default` を付けない)。
+    pitch_marks: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -497,6 +499,7 @@ pub(crate) fn encode_project(data: &ProjectData, schema_version: u32) -> Option<
             track_list_width: view.track_list_width,
             inspector_width: view.inspector_width,
         },
+        pitch_marks: data.pitch_marks.iter().map(ToString::to_string).collect(),
     };
     serde_json::to_vec_pretty(&json).ok()
 }
@@ -553,11 +556,27 @@ pub(crate) fn parse_project(value: &Value) -> Option<ProjectData> {
     let sources = sources_from_json(&json.sources)?;
     let document = document_from_json(&json.document, &sources)?;
     let view = view_from_json(&json.view);
+    let pitch_marks = pitch_marks_from_json(&json.pitch_marks)?;
     Some(ProjectData {
         sources,
         document,
         view,
+        pitch_marks,
     })
+}
+
+/// `pitch_marks` の各要素を 64 桁の小文字の 16 進のハッシュにする。 そうでない要素と、同じ値が 2 回あるときは `None`。
+fn pitch_marks_from_json(items: &[String]) -> Option<Vec<PitchMarksHash>> {
+    let mut seen = HashSet::new();
+    let mut hashes = Vec::with_capacity(items.len());
+    for item in items {
+        let hash = PitchMarksHash::from_hex(item)?;
+        if !seen.insert(hash) {
+            return None;
+        }
+        hashes.push(hash);
+    }
+    Some(hashes)
 }
 
 fn sources_from_json(items: &[SourceJson]) -> Option<Vec<Source>> {
