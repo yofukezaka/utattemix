@@ -175,6 +175,13 @@ pub fn relink_unreadable_message(path: &Path) -> String {
     )
 }
 
+/// 解析のジョブが失敗したときの、「エラー」ウィンドウの文。 `track_name` はジョブを始めた時点のトラックの名前。
+pub fn analysis_failed_message(track_name: &str) -> String {
+    format!(
+        "「{track_name}」の音符の解析に失敗しました。「補正」→「解析し直す」→「音符」でやり直してください。"
+    )
+}
+
 /// 参照切れのソースを使うトラックのレーンに出す文。
 pub fn missing_lane_text(missing: &MissingKind) -> String {
     match missing {
@@ -241,6 +248,14 @@ mod tests {
 
     fn message_for(err: LoadError) -> String {
         load_error_message(&err)
+    }
+
+    #[test]
+    fn j5_the_analysis_failed_sentence_names_the_track_and_the_retry_menu() {
+        assert_eq!(
+            analysis_failed_message("vocal"),
+            "「vocal」の音符の解析に失敗しました。「補正」→「解析し直す」→「音符」でやり直してください。"
+        );
     }
 
     #[test]

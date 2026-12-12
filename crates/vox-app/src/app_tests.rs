@@ -28,6 +28,7 @@ use crate::file_dialog::FileDialog;
 use crate::fonts;
 use crate::timeline::{PLAYHEAD_COLOR, TICK_COLOR};
 
+mod analysis;
 mod audio;
 mod autosave;
 mod guide;

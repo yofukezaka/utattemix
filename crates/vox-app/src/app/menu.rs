@@ -3,7 +3,7 @@
 //! `VoxApp` の子モジュールのため、`VoxApp` の非公開のフィールドを読み書きできる。
 
 use eframe::egui;
-use vox_core::{Command, TrackRole};
+use vox_core::{Command, TrackId, TrackRole};
 
 use super::VoxApp;
 use super::project_flow::Env;
@@ -16,6 +16,7 @@ use crate::side_pane::SidePaneMode;
 use crate::timeline::ZoomAction;
 use crate::toolbar::ToolbarCommand;
 use crate::track_list::role_label;
+use crate::vocal_editor::vocal_editor_target;
 
 /// 「編集」メニューの項目。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +34,13 @@ pub(super) enum TrackAction {
     Delete,
 }
 
+/// 「補正」メニューの項目。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CorrectionAction {
+    /// 「解析し直す」>「音符」。 メニューを開いた時点の表示対象のトラック (解析を始められるもの) の解析を始める。
+    ReanalyzeNotes(TrackId),
+}
+
 /// 「トラック」メニューの、読み込みの項目 (上から) と、区切り線の位置。 `true` の項目の前に区切り線を置く。
 const LOAD_ITEMS: [(TrackRole, bool); 4] = [
     (TrackRole::CoverVocal, false),
@@ -48,6 +56,7 @@ pub(super) struct MenuOutcome {
     edit_action: Option<EditAction>,
     track_action: Option<TrackAction>,
     file_action: Option<FileAction>,
+    correction_action: Option<CorrectionAction>,
     /// 「再生」で選ばれた操作。 ツールバーの同じ操作のボタンと同じ `ToolbarCommand` で表す。
     playback: Option<ToolbarCommand>,
     /// 「表示」の「拡大」「縮小」「全体を表示」で選ばれた操作。
@@ -92,7 +101,9 @@ impl VoxApp {
                 ui.menu_button("トラック", |ui| {
                     outcome.track_action = self.track_menu(ui);
                 });
-                ui.menu_button("補正", Self::correction_menu);
+                ui.menu_button("補正", |ui| {
+                    outcome.correction_action = self.correction_menu(ui);
+                });
                 ui.menu_button("再生", |ui| {
                     outcome.playback = self.playback_menu(ui);
                 });
@@ -109,7 +120,8 @@ impl VoxApp {
     }
 
     /// 選ばれた項目のうち、メニューバーの直後に実行するもの (オーディオ設定を開く、編集、トラックの削除、ファイル、
-    /// 再生、表示) を、この順で実行する。 閉じる途中 (`closing`) のフレームでは、ファイルの操作を実行しない。
+    /// 補正、再生、表示) を、この順で実行する。 閉じる途中 (`closing`) のフレームでは、ファイルの操作と補正の操作を
+    /// 実行しない。
     pub(super) fn run_menu_outcome(&mut self, outcome: &MenuOutcome, closing: bool, env: Env<'_>) {
         if outcome.open_audio_settings {
             self.audio_settings.open(&mut self.session);
@@ -122,6 +134,11 @@ impl VoxApp {
         }
         if let Some(action) = outcome.file_action.filter(|_| !closing) {
             self.run_file_action(action, env);
+        }
+        if let Some(CorrectionAction::ReanalyzeNotes(track)) =
+            outcome.correction_action.filter(|_| !closing)
+        {
+            self.session.start_analysis(track);
         }
         if let Some(command) = outcome.playback {
             self.run_toolbar_command(command);
@@ -221,9 +238,11 @@ impl VoxApp {
         action
     }
 
-    /// 「補正」メニューの項目を並べる。 Phase 2 以降の機能のため、6 つとも常に無効で、押しても何も起きない。
-    /// 「補正を取り消す」「解析し直す」は、サブメニューを持つが、無効のため開かない。
-    fn correction_menu(ui: &mut egui::Ui) {
+    /// 「補正」メニューの項目を並べ、選ばれた項目を返す。 「解析し直す」だけが有効で、サブメニューを開ける。
+    /// サブメニューの `音符` は、表示対象のトラックを解析できるときだけ有効で、ほかの 3 つの子は常に無効。
+    /// そのほかの 5 つの項目は Phase 2 以降の機能のため常に無効で、押しても何も起きない
+    /// (「補正を取り消す」はサブメニューを持つが、無効のため開かない)。
+    fn correction_menu(&self, ui: &mut egui::Ui) -> Option<CorrectionAction> {
         for label in ["ボーカルを自動補正", "もっと補正（オリジナル基準）"] {
             menu_items::disabled_item(ui, label);
         }
@@ -238,11 +257,18 @@ impl VoxApp {
             &["自動補正", "もっと補正", "声の大きさ", "バランスと音圧"],
         );
         ui.separator();
-        menu_items::disabled_submenu(
-            ui,
-            "解析し直す",
-            &["音符", "テンポとキー", "歌い出しの位置", "お手本の歌声"],
-        );
+        let target = vocal_editor_target(self.selected_track, self.session.committed_document())
+            .filter(|track| self.session.can_start_analysis(*track));
+        let children = [
+            ("音符", target.is_some()),
+            ("テンポとキー", false),
+            ("歌い出しの位置", false),
+            ("お手本の歌声", false),
+        ];
+        match (menu_items::submenu(ui, "解析し直す", &children), target) {
+            (Some(0), Some(track)) => Some(CorrectionAction::ReanalyzeNotes(track)),
+            _ => None,
+        }
     }
 
     /// 「再生」メニューの項目を並べ、選ばれた操作を返す。 4 つの有効な項目は、ツールバーの同じ操作のボタンと
