@@ -33,7 +33,7 @@
 
 | ID | 手段 | 期待値 |
 | --- | --- | --- |
-| RS1 | `cargo test -p vox-engine resample::golden_tests` (Task 1 で作る) | Task 1 で記録した 188 個のハッシュが Task 2 の後も一致。 シークの後の出力が、作り直したリサンプラーと使い始め直したリサンプラーでビット単位で同じ |
+| RS1 | `cargo test -p vox-engine resample::golden_tests` (Task 1 で作る) | Task 1 で記録した 189 個のハッシュが Task 2 の後も一致。 シークの後の出力が、作り直したリサンプラーと使い始め直したリサンプラーでビット単位で同じ |
 | RS2 | `cargo test -p vox-dsp resample` (移した 7 つ) | 期待値 (literal) を変えずに成功。 境界 263509 Hz → 8000 Hz (固定比) と 263511 Hz → 8000 Hz (sinc 補間) を含む |
 | RS3 | `cargo test -p vox-engine rt1_the_callback_never_allocates_or_frees` と `the_engine_runs_on_another_thread_and_takes_a_snapshot_without_allocating`。 Task 2 の Step 1 で、`rt1` の検査がリサンプルするトラック (`rs2_tracks` など) を含むことを確かめる。 含まなければ、Task 2 に、リサンプルするトラックを含む再生で `assert_no_alloc` の違反数が 0 であることを確かめるテストを `crates/vox-engine/src/resample_golden_tests.rs` に足す | 成功 |
 | RS4 | `Get-Content crates/vox-dsp/Cargo.toml, crates/vox-engine/Cargo.toml`、`pwsh scripts/check-adr.ps1`、`cargo deny check licenses` | vox-dsp の `[dependencies]` は `realfft`・`rubato`・`rustfft` の 3 行、vox-engine の `[dependencies]` に `rubato` がなく `vox-dsp` がある。 check-adr の最後の行 `True`、`licenses ok` |
@@ -42,9 +42,9 @@
 
 ## Review Focus
 
-- 使い始めの出力が遅延より短い呼び出し (1 フレームだけ取り出す) → 遅延の破棄が次の呼び出しに持ち越され、移す前と同じ出力になる (Task 1 の手順の 1 フレームの呼び出しで固定)
+- 使い始めの出力が出力のブロックより短い呼び出し (1 フレームだけ取り出す) → 出力のブロックの残りが次の呼び出しに持ち越され、移す前と同じ出力になる (Task 1 の手順の 1 フレームの呼び出しで固定)。 遅延が出力のブロックより長く、破棄が複数のブロックにまたがる組 (263511→10900、sinc 補間、遅延 41、ブロック 32) も同じ出力になる (Task 1 の表に含める)
 - シークで予備に入れ替えた場合と、予備がなく同じリサンプラーを使い始め直した場合 → どちらも同じ出力 (Task 1 の `fresh` と `restart` の比較)
-- 開始位置補正の前とフェードの区間を通る入力 → リサンプルの前に当てた値が移す前と同じ (Task 1 の入力の設定に補正 300 フレームとフェードイン 1000 フレームを含める)
+- 開始位置補正の前とフェードの区間を通る入力 → リサンプルの前に当てた値が移す前と同じ (Task 1 の入力の設定に補正 30 フレームとフェードイン 100 フレームを含める。 出力のレートが高い組でも、ハッシュに入れる区間に 0.0 でない出力が入る長さにする)
 - モノラルのトラック → 左右に同じ値を足す処理が移す前と同じ (Task 1 のモノラルの 2 組)
 - 入力のバッファに収まらない入力 → `Err(ResampleError)` を返し、vox-engine が `invalidate` する (既存の `extra_input_beyond_the_buffer_reports_a_resampler_input_overflow` で固定。 変更しない)
 
@@ -58,7 +58,7 @@
 
 **Interfaces:**
 - Consumes: 今の `Resampler::new`、`Resampler::start(out_frame, source_frame)`、`Resampler::render_add(&TrackInput, frames, out)` (private。 子のモジュールから `super::` で使う)、`crate::snapshot::{TrackInput, TrackMix, scale_rounded}`、`vox_model::{FrameCount, FrameOffset}`
-- Produces: `golden_tests` モジュールと、188 個の literal のハッシュの表 `GOLDEN`。 Task 2 はこのファイルを変えない
+- Produces: `golden_tests` モジュールと、189 個の literal のハッシュの表 `GOLDEN`。 Task 2 はこのファイルを変えない
 
 - [ ] **Step 1: テストを書く**
 
@@ -66,39 +66,34 @@
 
 - ハッシュは FNV-1a 64 (`offset basis 0xcbf2_9ce4_8422_2325`、`prime 0x0000_0100_0000_01b3`) を、出力の各サンプルの `f32::to_bits()` の 4 バイト (little-endian) に順に当てる
 - 入力: トラックのレート `tr` ごとに 400000 フレームの信号を作る。 左 `n` 番目 = `(0.5 * (2π·440·n/tr).sin()) as f32`、右 = `(0.25 * (2π·660·n/tr).sin() + 0.1 * (2π·97·n/tr).cos()) as f32` (`f64` で計算)。 モノラルは左だけ
-- `TrackInput::new(&samples, channels, 400_000, mix)`。 `mix = TrackMix::new(-6.0, 0.25, true, FrameCount(1000), FrameCount(5000), FrameOffset(300))`
+- `TrackInput::new(&samples, channels, 400_000, mix)`。 `mix = TrackMix::new(-6.0, 0.25, true, FrameCount(100), FrameCount(5000), FrameOffset(30))` (補正とフェードインは、出力のレートがトラックの 48 倍の組でも、使い始めの 5120 フレームの出力 (トラックの時間で約 107 フレーム) の中に 0.0 でない出力が入る長さ)
 - 1 組の手順 (`fn run(tr, or, channels) -> (u64, Vec<f32>, Vec<f32>)`):
   1. `let mut r = Resampler::new(tr, or, channels); r.start(0, 0);`
   2. `render_add` を 1 フレーム、1023 フレーム、4096 フレームの順に呼ぶ。 各呼び出しの `out` は `vec![0.0; frames * 2]` で、3 つの `out` をこの順にハッシュへ入れる
-  3. `let source = scale_rounded(100, tr, or); r.start(100, source);` (予備のない使い始め直し) で 2000 フレーム。 `out` をハッシュへ入れ、`restart` として返す
-  4. `let mut fresh = Resampler::new(tr, or, channels); fresh.start(100, source);` (予備への入れ替えと同じ) で 2000 フレーム。 `out` を `fresh` として返す (ハッシュには入れない)
-- 組: `COMMON_RATES` (14 個: 8000, 11025, 16000, 22050, 24000, 32000, 44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000) の、同じレートを除く 182 組をステレオで。 加えて固定比と sinc 補間の境界の 4 組 (263509→8000、263511→8000、383999→8000、383999→8001) をステレオで。 加えてモノラルの 2 組 (44100→48000、383999→8000)。 計 188 組
-- `GOLDEN: [(u32, u32, u16, u64); 188]` は (トラックのレート, 出力のレート, チャンネル数, ハッシュ)
+  3. シークの先は、トラックの時間で 2000 フレーム目 (補正とフェードの後ろ) に当たる出力のフレームにする: `let seek = scale_rounded(2000, or, tr); let source = scale_rounded(seek, tr, or); r.start(seek, source);` (予備のない使い始め直し) で 2000 フレーム。 `out` をハッシュへ入れ、`restart` として返す
+  4. `let mut fresh = Resampler::new(tr, or, channels); fresh.start(seek, source);` (予備への入れ替えと同じ) で 2000 フレーム。 `out` を `fresh` として返す (ハッシュには入れない)
+  5. 手順 2 の 3 つの出力を合わせたものと `restart` のそれぞれに、0.0 でないサンプルが 1 つ以上あることを `assert!` で確かめる (メッセージに組を入れる)
+- 組: `COMMON_RATES` (14 個: 8000, 11025, 16000, 22050, 24000, 32000, 44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000) の、同じレートを除く 182 組をステレオで。 加えて固定比と sinc 補間の境界の 4 組 (263509→8000、263511→8000、383999→8000、383999→8001) をステレオで。 加えて遅延が出力のブロックより長い sinc 補間の 1 組 (263511→10900) をステレオで。 加えてモノラルの 2 組 (44100→48000、383999→8000)。 計 189 組
+- `GOLDEN: [(u32, u32, u16, u64); 189]` は (トラックのレート, 出力のレート, チャンネル数, ハッシュ)
 
 テスト:
 
 ```rust
+// 189 組の `run` を 1 回ずつで済ませるため、ハッシュとシークの比較を 1 つのテストで行う。
 #[test]
-fn output_bits_match_the_recorded_hashes_for_every_rate_pair() {
+fn output_bits_match_the_recorded_hashes_and_a_fresh_resampler_matches_a_restarted_one() {
+    let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
     for &(tr, or, channels, expected) in GOLDEN.iter() {
-        let (hash, _, _) = run(tr, or, channels);
+        let (hash, restart, fresh) = run(tr, or, channels);
         assert_eq!(hash, expected, "{tr} -> {or}, {channels} ch");
-    }
-}
-
-#[test]
-fn a_fresh_resampler_and_a_restarted_one_give_the_same_bits_after_a_seek() {
-    for &(tr, or, channels, _) in GOLDEN.iter() {
-        let (_, restart, fresh) = run(tr, or, channels);
-        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
         assert_eq!(bits(&restart), bits(&fresh), "{tr} -> {or}, {channels} ch");
     }
 }
 
 #[test]
-fn the_golden_table_covers_188_pairs_with_the_boundary_pairs() {
-    assert_eq!(GOLDEN.len(), 188);
-    for pair in [(263_509, 8000, 2), (263_511, 8000, 2), (383_999, 8000, 2), (383_999, 8001, 2), (44100, 48000, 1), (383_999, 8000, 1)] {
+fn the_golden_table_covers_189_pairs_with_the_boundary_pairs() {
+    assert_eq!(GOLDEN.len(), 189);
+    for pair in [(263_509, 8000, 2), (263_511, 8000, 2), (383_999, 8000, 2), (383_999, 8001, 2), (263_511, 10_900, 2), (44100, 48000, 1), (383_999, 8000, 1)] {
         assert!(GOLDEN.iter().any(|&(a, b, c, _)| (a, b, c) == pair), "{pair:?}");
     }
 }
@@ -106,15 +101,15 @@ fn the_golden_table_covers_188_pairs_with_the_boundary_pairs() {
 
 - [ ] **Step 2: ハッシュを 0 にして失敗を確かめる**
 
-`GOLDEN` の 188 行のハッシュを `0` にして `cargo test -p vox-engine resample::golden_tests` を実行する。 期待: `output_bits_match_the_recorded_hashes_for_every_rate_pair` が FAIL、ほかの 2 つは PASS
+`GOLDEN` の 189 行のハッシュを `0` にして `cargo test -p vox-engine resample::golden_tests` を実行する。 期待: `output_bits_match_the_recorded_hashes_and_a_fresh_resampler_matches_a_restarted_one` がハッシュの assert で FAIL、`the_golden_table_covers_189_pairs_with_the_boundary_pairs` は PASS
 
 - [ ] **Step 3: 移す前の実装で得た値を literal で書き込む**
 
-一時的に `run` の結果を表の形で出力する (`println!` と `--nocapture`) か、assert の失敗のメッセージから読み、188 行の `0` を実際の値に置き換える。 一時的な出力のコードは残さない。 これは移す前の実装の出力を記録するもので、Task 2 の後の実装と比べるための期待値である (Task 2 の前のコミットで記録することが要件)
+一時的に `run` の結果を表の形で出力する (`println!` と `--nocapture`) か、assert の失敗のメッセージから読み、189 行の `0` を実際の値に置き換える。 一時的な出力のコードは残さない。 これは移す前の実装の出力を記録するもので、Task 2 の後の実装と比べるための期待値である (Task 2 の前のコミットで記録することが要件)
 
 - [ ] **Step 4: 成功を確かめる**
 
-Run: `cargo test -p vox-engine resample::golden_tests` → 3 passed。 `cargo clippy -p vox-engine --all-targets -- -D warnings` → 警告なし
+Run: `cargo test -p vox-engine resample::golden_tests` → 2 passed。 モジュールの説明に、ハッシュは rubato・rustfft の版と CPU の SIMD の経路 (実行時に選ばれる) に依存し、依存を更新したときは取り直しが要ることを書く。 `cargo clippy -p vox-engine --all-targets -- -D warnings` → 警告なし
 
 - [ ] **Step 5: コミット**
 
@@ -229,7 +224,7 @@ Run: `cargo test -p vox-dsp resample` → コンパイルエラー (`StreamResam
 
 - [ ] **Step 5: 成功を確かめる**
 
-Run: `cargo test -p vox-dsp`、`cargo test -p vox-engine`、`cargo test -p vox-core` → すべて `test result: ok`。 `resample::golden_tests` の 3 つが Task 1 のハッシュのまま通る
+Run: `cargo test -p vox-dsp`、`cargo test -p vox-engine`、`cargo test -p vox-core` → すべて `test result: ok`。 `resample::golden_tests` の 2 つが Task 1 のハッシュのまま通る
 
 - [ ] **Step 6: RS3〜RS5 を確かめる**
 
