@@ -4,7 +4,7 @@
 //! 共通の場面: 1 秒・48000 Hz の歌声の合成信号 (2 つの音符) を、歌ってみたボーカルとして読み込む。
 
 use vox_core::test_estimator::GatedEstimator;
-use vox_core::{Pyin, TrackId};
+use vox_core::{NoteId, Pyin, TrackId, VocalAnalysis};
 use vox_testkit::{SynthNote, note_sequence, wav_f32};
 
 use super::project::make_project;
@@ -99,6 +99,16 @@ impl Fixture {
             assert!(Instant::now() < deadline, "推定器に入らない");
             std::thread::yield_now();
         }
+    }
+
+    /// 識別子 `track` のトラックの解析結果 (今の版)。
+    fn analysis_of(&self, track: TrackId) -> Option<VocalAnalysis> {
+        self.session()
+            .committed_document()
+            .tracks()
+            .iter()
+            .find(|candidate| candidate.id == track)
+            .and_then(|candidate| candidate.analysis.clone())
     }
 
     /// 識別子 `track` のトラックが解析結果を持つか。
@@ -271,25 +281,28 @@ fn j10_notes_adds_one_history_and_one_undo_returns_to_the_previous_result() {
     fixture.load_voice("vocal.wav");
     assert_eq!(fixture.history(), 1);
 
-    // 1 回目: 解析結果のないトラックに、解析結果が入る
+    // 1 回目: 解析結果のないトラックに、解析結果が入る (2 つの音符。 識別子 1・2。 次に振る識別子は 3)
     fixture.choose_notes();
     fixture.wait_jobs();
     assert_eq!(fixture.history(), 2);
-    assert!(fixture.has_analysis(TrackId(1)));
+    let first = fixture.analysis_of(TrackId(1)).expect("1 回目の解析結果");
+    assert_eq!(first.next_note_id, NoteId(3));
 
-    // 2 回目 (解析し直し): 履歴が 1 つだけ増える
+    // 2 回目 (解析し直し): 履歴が 1 つだけ増え、音符の識別子は次の識別子から振り直される (3・4。 次は 5)
     fixture.choose_notes();
     fixture.wait_jobs();
     assert_eq!(fixture.history(), 3);
-    assert!(fixture.has_analysis(TrackId(1)));
+    let second = fixture.analysis_of(TrackId(1)).expect("2 回目の解析結果");
+    assert_eq!(second.next_note_id, NoteId(5));
+    assert_ne!(second, first);
 
     // Undo 1 回で、1 回目の解析結果に戻る (解析結果のない状態までは戻らない)
     fixture.edit_menu("元に戻す");
     assert_eq!(fixture.history(), 2);
-    assert!(fixture.has_analysis(TrackId(1)));
+    assert_eq!(fixture.analysis_of(TrackId(1)), Some(first));
 
     // もう 1 回の Undo で、解析結果のない状態に戻る
     fixture.edit_menu("元に戻す");
     assert_eq!(fixture.history(), 1);
-    assert!(!fixture.has_analysis(TrackId(1)));
+    assert_eq!(fixture.analysis_of(TrackId(1)), None);
 }
