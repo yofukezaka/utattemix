@@ -54,3 +54,7 @@
 
 - vox-engine のトラックごとのリサンプルに rubato の `Fft` (固定比の同期リサンプラー) を使う。 `Fft` のブロックが 790528 フレームの入力のバッファに収まらないレートの組だけ、rubato の `Async` (sinc 補間) に切り替える。 `Cargo.toml` の版の指定は `5.1.0` とし、`Cargo.lock` が 5.1.0 に固定する。
 - リサンプルの置き場所は [0009-resampler-location.md](0009-resampler-location.md) に残す。
+
+## 追記 (2026-12-12、f045)
+
+Phase 2 round 2 の f045 ([feature doc](../superpowers/specs/2026-12-12-f045-resampler-to-dsp.md)) で、rubato を包む部分を vox-dsp の `StreamResampler` (`crates/vox-dsp/src/resample.rs`) へ移した ([ADR 0009](0009-resampler-location.md))。 rubato を直接の依存に持つクレートは、vox-engine から vox-dsp に変わった (vox-engine の `[dependencies]` から rubato を外し、vox-dsp の `[dependencies]` に加えた)。 版は 5.1.0 のまま、使う API (`Fft::new_custom`、`Async::new_sinc`、`Resampler::process_into_buffer`・`input_frames_next`・`output_frames_next`・`output_delay`・`reset`) と呼び出しの順は変えていない。 上の「確認した項目」の `crates/vox-engine/src/resample.rs` の記述は、`crates/vox-dsp/src/resample.rs` と読み替える。 確認した項目のテストは vox-dsp の `resample::tests` へ移ったが、`async_resampler_fits_16384_output_frames_at_the_largest_ratio_in_the_input_buffer` と `async_resampler_delay_matches_the_position_of_a_step` の 2 つは vox-engine に残っている。 `Resampler::new` は vox-dsp の `StreamResampler::new` が受け持つ。 撤退する場合に置き換える範囲も、`StreamResampler` の内部になる。

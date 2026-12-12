@@ -3100,6 +3100,7 @@ name = "vox-dsp"
 version = "0.1.0"
 dependencies = [
  "realfft",
+ "rubato",
  "rustfft",
  "vox-testkit",
 ]
@@ -3112,7 +3113,7 @@ dependencies = [
  "assert_no_alloc",
  "cpal",
  "rtrb",
- "rubato",
+ "vox-dsp",
  "vox-model",
  "vox-testkit",
 ]

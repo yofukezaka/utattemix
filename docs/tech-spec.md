@@ -26,10 +26,10 @@ vox-app（GUI）
 | クレート | 責務 | 依存してよいもの | 状態 |
 | --- | --- | --- | --- |
 | vox-model | ドキュメントのデータ型（トラック、音符、テンポマップ、同期マップ）、時間と音高の型（`### 時間と音高の型`）と不変条件。I/O・GUI・DSPを持たない純粋なデータ | serde のみ | Phase 1 で作成 |
-| vox-dsp | 状態を明示した純粋なDSP部品（STFT、窓関数、YIN の差分関数（FFT）、PSOLA、クロスフェード、リサンプル、ディザ） | rustfft、realfft | Phase 2 で作成 |
+| vox-dsp | 状態を明示した純粋なDSP部品（STFT、窓関数、YIN の差分関数（FFT）、PSOLA、クロスフェード、リサンプル、ディザ） | rustfft、realfft、rubato | Phase 2 で作成 |
 | vox-analysis | F0推定、音符分割、発音検出、拍・テンポ推定、キー推定、DTW同期 | vox-dsp、vox-model、rayon | Phase 2 で作成 |
 | vox-render | ドキュメントから音声を作る。セグメント分割、レンダリング、キャッシュ、書き出し | vox-dsp、vox-model | Phase 1 で作成 |
-| vox-engine | リアルタイム再生、デバイス管理、ミキサー。レンダリング済みバッファを読むだけ | vox-model、cpal | Phase 1 で作成 |
+| vox-engine | リアルタイム再生、デバイス管理、ミキサー。レンダリング済みバッファを読むだけ | vox-model、vox-dsp、cpal、arc-swap、rtrb、assert_no_alloc | Phase 1 で作成 |
 | vox-io | 音声のデコード・書き出し、ソース管理、プロジェクトの保存・読み込み | vox-model | Phase 1 で作成 |
 | vox-core | 編集セッション。コマンド処理、Undo/Redo、ジョブ管理、GUI向けAPI。ワーカープール（rayon のスレッドプール）を作る | 上記すべて、rayon | Phase 1 で作成 |
 | vox-app | egui/eframe による GUI | vox-core のみ（開発用の依存として vox-testkit を使う） | Phase 1 で作成 |
@@ -40,7 +40,7 @@ vox-app（GUI）
 - vox-testkit はテストとベンチマークだけが使う。どのクレートの `[dependencies]` にも入れず、`[dev-dependencies]` にだけ入れる。製品のバイナリには入らない。`publish = false` とする（[ADR 0025](adr/0025-criterion-and-testkit.md)）。
 - vox-core より下のクレートは、GUI なしでテスト・再利用できる。将来プラグインや別GUIから使う場合は vox-core を入口にする。
 - vox-analysis は vox-io・vox-core に依存しない。解析のジョブの進捗とキャンセルは、vox-analysis が `AnalysisProgress` のトレイトで受け、vox-core が実装する（[ADR 0027](adr/0027-phase2-round1-analysis-model-and-worker-pool.md)）。
-- リサンプルは、round 1 では vox-engine の内部（`crates/vox-engine/src/resample.rs`）に置いたままとし、round 2 で再生経路をセグメント化するときに vox-dsp へ移す（[ADR 0009](adr/0009-resampler-location.md)）。round 1 は音を変えないため、再生経路のコードに触れない。
+- リサンプラーの本体（`StreamResampler`。rubato の方式の選択、遅延、入力のバッファと出力のブロック、ブロックの処理）は vox-dsp（`crates/vox-dsp/src/resample.rs`）に置く。vox-engine の `Resampler`（`crates/vox-engine/src/resample.rs`）は、再生位置との対応、トラックの入力の読み出し（開始位置補正とフェード）、左右の係数を掛けて出力に足す処理と、受け渡し（`ResamplerDelivery`・`ResamplerBank`）を受け持つ（[ADR 0009](adr/0009-resampler-location.md)）。`INPUT_BUFFER_FRAMES` と `ResampleError` は vox-dsp で定義し、`INPUT_BUFFER_FRAMES` は vox-engine から同じ名前で再公開する。
 
 ## データモデル
 

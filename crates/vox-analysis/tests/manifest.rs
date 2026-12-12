@@ -49,10 +49,10 @@ fn analysis_depends_only_on_rayon_dsp_and_model() {
 }
 
 #[test]
-fn dsp_depends_only_on_realfft_and_rustfft() {
+fn dsp_depends_only_on_realfft_rubato_and_rustfft() {
     assert_eq!(
         sorted(dependency_keys(DSP_MANIFEST)),
-        vec!["realfft", "rustfft"]
+        vec!["realfft", "rubato", "rustfft"]
     );
 }
 
