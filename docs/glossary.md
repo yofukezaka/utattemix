@@ -77,9 +77,9 @@
 | 縦の表示位置の置き直し | `VocalEditorState::prepare`、`request_recenter` | 毎フレームの描く前に、表示の高さを設定して制限をかけ、表示対象が変わったとき・音符が 0 個から 1 個以上になったとき・ドキュメントを差し替えた後に、音符の有効な中心音高の中央値 (音符がなければ 6000 セント) を表示の高さの中央に置く。 `request_recenter` は、ドキュメントの差し替えの後に呼んで、次の `prepare` で置き直す (`vocal_editor.rs`) |
 | ボーカル編集の描画 | `vocal_editor_view::paint`、`VocalEditorView`、`AnalysisView` | 表示対象があるときの、音高の目盛り (左の列)、段の背景、無声区間、音符、ピッチカーブ、再生位置の描画。 `VocalEditorView` が描画に渡す値 (左の列と右の領域の矩形、縦軸、横軸、再生位置、カーブの表示)、`AnalysisView` が解析結果 (`VocalAnalysis`、`AnalysisFrames` と時刻の変換 `TrackTimebase`) (`vocal_editor_view.rs`) |
 | 左の列 (ボーカル編集) | `Layout::vocal_editor_keys` | 「ボーカル編集」の中身の左の列 (音高の目盛り。 トラック一覧と同じ幅)。 「ミキサー」のときと、トラック一覧を隠して幅が 0 のときは `None` |
-| 選択状態 | `SelectionState` | 選んだトラック、時間の範囲 (`TimeSelection`)、選んだ音符。 vox-app がドキュメントの外の 1 つの値として持ち、Undo/Redo の対象にしない。 補正の部分適用 (`selection`) とは別のもの |
+| 選択状態 | `SelectionState` | 選んだトラック、時間の範囲 (`TimeSelection`)、選んだ音符。 vox-app がドキュメントの外の 1 つの値として持ち、Undo/Redo の対象にしない。 補正の部分適用 (`selection`) とは別のもの。 1 つの型 (`SelectionState`) にまとめるのは Phase 2 の round 3 である。 現在は、選んだトラック (`VoxApp` のフィールド `VoxApp::selected_track`。 `crates/vox-app/src/app.rs`) と時間の範囲 (`TimelineState::selection`) を別々に持つ |
 | 拡大率 | `pixels_per_second` | タイムラインの 1 秒あたりのピクセル数 |
-| 時間ルーラー | `TimeRuler` | タイムラインの上端の、分・秒の目盛り |
+| 時間ルーラー | `tick_interval`、`tick_label`、`visible_ticks` | タイムラインの上端の、分・秒の目盛り。 型はなく、目盛りの間隔 (`tick_interval`)・ラベル (`tick_label`)・表示する目盛りの一覧 (`visible_ticks`) を vox-app の `ruler.rs` の関数で求め、`timeline.rs` が描く |
 | 再生位置 | `playhead` | 再生を始める位置、または再生中の位置 (出力時刻) |
 | 範囲選択 | `TimeSelection` | タイムライン上で選んだ時間の範囲。 補正の部分適用 (`selection`) とは別のもの |
 | 波形ピーク | `WaveformPeaks` | 波形を描くための、ブロックごとの最小値と最大値の多段ピラミッド |
@@ -176,7 +176,7 @@
 | ソース | `Source` | 読み込んだ音源ファイル。読み取り専用 |
 | コマンド | `Command` | ドキュメントを変更する操作の単位。Undo/Redo の単位でもある |
 | ソースの登録簿 | `SourceRegistry` | セッションが持つ、ソースのハッシュからパス・サンプルレート・チャンネル数・フレーム数への対応。 ドキュメントの版の外にある |
-| ソースキャッシュ | `SourceCache` | デコード済み PCM を置くキャッシュファイルの集まり |
+| ソースキャッシュ | `PcmMap` | デコード済み PCM を置くキャッシュファイル (`.pcm`) の集まり。 アプリ全体のキャッシュのフォルダの `pcm\` に置く。 `PcmMap` は 1 つの `.pcm` をメモリマップした値 (vox-io の `cache.rs`) |
 | 解析結果のファイル | `analysis` | プロジェクトのフォルダの中の、音の生成が依存する解析結果のファイル。 内容のハッシュで参照する変更不可のファイル |
 | 解析のフレームの値を引く・加える | `Session::analysis_frames`、`Session::insert_analysis_frames` | セッションが持つ、解析のフレームの値 (`AnalysisFrames`) をハッシュから引く・加える操作。 引くのは `Option<Arc<AnalysisFrames>>` を返し、加えるのは `encode_analysis_frames` のバイト列の `analysis_hash` を返す (同じハッシュがあれば加えない)。 ソースの登録簿と同じく、ドキュメントの版の外にあり、Undo/Redo で変わらない |
 | 解析のフレームの値の保持の場所 | `AnalysisStore` | セッションが持つ、ハッシュから `Arc<AnalysisFrames>` への対応 (vox-core の内部の型)。 手放すのはドキュメントを差し替える `install` (新規プロジェクト、開く、復旧) だけで、版を作るときと Undo/Redo では手放さない。 保存と自動保存には、編集履歴のどれかの版が参照するものだけを `Arc` の複製で渡す |

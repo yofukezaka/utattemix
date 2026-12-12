@@ -25,9 +25,11 @@ Windows 10/11（x64）向けに、Rust と egui/eframe で作る。下表の採�
 | スレッド間通信 | rtrb（リアルタイム用のロックフリーSPSCキュー）、crossbeam-channel（一般用） | |
 | 共有状態の差し替え | arc-swap | 再生用スナップショットの受け渡し |
 | 並列処理 | rayon | 解析・レンダリング |
-| シリアライズ | serde + serde_json（編集データ）、独自の単純なバイナリ形式（解析キャッシュ） | 汎用バイナリ形式のクレートを使う場合は保守状況を確認する |
+| シリアライズ | serde + serde_json（編集データ）、独自の単純なバイナリ形式（解析結果のファイル） | 汎用バイナリ形式のクレートを使う場合は保守状況を確認する |
 | ハッシュ | blake3 | 音源の同一性確認、レンダリングキャッシュのキー |
-| エラー処理・ログ | thiserror、anyhow、tracing | |
+| エラー処理・ログ | thiserror、tracing、tracing-subscriber | |
+| ファイル選択ダイアログ | rfd | 音源とプロジェクトのファイルを選ぶ、OS のネイティブのダイアログ |
+| Windows API の呼び出し | windows-sys | ローカル時刻の UTC からの時差の取得 |
 | テスト | cargo test、proptest、criterion、egui_kittest、assert_no_alloc | |
 | ライセンス検査 | cargo-deny | 依存ライブラリのライセンスを CI で検査する |
 | 配布 | cargo-wix による MSI インストーラー、ポータブルZIP | コード署名証明書の入手方法を決める |
@@ -50,7 +52,7 @@ Windows 10/11（x64）向けに、Rust と egui/eframe で作る。下表の採�
 | 区分 | 例 | 扱い |
 | --- | --- | --- |
 | 使ってよい | MIT、Apache-2.0、BSD-2-Clause、BSD-3-Clause、ISC、Zlib、Unicode-3.0 | そのまま使える。配布物にライセンス表記を含める |
-| 個別に判断 | MPL-2.0、LGPL | 採用前に ADR で、配布形態と義務を整理してから決める |
+| 個別に判断 | MPL-2.0、LGPL、OFL-1.1、Ubuntu-font-1.0、BSD-1-Clause | 採用前に ADR で、配布形態と義務を整理してから決める。OFL-1.1、Ubuntu-font-1.0、BSD-1-Clause は ADR で許可した（OFL-1.1 と Ubuntu-font-1.0 は [ADR 0001](adr/0001-gui-eframe-egui.md)、BSD-1-Clause は [ADR 0010](adr/0010-engine-realtime.md)） |
 | 使わない | GPL、AGPL（例：Rubber Band）、非商用限定、ライセンス不明 | 採用しない |
 
 - cargo-deny で許可するライセンスの一覧を設定し、CI で検査する。

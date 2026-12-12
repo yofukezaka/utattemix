@@ -117,7 +117,7 @@ Expected: 全件 PASS。 `segment.rs` の既存の単体テストと vox-analysi
 
 ### Task 2: 手元の歌声 3 本の測り直し (T6 の数値)
 
-**Files:** リポジトリのファイルは変えない。 測るコードはスクラッチのフォルダ (`D:/Users/syn/AppData/Local/Temp/claude/s/325950255678/scratchpad/tuning-measure/`) に置く。
+**Files:** リポジトリのファイルは変えない。 測るコードはスクラッチのフォルダの `tuning-measure/` に置く。
 
 - [ ] **Step 1: 測る**
 
