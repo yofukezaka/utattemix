@@ -10,7 +10,7 @@ mod stft;
 mod window;
 mod yin;
 
-pub use psola::psola_shift;
+pub use psola::{psola_shift, psola_shift_with_span};
 pub use resample::{INPUT_BUFFER_FRAMES, ResampleError, StreamResampler};
 pub use stft::Stft;
 pub use window::hann;
