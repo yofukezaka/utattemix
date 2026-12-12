@@ -666,13 +666,14 @@ struct MarginReport {
 /// (`group_phrases`)、5000 フレーム (サンプルレートによらず 100 ms 以上) 後ろに編集していない音符 B を置き、
 /// `plan_segments` が決めた A のレンダリングの範囲 (前後 20 ms ののりしろ) でレンダリングする。
 /// A の後ろののりしろも有声の区間の中にある。
-fn measure_end_margin(rate: u32, cents: f64) -> MarginReport {
+fn measure_end_margin(rate: u32, cents: f64, gap: u64) -> MarginReport {
     let fixture = long_voiced_fixture(rate);
     let phrases = [
         Arc::new(edited_note_phrase(cents)),
-        Arc::new(phrase(vec![note(2, 29_000, 29_100)])),
+        Arc::new(phrase(vec![note(2, 24_000 + gap, 24_000 + gap + 100)])),
     ];
-    let margin = u64::from(rate) * 20 / 1000;
+    let start_margin = u64::from(rate) * 20 / 1000;
+    let margin = start_margin.min(gap / 2);
     let mut planned = plan_segments(&phrases, FrameCount(TOTAL as u64), rate)
         .into_iter()
         .filter_map(|segment| match segment {
@@ -680,7 +681,7 @@ fn measure_end_margin(rate: u32, cents: f64) -> MarginReport {
             PlannedSegment::Source(_) => None,
         });
     let range = planned.next().expect("A のレンダリングの範囲");
-    assert_eq!(range, span(14_400 - margin, 24_000 + margin));
+    assert_eq!(range, span(14_400 - start_margin, 24_000 + margin));
     assert_eq!(planned.next(), None);
     let rendered = render(&fixture, &phrases[0], range);
     let source = &fixture.source.samples;
@@ -696,7 +697,7 @@ fn measure_end_margin(rate: u32, cents: f64) -> MarginReport {
     };
     let window = rate as usize * 25 / 10_000;
     let windows = margin as usize / window;
-    assert_eq!(windows, 8);
+    assert!(windows >= 1, "のりしろが 2.5 ms 未満: {margin}");
     let loudness_db = (0..windows)
         .map(|index| {
             let from = note_end + index * window;
@@ -732,8 +733,8 @@ fn measure_end_margin(rate: u32, cents: f64) -> MarginReport {
     }
 }
 
-fn assert_end_margin_is_continuous(rate: u32, cents: f64) {
-    let report = measure_end_margin(rate, cents);
+fn assert_end_margin_is_continuous(rate: u32, cents: f64, gap: u64) {
+    let report = measure_end_margin(rate, cents, gap);
     assert!(
         report.loudness_db <= 1.0,
         "{rate} Hz {cents} セント: 音量 {} dB",
@@ -773,7 +774,7 @@ fn deviation_long_after_an_edited_note(rate: u32, cents: f64) -> f32 {
 #[test]
 fn the_end_margin_after_an_edited_note_is_continuous_at_48000_hz() {
     for cents in [10.0, 25.0, 50.0, -200.0] {
-        assert_end_margin_is_continuous(RATE, cents);
+        assert_end_margin_is_continuous(RATE, cents, 5_000);
     }
 }
 
@@ -781,7 +782,16 @@ fn the_end_margin_after_an_edited_note_is_continuous_at_48000_hz() {
 #[test]
 fn the_end_margin_after_an_edited_note_is_continuous_at_44100_hz() {
     for cents in [25.0, -200.0] {
-        assert_end_margin_is_continuous(44_100, cents);
+        assert_end_margin_is_continuous(44_100, cents, 5_000);
+    }
+}
+
+/// 「解析し直す」の後は、フレーズの間が 100 ms 未満になりうる。 隣の音符を 480 フレーム (10 ms) 後ろに置くと、
+/// のりしろは 20 ms と間の半分の小さい方の 240 フレーム (5 ms) になり、2.5 ms ごとの 2 窓で測る。
+#[test]
+fn a_short_end_margin_of_5ms_after_an_edited_note_is_continuous() {
+    for cents in [10.0, 25.0, -200.0] {
+        assert_end_margin_is_continuous(RATE, cents, 480);
     }
 }
 
@@ -793,6 +803,55 @@ fn the_output_returns_to_the_source_after_an_edited_note() {
             let deviation = deviation_long_after_an_edited_note(rate, cents);
             assert!(deviation < 1e-4, "{rate} Hz {cents} セント: {deviation}");
         }
+    }
+}
+
+/// 有声の区間の端のつなぎ (5 ms) は、解析のフレームの値のサンプルレートで数える。 比が一定の区間 (合わせ直しが働かない) で、
+/// 端から 5 ms の何分の 1 かの位置の出力が、元のサンプルと PSOLA の出力の線形のつなぎになる。
+#[test]
+fn the_run_edge_ramp_follows_the_sample_rate() {
+    // (サンプルレート, 5 ms のフレーム数, [(端からの位置, 重み)])
+    let cases = [
+        (44_100, 220, [(55, 0.25), (110, 0.5)]),
+        (96_000, 480, [(120, 0.25), (240, 0.5)]),
+        (11_025, 55, [(11, 0.2), (22, 0.4)]),
+    ];
+    for (rate, ramp, spots) in cases {
+        let fixture = long_voiced_fixture(rate);
+        let run = 4_800..33_600;
+        let phrase = phrase(vec![raised(
+            note(1, run.start as u64, run.end as u64),
+            200.0,
+        )]);
+        let rendered = render(&fixture, &phrase, span(run.start as u64, run.end as u64));
+        let signal = &fixture.source.samples[run.clone()];
+        let marks: Vec<usize> = fixture
+            .marks
+            .marks()
+            .iter()
+            .map(|mark| mark.0 as usize - run.start)
+            .collect();
+        let ratios = vec![(200.0_f64 / 1200.0).exp2(); marks.len()];
+        let mut shifted = vec![0.0_f32; signal.len()];
+        vox_dsp::psola_shift_with_span(signal, &marks, &ratios, 2_400, &mut shifted);
+        let last = signal.len() - 1;
+        let mut sensitive = 0;
+        for (distance, weight) in spots {
+            for position in [distance, last - distance] {
+                let (source, processed) =
+                    (f64::from(signal[position]), f64::from(shifted[position]));
+                let expected = source + (processed - source) * weight;
+                let actual = f64::from(rendered.samples[position]);
+                assert!(
+                    (actual - expected).abs() < 1e-6,
+                    "{rate} Hz 位置 {position}: {actual} {expected} (つなぎ {ramp})"
+                );
+                if (processed - source).abs() > 0.01 {
+                    sensitive += 1;
+                }
+            }
+        }
+        assert!(sensitive >= 2, "{rate} Hz: {sensitive}");
     }
 }
 

@@ -87,15 +87,13 @@ impl VoiceRenderer for PsolaRenderer {
         let total = frame_index(source.frames().0).min(interleaved.len() / channels);
         let end = frame_index(input.range.end.0).min(total);
         let start = frame_index(input.range.start.0).min(end);
-        let context = Context {
+        let context = Context::new(
             interleaved,
             channels,
-            start,
-            end,
+            (start, end),
             total,
-            ramp_max: frames_in_ms(input.frames.sample_rate(), RAMP_MS),
-            align_span: frames_in_ms(input.frames.sample_rate(), ALIGN_MS),
-        };
+            input.frames.sample_rate(),
+        );
         let mut samples = interleaved[start * channels..end * channels].to_vec();
         let curve = pitch_shift_curve(input.phrase, input.frames);
         for (first, after_last) in voiced_runs(input.frames.class()) {
@@ -126,6 +124,27 @@ struct Context<'a> {
     ramp_max: usize,
     /// 位相の合わせ直しに使う 50 ms のフレーム数。
     align_span: usize,
+}
+
+impl<'a> Context<'a> {
+    /// `start..end` (音源に切り詰めた出力の範囲) と `sample_rate` から、5 ms と 50 ms のフレーム数を決める。
+    fn new(
+        interleaved: &'a [f32],
+        channels: usize,
+        (start, end): (usize, usize),
+        total: usize,
+        sample_rate: u32,
+    ) -> Context<'a> {
+        Context {
+            interleaved,
+            channels,
+            start,
+            end,
+            total,
+            ramp_max: frames_in_ms(sample_rate, RAMP_MS),
+            align_span: frames_in_ms(sample_rate, ALIGN_MS),
+        }
+    }
 }
 
 impl Context<'_> {
@@ -324,6 +343,21 @@ mod tests {
     }
 
     #[test]
+    fn the_context_derives_the_ramp_and_the_alignment_span_from_the_sample_rate() {
+        let original = [0.0_f32; 4];
+        for (rate, ramp, span) in [
+            (48_000, 240, 2_400),
+            (44_100, 220, 2_205),
+            (11_025, 55, 551),
+            (96_000, 480, 4_800),
+        ] {
+            let context = Context::new(&original, 1, (0, 4), 4, rate);
+            assert_eq!(context.ramp_max, ramp, "{rate} Hz");
+            assert_eq!(context.align_span, span, "{rate} Hz");
+        }
+    }
+
+    #[test]
     fn frames_in_ms_follows_the_sample_rate() {
         assert_eq!(frames_in_ms(48_000, 50), 2_400);
         assert_eq!(frames_in_ms(48_000, 5), 240);
@@ -473,15 +507,7 @@ mod tests {
     /// 元のサンプルがすべて 0、レンダリング結果がすべて 1 のとき、のりしろの結果はそのまま重みになる。
     fn crossfaded(range: (usize, usize), note: (u64, u64)) -> Vec<f32> {
         let original = vec![0.0_f32; 3_000];
-        let context = Context {
-            interleaved: &original,
-            channels: 1,
-            start: range.0,
-            end: range.1,
-            total: 3_000,
-            ramp_max: 240,
-            align_span: 2_400,
-        };
+        let context = Context::new(&original, 1, range, 3_000, 48_000);
         let phrase = Phrase::new(vec![test_note(note.0, note.1)]).expect("1 音符");
         let mut samples = vec![1.0_f32; range.1 - range.0];
         context.crossfade_margins(&phrase, &mut samples);
