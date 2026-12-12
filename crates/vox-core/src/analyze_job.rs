@@ -193,3 +193,26 @@ impl JobDefinition for AnalyzeJob {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+
+    use super::to_mono;
+
+    #[test]
+    fn a_stereo_pair_becomes_the_mean_of_left_and_right() {
+        // フレーム (1.0, 0.0) と (0.25, 0.75) の平均は、どちらも 0.5
+        assert_eq!(to_mono(&[1.0, 0.0, 0.25, 0.75], 2).as_ref(), [0.5, 0.5]);
+        // 符号が逆なら 0.0、同じ値ならその値
+        assert_eq!(to_mono(&[1.0, -1.0, -0.5, -0.5], 2).as_ref(), [0.0, -0.5]);
+    }
+
+    #[test]
+    fn a_mono_input_is_returned_unchanged_without_copying() {
+        let samples = [0.125, -0.25, 0.5];
+        let mono = to_mono(&samples, 1);
+        assert!(matches!(mono, Cow::Borrowed(_)));
+        assert_eq!(mono.as_ref(), [0.125, -0.25, 0.5]);
+    }
+}

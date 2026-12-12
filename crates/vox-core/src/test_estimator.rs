@@ -22,6 +22,8 @@ pub struct GatedEstimator {
     released: Mutex<bool>,
     changed: Condvar,
     panic: AtomicBool,
+    late: AtomicBool,
+    inner_done: AtomicBool,
     started: AtomicBool,
     thread_names: Mutex<Vec<String>>,
     reports: Mutex<Vec<f64>>,
@@ -35,6 +37,8 @@ impl GatedEstimator {
             released: Mutex::new(false),
             changed: Condvar::new(),
             panic: AtomicBool::new(false),
+            late: AtomicBool::new(false),
+            inner_done: AtomicBool::new(false),
             started: AtomicBool::new(false),
             thread_names: Mutex::new(Vec::new()),
             reports: Mutex::new(Vec::new()),
@@ -50,6 +54,17 @@ impl GatedEstimator {
     /// `true` なら、`estimate` に入ったときに panic する。
     pub fn set_panic(&self, panic: bool) {
         self.panic.store(panic, Ordering::SeqCst);
+    }
+
+    /// `true` なら、`estimate` は先に中の推定器で推定し、その後で `release` されるまで止まる (解析の終わり近くで
+    /// 止める)。 止まる前に `inner_done` を立てる。
+    pub fn set_late(&self, late: bool) {
+        self.late.store(late, Ordering::SeqCst);
+    }
+
+    /// `set_late(true)` のとき、中の推定器の推定を終えたか。
+    pub fn inner_done(&self) -> bool {
+        self.inner_done.load(Ordering::SeqCst)
     }
 
     /// `estimate` が呼ばれたスレッドの名前 (呼ばれた順。 名前のないスレッドは空の文字列)。
@@ -134,6 +149,15 @@ impl F0Estimator for GatedEstimator {
             !self.panic.load(Ordering::SeqCst),
             "解析の推定器が panic した (テスト)"
         );
+        if self.late.load(Ordering::SeqCst) {
+            let track = self.inner.estimate(pcm, sample_rate, &recording);
+            self.inner_done.store(true, Ordering::SeqCst);
+            return if self.wait_released(progress) {
+                track
+            } else {
+                None
+            };
+        }
         if !self.wait_released(progress) {
             return None;
         }

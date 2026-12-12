@@ -171,6 +171,43 @@ fn j2_row_text_progress_never_decreases_and_stays_below_100_until_done() {
     assert!(fx.track_analysis_is_some());
 }
 
+#[test]
+fn j2_percent_is_99_or_less_late_in_the_run_and_exactly_100_once_the_body_finished() {
+    let mut fx = Fixture::new();
+    // 推定器の推定を終えた後 (進捗が全体の 8 割まで進んだ後) で止める
+    fx.gate.set_late(true);
+    assert!(fx.session.start_analysis(fx.track).is_some());
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while !fx.gate.inner_done() {
+        assert!(Instant::now() < deadline, "推定器が推定を終えない");
+        std::thread::yield_now();
+    }
+    let jobs = fx.session.jobs();
+    assert_eq!(jobs.len(), 1);
+    assert!(
+        (79..=99).contains(&jobs[0].percent),
+        "終わり近くで止めている間は 79 以上 99 以下: {jobs:?}"
+    );
+
+    // 本体が終わると、`poll` が結果を受け取る前に、行は 100 になる (行はまだある)
+    fx.gate.release();
+    let deadline = Instant::now() + WAIT_LIMIT;
+    loop {
+        let jobs = fx.session.jobs();
+        assert_eq!(jobs.len(), 1, "poll するまで行は消えない");
+        if jobs[0].percent == 100 {
+            break;
+        }
+        assert!(jobs[0].percent <= 99, "{jobs:?}");
+        assert!(Instant::now() < deadline, "進捗が 100 にならない");
+        std::thread::yield_now();
+    }
+    assert!(!fx.track_analysis_is_some(), "poll するまで反映しない");
+    wait_idle(&mut fx.session);
+    assert!(fx.session.jobs().is_empty());
+    assert!(fx.track_analysis_is_some());
+}
+
 // ---- J3: キャンセル ----
 
 #[test]
@@ -425,6 +462,10 @@ fn j9_a_second_analysis_of_the_same_track_does_not_start_while_running() {
     assert_eq!(events, Vec::<SessionEvent>::new());
     assert_eq!(fx.session.history_len(), history_len + 1);
     assert!(fx.track_analysis_is_some());
+
+    // 終わった後は、動いておらず、もう一度始められる
+    assert!(!fx.session.analysis_running(fx.track));
+    assert!(fx.session.can_start_analysis(fx.track));
 }
 
 #[test]
