@@ -47,7 +47,9 @@ pub fn psola_shift(signal: &[f32], marks: &[usize], ratios: &[f64], out: &mut [f
 ///      半分ずれたまま進み、元の音との重ね合わせで打ち消し合いや不連続が起きるので、`τ` がアンカーのマークにちょうど
 ///      重なるようにする。 補正しなければアンカーの手前で届く位置 (`τ` の最も近いマークが初めてアンカー以降になる位置)
 ///      と、そのマークの差を補正量とし、アンカーの手前 `align_span` サンプルの中の、比が 1 でないマークの間隔へ、
-///      Hann の重みで配る。 1 マークあたりの補正は、そのマークの間隔の 5% まで。 配りきれない分は、アンカーの後ろの
+///      Hann の重みで配る。 1 マークあたりの補正は、そのマークの間隔の 5% まで。 上限を超えた分は、同じ窓の中の、
+///      まだ上限に届いていないマークへ、Hann の重みの比で配り直す (窓が受け持てる量は、窓の中のマークの数 × 5%)。
+///      窓の中のマークがすべて上限に届いても配りきれない分は、アンカーの後ろの
 ///      比が 1 のマーク (比がちょうど 1.0 のマークが 2 つ以上続く区間) で、毎回の間隔を `τ` と最も近いマークの差だけ
 ///      補正して持ち越す。 上限は同じ 5% だが、持ち越しの始まりは 4 歩かけて上限の 1/4、2/4、3/4、4/4 と上げる。 差が上限以内になったら、`τ` は分析のマークにちょうど重なる。 補正した後の
 ///      間隔も、比 `[0.5, 2.0]` の範囲 (`D/2` 以上 `2D` 以下) に収める。 比の値で進め方を切り替える特例ではなく、
@@ -228,7 +230,8 @@ fn run_flags(ratios: &[f64]) -> Vec<bool> {
 
 /// アンカーの手前の、補正しなければ届く位置を先読みし、その位置を最も近いマークへ重ねるための、
 /// 手前の各ステップの補正量 (先頭が現在のステップ)。 補正は `align_span` の中の比が 1 でないステップへ
-/// Hann の重みで配り、1 ステップあたり間隔の 5% までとする。
+/// Hann の重みで配り、1 ステップあたり間隔の 5% までとする。 上限を超えた分は、同じ窓の中の、まだ上限に
+/// 届いていないステップへ配り直す ([`distribute`])。
 fn plan_corrections(
     marks: &[usize],
     ratios: &[f64],
@@ -261,13 +264,45 @@ fn plan_corrections(
         return VecDeque::new();
     }
     let needed = marks[nearest] as f64 - position;
-    steps
-        .iter()
-        .map(|&(weight, step_interval)| {
+    distribute(needed, &steps).into()
+}
+
+/// `needed` を、`steps` の各ステップ (重み, 間隔) へ重みの比で配る。 1 ステップあたり間隔の 5% までとし、
+/// 上限を超えた分は、まだ上限に届いていないステップへ、重みの比で配り直す。 余りがなくなるか、重みのある
+/// ステップがすべて上限に届くまで繰り返す。 余りが出る巡では少なくとも 1 ステップが新しく上限に届くので、
+/// 繰り返しはステップの数までで終わる。 上限に届いていないステップの補正は、重みに比例したままになる。
+/// 重みのあるステップがすべて上限に届いても残る分は、配らない (アンカーの後ろへ持ち越される)。
+fn distribute(needed: f64, steps: &[(f64, f64)]) -> Vec<f64> {
+    let mut corrections = vec![0.0_f64; steps.len()];
+    let mut at_limit = vec![false; steps.len()];
+    let mut remaining = needed;
+    for _ in 0..steps.len() {
+        let total: f64 = steps
+            .iter()
+            .zip(&at_limit)
+            .filter(|(_, at_limit)| !**at_limit)
+            .map(|((weight, _), _)| weight)
+            .sum();
+        if remaining == 0.0 || total <= 0.0 {
+            break;
+        }
+        let mut excess = 0.0;
+        for (index, &(weight, step_interval)) in steps.iter().enumerate() {
+            if at_limit[index] || weight <= 0.0 {
+                continue;
+            }
             let cap = MAX_CORRECTION * step_interval;
-            (needed * weight / total).clamp(-cap, cap)
-        })
-        .collect()
+            let wanted = corrections[index] + remaining * (weight / total);
+            let limited = wanted.clamp(-cap, cap);
+            if limited != wanted {
+                at_limit[index] = true;
+                excess += wanted - limited;
+            }
+            corrections[index] = limited;
+        }
+        remaining = excess;
+    }
+    corrections
 }
 
 /// マークが 2 つ以上で、狭義に増え、すべて `len` 未満か。
@@ -746,6 +781,8 @@ mod tests {
                 fractions[step] <= limit + 1e-9,
                 "step {step}: {fractions:?}"
             );
+            // 各段は、その段の上限まで使う (最初から小さすぎる補正で引き延ばさない)
+            assert!(fractions[step] > limit - 0.01, "step {step}: {fractions:?}");
         }
         assert!(fractions.iter().any(|f| *f > 0.99), "{fractions:?}");
         let mut out = vec![0.0_f32; signal.len()];
@@ -823,5 +860,75 @@ mod tests {
         let total: f64 = plan.iter().sum();
         let arrival: f64 = (0..10).map(|_| 100.0 / ratio).sum();
         assert!((total - (1000.0 - arrival)).abs() < 1e-9, "{total}");
+    }
+
+    #[test]
+    fn what_exceeds_the_limit_is_redistributed_within_the_span() {
+        // 間隔 100 のマーク、比 2^(50/1200) が 10 マーク続いてアンカー (マーク 10、位置 1000)。 補正の長さは 1000。
+        // アンカーまでの差は 1000 − 10 × 97.15 = 28.47 で、Hann の重みのままでは中ほどのステップが上限 (5) を超える
+        let marks: Vec<usize> = (0..30).map(|i| i * 100).collect();
+        let ratio = (50.0_f64 / 1200.0).exp2();
+        let mut ratios = vec![ratio; 10];
+        ratios.extend([1.0; 20]);
+        let in_run = run_flags(&ratios);
+        let plan = plan_corrections(&marks, &ratios, &in_run, 10, 0.0, 0, 1000);
+        assert_eq!(plan.len(), 10);
+        let weight = |step: usize| {
+            let u = step as f64 * 100.0 / ratio / 1000.0;
+            0.5 - 0.5 * (2.0 * PI * u).cos()
+        };
+        let arrival: f64 = (0..10).map(|_| 100.0 / ratio).sum();
+        let needed = 1000.0 - arrival;
+        let weights: f64 = (0..10).map(weight).sum();
+        let limit = 0.05 * 100.0;
+        assert!(
+            needed * weight(5) / weights > limit,
+            "上限を超えるステップがない: {}",
+            needed * weight(5) / weights
+        );
+        // どのステップも上限以内で、上限に届いたステップと届いていないステップがある
+        let capped: Vec<usize> = (0..10).filter(|&step| plan[step] >= limit).collect();
+        let free: Vec<usize> = (0..10).filter(|&step| plan[step] < limit).collect();
+        assert!(plan.iter().all(|c| c.abs() <= limit), "{plan:?}");
+        assert!(capped.len() >= 2 && free.len() >= 3, "{plan:?}");
+        // 補正の合計が、アンカーまでの差に等しい (上限を超えた分を、窓の中で配り直している)
+        let total: f64 = plan.iter().sum();
+        assert!(
+            (total - needed).abs() < 1e-9,
+            "total {total}, needed {needed}: {plan:?}"
+        );
+        // 上限に届いていないステップの補正は、Hann の重みに比例する
+        assert_eq!(plan[0], 0.0);
+        let reference = plan[free[1]] / weight(free[1]);
+        for &step in &free {
+            assert!(
+                (plan[step] - reference * weight(step)).abs() < 1e-9,
+                "step {step}: {} != {}",
+                plan[step],
+                reference * weight(step)
+            );
+        }
+        // 上限に届いたステップは、同じ比例なら上限を超える
+        for &step in &capped {
+            assert!(reference * weight(step) >= limit, "step {step}: {plan:?}");
+        }
+    }
+
+    #[test]
+    fn the_redistribution_uses_all_the_steps_before_giving_up() {
+        // 差が、窓の中のステップが受け持てる量 (重みのある 8 ステップ × 5 = 40) を超えると、重みのあるステップは
+        // すべて上限に届く。 重みが 0 のステップ (窓の始まりのステップ) には配らない
+        let marks: Vec<usize> = (0..30).map(|i| i * 100).collect();
+        let ratio = (-100.0_f64 / 1200.0).exp2();
+        let mut ratios = vec![ratio; 9];
+        ratios.extend([1.0; 21]);
+        let in_run = run_flags(&ratios);
+        // 9 ステップ × 105.95 = 953.5。 最も近いマークは 10 (位置 1000) で、差は 46.5。 アンカーはマーク 9
+        let plan = plan_corrections(&marks, &ratios, &in_run, 9, 0.0, 0, 900);
+        assert_eq!(plan.len(), 9);
+        assert_eq!(plan[0], 0.0);
+        for (step, correction) in plan.iter().enumerate().skip(1) {
+            assert_eq!(*correction, 5.0, "step {step}: {plan:?}");
+        }
     }
 }
