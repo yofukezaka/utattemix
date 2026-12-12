@@ -18,7 +18,9 @@ use crate::analysis_file::{
     encode_analysis_frames,
 };
 use crate::fs_ops::FileOps;
-use crate::pitch_marks_file::{encode_pitch_marks, pitch_marks_file_name};
+use crate::pitch_marks_file::{
+    decode_pitch_marks, encode_pitch_marks, pitch_marks_file_name, pitch_marks_hash,
+};
 use crate::project_format::{
     HISTORY_HEADER_LEN, HISTORY_MAGIC, encode_history, encode_project, parse_history, parse_project,
 };
@@ -687,6 +689,65 @@ pub fn read_project_analysis(
         .collect();
     usable.retain(|(hash, _)| kept.contains(hash));
     AnalysisLoad { frames: usable }
+}
+
+/// 開いたプロジェクトの `pitch_marks` に並ぶピッチマークのファイル (`analysis\<ハッシュ>.bin`) を読み、検査する。
+///
+/// `read_project_analysis` の後に呼ぶ (解析結果が使えず編集履歴を捨てた後の `opened` で、参照する版を決める)。
+/// 参照を決める版は、`opened.history` があれば全版、なければ `opened.project.document` だけ。 次のファイルは捨てる:
+/// 読めない、形式として壊れている、全バイトの blake3 が名前と違う、ヘッダーの (音源、解析のフレームの値) の組を
+/// 参照する版のトラックがない、サンプルレートが `opened.project.sources` のその音源の項目と違う (項目がなければ捨てる。
+/// 音源のファイルが参照切れでも、項目と合えば使う)、最後のマークがその項目のフレーム数以上。 捨てたものがあっても
+/// `opened` は変えない。 同じ組の使えるファイルが 2 つ以上あれば、`pitch_marks` の列の最初のものだけを返す。
+/// 戻り値は `pitch_marks` の列の順。
+pub fn read_project_pitch_marks(
+    dir: &Path,
+    opened: &OpenedProject,
+    fs: &dyn FileOps,
+) -> Vec<(PitchMarks, PitchMarksHash)> {
+    let references = analysis_references(opened);
+    let mut loaded: Vec<(PitchMarks, PitchMarksHash)> = Vec::new();
+    for hash in &opened.project.pitch_marks {
+        let Some(marks) = read_pitch_marks_file(dir, hash, fs) else {
+            continue;
+        };
+        let referenced = references.iter().any(|(analysis, sources)| {
+            analysis == marks.analysis() && sources.contains(marks.source())
+        });
+        let matches_source = opened
+            .project
+            .sources
+            .iter()
+            .find(|source| source.hash == *marks.source())
+            .is_some_and(|source| {
+                source.sample_rate == marks.sample_rate()
+                    && marks
+                        .marks()
+                        .last()
+                        .is_none_or(|last| last.0 < source.frames.0)
+            });
+        let duplicated = loaded.iter().any(|(listed, _)| {
+            listed.source() == marks.source() && listed.analysis() == marks.analysis()
+        });
+        if referenced && matches_source && !duplicated {
+            loaded.push((marks, *hash));
+        }
+    }
+    loaded
+}
+
+/// `analysis\<ハッシュ>.bin` を読み、全バイトの blake3 が名前と合い、形式として正しければ値を返す。
+fn read_pitch_marks_file(
+    dir: &Path,
+    hash: &PitchMarksHash,
+    fs: &dyn FileOps,
+) -> Option<PitchMarks> {
+    let path = dir.join(ANALYSIS_DIR).join(pitch_marks_file_name(hash));
+    let bytes = read_all(fs, &path).ok()?;
+    if pitch_marks_hash(&bytes) != *hash {
+        return None;
+    }
+    decode_pitch_marks(&bytes)
 }
 
 /// 読む対象の解析結果のハッシュと、それを参照するトラックのソースのハッシュ。 重複なく、参照が現れる順。

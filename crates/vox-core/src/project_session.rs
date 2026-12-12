@@ -5,7 +5,7 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use vox_io::project::{
     HistoryData, Migrations, OpenError, ProjectData, SaveError, read_project,
-    read_project_analysis, write_project_with_analysis,
+    read_project_analysis, read_project_pitch_marks, write_project_with_analysis,
 };
 use vox_io::{
     FileOps, Flow, LoadEnv, LoadError, LoadObserver, LoadOutcome, LoadRequest, Stage,
@@ -20,6 +20,7 @@ use crate::job::{
     JobContext, JobDefinition, JobId, JobKind, JobOutcome, StageProgress, file_name_of,
 };
 use crate::peaks::WaveformPeaks;
+use crate::pitch_mark_store::PitchMarkStore;
 use crate::registry::{MissingKind, SourceRegistry};
 use crate::session::{Session, SessionEvent};
 
@@ -45,6 +46,8 @@ pub(crate) struct OpenedBundle {
     pub(crate) registry: SourceRegistry,
     /// 読んだ解析のフレームの値 (差し替えた後のドキュメントと編集履歴が参照するもの)。
     pub(crate) analysis: AnalysisStore,
+    /// 読んだピッチマーク (使えたファイルだけ)。
+    pub(crate) pitch_marks: PitchMarkStore,
 }
 
 // ---- 同じフォルダの排他 ----
@@ -347,10 +350,13 @@ impl JobDefinition for OpenJob {
             let _guard = lock_folder(&self.dir);
             read_project(&self.dir, self.env.fs.as_ref(), &self.migrations).map(|mut opened| {
                 let load = read_project_analysis(&self.dir, &mut opened, self.env.fs.as_ref());
-                (opened, load)
+                // 解析結果のファイルの後に、ピッチマークのファイルを読む (捨てても `opened` は変えない)
+                let pitch_marks =
+                    read_project_pitch_marks(&self.dir, &opened, self.env.fs.as_ref());
+                (opened, load, pitch_marks)
             })
         };
-        let (opened, analysis_load) = match read {
+        let (opened, analysis_load, pitch_marks_load) = match read {
             Ok(read) => read,
             Err(OpenError::CannotOpen) => {
                 return OpenOutput::Failed(ProjectOpenFailure::CannotOpen);
@@ -423,6 +429,7 @@ impl JobDefinition for OpenJob {
             view: opened.project.view,
             registry,
             analysis: AnalysisStore::from_load(analysis_load),
+            pitch_marks: PitchMarkStore::from_load(pitch_marks_load),
         };
         ctx.finish();
         OpenOutput::Opened(Box::new(bundle))

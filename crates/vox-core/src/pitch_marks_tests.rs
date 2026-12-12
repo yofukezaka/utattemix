@@ -144,11 +144,21 @@ mod saving {
 
     /// 解析 `spec` の組 (音源は `source`) のピッチマーク (48000 Hz、版 1) のファイルの全バイトを、feature doc の表の順に
     /// literal の値から組み立てる。
-    fn pitch_bytes(source: SourceHash, spec: Spec, values: &[u64]) -> Vec<u8> {
+    pub(super) fn pitch_bytes(source: SourceHash, spec: Spec, values: &[u64]) -> Vec<u8> {
+        pitch_bytes_with_rate(source, spec, 48000, values)
+    }
+
+    /// `pitch_bytes` の、サンプルレートを選べる形。
+    pub(super) fn pitch_bytes_with_rate(
+        source: SourceHash,
+        spec: Spec,
+        sample_rate: u32,
+        values: &[u64],
+    ) -> Vec<u8> {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(b"VOXPMRK1");
         bytes.extend_from_slice(&1u32.to_le_bytes());
-        bytes.extend_from_slice(&48000u32.to_le_bytes());
+        bytes.extend_from_slice(&sample_rate.to_le_bytes());
         bytes.extend_from_slice(&1u32.to_le_bytes());
         bytes.extend_from_slice(&source.0);
         bytes.extend_from_slice(&hash_of(spec).0);
@@ -159,17 +169,17 @@ mod saving {
         bytes
     }
 
-    fn pitch_hex(source: SourceHash, spec: Spec, values: &[u64]) -> String {
+    pub(super) fn pitch_hex(source: SourceHash, spec: Spec, values: &[u64]) -> String {
         blake3::hash(&pitch_bytes(source, spec, values))
             .to_hex()
             .to_string()
     }
 
-    fn pitch_name(source: SourceHash, spec: Spec, values: &[u64]) -> String {
+    pub(super) fn pitch_name(source: SourceHash, spec: Spec, values: &[u64]) -> String {
         format!("{}.bin", pitch_hex(source, spec, values))
     }
 
-    fn marks_for(source: SourceHash, spec: Spec, values: &[u64]) -> PitchMarks {
+    pub(super) fn marks_for(source: SourceHash, spec: Spec, values: &[u64]) -> PitchMarks {
         let marks = PitchMarks::new(
             source,
             hash_of(spec),
@@ -181,11 +191,11 @@ mod saving {
         marks.unwrap()
     }
 
-    const MARKS_F: [u64; 3] = [100, 209, 318];
-    const MARKS_G: [u64; 2] = [7, 8];
+    pub(super) const MARKS_F: [u64; 3] = [100, 209, 318];
+    pub(super) const MARKS_G: [u64; 2] = [7, 8];
     const MARKS_H: [u64; 1] = [5];
 
-    fn source_of(rig: &Rig) -> SourceHash {
+    pub(super) fn source_of(rig: &Rig) -> SourceHash {
         rig.session.document().tracks()[0].source
     }
 
@@ -373,6 +383,326 @@ mod saving {
         assert_eq!(
             read_json(&folder, "project.json")["pitch_marks"],
             json!([pitch_hex(source, F, &MARKS_F)])
+        );
+    }
+}
+
+// ---- 開く (Task 5。 P8 のセッションの段) ----
+
+mod opening {
+    use super::saving::{
+        MARKS_F, MARKS_G, marks_for, pitch_bytes, pitch_bytes_with_rate, pitch_hex, pitch_name,
+        source_of,
+    };
+    use super::*;
+    use crate::SessionEvent;
+    use crate::project_tests::f030::{
+        F, G, analysis_names, hash_of, name_of, rig_with_f_and_g, sorted,
+    };
+    use crate::project_tests::{
+        RigOptions, project_events, read_bytes, read_json, rewrite_json, saved,
+    };
+    use serde_json::json;
+    use std::path::{Path, PathBuf};
+
+    /// F と G のピッチマークを加えて `song.voxproj` に保存した書き手と、保存先と、トラックの音源。
+    fn saved_with_marks() -> (Rig, PathBuf, SourceHash) {
+        let (mut rig, _) = rig_with_f_and_g(RigOptions::default());
+        let source = source_of(&rig);
+        rig.session
+            .insert_pitch_marks(marks_for(source, F, &MARKS_F));
+        rig.session
+            .insert_pitch_marks(marks_for(source, G, &MARKS_G));
+        let dir = rig.dir("song.voxproj");
+        assert_eq!(rig.save(&dir), vec![saved(&dir)]);
+        (rig, dir, source)
+    }
+
+    /// `dir` を別のセッションで開く。 開く出来事が `opened` だけ (編集履歴なしの出来事も失敗もない) であることを確かめる。
+    fn open_cleanly(dir: &Path) -> Rig {
+        let mut reader = Rig::new();
+        let events = reader.open(dir);
+        assert_eq!(project_events(&events), vec![opened(dir)]);
+        assert!(!reader.session.opened_without_history());
+        reader
+    }
+
+    fn assert_found(reader: &Rig, source: SourceHash, spec: crate::project_tests::f030::Spec) {
+        let found = reader.session.pitch_marks(&source, &hash_of(spec));
+        assert!(found.is_some(), "引ける");
+    }
+
+    fn assert_not_found(reader: &Rig, source: SourceHash, spec: crate::project_tests::f030::Spec) {
+        assert!(
+            reader
+                .session
+                .pitch_marks(&source, &hash_of(spec))
+                .is_none(),
+            "引けない"
+        );
+    }
+
+    /// `project.json` の `pitch_marks` を `hexes` (この順) にする。
+    fn set_listed(dir: &Path, hexes: &[String]) {
+        rewrite_json(dir, "project.json", |project| {
+            project["pitch_marks"] = json!(hexes);
+        });
+    }
+
+    /// `bytes` を、内容の blake3 の名前で `analysis\` に書き、その名前の 16 進を返す。
+    fn put_pitch_file(dir: &Path, bytes: &[u8]) -> String {
+        let hex = blake3::hash(bytes).to_hex().to_string();
+        std::fs::write(dir.join("analysis").join(format!("{hex}.bin")), bytes).unwrap();
+        hex
+    }
+
+    /// 開いて、編集履歴が書き手と同じで、Undo でき、未保存の変更がないことを確かめ、開いた治具を返す。
+    fn open_and_check_history(dir: &Path, writer: &Rig) -> Rig {
+        let reader = open_cleanly(dir);
+        assert_eq!(
+            reader.session.history_parts(),
+            writer.session.history_parts()
+        );
+        assert!(reader.session.can_undo());
+        assert!(!reader.session.is_dirty());
+        reader
+    }
+
+    #[test]
+    fn p8_opening_finds_the_marks_of_both_pairs_and_keeps_the_history() {
+        let (writer, dir, source) = saved_with_marks();
+
+        let reader = open_and_check_history(&dir, &writer);
+
+        let found_f = reader.session.pitch_marks(&source, &hash_of(F));
+        assert!(found_f.is_some());
+        let (marks_f, hash_f) = found_f.unwrap();
+        assert_eq!(*marks_f, marks_for(source, F, &MARKS_F));
+        assert_eq!(
+            hash_f.to_string(),
+            pitch_hex(source, F, &MARKS_F),
+            "ファイルのハッシュ"
+        );
+        let found_g = reader.session.pitch_marks(&source, &hash_of(G));
+        assert!(found_g.is_some());
+        assert_eq!(*found_g.unwrap().0, marks_for(source, G, &MARKS_G));
+    }
+
+    #[test]
+    fn p8_a_missing_file_drops_only_that_pair() {
+        let (writer, dir, source) = saved_with_marks();
+        std::fs::remove_file(dir.join("analysis").join(pitch_name(source, F, &MARKS_F))).unwrap();
+
+        let reader = open_and_check_history(&dir, &writer);
+
+        assert_not_found(&reader, source, F);
+        assert_found(&reader, source, G);
+    }
+
+    #[test]
+    fn p8_a_file_with_one_byte_changed_drops_only_that_pair() {
+        let (writer, dir, source) = saved_with_marks();
+        let path = dir.join("analysis").join(pitch_name(source, F, &MARKS_F));
+        let mut bytes = std::fs::read(&path).unwrap();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0x01;
+        std::fs::write(&path, bytes).unwrap();
+
+        let reader = open_and_check_history(&dir, &writer);
+
+        assert_not_found(&reader, source, F);
+        assert_found(&reader, source, G);
+    }
+
+    #[test]
+    fn p8_a_pair_that_no_version_references_is_dropped() {
+        let (writer, dir, source) = saved_with_marks();
+        // 正しい形の H の組のファイルを、名前を blake3 に合わせて `pitch_marks` に並べる。 H はどの版も参照しない
+        let hex = put_pitch_file(
+            &dir,
+            &pitch_bytes(source, crate::project_tests::f030::H, &[5]),
+        );
+        let mut listed: Vec<String> =
+            serde_json::from_value(read_json(&dir, "project.json")["pitch_marks"].clone()).unwrap();
+        listed.push(hex);
+        set_listed(&dir, &listed);
+
+        let reader = open_and_check_history(&dir, &writer);
+
+        assert_not_found(&reader, source, crate::project_tests::f030::H);
+        assert_found(&reader, source, F);
+        assert_found(&reader, source, G);
+    }
+
+    #[test]
+    fn p8_a_file_whose_sample_rate_differs_from_the_source_is_dropped() {
+        let (writer, dir, source) = saved_with_marks();
+        let old = pitch_hex(source, F, &MARKS_F);
+        std::fs::remove_file(dir.join("analysis").join(format!("{old}.bin"))).unwrap();
+        // トラックの音源は 48000 Hz。 F の組を 44100 Hz のファイルにする
+        let new = put_pitch_file(&dir, &pitch_bytes_with_rate(source, F, 44100, &MARKS_F));
+        let listed: Vec<String> =
+            serde_json::from_value(read_json(&dir, "project.json")["pitch_marks"].clone()).unwrap();
+        set_listed(
+            &dir,
+            &listed
+                .into_iter()
+                .map(|hex| if hex == old { new.clone() } else { hex })
+                .collect::<Vec<_>>(),
+        );
+
+        let reader = open_and_check_history(&dir, &writer);
+
+        assert_not_found(&reader, source, F);
+        assert_found(&reader, source, G);
+    }
+
+    #[test]
+    fn p8_the_last_mark_must_be_below_the_source_frame_count() {
+        let (writer, dir, source) = saved_with_marks();
+        let listed_old: Vec<String> =
+            serde_json::from_value(read_json(&dir, "project.json")["pitch_marks"].clone()).unwrap();
+        for (spec, values) in [(F, &MARKS_F[..]), (G, &MARKS_G[..])] {
+            std::fs::remove_file(
+                dir.join("analysis")
+                    .join(format!("{}.bin", pitch_hex(source, spec, values))),
+            )
+            .unwrap();
+        }
+        // トラックの音源は 48000 フレーム。 F の組は最後のマークが 47999 (使う)、G の組は 48000 (捨てる)
+        let kept = put_pitch_file(&dir, &pitch_bytes(source, F, &[100, 47999]));
+        let dropped = put_pitch_file(&dir, &pitch_bytes(source, G, &[7, 48000]));
+        assert_eq!(listed_old.len(), 2);
+        set_listed(&dir, &[kept.clone(), dropped]);
+
+        let reader = open_and_check_history(&dir, &writer);
+
+        let found = reader.session.pitch_marks(&source, &hash_of(F));
+        assert!(found.is_some(), "47999 は使う");
+        let (marks, hash) = found.unwrap();
+        assert_eq!(marks.marks(), &[SourceFrame(100), SourceFrame(47999)]);
+        assert_eq!(hash.to_string(), kept);
+        assert_not_found(&reader, source, G);
+    }
+
+    #[test]
+    fn p8_a_valid_file_under_a_name_that_is_not_its_blake3_is_dropped() {
+        let (writer, dir, source) = saved_with_marks();
+        let old = pitch_hex(source, F, &MARKS_F);
+        std::fs::remove_file(dir.join("analysis").join(format!("{old}.bin"))).unwrap();
+        // 中身は正しい (デコードできる) F の組のファイルを、blake3 と違う 64 桁の名前で置く
+        let wrong = "c".repeat(64);
+        assert_ne!(wrong, old);
+        std::fs::write(
+            dir.join("analysis").join(format!("{wrong}.bin")),
+            pitch_bytes(source, F, &MARKS_F),
+        )
+        .unwrap();
+        let listed: Vec<String> =
+            serde_json::from_value(read_json(&dir, "project.json")["pitch_marks"].clone()).unwrap();
+        set_listed(
+            &dir,
+            &listed
+                .into_iter()
+                .map(|hex| if hex == old { wrong.clone() } else { hex })
+                .collect::<Vec<_>>(),
+        );
+
+        let reader = open_and_check_history(&dir, &writer);
+
+        assert_not_found(&reader, source, F);
+        assert_found(&reader, source, G);
+    }
+
+    #[test]
+    fn p8_a_pair_listed_twice_uses_the_first_file_in_either_order() {
+        let (writer, dir, source) = saved_with_marks();
+        let long = put_pitch_file(&dir, &pitch_bytes(source, F, &[100, 209, 318]));
+        let short = put_pitch_file(&dir, &pitch_bytes(source, F, &[100, 209]));
+        assert_ne!(long, short);
+
+        set_listed(&dir, &[long.clone(), short.clone()]);
+        let reader = open_and_check_history(&dir, &writer);
+        let found = reader.session.pitch_marks(&source, &hash_of(F));
+        assert!(found.is_some());
+        assert_eq!(found.unwrap().0.marks().len(), 3, "列の最初のもの");
+
+        set_listed(&dir, &[short, long]);
+        let reader = open_and_check_history(&dir, &writer);
+        let found = reader.session.pitch_marks(&source, &hash_of(F));
+        assert!(found.is_some());
+        assert_eq!(found.unwrap().0.marks().len(), 2, "列の最初のもの");
+    }
+
+    #[test]
+    fn p8_opening_and_saving_again_keeps_the_pitch_marks_files_and_lists_them() {
+        let (writer, dir, source) = saved_with_marks();
+        let mut reader = open_and_check_history(&dir, &writer);
+        let (name_f, name_g) = (
+            pitch_name(source, F, &MARKS_F),
+            pitch_name(source, G, &MARKS_G),
+        );
+        let mut listed = vec![
+            pitch_hex(source, F, &MARKS_F),
+            pitch_hex(source, G, &MARKS_G),
+        ];
+        listed.sort();
+
+        // 開いたフォルダへそのまま保存し直す
+        assert_eq!(reader.save(&dir), vec![saved(&dir)]);
+        assert_eq!(
+            analysis_names(&dir),
+            sorted(vec![name_of(F), name_of(G), name_f.clone(), name_g.clone()])
+        );
+        assert_eq!(
+            read_json(&dir, "project.json")["pitch_marks"],
+            json!(listed)
+        );
+        assert_eq!(
+            read_bytes(&dir.join("analysis"), &name_f),
+            pitch_bytes(source, F, &MARKS_F)
+        );
+
+        // 別のフォルダへ保存しても同じ
+        let other = reader.dir("copy.voxproj");
+        assert_eq!(reader.save(&other), vec![saved(&other)]);
+        assert_eq!(
+            analysis_names(&other),
+            sorted(vec![name_of(F), name_of(G), name_f, name_g])
+        );
+        assert_eq!(
+            read_json(&other, "project.json")["pitch_marks"],
+            json!(listed)
+        );
+
+        // 保存し直したものを開くと、もう一度引ける
+        let again = open_and_check_history(&other, &reader);
+        assert_found(&again, source, F);
+        assert_found(&again, source, G);
+    }
+
+    #[test]
+    fn p8_opening_does_not_report_a_dropped_file() {
+        let (writer, dir, source) = saved_with_marks();
+        std::fs::remove_file(dir.join("analysis").join(pitch_name(source, F, &MARKS_F))).unwrap();
+        std::fs::remove_file(dir.join("analysis").join(pitch_name(source, G, &MARKS_G))).unwrap();
+        let mut reader = Rig::new();
+
+        let events = reader.open(&dir);
+
+        assert_eq!(project_events(&events), vec![opened(&dir)]);
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, SessionEvent::ProjectOpenedWithoutHistory))
+        );
+        assert_eq!(
+            reader.session.history_parts(),
+            writer.session.history_parts()
+        );
+        assert!(
+            reader.session.jobs().is_empty(),
+            "ステータス表示に何も出ない"
         );
     }
 }

@@ -47,8 +47,6 @@ impl PitchMarkStore {
     }
 
     /// 開くジョブが読んだ (名前のハッシュを確かめ済みの) 値だけを持つ保持の場所。 同じ組が 2 つ以上あれば列の最初のもの。
-    // 開くジョブ (Task 5) が使う。
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn from_load(loaded: Vec<(PitchMarks, PitchMarksHash)>) -> PitchMarkStore {
         let mut entries = HashMap::new();
         for (marks, hash) in loaded {

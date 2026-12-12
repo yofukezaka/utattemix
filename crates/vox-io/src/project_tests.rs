@@ -3768,7 +3768,7 @@ fn phrase_and_track_hashes_are_the_blake3_of_their_compact_json() {
     assert_eq!(read_history_json(&dir), expected);
 }
 
-/// 解析結果を持つトラック 1 つ (2 音符・2 フレーズ) の版 2 の保存の golden。
+/// 解析結果を持つトラック 1 つ (2 音符・2 フレーズ) の版 3 の保存の golden。
 #[test]
 fn p3_golden_bytes_of_a_track_with_analysis() {
     let first_text = phrase_text(NOTE1_TEXT);
@@ -5694,7 +5694,8 @@ mod f046 {
     };
     use super::*;
     use crate::project::{
-        Migrations, migrate_history_v2_to_v3, migrate_project_v2_to_v3, write_project_with_analysis,
+        Migrations, migrate_history_v2_to_v3, migrate_project_v2_to_v3, read_project_analysis,
+        read_project_pitch_marks, write_project_with_analysis,
     };
     use vox_model::{PitchMarks, PitchMarksHash};
 
@@ -5707,12 +5708,17 @@ mod f046 {
     /// 解析 `spec` の組のピッチマーク (音源 `[0xaa; 32]`、48000 Hz、版 1) のファイルの全バイトを、feature doc の表の順に
     /// literal の値から組み立てる。
     fn pitch_bytes_of(spec: Spec, marks: &[u64]) -> Vec<u8> {
+        pitch_bytes_with(0xaa, spec, 48000, marks)
+    }
+
+    /// `pitch_bytes_of` の、音源 (`[source_byte; 32]`) とサンプルレートを選べる形。
+    fn pitch_bytes_with(source_byte: u8, spec: Spec, sample_rate: u32, marks: &[u64]) -> Vec<u8> {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(b"VOXPMRK1");
         bytes.extend_from_slice(&1u32.to_le_bytes());
-        bytes.extend_from_slice(&48000u32.to_le_bytes());
+        bytes.extend_from_slice(&sample_rate.to_le_bytes());
         bytes.extend_from_slice(&1u32.to_le_bytes());
-        bytes.extend_from_slice(&[0xaa; 32]);
+        bytes.extend_from_slice(&[source_byte; 32]);
         bytes.extend_from_slice(&hash_of(spec).0);
         bytes.extend_from_slice(&(marks.len() as u64).to_le_bytes());
         for mark in marks {
@@ -6291,5 +6297,297 @@ mod f046 {
         assert_eq!(project["schema_version"], json!(3));
         assert_eq!(project["pitch_marks"], json!([]));
         assert_eq!(&history_header(&resaved)[8..], &[3, 0, 0, 0]);
+    }
+
+    // ---- P8: 開くときに読む (`read_project_pitch_marks`) ----
+
+    type Loaded = Vec<(PitchMarks, PitchMarksHash)>;
+
+    /// `dir` を開き、解析結果のファイルを読んだ後に、ピッチマークのファイルを読む。
+    fn read_pitch(dir: &Path, fs: &dyn FileOps) -> (OpenedProject, Loaded) {
+        let mut opened = open_ok(dir);
+        read_project_analysis(dir, &mut opened, fs);
+        let loaded = read_project_pitch_marks(dir, &opened, fs);
+        (opened, loaded)
+    }
+
+    /// 読んだ結果のハッシュ (16 進) を、読んだ順に並べたもの。
+    fn loaded_hexes(loaded: &Loaded) -> Vec<String> {
+        loaded.iter().map(|(_, hash)| hash.to_string()).collect()
+    }
+
+    fn hex_of_marks(marks: &Marks) -> String {
+        marks.1.to_string()
+    }
+
+    /// 読んだ結果が、`expected` の値とハッシュの組だけであること (順は `pitch_marks` の並びのとおりで、別に確かめる)。
+    fn assert_loaded_set(loaded: &Loaded, expected: &[&Marks]) {
+        let mut actual: Loaded = loaded.clone();
+        actual.sort_by_key(|(_, hash)| *hash);
+        let mut wanted: Loaded = expected
+            .iter()
+            .map(|marks| ((*marks.0).clone(), marks.1))
+            .collect();
+        wanted.sort_by_key(|(_, hash)| *hash);
+        assert_eq!(actual, wanted);
+    }
+
+    /// `bytes` を、内容の blake3 の名前で `analysis\` に書き、その名前の 16 進を返す。
+    fn put_pitch_file(dir: &Path, bytes: &[u8]) -> String {
+        let hex = blake3::hash(bytes).to_hex().to_string();
+        write_bytes(&analysis_dir(dir).join(format!("{hex}.bin")), bytes);
+        hex
+    }
+
+    /// `project.json` の `pitch_marks` を `hexes` (この順) にする。
+    fn set_listed(dir: &Path, hexes: &[String]) {
+        edit_json(dir, "project.json", |project| {
+            project["pitch_marks"] = json!(hexes);
+        });
+    }
+
+    /// `old` のファイルを消し、`new_bytes` を内容の blake3 の名前で書いて、`pitch_marks` の同じ位置に並べ替える。
+    fn swap_listed(dir: &Path, old: &Marks, new_bytes: &[u8]) -> String {
+        std::fs::remove_file(pitch_path(dir, old)).unwrap();
+        let hex = put_pitch_file(dir, new_bytes);
+        let old_hex = hex_of_marks(old);
+        let mut listed = listed_hexes(dir);
+        let position = listed.iter().position(|item| *item == old_hex);
+        assert!(position.is_some(), "並んでいる");
+        listed[position.unwrap()] = hex.clone();
+        set_listed(dir, &listed);
+        hex
+    }
+
+    #[test]
+    fn p8_both_pairs_are_read_in_the_listed_order_with_their_values_and_hashes() {
+        let (_tmp, dir) = saved_with_marks("f046-p8");
+        let (f, g) = (marks_f(), marks_g());
+
+        let (_, loaded) = read_pitch(&dir, &RealFileOps);
+
+        assert_loaded_set(&loaded, &[&f, &g]);
+        assert_eq!(loaded_hexes(&loaded), listed_hexes(&dir), "並びの順");
+        assert_eq!(loaded.len(), 2);
+    }
+
+    #[test]
+    fn p8_a_project_without_pitch_marks_returns_nothing() {
+        let tmp = TempDir::new("f046-p8-none");
+        let dir = tmp.path().join("song.voxproj");
+        let content = marked(&[F, G], Vec::new());
+        assert_eq!(save_marked(&dir, &content, &RealFileOps), Ok(()));
+
+        let (_, loaded) = read_pitch(&dir, &RealFileOps);
+
+        assert_eq!(loaded, Vec::new());
+    }
+
+    #[test]
+    fn p8_a_missing_file_is_dropped_and_the_other_pair_is_kept() {
+        let (_tmp, dir) = saved_with_marks("f046-p8-a");
+        let (f, g) = (marks_f(), marks_g());
+        std::fs::remove_file(pitch_path(&dir, &f)).unwrap();
+
+        let (opened, loaded) = read_pitch(&dir, &RealFileOps);
+
+        assert_loaded_set(&loaded, &[&g]);
+        assert!(opened.history.is_some(), "編集履歴を失わない");
+    }
+
+    #[test]
+    fn p8_a_file_with_one_byte_changed_is_dropped() {
+        let (_tmp, dir) = saved_with_marks("f046-p8-b");
+        let (f, g) = (marks_f(), marks_g());
+        let path = pitch_path(&dir, &f);
+        let mut bytes = read_bytes(&path);
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0x01;
+        write_bytes(&path, &bytes);
+
+        let (opened, loaded) = read_pitch(&dir, &RealFileOps);
+
+        assert_loaded_set(&loaded, &[&g]);
+        assert!(opened.history.is_some(), "編集履歴を失わない");
+    }
+
+    #[test]
+    fn p8_a_file_that_cannot_be_read_is_dropped() {
+        let (_tmp, dir) = saved_with_marks("f046-p8-unreadable");
+        let (f, g) = (marks_f(), marks_g());
+        let name: &'static str = Box::leak(pitch_name(&f).into_boxed_str());
+        let fs = FaultyFs::open_read_denied(name);
+
+        let (opened, loaded) = read_pitch(&dir, &fs);
+
+        assert_loaded_set(&loaded, &[&g]);
+        assert!(opened.history.is_some(), "編集履歴を失わない");
+    }
+
+    #[test]
+    fn p8_a_file_that_is_not_in_the_format_is_dropped_even_if_its_name_matches() {
+        let (_tmp, dir) = saved_with_marks("f046-p8-format");
+        let (f, g) = (marks_f(), marks_g());
+        let garbage = b"not a pitch marks file".to_vec();
+        swap_listed(&dir, &f, &garbage);
+
+        let (_, loaded) = read_pitch(&dir, &RealFileOps);
+
+        assert_loaded_set(&loaded, &[&g]);
+    }
+
+    #[test]
+    fn p8_a_valid_file_under_a_name_that_is_not_its_blake3_is_dropped() {
+        let (_tmp, dir) = saved_with_marks("f046-p8-name");
+        let (f, g) = (marks_f(), marks_g());
+        // 中身は正しい (デコードできる) F の組のファイルを、blake3 と違う 64 桁の名前に置き換える
+        std::fs::remove_file(pitch_path(&dir, &f)).unwrap();
+        let wrong = "c".repeat(64);
+        assert_ne!(wrong, hex_of_marks(&f));
+        write_bytes(
+            &analysis_dir(&dir).join(format!("{wrong}.bin")),
+            &pitch_bytes_of(F, &MARKS_F),
+        );
+        let old_hex = hex_of_marks(&f);
+        let listed: Vec<String> = listed_hexes(&dir)
+            .into_iter()
+            .map(|hex| if hex == old_hex { wrong.clone() } else { hex })
+            .collect();
+        set_listed(&dir, &listed);
+
+        let (_, loaded) = read_pitch(&dir, &RealFileOps);
+
+        assert_loaded_set(&loaded, &[&g]);
+    }
+
+    #[test]
+    fn p8_a_pair_that_no_version_references_is_dropped() {
+        let (_tmp, dir) = saved_with_marks("f046-p8-c");
+        let (f, g, h) = (marks_f(), marks_g(), marks_h());
+        // 正しい形の H の組のファイルを、名前を blake3 に合わせて `pitch_marks` に並べる。 H はどの版も参照しない
+        let hex = put_pitch_file(&dir, &pitch_bytes_of(H, &MARKS_H));
+        assert_eq!(hex, hex_of_marks(&h), "前提: 名前は blake3");
+        let mut listed = listed_hexes(&dir);
+        listed.push(hex);
+        set_listed(&dir, &listed);
+
+        let (_, loaded) = read_pitch(&dir, &RealFileOps);
+
+        assert_loaded_set(&loaded, &[&f, &g]);
+    }
+
+    #[test]
+    fn p8_a_pair_of_a_source_that_the_tracks_do_not_use_is_dropped() {
+        let (_tmp, dir) = saved_with_marks("f046-p8-source");
+        let (f, g) = (marks_f(), marks_g());
+        // 解析 F は同じでも、音源 (0xbb) が違う組 (トラックの音源は 0xaa) はどのトラックも参照しない
+        swap_listed(&dir, &f, &pitch_bytes_with(0xbb, F, 48000, &MARKS_F));
+
+        let (_, loaded) = read_pitch(&dir, &RealFileOps);
+
+        assert_loaded_set(&loaded, &[&g]);
+    }
+
+    #[test]
+    fn p8_a_file_whose_sample_rate_differs_from_the_source_is_dropped() {
+        let (_tmp, dir) = saved_with_marks("f046-p8-d");
+        let (f, g) = (marks_f(), marks_g());
+        // 音源は 48000 Hz。 F の組を 44100 Hz のファイルにする
+        swap_listed(&dir, &f, &pitch_bytes_with(0xaa, F, 44100, &MARKS_F));
+
+        let (opened, loaded) = read_pitch(&dir, &RealFileOps);
+
+        assert_loaded_set(&loaded, &[&g]);
+        assert!(opened.history.is_some(), "編集履歴を失わない");
+    }
+
+    #[test]
+    fn p8_the_last_mark_must_be_below_the_source_frame_count() {
+        let (_tmp, dir) = saved_with_marks("f046-p8-e");
+        let (f, g) = (marks_f(), marks_g());
+        // 音源は 48000 フレーム。 F の組は最後のマークが 47999 (使う)、G の組は 48000 (捨てる)
+        let hex_f = swap_listed(&dir, &f, &pitch_bytes_of(F, &[100, 47999]));
+        swap_listed(&dir, &g, &pitch_bytes_of(G, &[7, 48000]));
+
+        let (opened, loaded) = read_pitch(&dir, &RealFileOps);
+
+        assert_eq!(loaded_hexes(&loaded), vec![hex_f]);
+        assert_eq!(loaded[0].0.marks(), &[SourceFrame(100), SourceFrame(47999)]);
+        assert!(opened.history.is_some(), "編集履歴を失わない");
+    }
+
+    #[test]
+    fn p8_a_last_mark_far_above_the_frame_count_is_dropped() {
+        let (_tmp, dir) = saved_with_marks("f046-p8-e-large");
+        let (f, g) = (marks_f(), marks_g());
+        swap_listed(&dir, &f, &pitch_bytes_of(F, &[100, 48001]));
+
+        let (_, loaded) = read_pitch(&dir, &RealFileOps);
+
+        assert_loaded_set(&loaded, &[&g]);
+    }
+
+    #[test]
+    fn p8_a_pair_listed_twice_uses_the_first_file_in_either_order() {
+        let (_tmp, dir) = saved_with_marks("f046-p8-dup");
+        let first_bytes = pitch_bytes_of(F, &[100, 209, 318]);
+        let second_bytes = pitch_bytes_of(F, &[100, 209]);
+        let first_hex = put_pitch_file(&dir, &first_bytes);
+        let second_hex = put_pitch_file(&dir, &second_bytes);
+        assert_ne!(first_hex, second_hex);
+
+        set_listed(&dir, &[first_hex.clone(), second_hex.clone()]);
+        let (_, loaded) = read_pitch(&dir, &RealFileOps);
+        assert_eq!(loaded_hexes(&loaded), vec![first_hex.clone()]);
+        assert_eq!(loaded[0].0.marks().len(), 3);
+
+        set_listed(&dir, &[second_hex.clone(), first_hex]);
+        let (_, loaded) = read_pitch(&dir, &RealFileOps);
+        assert_eq!(loaded_hexes(&loaded), vec![second_hex]);
+        assert_eq!(loaded[0].0.marks().len(), 2);
+    }
+
+    #[test]
+    fn p8_an_unusable_first_file_of_a_pair_does_not_hide_a_usable_second_one() {
+        let (_tmp, dir) = saved_with_marks("f046-p8-dup-unusable");
+        let (f, g) = (marks_f(), marks_g());
+        // 1 つ目は最後のマークが音源のフレーム数と等しく、捨てる。 2 つ目は使える
+        let bad_hex = put_pitch_file(&dir, &pitch_bytes_of(F, &[100, 48000]));
+        set_listed(&dir, &[bad_hex, hex_of_marks(&f), hex_of_marks(&g)]);
+
+        let (_, loaded) = read_pitch(&dir, &RealFileOps);
+
+        assert_loaded_set(&loaded, &[&f, &g]);
+    }
+
+    #[test]
+    fn p8_without_a_history_only_the_current_document_decides_the_references() {
+        let (_tmp, dir) = saved_with_marks("f046-p8-nohistory");
+        let (f, g) = (marks_f(), marks_g());
+        // 前提: 編集履歴があれば、現在の版 (G) も古い版 (F) も参照する
+        let (_, with_history) = read_pitch(&dir, &RealFileOps);
+        assert_loaded_set(&with_history, &[&f, &g]);
+        std::fs::remove_file(dir.join("history.bin")).unwrap();
+
+        let (opened, loaded) = read_pitch(&dir, &RealFileOps);
+
+        assert!(opened.history.is_none(), "前提: 編集履歴なし");
+        assert_loaded_set(&loaded, &[&g]);
+    }
+
+    #[test]
+    fn p8_reading_does_not_change_the_opened_project() {
+        let (_tmp, dir) = saved_with_marks("f046-p8-unchanged");
+        let f = marks_f();
+        std::fs::remove_file(pitch_path(&dir, &f)).unwrap();
+        let mut opened = open_ok(&dir);
+        read_project_analysis(&dir, &mut opened, &RealFileOps);
+        let before = opened.clone();
+
+        let loaded = read_project_pitch_marks(&dir, &opened, &RealFileOps);
+
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(opened, before);
+        assert!(opened.history.is_some());
     }
 }

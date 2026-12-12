@@ -1096,6 +1096,7 @@ impl Session {
             view,
             registry,
             analysis,
+            pitch_marks,
         } = *bundle;
         let lost = history.is_none();
         match recovered {
@@ -1107,7 +1108,7 @@ impl Session {
                     lost,
                     registry,
                     analysis,
-                    PitchMarkStore::default(),
+                    pitch_marks,
                     project_path.clone(),
                 );
                 self.recovered_dirty = true;
@@ -1121,7 +1122,7 @@ impl Session {
                     lost,
                     registry,
                     analysis,
-                    PitchMarkStore::default(),
+                    pitch_marks,
                     Some(dir.clone()),
                 );
                 events.push(SessionEvent::ProjectOpened { path: dir, view });
