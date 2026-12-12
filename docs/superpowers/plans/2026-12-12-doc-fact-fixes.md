@@ -64,7 +64,7 @@ feature doc の `## 実装計画で決めること` の 5 項目に、次のと�
 | `git grep -c '解析キャッシュ' -- docs/tech-stack.md` | `docs/tech-stack.md:1` |
 | `git grep -cE 'SourceCache\|TimeRuler' -- docs/glossary.md` | `docs/glossary.md:2` |
 | `git grep -c 'OFL-1.1' -- docs/tech-stack.md` | 出力なし (exit 1) |
-| `git grep -cE '^\| (ファイル選択ダイアログ\|Windows API の呼び出し) \|' -- docs/tech-stack.md` | 出力なし (exit 1) |
+| `git grep -cE '^[\|] (ファイル選択ダイアログ\|Windows API の呼び出し) [\|]' -- docs/tech-stack.md` | 出力なし (exit 1) |
 | `git grep -c 'round 3' -- docs/glossary.md` | 出力なし (exit 1) |
 
 表の中の `\|` は Markdown の表のためのエスケープで、実行するときは `|` と書く。
@@ -110,7 +110,7 @@ feature doc の `## 実装計画で決めること` の 5 項目に、次のと�
 
 ```text
 | エラー処理・ログ | thiserror、tracing、tracing-subscriber | |
-| ファイル選択ダイアログ | rfd | 音源とプロジェクトのファイルを選ぶ、OS のネイティブのダイアログ |
+| ファイル選択ダイアログ | rfd | 音声ファイル、プロジェクトの保存先、開くプロジェクトのフォルダを選ぶ、OS のネイティブのダイアログ |
 | Windows API の呼び出し | windows-sys | ローカル時刻の UTC からの時差の取得 |
 ```
 
@@ -162,13 +162,13 @@ feature doc の `## 実装計画で決めること` の 5 項目に、次のと�
 | V2 | `git grep -nF '測るコードはスクラッチのフォルダの `edgedrift-measure/` に置く。' -- docs/superpowers/plans/2026-12-12-edge-drift.md` | 1 行。 `**Files:** リポジトリのファイルは変えない。` で始まる行 |
 | V2 | `git grep -nF '測るコードはスクラッチのフォルダの `tuning-measure/` に置く。' -- docs/superpowers/plans/2026-12-12-tuning-offset.md` | 1 行。 `**Files:** リポジトリのファイルは変えない。` で始まる行 |
 | V3 | `git grep -nF 'Phase 2（ピッチ編集）の開発中です。Phase 1 の機能（音源の読み込み、波形表示、カラオケとボーカルの同時再生、プロジェクト保存、Undo/Redo）と、Phase 2 のうちボーカルのピッチ解析、音符への自動分割、ピッチカーブと音符の表示が使えます。音符の編集、自動補正、WAV書き出しはまだ使えません。' -- README.md` | 1 行。 行番号は 7 |
-| V4 | `git grep -nE '^\| Phase [1-6] ' -- README.md` | 6 行 (35〜40 行)。 「状況」は順に `完了`、`開発中`、`予定`、`予定`、`予定`、`予定` |
+| V4 | `git grep -nE '^[\|] Phase [1-6] ' -- README.md` | 6 行 (35〜40 行)。 「状況」は順に `完了`、`開発中`、`予定`、`予定`、`予定`、`予定` |
 | V6 | `git grep -c 'anyhow' -- docs/tech-stack.md` | 出力なし (exit 1) |
-| V6 | `git grep -nF '| エラー処理・ログ | thiserror、tracing、tracing-subscriber | |' -- docs/tech-stack.md` | 1 行 |
+| V6 | `git grep -nF '\| エラー処理・ログ \| thiserror、tracing、tracing-subscriber \| \|' -- docs/tech-stack.md` | 1 行 |
 | V7 | `git grep -c '解析キャッシュ' -- docs/tech-stack.md` | 出力なし (exit 1) |
 | V7 | `git grep -c '独自の単純なバイナリ形式（解析結果のファイル）' -- docs/tech-stack.md` | `docs/tech-stack.md:1` |
-| V8 | `git grep -nE '^\| (使ってよい\|個別に判断\|使わない) \|' -- docs/tech-stack.md` | 3 行。 「使ってよい」の行の「例」に MIT、Apache-2.0、BSD-2-Clause、BSD-3-Clause、ISC、Zlib、Unicode-3.0。 「個別に判断」の行の「例」に MPL-2.0、OFL-1.1、Ubuntu-font-1.0、BSD-1-Clause と、ADR 0001・ADR 0010 へのリンク。 この 11 個が `deny.toml` の `allow` の 11 個と一致する |
-| V9 | `git grep -nE '^\| (ファイル選択ダイアログ\|Windows API の呼び出し) \|' -- docs/tech-stack.md` | 2 行。 rfd の行と windows-sys の行 |
+| V8 | `git grep -nE '^[\|] (使ってよい\|個別に判断\|使わない) [\|]' -- docs/tech-stack.md` | 3 行。 「使ってよい」の行の「例」に MIT、Apache-2.0、BSD-2-Clause、BSD-3-Clause、ISC、Zlib、Unicode-3.0。 「個別に判断」の行の「例」に MPL-2.0、OFL-1.1、Ubuntu-font-1.0、BSD-1-Clause と、ADR 0001・ADR 0010 へのリンク。 この 11 個が `deny.toml` の `allow` の 11 個と一致する |
+| V9 | `git grep -nE '^[\|] (ファイル選択ダイアログ\|Windows API の呼び出し) [\|]' -- docs/tech-stack.md` | 2 行。 rfd の行と windows-sys の行 |
 | V10 | `git grep -c 'round 3' -- docs/glossary.md` | `docs/glossary.md:1` |
 | V10 | `git grep -nF '1つの型（`SelectionState`）にまとめるのは Phase 2 の round 3 である。' -- docs/tech-spec.md` | 1 行。 `- 選択状態（` で始まる行 |
 | V11 | `git grep -cE 'SourceCache\|TimeRuler' -- docs/glossary.md` | 出力なし (exit 1) |
