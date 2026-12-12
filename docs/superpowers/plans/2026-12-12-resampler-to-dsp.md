@@ -35,7 +35,7 @@
 | --- | --- | --- |
 | RS1 | `cargo test -p vox-engine resample::golden_tests` (Task 1 で作る) | Task 1 で記録した 189 個のハッシュが Task 2 の後も一致。 シークの後の出力が、作り直したリサンプラーと使い始め直したリサンプラーでビット単位で同じ |
 | RS2 | `cargo test -p vox-dsp resample` (移した 7 つ) | 期待値 (literal) を変えずに成功。 境界 263509 Hz → 8000 Hz (固定比) と 263511 Hz → 8000 Hz (sinc 補間) を含む |
-| RS3 | `cargo test -p vox-engine rt1_the_callback_never_allocates_or_frees` と `the_engine_runs_on_another_thread_and_takes_a_snapshot_without_allocating`。 Task 2 の Step 1 で、`rt1` の検査がリサンプルするトラック (`rs2_tracks` など) を含むことを確かめる。 含まなければ、Task 2 に、リサンプルするトラックを含む再生で `assert_no_alloc` の違反数が 0 であることを確かめるテストを `crates/vox-engine/src/resample_golden_tests.rs` に足す | 成功 |
+| RS3 | `cargo test -p vox-engine rt1_the_callback_never_allocates_or_frees` と `the_engine_runs_on_another_thread_and_takes_a_snapshot_without_allocating`。 Task 2 の Step 1 で、`rt1` の検査がリサンプルするトラック (`rs2_tracks` など) を含むことを確かめる。 含まなければ、Task 2 に、リサンプルするトラックを含む再生で `assert_no_alloc` の違反数が 0 であることを確かめるテストを新しい `crates/vox-engine/src/resample_alloc_tests.rs` に足す (Task 2 の Step 1) | 成功 |
 | RS4 | `Get-Content crates/vox-dsp/Cargo.toml, crates/vox-engine/Cargo.toml`、`pwsh scripts/check-adr.ps1`、`cargo deny check licenses` | vox-dsp の `[dependencies]` は `realfft`・`rubato`・`rustfft` の 3 行、vox-engine の `[dependencies]` に `rubato` がなく `vox-dsp` がある。 check-adr の最後の行 `True`、`licenses ok` |
 | RS5 | `cargo test --workspace` と `git diff origin/main...HEAD --stat -- crates/vox-engine/src/engine crates/vox-core` | `test result:` に FAILED がなく、diff の出力が空 |
 | RS6 | Task 3 の Step 6 のコマンド | Task 3 に書く |
