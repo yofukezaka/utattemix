@@ -1,7 +1,10 @@
 //! vox-core: 編集セッション・コマンド処理・Undo/Redo・ジョブ管理・GUI 向け API。
 
+#[cfg(test)]
+mod analysis_job_tests;
 mod analysis_result;
 mod analysis_store;
+mod analyze_job;
 mod audio_settings;
 #[cfg(test)]
 mod audio_settings_tests;
@@ -50,6 +53,8 @@ mod settings_store;
 #[cfg(test)]
 mod settings_store_tests;
 mod source_adapter;
+#[cfg(any(test, feature = "test-hooks"))]
+pub mod test_estimator;
 #[cfg(test)]
 mod test_support;
 

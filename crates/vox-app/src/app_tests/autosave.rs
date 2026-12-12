@@ -272,6 +272,7 @@ fn make_leftover(tmp: &TempDir, root: &Path, spec: &Spec) -> PathBuf {
         cache_dir: tmp.path().join(format!("leftover-cache-{n}")),
         output: Arc::new(FakeOutput::new(vec![fake_device("Speakers (Test)", true)])),
         settings_dir: tmp.path().join(format!("leftover-settings-{n}")),
+        auto_analyze: false,
         ..SessionConfig::default()
     };
     let mut session = Session::new(config);
@@ -872,6 +873,7 @@ fn a24_a_drag_in_progress_is_not_written_and_continues() {
         cache_dir: fixture.tmp.path().join("reader-cache"),
         output: Arc::new(FakeOutput::new(vec![fake_device("Speakers (Test)", true)])),
         settings_dir: fixture.tmp.path().join("reader-settings"),
+        auto_analyze: false,
         ..SessionConfig::default()
     });
     reader.open_project(copy);

@@ -391,6 +391,7 @@ impl Fixture {
             cache_dir: tmp.cache_dir(),
             output: Arc::new(FakeOutput::new(vec![fake_device("Speakers (Test)", true)])),
             settings_dir: tmp.path().join("settings"),
+            auto_analyze: false,
             ..SessionConfig::default()
         };
         setup(&mut config, &tmp);

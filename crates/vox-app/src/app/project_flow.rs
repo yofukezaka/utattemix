@@ -323,6 +323,8 @@ impl VoxApp {
             }
             // 画面の状態は、フレームごとにセッションから読む
             SessionEvent::ProjectOpenedWithoutHistory | SessionEvent::RelinkCompleted { .. } => {}
+            // 失敗の「エラー」ウィンドウは Task 4 で配線する
+            SessionEvent::AnalysisFailed { .. } => {}
             SessionEvent::TrackAdded(_)
             | SessionEvent::LoadFailed(_)
             | SessionEvent::NoOutputDevice

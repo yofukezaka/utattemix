@@ -27,6 +27,7 @@ pub fn job_row_text(job: &JobStatus) -> String {
         JobKind::Load => "読み込み中",
         JobKind::OpenProject => "プロジェクトを開いています",
         JobKind::Relink => "再リンクしています",
+        JobKind::Analyze => "解析しています",
     };
     format!("{head}: {} {}%", job.file_name, job.percent)
 }

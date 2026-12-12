@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crossbeam_channel::{Receiver, Sender};
+use vox_analysis::{F0Estimator, VocalAnalysisOutput};
 #[cfg(test)]
 use vox_engine::EngineHandle;
 use vox_engine::{AudioOutput, CpalOutput, DeviceInfo, EngineConfig};
@@ -20,6 +21,7 @@ use vox_model::{
 };
 
 use crate::analysis_store::AnalysisStore;
+use crate::analyze_job::AnalyzeJob;
 use crate::audio_settings::{AudioSettings, BufferChoice, DeviceChoice, RateChoice};
 use crate::autosave::{AutosaveSession, AutosaveSnapshot, AutosaveStatus};
 use crate::command::Command;
@@ -77,6 +79,9 @@ pub enum SessionEvent {
     RelinkHashMismatch { hash: SourceHash, path: PathBuf },
     /// 選んだファイル `path` を読めない (I/O エラー) か、サンプルを用意できないため、再リンクしなかった。
     RelinkUnreadable { hash: SourceHash, path: PathBuf },
+    /// トラック `track_name` (ジョブを始めた時点の名前) の音符の解析に失敗した (PCM を読めない、本体の panic、
+    /// スレッドを作れない)。 ドキュメントは変わっていない。 キャンセルでは出ない。
+    AnalysisFailed { track_name: String },
 }
 
 /// ジョブごとに、テストが止まる偽の処理を差し込む口。 ジョブの開始時に `start_load` を呼んだスレッドで呼ばれ、
@@ -98,6 +103,10 @@ pub struct SessionConfig {
     pub engine_config: EngineConfig,
     /// プロジェクトのスキーマバージョンの移行関数の列 (既定は空。 現在の版は 1)。 テストが与える。
     pub migrations: Migrations,
+    /// 読み込み・プロジェクトを開く・再リンクの後に、歌ってみたボーカルを自動で解析するか。 既定は `true`。
+    pub auto_analyze: bool,
+    /// 解析に使う F0 推定器 (既定の `None` は `Pyin`)。 テストが止められる推定器を差し込む。
+    pub analysis_estimator: Option<Arc<dyn F0Estimator + Send + Sync>>,
 }
 
 /// 既定の設定フォルダ `%LOCALAPPDATA%\Utattemix\`。 値がなければ一時フォルダの下にする。
@@ -121,6 +130,8 @@ impl Default for SessionConfig {
             settings_fs: Arc::new(RealSettingsFs),
             engine_config: EngineConfig::default(),
             migrations: Migrations::default(),
+            auto_analyze: true,
+            analysis_estimator: None,
         }
     }
 }
@@ -159,6 +170,13 @@ fn autosave_snapshot(
 /// ジョブの識別子の採番。 アプリの実行中で一意にする (一時ファイル名に使うため、セッションをまたいで重ならない)。
 static NEXT_JOB_ID: AtomicU64 = AtomicU64::new(1);
 
+/// 解析のジョブを始めるときに、最後に commit した版とソースの登録簿から読む入力。
+struct AnalysisTarget {
+    name: String,
+    source: vox_model::Source,
+    pcm: Arc<vox_io::PcmMap>,
+}
+
 /// 進行中のトランザクション。 `base` は始めたときの版 (履歴の現在の版と同じ)、`draft` は表示と再生に使う仮の版。
 struct Transaction {
     base: Arc<Document>,
@@ -187,6 +205,8 @@ pub struct Session {
     /// 実行中のジョブ (始めた順) と、結果を受け取る 1 本のチャンネル。 終わったジョブは `poll` が結果を
     /// 受け取るときに外す。
     host: JobHost,
+    /// 解析のワーカープール。 最初の解析のジョブを始めるときに作る。
+    pool: Option<Arc<rayon::ThreadPool>>,
     /// プロジェクトのパス。 一度も保存していない (開いてもいない) なら `None` (無題)。
     project_path: Option<PathBuf>,
     /// 最後に保存した (または開いた) ときの版の識別子。 現在の版の識別子と違えば未保存の変更あり。
@@ -270,6 +290,7 @@ impl Session {
             registry: SourceRegistry::new(),
             analysis: AnalysisStore::default(),
             host: JobHost::new(),
+            pool: None,
             project_path: None,
             last_saved,
             saving: None,
@@ -507,6 +528,125 @@ impl Session {
     pub fn start_load(&mut self, role: TrackRole, path: PathBuf) -> JobId {
         let job = LoadJob::new(role, path, self.config.cache_dir.clone(), self.load_env());
         self.start_job(job)
+    }
+
+    /// トラック `track` の解析のジョブを始める。 最後に commit した版にトラックがない、歌ってみたボーカルでない、
+    /// ソースが参照切れ、そのトラックの解析のジョブが動いている (キャンセルを要求したものは数えない) ときは、始めず
+    /// `None`。 完了すると、`poll` が解析結果を 1 つの履歴として積む (トランザクションの最中なら commit の後)。
+    /// 失敗すると `AnalysisFailed` を返し、キャンセルでは何も返さない。
+    pub fn start_analysis(&mut self, track: TrackId) -> Option<JobId> {
+        if self.analysis_running(track) {
+            return None;
+        }
+        let target = self.analysis_target(track)?;
+        let pool = self.analysis_pool();
+        let job = AnalyzeJob::new(
+            track,
+            target.source.hash,
+            target.name,
+            target.source.path,
+            target.source.sample_rate,
+            target.source.channels,
+            Some(target.pcm),
+            pool,
+            self.config.analysis_estimator.clone(),
+        );
+        Some(self.start_job(job))
+    }
+
+    /// トラック `track` の解析のジョブが動いているか。 キャンセルを要求したジョブは、結果を受け取る前でも数えない。
+    pub fn analysis_running(&self, track: TrackId) -> bool {
+        self.host
+            .any_active_of::<AnalyzeJob>(|job| job.track() == track)
+    }
+
+    /// `start_analysis` がジョブを始める条件を満たすか。
+    pub fn can_start_analysis(&self, track: TrackId) -> bool {
+        !self.analysis_running(track) && self.analysis_target(track).is_some()
+    }
+
+    /// 最後に commit した版の、解析できるトラック (歌ってみたボーカルで、ソースのサンプルを読める) の入力。
+    fn analysis_target(&self, track: TrackId) -> Option<AnalysisTarget> {
+        let found = self
+            .history
+            .current()
+            .tracks()
+            .iter()
+            .find(|candidate| candidate.id == track)?;
+        if found.role != TrackRole::CoverVocal {
+            return None;
+        }
+        let pcm = self.registry.pcm(&found.source)?;
+        let source = self.registry.get(&found.source)?.clone();
+        Some(AnalysisTarget {
+            name: found.name.clone(),
+            source,
+            pcm,
+        })
+    }
+
+    /// ワーカープール。 最初の解析のジョブを始めるときに作り、以後は共有する。 スレッドの数は
+    /// `max(1, available_parallelism − 1)` (取得に失敗したら 1)。 作れなければ `None` (解析のジョブが失敗を返す)。
+    fn analysis_pool(&mut self) -> Option<Arc<rayon::ThreadPool>> {
+        if self.pool.is_none() {
+            let threads = std::thread::available_parallelism()
+                .map_or(1, |count| count.get().saturating_sub(1).max(1));
+            self.pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .thread_name(|index| format!("analysis-pool-{index}"))
+                .build()
+                .ok()
+                .map(Arc::new);
+        }
+        self.pool.clone()
+    }
+
+    /// 解析の完了を反映する: 最後に commit した版にそのトラック (同じ識別子で同じソース) がなければ捨てる。
+    /// あれば、解析のフレームの値を保持の場所に加え、`ApplyAnalysis` を適用する (トランザクションの最中は
+    /// 保留して、commit の後に適用する)。
+    pub(crate) fn complete_analysis(
+        &mut self,
+        track: TrackId,
+        source: SourceHash,
+        output: VocalAnalysisOutput,
+    ) {
+        let present = self
+            .history
+            .current()
+            .tracks()
+            .iter()
+            .any(|candidate| candidate.id == track && candidate.source == source);
+        if !present {
+            return;
+        }
+        let VocalAnalysisOutput { frames, notes } = output;
+        let frames = self.insert_analysis_frames(frames);
+        self.apply(Command::ApplyAnalysis {
+            track,
+            source,
+            frames,
+            notes,
+        });
+    }
+
+    /// 解析の失敗を反映する: 最後に commit した版にそのトラックがあるときだけ、`AnalysisFailed` を知らせる。
+    pub(crate) fn analysis_failed(
+        &mut self,
+        track: TrackId,
+        track_name: &str,
+        events: &mut Vec<SessionEvent>,
+    ) {
+        let present = self
+            .history
+            .current()
+            .tracks()
+            .iter()
+            .any(|candidate| candidate.id == track);
+        if present {
+            events.push(SessionEvent::AnalysisFailed {
+                track_name: track_name.to_string(),
+            });
+        }
     }
 
     /// ジョブのワーカーが使うファイル操作とデコーダー。
@@ -952,9 +1092,10 @@ impl Session {
         analysis: AnalysisStore,
         project_path: Option<PathBuf>,
     ) {
-        // 読み込みと再リンクのジョブはキャンセルする (差し替えた後のドキュメントにトラックを加えたり、パスを変えたりしない)
+        // 読み込み・再リンク・解析のジョブはキャンセルする (差し替えた後のドキュメントにトラックを加えたり、パスを変えたり、
+        // 解析結果を入れたりしない)
         self.host.cancel_matching(|kind| match kind {
-            JobKind::Load | JobKind::Relink => true,
+            JobKind::Load | JobKind::Relink | JobKind::Analyze => true,
             JobKind::OpenProject => false,
         });
         self.transaction = None;

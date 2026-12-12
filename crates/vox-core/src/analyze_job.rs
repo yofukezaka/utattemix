@@ -1,0 +1,195 @@
+//! ボーカルの解析のジョブの定義。 トラックのソースのデコード済み PCM をモノラルにし、`analyze_vocal` を
+//! ワーカープール (rayon の `ThreadPool`) の中で動かす。 ジョブの本体は、ほかのジョブと同じく 1 ジョブ 1 スレッドで動き、
+//! フレームの計算だけがプールのスレッドで並列に動く。 結果は UI スレッドで `Session::complete_analysis` が反映する。
+
+use std::borrow::Cow;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use rayon::ThreadPool;
+use vox_analysis::{AnalysisProgress, F0Estimator, Pyin, VocalAnalysisOutput, analyze_vocal};
+use vox_io::PcmMap;
+use vox_model::{SourceHash, TrackId};
+
+use crate::job::{JobContext, JobDefinition, JobId, JobKind, JobOutcome};
+use crate::session::{Session, SessionEvent};
+
+/// `analyze_vocal` が受け付けるサンプルレートの範囲 (Hz)。
+const SAMPLE_RATE_RANGE: std::ops::RangeInclusive<u32> = 8000..=384_000;
+
+/// 解析のジョブの結果。
+pub(crate) enum AnalyzeOutput {
+    /// 解析が完了した。
+    Analyzed(VocalAnalysisOutput),
+    /// 失敗した (PCM を読めない、プールを作れない、本体の panic、スレッドを作れなかった場合を含む)。
+    Failed,
+    /// キャンセルで止まった。
+    Cancelled,
+}
+
+/// トラック 1 つのボーカルを解析するジョブ。
+pub(crate) struct AnalyzeJob {
+    track: TrackId,
+    source: SourceHash,
+    /// ジョブを始めた時点のトラックの名前 (ステータス表示の行と、失敗の知らせに使う)。
+    track_name: String,
+    source_path: PathBuf,
+    sample_rate: u32,
+    channels: u16,
+    /// ソースのデコード済み PCM。 読めなければ `None` (本体は `Failed` を返す)。
+    pcm: Option<Arc<PcmMap>>,
+    /// ワーカープール。 作れなければ `None` (本体は `Failed` を返す)。
+    pool: Option<Arc<ThreadPool>>,
+    /// 差し込んだ推定器。 `None` なら `Pyin`。
+    estimator: Option<Arc<dyn F0Estimator + Send + Sync>>,
+}
+
+/// ジョブの口を、解析の進捗の口につなぐ。 段階は 1 つ (番号 0)。
+struct JobProgress<'a> {
+    ctx: &'a JobContext,
+}
+
+impl AnalysisProgress for JobProgress<'_> {
+    fn report(&self, fraction: f64) {
+        self.ctx.report(0, fraction);
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.ctx.is_cancelled()
+    }
+}
+
+/// チャンネルを交互に並べたサンプルを、モノラルにする。 モノラルはそのまま、ステレオは 2 チャンネルの平均
+/// `(l + r) * 0.5`。
+fn to_mono(samples: &[f32], channels: u16) -> Cow<'_, [f32]> {
+    if channels <= 1 {
+        return Cow::Borrowed(samples);
+    }
+    let count = usize::from(channels);
+    Cow::Owned(
+        samples
+            .chunks_exact(count)
+            .map(|frame| frame.iter().sum::<f32>() / count as f32)
+            .collect(),
+    )
+}
+
+impl AnalyzeJob {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        track: TrackId,
+        source: SourceHash,
+        track_name: String,
+        source_path: PathBuf,
+        sample_rate: u32,
+        channels: u16,
+        pcm: Option<Arc<PcmMap>>,
+        pool: Option<Arc<ThreadPool>>,
+        estimator: Option<Arc<dyn F0Estimator + Send + Sync>>,
+    ) -> AnalyzeJob {
+        AnalyzeJob {
+            track,
+            source,
+            track_name,
+            source_path,
+            sample_rate,
+            channels,
+            pcm,
+            pool,
+            estimator,
+        }
+    }
+
+    /// 解析するトラックの識別子。
+    pub(crate) fn track(&self) -> TrackId {
+        self.track
+    }
+}
+
+impl JobDefinition for AnalyzeJob {
+    type Output = AnalyzeOutput;
+
+    fn kind(&self) -> JobKind {
+        JobKind::Analyze
+    }
+
+    fn row_name(&self) -> String {
+        self.track_name.clone()
+    }
+
+    fn log_path(&self) -> &Path {
+        &self.source_path
+    }
+
+    fn thread_prefix(&self) -> &'static str {
+        "analysis-job"
+    }
+
+    /// 解析の進捗が 1 つの段階 (重み 1)。
+    fn stages(&self) -> Vec<f64> {
+        vec![1.0]
+    }
+
+    /// モノラルにした PCM を、プールの中で解析する。 PCM かプールがない、サンプルレートが範囲の外なら `Failed`。
+    /// キャンセルで止まれば `Cancelled`。 終わったら進捗を 100 にする。
+    fn run(&self, ctx: &JobContext) -> AnalyzeOutput {
+        let (Some(pcm), Some(pool)) = (&self.pcm, &self.pool) else {
+            return AnalyzeOutput::Failed;
+        };
+        if !SAMPLE_RATE_RANGE.contains(&self.sample_rate) {
+            return AnalyzeOutput::Failed;
+        }
+        if ctx.is_cancelled() {
+            return AnalyzeOutput::Cancelled;
+        }
+        let mono = to_mono(pcm.samples(), self.channels);
+        let default_estimator = Pyin::new();
+        let estimator: &(dyn F0Estimator + Send + Sync) = match &self.estimator {
+            Some(estimator) => estimator.as_ref(),
+            None => &default_estimator,
+        };
+        let sample_rate = self.sample_rate;
+        // 推定器 (フレームごとの計算) は、プールのスレッドで動く。 panic はここから呼び出し元に伝わり、共通の部品が捕らえる
+        let output =
+            pool.install(|| analyze_vocal(&mono, sample_rate, estimator, &JobProgress { ctx }));
+        match output {
+            Some(output) => {
+                ctx.finish();
+                AnalyzeOutput::Analyzed(output)
+            }
+            None => AnalyzeOutput::Cancelled,
+        }
+    }
+
+    fn on_panic(&self) -> AnalyzeOutput {
+        AnalyzeOutput::Failed
+    }
+
+    fn on_spawn_failed(&self) -> AnalyzeOutput {
+        AnalyzeOutput::Failed
+    }
+
+    fn outcome(&self, output: &AnalyzeOutput) -> JobOutcome {
+        match output {
+            AnalyzeOutput::Analyzed(_) => JobOutcome::Completed,
+            AnalyzeOutput::Failed => JobOutcome::Failed("AnalysisFailed".to_string()),
+            AnalyzeOutput::Cancelled => JobOutcome::Cancelled,
+        }
+    }
+
+    fn apply(
+        &self,
+        _id: JobId,
+        output: AnalyzeOutput,
+        session: &mut Session,
+        events: &mut Vec<SessionEvent>,
+    ) {
+        match output {
+            AnalyzeOutput::Analyzed(output) => {
+                session.complete_analysis(self.track, self.source, output);
+            }
+            AnalyzeOutput::Failed => session.analysis_failed(self.track, &self.track_name, events),
+            AnalyzeOutput::Cancelled => {}
+        }
+    }
+}

@@ -3082,6 +3082,7 @@ dependencies = [
  "criterion",
  "crossbeam-channel",
  "proptest",
+ "rayon",
  "serde",
  "serde_json",
  "tracing",

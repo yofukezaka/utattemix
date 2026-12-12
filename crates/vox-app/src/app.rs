@@ -884,6 +884,7 @@ mod tests {
                 true,
             )])),
             settings_dir: dir.join("settings"),
+            auto_analyze: false,
             ..Default::default()
         };
         let mut app = VoxApp::with_parts(Session::new(config), Box::new(NoDialog));
