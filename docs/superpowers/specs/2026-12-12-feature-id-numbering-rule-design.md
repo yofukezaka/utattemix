@@ -54,13 +54,13 @@
 
 ### 番号の振り直し (合意要件 2 の (3))
 
-- 振り直すのは新しい feature doc の側だけとし、取り込んだ後の `docs/superpowers/specs/` の最大の番号の次から振る。 main にすでにある feature doc は変えない (範囲外)
+- 振り直すのは重複した新しい feature doc だけとし、取り込んだ後の `docs/superpowers/specs/` の最大の番号の次から振る。 main にすでにある feature doc (範囲外) と、同じ設計のほかの新しい feature doc は変えない
 - 分担は次のとおりとする
   - オーケストレーターが `git mv` で feature doc のファイル名を新しい番号に変える。 ファイル名の変更は git の操作であり、`spec-writer` は `Bash` を持たず実行できない
   - オーケストレーターが `spec-writer` に新旧の番号と対象のファイル (振り直した feature doc と、それを指す design doc と feature doc) を渡し、doc の中の feature-id とリンクの書き換えを委譲する
   - `docs/superpowers/specs/` の外 (その設計で書いた `docs/thoughts/` の判断記録) にある番号は、オーケストレーターが書き換える。 `spec-writer` は `docs/superpowers/specs/` の外を書けず、判断記録はオーケストレーターが書くものである
   - 理由: feature-id の書き換え (見出し、feature doc の表、本文の番号) は、[CLAUDE.md](../../../CLAUDE.md) の原則 3 がオーケストレーターに直接の修正を許す機械的な修正 (誤字・脱字の修正、リンク切れの修正、Markdown の書式の修正の 3 つに限る) に当たらない。 規約で機械的な修正に含めるには CLAUDE.md の原則 3 を変える必要があり、本件の範囲を超える
-- 書き換えが feature-id とファイル名のリンクだけに収まることをオーケストレーターが差分で確かめれば、レビュー済みの doc の要件レビューゲート・仕様レビューゲートはやり直さない。 番号は (A)〜(D) のどれも変えないためである
+- 書き換えが feature-id とファイル名のリンクだけに収まることをオーケストレーターが差分で確かめれば、レビュー済みの doc の要件レビューゲートはやり直さない。 番号は (A)〜(D) のどれも変えないためである
 - Issue の登録後に振り直した場合 (main 以外のブランチの経路で、マージの直前に重複が見つかった場合など) は、オーケストレーターが、振り直した feature doc を参照するすべての Issue のタイトルと本文の feature-id とリンクを `gh issue edit` で合わせ、それらの Issue の仕様レビューゲートを再実行する (workflow-1 の「feature doc を修正した場合は、その feature doc を参照する他の Issue の仕様レビューゲートも再実行する」に揃える)。 Issue の本文と feature doc の一致 (仕様レビューゲートの観点 1・2) を確かめ直すためである。 `approved` を付けた後なら、外してから再実行し、`PASS` で付け直す
 
 ### 同時の競合 (合意要件 2 の (3))
