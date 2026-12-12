@@ -23,6 +23,11 @@ pub trait FileOps: Send + Sync {
         RealFileOps.open_read(path)
     }
 
+    /// ファイルの全バイトを読む。 ファイルがなければ `NotFound`、フォルダなどは読めずに失敗する。
+    fn read_all(&self, path: &Path) -> io::Result<Vec<u8>> {
+        RealFileOps.read_all(path)
+    }
+
     /// 長さと最終更新時刻を読む。
     fn metadata(&self, path: &Path) -> io::Result<FileStamp> {
         RealFileOps.metadata(path)
@@ -49,7 +54,7 @@ pub trait FileOps: Send + Sync {
         RealFileOps.sync_all(path)
     }
 
-    /// `to` があれば置き換えずに失敗してよい。 Windows ではほかのプロセスがメモリマップしていると失敗する。
+    /// `to` にファイルがあれば置き換える。 Windows ではほかのプロセスがメモリマップしていると失敗する。
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         RealFileOps.rename(from, to)
     }
@@ -85,6 +90,10 @@ pub struct RealFileOps;
 impl FileOps for RealFileOps {
     fn open_read(&self, path: &Path) -> io::Result<Box<dyn ReadSeek + Send>> {
         Ok(Box::new(File::open(path)?))
+    }
+
+    fn read_all(&self, path: &Path) -> io::Result<Vec<u8>> {
+        std::fs::read(path)
     }
 
     fn metadata(&self, path: &Path) -> io::Result<FileStamp> {
@@ -165,6 +174,20 @@ mod tests {
         assert_eq!(bytes, [1, 2, 3]);
 
         let missing = RealFileOps.open_read(&tmp.path().join("missing.bin"));
+        assert_eq!(
+            missing.err().map(|e| e.kind()),
+            Some(io::ErrorKind::NotFound)
+        );
+    }
+
+    #[test]
+    fn read_all_reads_every_byte_and_reports_not_found() {
+        let tmp = TempDir::new("fsops-read-all");
+        let path = tmp.path().join("a.bin");
+        std::fs::write(&path, [1u8, 2, 3, 0, 255]).unwrap();
+        assert_eq!(RealFileOps.read_all(&path).unwrap(), [1, 2, 3, 0, 255]);
+
+        let missing = RealFileOps.read_all(&tmp.path().join("missing.bin"));
         assert_eq!(
             missing.err().map(|e| e.kind()),
             Some(io::ErrorKind::NotFound)
@@ -269,6 +292,20 @@ mod tests {
             RealFileOps.remove_file(&to).err().map(|e| e.kind()),
             Some(io::ErrorKind::NotFound)
         );
+    }
+
+    #[test]
+    fn rename_replaces_an_existing_file() {
+        let tmp = TempDir::new("fsops-rename-replace");
+        let from = tmp.path().join("from.bin");
+        let to = tmp.path().join("to.bin");
+        std::fs::write(&to, b"old").unwrap();
+        std::fs::write(&from, b"new").unwrap();
+
+        let result = RealFileOps.rename(&from, &to);
+        assert!(result.is_ok(), "置き換えられる: {result:?}");
+        assert_eq!(std::fs::read(&to).unwrap(), b"new");
+        assert!(!from.exists());
     }
 
     #[test]
