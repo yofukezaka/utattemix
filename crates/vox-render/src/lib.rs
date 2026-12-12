@@ -3,7 +3,9 @@
 mod cache;
 mod plan;
 mod segment;
+mod target;
 
 pub use cache::{ALGORITHM_VERSION, RenderCache, SegmentKey};
 pub use plan::{PlannedSegment, plan_segments};
 pub use segment::{Segment, SourceSamples};
+pub use target::{pitch_shift_curve, target_pitch_curve};

@@ -1,0 +1,427 @@
+//! 目標のピッチカーブ: 音符の編集値から、解析のフレームごとの音高の変化量を求める。
+
+use vox_model::{AnalysisFrames, Cents, FrameClass, Note, Phrase};
+
+/// 境界のつなぎの長さの上限 (ミリ秒)。
+const RAMP_MS: u64 = 50;
+
+/// 解析のフレームごとの音高の変化量 (セント)。 有声でないフレームと、音符の外のフレームは 0。
+///
+/// 音符の中の有声のフレームは、目標の音高と F0 の差とする。 目標は、中心音高の有効値、
+/// ドリフトにドリフトの倍率の有効値を掛けた値、モジュレーションに揺れの倍率の有効値を掛けた値の和。
+/// 同じ有声の区間の中で変化量が変わる境界の前後 50 ms 以内 (短い音符では音符の長さの半分以内) は、
+/// 線形につなぐ。
+pub fn pitch_shift_curve(phrase: &Phrase, frames: &AnalysisFrames) -> Vec<f64> {
+    let mut curve = vec![0.0; frames.len()];
+    let hop = u64::from(frames.hop());
+    let ramp_max = (u64::from(frames.sample_rate()) * RAMP_MS / 1000) as f64;
+    let notes = phrase.notes();
+    for (index, note) in notes.iter().enumerate() {
+        let (start, end) = (note.src.start.0, note.src.end.0);
+        let first = frame_index(start.div_ceil(hop));
+        let last = frame_index(end.div_ceil(hop)).min(frames.len());
+        let previous = index
+            .checked_sub(1)
+            .map(|previous| &notes[previous])
+            .filter(|previous| previous.src.end == note.src.start);
+        let next = notes
+            .get(index + 1)
+            .filter(|next| next.src.start == note.src.end);
+        // 音符と音符の外の有声のフレームの境界にだけ、音符の内側につなぎを置く
+        let voiced_before = first > 0 && frames.class().get(first - 1) == Some(&FrameClass::Voiced);
+        let voiced_after = frames.class().get(last) == Some(&FrameClass::Voiced);
+        let half_length = span(note) / 2.0;
+        let start_width = previous.map_or(ramp_max.min(half_length), |previous| {
+            ramp_max.min(half_length).min(span(previous) / 2.0)
+        });
+        let end_width = next.map_or(ramp_max.min(half_length), |next| {
+            ramp_max.min(half_length).min(span(next) / 2.0)
+        });
+        let (start_time, end_time) = (start as f64, end as f64);
+        for (frame, slot) in curve.iter_mut().enumerate().take(last).skip(first) {
+            if frames.class()[frame] != FrameClass::Voiced {
+                continue;
+            }
+            let time = (frame as u64 * hop) as f64;
+            let own = shift(note, frames, frame);
+            *slot = if start_width > 0.0 && time <= start_time + start_width {
+                match previous {
+                    Some(previous) => lerp(
+                        shift(previous, frames, frame),
+                        own,
+                        (time - start_time + start_width) / (2.0 * start_width),
+                    ),
+                    None if voiced_before => own * ((time - start_time) / start_width),
+                    None => own,
+                }
+            } else if end_width > 0.0 && time >= end_time - end_width {
+                match next {
+                    Some(next) => lerp(
+                        own,
+                        shift(next, frames, frame),
+                        (time - end_time + end_width) / (2.0 * end_width),
+                    ),
+                    None if voiced_after => own * ((end_time - time) / end_width),
+                    None => own,
+                }
+            } else {
+                own
+            };
+        }
+    }
+    curve
+}
+
+/// 解析のフレームごとの目標の音高。 有声のフレームは `f0 + 変化量`、ほかは `None`。
+pub fn target_pitch_curve(phrase: &Phrase, frames: &AnalysisFrames) -> Vec<Option<Cents>> {
+    pitch_shift_curve(phrase, frames)
+        .into_iter()
+        .zip(frames.f0())
+        .map(|(shift, f0)| f0.map(|f0| Cents(f0.0 + shift)))
+        .collect()
+}
+
+/// `note` の式による、フレーム `frame` の変化量 (目標 − F0)。 目標は
+/// `center.effective() + drift × drift_scale + (f0 − center.base − drift) × modulation_scale`。
+/// 倍率 1・中心音高が解析値のままなら、丸め誤差なしに 0 になる形で計算する。
+fn shift(note: &Note, frames: &AnalysisFrames, frame: usize) -> f64 {
+    let f0 = frames.f0()[frame].map_or(0.0, |cents| cents.0);
+    let drift = frames.drift()[frame].map_or(0.0, |cents| cents.0);
+    let modulation = f0 - note.center.base.0 - drift;
+    (note.center.effective().0 - note.center.base.0)
+        + drift * (note.drift_scale.effective() - 1.0)
+        + modulation * (note.modulation_scale.effective() - 1.0)
+}
+
+fn span(note: &Note) -> f64 {
+    (note.src.end.0 - note.src.start.0) as f64
+}
+
+fn lerp(from: f64, to: f64, amount: f64) -> f64 {
+    from + (to - from) * amount
+}
+
+fn frame_index(value: u64) -> usize {
+    usize::try_from(value).unwrap_or(usize::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::ops::Range;
+
+    use vox_model::{
+        FrameClass, FrameCount, Layered, Note, NoteId, OutputSpan, SourceFrame, SourceRange,
+        TimingLayers, TrackFrame,
+    };
+
+    use super::*;
+
+    const RATE: u32 = 48_000;
+    const HOP: u32 = 240;
+    const TOLERANCE: f64 = 1e-9;
+
+    fn layered(base: f64) -> Layered<f64> {
+        Layered { base, manual: None }
+    }
+
+    fn note(start: u64, end: u64) -> Note {
+        Note {
+            id: NoteId(1),
+            src: SourceRange {
+                start: SourceFrame(start),
+                end: SourceFrame(end),
+            },
+            center: Layered {
+                base: Cents(6000.0),
+                manual: None,
+            },
+            modulation_scale: layered(1.0),
+            drift_scale: layered(1.0),
+            gain_db: layered(0.0),
+            confidence: 1.0,
+            tags: BTreeSet::new(),
+            timing: TimingLayers {
+                base: OutputSpan {
+                    start: TrackFrame(start as i64),
+                    len: FrameCount(end - start),
+                },
+                manual: None,
+            },
+            muted: false,
+        }
+    }
+
+    fn with_center(mut note: Note, manual: f64) -> Note {
+        note.center.manual = Some(Cents(manual));
+        note
+    }
+
+    fn phrase(notes: Vec<Note>) -> Phrase {
+        Phrase::new(notes).unwrap()
+    }
+
+    /// 長さ `len` のフレーム。 `voiced` の範囲 (フレーム番号) が有声で F0 は 6000 セント、
+    /// `drift_range` の範囲 (フレーム番号) のドリフトは 0。
+    fn frames(len: usize, voiced: Range<usize>, drift_range: Range<usize>) -> AnalysisFrames {
+        frames_with(len, voiced, drift_range, |_| (6000.0, 0.0))
+    }
+
+    /// `f0_and_drift(i)` が (F0, ドリフト) を返す。
+    fn frames_with(
+        len: usize,
+        voiced: Range<usize>,
+        drift_range: Range<usize>,
+        f0_and_drift: impl Fn(usize) -> (f64, f64),
+    ) -> AnalysisFrames {
+        let class: Vec<FrameClass> = (0..len)
+            .map(|i| {
+                if voiced.contains(&i) {
+                    FrameClass::Voiced
+                } else {
+                    FrameClass::Silence
+                }
+            })
+            .collect();
+        let f0 = (0..len)
+            .map(|i| voiced.contains(&i).then(|| Cents(f0_and_drift(i).0)))
+            .collect();
+        let drift = (0..len)
+            .map(|i| drift_range.contains(&i).then(|| Cents(f0_and_drift(i).1)))
+            .collect();
+        AnalysisFrames::new(
+            RATE,
+            HOP,
+            1,
+            f0,
+            drift,
+            vec![1.0; len],
+            vec![-20.0; len],
+            class,
+        )
+        .unwrap()
+    }
+
+    fn assert_close(actual: f64, expected: f64, index: usize) {
+        assert!(
+            (actual - expected).abs() < TOLERANCE,
+            "frame {index}: {actual} != {expected}"
+        );
+    }
+
+    /// 目標の音高 (セント)。 `None` なら NaN (比較でアサーションが落ちる)。
+    fn cents_or_nan(target: &[Option<Cents>], index: usize) -> f64 {
+        target[index].map_or(f64::NAN, |cents| cents.0)
+    }
+
+    fn assert_curve(curve: &[f64], expected: &[(usize, f64)]) {
+        for &(index, value) in expected {
+            assert_close(curve[index], value, index);
+        }
+    }
+
+    #[test]
+    fn single_note_shift_ramps_in_at_start_and_out_at_end() {
+        // 音符は 2400..9600 (フレーム 10..40)、有声はフレーム 5..45。 W = 50 ms = 2400 = 10 フレーム
+        let phrase = phrase(vec![with_center(note(2400, 9600), 6200.0)]);
+        let frames = frames(50, 5..45, 10..40);
+        let curve = pitch_shift_curve(&phrase, &frames);
+        assert_eq!(curve.len(), 50);
+        assert_curve(
+            &curve,
+            &[
+                // 無声
+                (0, 0.0),
+                (4, 0.0),
+                // 音符の外の有声
+                (5, 0.0),
+                (9, 0.0),
+                // 始まりのつなぎ
+                (10, 0.0),
+                (11, 20.0),
+                (15, 100.0),
+                (19, 180.0),
+                // つなぎの終わりと、その先
+                (20, 200.0),
+                (21, 200.0),
+                (29, 200.0),
+                (30, 200.0),
+                // 終わりのつなぎ
+                (31, 180.0),
+                (35, 100.0),
+                (39, 20.0),
+                // 音符の外の有声と、無声
+                (40, 0.0),
+                (44, 0.0),
+                (45, 0.0),
+                (49, 0.0),
+            ],
+        );
+    }
+
+    #[test]
+    fn note_next_to_unvoiced_frames_has_no_ramp() {
+        // 有声がフレーム 10..40 の音符の中だけなら、境界は有声の区間の端で、つなぎは置かない
+        let phrase = phrase(vec![with_center(note(2400, 9600), 6200.0)]);
+        let frames = frames(50, 10..40, 10..40);
+        let curve = pitch_shift_curve(&phrase, &frames);
+        assert_curve(
+            &curve,
+            &[(9, 0.0), (10, 200.0), (11, 200.0), (39, 200.0), (40, 0.0)],
+        );
+    }
+
+    #[test]
+    fn modulation_and_drift_scales_follow_the_target_formula() {
+        // 全フレームで F0 = 6130、ドリフト = 30、モジュレーション = 6130 - 6000 - 30 = 100。
+        // 目標 = 中心音高 + ドリフト × 倍率 + モジュレーション × 倍率、変化量 = 目標 - 6130。
+        // 音符の外の有声のフレームを置かないので、つなぎは入らない
+        let cases: [(f64, f64, f64); 7] = [
+            // (揺れの倍率, ドリフトの倍率, 変化量)
+            (1.0, 1.0, 0.0),
+            (0.0, 0.0, -130.0),
+            (0.5, 0.5, -65.0),
+            (2.0, 2.0, 130.0),
+            (0.0, 1.0, -100.0),
+            (1.0, 0.0, -30.0),
+            (2.0, 0.5, 85.0),
+        ];
+        for (modulation_scale, drift_scale, expected) in cases {
+            let mut note = note(2400, 9600);
+            note.modulation_scale.manual = Some(modulation_scale);
+            note.drift_scale.manual = Some(drift_scale);
+            let phrase = phrase(vec![note]);
+            let frames = frames_with(50, 10..40, 10..40, |_| (6130.0, 30.0));
+            let curve = pitch_shift_curve(&phrase, &frames);
+            assert_close(curve[25], expected, 25);
+            let target = target_pitch_curve(&phrase, &frames);
+            assert_close(cents_or_nan(&target, 25), 6130.0 + expected, 25);
+        }
+    }
+
+    #[test]
+    fn manual_center_and_scales_combine() {
+        // 中心音高 6100、揺れの倍率 0、ドリフトの倍率 2: 6100 + 60 + 0 - 6130 = 30
+        let mut note = with_center(note(2400, 9600), 6100.0);
+        note.modulation_scale.manual = Some(0.0);
+        note.drift_scale.manual = Some(2.0);
+        let phrase = phrase(vec![note]);
+        let frames = frames_with(50, 10..40, 10..40, |_| (6130.0, 30.0));
+        let curve = pitch_shift_curve(&phrase, &frames);
+        assert_close(curve[25], 30.0, 25);
+    }
+
+    #[test]
+    fn unedited_note_has_exactly_zero_shift() {
+        let phrase = phrase(vec![note(2400, 9600)]);
+        let frames = frames_with(50, 5..45, 10..40, |i| (6000.0 + 0.1 * i as f64, 3.3));
+        let curve = pitch_shift_curve(&phrase, &frames);
+        assert!(curve.iter().all(|shift| *shift == 0.0), "{curve:?}");
+    }
+
+    #[test]
+    fn adjacent_notes_blend_within_50_ms_of_the_boundary() {
+        // 音符 A は 2400..9600、B は 9600..16800 (+200 セント)、有声はフレーム 5..75。
+        // 境界 9600 (フレーム 40)。 W = 50 ms = 10 フレーム。 つなぎはフレーム 30..50
+        let phrase = phrase(vec![
+            note(2400, 9600),
+            with_center(note(9600, 16800), 6200.0),
+        ]);
+        let frames = frames(80, 5..75, 10..70);
+        let curve = pitch_shift_curve(&phrase, &frames);
+        assert_curve(
+            &curve,
+            &[
+                (28, 0.0),
+                (29, 0.0),
+                (30, 0.0),
+                (31, 10.0),
+                (35, 50.0),
+                (39, 90.0),
+                (40, 100.0),
+                (41, 110.0),
+                (45, 150.0),
+                (49, 190.0),
+                (50, 200.0),
+                (51, 200.0),
+                (52, 200.0),
+            ],
+        );
+        for window in curve[30..=50].windows(2) {
+            assert!(window[0] < window[1], "{curve:?}");
+        }
+        // B の終わり (16800 = フレーム 70) へ向かうつなぎ
+        assert_curve(
+            &curve,
+            &[
+                (59, 200.0),
+                (60, 200.0),
+                (61, 180.0),
+                (65, 100.0),
+                (69, 20.0),
+                (70, 0.0),
+            ],
+        );
+    }
+
+    #[test]
+    fn short_note_shortens_the_blend_window() {
+        // A は 2400..5280 (60 ms)、B は 5280..16800 (+200 セント)。 W = min(50 ms, 30 ms, 120 ms) = 1440
+        // つなぎは 3840..6720 (フレーム 16..28)、境界 5280 (フレーム 22) で 100
+        let phrase = phrase(vec![
+            note(2400, 5280),
+            with_center(note(5280, 16800), 6200.0),
+        ]);
+        let frames = frames(80, 5..75, 10..70);
+        let curve = pitch_shift_curve(&phrase, &frames);
+        assert_curve(
+            &curve,
+            &[
+                (15, 0.0),
+                (16, 0.0),
+                (17, 200.0 / 12.0),
+                (19, 50.0),
+                (22, 100.0),
+                (25, 150.0),
+                (27, 200.0 * 11.0 / 12.0),
+                (28, 200.0),
+                (29, 200.0),
+            ],
+        );
+    }
+
+    #[test]
+    fn short_isolated_note_halves_the_ramp_on_both_sides() {
+        // 音符 2400..4800 (10 フレーム)。 W = min(50 ms, 25 ms) = 1200 = 5 フレーム
+        let phrase = phrase(vec![with_center(note(2400, 4800), 6200.0)]);
+        let frames = frames(30, 5..25, 10..20);
+        let curve = pitch_shift_curve(&phrase, &frames);
+        assert_curve(
+            &curve,
+            &[
+                (9, 0.0),
+                (10, 0.0),
+                (11, 40.0),
+                (14, 160.0),
+                (15, 200.0),
+                (16, 160.0),
+                (19, 40.0),
+                (20, 0.0),
+            ],
+        );
+    }
+
+    #[test]
+    fn target_curve_is_f0_plus_shift_for_voiced_frames_only() {
+        let phrase = phrase(vec![with_center(note(2400, 9600), 6200.0)]);
+        let frames = frames(50, 5..45, 10..40);
+        let target = target_pitch_curve(&phrase, &frames);
+        assert_eq!(target.len(), 50);
+        assert_eq!(target[4], None);
+        assert_eq!(target[45], None);
+        assert_close(cents_or_nan(&target, 5), 6000.0, 5);
+        assert_close(cents_or_nan(&target, 15), 6100.0, 15);
+        assert_close(cents_or_nan(&target, 25), 6200.0, 25);
+        assert_close(cents_or_nan(&target, 44), 6000.0, 44);
+    }
+}
