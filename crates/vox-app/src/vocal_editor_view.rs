@@ -1,0 +1,492 @@
+//! ボーカル編集の描画 (音高の目盛り、段の背景、無声区間、音符、ピッチカーブ、再生位置)。
+//!
+//! 横軸は `TimeAxis` (タイムラインと共有)、縦軸は `PitchAxis`。 表示範囲の外は描かない。
+//! 描く順は、段の背景、無声区間、音符、ピッチカーブ、再生位置。
+
+use eframe::egui::epaint::RectShape;
+use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Shape};
+use eframe::egui::{Stroke, StrokeKind};
+use vox_core::{
+    AnalysisFrames, Cents, FrameClass, Note, Seconds, SourceFrame, TrackFrame, TrackTimebase,
+    VocalAnalysis,
+};
+
+use crate::time_axis::TimeAxis;
+use crate::vocal_editor::{PitchAxis, thin_curve};
+
+/// 段の範囲 (MIDI ノート番号。 21 = A0 から 108 = C8)。
+const FIRST_MIDI: i32 = 21;
+const LAST_MIDI: i32 = 108;
+/// 黒鍵の音高クラス (MIDI ノート番号を 12 で割った余り)。
+const BLACK_PITCH_CLASSES: [i32; 5] = [1, 3, 6, 8, 10];
+
+/// 左の列 (目盛り)。 白鍵の段、黒鍵の段、段の下端の線 (C の段とほか)、音名の文字。
+const KEY_WHITE: Color32 = Color32::from_rgb(0x2A, 0x2F, 0x3A);
+const KEY_BLACK: Color32 = Color32::from_rgb(0x14, 0x16, 0x1B);
+const KEY_LINE_C: Color32 = Color32::from_rgb(0x5A, 0x62, 0x74);
+const KEY_LINE: Color32 = Color32::from_rgb(0x1C, 0x1F, 0x26);
+const KEY_TEXT: Color32 = Color32::from_rgb(0xD5, 0xD9, 0xE3);
+/// 音名の文字の大きさ (px)、左の列の右端からの内側の余白、段の上端から文字の上端までの距離。
+const KEY_TEXT_SIZE: f32 = 10.0;
+const KEY_TEXT_PADDING_RIGHT: f32 = 6.0;
+const KEY_TEXT_PADDING_TOP: f32 = 2.0;
+
+/// 右の領域の段の背景。
+const ROW_WHITE: Color32 = Color32::from_rgb(0x19, 0x1C, 0x22);
+const ROW_BLACK: Color32 = Color32::from_rgb(0x14, 0x16, 0x1B);
+const ROW_LINE_C: Color32 = Color32::from_rgb(0x3A, 0x40, 0x50);
+const ROW_LINE: Color32 = Color32::from_rgb(0x1E, 0x21, 0x29);
+
+/// 音符の帯。 高さ 16 px、角の丸み 3 px、輪郭 1 px の `#FF9F45`、塗りは不透明度 0.62 (信頼度 0.5 未満は 0.2)。
+const NOTE_HEIGHT: f32 = 16.0;
+const NOTE_RADIUS: u8 = 3;
+const NOTE_COLOR: Color32 = Color32::from_rgb(0xFF, 0x9F, 0x45);
+/// 不透明度 0.62 と 0.2 の α (255 × 0.62 = 158.1 → 158、255 × 0.2 = 51)。
+const NOTE_FILL_ALPHA: u8 = 158;
+const WEAK_NOTE_FILL_ALPHA: u8 = 51;
+/// この値より小さい信頼度の音符は、薄い塗りと破線の輪郭にする。
+const WEAK_CONFIDENCE: f64 = 0.5;
+/// 破線の輪郭の線と間の長さ (px)。
+const DASH_LENGTH: f32 = 4.0;
+const DASH_GAP: f32 = 3.0;
+/// 領域の左右の外にはみ出す音符・無声区間の帯を、領域の端からこの距離で止める (端の輪郭は見えず、
+/// 極端に長い図形を作らない)。
+const EDGE_MARGIN: f32 = 8.0;
+
+/// ピッチカーブ。
+const CURVE_COLOR: Color32 = Color32::from_rgb(0xFF, 0xE2, 0xC2);
+const CURVE_WIDTH: f32 = 1.25;
+
+/// 無声区間の帯。 領域の下端から 4 px 上に、高さ 12 px、角の丸み 3 px、斜線は 2 px の線と 3 px の間。
+const BAND_BOTTOM_MARGIN: f32 = 4.0;
+const BAND_HEIGHT: f32 = 12.0;
+const BAND_RADIUS: u8 = 3;
+const HATCH_COLOR: Color32 = Color32::from_rgb(0x6B, 0x72, 0x85);
+const HATCH_WIDTH: f32 = 2.0;
+/// 斜線の間隔 (線の中心から次の線の中心まで、線に垂直に測った px。 線 2 px + 間 3 px)。
+const HATCH_PERIOD: f32 = 5.0;
+const BAND_OUTLINE_COLOR: Color32 = Color32::from_rgb(0x4A, 0x50, 0x62);
+
+/// 再生位置。
+const PLAYHEAD_COLOR: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+const PLAYHEAD_WIDTH: f32 = 1.0;
+
+/// 表示対象のトラックの解析結果と、その時刻の変換。
+pub struct AnalysisView<'a> {
+    /// トラックのサンプルレートと開始位置補正。
+    pub timebase: TrackTimebase,
+    pub analysis: &'a VocalAnalysis,
+    /// セッションが持つフレームの値。 持たないとき (読み込みの途中など) は `None`。
+    pub frames: Option<&'a AnalysisFrames>,
+}
+
+/// 描画に渡すもの。
+pub struct VocalEditorView<'a> {
+    /// 左の列 (目盛り)。 幅が 0 のときは `None`。
+    pub keys: Option<Rect>,
+    /// 右の領域。 x の範囲はタイムラインと同じ。
+    pub area: Rect,
+    pub axis: &'a PitchAxis,
+    pub time: &'a TimeAxis,
+    pub playhead: Seconds,
+    pub show_curve: bool,
+    /// 解析結果。 なければ `None` (目盛り・段の背景・再生位置だけを描く)。
+    pub analysis: Option<AnalysisView<'a>>,
+}
+
+/// 表示対象があるときのボーカル編集を描く。
+pub fn paint(ui: &egui::Ui, view: &VocalEditorView<'_>) {
+    if let Some(keys) = view.keys {
+        paint_keys(&ui.painter().with_clip_rect(keys), keys, view.axis);
+    }
+    let painter = ui.painter().with_clip_rect(view.area);
+    paint_rows(&painter, view);
+    if let Some(analysis) = &view.analysis {
+        if let Some(frames) = analysis.frames {
+            paint_unvoiced_bands(&painter, view, analysis, frames);
+        }
+        paint_notes(&painter, view, analysis);
+        if view.show_curve
+            && let Some(frames) = analysis.frames
+        {
+            paint_curve(&painter, view, analysis, frames);
+        }
+    }
+    paint_playhead(&painter, view);
+}
+
+/// 黒鍵の段か。
+fn is_black_key(midi: i32) -> bool {
+    BLACK_PITCH_CLASSES.contains(&midi.rem_euclid(12))
+}
+
+/// C の段の音名。 C 以外は `None`。 MIDI ノート番号 60 が `C4`。
+fn octave_name(midi: i32) -> Option<String> {
+    (midi.rem_euclid(12) == 0).then(|| format!("C{}", midi.div_euclid(12) - 1))
+}
+
+/// 段 `midi` の上端と下端の y (`area_top` を原点にした画面の y)。
+fn row_span(axis: &PitchAxis, area_top: f32, midi: i32) -> (f32, f32) {
+    let center = f64::from(midi) * 100.0;
+    (
+        area_top + axis.cents_to_y(Cents(center + 50.0)) as f32,
+        area_top + axis.cents_to_y(Cents(center - 50.0)) as f32,
+    )
+}
+
+/// 縦の位置 `top`〜`bottom` が、`clip` の高さの範囲と重なるか (接するだけは重ならない)。
+fn overlaps_vertically(clip: Rect, top: f32, bottom: f32) -> bool {
+    bottom > clip.top() && top < clip.bottom()
+}
+
+/// 左の列: 段の塗り、下端の線、C の段の音名。
+fn paint_keys(painter: &Painter, keys: Rect, axis: &PitchAxis) {
+    for midi in FIRST_MIDI..=LAST_MIDI {
+        let (top, bottom) = row_span(axis, keys.top(), midi);
+        if !overlaps_vertically(keys, top, bottom) {
+            continue;
+        }
+        let fill = if is_black_key(midi) {
+            KEY_BLACK
+        } else {
+            KEY_WHITE
+        };
+        painter.rect_filled(
+            Rect::from_min_max(Pos2::new(keys.left(), top), Pos2::new(keys.right(), bottom)),
+            0.0,
+            fill,
+        );
+        let line = if octave_name(midi).is_some() {
+            KEY_LINE_C
+        } else {
+            KEY_LINE
+        };
+        painter.line_segment(
+            [
+                Pos2::new(keys.left(), bottom - 0.5),
+                Pos2::new(keys.right(), bottom - 0.5),
+            ],
+            Stroke::new(1.0, line),
+        );
+        if let Some(name) = octave_name(midi) {
+            painter.text(
+                Pos2::new(
+                    keys.right() - KEY_TEXT_PADDING_RIGHT,
+                    top + KEY_TEXT_PADDING_TOP,
+                ),
+                Align2::RIGHT_TOP,
+                name,
+                FontId::proportional(KEY_TEXT_SIZE),
+                KEY_TEXT,
+            );
+        }
+    }
+}
+
+/// 右の領域: 段の塗りと下端の線。
+fn paint_rows(painter: &Painter, view: &VocalEditorView<'_>) {
+    let area = view.area;
+    for midi in FIRST_MIDI..=LAST_MIDI {
+        let (top, bottom) = row_span(view.axis, area.top(), midi);
+        if !overlaps_vertically(area, top, bottom) {
+            continue;
+        }
+        let fill = if is_black_key(midi) {
+            ROW_BLACK
+        } else {
+            ROW_WHITE
+        };
+        painter.rect_filled(
+            Rect::from_min_max(Pos2::new(area.left(), top), Pos2::new(area.right(), bottom)),
+            0.0,
+            fill,
+        );
+        let line = if octave_name(midi).is_some() {
+            ROW_LINE_C
+        } else {
+            ROW_LINE
+        };
+        painter.line_segment(
+            [
+                Pos2::new(area.left(), bottom - 0.5),
+                Pos2::new(area.right(), bottom - 0.5),
+            ],
+            Stroke::new(1.0, line),
+        );
+    }
+}
+
+/// 時刻 `seconds` の画面の x。
+fn screen_x(view: &VocalEditorView<'_>, seconds: Seconds) -> f32 {
+    view.area.left() + view.time.time_to_x(seconds) as f32
+}
+
+/// `left`〜`right` (画面の x) が領域と重なるなら、領域の左右の外 `EDGE_MARGIN` までに収めた範囲を返す。
+fn clamp_x_range(area: Rect, left: f32, right: f32) -> Option<(f32, f32)> {
+    (right > area.left() && left < area.right()).then(|| {
+        (
+            left.max(area.left() - EDGE_MARGIN),
+            right.min(area.right() + EDGE_MARGIN),
+        )
+    })
+}
+
+/// 音符: 有効なタイミングの x の範囲、有効な中心音高の y を中心にした高さ 16 px の角の丸い四角。
+fn paint_notes(painter: &Painter, view: &VocalEditorView<'_>, analysis: &AnalysisView<'_>) {
+    let timebase = &analysis.timebase;
+    let radius = CornerRadius::same(NOTE_RADIUS);
+    let outline = Stroke::new(1.0, NOTE_COLOR);
+    for note in analysis
+        .analysis
+        .phrases
+        .iter()
+        .flat_map(|phrase| phrase.notes())
+    {
+        let Some(rect) = note_rect(view, timebase, note) else {
+            continue;
+        };
+        if note.confidence >= WEAK_CONFIDENCE {
+            painter.add(Shape::Rect(RectShape::new(
+                rect,
+                radius,
+                Color32::from_rgba_unmultiplied(0xFF, 0x9F, 0x45, NOTE_FILL_ALPHA),
+                outline,
+                StrokeKind::Inside,
+            )));
+        } else {
+            painter.add(Shape::Rect(RectShape::filled(
+                rect,
+                radius,
+                Color32::from_rgba_unmultiplied(0xFF, 0x9F, 0x45, WEAK_NOTE_FILL_ALPHA),
+            )));
+            // 輪郭は、四角の 0.5 px 内側 (実線の `StrokeKind::Inside` と同じ位置) に、角を丸めずに引く
+            let inner = rect.shrink(0.5);
+            if inner.width() > 0.0 && inner.height() > 0.0 {
+                let path = [
+                    inner.left_top(),
+                    inner.right_top(),
+                    inner.right_bottom(),
+                    inner.left_bottom(),
+                    inner.left_top(),
+                ];
+                painter.extend(Shape::dashed_line(&path, outline, DASH_LENGTH, DASH_GAP));
+            }
+        }
+    }
+}
+
+/// 音符の四角。 領域の外 (縦・横) なら `None`。 横は領域の左右の外 `EDGE_MARGIN` までに収める。
+fn note_rect(view: &VocalEditorView<'_>, timebase: &TrackTimebase, note: &Note) -> Option<Rect> {
+    let span = note.timing.effective();
+    let end = span
+        .start
+        .0
+        .saturating_add(i64::try_from(span.len.0).unwrap_or(i64::MAX));
+    let left = screen_x(view, timebase.seconds_at(span.start));
+    let right = screen_x(view, timebase.seconds_at(TrackFrame(end)));
+    let (left, right) = clamp_x_range(view.area, left, right)?;
+    let center_y = view.area.top() + view.axis.cents_to_y(note.center.effective()) as f32;
+    let top = center_y - NOTE_HEIGHT / 2.0;
+    let bottom = center_y + NOTE_HEIGHT / 2.0;
+    overlaps_vertically(view.area, top, bottom)
+        .then(|| Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, bottom)))
+}
+
+/// 表示範囲に入るフレームの番号の範囲 (前後に 1 つずつ余分に含める。 線が領域の端まで届くようにする)。
+fn visible_frames(
+    view: &VocalEditorView<'_>,
+    timebase: &TrackTimebase,
+    frames: &AnalysisFrames,
+) -> Option<(usize, usize)> {
+    let frame_count = frames.len();
+    if frame_count == 0 {
+        return None;
+    }
+    let to_frame = |x: f64| {
+        let source_seconds = view.time.x_to_time(x).0 - timebase.offset_seconds().0;
+        source_seconds * f64::from(timebase.sample_rate()) / f64::from(frames.hop())
+    };
+    let first = (to_frame(0.0).floor() - 1.0).max(0.0);
+    let last = (to_frame(f64::from(view.area.width())).ceil() + 1.0).min(frame_count as f64 - 1.0);
+    (first <= last).then_some((first as usize, last as usize))
+}
+
+/// フレーム `index` の元音源時刻の画面の x。
+fn frame_x(
+    view: &VocalEditorView<'_>,
+    timebase: &TrackTimebase,
+    frames: &AnalysisFrames,
+    index: usize,
+) -> f32 {
+    let source_frame = SourceFrame(index as u64 * u64::from(frames.hop()));
+    screen_x(view, timebase.seconds_at_source(source_frame))
+}
+
+/// 無声区間: `Unvoiced` のフレームが続く区間ごとに、領域の下端から 4 px 上に斜線の帯を描く。
+/// 区間は、最初のフレームの時刻から、最後のフレームの次のフレームの時刻まで。
+fn paint_unvoiced_bands(
+    painter: &Painter,
+    view: &VocalEditorView<'_>,
+    analysis: &AnalysisView<'_>,
+    frames: &AnalysisFrames,
+) {
+    let Some((first, last)) = visible_frames(view, &analysis.timebase, frames) else {
+        return;
+    };
+    let classes = frames.class();
+    let mut index = first;
+    while index <= last {
+        if classes[index] != FrameClass::Unvoiced {
+            index += 1;
+            continue;
+        }
+        let run_start = index;
+        while index <= last && classes[index] == FrameClass::Unvoiced {
+            index += 1;
+        }
+        // `index` は区間の最後のフレームの次。 その時刻が帯の右端
+        let left = frame_x(view, &analysis.timebase, frames, run_start);
+        let right = frame_x(view, &analysis.timebase, frames, index);
+        if let Some((left, right)) = clamp_x_range(view.area, left, right) {
+            paint_band(painter, view.area, left, right);
+        }
+    }
+}
+
+/// 無声区間の帯 1 つ (斜線と輪郭)。
+fn paint_band(painter: &Painter, area: Rect, left: f32, right: f32) {
+    let bottom = area.bottom() - BAND_BOTTOM_MARGIN;
+    let rect = Rect::from_min_max(
+        Pos2::new(left, bottom - BAND_HEIGHT),
+        Pos2::new(right, bottom),
+    );
+    painter.extend(hatch_lines(rect));
+    painter.add(Shape::Rect(RectShape::new(
+        rect,
+        CornerRadius::same(BAND_RADIUS),
+        Color32::TRANSPARENT,
+        Stroke::new(1.0, BAND_OUTLINE_COLOR),
+        StrokeKind::Inside,
+    )));
+}
+
+/// `rect` の中の 135 度の斜線 (左下から右上へ上がる線)。 線 2 px、線の中心の間隔は線に垂直に 5 px (線 2 px + 間 3 px)。
+/// 左上の角から数えて、1 本目の中心線は線に垂直に 1 px の位置 (x + y = √2 × (1 + 5 × 番号))。
+///
+/// 線の幅 2 px の四角 (端は線に垂直) が、角の丸み 3 px の帯の中に収まるよう、中心線の端点を切る。 中心線は、
+/// `rect` を 1 px 内側にした四角の中に、さらに 4 つの角を、円弧の両端 (角から 3 px) を結ぶ弦で斜めに切った八角形の中に
+/// 収める (八角形は、`rect` を 1 px 内側にして角の丸みを 2 px にした図形の中に入る。 線の端の角は中心線の端点から
+/// 1 px 以内なので、帯の角丸の中に入る)。 左上と右下の角の弦は斜線と平行なので、その外の線は描かない。
+fn hatch_lines(rect: Rect) -> Vec<Shape> {
+    // 線の半分の太さ (四角を内側にする量) と、角を切る弦の位置。 1 px 内側にした角丸 (丸み 2 px) の円弧の両端は、
+    // 角から 1 px + 2 px と 1 px の位置にある。 その 2 点を結ぶ弦は、角から (x + y) で 4 px 内側 (= 1 + 3)
+    const INSET: f32 = HATCH_WIDTH / 2.0;
+    const CHORD: f32 = INSET + BAND_RADIUS as f32;
+    let (width, height) = (rect.width(), rect.height());
+    let stroke = Stroke::new(HATCH_WIDTH, HATCH_COLOR);
+    let mut lines = Vec::new();
+    for index in 0u16.. {
+        // 左上の角からの (x + y) = √2 × (線に垂直な距離)
+        let sum = std::f32::consts::SQRT_2 * (1.0 + HATCH_PERIOD * f32::from(index));
+        if sum > width + height - CHORD {
+            break;
+        }
+        if sum < CHORD {
+            continue;
+        }
+        // 中心線上の点は (sum − y, y)。 y の範囲は、1 px 内側の四角と、右上・左下の角の弦で決まる
+        let top_y = INSET
+            .max(sum - (width - INSET))
+            .max((sum - width + CHORD) / 2.0);
+        let bottom_y = (height - INSET)
+            .min(sum - INSET)
+            .min((sum + height - CHORD) / 2.0);
+        if bottom_y - top_y < 1e-3 {
+            continue;
+        }
+        lines.push(Shape::line_segment(
+            [
+                Pos2::new(rect.left() + sum - bottom_y, rect.top() + bottom_y),
+                Pos2::new(rect.left() + sum - top_y, rect.top() + top_y),
+            ],
+            stroke,
+        ));
+    }
+    lines
+}
+
+/// ピッチカーブ: `Voiced` のフレームの F0 を結んだ折れ線。 `Voiced` でないフレームで切る。 1 px の列ごとに点を間引く。
+fn paint_curve(
+    painter: &Painter,
+    view: &VocalEditorView<'_>,
+    analysis: &AnalysisView<'_>,
+    frames: &AnalysisFrames,
+) {
+    let Some((first, last)) = visible_frames(view, &analysis.timebase, frames) else {
+        return;
+    };
+    let area = view.area;
+    let mut run: Vec<(f64, f64)> = Vec::new();
+    let flush = |run: &mut Vec<(f64, f64)>| {
+        let thinned = thin_curve(run);
+        run.clear();
+        if thinned.len() >= 2 {
+            let points = thinned
+                .into_iter()
+                .map(|(x, y)| Pos2::new(area.left() + x as f32, area.top() + y as f32))
+                .collect();
+            painter.add(Shape::line(points, Stroke::new(CURVE_WIDTH, CURVE_COLOR)));
+        }
+    };
+    for index in first..=last {
+        match (frames.class()[index], frames.f0()[index]) {
+            (FrameClass::Voiced, Some(f0)) => {
+                let x = f64::from(frame_x(view, &analysis.timebase, frames, index) - area.left());
+                run.push((x, view.axis.cents_to_y(f0)));
+            }
+            _ => flush(&mut run),
+        }
+    }
+    flush(&mut run);
+}
+
+/// 再生位置: タイムラインの再生位置と同じ時刻の 1 px の白い縦線。 表示範囲の外なら描かない。
+fn paint_playhead(painter: &Painter, view: &VocalEditorView<'_>) {
+    let x = view.time.time_to_x(view.playhead);
+    if (0.0..=view.time.width_px).contains(&x) {
+        let x = view.area.left() + x as f32;
+        painter.line_segment(
+            [
+                Pos2::new(x, view.area.top()),
+                Pos2::new(x, view.area.bottom()),
+            ],
+            Stroke::new(PLAYHEAD_WIDTH, PLAYHEAD_COLOR),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn black_keys_are_the_pitch_classes_1_3_6_8_10() {
+        let black: Vec<i32> = (60..72).filter(|midi| is_black_key(*midi)).collect();
+        assert_eq!(black, [61, 63, 66, 68, 70]);
+        // 範囲の端 (21 = A0 は白鍵、22 = A#0 は黒鍵、108 = C8 は白鍵)
+        assert!(!is_black_key(21));
+        assert!(is_black_key(22));
+        assert!(!is_black_key(108));
+    }
+
+    #[test]
+    fn only_c_rows_have_an_octave_name_with_midi_60_as_c4() {
+        assert_eq!(octave_name(60), Some("C4".to_string()));
+        assert_eq!(octave_name(48), Some("C3".to_string()));
+        assert_eq!(octave_name(24), Some("C1".to_string()));
+        assert_eq!(octave_name(108), Some("C8".to_string()));
+        assert_eq!(octave_name(61), None);
+        assert_eq!(octave_name(59), None);
+        assert_eq!(octave_name(21), None);
+    }
+}

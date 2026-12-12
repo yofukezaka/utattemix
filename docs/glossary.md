@@ -69,7 +69,14 @@
 | グリッド | `Grid` | テンポマップから作る拍の分割位置（4分、8分、16分、3連など） |
 | 横軸 | `TimeAxis` | 時刻と x 座標の変換を持つ値。 波形のレーンとボーカル編集が共有する |
 | レーンの縦軸 | `LaneAxis` | 波形のレーンの縦方向の座標変換を持つ値 |
-| 音高軸 | `PitchAxis` | ボーカル編集の、セントと y 座標の変換を持つ値 |
+| 音高軸 | `PitchAxis` | ボーカル編集の、セントと y 座標の変換、縦の表示位置 (`scroll_px`)、縦の拡大率 (`px_per_semitone`、1 半音あたりの px) を持つ値。 表示できる音高の範囲は MIDI 21 の段の下端 (2050 セント) から MIDI 108 の段の上端 (10850 セント)。 UI 状態で、保存しない (`vocal_editor.rs`) |
+| ボーカル編集の UI 状態 | `VocalEditorState` | `PitchAxis`、ピッチカーブの表示 (`show_curve`)、縦の表示位置を置き直す判定に使う値 (前回の表示対象 `last_target`、前回の音符の有無 `last_had_notes`、置き直しの要求 `recenter_pending`) を持つ値。 保存しない (`vocal_editor.rs`) |
+| ホイールの修飾キーの状態 | `WheelModifiers` (`None`、`Shift`、`Ctrl`、`Alt`) | マウスホイールの段 (ノッチ) の端数を分ける修飾キーの状態。 `from_flags(ctrl, shift, alt)` は Ctrl、Alt、Shift の順に優先する。 タイムラインとトラック一覧の上では Alt を渡さない (`wheel.rs`) |
+| ホイールの段数の共有 | `TimelineState::feed_wheel`、`on_time_wheel` | タイムライン・トラック一覧と「ボーカル編集」の中身の上で、1 つの `WheelAccumulator` を共有して段数を数える。 `on_time_wheel` は横のスクロール (Shift) と拡大・縮小 (Ctrl) で、タイムラインと同じ `TimeAxis` を動かす (`timeline.rs`) |
+| カーブの間引き | `thin_curve` | ピッチカーブの 1 区間の点を、1 px の列ごとに、最初・y が最小・y が最大・最後の点だけに減らす関数 (`vocal_editor.rs`) |
+| 縦の表示位置の置き直し | `VocalEditorState::prepare`、`request_recenter` | 毎フレームの描く前に、表示の高さを設定して制限をかけ、表示対象が変わったとき・音符が 0 個から 1 個以上になったとき・ドキュメントを差し替えた後に、音符の有効な中心音高の中央値 (音符がなければ 6000 セント) を表示の高さの中央に置く。 `request_recenter` は、ドキュメントの差し替えの後に呼んで、次の `prepare` で置き直す (`vocal_editor.rs`) |
+| ボーカル編集の描画 | `vocal_editor_view::paint`、`VocalEditorView`、`AnalysisView` | 表示対象があるときの、音高の目盛り (左の列)、段の背景、無声区間、音符、ピッチカーブ、再生位置の描画。 `VocalEditorView` が描画に渡す値 (左の列と右の領域の矩形、縦軸、横軸、再生位置、カーブの表示)、`AnalysisView` が解析結果 (`VocalAnalysis`、`AnalysisFrames` と時刻の変換 `TrackTimebase`) (`vocal_editor_view.rs`) |
+| 左の列 (ボーカル編集) | `Layout::vocal_editor_keys` | 「ボーカル編集」の中身の左の列 (音高の目盛り。 トラック一覧と同じ幅)。 「ミキサー」のときと、トラック一覧を隠して幅が 0 のときは `None` |
 | 選択状態 | `SelectionState` | 選んだトラック、時間の範囲 (`TimeSelection`)、選んだ音符。 vox-app がドキュメントの外の 1 つの値として持ち、Undo/Redo の対象にしない。 補正の部分適用 (`selection`) とは別のもの |
 | 拡大率 | `pixels_per_second` | タイムラインの 1 秒あたりのピクセル数 |
 | 時間ルーラー | `TimeRuler` | タイムラインの上端の、分・秒の目盛り |

@@ -174,8 +174,36 @@ impl TimelineState {
         }
     }
 
-    /// ホイールのイベント。 `toward_user` は手前 (下) を正にした変化量。 `pointer_x` はポインターがタイムラインの上に
-    /// あるときのタイムラインの左端からの x (トラック一覧の上などでは `None`)。
+    /// ホイールの段数を数える。 手前 (下) が正。 修飾キーの状態ごとの端数は、タイムラインとトラック一覧の上と、
+    /// 「ボーカル編集」の中身の上で共有する (1 つの `WheelAccumulator`)。
+    pub fn feed_wheel(&mut self, modifiers: WheelModifiers, delta: WheelDelta) -> i32 {
+        self.wheel.feed(modifiers, delta)
+    }
+
+    /// 横の操作のホイール (`Shift` は横のスクロール、`Ctrl` は拡大・縮小)。 `notches` は `feed_wheel` が返した段数
+    /// (0 でない)。 `pointer_x` はポインターの位置のタイムラインの左端からの x。 `None` なら表示幅の中央を固定点にする。
+    /// 修飾キーが `Shift` と `Ctrl` 以外なら何もしない。
+    pub fn on_time_wheel(
+        &mut self,
+        modifiers: WheelModifiers,
+        notches: i32,
+        pointer_x: Option<f64>,
+        project_len_sec: Seconds,
+    ) {
+        match modifiers {
+            WheelModifiers::Shift => self.viewport.scroll_by_notches(notches, project_len_sec),
+            WheelModifiers::Ctrl => {
+                let x = pointer_x.unwrap_or_else(|| self.viewport.center_x());
+                self.viewport
+                    .zoom_by_notches_at(x, notches, project_len_sec);
+            }
+            WheelModifiers::None | WheelModifiers::Alt => {}
+        }
+    }
+
+    /// タイムラインとトラック一覧の上のホイールのイベント。 `toward_user` は手前 (下) を正にした変化量。
+    /// `pointer_x` はポインターがタイムラインの上にあるときのタイムラインの左端からの x (トラック一覧の上などでは
+    /// `None`)。 `modifiers` に `Alt` は来ない (呼ぶ側が Alt を落とす)。
     pub fn on_wheel(
         &mut self,
         modifiers: WheelModifiers,
@@ -184,19 +212,14 @@ impl TimelineState {
         lanes: usize,
         project_len_sec: Seconds,
     ) {
-        let notches = self.wheel.feed(modifiers, delta);
+        let notches = self.feed_wheel(modifiers, delta);
         if notches == 0 {
             return;
         }
         match modifiers {
-            WheelModifiers::None => {
-                self.lane_axis.scroll_by_notches(notches, lanes);
-            }
-            WheelModifiers::Shift => self.viewport.scroll_by_notches(notches, project_len_sec),
-            WheelModifiers::Ctrl => {
-                let x = pointer_x.unwrap_or_else(|| self.viewport.center_x());
-                self.viewport
-                    .zoom_by_notches_at(x, notches, project_len_sec);
+            WheelModifiers::None => self.lane_axis.scroll_by_notches(notches, lanes),
+            WheelModifiers::Shift | WheelModifiers::Ctrl | WheelModifiers::Alt => {
+                self.on_time_wheel(modifiers, notches, pointer_x, project_len_sec);
             }
         }
     }

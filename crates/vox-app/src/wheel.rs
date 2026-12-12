@@ -1,6 +1,7 @@
 //! マウスホイールの段 (ノッチ) の数え方。
 //!
-//! 修飾キーの状態 (なし、Shift、Ctrl (Ctrl と Shift の同時押しを含む)) ごとに、符号付きの段数の端数を別々に持つ。
+//! 修飾キーの状態 (なし、Shift、Ctrl (Ctrl と Shift・Alt の同時押しを含む)、Alt (Shift の同時押しを含む)) ごとに、
+//! 符号付きの段数の端数を別々に持つ。 Alt は、ボーカル編集の中身の領域の上でだけ別の状態にする (呼び出す側が決める)。
 //! 変化量は手前 (下) を正とする。 egui のホイールのイベントの向きとは符号が逆になる場合があるため、
 //! 呼び出す側が手前を正にそろえて渡す。 イベントの水平成分は呼び出す側が捨て、垂直成分だけを渡す。
 
@@ -13,13 +14,17 @@ pub enum WheelModifiers {
     None,
     Shift,
     Ctrl,
+    Alt,
 }
 
 impl WheelModifiers {
-    /// Ctrl が押されていれば `Ctrl` (Shift の同時押しを含む)、Shift だけなら `Shift`、どちらもなければ `None`。
-    pub fn from_flags(ctrl: bool, shift: bool) -> Self {
+    /// Ctrl が押されていれば `Ctrl` (Shift・Alt の同時押しを含む)、Ctrl を押さずに Alt が押されていれば `Alt`
+    /// (Shift の同時押しを含む)、Shift だけなら `Shift`、どれもなければ `None`。
+    pub fn from_flags(ctrl: bool, shift: bool, alt: bool) -> Self {
         if ctrl {
             Self::Ctrl
+        } else if alt {
+            Self::Alt
         } else if shift {
             Self::Shift
         } else {
@@ -43,6 +48,7 @@ pub struct WheelAccumulator {
     none: f64,
     shift: f64,
     ctrl: f64,
+    alt: f64,
 }
 
 impl WheelAccumulator {
@@ -61,6 +67,7 @@ impl WheelAccumulator {
             WheelModifiers::None => &mut self.none,
             WheelModifiers::Shift => &mut self.shift,
             WheelModifiers::Ctrl => &mut self.ctrl,
+            WheelModifiers::Alt => &mut self.alt,
         };
         let total = *fraction + notches;
         let whole = total.trunc();
@@ -149,18 +156,58 @@ mod tests {
 
     #[test]
     fn modifiers_from_flags() {
+        // 第 3 引数 (Alt) を足した。 Alt を押さない組み合わせの期待値は変えない
         assert_eq!(
-            WheelModifiers::from_flags(false, false),
+            WheelModifiers::from_flags(false, false, false),
             WheelModifiers::None
         );
         assert_eq!(
-            WheelModifiers::from_flags(false, true),
+            WheelModifiers::from_flags(false, true, false),
             WheelModifiers::Shift
         );
         assert_eq!(
-            WheelModifiers::from_flags(true, false),
+            WheelModifiers::from_flags(true, false, false),
             WheelModifiers::Ctrl
         );
-        assert_eq!(WheelModifiers::from_flags(true, true), WheelModifiers::Ctrl);
+        assert_eq!(
+            WheelModifiers::from_flags(true, true, false),
+            WheelModifiers::Ctrl
+        );
+    }
+
+    #[test]
+    fn modifiers_from_flags_with_alt_prefers_ctrl_then_alt_then_shift() {
+        assert_eq!(
+            WheelModifiers::from_flags(false, false, true),
+            WheelModifiers::Alt
+        );
+        // Alt と Shift の同時押しは Alt
+        assert_eq!(
+            WheelModifiers::from_flags(false, true, true),
+            WheelModifiers::Alt
+        );
+        // Ctrl があれば、Alt・Shift の同時押しを含めて Ctrl
+        assert_eq!(
+            WheelModifiers::from_flags(true, false, true),
+            WheelModifiers::Ctrl
+        );
+        assert_eq!(
+            WheelModifiers::from_flags(true, true, true),
+            WheelModifiers::Ctrl
+        );
+    }
+
+    #[test]
+    fn alt_has_its_own_fraction() {
+        let mut acc = WheelAccumulator::new();
+        assert_eq!(acc.feed(WheelModifiers::Alt, WheelDelta::Pixels(20.0)), 0);
+        // 修飾キーなしの端数は 0 のまま。 20 px を足しても 1 段にならない
+        assert_eq!(acc.feed(WheelModifiers::None, WheelDelta::Pixels(20.0)), 0);
+        assert_eq!(acc.none, 0.5);
+        assert_eq!(acc.alt, 0.5);
+        // Alt の端数は 0.5 のまま。 もう 1 回足すと 1 段になる
+        assert_eq!(acc.feed(WheelModifiers::Alt, WheelDelta::Pixels(20.0)), 1);
+        assert_eq!(acc.alt, 0.0);
+        assert_eq!(acc.none, 0.5);
     }
 }

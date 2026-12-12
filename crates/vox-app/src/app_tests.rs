@@ -42,6 +42,7 @@ mod shortcuts;
 mod theme;
 mod time_types;
 mod toolbar;
+mod vocal_editor;
 
 /// 役割の色の literal (feature doc f020 の `### 役割の色`)。 波形の縦線とトラック一覧の帯の色。
 const COVER_VOCAL_COLOR: Color32 = Color32::from_rgb(0xFF, 0x9F, 0x45);
@@ -856,6 +857,27 @@ const CTRL_SHIFT: Modifiers = Modifiers {
     alt: false,
     ctrl: true,
     shift: true,
+    mac_cmd: false,
+    command: true,
+};
+const ALT: Modifiers = Modifiers {
+    alt: true,
+    ctrl: false,
+    shift: false,
+    mac_cmd: false,
+    command: false,
+};
+const ALT_SHIFT: Modifiers = Modifiers {
+    alt: true,
+    ctrl: false,
+    shift: true,
+    mac_cmd: false,
+    command: false,
+};
+const CTRL_ALT: Modifiers = Modifiers {
+    alt: true,
+    ctrl: true,
+    shift: false,
     mac_cmd: false,
     command: true,
 };

@@ -73,14 +73,14 @@ impl Fixture {
     }
 
     /// 開いているメニューの、チェック付きの項目のノード。
-    fn menu_check<'a>(&'a self, item: &'a str) -> Option<egui_kittest::Node<'a>> {
+    pub(super) fn menu_check<'a>(&'a self, item: &'a str) -> Option<egui_kittest::Node<'a>> {
         self.harness
             .query_all_by_role_and_label(Role::CheckBox, item)
             .find(in_menu_popup)
     }
 
     /// 開いているメニューのチェック付きの項目のチェックの状態。 項目がなければ失敗する。
-    fn menu_checked(&self, item: &str) -> Option<Toggled> {
+    pub(super) fn menu_checked(&self, item: &str) -> Option<Toggled> {
         let node = self.menu_check(item);
         assert!(node.is_some(), "「{item}」のチェック付きの項目がある");
         node.and_then(|node| node.accesskit_node().toggled())
@@ -93,7 +93,7 @@ impl Fixture {
 
     /// 描画されているメニュー (メニューバーと、開いているメニューとサブメニューのポップアップ) の数。
     /// 押す前と後で比べて、サブメニューが開いたかを知る。
-    fn menu_count(&self) -> usize {
+    pub(super) fn menu_count(&self) -> usize {
         self.harness
             .root()
             .children_recursive()
@@ -102,7 +102,7 @@ impl Fixture {
     }
 
     /// メニュー `menu` を開いて、チェック付きの項目 `item` を押す。
-    fn choose_menu_check(&mut self, menu: &str, item: &str) {
+    pub(super) fn choose_menu_check(&mut self, menu: &str, item: &str) {
         self.click_menu(menu);
         let node = self.menu_check(item);
         assert!(node.is_some(), "「{item}」のチェック付きの項目がある");
@@ -209,7 +209,7 @@ impl Fixture {
     }
 
     /// 開いているメニューの、無効の項目の名前 (上から)。
-    fn popup_disabled_labels(&self) -> Vec<String> {
+    pub(super) fn popup_disabled_labels(&self) -> Vec<String> {
         self.popup_items()
             .into_iter()
             .filter(|item| item.disabled)
@@ -434,13 +434,10 @@ fn m2_view_menu_items() {
             ("全体を表示", "パネル"),
         ])
     );
-    assert_eq!(
-        fixture.popup_disabled_labels(),
-        ["お手本のピッチ", "ピッチカーブ"]
-    );
-    // 無効の 2 つはチェックを付けない
+    // 「ピッチカーブ」は f031 で有効になった (起動直後はチェックあり)
+    assert_eq!(fixture.popup_disabled_labels(), ["お手本のピッチ"]);
     assert_eq!(fixture.menu_checked("お手本のピッチ"), Some(Toggled::False));
-    assert_eq!(fixture.menu_checked("ピッチカーブ"), Some(Toggled::False));
+    assert_eq!(fixture.menu_checked("ピッチカーブ"), Some(Toggled::True));
 
     // 「パネル」を開くと 3 つのチェック付きの項目が出る (有効で、起動時はどれもチェックあり)。 開いたメニューが増える
     let menus = fixture.menu_count();
@@ -1051,7 +1048,7 @@ impl Fixture {
 }
 
 /// 表の「無効」の項目 (メニュー, 項目)。 条件で無効になる項目 (「元に戻す」など) は含めない。
-const DISABLED_ITEMS: [(&str, &str); 22] = [
+const DISABLED_ITEMS: [(&str, &str); 21] = [
     ("ファイル", "最近使ったプロジェクト"),
     ("ファイル", "MIX 音源を書き出す…"),
     ("編集", "すべての音符を選択"),
@@ -1069,7 +1066,6 @@ const DISABLED_ITEMS: [(&str, &str); 22] = [
     ("再生", "比較して聴く"),
     ("再生", "左右で比較"),
     ("表示", "お手本のピッチ"),
-    ("表示", "ピッチカーブ"),
     ("ヘルプ", "使い方"),
     ("ヘルプ", "ショートカット一覧"),
     ("ヘルプ", "ライセンス表記"),

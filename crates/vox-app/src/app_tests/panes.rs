@@ -585,12 +585,23 @@ fn lower_pane_ignores_wheel_and_press() {
     let playhead = fixture.app().playhead();
     let selection = fixture.app().selection();
     let history = fixture.session().history_len();
+    let axis = fixture.app().vocal_editor().axis;
 
+    // マウスホイールは「ミキサー」のタブでは何もしない (「ボーカル編集」では縦横のスクロールと拡大・縮小をする)
+    fixture.click_button("ミキサー");
     fixture.hover(pos);
     fixture.lines(10.0, NONE);
     fixture.lines(10.0, SHIFT);
     fixture.lines(-5.0, CTRL);
     fixture.pixels(300.0, NONE);
+    assert_eq!(fixture.app().viewport().start_sec, view_start);
+    assert_eq!(fixture.app().vertical_scroll(), vertical);
+    assert_eq!(fixture.app().vocal_editor().axis, axis);
+    fixture.click_button("ボーカル編集");
+    assert_eq!(fixture.app().lower_tab(), LowerTab::VocalEditor);
+
+    // 押す操作とドラッグは、どちらのタブでも何もしない
+    fixture.hover(pos);
     fixture.click_at(pos);
     fixture.drag(pos, pos + vec2(80.0, 30.0));
 

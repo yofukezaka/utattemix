@@ -168,6 +168,8 @@ impl VoxApp {
         // 境界の幅は、次の `apply_view` が表示設定の値にする
         self.cancel_tools(CancelKind::Discard);
         self.timeline.lane_axis.vertical_scroll = 0.0;
+        // 同じ TrackId が別のトラックを指しうるため、ボーカル編集の縦の表示位置を置き直す (拡大率とカーブの表示は変えない)
+        self.vocal_editor.request_recenter();
         self.apply_view(view);
         ctx.memory_mut(|memory| {
             if let Some(id) = memory.focused() {

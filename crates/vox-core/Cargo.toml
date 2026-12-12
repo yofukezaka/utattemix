@@ -5,6 +5,11 @@ edition.workspace = true
 rust-version.workspace = true
 license = "MIT"
 
+[features]
+# 別のクレートのテストが、コマンドでは作れない版 (解析結果の違う版) を履歴に積むための口 (`Session::push_version_for_test`)。
+# 本番のビルドには入れない。 vox-app が `[dev-dependencies]` でだけ有効にする。
+test-hooks = []
+
 [dependencies]
 crossbeam-channel = "0.5.17"
 serde = { version = "1.0.230", features = ["derive"] }

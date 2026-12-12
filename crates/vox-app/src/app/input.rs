@@ -4,8 +4,8 @@
 //! `EditTool` の状態機械で動かし、ここは出来事を届ける。
 //! `VoxApp` の子モジュールのため、`VoxApp` の非公開のフィールドを読み書きできる。
 
-use eframe::egui::{self, Event, MouseWheelUnit, PointerButton, Pos2};
-use vox_core::TrackId;
+use eframe::egui::{self, Event, MouseWheelUnit, PointerButton, Pos2, Rect};
+use vox_core::{Seconds, TrackId};
 
 use super::menu::EditAction;
 use super::{Layout, VoxApp};
@@ -21,12 +21,35 @@ use crate::wheel::{WheelDelta, WheelModifiers};
 /// 1 フレームに届いた入力のうち、タイムラインとパネルが使うもの。 届いた順に処理する。
 #[derive(Debug, Clone, Copy)]
 enum InputEvent {
-    Wheel(WheelModifiers, WheelDelta),
+    /// ホイール。 修飾キーは、押されているキーのまま持つ。 どの `WheelModifiers` にするかは、ポインターの位置で決まる
+    /// (Alt は、ボーカル編集の中身の領域の上でだけ別の状態にする)。
+    Wheel(WheelKeys, WheelDelta),
     Press(Pos2),
     Move(Pos2),
     Release(Pos2),
     /// ウィンドウがフォーカスを失った (離すイベントが来ないままドラッグが終わる場合がある)。
     FocusLost,
+}
+
+/// ホイールのイベントのときに押されていた修飾キー (Ctrl は Command を含む)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WheelKeys {
+    ctrl: bool,
+    shift: bool,
+    alt: bool,
+}
+
+impl WheelKeys {
+    /// タイムラインとトラック一覧の上での修飾キーの状態。 Alt は押していないものとして扱う
+    /// (Alt+ホイールは、修飾キーなしと同じ操作。 Alt+Shift+ホイールは Shift+ホイールと同じ操作)。
+    fn for_timeline(self) -> WheelModifiers {
+        WheelModifiers::from_flags(self.ctrl, self.shift, false)
+    }
+
+    /// ボーカル編集の中身の領域の上での修飾キーの状態。
+    fn for_vocal_editor(self) -> WheelModifiers {
+        WheelModifiers::from_flags(self.ctrl, self.shift, self.alt)
+    }
 }
 
 impl VoxApp {
@@ -53,11 +76,31 @@ impl VoxApp {
 
         for event in events {
             match event {
-                InputEvent::Wheel(modifiers, delta) => {
-                    // ホイール: トラック一覧とタイムラインの上だけ。 ツールバー・メニュー・ステータス表示の上は無視する
+                InputEvent::Wheel(keys, delta) => {
+                    // ホイール: トラック一覧、タイムライン、「ボーカル編集」の中身の上だけ。
+                    // ツールバー・メニュー・ステータス表示の上は無視する
                     let Some(pos) = pos.filter(|pos| panels::is_base_layer_at(ctx, *pos)) else {
                         continue;
                     };
+                    if let Some(area) = self.layout.vocal_editor_area {
+                        let over_area = area.contains(pos);
+                        let over_keys = self
+                            .layout
+                            .vocal_editor_keys
+                            .is_some_and(|r| r.contains(pos));
+                        if over_area || over_keys {
+                            self.on_vocal_editor_wheel(
+                                keys,
+                                delta,
+                                pos,
+                                area,
+                                over_area,
+                                project_len,
+                            );
+                            continue;
+                        }
+                    }
+                    let modifiers = keys.for_timeline();
                     let over_timeline = self.layout.timeline.is_some_and(|r| r.contains(pos));
                     let over_list = self.layout.track_list.is_some_and(|r| r.contains(pos));
                     if over_timeline || over_list {
@@ -155,6 +198,38 @@ impl VoxApp {
             .show_cursor(ctx, self.layout.side_pane_handle, pos);
         // ドラッグで開始位置補正が変わると、プロジェクトの長さが変わる
         self.timeline.clamp(tracks, self.project_len_sec());
+    }
+
+    /// 「ボーカル編集」の中身の上のホイール。 `area` は右の領域、`over_area` はポインターが右の領域の上にあるか
+    /// (なければ左の列の上)。 段の数え方と端数は、タイムラインと同じ `WheelAccumulator` を使う。
+    /// Ctrl は横の拡大・縮小 (右の領域ではポインターの位置の時刻を、左の列では表示幅の中央の時刻を固定点にする)、
+    /// Shift は横のスクロール、Alt は縦の拡大・縮小 (ポインターの y の音高を保つ)、なしは縦のスクロール。
+    fn on_vocal_editor_wheel(
+        &mut self,
+        keys: WheelKeys,
+        delta: WheelDelta,
+        pos: Pos2,
+        area: Rect,
+        over_area: bool,
+        project_len: Seconds,
+    ) {
+        let modifiers = keys.for_vocal_editor();
+        let notches = self.timeline.feed_wheel(modifiers, delta);
+        if notches == 0 {
+            return;
+        }
+        match modifiers {
+            WheelModifiers::None => self.vocal_editor.axis.scroll_by_notches(notches),
+            WheelModifiers::Alt => self
+                .vocal_editor
+                .axis
+                .zoom_by_notches_at(f64::from(pos.y - area.top()), notches),
+            WheelModifiers::Shift | WheelModifiers::Ctrl => {
+                let pointer_x = over_area.then(|| f64::from(pos.x - area.left()));
+                self.timeline
+                    .on_time_wheel(modifiers, notches, pointer_x, project_len);
+            }
+        }
     }
 
     /// パネルの境界の上で押した。 押した位置が境界の上なら押し始める。 `Rect::contains` は両端を含むため、境界どうしが
@@ -282,7 +357,11 @@ fn input_event(event: &Event) -> Option<InputEvent> {
                 MouseWheelUnit::Line | MouseWheelUnit::Page => WheelDelta::Lines(toward_user),
             };
             Some(InputEvent::Wheel(
-                WheelModifiers::from_flags(modifiers.ctrl || modifiers.command, modifiers.shift),
+                WheelKeys {
+                    ctrl: modifiers.ctrl || modifiers.command,
+                    shift: modifiers.shift,
+                    alt: modifiers.alt,
+                },
                 delta,
             ))
         }

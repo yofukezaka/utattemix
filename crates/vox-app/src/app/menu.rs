@@ -273,7 +273,8 @@ impl VoxApp {
     }
 
     /// 「表示」メニューの項目を並べ、選ばれた項目を `outcome` に入れる。 下段のタブと右ペインの表示は、
-    /// メニューを開いた時点の状態にチェックを付ける。 「パネル」のサブメニューの項目は、パネルを直接隠す・出す。
+    /// メニューを開いた時点の状態にチェックを付ける。 「ピッチカーブ」と「パネル」のサブメニューの項目は、
+    /// 表示を直接切り替える。
     fn view_menu(&mut self, ui: &mut egui::Ui, outcome: &mut MenuOutcome) {
         for tab in [LowerTab::VocalEditor, LowerTab::MixerTab] {
             if menu_items::check_item(ui, tab.label(), true, self.lower_tab == tab) {
@@ -287,8 +288,10 @@ impl VoxApp {
             }
         }
         ui.separator();
-        for label in ["お手本のピッチ", "ピッチカーブ"] {
-            menu_items::check_item(ui, label, false, false);
+        menu_items::check_item(ui, "お手本のピッチ", false, false);
+        // 「ピッチカーブ」は、ボーカル編集のカーブの表示・非表示 (UI 状態で、保存しない)。 パネルの項目と同じく直接切り替える
+        if menu_items::check_item(ui, "ピッチカーブ", true, self.vocal_editor.show_curve) {
+            self.vocal_editor.show_curve = !self.vocal_editor.show_curve;
         }
         ui.separator();
         for (label, action) in [
