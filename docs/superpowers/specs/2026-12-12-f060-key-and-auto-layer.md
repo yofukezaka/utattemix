@@ -3,7 +3,7 @@
 - 日付: 2026-12-12
 - design doc: [2026-12-12-phase2-auto-pitch-correction-design.md](2026-12-12-phase2-auto-pitch-correction-design.md)
 - 対象クレート: vox-model、vox-io、vox-core、vox-app
-- 依存: #107 (f051。 保存形式の版 4、`Note::has_manual_edit` の拡張)。 round 3 の 1 つ目のほかの feature (f052〜f056) と round 2 の再生の feature には依存しない。 f061・f063 は本 feature に依存する
+- 依存: #107 (f051。 保存形式の版 4、`Note::has_manual_edit` の拡張)。 round 3 の 1 つ目のほかの feature (f052〜f056) と round 2 の再生の feature には依存しない。 f061・f062・f063 は本 feature に依存する
 
 ## 目的
 
@@ -20,7 +20,7 @@
 | 3. (土台) 補正をかけたときのキーを記録する型と保存 (知らせは f062、`auto` を変えないことは f061) | `### 補正の記録`、`### 保存形式の版 5` | 対象 | KA8、KA10、KA11 |
 | 16. (土台) 有効値を `manual` → `auto` → `base` の順にする (操作での確かめは f061) | `### auto の層` | 対象 | KA1 |
 | 25. 補正だけの音符は `Note::has_manual_edit` が偽 (印の表示は f063) | `### auto の層` | 対象 | KA2 |
-| 30. キーはプロジェクトに保存し Undo できる、黒鍵の名前 | `### キーの型`、`### SetKey`、`### 保存形式の版 5` | 対象 | KA4、KA5、KA8 |
+| 30. キーはプロジェクトに保存し Undo できる、黒鍵の名前 | `### キーの型`、`### SetKey`、`### 保存形式の版 5` | 対象 | KA4、KA5、KA8、KA9、KA10、KA11 |
 
 ## 実装範囲
 
@@ -105,9 +105,9 @@
 | KA6 | 一覧から `A minor` を選ぶと表示が `A minor` になり、ドキュメントのキーが主音 9・短調になり、Undo で `キーなし` に戻る。 キーを選んだプロジェクトを開くと、そのキーが出る。 最も長い名前を選んでも表示が切れない | 「キーなし」と 24 種の切り替え | 1 |
 | KA7 | カラオケ音源・歌ってみたボーカルを読み込み、解析が完了しても、キーが変わらない (キーなしのまま、選んだキーのまま) | 読み込みと解析の完了の前と後 | 2 |
 | KA8 | キー (なし、`C major`、`B minor`)、補正の記録 (なし、`reanalyzed` が偽・真)、`center.auto` (なし、値あり) を持つドキュメントを保存して開くと同じ値になり、編集履歴の各版でも同じになる。 自動保存から復旧しても同じ値になる。 保存したファイルの版が 5 である | 各値の有無。 主音 0 と 11 | 1、3、30 |
-| KA9 | 版 4・3・2・1 のプロジェクトを開くと版 5 に移行して開け、キーが「キーなし」、補正の記録がなし、すべての `auto` が `None` になる。 編集履歴の版の数も変わらない | 版 1〜4 | 1 (原則 1) |
-| KA10 | 版 5 の `project.json` で、`key` か `auto_pitch` が欠けている、`tonic` が 12・-1・整数でない、`mode` が未知の文字、`auto_pitch` の `reanalyzed` が欠けているか真偽値でない、`center.auto` が文字か `center.base` ± 1200 の外、`modulation_scale` の `auto` が `null` でないと「開けない」になる。 `tonic` が 0 と 11、`center.auto` が `center.base` ± 1200 ちょうどなら開ける。 `history.bin` の同じ不正は「編集履歴を読み込めなかった」になる | `tonic` の 0・11・12・-1。 `center.base` ± 1200 とその外 | 1、3 |
-| KA11 | `project.json` の版が 6 のプロジェクトと、`project.json` は版 5 で `history.bin` のヘッダーの版が 6 のプロジェクトは、新しい版 (`OpenError::NewerVersion`) として開けない | 版 5 と 6 | 1、3 |
+| KA9 | 版 4・3・2・1 のプロジェクトを開くと版 5 に移行して開け、キーが「キーなし」、補正の記録がなし、すべての `auto` が `None` になる。 編集履歴の版の数も変わらない | 版 1〜4 | 30 (原則 1) |
+| KA10 | 版 5 の `project.json` で、`key` か `auto_pitch` が欠けている、`tonic` が 12・-1・整数でない、`mode` が未知の文字、`auto_pitch` の `key` が欠けている、`auto_pitch` の `key` の `tonic` か `mode` が同じ条件で不正、`auto_pitch` の `reanalyzed` が欠けているか真偽値でない、`center.auto` が文字か `center.base` ± 1200 の外、`modulation_scale` の `auto` が `null` でないと「開けない」になる。 `tonic` が 0 と 11、`center.auto` が `center.base` ± 1200 ちょうどなら開ける。 `history.bin` の同じ不正は「編集履歴を読み込めなかった」になる | `tonic` の 0・11・12・-1 (`key` と `auto_pitch` の `key` の両方)。 `center.base` ± 1200 とその外 | 1、3、30 |
+| KA11 | `project.json` の版が 6 のプロジェクトと、`project.json` は版 5 で `history.bin` のヘッダーの版が 6 のプロジェクトは、新しい版 (`OpenError::NewerVersion`) として開けない | 版 5 と 6 | 1、3、30 |
 | KA12 | spec.md・tech-spec・glossary が `### 文書` のとおりに改められ、新しい ADR が決定と理由を持つ | なし | 1、2 |
 
 ## 受け入れ条件
