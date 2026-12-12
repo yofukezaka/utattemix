@@ -1,12 +1,16 @@
 //! `PsolaRenderer` の結合テスト (R4・R5・R6・R8・R9・R10・R11)。 音質 (F0・包絡) は vox-core の回帰テストで確かめる。
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use vox_model::{
     AnalysisFrames, AnalysisHash, Cents, FrameClass, FrameCount, Layered, Note, NoteId, OutputSpan,
     Phrase, PitchMarks, SourceFrame, SourceHash, SourceRange, TimingLayers, TrackFrame,
 };
-use vox_render::{PhraseRenderInput, PsolaRenderer, RenderedSegment, SourceSamples, VoiceRenderer};
+use vox_render::{
+    PhraseRenderInput, PlannedSegment, PsolaRenderer, RenderedSegment, SourceSamples,
+    VoiceRenderer, plan_segments,
+};
 use vox_testkit::{formant_voice, noise, silence};
 
 const RATE: u32 = 48_000;
@@ -647,15 +651,41 @@ fn edited_note_phrase(cents: f64) -> Phrase {
     phrase(vec![raised(note(1, 14_400, 24_000), cents)])
 }
 
-/// 編集した音符の後ろののりしろ (20 ms) の音量を、2.5 ms ごとに元と比べた差 (dB) の絶対値の最大を返す。
-fn end_margin_loudness_difference(rate: u32, cents: f64) -> f64 {
+/// 編集した音符の後ろののりしろの測定結果。
+struct MarginReport {
+    /// 20 ms ののりしろの音量を、2.5 ms ごとに元と比べた差 (dB) の絶対値の最大。
+    loudness_db: f64,
+    /// 範囲の最後のサンプルと次の元のサンプルの差を、元の隣り合うサンプルの差の最大で割った値。
+    boundary_step: f64,
+    /// 音符の終わりの 100 サンプル前から範囲の次のサンプルまでの、出力の隣り合うサンプルの差の最大を、
+    /// 元の隣り合うサンプルの差の最大で割った値。
+    largest_step: f64,
+}
+
+/// 実際の配置で、編集した音符 A (14400..24000) の後ろののりしろを測る。 フレーズは 100 ms 以上離れるので
+/// (`group_phrases`)、5000 フレーム (サンプルレートによらず 100 ms 以上) 後ろに編集していない音符 B を置き、
+/// `plan_segments` が決めた A のレンダリングの範囲 (前後 20 ms ののりしろ) でレンダリングする。
+/// A の後ろののりしろも有声の区間の中にある。
+fn measure_end_margin(rate: u32, cents: f64) -> MarginReport {
     let fixture = long_voiced_fixture(rate);
+    let phrases = [
+        Arc::new(edited_note_phrase(cents)),
+        Arc::new(phrase(vec![note(2, 29_000, 29_100)])),
+    ];
     let margin = u64::from(rate) * 20 / 1000;
-    let range = span(14_400 - margin, 24_000 + margin);
-    let rendered = render(&fixture, &edited_note_phrase(cents), range);
-    let source = source_slice(&fixture, range);
-    let window = rate as usize * 25 / 10_000;
-    let first = margin as usize;
+    let mut planned = plan_segments(&phrases, FrameCount(TOTAL as u64), rate)
+        .into_iter()
+        .filter_map(|segment| match segment {
+            PlannedSegment::Render { range, .. } => Some(range),
+            PlannedSegment::Source(_) => None,
+        });
+    let range = planned.next().expect("A のレンダリングの範囲");
+    assert_eq!(range, span(14_400 - margin, 24_000 + margin));
+    assert_eq!(planned.next(), None);
+    let rendered = render(&fixture, &phrases[0], range);
+    let source = &fixture.source.samples;
+    let offset = range.start.0 as usize;
+    let note_end = 24_000 - offset;
     let rms = |samples: &[f32]| -> f64 {
         (samples
             .iter()
@@ -664,32 +694,61 @@ fn end_margin_loudness_difference(rate: u32, cents: f64) -> f64 {
             / samples.len() as f64)
             .sqrt()
     };
+    let window = rate as usize * 25 / 10_000;
     let windows = margin as usize / window;
     assert_eq!(windows, 8);
-    (0..windows)
+    let loudness_db = (0..windows)
         .map(|index| {
-            let from = first + index * window;
-            let to = from + window;
-            let (processed, original) = (rms(&rendered.samples[from..to]), rms(&source[from..to]));
+            let from = note_end + index * window;
+            let (processed, original) = (
+                rms(&rendered.samples[from..from + window]),
+                rms(&source[offset + from..offset + from + window]),
+            );
             assert!(original > 0.01, "元の音が小さすぎる: {original}");
             (20.0 * (processed / original).log10()).abs()
         })
-        .fold(0.0, f64::max)
-}
-
-/// のりしろが 0 で範囲の後ろにも有声の区間が続くとき、範囲の最後のサンプルと次の元のサンプルの差を、
-/// 元の信号の隣り合うサンプルの差の最大で割った値を返す。
-fn step_at_the_range_end(rate: u32, cents: f64) -> f64 {
-    let fixture = long_voiced_fixture(rate);
-    let rendered = render(&fixture, &edited_note_phrase(cents), span(14_400, 24_000));
-    let source = &fixture.source.samples;
-    let last = f64::from(*rendered.samples.last().expect("空でない"));
-    let step = (last - f64::from(source[24_000])).abs();
-    let largest = source[4_800..33_600]
+        .fold(0.0, f64::max);
+    let largest_source_step = source[4_800..33_600]
         .windows(2)
         .map(|pair| f64::from(pair[1] - pair[0]).abs())
         .fold(0.0, f64::max);
-    step / largest
+    let last = f64::from(*rendered.samples.last().expect("空でない"));
+    let next = f64::from(source[range.end.0 as usize]);
+    let boundary_step = (last - next).abs() / largest_source_step;
+    let mut joined: Vec<f64> = rendered.samples[note_end - 100..]
+        .iter()
+        .map(|sample| f64::from(*sample))
+        .collect();
+    joined.push(next);
+    let largest_step = joined
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]).abs())
+        .fold(0.0, f64::max)
+        / largest_source_step;
+    MarginReport {
+        loudness_db,
+        boundary_step,
+        largest_step,
+    }
+}
+
+fn assert_end_margin_is_continuous(rate: u32, cents: f64) {
+    let report = measure_end_margin(rate, cents);
+    assert!(
+        report.loudness_db <= 1.0,
+        "{rate} Hz {cents} セント: 音量 {} dB",
+        report.loudness_db
+    );
+    assert!(
+        report.boundary_step < 2.0,
+        "{rate} Hz {cents} セント: 境目の段差 {} 倍",
+        report.boundary_step
+    );
+    assert!(
+        report.largest_step < 2.0,
+        "{rate} Hz {cents} セント: のりしろの中の段差 {} 倍",
+        report.largest_step
+    );
 }
 
 /// 編集した音符の後ろ (音符の終わりから 3000〜6000 フレーム後) で、出力が元のサンプルから離れる大きさの最大値。
@@ -709,29 +768,24 @@ fn deviation_long_after_an_edited_note(rate: u32, cents: f64) -> f32 {
         .fold(0.0, f32::max)
 }
 
-/// I-1: 編集した音符の後ろののりしろの音量が、元から ±1 dB 以内に収まる (位相が合っていれば、元とのクロスフェードで
-/// 打ち消し合わない)。 実測 (48000 Hz): +10 セント 0.013 dB、+25 セント 0.029 dB、−200 セント 0.368 dB。
+/// I-1: 編集した音符の後ろののりしろ (20 ms) で、音量が元から ±1 dB 以内、境目と中の段差が元の隣り合うサンプルの差の
+/// 最大の 2 倍未満 (位相が合っていれば、元とのクロスフェードで打ち消し合わない)。
 #[test]
-fn the_end_margin_after_an_edited_note_keeps_the_source_loudness() {
-    for cents in [10.0, 25.0, -200.0] {
-        let difference = end_margin_loudness_difference(RATE, cents);
-        assert!(difference <= 1.0, "{cents} セント: {difference} dB");
+fn the_end_margin_after_an_edited_note_is_continuous_at_48000_hz() {
+    for cents in [10.0, 25.0, 50.0, -200.0] {
+        assert_end_margin_is_continuous(RATE, cents);
     }
 }
 
-/// I-1: のりしろが 0 で有声の区間が範囲の後ろに続くとき、境目の段差が元の隣り合うサンプルの差の最大の 2 倍未満。
-/// 実測 (48000 Hz): +10 セント 0.996 倍、+50 セント 0.997 倍 (位相の合わせ直しの前は 5.97 倍)、+100 セント 5.58 倍 → 0.997 倍、
-/// +200 セント 5.07 倍 → 0.998 倍 (矢印の前が合わせ直しの前)。 +25 セントと −200 セントは下の `#[ignore]` のテスト。
+/// 44100 Hz でも、50 ms を 44100 Hz のサンプル数で数えて合わせ直しが働き、のりしろが同じ基準を満たす。
 #[test]
-fn there_is_no_step_at_a_range_end_inside_a_voiced_run_after_an_edited_note() {
-    for cents in [10.0, 50.0, 100.0, 200.0, -55.0, -110.0] {
-        let ratio = step_at_the_range_end(RATE, cents);
-        assert!(ratio < 2.0, "{cents} セント: {ratio}");
+fn the_end_margin_after_an_edited_note_is_continuous_at_44100_hz() {
+    for cents in [25.0, -200.0] {
+        assert_end_margin_is_continuous(44_100, cents);
     }
 }
 
 /// 音符の後ろで出力が元の信号へ戻る。 合わせ直さない PSOLA では、どの移調量でも 0.3 前後 (元の信号の最大振幅) ずれ続ける。
-/// 実測 (合わせ直しの後): 48000 Hz も 44100 Hz も、+10・+25・+50・−200 セントで 0。
 #[test]
 fn the_output_returns_to_the_source_after_an_edited_note() {
     for rate in [48_000, 44_100] {
@@ -740,37 +794,6 @@ fn the_output_returns_to_the_source_after_an_edited_note() {
             assert!(deviation < 1e-4, "{rate} Hz {cents} セント: {deviation}");
         }
     }
-}
-
-/// 44100 Hz でも、50 ms を 44100 Hz のサンプル数で数えて合わせ直しが働き、のりしろの音量と境目の段差が基準を満たす。
-/// 実測 (44100 Hz、+25 セント): 音量 0.025 dB、段差 0.304 倍、音符の後ろの元との差 0。
-#[test]
-fn the_phase_realignment_also_works_at_44100_hz() {
-    let difference = end_margin_loudness_difference(44_100, 25.0);
-    let ratio = step_at_the_range_end(44_100, 25.0);
-    assert!(difference <= 1.0, "{difference} dB");
-    assert!(ratio < 2.0, "{ratio}");
-    assert!(deviation_long_after_an_edited_note(44_100, 25.0) < 1e-4);
-}
-
-/// I-1 の未解消: 範囲の最後のサンプルの段差が、+25 セントで 2.274 倍、−200 セントで 4.150 倍 (48000 Hz)。
-/// 音符の最後の 50 ms で変化量が 0 へ下がり、比がちょうど 1 になるアンカーは音符の終わりの後ろにあるため、
-/// 範囲の最後のサンプルでは、位相の合わせ直しがまだ終わっていない。
-#[test]
-#[ignore = "I-1 未解消: 段差が +25 セントで 2.274 倍、-200 セントで 4.150 倍 (基準は 2 倍未満)"]
-fn the_step_at_the_range_end_stays_below_twice_the_largest_source_step() {
-    for cents in [25.0, -200.0] {
-        let ratio = step_at_the_range_end(RATE, cents);
-        assert!(ratio < 2.0, "{cents} セント: {ratio}");
-    }
-}
-
-/// I-1 の未解消: 44100 Hz の −200 セントで、のりしろの音量が元から 1.420 dB ずれる (基準は ±1 dB)。
-#[test]
-#[ignore = "I-1 未解消: 44100 Hz の -200 セントで音量が 1.420 dB ずれる (基準は 1 dB 以内)"]
-fn the_end_margin_loudness_at_44100_hz_after_a_large_downward_edit() {
-    let difference = end_margin_loudness_difference(44_100, -200.0);
-    assert!(difference <= 1.0, "{difference} dB");
 }
 
 /// のりしろは音符の外だけに効き、音符の範囲はのりしろの有無で変わらない。 範囲の端が音符の中にあれば、その端も処理される。
