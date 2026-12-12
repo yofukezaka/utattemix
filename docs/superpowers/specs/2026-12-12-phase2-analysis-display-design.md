@@ -221,7 +221,7 @@ vox-model の型 (f029 が作り、f028・f030・f031・f032 が使う。 featur
 ### 文書の更新 (合意要件 3)
 
 - f026 が CLAUDE.md の `現在の Phase：1` を 2 にし、`## リリース段階` の Phase 2 の行に「揺れの量の調整」「削除 (無音化)」「複数選択」を加える
-- f026 が、本設計の決定を [docs/tech-spec.md](../../tech-spec.md) と [docs/glossary.md](../../glossary.md) に反映し、tech-spec からの変更を ADR に残す ([docs/tech-spec.md](../../tech-spec.md) は変えた理由を `docs/adr/` に残すと定め、[docs/glossary.md](../../glossary.md) は新しい用語を表に加えてから使うと定めるため)。 f027〜f032 で記述が変わる場合は、その feature の PR で合わせる
+- f026 が、本設計の決定を [docs/tech-spec.md](../../tech-spec.md) と [docs/glossary.md](../../glossary.md) に反映し、tech-spec からの変更を ADR に残す ([docs/tech-spec.md](../../tech-spec.md) は変えた理由を `docs/adr/` に残すと定め、[docs/glossary.md](../../glossary.md) は新しい用語を表に加えてから使うと定めるため)。 f027〜f033 で記述が変わる場合は、その feature の PR で合わせる
 
 ## 検討した代替案
 
