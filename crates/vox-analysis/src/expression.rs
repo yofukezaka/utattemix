@@ -25,12 +25,12 @@ const TAIL_TRIM_CENTS: f64 = 50.0;
 
 /// ドリフトの低域通過の遮断周波数 (Hz)。
 const DRIFT_CUTOFF_HZ: f64 = 3.0;
-/// 低域通過の前後を直線で埋めるフレーム数 (200 フレーム/s で 300 ms)。
-const EDGE_PAD_FRAMES: usize = 60;
-/// 端の直線の短い当てはめ (一様重み) の長さ (フレーム数。 200 フレーム/s で 180 ms)。
-const EDGE_FIT_SHORT_FRAMES: usize = 36;
-/// 端の直線の長い当てはめ (Hann 重み) の長さ (フレーム数。 200 フレーム/s で 540 ms)。
-const EDGE_FIT_LONG_FRAMES: usize = 108;
+/// 低域通過の前後を直線で埋める長さ (ms。 200 フレーム/s で 60 フレーム)。
+const EDGE_PAD_MS: u64 = 300;
+/// 端の直線の短い当てはめ (一様重み) の長さ (ms。 200 フレーム/s で 36 フレーム)。
+const EDGE_FIT_SHORT_MS: u64 = 180;
+/// 端の直線の長い当てはめ (Hann 重み) の長さ (ms。 200 フレーム/s で 108 フレーム)。
+const EDGE_FIT_LONG_MS: u64 = 540;
 /// 短い当てはめの残差の二乗平均平方根 (セント) がこれ以下なら、短い当てはめだけを使う。
 const EDGE_FIT_RESIDUAL_LOW_CENTS: f64 = 3.0;
 /// 短い当てはめの残差の二乗平均平方根 (セント) がこれ以上なら、長い当てはめだけを使う。
@@ -199,9 +199,35 @@ impl Biquad {
     }
 }
 
+/// 端の直線の当てはめの窓の長さと、埋める長さ (フレーム数)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct EdgeFrames {
+    /// 短い当てはめの窓。
+    short: usize,
+    /// 長い当てはめの窓。
+    long: usize,
+    /// 低域通過の前後を埋める長さ。
+    pad: usize,
+}
+
+impl EdgeFrames {
+    /// フレームのレート `frame_rate` (Hz) で、`EDGE_FIT_SHORT_MS`・`EDGE_FIT_LONG_MS`・`EDGE_PAD_MS` を
+    /// フレーム数にする (ms × レート / 1000 の切り捨て。 `frames_within` と同じ丸め)。 窓は 1 フレーム以上。
+    /// 200 フレーム/s で 36・108・60、100 フレーム/s で 18・54・30。
+    fn at_rate(frame_rate: f64) -> EdgeFrames {
+        let frames =
+            |milliseconds: u64| (milliseconds as f64 * frame_rate / 1000.0).floor() as usize;
+        EdgeFrames {
+            short: frames(EDGE_FIT_SHORT_MS).max(1),
+            long: frames(EDGE_FIT_LONG_MS).max(1),
+            pad: frames(EDGE_PAD_MS),
+        }
+    }
+}
+
 /// 4 次 Butterworth の低域通過 (遮断 3 Hz。 レートは解析のフレームのレート `frame_rate`) を前向きと後ろ向きに
-/// かける (位相ずれなし)。 端は、端の傾きを延ばした直線 (`edge_line`) で 60 フレームを足してからかけ、足した分を
-/// 捨てる。
+/// かける (位相ずれなし)。 端は、端の傾きを延ばした直線 (`edge_line`) で 300 ms (200 フレーム/s で 60 フレーム)
+/// を足してからかけ、足した分を捨てる。
 ///
 /// 4 次は Q = 1 / (2 cos(π/8)) と Q = 1 / (2 cos(3π/8)) の 2 次の 2 つ。 前後でかけた後の振幅の比は
 /// 1 / (1 + (f / 3)^8) (双一次変換のひずみ補正で、遮断の 3 Hz はどのレートでも 0.5)。
@@ -221,9 +247,10 @@ fn zero_phase_lowpass(values: &[f64], frame_rate: f64) -> Vec<f64> {
             1.0 / (2.0 * (3.0 * PI / 8.0).cos()),
         ),
     ];
-    let pad = EDGE_PAD_FRAMES;
-    let start = edge_line(values, true);
-    let end = edge_line(values, false);
+    let edge_frames = EdgeFrames::at_rate(frame_rate);
+    let pad = edge_frames.pad;
+    let start = edge_line(values, true, edge_frames);
+    let end = edge_line(values, false, edge_frames);
     let mut extended = Vec::with_capacity(values.len() + 2 * pad);
     extended.extend(
         (1..=pad)
@@ -257,20 +284,20 @@ struct EdgeLine {
 
 /// 区間 `values` の端 (`from_start` が真なら先頭、偽なら末尾。 末尾は内側へ向きを反転して数える) から延ばす直線。
 ///
-/// 端から内側の短い窓 (一様重み、`EDGE_FIT_SHORT_FRAMES`) と長い窓 (Hann 重み、`EDGE_FIT_LONG_FRAMES`) の、
+/// 端から内側の短い窓 (一様重み、`edge_frames.short`) と長い窓 (Hann 重み、`edge_frames.long`) の、
 /// 2 本の重み付き最小二乗の直線を作り、短い当てはめの残差の二乗平均平方根 r から
 /// λ = clamp((6 − r) / (6 − 3), 0, 1) を求めて λ · 短 + (1 − λ) · 長 とする。 山・谷・中心を横切る位相によらず
 /// ビブラートの端の傾きを小さくしつつ (短い当てはめは残差が大きいので長い当てはめに寄る)、1 Hz のような
 /// ゆっくりした揺れの傾きを追う (残差が小さいので短い当てはめに寄る)。 窓の長さは区間の長さまで。
 /// 窓が 4 フレーム未満なら傾き 0・窓の平均、1 フレームなら傾き 0・そのフレームの値。
-fn edge_line(values: &[f64], from_start: bool) -> EdgeLine {
+fn edge_line(values: &[f64], from_start: bool, edge_frames: EdgeFrames) -> EdgeLine {
     let inward: Vec<f64> = if from_start {
         values.to_vec()
     } else {
         values.iter().rev().copied().collect()
     };
-    let short_window = &inward[..EDGE_FIT_SHORT_FRAMES.min(inward.len())];
-    let long_window = &inward[..EDGE_FIT_LONG_FRAMES.min(inward.len())];
+    let short_window = &inward[..edge_frames.short.min(inward.len())];
+    let long_window = &inward[..edge_frames.long.min(inward.len())];
     let short = fit_line(short_window, false);
     let long = fit_line(long_window, true);
     let residual = residual_rms(short_window, short);
@@ -935,24 +962,42 @@ mod tests {
     }
 
     #[test]
+    fn edge_frames_follow_the_frame_rate() {
+        let frames = |rate: f64| {
+            let edge = EdgeFrames::at_rate(rate);
+            (edge.short, edge.long, edge.pad)
+        };
+        // 180 ms・540 ms・300 ms。
+        assert_eq!(frames(200.0), (36, 108, 60));
+        assert_eq!(frames(100.0), (18, 54, 30));
+        // 44100 Hz・hop 220 (200.45 フレーム/s): 36.08・108.2・60.1 の切り捨て。
+        assert_eq!(frames(44100.0 / 220.0), (36, 108, 60));
+        // 窓は 1 フレーム以上 (埋める長さは 0 になりうる)。
+        assert_eq!(frames(4.0), (1, 2, 1));
+        assert_eq!(frames(1.0), (1, 1, 0));
+    }
+
+    #[test]
     fn edge_line_of_a_straight_line_is_exact() {
+        let frames = EdgeFrames::at_rate(FRAME_RATE);
         let values: Vec<f64> = (0..200).map(|k| 10.0 + 0.5 * k as f64).collect();
-        let start = edge_line(&values, true);
+        let start = edge_line(&values, true, frames);
         assert!((start.value - 10.0).abs() < 1e-9, "{start:?}");
         assert!((start.slope - 0.5).abs() < 1e-9, "{start:?}");
         // 末尾は内側 (値が小さくなる向き) へ数えるので、傾きの符号が逆。
-        let end = edge_line(&values, false);
+        let end = edge_line(&values, false, frames);
         assert!((end.value - 109.5).abs() < 1e-9, "{end:?}");
         assert!((end.slope - -0.5).abs() < 1e-9, "{end:?}");
     }
 
     #[test]
     fn edge_line_of_short_inputs() {
+        let frames = EdgeFrames::at_rate(FRAME_RATE);
         for from_start in [true, false] {
-            let single = edge_line(&[3.0], from_start);
+            let single = edge_line(&[3.0], from_start, frames);
             assert_eq!((single.value, single.slope), (3.0, 0.0));
             // 窓が 4 フレーム未満なら、平均と傾き 0。
-            let three = edge_line(&[1.0, 2.0, 6.0], from_start);
+            let three = edge_line(&[1.0, 2.0, 6.0], from_start, frames);
             assert!((three.value - 3.0).abs() < 1e-9, "{three:?}");
             assert_eq!(three.slope, 0.0);
         }
@@ -1189,7 +1234,7 @@ mod tests {
     #[test]
     fn d6_peaks_and_untrimmed_troughs_at_the_edges_stay_out_of_the_drift() {
         // (名前、F0、先頭を確かめる、末尾を確かめる、dev の限界、|ドリフト| の限界)。
-        // |ドリフト| の限界は、実装で測った最悪 (山と山 3.477、山で始まる 2.680、先頭の浅い谷 0.804、
+        // |ドリフト| の限界は、実装で測った最悪 (山と山 3.477、山で始まる 2.680 (先頭)・2.656 (末尾の深さ 50 の谷)、先頭の浅い谷 0.804、
         // 末尾の浅い谷 2.390) の約 2 倍を小数 1 桁に切り上げた値。 f028 (奇の折り返し) の最悪は 49.562、
         // 50.378、15.113、44.428 で、どの限界も超える。
         let cases = [
@@ -1198,7 +1243,7 @@ mod tests {
                 "山で始まる",
                 vib(201, 50.0, 5.5, 0.25),
                 true,
-                false,
+                true,
                 6.0,
                 5.4,
             ),
@@ -1377,7 +1422,7 @@ mod tests {
             let f0 = scoop_vibrato_fall(240, 50.0, phase);
             let (start, end) = range_of(&f0);
             let parts = parts_of(&f0);
-            for k in 76..152 {
+            for k in 76..=152 {
                 assert!(
                     parts.dev(k) < 8.5,
                     "位相 {i}/48: フレーム {k}: dev {}",
