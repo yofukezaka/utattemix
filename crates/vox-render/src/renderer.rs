@@ -1,6 +1,6 @@
 //! フレーズのレンダリング: `VoiceRenderer` と、その唯一の実装の `PsolaRenderer`。
 
-use vox_dsp::psola_shift;
+use vox_dsp::psola_shift_with_span;
 use vox_model::{AnalysisFrames, FrameClass, Phrase, PitchMarks, SourceFrame, SourceRange};
 
 use crate::{SourceSamples, pitch_shift_curve};
@@ -34,12 +34,16 @@ const METHOD: &str = "psola-1";
 /// 有声の区間の端のつなぎと、無音化のつなぎの長さの上限 (ミリ秒)。
 const RAMP_MS: u64 = 5;
 
+/// PSOLA が、編集した範囲の後で合成の位置を分析のマークへ合わせ直すのに使う長さ (ミリ秒)。
+/// 音符の境界のつなぎ (`pitch_shift_curve` の 50 ms) と同じ。
+const ALIGN_MS: u64 = 50;
+
 /// PSOLA のレンダラー。
 ///
 /// 手順:
 /// 1. 出力を範囲の元のサンプルで初期化する。
 /// 2. 範囲と重なる有声の区間 (連続した `Voiced` のフレーム。 `[i × hop, (j + 1) × hop)` を音源の長さで切ったもの)
-///    ごとに、区間の全体 (範囲の外にはみ出す部分も含む) をチャンネルごとに `psola_shift` で処理する。
+///    ごとに、区間の全体 (範囲の外にはみ出す部分も含む) をチャンネルごとに `psola_shift_with_span` で処理する。
 ///    ピッチマークは両チャンネルで共通。 マークごとの比は、区間の中のフレームだけで `pitch_shift_curve` を
 ///    線形補間する (区間の外のフレームは使わず、区間の端のフレームの値で延長する)。
 /// 3. 区間の両端の `min(5 ms, 区間の長さ / 2)` で、元のサンプルと PSOLA の出力を線形につなぎ、範囲と重なる
@@ -89,7 +93,8 @@ impl VoiceRenderer for PsolaRenderer {
             start,
             end,
             total,
-            ramp_max: frame_index(u64::from(input.frames.sample_rate()) * RAMP_MS / 1000),
+            ramp_max: frames_in_ms(input.frames.sample_rate(), RAMP_MS),
+            align_span: frames_in_ms(input.frames.sample_rate(), ALIGN_MS),
         };
         let mut samples = interleaved[start * channels..end * channels].to_vec();
         let curve = pitch_shift_curve(input.phrase, input.frames);
@@ -119,6 +124,8 @@ struct Context<'a> {
     total: usize,
     /// 5 ms のフレーム数。
     ramp_max: usize,
+    /// 位相の合わせ直しに使う 50 ms のフレーム数。
+    align_span: usize,
 }
 
 impl Context<'_> {
@@ -160,7 +167,7 @@ impl Context<'_> {
             for (position, slot) in signal.iter_mut().enumerate() {
                 *slot = self.interleaved[(span_start + position) * self.channels + channel];
             }
-            psola_shift(&signal, &marks, &ratios, &mut shifted);
+            psola_shift_with_span(&signal, &marks, &ratios, self.align_span, &mut shifted);
             for frame in written.clone() {
                 let position = frame - span_start;
                 let weight = run_blend_weight(position, len, ramp);
@@ -265,6 +272,11 @@ fn blend(original: f32, processed: f32, weight: f64) -> f32 {
     }
 }
 
+/// `milliseconds` ミリ秒のフレーム数 (切り捨て)。
+fn frames_in_ms(sample_rate: u32, milliseconds: u64) -> usize {
+    frame_index(u64::from(sample_rate) * milliseconds / 1000)
+}
+
 fn frame_index(value: u64) -> usize {
     usize::try_from(value).unwrap_or(usize::MAX)
 }
@@ -309,6 +321,16 @@ mod tests {
 
     fn close(actual: f64, expected: f64) -> bool {
         (actual - expected).abs() < 1e-12
+    }
+
+    #[test]
+    fn frames_in_ms_follows_the_sample_rate() {
+        assert_eq!(frames_in_ms(48_000, 50), 2_400);
+        assert_eq!(frames_in_ms(48_000, 5), 240);
+        assert_eq!(frames_in_ms(44_100, 50), 2_205);
+        assert_eq!(frames_in_ms(44_100, 5), 220);
+        assert_eq!(frames_in_ms(8_000, 50), 400);
+        assert_eq!(frames_in_ms(0, 50), 0);
     }
 
     #[test]
@@ -458,6 +480,7 @@ mod tests {
             end: range.1,
             total: 3_000,
             ramp_max: 240,
+            align_span: 2_400,
         };
         let phrase = Phrase::new(vec![test_note(note.0, note.1)]).expect("1 音符");
         let mut samples = vec![1.0_f32; range.1 - range.0];
