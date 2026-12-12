@@ -212,11 +212,13 @@ struct EdgeFrames {
 
 impl EdgeFrames {
     /// フレームのレート `frame_rate` (Hz) で、`EDGE_FIT_SHORT_MS`・`EDGE_FIT_LONG_MS`・`EDGE_PAD_MS` を
-    /// フレーム数にする (ms × レート / 1000 の切り捨て。 `frames_within` と同じ丸め)。 窓は 1 フレーム以上。
-    /// 200 フレーム/s で 36・108・60、100 フレーム/s で 18・54・30。
+    /// フレーム数にする (ms × レート / 1000 の切り捨て)。 数学的に整数になるときに、浮動小数点の誤差で 1 少なく
+    /// ならないよう、切り捨ての前に 1e-9 を足す (整数で数える `frames_within` と同じ値になる。 割り算の商が整数でない
+    /// ときの端数は、ホップが 1 万フレーム未満なら 1e-8 より大きいので、足した分で次の整数にはならない)。
+    /// 窓は 1 フレーム以上。 200 フレーム/s で 36・108・60、100 フレーム/s で 18・54・30。
     fn at_rate(frame_rate: f64) -> EdgeFrames {
         let frames =
-            |milliseconds: u64| (milliseconds as f64 * frame_rate / 1000.0).floor() as usize;
+            |milliseconds: u64| (milliseconds as f64 * frame_rate / 1000.0 + 1e-9).floor() as usize;
         EdgeFrames {
             short: frames(EDGE_FIT_SHORT_MS).max(1),
             long: frames(EDGE_FIT_LONG_MS).max(1),
@@ -972,6 +974,13 @@ mod tests {
         assert_eq!(frames(100.0), (18, 54, 30));
         // 44100 Hz・hop 220 (200.45 フレーム/s): 36.08・108.2・60.1 の切り捨て。
         assert_eq!(frames(44100.0 / 220.0), (36, 108, 60));
+        // ms × サンプルレート / (1000 × hop) がちょうど整数になるホップでも、`frames_within` と同じ値
+        // (浮動小数点の誤差で 1 少なくならない)。 22050 Hz・hop 567 は 180 ms で 7、540 ms で 21、300 ms で 11。
+        assert_eq!(frames_within(180, 567, 22050), 7);
+        assert_eq!(frames(22050.0 / 567.0), (7, 21, 11));
+        // 44100 Hz・hop 567 は 180 ms で 14、540 ms で 42、300 ms で 23。
+        assert_eq!(frames_within(180, 567, 44100), 14);
+        assert_eq!(frames(44100.0 / 567.0), (14, 42, 23));
         // 窓は 1 フレーム以上 (埋める長さは 0 になりうる)。
         assert_eq!(frames(4.0), (1, 2, 1));
         assert_eq!(frames(1.0), (1, 1, 0));
