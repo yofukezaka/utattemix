@@ -191,6 +191,40 @@ fn p3_pulse_train_marks_are_aligned_within_5_percent_of_the_period() {
 }
 
 #[test]
+fn marks_follow_the_feature_when_the_f0_period_is_off_by_1_percent() {
+    // パルスは 480 おき。 F0 は周期 485 (約 1% 長い) に当たる値。 予測だけで置くと 1 周期ごとに 5 サンプルずれるが、
+    // 範囲の中の最大値を探すので、判定対象のマークはパルスにそろう (P3 と同じ判定。 差の幅は 24 以下)。
+    let pcm = pulse_train(480, 1.0, 48000);
+    let frames = voiced_frames(200, |_| cents_of(48000.0 / 485.0));
+    let marks = marks_of(&pcm, &frames);
+    let judged: Vec<u64> = marks
+        .iter()
+        .copied()
+        .filter(|mark| (MARGIN as u64..(48000 - MARGIN) as u64).contains(mark))
+        .collect();
+    assert!(
+        judged.len() >= 80,
+        "判定対象のマークが少ない: {}",
+        judged.len()
+    );
+    // 最寄りのパルスとの符号つきの差。
+    let offsets: Vec<i64> = judged
+        .iter()
+        .map(|mark| {
+            let remainder = (*mark as i64).rem_euclid(480);
+            if remainder * 2 > 480 {
+                remainder - 480
+            } else {
+                remainder
+            }
+        })
+        .collect();
+    let spread =
+        offsets.iter().max().copied().unwrap_or(0) - offsets.iter().min().copied().unwrap_or(0);
+    assert!(spread <= 24, "差の幅 {spread} が 24 を超える");
+}
+
+#[test]
 fn p4_marks_stay_inside_voiced_runs_and_increase() {
     let pcm = note_sequence(
         SAMPLE_RATE,
@@ -454,6 +488,19 @@ fn a_cancel_requested_while_running_returns_none() {
     let progress = RecordingProgress::cancel_after_reports(2);
     let result = estimate_pitch_marks(&pcm, SAMPLE_RATE, &frames_of(&f0), &progress);
     assert_eq!(result, None);
+}
+
+#[test]
+fn a_cancel_requested_after_the_last_run_returns_none() {
+    // 有声の区間が 1 つ。 報告は最初の 0.0 と区間の後の 1 つで 2 回になり、最後の確かめでキャンセルが見つかる。
+    let pcm = harmonic(SAMPLE_RATE, 220.0, 8, 0.3, 4800);
+    let f0: Vec<Option<f64>> = (0..20)
+        .map(|frame| (frame < 10).then(|| cents_of(220.0)))
+        .collect();
+    let progress = RecordingProgress::cancel_after_reports(2);
+    let result = estimate_pitch_marks(&pcm, SAMPLE_RATE, &frames_of(&f0), &progress);
+    assert_eq!(result, None);
+    assert_eq!(progress.reports(), vec![0.0, 1.0]);
 }
 
 #[test]

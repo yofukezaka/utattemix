@@ -27,20 +27,22 @@ struct Run {
 ///
 /// 探し方: 区間の始まり `a = i × hop` から 1 周期 `T(a)` の範囲の最大値の位置を最初のマークにする。
 /// 以後は直前のマーク `p` から、予測 `p + T(p)` を中心とする ±`T(p)/4` の範囲 (`p` より後ろ、区間の終わりより
-/// 前に切る) の最大値の位置を次のマークにする。 同じ値は先頭を採る。 範囲が空になるか、予測が区間の終わり以降
-/// なら区間を終える。 `T(x)` は `x / hop` 番目のフレームの F0 の周期 (サンプル数。 最小 1)。
+/// 前に切る) の最大値の位置を次のマークにする。 同じ値は先頭を採る。 予測が区間の終わり以降
+/// なら区間を終える。 `T(x)` は `x / hop` 番目のフレームの F0 の周期 (サンプル数) を 1 以上 PCM の長さ以下に収めた値。
 ///
 /// 有声の区間は順に (並列にせず) 処理するので、同じ入力からは、スレッドの数によらずビット単位で同じ結果を返す。
 /// 進捗は処理したサンプル数の割合 (0.0 以上 1.0 以下、減らない) を `progress` に報告し、有声の区間ごとにキャンセルを
 /// 確かめる。 キャンセルが要求されていたら `None` を返す (部分的な結果は返さない)。
 ///
-/// `pcm` はモノラル。 `sample_rate` は `pcm` のサンプルレート (周期を求めるために使う)。
+/// `pcm` はモノラル。 `sample_rate` は `pcm` のサンプルレートで、`frames.sample_rate()` と等しいこと (周期を求める
+/// ために使う。 等しくなければ、デバッグビルドでは panic する)。
 pub fn estimate_pitch_marks(
     pcm: &[f32],
     sample_rate: u32,
     frames: &AnalysisFrames,
     progress: &dyn AnalysisProgress,
 ) -> Option<Vec<SourceFrame>> {
+    debug_assert_eq!(sample_rate, frames.sample_rate());
     progress.report(0.0);
     if progress.is_cancelled() {
         return None;
@@ -160,9 +162,8 @@ fn mark_run(
         // `low` は直前のマークより後ろ (`period / 4` は `period` 未満)。
         let low = predicted - period / 4;
         let high = (predicted + period / 4).min(end - 1);
-        if low > high {
-            break;
-        }
+        // `predicted < end` なので `low <= predicted <= high`。 範囲は空にならない。
+        debug_assert!(low <= high);
         mark = argmax(pcm, low, high);
         marks.push(SourceFrame(mark as u64));
     }
