@@ -37,3 +37,12 @@ Phase 2 round 1 (解析と表示) の設計 ([design doc](../superpowers/specs/2
 
 - round 1 では、vox-dsp を作っても `Resampler` を移さず、vox-engine の内部に置いたままとする。 round 1 は音を変えない (ヌルテストを変えずに通す) ため、再生経路のコードに触れない。
 - `Resampler` は、再生経路をセグメント化する round 2 で vox-dsp へ移す。 そのとき、vox-engine の依存に vox-dsp を加え、tech-spec の `## クレート構成` の表を更新する。
+
+## 追記 (2026-12-12、f045)
+
+Phase 2 round 2 の f045 ([feature doc](../superpowers/specs/2026-12-12-f045-resampler-to-dsp.md)) で、上の「影響と扱い」のとおり、rubato を包む部分を vox-dsp へ移した。 音は変えていない。
+
+- vox-dsp (`crates/vox-dsp/src/resample.rs`) に移したもの: `StreamResampler`。 rubato の方式の選択 (固定比 `Fft` で入力のバッファに収まる組は固定比、収まらない組は sinc 補間の `Async`)、遅延、入力のバッファと出力の 1 ブロック、ブロックごとの処理、使い始めの遅延の分の出力の破棄、内部の状態の初期化。 入力は呼び出し側のクロージャが入力のバッファへ書き、出力は呼び出し側のクロージャへ連続する区間ごとに渡す。
+- vox-engine (`crates/vox-engine/src/resample.rs`) に残したもの: `Resampler` (`StreamResampler` を 1 つ持つ。 再生位置との対応、トラックの入力の読み出し (開始位置補正とフェード)、左右の係数を掛けて出力に足す処理)、`ResamplerDelivery`、`ResamplerBank` (予備、回収スレッドへの手放しを含む)。 `Resampler`・`ResamplerDelivery` の公開 API と、vox-core のコードは変えていない。
+- vox-engine が vox-dsp に依存する。 vox-engine の `[dependencies]` は vox-model、vox-dsp、cpal、arc-swap、rtrb、assert_no_alloc になり、rubato は外れた。 tech-spec の `## クレート構成` の表も合わせた。
+- 選択肢と決定の内容は変えない。 上の「決定」の「このリサンプルを vox-dsp へ移す」を実施した記録である。
