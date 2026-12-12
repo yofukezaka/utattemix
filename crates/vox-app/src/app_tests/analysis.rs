@@ -36,7 +36,7 @@ fn voice_wav() -> Vec<u8> {
 
 impl Fixture {
     /// 解析を止める推定器を差したセッションで起動する。 `auto_analyze` は自動の解析をするか。
-    fn with_gate(label: &str, auto_analyze: bool) -> (Fixture, Arc<GatedEstimator>) {
+    pub(super) fn with_gate(label: &str, auto_analyze: bool) -> (Fixture, Arc<GatedEstimator>) {
         let gate = GatedEstimator::new(Pyin::new());
         let estimator = Arc::clone(&gate);
         let fixture = Fixture::with_config(label, move |config, _| {
@@ -53,7 +53,7 @@ impl Fixture {
     }
 
     /// 開いているメニューをすべて閉じてから、「補正」>「解析し直す」を開く。
-    fn open_reanalyze(&mut self) {
+    pub(super) fn open_reanalyze(&mut self) {
         if self.menu_count() > 1 {
             self.click_menu("補正");
         }
@@ -81,7 +81,7 @@ impl Fixture {
     }
 
     /// 「補正」>「解析し直す」>「音符」を選ぶ。
-    fn choose_notes(&mut self) {
+    pub(super) fn choose_notes(&mut self) {
         self.open_reanalyze();
         let node = self.menu_item("音符");
         assert!(node.is_some(), "「音符」の項目が表示されている");
@@ -92,7 +92,7 @@ impl Fixture {
     }
 
     /// 推定器が止まる (解析が動き出す) まで描画する。
-    fn wait_started(&mut self, gate: &GatedEstimator) {
+    pub(super) fn wait_started(&mut self, gate: &GatedEstimator) {
         let deadline = Instant::now() + WAIT_LIMIT;
         while !gate.started() {
             self.harness.step();
@@ -102,7 +102,7 @@ impl Fixture {
     }
 
     /// 識別子 `track` のトラックの解析結果 (今の版)。
-    fn analysis_of(&self, track: TrackId) -> Option<VocalAnalysis> {
+    pub(super) fn analysis_of(&self, track: TrackId) -> Option<VocalAnalysis> {
         self.session()
             .committed_document()
             .tracks()

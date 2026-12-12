@@ -19,6 +19,8 @@ pub const WEAK_TEXT: Color32 = Color32::from_rgb(0x9A, 0xA1, 0xB2);
 pub const ACCENT: Color32 = Color32::from_rgb(0xFF, 0x9F, 0x45);
 /// トラック一覧の選んでいる行の背景。
 pub const SELECTED_ROW: Color32 = Color32::from_rgb(0x26, 0x2A, 0x34);
+/// ガイドの済みの印 (手順が済んだ印の丸) の緑。
+pub const DONE_GREEN: Color32 = Color32::from_rgb(0x5F, 0xD3, 0x8D);
 /// 再生位置の縦線。
 pub const PLAYHEAD: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
 

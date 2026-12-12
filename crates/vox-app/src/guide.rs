@@ -1,14 +1,18 @@
 //! 右ペインの「ガイド」。 4 段階 (① 基本補正、② もっと補正、③ MIX、④ 書き出し) の見出しと、開いている段階の手順。
 //!
-//! 常に 1 つの段階だけを開く。 Phase 1 で使える手順はないため、手順はすべて無効の表示 (番号と題だけ) にし、
-//! 説明文・ボタン・スライダー・選択・結果の表示は置かない。 開いている段階は UI 状態で、保存しない。
+//! 常に 1 つの段階だけを開く。 使える手順は ① の手順 1 「歌ってみたボーカルを読み込む」だけで、題の下に読み込みの
+//! ボタンと、音符に分けた結果を出す。 ほかの手順は無効の表示 (番号と題だけ) にし、説明文・ボタン・スライダー・選択・
+//! 結果の表示は置かない。 開いている段階は UI 状態で、保存しない。
 
 use eframe::egui::{
     self, Align, Align2, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, UiBuilder, vec2,
 };
 
+use vox_core::{Session, TrackId};
+
 use crate::panels::HANDLE_WIDTH;
 use crate::theme;
+use crate::vocal_editor::vocal_editor_target;
 
 /// 段階の見出しの行の高さ (px)。
 const HEADING_HEIGHT: f32 = 32.0;
@@ -22,6 +26,8 @@ const NUMBER_FONT_SIZE: f32 = 11.0;
 const SIDE_PADDING: f32 = 8.0;
 /// 手順の丸と題の間 (px)。
 const CIRCLE_TITLE_GAP: f32 = 8.0;
+/// 結果の行の、文とボタンの間 (px)。
+const RESULT_GAP: f32 = 8.0;
 
 /// ガイドの段階。 起動時は ① を開く。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -119,10 +125,58 @@ pub fn steps(stage: GuideStage) -> &'static [GuideStep] {
     }
 }
 
+/// ① の手順 1 「歌ってみたボーカルを読み込む」の状態。 表示対象 (`vocal_editor_target` が求めるトラック) から決める。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoverVocalStep {
+    /// 歌ってみたボーカルのトラックがない。
+    NoVocal,
+    /// 表示対象の解析のジョブが動いている (解析結果を持っていても、こちらを使う)。
+    Analyzing,
+    /// 表示対象が解析結果を持つ。 `notes` は表示対象の音符の数。
+    Analyzed { notes: usize },
+    /// 表示対象が解析結果を持たず、ジョブも動いていない。
+    NotAnalyzed,
+}
+
+/// 手順 1 の状態を、最後に commit した版のドキュメントとジョブの一覧から決める。 上の行から順に判定し、最初に
+/// 当てはまるものを返す。
+pub fn cover_vocal_step(session: &Session, selected: Option<TrackId>) -> CoverVocalStep {
+    let document = session.committed_document();
+    let Some(target) = vocal_editor_target(selected, document) else {
+        return CoverVocalStep::NoVocal;
+    };
+    if session.analysis_running(target) {
+        return CoverVocalStep::Analyzing;
+    }
+    let analysis = document
+        .tracks()
+        .iter()
+        .find(|track| track.id == target)
+        .and_then(|track| track.analysis.as_ref());
+    match analysis {
+        Some(analysis) => CoverVocalStep::Analyzed {
+            notes: analysis
+                .phrases
+                .iter()
+                .map(|phrase| phrase.notes().len())
+                .sum(),
+        },
+        None => CoverVocalStep::NotAnalyzed,
+    }
+}
+
 /// `rect` にガイドを描く。 閉じている段階の見出しを押したら、その段階を `open` にする。
 /// 右ペインの高さが足りないときは縦にスクロールする。 右ペインの境界をつかむ場所 (左端の `HANDLE_WIDTH`) には、
-/// スクロールの領域も部品も置かない。
-pub fn show(ui: &mut egui::Ui, rect: Rect, open: &mut GuideStage) {
+/// スクロールの領域も部品も置かない。 ① の手順 1 は `cover` の状態で描く。 `読み込む…` か `＋ 追加` が押されたら
+/// `true` を返す (`load_enabled` が `false` のときは押せない)。
+pub fn show(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    open: &mut GuideStage,
+    cover: CoverVocalStep,
+    load_enabled: bool,
+) -> bool {
+    let mut load_pressed = false;
     ui.painter().rect_filled(rect, 0.0, theme::PANEL_BACKGROUND);
     let scroll_rect = Rect::from_min_max(
         Pos2::new((rect.left() + HANDLE_WIDTH).min(rect.right()), rect.top()),
@@ -148,11 +202,16 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, open: &mut GuideStage) {
                 }
                 if is_open {
                     for step in steps(stage) {
-                        show_step(ui, step);
+                        if stage == GuideStage::Basic && step.number == 1 {
+                            load_pressed |= show_cover_vocal_step(ui, step, cover, load_enabled);
+                        } else {
+                            show_step(ui, step);
+                        }
                     }
                 }
             }
         });
+    load_pressed
 }
 
 /// 段階の見出しの行を描く。 見出しのボタンを押したら `true`。 ② の行の右に `任意` を置く。
@@ -186,35 +245,111 @@ fn show_heading(ui: &mut egui::Ui, stage: GuideStage, is_open: bool) -> bool {
 /// 手順の行を描く。 左に番号を丸で囲んで描き (描画だけ。 部品にしない)、右に題を無効のラベルで置く。
 fn show_step(ui: &mut egui::Ui, step: &GuideStep) {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), STEP_HEIGHT), Sense::hover());
-    let center = Pos2::new(
-        row.left() + SIDE_PADDING + NUMBER_CIRCLE_RADIUS,
-        row.center().y,
-    );
-    let painter = ui.painter();
-    painter.circle_stroke(
-        center,
-        NUMBER_CIRCLE_RADIUS,
-        Stroke::new(1.0, theme::WEAK_TEXT),
-    );
-    painter.text(
-        center,
-        Align2::CENTER_CENTER,
-        step.number.to_string(),
-        FontId::proportional(NUMBER_FONT_SIZE),
-        theme::WEAK_TEXT,
-    );
-    let title_left = center.x + NUMBER_CIRCLE_RADIUS + CIRCLE_TITLE_GAP;
-    let mut title_ui = ui.new_child(
-        UiBuilder::new()
-            .max_rect(Rect::from_min_max(
-                Pos2::new(title_left.min(row.right()), row.top()),
-                row.right_bottom(),
-            ))
-            .layout(Layout::left_to_right(Align::Center)),
-    );
+    let center = step_center(row);
+    paint_number(ui, center, step.number, theme::WEAK_TEXT);
+    let mut title_ui = title_ui(ui, row, center);
     // 右ペインが狭いときは、右端で途中から欠けずに、省略記号で終える (読み上げの文言は全文)
     title_ui.add_enabled(
         false,
         egui::Label::new(step.title).selectable(false).truncate(),
     );
+}
+
+/// 手順の行 `row` の、番号の丸の中心。
+fn step_center(row: Rect) -> Pos2 {
+    Pos2::new(
+        row.left() + SIDE_PADDING + NUMBER_CIRCLE_RADIUS,
+        row.center().y,
+    )
+}
+
+/// 番号を `color` の丸で囲んで描く。
+fn paint_number(ui: &egui::Ui, center: Pos2, number: u8, color: egui::Color32) {
+    let painter = ui.painter();
+    painter.circle_stroke(center, NUMBER_CIRCLE_RADIUS, Stroke::new(1.0, color));
+    painter.text(
+        center,
+        Align2::CENTER_CENTER,
+        number.to_string(),
+        FontId::proportional(NUMBER_FONT_SIZE),
+        color,
+    );
+}
+
+/// 手順の行 `row` の、題を置く領域 (番号の丸の右から行の右端まで) を子の `Ui` にして返す。
+fn title_ui(ui: &mut egui::Ui, row: Rect, center: Pos2) -> egui::Ui {
+    ui.new_child(
+        UiBuilder::new()
+            .max_rect(Rect::from_min_max(
+                Pos2::new(title_left(center).min(row.right()), row.top()),
+                row.right_bottom(),
+            ))
+            .layout(Layout::left_to_right(Align::Center)),
+    )
+}
+
+/// 題の左端の x。 番号の丸 (中心 `center`) の右に間を空ける。
+fn title_left(center: Pos2) -> f32 {
+    center.x + NUMBER_CIRCLE_RADIUS + CIRCLE_TITLE_GAP
+}
+
+/// ① の手順 1 の行と、その下の結果の行を描く。 手順 1 の題は有効の表示で、番号は有効の色の丸で囲む。 解析結果を持つ
+/// (`Analyzed`) ときは、番号の代わりに済みの印 (緑の塗りの丸と白の 2 本線のチェック) を同じ中心に描く。
+/// 結果の行は高さ 28 px で、題と同じ左端から、文 → 間 8 px → ボタンを左から並べる。 `NoVocal` のときは文を置かず、
+/// ボタンは `読み込む…`、それ以外は `＋ 追加`。 ボタンを押したら `true`。 `load_enabled` が `false` なら、ボタンは無効。
+fn show_cover_vocal_step(
+    ui: &mut egui::Ui,
+    step: &GuideStep,
+    cover: CoverVocalStep,
+    load_enabled: bool,
+) -> bool {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), STEP_HEIGHT), Sense::hover());
+    let center = step_center(row);
+    if matches!(cover, CoverVocalStep::Analyzed { .. }) {
+        paint_done_mark(ui, center);
+    } else {
+        paint_number(ui, center, step.number, theme::TEXT);
+    }
+    let mut title_ui = title_ui(ui, row, center);
+    title_ui.add(
+        egui::Label::new(RichText::new(step.title).color(theme::TEXT))
+            .selectable(false)
+            .truncate(),
+    );
+
+    let (result_row, _) =
+        ui.allocate_exact_size(vec2(ui.available_width(), STEP_HEIGHT), Sense::hover());
+    let mut result_ui = ui.new_child(
+        UiBuilder::new()
+            .max_rect(Rect::from_min_max(
+                Pos2::new(title_left(center).min(result_row.right()), result_row.top()),
+                result_row.right_bottom(),
+            ))
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    result_ui.spacing_mut().item_spacing = vec2(RESULT_GAP, 0.0);
+    let (sentence, button) = match cover {
+        CoverVocalStep::NoVocal => (None, "読み込む…"),
+        CoverVocalStep::Analyzing => (Some("音符に分けています…".to_string()), "＋ 追加"),
+        CoverVocalStep::Analyzed { notes } => {
+            (Some(format!("音符に分けました（{notes} 個）")), "＋ 追加")
+        }
+        CoverVocalStep::NotAnalyzed => (Some("まだ音符に分けていません".to_string()), "＋ 追加"),
+    };
+    if let Some(sentence) = sentence {
+        result_ui.add(egui::Label::new(sentence).selectable(false));
+    }
+    result_ui
+        .add_enabled(load_enabled, egui::Button::new(button))
+        .clicked()
+}
+
+/// 済みの印。 番号の丸と同じ中心・半径の `theme::DONE_GREEN` の塗りの丸に、白の 2 本線のチェック。
+fn paint_done_mark(ui: &egui::Ui, center: Pos2) {
+    let painter = ui.painter();
+    painter.circle_filled(center, NUMBER_CIRCLE_RADIUS, theme::DONE_GREEN);
+    let stroke = Stroke::new(1.5, egui::Color32::WHITE);
+    let elbow = center + vec2(-1.5, 3.0);
+    painter.line_segment([center + vec2(-4.5, 0.0), elbow], stroke);
+    painter.line_segment([elbow, center + vec2(4.0, -3.5)], stroke);
 }
