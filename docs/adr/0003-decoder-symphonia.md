@@ -1,9 +1,10 @@
 # 0003: FLAC・MP3・OGG Vorbis のデコードに symphonia を使う
 
 - 日付: 2026-12-10
+- 改訂: 2026-12-12 (「個別に判断」区分のライセンスを例外で許可する形に改めた。 #106)
 - 対象クレート: symphonia
 - 状態: 採用
-- 許可に加えるライセンス: MPL-2.0
+- 例外で許可するライセンス: MPL-2.0 (symphonia, symphonia-core, symphonia-common, symphonia-metadata, symphonia-bundle-flac, symphonia-bundle-mp3, symphonia-codec-vorbis, symphonia-format-ogg)
 
 ## 確認した項目
 
@@ -28,7 +29,8 @@
 ### ライセンス
 
 - symphonia 0.6.1 と、本アプリが使う feature で入る symphonia-core、symphonia-common、symphonia-metadata、symphonia-bundle-flac、symphonia-bundle-mp3、symphonia-codec-vorbis、symphonia-format-ogg の 8 クレートは、いずれも `MPL-2.0` である (各 `Cargo.toml` の `license`。 `cargo metadata` で確認した)。 `docs/tech-stack.md` の「個別に判断」区分に当たり、「使わない」区分 (GPL、AGPL、非商用限定、ライセンス不明) には当たらない。
-- 推移的な依存 (lazy_static、log、smallvec、bytemuck、num-complex、num-traits、regex-lite など) は `MIT OR Apache-2.0` 系で、`deny.toml` の既存の `allow` で足りる。 `cargo deny check licenses` が報告した、許可済みのライセンスにないものは、symphonia の上の 8 クレートの `MPL-2.0` だけだった。 そのため `deny.toml` の `allow` に `MPL-2.0` を加える。 `exceptions` は使わない。
+- 推移的な依存 (lazy_static、log、smallvec、bytemuck、num-complex、num-traits、regex-lite など) は `MIT OR Apache-2.0` 系で、`deny.toml` の既存の `allow` で足りる。 `cargo deny check licenses` が報告した、許可済みのライセンスにないものは、symphonia の上の 8 クレートの `MPL-2.0` だけだった。 そのため `MPL-2.0` を、`deny.toml` の例外 (`[[licenses.exceptions]]`) で上の 8 クレートにだけ許可する。
+- 許可を `allow` 全体ではなく例外のクレートに限るのは、あとから推移的に入るクレートが、ADR なしにこのライセンスで `cargo deny check licenses` を通らないようにするためである ([「個別に判断」区分のライセンスをクレートごとに許可する](../superpowers/specs/2026-12-12-license-exceptions-design.md))。
 - 配布形態: アプリは MIT のオープンソースとして、ソースを公開リポジトリで、ビルドしたバイナリをインストーラー (MSI) とポータブル ZIP で配布する (`docs/tech-stack.md` の `## 配布`)。 symphonia は静的リンクで実行ファイルに入る。
 - MPL-2.0 が課す義務と、その果たし方。 MPL-2.0 はファイル単位のコピーレフトで、MPL-2.0 のファイルを変更して配布するときにそのファイルのソースの開示を求める。 アプリ全体には及ばない (MIT のまま配布できる)。
   - symphonia を改変せず、crates.io の配布物のまま使う (`Cargo.lock` が 0.6.1 に固定する)。 改変したファイルがないため、ソースの開示の義務は「入手先を示す」ことで果たせる。
@@ -55,4 +57,4 @@
 
 - FLAC・MP3・OGG Vorbis のデコードに symphonia 0.6.1 を使う。 版の指定は `0.6.1`、feature は `flac`、`mp3`、`vorbis`、`ogg`、`id3v1`、`id3v2` とし、`default-features = false` にする。
 - 形式は内容で判定し (`Hint` に拡張子を与えない)、`AudioDecoderOptions` の `gapless` を有効にして MP3 の遅延とパディングを除く。
-- `deny.toml` の `allow` に `MPL-2.0` を加える。 symphonia は改変せずに使い、THIRD-PARTY-NOTICES にソースの入手先と MPL-2.0 の文書を含める。
+- `MPL-2.0` を、`deny.toml` の例外で symphonia の 8 クレートにだけ許可する。 symphonia は改変せずに使い、THIRD-PARTY-NOTICES にソースの入手先と MPL-2.0 の文書を含める。

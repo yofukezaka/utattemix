@@ -1,9 +1,10 @@
 # 0010: vox-engine のリアルタイム処理に rtrb、arc-swap、assert_no_alloc を使う
 
 - 日付: 2026-12-10
+- 改訂: 2026-12-12 (「個別に判断」区分のライセンスを例外で許可する形に改めた。 #106)
 - 対象クレート: rtrb, arc-swap, assert_no_alloc
 - 状態: 採用
-- 許可に加えるライセンス: BSD-1-Clause
+- 例外で許可するライセンス: BSD-1-Clause (assert_no_alloc)
 
 ## 確認した項目
 
@@ -24,7 +25,9 @@
 ### ライセンス
 
 - rtrb 0.4.1 と arc-swap 1.9.5 は `MIT OR Apache-2.0` (各 `Cargo.toml` の `license`)。 `docs/tech-stack.md` の「使ってよい」区分で、`deny.toml` の `allow` に加える識別子はない。
-- assert_no_alloc 1.1.2 は `BSD-1-Clause` (`Cargo.toml` の `license`。 `src\lib.rs` の冒頭にも同じ条項が書かれている)。 `docs/tech-stack.md` の「使ってよい」区分の例にはないが、「使わない」区分 (GPL、AGPL、非商用限定、ライセンス不明) には当たらない。 BSD-1-Clause は、ソースの再配布のときに著作権表示・条件・免責を残すことだけを求める許容的なライセンスで (バイナリでの再配布には表示を求めない)、MIT のままアプリを配布できる。 したがって `deny.toml` の `allow` に `BSD-1-Clause` を加える (この ADR の `- 許可に加えるライセンス: BSD-1-Clause`)。 配布物の THIRD-PARTY-NOTICES には、他の依存と同じく、著作権表示と条件を載せる。
+- assert_no_alloc 1.1.2 は `BSD-1-Clause` (`Cargo.toml` の `license`。 `src\lib.rs` の冒頭にも同じ条項が書かれている)。 `docs/tech-stack.md` の「個別に判断」区分に当たり、「使わない」区分には当たらない。 BSD-1-Clause は、ソースの再配布のときに著作権表示・条件・免責を残すことだけを求める許容的なライセンスで (バイナリでの再配布には表示を求めない)、MIT のままアプリを配布できる。 したがって `BSD-1-Clause` を、`deny.toml` の例外 (`[[licenses.exceptions]]`) で assert_no_alloc にだけ許可する (この ADR の `- 例外で許可するライセンス:` の行)。 配布物の THIRD-PARTY-NOTICES には、他の依存と同じく、著作権表示と条件を載せる。
+- アプリは MIT のオープンソースとして、ソースを公開リポジトリで、バイナリをインストーラー (MSI) とポータブル ZIP で配布する (`docs/tech-stack.md` の `## 配布`)。 assert_no_alloc は改変せずに、静的リンクで実行ファイルに入る。
+- 許可を `allow` 全体ではなく例外のクレートに限るのは、あとから推移的に入るクレートが、ADR なしにこのライセンスで `cargo deny check licenses` を通らないようにするためである ([「個別に判断」区分のライセンスをクレートごとに許可する](../superpowers/specs/2026-12-12-license-exceptions-design.md))。
 
 ### 処理速度と音質
 
@@ -40,11 +43,11 @@
 ### 未成熟・実験的な場合のリスクと撤退方法
 
 - rtrb と arc-swap は成熟している。 メジャー版が上がると呼び出しの変更が要るが、`Cargo.lock` が版を固定する。
-- assert_no_alloc は更新が止まっているが、検査のための道具で、製品の動作には影響しない。 撤退する場合は、`Engine::process` の `assert_no_alloc(..)` と `adopt_snapshot` の `permit_alloc(..)` の呼び出しを外し、`Cargo.toml` の依存と `deny.toml` の `BSD-1-Clause` を消す (コールバックの確保の検出は、確保を数える自作のアロケーターに置き換えられる)。
+- assert_no_alloc は更新が止まっているが、検査のための道具で、製品の動作には影響しない。 撤退する場合は、`Engine::process` の `assert_no_alloc(..)` と `adopt_snapshot` の `permit_alloc(..)` の呼び出しを外し、`Cargo.toml` の依存と `deny.toml` の assert_no_alloc の例外を消す (コールバックの確保の検出は、確保を数える自作のアロケーターに置き換えられる)。
 - rtrb の撤退は、`queues.rs`・`reclaim.rs`・`engine.rs` のキューの送受信 (`push`・`pop`・`peek`・`slots`) を別のロックフリーのキューに置き換える。 arc-swap の撤退は、スナップショットの受け渡しを rtrb のキューで `Arc<PlaybackSnapshot>` を送る形に置き換える (`Engine::adopt_snapshot` と `EngineHandle::swap_snapshot` だけが使っている)。
 
 ## 決定
 
 - vox-engine のリアルタイム処理に rtrb (キュー)、arc-swap (スナップショットの差し替え)、assert_no_alloc (コールバックの確保の検出) を使う。 `Cargo.toml` の版の指定は `rtrb` 0.4.1、`arc-swap` 1.9.5、`assert_no_alloc` 1.1.2 (feature `disable_release`。 開発用の依存は feature `warn_debug`) とし、`Cargo.lock` が固定する。
-- `BSD-1-Clause` を `deny.toml` の `allow` に加える (assert_no_alloc のライセンス)。
+- `BSD-1-Clause` を、`deny.toml` の例外で assert_no_alloc にだけ許可する (assert_no_alloc のライセンス)。
 - アプリ (vox-app) の `main.rs` も `assert_no_alloc` (feature `disable_release`) を依存に加え、デバッグビルドで `AllocDisabler` をグローバルアロケーターに指定する。 `AllocDisabler` を指定した実行ファイルだけが、`Engine::process` の中の確保・解放を検出できるため (vox-engine・vox-core のテストの実行ファイルは、それぞれ自分で指定する)。 リリースビルドでは何もしない。 撤退は `main.rs` の指定と `crates/vox-app/Cargo.toml` の依存を消す。

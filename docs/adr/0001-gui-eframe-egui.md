@@ -1,10 +1,11 @@
 # 0001: GUI に eframe / egui を使い、GUI テストに egui_kittest を使う
 
 - 日付: 2026-12-10
+- 改訂: 2026-12-12 (「個別に判断」区分のライセンスを例外で許可する形に改めた。 #106)
 - 対象クレート: eframe, egui_kittest
 - 状態: 採用
-- 許可に加えるライセンス: OFL-1.1
-- 許可に加えるライセンス: Ubuntu-font-1.0
+- 例外で許可するライセンス: OFL-1.1 (epaint_default_fonts)
+- 例外で許可するライセンス: Ubuntu-font-1.0 (epaint_default_fonts)
 
 ## 確認した項目
 
@@ -27,8 +28,9 @@
   - `OFL-1.1` (SIL Open Font License 1.1) は、クレートの `fonts/OFL.txt` が示すもので、同梱するフォントのうち `NotoEmoji-Regular.ttf` (Noto Emoji) に当たる。 フォントを単体で販売しないことなどを条件に、再配布を認める。
   - `Ubuntu-font-1.0` (Ubuntu Font Licence 1.0) は、クレートの `fonts/UFL.txt` が示すもので、`Ubuntu-Light.ttf` に当たる。 ライセンス文書を一緒に配布することなどを条件に、再配布を認める。
   - 同梱するほかのフォント (`Hack-Regular.ttf` は MIT、`emoji-icon-font.ttf` と `egui-icons.ttf` は MIT) は、許可済みの `MIT` に当たる。
-  - どちらも「使わない」区分 (GPL、AGPL、非商用限定、ライセンス不明) と「個別に判断」区分 (MPL-2.0、LGPL) のどちらにも当たらない。 フォントのファイルを改変せずにバイナリに含めて配布し、インストーラーと配布 ZIP の THIRD-PARTY-NOTICES にライセンス表記を含める。
-- `docs/superpowers/specs/2026-12-09-f002-workspace-foundation.md` の `### ライセンス検査` は、GUI ライブラリの既定のフォント (欧文の描画と、システムフォントが見つからないときに使うもの) を外さないと定めている。 そのため feature を無効にして外す道は取らず、上の 2 つの識別子を `deny.toml` の `allow` に加える。 `exceptions` は使わない。
+  - どちらも `docs/tech-stack.md` の「個別に判断」区分に当たり、「使わない」区分には当たらない。 フォントのファイルを改変せずにバイナリに含めて配布し、インストーラーと配布 ZIP の THIRD-PARTY-NOTICES にライセンス表記を含める。
+- `docs/superpowers/specs/2026-12-09-f002-workspace-foundation.md` の `### ライセンス検査` は、GUI ライブラリの既定のフォント (欧文の描画と、システムフォントが見つからないときに使うもの) を外さないと定めている。 そのため feature を無効にして外す道は取らず、上の 2 つの識別子を、`deny.toml` の例外 (`[[licenses.exceptions]]`) で epaint_default_fonts にだけ許可する。
+- 許可を `allow` 全体ではなく例外のクレートに限るのは、あとから推移的に入るクレートが、ADR なしにこのライセンスで `cargo deny check licenses` を通らないようにするためである ([「個別に判断」区分のライセンスをクレートごとに許可する](../superpowers/specs/2026-12-12-license-exceptions-design.md))。
 - 上の 7 つにない識別子は、この 2 つだけである。 GPL・AGPL を含む依存はなかった。
 
 ### 処理速度と音質
@@ -57,4 +59,4 @@
 
 - GUI に eframe 0.38 (wgpu、既定のフォント) を使う。 egui は `eframe::egui` の再エクスポート経由で使う。
 - GUI テストに egui_kittest 0.38 を、vox-app の dev-dependencies として使う。
-- 既定のフォントのライセンス `OFL-1.1` と `Ubuntu-font-1.0` を `deny.toml` の `allow` に加える。
+- 既定のフォントのライセンス `OFL-1.1` と `Ubuntu-font-1.0` を、`deny.toml` の例外で epaint_default_fonts にだけ許可する。
