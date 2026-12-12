@@ -12,7 +12,7 @@ use std::ops::Range;
 
 use vox_model::ExpressionTag;
 
-use crate::stats::median;
+use crate::stats::{frames_within, median};
 
 /// 安定した部分から外す先頭の窓 (ms)。 この中の連続した、中心の候補 − 20 セント未満のフレームを外す。
 const LEAD_WINDOW_MS: u64 = 250;
@@ -117,12 +117,6 @@ pub(crate) fn decompose(
         tags,
         drift,
     }
-}
-
-/// `milliseconds` 以内のフレームの間隔の数 (切り捨て。 整数で数えるので境界が浮動小数点の誤差で動かない)。
-fn frames_within(milliseconds: u64, hop: usize, sample_rate: u32) -> usize {
-    let count = milliseconds * u64::from(sample_rate) / (1000 * hop as u64);
-    usize::try_from(count).unwrap_or(usize::MAX)
 }
 
 /// 安定した部分のフレームの範囲。
@@ -572,17 +566,6 @@ mod tests {
     const SAMPLE_RATE: u32 = 48000;
     /// 解析のフレームのレート (Hz)。
     const FRAME_RATE: f64 = 200.0;
-
-    #[test]
-    fn frames_within_rounds_down() {
-        assert_eq!(frames_within(250, HOP, SAMPLE_RATE), 50);
-        assert_eq!(frames_within(300, HOP, SAMPLE_RATE), 60);
-        // 44100 Hz・hop 220: 250 ms は 50.11 フレーム。
-        assert_eq!(frames_within(250, 220, 44100), 50);
-        assert_eq!(frames_within(300, 441, 44100), 30);
-        // フレームの間隔が 250 ms より長いと 0。
-        assert_eq!(frames_within(250, 24000, 48000), 0);
-    }
 
     fn range_of(f0: &[f64]) -> (usize, usize) {
         let range = stable_range(f0, HOP, SAMPLE_RATE);

@@ -301,3 +301,73 @@ fn n11_progress_reports_every_stage_boundary_and_each_stage_can_be_cancelled() {
         );
     }
 }
+
+/// 半音から +50 セントずれた歌声のレガートの列 (T3・T4)。 0.1-0.9 s は 6950 を中心とする 5.5 Hz のビブラート
+/// (半振幅 40)、0.9-1.3 s は 7150、1.3-1.9 s は 6650 を中心とするビブラート、1.9-2.4 s は 6850。 音高は境界の
+/// 時刻で段差で切り替え、振幅は 0.1-2.4 s で一定 (両端だけ 5 ms の上げ下げ)。 F0 は決まった値で返す。
+fn offset_legato_sequence() -> (Vec<f32>, ScriptedEstimator, Truth) {
+    let pitch = |t: f64| {
+        if t < 0.9 {
+            6950.0 + 40.0 * (2.0 * std::f64::consts::PI * 5.5 * (t - 0.1)).sin()
+        } else if t < 1.3 {
+            7150.0
+        } else if t < 1.9 {
+            6650.0 + 40.0 * (2.0 * std::f64::consts::PI * 5.5 * (t - 1.3)).sin()
+        } else {
+            6850.0
+        }
+    };
+    let len = (2.6 * f64::from(SAMPLE_RATE)) as usize;
+    let pcm = voice(
+        SAMPLE_RATE,
+        len,
+        8,
+        |i| pitch(seconds(i)),
+        |i| 0.3 * gate(seconds(i), 0.1, 2.4),
+    );
+    let estimator = scripted(
+        |i| {
+            let t = seconds(i * HOP);
+            (gate(t, 0.1, 2.4) > 0.0).then(|| pitch(t))
+        },
+        len.div_ceil(HOP),
+    );
+    let truth = vec![
+        (0.1, 0.9, 6950.0),
+        (0.9, 1.3, 7150.0),
+        (1.3, 1.9, 6650.0),
+        (1.9, 2.4, 6850.0),
+    ];
+    (pcm, estimator, truth)
+}
+
+#[test]
+fn t3_an_offset_legato_sequence_meets_the_targets() {
+    let (pcm, estimator, truth) = offset_legato_sequence();
+    let output = analyze(&pcm, &estimator);
+    assert_meets_truth("(offset legato)", &output, &truth, pcm.len());
+}
+
+#[test]
+fn t4_the_offset_is_not_applied_to_centers_or_frames() {
+    let (pcm, estimator, truth) = offset_legato_sequence();
+    let output = analyze(&pcm, &estimator);
+    assert!(!output.notes.is_empty(), "音符がある");
+    // 各音符の中心音高は、その音符が重なる正解の音高 (ずれを含む) に 10 セント以内。
+    for (index, note) in output.notes.iter().enumerate() {
+        let middle = (note.src.start.0 + note.src.end.0) as f64 / 2.0 / f64::from(SAMPLE_RATE);
+        let want = truth
+            .iter()
+            .find(|(start, end, _)| *start <= middle && middle < *end);
+        assert!(want.is_some(), "音符 {index} が正解の外にある: {middle} s");
+        let pitch = want.map_or(0.0, |entry| entry.2);
+        assert!(
+            (note.center.0 - pitch).abs() <= 10.0,
+            "音符 {index}: 中心 {}、正解 {pitch}",
+            note.center.0
+        );
+    }
+    // 解析のフレームの F0 は、推定器が返した F0 のまま (ずれでずらさない)。
+    let want: Vec<Option<Cents>> = estimator.frames.iter().map(|frame| frame.f0).collect();
+    assert_eq!(output.frames.f0(), want.as_slice());
+}
