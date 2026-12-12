@@ -27,6 +27,7 @@ pub fn job_row_text(job: &JobStatus) -> String {
         JobKind::Load => "読み込み中",
         JobKind::OpenProject => "プロジェクトを開いています",
         JobKind::Relink => "再リンクしています",
+        JobKind::Analyze => "解析しています",
     };
     format!("{head}: {} {}%", job.file_name, job.percent)
 }
@@ -62,4 +63,42 @@ pub fn show(
         });
     }
     cancelled
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn job(kind: JobKind, file_name: &str, percent: u8) -> JobStatus {
+        JobStatus {
+            id: JobId(1),
+            kind,
+            file_name: file_name.to_string(),
+            percent,
+        }
+    }
+
+    #[test]
+    fn the_analysis_job_row_names_the_track_and_the_percent() {
+        assert_eq!(
+            job_row_text(&job(JobKind::Analyze, "vocal", 42)),
+            "解析しています: vocal 42%"
+        );
+    }
+
+    #[test]
+    fn the_other_job_rows_keep_their_sentences() {
+        assert_eq!(
+            job_row_text(&job(JobKind::Load, "a.wav", 7)),
+            "読み込み中: a.wav 7%"
+        );
+        assert_eq!(
+            job_row_text(&job(JobKind::OpenProject, "p", 100)),
+            "プロジェクトを開いています: p 100%"
+        );
+        assert_eq!(
+            job_row_text(&job(JobKind::Relink, "b.wav", 0)),
+            "再リンクしています: b.wav 0%"
+        );
+    }
 }

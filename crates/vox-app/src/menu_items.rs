@@ -1,6 +1,6 @@
 //! メニューの項目の部品。 メニューごとの組み立て (`app/menu.rs`) が、項目の種類 (押せる項目、無効の項目、
-//! 無効のサブメニュー、チェック付きの項目) ごとに 1 つずつ呼ぶ。 項目の読み上げの名前は、ショートカットの表記を含めない
-//! 項目の名前とする。
+//! 開けるサブメニュー、無効のサブメニュー、チェック付きの項目) ごとに 1 つずつ呼ぶ。 項目の読み上げの名前は、
+//! ショートカットの表記を含めない項目の名前とする。
 
 use eframe::egui;
 
@@ -38,6 +38,20 @@ pub fn disabled_submenu(ui: &mut egui::Ui, label: &str, children: &[&str]) {
             }
         });
     });
+}
+
+/// 開けるサブメニューを持つ項目。 `children` は、サブメニューの中の項目の (名前, 有効か) で、上から並べる。
+/// 押された子の項目の番号を返す (押された項目は、メニューを閉じる)。
+pub fn submenu(ui: &mut egui::Ui, label: &str, children: &[(&str, bool)]) -> Option<usize> {
+    let mut chosen = None;
+    ui.menu_button(label, |ui| {
+        for (index, (child, enabled)) in children.iter().enumerate() {
+            if item(ui, child, *enabled, None) {
+                chosen = Some(index);
+            }
+        }
+    });
+    chosen
 }
 
 /// チェック付きの項目。 `checked` が真ならチェックを付けて描く。 押されたら `true` を返す (値の切り替えは呼び出し側が行う。

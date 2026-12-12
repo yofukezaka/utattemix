@@ -3,6 +3,8 @@
 //! 期待値は feature doc の literal。 見出しの文字は `▾ ① 基本補正` の形 (印、空白 1 つ、見出しの文字)。
 
 use egui::accesskit::Role;
+use vox_core::{AnalysisProgress, F0Estimator, F0Track, Pyin, TrackId, TrackRole};
+use vox_testkit::{SynthNote, note_sequence, wav_f32};
 
 use super::*;
 use crate::guide::GuideStage;
@@ -114,26 +116,33 @@ impl Fixture {
         found.into_iter().map(|(_, text)| text).collect()
     }
 
-    /// ガイドの領域の中に描いた、半径 9 px・線 1 px の `theme::WEAK_TEXT` の丸の中心。 上から順に。
-    fn guide_circle_centers(&self) -> Vec<egui::Pos2> {
+    /// ガイドの領域の中に描いた、半径 9 px・線 1 px の丸の (中心, 線の色)。 上から順に。 色は問わない。
+    fn guide_circles(&self) -> Vec<(egui::Pos2, Color32)> {
         let area = self.guide_area();
-        let mut centers: Vec<egui::Pos2> = self
+        let mut circles: Vec<(egui::Pos2, Color32)> = self
             .shapes()
             .into_iter()
             .filter_map(|shape| match shape {
                 Shape::Circle(circle)
                     if area.contains(circle.center)
                         && circle.radius == 9.0
-                        && circle.stroke.width == 1.0
-                        && circle.stroke.color == theme::WEAK_TEXT =>
+                        && circle.stroke.width == 1.0 =>
                 {
-                    Some(circle.center)
+                    Some((circle.center, circle.stroke.color))
                 }
                 _ => None,
             })
             .collect();
-        centers.sort_by(|a, b| a.y.total_cmp(&b.y));
-        centers
+        circles.sort_by(|a, b| a.0.y.total_cmp(&b.0.y));
+        circles
+    }
+
+    /// `guide_circles` の中心だけ。 上から順に。
+    fn guide_circle_centers(&self) -> Vec<egui::Pos2> {
+        self.guide_circles()
+            .into_iter()
+            .map(|(center, _)| center)
+            .collect()
     }
 }
 
@@ -217,15 +226,22 @@ fn p8_only_the_open_stage_steps_are_shown_disabled() {
             fixture.click_button(&heading(index, false));
         }
         let shown = fixture.guide_step_titles();
-        let expected: Vec<(String, bool)> =
-            titles.iter().map(|t| ((*t).to_string(), true)).collect();
+        // ① の手順 1 だけは有効 (J12)。 ほかの手順はすべて無効
+        let expected: Vec<(String, bool)> = titles
+            .iter()
+            .enumerate()
+            .map(|(step, t)| ((*t).to_string(), !(index == 0 && step == 0)))
+            .collect();
         assert_eq!(
             shown, expected,
             "{} を開いたときの手順の題 (題、無効か) を上から順に",
             STAGES[index].0
         );
-        // 押せる部品は 4 つの見出しだけ
-        let expected_pressables: Vec<String> = (0..4).map(|i| heading(i, i == index)).collect();
+        // 押せる部品は 4 つの見出しだけ。 ただし ① を開いたときは、手順 1 の `読み込む…` が ① の見出しの下に加わる
+        let mut expected_pressables: Vec<String> = (0..4).map(|i| heading(i, i == index)).collect();
+        if index == 0 {
+            expected_pressables.insert(1, "読み込む…".to_string());
+        }
         assert_eq!(
             fixture.guide_pressables(),
             expected_pressables,
@@ -242,12 +258,22 @@ fn p8_only_the_open_stage_steps_are_shown_disabled() {
         let mut sorted = digits.clone();
         sorted.sort();
         assert_eq!(sorted, expected_digits, "{} の手順の番号", STAGES[index].0);
-        assert_eq!(
-            fixture.guide_circle_centers().len(),
-            titles.len(),
-            "{} の丸の数",
-            STAGES[index].0
-        );
+        // 丸の数と線の色: 有効の手順 (① の手順 1) だけ `TEXT`、ほかはすべて無効の色 `WEAK_TEXT`
+        let colors: Vec<Color32> = fixture
+            .guide_circles()
+            .into_iter()
+            .map(|(_, color)| color)
+            .collect();
+        let expected_colors: Vec<Color32> = (0..titles.len())
+            .map(|step| {
+                if index == 0 && step == 0 {
+                    theme::TEXT
+                } else {
+                    theme::WEAK_TEXT
+                }
+            })
+            .collect();
+        assert_eq!(colors, expected_colors, "{} の丸の線の色", STAGES[index].0);
     }
 }
 
@@ -256,10 +282,12 @@ fn p8_step_rows_are_28_px_high_with_the_circle_left_of_the_title() {
     let fixture = Fixture::new("p8b");
     let circles = fixture.guide_circle_centers();
     assert_eq!(circles.len(), 4);
-    for pair in circles.windows(2) {
+    for (index, pair) in circles.windows(2).enumerate() {
+        // 手順 1 の下には、高さ 28 px の結果の行が 1 つある (J12)
+        let expected = if index == 0 { 56.0 } else { 28.0 };
         assert_close(
             f64::from(pair[1].y - pair[0].y),
-            28.0,
+            expected,
             "手順の行の高さ (丸の中心の間隔)",
         );
     }
@@ -351,4 +379,696 @@ fn p8_the_guide_does_not_overlap_the_border_handle() {
             handle.right()
         );
     }
+}
+
+// ---- J12: ガイドの ①-1 (歌ってみたボーカルの読み込みと、音符に分けた結果) ----
+
+/// `hold` の間は止まる推定器 (止める・止めないを途中で切り替えられる)。
+struct HoldingEstimator {
+    inner: Pyin,
+    hold: AtomicBool,
+    entered: AtomicUsize,
+}
+
+impl HoldingEstimator {
+    fn new() -> Arc<HoldingEstimator> {
+        Arc::new(HoldingEstimator {
+            inner: Pyin::new(),
+            hold: AtomicBool::new(false),
+            entered: AtomicUsize::new(0),
+        })
+    }
+}
+
+impl F0Estimator for HoldingEstimator {
+    fn estimate(
+        &self,
+        pcm: &[f32],
+        sample_rate: u32,
+        progress: &dyn AnalysisProgress,
+    ) -> Option<F0Track> {
+        self.entered.fetch_add(1, Ordering::SeqCst);
+        let deadline = Instant::now() + WAIT_LIMIT;
+        while self.hold.load(Ordering::SeqCst) {
+            if progress.is_cancelled() {
+                return None;
+            }
+            assert!(Instant::now() < deadline, "止めた推定器が解放されない");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        self.inner.estimate(pcm, sample_rate, progress)
+    }
+}
+
+/// 1 つの音符 (0.1〜0.5 秒、A4) だけを持つ 1 秒・48000 Hz の歌声の WAV。
+fn one_note_wav() -> Vec<u8> {
+    let samples = note_sequence(
+        48000,
+        1.0,
+        &[SynthNote {
+            start: 0.1,
+            end: 0.5,
+            cents: 6900.0,
+        }],
+    );
+    wav_f32(1, 48000, &samples)
+}
+
+/// 2 つの音符を持つ 1 秒・48000 Hz の歌声の WAV。
+fn two_note_wav() -> Vec<u8> {
+    let samples = note_sequence(
+        48000,
+        1.0,
+        &[
+            SynthNote {
+                start: 0.1,
+                end: 0.5,
+                cents: 6900.0,
+            },
+            SynthNote {
+                start: 0.5,
+                end: 0.9,
+                cents: 7100.0,
+            },
+        ],
+    );
+    wav_f32(1, 48000, &samples)
+}
+
+/// 済みの印の緑 (`#5FD38D`)。
+const DONE_GREEN: Color32 = Color32::from_rgb(0x5F, 0xD3, 0x8D);
+
+fn must_part(part: Option<(egui::Rect, bool)>) -> (egui::Rect, bool) {
+    assert!(part.is_some(), "部品が表示されている");
+    part.unwrap_or((egui::Rect::NOTHING, false))
+}
+
+impl Fixture {
+    /// 推定器を差したセッションで起動する (自動の解析はしない)。
+    fn with_estimator(label: &str, estimator: Arc<dyn F0Estimator + Send + Sync>) -> Fixture {
+        Fixture::with_config(label, move |config, _| {
+            config.analysis_estimator = Some(estimator);
+            config.auto_analyze = false;
+        })
+    }
+
+    /// ガイドの手順 1 の結果の文 (手順の題と `任意` のほかのラベル)。 なければ `None`。 2 つ以上あれば失敗する。
+    fn guide_result_text(&self) -> Option<String> {
+        let mut found: Vec<String> = self
+            .guide_nodes()
+            .into_iter()
+            .filter(|(role, text, _, _)| {
+                *role == Role::Label && text != "任意" && !STAGES[0].1.contains(&text.as_str())
+            })
+            .map(|(_, text, _, _)| text)
+            .collect();
+        assert!(found.len() <= 1, "結果の文は 1 つまで: {found:?}");
+        found.pop()
+    }
+
+    /// ガイドの領域の中の、役割が `role` で文言が `label` のノードの (位置、無効か)。
+    fn guide_part(&self, role: Role, label: &str) -> Option<(egui::Rect, bool)> {
+        self.guide_nodes()
+            .into_iter()
+            .find(|(found_role, text, _, _)| *found_role == role && text == label)
+            .map(|(_, _, disabled, rect)| (rect, disabled))
+    }
+
+    /// ガイドの領域の中の、緑 (`#5FD38D`) で塗った半径 9 px の丸の中心。
+    fn done_marks(&self) -> Vec<egui::Pos2> {
+        let area = self.guide_area();
+        self.shapes()
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::Circle(circle)
+                    if area.contains(circle.center)
+                        && circle.radius == 9.0
+                        && circle.fill == DONE_GREEN =>
+                {
+                    Some(circle.center)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// ガイドの領域の中の、白い線分 (済みの印のチェック) の 2 点。
+    fn white_check_segments(&self) -> Vec<[egui::Pos2; 2]> {
+        let area = self.guide_area();
+        self.shapes()
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::LineSegment { points, stroke }
+                    if stroke.color == Color32::WHITE && area.contains(points[0]) =>
+                {
+                    Some(points)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// 描いた文字 `1` (手順 1 の番号) がガイドの領域の中にいくつあるか。
+    fn number_one_count(&self) -> usize {
+        self.painted_texts_in(self.guide_area())
+            .into_iter()
+            .filter(|text| text == "1")
+            .count()
+    }
+
+    /// 識別子 `track` の解析結果の音符の数。 解析結果がなければ `None`。
+    fn note_count(&self, track: TrackId) -> Option<usize> {
+        self.analysis_of(track).map(|analysis| {
+            analysis
+                .phrases
+                .iter()
+                .map(|phrase| phrase.notes().len())
+                .sum()
+        })
+    }
+
+    /// ドキュメントのトラックの役割 (トラック一覧の順)。
+    fn roles(&self) -> Vec<TrackRole> {
+        self.session()
+            .document()
+            .tracks()
+            .iter()
+            .map(|track| track.role)
+            .collect()
+    }
+
+    /// 推定器が `count` 回目に入るまで描画する。
+    fn wait_entered(&mut self, estimator: &HoldingEstimator, count: usize) {
+        let deadline = Instant::now() + WAIT_LIMIT;
+        while estimator.entered.load(Ordering::SeqCst) < count {
+            self.harness.step();
+            assert!(Instant::now() < deadline, "推定器に入らない");
+            std::thread::yield_now();
+        }
+    }
+
+    /// 手順 1 が「番号 `1`、結果の文なし、ボタンは有効の `読み込む…` だけ」の表示か (J12 の 1 行目)。
+    fn assert_no_vocal_display(&self) {
+        assert_eq!(self.guide_result_text(), None);
+        assert_eq!(self.number_one_count(), 1, "番号 1 が描かれている");
+        assert_eq!(self.done_marks(), Vec::<egui::Pos2>::new());
+        assert_eq!(self.white_check_segments().len(), 0);
+        assert_eq!(
+            self.guide_part(Role::Button, "読み込む…")
+                .map(|part| part.1),
+            Some(false),
+            "`読み込む…` は有効"
+        );
+        assert_eq!(self.guide_part(Role::Button, "＋ 追加"), None);
+    }
+}
+
+#[test]
+fn j12_no_vocal_shows_the_number_and_load_button() {
+    let fixture = Fixture::new("j12-none");
+    assert_eq!(fixture.track_count(), 0);
+    fixture.assert_no_vocal_display();
+    // 手順 1 の題は有効 (無効の色でない)。 手順 2〜4 の題は無効
+    assert_eq!(
+        fixture.guide_step_titles(),
+        vec![
+            ("歌ってみたボーカルを読み込む".to_string(), false),
+            ("カラオケ音源を読み込む".to_string(), true),
+            ("ボーカルを自動補正".to_string(), true),
+            ("気になるところを手で直す".to_string(), true),
+        ]
+    );
+    // 番号の丸 (手順 1 の丸は有効の色)
+    let circles = fixture.guide_circle_centers();
+    assert_eq!(circles.len(), 4);
+    let first_circle_color = fixture.shapes().into_iter().find_map(|shape| match shape {
+        Shape::Circle(circle)
+            if circle.center == circles[0]
+                && circle.radius == 9.0
+                && circle.stroke.width == 1.0 =>
+        {
+            Some(circle.stroke.color)
+        }
+        _ => None,
+    });
+    assert_eq!(first_circle_color, Some(theme::TEXT));
+    // 配置: ボタンは手順 1 の行の下の行 (28 px) で、題と同じ左端から始まる
+    let (button, _) = must_part(fixture.guide_part(Role::Button, "読み込む…"));
+    let (title, _) = must_part(fixture.guide_part(Role::Label, "歌ってみたボーカルを読み込む"));
+    assert_close(
+        f64::from(button.center().y - circles[0].y),
+        28.0,
+        "ボタンの行は手順 1 の行の 28 px 下",
+    );
+    assert_close(
+        f64::from(button.left()),
+        f64::from(title.left()),
+        "ボタンの左端は題の左端",
+    );
+    // 手順 2 の行は結果の行の下 (手順 1 の行 28 px + 結果の行 28 px)
+    assert_close(
+        f64::from(circles[1].y - circles[0].y),
+        56.0,
+        "手順 2 の丸は手順 1 の丸の 56 px 下",
+    );
+}
+
+#[test]
+fn j12_running_analysis_shows_analyzing_even_when_analysis_exists() {
+    let estimator = HoldingEstimator::new();
+    let mut fixture = Fixture::with_estimator("j12-running", estimator.clone());
+    let path = fixture.tmp.write("vocal.wav", &two_note_wav());
+    fixture.load(&path);
+
+    // 解析結果がなく、ジョブが動いている: 番号と `音符に分けています…`、`＋ 追加`
+    estimator.hold.store(true, Ordering::SeqCst);
+    fixture.choose_notes();
+    fixture.wait_entered(&estimator, 1);
+    assert!(fixture.session().analysis_running(TrackId(1)));
+    assert_eq!(fixture.note_count(TrackId(1)), None);
+    assert_eq!(
+        fixture.guide_result_text().as_deref(),
+        Some("音符に分けています…")
+    );
+    assert_eq!(fixture.number_one_count(), 1);
+    assert_eq!(fixture.done_marks(), Vec::<egui::Pos2>::new());
+    assert!(fixture.guide_part(Role::Button, "＋ 追加").is_some());
+    assert_eq!(fixture.guide_part(Role::Button, "読み込む…"), None);
+
+    // 終わると、結果を持つ表示
+    estimator.hold.store(false, Ordering::SeqCst);
+    fixture.wait_jobs();
+    assert_eq!(fixture.note_count(TrackId(1)), Some(2));
+    assert_eq!(
+        fixture.guide_result_text().as_deref(),
+        Some("音符に分けました（2 個）")
+    );
+
+    // 解析結果を持つ表示対象を解析し直している間 (結果と実行中が重なる): `音符に分けています…` が優先
+    estimator.hold.store(true, Ordering::SeqCst);
+    fixture.choose_notes();
+    fixture.wait_entered(&estimator, 2);
+    assert!(fixture.session().analysis_running(TrackId(1)));
+    assert_eq!(fixture.note_count(TrackId(1)), Some(2));
+    assert_eq!(
+        fixture.guide_result_text().as_deref(),
+        Some("音符に分けています…")
+    );
+    assert_eq!(fixture.number_one_count(), 1, "番号 1 が描かれている");
+    assert_eq!(fixture.done_marks(), Vec::<egui::Pos2>::new());
+    assert!(fixture.guide_part(Role::Button, "＋ 追加").is_some());
+
+    estimator.hold.store(false, Ordering::SeqCst);
+    fixture.wait_jobs();
+    assert_eq!(
+        fixture.guide_result_text().as_deref(),
+        Some("音符に分けました（2 個）")
+    );
+}
+
+#[test]
+fn j12_analyzed_shows_the_check_and_note_count() {
+    // 音符 0 個 (無音) の解析結果
+    let (mut fixture, gate) = Fixture::with_gate("j12-zero", false);
+    gate.release();
+    let path = fixture.tmp.write("silent.wav", &silent_wav(1, &[]));
+    fixture.load(&path);
+    fixture.choose_notes();
+    fixture.wait_jobs();
+    assert_eq!(fixture.note_count(TrackId(1)), Some(0));
+    assert_eq!(
+        fixture.guide_result_text().as_deref(),
+        Some("音符に分けました（0 個）")
+    );
+    assert_eq!(
+        fixture.number_one_count(),
+        0,
+        "済みの印の位置に番号 1 がない"
+    );
+    assert_eq!(fixture.done_marks().len(), 1);
+    assert_eq!(fixture.white_check_segments().len(), 2);
+    assert!(fixture.guide_part(Role::Button, "＋ 追加").is_some());
+    assert_eq!(fixture.guide_part(Role::Button, "読み込む…"), None);
+
+    // 音符 1 個
+    let (mut fixture, gate) = Fixture::with_gate("j12-one", false);
+    gate.release();
+    let path = fixture.tmp.write("one.wav", &one_note_wav());
+    fixture.load(&path);
+    fixture.choose_notes();
+    fixture.wait_jobs();
+    assert_eq!(fixture.note_count(TrackId(1)), Some(1));
+    assert_eq!(
+        fixture.guide_result_text().as_deref(),
+        Some("音符に分けました（1 個）")
+    );
+
+    // 音符 2 個: 済みの印は番号の丸と同じ中心・半径 9 px の `#5FD38D` の塗りの丸と、白の 2 本線のチェック
+    let (mut fixture, gate) = Fixture::with_gate("j12-two", false);
+    gate.release();
+    let path = fixture.tmp.write("two.wav", &two_note_wav());
+    fixture.load(&path);
+    let before = fixture.guide_circle_centers()[0];
+    assert_eq!(fixture.number_one_count(), 1);
+    fixture.choose_notes();
+    fixture.wait_jobs();
+    assert_eq!(fixture.note_count(TrackId(1)), Some(2));
+    assert_eq!(
+        fixture.guide_result_text().as_deref(),
+        Some("音符に分けました（2 個）")
+    );
+    assert_eq!(fixture.number_one_count(), 0);
+    assert_eq!(fixture.done_marks(), vec![before], "番号の丸と同じ中心");
+    assert_eq!(
+        fixture.guide_circle_centers().len(),
+        3,
+        "手順 2〜4 の番号の丸だけが残る"
+    );
+    let segments = fixture.white_check_segments();
+    assert_eq!(segments.len(), 2);
+    for segment in &segments {
+        for point in segment {
+            assert!(
+                (point.x - before.x).abs() <= 9.0 && (point.y - before.y).abs() <= 9.0,
+                "チェックの点 {point:?} は印の丸 {before:?} の内側"
+            );
+        }
+    }
+    // 2 本線がつながっている (1 本目の終点が 2 本目の始点)
+    assert_eq!(segments[0][1], segments[1][0]);
+
+    // 配置: 結果の行は手順 1 の行の 28 px 下。 文は題と同じ左端から、間 8 px を空けてボタン
+    let (sentence, _) = must_part(fixture.guide_part(Role::Label, "音符に分けました（2 個）"));
+    let (button, _) = must_part(fixture.guide_part(Role::Button, "＋ 追加"));
+    let (title, _) = must_part(fixture.guide_part(Role::Label, "歌ってみたボーカルを読み込む"));
+    assert_close(
+        f64::from(sentence.center().y - before.y),
+        28.0,
+        "文の行は手順 1 の行の 28 px 下",
+    );
+    assert_close(
+        f64::from(button.center().y - before.y),
+        28.0,
+        "ボタンの行は手順 1 の行の 28 px 下",
+    );
+    assert_close(
+        f64::from(sentence.left()),
+        f64::from(title.left()),
+        "文の左端は題の左端",
+    );
+    assert_close(
+        f64::from(button.left() - sentence.right()),
+        8.0,
+        "文とボタンの間",
+    );
+}
+
+#[test]
+fn j12_not_analyzed_shows_the_number_and_not_yet() {
+    // キャンセルの後
+    let (mut fixture, gate) = Fixture::with_gate("j12-cancel", false);
+    let path = fixture.tmp.write("vocal.wav", &two_note_wav());
+    fixture.load(&path);
+    fixture.choose_notes();
+    fixture.wait_started(&gate);
+    assert_eq!(
+        fixture.guide_result_text().as_deref(),
+        Some("音符に分けています…")
+    );
+    fixture.click_button("キャンセル");
+    fixture.wait_jobs();
+    assert_eq!(fixture.note_count(TrackId(1)), None);
+    assert_eq!(
+        fixture.guide_result_text().as_deref(),
+        Some("まだ音符に分けていません")
+    );
+    assert_eq!(fixture.number_one_count(), 1);
+    assert_eq!(fixture.done_marks(), Vec::<egui::Pos2>::new());
+    assert!(fixture.guide_part(Role::Button, "＋ 追加").is_some());
+    assert_eq!(fixture.guide_part(Role::Button, "読み込む…"), None);
+
+    // Undo の後
+    let (mut fixture, gate) = Fixture::with_gate("j12-undo", false);
+    gate.release();
+    let path = fixture.tmp.write("vocal.wav", &two_note_wav());
+    fixture.load(&path);
+    fixture.choose_notes();
+    fixture.wait_jobs();
+    assert_eq!(
+        fixture.guide_result_text().as_deref(),
+        Some("音符に分けました（2 個）")
+    );
+    fixture.edit_menu("元に戻す");
+    assert_eq!(fixture.note_count(TrackId(1)), None);
+    assert_eq!(
+        fixture.guide_result_text().as_deref(),
+        Some("まだ音符に分けていません")
+    );
+    assert_eq!(fixture.number_one_count(), 1);
+    assert_eq!(fixture.done_marks(), Vec::<egui::Pos2>::new());
+    assert_eq!(fixture.white_check_segments().len(), 0);
+
+    // 失敗の後
+    let (mut fixture, gate) = Fixture::with_gate("j12-failed", true);
+    gate.set_panic(true);
+    let path = fixture.tmp.write("vocal.wav", &two_note_wav());
+    fixture.load(&path);
+    // 自動の解析が始まり、推定器が panic して失敗するまで待つ
+    fixture.wait_started(&gate);
+    fixture.wait_jobs();
+    assert_eq!(
+        fixture.error_messages(),
+        [
+            "「vocal」の音符の解析に失敗しました。「補正」→「解析し直す」→「音符」でやり直してください。"
+        ]
+    );
+    assert!(!fixture.session().analysis_running(TrackId(1)));
+    assert_eq!(fixture.note_count(TrackId(1)), None);
+    assert_eq!(
+        fixture.guide_result_text().as_deref(),
+        Some("まだ音符に分けていません")
+    );
+}
+
+#[test]
+fn j12_state_follows_the_display_target() {
+    let (mut fixture, gate) = Fixture::with_gate("j12-target", false);
+    gate.release();
+    // 上の行 (識別子 1) は解析しない。 下の行 (識別子 2) だけ解析する
+    let upper = fixture.tmp.write("upper.wav", &two_note_wav());
+    let lower = fixture.tmp.write("lower.wav", &one_note_wav());
+    fixture.load(&upper);
+    fixture.load(&lower);
+    fixture.click_row(1);
+    assert_eq!(fixture.app().selected_track(), Some(TrackId(2)));
+    fixture.choose_notes();
+    fixture.wait_jobs();
+    assert_eq!(fixture.note_count(TrackId(1)), None);
+    assert_eq!(fixture.note_count(TrackId(2)), Some(1));
+    let karaoke = fixture.tmp.write("karaoke.wav", &two_note_wav());
+    fixture.start_load("カラオケ音源", &karaoke);
+    fixture.wait_jobs();
+    assert_eq!(fixture.track_count(), 3);
+
+    // 下の行 (解析結果あり) を選んでいる
+    fixture.click_row(1);
+    assert_eq!(
+        fixture.guide_result_text().as_deref(),
+        Some("音符に分けました（1 個）")
+    );
+    // 上の行 (解析結果なし) を選ぶ
+    fixture.click_row(0);
+    assert_eq!(fixture.app().selected_track(), Some(TrackId(1)));
+    assert_eq!(
+        fixture.guide_result_text().as_deref(),
+        Some("まだ音符に分けていません")
+    );
+    // 下の行に戻す
+    fixture.click_row(1);
+    assert_eq!(
+        fixture.guide_result_text().as_deref(),
+        Some("音符に分けました（1 個）")
+    );
+    // カラオケ音源 (表示順で最も下) を選ぶと、表示順で最も上の歌ってみたボーカル (解析結果なし) の状態
+    fixture.click_row(2);
+    assert_eq!(fixture.app().selected_track(), Some(TrackId(3)));
+    assert_eq!(
+        fixture.guide_result_text().as_deref(),
+        Some("まだ音符に分けていません")
+    );
+}
+
+#[test]
+fn j12_buttons_open_the_cover_vocal_dialog() {
+    let mut fixture = Fixture::new("j12-dialog");
+    let first = fixture.tmp.write("first.wav", &two_note_wav());
+    let second = fixture.tmp.write("second.wav", &one_note_wav());
+
+    // `読み込む…`: ファイル選択のダイアログが開き (積んだ答えが取り出される)、選んだファイルが歌ってみたボーカルになる
+    fixture.dialog.push(Some(first));
+    fixture.click_button("読み込む…");
+    assert_eq!(fixture.dialog.answers.lock().unwrap().len(), 0);
+    fixture.wait_jobs();
+    assert_eq!(fixture.track_count(), 1);
+    assert_eq!(fixture.roles(), vec![TrackRole::CoverVocal]);
+
+    // `＋ 追加`: 同じ操作で 2 つ目の歌ってみたボーカルを読み込む
+    assert!(fixture.guide_part(Role::Button, "＋ 追加").is_some());
+    fixture.dialog.push(Some(second));
+    fixture.click_button("＋ 追加");
+    assert_eq!(fixture.dialog.answers.lock().unwrap().len(), 0);
+    fixture.wait_jobs();
+    assert_eq!(
+        fixture.roles(),
+        vec![TrackRole::CoverVocal, TrackRole::CoverVocal]
+    );
+
+    // キャンセルすると何も読み込まない
+    fixture.dialog.push(None);
+    fixture.click_button("＋ 追加");
+    assert_eq!(fixture.dialog.answers.lock().unwrap().len(), 0);
+    fixture.wait_jobs();
+    assert_eq!(fixture.track_count(), 2);
+}
+
+#[test]
+fn j12_a_load_chosen_in_the_frame_of_the_close_request_does_not_start() {
+    let mut fixture = Fixture::new("j12-closing");
+    let path = fixture.tmp.write("vocal.wav", &two_note_wav());
+    fixture.dialog.push(Some(path));
+    let (button, disabled) = must_part(fixture.guide_part(Role::Button, "読み込む…"));
+    assert!(!disabled);
+    let pos = button.center();
+    fixture.frame_with(vec![pointer_moved(pos)]);
+    fixture.frame_with(vec![primary_button(pos, true)]);
+    // ボタンを押す操作 (ボタンを離す) と同じフレームに、ウィンドウを閉じる要求を届ける
+    fixture
+        .harness
+        .input_mut()
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .events
+        .push(egui::ViewportEvent::Close);
+    fixture.frame_with(vec![primary_button(pos, false)]);
+
+    assert!(fixture.session().jobs().is_empty());
+    assert!(!fixture.session().has_running_jobs());
+    assert_eq!(fixture.track_count(), 0);
+    assert_eq!(
+        fixture.dialog.answers.lock().unwrap().len(),
+        1,
+        "ファイル選択のダイアログは開かれない"
+    );
+}
+
+/// 閉じる処理の最中 (閉じる要求の後の描画) は、ガイドの `読み込む…` が無効で、押しても読み込みを始めない。
+#[test]
+fn j12_the_load_button_is_disabled_while_closing() {
+    let mut fixture = Fixture::new("j12-closing-disabled");
+    let path = fixture.tmp.write("vocal.wav", &two_note_wav());
+    fixture.dialog.push(Some(path));
+    let (_, disabled) = must_part(fixture.guide_part(Role::Button, "読み込む…"));
+    assert!(!disabled, "閉じる要求の前は有効");
+
+    fixture.push_close();
+    fixture.harness.step();
+    let (button, disabled) = must_part(fixture.guide_part(Role::Button, "読み込む…"));
+    assert!(disabled, "閉じる要求の後は無効");
+    fixture.click_at(button.center());
+    assert_eq!(fixture.track_count(), 0);
+    assert_eq!(fixture.dialog.answers.lock().unwrap().len(), 1);
+}
+
+/// `guide::show` の `load_enabled` を直接確かめる。 `false` ならボタンは無効で押せず、`true` なら押せる。
+#[test]
+fn j12_show_disables_the_button_when_load_is_not_enabled() {
+    for (load_enabled, expected_disabled) in [(false, true), (true, false)] {
+        let pressed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let seen = std::rc::Rc::clone(&pressed);
+        let mut stage = GuideStage::Basic;
+        let mut harness = Harness::builder()
+            .with_size(vec2(400.0, 400.0))
+            .allow_missing_glyphs()
+            .build_ui(move |ui| {
+                let rect = ui.max_rect();
+                if crate::guide::show(
+                    ui,
+                    rect,
+                    &mut stage,
+                    crate::guide::CoverVocalStep::NoVocal,
+                    load_enabled,
+                ) {
+                    seen.set(true);
+                }
+            });
+        harness.run();
+        let button = harness.get_by_role_and_label(Role::Button, "読み込む…");
+        assert_eq!(
+            button.accesskit_node().is_disabled(),
+            expected_disabled,
+            "load_enabled = {load_enabled} のとき、無効か"
+        );
+        button.click();
+        harness.run();
+        assert_eq!(pressed.get(), load_enabled, "load_enabled = {load_enabled}");
+    }
+}
+
+/// 右ペインが最小の幅 (200 px) のときも、文は省略記号で収まり、ボタンはガイドの領域の内側にあって押せる。
+#[test]
+fn j12_the_buttons_stay_inside_the_narrowest_side_pane() {
+    let (mut fixture, gate) = Fixture::with_gate("j12-narrow", false);
+    gate.release();
+    let handle = must(fixture.app().layout().side_pane_handle, "side_pane_handle").center();
+    fixture.drag(handle, handle + vec2(100.0, 0.0));
+    assert_close(fixture.app().side_pane_width(), 200.0, "最小の幅");
+    let area = fixture.guide_area().expand(1e-3);
+
+    // 歌ってみたボーカルがない: `読み込む…` だけ
+    let button = must_rect(fixture.query_part(Role::Button, "読み込む…"));
+    assert!(area.contains_rect(button), "{button:?} は {area:?} の内側");
+
+    let path = fixture.tmp.write("vocal.wav", &two_note_wav());
+    fixture.load(&path);
+    // 文ごとに、文もボタンも内側にある。 文の読み上げの文言は全文のまま
+    fixture.choose_notes();
+    fixture.wait_jobs();
+    let mut sentence = "音符に分けました（2 個）";
+    for round in 0..2 {
+        let found = fixture.harness.query_by_label(sentence);
+        assert!(found.is_some(), "「{sentence}」の文がある");
+        let label = found.map_or(egui::Rect::NOTHING, |node| node.rect());
+        let button = must_rect(fixture.query_part(Role::Button, "＋ 追加"));
+        assert!(
+            area.contains_rect(label),
+            "文 {label:?} は {area:?} の内側 ({sentence})"
+        );
+        assert!(
+            area.contains_rect(button),
+            "ボタン {button:?} は {area:?} の内側 ({sentence})"
+        );
+        assert!(
+            label.right() <= button.left(),
+            "文 {label:?} はボタン {button:?} の左 ({sentence})"
+        );
+        if round == 0 {
+            // Undo で解析結果をなくして、もう 1 つの (長い) 文を確かめる
+            fixture.edit_menu("元に戻す");
+            sentence = "まだ音符に分けていません";
+        }
+    }
+
+    // 押すと、歌ってみたボーカルの読み込みのダイアログが開く
+    let second = fixture.tmp.write("second.wav", &one_note_wav());
+    fixture.dialog.push(Some(second));
+    fixture.click_button("＋ 追加");
+    assert_eq!(fixture.dialog.answers.lock().unwrap().len(), 0);
+    fixture.wait_jobs();
+    assert_eq!(fixture.track_count(), 2);
+}
+
+fn must_rect(node: Option<egui_kittest::Node<'_>>) -> egui::Rect {
+    assert!(node.is_some(), "部品が表示されている");
+    node.map_or(egui::Rect::NOTHING, |node| node.rect())
 }

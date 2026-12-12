@@ -160,9 +160,21 @@ impl Loaded {
         frames: usize,
         decoder: Option<Arc<CountingDecoder>>,
     ) -> Loaded {
+        Loaded::load_with(tmp, path, frames, decoder, false)
+    }
+
+    /// `load` と同じ。 `auto_analyze` なら、読み込みの後の自動の解析まで終えた状態にする。
+    fn load_with(
+        tmp: &TempDir,
+        path: &Path,
+        frames: usize,
+        decoder: Option<Arc<CountingDecoder>>,
+        auto_analyze: bool,
+    ) -> Loaded {
         let fake = FakeOutput::new(vec![device_defaulting_to_44100()]);
         let mut session_config = config(tmp.cache_dir());
         session_config.output = Arc::new(fake.clone());
+        session_config.auto_analyze = auto_analyze;
         if let Some(decoder) = decoder {
             session_config.decoder = decoder;
         }
@@ -528,6 +540,52 @@ fn an_analysis_only_change_keeps_the_playback_input_and_the_output() {
     loaded.session.notify_playback_for_test(&with, &without);
     assert_eq!(playback_values(&loaded.session), before, "あり → なし");
 
+    let out = loaded.play_from_the_start(100, 0);
+    assert_bit_identical(&out.left, &source, "左");
+    assert_bit_identical(&out.right, &source, "右");
+    assert_not_silent(&out.left, "左");
+}
+
+// ---- J15 (f032): 解析の結果を反映した後の再生 ----
+
+#[test]
+fn j15_playback_after_analysis_is_bit_identical() {
+    use vox_testkit::{SynthNote, note_sequence};
+    // 2 つの音符を持つ 1 秒の歌声 (解析で音符ができる長さと高さ)
+    const LONG: usize = 48000;
+    let tmp = TempDir::new("null");
+    let source = note_sequence(
+        RATE,
+        1.0,
+        &[
+            SynthNote {
+                start: 0.1,
+                end: 0.5,
+                cents: 6900.0,
+            },
+            SynthNote {
+                start: 0.5,
+                end: 0.9,
+                cents: 7100.0,
+            },
+        ],
+    );
+    assert_eq!(source.len(), LONG);
+    let path = tmp.write("analyzed.wav", &wav_f32(1, RATE, &source));
+
+    // 読み込みの後に、自動の解析の結果が反映された状態
+    let mut loaded = Loaded::load_with(&tmp, &path, LONG, None, true);
+
+    let analysis = loaded.session.document().tracks()[0]
+        .analysis
+        .clone()
+        .expect("解析の結果を反映している");
+    assert!(!analysis.phrases.is_empty(), "音符がある");
+    assert_eq!(loaded.session.history_len(), 2, "読み込みと解析");
+    // 解析の結果は再生用スナップショットの入力に使わない: 入力の版番号は読み込みの 1 のまま
+    let values = playback_values(&loaded.session);
+    assert_eq!(values.len(), 1);
+    assert_eq!(values[0].1, 1, "読み込みで 1");
     let out = loaded.play_from_the_start(100, 0);
     assert_bit_identical(&out.left, &source, "左");
     assert_bit_identical(&out.right, &source, "右");

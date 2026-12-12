@@ -10,8 +10,8 @@ use vox_core::{PanelVisibility, SessionEvent, SourceHash, ViewSettings};
 use super::VoxApp;
 use crate::edit_tool::{self, CancelKind};
 use crate::messages::{
-    autosave_status_message, open_failure_message, relink_hash_mismatch_message,
-    relink_unreadable_message, save_error_message,
+    analysis_failed_message, autosave_status_message, open_failure_message,
+    relink_hash_mismatch_message, relink_unreadable_message, save_error_message,
 };
 use crate::project_menu::FileAction;
 use crate::status::ProjectStatus;
@@ -323,6 +323,9 @@ impl VoxApp {
             }
             // 画面の状態は、フレームごとにセッションから読む
             SessionEvent::ProjectOpenedWithoutHistory | SessionEvent::RelinkCompleted { .. } => {}
+            SessionEvent::AnalysisFailed { track_name } => {
+                self.errors.push(analysis_failed_message(&track_name));
+            }
             SessionEvent::TrackAdded(_)
             | SessionEvent::LoadFailed(_)
             | SessionEvent::NoOutputDevice

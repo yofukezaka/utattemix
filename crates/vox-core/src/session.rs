@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crossbeam_channel::{Receiver, Sender};
+use vox_analysis::{F0Estimator, VocalAnalysisOutput};
 #[cfg(test)]
 use vox_engine::EngineHandle;
 use vox_engine::{AudioOutput, CpalOutput, DeviceInfo, EngineConfig};
@@ -15,11 +16,12 @@ use vox_io::project::{
 };
 use vox_io::{Decoder, DefaultDecoder, FileOps, LoadEnv, LoadError, LoadObserver, RealFileOps};
 use vox_model::{
-    AnalysisFrames, AnalysisHash, Document, Seconds, SourceFrame, SourceHash, TrackId, TrackRole,
-    TrackTimebase, ViewSettings, track_name_from_file_name,
+    AnalysisFrames, AnalysisHash, Document, Seconds, SourceFrame, SourceHash, Track, TrackId,
+    TrackRole, TrackTimebase, ViewSettings, track_name_from_file_name,
 };
 
 use crate::analysis_store::AnalysisStore;
+use crate::analyze_job::AnalyzeJob;
 use crate::audio_settings::{AudioSettings, BufferChoice, DeviceChoice, RateChoice};
 use crate::autosave::{AutosaveSession, AutosaveSnapshot, AutosaveStatus};
 use crate::command::Command;
@@ -77,6 +79,9 @@ pub enum SessionEvent {
     RelinkHashMismatch { hash: SourceHash, path: PathBuf },
     /// 選んだファイル `path` を読めない (I/O エラー) か、サンプルを用意できないため、再リンクしなかった。
     RelinkUnreadable { hash: SourceHash, path: PathBuf },
+    /// トラック `track_name` (ジョブを始めた時点の名前) の音符の解析に失敗した (PCM を読めない、本体の panic、
+    /// スレッドを作れない)。 ドキュメントは変わっていない。 キャンセルでは出ない。
+    AnalysisFailed { track_name: String },
 }
 
 /// ジョブごとに、テストが止まる偽の処理を差し込む口。 ジョブの開始時に `start_load` を呼んだスレッドで呼ばれ、
@@ -98,6 +103,10 @@ pub struct SessionConfig {
     pub engine_config: EngineConfig,
     /// プロジェクトのスキーマバージョンの移行関数の列 (既定は空。 現在の版は 1)。 テストが与える。
     pub migrations: Migrations,
+    /// 読み込み・プロジェクトを開く・再リンクの後に、歌ってみたボーカルを自動で解析するか。 既定は `true`。
+    pub auto_analyze: bool,
+    /// 解析に使う F0 推定器 (既定の `None` は `Pyin`)。 テストが止められる推定器を差し込む。
+    pub analysis_estimator: Option<Arc<dyn F0Estimator + Send + Sync>>,
 }
 
 /// 既定の設定フォルダ `%LOCALAPPDATA%\Utattemix\`。 値がなければ一時フォルダの下にする。
@@ -121,6 +130,8 @@ impl Default for SessionConfig {
             settings_fs: Arc::new(RealSettingsFs),
             engine_config: EngineConfig::default(),
             migrations: Migrations::default(),
+            auto_analyze: true,
+            analysis_estimator: None,
         }
     }
 }
@@ -159,6 +170,13 @@ fn autosave_snapshot(
 /// ジョブの識別子の採番。 アプリの実行中で一意にする (一時ファイル名に使うため、セッションをまたいで重ならない)。
 static NEXT_JOB_ID: AtomicU64 = AtomicU64::new(1);
 
+/// 解析のジョブを始めるときに、最後に commit した版とソースの登録簿から読む入力。
+struct AnalysisTarget {
+    name: String,
+    source: vox_model::Source,
+    pcm: Arc<vox_io::PcmMap>,
+}
+
 /// 進行中のトランザクション。 `base` は始めたときの版 (履歴の現在の版と同じ)、`draft` は表示と再生に使う仮の版。
 struct Transaction {
     base: Arc<Document>,
@@ -187,6 +205,8 @@ pub struct Session {
     /// 実行中のジョブ (始めた順) と、結果を受け取る 1 本のチャンネル。 終わったジョブは `poll` が結果を
     /// 受け取るときに外す。
     host: JobHost,
+    /// 解析のワーカープール。 最初の解析のジョブを始めるときに作る。
+    pool: Option<Arc<rayon::ThreadPool>>,
     /// プロジェクトのパス。 一度も保存していない (開いてもいない) なら `None` (無題)。
     project_path: Option<PathBuf>,
     /// 最後に保存した (または開いた) ときの版の識別子。 現在の版の識別子と違えば未保存の変更あり。
@@ -270,6 +290,7 @@ impl Session {
             registry: SourceRegistry::new(),
             analysis: AnalysisStore::default(),
             host: JobHost::new(),
+            pool: None,
             project_path: None,
             last_saved,
             saving: None,
@@ -350,7 +371,8 @@ impl Session {
     /// トランザクションの最中でないときに、コマンドを適用して履歴に積む。 版が変わったら再生に知らせる。
     ///
     /// トラックの追加は、読み込みの完了・保留した追加の適用・`apply` の直接の呼び出しのどれでも、同じに
-    /// 再生へ知らせ、`TrackAdded` を次の `poll` が返す出来事に積む。
+    /// 再生へ知らせ、`TrackAdded` を次の `poll` が返す出来事に積む。 歌ってみたボーカルのトラックの追加を適用したとき、
+    /// 自動で解析する設定 (`auto_analyze`) が有効なら、そのトラックの自動の解析 (`auto_analyze_tracks`) も始める。
     fn apply_now(&mut self, cmd: &Command) -> bool {
         let old = Arc::clone(self.history.current());
         let Some(next) = cmd.apply_to(&old, &self.registry) else {
@@ -359,9 +381,13 @@ impl Session {
         let new = Arc::new(next);
         self.history.push(Arc::clone(&new));
         self.playback.document_changed(&old, &new, &self.registry);
-        if matches!(cmd, Command::AddTrack { .. }) {
-            self.deferred_events
-                .push(SessionEvent::TrackAdded(old.next_track_id()));
+        if let Command::AddTrack { role, .. } = cmd {
+            let added = old.next_track_id();
+            self.deferred_events.push(SessionEvent::TrackAdded(added));
+            // 歌ってみたボーカルを加えたら、そのトラックを自動で解析する
+            if *role == TrackRole::CoverVocal {
+                self.auto_analyze_tracks(|track| track.id == added);
+            }
         }
         true
     }
@@ -507,6 +533,147 @@ impl Session {
     pub fn start_load(&mut self, role: TrackRole, path: PathBuf) -> JobId {
         let job = LoadJob::new(role, path, self.config.cache_dir.clone(), self.load_env());
         self.start_job(job)
+    }
+
+    /// トラック `track` の解析のジョブを始める。 最後に commit した版にトラックがない、歌ってみたボーカルでない、
+    /// ソースが参照切れ、そのトラックの解析のジョブが動いている (キャンセルを要求したものは数えない) ときは、始めず
+    /// `None`。 完了すると、`poll` が解析結果を 1 つの履歴として積む (トランザクションの最中なら commit の後)。
+    /// 失敗すると `AnalysisFailed` を返し、キャンセルでは何も返さない。
+    pub fn start_analysis(&mut self, track: TrackId) -> Option<JobId> {
+        if self.analysis_running(track) {
+            return None;
+        }
+        let target = self.analysis_target(track)?;
+        let pool = self.analysis_pool();
+        let job = AnalyzeJob::new(
+            track,
+            target.source.hash,
+            target.name,
+            target.source.path,
+            target.source.sample_rate,
+            target.source.channels,
+            Some(target.pcm),
+            pool,
+            self.config.analysis_estimator.clone(),
+        );
+        Some(self.start_job(job))
+    }
+
+    /// トラック `track` の解析のジョブが動いているか。 キャンセルを要求したジョブは、結果を受け取る前でも数えない。
+    pub fn analysis_running(&self, track: TrackId) -> bool {
+        self.host
+            .any_active_of::<AnalyzeJob>(|job| job.track() == track)
+    }
+
+    /// `start_analysis` がジョブを始める条件を満たすか。
+    pub fn can_start_analysis(&self, track: TrackId) -> bool {
+        !self.analysis_running(track) && self.analysis_target(track).is_some()
+    }
+
+    /// 最後に commit した版の、解析できるトラック (歌ってみたボーカルで、ソースのサンプルを読める) の入力。
+    fn analysis_target(&self, track: TrackId) -> Option<AnalysisTarget> {
+        let found = self
+            .history
+            .current()
+            .tracks()
+            .iter()
+            .find(|candidate| candidate.id == track)?;
+        if found.role != TrackRole::CoverVocal {
+            return None;
+        }
+        let pcm = self.registry.pcm(&found.source)?;
+        let source = self.registry.get(&found.source)?.clone();
+        Some(AnalysisTarget {
+            name: found.name.clone(),
+            source,
+            pcm,
+        })
+    }
+
+    /// 自動の解析: 設定が有効なら、最後に commit した版の、解析結果のない歌ってみたボーカルのうち `wanted` を
+    /// 満たすトラックごとに、解析のジョブを始める (参照切れのソースと、解析のジョブが動いているトラックは始めない)。
+    pub(crate) fn auto_analyze_tracks(&mut self, wanted: impl Fn(&Track) -> bool) {
+        if !self.config.auto_analyze {
+            return;
+        }
+        let tracks: Vec<TrackId> = self
+            .history
+            .current()
+            .tracks()
+            .iter()
+            .filter(|track| {
+                track.role == TrackRole::CoverVocal && track.analysis.is_none() && wanted(track)
+            })
+            .map(|track| track.id)
+            .collect();
+        for track in tracks {
+            // 動いているトラックと参照切れのソースのトラックは、`start_analysis` が始めない
+            self.start_analysis(track);
+        }
+    }
+
+    /// ワーカープール。 最初の解析のジョブを始めるときに作り、以後は共有する。 スレッドの数は
+    /// `max(1, available_parallelism − 1)` (取得に失敗したら 1)。 作れなければ `None` (解析のジョブが失敗を返す)。
+    fn analysis_pool(&mut self) -> Option<Arc<rayon::ThreadPool>> {
+        if self.pool.is_none() {
+            let threads = std::thread::available_parallelism()
+                .map_or(1, |count| count.get().saturating_sub(1).max(1));
+            self.pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .thread_name(|index| format!("analysis-pool-{index}"))
+                .build()
+                .ok()
+                .map(Arc::new);
+        }
+        self.pool.clone()
+    }
+
+    /// 解析の完了を反映する: 最後に commit した版にそのトラック (同じ識別子で同じソース) がなければ捨てる。
+    /// あれば、解析のフレームの値を保持の場所に加え、`ApplyAnalysis` を適用する (トランザクションの最中は
+    /// 保留して、commit の後に適用する)。
+    pub(crate) fn complete_analysis(
+        &mut self,
+        track: TrackId,
+        source: SourceHash,
+        output: VocalAnalysisOutput,
+    ) {
+        let present = self
+            .history
+            .current()
+            .tracks()
+            .iter()
+            .any(|candidate| candidate.id == track && candidate.source == source);
+        if !present {
+            return;
+        }
+        let VocalAnalysisOutput { frames, notes } = output;
+        let frames = self.insert_analysis_frames(frames);
+        self.apply(Command::ApplyAnalysis {
+            track,
+            source,
+            frames,
+            notes,
+        });
+    }
+
+    /// 解析の失敗を反映する: 最後に commit した版にそのトラックがあるときだけ、`AnalysisFailed` を知らせる。
+    pub(crate) fn analysis_failed(
+        &mut self,
+        track: TrackId,
+        track_name: &str,
+        events: &mut Vec<SessionEvent>,
+    ) {
+        let present = self
+            .history
+            .current()
+            .tracks()
+            .iter()
+            .any(|candidate| candidate.id == track);
+        if present {
+            events.push(SessionEvent::AnalysisFailed {
+                track_name: track_name.to_string(),
+            });
+        }
     }
 
     /// ジョブのワーカーが使うファイル操作とデコーダー。
@@ -936,12 +1103,14 @@ impl Session {
         if lost {
             events.push(SessionEvent::ProjectOpenedWithoutHistory);
         }
+        // 差し替えた後のドキュメントの、解析結果のない歌ってみたボーカルを自動で解析する
+        self.auto_analyze_tracks(|_| true);
     }
 
     /// ドキュメント・編集履歴・ソースの登録簿・解析のフレームの値の保持の場所・プロジェクトのパスを、まとめて
     /// 差し替える (開く、新規プロジェクト)。 解析のフレームの値を手放すのは、ここだけ。
     ///
-    /// 読み込みのジョブはキャンセルし、トランザクションと保留したコマンドは捨てる。 再生は止めて位置を 0 に戻し、
+    /// 読み込み・再リンク・解析のジョブはキャンセルし、トランザクションと保留したコマンドは捨てる。 再生は止めて位置を 0 に戻し、
     /// 全トラックに新しい入力の版番号を振る。 差し替えた直後は未保存の変更なし。
     fn install(
         &mut self,
@@ -952,9 +1121,10 @@ impl Session {
         analysis: AnalysisStore,
         project_path: Option<PathBuf>,
     ) {
-        // 読み込みと再リンクのジョブはキャンセルする (差し替えた後のドキュメントにトラックを加えたり、パスを変えたりしない)
+        // 読み込み・再リンク・解析のジョブはキャンセルする (差し替えた後のドキュメントにトラックを加えたり、パスを変えたり、
+        // 解析結果を入れたりしない)
         self.host.cancel_matching(|kind| match kind {
-            JobKind::Load | JobKind::Relink => true,
+            JobKind::Load | JobKind::Relink | JobKind::Analyze => true,
             JobKind::OpenProject => false,
         });
         self.transaction = None;
@@ -1337,12 +1507,14 @@ impl Session {
 
     /// 参照切れのソースのパスを変えて、サンプルを用意できた (再リンクが完了した) ときの後始末。 再リンクの回数を
     /// 数え (未保存の変更の判定)、そのソースを使うトラックが鳴るよう、再生用スナップショットを作り直す。
-    fn source_relinked(&mut self) {
+    fn source_relinked(&mut self, hash: SourceHash) {
         self.relink_count += 1;
         // 版は変わらない。 参照切れで再生用の入力を持たなかったトラックだけが、新しく入力を持つ
         let document = Arc::clone(self.document());
         self.playback
             .document_changed(&document, &document, &self.registry);
+        // そのソースを使う、解析結果のない歌ってみたボーカルを自動で解析する
+        self.auto_analyze_tracks(|track| track.source == hash);
     }
 
     // ---- ジョブの結果の反映 (`JobDefinition::apply` が呼ぶ) ----
@@ -1361,7 +1533,7 @@ impl Session {
         let hash = source.hash;
         // 参照切れのソースと同じハッシュなら、再リンクと同じ扱い (パスを変え、共有するトラックを鳴らす)
         if self.registry.register_or_relink(source, pcm, peaks) {
-            self.source_relinked();
+            self.source_relinked(hash);
         }
         let add = Command::AddTrack {
             role,
@@ -1391,7 +1563,7 @@ impl Session {
         let hash = source.hash;
         let path = source.path.clone();
         if self.registry.relink(source, pcm, peaks) {
-            self.source_relinked();
+            self.source_relinked(hash);
             events.push(SessionEvent::RelinkCompleted { hash, path });
         }
     }

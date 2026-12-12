@@ -655,7 +655,7 @@ fn a8_recovers_the_document_binds_the_project_path_and_force_autosaves() {
 /// 版 2 で自動保存したフォルダ `dir` の `project.json` と `history.bin` を版 1 の形にする (トラックの `analysis` の
 /// キーと `history.bin` の `phrases` を除き、`schema_version` とヘッダーの版を 1 にする)。 解析結果を持たない
 /// ドキュメントでだけ使う。 リポジトリには版 1 のファイルを置かないため、版 1 のセッションはこの関数で作る。
-fn downgrade_to_v1(dir: &Path) {
+pub(crate) fn downgrade_to_v1(dir: &Path) {
     rewrite_json(dir, "project.json", |project| {
         project["schema_version"] = json!(1);
         for track in project["document"]["tracks"].as_array_mut().unwrap() {
@@ -1877,4 +1877,46 @@ fn f030_a14_a_leftover_session_without_project_json_but_with_the_analysis_folder
 
     assert_eq!(app.leftovers, Vec::<LeftoverSession>::new());
     assert!(!folder.exists(), "project.json のないフォルダは消える");
+}
+
+#[test]
+fn j7_recovery_of_a_session_missing_its_analysis_file_starts_analysis() {
+    let base = TempDir::new("f032-recovery");
+    let mut writer = Writer::with_analysis();
+    let folder = writer.leftover(&base.path().join("autosave"), "1000-42", 1000, None);
+    // f030 の A9 (a) と同じ状態: 現在の版の解析結果のファイルが欠けている
+    std::fs::remove_file(folder.join("analysis").join(name_of(G))).unwrap();
+    let gate = crate::test_estimator::GatedEstimator::new(crate::Pyin::new());
+    let mut app = App::start_with(
+        base,
+        vec![writer],
+        ScriptAutosaveFs::new(),
+        RigOptions {
+            auto_analyze: true,
+            analysis_estimator: Some(gate.clone()),
+            ..RigOptions::default()
+        },
+    );
+    let leftover = app.only();
+
+    app.recover(&leftover);
+    let events = app.settle();
+
+    assert_eq!(
+        recovery_events(&events),
+        vec![recovered(None), SessionEvent::ProjectOpenedWithoutHistory]
+    );
+    assert!(app.session().document().tracks()[0].analysis.is_none());
+    let rows: Vec<_> = app
+        .session()
+        .jobs()
+        .iter()
+        .map(|job| (job.kind, job.file_name.clone()))
+        .collect();
+    assert_eq!(rows, vec![(JobKind::Analyze, "f030".to_string())]);
+    gate.release();
+    app.poll_until("解析が終わらない", |session| {
+        !session.has_running_jobs()
+    });
+    assert!(app.session().document().tracks()[0].analysis.is_some());
 }

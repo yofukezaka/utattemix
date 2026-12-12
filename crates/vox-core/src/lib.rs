@@ -1,6 +1,10 @@
 //! vox-core: 編集セッション・コマンド処理・Undo/Redo・ジョブ管理・GUI 向け API。
 
+#[cfg(test)]
+mod analysis_job_tests;
+mod analysis_result;
 mod analysis_store;
+mod analyze_job;
 mod audio_settings;
 #[cfg(test)]
 mod audio_settings_tests;
@@ -49,6 +53,8 @@ mod settings_store;
 #[cfg(test)]
 mod settings_store_tests;
 mod source_adapter;
+#[cfg(any(test, feature = "test-hooks"))]
+pub mod test_estimator;
 #[cfg(test)]
 mod test_support;
 
@@ -75,6 +81,7 @@ pub use settings_store::{
     RealSettingsFs, SETTINGS_FILE_NAME, SettingsFs, SettingsLoad, SettingsWriteError,
     SettingsWriter, read_settings, write_settings,
 };
+pub use vox_analysis::{AnalysisProgress, AnalyzedNote, F0Estimator, F0Frame, F0Track, Pyin};
 pub use vox_engine::{
     AudioOutput, DeviceInfo, EngineConfig, FakeOutput, OpenError, OpenFailure, OutputStream,
     fake_device,

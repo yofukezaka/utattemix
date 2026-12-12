@@ -316,6 +316,7 @@ mod tests {
             decoder: Arc::new(StubDecoder),
             output: Arc::new(FakeOutput::new(vec![fake_device("Speakers (Test)", true)])),
             settings_dir: tmp.path.join("settings"),
+            auto_analyze: false,
             ..SessionConfig::default()
         };
         let mut session = Session::new(config);

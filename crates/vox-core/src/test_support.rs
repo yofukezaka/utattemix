@@ -170,6 +170,9 @@ pub(crate) fn config(cache_dir: PathBuf) -> SessionConfig {
         settings_fs: Arc::new(RealSettingsFs),
         engine_config: EngineConfig::default(),
         migrations: vox_io::project::Migrations::default(),
+        // 解析を扱わない既存のテストは、解析のジョブを自動で始めない
+        auto_analyze: false,
+        analysis_estimator: None,
     }
 }
 

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::{self, Color32, Pos2, Rect};
-use vox_core::{MissingKind, Seconds, Session, SessionEvent, TrackId, TrackTimebase};
+use vox_core::{MissingKind, Seconds, Session, SessionEvent, TrackId, TrackRole, TrackTimebase};
 
 mod dialogs;
 mod input;
@@ -118,6 +118,9 @@ pub struct VoxApp {
     side_pane_mode: SidePaneMode,
     /// ガイドで開いている段階。 UI 状態で、保存しない。
     guide_stage: GuideStage,
+    /// ガイドの手順 1 の `読み込む…`・`＋ 追加` が押されたか。 そのフレームの最後に、メニューの項目と同じ経路
+    /// (`show_dialogs`) で歌ってみたボーカルの読み込みを始め、下ろす。 UI 状態で、保存しない。
+    guide_load_requested: bool,
     /// 下段で選んでいるタブ。 UI 状態で、保存しない。
     lower_tab: LowerTab,
     /// 下段の高さ (タブの見出しを含む)。 UI 状態で、履歴にもプロジェクトにも入れない。
@@ -175,6 +178,7 @@ impl VoxApp {
             side_pane_toggle: PanelToggle::shown("右ペイン"),
             side_pane_mode: SidePaneMode::default(),
             guide_stage: GuideStage::default(),
+            guide_load_requested: false,
             lower_tab: LowerTab::default(),
             lower_height: LowerPaneHeight::new(),
             vocal_editor: VocalEditorState::new(),
@@ -323,7 +327,10 @@ impl VoxApp {
         self.timeline.playhead = self.session.playhead_seconds();
         self.show_central(ui, project_len);
 
-        self.show_dialogs(env, menu.pending_role(), closing);
+        // ガイドの手順 1 のボタンが押されていれば、メニューで選んだ読み込みがないときに、歌ってみたボーカルを読み込む
+        let guide_role =
+            std::mem::take(&mut self.guide_load_requested).then_some(TrackRole::CoverVocal);
+        self.show_dialogs(env, menu.pending_role().or(guide_role), closing);
 
         // 描画の中で始めたジョブ (読み込みなど) も数えて、次の描画の間隔を決め直す
         self.schedule_repaint(&ctx);
@@ -531,7 +538,19 @@ impl VoxApp {
             SidePaneMode::Guide => {
                 // 「詳細」から「ガイド」に切り替えたら、入力中の欄は確定する
                 self.inspector.commit_pending(&mut self.session);
-                guide::show(ui, rects.content, &mut self.guide_stage);
+                let cover = guide::cover_vocal_step(&self.session, self.selected_track);
+                // 閉じる処理の最中は、「トラック」>「歌ってみたボーカルを読み込む…」と同じく読み込みを始めない
+                let load_enabled = !self.flow.closing;
+                if guide::show(
+                    ui,
+                    rects.content,
+                    &mut self.guide_stage,
+                    cover,
+                    load_enabled,
+                ) {
+                    // ファイル選択は、メニューの項目と同じ `show_dialogs` の経路で、このフレームの最後に開く
+                    self.guide_load_requested = true;
+                }
                 self.layout.guide = Some(rects.content);
             }
         }
@@ -884,6 +903,7 @@ mod tests {
                 true,
             )])),
             settings_dir: dir.join("settings"),
+            auto_analyze: false,
             ..Default::default()
         };
         let mut app = VoxApp::with_parts(Session::new(config), Box::new(NoDialog));

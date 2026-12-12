@@ -38,6 +38,8 @@ pub enum JobKind {
     OpenProject,
     /// 参照切れのソースの再リンク。 `file_name` は選んだファイルの、拡張子を含むファイル名。
     Relink,
+    /// ボーカルの解析。 `file_name` はトラックの名前 (ジョブを始めた時点の名前)。
+    Analyze,
 }
 
 /// ステータス表示の 1 行に出すジョブの状態。
@@ -219,6 +221,7 @@ fn kind_name(kind: JobKind) -> &'static str {
         JobKind::Load => "load",
         JobKind::OpenProject => "open_project",
         JobKind::Relink => "relink",
+        JobKind::Analyze => "analyze",
     }
 }
 
@@ -496,6 +499,19 @@ impl JobHost {
                 .as_any()
                 .downcast_ref::<D>()
                 .is_some_and(&matches)
+        })
+    }
+
+    /// 定義の型が `D` で、条件に合い、キャンセルを要求していないジョブがあるか。 キャンセルを要求したジョブは
+    /// (結果を受け取るまで一覧に残っていても) 動いているものとして数えない。
+    pub(crate) fn any_active_of<D: JobDefinition>(&self, matches: impl Fn(&D) -> bool) -> bool {
+        self.entries.iter().any(|entry| {
+            !entry.cancel.load(Ordering::SeqCst)
+                && entry
+                    .definition
+                    .as_any()
+                    .downcast_ref::<D>()
+                    .is_some_and(&matches)
         })
     }
 
