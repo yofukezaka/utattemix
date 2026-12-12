@@ -16,12 +16,26 @@ pub enum PlannedSegment {
     },
 }
 
-/// `phrases` (元音源時刻の順) から、`[0, source_frames)` を隙間も重なりもなく覆う計画を作る。
+/// `phrases` から、`[0, source_frames)` を隙間も重なりもなく覆う計画を作る。
+///
+/// 前提: `phrases` は元音源時刻の順で、隣り合うフレーズは重ならない (前のフレーズの最後の音符の
+/// 終わり <= 次のフレーズの最初の音符の始まり)。 デバッグビルドでは `debug_assert!` で確かめる。
+/// リリースビルドで前提が破られても panic せず、各範囲の始まりをそれまでの計画の終わり以上に
+/// 保って、列が重ならないようにする。 範囲が空になるフレーズ (音符が音源の外にあるなど) は
+/// 計画に入れない。
 pub fn plan_segments(
     phrases: &[Arc<Phrase>],
     source_frames: FrameCount,
     sample_rate: u32,
 ) -> Vec<PlannedSegment> {
+    debug_assert!(
+        phrases.windows(2).all(|pair| {
+            let previous_end = pair[0].notes().last().map(|note| note.src.end);
+            let next_start = pair[1].notes().first().map(|note| note.src.start);
+            previous_end <= next_start
+        }),
+        "plan_segments: フレーズが元音源時刻の順でないか、重なっている"
+    );
     let total = source_frames.0;
     let default_margin = u64::from(sample_rate) * 20 / 1000;
     let mut segments = Vec::new();
@@ -236,6 +250,7 @@ mod tests {
             (4800, 960, 110_960, 113_840),
         ];
         for (gap, margin, a_end, b_start) in cases {
+            assert_eq!(a_end, 110_000 + margin, "gap {gap}");
             let a = phrase(vec![edited(100_000, 110_000)]);
             let b_note_start = 110_000 + gap;
             let b_note_end = 120_000 + gap;
@@ -347,6 +362,35 @@ mod tests {
             plan(std::slice::from_ref(&whole)),
             vec![render(&whole, 0, TOTAL)]
         );
+    }
+
+    #[test]
+    fn default_margin_follows_sample_rate() {
+        let a = phrase(vec![edited(100_000, 110_000)]);
+        // 44100 Hz は 882 フレーム、11025 Hz は 220 フレーム (220.5 の切り捨て)
+        assert_eq!(
+            plan_segments(std::slice::from_ref(&a), FrameCount(TOTAL), 44_100),
+            vec![
+                source(0, 99_118),
+                render(&a, 99_118, 110_882),
+                source(110_882, TOTAL)
+            ]
+        );
+        assert_eq!(
+            plan_segments(std::slice::from_ref(&a), FrameCount(TOTAL), 11_025),
+            vec![
+                source(0, 99_780),
+                render(&a, 99_780, 110_220),
+                source(110_220, TOTAL)
+            ]
+        );
+    }
+
+    #[test]
+    fn phrase_entirely_beyond_source_is_dropped() {
+        // 音符が音源の外にあるフレーズは、範囲が空になるので計画に入れない
+        let a = phrase(vec![edited(TOTAL + 1_000, TOTAL + 2_000)]);
+        assert_eq!(plan(std::slice::from_ref(&a)), vec![source(0, TOTAL)]);
     }
 
     #[test]
