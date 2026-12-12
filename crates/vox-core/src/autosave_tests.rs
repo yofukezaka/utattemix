@@ -1413,6 +1413,7 @@ mod analysis_files {
     fn b5_a_failed_replacement_rename_is_a_write_failure_and_leaves_the_broken_file_and_no_tmp() {
         let fs = ScriptAutosaveFs::new();
         let (mut rig, folder, broken) = autosaved_once_with_broken_f(&fs);
+        let project_before = std::fs::read(folder.join("project.json")).unwrap();
         fs.fail(Op::Rename, &name_of(F));
         rig.set_volume(-3.0);
 
@@ -1429,6 +1430,10 @@ mod analysis_files {
         assert_eq!(
             analysis_names(&folder),
             sorted(vec![name_of(F), name_of(G)])
+        );
+        assert_eq!(
+            std::fs::read(folder.join("project.json")).unwrap(),
+            project_before
         );
     }
 
@@ -1466,6 +1471,11 @@ mod analysis_files {
         );
 
         // 失敗を外すと、次の間隔で書ける。 F は書き直さない
+        let f_tmp_writes_before = fs
+            .names(Op::WriteFile)
+            .iter()
+            .filter(|name| **name == tmp_name_of(F))
+            .count();
         fs.allow();
         rig.tick_at(s(180));
 
@@ -1476,5 +1486,11 @@ mod analysis_files {
             sorted(vec![name_of(F), name_of(G), name_of(H)])
         );
         assert_eq!(std::fs::read(path_of(&folder, F)).unwrap(), bytes_of(F));
+        let f_tmp_writes_after = fs
+            .names(Op::WriteFile)
+            .iter()
+            .filter(|name| **name == tmp_name_of(F))
+            .count();
+        assert_eq!(f_tmp_writes_after, f_tmp_writes_before, "F は書き直さない");
     }
 }

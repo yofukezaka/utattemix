@@ -1437,6 +1437,14 @@ mod tests {
                         && renamed != "project.json"),
                 "{op}"
             );
+            assert!(
+                fs.names("write_file")
+                    .iter()
+                    .all(|written| written != "history.bin.tmp"
+                        && written != "session.json.tmp"
+                        && written != "project.json.tmp"),
+                "{op}: 3 つのファイルの .tmp は書かない"
+            );
             assert_eq!(
                 std::fs::read(analysis_path(&dir, F)).unwrap(),
                 broken,
