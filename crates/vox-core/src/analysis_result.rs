@@ -96,6 +96,7 @@ pub(crate) fn merge_analysis(
     // 識別子は元音源時刻の順に振る
     surviving.sort_by_key(|note| note.src.start);
     let numbered = notes_from_output(&surviving, first_id, timebase);
+    // `first_id` は今の解析結果の次の識別子 (なければ 1) なので、これより小さくならない
     let next_note_id = NoteId(first_id.0.saturating_add(numbered.len() as u64));
 
     // 残すフレーズの境界で、音符を区間に分ける (音符は残すフレーズの範囲と重ならない)
@@ -120,9 +121,6 @@ pub(crate) fn merge_analysis(
     }
     phrases.sort_by_key(|&(start, _)| start);
 
-    let next_note_id = current.map_or(next_note_id, |analysis| {
-        analysis.next_note_id.max(next_note_id)
-    });
     VocalAnalysis {
         frames,
         phrases: phrases.into_iter().map(|(_, phrase)| phrase).collect(),
@@ -323,6 +321,34 @@ mod tests {
     }
 
     #[test]
+    fn j14_a_start_that_does_not_fit_in_i64_saturates_to_the_largest_track_frame() {
+        let notes = notes_from_output(
+            &[analyzed(u64::MAX - 1, u64::MAX, 6000.0)],
+            NoteId(1),
+            timebase(),
+        );
+        assert_eq!(notes[0].timing.base.start, TrackFrame(i64::MAX));
+        assert_eq!(notes[0].timing.base.len, FrameCount(1));
+        // 収まる範囲の端 (i64::MAX - 1) は、そのまま出力時刻になる
+        let fits = notes_from_output(
+            &[analyzed(9_223_372_036_854_775_806, u64::MAX, 6000.0)],
+            NoteId(1),
+            timebase(),
+        );
+        assert_eq!(
+            fits[0].timing.base.start,
+            TrackFrame(9_223_372_036_854_775_806)
+        );
+        // 開始位置補正を加えると i64 を超える場合も飽和する
+        let overflow = notes_from_output(
+            &[analyzed(11, 20, 6000.0)],
+            NoteId(1),
+            TrackTimebase::new(48000, FrameOffset(i64::MAX - 10)),
+        );
+        assert_eq!(overflow[0].timing.base.start, TrackFrame(i64::MAX));
+    }
+
+    #[test]
     fn j14_note_ids_count_up_from_the_first_id() {
         let input = [
             analyzed(0, 100, 6000.0),
@@ -432,6 +458,31 @@ mod tests {
                 .iter()
                 .all(|phrase| !Arc::ptr_eq(phrase, &untouched))
         );
+    }
+
+    #[test]
+    fn j11_a_new_note_reaching_one_frame_into_a_kept_phrase_from_before_is_dropped() {
+        let kept = phrase(vec![edited_note(1, 96000, 97000)]);
+        let current = analysis(vec![Arc::clone(&kept)], 2);
+        // K の始まりにちょうど接する (94000..96000) は残る
+        let touching = merge_analysis(
+            Some(&current),
+            &[analyzed(94000, 96000, 6000.0)],
+            hash(0x55),
+            timebase(),
+        );
+        assert_eq!(phrase_starts(&touching), [vec![94000], vec![96000]]);
+        assert_eq!(ids(&touching), [2, 1]);
+        // K の中に 1 フレーム入る (94000..96001) は捨てる
+        let overlapping = merge_analysis(
+            Some(&current),
+            &[analyzed(94000, 96001, 6000.0)],
+            hash(0x55),
+            timebase(),
+        );
+        assert_eq!(phrase_starts(&overlapping), [vec![96000]]);
+        assert_eq!(ids(&overlapping), [1]);
+        assert_eq!(overlapping.next_note_id, NoteId(2));
     }
 
     #[test]
