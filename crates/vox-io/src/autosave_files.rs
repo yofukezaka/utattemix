@@ -10,8 +10,8 @@ use std::sync::Arc;
 use vox_model::{AnalysisFrames, AnalysisHash};
 
 use crate::analysis_file::{
-    ANALYSIS_DIR, analysis_file_name, analysis_hash, analysis_hash_in_file_name,
-    encode_analysis_frames,
+    ANALYSIS_DIR, ExistingAnalysisFile, analysis_file_name, analysis_hash,
+    analysis_hash_in_file_name, check_existing_analysis_file, encode_analysis_frames,
 };
 
 /// セッションのフォルダの中の `session.lock`。
@@ -207,8 +207,11 @@ fn remove_analysis_dir(fs: &dyn AutosaveFs, dir: &Path) -> bool {
     all_removed && removed(fs.remove_dir(dir))
 }
 
-/// `analysis` の各解析結果を、`dir` (`analysis\`) に書く。 同じ名前のファイルがあれば書かない。 なければ `dir` を
-/// (なければ) 作り、`<名前>.tmp` に書いてディスクに書き出し、リネームする。 失敗したら、その `.tmp` を消して失敗を返す。
+/// `analysis` の各解析結果を、`dir` (`analysis\`) に書く。 同じ名前のものがあれば、全バイトを読んで `analysis_hash` を
+/// 名前のハッシュと比べる (f033)。 一致すれば書かない。 一致しなければ置き換える。 読めなければ書かない
+/// (自動保存の失敗にしない)。 書くときは `dir` を (なければ) 作り、`<名前>.tmp` に書いてディスクに書き出し、
+/// リネームして既存のものを上書きする (既存のものを先に消さない)。 失敗したら、その `.tmp` を消して失敗を返す。
+/// すでに書いた (置き換えた) ファイルは消さない。
 fn write_analysis_files(
     fs: &dyn AutosaveFs,
     dir: &Path,
@@ -216,10 +219,12 @@ fn write_analysis_files(
 ) -> io::Result<()> {
     for frames in analysis {
         let bytes = encode_analysis_frames(frames);
-        let name = analysis_file_name(&analysis_hash(&bytes));
+        let hash = analysis_hash(&bytes);
+        let name = analysis_file_name(&hash);
         let target = dir.join(&name);
-        if fs.exists(&target) {
-            continue;
+        match check_existing_analysis_file(fs.exists(&target), || fs.read_file(&target), &hash) {
+            ExistingAnalysisFile::Matching | ExistingAnalysisFile::Unreadable => continue,
+            ExistingAnalysisFile::Absent | ExistingAnalysisFile::Mismatched => {}
         }
         if !fs.is_dir(dir) {
             fs.create_dir_all(dir)?;
@@ -352,10 +357,11 @@ impl SessionDir {
     }
 
     /// 解析結果のファイル (`analysis\<ハッシュ>.bin`) を先に書き、続けて `write` と同じ 3 つのファイルを書き、最後に
-    /// `referenced` にない解析結果のファイルを消す。 解析結果のファイルは、同じ名前があれば書かず、なければ
+    /// `referenced` にない解析結果のファイルを消す。 解析結果のファイルは、同じ名前があれば全バイトを読んで
+    /// 名前のハッシュと比べ、一致すれば書かず、一致しなければ置き換え、読めなければ書かない (f033)。 書くときは
     /// `<名前>.tmp` に書いてディスクに書き出し、リネームする。 書くものがなければ `analysis\` は作らない。
-    /// 解析結果のファイルを書けなければ、3 つのファイルを書かずに失敗を返す (すでに置いた解析結果のファイルは
-    /// 残す。 失敗した `.tmp` は消す)。 消す対象は名前が `<64 桁の小文字の 16 進>.bin` か `.bin.tmp` のものだけで、
+    /// 解析結果のファイルを書けなければ、3 つのファイルを書かずに失敗を返す (すでに置いた・置き換えた解析結果の
+    /// ファイルは残す。 失敗した `.tmp` は消す)。 消す対象は名前が `<64 桁の小文字の 16 進>.bin` か `.bin.tmp` のものだけで、
     /// 消せなくても成功とする。
     pub fn write_with_analysis(
         &self,
@@ -447,6 +453,8 @@ mod tests {
         calls: Mutex<Vec<(&'static str, PathBuf)>>,
         /// 失敗させる (操作名, ファイル名)。 ファイル名は、リネームでは移動先のもの。
         failing: Mutex<Vec<(&'static str, String)>>,
+        /// `read_file` を失敗させるファイル名。 `calls` には記録しない。
+        unreadable: Mutex<Vec<String>>,
     }
 
     impl ScriptFs {
@@ -454,11 +462,17 @@ mod tests {
             ScriptFs {
                 calls: Mutex::new(Vec::new()),
                 failing: Mutex::new(Vec::new()),
+                unreadable: Mutex::new(Vec::new()),
             }
         }
 
         fn fail(&self, op: &'static str, name: &str) {
             self.failing.lock().unwrap().push((op, name.to_string()));
+        }
+
+        /// `name` のファイルの `read_file` を失敗させる (ほかのファイルは読める)。 読み取りは記録しない。
+        fn fail_read(&self, name: &str) {
+            self.unreadable.lock().unwrap().push(name.to_string());
         }
 
         fn stop_failing(&self) {
@@ -551,6 +565,17 @@ mod tests {
         fn remove_dir(&self, path: &Path) -> io::Result<()> {
             self.record("remove_dir", path)?;
             RealAutosaveFs.remove_dir(path)
+        }
+
+        fn read_file(&self, path: &Path) -> io::Result<Vec<u8>> {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if self.unreadable.lock().unwrap().contains(&name) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "偽の読み取りの失敗 (テスト)",
+                ));
+            }
+            RealAutosaveFs.read_file(path)
         }
     }
 
@@ -1219,14 +1244,14 @@ mod tests {
     }
 
     #[test]
-    fn write_with_analysis_does_not_write_a_file_whose_name_already_exists() {
+    fn write_with_analysis_replaces_a_file_whose_name_matches_but_content_does_not() {
         let tmp = TempDir::new("autosave-analysis-existing");
         let fs = ScriptFs::new();
         let mut dir = SessionDir::new();
         dir.prepare(&fs, &tmp.path().join("autosave"), "1000-42")
             .unwrap();
         let folder = dir.folder().unwrap().to_path_buf();
-        // F は同じ名前のファイルがある (中身は違っても、名前が同じなら書かない)。 G はない
+        // F は同じ名前のファイルがあるが、中身が名前のハッシュと合わない (置き換える)。 G はない
         std::fs::create_dir(folder.join("analysis")).unwrap();
         std::fs::write(folder.join("analysis").join(name_of(F)), b"existing").unwrap();
 
@@ -1243,15 +1268,220 @@ mod tests {
             .into_iter()
             .filter(|name| name.len() == 64 + ".bin.tmp".len())
             .collect();
-        assert_eq!(written_tmp, vec![tmp_name_of(G)]);
+        assert_eq!(written_tmp, vec![tmp_name_of(F), tmp_name_of(G)]);
         assert_eq!(
             std::fs::read(folder.join("analysis").join(name_of(F))).unwrap(),
-            b"existing"
+            analysis_bytes(F)
         );
         assert_eq!(
             std::fs::read(folder.join("analysis").join(name_of(G))).unwrap(),
             analysis_bytes(G)
         );
+    }
+
+    // ---- 名前と中身の合わない解析結果のファイルの置き換え (f033) ----
+
+    /// `dir` の `analysis\` の中の、解析結果 `center` のファイルのパス。
+    fn analysis_path(dir: &SessionDir, center: f64) -> PathBuf {
+        dir.folder().unwrap().join("analysis").join(name_of(center))
+    }
+
+    /// 同じ `dir` に、`centers` の解析結果を渡してもう一度 `write_with_analysis` する。
+    fn write_again(dir: &SessionDir, fs: &dyn AutosaveFs, centers: &[f64]) -> io::Result<()> {
+        let analysis: Vec<_> = centers.iter().map(|c| analysis_frames(*c)).collect();
+        let referenced: Vec<_> = centers.iter().map(|c| hash_of(*c)).collect();
+        dir.write_with_analysis(fs, &files(), &analysis, &referenced)
+    }
+
+    /// 記録した `write_file` のうち、解析結果の `.tmp` (名前が 64 桁 + `.bin.tmp`) のもの。
+    fn analysis_tmp_writes(fs: &ScriptFs) -> Vec<String> {
+        fs.names("write_file")
+            .into_iter()
+            .filter(|name| name.len() == 64 + ".bin.tmp".len())
+            .collect()
+    }
+
+    #[test]
+    fn b1_autosave_does_not_rewrite_a_file_whose_name_and_content_match() {
+        let tmp = TempDir::new("autosave-b1");
+        let dir = written_with(&tmp, &RealAutosaveFs, &[F, G]);
+        let modified = |center: f64| {
+            std::fs::metadata(analysis_path(&dir, center))
+                .unwrap()
+                .modified()
+                .unwrap()
+        };
+        let (modified_f, modified_g) = (modified(F), modified(G));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let fs = ScriptFs::new();
+
+        write_again(&dir, &fs, &[F, G]).unwrap();
+
+        assert_eq!(modified(F), modified_f);
+        assert_eq!(modified(G), modified_g);
+        assert_eq!(
+            std::fs::read(analysis_path(&dir, F)).unwrap(),
+            analysis_bytes(F)
+        );
+        assert_eq!(
+            std::fs::read(analysis_path(&dir, G)).unwrap(),
+            analysis_bytes(G)
+        );
+        assert_eq!(analysis_tmp_writes(&fs), Vec::<String>::new());
+    }
+
+    #[test]
+    fn b2_autosave_replaces_a_file_with_one_flipped_byte() {
+        let tmp = TempDir::new("autosave-b2");
+        let dir = written_with(&tmp, &RealAutosaveFs, &[F, G]);
+        let mut broken = analysis_bytes(F);
+        *broken.last_mut().unwrap() ^= 0x01;
+        assert_ne!(broken, analysis_bytes(F));
+        std::fs::write(analysis_path(&dir, F), &broken).unwrap();
+        let fs = ScriptFs::new();
+
+        write_again(&dir, &fs, &[F, G]).unwrap();
+
+        assert_eq!(
+            std::fs::read(analysis_path(&dir, F)).unwrap(),
+            analysis_bytes(F)
+        );
+        assert_eq!(analysis_tmp_writes(&fs), vec![tmp_name_of(F)]);
+        assert_eq!(
+            entries(&dir.folder().unwrap().join("analysis")),
+            sorted(vec![name_of(F), name_of(G)])
+        );
+    }
+
+    #[test]
+    fn b3_autosave_replaces_a_file_that_is_one_byte_shorter_one_byte_longer_or_empty() {
+        let correct = analysis_bytes(F);
+        let mut shorter = correct.clone();
+        shorter.pop();
+        let mut longer = correct.clone();
+        longer.push(0x00);
+        for (label, broken) in [
+            ("-1 バイト", shorter),
+            ("+1 バイト", longer),
+            ("空", Vec::new()),
+        ] {
+            let tmp = TempDir::new("autosave-b3");
+            let dir = written_with(&tmp, &RealAutosaveFs, &[F, G]);
+            std::fs::write(analysis_path(&dir, F), &broken).unwrap();
+            let fs = ScriptFs::new();
+
+            write_again(&dir, &fs, &[F, G]).unwrap();
+
+            assert_eq!(
+                std::fs::read(analysis_path(&dir, F)).unwrap(),
+                analysis_bytes(F),
+                "{label}"
+            );
+            assert_eq!(analysis_tmp_writes(&fs), vec![tmp_name_of(F)], "{label}");
+        }
+    }
+
+    #[test]
+    fn b4_autosave_leaves_an_unreadable_file_or_a_folder_alone_and_still_succeeds() {
+        // (a) 読み取りの失敗を差し込む。 F は化けたまま残り、F の .tmp は書かない
+        let tmp = TempDir::new("autosave-b4-read");
+        let dir = written_with(&tmp, &RealAutosaveFs, &[F, G]);
+        let mut broken = analysis_bytes(F);
+        *broken.last_mut().unwrap() ^= 0x01;
+        std::fs::write(analysis_path(&dir, F), &broken).unwrap();
+        let fs = ScriptFs::new();
+        fs.fail_read(&name_of(F));
+
+        let result = write_again(&dir, &fs, &[F, G]);
+
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(std::fs::read(analysis_path(&dir, F)).unwrap(), broken);
+        assert_eq!(analysis_tmp_writes(&fs), Vec::<String>::new());
+
+        // (b) F の名前のフォルダがある。 フォルダは残る
+        let tmp = TempDir::new("autosave-b4-folder");
+        let dir = written_with(&tmp, &RealAutosaveFs, &[G]);
+        std::fs::create_dir(analysis_path(&dir, F)).unwrap();
+        let fs = ScriptFs::new();
+
+        let result = write_again(&dir, &fs, &[F, G]);
+
+        assert!(result.is_ok(), "{result:?}");
+        assert!(analysis_path(&dir, F).is_dir());
+        assert_eq!(analysis_tmp_writes(&fs), Vec::<String>::new());
+    }
+
+    #[test]
+    fn b5_a_failed_replacement_writes_none_of_the_three_files_and_keeps_the_broken_file() {
+        for (op, name) in [
+            ("write_file", tmp_name_of(F)),
+            ("sync_file", tmp_name_of(F)),
+            ("rename", name_of(F)),
+        ] {
+            let tmp = TempDir::new("autosave-b5");
+            let dir = written_with(&tmp, &RealAutosaveFs, &[F, G]);
+            let mut broken = analysis_bytes(F);
+            *broken.last_mut().unwrap() ^= 0x01;
+            std::fs::write(analysis_path(&dir, F), &broken).unwrap();
+            let fs = ScriptFs::new();
+            fs.fail(op, &name);
+
+            let result = write_again(&dir, &fs, &[F, G]);
+
+            assert!(result.is_err(), "{op} {name}");
+            assert!(
+                fs.names("rename")
+                    .iter()
+                    .all(|renamed| renamed != "history.bin"
+                        && renamed != "session.json"
+                        && renamed != "project.json"),
+                "{op}"
+            );
+            assert!(
+                fs.names("write_file")
+                    .iter()
+                    .all(|written| written != "history.bin.tmp"
+                        && written != "session.json.tmp"
+                        && written != "project.json.tmp"),
+                "{op}: 3 つのファイルの .tmp は書かない"
+            );
+            assert_eq!(
+                std::fs::read(analysis_path(&dir, F)).unwrap(),
+                broken,
+                "{op}: 化けたまま残る"
+            );
+            assert_eq!(
+                entries(&dir.folder().unwrap().join("analysis")),
+                sorted(vec![name_of(F), name_of(G)]),
+                "{op}: .tmp は残らない"
+            );
+        }
+    }
+
+    #[test]
+    fn b6_a_replaced_file_stays_when_a_later_step_of_the_autosave_fails() {
+        // 置き換えた後に、別の解析結果 H の .tmp の書き込み、または project.json のリネームが失敗する
+        for (op, name) in [
+            ("write_file", tmp_name_of(H)),
+            ("rename", "project.json".to_string()),
+        ] {
+            let tmp = TempDir::new("autosave-b6");
+            let dir = written_with(&tmp, &RealAutosaveFs, &[F, G]);
+            let mut broken = analysis_bytes(F);
+            *broken.last_mut().unwrap() ^= 0x01;
+            std::fs::write(analysis_path(&dir, F), &broken).unwrap();
+            let fs = ScriptFs::new();
+            fs.fail(op, &name);
+
+            let result = write_again(&dir, &fs, &[F, G, H]);
+
+            assert!(result.is_err(), "{op} {name}");
+            assert_eq!(
+                std::fs::read(analysis_path(&dir, F)).unwrap(),
+                analysis_bytes(F),
+                "{op} {name}: 置き換えた F は残る"
+            );
+        }
     }
 
     #[test]

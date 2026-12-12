@@ -180,6 +180,7 @@
 | 解析のフレームの値を引く・加える | `Session::analysis_frames`、`Session::insert_analysis_frames` | セッションが持つ、解析のフレームの値 (`AnalysisFrames`) をハッシュから引く・加える操作。 引くのは `Option<Arc<AnalysisFrames>>` を返し、加えるのは `encode_analysis_frames` のバイト列の `analysis_hash` を返す (同じハッシュがあれば加えない)。 ソースの登録簿と同じく、ドキュメントの版の外にあり、Undo/Redo で変わらない |
 | 解析のフレームの値の保持の場所 | `AnalysisStore` | セッションが持つ、ハッシュから `Arc<AnalysisFrames>` への対応 (vox-core の内部の型)。 手放すのはドキュメントを差し替える `install` (新規プロジェクト、開く、復旧) だけで、版を作るときと Undo/Redo では手放さない。 保存と自動保存には、編集履歴のどれかの版が参照するものだけを `Arc` の複製で渡す |
 | 解析結果のファイルのバイト列の作成・読み取り・ハッシュ | `encode_analysis_frames`、`decode_analysis_frames`、`analysis_hash` | `AnalysisFrames` を `analysis\` のファイルのバイト列にする・バイト列から読む・バイト列のハッシュを求める vox-io の関数 |
+| 保存先の同じ名前の解析結果のファイルの確かめ | `check_existing_analysis_file` | 保存と自動保存で、保存先の `analysis\` に同じ名前のものがあるとき、名前と中身が一致するか (`Matching`)・一致しないか (`Mismatched`)・読めないか (`Unreadable`) を決める vox-io の関数 (ない場合は `Absent`)。 全バイトの `analysis_hash` を名前のハッシュと比べる。 一致すれば書かず、一致しなければ置き換え、読めなければ書かない |
 | 解析結果のファイルの名前・フォルダ | `analysis_file_name`、`ANALYSIS_DIR` | ハッシュから `<64 桁の小文字の 16 進>.bin` の名前を作る vox-io の関数と、プロジェクトのフォルダの中の解析結果のファイルのフォルダの名前 (`analysis`) |
 | 自動保存で解析結果のファイルを書く | `SessionDir::write_with_analysis` | 自動保存のセッションのフォルダの `analysis\` に解析結果のファイルを書いてから `history.bin`・`session.json`・`project.json` を書き、どの版も参照しないファイルを消す vox-io の操作。 `AutosaveSnapshot::analysis` (vox-core の内部) がワーカーに渡す解析結果を持つ |
 | 解析のジョブ | `JobKind::Analyze` | 1 つの歌ってみたボーカルのトラックを解析するジョブの種類。 定義は `AnalyzeJob`、本体のスレッド名の接頭辞は `analysis-job`、ログの種類の名前は `analyze`。 1 トラックにつき 1 つで、結果は 1 つの履歴として積む |

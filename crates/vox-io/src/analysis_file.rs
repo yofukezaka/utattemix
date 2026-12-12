@@ -103,6 +103,36 @@ pub fn analysis_hash(bytes: &[u8]) -> AnalysisHash {
     AnalysisHash(*blake3::hash(bytes).as_bytes())
 }
 
+/// 保存先に既にある、解析結果のファイルと同じ名前のものの確かめの結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExistingAnalysisFile {
+    /// 同じ名前のものがない。
+    Absent,
+    /// 全バイトを読めて、`analysis_hash` が名前のハッシュと一致する。
+    Matching,
+    /// 全バイトを読めたが、`analysis_hash` が名前のハッシュと一致しない (長さが違う場合を含む)。
+    Mismatched,
+    /// 同じ名前のものがあるが、読めない (権限、ほかのプロセスの使用中、同じ名前のフォルダなど)。
+    Unreadable,
+}
+
+/// 保存先の、解析結果のファイルと同じ名前のものを確かめる。 `exists` が偽なら `read` は呼ばない。
+/// 比べるのはハッシュだけで、形式の検査 (`decode_analysis_frames`) はしない。
+pub(crate) fn check_existing_analysis_file(
+    exists: bool,
+    read: impl FnOnce() -> std::io::Result<Vec<u8>>,
+    expected: &AnalysisHash,
+) -> ExistingAnalysisFile {
+    if !exists {
+        return ExistingAnalysisFile::Absent;
+    }
+    match read() {
+        Ok(bytes) if analysis_hash(&bytes) == *expected => ExistingAnalysisFile::Matching,
+        Ok(_) => ExistingAnalysisFile::Mismatched,
+        Err(_) => ExistingAnalysisFile::Unreadable,
+    }
+}
+
 /// ハッシュから解析結果のファイルの名前 (`<64 桁の小文字の 16 進>.bin`) を作る。
 pub fn analysis_file_name(hash: &AnalysisHash) -> String {
     format!("{hash}.bin")
@@ -501,6 +531,63 @@ mod tests {
             AnalysisHash(*blake3::hash(&bytes).as_bytes())
         );
         assert_ne!(analysis_hash(&bytes), analysis_hash(&bytes[1..]));
+    }
+
+    // ---- check_existing_analysis_file ----
+
+    /// 名前のハッシュ (literal のバイト列の blake3)。
+    fn expected_hash() -> AnalysisHash {
+        AnalysisHash(*blake3::hash(&expected_bytes()).as_bytes())
+    }
+
+    fn check_with(
+        exists: bool,
+        read: impl FnOnce() -> std::io::Result<Vec<u8>>,
+    ) -> ExistingAnalysisFile {
+        check_existing_analysis_file(exists, read, &expected_hash())
+    }
+
+    #[test]
+    fn check_existing_reports_absent_without_reading() {
+        let result = check_with(false, || panic!("同じ名前のものがなければ読まない"));
+        assert_eq!(result, ExistingAnalysisFile::Absent);
+    }
+
+    #[test]
+    fn check_existing_reports_matching_for_the_bytes_of_the_name() {
+        let result = check_with(true, || Ok(expected_bytes()));
+        assert_eq!(result, ExistingAnalysisFile::Matching);
+    }
+
+    #[test]
+    fn check_existing_reports_mismatched_for_changed_shorter_longer_and_empty_bytes() {
+        let mut changed = expected_bytes();
+        let last = changed.len() - 1;
+        changed[last] ^= 0x01;
+        let mut shorter = expected_bytes();
+        shorter.pop();
+        let mut longer = expected_bytes();
+        longer.push(0);
+        for (label, bytes) in [
+            ("1 バイト化けた", changed),
+            ("1 バイト短い", shorter),
+            ("1 バイト長い", longer),
+            ("空", Vec::new()),
+        ] {
+            assert_eq!(
+                check_with(true, || Ok(bytes)),
+                ExistingAnalysisFile::Mismatched,
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn check_existing_reports_unreadable_when_the_read_fails() {
+        let result = check_with(true, || {
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        });
+        assert_eq!(result, ExistingAnalysisFile::Unreadable);
     }
 
     #[test]

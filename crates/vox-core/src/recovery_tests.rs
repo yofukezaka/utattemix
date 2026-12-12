@@ -26,6 +26,7 @@ use crate::project_test_support::{Op as FsOp, ScriptFs};
 use crate::project_tests::f030::{
     F, G, analysis_names, bytes_of, frames_of, hash_of, load_f_and_g, name_of, sorted,
 };
+use crate::project_tests::f033::{corrupt_last_byte, path_of};
 use crate::project_tests::{
     Rig, RigOptions, history_header, read_json, rewrite_json, two_migrations,
 };
@@ -1919,4 +1920,117 @@ fn j7_recovery_of_a_session_missing_its_analysis_file_starts_analysis() {
         !session.has_running_jobs()
     });
     assert!(app.session().document().tracks()[0].analysis.is_some());
+}
+
+// ---- 名前と中身の合わない解析結果のファイル (f033): B8 ----
+
+/// 破棄されるときに、解析の推定器の止めるのをやめる。 解析のジョブが誤って始まって止まったまま、テストの失敗で
+/// セッションが捨てられるときに、ワーカーを待って固まるのを避ける。
+struct ReleaseOnDrop(Arc<crate::test_estimator::GatedEstimator>);
+
+impl Drop for ReleaseOnDrop {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
+/// 版 0 が F、版 1 が G を参照する編集履歴を、`auto_analyze: false` のセッションで自動保存した書き手。 1 回目の自動保存の後に
+/// `spec` のファイルの 1 バイトを書き換え、変更を作って 2 回目の自動保存を書く (置き換わっていなければ、ここで失敗する)。
+fn writer_that_replaced_a_broken_analysis_file(spec: crate::project_tests::f030::Spec) -> Writer {
+    let mut writer = Writer::with_analysis();
+    let own = writer.rig.folder();
+    corrupt_last_byte(&path_of(&own, spec));
+    assert_ne!(
+        std::fs::read(path_of(&own, spec)).unwrap(),
+        bytes_of(spec),
+        "前提: 名前と中身が合わない"
+    );
+    assert!(writer.rig.session().apply(Command::SetVolume {
+        track: TrackId(1),
+        db: -3.0
+    }));
+    writer.rig.tick_at(s(120));
+    assert_eq!(writer.rig.count(), 2);
+    assert_eq!(
+        std::fs::read(path_of(&own, spec)).unwrap(),
+        bytes_of(spec),
+        "2 回目の自動保存が置き換える"
+    );
+    writer
+}
+
+/// `spec` のファイルを置き換えた自動保存のフォルダから、`auto_analyze: true` とゲートで止めた推定器のセッションで復旧し、
+/// 解析のジョブが始まらず、F・G を引け、Undo で前の版に戻ってその版の解析結果を引けることを確かめる。
+fn assert_recovery_restores_without_analysis(spec: crate::project_tests::f030::Spec) {
+    let base = TempDir::new("f033-recovery");
+    let mut writer = writer_that_replaced_a_broken_analysis_file(spec);
+    let folder = writer.leftover(&base.path().join("autosave"), "1000-42", 1000, None);
+    assert_eq!(
+        analysis_names(&folder),
+        sorted(vec![name_of(F), name_of(G)])
+    );
+    let gate = crate::test_estimator::GatedEstimator::new(crate::Pyin::new());
+    let mut app = App::start_with(
+        base,
+        vec![writer],
+        ScriptAutosaveFs::new(),
+        RigOptions {
+            auto_analyze: true,
+            analysis_estimator: Some(gate.clone()),
+            ..RigOptions::default()
+        },
+    );
+    let _release = ReleaseOnDrop(gate);
+    let leftover = app.only();
+
+    app.recover(&leftover);
+    let events = app.settle();
+
+    // 編集履歴ごと復旧する
+    assert_eq!(recovery_events(&events), vec![recovered(None)]);
+    assert!(!app.session().opened_without_history());
+    // 解析のジョブは始まっていない (始まっていれば、ゲートで止まったまま動いている)
+    let track = app.session().document().tracks()[0].id;
+    assert!(!app.session().analysis_running(track));
+    let analyze_rows = app
+        .session()
+        .jobs()
+        .iter()
+        .filter(|job| job.kind == JobKind::Analyze)
+        .count();
+    assert_eq!(analyze_rows, 0);
+    // F・G の両方を引ける
+    assert_eq!(
+        app.session().analysis_frames(&hash_of(F)).as_deref(),
+        Some(&frames_of(F))
+    );
+    assert_eq!(
+        app.session().analysis_frames(&hash_of(G)).as_deref(),
+        Some(&frames_of(G))
+    );
+    // Undo で前の版 (音量を変える前の、G を参照する版) に戻る
+    assert!(app.session().undo());
+    assert_eq!(current_analysis(app.session()), Some(hash_of(G)));
+    assert_eq!(
+        app.session().analysis_frames(&hash_of(G)).as_deref(),
+        Some(&frames_of(G))
+    );
+    // さらに Undo で、F を参照する版に戻り、F を引ける
+    assert!(app.session().undo());
+    assert_eq!(current_analysis(app.session()), Some(hash_of(F)));
+    assert_eq!(
+        app.session().analysis_frames(&hash_of(F)).as_deref(),
+        Some(&frames_of(F))
+    );
+}
+
+#[test]
+fn b8_recovery_after_the_autosave_replaced_a_broken_file_of_the_current_version_starts_no_analysis()
+{
+    assert_recovery_restores_without_analysis(G);
+}
+
+#[test]
+fn b8_recovery_after_the_autosave_replaced_a_broken_file_of_an_old_version_starts_no_analysis() {
+    assert_recovery_restores_without_analysis(F);
 }

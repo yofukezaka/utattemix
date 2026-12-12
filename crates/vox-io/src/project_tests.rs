@@ -303,6 +303,9 @@ struct FaultyFs {
     fail_remove: Option<(&'static str, AtomicUsize)>,
     /// この名前のファイルを開いて読むのが (アクセス拒否で) 失敗する。
     fail_open_read: Option<&'static str>,
+    /// この名前のファイルの全バイトの読み取り (`read_all`) が (アクセス拒否で) 失敗する。
+    /// 読み取りは操作の記録 (`log`) に含めない。
+    fail_read_all: Option<&'static str>,
     /// この名前のファイルの書き出し (`sync_all`) が失敗する。
     fail_sync_all: Option<&'static str>,
     /// このパスのファイルを新しく作ると失敗する (名前の末尾などで合わせる)。
@@ -352,6 +355,13 @@ impl FaultyFs {
     fn open_read_denied(name: &'static str) -> FaultyFs {
         FaultyFs {
             fail_open_read: Some(name),
+            ..FaultyFs::default()
+        }
+    }
+
+    fn read_all_denied(name: &'static str) -> FaultyFs {
+        FaultyFs {
+            fail_read_all: Some(name),
             ..FaultyFs::default()
         }
     }
@@ -454,6 +464,13 @@ impl FileOps for FaultyFs {
             }
         }
         RealFileOps.remove_file(path)
+    }
+
+    fn read_all(&self, path: &Path) -> io::Result<Vec<u8>> {
+        if self.fail_read_all.is_some_and(|name| is_named(path, name)) {
+            return Err(injected(io::ErrorKind::PermissionDenied));
+        }
+        RealFileOps.read_all(path)
     }
 
     fn open_read(&self, path: &Path) -> io::Result<Box<dyn crate::decode::ReadSeek + Send>> {
@@ -4451,15 +4468,15 @@ mod f030 {
     use vox_model::{AnalysisFrames, FrameClass};
 
     /// 解析結果の違い (サンプルレートと、1 つ目のフレームの F0)。
-    type Spec = (u32, f64);
+    pub(super) type Spec = (u32, f64);
 
     /// 版 0 が参照する解析結果 F。
-    const F: Spec = (48000, 6900.0);
+    pub(super) const F: Spec = (48000, 6900.0);
     /// 版 1 が参照する解析結果 G。
-    const G: Spec = (48000, 7000.0);
+    pub(super) const G: Spec = (48000, 7000.0);
 
     /// 2 フレームのファイルの全バイトを、feature doc の表の順に literal の値から組み立てる。
-    fn bytes_of(spec: Spec) -> Vec<u8> {
+    pub(super) fn bytes_of(spec: Spec) -> Vec<u8> {
         let (sample_rate, center) = spec;
         let mut bytes = Vec::new();
         bytes.extend_from_slice(b"VOXANLS1");
@@ -4485,7 +4502,7 @@ mod f030 {
     }
 
     /// `bytes_of(spec)` と同じ値の `AnalysisFrames`。
-    fn frames_of(spec: Spec) -> Arc<AnalysisFrames> {
+    pub(super) fn frames_of(spec: Spec) -> Arc<AnalysisFrames> {
         let (sample_rate, center) = spec;
         let frames = AnalysisFrames::new(
             sample_rate,
@@ -4501,7 +4518,7 @@ mod f030 {
         Arc::new(frames.unwrap())
     }
 
-    fn hash_of(spec: Spec) -> AnalysisHash {
+    pub(super) fn hash_of(spec: Spec) -> AnalysisHash {
         AnalysisHash(*blake3::hash(&bytes_of(spec)).as_bytes())
     }
 
@@ -4510,22 +4527,22 @@ mod f030 {
     }
 
     /// 解析結果のファイルの名前 (`<64 桁の小文字の 16 進>.bin`)。
-    fn name_of(spec: Spec) -> String {
+    pub(super) fn name_of(spec: Spec) -> String {
         format!("{}.bin", hex_of(spec))
     }
 
-    fn leaked(text: String) -> &'static str {
+    pub(super) fn leaked(text: String) -> &'static str {
         Box::leak(text.into_boxed_str())
     }
 
     /// 保存する内容。 版 i のトラックが `specs[i]` の解析結果を参照し、現在の版は最後。
-    struct Built {
-        data: ProjectData,
-        history: HistoryData,
-        analysis: Vec<Arc<AnalysisFrames>>,
+    pub(super) struct Built {
+        pub(super) data: ProjectData,
+        pub(super) history: HistoryData,
+        pub(super) analysis: Vec<Arc<AnalysisFrames>>,
     }
 
-    fn build(specs: &[Spec]) -> Built {
+    pub(super) fn build(specs: &[Spec]) -> Built {
         let versions: Vec<Document> = specs
             .iter()
             .map(|spec| {
@@ -4543,45 +4560,48 @@ mod f030 {
         }
     }
 
-    fn save(dir: &Path, built: &Built, fs: &dyn FileOps) -> Result<(), SaveError> {
+    pub(super) fn save(dir: &Path, built: &Built, fs: &dyn FileOps) -> Result<(), SaveError> {
         write_project_with_analysis(dir, &built.data, &built.history, &built.analysis, fs, 2)
     }
 
-    fn analysis_dir(dir: &Path) -> PathBuf {
+    pub(super) fn analysis_dir(dir: &Path) -> PathBuf {
         dir.join("analysis")
     }
 
-    fn analysis_names(dir: &Path) -> Vec<String> {
+    pub(super) fn analysis_names(dir: &Path) -> Vec<String> {
         file_names(&analysis_dir(dir))
     }
 
-    fn sorted(mut names: Vec<String>) -> Vec<String> {
+    pub(super) fn sorted(mut names: Vec<String>) -> Vec<String> {
         names.sort();
         names
     }
 
     /// F と G を保存した一時フォルダ。
-    fn saved_f_g(label: &str) -> (TempDir, PathBuf) {
+    pub(super) fn saved_f_g(label: &str) -> (TempDir, PathBuf) {
         let tmp = TempDir::new(label);
         let dir = tmp.path().join("song.voxproj");
         assert_eq!(save(&dir, &build(&[F, G]), &RealFileOps), Ok(()));
         (tmp, dir)
     }
 
-    fn open_with_analysis(dir: &Path, fs: &dyn FileOps) -> (OpenedProject, AnalysisLoad) {
+    pub(super) fn open_with_analysis(
+        dir: &Path,
+        fs: &dyn FileOps,
+    ) -> (OpenedProject, AnalysisLoad) {
         let mut opened = open_ok(dir);
         let load = read_project_analysis(dir, &mut opened, fs);
         (opened, load)
     }
 
-    fn first_track_analysis(opened: &OpenedProject) -> Option<AnalysisHash> {
+    pub(super) fn first_track_analysis(opened: &OpenedProject) -> Option<AnalysisHash> {
         opened.project.document.tracks()[0]
             .analysis
             .as_ref()
             .map(|analysis| analysis.frames)
     }
 
-    fn entry(spec: Spec) -> (AnalysisHash, AnalysisFrames) {
+    pub(super) fn entry(spec: Spec) -> (AnalysisHash, AnalysisFrames) {
         (hash_of(spec), (*frames_of(spec)).clone())
     }
 
@@ -4704,7 +4724,7 @@ mod f030 {
     // ---- A5: 保存の途中の失敗 ----
 
     /// 解析結果のフォルダの中の、`.bin.tmp` で終わるファイルか。
-    fn is_analysis_tmp(path: &Path) -> bool {
+    pub(super) fn is_analysis_tmp(path: &Path) -> bool {
         path.parent()
             .is_some_and(|parent| is_named(parent, "analysis"))
             && path
@@ -5282,5 +5302,291 @@ mod f030 {
         let (opened, load) = open_with_analysis(&dir, &RealFileOps);
         assert!(opened.history.is_some());
         assert_eq!(load.frames, Vec::new());
+    }
+}
+
+// ---- f033: 保存先にある、名前と中身の合わない解析結果のファイルを書き直す (B1〜B6 の保存) ----
+// 期待値は feature doc (f033) の `### 既存のファイルの確かめ方`・`### 保存` から手で書いた literal。
+// ファイルの中身と名前は f030 の補助 (literal のバイト列とその blake3) を使う。
+
+mod f033 {
+    use super::f030::{
+        F, G, Spec, analysis_dir, analysis_names, build, bytes_of, entry, first_track_analysis,
+        hash_of, is_analysis_tmp, leaked, name_of, open_with_analysis, save, saved_f_g, sorted,
+    };
+    use super::*;
+
+    /// 保存の 2 回目に足す解析結果 H (G とは違う F0)。
+    const H: Spec = (48000, 7100.0);
+
+    fn path_of(dir: &Path, spec: Spec) -> PathBuf {
+        analysis_dir(dir).join(name_of(spec))
+    }
+
+    fn tmp_name_of(spec: Spec) -> String {
+        format!("{}.tmp", name_of(spec))
+    }
+
+    /// ファイルの最後の 1 バイトのビットを 1 つ反転して書き戻し、化けたバイト列を返す。
+    fn garble(path: &Path) -> Vec<u8> {
+        let mut bytes = read_bytes(path);
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0x01;
+        write_bytes(path, &bytes);
+        bytes
+    }
+
+    fn stamp(path: &Path) -> (std::time::SystemTime, Vec<u8>) {
+        (
+            std::fs::metadata(path).unwrap().modified().unwrap(),
+            read_bytes(path),
+        )
+    }
+
+    /// 記録の中の、`<spec の名前>.tmp` を元にした操作 `op` の数。
+    fn tmp_ops(fs: &FaultyFs, spec: Spec, op: &str) -> usize {
+        let name = tmp_name_of(spec);
+        fs.log()
+            .iter()
+            .filter(|(logged, file)| *logged == op && *file == name)
+            .count()
+    }
+
+    fn sleep_past_the_timestamp_resolution() {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    // ---- B1: 名前と中身が一致するファイルは書き直さない ----
+
+    #[test]
+    fn b1_a_save_does_not_rewrite_files_whose_content_matches_the_name() {
+        let (_tmp, dir) = saved_f_g("f033-b1");
+        let before = (stamp(&path_of(&dir, F)), stamp(&path_of(&dir, G)));
+        sleep_past_the_timestamp_resolution();
+        let fs = FaultyFs::default();
+        assert_eq!(save(&dir, &build(&[F, G]), &fs), Ok(()));
+        assert_eq!(
+            (stamp(&path_of(&dir, F)), stamp(&path_of(&dir, G))),
+            before,
+            "更新時刻もバイト列も同じ"
+        );
+        for spec in [F, G] {
+            for op in ["sync_all", "rename"] {
+                assert_eq!(tmp_ops(&fs, spec, op), 0, "{} の {op}", tmp_name_of(spec));
+            }
+        }
+        assert_eq!(analysis_names(&dir), sorted(vec![name_of(F), name_of(G)]));
+    }
+
+    // ---- B2: 1 バイト化けたファイルを置き換える ----
+
+    #[test]
+    fn b2_a_save_replaces_a_file_with_one_changed_byte_and_leaves_the_others() {
+        let (_tmp, dir) = saved_f_g("f033-b2-save");
+        let garbled = garble(&path_of(&dir, G));
+        assert_ne!(garbled, bytes_of(G));
+        assert_eq!(garbled.len(), bytes_of(G).len(), "長さは同じ");
+        let f_before = stamp(&path_of(&dir, F));
+        sleep_past_the_timestamp_resolution();
+
+        let fs = FaultyFs::default();
+        assert_eq!(save(&dir, &build(&[F, G]), &fs), Ok(()));
+        assert_eq!(read_bytes(&path_of(&dir, G)), bytes_of(G), "G が置き換わる");
+        assert_eq!(stamp(&path_of(&dir, F)), f_before, "F は書き直さない");
+        assert_eq!(tmp_ops(&fs, G, "rename"), 1, "G の .tmp のリネームは 1 回");
+        assert_eq!(tmp_ops(&fs, F, "rename"), 0);
+        assert_eq!(analysis_names(&dir), sorted(vec![name_of(F), name_of(G)]));
+    }
+
+    #[test]
+    fn b2_save_as_replaces_the_changed_file_in_the_destination_folder() {
+        let (tmp, _song) = saved_f_g("f033-b2-save-as");
+        let copy = tmp.path().join("copy.voxproj");
+        assert_eq!(save(&copy, &build(&[F, G]), &RealFileOps), Ok(()));
+        garble(&path_of(&copy, F));
+
+        // song.voxproj の保存とは別に、同じ内容を copy.voxproj に保存する
+        assert_eq!(save(&copy, &build(&[F, G]), &RealFileOps), Ok(()));
+        assert_eq!(read_bytes(&path_of(&copy, F)), bytes_of(F));
+        assert_eq!(read_bytes(&path_of(&copy, G)), bytes_of(G));
+        assert_eq!(analysis_names(&copy), sorted(vec![name_of(F), name_of(G)]));
+    }
+
+    // ---- B3: 長さの違うファイルを置き換える ----
+
+    #[test]
+    fn b3_a_save_replaces_a_file_that_is_one_byte_shorter_one_byte_longer_or_empty() {
+        let mut shorter = bytes_of(G);
+        shorter.pop();
+        let mut longer = bytes_of(G);
+        longer.push(0x00);
+        for (label, content) in [
+            ("1 バイト短い", shorter),
+            ("1 バイト長い", longer),
+            ("空", Vec::new()),
+        ] {
+            let (_tmp, dir) = saved_f_g("f033-b3");
+            write_bytes(&path_of(&dir, G), &content);
+            assert_eq!(save(&dir, &build(&[F, G]), &RealFileOps), Ok(()), "{label}");
+            assert_eq!(read_bytes(&path_of(&dir, G)), bytes_of(G), "{label}");
+            assert_eq!(
+                analysis_names(&dir),
+                sorted(vec![name_of(F), name_of(G)]),
+                "{label}"
+            );
+        }
+    }
+
+    // ---- B4: 読めないものには触れない ----
+
+    #[test]
+    fn b4_a_file_that_cannot_be_read_is_left_alone_and_the_save_succeeds() {
+        let (_tmp, dir) = saved_f_g("f033-b4-read");
+        let garbled = garble(&path_of(&dir, G));
+        let fs = FaultyFs::read_all_denied(leaked(name_of(G)));
+        assert_eq!(save(&dir, &build(&[F, G]), &fs), Ok(()));
+        assert_eq!(read_bytes(&path_of(&dir, G)), garbled, "化けたまま残る");
+        assert_eq!(tmp_ops(&fs, G, "sync_all"), 0);
+        assert_eq!(tmp_ops(&fs, G, "rename"), 0);
+        assert_eq!(analysis_names(&dir), sorted(vec![name_of(F), name_of(G)]));
+    }
+
+    #[test]
+    fn b4_a_folder_with_the_name_is_left_alone_and_the_save_succeeds() {
+        let (_tmp, dir) = saved_f_g("f033-b4-folder");
+        std::fs::remove_file(path_of(&dir, G)).unwrap();
+        std::fs::create_dir(path_of(&dir, G)).unwrap();
+        let fs = FaultyFs::default();
+        assert_eq!(save(&dir, &build(&[F, G]), &fs), Ok(()));
+        assert!(path_of(&dir, G).is_dir(), "フォルダのまま残る");
+        assert_eq!(tmp_ops(&fs, G, "sync_all"), 0);
+        assert_eq!(tmp_ops(&fs, G, "rename"), 0);
+        assert_eq!(
+            analysis_names(&dir),
+            sorted(vec![name_of(F), name_of(G)]),
+            ".tmp は残らない"
+        );
+    }
+
+    // ---- B5: 置き換えの失敗 ----
+
+    #[test]
+    fn b5_a_failed_replacement_fails_the_save_and_leaves_everything_as_before() {
+        let g_tmp = tmp_name_of(G);
+        let g_tmp_for_create = g_tmp.clone();
+        let cases = vec![
+            (
+                "置き換えの .tmp の作成",
+                FaultyFs::create_new_if(move |path| is_named(path, &g_tmp_for_create)),
+            ),
+            ("置き換えのリネーム", FaultyFs::rename_from(leaked(g_tmp))),
+        ];
+        for (label, fs) in cases {
+            let (_tmp, dir) = saved_f_g("f033-b5");
+            let garbled = garble(&path_of(&dir, G));
+            let project_before = read_bytes(&dir.join("project.json"));
+            let history_before = read_bytes(&dir.join("history.bin"));
+
+            assert_eq!(
+                save(&dir, &build(&[F, G]), &fs),
+                Err(SaveError::WriteFailed),
+                "{label}"
+            );
+            assert_eq!(
+                read_bytes(&dir.join("project.json")),
+                project_before,
+                "{label}"
+            );
+            assert_eq!(
+                read_bytes(&dir.join("history.bin")),
+                history_before,
+                "{label}"
+            );
+            assert_eq!(
+                read_bytes(&path_of(&dir, G)),
+                garbled,
+                "{label}: 化けたまま残る"
+            );
+            assert_eq!(
+                analysis_names(&dir),
+                sorted(vec![name_of(F), name_of(G)]),
+                "{label}: .tmp は残らない"
+            );
+        }
+    }
+
+    // ---- B6: 置き換えた後の失敗 ----
+
+    #[test]
+    fn b6_a_failure_after_a_replacement_keeps_the_replaced_file_and_removes_the_new_one() {
+        let h_tmp = tmp_name_of(H);
+        let cases = vec![
+            (
+                "H の .tmp の作成",
+                FaultyFs::create_new_if(move |path| is_named(path, &h_tmp)),
+            ),
+            (
+                "project.json.tmp のリネーム",
+                FaultyFs::rename_from("project.json.tmp"),
+            ),
+        ];
+        for (label, fs) in cases {
+            let (_tmp, dir) = saved_f_g("f033-b6");
+            garble(&path_of(&dir, G));
+            let project_before = read_bytes(&dir.join("project.json"));
+            let history_before = read_bytes(&dir.join("history.bin"));
+
+            assert_eq!(
+                save(&dir, &build(&[F, G, H]), &fs),
+                Err(SaveError::WriteFailed),
+                "{label}"
+            );
+            assert_eq!(
+                read_bytes(&path_of(&dir, G)),
+                bytes_of(G),
+                "{label}: 置き換えた G は正しいバイト列のまま残る"
+            );
+            assert!(
+                !path_of(&dir, H).exists(),
+                "{label}: H のファイルは残らない"
+            );
+            assert_eq!(
+                analysis_names(&dir),
+                sorted(vec![name_of(F), name_of(G)]),
+                "{label}: H と .tmp は残らない"
+            );
+            assert_eq!(
+                read_bytes(&dir.join("project.json")),
+                project_before,
+                "{label}"
+            );
+            assert_eq!(
+                read_bytes(&dir.join("history.bin")),
+                history_before,
+                "{label}"
+            );
+
+            // 変わらずに残った project.json を開くと、G を参照するトラックの解析結果と編集履歴が戻る
+            let (opened, load) = open_with_analysis(&dir, &RealFileOps);
+            assert!(opened.history.is_some(), "{label}: 編集履歴が戻る");
+            assert_eq!(first_track_analysis(&opened), Some(hash_of(G)), "{label}");
+            assert_eq!(load.frames, vec![entry(F), entry(G)], "{label}");
+        }
+    }
+
+    // ---- 前の保存が落ちて残った .tmp ----
+
+    #[test]
+    fn a_leftover_tmp_of_the_replaced_file_is_overwritten_and_not_left_behind() {
+        let (_tmp, dir) = saved_f_g("f033-leftover");
+        garble(&path_of(&dir, G));
+        let tmp_path = analysis_dir(&dir).join(tmp_name_of(G));
+        write_bytes(&tmp_path, b"leftover");
+        assert!(is_analysis_tmp(&tmp_path));
+
+        assert_eq!(save(&dir, &build(&[F, G]), &RealFileOps), Ok(()));
+        assert_eq!(read_bytes(&path_of(&dir, G)), bytes_of(G));
+        assert!(!tmp_path.exists(), ".tmp は残らない");
+        assert_eq!(analysis_names(&dir), sorted(vec![name_of(F), name_of(G)]));
     }
 }

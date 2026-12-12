@@ -10,8 +10,9 @@ use serde_json::Value;
 use vox_model::{AnalysisFrames, AnalysisHash, Document, Source, SourceHash, ViewSettings};
 
 use crate::analysis_file::{
-    ANALYSIS_DIR, analysis_file_name, analysis_hash, analysis_hash_in_file_name,
-    decode_analysis_frames, encode_analysis_frames,
+    ANALYSIS_DIR, ExistingAnalysisFile, analysis_file_name, analysis_hash,
+    analysis_hash_in_file_name, check_existing_analysis_file, decode_analysis_frames,
+    encode_analysis_frames,
 };
 use crate::fs_ops::FileOps;
 use crate::project_format::{
@@ -231,9 +232,10 @@ pub fn write_project(
 /// `write_project` に解析結果のファイル (`analysis\`) の書き込みと掃除を加えたもの。
 ///
 /// 手順: 保存先の確認 → 保存先のフォルダの作成 → `analysis` の各要素を `analysis\<ハッシュ>.bin` に書く
-/// (同じ名前があれば書かない。 `.tmp` に書いて書き出し、リネームする) → `write_project` の手順 → 編集履歴のどの版も
+/// (同じ名前のものがあれば全バイトを読んで `analysis_hash` を名前と比べ、一致すれば書かず、読めなければ書かず、
+/// 一致しなければ置き換える。 `.tmp` に書いて書き出し、リネームする) → `write_project` の手順 → 編集履歴のどの版も
 /// (と `project.json` のドキュメントも) 参照しない解析結果のファイルを消す (消せなくても成功)。 解析結果の書き込みか `write_project` の手順が失敗したら、
-/// この保存で書いた解析結果のファイルと、この保存で作った `analysis\` を消す (消せなくても `WriteFailed`)。
+/// この保存で新しく書いた解析結果のファイル (置き換えたものは残す) と、この保存で作った `analysis\` を消す (消せなくても `WriteFailed`)。
 /// `analysis` に何も書くものがなければ `analysis\` は作らない。
 pub fn write_project_with_analysis(
     dir: &Path,
@@ -282,7 +284,7 @@ struct AnalysisPlacement<'a> {
     folder: PathBuf,
     /// この保存で `analysis\` を作った (作る前になかった)。
     created_folder: bool,
-    /// この保存で本来の名前にリネームしたファイル。
+    /// この保存で新しく置いたファイル (置き換えたものは含めない)。
     placed: Vec<PathBuf>,
     /// 書いている途中の `.tmp`。
     writing: Option<PathBuf>,
@@ -299,14 +301,25 @@ impl<'a> AnalysisPlacement<'a> {
         }
     }
 
-    /// 同じ名前のファイルがない解析結果だけを、`<名前>.tmp` → 書き出し → リネームの順で書く。
+    /// 解析結果ごとに、同じ名前のものを確かめ (`check_existing_analysis_file`)、名前と中身が一致するもの
+    /// (`Matching`) と読めないもの (`Unreadable`) は書かない。 ないもの (`Absent`) と、中身が名前と合わないもの
+    /// (`Mismatched`) は、`<名前>.tmp` → 書き出し → リネームの順で書く (リネームは既存のファイルを置き換える)。
     /// 書くものが 1 つもなければ `analysis\` を作らない。
     fn write(&mut self, analysis: &[Arc<AnalysisFrames>]) -> io::Result<()> {
         for frames in analysis {
             let bytes = encode_analysis_frames(frames);
-            let name = analysis_file_name(&analysis_hash(&bytes));
+            let hash = analysis_hash(&bytes);
+            let name = analysis_file_name(&hash);
             let path = self.folder.join(&name);
-            if self.fs.exists(&path) {
+            let existing = check_existing_analysis_file(
+                self.fs.exists(&path),
+                || self.fs.read_all(&path),
+                &hash,
+            );
+            if matches!(
+                existing,
+                ExistingAnalysisFile::Matching | ExistingAnalysisFile::Unreadable
+            ) {
                 continue;
             }
             if !self.created_folder && !self.fs.exists(&self.folder) {
@@ -318,12 +331,15 @@ impl<'a> AnalysisPlacement<'a> {
             write_new_file(self.fs, &tmp, &bytes)?;
             self.fs.rename(&tmp, &path)?;
             self.writing = None;
-            self.placed.push(path);
+            // 置き換えたファイルは、失敗しても消さない (置き換える前の壊れたファイルは、リネームで失われて戻せない)
+            if existing == ExistingAnalysisFile::Absent {
+                self.placed.push(path);
+            }
         }
         Ok(())
     }
 
-    /// この保存で書いたファイルと `.tmp` を消し、この保存で作った `analysis\` を消す。 失敗は扱わない。
+    /// この保存で新しく書いたファイル (置き換えたものは除く) と `.tmp` を消し、この保存で作った `analysis\` を消す。 失敗は扱わない。
     fn roll_back(&self) {
         if let Some(tmp) = &self.writing
             && self.fs.exists(tmp)
