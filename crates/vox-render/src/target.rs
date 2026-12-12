@@ -174,17 +174,31 @@ mod tests {
         drift_range: Range<usize>,
         f0_and_drift: impl Fn(usize) -> (f64, f64),
     ) -> AnalysisFrames {
+        frames_with_unvoiced(len, voiced, 0..0, drift_range, f0_and_drift)
+    }
+
+    /// `frames_with` に、`voiced` の中の `unvoiced` の範囲を `Unvoiced` (F0 なし) にする指定を足したもの。
+    fn frames_with_unvoiced(
+        len: usize,
+        voiced: Range<usize>,
+        unvoiced: Range<usize>,
+        drift_range: Range<usize>,
+        f0_and_drift: impl Fn(usize) -> (f64, f64),
+    ) -> AnalysisFrames {
+        let is_voiced = |i: usize| voiced.contains(&i) && !unvoiced.contains(&i);
         let class: Vec<FrameClass> = (0..len)
             .map(|i| {
-                if voiced.contains(&i) {
+                if is_voiced(i) {
                     FrameClass::Voiced
+                } else if unvoiced.contains(&i) {
+                    FrameClass::Unvoiced
                 } else {
                     FrameClass::Silence
                 }
             })
             .collect();
         let f0 = (0..len)
-            .map(|i| voiced.contains(&i).then(|| Cents(f0_and_drift(i).0)))
+            .map(|i| is_voiced(i).then(|| Cents(f0_and_drift(i).0)))
             .collect();
         let drift = (0..len)
             .map(|i| drift_range.contains(&i).then(|| Cents(f0_and_drift(i).1)))
@@ -313,10 +327,134 @@ mod tests {
 
     #[test]
     fn unedited_note_has_exactly_zero_shift() {
-        let phrase = phrase(vec![note(2400, 9600)]);
-        let frames = frames_with(50, 5..45, 10..40, |i| (6000.0 + 0.1 * i as f64, 3.3));
+        // 丸めが出る値 (素直な式 `center + drift × 倍率 + modulation × 倍率 − f0` では 0 にならない)
+        let mut unedited = note(2400, 9600);
+        unedited.center.base = Cents(5700.7);
+        let phrase = phrase(vec![unedited]);
+        let frames = frames_with(50, 5..45, 10..40, |_| (5411.121, 17.02));
         let curve = pitch_shift_curve(&phrase, &frames);
         assert!(curve.iter().all(|shift| *shift == 0.0), "{curve:?}");
+    }
+
+    #[test]
+    fn previous_note_shifted_and_next_note_unshifted_blend_downwards() {
+        // A は 2400..9600 (+200 セント)、B は 9600..16800 (編集なし)。 つなぎはフレーム 30..50
+        let phrase = phrase(vec![
+            with_center(note(2400, 9600), 6200.0),
+            note(9600, 16800),
+        ]);
+        let frames = frames(80, 10..70, 10..70);
+        let curve = pitch_shift_curve(&phrase, &frames);
+        assert_curve(
+            &curve,
+            &[
+                (29, 200.0),
+                (30, 200.0),
+                (31, 190.0),
+                (35, 150.0),
+                (39, 110.0),
+                (40, 100.0),
+                (41, 90.0),
+                (45, 50.0),
+                (49, 10.0),
+                (50, 0.0),
+                (51, 0.0),
+            ],
+        );
+        for window in curve[30..=50].windows(2) {
+            assert!(window[0] > window[1], "{curve:?}");
+        }
+    }
+
+    #[test]
+    fn blend_applies_each_notes_own_formula_to_the_same_frame() {
+        // 全フレームで F0 = 6130、ドリフト = 30。
+        // A (解析値 6000): 中心音高 6200、揺れの倍率 0.5 → 200 + 0 + 100 × (0.5 - 1) = 150
+        // B (解析値 6050): 中心音高 6100、揺れの倍率 2 → 50 + 0 + 50 × (2 - 1) = 100
+        let mut note_a = with_center(note(2400, 9600), 6200.0);
+        note_a.modulation_scale.manual = Some(0.5);
+        let mut note_b = with_center(note(9600, 16800), 6100.0);
+        note_b.center.base = Cents(6050.0);
+        note_b.modulation_scale.manual = Some(2.0);
+        let phrase = phrase(vec![note_a, note_b]);
+        let frames = frames_with(80, 10..70, 10..70, |_| (6130.0, 30.0));
+        let curve = pitch_shift_curve(&phrase, &frames);
+        assert_curve(
+            &curve,
+            &[
+                (29, 150.0),
+                (30, 150.0),
+                (35, 137.5),
+                (40, 125.0),
+                (45, 112.5),
+                (50, 100.0),
+                (51, 100.0),
+            ],
+        );
+    }
+
+    #[test]
+    fn notes_with_a_gap_ramp_to_zero_at_their_own_ends() {
+        // A は 2400..4800 (フレーム 10..20)、B は 7200..12000 (フレーム 30..50)、どちらも +200 セント。
+        // 間のフレーム 20..30 も有声。 A の W = 1200 (5 フレーム)、B の W = 2400 (10 フレーム)
+        let phrase = phrase(vec![
+            with_center(note(2400, 4800), 6200.0),
+            with_center(note(7200, 12000), 6200.0),
+        ]);
+        let frames = frames(60, 5..55, 10..50);
+        let curve = pitch_shift_curve(&phrase, &frames);
+        assert_curve(
+            &curve,
+            &[
+                (9, 0.0),
+                (10, 0.0),
+                (11, 40.0),
+                (15, 200.0),
+                (16, 160.0),
+                (19, 40.0),
+                // 間
+                (20, 0.0),
+                (25, 0.0),
+                (29, 0.0),
+                (30, 0.0),
+                (31, 20.0),
+                (40, 200.0),
+                (45, 100.0),
+                (49, 20.0),
+                (50, 0.0),
+            ],
+        );
+    }
+
+    #[test]
+    fn unvoiced_frame_inside_a_note_has_zero_shift() {
+        // 音符 2400..9600 (+200 セント) の中のフレーム 25・26 が無声 (雑音)。 有声は音符の中だけ
+        let phrase = phrase(vec![with_center(note(2400, 9600), 6200.0)]);
+        let frames = frames_with_unvoiced(50, 10..40, 25..27, 10..40, |_| (6000.0, 0.0));
+        let curve = pitch_shift_curve(&phrase, &frames);
+        assert_curve(&curve, &[(24, 200.0), (25, 0.0), (26, 0.0), (27, 200.0)]);
+        let target = target_pitch_curve(&phrase, &frames);
+        assert_eq!(target[25], None);
+        assert_eq!(target[26], None);
+        assert_close(cents_or_nan(&target, 27), 6200.0, 27);
+    }
+
+    #[test]
+    fn frame_without_drift_inside_a_note_uses_zero_drift() {
+        // F0 = 6130。 フレーム 10..30 はドリフト 30、30..40 はドリフトなし (None)。
+        // 中心音高 6000、ドリフトの倍率 2、揺れの倍率 0.5。 有声は音符の中だけ
+        // ドリフトあり: 30 × (2 - 1) + (6130 - 6000 - 30) × (0.5 - 1) = 30 - 50 = -20
+        // ドリフトなし: 0 + (6130 - 6000 - 0) × (0.5 - 1) = -65
+        let mut note = note(2400, 9600);
+        note.drift_scale.manual = Some(2.0);
+        note.modulation_scale.manual = Some(0.5);
+        let phrase = phrase(vec![note]);
+        let frames = frames_with(50, 10..40, 10..30, |_| (6130.0, 30.0));
+        let curve = pitch_shift_curve(&phrase, &frames);
+        assert_curve(
+            &curve,
+            &[(25, -20.0), (29, -20.0), (30, -65.0), (35, -65.0)],
+        );
     }
 
     #[test]
