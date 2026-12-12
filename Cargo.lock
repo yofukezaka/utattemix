@@ -3086,6 +3086,7 @@ dependencies = [
  "serde_json",
  "tracing",
  "tracing-subscriber",
+ "vox-analysis",
  "vox-engine",
  "vox-io",
  "vox-model",

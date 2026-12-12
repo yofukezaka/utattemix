@@ -1,0 +1,501 @@
+//! 解析の出力 (音符) を、ドキュメントの音符と解析結果に変える。 純粋な関数だけを置く。
+
+use std::sync::Arc;
+
+use vox_analysis::AnalyzedNote;
+use vox_model::{
+    AnalysisHash, FrameCount, Layered, Note, NoteId, OutputSpan, Phrase, TimingLayers, TrackFrame,
+    TrackTimebase, VocalAnalysis, group_phrases,
+};
+
+/// 解析した音符を、手で直した値のない `Note` に変える。 識別子は `first_id` から 1 ずつ振る。
+///
+/// 揺れの倍率とドリフトの倍率の `base` は 1.0、音量の `base` は 0.0。 タイミングの `base` は、
+/// 元音源上の範囲の始まりを `timebase` で出力時刻にした開始位置と、範囲の長さ。
+pub(crate) fn notes_from_output(
+    notes: &[AnalyzedNote],
+    first_id: NoteId,
+    timebase: TrackTimebase,
+) -> Vec<Note> {
+    notes
+        .iter()
+        .zip(first_id.0..)
+        .map(|(note, id)| Note {
+            id: NoteId(id),
+            src: note.src,
+            center: Layered {
+                base: note.center,
+                manual: None,
+            },
+            modulation_scale: Layered {
+                base: 1.0,
+                manual: None,
+            },
+            drift_scale: Layered {
+                base: 1.0,
+                manual: None,
+            },
+            gain_db: Layered {
+                base: 0.0,
+                manual: None,
+            },
+            confidence: note.confidence,
+            tags: note.tags.clone(),
+            timing: TimingLayers {
+                // `i64` に収まらない開始位置は起きない範囲だが、`expect` ではなく端に飽和させる
+                base: OutputSpan {
+                    start: timebase
+                        .track_frame(note.src.start)
+                        .unwrap_or(TrackFrame(i64::MAX)),
+                    len: FrameCount(note.src.end.0.saturating_sub(note.src.start.0)),
+                },
+                manual: None,
+            },
+            muted: false,
+        })
+        .collect()
+}
+
+/// 新しい音符を今の解析結果と合わせた `VocalAnalysis` (解析し直すときの規則)。
+///
+/// 今の解析結果のフレーズのうち、手で直した値を持つ音符を含むものは、`Arc` を共有してそのまま残す。
+/// 残すフレーズの元音源上の範囲 (最初の音符の始まりから最後の音符の終わりまで) と重なる新しい音符は捨てる。
+/// 残りの新しい音符は、今の解析結果の次の識別子から時刻順に番号を振り、残すフレーズの境界で区切った
+/// 区間ごとにフレーズへ分ける。 残すフレーズと新しいフレーズは、元音源時刻の順に並べる。
+pub(crate) fn merge_analysis(
+    current: Option<&VocalAnalysis>,
+    new_notes: &[AnalyzedNote],
+    frames: AnalysisHash,
+    timebase: TrackTimebase,
+) -> VocalAnalysis {
+    let kept: Vec<&Arc<Phrase>> = current
+        .map(|analysis| {
+            analysis
+                .phrases
+                .iter()
+                .filter(|phrase| phrase.notes().iter().any(Note::has_manual_edit))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut ranges: Vec<(u64, u64)> = kept
+        .iter()
+        .filter_map(|phrase| source_span(phrase))
+        .collect();
+    ranges.sort_unstable();
+
+    let first_id = current.map_or(NoteId(1), |analysis| analysis.next_note_id);
+    let mut surviving: Vec<AnalyzedNote> = new_notes
+        .iter()
+        .filter(|note| {
+            !ranges
+                .iter()
+                .any(|&(start, end)| note.src.start.0 < end && note.src.end.0 > start)
+        })
+        .cloned()
+        .collect();
+    // 識別子は元音源時刻の順に振る
+    surviving.sort_by_key(|note| note.src.start);
+    let numbered = notes_from_output(&surviving, first_id, timebase);
+    let next_note_id = NoteId(first_id.0.saturating_add(numbered.len() as u64));
+
+    // 残すフレーズの境界で、音符を区間に分ける (音符は残すフレーズの範囲と重ならない)
+    let mut intervals: Vec<Vec<Note>> = vec![Vec::new(); ranges.len() + 1];
+    for note in numbered {
+        let index = ranges
+            .iter()
+            .filter(|&&(_, end)| end <= note.src.start.0)
+            .count();
+        intervals[index].push(note);
+    }
+
+    let mut phrases: Vec<(u64, Arc<Phrase>)> = kept
+        .iter()
+        .filter_map(|phrase| source_span(phrase).map(|(start, _)| (start, Arc::clone(phrase))))
+        .collect();
+    for notes in intervals {
+        for phrase in group_phrases(notes, timebase.sample_rate()) {
+            let start = phrase.notes()[0].src.start.0;
+            phrases.push((start, phrase));
+        }
+    }
+    phrases.sort_by_key(|&(start, _)| start);
+
+    let next_note_id = current.map_or(next_note_id, |analysis| {
+        analysis.next_note_id.max(next_note_id)
+    });
+    VocalAnalysis {
+        frames,
+        phrases: phrases.into_iter().map(|(_, phrase)| phrase).collect(),
+        next_note_id,
+    }
+}
+
+/// フレーズの元音源上の範囲 `(最初の音符の始まり, 最後の音符の終わり)`。
+fn source_span(phrase: &Phrase) -> Option<(u64, u64)> {
+    let first = phrase.notes().first()?;
+    let last = phrase.notes().last()?;
+    Some((first.src.start.0, last.src.end.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    use vox_model::{
+        Cents, ExpressionTag, FrameCount, FrameOffset, Layered, OutputSpan, Phrase, SourceFrame,
+        SourceRange, TimingLayers, TrackFrame,
+    };
+
+    use super::*;
+
+    const RATE: u32 = 48000;
+
+    fn timebase() -> TrackTimebase {
+        TrackTimebase::new(RATE, FrameOffset(0))
+    }
+
+    fn hash(byte: u8) -> AnalysisHash {
+        AnalysisHash([byte; 32])
+    }
+
+    /// 信頼度 0.75、タグ `{Vibrato}` の解析した音符。
+    fn analyzed(start: u64, end: u64, center: f64) -> AnalyzedNote {
+        AnalyzedNote {
+            src: SourceRange {
+                start: SourceFrame(start),
+                end: SourceFrame(end),
+            },
+            center: Cents(center),
+            confidence: 0.75,
+            tags: BTreeSet::from([ExpressionTag::Vibrato]),
+        }
+    }
+
+    fn layered(base: f64) -> Layered<f64> {
+        Layered { base, manual: None }
+    }
+
+    /// 手で直していない音符。 `src` は `start..end`、`timing.base` は同じ値 (開始位置補正 0)。
+    fn plain_note(id: u64, start: u64, end: u64) -> Note {
+        Note {
+            id: NoteId(id),
+            src: SourceRange {
+                start: SourceFrame(start),
+                end: SourceFrame(end),
+            },
+            center: Layered {
+                base: Cents(6000.0),
+                manual: None,
+            },
+            modulation_scale: layered(1.0),
+            drift_scale: layered(1.0),
+            gain_db: layered(0.0),
+            confidence: 0.75,
+            tags: BTreeSet::new(),
+            timing: TimingLayers {
+                base: OutputSpan {
+                    start: TrackFrame(start as i64),
+                    len: FrameCount(end - start),
+                },
+                manual: None,
+            },
+            muted: false,
+        }
+    }
+
+    /// 中心音高を手で 6100 に直した音符。
+    fn edited_note(id: u64, start: u64, end: u64) -> Note {
+        let mut note = plain_note(id, start, end);
+        note.center.manual = Some(Cents(6100.0));
+        note
+    }
+
+    fn phrase(notes: Vec<Note>) -> Arc<Phrase> {
+        let phrase = Phrase::new(notes);
+        assert!(phrase.is_some());
+        Arc::new(phrase.unwrap())
+    }
+
+    fn analysis(phrases: Vec<Arc<Phrase>>, next: u64) -> VocalAnalysis {
+        VocalAnalysis {
+            frames: hash(0x11),
+            phrases,
+            next_note_id: NoteId(next),
+        }
+    }
+
+    fn ids(analysis: &VocalAnalysis) -> Vec<u64> {
+        analysis
+            .phrases
+            .iter()
+            .flat_map(|phrase| phrase.notes().iter().map(|note| note.id.0))
+            .collect()
+    }
+
+    /// フレーズごとの音符の `src.start` (平らにしない)。
+    fn phrase_starts(analysis: &VocalAnalysis) -> Vec<Vec<u64>> {
+        analysis
+            .phrases
+            .iter()
+            .map(|phrase| phrase.notes().iter().map(|note| note.src.start.0).collect())
+            .collect()
+    }
+
+    // ---- notes_from_output (J14) ----
+
+    #[test]
+    fn j14_notes_take_base_values_from_the_output_with_offset_zero() {
+        let notes = notes_from_output(
+            &[analyzed(48000, 96000, 6000.0)],
+            NoteId(1),
+            TrackTimebase::new(48000, FrameOffset(0)),
+        );
+        assert_eq!(notes.len(), 1);
+        let note = &notes[0];
+        assert_eq!(note.id, NoteId(1));
+        assert_eq!(
+            note.src,
+            SourceRange {
+                start: SourceFrame(48000),
+                end: SourceFrame(96000)
+            }
+        );
+        assert_eq!(
+            note.timing.base,
+            OutputSpan {
+                start: TrackFrame(48000),
+                len: FrameCount(48000)
+            }
+        );
+        assert_eq!(note.timing.manual, None);
+        assert_eq!(
+            note.center,
+            Layered {
+                base: Cents(6000.0),
+                manual: None
+            }
+        );
+        assert_eq!(
+            note.modulation_scale,
+            Layered {
+                base: 1.0,
+                manual: None
+            }
+        );
+        assert_eq!(
+            note.drift_scale,
+            Layered {
+                base: 1.0,
+                manual: None
+            }
+        );
+        assert_eq!(
+            note.gain_db,
+            Layered {
+                base: 0.0,
+                manual: None
+            }
+        );
+        assert_eq!(note.confidence, 0.75);
+        assert_eq!(note.tags, BTreeSet::from([ExpressionTag::Vibrato]));
+        assert!(!note.muted);
+    }
+
+    #[test]
+    fn j14_notes_shift_by_a_nonzero_offset() {
+        let input = [analyzed(48000, 96000, 6000.0)];
+        let later = notes_from_output(
+            &input,
+            NoteId(1),
+            TrackTimebase::new(48000, FrameOffset(4800)),
+        );
+        assert_eq!(later[0].timing.base.start, TrackFrame(52800));
+        assert_eq!(later[0].timing.base.len, FrameCount(48000));
+        assert_eq!(later[0].src.start, SourceFrame(48000));
+        let earlier = notes_from_output(
+            &input,
+            NoteId(1),
+            TrackTimebase::new(48000, FrameOffset(-4800)),
+        );
+        assert_eq!(earlier[0].timing.base.start, TrackFrame(43200));
+        assert_eq!(earlier[0].timing.base.len, FrameCount(48000));
+    }
+
+    #[test]
+    fn j14_note_ids_count_up_from_the_first_id() {
+        let input = [
+            analyzed(0, 100, 6000.0),
+            analyzed(200, 300, 6100.0),
+            analyzed(400, 500, 6200.0),
+        ];
+        let notes = notes_from_output(&input, NoteId(7), timebase());
+        let got: Vec<u64> = notes.iter().map(|note| note.id.0).collect();
+        assert_eq!(got, [7, 8, 9]);
+        assert_eq!(notes[2].center.base, Cents(6200.0));
+    }
+
+    // ---- merge_analysis: 現在の解析結果なし ----
+
+    #[test]
+    fn merge_without_current_numbers_from_one() {
+        let merged = merge_analysis(
+            None,
+            &[analyzed(0, 4800, 6000.0), analyzed(9600, 14400, 6200.0)],
+            hash(0x22),
+            timebase(),
+        );
+        assert_eq!(merged.next_note_id, NoteId(3));
+        assert_eq!(ids(&merged), [1, 2]);
+        assert_eq!(merged.frames, hash(0x22));
+        // 間が 4800 フレーム (100 ms ちょうど) で別のフレーズ
+        assert_eq!(phrase_starts(&merged), [vec![0], vec![9600]]);
+    }
+
+    #[test]
+    fn merge_groups_notes_4799_frames_apart() {
+        let merged = merge_analysis(
+            None,
+            &[analyzed(0, 4800, 6000.0), analyzed(9599, 14400, 6200.0)],
+            hash(0x22),
+            timebase(),
+        );
+        assert_eq!(phrase_starts(&merged), [vec![0, 9599]]);
+    }
+
+    #[test]
+    fn merge_with_zero_new_notes_is_an_empty_analysis() {
+        let merged = merge_analysis(None, &[], hash(0x33), timebase());
+        assert!(merged.phrases.is_empty());
+        assert_eq!(merged.next_note_id, NoteId(1));
+        assert_eq!(merged.frames, hash(0x33));
+    }
+
+    // ---- merge_analysis: 解析し直す (J11) ----
+
+    #[test]
+    fn j11_merge_without_manual_edits_replaces_everything() {
+        let current = analysis(
+            vec![
+                phrase(vec![plain_note(1, 0, 100), plain_note(2, 200, 300)]),
+                phrase(vec![plain_note(3, 96000, 97000)]),
+            ],
+            4,
+        );
+        let merged = merge_analysis(
+            Some(&current),
+            &[analyzed(0, 4800, 6000.0), analyzed(9600, 14400, 6200.0)],
+            hash(0x44),
+            timebase(),
+        );
+        assert_eq!(ids(&merged), [4, 5]);
+        assert_eq!(merged.next_note_id, NoteId(6));
+        assert_eq!(merged.frames, hash(0x44));
+    }
+
+    #[test]
+    fn j11_merge_keeps_a_phrase_with_a_manual_edit_by_arc() {
+        let kept = phrase(vec![edited_note(3, 96000, 97000)]);
+        let untouched = phrase(vec![
+            plain_note(1, 10000, 15000),
+            plain_note(2, 16000, 20000),
+        ]);
+        let current = analysis(vec![Arc::clone(&untouched), Arc::clone(&kept)], 4);
+        let merged = merge_analysis(
+            Some(&current),
+            &[
+                analyzed(94000, 96000, 6000.0), // K の始まりにちょうど接する: 残る
+                analyzed(96999, 98000, 6000.0), // K の終わりの 1 フレーム手前から: 捨てる
+                analyzed(97000, 97400, 6000.0), // K の終わりにちょうど接する: 残る
+                analyzed(10000, 20000, 6000.0),
+            ],
+            hash(0x55),
+            timebase(),
+        );
+        assert_eq!(merged.phrases.len(), 4);
+        // 手で直したフレーズは同じ Arc で、音符は変わらない
+        assert!(Arc::ptr_eq(&merged.phrases[2], &kept));
+        assert_eq!(merged.phrases[2].notes(), kept.notes());
+        // 残った新しい音符は時刻順に 4、5、6
+        assert_eq!(ids(&merged), [4, 5, 3, 6]);
+        assert_eq!(merged.next_note_id, NoteId(7));
+        assert_eq!(
+            phrase_starts(&merged),
+            [vec![10000], vec![94000], vec![96000], vec![97000]]
+        );
+        let flat: Vec<u64> = phrase_starts(&merged).into_iter().flatten().collect();
+        assert!(flat.windows(2).all(|pair| pair[0] < pair[1]));
+        // 手で直していないフレーズは残らない
+        assert!(
+            merged
+                .phrases
+                .iter()
+                .all(|phrase| !Arc::ptr_eq(phrase, &untouched))
+        );
+    }
+
+    #[test]
+    fn j11_short_kept_phrase_splits_neighbours_closer_than_100ms() {
+        let kept = phrase(vec![edited_note(1, 96000, 97000)]);
+        let current = analysis(vec![Arc::clone(&kept)], 2);
+        let merged = merge_analysis(
+            Some(&current),
+            &[
+                analyzed(93000, 95500, 6000.0),
+                analyzed(97500, 100000, 6000.0),
+            ],
+            hash(0x66),
+            timebase(),
+        );
+        // m1 と m2 は 2000 フレームしか離れていない (残すフレーズがなければ同じフレーズ) が、別のフレーズ
+        assert_eq!(
+            phrase_starts(&merged),
+            [vec![93000], vec![96000], vec![97500]]
+        );
+        assert!(Arc::ptr_eq(&merged.phrases[1], &kept));
+    }
+
+    #[test]
+    fn j11_two_kept_phrases_split_the_notes_between_them() {
+        let first = phrase(vec![edited_note(1, 10000, 11000)]);
+        let second = phrase(vec![edited_note(2, 30000, 31000)]);
+        let current = analysis(vec![Arc::clone(&first), Arc::clone(&second)], 3);
+        let merged = merge_analysis(
+            Some(&current),
+            &[
+                analyzed(5000, 6000, 6000.0),
+                analyzed(20000, 21000, 6000.0),
+                analyzed(21500, 22000, 6000.0),
+                analyzed(40000, 41000, 6000.0),
+            ],
+            hash(0x77),
+            timebase(),
+        );
+        assert_eq!(
+            phrase_starts(&merged),
+            [
+                vec![5000],
+                vec![10000],
+                vec![20000, 21500],
+                vec![30000],
+                vec![40000]
+            ]
+        );
+        assert_eq!(ids(&merged), [3, 1, 4, 5, 2, 6]);
+        assert_eq!(merged.next_note_id, NoteId(7));
+    }
+
+    #[test]
+    fn j11_next_note_id_keeps_the_current_value_when_there_are_no_new_notes() {
+        let kept = phrase(vec![edited_note(9, 96000, 97000)]);
+        let current = analysis(vec![Arc::clone(&kept)], 10);
+        let merged = merge_analysis(
+            Some(&current),
+            &[],
+            hash(0x88),
+            TrackTimebase::new(48000, FrameOffset(100)),
+        );
+        assert_eq!(ids(&merged), [9]);
+        assert_eq!(merged.next_note_id, NoteId(10));
+    }
+}

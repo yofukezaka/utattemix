@@ -1,10 +1,12 @@
 //! ドキュメントを変更するコマンド。 適用すると新しい版のドキュメントができる。
 
+use vox_analysis::AnalyzedNote;
 use vox_model::{
-    Document, FrameCount, FrameOffset, PAN_MAX, PAN_MIN, SourceHash, Track, TrackId, TrackRole,
-    VOLUME_DB_MAX, VOLUME_DB_MIN,
+    AnalysisHash, Document, FrameCount, FrameOffset, PAN_MAX, PAN_MIN, SourceHash, Track, TrackId,
+    TrackRole, TrackTimebase, VOLUME_DB_MAX, VOLUME_DB_MIN,
 };
 
+use crate::analysis_result::merge_analysis;
 use crate::registry::SourceRegistry;
 
 /// ドキュメントを変更する操作の単位 (Undo/Redo の単位でもある)。
@@ -63,13 +65,24 @@ pub enum Command {
         track: TrackId,
         samples: FrameOffset,
     },
+    /// ボーカルの解析の結果を、トラックの解析結果に反映する。 `source` はジョブを始めたときのトラックのソース
+    /// (今のトラックのソースと違えば拒む)。 `frames` はセッションに加えた解析のフレームの値のハッシュ。
+    /// 音符は、今の解析結果の手で直した値を持つフレーズを残して合わせる (解析し直す)。
+    ApplyAnalysis {
+        track: TrackId,
+        source: SourceHash,
+        frames: AnalysisHash,
+        notes: Vec<AnalyzedNote>,
+    },
 }
 
 impl Command {
-    /// 設定を変えるコマンドの対象のトラック。 トラックの追加と削除は `None` (トランザクションが受けない)。
+    /// 設定を変えるコマンドの対象のトラック。 トラックの追加と削除、解析の反映は `None` (トランザクションが受けない)。
     pub(crate) fn setting_target(&self) -> Option<TrackId> {
         match self {
-            Command::AddTrack { .. } | Command::RemoveTrack { .. } => None,
+            Command::AddTrack { .. }
+            | Command::RemoveTrack { .. }
+            | Command::ApplyAnalysis { .. } => None,
             Command::SetName { track, .. }
             | Command::SetVolume { track, .. }
             | Command::SetPan { track, .. }
@@ -137,6 +150,21 @@ impl Command {
                         t.analysis = t.analysis.as_ref().map(|analysis| analysis.shifted(delta));
                     }
                 })
+            }
+            Command::ApplyAnalysis {
+                track,
+                source,
+                frames,
+                notes,
+            } => {
+                let target = doc.tracks().iter().find(|t| t.id == *track)?;
+                if target.source != *source {
+                    return None;
+                }
+                let sample_rate = registry.get(source)?.sample_rate;
+                let timebase = TrackTimebase::new(sample_rate, target.offset);
+                let merged = merge_analysis(target.analysis.as_ref(), notes, *frames, timebase);
+                doc.with_track_analysis(*track, Some(merged))
             }
         }
     }
@@ -814,6 +842,110 @@ mod tests {
             note_starts(&clamped),
             (172_804_800, 172_814_400, 172_814_000)
         );
+    }
+
+    // ---- ApplyAnalysis (f032) ----
+
+    fn analyzed(start: u64, end: u64) -> AnalyzedNote {
+        AnalyzedNote {
+            src: vox_model::SourceRange {
+                start: vox_model::SourceFrame(start),
+                end: vox_model::SourceFrame(end),
+            },
+            center: vox_model::Cents(6000.0),
+            confidence: 0.75,
+            tags: std::collections::BTreeSet::new(),
+        }
+    }
+
+    fn apply_analysis(track: TrackId, source: SourceHash, notes: Vec<AnalyzedNote>) -> Command {
+        Command::ApplyAnalysis {
+            track,
+            source,
+            frames: AnalysisHash([0xcd; 32]),
+            notes,
+        }
+    }
+
+    /// 全フレーズの音符の識別子。
+    fn note_ids(doc: &Document) -> Vec<u64> {
+        let track = only_track(doc);
+        let analysis = track.analysis.as_ref();
+        assert!(analysis.is_some());
+        analysis
+            .unwrap()
+            .phrases
+            .iter()
+            .flat_map(|phrase| phrase.notes().iter().map(|note| note.id.0))
+            .collect()
+    }
+
+    #[test]
+    fn apply_analysis_rejects_a_missing_track_or_a_different_source() {
+        let (reg, doc) = setup("applyreject", 48000, 48000);
+        let notes = vec![analyzed(0, 4800)];
+        // ドキュメントにないトラック
+        let ghost = apply_analysis(TrackId(2), hash(1), notes.clone());
+        assert_eq!(ghost.apply_to(&doc, &reg.registry), None);
+        // トラックのソース (ハッシュ 1) と違うソース
+        let other = apply_analysis(T1, hash(2), notes.clone());
+        assert_eq!(other.apply_to(&doc, &reg.registry), None);
+        // 一致すれば、解析結果を置く
+        let ok = apply_analysis(T1, hash(1), notes);
+        let new = applied(&ok, &doc, &reg);
+        assert_eq!(note_ids(&new), [1]);
+        assert_eq!(
+            only_track(&new).analysis.unwrap().frames,
+            AnalysisHash([0xcd; 32])
+        );
+        assert!(only_track(&doc).analysis.is_none());
+    }
+
+    #[test]
+    fn apply_analysis_to_a_source_missing_from_the_registry_is_none() {
+        // トラックのソース (ハッシュ 1) が登録簿にない
+        let reg = registry_with("applynoreg", &[(2, 48000, 48000)]);
+        let doc = Document::new().with_track_added(TrackRole::CoverVocal, hash(1), "a".to_string());
+        let command = apply_analysis(T1, hash(1), vec![analyzed(0, 4800)]);
+        assert_eq!(command.apply_to(&doc, &reg.registry), None);
+    }
+
+    #[test]
+    fn apply_analysis_merges_against_the_current_version() {
+        // vocal_setup の解析結果: 音符 1 (4800..9600、手で直していない)、音符 2 (14400..19200、手で直した)
+        let (reg, doc) = vocal_setup("applymerge");
+        let command = apply_analysis(
+            T1,
+            hash(1),
+            vec![analyzed(5000, 9000), analyzed(15000, 16000)],
+        );
+        let new = applied(&command, &doc, &reg);
+        let old_phrases = only_track(&doc).analysis.unwrap().phrases;
+        let new_phrases = only_track(&new).analysis.unwrap().phrases;
+        // 音符 2 のフレーズは同じ Arc で残り、重なる新しい音符 (15000..16000) は捨てる
+        assert_eq!(new_phrases.len(), 2);
+        assert!(std::sync::Arc::ptr_eq(&new_phrases[1], &old_phrases[1]));
+        assert_eq!(note_ids(&new), [3, 2]);
+
+        // 手で直していない版では、同じコマンドで何も残らない
+        let mut plain_note2 = old_phrases[1].notes()[0].clone();
+        plain_note2.center.manual = None;
+        plain_note2.timing.manual = None;
+        let plain = vox_model::Phrase::new(vec![plain_note2]);
+        assert!(plain.is_some());
+        let mut analysis = only_track(&doc).analysis.unwrap();
+        analysis.phrases[1] = std::sync::Arc::new(plain.unwrap());
+        let plain_doc = doc.with_track_analysis(T1, Some(analysis));
+        assert!(plain_doc.is_some());
+        let replaced = applied(&command, &plain_doc.unwrap(), &reg);
+        let replaced_phrases = only_track(&replaced).analysis.unwrap().phrases;
+        assert_eq!(replaced_phrases.len(), 2);
+        assert!(
+            replaced_phrases
+                .iter()
+                .all(|phrase| !std::sync::Arc::ptr_eq(phrase, &old_phrases[1]))
+        );
+        assert_eq!(note_ids(&replaced), [3, 4]);
     }
 
     #[test]

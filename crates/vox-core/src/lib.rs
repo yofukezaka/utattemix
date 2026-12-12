@@ -1,5 +1,6 @@
 //! vox-core: 編集セッション・コマンド処理・Undo/Redo・ジョブ管理・GUI 向け API。
 
+mod analysis_result;
 mod analysis_store;
 mod audio_settings;
 #[cfg(test)]
@@ -75,6 +76,7 @@ pub use settings_store::{
     RealSettingsFs, SETTINGS_FILE_NAME, SettingsFs, SettingsLoad, SettingsWriteError,
     SettingsWriter, read_settings, write_settings,
 };
+pub use vox_analysis::{AnalysisProgress, AnalyzedNote, F0Estimator, F0Frame, F0Track, Pyin};
 pub use vox_engine::{
     AudioOutput, DeviceInfo, EngineConfig, FakeOutput, OpenError, OpenFailure, OutputStream,
     fake_device,
