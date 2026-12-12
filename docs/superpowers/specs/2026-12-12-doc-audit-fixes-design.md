@@ -13,7 +13,7 @@
 - `docs/tech-stack.md` の主要ライブラリの表の「エラー処理・ログ」の行が anyhow を挙げている。 [docs/tech-spec.md](../../tech-spec.md) の `## エラー処理` と [ADR 0022](../../adr/0022-phase1-changes-from-tech-spec.md) は anyhow を使わないと決めている
 - `docs/tech-stack.md` の「シリアライズ」の行が、独自のバイナリ形式の用途を「解析キャッシュ」と呼んでいる。 [ADR 0019](../../adr/0019-analysis-storage-and-cache.md) は、解析結果をキャッシュではなく、プロジェクトのフォルダの `analysis\` に保存する変更不可のファイルと定義している
 - `deny.toml` の `allow` には、`docs/tech-stack.md` の「ライセンス」の表にない OFL-1.1、Ubuntu-font-1.0 ([ADR 0001](../../adr/0001-gui-eframe-egui.md))、BSD-1-Clause ([ADR 0010](../../adr/0010-engine-realtime.md)) がある。 依存にある rfd ([ADR 0007](../../adr/0007-app-rfd.md))、windows-sys ([ADR 0016](../../adr/0016-app-windows-sys.md))、tracing-subscriber ([ADR 0024](../../adr/0024-core-tracing.md)) は、主要ライブラリの表にない
-- `docs/tech-spec.md` の `## GUI の実装` と `docs/glossary.md` は選択状態を `SelectionState` と呼んでいるが、コード (`crates/`) にこの名前はない。 現在は、選んだトラックを `VoxApp::selected_track()` (`crates/vox-app/src/app.rs`) が、時間の範囲を `TimelineState::selection` (`crates/vox-app/src/timeline.rs`) が別々に持つ
+- `docs/tech-spec.md` の `## GUI の実装` と `docs/glossary.md` は選択状態を `SelectionState` と呼んでいるが、コード (`crates/`) にこの名前はない。 現在は、選んだトラックを `VoxApp` のフィールド `VoxApp::selected_track` (`crates/vox-app/src/app.rs`) が、時間の範囲を `TimelineState::selection` (`crates/vox-app/src/timeline.rs`) が別々に持つ
 - `docs/glossary.md` の `SourceCache` と `TimeRuler` は、コードにない名前である。 実体は、vox-io の `PcmMap` (`crates/vox-io/src/cache.rs`) と、vox-app の `ruler` モジュール (`crates/vox-app/src/ruler.rs`) の関数 `tick_interval`、`tick_label`、`visible_ticks` である
 - `CLAUDE.md` の `## リリース段階` は現在の Phase を持つが、Phase を進めたときに README を合わせる定めがない。 README の開発状況が Phase 1 のまま残ったのはこのためである
 
@@ -58,7 +58,7 @@ B. README を更新する規約 (feature 2)
 
 ### README の開発状況とロードマップ (合意要件 2)
 
-- `> **開発状況**` の行を、Phase 2 の開発中であること、使える機能 (Phase 1 の機能と Phase 2 round 1 の機能)、まだ使えない機能 (音符の編集と自動補正、Phase 3 の WAV 書き出し) が一意に読める文に置き換える。 文面は f043 で literal に確定させる
+- `> **開発状況**` の行を、Phase 2 の開発中であること、使える機能 (Phase 1 の機能と Phase 2 round 1 の機能。 README はガイドを説明していないため、ガイドの ①-1 は挙げない)、まだ使えない機能 (音符の編集と自動補正、Phase 3 の WAV 書き出し) が一意に読める文に置き換える。 文面は f043 で literal に確定させる
 - `## ロードマップ` の表は、Phase 1 の行の「状況」を「完了」に、Phase 2 の行の「状況」を「開発中」にする。 表のほかのセルは変えない
 - 3 行目の紹介文、5 行目の冒頭の段落、`## 特徴` の節は変えない ([f001](2026-12-09-f001-readme-feature-status.md) の方針のまま)
 
@@ -84,12 +84,13 @@ B. README を更新する規約 (feature 2)
 ### README を更新する規約 (合意要件 9)
 
 - `CLAUDE.md` の `## リリース段階` に、「現在の Phase を進めるときは README の開発状況とロードマップも同じ PR で更新する」という 1 文を加える。 「現在の Phase を進める」は、同じ節の「現在の Phase：」の値を変えることを指す
-- `CLAUDE.md` のほかの節は変えない。 `CLAUDE.md` の変更は、CLAUDE.md の `### 設計と実装の原則` の原則 6 により、Issue・worktree・PR で行う
+- `CLAUDE.md` のほかの節は変えない。 `CLAUDE.md` の変更は、CLAUDE.md の `### 設計と実装の原則` の原則 2 (原則 6 の末尾の文) と進め方の合意により、Issue・worktree・PR で行う
 
 ### 範囲外 (合意要件 8 と範囲外)
 
 - `crates/vox-app/src/app/menu.rs` の古いコメントは、コードの変更になるため直さない
 - feature doc の番号 f026〜f029 の重複、仕様の未決事項、git の履歴の書き換えは扱わない
+- Phase の途中の round の完了 (例: round 3 で音符の編集が使えるようになる) では f044 の規約は働かないため、round 3 の設計で README の開発状況を見直す
 
 ## 検討した代替案
 

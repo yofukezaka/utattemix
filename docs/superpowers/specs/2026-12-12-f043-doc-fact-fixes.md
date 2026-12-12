@@ -96,7 +96,7 @@
 - `docs/glossary.md` の `## 時間とテンポ` の表の「選択状態」の行 (80 行) の意味の欄に注記を加える
 - 注記は、次の 2 点を含む
   - 1 つの型 (`SelectionState`) にまとめるのは Phase 2 の round 3 である
-  - 現在は、選んだトラック (`VoxApp::selected_track()`。 `crates/vox-app/src/app.rs`) と時間の範囲 (`TimelineState::selection`) を別々に持つ
+  - 現在は、選んだトラック (`VoxApp` のフィールド `VoxApp::selected_track`。 `crates/vox-app/src/app.rs`) と時間の範囲 (`TimelineState::selection`) を別々に持つ
 - `SelectionState` の名前と、既存の意味の記述 (選んだトラック、時間の範囲、選んだ音符。 ドキュメントの外の 1 つの値で Undo/Redo の対象にしない。 補正の部分適用とは別のもの) は残す
 - `docs/tech-spec.md` の表示の対象 (`vocal_editor_target`) の箇条 (216 行) の「`SelectionState` のトラック」は変えない
 
