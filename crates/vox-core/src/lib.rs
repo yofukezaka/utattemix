@@ -13,6 +13,8 @@ mod autosave;
 mod autosave_tests;
 mod clock;
 mod command;
+#[doc(hidden)]
+pub mod dev;
 mod history;
 #[cfg(test)]
 mod history_tests;
