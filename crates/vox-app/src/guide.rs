@@ -337,7 +337,19 @@ fn show_cover_vocal_step(
         CoverVocalStep::NotAnalyzed => (Some("まだ音符に分けていません".to_string()), "＋ 追加"),
     };
     if let Some(sentence) = sentence {
-        result_ui.add(egui::Label::new(sentence).selectable(false));
+        // ボタンの幅を先に取り、文は残りの幅で省略記号を付けて収める (右ペインが狭くても、ボタンを行の外に出さない。
+        // 読み上げの文言は全文)
+        let button_galley = result_ui.painter().layout_no_wrap(
+            button.to_string(),
+            egui::TextStyle::Button.resolve(result_ui.style()),
+            theme::TEXT,
+        );
+        let button_width = button_galley.size().x + 2.0 * result_ui.spacing().button_padding.x;
+        let sentence_width = (result_ui.available_width() - button_width - RESULT_GAP).max(0.0);
+        result_ui.scope(|ui| {
+            ui.set_max_width(sentence_width);
+            ui.add(egui::Label::new(sentence).selectable(false).truncate());
+        });
     }
     result_ui
         .add_enabled(load_enabled, egui::Button::new(button))

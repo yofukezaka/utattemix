@@ -116,28 +116,33 @@ impl Fixture {
         found.into_iter().map(|(_, text)| text).collect()
     }
 
-    /// ガイドの領域の中に描いた、半径 9 px・線 1 px の丸 (無効の手順は `theme::WEAK_TEXT`、有効の手順は
-    /// `theme::TEXT` の線) の中心。 上から順に。
-    fn guide_circle_centers(&self) -> Vec<egui::Pos2> {
+    /// ガイドの領域の中に描いた、半径 9 px・線 1 px の丸の (中心, 線の色)。 上から順に。 色は問わない。
+    fn guide_circles(&self) -> Vec<(egui::Pos2, Color32)> {
         let area = self.guide_area();
-        let mut centers: Vec<egui::Pos2> = self
+        let mut circles: Vec<(egui::Pos2, Color32)> = self
             .shapes()
             .into_iter()
             .filter_map(|shape| match shape {
                 Shape::Circle(circle)
                     if area.contains(circle.center)
                         && circle.radius == 9.0
-                        && circle.stroke.width == 1.0
-                        && (circle.stroke.color == theme::WEAK_TEXT
-                            || circle.stroke.color == theme::TEXT) =>
+                        && circle.stroke.width == 1.0 =>
                 {
-                    Some(circle.center)
+                    Some((circle.center, circle.stroke.color))
                 }
                 _ => None,
             })
             .collect();
-        centers.sort_by(|a, b| a.y.total_cmp(&b.y));
-        centers
+        circles.sort_by(|a, b| a.0.y.total_cmp(&b.0.y));
+        circles
+    }
+
+    /// `guide_circles` の中心だけ。 上から順に。
+    fn guide_circle_centers(&self) -> Vec<egui::Pos2> {
+        self.guide_circles()
+            .into_iter()
+            .map(|(center, _)| center)
+            .collect()
     }
 }
 
@@ -253,12 +258,22 @@ fn p8_only_the_open_stage_steps_are_shown_disabled() {
         let mut sorted = digits.clone();
         sorted.sort();
         assert_eq!(sorted, expected_digits, "{} の手順の番号", STAGES[index].0);
-        assert_eq!(
-            fixture.guide_circle_centers().len(),
-            titles.len(),
-            "{} の丸の数",
-            STAGES[index].0
-        );
+        // 丸の数と線の色: 有効の手順 (① の手順 1) だけ `TEXT`、ほかはすべて無効の色 `WEAK_TEXT`
+        let colors: Vec<Color32> = fixture
+            .guide_circles()
+            .into_iter()
+            .map(|(_, color)| color)
+            .collect();
+        let expected_colors: Vec<Color32> = (0..titles.len())
+            .map(|step| {
+                if index == 0 && step == 0 {
+                    theme::TEXT
+                } else {
+                    theme::WEAK_TEXT
+                }
+            })
+            .collect();
+        assert_eq!(colors, expected_colors, "{} の丸の線の色", STAGES[index].0);
     }
 }
 
@@ -818,7 +833,16 @@ fn j12_not_analyzed_shows_the_number_and_not_yet() {
     gate.set_panic(true);
     let path = fixture.tmp.write("vocal.wav", &two_note_wav());
     fixture.load(&path);
-    fixture.harness.run();
+    // 自動の解析が始まり、推定器が panic して失敗するまで待つ
+    fixture.wait_started(&gate);
+    fixture.wait_jobs();
+    assert_eq!(
+        fixture.error_messages(),
+        [
+            "「vocal」の音符の解析に失敗しました。「補正」→「解析し直す」→「音符」でやり直してください。"
+        ]
+    );
+    assert!(!fixture.session().analysis_running(TrackId(1)));
     assert_eq!(fixture.note_count(TrackId(1)), None);
     assert_eq!(
         fixture.guide_result_text().as_deref(),
@@ -936,4 +960,115 @@ fn j12_a_load_chosen_in_the_frame_of_the_close_request_does_not_start() {
         1,
         "ファイル選択のダイアログは開かれない"
     );
+}
+
+/// 閉じる処理の最中 (閉じる要求の後の描画) は、ガイドの `読み込む…` が無効で、押しても読み込みを始めない。
+#[test]
+fn j12_the_load_button_is_disabled_while_closing() {
+    let mut fixture = Fixture::new("j12-closing-disabled");
+    let path = fixture.tmp.write("vocal.wav", &two_note_wav());
+    fixture.dialog.push(Some(path));
+    let (_, disabled) = must_part(fixture.guide_part(Role::Button, "読み込む…"));
+    assert!(!disabled, "閉じる要求の前は有効");
+
+    fixture.push_close();
+    fixture.harness.step();
+    let (button, disabled) = must_part(fixture.guide_part(Role::Button, "読み込む…"));
+    assert!(disabled, "閉じる要求の後は無効");
+    fixture.click_at(button.center());
+    assert_eq!(fixture.track_count(), 0);
+    assert_eq!(fixture.dialog.answers.lock().unwrap().len(), 1);
+}
+
+/// `guide::show` の `load_enabled` を直接確かめる。 `false` ならボタンは無効で押せず、`true` なら押せる。
+#[test]
+fn j12_show_disables_the_button_when_load_is_not_enabled() {
+    for (load_enabled, expected_disabled) in [(false, true), (true, false)] {
+        let pressed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let seen = std::rc::Rc::clone(&pressed);
+        let mut stage = GuideStage::Basic;
+        let mut harness = Harness::builder()
+            .with_size(vec2(400.0, 400.0))
+            .allow_missing_glyphs()
+            .build_ui(move |ui| {
+                let rect = ui.max_rect();
+                if crate::guide::show(
+                    ui,
+                    rect,
+                    &mut stage,
+                    crate::guide::CoverVocalStep::NoVocal,
+                    load_enabled,
+                ) {
+                    seen.set(true);
+                }
+            });
+        harness.run();
+        let button = harness.get_by_role_and_label(Role::Button, "読み込む…");
+        assert_eq!(
+            button.accesskit_node().is_disabled(),
+            expected_disabled,
+            "load_enabled = {load_enabled} のとき、無効か"
+        );
+        button.click();
+        harness.run();
+        assert_eq!(pressed.get(), load_enabled, "load_enabled = {load_enabled}");
+    }
+}
+
+/// 右ペインが最小の幅 (200 px) のときも、文は省略記号で収まり、ボタンはガイドの領域の内側にあって押せる。
+#[test]
+fn j12_the_buttons_stay_inside_the_narrowest_side_pane() {
+    let (mut fixture, gate) = Fixture::with_gate("j12-narrow", false);
+    gate.release();
+    let handle = must(fixture.app().layout().side_pane_handle, "side_pane_handle").center();
+    fixture.drag(handle, handle + vec2(100.0, 0.0));
+    assert_close(fixture.app().side_pane_width(), 200.0, "最小の幅");
+    let area = fixture.guide_area().expand(1e-3);
+
+    // 歌ってみたボーカルがない: `読み込む…` だけ
+    let button = must_rect(fixture.query_part(Role::Button, "読み込む…"));
+    assert!(area.contains_rect(button), "{button:?} は {area:?} の内側");
+
+    let path = fixture.tmp.write("vocal.wav", &two_note_wav());
+    fixture.load(&path);
+    // 文ごとに、文もボタンも内側にある。 文の読み上げの文言は全文のまま
+    fixture.choose_notes();
+    fixture.wait_jobs();
+    let mut sentence = "音符に分けました（2 個）";
+    for round in 0..2 {
+        let found = fixture.harness.query_by_label(sentence);
+        assert!(found.is_some(), "「{sentence}」の文がある");
+        let label = found.map_or(egui::Rect::NOTHING, |node| node.rect());
+        let button = must_rect(fixture.query_part(Role::Button, "＋ 追加"));
+        assert!(
+            area.contains_rect(label),
+            "文 {label:?} は {area:?} の内側 ({sentence})"
+        );
+        assert!(
+            area.contains_rect(button),
+            "ボタン {button:?} は {area:?} の内側 ({sentence})"
+        );
+        assert!(
+            label.right() <= button.left(),
+            "文 {label:?} はボタン {button:?} の左 ({sentence})"
+        );
+        if round == 0 {
+            // Undo で解析結果をなくして、もう 1 つの (長い) 文を確かめる
+            fixture.edit_menu("元に戻す");
+            sentence = "まだ音符に分けていません";
+        }
+    }
+
+    // 押すと、歌ってみたボーカルの読み込みのダイアログが開く
+    let second = fixture.tmp.write("second.wav", &one_note_wav());
+    fixture.dialog.push(Some(second));
+    fixture.click_button("＋ 追加");
+    assert_eq!(fixture.dialog.answers.lock().unwrap().len(), 0);
+    fixture.wait_jobs();
+    assert_eq!(fixture.track_count(), 2);
+}
+
+fn must_rect(node: Option<egui_kittest::Node<'_>>) -> egui::Rect {
+    assert!(node.is_some(), "部品が表示されている");
+    node.map_or(egui::Rect::NOTHING, |node| node.rect())
 }
