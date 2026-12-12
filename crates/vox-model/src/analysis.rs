@@ -621,11 +621,14 @@ mod tests {
     #[test]
     fn has_render_edit_is_false_for_gain_timing_and_unedited_notes() {
         assert!(!note1().has_render_edit(), "手で直した値のない音符は偽");
+        let mut checked = 0;
         for (name, note) in manual_variants() {
             if name == "gain_db" || name == "timing" {
                 assert!(!note.has_render_edit(), "{name} だけを持つ音符は偽");
+                checked += 1;
             }
         }
+        assert_eq!(checked, 2, "gain_db と timing の 2 件を確かめる");
     }
 
     #[test]
