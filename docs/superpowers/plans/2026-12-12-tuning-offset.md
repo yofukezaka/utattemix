@@ -23,10 +23,10 @@
 
 | 項目 | 決定 |
 | --- | --- |
-| ずれの推定の値 | 平滑は中心の移動平均で、前後 150 ms (`SMOOTH_HALF_MS`)。 区間の端では窓を区間の中に切り詰める。 安定は、前後 150 ms (`STABLE_HALF_MS`) の窓の平滑値の最大 − 最小が 30.0 セント以下 (`STABLE_RANGE_CENTS`) とし、窓が区間に収まるフレームだけを数える。 安定したフレームの数の下限は 100 ms (`MIN_STABLE_MS`)、合成ベクトルの長さのしきい値は 0.3 (`MIN_RESULTANT`)。 ms からフレームの数への換算は、`expression.rs` の `frames_within` と同じ切り捨てとする。 200 フレーム/s では、前後 30 フレーム、下限 20 フレームになる |
+| ずれの推定の値 | 平滑は中心の移動平均で、前後 200 ms (`SMOOTH_HALF_MS`)。 区間の端では窓を区間の中に切り詰める。 安定は、前後 250 ms (`STABLE_HALF_MS`) の窓の平滑値の最大 − 最小が 20.0 セント以下 (`STABLE_RANGE_CENTS`) とし、窓が区間に収まるフレームだけを数える。 安定したフレームの数の下限は 100 ms (`MIN_STABLE_MS`)、合成ベクトルの長さのしきい値は 0.3 (`MIN_RESULTANT`)。 ms からフレームの数への換算は、`expression.rs` の `frames_within` と同じ切り捨てとする。 200 フレーム/s では、平滑が前後 40 フレーム、安定の窓が前後 50 フレーム、下限 20 フレームになる。 判断記録の試作の値 (前後 150 ms・150 ms・30 セント) では、f028 の N7 のゆっくりした揺れ (1 Hz、振れ幅 100) の山と谷が安定したフレームになって推定が +47 になり、音符が 3 つに分かれた。 64 通りの組を試作で比べ、N7・T1〜T3・列 (a)〜(e)・手元の歌声 3 本をすべて満たし、0.75〜3 Hz・振れ幅 40〜100 の揺れ 140 件で 1 つも分かれない、この組を選んだ (判断記録の追記) |
 | -50 と +50 のどちらで表すか | (−50, +50] とする。 `atan2` の値が −50 以下なら 100 を足す |
 | ずれを HMM に渡す方法と、状態の音高の範囲の端 | `viterbi_states`・`segment_notes` に `tuning_offset: f64` の引数を足す (`stop` の前)。 状態 p の音高は `3300 + tuning_offset + 100 p` とする。 範囲の端は特別に扱わない (61 の状態を丸ごとずらす。 端の外の F0 は観測の費用の上限で頭打ちになる) |
-| 推定の関数の置き場所と名前 | 新しいモジュール `crates/vox-analysis/src/tuning.rs` に置く。 `pub(crate) fn estimate_tuning_offset(f0: &[Option<Cents>], hop: usize, sample_rate: u32) -> f64` が推定する。 中の 2 段を分ける: `fn stable_fraction_sums(...) -> FractionSums` (`FractionSums { cos: f64, sin: f64, count: usize }`) と、`fn offset_from_sums(sums: FractionSums, min_count: usize) -> f64` (`min_count` は呼び出し側が `frames_within(MIN_STABLE_MS)` で渡す。 下限の値は `stable_frames_need_a_window_inside_the_run` の 79/80 で確かめる)。 `frames_within` は `expression.rs` から `stats.rs` に移し、`pub(crate)` にして両方から使う |
+| 推定の関数の置き場所と名前 | 新しいモジュール `crates/vox-analysis/src/tuning.rs` に置く。 `pub(crate) fn estimate_tuning_offset(f0: &[Option<Cents>], hop: usize, sample_rate: u32) -> f64` が推定する。 中の 2 段を分ける: `fn stable_fraction_sums(...) -> FractionSums` (`FractionSums { cos: f64, sin: f64, count: usize }`) と、`fn offset_from_sums(sums: FractionSums, min_count: usize) -> f64` (`min_count` は呼び出し側が `frames_within(MIN_STABLE_MS)` で渡す。 下限の値は `stable_frames_need_a_window_inside_the_run` の 119/120 で確かめる)。 `frames_within` は `expression.rs` から `stats.rs` に移し、`pub(crate)` にして両方から使う |
 | 進捗の重み | ずれの推定はフレームの数に比例する軽い処理なので、新しい段を作らない。 音符分割の段 (`ONSET_END`〜`SEGMENT_END`) の初めに行い、進捗の値は変えない |
 | 合成信号と T1 の許容値・「±50 の手前」 | 下の Task 1 の表のとおり。 「+50 の手前」は +49、「-50 の手前」は −49。 「d に近い」の許容値は、円周の距離 `((e − d + 50).rem_euclid(100) − 50).abs()` で 2.0 セント (試作の最悪は 1.1)。 vox-testkit に部品は足さない (`voice` を使う) |
 | T3 のレガートのつなぎ方と正解の境界 | 段差でつなぐ (音高を境界の時刻で切り替える)。 正解の境界は、切り替えの時刻とする |
@@ -48,19 +48,19 @@
 
 - [ ] **Step 1: 失敗するテストを書く**
 
-フレームは 200 フレーム/s (hop 240、48000 Hz)。 円周の距離は `circ(e, d) = ((e − d + 50).rem_euclid(100) − 50).abs()`。 ビブラートは `A·sin(2π·5.5·t)` (t は各ビブラートの音の始まりからの秒) とする。 試作の推定の誤差は、混在の列で 0.14〜0.18、1 つの音で 0.06〜0.08、打ち消し合う 4 音で 0.000 (R = 0) だった。
+フレームは 200 フレーム/s (hop 240、48000 Hz)。 円周の距離は `circ(e, d) = ((e − d + 50).rem_euclid(100) − 50).abs()`。 ビブラートは `A·sin(2π·5.5·t)` (t は各ビブラートの音の始まりからの秒) とする。 試作の推定の誤差は、混在の列で 0.22〜0.30、1 つの音で 0.17 以下、打ち消し合う 4 音で 0.000 だった。
 
 `tuning.rs` の単体テスト (T1 と推定の境界):
 
 | テスト | 入力 | assert |
 | --- | --- | --- |
-| `t1_estimates_the_offset_of_a_mixed_sequence` | 先頭 0.1 s 無声、[安定 6900 + d 0.5 s、ビブラート 7100 + d (A = 30) 0.5 s、安定 7200 + d 0.5 s、ビブラート 6700 + d (A = 30) 0.6 s]、音の間は無声 40 ms。 d = 0、+49、−49 | `circ(e, d) <= 2.0`。 e は (−50, +50] に入る |
+| `t1_estimates_the_offset_of_a_mixed_sequence` | 先頭 0.1 s 無声、[安定 6900 + d 0.8 s、ビブラート 7100 + d (A = 30) 0.8 s、安定 7200 + d 0.8 s、ビブラート 6700 + d (A = 30) 0.8 s]、音の間は無声 40 ms。 d = 0、+49、−49 | `circ(e, d) <= 2.0`。 e は (−50, +50] に入る |
 | `t1_the_seam_at_plus_minus_50_points_to_the_same_states` | 同じ列で d = +50 (A = 40) と、d = +45・−45 (A = 40) | d = +50 は `circ(e, 50) <= 2.0` で、e は (−50, +50] に入る (−50 は返さない)。 ±45 は `circ <= 2.0` |
 | `t1_a_wide_vibrato_does_not_flip_the_estimate` | 1 つの音 6900 + d、1.2 s、A = 40・45・49 (振れ幅 80・90・98)。 d = 0 と +49 | `circ(e, d) <= 2.0` (各組) |
 | `t1_no_voiced_frames_give_zero` | 空の列と、すべて `None` の 100 フレーム | `== 0.0` |
-| `t1_an_undefined_direction_gives_zero` | 安定した 4 音 6900、6925、6950、6975 (各 0.5 s、間は無声 40 ms) | `== 0.0` |
-| `stable_frames_need_a_window_inside_the_run` | 6920 一定の有声の区間 1 つ、長さ 79 と 80 フレーム | 79 は `== 0.0` (安定したフレーム 19)。 80 は `(e − 20.0).abs() <= 1e-9` (20) |
-| `stability_threshold_is_30_cents_over_the_window` | `6900 + s·k` の有声の区間 1 つ (k はフレーム番号、200 フレーム)。 s = 0.49 と 0.51 | `stable_fraction_sums` の count が s = 0.49 で 140、s = 0.51 で 56 (端の窓の切り詰めで、30〜57 と 142〜169 は 0.51 でも安定。 内側の 60〜139 は窓の幅が 60·s = 29.4 / 30.6 で、0.49 でだけ安定。 試作で測った値) |
+| `t1_an_undefined_direction_gives_zero` | 安定した 4 音 6900、6925、6950、6975 (各 0.8 s、間は無声 40 ms。 安定したフレームは下限を超え、合成ベクトルが短い) | `stable_fraction_sums` の count が 20 以上で、推定は `== 0.0` |
+| `stable_frames_need_a_window_inside_the_run` | 6920 一定の有声の区間 1 つ、長さ 119 と 120 フレーム | 119 は `== 0.0` (安定したフレーム 19)。 120 は `(e − 20.0).abs() <= 1e-9` (20) |
+| `stability_threshold_is_20_cents_over_the_window` | `6900 + s·k` の有声の区間 1 つ (k はフレーム番号、200 フレーム)。 s = 0.192 と 0.208 (境界は 20 セント / 100 フレーム = 0.2) | `stable_fraction_sums` の count が s = 0.192 で 100、s = 0.208 で 66 (区間の端では平滑の窓が切り詰められて傾きが小さく見えるので、0.208 でも端の近くは安定のまま。 試作で測った値) |
 | `resultant_threshold_is_0_3` | `offset_from_sums` に直接、count = 100 と、cos = r·100·cos(0.4π)、sin = r·100·sin(0.4π) (向き 20 セント)。 r = 0.31 と 0.29 | 0.31 は `(e − 20.0).abs() <= 1e-9`。 0.29 は `== 0.0` |
 
 `vocal.rs` の単体テスト (T2): 内部の関数 `analyze_with_tuning(pcm, sample_rate, estimator, progress, tuning: Tuning) -> Option<VocalAnalysisOutput>` (`enum Tuning { Estimate, Fixed(f64) }`、非公開) を置き、`analyze_vocal` は `Tuning::Estimate` で呼ぶ。 入力は、決まった F0 を返す推定器 (テストのモジュールに置く) と、同じ F0 の曲線から `vox_testkit::voice` で作った PCM (48000 Hz、1.4 s、音は 0.1〜1.3 s、`gate` と同じ 5 ms の上げ下げ) とする。 F0 の曲線は `6900 + d + A·sin(2π·5.5·(t − 0.1))`。
