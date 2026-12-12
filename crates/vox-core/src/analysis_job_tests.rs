@@ -13,10 +13,16 @@ use vox_model::ViewSettings;
 use vox_testkit::{SynthNote, note_sequence, wav_f32};
 
 use crate::analyze_job::AnalyzeJob;
-use crate::project_tests::{Rig, RigOptions, device, missing_project};
+use crate::project_tests::f030::{G, hash_of, name_of, rig_with_f_and_g};
+use crate::project_tests::{
+    Rig, RigOptions, device, missing_project, opened, project_events, saved,
+};
+use crate::recovery_tests::downgrade_to_v1;
 use crate::test_estimator::GatedEstimator;
 use crate::test_support::{TempDir, WAIT_LIMIT, config, l1_wav, wait_idle};
-use crate::{Command, JobId, JobKind, Pyin, Session, SessionEvent, TrackId, TrackRole};
+use crate::{
+    Command, JobId, JobKind, Pyin, Session, SessionConfig, SessionEvent, TrackId, TrackRole,
+};
 
 /// 1 秒・48000 Hz の歌声の合成信号 (2 つの音符)。
 fn voice_samples() -> Vec<f32> {
@@ -562,4 +568,612 @@ fn j14_hash_matches_blake3_of_the_encoded_frames_and_frames_are_retrievable() {
         *blake3::hash(&encode_analysis_frames(&stored.unwrap())).as_bytes(),
         expected_hash
     );
+}
+
+// ---- J1・J7・J8・J9・J17・J18: 自動の解析 ----
+
+/// 1 秒・48000 Hz の、`voice_samples` と違う高さの歌声。
+fn other_samples() -> Vec<f32> {
+    note_sequence(
+        48000,
+        1.0,
+        &[SynthNote {
+            start: 0.2,
+            end: 0.8,
+            cents: 7300.0,
+        }],
+    )
+}
+
+/// 解析の結果の周波数フレームのハッシュ。 `Session` を通さず、同じ手順 (モノラルの PCM を `Pyin` で解析) で求める。
+fn analysis_hash_of(samples: &[f32]) -> [u8; 32] {
+    let output = analyze_vocal(samples, 48000, &Pyin::new(), &NoProgress)
+        .expect("キャンセルしない解析は結果を返す");
+    *blake3::hash(&encode_analysis_frames(&output.frames)).as_bytes()
+}
+
+/// 自動の解析を有効にして、解析を止める推定器を差し込んだ設定。
+fn auto_config(tmp: &TempDir, gate: &Arc<GatedEstimator>, fake: &FakeOutput) -> SessionConfig {
+    let mut session_config = config(tmp.cache_dir());
+    session_config.output = Arc::new(fake.clone());
+    session_config.auto_analyze = true;
+    session_config.analysis_estimator = Some(gate.clone());
+    session_config
+}
+
+/// 自動の解析を有効にして、解析を止める推定器を差し込んだ `Rig`。
+fn auto_rig(gate: &Arc<GatedEstimator>) -> Rig {
+    Rig::with(RigOptions {
+        devices: Some(vec![device(&[48000])]),
+        auto_analyze: true,
+        analysis_estimator: Some(gate.clone()),
+        ..RigOptions::default()
+    })
+}
+
+/// 行の種類と、ジョブを始めた時点のトラックの名前だけ。
+fn rows(session: &Session) -> Vec<(JobKind, String)> {
+    session
+        .jobs()
+        .iter()
+        .map(|job| (job.kind, job.file_name.clone()))
+        .collect()
+}
+
+fn wait_started(gate: &GatedEstimator) {
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while !gate.started() {
+        assert!(Instant::now() < deadline, "推定器に入らない");
+        std::thread::yield_now();
+    }
+}
+
+/// 止めた推定器を放し、ジョブが終わるまで待つ。 その間の出来事を返す。
+fn release_and_wait_idle(gate: &GatedEstimator, session: &mut Session) -> Vec<SessionEvent> {
+    gate.release();
+    wait_idle(session)
+}
+
+/// `voice_samples` のモノラルの WAV。
+fn vocal_wav() -> Vec<u8> {
+    wav_f32(1, 48000, &voice_samples())
+}
+
+/// 自動の解析を有効にして、解析を止める推定器を差し込んだ、トラックのないセッション。
+///
+/// フィールドは、セッション (メモリマップを持つ) が一時フォルダより先に捨てられる順に並べる。
+struct AutoFixture {
+    session: Session,
+    gate: Arc<GatedEstimator>,
+    tmp: TempDir,
+}
+
+impl AutoFixture {
+    fn new() -> AutoFixture {
+        let tmp = TempDir::new("analysis-auto");
+        let gate = GatedEstimator::new(Pyin::new());
+        let fake = FakeOutput::new(vec![device(&[48000])]);
+        let mut session = Session::new(auto_config(&tmp, &gate, &fake));
+        session.wait_audio_idle();
+        AutoFixture { session, gate, tmp }
+    }
+
+    /// `vocal.wav` (`voice_samples`) を読み込んで、そのトラックの解析が止まっている状態にする。
+    fn with_vocal() -> AutoFixture {
+        let mut fx = AutoFixture::new();
+        let id = fx.load(TrackRole::CoverVocal, "vocal.wav", &vocal_wav());
+        assert_eq!(id, TrackId(1));
+        wait_started(&fx.gate);
+        fx
+    }
+
+    /// `bytes` を `name` で書いて読み込み、`TrackAdded` を返すまで `poll` する。 解析は待たない。
+    fn load(&mut self, role: TrackRole, name: &str, bytes: &[u8]) -> TrackId {
+        let path = self.tmp.write(name, bytes);
+        self.session.start_load(role, path);
+        let deadline = Instant::now() + WAIT_LIMIT;
+        loop {
+            for event in self.session.poll() {
+                if let SessionEvent::TrackAdded(id) = event {
+                    return id;
+                }
+            }
+            assert!(Instant::now() < deadline, "読み込みが終わらない");
+            std::thread::yield_now();
+        }
+    }
+
+    fn release_and_wait(&mut self) -> Vec<SessionEvent> {
+        release_and_wait_idle(&self.gate, &mut self.session)
+    }
+
+    /// 最後に commit した版の、トラックごとの「解析結果を持つか」。
+    fn analyses(&self) -> Vec<bool> {
+        self.session
+            .committed_document()
+            .tracks()
+            .iter()
+            .map(|track| track.analysis.is_some())
+            .collect()
+    }
+}
+
+#[test]
+fn j1_each_cover_vocal_load_starts_its_own_analysis() {
+    let mut fx = AutoFixture::new();
+    assert_eq!(
+        fx.load(TrackRole::CoverVocal, "vocal.wav", &vocal_wav()),
+        TrackId(1)
+    );
+    assert_eq!(
+        fx.load(
+            TrackRole::CoverVocal,
+            "second.wav",
+            &wav_f32(1, 48000, &other_samples())
+        ),
+        TrackId(2)
+    );
+    wait_started(&fx.gate);
+
+    assert_eq!(
+        rows(&fx.session),
+        vec![
+            (JobKind::Analyze, "vocal".to_string()),
+            (JobKind::Analyze, "second".to_string())
+        ]
+    );
+    assert!(fx.session.analysis_running(TrackId(1)));
+    assert!(fx.session.analysis_running(TrackId(2)));
+    assert_eq!(fx.analyses(), vec![false, false]);
+
+    let events = fx.release_and_wait();
+
+    assert_eq!(events, Vec::<SessionEvent>::new());
+    assert_eq!(fx.analyses(), vec![true, true]);
+    // 読み込み 2 回と解析 2 回
+    assert_eq!(fx.session.history_len(), 4);
+    assert!(fx.session.jobs().is_empty());
+}
+
+#[test]
+fn j1_a_karaoke_load_starts_no_analysis() {
+    let mut fx = AutoFixture::new();
+    assert_eq!(
+        fx.load(TrackRole::Karaoke, "karaoke.wav", &l1_wav()),
+        TrackId(1)
+    );
+
+    assert!(fx.session.jobs().is_empty());
+    assert!(!fx.gate.started());
+    assert_eq!(fx.session.history_len(), 1);
+
+    // 歌ってみたボーカルは、同じセッションで 1 つだけ始める (カラオケのトラックは対象にならない)
+    assert_eq!(
+        fx.load(TrackRole::CoverVocal, "vocal.wav", &vocal_wav()),
+        TrackId(2)
+    );
+    assert_eq!(
+        rows(&fx.session),
+        vec![(JobKind::Analyze, "vocal".to_string())]
+    );
+    assert!(!fx.session.analysis_running(TrackId(1)));
+    assert!(fx.session.analysis_running(TrackId(2)));
+    fx.release_and_wait();
+    assert_eq!(fx.analyses(), vec![false, true]);
+}
+
+#[test]
+fn j1_load_completed_during_a_transaction_starts_analysis_after_commit() {
+    let mut fx = AutoFixture::new();
+    assert!(fx.session.begin_transaction());
+    let path = fx.tmp.write("vocal.wav", &vocal_wav());
+    fx.session.start_load(TrackRole::CoverVocal, path);
+
+    // 読み込みが終わっても、トラックの追加は commit まで保留され、解析も始めない
+    let events = wait_idle(&mut fx.session);
+    assert_eq!(events, Vec::<SessionEvent>::new());
+    assert!(fx.session.committed_document().tracks().is_empty());
+    assert!(fx.session.jobs().is_empty());
+    assert!(!fx.gate.started());
+
+    // commit の後に、追加が適用されて解析が始まる
+    assert!(!fx.session.commit_transaction());
+    assert_eq!(fx.session.committed_document().tracks().len(), 1);
+    assert_eq!(fx.session.history_len(), 1);
+    assert_eq!(
+        rows(&fx.session),
+        vec![(JobKind::Analyze, "vocal".to_string())]
+    );
+    wait_started(&fx.gate);
+
+    let events = fx.release_and_wait();
+
+    assert_eq!(events, vec![SessionEvent::TrackAdded(TrackId(1))]);
+    assert_eq!(fx.analyses(), vec![true]);
+    assert_eq!(fx.session.history_len(), 2);
+}
+
+#[test]
+fn j7_opening_a_v1_project_analyzes_and_a_v2_project_with_analysis_does_not() {
+    // 版 1 のプロジェクト (解析結果を持たない): 開くと解析が始まり、完了で解析結果を持つ
+    let mut writer = Rig::new();
+    writer.add_file("vocal.wav", &vocal_wav());
+    let v1 = writer.dir("v1.voxproj");
+    assert_eq!(writer.save(&v1), vec![saved(&v1)]);
+    downgrade_to_v1(&v1);
+    let gate = GatedEstimator::new(Pyin::new());
+    let mut reader = auto_rig(&gate);
+
+    let events = reader.open(&v1);
+
+    assert_eq!(project_events(&events), vec![opened(&v1)]);
+    assert_eq!(
+        rows(&reader.session),
+        vec![(JobKind::Analyze, "vocal".to_string())]
+    );
+    assert!(reader.session.document().tracks()[0].analysis.is_none());
+    let history_len = reader.session.history_len();
+    wait_started(&gate);
+    let events = release_and_wait_idle(&gate, &mut reader.session);
+    assert_eq!(events, Vec::<SessionEvent>::new());
+    assert!(reader.session.document().tracks()[0].analysis.is_some());
+    assert_eq!(reader.session.history_len(), history_len + 1);
+
+    // 解析結果を持つ版 2 のプロジェクト: 始まらない
+    let (mut writer, _) = rig_with_f_and_g(RigOptions::default());
+    let v2 = writer.dir("v2.voxproj");
+    assert_eq!(writer.save(&v2), vec![saved(&v2)]);
+    let gate = GatedEstimator::new(Pyin::new());
+    let mut reader = auto_rig(&gate);
+
+    let events = reader.open(&v2);
+    let events = [events, wait_idle(&mut reader.session)].concat();
+
+    assert_eq!(project_events(&events), vec![opened(&v2)]);
+    assert!(reader.session.jobs().is_empty());
+    assert!(!gate.started());
+    let analysis = reader.session.document().tracks()[0]
+        .analysis
+        .as_ref()
+        .expect("開いた解析結果");
+    assert_eq!(analysis.frames, hash_of(G));
+}
+
+#[test]
+fn j7_a_missing_analysis_file_starts_analysis() {
+    let (mut writer, _) = rig_with_f_and_g(RigOptions::default());
+    let dir = writer.dir("song.voxproj");
+    assert_eq!(writer.save(&dir), vec![saved(&dir)]);
+    // f030 の A9 (a): 現在の版の解析結果のファイルが欠けている
+    std::fs::remove_file(dir.join("analysis").join(name_of(G))).unwrap();
+    let gate = GatedEstimator::new(Pyin::new());
+    let mut reader = auto_rig(&gate);
+
+    let events = reader.open(&dir);
+
+    assert_eq!(
+        project_events(&events),
+        vec![opened(&dir), SessionEvent::ProjectOpenedWithoutHistory]
+    );
+    assert!(reader.session.document().tracks()[0].analysis.is_none());
+    assert_eq!(
+        rows(&reader.session),
+        vec![(JobKind::Analyze, "f030".to_string())]
+    );
+    wait_started(&gate);
+    release_and_wait_idle(&gate, &mut reader.session);
+    let analysis = reader.session.document().tracks()[0]
+        .analysis
+        .clone()
+        .expect("解析の結果を反映する");
+    assert!(reader.session.analysis_frames(&analysis.frames).is_some());
+}
+
+/// 参照切れのソース (`vocal.wav`) の歌ってみたボーカルを 1 つ持つプロジェクトを開いた状態にする。
+/// `(書き手, 欠けたソースのハッシュ, `vocal.wav` と同じ内容のファイルのパス, 開いたセッション)`。
+fn open_missing_vocal(gate: &Arc<GatedEstimator>) -> (Rig, vox_model::SourceHash, PathBuf, Rig) {
+    let mut writer = Rig::new();
+    let (path, _) = writer.add_file("vocal.wav", &vocal_wav());
+    let hash = writer.session.document().tracks()[0].source;
+    let dir = writer.dir("m.voxproj");
+    assert_eq!(writer.save(&dir), vec![saved(&dir)]);
+    std::fs::remove_file(&path).unwrap();
+    let mut reader = auto_rig(gate);
+    let events = reader.open(&dir);
+    assert_eq!(project_events(&events), vec![opened(&dir)]);
+    let again = reader.tmp.write("again.wav", &vocal_wav());
+    (writer, hash, again, reader)
+}
+
+#[test]
+fn j8_a_missing_source_waits_for_relink() {
+    let gate = GatedEstimator::new(Pyin::new());
+    let (_writer, hash, again, mut reader) = open_missing_vocal(&gate);
+
+    // 開いただけでは始まらない
+    assert!(reader.session.missing_source(&hash).is_some());
+    assert!(reader.session.jobs().is_empty());
+    assert!(!gate.started());
+
+    // 再リンクが完了すると始まる
+    assert!(reader.session.start_relink(hash, again.clone()).is_some());
+    let completed = SessionEvent::RelinkCompleted {
+        hash,
+        path: again.clone(),
+    };
+    let deadline = Instant::now() + WAIT_LIMIT;
+    let mut events = Vec::new();
+    while !events.contains(&completed) {
+        events.extend(reader.session.poll());
+        assert!(Instant::now() < deadline, "再リンクが終わらない");
+        std::thread::yield_now();
+    }
+    assert!(reader.session.missing_source(&hash).is_none());
+    assert_eq!(
+        rows(&reader.session),
+        vec![(JobKind::Analyze, "vocal".to_string())]
+    );
+    wait_started(&gate);
+    release_and_wait_idle(&gate, &mut reader.session);
+    assert!(reader.session.document().tracks()[0].analysis.is_some());
+}
+
+#[test]
+fn j8_loading_the_same_file_again_relinks_and_analyzes_the_old_and_the_new_track() {
+    let gate = GatedEstimator::new(Pyin::new());
+    let (_writer, hash, again, mut reader) = open_missing_vocal(&gate);
+    assert!(reader.session.jobs().is_empty());
+
+    reader.session.start_load(TrackRole::CoverVocal, again);
+    let deadline = Instant::now() + WAIT_LIMIT;
+    let mut events = Vec::new();
+    while !events.contains(&SessionEvent::TrackAdded(TrackId(2))) {
+        events.extend(reader.session.poll());
+        assert!(Instant::now() < deadline, "読み込みが終わらない");
+        std::thread::yield_now();
+    }
+
+    // 参照切れが解消され、そのソースを使う解析結果のないトラックと、加えたトラックの両方を解析する
+    assert!(reader.session.missing_source(&hash).is_none());
+    assert_eq!(
+        rows(&reader.session),
+        vec![
+            (JobKind::Analyze, "vocal".to_string()),
+            (JobKind::Analyze, "again".to_string())
+        ]
+    );
+    assert!(reader.session.analysis_running(TrackId(1)));
+    assert!(reader.session.analysis_running(TrackId(2)));
+    wait_started(&gate);
+    release_and_wait_idle(&gate, &mut reader.session);
+    assert!(
+        reader
+            .session
+            .document()
+            .tracks()
+            .iter()
+            .all(|track| track.analysis.is_some())
+    );
+}
+
+#[test]
+fn j8_relink_analyzes_only_the_tracks_that_use_the_relinked_source() {
+    let mut writer = Rig::new();
+    let (path, _) = writer.add_file("vocal.wav", &vocal_wav());
+    writer.add_file("second.wav", &wav_f32(1, 48000, &other_samples()));
+    let hash = writer.session.document().tracks()[0].source;
+    let dir = writer.dir("m.voxproj");
+    assert_eq!(writer.save(&dir), vec![saved(&dir)]);
+    std::fs::remove_file(&path).unwrap();
+    let gate = GatedEstimator::new(Pyin::new());
+    let mut reader = auto_rig(&gate);
+    reader.open(&dir);
+    // 参照切れでない 2 つ目のトラックの解析は、開いたときに始まる。 キャンセルして、解析結果のないトラックにしておく
+    assert_eq!(
+        rows(&reader.session),
+        vec![(JobKind::Analyze, "second".to_string())]
+    );
+    let second = reader.session.jobs()[0].id;
+    wait_started(&gate);
+    reader.session.cancel_job(second);
+    gate.release();
+    assert_eq!(wait_idle(&mut reader.session), Vec::<SessionEvent>::new());
+    assert!(reader.session.jobs().is_empty());
+    assert!(reader.session.document().tracks()[1].analysis.is_none());
+
+    // 1 つ目のトラックのソースの再リンクは、1 つ目のトラックだけを始める
+    let again = reader.tmp.write("again.wav", &vocal_wav());
+    assert!(reader.session.start_relink(hash, again.clone()).is_some());
+    let completed = SessionEvent::RelinkCompleted {
+        hash,
+        path: again.clone(),
+    };
+    let deadline = Instant::now() + WAIT_LIMIT;
+    let mut events = Vec::new();
+    while !events.contains(&completed) {
+        events.extend(reader.session.poll());
+        assert!(Instant::now() < deadline, "再リンクが終わらない");
+        std::thread::yield_now();
+    }
+    wait_idle(&mut reader.session);
+    let analyses: Vec<bool> = reader
+        .session
+        .document()
+        .tracks()
+        .iter()
+        .map(|track| track.analysis.is_some())
+        .collect();
+    assert_eq!(analyses, vec![true, false]);
+}
+
+#[test]
+fn j9_the_auto_trigger_does_not_start_a_second_job() {
+    let mut fx = AutoFixture::with_vocal();
+    let first = fx.session.jobs()[0].id;
+
+    // 同じトラックの解析が動いている間に、自動の解析の時点が来ても始めない
+    fx.session.auto_analyze_tracks(|_| true);
+    assert_eq!(
+        rows(&fx.session),
+        vec![(JobKind::Analyze, "vocal".to_string())]
+    );
+    assert_eq!(fx.session.jobs()[0].id, first);
+
+    // 同じファイルをもう一度読み込んでも、1 つ目のトラックの解析は 1 つのまま。 加えたトラックは別に始める
+    assert_eq!(
+        fx.load(TrackRole::CoverVocal, "again.wav", &vocal_wav()),
+        TrackId(2)
+    );
+    assert_eq!(
+        rows(&fx.session),
+        vec![
+            (JobKind::Analyze, "vocal".to_string()),
+            (JobKind::Analyze, "again".to_string())
+        ]
+    );
+    assert_eq!(fx.session.jobs()[0].id, first);
+
+    let events = fx.release_and_wait();
+    assert_eq!(events, Vec::<SessionEvent>::new());
+    assert_eq!(fx.analyses(), vec![true, true]);
+    assert_eq!(fx.session.history_len(), 4);
+
+    // 終わった後は、解析結果を持つトラックを始めない
+    fx.session.auto_analyze_tracks(|_| true);
+    assert!(fx.session.jobs().is_empty());
+}
+
+/// 解析が止まっている間に、同じ `TrackId` (1) の歌ってみたボーカルを持つ別のプロジェクト (信号 `samples`) を開き、
+/// 開いたプロジェクトのトラックの解析だけが反映されることを確かめる。
+fn open_another_project_during_analysis(samples: &[f32]) {
+    let mut fx = AutoFixture::with_vocal();
+    let old = fx.session.jobs()[0].id;
+    let mut writer = Rig::new();
+    writer.add_file("vocal.wav", &wav_f32(1, 48000, samples));
+    let dir = writer.dir("b.voxproj");
+    assert_eq!(writer.save(&dir), vec![saved(&dir)]);
+
+    assert!(fx.session.open_project(dir.clone()).is_some());
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while fx.session.is_opening() {
+        fx.session.poll();
+        assert!(Instant::now() < deadline, "開くジョブが終わらない");
+        std::thread::yield_now();
+    }
+    fx.session.poll();
+
+    // 前のジョブはキャンセルされ、開いたプロジェクトのトラックの新しい解析が始まる
+    assert!(fx.session.analysis_running(TrackId(1)));
+    let new_rows: Vec<JobId> = fx
+        .session
+        .jobs()
+        .iter()
+        .filter(|job| job.kind == JobKind::Analyze && job.id != old)
+        .map(|job| job.id)
+        .collect();
+    assert_eq!(new_rows.len(), 1, "新しい Analyze の行が 1 つ");
+    assert!(
+        fx.session.committed_document().tracks()[0]
+            .analysis
+            .is_none()
+    );
+    assert_eq!(fx.session.history_len(), 1);
+
+    let events = fx.release_and_wait();
+
+    assert_eq!(events, Vec::<SessionEvent>::new());
+    assert!(fx.session.jobs().is_empty());
+    // 開いたプロジェクトの追加と、その解析の 2 つだけ (前のジョブの結果は反映されない)
+    assert_eq!(fx.session.history_len(), 2);
+    let analysis = fx.session.committed_document().tracks()[0]
+        .analysis
+        .clone()
+        .expect("解析の結果を反映する");
+    assert_eq!(analysis.frames.0, analysis_hash_of(samples));
+}
+
+#[test]
+fn j17_opening_another_project_cancels_and_restarts_for_the_same_track_id_with_the_same_source() {
+    open_another_project_during_analysis(&voice_samples());
+}
+
+#[test]
+fn j17_opening_another_project_cancels_and_restarts_for_the_same_track_id_with_another_source() {
+    // 前提: 2 つの信号の解析結果は違う (違わなければ、前のジョブの結果が反映されても気づけない)
+    assert_ne!(
+        analysis_hash_of(&voice_samples()),
+        analysis_hash_of(&other_samples())
+    );
+    open_another_project_during_analysis(&other_samples());
+}
+
+#[test]
+fn j17_new_project_cancels_and_drops_the_result() {
+    let mut fx = AutoFixture::with_vocal();
+
+    assert!(fx.session.new_project());
+    assert!(!fx.session.analysis_running(TrackId(1)));
+    let events = fx.release_and_wait();
+
+    assert_eq!(events, Vec::<SessionEvent>::new());
+    assert!(fx.session.committed_document().tracks().is_empty());
+    assert_eq!(fx.session.history_len(), 0);
+    assert!(fx.session.jobs().is_empty());
+}
+
+/// `samples` の歌ってみたボーカルを読み込んで解析し (自動)、保存して別のセッションで開く。 開いたトラックの
+/// 解析結果が保存前と等しく、解析のジョブが始まらず、解析のフレームを引けることを確かめて、解析結果を返す。
+fn round_trip(samples: &[f32]) -> vox_model::VocalAnalysis {
+    let mut writer = Rig::with(RigOptions {
+        auto_analyze: true,
+        ..RigOptions::default()
+    });
+    writer.add_file("edge.wav", &wav_f32(1, 48000, samples));
+    let before = writer.session.document().tracks()[0]
+        .analysis
+        .clone()
+        .expect("読み込みの後に自動で解析する");
+    let dir = writer.dir("edge.voxproj");
+    assert_eq!(writer.save(&dir), vec![saved(&dir)]);
+
+    let mut reader = Rig::with(RigOptions {
+        auto_analyze: true,
+        ..RigOptions::default()
+    });
+    let events = reader.open(&dir);
+
+    assert_eq!(project_events(&events), vec![opened(&dir)]);
+    assert!(!reader.session.opened_without_history());
+    assert!(reader.session.jobs().is_empty(), "解析し直さない");
+    assert_eq!(
+        reader.session.document().tracks()[0].analysis,
+        Some(before.clone())
+    );
+    assert!(reader.session.analysis_frames(&before.frames).is_some());
+    before
+}
+
+#[test]
+fn j18_edge_audio_round_trips_through_save_and_open() {
+    // (a) 末尾まで有声で、フレーム数がホップ (240) の倍数でない
+    let tail_voiced = vox_testkit::sine(48000, 220.0, 0.5, 48000 + 17);
+    assert_ne!(tail_voiced.len() % 240, 0);
+    assert!(!round_trip(&tail_voiced).phrases.is_empty());
+
+    // (b) 全サンプルが 0 (音符が 0 個)
+    assert!(round_trip(&vec![0.0; 48000]).phrases.is_empty());
+
+    // (c) 頭と末尾の 0.2 秒が 0
+    let padded = note_sequence(
+        48000,
+        1.0,
+        &[SynthNote {
+            start: 0.2,
+            end: 0.8,
+            cents: 6900.0,
+        }],
+    );
+    assert!(padded[..9600].iter().all(|sample| *sample == 0.0));
+    assert!(padded[48000 - 9600..].iter().all(|sample| *sample == 0.0));
+    assert!(!round_trip(&padded).phrases.is_empty());
 }

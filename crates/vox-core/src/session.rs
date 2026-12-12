@@ -16,8 +16,8 @@ use vox_io::project::{
 };
 use vox_io::{Decoder, DefaultDecoder, FileOps, LoadEnv, LoadError, LoadObserver, RealFileOps};
 use vox_model::{
-    AnalysisFrames, AnalysisHash, Document, Seconds, SourceFrame, SourceHash, TrackId, TrackRole,
-    TrackTimebase, ViewSettings, track_name_from_file_name,
+    AnalysisFrames, AnalysisHash, Document, Seconds, SourceFrame, SourceHash, Track, TrackId,
+    TrackRole, TrackTimebase, ViewSettings, track_name_from_file_name,
 };
 
 use crate::analysis_store::AnalysisStore;
@@ -380,9 +380,13 @@ impl Session {
         let new = Arc::new(next);
         self.history.push(Arc::clone(&new));
         self.playback.document_changed(&old, &new, &self.registry);
-        if matches!(cmd, Command::AddTrack { .. }) {
-            self.deferred_events
-                .push(SessionEvent::TrackAdded(old.next_track_id()));
+        if let Command::AddTrack { role, .. } = cmd {
+            let added = old.next_track_id();
+            self.deferred_events.push(SessionEvent::TrackAdded(added));
+            // 歌ってみたボーカルを加えたら、そのトラックを自動で解析する
+            if *role == TrackRole::CoverVocal {
+                self.auto_analyze_tracks(|track| track.id == added);
+            }
         }
         true
     }
@@ -583,6 +587,28 @@ impl Session {
             source,
             pcm,
         })
+    }
+
+    /// 自動の解析: 設定が有効なら、最後に commit した版の、解析結果のない歌ってみたボーカルのうち `wanted` を
+    /// 満たすトラックごとに、解析のジョブを始める (参照切れのソースと、解析のジョブが動いているトラックは始めない)。
+    pub(crate) fn auto_analyze_tracks(&mut self, wanted: impl Fn(&Track) -> bool) {
+        if !self.config.auto_analyze {
+            return;
+        }
+        let tracks: Vec<TrackId> = self
+            .history
+            .current()
+            .tracks()
+            .iter()
+            .filter(|track| {
+                track.role == TrackRole::CoverVocal && track.analysis.is_none() && wanted(track)
+            })
+            .map(|track| track.id)
+            .collect();
+        for track in tracks {
+            // 動いているトラックと参照切れのソースのトラックは、`start_analysis` が始めない
+            self.start_analysis(track);
+        }
     }
 
     /// ワーカープール。 最初の解析のジョブを始めるときに作り、以後は共有する。 スレッドの数は
@@ -1076,6 +1102,8 @@ impl Session {
         if lost {
             events.push(SessionEvent::ProjectOpenedWithoutHistory);
         }
+        // 差し替えた後のドキュメントの、解析結果のない歌ってみたボーカルを自動で解析する
+        self.auto_analyze_tracks(|_| true);
     }
 
     /// ドキュメント・編集履歴・ソースの登録簿・解析のフレームの値の保持の場所・プロジェクトのパスを、まとめて
@@ -1478,12 +1506,14 @@ impl Session {
 
     /// 参照切れのソースのパスを変えて、サンプルを用意できた (再リンクが完了した) ときの後始末。 再リンクの回数を
     /// 数え (未保存の変更の判定)、そのソースを使うトラックが鳴るよう、再生用スナップショットを作り直す。
-    fn source_relinked(&mut self) {
+    fn source_relinked(&mut self, hash: SourceHash) {
         self.relink_count += 1;
         // 版は変わらない。 参照切れで再生用の入力を持たなかったトラックだけが、新しく入力を持つ
         let document = Arc::clone(self.document());
         self.playback
             .document_changed(&document, &document, &self.registry);
+        // そのソースを使う、解析結果のない歌ってみたボーカルを自動で解析する
+        self.auto_analyze_tracks(|track| track.source == hash);
     }
 
     // ---- ジョブの結果の反映 (`JobDefinition::apply` が呼ぶ) ----
@@ -1502,7 +1532,7 @@ impl Session {
         let hash = source.hash;
         // 参照切れのソースと同じハッシュなら、再リンクと同じ扱い (パスを変え、共有するトラックを鳴らす)
         if self.registry.register_or_relink(source, pcm, peaks) {
-            self.source_relinked();
+            self.source_relinked(hash);
         }
         let add = Command::AddTrack {
             role,
@@ -1532,7 +1562,7 @@ impl Session {
         let hash = source.hash;
         let path = source.path.clone();
         if self.registry.relink(source, pcm, peaks) {
-            self.source_relinked();
+            self.source_relinked(hash);
             events.push(SessionEvent::RelinkCompleted { hash, path });
         }
     }

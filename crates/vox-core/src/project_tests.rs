@@ -41,6 +41,10 @@ pub(crate) struct RigOptions {
     pub(crate) hook: Option<ObserverHook>,
     pub(crate) migrations: Option<Migrations>,
     pub(crate) devices: Option<Vec<DeviceInfo>>,
+    /// 歌ってみたボーカルを自動で解析する (既定は「しない」。 解析を扱わない既存のテストの手順を変えない)。
+    pub(crate) auto_analyze: bool,
+    /// 解析に使う推定器 (`None` は `Pyin`)。
+    pub(crate) analysis_estimator: Option<Arc<dyn vox_analysis::F0Estimator + Send + Sync>>,
 }
 
 /// 偽のデバイス 1 台 (`rates` に対応)。
@@ -95,6 +99,8 @@ impl Rig {
             session_config.decoder = decoder;
         }
         session_config.observer_hook = options.hook;
+        session_config.auto_analyze = options.auto_analyze;
+        session_config.analysis_estimator = options.analysis_estimator;
         if let Some(migrations) = options.migrations {
             session_config.migrations = migrations;
         }
