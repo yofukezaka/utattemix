@@ -70,7 +70,7 @@
 | 横軸 | `TimeAxis` | 時刻と x 座標の変換を持つ値。 波形のレーンとボーカル編集が共有する |
 | レーンの縦軸 | `LaneAxis` | 波形のレーンの縦方向の座標変換を持つ値 |
 | 音高軸 | `PitchAxis` | ボーカル編集の、セントと y 座標の変換、縦の表示位置 (`scroll_px`)、縦の拡大率 (`px_per_semitone`、1 半音あたりの px) を持つ値。 表示できる音高の範囲は MIDI 21 の段の下端 (2050 セント) から MIDI 108 の段の上端 (10850 セント)。 UI 状態で、保存しない (`vocal_editor.rs`) |
-| ボーカル編集の UI 状態 | `VocalEditorState` | `PitchAxis`、ピッチカーブの表示 (`show_curve`)、縦の表示位置を置き直す判定に使う前回の表示対象を持つ値。 保存しない (`vocal_editor.rs`) |
+| ボーカル編集の UI 状態 | `VocalEditorState` | `PitchAxis`、ピッチカーブの表示 (`show_curve`)、縦の表示位置を置き直す判定に使う値 (前回の表示対象 `last_target`、前回の音符の有無 `last_had_notes`、置き直しの要求 `recenter_pending`) を持つ値。 保存しない (`vocal_editor.rs`) |
 | ホイールの修飾キーの状態 | `WheelModifiers` (`None`、`Shift`、`Ctrl`、`Alt`) | マウスホイールの段 (ノッチ) の端数を分ける修飾キーの状態。 `from_flags(ctrl, shift, alt)` は Ctrl、Alt、Shift の順に優先する。 タイムラインとトラック一覧の上では Alt を渡さない (`wheel.rs`) |
 | ホイールの段数の共有 | `TimelineState::feed_wheel`、`on_time_wheel` | タイムライン・トラック一覧と「ボーカル編集」の中身の上で、1 つの `WheelAccumulator` を共有して段数を数える。 `on_time_wheel` は横のスクロール (Shift) と拡大・縮小 (Ctrl) で、タイムラインと同じ `TimeAxis` を動かす (`timeline.rs`) |
 | カーブの間引き | `thin_curve` | ピッチカーブの 1 区間の点を、1 px の列ごとに、最初・y が最小・y が最大・最後の点だけに減らす関数 (`vocal_editor.rs`) |
