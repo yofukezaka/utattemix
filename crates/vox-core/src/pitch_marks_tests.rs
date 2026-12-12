@@ -399,6 +399,7 @@ mod opening {
     use crate::project_tests::f030::{
         F, G, analysis_names, hash_of, name_of, rig_with_f_and_g, sorted,
     };
+    use crate::project_tests::f033::{corrupt_last_byte, path_of};
     use crate::project_tests::{
         RigOptions, project_events, read_bytes, read_json, rewrite_json, saved,
     };
@@ -679,6 +680,28 @@ mod opening {
         let again = open_and_check_history(&other, &reader);
         assert_found(&again, source, F);
         assert_found(&again, source, G);
+    }
+
+    #[test]
+    fn p8_a_broken_analysis_file_of_an_old_version_drops_the_history_and_that_versions_marks() {
+        let (writer, dir, source) = saved_with_marks();
+        // 古い版 (F) だけが参照する解析結果のファイルを壊す。 解析結果のファイルを捨てて編集履歴を捨てた後の
+        // ドキュメント (G だけを参照する) で、ピッチマークの参照を決める
+        corrupt_last_byte(&path_of(&dir, F));
+        let mut reader = Rig::new();
+
+        let events = reader.open(&dir);
+
+        assert_eq!(
+            project_events(&events),
+            vec![opened(&dir), SessionEvent::ProjectOpenedWithoutHistory]
+        );
+        assert!(reader.session.opened_without_history());
+        assert!(!reader.session.can_undo());
+        assert_not_found(&reader, source, F);
+        assert_found(&reader, source, G);
+        // 前提: 書き手は編集履歴を持っている (開いた側が捨てたのは壊れたファイルのため)
+        assert!(writer.session.can_undo());
     }
 
     #[test]
