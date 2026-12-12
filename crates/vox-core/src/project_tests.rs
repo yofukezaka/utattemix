@@ -2604,7 +2604,7 @@ pub(crate) mod f030 {
     }
 
     /// `spec` の解析結果を参照するドキュメント (`base` のトラック `id` の解析結果を置き換える)。
-    fn document_with(base: &Document, id: TrackId, spec: Spec) -> Document {
+    pub(crate) fn document_with(base: &Document, id: TrackId, spec: Spec) -> Document {
         let analysis = VocalAnalysis {
             frames: hash_of(spec),
             ..example_analysis()
@@ -2614,7 +2614,7 @@ pub(crate) mod f030 {
         document.unwrap()
     }
 
-    fn referenced_by_current(rig: &Rig) -> Option<AnalysisHash> {
+    pub(crate) fn referenced_by_current(rig: &Rig) -> Option<AnalysisHash> {
         rig.session.document().tracks()[0]
             .analysis
             .as_ref()
@@ -2658,7 +2658,7 @@ pub(crate) mod f030 {
     }
 
     /// `rig_with_f_and_g` を `song.voxproj` に保存したもの。
-    fn saved_f_and_g() -> (Rig, PathBuf) {
+    pub(crate) fn saved_f_and_g() -> (Rig, PathBuf) {
         let (mut rig, _) = rig_with_f_and_g(RigOptions::default());
         let dir = rig.dir("song.voxproj");
         assert_eq!(rig.save(&dir), vec![saved(&dir)]);
@@ -2667,7 +2667,7 @@ pub(crate) mod f030 {
     }
 
     /// 別のセッションで `dir` を開く。
-    fn opened_in_new_session(dir: &Path) -> Rig {
+    pub(crate) fn opened_in_new_session(dir: &Path) -> Rig {
         let mut reader = Rig::new();
         let events = reader.open(dir);
         assert!(
@@ -3069,5 +3069,183 @@ pub(crate) mod f030 {
             reader.session.analysis_frames(&hash_of(G)).as_deref(),
             Some(&frames_of(G))
         );
+    }
+}
+
+// ---- 名前と中身の合わない解析結果のファイルの書き直し (f033): 保存の失敗と、開く ----
+
+pub(crate) mod f033 {
+    use super::f030::{
+        F, G, H, Spec, analysis_names, bytes_of, document_with, frames_of, hash_of, name_of,
+        referenced_by_current, rig_with_f_and_g, saved_f_and_g, sorted,
+    };
+    use super::*;
+
+    /// 最後の 1 バイトの下位 1 ビットを反転して、名前と中身の合わないファイルにする。
+    pub(crate) fn corrupt_last_byte(path: &Path) {
+        let mut bytes = std::fs::read(path).unwrap();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0x01;
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    /// `dir` の `analysis\` の `spec` のファイルのパス。
+    pub(crate) fn path_of(dir: &Path, spec: Spec) -> PathBuf {
+        dir.join("analysis").join(name_of(spec))
+    }
+
+    /// `dir` の `analysis\` の `spec` のファイルの全バイト。
+    fn bytes_in(dir: &Path, spec: Spec) -> Vec<u8> {
+        std::fs::read(path_of(dir, spec)).unwrap()
+    }
+
+    /// `dir` を別のセッションで開いて、開く出来事が `opened` だけ (編集履歴なしの出来事がない) であることを確かめ、
+    /// 開いた治具を返す。
+    fn opened_with_history(dir: &Path) -> Rig {
+        let mut reader = Rig::new();
+        let events = reader.open(dir);
+        assert_eq!(project_events(&events), vec![opened(dir)]);
+        assert!(!reader.session.opened_without_history());
+        reader
+    }
+
+    /// `reader` が F・G の両方を引け、`writer` と同じドキュメント・編集履歴を持ち、Undo で F を参照する版に戻れる。
+    fn assert_restored_like(reader: &mut Rig, writer: &Rig) {
+        assert_eq!(
+            reader.session.analysis_frames(&hash_of(F)).as_deref(),
+            Some(&frames_of(F))
+        );
+        assert_eq!(
+            reader.session.analysis_frames(&hash_of(G)).as_deref(),
+            Some(&frames_of(G))
+        );
+        assert_eq!(reader.session.document(), writer.session.document());
+        assert_eq!(
+            reader.session.history_parts(),
+            writer.session.history_parts()
+        );
+        assert_eq!(referenced_by_current(reader), Some(hash_of(G)));
+        assert!(reader.session.undo());
+        assert_eq!(referenced_by_current(reader), Some(hash_of(F)));
+    }
+
+    // ---- B6: 置き換えた後の段階で失敗する保存 ----
+
+    #[test]
+    fn b6_a_save_failing_at_another_analysis_file_keeps_the_replaced_file_and_the_next_open_restores_everything()
+     {
+        let fs = ScriptFs::new();
+        let (mut rig, id) = rig_with_f_and_g(RigOptions {
+            fs: Some(fs.clone()),
+            ..RigOptions::default()
+        });
+        let dir = rig.dir("song.voxproj");
+        assert_eq!(rig.save(&dir), vec![saved(&dir)]);
+        let project_before = read_bytes(&dir, "project.json");
+        let history_before = read_bytes(&dir, "history.bin");
+        // G のファイルを、名前と中身の合わないものにする
+        corrupt_last_byte(&path_of(&dir, G));
+        assert_ne!(bytes_in(&dir, G), bytes_of(G));
+        // H を保持の場所に入れ、H を参照する版を積む。 H の `.tmp` を作れない
+        let base = (**rig.session.document()).clone();
+        rig.session.insert_analysis_frames(frames_of(H));
+        rig.session
+            .push_version_for_test(document_with(&base, id, H));
+        let h_tmp = format!("{}.tmp", name_of(H));
+        fs.fail(
+            Op::CreateNew,
+            &h_tmp,
+            io::ErrorKind::PermissionDenied,
+            u64::MAX,
+        );
+
+        let events = rig.save(&dir);
+
+        assert_eq!(events, vec![save_failed(&dir, SaveError::WriteFailed)]);
+        assert_eq!(fs.count(Op::CreateNew, &h_tmp), 1);
+        // 置き換えた G は正しいバイト列のまま残り、H のファイルも `.tmp` も残らない
+        assert_eq!(bytes_in(&dir, G), bytes_of(G));
+        assert_eq!(bytes_in(&dir, F), bytes_of(F));
+        assert_eq!(analysis_names(&dir), sorted(vec![name_of(F), name_of(G)]));
+        assert_eq!(read_bytes(&dir, "project.json"), project_before);
+        assert_eq!(read_bytes(&dir, "history.bin"), history_before);
+
+        // 変わらずに残った project.json を開くと、G の解析結果と編集履歴が戻る
+        let mut reader = opened_with_history(&dir);
+        assert_eq!(
+            reader.session.analysis_frames(&hash_of(G)).as_deref(),
+            Some(&frames_of(G))
+        );
+        assert!(reader.session.can_undo());
+        assert!(reader.session.undo());
+        assert_eq!(
+            reader.session.analysis_frames(&hash_of(F)).as_deref(),
+            Some(&frames_of(F))
+        );
+    }
+
+    #[test]
+    fn b6_a_failed_project_json_rename_after_replacing_a_broken_file_keeps_the_replaced_file() {
+        let fs = ScriptFs::new();
+        let (mut rig, _) = rig_with_f_and_g(RigOptions {
+            fs: Some(fs.clone()),
+            ..RigOptions::default()
+        });
+        let dir = rig.dir("song.voxproj");
+        assert_eq!(rig.save(&dir), vec![saved(&dir)]);
+        let project_before = read_bytes(&dir, "project.json");
+        let history_before = read_bytes(&dir, "history.bin");
+        corrupt_last_byte(&path_of(&dir, G));
+        assert_ne!(bytes_in(&dir, G), bytes_of(G));
+        fs.fail(
+            Op::Rename,
+            "project.json.tmp",
+            io::ErrorKind::PermissionDenied,
+            1,
+        );
+
+        let events = rig.save(&dir);
+
+        assert_eq!(events, vec![save_failed(&dir, SaveError::WriteFailed)]);
+        assert_eq!(bytes_in(&dir, G), bytes_of(G));
+        assert_eq!(analysis_names(&dir), sorted(vec![name_of(F), name_of(G)]));
+        assert_eq!(read_bytes(&dir, "project.json"), project_before);
+        assert_eq!(read_bytes(&dir, "history.bin"), history_before);
+
+        let mut reader = opened_with_history(&dir);
+        assert_restored_like(&mut reader, &rig);
+    }
+
+    // ---- B7: 壊れたファイルを置き換えて保存し直すと、開いたときに解析結果と編集履歴が戻る ----
+
+    /// `spec` のファイルを 1 バイト化けさせ、同じ編集履歴を持ったままのセッションで保存し直して、別のセッションで開く。
+    /// `(書き手, 開いたセッション, フォルダ)`。
+    fn rewritten_and_opened(spec: Spec) -> (Rig, Rig, PathBuf) {
+        let (mut writer, dir) = saved_f_and_g();
+        corrupt_last_byte(&path_of(&dir, spec));
+        assert_ne!(bytes_in(&dir, spec), bytes_of(spec));
+        assert_eq!(writer.save(&dir), vec![saved(&dir)]);
+        let reader = opened_with_history(&dir);
+        (writer, reader, dir)
+    }
+
+    #[test]
+    fn b7_a_broken_file_of_the_current_version_is_replaced_by_a_save_and_the_open_restores_everything()
+     {
+        let (writer, mut reader, dir) = rewritten_and_opened(G);
+
+        assert_eq!(bytes_in(&dir, G), bytes_of(G));
+        assert_eq!(bytes_in(&dir, F), bytes_of(F));
+        assert_restored_like(&mut reader, &writer);
+    }
+
+    #[test]
+    fn b7_a_broken_file_that_only_an_old_version_references_is_replaced_by_a_save_and_the_open_restores_everything()
+     {
+        let (writer, mut reader, dir) = rewritten_and_opened(F);
+
+        assert_eq!(bytes_in(&dir, F), bytes_of(F));
+        assert_eq!(bytes_in(&dir, G), bytes_of(G));
+        assert_restored_like(&mut reader, &writer);
     }
 }

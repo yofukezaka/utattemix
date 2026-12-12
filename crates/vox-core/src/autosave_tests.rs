@@ -95,6 +95,8 @@ pub(crate) struct ScriptAutosaveFs {
     calls: Mutex<Vec<(Op, PathBuf)>>,
     failing: Mutex<Vec<(Op, String)>>,
     stops: Mutex<Vec<(Op, &'static str, Arc<StopSignal>)>>,
+    /// 読み取り (`read_file`) に失敗させるファイル名。 操作の記録 (`calls`) には載せない。
+    unreadable: Mutex<Vec<String>>,
 }
 
 impl ScriptAutosaveFs {
@@ -103,7 +105,13 @@ impl ScriptAutosaveFs {
             calls: Mutex::new(Vec::new()),
             failing: Mutex::new(Vec::new()),
             stops: Mutex::new(Vec::new()),
+            unreadable: Mutex::new(Vec::new()),
         })
+    }
+
+    /// ファイル名が `name` のファイルの `read_file` を、`allow` を呼ぶまで失敗させる (操作の記録には載せない)。
+    pub(crate) fn make_unreadable(&self, name: &str) {
+        self.unreadable.lock().unwrap().push(name.to_string());
     }
 
     /// `op` で `pattern` に合うパスの操作を、`allow` を呼ぶまで失敗させる。
@@ -111,9 +119,10 @@ impl ScriptAutosaveFs {
         self.failing.lock().unwrap().push((op, pattern.to_string()));
     }
 
-    /// 失敗させる規則をすべて外す。
+    /// 失敗させる規則 (`fail` と `make_unreadable`) をすべて外す。
     pub(crate) fn allow(&self) {
         self.failing.lock().unwrap().clear();
+        self.unreadable.lock().unwrap().clear();
     }
 
     /// `op` で `pattern` に合うパスの最初の操作を、テストが再開させるまで止める。
@@ -212,6 +221,17 @@ impl AutosaveFs for ScriptAutosaveFs {
     fn remove_dir(&self, path: &Path) -> io::Result<()> {
         self.apply(Op::RemoveDir, path)?;
         RealAutosaveFs.remove_dir(path)
+    }
+
+    /// 操作の記録には載せない (既存の操作の記録の期待値を変えない)。
+    fn read_file(&self, path: &Path) -> io::Result<Vec<u8>> {
+        if self.unreadable.lock().unwrap().contains(&file_name(path)) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "偽の読み取りの失敗 (テスト)",
+            ));
+        }
+        RealAutosaveFs.read_file(path)
     }
 }
 
@@ -1105,8 +1125,9 @@ fn p2_the_autosave_files_carry_the_version_of_the_session_migrations() {
 mod analysis_files {
     use super::*;
     use crate::project_tests::f030::{
-        F, G, H, analysis_names, bytes_of, frames_of, load_f_and_g, name_of, sorted,
+        F, G, H, analysis_names, bytes_of, document_with, frames_of, load_f_and_g, name_of, sorted,
     };
+    use crate::project_tests::f033::{corrupt_last_byte, path_of};
 
     /// 版 0 が F、版 1 が G を参照する編集履歴のセッションに、自動保存を組み込んだもの。
     fn autosaving_f_and_g(fs: &Arc<ScriptAutosaveFs>) -> AutosaveRig {
@@ -1312,5 +1333,148 @@ mod analysis_files {
         assert_eq!(entries(&folder), vec!["analysis", "session.lock"]);
         assert_eq!(analysis_names(&folder), vec![name_of(F)]);
         assert!(lock_is_free(&folder.join("session.lock")));
+    }
+
+    // ---- f033: 名前と中身の合わないファイルの書き直し ----
+
+    /// 1 回自動保存した後、F のファイルを 1 バイト化けさせる。 `(自動保存の治具, セッションのフォルダ, 化けた F のバイト列)`。
+    fn autosaved_once_with_broken_f(fs: &Arc<ScriptAutosaveFs>) -> (AutosaveRig, PathBuf, Vec<u8>) {
+        let mut rig = autosaving_f_and_g(fs);
+        rig.tick_at(s(60));
+        assert_eq!(rig.count(), 1);
+        let folder = rig.folder();
+        corrupt_last_byte(&path_of(&folder, F));
+        let broken = std::fs::read(path_of(&folder, F)).unwrap();
+        assert_ne!(broken, bytes_of(F));
+        (rig, folder, broken)
+    }
+
+    #[test]
+    fn b4_an_unreadable_existing_file_is_left_alone_and_the_autosave_is_not_a_failure() {
+        let fs = ScriptAutosaveFs::new();
+        let (mut rig, folder, broken) = autosaved_once_with_broken_f(&fs);
+        let project_before = std::fs::read(folder.join("project.json")).unwrap();
+        fs.make_unreadable(&name_of(F));
+        rig.set_volume(-3.0);
+
+        rig.tick_at(s(120));
+
+        assert_eq!(rig.rig.session.autosave_status(), AutosaveStatus::Ok);
+        assert_eq!(rig.count(), 2);
+        // F は化けたまま、その `.tmp` は書かない (書いたのは 1 回目の自動保存だけ)
+        assert_eq!(std::fs::read(path_of(&folder, F)).unwrap(), broken);
+        assert_eq!(
+            analysis_names(&folder),
+            sorted(vec![name_of(F), name_of(G)])
+        );
+        let tmp_writes: Vec<String> = fs
+            .names(Op::WriteFile)
+            .into_iter()
+            .filter(|name| *name == tmp_name_of(F))
+            .collect();
+        assert_eq!(tmp_writes, vec![tmp_name_of(F)]);
+        // 3 つのファイルは書き直した (音量の変更が入る)
+        assert_ne!(
+            std::fs::read(folder.join("project.json")).unwrap(),
+            project_before
+        );
+    }
+
+    #[test]
+    fn b5_a_failed_replacement_write_is_a_write_failure_and_leaves_the_broken_file_and_the_three_files()
+     {
+        let fs = ScriptAutosaveFs::new();
+        let (mut rig, folder, broken) = autosaved_once_with_broken_f(&fs);
+        let project_before = std::fs::read(folder.join("project.json")).unwrap();
+        fs.fail(Op::WriteFile, &tmp_name_of(F));
+        rig.set_volume(-3.0);
+
+        rig.tick_at(s(120));
+
+        assert_eq!(
+            rig.rig.session.autosave_status(),
+            AutosaveStatus::WriteFailed {
+                dir: rig.root.clone()
+            }
+        );
+        assert_eq!(rig.count(), 1);
+        assert_eq!(std::fs::read(path_of(&folder, F)).unwrap(), broken);
+        assert_eq!(
+            analysis_names(&folder),
+            sorted(vec![name_of(F), name_of(G)])
+        );
+        assert_eq!(
+            std::fs::read(folder.join("project.json")).unwrap(),
+            project_before
+        );
+    }
+
+    #[test]
+    fn b5_a_failed_replacement_rename_is_a_write_failure_and_leaves_the_broken_file_and_no_tmp() {
+        let fs = ScriptAutosaveFs::new();
+        let (mut rig, folder, broken) = autosaved_once_with_broken_f(&fs);
+        fs.fail(Op::Rename, &name_of(F));
+        rig.set_volume(-3.0);
+
+        rig.tick_at(s(120));
+
+        assert_eq!(
+            rig.rig.session.autosave_status(),
+            AutosaveStatus::WriteFailed {
+                dir: rig.root.clone()
+            }
+        );
+        assert_eq!(rig.count(), 1);
+        assert_eq!(std::fs::read(path_of(&folder, F)).unwrap(), broken);
+        assert_eq!(
+            analysis_names(&folder),
+            sorted(vec![name_of(F), name_of(G)])
+        );
+    }
+
+    #[test]
+    fn b6_a_failure_after_replacing_the_broken_file_keeps_the_replaced_file() {
+        let fs = ScriptAutosaveFs::new();
+        let (mut rig, folder, _) = autosaved_once_with_broken_f(&fs);
+        let project_before = std::fs::read(folder.join("project.json")).unwrap();
+        // H (新たに参照させた版) の `.tmp` を書けない。 F は H より先に置き換える
+        let base = (**rig.rig.session.document()).clone();
+        let id = base.tracks()[0].id;
+        rig.session().insert_analysis_frames(frames_of(H));
+        rig.session()
+            .push_version_for_test(document_with(&base, id, H));
+        fs.fail(Op::WriteFile, &tmp_name_of(H));
+
+        rig.tick_at(s(120));
+
+        assert_eq!(
+            rig.rig.session.autosave_status(),
+            AutosaveStatus::WriteFailed {
+                dir: rig.root.clone()
+            }
+        );
+        assert_eq!(rig.count(), 1);
+        // 置き換えた F は正しいバイト列のまま残り、H のファイルも `.tmp` も残らない
+        assert_eq!(std::fs::read(path_of(&folder, F)).unwrap(), bytes_of(F));
+        assert_eq!(
+            analysis_names(&folder),
+            sorted(vec![name_of(F), name_of(G)])
+        );
+        assert_eq!(
+            std::fs::read(folder.join("project.json")).unwrap(),
+            project_before
+        );
+
+        // 失敗を外すと、次の間隔で書ける。 F は書き直さない
+        fs.allow();
+        rig.tick_at(s(180));
+
+        assert_eq!(rig.rig.session.autosave_status(), AutosaveStatus::Ok);
+        assert_eq!(rig.count(), 2);
+        assert_eq!(
+            analysis_names(&folder),
+            sorted(vec![name_of(F), name_of(G), name_of(H)])
+        );
+        assert_eq!(std::fs::read(path_of(&folder, F)).unwrap(), bytes_of(F));
     }
 }

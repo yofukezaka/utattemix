@@ -12,7 +12,10 @@
 use std::sync::atomic::AtomicU64;
 
 use eframe::egui::{Key, ViewportCommand, ViewportEvent, ViewportId};
-use vox_core::{Command, Seconds, TrackId, ViewSettings};
+use vox_core::{
+    AnalysisFrames, AnalysisHash, Cents, Command, FrameClass, NoteId, Seconds, TrackId,
+    ViewSettings, VocalAnalysis,
+};
 
 use super::*;
 use crate::shortcut_table::{ShortcutAction, ShortcutTable};
@@ -1480,6 +1483,102 @@ fn s6b_a_project_left_with_only_backups_opens_without_the_lost_history_message()
     assert_eq!(b_case.volume(), 1.0);
     assert!(!b_case.has_label(LOST_HISTORY));
     assert_eq!(file_names(&dir), ["history.bin", "project.json"]);
+}
+
+// ---- f033 B7: 名前と中身の合わない解析結果のファイルを、保存し直して開く ----
+
+/// 2 フレームの解析結果 (1 つ目のフレームの F0 が `center` セント)。
+fn two_frames(center: f64) -> AnalysisFrames {
+    // サンプルレートは、読み込む `a.wav` (L1) と同じ 44100 Hz (違うと、開くときに使えない解析結果になる)
+    AnalysisFrames::new(
+        44100,
+        441,
+        1,
+        vec![Some(Cents(center)), None],
+        vec![Some(Cents(1.5)), None],
+        vec![0.9, 0.1],
+        vec![-20.0, -30.0],
+        vec![FrameClass::Voiced, FrameClass::Unvoiced],
+    )
+    .expect("列の長さがそろっている")
+}
+
+impl Fixture {
+    /// 識別子 1 のトラックが `frames` の解析結果を参照する版を、履歴に積む。 解析結果のハッシュを返す。
+    fn push_analysis_version(&mut self, frames: AnalysisFrames) -> AnalysisHash {
+        let hash = self.session_mut().insert_analysis_frames(frames);
+        let analysis = VocalAnalysis {
+            frames: hash,
+            phrases: Vec::new(),
+            next_note_id: NoteId(1),
+        };
+        let document = self
+            .session()
+            .document()
+            .with_track_analysis(TrackId(1), Some(analysis))
+            .expect("トラックがある");
+        self.session_mut().push_version_for_test(document);
+        hash
+    }
+}
+
+/// `a.wav` を読み込み、版 1 が解析結果 F、版 2 が解析結果 G を参照する編集履歴にして、`song.voxproj` に保存する。
+/// `(画面, F のハッシュ, G のハッシュ, 保存先)`。
+fn saved_with_two_analysis_versions(label: &str) -> (Fixture, AnalysisHash, AnalysisHash, PathBuf) {
+    let mut fixture = Fixture::new(label);
+    fixture.load_a();
+    let hash_f = fixture.push_analysis_version(two_frames(6900.0));
+    let hash_g = fixture.push_analysis_version(two_frames(7000.0));
+    let dir = fixture.save_as("song");
+    (fixture, hash_f, hash_g, dir)
+}
+
+/// `corrupted` のファイルを 1 バイト化けさせ、編集履歴を持ったままの画面で保存し直し、別の画面で開く。
+fn b7_case(label: &str, corrupt_current_version: bool) {
+    let (mut writer, hash_f, hash_g, dir) = saved_with_two_analysis_versions(label);
+    let corrupted = if corrupt_current_version {
+        hash_g
+    } else {
+        hash_f
+    };
+    let path = dir.join("analysis").join(format!("{corrupted}.bin"));
+    let good = std::fs::read(&path).unwrap();
+    let mut broken = good.clone();
+    let last = broken.len() - 1;
+    broken[last] ^= 0x01;
+    std::fs::write(&path, &broken).unwrap();
+
+    writer.file_item("保存");
+    writer.wait_saved();
+
+    assert_eq!(writer.error_messages(), Vec::<String>::new());
+    // 別の画面で開く: 編集履歴なしの文が出ず、両方の解析結果を引け、Undo できる
+    let mut reader = Fixture::new(&format!("{label}-reader"));
+    assert_eq!(reader.open_outcome(&dir), Outcome::Opened);
+    assert!(!reader.has_label(LOST_HISTORY));
+    assert!(reader.session().can_undo());
+    assert_eq!(
+        reader.session().analysis_frames(&hash_g).as_deref(),
+        Some(&two_frames(7000.0))
+    );
+    assert_eq!(
+        reader.session().analysis_frames(&hash_f).as_deref(),
+        Some(&two_frames(6900.0))
+    );
+    // 保存し直すと、化けたファイルが正しいバイト列に置き換わっている
+    assert_eq!(std::fs::read(&path).unwrap(), good);
+}
+
+#[test]
+fn b7_a_broken_file_of_the_current_version_is_replaced_by_a_save_and_the_open_shows_no_lost_history()
+ {
+    b7_case("p-b7a", true);
+}
+
+#[test]
+fn b7_a_broken_file_that_only_an_old_version_references_is_replaced_by_a_save_and_the_open_shows_no_lost_history()
+ {
+    b7_case("p-b7b", false);
 }
 
 #[test]
