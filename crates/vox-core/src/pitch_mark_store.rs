@@ -41,14 +41,14 @@ impl PitchMarkStore {
 
     /// 組を持っているか。
     // 読み込みのジョブが始める前の確かめ (Task 7) が使う。
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn contains(&self, source: &SourceHash, analysis: &AnalysisHash) -> bool {
         self.entries.contains_key(&(*source, *analysis))
     }
 
     /// 開くジョブが読んだ (名前のハッシュを確かめ済みの) 値だけを持つ保持の場所。 同じ組が 2 つ以上あれば列の最初のもの。
     // 開くジョブ (Task 5) が使う。
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn from_load(loaded: Vec<(PitchMarks, PitchMarksHash)>) -> PitchMarkStore {
         let mut entries = HashMap::new();
         for (marks, hash) in loaded {
@@ -62,7 +62,7 @@ impl PitchMarkStore {
     /// `versions` のどれかのトラックが参照する組の値 (`Arc` の複製だけ。 `PitchMarksHash` の昇順)。
     /// 保存と自動保存のワーカーに渡す。 持っていない組は含めない。
     // 保存・自動保存 (Task 4) が使う。
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn referenced_by(
         &self,
         versions: &[Arc<Document>],
