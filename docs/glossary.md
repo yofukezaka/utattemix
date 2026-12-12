@@ -139,6 +139,8 @@
 | ガイド | `Guide` | 4 段階の手順で操作を案内する、右ペインの表示 |
 | ガイドの段階 | `GuideStage` | ① 基本補正、② もっと補正、③ MIX、④ 書き出し |
 | ガイドの手順 | `GuideStep` | 段階の中の 1 つの操作 (例: ①-1 歌ってみたボーカルを読み込む) |
+| ガイドの ①-1 の状態 | `CoverVocalStep`、`cover_vocal_step` | 手順 1 の結果の行に出す内容を決める状態と、それを表示対象のトラックと解析のジョブの有無から決める関数。 歌ってみたボーカルなし (`NoVocal`)、解析中 (`Analyzing`)、解析済み (`Analyzed { notes }`)、解析前 (`NotAnalyzed`) |
+| 済みの色 | `DONE_GREEN` | ガイドの手順の済みの印 (塗りの丸とチェック) の緑 (`#5FD38D`) |
 | 役割の色 | `role color` | トラックの役割ごとに固定した色 |
 | 表示対象 (ボーカル編集) | `vocal_editor_target` | ボーカル編集、ガイドの ①-1、「解析し直す → 音符」の対象になる 1 つの歌ってみたボーカルのトラックを決める規則。 選んでいるトラックが歌ってみたボーカルならそのトラック、そうでなければトラック一覧の表示順で最も上の歌ってみたボーカル。 なければ表示対象はない |
 
@@ -180,11 +182,15 @@
 | 解析結果のファイルのバイト列の作成・読み取り・ハッシュ | `encode_analysis_frames`、`decode_analysis_frames`、`analysis_hash` | `AnalysisFrames` を `analysis\` のファイルのバイト列にする・バイト列から読む・バイト列のハッシュを求める vox-io の関数 |
 | 解析結果のファイルの名前・フォルダ | `analysis_file_name`、`ANALYSIS_DIR` | ハッシュから `<64 桁の小文字の 16 進>.bin` の名前を作る vox-io の関数と、プロジェクトのフォルダの中の解析結果のファイルのフォルダの名前 (`analysis`) |
 | 自動保存で解析結果のファイルを書く | `SessionDir::write_with_analysis` | 自動保存のセッションのフォルダの `analysis\` に解析結果のファイルを書いてから `history.bin`・`session.json`・`project.json` を書き、どの版も参照しないファイルを消す vox-io の操作。 `AutosaveSnapshot::analysis` (vox-core の内部) がワーカーに渡す解析結果を持つ |
-| 解析のジョブ | `JobKind::Analyze` | 1 つの歌ってみたボーカルのトラックを解析するジョブの種類。 1 トラックにつき 1 つで、結果は 1 つの履歴として積む |
-| ワーカープール | `worker pool` | vox-core が作る rayon のスレッドプール 1 つ。 ジョブの本体は 1 ジョブ 1 スレッドのまま動き、解析のフレームの計算のような重い計算だけをここに出す |
+| 解析のジョブ | `JobKind::Analyze` | 1 つの歌ってみたボーカルのトラックを解析するジョブの種類。 定義は `AnalyzeJob`、本体のスレッド名の接頭辞は `analysis-job`、ログの種類の名前は `analyze`。 1 トラックにつき 1 つで、結果は 1 つの履歴として積む |
+| 解析の開始・動作中・開始できるか | `Session::start_analysis`、`Session::analysis_running`、`Session::can_start_analysis` | セッションの、トラックの解析のジョブを始める・動いているか (キャンセルを要求したジョブは数えない)・始める条件を満たすかを返す操作。 「解析し直す」>「音符」と自動の解析が `start_analysis` を使う |
+| 解析結果を入れるコマンド | `Command::ApplyAnalysis` | 解析のジョブの結果 (解析のフレームの値のハッシュと音符) をトラックに入れるコマンド。 手で直した値を持つフレーズは残して合わせる (`merge_analysis`)。 設定の変更ではない (`setting_target()` は `None`) |
+| 解析の失敗の通知 | `SessionEvent::AnalysisFailed` | 解析のジョブが失敗したことをトラックの名前つきで知らせるセッションのイベント。 vox-app は「エラー」ウィンドウの `### 解析のジョブ` に出す。 キャンセルでは出ない |
+| 自動の解析の設定 | `SessionConfig::auto_analyze`、`SessionConfig::analysis_estimator` | `auto_analyze` は、読み込み・プロジェクトを開く・復旧・再リンクの後に歌ってみたボーカルを自動で解析するか (既定は `true`。 テストは `false` にする)。 `analysis_estimator` は解析に使う F0 推定器の差し込み口 (既定の `None` は `Pyin`) |
+| ワーカープール | `worker pool` | vox-core が作る rayon のスレッドプール 1 つ。 ジョブの本体は 1 ジョブ 1 スレッドのまま動き、解析のフレームの計算のような重い計算だけをここに出す。 最初の解析のジョブを始めるときに `Session` が作り (`Option<Arc<rayon::ThreadPool>>`)、スレッドの数は `max(1, available_parallelism − 1)`、スレッドの名前は `analysis-pool-{index}` |
 | 解析し直す | `reanalyze` | 「補正」>「解析し直す」>「音符」の操作。 手で直した値を持つ音符を含むフレーズは分け直さず、残りの区間だけ新しく音符に分ける |
 | ジョブ | `Job` | バックグラウンドで実行し、進捗の表示とキャンセルができる処理 |
-| ジョブの定義 | `JobDefinition` | ジョブの種類ごとの定義。 種類、ステータス表示の行の名前、進捗の段階と重み、ワーカースレッドで動く本体、結果の型、panic したときとスレッドを作れなかったときの結果、結果を UI スレッドで反映する処理を持つ。 読み込み・プロジェクトを開く・再リンクの 3 種に加え、Phase 2 round 1 で解析 (`JobKind::Analyze`) が実装する |
+| ジョブの定義 | `JobDefinition` | ジョブの種類ごとの定義。 種類、ステータス表示の行の名前、進捗の段階と重み、ワーカースレッドで動く本体、結果の型、panic したときとスレッドを作れなかったときの結果、結果を UI スレッドで反映する処理を持つ。 読み込み・プロジェクトを開く・再リンクの 3 種に加え、Phase 2 round 1 で解析 (`JobKind::Analyze`) を実装した |
 | ジョブの口 | `JobContext` | ジョブの本体に渡す口。 段階の処理済みの割合の報告、キャンセルが要求されたかの確認、段階の追加を行う |
 | トラック | `Track` | ドキュメントに置く、1 つのソースを参照する再生・編集の単位。 役割・名前などの設定を持つ |
 | 読み込みのエラーの種類 | `NotFound`、`DecodeFailed`、`UnsupportedChannels`、`UnsupportedSampleRate`、`ReadFailed`、`CacheWriteFailed` | vox-io が返す読み込みのエラーの種類。 ユーザー向けの文は vox-app が組み立てる |
