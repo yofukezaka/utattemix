@@ -108,9 +108,9 @@ pub fn analysis_hash(bytes: &[u8]) -> AnalysisHash {
 pub(crate) enum ExistingAnalysisFile {
     /// 同じ名前のものがない。
     Absent,
-    /// 全バイトを読めて、`analysis_hash` が名前のハッシュと一致する。
+    /// 全バイトを読めて、全バイトの blake3 が期待するハッシュと一致する。
     Matching,
-    /// 全バイトを読めたが、`analysis_hash` が名前のハッシュと一致しない (長さが違う場合を含む)。
+    /// 全バイトを読めたが、全バイトの blake3 が期待するハッシュと一致しない (長さが違う場合を含む)。
     Mismatched,
     /// 同じ名前のものがあるが、読めない (権限、ほかのプロセスの使用中、同じ名前のフォルダなど)。
     Unreadable,

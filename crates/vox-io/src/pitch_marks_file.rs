@@ -146,6 +146,7 @@ mod tests {
     // 正しいファイルの各部分の位置。
     const VERSION_AT: usize = 8;
     const SAMPLE_RATE_AT: usize = 12;
+    const COUNT_AT: usize = 84;
     const MARKS_AT: usize = 92;
 
     /// 正しいバイト列を `change` で壊して読む。
@@ -235,16 +236,23 @@ mod tests {
     #[test]
     fn decode_rejects_a_mark_count_that_does_not_match_the_length() {
         assert_eq!(
-            decode_changed(|bytes| put(bytes, 84, &2u64.to_le_bytes())),
+            decode_changed(|bytes| put(bytes, COUNT_AT, &2u64.to_le_bytes())),
             None
         );
         assert_eq!(
-            decode_changed(|bytes| put(bytes, 84, &4u64.to_le_bytes())),
+            decode_changed(|bytes| put(bytes, COUNT_AT, &4u64.to_le_bytes())),
+            None
+        );
+        // 8N + 92 が (wrapping で) 116 に戻る N = 3 + 2^61 も、長さが合うものとして通さない
+        let wrapping_count = 3u64 + (1u64 << 61);
+        assert_eq!(wrapping_count.wrapping_mul(8).wrapping_add(92), 116);
+        assert_eq!(
+            decode_changed(|bytes| put(bytes, COUNT_AT, &wrapping_count.to_le_bytes())),
             None
         );
         // 長さの計算が溢れる値でも panic せず壊れたファイルになる
         assert_eq!(
-            decode_changed(|bytes| put(bytes, 84, &u64::MAX.to_le_bytes())),
+            decode_changed(|bytes| put(bytes, COUNT_AT, &u64::MAX.to_le_bytes())),
             None
         );
     }
