@@ -30,7 +30,7 @@
 
 | ID | コマンド | 期待値 |
 | --- | --- | --- |
-| V1 | `Select-String -Path CLAUDE.md -Pattern 'README の開発状況とロードマップも同じ PR で更新する'` と、`Select-String -Path CLAUDE.md -Pattern '^## '` | 前者は 1 行で、その行番号が `## リリース段階` の見出しの行番号より大きく、その次の `## ` 見出し (`## 作業の進め方`) の行番号より小さい。 その行に `現在の Phase：`、`> **開発状況**`、`## ロードマップ`、`「状況」の列` の 4 つの文字列が含まれる |
+| V1 | `Select-String -Path CLAUDE.md -Pattern 'README の開発状況とロードマップも同じ PR で更新する'` と、`Select-String -Path CLAUDE.md -Pattern '^## '` | 前者は 1 行で、その行番号が `## リリース段階` の見出しの行番号より大きく、その次の `## ` 見出し (`## 作業の進め方`) の行番号より小さい。 その行に `現在の Phase：`、`> **開発状況**`、`## ロードマップ`、`「状況」の列` の 4 つの文字列が含まれる (4 つそれぞれを `Select-String -Path CLAUDE.md -SimpleMatch -Pattern '<文字列>'` で照合し、どれも出力が前者と同じ 1 行だけ) |
 | V2 | `Select-String -Path CLAUDE.md -Pattern 'README\.md|README の'` | 出力は 2 行。 既存の `docs/adr/README.md` の行 (`## 開発コマンドと規約`) と V1 の 1 行だけで、ほかの節に README の更新を定める文がない |
 | V2 / V3 | `git diff origin/main...HEAD -- CLAUDE.md` | 差分の `+` で始まる本文の行は V1 の 1 行だけで、`-` で始まる本文の行はない (「現在の Phase：2」、段階の表、既存の箇条は変わらない) |
 | V3 | `git fetch origin main` のあと `git diff --name-only origin/main...HEAD` | `CLAUDE.md` と `docs/superpowers/plans/2026-12-12-readme-update-rule.md` の 2 行だけ |
