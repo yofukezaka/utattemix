@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 
 use vox_core::dev::shift_vocal::{Prepared, prepare, render, run};
 use vox_model::{Cents, FrameCount, Note, SourceRange};
-use vox_render::{PhraseRenderInput, PlannedSegment, PsolaRenderer, SourceSamples, VoiceRenderer};
+use vox_render::{
+    PhraseRenderInput, PlannedSegment, PsolaRenderer, SourceSamples, VoiceRenderer, plan_segments,
+};
 use vox_testkit::{SynthNote, TempDir, note_sequence, wav_f32};
 
 const RATE: u32 = 48000;
@@ -226,6 +228,11 @@ fn r12_mono_output_has_the_input_format_and_matches_the_direct_render() {
     let prepared = prepare(&samples, 1, RATE, 200);
     assert!(prepared.is_ok(), "{:?}", prepared.as_ref().err());
     let prepared = prepared.unwrap();
+    // 計画は、フレーズからアプリの再生と同じ `plan_segments` で作ったもの
+    assert_eq!(
+        prepared.segments,
+        plan_segments(&prepared.phrases, FrameCount(samples.len() as u64), RATE)
+    );
     // 検査が空振りしない: 音符があり、レンダリングする範囲がある
     assert!(!prepared.phrases.is_empty(), "解析が音符を見つけた");
     let renders: Vec<SourceRange> = prepared
@@ -279,6 +286,14 @@ fn r12_stereo_output_has_the_input_format_and_matches_the_direct_render() {
     let prepared = prepare(&samples, 2, RATE, -200);
     assert!(prepared.is_ok(), "{:?}", prepared.as_ref().err());
     let prepared = prepared.unwrap();
+    assert_eq!(
+        prepared.segments,
+        plan_segments(
+            &prepared.phrases,
+            FrameCount(samples.len() as u64 / 2),
+            RATE
+        )
+    );
     assert!(
         prepared
             .segments
@@ -389,19 +404,37 @@ fn r12_prepare_rejects_a_sample_rate_outside_the_analysis_range() {
 
 // ---- R13 ----
 
-/// 失敗した `run` が何も書かず、入力のバイト列を変えていないこと。
-fn assert_rejected(repo: &Repo, workspace_root: &Path, output: &Path, expected: &str) {
-    let samples = mono_signal();
-    let input = repo.outside.join("in.wav");
-    write_input(&input, 1, &samples);
-    let input_bytes = fs::read(&input).unwrap();
-    let before: Vec<_> = listing(&repo.root_path);
+/// `input` を読んで `output` へ書く `run` が、`accepts` の通る文で `Err` になり、何も書かず (一時フォルダの
+/// ファイルとフォルダの一覧と大きさが変わらず)、入力のバイト列も変えていないこと。 `input` がなければ、
+/// なかったままであること。
+fn assert_run_rejected(
+    repo: &Repo,
+    workspace_root: &Path,
+    input: &Path,
+    output: &Path,
+    accepts: impl Fn(&str) -> bool,
+) {
+    let input_bytes = fs::read(input).ok();
+    let before = listing(&repo.root_path);
 
-    let result = run(&args(&input, "100", output), workspace_root);
-    assert_eq!(result, Err(expected.to_string()), "{}", output.display());
+    let result = run(&args(input, "100", output), workspace_root);
+    assert!(
+        matches!(&result, Err(message) if accepts(message)),
+        "{} -> {result:?}",
+        output.display()
+    );
 
-    assert_eq!(fs::read(&input).unwrap(), input_bytes, "入力のバイト列");
+    assert_eq!(fs::read(input).ok(), input_bytes, "入力のバイト列");
     assert_eq!(listing(&repo.root_path), before, "何も書かない");
+}
+
+/// `outside/in.wav` を入力に、`run` が `expected` の文で拒むこと (`assert_run_rejected`)。
+fn assert_rejected(repo: &Repo, workspace_root: &Path, output: &Path, expected: &str) {
+    let input = repo.outside.join("in.wav");
+    write_input(&input, 1, &mono_signal());
+    assert_run_rejected(repo, workspace_root, &input, output, |message| {
+        message == expected
+    });
 }
 
 /// フォルダの下のすべてのファイルとフォルダ (パスと、ファイルは大きさ)。
@@ -500,13 +533,12 @@ fn r13_a_path_that_differs_only_in_case_is_not_a_way_around() {
     let input = repo.outside.join("in.wav");
     write_input(&input, 1, &mono_signal());
     let upper = repo.root_path.join("WT").join("out.wav");
-    let result = run(&args(&input, "100", &upper), &repo.worktree);
     if cfg!(windows) {
         // 大文字小文字を区別しないファイルシステムでは、作業ツリーの中として拒む
-        assert_eq!(result, Err(inside_message(&upper)));
+        assert_rejected(&repo, &repo.worktree, &upper, &inside_message(&upper));
     } else {
         // 区別するファイルシステムでは、`WT` というフォルダがないので、どのみち書かない
-        assert!(result.is_err(), "{result:?}");
+        assert_run_rejected(&repo, &repo.worktree, &input, &upper, |_| true);
     }
     assert!(!repo.worktree.join("out.wav").exists());
     assert!(!upper.exists());
@@ -568,23 +600,109 @@ fn r13_wrong_argument_counts_are_rejected_with_the_usage() {
 fn r13_an_unreadable_input_is_rejected() {
     let repo = repo();
     let output = repo.outside.join("out.wav");
+    let unreadable = |message: &str| message.starts_with("入力を読めません: ");
     // ファイルがない
     let missing = repo.outside.join("missing.wav");
-    let result = run(&args(&missing, "100", &output), &repo.worktree);
-    assert!(
-        matches!(&result, Err(message) if message.starts_with("入力を読めません: ")),
-        "{result:?}"
-    );
+    assert_run_rejected(&repo, &repo.worktree, &missing, &output, unreadable);
+    assert!(!missing.exists());
     // 音声でないファイル
     let text = repo.outside.join("text.wav");
     fs::write(&text, b"this is not audio").unwrap();
-    let result = run(&args(&text, "100", &output), &repo.worktree);
-    assert!(
-        matches!(&result, Err(message) if message.starts_with("入力を読めません: ")),
-        "{result:?}"
-    );
+    assert_run_rejected(&repo, &repo.worktree, &text, &output, unreadable);
     assert_eq!(fs::read(&text).unwrap(), b"this is not audio");
     assert!(!output.exists());
+}
+
+#[test]
+fn r13_an_output_folder_that_does_not_exist_is_rejected_without_creating_it() {
+    let repo = repo();
+    let input = repo.outside.join("in.wav");
+    write_input(&input, 1, &mono_signal());
+    let unresolved = |message: &str| message.starts_with("出力のフォルダを確認できません: ");
+    // 親のフォルダがない (作業ツリーの外でも、中でも作らない)
+    let missing_outside = repo.outside.join("no-such-folder").join("out.wav");
+    assert_run_rejected(&repo, &repo.worktree, &input, &missing_outside, unresolved);
+    assert!(!repo.outside.join("no-such-folder").exists());
+    let missing_inside = repo.worktree.join("no-such-folder").join("out.wav");
+    assert_run_rejected(&repo, &repo.worktree, &input, &missing_inside, unresolved);
+    assert!(!repo.worktree.join("no-such-folder").exists());
+    // 親がファイル
+    let under_a_file = input.join("out.wav");
+    assert_run_rejected(&repo, &repo.worktree, &input, &under_a_file, unresolved);
+}
+
+/// `mklink /J` でジャンクション `link` を作って `target` を指す。 作れなければ `false` (テストは飛ばす)。
+#[cfg(windows)]
+fn make_junction(link: &Path, target: &Path) -> bool {
+    std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .is_ok_and(|result| result.status.success())
+        && link.is_dir()
+}
+
+#[cfg(windows)]
+#[test]
+fn r13_an_output_through_a_junction_into_the_repository_is_rejected() {
+    let repo = repo();
+    let link = repo.outside.join("junction-to-worktree");
+    if !make_junction(&link, &repo.worktree) {
+        eprintln!("ジャンクションを作れないので、このテストを飛ばす");
+        return;
+    }
+    let output = link.join("out.wav");
+    assert_rejected(&repo, &repo.worktree, &output, &inside_message(&output));
+    assert!(!repo.worktree.join("out.wav").exists());
+    // ジャンクションの先 (main) でも同じ
+    let main_link = repo.outside.join("junction-to-main");
+    if make_junction(&main_link, &repo.main) {
+        let output = main_link.join("sub").join("out.wav");
+        assert_rejected(&repo, &repo.worktree, &output, &inside_message(&output));
+        let _ = fs::remove_dir(&main_link);
+    }
+    let _ = fs::remove_dir(&link);
+}
+
+/// `D:\a\b` を `\\localhost\D$\a\b` にする (管理共有の UNC の別名)。 ドライブ文字がなければ `None`。
+#[cfg(windows)]
+fn admin_share_alias(path: &Path) -> Option<PathBuf> {
+    let text = path.to_str()?;
+    let mut chars = text.chars();
+    let drive = chars.next()?;
+    (drive.is_ascii_alphabetic() && chars.next() == Some(':')).then(|| {
+        PathBuf::from(format!(
+            r"\\localhost\{}$\{}",
+            drive.to_ascii_uppercase(),
+            text[2..].trim_start_matches('\\')
+        ))
+    })
+}
+
+#[cfg(windows)]
+#[test]
+fn r13_a_unc_alias_of_the_repository_is_rejected() {
+    let repo = repo();
+    let Some(main_alias) = admin_share_alias(&repo.main) else {
+        eprintln!("ドライブ文字のパスでないので、このテストを飛ばす");
+        return;
+    };
+    // 管理共有に届かない環境 (共有が無効、権限がない) では飛ばす
+    if !main_alias.is_dir() {
+        eprintln!(
+            "管理共有に届かないので、このテストを飛ばす: {}",
+            main_alias.display()
+        );
+        return;
+    }
+    let output = main_alias.join("out.wav");
+    let message = format!(
+        "出力のファイルがネットワークのパス (UNC) です: {}",
+        output.display()
+    );
+    assert_rejected(&repo, &repo.worktree, &output, &message);
+    assert!(!repo.main.join("out.wav").exists());
 }
 
 #[test]

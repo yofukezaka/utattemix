@@ -9,7 +9,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, ErrorKind, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::Arc;
 
 use vox_analysis::{
@@ -25,16 +25,13 @@ use vox_render::{
 };
 
 use crate::analysis_result::merge_analysis;
-use crate::analyze_job::to_mono;
+use crate::analyze_job::{SAMPLE_RATE_RANGE, to_mono};
 
 /// 使い方の文。
 const USAGE: &str = "使い方: shift_vocal <ボーカルのファイル> <移調量 (セント)> <出力のファイル>";
 
 /// 移調量の限度 (セント。 ±1 オクターブ)。
 const SHIFT_LIMIT_CENTS: i32 = 1200;
-
-/// 解析 (`analyze_vocal`) が受け付けるサンプルレートの範囲 (Hz)。
-const SAMPLE_RATE_RANGE: std::ops::RangeInclusive<u32> = 8000..=384_000;
 
 /// 解析して移調量を入れた、レンダリングの手前の結果。
 pub struct Prepared {
@@ -302,6 +299,11 @@ fn parse_shift(text: &str) -> Result<i32, String> {
 /// - 共通の `.git` の `worktrees/*/gitdir` に書かれた、各 worktree の `.git` の親
 ///
 /// 作業ツリーが消えていて `canonicalize` できないフォルダは除く。 git は起動しない。
+///
+/// 前提: 共通の `.git` フォルダの親が main のチェックアウトである。 `git init --separate-git-dir` で `.git` を
+/// 別の場所に置いた場合と、ベアリポジトリを共通の `.git` にした場合は、この前提が外れる (親のフォルダが
+/// main のチェックアウトでない)。 そのときも `workspace_root` と `worktrees/*/gitdir` が指す worktree は
+/// 禁止するが、main のチェックアウトは禁止しきれない。 本リポジトリの普通の `.git` フォルダの構成では外れない。
 fn repository_folders(workspace_root: &Path) -> Result<Vec<PathBuf>, String> {
     let root = workspace_root.canonicalize().map_err(|error| {
         format!(
@@ -346,6 +348,16 @@ fn common_git_dir(root: &Path) -> Option<PathBuf> {
         Err(_) => git_dir.parent()?.parent()?.to_path_buf(),
     };
     common.canonicalize().ok()
+}
+
+/// `path` の接頭辞が UNC (`\\server\share\...` と `\\?\UNC\server\share\...`) か。 Windows 以外の
+/// パスに接頭辞はなく、常に偽。
+fn is_network_path(path: &Path) -> bool {
+    matches!(
+        path.components().next(),
+        Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
+    )
 }
 
 /// `output` の置き場所を確かめて、`canonicalize` した親のフォルダにファイル名を足したパスを返す。 親のフォルダは
@@ -395,6 +407,14 @@ pub fn run(args: &[String], workspace_root: &Path) -> Result<(), String> {
         .canonicalize()
         .map_err(|error| format!("入力を読めません: {error}"))?;
     let output_resolved = resolve_output(output)?;
+    // `\\localhost\E$\...` のような UNC の別名は、`canonicalize` しても `\\?\UNC\...` のままで、ローカルの
+    // パス (`\\?\E:\...`) と前方一致しない。 同じフォルダを指していても作業ツリーの中と判定できないので拒む
+    if is_network_path(&output_resolved) {
+        return Err(format!(
+            "出力のファイルがネットワークのパス (UNC) です: {}",
+            output.display()
+        ));
+    }
     let folders = repository_folders(workspace_root)?;
     if folders
         .iter()
@@ -461,6 +481,41 @@ mod tests {
         assert_eq!(parse_shift("0"), Ok(0));
         for rejected in ["-1201", "1201", "1.5", "abc", ""] {
             assert!(parse_shift(rejected).is_err(), "{rejected}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unc_prefixes_are_network_paths() {
+        // 管理共有に届かなくても通る: パスの文字列だけで判定する
+        for network in [
+            r"\\?\UNC\localhost\E$\workspaces\out.wav",
+            r"\\localhost\E$\workspaces\out.wav",
+            r"\\server\share\out.wav",
+            r"\\?\UNC\server\share",
+        ] {
+            assert!(is_network_path(Path::new(network)), "{network}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn local_prefixes_are_not_network_paths() {
+        for local in [
+            r"\\?\E:\workspaces\out.wav",
+            r"E:\workspaces\out.wav",
+            r"\\.\E:\out.wav",
+            r"relative\out.wav",
+            r"\rooted\out.wav",
+        ] {
+            assert!(!is_network_path(Path::new(local)), "{local}");
+        }
+    }
+
+    #[test]
+    fn paths_without_a_prefix_are_not_network_paths() {
+        for local in ["out.wav", "sub/out.wav", "/rooted/out.wav", "../out.wav"] {
+            assert!(!is_network_path(Path::new(local)), "{local}");
         }
     }
 
