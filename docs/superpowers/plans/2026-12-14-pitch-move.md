@@ -178,6 +178,7 @@ feature doc の `### 以前の feature からの意図した変更` の表の、
     - `RenderRequest` と `RenderDone` に `version: u64` を持たせる。
     - `RenderJobs` の動いているジョブは、キーごとに `(SourceRange, u64)` を持つ。
     - `RenderJobs::overlaps_in_flight(range: &SourceRange) -> bool` で、範囲の重なり (端が接するだけは重なりでない) を判定する。
+    - (実装で改めた点) タスクレビューを受けて `overlaps_in_flight(source, range)` に改め、同じ音源のジョブとだけ比べる。 また、置き場の要素は版 0 ではなく、その計画の版と置き場の印を持つ。 理由は docs/thoughts/2026-12-14-f052-switch-unit-implementation.md
   - **要素の版:**
     - `SegmentPlanner` は、トラックごとに、鳴らしている列の要素と同じ並びの版の列 (`Vec<u64>`) を持つ (`HashMap<TrackId, Vec<u64>>`)。
     - `Source` の要素の版は、その列を作った版番号とする。
@@ -391,7 +392,9 @@ feature doc の `### 以前の feature からの意図した変更` の表の、
     - A・B・C を選び、B を掴んで上へ動かす。 B は半音の位置、A と C は同じ量だけ動く。
     - 離すと履歴が 1 段増え、`undo` 1 回で 3 つとも `None` に戻る。
   - **PM5** `pm5_the_whole_selection_stops_when_one_note_reaches_the_end`:
-    - C の `manual` を `base + 1150` にしてから 3 つを上へ大きくドラッグすると、C が `base + 1200`、A と B は +50。
+    - C の `manual` を `base + 1150` にしてから、3 つを選び、スナップ ON のまま C を掴んで上へ大きくドラッグする (例: 上へ 380 px)。 C が `base + 1200`、A と B は +50 になる。
+    - 掴むのは C にする。 スナップ ON で A や B を掴むと、範囲 (+50 まで) に入る半音の位置がないので動かない (feature doc の「範囲に入る半音の位置がなければ動かさない」)。
+    - スナップ OFF で B を掴んで同じだけ動かした場合も、全体が +50 で止まることを確かめる。
   - **PM6** `pm6_*`: feature doc の PM6 の 9 通りを 1 テストずつ書く。
     - 修飾キーなし・Ctrl・Shift・Alt・Ctrl+Shift と、押した音符が選ばれている・いない、ドラッグになる・ならない、の組み合わせ。
     - 期待する選択は `selection_state().notes.ids()` と `anchor()` を literal で書く。
