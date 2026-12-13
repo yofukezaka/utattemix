@@ -17,6 +17,7 @@ mod lower_pane;
 mod menu_items;
 mod messages;
 mod named_button;
+mod note_menu;
 mod note_section;
 mod note_select_tool;
 mod number_input;

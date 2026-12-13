@@ -2,6 +2,7 @@
 //! ショートカット (Ctrl+S・Ctrl+Z・Ctrl+Y・Ctrl+Shift+Z・Space。 割り当ては `ShortcutTable`) を処理する。
 //! 押す・動かす・離すの 5 つの操作 (パネルの境界、時間ルーラー、レーン、スクロールバー、スライダー) は
 //! `EditTool` の状態機械で動かし、ここは出来事を届ける。
+//! 右ボタンの押下は、ボーカル編集の音符の上なら音符のメニューを開く (`on_secondary_press`)。
 //! `VoxApp` の子モジュールのため、`VoxApp` の非公開のフィールドを読み書きできる。
 
 use std::sync::Arc;
@@ -31,6 +32,8 @@ enum InputEvent {
     Wheel(WheelKeys, WheelDelta),
     /// 押した位置と、押した時点の修飾キー。
     Press(Pos2, Modifiers),
+    /// 右ボタンを押した位置 (音符のメニューを開く)。
+    SecondaryPress(Pos2),
     Move(Pos2),
     Release(Pos2),
     /// ウィンドウがフォーカスを失った (離すイベントが来ないままドラッグが終わる場合がある)。
@@ -171,6 +174,7 @@ impl VoxApp {
                         self.send_to_note_select(ToolEvent::Press(pos), modifiers);
                     }
                 }
+                InputEvent::SecondaryPress(pos) => self.on_secondary_press(ctx, pos),
                 InputEvent::Move(pos) => {
                     self.send_to_borders(ToolEvent::Move(pos));
                     self.send_to_note_select(ToolEvent::Move(pos), ctx.input(|i| i.modifiers));
@@ -291,6 +295,52 @@ impl VoxApp {
             cents_per_px,
         };
         self.note_select.handle(&mut self.session, &mut env, event);
+    }
+
+    /// 右ボタンを押した。 ボーカル編集の右の領域の音符の本体の上なら、その音符が選ばれていなければ選択をその音符だけに
+    /// して (起点もその音符に)、選ばれていれば選択を変えずに、音符のメニューを開く。 空いた場所では、メニューを開かず、選択も
+    /// 変えない。 左ボタンで押している最中の操作 (ドラッグなど) とトランザクションの最中は、何もしない。
+    /// 修飾キーは見ない。
+    fn on_secondary_press(&mut self, ctx: &egui::Context, pos: Pos2) {
+        if self.note_select.tool_mut().is_active() || self.session.in_transaction() {
+            return;
+        }
+        if !panels::is_base_layer_at(ctx, pos) || self.over_panel_border(pos) {
+            return;
+        }
+        if !self
+            .layout
+            .vocal_editor_area
+            .is_some_and(|area| area.contains(pos))
+        {
+            return;
+        }
+        // 当たり判定は、左ボタンと同じ (重なるときは、後に描いた (前面の) 音符)
+        let (target, notes) = self.note_body_rects();
+        let Some((target, id)) = target.zip(
+            notes
+                .iter()
+                .rev()
+                .find(|(_, rect)| rect.contains(pos))
+                .map(|(id, _)| *id),
+        ) else {
+            return;
+        };
+        if self.selection.notes.target() != Some(target) || !self.selection.notes.contains(id) {
+            self.selection.notes.select_only(target, id);
+        }
+        self.open_note_menu(ctx, pos);
+    }
+
+    /// パネルの境界 (右ペイン、下段、トラック一覧) の上か。
+    fn over_panel_border(&self, pos: Pos2) -> bool {
+        [
+            self.layout.side_pane_handle,
+            self.layout.lower_handle,
+            self.layout.resize_handle,
+        ]
+        .into_iter()
+        .any(|handle| panels::handle_contains(handle, pos))
     }
 
     /// パネルの境界の上で押した。 押した位置が境界の上なら押し始める。 `Rect::contains` は両端を含むため、境界どうしが
@@ -566,6 +616,12 @@ fn input_event(event: &Event) -> Option<InputEvent> {
         } else {
             InputEvent::Release(*pos)
         }),
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Secondary,
+            pressed: true,
+            ..
+        } => Some(InputEvent::SecondaryPress(*pos)),
         Event::PointerMoved(pos) => Some(InputEvent::Move(*pos)),
         Event::WindowFocused(false) => Some(InputEvent::FocusLost),
         _ => None,

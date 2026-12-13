@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use eframe::egui::{self, Color32, Pos2, Rect};
 use vox_core::{
-    Document, MissingKind, Seconds, Session, SessionEvent, TrackId, TrackRole, TrackTimebase,
+    Command, Document, MissingKind, Seconds, Session, SessionEvent, TrackId, TrackRole,
+    TrackTimebase,
 };
 
 mod dialogs;
@@ -30,8 +31,9 @@ use crate::messages::{
     load_error_message, missing_lane_text, no_output_device_message, output_unusable_message,
 };
 use crate::named_button;
+use crate::note_menu::{self, NoteMenuAction, NoteMenuState};
 use crate::note_section::{self, NOTE_SECTION_HEIGHT};
-use crate::note_select_tool::NoteSelectTool;
+use crate::note_select_tool::{NoteSelectTool, selected_notes};
 use crate::panels::{self, Edge, PanelBorderTool, PanelToggle, ResizableWidth};
 use crate::selection::SelectionState;
 use crate::side_pane::{self, SidePaneMode, SidePaneRects};
@@ -108,6 +110,15 @@ pub struct Layout {
     pub lane_tops: Vec<f32>,
 }
 
+/// 開いている音符のメニュー。
+#[derive(Debug, Clone, Copy)]
+struct NoteMenuOpen {
+    /// 開いた位置 (右クリックした位置)。
+    pos: Pos2,
+    /// ポップアップの識別子 (開くたびに変わる)。
+    id: egui::Id,
+}
+
 pub struct VoxApp {
     session: Session,
     dialog: Box<dyn FileDialog>,
@@ -137,6 +148,11 @@ pub struct VoxApp {
     lower_border: ToolMachine<LowerBorderTool>,
     /// ボーカル編集の右の領域で音符を選ぶ操作 (クリック、範囲のドラッグ)。
     note_select: ToolMachine<NoteSelectTool>,
+    /// 開いている音符の右クリックのメニュー。 UI 状態で、保存しない。 閉じていれば `None`。
+    note_menu: Option<NoteMenuOpen>,
+    /// 音符のメニューを開いた回数。 開くたびに別のポップアップの識別子にする (開いたまま別の音符を右クリックしたとき、
+    /// 開き直したメニューを、前のメニューの続きとして離したときに閉じないようにする)。
+    note_menu_opened: u64,
     /// 選んでいるトラック、時間の範囲、選んでいる音符。 UI 状態で、ドキュメントにも履歴にも入れず、保存しない。
     selection: SelectionState,
     /// 選んでいる音符を最後に改めたときの版 (トランザクションの仮の版を含む)。 版が変わったかを `Arc::ptr_eq` で比べる。
@@ -198,6 +214,8 @@ impl VoxApp {
             vocal_editor: VocalEditorState::new(),
             lower_border: ToolMachine::new(LowerBorderTool::default()),
             note_select: ToolMachine::new(NoteSelectTool::default()),
+            note_menu: None,
+            note_menu_opened: 0,
             selection: SelectionState::default(),
             note_selection_document: None,
             text_edit_was_focused: false,
@@ -315,6 +333,7 @@ impl VoxApp {
 
         let menu = self.menu_bar(ui);
         self.run_menu_outcome(&menu, closing, env);
+        self.show_note_menu(ui);
 
         // ツールバーは常に表示する。 押されたボタンは、パネルを描いた後に実行する
         let toolbar_state = self.toolbar_state();
@@ -676,6 +695,52 @@ impl VoxApp {
                 band,
             },
         );
+    }
+
+    /// 音符のメニューを開く (右クリックした音符の本体の上)。 すでに別のメニューが開いていれば閉じて、これだけにする。
+    fn open_note_menu(&mut self, ctx: &egui::Context, pos: Pos2) {
+        self.note_menu_opened += 1;
+        let id = egui::Id::unique(("note_menu", self.note_menu_opened));
+        egui::Popup::open_id(ctx, id);
+        self.note_menu = Some(NoteMenuOpen { pos, id });
+    }
+
+    /// 開いている音符のメニューを描く。 閉じていれば (Esc、外のクリック、項目を押した) 開いた記録を捨てる。 選んでいる
+    /// 音符がなくなった (ドキュメントの差し替え、表示対象が変わった) ときは閉じる。 項目が押されたら実行する。
+    /// 開いている間の Esc は、egui のポップアップが受けて閉じる (`handle_shortcuts` は、ポップアップが開いている間
+    /// 音符の選択を解除する Esc を、ポップアップに譲る)。
+    fn show_note_menu(&mut self, ui: &egui::Ui) {
+        let Some(open) = self.note_menu else {
+            return;
+        };
+        let ctx = ui.ctx();
+        let document = Arc::clone(self.session.document());
+        let target = vocal_editor_target(self.selection.track, &document);
+        let notes = target
+            .map(|target| selected_notes(&document, &self.selection.notes, target))
+            .unwrap_or_default();
+        if !egui::Popup::is_id_open(ctx, open.id) || notes.is_empty() {
+            egui::Popup::close_id(ctx, open.id);
+            self.note_menu = None;
+            return;
+        }
+        let state = NoteMenuState {
+            can_reset_pitch: notes.iter().any(|note| note.has_manual),
+        };
+        let shown = egui::Popup::new(open.id, ctx.clone(), open.pos, ui.layer_id())
+            .kind(egui::PopupKind::Menu)
+            .layout(egui::Layout::top_down_justified(egui::Align::Min))
+            .style(egui::containers::menu::menu_style)
+            .open_memory(None)
+            .show(|ui| note_menu::show(ui, state));
+        if let (Some(target), Some(shown)) = (target, shown)
+            && let Some(NoteMenuAction::ResetPitch) = shown.inner
+        {
+            self.session.apply(Command::ResetNoteCenters {
+                track: target,
+                notes: notes.iter().map(|note| note.id).collect(),
+            });
+        }
     }
 
     /// スクロールバーの行の右端 (`zoom_rect`) に、左から縮小・全体を表示・拡大のボタンを 24 px ずつ置く。

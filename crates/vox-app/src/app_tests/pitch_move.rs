@@ -1139,3 +1139,253 @@ fn select_all_menu_and_ctrl_a_read_the_same_version() {
     assert!(!fixture.press_key_in_one_frame(CTRL, Key::A));
     assert_eq!(fixture.selected_note_ids(), ids(&[1, 2, 3]));
 }
+
+// ---- PM8: 右クリックのメニューと「音高を元に戻す」 ----
+//
+// 場面は PM3〜PM6 と同じ (A・B・C は識別子 1・2・3)。 右クリックは、押して離す 2 つのフレームで送る。 メニューは egui の
+// ポップアップで、開いたフレームは寸法を測る (その次のフレームから項目が読める) ため、読む前に `run` で落ち着かせる。
+// 閉じるフレームは、そのフレームの終わりに egui の記憶 (`Popup::is_any_open`) から消え、読み上げの木からは次のフレームで消える。
+
+const RESET_LABEL: &str = "音高を元に戻す";
+/// 手動値は base からわずか (10 セント = 約 2 px) にずらす。 本体の位置が A_BODY などの 16 px の高さの中に収まり、同じ位置を押せる。
+/// 音符のない場所 (x 700 は A・B・C のどれの本体からも離れている)。
+const EMPTY_SPOT: (f32, f32) = (700.0, 200.0);
+
+impl Fixture {
+    /// `pos` で右ボタンを押す (1 フレーム)。
+    fn press_secondary(&mut self, pos: Pos2) {
+        self.frame_with(vec![pointer_moved(pos), secondary_button(pos, true)]);
+    }
+
+    /// `pos` で右ボタンを離す (1 フレーム)。
+    fn release_secondary(&mut self, pos: Pos2) {
+        self.frame_with(vec![pointer_moved(pos), secondary_button(pos, false)]);
+    }
+
+    /// `pos` を右クリックして (押して離す)、落ち着くまで描く。
+    fn right_click(&mut self, pos: Pos2) {
+        self.press_secondary(pos);
+        self.release_secondary(pos);
+        self.harness.run();
+    }
+
+    /// egui の記憶の上で、ポップアップ (メニュー) が開いているか。 Esc の規則 (`yields_to_popup`) が読むもの。
+    fn popup_is_open(&self) -> bool {
+        egui::Popup::is_any_open(&self.harness.ctx)
+    }
+
+    /// 修飾キーなしの Esc の押下を 1 フレームだけ処理させる (そのあとは描かない)。
+    fn press_escape_once(&mut self) {
+        self.frame_with(vec![Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: NONE,
+        }]);
+    }
+
+    /// 音符 `id` の `center.manual` を `value` にして、解析結果を入れ直す (A・B・C の 3 つ)。
+    fn three_notes_with_manual(label: &str, manual: &[(u64, f64)]) -> Fixture {
+        let mut fixture = Fixture::vocal_fixture(label);
+        let mut notes = vec![note_a(), note_b(), note_c()];
+        for (id, value) in manual {
+            for note in notes.iter_mut().filter(|note| note.id == NoteId(*id)) {
+                note.center.manual = Some(Cents(*value));
+            }
+        }
+        fixture.install_analysis(notes, None);
+        fixture
+    }
+}
+
+#[test]
+fn pm8_right_click_on_an_unselected_note_selects_only_it_and_opens_the_menu() {
+    let mut fixture = three_notes_fixture("pm8-unselected");
+    select_in_order(&mut fixture, &[1, 3]);
+    assert_eq!(selected(&fixture), (ids(&[1, 3]), Some(NoteId(3))));
+    let closed = fixture.menu_count();
+    assert!(!fixture.popup_is_open());
+    let history = fixture.history();
+
+    fixture.right_click(at(&fixture, B_BODY.0, B_BODY.1));
+
+    assert_eq!(
+        selected(&fixture),
+        (ids(&[2]), Some(NoteId(2))),
+        "選択と起点がその音符だけになる"
+    );
+    assert!(fixture.popup_is_open());
+    assert!(fixture.menu_count() > closed, "メニューが開いている");
+    assert_eq!(fixture.popup_labels(), [RESET_LABEL]);
+    assert_eq!(fixture.history(), history, "選ぶだけで履歴は積まない");
+}
+
+#[test]
+fn pm8_right_click_on_a_selected_note_keeps_the_selection() {
+    let mut fixture = three_notes_fixture("pm8-selected");
+    select_in_order(&mut fixture, &[1, 2]);
+    assert_eq!(selected(&fixture), (ids(&[1, 2]), Some(NoteId(2))));
+
+    fixture.right_click(at(&fixture, A_BODY.0, A_BODY.1));
+
+    assert_eq!(
+        selected(&fixture),
+        (ids(&[1, 2]), Some(NoteId(2))),
+        "選択も起点も変わらない"
+    );
+    assert!(fixture.popup_is_open());
+    assert_eq!(fixture.popup_labels(), [RESET_LABEL]);
+}
+
+#[test]
+fn pm8_reset_is_enabled_only_when_a_selected_note_has_manual() {
+    // manual を持つ音符が 0 個 (選んでいない C だけが持つ): 無効
+    let mut fixture = Fixture::three_notes_with_manual("pm8-enabled-0", &[(3, 6010.0)]);
+    select_in_order(&mut fixture, &[1, 2]);
+    fixture.right_click(at(&fixture, A_BODY.0, A_BODY.1));
+    assert_eq!(fixture.popup_labels(), [RESET_LABEL]);
+    assert!(fixture.item_disabled(RESET_LABEL), "0 個のとき無効");
+
+    // 1 個 (選んだ B だけが持つ): 有効
+    let mut fixture = Fixture::three_notes_with_manual("pm8-enabled-1", &[(2, 6110.0)]);
+    select_in_order(&mut fixture, &[1, 2]);
+    fixture.right_click(at(&fixture, A_BODY.0, A_BODY.1));
+    assert_eq!(fixture.popup_labels(), [RESET_LABEL]);
+    assert!(!fixture.item_disabled(RESET_LABEL), "1 個のとき有効");
+
+    // 右クリックで選び直した結果で決まる: manual を持つ B を、持たない A を選んだ状態から右クリックすると有効になる
+    let mut fixture = Fixture::three_notes_with_manual("pm8-enabled-reselect", &[(2, 6110.0)]);
+    select_in_order(&mut fixture, &[1]);
+    fixture.right_click(at(&fixture, B_BODY.0, B_BODY.1));
+    assert_eq!(selected(&fixture).0, ids(&[2]));
+    assert!(!fixture.item_disabled(RESET_LABEL));
+}
+
+#[test]
+fn pm8_reset_clears_every_selected_manual_and_pushes_one_step() {
+    let mut fixture =
+        Fixture::three_notes_with_manual("pm8-reset", &[(1, 6010.0), (2, 6110.0), (3, 5990.0)]);
+    select_in_order(&mut fixture, &[1, 2]);
+    let history = fixture.history();
+    fixture.right_click(at(&fixture, A_BODY.0, A_BODY.1));
+
+    let item = fixture.menu_item(RESET_LABEL);
+    assert!(item.is_some(), "項目がある");
+    if let Some(item) = item {
+        item.click();
+    }
+    fixture.harness.run();
+
+    assert_eq!(fixture.manual_of(1), None, "選んだ A の manual が消える");
+    assert_eq!(fixture.manual_of(2), None, "選んだ B の manual が消える");
+    assert_eq!(
+        fixture.manual_of(3),
+        Some(Cents(5990.0)),
+        "選んでいない C は変わらない"
+    );
+    assert_eq!(fixture.effective_of(1), 6000.0);
+    assert_eq!(fixture.effective_of(2), 6100.0);
+    assert_eq!(fixture.history(), history + 1, "履歴は 1 段");
+    assert!(!fixture.popup_is_open(), "押したらメニューが閉じる");
+    assert_eq!(selected(&fixture).0, ids(&[1, 2]), "選択は変わらない");
+
+    // 1 回の Undo で 2 つとも戻る
+    fixture.session_mut().undo();
+    fixture.harness.run();
+    assert_eq!(fixture.manual_of(1), Some(Cents(6010.0)));
+    assert_eq!(fixture.manual_of(2), Some(Cents(6110.0)));
+}
+
+#[test]
+fn pm8_a_disabled_reset_changes_nothing() {
+    let mut fixture = three_notes_fixture("pm8-disabled-click");
+    select_in_order(&mut fixture, &[1]);
+    let history = fixture.history();
+    fixture.right_click(at(&fixture, A_BODY.0, A_BODY.1));
+    assert!(fixture.item_disabled(RESET_LABEL));
+    let item = fixture.menu_item(RESET_LABEL);
+    if let Some(item) = item {
+        item.click();
+    }
+    fixture.harness.run();
+    assert_eq!(fixture.history(), history);
+    assert_eq!(fixture.manual_of(1), None);
+}
+
+#[test]
+fn pm8_right_click_on_empty_space_opens_nothing() {
+    let mut fixture = three_notes_fixture("pm8-empty");
+    select_in_order(&mut fixture, &[1, 2]);
+    let closed = fixture.menu_count();
+
+    fixture.right_click(at(&fixture, EMPTY_SPOT.0, EMPTY_SPOT.1));
+
+    assert!(!fixture.popup_is_open());
+    assert_eq!(fixture.menu_count(), closed, "メニューは開かない");
+    assert_eq!(
+        selected(&fixture),
+        (ids(&[1, 2]), Some(NoteId(2))),
+        "選択は変わらない"
+    );
+
+    // 選択が空のときも、空いた場所の右クリックは何も開かない
+    let mut fixture = three_notes_fixture("pm8-empty-none");
+    fixture.right_click(at(&fixture, EMPTY_SPOT.0, EMPTY_SPOT.1));
+    assert!(!fixture.popup_is_open());
+    assert_eq!(selected(&fixture), (ids(&[]), None));
+}
+
+#[test]
+fn pm8_right_clicking_another_note_while_the_menu_is_open_moves_the_menu() {
+    let mut fixture = three_notes_fixture("pm8-reopen");
+    fixture.right_click(at(&fixture, A_BODY.0, A_BODY.1));
+    assert_eq!(selected(&fixture).0, ids(&[1]));
+    assert_eq!(fixture.popup_labels(), [RESET_LABEL]);
+
+    // 開いたまま別の音符を右クリックすると、その音符だけを選んで、メニューは開いたままになる (離したときに閉じない)
+    fixture.right_click(at(&fixture, C_BODY.0, C_BODY.1));
+    assert_eq!(selected(&fixture), (ids(&[3]), Some(NoteId(3))));
+    assert!(fixture.popup_is_open());
+    assert_eq!(fixture.popup_labels(), [RESET_LABEL]);
+}
+
+#[test]
+fn pm8_a_right_press_during_a_drag_changes_nothing() {
+    // ドラッグ (トランザクション) の最中の右ボタンは、選択を変えず、メニューも開かない
+    let mut fixture = three_notes_fixture("pm8-drag");
+    let press = at(&fixture, A_BODY.0, A_BODY.1);
+    fixture.press_with(press, NONE);
+    fixture.move_to(fixture.dragged_to(A_BODY, PX_PER_SEMITONE));
+    assert!(fixture.session().in_transaction());
+
+    fixture.press_secondary(at(&fixture, B_BODY.0, B_BODY.1));
+    assert_eq!(selected(&fixture).0, ids(&[1]), "選択は A のまま");
+    assert!(!fixture.popup_is_open());
+}
+
+#[test]
+fn pm8_escape_closes_the_menu_and_keeps_the_selection() {
+    // 持ち越し (f051 の規則: ポップアップが開いている間の Esc は、ポップアップに譲る)
+    let mut fixture = three_notes_fixture("pm8-esc");
+    select_in_order(&mut fixture, &[1, 2]);
+    fixture.right_click(at(&fixture, A_BODY.0, A_BODY.1));
+    assert!(fixture.popup_is_open(), "メニューが開いている");
+    let open = fixture.menu_count();
+
+    // Esc を押したフレーム: メニューが閉じ、音符の選択は変わらない
+    fixture.press_escape_once();
+    assert!(!fixture.popup_is_open(), "このフレームでメニューが閉じる");
+    assert_eq!(
+        selected(&fixture),
+        (ids(&[1, 2]), Some(NoteId(2))),
+        "選択と起点を変えない"
+    );
+    fixture.harness.run();
+    assert!(fixture.menu_count() < open, "メニューが画面から消えた");
+    assert_eq!(selected(&fixture), (ids(&[1, 2]), Some(NoteId(2))));
+
+    // 閉じたあとの Esc は、選択を解除する
+    fixture.press_escape_once();
+    assert_eq!(selected(&fixture), (ids(&[]), None));
+}

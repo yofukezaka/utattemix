@@ -131,6 +131,8 @@ pub(crate) struct SelectedNote {
     pub base: f64,
     /// 今の有効値 (`center.effective()`)。
     pub effective: f64,
+    /// 手動の中心音高 (`center.manual`) を持つか。
+    pub has_manual: bool,
     /// 元音源時刻 (`src.start`)。
     pub start: SourceFrame,
 }
@@ -161,6 +163,7 @@ pub(crate) fn selected_notes(
             id: note.id,
             base: note.center.base.0,
             effective: note.center.effective().0,
+            has_manual: note.center.manual.is_some(),
             start: note.src.start,
         })
         .collect()
