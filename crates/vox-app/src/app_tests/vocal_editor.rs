@@ -25,6 +25,7 @@ use vox_core::{
 };
 
 use super::audio::{read_left, speakers};
+use super::note_selection::at;
 use super::*;
 use crate::lower_pane::LowerTab;
 
@@ -775,6 +776,106 @@ fn e5_a_dense_zoomed_out_curve_keeps_the_peaks_and_valleys_within_one_pixel() {
         (min_y - expected_min).abs() < 1.0,
         "{min_y} と {expected_min}"
     );
+}
+
+// ---- PM10: 編集値を持つフレーズのピッチカーブ (f052) ----
+//
+// 共通の場面のフレームに、音符 B の区間 (フレーム 600〜699、x 300〜349.5) の有声のフレーム (F0 6100 セント) を足す。
+// カーブは 3 本: 1 本目 (フレーム 100〜199) はどの音符の外、2 本目 (300〜399、x 150〜199.5) は音符 A の中、
+// 3 本目 (600〜699、x 300〜349.5) は音符 B の中。 F0 6100 セントの y は 22.5、6200 セントは 3.5 (19 px/半音)。
+
+fn frames_with_b_voiced() -> AnalysisFrames {
+    let mut f0 = Vec::new();
+    let mut class = Vec::new();
+    for i in 0..1000usize {
+        let (c, value) = match i {
+            100..=199 => (FrameClass::Voiced, Some(Cents(6000.0 + (i - 100) as f64))),
+            200..=299 | 500..=559 => (FrameClass::Unvoiced, None),
+            300..=399 | 600..=699 => (FrameClass::Voiced, Some(Cents(6100.0))),
+            _ => (FrameClass::Silence, None),
+        };
+        class.push(c);
+        f0.push(value);
+    }
+    frames_from(f0, class)
+}
+
+/// 音符 A の `center.manual` を `manual` にした、PM10 の場面。
+fn pm10_fixture(label: &str, manual: Option<f64>) -> Fixture {
+    let mut fixture = Fixture::vocal_fixture_without_analysis(label);
+    let mut a = note_a();
+    a.center.manual = manual.map(Cents);
+    fixture.install_analysis(vec![a, note_b()], Some(frames_with_b_voiced()));
+    fixture.scroll_vocal_to(SCROLL_NOTCHES);
+    fixture
+}
+
+/// `path` のすべての点の y (右の領域の上端から) が `expected` か。
+fn all_y_near(path: &PathShape, area: Rect, expected: f32) -> bool {
+    path.points
+        .iter()
+        .all(|point| near(point.y - area.top(), expected))
+}
+
+#[test]
+fn pm10_an_unedited_phrase_draws_the_f0_as_before() {
+    let fixture = pm10_fixture("pm10-unedited", None);
+    let area = fixture.vocal_area();
+    let paths = curve_paths(&fixture);
+    assert_eq!(paths.len(), 3);
+    // 1 本目: F0 6000 + k セント (y = 41.5 − 0.19 × k)
+    assert_eq!(paths[0].points.len(), 100);
+    for (k, point) in paths[0].points.iter().enumerate() {
+        assert!(near(point.y - area.top(), 41.5 - 0.19 * k as f32), "{k}");
+    }
+    // 2 本目と 3 本目: F0 6100 セント (y = 22.5)
+    assert_eq!(paths[1].points.len(), 100);
+    assert!(all_y_near(&paths[1], area, 22.5));
+    assert_eq!(paths[2].points.len(), 100);
+    assert!(all_y_near(&paths[2], area, 22.5));
+}
+
+#[test]
+fn pm10_an_edited_phrase_draws_the_target_curve() {
+    // A の手動値 = 解析値 (6000) + 100 セント。 A のフレーズの有声のフレーム (300〜399) は 6200 セント = y 3.5 で、
+    // 19 px 上になる。 A の外のフレーム (100〜199) と、編集値のない B のフレーズ (600〜699) は F0 のまま
+    let fixture = pm10_fixture("pm10-edited", Some(6100.0));
+    let area = fixture.vocal_area();
+    let paths = curve_paths(&fixture);
+    assert_eq!(paths.len(), 3, "切れ目と点の数は変わらない");
+    assert_eq!(paths[1].points.len(), 100);
+    assert!(all_y_near(&paths[1], area, 3.5), "{:?}", paths[1].points);
+    assert!(near(paths[1].points[0].x - area.left(), 150.0));
+    assert!(near(paths[1].points[99].x - area.left(), 199.5));
+    for (k, point) in paths[0].points.iter().enumerate() {
+        assert!(near(point.y - area.top(), 41.5 - 0.19 * k as f32), "{k}");
+    }
+    assert_eq!(paths[2].points.len(), 100);
+    assert!(all_y_near(&paths[2], area, 22.5));
+}
+
+#[test]
+fn pm10_the_curve_follows_during_a_drag() {
+    // 音符 A の本体 (150, 41.5) を上へ 19 px (= 100 セント) ドラッグした間 (離す前) に、A のフレーズのカーブが
+    // 6200 セントの y 3.5 になる。 元の位置へ戻すと 22.5 に戻る。 ほかのフレーズは動かない
+    let mut fixture = pm10_fixture("pm10-drag", None);
+    let area = fixture.vocal_area();
+    let press = at(&fixture, 150.0, 41.5);
+    fixture.press_with(press, NONE);
+    fixture.move_to(at(&fixture, 150.0, 41.5 - 19.0));
+    assert!(fixture.session().in_transaction(), "ドラッグの最中");
+    let paths = curve_paths(&fixture);
+    assert_eq!(paths.len(), 3);
+    assert!(all_y_near(&paths[1], area, 3.5), "{:?}", paths[1].points);
+    assert!(all_y_near(&paths[2], area, 22.5));
+
+    fixture.move_to(at(&fixture, 150.0, 41.5));
+    assert!(fixture.session().in_transaction());
+    let paths = curve_paths(&fixture);
+    assert!(all_y_near(&paths[1], area, 22.5), "{:?}", paths[1].points);
+
+    fixture.release_with(at(&fixture, 150.0, 41.5), NONE);
+    fixture.harness.run();
 }
 
 // ---- E6: 無声区間 ----
