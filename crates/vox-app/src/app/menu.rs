@@ -53,6 +53,7 @@ const LOAD_ITEMS: [(TrackRole, bool); 4] = [
 #[derive(Default)]
 pub(super) struct MenuOutcome {
     open_audio_settings: bool,
+    open_cache_settings: bool,
     edit_action: Option<EditAction>,
     track_action: Option<TrackAction>,
     file_action: Option<FileAction>,
@@ -111,7 +112,7 @@ impl VoxApp {
                     self.view_menu(ui, &mut outcome);
                 });
                 ui.menu_button("設定", |ui| {
-                    outcome.open_audio_settings = Self::settings_menu(ui);
+                    Self::settings_menu(ui, &mut outcome);
                 });
                 ui.menu_button("ヘルプ", Self::help_menu);
             });
@@ -119,12 +120,15 @@ impl VoxApp {
         outcome
     }
 
-    /// 選ばれた項目のうち、メニューバーの直後に実行するもの (オーディオ設定を開く、編集、トラックの削除、ファイル、
-    /// 補正、再生、表示) を、この順で実行する。 閉じる途中 (`closing`) のフレームでは、ファイルの操作と補正の操作を
+    /// 選ばれた項目のうち、メニューバーの直後に実行するもの (オーディオ設定とキャッシュ設定を開く、編集、トラックの削除、
+    /// ファイル、補正、再生、表示) を、この順で実行する。 閉じる途中 (`closing`) のフレームでは、ファイルの操作と補正の操作を
     /// 実行しない。
     pub(super) fn run_menu_outcome(&mut self, outcome: &MenuOutcome, closing: bool, env: Env<'_>) {
         if outcome.open_audio_settings {
             self.audio_settings.open(&mut self.session);
+        }
+        if outcome.open_cache_settings {
+            self.cache_settings.open(&mut self.session);
         }
         if let Some(action) = outcome.edit_action {
             self.run_edit_action(action);
@@ -342,9 +346,10 @@ impl VoxApp {
         });
     }
 
-    /// 「設定」メニューの項目を並べ、「オーディオ設定…」が選ばれたかを返す。
-    fn settings_menu(ui: &mut egui::Ui) -> bool {
-        menu_items::item(ui, "オーディオ設定…", true, None)
+    /// 「設定」メニューの項目を並べ、選ばれた項目 (「オーディオ設定…」「キャッシュ設定…」) を `outcome` に入れる。
+    fn settings_menu(ui: &mut egui::Ui, outcome: &mut MenuOutcome) {
+        outcome.open_audio_settings = menu_items::item(ui, "オーディオ設定…", true, None);
+        outcome.open_cache_settings = menu_items::item(ui, "キャッシュ設定…", true, None);
     }
 
     /// 「ヘルプ」メニューの項目を並べる。 機能の設計がまだないため、4 つとも常に無効で、押しても何も起きない。
