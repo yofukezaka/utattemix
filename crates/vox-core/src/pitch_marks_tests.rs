@@ -205,7 +205,7 @@ mod saving {
     use crate::project_tests::{RigOptions, read_bytes, read_json, saved};
     use serde_json::json;
 
-    /// 解析 `spec` の組 (音源は `source`) のピッチマーク (48000 Hz、版 1) のファイルの全バイトを、feature doc の表の順に
+    /// 解析 `spec` の組 (音源は `source`) のピッチマーク (48000 Hz、求め方の版 2) のファイルの全バイトを、feature doc の表の順に
     /// literal の値から組み立てる。
     pub(super) fn pitch_bytes(source: SourceHash, spec: Spec, values: &[u64]) -> Vec<u8> {
         pitch_bytes_with_rate(source, spec, 48000, values)
@@ -222,7 +222,7 @@ mod saving {
         bytes.extend_from_slice(b"VOXPMRK1");
         bytes.extend_from_slice(&1u32.to_le_bytes());
         bytes.extend_from_slice(&sample_rate.to_le_bytes());
-        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&2u32.to_le_bytes());
         bytes.extend_from_slice(&source.0);
         bytes.extend_from_slice(&hash_of(spec).0);
         bytes.extend_from_slice(&(values.len() as u64).to_le_bytes());
@@ -247,7 +247,7 @@ mod saving {
             source,
             hash_of(spec),
             48000,
-            1,
+            2,
             values.iter().map(|&value| SourceFrame(value)).collect(),
         );
         assert!(marks.is_some(), "狭義に増える列");
@@ -953,16 +953,20 @@ mod analysis_job {
         assert_eq!(*marks.source(), source);
         assert_eq!(*marks.analysis(), frames);
         assert_eq!(marks.sample_rate(), 48000);
-        assert_eq!(marks.method_version(), 1);
-        // 0.1 秒から 0.9 秒の 2 つの音符 (440 Hz と 494 Hz) の声。 マークは音源の中に狭義に増えて並ぶ
-        // (期待値は、この入力で一度求めた値。 アルゴリズムを変えたら見直す)。
-        // 末尾の 3 つ [43954, 44026, 44098] は、声の終わり (43200) の後のマーク。 pYIN のフレームは中心窓なので、
-        // 声が終わった後のフレーム 180〜183 も Voiced になる。 その区間の波形は 0 で、「同じ値は先頭を採る」ため
-        // マークは探索範囲の下端に置かれ、間隔は T の 3/4 (97 − 24 = 73) になる。 不具合ではない
+        assert_eq!(marks.method_version(), 2);
+        // 0.1 秒から 0.9 秒の 2 つの音符 (440 Hz と 494 Hz) の声。 マークは音源の中に狭義に増えて並ぶ。
+        // 期待値は、この入力 (PCM と、pYIN が有声とした区間 5040 以上 44160 未満、フレームごとの F0 の周期 109 → 97 → 96) から、
+        // 求め方 (版 2: 最初は区間の始まりから 1 周期の最大値、以後は直前の 1 周期との正規化相関が最大の候補。 最大が 0 以下なら
+        // 予測) を別に書いた計算 (Python。 本番のコードは使わない) で求めた値で、本番のコードの結果と一致することを確かめた。
+        // 先頭の 3 つ [5133, 5242, 5351]: 5133 は区間の始まり 5040 から 109 サンプルの最大値。 以後は 109 おきの予測 5242、
+        // 5351 の近くで相関が最大の位置 (間隔は 109)。
+        // 末尾の 3 つ [43873, 43970, 44066]: 声の終わり (43200) の後のマーク。 pYIN のフレームは中心窓なので、声が終わった後の
+        // フレーム 180〜183 も Voiced になる。 その区間の波形は 0 で、窓の相関がすべて 0 になるため、マークは予測に置かれ、
+        // 間隔は T (97、97、96) になる。 最後のマーク 44066 の次の予測 44162 は区間の終わり 44160 以降なので終わる。
         let values: Vec<u64> = marks.marks().iter().map(|mark| mark.0).collect();
-        assert_eq!(values.len(), 384);
-        assert_eq!(values[..3], [5133, 5242, 5352]);
-        assert_eq!(values[values.len() - 3..], [43954, 44026, 44098]);
+        assert_eq!(values.len(), 381);
+        assert_eq!(values[..3], [5133, 5242, 5351]);
+        assert_eq!(values[values.len() - 3..], [43873, 43970, 44066]);
         assert!(fx.session.jobs().is_empty());
     }
 
@@ -1085,8 +1089,9 @@ mod pitch_mark_job {
     use vox_testkit::wav_f32;
 
     /// 解析のフレームの値 F・G・H の組のピッチマークを、48000 フレームの一定の音 (0.25) から求めた値。
-    /// フレーム 0 だけが有声 (ホップ 480)。 F は 440 Hz (周期 109、探索幅 ±27) で、一定の音は同じ値の先頭を採るため
-    /// 間隔は 109 − 27 = 82。 G は 466.16 Hz (周期 103、±25) で間隔 78。 H は 493.88 Hz (周期 97、±24) で間隔 73。
+    /// フレーム 0 だけが有声 (ホップ 480)。 F は 440 Hz (周期 109、探索幅 ±27) で、一定の音はどの候補の窓も同じ
+    /// 形で相関がすべて 1.0 (0.25 の和は f64 で正確) になり、同じ値は先頭 (範囲の下端) を採るため、間隔は 109 − 27 = 82。
+    /// G は 466.16 Hz (周期 103、±25) で間隔 78。 H は 493.88 Hz (周期 97、±24) で間隔 73。
     /// (期待値は、この入力で求めたものを手で検算した値。 アルゴリズムを変えたら見直す)
     const JOB_MARKS_F: [u64; 6] = [0, 82, 164, 246, 328, 410];
     const JOB_MARKS_G: [u64; 6] = [0, 78, 156, 234, 312, 390];
@@ -1113,7 +1118,7 @@ mod pitch_mark_job {
         let values: Vec<u64> = marks.marks().iter().map(|mark| mark.0).collect();
         assert_eq!(values, expected);
         assert_eq!(marks.sample_rate(), 48000);
-        assert_eq!(marks.method_version(), 1);
+        assert_eq!(marks.method_version(), 2);
         assert_eq!(*marks.source(), source);
         assert_eq!(*marks.analysis(), hash_of(spec));
         assert_eq!(hash.to_string(), pitch_hex(source, spec, expected));

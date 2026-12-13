@@ -9,8 +9,8 @@ use vox_analysis::{
 };
 use vox_model::{AnalysisFrames, Cents, FrameClass};
 use vox_testkit::{
-    SynthNote, glide_cents, harmonic, noise, note_sequence, pulse_train, silence, vibrato_cents,
-    voice,
+    SynthNote, glide_cents, harmonic, noise, note_sequence, pulse_train, silence, two_peak_wave,
+    vibrato_cents, voice,
 };
 
 const SAMPLE_RATE: u32 = 48000;
@@ -316,7 +316,12 @@ fn p4_a_mark_sits_at_the_last_sample_of_the_run_and_not_before_the_start() {
 
 /// (位置, 高さ) のパルスを置いた、長さ 2400 の PCM。
 fn weighted_pulses(pulses: &[(usize, f32)]) -> Vec<f32> {
-    let mut pcm = vec![0.0_f32; 2400];
+    weighted_pulses_of(2400, pulses)
+}
+
+/// (位置, 高さ) のパルスを置いた、長さ `len` の PCM。
+fn weighted_pulses_of(len: usize, pulses: &[(usize, f32)]) -> Vec<f32> {
+    let mut pcm = vec![0.0_f32; len];
     for (position, height) in pulses {
         pcm[*position] = *height;
     }
@@ -347,23 +352,28 @@ fn the_search_range_is_a_quarter_period_on_each_side_of_the_prediction() {
         marks(&[(900, 1.0), (1300, 0.5), (1439, 1.0)]),
         vec![900, 1439]
     );
-    // 下の端 (841) は範囲の中。 外 (840) は範囲の外で、範囲の中の最大 (900) が選ばれる。
+    // 下の端 (841) は範囲の中。 外 (840) は範囲の外。 直前の窓 [481, 961) には 481 (1.0)、841 か 840 (1.0)、
+    // 900 (0.5) があり、エネルギーは 2.25。 範囲の中で相関が最大なのは、どちらも 900 (窓 [900, 1380) は 900 の
+    // 0.5 だけで、相関は 0.5 × 1.0 / √(2.25 × 0.25) = 0.667)。 841 の相関は 1.0 / √(2.25 × 1.25) = 0.596 で、
+    // 900 より小さい (山の高さは 841 のほうが高いが、相関は 900 のほうが高い)。 次は予測 1380 (1260 以上の窓には
+    // パルスがなく、相関は 0)。
     assert_eq!(
         marks(&[(481, 1.0), (841, 1.0), (900, 0.5)]),
-        vec![481, 841, 1201]
+        vec![481, 900, 1380]
     );
     assert_eq!(
         marks(&[(481, 1.0), (840, 1.0), (900, 0.5)]),
-        vec![481, 900, 1260]
+        vec![481, 900, 1380]
     );
 }
 
 #[test]
-fn equal_values_take_the_first_position() {
-    // 無音の PCM では、探す範囲の先頭が選ばれる: 480 から 480 未満、以後は予測 ± 120 の範囲の先頭。
+fn silence_places_the_later_marks_at_the_prediction() {
+    // 無音の PCM では、最初のマークは同じ値の先頭 (480)。 次は相関がすべて 0 なので予測 960 に置く。 その次の予測
+    // 1440 は区間の終わり。
     assert_eq!(
         marks_of(&vec![0.0_f32; 2400], &run_480_to_1440()),
-        vec![480, 840, 1200]
+        vec![480, 960]
     );
 }
 
@@ -527,6 +537,266 @@ fn an_empty_input_gives_no_marks() {
 }
 
 #[test]
-fn the_method_version_is_1() {
-    assert_eq!(PITCH_MARK_METHOD_VERSION, 1);
+fn the_method_version_is_2() {
+    assert_eq!(PITCH_MARK_METHOD_VERSION, 2);
+}
+
+// ---- f066: 2 つ目以降のマークを直前の 1 周期との正規化相関で置く (M1〜M4) ----
+
+/// 結果のマークが、有声の区間 (`runs` の (始まり, 終わりの外)) の中にだけあり、狭義に増え、`len` より小さいことを
+/// 確かめて、マークを返す。
+fn checked_marks(pcm: &[f32], frames: &AnalysisFrames, runs: &[(usize, usize)]) -> Vec<u64> {
+    let marks = marks_of(pcm, frames);
+    assert!(
+        marks.windows(2).all(|pair| pair[0] < pair[1]),
+        "狭義に増える: {marks:?}"
+    );
+    assert!(
+        marks.iter().all(|mark| *mark < pcm.len() as u64),
+        "音源の長さより小さい: {marks:?}"
+    );
+    assert!(
+        marks.iter().all(|mark| runs
+            .iter()
+            .any(|(start, end)| (*start as u64..*end as u64).contains(mark))),
+        "有声の区間の中だけにある: {marks:?}"
+    );
+    marks
+}
+
+/// 2 つの山の波形 (全フレーム有声、F0 は平均の音高) の、判定対象のすべての隣り合うマークの間隔が、その間の真の周期との
+/// 差が周期の 5% 以下であることを確かめる。
+fn assert_two_peak_intervals_within_5_percent(frequency: f64, jitter: f64, seed: u64) {
+    let wave = two_peak_wave(SAMPLE_RATE, frequency, jitter, seed, 96000);
+    let frames = voiced_frames(400, |_| cents_of(frequency));
+    let marks = checked_marks(&wave.pcm, &frames, &[(0, 96000)]);
+    let pairs = judged_pairs(&marks, wave.pcm.len());
+    assert!(!pairs.is_empty(), "{frequency} Hz: 判定対象の間隔がある");
+    for (first, second) in pairs {
+        let period = wave.period_from(first as usize);
+        assert!(
+            period.is_some(),
+            "{frequency} Hz: マーク {first} から 1 周期進む"
+        );
+        let period = period.unwrap_or(f64::NAN);
+        let interval = (second - first) as f64;
+        assert!(
+            (interval - period).abs() / period <= 0.05,
+            "{frequency} Hz (揺らぎ {jitter}): マーク {first} から {second} の間隔 {interval} が真の周期 {period} と 5% を超えて違う"
+        );
+    }
+}
+
+#[test]
+fn m1_two_peak_constant_tones_keep_every_interval_within_5_percent() {
+    for frequency in [100.0, 220.0, 440.0, 600.0] {
+        assert_two_peak_intervals_within_5_percent(frequency, 0.0, 7);
+    }
+}
+
+#[test]
+fn m2_two_peak_tones_with_2_percent_jitter_keep_every_interval_within_5_percent() {
+    for frequency in [100.0, 220.0, 440.0, 600.0] {
+        assert_two_peak_intervals_within_5_percent(frequency, 0.02, 7);
+    }
+}
+
+/// フレーム `frames_voiced` (番号の範囲) だけが有声で 100 Hz (周期 480) の、`frame_count` フレームの解析のフレームの値。
+fn voiced_100hz_frames(
+    frame_count: usize,
+    frames_voiced: std::ops::RangeInclusive<usize>,
+) -> AnalysisFrames {
+    let f0: Vec<Option<f64>> = (0..frame_count)
+        .map(|frame| frames_voiced.contains(&frame).then(|| cents_of(100.0)))
+        .collect();
+    frames_of(&f0)
+}
+
+#[test]
+fn m3_the_first_mark_takes_the_last_sample_of_the_first_period_and_not_the_next() {
+    // 最初の範囲は [480, 960)。 959 (0.5) は範囲の最後のサンプル、960 (1.0) は範囲のすぐ外。 最初のマークは 959。
+    // 次は、予測 1439 の範囲 (1319 以上 1439 以下) のどの窓にもパルスがなく、相関は 0 なので 1439。
+    let pcm = weighted_pulses(&[(959, 0.5), (960, 1.0)]);
+    let marks = checked_marks(&pcm, &run_480_to_1440(), &[(480, 1440)]);
+    assert_eq!(marks.first(), Some(&959));
+    assert_eq!(marks, vec![959, 1439]);
+}
+
+#[test]
+fn m3_equal_maxima_in_the_first_period_take_the_first() {
+    // 同じ高さ 1.0 の 500 と 700 では 500。 次は、予測 980 の範囲 (860 以上 1100 以下) のどの窓 [c, c + 480) にも
+    // パルスがなく、相関は 0 なので 980。
+    let pcm = weighted_pulses(&[(500, 1.0), (700, 1.0)]);
+    let marks = checked_marks(&pcm, &run_480_to_1440(), &[(480, 1440)]);
+    assert_eq!(marks.first(), Some(&500));
+    assert_eq!(marks, vec![500, 980]);
+}
+
+#[test]
+fn m3_a_run_shorter_than_a_period_takes_the_maximum_inside_the_run() {
+    // フレーム 10 だけ有声 (2400 以上 2640 未満)。 a + T = 2880 は b = 2640 より後なので、範囲は [2400, 2640)。
+    // 2700 (1.0) は区間の外なので、区間の中の最大 2500 (0.5) に置く。
+    let frames = voiced_100hz_frames(20, 10..=10);
+    let pcm = weighted_pulses_of(4800, &[(2500, 0.5), (2700, 1.0)]);
+    assert_eq!(checked_marks(&pcm, &frames, &[(2400, 2640)]), vec![2500]);
+    // 区間がちょうど 1 周期 (フレーム 10 と 11。 b = 2880 = a + T) なら、範囲は [2400, 2880) で、最後のサンプル
+    // 2879 (0.5) は範囲の中、2880 (1.0) は外。
+    let frames = voiced_100hz_frames(20, 10..=11);
+    let pcm = weighted_pulses_of(4800, &[(2879, 0.5), (2880, 1.0)]);
+    let marks = checked_marks(&pcm, &frames, &[(2400, 2880)]);
+    assert_eq!(marks.first(), Some(&2879));
+    assert_eq!(marks, vec![2879]);
+}
+
+/// `run_480_to_1440` の区間で、`pulses` を置いた PCM のマーク (有声の区間の中だけにあり、狭義に増えることも確かめる)。
+fn run_marks(pulses: &[(usize, f32)]) -> Vec<u64> {
+    checked_marks(&weighted_pulses(pulses), &run_480_to_1440(), &[(480, 1440)])
+}
+
+#[test]
+fn m4a_the_mark_goes_to_the_best_correlation_and_not_to_the_highest_peak() {
+    // 最初のマークは 481。 次は予測 961 で、範囲は 841 以上 1081 以下。 直前の窓 [481, 961) には 481 (1.0) と
+    // 581 (0.9) があり、エネルギーは 1.81。 961 の窓 [961, 1441) には 961 (0.9) と 1061 (1.0) があり、間隔 100 が
+    // そろうので、相関は (1.0 × 0.9 + 0.9 × 1.0) / 1.81 = 0.995。 いちばん高い山 1061 の窓は 1061 だけで、相関は
+    // 1.0 / √1.81 = 0.743。 相関が最大の 961 に置く (山の高さが最大の 1061 には置かない)。
+    assert_eq!(
+        run_marks(&[(481, 1.0), (581, 0.9), (961, 0.9), (1061, 1.0)]),
+        vec![481, 961]
+    );
+}
+
+#[test]
+fn m4b_equal_correlations_take_the_first_candidate() {
+    // 直前の窓 [481, 961) は 481 (1.0) だけ。 1000 の窓 [1000, 1480) は 1000 (1.5) と 1020 (3.0) で、相関は
+    // 1.5 / √11.25 = 0.447。 1020 の窓 [1020, 1500) は 1020 (3.0) と 1490 (6.0) で、相関は 3.0 / √45 = 0.447。
+    // 45 = 4 × 11.25 なので 2 つの相関はビット単位で等しく、先頭の 1000 を採る。
+    assert_eq!(
+        run_marks(&[(481, 1.0), (1000, 1.5), (1020, 3.0), (1490, 6.0)]),
+        vec![481, 1000]
+    );
+}
+
+#[test]
+fn m4c_a_silent_range_places_the_mark_at_the_prediction() {
+    // 範囲 [841, 1081] のどの窓 [c, c + 480) にもパルスがなく、相関は 0 (最大が 0 以下) なので、予測 961 に置く。
+    assert_eq!(run_marks(&[(481, 1.0)]), vec![481, 961]);
+}
+
+#[test]
+fn m4c_a_tiny_positive_correlation_is_taken() {
+    // 1050 (0.01) の窓は 1050 の 0.01 だけで、相関は 1.0 × 0.01 / √(1.0 × 0.0001) = 1.0 (0 より大きい) なので採る。
+    assert_eq!(run_marks(&[(481, 1.0), (1050, 0.01)]), vec![481, 1050]);
+}
+
+#[test]
+fn m4c_all_negative_correlations_place_the_mark_at_the_prediction() {
+    // 841 以上 1081 以下のすべてが −0.5。 直前の窓は 481 (1.0) だけなので、どの候補の相関も 1.0 × (−0.5) / √(…) < 0。
+    // 最大が 0 以下なので、予測 961 に置く (範囲の先頭の 841 には置かない)。
+    let pulses: Vec<(usize, f32)> = std::iter::once((481, 1.0))
+        .chain((841..=1081).map(|position| (position, -0.5)))
+        .collect();
+    assert_eq!(run_marks(&pulses), vec![481, 961]);
+}
+
+#[test]
+fn m4f_the_low_end_of_the_range_is_taken_and_one_below_is_not() {
+    // 直前の窓 [481, 961) は 481 と 482 と 840 と 841 (どれも 1.0) で、エネルギーは 4。 範囲は 841 以上 1081 以下。
+    // 840 の窓 [840, 1320) は 840 と 841 で、相関は 2 / √(4 × 2) = 0.707 だが、範囲の外。 841 の窓 [841, 1321) は
+    // 841 だけで、相関は 1 / √(4 × 1) = 0.5 で、範囲の中の最大 (ほかの窓にはパルスがない)。 次は予測 1321 (窓にパルスがなく、
+    // 相関は 0)。
+    assert_eq!(
+        run_marks(&[(481, 1.0), (482, 1.0), (840, 1.0), (841, 1.0)]),
+        vec![481, 841, 1321]
+    );
+}
+
+#[test]
+fn m4f_the_high_end_of_the_range_is_taken_and_one_above_is_not() {
+    // 直前の窓 [481, 961) は 481 と 482 (1.0) で、エネルギーは 2。 範囲は 841 以上 1081 以下。 1082 の窓 [1082, 1562) は
+    // 1082 と 1083 で、相関は 2 / √(2 × 2) = 1.0 だが、範囲の外。 1081 の窓 [1081, 1561) は 1082 (位置 1) と 1083
+    // (位置 2) で、482 (位置 1) だけがそろい、相関は 1 / √(2 × 2) = 0.5 で、範囲の中の最大。
+    assert_eq!(
+        run_marks(&[(481, 1.0), (482, 1.0), (1082, 1.0), (1083, 1.0)]),
+        vec![481, 1081]
+    );
+}
+
+#[test]
+fn m4f_the_last_sample_of_the_run_is_taken_and_the_run_end_is_not() {
+    // 最初のマークは 900 (900 と 901 は同じ値で先頭)。 予測 1380 で、範囲は 1260 以上 1439 以下 (区間の中)。
+    // 直前の窓 [900, 1380) は 900 と 901 で、エネルギーは 2。 1440 の窓は 1440 と 1441 で、相関は 1.0 だが区間の外。
+    // 1439 の窓 [1439, 1919) は 1440 (位置 1) と 1441 (位置 2) で、901 (位置 1) だけがそろい、相関は 0.5。
+    assert_eq!(
+        run_marks(&[(900, 1.0), (901, 1.0), (1440, 1.0), (1441, 1.0)]),
+        vec![900, 1439]
+    );
+}
+
+/// フレーム 2 から 9 が有声で 100 Hz (周期 480) の、10 フレームの解析のフレームの値 (区間は PCM の終わり 2400 まで続く)。
+fn run_480_to_the_end() -> AnalysisFrames {
+    voiced_100hz_frames(10, 2..=9)
+}
+
+fn end_run_marks(pulses: &[(usize, f32)]) -> Vec<u64> {
+    checked_marks(
+        &weighted_pulses(pulses),
+        &run_480_to_the_end(),
+        &[(480, 2400)],
+    )
+}
+
+#[test]
+fn m4d_candidates_are_narrowed_to_windows_inside_the_pcm() {
+    // 最初のマークは 959 (範囲 [480, 960) のただ 1 つのパルス)。 次は 1439 (予測。 窓 [959, 1439) の 959 と
+    // そろう 1439 の相関は 1 / √2 = 0.707)。 その次は p = 1439、q = 1919、e = 2400 − 480 − 1919 = 1 で、候補は
+    // 1918 以上 1920 以下 (c + 480 が PCM の長さ 2400 以下)。 1918 と 1919 の窓にはそろうパルスがなく相関は 0。
+    // 1920 の窓 [1920, 2400) は 1920 (0.5) と 1921 (1.0) で、相関は 0.5 / √(2 × 1.25) = 0.316 なので 1920 を採る。
+    // 絞らなければ、1917 (窓 [1917, 2397) の 1917、1920、1921 で、相関は 1 / √(2 × 2.25) = 0.471) か、窓が PCM の外に
+    // はみ出す 1921 (c + 480 = 2401) を採りうる。
+    assert_eq!(
+        end_run_marks(&[
+            (959, 1.0),
+            (1439, 1.0),
+            (1917, 1.0),
+            (1920, 0.5),
+            (1921, 1.0)
+        ]),
+        vec![959, 1439, 1920]
+    );
+}
+
+#[test]
+fn m4d_e_of_0_places_the_only_candidate() {
+    // p = 1440、q = 1920、e = 2400 − 480 − 1920 = 0 で、候補は 1920 だけ (窓 [1920, 2400) にパルスはなく、相関は 0 なので
+    // 予測 1920 に置く)。 1919 (2.0) は候補ではない。 そこまでは 480、960、1440 のパルスにそろう (相関 1、1、1 / √5)。
+    assert_eq!(
+        end_run_marks(&[(480, 1.0), (960, 1.0), (1440, 1.0), (1919, 2.0)]),
+        vec![480, 960, 1440, 1920]
+    );
+}
+
+#[test]
+fn m4d_a_negative_e_places_the_mark_at_the_prediction() {
+    // p = 1441、q = 1921、e = 2400 − 480 − 1921 = −1 (q の窓 [1921, 2401) が PCM の外にはみ出す)。 panic せず、
+    // 予測 1921 に置く。 1900 (2.0) には置かない。
+    assert_eq!(
+        end_run_marks(&[(481, 1.0), (961, 1.0), (1441, 1.0), (1900, 2.0)]),
+        vec![481, 961, 1441, 1921]
+    );
+}
+
+#[test]
+fn m4e_non_finite_samples_count_as_zero() {
+    // 961 の窓 [961, 1441) は 961 (1.0) と、0 として扱う NaN (970)、+∞ (1000)、−∞ (1100)。 相関は 1.0 で、
+    // 結果は [481, 961] (NaN で最大の選び方が崩れない)。
+    assert_eq!(
+        run_marks(&[
+            (481, 1.0),
+            (961, 1.0),
+            (970, f32::NAN),
+            (1000, f32::INFINITY),
+            (1100, f32::NEG_INFINITY),
+        ]),
+        vec![481, 961]
+    );
 }

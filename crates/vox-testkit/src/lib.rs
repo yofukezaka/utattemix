@@ -8,8 +8,8 @@ mod temp;
 mod wav;
 
 pub use signal::{
-    SynthNote, glide, glide_cents, harmonic, noise, note_sequence, pulse_train, silence, sine,
-    sine_pcm16, sine_with_phase, vibrato, vibrato_cents, voice,
+    SynthNote, TwoPeakWave, glide, glide_cents, harmonic, noise, note_sequence, pulse_train,
+    silence, sine, sine_pcm16, sine_with_phase, two_peak_wave, vibrato, vibrato_cents, voice,
 };
 pub use temp::TempDir;
 pub use wav::{wav_f32, wav_pcm16, wav_pcm24};
