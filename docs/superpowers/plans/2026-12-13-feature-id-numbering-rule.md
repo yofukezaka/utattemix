@@ -34,5 +34,5 @@ V1〜V10 はすべてコマンドで確かめる (Task 1 の確認の手順)。 
 - [ ] V1・V2・V3〜V7・V9 (workflow-1): Issue の本文から W2〜W4 と W1 の置き換え後の末尾のコードブロックを取り出し、どれも `docs/rules/workflow-1-design-stage.md` に部分文字列として含まれる。 W2 の置き換え前の箇条は含まれない。 `### feature-id の採番` の行が `## spec-writer への委譲` より後で `## レビューゲート` より前にある
 - [ ] V8 (spec-writer.md): S1〜S4 のコードブロックがどれも含まれる。 S1 の置き換え前の箇条は含まれない。 S4 の段落が `## 入力` の中、S2 が `## 守ること` の中、S3 が `## 完了報告` の中にある
 - [ ] V9 リンク: W3 と S2・S4 の相対リンクの先のファイルが存在する
-- [ ] V10: `git diff --stat main` のファイルが workflow-1、spec-writer.md、この計画だけ。 `git diff main -- docs/rules/workflow-1-design-stage.md .claude/agents/spec-writer.md` の削除行が W2 と S1 の置き換え前の箇条と、W1 で「。 」を足す前の手順 3 の箇条の行、W4 で文を続ける前の段落の行だけ
+- [ ] V10: `git diff --stat origin/main` のファイルが workflow-1、spec-writer.md、この計画だけ。 `git diff origin/main -- docs/rules/workflow-1-design-stage.md .claude/agents/spec-writer.md` の削除行が W2 と S1 の置き換え前の箇条と、W1 で「。 」を足す前の手順 3 の箇条の行、W4 で文を続ける前の段落の行だけ
 - [ ] コミット `docs: feature-id の採番の規則を設計ステージの規約に加える (#121)`
