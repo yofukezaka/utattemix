@@ -1774,14 +1774,14 @@ impl Session {
     /// 数え (未保存の変更の判定)、そのソースを使うトラックが鳴るよう、再生用スナップショットを作り直す。
     fn source_relinked(&mut self, hash: SourceHash) {
         self.relink_count += 1;
-        // 版は変わらない。 参照切れで再生用の入力を持たなかったトラックだけが、新しく入力を持つ
+        // 版は変わらない (失敗したレンダリングのキーは忘れない)。 参照切れで再生用の入力を持たなかったトラックだけが、
+        // 新しく入力を持つ
         let document = Arc::clone(self.document());
         let inputs = RenderInputs {
             analysis: &self.analysis,
             pitch_marks: &self.pitch_marks,
         };
-        self.playback
-            .document_changed(&document, &document, &self.registry, &inputs);
+        self.playback.refresh(&document, &self.registry, &inputs);
         // そのソースを使う、解析結果のない歌ってみたボーカルを自動で解析する
         self.auto_analyze_tracks(|track| track.source == hash);
         // 再リンクしたソースの組は、以前に失敗していても、もう一度求める
@@ -1940,6 +1940,20 @@ impl Session {
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn set_voice_renderer_for_test(&mut self, renderer: Arc<dyn vox_render::VoiceRenderer>) {
         self.playback.set_voice_renderer(renderer);
+    }
+
+    /// ソース `hash` の再リンクが完了したときの後始末を行う (テスト用。 参照切れの状態は作らない)。
+    #[cfg(test)]
+    pub(crate) fn source_relinked_for_test(&mut self, hash: vox_model::SourceHash) {
+        self.source_relinked(hash);
+    }
+
+    /// ワーカープール (解析とレンダリングが共有する) のスレッドの数を決める (テスト用。 最初のジョブを出す前に呼ぶ)。
+    #[cfg(test)]
+    pub(crate) fn set_worker_threads_for_test(&mut self, threads: usize) {
+        let pool = WorkerPool::with_threads(threads);
+        self.pool = Arc::clone(&pool);
+        self.playback.set_worker_pool(pool);
     }
 
     /// レンダリング結果のキャッシュの容量 (バイト) を替える (テスト用。 キャッシュは空になる)。

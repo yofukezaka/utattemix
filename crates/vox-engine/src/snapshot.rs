@@ -125,7 +125,8 @@ impl PlaybackSegment {
 pub(crate) struct TrackInput<'a> {
     segments: &'a [PlaybackSegment],
     channels: usize,
-    /// トラックのフレーム数 (最後の要素の終わり)。 読める範囲の終わりで、フェードアウトの基準になる。
+    /// トラックのフレーム数 (最後の要素の終わり)。 読む範囲の終わりで、フェードアウトの基準になる。 要素のサンプルが
+    /// 範囲より短くても、この値で切る (読めないフレームも、`index_at` は `Some` を返し、`frame_at`・`fill` は 0.0 にする)。
     length: u64,
     pub(crate) mix: TrackMix,
 }
@@ -576,6 +577,43 @@ mod tests {
         for size in [1, 2, 3, 7, 100] {
             assert_eq!(
                 fill_in_pieces(&input, 8, size),
+                expected,
+                "pieces of {size}"
+            );
+        }
+    }
+
+    #[test]
+    fn fill_fades_a_rendered_element_at_the_head_of_the_track() {
+        // 曲の頭の `[0,3)` が `Rendered [10, 20, 30]`、`[3,6)` が `Source` (`4, 5, 6`)。 フェードイン 3・フェードアウト 3。
+        // フェードインの係数は 0 ÷ 3 = 0、1 ÷ 3 = 0.33333334、2 ÷ 3 = 0.6666667。 フェードアウトは `Source` の `[3,6)` にだけ当たり、
+        // 係数は 2 ÷ 3、1 ÷ 3、0 ÷ 3。
+        let track = list_track(
+            1,
+            vec![
+                (0, 3, Element::Rendered(vec![10.0, 20.0, 30.0])),
+                (3, 6, Element::Source(eight())),
+            ],
+            1,
+            48000,
+        );
+        let mix = TrackMix {
+            fade_in: FrameCount(3),
+            fade_out: FrameCount(3),
+            ..TrackMix::UNITY
+        };
+        let input = TrackInput::new(&track.segments, 1, mix);
+        let expected = [
+            0.0,
+            20.0 * 0.333_333_34_f32,
+            30.0 * 0.666_666_7_f32,
+            4.0 * 0.666_666_7_f32,
+            5.0 * 0.333_333_34_f32,
+            0.0,
+        ];
+        for size in [1, 2, 6, 100] {
+            assert_eq!(
+                fill_in_pieces(&input, 6, size),
                 expected,
                 "pieces of {size}"
             );

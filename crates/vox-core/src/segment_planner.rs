@@ -264,7 +264,6 @@ impl SegmentPlanner {
             let view = Arc::clone(view);
             // 鳴らし続けている結果は、キャッシュでも最近使ったものにする (外れていれば何も起きない)
             let _ = self.render_cache.get(&key);
-
             self.touched.insert(key, Arc::clone(&view));
             return Resolved::Ready(view);
         }
@@ -355,6 +354,12 @@ impl SegmentPlanner {
     pub(crate) fn set_renderer(&mut self, renderer: Arc<dyn VoiceRenderer>) {
         self.jobs.set_renderer(Arc::clone(&renderer));
         self.renderer = renderer;
+    }
+
+    /// ジョブを動かすワーカープールを替える (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn set_pool(&mut self, pool: Arc<WorkerPool>) {
+        self.jobs.set_pool(pool);
     }
 
     /// キャッシュの容量を替える。 キャッシュは空になる (テスト用)。

@@ -45,7 +45,7 @@ const A_RANGE: SourceRange = span_of(3_840, 15_360);
 const B_RANGE: SourceRange = span_of(18_240, 29_760);
 /// フレーズ C のレンダリングの範囲 (前は隣まで 4800 でのりしろ 960、後ろは隣がなく既定の 960)。
 const C_RANGE: SourceRange = span_of(32_640, 44_160);
-/// レンダリング結果 1 つのバイト数 (A も B も 11520 フレーム、モノラルで 4 バイト)。
+/// レンダリング結果 1 つのバイト数 (A も B も C も 11520 フレーム、モノラルで 4 バイト)。
 const RESULT_BYTES: usize = 46_080;
 
 const fn span_of(start: u64, end: u64) -> SourceRange {
@@ -712,11 +712,121 @@ fn s8_a_panicking_renderer_falls_back_to_the_source() {
     assert!(rig.events.is_empty());
 }
 
+/// 版が変わらない再リンクの完了は、失敗したジョブのキーを忘れない (同じキーのジョブを出し直さない)。
+#[test]
+fn a_relink_does_not_forget_a_failed_render() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    rig.loaded
+        .session
+        .set_voice_renderer_for_test(Arc::new(PanickingRenderer));
+    rig.insert_marks();
+    rig.show(phrases_with(raise(3, 100.0)));
+    rig.wait_until("失敗の結果", |session| {
+        session.render_failures_for_test() == 1
+    });
+    assert_eq!(rig.started(), 1);
+
+    // 別のソースの再リンクが完了する (ドキュメントの版は同じ)
+    rig.loaded
+        .session
+        .source_relinked_for_test(SourceHash([9; 32]));
+    rig.settle();
+
+    assert_eq!(rig.started(), 1);
+    assert_eq!(rig.loaded.session.render_failures_for_test(), 1);
+    assert_whole_source(&rig.loaded.session, 0, 1);
+    rig.assert_plays_the_source("再リンクの後");
+    assert!(rig.events.is_empty());
+}
+
 fn gain_on_note(id: u64, mut note: Note) -> Note {
     if note.id == NoteId(id) {
         note.gain_db.manual = Some(-3.0);
     }
     note
+}
+
+/// 要求と合わない結果を返すレンダラーの、合わなさ方。
+#[derive(Clone, Copy)]
+enum Malformed {
+    /// サンプルが要求の範囲より 1 フレーム少ない。
+    OneFrameShort,
+    /// サンプルが要求の範囲より 1 フレーム多い。
+    OneFrameLong,
+    /// サンプルの数は合うが、範囲が要求より 1 フレーム後ろにずれている。
+    RangeShifted,
+}
+
+/// `PsolaRenderer` で描いた結果を、`Malformed` のとおりに崩して返すレンダラー。
+struct MalformedRenderer(Malformed);
+
+impl VoiceRenderer for MalformedRenderer {
+    fn method(&self) -> &'static str {
+        "malformed-1"
+    }
+
+    fn render(&self, input: &PhraseRenderInput<'_>) -> RenderedSegment {
+        let mut rendered = PsolaRenderer.render(input);
+        match self.0 {
+            Malformed::OneFrameShort => {
+                rendered.samples.pop();
+            }
+            Malformed::OneFrameLong => rendered.samples.push(0.0),
+            Malformed::RangeShifted => {
+                rendered.range = span_of(rendered.range.start.0 + 1, rendered.range.end.0 + 1);
+            }
+        }
+        rendered
+    }
+}
+
+/// 要求と合わない結果は、失敗と同じに扱う (音源を鳴らし、同じ版の間は出し直さず、キャッシュにも入れない)。
+#[track_caller]
+fn assert_malformed_result_is_a_failure(malformed: Malformed) {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    rig.loaded
+        .session
+        .set_voice_renderer_for_test(Arc::new(MalformedRenderer(malformed)));
+    rig.insert_marks();
+    rig.show(phrases_with(raise(3, 100.0)));
+    // 結果を受けたら (失敗として扱うなら failed に、さもなければ列に入る)
+    rig.wait_until("結果を受ける", |session| {
+        session.render_failures_for_test() == 1 || !rendered_ranges(&column(session)).is_empty()
+    });
+    assert_eq!(rig.loaded.session.render_failures_for_test(), 1);
+
+    rig.settle();
+    assert_eq!(rig.started(), 1);
+    assert_whole_source(&rig.loaded.session, 0, 1);
+    rig.assert_plays_the_source("合わない結果の後");
+
+    // 版を変えると、同じキーのジョブを 1 回だけ出し直す (結果がキャッシュに入っていれば、出し直さない)
+    rig.show(phrases_with(|note| gain_on_note(1, raise(3, 100.0)(note))));
+    assert_eq!(rig.started(), 2);
+    rig.wait_until("2 回目の結果", |session| {
+        session.render_failures_for_test() == 1
+    });
+    rig.settle();
+    assert_eq!(rig.started(), 2);
+    rig.assert_plays_the_source("2 回目の合わない結果の後");
+    assert!(rig.events.is_empty());
+}
+
+#[test]
+fn a_result_one_frame_short_is_a_failure() {
+    assert_malformed_result_is_a_failure(Malformed::OneFrameShort);
+}
+
+#[test]
+fn a_result_one_frame_long_is_a_failure() {
+    assert_malformed_result_is_a_failure(Malformed::OneFrameLong);
+}
+
+#[test]
+fn a_result_for_another_range_is_a_failure() {
+    assert_malformed_result_is_a_failure(Malformed::RangeShifted);
 }
 
 // ---- S16 ----
@@ -993,6 +1103,8 @@ fn assert_source_column(rig: &Rig) {
 fn s5_the_previous_list_plays_until_rendering_finishes() {
     let tmp = TempDir::new("render-playback");
     let mut rig = Rig::new(&tmp);
+    // 版 2 と版 3・4 の待ちで、2 つのジョブを同時にレンダラーへ入れるので、スレッド数を 2 に決める
+    rig.loaded.session.set_worker_threads_for_test(2);
     // ジョブごとに門を持つ (版 1 から版 4 の順に、門 0 から門 3)。 完了の順を決めて確かめる
     let (renderer, gates) = SequencedRenderer::new(4, false);
     rig.loaded
@@ -1151,6 +1263,71 @@ fn s5_a_track_without_a_previous_list_plays_the_source() {
     assert!(rig.events.is_empty());
 }
 
+// ---- ワーカープールのスレッド数 ----
+
+/// 版 1 と版 2 (どちらもフレーズ B の中心音高が違うので、別のキーのジョブ) を出した後、ジョブがレンダラーに入った数が
+/// `want` で落ち着くまで待つ。
+fn show_two_versions_and_wait(rig: &mut Rig, renderer: &SequencedRenderer, want: usize) {
+    rig.show(phrases_with(raise(3, 100.0)));
+    rig.wait_until("1 つ目のレンダリングが始まる", |_| {
+        renderer.entered() >= 1
+    });
+    rig.show(phrases_with(raise(3, 200.0)));
+    assert_eq!(rig.started(), 2);
+    // 入れるなら、入るのを待つ。 入れないなら、少し待っても入らないことを確かめる
+    let deadline = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < deadline && renderer.entered() < want {
+        rig.poll();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn one_worker_thread_renders_one_job_at_a_time() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    rig.loaded.session.set_worker_threads_for_test(1);
+    let (renderer, gates) = SequencedRenderer::new(2, false);
+    rig.loaded
+        .session
+        .set_voice_renderer_for_test(renderer.clone());
+    rig.insert_marks();
+
+    show_two_versions_and_wait(&mut rig, &renderer, 2);
+    // 1 つ目が門で止まっている間、2 つ目は始まらない
+    assert_eq!(renderer.entered(), 1);
+
+    // 1 つ目が終わると、2 つ目が始まる
+    gates[0].send(()).expect("レンダラーが待っている");
+    rig.wait_until("2 つ目のレンダリングが始まる", |_| {
+        renderer.entered() == 2
+    });
+    gates[1].send(()).expect("レンダラーが待っている");
+    rig.wait_rendered(&[B_RANGE]);
+}
+
+#[test]
+fn two_worker_threads_render_two_jobs_at_once() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    rig.loaded.session.set_worker_threads_for_test(2);
+    let (renderer, gates) = SequencedRenderer::new(2, false);
+    rig.loaded
+        .session
+        .set_voice_renderer_for_test(renderer.clone());
+    rig.insert_marks();
+
+    show_two_versions_and_wait(&mut rig, &renderer, 2);
+    // どちらの門も閉じたまま、2 つのジョブがレンダラーに入っている
+    assert_eq!(renderer.entered(), 2);
+    assert_eq!(renderer.finished(), 0);
+
+    for gate in &gates {
+        gate.send(()).expect("レンダラーが待っている");
+    }
+    rig.wait_rendered(&[B_RANGE]);
+}
+
 // ---- S12 ----
 
 /// 差し替えの前のジョブの結果であることを示す、本物ではないサンプルの値。
@@ -1216,6 +1393,8 @@ impl VoiceRenderer for SequencedRenderer {
 /// 編集値を持つフレーズ B のレンダリングを、門の前で止めた状態 (順番 0 のジョブが入っている)。
 fn stalled_rig(tmp: &TempDir) -> (Rig, Arc<SequencedRenderer>, Vec<Sender<()>>) {
     let mut rig = Rig::new(tmp);
+    // 差し替えの前のジョブと新しいジョブを同時にレンダラーへ入れるので、スレッド数を 2 に決める
+    rig.loaded.session.set_worker_threads_for_test(2);
     let (renderer, gates) = SequencedRenderer::new(2, true);
     rig.loaded
         .session

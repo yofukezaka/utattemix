@@ -346,6 +346,12 @@ impl Playback {
         self.planner.set_renderer(renderer);
     }
 
+    /// レンダリングのジョブを動かすワーカープールを替える (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn set_worker_pool(&mut self, pool: Arc<crate::worker_pool::WorkerPool>) {
+        self.planner.set_pool(pool);
+    }
+
     /// レンダリング結果のキャッシュの容量を替える (テスト用)。
     #[cfg(any(test, feature = "test-hooks"))]
     pub(crate) fn set_render_cache_capacity(&mut self, bytes: usize) {
@@ -438,7 +444,8 @@ impl Playback {
         self.rebuild(old, new, registry, inputs);
     }
 
-    /// 版を変えずに、列を作り直して差し替える (ピッチマークが加わったとき、レンダリングの結果を受けたとき)。 失敗した
+    /// 版を変えずに、列を作り直して差し替える (ピッチマークが加わったとき、レンダリングの結果を受けたとき、再リンクが
+    /// 完了したとき)。 失敗した
     /// レンダリングのキーは忘れない。 入力の版番号は変えない。
     pub(crate) fn refresh(
         &mut self,

@@ -110,6 +110,12 @@ impl RenderJobs {
         self.started
     }
 
+    /// ジョブを動かすワーカープールを替える (テスト用。 動いているジョブは、前のプールで動き続ける)。
+    #[cfg(test)]
+    pub(crate) fn set_pool(&mut self, pool: Arc<WorkerPool>) {
+        self.pool = pool;
+    }
+
     /// レンダリングの手法を差し替える (テスト用)。
     #[cfg(any(test, feature = "test-hooks"))]
     pub(crate) fn set_renderer(&mut self, renderer: Arc<dyn VoiceRenderer>) {
@@ -127,6 +133,7 @@ fn run(renderer: &dyn VoiceRenderer, request: RenderRequest) -> RenderDone {
         frames,
         pitch_marks,
     } = request;
+    let channels = usize::from(source.channels());
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         renderer.render(&PhraseRenderInput {
             source: source.as_ref(),
@@ -137,7 +144,8 @@ fn run(renderer: &dyn VoiceRenderer, request: RenderRequest) -> RenderDone {
         })
     }));
     let result = match outcome {
-        Ok(rendered) => Ok(Arc::new(rendered)),
+        // 失敗の結果は、受けた側 (`SegmentPlanner::poll_renders`) がログに残す
+        Ok(rendered) => check_rendered(&rendered, range, channels).map(|()| Arc::new(rendered)),
         Err(payload) => {
             log_panic("render", payload.as_ref());
             Err(panic_message(payload.as_ref())
@@ -146,6 +154,30 @@ fn run(renderer: &dyn VoiceRenderer, request: RenderRequest) -> RenderDone {
         }
     };
     RenderDone { key, result }
+}
+
+/// 結果の範囲が要求した範囲で、サンプルの数が `範囲のフレーム数 × チャンネル数` と等しいか。 合わなければ、読む側
+/// (`fill`・`frame_at`) が足りない部分を無音にしてしまうので、結果として使わない。
+fn check_rendered(
+    rendered: &RenderedSegment,
+    range: SourceRange,
+    channels: usize,
+) -> Result<(), String> {
+    if rendered.range != range {
+        return Err(format!(
+            "レンダリング結果の範囲 {:?} が要求した範囲 {range:?} と違います",
+            rendered.range
+        ));
+    }
+    let frames = usize::try_from(range.end.0.saturating_sub(range.start.0)).unwrap_or(usize::MAX);
+    let expected = frames.saturating_mul(channels);
+    if rendered.samples.len() != expected {
+        return Err(format!(
+            "レンダリング結果のサンプル数 {} が要求した {expected} と違います",
+            rendered.samples.len()
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -261,7 +293,7 @@ mod tests {
         )
     }
 
-    /// 4 フレームの入力。 `range_end` を変えると別のキーになる。
+    /// 4 フレームの入力。 `range` を変えると別のキーになる。
     fn request_with(samples: Vec<f32>, range: SourceRange) -> RenderRequest {
         let phrase = phrase(note(range.start.0, range.end.0));
         RenderRequest {
