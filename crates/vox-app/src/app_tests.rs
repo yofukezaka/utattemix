@@ -584,11 +584,12 @@ impl Fixture {
     ///
     /// 出力デバイスのレートと違うレートの音源を読み込むと、ストリームの開き直しがワーカーで非同期に進み、
     /// 「歌ってみたボーカルがない」知らせはその完了後に消える (ステータス表示が 1 行減り、表示の高さが変わる)。
-    /// 完了を待たないと、後の `calibrate` や操作の途中で表示の高さが変わる (Issue #141)。
+    /// 完了を待たないと、後の `calibrate` や操作の途中で表示の高さや部品の位置が変わる (Issue #141)。
     fn load(&mut self, path: &Path) {
         self.start_load("歌ってみたボーカル", path);
         self.wait_jobs();
-        self.session_mut().wait_audio_idle();
+        // 開き直しの結果は次の描画で反映され、消えた知らせの分の配置は、その次の描画で落ち着く
+        self.settle();
         self.harness.run();
     }
 

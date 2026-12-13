@@ -192,6 +192,14 @@ fn load_waits_for_the_stream_reopen_so_the_no_cover_vocal_notice_is_gone() {
         !fixture.has_label(NO_COVER_VOCAL_NOTICE),
         "読み込みから戻った時点で知らせが消えている"
     );
+    // 知らせが消えたあとの配置が、戻った時点で落ち着いている (続けて描画しても動かない)
+    let tabs_top = fixture.app().layout().lower_tabs.map(|rect| rect.top());
+    fixture.harness.run_steps(3);
+    assert_eq!(
+        fixture.app().layout().lower_tabs.map(|rect| rect.top()),
+        tabs_top,
+        "読み込みから戻った時点で下段の位置が落ち着いている"
+    );
     fixture.calibrate_default(Some(1000.0));
     assert_eq!(fixture.app().lanes_view_height(), 400.0);
     releaser.join().unwrap();
