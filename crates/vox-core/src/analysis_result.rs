@@ -52,6 +52,8 @@ pub(crate) fn notes_from_output(
                 manual: None,
             },
             muted: false,
+            curve_override: None,
+            boundaries_edited: false,
         })
         .collect()
 }
@@ -141,8 +143,8 @@ mod tests {
     use std::sync::Arc;
 
     use vox_model::{
-        Cents, ExpressionTag, FrameCount, FrameOffset, Layered, OutputSpan, Phrase, SourceFrame,
-        SourceRange, TimingLayers, TrackFrame,
+        Cents, CurveOverride, CurveSpan, ExpressionTag, FrameCount, FrameOffset, Layered,
+        OutputSpan, Phrase, SourceFrame, SourceRange, TimingLayers, TrackFrame,
     };
 
     use super::*;
@@ -199,6 +201,8 @@ mod tests {
                 manual: None,
             },
             muted: false,
+            curve_override: None,
+            boundaries_edited: false,
         }
     }
 
@@ -298,6 +302,21 @@ mod tests {
         assert_eq!(note.confidence, 0.75);
         assert_eq!(note.tags, BTreeSet::from([ExpressionTag::Vibrato]));
         assert!(!note.muted);
+    }
+
+    #[test]
+    fn notes_from_output_has_no_curve_and_no_boundary_mark() {
+        let notes = notes_from_output(
+            &[analyzed(0, 4800, 6000.0), analyzed(9600, 14400, 6200.0)],
+            NoteId(1),
+            timebase(),
+        );
+        assert_eq!(notes.len(), 2);
+        for note in &notes {
+            assert_eq!(note.curve_override, None);
+            assert!(!note.boundaries_edited);
+            assert!(!note.has_manual_edit());
+        }
     }
 
     #[test]
@@ -457,6 +476,78 @@ mod tests {
                 .phrases
                 .iter()
                 .all(|phrase| !Arc::ptr_eq(phrase, &untouched))
+        );
+    }
+
+    /// `src` が `start..end` で、2 点のカーブだけを描いた音符。
+    fn curved_note(id: u64, start: u64, end: u64) -> Note {
+        let span = CurveSpan::new(vec![
+            (SourceFrame(start), Cents(0.0)),
+            (SourceFrame(start + 100), Cents(-30.0)),
+        ]);
+        assert!(span.is_some());
+        let curve = CurveOverride::new(
+            vec![span.unwrap()],
+            SourceRange {
+                start: SourceFrame(start),
+                end: SourceFrame(end),
+            },
+        );
+        assert!(curve.is_some());
+        let mut note = plain_note(id, start, end);
+        note.curve_override = curve;
+        note
+    }
+
+    /// 境界の印だけを持つ音符。
+    fn boundary_marked_note(id: u64, start: u64, end: u64) -> Note {
+        let mut note = plain_note(id, start, end);
+        note.boundaries_edited = true;
+        note
+    }
+
+    #[test]
+    fn ns14_reanalysis_keeps_phrases_with_a_curve_or_a_boundary_mark() {
+        let curved = phrase(vec![curved_note(1, 10000, 15000)]);
+        let marked = phrase(vec![boundary_marked_note(2, 30000, 31000)]);
+        let untouched = phrase(vec![plain_note(3, 50000, 51000)]);
+        let current = analysis(
+            vec![
+                Arc::clone(&curved),
+                Arc::clone(&marked),
+                Arc::clone(&untouched),
+            ],
+            4,
+        );
+        let merged = merge_analysis(
+            Some(&current),
+            &[
+                analyzed(10000, 15000, 6000.0), // 描いたカーブのフレーズと重なる: 捨てる
+                analyzed(30000, 31000, 6000.0), // 境界の印のフレーズと重なる: 捨てる
+                analyzed(50000, 51000, 6000.0), // 何もないフレーズと同じ範囲: 新しい音符が残る
+                analyzed(70000, 71000, 6000.0),
+            ],
+            hash(0x99),
+            timebase(),
+        );
+        // 2 つのフレーズは同じ `Arc`・識別子・値で残る
+        assert_eq!(merged.phrases.len(), 4);
+        assert!(Arc::ptr_eq(&merged.phrases[0], &curved));
+        assert!(Arc::ptr_eq(&merged.phrases[1], &marked));
+        assert_eq!(merged.phrases[0].notes(), curved.notes());
+        assert_eq!(merged.phrases[1].notes(), marked.notes());
+        // 何もないフレーズは置き換わり、新しい音符には続きの識別子が振られる
+        assert_eq!(ids(&merged), [1, 2, 4, 5]);
+        assert_eq!(merged.next_note_id, NoteId(6));
+        assert!(
+            merged
+                .phrases
+                .iter()
+                .all(|phrase| !Arc::ptr_eq(phrase, &untouched))
+        );
+        assert_eq!(
+            phrase_starts(&merged),
+            [vec![10000], vec![30000], vec![50000], vec![70000]]
         );
     }
 

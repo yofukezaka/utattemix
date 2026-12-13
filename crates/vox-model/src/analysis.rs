@@ -8,7 +8,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::source::hex_digit;
-use crate::{Cents, FrameCount, FrameOffset, SourceRange, TrackFrame};
+use crate::{Cents, CurveOverride, FrameCount, FrameOffset, SourceRange, TrackFrame};
 
 /// トラックの中で一意な音符の識別子。 1 以上で、`VocalAnalysis::next_note_id` より小さい。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -77,11 +77,15 @@ pub struct Note {
     pub tags: BTreeSet<ExpressionTag>,
     pub timing: TimingLayers,
     pub muted: bool,
+    /// 手で描いたピッチカーブ。 なければ `None`。
+    pub curve_override: Option<CurveOverride>,
+    /// 音符の境界 (`src`) を手で直したか。 解析し直しで音符の識別子と境界を残す印。
+    pub boundaries_edited: bool,
 }
 
 impl Note {
     /// 手で直した値を持つか。 `Layered` のどれかの `manual`、または `timing.manual` が値を持つか、
-    /// `muted` が真なら真。
+    /// `muted` が真か、描いたカーブ (`curve_override`) があるか、境界の印 (`boundaries_edited`) が真なら真。
     pub fn has_manual_edit(&self) -> bool {
         self.center.manual.is_some()
             || self.modulation_scale.manual.is_some()
@@ -89,6 +93,8 @@ impl Note {
             || self.gain_db.manual.is_some()
             || self.timing.manual.is_some()
             || self.muted
+            || self.curve_override.is_some()
+            || self.boundaries_edited
     }
 
     /// 音を作り直す編集値を持つか。 中心音高・揺れの倍率・ドリフトの倍率のどれかで有効値が解析値と
@@ -389,6 +395,8 @@ pub(crate) mod fixtures {
                 manual: None,
             },
             muted: false,
+            curve_override: None,
+            boundaries_edited: false,
         }
     }
 
@@ -425,7 +433,7 @@ pub(crate) mod fixtures {
 mod tests {
     use super::fixtures::*;
     use super::*;
-    use crate::SourceFrame;
+    use crate::{CurveSpan, SourceFrame};
 
     /// `src` を `start..end` にした音符 (id は `start` から決める)。
     fn note_at(start: u64, end: u64) -> Note {
@@ -555,7 +563,66 @@ mod tests {
                     ..note1()
                 },
             ),
+            (
+                "curve_override",
+                Note {
+                    curve_override: Some(sample_curve()),
+                    ..note1()
+                },
+            ),
+            (
+                "boundaries_edited",
+                Note {
+                    boundaries_edited: true,
+                    ..note1()
+                },
+            ),
         ]
+    }
+
+    /// 音符 1 (`src` 4800..9600) の中に収まる、1 区間のカーブ。
+    fn sample_curve() -> CurveOverride {
+        let span = CurveSpan::new(vec![
+            (SourceFrame(5000), Cents(0.0)),
+            (SourceFrame(6000), Cents(-40.0)),
+        ]);
+        assert!(span.is_some());
+        let curve = CurveOverride::new(
+            vec![span.unwrap()],
+            SourceRange {
+                start: SourceFrame(4800),
+                end: SourceFrame(9600),
+            },
+        );
+        assert!(curve.is_some());
+        curve.unwrap()
+    }
+
+    #[test]
+    fn ns13_has_manual_edit_sees_curve_override_and_boundaries_edited() {
+        let with_curve = Note {
+            curve_override: Some(sample_curve()),
+            ..note1()
+        };
+        assert!(
+            with_curve.has_manual_edit(),
+            "curve_override だけを持つ音符は真"
+        );
+        let with_mark = Note {
+            boundaries_edited: true,
+            ..note1()
+        };
+        assert!(
+            with_mark.has_manual_edit(),
+            "boundaries_edited だけが真の音符は真"
+        );
+        // どちらもなく、ほかの手で直した値もない音符は偽
+        let neither = Note {
+            curve_override: None,
+            boundaries_edited: false,
+            ..note1()
+        };
+        assert!(!neither.has_manual_edit());
     }
 
     #[test]

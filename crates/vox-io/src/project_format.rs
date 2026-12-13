@@ -673,6 +673,8 @@ fn note_from_json(json: &NoteJson) -> Option<Note> {
             },
         },
         muted: json.muted,
+        curve_override: None,
+        boundaries_edited: false,
     })
 }
 

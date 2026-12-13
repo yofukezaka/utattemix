@@ -3391,6 +3391,8 @@ fn note1() -> Note {
             manual: None,
         },
         muted: false,
+        curve_override: None,
+        boundaries_edited: false,
     }
 }
 

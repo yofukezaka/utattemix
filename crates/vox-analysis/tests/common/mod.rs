@@ -205,6 +205,8 @@ pub fn assert_output_invariants(output: &VocalAnalysisOutput, pcm_len: usize) {
                 manual: None,
             },
             muted: false,
+            curve_override: None,
+            boundaries_edited: false,
         })
         .collect();
     let _ = group_phrases(notes, frames.sample_rate());

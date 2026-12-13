@@ -1,6 +1,7 @@
 //! vox-model: ドキュメントのデータ型と不変条件。
 
 mod analysis;
+mod curve;
 mod document;
 mod pitch_marks;
 mod source;
@@ -12,6 +13,7 @@ pub use analysis::{
     AnalysisFrames, AnalysisHash, ExpressionTag, FrameClass, Layered, Note, NoteId, OutputSpan,
     Phrase, TimingLayers, VocalAnalysis, group_phrases,
 };
+pub use curve::{CurveOverride, CurveSpan};
 pub use document::Document;
 pub use pitch_marks::{PitchMarks, PitchMarksHash};
 pub use source::{Source, SourceHash};
