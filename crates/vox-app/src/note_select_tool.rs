@@ -36,7 +36,7 @@ pub struct NoteSelectTool {
     active: bool,
     /// 押した時点の修飾キー。
     modifiers: Modifiers,
-    /// 押した位置にあった音符の本体 (重なるときは、前に描かれた音符)。
+    /// 押した位置にあった音符の本体 (重なるときは、後に描いた (前面の) 音符)。
     pressed_on: Option<NoteId>,
     /// ドラッグの最中の四角 (画面の座標)。
     band: Option<Rect>,

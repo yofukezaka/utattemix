@@ -2,9 +2,9 @@
 
 use crate::{Cents, SourceFrame, SourceRange};
 
-/// 描いたカーブの 1 つの連続した区間。 点は (元音源時刻, 中心音高からの相対値) の列。
+/// 描いたカーブの 1 つの連続した区間。 点は (元音源時刻, 有効な中心音高からの相対値) の列。
 ///
-/// 点は 2 つ以上で、元音源時刻が狭義に増え、相対値は有限。
+/// 点は 2 つ以上で、元音源時刻が狭義に増え、相対値は有限。 `src` の範囲の検査は、音符に載せる `CurveOverride::new` が行う。
 #[derive(Debug, Clone, PartialEq)]
 pub struct CurveSpan {
     points: Vec<(SourceFrame, Cents)>,

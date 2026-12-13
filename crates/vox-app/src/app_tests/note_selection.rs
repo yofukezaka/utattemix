@@ -608,6 +608,30 @@ fn ns4_the_drag_continues_outside_the_area_and_the_rectangle_is_cut_there() {
     assert_eq!(fixture.selected_note_ids(), ids(&[2]));
 }
 
+#[test]
+fn ns4_a_press_anywhere_cancels_a_drag_whose_release_was_lost() {
+    let mut fixture = Fixture::vocal_fixture("ns4-lost-release");
+    let track = fixture.track_id(0);
+    fixture.set_note_selection(|notes| notes.select_only(track, NoteId(2)));
+    // 空いた場所を押し、離すイベントが届かない
+    let from = at(&fixture, 80.0, 20.0);
+    fixture.press_with(from, NONE);
+    // 右の領域の外 (左の列) を押すと、残っていた押下は取り消される
+    let keys = must(
+        fixture.app().layout().vocal_editor_keys,
+        "vocal_editor_keys",
+    );
+    fixture.press_with(keys.center(), NONE);
+    // そのあとに右の領域へ動かしても、古い押した点からの四角は描かれず、離しても選択は変わらない
+    let to = at(&fixture, 220.0, 60.0);
+    fixture.move_to(to);
+    assert!(fixture.band_shapes().is_empty());
+    fixture.release_with(to, NONE);
+    fixture.harness.run();
+    assert_eq!(fixture.selected_note_ids(), ids(&[2]));
+    assert_eq!(fixture.anchor(), Some(NoteId(2)));
+}
+
 // ---- NS5: 空いた場所のクリックと閾値 ----
 
 #[test]

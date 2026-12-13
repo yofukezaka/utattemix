@@ -77,9 +77,10 @@ pub struct Note {
     pub tags: BTreeSet<ExpressionTag>,
     pub timing: TimingLayers,
     pub muted: bool,
-    /// 手で描いたピッチカーブ。 なければ `None`。
+    /// 手で描いたピッチカーブ。 なければ `None`。 点の相対値は有効な中心音高からで、`CurveOverride::new` にこの音符の `src` を
+    /// 渡して作った値 (すべての点が `src` の中にある)。
     pub curve_override: Option<CurveOverride>,
-    /// 音符の境界 (`src`) を手で直したか。 解析し直しで音符の識別子と境界を残す印。
+    /// 分割・結合でできた音符なら真。 `has_manual_edit` を真にして、解析し直しで音符の識別子と境界を残す印。
     pub boundaries_edited: bool,
 }
 

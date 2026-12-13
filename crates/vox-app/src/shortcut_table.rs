@@ -53,7 +53,8 @@ pub struct Shortcut {
     pub scope: ShortcutScope,
     /// 文字の入力欄にフォーカスがあるときも効くか。
     pub in_text_edit: bool,
-    /// メニューの表記に使う行か。
+    /// `menu_text` が表記を引く行の印。 操作ごとにちょうど 1 行に付ける (Ctrl+Z の「やり直す」の 2 行目は付けない)。
+    /// 「編集」メニューに項目のない操作 (Esc の「音符の選択を解除」など) の行にも付き、そのときは画面に出ない。
     pub in_menu: bool,
     /// 繰り返しの押下でも効くか。
     pub repeat: bool,

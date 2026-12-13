@@ -115,6 +115,8 @@ impl VoxApp {
                     }
                 }
                 InputEvent::Press(pos, modifiers) => {
+                    // 押したままの音符の選択の操作は、どこを押しても (領域の外でも) 新しい押しの前に取り消す
+                    self.cancel_note_select_press();
                     if !panels::is_base_layer_at(ctx, pos) {
                         continue;
                     }
@@ -253,19 +255,21 @@ impl VoxApp {
     }
 
     /// 音符を選ぶ操作に出来事を 1 つ届ける。 押す出来事は、押した時点の修飾キー `modifiers` といっしょに届ける
-    /// (前の押しが離されずに残っていたら、新しい押しの前に取り消す)。 動く・離す・取り消しは、押していなければ
+    /// (前の押しが離されずに残っていたら、どこを押しても新しい押しの前に取り消す。 `cancel_note_select_press`)。 動く・離す・取り消しは、押していなければ
     /// 何も起こらない。 右の領域の外へ出ても、押している間は届け続ける。
     fn send_to_note_select(&mut self, event: ToolEvent, modifiers: Modifiers) {
-        let active = self.note_select.tool_mut().is_active();
-        match event {
-            ToolEvent::Press(_) if active => {
-                self.run_note_select(ToolEvent::Cancel(CancelKind::Commit), Modifiers::NONE);
-            }
-            ToolEvent::Press(_) => {}
-            _ if !active => return,
-            _ => {}
+        // 押下は、`cancel_note_select_press` で前の押下を取り消したあとに届く
+        if !matches!(event, ToolEvent::Press(_)) && !self.note_select.tool_mut().is_active() {
+            return;
         }
         self.run_note_select(event, modifiers);
+    }
+
+    /// 離されずに残っている音符の選択の操作 (押したまま) があれば、その時点の状態で確定して終える。
+    fn cancel_note_select_press(&mut self) {
+        if self.note_select.tool_mut().is_active() {
+            self.run_note_select(ToolEvent::Cancel(CancelKind::Commit), Modifiers::NONE);
+        }
     }
 
     /// 音符を選ぶ操作の状態機械に、今の音符の本体の四角といっしょに出来事を渡す。
