@@ -3249,3 +3249,232 @@ pub(crate) mod f033 {
         assert_restored_like(&mut reader, &writer);
     }
 }
+
+// ---- f067: 揺れとドリフトの倍率の解析値 (`base`) を読み込みで 1.0 にそろえる ----
+// 期待値は feature doc (f067) の B6・B8 の literal。 `project.json` と `history.bin` の音符の倍率の `base` を
+// JSON で 1.0 以外に書き換えたプロジェクトを、開く・復旧する。
+
+pub(crate) mod f067 {
+    use super::f030::{F, G, hash_of, saved_f_and_g};
+    use super::*;
+    use crate::autosave_tests::{AutosaveRig, s};
+    use serde_json::json;
+    use vox_io::project::read_project;
+    use vox_model::{AnalysisFrames, Cents, Document, FrameClass};
+    use vox_render::pitch_shift_curve;
+
+    /// `dir` の `project.json` と `history.bin` のすべての音符の `modulation_scale.base` を 0.5、
+    /// `drift_scale.base` を 1.5 に書き換える。
+    pub(crate) fn set_non_unit_scale_bases(dir: &Path) {
+        let edit = |note: &mut Value| {
+            note["modulation_scale"]["base"] = json!(0.5);
+            note["drift_scale"]["base"] = json!(1.5);
+        };
+        rewrite_json(dir, "project.json", |project| {
+            let phrases = project["document"]["tracks"][0]["analysis"]["phrases"]
+                .as_array_mut()
+                .expect("phrases は配列");
+            for phrase in phrases {
+                phrase["notes"]
+                    .as_array_mut()
+                    .expect("notes は配列")
+                    .iter_mut()
+                    .for_each(edit);
+            }
+        });
+        rewrite_json(dir, "history.bin", |history| {
+            let phrases = history["phrases"].as_object_mut().expect("phrases");
+            assert!(!phrases.is_empty(), "フレーズがある");
+            for phrase in phrases.values_mut() {
+                phrase["notes"]
+                    .as_array_mut()
+                    .expect("notes は配列")
+                    .iter_mut()
+                    .for_each(edit);
+            }
+        });
+        // 前提: 書き換えた値が入っている
+        let project = read_json(dir, "project.json");
+        let note = &project["document"]["tracks"][0]["analysis"]["phrases"][0]["notes"][0];
+        assert_eq!(note["modulation_scale"]["base"], json!(0.5));
+        assert_eq!(note["drift_scale"]["base"], json!(1.5));
+    }
+
+    /// `document` の最初のトラックのすべての音符で、2 つの倍率の `base` が 1.0。
+    pub(crate) fn assert_unit_bases(document: &Document, label: &str) {
+        let analysis = document.tracks()[0].analysis.as_ref();
+        assert!(analysis.is_some(), "{label}: 解析結果がある");
+        let notes: Vec<_> = analysis
+            .unwrap()
+            .phrases
+            .iter()
+            .flat_map(|phrase| phrase.notes().to_vec())
+            .collect();
+        assert_eq!(notes.len(), 2, "{label}: 音符が 2 つ");
+        for note in notes {
+            assert_eq!(note.modulation_scale.base, 1.0, "{label}");
+            assert_eq!(note.drift_scale.base, 1.0, "{label}");
+        }
+    }
+
+    /// 開いた直後に 60 秒の時刻を 1 回進めて自動保存の判定を通した、自動保存つきのセッション。
+    fn opened_with_one_tick(dir: &Path) -> (AutosaveRig, Vec<SessionEvent>) {
+        let mut reader = AutosaveRig::new();
+        let events = reader.rig.open(dir);
+        reader.tick_at(s(60));
+        (reader, events)
+    }
+
+    #[test]
+    fn b6_opening_does_not_write_dirty_or_add_undo_steps() {
+        // 比べる側: `base` が 1.0 の同じ内容のプロジェクト
+        let (_control_writer, control_dir) = saved_f_and_g();
+        let (mut control, _) = opened_with_one_tick(&control_dir);
+
+        let (_writer, dir) = saved_f_and_g();
+        set_non_unit_scale_bases(&dir);
+        let names_before = file_names(&dir);
+        let project_before = read_bytes(&dir, "project.json");
+        let history_before = read_bytes(&dir, "history.bin");
+        let mut reader = AutosaveRig::new();
+
+        let events = reader.rig.open(&dir);
+
+        assert_eq!(project_events(&events), vec![opened(&dir)]);
+        assert!(!reader.session().opened_without_history());
+        assert!(!reader.session().is_dirty());
+        assert_eq!(reader.session().history_len(), 1);
+        assert_eq!(
+            reader.session().history_len(),
+            control.session().history_len()
+        );
+        assert_unit_bases(reader.session().document(), "開いた直後");
+        // 開いただけでは、ファイルのバイト列も構成も変わらない
+        assert_eq!(file_names(&dir), names_before);
+        assert_eq!(read_bytes(&dir, "project.json"), project_before);
+        assert_eq!(read_bytes(&dir, "history.bin"), history_before);
+
+        // 自動保存の契機: `base` が 1.0 の同じ内容のプロジェクトと同じ回数だけ書き (開いた版を 1 回)、
+        // 時刻を進めても、そろえたことによる新しい版や変更はなく、それ以上は書かない
+        reader.tick_at(s(60));
+        assert_eq!(control.count(), 1);
+        assert_eq!(reader.count(), 1);
+        // 自動保存が書く 2 つのファイルも、すべての版で 1.0
+        let autosaved = reader.folder();
+        let project = read_json(&autosaved, "project.json");
+        let history = {
+            let bytes = read_bytes(&autosaved, "history.bin");
+            serde_json::from_slice::<Value>(&bytes[12..]).expect("JSON として読める")
+        };
+        let phrases_of_project = project["document"]["tracks"][0]["analysis"]["phrases"]
+            .as_array()
+            .expect("phrases は配列")
+            .clone();
+        let phrases_of_history: Vec<Value> = history["phrases"]
+            .as_object()
+            .expect("phrases")
+            .values()
+            .cloned()
+            .collect();
+        assert_eq!(phrases_of_project.len(), 2);
+        assert_eq!(phrases_of_history.len(), 2);
+        for phrase in phrases_of_project.iter().chain(&phrases_of_history) {
+            for note in phrase["notes"].as_array().expect("notes は配列") {
+                assert_eq!(note["modulation_scale"]["base"], json!(1.0));
+                assert_eq!(note["drift_scale"]["base"], json!(1.0));
+            }
+        }
+        reader.tick_at(s(120));
+        assert_eq!(reader.count(), 1);
+        // 比べる側: 編集すると、同じ時刻の進め方で自動保存が書く
+        reader.set_volume(-3.0);
+        reader.tick_at(s(180));
+        assert_eq!(reader.count(), 2);
+
+        // Undo で戻る版 (F) も、Redo で進んだ版 (G) も 1.0
+        assert!(reader.session().undo());
+        assert_unit_bases(reader.session().document(), "Undo で戻った版 (G)");
+        assert!(reader.session().undo());
+        assert_eq!(
+            reader.session().document().tracks()[0]
+                .analysis
+                .as_ref()
+                .map(|analysis| analysis.frames),
+            Some(hash_of(F))
+        );
+        assert_unit_bases(reader.session().document(), "さらに Undo で戻った版 (F)");
+        assert!(reader.session().redo());
+        assert!(reader.session().redo());
+        assert_eq!(
+            reader.session().document().tracks()[0]
+                .analysis
+                .as_ref()
+                .map(|analysis| analysis.frames),
+            Some(hash_of(G))
+        );
+        assert_unit_bases(reader.session().document(), "Redo で進んだ版 (G)");
+    }
+
+    /// 有声で、F0 が 7000 セント、ドリフトが 25 セントのフレーム (48000 Hz、ホップ 480、40 フレーム)。
+    /// 音符 1 (`src` 4800..9600、`center.base` 6900) の揺れの量は 7000 - 6900 - 25 = 75 セント。
+    fn voiced_frames() -> AnalysisFrames {
+        let frames = AnalysisFrames::new(
+            48000,
+            480,
+            1,
+            vec![Some(Cents(7000.0)); 40],
+            vec![Some(Cents(25.0)); 40],
+            vec![0.9; 40],
+            vec![-20.0; 40],
+            vec![FrameClass::Voiced; 40],
+        );
+        assert!(frames.is_some(), "正しい列");
+        frames.unwrap()
+    }
+
+    #[test]
+    fn b8_loaded_non_unit_bases_agree_between_has_render_edit_and_pitch_shift_curve() {
+        let frames = voiced_frames();
+        // (手動値, 音を作り直す編集があるか)
+        let manuals = [(None, false), (Some(1.0), false), (Some(2.0), true)];
+        for base in [0.5, 1.5] {
+            for (manual, has_edit) in manuals {
+                let label = format!("base {base}、manual {manual:?}");
+                let (_writer, dir) = saved_f_and_g();
+                rewrite_json(&dir, "project.json", |project| {
+                    let note =
+                        &mut project["document"]["tracks"][0]["analysis"]["phrases"][0]["notes"][0];
+                    assert!(note["center"]["manual"].is_null(), "中心音高の手動値がない");
+                    assert_eq!(note["muted"], json!(false));
+                    for layer in ["modulation_scale", "drift_scale"] {
+                        note[layer]["base"] = json!(base);
+                        note[layer]["manual"] = json!(manual);
+                    }
+                });
+
+                let opened = read_project(&dir, &RealFileOps, &Migrations::default());
+                assert!(opened.is_ok(), "{label}: 開ける");
+                let opened = opened.unwrap();
+                let analysis = opened.project.document.tracks()[0].analysis.clone();
+                let phrase = analysis.expect("解析結果がある").phrases[0].clone();
+                let note = &phrase.notes()[0];
+                assert_eq!(note.src.start.0, 4800, "{label}: 音符 1");
+
+                assert_eq!(note.has_render_edit(), has_edit, "{label}");
+                let curve = pitch_shift_curve(&phrase, &frames);
+                assert_eq!(curve.len(), 40, "{label}");
+                if has_edit {
+                    assert!(
+                        curve.iter().any(|shift| *shift != 0.0),
+                        "{label}: 変化量が 0 でないフレームがある"
+                    );
+                } else {
+                    assert!(
+                        curve.iter().all(|shift| *shift == 0.0),
+                        "{label}: 変化量がすべて 0: {curve:?}"
+                    );
+                }
+            }
+        }
+    }
+}

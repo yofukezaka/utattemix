@@ -3461,12 +3461,13 @@ fn floaty_analysis() -> VocalAnalysis {
             base: Cents(0.1 + 0.2),
             manual: Some(Cents(1.0 / 3.0)),
         },
+        // 倍率の `base` は読み込みで 1.0 にそろえる (f067) ので、往復で変わらない 1.0 にする
         modulation_scale: Layered {
-            base: 1e-300,
+            base: 1.0,
             manual: Some(5e-324),
         },
         drift_scale: Layered {
-            base: 2.0 / 3.0,
+            base: 1.0,
             manual: Some(1e-310),
         },
         gain_db: Layered {
@@ -6692,5 +6693,424 @@ mod f046 {
         assert_eq!(loaded_hexes(&loaded), vec![hex_v2]);
         assert_eq!(loaded[0].0.method_version(), 2);
         assert_eq!(loaded[0].0.marks(), &[SourceFrame(100), SourceFrame(209)]);
+    }
+}
+
+// ---- f067: 揺れとドリフトの倍率の解析値 (`base`) を読み込みで 1.0 にそろえる ----
+// 期待値は feature doc (f067) の検証項目 B2〜B5・B7 の literal。 `f64` のビット列は 16 進数で直接書く。
+// 版 2 と版 3 のファイルを、`project.json` の現在の版の音符と、`history.bin` の各版の音符を JSON で書き換えて作る。
+
+/// 1.0 の `f64` のビット列。
+const ONE_BITS: u64 = 0x3FF0_0000_0000_0000;
+
+/// そろえる対象の 2 つの層の名前。
+const SCALE_LAYERS: [&str; 2] = ["modulation_scale", "drift_scale"];
+
+/// 範囲を超える数 (`1e400`) の文字列に書き換えるための目印の数。
+const SENTINEL: &str = "123456789.125";
+
+/// 書き換える場所。
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Scope {
+    /// `project.json` の音符だけ。
+    ProjectOnly,
+    /// `history.bin` のすべての版の音符だけ。
+    HistoryAll,
+    /// `history.bin` の現在の版の音符だけ。
+    HistoryCurrent,
+    /// `history.bin` の現在の版以外の版の音符だけ。
+    HistoryNonCurrent,
+    /// `project.json` と `history.bin` のすべての版の音符。
+    Everywhere,
+}
+
+/// 版 0 (現在の版でない。 音符 1 のフレーズ、音量 -3.0) と版 1 (現在の版。 音符 2 のフレーズ) の履歴を、版 `version` で
+/// 保存する。 フレーズが版ごとに別なので、`history.bin` の版ごとに音符の JSON が別になる。
+fn f067_saved(label: &str, version: u32) -> (TempDir, PathBuf) {
+    let old = Document::from_parts(
+        vec![Arc::new(Track {
+            volume_db: -3.0,
+            ..cover_with(
+                1,
+                "vocal",
+                Some(analysis_of(vec![phrase_of(vec![note1()])], 3)),
+            )
+        })],
+        TrackId(2),
+    );
+    let current = doc_with_analysis(Some(analysis_of(vec![phrase_of(vec![note2()])], 3)));
+    let history = HistoryData {
+        versions: vec![old, current.clone()],
+        current: 1,
+    };
+    let tmp = TempDir::new(label);
+    let dir = tmp.path().join("song.voxproj");
+    let result = write_project(
+        &dir,
+        &project_with(current),
+        &history,
+        &RealFileOps,
+        version,
+    );
+    assert_eq!(result, Ok(()), "保存できる");
+    (tmp, dir)
+}
+
+fn edit_phrase_notes(phrase: &mut Value, edit: &dyn Fn(&mut Value)) {
+    for note in phrase["notes"].as_array_mut().expect("notes は配列") {
+        edit(note);
+    }
+}
+
+/// `history.bin` の版 `version` が参照するフレーズの鍵。
+fn history_phrase_keys(history: &Value, version: usize) -> Vec<String> {
+    let mut keys = Vec::new();
+    for track_key in history["versions"][version]["tracks"]
+        .as_array()
+        .expect("tracks は配列")
+    {
+        let track = &history["tracks"][track_key.as_str().expect("鍵")];
+        for key in track["analysis"]["phrases"]
+            .as_array()
+            .expect("phrases は配列")
+        {
+            keys.push(key.as_str().expect("鍵").to_string());
+        }
+    }
+    keys
+}
+
+/// `f067_saved` のファイルの音符のうち `scope` のものに `variant` を適用して書き戻す。 どの音符にも (`scope` に関わらず)
+/// `center.base` に 6950.5、`gain_db.base` に 2.5 を置く。 そろえる対象でない層が読んだ値のままであることを確かめるため。
+/// 現在の版の音符の `project.json` と `history.bin` が、`variant` 以外で食い違わないようにするためにも要る。
+fn f067_write(
+    label: &str,
+    version: u32,
+    scope: Scope,
+    variant: &dyn Fn(&mut Value),
+) -> (TempDir, PathBuf) {
+    let (tmp, dir) = f067_saved(label, version);
+    let context = |note: &mut Value| {
+        note["center"]["base"] = json!(6950.5);
+        note["gain_db"]["base"] = json!(2.5);
+    };
+    edit_json(&dir, "project.json", |project| {
+        let phrases = project["document"]["tracks"][0]["analysis"]["phrases"]
+            .as_array_mut()
+            .expect("phrases は配列");
+        for phrase in phrases {
+            edit_phrase_notes(phrase, &context);
+            if matches!(scope, Scope::ProjectOnly | Scope::Everywhere) {
+                edit_phrase_notes(phrase, variant);
+            }
+        }
+    });
+    let mut history = read_history_json(&dir);
+    let current = usize::try_from(history["current"].as_u64().expect("current")).expect("usize");
+    let current_keys = history_phrase_keys(&history, current);
+    let all_keys: Vec<String> = history["phrases"]
+        .as_object()
+        .expect("phrases はオブジェクト")
+        .keys()
+        .cloned()
+        .collect();
+    assert_eq!(all_keys.len(), 2, "フレーズは版ごとに 1 つ");
+    assert_eq!(current_keys.len(), 1, "現在の版のフレーズは 1 つ");
+    for key in &all_keys {
+        let is_current = current_keys.contains(key);
+        let phrase = &mut history["phrases"][key.as_str()];
+        edit_phrase_notes(phrase, &context);
+        let applies = match scope {
+            Scope::ProjectOnly => false,
+            Scope::HistoryAll | Scope::Everywhere => true,
+            Scope::HistoryCurrent => is_current,
+            Scope::HistoryNonCurrent => !is_current,
+        };
+        if applies {
+            edit_phrase_notes(phrase, variant);
+        }
+    }
+    write_history(&dir, version, &history);
+    (tmp, dir)
+}
+
+/// 層 `layer` の `base` を `base` にする書き換え。
+fn set_scale_base(layer: &'static str, base: Value) -> impl Fn(&mut Value) {
+    move |note| note[layer]["base"] = base.clone()
+}
+
+fn notes_of(document: &Document) -> Vec<Note> {
+    analysis_of_first_track(document)
+        .phrases
+        .iter()
+        .flat_map(|phrase| phrase.notes().to_vec())
+        .collect()
+}
+
+/// `document` のすべての音符で、2 つの倍率の `base` が 1.0 (ビット列 `0x3FF0000000000000`)、`center.base` と
+/// `gain_db.base` が `f067_write` が置いた値のまま。
+fn assert_scale_bases_are_one(document: &Document, label: &str) {
+    let notes = notes_of(document);
+    assert!(!notes.is_empty(), "{label}: 音符がある");
+    for note in &notes {
+        assert_eq!(
+            note.modulation_scale.base.to_bits(),
+            ONE_BITS,
+            "{label}: modulation_scale.base ({})",
+            note.modulation_scale.base
+        );
+        assert_eq!(
+            note.drift_scale.base.to_bits(),
+            ONE_BITS,
+            "{label}: drift_scale.base ({})",
+            note.drift_scale.base
+        );
+        assert_eq!(note.center.base, Cents(6950.5), "{label}: center.base");
+        assert_eq!(note.gain_db.base, 2.5, "{label}: gain_db.base");
+    }
+}
+
+/// 履歴を読めて、現在の版以外を含むすべての版の音符で `assert_scale_bases_are_one` が成り立つ。
+fn assert_history_scale_bases_are_one(opened: &OpenedProject, label: &str) {
+    let history = opened.history.as_ref();
+    assert!(history.is_some(), "{label}: {HISTORY_CORRUPT}");
+    let history = history.unwrap();
+    assert_eq!(history.versions.len(), 2, "{label}");
+    for (index, version) in history.versions.iter().enumerate() {
+        assert_scale_bases_are_one(version, &format!("{label} 版 {index}"));
+    }
+}
+
+#[test]
+fn b2_non_unit_scale_bases_are_read_as_one_in_project_json_and_history_bin() {
+    let values = [
+        1.0,
+        1.0000000000000002,
+        0.9999999999999999,
+        0.0,
+        -0.0,
+        0.5,
+        1.5,
+        -2.0,
+    ];
+    for version in [2, 3] {
+        for scope in [Scope::ProjectOnly, Scope::HistoryAll] {
+            for layer in SCALE_LAYERS {
+                for value in values {
+                    let label = format!("版 {version}、{scope:?}、{layer}.base = {value:?}");
+                    let variant = set_scale_base(layer, json!(value));
+                    let (_tmp, dir) = f067_write("b2", version, scope, &variant);
+
+                    let opened = open_ok(&dir);
+
+                    assert_scale_bases_are_one(&opened.project.document, &label);
+                    if scope == Scope::HistoryAll {
+                        assert_history_scale_bases_are_one(&opened, &label);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn b3_scale_manuals_keep_their_bits() {
+    // (書く値, 読んだときのビット列)。 `None` は `null`
+    let manuals: [(Option<f64>, Option<u64>); 4] = [
+        (None, None),
+        (Some(1.0), Some(0x3FF0_0000_0000_0000)),
+        (Some(0.5), Some(0x3FE0_0000_0000_0000)),
+        (Some(2.5), Some(0x4004_0000_0000_0000)),
+    ];
+    let bits = |manual: Option<f64>| manual.map(f64::to_bits);
+    for version in [2, 3] {
+        // `manual` は食い違うと編集履歴を使わない決まりなので、`project.json` と `history.bin` の両方に置く
+        for scope in [Scope::ProjectOnly, Scope::Everywhere] {
+            for (index, (modulation, modulation_bits)) in manuals.iter().enumerate() {
+                // ドリフトには別の値を割り当てて、2 つの層の取り違えを見分ける
+                let (drift, drift_bits) = manuals[(index + 1) % manuals.len()];
+                let label =
+                    format!("版 {version}、{scope:?}、modulation {modulation:?}、drift {drift:?}");
+                let variant = |note: &mut Value| {
+                    // 手動値のうち 1 つは、そろえる前の `base` と同じ値 (0.5)
+                    note["modulation_scale"]["base"] = json!(0.5);
+                    note["modulation_scale"]["manual"] = json!(modulation);
+                    note["drift_scale"]["base"] = json!(1.5);
+                    note["drift_scale"]["manual"] = json!(drift);
+                };
+                let (_tmp, dir) = f067_write("b3", version, scope, &variant);
+
+                let opened = open_ok(&dir);
+
+                let mut documents = vec![opened.project.document.clone()];
+                if scope == Scope::Everywhere {
+                    assert_history_scale_bases_are_one(&opened, &label);
+                    documents.extend(opened.history.as_ref().unwrap().versions.clone());
+                }
+                for document in documents {
+                    for note in notes_of(&document) {
+                        assert_eq!(
+                            bits(note.modulation_scale.manual),
+                            *modulation_bits,
+                            "{label}: modulation_scale.manual"
+                        );
+                        assert_eq!(
+                            bits(note.drift_scale.manual),
+                            drift_bits,
+                            "{label}: drift_scale.manual"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn b4_null_string_and_out_of_range_bases_are_still_invalid() {
+    for version in [2, 3] {
+        for layer in SCALE_LAYERS {
+            // 比べる側: 範囲の中の 1.0 以外の値 (0.5) は、project.json でも履歴の現在の版以外でも開ける
+            let control = set_scale_base(layer, json!(0.5));
+            let (_tmp, dir) =
+                f067_write("b4-control-project", version, Scope::ProjectOnly, &control);
+            assert!(open(&dir).is_ok(), "版 {version}、{layer}: 0.5 は開ける");
+            let (_tmp, dir) = f067_write(
+                "b4-control-history",
+                version,
+                Scope::HistoryNonCurrent,
+                &control,
+            );
+            let opened = open_ok(&dir);
+            assert!(
+                opened.history.is_some(),
+                "版 {version}、{layer}: {HISTORY_CORRUPT}"
+            );
+
+            // `null` と文字列: project.json は開けない。 履歴の現在の版以外にあると、編集履歴を読み込めない
+            for (name, bad) in [("null", Value::Null), ("文字列", json!("1.0"))] {
+                let label = format!("版 {version}、{layer}.base が {name}");
+                let variant = set_scale_base(layer, bad);
+                let (_tmp, dir) = f067_write("b4-project", version, Scope::ProjectOnly, &variant);
+                assert_eq!(open(&dir).err(), Some(OpenError::CannotOpen), "{label}");
+                let (_tmp, dir) =
+                    f067_write("b4-history", version, Scope::HistoryNonCurrent, &variant);
+                let opened = open_ok(&dir);
+                assert_eq!(volume_of(&opened), 0.0, "{label}");
+                assert_eq!(opened.history, None, "{label}: {HISTORY_CORRUPT}");
+            }
+
+            // `f64` の範囲を超える数 (`1e400`): JSON 全体の解析が失敗する。 project.json は開けない。
+            // history.bin は、現在の版にあっても、それ以外の版にあっても、編集履歴を読み込めない
+            let marker = set_scale_base(layer, json!(123456789.125));
+            let (_tmp, dir) = f067_write("b4-big-project", version, Scope::ProjectOnly, &marker);
+            replace_in_file(&dir.join("project.json"), SENTINEL, "1e400");
+            assert_eq!(
+                open(&dir).err(),
+                Some(OpenError::CannotOpen),
+                "版 {version}、{layer}: project.json の 1e400"
+            );
+            for scope in [Scope::HistoryCurrent, Scope::HistoryNonCurrent] {
+                let (_tmp, dir) = f067_write("b4-big-history", version, scope, &marker);
+                replace_in_file(&dir.join("history.bin"), SENTINEL, "1e400");
+                let opened = open_ok(&dir);
+                assert_eq!(volume_of(&opened), 0.0, "版 {version}、{layer}、{scope:?}");
+                assert_eq!(
+                    opened.history, None,
+                    "版 {version}、{layer}、{scope:?}: 1e400 は {HISTORY_CORRUPT}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn b5_every_history_version_is_normalized_and_one_sided_differences_still_match() {
+    let variant = |note: &mut Value| {
+        note["modulation_scale"]["base"] = json!(0.5);
+        note["drift_scale"]["base"] = json!(1.5);
+    };
+    for version in [2, 3] {
+        // 現在の版とそれ以外の版の両方 (project.json も)。 どの版も 1.0 で、Undo で戻る版も 1.0
+        let (_tmp, dir) = f067_write("b5-all", version, Scope::Everywhere, &variant);
+        let opened = open_ok(&dir);
+        assert_scale_bases_are_one(&opened.project.document, &format!("版 {version}、すべて"));
+        assert_history_scale_bases_are_one(&opened, &format!("版 {version}、すべて"));
+        let history = opened.history.as_ref().unwrap();
+        assert_eq!(history.current, 1);
+        assert_eq!(history.versions[history.current], opened.project.document);
+
+        // 片方だけ: そろえた後に同じになるので、編集履歴を読める
+        for scope in [
+            Scope::ProjectOnly,
+            Scope::HistoryCurrent,
+            Scope::HistoryNonCurrent,
+        ] {
+            let label = format!("版 {version}、{scope:?}");
+            let (_tmp, dir) = f067_write("b5-one-sided", version, scope, &variant);
+            let opened = open_ok(&dir);
+            assert_scale_bases_are_one(&opened.project.document, &label);
+            assert_history_scale_bases_are_one(&opened, &label);
+        }
+    }
+}
+
+#[test]
+fn b7_saving_writes_unit_bases_to_every_version() {
+    let variant = |note: &mut Value| {
+        note["modulation_scale"]["base"] = json!(0.5);
+        note["modulation_scale"]["manual"] = json!(2.5);
+        note["drift_scale"]["base"] = json!(1.5);
+        note["drift_scale"]["manual"] = json!(0.75);
+    };
+    let notes_are_written_as_expected = |notes: &mut dyn Iterator<Item = &Value>, label: &str| {
+        let mut count = 0;
+        for note in notes {
+            count += 1;
+            assert_eq!(note["modulation_scale"]["base"], json!(1.0), "{label}");
+            assert_eq!(note["modulation_scale"]["manual"], json!(2.5), "{label}");
+            assert_eq!(note["drift_scale"]["base"], json!(1.0), "{label}");
+            assert_eq!(note["drift_scale"]["manual"], json!(0.75), "{label}");
+            assert_eq!(note["center"]["base"], json!(6950.5), "{label}");
+            assert_eq!(note["gain_db"]["base"], json!(2.5), "{label}");
+        }
+        assert!(count > 0, "{label}: 音符がある");
+    };
+    for version in [2, 3] {
+        let (_tmp, dir) = f067_write("b7-source", version, Scope::Everywhere, &variant);
+        let opened = open_ok(&dir);
+        let history = opened.history.clone();
+        assert!(history.is_some(), "版 {version}: {HISTORY_CORRUPT}");
+        let history = history.unwrap();
+
+        let tmp = TempDir::new("b7-saved");
+        let saved_dir = tmp.path().join("resaved.voxproj");
+        let result = write_project_v3(&saved_dir, &opened.project, &history, &RealFileOps);
+        assert_eq!(result, Ok(()), "保存できる");
+
+        let project = read_json(&saved_dir, "project.json");
+        let mut project_notes = project["document"]["tracks"][0]["analysis"]["phrases"]
+            .as_array()
+            .expect("phrases は配列")
+            .iter()
+            .flat_map(|phrase| phrase["notes"].as_array().expect("notes は配列"));
+        notes_are_written_as_expected(&mut project_notes, &format!("版 {version}、project.json"));
+        let written = read_history_json(&saved_dir);
+        let mut history_notes = written["phrases"]
+            .as_object()
+            .expect("phrases はオブジェクト")
+            .values()
+            .flat_map(|phrase| phrase["notes"].as_array().expect("notes は配列"));
+        notes_are_written_as_expected(&mut history_notes, &format!("版 {version}、history.bin"));
+        assert_eq!(
+            written["phrases"].as_object().unwrap().len(),
+            2,
+            "すべての版のフレーズを書く"
+        );
+
+        // 開き直すと、保存の前と同じドキュメントと編集履歴
+        let reopened = open_ok(&saved_dir);
+        assert_eq!(reopened.project, opened.project, "版 {version}");
+        assert_eq!(reopened.history, Some(history), "版 {version}");
     }
 }

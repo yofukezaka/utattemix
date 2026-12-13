@@ -2356,3 +2356,42 @@ fn f046_p9_recovering_a_v2_autosave_session_starts_one_pitch_mark_job_per_pair()
         json!(3)
     );
 }
+
+// ---- f067: 揺れとドリフトの倍率の解析値 (`base`) を読み込みで 1.0 にそろえる ----
+
+#[test]
+fn b6_recovering_from_an_autosave_session_normalizes_scale_bases() {
+    use crate::project_tests::f067::{assert_unit_bases, set_non_unit_scale_bases};
+
+    let base = TempDir::new("f067-recovery");
+    let mut writer = Writer::with_analysis();
+    let folder = writer.leftover(&base.path().join("autosave"), "1000-42", 1000, None);
+    set_non_unit_scale_bases(&folder);
+    let mut app = App::start(base, vec![writer]);
+    let leftover = app.only();
+
+    app.recover(&leftover);
+    let events = app.settle();
+
+    // 編集履歴ごと復旧する (「編集履歴を読み込めなかった」にならない)
+    assert_eq!(recovery_events(&events), vec![recovered(None)]);
+    assert!(!app.session().opened_without_history());
+    assert_eq!(current_analysis(app.session()), Some(hash_of(G)));
+    assert_unit_bases(app.session().document(), "復旧した現在の版 (G)");
+    // Undo で戻る版 (F) も 1.0
+    assert!(app.session().undo());
+    assert_eq!(current_analysis(app.session()), Some(hash_of(F)));
+    assert_unit_bases(app.session().document(), "Undo で戻った版 (F)");
+    // 復旧の強制の自動保存が自分のフォルダに書くファイルも 1.0 で書かれる
+    let own = app.rig.folder();
+    let project = read_json(&own, "project.json");
+    for phrase in project["document"]["tracks"][0]["analysis"]["phrases"]
+        .as_array()
+        .expect("phrases は配列")
+    {
+        for note in phrase["notes"].as_array().expect("notes は配列") {
+            assert_eq!(note["modulation_scale"]["base"], json!(1.0));
+            assert_eq!(note["drift_scale"]["base"], json!(1.0));
+        }
+    }
+}
