@@ -232,10 +232,12 @@ impl Engine {
         self.reclaim.flush_pending();
         self.drain_retired();
         self.errors.flush();
+        // コールバックの初めに再生していたか (再生を始めたコールバックで採用するスナップショットは、切り替えない)。
+        let was_playing = self.transport.is_playing();
         self.receive_messages();
         // 終えた切り替えの古いスナップショットが送り残っていれば、送る。
         self.finish_switch_if_done();
-        self.adopt_snapshot();
+        self.adopt_snapshot(was_playing);
 
         if channels != 2 || !out.len().is_multiple_of(2) {
             self.abnormal(out, EngineError::WrongChannels);
@@ -406,8 +408,10 @@ impl Engine {
     /// UI が差し替えたスナップショットを取り込み、必要なリサンプラーがそろっていれば採用する。
     ///
     /// 古いものは回収スレッドへ送る (コールバックの中で解放しない)。 手放す場所がなければ、取り込みも
-    /// 採用もせず、今のものを使い続ける。
-    fn adopt_snapshot(&mut self) {
+    /// 採用もせず、今のものを使い続ける。 `was_playing` はコールバックの初めに再生していたか。 切り替えは、
+    /// 初めから再生していて、今も再生しているときだけ始める (停止中・一時停止中に届いたスナップショットを、
+    /// 再生を始めるコールバックで採用するときは、すぐに使い始める)。
+    fn adopt_snapshot(&mut self, was_playing: bool) {
         let generation = self.shared.generation.load(Ordering::Acquire);
         if generation != self.seen_generation {
             let displaced = usize::from(self.candidate.is_some());
@@ -438,7 +442,11 @@ impl Engine {
         self.bank.adopt(&next.tracks);
         let old = std::mem::replace(&mut self.current, next);
         let length = crossfade_frames(self.output_rate);
-        if length > 0 && self.transport.is_playing() && needs_crossfade(&self.current, &old) {
+        if length > 0
+            && was_playing
+            && self.transport.is_playing()
+            && needs_crossfade(&self.current, &old)
+        {
             // 再生中で、中身か係数が変わるトラックがあれば、古いものも持って新旧を混ぜる (送るのは切り替えを終えるとき)。
             self.switch = Some(LiveSwitch {
                 previous: old,

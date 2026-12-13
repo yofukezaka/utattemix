@@ -13,7 +13,8 @@ use vox_model::{FrameCount, FrameOffset, SourceFrame, SourceRange, TrackId};
 use crate::engine::EngineConfig;
 use crate::snapshot::{PlaybackSegment, SegmentContent, TrackMix, TrackPlayback};
 use crate::test_support::{
-    Element, Rig, left, list_track, mono_track, probe_segment, right, track_v, wait_until, with_mix,
+    Element, Rig, left, list_track, mono_track, probe_segment, right, snapshot, track_v,
+    wait_until, with_mix,
 };
 use crate::transport::TransportCommand;
 
@@ -287,6 +288,41 @@ fn x6_changes_while_stopped_or_paused_apply_from_the_first_frame() {
     assert_eq!(left(&playing.read(1)), vec![0.5]);
 }
 
+#[test]
+fn x6_a_snapshot_adopted_in_the_callback_that_starts_playback_does_not_switch() {
+    let old = || rendered(1, 0.5, 4000, gains(1.0, 1.0));
+    let new = || rendered(1, 0.75, 4000, gains(0.5, 0.5));
+
+    // 停止中にスナップショットを公開し、コールバックを挟まずに再生を送る。 採用と再生の開始が同じコールバックなので、
+    // 最初のフレームから新しい版だけが鳴る。
+    let mut rig = Rig::new(48000, vec![old()]);
+    rig.handle.swap_snapshot(snapshot(vec![new()]));
+    rig.handle
+        .send(TransportCommand::Play {
+            range: None,
+            start: 0,
+        })
+        .unwrap();
+    assert_eq!(left(&rig.read(1)), vec![0.375]);
+    assert!(rig.engine.switch.is_none());
+
+    // 一時停止中でも同じ。
+    let mut paused = Rig::new(48000, vec![old()]);
+    paused.play(0);
+    paused.read(100);
+    paused.send(TransportCommand::Pause);
+    paused.handle.swap_snapshot(snapshot(vec![new()]));
+    paused
+        .handle
+        .send(TransportCommand::Play {
+            range: None,
+            start: 100,
+        })
+        .unwrap();
+    assert_eq!(left(&paused.read(1)), vec![0.375]);
+    assert!(paused.engine.switch.is_none());
+}
+
 // ---- X7: 切り替えの途中に届いたスナップショットは、切り替えが終わるまで待つ ----
 
 #[test]
@@ -316,7 +352,7 @@ fn x7_a_snapshot_arriving_during_the_switch_waits_for_it_to_end() {
 }
 
 #[test]
-fn x7_seek_stop_pause_and_loop_wrap_end_the_switch() {
+fn x7_seek_stop_and_pause_end_the_switch() {
     let old = || rendered(1, 0.5, 4000, TrackMix::UNITY);
     let new = || rendered(1, 0.75, 4000, TrackMix::UNITY);
     // 切り替えの経過 100 まで再生した状態。
