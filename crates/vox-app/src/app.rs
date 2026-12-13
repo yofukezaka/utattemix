@@ -30,6 +30,7 @@ use crate::messages::{
     load_error_message, missing_lane_text, no_output_device_message, output_unusable_message,
 };
 use crate::named_button;
+use crate::note_section::{self, NOTE_SECTION_HEIGHT};
 use crate::note_select_tool::NoteSelectTool;
 use crate::panels::{self, Edge, PanelBorderTool, PanelToggle, ResizableWidth};
 use crate::selection::SelectionState;
@@ -544,13 +545,27 @@ impl VoxApp {
         match self.side_pane_mode {
             SidePaneMode::Detail => {
                 self.clear_stale_selection();
+                // 下に「音符」の欄を置き、残りにインスペクターを描く (どちらも全体に背景を塗る)
+                let section_height = NOTE_SECTION_HEIGHT.min(rects.content.height());
+                let inspector_rect = Rect::from_min_max(
+                    rects.content.min,
+                    Pos2::new(
+                        rects.content.right(),
+                        rects.content.bottom() - section_height,
+                    ),
+                );
+                let section_rect = Rect::from_min_max(
+                    Pos2::new(rects.content.left(), inspector_rect.bottom()),
+                    rects.content.max,
+                );
                 let sliders = inspector::show(
                     ui,
-                    rects.content,
+                    inspector_rect,
                     &mut self.session,
                     self.selection.track,
                     &mut self.inspector,
                 );
+                note_section::show(ui, section_rect, &mut self.vocal_editor.snap_to_semitone);
                 self.layout.inspector = Some(rects.content);
                 self.layout.volume_slider = sliders.volume;
                 self.layout.pan_slider = sliders.pan;

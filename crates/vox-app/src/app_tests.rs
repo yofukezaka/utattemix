@@ -40,6 +40,7 @@ mod logging;
 mod menu;
 mod note_selection;
 mod panes;
+mod pitch_move;
 mod project;
 mod scrollbar;
 mod shortcuts;
