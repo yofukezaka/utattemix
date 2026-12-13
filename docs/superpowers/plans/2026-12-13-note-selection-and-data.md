@@ -52,6 +52,8 @@
 | 「編集」メニューの `m2_edit_menu_items` と `DISABLED_ITEMS` (`app_tests/menu.rs`) | 「すべての音符を選択」だけを改める (表示対象が音符を持つときに有効、`Ctrl+A` の表記)。 `DISABLED_ITEMS` から外し、配列の長さを 19 にする |
 | 実装で見つかった、版の番号の literal を持つテスト (表の 2 つの行と同じ扱い) | vox-io `a_v2_project_opens_as_v3_with_no_pitch_marks_and_an_unchanged_history_json` (3→4)、`s8_a_newer_project_json_wins_over_other_invalid_values`・`s8b_a_newer_history_header_does_not_open_the_whole_project` (新しい版 4→5)。 vox-core `p9_a_v1_project_opens_as_v3_and_starts_no_job_because_it_has_no_analysis`・`f046_p9_recovering_a_v2_autosave_session_starts_one_pitch_mark_job_per_pair` (3→4)、`pitch_marks_tests.rs` の `p9_a_v2_...` の history ヘッダー `[3,0,0,0]`。 vox-app `a39_the_error_window_can_be_closed_while_the_proposal_is_shown` (新しい版 4→5)。 `p3_golden_bytes_of_*` は 7 件 |
 
+| `app_tests/menu.rs` の `m8_shortcut_text_only_on_four_items` (Task 5 で見つかった) | `expected` に `("編集", "すべての音符を選択", "Ctrl+A")` を加え、名前を `m8_shortcut_text_only_on_five_items` にする |
+| `shortcut_table.rs` の `all_lists_every_action_once` | `ALL` に加えた 2 つの操作の arm と期待値 |
 - 実装者は、上の表のほかに版の番号 `3`・`4` の literal を持つテストを grep で確かめ、表にないものが見つかったら止めて報告する
 
 ---
