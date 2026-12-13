@@ -2,6 +2,7 @@
 //!
 //! 時々失敗する `app_tests::lane` のテストの原因を調べるため、失敗した位置 (呼び出し元の行) と、
 //! `calibrate` が測った値をメッセージに出す。 期待値は literal。
+//! あわせて、`Fixture::load` が出力ストリームの開き直しを待つことのテスト (Issue #141 の原因の修正) も置く。
 
 use std::cell::RefCell;
 use std::panic::{self, AssertUnwindSafe};
@@ -24,23 +25,26 @@ fn install_hook() {
     INSTALL.call_once(|| {
         let previous = panic::take_hook();
         panic::set_hook(Box::new(move |info| {
-            let recorded = RECORDED.with(|slot| {
-                let mut slot = slot.borrow_mut();
-                let Some(record) = slot.as_mut() else {
-                    return false;
-                };
-                let message = info
-                    .payload()
-                    .downcast_ref::<&str>()
-                    .map(|text| (*text).to_string())
-                    .or_else(|| info.payload().downcast_ref::<String>().cloned())
-                    .unwrap_or_default();
-                let (file, line) = info.location().map_or((String::new(), 0), |location| {
-                    (location.file().to_string(), location.line())
-                });
-                *record = Some((file, line, message));
-                true
-            });
+            let recorded = RECORDED
+                .try_with(|slot| {
+                    let mut slot = slot.borrow_mut();
+                    let Some(record) = slot.as_mut() else {
+                        return false;
+                    };
+                    let message = info
+                        .payload()
+                        .downcast_ref::<&str>()
+                        .map(|text| (*text).to_string())
+                        .or_else(|| info.payload().downcast_ref::<String>().cloned())
+                        .unwrap_or_default();
+                    let (file, line) = info.location().map_or((String::new(), 0), |location| {
+                        (location.file().to_string(), location.line())
+                    });
+                    *record = Some((file, line, message));
+                    true
+                })
+                // 記録先に触れないスレッド (終了処理中) は、元のフックに渡す
+                .unwrap_or(false);
             if !recorded {
                 previous(info);
             }
@@ -163,6 +167,25 @@ fn t2_calibrate_fails_on_the_height_check_without_a_width() {
     assert_eq!(message.matches("表示幅=").count(), 3, "{message}");
     // Fixture::new の後の幅は INITIAL_SIZE のまま
     assert!(message.contains("前=(1400.000, "), "{message}");
+}
+
+#[test]
+fn t2_calibrate_default_reports_the_caller_line() {
+    let mut fixture = Fixture::new("t2d");
+    let expected_line = line!() + 1;
+    let caught = capture_panic(|| fixture.calibrate_default(Some(-100000.0)));
+    let (file, line, message) = caught.expect("届かない表示幅ではパニックする");
+    assert!(
+        file.ends_with("calibrate.rs"),
+        "位置は呼び出し元のファイル: {file}"
+    );
+    assert_eq!(line, expected_line);
+    assert!(
+        message.starts_with(
+            "calibrate の表示幅 [目標: 表示幅=-100000.000 表示の高さ=400.000 / ウィンドウ: 前=("
+        ),
+        "{message}"
+    );
 }
 
 // ---- 読み込みの後の出力ストリームの開き直し (Issue #141) ----

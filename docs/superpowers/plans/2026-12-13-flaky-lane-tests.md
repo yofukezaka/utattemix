@@ -247,6 +247,8 @@ calibrate の表示幅 [目標: 表示幅=1000.000 表示の高さ=400.000 / ウ
 
   `Fixture::load` で、`wait_jobs()` の後に `self.session_mut().wait_audio_idle()` と `self.harness.run()` を呼ぶ。 `wait_jobs` 自体は変えない (解析のジョブなど、読み込み以外でも使うため)。 `load` を経ずに `start_load` と `wait_jobs` で読み込んでから `calibrate` する経路が `app_tests` にあれば、同じ待ちを入れるかを grep で確かめて報告する (入れたら報告に書く)
 
+  実装では `settle()` (`wait_audio_idle` と `run_steps(3)`) と `run()` にした (理由は docs/thoughts/2026-12-14-f068-wait-in-fixture-load.md)
+
 - [ ] **Step 4: テストが通ることを確かめる**
 
   Run: 同じテストと `cargo test -p vox-app app_tests::`
