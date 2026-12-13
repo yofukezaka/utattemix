@@ -1,4 +1,4 @@
-//! f048 (再生をセグメントの列にしてレンダリングする) の検証項目 S1〜S4、S6〜S8、S16 のテスト。
+//! f048 (再生をセグメントの列にしてレンダリングする) の検証項目 S1〜S8、S12、S16 のテスト。
 //!
 //! 3 つのフレーズ (それぞれ 2 音符の母音) を持つ歌ってみたボーカルを読み込み、テストが解析のフレームの値とピッチマークを
 //! セッションに入れ、編集値を持つ版を `push_version_for_test` と `notify_playback_for_test` で作る。 出力は偽のデバイスの
@@ -993,7 +993,8 @@ fn assert_source_column(rig: &Rig) {
 fn s5_the_previous_list_plays_until_rendering_finishes() {
     let tmp = TempDir::new("render-playback");
     let mut rig = Rig::new(&tmp);
-    let (renderer, gate) = RecordingRenderer::gated();
+    // ジョブごとに門を持つ (版 1 から版 4 の順に、門 0 から門 3)。 完了の順を決めて確かめる
+    let (renderer, gates) = SequencedRenderer::new(4, false);
     rig.loaded
         .session
         .set_voice_renderer_for_test(renderer.clone());
@@ -1002,7 +1003,7 @@ fn s5_the_previous_list_plays_until_rendering_finishes() {
     // 版 1: レンダリングを終えて鳴らす
     let v1 = phrases_with(raise(3, 100.0));
     rig.show(v1.clone());
-    gate.send(()).expect("レンダラーが待っている");
+    gates[0].send(()).expect("レンダラーが待っている");
     rig.wait_rendered(&[B_RANGE]);
     let expected_v1 = rig.expected_b(&v1);
     rig.assert_plays(100, &expected_v1, "版 1");
@@ -1015,7 +1016,7 @@ fn s5_the_previous_list_plays_until_rendering_finishes() {
     rig.show(v2.clone());
     assert_eq!(rig.started(), 2);
     rig.wait_until("版 2 のレンダリングが始まる", |_| {
-        renderer.names().len() == 2
+        renderer.entered() == 2
     });
     rig.settle();
     assert!(Arc::ptr_eq(&column_v1, &rig.column()), "直前の列のまま");
@@ -1034,7 +1035,7 @@ fn s5_the_previous_list_plays_until_rendering_finishes() {
     rig.assert_plays(100, &expected_v1, "待ちの間の音量を戻した後");
 
     // 終わると、版 2 の結果になる
-    gate.send(()).expect("レンダラーが待っている");
+    gates[1].send(()).expect("レンダラーが待っている");
     rig.wait_until("版 2 の結果", |session| {
         !Arc::ptr_eq(&column(session), &column_v1)
     });
@@ -1043,7 +1044,7 @@ fn s5_the_previous_list_plays_until_rendering_finishes() {
     assert_eq!(rig.started(), 2);
     let column_v2 = rig.column();
 
-    // 版 3 の待ちの間に版 4 にすると、版 3 の結果は使わず、最後は版 4 の結果になる
+    // 版 3 の待ちの間に版 4 にすると、版 3 の結果は使わず、最後は版 4 の結果になる (版 3 を先に終わらせる)
     let v3 = phrases_with(raise(3, 300.0));
     let v4 = phrases_with(raise(3, 400.0));
     let expected_v4 = rig.expected_b(&v4);
@@ -1051,23 +1052,38 @@ fn s5_the_previous_list_plays_until_rendering_finishes() {
     rig.show(v3);
     assert_eq!(rig.started(), 3);
     rig.wait_until("版 3 のレンダリングが始まる", |_| {
-        renderer.names().len() == 3
+        renderer.entered() == 3
     });
     rig.show(v4);
     assert_eq!(rig.started(), 4);
     rig.wait_until("版 4 のレンダリングが始まる", |_| {
-        renderer.names().len() == 4
+        renderer.entered() == 4
     });
     rig.settle();
     assert!(Arc::ptr_eq(&column_v2, &rig.column()), "直前の列のまま");
     rig.assert_plays(100, &expected_v2, "版 3・4 の待ち");
-    gate.send(()).expect("レンダラーが待っている");
-    gate.send(()).expect("レンダラーが待っている");
+
+    // 版 3 の結果だけが届いても、版 4 の待ちは解けず、列は版 2 のまま
+    gates[2].send(()).expect("レンダラーが待っている");
+    rig.wait_until("版 3 のレンダリングが終わる", |_| {
+        renderer.finished() == 3
+    });
+    rig.settle();
+    assert!(Arc::ptr_eq(&column_v2, &rig.column()), "直前の列のまま");
+    rig.assert_plays(100, &expected_v2, "版 3 の結果が届いた後");
+
+    // 版 4 の結果が届くと、版 4 の結果になり、その後も変わらない
+    gates[3].send(()).expect("レンダラーが待っている");
     rig.wait_until("版 4 の結果", |session| {
         !Arc::ptr_eq(&column(session), &column_v2)
     });
     assert_eq!(rendered_ranges(&rig.column()), vec![B_RANGE]);
     rig.assert_plays(100, &expected_v4, "版 4 の結果");
+    let column_v4 = rig.column();
+    rig.settle();
+    assert!(Arc::ptr_eq(&column_v4, &rig.column()), "版 4 の列のまま");
+    rig.assert_plays(100, &expected_v4, "版 4 の結果の後");
+    assert_eq!(rig.started(), 4);
     assert!(rig.events.is_empty());
 }
 
@@ -1077,7 +1093,7 @@ fn s5_a_track_without_a_previous_list_plays_the_source() {
     let mut rig = Rig::new(&tmp);
     // 結果をキャッシュに残さない (トラックを削除した後、結果を使い回せないように)
     rig.loaded.session.set_render_cache_capacity_for_test(1_000);
-    let (renderer, gate) = RecordingRenderer::gated();
+    let (renderer, gates) = SequencedRenderer::new(4, false);
     rig.loaded
         .session
         .set_voice_renderer_for_test(renderer.clone());
@@ -1089,12 +1105,12 @@ fn s5_a_track_without_a_previous_list_plays_the_source() {
     assert_differs(&expected, &rig.samples);
     rig.show(edited);
     rig.wait_until("レンダリングが始まる", |_| {
-        renderer.names().len() == 1
+        renderer.entered() == 1
     });
     rig.settle();
     assert_whole_source(&rig.loaded.session, 0, 1);
     rig.assert_plays_the_source("読み込んだ直後の待ち");
-    gate.send(()).expect("レンダラーが待っている");
+    gates[0].send(()).expect("レンダラーが待っている");
     rig.wait_rendered(&[B_RANGE]);
     rig.assert_plays(100, &expected, "読み込んだ直後の結果");
     assert_eq!(rig.started(), 1);
@@ -1106,15 +1122,32 @@ fn s5_a_track_without_a_previous_list_plays_the_source() {
     assert!(rig.loaded.session.undo());
     assert_eq!(rig.started(), 2);
     rig.wait_until("レンダリングが始まる (2 回目)", |_| {
-        renderer.names().len() == 2
+        renderer.entered() == 2
     });
     rig.settle();
     assert_source_column(&rig);
     rig.assert_plays_the_source("削除して戻した直後の待ち");
-    gate.send(()).expect("レンダラーが待っている");
+    gates[1].send(()).expect("レンダラーが待っている");
     rig.wait_rendered(&[B_RANGE]);
     rig.assert_plays(100, &expected, "削除して戻した後の結果");
     assert_eq!(rig.started(), 2);
+
+    // Undo でトラックを加える前まで戻し、Redo で編集値を持つ版に戻した直後も、結果が残っていないので、終わるまで音源を鳴らす
+    assert!(rig.loaded.session.undo());
+    assert!(rig.loaded.session.undo());
+    assert!(rig.loaded.session.redo());
+    assert!(rig.loaded.session.redo());
+    assert_eq!(rig.started(), 3);
+    rig.wait_until("レンダリングが始まる (3 回目)", |_| {
+        renderer.entered() == 3
+    });
+    rig.settle();
+    assert_source_column(&rig);
+    rig.assert_plays_the_source("Redo で戻した直後の待ち");
+    gates[2].send(()).expect("レンダラーが待っている");
+    rig.wait_rendered(&[B_RANGE]);
+    rig.assert_plays(100, &expected, "Redo で戻した後の結果");
+    assert_eq!(rig.started(), 3);
     assert!(rig.events.is_empty());
 }
 
@@ -1123,17 +1156,18 @@ fn s5_a_track_without_a_previous_list_plays_the_source() {
 /// 差し替えの前のジョブの結果であることを示す、本物ではないサンプルの値。
 const STALE_SAMPLE: f32 = 0.25;
 
-/// 呼ばれた順 (0 から) に、順番ごとの門を通ってから描くレンダラー。 順番 0 (差し替えの前のジョブ) だけ、
-/// 本物ではない印 (`STALE_SAMPLE`) の結果を返す。 描き終えた数を数える。
+/// 呼ばれた順 (0 から) に、順番ごとの門を通ってから描くレンダラー。 `stale_first` なら、順番 0 (差し替えの前のジョブ)
+/// だけ、本物ではない印 (`STALE_SAMPLE`) の結果を返す。 入った数と、描き終えた数を数える。
 struct SequencedRenderer {
     entered: AtomicUsize,
     finished: AtomicUsize,
     gates: Vec<Receiver<()>>,
+    stale_first: bool,
 }
 
 impl SequencedRenderer {
     /// `count` 個の門を持つレンダラーと、それぞれの門を開ける送り口。
-    fn new(count: usize) -> (Arc<SequencedRenderer>, Vec<Sender<()>>) {
+    fn new(count: usize, stale_first: bool) -> (Arc<SequencedRenderer>, Vec<Sender<()>>) {
         let (senders, receivers): (Vec<_>, Vec<_>) = (0..count)
             .map(|_| crossbeam_channel::unbounded::<()>())
             .unzip();
@@ -1141,6 +1175,7 @@ impl SequencedRenderer {
             entered: AtomicUsize::new(0),
             finished: AtomicUsize::new(0),
             gates: receivers,
+            stale_first,
         });
         (renderer, senders)
     }
@@ -1164,7 +1199,7 @@ impl VoiceRenderer for SequencedRenderer {
         if let Some(gate) = self.gates.get(index) {
             let _ = gate.recv_timeout(WAIT_LIMIT);
         }
-        let rendered = if index == 0 {
+        let rendered = if self.stale_first && index == 0 {
             let frames = (input.range.end.0 - input.range.start.0) as usize;
             RenderedSegment {
                 range: input.range,
@@ -1181,7 +1216,7 @@ impl VoiceRenderer for SequencedRenderer {
 /// 編集値を持つフレーズ B のレンダリングを、門の前で止めた状態 (順番 0 のジョブが入っている)。
 fn stalled_rig(tmp: &TempDir) -> (Rig, Arc<SequencedRenderer>, Vec<Sender<()>>) {
     let mut rig = Rig::new(tmp);
-    let (renderer, gates) = SequencedRenderer::new(2);
+    let (renderer, gates) = SequencedRenderer::new(2, true);
     rig.loaded
         .session
         .set_voice_renderer_for_test(renderer.clone());
