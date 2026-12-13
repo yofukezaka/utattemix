@@ -25,6 +25,8 @@ use crate::analysis_store::AnalysisStore;
 use crate::analyze_job::AnalyzeJob;
 use crate::audio_settings::{AudioSettings, BufferChoice, DeviceChoice, RateChoice};
 use crate::autosave::{AutosaveSession, AutosaveSnapshot, AutosaveStatus};
+use crate::cache_cleaner::{CacheCleaner, CacheUsage};
+use crate::cache_limit::{BYTES_PER_GB, clamp_cache_limit_gb};
 use crate::command::Command;
 use crate::history::{History, VersionId};
 use crate::job::{JobDefinition, JobHost, JobId, JobKind, JobStatus, handle_done};
@@ -105,6 +107,9 @@ pub struct SessionConfig {
     pub settings_dir: PathBuf,
     /// 設定フォルダのファイル操作 (テストは偽の操作を与える)。
     pub settings_fs: Arc<dyn SettingsFs>,
+    /// キャッシュの掃除と使用量の測定が使うファイル操作 (既定は実ファイル)。 テストが偽の操作を与える。
+    /// 読み込みの `fs` とは別なので、読み込みの偽の操作に掃除の呼び出しは届かない。
+    pub cache_cleanup_fs: Arc<dyn FileOps>,
     pub engine_config: EngineConfig,
     /// プロジェクトのスキーマバージョンの移行関数の列 (既定は空。 現在の版は 1)。 テストが与える。
     pub migrations: Migrations,
@@ -133,6 +138,7 @@ impl Default for SessionConfig {
             output: Arc::new(CpalOutput::new()),
             settings_dir: default_settings_dir(),
             settings_fs: Arc::new(RealSettingsFs),
+            cache_cleanup_fs: Arc::new(RealFileOps),
             engine_config: EngineConfig::default(),
             migrations: Migrations::default(),
             auto_analyze: true,
@@ -257,6 +263,12 @@ pub struct Session {
     /// 復旧した後で「最後に保存した版」を持たない状態か。 この間は、どの版でも未保存の変更あり。 次にプロジェクトの
     /// 保存に成功したとき、または開くジョブ (復旧を除く) の完了か新規プロジェクトで差し替えたときに終わる。
     recovered_dirty: bool,
+    /// 使用中の `.pcm` の保護 (読み込みの `LoadEnv` と掃除が共有する)。
+    // Task 6 で `load_env` が `LoadEnv` に渡す
+    #[allow(dead_code)]
+    pins: Arc<vox_io::PcmPins>,
+    /// キャッシュの掃除と使用量の測定のスレッド。
+    cache_cleaner: CacheCleaner,
 }
 
 /// 復旧の進み具合。
@@ -303,7 +315,13 @@ impl Session {
         let history = History::new(Arc::new(Document::new()));
         // 起動時のトラックのない最初の版は、「最後に保存した版」と同じに扱う (未保存の変更なし)
         let last_saved = history.current_id();
-        Session {
+        let pins = Arc::new(vox_io::PcmPins::new());
+        let cache_cleaner = CacheCleaner::new(
+            config.cache_dir.clone(),
+            Arc::clone(&config.cache_cleanup_fs),
+            Arc::clone(&pins),
+        );
+        let mut session = Session {
             config,
             playback,
             history,
@@ -336,7 +354,12 @@ impl Session {
             autosave_view: ViewSettings::default(),
             recovery: None,
             recovered_dirty: false,
-        }
+            pins,
+            cache_cleaner,
+        };
+        // 起動時の掃除 (使用量の測定を兼ねる)
+        session.request_cache_cleanup();
+        session
     }
 
     /// 表示と再生に使う版。 トランザクションの最中は仮の版。
@@ -917,6 +940,7 @@ impl Session {
     pub fn poll(&mut self) -> Vec<SessionEvent> {
         let mut events = std::mem::take(&mut self.deferred_events);
         self.poll_saves(&mut events);
+        self.cache_cleaner.poll();
         self.pump_autosave();
         // 終わったジョブの結果を、届いた順に、その種類の定義の反映の処理に渡す
         while let Some(done) = self.host.try_recv() {
@@ -1087,10 +1111,47 @@ impl Session {
 
     /// 上限の値を `Playback` に渡し、`settings.json` への書き込みを依頼する。 同じ値かどうかの判定と範囲への
     /// そろえは呼ばない (`set_cache_limit_gb` が行う)。
-    // `set_cache_limit_gb` が呼ぶまで、テストだけが使う
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn store_cache_limit_gb(&mut self, gb: u32) {
         self.playback.set_cache_limit_gb(gb);
+    }
+
+    /// キャッシュの上限 (GB) を変える。 `CACHE_LIMIT_MIN_GB` から `CACHE_LIMIT_MAX_GB` の範囲にそろえ、
+    /// 今の値と同じなら何もしない。 違えば `settings.json` への書き込みと、キャッシュの掃除を依頼する。
+    pub fn set_cache_limit_gb(&mut self, gb: u32) {
+        let gb = clamp_cache_limit_gb(gb);
+        if gb == self.cache_limit_gb() {
+            return;
+        }
+        self.store_cache_limit_gb(gb);
+        self.request_cache_cleanup();
+    }
+
+    /// キャッシュの使用量の測定を依頼する。 結果は `cache_usage` が返す (`poll` が受け取る)。 何も消さない。
+    pub fn measure_cache_usage(&mut self) {
+        self.cache_cleaner.measure();
+    }
+
+    /// キャッシュの使用量の状態。
+    pub fn cache_usage(&self) -> CacheUsage {
+        self.cache_cleaner.usage()
+    }
+
+    /// 今の上限でキャッシュの掃除を依頼する (掃除のスレッドで行う)。
+    pub(crate) fn request_cache_cleanup(&mut self) {
+        let limit_bytes = u64::from(self.cache_limit_gb()) * BYTES_PER_GB;
+        self.cache_cleaner.clean(limit_bytes);
+    }
+
+    /// バイト数の上限で掃除を依頼する (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn set_cache_limit_bytes_for_test(&mut self, bytes: u64) {
+        self.cache_cleaner.clean(bytes);
+    }
+
+    /// 掃除を依頼した回数 (起動時の依頼を含む。 テスト用)。
+    #[cfg(test)]
+    pub(crate) fn cleanup_requests_for_test(&self) -> usize {
+        self.cache_cleaner.clean_requests()
     }
 
     /// 出力デバイスの一覧を取り直す (設定画面を開いたとき)。

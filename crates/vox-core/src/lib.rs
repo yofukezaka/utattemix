@@ -11,6 +11,9 @@ mod audio_settings_tests;
 mod autosave;
 #[cfg(test)]
 mod autosave_tests;
+mod cache_cleaner;
+#[cfg(test)]
+mod cache_cleaner_tests;
 mod cache_limit;
 #[cfg(test)]
 mod cache_limit_tests;
@@ -82,6 +85,7 @@ pub use audio_settings::{
 pub use autosave::{
     AUTOSAVE_INTERVAL_NS, AutosaveSession, AutosaveStatus, default_autosave_dir, format_saved_at,
 };
+pub use cache_cleaner::CacheUsage;
 pub use cache_limit::{
     BYTES_PER_GB, CACHE_LIMIT_DEFAULT_GB, CACHE_LIMIT_MAX_GB, CACHE_LIMIT_MIN_GB,
     clamp_cache_limit_gb,

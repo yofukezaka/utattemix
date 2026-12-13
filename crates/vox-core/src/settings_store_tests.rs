@@ -411,6 +411,15 @@ fn c1_an_unreadable_or_missing_file_gives_10_and_keeps_the_audio_result() {
 }
 
 #[test]
+fn c1_json_that_is_not_an_object_gives_10_and_invalid_audio_settings() {
+    // JSON としては読めるが、オブジェクトでない (中の `cache_limit_gb` は読まない)
+    assert_eq!(
+        read_stored_text("limit-array-of-object", r#"[{"cache_limit_gb": 5}]"#),
+        (SettingsLoad::Invalid, 10)
+    );
+}
+
+#[test]
 fn c2_an_old_file_without_the_limit_still_loads_the_audio_settings() {
     assert_eq!(
         read_stored_text("limit-old-file", WITHOUT_LIMIT),
