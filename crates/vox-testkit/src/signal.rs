@@ -197,6 +197,87 @@ pub fn silence(frames: usize) -> Vec<f32> {
     vec![0.0; frames]
 }
 
+/// `two_peak_wave` の結果。 `phase[i]` はサンプル i の位相 (周期の数。 0 から増える小数)。
+#[derive(Debug, Clone, PartialEq)]
+pub struct TwoPeakWave {
+    pub pcm: Vec<f32>,
+    pub phase: Vec<f64>,
+}
+
+impl TwoPeakWave {
+    /// 位相が `phase[start]` から 1 進むまでのサンプル数 (小数。 隣り合うサンプルの位相を線形に補間する)。
+    /// PCM の中で 1 進まなければ `None`。
+    pub fn period_from(&self, start: usize) -> Option<f64> {
+        let target = *self.phase.get(start)? + 1.0;
+        let reached = (start + 1..self.phase.len()).find(|&index| self.phase[index] >= target)?;
+        let before = self.phase[reached - 1];
+        let after = self.phase[reached];
+        let fraction = (target - before) / (after - before);
+        Some((reached - 1 - start) as f64 + fraction)
+    }
+}
+
+/// 1 周期に 2 つの正の山を持つ波形。 山は位相 0.0 と 0.2 を中心にした、幅が周期の 0.06 のハン窓の形。
+///
+/// 山の高さは、時刻 t 秒で位相 0.0 の山が `1 + 0.2·sin(2π·3t)`、位相 0.2 の山が `1 − 0.2·sin(2π·3t)` (毎秒 6 回
+/// 高さが入れ替わる)。 全体の振幅は 0.5 倍。 周期 k (位相が k 以上 k + 1 未満) の長さは
+/// `sample_rate / frequency × (1 + δ_k)`。 δ_k は `jitter` が 0 なら 0、そうでなければ `seed` から SplitMix64
+/// (`noise` と同じ混ぜ方) で決まる `-jitter` 以上 `jitter` 以下の一様な値で、最初の周期の δ も `seed` から引く。
+/// サンプル i の位相 (`phase[i]`) を記録してから、1 / 周期の長さを足して進める。 位相の整数部が増えたら、次の
+/// サンプルから次の周期の δ を使う。 サンプル 0 の位相は 0。
+pub fn two_peak_wave(
+    sample_rate: u32,
+    frequency: f64,
+    jitter: f64,
+    seed: u64,
+    frames: usize,
+) -> TwoPeakWave {
+    const PEAK_WIDTH: f64 = 0.06;
+    let mean_period = f64::from(sample_rate) / frequency;
+    let mut state = seed;
+    let mut draw_delta = || {
+        if jitter == 0.0 {
+            return 0.0;
+        }
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        let unit = (z >> 40) as f64 / 16_777_216.0;
+        (unit * 2.0 - 1.0) * jitter
+    };
+    // 山の中心からの位相の差 (-0.5 以上 0.5 未満) の位置のハン窓。
+    let peak = |distance: f64| {
+        let wrapped = distance - distance.round();
+        if wrapped.abs() < PEAK_WIDTH / 2.0 {
+            0.5 * (1.0 + (PI * wrapped / (PEAK_WIDTH / 2.0)).cos())
+        } else {
+            0.0
+        }
+    };
+    let mut pcm = Vec::with_capacity(frames);
+    let mut phase_values = Vec::with_capacity(frames);
+    let mut phase = 0.0_f64;
+    let mut delta = draw_delta();
+    for i in 0..frames {
+        phase_values.push(phase);
+        let seconds = i as f64 / f64::from(sample_rate);
+        let swing = 0.2 * (2.0 * PI * 3.0 * seconds).sin();
+        let value = (1.0 + swing) * peak(phase) + (1.0 - swing) * peak(phase - 0.2);
+        pcm.push((0.5 * value) as f32);
+        let next = phase + 1.0 / (mean_period * (1.0 + delta));
+        if next.floor() > phase.floor() {
+            delta = draw_delta();
+        }
+        phase = next;
+    }
+    TwoPeakWave {
+        pcm,
+        phase: phase_values,
+    }
+}
+
 /// 音高 (セント) の周波数 (Hz)。 `cents_of` の逆。
 fn frequency_of(cents: f64) -> f64 {
     440.0 * 2f64.powf((cents - 6900.0) / 1200.0)
@@ -710,6 +791,73 @@ mod tests {
         );
         assert_eq!(gap.len(), 28800);
         assert!(gap[14400..14880].iter().all(|x| *x == 0.0));
+    }
+
+    #[test]
+    fn two_peak_wave_has_the_period_of_the_frequency_without_jitter() {
+        let wave = two_peak_wave(48000, 600.0, 0.0, 7, 4800);
+        assert_eq!(wave.pcm.len(), 4800);
+        assert_eq!(wave.phase.len(), 4800);
+        let period = wave.period_from(0);
+        assert!(period.is_some(), "1 周期進む");
+        assert_close_f64(period.unwrap_or(f64::NAN), 80.0, "600 Hz の周期");
+        let wave = two_peak_wave(48000, 440.0, 0.0, 7, 4800);
+        let period = wave.period_from(0);
+        assert!(period.is_some(), "1 周期進む");
+        assert_close_f64(
+            period.unwrap_or(f64::NAN),
+            109.090_909_090_909_1,
+            "440 Hz の周期",
+        );
+        assert_eq!(wave.phase[0], 0.0);
+    }
+
+    #[test]
+    fn two_peak_wave_period_from_is_none_when_the_phase_does_not_advance_by_1() {
+        let wave = two_peak_wave(48000, 600.0, 0.0, 7, 100);
+        // 位相は 100 サンプルで 1.25 進む。 サンプル 30 から 1 進むのは 110 > 99。
+        assert!(wave.period_from(0).is_some());
+        assert_eq!(wave.period_from(30), None);
+    }
+
+    #[test]
+    fn two_peak_wave_jitter_keeps_every_period_within_2_percent_and_is_deterministic() {
+        let wave = two_peak_wave(48000, 440.0, 0.02, 7, 48000);
+        let mean = 48000.0 / 440.0;
+        let mut shortest = f64::INFINITY;
+        let mut longest = 0.0_f64;
+        for start in 0..40000 {
+            let period = wave.period_from(start);
+            assert!(period.is_some(), "start {start}: 1 周期進む");
+            let period = period.unwrap_or(f64::NAN);
+            assert!(
+                period >= mean * 0.98 - 1e-9 && period <= mean * 1.02 + 1e-9,
+                "start {start}: 周期 {period}"
+            );
+            shortest = shortest.min(period);
+            longest = longest.max(period);
+        }
+        // 揺らぎがある (一定ではない)。
+        assert!(longest - shortest > mean * 0.01, "{shortest} {longest}");
+        assert_eq!(wave, two_peak_wave(48000, 440.0, 0.02, 7, 48000));
+        assert_ne!(wave.pcm, two_peak_wave(48000, 440.0, 0.02, 8, 48000).pcm);
+    }
+
+    #[test]
+    fn two_peak_wave_has_two_positive_peaks_per_period_that_trade_places() {
+        // 100 Hz (周期 480)。 山は位相 0.0 (サンプル 0) と 0.2 (サンプル 96) の中心。 サンプル 0 (t = 0) の高さは 1、
+        // サンプル 96 (t = 0.002 秒。 sin(2π·3t) = 0.0376902) の高さは 1 − 0.2·0.0376902。 どちらも 0.5 倍。
+        let wave = two_peak_wave(48000, 100.0, 0.0, 7, 4800);
+        assert_eq!(wave.pcm.len(), 4800);
+        assert_close(wave.pcm[0], 0.5, "位相 0.0 の山の頂点");
+        assert_close(wave.pcm[96], 0.496_231, "位相 0.2 の山の頂点");
+        assert_close(wave.pcm[48], 0.0, "山の間");
+        assert_close(wave.pcm[300], 0.0, "山の外");
+        assert!(wave.pcm.iter().all(|sample| *sample >= 0.0));
+        // サンプル 3840 (t = 0.08 秒。 sin(2π·3t) = 0.9980267) は周期 8 の始まり。 位相 0.0 の山は 1 + 0.2·0.9980267 の
+        // 高さ、位相 0.2 の山 (サンプル 3936。 sin(2π·3t) = 0.9996842) は 1 − 0.2·0.9996842 の高さ。 どちらも 0.5 倍。
+        assert_close(wave.pcm[3840], 0.599_802_7, "位相 0.0 の山は高い");
+        assert_close(wave.pcm[3936], 0.400_031_6, "位相 0.2 の山は低い");
     }
 
     #[test]

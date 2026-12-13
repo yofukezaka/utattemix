@@ -1,15 +1,17 @@
 //! ピッチマーク (声の 1 周期ごとの基準点) を求める `estimate_pitch_marks`。
 //!
-//! 特徴は波形の正の極大 (最大値のサンプル。 低域通過はかけない)。 有声の区間ごとに、区間の始まりから
-//! 1 周期の範囲の最大値の位置を最初のマークにし、以後は直前のマークから 1 周期先を中心とする
-//! ±1/4 周期の範囲の最大値の位置を次のマークにする。
+//! 有声の区間ごとに、区間の始まりから 1 周期の範囲の最大値の位置 (波形の正の極大。 低域通過はかけない) を最初の
+//! マークにする。 2 つ目以降は、直前のマークから 1 周期先を中心とする ±1/4 周期の範囲の候補のうち、直前のマークから
+//! 始まる 1 周期の波形と、候補から始まる 1 周期の波形の正規化相関が最大の位置を次のマークにする (求め方の版 2)。
+//! 山の高さは使わないので、1 周期に高さの近い山が複数あって、どれが高いかが入れ替わる波形でも、同じ位置の山に
+//! 打ち続ける。
 
 use vox_model::{AnalysisFrames, FrameClass, SourceFrame};
 
 use crate::AnalysisProgress;
 
 /// ピッチマークの求め方の版。 求め方の結果が変わる変更をするたびに 1 増やす。
-pub const PITCH_MARK_METHOD_VERSION: u32 = 1;
+pub const PITCH_MARK_METHOD_VERSION: u32 = 2;
 
 /// 有声の区間。 フレームの番号 `first` 以上 `last` 以下 (両端を含む)。
 #[derive(Debug, Clone, Copy)]
@@ -21,14 +23,19 @@ struct Run {
 /// モノラルの PCM (32-bit float) と解析のフレームの値から、ピッチマークを求める。
 ///
 /// ピッチマークは、連続した有声のフレーム (`FrameClass::Voiced`) の区間 (有声の区間) ごとに、その区間の F0
-/// から決まる周期ごとに 1 つ置く。 各マークは周期の中の同じ特徴 (波形の正の極大) の位置に置く。
+/// から決まる周期ごとに 1 つ置く。 各マークは、隣り合う周期の間でそろった位置 (直前の 1 周期の波形といちばん形が揃う
+/// 位置) に置く。 長い区間では、周期がサンプル数で整数にならないなどで、周期の中の位置が端数ぶんずつ動く。
 /// 有声の区間 `i..=j` のマークは、元音源時刻 `i × hop` 以上、`(j + 1) × hop` 未満 (PCM の長さ未満) にだけ置く。
 /// 結果は元音源時刻の順に狭義に増え、PCM のフレーム数より小さい。
 ///
-/// 探し方: 区間の始まり `a = i × hop` から 1 周期 `T(a)` の範囲の最大値の位置を最初のマークにする。
-/// 以後は直前のマーク `p` から、予測 `p + T(p)` を中心とする ±`T(p)/4` の範囲 (`p` より後ろ、区間の終わりより
-/// 前に切る) の最大値の位置を次のマークにする。 同じ値は先頭を採る。 予測が区間の終わり以降
-/// なら区間を終える。 `T(x)` は `x / hop` 番目のフレームの F0 の周期 (サンプル数) を 1 以上 PCM の長さ以下に収めた値。
+/// 探し方: 区間の始まり `a = i × hop` から 1 周期 `T(a)` の範囲の最大値の位置を最初のマークにする。 同じ値は
+/// 先頭を採り、有限でないサンプルは最小として扱う。
+/// 以後は直前のマーク `p` から、予測 `q = p + T(p)` を中心とする ±`T(p)/4` の範囲 (`p` より後ろ、区間の終わりより
+/// 前に切る) の候補 `c` のうち、窓 `[p, p + T(p))` と窓 `[c, c + T(p))` の正規化相関 (平均は引かない) が最大の
+/// 位置を次のマークにする。 候補は予測 `q` を中心に両側を同じ幅 `e = N − T(p) − q` (`N` は PCM の長さ) に絞り
+/// (候補の窓が PCM の外にはみ出さないように)、`e` が負なら `q` を置く。 有限でないサンプルは 0 として扱う。
+/// 同じ値は先頭を採る。 最大が 0 以下 (範囲が無音のときを含む) なら予測 `q` を置く。 予測が区間の終わり以降なら
+/// 区間を終える。 `T(x)` は `x / hop` 番目のフレームの F0 の周期 (サンプル数) を 1 以上 PCM の長さ以下に収めた値。
 ///
 /// 有声の区間は順に (並列にせず) 処理するので、同じ入力からは、スレッドの数によらずビット単位で同じ結果を返す。
 /// 進捗は処理したサンプル数の割合 (0.0 以上 1.0 以下、減らない) を `progress` に報告し、有声の区間ごとにキャンセルを
@@ -134,6 +141,58 @@ fn argmax(pcm: &[f32], start: usize, end: usize) -> usize {
     best
 }
 
+/// 候補 `start..=end` のうち、窓 `[previous, previous + period)` との正規化相関が最大の位置。
+/// 同じ値は先頭。 最大が 0 以下なら `fallback`。 有限でないサンプルは 0。
+///
+/// 窓 `[candidate, candidate + period)` は PCM の中に収まること (`end + period <= pcm.len()`)。
+/// 和はすべて f64 で、k = 0 から `period - 1` へ昇順に 1 本のループで足す (累積和は使わない)。
+fn best_correlation(
+    pcm: &[f32],
+    previous: usize,
+    period: usize,
+    start: usize,
+    end: usize,
+    fallback: usize,
+) -> usize {
+    debug_assert!(start <= end && end + period <= pcm.len());
+    debug_assert!(previous + period <= pcm.len());
+    let sample = |index: usize| {
+        let value = pcm[index];
+        if value.is_finite() {
+            f64::from(value)
+        } else {
+            0.0
+        }
+    };
+    let mut previous_energy = 0.0_f64;
+    for offset in 0..period {
+        let value = sample(previous + offset);
+        previous_energy += value * value;
+    }
+    let mut best = fallback;
+    let mut best_value = 0.0_f64;
+    for candidate in start..=end {
+        let mut product = 0.0_f64;
+        let mut candidate_energy = 0.0_f64;
+        for offset in 0..period {
+            let value = sample(candidate + offset);
+            product += sample(previous + offset) * value;
+            candidate_energy += value * value;
+        }
+        let denominator = (previous_energy * candidate_energy).sqrt();
+        let correlation = if denominator > 0.0 {
+            product / denominator
+        } else {
+            0.0
+        };
+        if correlation > best_value {
+            best_value = correlation;
+            best = candidate;
+        }
+    }
+    best
+}
+
 /// 有声の区間 1 つのマークを `marks` に足す。
 fn mark_run(
     pcm: &[f32],
@@ -164,7 +223,21 @@ fn mark_run(
         let high = (predicted + period / 4).min(end - 1);
         // `predicted < end` なので `low <= predicted <= high`。 範囲は空にならない。
         debug_assert!(low <= high);
-        mark = argmax(pcm, low, high);
+        // 候補の窓 `[c, c + period)` が PCM に収まる幅。 負なら予測の窓も収まらないので、予測に置く。
+        let room = pcm.len() as i64 - period as i64 - predicted as i64;
+        mark = if room < 0 {
+            predicted
+        } else {
+            let room = room as usize;
+            best_correlation(
+                pcm,
+                mark,
+                period,
+                low.max(predicted.saturating_sub(room)),
+                high.min(predicted + room),
+                predicted,
+            )
+        };
         marks.push(SourceFrame(mark as u64));
     }
 }
