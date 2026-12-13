@@ -626,7 +626,8 @@ fn build_document(next_track_id: i64, tracks: Vec<Arc<Track>>) -> Option<Documen
 }
 
 /// 音符 1 つを読む。 識別子が 1 未満、`src_start` が `src_end` 以上、タイミングの `len` が 1 未満なら `None`。
-/// `confidence` は 0.0 以上 1.0 以下にする。 トラックの中での順序・重なり・識別子の重なり、ソースのフレーム数との
+/// `confidence` は 0.0 以上 1.0 以下にする。 揺れの倍率とドリフトの倍率の `base` は、読んだ値によらず 1.0 にする
+/// (`scale_layer_from_json`)。 トラックの中での順序・重なり・識別子の重なり、ソースのフレーム数との
 /// 比較は、トラック全体を見る `analysis_from_json` が行う。
 fn note_from_json(json: &NoteJson) -> Option<Note> {
     let span = |span: &SpanJson| -> Option<OutputSpan> {
@@ -655,8 +656,8 @@ fn note_from_json(json: &NoteJson) -> Option<Note> {
             base: Cents(center.base),
             manual: center.manual.map(Cents),
         },
-        modulation_scale: layer(&json.modulation_scale),
-        drift_scale: layer(&json.drift_scale),
+        modulation_scale: scale_layer_from_json(&json.modulation_scale),
+        drift_scale: scale_layer_from_json(&json.drift_scale),
         gain_db: layer(&json.gain_db),
         confidence: json.confidence.clamp(0.0, 1.0),
         tags: json
@@ -673,6 +674,18 @@ fn note_from_json(json: &NoteJson) -> Option<Note> {
         },
         muted: json.muted,
     })
+}
+
+/// 揺れの倍率かドリフトの倍率の層を読む。 解析値 (`base`) は、読んだ値によらず常に 1.0 にする。
+/// `pitch_shift_curve` は倍率の解析値が 1.0 であることを前提にした式で、`Note::has_render_edit` は
+/// `有効値 != base` で判定するため、決まりを破る値を読み込みで取り除く。 `manual` は読んだ値のまま (ビット単位で
+/// 同じ) 残す。 `base` が `null`・数でない・`f64` の範囲を超える数のときは、ここに来る前に serde が (範囲を超える数は
+/// ファイル全体の JSON の解析が) 不正にするので、1.0 にそろえる対象は有限の数だけである。 知らせは出さない。
+fn scale_layer_from_json(layer: &LayerJson) -> Layered<f64> {
+    Layered {
+        base: 1.0,
+        manual: layer.manual,
+    }
 }
 
 /// フレーズ 1 つを読む。 `notes` が空、音符が元音源時刻の順でない・重なるときは `None`。

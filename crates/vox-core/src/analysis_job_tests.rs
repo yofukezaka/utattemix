@@ -1289,3 +1289,67 @@ fn j18_edge_audio_round_trips_through_save_and_open() {
     assert!(padded[48000 - 9600..].iter().all(|sample| *sample == 0.0));
     assert!(!round_trip(&padded).0.phrases.is_empty());
 }
+
+// ---- f067 B1: 解析が作る音符の倍率の解析値 ----
+
+#[test]
+fn b1_analyzed_notes_have_unit_scale_bases() {
+    use std::collections::BTreeSet;
+
+    use vox_analysis::AnalyzedNote;
+    use vox_model::{Cents, SourceFrame, SourceRange};
+
+    use crate::project_tests::f030::{G, frames_of};
+
+    // 自動の解析 (歌声の合成信号) が作る音符
+    let mut auto = Rig::with(RigOptions {
+        auto_analyze: true,
+        ..RigOptions::default()
+    });
+    auto.add_file("b1-auto.wav", &wav_f32(1, 48000, &voice_samples()));
+    let analysis = auto.session.document().tracks()[0]
+        .analysis
+        .clone()
+        .expect("読み込みの後に自動で解析する");
+
+    // 解析の結果の反映 (`Command::ApplyAnalysis`) が作る音符
+    let mut applied = Rig::new();
+    let (_, track) = applied.add_file("b1-apply.wav", &wav_f32(1, 48000, &[0.25; 48000]));
+    let source = applied.session.document().tracks()[0].source;
+    applied.session.insert_analysis_frames(frames_of(G));
+    let note = |start: u64, end: u64| AnalyzedNote {
+        src: SourceRange {
+            start: SourceFrame(start),
+            end: SourceFrame(end),
+        },
+        center: Cents(6900.0),
+        confidence: 0.75,
+        tags: BTreeSet::new(),
+    };
+    assert!(applied.session.apply(Command::ApplyAnalysis {
+        track,
+        source,
+        frames: hash_of(G),
+        notes: vec![note(4800, 9600), note(14400, 19200)],
+    }));
+    let reflected = applied.session.document().tracks()[0]
+        .analysis
+        .clone()
+        .expect("反映した");
+
+    for (label, analysis) in [("自動の解析", analysis), ("解析の結果の反映", reflected)]
+    {
+        let notes: Vec<_> = analysis
+            .phrases
+            .iter()
+            .flat_map(|phrase| phrase.notes().to_vec())
+            .collect();
+        assert!(notes.len() >= 2, "{label}: 音符が 2 つ以上ある");
+        for note in notes {
+            assert_eq!(note.modulation_scale.base, 1.0, "{label}");
+            assert_eq!(note.modulation_scale.manual, None, "{label}");
+            assert_eq!(note.drift_scale.base, 1.0, "{label}");
+            assert_eq!(note.drift_scale.manual, None, "{label}");
+        }
+    }
+}

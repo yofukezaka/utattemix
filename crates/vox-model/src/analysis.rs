@@ -67,7 +67,10 @@ pub struct Note {
     /// 元音源上の範囲。
     pub src: SourceRange,
     pub center: Layered<Cents>,
+    /// 揺れの倍率。 解析値 (`base`) は常に 1.0 (`pitch_shift_curve` と `has_render_edit` はこの決まりの下で一致する)。
+    /// 解析は 1.0 を置き、`project.json` と `history.bin` の読み込みは 1.0 以外の有限の値を 1.0 にそろえる。
     pub modulation_scale: Layered<f64>,
+    /// ドリフトの倍率。 解析値 (`base`) は常に 1.0 (`modulation_scale` と同じ)。
     pub drift_scale: Layered<f64>,
     pub gain_db: Layered<f64>,
     pub confidence: f64,
