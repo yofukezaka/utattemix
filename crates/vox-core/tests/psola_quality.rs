@@ -105,7 +105,8 @@ impl Kind {
     fn center_hz(self) -> f64 {
         match self {
             Kind::Steady(hz) => hz,
-            Kind::Vibrato | Kind::VibratoDrift => 220.0,
+            Kind::Vibrato => 220.0,
+            Kind::VibratoDrift => unreachable!("包絡の判定に使わない"),
         }
     }
 
@@ -528,7 +529,8 @@ fn ideal_envelope_rms(pitch_hz: f64, shift_cents: f64) -> f64 {
 fn ideal_envelope_rms_of(kind: Kind, shift: f64) -> f64 {
     match kind {
         Kind::Steady(hz) => ideal_envelope_rms(hz, shift),
-        Kind::Vibrato | Kind::VibratoDrift => (-10..=10)
+        Kind::VibratoDrift => unreachable!("包絡の判定に使わない"),
+        Kind::Vibrato => (-10..=10)
             .map(|step| {
                 let hz = hz_of(cents_of(kind.center_hz()) + f64::from(step) * 5.0);
                 ideal_envelope_rms(hz, shift)
@@ -562,6 +564,27 @@ fn the_ideal_restoration_matches_the_recorded_values() {
             (value - expected).abs() <= 0.01,
             "{hz} Hz {shift:+} セント: {value} (期待 {expected})"
         );
+    }
+}
+
+/// ビブラートの理想の復元の差は、中心 220 Hz の −50〜+50 セントを 5 セント刻みにした 21 個の音高の最大で、
+/// 220 Hz の値以上。
+#[test]
+fn the_vibrato_ideal_restoration_is_the_maximum_over_21_pitches() {
+    for shift in [-100.0, 100.0, 400.0] {
+        let expected = (-10..=10)
+            .map(|step| {
+                let hz = 220.0 * (f64::from(step) * 5.0 / 1200.0).exp2();
+                ideal_envelope_rms(hz, shift)
+            })
+            .fold(f64::MIN, f64::max);
+        let value = ideal_envelope_rms_of(Kind::Vibrato, shift);
+        assert!(
+            (value - expected).abs() <= 1e-12,
+            "移調 {shift:+}: {value} != {expected}"
+        );
+        let center = ideal_envelope_rms(220.0, shift);
+        assert!(value >= center, "移調 {shift:+}: {value} < {center}");
     }
 }
 
