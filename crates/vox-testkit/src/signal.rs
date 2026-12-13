@@ -846,11 +846,11 @@ mod tests {
     #[test]
     fn two_peak_wave_has_two_positive_peaks_per_period_that_trade_places() {
         // 100 Hz (周期 480)。 山は位相 0.0 (サンプル 0) と 0.2 (サンプル 96) の中心。 サンプル 0 (t = 0) の高さは 1、
-        // サンプル 96 (t = 0.002 秒。 sin(2π·3t) = 0.0376888) の高さは 1 − 0.2·0.0376888。 どちらも 0.5 倍。
+        // サンプル 96 (t = 0.002 秒。 sin(2π·3t) = 0.0376902) の高さは 1 − 0.2·0.0376902。 どちらも 0.5 倍。
         let wave = two_peak_wave(48000, 100.0, 0.0, 7, 4800);
         assert_eq!(wave.pcm.len(), 4800);
         assert_close(wave.pcm[0], 0.5, "位相 0.0 の山の頂点");
-        assert_close(wave.pcm[96], 0.496_231_1, "位相 0.2 の山の頂点");
+        assert_close(wave.pcm[96], 0.496_231, "位相 0.2 の山の頂点");
         assert_close(wave.pcm[48], 0.0, "山の間");
         assert_close(wave.pcm[300], 0.0, "山の外");
         assert!(wave.pcm.iter().all(|sample| *sample >= 0.0));
