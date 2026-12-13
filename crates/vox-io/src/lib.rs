@@ -18,6 +18,7 @@ mod ogg_scan;
 mod ogg_scan_cancel_tests;
 #[cfg(test)]
 mod ogg_scan_tests;
+mod pins;
 mod pitch_marks_file;
 mod progress;
 pub mod project;
@@ -41,10 +42,11 @@ pub use analysis_file::{
 pub use cache::PcmMap;
 pub use decode::{AudioFormat, DecodeSink, Decoder, DefaultDecoder, ReadSeek, check_format};
 pub use error::{DecodeError, LoadError, SinkError};
-pub use fs_ops::{FileOps, FileStamp, RealFileOps};
+pub use fs_ops::{EntryInfo, EntryKind, FileOps, FileStamp, RealFileOps};
 pub use load::{
     LoadEnv, LoadOutcome, LoadRequest, default_cache_dir, load_source, load_source_expecting,
 };
+pub use pins::{PcmPin, PcmPins, Removal};
 pub use pitch_marks_file::{
     decode_pitch_marks, encode_pitch_marks, pitch_marks_file_name, pitch_marks_hash,
 };

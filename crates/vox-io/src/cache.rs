@@ -13,6 +13,7 @@ use memmap2::Mmap;
 use vox_model::FrameCount;
 
 use crate::decode::{MAX_SAMPLE_RATE, MIN_SAMPLE_RATE};
+use crate::pins::PcmPin;
 
 // サンプルはファイルの f32 をそのまま読むため、リトルエンディアンの環境だけを対象にする (Windows x64)。
 const _: () = assert!(cfg!(target_endian = "little"));
@@ -89,6 +90,10 @@ pub(crate) fn tmp_path(pcm_dir: &Path, hash_hex: &str, process_id: u32, job_id: 
 pub struct PcmMap {
     mmap: Mmap,
     header: PcmHeader,
+    /// 掃除から守る保護。 この `PcmMap` が生きている間は `.pcm` を消されない。 `open` は `None`。
+    /// 持ち続けるだけで読まない。
+    #[allow(dead_code)]
+    pin: Option<PcmPin>,
 }
 
 impl PcmMap {
@@ -101,7 +106,19 @@ impl PcmMap {
         let header = PcmHeader::parse(&mmap, mmap.len() as u64).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidData, "invalid pcm cache file header")
         })?;
-        Ok(PcmMap { mmap, header })
+        Ok(PcmMap {
+            mmap,
+            header,
+            pin: None,
+        })
+    }
+
+    /// 保護を持たせる。 `PcmMap` が drop されるまで保護が続く。
+    // 読み込みの関数が使うのは後続のタスク
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn with_pin(mut self, pin: PcmPin) -> PcmMap {
+        self.pin = Some(pin);
+        self
     }
 
     /// インターリーブした 32-bit float のサンプル (ファイルの位置 32 から)。
@@ -332,5 +349,27 @@ mod tests {
             PcmMap::open(&path).err().map(|e| e.kind()),
             Some(io::ErrorKind::InvalidData)
         );
+    }
+
+    #[test]
+    fn a_pcm_map_keeps_its_pin_alive() {
+        use crate::pins::PcmPins;
+        use std::sync::Arc;
+        use vox_model::SourceHash;
+
+        let tmp = TempDir::new("pcmmap-pin");
+        let hash = SourceHash([5; 32]);
+        let pcm_dir = tmp.path().join("pcm");
+        std::fs::create_dir_all(&pcm_dir).unwrap();
+        let path = pcm_path(&pcm_dir, &hash.to_string());
+        std::fs::write(&path, L14_BYTES).unwrap();
+        let pins = Arc::new(PcmPins::new());
+
+        let map = PcmMap::open(&path)
+            .unwrap()
+            .with_pin(pins.pin(tmp.path(), hash));
+        assert!(pins.is_pinned(&path), "PcmMap を持つ間は保護される");
+        drop(map);
+        assert!(!pins.is_pinned(&path), "drop すると保護が外れる");
     }
 }
