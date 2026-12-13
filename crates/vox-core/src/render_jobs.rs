@@ -8,7 +8,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use crossbeam_channel::{Receiver, Sender};
-use vox_model::{AnalysisFrames, Phrase, PitchMarks, SourceRange};
+use vox_model::{AnalysisFrames, Phrase, PitchMarks, SourceHash, SourceRange};
 use vox_render::{PhraseRenderInput, RenderKey, RenderedSegment, SourceSamples, VoiceRenderer};
 
 use crate::logging::{inherit, log_panic, panic_message};
@@ -97,12 +97,12 @@ impl RenderJobs {
         self.in_flight.contains_key(key)
     }
 
-    /// 動いているジョブの範囲のどれかが、`range` と重なるか。 端が接するだけ (一方の終わりが他方の始まりと等しい)
-    /// は重ならない。
-    pub(crate) fn overlaps_in_flight(&self, range: &SourceRange) -> bool {
-        self.in_flight
-            .values()
-            .any(|(running, _)| running.start < range.end && range.start < running.end)
+    /// ソース `source` の動いているジョブの範囲のどれかが、`range` と重なるか。 端が接するだけ (一方の終わりが
+    /// 他方の始まりと等しい) は重ならない。 別のソースのジョブとは、範囲が重なっても重ならない。
+    pub(crate) fn overlaps_in_flight(&self, source: SourceHash, range: &SourceRange) -> bool {
+        self.in_flight.iter().any(|(key, (running, _))| {
+            key.source() == source && running.start < range.end && range.start < running.end
+        })
     }
 
     /// 再生の版番号 `version` で出した、動いているジョブがあるか。
@@ -534,33 +534,63 @@ mod tests {
     fn a_job_overlaps_a_range_that_shares_a_frame_but_not_one_that_only_touches() {
         let (renderer, gate) = ProbeRenderer::gated();
         let mut jobs = RenderJobs::new(WorkerPool::with_threads(1), renderer);
-        assert!(!jobs.overlaps_in_flight(&span(10, 20)), "ジョブがない");
+        assert!(
+            !jobs.overlaps_in_flight(SourceHash([1; 32]), &span(10, 20)),
+            "ジョブがない"
+        );
 
         jobs.submit(request_with(vec![0.5; 10], span(10, 20)));
 
         // 重なる: 一方の端が内側、両端が内側、包む、同じ
-        assert!(jobs.overlaps_in_flight(&span(15, 25)), "後ろにはみ出す");
         assert!(
-            jobs.overlaps_in_flight(&span(5, 11)),
+            jobs.overlaps_in_flight(SourceHash([1; 32]), &span(15, 25)),
+            "後ろにはみ出す"
+        );
+        assert!(
+            jobs.overlaps_in_flight(SourceHash([1; 32]), &span(5, 11)),
             "1 フレームだけ重なる (前)"
         );
         assert!(
-            jobs.overlaps_in_flight(&span(19, 30)),
+            jobs.overlaps_in_flight(SourceHash([1; 32]), &span(19, 30)),
             "1 フレームだけ重なる (後)"
         );
-        assert!(jobs.overlaps_in_flight(&span(12, 14)), "内側");
-        assert!(jobs.overlaps_in_flight(&span(5, 25)), "包む");
-        assert!(jobs.overlaps_in_flight(&span(10, 20)), "同じ");
+        assert!(
+            jobs.overlaps_in_flight(SourceHash([1; 32]), &span(12, 14)),
+            "内側"
+        );
+        assert!(
+            jobs.overlaps_in_flight(SourceHash([1; 32]), &span(5, 25)),
+            "包む"
+        );
+        assert!(
+            jobs.overlaps_in_flight(SourceHash([1; 32]), &span(10, 20)),
+            "同じ"
+        );
         // 重ならない: 端が接するだけ、離れている
-        assert!(!jobs.overlaps_in_flight(&span(0, 10)), "前に接する");
-        assert!(!jobs.overlaps_in_flight(&span(20, 30)), "後ろに接する");
-        assert!(!jobs.overlaps_in_flight(&span(0, 5)), "前に離れている");
-        assert!(!jobs.overlaps_in_flight(&span(25, 30)), "後ろに離れている");
+        assert!(
+            !jobs.overlaps_in_flight(SourceHash([1; 32]), &span(0, 10)),
+            "前に接する"
+        );
+        assert!(
+            !jobs.overlaps_in_flight(SourceHash([1; 32]), &span(20, 30)),
+            "後ろに接する"
+        );
+        assert!(
+            !jobs.overlaps_in_flight(SourceHash([1; 32]), &span(0, 5)),
+            "前に離れている"
+        );
+        assert!(
+            !jobs.overlaps_in_flight(SourceHash([1; 32]), &span(25, 30)),
+            "後ろに離れている"
+        );
+
+        // 別のソースのジョブとは、範囲が重なっても重ならない
+        assert!(!jobs.overlaps_in_flight(SourceHash([9; 32]), &span(10, 20)));
 
         // 終わったジョブは、動いていないので重ならない
         gate.send(()).expect("ゲートを開ける");
         assert!(wait_done(&mut jobs).is_some(), "結果が返らない");
-        assert!(!jobs.overlaps_in_flight(&span(10, 20)));
+        assert!(!jobs.overlaps_in_flight(SourceHash([1; 32]), &span(10, 20)));
     }
 
     #[test]

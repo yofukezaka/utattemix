@@ -58,7 +58,7 @@ enum Lookup {
     Pending,
 }
 
-/// 列の要素が、どの版の計画の要素でもない (置き場だけの) ことを示す版番号。 どの版よりも古い。
+/// 直前の列がないときの全体の置き場と、列を持たない直前の列から作った要素の版番号。 どの版よりも古い。
 const PLACEHOLDER_VERSION: u64 = 0;
 
 /// 鳴らしている列の要素 1 つと、その要素の版 (その要素を作った計画の再生の版番号)。
@@ -66,6 +66,16 @@ const PLACEHOLDER_VERSION: u64 = 0;
 struct ColumnElement {
     segment: PlaybackSegment,
     version: u64,
+    /// 結果を出せない間の置き場 (音源を参照する) か。 置き場の版は、置き場を作った計画の版で、同じ版のジョブの結果
+    /// (ピッチマークが後から届いて出したジョブ) には替わるが、古い番号の版のジョブの結果には替わらない。
+    placeholder: bool,
+}
+
+impl ColumnElement {
+    /// 版 `version` の計画の要素の結果に替えてよいか。
+    fn replaceable_by(&self, version: u64) -> bool {
+        self.version < version || (self.placeholder && self.version == version)
+    }
 }
 
 /// トラックごとに持つ、鳴らしている列の、版つきの要素。 音源を参照する要素は、計画の要素ごとに別に持つ (隣と
@@ -256,7 +266,7 @@ impl SegmentPlanner {
             for element in &plan {
                 if let PlanKind::Render { key, phrase } = &element.kind
                     && matches!(self.lookup(key, &handle), Lookup::Pending)
-                    && !self.jobs.overlaps_in_flight(&element.range)
+                    && !self.jobs.overlaps_in_flight(track.source, &element.range)
                 {
                     self.jobs.submit(RenderRequest {
                         key: key.clone(),
@@ -355,6 +365,7 @@ impl SegmentPlanner {
                     content: SegmentContent::Source(Arc::clone(&handle.view)),
                 },
                 version: PLACEHOLDER_VERSION,
+                placeholder: true,
             }];
         };
         if let Some(column) = self.columns.get(&track)
@@ -367,6 +378,7 @@ impl SegmentPlanner {
             .map(|segment| ColumnElement {
                 segment: segment.clone(),
                 version: PLACEHOLDER_VERSION,
+                placeholder: true,
             })
             .collect()
     }
@@ -401,7 +413,10 @@ impl SegmentPlanner {
                     .take_while(|element| element.range.end <= unit.end)
                     .count();
             let current = &elements[playing_from..playing_to];
-            let replacement = if current.iter().all(|element| element.version < version) {
+            let replacement = if current
+                .iter()
+                .all(|element| element.replaceable_by(version))
+            {
                 self.realize_all(&plan[plan_from..plan_to], version, handle)
             } else {
                 None
@@ -429,16 +444,17 @@ impl SegmentPlanner {
         }
         plan.iter()
             .map(|element| {
-                let source = |version| ColumnElement {
+                let source = |placeholder| ColumnElement {
                     segment: PlaybackSegment {
                         range: element.range,
                         content: SegmentContent::Source(Arc::clone(&handle.view)),
                     },
                     version,
+                    placeholder,
                 };
                 match &element.kind {
-                    PlanKind::Source => Some(source(version)),
-                    PlanKind::Unavailable => Some(source(PLACEHOLDER_VERSION)),
+                    PlanKind::Source => Some(source(false)),
+                    PlanKind::Unavailable => Some(source(true)),
                     PlanKind::Render { key, .. } => match self.lookup(key, handle) {
                         Lookup::Ready(view) => Some(ColumnElement {
                             segment: PlaybackSegment {
@@ -446,8 +462,9 @@ impl SegmentPlanner {
                                 content: SegmentContent::Rendered(view),
                             },
                             version,
+                            placeholder: false,
                         }),
-                        Lookup::Failed => Some(source(version)),
+                        Lookup::Failed => Some(source(false)),
                         Lookup::Pending => None,
                     },
                 }
@@ -635,10 +652,11 @@ fn piece_of(element: &ColumnElement, start: SourceFrame, end: SourceFrame) -> Co
             content: element.segment.content.clone(),
         },
         version: element.version,
+        placeholder: element.placeholder,
     }
 }
 
-/// 隙間なく続く、音源を参照する要素で、版が同じものを 1 つにまとめる (分けた要素が増え続けないように)。
+/// 隙間なく続く、音源を参照する要素で、版と置き場かどうかが同じものを 1 つにまとめる (分けた要素が増え続けないように)。
 fn coalesce_sources(elements: Vec<ColumnElement>) -> Vec<ColumnElement> {
     let mut merged: Vec<ColumnElement> = Vec::with_capacity(elements.len());
     for element in elements {
@@ -646,6 +664,7 @@ fn coalesce_sources(elements: Vec<ColumnElement>) -> Vec<ColumnElement> {
             && matches!(last.segment.content, SegmentContent::Source(_))
             && matches!(element.segment.content, SegmentContent::Source(_))
             && last.version == element.version
+            && last.placeholder == element.placeholder
             && last.segment.range.end == element.segment.range.start
         {
             last.segment.range.end = element.segment.range.end;

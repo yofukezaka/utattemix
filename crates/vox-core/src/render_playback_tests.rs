@@ -76,6 +76,11 @@ fn source_samples() -> (Vec<f32>, Vec<u64>) {
 
 /// 母音のフレームだけが有声の、解析のフレームの値。
 fn analysis_frames() -> AnalysisFrames {
+    analysis_frames_with(0.5)
+}
+
+/// `analysis_frames` と、信頼度だけが違う解析のフレームの値 (別の解析結果として扱われる)。
+fn analysis_frames_with(confidence: f32) -> AnalysisFrames {
     let class: Vec<FrameClass> = (0..TOTAL / HOP)
         .map(|frame| {
             let start = frame * HOP;
@@ -103,7 +108,7 @@ fn analysis_frames() -> AnalysisFrames {
             .iter()
             .map(|class| voiced(class).then_some(Cents(0.0)))
             .collect(),
-        vec![0.5; len],
+        vec![confidence; len],
         vec![-20.0; len],
         class,
     )
@@ -304,6 +309,11 @@ impl Rig {
 
     /// トラックの解析結果を `phrases` にした新しい版を履歴に積み、再生に知らせる。
     fn show(&mut self, phrases: Vec<Arc<Phrase>>) {
+        self.show_analysis(self.analysis, phrases);
+    }
+
+    /// トラックの解析結果を、解析のフレームの値 `analysis` と `phrases` にした新しい版を履歴に積み、再生に知らせる。
+    fn show_analysis(&mut self, analysis: AnalysisHash, phrases: Vec<Arc<Phrase>>) {
         let session = &mut self.loaded.session;
         let old = Arc::clone(session.document());
         // 歌ってみたボーカルのすべてのトラックに、同じ解析結果を持たせる
@@ -317,7 +327,7 @@ impl Rig {
                 .with_track_analysis(
                     track.id,
                     Some(VocalAnalysis {
-                        frames: self.analysis,
+                        frames: analysis,
                         phrases: phrases.clone(),
                         next_note_id: NoteId(100),
                     }),
@@ -1963,4 +1973,123 @@ fn pm11_only_the_edited_phrase_differs_and_reset_restores_the_source() {
     rig.assert_plays_the_source("音高を元に戻した後");
     assert_eq!(rig.started(), 1);
     assert!(rig.events.is_empty());
+}
+
+#[test]
+fn pm16_a_placeholder_made_by_a_newer_version_is_not_replaced_by_an_older_job() {
+    let tmp = TempDir::new("render-playback");
+    let (mut rig, renderer) = gated_rig(&tmp, 2);
+    let alpha = phrases_with(raise(3, 300.0));
+    let expected_alpha = rig.expected_b(&alpha);
+    assert_differs(&expected_alpha, &rig.samples);
+
+    // 版 3: 解析結果 α で B (+300) を編集する。 そのジョブが動いている
+    rig.show(alpha);
+    assert_eq!(rig.started(), 1);
+    rig.wait_inside(&renderer, 300.0);
+
+    // 版 4: 解析結果を β に差し替える。 β のピッチマークがないので、B は音源を参照する置き場になる
+    let beta = rig
+        .loaded
+        .session
+        .insert_analysis_frames(analysis_frames_with(0.6));
+    assert_ne!(beta, rig.analysis);
+    rig.show_analysis(beta, phrases_with(raise(3, 400.0)));
+    assert_eq!(rendered_ranges(&rig.column()), Vec::<SourceRange>::new());
+    rig.assert_plays_the_source("β のピッチマークがない間");
+
+    // β のピッチマークが届く (版は変わらない)。 α のジョブが動いているので、β のジョブは出ない
+    let marks = rig.marks.iter().map(|mark| SourceFrame(*mark)).collect();
+    rig.loaded
+        .session
+        .complete_pitch_marks(rig.source, beta, RATE, marks);
+    assert_eq!(rig.started(), 1);
+
+    // α のジョブが終わっても、β の置き場は α の出力に替えない。 続けて β のジョブが出る
+    rig.finish(&renderer, 300.0);
+    assert_eq!(rendered_ranges(&rig.column()), Vec::<SourceRange>::new());
+    rig.assert_plays_the_source("α のジョブが終わった後");
+    assert_eq!(rig.started(), 2);
+
+    // β のジョブが終わると、同じ版の置き場は、その結果に替わる
+    rig.finish(&renderer, 400.0);
+    assert_eq!(rendered_ranges(&rig.column()), vec![B_RANGE]);
+    assert_tiles(&rig.column());
+}
+
+#[test]
+fn jobs_for_different_sources_with_the_same_range_run_at_once() {
+    let tmp = TempDir::new("render-playback");
+    let (mut rig, renderer) = gated_rig(&tmp, 2);
+    // 音源が違う 2 本目の歌ってみたボーカル (雑音の先頭だけ違う。 母音とピッチマークは同じ)
+    let mut samples = rig.samples.clone();
+    for sample in &mut samples[..1_000] {
+        *sample += 0.01;
+    }
+    let path = tmp.write("voice-second.wav", &wav_f32(1, RATE, &samples));
+    load_and_wait(&mut rig.loaded.session, TrackRole::CoverVocal, &path);
+    let second = rig.loaded.session.document().tracks()[1].source;
+    assert_ne!(second, rig.source);
+    let marks = PitchMarks::new(
+        second,
+        rig.analysis,
+        RATE,
+        PITCH_MARK_METHOD_VERSION,
+        rig.marks.iter().map(|mark| SourceFrame(*mark)).collect(),
+    )
+    .expect("狭義に増えるマーク");
+    rig.loaded.session.insert_pitch_marks(marks);
+
+    // 同じ版で、同じ範囲 (フレーズ B) を変える。 別の音源のジョブは、重なる範囲でも待ち合わず、同時にレンダラーに入る
+    rig.show(phrases_with(raise(3, 100.0)));
+    assert_eq!(rig.started(), 2);
+    rig.wait_until("2 つのジョブがレンダラーに入る", |_| {
+        renderer.entered(100.0) == 2
+    });
+    renderer.open(100.0);
+    rig.wait_until("2 本のレンダリング", |session| {
+        let tracks = &session.playback().snapshot().tracks;
+        tracks.len() == 2
+            && tracks
+                .iter()
+                .all(|track| rendered_ranges(&track.segments) == [B_RANGE])
+    });
+    assert_eq!(rig.started(), 2);
+}
+
+#[test]
+fn pm13_an_older_job_does_not_bring_back_a_version_left_by_undo() {
+    let tmp = TempDir::new("render-playback");
+    let (mut rig, renderer) = gated_rig(&tmp, 2);
+    let track = rig.loaded.track;
+    let set_b = |cents: f64| Command::SetNoteCenters {
+        track,
+        centers: vec![(NoteId(3), Cents(PITCH + cents))],
+    };
+    let expected_100 = rig.expected_b(&phrases_with(raise(3, 100.0)));
+    let expected_200 = rig.expected_b(&phrases_with(raise(3, 200.0)));
+    let expected_300 = rig.expected_b(&phrases_with(raise(3, 300.0)));
+    assert_differs(&expected_100, &expected_200);
+
+    // +100 をキャッシュに入れる。 +200 のジョブを止めて、Undo する (+100 のまま)
+    assert!(rig.loaded.session.apply(set_b(100.0)));
+    rig.finish(&renderer, 100.0);
+    assert!(rig.loaded.session.apply(set_b(200.0)));
+    rig.wait_inside(&renderer, 200.0);
+    assert!(rig.loaded.session.undo());
+    rig.assert_plays(100, &expected_100, "Undo した直後");
+    let column_100 = rig.column();
+
+    // +300 にする。 +200 のジョブと重なるので、+300 のジョブは出ない
+    assert!(rig.loaded.session.apply(set_b(300.0)));
+    assert_eq!(rig.started(), 2);
+
+    // +200 のジョブが終わっても、B は +100 の出力のまま。 続けて +300 のジョブが出て、終わると +300 の出力になる
+    rig.finish(&renderer, 200.0);
+    assert!(Arc::ptr_eq(&column_100, &rig.column()), "+100 の列のまま");
+    rig.assert_plays(100, &expected_100, "+200 のジョブが終わった後");
+    assert_eq!(rig.started(), 3);
+    rig.finish(&renderer, 300.0);
+    rig.assert_plays(100, &expected_300, "+300 のジョブが終わった後");
+    assert_ne!(expected_200, expected_300);
 }
