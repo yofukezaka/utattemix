@@ -32,6 +32,7 @@ mod analysis;
 mod audio;
 mod autosave;
 mod cache_settings;
+mod calibrate;
 mod guide;
 mod inspector;
 mod lane;
@@ -474,21 +475,43 @@ impl Fixture {
 
     /// 表示幅 `width` (指定したとき) と表示の高さ `height` になるようにウィンドウの大きさを合わせる
     /// (feature doc `## テスト`: 1 回描画して読み、差だけ変えてもう 1 回描画し、合ったことを確かめる)。
+    ///
+    /// 確かめに失敗したら、目標・ウィンドウの大きさの前後・測った値をメッセージに出す (`calibration_message`)。
+    #[track_caller]
     fn calibrate(&mut self, width: Option<f64>, height: f64) {
         self.harness.run();
-        let dw = width.map_or(0.0, |w| w - self.app().timeline_width());
-        let dh = height - self.app().lanes_view_height();
+        let measured_before = (self.app().timeline_width(), self.app().lanes_view_height());
+        let dw = width.map_or(0.0, |w| w - measured_before.0);
+        let dh = height - measured_before.1;
+        let size_before = self.size;
         self.size += vec2(dw as f32, dh as f32);
         let size = self.size;
         self.harness.set_size(size);
         self.harness.run();
+        let report = CalibrationReport {
+            target_width: width,
+            target_height: height,
+            size_before,
+            size_after: size,
+            measured_before,
+            measured_after: (self.app().timeline_width(), self.app().lanes_view_height()),
+        };
         if let Some(width) = width {
-            assert_close(self.app().timeline_width(), width, "表示幅");
+            assert_close(
+                report.measured_after.0,
+                width,
+                &calibration_message("表示幅", &report),
+            );
         }
-        assert_close(self.app().lanes_view_height(), height, "表示の高さ");
+        assert_close(
+            report.measured_after.1,
+            height,
+            &calibration_message("表示の高さ", &report),
+        );
     }
 
     /// 表示の高さを 400 px にして、表示幅も `width` にする。
+    #[track_caller]
     fn calibrate_default(&mut self, width: Option<f64>) {
         self.calibrate(width, 400.0);
     }
@@ -845,11 +868,40 @@ fn node_text(node: &egui_kittest::Node<'_>) -> Option<String> {
     }
 }
 
+#[track_caller]
 fn assert_close(actual: f64, expected: f64, what: &str) {
     assert!(
         (actual - expected).abs() < EPSILON,
         "{what}: {actual} は {expected} のはず"
     );
+}
+
+/// `calibrate` が測った値。 `measured_*` は (表示幅, 表示の高さ)。
+struct CalibrationReport {
+    target_width: Option<f64>,
+    target_height: f64,
+    size_before: egui::Vec2,
+    size_after: egui::Vec2,
+    measured_before: (f64, f64),
+    measured_after: (f64, f64),
+}
+
+fn calibration_message(check: &str, report: &CalibrationReport) -> String {
+    let width = report
+        .target_width
+        .map_or_else(|| "指定なし".to_string(), |width| format!("{width:.3}"));
+    format!(
+        "calibrate の{check} [目標: 表示幅={width} 表示の高さ={:.3} / ウィンドウ: 前=({:.3}, {:.3}) 後=({:.3}, {:.3}) / 1 回目の測定: 表示幅={:.3} 表示の高さ={:.3} / 調整後の測定: 表示幅={:.3} 表示の高さ={:.3}]",
+        report.target_height,
+        report.size_before.x,
+        report.size_before.y,
+        report.size_after.x,
+        report.size_after.y,
+        report.measured_before.0,
+        report.measured_before.1,
+        report.measured_after.0,
+        report.measured_after.1,
+    )
 }
 
 const NONE: Modifiers = Modifiers::NONE;
