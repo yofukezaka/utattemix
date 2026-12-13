@@ -71,7 +71,7 @@ pub(super) fn read_left(fake: &FakeOutput, frames: usize) -> Vec<f32> {
 const S1_JSON: &str =
     r#"{"output_device": "Speakers (Test)", "sample_rate": 48000, "buffer_size": 512}"#;
 const E1_MESSAGE: &str = "出力デバイス「Broken Device」を使えません。デバイスの接続を確かめるか、オーディオ設定で別のデバイスを選んでください。";
-const NO_COVER_VOCAL_NOTICE: &str = "歌ってみたボーカルのトラックがないため、出力デバイスの既定のサンプルレート (48000 Hz) で再生しています。";
+pub(super) const NO_COVER_VOCAL_NOTICE: &str = "歌ってみたボーカルのトラックがないため、出力デバイスの既定のサンプルレート (48000 Hz) で再生しています。";
 const MISSING_DEVICE_NOTICE: &str = "保存されていた出力デバイス「Speakers (Test)」が見つからないため、システムの既定のデバイスを使います。";
 const UNREADABLE_NOTICE: &str = "オーディオ設定を読み込めなかったため、既定の設定を使います。";
 
