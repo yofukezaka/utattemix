@@ -222,6 +222,44 @@ calibrate の表示幅 [目標: 表示幅=1000.000 表示の高さ=400.000 / ウ
 
   次を報告する: (a) 実行したラウンド数・時間・lane のテストが実行された回数・失敗の回数、(b) 失敗した場合の出力全文、(c) 原因の候補と根拠、(d) 原因を特定できたか (失敗の仕組みを出力か再現で説明できたか)、(e) 特定できた場合の直し方の案と、それがアプリ本体を変えるか・ユーザーから見える挙動を変えるか・既存のテストの期待値を変えるか・`calibrate` の繰り返しに当たるか
 
-### Task 3: 原因を直す (Task 2 の報告の後にオーケストレーターが追記する)
+### Task 3: 読み込みの後に出力ストリームの開き直しを待つ (Task 2 の報告を受けて追記)
 
-Task 2 で原因を特定でき、直し方が止めて確認する場合 (Global Constraints) に当たらないときだけ、オーケストレーターがこの節に直し方・テスト・繰り返しの実行 (「繰り返しの実行」で 50 回) を書いて実装を依頼する。 特定できなかったときは本タスクを作らず、Task 1 だけを PR にする (PR 本文とコミットメッセージに #141 を閉じるキーワードを書かない)。
+**原因 (Task 2 の報告 `task-2-report.md` から):** 起動直後はステータス表示に「歌ってみたボーカルがない」知らせ (`RateFallback::NoCoverVocal`) が 1 行ある。 44100 Hz の音源を読み込むと、出力ストリームの開き直しがワーカースレッドで非同期に進み、知らせはその完了後に消える。 `Fixture::load` の `wait_jobs` はこの開き直しを待たない。 知らせが消えるとステータス表示が 19 px 低くなり、表示の高さが 400 から 419 に変わる。 消えるのが `calibrate` の 2 回の描画の間なら `calibrate の表示の高さ [... 調整後の測定: 表示幅=1000.000 表示の高さ=419.000]: 419 は 400 のはず` で失敗し、`calibrate` の後なら押す位置が 19 px ずれて `o5_b` や `zoom_to_25600` が失敗する。 48000 Hz の音源は開き直しがなく失敗しない。 負荷をかけた実行で lane のテストが実行された 120 回中 12 回失敗した。
+
+**Files:**
+- Modify: `crates/vox-app/src/app_tests.rs` (`Fixture::load`)
+- Test: `crates/vox-app/src/app_tests/calibrate.rs` (または `lane.rs`。 置き場所は実装者が決める)
+
+**Interfaces:**
+- Consumes: `vox_core::Session::wait_audio_idle(&mut self)` (`crates/vox-core/src/session.rs`。 オーディオ出力のワーカーの結果と設定の書き込みを待つ)、`Fixture::session_mut()` (`app_tests/audio.rs` に既にある)、`vox_engine::FakeOutput::block_opens` / `release_opens` / `wait_until_open_blocked` (`crates/vox-engine/src/fake_output.rs`)
+- Produces: `Fixture::load(&mut self, path: &Path)` は、ジョブの完了に加えて出力ストリームの開き直しの完了まで待ち、結果を描画に反映してから戻る
+
+- [ ] **Step 1: 失敗するテストを書く**
+
+  開き直しが遅れても、`load` から戻った時点で知らせが消えていることを確かめるテスト。 フィクスチャの `FakeOutput` の `block_opens` で開き直しを止め、別のスレッドで `wait_until_open_blocked` の後に少し置いてから `release_opens` する。 `load_wav("lane.wav", 44100, 44100)` から戻った直後に、(1) 「歌ってみたボーカルがない」知らせの文言のラベルが画面にないこと、(2) `lanes_view_height()` を `calibrate_default(Some(1000.0))` の後に読んで 400 であることを確かめる。 知らせの文言は本体のコードの文字列を literal で書く (本体の定数を参照しない)。 フィクスチャの `FakeOutput` に手が届かない場合は、`with_config` で `FakeOutput` の `Arc` を保持して差し込む。 待つ時間はテストの合否を左右させない (直した後は `load` が `release_opens` まで待つので、置く時間に関係なく成功する)。 加えて、44100 Hz の読み込みの直後に知らせが消えていることを、`block_opens` を使わない形でも 1 件確かめる
+
+- [ ] **Step 2: テストが失敗することを確かめる**
+
+  Run: `cargo test -p vox-app app_tests::<置いたモジュール>::<テスト名>`
+  Expected: FAIL (知らせがまだ出ている、または表示の高さが合わない)
+
+- [ ] **Step 3: 実装する**
+
+  `Fixture::load` で、`wait_jobs()` の後に `self.session_mut().wait_audio_idle()` と `self.harness.run()` を呼ぶ。 `wait_jobs` 自体は変えない (解析のジョブなど、読み込み以外でも使うため)。 `load` を経ずに `start_load` と `wait_jobs` で読み込んでから `calibrate` する経路が `app_tests` にあれば、同じ待ちを入れるかを grep で確かめて報告する (入れたら報告に書く)
+
+- [ ] **Step 4: テストが通ることを確かめる**
+
+  Run: 同じテストと `cargo test -p vox-app app_tests::`
+  Expected: PASS。 既存のテストの期待値は変えない
+
+- [ ] **Step 5: 繰り返しの実行で確かめる (T3)**
+
+  (1) Task 2 と同じ負荷のかけ方 (テストバイナリを 4 プロセス同時に `app_tests::` で実行) を 30 ラウンド行い、lane のテストの失敗が 0 であること。 (2) 「繰り返しの実行」のとおり `cargo test --workspace` を、lane のテストが実行された回が 50 回に達するまで続け、lane のテストの失敗が 0 であること。 結果 (回数、失敗の数、lane 以外の失敗があればそのテスト名) を報告に書く
+
+- [ ] **Step 6: 全体の検査とコミット**
+
+  Run: `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`
+  ```bash
+  git add crates/vox-app/src/app_tests.rs crates/vox-app/src/app_tests/<変更したテストのファイル>
+  git commit -m "test: 読み込みの後に出力ストリームの開き直しを待ち、lane のテストの不安定さを直す"
+  ```
