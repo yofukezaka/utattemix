@@ -154,6 +154,9 @@ pub(crate) struct Playback {
     snapshot: Arc<PlaybackSnapshot>,
     /// 入力の版番号のカウンター。 増やすだけで、同じ値を 2 回振らない。
     version_counter: u64,
+    /// 再生の版番号。 ドキュメントの変化を受ける (`document_changed`) たびに 1 増える。 レンダリング待ちの要素の
+    /// 新しさ (どの版の結果をどの単位に使うか) を比べるのに使う。 入力の版番号とは別。
+    playback_version: u64,
     delivered: HashMap<TrackId, DeliveryKey>,
     spare_sent: HashMap<TrackId, (DeliveryKey, u64)>,
 
@@ -262,6 +265,7 @@ impl Playback {
             track_sources: HashMap::new(),
             snapshot,
             version_counter: 0,
+            playback_version: 0,
             delivered: HashMap::new(),
             spare_sent: HashMap::new(),
             events: Vec::new(),
@@ -347,6 +351,12 @@ impl Playback {
     #[cfg(any(test, feature = "test-hooks"))]
     pub(crate) fn render_jobs_started(&self) -> u64 {
         self.planner.jobs_started()
+    }
+
+    /// レンダリングのジョブの結果を受けた回数 (テスト用)。
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub(crate) fn render_results_received(&self) -> u64 {
+        self.planner.jobs_received()
     }
 
     /// 今のドキュメントの版で失敗したレンダリングの数 (テスト用)。
@@ -448,6 +458,8 @@ impl Playback {
     /// - 歌ってみたボーカルのレートと、トラックの増減による「ボーカル音源に合わせる」の見直しも、この経路で行う。
     /// - 列の中身 (音源を参照する要素とレンダリング結果の要素) は、入力の版番号を変えずに作り直す。 版が変わったので、
     ///   失敗したレンダリングのキーは忘れる。
+    /// - 再生の版番号を 1 増やす。 レンダリング待ちの要素の新しさは、この番号で比べる (`VersionId` や履歴の位置では
+    ///   比べない。 Undo で前の内容に戻ったドキュメントも、新しい番号の版になる)。
     pub(crate) fn document_changed(
         &mut self,
         old: &Document,
@@ -455,7 +467,8 @@ impl Playback {
         registry: &SourceRegistry,
         inputs: &RenderInputs,
     ) {
-        self.planner.begin_version();
+        self.playback_version += 1;
+        self.planner.begin_version(self.playback_version);
         self.rebuild(old, new, registry, inputs);
     }
 
@@ -561,7 +574,7 @@ impl Playback {
             .collect();
         self.tracks = kept;
         self.planner
-            .finish_plan(ordered.iter().map(|track| &track.segments));
+            .finish_plan(ordered.iter().map(|track| (track.track, &track.segments)));
         self.snapshot = Arc::new(PlaybackSnapshot { tracks: ordered });
         self.handle.swap_snapshot(Arc::clone(&self.snapshot));
 

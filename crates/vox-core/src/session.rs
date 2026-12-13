@@ -2053,6 +2053,12 @@ impl Session {
         self.playback.render_jobs_started()
     }
 
+    /// レンダリングのジョブの結果を受けた回数 (テスト用。 受けた結果の反映は、受けた `poll` の中で終わっている)。
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn render_results_received_for_test(&self) -> u64 {
+        self.playback.render_results_received()
+    }
+
     /// 今のドキュメントの版で失敗したレンダリングの数 (テスト用)。
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn render_failures_for_test(&self) -> usize {

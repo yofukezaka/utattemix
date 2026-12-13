@@ -5,10 +5,10 @@
 //! コールバックで集め、元のサンプルと、`PsolaRenderer` を直接呼んだ結果とビット単位で比べる。
 //! 期待値の範囲 (のりしろを含むレンダリングの範囲) は、`plan_segments` の規則から求めた literal。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
@@ -1105,8 +1105,6 @@ fn assert_source_column(rig: &Rig) {
 fn s5_the_previous_list_plays_until_rendering_finishes() {
     let tmp = TempDir::new("render-playback");
     let mut rig = Rig::new(&tmp);
-    // 版 2 と版 3・4 の待ちで、2 つのジョブを同時にレンダラーへ入れるので、スレッド数を 2 に決める
-    rig.loaded.session.set_worker_threads_for_test(2);
     // ジョブごとに門を持つ (版 1 から版 4 の順に、門 0 から門 3)。 完了の順を決めて確かめる
     let (renderer, gates) = SequencedRenderer::new(4, false);
     rig.loaded
@@ -1158,38 +1156,52 @@ fn s5_the_previous_list_plays_until_rendering_finishes() {
     assert_eq!(rig.started(), 2);
     let column_v2 = rig.column();
 
-    // 版 3 の待ちの間に版 4 にすると、版 3 の結果は使わず、最後は版 4 の結果になる (版 3 を先に終わらせる)
+    // 版 3 のジョブが動いている間に版 4 にしても、版 4 のジョブは出さない。 版 3 の結果が届くと版 3 の出力に替わり、
+    // 続けて版 4 のジョブが出て、その結果が届くと版 4 の出力になる
     let v3 = phrases_with(raise(3, 300.0));
     let v4 = phrases_with(raise(3, 400.0));
+    let expected_v3 = rig.expected_b(&v3);
     let expected_v4 = rig.expected_b(&v4);
-    assert_differs(&expected_v2, &expected_v4);
+    assert_differs(&expected_v2, &expected_v3);
+    assert_differs(&expected_v3, &expected_v4);
     rig.show(v3);
     assert_eq!(rig.started(), 3);
     rig.wait_until("版 3 のレンダリングが始まる", |_| {
         renderer.entered() == 3
     });
     rig.show(v4);
+    assert_eq!(
+        rig.started(),
+        3,
+        "版 3 のジョブが動いている間は、版 4 のジョブを出さない"
+    );
+    rig.settle();
+    assert_eq!(renderer.entered(), 3);
+    assert!(Arc::ptr_eq(&column_v2, &rig.column()), "直前の列のまま");
+    rig.assert_plays(100, &expected_v2, "版 3・4 の待ち");
+
+    // 版 3 の結果が届くと、フレーズ B は版 3 の出力に替わる
+    gates[2].send(()).expect("レンダラーが待っている");
+    rig.wait_until("版 3 の結果", |session| {
+        !Arc::ptr_eq(&column(session), &column_v2)
+    });
+    assert_eq!(rendered_ranges(&rig.column()), vec![B_RANGE]);
+    rig.assert_plays(100, &expected_v3, "版 3 の結果");
+    let column_v3 = rig.column();
+
+    // 続けて版 4 のジョブが出る。 その結果が届くまでは、版 3 の列のまま
     assert_eq!(rig.started(), 4);
     rig.wait_until("版 4 のレンダリングが始まる", |_| {
         renderer.entered() == 4
     });
     rig.settle();
-    assert!(Arc::ptr_eq(&column_v2, &rig.column()), "直前の列のまま");
-    rig.assert_plays(100, &expected_v2, "版 3・4 の待ち");
-
-    // 版 3 の結果だけが届いても、版 4 の待ちは解けず、列は版 2 のまま
-    gates[2].send(()).expect("レンダラーが待っている");
-    rig.wait_until("版 3 のレンダリングが終わる", |_| {
-        renderer.finished() == 3
-    });
-    rig.settle();
-    assert!(Arc::ptr_eq(&column_v2, &rig.column()), "直前の列のまま");
-    rig.assert_plays(100, &expected_v2, "版 3 の結果が届いた後");
+    assert!(Arc::ptr_eq(&column_v3, &rig.column()), "版 3 の列のまま");
+    rig.assert_plays(100, &expected_v3, "版 4 の待ち");
 
     // 版 4 の結果が届くと、版 4 の結果になり、その後も変わらない
     gates[3].send(()).expect("レンダラーが待っている");
     rig.wait_until("版 4 の結果", |session| {
-        !Arc::ptr_eq(&column(session), &column_v2)
+        !Arc::ptr_eq(&column(session), &column_v3)
     });
     assert_eq!(rendered_ranges(&rig.column()), vec![B_RANGE]);
     rig.assert_plays(100, &expected_v4, "版 4 の結果");
@@ -1267,15 +1279,14 @@ fn s5_a_track_without_a_previous_list_plays_the_source() {
 
 // ---- ワーカープールのスレッド数 ----
 
-/// 版 1 と版 2 (どちらもフレーズ B の中心音高が違うので、別のキーのジョブ) を出した後、ジョブがレンダラーに入った数が
-/// `want` で落ち着くまで待つ。
-fn show_two_versions_and_wait(rig: &mut Rig, renderer: &SequencedRenderer, want: usize) {
-    rig.show(phrases_with(raise(3, 100.0)));
+/// フレーズ A と B を同じ版で編集した後 (別のキーのジョブが 2 つ出る)、ジョブがレンダラーに入った数が `want` で
+/// 落ち着くまで待つ。
+fn show_two_phrases_and_wait(rig: &mut Rig, renderer: &SequencedRenderer, want: usize) {
+    rig.show(phrases_with(both_edited));
+    assert_eq!(rig.started(), 2);
     rig.wait_until("1 つ目のレンダリングが始まる", |_| {
         renderer.entered() >= 1
     });
-    rig.show(phrases_with(raise(3, 200.0)));
-    assert_eq!(rig.started(), 2);
     // 入れるなら、入るのを待つ。 入れないなら、少し待っても入らないことを確かめる
     let deadline = Instant::now() + Duration::from_millis(300);
     while Instant::now() < deadline && renderer.entered() < want {
@@ -1295,7 +1306,7 @@ fn one_worker_thread_renders_one_job_at_a_time() {
         .set_voice_renderer_for_test(renderer.clone());
     rig.insert_marks();
 
-    show_two_versions_and_wait(&mut rig, &renderer, 2);
+    show_two_phrases_and_wait(&mut rig, &renderer, 2);
     // 1 つ目が門で止まっている間、2 つ目は始まらない
     assert_eq!(renderer.entered(), 1);
 
@@ -1305,7 +1316,7 @@ fn one_worker_thread_renders_one_job_at_a_time() {
         renderer.entered() == 2
     });
     gates[1].send(()).expect("レンダラーが待っている");
-    rig.wait_rendered(&[B_RANGE]);
+    rig.wait_rendered(&[A_RANGE, B_RANGE]);
 }
 
 #[test]
@@ -1319,7 +1330,7 @@ fn two_worker_threads_render_two_jobs_at_once() {
         .set_voice_renderer_for_test(renderer.clone());
     rig.insert_marks();
 
-    show_two_versions_and_wait(&mut rig, &renderer, 2);
+    show_two_phrases_and_wait(&mut rig, &renderer, 2);
     // どちらの門も閉じたまま、2 つのジョブがレンダラーに入っている
     assert_eq!(renderer.entered(), 2);
     assert_eq!(renderer.finished(), 0);
@@ -1327,7 +1338,7 @@ fn two_worker_threads_render_two_jobs_at_once() {
     for gate in &gates {
         gate.send(()).expect("レンダラーが待っている");
     }
-    rig.wait_rendered(&[B_RANGE]);
+    rig.wait_rendered(&[A_RANGE, B_RANGE]);
 }
 
 // ---- S12 ----
@@ -1494,4 +1505,462 @@ fn s12_results_from_before_opening_another_project_are_not_used() {
     );
 
     assert_stale_result_is_not_used(&mut rig, &renderer, &gates);
+}
+
+// ---- f052: 編集中の再生の追従 (PM11・PM12・PM13・PM16) ----
+
+/// 門 1 つ。 開けると、そのあと入るジョブも待たずに通る。
+struct Gate {
+    open: Mutex<bool>,
+    changed: Condvar,
+}
+
+/// 入力のフレーズの最初の音符の中心音高の有効値ごとに門を持つレンダラー。 門は最初は閉じていて、`open` で開ける。
+/// 門を選ぶ値は、ジョブがレンダラーに入った順にも、ジョブを出した版にもよらない。 入った数と描き終えた数を、値ごとに数える。
+struct PhraseGatedRenderer {
+    gates: Mutex<HashMap<i64, Arc<Gate>>>,
+    entered: Mutex<Vec<i64>>,
+    finished: Mutex<Vec<i64>>,
+}
+
+/// 最初の音符の中心音高を、解析値より `raise` セント高くしたフレーズの、門を選ぶ値。
+fn gate_key(raise: f64) -> i64 {
+    (PITCH + raise).round() as i64
+}
+
+impl PhraseGatedRenderer {
+    fn new() -> Arc<PhraseGatedRenderer> {
+        Arc::new(PhraseGatedRenderer {
+            gates: Mutex::new(HashMap::new()),
+            entered: Mutex::new(Vec::new()),
+            finished: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn gate(&self, key: i64) -> Arc<Gate> {
+        let mut gates = self.gates.lock().expect("ロック");
+        Arc::clone(gates.entry(key).or_insert_with(|| {
+            Arc::new(Gate {
+                open: Mutex::new(false),
+                changed: Condvar::new(),
+            })
+        }))
+    }
+
+    /// `raise` の値の門を開ける。
+    fn open(&self, raise: f64) {
+        let gate = self.gate(gate_key(raise));
+        *gate.open.lock().expect("ロック") = true;
+        gate.changed.notify_all();
+    }
+
+    /// `raise` の値でレンダラーに入ったジョブの数。
+    fn entered(&self, raise: f64) -> usize {
+        let key = gate_key(raise);
+        self.entered
+            .lock()
+            .expect("ロック")
+            .iter()
+            .filter(|entered| **entered == key)
+            .count()
+    }
+
+    /// `raise` の値で描き終えたジョブの数。
+    fn finished(&self, raise: f64) -> usize {
+        let key = gate_key(raise);
+        self.finished
+            .lock()
+            .expect("ロック")
+            .iter()
+            .filter(|finished| **finished == key)
+            .count()
+    }
+}
+
+impl VoiceRenderer for PhraseGatedRenderer {
+    fn method(&self) -> &'static str {
+        "phrase-gated-1"
+    }
+
+    fn render(&self, input: &PhraseRenderInput<'_>) -> RenderedSegment {
+        let center = input.phrase.notes()[0].center.effective().0;
+        let key = center.round() as i64;
+        self.entered.lock().expect("ロック").push(key);
+        let gate = self.gate(key);
+        let open = gate.open.lock().expect("ロック");
+        let _ = gate
+            .changed
+            .wait_timeout_while(open, WAIT_LIMIT, |open| !*open)
+            .expect("ロック");
+        let rendered = PsolaRenderer.render(input);
+        self.finished.lock().expect("ロック").push(key);
+        rendered
+    }
+}
+
+/// 3 つのフレーズ。 C の最初の音符 (識別子 5) の始まりを B に近づけた配置 (B と C の間が 1000 フレーム)。
+/// すべての音符に `modify` を当てる。
+fn phrases_close(modify: impl Fn(Note) -> Note) -> Vec<Arc<Phrase>> {
+    let notes: [[(u64, u64, u64); 2]; 3] = [
+        PHRASE_NOTES[0],
+        PHRASE_NOTES[1],
+        [(5, 29_800, 38_400), (6, 38_400, 43_200)],
+    ];
+    notes
+        .iter()
+        .map(|notes| {
+            let notes = notes
+                .iter()
+                .map(|&(id, start, end)| modify(note(id, start, end)))
+                .collect();
+            Arc::new(Phrase::new(notes).expect("順に並んだ音符"))
+        })
+        .collect()
+}
+
+/// `phrases_close` の配置の B と C のレンダリングの範囲 (B の後ろののりしろが 960 から 500 に縮み、C の前ののりしろが
+/// 960 から 500 に縮んで B の終わりに接する)。
+const B_CLOSE_RANGE: SourceRange = span_of(18_240, 29_300);
+const C_CLOSE_RANGE: SourceRange = span_of(29_300, 44_160);
+
+/// 音符の中心音高を `raises` (音符の識別子, 解析値より高くするセント) のとおりにする。
+fn raise_notes(raises: Vec<(u64, f64)>) -> impl Fn(Note) -> Note {
+    move |mut note| {
+        if let Some((_, cents)) = raises.iter().find(|(id, _)| NoteId(*id) == note.id) {
+            note.center.manual = Some(Cents(PITCH + cents));
+        }
+        note
+    }
+}
+
+/// 列の要素が、隙間も重なりもなく `[0, TOTAL)` を覆うこと。
+#[track_caller]
+fn assert_tiles(segments: &[PlaybackSegment]) {
+    let mut next = 0;
+    for segment in segments {
+        assert_eq!(segment.range.start.0, next, "要素の間に隙間か重なりがある");
+        assert!(segment.range.end.0 > next, "空の要素がある");
+        next = segment.range.end.0;
+    }
+    assert_eq!(next, TOTAL as u64, "列が音源の終わりまで覆っていない");
+}
+
+impl Rig {
+    /// `raise` の値で出したジョブが、門の前で止まってレンダラーに入っているまで待つ。
+    #[track_caller]
+    fn wait_inside(&mut self, renderer: &PhraseGatedRenderer, raise: f64) {
+        self.wait_until("ジョブがレンダラーに入る", |_| {
+            renderer.entered(raise) > renderer.finished(raise)
+        });
+    }
+
+    /// `raise` の値の門を開け、そのジョブの結果を受けて列を作り直すまで待つ (その後の列は、結果を反映し終えている)。
+    #[track_caller]
+    fn finish(&mut self, renderer: &PhraseGatedRenderer, raise: f64) {
+        self.wait_inside(renderer, raise);
+        let received = self.loaded.session.render_results_received_for_test();
+        renderer.open(raise);
+        self.wait_until("門を開けたジョブの結果を受ける", |session| {
+            session.render_results_received_for_test() > received
+        });
+    }
+
+    /// 元のサンプルの、`parts` の (フレーズ, 範囲) を `PsolaRenderer` で直接描いた結果に置き換えたもの。
+    fn expected_of(&self, parts: &[(&Phrase, SourceRange)]) -> Vec<f32> {
+        let rendered: Vec<(SourceRange, Vec<f32>)> = parts
+            .iter()
+            .map(|(phrase, range)| (*range, self.direct(phrase, *range).samples))
+            .collect();
+        let replacements: Vec<(SourceRange, &[f32])> = rendered
+            .iter()
+            .map(|(range, samples)| (*range, samples.as_slice()))
+            .collect();
+        self.replaced(&replacements)
+    }
+}
+
+/// 門を持つレンダラーを入れ、ピッチマークを入れて、解析結果のあるドキュメント (編集値なし) にした `Rig`。
+fn gated_rig(tmp: &TempDir, threads: usize) -> (Rig, Arc<PhraseGatedRenderer>) {
+    let mut rig = Rig::new(tmp);
+    rig.loaded.session.set_worker_threads_for_test(threads);
+    let renderer = PhraseGatedRenderer::new();
+    rig.loaded
+        .session
+        .set_voice_renderer_for_test(renderer.clone());
+    rig.insert_marks();
+    rig.show(phrases_with(|note| note));
+    (rig, renderer)
+}
+
+#[test]
+fn pm12_versions_made_while_a_job_runs_do_not_start_jobs_for_that_phrase() {
+    let tmp = TempDir::new("render-playback");
+    let (mut rig, renderer) = gated_rig(&tmp, 2);
+    let v1 = phrases_with(raise(3, 100.0));
+    let v5 = phrases_with(raise(3, 500.0));
+    let expected_v1 = rig.expected_b(&v1);
+    let expected_v5 = rig.expected_b(&v5);
+    assert_differs(&expected_v1, &expected_v5);
+
+    // 版 1 のジョブが動いている間に、版 2〜5 にしても、そのフレーズのジョブは出さない
+    rig.show(v1);
+    assert_eq!(rig.started(), 1);
+    rig.wait_inside(&renderer, 100.0);
+    for cents in [200.0, 300.0, 400.0] {
+        rig.show(phrases_with(raise(3, cents)));
+    }
+    rig.show(v5);
+    rig.settle();
+    assert_eq!(rig.started(), 1);
+    rig.assert_plays_the_source("版 1 のジョブが動いている間");
+
+    // 版 1 の結果が届くと、版 1 の出力になる。 続けて、最後の版 5 のジョブだけが出る
+    rig.finish(&renderer, 100.0);
+    assert_eq!(rendered_ranges(&rig.column()), vec![B_RANGE]);
+    rig.assert_plays(100, &expected_v1, "版 1 の結果");
+    assert_eq!(rig.started(), 2);
+    rig.wait_inside(&renderer, 500.0);
+    rig.assert_plays(100, &expected_v1, "版 5 のジョブが動いている間");
+
+    // 版 5 の結果が届くと、版 5 の出力になる。 版 2〜4 のジョブは、出さなかった
+    rig.finish(&renderer, 500.0);
+    assert_eq!(rendered_ranges(&rig.column()), vec![B_RANGE]);
+    rig.assert_plays(100, &expected_v5, "版 5 の結果");
+    assert_eq!(rig.started(), 2);
+    for cents in [200.0, 300.0, 400.0] {
+        assert_eq!(
+            renderer.entered(cents),
+            0,
+            "{cents} セントのジョブは出さない"
+        );
+    }
+    assert!(rig.events.is_empty());
+}
+
+#[test]
+fn pm12_returning_to_a_version_ready_from_cache_switches_at_once() {
+    let tmp = TempDir::new("render-playback");
+    let (mut rig, renderer) = gated_rig(&tmp, 2);
+    let v1 = phrases_with(raise(3, 100.0));
+    let expected_v1 = rig.expected_b(&v1);
+    assert_differs(&expected_v1, &rig.samples);
+
+    // 版 1 を終わらせて、キャッシュに入れる。 その後、編集のない版に戻して、音源の出力にする
+    rig.show(v1);
+    rig.finish(&renderer, 100.0);
+    rig.assert_plays(100, &expected_v1, "版 1 の結果");
+    rig.show(phrases_with(|note| note));
+    rig.assert_plays_the_source("編集のない版");
+
+    // 版 2 のジョブが動いている間に、版 1 と同じ内容の版にすると、すぐ版 1 の出力になる
+    rig.show(phrases_with(raise(3, 200.0)));
+    assert_eq!(rig.started(), 2);
+    rig.wait_inside(&renderer, 200.0);
+    rig.assert_plays_the_source("版 2 のジョブが動いている間");
+    rig.show(phrases_with(raise(3, 100.0)));
+    rig.poll();
+    assert_eq!(rendered_ranges(&rig.column()), vec![B_RANGE]);
+    rig.assert_plays(100, &expected_v1, "版 1 と同じ内容に戻した直後");
+    assert_eq!(rig.started(), 2);
+
+    // その後に版 2 のジョブが終わっても、版 1 の出力のまま
+    let column_v1 = rig.column();
+    rig.finish(&renderer, 200.0);
+    assert!(Arc::ptr_eq(&column_v1, &rig.column()), "版 1 の列のまま");
+    rig.assert_plays(100, &expected_v1, "版 2 のジョブが終わった後");
+    assert_eq!(rig.started(), 2);
+}
+
+#[test]
+fn pm13_undo_to_a_rendered_version_while_a_newer_job_runs() {
+    let tmp = TempDir::new("render-playback");
+    let (mut rig, renderer) = gated_rig(&tmp, 2);
+    let track = rig.loaded.track;
+    let set_b = |cents: f64| Command::SetNoteCenters {
+        track,
+        centers: vec![(NoteId(3), Cents(PITCH + cents))],
+    };
+    let expected_100 = rig.expected_b(&phrases_with(raise(3, 100.0)));
+    let expected_200 = rig.expected_b(&phrases_with(raise(3, 200.0)));
+    assert_differs(&expected_100, &expected_200);
+
+    // +100 にして終わらせる。 もう一度 +200 にして、そのジョブを止める
+    assert!(rig.loaded.session.apply(set_b(100.0)));
+    rig.finish(&renderer, 100.0);
+    rig.assert_plays(100, &expected_100, "+100 の結果");
+    assert!(rig.loaded.session.apply(set_b(200.0)));
+    rig.wait_inside(&renderer, 200.0);
+
+    // Undo すると、+100 の出力に戻っている。 +200 のジョブが終わっても、替わらない
+    assert!(rig.loaded.session.undo());
+    rig.assert_plays(100, &expected_100, "Undo した直後");
+    let column_100 = rig.column();
+    rig.finish(&renderer, 200.0);
+    assert!(Arc::ptr_eq(&column_100, &rig.column()), "+100 の列のまま");
+    rig.assert_plays(100, &expected_100, "+200 のジョブが終わった後");
+
+    // Redo すると、キャッシュにある +200 の出力になる (ジョブを出し直さない)
+    assert!(rig.loaded.session.redo());
+    assert_eq!(rendered_ranges(&rig.column()), vec![B_RANGE]);
+    rig.assert_plays(100, &expected_200, "Redo した直後");
+    assert_eq!(rig.started(), 2);
+}
+
+#[test]
+fn pm16_two_phrases_switch_in_the_order_their_jobs_finish() {
+    let tmp = TempDir::new("render-playback");
+    let (mut rig, renderer) = gated_rig(&tmp, 2);
+    let edited = phrases_with(raise_notes(vec![(1, 100.0), (3, 200.0)]));
+    let b_only = rig.expected_of(&[(&edited[1], B_RANGE)]);
+    let both = rig.expected_of(&[(&edited[0], A_RANGE), (&edited[1], B_RANGE)]);
+    assert_differs(&b_only, &both);
+
+    // A と B を同じ版で変える。 B のジョブだけが終わると、B だけが新しい出力で、A は前の出力のまま
+    rig.show(edited);
+    assert_eq!(rig.started(), 2);
+    rig.wait_inside(&renderer, 100.0);
+    rig.finish(&renderer, 200.0);
+    assert_eq!(rendered_ranges(&rig.column()), vec![B_RANGE]);
+    assert_tiles(&rig.column());
+    rig.assert_plays(100, &b_only, "B のジョブだけが終わった後");
+
+    // A のジョブが終わると、A も替わる
+    rig.finish(&renderer, 100.0);
+    assert_eq!(rendered_ranges(&rig.column()), vec![A_RANGE, B_RANGE]);
+    assert_tiles(&rig.column());
+    rig.assert_plays(100, &both, "A のジョブも終わった後");
+    assert_eq!(rig.started(), 2);
+}
+
+#[test]
+fn pm16_a_unit_whose_margin_shifted_switches_only_when_complete() {
+    let tmp = TempDir::new("render-playback");
+    let (mut rig, renderer) = gated_rig(&tmp, 2);
+
+    // 前の版: B (+100) と C (+200) をレンダリングし終えた列 (B と C は離れている)
+    let apart = phrases_with(raise_notes(vec![(3, 100.0), (5, 200.0)]));
+    rig.show(apart.clone());
+    rig.finish(&renderer, 100.0);
+    rig.finish(&renderer, 200.0);
+    assert_eq!(rendered_ranges(&rig.column()), vec![B_RANGE, C_RANGE]);
+    let column_apart = rig.column();
+    let expected_apart = rig.expected_of(&[(&apart[1], B_RANGE), (&apart[2], C_RANGE)]);
+    rig.assert_plays(100, &expected_apart, "B と C が離れた版");
+
+    // B と C が近づいて、B の後ろと C の前ののりしろが縮む版 (B と C の範囲が両方ずれる)
+    let close = phrases_close(raise_notes(vec![(3, 300.0), (5, 400.0)]));
+    let expected_close = rig.expected_of(&[(&close[1], B_CLOSE_RANGE), (&close[2], C_CLOSE_RANGE)]);
+    rig.show(close);
+    assert_eq!(rig.started(), 4);
+    rig.wait_inside(&renderer, 300.0);
+
+    // C のジョブだけが終わっても、ずれた範囲 (B と C を含む範囲) がそろうまでは、前の列のまま
+    rig.finish(&renderer, 400.0);
+    assert!(Arc::ptr_eq(&column_apart, &rig.column()), "前の列のまま");
+    assert_tiles(&rig.column());
+    rig.assert_plays(100, &expected_apart, "C のジョブだけが終わった後");
+
+    // B のジョブも終わると、一度に替わる
+    rig.finish(&renderer, 300.0);
+    assert_eq!(
+        rendered_ranges(&rig.column()),
+        vec![B_CLOSE_RANGE, C_CLOSE_RANGE]
+    );
+    assert_tiles(&rig.column());
+    rig.assert_plays(100, &expected_close, "B と C のジョブが終わった後");
+    assert_eq!(rig.started(), 4);
+}
+
+#[test]
+fn pm16_a_unit_playing_a_newer_version_is_not_replaced_by_an_older_job() {
+    let tmp = TempDir::new("render-playback");
+    let (mut rig, renderer) = gated_rig(&tmp, 2);
+
+    // 版 1: B (+100) と C (+200) をレンダリングし終えた列
+    let apart = phrases_with(raise_notes(vec![(3, 100.0), (5, 200.0)]));
+    rig.show(apart.clone());
+    rig.finish(&renderer, 100.0);
+    rig.finish(&renderer, 200.0);
+    let column_apart = rig.column();
+    let expected_apart = rig.expected_of(&[(&apart[1], B_RANGE), (&apart[2], C_RANGE)]);
+    assert_eq!(rig.started(), 2);
+
+    // 版 2: B と C が近づく (B と C を含む 1 つの単位になる)。 B (+300) と C (+400) のジョブが動く
+    let close = phrases_close(raise_notes(vec![(3, 300.0), (5, 400.0)]));
+    let expected_close = rig.expected_of(&[(&close[1], B_CLOSE_RANGE), (&close[2], C_CLOSE_RANGE)]);
+    assert_differs(&expected_apart, &expected_close);
+    rig.show(close);
+    assert_eq!(rig.started(), 4);
+    rig.wait_inside(&renderer, 300.0);
+    rig.wait_inside(&renderer, 400.0);
+
+    // 版 3: 版 1 の配置に戻し、B を +600 (版 2 のジョブが動いているので、そのジョブは出さない)、C を +200 (キャッシュにある)
+    // にする。 C は版 3 の出力 (内容は版 1 と同じ) になるが、B は前のまま
+    let back = phrases_with(raise_notes(vec![(3, 600.0), (5, 200.0)]));
+    let expected_back = rig.expected_of(&[(&back[1], B_RANGE), (&back[2], C_RANGE)]);
+    assert_differs(&expected_apart, &expected_back);
+    rig.show(back);
+    assert_eq!(
+        rig.started(),
+        4,
+        "版 2 のジョブが動いている間は、B のジョブを出さない"
+    );
+    assert!(
+        Arc::ptr_eq(&column_apart, &rig.column()),
+        "列の中身は変わらない"
+    );
+
+    // 版 2 のジョブが終わっても、単位の中の C が版 3 なので、その単位は版 2 の出力に替えない
+    rig.finish(&renderer, 300.0);
+    assert!(Arc::ptr_eq(&column_apart, &rig.column()), "前の列のまま");
+    assert_eq!(
+        rig.started(),
+        4,
+        "版 2 の C のジョブが動いている間は、B のジョブを出さない"
+    );
+    rig.finish(&renderer, 400.0);
+    assert!(Arc::ptr_eq(&column_apart, &rig.column()), "前の列のまま");
+    assert_tiles(&rig.column());
+    rig.assert_plays(100, &expected_apart, "版 2 のジョブが終わった後");
+    assert_eq!(
+        rig.started(),
+        5,
+        "版 2 のジョブがすべて終わると、版 3 の B のジョブが出る"
+    );
+
+    // 版 3 の B のジョブが終わると、B だけが替わる
+    rig.finish(&renderer, 600.0);
+    assert_eq!(rendered_ranges(&rig.column()), vec![B_RANGE, C_RANGE]);
+    assert_tiles(&rig.column());
+    rig.assert_plays(100, &expected_back, "版 3 の B のジョブが終わった後");
+    assert_eq!(rig.started(), 5);
+}
+
+#[test]
+fn pm11_only_the_edited_phrase_differs_and_reset_restores_the_source() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    rig.insert_marks();
+    rig.show(phrases_with(|note| note));
+    let track = rig.loaded.track;
+
+    // B の音符を +100 にすると、B の区間はレンダリングの結果で、A と C の区間は元の音とビット単位で同じ
+    assert!(rig.loaded.session.apply(Command::SetNoteCenters {
+        track,
+        centers: vec![(NoteId(3), Cents(PITCH + 100.0))],
+    }));
+    rig.wait_rendered(&[B_RANGE]);
+    let expected = rig.expected_b(&phrases_with(raise(3, 100.0)));
+    assert_differs(&expected, &rig.samples);
+    rig.assert_plays(100, &expected, "B の音符を +100 にした後");
+
+    // 元に戻すと、全体が元の音とビット単位で同じ
+    assert!(rig.loaded.session.apply(Command::ResetNoteCenters {
+        track,
+        notes: vec![NoteId(3)],
+    }));
+    assert!(rendered_ranges(&rig.column()).is_empty());
+    rig.assert_plays_the_source("音高を元に戻した後");
+    assert_eq!(rig.started(), 1);
+    assert!(rig.events.is_empty());
 }
