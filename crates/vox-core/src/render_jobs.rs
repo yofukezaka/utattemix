@@ -2,8 +2,6 @@
 //!
 //! レンダリングはジョブの一覧 (`JobKind`) に入れず、ステータス表示に行を出さない。 失敗 (panic を含む) は結果の `Err` で
 //! 返し、ログに残す。
-// `Playback` への配線は次のタスクで行う。 それまで、本番のコードからは呼ばれない。
-#![cfg_attr(not(test), allow(dead_code))]
 
 use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -106,11 +104,14 @@ impl RenderJobs {
         self.in_flight.clear();
     }
 
-    /// 今までに出したジョブの数。
+    /// 今までに出したジョブの数 (テスト用)。
+    #[cfg(any(test, feature = "test-hooks"))]
     pub(crate) fn started(&self) -> u64 {
         self.started
     }
 
+    /// レンダリングの手法を差し替える (テスト用)。
+    #[cfg(any(test, feature = "test-hooks"))]
     pub(crate) fn set_renderer(&mut self, renderer: Arc<dyn VoiceRenderer>) {
         self.renderer = renderer;
     }

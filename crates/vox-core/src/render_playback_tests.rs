@@ -1,0 +1,871 @@
+//! f048 (再生をセグメントの列にしてレンダリングする) の検証項目 S1〜S4、S6〜S8、S16 のテスト。
+//!
+//! 3 つのフレーズ (それぞれ 2 音符の母音) を持つ歌ってみたボーカルを読み込み、テストが解析のフレームの値とピッチマークを
+//! セッションに入れ、編集値を持つ版を `push_version_for_test` と `notify_playback_for_test` で作る。 出力は偽のデバイスの
+//! コールバックで集め、元のサンプルと、`PsolaRenderer` を直接呼んだ結果とビット単位で比べる。
+//! 期待値の範囲 (のりしろを含むレンダリングの範囲) は、`plan_segments` の規則から求めた literal。
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{Receiver, Sender};
+use vox_engine::{PlaybackSegment, SegmentContent};
+use vox_model::{
+    AnalysisFrames, AnalysisHash, Cents, FrameClass, FrameCount, Layered, Note, NoteId, OutputSpan,
+    Phrase, PitchMarks, SourceFrame, SourceHash, SourceRange, TimingLayers, TrackFrame,
+    VocalAnalysis,
+};
+use vox_render::{PhraseRenderInput, PsolaRenderer, RenderedSegment, SourceSamples, VoiceRenderer};
+use vox_testkit::{formant_voice, noise, wav_f32};
+
+use crate::null_tests::{Loaded, Output, assert_bit_identical};
+use crate::test_support::{TempDir, WAIT_LIMIT, load_and_wait};
+use crate::{Command, Session, SessionEvent, TrackRole};
+
+const RATE: u32 = 48_000;
+const HOP: usize = 240;
+const TOTAL: usize = 48_000;
+/// 母音の音高 (220 Hz)。
+const PITCH: f64 = 5_700.0;
+/// 3 つの母音の `[start, end)`。 どれも `HOP` の倍数。
+const VOWELS: [(usize, usize); 3] = [(4_800, 14_400), (19_200, 28_800), (33_600, 43_200)];
+/// 各フレーズの音符 (識別子, 始まり, 終わり)。 母音を 2 つの音符に分ける。
+const PHRASE_NOTES: [[(u64, u64, u64); 2]; 3] = [
+    [(1, 4_800, 9_600), (2, 9_600, 14_400)],
+    [(3, 19_200, 24_000), (4, 24_000, 28_800)],
+    [(5, 33_600, 38_400), (6, 38_400, 43_200)],
+];
+/// フレーズ A のレンダリングの範囲 (前に隣がなく既定ののりしろ 960、後ろは隣まで 4800 の半分と 960 の小さい方で 960)。
+const A_RANGE: SourceRange = span_of(3_840, 15_360);
+/// フレーズ B のレンダリングの範囲 (前後とも隣まで 4800、のりしろは 960)。
+const B_RANGE: SourceRange = span_of(18_240, 29_760);
+/// レンダリング結果 1 つのバイト数 (A も B も 11520 フレーム、モノラルで 4 バイト)。
+const RESULT_BYTES: usize = 46_080;
+
+const fn span_of(start: u64, end: u64) -> SourceRange {
+    SourceRange {
+        start: SourceFrame(start),
+        end: SourceFrame(end),
+    }
+}
+
+// ---- 信号 ----
+
+/// 雑音の中に 3 つの母音を置いた音源のサンプルと、母音のピッチマークの正解。
+fn source_samples() -> (Vec<f32>, Vec<u64>) {
+    let mut samples = noise(1, 0.2, TOTAL);
+    let mut marks = Vec::new();
+    for (start, end) in VOWELS {
+        let vowel = formant_voice(RATE, end - start, |_| PITCH, |_| 1.0);
+        samples[start..end].copy_from_slice(&vowel.samples);
+        marks.extend(
+            vowel
+                .cycle_starts
+                .iter()
+                .map(|cycle| (cycle + start) as u64),
+        );
+    }
+    (samples, marks)
+}
+
+/// 母音のフレームだけが有声の、解析のフレームの値。
+fn analysis_frames() -> AnalysisFrames {
+    let class: Vec<FrameClass> = (0..TOTAL / HOP)
+        .map(|frame| {
+            let start = frame * HOP;
+            if VOWELS
+                .iter()
+                .any(|(from, to)| start >= *from && start + HOP <= *to)
+            {
+                FrameClass::Voiced
+            } else {
+                FrameClass::Unvoiced
+            }
+        })
+        .collect();
+    let voiced = |class: &FrameClass| *class == FrameClass::Voiced;
+    let len = class.len();
+    AnalysisFrames::new(
+        RATE,
+        HOP as u32,
+        1,
+        class
+            .iter()
+            .map(|class| voiced(class).then_some(Cents(PITCH)))
+            .collect(),
+        class
+            .iter()
+            .map(|class| voiced(class).then_some(Cents(0.0)))
+            .collect(),
+        vec![0.5; len],
+        vec![-20.0; len],
+        class,
+    )
+    .expect("解析のフレームの値")
+}
+
+fn note(id: u64, start: u64, end: u64) -> Note {
+    Note {
+        id: NoteId(id),
+        src: span_of(start, end),
+        center: Layered {
+            base: Cents(PITCH),
+            manual: None,
+        },
+        modulation_scale: Layered {
+            base: 1.0,
+            manual: None,
+        },
+        drift_scale: Layered {
+            base: 1.0,
+            manual: None,
+        },
+        gain_db: Layered {
+            base: 0.0,
+            manual: None,
+        },
+        confidence: 1.0,
+        tags: BTreeSet::new(),
+        timing: TimingLayers {
+            base: OutputSpan {
+                start: TrackFrame(start as i64),
+                len: FrameCount(end - start),
+            },
+            manual: None,
+        },
+        muted: false,
+    }
+}
+
+/// 3 つのフレーズ。 すべての音符に `modify` を当てる。
+fn phrases_with(modify: impl Fn(Note) -> Note) -> Vec<Arc<Phrase>> {
+    PHRASE_NOTES
+        .iter()
+        .map(|notes| {
+            let notes = notes
+                .iter()
+                .map(|&(id, start, end)| modify(note(id, start, end)))
+                .collect();
+            Arc::new(Phrase::new(notes).expect("順に並んだ音符"))
+        })
+        .collect()
+}
+
+/// 音符 `id` の中心音高の `manual` を、解析値より `cents` 高くする。
+fn raise(id: u64, cents: f64) -> impl Fn(Note) -> Note {
+    move |mut note| {
+        if note.id == NoteId(id) {
+            note.center.manual = Some(Cents(PITCH + cents));
+        }
+        note
+    }
+}
+
+/// すべての音符の中心音高・揺れ・ドリフトの `manual` を、解析値と同じ値で持たせる。
+fn equal_manuals(mut note: Note) -> Note {
+    note.center.manual = Some(note.center.base);
+    note.modulation_scale.manual = Some(note.modulation_scale.base);
+    note.drift_scale.manual = Some(note.drift_scale.base);
+    note
+}
+
+// ---- 治具 ----
+
+/// `PsolaRenderer` を直接呼ぶための、メモリ上の音源。
+struct VecSource(Vec<f32>);
+
+impl SourceSamples for VecSource {
+    fn interleaved(&self) -> &[f32] {
+        &self.0
+    }
+    fn channels(&self) -> u16 {
+        1
+    }
+    fn sample_rate(&self) -> u32 {
+        RATE
+    }
+    fn frames(&self) -> FrameCount {
+        FrameCount(self.0.len() as u64)
+    }
+}
+
+/// 呼ばれたスレッドの名前を記録し、`gate` があれば受け取るまで待ってから、`PsolaRenderer` で描く。
+struct RecordingRenderer {
+    names: Mutex<Vec<Option<String>>>,
+    gate: Option<Receiver<()>>,
+}
+
+impl RecordingRenderer {
+    fn gated() -> (Arc<RecordingRenderer>, Sender<()>) {
+        let (sender, receiver) = crossbeam_channel::unbounded();
+        let renderer = Arc::new(RecordingRenderer {
+            names: Mutex::new(Vec::new()),
+            gate: Some(receiver),
+        });
+        (renderer, sender)
+    }
+
+    fn names(&self) -> Vec<Option<String>> {
+        self.names.lock().expect("ロック").clone()
+    }
+}
+
+impl VoiceRenderer for RecordingRenderer {
+    fn method(&self) -> &'static str {
+        "recording-1"
+    }
+
+    fn render(&self, input: &PhraseRenderInput<'_>) -> RenderedSegment {
+        self.names
+            .lock()
+            .expect("ロック")
+            .push(std::thread::current().name().map(str::to_owned));
+        if let Some(gate) = &self.gate {
+            let _ = gate.recv_timeout(WAIT_LIMIT);
+        }
+        PsolaRenderer.render(input)
+    }
+}
+
+/// 必ず panic するレンダラー。
+struct PanickingRenderer;
+
+impl VoiceRenderer for PanickingRenderer {
+    fn method(&self) -> &'static str {
+        "panicking-1"
+    }
+
+    fn render(&self, _input: &PhraseRenderInput<'_>) -> RenderedSegment {
+        panic!("レンダラーの panic (テスト)");
+    }
+}
+
+/// 3 つの母音を持つ歌ってみたボーカルを読み込んだセッション。 解析のフレームの値は入れてあり、ピッチマークと解析結果の
+/// 版は、テストが入れる。
+struct Rig {
+    loaded: Loaded,
+    source: SourceHash,
+    analysis: AnalysisHash,
+    samples: Vec<f32>,
+    marks: Vec<u64>,
+    /// `poll` が返した出来事 (読み込みの後のもの)。
+    events: Vec<SessionEvent>,
+}
+
+impl Rig {
+    fn new(tmp: &TempDir) -> Rig {
+        let (samples, marks) = source_samples();
+        let path = tmp.write("voice.wav", &wav_f32(1, RATE, &samples));
+        let mut loaded = Loaded::load_with(tmp, &path, TOTAL, None, false);
+        let source = loaded.session.document().tracks()[0].source;
+        let analysis = loaded.session.insert_analysis_frames(analysis_frames());
+        Rig {
+            loaded,
+            source,
+            analysis,
+            samples,
+            marks,
+            events: Vec::new(),
+        }
+    }
+
+    fn pitch_marks(&self) -> PitchMarks {
+        PitchMarks::new(
+            self.source,
+            self.analysis,
+            RATE,
+            1,
+            self.marks.iter().map(|mark| SourceFrame(*mark)).collect(),
+        )
+        .expect("狭義に増えるマーク")
+    }
+
+    /// ピッチマークをセッションの保持の場所に入れる (再生には知らせない)。
+    fn insert_marks(&mut self) {
+        let marks = self.pitch_marks();
+        self.loaded.session.insert_pitch_marks(marks);
+    }
+
+    /// ピッチマークだけを求めるジョブの完了と同じ経路でピッチマークを加える (再生に知らせる)。
+    fn complete_marks(&mut self) {
+        let marks = self.marks.iter().map(|mark| SourceFrame(*mark)).collect();
+        self.loaded
+            .session
+            .complete_pitch_marks(self.source, self.analysis, RATE, marks);
+    }
+
+    /// トラックの解析結果を `phrases` にした新しい版を履歴に積み、再生に知らせる。
+    fn show(&mut self, phrases: Vec<Arc<Phrase>>) {
+        let session = &mut self.loaded.session;
+        let old = Arc::clone(session.document());
+        let new = old
+            .with_track_analysis(
+                self.loaded.track,
+                Some(VocalAnalysis {
+                    frames: self.analysis,
+                    phrases,
+                    next_note_id: NoteId(100),
+                }),
+            )
+            .expect("トラックがある");
+        session.push_version_for_test(new.clone());
+        session.notify_playback_for_test(&old, &new);
+    }
+
+    fn poll(&mut self) {
+        let events = self.loaded.session.poll();
+        self.events.extend(events);
+    }
+
+    /// `poll` を重ねて、少し待つ (起きてはならないことが、起きていないことを確かめる前に使う)。
+    fn settle(&mut self) {
+        for _ in 0..10 {
+            self.poll();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// 門 `gate` を `count` 回開き (レンダラーを 1 回ずつ通し)、そのたびに、結果を受けて列を作り直す時間を与える。
+    fn release_one_by_one(&mut self, gate: &Sender<()>, count: usize) {
+        for _ in 0..count {
+            gate.send(()).expect("レンダラーが待っている");
+            for _ in 0..30 {
+                self.poll();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+
+    /// `done` が真になるまで `poll` を重ねる。
+    #[track_caller]
+    fn wait_until(&mut self, what: &str, done: impl Fn(&Session) -> bool) {
+        let deadline = Instant::now() + WAIT_LIMIT;
+        loop {
+            self.poll();
+            if done(&self.loaded.session) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{what} が終わらない");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// トラックの列の `Rendered` の要素の範囲が `ranges` になるまで待つ。
+    #[track_caller]
+    fn wait_rendered(&mut self, ranges: &[SourceRange]) {
+        self.wait_until("レンダリング", |session| {
+            rendered_ranges(&column(session)) == ranges
+        });
+    }
+
+    fn column(&self) -> Arc<[PlaybackSegment]> {
+        column(&self.loaded.session)
+    }
+
+    fn started(&self) -> u64 {
+        self.loaded.session.render_jobs_started_for_test()
+    }
+
+    /// `PsolaRenderer` を直接呼んだ結果。
+    fn direct(&self, phrase: &Phrase, range: SourceRange) -> RenderedSegment {
+        PsolaRenderer.render(&PhraseRenderInput {
+            source: &VecSource(self.samples.clone()),
+            phrase,
+            range,
+            frames: &analysis_frames(),
+            pitch_marks: &self.pitch_marks(),
+        })
+    }
+
+    /// 元のサンプルの `range` を、`rendered` に置き換えたもの。
+    fn replaced(&self, replacements: &[(SourceRange, &[f32])]) -> Vec<f32> {
+        let mut expected = self.samples.clone();
+        for (range, rendered) in replacements {
+            let (start, end) = (range.start.0 as usize, range.end.0 as usize);
+            assert_eq!(rendered.len(), end - start, "レンダリング結果の長さ");
+            expected[start..end].copy_from_slice(rendered);
+        }
+        expected
+    }
+
+    /// 先頭から `buffer` フレームずつ再生した出力を、`expected` と左右ともビット単位で比べる。
+    #[track_caller]
+    fn assert_plays(&mut self, buffer: usize, expected: &[f32], what: &str) {
+        let out = self.loaded.play_from_the_start(buffer, 0);
+        assert_output(&out, expected, what);
+    }
+
+    /// 出力が元のサンプルのまま。
+    #[track_caller]
+    fn assert_plays_the_source(&mut self, what: &str) {
+        let source = self.samples.clone();
+        self.assert_plays(100, &source, what);
+    }
+}
+
+fn column(session: &Session) -> Arc<[PlaybackSegment]> {
+    Arc::clone(&session.playback().snapshot().tracks[0].segments)
+}
+
+fn rendered_ranges(segments: &[PlaybackSegment]) -> Vec<SourceRange> {
+    segments
+        .iter()
+        .filter(|segment| matches!(segment.content, SegmentContent::Rendered(_)))
+        .map(|segment| segment.range)
+        .collect()
+}
+
+fn is_source(segment: &PlaybackSegment) -> bool {
+    matches!(segment.content, SegmentContent::Source(_))
+}
+
+#[track_caller]
+fn assert_output(out: &Output, expected: &[f32], what: &str) {
+    assert_bit_identical(&out.left, expected, &format!("{what} (左)"));
+    assert_bit_identical(&out.right, expected, &format!("{what} (右)"));
+}
+
+/// `root` の下のすべてのファイルの相対パス (並べ替え済み)。
+fn files_under(root: &Path) -> Vec<String> {
+    fn walk(dir: &Path, root: &Path, found: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries {
+            let path = entry.expect("エントリ").path();
+            if path.is_dir() {
+                walk(&path, root, found);
+            } else {
+                found.push(
+                    path.strip_prefix(root)
+                        .expect("root の下")
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(root, root, &mut found);
+    found.sort();
+    found
+}
+
+// ---- S1 ----
+
+/// 列が `[0, TOTAL)` を覆う `Source` の 1 要素で、入力の版番号が `version` であること。
+#[track_caller]
+fn assert_whole_source(session: &Session, index: usize, version: u64) {
+    let track = &session.playback().snapshot().tracks[index];
+    assert_eq!(track.segments.len(), 1, "トラック {index} の要素の数");
+    assert_eq!(
+        track.segments[0].range,
+        span_of(0, TOTAL as u64),
+        "トラック {index} の範囲"
+    );
+    assert!(
+        is_source(&track.segments[0]),
+        "トラック {index} は音源を参照する"
+    );
+    assert_eq!(track.input_version, version, "トラック {index} の版番号");
+}
+
+#[test]
+fn s1_tracks_without_edits_have_one_whole_source_element() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+
+    // 解析結果のないトラック
+    assert_whole_source(&rig.loaded.session, 0, 1);
+
+    // 解析結果を持つトラック (編集値なし。 解析のフレームの値もピッチマークもある)
+    rig.insert_marks();
+    rig.show(phrases_with(|note| note));
+    assert_whole_source(&rig.loaded.session, 0, 1);
+    assert_eq!(rig.started(), 0);
+
+    // カラオケ
+    let path = tmp.write("karaoke.wav", &wav_f32(1, RATE, &noise(7, 0.3, TOTAL)));
+    load_and_wait(&mut rig.loaded.session, TrackRole::Karaoke, &path);
+    assert_whole_source(&rig.loaded.session, 0, 1);
+    assert_whole_source(&rig.loaded.session, 1, 2);
+    assert_eq!(rig.started(), 0);
+}
+
+// ---- S2 ----
+
+#[test]
+fn s2_only_the_edited_phrase_is_rendered() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    rig.insert_marks();
+    let edited = phrases_with(raise(3, 100.0));
+    rig.show(edited.clone());
+    rig.wait_rendered(&[B_RANGE]);
+
+    let direct = rig.direct(&edited[1], B_RANGE);
+    assert_eq!(direct.range, B_RANGE);
+    // 前提: レンダリングは元のサンプルと違う
+    assert!(
+        direct
+            .samples
+            .iter()
+            .zip(&rig.samples[18_240..29_760])
+            .any(|(rendered, source)| rendered.to_bits() != source.to_bits()),
+        "レンダリング結果が元と同じ"
+    );
+    let expected = rig.replaced(&[(B_RANGE, &direct.samples)]);
+
+    // 列は、音源 [0, 18240)、レンダリング [18240, 29760)、音源 [29760, 48000)
+    let segments = rig.column();
+    assert_eq!(segments.len(), 3);
+    assert_eq!(segments[0].range, span_of(0, 18_240));
+    assert!(is_source(&segments[0]));
+    assert_eq!(segments[1].range, B_RANGE);
+    assert!(matches!(segments[1].content, SegmentContent::Rendered(_)));
+    assert_eq!(segments[2].range, span_of(29_760, 48_000));
+    assert!(is_source(&segments[2]));
+    // 列の中身が変わっても、入力の版番号は変わらない
+    assert_eq!(
+        rig.loaded.session.playback().snapshot().tracks[0].input_version,
+        1
+    );
+
+    for buffer in [1, 100, 4096] {
+        let out = rig.loaded.play_from_the_start(buffer, 0);
+        let what = format!("バッファ {buffer}");
+        assert_output(&out, &expected, &what);
+        // のりしろの端の外側 (前後のフレーズと間) は元のサンプル、内側はレンダリング結果
+        assert_bit_identical(&out.left[..18_240], &rig.samples[..18_240], &what);
+        assert_bit_identical(&out.left[18_240..29_760], &direct.samples, &what);
+        assert_bit_identical(&out.left[29_760..], &rig.samples[29_760..], &what);
+    }
+}
+
+// ---- S3 ----
+
+/// 音符を 1 つ書き換える関数。
+type NoteEdit = fn(Note) -> Note;
+
+fn gain_manual(mut note: Note) -> Note {
+    note.gain_db.manual = Some(-6.0);
+    note
+}
+
+fn timing_manual(mut note: Note) -> Note {
+    note.timing.manual = Some(OutputSpan {
+        start: TrackFrame(note.timing.base.start.0 + 100),
+        len: note.timing.base.len,
+    });
+    note
+}
+
+#[test]
+fn s3_gain_or_timing_only_does_not_render() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    rig.insert_marks();
+    let cases: [(&str, NoteEdit); 2] = [("音量", gain_manual), ("開始位置と長さ", timing_manual)];
+    for (what, modify) in cases {
+        rig.show(phrases_with(modify));
+        rig.settle();
+
+        assert_eq!(rig.started(), 0, "{what}");
+        assert_whole_source(&rig.loaded.session, 0, 1);
+        rig.assert_plays_the_source(what);
+    }
+}
+
+// ---- S4 ----
+
+#[test]
+fn s4_rendering_is_not_on_the_ui_or_callback_thread_and_adds_no_job_row() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    let (renderer, gate) = RecordingRenderer::gated();
+    rig.loaded
+        .session
+        .set_voice_renderer_for_test(renderer.clone());
+    rig.insert_marks();
+    rig.show(phrases_with(raise(3, 100.0)));
+
+    // レンダリングの最中 (レンダラーが入った後、門が開くまで) も、`poll` は止まらず、ジョブの一覧に行がない
+    rig.wait_until("レンダラーが呼ばれる", |_| {
+        renderer.names().len() == 1
+    });
+    assert!(rig.loaded.session.jobs().is_empty());
+    assert!(rig.loaded.session.running_job_kinds_for_test().is_empty());
+    gate.send(()).expect("レンダラーが待っている");
+    rig.wait_rendered(&[B_RANGE]);
+    assert!(rig.loaded.session.jobs().is_empty());
+    assert!(rig.events.is_empty());
+
+    // コールバックはテストのスレッドで呼ぶ (`FakeOutput::callback`)
+    let current = std::thread::current().name().map(str::to_owned);
+    assert!(current.is_some(), "テストのスレッドには名前がある");
+    let names = renderer.names();
+    assert_eq!(names.len(), 1);
+    for name in names {
+        let name = name.expect("プールのスレッドには名前がある");
+        assert!(name.starts_with("analysis-pool-"), "{name}");
+        assert_ne!(Some(name), current);
+    }
+}
+
+// ---- S7 ----
+
+#[test]
+fn s7_without_pitch_marks_the_source_plays_until_marks_arrive() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    let edited = phrases_with(raise(3, 100.0));
+    rig.show(edited.clone());
+    rig.settle();
+
+    // ピッチマークがない間は、元のサンプルを鳴らし、ジョブを出さない
+    assert_eq!(rig.started(), 0);
+    assert_whole_source(&rig.loaded.session, 0, 1);
+    rig.assert_plays_the_source("ピッチマークの前");
+
+    // ピッチマークが加わると、1 回レンダリングして、その結果を鳴らす
+    rig.complete_marks();
+    assert_eq!(rig.started(), 1);
+    rig.wait_rendered(&[B_RANGE]);
+    let direct = rig.direct(&edited[1], B_RANGE);
+    let expected = rig.replaced(&[(B_RANGE, &direct.samples)]);
+    rig.assert_plays(100, &expected, "ピッチマークの後");
+    assert_eq!(rig.started(), 1);
+    assert!(rig.events.is_empty());
+}
+
+#[test]
+fn s7_a_failed_pitch_mark_pair_keeps_playing_the_source_without_any_notice() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    rig.loaded
+        .session
+        .record_pitch_marks_failure(rig.source, rig.analysis);
+    rig.show(phrases_with(raise(3, 100.0)));
+    rig.settle();
+
+    assert_eq!(rig.started(), 0);
+    assert_whole_source(&rig.loaded.session, 0, 1);
+    rig.assert_plays_the_source("失敗した組");
+    assert!(rig.loaded.session.jobs().is_empty());
+    assert!(rig.events.is_empty());
+}
+
+// ---- S8 ----
+
+#[test]
+fn s8_a_panicking_renderer_falls_back_to_the_source() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    rig.loaded
+        .session
+        .set_voice_renderer_for_test(Arc::new(PanickingRenderer));
+    rig.insert_marks();
+    rig.show(phrases_with(raise(3, 100.0)));
+    rig.wait_until("失敗の結果", |session| {
+        session.render_failures_for_test() == 1
+    });
+
+    // 失敗したフレーズは音源を鳴らし、同じ版の間は出し直さない
+    rig.settle();
+    assert_eq!(rig.started(), 1);
+    assert_whole_source(&rig.loaded.session, 0, 1);
+    rig.assert_plays_the_source("失敗の後");
+    assert!(rig.loaded.session.jobs().is_empty());
+    assert!(rig.events.is_empty());
+    assert_eq!(rig.started(), 1);
+
+    // 版を変える (別の音符の音量を変える) と、同じキーのジョブを 1 回だけ出し直す
+    rig.show(phrases_with(|note| gain_on_note(1, raise(3, 100.0)(note))));
+    assert_eq!(rig.started(), 2);
+    assert_eq!(rig.loaded.session.render_failures_for_test(), 0);
+    rig.wait_until("2 回目の失敗の結果", |session| {
+        session.render_failures_for_test() == 1
+    });
+    rig.settle();
+    assert_eq!(rig.started(), 2);
+    rig.assert_plays_the_source("2 回目の失敗の後");
+    assert!(rig.events.is_empty());
+}
+
+fn gain_on_note(id: u64, mut note: Note) -> Note {
+    if note.id == NoteId(id) {
+        note.gain_db.manual = Some(-3.0);
+    }
+    note
+}
+
+// ---- S16 ----
+
+#[test]
+fn s16_manual_equal_to_base_does_not_render() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    rig.insert_marks();
+
+    // 解析値と同じ値の `manual` だけを持つ音符のフレーズは、音源を鳴らし、ジョブを出さない
+    rig.show(phrases_with(equal_manuals));
+    rig.settle();
+    assert_eq!(rig.started(), 0);
+    assert_whole_source(&rig.loaded.session, 0, 1);
+    rig.assert_plays_the_source("解析値と同じ値");
+
+    // 1 音符の中心音高を解析値 + 100 にすると、そのフレーズだけがジョブになる
+    let edited = phrases_with(|note| raise(3, 100.0)(equal_manuals(note)));
+    rig.show(edited.clone());
+    assert_eq!(rig.started(), 1);
+    rig.wait_rendered(&[B_RANGE]);
+    let direct = rig.direct(&edited[1], B_RANGE);
+    let expected = rig.replaced(&[(B_RANGE, &direct.samples)]);
+    rig.assert_plays(100, &expected, "1 音符を編集");
+    let before = rig.column();
+
+    // ほかの音符の `manual` (解析値と同じ値) の有無だけ違う版でも、同じ結果を使い、ジョブは 1 のまま
+    rig.show(phrases_with(raise(3, 100.0)));
+    rig.settle();
+    assert_eq!(rig.started(), 1);
+    assert!(Arc::ptr_eq(&before, &rig.column()), "列を使い回す");
+    rig.assert_plays(100, &expected, "manual の有無だけが違う版");
+}
+
+// ---- キャッシュ ----
+
+fn both_edited(note: Note) -> Note {
+    raise(1, 100.0)(raise(3, 100.0)(note))
+}
+
+#[test]
+fn two_edited_phrases_with_a_cache_for_one_settle() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    rig.loaded
+        .session
+        .set_render_cache_capacity_for_test(RESULT_BYTES);
+    let (renderer, gate) = RecordingRenderer::gated();
+    rig.loaded.session.set_voice_renderer_for_test(renderer);
+    rig.insert_marks();
+    let edited = phrases_with(both_edited);
+    rig.show(edited.clone());
+    // 結果を 1 つずつ、受けてから次を出す (2 つが同時に届いて、取りこぼしが隠れないように)
+    rig.release_one_by_one(&gate, 2);
+    rig.wait_rendered(&[A_RANGE, B_RANGE]);
+
+    // `poll` と、ピッチマークが加わったときの作り直しを重ねても、ジョブは増えない
+    for _ in 0..10 {
+        rig.complete_marks();
+        rig.poll();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(rig.started(), 2);
+    assert_eq!(rendered_ranges(&rig.column()), vec![A_RANGE, B_RANGE]);
+    let a = rig.direct(&edited[0], A_RANGE);
+    let b = rig.direct(&edited[1], B_RANGE);
+    let expected = rig.replaced(&[(A_RANGE, &a.samples), (B_RANGE, &b.samples)]);
+    rig.assert_plays(100, &expected, "2 つのレンダリング結果");
+}
+
+#[test]
+fn an_oversized_result_plays_and_is_not_rendered_again() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    rig.loaded.session.set_render_cache_capacity_for_test(1_000);
+    rig.insert_marks();
+    let edited = phrases_with(raise(3, 100.0));
+    rig.show(edited.clone());
+    rig.wait_rendered(&[B_RANGE]);
+    rig.settle();
+
+    assert_eq!(rig.started(), 1);
+    let direct = rig.direct(&edited[1], B_RANGE);
+    let expected = rig.replaced(&[(B_RANGE, &direct.samples)]);
+    rig.assert_plays(100, &expected, "上限より大きい結果");
+
+    // 列にある間は、版が変わっても (音量を替えても) 出し直さない
+    assert!(rig.loaded.session.apply(Command::SetVolume {
+        track: rig.loaded.track,
+        db: -6.0,
+    }));
+    rig.settle();
+    assert_eq!(rig.started(), 1);
+    assert_eq!(rendered_ranges(&rig.column()), vec![B_RANGE]);
+}
+
+#[test]
+fn two_oversized_results_settle_without_rendering_again() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    rig.loaded.session.set_render_cache_capacity_for_test(1_000);
+    let (renderer, gate) = RecordingRenderer::gated();
+    rig.loaded.session.set_voice_renderer_for_test(renderer);
+    rig.insert_marks();
+    rig.show(phrases_with(both_edited));
+    // 結果を 1 つずつ、受けてから次を出す。 キャッシュに入らない結果は、列にある間は鳴り続けなければならない
+    rig.release_one_by_one(&gate, 2);
+    rig.wait_rendered(&[A_RANGE, B_RANGE]);
+    rig.settle();
+
+    assert_eq!(rig.started(), 2);
+    assert_eq!(rendered_ranges(&rig.column()), vec![A_RANGE, B_RANGE]);
+}
+
+#[test]
+fn s6_cache_hit_and_eviction() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    rig.loaded
+        .session
+        .set_render_cache_capacity_for_test(RESULT_BYTES);
+    rig.insert_marks();
+    let unedited = phrases_with(|note| note);
+    let a_edited = phrases_with(raise(1, 100.0));
+    let b_edited = phrases_with(raise(3, 100.0));
+    rig.show(unedited);
+    let files_before = files_under(tmp.path());
+
+    // フレーズ A を編集 → レンダリング (1)
+    rig.show(a_edited.clone());
+    rig.wait_rendered(&[A_RANGE]);
+    assert_eq!(rig.started(), 1);
+    let a = rig.direct(&a_edited[0], A_RANGE);
+    let expected_a = rig.replaced(&[(A_RANGE, &a.samples)]);
+    rig.assert_plays(100, &expected_a, "A のレンダリング");
+    let snapshot_with_a = Arc::clone(rig.loaded.session.playback().snapshot());
+
+    // Undo → Redo で同じキー: キャッシュに当たり、出し直さない (すぐに結果の列になる)
+    assert!(rig.loaded.session.undo());
+    assert!(rendered_ranges(&rig.column()).is_empty());
+    assert!(rig.loaded.session.redo());
+    assert_eq!(rig.started(), 1);
+    assert_eq!(rendered_ranges(&rig.column()), vec![A_RANGE]);
+
+    // フレーズ B を編集 → (2)。 キャッシュは結果 1 つ分なので、A が外れる
+    rig.show(b_edited.clone());
+    rig.wait_rendered(&[B_RANGE]);
+    assert_eq!(rig.started(), 2);
+    let b = rig.direct(&b_edited[1], B_RANGE);
+    let expected_b = rig.replaced(&[(B_RANGE, &b.samples)]);
+    rig.assert_plays(100, &expected_b, "B のレンダリング");
+
+    // 外れた A を持つスナップショットのコールバックは、鳴り続ける
+    rig.loaded
+        .session
+        .engine_handle()
+        .swap_snapshot(snapshot_with_a);
+    rig.assert_plays(100, &expected_a, "外れた A を持つスナップショット");
+
+    // A に戻すと、外れた結果をレンダリングし直す (3)
+    rig.show(a_edited);
+    rig.wait_rendered(&[A_RANGE]);
+    assert_eq!(rig.started(), 3);
+    rig.assert_plays(100, &expected_a, "A に戻した後");
+
+    // アプリのキャッシュのフォルダ (一時フォルダの下) にレンダリング結果のファイルはできない
+    assert_eq!(files_under(tmp.path()), files_before);
+    assert!(rig.events.is_empty());
+}

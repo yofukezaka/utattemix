@@ -8,7 +8,7 @@ use std::sync::Arc;
 use vox_engine::SegmentSamples;
 use vox_io::PcmMap;
 use vox_model::FrameCount;
-use vox_render::{Segment, SourceSamples};
+use vox_render::{RenderedSegment, Segment, SourceSamples};
 
 /// vox-io の `PcmMap` (メモリマップしたソースのキャッシュ) を、vox-render が読む `SourceSamples` に包む。
 pub(crate) struct PcmSource(pub(crate) Arc<PcmMap>);
@@ -76,6 +76,46 @@ impl SegmentSamples for SegmentView {
 
     fn frames(&self) -> FrameCount {
         self.segment.frames()
+    }
+}
+
+/// レンダリング結果を、vox-engine が読む `SegmentSamples` に包む。 サンプルは `range` の長さだけで、先頭が `range.start`
+/// にあたる (`SegmentContent::Rendered`)。 チャンネル数とサンプルレートは音源のもの。
+pub(crate) struct RenderedView {
+    rendered: Arc<RenderedSegment>,
+    channels: u16,
+    sample_rate: u32,
+}
+
+impl RenderedView {
+    pub(crate) fn new(
+        rendered: Arc<RenderedSegment>,
+        channels: u16,
+        sample_rate: u32,
+    ) -> RenderedView {
+        RenderedView {
+            rendered,
+            channels,
+            sample_rate,
+        }
+    }
+}
+
+impl SegmentSamples for RenderedView {
+    fn interleaved(&self) -> &[f32] {
+        &self.rendered.samples
+    }
+
+    fn channels(&self) -> u16 {
+        self.channels
+    }
+
+    fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    fn frames(&self) -> FrameCount {
+        FrameCount((self.rendered.samples.len() / usize::from(self.channels.max(1))) as u64)
     }
 }
 
@@ -156,6 +196,34 @@ mod tests {
         assert_eq!(view.frames(), FrameCount(3));
         assert_eq!(view.channels(), 1);
         assert_eq!(view.sample_rate(), 48000);
+    }
+
+    #[test]
+    fn rendered_view_exposes_the_rendered_samples_without_copying() {
+        let rendered = Arc::new(RenderedSegment {
+            range: span(10, 12),
+            samples: vec![0.5, -0.5, 1.0, -1.0],
+        });
+        let samples_ptr = rendered.samples.as_ptr();
+        let view = RenderedView::new(rendered, 2, 44_100);
+        assert_eq!(view.interleaved().as_ptr(), samples_ptr);
+        assert_eq!(
+            bits(view.interleaved()),
+            vec![0x3F00_0000, 0xBF00_0000, 0x3F80_0000, 0xBF80_0000]
+        );
+        assert_eq!(view.frames(), FrameCount(2));
+        assert_eq!(view.channels(), 2);
+        assert_eq!(view.sample_rate(), 44_100);
+
+        let mono = RenderedView::new(
+            Arc::new(RenderedSegment {
+                range: span(0, 3),
+                samples: vec![0.0, 0.25, 0.5],
+            }),
+            1,
+            48_000,
+        );
+        assert_eq!(mono.frames(), FrameCount(3));
     }
 
     /// 偽のデバイスの代わりに、エンジンのコールバックを直接呼んで 2 チャンネルの出力を返す。

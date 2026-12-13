@@ -40,6 +40,7 @@ use crate::project_session::{
 use crate::recovery::LeftoverSession;
 use crate::registry::{MissingKind, SourceRegistry};
 use crate::relink::RelinkJob;
+use crate::segment_planner::RenderInputs;
 use crate::settings_store::{RealSettingsFs, SettingsFs};
 use crate::worker_pool::WorkerPool;
 
@@ -297,7 +298,8 @@ struct Saving {
 impl Session {
     pub fn new(config: SessionConfig) -> Session {
         let (save_sender, save_receiver) = crossbeam_channel::unbounded();
-        let playback = Playback::new(&config);
+        let pool = WorkerPool::new();
+        let playback = Playback::new(&config, Arc::clone(&pool));
         let history = History::new(Arc::new(Document::new()));
         // 起動時のトラックのない最初の版は、「最後に保存した版」と同じに扱う (未保存の変更なし)
         let last_saved = history.current_id();
@@ -313,7 +315,7 @@ impl Session {
             pitch_marks: PitchMarkStore::default(),
             pitch_marks_failed: HashSet::new(),
             host: JobHost::new(),
-            pool: WorkerPool::new(),
+            pool,
             #[cfg(test)]
             pitch_mark_stage_hook: None,
             #[cfg(test)]
@@ -425,7 +427,12 @@ impl Session {
         };
         let new = Arc::new(next);
         self.history.push(Arc::clone(&new));
-        self.playback.document_changed(&old, &new, &self.registry);
+        let inputs = RenderInputs {
+            analysis: &self.analysis,
+            pitch_marks: &self.pitch_marks,
+        };
+        self.playback
+            .document_changed(&old, &new, &self.registry, &inputs);
         if let Command::AddTrack { role, .. } = cmd {
             let added = old.next_track_id();
             self.deferred_events.push(SessionEvent::TrackAdded(added));
@@ -459,7 +466,12 @@ impl Session {
             return false;
         }
         let new = Arc::clone(self.history.current());
-        self.playback.document_changed(&old, &new, &self.registry);
+        let inputs = RenderInputs {
+            analysis: &self.analysis,
+            pitch_marks: &self.pitch_marks,
+        };
+        self.playback
+            .document_changed(&old, &new, &self.registry, &inputs);
         true
     }
 
@@ -504,8 +516,12 @@ impl Session {
         }
         if let Some(next) = cmd.apply_to(&transaction.draft, &self.registry) {
             let old = std::mem::replace(&mut transaction.draft, Arc::new(next));
+            let inputs = RenderInputs {
+                analysis: &self.analysis,
+                pitch_marks: &self.pitch_marks,
+            };
             self.playback
-                .document_changed(&old, &transaction.draft, &self.registry);
+                .document_changed(&old, &transaction.draft, &self.registry, &inputs);
         }
     }
 
@@ -539,8 +555,12 @@ impl Session {
             && *transaction.draft != **self.history.current()
         {
             let current = Arc::clone(self.history.current());
+            let inputs = RenderInputs {
+                analysis: &self.analysis,
+                pitch_marks: &self.pitch_marks,
+            };
             self.playback
-                .document_changed(&transaction.draft, &current, &self.registry);
+                .document_changed(&transaction.draft, &current, &self.registry, &inputs);
         }
     }
 
@@ -813,6 +833,13 @@ impl Session {
         ) {
             Some(marks) => {
                 self.insert_pitch_marks(marks);
+                // ピッチマークが加わったので、待っていたレンダリングを始める (版は変わらない)
+                let document = Arc::clone(self.document());
+                let inputs = RenderInputs {
+                    analysis: &self.analysis,
+                    pitch_marks: &self.pitch_marks,
+                };
+                self.playback.refresh(&document, &self.registry, &inputs);
             }
             None => {
                 // 起きないはずの入力。 求め直しを繰り返さないよう、失敗した組に数える
@@ -898,6 +925,15 @@ impl Session {
         // 復旧の開くジョブが完了して差し替えたなら、通常の自動保存の書き込みの最中でなければ強制の自動保存を始める
         self.advance_recovery();
         events.extend(self.playback.poll());
+        // 終わったレンダリングの結果を受け、あれば、列を作り直す (画面に何も出さない)
+        if self.playback.poll_renders() {
+            let document = Arc::clone(self.document());
+            let inputs = RenderInputs {
+                analysis: &self.analysis,
+                pitch_marks: &self.pitch_marks,
+            };
+            self.playback.refresh(&document, &self.registry, &inputs);
+        }
         events
     }
 
@@ -1366,7 +1402,12 @@ impl Session {
         // 再リンクによる未保存の変更の判定の起点も、差し替えた時点にする
         self.saved_relink_count = self.relink_count;
         let current = Arc::clone(self.history.current());
-        self.playback.document_replaced(&current, &self.registry);
+        let inputs = RenderInputs {
+            analysis: &self.analysis,
+            pitch_marks: &self.pitch_marks,
+        };
+        self.playback
+            .document_replaced(&current, &self.registry, &inputs);
     }
 
     // ---- 自動保存 (f007) ----
@@ -1732,8 +1773,12 @@ impl Session {
         self.relink_count += 1;
         // 版は変わらない。 参照切れで再生用の入力を持たなかったトラックだけが、新しく入力を持つ
         let document = Arc::clone(self.document());
+        let inputs = RenderInputs {
+            analysis: &self.analysis,
+            pitch_marks: &self.pitch_marks,
+        };
         self.playback
-            .document_changed(&document, &document, &self.registry);
+            .document_changed(&document, &document, &self.registry, &inputs);
         // そのソースを使う、解析結果のない歌ってみたボーカルを自動で解析する
         self.auto_analyze_tracks(|track| track.source == hash);
         // 再リンクしたソースの組は、以前に失敗していても、もう一度求める
@@ -1888,10 +1933,39 @@ impl Session {
         &self.playback
     }
 
+    /// レンダリングに使う `VoiceRenderer` を差し替える (テスト用。 次のジョブから効く)。
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn set_voice_renderer_for_test(&mut self, renderer: Arc<dyn vox_render::VoiceRenderer>) {
+        self.playback.set_voice_renderer(renderer);
+    }
+
+    /// レンダリング結果のキャッシュの容量 (バイト) を替える (テスト用。 キャッシュは空になる)。
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn set_render_cache_capacity_for_test(&mut self, bytes: usize) {
+        self.playback.set_render_cache_capacity(bytes);
+    }
+
+    /// これまでに出したレンダリングのジョブの数 (テスト用)。
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn render_jobs_started_for_test(&self) -> u64 {
+        self.playback.render_jobs_started()
+    }
+
+    /// 今のドキュメントの版で失敗したレンダリングの数 (テスト用)。
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn render_failures_for_test(&self) -> usize {
+        self.playback.render_failures()
+    }
+
     /// 再生に、ドキュメントが `old` から `new` に変わったと知らせる (テスト用。 履歴は変えない)。
     #[cfg(test)]
     pub(crate) fn notify_playback_for_test(&mut self, old: &Document, new: &Document) {
-        self.playback.document_changed(old, new, &self.registry);
+        let inputs = RenderInputs {
+            analysis: &self.analysis,
+            pitch_marks: &self.pitch_marks,
+        };
+        self.playback
+            .document_changed(old, new, &self.registry, &inputs);
     }
 }
 

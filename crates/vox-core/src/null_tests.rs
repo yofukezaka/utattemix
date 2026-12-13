@@ -91,7 +91,7 @@ fn first_mismatch(actual: &[f32], expected: &[f32]) -> Option<usize> {
 }
 
 #[track_caller]
-fn assert_bit_identical(actual: &[f32], expected: &[f32], what: &str) {
+pub(crate) fn assert_bit_identical(actual: &[f32], expected: &[f32], what: &str) {
     assert_eq!(actual.len(), expected.len(), "{what}: 長さ");
     if let Some(index) = first_mismatch(actual, expected) {
         panic!(
@@ -116,9 +116,9 @@ fn assert_not_silent(samples: &[f32], what: &str) {
 // ---- 治具 ----
 
 /// 出力 (左右に分けたもの)。
-struct Output {
-    left: Vec<f32>,
-    right: Vec<f32>,
+pub(crate) struct Output {
+    pub(crate) left: Vec<f32>,
+    pub(crate) right: Vec<f32>,
 }
 
 /// 既定のサンプルレートが 44100 Hz で、44100・48000 Hz に対応する偽のデバイス。 トラックを読む前の出力は
@@ -133,17 +133,17 @@ fn device_defaulting_to_44100() -> DeviceInfo {
 /// 偽のデバイスと、読み込んだ 1 本のトラックを持つセッション。 セッションが `TempDir` より先に
 /// 捨てられるよう、`TempDir` はテストが先に作って借りる (Windows では、開いているファイルがあると
 /// 一時フォルダを消せない)。
-struct Loaded {
-    session: Session,
-    fake: FakeOutput,
-    track: TrackId,
-    frames: usize,
+pub(crate) struct Loaded {
+    pub(crate) session: Session,
+    pub(crate) fake: FakeOutput,
+    pub(crate) track: TrackId,
+    pub(crate) frames: usize,
 }
 
 impl Loaded {
     /// `tmp` の下に `name` で WAV を書き (すでにあれば上書きする)、同じ一時フォルダのキャッシュを使う
     /// セッションに歌ってみたボーカルとして読み込む。
-    fn start(
+    pub(crate) fn start(
         tmp: &TempDir,
         name: &str,
         wav: &[u8],
@@ -164,7 +164,7 @@ impl Loaded {
     }
 
     /// `load` と同じ。 `auto_analyze` なら、読み込みの後の自動の解析まで終えた状態にする。
-    fn load_with(
+    pub(crate) fn load_with(
         tmp: &TempDir,
         path: &Path,
         frames: usize,
@@ -201,7 +201,7 @@ impl Loaded {
     }
 
     /// ワーカーの結果を待つ。
-    fn pump(&mut self) {
+    pub(crate) fn pump(&mut self) {
         self.session.poll();
         self.session.wait_audio_idle();
         self.session.poll();
@@ -219,7 +219,7 @@ impl Loaded {
 
     /// 先頭へシークして再生し、`buffer` フレームずつコールバックを呼んで、トラックの長さ + 正の補正の
     /// フレーム数だけ集める。
-    fn play_from_the_start(&mut self, buffer: usize, offset: i64) -> Output {
+    pub(crate) fn play_from_the_start(&mut self, buffer: usize, offset: i64) -> Output {
         self.pump();
         self.session.seek(Seconds(0.0));
         self.fake.callback(0).expect("ストリームを開いている");
