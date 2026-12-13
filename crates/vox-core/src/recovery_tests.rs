@@ -738,9 +738,9 @@ fn a_v1_autosave_session_recovers_like_a_v1_project() {
         "すべてのトラックが解析結果なし"
     );
     assert_eq!(app.volumes(), vec![-3.0, -6.0]);
-    // 復旧の強制の自動保存は版 3 で書く
+    // 復旧の強制の自動保存は版 4 で書く
     let own = app.rig.folder();
-    assert_eq!(read_json(&own, "project.json")["schema_version"], 3);
+    assert_eq!(read_json(&own, "project.json")["schema_version"], 4);
     // Undo で前の版 (2 つ目のトラックの音量の変更の前) に戻る
     assert!(app.session().undo());
     assert_eq!(app.volumes(), vec![-3.0, 0.0]);
@@ -957,7 +957,7 @@ fn a17_a_newer_version_keeps_the_folder_and_proposes_the_next() {
     let older = writer.leftover(&root, "1000-42", 1000, None);
     let newer = writer.leftover(&root, "2000-42", 2000, None);
     rewrite_json(&newer, "project.json", |value| {
-        value["schema_version"] = json!(4);
+        value["schema_version"] = json!(5);
     });
     let before = snapshot(&newer);
     let mut app = App::start(base, vec![writer]);
@@ -1866,6 +1866,106 @@ fn f030_a10_recovery_restores_the_analysis_and_the_forced_autosave_writes_it_int
     );
 }
 
+/// 描いたカーブ (区間 1 つと 2 つ) と境界の印を持つ 2 つの音符 (別のフレーズ) の解析結果。 解析結果のファイルは F。
+fn curve_analysis() -> vox_model::VocalAnalysis {
+    use vox_model::{Cents, CurveOverride, CurveSpan, Phrase, SourceFrame};
+    let span = |points: &[(u64, f64)]| {
+        CurveSpan::new(
+            points
+                .iter()
+                .map(|&(frame, cents)| (SourceFrame(frame), Cents(cents)))
+                .collect(),
+        )
+        .expect("区間を作れる")
+    };
+    let example = crate::test_support::example_analysis();
+    let mut first = example.phrases[0].notes()[0].clone();
+    first.curve_override = Some(
+        CurveOverride::new(
+            vec![span(&[(4900, 0.0), (5500, -12.5), (9599, 30.0)])],
+            first.src,
+        )
+        .expect("描いたカーブを作れる"),
+    );
+    first.boundaries_edited = true;
+    let mut second = example.phrases[1].notes()[0].clone();
+    second.curve_override = Some(
+        CurveOverride::new(
+            vec![
+                span(&[(14500, 5.5), (15000, -5.5)]),
+                span(&[(16000, 0.0), (19199, 100.0)]),
+            ],
+            second.src,
+        )
+        .expect("描いたカーブを作れる"),
+    );
+    second.boundaries_edited = true;
+    vox_model::VocalAnalysis {
+        frames: hash_of(F),
+        phrases: vec![
+            Arc::new(Phrase::new(vec![first]).expect("音符が 1 つ")),
+            Arc::new(Phrase::new(vec![second]).expect("音符が 1 つ")),
+        ],
+        next_note_id: example.next_note_id,
+    }
+}
+
+#[test]
+fn ns15_recovering_an_autosave_keeps_the_curve_and_the_mark() {
+    let base = TempDir::new("ns15-recovery");
+    let mut rig = AutosaveRig::start(Rig::new(), ScriptAutosaveFs::new(), 0, "autosave");
+    let (_, id) = rig
+        .rig
+        .add_file("ns15.wav", &wav_f32(1, 48000, &[0.25; 48000]));
+    let document = (**rig.rig.session.document()).clone();
+    rig.rig.session.insert_analysis_frames(frames_of(F));
+    let document = document
+        .with_track_analysis(id, Some(curve_analysis()))
+        .expect("トラックがある");
+    rig.rig.session.reset_for_test(document);
+    rig.tick_at(s(60));
+    assert_eq!(rig.count(), 1);
+    let mut writer = Writer { rig };
+    let folder = writer.leftover(&base.path().join("autosave"), "1000-42", 1000, None);
+    // 前提: 自動保存したファイルの版が 4 で、音符が描いたカーブと境界の印を持つ
+    assert_eq!(read_json(&folder, "project.json")["schema_version"], 4);
+    assert_eq!(
+        history_header(&folder),
+        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 4, 0, 0, 0]
+    );
+    let mut app = App::start(base, vec![writer]);
+    let leftover = app.only();
+
+    app.recover(&leftover);
+    let events = app.settle();
+
+    // 編集履歴ごと復旧し、音符の描いたカーブと境界の印が同じ値で戻る
+    assert_eq!(recovery_events(&events), vec![recovered(None)]);
+    assert!(!app.session().opened_without_history());
+    assert_eq!(
+        app.session().document().tracks()[0].analysis,
+        Some(curve_analysis())
+    );
+    // 強制の自動保存が書き直した自分のフォルダにも、同じ値が版 4 の形で書かれている
+    let own = app.rig.folder();
+    let project = read_json(&own, "project.json");
+    assert_eq!(project["schema_version"], 4);
+    let phrases = &project["document"]["tracks"][0]["analysis"]["phrases"];
+    assert_eq!(
+        phrases[0]["notes"][0]["curve_override"],
+        json!([[[4900, 0.0], [5500, -12.5], [9599, 30.0]]])
+    );
+    assert_eq!(phrases[0]["notes"][0]["boundaries_edited"], json!(true));
+    assert_eq!(
+        phrases[1]["notes"][0]["curve_override"],
+        json!([
+            [[14500, 5.5], [15000, -5.5]],
+            [[16000, 0.0], [19199, 100.0]]
+        ])
+    );
+    assert_eq!(phrases[1]["notes"][0]["boundaries_edited"], json!(true));
+}
+
 #[test]
 fn f030_a14_a_leftover_session_with_the_analysis_folder_is_proposed_and_discarding_it_deletes_it() {
     let base = TempDir::new("f030-discard");
@@ -2350,10 +2450,10 @@ fn f046_p9_recovering_a_v2_autosave_session_starts_one_pitch_mark_job_per_pair()
             .started_job_count_for_test(JobKind::PitchMarks),
         2
     );
-    // 自動保存は版 3 で書く
+    // 自動保存は版 4 で書く
     assert_eq!(
         read_json(&app.rig.folder(), "project.json")["schema_version"],
-        json!(3)
+        json!(4)
     );
 }
 

@@ -1140,7 +1140,7 @@ fn s21_a_newer_schema_version_fails_the_job_and_changes_nothing() {
     let mut writer = Rig::new();
     let s4 = writer.s4_project();
     rewrite_json(&s4, "project.json", |json| {
-        json["schema_version"] = 4.into()
+        json["schema_version"] = 5.into()
     });
     let mut rig = Rig::new();
     let p0 = rig.p0();
@@ -2140,7 +2140,7 @@ fn rewrite_version(dir: &Path, version: u32) {
 }
 
 #[test]
-fn p1_the_default_session_saves_schema_version_3_in_both_files() {
+fn p1_the_default_session_saves_schema_version_4_in_both_files() {
     let mut rig = Rig::new();
     rig.add_file("a.wav", &l1_wav());
 
@@ -2148,10 +2148,10 @@ fn p1_the_default_session_saves_schema_version_3_in_both_files() {
 
     assert_eq!(events, vec![saved(&rig.dir("song.voxproj"))]);
     let dir = rig.dir("song.voxproj");
-    assert_eq!(read_json(&dir, "project.json")["schema_version"], 3);
+    assert_eq!(read_json(&dir, "project.json")["schema_version"], 4);
     assert_eq!(
         history_header(&dir),
-        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 3, 0, 0, 0]
+        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 4, 0, 0, 0]
     );
 }
 

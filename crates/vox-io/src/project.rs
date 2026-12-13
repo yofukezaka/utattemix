@@ -86,7 +86,7 @@ pub enum OpenError {
 /// 版 n の JSON を版 n + 1 の JSON にする関数。
 pub type MigrationFn = fn(Value) -> Value;
 
-/// スキーマバージョンの移行関数の列。 テストから列を与えられる。 `Default` は現在の版 (3) までの移行関数を持つ。
+/// スキーマバージョンの移行関数の列。 テストから列を与えられる。 `Default` は現在の版 (4) までの移行関数を持つ。
 #[derive(Debug, Clone)]
 pub struct Migrations {
     /// `project.json` 用。 `project[n - 1]` が版 n → n + 1。 長さがアプリの現在の版 - 1 になる。
@@ -98,8 +98,16 @@ pub struct Migrations {
 impl Default for Migrations {
     fn default() -> Migrations {
         Migrations {
-            project: vec![migrate_project_v1_to_v2, migrate_project_v2_to_v3],
-            history: vec![migrate_history_v1_to_v2, migrate_history_v2_to_v3],
+            project: vec![
+                migrate_project_v1_to_v2,
+                migrate_project_v2_to_v3,
+                migrate_project_v3_to_v4,
+            ],
+            history: vec![
+                migrate_history_v1_to_v2,
+                migrate_history_v2_to_v3,
+                migrate_history_v3_to_v4,
+            ],
         }
     }
 }
@@ -146,6 +154,48 @@ pub fn migrate_project_v2_to_v3(mut value: Value) -> Value {
 
 /// `history.bin` の JSON の版 2 → 版 3。 中身を変えない。
 pub fn migrate_history_v2_to_v3(value: Value) -> Value {
+    value
+}
+
+/// 音符の JSON の `notes` の配列にある各音符 (オブジェクト) に `"boundaries_edited": false` を置く
+/// (版 3 では未知のキーだった `boundaries_edited` があれば `false` に置き換える)。 `curve_override` は版 3 で常に
+/// `null` なので変えない。 オブジェクト以外は変えない (読む側が不正として扱う)。
+fn set_boundaries_edited_false(phrase: &mut Value) {
+    if let Some(notes) = phrase.get_mut("notes").and_then(Value::as_array_mut) {
+        for note in notes {
+            if let Some(note) = note.as_object_mut() {
+                note.insert("boundaries_edited".to_string(), Value::Bool(false));
+            }
+        }
+    }
+}
+
+/// `project.json` の版 3 → 版 4。 `document.tracks` の各トラックの `analysis.phrases` の各音符に
+/// `"boundaries_edited": false` を加える。 オブジェクト以外は変えない。
+pub fn migrate_project_v3_to_v4(mut value: Value) -> Value {
+    if let Some(tracks) = value
+        .pointer_mut("/document/tracks")
+        .and_then(Value::as_array_mut)
+    {
+        for track in tracks {
+            if let Some(phrases) = track
+                .pointer_mut("/analysis/phrases")
+                .and_then(Value::as_array_mut)
+            {
+                phrases.iter_mut().for_each(set_boundaries_edited_false);
+            }
+        }
+    }
+    value
+}
+
+/// `history.bin` の JSON の版 3 → 版 4。 `phrases` の各フレーズの各音符に `"boundaries_edited": false` を加える。
+/// 移行したフレーズとトラックの鍵 (ハッシュ) は版 3 のまま (読むときの名前にしか使わない。 次の保存で版 4 のハッシュで
+/// 書き直す)。 オブジェクト以外は変えない。
+pub fn migrate_history_v3_to_v4(mut value: Value) -> Value {
+    if let Some(phrases) = value.get_mut("phrases").and_then(Value::as_object_mut) {
+        phrases.values_mut().for_each(set_boundaries_edited_false);
+    }
     value
 }
 
