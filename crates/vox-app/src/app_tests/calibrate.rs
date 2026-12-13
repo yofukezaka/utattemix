@@ -113,29 +113,41 @@ fn t2_message_says_the_width_was_not_specified() {
 #[test]
 fn t2_calibrate_fails_on_the_width_check_with_every_value() {
     let mut fixture = Fixture::new("t2w");
+    let expected_line = line!() + 1;
     let caught = capture_panic(|| fixture.calibrate(Some(-100000.0), 400.0));
-    let (_, _, message) = caught.expect("届かない表示幅ではパニックする");
+    let (file, line, message) = caught.expect("届かない表示幅ではパニックする");
+    assert!(
+        file.ends_with("calibrate.rs"),
+        "位置は呼び出し元のファイル: {file}"
+    );
+    assert_eq!(line, expected_line);
     assert!(
         message.starts_with(
             "calibrate の表示幅 [目標: 表示幅=-100000.000 表示の高さ=400.000 / ウィンドウ: 前=("
         ),
         "{message}"
     );
-    for part in [
-        "後=(",
-        "1 回目の測定: 表示幅=",
-        "調整後の測定: 表示幅=",
-        "表示の高さ=",
-    ] {
+    for part in ["後=(", "1 回目の測定: 表示幅=", "調整後の測定: 表示幅="] {
         assert!(message.contains(part), "{part} がない: {message}");
     }
+    // 目標・1 回目・調整後で 3 回ずつ出る
+    assert_eq!(message.matches("表示の高さ=").count(), 3, "{message}");
+    assert_eq!(message.matches("表示幅=").count(), 3, "{message}");
+    // Fixture::new の後の幅は INITIAL_SIZE のまま
+    assert!(message.contains("前=(1400.000, "), "{message}");
 }
 
 #[test]
 fn t2_calibrate_fails_on_the_height_check_without_a_width() {
     let mut fixture = Fixture::new("t2h");
+    let expected_line = line!() + 1;
     let caught = capture_panic(|| fixture.calibrate(None, -100000.0));
-    let (_, _, message) = caught.expect("届かない表示の高さではパニックする");
+    let (file, line, message) = caught.expect("届かない表示の高さではパニックする");
+    assert!(
+        file.ends_with("calibrate.rs"),
+        "位置は呼び出し元のファイル: {file}"
+    );
+    assert_eq!(line, expected_line);
     assert!(
         message.starts_with(
             "calibrate の表示の高さ [目標: 表示幅=指定なし 表示の高さ=-100000.000 / ウィンドウ: 前=("
@@ -145,4 +157,9 @@ fn t2_calibrate_fails_on_the_height_check_without_a_width() {
     for part in ["後=(", "1 回目の測定: 表示幅=", "調整後の測定: 表示幅="] {
         assert!(message.contains(part), "{part} がない: {message}");
     }
+    // 目標・1 回目・調整後で 3 回ずつ出る
+    assert_eq!(message.matches("表示の高さ=").count(), 3, "{message}");
+    assert_eq!(message.matches("表示幅=").count(), 3, "{message}");
+    // Fixture::new の後の幅は INITIAL_SIZE のまま
+    assert!(message.contains("前=(1400.000, "), "{message}");
 }
