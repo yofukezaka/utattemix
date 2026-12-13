@@ -1,9 +1,12 @@
 //! ドキュメントを変更するコマンド。 適用すると新しい版のドキュメントができる。
 
+use std::sync::Arc;
 use vox_analysis::AnalyzedNote;
+
 use vox_model::{
-    AnalysisHash, Document, FrameCount, FrameOffset, PAN_MAX, PAN_MIN, SourceHash, Track, TrackId,
-    TrackRole, TrackTimebase, VOLUME_DB_MAX, VOLUME_DB_MIN,
+    AnalysisHash, Cents, Document, FrameCount, FrameOffset, NoteId, PAN_MAX, PAN_MIN, Phrase,
+    SourceHash, Track, TrackId, TrackRole, TrackTimebase, VOLUME_DB_MAX, VOLUME_DB_MIN,
+    VocalAnalysis,
 };
 
 use crate::analysis_result::merge_analysis;
@@ -74,15 +77,28 @@ pub enum Command {
         frames: AnalysisHash,
         notes: Vec<AnalyzedNote>,
     },
+    /// 音符の中心音高の手動値を、音符ごとに設定する。 値は、音符の解析値から上下 1200 セントの範囲に収める。
+    /// 有限でない値、ない音符の識別子が 1 つでもあれば、何も変えない。 歌ってみたボーカルの、解析結果のあるトラックだけが対象。
+    SetNoteCenters {
+        track: TrackId,
+        centers: Vec<(NoteId, Cents)>,
+    },
+    /// 音符の中心音高の手動値を消し、解析値に戻す。 手動値のない音符と、ない音符の識別子は飛ばす。
+    ResetNoteCenters {
+        track: TrackId,
+        notes: Vec<NoteId>,
+    },
 }
 
 impl Command {
-    /// 設定を変えるコマンドの対象のトラック。 トラックの追加と削除、解析の反映は `None` (トランザクションが受けない)。
+    /// 設定を変えるコマンドの対象のトラック。 トラックの追加と削除、解析の反映、音符の中心音高を元に戻すのは `None`
+    /// (トランザクションが受けない)。
     pub(crate) fn setting_target(&self) -> Option<TrackId> {
         match self {
             Command::AddTrack { .. }
             | Command::RemoveTrack { .. }
-            | Command::ApplyAnalysis { .. } => None,
+            | Command::ApplyAnalysis { .. }
+            | Command::ResetNoteCenters { .. } => None,
             Command::SetName { track, .. }
             | Command::SetVolume { track, .. }
             | Command::SetPan { track, .. }
@@ -91,7 +107,8 @@ impl Command {
             | Command::SetMute { track, .. }
             | Command::SetSolo { track, .. }
             | Command::SetVisible { track, .. }
-            | Command::SetOffset { track, .. } => Some(*track),
+            | Command::SetOffset { track, .. }
+            | Command::SetNoteCenters { track, .. } => Some(*track),
         }
     }
 
@@ -166,8 +183,108 @@ impl Command {
                 let merged = merge_analysis(target.analysis.as_ref(), notes, *frames, timebase);
                 doc.with_track_analysis(*track, Some(merged))
             }
+            Command::SetNoteCenters { track, centers } => set_note_centers(doc, *track, centers),
+            Command::ResetNoteCenters { track, notes } => {
+                let analysis = cover_vocal_analysis(doc, *track)?;
+                replace_note_centers(doc, *track, analysis, |note| {
+                    if notes.contains(&note.id) {
+                        None
+                    } else {
+                        note.center.manual
+                    }
+                })
+            }
         }
     }
+}
+
+/// 音符の中心音高の手動値は、音符の解析値から上下にこの幅 (セント) の範囲に収める。
+const NOTE_CENTER_RANGE_CENTS: f64 = 1200.0;
+
+/// 識別子 `id` のトラックの解析結果。 トラックが歌ってみたボーカルでない、または解析結果がなければ `None`。
+fn cover_vocal_analysis(doc: &Document, id: TrackId) -> Option<&VocalAnalysis> {
+    let track = doc.tracks().iter().find(|track| track.id == id)?;
+    if track.role != TrackRole::CoverVocal {
+        return None;
+    }
+    track.analysis.as_ref()
+}
+
+/// `SetNoteCenters` の適用。 値と音符の識別子を先に全部検査し、1 つでも不正なら `None`。
+fn set_note_centers(doc: &Document, id: TrackId, centers: &[(NoteId, Cents)]) -> Option<Document> {
+    let analysis = cover_vocal_analysis(doc, id)?;
+    let is_known = |note_id: NoteId| {
+        analysis
+            .phrases
+            .iter()
+            .any(|phrase| phrase.notes().iter().any(|note| note.id == note_id))
+    };
+    if centers
+        .iter()
+        .any(|(note_id, value)| !value.0.is_finite() || !is_known(*note_id))
+    {
+        return None;
+    }
+    replace_note_centers(doc, id, analysis, |note| {
+        // 同じ音符が複数あれば、後ろの値を使う
+        let Some((_, value)) = centers
+            .iter()
+            .rev()
+            .find(|(note_id, _)| *note_id == note.id)
+        else {
+            return note.center.manual;
+        };
+        let base = note.center.base.0;
+        let clamped = value.0.clamp(
+            base - NOTE_CENTER_RANGE_CENTS,
+            base + NOTE_CENTER_RANGE_CENTS,
+        );
+        Some(Cents(normalize_zero(clamped)))
+    })
+}
+
+/// 各音符の中心音高の手動値を `new_manual` が返す値にした新しい版を返す。 手動値が変わる音符を含むフレーズだけ
+/// 新しい `Arc` にする。 1 つも変わらなければ `None`。
+fn replace_note_centers(
+    doc: &Document,
+    id: TrackId,
+    analysis: &VocalAnalysis,
+    new_manual: impl Fn(&vox_model::Note) -> Option<Cents>,
+) -> Option<Document> {
+    let mut changed = false;
+    let phrases = analysis
+        .phrases
+        .iter()
+        .map(|phrase| {
+            let mut notes = phrase.notes().to_vec();
+            let mut phrase_changed = false;
+            for note in &mut notes {
+                let manual = new_manual(note);
+                if manual != note.center.manual {
+                    note.center.manual = manual;
+                    phrase_changed = true;
+                }
+            }
+            if !phrase_changed {
+                return Arc::clone(phrase);
+            }
+            changed = true;
+            Arc::new(
+                Phrase::new(notes)
+                    .expect("音符の元音源の範囲は変えないので、フレーズの条件を満たす"),
+            )
+        })
+        .collect();
+    if !changed {
+        return None;
+    }
+    doc.with_track_analysis(
+        id,
+        Some(VocalAnalysis {
+            phrases,
+            ..analysis.clone()
+        }),
+    )
 }
 
 /// `-0.0` を `0.0` にする (0.0 と同じ値として扱う)。
@@ -513,6 +630,14 @@ mod tests {
             Command::SetOffset {
                 track: ghost,
                 samples: FrameOffset(441),
+            },
+            Command::SetNoteCenters {
+                track: ghost,
+                centers: vec![(NoteId(1), Cents(6500.0))],
+            },
+            Command::ResetNoteCenters {
+                track: ghost,
+                notes: vec![NoteId(1)],
             },
         ];
         for command in commands {
@@ -965,5 +1090,287 @@ mod tests {
         for (old, new) in before.phrases.iter().zip(&after.phrases) {
             assert!(std::sync::Arc::ptr_eq(old, new));
         }
+    }
+
+    // ---- SetNoteCenters・ResetNoteCenters (f052 PM1・PM2) ----
+
+    fn pm_note(id: u64, start: u64, end: u64, base: f64) -> vox_model::Note {
+        vox_model::Note {
+            id: NoteId(id),
+            src: vox_model::SourceRange {
+                start: vox_model::SourceFrame(start),
+                end: vox_model::SourceFrame(end),
+            },
+            center: vox_model::Layered {
+                base: Cents(base),
+                manual: None,
+            },
+            modulation_scale: vox_model::Layered {
+                base: 1.0,
+                manual: None,
+            },
+            drift_scale: vox_model::Layered {
+                base: 1.0,
+                manual: None,
+            },
+            gain_db: vox_model::Layered {
+                base: 0.0,
+                manual: None,
+            },
+            confidence: 0.75,
+            tags: std::collections::BTreeSet::new(),
+            timing: vox_model::TimingLayers {
+                base: vox_model::OutputSpan {
+                    start: vox_model::TrackFrame(start as i64),
+                    len: FrameCount(end - start),
+                },
+                manual: None,
+            },
+            muted: false,
+            curve_override: None,
+            boundaries_edited: false,
+        }
+    }
+
+    /// フレーズ 1 (音符 1・2。 `base` は 6000・6200) とフレーズ 2 (音符 3。 `base` は 6400) の解析結果。
+    fn pm_analysis(manual: &[(u64, f64)]) -> VocalAnalysis {
+        let mut notes = [
+            pm_note(1, 0, 4800, 6000.0),
+            pm_note(2, 4800, 9600, 6200.0),
+            pm_note(3, 14400, 19200, 6400.0),
+        ];
+        for note in &mut notes {
+            if let Some((_, value)) = manual.iter().find(|(id, _)| *id == note.id.0) {
+                note.center.manual = Some(Cents(*value));
+            }
+        }
+        let [first, second, third] = notes;
+        let phrase1 = Phrase::new(vec![first, second]);
+        let phrase2 = Phrase::new(vec![third]);
+        assert!(phrase1.is_some() && phrase2.is_some());
+        VocalAnalysis {
+            frames: AnalysisHash([0xab; 32]),
+            phrases: vec![Arc::new(phrase1.unwrap()), Arc::new(phrase2.unwrap())],
+            next_note_id: NoteId(4),
+        }
+    }
+
+    /// 歌ってみたボーカル (トラック 1。 解析結果は `pm_analysis(manual)`) とカラオケ (トラック 2) のドキュメント。
+    fn pm_setup(label: &str, manual: &[(u64, f64)]) -> (TestRegistry, Document) {
+        let (reg, doc) = setup(label, 48000, 48000);
+        let doc = doc.with_track_added(TrackRole::Karaoke, hash(1), "k".to_string());
+        let doc = doc.with_track_analysis(T1, Some(pm_analysis(manual)));
+        assert!(doc.is_some());
+        (reg, doc.unwrap())
+    }
+
+    fn set_centers(centers: &[(u64, f64)]) -> Command {
+        Command::SetNoteCenters {
+            track: T1,
+            centers: centers
+                .iter()
+                .map(|(id, value)| (NoteId(*id), Cents(*value)))
+                .collect(),
+        }
+    }
+
+    fn reset_centers(notes: &[u64]) -> Command {
+        Command::ResetNoteCenters {
+            track: T1,
+            notes: notes.iter().map(|id| NoteId(*id)).collect(),
+        }
+    }
+
+    /// トラック 1 の音符 `id` の `center.manual`。
+    fn manual_of(doc: &Document, id: u64) -> Option<Cents> {
+        let track = doc.tracks().iter().find(|track| track.id == T1);
+        assert!(track.is_some());
+        let analysis = track.unwrap().analysis.as_ref();
+        assert!(analysis.is_some());
+        let note = analysis
+            .unwrap()
+            .phrases
+            .iter()
+            .flat_map(|phrase| phrase.notes())
+            .find(|note| note.id == NoteId(id));
+        assert!(note.is_some());
+        note.unwrap().center.manual
+    }
+
+    /// トラック 1 のフレーズの `Arc` の列。
+    fn phrase_arcs(doc: &Document) -> Vec<Arc<Phrase>> {
+        let track = doc.tracks().iter().find(|track| track.id == T1);
+        assert!(track.is_some());
+        let analysis = track.unwrap().analysis.as_ref();
+        assert!(analysis.is_some());
+        analysis.unwrap().phrases.clone()
+    }
+
+    #[test]
+    fn pm1_the_center_is_kept_within_1200_cents_and_clamped_beyond() {
+        let (reg, doc) = pm_setup("pm1clamp", &[]);
+        // 音符 1 の base は 6000。 上下 1200 の範囲は 4800..7200
+        for (given, expected) in [
+            (7200.0, 7200.0),
+            (7201.0, 7200.0),
+            (4800.0, 4800.0),
+            (4799.0, 4800.0),
+            (6500.0, 6500.0),
+        ] {
+            let new = applied(&set_centers(&[(1, given)]), &doc, &reg);
+            assert_eq!(manual_of(&new, 1), Some(Cents(expected)), "{given}");
+        }
+        // 範囲の基準は、音符ごとの base (音符 2 の base は 6200 で、範囲は 5000..7400)
+        let second = applied(&set_centers(&[(2, 4900.0), (3, 7700.0)]), &doc, &reg);
+        assert_eq!(manual_of(&second, 2), Some(Cents(5000.0)));
+        assert_eq!(manual_of(&second, 3), Some(Cents(7600.0)));
+    }
+
+    #[test]
+    fn pm1_a_non_finite_value_an_unknown_note_or_track_changes_nothing() {
+        let (reg, doc) = pm_setup("pm1none", &[]);
+        let karaoke = TrackId(2);
+        let none_of = |command: Command, target: &Document| {
+            assert_eq!(command.apply_to(target, &reg.registry), None, "{command:?}");
+        };
+        // ほかの値が正しくても、1 つでも有限でなければ何も変えない
+        none_of(set_centers(&[(1, 6500.0), (2, f64::NAN)]), &doc);
+        none_of(set_centers(&[(1, f64::INFINITY)]), &doc);
+        none_of(set_centers(&[(1, f64::NEG_INFINITY)]), &doc);
+        // ない音符の識別子が 1 つでもあれば、何も変えない
+        none_of(set_centers(&[(1, 6500.0), (99, 6500.0)]), &doc);
+        // ないトラック
+        none_of(
+            Command::SetNoteCenters {
+                track: TrackId(9),
+                centers: vec![(NoteId(1), Cents(6500.0))],
+            },
+            &doc,
+        );
+        // カラオケのトラック (解析結果を持たせても受け付けない)
+        let with_karaoke_analysis = doc.with_track_analysis(karaoke, Some(pm_analysis(&[])));
+        assert!(with_karaoke_analysis.is_some());
+        none_of(
+            Command::SetNoteCenters {
+                track: karaoke,
+                centers: vec![(NoteId(1), Cents(6500.0))],
+            },
+            &with_karaoke_analysis.unwrap(),
+        );
+        // 解析結果のない歌ってみたボーカル
+        let without_analysis = doc.with_track_analysis(T1, None);
+        assert!(without_analysis.is_some());
+        none_of(set_centers(&[(1, 6500.0)]), &without_analysis.unwrap());
+    }
+
+    #[test]
+    fn pm1_the_same_value_is_none() {
+        let (reg, doc) = pm_setup("pm1same", &[]);
+        let at_7000 = applied(&set_centers(&[(1, 7000.0)]), &doc, &reg);
+        assert_eq!(
+            set_centers(&[(1, 7000.0)]).apply_to(&at_7000, &reg.registry),
+            None
+        );
+        // 範囲の外の値は、範囲の端にしてから比べる (7500 は 7200 になり、すでに 7200 なら変わらない)
+        let at_7200 = applied(&set_centers(&[(1, 7200.0)]), &doc, &reg);
+        assert_eq!(
+            set_centers(&[(1, 7500.0)]).apply_to(&at_7200, &reg.registry),
+            None
+        );
+        // manual が None の音符に base と同じ値を与えると、manual が Some になる
+        assert_eq!(manual_of(&doc, 1), None);
+        let at_base = applied(&set_centers(&[(1, 6000.0)]), &doc, &reg);
+        assert_eq!(manual_of(&at_base, 1), Some(Cents(6000.0)));
+    }
+
+    #[test]
+    fn pm1_only_the_changed_phrase_gets_a_new_arc() {
+        let (reg, doc) = pm_setup("pm1arc", &[]);
+        let new = applied(&set_centers(&[(3, 6500.0)]), &doc, &reg);
+        let old_phrases = phrase_arcs(&doc);
+        let new_phrases = phrase_arcs(&new);
+        assert_eq!(new_phrases.len(), 2);
+        assert!(Arc::ptr_eq(&old_phrases[0], &new_phrases[0]));
+        assert!(!Arc::ptr_eq(&old_phrases[1], &new_phrases[1]));
+        // ほかのトラックの Arc<Track> は同じ
+        assert!(Arc::ptr_eq(&doc.tracks()[1], &new.tracks()[1]));
+        // 音符 1 だけを変えると、フレーズ 1 だけが新しくなる
+        let first = applied(&set_centers(&[(1, 6500.0)]), &doc, &reg);
+        assert!(!Arc::ptr_eq(&old_phrases[0], &phrase_arcs(&first)[0]));
+        assert!(Arc::ptr_eq(&old_phrases[1], &phrase_arcs(&first)[1]));
+    }
+
+    #[test]
+    fn pm1_negative_zero_is_stored_as_zero() {
+        let reg = registry_with("pm1zero", &[(1, 48000, 48000)]);
+        let mut analysis = pm_analysis(&[]);
+        let zero_note = pm_note(1, 0, 4800, 0.0);
+        let phrase = Phrase::new(vec![zero_note]);
+        assert!(phrase.is_some());
+        analysis.phrases = vec![Arc::new(phrase.unwrap())];
+        let doc = Document::new().with_track_added(TrackRole::CoverVocal, hash(1), "a".to_string());
+        let doc = doc.with_track_analysis(T1, Some(analysis));
+        assert!(doc.is_some());
+        let new = set_centers(&[(1, -0.0)]).apply_to(&doc.unwrap(), &reg.registry);
+        assert!(new.is_some());
+        let stored = manual_of(&new.unwrap(), 1);
+        assert!(stored.is_some());
+        assert!(stored.unwrap().0.is_sign_positive());
+    }
+
+    #[test]
+    fn pm1_set_note_centers_is_accepted_by_a_transaction() {
+        let tmp = crate::test_support::TempDir::new("pm1tx");
+        let path = tmp.write(
+            "source.wav",
+            &vox_testkit::wav_pcm16(1, 48000, &[0i16; 1000]),
+        );
+        let mut session = crate::Session::new(crate::test_support::config(tmp.cache_dir()));
+        crate::test_support::load_and_wait(&mut session, TrackRole::CoverVocal, &path);
+        let source = session.document().tracks()[0].source;
+        let doc = Document::new().with_track_added(TrackRole::CoverVocal, source, "a".to_string());
+        let doc = doc.with_track_analysis(T1, Some(pm_analysis(&[])));
+        assert!(doc.is_some());
+        session.reset_for_test(doc.unwrap());
+
+        assert!(session.begin_transaction());
+        session.update_transaction(set_centers(&[(1, 6500.0)]));
+        assert_eq!(
+            manual_of(session.document(), 1),
+            Some(Cents(6500.0)),
+            "仮の版には反映する"
+        );
+        assert_eq!(manual_of(session.committed_document(), 1), None);
+        // 元に戻すコマンドは、トランザクションが受けない
+        let before = (**session.document()).clone();
+        session.update_transaction(reset_centers(&[1]));
+        assert_eq!(**session.document(), before);
+        assert_eq!(manual_of(session.document(), 1), Some(Cents(6500.0)));
+    }
+
+    #[test]
+    fn pm2_reset_clears_only_the_notes_with_manual() {
+        let (reg, doc) = pm_setup("pm2reset", &[(1, 6500.0), (3, 6900.0)]);
+        let new = applied(&reset_centers(&[1, 2, 3]), &doc, &reg);
+        assert_eq!(manual_of(&new, 1), None);
+        assert_eq!(manual_of(&new, 2), None);
+        assert_eq!(manual_of(&new, 3), None);
+        let old_phrases = phrase_arcs(&doc);
+        let new_phrases = phrase_arcs(&new);
+        assert!(!Arc::ptr_eq(&old_phrases[0], &new_phrases[0]));
+        assert!(!Arc::ptr_eq(&old_phrases[1], &new_phrases[1]));
+        // 選んでいない音符の手動値は残る
+        let only_first = applied(&reset_centers(&[1]), &doc, &reg);
+        assert_eq!(manual_of(&only_first, 1), None);
+        assert_eq!(manual_of(&only_first, 3), Some(Cents(6900.0)));
+        assert!(Arc::ptr_eq(&old_phrases[1], &phrase_arcs(&only_first)[1]));
+        // どの音符も manual を持たないときは None
+        let (reg, plain) = pm_setup("pm2plain", &[]);
+        assert_eq!(
+            reset_centers(&[1, 2, 3]).apply_to(&plain, &reg.registry),
+            None
+        );
+        // ない音符の識別子だけでも None
+        assert_eq!(reset_centers(&[99]).apply_to(&doc, &reg.registry), None);
     }
 }
