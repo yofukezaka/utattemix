@@ -29,7 +29,7 @@
 | 入力欄の部品と、確定・Esc・フォーカスの外れの検出 | `egui::TextEdit::singleline` (固定の `Id`)。 フォーカスを得ている間は `edit: Some(text)` に入力を持ち、欄には `edit` を出す。 フォーカスがないときは `session.cache_limit_gb()` を出す。 `response.lost_focus()` のフレームで、`ui.input(|i| i.key_pressed(Key::Escape))` が真なら入力を捨てる (`edit = None`)。 それ以外 (Enter、ほかをクリック) は確定する。 × で閉じたフレーム (`Window::open` の値が偽になった) で `edit` が `Some` なら確定する。 確定は `commit(&mut self, session)`: `parse_limit_input(&text)` が `Some(gb)` なら `session.set_cache_limit_gb(gb)`。 どちらの場合も `edit = None` にして、欄はセッションの上限を出す |
 | 使用量の丸めを整数で行う方法 | `pub fn format_cache_usage(usage: CacheUsage) -> String` と `pub fn format_gigabytes(bytes: u64) -> String`。 `tenths = (bytes as u128 * 20 + BYTES_PER_GB as u128) / (2 * BYTES_PER_GB as u128)`、`format!("{}.{} GB", tenths / 10, tenths % 10)` |
 | 入力の解釈 | `pub fn parse_limit_input(text: &str) -> Option<u32>`。 `text.trim()` (Unicode の空白。 全角の空白を含む) の後、先頭の `-` を 1 つまで除き、残りが空でない半角数字 (`is_ascii_digit`) だけなら整数とする。 符号があり 0 でない、または値が 0 なら `Some(1)`。 先頭の 0 を除いた桁が 5 桁以上か、値が 1000 より大きければ `Some(1000)`。 それ以外はその値。 整数でなければ `None`。 `-0` は 0 として `Some(1)` |
-| テストが使用量の測定の結果を与える方法 | `SessionConfig::cache_cleanup_fs` に偽の `FileOps` を入れる (vox-app のテストの fixture で作る)。 偽の操作は、(1) 実際のファイルシステムに任せつつ、(2) キャッシュのフォルダ自身の `inspect` の呼び出しを数え (掃除と測定の 1 回ごとに 1 回呼ばれるので、依頼の数の代わりにする)、(3) ゲートで `inspect` を止めておける (`計算中…` を確かめるため)。 測った値は、キャッシュのフォルダに置いた小さなファイルの大きさの合計 (literal) |
+| テストが使用量の測定の結果を与える方法 | `SessionConfig::cache_cleanup_fs` に偽の `FileOps` を入れる (vox-app のテストの fixture で作る)。 偽の操作は、(1) 実際のファイルシステムに任せつつ、(2) キャッシュのフォルダ自身の `list_dir` の呼び出しを数え (フォルダがあるとき、掃除と測定の 1 回ごとに 1 回呼ばれるので、依頼の数の代わりにする。 `inspect` を数えるには戻り値の型 `EntryInfo` のために vox-io を vox-app の dev-dependency に足す必要があるため、実装で `list_dir` に変えた)、(3) ゲートで止めておける (`計算中…` を確かめるため)。 測った値は、キャッシュのフォルダに置いた小さなファイルの大きさの合計 (literal) |
 | 各検証項目を確かめる手段・置き場所 | U1〜U7 は `cargo test`。 純粋な関数 (U3 と入力の解釈) は `cache_settings_window.rs` の `mod tests`。 画面 (U1、U2、U4〜U6) は `crates/vox-app/src/app_tests/cache_settings.rs` (新規。 `app_tests.rs` に `mod cache_settings;`)。 U8 は Task 2 の手順の `git diff` と `grep` |
 
 ### 名前 (glossary に加える)
@@ -72,12 +72,12 @@
 
 **テスト (`app_tests/cache_settings.rs`。 fixture は `SessionConfig::cache_cleanup_fs` に上の偽の操作を入れ、キャッシュのフォルダに 3 バイトと 5 バイトのファイルを置く):**
 - [ ] `u1_the_settings_menu_has_two_enabled_items_without_a_separator`
-- [ ] `u1_choosing_the_item_opens_one_window_with_the_two_rows_and_measures_once`: 選ぶと題 `キャッシュ設定` のウィンドウと `使用量`・`上限`・`GB` のラベルがある。 もう一度選んでもウィンドウは 1 つで、キャッシュのフォルダの `inspect` の数が増えない
-- [ ] `u1_closing_and_choosing_again_measures_again`: × で閉じてから選ぶと、また開いて `inspect` の数が 1 増える
+- [ ] `u1_choosing_the_item_opens_one_window_with_the_two_rows_and_measures_once`: 選ぶと題 `キャッシュ設定` のウィンドウと `使用量`・`上限`・`GB` のラベルがある。 もう一度選んでもウィンドウは 1 つで、キャッシュのフォルダの `list_dir` の数が増えない
+- [ ] `u1_closing_and_choosing_again_measures_again`: × で閉じてから選ぶと、また開いて `list_dir` の数が 1 増える
 - [ ] `u1_the_audio_settings_window_has_no_limit_row`
 - [ ] `u2_measuring_shows_calculating_until_the_result_arrives`: ゲートで止めている間は `計算中…`、放して結果を受け取ると `0.0 GB` (置いたファイルの合計の表示)。 開いている間に上限を変える (欄に入力して Enter) と、ゲートで止めている間は `計算中…`、放すと掃除の後の値
-- [ ] `u4_the_field_shows_the_limit_and_typing_changes_nothing_until_committed`: 欄に `10`。 `25` を入力して確定の前は `cache_limit_gb() == 10` で `inspect` の数が増えない
-- [ ] `u5_enter_commits_and_clamps`: `1` → 1、`1000` → 1000、`0` → 1、`1001` → 1000、`-3` → 1、`99999999999` → 1000。 それぞれ確定の後の欄が上限の値で、上限が変わったときに `inspect` の数が増え、`settings.json` の `cache_limit_gb` がその値
+- [ ] `u4_the_field_shows_the_limit_and_typing_changes_nothing_until_committed`: 欄に `10`。 `25` を入力して確定の前は `cache_limit_gb() == 10` で `list_dir` の数が増えない
+- [ ] `u5_enter_commits_and_clamps`: `1` → 1、`1000` → 1000、`0` → 1、`1001` → 1000、`-3` → 1、`99999999999` → 1000。 それぞれ確定の後の欄が上限の値で、上限が変わったときに `list_dir` の数が増え、`settings.json` の `cache_limit_gb` がその値
 - [ ] `u5_losing_focus_commits`: 入力した後に別の場所をクリックすると確定する
 - [ ] `u5_closing_the_window_commits`: 入力した後に × で閉じると確定する
 - [ ] `u6_non_integers_revert_the_field`: `""`、`"1.5"`、`"abc"`、`"12a"`、`"１２"` を Enter で確定すると、欄が今の上限に戻り、上限と `settings.json` が変わらない
