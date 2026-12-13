@@ -238,11 +238,18 @@ pub(crate) struct JobContext {
     definition: Arc<dyn ErasedJob>,
     /// `ObserverHook` が返した受け手。
     extra: Option<Arc<dyn LoadObserver>>,
+    /// ジョブが `.pcm` を作った (一時ファイルをリネームできた) ときに、読み込みの関数が真にする旗。
+    cache_grew: Arc<AtomicBool>,
 }
 
 impl JobContext {
     pub(crate) fn id(&self) -> JobId {
         self.id
+    }
+
+    /// `LoadRequest::pcm_created` に渡す旗。 真なら、ジョブが `.pcm` を作ったので、終わったときに掃除を依頼する。
+    pub(crate) fn cache_grew(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cache_grew)
     }
 
     /// キャンセルが要求されたか。
@@ -339,6 +346,8 @@ pub(crate) struct HostEntry {
     definition: Arc<dyn ErasedJob>,
     cancel: Arc<AtomicBool>,
     percent: Arc<AtomicU8>,
+    /// `JobContext::cache_grew` と同じ旗。
+    cache_grew: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -388,6 +397,7 @@ impl JobHost {
         let extra = make_extra();
         let cancel = Arc::new(AtomicBool::new(false));
         let percent = Arc::new(AtomicU8::new(0));
+        let cache_grew = Arc::new(AtomicBool::new(false));
         let stages = erased
             .stages()
             .into_iter()
@@ -403,6 +413,7 @@ impl JobHost {
             stages: Mutex::new(stages),
             definition: Arc::clone(&erased),
             extra,
+            cache_grew: Arc::clone(&cache_grew),
         };
         let sender = self.sender.clone();
         let worker = logging::inherit(move || {
@@ -446,6 +457,7 @@ impl JobHost {
             definition: erased,
             cancel,
             percent,
+            cache_grew,
             handle,
         });
     }
@@ -565,6 +577,7 @@ impl JobHost {
 
 /// 届いた結果を 1 つ処理する (UI スレッドで動く)。 旗が立っていれば、結果によらず「job cancelled」を書いて
 /// `discarded` を呼び、反映しない。 立っていなければ `outcome` に従ってログを書き、`Cancelled` 以外は `apply` を呼ぶ。
+/// どの場合も、ジョブが `.pcm` を作っていれば、最後にキャッシュの掃除を依頼する。
 pub(crate) fn handle_done(
     done: JobDone,
     mut entry: HostEntry,
@@ -579,12 +592,16 @@ pub(crate) fn handle_done(
     let kind = kind_name(entry.definition.kind());
     let job = id.0;
     let job_path = entry.definition.log_path().to_path_buf();
+    // 結果が持つ `.pcm` の保護 (`PcmMap`) は、掃除を依頼する前に手放す
+    let output = done.output;
     if entry.cancel.load(Ordering::SeqCst) {
         tracing::info!(kind = %kind, job, path = %job_path.display(), "job cancelled");
         entry.definition.discarded(id, session);
+        drop(output);
+        request_cleanup_if_grew(&entry, session);
         return;
     }
-    let outcome = entry.definition.outcome(&*done.output);
+    let outcome = entry.definition.outcome(&*output);
     match &outcome {
         JobOutcome::Completed => {
             tracing::info!(kind = %kind, job, path = %job_path.display(), "job completed");
@@ -598,7 +615,17 @@ pub(crate) fn handle_done(
             tracing::info!(kind = %kind, job, path = %job_path.display(), "job cancelled");
         }
     }
-    if outcome != JobOutcome::Cancelled {
-        entry.definition.apply(id, done.output, session, events);
+    if outcome == JobOutcome::Cancelled {
+        drop(output);
+    } else {
+        entry.definition.apply(id, output, session, events);
+    }
+    request_cleanup_if_grew(&entry, session);
+}
+
+/// ジョブが `.pcm` を作っていれば、キャッシュの掃除を依頼する。
+fn request_cleanup_if_grew(entry: &HostEntry, session: &mut Session) {
+    if entry.cache_grew.load(Ordering::SeqCst) {
+        session.request_cache_cleanup();
     }
 }

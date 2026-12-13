@@ -11,6 +11,14 @@ mod audio_settings_tests;
 mod autosave;
 #[cfg(test)]
 mod autosave_tests;
+mod cache_cleaner;
+#[cfg(test)]
+mod cache_cleaner_tests;
+#[cfg(test)]
+mod cache_job_tests;
+mod cache_limit;
+#[cfg(test)]
+mod cache_limit_tests;
 mod clock;
 mod command;
 #[doc(hidden)]
@@ -79,6 +87,11 @@ pub use audio_settings::{
 pub use autosave::{
     AUTOSAVE_INTERVAL_NS, AutosaveSession, AutosaveStatus, default_autosave_dir, format_saved_at,
 };
+pub use cache_cleaner::CacheUsage;
+pub use cache_limit::{
+    BYTES_PER_GB, CACHE_LIMIT_DEFAULT_GB, CACHE_LIMIT_MAX_GB, CACHE_LIMIT_MIN_GB,
+    clamp_cache_limit_gb,
+};
 pub use clock::{Clock, SystemClock};
 pub use command::Command;
 pub use history::VersionId;
@@ -91,7 +104,8 @@ pub use registry::{MissingKind, SourceRegistry};
 pub use session::{ObserverHook, Session, SessionConfig, SessionEvent, default_settings_dir};
 pub use settings_store::{
     RealSettingsFs, SETTINGS_FILE_NAME, SettingsFs, SettingsLoad, SettingsWriteError,
-    SettingsWriter, read_settings, write_settings,
+    SettingsWriteKind, SettingsWriter, StoredSettings, read_settings, read_stored_settings,
+    write_settings,
 };
 pub use vox_analysis::{AnalysisProgress, AnalyzedNote, F0Estimator, F0Frame, F0Track, Pyin};
 pub use vox_engine::{

@@ -168,6 +168,7 @@ pub(crate) fn config(cache_dir: PathBuf) -> SessionConfig {
         output: Arc::new(FakeOutput::new(vec![fake_device("既定のデバイス", true)])),
         settings_dir,
         settings_fs: Arc::new(RealSettingsFs),
+        cache_cleanup_fs: Arc::new(RealFileOps),
         engine_config: EngineConfig::default(),
         migrations: vox_io::project::Migrations::default(),
         // 解析を扱わない既存のテストは、解析のジョブを自動で始めない
@@ -715,6 +716,8 @@ pub(crate) struct FakeSettingsFs {
     pub(crate) fail_write: AtomicBool,
     pub(crate) fail_rename: AtomicBool,
     pub(crate) fail_remove_file: AtomicBool,
+    /// `rename` を呼んだ回数 (失敗させた呼び出しを含む)。 設定の書き込み 1 回につき 1 回。
+    pub(crate) renames: AtomicUsize,
     /// `create_new` が受けたパス (受けた順)。
     pub(crate) created: Mutex<Vec<PathBuf>>,
     /// `Some` なら、`create_new` に入った時点で到着を知らせ、門が開くまで止まる。
@@ -800,6 +803,7 @@ impl SettingsFs for FakeSettingsFs {
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.renames.fetch_add(1, Ordering::SeqCst);
         Self::failing(&self.fail_rename, "リネーム")?;
         RealSettingsFs.rename(from, to)
     }

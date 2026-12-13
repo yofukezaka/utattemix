@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use vox_io::{DefaultDecoder, Flow, LoadEnv, LoadObserver, RealFileOps, Stage};
+use vox_io::{DefaultDecoder, Flow, LoadEnv, LoadObserver, PcmPins, RealFileOps, Stage};
 
 use crate::job::{JobContext, JobDefinition, JobKind, JobOutcome, StageProgress, default_percent};
 use crate::load_job::LoadJob;
@@ -683,6 +683,7 @@ fn the_three_definitions_name_their_threads_with_the_existing_prefixes() {
     let env = || LoadEnv {
         fs: Arc::new(RealFileOps),
         decoder: Arc::new(DefaultDecoder),
+        pins: Arc::new(PcmPins::new()),
     };
     let load = LoadJob::new(TrackRole::Karaoke, "a.wav".into(), "cache".into(), env());
     let open = OpenJob::new(

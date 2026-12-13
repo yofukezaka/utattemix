@@ -16,6 +16,23 @@ pub struct FileStamp {
     pub modified: SystemTime,
 }
 
+/// `inspect` が返すエントリの種類。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryKind {
+    File,
+    Dir,
+    /// 再解析ポイント (Windows のジャンクションやシンボリックリンク)。 たどらない。
+    Reparse,
+}
+
+/// `inspect` が返すエントリの情報。 リンクをたどらずに読む。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntryInfo {
+    pub kind: EntryKind,
+    pub len: u64,
+    pub modified: SystemTime,
+}
+
 /// 読み込みが使うファイル操作。
 pub trait FileOps: Send + Sync {
     /// 読み取り専用で開く。
@@ -81,6 +98,17 @@ pub trait FileOps: Send + Sync {
     /// `.pcm` をメモリマップして開く。
     fn map(&self, path: &Path) -> io::Result<PcmMap> {
         RealFileOps.map(path)
+    }
+
+    /// 最終更新時刻を `time` にする。 メモリマップ中のファイルでも書き換えられる。
+    /// ファイルがなければ `NotFound`。
+    fn set_modified(&self, path: &Path, time: SystemTime) -> io::Result<()> {
+        RealFileOps.set_modified(path, time)
+    }
+
+    /// リンクをたどらずに、エントリの種類・長さ・最終更新時刻を読む。 なければ `NotFound`。
+    fn inspect(&self, path: &Path) -> io::Result<EntryInfo> {
+        RealFileOps.inspect(path)
     }
 }
 
@@ -151,6 +179,44 @@ impl FileOps for RealFileOps {
     fn map(&self, path: &Path) -> io::Result<PcmMap> {
         PcmMap::open(path)
     }
+
+    fn set_modified(&self, path: &Path, time: SystemTime) -> io::Result<()> {
+        // 書き込みの権限では開かない。 メモリマップ中のファイルでも、属性の書き換えの権限だけで開ける
+        let mut options = OpenOptions::new();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_WRITE_ATTRIBUTES
+            options.access_mode(0x100);
+        }
+        #[cfg(not(windows))]
+        options.write(true);
+        options.open(path)?.set_modified(time)
+    }
+
+    fn inspect(&self, path: &Path) -> io::Result<EntryInfo> {
+        let metadata = std::fs::symlink_metadata(path)?;
+        #[cfg(windows)]
+        let is_reparse = {
+            use std::os::windows::fs::MetadataExt;
+            // FILE_ATTRIBUTE_REPARSE_POINT
+            metadata.file_attributes() & 0x400 != 0
+        };
+        #[cfg(not(windows))]
+        let is_reparse = metadata.file_type().is_symlink();
+        let kind = if is_reparse {
+            EntryKind::Reparse
+        } else if metadata.is_dir() {
+            EntryKind::Dir
+        } else {
+            EntryKind::File
+        };
+        Ok(EntryInfo {
+            kind,
+            len: metadata.len(),
+            modified: metadata.modified()?,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -158,6 +224,7 @@ mod tests {
     use super::*;
     use crate::test_support::TempDir;
     use std::io::Read;
+    use std::time::{Duration, UNIX_EPOCH};
 
     #[test]
     fn open_read_reads_the_file_and_reports_not_found() {
@@ -359,6 +426,91 @@ mod tests {
             on_file.err().map(|e| e.kind()),
             Some(io::ErrorKind::NotFound)
         );
+    }
+
+    #[test]
+    fn set_modified_sets_the_time_of_a_real_file() {
+        let tmp = TempDir::new("fsops-set-modified");
+        let path = tmp.path().join("a.bin");
+        std::fs::write(&path, [1u8, 2, 3]).unwrap();
+        let time = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+
+        RealFileOps.set_modified(&path, time).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), time);
+        assert_eq!(std::fs::read(&path).unwrap(), [1, 2, 3], "中身は変わらない");
+
+        let missing = tmp.path().join("missing.bin");
+        assert_eq!(
+            RealFileOps
+                .set_modified(&missing, time)
+                .err()
+                .map(|e| e.kind()),
+            Some(io::ErrorKind::NotFound)
+        );
+        assert!(!missing.exists());
+    }
+
+    #[test]
+    fn set_modified_works_on_a_memory_mapped_file() {
+        let tmp = TempDir::new("fsops-set-modified-mapped");
+        let path = tmp.path().join("x.pcm");
+        std::fs::write(&path, crate::test_support::L14_BYTES).unwrap();
+        let map = PcmMap::open(&path).unwrap();
+        let time = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+
+        let result = RealFileOps.set_modified(&path, time);
+        assert!(result.is_ok(), "マップ中でも書き換えられる: {result:?}");
+        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), time);
+        assert_eq!(map.samples()[1], 0.5, "マップの中身は変わらない");
+    }
+
+    #[test]
+    fn inspect_tells_files_folders_and_lengths() {
+        let tmp = TempDir::new("fsops-inspect");
+        let file = tmp.path().join("a.bin");
+        std::fs::write(&file, [1u8, 2, 3]).unwrap();
+        let folder = tmp.path().join("folder");
+        std::fs::create_dir(&folder).unwrap();
+
+        let file_info = RealFileOps.inspect(&file).unwrap();
+        assert_eq!(file_info.kind, EntryKind::File);
+        assert_eq!(file_info.len, 3);
+        assert_eq!(
+            file_info.modified,
+            std::fs::metadata(&file).unwrap().modified().unwrap()
+        );
+        assert_eq!(RealFileOps.inspect(&folder).unwrap().kind, EntryKind::Dir);
+        assert_eq!(
+            RealFileOps
+                .inspect(&tmp.path().join("missing"))
+                .err()
+                .map(|e| e.kind()),
+            Some(io::ErrorKind::NotFound)
+        );
+    }
+
+    #[test]
+    fn inspect_reports_a_reparse_point_as_reparse() {
+        let tmp = TempDir::new("fsops-reparse");
+        let target = tmp.path().join("target");
+        std::fs::create_dir(&target).unwrap();
+        let link = tmp.path().join("link");
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .output()
+            .map(|output| output.status.success())
+            .unwrap_or(false);
+        if !made {
+            eprintln!("ジャンクションを作れない環境のため、このテストを飛ばす");
+            return;
+        }
+        assert_eq!(RealFileOps.inspect(&link).unwrap().kind, EntryKind::Reparse);
+        assert_eq!(RealFileOps.inspect(&target).unwrap().kind, EntryKind::Dir);
+        // 後始末: ジャンクションだけを消す (ターゲットの中身には触れない)
+        std::fs::remove_dir(&link).unwrap();
+        assert!(target.exists());
     }
 
     /// 既定のメソッドが `RealFileOps` に委ねる (差し替えた操作だけが変わる)。

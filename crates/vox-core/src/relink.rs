@@ -13,6 +13,8 @@ use crate::peaks::WaveformPeaks;
 use crate::session::{Session, SessionEvent};
 
 /// 再リンクのジョブの結果。
+// `PcmMap` が保護を持つようになって大きくなった。 結果は 1 つのジョブにつき 1 回だけ受け渡すので、箱にはしない
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum RelinkOutput {
     /// ハッシュが一致し、サンプルを用意できた。
     Relinked {
@@ -91,13 +93,22 @@ impl JobDefinition for RelinkJob {
             path: self.path.clone(),
             cache_dir: self.cache_dir.clone(),
             job_id: ctx.id().0,
+            pcm_created: ctx.cache_grew(),
         };
         let observer = ctx.observer(0);
         match load_source_expecting(&request, &self.env, &observer, Some(self.hash)) {
             Err(_) => RelinkOutput::Unreadable,
             Ok(LoadOutcome::Cancelled) => RelinkOutput::Cancelled,
             Ok(LoadOutcome::HashMismatch { .. }) => RelinkOutput::HashMismatch,
-            Ok(LoadOutcome::Loaded { info, pcm, .. }) => {
+            Ok(LoadOutcome::Loaded {
+                info,
+                pcm,
+                touch_failed,
+                ..
+            }) => {
+                if touch_failed {
+                    tracing::warn!(path = %self.path.display(), "cache file time not updated");
+                }
                 // ピークの段階の開始を通知する (ここで止められる)
                 if observer.progress(Stage::Peaks, 0.0) == Flow::Cancel {
                     return RelinkOutput::Cancelled;
