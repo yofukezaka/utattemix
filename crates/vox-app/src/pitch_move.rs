@@ -9,7 +9,6 @@ const SEMITONE_CENTS: f64 = 100.0;
 const OCTAVE_CENTS: f64 = 1200.0;
 
 /// 動かせる量 (セントの差) の範囲。 両端を含む。
-#[cfg_attr(not(test), expect(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MoveRange {
     pub low: f64,
@@ -19,7 +18,6 @@ pub struct MoveRange {
 /// 選んだ音符すべてを動かせる量の範囲。 `notes` は `(base, start)` の列で、各音符の
 /// `[base - 1200 - start, base + 1200 - start]` の共通部分を返す。
 /// 空の `notes` を渡すと (-inf, +inf) を返す。
-#[cfg_attr(not(test), expect(dead_code))]
 pub fn move_range(notes: &[(f64, f64)]) -> MoveRange {
     notes.iter().fold(
         MoveRange {
@@ -35,7 +33,6 @@ pub fn move_range(notes: &[(f64, f64)]) -> MoveRange {
 
 /// 範囲に入る半音の位置のうち、`grabbed_start + mouse_diff` に最も近い位置への量を返す。
 /// 中間では上へ丸める。 範囲に入る半音の位置がなければ `None` (範囲が空のときも `None`)。
-#[cfg_attr(not(test), expect(dead_code))]
 pub fn snapped_drag_amount(grabbed_start: f64, mouse_diff: f64, range: MoveRange) -> Option<f64> {
     let first = ((grabbed_start + range.low) / SEMITONE_CENTS).ceil();
     let last = ((grabbed_start + range.high) / SEMITONE_CENTS).floor();
@@ -48,7 +45,6 @@ pub fn snapped_drag_amount(grabbed_start: f64, mouse_diff: f64, range: MoveRange
 
 /// 半音に合わせないときの量。 範囲に収める。
 /// 範囲が空 (low > high) のときは `high` を返す。
-#[cfg_attr(not(test), expect(dead_code))]
 pub fn free_amount(mouse_diff: f64, range: MoveRange) -> f64 {
     mouse_diff.max(range.low).min(range.high)
 }

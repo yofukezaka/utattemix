@@ -20,23 +20,23 @@ use super::vocal_editor::{
 use super::*;
 use crate::interaction::TimeSelection;
 
-fn ids(values: &[u64]) -> BTreeSet<NoteId> {
+pub(super) fn ids(values: &[u64]) -> BTreeSet<NoteId> {
     values.iter().copied().map(NoteId).collect()
 }
 
 impl Fixture {
     /// 選んでいる音符の識別子。
-    fn selected_note_ids(&self) -> BTreeSet<NoteId> {
+    pub(super) fn selected_note_ids(&self) -> BTreeSet<NoteId> {
         self.app().selection_state().notes.ids().clone()
     }
 
     /// 起点の音符。
-    fn anchor(&self) -> Option<NoteId> {
+    pub(super) fn anchor(&self) -> Option<NoteId> {
         self.app().selection_state().notes.anchor()
     }
 
     /// 修飾キー `mods` を押したまま `pos` を押す (1 フレーム)。
-    fn press_with(&mut self, pos: Pos2, mods: Modifiers) {
+    pub(super) fn press_with(&mut self, pos: Pos2, mods: Modifiers) {
         self.frame_with(vec![
             pointer_moved(pos),
             primary_button_with(pos, true, mods),
@@ -44,12 +44,12 @@ impl Fixture {
     }
 
     /// ポインターを `pos` へ動かす (1 フレーム)。
-    fn move_to(&mut self, pos: Pos2) {
+    pub(super) fn move_to(&mut self, pos: Pos2) {
         self.frame_with(vec![pointer_moved(pos)]);
     }
 
     /// `pos` で離す (1 フレーム)。 離すときの修飾キーは、押したときとは別に `mods` で指定する。
-    fn release_with(&mut self, pos: Pos2, mods: Modifiers) {
+    pub(super) fn release_with(&mut self, pos: Pos2, mods: Modifiers) {
         self.frame_with(vec![
             pointer_moved(pos),
             primary_button_with(pos, false, mods),
@@ -57,7 +57,7 @@ impl Fixture {
     }
 
     /// 修飾キー `mods` を押したまま `pos` をクリックする (押して離す。 動かさない)。
-    fn click_with(&mut self, pos: Pos2, mods: Modifiers) {
+    pub(super) fn click_with(&mut self, pos: Pos2, mods: Modifiers) {
         self.press_with(pos, mods);
         self.release_with(pos, mods);
         self.harness.run();
@@ -107,7 +107,10 @@ impl Fixture {
     }
 
     /// 選んでいる音符を、画面の操作を通さずに置いて、1 フレーム描く。
-    fn set_note_selection(&mut self, set: impl FnOnce(&mut crate::selection::NoteSelection)) {
+    pub(super) fn set_note_selection(
+        &mut self,
+        set: impl FnOnce(&mut crate::selection::NoteSelection),
+    ) {
         set(self.harness.state_mut().note_selection_mut());
         self.harness.run();
     }
@@ -304,14 +307,14 @@ fn note_c() -> vox_core::Note {
 }
 
 /// 共通の場面に音符 C を足した場面 (A・B・C は識別子 1・2・3、元音源時刻の順)。
-fn three_notes_fixture(label: &str) -> Fixture {
+pub(super) fn three_notes_fixture(label: &str) -> Fixture {
     let mut fixture = Fixture::vocal_fixture(label);
     fixture.install_analysis(vec![note_a(), note_b(), note_c()], None);
     fixture
 }
 
 /// 右の領域の位置 (x, y) の対。
-fn at(fixture: &Fixture, x: f32, y: f32) -> Pos2 {
+pub(super) fn at(fixture: &Fixture, x: f32, y: f32) -> Pos2 {
     fixture.vocal_pos(x, y)
 }
 

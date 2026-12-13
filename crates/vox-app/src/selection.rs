@@ -46,7 +46,6 @@ impl NoteSelection {
     }
 
     /// `id` の音符を選んでいるか。
-    #[cfg_attr(not(test), expect(dead_code))]
     pub fn contains(&self, id: NoteId) -> bool {
         self.ids.contains(&id)
     }

@@ -172,7 +172,7 @@ impl VoxApp {
                 }
                 InputEvent::Move(pos) => {
                     self.send_to_borders(ToolEvent::Move(pos));
-                    self.send_to_note_select(ToolEvent::Move(pos), Modifiers::NONE);
+                    self.send_to_note_select(ToolEvent::Move(pos), ctx.input(|i| i.modifiers));
                     self.inspector.move_to(pos, &mut self.session);
                     if let Some(rects) = timeline_rects {
                         let mut env = TimelineEnv {
@@ -189,7 +189,7 @@ impl VoxApp {
                 }
                 InputEvent::Release(pos) => {
                     self.send_to_borders(ToolEvent::Release(pos));
-                    self.send_to_note_select(ToolEvent::Release(pos), Modifiers::NONE);
+                    self.send_to_note_select(ToolEvent::Release(pos), ctx.input(|i| i.modifiers));
                     self.inspector.release(pos, &mut self.session);
                     if let Some(rects) = timeline_rects {
                         let mut env = TimelineEnv {
@@ -276,12 +276,18 @@ impl VoxApp {
     fn run_note_select(&mut self, event: ToolEvent, modifiers: Modifiers) {
         let document = Arc::clone(self.session.document());
         let (target, notes) = self.note_body_rects();
+        // 縦軸の 1 px あたりのセント (上へ動かす向きが正)
+        let axis = &self.vocal_editor.axis;
+        let cents_per_px = axis.y_to_cents(0.0).0 - axis.y_to_cents(1.0).0;
         let mut env = NoteSelectEnv {
             selection: &mut self.selection.notes,
             document: &document,
             target,
             notes: &notes,
             modifiers,
+            snap_to_semitone: self.vocal_editor.snap_to_semitone,
+            alt_held: modifiers.alt,
+            cents_per_px,
         };
         self.note_select.handle(&mut self.session, &mut env, event);
     }
