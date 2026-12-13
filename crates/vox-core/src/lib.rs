@@ -52,6 +52,7 @@ mod registry;
 mod relink;
 #[cfg(test)]
 mod relink_tests;
+mod render_jobs;
 mod session;
 #[cfg(test)]
 mod session_tests;
@@ -64,6 +65,7 @@ mod source_segments;
 pub mod test_estimator;
 #[cfg(test)]
 mod test_support;
+mod worker_pool;
 
 pub use audio_settings::{
     AudioSettings, BUFFER_CHOICES, BufferChoice, BufferOption, DeviceChoice, DeviceOption,

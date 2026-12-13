@@ -41,6 +41,7 @@ use crate::recovery::LeftoverSession;
 use crate::registry::{MissingKind, SourceRegistry};
 use crate::relink::RelinkJob;
 use crate::settings_store::{RealSettingsFs, SettingsFs};
+use crate::worker_pool::WorkerPool;
 
 /// `poll` が UI スレッドに返す出来事。
 #[derive(Debug, Clone, PartialEq)]
@@ -216,8 +217,8 @@ pub struct Session {
     /// 実行中のジョブ (始めた順) と、結果を受け取る 1 本のチャンネル。 終わったジョブは `poll` が結果を
     /// 受け取るときに外す。
     host: JobHost,
-    /// 解析のワーカープール。 最初の解析のジョブを始めるときに作る。
-    pool: Option<Arc<rayon::ThreadPool>>,
+    /// ワーカープール。 最初に要るとき (最初の解析のジョブ) に作る。 レンダリングと共有する。
+    pool: Arc<WorkerPool>,
     /// 解析のジョブのピッチマークの段の始めに呼ぶ処理 (テストが、その時点で止めるために差し込む)。
     #[cfg(test)]
     pitch_mark_stage_hook: Option<crate::analyze_job::PitchMarkStageHook>,
@@ -312,7 +313,7 @@ impl Session {
             pitch_marks: PitchMarkStore::default(),
             pitch_marks_failed: HashSet::new(),
             host: JobHost::new(),
-            pool: None,
+            pool: WorkerPool::new(),
             #[cfg(test)]
             pitch_mark_stage_hook: None,
             #[cfg(test)]
@@ -588,7 +589,7 @@ impl Session {
             return None;
         }
         let target = self.analysis_target(track)?;
-        let pool = self.analysis_pool();
+        let pool = self.pool.get();
         let job = AnalyzeJob::new(
             track,
             target.source.hash,
@@ -665,22 +666,6 @@ impl Session {
             // 動いているトラックと参照切れのソースのトラックは、`start_analysis` が始めない
             self.start_analysis(track);
         }
-    }
-
-    /// ワーカープール。 最初の解析のジョブを始めるときに作り、以後は共有する。 スレッドの数は
-    /// `max(1, available_parallelism − 1)` (取得に失敗したら 1)。 作れなければ `None` (解析のジョブが失敗を返す)。
-    fn analysis_pool(&mut self) -> Option<Arc<rayon::ThreadPool>> {
-        if self.pool.is_none() {
-            let threads = std::thread::available_parallelism()
-                .map_or(1, |count| count.get().saturating_sub(1).max(1));
-            self.pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
-                .thread_name(|index| format!("analysis-pool-{index}"))
-                .build()
-                .ok()
-                .map(Arc::new);
-        }
-        self.pool.clone()
     }
 
     /// 解析の完了を反映する: 最後に commit した版にそのトラック (同じ識別子で同じソース) がなければ捨てる。
@@ -790,7 +775,7 @@ impl Session {
             let pcm = Some(pcm);
             #[cfg(test)]
             let pcm = pcm.filter(|_| !self.pitch_mark_pcm_unreadable);
-            let pool = self.analysis_pool();
+            let pool = self.pool.get();
             let job = PitchMarkJob::new(
                 source,
                 analysis,
