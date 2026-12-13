@@ -20,12 +20,12 @@ use assert_no_alloc::{assert_no_alloc, permit_alloc};
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use vox_model::TrackId;
 
-use crate::mixer::Mixer;
+use crate::mixer::{Mixer, SwitchView};
 use crate::prefetch::{PrefetchState, PrefetchTrigger, Prefetcher};
 use crate::queues::{EngineError, EngineMessage, ErrorSender};
 use crate::reclaim::{ReclaimControl, ReclaimSender, Reclaimed};
 use crate::resample::{ResamplerBank, ResamplerDelivery};
-use crate::snapshot::PlaybackSnapshot;
+use crate::snapshot::{PlaybackSnapshot, crossfade_frames};
 use crate::transport::{Transport, TransportCommand, TransportState};
 
 /// 1 回のコールバックで処理するフレーム数の上限。
@@ -78,6 +78,19 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// 再生中の切り替え (クロスフェード)。 新しいスナップショットを採用した後の `length` フレームの間、古い
+/// スナップショットも持って、中身が変わった要素と変わった係数だけを新旧で混ぜる。
+struct LiveSwitch {
+    /// 切り替え前に出力に使っていたスナップショット。 終えるときに回収スレッドへ送る。
+    previous: Arc<PlaybackSnapshot>,
+    /// 切り替えの始まりから混ぜた出力のフレーム数。
+    elapsed: u64,
+    /// 切り替えの長さ (出力のフレーム数。 出力のレート ÷ 100 の切り捨て)。
+    length: u64,
+    /// 次に混ぜる出力のフレーム番号 (再生位置の連続を見る)。
+    next_position: u64,
+}
+
 /// オーディオコールバックの本体。メモリの確保・解放、待つロック、ファイル I/O、ログ出力をしない。
 pub struct Engine {
     shared: Arc<Shared>,
@@ -89,6 +102,8 @@ pub struct Engine {
     current: Arc<PlaybackSnapshot>,
     /// 取り込んだが、必要なリサンプラーがそろっていないため、まだ採用していないスナップショット。
     candidate: Option<Arc<PlaybackSnapshot>>,
+    /// 再生中の切り替え。 切り替えの間は、次のスナップショットを採用しない (`candidate` で待たせる)。
+    switch: Option<LiveSwitch>,
     /// 取り込み済みの `Shared::generation`。
     seen_generation: u64,
     messages: Consumer<EngineMessage>,
@@ -100,6 +115,17 @@ pub struct Engine {
     prefetch_request: Option<u64>,
     /// 前回の先読みの起点。
     last_prefetch_start: u64,
+}
+
+/// 新しいスナップショット `new` に、古いもの `old` と混ぜる切り替えが要るトラックがあるか。 組になるトラック
+/// (`TrackPlayback::pairs_with`) のうち、係数か中身が変わるものがあれば真。
+fn needs_crossfade(new: &PlaybackSnapshot, old: &PlaybackSnapshot) -> bool {
+    new.tracks.iter().any(|track| {
+        old.tracks
+            .iter()
+            .find(|previous| track.pairs_with(previous))
+            .is_some_and(|previous| track.needs_crossfade(previous))
+    })
 }
 
 /// UI 側からエンジンを操作する口。
@@ -138,6 +164,7 @@ impl Engine {
             bank: ResamplerBank::new(output_rate),
             current: initial,
             candidate: None,
+            switch: None,
             seen_generation: 0,
             messages: message_consumer,
             reclaim: ReclaimSender::spawn(config.reclaim_capacity, reclaim_control),
@@ -162,6 +189,9 @@ impl Engine {
     pub fn set_output_rate(&mut self, output_rate: u32) {
         self.output_rate = output_rate;
         self.mixer = Mixer::new(output_rate);
+        // 再生中の切り替えは終える (コールバックの外なので、古いスナップショットはここで解放してよい)。
+        self.switch = None;
+        self.bank.end_switch();
         self.bank.set_output_rate(output_rate);
         self.bank.drop_retired();
         self.publish();
@@ -177,6 +207,9 @@ impl Engine {
     /// ときに、変換したフレーム番号を戻す。 コールバックの外で呼ぶ)。 再生中の状態なら、先読みのきっかけも置く。
     pub fn restore_transport(&mut self, state: TransportState) {
         self.transport.restore(state);
+        // 再生位置が飛ぶので、再生中の切り替えは終える (コールバックの外なので、ここで解放してよい)。
+        self.switch = None;
+        self.bank.end_switch();
         self.last_prefetch_start = state.position;
         self.prefetch_request = state.playing.then_some(state.position);
         self.publish();
@@ -199,8 +232,12 @@ impl Engine {
         self.reclaim.flush_pending();
         self.drain_retired();
         self.errors.flush();
+        // コールバックの初めに再生していたか (再生を始めたコールバックで採用するスナップショットは、切り替えない)。
+        let was_playing = self.transport.is_playing();
         self.receive_messages();
-        self.adopt_snapshot();
+        // 終えた切り替えの古いスナップショットが送り残っていれば、送る。
+        self.finish_switch_if_done();
+        self.adopt_snapshot(was_playing);
 
         if channels != 2 || !out.len().is_multiple_of(2) {
             self.abnormal(out, EngineError::WrongChannels);
@@ -224,22 +261,47 @@ impl Engine {
             if let Some(wrapped_to) = self.transport.take_wrap() {
                 self.prefetch_request = Some(wrapped_to);
             }
+            // 再生位置が続いていない (ループの折り返し、シーク) ときは、混ぜる前に切り替えを終える。
+            if self
+                .switch
+                .as_ref()
+                .is_some_and(|switch| switch.next_position != from)
+            {
+                self.end_switch();
+            }
             let region = &mut out[done * 2..(done + chunk) * 2];
+            let view = self.switch.as_ref().map(|switch| SwitchView {
+                previous: &switch.previous.tracks,
+                elapsed: switch.elapsed,
+                length: switch.length,
+            });
             if self
                 .mixer
-                .mix(&mut self.bank, &self.current.tracks, from, region)
+                .mix(&mut self.bank, &self.current.tracks, view, from, region)
                 .is_err()
             {
                 self.transport = transport_at_start;
                 self.bank.invalidate_all();
+                self.end_switch();
                 self.abnormal(out, EngineError::ResamplerInputOverflow);
                 return;
+            }
+            if let Some(switch) = self.switch.as_mut() {
+                switch.elapsed += chunk as u64;
+                switch.next_position = from + chunk as u64;
             }
             done += chunk;
         }
         // 終端の判定は、チャンクの最後のフレームで達した場合も `next_chunk` の中で済んでいる。
         // ここでまだ達していない再生は続く。 終端に達して止まった (または折り返した) 後のフレームは無音。
         out[done * 2..].fill(0.0);
+        // 再生していなければ (終端に達して止まった) 切り替えを終える。 再生中は、切り替えの長さ以上を混ぜ終え、
+        // リサンプラーの入力の窓も終わっていれば終える。
+        if self.transport.is_playing() {
+            self.finish_switch_if_done();
+        } else {
+            self.end_switch();
+        }
         self.update_prefetch(project_end);
         self.drain_retired();
         self.publish();
@@ -300,6 +362,40 @@ impl Engine {
             TransportCommand::Seek(target) => self.prefetch_request = Some(target),
             _ => {}
         }
+        // シーク・停止・一時停止では、再生中の切り替えを終える (再生位置が続かない、または再生しないため)。
+        if matches!(
+            command,
+            TransportCommand::Seek(_) | TransportCommand::Stop | TransportCommand::Pause
+        ) {
+            self.end_switch();
+        }
+    }
+
+    /// 再生中の切り替えを終える。 リサンプラーの入力の窓を捨て、古いスナップショットを回収スレッドへ送る。
+    /// 送る場所がなければ、切り替えは長さを混ぜ終えた形 (新しいものだけを鳴らす) で残し、次のコールバックの
+    /// 初めに送り直す (その間、次のスナップショットは採用しない)。
+    fn end_switch(&mut self) {
+        let Some(switch) = self.switch.as_mut() else {
+            return;
+        };
+        switch.elapsed = switch.length;
+        self.bank.end_switch();
+        if self.reclaim.free_room() >= 1
+            && let Some(switch) = self.switch.take()
+        {
+            self.reclaim.send(Reclaimed::Snapshot(switch.previous));
+        }
+    }
+
+    /// 切り替えが長さを混ぜ終え、リサンプラーの入力の窓も終わっていれば、切り替えを終える。
+    fn finish_switch_if_done(&mut self) {
+        let mixed_through = self
+            .switch
+            .as_ref()
+            .is_some_and(|switch| switch.elapsed >= switch.length);
+        if mixed_through && self.bank.crossfades_settled() {
+            self.end_switch();
+        }
     }
 
     /// 届いたリサンプラーを受け取る。 採用済みのスナップショットのトラックのものなら、そのまま使い始める。
@@ -312,8 +408,10 @@ impl Engine {
     /// UI が差し替えたスナップショットを取り込み、必要なリサンプラーがそろっていれば採用する。
     ///
     /// 古いものは回収スレッドへ送る (コールバックの中で解放しない)。 手放す場所がなければ、取り込みも
-    /// 採用もせず、今のものを使い続ける。
-    fn adopt_snapshot(&mut self) {
+    /// 採用もせず、今のものを使い続ける。 `was_playing` はコールバックの初めに再生していたか。 切り替えは、
+    /// 初めから再生していて、今も再生しているときだけ始める (停止中・一時停止中に届いたスナップショットを、
+    /// 再生を始めるコールバックで採用するときは、すぐに使い始める)。
+    fn adopt_snapshot(&mut self, was_playing: bool) {
         let generation = self.shared.generation.load(Ordering::Acquire);
         if generation != self.seen_generation {
             let displaced = usize::from(self.candidate.is_some());
@@ -325,6 +423,10 @@ impl Engine {
                 }
                 self.seen_generation = generation;
             }
+        }
+        // 切り替えの間は、次のスナップショットを採用せず、`candidate` で待たせる (同時に鳴らすのは 2 つの版まで)。
+        if self.switch.is_some() {
+            return;
         }
         let Some(next) = self.candidate.as_ref() else {
             return;
@@ -339,7 +441,22 @@ impl Engine {
         };
         self.bank.adopt(&next.tracks);
         let old = std::mem::replace(&mut self.current, next);
-        self.reclaim.send(Reclaimed::Snapshot(old));
+        let length = crossfade_frames(self.output_rate);
+        if length > 0
+            && was_playing
+            && self.transport.is_playing()
+            && needs_crossfade(&self.current, &old)
+        {
+            // 再生中で、中身か係数が変わるトラックがあれば、古いものも持って新旧を混ぜる (送るのは切り替えを終えるとき)。
+            self.switch = Some(LiveSwitch {
+                previous: old,
+                elapsed: 0,
+                length,
+                next_position: self.transport.position(),
+            });
+        } else {
+            self.reclaim.send(Reclaimed::Snapshot(old));
+        }
         // どのスナップショットでも二度と使われない、版が古い受け渡しを手放す。
         self.bank
             .purge_stale_inbox(&self.current.tracks, &[], false);
@@ -1194,6 +1311,8 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod live_switch_tests;
 #[cfg(test)]
 mod mix_tests;
 #[cfg(test)]

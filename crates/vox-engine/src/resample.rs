@@ -17,7 +17,8 @@
 use vox_dsp::{INPUT_BUFFER_FRAMES, ResampleError, StreamResampler};
 use vox_model::TrackId;
 
-use crate::snapshot::{TrackInput, TrackPlayback, scale_rounded};
+use crate::mixer::{SwitchView, gains_at};
+use crate::snapshot::{TrackInput, TrackMix, TrackPlayback, crossfade_frames, scale_rounded};
 
 /// 1 つのエンジンが持つリサンプルするトラックの数の上限。 超える分のトラックは鳴らさない。
 const MAX_RESAMPLER_TRACKS: usize = 256;
@@ -45,8 +46,22 @@ pub struct Resampler {
     /// 次に出す出力のフレーム番号 (トラックの出力時刻)。
     next_out: u64,
     started: bool,
+    /// 再生中の切り替えの入力の窓の始まりのソースのフレーム (窓は `crossfade_frames(トラックのレート)` フレーム)。
+    /// 切り替えの間に最初にこのトラックを混ぜるとき、その時点の `next_source` を入れる。 `start` と切り替えの終わりで消す。
+    crossfade_from: Option<u64>,
     #[cfg(test)]
     serial: u64,
+}
+
+/// リサンプラーの出力の段で、新旧の係数を切り替える間の係数の変え方。
+#[derive(Clone, Copy)]
+struct GainRamp {
+    /// 古いスナップショットのトラックの係数。
+    old: TrackMix,
+    /// 切り替えの始まりから、この呼び出しの最初の出力のフレームまでの出力のフレーム数。
+    elapsed: u64,
+    /// 切り替えの長さ (出力のフレーム数)。
+    length: u64,
 }
 
 impl Resampler {
@@ -71,6 +86,7 @@ impl Resampler {
             next_source: 0,
             next_out: 0,
             started: false,
+            crossfade_from: None,
             #[cfg(test)]
             serial: next_serial(),
         }
@@ -112,6 +128,13 @@ impl Resampler {
         self.next_source = source_frame;
         self.next_out = out_frame;
         self.started = true;
+        self.crossfade_from = None;
+    }
+
+    /// 入力の窓 (長さ `window_frames`) がなければ、または、窓の最後まで入力し終えていれば `true`。
+    fn window_is_done(&self, window_frames: u64) -> bool {
+        self.crossfade_from
+            .is_none_or(|start| self.next_source >= start.saturating_add(window_frames))
     }
 
     /// 続きから使えない状態にする (次は `start` が要る)。
@@ -126,20 +149,48 @@ impl Resampler {
     /// (音量・パン・ミュート・ソロ) を掛けて足す。 入力はこの呼び出しの中で、入力のバッファの先頭から
     /// ブロックごとに並べる。 必要な入力が入力のバッファに収まらなければ `Err` を返す (そのとき内部の状態は
     /// 続きから使えない。 呼び出し側が `invalidate` する)。 メモリの確保・解放をしない。
+    #[cfg(test)]
     fn render_add(
         &mut self,
         input_source: &TrackInput<'_>,
         frames: usize,
         out: &mut [f32],
     ) -> Result<(), ResampleError> {
-        let (left_gain, right_gain) = (input_source.mix.left_gain, input_source.mix.right_gain);
+        self.render_add_switching(input_source, frames, out, None, None)
+    }
+
+    /// `render_add` と同じで、再生中の切り替えの間は、入力の窓 (長さは `old` の 2 つ目) の中を旧の入力 `old` の 1 つ目から新しい入力へ混ぜ
+    /// (窓の始まりは旧そのもの。 同じ中身のフレームは新しい入力そのもの)、出力の段で係数を `ramp` のとおりに
+    /// 旧から新へ変える。 `old` がなければ、窓があっても混ぜない。
+    fn render_add_switching(
+        &mut self,
+        input_source: &TrackInput<'_>,
+        frames: usize,
+        out: &mut [f32],
+        old: Option<(&TrackInput<'_>, u64)>,
+        ramp: Option<GainRamp>,
+    ) -> Result<(), ResampleError> {
+        let mix = input_source.mix;
         let channels = self.channels();
+        let window = self
+            .crossfade_from
+            .zip(old)
+            .map(|(start, (old_input, window_frames))| (start, window_frames, old_input));
         let next_source = &mut self.next_source;
         self.core.render(
             frames,
             |dst, needed| {
                 // 必要な入力を並べる。 開始位置補正の前と、ソースの終端より後ろは 0。
                 input_source.fill(dst, *next_source, needed);
+                if let Some((start, window_frames, old)) = window {
+                    blend_window(
+                        dst,
+                        channels,
+                        (input_source, old),
+                        (*next_source, needed),
+                        (start, window_frames),
+                    );
+                }
                 *next_source += needed as u64;
             },
             |produced, samples| {
@@ -147,6 +198,15 @@ impl Resampler {
                     let left = frame[0];
                     let right = if channels == 2 { frame[1] } else { left };
                     let target = (produced + index) * 2;
+                    let (left_gain, right_gain) = match ramp {
+                        Some(ramp) => gains_at(
+                            ramp.old,
+                            mix,
+                            ramp.elapsed + (produced + index) as u64,
+                            ramp.length,
+                        ),
+                        None => (mix.left_gain, mix.right_gain),
+                    };
                     out[target] += left * left_gain;
                     out[target + 1] += right * right_gain;
                 }
@@ -159,6 +219,50 @@ impl Resampler {
     #[cfg(test)]
     pub(crate) fn serial(&self) -> u64 {
         self.serial
+    }
+}
+
+/// 入力の窓 `[start, start + window_frames)` のうち、`dst` (出力時刻のフレーム `first` から `count` フレームの入力。
+/// 新しい入力を並べたもの) の範囲にあるフレームを、旧の入力から新しい入力へ混ぜる。 窓の始まりは旧のサンプルそのもの、
+/// それ以外は、同じ中身のサンプルは新しいサンプルそのもの、違う中身のサンプルは線形に切り替える
+/// (端の値を線形の式に任せない)。 窓の外と、窓の最後より後ろは新しい入力のまま。 メモリの確保はしない。
+fn blend_window(
+    dst: &mut [f32],
+    channels: usize,
+    inputs: (&TrackInput<'_>, &TrackInput<'_>),
+    chunk: (u64, usize),
+    window: (u64, u64),
+) {
+    let (input, old_input) = inputs;
+    let (first, count) = chunk;
+    let (start, window_frames) = window;
+    let low = first.max(start);
+    let high = (first + count as u64).min(start.saturating_add(window_frames));
+    for time in low..high {
+        let index = input.index_at(time);
+        let old_index = old_input.index_at(time);
+        // 新旧のどちらにもサンプルがないフレームは 0 のまま。
+        let Some(covered) = index.or(old_index) else {
+            continue;
+        };
+        if input.same_content_at(old_input, covered) {
+            continue;
+        }
+        let at = (time - first) as usize * channels;
+        let (old_left, old_right) = old_index.map_or((0.0, 0.0), |old| old_input.frame_at(old));
+        let ratio = (time - start) as f32 / window_frames as f32;
+        let keep = 1.0 - ratio;
+        let blend = |old: f32, new: f32| {
+            if time == start {
+                old
+            } else {
+                old * keep + new * ratio
+            }
+        };
+        dst[at] = blend(old_left, dst[at]);
+        if channels == 2 {
+            dst[at + 1] = blend(old_right, dst[at + 1]);
+        }
     }
 }
 
@@ -460,9 +564,10 @@ impl ResamplerBank {
     ///
     /// 続きの位置ならそのまま使い、そうでなければ (使い始め、シーク、ループの折り返し) 予備があれば入れ替え、
     /// なければ今のリサンプラーを作り直さずに使い始め直す。 必要な入力が入力のバッファに収まらなければ `Err`。
-    pub fn mix_track(
+    pub(crate) fn mix_track(
         &mut self,
         track: &TrackPlayback,
+        switch: Option<SwitchView<'_>>,
         from: u64,
         out: &mut [f32],
     ) -> Result<(), ResampleError> {
@@ -471,9 +576,6 @@ impl ResamplerBank {
             return Ok(());
         }
         let end = track.end_frame(output_rate);
-        if from >= end {
-            return Ok(());
-        }
         let Some(index) = self
             .slots
             .iter()
@@ -481,6 +583,13 @@ impl ResamplerBank {
         else {
             return Ok(());
         };
+        if from >= end {
+            // トラックの終端に達して入力が進まなくなったので、切り替えの入力の窓を消す。
+            if let Some(active) = self.slots[index].active.as_mut() {
+                active.crossfade_from = None;
+            }
+            return Ok(());
+        }
         let channels = usize::from(track.channels());
         let slot = &mut self.slots[index];
         let Some(active) = slot.active.as_ref() else {
@@ -514,11 +623,58 @@ impl ResamplerBank {
         let Some(active) = slot.active.as_mut() else {
             return Ok(());
         };
-        let result = active.render_add(&input, frames, out);
+        // 再生中の切り替えの間で、組になる古いトラックがあるときだけ、入力の窓の中を新旧で混ぜ、係数を旧から新へ変える。
+        let previous = switch.and_then(|switch| {
+            switch
+                .previous
+                .iter()
+                .find(|old| track.pairs_with(old))
+                .map(|old| (switch, old))
+        });
+        let old_input = previous.and_then(|(_, old)| TrackInput::of(old));
+        let window_frames = crossfade_frames(track.sample_rate());
+        let ramp = previous
+            .filter(|(switch, _)| switch.elapsed < switch.length)
+            .map(|(switch, old)| GainRamp {
+                old: old.mix,
+                elapsed: switch.elapsed,
+                length: switch.length,
+            });
+        if switch.is_none() || old_input.is_none() {
+            active.crossfade_from = None;
+        } else if ramp.is_some() && active.crossfade_from.is_none() {
+            // 切り替えの間に最初にこのトラックを混ぜるとき、まだ入力していない最初のソースのフレームから窓を始める。
+            active.crossfade_from = Some(active.next_source);
+        }
+        let result = active.render_add_switching(
+            &input,
+            frames,
+            out,
+            old_input.as_ref().map(|old| (old, window_frames)),
+            ramp,
+        );
         if result.is_err() {
             active.invalidate();
         }
         result
+    }
+
+    /// 再生中の切り替えの間に、どのリサンプラーも入力の窓を終えているか (窓を持たないか、窓の最後まで入力し終えているか)。
+    pub(crate) fn crossfades_settled(&self) -> bool {
+        self.slots.iter().all(|slot| {
+            slot.active
+                .as_ref()
+                .is_none_or(|active| active.window_is_done(crossfade_frames(slot.track_rate)))
+        })
+    }
+
+    /// 再生中の切り替えを終える (どのリサンプラーも入力の窓を捨てる)。
+    pub(crate) fn end_switch(&mut self) {
+        for slot in &mut self.slots {
+            if let Some(active) = slot.active.as_mut() {
+                active.crossfade_from = None;
+            }
+        }
     }
 
     /// 出力のサンプルレートを変える。 持っているリサンプラーはすべて使い終えたものとする。
