@@ -796,6 +796,37 @@ fn x3_a_volume_change_on_a_resampled_track_ramps_over_10_ms() {
     }
 }
 
+// ---- X5 (リサンプルするトラック): 変わっていないトラックはビット単位で同じ ----
+
+#[test]
+fn x5_an_unchanged_resampled_track_is_bit_identical_during_the_switch() {
+    // トラック 1 (44100 Hz、パン -1: 左だけ) は変えず、トラック 2 (48000 Hz、パン +1: 右だけ) の音量を変える。
+    let tracks = |volume_db| {
+        vec![
+            with_mix(resampled_source(), mix_of(0.0, -1.0, true)),
+            constant(2, 0.5, 48000, mix_of(volume_db, 1.0, true)),
+        ]
+    };
+    let mut reference = Rig::new(48000, tracks(0.0));
+    reference.play(10000);
+    let mut expected = left(&reference.read(1000));
+    let expected_after = reference.read(2512);
+    expected.extend(left(&expected_after));
+
+    let mut rig = Rig::new(48000, tracks(0.0));
+    rig.play(10000);
+    let mut out = left(&rig.read(1000));
+    rig.swap(tracks(-6.0));
+    assert!(rig.engine.switch.is_some());
+    let switched = rig.read(2512);
+    out.extend(left(&switched));
+
+    // 切り替えの始まりから、リサンプラーの入力の窓の終わりまでを含む 2512 フレームが、切り替えない場合と同じ。
+    assert_eq!(bits(&out[1000..3512]), bits(&expected[1000..3512]));
+    // 対照: 変えたトラックの側 (右) は変わっている。
+    assert_ne!(right(&switched)[240], right(&expected_after)[240]);
+}
+
 // ---- X9 (リサンプルするトラック): 確保・解放をしない ----
 
 #[test]
