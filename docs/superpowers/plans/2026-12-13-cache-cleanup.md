@@ -66,7 +66,7 @@
 | `crates/vox-core/src/playback_tests.rs` の `s2_a_missing_saved_device_is_reported_and_kept_in_the_settings_when_another_value_changes` | 期待する JSON (オブジェクト全体の比較) に `"cache_limit_gb": 10` を足す |
 | `crates/vox-app/src/app_tests/audio.rs` の `u4_a_missing_saved_device_is_listed_first_and_disappears_when_another_is_chosen`、`u8_an_unsupported_buffer_size_is_listed_first_and_disappears_when_another_is_chosen`、`u9_an_unsupported_sample_rate_is_kept_until_the_user_chooses_that_item` (2 か所)、`s5_a_settings_file_that_cannot_be_written_is_reported_and_clears_after_a_write`、`s6_choosing_a_setting_clears_the_startup_read_notices` | 比べる文字列の末尾に `, "cache_limit_gb": 10` を足す (3 つのキーの値は変えない) |
 
-- 書き込みの関数の引数の変化による呼び出しの書き換え (`write_settings`、`SettingsWriter::write`、`LoadRequest`・`LoadEnv` のリテラル、`register_missing`) は期待値の変更ではない
+- 書き込みの関数の引数と戻り値の型の変化による書き換え (`write_settings`、`SettingsWriter::write`、`try_recv_result` の戻り値が種類との組になったことによる既存テストの包み直し、`LoadRequest`・`LoadEnv` のリテラル、`register_missing`) は期待値の変更ではない (中の値は変えない)
 - feature doc の「起動時に掃除を始める」の行: 起動時の掃除は上限 (10 GB) を超えない一時フォルダで何も消さず何も作らないので、キャッシュのフォルダのファイルの一覧や数を確かめる既存のテスト (`session_tests.rs` の l12・l15・l17・l18・l34・l36、`null_tests.rs` の `assert_second_load_uses_the_cache`、vox-app の `app_tests.rs` の `tmp_files()` を使うもの) は変えない見込み。 失敗したら書き換えずに報告する
 
 ## Review Focus
