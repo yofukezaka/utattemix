@@ -90,7 +90,7 @@ pub struct Layout {
     pub scrollbar: Option<Rect>,
     /// スクロールバーの行の右端の、拡大・縮小のボタンの領域。
     pub zoom_buttons: Option<Rect>,
-    /// 「詳細」のときの、切り替えの行より下の領域 (インスペクター)。 「ガイド」のときは `None`。
+    /// 「詳細」のときの、切り替えの行より下の領域 (インスペクターと「音符」の欄を合わせた全体)。 「ガイド」のときは `None`。
     pub inspector: Option<Rect>,
     /// 右ペインの切り替えの行。
     pub side_pane_tabs: Option<Rect>,

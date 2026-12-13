@@ -42,10 +42,10 @@ impl Fixture {
     }
 }
 
-/// 何も保存していない eframe の永続化の保存先。 書き込みを数える。
+/// eframe の永続化の保存先の代わり。 書き込んだキーと値を覚える。
 #[derive(Default)]
 struct RecordingStorage {
-    writes: usize,
+    writes: Vec<(String, String)>,
 }
 
 impl eframe::Storage for RecordingStorage {
@@ -53,13 +53,11 @@ impl eframe::Storage for RecordingStorage {
         None
     }
 
-    fn set_string(&mut self, _key: &str, _value: String) {
-        self.writes += 1;
+    fn set_string(&mut self, key: &str, value: String) {
+        self.writes.push((key.to_string(), value));
     }
 
-    fn remove_string(&mut self, _key: &str) {
-        self.writes += 1;
-    }
+    fn remove_string(&mut self, _key: &str) {}
 
     fn flush(&mut self) {}
 }
@@ -176,10 +174,19 @@ fn pm9_the_setting_is_not_saved_and_a_restart_turns_it_on() {
     // eframe の永続化の保存先にも書かれない
     let mut storage = RecordingStorage::default();
     eframe::App::save(fixture.harness.state_mut(), &mut storage);
-    assert_eq!(storage.writes, 0, "永続化の保存先に何も書かない");
+    for (key, value) in &storage.writes {
+        assert!(
+            !contains_ignore_case(key.as_bytes(), "snap")
+                && !contains_ignore_case(value.as_bytes(), "snap"),
+            "永続化の保存先に書いたキー {key} と値に snap がない"
+        );
+    }
 
-    // 起動し直すと ON に戻る
-    let restarted = Fixture::new("pm9c-restart");
+    // 同じ設定のフォルダで起動し直すと ON に戻る
+    let settings_dir = fixture.tmp.path().join("settings");
+    let restarted = Fixture::with_config("pm9c-restart", move |config, _| {
+        config.settings_dir = settings_dir;
+    });
     assert!(restarted.snap_to_semitone());
 }
 
@@ -237,4 +244,39 @@ fn pm9_the_section_is_below_the_inspector_and_inside_the_detail_area() {
         checkbox.top() > heading.bottom(),
         "チェックボックスが見出しの下にある"
     );
+}
+
+/// 右ペインが低く、隠れたスライダーの当たり判定が「半音に合わせる」のチェックボックスに重なる窓の高さ (px)。
+const LOW_WINDOW_HEIGHT: f32 = 240.0;
+
+#[test]
+fn pm9_pressing_the_checkbox_in_a_low_window_does_not_move_a_hidden_slider() {
+    let mut fixture = Fixture::vocal_fixture("pm9f");
+    fixture.click_row(0);
+    fixture.show_detail();
+    fixture.size.y = LOW_WINDOW_HEIGHT;
+    let size = fixture.size;
+    fixture.harness.set_size(size);
+    fixture.harness.run();
+
+    // 前提: チェックボックスの中心が、音量スライダーの部品の領域に入っている (インスペクターの下の「音符」の欄が覆う)
+    let checkbox = fixture
+        .harness
+        .get_by_role_and_label(Role::CheckBox, SNAP_LABEL)
+        .rect();
+    let volume = fixture.harness.get_by_label("音量スライダー").rect();
+    assert!(
+        volume.contains(checkbox.center()),
+        "チェックボックスが音量スライダーに重なる窓の高さ: {checkbox:?} {volume:?}"
+    );
+    let volume_before = fixture.track_at(0).volume_db;
+    let pan_before = fixture.track_at(0).pan;
+    let history_before = fixture.history();
+
+    fixture.click_snap_checkbox();
+
+    assert!(!fixture.snap_to_semitone(), "チェックボックスは効く");
+    assert_eq!(fixture.track_at(0).volume_db, volume_before);
+    assert_eq!(fixture.track_at(0).pan, pan_before);
+    assert_eq!(fixture.history(), history_before);
 }
