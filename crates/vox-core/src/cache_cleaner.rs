@@ -58,6 +58,9 @@ pub(crate) struct CacheCleaner {
     /// 掃除を依頼した回数 (テスト用)。
     #[cfg(test)]
     clean_requests: usize,
+    /// 最後に依頼した掃除の上限 (バイト。 テスト用)。
+    #[cfg(test)]
+    last_clean_limit: Option<u64>,
 }
 
 impl CacheCleaner {
@@ -98,7 +101,26 @@ impl CacheCleaner {
             last: CacheUsage::Unavailable,
             #[cfg(test)]
             clean_requests: 0,
+            #[cfg(test)]
+            last_clean_limit: None,
         }
+    }
+
+    /// スレッドを作れなかった状態の `CacheCleaner` (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn without_thread_for_test() -> CacheCleaner {
+        let mut cleaner = CacheCleaner::new(
+            PathBuf::new(),
+            Arc::new(vox_io::RealFileOps),
+            Arc::new(PcmPins::new()),
+        );
+        // 作ったスレッドを止めて捨て、依頼の送り口を持たない状態にする
+        cleaner.stop.store(true, Ordering::SeqCst);
+        cleaner.requests = None;
+        if let Some(handle) = cleaner.handle.take() {
+            let _ = handle.join();
+        }
+        cleaner
     }
 
     /// 使用量が `limit_bytes` を超えていれば、古い `.pcm` から消す依頼を出す。 依頼はまとめず、来た順に行う。
@@ -106,6 +128,7 @@ impl CacheCleaner {
         #[cfg(test)]
         {
             self.clean_requests += 1;
+            self.last_clean_limit = Some(limit_bytes);
         }
         self.send(Request::Clean { limit_bytes });
     }
@@ -158,6 +181,12 @@ impl CacheCleaner {
     #[cfg(test)]
     pub(crate) fn clean_requests(&self) -> usize {
         self.clean_requests
+    }
+
+    /// 最後に依頼した掃除の上限 (バイト。 テスト用)。
+    #[cfg(test)]
+    pub(crate) fn last_clean_limit(&self) -> Option<u64> {
+        self.last_clean_limit
     }
 }
 

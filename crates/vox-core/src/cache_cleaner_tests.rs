@@ -13,6 +13,7 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 use serde_json::json;
 use vox_io::{EntryInfo, FileOps, RealFileOps};
 
+use crate::cache_cleaner::CacheCleaner;
 use crate::test_support::{
     Capture, FakeSettingsFs, Gate, StopHandle, TempDir, WAIT_LIMIT, config, l1_wav, load_and_wait,
     pcm_file, settings_dir_beside,
@@ -205,7 +206,7 @@ impl Rig {
 #[test]
 fn c3_values_just_outside_the_range_are_clamped() {
     let mut rig = Rig::new("c3-clamp");
-    for (given, expected) in [(0, 1), (1001, 1000), (1, 1), (1000, 1000)] {
+    for (given, expected) in [(0, 1), (1000, 1000), (1, 1), (1001, 1000)] {
         rig.session.set_cache_limit_gb(given);
         rig.session.wait_audio_idle();
         assert_eq!(rig.session.cache_limit_gb(), expected, "given {given}");
@@ -242,6 +243,31 @@ fn c3_the_same_value_requests_nothing_and_a_new_value_one_write_and_one_cleanup(
     assert_eq!(rig.session.cache_limit_gb(), 1000);
     assert_eq!(rig.session.cleanup_requests_for_test(), 3);
     assert_eq!(rig.settings_writes(), writes + 2);
+}
+
+#[test]
+fn c3_the_cleanup_is_requested_with_the_new_limit_in_bytes() {
+    let mut rig = Rig::new("c3-bytes");
+    assert_eq!(
+        rig.session.last_cleanup_limit_bytes_for_test(),
+        Some(10_737_418_240)
+    );
+
+    rig.session.set_cache_limit_gb(11);
+    assert_eq!(
+        rig.session.last_cleanup_limit_bytes_for_test(),
+        Some(11_811_160_064)
+    );
+
+    rig.session.set_cache_limit_gb(1);
+    assert_eq!(
+        rig.session.last_cleanup_limit_bytes_for_test(),
+        Some(1_073_741_824)
+    );
+
+    // 同じ値では掃除を依頼しない
+    rig.session.set_cache_limit_gb(1);
+    assert_eq!(rig.session.cleanup_requests_for_test(), 3);
 }
 
 // ---- 起動時の掃除 (C9) ----
@@ -485,4 +511,22 @@ fn c9_a_cleanup_that_removes_nothing_writes_no_log() {
     rig.settle();
 
     assert_eq!(capture.lines("cache file"), Vec::<String>::new());
+}
+
+// ---- スレッドを作れないとき ----
+
+#[test]
+fn c13_without_a_thread_every_request_gives_unavailable_at_the_next_poll() {
+    let mut cleaner = CacheCleaner::without_thread_for_test();
+
+    for _ in 0..2 {
+        cleaner.clean(1_000);
+        assert_eq!(cleaner.usage(), CacheUsage::Measuring);
+        cleaner.poll();
+        assert_eq!(cleaner.usage(), CacheUsage::Unavailable);
+    }
+    cleaner.measure();
+    assert_eq!(cleaner.usage(), CacheUsage::Measuring);
+    cleaner.poll();
+    assert_eq!(cleaner.usage(), CacheUsage::Unavailable);
 }

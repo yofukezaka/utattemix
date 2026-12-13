@@ -1154,6 +1154,12 @@ impl Session {
         self.cache_cleaner.clean_requests()
     }
 
+    /// 最後に依頼した掃除の上限 (バイト。 テスト用)。
+    #[cfg(test)]
+    pub(crate) fn last_cleanup_limit_bytes_for_test(&self) -> Option<u64> {
+        self.cache_cleaner.last_clean_limit()
+    }
+
     /// 出力デバイスの一覧を取り直す (設定画面を開いたとき)。
     pub fn refresh_output_devices(&mut self) {
         self.playback.refresh_devices();
