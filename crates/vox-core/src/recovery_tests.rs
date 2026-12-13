@@ -31,7 +31,7 @@ use crate::project_tests::{
     Rig, RigOptions, history_header, read_json, rewrite_json, three_migrations,
 };
 use crate::test_support::{
-    Capture, StopHandle, TempDir, WAIT_LIMIT, cancelling_hook, l1_wav, panicking_hook,
+    Capture, StopHandle, TempDir, WAIT_LIMIT, cancelling_hook, l1_wav, panicking_hook, wait_idle,
 };
 use crate::{
     Command, JobId, JobKind, LeftoverSession, Migrations, ProjectOpenFailure, Session,
@@ -2060,17 +2060,27 @@ fn b8_recovery_after_the_autosave_replaced_a_broken_file_of_an_old_version_start
 
 // ---- ピッチマークのファイル (f046): P11 の後半、復旧の前に加えた組 ----
 
-/// 解析 `spec` の組 (音源は `source`) の、48000 Hz・版 1 のピッチマーク。
+/// 解析 `spec` の組 (音源は `source`) の、48000 Hz・求め方の版 2 のピッチマーク。
 fn pitch_marks_for(
     source: vox_model::SourceHash,
     spec: crate::project_tests::f030::Spec,
+    values: &[u64],
+) -> vox_model::PitchMarks {
+    pitch_marks_for_version(source, spec, 2, values)
+}
+
+/// `pitch_marks_for` の、求め方の版も選べる形。
+fn pitch_marks_for_version(
+    source: vox_model::SourceHash,
+    spec: crate::project_tests::f030::Spec,
+    method_version: u32,
     values: &[u64],
 ) -> vox_model::PitchMarks {
     let marks = vox_model::PitchMarks::new(
         source,
         hash_of(spec),
         48000,
-        1,
+        method_version,
         values
             .iter()
             .map(|&value| vox_model::SourceFrame(value))
@@ -2084,11 +2094,20 @@ impl Writer {
     /// `with_analysis` と同じ編集履歴で、F の組と G の組のピッチマークも持つドキュメントを自動保存した書き手。
     /// F の組のマークは `[100, 209, 318]`、G の組のマークは `[7, 8]`。
     fn with_analysis_and_pitch_marks() -> Writer {
+        Writer::with_analysis_and_pitch_marks_of_version(2)
+    }
+
+    /// `with_analysis_and_pitch_marks` の、F の組のピッチマークの求め方の版を選べる形 (G の組は版 2)。
+    fn with_analysis_and_pitch_marks_of_version(f_method_version: u32) -> Writer {
         let mut rig = AutosaveRig::start(Rig::new(), ScriptAutosaveFs::new(), 0, "autosave");
         load_f_and_g(&mut rig.rig);
         let source = rig.session().document().tracks()[0].source;
-        rig.session()
-            .insert_pitch_marks(pitch_marks_for(source, F, &[100, 209, 318]));
+        rig.session().insert_pitch_marks(pitch_marks_for_version(
+            source,
+            F,
+            f_method_version,
+            &[100, 209, 318],
+        ));
         rig.session()
             .insert_pitch_marks(pitch_marks_for(source, G, &[7, 8]));
         rig.tick_at(s(60));
@@ -2159,6 +2178,77 @@ fn f046_p11_recovery_restores_the_pitch_marks_without_a_job_and_the_forced_autos
         Some(2)
     );
     assert!(!folder.exists(), "元のフォルダは消える");
+}
+
+/// F の組のピッチマークを求め直すジョブが、一定の音 (0.25 を 48000 フレーム) から求める列。 F は 440 Hz (周期 109、
+/// 探索幅 ±27) で、一定の音はどの候補も相関が 1.0 になり同じ値は先頭を採るため、間隔は 109 − 27 = 82 で、
+/// 区間 (フレーム 0 だけが有声、ホップ 480) の終わり 480 より前の 6 つ。 `pitch_marks_tests.rs` の `JOB_MARKS_F` と同じ値。
+const RECOMPUTED_MARKS_F: [u64; 6] = [0, 82, 164, 246, 328, 410];
+
+#[test]
+fn m7_recovering_from_an_autosave_folder_recomputes_a_method_version_1_file() {
+    let base = TempDir::new("f066-recovery-v1");
+    let mut writer = Writer::with_analysis_and_pitch_marks_of_version(1);
+    let source = writer.source();
+    let folder = writer.leftover(&base.path().join("autosave"), "1000-42", 1000, None);
+    // 前提: 残ったセッションの `analysis\` に、F の組の版 1 のファイル (ヘッダーのオフセット 16 の u32 が 1) がある
+    assert_eq!(
+        read_json(&folder, "project.json")["pitch_marks"]
+            .as_array()
+            .map(Vec::len),
+        Some(2)
+    );
+    let versions: Vec<[u8; 4]> = {
+        let mut versions = Vec::new();
+        for name in analysis_names(&folder) {
+            let bytes = std::fs::read(folder.join("analysis").join(&name)).unwrap();
+            if bytes.starts_with(b"VOXPMRK1") {
+                versions.push(bytes[16..20].try_into().unwrap());
+            }
+        }
+        versions.sort();
+        versions
+    };
+    assert_eq!(versions, vec![1u32.to_le_bytes(), 2u32.to_le_bytes()]);
+    let mut app = App::start_with(
+        base,
+        vec![writer],
+        ScriptAutosaveFs::new(),
+        RigOptions {
+            auto_analyze: true,
+            ..RigOptions::default()
+        },
+    );
+    let leftover = app.only();
+
+    app.recover(&leftover);
+    let events = app.settle();
+
+    assert_eq!(recovery_events(&events), vec![recovered(None)]);
+    assert!(!app.session().opened_without_history());
+    // F の組のジョブが 1 つだけ始まる (G の組は版 2 なので求め直さない)
+    assert_eq!(
+        app.session()
+            .started_job_count_for_test(JobKind::PitchMarks),
+        1
+    );
+    wait_idle(app.session());
+    let found_f = app.session().pitch_marks(&source, &hash_of(F));
+    assert!(found_f.is_some(), "求め直した F の組を引ける");
+    let (marks_f, _) = found_f.unwrap();
+    assert_eq!(marks_f.method_version(), 2);
+    let values: Vec<u64> = marks_f.marks().iter().map(|mark| mark.0).collect();
+    assert_eq!(values, RECOMPUTED_MARKS_F);
+    let found_g = app.session().pitch_marks(&source, &hash_of(G));
+    assert!(found_g.is_some());
+    assert_eq!(*found_g.unwrap().0, pitch_marks_for(source, G, &[7, 8]));
+    assert_eq!(
+        app.session()
+            .started_job_count_for_test(JobKind::PitchMarks),
+        1,
+        "G の組は求め直さない"
+    );
+    assert!(app.session().jobs().is_empty());
 }
 
 #[test]

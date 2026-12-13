@@ -5705,7 +5705,7 @@ mod f046 {
     /// どの版も参照しない解析結果 H。
     const H: Spec = (48000, 7100.0);
 
-    /// 解析 `spec` の組のピッチマーク (音源 `[0xaa; 32]`、48000 Hz、版 1) のファイルの全バイトを、feature doc の表の順に
+    /// 解析 `spec` の組のピッチマーク (音源 `[0xaa; 32]`、48000 Hz、求め方の版 2) のファイルの全バイトを、feature doc の表の順に
     /// literal の値から組み立てる。
     fn pitch_bytes_of(spec: Spec, marks: &[u64]) -> Vec<u8> {
         pitch_bytes_with(0xaa, spec, 48000, marks)
@@ -5713,11 +5713,22 @@ mod f046 {
 
     /// `pitch_bytes_of` の、音源 (`[source_byte; 32]`) とサンプルレートを選べる形。
     fn pitch_bytes_with(source_byte: u8, spec: Spec, sample_rate: u32, marks: &[u64]) -> Vec<u8> {
+        pitch_bytes_with_version(source_byte, spec, sample_rate, 2, marks)
+    }
+
+    /// `pitch_bytes_with` の、求め方の版 (ヘッダーのオフセット 16 の u32) も選べる形。
+    fn pitch_bytes_with_version(
+        source_byte: u8,
+        spec: Spec,
+        sample_rate: u32,
+        method_version: u32,
+        marks: &[u64],
+    ) -> Vec<u8> {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(b"VOXPMRK1");
         bytes.extend_from_slice(&1u32.to_le_bytes());
         bytes.extend_from_slice(&sample_rate.to_le_bytes());
-        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&method_version.to_le_bytes());
         bytes.extend_from_slice(&[source_byte; 32]);
         bytes.extend_from_slice(&hash_of(spec).0);
         bytes.extend_from_slice(&(marks.len() as u64).to_le_bytes());
@@ -5742,7 +5753,7 @@ mod f046 {
             SourceHash([0xaa; 32]),
             hash_of(spec),
             48000,
-            1,
+            2,
             values.iter().map(|value| SourceFrame(*value)).collect(),
         );
         assert!(marks.is_some(), "狭義に増える列");
@@ -6589,5 +6600,97 @@ mod f046 {
         assert_eq!(loaded.len(), 1);
         assert_eq!(opened, before);
         assert!(opened.history.is_some());
+    }
+
+    // ---- f066: 求め方の版が 1 のファイルは捨てる (M7 の vox-io の段、M8) ----
+
+    /// `dir` の `project.json` と、`analysis\` の全ファイル (名前順) のバイト列。
+    fn bytes_under(dir: &Path) -> (Vec<u8>, Vec<(String, Vec<u8>)>) {
+        let analysis = analysis_names(dir)
+            .into_iter()
+            .map(|name| {
+                let bytes = read_bytes(&analysis_dir(dir).join(&name));
+                (name, bytes)
+            })
+            .collect();
+        (read_bytes(&dir.join("project.json")), analysis)
+    }
+
+    #[test]
+    fn a_pitch_marks_file_of_method_version_1_is_dropped() {
+        let tmp = TempDir::new("f066-v1-dropped");
+        let dir = tmp.path().join("song.voxproj");
+        let content = marked(&[F, G], Vec::new());
+        assert_eq!(save_marked(&dir, &content, &RealFileOps), Ok(()));
+        let bytes_v1 = pitch_bytes_with_version(0xaa, F, 48000, 1, &MARKS_F);
+        let hex = put_pitch_file(&dir, &bytes_v1);
+        set_listed(&dir, std::slice::from_ref(&hex));
+        let before = bytes_under(&dir);
+        assert!(
+            before
+                .1
+                .iter()
+                .any(|(name, _)| *name == format!("{hex}.bin")),
+            "前提: 版 1 のファイルが analysis にある"
+        );
+
+        let (opened, loaded) = read_pitch(&dir, &RealFileOps);
+
+        assert_eq!(loaded, Vec::new());
+        assert!(opened.history.is_some(), "編集履歴を失わない");
+        assert_eq!(
+            bytes_under(&dir),
+            before,
+            "読むだけ。 何も消さず書き換えない"
+        );
+        assert_eq!(
+            listed_hexes(&dir),
+            vec![hex],
+            "pitch_marks の並びもそのまま"
+        );
+    }
+
+    #[test]
+    fn pitch_marks_files_of_method_versions_2_and_3_are_used() {
+        let tmp = TempDir::new("f066-v2-v3-used");
+        let dir = tmp.path().join("song.voxproj");
+        let content = marked(&[F, G], Vec::new());
+        assert_eq!(save_marked(&dir, &content, &RealFileOps), Ok(()));
+        let hex_f = put_pitch_file(&dir, &pitch_bytes_with_version(0xaa, F, 48000, 2, &MARKS_F));
+        let hex_g = put_pitch_file(&dir, &pitch_bytes_with_version(0xaa, G, 48000, 3, &MARKS_G));
+        set_listed(&dir, &[hex_f.clone(), hex_g.clone()]);
+
+        let (_, loaded) = read_pitch(&dir, &RealFileOps);
+
+        assert_eq!(loaded_hexes(&loaded), vec![hex_f, hex_g]);
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0].0.method_version(), 2);
+        assert_eq!(loaded[0].0.analysis(), &hash_of(F));
+        assert_eq!(loaded[1].0.method_version(), 3);
+        assert_eq!(loaded[1].0.analysis(), &hash_of(G));
+    }
+
+    #[test]
+    fn a_version_1_file_listed_before_a_version_2_file_of_the_same_pair_gives_the_version_2_file() {
+        let tmp = TempDir::new("f066-v1-then-v2");
+        let dir = tmp.path().join("song.voxproj");
+        let content = marked(&[F, G], Vec::new());
+        assert_eq!(save_marked(&dir, &content, &RealFileOps), Ok(()));
+        let hex_v1 = put_pitch_file(
+            &dir,
+            &pitch_bytes_with_version(0xaa, F, 48000, 1, &[100, 209, 318]),
+        );
+        let hex_v2 = put_pitch_file(
+            &dir,
+            &pitch_bytes_with_version(0xaa, F, 48000, 2, &[100, 209]),
+        );
+        assert_ne!(hex_v1, hex_v2);
+        set_listed(&dir, &[hex_v1, hex_v2.clone()]);
+
+        let (_, loaded) = read_pitch(&dir, &RealFileOps);
+
+        assert_eq!(loaded_hexes(&loaded), vec![hex_v2]);
+        assert_eq!(loaded[0].0.method_version(), 2);
+        assert_eq!(loaded[0].0.marks(), &[SourceFrame(100), SourceFrame(209)]);
     }
 }

@@ -218,11 +218,22 @@ mod saving {
         sample_rate: u32,
         values: &[u64],
     ) -> Vec<u8> {
+        pitch_bytes_with_version(source, spec, sample_rate, 2, values)
+    }
+
+    /// `pitch_bytes_with_rate` の、求め方の版 (ヘッダーのオフセット 16 の u32) も選べる形。
+    pub(super) fn pitch_bytes_with_version(
+        source: SourceHash,
+        spec: Spec,
+        sample_rate: u32,
+        method_version: u32,
+        values: &[u64],
+    ) -> Vec<u8> {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(b"VOXPMRK1");
         bytes.extend_from_slice(&1u32.to_le_bytes());
         bytes.extend_from_slice(&sample_rate.to_le_bytes());
-        bytes.extend_from_slice(&2u32.to_le_bytes());
+        bytes.extend_from_slice(&method_version.to_le_bytes());
         bytes.extend_from_slice(&source.0);
         bytes.extend_from_slice(&hash_of(spec).0);
         bytes.extend_from_slice(&(values.len() as u64).to_le_bytes());
@@ -1075,7 +1086,8 @@ mod pitch_mark_job {
         assert_found, assert_not_found, put_pitch_file, saved_with_marks, set_listed,
     };
     use super::saving::{
-        MARKS_F, MARKS_G, pitch_bytes, pitch_bytes_with_rate, pitch_hex, pitch_name, source_of,
+        MARKS_F, MARKS_G, pitch_bytes, pitch_bytes_with_rate, pitch_bytes_with_version, pitch_hex,
+        pitch_name, source_of,
     };
     use super::*;
     use crate::project_tests::f030::{
@@ -1305,6 +1317,174 @@ mod pitch_mark_job {
         assert_eq!(pitch_job_count(&reader), 0);
         assert_not_found(&reader, source, F);
         assert_found(&reader, source, G);
+    }
+
+    // ---- f066: 求め方の版 (M6、M7、M8) ----
+
+    /// F の組のファイル (版 2、`MARKS_F`) を消し、`bytes` を内容の blake3 の名前で書いて `pitch_marks` の同じ位置に
+    /// 並べ替え、その名前の 16 進を返す。
+    fn replace_f_file(dir: &Path, source: SourceHash, bytes: &[u8]) -> String {
+        replace_file(dir, &pitch_hex(source, F, &MARKS_F), bytes)
+    }
+
+    /// G の組のファイル (版 2、`MARKS_G`) を消し、`bytes` を内容の blake3 の名前で書いて `pitch_marks` の同じ位置に
+    /// 並べ替え、その名前の 16 進を返す。
+    fn replace_g_file(dir: &Path, source: SourceHash, bytes: &[u8]) -> String {
+        replace_file(dir, &pitch_hex(source, G, &MARKS_G), bytes)
+    }
+
+    fn replace_file(dir: &Path, old: &str, bytes: &[u8]) -> String {
+        std::fs::remove_file(dir.join("analysis").join(format!("{old}.bin"))).unwrap();
+        let new = put_pitch_file(dir, bytes);
+        let listed: Vec<String> =
+            serde_json::from_value(read_json(dir, "project.json")["pitch_marks"].clone()).unwrap();
+        assert!(listed.iter().any(|hex| hex == old), "前提: 並んでいた");
+        set_listed(
+            dir,
+            &listed
+                .into_iter()
+                .map(|hex| if hex == old { new.clone() } else { hex })
+                .collect::<Vec<_>>(),
+        );
+        new
+    }
+
+    #[test]
+    fn m6_the_job_and_the_saved_file_record_method_version_2() {
+        let (_writer, dir, source) = saved_with_marks();
+        break_f_file(&dir, source, Cause::Deleted);
+        let mut reader = auto_rig();
+        reader.open(&dir);
+        assert_eq!(pitch_job_count(&reader), 1);
+        wait_idle(&mut reader.session);
+        let found = reader.session.pitch_marks(&source, &hash_of(F));
+        assert!(found.is_some(), "ジョブが F の組を求めた");
+        assert_eq!(found.unwrap().0.method_version(), 2);
+
+        // 保存したファイルのヘッダーの求め方の版 (オフセット 16 の u32)
+        assert_eq!(reader.save(&dir), vec![saved(&dir)]);
+
+        let file = std::fs::read(
+            dir.join("analysis")
+                .join(pitch_name(source, F, &JOB_MARKS_F)),
+        )
+        .unwrap();
+        assert_eq!(&file[..8], b"VOXPMRK1");
+        assert_eq!(file[16..20], 2u32.to_le_bytes());
+    }
+
+    #[test]
+    fn m7_a_method_version_1_file_is_recomputed_on_open_and_replaced_on_save() {
+        let (writer, dir, source) = saved_with_marks();
+        let version_1 = pitch_bytes_with_version(source, F, 48000, 1, &MARKS_F);
+        let version_1_hex = replace_f_file(&dir, source, &version_1);
+        assert_ne!(
+            version_1_hex,
+            pitch_hex(source, F, &MARKS_F),
+            "前提: 版 2 と別のファイル"
+        );
+        let version_1_path = dir.join("analysis").join(format!("{version_1_hex}.bin"));
+        let version_1_before = std::fs::read(&version_1_path).unwrap();
+        let project_json = dir.join("project.json");
+        let project_before = std::fs::read(&project_json).unwrap();
+        assert_eq!(version_1_before[16..20], 1u32.to_le_bytes());
+        let mut reader = auto_rig();
+        let hold = JobHold::first(1);
+        hold.install(&mut reader.session);
+
+        let events = reader.open(&dir);
+
+        // 開いた直後 (ジョブの完了の前): F は引けず、F の組のジョブが 1 つ始まっている。 G は版 2 のまま引ける
+        assert_eq!(project_events(&events), vec![opened(&dir)]);
+        assert!(!reader.session.opened_without_history());
+        assert_eq!(pitch_job_count(&reader), 1);
+        hold.wait_arrived(1);
+        assert_not_found(&reader, source, F);
+        assert_found(&reader, source, G);
+        let history_len = reader.session.history_len();
+        assert_eq!(
+            reader.session.history_parts(),
+            writer.session.history_parts()
+        );
+        assert!(reader.session.can_undo());
+        assert!(!reader.session.is_dirty());
+
+        hold.release();
+        let events = wait_idle(&mut reader.session);
+
+        // 完了の後: F を版 2 で引ける。 版・Undo・未保存の変更あり は変わらず、ステータスの行もない
+        assert_eq!(events, Vec::<SessionEvent>::new());
+        assert_marks(&reader, source, F, &JOB_MARKS_F);
+        assert_marks(&reader, source, G, &MARKS_G);
+        assert_eq!(pitch_job_count(&reader), 1, "G の組は求め直さない");
+        assert_eq!(reader.session.history_len(), history_len);
+        assert_eq!(
+            reader.session.history_parts(),
+            writer.session.history_parts()
+        );
+        assert!(reader.session.can_undo());
+        assert!(!reader.session.is_dirty());
+        assert!(reader.session.jobs().is_empty());
+        // 開いてジョブが終わっただけでは、版 1 のファイルも `project.json` も変わらない
+        assert_eq!(std::fs::read(&version_1_path).unwrap(), version_1_before);
+        assert_eq!(std::fs::read(&project_json).unwrap(), project_before);
+
+        // 保存すると、版 2 のファイルが `analysis\` にあって `pitch_marks` に並び、版 1 のファイルはない
+        assert_eq!(reader.save(&dir), vec![saved(&dir)]);
+        let mut listed = vec![
+            pitch_hex(source, F, &JOB_MARKS_F),
+            pitch_hex(source, G, &MARKS_G),
+        ];
+        listed.sort();
+        assert_eq!(
+            read_json(&dir, "project.json")["pitch_marks"],
+            serde_json::json!(listed)
+        );
+        assert_eq!(
+            analysis_names(&dir),
+            sorted(vec![
+                name_of(F),
+                name_of(G),
+                pitch_name(source, F, &JOB_MARKS_F),
+                pitch_name(source, G, &MARKS_G),
+            ])
+        );
+        assert!(!version_1_path.exists(), "版 1 のファイルは掃除で消える");
+        let saved_file = std::fs::read(dir.join("analysis").join(pitch_name(
+            source,
+            F,
+            &JOB_MARKS_F,
+        )))
+        .unwrap();
+        assert_eq!(saved_file, pitch_bytes(source, F, &JOB_MARKS_F));
+        assert_eq!(saved_file[16..20], 2u32.to_le_bytes());
+    }
+
+    #[test]
+    fn m8_method_version_2_and_3_files_are_used_without_a_job() {
+        let (writer, dir, source) = saved_with_marks();
+        // F は版 2 (保存したまま)。 G は今より新しい版 3 のファイルにする
+        let version_3 = pitch_bytes_with_version(source, G, 48000, 3, &MARKS_G);
+        let version_3_hex = replace_g_file(&dir, source, &version_3);
+        let mut reader = auto_rig();
+
+        reader.open(&dir);
+        wait_idle(&mut reader.session);
+
+        assert_eq!(pitch_job_count(&reader), 0);
+        assert_marks(&reader, source, F, &MARKS_F);
+        let found_g = reader.session.pitch_marks(&source, &hash_of(G));
+        assert!(found_g.is_some(), "版 3 のファイルも引ける");
+        let (marks_g, hash_g) = found_g.unwrap();
+        assert_eq!(marks_g.method_version(), 3);
+        let values: Vec<u64> = marks_g.marks().iter().map(|mark| mark.0).collect();
+        assert_eq!(values, MARKS_G);
+        assert_eq!(hash_g.to_string(), version_3_hex);
+        assert_eq!(
+            reader.session.history_parts(),
+            writer.session.history_parts()
+        );
+        assert!(!reader.session.is_dirty());
     }
 
     // ---- P9: 版 1・版 2 のプロジェクトと自動保存 ----
