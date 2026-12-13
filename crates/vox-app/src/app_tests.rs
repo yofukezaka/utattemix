@@ -31,6 +31,7 @@ use crate::timeline::{PLAYHEAD_COLOR, TICK_COLOR};
 mod analysis;
 mod audio;
 mod autosave;
+mod cache_settings;
 mod guide;
 mod inspector;
 mod lane;

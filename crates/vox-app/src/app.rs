@@ -15,6 +15,7 @@ use menu::EditAction;
 use project_flow::{Env, Flow};
 
 use crate::audio_settings_window::AudioSettingsWindow;
+use crate::cache_settings_window::CacheSettingsWindow;
 use crate::edit_tool::ToolMachine;
 use crate::error_window::ErrorWindow;
 use crate::file_dialog::{FileDialog, RfdFileDialog};
@@ -135,6 +136,7 @@ pub struct VoxApp {
     status_toggle: PanelToggle,
     errors: ErrorWindow,
     audio_settings: AudioSettingsWindow,
+    cache_settings: CacheSettingsWindow,
     layout: Layout,
     repaint_after: Option<Duration>,
     /// 時間ルーラー・レーン・スクロールバーを押す操作。
@@ -188,6 +190,7 @@ impl VoxApp {
             status_toggle: PanelToggle::shown("ステータス表示"),
             errors: ErrorWindow::default(),
             audio_settings: AudioSettingsWindow::default(),
+            cache_settings: CacheSettingsWindow::default(),
             layout: Layout::default(),
             repaint_after: None,
             timeline_tools: TimelineTools::new(),

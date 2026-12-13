@@ -1,4 +1,4 @@
-//! ダイアログ。 エラーの表示、オーディオ設定、確認・復旧の提案のモーダル、音声ファイルの選択、再リンクの
+//! ダイアログ。 エラーの表示、オーディオ設定、キャッシュ設定、確認・復旧の提案のモーダル、音声ファイルの選択、再リンクの
 //! ファイルの選択を、`draw` の最後でまとめて扱う。
 //! `VoxApp` の子モジュールのため、`VoxApp` の非公開のフィールドを読み書きできる。
 
@@ -12,7 +12,7 @@ use crate::confirm_dialog::{self, OverwriteChoice, UnsavedChoice};
 use crate::recovery_dialog::{self, RecoveryChoice};
 
 impl VoxApp {
-    /// 1 フレームの最後に、ダイアログを出す順に処理する。 エラー、オーディオ設定、モーダル、音声ファイルの選択
+    /// 1 フレームの最後に、ダイアログを出す順に処理する。 エラー、オーディオ設定、キャッシュ設定、モーダル、音声ファイルの選択
     /// (`pending_role` が選ばれていれば)、再リンクの順。 閉じる途中 (`closing`) のフレームでは、新しいジョブを始めない。
     pub(super) fn show_dialogs(
         &mut self,
@@ -22,6 +22,7 @@ impl VoxApp {
     ) {
         self.errors.show(env.ctx, self.proposal_open());
         self.audio_settings.show(env.ctx, &mut self.session);
+        self.cache_settings.show(env.ctx, &mut self.session);
         self.show_modals(env);
 
         // ファイル選択ダイアログ (メニューの項目を選んだフレームの最後に開く)。

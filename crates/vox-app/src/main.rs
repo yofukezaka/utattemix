@@ -2,6 +2,7 @@ mod app;
 #[cfg(test)]
 mod app_tests;
 mod audio_settings_window;
+mod cache_settings_window;
 mod confirm_dialog;
 mod edit_tool;
 mod error_window;

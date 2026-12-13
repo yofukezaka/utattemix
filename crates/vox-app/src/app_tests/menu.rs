@@ -168,7 +168,7 @@ impl Fixture {
 
     /// 開いているメニューの区切り線を、(線の上の項目, 線の下の項目) の名前で返す (上から)。
     /// 区切り線は、項目と同じ左右の端を持つ水平の線である。 どの項目の間にもない線があれば失敗する。
-    fn popup_separators(&self) -> Vec<(String, String)> {
+    pub(super) fn popup_separators(&self) -> Vec<(String, String)> {
         let items = self.popup_items();
         assert!(!items.is_empty(), "メニューが開いている");
         let (left, right) = (items[0].rect.left(), items[0].rect.right());
@@ -201,7 +201,7 @@ impl Fixture {
     }
 
     /// 開いているメニューの項目の名前 (上から)。
-    fn popup_labels(&self) -> Vec<String> {
+    pub(super) fn popup_labels(&self) -> Vec<String> {
         self.popup_items()
             .into_iter()
             .map(|item| item.label)
@@ -348,7 +348,10 @@ fn m2_track_menu_items() {
 fn m2_settings_menu_items() {
     let mut fixture = Fixture::new("m2-settings");
     fixture.open_menu(&["設定"]);
-    assert_eq!(fixture.popup_labels(), ["オーディオ設定…"]);
+    assert_eq!(
+        fixture.popup_labels(),
+        ["オーディオ設定…", "キャッシュ設定…"]
+    );
     assert_eq!(fixture.popup_separators(), pairs(&[]));
     assert_eq!(fixture.popup_disabled_labels(), strings(&[]));
 }
