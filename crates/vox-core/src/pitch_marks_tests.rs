@@ -1399,6 +1399,9 @@ mod pitch_mark_job {
         assert!(!reader.session.opened_without_history());
         assert_eq!(pitch_job_count(&reader), 1);
         hold.wait_arrived(1);
+        // 求め直しの最中も、ステータス表示に行は出ず、動いているジョブとして数えられる
+        assert_eq!(reader.session.jobs(), Vec::new());
+        assert!(reader.session.has_running_jobs());
         assert_not_found(&reader, source, F);
         assert_found(&reader, source, G);
         let history_len = reader.session.history_len();
