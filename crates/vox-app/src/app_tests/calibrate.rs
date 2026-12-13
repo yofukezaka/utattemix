@@ -163,3 +163,52 @@ fn t2_calibrate_fails_on_the_height_check_without_a_width() {
     // Fixture::new の後の幅は INITIAL_SIZE のまま
     assert!(message.contains("前=(1400.000, "), "{message}");
 }
+
+// ---- 読み込みの後の出力ストリームの開き直し (Issue #141) ----
+
+/// 出力デバイスの既定のサンプルレートで再生している、という知らせの文言 (ステータス表示の 1 行)。
+const NO_COVER_VOCAL_NOTICE: &str = "歌ってみたボーカルのトラックがないため、出力デバイスの既定のサンプルレート (48000 Hz) で再生しています。";
+
+#[test]
+fn load_waits_for_the_stream_reopen_so_the_no_cover_vocal_notice_is_gone() {
+    let fake = FakeOutput::new(vec![super::audio::speakers()]);
+    let mut fixture = Fixture::with_audio("reopen_wait", &fake, None);
+    assert!(
+        fixture.has_label(NO_COVER_VOCAL_NOTICE),
+        "起動直後は知らせが出ている"
+    );
+    // 開き直しを止め、別のスレッドが止まったのを見てから少し置いて放す。 放すまで `load` は戻れない
+    fake.block_opens();
+    let releaser = {
+        let fake = fake.clone();
+        std::thread::spawn(move || {
+            fake.wait_until_open_blocked();
+            std::thread::sleep(Duration::from_millis(50));
+            fake.release_opens();
+        })
+    };
+    fixture.load_wav("lane.wav", 44100, 44100);
+    assert!(
+        !fixture.has_label(NO_COVER_VOCAL_NOTICE),
+        "読み込みから戻った時点で知らせが消えている"
+    );
+    fixture.calibrate_default(Some(1000.0));
+    assert_eq!(fixture.app().lanes_view_height(), 400.0);
+    releaser.join().unwrap();
+}
+
+#[test]
+fn load_of_a_44100_hz_track_leaves_no_no_cover_vocal_notice() {
+    let mut fixture = Fixture::new("reopen_plain");
+    assert!(
+        fixture.has_label(NO_COVER_VOCAL_NOTICE),
+        "起動直後は知らせが出ている"
+    );
+    fixture.load_wav("lane.wav", 44100, 44100);
+    assert!(
+        !fixture.has_label(NO_COVER_VOCAL_NOTICE),
+        "読み込みから戻った時点で知らせが消えている"
+    );
+    fixture.calibrate_default(Some(1000.0));
+    assert_eq!(fixture.app().lanes_view_height(), 400.0);
+}
