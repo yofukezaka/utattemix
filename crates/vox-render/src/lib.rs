@@ -6,7 +6,7 @@ mod renderer;
 mod segment;
 mod target;
 
-pub use cache::{ALGORITHM_VERSION, RenderCache, SegmentKey};
+pub use cache::{DEFAULT_RENDER_CACHE_BYTES, RenderCache, RenderKey};
 pub use plan::{PlannedSegment, plan_segments};
 pub use renderer::{PhraseRenderInput, PsolaRenderer, RenderedSegment, VoiceRenderer};
 pub use segment::{Segment, SourceSamples};

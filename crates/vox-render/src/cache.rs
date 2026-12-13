@@ -1,76 +1,189 @@
-//! セグメントのレンダリングキャッシュ。
+//! レンダリング結果のキャッシュ (容量上限つきの LRU) とそのキー。
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use vox_model::{SourceHash, SourceRange};
+use vox_model::{AnalysisHash, Phrase, PitchMarksHash, SourceHash, SourceRange};
 
-use crate::segment::{Segment, SourceSamples};
+use crate::renderer::RenderedSegment;
 
-/// レンダリング処理のバージョン。 変えるとキャッシュのキーが変わる。
-pub const ALGORITHM_VERSION: &str = "identity-1";
+/// キャッシュの容量の既定値 (バイト)。
+pub const DEFAULT_RENDER_CACHE_BYTES: usize = 256 * 1024 * 1024;
 
-/// セグメントのキャッシュキー。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct SegmentKey {
-    pub source: SourceHash,
-    pub range: SourceRange,
-    pub algorithm: &'static str,
+/// レンダリング結果のキャッシュキー。 レンダリングの結果を決める値だけを持つ。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RenderKey {
+    source: SourceHash,
+    analysis: AnalysisHash,
+    pitch_marks: PitchMarksHash,
+    range: SourceRange,
+    sample_rate: u32,
+    method: &'static str,
+    notes: Vec<NoteKey>,
 }
 
-/// セグメントのキャッシュ。 同じキーは 2 回目以降レンダリングしない。
-#[derive(Default)]
+/// 音符のうち、レンダリングの結果を決める値。 浮動小数点数は `to_bits()` で持つ。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct NoteKey {
+    src: SourceRange,
+    center_base: u64,
+    center_effective: u64,
+    modulation_scale: u64,
+    drift_scale: u64,
+    muted: bool,
+}
+
+impl RenderKey {
+    pub fn new(
+        source: SourceHash,
+        analysis: AnalysisHash,
+        pitch_marks: PitchMarksHash,
+        phrase: &Phrase,
+        range: SourceRange,
+        sample_rate: u32,
+        method: &'static str,
+    ) -> RenderKey {
+        let notes = phrase
+            .notes()
+            .iter()
+            .map(|note| NoteKey {
+                src: note.src,
+                center_base: float_bits(note.center.base.0),
+                center_effective: float_bits(note.center.effective().0),
+                modulation_scale: float_bits(note.modulation_scale.effective()),
+                drift_scale: float_bits(note.drift_scale.effective()),
+                muted: note.muted,
+            })
+            .collect();
+        RenderKey {
+            source,
+            analysis,
+            pitch_marks,
+            range,
+            sample_rate,
+            method,
+            notes,
+        }
+    }
+
+    pub fn source(&self) -> SourceHash {
+        self.source
+    }
+}
+
+/// `-0.0` を `0.0` にそろえてから `to_bits()` で持つ (`==` で等しい値を同じキーにする)。
+fn float_bits(value: f64) -> u64 {
+    let normalized = if value == 0.0 { 0.0 } else { value };
+    normalized.to_bits()
+}
+
+/// キャッシュの 1 件。
+struct Entry {
+    rendered: Arc<RenderedSegment>,
+    /// 容量 (バイト)。
+    bytes: usize,
+    /// 最後に使った通し番号。 大きいほど最近。
+    last_used: u64,
+}
+
+/// レンダリング結果のキャッシュ。 容量の合計が上限を超える間、最も長く使われていないものを外す。
 pub struct RenderCache {
-    segments: HashMap<SegmentKey, Arc<Segment>>,
-    render_count: u64,
+    entries: HashMap<RenderKey, Entry>,
+    capacity: usize,
+    used: usize,
+    /// 使用の通し番号のカウンター。
+    tick: u64,
 }
 
 impl RenderCache {
     pub fn new() -> RenderCache {
-        RenderCache::default()
+        RenderCache::with_capacity(DEFAULT_RENDER_CACHE_BYTES)
     }
 
-    pub fn render(
-        &mut self,
-        source: SourceHash,
-        data: Arc<dyn SourceSamples>,
-        range: SourceRange,
-    ) -> Arc<Segment> {
-        let key = SegmentKey {
-            source,
-            range,
-            algorithm: ALGORITHM_VERSION,
-        };
-        if let Some(segment) = self.segments.get(&key) {
-            return Arc::clone(segment);
+    pub fn with_capacity(bytes: usize) -> RenderCache {
+        RenderCache {
+            entries: HashMap::new(),
+            capacity: bytes,
+            used: 0,
+            tick: 0,
         }
-        let segment = Arc::new(Segment::new(data, range));
-        self.segments.insert(key, Arc::clone(&segment));
-        self.render_count += 1;
-        segment
     }
 
-    /// レンダリングした回数 (キャッシュに当たった呼び出しは数えない)。
-    pub fn render_count(&self) -> u64 {
-        self.render_count
+    /// 当たれば最近使ったことにする。
+    pub fn get(&mut self, key: &RenderKey) -> Option<Arc<RenderedSegment>> {
+        self.tick += 1;
+        let entry = self.entries.get_mut(key)?;
+        entry.last_used = self.tick;
+        Some(Arc::clone(&entry.rendered))
     }
 
-    /// `keep` に含まれないソースのセグメントをすべて取り除く。
-    /// ドキュメントの差し替えで、新しいドキュメントが参照しないソースのセグメントを
-    /// 手放すために使う。 `render_count` は累計なので減らさない。
+    /// 容量は `samples.len() * 4` バイト。 合計が上限を超える間、最も長く使われていないものを外す。
+    /// 入れたもの自身が上限を超えるなら保持しない。
+    pub fn insert(&mut self, key: RenderKey, rendered: Arc<RenderedSegment>) {
+        if let Some(old) = self.entries.remove(&key) {
+            self.used -= old.bytes;
+        }
+        let bytes = rendered.samples.len().saturating_mul(4);
+        if bytes > self.capacity {
+            return;
+        }
+        self.tick += 1;
+        self.used += bytes;
+        self.entries.insert(
+            key,
+            Entry {
+                rendered,
+                bytes,
+                last_used: self.tick,
+            },
+        );
+        while self.used > self.capacity {
+            let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&oldest) {
+                self.used -= removed.bytes;
+            }
+        }
+    }
+
+    pub fn used_bytes(&self) -> usize {
+        self.used
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// `keep` に含まれないソースの結果をすべて取り除く。
     pub fn retain_sources(&mut self, keep: &HashSet<SourceHash>) {
-        self.segments.retain(|key, _| keep.contains(&key.source));
+        self.entries.retain(|key, _| keep.contains(&key.source));
+        self.used = self.entries.values().map(|entry| entry.bytes).sum();
     }
+}
 
-    /// キャッシュにセグメントがあるソースの集合。
-    pub fn cached_sources(&self) -> HashSet<SourceHash> {
-        self.segments.keys().map(|key| key.source).collect()
+impl Default for RenderCache {
+    fn default() -> Self {
+        RenderCache::new()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use vox_model::{FrameCount, SourceFrame};
+    use std::collections::BTreeSet;
+
+    use vox_model::{
+        Cents, FrameCount, Layered, Note, NoteId, OutputSpan, SourceFrame, TimingLayers, TrackFrame,
+    };
 
     use super::*;
 
@@ -81,204 +194,364 @@ mod tests {
         }
     }
 
-    struct VecSource {
-        samples: Vec<f32>,
-        channels: u16,
-        sample_rate: u32,
-    }
-
-    impl VecSource {
-        fn mono(samples: Vec<f32>) -> Arc<dyn SourceSamples> {
-            Arc::new(VecSource {
-                samples,
-                channels: 1,
-                sample_rate: 48000,
-            })
-        }
-    }
-
-    impl SourceSamples for VecSource {
-        fn interleaved(&self) -> &[f32] {
-            &self.samples
-        }
-        fn channels(&self) -> u16 {
-            self.channels
-        }
-        fn sample_rate(&self) -> u32 {
-            self.sample_rate
-        }
-        fn frames(&self) -> FrameCount {
-            FrameCount((self.samples.len() / self.channels as usize) as u64)
-        }
-    }
-
-    fn rd1_source() -> Arc<dyn SourceSamples> {
-        VecSource::mono(vec![0.0, -0.0, 0.5, -1.0, 1.5, 1.0e-40])
-    }
-
     fn hash(byte: u8) -> SourceHash {
         SourceHash([byte; 32])
     }
 
-    fn bits(samples: &[f32]) -> Vec<u32> {
-        samples.iter().map(|sample| sample.to_bits()).collect()
+    fn note(start: u64, end: u64) -> Note {
+        let layered = |base| Layered { base, manual: None };
+        Note {
+            id: NoteId(1),
+            src: span(start, end),
+            center: Layered {
+                base: Cents(6000.0),
+                manual: None,
+            },
+            modulation_scale: layered(1.0),
+            drift_scale: layered(1.0),
+            gain_db: layered(0.0),
+            confidence: 1.0,
+            tags: BTreeSet::new(),
+            timing: TimingLayers {
+                base: OutputSpan {
+                    start: TrackFrame(start as i64),
+                    len: FrameCount(end - start),
+                },
+                manual: None,
+            },
+            muted: false,
+        }
+    }
+
+    fn phrase_of(note: Note) -> Phrase {
+        Phrase::new(vec![note]).expect("1 音符")
+    }
+
+    fn key_with(source: u8, range: SourceRange, method: &'static str) -> RenderKey {
+        RenderKey::new(
+            hash(source),
+            AnalysisHash([1; 32]),
+            PitchMarksHash([2; 32]),
+            &phrase_of(note(100, 200)),
+            range,
+            48000,
+            method,
+        )
+    }
+
+    fn key(source: u8) -> RenderKey {
+        key_with(source, span(0, 300), "psola-1")
+    }
+
+    fn key_of_note(note: Note) -> RenderKey {
+        RenderKey::new(
+            hash(1),
+            AnalysisHash([1; 32]),
+            PitchMarksHash([2; 32]),
+            &phrase_of(note),
+            span(0, 300),
+            48000,
+            "psola-1",
+        )
+    }
+
+    /// `bytes` バイト (`bytes / 4` サンプル) の結果。
+    fn rendered(bytes: usize, fill: f32) -> Arc<RenderedSegment> {
+        Arc::new(RenderedSegment {
+            range: span(0, (bytes / 4) as u64),
+            samples: vec![fill; bytes / 4],
+        })
     }
 
     #[test]
-    fn rd1_identity_render_is_bit_exact() {
-        let mut cache = RenderCache::new();
-        let segment = cache.render(hash(1), rd1_source(), span(0, 6));
-        assert_eq!(
-            bits(segment.samples()),
-            vec![
-                0x0000_0000,
-                0x8000_0000,
-                0x3F00_0000,
-                0xBF80_0000,
-                0x3FC0_0000,
-                0x0001_16C2
-            ]
-        );
-        assert_eq!(segment.frames(), FrameCount(6));
-        assert_eq!(segment.channels(), 1);
-        assert_eq!(segment.sample_rate(), 48000);
+    fn s6_total_bytes_never_exceed_the_capacity() {
+        let mut cache = RenderCache::with_capacity(100);
+        cache.insert(key(1), rendered(40, 1.0));
+        cache.insert(key(2), rendered(40, 2.0));
+        // 合計 80 バイトは上限の内
+        assert_eq!(cache.used_bytes(), 80);
+        assert_eq!(cache.len(), 2);
+
+        cache.insert(key(3), rendered(40, 3.0));
+
+        // 合計 120 バイトは上限の外。 最初に入れたものを外して 80 バイト
+        assert_eq!(cache.used_bytes(), 80);
+        assert_eq!(cache.len(), 2);
+        assert!(cache.get(&key(1)).is_none());
+        assert!(cache.get(&key(2)).is_some());
+        assert!(cache.get(&key(3)).is_some());
     }
 
     #[test]
-    fn rd1_segment_references_source_without_copy() {
-        let source = rd1_source();
-        let source_ptr = source.interleaved().as_ptr();
-        let mut cache = RenderCache::new();
-        let segment = cache.render(hash(1), source, span(0, 6));
-        assert_eq!(segment.samples().as_ptr(), source_ptr);
+    fn a_total_exactly_at_the_capacity_is_kept() {
+        let mut cache = RenderCache::with_capacity(100);
+        cache.insert(key(1), rendered(40, 1.0));
+        cache.insert(key(2), rendered(60, 2.0));
+        assert_eq!(cache.used_bytes(), 100);
+        assert_eq!(cache.len(), 2);
+        assert!(cache.get(&key(1)).is_some());
+        // 4 バイト増えて 104 バイトになると、最も長く使われていない key(2) (60 バイト) が外れる
+        cache.insert(key(3), rendered(4, 3.0));
+        assert_eq!(cache.used_bytes(), 44);
+        assert_eq!(cache.len(), 2);
+        assert!(cache.get(&key(2)).is_none());
     }
 
     #[test]
-    fn rd1_partial_range_is_a_slice_of_the_source() {
-        let source = rd1_source();
-        let source_ptr = source.interleaved().as_ptr();
-        let mut cache = RenderCache::new();
-        let segment = cache.render(hash(1), source, span(2, 4));
-        assert_eq!(bits(segment.samples()), vec![0x3F00_0000, 0xBF80_0000]);
-        assert_eq!(segment.frames(), FrameCount(2));
-        assert_eq!(segment.samples().as_ptr(), source_ptr.wrapping_add(2));
+    fn s6_least_recently_used_is_evicted_first() {
+        let mut cache = RenderCache::with_capacity(100);
+        cache.insert(key(1), rendered(40, 1.0));
+        cache.insert(key(2), rendered(40, 2.0));
+        assert!(cache.get(&key(1)).is_some());
+
+        cache.insert(key(3), rendered(40, 3.0));
+
+        assert!(cache.get(&key(2)).is_none());
+        assert!(cache.get(&key(1)).is_some());
+        assert!(cache.get(&key(3)).is_some());
+        assert_eq!(cache.len(), 2);
     }
 
     #[test]
-    fn rd1_stereo_range_is_in_frames() {
-        let source: Arc<dyn SourceSamples> = Arc::new(VecSource {
-            samples: vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
-            channels: 2,
-            sample_rate: 44100,
-        });
-        let mut cache = RenderCache::new();
-        let segment = cache.render(hash(1), source, span(1, 3));
-        assert_eq!(segment.samples(), &[3.0, 4.0, 5.0, 6.0]);
-        assert_eq!(segment.frames(), FrameCount(2));
-        assert_eq!(segment.channels(), 2);
+    fn an_entry_larger_than_the_capacity_is_returned_but_not_kept() {
+        let mut cache = RenderCache::with_capacity(100);
+        cache.insert(key(1), rendered(40, 1.0));
+        let big = rendered(104, 9.0);
+        cache.insert(key(2), Arc::clone(&big));
+        // 上限を超える 1 つの結果は保持しない。 ほかの結果は上限の内なので残す
+        assert!(cache.get(&key(2)).is_none());
+        assert!(cache.get(&key(1)).is_some());
+        assert_eq!(cache.len(), 1);
+        assert_eq!(cache.used_bytes(), 40);
+        // 呼び出し側が持つ Arc はそのまま読める
+        assert_eq!(big.samples.len(), 26);
+        assert_eq!(big.samples[25], 9.0);
+
+        let mut empty = RenderCache::with_capacity(100);
+        empty.insert(key(3), rendered(104, 9.0));
+        assert_eq!(empty.len(), 0);
+        assert_eq!(empty.used_bytes(), 0);
+        // ちょうど上限の 100 バイトは保持する
+        empty.insert(key(4), rendered(100, 8.0));
+        assert_eq!(empty.len(), 1);
+        assert_eq!(empty.used_bytes(), 100);
     }
 
     #[test]
-    fn rd1_range_end_beyond_source_is_clamped() {
-        let mut cache = RenderCache::new();
-        let segment = cache.render(hash(1), rd1_source(), span(4, 7));
-        assert_eq!(segment.frames(), FrameCount(2));
-        assert_eq!(bits(segment.samples()), vec![0x3FC0_0000, 0x0001_16C2]);
-        let empty = cache.render(hash(1), rd1_source(), span(6, 6));
-        assert_eq!(empty.frames(), FrameCount(0));
-        assert!(empty.samples().is_empty());
+    fn s6_evicted_result_stays_alive_while_referenced() {
+        let mut cache = RenderCache::with_capacity(100);
+        let first = rendered(40, 1.0);
+        cache.insert(key(1), Arc::clone(&first));
+        assert_eq!(Arc::strong_count(&first), 2);
+        cache.insert(key(2), rendered(40, 2.0));
+        cache.insert(key(3), rendered(40, 3.0));
+
+        assert!(cache.get(&key(1)).is_none());
+        assert_eq!(Arc::strong_count(&first), 1);
+        assert_eq!(first.samples, vec![1.0; 10]);
     }
 
     #[test]
-    fn rd2_same_key_renders_once() {
-        let mut cache = RenderCache::new();
-        let range = span(0, 6);
-        let first = cache.render(hash(1), rd1_source(), range);
-        let second = cache.render(hash(1), rd1_source(), range);
-        assert_eq!(cache.render_count(), 1);
-        assert!(Arc::ptr_eq(&first, &second));
+    fn rd2_the_same_key_hits() {
+        let mut cache = RenderCache::with_capacity(1000);
+        let stored = rendered(40, 1.0);
+        cache.insert(key(1), Arc::clone(&stored));
+        let hit = cache.get(&key(1)).expect("同じキーは当たる");
+        assert!(Arc::ptr_eq(&stored, &hit));
+        // 同じキーを入れ直しても 1 件のまま、容量は二重に数えない
+        cache.insert(key(1), rendered(40, 2.0));
+        assert_eq!(cache.len(), 1);
+        assert_eq!(cache.used_bytes(), 40);
     }
 
     #[test]
-    fn rd3_different_source_renders_again() {
-        let mut cache = RenderCache::new();
-        let range = span(0, 6);
-        cache.render(hash(1), rd1_source(), range);
-        let other = cache.render(hash(2), VecSource::mono(vec![0.25]), span(0, 1));
-        assert_eq!(cache.render_count(), 2);
-        assert_eq!(bits(other.samples()), vec![0x3E80_0000]);
+    fn rd3_a_different_source_range_or_method_does_not_hit() {
+        let mut cache = RenderCache::with_capacity(1000);
+        cache.insert(key_with(1, span(0, 300), "psola-1"), rendered(40, 1.0));
+        assert!(cache.get(&key_with(2, span(0, 300), "psola-1")).is_none());
+        assert!(cache.get(&key_with(1, span(0, 299), "psola-1")).is_none());
+        assert!(cache.get(&key_with(1, span(1, 300), "psola-1")).is_none());
+        assert!(cache.get(&key_with(1, span(0, 300), "psola-2")).is_none());
+        assert!(cache.get(&key_with(1, span(0, 300), "psola-1")).is_some());
     }
 
     #[test]
-    fn rd3_range_differing_by_one_frame_renders_again() {
-        let mut cache = RenderCache::new();
-        cache.render(hash(1), rd1_source(), span(0, 6));
-        cache.render(hash(1), rd1_source(), span(0, 5));
-        assert_eq!(cache.render_count(), 2);
-        cache.render(hash(1), rd1_source(), span(1, 6));
-        assert_eq!(cache.render_count(), 3);
-    }
-
-    #[test]
-    fn rd3_key_carries_algorithm_version() {
-        assert_eq!(ALGORITHM_VERSION, "identity-1");
+    fn the_key_reports_its_source() {
+        assert_eq!(key(7).source(), hash(7));
     }
 
     #[test]
     fn t1_t2_kept_source_stays_and_dropped_source_goes() {
-        let mut cache = RenderCache::new();
-        let range = span(0, 6);
-        let kept = cache.render(hash(1), rd1_source(), range);
-        cache.render(hash(2), rd1_source(), range);
-        assert_eq!(cache.render_count(), 2);
+        let mut cache = RenderCache::with_capacity(1000);
+        let kept = rendered(40, 1.0);
+        cache.insert(key(1), Arc::clone(&kept));
+        cache.insert(key(2), rendered(40, 2.0));
 
         cache.retain_sources(&HashSet::from([hash(1)]));
 
-        assert_eq!(cache.cached_sources(), HashSet::from([hash(1)]));
-        let again = cache.render(hash(1), rd1_source(), range);
-        assert!(Arc::ptr_eq(&kept, &again));
-        assert_eq!(cache.render_count(), 2);
-        cache.render(hash(2), rd1_source(), range);
-        assert_eq!(cache.render_count(), 3);
+        assert_eq!(cache.len(), 1);
+        assert_eq!(cache.used_bytes(), 40);
+        assert!(Arc::ptr_eq(&kept, &cache.get(&key(1)).expect("残る")));
+        assert!(cache.get(&key(2)).is_none());
     }
 
     #[test]
     fn t3_all_ranges_of_a_source_follow_the_source() {
-        let mut cache = RenderCache::new();
-        for source in [hash(1), hash(2)] {
-            cache.render(source, rd1_source(), span(0, 6));
-            cache.render(source, rd1_source(), span(2, 4));
+        let mut cache = RenderCache::with_capacity(1000);
+        for source in [1, 2] {
+            cache.insert(key_with(source, span(0, 300), "psola-1"), rendered(40, 1.0));
+            cache.insert(
+                key_with(source, span(100, 200), "psola-1"),
+                rendered(40, 1.0),
+            );
         }
-        assert_eq!(cache.render_count(), 4);
+        assert_eq!(cache.len(), 4);
+
         cache.retain_sources(&HashSet::from([hash(2)]));
-        assert_eq!(cache.cached_sources(), HashSet::from([hash(2)]));
-        cache.render(hash(2), rd1_source(), span(0, 6));
-        cache.render(hash(2), rd1_source(), span(2, 4));
-        assert_eq!(cache.render_count(), 4);
-        cache.render(hash(1), rd1_source(), span(0, 6));
-        cache.render(hash(1), rd1_source(), span(2, 4));
-        assert_eq!(cache.render_count(), 6);
+
+        assert_eq!(cache.len(), 2);
+        assert_eq!(cache.used_bytes(), 80);
+        assert!(cache.get(&key_with(2, span(0, 300), "psola-1")).is_some());
+        assert!(cache.get(&key_with(2, span(100, 200), "psola-1")).is_some());
+        assert!(cache.get(&key_with(1, span(0, 300), "psola-1")).is_none());
+        assert!(cache.get(&key_with(1, span(100, 200), "psola-1")).is_none());
     }
 
     #[test]
     fn t4_empty_set_removes_everything() {
-        let mut cache = RenderCache::new();
+        let mut cache = RenderCache::with_capacity(1000);
         cache.retain_sources(&HashSet::new()); // 空のキャッシュでも失敗しない
-        assert_eq!(cache.cached_sources(), HashSet::new());
-        cache.render(hash(1), rd1_source(), span(0, 6));
-        cache.render(hash(2), rd1_source(), span(0, 6));
-        assert_eq!(cache.cached_sources(), HashSet::from([hash(1), hash(2)]));
+        assert!(cache.is_empty());
+        cache.insert(key(1), rendered(40, 1.0));
+        cache.insert(key(2), rendered(40, 2.0));
+        assert_eq!(cache.len(), 2);
         cache.retain_sources(&HashSet::new());
-        assert_eq!(cache.cached_sources(), HashSet::new());
+        assert!(cache.is_empty());
+        assert_eq!(cache.used_bytes(), 0);
     }
 
     #[test]
-    fn t5_retain_does_not_decrease_render_count() {
-        let mut cache = RenderCache::new();
-        cache.render(hash(1), rd1_source(), span(0, 6));
-        cache.render(hash(2), rd1_source(), span(0, 6));
-        assert_eq!(cache.render_count(), 2);
-        cache.retain_sources(&HashSet::new());
-        assert_eq!(cache.render_count(), 2);
+    fn t5_a_kept_source_still_hits_after_retain() {
+        let mut cache = RenderCache::with_capacity(1000);
+        cache.insert(key(1), rendered(40, 1.0));
+        cache.insert(key(2), rendered(40, 2.0));
+        cache.retain_sources(&HashSet::from([hash(1), hash(3)]));
+        assert!(cache.get(&key(1)).is_some());
+        assert!(cache.get(&key(2)).is_none());
+    }
+
+    #[test]
+    fn s16_same_effective_values_make_the_same_key() {
+        let plain = key_of_note(note(100, 200));
+
+        // 中心音高: manual が base と同じ値でも、manual なしと同じキー
+        let mut same_center = note(100, 200);
+        same_center.center.manual = Some(Cents(6000.0));
+        assert_eq!(key_of_note(same_center), plain);
+        // manual が base + 1 セントなら違うキー
+        let mut shifted_center = note(100, 200);
+        shifted_center.center.manual = Some(Cents(6001.0));
+        assert_ne!(key_of_note(shifted_center), plain);
+
+        // 揺れの倍率
+        let mut same_modulation = note(100, 200);
+        same_modulation.modulation_scale.manual = Some(1.0);
+        assert_eq!(key_of_note(same_modulation), plain);
+        let mut other_modulation = note(100, 200);
+        other_modulation.modulation_scale.manual = Some(1.5);
+        assert_ne!(key_of_note(other_modulation), plain);
+
+        // ドリフトの倍率
+        let mut same_drift = note(100, 200);
+        same_drift.drift_scale.manual = Some(1.0);
+        assert_eq!(key_of_note(same_drift), plain);
+        let mut other_drift = note(100, 200);
+        other_drift.drift_scale.manual = Some(0.5);
+        assert_ne!(key_of_note(other_drift), plain);
+    }
+
+    #[test]
+    fn the_note_range_and_mute_change_the_key() {
+        let plain = key_of_note(note(100, 200));
+        assert_ne!(key_of_note(note(100, 201)), plain);
+        assert_ne!(key_of_note(note(101, 200)), plain);
+        let mut muted = note(100, 200);
+        muted.muted = true;
+        assert_ne!(key_of_note(muted), plain);
+        // 解析値の中心音高 (base) が違えば、有効値が同じでも違うキー
+        let mut other_base = note(100, 200);
+        other_base.center.base = Cents(5900.0);
+        other_base.center.manual = Some(Cents(6000.0));
+        let mut manual_same_as_plain = note(100, 200);
+        manual_same_as_plain.center.manual = Some(Cents(6000.0));
+        assert_ne!(key_of_note(other_base), key_of_note(manual_same_as_plain));
+    }
+
+    #[test]
+    fn the_phrase_notes_all_count() {
+        let two = |second_end| {
+            let phrase = Phrase::new(vec![note(100, 200), note(200, second_end)]).expect("2 音符");
+            RenderKey::new(
+                hash(1),
+                AnalysisHash([1; 32]),
+                PitchMarksHash([2; 32]),
+                &phrase,
+                span(0, 300),
+                48000,
+                "psola-1",
+            )
+        };
+        assert_eq!(two(250), two(250));
+        assert_ne!(two(250), two(251));
+        assert_ne!(two(250), key_of_note(note(100, 200)));
+    }
+
+    #[test]
+    fn negative_zero_and_zero_make_the_same_key() {
+        let mut negative = note(100, 200);
+        negative.drift_scale.manual = Some(-0.0);
+        let mut positive = note(100, 200);
+        positive.drift_scale.manual = Some(0.0);
+        assert_eq!(key_of_note(negative), key_of_note(positive));
+        // 0.0 と、ごく小さい値は別のキー
+        let mut tiny = note(100, 200);
+        tiny.drift_scale.manual = Some(1.0e-300);
+        let mut zero = note(100, 200);
+        zero.drift_scale.manual = Some(0.0);
+        assert_ne!(key_of_note(tiny), key_of_note(zero));
+    }
+
+    #[test]
+    fn gain_and_timing_do_not_change_the_key() {
+        let plain = key_of_note(note(100, 200));
+        let mut gain = note(100, 200);
+        gain.gain_db.manual = Some(-6.0);
+        assert_eq!(key_of_note(gain), plain);
+        let mut timing = note(100, 200);
+        timing.timing.manual = Some(OutputSpan {
+            start: TrackFrame(5000),
+            len: FrameCount(77),
+        });
+        assert_eq!(key_of_note(timing), plain);
+    }
+
+    #[test]
+    fn analysis_and_pitch_marks_change_the_key() {
+        let build = |analysis: u8, marks: u8, rate: u32| {
+            RenderKey::new(
+                hash(1),
+                AnalysisHash([analysis; 32]),
+                PitchMarksHash([marks; 32]),
+                &phrase_of(note(100, 200)),
+                span(0, 300),
+                rate,
+                "psola-1",
+            )
+        };
+        let base = build(1, 2, 48000);
+        assert_eq!(build(1, 2, 48000), base);
+        assert_ne!(build(9, 2, 48000), base);
+        assert_ne!(build(1, 9, 48000), base);
+        assert_ne!(build(1, 2, 44100), base);
     }
 }

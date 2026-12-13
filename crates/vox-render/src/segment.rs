@@ -23,7 +23,7 @@ pub struct Segment {
 
 impl Segment {
     /// `range` はソースのフレーム数に収まるよう切り詰める。
-    pub(crate) fn new(data: Arc<dyn SourceSamples>, range: SourceRange) -> Segment {
+    pub fn new(data: Arc<dyn SourceSamples>, range: SourceRange) -> Segment {
         let end = range.end.min(SourceFrame(data.frames().0));
         let start = range.start.min(end);
         Segment {
@@ -50,5 +50,116 @@ impl Segment {
 
     pub fn frames(&self) -> FrameCount {
         self.range.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn span(start: u64, end: u64) -> SourceRange {
+        SourceRange {
+            start: SourceFrame(start),
+            end: SourceFrame(end),
+        }
+    }
+
+    struct VecSource {
+        samples: Vec<f32>,
+        channels: u16,
+        sample_rate: u32,
+    }
+
+    impl VecSource {
+        fn mono(samples: Vec<f32>) -> Arc<dyn SourceSamples> {
+            Arc::new(VecSource {
+                samples,
+                channels: 1,
+                sample_rate: 48000,
+            })
+        }
+    }
+
+    impl SourceSamples for VecSource {
+        fn interleaved(&self) -> &[f32] {
+            &self.samples
+        }
+        fn channels(&self) -> u16 {
+            self.channels
+        }
+        fn sample_rate(&self) -> u32 {
+            self.sample_rate
+        }
+        fn frames(&self) -> FrameCount {
+            FrameCount((self.samples.len() / self.channels as usize) as u64)
+        }
+    }
+
+    fn rd1_source() -> Arc<dyn SourceSamples> {
+        VecSource::mono(vec![0.0, -0.0, 0.5, -1.0, 1.5, 1.0e-40])
+    }
+
+    fn bits(samples: &[f32]) -> Vec<u32> {
+        samples.iter().map(|sample| sample.to_bits()).collect()
+    }
+
+    #[test]
+    fn rd1_identity_render_is_bit_exact() {
+        let segment = Segment::new(rd1_source(), span(0, 6));
+        assert_eq!(
+            bits(segment.samples()),
+            vec![
+                0x0000_0000,
+                0x8000_0000,
+                0x3F00_0000,
+                0xBF80_0000,
+                0x3FC0_0000,
+                0x0001_16C2
+            ]
+        );
+        assert_eq!(segment.frames(), FrameCount(6));
+        assert_eq!(segment.channels(), 1);
+        assert_eq!(segment.sample_rate(), 48000);
+    }
+
+    #[test]
+    fn rd1_segment_references_source_without_copy() {
+        let source = rd1_source();
+        let source_ptr = source.interleaved().as_ptr();
+        let segment = Segment::new(source, span(0, 6));
+        assert_eq!(segment.samples().as_ptr(), source_ptr);
+    }
+
+    #[test]
+    fn rd1_partial_range_is_a_slice_of_the_source() {
+        let source = rd1_source();
+        let source_ptr = source.interleaved().as_ptr();
+        let segment = Segment::new(source, span(2, 4));
+        assert_eq!(bits(segment.samples()), vec![0x3F00_0000, 0xBF80_0000]);
+        assert_eq!(segment.frames(), FrameCount(2));
+        assert_eq!(segment.samples().as_ptr(), source_ptr.wrapping_add(2));
+    }
+
+    #[test]
+    fn rd1_stereo_range_is_in_frames() {
+        let source: Arc<dyn SourceSamples> = Arc::new(VecSource {
+            samples: vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+            channels: 2,
+            sample_rate: 44100,
+        });
+        let segment = Segment::new(source, span(1, 3));
+        assert_eq!(segment.samples(), &[3.0, 4.0, 5.0, 6.0]);
+        assert_eq!(segment.frames(), FrameCount(2));
+        assert_eq!(segment.channels(), 2);
+    }
+
+    #[test]
+    fn rd1_range_end_beyond_source_is_clamped() {
+        let segment = Segment::new(rd1_source(), span(4, 7));
+        assert_eq!(segment.frames(), FrameCount(2));
+        assert_eq!(bits(segment.samples()), vec![0x3FC0_0000, 0x0001_16C2]);
+        let empty = Segment::new(rd1_source(), span(6, 6));
+        assert_eq!(empty.frames(), FrameCount(0));
+        assert!(empty.samples().is_empty());
     }
 }

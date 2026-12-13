@@ -59,6 +59,7 @@ mod settings_store;
 #[cfg(test)]
 mod settings_store_tests;
 mod source_adapter;
+mod source_segments;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod test_estimator;
 #[cfg(test)]

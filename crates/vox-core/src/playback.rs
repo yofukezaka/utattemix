@@ -35,6 +35,7 @@ use crate::registry::SourceRegistry;
 use crate::session::{SessionConfig, SessionEvent};
 use crate::settings_store::{SettingsLoad, SettingsWriter, read_settings};
 use crate::source_adapter::{PcmSource, SegmentView};
+use crate::source_segments::SourceSegments;
 
 /// 待ちの上限。 止まったテストを失敗させるためだけの値。
 const WAIT_LIMIT: Duration = Duration::from_secs(30);
@@ -139,6 +140,9 @@ pub(crate) struct Playback {
     rate_check_pending: bool,
 
     // ---- 再生用スナップショット ----
+    /// 音源を参照するセグメントの台帳。
+    source_segments: SourceSegments,
+    /// レンダリング結果の LRU。
     render_cache: RenderCache,
     tracks: HashMap<TrackId, TrackPlayback>,
     /// `tracks` の各入力が作られたソース (前の入力を引き継ぐときに、同じソースかを確かめる)。
@@ -248,6 +252,7 @@ impl Playback {
             last_transport_pushed: 0,
             selection: None,
             rate_check_pending: false,
+            source_segments: SourceSegments::new(),
             render_cache: RenderCache::new(),
             tracks: HashMap::new(),
             track_sources: HashMap::new(),
@@ -318,13 +323,13 @@ impl Playback {
     }
 
     pub(crate) fn render_count(&self) -> u64 {
-        self.render_cache.render_count()
+        self.source_segments.render_count()
     }
 
-    /// レンダリングキャッシュにセグメントがあるソースの集合 (テスト用)。
+    /// 音源を参照するセグメントの台帳にセグメントがあるソースの集合 (テスト用)。
     #[cfg(test)]
     pub(crate) fn cached_render_sources(&self) -> HashSet<SourceHash> {
-        self.render_cache.cached_sources()
+        self.source_segments.cached_sources()
     }
 
     #[cfg(test)]
@@ -498,9 +503,10 @@ impl Playback {
     /// 再生位置と再生の開始位置を 0 にし、範囲選択を外し、全トラックに新しい入力の版番号を振る
     /// (差し替えの前後で同じ `TrackId` が別のトラックを指しうるため、前の入力を引き継がない)。
     /// 新しいドキュメントのどのトラックも参照しないソースのセグメントは、レンダリングキャッシュから取り除く
-    /// (`document_changed` で新しいセグメントを得る前に行う)。
+    /// (`document_changed` で新しいセグメントを得る前に行う。 音源を参照するセグメントの台帳と、レンダリング結果の LRU の両方)。
     pub(crate) fn document_replaced(&mut self, new: &Document, registry: &SourceRegistry) {
         let keep: HashSet<SourceHash> = new.tracks().iter().map(|track| track.source).collect();
+        self.source_segments.retain_sources(&keep);
         self.render_cache.retain_sources(&keep);
         self.selection = None;
         self.operate(HeldOp::ResetToStart);
@@ -517,7 +523,7 @@ impl Playback {
         self.version_counter
     }
 
-    /// ソース全体のセグメントを、レンダリングキャッシュから得て (なければレンダリングして)、ソース全体を
+    /// ソース全体のセグメントを、音源を参照するセグメントの台帳から得て (なければ作って)、ソース全体を
     /// 1 要素で覆う列にする。 登録簿にないソースなら `None`。
     fn render_segment(
         &mut self,
@@ -530,7 +536,7 @@ impl Playback {
             start: SourceFrame(0),
             end: SourceFrame(data.frames().0),
         };
-        let segment = self.render_cache.render(source, data, range);
+        let segment = self.source_segments.get_or_create(source, data, range);
         Some(TrackPlayback::whole_source(Arc::new(SegmentView::new(
             segment,
         ))))

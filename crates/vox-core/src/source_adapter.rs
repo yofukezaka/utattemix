@@ -87,9 +87,9 @@ mod tests {
         Engine, EngineConfig, PlaybackSnapshot, TrackMix, TrackPlayback, TransportCommand,
     };
     use vox_model::{SourceFrame, SourceHash, SourceRange, TrackId};
-    use vox_render::RenderCache;
 
     use super::*;
+    use crate::source_segments::SourceSegments;
 
     fn span(start: u64, end: u64) -> SourceRange {
         SourceRange {
@@ -145,8 +145,8 @@ mod tests {
             reads,
         });
         let source_ptr = source.interleaved().as_ptr();
-        let mut cache = RenderCache::new();
-        let segment = cache.render(SourceHash([1; 32]), source, span(2, 5));
+        let mut cache = SourceSegments::new();
+        let segment = cache.get_or_create(SourceHash([1; 32]), source, span(2, 5));
         let view = SegmentView::new(segment);
         assert_eq!(view.interleaved().as_ptr(), source_ptr.wrapping_add(2));
         assert_eq!(
@@ -172,8 +172,8 @@ mod tests {
             samples: rd1_samples(),
             reads: Arc::clone(&reads),
         });
-        let mut cache = RenderCache::new();
-        let segment = cache.render(SourceHash([1; 32]), source, span(0, 6));
+        let mut cache = SourceSegments::new();
+        let segment = cache.get_or_create(SourceHash([1; 32]), source, span(0, 6));
         let (mut engine, handle) = Engine::new(48000, EngineConfig::default());
         handle.swap_snapshot(Arc::new(PlaybackSnapshot {
             tracks: vec![TrackPlayback {
