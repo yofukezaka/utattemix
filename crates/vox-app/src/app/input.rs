@@ -329,7 +329,7 @@ impl VoxApp {
         if self.selection.notes.target() != Some(target) || !self.selection.notes.contains(id) {
             self.selection.notes.select_only(target, id);
         }
-        self.open_note_menu(ctx, pos);
+        self.open_note_menu(pos);
     }
 
     /// パネルの境界 (右ペイン、下段、トラック一覧) の上か。

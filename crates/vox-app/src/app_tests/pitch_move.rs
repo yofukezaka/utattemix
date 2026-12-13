@@ -1147,7 +1147,6 @@ fn select_all_menu_and_ctrl_a_read_the_same_version() {
 // 閉じるフレームは、そのフレームの終わりに egui の記憶 (`Popup::is_any_open`) から消え、読み上げの木からは次のフレームで消える。
 
 const RESET_LABEL: &str = "音高を元に戻す";
-/// 手動値は base からわずか (10 セント = 約 2 px) にずらす。 本体の位置が A_BODY などの 16 px の高さの中に収まり、同じ位置を押せる。
 /// 音符のない場所 (x 700 は A・B・C のどれの本体からも離れている)。
 const EMPTY_SPOT: (f32, f32) = (700.0, 200.0);
 
@@ -1185,7 +1184,8 @@ impl Fixture {
         }]);
     }
 
-    /// 音符 `id` の `center.manual` を `value` にして、解析結果を入れ直す (A・B・C の 3 つ)。
+    /// A・B・C の 3 つの音符を解析結果に入れる。 `manual` の (識別子, 値) の音符は、手動の中心音高を持つ。 値は base からわずか
+    /// (10 セント = 約 2 px) にずらし、本体の位置が A_BODY などの 16 px の高さの中に収まって、同じ位置を押せるようにする。
     fn three_notes_with_manual(label: &str, manual: &[(u64, f64)]) -> Fixture {
         let mut fixture = Fixture::vocal_fixture(label);
         let mut notes = vec![note_a(), note_b(), note_c()];
@@ -1362,6 +1362,37 @@ fn pm8_a_right_press_during_a_drag_changes_nothing() {
     fixture.press_secondary(at(&fixture, B_BODY.0, B_BODY.1));
     assert_eq!(selected(&fixture).0, ids(&[1]), "選択は A のまま");
     assert!(!fixture.popup_is_open());
+}
+
+#[test]
+fn pm8_a_drag_closes_the_open_menu_and_pushes_only_the_drag_step() {
+    // メニューを開いたまま音符をドラッグすると、トランザクションの最中はメニューを閉じる
+    // (キーボードで項目を実行すると、`Session::apply` に溜まって、離したあとに余計な段が積まれる)
+    let mut fixture = Fixture::three_notes_with_manual("pm8-drag-menu", &[(2, 6110.0)]);
+    let closed = fixture.menu_count();
+    fixture.right_click(at(&fixture, B_BODY.0, B_BODY.1));
+    assert!(fixture.popup_is_open(), "メニューが開いている");
+    let history = fixture.history();
+
+    let press = at(&fixture, A_BODY.0, A_BODY.1);
+    fixture.press_with(press, NONE);
+    fixture.move_to(fixture.dragged_to(A_BODY, PX_PER_SEMITONE));
+    assert!(fixture.session().in_transaction(), "ドラッグの最中");
+    fixture.harness.run();
+    assert!(
+        !fixture.popup_is_open(),
+        "ドラッグの最中はメニューが閉じている"
+    );
+    assert_eq!(fixture.menu_count(), closed, "メニューが画面から消えた");
+
+    fixture.release_with(fixture.dragged_to(A_BODY, PX_PER_SEMITONE), NONE);
+    fixture.harness.run();
+    assert_eq!(fixture.history(), history + 1, "履歴はドラッグの 1 段だけ");
+    assert_eq!(
+        fixture.manual_of(2),
+        Some(Cents(6110.0)),
+        "B の手動値は消えない"
+    );
 }
 
 #[test]
