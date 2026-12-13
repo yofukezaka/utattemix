@@ -112,8 +112,10 @@ impl FileOps for FakeFs {
         match entries.get(path) {
             None => Err(io::ErrorKind::NotFound.into()),
             Some(entry) if entry.kind != EntryKind::Dir => Err(io::Error::other("not a directory")),
+            // 名前の降順で返す。 掃除が列挙の順に頼らず、名前の昇順に並べ直すことを確かめるため
             Some(_) => Ok(entries
                 .keys()
+                .rev()
                 .filter(|child| child.parent() == Some(path))
                 .cloned()
                 .collect()),
@@ -230,7 +232,7 @@ fn c5_one_byte_over_removes_the_oldest_until_within_the_limit() {
 
 #[test]
 fn c5_equal_times_are_removed_in_name_order() {
-    // 名前の大きいものを先に置く。 更新時刻が同じ 2 つは名前の昇順 (02 → 09) で消える
+    // 偽の `list_dir` は名前の降順 (09 → 02) で返す。 更新時刻が同じ 2 つは、並べ替えで名前の昇順 (02 → 09) になって消える
     let build = || {
         let fs = FakeFs::default();
         fs.file(&pcm(9), 100, at(1));
@@ -536,9 +538,9 @@ fn real_pcm(cache: &Path, n: u8, size: usize, secs: u64) -> PathBuf {
 #[test]
 fn real_files_are_removed_oldest_first() {
     let tmp = TempDir::new("cleanup-real");
-    // 新しいものから作る (作った順ではなく更新時刻で決まることを確かめる)
-    let newest = real_pcm(tmp.path(), 3, 100, 3);
-    let oldest = real_pcm(tmp.path(), 1, 100, 1);
+    // 名前の順と更新時刻の順を逆にする (名前や作った順ではなく、更新時刻で決まることを確かめる)
+    let newest = real_pcm(tmp.path(), 1, 100, 3);
+    let oldest = real_pcm(tmp.path(), 3, 100, 1);
     let middle = real_pcm(tmp.path(), 2, 100, 2);
 
     let report = clean_cache(
@@ -559,12 +561,13 @@ fn real_files_are_removed_oldest_first() {
 #[test]
 fn real_files_a_pcm_pinned_with_pin_is_kept() {
     let tmp = TempDir::new("cleanup-real-pinned");
-    let oldest = real_pcm(tmp.path(), 1, 100, 1);
+    // 名前の順と更新時刻の順を逆にする
+    let oldest = real_pcm(tmp.path(), 3, 100, 1);
     let middle = real_pcm(tmp.path(), 2, 100, 2);
-    let newest = real_pcm(tmp.path(), 3, 100, 3);
+    let newest = real_pcm(tmp.path(), 1, 100, 3);
     let pins = Arc::new(PcmPins::new());
     // 保護のキーは `PcmPins::pin` が作る。 消す候補のパスは掃除が作り、同じ形になる
-    let pin = pins.pin(tmp.path(), SourceHash([1; 32]));
+    let pin = pins.pin(tmp.path(), SourceHash([3; 32]));
 
     let report = clean_cache(
         tmp.path(),
@@ -591,5 +594,8 @@ fn real_files_a_pcm_pinned_with_pin_is_kept() {
         &AtomicBool::new(false),
     );
     assert_eq!(report.removed, vec![oldest.clone()]);
+    assert_eq!(report.failed, Vec::<PathBuf>::new());
+    assert_eq!(report.bytes_after, 100);
     assert!(!oldest.exists());
+    assert!(newest.exists());
 }
