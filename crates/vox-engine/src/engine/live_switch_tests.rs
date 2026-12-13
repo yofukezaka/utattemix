@@ -1,4 +1,4 @@
-//! 再生中の切り替え (クロスフェード) のテスト (feature doc f049 の X1〜X7、X9、X10。 同じレートのトラック)。
+//! 再生中の切り替え (クロスフェード) のテスト (feature doc f049 の X1〜X10。 X8 とリサンプルするトラックの X3・X9 を含む)。
 //!
 //! 出力は 48000 Hz なので、切り替えは 480 フレーム。 `Rig::read` のコールバックは 256 フレームで、
 //! 切り替えは 2 つのコールバックにまたがる。 期待値は literal で書く。
@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use vox_model::{FrameCount, FrameOffset, SourceFrame, SourceRange, TrackId};
 
 use crate::engine::EngineConfig;
-use crate::snapshot::{PlaybackSegment, SegmentContent, TrackMix, TrackPlayback};
+use crate::snapshot::{PlaybackSegment, SegmentContent, SegmentSamples, TrackMix, TrackPlayback};
 use crate::test_support::{
     Element, Rig, left, list_track, mono_track, probe_segment, right, snapshot, track_v,
     wait_until, with_mix,
@@ -601,4 +601,227 @@ fn x10_added_and_removed_tracks_switch_without_a_crossfade() {
     assert_eq!(out[0], 0.75);
     assert_eq!(out[240], 0.625);
     assert_eq!(out[480], 0.5);
+}
+
+// ---- X8: リサンプルするトラックは、リサンプラーの入力の段で混ぜる ----
+
+/// 44100 Hz、モノラルの 1000 Hz の正弦波 (振幅 0.5、位相 `phase` ラジアン) の 44100 フレーム。
+fn sine_44100(phase: f64) -> Vec<f32> {
+    (0..44100_u32)
+        .map(|i| {
+            (0.5 * (std::f64::consts::TAU * 1000.0 * f64::from(i) / 44100.0 + phase).sin()) as f32
+        })
+        .collect()
+}
+
+/// 44100 Hz の `Source` 1 要素の正弦波のトラック (識別子 1)。
+fn resampled_source() -> TrackPlayback {
+    mono_44100(sine_44100(0.0))
+}
+
+/// 44100 Hz の `Source` 1 要素のトラック (識別子 1)。
+fn mono_44100(samples: Vec<f32>) -> TrackPlayback {
+    crate::test_support::track(1, samples, 1, 44100)
+}
+
+/// 44100 Hz の `Rendered` 1 要素の、位相を 90 度ずらした正弦波のトラック (識別子 1)。 呼び出しごとに違う要素になる。
+fn resampled_rendered() -> TrackPlayback {
+    list_track(
+        1,
+        vec![(
+            0,
+            44100,
+            Element::Rendered(sine_44100(std::f64::consts::FRAC_PI_2)),
+        )],
+        1,
+        44100,
+    )
+}
+
+/// `track` だけで `start` から再生した、出力の左の `frames` フレーム。
+fn play_alone_from(start: u64, track: TrackPlayback, frames: usize) -> Vec<f32> {
+    let mut rig = Rig::new(48000, vec![track]);
+    rig.play(start);
+    left(&rig.read(frames))
+}
+
+/// 隣り合うフレームの差の絶対値の最大。
+fn max_step(values: &[f32]) -> f32 {
+    values
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]).abs())
+        .fold(0.0, f32::max)
+}
+
+#[test]
+fn x8_a_resampled_track_crossfades_before_the_resampler_without_a_new_resampler() {
+    // 再生の開始位置を変えて、入力のブロックの境が正弦波のいろいろな位相に当たるようにする
+    // (切り替えなければ、境の段差の大きさは位相による)。
+    for start in [10000, 10037, 10101, 10159, 10230] {
+        let mut rig = Rig::new(48000, vec![resampled_source()]);
+        rig.play(start);
+        let mut out = left(&rig.read(1000));
+        let serial = rig.active_serial(1);
+        let (active, spare) = (rig.handle.resampler_count(), rig.handle.spare_count());
+        assert!(serial.is_some());
+        rig.swap(vec![resampled_rendered()]);
+        assert!(rig.engine.switch.is_some());
+        out.extend(left(&rig.read(2512)));
+
+        // (a) リサンプラーは作り直さず、新旧で共有する。
+        assert_eq!(rig.active_serial(1), serial, "{start}");
+        assert_eq!(
+            (rig.handle.resampler_count(), rig.handle.spare_count()),
+            (active, spare),
+            "{start}"
+        );
+
+        // (b) 切り替えの始まりの 1 つ前から 2000 フレームの間、隣り合う差が、新旧それぞれの差の最大の大きい方と、
+        // 新旧の差の最大の 480 分の 1 の和以下。
+        let old_only = play_alone_from(start, resampled_source(), 3512);
+        let new_only = play_alone_from(start, resampled_rendered(), 3512);
+        let largest_gap = (1000..3000)
+            .map(|k| (old_only[k] - new_only[k]).abs())
+            .fold(0.0, f32::max);
+        let limit = max_step(&old_only[1000..3000]).max(max_step(&new_only[1000..3000]))
+            + largest_gap / 480.0;
+        for k in 999..3000 {
+            let step = (out[k + 1] - out[k]).abs();
+            assert!(step <= limit, "start {start}, step {k}: {step} > {limit}");
+        }
+
+        // (c) 切り替えの始まりから 2000 フレームの後は、新しい版だけで鳴らした出力とビット単位で同じ。
+        assert_eq!(
+            bits(&out[3000..3512]),
+            bits(&new_only[3000..3512]),
+            "{start}"
+        );
+    }
+}
+
+/// 44100 Hz の `Rendered` 1 要素で、解放されたスレッドの名前を記録するトラックと、その記録の置き場。
+struct Probe44100 {
+    samples: Vec<f32>,
+    dropped_name: Arc<Mutex<Option<String>>>,
+}
+
+impl SegmentSamples for Probe44100 {
+    fn interleaved(&self) -> &[f32] {
+        &self.samples
+    }
+
+    fn channels(&self) -> u16 {
+        1
+    }
+
+    fn sample_rate(&self) -> u32 {
+        44100
+    }
+
+    fn frames(&self) -> FrameCount {
+        FrameCount(self.samples.len() as u64)
+    }
+}
+
+impl Drop for Probe44100 {
+    fn drop(&mut self) {
+        *self.dropped_name.lock().unwrap() = std::thread::current().name().map(str::to_owned);
+    }
+}
+
+#[test]
+fn x8_the_old_snapshot_outlives_the_input_window() {
+    let dropped_name = Arc::new(Mutex::new(None));
+    let old = TrackPlayback {
+        track: TrackId(1),
+        segments: Arc::from(vec![PlaybackSegment {
+            range: SourceRange {
+                start: SourceFrame(0),
+                end: SourceFrame(44100),
+            },
+            content: SegmentContent::Rendered(Arc::new(Probe44100 {
+                samples: sine_44100(0.0),
+                dropped_name: Arc::clone(&dropped_name),
+            })),
+        }]),
+        input_version: 0,
+        mix: TrackMix::UNITY,
+    };
+    let mut rig = Rig::new(48000, vec![old]);
+    rig.play(10000);
+    // リサンプラーは入力を 294 フレームのブロックで先に読む。 切り替えの始まりがブロックの途中のこの位置だと、
+    // 入力の窓 (441 フレーム) が終わるのは、出力の経過 601 (リサンプラーの出力のブロックは 320 フレーム)。
+    rig.read(1160);
+    rig.swap(vec![resampled_rendered()]);
+
+    // 出力の経過が 480 (切り替えの長さ) に達した後も、リサンプラーの入力の窓が終わるまでは、切り替えを終えず、
+    // 古いスナップショットを手放さない。
+    rig.read(480);
+    assert!(rig.engine.switch.is_some());
+    assert_eq!(
+        rig.engine.switch.as_ref().map(|switch| switch.elapsed),
+        Some(480)
+    );
+    rig.read(100);
+    assert!(rig.engine.switch.is_some());
+    assert!(dropped_name.lock().unwrap().is_none());
+
+    // 窓が終われば切り替えを終えて、回収スレッドで解放する。
+    rig.read(1000);
+    assert!(rig.engine.switch.is_none());
+    assert!(wait_until(|| {
+        rig.apply_pending();
+        dropped_name.lock().unwrap().as_deref() == Some("vox-engine-reclaim")
+    }));
+}
+
+// ---- X3 (リサンプルするトラック): 音量の変更は 10 ms で切り替わる ----
+
+#[test]
+fn x3_a_volume_change_on_a_resampled_track_ramps_over_10_ms() {
+    let version = |gain| with_mix(mono_44100(vec![0.5; 44100]), gains(gain, gain));
+    let mut rig = Rig::new(48000, vec![version(1.0)]);
+    rig.play(10000);
+    rig.read(1000);
+    rig.swap(vec![version(0.5)]);
+    let out = left(&rig.read(736));
+
+    // 切り替えの最初のフレームは旧の係数、経過 480 の後の 256 フレームの最後は新しい係数 (リプルは 1e-3 とみる)。
+    assert!((out[0] - 0.5).abs() <= 1e-3, "{}", out[0]);
+    assert!((out[240] - 0.375).abs() <= 1e-3, "{}", out[240]);
+    assert!((out[735] - 0.25).abs() <= 1e-3, "{}", out[735]);
+    for k in 0..735 {
+        let step = (out[k + 1] - out[k]).abs();
+        assert!(step <= 0.5 * 0.5 / 480.0 + 1e-3, "step {k}: {step}");
+    }
+}
+
+// ---- X9 (リサンプルするトラック): 確保・解放をしない ----
+
+#[test]
+fn x9_switching_a_resampled_track_never_allocates() {
+    for callback_frames in [1_usize, 256, 4096] {
+        let old = with_mix(mono_44100(sine_44100(0.0)), gains(1.0, 1.0));
+        let new = with_mix(
+            list_track(
+                1,
+                vec![(0, 44100, Element::Rendered(sine_44100(1.0)))],
+                1,
+                44100,
+            ),
+            gains(0.5, 0.5),
+        );
+        let mut rig = Rig::new(48000, vec![old]);
+        rig.play(10000);
+        rig.read(1000);
+        rig.swap(vec![new]);
+        assert!(rig.engine.switch.is_some());
+        // `Rig::callback` が、コールバックの中の確保・解放を検出する。
+        let mut frames = 0;
+        while frames < 2000 {
+            rig.read_one_callback(callback_frames);
+            frames += callback_frames;
+        }
+        assert!(rig.engine.switch.is_none(), "{callback_frames}");
+    }
 }

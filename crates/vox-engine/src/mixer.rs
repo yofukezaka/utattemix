@@ -151,13 +151,28 @@ fn add_crossfaded(
                 old_right * keep + right * ratio,
             )
         };
-        let (left_gain, right_gain) = (
-            blend_gain(old_mix.left_gain, mix.left_gain, keep, ratio),
-            blend_gain(old_mix.right_gain, mix.right_gain, keep, ratio),
-        );
+        let (left_gain, right_gain) = gains_at(old_mix, mix, passed, length);
         frame[0] += left * left_gain;
         frame[1] += right * right_gain;
     }
+}
+
+/// 切り替えの始まりから `passed` フレーム目 (長さ `length`) の (左, 右) の係数。 経過 0 は旧の係数そのもの、経過が長さ以上は
+/// 新しい係数そのもの。 その間は、ビット単位で同じ係数なら新しい係数、違えば旧から新へ線形に切り替えた値
+/// (端の値を線形の式に任せない)。
+pub(crate) fn gains_at(old: TrackMix, new: TrackMix, passed: u64, length: u64) -> (f32, f32) {
+    if passed == 0 {
+        return (old.left_gain, old.right_gain);
+    }
+    if passed >= length {
+        return (new.left_gain, new.right_gain);
+    }
+    let ratio = passed as f32 / length as f32;
+    let keep = 1.0 - ratio;
+    (
+        blend_gain(old.left_gain, new.left_gain, keep, ratio),
+        blend_gain(old.right_gain, new.right_gain, keep, ratio),
+    )
 }
 
 /// 係数が同じ (ビット単位) なら新しい係数、違えば旧から新へ線形に切り替えた値。

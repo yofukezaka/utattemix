@@ -530,8 +530,10 @@ fn a_swap_that_only_changes_the_gains_keeps_the_resampler() {
     let serial = rig.active_serial(1);
     assert!(serial.is_some());
     rig.swap_without_resamplers(vec![resampled(0.5)]);
+    // 再生中の差し替えは、切り替えの 10 ms (480 フレーム) をかけて係数が変わる。 その後の 256 フレームを読む。
+    rig.read(480);
     let out = left(&rig.read(256));
-    // 差し替えた係数 (0.5) がすぐに鳴り、リサンプラーはそのまま。
+    // 差し替えた係数 (0.5) が鳴り、リサンプラーはそのまま。
     assert!((out[255] - 0.25).abs() <= 1e-3, "{}", out[255]);
     assert_eq!(rig.active_serial(1), serial);
 }
