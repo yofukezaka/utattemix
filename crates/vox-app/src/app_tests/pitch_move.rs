@@ -5,10 +5,11 @@
 
 use std::path::Path;
 
+use egui::Key;
 use egui::accesskit::{Role, Toggled};
 use vox_core::{Cents, NoteId, TrackId};
 
-use super::note_selection::{at, ids, three_notes_fixture};
+use super::note_selection::{at, ids, note_c, three_notes_fixture};
 use super::vocal_editor::{note, note_a, note_b};
 use super::*;
 use crate::messages::NO_TRACK_SELECTED;
@@ -764,4 +765,377 @@ fn pm6_replacing_the_document_during_a_drag_keeps_the_cleared_selection() {
     fixture.release_with(fixture.dragged_to(A_BODY, 2.0 * PX_PER_SEMITONE), NONE);
     fixture.harness.run();
     assert_eq!(selected(&fixture), (ids(&[]), None));
+}
+
+// ---- PM7: 矢印キー ----
+//
+// 場面は PM3〜PM6 と同じ (A=6000・B=6100・C=6000。 base も同じ)。 基準の音符は、起点が選ばれていれば起点、なければ
+// 元音源時刻が最も早い選んだ音符。 キーを押す 1 つの出来事が `SetNoteCenters` 1 回で、履歴を 1 段積む。
+
+const UP: Key = Key::ArrowUp;
+const DOWN: Key = Key::ArrowDown;
+
+impl Fixture {
+    /// 修飾キー `mods` つきの `key` の押下を 1 フレームに入れて処理させる (`repeat` は繰り返しの押下か)。
+    /// そのフレームの処理のあとにも、その押下が入力に残っているか (アプリも部品も消費しなかったか) を返す。
+    fn press_arrow(&mut self, mods: Modifiers, key: Key, repeat: bool) -> bool {
+        self.frame_with(vec![Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat,
+            modifiers: mods,
+        }]);
+        let remains = self.harness.ctx.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(event, Event::Key { key: pressed, pressed: true, .. } if *pressed == key)
+            })
+        });
+        self.harness.run();
+        remains
+    }
+}
+
+/// A (base 6000) の手動値を `manual` にして、A と B を選び、起点を A にした場面。
+fn fixture_with_a_at(label: &str, manual: f64) -> Fixture {
+    let mut fixture = Fixture::vocal_fixture(label);
+    let mut a = note_a();
+    a.center.manual = Some(Cents(manual));
+    fixture.install_analysis(vec![a, note_b(), note_c()], None);
+    select_in_order(&mut fixture, &[2, 1]);
+    fixture
+}
+
+#[test]
+fn pm7_arrow_with_snap_moves_to_the_next_semitone() {
+    // 基準 (A) が半音の位置の 6000: ↑ で 6100、↓ で 5900。 B は同じ量 (+100、-100) だけ動き、選んでいない C は動かない
+    let mut fixture = fixture_with_a_at("pm7a-up", 6000.0);
+    let history = fixture.history();
+    assert!(!fixture.press_arrow(NONE, UP, false), "キーを消費する");
+    assert_eq!(fixture.manual_of(1), Some(Cents(6100.0)));
+    assert_eq!(fixture.manual_of(2), Some(Cents(6200.0)));
+    assert_eq!(fixture.manual_of(3), None);
+    assert_eq!(fixture.history(), history + 1);
+
+    let mut fixture = fixture_with_a_at("pm7a-down", 6000.0);
+    fixture.press_arrow(NONE, DOWN, false);
+    assert_eq!(fixture.manual_of(1), Some(Cents(5900.0)));
+    assert_eq!(fixture.manual_of(2), Some(Cents(6000.0)));
+
+    // 基準が半音の位置の 1 セント上の 6001: ↑ で 6100 (+99)、↓ で 6000 (-1)。 B も同じ量
+    let mut fixture = fixture_with_a_at("pm7a-up-1", 6001.0);
+    fixture.press_arrow(NONE, UP, false);
+    assert_eq!(fixture.manual_of(1), Some(Cents(6100.0)));
+    assert_eq!(fixture.manual_of(2), Some(Cents(6199.0)));
+
+    let mut fixture = fixture_with_a_at("pm7a-down-1", 6001.0);
+    fixture.press_arrow(NONE, DOWN, false);
+    assert_eq!(fixture.manual_of(1), Some(Cents(6000.0)));
+    assert_eq!(fixture.manual_of(2), Some(Cents(6099.0)));
+}
+
+/// A を選び (base `base`、手動値 `manual`)、キーを押した後の A の有効値と履歴の増分を返す。
+fn press_on_lone_a(label: &str, base: f64, manual: f64, key: Key) -> (f64, usize) {
+    let mut fixture = Fixture::vocal_fixture(label);
+    let mut a = note(1, 48000, 48000, base, 0.5);
+    a.center.manual = Some(Cents(manual));
+    fixture.install_analysis(vec![a, note_b()], None);
+    select_in_order(&mut fixture, &[1]);
+    let history = fixture.history();
+    fixture.press_arrow(NONE, key, false);
+    (fixture.effective_of(1), fixture.history() - history)
+}
+
+#[test]
+fn pm7_arrow_outside_the_range_changes_nothing() {
+    // base 6050 の A が base + 1150 (7200) にあるとき、↑ の次の半音 (7300) は base + 1250 で範囲の外。 何も変えず、履歴も積まない
+    assert_eq!(press_on_lone_a("pm7b-up", 6050.0, 7200.0, UP), (7200.0, 0));
+    // 下の端も同じ。 base 6050 の A が base - 1200 (4850) にあるとき、↓ の次の半音 (4800) は範囲の外
+    assert_eq!(
+        press_on_lone_a("pm7b-down", 6050.0, 4850.0, DOWN),
+        (4850.0, 0)
+    );
+    // 境界の内側: base 6000 の A が base + 1150 (7150) にあるとき、↑ の 7200 は base + 1200 ちょうどで範囲に入る
+    assert_eq!(
+        press_on_lone_a("pm7b-edge", 6000.0, 7150.0, UP),
+        (7200.0, 1)
+    );
+    // 範囲の端にいるとき、端の外へは動かない (base 6000 の A が base + 1200 の 7200 にある)
+    assert_eq!(press_on_lone_a("pm7b-end", 6000.0, 7200.0, UP), (7200.0, 0));
+}
+
+#[test]
+fn pm7_arrow_without_snap_moves_100_cents() {
+    let mut fixture = fixture_with_a_at("pm7c-up", 6001.0);
+    fixture.set_snap(false);
+    let history = fixture.history();
+    fixture.press_arrow(NONE, UP, false);
+    assert_eq!(fixture.manual_of(1), Some(Cents(6101.0)));
+    assert_eq!(fixture.manual_of(2), Some(Cents(6200.0)));
+    assert_eq!(fixture.history(), history + 1);
+
+    fixture.press_arrow(NONE, DOWN, false);
+    assert_eq!(fixture.manual_of(1), Some(Cents(6001.0)));
+    assert_eq!(fixture.manual_of(2), Some(Cents(6100.0)));
+    assert_eq!(fixture.history(), history + 2);
+}
+
+#[test]
+fn pm7_alt_arrow_inverts_the_snap() {
+    // ON のとき、基準 6001 から Alt+↑ は 100 セント (6101)
+    let mut fixture = fixture_with_a_at("pm7d-on", 6001.0);
+    fixture.press_arrow(ALT, UP, false);
+    assert_eq!(fixture.manual_of(1), Some(Cents(6101.0)));
+    assert_eq!(fixture.manual_of(2), Some(Cents(6200.0)));
+
+    let mut fixture = fixture_with_a_at("pm7d-on-down", 6001.0);
+    fixture.press_arrow(ALT, DOWN, false);
+    assert_eq!(fixture.manual_of(1), Some(Cents(5901.0)));
+
+    // OFF のとき、6001 から Alt+↑ は次の半音 (6100)
+    let mut fixture = fixture_with_a_at("pm7d-off", 6001.0);
+    fixture.set_snap(false);
+    fixture.press_arrow(ALT, UP, false);
+    assert_eq!(fixture.manual_of(1), Some(Cents(6100.0)));
+    assert_eq!(fixture.manual_of(2), Some(Cents(6199.0)));
+
+    let mut fixture = fixture_with_a_at("pm7d-off-down", 6001.0);
+    fixture.set_snap(false);
+    fixture.press_arrow(ALT, DOWN, false);
+    assert_eq!(fixture.manual_of(1), Some(Cents(6000.0)));
+}
+
+#[test]
+fn pm7_shift_arrow_moves_10_cents_regardless_of_snap() {
+    for snap in [true, false] {
+        let mut fixture = fixture_with_a_at(&format!("pm7e-{snap}"), 6001.0);
+        fixture.set_snap(snap);
+        let history = fixture.history();
+        fixture.press_arrow(SHIFT, UP, false);
+        assert_eq!(fixture.manual_of(1), Some(Cents(6011.0)), "snap = {snap}");
+        assert_eq!(fixture.manual_of(2), Some(Cents(6110.0)), "snap = {snap}");
+        fixture.press_arrow(SHIFT, DOWN, false);
+        fixture.press_arrow(SHIFT, DOWN, false);
+        assert_eq!(fixture.manual_of(1), Some(Cents(5991.0)), "snap = {snap}");
+        assert_eq!(fixture.history(), history + 3, "snap = {snap}");
+    }
+}
+
+/// C を base 4800・手動値を上端 (6000) の手前 `short` セントにして、A・B・C を選んだ場面 (起点は C)。
+fn fixture_with_c_short_of_the_end(label: &str, short: f64) -> Fixture {
+    let mut fixture = Fixture::vocal_fixture(label);
+    let mut c = note(3, 240_000, 24_000, 4800.0, 1.0);
+    c.center.manual = Some(Cents(6000.0 - short));
+    fixture.install_analysis(vec![note_a(), note_b(), c], None);
+    select_all_three(&mut fixture);
+    fixture
+}
+
+#[test]
+fn pm7_a_100_cent_move_stops_50_cents_short() {
+    // 100 セントの動き (スナップ OFF の ↑) で、C が端の手前 50 にあると、全体が 50 動いて止まる
+    let mut fixture = fixture_with_c_short_of_the_end("pm7f-50", 50.0);
+    fixture.set_snap(false);
+    let history = fixture.history();
+    fixture.press_arrow(NONE, UP, false);
+    assert_eq!(fixture.manual_of(3), Some(Cents(6000.0)));
+    assert_eq!(fixture.manual_of(1), Some(Cents(6050.0)));
+    assert_eq!(fixture.manual_of(2), Some(Cents(6150.0)));
+    assert_eq!(fixture.history(), history + 1);
+
+    // 境界の外側: 端の手前が 150 なら、100 全部動く
+    let mut fixture = fixture_with_c_short_of_the_end("pm7f-150", 150.0);
+    fixture.set_snap(false);
+    fixture.press_arrow(NONE, UP, false);
+    assert_eq!(fixture.manual_of(3), Some(Cents(5950.0)));
+    assert_eq!(fixture.manual_of(1), Some(Cents(6100.0)));
+    assert_eq!(fixture.manual_of(2), Some(Cents(6200.0)));
+}
+
+#[test]
+fn pm7_a_10_cent_move_stops_5_cents_short() {
+    let mut fixture = fixture_with_c_short_of_the_end("pm7g-5", 5.0);
+    let history = fixture.history();
+    fixture.press_arrow(SHIFT, UP, false);
+    assert_eq!(fixture.manual_of(3), Some(Cents(6000.0)));
+    assert_eq!(fixture.manual_of(1), Some(Cents(6005.0)));
+    assert_eq!(fixture.manual_of(2), Some(Cents(6105.0)));
+    assert_eq!(fixture.history(), history + 1);
+
+    // 境界の外側: 端の手前が 15 なら、10 全部動く
+    let mut fixture = fixture_with_c_short_of_the_end("pm7g-15", 15.0);
+    fixture.press_arrow(SHIFT, UP, false);
+    assert_eq!(fixture.manual_of(3), Some(Cents(5995.0)));
+    assert_eq!(fixture.manual_of(1), Some(Cents(6010.0)));
+    assert_eq!(fixture.manual_of(2), Some(Cents(6110.0)));
+}
+
+#[test]
+fn pm7_a_note_at_the_end_stops_the_whole_selection_without_a_step() {
+    // C が端 (上端 6000) にいるとき、100 セントの動きの範囲は 0 で、全体が動かない。 履歴も積まない
+    let mut fixture = fixture_with_c_short_of_the_end("pm7h", 0.0);
+    fixture.set_snap(false);
+    let history = fixture.history();
+    fixture.press_arrow(NONE, UP, false);
+    assert_eq!(fixture.effective_of(1), 6000.0);
+    assert_eq!(fixture.effective_of(2), 6100.0);
+    assert_eq!(fixture.effective_of(3), 6000.0);
+    assert_eq!(fixture.history(), history);
+}
+
+#[test]
+fn pm7_one_press_pushes_one_step_and_a_repeat_also_moves() {
+    let mut fixture = fixture_with_a_at("pm7i", 6000.0);
+    let history = fixture.history();
+    fixture.press_arrow(NONE, UP, false);
+    assert_eq!(fixture.manual_of(1), Some(Cents(6100.0)));
+    assert_eq!(fixture.history(), history + 1, "1 回の押下で 1 段");
+    // 押し続けたときの繰り返しの押下も動かし、1 回ごとに 1 段積む
+    fixture.press_arrow(NONE, UP, true);
+    assert_eq!(fixture.manual_of(1), Some(Cents(6200.0)));
+    assert_eq!(fixture.history(), history + 2);
+    fixture.press_arrow(NONE, UP, true);
+    assert_eq!(fixture.manual_of(1), Some(Cents(6300.0)));
+    assert_eq!(fixture.history(), history + 3);
+
+    // 1 回の Undo で、1 回の押下が戻る
+    fixture.session_mut().undo();
+    fixture.harness.run();
+    assert_eq!(fixture.manual_of(1), Some(Cents(6200.0)));
+}
+
+#[test]
+fn pm7_the_reference_is_the_anchor_or_else_the_earliest_selected_note() {
+    // B (6100)・C (手動値 6001) を選ぶ。 起点が C: 基準は C で、↑ は 6100 (+99)。 B は 6199
+    let setup = |label: &str| {
+        let mut fixture = Fixture::vocal_fixture(label);
+        let mut c = note_c();
+        c.center.manual = Some(Cents(6001.0));
+        fixture.install_analysis(vec![note_a(), note_b(), c], None);
+        fixture
+    };
+    let mut fixture = setup("pm7j-anchor");
+    select_in_order(&mut fixture, &[2, 3]);
+    fixture.press_arrow(NONE, UP, false);
+    assert_eq!(fixture.manual_of(3), Some(Cents(6100.0)));
+    assert_eq!(fixture.manual_of(2), Some(Cents(6199.0)));
+
+    // 起点 (A) が選ばれていないとき、基準は選んだ音符のうち元音源時刻が最も早い B (6100)。 ↑ は +100、C は 6101
+    let mut fixture = setup("pm7j-earliest");
+    select_in_order(&mut fixture, &[2, 3, 1]);
+    let track = fixture.track_id(0);
+    fixture.set_note_selection(|notes| notes.toggle(track, NoteId(1)));
+    assert_eq!(selected(&fixture), (ids(&[2, 3]), Some(NoteId(1))));
+    fixture.press_arrow(NONE, UP, false);
+    assert_eq!(fixture.manual_of(2), Some(Cents(6200.0)));
+    assert_eq!(fixture.manual_of(3), Some(Cents(6101.0)));
+    assert_eq!(fixture.manual_of(1), None);
+}
+
+#[test]
+fn pm7_nothing_happens_without_a_selection_in_a_text_field_or_with_the_mixer() {
+    // 選択がないとき: 何も変わらず、キーも消費しない
+    let mut fixture = three_notes_fixture("pm7k-none");
+    let history = fixture.history();
+    assert!(
+        fixture.press_arrow(NONE, UP, false),
+        "選択がないのでキーが残る"
+    );
+    assert_eq!(fixture.manual_of(1), None);
+    assert_eq!(fixture.history(), history);
+
+    // 文字の入力欄にフォーカスがあるとき (入力欄が自分のために矢印キーを使う)
+    let mut fixture = three_notes_fixture("pm7k-text");
+    select_in_order(&mut fixture, &[1]);
+    fixture.show_detail();
+    fixture.click_row(0);
+    fixture.focus_field("名前");
+    let history = fixture.history();
+    fixture.press_arrow(NONE, UP, false);
+    assert_eq!(fixture.manual_of(1), None);
+    assert_eq!(fixture.history(), history);
+
+    // 下段がミキサーのとき
+    let mut fixture = three_notes_fixture("pm7k-mixer");
+    select_in_order(&mut fixture, &[1]);
+    fixture.click_button("ミキサー");
+    let history = fixture.history();
+    assert!(
+        fixture.press_arrow(NONE, UP, false),
+        "ミキサーではキーが残る"
+    );
+    assert_eq!(fixture.manual_of(1), None);
+    assert_eq!(fixture.history(), history);
+
+    // 表示対象がないとき
+    let mut fixture = Fixture::new("pm7k-no-target");
+    assert!(fixture.press_arrow(NONE, UP, false));
+}
+
+#[test]
+fn pm7_alt_shift_arrow_is_not_assigned() {
+    let mut fixture = fixture_with_a_at("pm7l", 6000.0);
+    let history = fixture.history();
+    for key in [UP, DOWN] {
+        assert!(
+            fixture.press_arrow(ALT_SHIFT, key, false),
+            "Alt+Shift+{key:?} は割り当てない。 キーが残る"
+        );
+    }
+    assert_eq!(fixture.manual_of(1), Some(Cents(6000.0)));
+    assert_eq!(fixture.history(), history);
+}
+
+#[test]
+fn pm7_an_arrow_during_a_drag_does_nothing() {
+    // Review Focus 3: ドラッグ (トランザクション) の最中の矢印キーは何もしない。 離したあとに、予期しない段が積まれない
+    let mut fixture = three_notes_fixture("pm7m");
+    let history = fixture.history();
+    let press = at(&fixture, A_BODY.0, A_BODY.1);
+    fixture.press_with(press, NONE);
+    fixture.move_to(fixture.dragged_to(A_BODY, PX_PER_SEMITONE));
+    assert!(fixture.session().in_transaction(), "ドラッグの最中");
+    assert_eq!(fixture.manual_of(1), Some(Cents(6100.0)));
+
+    fixture.press_arrow(NONE, UP, false);
+    assert_eq!(
+        fixture.manual_of(1),
+        Some(Cents(6100.0)),
+        "矢印キーで動かない"
+    );
+    assert!(fixture.session().in_transaction());
+
+    fixture.release_with(fixture.dragged_to(A_BODY, PX_PER_SEMITONE), NONE);
+    fixture.harness.run();
+    assert_eq!(fixture.manual_of(1), Some(Cents(6100.0)));
+    assert_eq!(fixture.history(), history + 1, "履歴はドラッグの 1 段だけ");
+
+    // 押したままのまま別の矢印キーを押して離しても、同じ
+    fixture.session_mut().undo();
+    fixture.harness.run();
+    fixture.press_with(press, NONE);
+    fixture.move_to(fixture.dragged_to(A_BODY, PX_PER_SEMITONE));
+    fixture.press_arrow(SHIFT, DOWN, false);
+    fixture.release_with(fixture.dragged_to(A_BODY, PX_PER_SEMITONE), NONE);
+    fixture.harness.run();
+    assert_eq!(fixture.history(), history + 1);
+}
+
+#[test]
+fn select_all_menu_and_ctrl_a_read_the_same_version() {
+    // 持ち越し (f051): ドラッグの最中も、メニューの有効の判定 (`target_has_notes`) と Ctrl+A の実行が、同じ版
+    // (`document()`) を読む。 どちらも音符がある (A・B・C) ので、有効で、Ctrl+A はすべてを選ぶ
+    let mut fixture = three_notes_fixture("select-all-version");
+    let press = at(&fixture, A_BODY.0, A_BODY.1);
+    fixture.press_with(press, NONE);
+    fixture.move_to(fixture.dragged_to(A_BODY, PX_PER_SEMITONE));
+    assert!(fixture.session().in_transaction(), "ドラッグの最中");
+    assert_eq!(
+        fixture.manual_of(1),
+        Some(Cents(6100.0)),
+        "仮の版は動いている"
+    );
+    assert!(fixture.app().target_has_notes());
+    assert!(!fixture.press_key_in_one_frame(CTRL, Key::A));
+    assert_eq!(fixture.selected_note_ids(), ids(&[1, 2, 3]));
 }

@@ -89,7 +89,7 @@ impl Fixture {
 
     /// 修飾キー `mods` つきの `key` の押下を、1 つのフレームに入れて処理させる。 そのフレームの処理のあとにも、
     /// その押下が入力に残っているか (アプリも部品も消費しなかったか) を返す。 そのあと、落ち着くまで描く。
-    fn press_key_in_one_frame(&mut self, mods: Modifiers, key: Key) -> bool {
+    pub(super) fn press_key_in_one_frame(&mut self, mods: Modifiers, key: Key) -> bool {
         self.frame_with(vec![Event::Key {
             key,
             physical_key: None,
@@ -302,7 +302,7 @@ fn band_fill() -> Color32 {
 }
 
 /// 音符 C (識別子 3): 5.0〜5.5 秒 (x 500〜550)、A と同じ高さ (y 33.5〜49.5)。
-fn note_c() -> vox_core::Note {
+pub(super) fn note_c() -> vox_core::Note {
     note(3, 240_000, 24_000, 6000.0, 1.0)
 }
 

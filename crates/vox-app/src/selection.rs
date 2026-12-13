@@ -40,7 +40,6 @@ impl NoteSelection {
     }
 
     /// 起点の音符。
-    #[cfg_attr(not(test), expect(dead_code))]
     pub fn anchor(&self) -> Option<NoteId> {
         self.anchor
     }

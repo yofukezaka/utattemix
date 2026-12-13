@@ -792,9 +792,10 @@ impl VoxApp {
         self.note_selection_document = Some(document);
     }
 
-    /// 表示対象のトラックが、音符を 1 つ以上持つか (確定した版で見る)。 「すべての音符を選択」を有効にする条件。
-    fn target_has_notes(&self) -> bool {
-        let document = self.session.committed_document();
+    /// 表示対象のトラックが、音符を 1 つ以上持つか (今の版 = トランザクションの最中は仮の版で見る)。
+    /// 「すべての音符を選択」を有効にする条件。 実行する `select_all_notes` と Ctrl+A の判定も同じ版を読む。
+    pub(crate) fn target_has_notes(&self) -> bool {
+        let document = self.session.document();
         vocal_editor_target(self.selection.track, document)
             .and_then(|target| document.tracks().iter().find(|track| track.id == target))
             .and_then(|track| track.analysis.as_ref())

@@ -50,7 +50,6 @@ pub fn free_amount(mouse_diff: f64, range: MoveRange) -> f64 {
 }
 
 /// 今の値 `reference` より上 (`up` が偽なら下) で最も近い半音の位置への量。 範囲の外なら `None`。
-#[cfg_attr(not(test), expect(dead_code))]
 pub fn next_semitone_amount(reference: f64, up: bool, range: MoveRange) -> Option<f64> {
     let position = reference / SEMITONE_CENTS;
     let target = if up {
@@ -64,7 +63,6 @@ pub fn next_semitone_amount(reference: f64, up: bool, range: MoveRange) -> Optio
 
 /// 100 セント・10 セントの動き `step` を範囲に収める。
 /// 範囲が空 (low > high) のときは `high` を返す。
-#[cfg_attr(not(test), expect(dead_code))]
 pub fn clamped_step(step: f64, range: MoveRange) -> f64 {
     step.max(range.low).min(range.high)
 }

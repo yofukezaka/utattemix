@@ -13,7 +13,7 @@
 //! 変えず、履歴を積まない。 音符を動かす操作だけがトランザクションを使う。
 
 use eframe::egui::{Modifiers, Pos2, Rect};
-use vox_core::{Cents, Command, Document, NoteId, Session, TrackId};
+use vox_core::{Cents, Command, Document, NoteId, Session, SourceFrame, TrackId};
 
 use crate::edit_tool::{CancelKind, EditTool, ToolState};
 use crate::interaction::DRAG_THRESHOLD_PX;
@@ -124,12 +124,23 @@ fn apply_press(kind: PressKind, env: &mut NoteSelectEnv<'_>, target: TrackId, id
     }
 }
 
-/// 選んだ音符 (表示対象 `target` の) の (識別子, base, 有効値)。
-fn selected_centers(
+/// 選んだ音符の、動かす量の計算に使う値。
+pub(crate) struct SelectedNote {
+    pub id: NoteId,
+    /// 解析した中心音高 (`center.base`)。
+    pub base: f64,
+    /// 今の有効値 (`center.effective()`)。
+    pub effective: f64,
+    /// 元音源時刻 (`src.start`)。
+    pub start: SourceFrame,
+}
+
+/// 選んだ音符 (表示対象 `target` の) を、フレーズの順に返す。
+pub(crate) fn selected_notes(
     document: &Document,
     selection: &NoteSelection,
     target: TrackId,
-) -> Vec<(NoteId, f64, f64)> {
+) -> Vec<SelectedNote> {
     if selection.target() != Some(target) {
         return Vec::new();
     }
@@ -146,7 +157,12 @@ fn selected_centers(
         .iter()
         .flat_map(|phrase| phrase.notes())
         .filter(|note| selection.contains(note.id))
-        .map(|note| (note.id, note.center.base.0, note.center.effective().0))
+        .map(|note| SelectedNote {
+            id: note.id,
+            base: note.center.base.0,
+            effective: note.center.effective().0,
+            start: note.src.start,
+        })
         .collect()
 }
 
@@ -211,23 +227,23 @@ impl EditTool for NoteSelectTool {
         let Some(target) = env.target else {
             return false;
         };
-        let centers = selected_centers(env.document, env.selection, target);
-        let Some(grabbed_start) = centers
+        let notes = selected_notes(env.document, env.selection, target);
+        let Some(grabbed_start) = notes
             .iter()
-            .find(|(id, _, _)| *id == grabbed)
-            .map(|(_, _, start)| *start)
+            .find(|note| note.id == grabbed)
+            .map(|note| note.effective)
         else {
             return false;
         };
-        let bases_and_starts: Vec<(f64, f64)> = centers
+        let bases_and_starts: Vec<(f64, f64)> = notes
             .iter()
-            .map(|(_, base, start)| (*base, *start))
+            .map(|note| (note.base, note.effective))
             .collect();
         self.drag = Some(NoteDrag {
             track: target,
             grabbed,
             grabbed_start,
-            items: centers.iter().map(|(id, _, start)| (*id, *start)).collect(),
+            items: notes.iter().map(|note| (note.id, note.effective)).collect(),
             range: move_range(&bases_and_starts),
         });
         true
