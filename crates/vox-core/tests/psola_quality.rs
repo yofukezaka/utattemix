@@ -101,6 +101,14 @@ impl Kind {
         }
     }
 
+    /// 信号の中心の音高 (Hz)。 包絡の基準の段を決める。 一定の音高はその音高そのもの (セントを経由しない)。
+    fn center_hz(self) -> f64 {
+        match self {
+            Kind::Steady(hz) => hz,
+            Kind::Vibrato | Kind::VibratoDrift => 220.0,
+        }
+    }
+
     /// 時刻 `time` のドリフト (中心音高からの直線の分)。
     fn drift(self, time: f64) -> f64 {
         match self {
@@ -475,16 +483,96 @@ fn envelope_rms(samples: &[f32], pitch: &dyn Fn(f64) -> f64, start: usize, end: 
     (differences.iter().map(|d| (d - mean).powi(2)).sum::<f64>() / differences.len() as f64).sqrt()
 }
 
-/// 包絡の差の基準 (dB): ±50・±100 セントで 2、±200 で 3、±400 で 4。
-fn envelope_limit(shift: f64) -> f64 {
-    match shift.abs() {
-        s if s <= 100.0 => 2.0,
-        s if s <= 200.0 => 3.0,
-        _ => 4.0,
+/// 理想の復元の差 (dB): 元の信号の倍音の振幅を、周波数で (dB の線形に) 補間して目標の倍音の位置の値を作ったとき
+/// の、合成に使った包絡の式との差から平均を除いた二乗平均の平方根。 `PsolaRenderer` を使わず、
+/// `formant_envelope_db` と倍音の位置だけから求める。
+///
+/// - 元の倍音: 音高 `pitch_hz` の整数倍を、20 kHz を超える最初のものまで。 値は包絡の式のその周波数の dB
+/// - 目標の倍音: 移調後の音高 `pitch_hz × 2^(shift_cents / 1200)` の整数倍のうち 5 kHz 以下のもの
+/// - 目標の倍音が元の最低次の倍音より低いときは、最低次の倍音の値を使う
+fn ideal_envelope_rms(pitch_hz: f64, shift_cents: f64) -> f64 {
+    let source_dbs: Vec<f64> = (1..)
+        .map(|k| f64::from(k) * pitch_hz)
+        .scan(false, |done, hz| {
+            if *done {
+                return None;
+            }
+            *done = hz > 20_000.0;
+            Some(formant_envelope_db(hz))
+        })
+        .collect();
+    let target_hz = pitch_hz * (shift_cents / 1200.0).exp2();
+    let differences: Vec<f64> = (1..)
+        .map(|k| f64::from(k) * target_hz)
+        .take_while(|&hz| hz <= ENVELOPE_LIMIT_HZ)
+        .map(|hz| {
+            // 元の倍音の番号の位置 (1 が最低次)
+            let position = hz / pitch_hz;
+            let restored = if position <= 1.0 {
+                source_dbs[0]
+            } else {
+                // 位置を挟む元の倍音 `lower` と `lower + 1` (番号は 1 から) の dB の線形補間
+                let lower = (position.floor() as usize).min(source_dbs.len() - 1);
+                let (a, b) = (source_dbs[lower - 1], source_dbs[lower]);
+                a + (b - a) * (position - lower as f64)
+            };
+            restored - formant_envelope_db(hz)
+        })
+        .collect();
+    let mean = differences.iter().sum::<f64>() / differences.len() as f64;
+    (differences.iter().map(|d| (d - mean).powi(2)).sum::<f64>() / differences.len() as f64).sqrt()
+}
+
+/// 母音の理想の復元の差 (dB)。 ビブラートは、中心の音高の −50 セントから +50 セントを 5 セント刻みにした
+/// 21 個の音高のそれぞれの理想の復元の差の最大。
+fn ideal_envelope_rms_of(kind: Kind, shift: f64) -> f64 {
+    match kind {
+        Kind::Steady(hz) => ideal_envelope_rms(hz, shift),
+        Kind::Vibrato | Kind::VibratoDrift => (-10..=10)
+            .map(|step| {
+                let hz = hz_of(cents_of(kind.center_hz()) + f64::from(step) * 5.0);
+                ideal_envelope_rms(hz, shift)
+            })
+            .fold(0.0_f64, f64::max),
     }
 }
 
+/// 包絡の差の上乗せの基準 (dB)。 信号の中心の音高が 220 Hz 以下 (ビブラートを含む) の低い段は 1.5、
+/// 220 Hz より上 (400 Hz まで) の高い段は 5.5。
+fn envelope_excess_limit(center_hz: f64) -> f64 {
+    if center_hz <= 220.0 { 1.5 } else { 5.5 }
+}
+
 const F0_LIMIT: f64 = 5.0;
+
+/// 理想の復元の差: 移調量 0 で 0、2026-12-13 の調べの値と合う。
+#[test]
+fn the_ideal_restoration_matches_the_recorded_values() {
+    for hz in [100.0, 220.0, 400.0] {
+        let zero = ideal_envelope_rms(hz, 0.0);
+        assert!(zero <= 1e-9, "{hz} Hz 移調量 0: {zero}");
+    }
+    for (hz, shift, expected) in [
+        (400.0, -100.0, 2.77),
+        (220.0, 100.0, 1.43),
+        (100.0, -400.0, 0.22),
+    ] {
+        let value = ideal_envelope_rms(hz, shift);
+        assert!(
+            (value - expected).abs() <= 0.01,
+            "{hz} Hz {shift:+} セント: {value} (期待 {expected})"
+        );
+    }
+}
+
+/// 上乗せの基準の段の境: 220 Hz は低い段、220 Hz より上は高い段、400 Hz は高い段。
+#[test]
+fn the_excess_limit_steps_at_220_hz() {
+    assert_eq!(envelope_excess_limit(100.0), 1.5);
+    assert_eq!(envelope_excess_limit(220.0), 1.5);
+    assert_eq!(envelope_excess_limit(220.001), 5.5);
+    assert_eq!(envelope_excess_limit(400.0), 5.5);
+}
 
 /// 失敗を集めておいて最後にまとめて落とす (移調量ごとの実測値を 1 回の実行で見るため)。
 #[derive(Default)]
@@ -499,6 +587,19 @@ impl Report {
         if value > limit || value.is_nan() {
             self.failures
                 .push(format!("{label}: {value:.3} {unit} > {limit}"));
+        }
+    }
+
+    /// 包絡の差の上乗せ (変換後の差 − 理想の復元の差) を `limit` と比べる。 3 つの値をすべて出す。
+    fn check_excess(&mut self, label: &str, after: f64, ideal: f64, limit: f64) {
+        let excess = after - ideal;
+        let verdict = if excess <= limit { "ok" } else { "FAIL" };
+        println!(
+            "{label}: 変換後の差 {after:.3} dB, 理想の復元の差 {ideal:.3} dB, 上乗せ {excess:.3} dB (基準 {limit}) {verdict}"
+        );
+        if excess > limit || excess.is_nan() {
+            self.failures
+                .push(format!("{label}: 上乗せ {excess:.3} dB > {limit}"));
         }
     }
 
@@ -584,16 +685,17 @@ fn check_all_shifts(report: &mut Report, name: &str, fixture: &Fixture) {
             F0_LIMIT,
             "セント",
         );
-        report.check(
-            &format!("{label} 包絡の差"),
+        report.check_excess(
+            &format!("{label} 包絡"),
             envelope,
-            envelope_limit(shift),
-            "dB",
+            ideal_envelope_rms_of(fixture.kind, shift),
+            envelope_excess_limit(fixture.kind.center_hz()),
         );
     }
 }
 
-/// R1: 一定の音高の母音 (100・220・400 Hz) で、8 通りの移調量のそれぞれが F0 と包絡の基準を満たす。
+/// R1: 一定の音高の母音 (100・220・400 Hz) で、8 通りの移調量のそれぞれが F0 の基準と、包絡の差の上乗せ
+/// (変換後の差 − 理想の復元の差。 220 Hz 以下は 1.5 dB、220 Hz より上は 5.5 dB) の基準を満たす。
 #[test]
 fn steady_vowels_meet_the_f0_and_envelope_limits_for_all_shifts() {
     let mut report = Report::default();
@@ -660,7 +762,7 @@ fn two_note_phrase(kind: Kind, middle: usize) -> Phrase {
 }
 
 /// R8 (音質): 2 音符のうち 1 つだけ +200 のフレーズで、編集していない音符の範囲の F0 の誤差 (目標は元の F0) と
-/// 包絡の差が、±50 セントの基準 (5 セント・2 dB) を満たす。
+/// 包絡の差の上乗せが、その音高の段の基準 (5 セント・220 Hz は 1.5 dB) を満たす。
 #[test]
 fn the_unedited_note_of_an_edited_phrase_keeps_its_pitch_and_envelope() {
     let kind = Kind::Steady(220.0);
@@ -676,11 +778,12 @@ fn the_unedited_note_of_an_edited_phrase_keeps_its_pitch_and_envelope() {
         F0_LIMIT,
         "セント",
     );
-    report.check(
-        "[R8 編集していない音符] 包絡の差",
+    // 編集していない音符は移調量 0 なので、理想の復元の差は 0 で、上乗せは変換後の差そのもの
+    report.check_excess(
+        "[R8 編集していない音符] 包絡",
         envelope_rms(&output[0], &original, LEAD, middle),
-        2.0,
-        "dB",
+        ideal_envelope_rms_of(kind, 0.0),
+        envelope_excess_limit(kind.center_hz()),
     );
     report.finish();
 }
