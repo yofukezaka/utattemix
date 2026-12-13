@@ -75,8 +75,6 @@ struct NoteDrag {
     items: Vec<(NoteId, f64)>,
     /// 動かせる量の範囲。
     range: MoveRange,
-    /// 仮の版に 1 度でも `SetNoteCenters` を当てたか。
-    applied: bool,
 }
 
 /// 音符を選ぶ操作。
@@ -231,7 +229,6 @@ impl EditTool for NoteSelectTool {
             grabbed_start,
             items: centers.iter().map(|(id, _, start)| (*id, *start)).collect(),
             range: move_range(&bases_and_starts),
-            applied: false,
         });
         true
     }
@@ -260,8 +257,10 @@ impl EditTool for NoteSelectTool {
         } else {
             free_amount(mouse_diff, drag.range)
         };
-        // 一度も動かしていない間は、動かさない量では何もしない (手動値を持たない音符に値を作らない)
-        if amount == 0.0 && !drag.applied {
+        // 動かさない量 (押した位置に戻った) では、仮の版を押した時点の版に戻す。 手動値を持たなかった音符も、
+        // 手動値のない状態に戻り、離しても履歴を積まない
+        if amount == 0.0 {
+            session.revert_transaction_draft();
             return;
         }
         let centers = drag
@@ -277,7 +276,6 @@ impl EditTool for NoteSelectTool {
                 (*id, Cents(value))
             })
             .collect();
-        drag.applied = true;
         session.update_transaction(Command::SetNoteCenters {
             track: drag.track,
             centers,

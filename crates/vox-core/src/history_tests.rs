@@ -543,6 +543,58 @@ fn committed_document_does_not_include_the_draft() {
 }
 
 #[test]
+fn reverting_the_draft_returns_to_the_base_and_the_commit_pushes_nothing() {
+    let mut fixture = Fixture::new("revert-draft");
+    fixture.reset(1);
+    let session = &mut fixture.session;
+    assert!(session.apply(set_volume(T1, -3.0)));
+    let history = session.history_len();
+
+    assert!(session.begin_transaction());
+    session.update_transaction(set_volume(T1, -9.0));
+    assert_eq!(track(session, T1).volume_db, -9.0);
+    assert!(**session.document() != **session.committed_document());
+
+    session.revert_transaction_draft();
+
+    // 仮の版が基の版 (始めたときの版) に戻り、トランザクションは続く
+    assert!(session.in_transaction());
+    assert!(Arc::ptr_eq(
+        session.document(),
+        session.committed_document()
+    ));
+    assert_eq!(track(session, T1).volume_db, -3.0);
+    // 戻した後も、続けて更新できる
+    session.update_transaction(set_volume(T1, -6.0));
+    assert_eq!(track(session, T1).volume_db, -6.0);
+    session.revert_transaction_draft();
+    assert!(!session.commit_transaction());
+    assert_eq!(session.history_len(), history);
+    assert_eq!(track(session, T1).volume_db, -3.0);
+}
+
+#[test]
+fn reverting_the_draft_outside_a_transaction_or_without_a_change_does_nothing() {
+    let mut fixture = Fixture::new("revert-draft-none");
+    fixture.reset(1);
+    let session = &mut fixture.session;
+    assert!(session.apply(set_volume(T1, -3.0)));
+    let before = Arc::clone(session.document());
+
+    // トランザクションの最中でない
+    session.revert_transaction_draft();
+    assert!(Arc::ptr_eq(session.document(), &before));
+    assert!(!session.in_transaction());
+
+    // 最中だが、仮の版が基の版と同じ
+    assert!(session.begin_transaction());
+    session.revert_transaction_draft();
+    assert!(session.in_transaction());
+    assert!(Arc::ptr_eq(session.document(), &before));
+    assert!(!session.commit_transaction());
+}
+
+#[test]
 fn commit_with_the_value_at_begin_pushes_nothing() {
     let mut fixture = Fixture::new("same-value");
     fixture.reset(1);

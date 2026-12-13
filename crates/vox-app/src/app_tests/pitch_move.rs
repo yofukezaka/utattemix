@@ -442,6 +442,43 @@ fn pm3_returning_to_the_press_point_pushes_no_step() {
 }
 
 #[test]
+fn pm3_returning_a_note_without_a_manual_value_to_the_press_point_keeps_it_unset() {
+    // A は手動値を持たない。 動かしてから押した位置に戻して離すと、手動値は None のままで、履歴も増えない
+    let mut fixture = three_notes_fixture("pm3f");
+    let history = fixture.history();
+    let press = at(&fixture, A_BODY.0, A_BODY.1);
+    fixture.press_with(press, NONE);
+    fixture.move_to(fixture.dragged_to(A_BODY, PX_PER_SEMITONE));
+    assert_eq!(fixture.manual_of(1), Some(Cents(6100.0)), "途中は仮の版");
+    fixture.move_to(press);
+    assert_eq!(fixture.manual_of(1), None, "戻すと仮の版も手動値なし");
+    fixture.move_to(fixture.dragged_to(A_BODY, PX_PER_SEMITONE));
+    assert_eq!(fixture.manual_of(1), Some(Cents(6100.0)), "また動かせる");
+    fixture.release_with(press, NONE);
+    fixture.harness.run();
+    assert_eq!(fixture.manual_of(1), None);
+    assert_eq!(fixture.history(), history);
+    assert!(!fixture.session().in_transaction());
+}
+
+#[test]
+fn pm5_returning_every_selected_note_to_the_press_point_keeps_them_unset() {
+    let mut fixture = three_notes_fixture("pm5e");
+    select_all_three(&mut fixture);
+    let history = fixture.history();
+    let press = at(&fixture, B_BODY.0, B_BODY.1);
+    fixture.press_with(press, NONE);
+    fixture.move_to(fixture.dragged_to(B_BODY, 2.0 * PX_PER_SEMITONE));
+    assert_eq!(fixture.manual_of(3), Some(Cents(6200.0)));
+    fixture.release_with(press, NONE);
+    fixture.harness.run();
+    for id in [1, 2, 3] {
+        assert_eq!(fixture.manual_of(id), None, "音符 {id}");
+    }
+    assert_eq!(fixture.history(), history);
+}
+
+#[test]
 fn pm4_without_snap_the_drag_follows_the_mouse() {
     let mut fixture = three_notes_fixture("pm4a");
     fixture.set_snap(false);
