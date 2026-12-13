@@ -1,6 +1,7 @@
 //! `.pcm` の保護。 読み込み中・使用中の `.pcm` を、キャッシュの掃除が消さないようにする。
 
 use std::collections::HashMap;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -14,6 +15,8 @@ use crate::fs_ops::FileOps;
 pub enum Removal {
     Removed,
     Pinned,
+    /// 消そうとしたとき、すでにファイルがなかった (別のプロセスが先に消した)。
+    Gone,
     Failed,
 }
 
@@ -45,7 +48,7 @@ impl PcmPins {
         }
     }
 
-    /// 保護されていなければ `fs` で消す。 判定と削除を同じロックの中で行うため、
+    /// 保護されていなければ `fs` で消す。 すでにファイルがなければ `Gone`。 判定と削除を同じロックの中で行うため、
     /// 判定の後に保護が取られることはない。
     pub fn remove_unless_pinned(&self, path: &Path, fs: &dyn FileOps) -> Removal {
         let counts = self.lock();
@@ -54,6 +57,7 @@ impl PcmPins {
         }
         match fs.remove_file(path) {
             Ok(()) => Removal::Removed,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Removal::Gone,
             Err(_) => Removal::Failed,
         }
     }
@@ -156,6 +160,18 @@ mod tests {
             Removal::Failed
         );
         assert!(path.exists());
+    }
+
+    #[test]
+    fn a_file_that_is_already_gone_is_reported_as_gone() {
+        let tmp = TempDir::new("pins-gone");
+        let pins = Arc::new(PcmPins::new());
+        let path = pcm_file(tmp.path(), hash(4));
+
+        assert_eq!(
+            pins.remove_unless_pinned(&path, &RealFileOps),
+            Removal::Gone
+        );
     }
 
     #[test]
