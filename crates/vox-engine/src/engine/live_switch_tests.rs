@@ -1,0 +1,568 @@
+//! 再生中の切り替え (クロスフェード) のテスト (feature doc f049 の X1〜X7、X9、X10。 同じレートのトラック)。
+//!
+//! 出力は 48000 Hz なので、切り替えは 480 フレーム。 `Rig::read` のコールバックは 256 フレームで、
+//! 切り替えは 2 つのコールバックにまたがる。 期待値は literal で書く。
+
+// feature doc の表の値 (例: 0.013763427734375) をそのまま書く
+#![allow(clippy::excessive_precision)]
+
+use std::sync::{Arc, Mutex};
+
+use vox_model::{FrameCount, FrameOffset, SourceFrame, SourceRange, TrackId};
+
+use crate::engine::EngineConfig;
+use crate::snapshot::{PlaybackSegment, SegmentContent, TrackMix, TrackPlayback};
+use crate::test_support::{
+    Element, Rig, left, list_track, mono_track, probe_segment, right, track_v, wait_until, with_mix,
+};
+use crate::transport::TransportCommand;
+
+fn bits(values: &[f32]) -> Vec<u32> {
+    values.iter().map(|v| v.to_bits()).collect()
+}
+
+/// 左右の係数が `left_gain`、`right_gain` の係数 (フェードと開始位置補正なし)。
+fn gains(left_gain: f32, right_gain: f32) -> TrackMix {
+    TrackMix {
+        left_gain,
+        right_gain,
+        ..TrackMix::UNITY
+    }
+}
+
+/// 音量 `volume_db`、パン `pan`、`audible` から求めた係数。
+fn mix_of(volume_db: f64, pan: f64, audible: bool) -> TrackMix {
+    TrackMix::new(
+        volume_db,
+        pan,
+        audible,
+        FrameCount(0),
+        FrameCount(0),
+        FrameOffset(0),
+    )
+}
+
+/// 48000 Hz、モノラル、`frames` フレームで、すべてのフレームが `value` の `Source` のトラックと、係数 `mix`。
+fn constant(id: u64, value: f32, frames: usize, mix: TrackMix) -> TrackPlayback {
+    with_mix(mono_track(id, vec![value; frames]), mix)
+}
+
+/// `[0, frames)` の全体が、`value` のレンダリング結果 1 つの要素のトラック。 要素の置き場は呼び出しごとに違う
+/// (呼び出しごとに中身が違う要素になる)。
+fn rendered(id: u64, value: f32, frames: usize, mix: TrackMix) -> TrackPlayback {
+    with_mix(
+        list_track(
+            id,
+            vec![(0, frames as u64, Element::Rendered(vec![value; frames]))],
+            1,
+            48000,
+        ),
+        mix,
+    )
+}
+
+/// 隣り合う出力のフレームの差の上限 (一定の値 `x` の入力の、係数 `g_old` から `g_new` への 480 フレームの
+/// 線形な切り替え)。 丸めの誤差は `4.0 * f32::EPSILON * x * max(|g_old|, |g_new|)`。
+fn step_limit(x: f32, g_old: f32, g_new: f32) -> f32 {
+    x.abs() * (g_new - g_old).abs() / 480.0
+        + 4.0 * f32::EPSILON * x.abs() * g_old.abs().max(g_new.abs())
+}
+
+/// 切り替えの 480 フレームの間、隣り合うフレームの差が `limit` 以下であること。
+fn assert_smooth(values: &[f32], limit: f32) {
+    for k in 0..480 {
+        let step = (values[k + 1] - values[k]).abs();
+        assert!(step <= limit, "step {k}: {step} > {limit}");
+    }
+}
+
+/// `before` で 0 から再生し、`after` に差し替えてから 512 フレーム読む。 戻り値は (左, 右)。
+fn switch_and_read(before: Vec<TrackPlayback>, after: Vec<TrackPlayback>) -> (Vec<f32>, Vec<f32>) {
+    let mut rig = Rig::new(48000, before);
+    rig.play(0);
+    rig.swap(after);
+    let out = rig.read(512);
+    (left(&out), right(&out))
+}
+
+// ---- X1: 変わっていない要素 ----
+
+/// `[0,1000) Source`、`[1000,2000) Rendered (rendered)`、`[2000,3000) Source` のトラック。 `Source` のサンプルは
+/// 番号付きの信号 (フレーム i が (i + 1) ÷ 65536。 線形の式を通すと丸めでずれる値)。
+fn x1_version(rendered: f32) -> TrackPlayback {
+    let source = || (0..3000_u32).map(|i| (i + 1) as f32 / 65536.0).collect();
+    list_track(
+        1,
+        vec![
+            (0, 1000, Element::Source(source())),
+            (1000, 2000, Element::Rendered(vec![rendered; 1000])),
+            (2000, 3000, Element::Source(source())),
+        ],
+        1,
+        48000,
+    )
+}
+
+#[test]
+fn x1_unchanged_elements_are_bit_identical_during_the_switch() {
+    let mut rig = Rig::new(48000, vec![x1_version(0.5)]);
+    rig.play(900);
+    rig.read(1);
+    rig.swap(vec![x1_version(0.75)]);
+    let out = left(&rig.read(100));
+
+    let mut reference = Rig::new(48000, vec![x1_version(0.75)]);
+    reference.play(900);
+    reference.read(1);
+    let expected = left(&reference.read(100));
+
+    // フレーム 901〜999 (出力の 0〜98 番目) は `Source` で、新しい版だけで鳴らした出力とビット単位で同じ。
+    assert_eq!(bits(&out[..99]), bits(&expected[..99]));
+    assert_eq!(out[0], 0.013763427734375);
+    assert_eq!(out[98], 0.0152587890625);
+    // フレーム 1000 (99 番目) は `Rendered` が変わったので、新しい版だけの出力 (0.75) とは違う。
+    assert_eq!(expected[99], 0.75);
+    assert!(out[99] > 0.5 && out[99] < 0.75, "{}", out[99]);
+}
+
+// ---- X2: 変わった要素は旧から新へ線形に切り替わる ----
+
+#[test]
+fn x2_a_changed_element_fades_linearly_from_old_to_new() {
+    let version = |value| rendered(1, value, 3000, TrackMix::UNITY);
+    let mut rig = Rig::new(48000, vec![version(0.5)]);
+    rig.play(1000);
+    rig.swap(vec![version(0.75)]);
+    let out = left(&rig.read(736));
+
+    assert_eq!(out[0], 0.5);
+    assert_eq!(out[120], 0.5625);
+    assert_eq!(out[240], 0.625);
+    assert_eq!(out[360], 0.6875);
+    // 経過 1 は旧からわずかに進み、経過 479 は新にほぼ届く (新そのものではない)。
+    assert!(out[1] > 0.5 && out[1] < 0.5 + 0.25 / 480.0 + 4.0 * f32::EPSILON);
+    assert!(out[479] > 0.5 && out[479] < 0.75);
+    assert!((out[479] - 0.75).abs() <= 0.25 / 480.0 + 4.0 * f32::EPSILON);
+
+    // 経過 480 以降の 256 フレームは、新しい版だけで鳴らした出力とビット単位で同じ。
+    let mut reference = Rig::new(48000, vec![version(0.75)]);
+    reference.play(1000);
+    let expected = left(&reference.read(736));
+    assert_eq!(bits(&out[480..736]), bits(&expected[480..736]));
+    assert_eq!(out[480], 0.75);
+}
+
+// ---- X3: 音量の変更は 10 ms で切り替わる ----
+
+#[test]
+fn x3_a_volume_change_ramps_over_10_ms() {
+    let version = |gain| constant(1, 0.5, 4000, gains(gain, gain));
+    let mut rig = Rig::new(48000, vec![version(1.0)]);
+    rig.play(0);
+    rig.swap(vec![version(0.5)]);
+    let out = left(&rig.read(736));
+
+    assert_eq!(out[0], 0.5);
+    assert_eq!(out[240], 0.375);
+    assert_eq!(out[480], 0.25);
+    assert_smooth(&out, 0.5 * 0.5 / 480.0 + 4.0 * f32::EPSILON * 0.5);
+
+    // 480 から後の 256 フレームは、係数 0.5 で最初から鳴らした出力 (同じ再生位置) とビット単位で同じ。
+    let mut reference = Rig::new(48000, vec![version(0.5)]);
+    reference.play(0);
+    let expected = left(&reference.read(736));
+    assert_eq!(bits(&out[480..736]), bits(&expected[480..736]));
+}
+
+// ---- X4: パン・ミュート・ソロも音量と同じ ----
+
+#[test]
+fn x4_pan_ramps_like_the_volume() {
+    let track = |mix| constant(1, 0.5, 4000, mix);
+    // パン 0 → -1: 右が 1.0 → 0.0。 左は変わらない。
+    let (l, r) = switch_and_read(
+        vec![track(mix_of(0.0, 0.0, true))],
+        vec![track(mix_of(0.0, -1.0, true))],
+    );
+    assert_eq!((r[0], r[240], r[480]), (0.5, 0.25, 0.0));
+    assert_smooth(&r, step_limit(0.5, 1.0, 0.0));
+    assert!(l.iter().all(|v| *v == 0.5));
+}
+
+#[test]
+fn x4_mute_and_unmute_ramp_like_the_volume() {
+    let track = |mix| constant(1, 0.5, 4000, mix);
+    // ミュート: 左右とも 1.0 → 0.0。
+    let (l, r) = switch_and_read(
+        vec![track(mix_of(0.0, 0.0, true))],
+        vec![track(mix_of(0.0, 0.0, false))],
+    );
+    assert_eq!((l[0], l[240], l[480]), (0.5, 0.25, 0.0));
+    assert_eq!((r[0], r[240], r[480]), (0.5, 0.25, 0.0));
+    assert_smooth(&l, step_limit(0.5, 1.0, 0.0));
+    assert_smooth(&r, step_limit(0.5, 1.0, 0.0));
+    // ミュートの解除: 0.0 → 1.0。
+    let (l, r) = switch_and_read(
+        vec![track(mix_of(0.0, 0.0, false))],
+        vec![track(mix_of(0.0, 0.0, true))],
+    );
+    assert_eq!((l[0], l[240], l[480]), (0.0, 0.25, 0.5));
+    assert_eq!((r[0], r[240], r[480]), (0.0, 0.25, 0.5));
+    assert_smooth(&l, step_limit(0.5, 0.0, 1.0));
+    assert_smooth(&r, step_limit(0.5, 0.0, 1.0));
+}
+
+#[test]
+fn x4_solo_and_its_release_ramp_like_the_volume() {
+    // トラック A (0.5) とトラック B (0.25)。 B をソロにすると A の係数が 1.0 → 0.0 になる。
+    let tracks = |a_audible| {
+        vec![
+            constant(1, 0.5, 4000, mix_of(0.0, 0.0, a_audible)),
+            constant(2, 0.25, 4000, mix_of(0.0, 0.0, true)),
+        ]
+    };
+    let (l, r) = switch_and_read(tracks(true), tracks(false));
+    assert_eq!((l[0], l[240], l[480]), (0.75, 0.5, 0.25));
+    assert_eq!((r[0], r[240], r[480]), (0.75, 0.5, 0.25));
+    assert_smooth(&l, step_limit(0.5, 1.0, 0.0));
+    // ソロの解除: A の係数が 0.0 → 1.0。
+    let (l, r) = switch_and_read(tracks(false), tracks(true));
+    assert_eq!((l[0], l[240], l[480]), (0.25, 0.5, 0.75));
+    assert_eq!((r[0], r[240], r[480]), (0.25, 0.5, 0.75));
+    assert_smooth(&r, step_limit(0.5, 0.0, 1.0));
+}
+
+// ---- X5: 変わっていないトラックはビット単位で同じ ----
+
+#[test]
+fn x5_a_track_without_changes_is_bit_identical_during_the_switch() {
+    let numbered: Vec<f32> = (0..4000_u32).map(|i| (i + 1) as f32 / 65536.0).collect();
+    // トラック 1 (パン -1: 左だけ) は変えず、トラック 2 (パン +1: 右だけ) の音量を変える。
+    let tracks = |volume_db| {
+        vec![
+            with_mix(mono_track(1, numbered.clone()), mix_of(0.0, -1.0, true)),
+            constant(2, 0.5, 4000, mix_of(volume_db, 1.0, true)),
+        ]
+    };
+    let mut reference = Rig::new(48000, tracks(0.0));
+    reference.play(0);
+    let expected = reference.read(512);
+
+    let mut rig = Rig::new(48000, tracks(0.0));
+    rig.play(0);
+    rig.swap(tracks(-6.0));
+    let out = rig.read(512);
+
+    assert_eq!(bits(&left(&out)), bits(&left(&expected)));
+    // 対照: 変えたトラックの側 (右) は変わっている。
+    assert_ne!(right(&out)[240], right(&expected)[240]);
+}
+
+// ---- X6: 停止中と一時停止中の変更は最初のフレームから ----
+
+#[test]
+fn x6_changes_while_stopped_or_paused_apply_from_the_first_frame() {
+    let old = || rendered(1, 0.5, 4000, gains(1.0, 1.0));
+    let new = || rendered(1, 0.75, 4000, gains(0.5, 0.5));
+
+    // 停止中に差し替えてから再生する。
+    let mut stopped = Rig::new(48000, vec![old()]);
+    stopped.swap(vec![new()]);
+    stopped.play(0);
+    assert_eq!(left(&stopped.read(1)), vec![0.375]);
+
+    // 一時停止中に差し替えてから再生する。
+    let mut paused = Rig::new(48000, vec![old()]);
+    paused.play(0);
+    paused.read(100);
+    paused.send(TransportCommand::Pause);
+    paused.swap(vec![new()]);
+    paused.play(100);
+    assert_eq!(left(&paused.read(1)), vec![0.375]);
+
+    // 境界の反対側: 再生中の同じ変更は、経過 0 が旧の値。
+    let mut playing = Rig::new(48000, vec![old()]);
+    playing.play(0);
+    playing.swap(vec![new()]);
+    assert_eq!(left(&playing.read(1)), vec![0.5]);
+}
+
+// ---- X7: 切り替えの途中に届いたスナップショットは、切り替えが終わるまで待つ ----
+
+#[test]
+fn x7_a_snapshot_arriving_during_the_switch_waits_for_it_to_end() {
+    let version = |gain| constant(1, 0.5, 4000, gains(gain, gain));
+    let mut rig = Rig::new(48000, vec![version(1.0)]);
+    rig.play(0);
+    rig.swap(vec![version(0.5)]);
+    let mut out = left(&rig.read(100));
+    // 経過 100 で C (係数 0.25) が届く。 A・B の切り替えが終わるまで採用しない。
+    rig.swap(vec![version(0.25)]);
+    for _ in 0..4 {
+        out.extend(left(&rig.read_one_callback(256)));
+    }
+
+    // A・B の切り替え。
+    assert_eq!(out[240], 0.375);
+    assert!(out[479] > 0.25 && out[479] < 0.2506, "{}", out[479]);
+    assert_eq!(out[480], 0.25);
+    // 経過が 480 以上になったコールバック (356〜611 番目) の次のコールバックの最初のフレーム (612 番目) から、
+    // B からの C への切り替えが始まる。
+    assert_eq!(out[611], 0.25);
+    assert_eq!(out[612], 0.25);
+    assert_eq!(out[612 + 240], 0.1875);
+    assert_eq!(out[612 + 480], 0.125);
+    assert_eq!(out[612 + 481], 0.125);
+}
+
+#[test]
+fn x7_seek_stop_pause_and_loop_wrap_end_the_switch() {
+    let old = || rendered(1, 0.5, 4000, TrackMix::UNITY);
+    let new = || rendered(1, 0.75, 4000, TrackMix::UNITY);
+    // 切り替えの経過 100 まで再生した状態。
+    let at_100 = || {
+        let mut rig = Rig::new(48000, vec![old()]);
+        rig.play(0);
+        rig.swap(vec![new()]);
+        rig.read(100);
+        rig
+    };
+
+    // 対照: 何もしなければ、続きは混ぜ合わせ。
+    let mut rig = at_100();
+    let value = left(&rig.read(1))[0];
+    assert!(value > 0.5 && value < 0.75, "{value}");
+
+    // シーク: 直後のフレームが新しい版だけ。
+    let mut rig = at_100();
+    rig.send(TransportCommand::Seek(2000));
+    assert_eq!(left(&rig.read(1)), vec![0.75]);
+
+    // 停止: 次の再生の最初のフレームが新しい版だけ。
+    let mut rig = at_100();
+    rig.send(TransportCommand::Stop);
+    rig.play(0);
+    assert_eq!(left(&rig.read(1)), vec![0.75]);
+
+    // 一時停止: 再開の最初のフレームが新しい版だけ。
+    let mut rig = at_100();
+    rig.send(TransportCommand::Pause);
+    rig.play(100);
+    assert_eq!(left(&rig.read(1)), vec![0.75]);
+}
+
+#[test]
+fn x7_a_seek_stop_or_pause_in_the_same_callback_as_the_resume_ends_the_switch() {
+    let old = || rendered(1, 0.5, 4000, TrackMix::UNITY);
+    let new = || rendered(1, 0.75, 4000, TrackMix::UNITY);
+    // 切り替えの経過 100 (再生位置 100) の後、操作を送るだけで (コールバックを呼ばずに) 次の読み出しを待つ。
+    let at_100 = || {
+        let mut rig = Rig::new(48000, vec![old()]);
+        rig.play(0);
+        rig.swap(vec![new()]);
+        rig.read(100);
+        rig
+    };
+    let play_at_100 = TransportCommand::Play {
+        range: None,
+        start: 100,
+    };
+
+    // 再生位置が変わらない一時停止と再開でも、切り替えは続かない。
+    let mut rig = at_100();
+    rig.handle.send(TransportCommand::Pause).unwrap();
+    rig.handle.send(play_at_100).unwrap();
+    assert_eq!(left(&rig.read(1)), vec![0.75]);
+
+    // 停止 (再生の開始位置 0 に戻る) と、同じ位置 100 からの再生。
+    let mut rig = at_100();
+    rig.handle.send(TransportCommand::Stop).unwrap();
+    rig.handle.send(play_at_100).unwrap();
+    assert_eq!(left(&rig.read(1)), vec![0.75]);
+
+    // 今の再生位置へのシーク。
+    let mut rig = at_100();
+    rig.handle.send(TransportCommand::Seek(100)).unwrap();
+    assert_eq!(left(&rig.read(1)), vec![0.75]);
+}
+
+#[test]
+fn x7_the_loop_wrap_ends_the_switch() {
+    let old = || rendered(1, 0.5, 1000, TrackMix::UNITY);
+    let new = || rendered(1, 0.75, 1000, TrackMix::UNITY);
+    let mut rig = Rig::new(48000, vec![old()]);
+    rig.send(TransportCommand::SetLoop(true));
+    rig.play(800);
+    rig.swap(vec![new()]);
+    // 経過 100 (再生位置 900)。 次のコールバックの 100 フレーム目 (番号 99) が終端の 1 つ前で、折り返す。
+    rig.read(100);
+    let out = left(&rig.read_one_callback(256));
+    assert!(out[98] > 0.5 && out[98] < 0.75, "{}", out[98]);
+    assert!(out[99] > 0.5 && out[99] < 0.75, "{}", out[99]);
+    // 折り返しの後の最初のフレームから、新しい版だけ。
+    assert_eq!(out[100], 0.75);
+    assert!(out[100..].iter().all(|v| *v == 0.75));
+}
+
+// ---- X9: 確保・解放をしない。 古いスナップショットは回収スレッドで解放する ----
+
+/// `[0, frames)` の全体が、`value` の解放を記録するレンダリング結果 1 つの要素のトラックと、解放されたスレッドの名前の置き場。
+fn probe_rendered(
+    id: u64,
+    value: f32,
+    frames: usize,
+) -> (TrackPlayback, Arc<Mutex<Option<String>>>) {
+    let (samples, _dropped_on, dropped_name) = probe_segment(vec![value; frames]);
+    let segment = PlaybackSegment {
+        range: SourceRange {
+            start: SourceFrame(0),
+            end: SourceFrame(frames as u64),
+        },
+        content: SegmentContent::Rendered(samples),
+    };
+    let track = TrackPlayback {
+        track: TrackId(id),
+        segments: Arc::from(vec![segment]),
+        input_version: 0,
+        mix: TrackMix::UNITY,
+    };
+    (track, dropped_name)
+}
+
+#[test]
+fn x9_the_switch_never_allocates_and_the_old_snapshot_is_freed_on_the_reclaimer() {
+    let (old, dropped_name) = probe_rendered(1, 0.5, 4000);
+    let mut rig = Rig::new(48000, vec![old]);
+    rig.play(0);
+    rig.swap(vec![rendered(1, 0.75, 4000, TrackMix::UNITY)]);
+    // 切り替えの途中 (経過 100) では、古いスナップショットを手放さない。 (`Rig::callback` が確保・解放を検出する)
+    rig.read(100);
+    assert!(rig.engine.switch.is_some());
+    assert!(dropped_name.lock().unwrap().is_none());
+    // 経過 479 でもまだ。
+    rig.read(379);
+    assert!(rig.engine.switch.is_some());
+    assert!(dropped_name.lock().unwrap().is_none());
+    // 経過 480 以上になったコールバックで切り替えを終えて、回収スレッドへ送る。
+    rig.read(256);
+    assert!(rig.engine.switch.is_none());
+    assert!(wait_until(|| {
+        rig.apply_pending();
+        dropped_name.lock().unwrap().as_deref() == Some("vox-engine-reclaim")
+    }));
+}
+
+#[test]
+fn x9_a_full_reclaim_queue_keeps_the_old_snapshot_until_there_is_room() {
+    let config = EngineConfig {
+        reclaim_capacity: 1,
+        ..EngineConfig::default()
+    };
+    let mut rig = Rig::empty(48000, config);
+    rig.handle.set_reclaim_paused(true);
+    // 停止中の差し替えで、古いスナップショットを手放していく。 送り口 (キュー 1 + 保留の場所 64) の 65 のうち、
+    // 62 件と、A を採用するときの 1 件を使う (空きは 2 件になる)。
+    for index in 1..=62 {
+        rig.swap(vec![constant(
+            1,
+            index as f32 / 128.0,
+            4000,
+            TrackMix::UNITY,
+        )]);
+    }
+    let (a, a_dropped) = probe_rendered(1, 0.5, 4000);
+    rig.swap(vec![a]);
+    assert_eq!(rig.engine.reclaim.free_room(), 2);
+    rig.play(0);
+    // B (0.75): 切り替えが始まる (手放すのは切り替えが終わるとき)。
+    rig.swap(vec![rendered(1, 0.75, 4000, TrackMix::UNITY)]);
+    assert!(rig.engine.switch.is_some());
+    assert_eq!(rig.engine.reclaim.free_room(), 2);
+    // C、D、E: 待っているスナップショットを置き換えるたびに、置き換えられた方を手放す (空きが 0 になる)。
+    for value in [0.1, 0.2] {
+        rig.swap(vec![rendered(1, value, 4000, TrackMix::UNITY)]);
+    }
+    rig.swap(vec![rendered(1, 0.25, 4000, TrackMix::UNITY)]);
+    assert_eq!(rig.engine.reclaim.free_room(), 0);
+
+    // 切り替えが終わる経過 480 の後も、手放す場所がないので A を持ったまま。 出力は B だけで、E を採用しない。
+    let out = left(&rig.read(1024));
+    assert_eq!(out[0], 0.5);
+    assert!(out[480..].iter().all(|v| *v == 0.75));
+    assert!(rig.engine.switch.is_some());
+    assert!(rig.engine.candidate.is_some());
+    assert!(a_dropped.lock().unwrap().is_none());
+    assert_eq!(left(&rig.read(256))[255], 0.75);
+
+    // 回収スレッドが追いつけば、A を送って E を採用する (B から E への切り替えが終わると出力は 0.25)。
+    rig.handle.set_reclaim_paused(false);
+    assert!(wait_until(|| {
+        rig.apply_pending();
+        rig.engine.candidate.is_none()
+    }));
+    assert_eq!(left(&rig.read(512))[511], 0.25);
+    assert!(wait_until(|| {
+        rig.apply_pending();
+        a_dropped.lock().unwrap().as_deref() == Some("vox-engine-reclaim")
+    }));
+}
+
+// ---- X10: 組にならないトラックはクロスフェードしない ----
+
+#[test]
+fn x10_an_input_version_change_switches_without_a_crossfade() {
+    let version = |value, input_version| TrackPlayback {
+        input_version,
+        ..rendered(1, value, 4000, TrackMix::UNITY)
+    };
+    // 入力の版番号を変えた (開始位置補正を変えたときの形) 版は、経過 0 から新しい版だけ。
+    let mut changed = Rig::new(48000, vec![version(0.5, 0)]);
+    changed.play(0);
+    changed.swap(vec![version(0.75, 1)]);
+    assert_eq!(left(&changed.read(2)), vec![0.75, 0.75]);
+    assert!(changed.engine.switch.is_none());
+
+    // 境界の反対側: 版番号が同じで中身だけ変わると、経過 0 は旧の値。
+    let mut same = Rig::new(48000, vec![version(0.5, 0)]);
+    same.play(0);
+    same.swap(vec![version(0.75, 0)]);
+    assert_eq!(left(&same.read(1)), vec![0.5]);
+    assert!(same.engine.switch.is_some());
+
+    // 版番号が違えば、中身が同じ種類 (`Source`) で係数だけ違っても、新しい係数がすぐに鳴る。
+    let mut gain = Rig::new(48000, vec![track_v(1, vec![0.5; 4000], 1, 48000, 0)]);
+    gain.play(0);
+    gain.swap(vec![with_mix(
+        track_v(1, vec![0.5; 4000], 1, 48000, 1),
+        gains(0.5, 0.5),
+    )]);
+    assert_eq!(left(&gain.read(1)), vec![0.25]);
+}
+
+#[test]
+fn x10_added_and_removed_tracks_switch_without_a_crossfade() {
+    // トラック 3 の係数が変わるので切り替えは始まっている。 追加・削除したトラックは、経過 0 から新しい版だけ。
+    let one = || constant(1, 0.25, 4000, TrackMix::UNITY);
+    let two = || constant(2, 0.125, 4000, TrackMix::UNITY);
+    let three = |gain| constant(3, 0.5, 4000, gains(gain, gain));
+
+    // 追加: 経過 0 でトラック 2 (0.125) が全部鳴る。 トラック 3 は旧 (0.5 × 1.0)。
+    let mut added = Rig::new(48000, vec![one(), three(1.0)]);
+    added.play(0);
+    added.swap(vec![one(), three(0.5), two()]);
+    assert!(added.engine.switch.is_some());
+    let out = left(&added.read(481));
+    assert_eq!(out[0], 0.875);
+    assert_eq!(out[240], 0.75);
+    assert_eq!(out[480], 0.625);
+
+    // 削除: 経過 0 でトラック 2 がない。
+    let mut removed = Rig::new(48000, vec![one(), two(), three(1.0)]);
+    removed.play(0);
+    removed.swap(vec![one(), three(0.5)]);
+    assert!(removed.engine.switch.is_some());
+    let out = left(&removed.read(481));
+    assert_eq!(out[0], 0.75);
+    assert_eq!(out[240], 0.625);
+    assert_eq!(out[480], 0.5);
+}

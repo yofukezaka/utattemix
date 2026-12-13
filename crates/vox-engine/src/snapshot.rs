@@ -170,8 +170,6 @@ impl<'a> TrackInput<'a> {
     /// 両方とも覆う要素がなければ真、片方だけなら偽、両方にあれば `PlaybackSegment::same_content`。
     ///
     /// 再生中の切り替えの間だけ、フレームごとに呼ぶ (メモリの確保はしない)。
-    // f049 の Task 2 以降が使う。
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn same_content_at(&self, previous: &TrackInput<'_>, index: u64) -> bool {
         match (self.covering(index), previous.covering(index)) {
             (None, None) => true,
@@ -350,19 +348,22 @@ impl TrackPlayback {
         }])
     }
 
+    /// 再生中の切り替えで、古いスナップショットのトラック `previous` と組にして混ぜられるか。 識別子・入力の
+    /// 版番号・サンプルレート・チャンネル数がすべて同じなら真。 違えば偽 (新しい方だけを鳴らす)。
+    pub(crate) fn pairs_with(&self, previous: &TrackPlayback) -> bool {
+        self.track == previous.track
+            && self.input_version == previous.input_version
+            && self.sample_rate() == previous.sample_rate()
+            && self.channels() == previous.channels()
+    }
+
     /// 新しいスナップショットのこのトラックを、古いもの `previous` と混ぜる切り替えが要るか。
     ///
-    /// 識別子・入力の版番号・サンプルレート・チャンネル数のどれかが違えば偽 (組にならない。 新しい方だけを鳴らす)。
+    /// `pairs_with` が偽なら偽 (組にならない。 新しい方だけを鳴らす)。
     /// 組になるなら、左右の係数がビット単位で違うか、要素の列に中身の違う重なり (または片方だけが覆う区間) が
     /// あれば真。 メモリの確保はしない。
-    // f049 の Task 2 以降が使う。
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn needs_crossfade(&self, previous: &TrackPlayback) -> bool {
-        if self.track != previous.track
-            || self.input_version != previous.input_version
-            || self.sample_rate() != previous.sample_rate()
-            || self.channels() != previous.channels()
-        {
+        if !self.pairs_with(previous) {
             return false;
         }
         if self.mix.left_gain.to_bits() != previous.mix.left_gain.to_bits()
@@ -386,8 +387,6 @@ impl TrackPlayback {
 }
 
 /// 再生中の切り替え (クロスフェード) の長さ (出力のフレーム数)。 サンプルレートの 100 分の 1 (10 ms) の切り捨て。
-// f049 の Task 2 以降が使う。
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn crossfade_frames(sample_rate: u32) -> u64 {
     u64::from(sample_rate / 100)
 }
@@ -896,6 +895,26 @@ mod tests {
         assert!(gapped.needs_crossfade(&whole));
         assert!(whole.needs_crossfade(&gapped));
         assert!(!gapped.needs_crossfade(&recollected(&gapped)));
+    }
+
+    #[test]
+    fn needs_crossfade_is_false_for_the_same_contents_split_differently() {
+        // `[0,3) Source` + `[3,8) Source` と `[0,8) Source` は、要素の境が違うだけで同じ中身 (係数も同じ)。
+        let split = with_mix(
+            list_track(
+                1,
+                vec![
+                    (0, 3, Element::Source(eight())),
+                    (3, 8, Element::Source(eight())),
+                ],
+                1,
+                48000,
+            ),
+            mix_of(0.5, 0.5),
+        );
+        let whole = with_mix(track(1, eight(), 1, 48000), mix_of(0.5, 0.5));
+        assert!(!split.needs_crossfade(&whole));
+        assert!(!whole.needs_crossfade(&split));
     }
 
     #[test]

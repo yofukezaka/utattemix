@@ -1796,13 +1796,16 @@ fn p1_mute_and_pan_applied_between_callbacks_sound_from_the_next_callback() {
     assert_eq!(left, vec![0.5; 256]);
     assert_eq!(right, vec![0.5; 256]);
 
+    // 係数の変更は、再生中の切り替えの 10 ms (480 フレーム) をかけて鳴る。 その後の 256 フレームで確かめる。
     assert!(rig.session.apply(Command::SetMute { track, on: true }));
+    rig.read_stereo(480);
     let (left, right) = rig.read_stereo(256);
     assert_eq!(left, vec![0.0; 256]);
     assert_eq!(right, vec![0.0; 256]);
 
     assert!(rig.session.apply(Command::SetMute { track, on: false }));
     assert!(rig.session.apply(Command::SetPan { track, pan: -1.0 }));
+    rig.read_stereo(480);
     let (left, right) = rig.read_stereo(256);
     assert_eq!(left, vec![0.5; 256]);
     assert_eq!(right, vec![0.0; 256]);
@@ -1815,11 +1818,14 @@ fn p1_volume_applies_to_the_next_callback_and_undo_restores_it() {
     rig.session.play();
     rig.read_stereo(256);
 
+    // 係数の変更は、再生中の切り替えの 10 ms (480 フレーム) をかけて鳴る。 その後の 256 フレームで確かめる。
     assert!(rig.session.apply(Command::SetVolume { track, db: -60.0 }));
+    rig.read_stereo(480);
     let (left, _) = rig.read_stereo(256);
     assert!(left.iter().all(|s| (s - 0.0005).abs() <= 1e-9), "{left:?}");
 
     assert!(rig.session.undo());
+    rig.read_stereo(480);
     let (left, right) = rig.read_stereo(256);
     assert_eq!(left, vec![0.5; 256]);
     assert_eq!(right, vec![0.5; 256]);

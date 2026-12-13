@@ -17,6 +17,7 @@
 use vox_dsp::{INPUT_BUFFER_FRAMES, ResampleError, StreamResampler};
 use vox_model::TrackId;
 
+use crate::mixer::SwitchView;
 use crate::snapshot::{TrackInput, TrackPlayback, scale_rounded};
 
 /// 1 つのエンジンが持つリサンプルするトラックの数の上限。 超える分のトラックは鳴らさない。
@@ -460,9 +461,10 @@ impl ResamplerBank {
     ///
     /// 続きの位置ならそのまま使い、そうでなければ (使い始め、シーク、ループの折り返し) 予備があれば入れ替え、
     /// なければ今のリサンプラーを作り直さずに使い始め直す。 必要な入力が入力のバッファに収まらなければ `Err`。
-    pub fn mix_track(
+    pub(crate) fn mix_track(
         &mut self,
         track: &TrackPlayback,
+        _switch: Option<SwitchView<'_>>,
         from: u64,
         out: &mut [f32],
     ) -> Result<(), ResampleError> {
@@ -520,6 +522,16 @@ impl ResamplerBank {
         }
         result
     }
+
+    /// 再生中の切り替えの間に、どのリサンプラーも入力の窓を終えているか。
+    // リサンプルするトラックの切り替え (f049 の Task 3) が中身を入れる。 それまでは窓を持たない。
+    pub(crate) fn crossfades_settled(&self) -> bool {
+        true
+    }
+
+    /// 再生中の切り替えを終える (どのリサンプラーも入力の窓を捨てる)。
+    // リサンプルするトラックの切り替え (f049 の Task 3) が中身を入れる。
+    pub(crate) fn end_switch(&mut self) {}
 
     /// 出力のサンプルレートを変える。 持っているリサンプラーはすべて使い終えたものとする。
     pub fn set_output_rate(&mut self, output_rate: u32) {

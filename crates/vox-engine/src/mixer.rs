@@ -1,8 +1,19 @@
 //! ミキサー。全トラックのセグメントを足し合わせる。
 
 use crate::resample::ResamplerBank;
-use crate::snapshot::{TrackInput, TrackPlayback};
+use crate::snapshot::{TrackInput, TrackMix, TrackPlayback};
 use vox_dsp::ResampleError;
+
+/// 再生中の切り替え (クロスフェード) の間に、ミキサーとリサンプラーの置き場へ渡す古いスナップショットの見え方。
+#[derive(Clone, Copy)]
+pub(crate) struct SwitchView<'a> {
+    /// 古いスナップショットのトラック。
+    pub(crate) previous: &'a [TrackPlayback],
+    /// 切り替えの始まりから混ぜた出力のフレーム数。
+    pub(crate) elapsed: u64,
+    /// 切り替えの長さ (出力のフレーム数)。
+    pub(crate) length: u64,
+}
 
 /// 全トラックを足し合わせる。出力は 2 チャンネルのインターリーブ。
 ///
@@ -26,13 +37,14 @@ impl Mixer {
         &mut self,
         bank: &mut ResamplerBank,
         tracks: &[TrackPlayback],
+        switch: Option<SwitchView<'_>>,
         from: u64,
         out: &mut [f32],
     ) -> Result<(), ResampleError> {
         // 足し合わせの初期値は -0.0。-0.0 + x は x とビット単位で一致する。
         out.fill(-0.0);
         for track in tracks {
-            self.add_track(bank, track, from, out)?;
+            self.add_track(bank, track, switch, from, out)?;
         }
         Ok(())
     }
@@ -42,12 +54,13 @@ impl Mixer {
         &mut self,
         bank: &mut ResamplerBank,
         track: &TrackPlayback,
+        switch: Option<SwitchView<'_>>,
         from: u64,
         out: &mut [f32],
     ) -> Result<(), ResampleError> {
         // リサンプルが要るトラック (レートが違うトラック) は、リサンプラーを通す。
         if track.sample_rate() != self.output_rate {
-            return bank.mix_track(track, from, out);
+            return bank.mix_track(track, switch, from, out);
         }
         let Some(input) = TrackInput::of(track) else {
             return Ok(());
@@ -58,6 +71,23 @@ impl Mixer {
             return Ok(());
         }
         let frames = ((out.len() / 2) as u64).min(end - from) as usize;
+        // 切り替えの間で、組になる古いトラックがあるときだけ、切り替えの残りのフレームを新旧で混ぜる。
+        let mut crossfaded = 0;
+        if let Some(switch) = switch.filter(|switch| switch.elapsed < switch.length)
+            && let Some(previous) = switch.previous.iter().find(|old| track.pairs_with(old))
+            && let Some(old_input) = TrackInput::of(previous)
+        {
+            crossfaded = (switch.length - switch.elapsed).min(frames as u64) as usize;
+            add_crossfaded(
+                &input,
+                &old_input,
+                (track.mix, previous.mix),
+                (switch.elapsed, switch.length),
+                from,
+                &mut out[..crossfaded * 2],
+            );
+        }
+        // 切り替えのないフレーム (切り替えの後ろのフレームを含む) は、新しいものだけを足す。
         let (left_gain, right_gain) = (track.mix.left_gain, track.mix.right_gain);
         for (index, frame) in out
             .as_chunks_mut::<2>()
@@ -65,6 +95,7 @@ impl Mixer {
             .iter_mut()
             .take(frames)
             .enumerate()
+            .skip(crossfaded)
         {
             // 開始位置補正の前と、トラックの終端の後ろは足さない。
             let Some(sample) = input.index_at(from + index as u64) else {
@@ -75,5 +106,65 @@ impl Mixer {
             frame[1] += right * right_gain;
         }
         Ok(())
+    }
+}
+
+/// 切り替えの間のフレームを、新旧で混ぜて足す。 `out` の長さ ÷ 2 フレーム分で、出力のフレーム `from` から始まる。
+/// `mixes` は (新しい係数, 古い係数)、`progress` は (切り替えの始まりから混ぜたフレーム数, 切り替えの長さ)。
+///
+/// 経過 0 のフレームは旧のサンプルと旧の係数そのもの。 それ以外は、同じ中身のサンプルは新しいサンプル
+/// そのもの、違う中身のサンプルは旧から新へ、係数も同じでなければ旧から新へ、線形に切り替える
+/// (端の値を線形の式に任せない)。 経過が長さ以上のフレームは呼び出し側が新しいものだけで足す。
+fn add_crossfaded(
+    input: &TrackInput<'_>,
+    old_input: &TrackInput<'_>,
+    mixes: (TrackMix, TrackMix),
+    progress: (u64, u64),
+    from: u64,
+    out: &mut [f32],
+) {
+    let (mix, old_mix) = mixes;
+    let (elapsed, length) = progress;
+    for (k, frame) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+        let time = from + k as u64;
+        let index = input.index_at(time);
+        let old_index = old_input.index_at(time);
+        // 新旧のどちらにもサンプルがないフレームは足さない (新しいものだけの経路と同じ)。
+        let Some(covered) = index.or(old_index) else {
+            continue;
+        };
+        let (left, right) = index.map_or((0.0, 0.0), |at| input.frame_at(at));
+        let (old_left, old_right) = old_index.map_or((0.0, 0.0), |at| old_input.frame_at(at));
+        let passed = elapsed + k as u64;
+        if passed == 0 {
+            frame[0] += old_left * old_mix.left_gain;
+            frame[1] += old_right * old_mix.right_gain;
+            continue;
+        }
+        let ratio = passed as f32 / length as f32;
+        let keep = 1.0 - ratio;
+        let (left, right) = if input.same_content_at(old_input, covered) {
+            (left, right)
+        } else {
+            (
+                old_left * keep + left * ratio,
+                old_right * keep + right * ratio,
+            )
+        };
+        let (left_gain, right_gain) = (
+            blend_gain(old_mix.left_gain, mix.left_gain, keep, ratio),
+            blend_gain(old_mix.right_gain, mix.right_gain, keep, ratio),
+        );
+        frame[0] += left * left_gain;
+        frame[1] += right * right_gain;
+    }
+}
+
+/// 係数が同じ (ビット単位) なら新しい係数、違えば旧から新へ線形に切り替えた値。
+fn blend_gain(old: f32, new: f32, keep: f32, ratio: f32) -> f32 {
+    if old.to_bits() == new.to_bits() {
+        new
+    } else {
+        old * keep + new * ratio
     }
 }
