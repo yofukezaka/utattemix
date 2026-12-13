@@ -13,6 +13,8 @@ use crate::peaks::WaveformPeaks;
 use crate::session::{Session, SessionEvent};
 
 /// 再リンクのジョブの結果。
+// `PcmMap` が保護を持つようになって大きくなった。 結果は 1 つのジョブにつき 1 回だけ受け渡すので、箱にはしない
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum RelinkOutput {
     /// ハッシュが一致し、サンプルを用意できた。
     Relinked {
@@ -91,6 +93,7 @@ impl JobDefinition for RelinkJob {
             path: self.path.clone(),
             cache_dir: self.cache_dir.clone(),
             job_id: ctx.id().0,
+            pcm_created: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
         let observer = ctx.observer(0);
         match load_source_expecting(&request, &self.env, &observer, Some(self.hash)) {

@@ -4,6 +4,8 @@ use std::ffi::OsString;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::SystemTime;
 
 use vox_model::{Source, SourceHash};
 
@@ -11,6 +13,7 @@ use crate::cache::{FRAMES_OFFSET, HEADER_LEN, PcmHeader, PcmMap, pcm_path, tmp_p
 use crate::decode::{AudioFormat, DecodeSink, Decoder, ReadSeek, check_format};
 use crate::error::{DecodeError, LoadError, SinkError};
 use crate::fs_ops::{FileOps, FileStamp};
+use crate::pins::{PcmPin, PcmPins};
 use crate::progress::{Flow, LoadObserver, Stage};
 
 /// ハッシュの計算で一度に読むバイト数。 区切りごとに進捗を通知する。
@@ -25,6 +28,9 @@ pub struct LoadRequest {
     pub cache_dir: PathBuf,
     /// アプリの実行中で一意のジョブ ID (一時ファイル名に使う)。
     pub job_id: u64,
+    /// 読み込みが一時ファイルを `.pcm` にリネームできたとき (リネームのやり直しで成功したときを含む) に真にする。
+    /// 既存の `.pcm` を使ったときと、一時ファイルのマップをそのまま使ったときは変えない。
+    pub pcm_created: Arc<AtomicBool>,
 }
 
 /// 読み込みが使うファイル操作とデコーダー。
@@ -32,6 +38,8 @@ pub struct LoadRequest {
 pub struct LoadEnv {
     pub fs: Arc<dyn FileOps>,
     pub decoder: Arc<dyn Decoder>,
+    /// `.pcm` の保護。 読み込みはハッシュを求めた直後に保護を取る。
+    pub pins: Arc<PcmPins>,
 }
 
 /// 読み込みの結果。
@@ -43,6 +51,8 @@ pub enum LoadOutcome {
         info: Source,
         pcm: PcmMap,
         decoded: bool,
+        /// `.pcm` の更新時刻を書き換えられなかった (読み込みは成功している)。
+        touch_failed: bool,
     },
     /// 通知の戻り値 `Cancel` で止めた。 自分の一時ファイルは消してある。
     Cancelled,
@@ -92,15 +102,37 @@ pub fn load_source_expecting(
     let hash_hex = hash.to_string();
     let pcm_file = pcm_path(&job.pcm_dir, &hash_hex);
 
+    // `.pcm` の有無を見る前に保護を取る。 返す `PcmMap` が持ち続けるので、掃除は使用中の `.pcm` を消さない
+    let pin = env.pins.pin(&req.cache_dir, hash);
+
     // 同じハッシュの正しい .pcm があれば、デコードせずに使う。 壊れたものは消して、デコードし直す
     if job.fs.exists(&pcm_file) {
         if is_valid_existing(job.fs, &pcm_file) {
-            return job.complete(hash, &pcm_file, false);
+            match job.fs.map(&pcm_file) {
+                Ok(pcm) => {
+                    let touch_failed = job.touch(&pcm_file);
+                    return job.finish(hash, pcm, pin, false, touch_failed);
+                }
+                // 確かめた後に、別のプロセスの掃除が消した。 デコードし直す
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => return Err(job.cache_error()),
+            }
+        } else {
+            remove_if_present(job.fs, &pcm_file).map_err(|_| job.cache_error())?;
         }
-        remove_if_present(job.fs, &pcm_file).map_err(|_| job.cache_error())?;
     }
 
-    job.decode_and_store(hash, &hash_hex, &pcm_file, stamp, &mut reader)
+    job.decode_and_store(hash, &hash_hex, &pcm_file, pin, stamp, &mut reader)
+}
+
+/// リネームの失敗からの回復の結果。
+enum Recovered {
+    /// 正しい既存の `.pcm` をメモリマップした。 一時ファイルは消してある。
+    Existing(PcmMap),
+    /// リネームのやり直しが成功した。
+    Renamed,
+    /// 既存の `.pcm` が消えていて、やり直したリネームも失敗した。 一時ファイルのマップをそのまま使う。
+    TmpOnly,
 }
 
 /// 1 回の読み込みで共有する値。
@@ -158,14 +190,21 @@ impl<'a> Job<'a> {
         }
     }
 
-    /// `.pcm` をメモリマップして結果にする。 デコードの段階をここで完了とする。
-    fn complete(
+    /// `.pcm` の更新時刻を今にする (掃除が「最後に使った時刻」の古いものから消すため)。
+    /// 書き換えられなかったら `true`。 読み込みは失敗させない。
+    fn touch(&self, pcm_file: &Path) -> bool {
+        self.fs.set_modified(pcm_file, SystemTime::now()).is_err()
+    }
+
+    /// メモリマップした `pcm` を結果にする。 デコードの段階をここで完了とする。
+    fn finish(
         &self,
         hash: SourceHash,
-        pcm_file: &Path,
+        pcm: PcmMap,
+        pin: PcmPin,
         decoded: bool,
+        touch_failed: bool,
     ) -> Result<LoadOutcome, LoadError> {
-        let pcm = self.fs.map(pcm_file).map_err(|_| self.cache_error())?;
         if self.obs.progress(Stage::Decode, 1.0) == Flow::Cancel {
             return Ok(LoadOutcome::Cancelled);
         }
@@ -176,7 +215,12 @@ impl<'a> Job<'a> {
             channels: pcm.channels(),
             frames: pcm.frames(),
         };
-        Ok(LoadOutcome::Loaded { info, pcm, decoded })
+        Ok(LoadOutcome::Loaded {
+            info,
+            pcm: pcm.with_pin(pin),
+            decoded,
+            touch_failed,
+        })
     }
 
     fn decode_and_store(
@@ -184,6 +228,7 @@ impl<'a> Job<'a> {
         hash: SourceHash,
         hash_hex: &str,
         pcm_file: &Path,
+        pin: PcmPin,
         stamp: FileStamp,
         reader: &mut Box<dyn ReadSeek + Send>,
     ) -> Result<LoadOutcome, LoadError> {
@@ -242,33 +287,94 @@ impl<'a> Job<'a> {
             .write_at(&tmp_file, FRAMES_OFFSET, &frames.to_le_bytes())
             .map_err(|_| self.cache_error())?;
 
-        match self.fs.rename(&tmp_file, pcm_file) {
-            Ok(()) => sink.tmp_pending = false,
-            Err(_) => self.recover_from_rename_failure(&mut sink, &tmp_file, pcm_file)?,
-        }
-        self.complete(hash, pcm_file, true)
+        // リネームの前に一時ファイルをメモリマップする。 マップは、元のファイルがリネームされても消されても
+        // 中身を持ち続けるので、リネームの後に別のプロセスの掃除が `.pcm` を消しても読み込みは失敗しない。
+        // マップできなかったら、リネームの後にマップする。
+        let mut tmp_map = self.fs.map(&tmp_file).ok();
+
+        let (pcm, touch_failed) = match self.fs.rename(&tmp_file, pcm_file) {
+            Ok(()) => {
+                sink.tmp_pending = false;
+                self.req.pcm_created.store(true, Ordering::SeqCst);
+                self.after_rename(&mut tmp_map, pcm_file)?
+            }
+            Err(_) => {
+                match self.recover_from_rename_failure(
+                    &mut sink,
+                    &tmp_file,
+                    pcm_file,
+                    &mut tmp_map,
+                )? {
+                    Recovered::Existing(existing) => {
+                        let touch_failed = self.touch(pcm_file);
+                        (existing, touch_failed)
+                    }
+                    Recovered::Renamed => self.after_rename(&mut tmp_map, pcm_file)?,
+                    Recovered::TmpOnly => match tmp_map.take() {
+                        Some(pcm) => (pcm, false),
+                        None => return Err(self.cache_error()),
+                    },
+                }
+            }
+        };
+        self.finish(hash, pcm, pin, true, touch_failed)
+    }
+
+    /// リネームが成功した後。 `.pcm` の更新時刻を書き換え、使うマップを返す。
+    fn after_rename(
+        &self,
+        tmp_map: &mut Option<PcmMap>,
+        pcm_file: &Path,
+    ) -> Result<(PcmMap, bool), LoadError> {
+        let touch_failed = self.touch(pcm_file);
+        let pcm = match tmp_map.take() {
+            Some(pcm) => pcm,
+            None => self.fs.map(pcm_file).map_err(|_| self.cache_error())?,
+        };
+        Ok((pcm, touch_failed))
     }
 
     /// リネームが失敗したとき。 正しい `.pcm` がすでにあればそれを使う。 壊れたものは消して、リネームを 1 回だけやり直す。
+    /// 正しい `.pcm` があったのにメモリマップの前に消されたときも、リネームをやり直す。 それも失敗したら
+    /// 一時ファイルのマップをそのまま使い、一時ファイルは残す。
     fn recover_from_rename_failure(
         &self,
         sink: &mut CacheSink<'_>,
         tmp_file: &Path,
         pcm_file: &Path,
-    ) -> Result<(), LoadError> {
+        tmp_map: &mut Option<PcmMap>,
+    ) -> Result<Recovered, LoadError> {
         if !self.fs.exists(pcm_file) {
             return Err(self.cache_error());
         }
+        let mut vanished = false;
         if is_valid_existing(self.fs, pcm_file) {
-            sink.discard_tmp();
-            return Ok(());
+            match self.fs.map(pcm_file) {
+                Ok(existing) => {
+                    // 一時ファイルのマップを捨ててから消す
+                    *tmp_map = None;
+                    sink.discard_tmp();
+                    return Ok(Recovered::Existing(existing));
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => vanished = true,
+                Err(_) => return Err(self.cache_error()),
+            }
+        } else {
+            remove_if_present(self.fs, pcm_file).map_err(|_| self.cache_error())?;
         }
-        remove_if_present(self.fs, pcm_file).map_err(|_| self.cache_error())?;
-        self.fs
-            .rename(tmp_file, pcm_file)
-            .map_err(|_| self.cache_error())?;
-        sink.tmp_pending = false;
-        Ok(())
+        match self.fs.rename(tmp_file, pcm_file) {
+            Ok(()) => {
+                sink.tmp_pending = false;
+                self.req.pcm_created.store(true, Ordering::SeqCst);
+                Ok(Recovered::Renamed)
+            }
+            Err(_) if vanished && tmp_map.is_some() => {
+                // 一時ファイルは残す (24 時間後の掃除が消す)
+                sink.tmp_pending = false;
+                Ok(Recovered::TmpOnly)
+            }
+            Err(_) => Err(self.cache_error()),
+        }
     }
 }
 

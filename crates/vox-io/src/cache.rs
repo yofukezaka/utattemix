@@ -114,8 +114,6 @@ impl PcmMap {
     }
 
     /// 保護を持たせる。 `PcmMap` が drop されるまで保護が続く。
-    // 読み込みの関数が使うのは後続のタスク
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn with_pin(mut self, pin: PcmPin) -> PcmMap {
         self.pin = Some(pin);
         self

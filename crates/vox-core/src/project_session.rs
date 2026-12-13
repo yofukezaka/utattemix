@@ -391,6 +391,7 @@ impl JobDefinition for OpenJob {
                 path: path.clone(),
                 cache_dir: self.cache_dir.clone(),
                 job_id: ctx.id().0,
+                pcm_created: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             };
             let observer = ctx.observer(base);
             match load_source_expecting(&request, &self.env, &observer, Some(source.hash)) {

@@ -10,13 +10,14 @@
 use std::hint::black_box;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use vox_core::WaveformPeaks;
 use vox_io::project::{HistoryData, Migrations, ProjectData, write_project};
 use vox_io::{
-    DefaultDecoder, Flow, LoadEnv, LoadObserver, LoadOutcome, LoadRequest, RealFileOps, Stage,
-    load_source,
+    DefaultDecoder, Flow, LoadEnv, LoadObserver, LoadOutcome, LoadRequest, PcmPins, RealFileOps,
+    Stage, load_source,
 };
 use vox_model::{
     Document, FrameCount, FrameOffset, Source, SourceHash, Track, TrackId, TrackRole, ViewSettings,
@@ -49,11 +50,13 @@ fn bench_load(c: &mut Criterion) {
     let env = LoadEnv {
         fs: Arc::new(RealFileOps),
         decoder: Arc::new(DefaultDecoder),
+        pins: Arc::new(PcmPins::new()),
     };
     let request = LoadRequest {
         path: wav_path,
         cache_dir: cache_dir.clone(),
         job_id: 1,
+        pcm_created: Arc::new(AtomicBool::new(false)),
     };
 
     // 測る前に 1 回だけ、空のキャッシュから毎回デコードまで通ることを確かめる

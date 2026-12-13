@@ -11,6 +11,7 @@
 
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use symphonia::core::formats::FormatId;
@@ -25,6 +26,7 @@ use crate::error::{DecodeError, LoadError, SinkError};
 use crate::fs_ops::{FileOps, RealFileOps};
 use crate::load::{LoadEnv, LoadOutcome, LoadRequest, load_source};
 use crate::ogg_scan::{OggVerdict, scan_ogg_pages};
+use crate::pins::PcmPins;
 use crate::progress::{Flow, LoadObserver, Stage};
 use crate::test_flac::{FlacSpec, build_flac};
 use crate::test_ogg::{
@@ -309,6 +311,7 @@ impl Scene {
             path: path.to_path_buf(),
             cache_dir: self.tmp.path().join("cache"),
             job_id: 1,
+            pcm_created: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -328,6 +331,7 @@ fn default_env() -> LoadEnv {
     LoadEnv {
         fs: Arc::new(RealFileOps),
         decoder: Arc::new(DefaultDecoder),
+        pins: Arc::new(PcmPins::new()),
     }
 }
 
@@ -454,6 +458,7 @@ fn scripted_env() -> LoadEnv {
     LoadEnv {
         fs: Arc::new(RealFileOps),
         decoder: Arc::new(ScriptedDecoder),
+        pins: Arc::new(PcmPins::new()),
     }
 }
 
@@ -736,6 +741,7 @@ fn c10_load_with_a_read_error_before_the_cancelling_check_is_decode_failed() {
     let env = LoadEnv {
         fs: Arc::new(ReadErrorFs),
         decoder: Arc::new(DefaultDecoder),
+        pins: Arc::new(PcmPins::new()),
     };
     // 走査の 6 回目の確かめでキャンセルする通知。 6 回目の確かめには届かない
     let observer = DecodeRecorder::cancel_at_scan_check(6);
@@ -757,6 +763,7 @@ fn c10_load_with_the_cancelling_check_before_the_read_error_is_cancelled() {
     let env = LoadEnv {
         fs: Arc::new(ReadErrorFs),
         decoder: Arc::new(DefaultDecoder),
+        pins: Arc::new(PcmPins::new()),
     };
     let observer = DecodeRecorder::cancel_at_scan_check(5);
 

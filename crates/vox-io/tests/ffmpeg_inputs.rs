@@ -11,11 +11,12 @@ use std::fs::{self, File};
 use std::io::{self, Cursor};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use vox_io::{
     AudioFormat, DecodeError, DecodeSink, Decoder, DefaultDecoder, Flow, LoadEnv, LoadError,
-    LoadObserver, LoadOutcome, LoadRequest, RealFileOps, SinkError, Stage, check_format,
+    LoadObserver, LoadOutcome, LoadRequest, PcmPins, RealFileOps, SinkError, Stage, check_format,
     load_source,
 };
 use vox_testkit::{sine_pcm16, wav_pcm16};
@@ -585,10 +586,12 @@ fn c6_ogg_vorbis_load_reports_zero_during_the_scan_and_never_decreases() {
         path: ogg,
         cache_dir: dir.path("cache"),
         job_id: 1,
+        pcm_created: Arc::new(AtomicBool::new(false)),
     };
     let env = LoadEnv {
         fs: Arc::new(RealFileOps),
         decoder: Arc::new(DefaultDecoder),
+        pins: Arc::new(PcmPins::new()),
     };
     let observer = DecodeFractions(Mutex::new(Vec::new()));
 

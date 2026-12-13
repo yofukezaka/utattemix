@@ -895,6 +895,7 @@ impl Session {
         LoadEnv {
             fs: Arc::clone(&self.config.fs),
             decoder: Arc::clone(&self.config.decoder),
+            pins: Arc::new(vox_io::PcmPins::new()),
         }
     }
 

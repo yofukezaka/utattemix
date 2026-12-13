@@ -85,6 +85,7 @@ impl JobDefinition for LoadJob {
             path: self.path.clone(),
             cache_dir: self.cache_dir.clone(),
             job_id: ctx.id().0,
+            pcm_created: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
         let observer = ctx.observer(0);
         match load_source(&request, &self.env, &observer) {
