@@ -18,7 +18,7 @@ design doc / feature doc の記述深度 (設計で決める範囲と実装計�
 
 1. superpowers:brainstorming を起動し、ユーザーと対話して設計を固める。 対話はオーケストレーターが行い、 design doc の執筆は手順 2 の確認後に `spec-writer` へ委譲する (`## spec-writer への委譲` を参照) 。 保存先は `docs/superpowers/specs/YYYY-MM-DD-<topic>-design.md`。 brainstorming skill が design doc の保存を促しても、オーケストレーターは書かず `spec-writer` に委譲する
 2. 対話で合意した要件を箇条書きにしてユーザーに提示し、確認を得る。 確認済みの合意要件は `spec-writer` への dispatch で渡し、 design doc の `## 合意要件` 節への転記は `spec-writer` が行う。 これがレビューの判定基準となる。 確認が得られない場合は指摘を反映して再提示し、確認が得られるまで本手順を繰り返す
-3. `spec-writer` に design doc の内容を「独立して実装・マージ可能な機能の単位」に分割させ、 feature doc として `docs/superpowers/specs/YYYY-MM-DD-<feature-id>-<feature>.md` に保存させる。 design doc への feature doc へのリンクの追加も `spec-writer` が行う。 design doc と feature doc は手順 2 の確認後にひとつの dispatch でまとめて依頼してよい。 分けて依頼する場合は、 feature doc の執筆は同じ `spec-writer` に `SendMessage` で継続する
+3. `spec-writer` に design doc の内容を「独立して実装・マージ可能な機能の単位」に分割させ、 feature doc として `docs/superpowers/specs/YYYY-MM-DD-<feature-id>-<feature>.md` に保存させる。 design doc への feature doc へのリンクの追加も `spec-writer` が行う。 design doc と feature doc は手順 2 の確認後にひとつの dispatch でまとめて依頼してよい。 分けて依頼する場合は、 feature doc の執筆は同じ `spec-writer` に `SendMessage` で継続する。 feature-id の番号は `### feature-id の採番` に従って振る
 4. 要件レビューゲートを実行し、`PASS` を得る
 5. feature doc を `gh issue create` で GitHub Issues に登録する。 Issue には feature doc へのリンクを含める
 6. 仕様レビューゲートを Issue ごとに実行し、すべての Issue で `PASS` を得る
@@ -26,7 +26,7 @@ design doc / feature doc の記述深度 (設計で決める範囲と実装計�
 8. design doc の `## 登録 Issue` 節に登録した Issue 番号の一覧を記録し、ユーザーに報告する
 9. 設計ステージを終了する。 brainstorming skill は完了後に writing-plans を促すが従わない。 writing-plans は実装ステージで Issue ごとに行う
 
-作成・修正した design doc / feature doc / 判断記録は、その都度 main へ直接コミットする。
+作成・修正した design doc / feature doc / 判断記録は、その都度 main へ直接コミットする。 新しい feature doc を含むコミットを main へ push する直前に、`### feature-id の採番` の 3 の確認を行う。
 
 ## spec-writer への委譲
 
@@ -38,7 +38,7 @@ design doc / feature doc の執筆と、要件レビューゲート / 仕様レ�
 - 対話で検討して却下した代替案と理由
 - 参照すべき既存 doc / コード / 規約のファイルパス
 - 書式の参考にする直近の design doc / feature doc のパス
-- design doc のファイル名、feature doc の feature-id の開始番号 (複数に分割する場合は `spec-writer` が連番で採番する)、feature 分割の方針
+- design doc のファイル名、feature doc の feature-id の開始番号 (`### feature-id の採番` に従ってオーケストレーターが確かめた番号。 複数に分割する場合は `spec-writer` が連番で採番する)、feature 分割の方針
 
 依存に追加済みの外部クレートの API 名・型名・設定項目 (feature フラグなど) の裏取りは `spec-writer` の責務である。 `Cargo.lock` が固定するバージョンのクレートのソースを `Read` して確認し、確認したクレート名・バージョン・クレート内のファイルパスを doc に残させる。 `spec-writer` は `Bash` を持たないため、オーケストレーターが `cargo metadata --format-version 1` の `manifest_path` でソースの場所を調べ、dispatch で渡す。 これは要件レビューゲートの観点 6 の判定対象である。 Rust の標準ライブラリと、まだ依存に追加していないクレートは、この裏取りの対象外とする。
 
@@ -47,6 +47,24 @@ design doc / feature doc の執筆と、要件レビューゲート / 仕様レ�
 指摘の反映は、同じ `spec-writer` に `SendMessage` で `spec-reviewer` の指摘全文と対象ファイルのパスを渡して継続する。 計画送りの項目の渡し方は `### 判定の扱い` に従う。 セッションの再開などでエージェントが消えている場合は新規に dispatch し、既存 doc のパスと指摘を渡して修正のみを依頼する。
 
 オーケストレーターが design doc / feature doc を直接編集してよいのは、手順 8 の `## 登録 Issue` 節への Issue 番号の追記と、[CLAUDE.md](../../CLAUDE.md) の原則 3 の例外に当たる機械的な修正 (誤字・脱字の修正、リンク切れの修正、Markdown の書式の修正) だけとする。 design doc の `## 合意要件` 節は、機械的な修正であっても例外の対象外とし、手順 2 と `## エスカレーション` の再転記の定めに従う。 機械的な修正は、本節と `### 判定の扱い` が `spec-writer` に委譲すると定める指摘の反映であっても、オーケストレーターが直接行ってよい。 直接修正した後のレビューの扱いは、`spec-writer` が同じ修正をした場合と同じとする。 機械的な修正についての本段落の定めは、[workflow-2-implementation-stage.md](workflow-2-implementation-stage.md) の `## 対象 Issue の決定` の未付与経路で、本節に従って feature doc を修正するときにも適用する。
+
+### feature-id の採番
+
+新しい feature doc の feature-id は、`docs/superpowers/specs/` にある feature doc の最大の番号の次から使う。 番号は feature doc のファイル名 `YYYY-MM-DD-<feature-id>-<feature>.md` の `<feature-id>` で数える。 design doc のファイル名は feature-id を持たないため数えない。 最大の番号より小さい欠番は使わない。
+
+番号は次の 3 回で確かめる。
+
+1. オーケストレーターが、`spec-writer` に開始番号を渡す前に、最新の main を取得して最大の番号を確かめる。 `git fetch origin main` を実行した後に、`origin/main` とローカルの `main` のそれぞれの `docs/superpowers/specs/` のファイル名を `git ls-tree --name-only <参照> docs/superpowers/specs/` で得て、自分の作業ツリーの `docs/superpowers/specs/` のファイル名と合わせ、その中の最大の番号の次を開始番号として渡す。 ローカルの `main` を合わせて見るのは、main へ直接コミットした場合に、まだ push していない feature doc を数えるためである。 作業ツリーを合わせて見るのは、まだコミットしていない feature doc を数えるためである。 main 以外のブランチにあってまだマージされていない feature doc は見えないため数えず、その feature doc との重複は 3 で見つける
+2. `spec-writer` が、新しい feature doc を書く前に、手元の `docs/superpowers/specs/` で最大の番号を確かめる。 `spec-writer` は `Bash` を持たず `git fetch` を実行できないため、dispatch で渡されたリポジトリの作業ツリーの `docs/superpowers/specs/` のファイル名を `Glob` で得て、最大の番号を求める。 この確認は、渡された開始番号の数え違いと、同じ作業ツリーで後から増えた feature doc を拾うためのものである
+3. オーケストレーターが、新しい feature doc を含むコミットを main へ push する直前に、最新の main を取り込んで、番号が重複していないことを確かめる。 `git fetch origin main` を実行し、push するブランチを `git rebase origin/main` で最新の main の上に載せた後に、作業ツリーの `docs/superpowers/specs/` で、新しい feature doc の feature-id を持つ feature doc がほかにないことを確かめる。 重複していたら、下の振り直しの手順で番号を振り直してから push する。 push が non-fast-forward で拒まれたら、3 をやり直す。 main へ push する経路では、新しい feature doc を含むコミットは、手順 5 で Issue を登録する前に 3 を経て main へ push する
+
+2 で、渡された開始番号が最大の番号以下なら、`spec-writer` は最大の番号の次から振り、完了報告で、渡された開始番号・使った番号・確かめた最大の番号を伝える。 渡された開始番号が最大の番号より大きければ、`spec-writer` は渡された番号をそのまま使い、下げない。 作業ツリーが `origin/main` より古いと、2 の最大の番号は 1 の最大の番号より小さくなるためである。 開始番号が渡されないまま新しい feature doc を書く場合は、`spec-writer` は 2 の最大の番号の次から振り、完了報告でそのことを伝える。
+
+3 で重複が見つかったときは、重複した新しい feature doc だけを、取り込んだ後の `docs/superpowers/specs/` の最大の番号の次から振り直す。 main にすでにある feature doc と、同じ設計のほかの新しい feature doc は変えない。 オーケストレーターが `git mv` でファイル名を新しい番号に変え、`spec-writer` に新旧の番号と対象のファイル (振り直した feature doc と、それを指す design doc と feature doc) を渡して、doc の中の feature-id とリンクの書き換えを委譲する。 feature-id の書き換えは [CLAUDE.md](../../CLAUDE.md) の原則 3 の機械的な修正に当たらないため、オーケストレーターは直接書き換えない。 `docs/superpowers/specs/` の外 (その設計で書いた `docs/thoughts/` の判断記録) にある番号は、オーケストレーターが書き換える。 書き換えが feature-id とファイル名のリンクだけに収まることをオーケストレーターが差分で確かめれば、レビュー済みの doc の要件レビューゲートはやり直さない。 Issue の登録後に振り直した場合は、オーケストレーターが、振り直した feature doc を参照するすべての Issue のタイトルと本文の feature-id とリンクを `gh issue edit` で合わせ、それらの Issue の仕様レビューゲートを再実行する。 `approved` を付けた後なら、外してから再実行し、`PASS` で付け直す。
+
+main へ push する経路では、push は 1 つずつしか通らず、先に入った変更を取り込んでいない push は non-fast-forward で拒まれるため、3 を経た feature doc が重複したまま main に入ることはない。 design doc / feature doc を main 以外のブランチにコミットして PR でマージする場合は、3 をマージの直前に行う。 ブランチを `git rebase origin/main` で最新の main の上に載せて重複を確かめ、重複していれば振り直して push してからマージする。 確かめてからマージするまでの間に別の PR が同じ番号の feature doc を入れることは 3 では防げないため、マージした後に見つかった重複は振り直さず、`docs/thoughts/` に記録する。
+
+すでに重複している f026〜f029 は振り直さない。 扱いは [2026-12-12-duplicate-feature-ids-f026-f029.md](../thoughts/2026-12-12-duplicate-feature-ids-f026-f029.md) に記録したとおりとする。
 
 ## レビューゲート
 
