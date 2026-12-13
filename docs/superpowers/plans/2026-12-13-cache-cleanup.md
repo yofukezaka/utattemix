@@ -64,7 +64,6 @@
 | 同 `write_keeps_the_documented_key_order` | `buffer_size` の後に `cache_limit_gb` が来ることを足す |
 | 同 `write_replaces_an_existing_file` | 期待する JSON に `"cache_limit_gb": 10` を足す |
 | `crates/vox-core/src/playback_tests.rs` の `s2_a_missing_saved_device_is_reported_and_kept_in_the_settings_when_another_value_changes` | 期待する JSON (オブジェクト全体の比較) に `"cache_limit_gb": 10` を足す |
-| `crates/vox-io/src/load_tests.rs` の `l18_b_a_rename_failure_without_an_existing_pcm_is_cache_write_failed` (Task 6 で追加) | リネームが `PermissionDenied` で失敗し、行き先の `.pcm` がない場合を、削除中のファイルに当たったものとして扱う。 期待値を `CacheWriteFailed` から、一時ファイルのマップを使った `Loaded` (`pcm_created == false`、`.pcm` なし、一時ファイルが 1 つ残る) に変え、名前を `l18_b_a_denied_rename_without_an_existing_pcm_uses_the_mapped_tmp` に変える (判断は `docs/thoughts/2026-12-13-f057-plan-decisions.md` の「5 の見直し」) |
 | `crates/vox-app/src/app_tests/audio.rs` の `u4_a_missing_saved_device_is_listed_first_and_disappears_when_another_is_chosen`、`u8_an_unsupported_buffer_size_is_listed_first_and_disappears_when_another_is_chosen`、`u9_an_unsupported_sample_rate_is_kept_until_the_user_chooses_that_item` (2 か所)、`s5_a_settings_file_that_cannot_be_written_is_reported_and_clears_after_a_write`、`s6_choosing_a_setting_clears_the_startup_read_notices` | 比べる文字列の末尾に `, "cache_limit_gb": 10` を足す (3 つのキーの値は変えない) |
 
 - 書き込みの関数の引数の変化による呼び出しの書き換え (`write_settings`、`SettingsWriter::write`、`LoadRequest`・`LoadEnv` のリテラル、`register_missing`) は期待値の変更ではない
