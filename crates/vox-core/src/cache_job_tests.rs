@@ -531,8 +531,6 @@ fn c11_a_running_load_keeps_its_pcm() {
 }
 
 #[test]
-#[ignore = "vox-io の読み込みが、別のプロセスに消されている最中の .pcm (Windows の削除待ちで map・リネームが PermissionDenied) で \
-            CacheWriteFailed になり、10〜30% の確率で落ちる。 vox-io を直したら外す (Task 6 の報告を参照)"]
 fn c11_a_load_racing_a_cleanup_never_fails() {
     // ハッシュの計算の最後の通知で、読み込みとテストのスレッドを揃えてから、`.pcm` を保護なしで消す
     let slot: Arc<Mutex<Option<Arc<Barrier>>>> = Arc::new(Mutex::new(None));

@@ -117,8 +117,8 @@ pub fn load_source_expecting(
                     let touch_failed = job.touch(&pcm_file);
                     return job.finish(hash, pcm, pin, false, touch_failed);
                 }
-                // 確かめた後に、別のプロセスの掃除が消した。 デコードし直す
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                // 確かめた後に、別のプロセスの掃除が消した (消している最中を含む)。 デコードし直す
+                Err(e) if is_gone(job.fs, &pcm_file, &e) => {}
                 Err(_) => return Err(job.cache_error()),
             }
         } else {
@@ -302,8 +302,9 @@ impl<'a> Job<'a> {
                 self.req.pcm_created.store(true, Ordering::SeqCst);
                 self.after_rename(&mut tmp_map, pcm_file)?
             }
-            Err(_) => {
+            Err(rename_error) => {
                 match self.recover_from_rename_failure(
+                    &rename_error,
                     &mut sink,
                     &tmp_file,
                     pcm_file,
@@ -343,13 +344,21 @@ impl<'a> Job<'a> {
     /// 一時ファイルのマップをそのまま使い、一時ファイルは残す。
     fn recover_from_rename_failure(
         &self,
+        rename_error: &io::Error,
         sink: &mut CacheSink<'_>,
         tmp_file: &Path,
         pcm_file: &Path,
         tmp_map: &mut Option<PcmMap>,
     ) -> Result<Recovered, LoadError> {
         if !self.fs.exists(pcm_file) {
-            return Err(self.cache_error());
+            // 行き先がない。 別のプロセスが消している最中 (Windows の削除待ち) だと、リネームが拒まれる。
+            // やり直さず、一時ファイルのマップをそのまま使う。 ほかの種類の失敗は、今のとおり失敗にする
+            return if is_gone_kind(rename_error) && tmp_map.is_some() {
+                sink.tmp_pending = false;
+                Ok(Recovered::TmpOnly)
+            } else {
+                Err(self.cache_error())
+            };
         }
         let mut vanished = false;
         if is_valid_existing(self.fs, pcm_file) {
@@ -360,11 +369,21 @@ impl<'a> Job<'a> {
                     sink.discard_tmp();
                     return Ok(Recovered::Existing(existing));
                 }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => vanished = true,
+                Err(e) if is_gone(self.fs, pcm_file, &e) => vanished = true,
                 Err(_) => return Err(self.cache_error()),
             }
         } else {
-            remove_if_present(self.fs, pcm_file).map_err(|_| self.cache_error())?;
+            match self.fs.remove_file(pcm_file) {
+                Ok(()) => {}
+                // すでにない。 リネームをやり直す
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                // 消している最中。 やり直さず、一時ファイルのマップをそのまま使う
+                Err(e) if is_gone(self.fs, pcm_file, &e) && tmp_map.is_some() => {
+                    sink.tmp_pending = false;
+                    return Ok(Recovered::TmpOnly);
+                }
+                Err(_) => return Err(self.cache_error()),
+            }
         }
         match self.fs.rename(tmp_file, pcm_file) {
             Ok(()) => {
@@ -543,11 +562,31 @@ fn is_valid_existing(fs: &dyn FileOps, pcm_file: &Path) -> bool {
     PcmHeader::parse(&head[..filled], len).is_some()
 }
 
-/// ファイルを消す。 すでにないなら成功とする。
+/// ファイルを消す。 すでにない (消している最中を含む) なら成功とする。
 fn remove_if_present(fs: &dyn FileOps, path: &Path) -> io::Result<()> {
     match fs.remove_file(path) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        Err(e) if !is_gone(fs, path, &e) => Err(e),
         _ => Ok(()),
+    }
+}
+
+/// 失敗の種類が、ファイルが消えた (または消している最中) ときのものか。 `NotFound`、または Windows の削除待ちの
+/// ファイルが返す `PermissionDenied`。 `PermissionDenied` は、ファイルが実際にあるときは別の理由なので、
+/// `is_gone` で `exists` も見る。
+fn is_gone_kind(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+    )
+}
+
+/// `path` への操作の失敗 `error` が、ファイルが消えた (または消している最中) ためか。 `NotFound`、または
+/// `PermissionDenied` でファイルがもうない (削除待ちのファイルは `exists` が偽になる)。
+fn is_gone(fs: &dyn FileOps, path: &Path, error: &io::Error) -> bool {
+    match error.kind() {
+        io::ErrorKind::NotFound => true,
+        io::ErrorKind::PermissionDenied => !fs.exists(path),
+        _ => false,
     }
 }
 

@@ -185,6 +185,8 @@ type StampHook = Box<dyn Fn(usize) -> Option<io::Result<FileStamp>> + Send + Syn
 type RenameHook = Box<dyn Fn(usize, &Path, &Path) -> io::Result<()> + Send + Sync>;
 type MapHook = Box<dyn Fn(usize, &Path) + Send + Sync>;
 type ExistsHook = Box<dyn Fn(&Path) + Send + Sync>;
+type MapErrorHook = Box<dyn Fn(usize, &Path) -> Option<io::Error> + Send + Sync>;
+type RemoveHook = Box<dyn Fn(&Path) -> Option<io::Result<()>> + Send + Sync>;
 
 /// 個々の操作だけを差し替えられる偽のファイル操作 (差し替えていない操作は実際のファイルシステム)。
 #[derive(Default)]
@@ -203,6 +205,10 @@ struct TestFs {
     map_error: bool,
     /// `map` の本物の処理の前に、0 始まりの呼び出し番号とパスで呼ぶ。
     map_hook: Option<MapHook>,
+    /// `map` の 0 始まりの呼び出し番号とパスを受け取り、`Some` ならそのエラーを返す (`map_hook` の後)。
+    map_error_hook: Option<MapErrorHook>,
+    /// `remove_file` のパスを受け取り、`Some` ならその結果を返す (本物の処理はしない)。
+    remove_hook: Option<RemoveHook>,
     /// `exists` の本物の処理の前に、パスで呼ぶ。
     exists_hook: Option<ExistsHook>,
     /// `set_modified` を常に失敗させる。
@@ -274,6 +280,11 @@ impl FileOps for TestFs {
     }
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
+        if let Some(hook) = &self.remove_hook
+            && let Some(result) = hook(path)
+        {
+            return result;
+        }
         if self.remove_error {
             return Err(io::Error::from(io::ErrorKind::PermissionDenied));
         }
@@ -288,6 +299,11 @@ impl FileOps for TestFs {
             .push(format!("map:{}", file_name_text(path)));
         if let Some(hook) = &self.map_hook {
             hook(index, path);
+        }
+        if let Some(hook) = &self.map_error_hook
+            && let Some(error) = hook(index, path)
+        {
+            return Err(error);
         }
         if self.map_error {
             return Err(io::Error::from(io::ErrorKind::PermissionDenied));
@@ -1443,12 +1459,56 @@ fn l18_a_rename_failure_with_a_valid_existing_pcm_uses_the_existing_one() {
 }
 
 #[test]
-fn l18_b_a_rename_failure_without_an_existing_pcm_is_cache_write_failed() {
+fn l18_b_a_denied_rename_without_an_existing_pcm_uses_the_mapped_tmp() {
     let fx = Fixture::new("l18b");
     let l1 = l1_wav();
     let path = fx.write("sine.wav", &l1);
     let fs = Arc::new(TestFs {
         rename_hook: Some(Box::new(|_, _, _| Err(denied()))),
+        ..TestFs::default()
+    });
+    let request = fx.request(&path, 7);
+
+    let loaded = expect_loaded(load_source(
+        &request,
+        &env_with_fs(fs.clone()),
+        &Recorder::new(),
+    ));
+
+    assert!(loaded.decoded);
+    assert_eq!(loaded.pcm.samples(), L1_EXPECTED);
+    assert!(!request.pcm_created.load(Ordering::SeqCst));
+    assert_tmp_name(&fs, &blake3_hex(&l1), 7);
+    // 行き先がないので、リネームをやり直さない。 一時ファイルは残る (24 時間後の掃除が消す)
+    assert_eq!(fs.rename_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(fx.pcm_files(), [tmp_name_for(&blake3_hex(&l1), 7)]);
+}
+
+#[test]
+fn l18_b2_a_not_found_rename_without_an_existing_pcm_uses_the_mapped_tmp() {
+    let fx = Fixture::new("l18b2");
+    let path = fx.write("sine.wav", &l1_wav());
+    let fs = Arc::new(TestFs {
+        rename_hook: Some(Box::new(|_, _, _| {
+            Err(io::Error::from(io::ErrorKind::NotFound))
+        })),
+        ..TestFs::default()
+    });
+    let request = fx.request(&path, 7);
+
+    let loaded = expect_loaded(load_source(&request, &env_with_fs(fs), &Recorder::new()));
+
+    assert_eq!(loaded.pcm.samples(), L1_EXPECTED);
+    assert!(!request.pcm_created.load(Ordering::SeqCst));
+}
+
+#[test]
+fn l18_b3_another_kind_of_rename_failure_without_an_existing_pcm_is_cache_write_failed() {
+    let fx = Fixture::new("l18b3");
+    let l1 = l1_wav();
+    let path = fx.write("sine.wav", &l1);
+    let fs = Arc::new(TestFs {
+        rename_hook: Some(Box::new(|_, _, _| Err(io::Error::other("失敗 (テスト)")))),
         ..TestFs::default()
     });
 
@@ -1921,7 +1981,11 @@ fn two_days_ago() -> SystemTime {
 
 /// 一時ファイルのファイル名 (ジョブ ID は 1)。
 fn tmp_name(hash: &str) -> String {
-    format!("{hash}.{}-1.pcm.tmp", std::process::id())
+    tmp_name_for(hash, 1)
+}
+
+fn tmp_name_for(hash: &str, job_id: u64) -> String {
+    format!("{hash}.{}-{job_id}.pcm.tmp", std::process::id())
 }
 
 #[test]
@@ -2297,4 +2361,125 @@ fn the_load_holds_a_pin_from_hashing_on() {
     );
     assert!(is_cancelled(&result));
     assert!(!pins.is_pinned(&pcm_file));
+}
+
+// ---- 削除待ちの .pcm (Windows の delete-pending) ----
+//
+// 別のプロセスが消している最中のファイルは、`map`・`remove_file`・`rename` が `PermissionDenied` を返し、
+// `exists` は偽になる。 偽の fs は、実ファイルを消してから `PermissionDenied` を返して、これを表す。
+
+#[test]
+fn pending_delete_a_denied_map_of_the_reused_pcm_decodes_again() {
+    let fx = Fixture::new("pending-map");
+    let l1 = l1_wav();
+    let path = fx.write("sine.wav", &l1);
+    let hash = blake3_hex(&l1);
+    fx.place_pcm(&hash, &L14_BYTES);
+    let pcm_file = fx.pcm_dir().join(format!("{hash}.pcm"));
+    let fs = Arc::new(TestFs {
+        // 使い回しの map (0 番目) の前に消え、その map は拒まれる
+        map_error_hook: Some(Box::new(move |index, _| {
+            if index == 0 {
+                std::fs::remove_file(&pcm_file).unwrap();
+                Some(denied())
+            } else {
+                None
+            }
+        })),
+        ..TestFs::default()
+    });
+    let request = fx.request(&path, 1);
+
+    let loaded = expect_loaded(load_source(&request, &env_with_fs(fs), &Recorder::new()));
+
+    assert!(loaded.decoded);
+    assert_eq!(loaded.pcm.samples(), L1_EXPECTED);
+    assert!(request.pcm_created.load(Ordering::SeqCst));
+}
+
+#[test]
+fn pending_delete_a_denied_map_of_an_existing_pcm_is_still_cache_write_failed() {
+    let fx = Fixture::new("denied-map-exists");
+    let l1 = l1_wav();
+    let path = fx.write("sine.wav", &l1);
+    fx.place_pcm(&blake3_hex(&l1), &L14_BYTES);
+    let fs = Arc::new(TestFs {
+        // ファイルがあるままの `PermissionDenied` は、消えたのではない
+        map_error_hook: Some(Box::new(|index, _| (index == 0).then(denied))),
+        ..TestFs::default()
+    });
+
+    let result = load(&fx, &path, &env_with_fs(fs));
+
+    assert_eq!(
+        error_of(&result),
+        Some(&cache_write_failed(&fx, "sine.wav"))
+    );
+}
+
+#[test]
+fn pending_delete_a_denied_removal_of_a_broken_pcm_decodes_again() {
+    let fx = Fixture::new("pending-remove");
+    let l1 = l1_wav();
+    let path = fx.write("sine.wav", &l1);
+    let hash = blake3_hex(&l1);
+    fx.place_pcm(&hash, &broken_pcm());
+    let fs = Arc::new(TestFs {
+        remove_hook: Some(Box::new(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "pcm")
+                .then(|| {
+                    std::fs::remove_file(path).unwrap();
+                    Err(denied())
+                })
+        })),
+        ..TestFs::default()
+    });
+    let request = fx.request(&path, 1);
+
+    let loaded = expect_loaded(load_source(&request, &env_with_fs(fs), &Recorder::new()));
+
+    assert!(loaded.decoded);
+    assert_eq!(loaded.pcm.samples(), L1_EXPECTED);
+    assert!(request.pcm_created.load(Ordering::SeqCst));
+    assert_eq!(fx.read_pcm(&hash), L14_BYTES);
+}
+
+#[test]
+fn pending_delete_a_denied_removal_of_a_broken_pcm_after_a_rename_failure_uses_the_mapped_tmp() {
+    let fx = Fixture::new("pending-remove-after-rename");
+    let l1 = l1_wav();
+    let path = fx.write("sine.wav", &l1);
+    let hash = blake3_hex(&l1);
+    let pcm_file = fx.pcm_dir().join(format!("{hash}.pcm"));
+    let fs = Arc::new(TestFs {
+        // 壊れた .pcm を置いてリネームが失敗する。 その .pcm を消そうとすると、削除待ちで拒まれる
+        rename_hook: Some(Box::new(move |_, _, _| {
+            std::fs::write(&pcm_file, broken_pcm())?;
+            Err(denied())
+        })),
+        remove_hook: Some(Box::new(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "pcm")
+                .then(|| {
+                    std::fs::remove_file(path).unwrap();
+                    Err(denied())
+                })
+        })),
+        ..TestFs::default()
+    });
+    let request = fx.request(&path, 1);
+
+    let loaded = expect_loaded(load_source(
+        &request,
+        &env_with_fs(fs.clone()),
+        &Recorder::new(),
+    ));
+
+    assert!(loaded.decoded);
+    assert_eq!(loaded.pcm.samples(), L1_EXPECTED);
+    assert!(!request.pcm_created.load(Ordering::SeqCst));
+    // やり直さない。 一時ファイルは残る
+    assert_eq!(fs.rename_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(fx.pcm_files(), [tmp_name(&hash)]);
 }
