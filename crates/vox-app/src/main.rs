@@ -20,6 +20,7 @@ mod named_button;
 mod note_select_tool;
 mod number_input;
 mod panels;
+mod pitch_move;
 mod project_menu;
 mod recovery_dialog;
 mod ruler;
