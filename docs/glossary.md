@@ -45,7 +45,10 @@
 | F0 推定の結果 | `F0Track` | `F0Estimator` の結果。 ホップと、解析のフレームごとの F0 (セント。 無声なら値なし)、有声確率、有声の判定の列 |
 | 解析のフレームの F0 | `F0Frame` | `F0Track` の 1 フレーム分の値。 F0 (`f0`。 セント。 有声のフレームだけが持つ) と有声確率 (`voiced_probability`) の組。 有声の判定は `is_voiced` で、F0 を持つかどうかで決まる |
 | トラックの解析結果の置き換え | `Document::with_track_analysis` | 指定したトラックの解析結果 (`VocalAnalysis`) を置き換えた新しいドキュメントを返す。 解析の結果と解析し直した結果を、1 つの履歴として積むために使う |
-| 手で直した値を持つか | `Note::has_manual_edit` | `Layered` のどれかの `manual`、または `TimingLayers` の `manual` が値を持つか、無音化 (`muted`) されている音符か。 解析し直しで、この音符を含むフレーズは分け直さない |
+| 手で直した値を持つか | `Note::has_manual_edit` | `Layered` のどれかの `manual`、または `TimingLayers` の `manual` が値を持つか、無音化 (`muted`) されているか、描いたカーブ (`curve_override`) が値を持つか、境界の印 (`boundaries_edited`) が真の音符か。 解析し直しで、この音符を含むフレーズは分け直さない |
+| 描いたカーブ | `CurveOverride`、`Note::curve_override` | 音符の一部分を描き直した区間 (`CurveSpan`) の列。 `Note::curve_override` は `Option<CurveOverride>` で、`None` は描いていない。 点は元音源時刻 (`SourceFrame`) と、有効な中心音高からの相対値 (`Cents`) の組。 フィールドは非公開で、検査つきの `CurveOverride::new(spans, src)` で作る。 保存形式の版 4 から ([ADR 0036](adr/0036-curve-override-boundary-mark-and-schema-v4.md)) |
+| 描いた区間 | `CurveSpan` | 描いたカーブの 1 区間。 2 点以上で、元音源時刻が狭義に増える。 フィールドは非公開で、検査つきの `CurveSpan::new(points)` で作る。 読み出しは `points()` |
+| 境界の印 | `Note::boundaries_edited` | 分割・結合でできた音符なら真になる真偽値。 `Note::has_manual_edit` を真にし、再解析で分割・結合の結果を残す。 保存形式の版 4 から |
 | 音を作り直す編集値を持つか | `Note::has_render_edit` | 中心音高・揺れの倍率 (`modulation_scale`)・ドリフトの倍率 (`drift_scale`) のどれかで有効値が解析値と一致しないか、無音化 (`muted`) されている音符か。 値の一致は `f64` の `==` で判定する (許容差なし。 `-0.0` と `0.0` は一致、NaN は不一致)。 音量 (`gain_db`) と開始位置・長さ (`timing`) は見ない。 このような音符を 1 つでも含むフレーズだけが、`plan_segments` でレンダリングの範囲になる。 解析値と同じ値の `manual` だけを持つ音符は偽 (`has_manual_edit` とは別) |
 | フレーズの組み立て | `Phrase::new` | 音符の列からフレーズを作る。 空の列、元音源時刻の順でない列、重なる列は `None` を返し、接する列 (前の `src.end` が次の `src.start` と等しい) は作れる |
 | 解析のフレームの値の組み立て | `AnalysisFrames::new` | 列からフレームの値を作る。 列の長さの不一致、ホップ 0、F0 と `FrameClass::Voiced` の不一致、有限でない値、範囲外の有声確率は `None` を返す |
@@ -80,7 +83,9 @@
 | 縦の表示位置の置き直し | `VocalEditorState::prepare`、`request_recenter` | 毎フレームの描く前に、表示の高さを設定して制限をかけ、表示対象が変わったとき・音符が 0 個から 1 個以上になったとき・ドキュメントを差し替えた後に、音符の有効な中心音高の中央値 (音符がなければ 6000 セント) を表示の高さの中央に置く。 `request_recenter` は、ドキュメントの差し替えの後に呼んで、次の `prepare` で置き直す (`vocal_editor.rs`) |
 | ボーカル編集の描画 | `vocal_editor_view::paint`、`VocalEditorView`、`AnalysisView` | 表示対象があるときの、音高の目盛り (左の列)、段の背景、無声区間、音符、ピッチカーブ、再生位置の描画。 `VocalEditorView` が描画に渡す値 (左の列と右の領域の矩形、縦軸、横軸、再生位置、カーブの表示)、`AnalysisView` が解析結果 (`VocalAnalysis`、`AnalysisFrames` と時刻の変換 `TrackTimebase`) (`vocal_editor_view.rs`) |
 | 左の列 (ボーカル編集) | `Layout::vocal_editor_keys` | 「ボーカル編集」の中身の左の列 (音高の目盛り。 トラック一覧と同じ幅)。 「ミキサー」のときと、トラック一覧を隠して幅が 0 のときは `None` |
-| 選択状態 | `SelectionState` | 選んだトラック、時間の範囲 (`TimeSelection`)、選んだ音符。 vox-app がドキュメントの外の 1 つの値として持ち、Undo/Redo の対象にしない。 補正の部分適用 (`selection`) とは別のもの。 1 つの型 (`SelectionState`) にまとめるのは Phase 2 の round 3 である。 現在は、選んだトラック (`VoxApp` のフィールド `VoxApp::selected_track`。 `crates/vox-app/src/app.rs`) と時間の範囲 (`TimelineState::selection`) を別々に持つ |
+| 選択状態 | `SelectionState` | 選んだトラック (`track`)、時間の範囲 (`time`。 `TimeSelection`)、選んだ音符 (`notes`。 `NoteSelection`) を 1 つにまとめた値。 vox-app がドキュメントの外の値として持ち (`VoxApp::selection`。 `crates/vox-app/src/selection.rs`)、Undo/Redo の対象にせず、保存しない。 補正の部分適用 (`selection`) とは別のもの。 以前の `VoxApp::selected_track` と `TimelineState::selection` はここに移した |
+| 選んだ音符 | `NoteSelection` | ボーカル編集の表示対象のトラックの識別子 (`target`)、選んだ音符の識別子 (`NoteId`) の集合 (`ids`)、起点の音符 (`anchor`) を持つ値。 表示対象が変わると空になり、ドキュメントの版が変わると表示対象のトラックにない識別子を外す |
+| 起点の音符 | `NoteSelection::anchor` | 最後にクリックした音符。 Shift+クリックで選ぶ範囲の始まりになる。 なければ `None`。 範囲のドラッグと Ctrl+A では変えない |
 | 拡大率 | `pixels_per_second` | タイムラインの 1 秒あたりのピクセル数 |
 | 時間ルーラー | `tick_interval`、`tick_label`、`visible_ticks` | タイムラインの上端の、分・秒の目盛り。 型はなく、目盛りの間隔 (`tick_interval`)・ラベル (`tick_label`)・表示する目盛りの一覧 (`visible_ticks`) を vox-app の `ruler.rs` の関数で求め、`timeline.rs` が描く |
 | 再生位置 | `playhead` | 再生を始める位置、または再生中の位置 (出力時刻) |
