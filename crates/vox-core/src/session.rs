@@ -397,6 +397,9 @@ impl Session {
     /// `marks` を保持の場所に加え、そのファイルのハッシュ (`encode_pitch_marks` のバイト列の `pitch_marks_hash`) を返す。
     /// 同じ組 (音源のハッシュ、解析のフレームの値のハッシュ) がすでにあれば加えずに、あるもののハッシュを返す。
     /// ドキュメントの版ではないので、版は増えず、Undo の段も「未保存の変更あり」も変わらない。
+    ///
+    /// 再生には知らせない (待っているレンダリングは始まらない)。 再生に知らせるのは、ピッチマークだけを求めるジョブの
+    /// 完了を反映する `complete_pitch_marks` で、そこが保持の場所に加えた後に再生の列を作り直す。
     pub fn insert_pitch_marks(&mut self, marks: PitchMarks) -> PitchMarksHash {
         self.pitch_marks.insert(marks)
     }

@@ -262,9 +262,17 @@ impl SegmentPlanner {
         // 使用中の結果は、包み直さずそのまま使う (`same_content` は `Arc` のポインタで判定する)
         if let Some(view) = self.in_use.get(&key) {
             let view = Arc::clone(view);
+            // 鳴らし続けている結果は、キャッシュでも最近使ったものにする (外れていれば何も起きない)
+            let _ = self.render_cache.get(&key);
+
             self.touched.insert(key, Arc::clone(&view));
             return Resolved::Ready(view);
         }
+        // 同じ計画の中で、別のトラックが引いた結果も、包み直さずそのまま使う
+        if let Some(view) = self.touched.get(&key) {
+            return Resolved::Ready(Arc::clone(view));
+        }
+
         let rendered = match self.received.get(&key) {
             Some(rendered) => Some(Arc::clone(rendered)),
             None => self.render_cache.get(&key),

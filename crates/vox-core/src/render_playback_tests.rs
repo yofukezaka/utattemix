@@ -41,6 +41,8 @@ const PHRASE_NOTES: [[(u64, u64, u64); 2]; 3] = [
 const A_RANGE: SourceRange = span_of(3_840, 15_360);
 /// フレーズ B のレンダリングの範囲 (前後とも隣まで 4800、のりしろは 960)。
 const B_RANGE: SourceRange = span_of(18_240, 29_760);
+/// フレーズ C のレンダリングの範囲 (前は隣まで 4800 でのりしろ 960、後ろは隣がなく既定の 960)。
+const C_RANGE: SourceRange = span_of(32_640, 44_160);
 /// レンダリング結果 1 つのバイト数 (A も B も 11520 フレーム、モノラルで 4 バイト)。
 const RESULT_BYTES: usize = 46_080;
 
@@ -300,16 +302,24 @@ impl Rig {
     fn show(&mut self, phrases: Vec<Arc<Phrase>>) {
         let session = &mut self.loaded.session;
         let old = Arc::clone(session.document());
-        let new = old
-            .with_track_analysis(
-                self.loaded.track,
-                Some(VocalAnalysis {
-                    frames: self.analysis,
-                    phrases,
-                    next_note_id: NoteId(100),
-                }),
-            )
-            .expect("トラックがある");
+        // 歌ってみたボーカルのすべてのトラックに、同じ解析結果を持たせる
+        let mut new = (*old).clone();
+        for track in old
+            .tracks()
+            .iter()
+            .filter(|track| track.role == TrackRole::CoverVocal)
+        {
+            new = new
+                .with_track_analysis(
+                    track.id,
+                    Some(VocalAnalysis {
+                        frames: self.analysis,
+                        phrases: phrases.clone(),
+                        next_note_id: NoteId(100),
+                    }),
+                )
+                .expect("トラックがある");
+        }
         session.push_version_for_test(new.clone());
         session.notify_playback_for_test(&old, &new);
     }
@@ -812,6 +822,73 @@ fn two_oversized_results_settle_without_rendering_again() {
 
     assert_eq!(rig.started(), 2);
     assert_eq!(rendered_ranges(&rig.column()), vec![A_RANGE, B_RANGE]);
+}
+
+#[test]
+fn a_result_in_the_column_stays_recent_in_the_cache() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    rig.loaded
+        .session
+        .set_render_cache_capacity_for_test(2 * RESULT_BYTES);
+    rig.insert_marks();
+    let a_only = phrases_with(raise(1, 100.0));
+
+    // A (最初に入れた)、次に C を入れる。 キャッシュは結果 2 つで満杯
+    rig.show(a_only.clone());
+    rig.wait_rendered(&[A_RANGE]);
+    rig.show(phrases_with(|note| raise(5, 100.0)(raise(1, 100.0)(note))));
+    rig.wait_rendered(&[A_RANGE, C_RANGE]);
+    assert_eq!(rig.started(), 2);
+
+    // C を列から外し、A だけを列に残して、A を使用中の結果から引き続ける (キャッシュからは引かない)
+    rig.show(a_only.clone());
+    for _ in 0..5 {
+        rig.complete_marks();
+        rig.poll();
+    }
+    assert_eq!(rig.started(), 2);
+    assert_eq!(rendered_ranges(&rig.column()), vec![A_RANGE]);
+
+    // B を入れると、列にない古い C が外れ、列にある A は残る
+    rig.show(phrases_with(both_edited));
+    rig.wait_rendered(&[A_RANGE, B_RANGE]);
+    assert_eq!(rig.started(), 3);
+
+    // A が列から消えて戻っても、キャッシュに当たって出し直さない
+    rig.show(phrases_with(|note| note));
+    assert!(rendered_ranges(&rig.column()).is_empty());
+    rig.show(a_only);
+    assert_eq!(rig.started(), 3);
+    assert_eq!(rendered_ranges(&rig.column()), vec![A_RANGE]);
+}
+
+#[test]
+fn tracks_sharing_a_result_get_the_same_rendered_view() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    rig.insert_marks();
+    // 同じ音源の歌ってみたボーカルをもう 1 本加える
+    assert!(rig.loaded.session.apply(Command::AddTrack {
+        role: TrackRole::CoverVocal,
+        source: rig.source,
+        name: "second".to_owned(),
+    }));
+    rig.show(phrases_with(raise(3, 100.0)));
+    assert_eq!(rig.started(), 1, "同じキーのジョブは 1 つ");
+    rig.wait_until("2 本のレンダリング", |session| {
+        let tracks = &session.playback().snapshot().tracks;
+        tracks.len() == 2
+            && tracks
+                .iter()
+                .all(|track| rendered_ranges(&track.segments) == [B_RANGE])
+    });
+
+    let tracks = &rig.loaded.session.playback().snapshot().tracks;
+    assert!(
+        tracks[0].segments[1].same_content(&tracks[1].segments[1]),
+        "同じ結果は 1 つの RenderedView を共有する"
+    );
 }
 
 #[test]
