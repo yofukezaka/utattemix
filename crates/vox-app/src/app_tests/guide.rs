@@ -839,7 +839,7 @@ fn j12_not_analyzed_shows_the_number_and_not_yet() {
     assert_eq!(
         fixture.error_messages(),
         [
-            "「vocal」の音符の解析に失敗しました。「補正」→「解析し直す」→「音符」でやり直してください。"
+            "「vocal」の音符の解析に失敗しました。メモリが足りないか、内部でエラーが起きました。ほかのアプリを閉じてから、「補正」→「解析し直す」→「音符」でやり直してください。"
         ]
     );
     assert!(!fixture.session().analysis_running(TrackId(1)));

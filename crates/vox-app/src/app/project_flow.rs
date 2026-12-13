@@ -135,7 +135,8 @@ impl VoxApp {
                 // 保存形式は変えない。 `inspector` の値を右ペインの表示に使う (幅も `inspector_width`)
                 inspector: self.side_pane_toggle.visible,
                 transport: true,
-                status: self.status_toggle.visible,
+                // ステータス表示も常に表示する。 保存形式 (版 1) の値は、常に true を書く
+                status: true,
             },
             track_list_width: f64::from(self.track_list_width.width()),
             inspector_width: f64::from(self.side_pane_width.width()),
@@ -149,10 +150,9 @@ impl VoxApp {
         self.timeline.viewport.start_sec = view.view_start;
         let project_len = self.project_len_sec();
         self.timeline.viewport.clamp(project_len);
-        // ツールバーとトランスポートの値は、どちらでも読まない (常に表示する)
+        // ツールバー・トランスポート・ステータス表示の値は、どれも読まない (常に表示する)
         self.track_list_toggle.visible = view.panels.track_list;
         self.side_pane_toggle.visible = view.panels.inspector;
-        self.status_toggle.visible = view.panels.status;
         self.track_list_width
             .set_width(view.track_list_width as f32);
         self.side_pane_width.set_width(view.inspector_width as f32);
@@ -323,8 +323,12 @@ impl VoxApp {
             }
             // 画面の状態は、フレームごとにセッションから読む
             SessionEvent::ProjectOpenedWithoutHistory | SessionEvent::RelinkCompleted { .. } => {}
-            SessionEvent::AnalysisFailed { track_name, .. } => {
-                self.errors.push(analysis_failed_message(&track_name));
+            SessionEvent::AnalysisFailed {
+                track_name,
+                failure,
+            } => {
+                self.errors
+                    .push(analysis_failed_message(&track_name, failure));
             }
             SessionEvent::TrackAdded(_)
             | SessionEvent::LoadFailed(_)

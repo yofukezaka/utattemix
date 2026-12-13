@@ -2480,7 +2480,6 @@ fn s42_new_project_restores_the_default_view_settings() {
     let inspector_handle =
         must(fixture.app().layout().side_pane_handle, "side_pane_handle").center();
     fixture.drag(inspector_handle, inspector_handle - vec2(120.0, 0.0));
-    fixture.toggle_panel("ステータス表示");
     fixture.save_as("custom");
     let before = fixture.app().view_settings();
     assert_eq!(before.pixels_per_second, 400.0);
@@ -2498,6 +2497,55 @@ fn s42_new_project_restores_the_default_view_settings() {
     assert!(view.panels.track_list);
     assert!(view.panels.inspector);
     assert!(view.panels.status);
+}
+
+// ---- ST3、ST4: 表示設定の panels.status ----
+
+#[test]
+fn st3_opening_or_recovering_with_status_false_still_draws_the_status_bar() {
+    // `false` と `true` のどちらを開いても、開けて、ステータス表示が描かれる。 その後に「新規プロジェクト」にしても描かれる
+    for value in ["false", "true"] {
+        let mut fixture = Fixture::new("p-st3");
+        let source = fixture.write_a();
+        let dir = make_project(fixture.tmp.path(), "p", &[&source], &[]);
+        if value == "false" {
+            // 書き出した値は true。 false の場合だけ書き換える (書き換えで内容が変わらないとテストが失敗するため)
+            edit_project(&dir, |text| set_value(text, "status", "false"));
+        }
+        fixture.open_dir(&dir);
+        assert_eq!(fixture.track_count(), 1, "status={value}");
+        assert!(fixture.app().layout().status.is_some(), "status={value}");
+        assert!(fixture.project_line().is_some(), "status={value}");
+
+        fixture.file_item("新規プロジェクト");
+        assert_eq!(fixture.track_count(), 0, "status={value}");
+        assert!(fixture.app().layout().status.is_some(), "status={value}");
+    }
+}
+
+#[test]
+fn st4_saving_writes_status_true() {
+    let mut fixture = Fixture::new("p-st4");
+    let source = fixture.write_a();
+    let dir = make_project(fixture.tmp.path(), "p", &[&source], &[]);
+    edit_project(&dir, |text| set_value(text, "status", "false"));
+    fixture.open_dir(&dir);
+    // 右ペインだけを隠してから保存する。 `status` のほかの値は、そのときの表示のとおり
+    fixture.toggle_panel("右ペイン");
+    let saved = fixture.save_as("st4");
+    let text = std::fs::read_to_string(saved.join("project.json")).unwrap();
+    assert!(text.contains("\"status\": true"), "{text}");
+    assert!(text.contains("\"track_list\": true"), "{text}");
+    assert!(text.contains("\"inspector\": false"), "{text}");
+
+    // 左のトラック一覧だけを隠した場合も、`status` は `true`
+    fixture.toggle_panel("右ペイン");
+    fixture.toggle_panel("トラック一覧");
+    let saved = fixture.save_as("st4b");
+    let text = std::fs::read_to_string(saved.join("project.json")).unwrap();
+    assert!(text.contains("\"status\": true"), "{text}");
+    assert!(text.contains("\"track_list\": false"), "{text}");
+    assert!(text.contains("\"inspector\": true"), "{text}");
 }
 
 // ---- S28、S28b、S28c、S28d: 手で書き換えたファイル ----

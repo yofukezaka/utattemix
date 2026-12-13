@@ -518,9 +518,9 @@ fn u7_the_window_is_not_modal_closes_with_the_button_and_opens_only_once() {
     fixture.choose("バッファサイズ", "512");
     assert_eq!(fixture.audio_settings().buffer, BufferChoice::Fixed(512));
 
-    // ウィンドウを開いたまま「表示」>「ステータス表示」のチェックを外せる
-    fixture.toggle_panel("ステータス表示");
-    assert!(fixture.app().layout().status.is_none());
+    // ウィンドウを開いたまま「表示」>「トラック一覧」のチェックを外せる
+    fixture.toggle_panel("トラック一覧");
+    assert_eq!(fixture.app().track_list_width(), 0.0);
     assert!(fixture.has_label("バッファサイズ"));
 
     // 閉じるボタン (×)。 閉じても設定は変わらない

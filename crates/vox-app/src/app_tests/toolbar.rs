@@ -491,10 +491,10 @@ fn b6_compare_parts_are_disabled() {
 fn b9_view_menu_has_no_toolbar_or_transport_items() {
     let mut fixture = Fixture::new("tb-b9a");
     fixture.open_menu(&["表示", "パネル"]);
-    for item in ["トラック一覧", "右ペイン", "ステータス表示"] {
+    for item in ["トラック一覧", "右ペイン"] {
         assert!(fixture.has_label(item), "「{item}」がある");
     }
-    for item in ["ツールバー", "トランスポート"] {
+    for item in ["ツールバー", "トランスポート", "ステータス表示"] {
         assert!(!fixture.has_label(item), "「{item}」はない");
     }
 }

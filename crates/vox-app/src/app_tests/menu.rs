@@ -112,7 +112,7 @@ impl Fixture {
         self.harness.run();
     }
 
-    /// 「表示」>「パネル」の項目 `item` (`トラック一覧`・`右ペイン`・`ステータス表示`) を押して、パネルを隠す・出す。
+    /// 「表示」>「パネル」の項目 `item` (`トラック一覧`・`右ペイン`) を押して、パネルを隠す・出す。
     pub(super) fn toggle_panel(&mut self, item: &str) {
         self.open_menu(&["表示", "パネル"]);
         let node = self.menu_check(item);
@@ -452,7 +452,7 @@ fn m2_view_menu_items() {
     assert_eq!(fixture.menu_checked("お手本のピッチ"), Some(Toggled::False));
     assert_eq!(fixture.menu_checked("ピッチカーブ"), Some(Toggled::True));
 
-    // 「パネル」を開くと 3 つのチェック付きの項目が出る (有効で、起動時はどれもチェックあり)。 開いたメニューが増える
+    // 「パネル」を開くと 2 つのチェック付きの項目が出る (有効で、起動時はどれもチェックあり)。 開いたメニューが増える
     let menus = fixture.menu_count();
     fixture
         .menu_item("パネル")
@@ -460,7 +460,7 @@ fn m2_view_menu_items() {
         .click();
     fixture.harness.run();
     assert_eq!(fixture.menu_count(), menus + 1);
-    for item in ["トラック一覧", "右ペイン", "ステータス表示"] {
+    for item in ["トラック一覧", "右ペイン"] {
         assert_eq!(fixture.menu_checked(item), Some(Toggled::True), "{item}");
         let node = fixture.menu_check(item);
         assert!(
@@ -473,7 +473,46 @@ fn m2_view_menu_items() {
         .iter()
         .filter(|label| ["トラック一覧", "右ペイン", "ステータス表示"].contains(&label.as_str()))
         .collect();
-    assert_eq!(panel_rows, ["トラック一覧", "右ペイン", "ステータス表示"]);
+    // 「ステータス表示」は常に表示するため、項目がない
+    assert_eq!(panel_rows, ["トラック一覧", "右ペイン"]);
+}
+
+#[test]
+fn st2_the_panel_submenu_has_only_track_list_and_side_pane() {
+    let mut fixture = Fixture::new("st2");
+    fixture.load_wav("a.wav", 44100, 100);
+    fixture.open_menu(&["表示", "パネル"]);
+
+    // 子は 2 つだけで、この順に並び (「パネル」は「表示」の最後の項目)、有効でチェックが付いている
+    let labels = fixture.popup_labels();
+    let children: Vec<&String> = labels
+        .iter()
+        .skip_while(|label| label.as_str() != "パネル")
+        .skip(1)
+        .collect();
+    assert_eq!(children, ["トラック一覧", "右ペイン"]);
+    assert!(!fixture.has_label("ステータス表示"));
+    for item in ["トラック一覧", "右ペイン"] {
+        assert_eq!(fixture.menu_checked(item), Some(Toggled::True), "{item}");
+        let node = fixture.menu_check(item);
+        assert!(
+            node.is_some_and(|node| !node.accesskit_node().is_disabled()),
+            "「{item}」は有効"
+        );
+    }
+
+    // 押すとそのパネルを隠す・出す
+    fixture.open_menu(&["表示"]);
+    fixture.toggle_panel("トラック一覧");
+    assert_eq!(fixture.app().track_list_width(), 0.0);
+    fixture.toggle_panel("右ペイン");
+    assert!(fixture.app().layout().side_pane.is_none());
+    fixture.toggle_panel("トラック一覧");
+    assert_close(fixture.app().track_list_width(), 200.0, "再び表示した幅");
+    fixture.toggle_panel("右ペイン");
+    assert!(fixture.app().layout().side_pane.is_some());
+    // ステータス表示は、どの状態でも描かれる
+    assert!(fixture.app().layout().status.is_some());
 }
 
 #[test]
@@ -998,11 +1037,9 @@ fn m6_panel_items_toggle_panels() {
     assert_eq!(fixture.app().track_list_width(), 0.0);
     fixture.toggle_panel("右ペイン");
     assert!(fixture.app().layout().side_pane.is_none());
-    fixture.toggle_panel("ステータス表示");
-    assert!(fixture.app().layout().status.is_none());
-    // 隠した状態では、3 つともチェックなし
+    // 隠した状態では、2 つともチェックなし
     fixture.open_menu(&["表示", "パネル"]);
-    for item in ["トラック一覧", "右ペイン", "ステータス表示"] {
+    for item in ["トラック一覧", "右ペイン"] {
         assert_eq!(fixture.menu_checked(item), Some(Toggled::False), "{item}");
     }
     fixture.open_menu(&["表示"]);
@@ -1012,8 +1049,6 @@ fn m6_panel_items_toggle_panels() {
     assert_close(fixture.app().track_list_width(), 200.0, "再び表示した幅");
     fixture.toggle_panel("右ペイン");
     assert!(fixture.app().layout().side_pane.is_some());
-    fixture.toggle_panel("ステータス表示");
-    assert!(fixture.app().layout().status.is_some());
 }
 
 // ---- M7: 無効の項目 ----
@@ -1032,7 +1067,6 @@ struct Snapshot {
     side_pane_mode: SidePaneMode,
     side_pane_shown: bool,
     track_list_shown: bool,
-    status_shown: bool,
 }
 
 impl Fixture {
@@ -1055,7 +1089,6 @@ impl Fixture {
             side_pane_mode: self.app().side_pane_mode(),
             side_pane_shown: self.app().layout().side_pane.is_some(),
             track_list_shown: self.app().track_list_width() > 0.0,
-            status_shown: self.app().layout().status.is_some(),
         }
     }
 }

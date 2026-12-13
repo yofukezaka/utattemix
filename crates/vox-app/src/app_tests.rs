@@ -935,13 +935,31 @@ fn u3_the_track_list_can_be_hidden_and_shown() {
 }
 
 #[test]
-fn u4_the_status_panel_can_be_hidden() {
-    // f021: ツールバーは常に表示する (「表示」メニューに項目はない)
-    let mut fixture = Fixture::new("u4");
+fn st1_the_status_bar_is_drawn_in_every_state() {
+    // 起動直後 (トラックなし、知らせもジョブもない)
+    let (mut fixture, gate) = Fixture::with_gate("st1", false);
+    fixture.harness.run();
+    assert_eq!(fixture.track_count(), 0);
     assert!(fixture.app().layout().status.is_some());
 
-    fixture.toggle_panel("ステータス表示");
-    assert!(fixture.app().layout().status.is_none());
+    // トラックを読み込んだ後
+    fixture.load_wav("a.wav", 44100, 44100);
+    assert!(fixture.app().layout().status.is_some());
+
+    // ジョブが動いている間: ジョブの行と「キャンセル」が出て、「キャンセル」を押せる
+    fixture.choose_notes();
+    fixture.wait_started(&gate);
+    assert!(fixture.session().has_running_jobs());
+    assert!(fixture.app().layout().status.is_some());
+    assert!(fixture.has_label("解析しています: a 0%"));
+    assert!(fixture.has_button("キャンセル"));
+    fixture.click_button("キャンセル");
+
+    // ジョブが終わった後
+    fixture.wait_jobs();
+    assert!(!fixture.session().has_running_jobs());
+    assert!(!fixture.has_button("キャンセル"));
+    assert!(fixture.app().layout().status.is_some());
 }
 
 #[test]
