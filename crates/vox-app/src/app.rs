@@ -4,7 +4,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::{self, Color32, Pos2, Rect};
-use vox_core::{MissingKind, Seconds, Session, SessionEvent, TrackId, TrackRole, TrackTimebase};
+use vox_core::{
+    Document, MissingKind, Seconds, Session, SessionEvent, TrackId, TrackRole, TrackTimebase,
+};
 
 mod dialogs;
 mod input;
@@ -28,7 +30,9 @@ use crate::messages::{
     load_error_message, missing_lane_text, no_output_device_message, output_unusable_message,
 };
 use crate::named_button;
+use crate::note_select_tool::NoteSelectTool;
 use crate::panels::{self, Edge, PanelBorderTool, PanelToggle, ResizableWidth};
+use crate::selection::SelectionState;
 use crate::side_pane::{self, SidePaneMode, SidePaneRects};
 use crate::status;
 use crate::theme;
@@ -37,7 +41,7 @@ use crate::timeline::{self, LaneSource, TimelineRects, TimelineState, TimelineTo
 use crate::toolbar::{self, ToolbarCommand, ToolbarState};
 use crate::track_list::{self, TrackListView};
 use crate::vocal_editor::{VocalEditorState, vocal_editor_target};
-use crate::vocal_editor_view::{self, AnalysisView, VocalEditorView};
+use crate::vocal_editor_view::{self, AnalysisView, NoteGeometry, VocalEditorView};
 
 /// 停止中 (再生もジョブもない間) に、次の描画を要求する間隔。 入力がなくても、オーディオ出力のワーカーの結果
 /// (開き直しの成否、デバイスのエラー、設定の保存の失敗、デバイスの一覧の取り直し) が画面に出るようにする。
@@ -130,8 +134,16 @@ pub struct VoxApp {
     vocal_editor: VocalEditorState,
     /// 上段と下段の境界を押して下段の高さを変える操作。
     lower_border: ToolMachine<LowerBorderTool>,
-    /// トラック一覧で選んでいるトラック。 UI 状態で、ドキュメントにも履歴にも入れない。
-    selected_track: Option<TrackId>,
+    /// ボーカル編集の右の領域で音符を選ぶ操作 (クリック、範囲のドラッグ)。
+    note_select: ToolMachine<NoteSelectTool>,
+    /// 選んでいるトラック、時間の範囲、選んでいる音符。 UI 状態で、ドキュメントにも履歴にも入れず、保存しない。
+    selection: SelectionState,
+    /// 選んでいる音符を最後に改めたときの版 (トランザクションの仮の版を含む)。 版が変わったかを `Arc::ptr_eq` で比べる。
+    note_selection_document: Option<Arc<Document>>,
+    /// 前のフレームの終わりに、文字の入力欄にフォーカスがあったか。 Esc は、フォーカスのある入力欄の入力を終えるキーで、
+    /// egui がフレームの先頭 (ショートカットの処理の前) に入力欄のフォーカスを外す。 そのため、ボーカル編集の
+    /// Esc は、前のフレームの終わりの状態も見る (入力欄の Esc で、音符の選択を解除しない)。
+    text_edit_was_focused: bool,
     inspector: InspectorState,
     errors: ErrorWindow,
     audio_settings: AudioSettingsWindow,
@@ -184,7 +196,10 @@ impl VoxApp {
             lower_height: LowerPaneHeight::new(),
             vocal_editor: VocalEditorState::new(),
             lower_border: ToolMachine::new(LowerBorderTool::default()),
-            selected_track: None,
+            note_select: ToolMachine::new(NoteSelectTool::default()),
+            selection: SelectionState::default(),
+            note_selection_document: None,
+            text_edit_was_focused: false,
             inspector: InspectorState::default(),
             errors: ErrorWindow::default(),
             audio_settings: AudioSettingsWindow::default(),
@@ -333,6 +348,7 @@ impl VoxApp {
 
         // 描画の中で始めたジョブ (読み込みなど) も数えて、次の描画の間隔を決め直す
         self.schedule_repaint(&ctx);
+        self.text_edit_was_focused = ctx.text_edit_focused();
     }
 
     /// ツールバーが描くために読む、再生と履歴の状態。 再生位置は、描画のたびに読み直す。
@@ -356,7 +372,12 @@ impl VoxApp {
             ToolbarCommand::Undo => self.run_edit_action(EditAction::Undo),
             ToolbarCommand::Redo => self.run_edit_action(EditAction::Redo),
             ToolbarCommand::ToStart => {
-                timeline::seek(&mut self.session, &mut self.timeline, Seconds(0.0));
+                timeline::seek(
+                    &mut self.session,
+                    &mut self.timeline,
+                    &mut self.selection.time,
+                    Seconds(0.0),
+                );
             }
             ToolbarCommand::Stop => self.session.stop(),
             ToolbarCommand::PlayPause => self.toggle_play_pause(),
@@ -439,7 +460,7 @@ impl VoxApp {
                     let view = TrackListView {
                         tracks: &tracks,
                         lane_axis: self.timeline.lane_axis,
-                        selected: self.selected_track,
+                        selected: self.selection.track,
                         missing: &missing_flags,
                     };
                     let clicked = track_list::show(
@@ -453,7 +474,9 @@ impl VoxApp {
                     if let Some(id) = clicked {
                         // 入力中の欄は、フォーカスを得たときに選んでいたトラックに確定してから、行のトラックを選ぶ
                         self.commit_pending_input();
-                        self.selected_track = Some(id);
+                        self.selection.track = Some(id);
+                        // 表示対象が変わるなら、このフレームのボーカル編集を描く前に、選んでいる音符を改める
+                        self.refresh_note_selection();
                     }
                     self.layout.track_list = Some(list_rect);
                     self.layout.resize_handle = Some(panels::handle_rect(list_rect, Edge::Right));
@@ -480,6 +503,7 @@ impl VoxApp {
                     ui,
                     &rects,
                     &self.timeline,
+                    self.selection.time.as_ref(),
                     project_len,
                     &lanes,
                     &notes,
@@ -524,7 +548,7 @@ impl VoxApp {
                     ui,
                     rects.content,
                     &mut self.session,
-                    self.selected_track,
+                    self.selection.track,
                     &mut self.inspector,
                 );
                 self.layout.inspector = Some(rects.content);
@@ -537,7 +561,7 @@ impl VoxApp {
             SidePaneMode::Guide => {
                 // 「詳細」から「ガイド」に切り替えたら、入力中の欄は確定する
                 self.inspector.commit_pending(&mut self.session);
-                let cover = guide::cover_vocal_step(&self.session, self.selected_track);
+                let cover = guide::cover_vocal_step(&self.session, self.selection.track);
                 // 閉じる処理の最中は、「トラック」>「歌ってみたボーカルを読み込む…」と同じく読み込みを始めない
                 let load_enabled = !self.flow.closing;
                 if guide::show(
@@ -598,7 +622,7 @@ impl VoxApp {
     /// 描く前に、縦の表示の高さを設定し、縦の表示位置を置き直すか判定する。 `keys` は左の列、`area` は右の領域。
     fn show_vocal_editor(&mut self, ui: &egui::Ui, keys: Option<Rect>, area: Rect) {
         let document = Arc::clone(self.session.document());
-        let target = vocal_editor_target(self.selected_track, &document);
+        let target = vocal_editor_target(self.selection.track, &document);
         let track = target.and_then(|id| document.tracks().iter().find(|track| track.id == id));
         let analysis = track.and_then(|track| track.analysis.as_ref());
         let notes = || {
@@ -614,6 +638,7 @@ impl VoxApp {
         let Some(track) = track else {
             return;
         };
+        let band = self.note_select.tool_mut().band();
         // 音符の位置を秒にするには、ソースのサンプルレートがいる。 ソースがなければ、音符もカーブも描かない
         let source = self.session.registry().get(&track.source);
         let frames = analysis.and_then(|analysis| self.session.analysis_frames(&analysis.frames));
@@ -632,6 +657,8 @@ impl VoxApp {
                 playhead: self.timeline.playhead,
                 show_curve: self.vocal_editor.show_curve,
                 analysis: analysis_view,
+                selected: self.selection.notes.ids(),
+                band,
             },
         );
     }
@@ -676,9 +703,10 @@ impl VoxApp {
         self.inspector.commit_pending(&mut self.session);
     }
 
-    /// 選んでいるトラックが版から消えていたら (削除、Undo/Redo) 選択を外す。
+    /// 選んでいるトラックが版から消えていたら (削除、Undo/Redo) 選択を外す。 続けて、選んでいる音符を改める
+    /// (`refresh_note_selection`)。
     fn clear_stale_selection(&mut self) {
-        if let Some(id) = self.selected_track
+        if let Some(id) = self.selection.track
             && !self
                 .session
                 .document()
@@ -686,8 +714,95 @@ impl VoxApp {
                 .iter()
                 .any(|track| track.id == id)
         {
-            self.selected_track = None;
+            self.selection.track = None;
         }
+        self.refresh_note_selection();
+    }
+
+    /// 右の領域の音符の本体の四角 (画面の座標) を、描く順に返す。 表示対象と、その解析結果とソースがなければ空。
+    /// 選ぶ操作の当たり判定と範囲の交差に使う。 右の領域は前のフレームで置いたもの。
+    fn note_body_rects(&self) -> (Option<TrackId>, Vec<(vox_core::NoteId, Rect)>) {
+        let document = self.session.document();
+        let Some(area) = self.layout.vocal_editor_area else {
+            return (None, Vec::new());
+        };
+        let Some(target) = vocal_editor_target(self.selection.track, document) else {
+            return (None, Vec::new());
+        };
+        let rects = document
+            .tracks()
+            .iter()
+            .find(|track| track.id == target)
+            .and_then(|track| {
+                let analysis = track.analysis.as_ref()?;
+                let source = self.session.registry().get(&track.source)?;
+                let timebase = TrackTimebase::new(source.sample_rate, track.offset);
+                let geometry = NoteGeometry {
+                    area,
+                    time: &self.timeline.viewport,
+                    axis: &self.vocal_editor.axis,
+                };
+                Some(
+                    analysis
+                        .phrases
+                        .iter()
+                        .flat_map(|phrase| phrase.notes())
+                        .map(|note| {
+                            (
+                                note.id,
+                                vocal_editor_view::note_body_rect(&geometry, &timebase, note),
+                            )
+                        })
+                        .collect(),
+                )
+            })
+            .unwrap_or_default();
+        (Some(target), rects)
+    }
+
+    /// 選んでいる音符を改める。 表示対象 (`vocal_editor_target`) が変わっていたら空にし (起点もなくす)、版が変わって
+    /// いたら (`Arc::ptr_eq`。 トランザクションの仮の版を含む)、表示対象のトラックにない識別子を外す
+    /// (起点がなくなっていれば起点もなくす)。 どちらも変わっていなければ何もしない。
+    fn refresh_note_selection(&mut self) {
+        let document = Arc::clone(self.session.document());
+        let target = vocal_editor_target(self.selection.track, &document);
+        let unchanged_version = self
+            .note_selection_document
+            .as_ref()
+            .is_some_and(|seen| Arc::ptr_eq(seen, &document));
+        if unchanged_version && target == self.selection.notes.target() {
+            return;
+        }
+        self.selection.notes.refresh(&document, target);
+        self.note_selection_document = Some(document);
+    }
+
+    /// 表示対象のトラックが、音符を 1 つ以上持つか (確定した版で見る)。 「すべての音符を選択」を有効にする条件。
+    fn target_has_notes(&self) -> bool {
+        let document = self.session.committed_document();
+        vocal_editor_target(self.selection.track, document)
+            .and_then(|target| document.tracks().iter().find(|track| track.id == target))
+            .and_then(|track| track.analysis.as_ref())
+            .is_some_and(|analysis| {
+                analysis
+                    .phrases
+                    .iter()
+                    .any(|phrase| !phrase.notes().is_empty())
+            })
+    }
+
+    /// 表示対象のトラックの音符をすべて (無音化したものを含めて) 選ぶ。 起点は変えない。 表示対象がなければ何もしない。
+    /// Ctrl+A と「編集」メニューの「すべての音符を選択」が呼ぶ。 ドキュメントは変えず、履歴を積まない。
+    fn select_all_notes(&mut self) {
+        let document = Arc::clone(self.session.document());
+        if let Some(target) = vocal_editor_target(self.selection.track, &document) {
+            self.selection.notes.select_all(target, &document);
+        }
+    }
+
+    /// 音符の選択を解除する (起点もなくす)。 Esc が呼ぶ。
+    fn clear_note_selection(&mut self) {
+        self.selection.notes.clear();
     }
 
     /// テストが、画面の操作を通さずに表示開始時刻を置く。
@@ -750,8 +865,8 @@ impl VoxApp {
 
     #[cfg(test)]
     pub fn selection(&self) -> Option<(Seconds, Seconds)> {
-        self.timeline
-            .selection
+        self.selection
+            .time
             .map(|selection| (selection.start_sec, selection.end_sec))
     }
 
@@ -780,7 +895,19 @@ impl VoxApp {
     /// 選んでいるトラック。
     #[cfg(test)]
     pub fn selected_track(&self) -> Option<TrackId> {
-        self.selected_track
+        self.selection.track
+    }
+
+    /// 選んでいるトラック、時間の範囲、選んでいる音符。
+    #[cfg(test)]
+    pub fn selection_state(&self) -> &SelectionState {
+        &self.selection
+    }
+
+    /// テストが、画面の操作を通さずに選んでいる音符を置く。
+    #[cfg(test)]
+    pub fn note_selection_mut(&mut self) -> &mut crate::selection::NoteSelection {
+        &mut self.selection.notes
     }
 
     /// トラック一覧で、そのトラックの行の背景を強調表示しているか。

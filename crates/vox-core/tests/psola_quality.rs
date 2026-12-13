@@ -294,6 +294,8 @@ fn note(kind: Kind, id: u64, start: usize, end: usize) -> Note {
             manual: None,
         },
         muted: false,
+        curve_override: None,
+        boundaries_edited: false,
     }
 }
 

@@ -37,6 +37,7 @@ mod inspector;
 mod lane;
 mod logging;
 mod menu;
+mod note_selection;
 mod panes;
 mod project;
 mod scrollbar;
@@ -801,6 +802,16 @@ fn primary_button(pos: Pos2, pressed: bool) -> Event {
         button: egui::PointerButton::Primary,
         pressed,
         modifiers: Modifiers::NONE,
+    }
+}
+
+/// 修飾キー `modifiers` を押したままのプライマリボタンのイベント。
+fn primary_button_with(pos: Pos2, pressed: bool, modifiers: Modifiers) -> Event {
+    Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers,
     }
 }
 

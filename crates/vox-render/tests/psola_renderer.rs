@@ -176,6 +176,8 @@ fn note(id: u64, start: u64, end: u64) -> Note {
             manual: None,
         },
         muted: false,
+        curve_override: None,
+        boundaries_edited: false,
     }
 }
 

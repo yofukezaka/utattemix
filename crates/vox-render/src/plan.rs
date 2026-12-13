@@ -138,6 +138,8 @@ mod tests {
                 manual: None,
             },
             muted: false,
+            curve_override: None,
+            boundaries_edited: false,
         }
     }
 

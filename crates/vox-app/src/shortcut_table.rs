@@ -1,6 +1,8 @@
 //! キーボードのショートカットの表。 キーの割り当てと、それが効く条件、メニューに出す表記を 1 か所に集める。
 //! キーの処理 (`handle_shortcuts`) とメニューの項目の表記は、どちらもこの表から作る。
 //! モーダルの表示中に効かないことは、表ではなく呼ぶ側 (`handle_shortcuts`) が先に戻ることで保つ。
+//! ボーカル編集のキー (`ShortcutScope::VocalEditor` の行) は、呼ぶ側が条件を満たすと判定したときだけ
+//! `consume_vocal_editor` で取り出す。 条件を満たさないときは、その行のキーを消費せずに入力に残す。
 
 use eframe::egui;
 
@@ -11,17 +13,33 @@ pub enum ShortcutAction {
     Redo,
     SaveProject,
     PlayPause,
+    /// ボーカル編集: 表示対象のトラックの音符をすべて選ぶ。
+    SelectAllNotes,
+    /// ボーカル編集: 音符の選択を解除する。
+    ClearNoteSelection,
 }
 
 impl ShortcutAction {
     /// すべての操作。 操作を足したら、ここに加える (単体テストが、表の行が 1 つずつあることを確かめる)。
     #[cfg(test)]
-    pub const ALL: [ShortcutAction; 4] = [
+    pub const ALL: [ShortcutAction; 6] = [
         ShortcutAction::Undo,
         ShortcutAction::Redo,
         ShortcutAction::SaveProject,
         ShortcutAction::PlayPause,
+        ShortcutAction::SelectAllNotes,
+        ShortcutAction::ClearNoteSelection,
     ];
+}
+
+/// 表の行が効く場面。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShortcutScope {
+    /// どの画面でも効く (モーダルの表示中を除く)。 `ShortcutTable::consume` が取り出す。
+    Anywhere,
+    /// 下段がボーカル編集のタブで、表示対象があるときだけ効く。 `ShortcutTable::consume_vocal_editor` が、
+    /// 呼ぶ側がその条件を満たすと判定したときだけ取り出す (f052〜f056 のキーも、この場面の行にする)。
+    VocalEditor,
 }
 
 /// 表の 1 行。
@@ -31,61 +49,98 @@ pub struct Shortcut {
     /// 完全に一致したときだけ効く (Ctrl+Shift+Z は Ctrl+Z として扱わない)。
     pub modifiers: egui::Modifiers,
     pub key: egui::Key,
+    /// 効く場面。
+    pub scope: ShortcutScope,
     /// 文字の入力欄にフォーカスがあるときも効くか。
     pub in_text_edit: bool,
-    /// メニューの表記に使う行か。
+    /// `menu_text` が表記を引く行の印。 操作ごとにちょうど 1 行に付ける (Ctrl+Z の「やり直す」の 2 行目は付けない)。
+    /// 「編集」メニューに項目のない操作 (Esc の「音符の選択を解除」など) の行にも付き、そのときは画面に出ない。
     pub in_menu: bool,
     /// 繰り返しの押下でも効くか。
     pub repeat: bool,
+    /// ポップアップ (メニューなど) が開いているときは、そのポップアップを閉じるキーとして譲り、消費しないか。
+    pub yields_to_popup: bool,
 }
 
 /// ショートカットの表。
 pub struct ShortcutTable;
 
 impl ShortcutTable {
-    /// 評価する順に並べた表 (保存、元に戻す、やり直す (Ctrl+Y)、やり直す (Ctrl+Shift+Z)、再生 / 一時停止)。
-    pub const ROWS: [Shortcut; 5] = [
+    /// 評価する順に並べた表 (保存、元に戻す、やり直す (Ctrl+Y)、やり直す (Ctrl+Shift+Z)、再生 / 一時停止、すべての音符を選択、音符の選択を解除)。
+    pub const ROWS: [Shortcut; 7] = [
         Shortcut {
             action: ShortcutAction::SaveProject,
             modifiers: egui::Modifiers::COMMAND,
             key: egui::Key::S,
+            scope: ShortcutScope::Anywhere,
             in_text_edit: true,
             in_menu: true,
             repeat: true,
+            yields_to_popup: false,
         },
         Shortcut {
             action: ShortcutAction::Undo,
             modifiers: egui::Modifiers::COMMAND,
             key: egui::Key::Z,
+            scope: ShortcutScope::Anywhere,
             in_text_edit: false,
             in_menu: true,
             repeat: true,
+            yields_to_popup: false,
         },
         Shortcut {
             action: ShortcutAction::Redo,
             modifiers: egui::Modifiers::COMMAND,
             key: egui::Key::Y,
+            scope: ShortcutScope::Anywhere,
             in_text_edit: false,
             in_menu: true,
             repeat: true,
+            yields_to_popup: false,
         },
         // Ctrl+Shift+Z も「やり直す」。 メニューには出さない (表記は Ctrl+Y の 1 つ)
         Shortcut {
             action: ShortcutAction::Redo,
             modifiers: egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
             key: egui::Key::Z,
+            scope: ShortcutScope::Anywhere,
             in_text_edit: false,
             in_menu: false,
             repeat: true,
+            yields_to_popup: false,
         },
         // 押し続けたときの繰り返しの押下では何もしない (フォーカスのあるボタンも押させない)
         Shortcut {
             action: ShortcutAction::PlayPause,
             modifiers: egui::Modifiers::NONE,
             key: egui::Key::Space,
+            scope: ShortcutScope::Anywhere,
             in_text_edit: false,
             in_menu: true,
             repeat: false,
+            yields_to_popup: false,
+        },
+        // ボーカル編集のキー。 `consume_vocal_editor` が取り出す
+        Shortcut {
+            action: ShortcutAction::SelectAllNotes,
+            modifiers: egui::Modifiers::COMMAND,
+            key: egui::Key::A,
+            scope: ShortcutScope::VocalEditor,
+            in_text_edit: false,
+            in_menu: true,
+            repeat: true,
+            yields_to_popup: false,
+        },
+        // 「編集」メニューに項目はない (`in_menu` は表記を引ける行の印)。 開いているメニューは Esc で閉じる
+        Shortcut {
+            action: ShortcutAction::ClearNoteSelection,
+            modifiers: egui::Modifiers::NONE,
+            key: egui::Key::Escape,
+            scope: ShortcutScope::VocalEditor,
+            in_text_edit: false,
+            in_menu: true,
+            repeat: true,
+            yields_to_popup: true,
         },
     ];
 
@@ -102,7 +157,8 @@ impl ShortcutTable {
             .format(&egui::ModifierNames::NAMES, false)
     }
 
-    /// このフレームの入力から、表の順で最初に当たった操作を 1 つ取り出して消費する。
+    /// このフレームの入力から、どの画面でも効く行 (`ShortcutScope::Anywhere`) の中で、表の順で最初に当たった操作を
+    /// 1 つ取り出して消費する。 ボーカル編集の行は見ない (キーも消費しない)。
     /// `text_edit_focused` が真のときは `in_text_edit` の行だけを見る。
     /// `repeat` が偽の行に当たった繰り返しの押下は、消費するが操作を返さない。
     /// 「元に戻す」が当たったときは、同じフレームの「やり直す」も (2 行とも) 消費する (両方が届いても元に戻すだけを行う)。
@@ -115,9 +171,38 @@ impl ShortcutTable {
         input: &mut egui::InputState,
         text_edit_focused: bool,
     ) -> Option<ShortcutAction> {
+        Self::consume_scope(input, text_edit_focused, false, ShortcutScope::Anywhere)
+    }
+
+    /// `consume` のボーカル編集の行 (`ShortcutScope::VocalEditor`) の版。 呼ぶ側が、ボーカル編集のキーが効く条件
+    /// (下段がボーカル編集のタブで、表示対象があり、文字の入力欄にフォーカスがない) を満たすと判定したときだけ呼ぶ。
+    /// 呼ばなければ、その行のキーは消費されずに入力に残る。 `popup_open` が真のときは、`yields_to_popup` の行
+    /// (Esc) を見ない (開いているメニューなどを閉じるキーとして残す)。
+    pub fn consume_vocal_editor(
+        input: &mut egui::InputState,
+        text_edit_focused: bool,
+        popup_open: bool,
+    ) -> Option<ShortcutAction> {
+        Self::consume_scope(
+            input,
+            text_edit_focused,
+            popup_open,
+            ShortcutScope::VocalEditor,
+        )
+    }
+
+    /// `scope` の行だけを見て、`consume` と同じ規則で取り出す。
+    fn consume_scope(
+        input: &mut egui::InputState,
+        text_edit_focused: bool,
+        popup_open: bool,
+        scope: ShortcutScope,
+    ) -> Option<ShortcutAction> {
         let (matched, repeated) = Self::ROWS
             .iter()
+            .filter(|row| row.scope == scope)
             .filter(|row| row.in_text_edit || !text_edit_focused)
+            .filter(|row| !(row.yields_to_popup && popup_open))
             .find_map(|row| Some((row, consume_exact(input, row.modifiers, row.key)?)))?;
         if repeated && !matched.repeat {
             return None;
@@ -157,7 +242,7 @@ fn consume_exact(
 mod tests {
     use eframe::egui::{Event, InputState, Key, Modifiers};
 
-    use super::{ShortcutAction, ShortcutTable};
+    use super::{ShortcutAction, ShortcutScope, ShortcutTable};
 
     const CTRL: Modifiers = Modifiers {
         alt: false,
@@ -274,10 +359,12 @@ mod tests {
             ShortcutAction::Redo => 1,
             ShortcutAction::SaveProject => 2,
             ShortcutAction::PlayPause => 3,
+            ShortcutAction::SelectAllNotes => 4,
+            ShortcutAction::ClearNoteSelection => 5,
         };
         let mut numbers = ShortcutAction::ALL.map(number);
         numbers.sort_unstable();
-        assert_eq!(numbers, [0, 1, 2, 3]);
+        assert_eq!(numbers, [0, 1, 2, 3, 4, 5]);
     }
 
     /// メニューの表記に使う行 (`in_menu`) が、操作ごとにちょうど 1 つあること (やり直すは 2 行のうち 1 行だけ)。
@@ -396,5 +483,128 @@ mod tests {
             Some(ShortcutAction::Redo)
         );
         assert_eq!(input.events.len(), 1);
+    }
+
+    // ---- ボーカル編集のキー (Ctrl+A・Esc) ----
+
+    fn consume_vocal(
+        key: Key,
+        modifiers: Modifiers,
+        text_edit_focused: bool,
+        popup_open: bool,
+    ) -> Option<ShortcutAction> {
+        let mut input = input_with(vec![key_press(key, modifiers)]);
+        ShortcutTable::consume_vocal_editor(&mut input, text_edit_focused, popup_open)
+    }
+
+    #[test]
+    fn ns6_menu_text_of_select_all_notes_is_ctrl_a() {
+        assert_eq!(
+            ShortcutTable::menu_text(ShortcutAction::SelectAllNotes),
+            "Ctrl+A"
+        );
+    }
+
+    #[test]
+    fn ns6_consume_vocal_editor_matches_ctrl_a_and_escape_exactly() {
+        assert_eq!(
+            consume_vocal(Key::A, CTRL, false, false),
+            Some(ShortcutAction::SelectAllNotes)
+        );
+        assert_eq!(
+            consume_vocal(Key::Escape, Modifiers::NONE, false, false),
+            Some(ShortcutAction::ClearNoteSelection)
+        );
+        // 余分な修飾キー、足りない修飾キーでは当たらない
+        assert_eq!(consume_vocal(Key::A, CTRL_SHIFT, false, false), None);
+        assert_eq!(consume_vocal(Key::A, SHIFT, false, false), None);
+        assert_eq!(consume_vocal(Key::A, Modifiers::NONE, false, false), None);
+        assert_eq!(consume_vocal(Key::Escape, CTRL, false, false), None);
+        assert_eq!(consume_vocal(Key::Escape, SHIFT, false, false), None);
+    }
+
+    #[test]
+    fn ns6_the_vocal_editor_keys_are_not_taken_by_consume() {
+        // 呼ぶ側の条件の判定をしない `consume` は、ボーカル編集の行のキーを消費せずに残す
+        for (key, modifiers) in [(Key::A, CTRL), (Key::Escape, Modifiers::NONE)] {
+            let mut input = input_with(vec![key_press(key, modifiers)]);
+            assert_eq!(ShortcutTable::consume(&mut input, false), None);
+            assert_eq!(input.events.len(), 1, "{key:?}");
+        }
+    }
+
+    #[test]
+    fn ns6_consume_vocal_editor_ignores_the_other_rows_and_text_edit_focus() {
+        // ボーカル編集の行ではないキーは、見ない (残る)
+        let mut input = input_with(vec![
+            key_press(Key::S, CTRL),
+            key_press(Key::Space, Modifiers::NONE),
+        ]);
+        assert_eq!(
+            ShortcutTable::consume_vocal_editor(&mut input, false, false),
+            None
+        );
+        assert_eq!(input.events.len(), 2);
+        // 文字の入力欄にフォーカスがあるときは、2 つとも消費せずに残す
+        for (key, modifiers) in [(Key::A, CTRL), (Key::Escape, Modifiers::NONE)] {
+            let mut input = input_with(vec![key_press(key, modifiers)]);
+            assert_eq!(
+                ShortcutTable::consume_vocal_editor(&mut input, true, false),
+                None
+            );
+            assert_eq!(input.events.len(), 1, "{key:?}");
+        }
+    }
+
+    #[test]
+    fn ns5_escape_yields_to_an_open_popup_but_ctrl_a_does_not() {
+        // ポップアップが開いているとき、Esc は消費せずに残す (メニューを閉じるキーとして)
+        let mut input = input_with(vec![key_press(Key::Escape, Modifiers::NONE)]);
+        assert_eq!(
+            ShortcutTable::consume_vocal_editor(&mut input, false, true),
+            None
+        );
+        assert_eq!(input.events.len(), 1);
+        assert_eq!(
+            consume_vocal(Key::A, CTRL, false, true),
+            Some(ShortcutAction::SelectAllNotes)
+        );
+    }
+
+    #[test]
+    fn ns6_consume_vocal_editor_takes_one_key_and_leaves_the_rest() {
+        let mut input = input_with(vec![
+            key_press(Key::Escape, Modifiers::NONE),
+            key_press(Key::A, CTRL),
+        ]);
+        // 表の順 (Ctrl+A が先)
+        assert_eq!(
+            ShortcutTable::consume_vocal_editor(&mut input, false, false),
+            Some(ShortcutAction::SelectAllNotes)
+        );
+        assert_eq!(input.events.len(), 1);
+        assert!(matches!(
+            input.events[0],
+            Event::Key {
+                key: Key::Escape,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn the_vocal_editor_rows_are_exactly_select_all_and_escape() {
+        let vocal: Vec<ShortcutAction> = ShortcutTable::ROWS
+            .iter()
+            .filter(|row| row.scope == ShortcutScope::VocalEditor)
+            .map(|row| row.action)
+            .collect();
+        assert_eq!(
+            vocal,
+            [
+                ShortcutAction::SelectAllNotes,
+                ShortcutAction::ClearNoteSelection
+            ]
+        );
     }
 }

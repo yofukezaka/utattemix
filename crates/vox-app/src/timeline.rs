@@ -131,7 +131,6 @@ pub struct TimelineState {
     pub viewport: TimeAxis,
     pub lane_axis: LaneAxis,
     pub playhead: Seconds,
-    pub selection: Option<TimeSelection>,
     wheel: WheelAccumulator,
 }
 
@@ -141,7 +140,6 @@ impl TimelineState {
             viewport: TimeAxis::new(0.0),
             lane_axis: LaneAxis::new(),
             playhead: Seconds(0.0),
-            selection: None,
             wheel: WheelAccumulator::new(),
         }
     }
@@ -241,6 +239,8 @@ impl TimelineState {
 /// タイムラインの操作 (時間ルーラー・レーン・スクロールバー) が触る状態。
 pub struct TimelineEnv<'a> {
     pub timeline: &'a mut TimelineState,
+    /// 範囲選択 (`SelectionState::time`)。
+    pub time_selection: &'a mut Option<TimeSelection>,
     /// このフレームのはじめに求めたプロジェクトの長さ。
     pub project_len: Seconds,
 }
@@ -252,25 +252,35 @@ fn horizontal_distance(press: Pos2, now: Pos2) -> f64 {
 }
 
 /// 再生位置を `time_sec` に移し、範囲選択を消す。 時間ルーラーのクリックと、ツールバーの「先頭へ」が行う。
-pub fn seek(session: &mut Session, timeline: &mut TimelineState, time_sec: Seconds) {
+pub fn seek(
+    session: &mut Session,
+    timeline: &mut TimelineState,
+    time_selection: &mut Option<TimeSelection>,
+    time_sec: Seconds,
+) {
     timeline.playhead = time_sec;
-    timeline.selection = None;
+    *time_selection = None;
     session.set_selection(None);
     session.seek(time_sec);
 }
 
 /// 時間ルーラー・レーンの操作の結果を、タイムラインの表示と再生の制御 (セッション) に写す。 クリックは
 /// 再生位置の移動 (範囲選択は消える)、ルーラーのドラッグは範囲選択 (範囲指定再生の範囲になる)。
-fn apply_timeline_edit(session: &mut Session, timeline: &mut TimelineState, edit: TimelineEdit) {
+fn apply_timeline_edit(
+    session: &mut Session,
+    timeline: &mut TimelineState,
+    time_selection: &mut Option<TimeSelection>,
+    edit: TimelineEdit,
+) {
     match edit {
         TimelineEdit::None => {}
-        TimelineEdit::Seek { time_sec } => seek(session, timeline, time_sec),
+        TimelineEdit::Seek { time_sec } => seek(session, timeline, time_selection, time_sec),
         TimelineEdit::Select(selection) => {
-            timeline.selection = Some(selection);
+            *time_selection = Some(selection);
             session.set_selection(Some((selection.start_sec, selection.end_sec)));
         }
         TimelineEdit::ClearSelection => {
-            timeline.selection = None;
+            *time_selection = None;
             session.set_selection(None);
         }
     }
@@ -310,7 +320,7 @@ impl EditTool for RulerTool {
             Gesture::Click(f64::from(press.x)),
             &env.timeline.viewport,
         );
-        apply_timeline_edit(session, env.timeline, edit);
+        apply_timeline_edit(session, env.timeline, env.time_selection, edit);
     }
 
     fn on_drag_end(
@@ -325,7 +335,7 @@ impl EditTool for RulerTool {
             to: f64::from(release.x),
         };
         let edit = resolve_gesture(Surface::Ruler, gesture, &env.timeline.viewport);
-        apply_timeline_edit(session, env.timeline, edit);
+        apply_timeline_edit(session, env.timeline, env.time_selection, edit);
     }
 }
 
@@ -503,7 +513,7 @@ impl EditTool for LaneTool {
             Gesture::Click(f64::from(press.x)),
             &env.timeline.viewport,
         );
-        apply_timeline_edit(session, env.timeline, edit);
+        apply_timeline_edit(session, env.timeline, env.time_selection, edit);
     }
 }
 
@@ -651,11 +661,14 @@ pub fn waveform_columns(vp: &TimeAxis, lane: &LaneSource<'_>, channel: usize) ->
 }
 
 /// 時間ルーラー・レーン・範囲選択・再生位置・スクロールバーを描く。
+/// `time_selection` は範囲選択 (`SelectionState::time`)。
 /// `lane_tops` に、描いた各レーンの上端の y を入れる (表示の外のレーンも含む)。
+#[allow(clippy::too_many_arguments)]
 pub fn paint(
     ui: &egui::Ui,
     rects: &TimelineRects,
     state: &TimelineState,
+    time_selection: Option<&TimeSelection>,
     project_len_sec: Seconds,
     lanes: &[Option<LaneSource<'_>>],
     notes: &[Option<String>],
@@ -702,7 +715,7 @@ pub fn paint(
     }
 
     // 範囲選択 (時間ルーラーとレーンに帯で表示する)
-    if let Some(selection) = &state.selection {
+    if let Some(selection) = time_selection {
         let start = vp.time_to_x(selection.start_sec).clamp(0.0, vp.width_px) as f32;
         let end = vp.time_to_x(selection.end_sec).clamp(0.0, vp.width_px) as f32;
         if end > start {

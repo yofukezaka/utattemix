@@ -1,14 +1,16 @@
-//! ボーカル編集の描画 (音高の目盛り、段の背景、無声区間、音符、ピッチカーブ、再生位置)。
+//! ボーカル編集の描画 (音高の目盛り、段の背景、無声区間、音符、ピッチカーブ、再生位置、範囲のドラッグの四角)。
 //!
 //! 横軸は `TimeAxis` (タイムラインと共有)、縦軸は `PitchAxis`。 表示範囲の外は描かない。
-//! 描く順は、段の背景、無声区間、音符、ピッチカーブ、再生位置。
+//! 描く順は、段の背景、無声区間、音符、ピッチカーブ、再生位置、範囲のドラッグの四角。
+
+use std::collections::BTreeSet;
 
 use eframe::egui::epaint::RectShape;
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Shape};
 use eframe::egui::{Stroke, StrokeKind};
 use vox_core::{
-    AnalysisFrames, Cents, FrameClass, Note, Seconds, SourceFrame, TrackFrame, TrackTimebase,
-    VocalAnalysis,
+    AnalysisFrames, Cents, FrameClass, Note, NoteId, Seconds, SourceFrame, TrackFrame,
+    TrackTimebase, VocalAnalysis,
 };
 
 use crate::time_axis::TimeAxis;
@@ -46,6 +48,14 @@ const NOTE_FILL_ALPHA: u8 = 158;
 const WEAK_NOTE_FILL_ALPHA: u8 = 51;
 /// この値より小さい信頼度の音符は、薄い塗りと破線の輪郭にする。
 const WEAK_CONFIDENCE: f64 = 0.5;
+/// 選んだ音符の輪郭。 2 px の実線 (信頼度の低い音符も破線をやめる)。 色は、音符の橙 (`#FF9F45`) と対になる
+/// 明るい青 (`#5BB8FF`。 `theme::role_color` の元ボーカルの色と同じ値) で、音符の塗り・信頼度の低い音符の輪郭・
+/// ピッチカーブの薄い橙のどれとも見分けられる。
+pub const SELECTED_NOTE_STROKE: Color32 = Color32::from_rgb(0x5B, 0xB8, 0xFF);
+const SELECTED_NOTE_STROKE_WIDTH: f32 = 2.0;
+/// 範囲のドラッグの四角。 1 px の選択色の輪郭と、同じ色の alpha 40 の塗り。
+const BAND_STROKE_WIDTH: f32 = 1.0;
+const BAND_FILL_ALPHA: u8 = 40;
 /// 破線の輪郭の線と間の長さ (px)。
 const DASH_LENGTH: f32 = 4.0;
 const DASH_GAP: f32 = 3.0;
@@ -92,6 +102,36 @@ pub struct VocalEditorView<'a> {
     pub show_curve: bool,
     /// 解析結果。 なければ `None` (目盛り・段の背景・再生位置だけを描く)。
     pub analysis: Option<AnalysisView<'a>>,
+    /// 選んでいる音符の識別子 (表示対象のトラックのもの)。
+    pub selected: &'a BTreeSet<NoteId>,
+    /// 範囲のドラッグの四角 (画面の座標。 ドラッグの最中だけ `Some`)。 右の領域で切って描く。
+    pub band: Option<Rect>,
+}
+
+impl<'a> VocalEditorView<'a> {
+    /// 音符の位置を求めるための、右の領域と軸。
+    pub fn geometry(&self) -> NoteGeometry<'a> {
+        NoteGeometry {
+            area: self.area,
+            time: self.time,
+            axis: self.axis,
+        }
+    }
+}
+
+/// 音符の画面の位置を求めるのに要るもの (右の領域、横軸、縦軸)。
+#[derive(Clone, Copy)]
+pub struct NoteGeometry<'a> {
+    pub area: Rect,
+    pub time: &'a TimeAxis,
+    pub axis: &'a PitchAxis,
+}
+
+impl NoteGeometry<'_> {
+    /// 時刻 `seconds` の画面の x。
+    fn x(&self, seconds: Seconds) -> f32 {
+        self.area.left() + self.time.time_to_x(seconds) as f32
+    }
 }
 
 /// 表示対象があるときのボーカル編集を描く。
@@ -113,6 +153,9 @@ pub fn paint(ui: &egui::Ui, view: &VocalEditorView<'_>) {
         }
     }
     paint_playhead(&painter, view);
+    if let Some(band) = view.band {
+        paint_band_rect(&painter, band);
+    }
 }
 
 /// 黒鍵の段か。
@@ -218,7 +261,7 @@ fn paint_rows(painter: &Painter, view: &VocalEditorView<'_>) {
 
 /// 時刻 `seconds` の画面の x。
 fn screen_x(view: &VocalEditorView<'_>, seconds: Seconds) -> f32 {
-    view.area.left() + view.time.time_to_x(seconds) as f32
+    view.geometry().x(seconds)
 }
 
 /// `left`〜`right` (画面の x) が領域と重なるなら、領域の左右の外 `EDGE_MARGIN` までに収めた範囲を返す。
@@ -232,10 +275,12 @@ fn clamp_x_range(area: Rect, left: f32, right: f32) -> Option<(f32, f32)> {
 }
 
 /// 音符: 有効なタイミングの x の範囲、有効な中心音高の y を中心にした高さ 16 px の角の丸い四角。
+/// 選んだ音符は、塗りはそのままで、輪郭を 2 px の選択色の実線にする (信頼度の低い音符も破線をやめる)。
 fn paint_notes(painter: &Painter, view: &VocalEditorView<'_>, analysis: &AnalysisView<'_>) {
     let timebase = &analysis.timebase;
     let radius = CornerRadius::same(NOTE_RADIUS);
     let outline = Stroke::new(1.0, NOTE_COLOR);
+    let selected_outline = Stroke::new(SELECTED_NOTE_STROKE_WIDTH, SELECTED_NOTE_STROKE);
     for note in analysis
         .analysis
         .phrases
@@ -245,20 +290,31 @@ fn paint_notes(painter: &Painter, view: &VocalEditorView<'_>, analysis: &Analysi
         let Some(rect) = note_rect(view, timebase, note) else {
             continue;
         };
-        if note.confidence >= WEAK_CONFIDENCE {
+        let weak = note.confidence < WEAK_CONFIDENCE;
+        let fill_alpha = if weak {
+            WEAK_NOTE_FILL_ALPHA
+        } else {
+            NOTE_FILL_ALPHA
+        };
+        let fill = Color32::from_rgba_unmultiplied(0xFF, 0x9F, 0x45, fill_alpha);
+        if view.selected.contains(&note.id) {
             painter.add(Shape::Rect(RectShape::new(
                 rect,
                 radius,
-                Color32::from_rgba_unmultiplied(0xFF, 0x9F, 0x45, NOTE_FILL_ALPHA),
+                fill,
+                selected_outline,
+                StrokeKind::Inside,
+            )));
+        } else if !weak {
+            painter.add(Shape::Rect(RectShape::new(
+                rect,
+                radius,
+                fill,
                 outline,
                 StrokeKind::Inside,
             )));
         } else {
-            painter.add(Shape::Rect(RectShape::filled(
-                rect,
-                radius,
-                Color32::from_rgba_unmultiplied(0xFF, 0x9F, 0x45, WEAK_NOTE_FILL_ALPHA),
-            )));
+            painter.add(Shape::Rect(RectShape::filled(rect, radius, fill)));
             // 輪郭は、四角の 0.5 px 内側 (実線の `StrokeKind::Inside` と同じ位置) に、角を丸めずに引く
             let inner = rect.shrink(0.5);
             if inner.width() > 0.0 && inner.height() > 0.0 {
@@ -275,21 +331,41 @@ fn paint_notes(painter: &Painter, view: &VocalEditorView<'_>, analysis: &Analysi
     }
 }
 
-/// 音符の四角。 領域の外 (縦・横) なら `None`。 横は領域の左右の外 `EDGE_MARGIN` までに収める。
-fn note_rect(view: &VocalEditorView<'_>, timebase: &TrackTimebase, note: &Note) -> Option<Rect> {
+/// 範囲のドラッグの四角: 1 px の選択色の輪郭と、同じ色の alpha 40 の塗り。 `painter` の切る範囲で切られる。
+fn paint_band_rect(painter: &Painter, band: Rect) {
+    let [red, green, blue, _] = SELECTED_NOTE_STROKE.to_array();
+    painter.add(Shape::Rect(RectShape::new(
+        band,
+        CornerRadius::ZERO,
+        Color32::from_rgba_unmultiplied(red, green, blue, BAND_FILL_ALPHA),
+        Stroke::new(BAND_STROKE_WIDTH, SELECTED_NOTE_STROKE),
+        StrokeKind::Inside,
+    )));
+}
+
+/// 音符の本体の四角。 横は有効なタイミングの範囲、縦は有効な中心音高を中心にした 16 px。 領域では切らない
+/// (クリックの当たり判定と範囲の交差が使う)。
+pub fn note_body_rect(geometry: &NoteGeometry<'_>, timebase: &TrackTimebase, note: &Note) -> Rect {
     let span = note.timing.effective();
     let end = span
         .start
         .0
         .saturating_add(i64::try_from(span.len.0).unwrap_or(i64::MAX));
-    let left = screen_x(view, timebase.seconds_at(span.start));
-    let right = screen_x(view, timebase.seconds_at(TrackFrame(end)));
-    let (left, right) = clamp_x_range(view.area, left, right)?;
-    let center_y = view.area.top() + view.axis.cents_to_y(note.center.effective()) as f32;
-    let top = center_y - NOTE_HEIGHT / 2.0;
-    let bottom = center_y + NOTE_HEIGHT / 2.0;
-    overlaps_vertically(view.area, top, bottom)
-        .then(|| Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, bottom)))
+    let left = geometry.x(timebase.seconds_at(span.start));
+    let right = geometry.x(timebase.seconds_at(TrackFrame(end)));
+    let center_y = geometry.area.top() + geometry.axis.cents_to_y(note.center.effective()) as f32;
+    Rect::from_min_max(
+        Pos2::new(left, center_y - NOTE_HEIGHT / 2.0),
+        Pos2::new(right, center_y + NOTE_HEIGHT / 2.0),
+    )
+}
+
+/// 音符の四角。 領域の外 (縦・横) なら `None`。 横は領域の左右の外 `EDGE_MARGIN` までに収める。
+fn note_rect(view: &VocalEditorView<'_>, timebase: &TrackTimebase, note: &Note) -> Option<Rect> {
+    let body = note_body_rect(&view.geometry(), timebase, note);
+    let (left, right) = clamp_x_range(view.area, body.left(), body.right())?;
+    overlaps_vertically(view.area, body.top(), body.bottom())
+        .then(|| Rect::from_min_max(Pos2::new(left, body.top()), Pos2::new(right, body.bottom())))
 }
 
 /// 表示範囲に入るフレームの番号の範囲 (前後に 1 つずつ余分に含める。 線が領域の端まで届くようにする)。
@@ -467,7 +543,91 @@ fn paint_playhead(painter: &Painter, view: &VocalEditorView<'_>) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
+    use vox_core::{
+        FrameCount, FrameOffset, Layered, OutputSpan, SourceRange, TimingLayers, TrackFrame,
+    };
+
     use super::*;
+
+    /// 識別子 1、出力の `start` から `len` フレーム (48000 Hz)、中心 `center` セントの音符。
+    fn note_at(start: i64, len: u64, center: f64) -> Note {
+        Note {
+            id: NoteId(1),
+            src: SourceRange {
+                start: SourceFrame(0),
+                end: SourceFrame(len),
+            },
+            center: Layered {
+                base: Cents(center),
+                manual: None,
+            },
+            modulation_scale: Layered {
+                base: 1.0,
+                manual: None,
+            },
+            drift_scale: Layered {
+                base: 1.0,
+                manual: None,
+            },
+            gain_db: Layered {
+                base: 0.0,
+                manual: None,
+            },
+            confidence: 1.0,
+            tags: BTreeSet::new(),
+            timing: TimingLayers {
+                base: OutputSpan {
+                    start: TrackFrame(start),
+                    len: FrameCount(len),
+                },
+                manual: None,
+            },
+            muted: false,
+            curve_override: None,
+            boundaries_edited: false,
+        }
+    }
+
+    /// 領域は左上が (100, 50)、幅 1000、高さ 400。 横は 100 px/秒で表示開始 0 秒、縦は 19 px/半音で上端から。
+    fn body_rect_of(note: &Note) -> Rect {
+        let time = TimeAxis {
+            start_sec: Seconds(0.0),
+            pixels_per_second: 100.0,
+            width_px: 1000.0,
+        };
+        let axis = PitchAxis::new();
+        let geometry = NoteGeometry {
+            area: Rect::from_min_size(Pos2::new(100.0, 50.0), egui::vec2(1000.0, 400.0)),
+            time: &time,
+            axis: &axis,
+        };
+        note_body_rect(&geometry, &TrackTimebase::new(48000, FrameOffset(0)), note)
+    }
+
+    #[test]
+    fn note_body_rect_is_the_effective_timing_by_16_px_around_the_center_pitch() {
+        // 1.0〜1.5 秒 = 領域の左端 100 から x 100〜150 (画面の x 200〜250)、中心 6000 セント = y (10850 − 6000) ÷ 100 × 19 = 921.5
+        let rect = body_rect_of(&note_at(48000, 24000, 6000.0));
+        assert_eq!(
+            rect,
+            Rect::from_min_max(
+                Pos2::new(200.0, 50.0 + 921.5 - 8.0),
+                Pos2::new(250.0, 50.0 + 921.5 + 8.0)
+            )
+        );
+    }
+
+    #[test]
+    fn note_body_rect_is_not_cut_at_the_area() {
+        // 100 秒 = x 10000 (領域の右端 1100 の遥か外)。 縦も領域の外 (y 971.5 は領域の下端 450 より下)。 切らずにそのまま返す
+        let rect = body_rect_of(&note_at(4_800_000, 48000, 6000.0));
+        assert_eq!(rect.left(), 10100.0);
+        assert_eq!(rect.right(), 10200.0);
+        assert_eq!(rect.height(), 16.0);
+        assert_eq!(rect.center().y, 971.5);
+    }
 
     #[test]
     fn black_keys_are_the_pitch_classes_1_3_6_8_10() {

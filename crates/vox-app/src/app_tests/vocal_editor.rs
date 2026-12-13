@@ -28,7 +28,7 @@ use super::audio::{read_left, speakers};
 use super::*;
 use crate::lower_pane::LowerTab;
 
-const RATE: u32 = 48000;
+pub(super) const RATE: u32 = 48000;
 const HOP: u32 = 240;
 /// 縦の表示位置 (40 px × 22 段)。
 const SCROLL_NOTCHES: i32 = 22;
@@ -42,28 +42,28 @@ const ROW_WHITE: Color32 = Color32::from_rgb(0x19, 0x1C, 0x22);
 const ROW_BLACK: Color32 = Color32::from_rgb(0x14, 0x16, 0x1B);
 const ROW_LINE_C: Color32 = Color32::from_rgb(0x3A, 0x40, 0x50);
 const ROW_LINE: Color32 = Color32::from_rgb(0x1E, 0x21, 0x29);
-const NOTE_OUTLINE: Color32 = Color32::from_rgb(0xFF, 0x9F, 0x45);
+pub(super) const NOTE_OUTLINE: Color32 = Color32::from_rgb(0xFF, 0x9F, 0x45);
 const CURVE: Color32 = Color32::from_rgb(0xFF, 0xE2, 0xC2);
 const HATCH: Color32 = Color32::from_rgb(0x6B, 0x72, 0x85);
 const BAND_OUTLINE: Color32 = Color32::from_rgb(0x4A, 0x50, 0x62);
 const WHITE: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
 
 /// 通常の音符の塗り (`#FF9F45` の不透明度 0.62。 255 × 0.62 = 158.1 → 158)。
-fn note_fill() -> Color32 {
+pub(super) fn note_fill() -> Color32 {
     Color32::from_rgba_unmultiplied(0xFF, 0x9F, 0x45, 158)
 }
 
 /// 信頼度の低い音符の塗り (`#FF9F45` の不透明度 0.2。 255 × 0.2 = 51)。
-fn weak_note_fill() -> Color32 {
+pub(super) fn weak_note_fill() -> Color32 {
     Color32::from_rgba_unmultiplied(0xFF, 0x9F, 0x45, 51)
 }
 
 /// 2 つの値が 1e-3 以内か。
-fn near(actual: f32, expected: f32) -> bool {
+pub(super) fn near(actual: f32, expected: f32) -> bool {
     (actual - expected).abs() < 1e-3
 }
 
-fn rect_near(actual: Rect, expected: Rect) -> bool {
+pub(super) fn rect_near(actual: Rect, expected: Rect) -> bool {
     near(actual.min.x, expected.min.x)
         && near(actual.min.y, expected.min.y)
         && near(actual.max.x, expected.max.x)
@@ -71,7 +71,7 @@ fn rect_near(actual: Rect, expected: Rect) -> bool {
 }
 
 /// 音符。 `start` と `len` は出力のフレーム (48000 Hz)。 `src` は開始位置補正 0 のときの元音源の範囲。
-fn note(id: u64, start: i64, len: u64, center: f64, confidence: f64) -> Note {
+pub(super) fn note(id: u64, start: i64, len: u64, center: f64, confidence: f64) -> Note {
     let src_start = start.max(0) as u64;
     Note {
         id: NoteId(id),
@@ -105,14 +105,16 @@ fn note(id: u64, start: i64, len: u64, center: f64, confidence: f64) -> Note {
             manual: None,
         },
         muted: false,
+        curve_override: None,
+        boundaries_edited: false,
     }
 }
 
-fn note_a() -> Note {
+pub(super) fn note_a() -> Note {
     note(1, 48000, 48000, 6000.0, 0.5)
 }
 
-fn note_b() -> Note {
+pub(super) fn note_b() -> Note {
     note(2, 144_000, 24000, 6100.0, 0.49)
 }
 
@@ -150,7 +152,7 @@ fn frames_from(f0: Vec<Option<Cents>>, class: Vec<FrameClass>) -> AnalysisFrames
 
 impl Fixture {
     /// 48000 Hz、10 秒の歌ってみたボーカルを 1 つ読み込み、表示幅 1000 px にそろえる (解析結果はなし)。
-    fn vocal_fixture_without_analysis(label: &str) -> Fixture {
+    pub(super) fn vocal_fixture_without_analysis(label: &str) -> Fixture {
         let mut fixture = Fixture::new(label);
         fixture.load_wav("cover.wav", RATE, RATE as usize * 10);
         fixture.calibrate_default(Some(1000.0));
@@ -158,7 +160,7 @@ impl Fixture {
     }
 
     /// 共通の場面 (音符 A・B と解析のフレームを持つ歌ってみたボーカル、縦の表示位置 880 px)。
-    fn vocal_fixture(label: &str) -> Fixture {
+    pub(super) fn vocal_fixture(label: &str) -> Fixture {
         let mut fixture = Fixture::vocal_fixture_without_analysis(label);
         fixture.install_analysis(vec![note_a(), note_b()], Some(frames()));
         fixture.scroll_vocal_to(SCROLL_NOTCHES);
@@ -166,12 +168,12 @@ impl Fixture {
     }
 
     /// 先頭のトラックの解析結果を置き換える。 `frames` が `None` のときは、セッションが持たないハッシュを指す。
-    fn install_analysis(&mut self, notes: Vec<Note>, frames: Option<AnalysisFrames>) {
+    pub(super) fn install_analysis(&mut self, notes: Vec<Note>, frames: Option<AnalysisFrames>) {
         self.install_analysis_on(0, notes, frames);
     }
 
     /// `index` 番目のトラックの解析結果を置き換える。
-    fn install_analysis_on(
+    pub(super) fn install_analysis_on(
         &mut self,
         index: usize,
         notes: Vec<Note>,
@@ -209,7 +211,7 @@ impl Fixture {
         self.harness.run();
     }
 
-    fn vocal_area(&self) -> Rect {
+    pub(super) fn vocal_area(&self) -> Rect {
         must(self.app().layout().vocal_editor_area, "vocal_editor_area")
     }
 
@@ -217,7 +219,7 @@ impl Fixture {
         must(self.app().layout().vocal_editor_keys, "vocal_editor_keys")
     }
 
-    fn rect_shapes(&self) -> Vec<RectShape> {
+    pub(super) fn rect_shapes(&self) -> Vec<RectShape> {
         self.shapes()
             .into_iter()
             .filter_map(|shape| match shape {
@@ -249,7 +251,7 @@ impl Fixture {
             .collect()
     }
 
-    fn segments(&self) -> Vec<([Pos2; 2], Stroke)> {
+    pub(super) fn segments(&self) -> Vec<([Pos2; 2], Stroke)> {
         self.shapes()
             .into_iter()
             .filter_map(|shape| match shape {
@@ -521,7 +523,7 @@ fn e2_hiding_the_track_list_removes_the_scale() {
 // ---- E3: 音符の位置・大きさ・色 ----
 
 /// 音符 A (信頼度 0.5) の通常の塗りの四角。
-fn note_rects(fixture: &Fixture, fill: Color32) -> Vec<RectShape> {
+pub(super) fn note_rects(fixture: &Fixture, fill: Color32) -> Vec<RectShape> {
     fixture
         .rect_shapes()
         .into_iter()
@@ -1183,7 +1185,7 @@ impl Fixture {
     }
 
     /// 右の領域の、左端から `x`、上端から `y` の位置。
-    fn vocal_pos(&self, x: f32, y: f32) -> Pos2 {
+    pub(super) fn vocal_pos(&self, x: f32, y: f32) -> Pos2 {
         let area = self.vocal_area();
         Pos2::new(area.left() + x, area.top() + y)
     }

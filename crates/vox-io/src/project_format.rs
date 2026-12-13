@@ -15,10 +15,10 @@ use serde::de::{Deserializer, MapAccess, Visitor};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use vox_model::{
-    AnalysisHash, Cents, Document, ExpressionTag, FrameCount, FrameOffset, Layered, Note, NoteId,
-    OutputSpan, PAN_MAX, PAN_MIN, PanelVisibility, Phrase, PitchMarksHash, Seconds, Source,
-    SourceFrame, SourceHash, SourceRange, TimingLayers, Track, TrackFrame, TrackId, TrackRole,
-    VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings, VocalAnalysis,
+    AnalysisHash, Cents, CurveOverride, CurveSpan, Document, ExpressionTag, FrameCount,
+    FrameOffset, Layered, Note, NoteId, OutputSpan, PAN_MAX, PAN_MIN, PanelVisibility, Phrase,
+    PitchMarksHash, Seconds, Source, SourceFrame, SourceHash, SourceRange, TimingLayers, Track,
+    TrackFrame, TrackId, TrackRole, VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings, VocalAnalysis,
 };
 
 use crate::project::{HistoryData, ProjectData};
@@ -46,7 +46,7 @@ struct SourceJson {
     frames: u64,
 }
 
-/// 常に `null` で書き、`null` だけを読む値 (`auto`・`quantize`・`original`・`curve_override`)。
+/// 常に `null` で書き、`null` だけを読む値 (`auto`・`quantize`・`original`)。
 /// キーが欠けたとき・`null` 以外のときは誤りになる。
 struct Null;
 
@@ -120,8 +120,13 @@ struct NoteJson {
     tags: Vec<String>,
     #[serde(deserialize_with = "object")]
     timing: TimingJson,
-    curve_override: Null,
+    /// `null` か、描いた区間の配列。 区間は点の配列、点は `[元音源時刻, 相対値]` の 2 要素の配列。
+    /// キーは必須 (欠けたら誤り)。 空の配列・不変条件を満たさない値は、モデルへの変換 (`note_from_json`) で不正にする。
+    #[serde(deserialize_with = "required_option")]
+    curve_override: Option<Vec<Vec<(i64, f64)>>>,
     muted: bool,
+    /// 分割・結合でできた音符なら真 (版 4)。 キーは必須。
+    boundaries_edited: bool,
 }
 
 /// フレーズ。 `history.bin` のフレーズのハッシュは、この型の JSON (整形なし) のバイト列から求める。
@@ -384,8 +389,25 @@ fn note_json(note: &Note) -> Option<NoteJson> {
                 None => None,
             },
         },
-        curve_override: Null,
+        curve_override: match &note.curve_override {
+            Some(curve) => Some(
+                curve
+                    .spans()
+                    .iter()
+                    .map(|span| {
+                        span.points()
+                            .iter()
+                            .map(|(frame, relative)| {
+                                Some((i64::try_from(frame.0).ok()?, relative.0))
+                            })
+                            .collect::<Option<Vec<_>>>()
+                    })
+                    .collect::<Option<Vec<_>>>()?,
+            ),
+            None => None,
+        },
         muted: note.muted,
+        boundaries_edited: note.boundaries_edited,
     })
 }
 
@@ -673,7 +695,39 @@ fn note_from_json(json: &NoteJson) -> Option<Note> {
             },
         },
         muted: json.muted,
+        curve_override: curve_override_from_json(json, src_start, src_end)?,
+        boundaries_edited: json.boundaries_edited,
     })
+}
+
+/// 描いたカーブを読む。 外側の `Option` は不正 (`None`)、内側の `Option` は描いていない (`null`)。
+/// 空の配列、点が 2 つ未満の区間、元音源時刻が 0 未満か狭義に増えない区間、`src` の範囲 (`src_start` 以上
+/// `src_end` 未満) の外の点、区間が重なるか接する列は不正にする (検査は `CurveSpan::new` と `CurveOverride::new`)。
+fn curve_override_from_json(
+    json: &NoteJson,
+    src_start: u64,
+    src_end: u64,
+) -> Option<Option<CurveOverride>> {
+    let Some(spans) = &json.curve_override else {
+        return Some(None);
+    };
+    let spans = spans
+        .iter()
+        .map(|points| {
+            let points = points
+                .iter()
+                .map(|(frame, relative)| {
+                    Some((SourceFrame(u64::try_from(*frame).ok()?), Cents(*relative)))
+                })
+                .collect::<Option<Vec<_>>>()?;
+            CurveSpan::new(points)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let src = SourceRange {
+        start: SourceFrame(src_start),
+        end: SourceFrame(src_end),
+    };
+    CurveOverride::new(spans, src).map(Some)
 }
 
 /// 揺れの倍率かドリフトの倍率の層を読む。 解析値 (`base`) は、読んだ値によらず常に 1.0 にする。
