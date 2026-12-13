@@ -377,10 +377,7 @@ impl JobDefinition for OpenJob {
         // (逆にすると、段階を足す前の整数が 99 になる)
         let sources = &opened.project.sources;
         // すべての音源の `.pcm` を、`run` が戻るまで掃除から守る (まだ読み込んでいない音源も含む)
-        let _held_pins: Vec<PcmPin> = sources
-            .iter()
-            .map(|source| self.env.pins.pin(&self.cache_dir, source.hash))
-            .collect();
+        let _held_pins: Vec<PcmPin> = sources.iter().map(|source| self.pin(source.hash)).collect();
         let first_stage = ctx.add_stages(&vec![1.0 / 3.0; sources.len() * 3]);
         ctx.report(0, 1.0);
 

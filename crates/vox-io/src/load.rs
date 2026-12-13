@@ -109,20 +109,22 @@ pub fn load_source_expecting(
     // `.pcm` の有無を見る前に保護を取る。 返す `PcmMap` が持ち続けるので、掃除は使用中の `.pcm` を消さない
     let pin = env.pins.pin(&req.cache_dir, hash);
 
-    // 同じハッシュの正しい .pcm があれば、デコードせずに使う。 壊れたものは消して、デコードし直す
+    // 同じハッシュの正しい .pcm があれば、デコードせずに使う。 壊れたものは消して、デコードし直す。
+    // 開けない・マップできない (別のプロセスが消した、または消している最中) ものは、消さずにデコードし直す
     if job.fs.exists(&pcm_file) {
-        if is_valid_existing(job.fs, &pcm_file) {
-            match job.fs.map(&pcm_file) {
+        match check_existing(job.fs, &pcm_file) {
+            Existing::Valid => match job.fs.map(&pcm_file) {
                 Ok(pcm) => {
                     let touch_failed = job.touch(&pcm_file);
                     return job.finish(hash, pcm, pin, false, touch_failed);
                 }
-                // 確かめた後に、別のプロセスの掃除が消した (消している最中を含む)。 デコードし直す
-                Err(e) if is_gone(job.fs, &pcm_file, &e) => {}
+                Err(e) if is_unavailable(&e) => {}
                 Err(_) => return Err(job.cache_error()),
+            },
+            Existing::Broken => {
+                remove_if_present(job.fs, &pcm_file).map_err(|_| job.cache_error())?;
             }
-        } else {
-            remove_if_present(job.fs, &pcm_file).map_err(|_| job.cache_error())?;
+            Existing::Unavailable { .. } => {}
         }
     }
 
@@ -135,7 +137,10 @@ enum Recovered {
     Existing(PcmMap),
     /// リネームのやり直しが成功した。
     Renamed,
-    /// 既存の `.pcm` が消えていて、やり直したリネームも失敗した。 一時ファイルのマップをそのまま使う。
+    /// 行き先の `.pcm` を使えない・置き換えられない。 一時ファイルのマップをそのまま使い、一時ファイルは
+    /// 残す (24 時間後の掃除が消す)。 次の場合がある。
+    /// - 行き先の `.pcm` が消えている最中 (開けない・マップできない・`metadata` が `PermissionDenied`)
+    /// - 行き先の `.pcm` が消えていて、やり直したリネームも失敗した
     TmpOnly,
 }
 
@@ -339,9 +344,16 @@ impl<'a> Job<'a> {
         Ok((pcm, touch_failed))
     }
 
-    /// リネームが失敗したとき。 正しい `.pcm` がすでにあればそれを使う。 壊れたものは消して、リネームを 1 回だけやり直す。
-    /// 正しい `.pcm` があったのにメモリマップの前に消されたときも、リネームをやり直す。 それも失敗したら
-    /// 一時ファイルのマップをそのまま使い、一時ファイルは残す。
+    /// リネームが失敗したとき。 行き先の `.pcm` の `metadata` で場合を分ける。
+    /// - 成功 (ある): 正しければそれを使う。 壊れていれば消して、リネームを 1 回だけやり直す。 開けない・マップできない
+    ///   理由が `PermissionDenied` なら、別のプロセスが消している最中なので、やり直さず、一時ファイルのマップを
+    ///   そのまま使う。 `NotFound` なら、消えたところなので、やり直す。 やり直しも失敗したら、一時ファイルのマップを
+    ///   そのまま使う。
+    /// - `PermissionDenied`: 消している最中。 やり直さず、一時ファイルのマップをそのまま使う。
+    /// - `NotFound`: 消え終わったところかもしれない。 リネームの失敗が `NotFound` か `PermissionDenied` なら、
+    ///   1 回だけやり直す。 ほかの種類の失敗なら、やり直さない。 やり直しの失敗は、`CacheWriteFailed`。
+    ///
+    /// 一時ファイルのマップがないときは、一時ファイルのマップをそのまま使えないので、`CacheWriteFailed`。
     fn recover_from_rename_failure(
         &self,
         rename_error: &io::Error,
@@ -350,40 +362,31 @@ impl<'a> Job<'a> {
         pcm_file: &Path,
         tmp_map: &mut Option<PcmMap>,
     ) -> Result<Recovered, LoadError> {
-        if !self.fs.exists(pcm_file) {
-            // 行き先がない。 別のプロセスが消している最中 (Windows の削除待ち) だと、リネームが拒まれる。
-            // やり直さず、一時ファイルのマップをそのまま使う。 ほかの種類の失敗は、今のとおり失敗にする
-            return if is_gone_kind(rename_error) && tmp_map.is_some() {
-                sink.tmp_pending = false;
-                Ok(Recovered::TmpOnly)
-            } else {
-                Err(self.cache_error())
-            };
-        }
         let mut vanished = false;
-        if is_valid_existing(self.fs, pcm_file) {
-            match self.fs.map(pcm_file) {
-                Ok(existing) => {
-                    // 一時ファイルのマップを捨ててから消す
-                    *tmp_map = None;
-                    sink.discard_tmp();
-                    return Ok(Recovered::Existing(existing));
+        match self.fs.metadata(pcm_file) {
+            Ok(_) => match check_existing(self.fs, pcm_file) {
+                Existing::Valid => match self.fs.map(pcm_file) {
+                    Ok(existing) => {
+                        // 一時ファイルのマップを捨ててから消す
+                        *tmp_map = None;
+                        sink.discard_tmp();
+                        return Ok(Recovered::Existing(existing));
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => vanished = true,
+                    Err(e) if is_unavailable(&e) => return self.use_tmp_only(sink, tmp_map),
+                    Err(_) => return Err(self.cache_error()),
+                },
+                Existing::Broken => {
+                    remove_if_present(self.fs, pcm_file).map_err(|_| self.cache_error())?;
                 }
-                Err(e) if is_gone(self.fs, pcm_file, &e) => vanished = true,
-                Err(_) => return Err(self.cache_error()),
+                Existing::Unavailable { gone: true } => vanished = true,
+                Existing::Unavailable { gone: false } => return self.use_tmp_only(sink, tmp_map),
+            },
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                return self.use_tmp_only(sink, tmp_map);
             }
-        } else {
-            match self.fs.remove_file(pcm_file) {
-                Ok(()) => {}
-                // すでにない。 リネームをやり直す
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                // 消している最中。 やり直さず、一時ファイルのマップをそのまま使う
-                Err(e) if is_gone(self.fs, pcm_file, &e) && tmp_map.is_some() => {
-                    sink.tmp_pending = false;
-                    return Ok(Recovered::TmpOnly);
-                }
-                Err(_) => return Err(self.cache_error()),
-            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound && is_unavailable(rename_error) => {}
+            Err(_) => return Err(self.cache_error()),
         }
         match self.fs.rename(tmp_file, pcm_file) {
             Ok(()) => {
@@ -391,13 +394,23 @@ impl<'a> Job<'a> {
                 self.req.pcm_created.store(true, Ordering::SeqCst);
                 Ok(Recovered::Renamed)
             }
-            Err(_) if vanished && tmp_map.is_some() => {
-                // 一時ファイルは残す (24 時間後の掃除が消す)
-                sink.tmp_pending = false;
-                Ok(Recovered::TmpOnly)
-            }
+            Err(_) if vanished => self.use_tmp_only(sink, tmp_map),
             Err(_) => Err(self.cache_error()),
         }
+    }
+
+    /// 一時ファイルのマップをそのまま使う。 マップがなければ `CacheWriteFailed`。
+    fn use_tmp_only(
+        &self,
+        sink: &mut CacheSink<'_>,
+        tmp_map: &Option<PcmMap>,
+    ) -> Result<Recovered, LoadError> {
+        if tmp_map.is_none() {
+            return Err(self.cache_error());
+        }
+        // 一時ファイルは残す (24 時間後の掃除が消す)
+        sink.tmp_pending = false;
+        Ok(Recovered::TmpOnly)
     }
 }
 
@@ -540,11 +553,23 @@ impl DecodeSink for CacheSink<'_> {
     }
 }
 
+/// すでにある同じハッシュの `.pcm` の状態。
+enum Existing {
+    /// ヘッダーと長さが正しい。
+    Valid,
+    /// 開けたが、中身が正しくない (読めないものを含む)。
+    Broken,
+    /// 開けない (`NotFound` か `PermissionDenied`)。 別のプロセスが消した、または消している最中かもしれず、
+    /// 壊れているとは限らない。 `gone` は、`NotFound` (消えた) か。 偽なら `PermissionDenied` (消している最中)。
+    Unavailable { gone: bool },
+}
+
 /// 同じハッシュの `.pcm` がすでにあるとき、使ってよいか。 ヘッダーとファイルの長さだけを読む。
-/// 開けない・読めないものは使えないものとして扱う。
-fn is_valid_existing(fs: &dyn FileOps, pcm_file: &Path) -> bool {
-    let Ok(mut file) = fs.open_read(pcm_file) else {
-        return false;
+fn check_existing(fs: &dyn FileOps, pcm_file: &Path) -> Existing {
+    let mut file = match fs.open_read(pcm_file) {
+        Ok(file) => file,
+        Err(e) if is_unavailable(&e) => return unavailable(&e),
+        Err(_) => return Existing::Broken,
     };
     let mut head = [0u8; HEADER_LEN];
     let mut filled = 0;
@@ -553,41 +578,42 @@ fn is_valid_existing(fs: &dyn FileOps, pcm_file: &Path) -> bool {
             Ok(0) => break,
             Ok(n) => filled += n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(_) => return false,
+            Err(e) if is_unavailable(&e) => return unavailable(&e),
+            Err(_) => return Existing::Broken,
         }
     }
     let Ok(len) = file.seek(SeekFrom::End(0)) else {
-        return false;
+        return Existing::Broken;
     };
-    PcmHeader::parse(&head[..filled], len).is_some()
+    if PcmHeader::parse(&head[..filled], len).is_some() {
+        Existing::Valid
+    } else {
+        Existing::Broken
+    }
 }
 
-/// ファイルを消す。 すでにない (消している最中を含む) なら成功とする。
+fn unavailable(error: &io::Error) -> Existing {
+    Existing::Unavailable {
+        gone: error.kind() == io::ErrorKind::NotFound,
+    }
+}
+
+/// ファイルを消す。 すでにないなら成功とする。
 fn remove_if_present(fs: &dyn FileOps, path: &Path) -> io::Result<()> {
     match fs.remove_file(path) {
-        Err(e) if !is_gone(fs, path, &e) => Err(e),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }
 }
 
-/// 失敗の種類が、ファイルが消えた (または消している最中) ときのものか。 `NotFound`、または Windows の削除待ちの
-/// ファイルが返す `PermissionDenied`。 `PermissionDenied` は、ファイルが実際にあるときは別の理由なので、
-/// `is_gone` で `exists` も見る。
-fn is_gone_kind(error: &io::Error) -> bool {
+/// 開く・マップする操作の失敗が、別のプロセスが消した (`NotFound`)、または消している最中 (Windows の
+/// `PermissionDenied`) のときのものか。 消している最中のファイルは、ディレクトリのエントリが残っていて、
+/// `exists` や `metadata` が成功することがあるので、ここでは使わない。
+fn is_unavailable(error: &io::Error) -> bool {
     matches!(
         error.kind(),
         io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
     )
-}
-
-/// `path` への操作の失敗 `error` が、ファイルが消えた (または消している最中) ためか。 `NotFound`、または
-/// `PermissionDenied` でファイルがもうない (削除待ちのファイルは `exists` が偽になる)。
-fn is_gone(fs: &dyn FileOps, path: &Path, error: &io::Error) -> bool {
-    match error.kind() {
-        io::ErrorKind::NotFound => true,
-        io::ErrorKind::PermissionDenied => !fs.exists(path),
-        _ => false,
-    }
 }
 
 fn file_name_of(path: &Path) -> String {
