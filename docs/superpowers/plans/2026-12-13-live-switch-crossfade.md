@@ -52,6 +52,9 @@
 | `crates/vox-engine/src/engine/mix_tests.rs` の `a_swap_that_only_changes_the_gains_keeps_the_resampler` | 差し替えの後の読み出しを `read(256)` から、切り替えの 480 フレームを読み捨てた後の `read(256)` に変え、その最後のフレームで係数 0.5 を確かめる (期待値 0.25 と許容 1e-3 は変えない) |
 | `crates/vox-core/src/playback_tests.rs` の `p1_mute_and_pan_applied_between_callbacks_sound_from_the_next_callback` | ミュート・その解除とパンの変更の後に、切り替えの 480 フレームを読み捨ててから `read_stereo(256)` で確かめる (期待値は変えない) |
 | `crates/vox-core/src/playback_tests.rs` の `p1_volume_applies_to_the_next_callback_and_undo_restores_it` | 音量の変更と Undo の後に、切り替えの 480 フレームを読み捨ててから確かめる (期待値は変えない) |
+| `crates/vox-core/src/playback_tests.rs` の `p6_a_transaction_update_applies_from_the_next_callback` | トランザクションの仮の版でのミュート (再生中の係数の変更) と、その破棄の後に、切り替えの 480 フレームを読み捨ててから確かめる (期待値は変えない) |
+| `crates/vox-core/src/playback_tests.rs` の `p3_editing_while_playing_never_allocates_in_the_callback` | 各操作の後の読み出しを、切り替えが終わって次の版が採用されるまでの長さ (480 フレーム以上。 例: `rig.read(256)` を 3 回) にする。 確保の検出と `resampler_count` の期待値は変えない |
+| `crates/vox-engine/src/engine/segment_list_tests.rs` の `s10_a_rendered_element_is_freed_on_the_reclaim_thread` | 差し替えの後に、切り替えの 480 フレームを読んでから解放を待つ (古い版は切り替えが終わるまで持つため)。 期待値は変えない |
 
 - 書き換えたテストの名前の `next_callback` は変えない (名前を変えると、どのテストを書き換えたかを追えなくなるため。 コメントで「切り替えの 10 ms の後」と書く)
 - feature doc の表にある f048 の S5・S7 (`crates/vox-core/src/render_playback_tests.rs`) は、`play_from_the_start` が終端まで読んで止まった後に差し替えるので、停止中の差し替え (切り替えない) になり、書き換えない見込み。 失敗したら書き換えずに報告する
