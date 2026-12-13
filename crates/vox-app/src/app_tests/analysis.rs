@@ -143,12 +143,28 @@ fn j5_a_failed_analysis_shows_the_error_window() {
     assert_eq!(
         fixture.error_messages(),
         [
-            "「vocal」の音符の解析に失敗しました。「補正」→「解析し直す」→「音符」でやり直してください。"
+            "「vocal」の音符の解析に失敗しました。メモリが足りないか、内部でエラーが起きました。ほかのアプリを閉じてから、「補正」→「解析し直す」→「音符」でやり直してください。"
         ]
     );
     // ドキュメントは変わらず、トラックは残る
     assert_eq!(fixture.track_count(), 1);
     assert!(!fixture.has_analysis(TrackId(1)));
+}
+
+#[test]
+fn af3_a_failed_analysis_shows_the_internal_sentence() {
+    // 推定器の panic は、原因 `Internal` の失敗になる
+    let (mut fixture, gate) = Fixture::with_gate("af3-internal", true);
+    gate.set_panic(true);
+    fixture.load_voice("vocal.wav");
+    fixture.harness.run();
+
+    assert_eq!(
+        fixture.error_messages(),
+        [
+            "「vocal」の音符の解析に失敗しました。メモリが足りないか、内部でエラーが起きました。ほかのアプリを閉じてから、「補正」→「解析し直す」→「音符」でやり直してください。"
+        ]
+    );
 }
 
 #[test]

@@ -19,8 +19,8 @@ use vox_core::{
 };
 
 use super::project::{
-    CONFIRM, LOST_HISTORY, Op as SrcOp, ScriptFs, StopSignal, UNSAVED, accepts_close, json_field,
-    make_project, newer_version_message, poll_until,
+    CONFIRM, LOST_HISTORY, Op as SrcOp, ScriptFs, StopSignal, UNSAVED, accepts_close, edit_project,
+    json_field, make_project, newer_version_message, poll_until, set_value,
 };
 use super::*;
 use crate::local_offset::LocalOffset;
@@ -1711,6 +1711,51 @@ fn a8_recovering_keeps_the_pitch_zoom_and_the_curve_visibility_and_recenters_the
         height / 2.0,
         "復旧のあとの C4",
     );
+}
+
+/// f064 (ST3): 表示設定の `status` が `false` の自動保存から復旧しても、ステータス表示が描かれる。 その後に「新規プロジェクト」にしても描かれる。
+#[test]
+fn st3_recovering_with_status_false_still_draws_the_status_bar() {
+    let mut fixture = AutoFixture::start(
+        "a-st3",
+        Opts::new().before(|tmp, root| {
+            let folder = make_leftover(tmp, root, &song_spec(tmp, 1000));
+            // 書き出した値は true。 以前の版が隠した状態で保存した自動保存を模して false に書き換える
+            edit_project(&folder, |text| set_value(text, "status", "false"));
+        }),
+    );
+    fixture.harness.run();
+    assert!(fixture.proposal_shown());
+    fixture.recover();
+    fixture.wait_recovered();
+    assert_eq!(fixture.track_count(), 2, "開ける");
+    assert!(fixture.app().layout().status.is_some());
+
+    fixture.file_item("新規プロジェクト");
+    fixture.click_button("保存しない");
+    fixture.wait_jobs();
+    assert_eq!(fixture.track_count(), 0);
+    assert!(fixture.app().layout().status.is_some());
+}
+
+/// f064 (ST4): `status` が `false` のプロジェクトを開いて編集すると、自動保存した `project.json` の `status` は `true`。
+#[test]
+fn st4_an_autosave_writes_status_true() {
+    let mut fixture = AutoFixture::new("a-st4");
+    let source = fixture.write_a();
+    let dir = make_project(fixture.tmp.path(), "p", &[&source], &[]);
+    edit_project(&dir, |text| set_value(text, "status", "false"));
+    fixture.open_dir(&dir);
+    fixture.toggle_panel("右ペイン");
+    fixture.at(s(10));
+    fixture.set_volume(-6.0);
+    fixture.tick_at(s(60));
+    assert_eq!(fixture.count(), 1);
+
+    let text = std::fs::read_to_string(fixture.folder().join("project.json")).unwrap();
+    assert!(text.contains("\"status\": true"), "{text}");
+    assert!(text.contains("\"track_list\": true"), "{text}");
+    assert!(text.contains("\"inspector\": false"), "{text}");
 }
 
 #[test]

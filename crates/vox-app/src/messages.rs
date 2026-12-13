@@ -3,8 +3,9 @@
 use std::path::Path;
 
 use vox_core::{
-    AutosaveStatus, BufferChoice, BufferOption, DeviceChoice, DeviceOption, LoadError, MissingKind,
-    Notice, ProjectOpenFailure, RateChoice, RateFallback, RateOption, SaveError, format_saved_at,
+    AnalysisFailure, AutosaveStatus, BufferChoice, BufferOption, DeviceChoice, DeviceOption,
+    LoadError, MissingKind, Notice, ProjectOpenFailure, RateChoice, RateFallback, RateOption,
+    SaveError, format_saved_at,
 };
 
 /// トラックを選んでいないときの、インスペクターの文。
@@ -179,11 +180,21 @@ pub fn relink_unreadable_message(path: &Path) -> String {
     )
 }
 
-/// 解析のジョブが失敗したときの、「エラー」ウィンドウの文。 `track_name` はジョブを始めた時点のトラックの名前。
-pub fn analysis_failed_message(track_name: &str) -> String {
-    format!(
-        "「{track_name}」の音符の解析に失敗しました。「補正」→「解析し直す」→「音符」でやり直してください。"
-    )
+/// 解析のジョブが失敗したときの、「エラー」ウィンドウの文。 `track_name` はジョブを始めた時点のトラックの名前で、
+/// 文は原因 `failure` で選ぶ。
+pub fn analysis_failed_message(track_name: &str, failure: AnalysisFailure) -> String {
+    match failure {
+        AnalysisFailure::SourceUnreadable => format!(
+            "「{track_name}」の音符を解析できませんでした。音源のデータを読み込めません。音源のファイルが元の場所にあるかを確かめてから、「補正」→「解析し直す」→「音符」でやり直してください。"
+        ),
+        // やり直しても同じ結果になるため、やり直しを案内しない
+        AnalysisFailure::UnsupportedSampleRate { sample_rate } => format!(
+            "「{track_name}」の音符を解析できませんでした。この音源のサンプルレート（{sample_rate} Hz）には対応していません。"
+        ),
+        AnalysisFailure::Internal => format!(
+            "「{track_name}」の音符の解析に失敗しました。メモリが足りないか、内部でエラーが起きました。ほかのアプリを閉じてから、「補正」→「解析し直す」→「音符」でやり直してください。"
+        ),
+    }
 }
 
 /// 参照切れのソースを使うトラックのレーンに出す文。
@@ -257,9 +268,43 @@ mod tests {
     #[test]
     fn j5_the_analysis_failed_sentence_names_the_track_and_the_retry_menu() {
         assert_eq!(
-            analysis_failed_message("vocal"),
-            "「vocal」の音符の解析に失敗しました。「補正」→「解析し直す」→「音符」でやり直してください。"
+            analysis_failed_message("vocal", AnalysisFailure::Internal),
+            "「vocal」の音符の解析に失敗しました。メモリが足りないか、内部でエラーが起きました。ほかのアプリを閉じてから、「補正」→「解析し直す」→「音符」でやり直してください。"
         );
+    }
+
+    #[test]
+    fn af3_each_cause_has_its_sentence() {
+        assert_eq!(
+            analysis_failed_message("vocal", AnalysisFailure::SourceUnreadable),
+            "「vocal」の音符を解析できませんでした。音源のデータを読み込めません。音源のファイルが元の場所にあるかを確かめてから、「補正」→「解析し直す」→「音符」でやり直してください。"
+        );
+        assert_eq!(
+            analysis_failed_message("vocal", AnalysisFailure::Internal),
+            "「vocal」の音符の解析に失敗しました。メモリが足りないか、内部でエラーが起きました。ほかのアプリを閉じてから、「補正」→「解析し直す」→「音符」でやり直してください。"
+        );
+        // サンプルレートの値は桁区切りなしの 10 進。 範囲の外の両側の値で確かめる
+        let below = analysis_failed_message(
+            "vocal",
+            AnalysisFailure::UnsupportedSampleRate { sample_rate: 7999 },
+        );
+        assert_eq!(
+            below,
+            "「vocal」の音符を解析できませんでした。この音源のサンプルレート（7999 Hz）には対応していません。"
+        );
+        let above = analysis_failed_message(
+            "vocal",
+            AnalysisFailure::UnsupportedSampleRate {
+                sample_rate: 384001,
+            },
+        );
+        assert_eq!(
+            above,
+            "「vocal」の音符を解析できませんでした。この音源のサンプルレート（384001 Hz）には対応していません。"
+        );
+        // やり直しても同じ結果になる原因では、やり直しを案内しない
+        assert!(!below.contains("解析し直す"));
+        assert!(!above.contains("解析し直す"));
     }
 
     #[test]

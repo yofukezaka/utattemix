@@ -337,11 +337,7 @@ impl VoxApp {
         ui.menu_button("パネル", |ui| {
             panels::view_menu_items(
                 ui,
-                &mut [
-                    &mut self.track_list_toggle,
-                    &mut self.side_pane_toggle,
-                    &mut self.status_toggle,
-                ],
+                &mut [&mut self.track_list_toggle, &mut self.side_pane_toggle],
             );
         });
     }

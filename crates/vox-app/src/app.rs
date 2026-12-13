@@ -133,7 +133,6 @@ pub struct VoxApp {
     /// トラック一覧で選んでいるトラック。 UI 状態で、ドキュメントにも履歴にも入れない。
     selected_track: Option<TrackId>,
     inspector: InspectorState,
-    status_toggle: PanelToggle,
     errors: ErrorWindow,
     audio_settings: AudioSettingsWindow,
     cache_settings: CacheSettingsWindow,
@@ -187,7 +186,6 @@ impl VoxApp {
             lower_border: ToolMachine::new(LowerBorderTool::default()),
             selected_track: None,
             inspector: InspectorState::default(),
-            status_toggle: PanelToggle::shown("ステータス表示"),
             errors: ErrorWindow::default(),
             audio_settings: AudioSettingsWindow::default(),
             cache_settings: CacheSettingsWindow::default(),
@@ -313,17 +311,15 @@ impl VoxApp {
         // 元に戻す・やり直すでプロジェクトの長さが変わるため、ツールバーの操作の後に求める
         let project_len = self.project_len_sec();
 
-        self.layout.status = None;
-        if self.status_toggle.visible {
-            let jobs = self.session.jobs();
-            let notices = self.session.status_notices();
-            let project = self.project_status();
-            let response = egui::Panel::bottom("status")
-                .show(ui, |ui| status::show(ui, &notices, &jobs, &project));
-            self.layout.status = Some(response.response.rect);
-            for id in response.inner {
-                self.session.cancel_job(id);
-            }
+        // ステータス表示は常に表示する (起動直後・トラックのない状態を含む)
+        let jobs = self.session.jobs();
+        let notices = self.session.status_notices();
+        let project = self.project_status();
+        let response = egui::Panel::bottom("status")
+            .show(ui, |ui| status::show(ui, &notices, &jobs, &project));
+        self.layout.status = Some(response.response.rect);
+        for id in response.inner {
+            self.session.cancel_job(id);
         }
 
         // タイムラインの再生位置の縦線は、セッションの再生位置 (出力のフレーム番号 ÷ 出力のサンプルレート) に従う

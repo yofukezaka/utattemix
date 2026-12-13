@@ -19,6 +19,17 @@ use crate::session::{Session, SessionEvent};
 /// `analyze_vocal` が受け付けるサンプルレートの範囲 (Hz)。
 pub(crate) const SAMPLE_RATE_RANGE: std::ops::RangeInclusive<u32> = 8000..=384_000;
 
+/// 解析が失敗した原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnalysisFailure {
+    /// 音源の PCM を読めない。
+    SourceUnreadable,
+    /// 音源のサンプルレートが、解析できる範囲 (8000〜384000 Hz) の外。
+    UnsupportedSampleRate { sample_rate: u32 },
+    /// それ以外 (本体の panic、スレッドを作れない、ワーカープールがない、ピッチマークの計算の途中の失敗)。
+    Internal,
+}
+
 /// 解析のジョブの結果。
 pub(crate) enum AnalyzeOutput {
     /// 解析が完了した。 `marks` は、結果の解析のフレームの値から求めたピッチマーク。
@@ -26,8 +37,8 @@ pub(crate) enum AnalyzeOutput {
         output: VocalAnalysisOutput,
         marks: Vec<SourceFrame>,
     },
-    /// 失敗した (PCM を読めない、プールを作れない、本体の panic、スレッドを作れなかった場合を含む)。
-    Failed,
+    /// 失敗した。 原因は `AnalysisFailure`。
+    Failed(AnalysisFailure),
     /// キャンセルで止まった。
     Cancelled,
 }
@@ -41,9 +52,9 @@ pub(crate) struct AnalyzeJob {
     source_path: PathBuf,
     sample_rate: u32,
     channels: u16,
-    /// ソースのデコード済み PCM。 読めなければ `None` (本体は `Failed` を返す)。
+    /// ソースのデコード済み PCM。 読めなければ `None` (本体は `SourceUnreadable` で失敗する)。
     pcm: Option<Arc<PcmMap>>,
-    /// ワーカープール。 作れなければ `None` (本体は `Failed` を返す)。
+    /// ワーカープール。 作れなければ `None` (本体は `Internal` で失敗する)。
     pool: Option<Arc<ThreadPool>>,
     /// 差し込んだ推定器。 `None` なら `Pyin`。
     estimator: Option<Arc<dyn F0Estimator + Send + Sync>>,
@@ -153,15 +164,20 @@ impl JobDefinition for AnalyzeJob {
         vec![0.99, 0.01]
     }
 
-    /// モノラルにした PCM を、プールの中で解析し (音符の段)、その解析のフレームの値からピッチマークを求める (ピッチマークの段)。 PCM かプールがない、サンプルレートが範囲の外なら `Failed`。
+    /// モノラルにした PCM を、プールの中で解析し (音符の段)、その解析のフレームの値からピッチマークを求める (ピッチマークの段)。 PCM がなければ `SourceUnreadable`、サンプルレートが範囲の外なら `UnsupportedSampleRate`、プールがなければ `Internal` で `Failed` (この順に確かめ、その後でキャンセルを確かめる)。
     /// キャンセルで止まれば `Cancelled`。 終わったら進捗を 100 にする。
     fn run(&self, ctx: &JobContext) -> AnalyzeOutput {
-        let (Some(pcm), Some(pool)) = (&self.pcm, &self.pool) else {
-            return AnalyzeOutput::Failed;
+        let Some(pcm) = &self.pcm else {
+            return AnalyzeOutput::Failed(AnalysisFailure::SourceUnreadable);
         };
         if !SAMPLE_RATE_RANGE.contains(&self.sample_rate) {
-            return AnalyzeOutput::Failed;
+            return AnalyzeOutput::Failed(AnalysisFailure::UnsupportedSampleRate {
+                sample_rate: self.sample_rate,
+            });
         }
+        let Some(pool) = &self.pool else {
+            return AnalyzeOutput::Failed(AnalysisFailure::Internal);
+        };
         if ctx.is_cancelled() {
             return AnalyzeOutput::Cancelled;
         }
@@ -202,17 +218,17 @@ impl JobDefinition for AnalyzeJob {
     }
 
     fn on_panic(&self) -> AnalyzeOutput {
-        AnalyzeOutput::Failed
+        AnalyzeOutput::Failed(AnalysisFailure::Internal)
     }
 
     fn on_spawn_failed(&self) -> AnalyzeOutput {
-        AnalyzeOutput::Failed
+        AnalyzeOutput::Failed(AnalysisFailure::Internal)
     }
 
     fn outcome(&self, output: &AnalyzeOutput) -> JobOutcome {
         match output {
             AnalyzeOutput::Analyzed { .. } => JobOutcome::Completed,
-            AnalyzeOutput::Failed => JobOutcome::Failed("AnalysisFailed".to_string()),
+            AnalyzeOutput::Failed(_) => JobOutcome::Failed("AnalysisFailed".to_string()),
             AnalyzeOutput::Cancelled => JobOutcome::Cancelled,
         }
     }
@@ -228,7 +244,9 @@ impl JobDefinition for AnalyzeJob {
             AnalyzeOutput::Analyzed { output, marks } => {
                 session.complete_analysis(self.track, self.source, output, marks);
             }
-            AnalyzeOutput::Failed => session.analysis_failed(self.track, &self.track_name, events),
+            AnalyzeOutput::Failed(failure) => {
+                session.analysis_failed(self.track, &self.track_name, failure, events);
+            }
             AnalyzeOutput::Cancelled => {}
         }
     }
