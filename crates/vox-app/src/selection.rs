@@ -35,7 +35,6 @@ impl NoteSelection {
     }
 
     /// 選んだ音符の識別子。
-    #[cfg_attr(not(test), expect(dead_code))]
     pub fn ids(&self) -> &BTreeSet<NoteId> {
         &self.ids
     }
@@ -53,7 +52,6 @@ impl NoteSelection {
     }
 
     /// `target` のトラックの `id` の音符だけを選び、起点にする。
-    #[cfg_attr(not(test), expect(dead_code))]
     pub fn select_only(&mut self, target: TrackId, id: NoteId) {
         self.move_to(target);
         self.ids.clear();
@@ -62,7 +60,6 @@ impl NoteSelection {
     }
 
     /// `target` のトラックの `id` の音符が選ばれていなければ加え、選ばれていれば外す。 どちらでも起点にする。
-    #[cfg_attr(not(test), expect(dead_code))]
     pub fn toggle(&mut self, target: TrackId, id: NoteId) {
         self.move_to(target);
         if !self.ids.remove(&id) {
@@ -74,7 +71,6 @@ impl NoteSelection {
     /// 起点から `to` までの、元音源時刻の順で間にある音符 (両端を含む) だけを選ぶ。 起点は変えない。
     /// 起点がない (または `document` の `target` のトラックにない) ときは `select_only` と同じ。
     /// `to` が `target` のトラックになければ何もしない。
-    #[cfg_attr(not(test), expect(dead_code))]
     pub fn select_range(&mut self, target: TrackId, document: &Document, to: NoteId) {
         self.move_to(target);
         let ordered = notes_in_source_order(document, target);
@@ -93,14 +89,12 @@ impl NoteSelection {
     }
 
     /// 四角にかかった音符 `ids` だけを選ぶ。 起点は変えない。
-    #[cfg_attr(not(test), expect(dead_code))]
     pub fn select_rect(&mut self, target: TrackId, ids: impl IntoIterator<Item = NoteId>) {
         self.move_to(target);
         self.ids = ids.into_iter().collect();
     }
 
     /// 四角にかかった音符 `ids` を、今の選択に加える。 起点は変えない。
-    #[cfg_attr(not(test), expect(dead_code))]
     pub fn add_rect(&mut self, target: TrackId, ids: impl IntoIterator<Item = NoteId>) {
         self.move_to(target);
         self.ids.extend(ids);
@@ -116,7 +110,6 @@ impl NoteSelection {
     }
 
     /// 選択を解除する (起点もなくす)。 `target` は変えない。
-    #[cfg_attr(not(test), expect(dead_code))]
     pub fn clear(&mut self) {
         self.ids.clear();
         self.anchor = None;

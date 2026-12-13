@@ -805,6 +805,16 @@ fn primary_button(pos: Pos2, pressed: bool) -> Event {
     }
 }
 
+/// 修飾キー `modifiers` を押したままのプライマリボタンのイベント。
+fn primary_button_with(pos: Pos2, pressed: bool, modifiers: Modifiers) -> Event {
+    Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers,
+    }
+}
+
 /// 画面の部品の位置がある (描かれている) ことを確かめて取り出す。
 fn must(rect: Option<egui::Rect>, what: &str) -> egui::Rect {
     assert!(rect.is_some(), "{what} が描かれている");

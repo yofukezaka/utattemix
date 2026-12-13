@@ -30,6 +30,7 @@ use crate::messages::{
     load_error_message, missing_lane_text, no_output_device_message, output_unusable_message,
 };
 use crate::named_button;
+use crate::note_select_tool::NoteSelectTool;
 use crate::panels::{self, Edge, PanelBorderTool, PanelToggle, ResizableWidth};
 use crate::selection::SelectionState;
 use crate::side_pane::{self, SidePaneMode, SidePaneRects};
@@ -40,7 +41,7 @@ use crate::timeline::{self, LaneSource, TimelineRects, TimelineState, TimelineTo
 use crate::toolbar::{self, ToolbarCommand, ToolbarState};
 use crate::track_list::{self, TrackListView};
 use crate::vocal_editor::{VocalEditorState, vocal_editor_target};
-use crate::vocal_editor_view::{self, AnalysisView, VocalEditorView};
+use crate::vocal_editor_view::{self, AnalysisView, NoteGeometry, VocalEditorView};
 
 /// 停止中 (再生もジョブもない間) に、次の描画を要求する間隔。 入力がなくても、オーディオ出力のワーカーの結果
 /// (開き直しの成否、デバイスのエラー、設定の保存の失敗、デバイスの一覧の取り直し) が画面に出るようにする。
@@ -133,6 +134,8 @@ pub struct VoxApp {
     vocal_editor: VocalEditorState,
     /// 上段と下段の境界を押して下段の高さを変える操作。
     lower_border: ToolMachine<LowerBorderTool>,
+    /// ボーカル編集の右の領域で音符を選ぶ操作 (クリック、範囲のドラッグ)。
+    note_select: ToolMachine<NoteSelectTool>,
     /// 選んでいるトラック、時間の範囲、選んでいる音符。 UI 状態で、ドキュメントにも履歴にも入れず、保存しない。
     selection: SelectionState,
     /// 選んでいる音符を最後に改めたときの版 (トランザクションの仮の版を含む)。 版が変わったかを `Arc::ptr_eq` で比べる。
@@ -189,6 +192,7 @@ impl VoxApp {
             lower_height: LowerPaneHeight::new(),
             vocal_editor: VocalEditorState::new(),
             lower_border: ToolMachine::new(LowerBorderTool::default()),
+            note_select: ToolMachine::new(NoteSelectTool::default()),
             selection: SelectionState::default(),
             note_selection_document: None,
             inspector: InspectorState::default(),
@@ -465,6 +469,8 @@ impl VoxApp {
                         // 入力中の欄は、フォーカスを得たときに選んでいたトラックに確定してから、行のトラックを選ぶ
                         self.commit_pending_input();
                         self.selection.track = Some(id);
+                        // 表示対象が変わるなら、このフレームのボーカル編集を描く前に、選んでいる音符を改める
+                        self.refresh_note_selection();
                     }
                     self.layout.track_list = Some(list_rect);
                     self.layout.resize_handle = Some(panels::handle_rect(list_rect, Edge::Right));
@@ -626,6 +632,7 @@ impl VoxApp {
         let Some(track) = track else {
             return;
         };
+        let band = self.note_select.tool_mut().band();
         // 音符の位置を秒にするには、ソースのサンプルレートがいる。 ソースがなければ、音符もカーブも描かない
         let source = self.session.registry().get(&track.source);
         let frames = analysis.and_then(|analysis| self.session.analysis_frames(&analysis.frames));
@@ -644,6 +651,8 @@ impl VoxApp {
                 playhead: self.timeline.playhead,
                 show_curve: self.vocal_editor.show_curve,
                 analysis: analysis_view,
+                selected: self.selection.notes.ids(),
+                band,
             },
         );
     }
@@ -702,6 +711,47 @@ impl VoxApp {
             self.selection.track = None;
         }
         self.refresh_note_selection();
+    }
+
+    /// 右の領域の音符の本体の四角 (画面の座標) を、描く順に返す。 表示対象と、その解析結果とソースがなければ空。
+    /// 選ぶ操作の当たり判定と範囲の交差に使う。 右の領域は前のフレームで置いたもの。
+    fn note_body_rects(&self) -> (Option<TrackId>, Vec<(vox_core::NoteId, Rect)>) {
+        let document = self.session.document();
+        let Some(area) = self.layout.vocal_editor_area else {
+            return (None, Vec::new());
+        };
+        let Some(target) = vocal_editor_target(self.selection.track, document) else {
+            return (None, Vec::new());
+        };
+        let rects = document
+            .tracks()
+            .iter()
+            .find(|track| track.id == target)
+            .and_then(|track| {
+                let analysis = track.analysis.as_ref()?;
+                let source = self.session.registry().get(&track.source)?;
+                let timebase = TrackTimebase::new(source.sample_rate, track.offset);
+                let geometry = NoteGeometry {
+                    area,
+                    time: &self.timeline.viewport,
+                    axis: &self.vocal_editor.axis,
+                };
+                Some(
+                    analysis
+                        .phrases
+                        .iter()
+                        .flat_map(|phrase| phrase.notes())
+                        .map(|note| {
+                            (
+                                note.id,
+                                vocal_editor_view::note_body_rect(&geometry, &timebase, note),
+                            )
+                        })
+                        .collect(),
+                )
+            })
+            .unwrap_or_default();
+        (Some(target), rects)
     }
 
     /// 選んでいる音符を改める。 表示対象 (`vocal_editor_target`) が変わっていたら空にし (起点もなくす)、版が変わって

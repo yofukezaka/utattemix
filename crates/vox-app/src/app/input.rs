@@ -4,7 +4,9 @@
 //! `EditTool` の状態機械で動かし、ここは出来事を届ける。
 //! `VoxApp` の子モジュールのため、`VoxApp` の非公開のフィールドを読み書きできる。
 
-use eframe::egui::{self, Event, MouseWheelUnit, PointerButton, Pos2, Rect};
+use std::sync::Arc;
+
+use eframe::egui::{self, Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect};
 use vox_core::{Seconds, TrackId};
 
 use super::menu::EditAction;
@@ -12,6 +14,7 @@ use super::{Layout, VoxApp};
 use crate::edit_tool::{CancelKind, ToolEvent};
 use crate::inspector::SliderLayouts;
 use crate::lower_pane::LowerBorderEnv;
+use crate::note_select_tool::NoteSelectEnv;
 use crate::panels::{self, PanelBorderEnv};
 use crate::shortcut_table::{ShortcutAction, ShortcutTable};
 use crate::timeline::{TimelineEnv, TimelineRects, TimelineRegion};
@@ -24,7 +27,8 @@ enum InputEvent {
     /// ホイール。 修飾キーは、押されているキーのまま持つ。 どの `WheelModifiers` にするかは、ポインターの位置で決まる
     /// (Alt は、ボーカル編集の中身の領域の上でだけ別の状態にする)。
     Wheel(WheelKeys, WheelDelta),
-    Press(Pos2),
+    /// 押した位置と、押した時点の修飾キー。
+    Press(Pos2, Modifiers),
     Move(Pos2),
     Release(Pos2),
     /// ウィンドウがフォーカスを失った (離すイベントが来ないままドラッグが終わる場合がある)。
@@ -109,11 +113,11 @@ impl VoxApp {
                             .on_wheel(modifiers, delta, pointer_x, tracks, project_len);
                     }
                 }
-                InputEvent::Press(pos) => {
+                InputEvent::Press(pos, modifiers) => {
                     if !panels::is_base_layer_at(ctx, pos) {
                         continue;
                     }
-                    self.press_borders(pos);
+                    let on_border = self.press_borders(pos);
                     // 前のドラッグが離されずに残っていたら、新しい押しの前に確定する
                     let mut env = TimelineEnv {
                         timeline: &mut self.timeline,
@@ -153,9 +157,19 @@ impl VoxApp {
                             track,
                         );
                     }
+                    // ボーカル編集の右の領域 (パネルの境界の上を除く) の押下は、音符を選ぶ操作へ
+                    if !on_border
+                        && self
+                            .layout
+                            .vocal_editor_area
+                            .is_some_and(|area| area.contains(pos))
+                    {
+                        self.send_to_note_select(ToolEvent::Press(pos), modifiers);
+                    }
                 }
                 InputEvent::Move(pos) => {
                     self.send_to_borders(ToolEvent::Move(pos));
+                    self.send_to_note_select(ToolEvent::Move(pos), Modifiers::NONE);
                     self.inspector.move_to(pos, &mut self.session);
                     if let Some(rects) = timeline_rects {
                         let mut env = TimelineEnv {
@@ -172,6 +186,7 @@ impl VoxApp {
                 }
                 InputEvent::Release(pos) => {
                     self.send_to_borders(ToolEvent::Release(pos));
+                    self.send_to_note_select(ToolEvent::Release(pos), Modifiers::NONE);
                     self.inspector.release(pos, &mut self.session);
                     if let Some(rects) = timeline_rects {
                         let mut env = TimelineEnv {
@@ -236,10 +251,41 @@ impl VoxApp {
         }
     }
 
+    /// 音符を選ぶ操作に出来事を 1 つ届ける。 押す出来事は、押した時点の修飾キー `modifiers` といっしょに届ける
+    /// (前の押しが離されずに残っていたら、新しい押しの前に取り消す)。 動く・離す・取り消しは、押していなければ
+    /// 何も起こらない。 右の領域の外へ出ても、押している間は届け続ける。
+    fn send_to_note_select(&mut self, event: ToolEvent, modifiers: Modifiers) {
+        let active = self.note_select.tool_mut().is_active();
+        match event {
+            ToolEvent::Press(_) if active => {
+                self.run_note_select(ToolEvent::Cancel(CancelKind::Commit), Modifiers::NONE);
+            }
+            ToolEvent::Press(_) => {}
+            _ if !active => return,
+            _ => {}
+        }
+        self.run_note_select(event, modifiers);
+    }
+
+    /// 音符を選ぶ操作の状態機械に、今の音符の本体の四角といっしょに出来事を渡す。
+    fn run_note_select(&mut self, event: ToolEvent, modifiers: Modifiers) {
+        let document = Arc::clone(self.session.document());
+        let (target, notes) = self.note_body_rects();
+        let mut env = NoteSelectEnv {
+            selection: &mut self.selection.notes,
+            document: &document,
+            target,
+            notes: &notes,
+            modifiers,
+        };
+        self.note_select.handle(&mut self.session, &mut env, event);
+    }
+
     /// パネルの境界の上で押した。 押した位置が境界の上なら押し始める。 `Rect::contains` は両端を含むため、境界どうしが
     /// 線上で重なる位置 (右ペインの左端の線の上の下段の境界の右端、上段と下段の境の線の上のトラック一覧の境界の下端)
     /// では、同時に 1 つだけ押し始める。 先に当たるのは、右ペイン、下段、トラック一覧の順。
-    fn press_borders(&mut self, pos: Pos2) {
+    /// 境界を押し始めたら真。
+    fn press_borders(&mut self, pos: Pos2) -> bool {
         let side_pane_handle = self.layout.side_pane_handle;
         let lower_handle = self.layout.lower_handle;
         let list_handle = self.layout.resize_handle;
@@ -264,7 +310,10 @@ impl VoxApp {
             };
             self.track_list_border
                 .handle(&mut self.session, &mut env, ToolEvent::Press(pos));
+        } else {
+            return false;
         }
+        true
     }
 
     /// 動く・離す・取り消しを、3 つの境界 (トラック一覧・右ペイン・上段と下段) の操作に渡す
@@ -303,6 +352,7 @@ impl VoxApp {
             .cancel(&mut self.session, &mut env, kind);
         self.inspector.cancel_slider(&mut self.session, kind);
         self.send_to_borders(ToolEvent::Cancel(kind));
+        self.send_to_note_select(ToolEvent::Cancel(kind), Modifiers::NONE);
     }
 
     /// キーボードのショートカット (キーの割り当ては `ShortcutTable`)。 保存は、入力欄にフォーカスがあるときも
@@ -374,9 +424,9 @@ fn input_event(event: &Event) -> Option<InputEvent> {
             pos,
             button: PointerButton::Primary,
             pressed,
-            ..
+            modifiers,
         } => Some(if *pressed {
-            InputEvent::Press(*pos)
+            InputEvent::Press(*pos, *modifiers)
         } else {
             InputEvent::Release(*pos)
         }),
