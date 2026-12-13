@@ -68,7 +68,8 @@ pub enum LoadOutcome {
 /// → デコードして一時ファイルに書く (ヘッダーを 1 回目、サンプルを 2 回目以降の書き込みで書く)
 /// → 元ファイルが変わっていないか確かめる → 一時ファイルをメモリマップする (できなければリネームの後にマップする)
 /// → `.pcm` にリネームする。 リネームに失敗したら、既存の正しい `.pcm` を使うか、リネームを 1 回だけやり直す。
-/// 既存の `.pcm` が消えていてやり直しも失敗したときは、一時ファイルのマップをそのまま使い、一時ファイルを残す。
+/// 既存の `.pcm` が消えていてやり直しも失敗したときは、一時ファイルのマップをそのまま使い、一時ファイルを残す
+/// (その後にキャンセルで終わったときは、マップを捨ててから消す)。
 /// 使った `.pcm` の更新時刻は今に書き換える (書き換えに失敗しても読み込みは続ける)。
 /// 成功以外で終わるときは、自分の一時ファイルを必ず消す。
 pub fn load_source(
@@ -301,6 +302,7 @@ impl<'a> Job<'a> {
         // マップできなかったら、リネームの後にマップする。
         let mut tmp_map = self.fs.map(&tmp_file).ok();
 
+        let mut tmp_only = false;
         let (pcm, touch_failed) = match self.fs.rename(&tmp_file, pcm_file) {
             Ok(()) => {
                 sink.tmp_pending = false;
@@ -321,13 +323,21 @@ impl<'a> Job<'a> {
                     }
                     Recovered::Renamed => self.after_rename(&mut tmp_map, pcm_file)?,
                     Recovered::TmpOnly => match tmp_map.take() {
-                        Some(pcm) => (pcm, false),
+                        Some(pcm) => {
+                            tmp_only = true;
+                            (pcm, false)
+                        }
                         None => return Err(self.cache_error()),
                     },
                 }
             }
         };
-        self.finish(hash, pcm, pin, true, touch_failed)
+        let outcome = self.finish(hash, pcm, pin, true, touch_failed);
+        // キャンセルで終わったら、使われない一時ファイルを消す。 `finish` が返るときにマップは捨てられている
+        if tmp_only && matches!(outcome, Ok(LoadOutcome::Cancelled)) {
+            let _ = self.fs.remove_file(&tmp_file);
+        }
+        outcome
     }
 
     /// リネームが成功した後。 `.pcm` の更新時刻を書き換え、使うマップを返す。
@@ -557,7 +567,7 @@ impl DecodeSink for CacheSink<'_> {
 enum Existing {
     /// ヘッダーと長さが正しい。
     Valid,
-    /// 開けたが、中身が正しくない (読めないものを含む)。
+    /// 開けない・読めない理由が `NotFound`・`PermissionDenied` 以外のもの、または開けたが中身が正しくないもの。
     Broken,
     /// 開けない (`NotFound` か `PermissionDenied`)。 別のプロセスが消した、または消している最中かもしれず、
     /// 壊れているとは限らない。 `gone` は、`NotFound` (消えた) か。 偽なら `PermissionDenied` (消している最中)。

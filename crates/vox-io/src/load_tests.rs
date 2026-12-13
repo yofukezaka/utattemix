@@ -2309,6 +2309,60 @@ fn c11_when_every_rename_fails_the_mapped_tmp_is_used() {
     assert_eq!(fx.pcm_files(), [tmp_name(&hash)]);
 }
 
+/// 旗が立った後の `Decode` の 1.0 で `Cancel` を返す通知。
+struct CancelAfterFlag(Arc<AtomicBool>);
+
+impl LoadObserver for CancelAfterFlag {
+    fn progress(&self, stage: Stage, fraction: f64) -> Flow {
+        if stage == Stage::Decode && fraction >= 1.0 && self.0.load(Ordering::SeqCst) {
+            Flow::Cancel
+        } else {
+            Flow::Continue
+        }
+    }
+}
+
+#[test]
+fn a_load_cancelled_after_using_only_the_tmp_removes_the_tmp() {
+    let fx = Fixture::new("tmp-only-cancelled");
+    let l1 = l1_wav();
+    let path = fx.write("sine.wav", &l1);
+    let hash = blake3_hex(&l1);
+    let pcm_file = fx.pcm_dir().join(format!("{hash}.pcm"));
+    let pcm_in_map = pcm_file.clone();
+    // 2 回目のリネームが失敗して一時ファイルのマップを使うことになった後に、旗を立てる
+    let tmp_only = Arc::new(AtomicBool::new(false));
+    let tmp_only_in_hook = tmp_only.clone();
+    let fs = Arc::new(TestFs {
+        rename_hook: Some(Box::new(move |index, _, _| {
+            if index == 0 {
+                std::fs::write(&pcm_file, other_valid_pcm())?;
+            } else {
+                tmp_only_in_hook.store(true, Ordering::SeqCst);
+            }
+            Err(denied())
+        })),
+        map_hook: Some(Box::new(move |_, path| {
+            if path == pcm_in_map {
+                std::fs::remove_file(path).unwrap();
+            }
+        })),
+        ..TestFs::default()
+    });
+    let request = fx.request(&path, 1);
+
+    let result = load_source(
+        &request,
+        &env_with_fs(fs),
+        &CancelAfterFlag(tmp_only.clone()),
+    );
+
+    assert!(tmp_only.load(Ordering::SeqCst));
+    assert!(is_cancelled(&result));
+    assert!(!request.pcm_created.load(Ordering::SeqCst));
+    assert_eq!(fx.pcm_files(), Vec::<String>::new());
+}
+
 #[test]
 fn the_load_holds_a_pin_from_hashing_on() {
     let fx = Fixture::new("pin-held");

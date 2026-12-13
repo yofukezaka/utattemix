@@ -279,6 +279,22 @@ fn c9_a_session_cleans_up_at_startup() {
     assert_eq!(rig.session.cache_usage(), CacheUsage::Measuring);
 }
 
+#[test]
+fn c9_the_startup_cleanup_uses_the_limit_in_settings_json() {
+    let rig = Rig::with("c9-startup-limit", CleanupFs::new(), |tmp| {
+        let dir = settings_dir_beside(&tmp.cache_dir());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("settings.json"), br#"{"cache_limit_gb": 3}"#).unwrap();
+    });
+
+    assert_eq!(rig.session.cache_limit_gb(), 3);
+    assert_eq!(rig.session.cleanup_requests_for_test(), 1);
+    assert_eq!(
+        rig.session.last_cleanup_limit_bytes_for_test(),
+        Some(3_221_225_472)
+    );
+}
+
 // ---- UI スレッドで行わない (C10) ----
 
 #[test]

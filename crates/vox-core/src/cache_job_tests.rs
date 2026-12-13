@@ -265,6 +265,20 @@ fn c9_cancel_and_panic_before_the_rename_start_none() {
 }
 
 #[test]
+fn c9_a_load_that_failed_before_creating_a_pcm_starts_none() {
+    let mut rig = Rig::new();
+    let path = rig.tmp.write("broken.wav", b"not an audio file");
+    rig.session.start_load(TrackRole::CoverVocal, path);
+
+    let events = wait_idle(&mut rig.session);
+
+    assert!(has_load_failed(&events));
+    assert!(!has_track_added(&events));
+    assert!(rig.tmp.pcm_files().is_empty());
+    assert_eq!(rig.session.cleanup_requests_for_test(), 1);
+}
+
+#[test]
 fn c9_a_job_cancelled_by_the_user_after_the_rename_still_starts_one() {
     // ピークの段階で止めておき、その間にユーザーがキャンセルする (リネームは済んでいる)
     let (hook, handles) = stopping_hook(Stage::Peaks, 0.0);
