@@ -93,14 +93,22 @@ impl JobDefinition for RelinkJob {
             path: self.path.clone(),
             cache_dir: self.cache_dir.clone(),
             job_id: ctx.id().0,
-            pcm_created: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            pcm_created: ctx.cache_grew(),
         };
         let observer = ctx.observer(0);
         match load_source_expecting(&request, &self.env, &observer, Some(self.hash)) {
             Err(_) => RelinkOutput::Unreadable,
             Ok(LoadOutcome::Cancelled) => RelinkOutput::Cancelled,
             Ok(LoadOutcome::HashMismatch { .. }) => RelinkOutput::HashMismatch,
-            Ok(LoadOutcome::Loaded { info, pcm, .. }) => {
+            Ok(LoadOutcome::Loaded {
+                info,
+                pcm,
+                touch_failed,
+                ..
+            }) => {
+                if touch_failed {
+                    tracing::warn!(path = %self.path.display(), "cache file time not updated");
+                }
                 // ピークの段階の開始を通知する (ここで止められる)
                 if observer.progress(Stage::Peaks, 0.0) == Flow::Cancel {
                     return RelinkOutput::Cancelled;

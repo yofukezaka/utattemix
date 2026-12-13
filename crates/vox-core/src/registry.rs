@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use vox_io::PcmMap;
+use vox_io::{PcmMap, PcmPin};
 use vox_model::{Source, SourceHash};
 
 use crate::peaks::WaveformPeaks;
@@ -26,7 +26,8 @@ enum Content {
         pcm: Arc<PcmMap>,
         peaks: WaveformPeaks,
     },
-    Missing(MissingKind),
+    /// `pin` は、参照切れの間も、ソースの `.pcm` をキャッシュの掃除から守る。
+    Missing { kind: MissingKind, _pin: PcmPin },
 }
 
 /// 登録したソースと、そのサンプル (メモリマップ) と波形ピーク。 参照切れのソースは、サンプルとピークを持たない。
@@ -57,7 +58,7 @@ impl SourceRegistry {
     /// 参照切れのソースの状態。 参照切れでない (サンプルを用意できた) か、登録していなければ `None`。
     pub fn missing(&self, hash: &SourceHash) -> Option<&MissingKind> {
         match &self.entries.get(hash)?.content {
-            Content::Missing(kind) => Some(kind),
+            Content::Missing { kind, .. } => Some(kind),
             Content::Ready { .. } => None,
         }
     }
@@ -112,7 +113,7 @@ impl SourceRegistry {
         let Some(entry) = self.entries.get_mut(&source.hash) else {
             return false;
         };
-        if !matches!(entry.content, Content::Missing(_)) {
+        if !matches!(entry.content, Content::Missing { .. }) {
             return false;
         }
         *entry = Entry {
@@ -125,11 +126,12 @@ impl SourceRegistry {
         true
     }
 
-    /// 参照切れのソースを、`source` (`project.json` の値) のまま登録する。 すでにあれば何も変えない。
-    pub(crate) fn register_missing(&mut self, source: Source, kind: MissingKind) {
+    /// 参照切れのソースを、`source` (`project.json` の値) のまま登録する。 `pin` は要素が持ち続ける
+    /// (ソースの `.pcm` を掃除から守る)。 すでにあれば何も変えない (`pin` は手放す)。
+    pub(crate) fn register_missing(&mut self, source: Source, kind: MissingKind, pin: PcmPin) {
         self.entries.entry(source.hash).or_insert(Entry {
             source,
-            content: Content::Missing(kind),
+            content: Content::Missing { kind, _pin: pin },
         });
     }
 
@@ -138,7 +140,7 @@ impl SourceRegistry {
     pub(crate) fn pcm(&self, hash: &SourceHash) -> Option<Arc<PcmMap>> {
         match &self.entries.get(hash)?.content {
             Content::Ready { pcm, .. } => Some(Arc::clone(pcm)),
-            Content::Missing(_) => None,
+            Content::Missing { .. } => None,
         }
     }
 
@@ -147,14 +149,14 @@ impl SourceRegistry {
     pub(crate) fn samples(&self, hash: &SourceHash) -> Option<&[f32]> {
         match &self.entries.get(hash)?.content {
             Content::Ready { pcm, .. } => Some(pcm.samples()),
-            Content::Missing(_) => None,
+            Content::Missing { .. } => None,
         }
     }
 
     pub(crate) fn peaks(&self, hash: &SourceHash) -> Option<&WaveformPeaks> {
         match &self.entries.get(hash)?.content {
             Content::Ready { peaks, .. } => Some(peaks),
-            Content::Missing(_) => None,
+            Content::Missing { .. } => None,
         }
     }
 }

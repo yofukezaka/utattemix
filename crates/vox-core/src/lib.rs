@@ -14,6 +14,8 @@ mod autosave_tests;
 mod cache_cleaner;
 #[cfg(test)]
 mod cache_cleaner_tests;
+#[cfg(test)]
+mod cache_job_tests;
 mod cache_limit;
 #[cfg(test)]
 mod cache_limit_tests;

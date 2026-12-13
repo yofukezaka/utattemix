@@ -8,7 +8,7 @@ use vox_io::project::{
     read_project_analysis, read_project_pitch_marks, write_project_with_analysis,
 };
 use vox_io::{
-    FileOps, Flow, LoadEnv, LoadError, LoadObserver, LoadOutcome, LoadRequest, Stage,
+    FileOps, Flow, LoadEnv, LoadError, LoadObserver, LoadOutcome, LoadRequest, PcmPin, Stage,
     load_source_expecting,
 };
 use vox_model::{
@@ -306,6 +306,11 @@ impl OpenJob {
         }
     }
 
+    /// 音源 `hash` の `.pcm` の保護を取る。
+    fn pin(&self, hash: SourceHash) -> PcmPin {
+        self.env.pins.pin(&self.cache_dir, hash)
+    }
+
     /// ステータス表示の行の名前を、フォルダの名前にする。
     pub(crate) fn name_of(dir: &Path) -> String {
         file_name_of(dir)
@@ -371,6 +376,11 @@ impl JobDefinition for OpenJob {
         // ソースの数が決まったので、ソースごとの 3 段階を足してから、読み取りの割合を 1 にする
         // (逆にすると、段階を足す前の整数が 99 になる)
         let sources = &opened.project.sources;
+        // すべての音源の `.pcm` を、`run` が戻るまで掃除から守る (まだ読み込んでいない音源も含む)
+        let _held_pins: Vec<PcmPin> = sources
+            .iter()
+            .map(|source| self.env.pins.pin(&self.cache_dir, source.hash))
+            .collect();
         let first_stage = ctx.add_stages(&vec![1.0 / 3.0; sources.len() * 3]);
         ctx.report(0, 1.0);
 
@@ -383,7 +393,11 @@ impl JobDefinition for OpenJob {
             let path = source.path.clone();
             // 絶対パスでないパスは、ファイルを探さずに、ファイルがない場合と同じ参照切れにする
             if !path.is_absolute() {
-                registry.register_missing(source.clone(), MissingKind::NotFound { path });
+                registry.register_missing(
+                    source.clone(),
+                    MissingKind::NotFound { path },
+                    self.pin(source.hash),
+                );
                 report_missing(ctx, base);
                 continue;
             }
@@ -391,16 +405,28 @@ impl JobDefinition for OpenJob {
                 path: path.clone(),
                 cache_dir: self.cache_dir.clone(),
                 job_id: ctx.id().0,
-                pcm_created: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                pcm_created: ctx.cache_grew(),
             };
             let observer = ctx.observer(base);
             match load_source_expecting(&request, &self.env, &observer, Some(source.hash)) {
                 Ok(LoadOutcome::Cancelled) => return OpenOutput::Cancelled,
                 Ok(LoadOutcome::HashMismatch { .. }) => {
-                    registry.register_missing(source.clone(), MissingKind::HashMismatch { path });
+                    registry.register_missing(
+                        source.clone(),
+                        MissingKind::HashMismatch { path },
+                        self.pin(source.hash),
+                    );
                     report_missing(ctx, base);
                 }
-                Ok(LoadOutcome::Loaded { info, pcm, .. }) => {
+                Ok(LoadOutcome::Loaded {
+                    info,
+                    pcm,
+                    touch_failed,
+                    ..
+                }) => {
+                    if touch_failed {
+                        tracing::warn!(path = %source.path.display(), "cache file time not updated");
+                    }
                     // ピークの段階の開始を通知する (ここで止められる)
                     if observer.progress(Stage::Peaks, 0.0) == Flow::Cancel {
                         return OpenOutput::Cancelled;
@@ -412,11 +438,19 @@ impl JobDefinition for OpenJob {
                     }
                 }
                 Err(LoadError::NotFound { .. }) => {
-                    registry.register_missing(source.clone(), MissingKind::NotFound { path });
+                    registry.register_missing(
+                        source.clone(),
+                        MissingKind::NotFound { path },
+                        self.pin(source.hash),
+                    );
                     report_missing(ctx, base);
                 }
                 Err(_) => {
-                    registry.register_missing(source.clone(), MissingKind::Unreadable { path });
+                    registry.register_missing(
+                        source.clone(),
+                        MissingKind::Unreadable { path },
+                        self.pin(source.hash),
+                    );
                     report_missing(ctx, base);
                 }
             }

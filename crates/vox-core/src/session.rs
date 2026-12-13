@@ -264,8 +264,6 @@ pub struct Session {
     /// 保存に成功したとき、または開くジョブ (復旧を除く) の完了か新規プロジェクトで差し替えたときに終わる。
     recovered_dirty: bool,
     /// 使用中の `.pcm` の保護 (読み込みの `LoadEnv` と掃除が共有する)。
-    // Task 6 で `load_env` が `LoadEnv` に渡す
-    #[allow(dead_code)]
     pins: Arc<vox_io::PcmPins>,
     /// キャッシュの掃除と使用量の測定のスレッド。
     cache_cleaner: CacheCleaner,
@@ -918,7 +916,7 @@ impl Session {
         LoadEnv {
             fs: Arc::clone(&self.config.fs),
             decoder: Arc::clone(&self.config.decoder),
-            pins: Arc::new(vox_io::PcmPins::new()),
+            pins: Arc::clone(&self.pins),
         }
     }
 
