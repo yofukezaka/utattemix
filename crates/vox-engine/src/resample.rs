@@ -172,8 +172,8 @@ fn next_serial() -> u64 {
 
 /// トラックがリサンプラーを必要とするか。 サンプルレートが出力と違い、チャンネル数が 1 か 2 のとき。
 fn needs_resampler(track: &TrackPlayback, output_rate: u32) -> bool {
-    let rate = track.segment.sample_rate();
-    rate != 0 && rate != output_rate && (1..=2).contains(&track.segment.channels())
+    let rate = track.sample_rate();
+    rate != 0 && rate != output_rate && (1..=2).contains(&track.channels())
 }
 
 /// 1 トラック分のリサンプラーと予備。 UI 側からエンジンへの受け渡しの単位で、エンジンの中でも
@@ -203,7 +203,7 @@ impl ResamplerDelivery {
     fn matches(&self, track: &TrackPlayback, output_rate: u32) -> bool {
         self.track == track.track
             && self.input_version == track.input_version
-            && self.track_rate == track.segment.sample_rate()
+            && self.track_rate == track.sample_rate()
             && self.output_rate == output_rate
     }
 }
@@ -481,8 +481,7 @@ impl ResamplerBank {
         else {
             return Ok(());
         };
-        let segment = &*track.segment;
-        let channels = usize::from(segment.channels());
+        let channels = usize::from(track.channels());
         let slot = &mut self.slots[index];
         let Some(active) = slot.active.as_ref() else {
             return Ok(());
@@ -503,7 +502,7 @@ impl ResamplerBank {
             {
                 retire_box(&mut self.retired, old);
             }
-            let source = scale_rounded(from, segment.sample_rate(), output_rate);
+            let source = scale_rounded(from, track.sample_rate(), output_rate);
             if let Some(active) = slot.active.as_mut() {
                 active.start(from, source);
             }
@@ -585,11 +584,12 @@ impl ResamplerBank {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::snapshot::TrackMix;
+    use crate::snapshot::{PlaybackSegment, TrackMix};
+    use crate::test_support::whole_segments;
 
     /// 800000 フレームのモノラルの入力 (設定は既定)。
-    fn plain(samples: &[f32]) -> TrackInput<'_> {
-        TrackInput::new(samples, 1, 800_000, TrackMix::UNITY)
+    fn plain(segments: &[PlaybackSegment]) -> TrackInput<'_> {
+        TrackInput::new(segments, 1, TrackMix::UNITY)
     }
 
     #[test]
@@ -606,11 +606,11 @@ mod tests {
         for (track_rate, output_rate) in [(383_999, 8000), (383_999, 8001), (263_511, 8000)] {
             let mut resampler = Resampler::new(track_rate, output_rate, 1);
             assert!(!resampler.uses_fft());
-            let samples = vec![0.0_f32; 800_000];
+            let segments = whole_segments(vec![0.0_f32; 800_000], 1, track_rate);
             let mut out = vec![0.0_f32; 16384 * 2];
             resampler.start(0, 0);
             resampler
-                .render_add(&plain(&samples), 16384, &mut out)
+                .render_add(&plain(&segments), 16384, &mut out)
                 .unwrap_or_else(|_| panic!("{track_rate} -> {output_rate}"));
             // 16384 フレームの出力に使った入力は、レートの比 × 16384 以上で、入力のバッファに収まる。
             let minimum = 16384 * track_rate as u64 / u64::from(output_rate);
@@ -638,8 +638,9 @@ mod tests {
             samples[step..].fill(1.0);
             let mut out = vec![0.0_f32; 16384 * 2];
             resampler.start(0, 0);
+            let segments = whole_segments(samples, 1, track_rate);
             resampler
-                .render_add(&plain(&samples), 16384, &mut out)
+                .render_add(&plain(&segments), 16384, &mut out)
                 .unwrap();
             let left: Vec<f64> = out.chunks(2).map(|frame| f64::from(frame[0])).collect();
             let index = left.iter().position(|value| *value >= 0.5).unwrap();

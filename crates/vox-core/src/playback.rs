@@ -16,9 +16,9 @@ use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender};
 use vox_engine::{
-    DeviceInfo, Engine, EngineHandle, EngineMessage, OpenError, PlaybackSnapshot, PrefetchWorker,
-    Resampler, ResamplerDelivery, TrackMix, TrackPlayback, Transport, TransportCommand,
-    TransportState,
+    DeviceInfo, Engine, EngineHandle, EngineMessage, OpenError, PlaybackSegment, PlaybackSnapshot,
+    PrefetchWorker, Resampler, ResamplerDelivery, TrackMix, TrackPlayback, Transport,
+    TransportCommand, TransportState,
 };
 use vox_model::{Document, Seconds, SourceFrame, SourceHash, SourceRange, TrackId};
 use vox_render::{RenderCache, SourceSamples};
@@ -448,12 +448,12 @@ impl Playback {
                     ..existing
                 },
                 _ => {
-                    let Some(segment) = self.render_segment(track.source, registry) else {
+                    let Some(segments) = self.render_segment(track.source, registry) else {
                         continue;
                     };
                     TrackPlayback {
                         track: track.id,
-                        segment,
+                        segments,
                         input_version: self.next_input_version(),
                         mix,
                     }
@@ -517,13 +517,13 @@ impl Playback {
         self.version_counter
     }
 
-    /// ソース全体のセグメントを、レンダリングキャッシュから得る (なければレンダリングする)。
-    /// 登録簿にないソースなら `None`。
+    /// ソース全体のセグメントを、レンダリングキャッシュから得て (なければレンダリングして)、ソース全体を
+    /// 1 要素で覆う列にする。 登録簿にないソースなら `None`。
     fn render_segment(
         &mut self,
         source: SourceHash,
         registry: &SourceRegistry,
-    ) -> Option<Arc<SegmentView>> {
+    ) -> Option<Arc<[PlaybackSegment]>> {
         let pcm = registry.pcm(&source)?;
         let data: Arc<dyn SourceSamples> = Arc::new(PcmSource(pcm));
         let range = SourceRange {
@@ -531,7 +531,9 @@ impl Playback {
             end: SourceFrame(data.frames().0),
         };
         let segment = self.render_cache.render(source, data, range);
-        Some(Arc::new(SegmentView::new(segment)))
+        Some(TrackPlayback::whole_source(Arc::new(SegmentView::new(
+            segment,
+        ))))
     }
 
     /// 「ボーカル音源に合わせる」のレートや、そのフォールバックの状況を見直す。
@@ -586,8 +588,8 @@ impl Playback {
         let output_rate = self.rate;
         let tracks = self.snapshot.tracks.clone();
         for track in tracks {
-            let track_rate = track.segment.sample_rate();
-            let channels = track.segment.channels();
+            let track_rate = track.sample_rate();
+            let channels = track.channels();
             if !needs_resampler(track_rate, channels, output_rate) {
                 continue;
             }
@@ -627,8 +629,8 @@ impl Playback {
             else {
                 continue;
             };
-            let track_rate = track.segment.sample_rate();
-            let channels = track.segment.channels();
+            let track_rate = track.sample_rate();
+            let channels = track.channels();
             let key = (track.input_version, track_rate, output_rate);
             if let Some((sent_key, at)) = self.spare_sent.get(&id)
                 && *sent_key == key
@@ -880,8 +882,8 @@ impl Playback {
                 .map(|track| TrackToResample {
                     track: track.track,
                     input_version: track.input_version,
-                    track_rate: track.segment.sample_rate(),
-                    channels: track.segment.channels(),
+                    track_rate: track.sample_rate(),
+                    channels: track.channels(),
                 })
                 .collect(),
         });

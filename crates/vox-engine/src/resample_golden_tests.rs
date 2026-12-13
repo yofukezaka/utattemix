@@ -12,6 +12,7 @@ use vox_model::{FrameCount, FrameOffset};
 
 use super::*;
 use crate::snapshot::{TrackInput, TrackMix, scale_rounded};
+use crate::test_support::whole_segments;
 
 const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
@@ -260,7 +261,8 @@ fn run(track_rate: u32, output_rate: u32, channels: u16) -> (u64, Vec<f32>, Vec<
         FrameCount(5000),
         FrameOffset(30),
     );
-    let input = TrackInput::new(&samples, usize::from(channels), SIGNAL_FRAMES as u64, mix);
+    let segments = whole_segments(samples, channels, track_rate);
+    let input = TrackInput::new(&segments, usize::from(channels), mix);
     let mut hash = FNV_OFFSET_BASIS;
 
     let mut resampler = Resampler::new(track_rate, output_rate, channels);

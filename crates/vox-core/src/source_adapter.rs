@@ -178,7 +178,7 @@ mod tests {
         handle.swap_snapshot(Arc::new(PlaybackSnapshot {
             tracks: vec![TrackPlayback {
                 track: TrackId(1),
-                segment: Arc::new(SegmentView::new(segment)),
+                segments: TrackPlayback::whole_source(Arc::new(SegmentView::new(segment))),
                 input_version: 1,
                 mix: TrackMix::UNITY,
             }],

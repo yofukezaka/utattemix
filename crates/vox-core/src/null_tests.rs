@@ -468,8 +468,8 @@ fn playback_values(session: &Session) -> Vec<(u64, u64, vox_engine::TrackMix, u6
                 track.track.0,
                 track.input_version,
                 track.mix,
-                track.segment.frames().0,
-                track.segment.sample_rate(),
+                track.frames().0,
+                track.sample_rate(),
             )
         })
         .collect()

@@ -1,0 +1,407 @@
+//! セグメントの列のテスト (f048 の S1・S2・S9・S10・S11)。
+//!
+//! トラックは音源の全体を覆う要素の列を持つ。 要素の境でも、出力は 1 つの連続した信号と同じになる。
+
+use std::thread;
+
+use vox_model::{SourceFrame, SourceRange, TrackId};
+use vox_testkit::sine;
+
+use crate::snapshot::{PlaybackSegment, SegmentContent, TrackMix, TrackPlayback};
+use crate::test_support::{
+    Element, Rig, left, list_track, mono_track, numbered_track, probe_segment, right, wait_until,
+    with_mix,
+};
+use crate::transport::TransportCommand;
+use vox_model::{FrameCount, FrameOffset};
+
+/// 音源 `[1.0 ..= 8.0]` (8 フレーム、モノラル)。
+fn eight() -> Vec<f32> {
+    vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+}
+
+/// 音源 `[1.0 ..= 8.0]` を `[0,3) Source`、`[3,5) Rendered [30.0, 40.0]`、`[5,8) Source` の列にした
+/// トラック (識別子 1、モノラル、48000 Hz)。
+fn mixed_track() -> TrackPlayback {
+    list_track(
+        1,
+        vec![
+            (0, 3, Element::Source(eight())),
+            (3, 5, Element::Rendered(vec![30.0, 40.0])),
+            (5, 8, Element::Source(eight())),
+        ],
+        1,
+        48000,
+    )
+}
+
+/// `mixed_track` と同じ形で、中身を全部 `Source` にした 3 要素の列。
+fn all_source_three_elements() -> TrackPlayback {
+    list_track(
+        1,
+        vec![
+            (0, 3, Element::Source(eight())),
+            (3, 5, Element::Source(eight())),
+            (5, 8, Element::Source(eight())),
+        ],
+        1,
+        48000,
+    )
+}
+
+/// 全体を 1 つの `Source` で覆う列のトラック。
+fn single_element_track() -> TrackPlayback {
+    list_track(1, vec![(0, 8, Element::Source(eight()))], 1, 48000)
+}
+
+/// 1 回に読むフレーム数を `size` にして、合計 `total` フレームを読む (最後の 1 回だけ残りのフレーム数)。
+fn read_in_callbacks_of(rig: &mut Rig, total: usize, size: usize) -> Vec<f32> {
+    let mut out = Vec::new();
+    while out.len() / 2 < total {
+        let frames = size.min(total - out.len() / 2);
+        out.extend(rig.read_one_callback(frames));
+    }
+    out
+}
+
+fn bits(values: &[f32]) -> Vec<u32> {
+    values.iter().map(|value| value.to_bits()).collect()
+}
+
+fn mix_with(fade_in: u64, fade_out: u64, offset: i64) -> TrackMix {
+    TrackMix {
+        fade_in: FrameCount(fade_in),
+        fade_out: FrameCount(fade_out),
+        offset: FrameOffset(offset),
+        ..TrackMix::UNITY
+    }
+}
+
+// ---- S1: 1 要素の列は今と同じ ----
+
+#[test]
+fn single_source_element_matches_the_previous_output() {
+    let samples = vec![0.1_f32, 0.2, 0.3, 0.4, 0.5];
+    let track = list_track(1, vec![(0, 5, Element::Source(samples))], 1, 48000);
+    let mut rig = Rig::new(48000, vec![track]);
+    rig.play(0);
+    let out = rig.read(4096);
+    let mut expected = vec![0.0_f32; 4096];
+    expected[..5].copy_from_slice(&[0.1, 0.2, 0.3, 0.4, 0.5]);
+    assert_eq!(left(&out), expected);
+    assert_eq!(right(&out), expected);
+}
+
+// ---- S2: 要素の境をまたぐ ----
+
+const MIXED_LEFT: [f32; 12] = [1.0, 2.0, 3.0, 30.0, 40.0, 6.0, 7.0, 8.0, 0.0, 0.0, 0.0, 0.0];
+
+#[test]
+fn fill_across_elements_matches_for_every_split() {
+    for size in [1, 2, 3, 7, 100] {
+        let mut rig = Rig::new(48000, vec![mixed_track()]);
+        rig.play(0);
+        let out = read_in_callbacks_of(&mut rig, 12, size);
+        assert_eq!(left(&out), MIXED_LEFT, "callback of {size} frames");
+        assert_eq!(right(&out), MIXED_LEFT, "callback of {size} frames");
+    }
+}
+
+#[test]
+fn fill_across_elements_matches_when_playback_starts_next_to_a_boundary() {
+    // 要素の境は 3 と 5。 境の 1 フレーム前から 1・2・3 フレーム読む。 すべての開始位置でも同じ。
+    for start in 0..8_usize {
+        for count in [1_usize, 2, 3] {
+            let mut rig = Rig::new(48000, vec![mixed_track()]);
+            rig.play(start as u64);
+            let out = rig.read_one_callback(count);
+            assert_eq!(
+                left(&out),
+                MIXED_LEFT[start..start + count],
+                "start {start}, {count} frames"
+            );
+        }
+    }
+}
+
+#[test]
+fn stereo_rendered_element_is_read_interleaved() {
+    // 左は 1..=8、右は -1..=-8 のステレオの音源。 `[3,5)` は左 [30, 40]、右 [-30, -40]。
+    let source: Vec<f32> = (1..=8)
+        .flat_map(|index| [index as f32, -(index as f32)])
+        .collect();
+    let track = list_track(
+        1,
+        vec![
+            (0, 3, Element::Source(source.clone())),
+            (3, 5, Element::Rendered(vec![30.0, -30.0, 40.0, -40.0])),
+            (5, 8, Element::Source(source)),
+        ],
+        2,
+        48000,
+    );
+    let mut rig = Rig::new(48000, vec![track]);
+    rig.play(0);
+    let out = rig.read(8);
+    assert_eq!(
+        left(&out),
+        [1.0, 2.0, 3.0, 30.0, 40.0, 6.0, 7.0, 8.0],
+        "left"
+    );
+    assert_eq!(
+        right(&out),
+        [-1.0, -2.0, -3.0, -30.0, -40.0, -6.0, -7.0, -8.0],
+        "right"
+    );
+}
+
+// ---- S11: 開始位置補正とフェードは列の全体に当たる ----
+
+/// フェードインの係数 (2 ÷ 3 と 1 ÷ 3 を `f32` にした値)。
+const TWO_THIRDS: f32 = 0.666_666_7;
+const ONE_THIRD: f32 = 0.333_333_34;
+
+/// フェードイン 3・フェードアウト 3 を掛けた `mixed_track` のサンプル (補正なし)。 フェードの境 3 と 5 は
+/// 要素の境と重なり、`Rendered` の 2 フレーム (30、40) には当たらない。
+fn faded() -> [f32; 8] {
+    [
+        0.0, // 1.0 × 0 ÷ 3
+        2.0 * ONE_THIRD,
+        3.0 * TWO_THIRDS,
+        30.0,
+        40.0,
+        6.0 * TWO_THIRDS,
+        7.0 * ONE_THIRD,
+        0.0, // 8.0 × 0 ÷ 3
+    ]
+}
+
+#[test]
+fn s11_offset_and_fade_apply_over_the_whole_track() {
+    let faded = faded();
+    // 補正 +2: 出力の 0・1 フレームは補正の前で 0.0、2 フレームからトラックの先頭。
+    let mut expected_forward = vec![0.0_f32, 0.0];
+    expected_forward.extend_from_slice(&faded);
+    expected_forward.extend_from_slice(&[0.0, 0.0]);
+    // 補正 -2: 最初の要素の途中 (トラックのサンプル 2) から鳴り始める。
+    let mut expected_backward = faded[2..].to_vec();
+    expected_backward.extend_from_slice(&[0.0; 6]);
+    for (offset, expected) in [(2, expected_forward), (-2, expected_backward)] {
+        let mix = mix_with(3, 3, offset);
+        let mut rig = Rig::new(48000, vec![with_mix(mixed_track(), mix)]);
+        rig.play(0);
+        let out = rig.read(12);
+        assert_eq!(left(&out), expected, "offset {offset}");
+        assert_eq!(right(&out), expected, "offset {offset}");
+
+        // 中身を全部 `Source` にした 3 要素の列と、1 要素の列は、出力がビット単位で同じ。
+        let mut three = Rig::new(48000, vec![with_mix(all_source_three_elements(), mix)]);
+        three.play(0);
+        let mut one = Rig::new(48000, vec![with_mix(single_element_track(), mix)]);
+        one.play(0);
+        assert_eq!(
+            bits(&three.read(12)),
+            bits(&one.read(12)),
+            "offset {offset}"
+        );
+    }
+}
+
+// ---- S10: オーディオコールバックの中で確保・解放をしない ----
+
+/// 1000 フレームの音源 (48000 Hz か 44100 Hz) を、`[0,300) Source`、`[300,700) Rendered`、`[700,1000) Source`
+/// にしたトラック。
+fn three_element_track(id: u64, rate: u32) -> TrackPlayback {
+    let source = sine(rate, 440.0, 0.5, 1000);
+    list_track(
+        id,
+        vec![
+            (0, 300, Element::Source(source.clone())),
+            (300, 700, Element::Rendered(vec![0.25; 400])),
+            (700, 1000, Element::Source(source)),
+        ],
+        1,
+        rate,
+    )
+}
+
+#[test]
+fn s10_no_allocation_with_multiple_elements() {
+    // `Rig::callback` が、コールバックの中の確保・解放を検出するとテストを失敗させる。
+    let mut rig = Rig::new(
+        48000,
+        vec![three_element_track(1, 48000), three_element_track(2, 44100)],
+    );
+    rig.play(0);
+    rig.read(600);
+    // シークは要素の境の手前と、要素の中。
+    rig.send(TransportCommand::Seek(299));
+    rig.read(10);
+    rig.send(TransportCommand::Seek(500));
+    rig.read(10);
+    // ループの折り返し (終端 1000 で先頭に戻る) を 2 回またぐ。
+    rig.send(TransportCommand::SetLoop(true));
+    rig.send(TransportCommand::Seek(900));
+    rig.read(2200);
+    assert!(rig.is_playing());
+    // 新しいスナップショットへの差し替えと、再生の続き。
+    rig.swap(vec![
+        three_element_track(1, 48000),
+        three_element_track(2, 44100),
+    ]);
+    rig.read(1000);
+}
+
+#[test]
+fn s10_a_rendered_element_is_freed_on_the_reclaim_thread() {
+    let (probe, dropped_on, dropped_name) = probe_segment(vec![0.5; 400]);
+    let source = vec![0.25_f32; 1000];
+    let mut track = list_track(
+        1,
+        vec![
+            (0, 300, Element::Source(source.clone())),
+            (700, 1000, Element::Source(source)),
+        ],
+        1,
+        48000,
+    );
+    let mut segments = track.segments.to_vec();
+    segments.insert(
+        1,
+        PlaybackSegment {
+            range: SourceRange {
+                start: SourceFrame(300),
+                end: SourceFrame(700),
+            },
+            content: SegmentContent::Rendered(probe),
+        },
+    );
+    track.segments = segments.into();
+    let mut rig = Rig::new(48000, vec![track]);
+    rig.play(0);
+    rig.read(500);
+    // まだ使っているスナップショットは解放されない。
+    assert!(dropped_on.lock().unwrap().is_none());
+    rig.swap(vec![numbered_track()]);
+    assert!(wait_until(|| dropped_on.lock().unwrap().is_some()));
+    assert_ne!(dropped_on.lock().unwrap().unwrap(), thread::current().id());
+    assert_eq!(
+        dropped_name.lock().unwrap().as_deref(),
+        Some("vox-engine-reclaim")
+    );
+}
+
+// ---- S9: 列だけが変わってもリサンプラーは続き、遠い出力は変わらない ----
+
+#[test]
+fn s9_resampler_is_kept_and_far_output_is_unchanged() {
+    // トラック 44100 Hz、出力 48000 Hz。 音源は 1 秒 (44100 フレーム) の正弦波で、`[20000, 21000)` だけを
+    // 別の値のレンダリング結果に替える。 出力時刻では、20000 → 21768、21000 → 22857 (× 48000 ÷ 44100)。
+    // 変わりうる出力の範囲は `[21768 - W, 22857 + W)`。 W = 480 は、44100 → 48000 の FFT のリサンプラーの
+    // 出力のブロック 320 フレーム (入力のブロック 294) と、`StreamResampler::latency_frames()` の 160 フレーム
+    // (ブロックの半分) の和。
+    const WINDOW: usize = 480;
+    const CHANGED_FROM: usize = 21768 - WINDOW;
+    const CHANGED_TO: usize = 22857 + WINDOW;
+    const TOTAL: usize = 30000;
+    let source = sine(44100, 1000.0, 0.5, 44100);
+    let plain = || {
+        list_track(
+            1,
+            vec![(0, 44100, Element::Source(source.clone()))],
+            1,
+            44100,
+        )
+    };
+    let segmented = || {
+        list_track(
+            1,
+            vec![
+                (0, 20000, Element::Source(source.clone())),
+                (20000, 21000, Element::Rendered(vec![0.9; 1000])),
+                (21000, 44100, Element::Source(source.clone())),
+            ],
+            1,
+            44100,
+        )
+    };
+
+    let mut baseline = Rig::new(48000, vec![plain()]);
+    baseline.play(0);
+    let expected = left(&baseline.read(TOTAL));
+
+    let mut rig = Rig::new(48000, vec![plain()]);
+    rig.play(0);
+    let mut actual = left(&rig.read(1000));
+    let serial = rig.active_serial(1);
+    let (resamplers, spares) = (rig.handle.resampler_count(), rig.handle.spare_count());
+    assert!(serial.is_some());
+    // 入力の版番号は同じまま、列だけを差し替えたスナップショットに替える。
+    rig.swap(vec![segmented()]);
+    assert_eq!(rig.active_serial(1), serial, "the resampler is kept");
+    assert_eq!(rig.handle.resampler_count(), resamplers);
+    assert_eq!(rig.handle.spare_count(), spares);
+    actual.extend(left(&rig.read(TOTAL - 1000)));
+    assert_eq!(rig.active_serial(1), serial, "the resampler is kept");
+
+    assert_eq!(actual.len(), TOTAL);
+    assert_eq!(
+        bits(&actual[..CHANGED_FROM]),
+        bits(&expected[..CHANGED_FROM])
+    );
+    assert_eq!(bits(&actual[CHANGED_TO..]), bits(&expected[CHANGED_TO..]));
+    // 範囲の中では、レンダリング結果の差が出力に出ている (外の一致が何も確かめていない状態を避ける)。
+    assert_ne!(
+        bits(&actual[CHANGED_FROM..CHANGED_TO]),
+        bits(&expected[CHANGED_FROM..CHANGED_TO])
+    );
+}
+
+// ---- 先読み ----
+
+#[test]
+fn prefetch_touches_only_the_source_elements() {
+    // 96000 フレーム (2 秒) の音源の `[30000, 60000)` だけがレンダリング結果。
+    let source = vec![0.25_f32; 96000];
+    let track = list_track(
+        1,
+        vec![
+            (0, 30000, Element::Source(source.clone())),
+            (30000, 60000, Element::Rendered(vec![0.5; 30000])),
+            (60000, 96000, Element::Source(source)),
+        ],
+        1,
+        48000,
+    );
+    let mut rig = Rig::new(48000, vec![track]);
+    rig.play(0);
+    assert_eq!(
+        rig.prefetcher.run_once(),
+        Some(vec![0..30000, 60000..96000])
+    );
+}
+
+#[test]
+fn the_track_reports_the_rate_channels_and_frames_of_its_list() {
+    let track = mixed_track();
+    assert_eq!(track.sample_rate(), 48000);
+    assert_eq!(track.channels(), 1);
+    assert_eq!(track.frames(), FrameCount(8));
+    let empty = TrackPlayback {
+        track: TrackId(1),
+        segments: std::iter::empty::<PlaybackSegment>().collect(),
+        input_version: 0,
+        mix: TrackMix::UNITY,
+    };
+    assert_eq!(empty.sample_rate(), 0);
+    assert_eq!(empty.channels(), 0);
+    assert_eq!(empty.frames(), FrameCount(0));
+    // 同じ中身の判定: `Source` どうしは同じ、`Rendered` は置き場が同じときだけ同じ。
+    let plain = mono_track(2, vec![0.5; 4]);
+    assert!(plain.segments[0].same_content(&single_element_track().segments[0]));
+    let first = mixed_track();
+    let second = mixed_track();
+    assert!(first.segments[1].same_content(&first.segments[1].clone()));
+    assert!(!first.segments[1].same_content(&second.segments[1]));
+    assert!(!first.segments[0].same_content(&first.segments[1]));
+}

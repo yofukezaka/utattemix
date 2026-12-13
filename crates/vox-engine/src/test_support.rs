@@ -4,13 +4,15 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
-use vox_model::{FrameCount, TrackId};
+use vox_model::{FrameCount, SourceFrame, SourceRange, TrackId};
 
 use crate::engine::{Engine, EngineConfig, EngineHandle};
 use crate::prefetch::Prefetcher;
 use crate::queues::EngineMessage;
 use crate::resample::{Resampler, ResamplerDelivery};
-use crate::snapshot::{PlaybackSnapshot, SegmentSamples, TrackMix, TrackPlayback};
+use crate::snapshot::{
+    PlaybackSegment, PlaybackSnapshot, SegmentContent, SegmentSamples, TrackMix, TrackPlayback,
+};
 use crate::transport::TransportCommand;
 
 /// 偽のデバイスが 1 回に読むフレーム数の既定値。
@@ -46,6 +48,8 @@ pub struct ProbeSegment {
     samples: Vec<f32>,
     sample_rate: u32,
     dropped_on: Arc<Mutex<Option<ThreadId>>>,
+    /// 解放されたスレッドの名前 (必要なテストだけが渡す)。
+    dropped_name: Option<Arc<Mutex<Option<String>>>>,
 }
 
 impl SegmentSamples for ProbeSegment {
@@ -72,6 +76,10 @@ impl Drop for ProbeSegment {
             .dropped_on
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(thread::current().id());
+        if let Some(name) = &self.dropped_name {
+            *name.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                thread::current().name().map(str::to_owned);
+        }
     }
 }
 
@@ -80,15 +88,94 @@ pub fn probe_track(id: u64, samples: Vec<f32>) -> (TrackPlayback, Arc<Mutex<Opti
     let dropped_on = Arc::new(Mutex::new(None));
     let track = TrackPlayback {
         track: TrackId(id),
-        segment: Arc::new(ProbeSegment {
+        segments: TrackPlayback::whole_source(Arc::new(ProbeSegment {
             samples,
             sample_rate: 48000,
             dropped_on: Arc::clone(&dropped_on),
-        }),
+            dropped_name: None,
+        })),
         input_version: 0,
         mix: TrackMix::UNITY,
     };
     (track, dropped_on)
+}
+
+/// `samples` (インターリーブ、`channels` チャンネル、`sample_rate` Hz) の全体を `Source` の 1 要素で覆う列。
+pub fn whole_segments(
+    samples: Vec<f32>,
+    channels: u16,
+    sample_rate: u32,
+) -> Arc<[PlaybackSegment]> {
+    TrackPlayback::whole_source(Arc::new(TestSegment {
+        samples,
+        channels,
+        sample_rate,
+    }))
+}
+
+/// 列の 1 つの要素の中身 (サンプルはインターリーブ)。
+pub enum Element {
+    /// 音源の全体のサンプル (フレーム番号は元音源時刻そのまま)。 `range` の部分だけが読まれる。
+    Source(Vec<f32>),
+    /// レンダリング結果のサンプル (`range` の長さだけ。 先頭が `range.start`)。
+    Rendered(Vec<f32>),
+}
+
+/// 識別子 `id`、入力の版番号 0 のトラック。 列は `elements` の `(開始, 終了, 中身)` を並べたもの。
+pub fn list_track(
+    id: u64,
+    elements: Vec<(u64, u64, Element)>,
+    channels: u16,
+    sample_rate: u32,
+) -> TrackPlayback {
+    let segments: Vec<PlaybackSegment> = elements
+        .into_iter()
+        .map(|(start, end, element)| {
+            let make = |samples| -> Arc<dyn SegmentSamples> {
+                Arc::new(TestSegment {
+                    samples,
+                    channels,
+                    sample_rate,
+                })
+            };
+            PlaybackSegment {
+                range: SourceRange {
+                    start: SourceFrame(start),
+                    end: SourceFrame(end),
+                },
+                content: match element {
+                    Element::Source(samples) => SegmentContent::Source(make(samples)),
+                    Element::Rendered(samples) => SegmentContent::Rendered(make(samples)),
+                },
+            }
+        })
+        .collect();
+    TrackPlayback {
+        track: TrackId(id),
+        segments: Arc::from(segments),
+        input_version: 0,
+        mix: TrackMix::UNITY,
+    }
+}
+
+/// 解放されたスレッドの ID と名前を記録する、48000 Hz、モノラルのセグメントと、その記録の置き場。
+#[allow(clippy::type_complexity)]
+pub fn probe_segment(
+    samples: Vec<f32>,
+) -> (
+    Arc<dyn SegmentSamples>,
+    Arc<Mutex<Option<ThreadId>>>,
+    Arc<Mutex<Option<String>>>,
+) {
+    let dropped_on = Arc::new(Mutex::new(None));
+    let dropped_name = Arc::new(Mutex::new(None));
+    let segment: Arc<dyn SegmentSamples> = Arc::new(ProbeSegment {
+        samples,
+        sample_rate: 48000,
+        dropped_on: Arc::clone(&dropped_on),
+        dropped_name: Some(Arc::clone(&dropped_name)),
+    });
+    (segment, dropped_on, dropped_name)
 }
 
 /// 条件が成り立つまで (最大 10 秒) 待つ。 成り立てば `true`。
@@ -118,11 +205,11 @@ pub fn track_v(
 ) -> TrackPlayback {
     TrackPlayback {
         track: TrackId(id),
-        segment: Arc::new(TestSegment {
+        segments: TrackPlayback::whole_source(Arc::new(TestSegment {
             samples,
             channels,
             sample_rate,
-        }),
+        })),
         input_version,
         mix: TrackMix::UNITY,
     }
@@ -248,7 +335,7 @@ impl Rig {
     /// UI 側として、まだ渡していないリサンプルするトラックに新しいリサンプラーと予備を渡す。
     pub fn provide(&mut self, tracks: &[TrackPlayback]) {
         for track in tracks {
-            let rate = track.segment.sample_rate();
+            let rate = track.sample_rate();
             if rate == self.output_rate {
                 continue;
             }
@@ -263,8 +350,8 @@ impl Rig {
 
     /// `track` の新しいリサンプラー (`active`) か予備 (`spare`) をエンジンに渡す。
     pub fn deliver(&mut self, track: &TrackPlayback, active: bool, spare: bool) {
-        let rate = track.segment.sample_rate();
-        let channels = track.segment.channels();
+        let rate = track.sample_rate();
+        let channels = track.channels();
         let make = || Box::new(Resampler::new(rate, self.output_rate, channels));
         self.send_delivery(ResamplerDelivery {
             track: track.track,

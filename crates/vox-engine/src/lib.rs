@@ -28,7 +28,9 @@ pub use output::{
 pub use prefetch::{PrefetchWorker, Prefetcher};
 pub use queues::{EngineError, EngineMessage};
 pub use resample::{Resampler, ResamplerDelivery};
-pub use snapshot::{PlaybackSnapshot, SegmentSamples, TrackMix, TrackPlayback};
+pub use snapshot::{
+    PlaybackSegment, PlaybackSnapshot, SegmentContent, SegmentSamples, TrackMix, TrackPlayback,
+};
 pub use transport::{Transport, TransportCommand, TransportState};
 pub use vox_dsp::INPUT_BUFFER_FRAMES;
 
