@@ -17,7 +17,7 @@ use crate::job::{JobContext, JobDefinition, JobId, JobKind, JobOutcome};
 use crate::session::{Session, SessionEvent};
 
 /// `analyze_vocal` が受け付けるサンプルレートの範囲 (Hz)。
-const SAMPLE_RATE_RANGE: std::ops::RangeInclusive<u32> = 8000..=384_000;
+pub(crate) const SAMPLE_RATE_RANGE: std::ops::RangeInclusive<u32> = 8000..=384_000;
 
 /// 解析のジョブの結果。
 pub(crate) enum AnalyzeOutput {

@@ -3140,7 +3140,10 @@ version = "0.1.0"
 name = "vox-render"
 version = "0.1.0"
 dependencies = [
+ "rayon",
+ "vox-dsp",
  "vox-model",
+ "vox-testkit",
 ]
 
 [[package]]

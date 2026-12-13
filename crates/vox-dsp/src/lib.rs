@@ -1,14 +1,16 @@
 //! 信号処理の部品。 窓関数 (`hann`)、STFT (`Stft`)、FFT による YIN の差分関数 (`YinDifference`)、
-//! ストリーム向けのリサンプラー (`StreamResampler`)。
+//! ストリーム向けのリサンプラー (`StreamResampler`)、PSOLA の部品 (`psola_shift`)。
 //!
 //! 依存は rustfft・realfft・rubato だけ。 ワークスペースのほかのクレートには依存しない。
 //! vox-analysis の F0 推定 (pYIN) と、発音検出のスペクトルフラックスと、vox-engine のリサンプラーが使う。
 
+mod psola;
 mod resample;
 mod stft;
 mod window;
 mod yin;
 
+pub use psola::{psola_shift, psola_shift_with_span};
 pub use resample::{INPUT_BUFFER_FRAMES, ResampleError, StreamResampler};
 pub use stft::Stft;
 pub use window::hann;

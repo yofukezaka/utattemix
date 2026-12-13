@@ -1,0 +1,563 @@
+//! フレーズのレンダリング: `VoiceRenderer` と、その唯一の実装の `PsolaRenderer`。
+
+use vox_dsp::psola_shift_with_span;
+use vox_model::{AnalysisFrames, FrameClass, Phrase, PitchMarks, SourceFrame, SourceRange};
+
+use crate::{SourceSamples, pitch_shift_curve};
+
+/// 1 つのフレーズのセグメントをレンダリングする手法。 ワーカープールのスレッドから呼べる。
+pub trait VoiceRenderer: Send + Sync {
+    /// レンダリングの手法の名前と版 (f048 がキャッシュキーに入れる)。
+    fn method(&self) -> &'static str;
+    /// `input` をレンダリングする。
+    fn render(&self, input: &PhraseRenderInput<'_>) -> RenderedSegment;
+}
+
+/// レンダリングの入力。
+pub struct PhraseRenderInput<'a> {
+    pub source: &'a dyn SourceSamples,
+    pub phrase: &'a Phrase,
+    pub range: SourceRange,
+    pub frames: &'a AnalysisFrames,
+    pub pitch_marks: &'a PitchMarks,
+}
+
+/// レンダリングの結果。
+pub struct RenderedSegment {
+    pub range: SourceRange,
+    pub samples: Vec<f32>,
+}
+
+/// レンダリングの手法の名前と版。
+const METHOD: &str = "psola-1";
+
+/// 有声の区間の端のつなぎと、無音化のつなぎの長さの上限 (ミリ秒)。
+const RAMP_MS: u64 = 5;
+
+/// PSOLA が、編集した範囲の後で合成の位置を分析のマークへ合わせ直すのに使う長さ (ミリ秒)。
+/// 音符の境界のつなぎ (`pitch_shift_curve` の 50 ms) と同じ。
+const ALIGN_MS: u64 = 50;
+
+/// PSOLA のレンダラー。
+///
+/// 手順:
+/// 1. 出力を範囲の元のサンプルで初期化する。
+/// 2. 範囲と重なる有声の区間 (連続した `Voiced` のフレーム。 `[i × hop, (j + 1) × hop)` を音源の長さで切ったもの)
+///    ごとに、区間の全体 (範囲の外にはみ出す部分も含む) をチャンネルごとに `psola_shift_with_span` で処理する。
+///    ピッチマークは両チャンネルで共通。 マークごとの比は、区間の中のフレームだけで `pitch_shift_curve` を
+///    線形補間する (区間の外のフレームは使わず、区間の端のフレームの値で延長する)。
+/// 3. 区間の両端の `min(5 ms, 区間の長さ / 2)` で、元のサンプルと PSOLA の出力を線形につなぎ、範囲と重なる
+///    部分を出力に書く。 有声の区間の外のサンプルは元のまま。
+/// 4. 無音化した音符の範囲に、始まりと終わりの `min(5 ms, 長さ / 2)` で 1 から 0 へ線形に下げて上げる
+///    係数を掛ける (その間は 0)。
+/// 5. のりしろ (範囲の始まりから最初の音符の始まりまで、最後の音符の終わりから範囲の終わりまで) で、
+///    元のサンプルとレンダリング結果を線形にクロスフェードする (範囲の端で元 100%)。
+///
+/// スレッドを使わない。 同じ入力から、ビット単位で同じ結果を返す。
+///
+/// 前提 (音源・解析のフレームの値・ピッチマークのサンプルレートが同じで、範囲が音源に収まる) は
+/// デバッグビルドで `debug_assert!` で確かめる。 リリースビルドで破られても panic せず、範囲を
+/// `[0, 音源のフレーム数)` に切り詰め、音源の外のマークとフレームは使わない。 範囲が音符を含まない、
+/// 範囲の始まりが最初の音符の始まりより後ろにある場合も panic しない (のりしろは 0 として扱う)。
+pub struct PsolaRenderer;
+
+impl VoiceRenderer for PsolaRenderer {
+    fn method(&self) -> &'static str {
+        METHOD
+    }
+
+    fn render(&self, input: &PhraseRenderInput<'_>) -> RenderedSegment {
+        let source = input.source;
+        debug_assert_eq!(
+            source.sample_rate(),
+            input.frames.sample_rate(),
+            "PsolaRenderer: 音源と解析のフレームの値のサンプルレートが違う"
+        );
+        debug_assert_eq!(
+            source.sample_rate(),
+            input.pitch_marks.sample_rate(),
+            "PsolaRenderer: 音源とピッチマークのサンプルレートが違う"
+        );
+        debug_assert!(
+            input.range.end.0 <= source.frames().0,
+            "PsolaRenderer: レンダリングの範囲が音源の外にある"
+        );
+        let channels = usize::from(source.channels()).max(1);
+        let interleaved = source.interleaved();
+        let total = frame_index(source.frames().0).min(interleaved.len() / channels);
+        let end = frame_index(input.range.end.0).min(total);
+        let start = frame_index(input.range.start.0).min(end);
+        let context = Context::new(
+            interleaved,
+            channels,
+            (start, end),
+            total,
+            input.frames.sample_rate(),
+        );
+        let mut samples = interleaved[start * channels..end * channels].to_vec();
+        let curve = pitch_shift_curve(input.phrase, input.frames);
+        for (first, after_last) in voiced_runs(input.frames.class()) {
+            context.render_run(input, &curve, first, after_last, &mut samples);
+        }
+        context.mute(input.phrase, &mut samples);
+        context.crossfade_margins(input.phrase, &mut samples);
+        RenderedSegment {
+            range: SourceRange {
+                start: SourceFrame(start as u64),
+                end: SourceFrame(end as u64),
+            },
+            samples,
+        }
+    }
+}
+
+/// 1 回のレンダリングの間、変わらない値。 フレームの単位は音源のフレーム。
+struct Context<'a> {
+    interleaved: &'a [f32],
+    channels: usize,
+    /// 出力の範囲 (音源に切り詰めた後)。
+    start: usize,
+    end: usize,
+    /// 音源のフレーム数。
+    total: usize,
+    /// 5 ms のフレーム数。
+    ramp_max: usize,
+    /// 位相の合わせ直しに使う 50 ms のフレーム数。
+    align_span: usize,
+}
+
+impl<'a> Context<'a> {
+    /// `start..end` (音源に切り詰めた出力の範囲) と `sample_rate` から、5 ms と 50 ms のフレーム数を決める。
+    fn new(
+        interleaved: &'a [f32],
+        channels: usize,
+        (start, end): (usize, usize),
+        total: usize,
+        sample_rate: u32,
+    ) -> Context<'a> {
+        Context {
+            interleaved,
+            channels,
+            start,
+            end,
+            total,
+            ramp_max: frames_in_ms(sample_rate, RAMP_MS),
+            align_span: frames_in_ms(sample_rate, ALIGN_MS),
+        }
+    }
+}
+
+impl Context<'_> {
+    /// 有声の区間 (解析のフレーム `first..after_last`) を PSOLA で処理し、範囲と重なる部分を `samples` に書く。
+    fn render_run(
+        &self,
+        input: &PhraseRenderInput<'_>,
+        curve: &[f64],
+        first: usize,
+        after_last: usize,
+        samples: &mut [f32],
+    ) {
+        let hop = frame_index(u64::from(input.frames.hop())).max(1);
+        let span_start = first.saturating_mul(hop);
+        let span_end = after_last.saturating_mul(hop).min(self.total);
+        if span_start >= span_end || span_end <= self.start || span_start >= self.end {
+            return;
+        }
+        let len = span_end - span_start;
+        let all_marks = input.pitch_marks.marks();
+        let low = all_marks.partition_point(|mark| frame_index(mark.0) < span_start);
+        let high = all_marks.partition_point(|mark| frame_index(mark.0) < span_end);
+        let marks: Vec<usize> = all_marks[low..high]
+            .iter()
+            .map(|mark| frame_index(mark.0) - span_start)
+            .collect();
+        let ratios: Vec<f64> = marks
+            .iter()
+            .map(|mark| {
+                let shift = shift_at(curve, first, after_last - 1, hop, span_start + mark);
+                (shift / 1200.0).exp2()
+            })
+            .collect();
+        let ramp = self.ramp_max.min(len / 2);
+        let written = span_start.max(self.start)..span_end.min(self.end);
+        let mut signal = vec![0.0_f32; len];
+        let mut shifted = vec![0.0_f32; len];
+        for channel in 0..self.channels {
+            for (position, slot) in signal.iter_mut().enumerate() {
+                *slot = self.interleaved[(span_start + position) * self.channels + channel];
+            }
+            psola_shift_with_span(&signal, &marks, &ratios, self.align_span, &mut shifted);
+            for frame in written.clone() {
+                let position = frame - span_start;
+                let weight = run_blend_weight(position, len, ramp);
+                samples[(frame - self.start) * self.channels + channel] =
+                    blend(signal[position], shifted[position], weight);
+            }
+        }
+    }
+
+    /// 無音化した音符の範囲 (範囲と重なる部分) に係数を掛ける。
+    fn mute(&self, phrase: &Phrase, samples: &mut [f32]) {
+        for note in phrase.notes().iter().filter(|note| note.muted) {
+            let note_start = frame_index(note.src.start.0);
+            let note_end = frame_index(note.src.end.0);
+            let len = note_end.saturating_sub(note_start);
+            for frame in note_start.max(self.start)..note_end.min(self.end) {
+                let coefficient = mute_coefficient(frame - note_start, len, self.ramp_max);
+                let base = (frame - self.start) * self.channels;
+                for sample in &mut samples[base..base + self.channels] {
+                    *sample = if coefficient <= 0.0 {
+                        0.0
+                    } else {
+                        (f64::from(*sample) * coefficient) as f32
+                    };
+                }
+            }
+        }
+    }
+
+    /// のりしろで、元のサンプルとレンダリング結果を線形にクロスフェードする。
+    fn crossfade_margins(&self, phrase: &Phrase, samples: &mut [f32]) {
+        let (Some(first), Some(last)) = (phrase.notes().first(), phrase.notes().last()) else {
+            return;
+        };
+        let first_start = frame_index(first.src.start.0);
+        let last_end = frame_index(last.src.end.0);
+        let margin_before = first_start.saturating_sub(self.start) as u64;
+        let margin_after = self.end.saturating_sub(last_end) as u64;
+        for frame in self.start..self.end {
+            let weight = if frame < first_start {
+                margin_weight((frame - self.start) as u64, margin_before)
+            } else if frame >= last_end {
+                margin_weight((self.end - 1 - frame) as u64, margin_after)
+            } else {
+                continue;
+            };
+            let base = (frame - self.start) * self.channels;
+            for channel in 0..self.channels {
+                let original = self.interleaved[frame * self.channels + channel];
+                samples[base + channel] = blend(original, samples[base + channel], weight);
+            }
+        }
+    }
+}
+
+/// 連続した `Voiced` のフレームの区間を `(最初のフレーム, 最後のフレームの次)` で返す。
+fn voiced_runs(class: &[FrameClass]) -> Vec<(usize, usize)> {
+    let mut runs = Vec::new();
+    let mut index = 0;
+    while index < class.len() {
+        if class[index] != FrameClass::Voiced {
+            index += 1;
+            continue;
+        }
+        let first = index;
+        while index < class.len() && class[index] == FrameClass::Voiced {
+            index += 1;
+        }
+        runs.push((first, index));
+    }
+    runs
+}
+
+/// 時刻 `time` (音源のフレーム) の変化量 (セント)。 解析のフレーム `first..=last` だけを使って、
+/// フレームの時刻 `i × hop` の間を線形に補間する。 区間の外は端のフレームの値で延長する。
+fn shift_at(curve: &[f64], first: usize, last: usize, hop: usize, time: usize) -> f64 {
+    let (Some(&head), Some(&tail)) = (curve.get(first), curve.get(last)) else {
+        return 0.0;
+    };
+    let index = time / hop;
+    if index < first {
+        return head;
+    }
+    if index >= last {
+        return tail;
+    }
+    let from = curve[index];
+    let to = curve[index + 1];
+    let fraction = (time - index * hop) as f64 / hop as f64;
+    from + (to - from) * fraction
+}
+
+/// `original` から `processed` への線形のつなぎ。 重みが 0 なら `original`、1 なら `processed` そのもの。
+fn blend(original: f32, processed: f32, weight: f64) -> f32 {
+    if weight <= 0.0 {
+        original
+    } else if weight >= 1.0 {
+        processed
+    } else {
+        let original = f64::from(original);
+        (original + (f64::from(processed) - original) * weight) as f32
+    }
+}
+
+/// `milliseconds` ミリ秒のフレーム数 (切り捨て)。
+fn frames_in_ms(sample_rate: u32, milliseconds: u64) -> usize {
+    frame_index(u64::from(sample_rate) * milliseconds / 1000)
+}
+
+fn frame_index(value: u64) -> usize {
+    usize::try_from(value).unwrap_or(usize::MAX)
+}
+
+/// 有声の区間の端のつなぎで、PSOLA の出力に掛ける重み。 区間の長さ `len`、区間の中の位置 `position`、
+/// つなぎの長さ `ramp` から、端で 0 (元のサンプル)、端から `ramp` 以上内側で 1 の線形の値を返す。
+/// つなぎが 0 なら 0 (元のサンプル)。
+fn run_blend_weight(position: usize, len: usize, ramp: usize) -> f64 {
+    if ramp == 0 || position >= len {
+        return 0.0;
+    }
+    let edge = position.min(len - 1 - position);
+    (edge as f64 / ramp as f64).min(1.0)
+}
+
+/// 無音化の係数。 範囲の長さ `len`、範囲の中の位置 `position`、つなぎの長さの上限 `ramp_max` から、
+/// 始まりと終わりの `ramp = min(ramp_max, len / 2)` で 1 から 0 へ線形に下げて上げ、その間は 0 を返す。
+/// 端からの距離 `edge` (端のサンプルが 0) のサンプルは `1 − (edge + 1) / ramp`。 端のサンプルが
+/// `1 − 1/ramp`、端から `ramp − 1` 離れたサンプルが 0 になるので、範囲が 10 ms 以下でも真ん中が 0 になる。
+/// つなぎが 0 (範囲が 1 サンプル以下) なら 0。
+fn mute_coefficient(position: usize, len: usize, ramp_max: usize) -> f64 {
+    let ramp = ramp_max.min(len / 2);
+    if ramp == 0 || position >= len {
+        return 0.0;
+    }
+    let edge = position.min(len - 1 - position);
+    (1.0 - (edge + 1) as f64 / ramp as f64).max(0.0)
+}
+
+/// のりしろのクロスフェードで、レンダリング結果に掛ける重み。 範囲の端からの距離 `distance` (端のサンプルが 0)、
+/// のりしろの長さ `margin` から、線形の値を返す。 のりしろが 0 なら 1。
+fn margin_weight(distance: u64, margin: u64) -> f64 {
+    if margin == 0 {
+        return 1.0;
+    }
+    (distance as f64 / margin as f64).min(1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close(actual: f64, expected: f64) -> bool {
+        (actual - expected).abs() < 1e-12
+    }
+
+    #[test]
+    fn the_context_derives_the_ramp_and_the_alignment_span_from_the_sample_rate() {
+        let original = [0.0_f32; 4];
+        for (rate, ramp, span) in [
+            (48_000, 240, 2_400),
+            (44_100, 220, 2_205),
+            (11_025, 55, 551),
+            (96_000, 480, 4_800),
+        ] {
+            let context = Context::new(&original, 1, (0, 4), 4, rate);
+            assert_eq!(context.ramp_max, ramp, "{rate} Hz");
+            assert_eq!(context.align_span, span, "{rate} Hz");
+        }
+    }
+
+    #[test]
+    fn frames_in_ms_follows_the_sample_rate() {
+        assert_eq!(frames_in_ms(48_000, 50), 2_400);
+        assert_eq!(frames_in_ms(48_000, 5), 240);
+        assert_eq!(frames_in_ms(44_100, 50), 2_205);
+        assert_eq!(frames_in_ms(44_100, 5), 220);
+        assert_eq!(frames_in_ms(8_000, 50), 400);
+        assert_eq!(frames_in_ms(0, 50), 0);
+    }
+
+    #[test]
+    fn run_blend_weight_rises_linearly_from_both_ends() {
+        // 長さ 1000、つなぎ 240
+        assert!(close(run_blend_weight(0, 1000, 240), 0.0));
+        assert!(close(run_blend_weight(120, 1000, 240), 0.5));
+        assert!(close(run_blend_weight(239, 1000, 240), 239.0 / 240.0));
+        assert!(close(run_blend_weight(240, 1000, 240), 1.0));
+        assert!(close(run_blend_weight(500, 1000, 240), 1.0));
+        assert!(close(run_blend_weight(759, 1000, 240), 1.0));
+        assert!(close(run_blend_weight(760, 1000, 240), 239.0 / 240.0));
+        assert!(close(run_blend_weight(879, 1000, 240), 0.5));
+        assert!(close(run_blend_weight(999, 1000, 240), 0.0));
+    }
+
+    #[test]
+    fn run_blend_weight_is_zero_when_there_is_no_ramp() {
+        assert!(close(run_blend_weight(0, 1, 0), 0.0));
+        assert!(close(run_blend_weight(0, 0, 0), 0.0));
+    }
+
+    #[test]
+    fn mute_coefficient_reaches_zero_at_the_last_sample_of_each_ramp() {
+        // 長さ 1000、つなぎの上限 240。 端のサンプルは 239/240、端から 239 離れたサンプルが 0
+        assert!(close(mute_coefficient(0, 1000, 240), 239.0 / 240.0));
+        assert!(close(mute_coefficient(1, 1000, 240), 238.0 / 240.0));
+        assert!(close(mute_coefficient(120, 1000, 240), 119.0 / 240.0));
+        assert!(close(mute_coefficient(238, 1000, 240), 1.0 / 240.0));
+        assert!(close(mute_coefficient(239, 1000, 240), 0.0));
+        assert!(close(mute_coefficient(240, 1000, 240), 0.0));
+        assert!(close(mute_coefficient(500, 1000, 240), 0.0));
+        assert!(close(mute_coefficient(759, 1000, 240), 0.0));
+        assert!(close(mute_coefficient(760, 1000, 240), 0.0));
+        assert!(close(mute_coefficient(761, 1000, 240), 1.0 / 240.0));
+        assert!(close(mute_coefficient(879, 1000, 240), 119.0 / 240.0));
+        assert!(close(mute_coefficient(998, 1000, 240), 238.0 / 240.0));
+        assert!(close(mute_coefficient(999, 1000, 240), 239.0 / 240.0));
+    }
+
+    #[test]
+    fn mute_coefficient_splits_a_short_range_into_halves_with_zeros_in_the_middle() {
+        // 10 ms ちょうど (480): 半分ずつ。 真ん中の 2 サンプルが 0
+        assert!(close(mute_coefficient(0, 480, 240), 239.0 / 240.0));
+        assert!(close(mute_coefficient(238, 480, 240), 1.0 / 240.0));
+        assert!(close(mute_coefficient(239, 480, 240), 0.0));
+        assert!(close(mute_coefficient(240, 480, 240), 0.0));
+        assert!(close(mute_coefficient(241, 480, 240), 1.0 / 240.0));
+        assert!(close(mute_coefficient(479, 480, 240), 239.0 / 240.0));
+        // 10 ms を 1 フレーム超える (481): 真ん中の 3 サンプルが 0
+        assert!(close(mute_coefficient(238, 481, 240), 1.0 / 240.0));
+        assert!(close(mute_coefficient(239, 481, 240), 0.0));
+        assert!(close(mute_coefficient(240, 481, 240), 0.0));
+        assert!(close(mute_coefficient(241, 481, 240), 0.0));
+        assert!(close(mute_coefficient(242, 481, 240), 1.0 / 240.0));
+        // 8 ms (384): 半分の 192 ずつ
+        assert!(close(mute_coefficient(0, 384, 240), 191.0 / 192.0));
+        assert!(close(mute_coefficient(190, 384, 240), 1.0 / 192.0));
+        assert!(close(mute_coefficient(191, 384, 240), 0.0));
+        assert!(close(mute_coefficient(192, 384, 240), 0.0));
+        assert!(close(mute_coefficient(193, 384, 240), 1.0 / 192.0));
+        assert!(close(mute_coefficient(383, 384, 240), 191.0 / 192.0));
+    }
+
+    #[test]
+    fn mute_coefficient_is_zero_for_ranges_of_one_to_three_samples() {
+        for len in 0..=3 {
+            for position in 0..len {
+                assert!(
+                    close(mute_coefficient(position, len, 240), 0.0),
+                    "{len} {position}"
+                );
+            }
+        }
+        // 長さ 4 はつなぎ 2: 端が 1/2、その内側が 0
+        assert!(close(mute_coefficient(0, 4, 240), 0.5));
+        assert!(close(mute_coefficient(1, 4, 240), 0.0));
+        assert!(close(mute_coefficient(2, 4, 240), 0.0));
+        assert!(close(mute_coefficient(3, 4, 240), 0.5));
+    }
+
+    #[test]
+    fn shift_at_interpolates_only_between_the_frames_of_the_run() {
+        // フレーム 0 と 4 は有声の区間の外 (値 -1000 は使わない)。 区間はフレーム 1 から 3
+        let curve = [-1000.0, 100.0, 200.0, 400.0, -1000.0];
+        let at = |time| shift_at(&curve, 1, 3, 240, time);
+        // 区間の始まりのフレームの時刻の前は、始まりのフレームの値
+        assert!(close(at(0), 100.0));
+        assert!(close(at(239), 100.0));
+        // フレームの時刻の間は線形
+        assert!(close(at(240), 100.0));
+        assert!(close(at(300), 125.0));
+        assert!(close(at(360), 150.0));
+        assert!(close(at(480), 200.0));
+        assert!(close(at(600), 300.0));
+        assert!(close(at(719), 400.0 - 200.0 / 240.0));
+        // 最後のフレームの時刻以降は、最後のフレームの値 (区間の外のフレームへ向かわない)
+        assert!(close(at(720), 400.0));
+        assert!(close(at(840), 400.0));
+        assert!(close(at(5_000), 400.0));
+    }
+
+    #[test]
+    fn shift_at_returns_zero_for_frames_outside_the_curve() {
+        assert!(close(shift_at(&[1.0, 2.0], 5, 6, 240, 100), 0.0));
+        assert!(close(shift_at(&[], 0, 0, 240, 0), 0.0));
+    }
+
+    fn test_note(start: u64, end: u64) -> vox_model::Note {
+        use vox_model::{
+            Cents, FrameCount, Layered, Note, NoteId, OutputSpan, TimingLayers, TrackFrame,
+        };
+        let layered = |base| Layered { base, manual: None };
+        Note {
+            id: NoteId(1),
+            src: SourceRange {
+                start: SourceFrame(start),
+                end: SourceFrame(end),
+            },
+            center: Layered {
+                base: Cents(6000.0),
+                manual: None,
+            },
+            modulation_scale: layered(1.0),
+            drift_scale: layered(1.0),
+            gain_db: layered(0.0),
+            confidence: 1.0,
+            tags: std::collections::BTreeSet::new(),
+            timing: TimingLayers {
+                base: OutputSpan {
+                    start: TrackFrame(start as i64),
+                    len: FrameCount(end - start),
+                },
+                manual: None,
+            },
+            muted: false,
+        }
+    }
+
+    /// 元のサンプルがすべて 0、レンダリング結果がすべて 1 のとき、のりしろの結果はそのまま重みになる。
+    fn crossfaded(range: (usize, usize), note: (u64, u64)) -> Vec<f32> {
+        let original = vec![0.0_f32; 3_000];
+        let context = Context::new(&original, 1, range, 3_000, 48_000);
+        let phrase = Phrase::new(vec![test_note(note.0, note.1)]).expect("1 音符");
+        let mut samples = vec![1.0_f32; range.1 - range.0];
+        context.crossfade_margins(&phrase, &mut samples);
+        samples
+    }
+
+    #[test]
+    fn crossfade_margins_ramps_in_before_the_first_note() {
+        // 範囲 1000..2000、音符 1200..1700。 前ののりしろは 200 フレーム、後ろは 300 フレーム
+        let samples = crossfaded((1_000, 2_000), (1_200, 1_700));
+        assert_eq!(samples[0], 0.0);
+        assert!((samples[1] - 1.0 / 200.0).abs() < 1e-6);
+        assert!((samples[100] - 0.5).abs() < 1e-6);
+        assert!((samples[199] - 199.0 / 200.0).abs() < 1e-6);
+        // 音符の始まりから終わりまでは手を付けない
+        assert_eq!(samples[200], 1.0);
+        assert_eq!(samples[500], 1.0);
+        assert_eq!(samples[699], 1.0);
+    }
+
+    #[test]
+    fn crossfade_margins_ramps_out_after_the_last_note() {
+        let samples = crossfaded((1_000, 2_000), (1_200, 1_700));
+        // 音符の終わり (範囲の 700) から範囲の終わりまで。 最後のサンプルが元の音
+        assert!((samples[700] - 299.0 / 300.0).abs() < 1e-6);
+        assert!((samples[850] - 149.0 / 300.0).abs() < 1e-6);
+        assert!((samples[998] - 1.0 / 300.0).abs() < 1e-6);
+        assert_eq!(samples[999], 0.0);
+    }
+
+    #[test]
+    fn crossfade_margins_does_nothing_on_a_side_without_margin() {
+        // 範囲の始まりが音符の始まりと同じ、または後ろにあれば、前ののりしろはない
+        for start in [1_200, 1_300] {
+            let samples = crossfaded((start, 2_000), (1_200, 1_800));
+            assert_eq!(samples[0], 1.0, "{start}");
+            assert_eq!(samples[1_799 - start], 1.0);
+        }
+        // 範囲の終わりが音符の終わり以前なら、後ろののりしろはない
+        for end in [1_800, 1_700] {
+            let samples = crossfaded((1_000, end), (1_200, 1_800));
+            assert_eq!(*samples.last().expect("空でない"), 1.0, "{end}");
+        }
+    }
+
+    #[test]
+    fn margin_weight_rises_linearly_from_the_range_edge() {
+        assert!(close(margin_weight(0, 960), 0.0));
+        assert!(close(margin_weight(480, 960), 0.5));
+        assert!(close(margin_weight(959, 960), 959.0 / 960.0));
+        assert!(close(margin_weight(0, 0), 1.0));
+    }
+}

@@ -279,7 +279,7 @@ pub fn two_peak_wave(
 }
 
 /// 音高 (セント) の周波数 (Hz)。 `cents_of` の逆。
-fn frequency_of(cents: f64) -> f64 {
+pub(crate) fn frequency_of(cents: f64) -> f64 {
     440.0 * 2f64.powf((cents - 6900.0) / 1200.0)
 }
 

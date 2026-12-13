@@ -87,6 +87,16 @@ impl Note {
             || self.timing.manual.is_some()
             || self.muted
     }
+
+    /// 音を作り直す編集値を持つか。 中心音高・揺れの倍率・ドリフトの倍率のどれかで有効値が解析値と
+    /// 一致しないか、`muted` が真なら真。 値の一致は `f64` の `==` で判定する (許容差なし。
+    /// `-0.0` と `0.0` は一致、NaN は不一致)。 音量と開始位置・長さは見ない。
+    pub fn has_render_edit(&self) -> bool {
+        self.center.effective() != self.center.base
+            || self.modulation_scale.effective() != self.modulation_scale.base
+            || self.drift_scale.effective() != self.drift_scale.base
+            || self.muted
+    }
 }
 
 /// 1 つ以上の音符の列 (元音源時刻の順で重ならない)。 `Arc` で共有する単位。
@@ -553,6 +563,141 @@ mod tests {
         for (name, note) in manual_variants() {
             assert!(note.has_manual_edit(), "{name} だけを持つ音符は真");
         }
+    }
+
+    /// 中心音高・揺れの倍率・ドリフトの倍率の `manual` を、解析値 (6900 セント・1.0・1.0) に
+    /// 対して指定した値にした音符。
+    fn note_with_render_manuals(
+        center: Option<f64>,
+        modulation: Option<f64>,
+        drift: Option<f64>,
+    ) -> Note {
+        Note {
+            center: Layered {
+                base: Cents(6900.0),
+                manual: center.map(Cents),
+            },
+            modulation_scale: Layered {
+                base: 1.0,
+                manual: modulation,
+            },
+            drift_scale: Layered {
+                base: 1.0,
+                manual: drift,
+            },
+            ..note1()
+        }
+    }
+
+    fn next_up(value: f64) -> f64 {
+        f64::from_bits(value.to_bits() + 1)
+    }
+
+    #[test]
+    fn has_render_edit_is_true_for_each_differing_pitch_value_and_muted() {
+        let cases = [
+            ("center", note_with_render_manuals(Some(7000.0), None, None)),
+            (
+                "modulation_scale",
+                note_with_render_manuals(None, Some(2.0), None),
+            ),
+            (
+                "drift_scale",
+                note_with_render_manuals(None, None, Some(0.5)),
+            ),
+            (
+                "muted",
+                Note {
+                    muted: true,
+                    ..note1()
+                },
+            ),
+        ];
+        for (name, note) in cases {
+            assert!(note.has_render_edit(), "{name} だけを持つ音符は真");
+        }
+    }
+
+    #[test]
+    fn has_render_edit_is_false_for_gain_timing_and_unedited_notes() {
+        assert!(!note1().has_render_edit(), "手で直した値のない音符は偽");
+        let mut checked = 0;
+        for (name, note) in manual_variants() {
+            if name == "gain_db" || name == "timing" {
+                assert!(!note.has_render_edit(), "{name} だけを持つ音符は偽");
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 2, "gain_db と timing の 2 件を確かめる");
+    }
+
+    #[test]
+    fn has_render_edit_is_false_when_manual_equals_the_analyzed_value() {
+        let same_center = note_with_render_manuals(Some(6900.0), None, None);
+        let same_modulation = note_with_render_manuals(None, Some(1.0), None);
+        let same_drift = note_with_render_manuals(None, None, Some(1.0));
+        let all_same = note_with_render_manuals(Some(6900.0), Some(1.0), Some(1.0));
+        for (name, note) in [
+            ("center", same_center),
+            ("modulation_scale", same_modulation),
+            ("drift_scale", same_drift),
+            ("3 つすべて", all_same),
+        ] {
+            assert!(
+                note.has_manual_edit(),
+                "{name}: manual は値を持つ (has_manual_edit は真)"
+            );
+            assert!(!note.has_render_edit(), "{name}: 解析値と同じ値なので偽");
+        }
+    }
+
+    #[test]
+    fn has_render_edit_is_true_for_a_one_ulp_difference() {
+        assert_ne!(next_up(6900.0), 6900.0);
+        let cases = [
+            (
+                "center",
+                note_with_render_manuals(Some(next_up(6900.0)), None, None),
+            ),
+            (
+                "modulation_scale",
+                note_with_render_manuals(None, Some(next_up(1.0)), None),
+            ),
+            (
+                "drift_scale",
+                note_with_render_manuals(None, None, Some(next_up(1.0))),
+            ),
+        ];
+        for (name, note) in cases {
+            assert!(note.has_render_edit(), "{name}: 1 ULP 違いは真");
+        }
+    }
+
+    #[test]
+    fn has_render_edit_treats_negative_zero_as_equal_and_nan_as_different() {
+        // 解析値 0.0 に manual -0.0 は一致で偽。
+        let zero_base = |manual: f64| Note {
+            center: Layered {
+                base: Cents(0.0),
+                manual: Some(Cents(manual)),
+            },
+            modulation_scale: Layered {
+                base: 0.0,
+                manual: Some(manual),
+            },
+            drift_scale: Layered {
+                base: 0.0,
+                manual: Some(manual),
+            },
+            ..note1()
+        };
+        assert!(!zero_base(-0.0).has_render_edit());
+        assert!(!zero_base(0.0).has_render_edit());
+        // manual が NaN は不一致で真 (3 つの値のそれぞれで)。
+        let nan = f64::NAN;
+        assert!(note_with_render_manuals(Some(nan), None, None).has_render_edit());
+        assert!(note_with_render_manuals(None, Some(nan), None).has_render_edit());
+        assert!(note_with_render_manuals(None, None, Some(nan)).has_render_edit());
     }
 
     #[test]
