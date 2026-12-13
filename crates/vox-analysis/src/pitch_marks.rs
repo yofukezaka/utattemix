@@ -154,6 +154,8 @@ fn best_correlation(
     end: usize,
     fallback: usize,
 ) -> usize {
+    debug_assert!(start <= end && end + period <= pcm.len());
+    debug_assert!(previous + period <= pcm.len());
     let sample = |index: usize| {
         let value = pcm[index];
         if value.is_finite() {
@@ -168,7 +170,7 @@ fn best_correlation(
         previous_energy += value * value;
     }
     let mut best = fallback;
-    let mut best_correlation = 0.0_f64;
+    let mut best_value = 0.0_f64;
     for candidate in start..=end {
         let mut product = 0.0_f64;
         let mut candidate_energy = 0.0_f64;
@@ -183,8 +185,8 @@ fn best_correlation(
         } else {
             0.0
         };
-        if correlation > best_correlation {
-            best_correlation = correlation;
+        if correlation > best_value {
+            best_value = correlation;
             best = candidate;
         }
     }
