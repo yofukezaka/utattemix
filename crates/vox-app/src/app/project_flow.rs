@@ -14,6 +14,7 @@ use crate::messages::{
     relink_hash_mismatch_message, relink_unreadable_message, save_error_message,
 };
 use crate::project_menu::FileAction;
+use crate::selection::NoteSelection;
 use crate::status::ProjectStatus;
 
 /// プロジェクトの名前を持たない (一度も保存していない) ときの名前。
@@ -161,9 +162,12 @@ impl VoxApp {
     /// ドキュメントを差し替えたあとの UI 状態の初期化。 同じ `TrackId` が別のトラックを指しうるため、選択、範囲選択、
     /// インスペクターの未確定の入力、押している操作 (スライダー、レーン、パネルの境界など)、縦スクロールを引き継がない。
     fn reset_for_replacement(&mut self, ctx: &egui::Context, view: ViewSettings) {
-        self.selected_track = None;
+        self.selection.track = None;
         self.inspector.discard_edit();
-        self.timeline.selection = None;
+        self.selection.time = None;
+        // 同じ識別子の音符が差し替えの後にもありうるため、選んでいる音符は版の比べに任せず空にする
+        self.selection.notes = NoteSelection::default();
+        self.note_selection_document = None;
         // 押している操作は、確定せずに終える (vox-core は差し替えでトランザクションを捨てている)。
         // 境界の幅は、次の `apply_view` が表示設定の値にする
         self.cancel_tools(CancelKind::Discard);

@@ -117,6 +117,7 @@ impl VoxApp {
                     // 前のドラッグが離されずに残っていたら、新しい押しの前に確定する
                     let mut env = TimelineEnv {
                         timeline: &mut self.timeline,
+                        time_selection: &mut self.selection.time,
                         project_len,
                     };
                     self.timeline_tools
@@ -129,7 +130,7 @@ impl VoxApp {
                     // 押したスライダーにフォーカスを渡す (キー操作では値を変えない)
                     if let Some(id) =
                         self.inspector
-                            .press(pos, &sliders, self.selected_track, &mut self.session)
+                            .press(pos, &sliders, self.selection.track, &mut self.session)
                     {
                         ctx.memory_mut(|memory| memory.request_focus(id));
                     }
@@ -141,6 +142,7 @@ impl VoxApp {
                             .flatten();
                         let mut env = TimelineEnv {
                             timeline: &mut self.timeline,
+                            time_selection: &mut self.selection.time,
                             project_len,
                         };
                         self.timeline_tools.press(
@@ -158,6 +160,7 @@ impl VoxApp {
                     if let Some(rects) = timeline_rects {
                         let mut env = TimelineEnv {
                             timeline: &mut self.timeline,
+                            time_selection: &mut self.selection.time,
                             project_len,
                         };
                         self.timeline_tools.move_to(
@@ -173,6 +176,7 @@ impl VoxApp {
                     if let Some(rects) = timeline_rects {
                         let mut env = TimelineEnv {
                             timeline: &mut self.timeline,
+                            time_selection: &mut self.selection.time,
                             project_len,
                         };
                         self.timeline_tools.release(
@@ -292,6 +296,7 @@ impl VoxApp {
         let project_len = self.project_len_sec();
         let mut env = TimelineEnv {
             timeline: &mut self.timeline,
+            time_selection: &mut self.selection.time,
             project_len,
         };
         self.timeline_tools

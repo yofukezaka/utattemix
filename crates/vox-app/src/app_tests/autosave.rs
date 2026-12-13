@@ -1713,6 +1713,20 @@ fn a8_recovering_keeps_the_pitch_zoom_and_the_curve_visibility_and_recenters_the
     );
 }
 
+/// f051 (NS12): 復旧の後に、選んでいる音符は空 (起点もない)。 復旧したトラックには解析結果がないため、版の比べだけでも
+/// 空になる。 差し替えで空にする処理は、「開く」の `ns12_new_open_and_recover_clear_the_note_selection` が確かめる
+/// (復旧も同じ `reset_for_replacement` を通る)。
+#[test]
+fn ns12_b_recovering_leaves_the_note_selection_empty() {
+    let (mut fixture, _folder) = a8_start("a-ns12b", Opts::new());
+    fixture.recover();
+    fixture.wait_recovered();
+    assert_eq!(fixture.track_count(), 2);
+    let notes = &fixture.app().selection_state().notes;
+    assert!(notes.ids().is_empty());
+    assert_eq!(notes.anchor(), None);
+}
+
 /// f064 (ST3): 表示設定の `status` が `false` の自動保存から復旧しても、ステータス表示が描かれる。 その後に「新規プロジェクト」にしても描かれる。
 #[test]
 fn st3_recovering_with_status_false_still_draws_the_status_bar() {

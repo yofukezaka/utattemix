@@ -4,7 +4,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::{self, Color32, Pos2, Rect};
-use vox_core::{MissingKind, Seconds, Session, SessionEvent, TrackId, TrackRole, TrackTimebase};
+use vox_core::{
+    Document, MissingKind, Seconds, Session, SessionEvent, TrackId, TrackRole, TrackTimebase,
+};
 
 mod dialogs;
 mod input;
@@ -29,6 +31,7 @@ use crate::messages::{
 };
 use crate::named_button;
 use crate::panels::{self, Edge, PanelBorderTool, PanelToggle, ResizableWidth};
+use crate::selection::SelectionState;
 use crate::side_pane::{self, SidePaneMode, SidePaneRects};
 use crate::status;
 use crate::theme;
@@ -130,8 +133,10 @@ pub struct VoxApp {
     vocal_editor: VocalEditorState,
     /// 上段と下段の境界を押して下段の高さを変える操作。
     lower_border: ToolMachine<LowerBorderTool>,
-    /// トラック一覧で選んでいるトラック。 UI 状態で、ドキュメントにも履歴にも入れない。
-    selected_track: Option<TrackId>,
+    /// 選んでいるトラック、時間の範囲、選んでいる音符。 UI 状態で、ドキュメントにも履歴にも入れず、保存しない。
+    selection: SelectionState,
+    /// 選んでいる音符を最後に改めたときの版 (トランザクションの仮の版を含む)。 版が変わったかを `Arc::ptr_eq` で比べる。
+    note_selection_document: Option<Arc<Document>>,
     inspector: InspectorState,
     errors: ErrorWindow,
     audio_settings: AudioSettingsWindow,
@@ -184,7 +189,8 @@ impl VoxApp {
             lower_height: LowerPaneHeight::new(),
             vocal_editor: VocalEditorState::new(),
             lower_border: ToolMachine::new(LowerBorderTool::default()),
-            selected_track: None,
+            selection: SelectionState::default(),
+            note_selection_document: None,
             inspector: InspectorState::default(),
             errors: ErrorWindow::default(),
             audio_settings: AudioSettingsWindow::default(),
@@ -356,7 +362,12 @@ impl VoxApp {
             ToolbarCommand::Undo => self.run_edit_action(EditAction::Undo),
             ToolbarCommand::Redo => self.run_edit_action(EditAction::Redo),
             ToolbarCommand::ToStart => {
-                timeline::seek(&mut self.session, &mut self.timeline, Seconds(0.0));
+                timeline::seek(
+                    &mut self.session,
+                    &mut self.timeline,
+                    &mut self.selection.time,
+                    Seconds(0.0),
+                );
             }
             ToolbarCommand::Stop => self.session.stop(),
             ToolbarCommand::PlayPause => self.toggle_play_pause(),
@@ -439,7 +450,7 @@ impl VoxApp {
                     let view = TrackListView {
                         tracks: &tracks,
                         lane_axis: self.timeline.lane_axis,
-                        selected: self.selected_track,
+                        selected: self.selection.track,
                         missing: &missing_flags,
                     };
                     let clicked = track_list::show(
@@ -453,7 +464,7 @@ impl VoxApp {
                     if let Some(id) = clicked {
                         // 入力中の欄は、フォーカスを得たときに選んでいたトラックに確定してから、行のトラックを選ぶ
                         self.commit_pending_input();
-                        self.selected_track = Some(id);
+                        self.selection.track = Some(id);
                     }
                     self.layout.track_list = Some(list_rect);
                     self.layout.resize_handle = Some(panels::handle_rect(list_rect, Edge::Right));
@@ -480,6 +491,7 @@ impl VoxApp {
                     ui,
                     &rects,
                     &self.timeline,
+                    self.selection.time.as_ref(),
                     project_len,
                     &lanes,
                     &notes,
@@ -524,7 +536,7 @@ impl VoxApp {
                     ui,
                     rects.content,
                     &mut self.session,
-                    self.selected_track,
+                    self.selection.track,
                     &mut self.inspector,
                 );
                 self.layout.inspector = Some(rects.content);
@@ -537,7 +549,7 @@ impl VoxApp {
             SidePaneMode::Guide => {
                 // 「詳細」から「ガイド」に切り替えたら、入力中の欄は確定する
                 self.inspector.commit_pending(&mut self.session);
-                let cover = guide::cover_vocal_step(&self.session, self.selected_track);
+                let cover = guide::cover_vocal_step(&self.session, self.selection.track);
                 // 閉じる処理の最中は、「トラック」>「歌ってみたボーカルを読み込む…」と同じく読み込みを始めない
                 let load_enabled = !self.flow.closing;
                 if guide::show(
@@ -598,7 +610,7 @@ impl VoxApp {
     /// 描く前に、縦の表示の高さを設定し、縦の表示位置を置き直すか判定する。 `keys` は左の列、`area` は右の領域。
     fn show_vocal_editor(&mut self, ui: &egui::Ui, keys: Option<Rect>, area: Rect) {
         let document = Arc::clone(self.session.document());
-        let target = vocal_editor_target(self.selected_track, &document);
+        let target = vocal_editor_target(self.selection.track, &document);
         let track = target.and_then(|id| document.tracks().iter().find(|track| track.id == id));
         let analysis = track.and_then(|track| track.analysis.as_ref());
         let notes = || {
@@ -676,9 +688,10 @@ impl VoxApp {
         self.inspector.commit_pending(&mut self.session);
     }
 
-    /// 選んでいるトラックが版から消えていたら (削除、Undo/Redo) 選択を外す。
+    /// 選んでいるトラックが版から消えていたら (削除、Undo/Redo) 選択を外す。 続けて、選んでいる音符を改める
+    /// (`refresh_note_selection`)。
     fn clear_stale_selection(&mut self) {
-        if let Some(id) = self.selected_track
+        if let Some(id) = self.selection.track
             && !self
                 .session
                 .document()
@@ -686,8 +699,26 @@ impl VoxApp {
                 .iter()
                 .any(|track| track.id == id)
         {
-            self.selected_track = None;
+            self.selection.track = None;
         }
+        self.refresh_note_selection();
+    }
+
+    /// 選んでいる音符を改める。 表示対象 (`vocal_editor_target`) が変わっていたら空にし (起点もなくす)、版が変わって
+    /// いたら (`Arc::ptr_eq`。 トランザクションの仮の版を含む)、表示対象のトラックにない識別子を外す
+    /// (起点がなくなっていれば起点もなくす)。 どちらも変わっていなければ何もしない。
+    fn refresh_note_selection(&mut self) {
+        let document = Arc::clone(self.session.document());
+        let target = vocal_editor_target(self.selection.track, &document);
+        let unchanged_version = self
+            .note_selection_document
+            .as_ref()
+            .is_some_and(|seen| Arc::ptr_eq(seen, &document));
+        if unchanged_version && target == self.selection.notes.target() {
+            return;
+        }
+        self.selection.notes.refresh(&document, target);
+        self.note_selection_document = Some(document);
     }
 
     /// テストが、画面の操作を通さずに表示開始時刻を置く。
@@ -750,8 +781,8 @@ impl VoxApp {
 
     #[cfg(test)]
     pub fn selection(&self) -> Option<(Seconds, Seconds)> {
-        self.timeline
-            .selection
+        self.selection
+            .time
             .map(|selection| (selection.start_sec, selection.end_sec))
     }
 
@@ -780,7 +811,19 @@ impl VoxApp {
     /// 選んでいるトラック。
     #[cfg(test)]
     pub fn selected_track(&self) -> Option<TrackId> {
-        self.selected_track
+        self.selection.track
+    }
+
+    /// 選んでいるトラック、時間の範囲、選んでいる音符。
+    #[cfg(test)]
+    pub fn selection_state(&self) -> &SelectionState {
+        &self.selection
+    }
+
+    /// テストが、画面の操作を通さずに選んでいる音符を置く。
+    #[cfg(test)]
+    pub fn note_selection_mut(&mut self) -> &mut crate::selection::NoteSelection {
+        &mut self.selection.notes
     }
 
     /// トラック一覧で、そのトラックの行の背景を強調表示しているか。

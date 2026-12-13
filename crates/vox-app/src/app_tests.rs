@@ -37,6 +37,7 @@ mod inspector;
 mod lane;
 mod logging;
 mod menu;
+mod note_selection;
 mod panes;
 mod project;
 mod scrollbar;

@@ -28,7 +28,7 @@ use super::audio::{read_left, speakers};
 use super::*;
 use crate::lower_pane::LowerTab;
 
-const RATE: u32 = 48000;
+pub(super) const RATE: u32 = 48000;
 const HOP: u32 = 240;
 /// 縦の表示位置 (40 px × 22 段)。
 const SCROLL_NOTCHES: i32 = 22;
@@ -71,7 +71,7 @@ fn rect_near(actual: Rect, expected: Rect) -> bool {
 }
 
 /// 音符。 `start` と `len` は出力のフレーム (48000 Hz)。 `src` は開始位置補正 0 のときの元音源の範囲。
-fn note(id: u64, start: i64, len: u64, center: f64, confidence: f64) -> Note {
+pub(super) fn note(id: u64, start: i64, len: u64, center: f64, confidence: f64) -> Note {
     let src_start = start.max(0) as u64;
     Note {
         id: NoteId(id),
@@ -110,11 +110,11 @@ fn note(id: u64, start: i64, len: u64, center: f64, confidence: f64) -> Note {
     }
 }
 
-fn note_a() -> Note {
+pub(super) fn note_a() -> Note {
     note(1, 48000, 48000, 6000.0, 0.5)
 }
 
-fn note_b() -> Note {
+pub(super) fn note_b() -> Note {
     note(2, 144_000, 24000, 6100.0, 0.49)
 }
 
@@ -152,7 +152,7 @@ fn frames_from(f0: Vec<Option<Cents>>, class: Vec<FrameClass>) -> AnalysisFrames
 
 impl Fixture {
     /// 48000 Hz、10 秒の歌ってみたボーカルを 1 つ読み込み、表示幅 1000 px にそろえる (解析結果はなし)。
-    fn vocal_fixture_without_analysis(label: &str) -> Fixture {
+    pub(super) fn vocal_fixture_without_analysis(label: &str) -> Fixture {
         let mut fixture = Fixture::new(label);
         fixture.load_wav("cover.wav", RATE, RATE as usize * 10);
         fixture.calibrate_default(Some(1000.0));
@@ -160,7 +160,7 @@ impl Fixture {
     }
 
     /// 共通の場面 (音符 A・B と解析のフレームを持つ歌ってみたボーカル、縦の表示位置 880 px)。
-    fn vocal_fixture(label: &str) -> Fixture {
+    pub(super) fn vocal_fixture(label: &str) -> Fixture {
         let mut fixture = Fixture::vocal_fixture_without_analysis(label);
         fixture.install_analysis(vec![note_a(), note_b()], Some(frames()));
         fixture.scroll_vocal_to(SCROLL_NOTCHES);
@@ -168,12 +168,12 @@ impl Fixture {
     }
 
     /// 先頭のトラックの解析結果を置き換える。 `frames` が `None` のときは、セッションが持たないハッシュを指す。
-    fn install_analysis(&mut self, notes: Vec<Note>, frames: Option<AnalysisFrames>) {
+    pub(super) fn install_analysis(&mut self, notes: Vec<Note>, frames: Option<AnalysisFrames>) {
         self.install_analysis_on(0, notes, frames);
     }
 
     /// `index` 番目のトラックの解析結果を置き換える。
-    fn install_analysis_on(
+    pub(super) fn install_analysis_on(
         &mut self,
         index: usize,
         notes: Vec<Note>,

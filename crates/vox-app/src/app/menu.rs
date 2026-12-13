@@ -236,7 +236,7 @@ impl VoxApp {
             }
         }
         ui.separator();
-        if menu_items::item(ui, "トラックを削除", self.selected_track.is_some(), None) {
+        if menu_items::item(ui, "トラックを削除", self.selection.track.is_some(), None) {
             action = Some(TrackAction::Delete);
         }
         action
@@ -261,7 +261,7 @@ impl VoxApp {
             &["自動補正", "もっと補正", "声の大きさ", "バランスと音圧"],
         );
         ui.separator();
-        let target = vocal_editor_target(self.selected_track, self.session.committed_document())
+        let target = vocal_editor_target(self.selection.track, self.session.committed_document())
             .filter(|track| self.session.can_start_analysis(*track));
         let children = [
             ("音符", target.is_some()),
@@ -386,7 +386,7 @@ impl VoxApp {
     /// 選んでいるトラックを削除する。 入力中の欄があれば、先に確定する。
     fn delete_selected_track(&mut self) {
         self.commit_pending_input();
-        if let Some(track) = self.selected_track.take() {
+        if let Some(track) = self.selection.track.take() {
             self.session.apply(Command::RemoveTrack { track });
         }
         self.clear_stale_selection();
