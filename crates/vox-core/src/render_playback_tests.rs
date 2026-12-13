@@ -1,0 +1,1495 @@
+//! f048 (再生をセグメントの列にしてレンダリングする) の検証項目 S1〜S8、S12、S16 のテスト。
+//!
+//! 3 つのフレーズ (それぞれ 2 音符の母音) を持つ歌ってみたボーカルを読み込み、テストが解析のフレームの値とピッチマークを
+//! セッションに入れ、編集値を持つ版を `push_version_for_test` と `notify_playback_for_test` で作る。 出力は偽のデバイスの
+//! コールバックで集め、元のサンプルと、`PsolaRenderer` を直接呼んだ結果とビット単位で比べる。
+//! 期待値の範囲 (のりしろを含むレンダリングの範囲) は、`plan_segments` の規則から求めた literal。
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{Receiver, Sender};
+use vox_analysis::PITCH_MARK_METHOD_VERSION;
+use vox_engine::{PlaybackSegment, SegmentContent};
+use vox_model::{
+    AnalysisFrames, AnalysisHash, Cents, FrameClass, FrameCount, Layered, Note, NoteId, OutputSpan,
+    Phrase, PitchMarks, SourceFrame, SourceHash, SourceRange, TimingLayers, TrackFrame,
+    VocalAnalysis,
+};
+use vox_render::{PhraseRenderInput, PsolaRenderer, RenderedSegment, SourceSamples, VoiceRenderer};
+use vox_testkit::{formant_voice, noise, wav_f32};
+
+use crate::null_tests::{Loaded, Output, assert_bit_identical};
+use crate::test_support::{TempDir, WAIT_LIMIT, load_and_wait};
+use crate::{Command, Session, SessionEvent, TrackRole, ViewSettings};
+
+const RATE: u32 = 48_000;
+const HOP: usize = 240;
+const TOTAL: usize = 48_000;
+/// 母音の音高 (220 Hz)。
+const PITCH: f64 = 5_700.0;
+/// 3 つの母音の `[start, end)`。 どれも `HOP` の倍数。
+const VOWELS: [(usize, usize); 3] = [(4_800, 14_400), (19_200, 28_800), (33_600, 43_200)];
+/// 各フレーズの音符 (識別子, 始まり, 終わり)。 母音を 2 つの音符に分ける。
+const PHRASE_NOTES: [[(u64, u64, u64); 2]; 3] = [
+    [(1, 4_800, 9_600), (2, 9_600, 14_400)],
+    [(3, 19_200, 24_000), (4, 24_000, 28_800)],
+    [(5, 33_600, 38_400), (6, 38_400, 43_200)],
+];
+/// フレーズ A のレンダリングの範囲 (前に隣がなく既定ののりしろ 960、後ろは隣まで 4800 の半分と 960 の小さい方で 960)。
+const A_RANGE: SourceRange = span_of(3_840, 15_360);
+/// フレーズ B のレンダリングの範囲 (前後とも隣まで 4800、のりしろは 960)。
+const B_RANGE: SourceRange = span_of(18_240, 29_760);
+/// フレーズ C のレンダリングの範囲 (前は隣まで 4800 でのりしろ 960、後ろは隣がなく既定の 960)。
+const C_RANGE: SourceRange = span_of(32_640, 44_160);
+/// レンダリング結果 1 つのバイト数 (A も B も C も 11520 フレーム、モノラルで 4 バイト)。
+const RESULT_BYTES: usize = 46_080;
+
+const fn span_of(start: u64, end: u64) -> SourceRange {
+    SourceRange {
+        start: SourceFrame(start),
+        end: SourceFrame(end),
+    }
+}
+
+// ---- 信号 ----
+
+/// 雑音の中に 3 つの母音を置いた音源のサンプルと、母音のピッチマークの正解。
+fn source_samples() -> (Vec<f32>, Vec<u64>) {
+    let mut samples = noise(1, 0.2, TOTAL);
+    let mut marks = Vec::new();
+    for (start, end) in VOWELS {
+        let vowel = formant_voice(RATE, end - start, |_| PITCH, |_| 1.0);
+        samples[start..end].copy_from_slice(&vowel.samples);
+        marks.extend(
+            vowel
+                .cycle_starts
+                .iter()
+                .map(|cycle| (cycle + start) as u64),
+        );
+    }
+    (samples, marks)
+}
+
+/// 母音のフレームだけが有声の、解析のフレームの値。
+fn analysis_frames() -> AnalysisFrames {
+    let class: Vec<FrameClass> = (0..TOTAL / HOP)
+        .map(|frame| {
+            let start = frame * HOP;
+            if VOWELS
+                .iter()
+                .any(|(from, to)| start >= *from && start + HOP <= *to)
+            {
+                FrameClass::Voiced
+            } else {
+                FrameClass::Unvoiced
+            }
+        })
+        .collect();
+    let voiced = |class: &FrameClass| *class == FrameClass::Voiced;
+    let len = class.len();
+    AnalysisFrames::new(
+        RATE,
+        HOP as u32,
+        1,
+        class
+            .iter()
+            .map(|class| voiced(class).then_some(Cents(PITCH)))
+            .collect(),
+        class
+            .iter()
+            .map(|class| voiced(class).then_some(Cents(0.0)))
+            .collect(),
+        vec![0.5; len],
+        vec![-20.0; len],
+        class,
+    )
+    .expect("解析のフレームの値")
+}
+
+fn note(id: u64, start: u64, end: u64) -> Note {
+    Note {
+        id: NoteId(id),
+        src: span_of(start, end),
+        center: Layered {
+            base: Cents(PITCH),
+            manual: None,
+        },
+        modulation_scale: Layered {
+            base: 1.0,
+            manual: None,
+        },
+        drift_scale: Layered {
+            base: 1.0,
+            manual: None,
+        },
+        gain_db: Layered {
+            base: 0.0,
+            manual: None,
+        },
+        confidence: 1.0,
+        tags: BTreeSet::new(),
+        timing: TimingLayers {
+            base: OutputSpan {
+                start: TrackFrame(start as i64),
+                len: FrameCount(end - start),
+            },
+            manual: None,
+        },
+        muted: false,
+    }
+}
+
+/// 3 つのフレーズ。 すべての音符に `modify` を当てる。
+fn phrases_with(modify: impl Fn(Note) -> Note) -> Vec<Arc<Phrase>> {
+    PHRASE_NOTES
+        .iter()
+        .map(|notes| {
+            let notes = notes
+                .iter()
+                .map(|&(id, start, end)| modify(note(id, start, end)))
+                .collect();
+            Arc::new(Phrase::new(notes).expect("順に並んだ音符"))
+        })
+        .collect()
+}
+
+/// 音符 `id` の中心音高の `manual` を、解析値より `cents` 高くする。
+fn raise(id: u64, cents: f64) -> impl Fn(Note) -> Note {
+    move |mut note| {
+        if note.id == NoteId(id) {
+            note.center.manual = Some(Cents(PITCH + cents));
+        }
+        note
+    }
+}
+
+/// すべての音符の中心音高・揺れ・ドリフトの `manual` を、解析値と同じ値で持たせる。
+fn equal_manuals(mut note: Note) -> Note {
+    note.center.manual = Some(note.center.base);
+    note.modulation_scale.manual = Some(note.modulation_scale.base);
+    note.drift_scale.manual = Some(note.drift_scale.base);
+    note
+}
+
+// ---- 治具 ----
+
+/// `PsolaRenderer` を直接呼ぶための、メモリ上の音源。
+struct VecSource(Vec<f32>);
+
+impl SourceSamples for VecSource {
+    fn interleaved(&self) -> &[f32] {
+        &self.0
+    }
+    fn channels(&self) -> u16 {
+        1
+    }
+    fn sample_rate(&self) -> u32 {
+        RATE
+    }
+    fn frames(&self) -> FrameCount {
+        FrameCount(self.0.len() as u64)
+    }
+}
+
+/// 呼ばれたスレッドの名前を記録し、`gate` があれば受け取るまで待ってから、`PsolaRenderer` で描く。
+struct RecordingRenderer {
+    names: Mutex<Vec<Option<String>>>,
+    gate: Option<Receiver<()>>,
+}
+
+impl RecordingRenderer {
+    fn gated() -> (Arc<RecordingRenderer>, Sender<()>) {
+        let (sender, receiver) = crossbeam_channel::unbounded();
+        let renderer = Arc::new(RecordingRenderer {
+            names: Mutex::new(Vec::new()),
+            gate: Some(receiver),
+        });
+        (renderer, sender)
+    }
+
+    fn names(&self) -> Vec<Option<String>> {
+        self.names.lock().expect("ロック").clone()
+    }
+}
+
+impl VoiceRenderer for RecordingRenderer {
+    fn method(&self) -> &'static str {
+        "recording-1"
+    }
+
+    fn render(&self, input: &PhraseRenderInput<'_>) -> RenderedSegment {
+        self.names
+            .lock()
+            .expect("ロック")
+            .push(std::thread::current().name().map(str::to_owned));
+        if let Some(gate) = &self.gate {
+            let _ = gate.recv_timeout(WAIT_LIMIT);
+        }
+        PsolaRenderer.render(input)
+    }
+}
+
+/// 必ず panic するレンダラー。
+struct PanickingRenderer;
+
+impl VoiceRenderer for PanickingRenderer {
+    fn method(&self) -> &'static str {
+        "panicking-1"
+    }
+
+    fn render(&self, _input: &PhraseRenderInput<'_>) -> RenderedSegment {
+        panic!("レンダラーの panic (テスト)");
+    }
+}
+
+/// 3 つの母音を持つ歌ってみたボーカルを読み込んだセッション。 解析のフレームの値は入れてあり、ピッチマークと解析結果の
+/// 版は、テストが入れる。
+struct Rig {
+    loaded: Loaded,
+    source: SourceHash,
+    analysis: AnalysisHash,
+    samples: Vec<f32>,
+    marks: Vec<u64>,
+    /// `poll` が返した出来事 (読み込みの後のもの)。
+    events: Vec<SessionEvent>,
+}
+
+impl Rig {
+    fn new(tmp: &TempDir) -> Rig {
+        let (samples, marks) = source_samples();
+        let path = tmp.write("voice.wav", &wav_f32(1, RATE, &samples));
+        let mut loaded = Loaded::load_with(tmp, &path, TOTAL, None, false);
+        let source = loaded.session.document().tracks()[0].source;
+        let analysis = loaded.session.insert_analysis_frames(analysis_frames());
+        Rig {
+            loaded,
+            source,
+            analysis,
+            samples,
+            marks,
+            events: Vec::new(),
+        }
+    }
+
+    fn pitch_marks(&self) -> PitchMarks {
+        PitchMarks::new(
+            self.source,
+            self.analysis,
+            RATE,
+            PITCH_MARK_METHOD_VERSION,
+            self.marks.iter().map(|mark| SourceFrame(*mark)).collect(),
+        )
+        .expect("狭義に増えるマーク")
+    }
+
+    /// ピッチマークをセッションの保持の場所に入れる (再生には知らせない)。
+    fn insert_marks(&mut self) {
+        let marks = self.pitch_marks();
+        self.loaded.session.insert_pitch_marks(marks);
+    }
+
+    /// ピッチマークだけを求めるジョブの完了と同じ経路でピッチマークを加える (再生に知らせる)。
+    fn complete_marks(&mut self) {
+        let marks = self.marks.iter().map(|mark| SourceFrame(*mark)).collect();
+        self.loaded
+            .session
+            .complete_pitch_marks(self.source, self.analysis, RATE, marks);
+    }
+
+    /// トラックの解析結果を `phrases` にした新しい版を履歴に積み、再生に知らせる。
+    fn show(&mut self, phrases: Vec<Arc<Phrase>>) {
+        let session = &mut self.loaded.session;
+        let old = Arc::clone(session.document());
+        // 歌ってみたボーカルのすべてのトラックに、同じ解析結果を持たせる
+        let mut new = (*old).clone();
+        for track in old
+            .tracks()
+            .iter()
+            .filter(|track| track.role == TrackRole::CoverVocal)
+        {
+            new = new
+                .with_track_analysis(
+                    track.id,
+                    Some(VocalAnalysis {
+                        frames: self.analysis,
+                        phrases: phrases.clone(),
+                        next_note_id: NoteId(100),
+                    }),
+                )
+                .expect("トラックがある");
+        }
+        session.push_version_for_test(new.clone());
+        session.notify_playback_for_test(&old, &new);
+    }
+
+    fn poll(&mut self) {
+        let events = self.loaded.session.poll();
+        self.events.extend(events);
+    }
+
+    /// `poll` を重ねて、少し待つ (起きてはならないことが、起きていないことを確かめる前に使う)。
+    fn settle(&mut self) {
+        for _ in 0..10 {
+            self.poll();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// 門 `gate` を `count` 回開き (レンダラーを 1 回ずつ通し)、そのたびに、結果を受けて列を作り直す時間を与える。
+    fn release_one_by_one(&mut self, gate: &Sender<()>, count: usize) {
+        for _ in 0..count {
+            gate.send(()).expect("レンダラーが待っている");
+            for _ in 0..30 {
+                self.poll();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+
+    /// `done` が真になるまで `poll` を重ねる。
+    #[track_caller]
+    fn wait_until(&mut self, what: &str, done: impl Fn(&Session) -> bool) {
+        let deadline = Instant::now() + WAIT_LIMIT;
+        loop {
+            self.poll();
+            if done(&self.loaded.session) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{what} が終わらない");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// トラックの列の `Rendered` の要素の範囲が `ranges` になるまで待つ。
+    #[track_caller]
+    fn wait_rendered(&mut self, ranges: &[SourceRange]) {
+        self.wait_until("レンダリング", |session| {
+            rendered_ranges(&column(session)) == ranges
+        });
+    }
+
+    fn column(&self) -> Arc<[PlaybackSegment]> {
+        column(&self.loaded.session)
+    }
+
+    fn started(&self) -> u64 {
+        self.loaded.session.render_jobs_started_for_test()
+    }
+
+    /// `PsolaRenderer` を直接呼んだ結果。
+    fn direct(&self, phrase: &Phrase, range: SourceRange) -> RenderedSegment {
+        PsolaRenderer.render(&PhraseRenderInput {
+            source: &VecSource(self.samples.clone()),
+            phrase,
+            range,
+            frames: &analysis_frames(),
+            pitch_marks: &self.pitch_marks(),
+        })
+    }
+
+    /// フレーズ B (B_RANGE) を、`phrases` のとおりに `PsolaRenderer` で直接描いた結果に置き換えた元のサンプル。
+    fn expected_b(&self, phrases: &[Arc<Phrase>]) -> Vec<f32> {
+        let direct = self.direct(&phrases[1], B_RANGE);
+        self.replaced(&[(B_RANGE, &direct.samples)])
+    }
+
+    /// 元のサンプルの `range` を、`rendered` に置き換えたもの。
+    fn replaced(&self, replacements: &[(SourceRange, &[f32])]) -> Vec<f32> {
+        let mut expected = self.samples.clone();
+        for (range, rendered) in replacements {
+            let (start, end) = (range.start.0 as usize, range.end.0 as usize);
+            assert_eq!(rendered.len(), end - start, "レンダリング結果の長さ");
+            expected[start..end].copy_from_slice(rendered);
+        }
+        expected
+    }
+
+    /// 先頭から `buffer` フレームずつ再生した出力を、`expected` と左右ともビット単位で比べる。
+    #[track_caller]
+    fn assert_plays(&mut self, buffer: usize, expected: &[f32], what: &str) {
+        let out = self.loaded.play_from_the_start(buffer, 0);
+        assert_output(&out, expected, what);
+    }
+
+    /// 出力が元のサンプルのまま。
+    #[track_caller]
+    fn assert_plays_the_source(&mut self, what: &str) {
+        let source = self.samples.clone();
+        self.assert_plays(100, &source, what);
+    }
+}
+
+fn column(session: &Session) -> Arc<[PlaybackSegment]> {
+    Arc::clone(&session.playback().snapshot().tracks[0].segments)
+}
+
+fn rendered_ranges(segments: &[PlaybackSegment]) -> Vec<SourceRange> {
+    segments
+        .iter()
+        .filter(|segment| matches!(segment.content, SegmentContent::Rendered(_)))
+        .map(|segment| segment.range)
+        .collect()
+}
+
+fn is_source(segment: &PlaybackSegment) -> bool {
+    matches!(segment.content, SegmentContent::Source(_))
+}
+
+#[track_caller]
+fn assert_output(out: &Output, expected: &[f32], what: &str) {
+    assert_bit_identical(&out.left, expected, &format!("{what} (左)"));
+    assert_bit_identical(&out.right, expected, &format!("{what} (右)"));
+}
+
+/// `root` の下のすべてのファイルの相対パス (並べ替え済み)。
+fn files_under(root: &Path) -> Vec<String> {
+    fn walk(dir: &Path, root: &Path, found: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries {
+            let path = entry.expect("エントリ").path();
+            if path.is_dir() {
+                walk(&path, root, found);
+            } else {
+                found.push(
+                    path.strip_prefix(root)
+                        .expect("root の下")
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(root, root, &mut found);
+    found.sort();
+    found
+}
+
+// ---- S1 ----
+
+/// 列が `[0, TOTAL)` を覆う `Source` の 1 要素で、入力の版番号が `version` であること。
+#[track_caller]
+fn assert_whole_source(session: &Session, index: usize, version: u64) {
+    let track = &session.playback().snapshot().tracks[index];
+    assert_eq!(track.segments.len(), 1, "トラック {index} の要素の数");
+    assert_eq!(
+        track.segments[0].range,
+        span_of(0, TOTAL as u64),
+        "トラック {index} の範囲"
+    );
+    assert!(
+        is_source(&track.segments[0]),
+        "トラック {index} は音源を参照する"
+    );
+    assert_eq!(track.input_version, version, "トラック {index} の版番号");
+}
+
+#[test]
+fn s1_tracks_without_edits_have_one_whole_source_element() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+
+    // 解析結果のないトラック
+    assert_whole_source(&rig.loaded.session, 0, 1);
+
+    // 解析結果を持つトラック (編集値なし。 解析のフレームの値もピッチマークもある)
+    rig.insert_marks();
+    rig.show(phrases_with(|note| note));
+    assert_whole_source(&rig.loaded.session, 0, 1);
+    assert_eq!(rig.started(), 0);
+
+    // カラオケ
+    let path = tmp.write("karaoke.wav", &wav_f32(1, RATE, &noise(7, 0.3, TOTAL)));
+    load_and_wait(&mut rig.loaded.session, TrackRole::Karaoke, &path);
+    assert_whole_source(&rig.loaded.session, 0, 1);
+    assert_whole_source(&rig.loaded.session, 1, 2);
+    assert_eq!(rig.started(), 0);
+}
+
+// ---- S2 ----
+
+#[test]
+fn s2_only_the_edited_phrase_is_rendered() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    rig.insert_marks();
+    let edited = phrases_with(raise(3, 100.0));
+    rig.show(edited.clone());
+    rig.wait_rendered(&[B_RANGE]);
+
+    let direct = rig.direct(&edited[1], B_RANGE);
+    assert_eq!(direct.range, B_RANGE);
+    // 前提: レンダリングは元のサンプルと違う
+    assert!(
+        direct
+            .samples
+            .iter()
+            .zip(&rig.samples[18_240..29_760])
+            .any(|(rendered, source)| rendered.to_bits() != source.to_bits()),
+        "レンダリング結果が元と同じ"
+    );
+    let expected = rig.replaced(&[(B_RANGE, &direct.samples)]);
+
+    // 列は、音源 [0, 18240)、レンダリング [18240, 29760)、音源 [29760, 48000)
+    let segments = rig.column();
+    assert_eq!(segments.len(), 3);
+    assert_eq!(segments[0].range, span_of(0, 18_240));
+    assert!(is_source(&segments[0]));
+    assert_eq!(segments[1].range, B_RANGE);
+    assert!(matches!(segments[1].content, SegmentContent::Rendered(_)));
+    assert_eq!(segments[2].range, span_of(29_760, 48_000));
+    assert!(is_source(&segments[2]));
+    // 列の中身が変わっても、入力の版番号は変わらない
+    assert_eq!(
+        rig.loaded.session.playback().snapshot().tracks[0].input_version,
+        1
+    );
+
+    for buffer in [1, 100, 4096] {
+        let out = rig.loaded.play_from_the_start(buffer, 0);
+        let what = format!("バッファ {buffer}");
+        assert_output(&out, &expected, &what);
+        // のりしろの端の外側 (前後のフレーズと間) は元のサンプル、内側はレンダリング結果
+        assert_bit_identical(&out.left[..18_240], &rig.samples[..18_240], &what);
+        assert_bit_identical(&out.left[18_240..29_760], &direct.samples, &what);
+        assert_bit_identical(&out.left[29_760..], &rig.samples[29_760..], &what);
+    }
+}
+
+// ---- S3 ----
+
+/// 音符を 1 つ書き換える関数。
+type NoteEdit = fn(Note) -> Note;
+
+fn gain_manual(mut note: Note) -> Note {
+    note.gain_db.manual = Some(-6.0);
+    note
+}
+
+fn timing_manual(mut note: Note) -> Note {
+    note.timing.manual = Some(OutputSpan {
+        start: TrackFrame(note.timing.base.start.0 + 100),
+        len: note.timing.base.len,
+    });
+    note
+}
+
+#[test]
+fn s3_gain_or_timing_only_does_not_render() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    rig.insert_marks();
+    let cases: [(&str, NoteEdit); 2] = [("音量", gain_manual), ("開始位置と長さ", timing_manual)];
+    for (what, modify) in cases {
+        rig.show(phrases_with(modify));
+        rig.settle();
+
+        assert_eq!(rig.started(), 0, "{what}");
+        assert_whole_source(&rig.loaded.session, 0, 1);
+        rig.assert_plays_the_source(what);
+    }
+}
+
+// ---- S4 ----
+
+#[test]
+fn s4_rendering_is_not_on_the_ui_or_callback_thread_and_adds_no_job_row() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    let (renderer, gate) = RecordingRenderer::gated();
+    rig.loaded
+        .session
+        .set_voice_renderer_for_test(renderer.clone());
+    rig.insert_marks();
+    rig.show(phrases_with(raise(3, 100.0)));
+
+    // レンダリングの最中 (レンダラーが入った後、門が開くまで) も、`poll` は止まらず、ジョブの一覧に行がない
+    rig.wait_until("レンダラーが呼ばれる", |_| {
+        renderer.names().len() == 1
+    });
+    assert!(rig.loaded.session.jobs().is_empty());
+    assert!(rig.loaded.session.running_job_kinds_for_test().is_empty());
+    gate.send(()).expect("レンダラーが待っている");
+    rig.wait_rendered(&[B_RANGE]);
+    assert!(rig.loaded.session.jobs().is_empty());
+    assert!(rig.events.is_empty());
+
+    // コールバックはテストのスレッドで呼ぶ (`FakeOutput::callback`)
+    let current = std::thread::current().name().map(str::to_owned);
+    assert!(current.is_some(), "テストのスレッドには名前がある");
+    let names = renderer.names();
+    assert_eq!(names.len(), 1);
+    for name in names {
+        let name = name.expect("プールのスレッドには名前がある");
+        assert!(name.starts_with("analysis-pool-"), "{name}");
+        assert_ne!(Some(name), current);
+    }
+}
+
+// ---- S7 ----
+
+#[test]
+fn s7_without_pitch_marks_the_source_plays_until_marks_arrive() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    let edited = phrases_with(raise(3, 100.0));
+    rig.show(edited.clone());
+    rig.settle();
+
+    // ピッチマークがない間は、元のサンプルを鳴らし、ジョブを出さない
+    assert_eq!(rig.started(), 0);
+    assert_whole_source(&rig.loaded.session, 0, 1);
+    rig.assert_plays_the_source("ピッチマークの前");
+
+    // ピッチマークが加わると、1 回レンダリングして、その結果を鳴らす
+    rig.complete_marks();
+    assert_eq!(rig.started(), 1);
+    rig.wait_rendered(&[B_RANGE]);
+    let direct = rig.direct(&edited[1], B_RANGE);
+    let expected = rig.replaced(&[(B_RANGE, &direct.samples)]);
+    rig.assert_plays(100, &expected, "ピッチマークの後");
+    assert_eq!(rig.started(), 1);
+    assert!(rig.events.is_empty());
+}
+
+#[test]
+fn s7_a_failed_pitch_mark_pair_keeps_playing_the_source_without_any_notice() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    rig.loaded
+        .session
+        .record_pitch_marks_failure(rig.source, rig.analysis);
+    rig.show(phrases_with(raise(3, 100.0)));
+    rig.settle();
+
+    assert_eq!(rig.started(), 0);
+    assert_whole_source(&rig.loaded.session, 0, 1);
+    rig.assert_plays_the_source("失敗した組");
+    assert!(rig.loaded.session.jobs().is_empty());
+    assert!(rig.events.is_empty());
+}
+
+// ---- S8 ----
+
+#[test]
+fn s8_a_panicking_renderer_falls_back_to_the_source() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    rig.loaded
+        .session
+        .set_voice_renderer_for_test(Arc::new(PanickingRenderer));
+    rig.insert_marks();
+    rig.show(phrases_with(raise(3, 100.0)));
+    rig.wait_until("失敗の結果", |session| {
+        session.render_failures_for_test() == 1
+    });
+
+    // 失敗したフレーズは音源を鳴らし、同じ版の間は出し直さない
+    rig.settle();
+    assert_eq!(rig.started(), 1);
+    assert_whole_source(&rig.loaded.session, 0, 1);
+    rig.assert_plays_the_source("失敗の後");
+    assert!(rig.loaded.session.jobs().is_empty());
+    assert!(rig.events.is_empty());
+    assert_eq!(rig.started(), 1);
+
+    // 版を変える (別の音符の音量を変える) と、同じキーのジョブを 1 回だけ出し直す
+    rig.show(phrases_with(|note| gain_on_note(1, raise(3, 100.0)(note))));
+    assert_eq!(rig.started(), 2);
+    assert_eq!(rig.loaded.session.render_failures_for_test(), 0);
+    rig.wait_until("2 回目の失敗の結果", |session| {
+        session.render_failures_for_test() == 1
+    });
+    rig.settle();
+    assert_eq!(rig.started(), 2);
+    rig.assert_plays_the_source("2 回目の失敗の後");
+    assert!(rig.events.is_empty());
+}
+
+/// 版が変わらない再リンクの完了は、失敗したジョブのキーを忘れない (同じキーのジョブを出し直さない)。
+#[test]
+fn a_relink_does_not_forget_a_failed_render() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    rig.loaded
+        .session
+        .set_voice_renderer_for_test(Arc::new(PanickingRenderer));
+    rig.insert_marks();
+    rig.show(phrases_with(raise(3, 100.0)));
+    rig.wait_until("失敗の結果", |session| {
+        session.render_failures_for_test() == 1
+    });
+    assert_eq!(rig.started(), 1);
+
+    // 別のソースの再リンクが完了する (ドキュメントの版は同じ)
+    rig.loaded
+        .session
+        .source_relinked_for_test(SourceHash([9; 32]));
+    rig.settle();
+
+    assert_eq!(rig.started(), 1);
+    assert_eq!(rig.loaded.session.render_failures_for_test(), 1);
+    assert_whole_source(&rig.loaded.session, 0, 1);
+    rig.assert_plays_the_source("再リンクの後");
+    assert!(rig.events.is_empty());
+}
+
+fn gain_on_note(id: u64, mut note: Note) -> Note {
+    if note.id == NoteId(id) {
+        note.gain_db.manual = Some(-3.0);
+    }
+    note
+}
+
+/// 要求と合わない結果を返すレンダラーの、合わなさ方。
+#[derive(Clone, Copy)]
+enum Malformed {
+    /// サンプルが要求の範囲より 1 フレーム少ない。
+    OneFrameShort,
+    /// サンプルが要求の範囲より 1 フレーム多い。
+    OneFrameLong,
+    /// サンプルの数は合うが、範囲が要求より 1 フレーム後ろにずれている。
+    RangeShifted,
+}
+
+/// `PsolaRenderer` で描いた結果を、`Malformed` のとおりに崩して返すレンダラー。
+struct MalformedRenderer(Malformed);
+
+impl VoiceRenderer for MalformedRenderer {
+    fn method(&self) -> &'static str {
+        "malformed-1"
+    }
+
+    fn render(&self, input: &PhraseRenderInput<'_>) -> RenderedSegment {
+        let mut rendered = PsolaRenderer.render(input);
+        match self.0 {
+            Malformed::OneFrameShort => {
+                rendered.samples.pop();
+            }
+            Malformed::OneFrameLong => rendered.samples.push(0.0),
+            Malformed::RangeShifted => {
+                rendered.range = span_of(rendered.range.start.0 + 1, rendered.range.end.0 + 1);
+            }
+        }
+        rendered
+    }
+}
+
+/// 要求と合わない結果は、失敗と同じに扱う (音源を鳴らし、同じ版の間は出し直さず、キャッシュにも入れない)。
+#[track_caller]
+fn assert_malformed_result_is_a_failure(malformed: Malformed) {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    rig.loaded
+        .session
+        .set_voice_renderer_for_test(Arc::new(MalformedRenderer(malformed)));
+    rig.insert_marks();
+    rig.show(phrases_with(raise(3, 100.0)));
+    // 結果を受けたら (失敗として扱うなら failed に、さもなければ列に入る)
+    rig.wait_until("結果を受ける", |session| {
+        session.render_failures_for_test() == 1 || !rendered_ranges(&column(session)).is_empty()
+    });
+    assert_eq!(rig.loaded.session.render_failures_for_test(), 1);
+
+    rig.settle();
+    assert_eq!(rig.started(), 1);
+    assert_whole_source(&rig.loaded.session, 0, 1);
+    rig.assert_plays_the_source("合わない結果の後");
+
+    // 版を変えると、同じキーのジョブを 1 回だけ出し直す (結果がキャッシュに入っていれば、出し直さない)
+    rig.show(phrases_with(|note| gain_on_note(1, raise(3, 100.0)(note))));
+    assert_eq!(rig.started(), 2);
+    rig.wait_until("2 回目の結果", |session| {
+        session.render_failures_for_test() == 1
+    });
+    rig.settle();
+    assert_eq!(rig.started(), 2);
+    rig.assert_plays_the_source("2 回目の合わない結果の後");
+    assert!(rig.events.is_empty());
+}
+
+#[test]
+fn a_result_one_frame_short_is_a_failure() {
+    assert_malformed_result_is_a_failure(Malformed::OneFrameShort);
+}
+
+#[test]
+fn a_result_one_frame_long_is_a_failure() {
+    assert_malformed_result_is_a_failure(Malformed::OneFrameLong);
+}
+
+#[test]
+fn a_result_for_another_range_is_a_failure() {
+    assert_malformed_result_is_a_failure(Malformed::RangeShifted);
+}
+
+// ---- S16 ----
+
+#[test]
+fn s16_manual_equal_to_base_does_not_render() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    rig.insert_marks();
+
+    // 解析値と同じ値の `manual` だけを持つ音符のフレーズは、音源を鳴らし、ジョブを出さない
+    rig.show(phrases_with(equal_manuals));
+    rig.settle();
+    assert_eq!(rig.started(), 0);
+    assert_whole_source(&rig.loaded.session, 0, 1);
+    rig.assert_plays_the_source("解析値と同じ値");
+
+    // 1 音符の中心音高を解析値 + 100 にすると、そのフレーズだけがジョブになる
+    let edited = phrases_with(|note| raise(3, 100.0)(equal_manuals(note)));
+    rig.show(edited.clone());
+    assert_eq!(rig.started(), 1);
+    rig.wait_rendered(&[B_RANGE]);
+    let direct = rig.direct(&edited[1], B_RANGE);
+    let expected = rig.replaced(&[(B_RANGE, &direct.samples)]);
+    rig.assert_plays(100, &expected, "1 音符を編集");
+    let before = rig.column();
+
+    // ほかの音符の `manual` (解析値と同じ値) の有無だけ違う版でも、同じ結果を使い、ジョブは 1 のまま
+    rig.show(phrases_with(raise(3, 100.0)));
+    rig.settle();
+    assert_eq!(rig.started(), 1);
+    assert!(Arc::ptr_eq(&before, &rig.column()), "列を使い回す");
+    rig.assert_plays(100, &expected, "manual の有無だけが違う版");
+}
+
+// ---- キャッシュ ----
+
+fn both_edited(note: Note) -> Note {
+    raise(1, 100.0)(raise(3, 100.0)(note))
+}
+
+#[test]
+fn two_edited_phrases_with_a_cache_for_one_settle() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    rig.loaded
+        .session
+        .set_render_cache_capacity_for_test(RESULT_BYTES);
+    let (renderer, gate) = RecordingRenderer::gated();
+    rig.loaded.session.set_voice_renderer_for_test(renderer);
+    rig.insert_marks();
+    let edited = phrases_with(both_edited);
+    rig.show(edited.clone());
+    // 結果を 1 つずつ、受けてから次を出す (2 つが同時に届いて、取りこぼしが隠れないように)
+    rig.release_one_by_one(&gate, 2);
+    rig.wait_rendered(&[A_RANGE, B_RANGE]);
+
+    // `poll` と、ピッチマークが加わったときの作り直しを重ねても、ジョブは増えない
+    for _ in 0..10 {
+        rig.complete_marks();
+        rig.poll();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(rig.started(), 2);
+    assert_eq!(rendered_ranges(&rig.column()), vec![A_RANGE, B_RANGE]);
+    let a = rig.direct(&edited[0], A_RANGE);
+    let b = rig.direct(&edited[1], B_RANGE);
+    let expected = rig.replaced(&[(A_RANGE, &a.samples), (B_RANGE, &b.samples)]);
+    rig.assert_plays(100, &expected, "2 つのレンダリング結果");
+}
+
+#[test]
+fn an_oversized_result_plays_and_is_not_rendered_again() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    rig.loaded.session.set_render_cache_capacity_for_test(1_000);
+    rig.insert_marks();
+    let edited = phrases_with(raise(3, 100.0));
+    rig.show(edited.clone());
+    rig.wait_rendered(&[B_RANGE]);
+    rig.settle();
+
+    assert_eq!(rig.started(), 1);
+    let direct = rig.direct(&edited[1], B_RANGE);
+    let expected = rig.replaced(&[(B_RANGE, &direct.samples)]);
+    rig.assert_plays(100, &expected, "上限より大きい結果");
+
+    // 列にある間は、版が変わっても (音量を替えても) 出し直さない
+    assert!(rig.loaded.session.apply(Command::SetVolume {
+        track: rig.loaded.track,
+        db: -6.0,
+    }));
+    rig.settle();
+    assert_eq!(rig.started(), 1);
+    assert_eq!(rendered_ranges(&rig.column()), vec![B_RANGE]);
+}
+
+#[test]
+fn two_oversized_results_settle_without_rendering_again() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    rig.loaded.session.set_render_cache_capacity_for_test(1_000);
+    let (renderer, gate) = RecordingRenderer::gated();
+    rig.loaded.session.set_voice_renderer_for_test(renderer);
+    rig.insert_marks();
+    rig.show(phrases_with(both_edited));
+    // 結果を 1 つずつ、受けてから次を出す。 キャッシュに入らない結果は、列にある間は鳴り続けなければならない
+    rig.release_one_by_one(&gate, 2);
+    rig.wait_rendered(&[A_RANGE, B_RANGE]);
+    rig.settle();
+
+    assert_eq!(rig.started(), 2);
+    assert_eq!(rendered_ranges(&rig.column()), vec![A_RANGE, B_RANGE]);
+}
+
+#[test]
+fn a_result_in_the_column_stays_recent_in_the_cache() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    rig.loaded
+        .session
+        .set_render_cache_capacity_for_test(2 * RESULT_BYTES);
+    rig.insert_marks();
+    let a_only = phrases_with(raise(1, 100.0));
+
+    // A (最初に入れた)、次に C を入れる。 キャッシュは結果 2 つで満杯
+    rig.show(a_only.clone());
+    rig.wait_rendered(&[A_RANGE]);
+    rig.show(phrases_with(|note| raise(5, 100.0)(raise(1, 100.0)(note))));
+    rig.wait_rendered(&[A_RANGE, C_RANGE]);
+    assert_eq!(rig.started(), 2);
+
+    // C を列から外し、A だけを列に残して、A を使用中の結果から引き続ける (キャッシュからは引かない)
+    rig.show(a_only.clone());
+    for _ in 0..5 {
+        rig.complete_marks();
+        rig.poll();
+    }
+    assert_eq!(rig.started(), 2);
+    assert_eq!(rendered_ranges(&rig.column()), vec![A_RANGE]);
+
+    // B を入れると、列にない古い C が外れ、列にある A は残る
+    rig.show(phrases_with(both_edited));
+    rig.wait_rendered(&[A_RANGE, B_RANGE]);
+    assert_eq!(rig.started(), 3);
+
+    // A が列から消えて戻っても、キャッシュに当たって出し直さない
+    rig.show(phrases_with(|note| note));
+    assert!(rendered_ranges(&rig.column()).is_empty());
+    rig.show(a_only);
+    assert_eq!(rig.started(), 3);
+    assert_eq!(rendered_ranges(&rig.column()), vec![A_RANGE]);
+}
+
+#[test]
+fn tracks_sharing_a_result_get_the_same_rendered_view() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    rig.insert_marks();
+    // 同じ音源の歌ってみたボーカルをもう 1 本加える
+    assert!(rig.loaded.session.apply(Command::AddTrack {
+        role: TrackRole::CoverVocal,
+        source: rig.source,
+        name: "second".to_owned(),
+    }));
+    rig.show(phrases_with(raise(3, 100.0)));
+    assert_eq!(rig.started(), 1, "同じキーのジョブは 1 つ");
+    rig.wait_until("2 本のレンダリング", |session| {
+        let tracks = &session.playback().snapshot().tracks;
+        tracks.len() == 2
+            && tracks
+                .iter()
+                .all(|track| rendered_ranges(&track.segments) == [B_RANGE])
+    });
+
+    let tracks = &rig.loaded.session.playback().snapshot().tracks;
+    assert!(
+        tracks[0].segments[1].same_content(&tracks[1].segments[1]),
+        "同じ結果は 1 つの RenderedView を共有する"
+    );
+}
+
+#[test]
+fn s6_cache_hit_and_eviction() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    rig.loaded
+        .session
+        .set_render_cache_capacity_for_test(RESULT_BYTES);
+    rig.insert_marks();
+    let unedited = phrases_with(|note| note);
+    let a_edited = phrases_with(raise(1, 100.0));
+    let b_edited = phrases_with(raise(3, 100.0));
+    rig.show(unedited);
+    let files_before = files_under(tmp.path());
+
+    // フレーズ A を編集 → レンダリング (1)
+    rig.show(a_edited.clone());
+    rig.wait_rendered(&[A_RANGE]);
+    assert_eq!(rig.started(), 1);
+    let a = rig.direct(&a_edited[0], A_RANGE);
+    let expected_a = rig.replaced(&[(A_RANGE, &a.samples)]);
+    rig.assert_plays(100, &expected_a, "A のレンダリング");
+    let snapshot_with_a = Arc::clone(rig.loaded.session.playback().snapshot());
+
+    // Undo → Redo で同じキー: キャッシュに当たり、出し直さない (すぐに結果の列になる)
+    assert!(rig.loaded.session.undo());
+    assert!(rendered_ranges(&rig.column()).is_empty());
+    assert!(rig.loaded.session.redo());
+    assert_eq!(rig.started(), 1);
+    assert_eq!(rendered_ranges(&rig.column()), vec![A_RANGE]);
+
+    // フレーズ B を編集 → (2)。 キャッシュは結果 1 つ分なので、A が外れる
+    rig.show(b_edited.clone());
+    rig.wait_rendered(&[B_RANGE]);
+    assert_eq!(rig.started(), 2);
+    let b = rig.direct(&b_edited[1], B_RANGE);
+    let expected_b = rig.replaced(&[(B_RANGE, &b.samples)]);
+    rig.assert_plays(100, &expected_b, "B のレンダリング");
+
+    // 外れた A を持つスナップショットのコールバックは、鳴り続ける
+    rig.loaded
+        .session
+        .engine_handle()
+        .swap_snapshot(snapshot_with_a);
+    rig.assert_plays(100, &expected_a, "外れた A を持つスナップショット");
+
+    // A に戻すと、外れた結果をレンダリングし直す (3)
+    rig.show(a_edited);
+    rig.wait_rendered(&[A_RANGE]);
+    assert_eq!(rig.started(), 3);
+    rig.assert_plays(100, &expected_a, "A に戻した後");
+
+    // アプリのキャッシュのフォルダ (一時フォルダの下) にレンダリング結果のファイルはできない
+    assert_eq!(files_under(tmp.path()), files_before);
+    assert!(rig.events.is_empty());
+}
+
+// ---- S5 ----
+
+/// 音量 -20 dB の係数 (10 の -1 乗)。
+const MINUS_20_DB: f32 = 0.1;
+
+fn scaled(samples: &[f32], gain: f32) -> Vec<f32> {
+    samples.iter().map(|sample| sample * gain).collect()
+}
+
+fn set_volume(rig: &mut Rig, db: f64) {
+    assert!(rig.loaded.session.apply(Command::SetVolume {
+        track: rig.loaded.track,
+        db,
+    }));
+}
+
+/// 前提: 2 つの出力がビット単位で違う (違わなければ、「直前の版のまま」を確かめられない)。
+#[track_caller]
+fn assert_differs(a: &[f32], b: &[f32]) {
+    assert!(
+        a.iter().zip(b).any(|(x, y)| x.to_bits() != y.to_bits()),
+        "2 つの出力が同じ"
+    );
+}
+
+/// 列が `[0, TOTAL)` を覆う `Source` の 1 要素。
+#[track_caller]
+fn assert_source_column(rig: &Rig) {
+    let segments = rig.column();
+    assert_eq!(segments.len(), 1, "要素の数");
+    assert_eq!(segments[0].range, span_of(0, TOTAL as u64));
+    assert!(is_source(&segments[0]), "音源を参照する");
+}
+
+#[test]
+fn s5_the_previous_list_plays_until_rendering_finishes() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    // 版 2 と版 3・4 の待ちで、2 つのジョブを同時にレンダラーへ入れるので、スレッド数を 2 に決める
+    rig.loaded.session.set_worker_threads_for_test(2);
+    // ジョブごとに門を持つ (版 1 から版 4 の順に、門 0 から門 3)。 完了の順を決めて確かめる
+    let (renderer, gates) = SequencedRenderer::new(4, false);
+    rig.loaded
+        .session
+        .set_voice_renderer_for_test(renderer.clone());
+    rig.insert_marks();
+
+    // 版 1: レンダリングを終えて鳴らす
+    let v1 = phrases_with(raise(3, 100.0));
+    rig.show(v1.clone());
+    gates[0].send(()).expect("レンダラーが待っている");
+    rig.wait_rendered(&[B_RANGE]);
+    let expected_v1 = rig.expected_b(&v1);
+    rig.assert_plays(100, &expected_v1, "版 1");
+    let column_v1 = rig.column();
+
+    // 版 2: 門が閉じている間 (レンダリングが終わるまで) は、版 1 の列を鳴らす
+    let v2 = phrases_with(raise(3, 200.0));
+    let expected_v2 = rig.expected_b(&v2);
+    assert_differs(&expected_v1, &expected_v2);
+    rig.show(v2.clone());
+    assert_eq!(rig.started(), 2);
+    rig.wait_until("版 2 のレンダリングが始まる", |_| {
+        renderer.entered() == 2
+    });
+    rig.settle();
+    assert!(Arc::ptr_eq(&column_v1, &rig.column()), "直前の列のまま");
+    rig.assert_plays(100, &expected_v1, "版 2 の待ち (バッファ 100)");
+    rig.assert_plays(4096, &expected_v1, "版 2 の待ち (バッファ 4096)");
+
+    // 待ちの間の音量の変更は、待たずに出力の大きさに反映される (-20 dB は 0.1 倍)
+    set_volume(&mut rig, -20.0);
+    assert!(Arc::ptr_eq(&column_v1, &rig.column()), "直前の列のまま");
+    rig.assert_plays(
+        100,
+        &scaled(&expected_v1, MINUS_20_DB),
+        "待ちの間の音量 -20 dB",
+    );
+    set_volume(&mut rig, 0.0);
+    rig.assert_plays(100, &expected_v1, "待ちの間の音量を戻した後");
+
+    // 終わると、版 2 の結果になる
+    gates[1].send(()).expect("レンダラーが待っている");
+    rig.wait_until("版 2 の結果", |session| {
+        !Arc::ptr_eq(&column(session), &column_v1)
+    });
+    assert_eq!(rendered_ranges(&rig.column()), vec![B_RANGE]);
+    rig.assert_plays(100, &expected_v2, "版 2 の結果");
+    assert_eq!(rig.started(), 2);
+    let column_v2 = rig.column();
+
+    // 版 3 の待ちの間に版 4 にすると、版 3 の結果は使わず、最後は版 4 の結果になる (版 3 を先に終わらせる)
+    let v3 = phrases_with(raise(3, 300.0));
+    let v4 = phrases_with(raise(3, 400.0));
+    let expected_v4 = rig.expected_b(&v4);
+    assert_differs(&expected_v2, &expected_v4);
+    rig.show(v3);
+    assert_eq!(rig.started(), 3);
+    rig.wait_until("版 3 のレンダリングが始まる", |_| {
+        renderer.entered() == 3
+    });
+    rig.show(v4);
+    assert_eq!(rig.started(), 4);
+    rig.wait_until("版 4 のレンダリングが始まる", |_| {
+        renderer.entered() == 4
+    });
+    rig.settle();
+    assert!(Arc::ptr_eq(&column_v2, &rig.column()), "直前の列のまま");
+    rig.assert_plays(100, &expected_v2, "版 3・4 の待ち");
+
+    // 版 3 の結果だけが届いても、版 4 の待ちは解けず、列は版 2 のまま
+    gates[2].send(()).expect("レンダラーが待っている");
+    rig.wait_until("版 3 のレンダリングが終わる", |_| {
+        renderer.finished() == 3
+    });
+    rig.settle();
+    assert!(Arc::ptr_eq(&column_v2, &rig.column()), "直前の列のまま");
+    rig.assert_plays(100, &expected_v2, "版 3 の結果が届いた後");
+
+    // 版 4 の結果が届くと、版 4 の結果になり、その後も変わらない
+    gates[3].send(()).expect("レンダラーが待っている");
+    rig.wait_until("版 4 の結果", |session| {
+        !Arc::ptr_eq(&column(session), &column_v2)
+    });
+    assert_eq!(rendered_ranges(&rig.column()), vec![B_RANGE]);
+    rig.assert_plays(100, &expected_v4, "版 4 の結果");
+    let column_v4 = rig.column();
+    rig.settle();
+    assert!(Arc::ptr_eq(&column_v4, &rig.column()), "版 4 の列のまま");
+    rig.assert_plays(100, &expected_v4, "版 4 の結果の後");
+    assert_eq!(rig.started(), 4);
+    assert!(rig.events.is_empty());
+}
+
+#[test]
+fn s5_a_track_without_a_previous_list_plays_the_source() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    // 結果をキャッシュに残さない (トラックを削除した後、結果を使い回せないように)
+    rig.loaded.session.set_render_cache_capacity_for_test(1_000);
+    let (renderer, gates) = SequencedRenderer::new(4, false);
+    rig.loaded
+        .session
+        .set_voice_renderer_for_test(renderer.clone());
+    rig.insert_marks();
+
+    // 読み込んだ直後に編集値を持たせた版: 終わるまで音源を鳴らし、終わると結果を鳴らす
+    let edited = phrases_with(raise(3, 100.0));
+    let expected = rig.expected_b(&edited);
+    assert_differs(&expected, &rig.samples);
+    rig.show(edited);
+    rig.wait_until("レンダリングが始まる", |_| {
+        renderer.entered() == 1
+    });
+    rig.settle();
+    assert_whole_source(&rig.loaded.session, 0, 1);
+    rig.assert_plays_the_source("読み込んだ直後の待ち");
+    gates[0].send(()).expect("レンダラーが待っている");
+    rig.wait_rendered(&[B_RANGE]);
+    rig.assert_plays(100, &expected, "読み込んだ直後の結果");
+    assert_eq!(rig.started(), 1);
+
+    // トラックを削除して Undo で戻した直後: 直前の列がなく、結果も残っていないので、終わるまで音源を鳴らす
+    assert!(rig.loaded.session.apply(Command::RemoveTrack {
+        track: rig.loaded.track,
+    }));
+    assert!(rig.loaded.session.undo());
+    assert_eq!(rig.started(), 2);
+    rig.wait_until("レンダリングが始まる (2 回目)", |_| {
+        renderer.entered() == 2
+    });
+    rig.settle();
+    assert_source_column(&rig);
+    rig.assert_plays_the_source("削除して戻した直後の待ち");
+    gates[1].send(()).expect("レンダラーが待っている");
+    rig.wait_rendered(&[B_RANGE]);
+    rig.assert_plays(100, &expected, "削除して戻した後の結果");
+    assert_eq!(rig.started(), 2);
+
+    // Undo でトラックを加える前まで戻し、Redo で編集値を持つ版に戻した直後も、結果が残っていないので、終わるまで音源を鳴らす
+    assert!(rig.loaded.session.undo());
+    assert!(rig.loaded.session.undo());
+    assert!(rig.loaded.session.redo());
+    assert!(rig.loaded.session.redo());
+    assert_eq!(rig.started(), 3);
+    rig.wait_until("レンダリングが始まる (3 回目)", |_| {
+        renderer.entered() == 3
+    });
+    rig.settle();
+    assert_source_column(&rig);
+    rig.assert_plays_the_source("Redo で戻した直後の待ち");
+    gates[2].send(()).expect("レンダラーが待っている");
+    rig.wait_rendered(&[B_RANGE]);
+    rig.assert_plays(100, &expected, "Redo で戻した後の結果");
+    assert_eq!(rig.started(), 3);
+    assert!(rig.events.is_empty());
+}
+
+// ---- ワーカープールのスレッド数 ----
+
+/// 版 1 と版 2 (どちらもフレーズ B の中心音高が違うので、別のキーのジョブ) を出した後、ジョブがレンダラーに入った数が
+/// `want` で落ち着くまで待つ。
+fn show_two_versions_and_wait(rig: &mut Rig, renderer: &SequencedRenderer, want: usize) {
+    rig.show(phrases_with(raise(3, 100.0)));
+    rig.wait_until("1 つ目のレンダリングが始まる", |_| {
+        renderer.entered() >= 1
+    });
+    rig.show(phrases_with(raise(3, 200.0)));
+    assert_eq!(rig.started(), 2);
+    // 入れるなら、入るのを待つ。 入れないなら、少し待っても入らないことを確かめる
+    let deadline = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < deadline && renderer.entered() < want {
+        rig.poll();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn one_worker_thread_renders_one_job_at_a_time() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    rig.loaded.session.set_worker_threads_for_test(1);
+    let (renderer, gates) = SequencedRenderer::new(2, false);
+    rig.loaded
+        .session
+        .set_voice_renderer_for_test(renderer.clone());
+    rig.insert_marks();
+
+    show_two_versions_and_wait(&mut rig, &renderer, 2);
+    // 1 つ目が門で止まっている間、2 つ目は始まらない
+    assert_eq!(renderer.entered(), 1);
+
+    // 1 つ目が終わると、2 つ目が始まる
+    gates[0].send(()).expect("レンダラーが待っている");
+    rig.wait_until("2 つ目のレンダリングが始まる", |_| {
+        renderer.entered() == 2
+    });
+    gates[1].send(()).expect("レンダラーが待っている");
+    rig.wait_rendered(&[B_RANGE]);
+}
+
+#[test]
+fn two_worker_threads_render_two_jobs_at_once() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    rig.loaded.session.set_worker_threads_for_test(2);
+    let (renderer, gates) = SequencedRenderer::new(2, false);
+    rig.loaded
+        .session
+        .set_voice_renderer_for_test(renderer.clone());
+    rig.insert_marks();
+
+    show_two_versions_and_wait(&mut rig, &renderer, 2);
+    // どちらの門も閉じたまま、2 つのジョブがレンダラーに入っている
+    assert_eq!(renderer.entered(), 2);
+    assert_eq!(renderer.finished(), 0);
+
+    for gate in &gates {
+        gate.send(()).expect("レンダラーが待っている");
+    }
+    rig.wait_rendered(&[B_RANGE]);
+}
+
+// ---- S12 ----
+
+/// 差し替えの前のジョブの結果であることを示す、本物ではないサンプルの値。
+const STALE_SAMPLE: f32 = 0.25;
+
+/// 呼ばれた順 (0 から) に、順番ごとの門を通ってから描くレンダラー。 `stale_first` なら、順番 0 (差し替えの前のジョブ)
+/// だけ、本物ではない印 (`STALE_SAMPLE`) の結果を返す。 入った数と、描き終えた数を数える。
+struct SequencedRenderer {
+    entered: AtomicUsize,
+    finished: AtomicUsize,
+    gates: Vec<Receiver<()>>,
+    stale_first: bool,
+}
+
+impl SequencedRenderer {
+    /// `count` 個の門を持つレンダラーと、それぞれの門を開ける送り口。
+    fn new(count: usize, stale_first: bool) -> (Arc<SequencedRenderer>, Vec<Sender<()>>) {
+        let (senders, receivers): (Vec<_>, Vec<_>) = (0..count)
+            .map(|_| crossbeam_channel::unbounded::<()>())
+            .unzip();
+        let renderer = Arc::new(SequencedRenderer {
+            entered: AtomicUsize::new(0),
+            finished: AtomicUsize::new(0),
+            gates: receivers,
+            stale_first,
+        });
+        (renderer, senders)
+    }
+
+    fn entered(&self) -> usize {
+        self.entered.load(Ordering::SeqCst)
+    }
+
+    fn finished(&self) -> usize {
+        self.finished.load(Ordering::SeqCst)
+    }
+}
+
+impl VoiceRenderer for SequencedRenderer {
+    fn method(&self) -> &'static str {
+        "sequenced-1"
+    }
+
+    fn render(&self, input: &PhraseRenderInput<'_>) -> RenderedSegment {
+        let index = self.entered.fetch_add(1, Ordering::SeqCst);
+        if let Some(gate) = self.gates.get(index) {
+            let _ = gate.recv_timeout(WAIT_LIMIT);
+        }
+        let rendered = if self.stale_first && index == 0 {
+            let frames = (input.range.end.0 - input.range.start.0) as usize;
+            RenderedSegment {
+                range: input.range,
+                samples: vec![STALE_SAMPLE; frames],
+            }
+        } else {
+            PsolaRenderer.render(input)
+        };
+        self.finished.fetch_add(1, Ordering::SeqCst);
+        rendered
+    }
+}
+
+/// 編集値を持つフレーズ B のレンダリングを、門の前で止めた状態 (順番 0 のジョブが入っている)。
+fn stalled_rig(tmp: &TempDir) -> (Rig, Arc<SequencedRenderer>, Vec<Sender<()>>) {
+    let mut rig = Rig::new(tmp);
+    // 差し替えの前のジョブと新しいジョブを同時にレンダラーへ入れるので、スレッド数を 2 に決める
+    rig.loaded.session.set_worker_threads_for_test(2);
+    let (renderer, gates) = SequencedRenderer::new(2, true);
+    rig.loaded
+        .session
+        .set_voice_renderer_for_test(renderer.clone());
+    rig.insert_marks();
+    rig.show(phrases_with(raise(3, 100.0)));
+    rig.wait_until(
+        "差し替えの前のレンダリングが始まる",
+        |_| renderer.entered() == 1,
+    );
+    (rig, renderer, gates)
+}
+
+/// ドキュメントを差し替えた後 (同じ音源・同じ編集値のフレーズ B が、新しいドキュメントにもある) に、差し替えの前のジョブが
+/// 終わっても、その結果が新しいドキュメントの列に使われず、新しいジョブの結果が使われること。
+#[track_caller]
+fn assert_stale_result_is_not_used(
+    rig: &mut Rig,
+    renderer: &SequencedRenderer,
+    gates: &[Sender<()>],
+) {
+    // 新しいドキュメントのジョブ (順番 1) が、差し替えの前のジョブ (順番 0) とは別に出ている
+    rig.wait_until(
+        "新しいドキュメントのレンダリングが始まる",
+        |_| renderer.entered() == 2,
+    );
+    assert_eq!(rig.started(), 2);
+
+    // 差し替えの前のジョブだけを終わらせる: その結果は列に使われない (新しいジョブは待ちのまま)
+    gates[0].send(()).expect("レンダラーが待っている");
+    rig.wait_until(
+        "差し替えの前のレンダリングが終わる",
+        |_| renderer.finished() == 1,
+    );
+    rig.settle();
+    assert_source_column(rig);
+    rig.assert_plays_the_source("差し替えの前の結果が届いた後");
+
+    // 新しいジョブが終わると、その結果 (本物の描画) になる。 差し替えの前の印の結果にならない
+    gates[1].send(()).expect("レンダラーが待っている");
+    rig.wait_rendered(&[B_RANGE]);
+    let edited = phrases_with(raise(3, 100.0));
+    let expected = rig.expected_b(&edited);
+    assert_differs(&expected, &rig.samples);
+    rig.assert_plays(100, &expected, "新しいジョブの結果");
+    assert_eq!(rig.started(), 2);
+}
+
+#[test]
+fn s12_results_from_before_a_new_project_are_not_used() {
+    let tmp = TempDir::new("render-playback");
+    let (mut rig, renderer, gates) = stalled_rig(&tmp);
+
+    // 新規プロジェクトにして、同じ音源を読み込み直し、同じ編集値を持たせる
+    assert!(rig.loaded.session.new_project());
+    assert!(rig.loaded.session.document().tracks().is_empty());
+    let path = tmp.path().join("voice.wav");
+    load_and_wait(&mut rig.loaded.session, TrackRole::CoverVocal, &path);
+    assert_eq!(rig.loaded.session.document().tracks()[0].source, rig.source);
+    let analysis = rig.loaded.session.insert_analysis_frames(analysis_frames());
+    assert_eq!(analysis, rig.analysis);
+    rig.insert_marks();
+    rig.show(phrases_with(raise(3, 100.0)));
+
+    assert_stale_result_is_not_used(&mut rig, &renderer, &gates);
+}
+
+#[test]
+fn s12_results_from_before_opening_another_project_are_not_used() {
+    let tmp = TempDir::new("render-playback");
+    let (mut rig, renderer, gates) = stalled_rig(&tmp);
+
+    // 同じ編集値を持つ版を保存して開く (開いたドキュメントにも、同じキーのフレーズ B がある)
+    let dir = tmp.path().join("s12.voxproj");
+    assert!(rig.loaded.session.save_project(
+        dir.clone(),
+        ViewSettings::default(),
+        tmp.path().to_path_buf(),
+        false
+    ));
+    rig.wait_until("保存", |session| !session.is_saving());
+    assert!(
+        rig.events
+            .contains(&SessionEvent::ProjectSaved { path: dir.clone() }),
+        "保存できた"
+    );
+    assert!(rig.loaded.session.open_project(dir.clone()).is_some());
+    rig.wait_until("開く", |session| !session.is_opening());
+    assert!(
+        rig.events.contains(&SessionEvent::ProjectOpened {
+            path: dir,
+            view: ViewSettings::default()
+        }),
+        "開けた"
+    );
+
+    assert_stale_result_is_not_used(&mut rig, &renderer, &gates);
+}

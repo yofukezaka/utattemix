@@ -38,7 +38,7 @@ fn constant_track(value: f32) -> TrackPlayback {
 }
 
 fn resamplers(track: &TrackPlayback, output_rate: u32, active: bool, spare: bool) -> EngineMessage {
-    let rate = track.segment.sample_rate();
+    let rate = track.sample_rate();
     let make = || Box::new(Resampler::new(rate, output_rate, 1));
     EngineMessage::Resamplers(ResamplerDelivery {
         track: track.track,

@@ -13,7 +13,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use crate::engine::Shared;
-use crate::snapshot::{SegmentSamples, scale_rounded};
+use crate::snapshot::{SegmentContent, SegmentSamples, scale_rounded};
 
 /// 先読みする長さ (秒)。
 const LOOKAHEAD_SECONDS: u64 = 2;
@@ -169,8 +169,7 @@ impl Prefetcher {
         let snapshot = self.shared.latest.load_full();
         let mut ranges = Vec::new();
         for track in &snapshot.tracks {
-            let segment = &*track.segment;
-            let track_rate = segment.sample_rate();
+            let track_rate = track.sample_rate();
             for range in output_ranges(&trigger).into_iter().flatten() {
                 // 出力時刻のフレームをトラックのサンプル番号にする (開始位置補正を引く)。
                 let convert = |frame: u64| {
@@ -178,10 +177,19 @@ impl Prefetcher {
                     u64::try_from((time - i128::from(track.mix.offset.0)).max(0))
                         .unwrap_or(u64::MAX)
                 };
-                let converted = convert(range.start)..convert(range.end).min(segment.frames().0);
-                if converted.start < converted.end {
-                    touch(segment, &converted);
-                    ranges.push(converted);
+                let converted = convert(range.start)..convert(range.end).min(track.frames().0);
+                // 範囲を要素ごとに切り分け、音源を指す要素 (`Source`) の分だけ先読みする。 レンダリング結果
+                // (`Rendered`) はヒープ上にあり、先読みは要らない。
+                for segment in track.segments.iter() {
+                    let SegmentContent::Source(samples) = &segment.content else {
+                        continue;
+                    };
+                    let part = converted.start.max(segment.range.start.0)
+                        ..converted.end.min(segment.range.end.0);
+                    if part.start < part.end {
+                        touch(&**samples, &part);
+                        ranges.push(part);
+                    }
                 }
             }
         }

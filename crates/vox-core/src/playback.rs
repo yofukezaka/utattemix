@@ -20,8 +20,7 @@ use vox_engine::{
     Resampler, ResamplerDelivery, TrackMix, TrackPlayback, Transport, TransportCommand,
     TransportState,
 };
-use vox_model::{Document, Seconds, SourceFrame, SourceHash, SourceRange, TrackId};
-use vox_render::{RenderCache, SourceSamples};
+use vox_model::{Document, Seconds, SourceHash, TrackId};
 
 use crate::audio_settings::{
     AudioSettings, BufferChoice, DeviceChoice, RateChoice, RateFallback, cover_vocal_rate,
@@ -32,9 +31,10 @@ use crate::output_worker::{
     ReopenRequest, Request, TrackToResample, closed_rate_of, convert_state, needs_resampler,
 };
 use crate::registry::SourceRegistry;
+use crate::segment_planner::{RenderInputs, SegmentPlanner};
 use crate::session::{SessionConfig, SessionEvent};
 use crate::settings_store::{SettingsLoad, SettingsWriter, read_settings};
-use crate::source_adapter::{PcmSource, SegmentView};
+use crate::worker_pool::WorkerPool;
 
 /// 待ちの上限。 止まったテストを失敗させるためだけの値。
 const WAIT_LIMIT: Duration = Duration::from_secs(30);
@@ -139,7 +139,8 @@ pub(crate) struct Playback {
     rate_check_pending: bool,
 
     // ---- 再生用スナップショット ----
-    render_cache: RenderCache,
+    /// トラックごとの列の計画と、レンダリングのジョブ・結果の置き場。
+    planner: SegmentPlanner,
     tracks: HashMap<TrackId, TrackPlayback>,
     /// `tracks` の各入力が作られたソース (前の入力を引き継ぐときに、同じソースかを確かめる)。
     track_sources: HashMap<TrackId, SourceHash>,
@@ -154,7 +155,7 @@ pub(crate) struct Playback {
 
 impl Playback {
     /// 設定を読み、最初のストリームを開く (ウィンドウを出す前の起動処理として、UI スレッドで行う)。
-    pub(crate) fn new(config: &SessionConfig) -> Playback {
+    pub(crate) fn new(config: &SessionConfig, pool: Arc<WorkerPool>) -> Playback {
         let (settings, unreadable) = match read_settings(
             &config.settings_dir,
             config.settings_fs.as_ref(),
@@ -248,7 +249,7 @@ impl Playback {
             last_transport_pushed: 0,
             selection: None,
             rate_check_pending: false,
-            render_cache: RenderCache::new(),
+            planner: SegmentPlanner::new(pool),
             tracks: HashMap::new(),
             track_sources: HashMap::new(),
             snapshot,
@@ -318,13 +319,43 @@ impl Playback {
     }
 
     pub(crate) fn render_count(&self) -> u64 {
-        self.render_cache.render_count()
+        self.planner.render_count()
     }
 
-    /// レンダリングキャッシュにセグメントがあるソースの集合 (テスト用)。
+    /// 音源を参照するセグメントの台帳にセグメントがあるソースの集合 (テスト用)。
     #[cfg(test)]
     pub(crate) fn cached_render_sources(&self) -> HashSet<SourceHash> {
-        self.render_cache.cached_sources()
+        self.planner.cached_sources()
+    }
+
+    /// これまでに出したレンダリングのジョブの数 (テスト用)。
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub(crate) fn render_jobs_started(&self) -> u64 {
+        self.planner.jobs_started()
+    }
+
+    /// 今のドキュメントの版で失敗したレンダリングの数 (テスト用)。
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub(crate) fn render_failures(&self) -> usize {
+        self.planner.failed_count()
+    }
+
+    /// レンダリングの手法を差し替える (テスト用)。
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub(crate) fn set_voice_renderer(&mut self, renderer: Arc<dyn vox_render::VoiceRenderer>) {
+        self.planner.set_renderer(renderer);
+    }
+
+    /// レンダリングのジョブを動かすワーカープールを替える (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn set_worker_pool(&mut self, pool: Arc<crate::worker_pool::WorkerPool>) {
+        self.planner.set_pool(pool);
+    }
+
+    /// レンダリング結果のキャッシュの容量を替える (テスト用)。
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub(crate) fn set_render_cache_capacity(&mut self, bytes: usize) {
+        self.planner.set_cache_capacity(bytes);
     }
 
     #[cfg(test)]
@@ -400,12 +431,44 @@ impl Playback {
     ///   と、開始位置補正・フェードインアウトのどれかが変わったトラックに、セッションのカウンターを 1 増やした
     ///   値を振る。 それ以外のトラックは前の値のままで、エンジンはリサンプラーを作り直さない。
     /// - 歌ってみたボーカルのレートと、トラックの増減による「ボーカル音源に合わせる」の見直しも、この経路で行う。
+    /// - 列の中身 (音源を参照する要素とレンダリング結果の要素) は、入力の版番号を変えずに作り直す。 版が変わったので、
+    ///   失敗したレンダリングのキーは忘れる。
     pub(crate) fn document_changed(
         &mut self,
         old: &Document,
         new: &Document,
         registry: &SourceRegistry,
+        inputs: &RenderInputs,
     ) {
+        self.planner.begin_version();
+        self.rebuild(old, new, registry, inputs);
+    }
+
+    /// 版を変えずに、列を作り直して差し替える (ピッチマークが加わったとき、レンダリングの結果を受けたとき、再リンクが
+    /// 完了したとき)。 失敗した
+    /// レンダリングのキーは忘れない。 入力の版番号は変えない。
+    pub(crate) fn refresh(
+        &mut self,
+        document: &Document,
+        registry: &SourceRegistry,
+        inputs: &RenderInputs,
+    ) {
+        self.rebuild(document, document, registry, inputs);
+    }
+
+    /// 終わったレンダリングのジョブの結果を受ける。 1 つでも受けたら真 (呼び出し側が `refresh` を呼ぶ)。
+    pub(crate) fn poll_renders(&mut self) -> bool {
+        self.planner.poll_renders()
+    }
+
+    fn rebuild(
+        &mut self,
+        old: &Document,
+        new: &Document,
+        registry: &SourceRegistry,
+        inputs: &RenderInputs,
+    ) {
+        self.planner.begin_plan();
         let any_solo = new.tracks().iter().any(|track| track.solo);
         let mut kept = HashMap::with_capacity(new.tracks().len());
         let mut ordered = Vec::with_capacity(new.tracks().len());
@@ -434,30 +497,40 @@ impl Playback {
                 .get(&track.id)
                 .filter(|_| self.track_sources.get(&track.id) == Some(&track.source))
                 .cloned();
-            let playback = match (previous, existing) {
-                (Some(before), Some(existing))
+            // 列は、直前の列 (同じソースで残っているもの) を踏まえて計画する。 計画できなければ (登録簿にない)、
+            // 直前の列があればそのまま使う
+            let prior = existing
+                .as_ref()
+                .map(|existing| Arc::clone(&existing.segments));
+            let segments = self
+                .planner
+                .plan_track(track, registry, inputs, prior.as_ref())
+                .or(prior);
+            let playback = match (previous, existing, segments) {
+                (Some(before), Some(existing), Some(segments))
                     if before.offset == track.offset
                         && before.fade_in == track.fade_in
                         && before.fade_out == track.fade_out =>
                 {
-                    TrackPlayback { mix, ..existing }
-                }
-                (Some(_), Some(existing)) => TrackPlayback {
-                    input_version: self.next_input_version(),
-                    mix,
-                    ..existing
-                },
-                _ => {
-                    let Some(segment) = self.render_segment(track.source, registry) else {
-                        continue;
-                    };
                     TrackPlayback {
-                        track: track.id,
-                        segment,
-                        input_version: self.next_input_version(),
                         mix,
+                        segments,
+                        ..existing
                     }
                 }
+                (Some(_), Some(existing), Some(segments)) => TrackPlayback {
+                    input_version: self.next_input_version(),
+                    mix,
+                    segments,
+                    ..existing
+                },
+                (_, _, Some(segments)) => TrackPlayback {
+                    track: track.id,
+                    segments,
+                    input_version: self.next_input_version(),
+                    mix,
+                },
+                (_, _, None) => continue,
             };
             kept.insert(track.id, playback.clone());
             ordered.push(playback);
@@ -472,6 +545,8 @@ impl Playback {
             .map(|track| (track.id, track.source))
             .collect();
         self.tracks = kept;
+        self.planner
+            .finish_plan(ordered.iter().map(|track| &track.segments));
         self.snapshot = Arc::new(PlaybackSnapshot { tracks: ordered });
         self.handle.swap_snapshot(Arc::clone(&self.snapshot));
 
@@ -498,40 +573,28 @@ impl Playback {
     /// 再生位置と再生の開始位置を 0 にし、範囲選択を外し、全トラックに新しい入力の版番号を振る
     /// (差し替えの前後で同じ `TrackId` が別のトラックを指しうるため、前の入力を引き継がない)。
     /// 新しいドキュメントのどのトラックも参照しないソースのセグメントは、レンダリングキャッシュから取り除く
-    /// (`document_changed` で新しいセグメントを得る前に行う)。
-    pub(crate) fn document_replaced(&mut self, new: &Document, registry: &SourceRegistry) {
+    /// (`document_changed` で新しいセグメントを得る前に行う。 音源を参照するセグメントの台帳と、レンダリング結果の LRU の両方)。
+    pub(crate) fn document_replaced(
+        &mut self,
+        new: &Document,
+        registry: &SourceRegistry,
+        inputs: &RenderInputs,
+    ) {
         let keep: HashSet<SourceHash> = new.tracks().iter().map(|track| track.source).collect();
-        self.render_cache.retain_sources(&keep);
+        self.planner.replace_document(&keep);
         self.selection = None;
         self.operate(HeldOp::ResetToStart);
         self.tracks.clear();
         self.track_sources.clear();
         self.delivered.clear();
         self.spare_sent.clear();
-        self.document_changed(&Document::new(), new, registry);
+        self.document_changed(&Document::new(), new, registry, inputs);
     }
 
     /// 次の入力の版番号 (セッションに 1 つのカウンターを 1 増やした値)。
     fn next_input_version(&mut self) -> u64 {
         self.version_counter += 1;
         self.version_counter
-    }
-
-    /// ソース全体のセグメントを、レンダリングキャッシュから得る (なければレンダリングする)。
-    /// 登録簿にないソースなら `None`。
-    fn render_segment(
-        &mut self,
-        source: SourceHash,
-        registry: &SourceRegistry,
-    ) -> Option<Arc<SegmentView>> {
-        let pcm = registry.pcm(&source)?;
-        let data: Arc<dyn SourceSamples> = Arc::new(PcmSource(pcm));
-        let range = SourceRange {
-            start: SourceFrame(0),
-            end: SourceFrame(data.frames().0),
-        };
-        let segment = self.render_cache.render(source, data, range);
-        Some(Arc::new(SegmentView::new(segment)))
     }
 
     /// 「ボーカル音源に合わせる」のレートや、そのフォールバックの状況を見直す。
@@ -586,8 +649,8 @@ impl Playback {
         let output_rate = self.rate;
         let tracks = self.snapshot.tracks.clone();
         for track in tracks {
-            let track_rate = track.segment.sample_rate();
-            let channels = track.segment.channels();
+            let track_rate = track.sample_rate();
+            let channels = track.channels();
             if !needs_resampler(track_rate, channels, output_rate) {
                 continue;
             }
@@ -627,8 +690,8 @@ impl Playback {
             else {
                 continue;
             };
-            let track_rate = track.segment.sample_rate();
-            let channels = track.segment.channels();
+            let track_rate = track.sample_rate();
+            let channels = track.channels();
             let key = (track.input_version, track_rate, output_rate);
             if let Some((sent_key, at)) = self.spare_sent.get(&id)
                 && *sent_key == key
@@ -880,8 +943,8 @@ impl Playback {
                 .map(|track| TrackToResample {
                     track: track.track,
                     input_version: track.input_version,
-                    track_rate: track.segment.sample_rate(),
-                    channels: track.segment.channels(),
+                    track_rate: track.sample_rate(),
+                    channels: track.channels(),
                 })
                 .collect(),
         });

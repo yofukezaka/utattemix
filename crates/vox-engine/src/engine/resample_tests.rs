@@ -392,7 +392,7 @@ fn delivery(
     active: bool,
     spare: bool,
 ) -> ResamplerDelivery {
-    let rate = track.segment.sample_rate();
+    let rate = track.sample_rate();
     let make = || Box::new(Resampler::new(rate, output_rate, 1));
     ResamplerDelivery {
         track: track.track,

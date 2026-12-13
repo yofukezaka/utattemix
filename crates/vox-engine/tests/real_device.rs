@@ -222,7 +222,7 @@ fn x2_a_resampled_track_plays_through_the_real_device_without_errors_or_allocati
     handle.swap_snapshot(Arc::new(PlaybackSnapshot {
         tracks: vec![TrackPlayback {
             track: TrackId(1),
-            segment,
+            segments: TrackPlayback::whole_source(segment),
             input_version: 1,
             mix: TrackMix::UNITY,
         }],

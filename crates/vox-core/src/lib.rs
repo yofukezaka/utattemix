@@ -52,6 +52,10 @@ mod registry;
 mod relink;
 #[cfg(test)]
 mod relink_tests;
+mod render_jobs;
+#[cfg(test)]
+mod render_playback_tests;
+mod segment_planner;
 mod session;
 #[cfg(test)]
 mod session_tests;
@@ -59,10 +63,12 @@ mod settings_store;
 #[cfg(test)]
 mod settings_store_tests;
 mod source_adapter;
+mod source_segments;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod test_estimator;
 #[cfg(test)]
 mod test_support;
+mod worker_pool;
 
 pub use audio_settings::{
     AudioSettings, BUFFER_CHOICES, BufferChoice, BufferOption, DeviceChoice, DeviceOption,

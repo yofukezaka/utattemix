@@ -8,7 +8,7 @@ use vox_dsp::ResampleError;
 ///
 /// 各トラックには、開始位置補正とフェード (リサンプルの前。 トラックのサンプルレートのサンプルに当てる)
 /// と、音量・パン・ミュート・ソロの係数 (リサンプルの後。 出力のサンプルレート) を当てる。
-/// トラックのサンプルレートが出力と同じトラックは、セグメントのサンプルを足す。レートが違う
+/// トラックのサンプルレートが出力と同じトラックは、セグメントの列のサンプルを足す。レートが違う
 /// トラックは、`ResamplerBank` のリサンプラーを通した値を足す。既定の係数 (`TrackMix::UNITY`) では、
 /// 設定を持たないときと同じ出力になる。
 pub struct Mixer {
@@ -45,9 +45,8 @@ impl Mixer {
         from: u64,
         out: &mut [f32],
     ) -> Result<(), ResampleError> {
-        let segment = &*track.segment;
         // リサンプルが要るトラック (レートが違うトラック) は、リサンプラーを通す。
-        if segment.sample_rate() != self.output_rate {
+        if track.sample_rate() != self.output_rate {
             return bank.mix_track(track, from, out);
         }
         let Some(input) = TrackInput::of(track) else {
