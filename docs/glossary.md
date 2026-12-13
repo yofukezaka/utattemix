@@ -85,7 +85,7 @@
 | 左の列 (ボーカル編集) | `Layout::vocal_editor_keys` | 「ボーカル編集」の中身の左の列 (音高の目盛り。 トラック一覧と同じ幅)。 「ミキサー」のときと、トラック一覧を隠して幅が 0 のときは `None` |
 | 選択状態 | `SelectionState` | 選んだトラック (`track`)、時間の範囲 (`time`。 `TimeSelection`)、選んだ音符 (`notes`。 `NoteSelection`) を 1 つにまとめた値。 vox-app がドキュメントの外の値として持ち (`VoxApp::selection`。 `crates/vox-app/src/selection.rs`)、Undo/Redo の対象にせず、保存しない。 補正の部分適用 (`selection`) とは別のもの。 以前の `VoxApp::selected_track` と `TimelineState::selection` はここに移した |
 | 選んだ音符 | `NoteSelection` | ボーカル編集の表示対象のトラックの識別子 (`target`)、選んだ音符の識別子 (`NoteId`) の集合 (`ids`)、起点の音符 (`anchor`) を持つ値。 表示対象が変わると空になり、ドキュメントの版が変わると表示対象のトラックにない識別子を外す |
-| 起点の音符 | `NoteSelection::anchor` | 最後にクリックした音符。 Shift+クリックで選ぶ範囲の始まりになる。 なければ `None`。 範囲のドラッグと Ctrl+A では変えない |
+| 起点の音符 | `NoteSelection::anchor` | 最後にクリックまたは Ctrl+クリックした音符。 Shift+クリックで選ぶ範囲の始まりになる。 なければ `None`。 Shift+クリック、範囲のドラッグ、Ctrl+A では変えない |
 | 拡大率 | `pixels_per_second` | タイムラインの 1 秒あたりのピクセル数 |
 | 時間ルーラー | `tick_interval`、`tick_label`、`visible_ticks` | タイムラインの上端の、分・秒の目盛り。 型はなく、目盛りの間隔 (`tick_interval`)・ラベル (`tick_label`)・表示する目盛りの一覧 (`visible_ticks`) を vox-app の `ruler.rs` の関数で求め、`timeline.rs` が描く |
 | 再生位置 | `playhead` | 再生を始める位置、または再生中の位置 (出力時刻) |

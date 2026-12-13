@@ -32,7 +32,7 @@ B・D・F・H を採る。
 - `Note::has_manual_edit` は、今の条件に加えて、`curve_override` が値を持つか、`boundaries_edited` が真なら真にする。 再解析 (`merge_analysis`。 変えない) は、描いたカーブと分割・結合の結果を持つフレーズを残す。 `Note::has_render_edit` は変えない (描いたカーブの判定は f055 が加える)
 - 解析の結果から作る音符は、`curve_override` を `None`、`boundaries_edited` を偽にする
 - `project.json` と `history.bin` のスキーマバージョンを 4 にする。 音符の JSON に `boundaries_edited` (真偽値) を加え、`curve_override` は `null` か、描いた区間の配列 (区間は点の配列、点は `[元音源時刻, 相対値 (セント)]` の 2 要素の配列) とする
-- 版 4 の読み込みでは、`boundaries_edited` が欠けている・真偽値でない、`curve_override` が `null` でも配列でもない・空の配列である、不変条件を満たさない (点が 2 つ未満の区間、元音源時刻が狭義に増えない、`src` の範囲の外、区間が重なるか接する、相対値が数値でない) を不正とする。 `project.json` の不正は「開けない」、`history.bin` の不正は「編集履歴を読み込めなかった」とする。 検査の順は、serde の段階 (欠落と型) の後に、`note_from_json` の `CurveOverride::new` (不変条件) とする
+- 版 4 の読み込みでは、`boundaries_edited` が欠けている・真偽値でない、`curve_override` が `null` でも配列でもない・空の配列である、不変条件を満たさない (点が 2 つ未満の区間、元音源時刻が狭義に増えない、`src` の範囲の外、区間が重なるか接する、相対値が数値でない) を不正とする。 `project.json` の不正は「開けない」、`history.bin` の不正は「編集履歴を読み込めなかった」とする。 検査の順は、serde の段階 (欠落と型) の後に、`note_from_json` の `CurveSpan::new` と `CurveOverride::new` (不変条件) とする
 - 移行は、版 3 の `project.json` と `history.bin` の各音符に `"boundaries_edited": false` を加える。 `curve_override` は版 3 で常に `null` のため変えない。 移行関数 `migrate_project_v3_to_v4` と `migrate_history_v3_to_v4` は `crates/vox-io/src/project.rs` に置き、今の v2→v3 と同じ形 (`fn(Value) -> Value`) で `Migrations::default()` の 2 つの列に足す。 版 1・版 2 は版 3 を経て版 4 にする
 - ADR 0021・0027 の「`curve_override` は常に `null`」を、本決定で置き換える。 `auto`・`quantize`・`original` の 3 つの鍵は変えず、今のとおり常に `null` で書き、`null` だけを読む (2 つ目の設計が、それぞれの層を加えるときに改める)
 
