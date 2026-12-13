@@ -19,6 +19,7 @@ use crate::panels::{self, PanelBorderEnv};
 use crate::shortcut_table::{ShortcutAction, ShortcutTable};
 use crate::timeline::{TimelineEnv, TimelineRects, TimelineRegion};
 use crate::track_list;
+use crate::vocal_editor::vocal_editor_target;
 use crate::wheel::{WheelDelta, WheelModifiers};
 
 /// 1 フレームに届いた入力のうち、タイムラインとパネルが使うもの。 届いた順に処理する。
@@ -365,7 +366,21 @@ impl VoxApp {
             return;
         }
         let text_edit_focused = ctx.text_edit_focused();
-        match ctx.input_mut(|input| ShortcutTable::consume(input, text_edit_focused)) {
+        // ボーカル編集のキーは、前のフレームの終わりに入力欄にフォーカスがあったときも効かない (Esc 用。 `text_edit_was_focused`)
+        let vocal_text_edit_focused = text_edit_focused || self.text_edit_was_focused;
+        let vocal_editor_keys = self.vocal_editor_keys_active(vocal_text_edit_focused);
+        let popup_open = egui::Popup::is_any_open(ctx);
+        let action = ctx.input_mut(|input| {
+            ShortcutTable::consume(input, text_edit_focused).or_else(|| {
+                // 条件を満たさないときは呼ばない (ボーカル編集のキーを消費せずに残す)
+                vocal_editor_keys
+                    .then(|| {
+                        ShortcutTable::consume_vocal_editor(input, text_edit_focused, popup_open)
+                    })
+                    .flatten()
+            })
+        });
+        match action {
             Some(ShortcutAction::SaveProject) => {
                 // 保存の最中は何もしない (入力欄の確定もしない)
                 if !self.session.is_saving() {
@@ -375,8 +390,21 @@ impl VoxApp {
             Some(ShortcutAction::Undo) => self.run_edit_action(EditAction::Undo),
             Some(ShortcutAction::Redo) => self.run_edit_action(EditAction::Redo),
             Some(ShortcutAction::PlayPause) => self.toggle_play_pause(),
+            Some(ShortcutAction::SelectAllNotes) => {
+                self.run_edit_action(EditAction::SelectAllNotes)
+            }
+            Some(ShortcutAction::ClearNoteSelection) => self.clear_note_selection(),
             None => {}
         }
+    }
+
+    /// ボーカル編集のキー (`ShortcutScope::VocalEditor` の行。 f052〜f056 のキーも同じ) が効く場面か。
+    /// 下段がボーカル編集のタブ (`vocal_editor_area` がある) で、表示対象があり、文字の入力欄にフォーカスがないとき
+    /// だけ真。 偽のときは、その行のキーを消費せずに入力に残す。
+    pub(super) fn vocal_editor_keys_active(&self, text_edit_focused: bool) -> bool {
+        self.layout.vocal_editor_area.is_some()
+            && vocal_editor_target(self.selection.track, self.session.document()).is_some()
+            && !text_edit_focused
     }
 
     /// 前のフレームで置いたタイムラインの領域。

@@ -101,7 +101,6 @@ impl NoteSelection {
     }
 
     /// `target` のトラックのすべての音符 (無音化したものを含む) を選ぶ。 起点は変えない。
-    #[cfg_attr(not(test), expect(dead_code))]
     pub fn select_all(&mut self, target: TrackId, document: &Document) {
         self.move_to(target);
         self.ids = notes_in_source_order(document, target)

@@ -1,5 +1,5 @@
 //! 音符の選択の状態と操作のテスト (feature doc f051 の `### SelectionState`、`### 音符の選択の操作`、検証項目 NS1〜NS5・
-//! NS8〜NS12)。
+//! NS8〜NS12)。 キーと「編集」メニュー (`### キーと「編集」メニュー`、NS6・NS7、NS5 の Esc) も、ここで確かめる。
 //!
 //! 期待値は feature doc の表の literal。 共通の場面は `app_tests/vocal_editor.rs` と同じ (48000 Hz、10 秒の歌ってみた
 //! ボーカル、音符 A (識別子 1) と B (識別子 2))。 音符の位置は右の領域の左上から測った px で書く
@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use egui::epaint::RectShape;
-use egui::{Rect, Shape, Stroke, StrokeKind};
+use egui::{Event, Key, Rect, Shape, Stroke, StrokeKind};
 use vox_core::{NoteId, TrackId};
 
 use super::vocal_editor::{
@@ -85,6 +85,25 @@ impl Fixture {
             collect(&clipped.shape, clipped.clip_rect, &mut out);
         }
         out
+    }
+
+    /// 修飾キー `mods` つきの `key` の押下を、1 つのフレームに入れて処理させる。 そのフレームの処理のあとにも、
+    /// その押下が入力に残っているか (アプリも部品も消費しなかったか) を返す。 そのあと、落ち着くまで描く。
+    fn press_key_in_one_frame(&mut self, mods: Modifiers, key: Key) -> bool {
+        self.frame_with(vec![Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: mods,
+        }]);
+        let remains = self.harness.ctx.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(event, Event::Key { key: pressed, pressed: true, .. } if *pressed == key)
+            })
+        });
+        self.harness.run();
+        remains
     }
 
     /// 選んでいる音符を、画面の操作を通さずに置いて、1 フレーム描く。
@@ -644,6 +663,189 @@ fn ns5_three_pixels_is_a_click_and_four_pixels_is_a_drag() {
     }
 }
 
+// ---- NS5 (Esc)・NS6 (Ctrl+A)・NS7 (「編集」メニュー) ----
+
+/// 識別子 1 と 2 を選び、起点を 2 にする。
+fn select_a_and_b(fixture: &mut Fixture) {
+    let track = fixture.track_id(0);
+    fixture.set_note_selection(|notes| {
+        notes.select_only(track, NoteId(1));
+        notes.toggle(track, NoteId(2));
+    });
+}
+
+#[test]
+fn ns5_escape_clears_the_note_selection() {
+    let mut fixture = Fixture::vocal_fixture("ns5-esc");
+    select_a_and_b(&mut fixture);
+    assert_eq!(fixture.anchor(), Some(NoteId(2)));
+    // 修飾キーつきの Esc は、完全一致ではないので効かず、キーも残る
+    for mods in [CTRL, SHIFT, ALT, CTRL_SHIFT] {
+        assert!(
+            fixture.press_key_in_one_frame(mods, Key::Escape),
+            "{mods:?}"
+        );
+        assert_eq!(fixture.selected_note_ids(), ids(&[1, 2]), "{mods:?}");
+        assert_eq!(fixture.anchor(), Some(NoteId(2)), "{mods:?}");
+    }
+    // 修飾キーなしの Esc: 空になり、起点もなくなる。 表示対象は変わらない。 キーは消費される
+    assert!(!fixture.press_key_in_one_frame(NONE, Key::Escape));
+    assert_eq!(fixture.selected_note_ids(), ids(&[]));
+    assert_eq!(fixture.anchor(), None);
+    assert_eq!(
+        fixture.app().selection_state().notes.target(),
+        Some(TrackId(1))
+    );
+}
+
+#[test]
+fn ns5_escape_is_not_consumed_in_text_edit_mixer_or_without_target() {
+    // 文字の入力欄にフォーカスがあるとき
+    let mut fixture = Fixture::vocal_fixture("ns5-esc-text");
+    select_a_and_b(&mut fixture);
+    fixture.show_detail();
+    fixture.click_row(0);
+    fixture.focus_field("名前");
+    fixture.press_key_in_one_frame(NONE, Key::Escape);
+    assert_eq!(fixture.selected_note_ids(), ids(&[1, 2]));
+    assert_eq!(fixture.anchor(), Some(NoteId(2)));
+
+    // 下段がミキサーのタブのとき
+    let mut fixture = Fixture::vocal_fixture("ns5-esc-mixer");
+    select_a_and_b(&mut fixture);
+    fixture.click_button("ミキサー");
+    assert!(fixture.press_key_in_one_frame(NONE, Key::Escape));
+    assert_eq!(fixture.selected_note_ids(), ids(&[1, 2]));
+    assert_eq!(fixture.anchor(), Some(NoteId(2)));
+
+    // 表示対象がないとき
+    let mut fixture = Fixture::new("ns5-esc-none");
+    assert!(fixture.press_key_in_one_frame(NONE, Key::Escape));
+    assert_eq!(fixture.selected_note_ids(), ids(&[]));
+}
+
+#[test]
+fn ns5_escape_closes_an_open_menu_and_keeps_the_note_selection() {
+    let mut fixture = Fixture::vocal_fixture("ns5-esc-menu");
+    select_a_and_b(&mut fixture);
+    let closed = fixture.menu_count();
+    fixture.click_menu("編集");
+    assert!(fixture.menu_count() > closed, "メニューが開いている");
+    // 開いているメニューの Esc は、メニューを閉じるだけで、音符の選択は変えない
+    fixture.press_key_in_one_frame(NONE, Key::Escape);
+    assert_eq!(fixture.menu_count(), closed, "メニューが閉じた");
+    assert_eq!(fixture.selected_note_ids(), ids(&[1, 2]));
+    assert_eq!(fixture.anchor(), Some(NoteId(2)));
+    // 閉じたあとの Esc は、選択を解除する
+    fixture.press_key_in_one_frame(NONE, Key::Escape);
+    assert_eq!(fixture.selected_note_ids(), ids(&[]));
+}
+
+/// 音符 B (識別子 2) を無音化したもの。
+fn muted_note_b() -> vox_core::Note {
+    let mut note = note_b();
+    note.muted = true;
+    note
+}
+
+#[test]
+fn ns6_ctrl_a_selects_every_note_including_muted_ones() {
+    let mut fixture = Fixture::vocal_fixture("ns6");
+    fixture.install_analysis(vec![note_a(), muted_note_b(), note_c()], None);
+    let track = fixture.track_id(0);
+    fixture.set_note_selection(|notes| notes.select_only(track, NoteId(2)));
+    // 完全一致ではない Ctrl+Shift+A・Ctrl+Alt+A・Shift+A・A は効かず、キーも残る
+    for mods in [CTRL_SHIFT, CTRL_ALT, SHIFT, NONE] {
+        assert!(fixture.press_key_in_one_frame(mods, Key::A), "{mods:?}");
+        assert_eq!(fixture.selected_note_ids(), ids(&[2]), "{mods:?}");
+    }
+    // Ctrl+A: 無音化した音符 (識別子 2) を含む 3 つすべて。 起点は変わらず、キーは消費される
+    assert!(!fixture.press_key_in_one_frame(CTRL, Key::A));
+    assert_eq!(fixture.selected_note_ids(), ids(&[1, 2, 3]));
+    assert_eq!(fixture.anchor(), Some(NoteId(2)));
+    assert_eq!(
+        fixture.app().selection_state().notes.target(),
+        Some(TrackId(1))
+    );
+}
+
+#[test]
+fn ns6_ctrl_a_is_not_consumed_in_text_edit_mixer_or_without_target() {
+    // 文字の入力欄にフォーカスがあるとき (入力欄が自分のために Ctrl+A を使う。 選択は変わらない)
+    let mut fixture = three_notes_fixture("ns6-text");
+    let track = fixture.track_id(0);
+    fixture.set_note_selection(|notes| notes.select_only(track, NoteId(2)));
+    fixture.show_detail();
+    fixture.click_row(0);
+    fixture.focus_field("名前");
+    fixture.press_key_in_one_frame(CTRL, Key::A);
+    assert_eq!(fixture.selected_note_ids(), ids(&[2]));
+    assert_eq!(fixture.anchor(), Some(NoteId(2)));
+
+    // 下段がミキサーのタブのとき
+    let mut fixture = three_notes_fixture("ns6-mixer");
+    let track = fixture.track_id(0);
+    fixture.set_note_selection(|notes| notes.select_only(track, NoteId(2)));
+    fixture.click_button("ミキサー");
+    assert!(fixture.press_key_in_one_frame(CTRL, Key::A));
+    assert_eq!(fixture.selected_note_ids(), ids(&[2]));
+
+    // 表示対象がないとき
+    let mut fixture = Fixture::new("ns6-none");
+    assert!(fixture.press_key_in_one_frame(CTRL, Key::A));
+    assert_eq!(fixture.selected_note_ids(), ids(&[]));
+    assert_eq!(fixture.app().selection_state().notes.target(), None);
+}
+
+#[test]
+fn ns7_select_all_notes_menu_item() {
+    const ITEM: &str = "すべての音符を選択";
+    let mut fixture = Fixture::vocal_fixture_without_analysis("ns7");
+    // 音符が 0 個 (解析結果がない・フレーズがない) では無効
+    for analysis_notes in [None, Some(vec![])] {
+        if let Some(notes) = analysis_notes {
+            fixture.install_analysis(notes, None);
+        }
+        fixture.click_menu("編集");
+        assert!(fixture.item_disabled(ITEM));
+        fixture.click_menu("編集");
+    }
+    // 1 個で有効。 `Ctrl+A` の表記を持つ。 ほかの音符の 3 つの項目は無効のまま
+    fixture.install_analysis(vec![note_a()], None);
+    fixture.click_menu("編集");
+    assert!(!fixture.item_disabled(ITEM));
+    let rect = must(fixture.menu_item(ITEM).map(|node| node.rect()), ITEM);
+    assert!(
+        fixture
+            .painted_texts_in(rect)
+            .contains(&"Ctrl+A".to_string()),
+        "項目の行に Ctrl+A の表記がある"
+    );
+    for other in ["音符を分割", "音符を結合", "音符を無音化"] {
+        assert!(fixture.item_disabled(other), "{other}");
+    }
+    fixture.click_menu("編集");
+
+    // 押すと Ctrl+A と同じ結果 (選んでいる音符・起点・表示対象) になる
+    fixture.install_analysis(vec![note_a(), note_b()], None);
+    let track = fixture.track_id(0);
+    let state = |fixture: &Fixture| {
+        let notes = &fixture.app().selection_state().notes;
+        (notes.ids().clone(), notes.anchor(), notes.target())
+    };
+    fixture.set_note_selection(|notes| notes.select_only(track, NoteId(1)));
+    fixture.edit_menu(ITEM);
+    let by_menu = state(&fixture);
+    assert_eq!(
+        by_menu,
+        (ids(&[1, 2]), Some(NoteId(1)), Some(TrackId(1))),
+        "メニューの結果"
+    );
+    fixture.set_note_selection(|notes| notes.select_only(track, NoteId(1)));
+    assert!(!fixture.press_key_in_one_frame(CTRL, Key::A));
+    assert_eq!(state(&fixture), by_menu, "Ctrl+A の結果");
+}
+
 // ---- NS8: 版も履歴も変えない ----
 
 #[test]
@@ -665,6 +867,13 @@ fn ns8_selection_changes_neither_the_version_nor_the_history() {
     fixture.drag_with(at(&fixture, 50.0, 5.0), at(&fixture, 600.0, 70.0), NONE);
     fixture.drag_with(at(&fixture, 50.0, 5.0), at(&fixture, 120.0, 70.0), CTRL);
     fixture.click_with(empty, NONE);
+    // Ctrl+A・Esc・「編集」メニューの「すべての音符を選択」
+    fixture.press_key_in_one_frame(CTRL, Key::A);
+    assert_eq!(fixture.selected_note_ids(), ids(&[1, 2, 3]));
+    fixture.press_key_in_one_frame(NONE, Key::Escape);
+    assert_eq!(fixture.selected_note_ids(), ids(&[]));
+    fixture.edit_menu("すべての音符を選択");
+    assert_eq!(fixture.selected_note_ids(), ids(&[1, 2, 3]));
     assert!(Arc::ptr_eq(&before, fixture.session().document()));
     assert_eq!(fixture.history(), history);
     assert_eq!(fixture.session().can_undo(), can_undo);

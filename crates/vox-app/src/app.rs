@@ -140,6 +140,10 @@ pub struct VoxApp {
     selection: SelectionState,
     /// 選んでいる音符を最後に改めたときの版 (トランザクションの仮の版を含む)。 版が変わったかを `Arc::ptr_eq` で比べる。
     note_selection_document: Option<Arc<Document>>,
+    /// 前のフレームの終わりに、文字の入力欄にフォーカスがあったか。 Esc は、フォーカスのある入力欄の入力を終えるキーで、
+    /// egui がフレームの先頭 (ショートカットの処理の前) に入力欄のフォーカスを外す。 そのため、ボーカル編集の
+    /// Esc は、前のフレームの終わりの状態も見る (入力欄の Esc で、音符の選択を解除しない)。
+    text_edit_was_focused: bool,
     inspector: InspectorState,
     errors: ErrorWindow,
     audio_settings: AudioSettingsWindow,
@@ -195,6 +199,7 @@ impl VoxApp {
             note_select: ToolMachine::new(NoteSelectTool::default()),
             selection: SelectionState::default(),
             note_selection_document: None,
+            text_edit_was_focused: false,
             inspector: InspectorState::default(),
             errors: ErrorWindow::default(),
             audio_settings: AudioSettingsWindow::default(),
@@ -343,6 +348,7 @@ impl VoxApp {
 
         // 描画の中で始めたジョブ (読み込みなど) も数えて、次の描画の間隔を決め直す
         self.schedule_repaint(&ctx);
+        self.text_edit_was_focused = ctx.text_edit_focused();
     }
 
     /// ツールバーが描くために読む、再生と履歴の状態。 再生位置は、描画のたびに読み直す。
@@ -769,6 +775,34 @@ impl VoxApp {
         }
         self.selection.notes.refresh(&document, target);
         self.note_selection_document = Some(document);
+    }
+
+    /// 表示対象のトラックが、音符を 1 つ以上持つか (確定した版で見る)。 「すべての音符を選択」を有効にする条件。
+    fn target_has_notes(&self) -> bool {
+        let document = self.session.committed_document();
+        vocal_editor_target(self.selection.track, document)
+            .and_then(|target| document.tracks().iter().find(|track| track.id == target))
+            .and_then(|track| track.analysis.as_ref())
+            .is_some_and(|analysis| {
+                analysis
+                    .phrases
+                    .iter()
+                    .any(|phrase| !phrase.notes().is_empty())
+            })
+    }
+
+    /// 表示対象のトラックの音符をすべて (無音化したものを含めて) 選ぶ。 起点は変えない。 表示対象がなければ何もしない。
+    /// Ctrl+A と「編集」メニューの「すべての音符を選択」が呼ぶ。 ドキュメントは変えず、履歴を積まない。
+    fn select_all_notes(&mut self) {
+        let document = Arc::clone(self.session.document());
+        if let Some(target) = vocal_editor_target(self.selection.track, &document) {
+            self.selection.notes.select_all(target, &document);
+        }
+    }
+
+    /// 音符の選択を解除する (起点もなくす)。 Esc が呼ぶ。
+    fn clear_note_selection(&mut self) {
+        self.selection.notes.clear();
     }
 
     /// テストが、画面の操作を通さずに表示開始時刻を置く。

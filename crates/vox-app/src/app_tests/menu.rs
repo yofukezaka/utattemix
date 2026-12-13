@@ -11,6 +11,7 @@ use egui::accesskit::{Role, Toggled};
 
 use super::audio::{read_left, speakers};
 use super::project::{CONFIRM, Op, ScriptFs, accepts_close, make_project};
+use super::vocal_editor::note_a;
 use super::*;
 use crate::lower_pane::LowerTab;
 use crate::side_pane::SidePaneMode;
@@ -312,11 +313,21 @@ fn m2_edit_menu_items() {
     assert_eq!(fixture.popup_disabled_labels(), labels);
     fixture.open_menu(&["編集"]);
 
-    // 履歴が 1 つあるときは「元に戻す」だけが有効で、下の 5 つは常に無効
+    // 履歴が 1 つあるときは「元に戻す」だけが有効 (音符がないので、「すべての音符を選択」も無効)
     fixture.load_a();
     fixture.open_menu(&["編集"]);
     assert_eq!(fixture.popup_labels(), labels);
     assert_eq!(fixture.popup_disabled_labels(), labels[1..]);
+    fixture.open_menu(&["編集"]);
+
+    // 表示対象が音符を持つときは、「すべての音符を選択」も有効 (ほかの音符の 4 つの項目は常に無効)
+    fixture.install_analysis(vec![note_a()], None);
+    fixture.open_menu(&["編集"]);
+    assert_eq!(fixture.popup_labels(), labels);
+    assert_eq!(
+        fixture.popup_disabled_labels(),
+        [labels[1], labels[3], labels[4], labels[5], labels[6]]
+    );
 }
 
 #[test]
@@ -1094,10 +1105,9 @@ impl Fixture {
 }
 
 /// 表の「無効」の項目 (メニュー, 項目)。 条件で無効になる項目 (「元に戻す」など) は含めない。
-const DISABLED_ITEMS: [(&str, &str); 20] = [
+const DISABLED_ITEMS: [(&str, &str); 19] = [
     ("ファイル", "最近使ったプロジェクト"),
     ("ファイル", "MIX 音源を書き出す…"),
-    ("編集", "すべての音符を選択"),
     ("編集", "音符を分割"),
     ("編集", "音符を結合"),
     ("編集", "音符を無音化"),
@@ -1196,10 +1206,11 @@ fn m7_disabled_items_do_nothing() {
 // ---- M8: ショートカットの表記 ----
 
 #[test]
-fn m8_shortcut_text_only_on_four_items() {
+fn m8_shortcut_text_only_on_five_items() {
     let expected = [
         ("編集", "元に戻す", "Ctrl+Z"),
         ("編集", "やり直す", "Ctrl+Y"),
+        ("編集", "すべての音符を選択", "Ctrl+A"),
         ("ファイル", "保存", "Ctrl+S"),
         ("再生", "再生 / 一時停止", "Space"),
     ];
