@@ -1,10 +1,10 @@
 //! ドキュメントを変更するコマンド。 適用すると新しい版のドキュメントができる。
 
 use std::sync::Arc;
-use vox_analysis::AnalyzedNote;
 
+use vox_analysis::AnalyzedNote;
 use vox_model::{
-    AnalysisHash, Cents, Document, FrameCount, FrameOffset, NoteId, PAN_MAX, PAN_MIN, Phrase,
+    AnalysisHash, Cents, Document, FrameCount, FrameOffset, Note, NoteId, PAN_MAX, PAN_MIN, Phrase,
     SourceHash, Track, TrackId, TrackRole, TrackTimebase, VOLUME_DB_MAX, VOLUME_DB_MIN,
     VocalAnalysis,
 };
@@ -83,7 +83,7 @@ pub enum Command {
         track: TrackId,
         centers: Vec<(NoteId, Cents)>,
     },
-    /// 音符の中心音高の手動値を消し、解析値に戻す。 手動値のない音符と、ない音符の識別子は飛ばす。
+    /// 音符の中心音高の手動値を消し、解析値に戻す。 手動値のない音符は飛ばす。 ない音符の識別子が 1 つでもあれば、何も変えない。
     ResetNoteCenters {
         track: TrackId,
         notes: Vec<NoteId>,
@@ -186,6 +186,9 @@ impl Command {
             Command::SetNoteCenters { track, centers } => set_note_centers(doc, *track, centers),
             Command::ResetNoteCenters { track, notes } => {
                 let analysis = cover_vocal_analysis(doc, *track)?;
+                if !notes.iter().all(|note_id| has_note(analysis, *note_id)) {
+                    return None;
+                }
                 replace_note_centers(doc, *track, analysis, |note| {
                     if notes.contains(&note.id) {
                         None
@@ -210,18 +213,20 @@ fn cover_vocal_analysis(doc: &Document, id: TrackId) -> Option<&VocalAnalysis> {
     track.analysis.as_ref()
 }
 
+/// 解析結果に、識別子 `note_id` の音符があるか。
+fn has_note(analysis: &VocalAnalysis, note_id: NoteId) -> bool {
+    analysis
+        .phrases
+        .iter()
+        .any(|phrase| phrase.notes().iter().any(|note| note.id == note_id))
+}
+
 /// `SetNoteCenters` の適用。 値と音符の識別子を先に全部検査し、1 つでも不正なら `None`。
 fn set_note_centers(doc: &Document, id: TrackId, centers: &[(NoteId, Cents)]) -> Option<Document> {
     let analysis = cover_vocal_analysis(doc, id)?;
-    let is_known = |note_id: NoteId| {
-        analysis
-            .phrases
-            .iter()
-            .any(|phrase| phrase.notes().iter().any(|note| note.id == note_id))
-    };
     if centers
         .iter()
-        .any(|(note_id, value)| !value.0.is_finite() || !is_known(*note_id))
+        .any(|(note_id, value)| !value.0.is_finite() || !has_note(analysis, *note_id))
     {
         return None;
     }
@@ -249,7 +254,7 @@ fn replace_note_centers(
     doc: &Document,
     id: TrackId,
     analysis: &VocalAnalysis,
-    new_manual: impl Fn(&vox_model::Note) -> Option<Cents>,
+    new_manual: impl Fn(&Note) -> Option<Cents>,
 ) -> Option<Document> {
     let mut changed = false;
     let phrases = analysis
@@ -1094,8 +1099,8 @@ mod tests {
 
     // ---- SetNoteCenters・ResetNoteCenters (f052 PM1・PM2) ----
 
-    fn pm_note(id: u64, start: u64, end: u64, base: f64) -> vox_model::Note {
-        vox_model::Note {
+    fn pm_note(id: u64, start: u64, end: u64, base: f64) -> Note {
+        Note {
             id: NoteId(id),
             src: vox_model::SourceRange {
                 start: vox_model::SourceFrame(start),
@@ -1372,5 +1377,16 @@ mod tests {
         );
         // ない音符の識別子だけでも None
         assert_eq!(reset_centers(&[99]).apply_to(&doc, &reg.registry), None);
+    }
+
+    #[test]
+    fn pm2_reset_with_an_unknown_note_changes_nothing() {
+        let (reg, doc) = pm_setup("pm2unknown", &[(1, 6500.0), (3, 6900.0)]);
+        // 手動値を持つ音符 1 があっても、ない音符 99 が混ざれば何も変えない
+        assert_eq!(reset_centers(&[1, 99]).apply_to(&doc, &reg.registry), None);
+        assert_eq!(reset_centers(&[99, 1]).apply_to(&doc, &reg.registry), None);
+        // ない音符を除けば、音符 1 の手動値は消える
+        let new = applied(&reset_centers(&[1]), &doc, &reg);
+        assert_eq!(manual_of(&new, 1), None);
     }
 }
