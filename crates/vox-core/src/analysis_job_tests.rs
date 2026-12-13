@@ -347,8 +347,8 @@ fn j5_a_panic_reports_the_failure_and_the_session_keeps_working() {
     assert_eq!(fx.session.history_len(), history_len + 1);
 }
 
-/// 失敗するジョブを 1 つ動かし、出来事を返す。 `pcm` は、このフィクスチャのトラックのソースの PCM を渡すか。
-/// `pool` は、ワーカープールを渡すか。
+/// 失敗するジョブを 1 つ動かし、出来事を返す。 `with_pcm` は、このフィクスチャのトラックのソースの PCM を渡すか。
+/// `with_pool` は、ワーカープールを渡すか。 `sample_rate` はジョブに渡すサンプルレート。
 fn run_failing_job(
     fx: &mut Fixture,
     with_pcm: bool,
@@ -456,6 +456,32 @@ fn af1_a_panic_in_the_body_is_internal() {
     );
     assert_eq!(fx.session.history_len(), history_len);
     assert!(Arc::ptr_eq(fx.session.committed_document(), &before));
+}
+
+#[test]
+fn af1_a_panic_in_the_pitch_mark_stage_is_internal() {
+    let mut fx = Fixture::new();
+    let before = Arc::clone(fx.session.committed_document());
+    let history_len = fx.session.history_len();
+    fx.session
+        .set_pitch_mark_stage_hook_for_test(Some(Arc::new(|| {
+            panic!("ピッチマークの段の panic (テスト)")
+        })));
+    assert!(fx.session.start_analysis(fx.track).is_some());
+    fx.gate.release();
+
+    let events = wait_idle(&mut fx.session);
+
+    assert_eq!(
+        events,
+        vec![SessionEvent::AnalysisFailed {
+            track_name: "vocal".to_string(),
+            failure: AnalysisFailure::Internal
+        }]
+    );
+    assert_eq!(fx.session.history_len(), history_len);
+    assert!(Arc::ptr_eq(fx.session.committed_document(), &before));
+    assert!(!fx.track_analysis_is_some());
 }
 
 #[test]
