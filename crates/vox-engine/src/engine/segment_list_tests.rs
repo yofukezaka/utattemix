@@ -283,6 +283,8 @@ fn s10_a_rendered_element_is_freed_on_the_reclaim_thread() {
     // まだ使っているスナップショットは解放されない。
     assert!(dropped_on.lock().unwrap().is_none());
     rig.swap(vec![numbered_track()]);
+    // 古い版は、切り替えの 10 ms (480 フレーム) が終わるまで持つ。 切り替えの後に解放を待つ。
+    rig.read(480);
     assert!(wait_until(|| dropped_on.lock().unwrap().is_some()));
     assert_ne!(dropped_on.lock().unwrap().unwrap(), thread::current().id());
     assert_eq!(

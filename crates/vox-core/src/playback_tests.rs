@@ -1881,6 +1881,13 @@ fn p3_editing_while_playing_never_allocates_in_the_callback() {
     rig.read(256);
     assert_eq!(rig.session.engine_handle().resampler_count(), 1);
 
+    // 係数の変更は再生中の切り替えの 10 ms (480 フレーム) をかけて鳴り、その間は次の版を採用しない。
+    // 各操作の後は、切り替えが終わって次の版が採用されるまで (256 フレームを 3 回) 読む。
+    let settle = |rig: &Rig| {
+        for _ in 0..3 {
+            rig.read(256);
+        }
+    };
     let steps = [
         Command::SetVolume { track: a, db: -9.0 },
         Command::SetOffset {
@@ -1904,27 +1911,27 @@ fn p3_editing_while_playing_never_allocates_in_the_callback() {
     ];
     for command in steps {
         assert!(rig.session.apply(command.clone()), "{command:?}");
-        rig.read(256);
+        settle(&rig);
     }
     assert_eq!(rig.session.engine_handle().resampler_count(), 0);
 
     // 削除の Undo (戻るトラックにリサンプラーと予備を添えて差し替える)、Redo、もう一度 Undo
     assert!(rig.session.undo());
-    rig.read(256);
+    settle(&rig);
     assert!(rig.session.redo());
-    rig.read(256);
+    settle(&rig);
     assert!(rig.session.undo());
-    rig.read(256);
+    settle(&rig);
     // ここまでの各コマンドの Undo と Redo を合わせて 10 回
     for _ in 0..5 {
         assert!(rig.session.undo());
-        rig.read(256);
+        settle(&rig);
     }
     for _ in 0..5 {
         assert!(rig.session.redo());
-        rig.read(256);
+        settle(&rig);
     }
-    rig.read(256);
+    settle(&rig);
     assert_eq!(rig.session.engine_handle().resampler_count(), 1);
 }
 
@@ -2036,6 +2043,8 @@ fn p6_a_transaction_update_applies_from_the_next_callback() {
     assert!(rig.session.begin_transaction());
     rig.session
         .update_transaction(Command::SetMute { track, on: true });
+    // 係数の変更は再生中の切り替えの 10 ms (480 フレーム) をかけて鳴る。 切り替えの 10 ms の後に確かめる。
+    rig.read_stereo(480);
     let (left, _) = rig.read_stereo(256);
     assert_eq!(left, vec![0.0; 256]);
     // commit は見える版を変えないため、音も変わらない
@@ -2050,6 +2059,8 @@ fn p6_a_transaction_update_applies_from_the_next_callback() {
         .update_transaction(Command::SetMute { track, on: true });
     assert_eq!(rig.read(256), vec![0.0; 256]);
     rig.session.discard_transaction();
+    // 切り替えの 10 ms の後に確かめる。
+    rig.read(480);
     assert_eq!(rig.read(256), vec![0.5; 256]);
 }
 
