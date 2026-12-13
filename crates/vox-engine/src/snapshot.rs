@@ -166,6 +166,27 @@ impl<'a> TrackInput<'a> {
             .partition_point(|segment| segment.range.end.0 <= frame)
     }
 
+    /// 元音源時刻のフレーム `index` が、新旧で同じ中身か。 フレームを覆う要素を新旧それぞれ二分探索で探し、
+    /// 両方とも覆う要素がなければ真、片方だけなら偽、両方にあれば `PlaybackSegment::same_content`。
+    ///
+    /// 再生中の切り替えの間だけ、フレームごとに呼ぶ (メモリの確保はしない)。
+    // f049 の Task 2 以降が使う。
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn same_content_at(&self, previous: &TrackInput<'_>, index: u64) -> bool {
+        match (self.covering(index), previous.covering(index)) {
+            (None, None) => true,
+            (Some(new), Some(old)) => new.same_content(old),
+            _ => false,
+        }
+    }
+
+    /// 元音源時刻のフレーム `index` を覆う要素。 どの要素にも覆われていなければ `None`。
+    fn covering(&self, index: u64) -> Option<&'a PlaybackSegment> {
+        self.segments
+            .get(self.element_index(index))
+            .filter(|segment| segment.range.start.0 <= index)
+    }
+
     /// トラックのサンプル `index` のフェードの係数 (どちらのフェードにも当たらなければ 1.0)。
     fn fade_factor(&self, index: u64) -> f32 {
         let mut factor = 1.0_f32;
@@ -329,6 +350,30 @@ impl TrackPlayback {
         }])
     }
 
+    /// 新しいスナップショットのこのトラックを、古いもの `previous` と混ぜる切り替えが要るか。
+    ///
+    /// 識別子・入力の版番号・サンプルレート・チャンネル数のどれかが違えば偽 (組にならない。 新しい方だけを鳴らす)。
+    /// 組になるなら、左右の係数がビット単位で違うか、要素の列に中身の違う重なり (または片方だけが覆う区間) が
+    /// あれば真。 メモリの確保はしない。
+    // f049 の Task 2 以降が使う。
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn needs_crossfade(&self, previous: &TrackPlayback) -> bool {
+        if self.track != previous.track
+            || self.input_version != previous.input_version
+            || self.sample_rate() != previous.sample_rate()
+            || self.channels() != previous.channels()
+        {
+            return false;
+        }
+        if self.mix.left_gain.to_bits() != previous.mix.left_gain.to_bits()
+            || self.mix.right_gain.to_bits() != previous.mix.right_gain.to_bits()
+        {
+            return true;
+        }
+        !Arc::ptr_eq(&self.segments, &previous.segments)
+            && segments_differ(&self.segments, &previous.segments)
+    }
+
     /// トラックの終端の出力のフレーム番号。
     ///
     /// (トラックのフレーム数 + 開始位置補正) を 0 で下に切り、出力のサンプルレートを掛けて整数で求め、
@@ -337,6 +382,52 @@ impl TrackPlayback {
         let end = i128::from(self.frames().0) + i128::from(self.mix.offset.0);
         let end = u64::try_from(end.max(0)).unwrap_or(u64::MAX);
         scale_rounded(end, output_rate, self.sample_rate())
+    }
+}
+
+/// 再生中の切り替え (クロスフェード) の長さ (出力のフレーム数)。 サンプルレートの 100 分の 1 (10 ms) の切り捨て。
+// f049 の Task 2 以降が使う。
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn crossfade_frames(sample_rate: u32) -> u64 {
+    u64::from(sample_rate / 100)
+}
+
+/// 2 つの要素の列に、中身の違う重なりか、片方だけが覆う区間があるか。 2 本の指で、元音源時刻の昇順に
+/// 要素の境から境へ進めて比べる。 メモリの確保はしない。
+fn segments_differ(new: &[PlaybackSegment], old: &[PlaybackSegment]) -> bool {
+    let (mut new_at, mut old_at) = (0, 0);
+    let mut position = 0_u64;
+    loop {
+        // 終わった要素と、空の要素を飛ばす。
+        let finished = |segment: &PlaybackSegment| {
+            segment.range.end.0 <= position || segment.range.end.0 <= segment.range.start.0
+        };
+        while new.get(new_at).is_some_and(finished) {
+            new_at += 1;
+        }
+        while old.get(old_at).is_some_and(finished) {
+            old_at += 1;
+        }
+        match (new.get(new_at), old.get(old_at)) {
+            (None, None) => return false,
+            (Some(new_segment), Some(old_segment)) => {
+                let new_covers = new_segment.range.start.0 <= position;
+                let old_covers = old_segment.range.start.0 <= position;
+                if new_covers && old_covers {
+                    if !new_segment.same_content(old_segment) {
+                        return true;
+                    }
+                    position = new_segment.range.end.0.min(old_segment.range.end.0);
+                } else if new_covers || old_covers {
+                    return true;
+                } else {
+                    // どちらも覆わない隙間。 次の要素の始まりまで進める。
+                    position = new_segment.range.start.0.min(old_segment.range.start.0);
+                }
+            }
+            // 片方にだけ残る (空でない) 要素は、もう片方が覆わない区間。
+            (Some(_), None) | (None, Some(_)) => return true,
+        }
     }
 }
 
@@ -378,7 +469,7 @@ impl PlaybackSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{Element, list_track, track, whole_segments};
+    use crate::test_support::{Element, list_track, track, track_v, whole_segments, with_mix};
 
     fn end_of(frames: usize, track_rate: u32, output_rate: u32) -> u64 {
         track(1, vec![0.5; frames], 1, track_rate).end_frame(output_rate)
@@ -656,5 +747,205 @@ mod tests {
                 );
             }
         }
+    }
+
+    // ---- 再生中の切り替えの判定 (f049) ----
+
+    #[test]
+    fn crossfade_frames_is_a_hundredth_rounded_down() {
+        assert_eq!(crossfade_frames(48000), 480);
+        assert_eq!(crossfade_frames(44100), 441);
+        assert_eq!(crossfade_frames(8001), 80);
+        assert_eq!(crossfade_frames(99), 0);
+        assert_eq!(crossfade_frames(100), 1);
+    }
+
+    /// `[0,3) Source`、`[3,5) Rendered [rendered ...]`、`[5,8) Source` のモノラルのトラック (識別子 1)。
+    fn with_rendered(rendered: Vec<f32>) -> TrackPlayback {
+        list_track(
+            1,
+            vec![
+                (0, 3, Element::Source(eight())),
+                (3, 5, Element::Rendered(rendered)),
+                (5, 8, Element::Source(eight())),
+            ],
+            1,
+            48000,
+        )
+    }
+
+    /// `track` と同じ要素 (同じサンプルの置き場) を、別の `Arc` の列に入れ直したトラック。
+    fn recollected(track: &TrackPlayback) -> TrackPlayback {
+        TrackPlayback {
+            segments: Arc::from(track.segments.to_vec()),
+            ..track.clone()
+        }
+    }
+
+    fn same_at(new: &TrackPlayback, old: &TrackPlayback, index: u64) -> bool {
+        let new_input = TrackInput::of(new).unwrap();
+        let old_input = TrackInput::of(old).unwrap();
+        new_input.same_content_at(&old_input, index)
+    }
+
+    #[test]
+    fn same_content_at_compares_the_elements_covering_the_frame() {
+        let new = with_rendered(vec![30.0, 40.0]);
+        let old = with_rendered(vec![31.0, 41.0]);
+        // 要素の境 (3 と 5) の両側。 `Source` 同士は同じ中身、別の置き場の `Rendered` は違う中身。
+        assert!(same_at(&new, &old, 2));
+        assert!(!same_at(&new, &old, 3));
+        assert!(!same_at(&new, &old, 4));
+        assert!(same_at(&new, &old, 5));
+        // 同じ置き場の `Rendered` 同士は同じ中身。
+        let shared = recollected(&new);
+        assert!(same_at(&new, &shared, 3));
+        assert!(same_at(&new, &shared, 4));
+    }
+
+    #[test]
+    fn same_content_at_is_false_where_only_one_side_covers_the_frame() {
+        let new = with_rendered(vec![30.0, 40.0]);
+        // 旧は 5 フレーム (`[0,3) Source`、`[3,5) Rendered`)。 フレーム 5 を新だけが覆う。
+        let shorter = list_track(
+            1,
+            vec![
+                (0, 3, Element::Source(eight())),
+                (3, 5, Element::Rendered(vec![30.0, 40.0])),
+            ],
+            1,
+            48000,
+        );
+        assert!(!same_at(&new, &shorter, 4));
+        assert!(!same_at(&new, &shorter, 5));
+        assert!(!same_at(&new, &shorter, 7));
+        // どちらも覆わない。
+        assert!(same_at(&new, &shorter, 8));
+        assert!(same_at(&new, &shorter, 1000));
+        // 逆向き (旧だけが覆う)。
+        assert!(!same_at(&shorter, &new, 5));
+        // 旧が 6 フレーム (`[5,6) Source` まで) なら、フレーム 5 は同じ中身、6 は新だけが覆う。
+        let six = list_track(
+            1,
+            vec![
+                (0, 3, Element::Source(eight())),
+                (3, 5, Element::Rendered(vec![31.0, 41.0])),
+                (5, 6, Element::Source(eight())),
+            ],
+            1,
+            48000,
+        );
+        assert!(same_at(&new, &six, 5));
+        assert!(!same_at(&new, &six, 6));
+        assert!(same_at(&new, &six, 8));
+    }
+
+    fn mix_of(left_gain: f32, right_gain: f32) -> TrackMix {
+        TrackMix {
+            left_gain,
+            right_gain,
+            ..TrackMix::UNITY
+        }
+    }
+
+    #[test]
+    fn needs_crossfade_is_false_for_the_same_contents_and_gains() {
+        // 別の `Arc` の列でも、どちらも `Source` の 1 要素なら (サンプルの値が違っても) 同じ中身。
+        let new = track(1, vec![0.5; 8], 1, 48000);
+        let old = track(1, vec![0.25; 8], 1, 48000);
+        assert!(!Arc::ptr_eq(&new.segments, &old.segments));
+        assert!(!new.needs_crossfade(&old));
+        // 同じ列 (`Arc::ptr_eq`) でも偽。
+        assert!(!new.needs_crossfade(&new.clone()));
+        // `Source` と同じ置き場の `Rendered` が並ぶ列を別の `Arc` に入れ直しても偽。
+        let listed = with_rendered(vec![30.0, 40.0]);
+        assert!(!listed.needs_crossfade(&recollected(&listed)));
+    }
+
+    #[test]
+    fn needs_crossfade_is_true_for_a_changed_rendered_element() {
+        let new = with_rendered(vec![30.0, 40.0]);
+        let old = with_rendered(vec![31.0, 41.0]);
+        assert!(new.needs_crossfade(&old));
+        assert!(old.needs_crossfade(&new));
+        // 同じ置き場 (同じ `Arc`) の `Rendered` 同士なら偽。
+        assert!(!new.needs_crossfade(&recollected(&new)));
+        // 片方だけが覆う区間があれば真 (新が長い、旧が長い)。
+        let shorter = list_track(
+            1,
+            vec![
+                (0, 3, Element::Source(eight())),
+                (3, 5, Element::Rendered(vec![30.0, 40.0])),
+            ],
+            1,
+            48000,
+        );
+        assert!(new.needs_crossfade(&shorter));
+        assert!(shorter.needs_crossfade(&new));
+        // 要素の列に覆われない隙間があり、もう片方がそこを覆うときも真。
+        let gapped = list_track(
+            1,
+            vec![
+                (0, 3, Element::Source(eight())),
+                (4, 8, Element::Source(eight())),
+            ],
+            1,
+            48000,
+        );
+        let whole = track(1, eight(), 1, 48000);
+        assert!(gapped.needs_crossfade(&whole));
+        assert!(whole.needs_crossfade(&gapped));
+        assert!(!gapped.needs_crossfade(&recollected(&gapped)));
+    }
+
+    #[test]
+    fn needs_crossfade_is_true_for_a_changed_gain() {
+        let base = with_mix(track(1, eight(), 1, 48000), mix_of(1.0, 1.0));
+        let left = TrackPlayback {
+            mix: mix_of(0.5, 1.0),
+            ..base.clone()
+        };
+        let right = TrackPlayback {
+            mix: mix_of(1.0, 0.5),
+            ..base.clone()
+        };
+        // 列は同じ `Arc`。
+        assert!(left.needs_crossfade(&base));
+        assert!(base.needs_crossfade(&left));
+        assert!(right.needs_crossfade(&base));
+        assert!(base.needs_crossfade(&right));
+        // 係数が同じなら偽。 ビット単位で見るので、0.0 と -0.0 は違う。
+        assert!(!left.needs_crossfade(&left.clone()));
+        let zero = TrackPlayback {
+            mix: mix_of(0.0, 0.0),
+            ..base.clone()
+        };
+        let negative_zero = TrackPlayback {
+            mix: mix_of(-0.0, 0.0),
+            ..base.clone()
+        };
+        assert!(zero.needs_crossfade(&negative_zero));
+    }
+
+    #[test]
+    fn needs_crossfade_is_false_when_the_tracks_do_not_pair() {
+        // 係数と列が違っても、組にならないトラックは偽 (新しい方だけを鳴らす)。
+        let old = with_mix(track_v(1, vec![0.25; 8], 1, 48000, 0), mix_of(1.0, 1.0));
+        let changed = |id, version, channels, rate| {
+            with_mix(
+                track_v(id, vec![0.5; 16], channels, rate, version),
+                mix_of(0.5, 0.5),
+            )
+        };
+        // 対照: 組になるなら (係数が違うので) 真。
+        assert!(changed(1, 0, 1, 48000).needs_crossfade(&old));
+        // 識別子だけが違う。
+        assert!(!changed(2, 0, 1, 48000).needs_crossfade(&old));
+        // 入力の版番号だけが違う。
+        assert!(!changed(1, 1, 1, 48000).needs_crossfade(&old));
+        // サンプルレートだけが違う。
+        assert!(!changed(1, 0, 1, 44100).needs_crossfade(&old));
+        // チャンネル数だけが違う。
+        assert!(!changed(1, 0, 2, 48000).needs_crossfade(&old));
     }
 }
