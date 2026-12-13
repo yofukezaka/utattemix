@@ -78,6 +78,7 @@ pub mod test_estimator;
 mod test_support;
 mod worker_pool;
 
+pub use analyze_job::AnalysisFailure;
 pub use audio_settings::{
     AudioSettings, BUFFER_CHOICES, BufferChoice, BufferOption, DeviceChoice, DeviceOption,
     RATE_CHOICES, RateChoice, RateFallback, RateOption, ResolvedOutput, buffer_options,

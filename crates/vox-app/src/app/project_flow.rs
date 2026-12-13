@@ -323,7 +323,7 @@ impl VoxApp {
             }
             // 画面の状態は、フレームごとにセッションから読む
             SessionEvent::ProjectOpenedWithoutHistory | SessionEvent::RelinkCompleted { .. } => {}
-            SessionEvent::AnalysisFailed { track_name } => {
+            SessionEvent::AnalysisFailed { track_name, .. } => {
                 self.errors.push(analysis_failed_message(&track_name));
             }
             SessionEvent::TrackAdded(_)

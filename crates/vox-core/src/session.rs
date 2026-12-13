@@ -22,7 +22,7 @@ use vox_model::{
 };
 
 use crate::analysis_store::AnalysisStore;
-use crate::analyze_job::AnalyzeJob;
+use crate::analyze_job::{AnalysisFailure, AnalyzeJob};
 use crate::audio_settings::{AudioSettings, BufferChoice, DeviceChoice, RateChoice};
 use crate::autosave::{AutosaveSession, AutosaveSnapshot, AutosaveStatus};
 use crate::cache_cleaner::{CacheCleaner, CacheUsage};
@@ -86,9 +86,13 @@ pub enum SessionEvent {
     RelinkHashMismatch { hash: SourceHash, path: PathBuf },
     /// 選んだファイル `path` を読めない (I/O エラー) か、サンプルを用意できないため、再リンクしなかった。
     RelinkUnreadable { hash: SourceHash, path: PathBuf },
-    /// トラック `track_name` (ジョブを始めた時点の名前) の音符の解析に失敗した (PCM を読めない、本体の panic、
-    /// スレッドを作れない)。 ドキュメントは変わっていない。 キャンセルでは出ない。
-    AnalysisFailed { track_name: String },
+    /// トラック `track_name` (ジョブを始めた時点の名前) の音符の解析に失敗した。 原因は `failure`
+    /// (PCM を読めない、サンプルレートが範囲の外、本体の panic・スレッドを作れない・ワーカープールがないなどの内部の失敗)。
+    /// ドキュメントは変わっていない。 キャンセルでは出ない。
+    AnalysisFailed {
+        track_name: String,
+        failure: AnalysisFailure,
+    },
 }
 
 /// ジョブごとに、テストが止まる偽の処理を差し込む口。 ジョブの開始時に `start_load` を呼んだスレッドで呼ばれ、
@@ -761,6 +765,7 @@ impl Session {
         &mut self,
         track: TrackId,
         track_name: &str,
+        failure: AnalysisFailure,
         events: &mut Vec<SessionEvent>,
     ) {
         let present = self
@@ -772,6 +777,7 @@ impl Session {
         if present {
             events.push(SessionEvent::AnalysisFailed {
                 track_name: track_name.to_string(),
+                failure,
             });
         }
     }

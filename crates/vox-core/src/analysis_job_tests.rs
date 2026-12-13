@@ -12,7 +12,7 @@ use vox_io::encode_analysis_frames;
 use vox_model::ViewSettings;
 use vox_testkit::{SynthNote, note_sequence, wav_f32};
 
-use crate::analyze_job::AnalyzeJob;
+use crate::analyze_job::{AnalysisFailure, AnalyzeJob};
 use crate::project_tests::f030::{G, hash_of, name_of, rig_with_f_and_g};
 use crate::project_tests::{
     Rig, RigOptions, device, missing_project, opened, project_events, saved,
@@ -314,7 +314,8 @@ fn j5_unreadable_pcm_reports_the_failure_with_the_track_name() {
     assert_eq!(
         events,
         vec![SessionEvent::AnalysisFailed {
-            track_name: "vocal".to_string()
+            track_name: "vocal".to_string(),
+            failure: AnalysisFailure::SourceUnreadable
         }]
     );
     assert_eq!(fx.session.history_len(), history_len);
@@ -333,7 +334,8 @@ fn j5_a_panic_reports_the_failure_and_the_session_keeps_working() {
     assert_eq!(
         events,
         vec![SessionEvent::AnalysisFailed {
-            track_name: "vocal".to_string()
+            track_name: "vocal".to_string(),
+            failure: AnalysisFailure::Internal
         }]
     );
     assert_eq!(fx.session.history_len(), history_len);
@@ -343,6 +345,138 @@ fn j5_a_panic_reports_the_failure_and_the_session_keeps_working() {
         db: -3.0
     }));
     assert_eq!(fx.session.history_len(), history_len + 1);
+}
+
+/// 失敗するジョブを 1 つ動かし、出来事を返す。 `pcm` は、このフィクスチャのトラックのソースの PCM を渡すか。
+/// `pool` は、ワーカープールを渡すか。
+fn run_failing_job(
+    fx: &mut Fixture,
+    with_pcm: bool,
+    with_pool: bool,
+    sample_rate: u32,
+) -> Vec<SessionEvent> {
+    let source = fx.session.committed_document().tracks()[0].source;
+    let pcm = if with_pcm {
+        Some(fx.session.registry().pcm(&source).expect("PCM がある"))
+    } else {
+        None
+    };
+    let pool = if with_pool {
+        Some(Arc::new(
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(1)
+                .build()
+                .expect("プールを作れる"),
+        ))
+    } else {
+        None
+    };
+    let job = AnalyzeJob::new(
+        fx.track,
+        source,
+        "vocal".to_string(),
+        PathBuf::from("vocal.wav"),
+        sample_rate,
+        1,
+        pcm,
+        pool,
+        None,
+    );
+    fx.session.start_job(job);
+    wait_idle(&mut fx.session)
+}
+
+#[test]
+fn af1_failure_causes_follow_the_check_order() {
+    let mut fx = Fixture::new();
+    let before = Arc::clone(fx.session.committed_document());
+    let history_len = fx.session.history_len();
+    let failed = |failure: AnalysisFailure| {
+        vec![SessionEvent::AnalysisFailed {
+            track_name: "vocal".to_string(),
+            failure,
+        }]
+    };
+
+    // PCM がなければ、プールとサンプルレートによらず SourceUnreadable
+    for with_pool in [true, false] {
+        for sample_rate in [44100, 7999, 384_001] {
+            assert_eq!(
+                run_failing_job(&mut fx, false, with_pool, sample_rate),
+                failed(AnalysisFailure::SourceUnreadable),
+                "PCM なし・プール {with_pool}・{sample_rate} Hz"
+            );
+        }
+    }
+    // PCM があり、サンプルレートが範囲の外なら、プールによらず UnsupportedSampleRate
+    for with_pool in [true, false] {
+        assert_eq!(
+            run_failing_job(&mut fx, true, with_pool, 7999),
+            failed(AnalysisFailure::UnsupportedSampleRate { sample_rate: 7999 }),
+            "PCM あり・プール {with_pool}・7999 Hz"
+        );
+        assert_eq!(
+            run_failing_job(&mut fx, true, with_pool, 384_001),
+            failed(AnalysisFailure::UnsupportedSampleRate {
+                sample_rate: 384_001
+            }),
+            "PCM あり・プール {with_pool}・384001 Hz"
+        );
+    }
+    // PCM があり、サンプルレートが範囲の内 (両端を含む) でプールがなければ、Internal
+    for sample_rate in [8000, 384_000] {
+        assert_eq!(
+            run_failing_job(&mut fx, true, false, sample_rate),
+            failed(AnalysisFailure::Internal),
+            "PCM あり・プールなし・{sample_rate} Hz"
+        );
+    }
+
+    // どの失敗でも、ドキュメントと履歴は変わらない
+    assert_eq!(fx.session.history_len(), history_len);
+    assert!(Arc::ptr_eq(fx.session.committed_document(), &before));
+}
+
+#[test]
+fn af1_a_panic_in_the_body_is_internal() {
+    let mut fx = Fixture::new();
+    let before = Arc::clone(fx.session.committed_document());
+    let history_len = fx.session.history_len();
+    fx.gate.set_panic(true);
+    assert!(fx.session.start_analysis(fx.track).is_some());
+
+    let events = wait_idle(&mut fx.session);
+
+    assert_eq!(
+        events,
+        vec![SessionEvent::AnalysisFailed {
+            track_name: "vocal".to_string(),
+            failure: AnalysisFailure::Internal
+        }]
+    );
+    assert_eq!(fx.session.history_len(), history_len);
+    assert!(Arc::ptr_eq(fx.session.committed_document(), &before));
+}
+
+#[test]
+fn af2_failing_to_spawn_the_job_thread_is_internal() {
+    let mut fx = Fixture::new();
+    let before = Arc::clone(fx.session.committed_document());
+    let history_len = fx.session.history_len();
+    fx.session.job_host().fail_next_spawn();
+    assert!(fx.session.start_analysis(fx.track).is_some());
+
+    let events = wait_idle(&mut fx.session);
+
+    assert_eq!(
+        events,
+        vec![SessionEvent::AnalysisFailed {
+            track_name: "vocal".to_string(),
+            failure: AnalysisFailure::Internal
+        }]
+    );
+    assert_eq!(fx.session.history_len(), history_len);
+    assert!(Arc::ptr_eq(fx.session.committed_document(), &before));
 }
 
 // ---- J6: 結果の反映 ----
