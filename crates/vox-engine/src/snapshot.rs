@@ -377,7 +377,7 @@ impl PlaybackSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{track, whole_segments};
+    use crate::test_support::{Element, list_track, track, whole_segments};
 
     fn end_of(frames: usize, track_rate: u32, output_rate: u32) -> u64 {
         track(1, vec![0.5; frames], 1, track_rate).end_frame(output_rate)
@@ -494,5 +494,129 @@ mod tests {
     #[test]
     fn project_end_is_zero_without_tracks() {
         assert_eq!(PlaybackSnapshot::default().project_end(48000), 0);
+    }
+
+    // ---- 要素をまたぐ `fill` (リサンプラーだけが呼ぶ。 ミキサーは `frame_at` を使う) ----
+
+    fn eight() -> Vec<f32> {
+        vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+    }
+
+    /// `[1.0 ..= 8.0]` を `[0,3) Source`、`[3,5) Rendered [30, 40]`、`[5,8) Source` にした、モノラルの列。
+    fn mixed_mono() -> TrackPlayback {
+        list_track(
+            1,
+            vec![
+                (0, 3, Element::Source(eight())),
+                (3, 5, Element::Rendered(vec![30.0, 40.0])),
+                (5, 8, Element::Source(eight())),
+            ],
+            1,
+            48000,
+        )
+    }
+
+    /// 左が `1..=8`、右が `-1..=-8` のステレオで、`[3,5)` の `Rendered` は左 `[30, 40]`、右 `[-30, -40]`。
+    fn mixed_stereo() -> TrackPlayback {
+        let source: Vec<f32> = (1..=8)
+            .flat_map(|index| [index as f32, -(index as f32)])
+            .collect();
+        list_track(
+            1,
+            vec![
+                (0, 3, Element::Source(source.clone())),
+                (3, 5, Element::Rendered(vec![30.0, -30.0, 40.0, -40.0])),
+                (5, 8, Element::Source(source)),
+            ],
+            2,
+            48000,
+        )
+    }
+
+    /// 出力時刻のフレーム 0 から `total` フレームを、`size` フレームずつ区切って `fill` で読む。
+    fn fill_in_pieces(input: &TrackInput<'_>, total: usize, size: usize) -> Vec<f32> {
+        let channels = input.channels;
+        let mut out = Vec::new();
+        let mut first = 0;
+        while first < total {
+            let count = size.min(total - first);
+            let mut dst = vec![9.0_f32; count * channels];
+            input.fill(&mut dst, first as u64, count);
+            out.extend(dst);
+            first += count;
+        }
+        out
+    }
+
+    const MIXED: [f32; 12] = [1.0, 2.0, 3.0, 30.0, 40.0, 6.0, 7.0, 8.0, 0.0, 0.0, 0.0, 0.0];
+
+    #[test]
+    fn fill_across_elements_is_the_same_for_every_split() {
+        let track = mixed_mono();
+        let input = TrackInput::new(&track.segments, 1, TrackMix::UNITY);
+        for size in [1, 2, 3, 7, 100] {
+            assert_eq!(fill_in_pieces(&input, 12, size), MIXED, "pieces of {size}");
+        }
+        // 要素の境 (3 と 5) をまたぐ 2 フレーム。
+        let mut dst = [9.0_f32; 2];
+        input.fill(&mut dst, 2, 2);
+        assert_eq!(dst, [3.0, 30.0]);
+        input.fill(&mut dst, 4, 2);
+        assert_eq!(dst, [40.0, 6.0]);
+    }
+
+    #[test]
+    fn fill_reads_a_stereo_rendered_element_without_swapping_the_channels() {
+        let track = mixed_stereo();
+        let input = TrackInput::new(&track.segments, 2, TrackMix::UNITY);
+        let expected = [
+            1.0, -1.0, 2.0, -2.0, 3.0, -3.0, 30.0, -30.0, 40.0, -40.0, 6.0, -6.0, 7.0, -7.0, 8.0,
+            -8.0,
+        ];
+        for size in [1, 2, 3, 7, 100] {
+            assert_eq!(
+                fill_in_pieces(&input, 8, size),
+                expected,
+                "pieces of {size}"
+            );
+        }
+    }
+
+    #[test]
+    fn fill_counts_the_fade_over_the_whole_track_across_elements() {
+        // フェードイン 3・フェードアウト 3 (トラックは 8 フレーム)。 係数は 1 ÷ 3 = 0.33333334、2 ÷ 3 = 0.6666667。
+        // フェードの境 3 と 5 は要素の境と重なり、`Rendered` の 30、40 には当たらない。
+        let faded = [
+            0.0,
+            2.0 * 0.333_333_34_f32,
+            3.0 * 0.666_666_7_f32,
+            30.0,
+            40.0,
+            6.0 * 0.666_666_7_f32,
+            7.0 * 0.333_333_34_f32,
+            0.0,
+        ];
+        let track = mixed_mono();
+        let mix = |offset| TrackMix {
+            fade_in: FrameCount(3),
+            fade_out: FrameCount(3),
+            offset: FrameOffset(offset),
+            ..TrackMix::UNITY
+        };
+        let mut forward = vec![0.0_f32, 0.0];
+        forward.extend_from_slice(&faded);
+        forward.extend_from_slice(&[0.0, 0.0]);
+        let mut backward = faded[2..].to_vec();
+        backward.extend_from_slice(&[0.0; 6]);
+        for (offset, expected) in [(2, forward), (-2, backward)] {
+            let input = TrackInput::new(&track.segments, 1, mix(offset));
+            for size in [1, 3, 100] {
+                assert_eq!(
+                    fill_in_pieces(&input, 12, size),
+                    expected,
+                    "offset {offset}, pieces of {size}"
+                );
+            }
+        }
     }
 }

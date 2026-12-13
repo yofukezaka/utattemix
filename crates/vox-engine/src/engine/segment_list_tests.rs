@@ -4,7 +4,7 @@
 
 use std::thread;
 
-use vox_model::{SourceFrame, SourceRange, TrackId};
+use vox_model::{FrameCount, FrameOffset, SourceFrame, SourceRange, TrackId};
 use vox_testkit::sine;
 
 use crate::snapshot::{PlaybackSegment, SegmentContent, TrackMix, TrackPlayback};
@@ -13,7 +13,6 @@ use crate::test_support::{
     with_mix,
 };
 use crate::transport::TransportCommand;
-use vox_model::{FrameCount, FrameOffset};
 
 /// 音源 `[1.0 ..= 8.0]` (8 フレーム、モノラル)。
 fn eight() -> Vec<f32> {
@@ -239,7 +238,8 @@ fn s10_no_allocation_with_multiple_elements() {
     rig.read(10);
     rig.send(TransportCommand::Seek(500));
     rig.read(10);
-    // ループの折り返し (終端 1000 で先頭に戻る) を 2 回またぐ。
+    // ループの折り返し (終端は出力時刻 1088。 44100 Hz のトラックの終端 1000 × 48000 ÷ 44100 を丸めた値) を
+    // 2 回またぐ。
     rig.send(TransportCommand::SetLoop(true));
     rig.send(TransportCommand::Seek(900));
     rig.read(2200);
