@@ -383,7 +383,9 @@ fn u4_a_missing_saved_device_is_listed_first_and_disappears_when_another_is_chos
     assert_eq!(fixture.audio_settings().device, DeviceChoice::SystemDefault);
     assert_eq!(
         fixture.saved_settings(),
-        compact(r#"{"output_device": null, "sample_rate": 48000, "buffer_size": 512}"#)
+        compact(
+            r#"{"output_device": null, "sample_rate": 48000, "buffer_size": 512, "cache_limit_gb": 10}"#
+        )
     );
 }
 
@@ -569,7 +571,9 @@ fn u8_an_unsupported_buffer_size_is_listed_first_and_disappears_when_another_is_
     );
     assert_eq!(
         fixture.saved_settings(),
-        compact(r#"{"output_device": null, "sample_rate": 48000, "buffer_size": 1024}"#)
+        compact(
+            r#"{"output_device": null, "sample_rate": 48000, "buffer_size": 1024, "cache_limit_gb": 10}"#
+        )
     );
 }
 
@@ -606,7 +610,7 @@ fn u9_an_unsupported_sample_rate_is_kept_until_the_user_chooses_that_item() {
         assert_eq!(
             fixture.saved_settings(),
             compact(
-                r#"{"output_device": null, "sample_rate": 48000, "buffer_size": "device_default"}"#
+                r#"{"output_device": null, "sample_rate": 48000, "buffer_size": "device_default", "cache_limit_gb": 10}"#
             )
         );
     }
@@ -624,7 +628,9 @@ fn u9_an_unsupported_sample_rate_is_kept_until_the_user_chooses_that_item() {
         assert_eq!(fixture.audio_settings().rate, RateChoice::Fixed(96000));
         assert_eq!(
             fixture.saved_settings(),
-            compact(r#"{"output_device": null, "sample_rate": 96000, "buffer_size": 512}"#)
+            compact(
+                r#"{"output_device": null, "sample_rate": 96000, "buffer_size": 512, "cache_limit_gb": 10}"#
+            )
         );
     }
 }
@@ -1122,7 +1128,7 @@ fn s5_a_settings_file_that_cannot_be_written_is_reported_and_clears_after_a_writ
     assert_eq!(
         fixture.saved_settings(),
         compact(
-            r#"{"output_device": null, "sample_rate": "match_cover_vocal", "buffer_size": 256}"#
+            r#"{"output_device": null, "sample_rate": "match_cover_vocal", "buffer_size": 256, "cache_limit_gb": 10}"#
         )
     );
     assert!(!fixture.has_label(&sentence));
@@ -1147,7 +1153,7 @@ fn s6_choosing_a_setting_clears_the_startup_read_notices() {
         assert_eq!(
             fixture.saved_settings(),
             compact(
-                r#"{"output_device": "Speakers (Test)", "sample_rate": 48000, "buffer_size": 256}"#
+                r#"{"output_device": "Speakers (Test)", "sample_rate": 48000, "buffer_size": 256, "cache_limit_gb": 10}"#
             )
         );
     }

@@ -28,6 +28,14 @@ fn s1_settings() -> AudioSettings {
     )
 }
 
+/// キャッシュの上限が既定値 (10) の、書き込む値。
+fn stored(audio: AudioSettings) -> StoredSettings {
+    StoredSettings {
+        audio,
+        cache_limit_gb: 10,
+    }
+}
+
 fn real() -> RealSettingsFs {
     RealSettingsFs
 }
@@ -314,16 +322,116 @@ fn a_read_failure_other_than_not_found_is_invalid() {
     );
 }
 
+// ---- キャッシュの上限の読み込み ----
+
+/// `cache_limit_gb` の値 (JSON の書き方のまま) を足した、3 つのキーが正しい設定ファイルの中身。
+fn with_limit(limit_json: &str) -> String {
+    format!(
+        r#"{{"output_device": "Speakers (Test)", "sample_rate": 48000, "buffer_size": 512, "cache_limit_gb": {limit_json}}}"#
+    )
+}
+
+/// `cache_limit_gb` のない、3 つのキーが正しい設定ファイルの中身。
+const WITHOUT_LIMIT: &str =
+    r#"{"output_device": "Speakers (Test)", "sample_rate": 48000, "buffer_size": 512}"#;
+
+fn read_stored_text(label: &str, text: &str) -> (SettingsLoad, u32) {
+    let tmp = TempDir::new(label);
+    tmp.write("settings.json", text.as_bytes());
+    read_stored_settings(tmp.path(), &real())
+}
+
+#[test]
+fn c1_the_limit_is_read_at_the_ends_of_the_range() {
+    assert_eq!(
+        read_stored_text("limit-min", &with_limit("1")),
+        (SettingsLoad::Loaded(s1_settings()), 1)
+    );
+    assert_eq!(
+        read_stored_text("limit-max", &with_limit("1000")),
+        (SettingsLoad::Loaded(s1_settings()), 1000)
+    );
+    assert_eq!(
+        read_stored_text("limit-mid", &with_limit("37")),
+        (SettingsLoad::Loaded(s1_settings()), 37)
+    );
+}
+
+#[test]
+fn c1_values_outside_the_range_or_not_integers_give_10() {
+    let without_limit = read_stored_text("limit-none-reference", WITHOUT_LIMIT);
+    assert_eq!(without_limit, (SettingsLoad::Loaded(s1_settings()), 10));
+
+    for (label, limit_json) in [
+        ("zero", "0"),
+        ("over", "1001"),
+        ("negative", "-1"),
+        ("fraction", "10.5"),
+        ("one-point-zero", "1.0"),
+        ("exponent", "1e3"),
+        ("string", "\"10\""),
+        ("null", "null"),
+    ] {
+        let (load, limit) = read_stored_text(&format!("limit-{label}"), &with_limit(limit_json));
+        assert_eq!(limit, 10, "{label}");
+        assert_eq!(load, without_limit.0, "{label}");
+    }
+}
+
+#[test]
+fn c1_an_unreadable_or_missing_file_gives_10_and_keeps_the_audio_result() {
+    let tmp = TempDir::new("limit-missing-file");
+    assert_eq!(
+        read_stored_settings(tmp.path(), &real()),
+        (SettingsLoad::Missing, 10)
+    );
+
+    let tmp = TempDir::new("limit-read-error");
+    tmp.write("settings.json", with_limit("5").as_bytes());
+    let fs = FakeSettingsFs::new();
+    *fs.read_error.lock().unwrap() = Some(io::ErrorKind::PermissionDenied);
+    assert_eq!(
+        read_stored_settings(tmp.path(), fs.as_ref()),
+        (SettingsLoad::Invalid, 10)
+    );
+
+    assert_eq!(
+        read_stored_text("limit-not-json", "{"),
+        (SettingsLoad::Invalid, 10)
+    );
+
+    // 上限は、オーディオ設定とは独立に読む
+    assert_eq!(
+        read_stored_text(
+            "limit-bad-audio",
+            r#"{"output_device": null, "sample_rate": 22050, "buffer_size": 512, "cache_limit_gb": 5}"#
+        ),
+        (SettingsLoad::Invalid, 5)
+    );
+}
+
+#[test]
+fn c2_an_old_file_without_the_limit_still_loads_the_audio_settings() {
+    assert_eq!(
+        read_stored_text("limit-old-file", WITHOUT_LIMIT),
+        (SettingsLoad::Loaded(s1_settings()), 10)
+    );
+    assert_eq!(
+        read_text("limit-old-file-read", WITHOUT_LIMIT),
+        SettingsLoad::Loaded(s1_settings())
+    );
+}
+
 // ---- 書き込み ----
 
 #[test]
 fn s1_write_creates_the_documented_json_and_reads_back_the_same_values() {
     let tmp = TempDir::new("settings-s1-write");
-    write_settings(tmp.path(), &s1_settings(), &real()).unwrap();
+    write_settings(tmp.path(), &stored(s1_settings()), &real()).unwrap();
 
     assert_eq!(
         read_json(tmp.path()),
-        json!({"output_device": "Speakers (Test)", "sample_rate": 48000, "buffer_size": 512})
+        json!({"output_device": "Speakers (Test)", "sample_rate": 48000, "buffer_size": 512, "cache_limit_gb": 10})
     );
     assert_eq!(
         read_settings(tmp.path(), &real()),
@@ -335,10 +443,10 @@ fn s1_write_creates_the_documented_json_and_reads_back_the_same_values() {
 #[test]
 fn write_default_settings_uses_null_and_the_two_keywords() {
     let tmp = TempDir::new("settings-write-default");
-    write_settings(tmp.path(), &AudioSettings::default(), &real()).unwrap();
+    write_settings(tmp.path(), &stored(AudioSettings::default()), &real()).unwrap();
     assert_eq!(
         read_json(tmp.path()),
-        json!({"output_device": null, "sample_rate": "match_cover_vocal", "buffer_size": "device_default"})
+        json!({"output_device": null, "sample_rate": "match_cover_vocal", "buffer_size": "device_default", "cache_limit_gb": 10})
     );
     assert_eq!(
         read_settings(tmp.path(), &real()),
@@ -349,27 +457,74 @@ fn write_default_settings_uses_null_and_the_two_keywords() {
 #[test]
 fn write_keeps_the_documented_key_order() {
     let tmp = TempDir::new("settings-write-order");
-    write_settings(tmp.path(), &s1_settings(), &real()).unwrap();
+    write_settings(tmp.path(), &stored(s1_settings()), &real()).unwrap();
     let text = std::fs::read_to_string(tmp.path().join("settings.json")).unwrap();
-    let device = text.find("\"output_device\"").unwrap();
-    let rate = text.find("\"sample_rate\"").unwrap();
-    let buffer = text.find("\"buffer_size\"").unwrap();
-    assert!(device < rate && rate < buffer, "{text}");
+    let positions: Vec<Option<usize>> = [
+        "\"output_device\"",
+        "\"sample_rate\"",
+        "\"buffer_size\"",
+        "\"cache_limit_gb\"",
+    ]
+    .iter()
+    .map(|key| text.find(key))
+    .collect();
+    assert!(
+        positions.windows(2).all(
+            |pair| matches!((pair[0], pair[1]), (Some(first), Some(second)) if first < second)
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn c2_written_files_have_four_keys_and_read_back_the_same() {
+    let tmp = TempDir::new("settings-c2-write");
+    let values = StoredSettings {
+        audio: s1_settings(),
+        cache_limit_gb: 37,
+    };
+    write_settings(tmp.path(), &values, &real()).unwrap();
+
+    assert_eq!(
+        read_json(tmp.path()),
+        json!({"output_device": "Speakers (Test)", "sample_rate": 48000, "buffer_size": 512, "cache_limit_gb": 37})
+    );
+    assert_eq!(
+        read_stored_settings(tmp.path(), &real()),
+        (SettingsLoad::Loaded(s1_settings()), 37)
+    );
+    let text = std::fs::read_to_string(tmp.path().join("settings.json")).unwrap();
+    let positions: Vec<Option<usize>> = [
+        "\"output_device\"",
+        "\"sample_rate\"",
+        "\"buffer_size\"",
+        "\"cache_limit_gb\"",
+    ]
+    .iter()
+    .map(|key| text.find(key))
+    .collect();
+    assert!(
+        positions.windows(2).all(
+            |pair| matches!((pair[0], pair[1]), (Some(first), Some(second)) if first < second)
+        ),
+        "{text}"
+    );
+    assert!(text.ends_with("}\n"), "{text:?}");
 }
 
 #[test]
 fn write_replaces_an_existing_file() {
     let tmp = TempDir::new("settings-replace");
-    write_settings(tmp.path(), &s1_settings(), &real()).unwrap();
+    write_settings(tmp.path(), &stored(s1_settings()), &real()).unwrap();
     let second = settings(
         DeviceChoice::SystemDefault,
         RateChoice::Fixed(96000),
         BufferChoice::Fixed(256),
     );
-    write_settings(tmp.path(), &second, &real()).unwrap();
+    write_settings(tmp.path(), &stored(second), &real()).unwrap();
     assert_eq!(
         read_json(tmp.path()),
-        json!({"output_device": null, "sample_rate": 96000, "buffer_size": 256})
+        json!({"output_device": null, "sample_rate": 96000, "buffer_size": 256, "cache_limit_gb": 10})
     );
     assert_eq!(tmp_files(tmp.path()), Vec::<String>::new());
 }
@@ -379,7 +534,7 @@ fn s8_write_creates_missing_folders() {
     let tmp = TempDir::new("settings-s8");
     let dir = tmp.path().join("a").join("b");
     let only_buffer = buffer_only(512);
-    write_settings(&dir, &only_buffer, &real()).unwrap();
+    write_settings(&dir, &stored(only_buffer), &real()).unwrap();
     assert_eq!(read_json(&dir)["buffer_size"], json!(512));
 }
 
@@ -395,7 +550,7 @@ fn buffer_only(size: u32) -> AudioSettings {
 fn write_goes_through_a_temp_file_named_with_the_process_id() {
     let tmp = TempDir::new("settings-tmpname");
     let fs = FakeSettingsFs::new();
-    write_settings(tmp.path(), &buffer_only(512), fs.as_ref()).unwrap();
+    write_settings(tmp.path(), &stored(buffer_only(512)), fs.as_ref()).unwrap();
     let expected = tmp
         .path()
         .join(format!("settings.json.{}.tmp", std::process::id()));
@@ -406,7 +561,7 @@ fn write_goes_through_a_temp_file_named_with_the_process_id() {
 fn write_replaces_a_stale_temp_file_of_the_same_name() {
     let tmp = TempDir::new("settings-stale");
     tmp.write(&format!("settings.json.{}.tmp", std::process::id()), b"old");
-    write_settings(tmp.path(), &buffer_only(512), &real()).unwrap();
+    write_settings(tmp.path(), &stored(buffer_only(512)), &real()).unwrap();
     assert_eq!(read_json(tmp.path())["buffer_size"], json!(512));
     assert_eq!(tmp_files(tmp.path()), Vec::<String>::new());
 }
@@ -417,7 +572,7 @@ fn s5_a_folder_that_cannot_be_created_reports_the_folder_with_a_trailing_backsla
     let fs = FakeSettingsFs::new();
     fs.set_fail_create_dir_all(true);
 
-    let error = write_settings(tmp.path(), &buffer_only(512), fs.as_ref()).unwrap_err();
+    let error = write_settings(tmp.path(), &stored(buffer_only(512)), fs.as_ref()).unwrap_err();
     assert_eq!(
         error,
         SettingsWriteError {
@@ -427,7 +582,7 @@ fn s5_a_folder_that_cannot_be_created_reports_the_folder_with_a_trailing_backsla
     assert!(!tmp.path().join("settings.json").exists());
 
     fs.set_fail_create_dir_all(false);
-    write_settings(tmp.path(), &buffer_only(256), fs.as_ref()).unwrap();
+    write_settings(tmp.path(), &stored(buffer_only(256)), fs.as_ref()).unwrap();
     assert_eq!(read_json(tmp.path())["buffer_size"], json!(256));
     assert_eq!(tmp_files(tmp.path()), Vec::<String>::new());
 }
@@ -439,7 +594,7 @@ fn the_reported_folder_has_exactly_one_trailing_backslash() {
     fs.set_fail_create_dir_all(true);
 
     let already = with_trailing_backslash(tmp.path());
-    let error = write_settings(&already, &buffer_only(512), fs.as_ref()).unwrap_err();
+    let error = write_settings(&already, &stored(buffer_only(512)), fs.as_ref()).unwrap_err();
     assert_eq!(error.dir, with_trailing_backslash(tmp.path()));
 }
 
@@ -447,7 +602,12 @@ fn the_reported_folder_has_exactly_one_trailing_backslash() {
 fn the_reported_folder_is_an_absolute_path() {
     let fs = FakeSettingsFs::new();
     fs.set_fail_create_dir_all(true);
-    let error = write_settings(Path::new("rel\\sub"), &buffer_only(512), fs.as_ref()).unwrap_err();
+    let error = write_settings(
+        Path::new("rel\\sub"),
+        &stored(buffer_only(512)),
+        fs.as_ref(),
+    )
+    .unwrap_err();
     let expected = format!("{}\\rel\\sub\\", std::env::current_dir().unwrap().display());
     assert_eq!(error.dir, PathBuf::from(expected));
 }
@@ -455,12 +615,12 @@ fn the_reported_folder_is_an_absolute_path() {
 #[test]
 fn s10_a_failing_write_leaves_no_temp_file_and_keeps_the_old_settings() {
     let tmp = TempDir::new("settings-s10");
-    write_settings(tmp.path(), &s1_settings(), &real()).unwrap();
+    write_settings(tmp.path(), &stored(s1_settings()), &real()).unwrap();
     let before = std::fs::read(tmp.path().join("settings.json")).unwrap();
 
     let fs = FakeSettingsFs::new();
     fs.set_fail_write(true);
-    let error = write_settings(tmp.path(), &buffer_only(256), fs.as_ref()).unwrap_err();
+    let error = write_settings(tmp.path(), &stored(buffer_only(256)), fs.as_ref()).unwrap_err();
     assert_eq!(error.dir, with_trailing_backslash(tmp.path()));
 
     assert_eq!(tmp_files(tmp.path()), Vec::<String>::new());
@@ -475,7 +635,7 @@ fn s10_a_failing_write_with_no_earlier_file_leaves_no_settings_json() {
     let tmp = TempDir::new("settings-s10-none");
     let fs = FakeSettingsFs::new();
     fs.set_fail_write(true);
-    assert!(write_settings(tmp.path(), &buffer_only(512), fs.as_ref()).is_err());
+    assert!(write_settings(tmp.path(), &stored(buffer_only(512)), fs.as_ref()).is_err());
     assert!(!tmp.path().join("settings.json").exists());
     assert_eq!(tmp_files(tmp.path()), Vec::<String>::new());
 }
@@ -483,12 +643,12 @@ fn s10_a_failing_write_with_no_earlier_file_leaves_no_settings_json() {
 #[test]
 fn a_failing_rename_removes_the_temp_file_and_keeps_the_old_settings() {
     let tmp = TempDir::new("settings-rename");
-    write_settings(tmp.path(), &s1_settings(), &real()).unwrap();
+    write_settings(tmp.path(), &stored(s1_settings()), &real()).unwrap();
     let before = std::fs::read(tmp.path().join("settings.json")).unwrap();
 
     let fs = FakeSettingsFs::new();
     fs.set_fail_rename(true);
-    assert!(write_settings(tmp.path(), &buffer_only(256), fs.as_ref()).is_err());
+    assert!(write_settings(tmp.path(), &stored(buffer_only(256)), fs.as_ref()).is_err());
 
     assert_eq!(tmp_files(tmp.path()), Vec::<String>::new());
     assert_eq!(
@@ -504,7 +664,7 @@ fn a_temp_file_that_cannot_be_removed_stays_and_the_write_still_fails() {
     fs.set_fail_rename(true);
     fs.set_fail_remove_file(true);
 
-    assert!(write_settings(tmp.path(), &buffer_only(512), fs.as_ref()).is_err());
+    assert!(write_settings(tmp.path(), &stored(buffer_only(512)), fs.as_ref()).is_err());
     assert_eq!(
         tmp_files(tmp.path()),
         vec![format!("settings.json.{}.tmp", std::process::id())]
@@ -517,7 +677,7 @@ fn a_file_that_cannot_be_created_is_a_write_failure() {
     let tmp = TempDir::new("settings-nocreate");
     let fs = FakeSettingsFs::new();
     fs.set_fail_create_new(true);
-    assert!(write_settings(tmp.path(), &buffer_only(512), fs.as_ref()).is_err());
+    assert!(write_settings(tmp.path(), &stored(buffer_only(512)), fs.as_ref()).is_err());
     assert!(!tmp.path().join("settings.json").exists());
 }
 
@@ -534,15 +694,47 @@ fn the_writer_writes_on_the_worker_and_reports_success_in_the_queue() {
     let writer = writer_for(tmp.path(), &fs);
     assert_eq!(writer.try_recv_result(), None);
 
-    writer.write(s1_settings());
+    writer.write(SettingsWriteKind::Audio, stored(s1_settings()));
     assert!(writer.wait_idle());
 
-    assert_eq!(writer.try_recv_result(), Some(Ok(())));
+    assert_eq!(
+        writer.try_recv_result(),
+        Some((SettingsWriteKind::Audio, Ok(())))
+    );
     assert_eq!(writer.try_recv_result(), None);
     assert_eq!(
         read_settings(tmp.path(), &real()),
         SettingsLoad::Loaded(s1_settings())
     );
+}
+
+#[test]
+fn the_writer_tags_each_result_with_its_kind() {
+    let tmp = TempDir::new("writer-kinds");
+    let fs = FakeSettingsFs::new();
+    let writer = writer_for(tmp.path(), &fs);
+
+    fs.set_fail_create_dir_all(true);
+    writer.write(SettingsWriteKind::Audio, stored(buffer_only(512)));
+    assert!(writer.wait_idle());
+    fs.set_fail_create_dir_all(false);
+    writer.write(SettingsWriteKind::CacheLimit, stored(buffer_only(512)));
+    assert!(writer.wait_idle());
+
+    assert_eq!(
+        writer.try_recv_result(),
+        Some((
+            SettingsWriteKind::Audio,
+            Err(SettingsWriteError {
+                dir: with_trailing_backslash(tmp.path())
+            })
+        ))
+    );
+    assert_eq!(
+        writer.try_recv_result(),
+        Some((SettingsWriteKind::CacheLimit, Ok(())))
+    );
+    assert_eq!(writer.try_recv_result(), None);
 }
 
 #[test]
@@ -560,7 +752,7 @@ fn wait_idle_reports_a_timeout_instead_of_returning_silently() {
     let stop = fs.block_create_new();
     let writer = writer_for(tmp.path(), &fs);
 
-    writer.write(buffer_only(512));
+    writer.write(SettingsWriteKind::Audio, stored(buffer_only(512)));
     stop.wait_arrived();
     // 書き込みが止まっている間は、上限を過ぎると false
     assert!(!writer.wait_idle_for(std::time::Duration::from_millis(50)));
@@ -578,20 +770,26 @@ fn s5_the_writer_reports_a_failure_then_succeeds_after_the_folder_becomes_writab
     fs.set_fail_create_dir_all(true);
     let writer = writer_for(tmp.path(), &fs);
 
-    writer.write(buffer_only(512));
+    writer.write(SettingsWriteKind::Audio, stored(buffer_only(512)));
     assert!(writer.wait_idle());
     assert_eq!(
         writer.try_recv_result(),
-        Some(Err(SettingsWriteError {
-            dir: with_trailing_backslash(tmp.path())
-        }))
+        Some((
+            SettingsWriteKind::Audio,
+            Err(SettingsWriteError {
+                dir: with_trailing_backslash(tmp.path())
+            })
+        ))
     );
     assert!(!tmp.path().join("settings.json").exists());
 
     fs.set_fail_create_dir_all(false);
-    writer.write(buffer_only(256));
+    writer.write(SettingsWriteKind::Audio, stored(buffer_only(256)));
     assert!(writer.wait_idle());
-    assert_eq!(writer.try_recv_result(), Some(Ok(())));
+    assert_eq!(
+        writer.try_recv_result(),
+        Some((SettingsWriteKind::Audio, Ok(())))
+    );
     assert_eq!(read_json(tmp.path())["buffer_size"], json!(256));
     assert_eq!(tmp_files(tmp.path()), Vec::<String>::new());
 }
@@ -604,17 +802,23 @@ fn s11_writes_are_done_in_the_order_given_and_the_last_one_remains() {
     let writer = writer_for(tmp.path(), &fs);
 
     // ワーカーが止まっている間も、write は待たずに戻る
-    writer.write(buffer_only(512));
+    writer.write(SettingsWriteKind::Audio, stored(buffer_only(512)));
     stop.wait_arrived();
-    writer.write(buffer_only(256));
+    writer.write(SettingsWriteKind::Audio, stored(buffer_only(256)));
     assert_eq!(writer.try_recv_result(), None);
     assert!(!tmp.path().join("settings.json").exists());
 
     stop.release();
     assert!(writer.wait_idle());
 
-    assert_eq!(writer.try_recv_result(), Some(Ok(())));
-    assert_eq!(writer.try_recv_result(), Some(Ok(())));
+    assert_eq!(
+        writer.try_recv_result(),
+        Some((SettingsWriteKind::Audio, Ok(())))
+    );
+    assert_eq!(
+        writer.try_recv_result(),
+        Some((SettingsWriteKind::Audio, Ok(())))
+    );
     assert_eq!(writer.try_recv_result(), None);
     assert_eq!(read_json(tmp.path())["buffer_size"], json!(256));
     assert_eq!(fs.created.lock().unwrap().len(), 2);
@@ -625,7 +829,7 @@ fn s11_writes_are_done_in_the_order_given_and_the_last_one_remains() {
 fn dropping_the_writer_finishes_the_queued_writes() {
     let tmp = TempDir::new("writer-drop");
     let writer = writer_for(tmp.path(), &FakeSettingsFs::new());
-    writer.write(buffer_only(1024));
+    writer.write(SettingsWriteKind::Audio, stored(buffer_only(1024)));
     drop(writer);
     assert_eq!(read_json(tmp.path())["buffer_size"], json!(1024));
 }
@@ -650,17 +854,23 @@ fn a_panicking_file_operation_is_reported_as_a_failure_and_the_worker_goes_on() 
     });
     let writer = SettingsWriter::new(tmp.path().to_path_buf(), fs);
 
-    writer.write(buffer_only(512));
+    writer.write(SettingsWriteKind::Audio, stored(buffer_only(512)));
     assert!(writer.wait_idle());
     assert_eq!(
         writer.try_recv_result(),
-        Some(Err(SettingsWriteError {
-            dir: with_trailing_backslash(tmp.path())
-        }))
+        Some((
+            SettingsWriteKind::Audio,
+            Err(SettingsWriteError {
+                dir: with_trailing_backslash(tmp.path())
+            })
+        ))
     );
 
-    writer.write(buffer_only(256));
+    writer.write(SettingsWriteKind::Audio, stored(buffer_only(256)));
     assert!(writer.wait_idle());
-    assert_eq!(writer.try_recv_result(), Some(Ok(())));
+    assert_eq!(
+        writer.try_recv_result(),
+        Some((SettingsWriteKind::Audio, Ok(())))
+    );
     assert_eq!(read_json(tmp.path())["buffer_size"], json!(256));
 }

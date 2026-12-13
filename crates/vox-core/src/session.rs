@@ -1080,6 +1080,19 @@ impl Session {
         self.playback.set_buffer(buffer);
     }
 
+    /// キャッシュの上限 (GB)。
+    pub fn cache_limit_gb(&self) -> u32 {
+        self.playback.cache_limit_gb()
+    }
+
+    /// 上限の値を `Playback` に渡し、`settings.json` への書き込みを依頼する。 同じ値かどうかの判定と範囲への
+    /// そろえは呼ばない (`set_cache_limit_gb` が行う)。
+    // `set_cache_limit_gb` が呼ぶまで、テストだけが使う
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn store_cache_limit_gb(&mut self, gb: u32) {
+        self.playback.set_cache_limit_gb(gb);
+    }
+
     /// 出力デバイスの一覧を取り直す (設定画面を開いたとき)。
     pub fn refresh_output_devices(&mut self) {
         self.playback.refresh_devices();

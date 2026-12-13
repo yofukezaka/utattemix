@@ -33,7 +33,9 @@ use crate::output_worker::{
 use crate::registry::SourceRegistry;
 use crate::segment_planner::{RenderInputs, SegmentPlanner};
 use crate::session::{SessionConfig, SessionEvent};
-use crate::settings_store::{SettingsLoad, SettingsWriter, read_settings};
+use crate::settings_store::{
+    SettingsLoad, SettingsWriteKind, SettingsWriter, StoredSettings, read_stored_settings,
+};
 use crate::worker_pool::WorkerPool;
 
 /// 待ちの上限。 止まったテストを失敗させるためだけの値。
@@ -52,6 +54,8 @@ pub enum Notice {
     BufferFallback { requested: u32 },
     /// `settings.json` を書けなかった。 `dir` は設定フォルダの絶対パス (末尾に `\` を付けてある)。
     SettingsNotSaved { dir: PathBuf },
+    /// キャッシュの上限を `settings.json` に書けなかった。 `dir` は設定フォルダの絶対パス (末尾に `\` を付けてある)。
+    CacheLimitNotSaved { dir: PathBuf },
 }
 
 /// 開き直しの最中に受けて、結果を反映した後に処理する操作。
@@ -90,6 +94,8 @@ fn seconds_to_frames(seconds: Seconds, rate: u32) -> u64 {
 pub(crate) struct Playback {
     // ---- オーディオ設定 ----
     settings: AudioSettings,
+    /// キャッシュの上限 (GB)。 `settings.json` に一緒に保存する。
+    cache_limit_gb: u32,
     writer: SettingsWriter,
     devices: Vec<DeviceInfo>,
     unreadable: bool,
@@ -97,6 +103,7 @@ pub(crate) struct Playback {
     rate_fallback: Option<RateFallback>,
     buffer_fallback: Option<u32>,
     not_saved: Option<PathBuf>,
+    limit_not_saved: Option<PathBuf>,
     cover_rate: Option<u32>,
 
     // ---- ワーカーとエンジン ----
@@ -156,10 +163,9 @@ pub(crate) struct Playback {
 impl Playback {
     /// 設定を読み、最初のストリームを開く (ウィンドウを出す前の起動処理として、UI スレッドで行う)。
     pub(crate) fn new(config: &SessionConfig, pool: Arc<WorkerPool>) -> Playback {
-        let (settings, unreadable) = match read_settings(
-            &config.settings_dir,
-            config.settings_fs.as_ref(),
-        ) {
+        let (load, cache_limit_gb) =
+            read_stored_settings(&config.settings_dir, config.settings_fs.as_ref());
+        let (settings, unreadable) = match load {
             SettingsLoad::Missing => (AudioSettings::default(), false),
             SettingsLoad::Loaded(settings) => (settings, false),
             SettingsLoad::Invalid => {
@@ -215,6 +221,7 @@ impl Playback {
         let snapshot = Arc::new(PlaybackSnapshot::default());
         let mut playback = Playback {
             settings,
+            cache_limit_gb,
             writer: SettingsWriter::new(
                 config.settings_dir.clone(),
                 Arc::clone(&config.settings_fs),
@@ -225,6 +232,7 @@ impl Playback {
             rate_fallback: None,
             buffer_fallback: None,
             not_saved: None,
+            limit_not_saved: None,
             cover_rate: None,
             _prefetch: handle.prefetcher().spawn_worker(),
             handle,
@@ -270,6 +278,10 @@ impl Playback {
         &self.settings
     }
 
+    pub(crate) fn cache_limit_gb(&self) -> u32 {
+        self.cache_limit_gb
+    }
+
     pub(crate) fn device_list(&self) -> &[DeviceInfo] {
         &self.devices
     }
@@ -290,6 +302,9 @@ impl Playback {
         }
         if let Some(dir) = &self.not_saved {
             notices.push(Notice::SettingsNotSaved { dir: dir.clone() });
+        }
+        if let Some(dir) = &self.limit_not_saved {
+            notices.push(Notice::CacheLimitNotSaved { dir: dir.clone() });
         }
         notices
     }
@@ -906,8 +921,25 @@ impl Playback {
         change(&mut self.settings);
         self.unreadable = false;
         self.saved_device_missing = None;
-        self.writer.write(self.settings.clone());
+        self.writer
+            .write(SettingsWriteKind::Audio, self.stored_settings());
         self.request_reopen();
+    }
+
+    /// 書き込む値 (今のオーディオ設定とキャッシュの上限)。
+    fn stored_settings(&self) -> StoredSettings {
+        StoredSettings {
+            audio: self.settings.clone(),
+            cache_limit_gb: self.cache_limit_gb,
+        }
+    }
+
+    /// キャッシュの上限を変え、`settings.json` に書く (ワーカー)。 起動時の設定の読み込みの知らせには触れず、
+    /// ストリームを開き直さない。 同じ値かどうかの判定と範囲へのそろえは呼び出し側が行う。
+    pub(crate) fn set_cache_limit_gb(&mut self, gb: u32) {
+        self.cache_limit_gb = gb;
+        self.writer
+            .write(SettingsWriteKind::CacheLimit, self.stored_settings());
     }
 
     pub(crate) fn refresh_devices(&mut self) {
@@ -1088,13 +1120,21 @@ impl Playback {
 
     fn process_writer_results(&mut self) {
         while let Some(result) = self.writer.try_recv_result() {
-            self.not_saved = match result {
-                Ok(()) => None,
+            let (kind, result) = result;
+            match result {
+                // 成功した書き込みは、依頼の種類によらず、両方の知らせを消す
+                Ok(()) => {
+                    self.not_saved = None;
+                    self.limit_not_saved = None;
+                }
                 Err(error) => {
                     tracing::warn!(path = %error.dir.display(), "settings not saved");
-                    Some(error.dir)
+                    match kind {
+                        SettingsWriteKind::Audio => self.not_saved = Some(error.dir),
+                        SettingsWriteKind::CacheLimit => self.limit_not_saved = Some(error.dir),
+                    }
                 }
-            };
+            }
         }
     }
 

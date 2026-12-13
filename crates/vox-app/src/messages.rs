@@ -47,7 +47,7 @@ pub fn load_error_message(err: &LoadError) -> String {
 
 /// ステータス表示に出す知らせの文。 vox-core は種類と値だけを返し、文はここで組み立てる。
 ///
-/// `SettingsNotSaved` の `dir` は、vox-core が末尾に `\` を付けた絶対パスで渡す (ここでは `\` を足さない)。
+/// `SettingsNotSaved` と `CacheLimitNotSaved` の `dir` は、vox-core が末尾に `\` を付けた絶対パスで渡す (ここでは `\` を足さない)。
 pub fn notice_message(notice: &Notice) -> String {
     match notice {
         Notice::SettingsUnreadable => {
@@ -67,6 +67,10 @@ pub fn notice_message(notice: &Notice) -> String {
         ),
         Notice::SettingsNotSaved { dir } => format!(
             "オーディオ設定を保存できませんでした。フォルダ「{}」に書き込めるかを確かめてください。今回選んだ設定は、次回の起動時には使われません。",
+            dir.display()
+        ),
+        Notice::CacheLimitNotSaved { dir } => format!(
+            "キャッシュの上限を保存できませんでした。フォルダ「{}」に書き込めるかを確かめてください。今回の上限は、次回の起動時には使われません。",
             dir.display()
         ),
     }
@@ -438,6 +442,17 @@ mod tests {
                 dir: PathBuf::from(r"C:\s\settings\")
             }),
             "オーディオ設定を保存できませんでした。フォルダ「C:\\s\\settings\\」に書き込めるかを確かめてください。今回選んだ設定は、次回の起動時には使われません。"
+        );
+    }
+
+    #[test]
+    fn cache_limit_not_saved_message() {
+        // 設定フォルダは SettingsNotSaved と同じく、vox-core が末尾に `\` を付けた絶対パスで渡す
+        assert_eq!(
+            notice_message(&Notice::CacheLimitNotSaved {
+                dir: PathBuf::from(r"C:\s\settings\")
+            }),
+            "キャッシュの上限を保存できませんでした。フォルダ「C:\\s\\settings\\」に書き込めるかを確かめてください。今回の上限は、次回の起動時には使われません。"
         );
     }
 

@@ -1264,7 +1264,7 @@ fn s2_a_missing_saved_device_is_reported_and_kept_in_the_settings_when_another_v
     assert_eq!(rig.session.status_notices(), vec![]);
     assert_eq!(
         rig.read_json(),
-        json!({"output_device": "Speakers (Test)", "sample_rate": 48000, "buffer_size": 256})
+        json!({"output_device": "Speakers (Test)", "sample_rate": 48000, "buffer_size": 256, "cache_limit_gb": 10})
     );
 }
 
@@ -1388,6 +1388,241 @@ fn s5_a_write_failure_is_reported_and_clears_after_the_next_successful_write() {
         .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
         .collect();
     assert!(leftovers.is_empty());
+}
+
+// ---- キャッシュの上限の保存 (C) ----
+
+/// 設定の書き込みに失敗する `Rig` (設定フォルダを作れない)。 失敗させる偽の操作と、知らせに入る設定フォルダを返す。
+fn rig_with_unwritable_settings() -> (Rig, Arc<FakeSettingsFs>, PathBuf) {
+    let fs = FakeSettingsFs::new();
+    fs.set_fail_create_dir_all(true);
+    let rig = Rig::start(RigOptions {
+        settings_fs: Some(Arc::clone(&fs) as Arc<dyn SettingsFs>),
+        ..RigOptions::default()
+    });
+    let dir = settings_dir_beside(&rig.tmp.cache_dir());
+    let expected_dir = PathBuf::from(format!("{}\\", dir.display()));
+    (rig, fs, expected_dir)
+}
+
+/// 書き込みの知らせ (オーディオ設定と上限) だけを取り出す。
+fn save_notices(rig: &Rig) -> Vec<Notice> {
+    rig.session
+        .status_notices()
+        .into_iter()
+        .filter(|notice| {
+            matches!(
+                notice,
+                Notice::SettingsNotSaved { .. } | Notice::CacheLimitNotSaved { .. }
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn c1_the_limit_is_read_at_startup_and_a_bad_limit_does_not_make_the_audio_settings_unreadable() {
+    assert_eq!(Rig::new().session.cache_limit_gb(), 10);
+
+    let stored = Rig::start(RigOptions {
+        settings_json: Some(
+            r#"{"output_device": null, "sample_rate": 48000, "buffer_size": 512, "cache_limit_gb": 37}"#,
+        ),
+        ..RigOptions::default()
+    });
+    assert_eq!(stored.session.cache_limit_gb(), 37);
+
+    let bad = Rig::start(RigOptions {
+        settings_json: Some(
+            r#"{"output_device": null, "sample_rate": 48000, "buffer_size": 512, "cache_limit_gb": 0}"#,
+        ),
+        ..RigOptions::default()
+    });
+    assert_eq!(bad.session.cache_limit_gb(), 10);
+    assert_eq!(bad.session.audio_settings().rate, RateChoice::Fixed(48000));
+    assert!(
+        !bad.session
+            .status_notices()
+            .contains(&Notice::SettingsUnreadable)
+    );
+}
+
+#[test]
+fn c12_a_failed_limit_write_shows_its_notice_and_the_next_success_clears_both() {
+    // 上限を変えて成功した書き込みが、両方の知らせを消す
+    let (mut rig, fs, expected_dir) = rig_with_unwritable_settings();
+    rig.session.store_cache_limit_gb(20);
+    rig.pump();
+    assert_eq!(rig.session.cache_limit_gb(), 20);
+    assert_eq!(
+        save_notices(&rig),
+        vec![Notice::CacheLimitNotSaved {
+            dir: expected_dir.clone()
+        }]
+    );
+
+    rig.session.set_buffer_size(BufferChoice::Fixed(512));
+    rig.pump();
+    assert_eq!(
+        save_notices(&rig),
+        vec![
+            Notice::SettingsNotSaved {
+                dir: expected_dir.clone()
+            },
+            Notice::CacheLimitNotSaved {
+                dir: expected_dir.clone()
+            },
+        ]
+    );
+
+    fs.set_fail_create_dir_all(false);
+    rig.session.store_cache_limit_gb(30);
+    rig.pump();
+    assert_eq!(save_notices(&rig), vec![]);
+    assert_eq!(rig.session.cache_limit_gb(), 30);
+    assert_eq!(rig.read_json()["cache_limit_gb"], json!(30));
+
+    // オーディオ設定を変えて成功した書き込みも、両方の知らせを消す
+    let (mut rig, fs, expected_dir) = rig_with_unwritable_settings();
+    rig.session.store_cache_limit_gb(20);
+    rig.session.set_buffer_size(BufferChoice::Fixed(512));
+    rig.pump();
+    assert_eq!(
+        save_notices(&rig),
+        vec![
+            Notice::SettingsNotSaved {
+                dir: expected_dir.clone()
+            },
+            Notice::CacheLimitNotSaved { dir: expected_dir },
+        ]
+    );
+
+    fs.set_fail_create_dir_all(false);
+    rig.session.set_buffer_size(BufferChoice::Fixed(256));
+    rig.pump();
+    assert_eq!(save_notices(&rig), vec![]);
+    assert_eq!(rig.read_json()["buffer_size"], json!(256));
+    assert_eq!(rig.read_json()["cache_limit_gb"], json!(20));
+}
+
+#[test]
+fn c12_a_failed_audio_write_shows_only_the_audio_notice() {
+    let (mut rig, _fs, expected_dir) = rig_with_unwritable_settings();
+    rig.session.set_buffer_size(BufferChoice::Fixed(512));
+    rig.pump();
+    assert_eq!(
+        save_notices(&rig),
+        vec![Notice::SettingsNotSaved { dir: expected_dir }]
+    );
+}
+
+#[test]
+fn c16_a_limit_change_after_an_unreadable_file_writes_the_defaults_and_keeps_the_notice() {
+    let mut rig = Rig::start(RigOptions {
+        settings_json: Some("{"),
+        ..RigOptions::default()
+    });
+    let attempts = rig.session.output_open_attempts();
+
+    rig.session.store_cache_limit_gb(20);
+    rig.pump();
+
+    // 起動時のファイルは JSON ではないので、書き換えられていなければ読めない
+    let written: Option<serde_json::Value> =
+        serde_json::from_slice(&std::fs::read(rig.settings_json_path()).unwrap()).ok();
+    assert_eq!(
+        written,
+        Some(
+            json!({"output_device": null, "sample_rate": "match_cover_vocal", "buffer_size": "device_default", "cache_limit_gb": 20})
+        )
+    );
+    assert!(
+        rig.session
+            .status_notices()
+            .contains(&Notice::SettingsUnreadable)
+    );
+    // ストリームを開き直さない
+    assert_eq!(rig.session.output_open_attempts(), attempts);
+}
+
+#[test]
+fn c16_a_limit_change_with_a_missing_device_keeps_its_name_and_the_notice() {
+    let mut rig = Rig::start(RigOptions {
+        devices: vec![device("Other", true, &[48000])],
+        settings_json: Some(speakers_settings()),
+        ..RigOptions::default()
+    });
+    let attempts = rig.session.output_open_attempts();
+
+    rig.session.store_cache_limit_gb(20);
+    rig.pump();
+
+    assert_eq!(
+        rig.read_json(),
+        json!({"output_device": "Speakers (Test)", "sample_rate": 48000, "buffer_size": 512, "cache_limit_gb": 20})
+    );
+    assert!(
+        rig.session
+            .status_notices()
+            .contains(&Notice::SavedDeviceMissing {
+                name: SPEAKERS.to_string()
+            })
+    );
+    assert_eq!(rig.session.output_open_attempts(), attempts);
+}
+
+#[test]
+fn c16_an_audio_change_still_clears_both_notices() {
+    let mut unreadable = Rig::start(RigOptions {
+        settings_json: Some("{"),
+        ..RigOptions::default()
+    });
+    unreadable.session.store_cache_limit_gb(20);
+    unreadable.pump();
+    unreadable.session.set_buffer_size(BufferChoice::Fixed(512));
+    unreadable.pump();
+    assert!(
+        !unreadable
+            .session
+            .status_notices()
+            .contains(&Notice::SettingsUnreadable)
+    );
+    assert_eq!(unreadable.read_json()["cache_limit_gb"], json!(20));
+
+    let mut missing = Rig::start(RigOptions {
+        devices: vec![device("Other", true, &[48000])],
+        settings_json: Some(speakers_settings()),
+        ..RigOptions::default()
+    });
+    missing.session.store_cache_limit_gb(20);
+    missing.pump();
+    missing.session.set_buffer_size(BufferChoice::Fixed(256));
+    missing.pump();
+    assert!(
+        !missing
+            .session
+            .status_notices()
+            .iter()
+            .any(|notice| matches!(notice, Notice::SavedDeviceMissing { .. }))
+    );
+    assert_eq!(missing.read_json()["cache_limit_gb"], json!(20));
+}
+
+#[test]
+fn c16_a_limit_change_without_notices_writes_the_current_settings_and_adds_none() {
+    let mut rig = Rig::start(RigOptions {
+        settings_json: Some(speakers_settings()),
+        ..RigOptions::default()
+    });
+    assert_eq!(rig.session.status_notices(), vec![]);
+
+    rig.session.store_cache_limit_gb(20);
+    rig.pump();
+
+    assert_eq!(
+        rig.read_json(),
+        json!({"output_device": "Speakers (Test)", "sample_rate": 48000, "buffer_size": 512, "cache_limit_gb": 20})
+    );
+    assert_eq!(rig.session.status_notices(), vec![]);
 }
 
 // ---- 描画と独立したコールバック (RT) ----

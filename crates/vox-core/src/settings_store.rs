@@ -19,6 +19,7 @@ use serde_json::Value;
 use crate::audio_settings::{
     AudioSettings, BUFFER_CHOICES, BufferChoice, DeviceChoice, RATE_CHOICES, RateChoice,
 };
+use crate::cache_limit::{CACHE_LIMIT_DEFAULT_GB, CACHE_LIMIT_MAX_GB, CACHE_LIMIT_MIN_GB};
 use crate::logging;
 
 /// 設定のファイル名。
@@ -104,15 +105,58 @@ pub enum SettingsLoad {
 /// (`output_device`、`sample_rate`、`buffer_size`) のどれかがないとき、値が決まった形・選択肢にないときは
 /// `Invalid`。 3 つのほかのキーは無視する。
 pub fn read_settings(dir: &Path, fs: &dyn SettingsFs) -> SettingsLoad {
+    read_stored_settings(dir, fs).0
+}
+
+/// `settings.json` に保存する値 (オーディオ設定とキャッシュの上限)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredSettings {
+    pub audio: AudioSettings,
+    /// キャッシュの上限 (GB)。
+    pub cache_limit_gb: u32,
+}
+
+/// 書き込みの依頼の種類。 結果に付けて返し、どの知らせを出す・消すかの振り分けに使う。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsWriteKind {
+    /// オーディオ設定を変えたことによる書き込み。
+    Audio,
+    /// キャッシュの上限を変えたことによる書き込み。
+    CacheLimit,
+}
+
+/// `settings.json` を読み、オーディオ設定の結果とキャッシュの上限 (GB) を返す。
+///
+/// オーディオ設定の結果は `read_settings` と同じ。 上限は、同じバイト列から、オーディオ設定の結果とは独立に
+/// 求める。 JSON のオブジェクトの `cache_limit_gb` が整数 (`as_u64` が値を返す数。 `1.0` と `1e3` は
+/// 整数でない) で 1 から 1000 のときだけその値、ほかはすべて既定値 (10)。 ファイルがない、読み出せない、
+/// JSON として読めないときも既定値。
+pub fn read_stored_settings(dir: &Path, fs: &dyn SettingsFs) -> (SettingsLoad, u32) {
     let bytes = match fs.read(&dir.join(SETTINGS_FILE_NAME)) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return SettingsLoad::Missing,
-        Err(_) => return SettingsLoad::Invalid,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return (SettingsLoad::Missing, CACHE_LIMIT_DEFAULT_GB);
+        }
+        Err(_) => return (SettingsLoad::Invalid, CACHE_LIMIT_DEFAULT_GB),
     };
-    match parse_settings(&bytes) {
+    let load = match parse_settings(&bytes) {
         Some(settings) => SettingsLoad::Loaded(settings),
         None => SettingsLoad::Invalid,
-    }
+    };
+    (load, parse_cache_limit_gb(&bytes))
+}
+
+/// `cache_limit_gb` を読む。 範囲内の整数でなければ既定値。
+fn parse_cache_limit_gb(bytes: &[u8]) -> u32 {
+    let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
+        return CACHE_LIMIT_DEFAULT_GB;
+    };
+    value
+        .get("cache_limit_gb")
+        .and_then(Value::as_u64)
+        .and_then(|gb| u32::try_from(gb).ok())
+        .filter(|gb| (CACHE_LIMIT_MIN_GB..=CACHE_LIMIT_MAX_GB).contains(gb))
+        .unwrap_or(CACHE_LIMIT_DEFAULT_GB)
 }
 
 fn parse_settings(bytes: &[u8]) -> Option<AudioSettings> {
@@ -151,10 +195,11 @@ fn choice_value(number: &serde_json::Number, choices: &[u32]) -> Option<u32> {
 
 /// 書くときの形。 フィールドの順が、ファイルのキーの順になる。
 #[derive(Serialize)]
-struct StoredSettings<'a> {
+struct StoredSettingsJson<'a> {
     output_device: Option<&'a str>,
     sample_rate: StoredChoice,
     buffer_size: StoredChoice,
+    cache_limit_gb: u32,
 }
 
 /// 決まった語か整数。
@@ -165,8 +210,9 @@ enum StoredChoice {
     Number(u32),
 }
 
-fn encode_settings(settings: &AudioSettings) -> Result<Vec<u8>, serde_json::Error> {
-    let stored = StoredSettings {
+fn encode_settings(values: &StoredSettings) -> Result<Vec<u8>, serde_json::Error> {
+    let settings = &values.audio;
+    let stored = StoredSettingsJson {
         output_device: match &settings.device {
             DeviceChoice::SystemDefault => None,
             DeviceChoice::Named(name) => Some(name.as_str()),
@@ -179,6 +225,7 @@ fn encode_settings(settings: &AudioSettings) -> Result<Vec<u8>, serde_json::Erro
             BufferChoice::DeviceDefault => StoredChoice::Keyword(KEYWORD_DEVICE_DEFAULT),
             BufferChoice::Fixed(frames) => StoredChoice::Number(frames),
         },
+        cache_limit_gb: values.cache_limit_gb,
     };
     let mut bytes = serde_json::to_vec_pretty(&stored)?;
     bytes.push(b'\n');
@@ -216,11 +263,11 @@ impl SettingsWriteError {
 /// 残す)、`settings.json` は書く前のままにして、`SettingsWriteError` を返す。
 pub fn write_settings(
     dir: &Path,
-    settings: &AudioSettings,
+    values: &StoredSettings,
     fs: &dyn SettingsFs,
 ) -> Result<(), SettingsWriteError> {
     let error = || SettingsWriteError::for_dir(dir);
-    let bytes = encode_settings(settings).map_err(|_| error())?;
+    let bytes = encode_settings(values).map_err(|_| error())?;
     fs.create_dir_all(dir).map_err(|_| error())?;
 
     let final_path = dir.join(SETTINGS_FILE_NAME);
@@ -257,14 +304,17 @@ type Pending = Arc<(Mutex<usize>, Condvar)>;
 /// `wait_idle` が待つ上限。 止まったテストを失敗させるためだけの値。
 const WAIT_IDLE_LIMIT: Duration = Duration::from_secs(30);
 
+/// 書き込み 1 件の結果。 依頼の種類を付ける。
+type WriteResult = (SettingsWriteKind, Result<(), SettingsWriteError>);
+
 /// `settings.json` をワーカースレッドで、`write` を呼んだ順に書く。
 ///
 /// 1 つのプロセスが 1 つの設定フォルダに書く `SettingsWriter` は 1 つに限る前提とする (一時ファイル名が
 /// プロセス ID だけで決まるため、同じフォルダに 2 つ作ると一時ファイルが衝突する)。
 pub struct SettingsWriter {
-    requests: Option<Sender<AudioSettings>>,
-    results_tx: Sender<Result<(), SettingsWriteError>>,
-    results: Receiver<Result<(), SettingsWriteError>>,
+    requests: Option<Sender<(SettingsWriteKind, StoredSettings)>>,
+    results_tx: Sender<WriteResult>,
+    results: Receiver<WriteResult>,
     pending: Pending,
     dir: PathBuf,
     worker: Option<JoinHandle<()>>,
@@ -273,7 +323,8 @@ pub struct SettingsWriter {
 impl SettingsWriter {
     /// `dir` を設定フォルダとして、書き込みのワーカースレッドを始める。
     pub fn new(dir: PathBuf, fs: Arc<dyn SettingsFs>) -> SettingsWriter {
-        let (requests_tx, requests_rx) = crossbeam_channel::unbounded::<AudioSettings>();
+        let (requests_tx, requests_rx) =
+            crossbeam_channel::unbounded::<(SettingsWriteKind, StoredSettings)>();
         let (results_tx, results) = crossbeam_channel::unbounded();
         let pending: Pending = Arc::new((Mutex::new(0), Condvar::new()));
 
@@ -283,7 +334,7 @@ impl SettingsWriter {
         let worker = std::thread::Builder::new()
             .name("settings-writer".to_string())
             .spawn(logging::inherit(move || {
-                for settings in requests_rx {
+                for (kind, settings) in requests_rx {
                     // ワーカーのパニックは失敗として報告し、次の書き込みを続ける
                     let result = catch_unwind(AssertUnwindSafe(|| {
                         write_settings(&worker_dir, &settings, fs.as_ref())
@@ -292,7 +343,7 @@ impl SettingsWriter {
                         logging::log_panic("settings_write", payload.as_ref());
                         Err(SettingsWriteError::for_dir(&worker_dir))
                     });
-                    let _ = worker_results.send(result);
+                    let _ = worker_results.send((kind, result));
                     finish_one(&worker_pending);
                 }
             }))
@@ -309,25 +360,25 @@ impl SettingsWriter {
     }
 
     /// 書く設定を渡す。 待たずに戻る。
-    pub fn write(&self, settings: AudioSettings) {
+    pub fn write(&self, kind: SettingsWriteKind, values: StoredSettings) {
         let Some(requests) = &self.requests else {
             // ワーカーを始められなかった。 書けなかったことにする
             let _ = self
                 .results_tx
-                .send(Err(SettingsWriteError::for_dir(&self.dir)));
+                .send((kind, Err(SettingsWriteError::for_dir(&self.dir))));
             return;
         };
         *lock(&self.pending.0) += 1;
-        if requests.send(settings).is_err() {
+        if requests.send((kind, values)).is_err() {
             finish_one(&self.pending);
             let _ = self
                 .results_tx
-                .send(Err(SettingsWriteError::for_dir(&self.dir)));
+                .send((kind, Err(SettingsWriteError::for_dir(&self.dir))));
         }
     }
 
-    /// 書き込みの結果を 1 件取り出す (書いた順)。 なければ `None`。
-    pub fn try_recv_result(&self) -> Option<Result<(), SettingsWriteError>> {
+    /// 書き込みの結果を、依頼の種類を付けて 1 件取り出す (書いた順)。 なければ `None`。
+    pub fn try_recv_result(&self) -> Option<WriteResult> {
         self.results.try_recv().ok()
     }
 
