@@ -46,4 +46,5 @@ C を採る。
 
 - [docs/tech-spec.md](../tech-spec.md) の `## ボーカル処理` (差し替え可能にする)、`## テスト戦略` (音質の回帰テスト)、`## フェーズごとの実装の要点` (round 2) を、本 ADR の進め方に改める。
 - [docs/glossary.md](../glossary.md) に `VoiceRenderer`、`PsolaRenderer`、のりしろ、目標のピッチカーブ、`plan_segments`、`Note::has_render_edit` を加える。
+- tech-spec の `## ボーカル処理` の「音符の境界」の、のりしろのクロスフェードの形を、等パワーから線形に改めた。 のりしろでは、元のサンプルとレンダリング結果という同じ素材から作った相関の高い音を混ぜるので、等パワーでは途中で音量が膨らむためである (design doc の、再生中の切り替えを線形にする理由と同じ。 実装は vox-render の `crossfade_margins`・`margin_weight`)。
 - 別の方式 (WORLD 系ボコーダー、フォルマント保持付きフェーズボコーダーなど) は、必要になったときに新しい Issue で `VoiceRenderer` の別の実装として加える。
