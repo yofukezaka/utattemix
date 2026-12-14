@@ -676,11 +676,19 @@ fn sm12_playback_of_a_split_note_is_bit_identical_to_the_source() {
 /// `source` とビット単位で同じであること。
 #[track_caller]
 fn assert_plays_the_source_without_rendering(loaded: &mut Loaded, source: &[f32]) {
+    loaded.pump();
+    assert_eq!(loaded.session.render_jobs_started_for_test(), 0);
+    assert_plays_the_source(loaded, source);
+}
+
+/// トラックの再生の列が `0..48000` の `Source` の 1 要素で、再生の出力が `source` とビット単位で同じであること。
+/// ジョブの数は見ない。
+#[track_caller]
+fn assert_plays_the_source(loaded: &mut Loaded, source: &[f32]) {
     use vox_engine::SegmentContent;
     use vox_model::{SourceFrame, SourceRange};
 
     loaded.pump();
-    assert_eq!(loaded.session.render_jobs_started_for_test(), 0);
     let track = &loaded.session.playback().snapshot().tracks[0];
     assert_eq!(track.segments.len(), 1, "再生の列の要素の数");
     assert_eq!(
@@ -762,6 +770,118 @@ fn sm12_playback_of_merged_notes_is_the_source_without_rendering() {
     assert!(merged_notes[0].boundaries_edited);
 
     assert_plays_the_source_without_rendering(&mut loaded, &source);
+}
+
+// ---- VA2 (f054): 揺れ・ふらつきの倍率を 100% に戻した後の再生 ----
+
+/// 2 つの音符を持つ 1 秒の歌声を自動の解析まで終えて読み込む。 音源と、解析で見つかったすべての音符の識別子を返す。
+fn load_analyzed_two_notes(
+    tmp: &TempDir,
+    name: &str,
+) -> (Loaded, Vec<f32>, Vec<vox_model::NoteId>) {
+    use vox_testkit::{SynthNote, note_sequence};
+    const LONG: usize = 48000;
+    let source = note_sequence(
+        RATE,
+        1.0,
+        &[
+            SynthNote {
+                start: 0.1,
+                end: 0.5,
+                cents: 6900.0,
+            },
+            SynthNote {
+                start: 0.5,
+                end: 0.9,
+                cents: 7100.0,
+            },
+        ],
+    );
+    let path = tmp.write(name, &wav_f32(1, RATE, &source));
+    let loaded = Loaded::load_with(tmp, &path, LONG, None, true);
+    let ids: Vec<vox_model::NoteId> = loaded.session.document().tracks()[0]
+        .analysis
+        .as_ref()
+        .expect("解析の結果を反映している")
+        .phrases
+        .iter()
+        .flat_map(|phrase| phrase.notes().iter().map(|note| note.id))
+        .collect();
+    assert_eq!(ids.len(), 2, "音符が 2 つ");
+    (loaded, source, ids)
+}
+
+#[test]
+fn va2_scale_back_to_one_plays_the_source_without_rendering() {
+    use crate::NoteScaleKind;
+    let tmp = TempDir::new("null");
+    for (kind, name) in [
+        (NoteScaleKind::Modulation, "va2-modulation.wav"),
+        (NoteScaleKind::Drift, "va2-drift.wav"),
+    ] {
+        let (mut loaded, source, ids) = load_analyzed_two_notes(&tmp, name);
+        for scale in [1.5, 1.0] {
+            assert!(
+                loaded.session.apply(Command::SetNoteScale {
+                    track: loaded.track,
+                    kind,
+                    notes: ids.clone(),
+                    scale,
+                }),
+                "{kind:?} を {scale} にする"
+            );
+            loaded.pump();
+        }
+        // 前提: 1.5 の間に、音を作り直すジョブが出ている
+        assert!(
+            loaded.session.render_jobs_started_for_test() >= 1,
+            "{kind:?}: 150% では作り直す"
+        );
+        // 100% に戻した後は、手動値を持たない
+        assert!(
+            loaded.session.document().tracks()[0]
+                .analysis
+                .as_ref()
+                .expect("解析の結果がある")
+                .phrases
+                .iter()
+                .flat_map(|phrase| phrase.notes())
+                .all(|note| note.modulation_scale.manual.is_none()
+                    && note.drift_scale.manual.is_none()),
+            "{kind:?}: 手動値がない"
+        );
+        // 100% に戻した後の再生は、音源のまま。 ジョブの数は 150% の間の分から増えない
+        let jobs = loaded.session.render_jobs_started_for_test();
+        loaded.pump();
+        assert_eq!(loaded.session.render_jobs_started_for_test(), jobs);
+        assert_plays_the_source(&mut loaded, &source);
+    }
+}
+
+#[test]
+fn va2_ninety_nine_and_one_hundred_one_percent_render() {
+    use crate::NoteScaleKind;
+    let tmp = TempDir::new("null");
+    for (kind, scale, name) in [
+        (NoteScaleKind::Modulation, 0.99, "va2-mod-99.wav"),
+        (NoteScaleKind::Modulation, 1.01, "va2-mod-101.wav"),
+        (NoteScaleKind::Drift, 0.99, "va2-drift-99.wav"),
+        (NoteScaleKind::Drift, 1.01, "va2-drift-101.wav"),
+    ] {
+        let (mut loaded, _source, ids) = load_analyzed_two_notes(&tmp, name);
+        assert_eq!(loaded.session.render_jobs_started_for_test(), 0, "前提");
+        assert!(loaded.session.apply(Command::SetNoteScale {
+            track: loaded.track,
+            kind,
+            notes: ids,
+            scale,
+        }));
+        loaded.pump();
+        assert!(
+            loaded.session.render_jobs_started_for_test() >= 1,
+            "{kind:?} {scale}: 作り直す"
+        );
+    }
 }
 
 // ---- P12 (f046): ピッチマークを求めた後の再生 ----
