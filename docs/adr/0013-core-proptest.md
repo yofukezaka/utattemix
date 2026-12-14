@@ -1,4 +1,4 @@
-# 0013: vox-core の Undo/Redo の性質テストに proptest を使う
+# 0013: vox-core と vox-model の性質テストに proptest を使う
 
 - 日付: 2026-12-10
 - 対象クレート: proptest
@@ -6,7 +6,7 @@
 
 ## 確認した項目
 
-proptest は、`Cargo.lock` が固定する版 (1.12.0) のソースを読んで確かめた。 ソースの場所は `cargo metadata --format-version 1` の `manifest_path` で調べた (`%CARGO_HOME%\registry\src\index.crates.io-<hash>\proptest-1.12.0\`)。 `Cargo.toml` の版の指定は、`cargo add` が解決した最新の版 (1.12.0) とした。 vox-core の開発用の依存 (`[dev-dependencies]`) だけに加える。 製品のバイナリには入らない。
+proptest は、`Cargo.lock` が固定する版 (1.12.0) のソースを読んで確かめた。 ソースの場所は `cargo metadata --format-version 1` の `manifest_path` で調べた (`%CARGO_HOME%\registry\src\index.crates.io-<hash>\proptest-1.12.0\`)。 `Cargo.toml` の版の指定は、`cargo add` が解決した最新の版 (1.12.0) とした。 vox-core と vox-model の開発用の依存 (`[dev-dependencies]`) だけに加える (vox-model への追加は f061 のお手本なしのピッチ補正の計算の性質テストで、同じ版・同じ feature を指定する)。 製品のバイナリには入らない。
 
 ### Windows 対応状況と Rust との互換性
 
@@ -28,7 +28,7 @@ proptest は、`Cargo.lock` が固定する版 (1.12.0) のソースを読んで
 
 ### 処理速度と音質
 
-- 音質には関係しない。 テストの中だけで動く。 H3 は 1 回のテストで 256 通りの入力 (トラック 1〜4 個、コマンド 0〜50 個) を生成し、1 秒未満で終わる。
+- 音質には関係しない。 テストの中だけで動く。 H3 は 1 回のテストで 256 通りの入力 (トラック 1〜4 個、コマンド 0〜50 個) を生成し、1 秒未満で終わる。 vox-model の補正の計算の性質テストは、`proptest!` で既定の件数の入力を生成し、同じく 1 秒未満で終わる。
 
 ### 既存ライブラリとの競合
 
@@ -37,9 +37,9 @@ proptest は、`Cargo.lock` が固定する版 (1.12.0) のソースを読んで
 ### 未成熟・実験的な場合のリスクと撤退方法
 
 - 成熟したクレートで、実験的ではない。
-- 撤退する場合は、vox-core の `history_tests.rs` の H3 を、固定の乱数の種から作ったコマンドの列を使う通常のテストに書き換える。 本番のコードは proptest に依存していない。
+- 撤退する場合は、vox-core の `history_tests.rs` の H3 と `project_tests.rs` の性質テストを、固定の乱数の種から作ったコマンドの列を使う通常のテストに書き換え、vox-model の `pitch_correction.rs` の性質テストを、固定の入力の列を使う通常のテストに書き換える。 どちらのクレートも、本番のコードは proptest に依存していない。
 
 ## 決定
 
-- vox-core の開発用の依存に proptest 1.12.0 (`std` feature のみ。 既定の feature は外す) を加え、Undo/Redo の性質テスト (feature doc の H3) に使う。 `Cargo.lock` が版を固定する。
+- vox-core と vox-model の開発用の依存に proptest 1.12.0 (`std` feature のみ。 既定の feature は外す) を加え、vox-core では Undo/Redo の性質テスト (feature doc の H3) などに、vox-model ではお手本なしのピッチ補正の計算の性質テスト (f061) に使う。 `Cargo.lock` が版を固定する。
 - `deny.toml` の `allow` に加えるライセンスはない。
