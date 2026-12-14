@@ -416,6 +416,29 @@ fn va5_an_odd_wide_rail_can_still_select_100_at_a_whole_pixel() {
     }
 }
 
+#[test]
+fn va4_dragging_back_to_100_before_releasing_pushes_no_step() {
+    let mut fixture = Fixture::scale_fixture("va4-back", &[]);
+    fixture.widen_side_pane_by_one_pixel();
+    fixture.select_notes_for_scale(&[1], Some(1));
+    let history = fixture.history();
+    let center = fixture.scale_slider_center_pixel(NoteScaleKind::Modulation, 0.0);
+    let far = fixture.scale_slider_at(NoteScaleKind::Modulation, 150.0);
+
+    // 100% で押し、150% まで動かし、100% へ戻して離す
+    fixture.press_with(center, NONE);
+    fixture.move_to(far);
+    assert!(fixture.session().in_transaction());
+    assert_eq!(fixture.modulation_of(1), Some(1.5), "ドラッグの間は 150%");
+    fixture.move_to(center);
+    fixture.release_with(center, NONE);
+    fixture.harness.run();
+
+    assert!(!fixture.session().in_transaction());
+    assert_eq!(fixture.modulation_of(1), None);
+    assert_eq!(fixture.history(), history, "履歴を積まない");
+}
+
 // ---- ふらつき ----
 
 #[test]
