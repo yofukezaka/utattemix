@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use eframe::egui::epaint::{PathShape, RectShape};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Mesh, Painter, Pos2, Rect, Shape};
 use eframe::egui::{Stroke, StrokeKind};
+use eframe::emath::GuiRounding as _;
 use vox_core::{
     AnalysisFrames, Cents, FrameClass, FrameCount, Note, NoteId, Seconds, SourceFrame, TrackFrame,
     TrackTimebase, VocalAnalysis, phrase_render_range, target_pitch_curve_in,
@@ -546,7 +547,7 @@ fn paint_notes(painter: &Painter, view: &VocalEditorView<'_>, analysis: &Analysi
             )));
         } else {
             // 輪郭は、四角の 0.5 px 内側 (実線の `StrokeKind::Inside` と同じ位置) に、角を丸めずに引く
-            let inner = rect.shrink(0.5);
+            let inner = rect.shrink(NOTE_OUTLINE_WIDTH / 2.0);
             if inner.width() > 0.0 && inner.height() > 0.0 {
                 let path = [
                     inner.left_top(),
@@ -563,7 +564,7 @@ fn paint_notes(painter: &Painter, view: &VocalEditorView<'_>, analysis: &Analysi
 
 /// 手で直した音符 (`Note::has_manual_edit`) の本体の下端の内側に、白い半透明の線を描く。 塗りのあと、輪郭の前に描く。
 /// `selected` は、その音符を選んでいるか (選んでいると、2 px の青い枠を描くので、線は 1 px 上に引く)。
-/// 位置と幅は、領域で切らない本体 (`note_body_rect`) から求め (領域の左右の外にはみ出した音符で、切った本体から求めると、
+/// 位置と幅は、領域で切らない本体 (`note_body_rect`。 画素の境に丸める) から求め (領域の左右の外にはみ出した音符で、切った本体から求めると、
 /// 線の長さが変わる)、はみ出す部分は `painter` の切る範囲 (音符の領域) で切る。 線が領域と縦に重ならない (接するだけを含む) ときは
 /// 描かない (本体の下の部分だけが領域の上端にかかるときや、本体が領域の下端にかかり、線が下端の外 = 欄の中になるとき)。
 /// egui は、高さ 2 px の塗りだけの四角を線分として描き、角の丸みを無視するので、4 頂点の凸多角形で描く。
@@ -575,7 +576,10 @@ fn paint_manual_line(
     note: &Note,
     selected: bool,
 ) {
-    let body = note_body_rect(&view.geometry(), &analysis.timebase, note);
+    // egui は本体の塗りと輪郭を画素の境に丸めて描くが、`PathShape` は丸めないので、線も同じように丸めた本体から求める
+    // (丸めないと、線が枠線から離れたり重なったりしてぼける)
+    let body = note_body_rect(&view.geometry(), &analysis.timebase, note)
+        .round_to_pixels(painter.pixels_per_point());
     let points = manual_line_points(body, selected);
     if !overlaps_vertically(view.area, points[0].y, points[2].y) {
         return;

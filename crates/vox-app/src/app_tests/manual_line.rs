@@ -11,8 +11,9 @@
 //! 下端の 3 px 上から 1 px 上まで (1 px の枠線の下辺の上端に接する)、選んだ音符は 4 px 上から 2 px 上まで (2 px の青い枠の
 //! 下辺の上端に接する)。 横は本体の左端から右端まで。 描く順は、塗り、線、輪郭、ピッチカーブ。
 //! 線の位置の「y」は、右の領域の左上から測った px。 本体 (中心 6000 セント) は y 33.5〜49.5 なので、線は選んでいない
-//! 音符で y 46.5〜48.5、選んだ音符で y 45.5〜47.5。
+//! 音符で y 47〜49、選んだ音符で y 46〜48 (本体は画素の境に丸めるので y 34〜50)。
 
+use egui::emath::GuiRounding as _;
 use egui::epaint::{ColorMode, PathShape, PathStroke};
 use egui::{Rect, Stroke, StrokeKind};
 use vox_core::{
@@ -127,7 +128,10 @@ fn assert_line_y(polygon: &[Pos2], top: f32, bottom: f32, what: &str) {
             && near(polygon[3].y, bottom),
         "{what}: 線の頂点 {polygon:?} の y は上が {top}、下が {bottom} のはず"
     );
-    assert!(near(bottom - top, 2.0), "{what}: 線の高さは 2 px");
+    assert!(
+        near(polygon[3].y - polygon[0].y, 2.0) && near(polygon[2].y - polygon[1].y, 2.0),
+        "{what}: 線の高さは 2 px: {polygon:?}"
+    );
 }
 
 /// 線分 `points` が、右の領域の左端から `left`〜`right` px の x と、本体 (y 33.5〜49.5) の中にあるか。
@@ -265,7 +269,7 @@ fn m1_only_manually_edited_notes_have_the_line() {
         );
         if let Some(line) = line {
             assert!(
-                is_rect(line, left, 46.5, right, 48.5),
+                is_rect(line, left, 47.0, right, 49.0),
                 "識別子 {id} の線 {line:?}"
             );
         }
@@ -294,7 +298,7 @@ fn m1_resetting_pitch_removes_the_line() {
     let mut fixture = Fixture::vocal_fixture("m1-revert");
     assert!(fixture.line_rects().is_empty(), "手で直す前は線がない");
 
-    // 音符 A を 1 半音 (19 px) 上へ動かす。 本体は y 14.5〜30.5。 動かした音符は選ばれるので、線は y 26.5〜28.5
+    // 音符 A を 1 半音 (19 px) 上へ動かす。 本体は y 14.5〜30.5。 動かした音符は選ばれるので、線は y 27〜29 (本体は画素の境に丸めて y 15〜31)
     fixture.drag(
         at(&fixture, A_BODY.0, A_BODY.1),
         at(&fixture, A_BODY.0, 22.5),
@@ -307,7 +311,7 @@ fn m1_resetting_pitch_removes_the_line() {
     let lines = fixture.line_rects();
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(
-        is_rect(lines[0], 100.0, 26.5, 200.0, 28.5),
+        is_rect(lines[0], 100.0, 27.0, 200.0, 29.0),
         "{:?}",
         lines[0]
     );
@@ -356,7 +360,7 @@ fn m1_scale_back_to_100_removes_the_line() {
         if has_line {
             // 選んでいる音符 (y 33.5〜49.5) なので、線は下端の 4 px 上から 2 px 上まで
             assert!(
-                is_rect(lines[0], 100.0, 45.5, 200.0, 47.5),
+                is_rect(lines[0], 100.0, 46.0, 200.0, 48.0),
                 "{:?}",
                 lines[0]
             );
@@ -388,7 +392,7 @@ fn m2_the_line_spans_the_whole_body() {
         assert!(line.is_some(), "x {left}〜{right} の線: {lines:?}");
         if let Some(line) = line {
             assert!(
-                is_rect(line, left, 46.5, right, 48.5),
+                is_rect(line, left, 47.0, right, 49.0),
                 "x {left}〜{right}: {line:?}"
             );
         }
@@ -443,7 +447,7 @@ fn m4_the_line_coexists_with_the_dashed_outline_only_below_confidence_0_5() {
     assert!(weak_line.is_some(), "{:?}", fixture.line_rects());
     let weak_line = weak_line.unwrap_or(Rect::NOTHING);
     assert!(
-        is_rect(weak_line, 300.0, 46.5, 350.0, 48.5),
+        is_rect(weak_line, 300.0, 47.0, 350.0, 49.0),
         "{weak_line:?}"
     );
     let weak_fills: Vec<_> = fixture
@@ -506,7 +510,7 @@ fn m4_the_line_coexists_with_the_muted_gray_fill_and_outline() {
     let line = fixture.line_at(600.0, 650.0);
     assert!(line.is_some(), "{:?}", fixture.line_rects());
     assert!(
-        is_rect(line.unwrap_or(Rect::NOTHING), 600.0, 46.5, 650.0, 48.5),
+        is_rect(line.unwrap_or(Rect::NOTHING), 600.0, 47.0, 650.0, 49.0),
         "{line:?}"
     );
     let fills: Vec<_> = fixture
@@ -623,13 +627,13 @@ fn m6_the_line_is_clipped_to_the_note_area_at_the_left_and_right_edges() {
     assert!(
         lines
             .iter()
-            .any(|line| is_rect(*line, -20.0, 46.5, 30.0, 48.5)),
+            .any(|line| is_rect(*line, -20.0, 47.0, 30.0, 49.0)),
         "左にはみ出す線: {lines:?}"
     );
     assert!(
         lines
             .iter()
-            .any(|line| is_rect(*line, width - 10.0, 46.5, width + 90.0, 48.5)),
+            .any(|line| is_rect(*line, width - 10.0, 47.0, width + 90.0, 49.0)),
         "右にはみ出す線: {lines:?}"
     );
 }
@@ -645,6 +649,7 @@ const STYLE_SPANS: [(u64, f32, f32); 4] = [
 ];
 
 /// x が `left`〜`right` で、輪郭だけ (塗りなし) の四角のうち、輪郭が `stroke` のものの、下端の y (右の領域の上端から)。
+/// egui は四角を画素の境に丸めて描くので、丸めた下端を返す (領域の左上は整数の位置で、表示倍率は 1.0)。
 fn outline_bottom(fixture: &Fixture, left: f32, right: f32, stroke: Stroke) -> Option<f32> {
     let area = fixture.vocal_area();
     fixture
@@ -657,7 +662,7 @@ fn outline_bottom(fixture: &Fixture, left: f32, right: f32, stroke: Stroke) -> O
                 && near(shape.rect.left() - area.left(), left)
                 && near(shape.rect.right() - area.left(), right)
         })
-        .map(|shape| shape.rect.bottom() - area.top())
+        .map(|shape| shape.rect.round_to_pixels(1.0).bottom() - area.top())
 }
 
 #[test]
@@ -674,8 +679,8 @@ fn l1_unselected_line_sits_on_the_1px_outline() {
         let Some(polygon) = polygon else {
             continue;
         };
-        // 本体 (y 33.5〜49.5) の下端の 3 px 上 (y 46.5) から 1 px 上 (y 48.5) まで
-        assert_line_y(&polygon, 46.5, 48.5, &format!("識別子 {id}"));
+        // 本体 (y 33.5〜49.5。 画素の境に丸めて y 34〜50) の下端の 3 px 上 (y 47) から 1 px 上 (y 49) まで
+        assert_line_y(&polygon, 47.0, 49.0, &format!("識別子 {id}"));
         let line_bottom = polygon[2].y;
 
         // 線の下端は、枠線の下辺の上端に一致する (重ならず、すき間もない)
@@ -684,7 +689,8 @@ fn l1_unselected_line_sits_on_the_1px_outline() {
                 .map(|bottom| bottom - 1.0),
             4 => outline_bottom(&fixture, left, right, Stroke::new(1.0, MUTED_GRAY))
                 .map(|bottom| bottom - 1.0),
-            // 破線は、本体の 0.5 px 内側 (y 49.0) を中心に太さ 1 px で引くので、下辺の上端は y 48.5
+            // 破線は、本体の 0.5 px 内側 (y 49.0) を中心に太さ 1 px で引く。 egui は、横の線分の中心を画素の中心
+            // (y 49.5) に丸めるので、下辺の上端は y 49.0
             _ => fixture
                 .segments()
                 .into_iter()
@@ -694,11 +700,11 @@ fn l1_unselected_line_sits_on_the_1px_outline() {
                         && near(points[0].y - origin.y, 49.0)
                         && near(points[1].y - origin.y, 49.0)
                 })
-                .map(|(points, _)| points[0].y - origin.y - 0.5)
+                .map(|(points, _)| ((points[0].y - origin.y - 0.5).round() + 0.5) - 0.5)
                 .next(),
         };
         assert!(
-            outline_edge_top.is_some_and(|top| near(top, line_bottom) && near(top, 48.5)),
+            outline_edge_top.is_some_and(|top| near(top, line_bottom) && near(top, 49.0)),
             "識別子 {id}: 枠線の下辺の上端 {outline_edge_top:?} が線の下端 {line_bottom} に一致する"
         );
     }
@@ -720,10 +726,10 @@ fn l2_selected_line_sits_on_the_2px_frame() {
         let Some(polygon) = polygon else {
             continue;
         };
-        // 本体の下端の 4 px 上 (y 45.5) から 2 px 上 (y 47.5) まで
-        assert_line_y(&polygon, 45.5, 47.5, &format!("識別子 {id}"));
+        // 本体 (丸めて y 34〜50) の下端の 4 px 上 (y 46) から 2 px 上 (y 48) まで
+        assert_line_y(&polygon, 46.0, 48.0, &format!("識別子 {id}"));
 
-        // 2 px の青い枠 (内側) の下辺の上端 (y 47.5) に、線の下端が一致する
+        // 2 px の青い枠 (内側) の下辺の上端 (y 48) に、線の下端が一致する
         let frame_bottom = outline_bottom(&fixture, left, right, Stroke::new(2.0, SELECTED_BLUE));
         assert!(
             frame_bottom.is_some_and(|bottom| near(bottom - 2.0, polygon[2].y)),
@@ -757,15 +763,15 @@ fn l3_selecting_moves_the_line_up_by_1px() {
         assert_eq!(polygon.len(), 4);
         (polygon[0].y, polygon[2].y)
     };
-    // 選ぶ前: y 46.5〜48.5、選ぶと 1 px 上の y 45.5〜47.5、選択を外すと y 46.5〜48.5 に戻る。 高さは常に 2
+    // 選ぶ前: y 47〜49、選ぶと 1 px 上の y 46〜48、選択を外すと y 47〜49 に戻る。 高さは常に 2 (本体 y 33.5〜49.5 は y 34〜50 に丸まる)
     let (top, bottom) = y_of(&fixture);
-    assert!(near(top, 46.5) && near(bottom, 48.5), "{top} {bottom}");
+    assert!(near(top, 47.0) && near(bottom, 49.0), "{top} {bottom}");
     select_notes(&mut fixture, &[1]);
     let (top, bottom) = y_of(&fixture);
-    assert!(near(top, 45.5) && near(bottom, 47.5), "{top} {bottom}");
+    assert!(near(top, 46.0) && near(bottom, 48.0), "{top} {bottom}");
     select_notes(&mut fixture, &[]);
     let (top, bottom) = y_of(&fixture);
-    assert!(near(top, 46.5) && near(bottom, 48.5), "{top} {bottom}");
+    assert!(near(top, 47.0) && near(bottom, 49.0), "{top} {bottom}");
 }
 
 #[test]
@@ -780,15 +786,16 @@ fn l3_the_line_follows_the_selection_while_a_range_is_being_dragged() {
     fixture.press_with(at(&fixture, 50.0, 5.0), NONE);
     fixture.move_to(at(&fixture, 250.0, 60.0));
     assert_eq!(fixture.band_shapes().len(), 1, "範囲の四角が出ている");
-    // ドラッグの途中で、選択が変わったフレーム (音符 1 が範囲に入って選ばれた): 線は選んだ位置に動く
+    // アプリでは、選択は範囲のドラッグを離したときに決まる。 ここでは、ドラッグの途中に別の経路 (`set_note_selection`)
+    // で選択が変わったフレームを確かめる (音符 1 が選ばれた): 線は選んだ位置に動く
     select_notes(&mut fixture, &[1]);
     assert_eq!(fixture.band_shapes().len(), 1, "ドラッグは続いている");
     assert!(
-        line_y(&fixture).is_some_and(|y| near(y, 45.5)),
-        "選んだ位置 (y 45.5): {:?}",
+        line_y(&fixture).is_some_and(|y| near(y, 46.0)),
+        "選んだ位置 (y 46): {:?}",
         fixture.line_polygons()
     );
-    // 離したあとも、範囲に入った音符 1 は選ばれていて、線は選んだ位置
+    // 離すと、範囲に入った音符 1 が選ばれ、線は選んだ位置のまま
     fixture.release_with(at(&fixture, 250.0, 60.0), NONE);
     fixture.harness.run();
     assert_eq!(
@@ -796,7 +803,7 @@ fn l3_the_line_follows_the_selection_while_a_range_is_being_dragged() {
         super::note_selection::ids(&[1])
     );
     assert!(
-        line_y(&fixture).is_some_and(|y| near(y, 45.5)),
+        line_y(&fixture).is_some_and(|y| near(y, 46.0)),
         "{:?}",
         fixture.line_polygons()
     );
@@ -956,59 +963,112 @@ fn l7_line_hidden_exactly_at_the_note_area_edges() {
         "音符の領域の高さ {}",
         area.height()
     );
-    // (選んでいるか, 本体の上端の y (右の領域の上端から), 線の (上端, 下端) の y。 描かれないなら `None`, 場面)。 本体は上端から 16 px。
-    // 線は、選んでいない音符で本体の上端から 13〜15 px 下、選んだ音符で 12〜14 px 下
+    // (選んでいるか, 本体の上端の y (右の領域の上端から), 線の (上端, 下端) の y。 描かれないなら `None`, 場面)。
+    // 本体は上端から 16 px で、線は、画素の境に丸めた本体の下端 B から、選んでいない音符は B − 3〜B − 1、選んだ音符は
+    // B − 4〜B − 2。 B は x.5 を大きいほうへ丸める (領域の左上は整数の位置で、表示倍率は 1.0)。 丸めた線の端は整数で、
+    // 領域の端 (下端は y 267.5、上端は y 0) と比べる。 本体の上端が x.5 の場面は、丸めの向きも確かめる
     #[allow(clippy::type_complexity)]
-    let cases: [(bool, f64, Option<(f32, f32)>, &str); 8] = [
-        // 欄の上端の側 (音符の領域の下端は y 267.5)
-        (
-            false,
-            254.5,
-            None,
-            "選んでいない: 線の上端が領域の下端にちょうど接する",
-        ),
+    let cases: [(bool, f64, Option<(f32, f32)>, &str); 16] = [
+        // 欄の上端の側 (音符の領域の下端は y 267.5)。 選んでいない音符: B = 270 で線の上端 y 267 (0.5 px かかる)
         (
             false,
             254.0,
             Some((267.0, 269.0)),
-            "選んでいない: 線が領域の下端に 0.5 px かかる",
+            "選んでいない: 線が領域の下端に 0.5 px かかる (B 270)",
+        ),
+        (
+            false,
+            253.5,
+            Some((267.0, 269.0)),
+            "選んでいない: 本体の上端 x.5 (B 269.5 → 270) で線が 0.5 px かかる",
+        ),
+        // B = 271 で線の上端 y 268 (領域の下端の外 = 欄の中)
+        (
+            false,
+            255.0,
+            None,
+            "選んでいない: 線の上端が領域の下端の外 (B 271)",
+        ),
+        (
+            false,
+            254.5,
+            None,
+            "選んでいない: 本体の上端 x.5 (B 270.5 → 271) で線が領域の外",
+        ),
+        // 選んだ音符: B = 271 で線の上端 y 267 (0.5 px かかる)、B = 272 で線の上端 y 268
+        (
+            true,
+            255.0,
+            Some((267.0, 269.0)),
+            "選んだ: 線が領域の下端に 0.5 px かかる (B 271)",
+        ),
+        (
+            true,
+            254.5,
+            Some((267.0, 269.0)),
+            "選んだ: 本体の上端 x.5 (B 270.5 → 271) で線が 0.5 px かかる",
+        ),
+        (
+            true,
+            256.0,
+            None,
+            "選んだ: 線の上端が領域の下端の外 (B 272)",
         ),
         (
             true,
             255.5,
             None,
-            "選んだ: 線の上端が領域の下端にちょうど接する",
+            "選んだ: 本体の上端 x.5 (B 271.5 → 272) で線が領域の外",
         ),
-        (
-            true,
-            255.0,
-            Some((267.0, 269.0)),
-            "選んだ: 線が領域の下端に 0.5 px かかる",
-        ),
-        // 音符の領域の上端の側 (y 0)
+        // 音符の領域の上端の側 (y 0)。 選んでいない音符: B = 1 で線の下端 y 0 (ちょうど接する)、B = 2 で線の下端 y 1
         (
             false,
             -15.0,
             None,
-            "選んでいない: 線の下端が領域の上端にちょうど接する",
+            "選んでいない: 線の下端が領域の上端にちょうど接する (B 1)",
+        ),
+        (
+            false,
+            -15.5,
+            None,
+            "選んでいない: 本体の上端 x.5 (B 0.5 → 1) で線の下端がちょうど接する",
+        ),
+        (
+            false,
+            -14.0,
+            Some((-1.0, 1.0)),
+            "選んでいない: 線が領域の上端に 1 px かかる (B 2)",
         ),
         (
             false,
             -14.5,
-            Some((-1.5, 0.5)),
-            "選んでいない: 線が領域の上端に 0.5 px かかる",
+            Some((-1.0, 1.0)),
+            "選んでいない: 本体の上端 x.5 (B 1.5 → 2) で線が 1 px かかる",
         ),
+        // 選んだ音符: B = 2 で線の下端 y 0 (ちょうど接する)、B = 3 で線の下端 y 1
         (
             true,
             -14.0,
             None,
-            "選んだ: 線の下端が領域の上端にちょうど接する",
+            "選んだ: 線の下端が領域の上端にちょうど接する (B 2)",
+        ),
+        (
+            true,
+            -14.5,
+            None,
+            "選んだ: 本体の上端 x.5 (B 1.5 → 2) で線の下端がちょうど接する",
+        ),
+        (
+            true,
+            -13.0,
+            Some((-1.0, 1.0)),
+            "選んだ: 線が領域の上端に 1 px かかる (B 3)",
         ),
         (
             true,
             -13.5,
-            Some((-1.5, 0.5)),
-            "選んだ: 線が領域の上端に 0.5 px かかる",
+            Some((-1.0, 1.0)),
+            "選んだ: 本体の上端 x.5 (B 2.5 → 3) で線が 1 px かかる",
         ),
     ];
     for (selected, body_top, expected, what) in cases {
@@ -1039,7 +1099,7 @@ fn l7_line_hidden_exactly_at_the_note_area_edges() {
 
 #[test]
 fn l8_line_stays_inside_the_rounded_corners() {
-    // 角の丸みは 3 px。 本体 x 100〜200・y 33.5〜49.5 の左下の角の円は中心 (103, 46.5)、右下は (197, 46.5)
+    // 角の丸みは 3 px。 本体 x 100〜200・y 33.5〜49.5 (丸めて y 34〜50) の左下の角の円は中心 (103, 47)、右下は (197, 47)
     for (label, selected) in [("l8-unselected", &[][..]), ("l8-selected", &[1u64][..])] {
         let fixture = styles_fixture_selecting(label, selected);
         let polygon = fixture.line_polygon_at(100.0, 200.0);
@@ -1048,7 +1108,7 @@ fn l8_line_stays_inside_the_rounded_corners() {
             continue;
         };
         let (left_center, right_center, radius) =
-            (Pos2::new(103.0, 46.5), Pos2::new(197.0, 46.5), 3.0);
+            (Pos2::new(103.0, 47.0), Pos2::new(197.0, 47.0), 3.0);
         // 下の 2 頂点は、角の円の内側。 本体の端より内側にある
         assert!(
             polygon[3].distance(left_center) <= radius + 1e-4 && polygon[3].x > 100.0,
@@ -1060,7 +1120,7 @@ fn l8_line_stays_inside_the_rounded_corners() {
             "{label}: 右下の頂点 {:?}",
             polygon[2]
         );
-        // 上の 2 頂点は本体の左右の端に等しい。 角の円の中心の高さ (y 46.5) か、それより上 (本体の辺が直線の部分) にある
+        // 上の 2 頂点は本体の左右の端に等しい。 角の円の中心の高さ (y 47) か、それより上 (本体の辺が直線の部分) にある
         assert!(
             near(polygon[0].x, 100.0) && near(polygon[1].x, 200.0),
             "{label}: {polygon:?}"
@@ -1069,5 +1129,41 @@ fn l8_line_stays_inside_the_rounded_corners() {
             polygon[0].y <= left_center.y + 1e-4 && polygon[1].y <= right_center.y + 1e-4,
             "{label}: 上の頂点が角の弧の範囲にある: {polygon:?}"
         );
+    }
+}
+
+#[test]
+fn l9_line_is_aligned_to_the_pixel_boundaries_of_the_rounded_body() {
+    // 本体の下端 (y 49.5) と、左右の端 (x 300.5・350.5) が x.5 になる場面。 egui は本体の塗りと輪郭を画素の境に丸める
+    // ので、線は丸めた本体を基準にする (半分は大きいほうへ丸まる)。 表示倍率 1.0 で、領域の左上は整数の位置にある
+    let mut half_x = note(2, 144_240, 24000, 6000.0, 1.0);
+    half_x.center.manual = Some(Cents(6000.0));
+    let mut whole_x = note(1, 48000, 48000, 6000.0, 1.0);
+    whole_x.center.manual = Some(Cents(6000.0));
+    for selected in [false, true] {
+        let mut fixture = Fixture::vocal_fixture("l9-round");
+        fixture.install_analysis(vec![whole_x.clone(), half_x.clone()], None);
+        select_notes(&mut fixture, if selected { &[1, 2] } else { &[] });
+        let area = fixture.vocal_area();
+        assert_eq!(fixture.harness.ctx.pixels_per_point(), 1.0);
+        assert_eq!(area.min.x.fract(), 0.0, "領域の左上の x は整数");
+        assert_eq!(area.min.y.fract(), 0.0, "領域の左上の y は整数");
+
+        // 丸めた本体の下端は y 50 (49.5 の半分は大きいほうへ)。 線の下端はそこから 1 px (選んだら 2 px) 上の整数
+        let (top, bottom) = if selected { (46.0, 48.0) } else { (47.0, 49.0) };
+        let polygons = fixture.line_polygons();
+        assert_eq!(polygons.len(), 2, "{polygons:?}");
+        // 本体 x 300.5〜350.5 は、x 301〜351 に丸まる。 本体 x 100〜200 は丸めても変わらない
+        for (left, right) in [(301.0, 351.0), (100.0, 200.0)] {
+            let polygon = fixture.line_polygon_at(left, right);
+            assert!(polygon.is_some(), "x {left}〜{right}: {polygons:?}");
+            if let Some(polygon) = polygon {
+                assert_line_y(&polygon, top, bottom, &format!("選択 {selected}"));
+                assert!(
+                    near(polygon[0].x, left) && near(polygon[1].x, right),
+                    "上の頂点が丸めた本体の左右の端: {polygon:?}"
+                );
+            }
+        }
     }
 }
