@@ -1,7 +1,8 @@
 //! お手本なしのピッチ補正のコマンドの実装と、補正の数。
 //!
-//! どのコマンドも、音符の `center.auto` だけを書き、消す。 変わった音符を含むフレーズとトラックの `Arc` だけを
-//! 作り直し (`replace_notes`)、複数のトラックにかけるときは、トラックごとの結果をドキュメントの版に順に重ねる。
+//! どのコマンドも、音符では `center.auto` だけを書き、消す (一部のコマンドは補正の記録も書く)。
+//! 変わった音符を含むフレーズとトラックの `Arc` だけを作り直し (`replace_notes`)、
+//! 複数のトラックにかけるときは、トラックごとの結果をドキュメントの版に順に重ねる。
 
 use std::collections::BTreeSet;
 
@@ -91,7 +92,8 @@ fn fold_tracks(
     current
 }
 
-/// `base` の補正の記録を `record` にした新しい版。 `tracks_changed` が偽で記録も変わらなければ `None`。
+/// `changed` (トラックを変えた版。 `None` なら `doc`) の補正の記録を `record` にした新しい版。
+/// `changed` が `None` で、記録も変わらなければ `None`。
 fn with_record(
     doc: &Document,
     changed: Option<Document>,
