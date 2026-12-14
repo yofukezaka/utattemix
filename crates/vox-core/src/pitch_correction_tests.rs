@@ -808,6 +808,8 @@ fn split_and_merge_carry_auto() {
                 note_at(4, 20_000, 24_800, 6040.0),
                 with_auto(note_at(5, 24_800, 29_600, 6140.0), Some(6170.0)),
             ],
+            // 分割する音符 (補正の値なし)
+            vec![note_at(6, 30_000, 39_600, 6040.0)],
         ])],
     );
 
@@ -821,8 +823,24 @@ fn split_and_merge_carry_auto() {
         &doc,
     );
     assert_eq!(auto_of(&split, T1, 1), Some(6020.0));
-    assert_eq!(auto_of(&split, T1, 6), Some(6020.0));
-    assert_eq!(note_of(&split, T1, 6).src.start, SourceFrame(4800));
+    assert_eq!(auto_of(&split, T1, 7), Some(6020.0));
+    assert_eq!(note_of(&split, T1, 7).src.start, SourceFrame(4800));
+
+    // 分割: `auto` を持たない音符は、2 つとも `None` のまま
+    let split_without_auto = applied(
+        &Command::SplitNote {
+            track: T1,
+            note: NoteId(6),
+            at: SourceFrame(34_800),
+        },
+        &split,
+    );
+    assert_eq!(auto_of(&split_without_auto, T1, 6), None);
+    assert_eq!(auto_of(&split_without_auto, T1, 8), None);
+    assert_eq!(
+        note_of(&split_without_auto, T1, 8).src.start,
+        SourceFrame(34_800)
+    );
 
     // 結合: 先頭の音符の `auto`。 先頭が持たなければ `None`
     let merged = applied(
@@ -830,7 +848,7 @@ fn split_and_merge_carry_auto() {
             track: T1,
             notes: vec![NoteId(2), NoteId(3), NoteId(4), NoteId(5)],
         },
-        &split,
+        &split_without_auto,
     );
     assert_eq!(auto_of(&merged, T1, 2), Some(6020.0));
     assert_eq!(auto_of(&merged, T1, 4), None);
@@ -842,7 +860,7 @@ fn split_and_merge_carry_auto() {
 
     // その後の補正は、それぞれの `center.base` から求めた値で置き換わる
     let corrected = applied(&apply_all(1.0), &merged);
-    for id in [1, 6, 2, 4] {
+    for id in [1, 7, 2, 4, 6, 8] {
         assert_eq!(auto_of(&corrected, T1, id), Some(6000.0), "音符 {id}");
     }
 }
