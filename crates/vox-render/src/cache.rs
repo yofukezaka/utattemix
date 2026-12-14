@@ -487,16 +487,26 @@ mod tests {
         assert_ne!(key_of_note(other_drift), plain);
     }
 
+    /// `note(100, 200)` の中に収まる、区間の列 `spans` (各区間は点の列) のカーブ。
+    fn curve_of_spans(spans: Vec<Vec<(u64, f64)>>) -> CurveOverride {
+        let drawn_spans = spans
+            .into_iter()
+            .map(|points| {
+                CurveSpan::new(
+                    points
+                        .into_iter()
+                        .map(|(frame, cents)| (SourceFrame(frame), Cents(cents)))
+                        .collect(),
+                )
+                .expect("2 点以上で増加する区間")
+            })
+            .collect();
+        CurveOverride::new(drawn_spans, span(100, 200)).expect("音符の中に収まる")
+    }
+
     /// `note(100, 200)` の中に収まる、点の列 `points` の 1 区間のカーブ。
     fn curve_of(points: Vec<(u64, f64)>) -> CurveOverride {
-        let drawn_span = CurveSpan::new(
-            points
-                .into_iter()
-                .map(|(frame, cents)| (SourceFrame(frame), Cents(cents)))
-                .collect(),
-        )
-        .expect("2 点以上で増加する区間");
-        CurveOverride::new(vec![drawn_span], span(100, 200)).expect("音符の中に収まる")
+        curve_of_spans(vec![points])
     }
 
     fn key_with_curve(curve: Option<CurveOverride>) -> RenderKey {
@@ -522,6 +532,31 @@ mod tests {
 
         let negative_zero = key_with_curve(Some(curve_of(vec![(120, -0.0), (140, -40.0)])));
         assert_eq!(negative_zero, drawn, "-0.0 と 0.0 は同じキー");
+
+        // 区間が 2 つ以上のカーブ。 区間の切れ目が違えば音が変わるので、キーで区別する
+        let two_spans = key_with_curve(Some(curve_of_spans(vec![
+            vec![(110, 0.0), (120, 10.0)],
+            vec![(150, 20.0), (160, 30.0)],
+        ])));
+        let one_span = key_with_curve(Some(curve_of_spans(vec![vec![
+            (110, 0.0),
+            (120, 10.0),
+            (150, 20.0),
+            (160, 30.0),
+        ]])));
+        assert_ne!(
+            two_spans, one_span,
+            "同じ点でも区間の切れ目が違えばキーが変わる"
+        );
+
+        let second_span_value_apart = key_with_curve(Some(curve_of_spans(vec![
+            vec![(110, 0.0), (120, 10.0)],
+            vec![(150, 20.0), (160, 31.0)],
+        ])));
+        assert_ne!(
+            second_span_value_apart, two_spans,
+            "2 つ目の区間の点の値が 1 つ違えばキーが変わる"
+        );
     }
 
     #[test]
