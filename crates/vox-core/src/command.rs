@@ -1,5 +1,6 @@
 //! ドキュメントを変更するコマンド。 適用すると新しい版のドキュメントができる。
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use vox_analysis::AnalyzedNote;
@@ -11,6 +12,7 @@ use vox_model::{
 
 use crate::analysis_result::merge_analysis;
 use crate::note_edit;
+use crate::pitch_correction;
 use crate::registry::SourceRegistry;
 
 /// 音符の倍率の種類。 `Modulation` は揺れ (`modulation_scale`)、`Drift` はふらつき (`drift_scale`)。
@@ -150,6 +152,30 @@ pub enum Command {
     SetKey {
         key: Option<MusicalKey>,
     },
+    /// お手本なしのピッチ補正。 解析結果を持つすべての歌ってみたボーカルのトラックの、対象の音符
+    /// (`Note::is_pitch_correction_target`) の `center.auto` を、ドキュメントのキーと `amount` で求めた値にする。
+    /// 補正の記録を {今のキー、`reanalyzed` = 偽} にする。 `amount` は 0.0 以上 1.0 以下に寄せ、有限でなければ何も変えない。
+    /// 解析結果を持ち 1 つ以上の音符を持つ歌ってみたボーカルのトラックがなければ、何も変えない。
+    ApplyPitchCorrection {
+        amount: f64,
+    },
+    /// すべての歌ってみたボーカルのトラックの、描いたカーブを持たない音符の `center.auto` を `None` にする
+    /// (`Note::keeps_pitch_correction_on_clear` が真の音符は残す)。 補正の記録を `None` にする。
+    ClearPitchCorrection,
+    /// トラック `track` の `notes` のうち、対象の音符の `center.auto` を、ドキュメントのキーと `amount` で求めた値にする。
+    /// 補正の記録が `None` なら {今のキー、偽} にし、あれば変えない。 `amount` は 0.0 以上 1.0 以下に寄せ、有限でなければ何も変えない。
+    /// `notes` が空、ドキュメントにない音符を含む、トラックが歌ってみたボーカルでないか解析結果がないときは、何も変えない。
+    ApplyPitchCorrectionToNotes {
+        track: TrackId,
+        notes: BTreeSet<NoteId>,
+        amount: f64,
+    },
+    /// トラック `track` の `notes` のうち、描いたカーブを持たない音符の `center.auto` を `None` にする。 補正の記録は変えない。
+    /// `notes` が空、ドキュメントにない音符を含む、トラックが歌ってみたボーカルでないか解析結果がないときは、何も変えない。
+    ClearPitchCorrectionOfNotes {
+        track: TrackId,
+        notes: BTreeSet<NoteId>,
+    },
 }
 
 impl Command {
@@ -165,7 +191,11 @@ impl Command {
             | Command::MergeNotes { .. }
             | Command::SetNotesMuted { .. }
             | Command::ClearNoteCurves { .. }
-            | Command::SetKey { .. } => None,
+            | Command::SetKey { .. }
+            | Command::ApplyPitchCorrection { .. }
+            | Command::ClearPitchCorrection
+            | Command::ApplyPitchCorrectionToNotes { .. }
+            | Command::ClearPitchCorrectionOfNotes { .. } => None,
             Command::SetName { track, .. }
             | Command::SetVolume { track, .. }
             | Command::SetPan { track, .. }
@@ -329,6 +359,18 @@ impl Command {
                 }
                 Some(doc.with_key(*key))
             }
+            Command::ApplyPitchCorrection { amount } => {
+                pitch_correction::apply_to_all(doc, *amount)
+            }
+            Command::ClearPitchCorrection => pitch_correction::clear_all(doc),
+            Command::ApplyPitchCorrectionToNotes {
+                track,
+                notes,
+                amount,
+            } => pitch_correction::apply_to_notes(doc, *track, notes, *amount),
+            Command::ClearPitchCorrectionOfNotes { track, notes } => {
+                pitch_correction::clear_notes(doc, *track, notes)
+            }
         }
     }
 }
@@ -345,7 +387,7 @@ fn track_timebase(doc: &Document, registry: &SourceRegistry, id: TrackId) -> Opt
 pub(crate) const NOTE_CENTER_RANGE_CENTS: f64 = 1200.0;
 
 /// 識別子 `id` のトラックの解析結果。 トラックが歌ってみたボーカルでない、または解析結果がなければ `None`。
-fn cover_vocal_analysis(doc: &Document, id: TrackId) -> Option<&VocalAnalysis> {
+pub(crate) fn cover_vocal_analysis(doc: &Document, id: TrackId) -> Option<&VocalAnalysis> {
     let track = doc.tracks().iter().find(|track| track.id == id)?;
     if track.role != TrackRole::CoverVocal {
         return None;
@@ -354,7 +396,7 @@ fn cover_vocal_analysis(doc: &Document, id: TrackId) -> Option<&VocalAnalysis> {
 }
 
 /// 解析結果に、識別子 `note_id` の音符があるか。
-fn has_note(analysis: &VocalAnalysis, note_id: NoteId) -> bool {
+pub(crate) fn has_note(analysis: &VocalAnalysis, note_id: NoteId) -> bool {
     analysis
         .phrases
         .iter()
@@ -429,7 +471,7 @@ fn replace_note_centers(
 
 /// 各音符に `edit` を施した新しい版を返す。 `edit` で値が変わる音符を含むフレーズだけ新しい `Arc` にする
 /// (音符の元音源の範囲を変えない編集に限る)。 1 つも変わらなければ `None`。
-fn replace_notes(
+pub(crate) fn replace_notes(
     doc: &Document,
     id: TrackId,
     analysis: &VocalAnalysis,
