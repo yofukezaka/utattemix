@@ -77,6 +77,8 @@
 | レーンの縦軸 | `LaneAxis` | 波形のレーンの縦方向の座標変換を持つ値 |
 | 音高軸 | `PitchAxis` | ボーカル編集の、セントと y 座標の変換、縦の表示位置 (`scroll_px`)、縦の拡大率 (`px_per_semitone`、1 半音あたりの px) を持つ値。 表示できる音高の範囲は MIDI 21 の段の下端 (2050 セント) から MIDI 108 の段の上端 (10850 セント)。 UI 状態で、保存しない (`vocal_editor.rs`) |
 | ボーカル編集の UI 状態 | `VocalEditorState` | `PitchAxis`、ピッチカーブの表示 (`show_curve`)、縦の表示位置を置き直す判定に使う値 (前回の表示対象 `last_target`、前回の音符の有無 `last_had_notes`、置き直しの要求 `recenter_pending`) を持つ値。 保存しない (`vocal_editor.rs`) |
+| 半音に合わせる | `VocalEditorState::snap_to_semitone` | 音符の中心音高を動かすときに、半音の位置 (100 セントの整数倍) に吸い付くかの設定。 起動時は ON で、保存しない。 Alt を押している間は逆になる (ドラッグと ↑ / ↓)。 画面の文言は「半音に合わせる」で、右ペインの「詳細」の「音符」の欄のチェックボックスで切り替える。 ガイドの ①-4 の切り替え (f056) も同じ値を読み書きする |
+| 音符を動かす量の計算 | `pitch_move` (`pitch_move.rs`) | 動かせる量の範囲 (`move_range`。 音符ごとの `center.base` ± 1200 セントと押した時点の有効値から求めた共通部分)、ドラッグの量 (`snapped_drag_amount`・`free_amount`)、次の半音の位置 (`next_semitone_amount`)、固定量を範囲に収める (`clamped_step`) を求める、egui の型を持たない純粋な関数 |
 | ホイールの修飾キーの状態 | `WheelModifiers` (`None`、`Shift`、`Ctrl`、`Alt`) | マウスホイールの段 (ノッチ) の端数を分ける修飾キーの状態。 `from_flags(ctrl, shift, alt)` は Ctrl、Alt、Shift の順に優先する。 タイムラインとトラック一覧の上では Alt を渡さない (`wheel.rs`) |
 | ホイールの段数の共有 | `TimelineState::feed_wheel`、`on_time_wheel` | タイムライン・トラック一覧と「ボーカル編集」の中身の上で、1 つの `WheelAccumulator` を共有して段数を数える。 `on_time_wheel` は横のスクロール (Shift) と拡大・縮小 (Ctrl) で、タイムラインと同じ `TimeAxis` を動かす (`timeline.rs`) |
 | カーブの間引き | `thin_curve` | ピッチカーブの 1 区間の点を、1 px の列ごとに、最初・y が最小・y が最大・最後の点だけに減らす関数 (`vocal_editor.rs`) |
@@ -171,7 +173,12 @@
 | 要素の中身 | `SegmentContent` | `PlaybackSegment` の中身 (vox-engine)。 `Source` は音源の全体を指し (フレーム番号は元音源時刻そのまま)、`range` の部分だけを読む。 `Rendered` はレンダリング結果で、`range` の長さだけのサンプルを持ち、「フレーム番号 − `range.start`」で読む |
 | 音源を参照するセグメントの台帳 | `SourceSegments` | 音源の全体を参照するセグメント (`Segment`) を (音源のハッシュ, 範囲) ごとに 1 つ作って使い回す vox-core の部品。 `RenderCache` とは別で、容量に数えない |
 | レンダリングのジョブ | `RenderJobs` | ワーカープールでレンダリングを動かし、結果をチャンネルで UI スレッドに返す vox-core の部品。 `JobKind` には入れず、ステータス表示に行を出さない。 世代 (`epoch`) を持ち、ドキュメントの差し替えの前のジョブの結果は使わない。 panic は `catch_unwind` で捕まえて失敗の結果にする |
-| セグメントの列の計画 (再生側) | `SegmentPlanner` | `plan_segments` の結果から、トラックごとの列 (`Arc<[PlaybackSegment]>`) を作る vox-core の部品。 使用中の結果、受けたばかりの結果、`RenderCache`、失敗の集合の順に結果を引き、なければジョブを出す。 待ちの要素があるトラックは直前の列を使い続ける。 `Playback` が持つ |
+| セグメントの列の計画 (再生側) | `SegmentPlanner` | `plan_segments` の結果から、トラックごとの列 (`Arc<[PlaybackSegment]>`) を作る vox-core の部品。 使用中の結果、受けたばかりの結果、`RenderCache`、失敗の集合の順に結果を引き、なければジョブを出す。 待ちの要素は、変わったフレーズ (切り替えの単位) ごとに、できた順に新しい版の要素へ替え、できるまでその単位の直前の要素を鳴らし続ける ([ADR 0037](adr/0037-render-wait-per-switch-unit.md))。 `Playback` が持つ |
+| 再生の版番号 | `Playback::playback_version` | 再生側がドキュメントの変化 (`document_changed`) を受けるたびに 1 増える単調な番号。 コマンドの適用、トランザクションの更新と `revert_transaction_draft`、`discard_transaction`、Undo/Redo、ドキュメントの差し替えのすべてで振る。 レンダリング待ちの要素の新しさは、これで比べる (`VersionId` や履歴の位置では比べない)。 入力の版番号 (`input_version`) とは別。 `refresh` は増やさない |
+| 切り替えの単位 | `switch_units` (`segment_planner.rs`) | 鳴らしている列と、ある版の計画の両方で要素の境になる位置で区切った範囲。 ふつうは 1 つのフレーズのセグメント (のりしろを含む) が 1 つの単位で、新旧で要素の範囲がずれるときは、ずれた要素を含む範囲がまとめて 1 つの単位になる。 単位ごとに、できた順に新しい版の要素へ替える |
+| 列の版つきの要素 | `ColumnElement` | `SegmentPlanner` が持つ、鳴らしている列の要素に、その要素を作った計画の版 (`version`) と、置き場の印 (`placeholder`) を加えたもの。 置き換えられる条件は `version < V || (placeholder && version == V)` (`replaceable_by`) |
+| 置き場 | `placeholder` | 結果を出せない間の、音源を参照する要素の印。 置き場を作った計画の版を持ち、同じ版のジョブの結果には替わるが、古い番号の版のジョブの結果には替わらない。 版 0 の置き場は、直前の列のないときの全体の置き場と、列を持たない直前の列から作った要素だけ |
+| 動いているジョブとの重なり | `RenderJobs::overlaps_in_flight` | 同じ音源 (`SourceHash`) の動いているレンダリングのジョブの範囲のどれかが、指定の範囲と重なるか。 端が接するだけは重ならない。 音源が違えば、範囲が同じでも重ならない。 重なるジョブが動いている要素には、ジョブを出さない |
 | 比較対象 | `CompareTarget` | 「比較して聴く」で選ぶ、補正後と比べる音。 比較なし (`None`)、補正前 (`Uncorrected`)、オリジナル (`Original`) |
 | 左右で比較 | `SplitCompare` | 左のチャンネルに比較対象、右に補正後を流す比較。 オフなら重ねて流す |
 | 書き出し | `export` | 音声ファイルとして出力すること。プロジェクトの保存（`save`）と区別する |
@@ -221,6 +228,8 @@
 | 解析のジョブ | `JobKind::Analyze` | 1 つの歌ってみたボーカルのトラックを解析するジョブの種類。 定義は `AnalyzeJob`、本体のスレッド名の接頭辞は `analysis-job`、ログの種類の名前は `analyze`。 1 トラックにつき 1 つで、結果は 1 つの履歴として積む |
 | 解析の開始・動作中・開始できるか | `Session::start_analysis`、`Session::analysis_running`、`Session::can_start_analysis` | セッションの、トラックの解析のジョブを始める・動いているか (キャンセルを要求したジョブは数えない)・始める条件を満たすかを返す操作。 「解析し直す」>「音符」と自動の解析が `start_analysis` を使う |
 | 解析結果を入れるコマンド | `Command::ApplyAnalysis` | 解析のジョブの結果 (解析のフレームの値のハッシュと音符) をトラックに入れるコマンド。 手で直した値を持つフレーズは残して合わせる (`merge_analysis`)。 設定の変更ではない (`setting_target()` は `None`) |
+| 音符の中心音高を設定するコマンド | `Command::SetNoteCenters` | `{ track, centers: Vec<(NoteId, Cents)> }`。 音符ごとに `center.manual` を値にする。 値は `center.base` から上下 1200 セントに寄せる。 有限でない値・ない音符・ないトラックを含むとき、歌ってみたボーカルでないか解析結果のないトラックのとき、すべての音符で値が変わらないときは何も変えない。 `setting_target()` が対象のトラックを返し、トランザクションで受ける (ドラッグ) |
+| 音符の中心音高を元に戻すコマンド | `Command::ResetNoteCenters` | `{ track, notes: Vec<NoteId> }`。 音符の `center.manual` を `None` にする。 手動値のない音符は飛ばす。 `setting_target()` は `None` で、トランザクションで受けない (右クリックメニューの「音高を元に戻す」) |
 | 解析の失敗の通知 | `SessionEvent::AnalysisFailed` | 解析のジョブが失敗したことを、トラックの名前 (`track_name`) と原因 (`failure`) つきで知らせるセッションのイベント。 vox-app は原因で文を選び、「エラー」ウィンドウの `### 解析のジョブ` に出す。 キャンセルでは出ない |
 | 解析の失敗の原因 | `AnalysisFailure` | 解析のジョブが失敗した原因の型 (vox-core の `analyze_job.rs`)。 `SourceUnreadable` (音源のデータを読めない。 ジョブがデコード済み PCM を持たない)、`UnsupportedSampleRate { sample_rate }` (ソースのサンプルレートが 8000 Hz 以上 384000 Hz 以下の外)、`Internal` (それ以外。 ワーカープールを作れない、本体の panic、ジョブのスレッドを作れない) の 3 種。 ジョブの本体は PCM の有無、サンプルレートの範囲、ワーカープールの有無の順に確かめ、最初に当たった原因で失敗する。 `AnalyzeOutput::Failed` と `SessionEvent::AnalysisFailed` が運ぶ |
 | 自動の解析の設定 | `SessionConfig::auto_analyze`、`SessionConfig::analysis_estimator` | `auto_analyze` は、読み込み・プロジェクトを開く・復旧・再リンクの後に歌ってみたボーカルを自動で解析するか (ピッチマークだけを求めるジョブを自動で始めるかも同じ設定で決まる。 既定は `true`。 テストは `false` にする)。 `analysis_estimator` は解析に使う F0 推定器の差し込み口 (既定の `None` は `Pyin`) |
@@ -233,6 +242,8 @@
 | 読み込みのエラーの種類 | `NotFound`、`DecodeFailed`、`UnsupportedChannels`、`UnsupportedSampleRate`、`ReadFailed`、`CacheWriteFailed` | vox-io が返す読み込みのエラーの種類。 ユーザー向けの文は vox-app が組み立てる |
 | トラックの識別子 | `TrackId` | ドキュメントの中でトラックを一意に指す整数。 ドキュメントごとに 1 から振る |
 | インスペクター | `Inspector` | 右ペインの「詳細」に出す、選んだトラック (Phase 2 以降は音符も) の設定を表示・編集する部品 |
+| 「詳細」の「音符」の欄 | `note_section` (`note_section.rs`) | 右ペインの「詳細」の、インスペクターの下に出す欄。 区切りの線、見出し「音符」、チェックボックス「半音に合わせる」を並べる。 選択に結びつかない設定を置くので、トラックや音符を選んでいないときも出す |
+| 音符のメニュー | `VoxApp::note_menu`、`NoteMenuOpen`、`note_menu.rs` | 音符の本体を右クリックして開くポップアップ。 選んでいない音符なら、その音符だけを選んでから開く。 開いた位置と「開き直した」の印を `VoxApp::note_menu` が持つ。 項目は「音高を元に戻す」 (本 feature)。 「ここで分割」「結合」「無音にする」(f053)、「描いたカーブを消す」(f055) は後で足す |
 | ショートカットの表 | `ShortcutTable` | キーの割り当てと、それが効く条件、メニューの表記を 1 か所に集めた表 |
 | 編集ツール | `EditTool` | 押す・動かす・離す・取り消しで行う 1 つの操作の定義。 クリックとドラッグを分ける距離の測り方と閾値、トランザクションを使うかを持ち、共通の状態機械 (`ToolMachine`) が動かす |
 | 音量 | `volume_db` | トラックの音量 (dB) |
@@ -242,6 +253,7 @@
 | 表示・非表示 | `visible` | タイムラインにトラックの波形を描くかどうか (レーンの段は残す) |
 | 編集履歴 | `History` | Undo/Redo のためのドキュメントの版のスタック |
 | トランザクション | `Transaction` | ドラッグなどの連続した変更を 1 つの履歴にまとめる単位 |
+| トランザクションの仮の版を戻す | `Session::revert_transaction_draft` | トランザクションの仮の版を、始めたときの版 (基の版) に戻す。 トランザクションは続く。 ドラッグで動かした量が 0 に戻ったとき、手動値のない状態まで押す前に戻し、確定しても履歴を積まないために使う。 戻すときも再生の版番号を 1 つ振る |
 | 表示設定 | `ViewSettings` | プロジェクトに保存する、拡大率・表示開始時刻・パネルの表示とサイズ |
 | スキーマバージョン | `schema_version` | プロジェクトの保存形式の版 |
 | 移行 | `migration` | 古い版の保存形式を新しい版に変える処理 |

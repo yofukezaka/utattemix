@@ -40,6 +40,7 @@ mod logging;
 mod menu;
 mod note_selection;
 mod panes;
+mod pitch_move;
 mod project;
 mod scrollbar;
 mod shortcuts;
@@ -842,6 +843,16 @@ fn primary_button_with(pos: Pos2, pressed: bool, modifiers: Modifiers) -> Event 
         button: egui::PointerButton::Primary,
         pressed,
         modifiers,
+    }
+}
+
+/// 右ボタンのイベント (修飾キーなし)。 右クリックのメニューのテストが使う。
+fn secondary_button(pos: Pos2, pressed: bool) -> Event {
+    Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: Modifiers::NONE,
     }
 }
 

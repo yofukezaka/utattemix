@@ -2,20 +2,22 @@
 //! ショートカット (Ctrl+S・Ctrl+Z・Ctrl+Y・Ctrl+Shift+Z・Space。 割り当ては `ShortcutTable`) を処理する。
 //! 押す・動かす・離すの 5 つの操作 (パネルの境界、時間ルーラー、レーン、スクロールバー、スライダー) は
 //! `EditTool` の状態機械で動かし、ここは出来事を届ける。
+//! 右ボタンの押下は、ボーカル編集の音符の上なら音符のメニューを開く (`on_secondary_press`)。
 //! `VoxApp` の子モジュールのため、`VoxApp` の非公開のフィールドを読み書きできる。
 
 use std::sync::Arc;
 
 use eframe::egui::{self, Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect};
-use vox_core::{Seconds, TrackId};
+use vox_core::{Cents, Command, Seconds, TrackId};
 
 use super::menu::EditAction;
 use super::{Layout, VoxApp};
-use crate::edit_tool::{CancelKind, ToolEvent};
+use crate::edit_tool::{CancelKind, ToolEvent, ToolState};
 use crate::inspector::SliderLayouts;
 use crate::lower_pane::LowerBorderEnv;
-use crate::note_select_tool::NoteSelectEnv;
+use crate::note_select_tool::{NoteSelectEnv, selected_notes};
 use crate::panels::{self, PanelBorderEnv};
+use crate::pitch_move::{clamped_step, move_range, next_semitone_amount};
 use crate::shortcut_table::{ShortcutAction, ShortcutTable};
 use crate::timeline::{TimelineEnv, TimelineRects, TimelineRegion};
 use crate::track_list;
@@ -30,6 +32,8 @@ enum InputEvent {
     Wheel(WheelKeys, WheelDelta),
     /// 押した位置と、押した時点の修飾キー。
     Press(Pos2, Modifiers),
+    /// 右ボタンを押した位置 (音符のメニューを開く)。
+    SecondaryPress(Pos2),
     Move(Pos2),
     Release(Pos2),
     /// ウィンドウがフォーカスを失った (離すイベントが来ないままドラッグが終わる場合がある)。
@@ -170,9 +174,10 @@ impl VoxApp {
                         self.send_to_note_select(ToolEvent::Press(pos), modifiers);
                     }
                 }
+                InputEvent::SecondaryPress(pos) => self.on_secondary_press(ctx, pos),
                 InputEvent::Move(pos) => {
                     self.send_to_borders(ToolEvent::Move(pos));
-                    self.send_to_note_select(ToolEvent::Move(pos), Modifiers::NONE);
+                    self.send_to_note_select(ToolEvent::Move(pos), ctx.input(|i| i.modifiers));
                     self.inspector.move_to(pos, &mut self.session);
                     if let Some(rects) = timeline_rects {
                         let mut env = TimelineEnv {
@@ -189,7 +194,7 @@ impl VoxApp {
                 }
                 InputEvent::Release(pos) => {
                     self.send_to_borders(ToolEvent::Release(pos));
-                    self.send_to_note_select(ToolEvent::Release(pos), Modifiers::NONE);
+                    self.send_to_note_select(ToolEvent::Release(pos), ctx.input(|i| i.modifiers));
                     self.inspector.release(pos, &mut self.session);
                     if let Some(rects) = timeline_rects {
                         let mut env = TimelineEnv {
@@ -259,15 +264,21 @@ impl VoxApp {
     /// 何も起こらない。 右の領域の外へ出ても、押している間は届け続ける。
     fn send_to_note_select(&mut self, event: ToolEvent, modifiers: Modifiers) {
         // 押下は、`cancel_note_select_press` で前の押下を取り消したあとに届く
-        if !matches!(event, ToolEvent::Press(_)) && !self.note_select.tool_mut().is_active() {
+        if !matches!(event, ToolEvent::Press(_)) && !self.note_select_pressed() {
             return;
         }
         self.run_note_select(event, modifiers);
     }
 
+    /// 音符を選ぶ操作が、押している最中 (状態機械が `Idle` でない) か。 ドラッグを始められずに離した場合は、状態機械が
+    /// `Idle` に戻るので、偽になる。
+    pub(super) fn note_select_pressed(&self) -> bool {
+        self.note_select.state() != ToolState::Idle
+    }
+
     /// 離されずに残っている音符の選択の操作 (押したまま) があれば、その時点の状態で確定して終える。
     fn cancel_note_select_press(&mut self) {
-        if self.note_select.tool_mut().is_active() {
+        if self.note_select_pressed() {
             self.run_note_select(ToolEvent::Cancel(CancelKind::Commit), Modifiers::NONE);
         }
     }
@@ -276,14 +287,66 @@ impl VoxApp {
     fn run_note_select(&mut self, event: ToolEvent, modifiers: Modifiers) {
         let document = Arc::clone(self.session.document());
         let (target, notes) = self.note_body_rects();
+        // 縦軸の 1 px あたりのセント (上へ動かす向きが正)
+        let axis = &self.vocal_editor.axis;
+        let cents_per_px = axis.y_to_cents(0.0).0 - axis.y_to_cents(1.0).0;
         let mut env = NoteSelectEnv {
             selection: &mut self.selection.notes,
             document: &document,
             target,
             notes: &notes,
             modifiers,
+            snap_to_semitone: self.vocal_editor.snap_to_semitone,
+            alt_held: modifiers.alt,
+            cents_per_px,
         };
         self.note_select.handle(&mut self.session, &mut env, event);
+    }
+
+    /// 右ボタンを押した。 ボーカル編集の右の領域の音符の本体の上なら、その音符が選ばれていなければ選択をその音符だけに
+    /// して (起点もその音符に)、選ばれていれば選択を変えずに、音符のメニューを開く。 空いた場所では、メニューを開かず、選択も
+    /// 変えない。 音符を選ぶ操作の最中 (`note_select_pressed`) とトランザクションの最中は、何もしない。
+    /// 修飾キーは見ない。
+    fn on_secondary_press(&mut self, ctx: &egui::Context, pos: Pos2) {
+        if self.note_select_pressed() || self.session.in_transaction() {
+            return;
+        }
+        if !panels::is_base_layer_at(ctx, pos) || self.over_panel_border(pos) {
+            return;
+        }
+        if !self
+            .layout
+            .vocal_editor_area
+            .is_some_and(|area| area.contains(pos))
+        {
+            return;
+        }
+        // 当たり判定は、左ボタンと同じ (重なるときは、後に描いた (前面の) 音符)
+        let (target, notes) = self.note_body_rects();
+        let Some((target, id)) = target.zip(
+            notes
+                .iter()
+                .rev()
+                .find(|(_, rect)| rect.contains(pos))
+                .map(|(id, _)| *id),
+        ) else {
+            return;
+        };
+        if self.selection.notes.target() != Some(target) || !self.selection.notes.contains(id) {
+            self.selection.notes.select_only(target, id);
+        }
+        self.open_note_menu(pos);
+    }
+
+    /// パネルの境界 (右ペイン、下段、トラック一覧) の上か。
+    fn over_panel_border(&self, pos: Pos2) -> bool {
+        [
+            self.layout.side_pane_handle,
+            self.layout.lower_handle,
+            self.layout.resize_handle,
+        ]
+        .into_iter()
+        .any(|handle| panels::handle_contains(handle, pos))
     }
 
     /// パネルの境界の上で押した。 押した位置が境界の上なら押し始める。 `Rect::contains` は両端を含むため、境界どうしが
@@ -374,12 +437,19 @@ impl VoxApp {
         let vocal_text_edit_focused = text_edit_focused || self.text_edit_was_focused;
         let vocal_editor_keys = self.vocal_editor_keys_active(vocal_text_edit_focused);
         let popup_open = egui::Popup::is_any_open(ctx);
+        // 矢印キーは、音符を選んでいるときだけ消費する (f051 のキーと同じく、効かないキーは消費しない)
+        let notes_selected = !self.selection.notes.ids().is_empty();
         let action = ctx.input_mut(|input| {
             ShortcutTable::consume(input, text_edit_focused).or_else(|| {
                 // 条件を満たさないときは呼ばない (ボーカル編集のキーを消費せずに残す)
                 vocal_editor_keys
                     .then(|| {
-                        ShortcutTable::consume_vocal_editor(input, text_edit_focused, popup_open)
+                        ShortcutTable::consume_vocal_editor(
+                            input,
+                            text_edit_focused,
+                            popup_open,
+                            notes_selected,
+                        )
                     })
                     .flatten()
             })
@@ -398,8 +468,98 @@ impl VoxApp {
                 self.run_edit_action(EditAction::SelectAllNotes)
             }
             Some(ShortcutAction::ClearNoteSelection) => self.clear_note_selection(),
+            Some(
+                action @ (ShortcutAction::RaisePitch
+                | ShortcutAction::LowerPitch
+                | ShortcutAction::RaisePitchInverted
+                | ShortcutAction::LowerPitchInverted
+                | ShortcutAction::RaisePitchFine
+                | ShortcutAction::LowerPitchFine),
+            ) => self.move_selected_notes(action),
             None => {}
         }
+    }
+
+    /// 矢印キーで、選んだ音符の中心音高を動かす (1 回の押下が 1 つの `SetNoteCenters` で、履歴を 1 段積む)。
+    /// トランザクションの最中 (ドラッグ中など) は何もしない (`Session::apply` に溜めると、離した後に予期しない段が積まれる)。
+    /// 基準の音符は、起点が選ばれていれば起点、なければ選んだ音符のうち元音源時刻が最も早いもの。
+    /// スナップ ON の ↑ / ↓ と、OFF の Alt+↑ / ↓ は、基準の音符を次の半音の位置へ動かし、ほかは同じ量動かす (範囲の外なら何もしない)。
+    /// スナップ OFF の ↑ / ↓ と、ON の Alt+↑ / ↓ は 100 セント、Shift+↑ / ↓ はスナップによらず 10 セント動かす。
+    /// 動かす量は、動かせる範囲に収める (全体を同じ量だけ動かし、どれかが端に届いたら全体が止まる)。
+    fn move_selected_notes(&mut self, action: ShortcutAction) {
+        /// 動かし方。
+        #[derive(Clone, Copy)]
+        enum Step {
+            /// 基準の音符の次の半音の位置。
+            NextSemitone,
+            /// 固定のセント数。
+            Fixed(f64),
+        }
+        if self.session.in_transaction() {
+            return;
+        }
+        // 半音に合わせるか (`snapped`) による動かし方
+        let by_snap = |snapped: bool| {
+            if snapped {
+                Step::NextSemitone
+            } else {
+                Step::Fixed(100.0)
+            }
+        };
+        let snap = self.vocal_editor.snap_to_semitone;
+        let (up, step) = match action {
+            ShortcutAction::RaisePitch => (true, by_snap(snap)),
+            ShortcutAction::LowerPitch => (false, by_snap(snap)),
+            ShortcutAction::RaisePitchInverted => (true, by_snap(!snap)),
+            ShortcutAction::LowerPitchInverted => (false, by_snap(!snap)),
+            ShortcutAction::RaisePitchFine => (true, Step::Fixed(10.0)),
+            ShortcutAction::LowerPitchFine => (false, Step::Fixed(10.0)),
+            _ => return,
+        };
+        let document = Arc::clone(self.session.document());
+        let Some(target) = vocal_editor_target(self.selection.track, &document) else {
+            return;
+        };
+        let notes = selected_notes(&document, &self.selection.notes, target);
+        let anchor = self.selection.notes.anchor();
+        let Some(reference) = notes
+            .iter()
+            .find(|note| Some(note.id) == anchor)
+            .or_else(|| notes.iter().min_by_key(|note| (note.start, note.id)))
+        else {
+            return;
+        };
+        let bases_and_effectives: Vec<(f64, f64)> = notes
+            .iter()
+            .map(|note| (note.base, note.effective))
+            .collect();
+        let range = move_range(&bases_and_effectives);
+        let amount = match step {
+            Step::NextSemitone => next_semitone_amount(reference.effective, up, range),
+            Step::Fixed(cents) => Some(clamped_step(if up { cents } else { -cents }, range)),
+        };
+        // 動かさない量 (端にいるなど) では、手動値を作らず、履歴も積まない
+        let Some(amount) = amount.filter(|amount| *amount != 0.0) else {
+            return;
+        };
+        let reference_id = reference.id;
+        let centers = notes
+            .iter()
+            .map(|note| {
+                let value = match step {
+                    // 基準の音符は半音の位置そのもの (足し引きの誤差を持たせない)
+                    Step::NextSemitone if note.id == reference_id => {
+                        ((note.effective + amount) / 100.0).round() * 100.0
+                    }
+                    _ => note.effective + amount,
+                };
+                (note.id, Cents(value))
+            })
+            .collect();
+        self.session.apply(Command::SetNoteCenters {
+            track: target,
+            centers,
+        });
     }
 
     /// ボーカル編集のキー (`ShortcutScope::VocalEditor` の行。 f052〜f056 のキーも同じ) が効く場面か。
@@ -462,6 +622,12 @@ fn input_event(event: &Event) -> Option<InputEvent> {
         } else {
             InputEvent::Release(*pos)
         }),
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Secondary,
+            pressed: true,
+            ..
+        } => Some(InputEvent::SecondaryPress(*pos)),
         Event::PointerMoved(pos) => Some(InputEvent::Move(*pos)),
         Event::WindowFocused(false) => Some(InputEvent::FocusLost),
         _ => None,

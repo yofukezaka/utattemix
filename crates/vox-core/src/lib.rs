@@ -114,6 +114,7 @@ pub use vox_engine::{
     fake_device,
 };
 pub use vox_io::LoadError;
+pub use vox_render::target_pitch_curve;
 // `SessionConfig` に差し込む部品の型。 vox-app は vox-io に依存せず、テストの偽の部品を vox-core 経由で作る。
 pub use vox_io::{
     AudioFormat, DecodeError, DecodeSink, Decoder, DefaultDecoder, FileOps, FileStamp, Flow,

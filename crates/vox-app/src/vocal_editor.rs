@@ -154,6 +154,8 @@ pub struct VocalEditorState {
     pub axis: PitchAxis,
     /// 「表示」>「ピッチカーブ」。
     pub show_curve: bool,
+    /// 「半音に合わせる」(右ペインの「詳細」の「音符」の欄)。 アプリを起動するたびに ON。 ドキュメントの差し替えでは変えない。
+    pub snap_to_semitone: bool,
     last_target: Option<TrackId>,
     last_had_notes: bool,
     recenter_pending: bool,
@@ -164,6 +166,7 @@ impl VocalEditorState {
         Self {
             axis: PitchAxis::new(),
             show_curve: true,
+            snap_to_semitone: true,
             last_target: None,
             last_had_notes: false,
             recenter_pending: false,
@@ -624,6 +627,7 @@ mod tests {
     fn new_state_shows_the_curve_and_has_no_pending_recenter() {
         let state = VocalEditorState::new();
         assert!(state.show_curve);
+        assert!(state.snap_to_semitone);
         assert_eq!(state.axis, PitchAxis::new());
         assert_eq!(state.last_target, None);
         assert!(!state.last_had_notes);

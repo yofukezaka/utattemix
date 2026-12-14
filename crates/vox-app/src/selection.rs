@@ -40,13 +40,11 @@ impl NoteSelection {
     }
 
     /// 起点の音符。
-    #[cfg_attr(not(test), expect(dead_code))]
     pub fn anchor(&self) -> Option<NoteId> {
         self.anchor
     }
 
     /// `id` の音符を選んでいるか。
-    #[cfg_attr(not(test), expect(dead_code))]
     pub fn contains(&self, id: NoteId) -> bool {
         self.ids.contains(&id)
     }

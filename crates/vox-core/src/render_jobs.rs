@@ -3,12 +3,12 @@
 //! レンダリングはジョブの一覧 (`JobKind`) に入れず、ステータス表示に行を出さない。 失敗 (panic を含む) は結果の `Err` で
 //! 返し、ログに残す。
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use crossbeam_channel::{Receiver, Sender};
-use vox_model::{AnalysisFrames, Phrase, PitchMarks, SourceRange};
+use vox_model::{AnalysisFrames, Phrase, PitchMarks, SourceHash, SourceRange};
 use vox_render::{PhraseRenderInput, RenderKey, RenderedSegment, SourceSamples, VoiceRenderer};
 
 use crate::logging::{inherit, log_panic, panic_message};
@@ -17,6 +17,8 @@ use crate::worker_pool::WorkerPool;
 /// レンダリングのジョブ 1 つの入力。
 pub(crate) struct RenderRequest {
     pub key: RenderKey,
+    /// このジョブを出したときの再生の版番号。 結果と一緒に返る。
+    pub version: u64,
     pub source: Arc<dyn SourceSamples>,
     pub phrase: Arc<Phrase>,
     pub range: SourceRange,
@@ -27,6 +29,8 @@ pub(crate) struct RenderRequest {
 /// レンダリングのジョブ 1 つの結果。
 pub(crate) struct RenderDone {
     pub key: RenderKey,
+    /// このジョブを出したときの再生の版番号。
+    pub version: u64,
     pub result: Result<Arc<RenderedSegment>, String>,
 }
 
@@ -37,8 +41,11 @@ pub(crate) struct RenderJobs {
     sender: Sender<(u64, RenderDone)>,
     receiver: Receiver<(u64, RenderDone)>,
     epoch: u64,
-    in_flight: HashSet<RenderKey>,
+    /// 動いているジョブ。 キーごとに、レンダリングの範囲と、出したときの再生の版番号を持つ。
+    in_flight: HashMap<RenderKey, (SourceRange, u64)>,
     started: u64,
+    /// 今の世代の結果を `try_recv` で受けた回数 (テスト用)。
+    received: u64,
 }
 
 impl RenderJobs {
@@ -50,17 +57,20 @@ impl RenderJobs {
             sender,
             receiver,
             epoch: 0,
-            in_flight: HashSet::new(),
+            in_flight: HashMap::new(),
             started: 0,
+            received: 0,
         }
     }
 
     /// `request` のジョブをプールに出す。 同じキーのジョブが動いている間は、出さない。 プールを作れなければ、出さずに
     /// 失敗の結果を `try_recv` で受けられるようにする。
     pub(crate) fn submit(&mut self, request: RenderRequest) {
-        if !self.in_flight.insert(request.key.clone()) {
+        if self.in_flight.contains_key(&request.key) {
             return;
         }
+        self.in_flight
+            .insert(request.key.clone(), (request.range, request.version));
         self.started += 1;
         let epoch = self.epoch;
         let sender = self.sender.clone();
@@ -68,6 +78,7 @@ impl RenderJobs {
             tracing::error!("render job could not start: worker pool unavailable");
             let done = RenderDone {
                 key: request.key,
+                version: request.version,
                 result: Err("ワーカープールを作れません".to_owned()),
             };
             let _ = sender.send((epoch, done));
@@ -81,8 +92,24 @@ impl RenderJobs {
         }));
     }
 
+    #[cfg(test)]
     pub(crate) fn is_in_flight(&self, key: &RenderKey) -> bool {
-        self.in_flight.contains(key)
+        self.in_flight.contains_key(key)
+    }
+
+    /// ソース `source` の動いているジョブの範囲のどれかが、`range` と重なるか。 端が接するだけ (一方の終わりが
+    /// 他方の始まりと等しい) は重ならない。 別のソースのジョブとは、範囲が重なっても重ならない。
+    pub(crate) fn overlaps_in_flight(&self, source: SourceHash, range: &SourceRange) -> bool {
+        self.in_flight.iter().any(|(key, (running, _))| {
+            key.source() == source && running.start < range.end && range.start < running.end
+        })
+    }
+
+    /// 再生の版番号 `version` で出した、動いているジョブがあるか。
+    pub(crate) fn has_version_in_flight(&self, version: u64) -> bool {
+        self.in_flight
+            .values()
+            .any(|(_, job_version)| *job_version == version)
     }
 
     /// 今の世代の結果を 1 つ受ける。 古い世代の結果は捨てて次を見る。 受けたキーは `in_flight` から外す。
@@ -92,6 +119,7 @@ impl RenderJobs {
                 continue;
             }
             self.in_flight.remove(&done.key);
+            self.received += 1;
             return Some(done);
         }
         None
@@ -108,6 +136,12 @@ impl RenderJobs {
     #[cfg(any(test, feature = "test-hooks"))]
     pub(crate) fn started(&self) -> u64 {
         self.started
+    }
+
+    /// 今の世代の結果を受けた回数 (テスト用)。
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub(crate) fn received(&self) -> u64 {
+        self.received
     }
 
     /// ジョブを動かすワーカープールを替える (テスト用。 動いているジョブは、前のプールで動き続ける)。
@@ -127,6 +161,7 @@ impl RenderJobs {
 fn run(renderer: &dyn VoiceRenderer, request: RenderRequest) -> RenderDone {
     let RenderRequest {
         key,
+        version,
         source,
         phrase,
         range,
@@ -153,7 +188,11 @@ fn run(renderer: &dyn VoiceRenderer, request: RenderRequest) -> RenderDone {
                 .to_owned())
         }
     };
-    RenderDone { key, result }
+    RenderDone {
+        key,
+        version,
+        result,
+    }
 }
 
 /// 結果の範囲が要求した範囲で、サンプルの数が `範囲のフレーム数 × チャンネル数` と等しいか。 合わなければ、読む側
@@ -300,6 +339,7 @@ mod tests {
         let phrase = phrase(note(range.start.0, range.end.0));
         RenderRequest {
             key: make_key(&phrase, range, "probe-1"),
+            version: 1,
             source: Arc::new(VecSource { samples }),
             phrase,
             range,
@@ -491,6 +531,87 @@ mod tests {
     }
 
     #[test]
+    fn a_job_overlaps_a_range_that_shares_a_frame_but_not_one_that_only_touches() {
+        let (renderer, gate) = ProbeRenderer::gated();
+        let mut jobs = RenderJobs::new(WorkerPool::with_threads(1), renderer);
+        assert!(
+            !jobs.overlaps_in_flight(SourceHash([1; 32]), &span(10, 20)),
+            "ジョブがない"
+        );
+
+        jobs.submit(request_with(vec![0.5; 10], span(10, 20)));
+
+        // 重なる: 一方の端が内側、両端が内側、包む、同じ
+        assert!(
+            jobs.overlaps_in_flight(SourceHash([1; 32]), &span(15, 25)),
+            "後ろにはみ出す"
+        );
+        assert!(
+            jobs.overlaps_in_flight(SourceHash([1; 32]), &span(5, 11)),
+            "1 フレームだけ重なる (前)"
+        );
+        assert!(
+            jobs.overlaps_in_flight(SourceHash([1; 32]), &span(19, 30)),
+            "1 フレームだけ重なる (後)"
+        );
+        assert!(
+            jobs.overlaps_in_flight(SourceHash([1; 32]), &span(12, 14)),
+            "内側"
+        );
+        assert!(
+            jobs.overlaps_in_flight(SourceHash([1; 32]), &span(5, 25)),
+            "包む"
+        );
+        assert!(
+            jobs.overlaps_in_flight(SourceHash([1; 32]), &span(10, 20)),
+            "同じ"
+        );
+        // 重ならない: 端が接するだけ、離れている
+        assert!(
+            !jobs.overlaps_in_flight(SourceHash([1; 32]), &span(0, 10)),
+            "前に接する"
+        );
+        assert!(
+            !jobs.overlaps_in_flight(SourceHash([1; 32]), &span(20, 30)),
+            "後ろに接する"
+        );
+        assert!(
+            !jobs.overlaps_in_flight(SourceHash([1; 32]), &span(0, 5)),
+            "前に離れている"
+        );
+        assert!(
+            !jobs.overlaps_in_flight(SourceHash([1; 32]), &span(25, 30)),
+            "後ろに離れている"
+        );
+
+        // 別のソースのジョブとは、範囲が重なっても重ならない
+        assert!(!jobs.overlaps_in_flight(SourceHash([9; 32]), &span(10, 20)));
+
+        // 終わったジョブは、動いていないので重ならない
+        gate.send(()).expect("ゲートを開ける");
+        assert!(wait_done(&mut jobs).is_some(), "結果が返らない");
+        assert!(!jobs.overlaps_in_flight(SourceHash([1; 32]), &span(10, 20)));
+    }
+
+    #[test]
+    fn the_version_of_a_job_comes_back_with_its_result() {
+        let (renderer, gate) = ProbeRenderer::gated();
+        let mut jobs = RenderJobs::new(WorkerPool::with_threads(1), renderer);
+        let mut job = request_with(vec![0.5; 4], span(0, 4));
+        job.version = 7;
+
+        jobs.submit(job);
+        assert!(jobs.has_version_in_flight(7));
+        assert!(!jobs.has_version_in_flight(6));
+        gate.send(()).expect("ゲートを開ける");
+        let done = wait_done(&mut jobs);
+
+        assert!(done.is_some(), "結果が返らない");
+        assert_eq!(done.expect("結果").version, 7);
+        assert!(!jobs.has_version_in_flight(7));
+    }
+
+    #[test]
     fn s4_rendering_runs_on_the_worker_pool_threads() {
         let renderer = ProbeRenderer::doubling();
         let mut jobs = RenderJobs::new(WorkerPool::with_threads(2), renderer.clone());
@@ -543,6 +664,7 @@ mod tests {
         let range = span(0, TOTAL as u64);
         RenderRequest {
             key: make_key(&phrase, range, "psola-1"),
+            version: 1,
             source: Arc::new(VecSource {
                 samples: vowel.samples,
             }),

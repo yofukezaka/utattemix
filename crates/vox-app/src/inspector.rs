@@ -424,7 +424,14 @@ pub fn show(
         source,
         focused: None,
     };
-    let sliders = panel.show(&mut child);
+    let mut sliders = panel.show(&mut child);
+    // 右ペインが低くて隠れた部分は、押す位置の当たり判定にしない (下に重なる「音符」の欄の部品を押せるように)
+    for slider in [&mut sliders.volume, &mut sliders.pan]
+        .into_iter()
+        .flatten()
+    {
+        slider.rect = slider.rect.intersect(rect);
+    }
     // フォーカスが入力中の欄から外れていたら (Enter、ほかの場所のクリックなど) 確定する
     let editing_focused = panel
         .state

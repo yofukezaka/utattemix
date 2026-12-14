@@ -15,7 +15,7 @@ use super::*;
 
 impl Fixture {
     /// `index` 番目のレーンの中ほど (縦スクロールなし) で、タイムラインの左端から `x` の位置。
-    fn lane_pos(&self, x: f32, index: usize) -> Pos2 {
+    pub(super) fn lane_pos(&self, x: f32, index: usize) -> Pos2 {
         self.lanes_pos(x, index as f32 * 80.0 + 40.0)
     }
 

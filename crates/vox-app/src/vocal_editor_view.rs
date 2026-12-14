@@ -491,7 +491,38 @@ fn hatch_lines(rect: Rect) -> Vec<Shape> {
     lines
 }
 
-/// ピッチカーブ: `Voiced` のフレームの F0 を結んだ折れ線。 `Voiced` でないフレームで切る。 1 px の列ごとに点を間引く。
+/// 表示するフレーム `first..=last` の、ピッチカーブの音高 (有声でないフレームも F0 のまま `None` を持つ)。
+/// 編集値を持つ音符 (`Note::has_render_edit`) を含むフレーズの範囲は、F0 でなく目標のピッチカーブの値にする。
+/// ほかのフレームは F0。 フレーズは `analysis.analysis` (ドラッグの間は仮の版) から読む。
+fn curve_cents(
+    analysis: &AnalysisView<'_>,
+    frames: &AnalysisFrames,
+    first: usize,
+    last: usize,
+) -> Vec<Option<Cents>> {
+    let mut cents = frames.f0()[first..=last].to_vec();
+    let hop = u64::from(frames.hop());
+    let to_frame =
+        |source: SourceFrame| usize::try_from(source.0.div_ceil(hop)).unwrap_or(usize::MAX);
+    for phrase in &analysis.analysis.phrases {
+        let notes = phrase.notes();
+        let (Some(head), Some(tail)) = (notes.first(), notes.last()) else {
+            continue;
+        };
+        // フレーズのフレームの範囲 (`first_frame..end_frame`。 `target_pitch_curve` が音符を置くのと同じ範囲)
+        let (first_frame, end_frame) = (to_frame(head.src.start), to_frame(tail.src.end));
+        if end_frame <= first || first_frame > last || !notes.iter().any(Note::has_render_edit) {
+            continue;
+        }
+        let target = vox_core::target_pitch_curve(phrase, frames);
+        let (from, to) = (first_frame.max(first), end_frame.min(last + 1));
+        cents[from - first..to - first].copy_from_slice(&target[from..to]);
+    }
+    cents
+}
+
+/// ピッチカーブ: `Voiced` のフレームの音高を結んだ折れ線。 音高は、編集値を持つフレーズでは目標のピッチカーブ、
+/// ほかは F0 (`curve_cents`)。 `Voiced` でないフレームで切る。 1 px の列ごとに点を間引く。
 fn paint_curve(
     painter: &Painter,
     view: &VocalEditorView<'_>,
@@ -514,11 +545,12 @@ fn paint_curve(
             painter.add(Shape::line(points, Stroke::new(CURVE_WIDTH, CURVE_COLOR)));
         }
     };
+    let cents = curve_cents(analysis, frames, first, last);
     for index in first..=last {
-        match (frames.class()[index], frames.f0()[index]) {
-            (FrameClass::Voiced, Some(f0)) => {
+        match (frames.class()[index], cents[index - first]) {
+            (FrameClass::Voiced, Some(pitch)) => {
                 let x = f64::from(frame_x(view, &analysis.timebase, frames, index) - area.left());
-                run.push((x, view.axis.cents_to_y(f0)));
+                run.push((x, view.axis.cents_to_y(pitch)));
             }
             _ => flush(&mut run),
         }

@@ -553,6 +553,27 @@ impl Session {
         }
     }
 
+    /// トランザクションの仮の版を、始めたときの版 (基の版) に戻す。 トランザクションは続く。 仮の版が基の版と違うときだけ、
+    /// 仮の版を基の版にして、再生に知らせる。 最中でないときは何もしない。
+    ///
+    /// ドラッグで動かした値が押した時点の値に戻ったとき、`update_transaction` では表せない状態 (手動値がないこと)
+    /// まで含めて元に戻し、確定しても履歴を積まないようにするために使う。
+    pub fn revert_transaction_draft(&mut self) {
+        let Some(transaction) = &mut self.transaction else {
+            return;
+        };
+        if *transaction.draft == *transaction.base {
+            return;
+        }
+        let old = std::mem::replace(&mut transaction.draft, Arc::clone(&transaction.base));
+        let inputs = RenderInputs {
+            analysis: &self.analysis,
+            pitch_marks: &self.pitch_marks,
+        };
+        self.playback
+            .document_changed(&old, &transaction.draft, &self.registry, &inputs);
+    }
+
     /// トランザクションを確定し、仮の版を 1 つの履歴として積む。 始めたときと同じ版なら積まず `false`。
     /// そのあと、保留していたコマンドを受けた順に適用する。 最中でなければ何もせず `false`。
     ///
@@ -2051,6 +2072,12 @@ impl Session {
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn render_jobs_started_for_test(&self) -> u64 {
         self.playback.render_jobs_started()
+    }
+
+    /// レンダリングのジョブの結果を受けた回数 (テスト用。 受けた結果の反映は、受けた `poll` の中で終わっている)。
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn render_results_received_for_test(&self) -> u64 {
+        self.playback.render_results_received()
     }
 
     /// 今のドキュメントの版で失敗したレンダリングの数 (テスト用)。

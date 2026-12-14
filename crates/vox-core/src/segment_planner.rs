@@ -4,18 +4,19 @@
 //!   参照する 1 つの要素の列にする。
 //! - 解析結果を持つ歌ってみたボーカルは `plan_segments` で計画し、レンダリングするフレーズの結果を、使用中の結果・
 //!   LRU のキャッシュの順に引く。 なければ、ワーカープールにレンダリングのジョブを出す。
-//! - レンダリング待ちのフレーズがあるトラックは、直前の列を使い続ける。 直前の列がなければ、待ちを音源を参照する要素に
-//!   した列を使う。
+//! - レンダリング待ちのフレーズは、変わったフレーズ (切り替えの単位) ごとに、できた順に鳴らす列へ替える。 待ちの間は、その
+//!   単位の直前の要素を鳴らし続ける。 直前の列がなければ、待ちを音源を参照する要素にした列を使う。 列の要素は、
+//!   どの版 (再生の版番号) の計画の要素かを持ち、新しい版の要素を、古い番号の版のジョブの結果で置き換えない。
 //!
 //! UI スレッドが行うのは、計画とキャッシュの参照とジョブの発行だけで、レンダリングはしない。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use vox_engine::{PlaybackSegment, SegmentContent, SegmentSamples, TrackPlayback};
 use vox_model::{
-    AnalysisFrames, AnalysisHash, FrameCount, Phrase, PitchMarks, PitchMarksHash, SourceFrame,
-    SourceHash, SourceRange, Track, TrackRole,
+    FrameCount, Phrase, PitchMarksHash, SourceFrame, SourceHash, SourceRange, Track, TrackId,
+    TrackRole, VocalAnalysis,
 };
 use vox_render::{
     PlannedSegment, PsolaRenderer, RenderCache, RenderKey, RenderedSegment, SourceSamples,
@@ -47,14 +48,59 @@ struct SourceHandle {
     channels: u16,
 }
 
-/// レンダリングするフレーズの引き当ての結果。
-enum Resolved {
+/// レンダリングする要素の結果の引き当て。
+enum Lookup {
     /// 結果がある。
     Ready(Arc<RenderedView>),
-    /// レンダリングの結果を待っている (ジョブは出してある)。
+    /// 失敗した (音源を参照する要素にする)。
+    Failed,
+    /// レンダリングの結果を待っている。
     Pending,
-    /// 音源を参照する (解析のフレームの値かピッチマークがない、または、失敗した)。
+}
+
+/// 直前の列がないときの全体の置き場と、列を持たない直前の列から作った要素の版番号。 どの版よりも古い。
+const PLACEHOLDER_VERSION: u64 = 0;
+
+/// 鳴らしている列の要素 1 つと、その要素の版 (その要素を作った計画の再生の版番号)。
+#[derive(Clone)]
+struct ColumnElement {
+    segment: PlaybackSegment,
+    version: u64,
+    /// 結果を出せない間の置き場 (音源を参照する) か。 置き場の版は、置き場を作った計画の版で、同じ版のジョブの結果
+    /// (ピッチマークが後から届いて出したジョブ) には替わるが、古い番号の版のジョブの結果には替わらない。
+    placeholder: bool,
+}
+
+impl ColumnElement {
+    /// 版 `version` の計画の要素の結果に替えてよいか。
+    fn replaceable_by(&self, version: u64) -> bool {
+        self.version < version || (self.placeholder && self.version == version)
+    }
+}
+
+/// トラックごとに持つ、鳴らしている列の、版つきの要素。 音源を参照する要素は、計画の要素ごとに別に持つ (隣と
+/// まとめない。 まとめた列は `published`)。
+struct TrackColumn {
+    /// 要素から作って、再生に渡した列。
+    published: Arc<[PlaybackSegment]>,
+    elements: Vec<ColumnElement>,
+}
+
+/// ある版の計画の要素 1 つ。
+#[derive(Clone)]
+struct PlanElement {
+    range: SourceRange,
+    kind: PlanKind,
+}
+
+#[derive(Clone)]
+enum PlanKind {
+    /// 音源をそのまま参照する。
     Source,
+    /// レンダリングする範囲だが、解析のフレームの値かピッチマークがないので、音源を参照する (置き場)。
+    Unavailable,
+    /// レンダリングする。
+    Render { key: RenderKey, phrase: Arc<Phrase> },
 }
 
 /// 列の計画と、レンダリング結果の置き場。
@@ -74,6 +120,14 @@ pub(crate) struct SegmentPlanner {
     received: HashMap<RenderKey, Arc<RenderedSegment>>,
     /// 今の計画で引き当てた結果。
     touched: HashMap<RenderKey, Arc<RenderedView>>,
+    /// 最新の再生の版番号 (`Playback` が `document_changed` のたびに振る番号)。
+    latest_version: u64,
+    /// トラックごとの、鳴らしている列の版つきの要素。
+    columns: HashMap<TrackId, TrackColumn>,
+    /// ジョブを出した版の計画 (トラックと版番号ごと)。 その版のジョブが動いている間だけ持つ。
+    version_plans: HashMap<(TrackId, u64), Vec<PlanElement>>,
+    /// 終わったジョブを出した版 (次の計画で、その版の計画との比べを行うために)。
+    completed: BTreeSet<u64>,
 }
 
 impl SegmentPlanner {
@@ -88,13 +142,19 @@ impl SegmentPlanner {
             in_use: HashMap::new(),
             received: HashMap::new(),
             touched: HashMap::new(),
+            latest_version: 0,
+            columns: HashMap::new(),
+            version_plans: HashMap::new(),
+            completed: BTreeSet::new(),
         }
     }
 
     // ---- 版の区切り ----
 
-    /// ドキュメントの版が変わった: 失敗したジョブのキーを忘れる (版が変われば、同じキーのジョブをまた出してよい)。
-    pub(crate) fn begin_version(&mut self) {
+    /// ドキュメントの版が変わった (再生の版番号は `version`): 失敗したジョブのキーを忘れる (版が変われば、同じキーの
+    /// ジョブをまた出してよい)。
+    pub(crate) fn begin_version(&mut self, version: u64) {
+        self.latest_version = version;
         self.failed.clear();
     }
 
@@ -105,6 +165,9 @@ impl SegmentPlanner {
         self.failed.clear();
         self.in_use.clear();
         self.received.clear();
+        self.columns.clear();
+        self.version_plans.clear();
+        self.completed.clear();
         self.source_segments.retain_sources(keep);
         self.render_cache.retain_sources(keep);
     }
@@ -116,15 +179,17 @@ impl SegmentPlanner {
         self.touched.clear();
     }
 
-    /// 計画の終わり。 使用中の結果を、今の列 `columns` の `Rendered` の要素と、この計画で引き当てた結果だけに絞る
-    /// (列にない古い結果は、キャッシュに残っていれば使える)。
+    /// 計画の終わり。 使用中の結果を、今の列 `columns` (トラックごと) の `Rendered` の要素と、この計画で引き当てた結果
+    /// だけに絞る (列にない古い結果は、キャッシュに残っていれば使える)。 列のないトラックの版つきの要素と、動いている
+    /// ジョブのない版の計画を捨てる。
     pub(crate) fn finish_plan<'a>(
         &mut self,
-        columns: impl IntoIterator<Item = &'a Arc<[PlaybackSegment]>>,
+        columns: impl IntoIterator<Item = (TrackId, &'a Arc<[PlaybackSegment]>)>,
     ) {
+        let columns: Vec<(TrackId, &Arc<[PlaybackSegment]>)> = columns.into_iter().collect();
         let in_columns: HashSet<*const ()> = columns
-            .into_iter()
-            .flat_map(|segments| segments.iter())
+            .iter()
+            .flat_map(|(_, segments)| segments.iter())
             .filter_map(|segment| match &segment.content {
                 SegmentContent::Rendered(samples) => Some(Arc::as_ptr(samples).cast::<()>()),
                 SegmentContent::Source(_) => None,
@@ -136,9 +201,19 @@ impl SegmentPlanner {
             self.in_use.insert(key, view);
         }
         self.received.clear();
+        let tracks: HashSet<TrackId> = columns.iter().map(|(track, _)| *track).collect();
+        self.columns.retain(|track, _| tracks.contains(track));
+        self.version_plans.retain(|(track, version), _| {
+            tracks.contains(track) && self.jobs.has_version_in_flight(*version)
+        });
+        self.completed.clear();
     }
 
     /// トラック `track` の列を計画する。 `prior` は、同じソースの直前の列。 登録簿にソースがなければ `None`。
+    ///
+    /// 最新の版の計画を求め、鳴らしている列の単位ごとに、その単位の要素がそろった版の要素に替える (終わったジョブを
+    /// 出した版の計画、続けて最新の版の計画の順)。 その後、最新の版の待ちのうち、重なるジョブが動いていないものの
+    /// ジョブを出す。
     pub(crate) fn plan_track(
         &mut self,
         track: &Track,
@@ -151,51 +226,250 @@ impl SegmentPlanner {
             .as_ref()
             .filter(|_| track.role == TrackRole::CoverVocal);
         let Some(analysis) = analysis else {
+            self.columns.remove(&track.id);
             return self.whole_source(track.source, registry, prior);
         };
         let handle = self.source_handle(track.source, registry)?;
         let frames = inputs.analysis.get(&analysis.frames);
         let marks = inputs.pitch_marks.get(&track.source, &analysis.frames);
-        let mut elements: Vec<PlaybackSegment> = Vec::new();
-        let mut waiting = false;
-        for planned in plan_segments(&analysis.phrases, handle.frames, handle.sample_rate) {
-            let (range, content) = match planned {
-                PlannedSegment::Source(range) => {
-                    (range, SegmentContent::Source(Arc::clone(&handle.view)))
-                }
-                PlannedSegment::Render { phrase, range } => {
-                    let resolved = match (&frames, &marks) {
-                        (Some(frames), Some((marks, marks_hash))) => self.resolve(
-                            Inputs {
-                                source: track.source,
-                                analysis: analysis.frames,
-                                frames,
-                                marks,
-                                marks_hash: *marks_hash,
-                            },
-                            &handle,
-                            &phrase,
-                            range,
-                        ),
-                        _ => Resolved::Source,
-                    };
-                    let content = match resolved {
-                        Resolved::Ready(view) => SegmentContent::Rendered(view),
-                        Resolved::Pending => {
-                            waiting = true;
-                            SegmentContent::Source(Arc::clone(&handle.view))
-                        }
-                        Resolved::Source => SegmentContent::Source(Arc::clone(&handle.view)),
-                    };
-                    (range, content)
-                }
+        let latest = self.latest_version;
+        let plan = self.plan_elements(
+            track.source,
+            analysis,
+            &handle,
+            frames.is_some() && marks.is_some(),
+            marks.as_ref().map(|(_, hash)| *hash),
+        );
+
+        let mut elements = self.playing_elements(track.id, prior, &handle);
+        let versions: Vec<u64> = self
+            .completed
+            .iter()
+            .copied()
+            .filter(|version| *version < latest)
+            .chain(std::iter::once(latest))
+            .collect();
+        for version in versions {
+            let earlier;
+            let planned: &[PlanElement] = if version == latest {
+                &plan
+            } else if let Some(stored) = self.version_plans.get(&(track.id, version)) {
+                earlier = stored.clone();
+                &earlier
+            } else {
+                continue;
             };
-            push_merging_sources(&mut elements, PlaybackSegment { range, content });
+            self.switch_ready_units(&mut elements, planned, version, &handle);
         }
-        if waiting && let Some(prior) = prior {
-            return Some(Arc::clone(prior));
+
+        if let (Some(frames), Some((marks, _))) = (&frames, &marks) {
+            for element in &plan {
+                if let PlanKind::Render { key, phrase } = &element.kind
+                    && matches!(self.lookup(key, &handle), Lookup::Pending)
+                    && !self.jobs.overlaps_in_flight(track.source, &element.range)
+                {
+                    self.jobs.submit(RenderRequest {
+                        key: key.clone(),
+                        version: latest,
+                        source: Arc::clone(&handle.data),
+                        phrase: Arc::clone(phrase),
+                        range: element.range,
+                        frames: Arc::clone(frames),
+                        pitch_marks: Arc::clone(marks),
+                    });
+                }
+            }
         }
-        Some(reuse_or_new(prior, elements))
+        if plan
+            .iter()
+            .any(|element| matches!(element.kind, PlanKind::Render { .. }))
+        {
+            self.version_plans.insert((track.id, latest), plan);
+        } else {
+            self.version_plans.remove(&(track.id, latest));
+        }
+
+        let mut merged: Vec<PlaybackSegment> = Vec::new();
+        for element in &elements {
+            push_merging_sources(&mut merged, element.segment.clone());
+        }
+        let published = reuse_or_new(prior, merged);
+        self.columns.insert(
+            track.id,
+            TrackColumn {
+                published: Arc::clone(&published),
+                elements,
+            },
+        );
+        Some(published)
+    }
+
+    /// 最新の版の計画の要素。 レンダリングするフレーズは、解析のフレームの値とピッチマークがそろっているとき
+    /// (`renderable`。 そろっていれば `marks_hash` がある) だけ、結果を引くキーを持つ。
+    fn plan_elements(
+        &self,
+        source: SourceHash,
+        analysis: &VocalAnalysis,
+        handle: &SourceHandle,
+        renderable: bool,
+        marks_hash: Option<PitchMarksHash>,
+    ) -> Vec<PlanElement> {
+        plan_segments(&analysis.phrases, handle.frames, handle.sample_rate)
+            .into_iter()
+            .map(|planned| match planned {
+                PlannedSegment::Source(range) => PlanElement {
+                    range,
+                    kind: PlanKind::Source,
+                },
+                PlannedSegment::Render { phrase, range } => match marks_hash.filter(|_| renderable)
+                {
+                    Some(marks_hash) => PlanElement {
+                        range,
+                        kind: PlanKind::Render {
+                            key: RenderKey::new(
+                                source,
+                                analysis.frames,
+                                marks_hash,
+                                &phrase,
+                                range,
+                                handle.sample_rate,
+                                self.renderer.method(),
+                            ),
+                            phrase,
+                        },
+                    },
+                    None => PlanElement {
+                        range,
+                        kind: PlanKind::Unavailable,
+                    },
+                },
+            })
+            .collect()
+    }
+
+    /// 今鳴らしている列の、版つきの要素。 直前の列がなければ、音源の全体を参照する置き場 1 つにする。 持っている要素が
+    /// `prior` を作ったものでなければ、`prior` の要素を置き場の版にする。
+    fn playing_elements(
+        &self,
+        track: TrackId,
+        prior: Option<&Arc<[PlaybackSegment]>>,
+        handle: &SourceHandle,
+    ) -> Vec<ColumnElement> {
+        let Some(prior) = prior else {
+            return vec![ColumnElement {
+                segment: PlaybackSegment {
+                    range: SourceRange {
+                        start: SourceFrame(0),
+                        end: SourceFrame(handle.frames.0),
+                    },
+                    content: SegmentContent::Source(Arc::clone(&handle.view)),
+                },
+                version: PLACEHOLDER_VERSION,
+                placeholder: true,
+            }];
+        };
+        if let Some(column) = self.columns.get(&track)
+            && Arc::ptr_eq(&column.published, prior)
+        {
+            return column.elements.clone();
+        }
+        prior
+            .iter()
+            .map(|segment| ColumnElement {
+                segment: segment.clone(),
+                version: PLACEHOLDER_VERSION,
+                placeholder: true,
+            })
+            .collect()
+    }
+
+    /// 鳴らしている列 `elements` を、版 `version` の計画 `plan` と比べ、計画の要素がすべてそろった単位のうち、単位の中の
+    /// どの要素の版も `version` より古い単位を、計画の要素に替える。
+    fn switch_ready_units(
+        &mut self,
+        elements: &mut Vec<ColumnElement>,
+        plan: &[PlanElement],
+        version: u64,
+        handle: &SourceHandle,
+    ) {
+        // 音源を参照する要素は、どこで分けても同じ音なので、計画の要素の境で分けて、その境も単位の境にできるようにする
+        split_sources(elements, plan);
+        let playing: Vec<SourceRange> = elements
+            .iter()
+            .map(|element| element.segment.range)
+            .collect();
+        let planned: Vec<SourceRange> = plan.iter().map(|element| element.range).collect();
+        let mut switched = Vec::with_capacity(elements.len());
+        let (mut playing_from, mut plan_from) = (0, 0);
+        for unit in switch_units(&playing, &planned) {
+            let playing_to = playing_from
+                + elements[playing_from..]
+                    .iter()
+                    .take_while(|element| element.segment.range.end <= unit.end)
+                    .count();
+            let plan_to = plan_from
+                + plan[plan_from..]
+                    .iter()
+                    .take_while(|element| element.range.end <= unit.end)
+                    .count();
+            let current = &elements[playing_from..playing_to];
+            let replacement = if current
+                .iter()
+                .all(|element| element.replaceable_by(version))
+            {
+                self.realize_all(&plan[plan_from..plan_to], version, handle)
+            } else {
+                None
+            };
+            match replacement {
+                Some(replacement) => switched.extend(replacement),
+                None => switched.extend(current.iter().cloned()),
+            }
+            playing_from = playing_to;
+            plan_from = plan_to;
+        }
+        switched.extend(elements[playing_from..].iter().cloned());
+        *elements = coalesce_sources(switched);
+    }
+
+    /// 計画の要素 `plan` を、版 `version` の列の要素にする。 結果を待っている要素があれば `None`。
+    fn realize_all(
+        &mut self,
+        plan: &[PlanElement],
+        version: u64,
+        handle: &SourceHandle,
+    ) -> Option<Vec<ColumnElement>> {
+        if plan.is_empty() {
+            return None;
+        }
+        plan.iter()
+            .map(|element| {
+                let source = |placeholder| ColumnElement {
+                    segment: PlaybackSegment {
+                        range: element.range,
+                        content: SegmentContent::Source(Arc::clone(&handle.view)),
+                    },
+                    version,
+                    placeholder,
+                };
+                match &element.kind {
+                    PlanKind::Source => Some(source(false)),
+                    PlanKind::Unavailable => Some(source(true)),
+                    PlanKind::Render { key, .. } => match self.lookup(key, handle) {
+                        Lookup::Ready(view) => Some(ColumnElement {
+                            segment: PlaybackSegment {
+                                range: element.range,
+                                content: SegmentContent::Rendered(view),
+                            },
+                            version,
+                            placeholder: false,
+                        }),
+                        Lookup::Failed => Some(source(false)),
+                        Lookup::Pending => None,
+                    },
+                }
+            })
+            .collect()
     }
 
     /// 音源の全体を参照する 1 要素の列。 直前の列がすでにそうなら、それを使い回す。
@@ -241,40 +515,23 @@ impl SegmentPlanner {
         })
     }
 
-    /// レンダリングするフレーズの結果を、使用中の結果、受けたばかりの結果、キャッシュ、失敗の集合の順に引く。
-    /// どれにもなく、ジョブも動いていなければ、ジョブを出す。
-    fn resolve(
-        &mut self,
-        inputs: Inputs,
-        handle: &SourceHandle,
-        phrase: &Arc<Phrase>,
-        range: SourceRange,
-    ) -> Resolved {
-        let key = RenderKey::new(
-            inputs.source,
-            inputs.analysis,
-            inputs.marks_hash,
-            phrase,
-            range,
-            handle.sample_rate,
-            self.renderer.method(),
-        );
+    /// レンダリングする要素の結果を、使用中の結果、受けたばかりの結果、キャッシュ、失敗の集合の順に引く。
+    fn lookup(&mut self, key: &RenderKey, handle: &SourceHandle) -> Lookup {
         // 使用中の結果は、包み直さずそのまま使う (`same_content` は `Arc` のポインタで判定する)
-        if let Some(view) = self.in_use.get(&key) {
+        if let Some(view) = self.in_use.get(key) {
             let view = Arc::clone(view);
             // 鳴らし続けている結果は、キャッシュでも最近使ったものにする (外れていれば何も起きない)
-            let _ = self.render_cache.get(&key);
-            self.touched.insert(key, Arc::clone(&view));
-            return Resolved::Ready(view);
+            let _ = self.render_cache.get(key);
+            self.touched.insert(key.clone(), Arc::clone(&view));
+            return Lookup::Ready(view);
         }
         // 同じ計画の中で、別のトラックが引いた結果も、包み直さずそのまま使う
-        if let Some(view) = self.touched.get(&key) {
-            return Resolved::Ready(Arc::clone(view));
+        if let Some(view) = self.touched.get(key) {
+            return Lookup::Ready(Arc::clone(view));
         }
-
-        let rendered = match self.received.get(&key) {
+        let rendered = match self.received.get(key) {
             Some(rendered) => Some(Arc::clone(rendered)),
-            None => self.render_cache.get(&key),
+            None => self.render_cache.get(key),
         };
         if let Some(rendered) = rendered {
             let view = Arc::new(RenderedView::new(
@@ -282,23 +539,13 @@ impl SegmentPlanner {
                 handle.channels,
                 handle.sample_rate,
             ));
-            self.touched.insert(key, Arc::clone(&view));
-            return Resolved::Ready(view);
+            self.touched.insert(key.clone(), Arc::clone(&view));
+            return Lookup::Ready(view);
         }
-        if self.failed.contains(&key) {
-            return Resolved::Source;
+        if self.failed.contains(key) {
+            return Lookup::Failed;
         }
-        if !self.jobs.is_in_flight(&key) {
-            self.jobs.submit(RenderRequest {
-                key,
-                source: Arc::clone(&handle.data),
-                phrase: Arc::clone(phrase),
-                range,
-                frames: Arc::clone(inputs.frames),
-                pitch_marks: Arc::clone(inputs.marks),
-            });
-        }
-        Resolved::Pending
+        Lookup::Pending
     }
 
     // ---- ジョブの結果 ----
@@ -309,6 +556,7 @@ impl SegmentPlanner {
         let mut received = false;
         while let Some(done) = self.jobs.try_recv() {
             received = true;
+            self.completed.insert(done.version);
             match done.result {
                 Ok(rendered) => {
                     self.render_cache
@@ -343,6 +591,12 @@ impl SegmentPlanner {
         self.jobs.started()
     }
 
+    /// レンダリングのジョブの結果を受けた回数 (テスト用)。
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub(crate) fn jobs_received(&self) -> u64 {
+        self.jobs.received()
+    }
+
     /// 今のドキュメントの版で失敗したジョブの数 (テスト用)。
     #[cfg(any(test, feature = "test-hooks"))]
     pub(crate) fn failed_count(&self) -> usize {
@@ -369,13 +623,56 @@ impl SegmentPlanner {
     }
 }
 
-/// `resolve` が使う、1 つのトラックの引き当てに共通の値。
-struct Inputs<'a> {
-    source: SourceHash,
-    analysis: AnalysisHash,
-    frames: &'a Arc<AnalysisFrames>,
-    marks: &'a Arc<PitchMarks>,
-    marks_hash: PitchMarksHash,
+/// `elements` のうち音源を参照する要素を、`plan` の要素の境で分ける (版はそのまま)。
+fn split_sources(elements: &mut Vec<ColumnElement>, plan: &[PlanElement]) {
+    let mut split = Vec::with_capacity(elements.len());
+    for element in elements.drain(..) {
+        if !matches!(element.segment.content, SegmentContent::Source(_)) {
+            split.push(element);
+            continue;
+        }
+        let range = element.segment.range;
+        let mut start = range.start;
+        for boundary in plan.iter().map(|planned| planned.range.end) {
+            if start < boundary && boundary < range.end {
+                split.push(piece_of(&element, start, boundary));
+                start = boundary;
+            }
+        }
+        split.push(piece_of(&element, start, range.end));
+    }
+    *elements = split;
+}
+
+/// 音源を参照する要素 `element` の、`[start, end)` の部分。
+fn piece_of(element: &ColumnElement, start: SourceFrame, end: SourceFrame) -> ColumnElement {
+    ColumnElement {
+        segment: PlaybackSegment {
+            range: SourceRange { start, end },
+            content: element.segment.content.clone(),
+        },
+        version: element.version,
+        placeholder: element.placeholder,
+    }
+}
+
+/// 隙間なく続く、音源を参照する要素で、版と置き場かどうかが同じものを 1 つにまとめる (分けた要素が増え続けないように)。
+fn coalesce_sources(elements: Vec<ColumnElement>) -> Vec<ColumnElement> {
+    let mut merged: Vec<ColumnElement> = Vec::with_capacity(elements.len());
+    for element in elements {
+        if let Some(last) = merged.last_mut()
+            && matches!(last.segment.content, SegmentContent::Source(_))
+            && matches!(element.segment.content, SegmentContent::Source(_))
+            && last.version == element.version
+            && last.placeholder == element.placeholder
+            && last.segment.range.end == element.segment.range.start
+        {
+            last.segment.range.end = element.segment.range.end;
+            continue;
+        }
+        merged.push(element);
+    }
+    merged
 }
 
 /// 直前の要素が音源を参照し、`next` も音源を参照して隙間なく続くなら、1 つにまとめる。 そうでなければ並べる。
@@ -405,4 +702,106 @@ fn reuse_or_new(
         return Arc::clone(prior);
     }
     Arc::from(elements)
+}
+
+/// 切り替えの単位: 鳴らしている列 `current` の要素の範囲と、ある版の計画 `planned` の要素の範囲の、両方で要素の境になる位置で
+/// 区切った範囲を、順に返す。 どちらも、音源の全体を隙間も重なりもなく順に覆う前提。
+fn switch_units(current: &[SourceRange], planned: &[SourceRange]) -> Vec<SourceRange> {
+    let mut units = Vec::new();
+    let (mut from_current, mut from_planned) = (0, 0);
+    let Some(mut start) = current.first().map(|range| range.start) else {
+        return units;
+    };
+    while from_current < current.len() && from_planned < planned.len() {
+        let (current_end, planned_end) = (current[from_current].end, planned[from_planned].end);
+        match current_end.cmp(&planned_end) {
+            std::cmp::Ordering::Equal => {
+                units.push(SourceRange {
+                    start,
+                    end: current_end,
+                });
+                start = current_end;
+                from_current += 1;
+                from_planned += 1;
+            }
+            std::cmp::Ordering::Less => from_current += 1,
+            std::cmp::Ordering::Greater => from_planned += 1,
+        }
+    }
+    units
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn span(start: u64, end: u64) -> SourceRange {
+        SourceRange {
+            start: SourceFrame(start),
+            end: SourceFrame(end),
+        }
+    }
+
+    fn spans(bounds: &[u64]) -> Vec<SourceRange> {
+        bounds
+            .windows(2)
+            .map(|pair| span(pair[0], pair[1]))
+            .collect()
+    }
+
+    #[test]
+    fn units_are_the_elements_when_both_lists_have_the_same_boundaries() {
+        let units = switch_units(&spans(&[0, 10, 20]), &spans(&[0, 10, 20]));
+
+        assert_eq!(units, vec![span(0, 10), span(10, 20)]);
+    }
+
+    #[test]
+    fn a_boundary_only_one_list_has_does_not_split_a_unit() {
+        // 計画の境 10・20 は、列にはない
+        assert_eq!(
+            switch_units(&spans(&[0, 30]), &spans(&[0, 10, 20, 30])),
+            vec![span(0, 30)]
+        );
+        // 列の境 10・20 は、計画にはない
+        assert_eq!(
+            switch_units(&spans(&[0, 10, 20, 30]), &spans(&[0, 30])),
+            vec![span(0, 30)]
+        );
+    }
+
+    #[test]
+    fn an_element_that_shifted_joins_its_neighbours_into_one_unit() {
+        // 境 10 は両方にあり、境 20・25 は片方にしかない。 20..25 をまたぐ範囲 10..40 が 1 つの単位になる
+        let units = switch_units(&spans(&[0, 10, 20, 30, 40]), &spans(&[0, 10, 25, 40]));
+
+        assert_eq!(units, vec![span(0, 10), span(10, 40)]);
+    }
+
+    #[test]
+    fn units_follow_the_boundaries_both_lists_share() {
+        let current = spans(&[0, 5, 12, 20, 30, 40]);
+        let planned = spans(&[0, 5, 8, 12, 15, 30, 40]);
+
+        let units = switch_units(&current, &planned);
+
+        // 5・12・30・40 が両方にある (20 は列だけ、8・15 は計画だけ)
+        assert_eq!(
+            units,
+            vec![span(0, 5), span(5, 12), span(12, 30), span(30, 40)]
+        );
+    }
+
+    #[test]
+    fn a_single_element_each_is_one_unit() {
+        assert_eq!(
+            switch_units(&spans(&[0, 48_000]), &spans(&[0, 48_000])),
+            vec![span(0, 48_000)]
+        );
+    }
+
+    #[test]
+    fn no_elements_make_no_units() {
+        assert!(switch_units(&[], &[]).is_empty());
+    }
 }

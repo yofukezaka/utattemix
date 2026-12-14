@@ -2300,6 +2300,27 @@ fn p6_a_transaction_update_applies_from_the_next_callback() {
 }
 
 #[test]
+fn p6_reverting_the_transaction_draft_returns_the_sound_to_the_base() {
+    let mut rig = Rig::new();
+    let track = rig.load(TrackRole::CoverVocal, 48000, &constant(0.5));
+    rig.session.play();
+    rig.read(256);
+
+    assert!(rig.session.begin_transaction());
+    rig.session
+        .update_transaction(Command::SetMute { track, on: true });
+    rig.read_stereo(480);
+    assert_eq!(rig.read(256), vec![0.0; 256], "仮の版は消音");
+
+    // 仮の版を基の版に戻すと、再生にも知らせが届き、基の版の音に戻る (切り替えの 10 ms の後に確かめる)
+    rig.session.revert_transaction_draft();
+    assert!(rig.session.in_transaction());
+    rig.read(480);
+    assert_eq!(rig.read(256), vec![0.5; 256]);
+    assert!(!rig.session.commit_transaction());
+}
+
+#[test]
 fn p7_an_offset_change_rebuilds_the_resampler_once_and_a_pan_change_does_not() {
     let (mut rig, track) = resampled_sine_rig();
     let before = pushed(&rig);
