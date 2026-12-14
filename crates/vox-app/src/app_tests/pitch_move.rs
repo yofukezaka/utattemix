@@ -250,8 +250,9 @@ fn pm9_the_section_is_below_the_inspector_and_inside_the_detail_area() {
 }
 
 /// 右ペインが低く、隠れたスライダーの当たり判定が「半音に合わせる」のチェックボックスに重なる窓の高さ (px)。
-/// 「音符」の欄に「カーブを描く」(f055) が加わって 28 px 高くなったので、296 から 324 にした。
-const LOW_WINDOW_HEIGHT: f32 = 324.0;
+/// 「音符」の欄に「カーブを描く」(f055) が加わって 28 px 高くなったので、296 から 324 にした。 その下に「自動補正」の欄 (f062。
+/// 112 px) が加わったので、436 にした。
+const LOW_WINDOW_HEIGHT: f32 = 436.0;
 
 #[test]
 fn pm9_pressing_the_checkbox_in_a_low_window_does_not_move_a_hidden_slider() {

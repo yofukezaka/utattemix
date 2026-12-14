@@ -157,7 +157,7 @@ fn key_text(key: Option<MusicalKey>) -> &'static str {
 /// キーの選択を描く。 一覧は「キーなし」と 24 種のキーで、選ばれたキー (`None` は「キーなし」) を返す。
 /// すでに選んでいるキーを選んでも返さない。 選択の幅は、一覧の最も長い名前が切れない幅にして、
 /// 選ぶ名前が変わっても後ろの部品が動かないようにする。
-fn key_select(ui: &mut Ui, current: Option<MusicalKey>) -> Option<Option<MusicalKey>> {
+pub(crate) fn key_select(ui: &mut Ui, current: Option<MusicalKey>) -> Option<Option<MusicalKey>> {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let widest = std::iter::once(NO_KEY)
         .chain(MusicalKey::ALL.iter().map(|key| key.name()))

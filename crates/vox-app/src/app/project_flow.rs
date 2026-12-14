@@ -168,6 +168,8 @@ impl VoxApp {
         // 同じ識別子の音符が差し替えの後にもありうるため、選んでいる音符は版の比べに任せず空にする
         self.selection.notes = NoteSelection::default();
         self.note_selection_document = None;
+        // 補正の結果の行は、差し替える前のドキュメントのもの。 強さと補正率は UI の設定として引き継ぐ
+        self.correction_result = None;
         // 押している操作は、確定せずに終える (vox-core は差し替えでトランザクションを捨てている)。
         // 境界の幅は、次の `apply_view` が表示設定の値にする
         self.cancel_tools(CancelKind::Discard);

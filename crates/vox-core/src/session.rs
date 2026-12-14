@@ -690,6 +690,13 @@ impl Session {
             .any_active_of::<AnalyzeJob>(|job| job.track() == track)
     }
 
+    /// トラック `track` の解析のジョブの進捗 (0〜100)。 ステータス表示の行と同じ値。 動いていない (キャンセルを
+    /// 要求したジョブを含む) ときは `None`。
+    pub fn analysis_percent(&self, track: TrackId) -> Option<u8> {
+        self.host
+            .active_percent_of::<AnalyzeJob>(|job| job.track() == track)
+    }
+
     /// `start_analysis` がジョブを始める条件を満たすか。
     pub fn can_start_analysis(&self, track: TrackId) -> bool {
         !self.analysis_running(track) && self.analysis_target(track).is_some()

@@ -6,7 +6,7 @@ use std::time::Duration;
 use eframe::egui::{self, Color32, Pos2, Rect};
 use vox_core::{
     Command, Document, MissingKind, NoteId, Seconds, Session, SessionEvent, SourceFrame, TrackId,
-    TrackRole, TrackTimebase,
+    TrackRole, TrackTimebase, pitch_correction_counts,
 };
 
 mod dialogs;
@@ -19,6 +19,8 @@ use menu::EditAction;
 use project_flow::{Env, Flow};
 
 use crate::audio_settings_window::AudioSettingsWindow;
+use crate::auto_correction::{self, CorrectionRequest, CorrectionResult, CorrectionStrength};
+use crate::auto_correction_section::{self, AUTO_CORRECTION_SECTION_HEIGHT};
 use crate::cache_settings_window::CacheSettingsWindow;
 use crate::edit_tool::ToolMachine;
 use crate::error_window::ErrorWindow;
@@ -181,9 +183,18 @@ pub struct VoxApp {
     side_pane_mode: SidePaneMode,
     /// ガイドで開いている段階。 UI 状態で、保存しない。
     guide_stage: GuideStage,
-    /// ガイドの手順 1 の `読み込む…`・`＋ 追加` が押されたか。 そのフレームの最後に、メニューの項目と同じ経路
-    /// (`show_dialogs`) で歌ってみたボーカルの読み込みを始め、下ろす。 UI 状態で、保存しない。
-    guide_load_requested: bool,
+    /// ガイドの手順 1 の `読み込む…`・`＋ 追加` (役割は歌ってみたボーカル) か、手順 2 の `読み込む…` (役割はカラオケ音源) が
+    /// 押されたときの役割。 そのフレームの最後に、メニューの項目と同じ経路 (`show_dialogs`) で読み込みを始め、`None` に戻す。
+    /// UI 状態で、保存しない。
+    guide_load_requested: Option<TrackRole>,
+    /// ガイドの ① の手順 3 で選んでいる補正の強さ。 UI 状態で、プロジェクトにもアプリの設定にも保存しない。
+    /// ドキュメントの差し替えでは変えない。 「詳細」の補正率 (`correction_percent`) とは別の値。
+    correction_strength: CorrectionStrength,
+    /// 「詳細」の補正率のスライダーの値 (0〜100 の整数。 %)。 UI 状態で、保存しない。 ドキュメントの差し替えでは変えない。
+    correction_percent: u8,
+    /// ① の手順 3 のボタンか「補正」メニューの全体の補正・取り消しを押した後に出す結果の行。 UI 状態で、保存しない。
+    /// Undo・Redo (履歴が動いたとき) とドキュメントの差し替えで消す。 もう一度押したら新しい結果に替える。
+    correction_result: Option<CorrectionResult>,
     /// 下段で選んでいるタブ。 UI 状態で、保存しない。
     lower_tab: LowerTab,
     /// 下段の高さ (タブの見出しを含む)。 UI 状態で、履歴にもプロジェクトにも入れない。
@@ -253,7 +264,10 @@ impl VoxApp {
             side_pane_toggle: PanelToggle::shown("右ペイン"),
             side_pane_mode: SidePaneMode::default(),
             guide_stage: GuideStage::default(),
-            guide_load_requested: false,
+            guide_load_requested: None,
+            correction_strength: CorrectionStrength::default(),
+            correction_percent: auto_correction::default_percent(),
+            correction_result: None,
             lower_tab: LowerTab::default(),
             lower_height: LowerPaneHeight::new(),
             vocal_editor: VocalEditorState::new(),
@@ -406,9 +420,8 @@ impl VoxApp {
         self.timeline.playhead = self.session.playhead_seconds();
         self.show_central(ui, project_len);
 
-        // ガイドの手順 1 のボタンが押されていれば、メニューで選んだ読み込みがないときに、歌ってみたボーカルを読み込む
-        let guide_role =
-            std::mem::take(&mut self.guide_load_requested).then_some(TrackRole::CoverVocal);
+        // ガイドの手順 1・2 のボタンが押されていれば、メニューで選んだ読み込みがないときに、その役割の読み込みをする
+        let guide_role = self.guide_load_requested.take();
         self.show_dialogs(env, menu.pending_role().or(guide_role), closing);
 
         // 描画の中で始めたジョブ (読み込みなど) も数えて、次の描画の間隔を決め直す
@@ -455,6 +468,61 @@ impl VoxApp {
                 self.session.apply(Command::SetKey { key });
             }
         }
+    }
+
+    /// 全体の補正か取り消しを実行し、結果の行を置く。 ①-3 のボタンと「補正」メニューが同じ操作を通る。
+    /// トランザクション (ドラッグ) の最中は何もしない。 最中に押されると、数える版 (最後に commit した版) と適用される版
+    /// (ドラッグの仮の版) がずれるため。 `set_selected_notes_muted` などの音符の操作と同じである。 処理の順は次のとおり。
+    /// 1. 入力中の欄があれば確定する
+    /// 2. 最後に commit した版で、補正の数を数える (有効の条件もこの数で決める。 押せない状態なら何もしない)
+    /// 3. `ApplyPitchCorrection` (選んでいる強さの補正率) か `ClearPitchCorrection` を適用する
+    /// 4. 結果の行を、新しい結果に替える (ドキュメントが変わらず履歴が増えなくても出す)
+    pub(crate) fn run_correction(&mut self, request: CorrectionRequest) {
+        if self.session.in_transaction() {
+            return;
+        }
+        self.commit_pending_input();
+        let counts = pitch_correction_counts(self.session.committed_document());
+        let (result, command) = match request {
+            CorrectionRequest::Apply => {
+                if !auto_correction::can_apply(counts) {
+                    return;
+                }
+                (
+                    CorrectionResult::Applied {
+                        targets: counts.targets,
+                        non_targets: counts.non_targets,
+                    },
+                    Command::ApplyPitchCorrection {
+                        amount: self.correction_strength.amount(),
+                    },
+                )
+            }
+            CorrectionRequest::Clear => {
+                if !auto_correction::can_clear(counts, self.session.committed_document()) {
+                    return;
+                }
+                (
+                    CorrectionResult::Cleared {
+                        cleared: counts.targets_with_auto,
+                        non_targets: counts.non_targets,
+                    },
+                    Command::ClearPitchCorrection,
+                )
+            }
+        };
+        self.session.apply(command);
+        self.correction_result = Some(result);
+    }
+
+    /// (`補正する` を押せるか、`補正を取り消す` を押せるか)。 最後に commit した版から求める。
+    pub(crate) fn correction_enabled(&self) -> (bool, bool) {
+        let document = self.session.committed_document();
+        let counts = pitch_correction_counts(document);
+        (
+            auto_correction::can_apply(counts),
+            auto_correction::can_clear(counts, document),
+        )
     }
 
     /// 中央の領域を、左の列 (上段と下段) と右ペインに分けて描く。 上段にトラック一覧とタイムライン、
@@ -618,17 +686,23 @@ impl VoxApp {
         match self.side_pane_mode {
             SidePaneMode::Detail => {
                 self.clear_stale_selection();
-                // 下に「音符」の欄を置き、残りにインスペクターを描く (どちらも全体に背景を塗る)
-                let section_height = NOTE_SECTION_HEIGHT.min(rects.content.height());
+                // 下から「自動補正」の欄、「音符」の欄を置き、残りにインスペクターを描く (どれも全体に背景を塗る)。
+                // 2 つの欄の高さの和は、中身の高さまでに抑える
+                let auto_height = AUTO_CORRECTION_SECTION_HEIGHT.min(rects.content.height());
+                let section_height = NOTE_SECTION_HEIGHT.min(rects.content.height() - auto_height);
                 let inspector_rect = Rect::from_min_max(
                     rects.content.min,
                     Pos2::new(
                         rects.content.right(),
-                        rects.content.bottom() - section_height,
+                        rects.content.bottom() - auto_height - section_height,
                     ),
                 );
                 let section_rect = Rect::from_min_max(
                     Pos2::new(rects.content.left(), inspector_rect.bottom()),
+                    Pos2::new(rects.content.right(), rects.content.bottom() - auto_height),
+                );
+                let auto_rect = Rect::from_min_max(
+                    Pos2::new(rects.content.left(), section_rect.bottom()),
                     rects.content.max,
                 );
                 let sliders = inspector::show(
@@ -648,6 +722,22 @@ impl VoxApp {
                     draw_curve_enabled,
                     &scales,
                 );
+                let can_apply = self.can_apply_correction_to_selected_notes() && !self.flow.closing;
+                let can_clear = self.can_clear_correction_of_selected_notes() && !self.flow.closing;
+                let correction = auto_correction_section::show(
+                    ui,
+                    auto_rect,
+                    &mut self.correction_percent,
+                    can_apply,
+                    can_clear,
+                );
+                // 選んだ音符への操作は、結果の行を変えない (結果の行は、全体の補正と取り消しだけが置く)
+                if correction.apply {
+                    self.apply_correction_to_selected_notes();
+                }
+                if correction.clear {
+                    self.clear_correction_of_selected_notes();
+                }
                 self.layout.inspector = Some(rects.content);
                 self.layout.volume_slider = sliders.volume;
                 self.layout.pan_slider = sliders.pan;
@@ -667,18 +757,40 @@ impl VoxApp {
                 // 閉じる処理の最中は、「トラック」>「歌ってみたボーカルを読み込む…」と同じく読み込みを始めない
                 let load_enabled = !self.flow.closing;
                 let scales = self.scale_view();
+                let (can_apply, can_clear) = self.correction_enabled();
+                let notices = auto_correction::notices(self.session.committed_document());
                 let output = guide::show(
                     ui,
                     rects.content,
                     &mut self.guide_stage,
-                    cover,
-                    load_enabled,
-                    &mut self.vocal_editor.snap_to_semitone,
-                    &scales,
+                    guide::GuideView {
+                        cover,
+                        load_enabled,
+                        snap_to_semitone: &mut self.vocal_editor.snap_to_semitone,
+                        scale: &scales,
+                        correction: guide::CorrectionView {
+                            key: self.session.document().key(),
+                            strength: &mut self.correction_strength,
+                            // 閉じる処理の最中は `draw` が画面全体を無効にする (`ui.disable()`)。 `closing` の項はそれに重ねた防御
+                            can_apply: can_apply && !self.flow.closing,
+                            can_clear: can_clear && !self.flow.closing,
+                            result: self.correction_result.map(CorrectionResult::text),
+                            notices,
+                        },
+                    },
                 );
+                if let Some(key) = output.key_choice {
+                    self.run_toolbar_command(ToolbarCommand::SetKey(key));
+                }
+                if let Some(request) = output.correction.filter(|_| !self.flow.closing) {
+                    self.run_correction(request);
+                }
+                // ファイル選択は、メニューの項目と同じ `show_dialogs` の経路で、このフレームの最後に開く。 手順 1 と手順 2 の
+                // ボタンが同じフレームに押されたら、手順 1 を優先する
                 if output.load_requested {
-                    // ファイル選択は、メニューの項目と同じ `show_dialogs` の経路で、このフレームの最後に開く
-                    self.guide_load_requested = true;
+                    self.guide_load_requested = Some(TrackRole::CoverVocal);
+                } else if output.karaoke_load_requested {
+                    self.guide_load_requested = Some(TrackRole::Karaoke);
                 }
                 self.layout.modulation_slider = output.modulation_slider;
                 self.layout.guide = Some(rects.content);
@@ -1209,6 +1321,30 @@ impl VoxApp {
     #[cfg(test)]
     pub fn side_pane_mode(&self) -> SidePaneMode {
         self.side_pane_mode
+    }
+
+    /// ① の手順 3 で選んでいる補正の強さ。
+    #[cfg(test)]
+    pub fn correction_strength(&self) -> CorrectionStrength {
+        self.correction_strength
+    }
+
+    /// 「詳細」の補正率のスライダーの値 (%)。
+    #[cfg(test)]
+    pub fn correction_percent(&self) -> u8 {
+        self.correction_percent
+    }
+
+    /// 結果の行を、`run_correction` を通さずに置く。
+    #[cfg(test)]
+    pub fn set_correction_result_for_test(&mut self, result: Option<CorrectionResult>) {
+        self.correction_result = result;
+    }
+
+    /// 結果の行の文。 出していなければ `None`。
+    #[cfg(test)]
+    pub fn correction_result_text(&self) -> Option<String> {
+        self.correction_result.map(CorrectionResult::text)
     }
 
     /// ガイドで開いている段階。
