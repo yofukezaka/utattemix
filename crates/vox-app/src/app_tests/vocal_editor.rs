@@ -505,8 +505,10 @@ fn e2_only_the_c_rows_have_a_note_name() {
     let area = fixture.vocal_area();
     let mut names = fixture.painted_texts_in(keys);
     names.sort();
-    // 表示している範囲 (MIDI 62 の段の途中から MIDI 45 の段の途中まで) の C は C4 (60) と C3 (48)
-    assert_eq!(names, ["C3", "C4"]);
+    // 左の列の音符の領域の部分 (高さ 267.5 px。 下に声の大きさのグラフの欄 57 px) は MIDI 62 の段の途中から MIDI 48 の
+    // 段の途中まで。 C は C4 (60) と C3 (48) だが、C3 の段 (y 260〜279) の文字は、領域の下端 (y 267.5) で切れるので、
+    // 領域の中に収まる音名は C4 だけ
+    assert_eq!(names, ["C4"]);
     // 文字は 10 px、色 `#D5D9E3`、左の列の右端から 6 px 内側に右寄せ、段の上端から 2 px 下に文字の上端
     let text = fixture.shapes().into_iter().find_map(|shape| match shape {
         Shape::Text(text) if text.galley.text() == "C4" => Some(text),

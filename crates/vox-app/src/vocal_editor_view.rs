@@ -33,6 +33,15 @@ const KEY_TEXT_SIZE: f32 = 10.0;
 const KEY_TEXT_PADDING_RIGHT: f32 = 6.0;
 const KEY_TEXT_PADDING_TOP: f32 = 2.0;
 
+/// 声の大きさのグラフの欄の高さ (px)。 縦の拡大率に依らない。
+pub(crate) const LOUDNESS_GRAPH_HEIGHT: f32 = 57.0;
+/// 声の大きさのグラフの欄の背景。 左の列の部分と右の領域の部分の両方に塗る。
+pub(crate) const LOUDNESS_GRAPH_BACKGROUND: Color32 = Color32::from_rgb(0x0E, 0x10, 0x14);
+/// 欄の上端の線の太さ (px)。 欄の縦の範囲は、この線のすぐ下から。
+const GRAPH_TOP_LINE_WIDTH: f32 = 1.0;
+/// 左の列の欄の部分に書く文字。
+const LOUDNESS_GRAPH_LABEL: &str = "音量";
+
 /// 右の領域の段の背景。
 const ROW_WHITE: Color32 = Color32::from_rgb(0x19, 0x1C, 0x22);
 const ROW_BLACK: Color32 = Color32::from_rgb(0x14, 0x16, 0x1B);
@@ -118,10 +127,14 @@ pub struct AnalysisView<'a> {
 
 /// 描画に渡すもの。
 pub struct VocalEditorView<'a> {
-    /// 左の列 (目盛り)。 幅が 0 のときは `None`。
+    /// 左の列 (目盛り。 音符の領域の高さの部分)。 幅が 0 のときは `None`。
     pub keys: Option<Rect>,
-    /// 右の領域。 x の範囲はタイムラインと同じ。
+    /// 右の領域のうち、音符の領域 (声の大きさのグラフの欄を除く)。 x の範囲はタイムラインと同じ。
     pub area: Rect,
+    /// 声の大きさのグラフの欄 (右の領域の部分)。 出していないときは `None`。
+    pub graph: Option<Rect>,
+    /// 声の大きさのグラフの欄の左の列の部分。 欄がないとき、左の列の幅が 0 のときは `None`。
+    pub graph_keys: Option<Rect>,
     pub axis: &'a PitchAxis,
     pub time: &'a TimeAxis,
     pub playhead: Seconds,
@@ -184,10 +197,62 @@ pub fn paint(ui: &egui::Ui, view: &VocalEditorView<'_>) {
             paint_curve(&painter, view, analysis, frames);
         }
     }
-    paint_playhead(&painter, view);
+    paint_playhead(&painter, view, view.area);
     if let Some(band) = view.band {
         paint_band_rect(&painter, band);
     }
+    if let Some(graph) = view.graph {
+        paint_graph_area(&ui.painter().with_clip_rect(graph), view, graph);
+    }
+    if let Some(graph_keys) = view.graph_keys {
+        paint_graph_keys(
+            &ui.painter().with_clip_rect(graph_keys),
+            graph_keys,
+            view.graph,
+        );
+    }
+}
+
+/// 声の大きさのグラフの欄の右の領域の部分: 背景、上端の 1 px の線 (`ROW_LINE_C`)、再生位置の順。
+fn paint_graph_area(painter: &Painter, view: &VocalEditorView<'_>, graph: Rect) {
+    painter.rect_filled(graph, 0.0, LOUDNESS_GRAPH_BACKGROUND);
+    paint_graph_top_line(
+        painter,
+        graph.left(),
+        graph.right(),
+        graph.top(),
+        ROW_LINE_C,
+    );
+    paint_playhead(painter, view, graph);
+}
+
+/// 声の大きさのグラフの欄の左の列の部分: 背景、上端の 1 px の線 (`KEY_LINE_C`)、「音量」の文字。
+/// 文字は左の列の音名と同じ大きさ・色・寄せ方で、上端は欄の上端の線の 1 px の下から `KEY_TEXT_PADDING_TOP` px 下。
+fn paint_graph_keys(painter: &Painter, keys: Rect, graph: Option<Rect>) {
+    let top = graph.map_or(keys.top(), |graph| graph.top());
+    painter.rect_filled(keys, 0.0, LOUDNESS_GRAPH_BACKGROUND);
+    paint_graph_top_line(painter, keys.left(), keys.right(), top, KEY_LINE_C);
+    painter.text(
+        Pos2::new(
+            keys.right() - KEY_TEXT_PADDING_RIGHT,
+            top + GRAPH_TOP_LINE_WIDTH + KEY_TEXT_PADDING_TOP,
+        ),
+        Align2::RIGHT_TOP,
+        LOUDNESS_GRAPH_LABEL,
+        FontId::proportional(KEY_TEXT_SIZE),
+        KEY_TEXT,
+    );
+}
+
+/// 声の大きさのグラフの欄の上端 (`top` から下へ 1 px) の線。
+fn paint_graph_top_line(painter: &Painter, left: f32, right: f32, top: f32, color: Color32) {
+    painter.line_segment(
+        [
+            Pos2::new(left, top + GRAPH_TOP_LINE_WIDTH / 2.0),
+            Pos2::new(right, top + GRAPH_TOP_LINE_WIDTH / 2.0),
+        ],
+        Stroke::new(GRAPH_TOP_LINE_WIDTH, color),
+    );
 }
 
 /// 黒鍵の段か。
@@ -840,16 +905,14 @@ fn paint_curve(
     flush(&mut run, color_of(run_faint));
 }
 
-/// 再生位置: タイムラインの再生位置と同じ時刻の 1 px の白い縦線。 表示範囲の外なら描かない。
-fn paint_playhead(painter: &Painter, view: &VocalEditorView<'_>) {
+/// 再生位置: タイムラインの再生位置と同じ時刻の 1 px の白い縦線を、`span` (右の領域の部分: 音符の領域か欄) の上端から
+/// 下端まで引く。 表示範囲の外と、高さのない `span` には描かない。
+fn paint_playhead(painter: &Painter, view: &VocalEditorView<'_>, span: Rect) {
     let x = view.time.time_to_x(view.playhead);
-    if (0.0..=view.time.width_px).contains(&x) {
-        let x = view.area.left() + x as f32;
+    if (0.0..=view.time.width_px).contains(&x) && span.height() > 0.0 {
+        let x = span.left() + x as f32;
         painter.line_segment(
-            [
-                Pos2::new(x, view.area.top()),
-                Pos2::new(x, view.area.bottom()),
-            ],
+            [Pos2::new(x, span.top()), Pos2::new(x, span.bottom())],
             Stroke::new(PLAYHEAD_WIDTH, PLAYHEAD_COLOR),
         );
     }

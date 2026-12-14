@@ -93,11 +93,16 @@ impl VoxApp {
                         continue;
                     };
                     if let Some(area) = self.layout.vocal_editor_area {
-                        let over_area = area.contains(pos);
-                        let over_keys = self
-                            .layout
-                            .vocal_editor_keys
-                            .is_some_and(|r| r.contains(pos));
+                        // 声の大きさのグラフの欄の上も、ボーカル編集の中身の上として扱う
+                        let over_area = area.contains(pos)
+                            || self.layout.loudness_graph.is_some_and(|r| r.contains(pos));
+                        let over_keys = [
+                            self.layout.vocal_editor_keys,
+                            self.layout.loudness_graph_keys,
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .any(|r| r.contains(pos));
                         if over_area || over_keys {
                             self.on_vocal_editor_wheel(
                                 keys,
@@ -173,13 +178,8 @@ impl VoxApp {
                             track,
                         );
                     }
-                    // ボーカル編集の右の領域 (パネルの境界の上を除く) の押下は、音符を選ぶ操作へ
-                    if !on_border
-                        && self
-                            .layout
-                            .vocal_editor_area
-                            .is_some_and(|area| area.contains(pos))
-                    {
+                    // ボーカル編集の音符の領域 (パネルの境界の上と、声の大きさのグラフの欄の上を除く) の押下は、音符を選ぶ操作へ
+                    if !on_border && self.layout.over_note_area(pos) {
                         self.send_to_note_select(ToolEvent::Press(pos), modifiers);
                     }
                 }
@@ -236,15 +236,12 @@ impl VoxApp {
         }
         // 境界が重なる点では、最後に設定したカーソルが勝つ。 押したときに押し始める境界 (`press_borders`。
         // 右ペイン、下段、トラック一覧の順) と同じ境界のカーソルになるように、優先の低い方から設定する
-        // 「カーブを描く」が ON の間、ボーカル編集の右の領域の上は十字のポインター (境界のカーソルは、これより後に設定して勝たせる)
+        // 「カーブを描く」が ON の間、ボーカル編集の音符の領域の上 (欄の上を除く) は十字のポインター (境界のカーソルは、これより後に設定して勝たせる)
         // (チェックボックスが無効の間 (表示対象がない、音符が 0 個) は出さない)
         if self.vocal_editor.draw_curve
             && self.target_has_notes()
             && let Some(pos) = pos
-            && self
-                .layout
-                .vocal_editor_area
-                .is_some_and(|area| area.contains(pos))
+            && self.layout.over_note_area(pos)
             && panels::is_base_layer_at(ctx, pos)
         {
             ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
@@ -368,11 +365,7 @@ impl VoxApp {
         if !panels::is_base_layer_at(ctx, pos) || self.over_panel_border(pos) {
             return;
         }
-        if !self
-            .layout
-            .vocal_editor_area
-            .is_some_and(|area| area.contains(pos))
-        {
+        if !self.layout.over_note_area(pos) {
             return;
         }
         // 当たり判定は、左ボタンと同じ (重なるときは、後に描いた (前面の) 音符)

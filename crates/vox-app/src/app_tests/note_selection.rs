@@ -72,7 +72,7 @@ impl Fixture {
     }
 
     /// 範囲の四角 (塗りが選択色の alpha 40) の `(切る範囲, 四角)`。
-    fn band_shapes(&self) -> Vec<(Rect, RectShape)> {
+    pub(super) fn band_shapes(&self) -> Vec<(Rect, RectShape)> {
         fn collect(shape: &Shape, clip: Rect, out: &mut Vec<(Rect, RectShape)>) {
             match shape {
                 Shape::Vec(shapes) => shapes.iter().for_each(|inner| collect(inner, clip, out)),

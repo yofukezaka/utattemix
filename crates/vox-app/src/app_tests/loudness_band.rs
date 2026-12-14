@@ -1,5 +1,5 @@
-//! f056 (声の大きさの帯) の画面のテスト (feature doc の `### 声の大きさの帯`、検証項目 DG1〜DG3 と、実装計画の
-//! Review Focus 3・5)。
+//! f056 (声の大きさの帯) の画面のテスト (feature doc の `### 声の大きさの帯`、検証項目 DG1・DG3)。 DG2 (メニュー) のテストは
+//! `loudness_graph.rs` の G15 に移した。 このファイルは f069 の Task 2 で消す。
 //!
 //! 期待値は feature doc と実装計画の literal。 共通の場面は `app_tests/vocal_editor.rs` と同じ (48000 Hz、拡大率 100 px/秒、
 //! 解析のフレームのホップ 240 = 1 フレーム 0.5 px、縦軸 19 px/半音)。 位置は右の領域の左上から測った px で書く。
@@ -10,19 +10,14 @@
 //! 本番のホップは 1 フレーム 0.5 px (100 px/秒) で、1 つの列に 2 フレーム入る。 色は `#FF9F45` の不透明度 77 (無音の音符は `#8A8A8A`
 //! の不透明度 77)。 太さは、−60 dBFS 以下で 0、−10 dBFS 以上で 6 px、その間は線形。 上端は本体の下端の 2 px 下。
 
-use egui::accesskit::Toggled;
 use egui::{Rect, Shape};
 use vox_core::{Command, FrameOffset};
 
 use super::note_selection::{at, ids};
-use super::pitch_move::{RecordingStorage, contains_ignore_case, files_under};
 use super::vocal_editor::{
-    curve_paths, frames_with_loudness, near, note, note_a, note_b, note_fill, note_rects,
-    weak_note_fill,
+    frames_with_loudness, near, note, note_a, note_b, note_fill, note_rects, weak_note_fill,
 };
 use super::*;
-
-const LABEL: &str = "声の大きさ";
 
 /// 通常の音符の帯の色 (`#FF9F45` の不透明度 77)。
 fn band_color() -> Color32 {
@@ -87,19 +82,6 @@ impl Fixture {
             Some(frames_with_loudness(loudness)),
         );
         fixture
-    }
-
-    /// 「表示」>「声の大きさ」のチェックの状態。 見た後にメニューを閉じる。
-    fn loudness_item_checked(&mut self) -> Option<Toggled> {
-        self.open_menu(&["表示"]);
-        let checked = self.menu_checked(LABEL);
-        self.click_menu("表示");
-        assert_eq!(self.menu_count(), 1, "メニューを閉じた (メニューバーだけ)");
-        checked
-    }
-
-    fn show_loudness(&self) -> bool {
-        self.app().vocal_editor().show_loudness
     }
 }
 
@@ -479,114 +461,6 @@ fn dg1_only_the_notes_in_the_horizontal_view_have_a_mesh() {
         1,
         "表示の中の音符 A の帯だけ"
     );
-}
-
-// ---- DG2: 「表示」メニューの「声の大きさ」 ----
-
-#[test]
-fn dg2_view_menu_toggles_the_band() {
-    let mut fixture = Fixture::vocal_fixture("dg2a");
-    assert!(fixture.show_loudness(), "起動直後は表示");
-    assert_eq!(fixture.band_meshes(band_color()).len(), 2);
-    // 「ピッチカーブ」の次に「声の大きさ」がある (起動直後はチェックあり。 有効)
-    fixture.open_menu(&["表示"]);
-    let labels = fixture.popup_labels();
-    let curve = labels.iter().position(|label| label == "ピッチカーブ");
-    let loudness = labels.iter().position(|label| label == LABEL);
-    assert!(curve.is_some() && loudness.is_some(), "{labels:?}");
-    assert_eq!(loudness, curve.map(|index| index + 1));
-    assert_eq!(fixture.menu_checked(LABEL), Some(Toggled::True));
-    assert!(
-        fixture
-            .menu_check(LABEL)
-            .is_some_and(|node| !node.accesskit_node().is_disabled()),
-        "「声の大きさ」は有効"
-    );
-    fixture.click_menu("表示");
-
-    // 押すと帯が消えてチェックが外れる。 音符とカーブは残る
-    fixture.choose_menu_check("表示", LABEL);
-    assert!(!fixture.show_loudness());
-    assert!(fixture.band_meshes(band_color()).is_empty(), "帯が消える");
-    assert_eq!(note_rects(&fixture, note_fill()).len(), 1);
-    assert_eq!(curve_paths(&fixture).len(), 2);
-    assert_eq!(fixture.loudness_item_checked(), Some(Toggled::False));
-    assert!(
-        fixture.app().vocal_editor().show_curve,
-        "ピッチカーブは変わらない"
-    );
-
-    // もう一度押すと戻る
-    fixture.choose_menu_check("表示", LABEL);
-    assert!(fixture.show_loudness());
-    assert_eq!(fixture.band_meshes(band_color()).len(), 2, "帯が戻る");
-    assert_eq!(fixture.loudness_item_checked(), Some(Toggled::True));
-}
-
-#[test]
-fn dg2_new_and_open_keep_the_setting_and_it_is_not_saved() {
-    let mut fixture = Fixture::vocal_fixture("dg2b");
-    fixture.choose_menu_check("表示", LABEL);
-    assert!(!fixture.show_loudness());
-    let saved = fixture.save_as("dg2b");
-
-    // プロジェクトのフォルダにも、アプリの設定のフォルダにも、この状態が書かれない。 解析のフレームのファイルは
-    // `loudness_db` の列を持つので、`loudness` では探さない
-    let project_files = files_under(&saved);
-    assert!(
-        project_files.iter().any(|(name, _)| name == "project.json"),
-        "保存で project.json が書かれている"
-    );
-    let setting_files = files_under(&fixture.tmp.path().join("settings"));
-    for (name, bytes) in project_files.iter().chain(&setting_files) {
-        for needle in ["show_loudness", LABEL] {
-            assert!(
-                !contains_ignore_case(bytes, needle),
-                "{name} に {needle} がない"
-            );
-        }
-    }
-    // eframe の永続化の保存先にも書かれない
-    let mut storage = RecordingStorage::default();
-    eframe::App::save(fixture.harness.state_mut(), &mut storage);
-    for (key, value) in &storage.writes {
-        for needle in ["show_loudness", LABEL] {
-            assert!(
-                !contains_ignore_case(key.as_bytes(), needle)
-                    && !contains_ignore_case(value.as_bytes(), needle),
-                "永続化の保存先に書いたキー {key} と値に {needle} がない"
-            );
-        }
-    }
-
-    // 新規・開くの後も非表示のまま
-    fixture.file_item("新規プロジェクト");
-    assert_eq!(fixture.track_count(), 0);
-    assert!(!fixture.show_loudness(), "新規のあと");
-    assert_eq!(fixture.loudness_item_checked(), Some(Toggled::False));
-    fixture.open_dir(&saved);
-    assert_eq!(fixture.track_count(), 1);
-    assert!(!fixture.show_loudness(), "開いたあと");
-    assert!(
-        fixture.band_meshes(band_color()).is_empty(),
-        "開いた解析結果の帯は、非表示のままでは描かれない"
-    );
-    fixture.choose_menu_check("表示", LABEL);
-    assert_eq!(
-        fixture.band_meshes(band_color()).len(),
-        2,
-        "表示に戻すと描かれる"
-    );
-
-    // 同じ設定のフォルダで起動し直すと表示に戻る
-    fixture.choose_menu_check("表示", LABEL);
-    assert!(!fixture.show_loudness());
-    let settings_dir = fixture.tmp.path().join("settings");
-    let mut restarted = Fixture::with_config("dg2b-restart", move |config, _| {
-        config.settings_dir = settings_dir;
-    });
-    assert!(restarted.show_loudness(), "起動し直すと表示");
-    assert_eq!(restarted.loudness_item_checked(), Some(Toggled::True));
 }
 
 // ---- DG3: 帯は当たり判定に入らない ----

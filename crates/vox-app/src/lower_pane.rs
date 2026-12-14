@@ -280,12 +280,12 @@ pub fn show_tab_row<T: Copy + PartialEq>(
 }
 
 /// 下段の中身に背景だけを描く。 「ボーカル編集」は、トラック一覧と同じ幅の左の列 (`PANEL_BACKGROUND`) と、
-/// タイムラインと同じ x の範囲の右の領域 (`vocal_editor_area`。 `LANE_BACKGROUND`) に分ける。
-pub fn paint_content(ui: &egui::Ui, content: Rect, vocal_editor_area: Option<Rect>) {
+/// タイムラインと同じ x の範囲の右の領域 (音符の領域と、声の大きさのグラフの欄を合わせたもの。 `LANE_BACKGROUND`) に分ける。
+pub fn paint_content(ui: &egui::Ui, content: Rect, vocal_editor_region: Option<Rect>) {
     let painter = ui.painter();
     painter.rect_filled(content, 0.0, theme::PANEL_BACKGROUND);
-    if let Some(area) = vocal_editor_area {
-        painter.rect_filled(area, 0.0, theme::LANE_BACKGROUND);
+    if let Some(region) = vocal_editor_region {
+        painter.rect_filled(region, 0.0, theme::LANE_BACKGROUND);
     }
 }
 
