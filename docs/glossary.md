@@ -230,6 +230,18 @@
 | 解析結果を入れるコマンド | `Command::ApplyAnalysis` | 解析のジョブの結果 (解析のフレームの値のハッシュと音符) をトラックに入れるコマンド。 手で直した値を持つフレーズは残して合わせる (`merge_analysis`)。 設定の変更ではない (`setting_target()` は `None`) |
 | 音符の中心音高を設定するコマンド | `Command::SetNoteCenters` | `{ track, centers: Vec<(NoteId, Cents)> }`。 音符ごとに `center.manual` を値にする。 値は `center.base` から上下 1200 セントに寄せる。 有限でない値・ない音符・ないトラックを含むとき、歌ってみたボーカルでないか解析結果のないトラックのとき、すべての音符で値が変わらないときは何も変えない。 `setting_target()` が対象のトラックを返し、トランザクションで受ける (ドラッグ) |
 | 音符の中心音高を元に戻すコマンド | `Command::ResetNoteCenters` | `{ track, notes: Vec<NoteId> }`。 音符の `center.manual` を `None` にする。 手動値のない音符は飛ばす。 `setting_target()` は `None` で、トランザクションで受けない (右クリックメニューの「音高を元に戻す」) |
+| 音符を分割するコマンド | `Command::SplitNote` | `{ track, note, at: SourceFrame }`。 音符を元音源時刻 `at` で 2 つに分ける。 前の音符は元の識別子、後ろの音符は `next_note_id` の識別子を持つ。 2 つとも元の音符の値を引き継ぎ、`boundaries_edited` が真になる。 `src.start` < `at` < `src.end` でないとき、`timing.manual` を持つ音符、ない音符・トラック、歌ってみたボーカルでないか解析結果のないトラックのときは何も変えない。 `setting_target()` は `None` で、トランザクションで受けない。 組み直しは `note_edit::split_note` |
+| 音符を結合するコマンド | `Command::MergeNotes` | `{ track, notes: Vec<NoteId> }`。 `notes` の中の、接して並ぶ (前の `src.end` = 次の `src.start`) 音符の列を、1 つずつ 1 つの音符にまとめる。 先頭の音符の識別子と値を持ち、`confidence` は `src` の長さの重みの平均、`tags` は和集合、`boundaries_edited` は真になる。 まとめる列がないとき、知らない識別子を含むとき、ない音符・トラックのときは何も変えない。 2 つのフレーズにまたがる列は、1 つのフレーズになる。 `setting_target()` は `None` で、トランザクションで受けない。 組み直しは `note_edit::merge_notes` |
+| 音符を無音化するコマンド | `Command::SetNotesMuted` | `{ track, notes: Vec<NoteId>, muted: bool }`。 `notes` の音符の `muted` を `muted` にする。 無音にする (`muted` = 真) も、無音を解除する (`muted` = 偽) も、このコマンドで行う。 どの音符も変わらないとき、知らない識別子を含むとき、ない音符・トラックのときは何も変えない。 `setting_target()` は `None` で、トランザクションで受けない。 組み直しは `note_edit::set_notes_muted` |
+| 音符の組み直し | `note_edit` (`note_edit.rs`) | vox-core の、`SplitNote`・`MergeNotes`・`SetNotesMuted` が音符とフレーズを組み直す純粋な関数 (`split_note`・`merge_notes`・`set_notes_muted`) を置くモジュール。 変わらないフレーズは `Arc` を共有する |
+| 分割 | `SplitNote`、`ShortcutAction::SplitNoteAtPointer`、`NoteMenuAction::SplitHere` | 1 つの音符を、元音源時刻の 1 点で 2 つにすること。 S (ポインターの位置) か、音符のメニューの「ここで分割」 (開いた位置) で行う。 位置は最も近い解析のフレームの境 (ホップの整数倍。 ちょうど中間は後ろ) に丸める (`round_to_hop`。 `split_point.rs`)。 分割しても音は変わらない |
+| 分割の位置の丸め | `round_to_hop` (`split_point.rs`) | `SourceFrame` を、ホップの整数倍のうち最も近いものに丸める vox-app の関数。 ちょうど中間のときは後ろ (大きいほう) へ丸める |
+| 結合 | `MergeNotes`、`ShortcutAction::MergeSelectedNotes`、`NoteMenuAction::Merge` | 接して並ぶ (間が 0 フレームの) 音符の列を 1 つの音符にまとめること。 J、音符のメニューの「結合」、「編集」メニューの「音符を結合」で行う。 まとめられる列がないときは、3 つとも無効 |
+| 無音化 | `muted`、`SetNotesMuted`、`ShortcutAction::MuteSelectedNotes`、`NoteMenuAction::Mute` | 音符を無音にすること (音符を消さず、`muted` を真にする)。 Delete、音符のメニューの「無音にする」、「編集」メニューの「音符を無音化」で行う。 無音にするのは音符の範囲 (有声のフレーム) だけで、直前の子音は残す |
+| 無音の解除 | `SetNotesMuted` (`muted` = 偽)、`NoteMenuAction::Unmute` | 無音にした音符を、元に戻すこと。 音符のメニューの「無音を解除」で行う |
+| 無音の音符の表示 | `MUTED_NOTE_COLOR`、`MUTED_NOTE_FILL_ALPHA`、`MUTED_CURVE_ALPHA` (`vocal_editor_view.rs`) | 無音の音符を薄く描く表示。 本体は灰色 `#8A8A8A` の alpha 89 の塗りと 1 px の灰色の実線の輪郭 (選んだときは 2 px の `SELECTED_NOTE_STROKE`)。 範囲のピッチカーブは `CURVE_COLOR` の alpha 77。 信頼度の低い音符でもあるときは、無音の表示を優先する |
+| 目標のピッチカーブの塊 | `blocks`、`same_target_values` (`crates/vox-render/src/target.rs`) | 同じフレーズの中で接していて、`center.base`・`center.effective()`・`modulation_scale.effective()`・`drift_scale.effective()` がすべて等しい音符の列。 塊の中の音符の境界では変化量のつなぎをかけず、つなぎの幅・外側の有声の判定・基準の時刻は塊の端で決める。 分割しても目標が変わらないための仕組み |
+| 無音の範囲 | `muted_ranges` (`crates/vox-render/src/renderer.rs`) | 接して並ぶ無音化した音符の列を 1 つにまとめた範囲。 外側の両端にだけ 5 ms のフェードを入れ、音符の境界にはフェードを入れない |
 | 解析の失敗の通知 | `SessionEvent::AnalysisFailed` | 解析のジョブが失敗したことを、トラックの名前 (`track_name`) と原因 (`failure`) つきで知らせるセッションのイベント。 vox-app は原因で文を選び、「エラー」ウィンドウの `### 解析のジョブ` に出す。 キャンセルでは出ない |
 | 解析の失敗の原因 | `AnalysisFailure` | 解析のジョブが失敗した原因の型 (vox-core の `analyze_job.rs`)。 `SourceUnreadable` (音源のデータを読めない。 ジョブがデコード済み PCM を持たない)、`UnsupportedSampleRate { sample_rate }` (ソースのサンプルレートが 8000 Hz 以上 384000 Hz 以下の外)、`Internal` (それ以外。 ワーカープールを作れない、本体の panic、ジョブのスレッドを作れない) の 3 種。 ジョブの本体は PCM の有無、サンプルレートの範囲、ワーカープールの有無の順に確かめ、最初に当たった原因で失敗する。 `AnalyzeOutput::Failed` と `SessionEvent::AnalysisFailed` が運ぶ |
 | 自動の解析の設定 | `SessionConfig::auto_analyze`、`SessionConfig::analysis_estimator` | `auto_analyze` は、読み込み・プロジェクトを開く・復旧・再リンクの後に歌ってみたボーカルを自動で解析するか (ピッチマークだけを求めるジョブを自動で始めるかも同じ設定で決まる。 既定は `true`。 テストは `false` にする)。 `analysis_estimator` は解析に使う F0 推定器の差し込み口 (既定の `None` は `Pyin`) |
@@ -243,7 +255,7 @@
 | トラックの識別子 | `TrackId` | ドキュメントの中でトラックを一意に指す整数。 ドキュメントごとに 1 から振る |
 | インスペクター | `Inspector` | 右ペインの「詳細」に出す、選んだトラック (Phase 2 以降は音符も) の設定を表示・編集する部品 |
 | 「詳細」の「音符」の欄 | `note_section` (`note_section.rs`) | 右ペインの「詳細」の、インスペクターの下に出す欄。 区切りの線、見出し「音符」、チェックボックス「半音に合わせる」を並べる。 選択に結びつかない設定を置くので、トラックや音符を選んでいないときも出す |
-| 音符のメニュー | `VoxApp::note_menu`、`NoteMenuOpen`、`note_menu.rs` | 音符の本体を右クリックして開くポップアップ。 選んでいない音符なら、その音符だけを選んでから開く。 開いた位置と「開き直した」の印を `VoxApp::note_menu` が持つ。 項目は「音高を元に戻す」 (本 feature)。 「ここで分割」「結合」「無音にする」(f053)、「描いたカーブを消す」(f055) は後で足す |
+| 音符のメニュー | `VoxApp::note_menu`、`NoteMenuOpen`、`note_menu.rs` | 音符の本体を右クリックして開くポップアップ。 選んでいない音符なら、その音符だけを選んでから開く。 開いた位置と「開き直した」の印を `VoxApp::note_menu` が持つ。 項目は「ここで分割」「結合」 (f053)、「音高を元に戻す」 (f052)、「無音にする」「無音を解除」 (f053)。 「描いたカーブを消す」(f055) は後で足す。 「ここで分割」の分割の位置は、開くとき (開き直すとき) に 1 回だけ決めて `NoteMenuOpen` に持つ |
 | ショートカットの表 | `ShortcutTable` | キーの割り当てと、それが効く条件、メニューの表記を 1 か所に集めた表 |
 | 編集ツール | `EditTool` | 押す・動かす・離す・取り消しで行う 1 つの操作の定義。 クリックとドラッグを分ける距離の測り方と閾値、トランザクションを使うかを持ち、共通の状態機械 (`ToolMachine`) が動かす |
 | 音量 | `volume_db` | トラックの音量 (dB) |
