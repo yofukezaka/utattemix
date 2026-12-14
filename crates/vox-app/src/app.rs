@@ -33,9 +33,10 @@ use crate::messages::{
 };
 use crate::named_button;
 use crate::note_menu::{self, NoteMenuAction, NoteMenuState};
-use crate::note_section::{self, NOTE_SECTION_HEIGHT};
-use crate::note_select_tool::{NoteSelectTool, selected_notes};
+use crate::note_section::{self, NOTE_SECTION_HEIGHT, ScaleView};
+use crate::note_select_tool::{NoteSelectTool, reference_note, selected_notes};
 use crate::panels::{self, Edge, PanelBorderTool, PanelToggle, ResizableWidth};
+use crate::scale_slider::{NoteScaleTool, percent_of_scale};
 use crate::selection::SelectionState;
 use crate::side_pane::{self, SidePaneMode, SidePaneRects};
 use crate::status;
@@ -103,6 +104,10 @@ pub struct Layout {
     pub guide: Option<Rect>,
     pub volume_slider: Option<SliderLayout>,
     pub pan_slider: Option<SliderLayout>,
+    /// 「音符」の欄の揺れのスライダー (欄の見えている部分に切った当たり判定。 見えなければ `None`)。
+    pub modulation_slider: Option<SliderLayout>,
+    /// 「音符」の欄のふらつきのスライダー (揺れのスライダーと同じ)。
+    pub drift_slider: Option<SliderLayout>,
     /// トラック一覧の各行 (トラックの識別子と、背景を強調表示したか)。
     pub track_rows: Vec<(TrackId, bool)>,
     pub track_list_row_tops: Vec<f32>,
@@ -169,6 +174,8 @@ pub struct VoxApp {
     /// Esc は、前のフレームの終わりの状態も見る (入力欄の Esc で、音符の選択を解除しない)。
     text_edit_was_focused: bool,
     inspector: InspectorState,
+    /// 「音符」の欄の揺れ・ふらつきのスライダーを押す操作 (f054)。
+    scale_slider: ToolMachine<NoteScaleTool>,
     errors: ErrorWindow,
     audio_settings: AudioSettingsWindow,
     cache_settings: CacheSettingsWindow,
@@ -226,6 +233,7 @@ impl VoxApp {
             note_selection_document: None,
             text_edit_was_focused: false,
             inspector: InspectorState::default(),
+            scale_slider: ToolMachine::new(NoteScaleTool::new()),
             errors: ErrorWindow::default(),
             audio_settings: AudioSettingsWindow::default(),
             cache_settings: CacheSettingsWindow::default(),
@@ -557,6 +565,8 @@ impl VoxApp {
         self.layout.guide = None;
         self.layout.volume_slider = None;
         self.layout.pan_slider = None;
+        self.layout.modulation_slider = None;
+        self.layout.drift_slider = None;
         let Some(side_pane_rect) = side_pane_rect else {
             // 隠したら、入力中の欄は確定する
             self.inspector.commit_pending(&mut self.session);
@@ -590,10 +600,18 @@ impl VoxApp {
                     self.selection.track,
                     &mut self.inspector,
                 );
-                note_section::show(ui, section_rect, &mut self.vocal_editor.snap_to_semitone);
+                let scales = self.scale_view();
+                let scale_sliders = note_section::show(
+                    ui,
+                    section_rect,
+                    &mut self.vocal_editor.snap_to_semitone,
+                    &scales,
+                );
                 self.layout.inspector = Some(rects.content);
                 self.layout.volume_slider = sliders.volume;
                 self.layout.pan_slider = sliders.pan;
+                self.layout.modulation_slider = scale_sliders.modulation;
+                self.layout.drift_slider = scale_sliders.drift;
                 if sliders.relink.is_some() {
                     self.flow.relink = sliders.relink;
                 }
@@ -618,6 +636,27 @@ impl VoxApp {
             }
         }
         side_pane::paint_left_separator(ui, side_pane_rect);
+    }
+
+    /// 「音符」の欄の揺れ・ふらつきのスライダーに出す値。 基準の音符 (起点が選ばれていれば起点、なければ選んだ音符のうち
+    /// 元音源時刻が最も早い音符) の倍率の有効値を、整数の % にする。 選んだ音符がなければ無効で、どちらも 100%。
+    fn scale_view(&self) -> ScaleView {
+        let document = self.session.document();
+        let notes = vocal_editor_target(self.selection.track, document)
+            .map(|target| selected_notes(document, &self.selection.notes, target))
+            .unwrap_or_default();
+        match reference_note(&notes, self.selection.notes.anchor()) {
+            Some(note) => ScaleView {
+                enabled: true,
+                modulation_percent: percent_of_scale(note.modulation_scale),
+                drift_percent: percent_of_scale(note.drift_scale),
+            },
+            None => ScaleView {
+                enabled: false,
+                modulation_percent: 100,
+                drift_percent: 100,
+            },
+        }
     }
 
     /// 下段 (`lower_rect`) に、タブの見出しの行と、中身を描く。 「ボーカル編集」の右の領域は、タイムライン

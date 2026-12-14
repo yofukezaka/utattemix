@@ -26,6 +26,7 @@ mod pitch_move;
 mod project_menu;
 mod recovery_dialog;
 mod ruler;
+mod scale_slider;
 mod selection;
 mod shortcut_table;
 mod side_pane;

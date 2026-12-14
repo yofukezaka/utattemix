@@ -250,7 +250,7 @@ fn pm9_the_section_is_below_the_inspector_and_inside_the_detail_area() {
 }
 
 /// 右ペインが低く、隠れたスライダーの当たり判定が「半音に合わせる」のチェックボックスに重なる窓の高さ (px)。
-const LOW_WINDOW_HEIGHT: f32 = 240.0;
+const LOW_WINDOW_HEIGHT: f32 = 296.0;
 
 #[test]
 fn pm9_pressing_the_checkbox_in_a_low_window_does_not_move_a_hidden_slider() {

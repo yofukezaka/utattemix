@@ -129,6 +129,22 @@ pub(crate) struct SelectedNote {
     pub has_manual: bool,
     /// 元音源時刻 (`src.start`)。
     pub start: SourceFrame,
+    /// 揺れの倍率の有効値 (`modulation_scale.effective()`)。
+    pub modulation_scale: f64,
+    /// ふらつきの倍率の有効値 (`drift_scale.effective()`)。
+    pub drift_scale: f64,
+}
+
+/// 基準の音符 (スライダーに値を出すとき、矢印キーで音高を動かすときの基準)。 起点が選ばれていれば起点、
+/// なければ選んだ音符のうち元音源時刻が最も早いもの (同じ時刻なら識別子の小さいもの)。 選んだ音符がなければ `None`。
+pub(crate) fn reference_note(
+    notes: &[SelectedNote],
+    anchor: Option<NoteId>,
+) -> Option<&SelectedNote> {
+    notes
+        .iter()
+        .find(|note| Some(note.id) == anchor)
+        .or_else(|| notes.iter().min_by_key(|note| (note.start, note.id)))
 }
 
 /// 選んだ音符 (表示対象 `target` の) を、フレーズの順に返す。
@@ -159,6 +175,8 @@ pub(crate) fn selected_notes(
             effective: note.center.effective().0,
             has_manual: note.center.manual.is_some(),
             start: note.src.start,
+            modulation_scale: note.modulation_scale.effective(),
+            drift_scale: note.drift_scale.effective(),
         })
         .collect()
 }
@@ -451,6 +469,53 @@ mod tests {
         after_press(&mut selection);
         run(&mut selection, ToolEvent::Cancel(kind));
         selection
+    }
+
+    fn selected(id: u64, start: u64, modulation_scale: f64) -> SelectedNote {
+        SelectedNote {
+            id: NoteId(id),
+            base: 6000.0,
+            effective: 6000.0,
+            has_manual: false,
+            start: SourceFrame(start),
+            modulation_scale,
+            drift_scale: 1.0,
+        }
+    }
+
+    #[test]
+    fn the_reference_note_is_the_anchor_when_it_is_selected() {
+        // 起点 (識別子 2) は最も早い音符 (識別子 1) ではない
+        let notes = [selected(1, 100, 1.0), selected(2, 300, 1.0)];
+        assert_eq!(
+            reference_note(&notes, Some(NoteId(2))).map(|note| note.id),
+            Some(NoteId(2))
+        );
+    }
+
+    #[test]
+    fn the_reference_note_is_the_earliest_without_an_anchor_or_when_the_anchor_is_not_selected() {
+        let notes = [selected(5, 300, 1.0), selected(3, 100, 1.0)];
+        assert_eq!(
+            reference_note(&notes, None).map(|note| note.id),
+            Some(NoteId(3))
+        );
+        // 選んでいない音符 (識別子 9) が起点のとき
+        assert_eq!(
+            reference_note(&notes, Some(NoteId(9))).map(|note| note.id),
+            Some(NoteId(3))
+        );
+    }
+
+    #[test]
+    fn the_reference_note_breaks_a_tie_by_the_smaller_id_and_is_none_for_no_notes() {
+        let notes = [selected(7, 100, 1.0), selected(4, 100, 1.0)];
+        assert_eq!(
+            reference_note(&notes, None).map(|note| note.id),
+            Some(NoteId(4))
+        );
+        assert!(reference_note(&[], None).is_none());
+        assert!(reference_note(&[], Some(NoteId(1))).is_none());
     }
 
     #[test]

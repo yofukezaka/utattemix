@@ -8,16 +8,17 @@
 use std::sync::Arc;
 
 use eframe::egui::{self, Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect};
-use vox_core::{Cents, Command, Seconds, TrackId};
+use vox_core::{Cents, Command, NoteId, NoteScaleKind, Seconds, TrackId};
 
 use super::menu::EditAction;
 use super::{Layout, VoxApp};
 use crate::edit_tool::{CancelKind, ToolEvent, ToolState};
 use crate::inspector::SliderLayouts;
 use crate::lower_pane::LowerBorderEnv;
-use crate::note_select_tool::{NoteSelectEnv, selected_notes};
+use crate::note_select_tool::{NoteSelectEnv, reference_note, selected_notes};
 use crate::panels::{self, PanelBorderEnv};
 use crate::pitch_move::{clamped_step, move_range, next_semitone_amount};
+use crate::scale_slider::NoteScaleEnv;
 use crate::shortcut_table::{ShortcutAction, ShortcutTable};
 use crate::timeline::{TimelineEnv, TimelineRects, TimelineRegion};
 use crate::track_list;
@@ -119,6 +120,10 @@ impl VoxApp {
                     }
                 }
                 InputEvent::Press(pos, modifiers) => {
+                    // 離されずに残っている揺れ・ふらつきのスライダーの押しは、どこを押しても新しい押しの前に
+                    // その時点の値で確定する。 そのあとに残っているトランザクションは、ほかの操作のもの
+                    self.cancel_scale_slider(CancelKind::Commit);
+                    let other_transaction = self.session.in_transaction();
                     // 押したままの音符の選択の操作は、どこを押しても (領域の外でも) 新しい押しの前に取り消す
                     self.cancel_note_select_press();
                     if !panels::is_base_layer_at(ctx, pos) {
@@ -143,6 +148,10 @@ impl VoxApp {
                         self.inspector
                             .press(pos, &sliders, self.selection.track, &mut self.session)
                     {
+                        ctx.memory_mut(|memory| memory.request_focus(id));
+                    }
+                    // 「音符」の欄のスライダー。 ほかの操作のトランザクションの最中は、押しを受けない
+                    if !other_transaction && let Some(id) = self.press_scale_slider(pos) {
                         ctx.memory_mut(|memory| memory.request_focus(id));
                     }
                     if let Some(rects) = timeline_rects
@@ -179,6 +188,11 @@ impl VoxApp {
                     self.send_to_borders(ToolEvent::Move(pos));
                     self.send_to_note_select(ToolEvent::Move(pos), ctx.input(|i| i.modifiers));
                     self.inspector.move_to(pos, &mut self.session);
+                    self.scale_slider.handle(
+                        &mut self.session,
+                        &mut NoteScaleEnv::idle(),
+                        ToolEvent::Move(pos),
+                    );
                     if let Some(rects) = timeline_rects {
                         let mut env = TimelineEnv {
                             timeline: &mut self.timeline,
@@ -196,6 +210,11 @@ impl VoxApp {
                     self.send_to_borders(ToolEvent::Release(pos));
                     self.send_to_note_select(ToolEvent::Release(pos), ctx.input(|i| i.modifiers));
                     self.inspector.release(pos, &mut self.session);
+                    self.scale_slider.handle(
+                        &mut self.session,
+                        &mut NoteScaleEnv::idle(),
+                        ToolEvent::Release(pos),
+                    );
                     if let Some(rects) = timeline_rects {
                         let mut env = TimelineEnv {
                             timeline: &mut self.timeline,
@@ -406,6 +425,51 @@ impl VoxApp {
         self.lower_border.handle(&mut self.session, &mut env, event);
     }
 
+    /// 揺れ・ふらつきのスライダーの押しを取り消す (押していなければ何も起こらない)。 `Commit` はドラッグをその時点の値で
+    /// 確定し、`Discard` は確定せずに捨てる (ドキュメントの差し替え)。
+    fn cancel_scale_slider(&mut self, kind: CancelKind) {
+        self.scale_slider.handle(
+            &mut self.session,
+            &mut NoteScaleEnv::idle(),
+            ToolEvent::Cancel(kind),
+        );
+    }
+
+    /// 「音符」の欄の揺れ・ふらつきのスライダーの上で押した。 押したスライダーがあり、選んだ音符があれば、その音符を
+    /// 対象にして押しを始め、スライダーの識別子 (フォーカスを渡す先) を返す。 当たり判定は、欄の見えている部分
+    /// (`Layout::modulation_slider`、`drift_slider`)。 選んだ音符がなければ (スライダーは無効)、何もしない。
+    fn press_scale_slider(&mut self, pos: Pos2) -> Option<egui::Id> {
+        let (kind, slider) = [
+            (NoteScaleKind::Modulation, self.layout.modulation_slider),
+            (NoteScaleKind::Drift, self.layout.drift_slider),
+        ]
+        .into_iter()
+        .find_map(|(kind, slider)| {
+            slider
+                .filter(|slider| slider.rect.contains(pos))
+                .map(|slider| (kind, slider))
+        })?;
+        let document = Arc::clone(self.session.document());
+        let target = vocal_editor_target(self.selection.track, &document)?;
+        let notes: Vec<NoteId> = selected_notes(&document, &self.selection.notes, target)
+            .iter()
+            .map(|note| note.id)
+            .collect();
+        if notes.is_empty() {
+            return None;
+        }
+        let mut env = NoteScaleEnv {
+            kind,
+            track: target,
+            notes: &notes,
+            x0: slider.x0,
+            x1: slider.x1,
+        };
+        self.scale_slider
+            .handle(&mut self.session, &mut env, ToolEvent::Press(pos));
+        Some(slider.id)
+    }
+
     /// 押している操作を、すべて取り消す (パネルの境界・時間ルーラー・レーン・スクロールバー・スライダー)。
     /// `Commit` はその時点の値で確定して終え (フォーカスを失った、閉じる要求)、`Discard` は確定せずに捨てる
     /// (ドキュメントの差し替え)。 押していない操作には何も起こらない。
@@ -419,6 +483,7 @@ impl VoxApp {
         self.timeline_tools
             .cancel(&mut self.session, &mut env, kind);
         self.inspector.cancel_slider(&mut self.session, kind);
+        self.cancel_scale_slider(kind);
         self.send_to_borders(ToolEvent::Cancel(kind));
         self.send_to_note_select(ToolEvent::Cancel(kind), Modifiers::NONE);
     }
@@ -536,12 +601,7 @@ impl VoxApp {
             return;
         };
         let notes = selected_notes(&document, &self.selection.notes, target);
-        let anchor = self.selection.notes.anchor();
-        let Some(reference) = notes
-            .iter()
-            .find(|note| Some(note.id) == anchor)
-            .or_else(|| notes.iter().min_by_key(|note| (note.start, note.id)))
-        else {
+        let Some(reference) = reference_note(&notes, self.selection.notes.anchor()) else {
             return;
         };
         let bases_and_effectives: Vec<(f64, f64)> = notes
