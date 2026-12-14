@@ -120,7 +120,7 @@ pub(super) fn note_b() -> Note {
 }
 
 /// 共通の場面の解析のフレーム (1000 フレーム = 5 秒)。
-pub(super) fn frames() -> AnalysisFrames {
+fn frames() -> AnalysisFrames {
     let mut f0 = Vec::new();
     let mut class = Vec::new();
     for i in 0..1000usize {
