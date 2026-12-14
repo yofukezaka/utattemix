@@ -35,6 +35,7 @@ mod cache_settings;
 mod calibrate;
 mod curve_draw;
 mod guide;
+mod guide_manual_step;
 mod inspector;
 mod lane;
 mod logging;

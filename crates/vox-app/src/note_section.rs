@@ -87,7 +87,7 @@ pub fn show(
 }
 
 /// `slider` の当たり判定を、見える範囲 `visible` に切る。 見える部分がなければ `None`。
-fn visible_part(slider: SliderLayout, visible: Rect) -> Option<SliderLayout> {
+pub(crate) fn visible_part(slider: SliderLayout, visible: Rect) -> Option<SliderLayout> {
     let clipped = slider.rect.intersect(visible);
     (clipped.width() > 0.0 && clipped.height() > 0.0).then_some(SliderLayout {
         rect: clipped,

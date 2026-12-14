@@ -22,3 +22,5 @@ vox-core = { path = "../vox-core", features = ["test-hooks"] }
 egui_kittest = "0.38"
 # テスト専用の部品 (合成信号、WAV の組み立て、一時フォルダ)。 [dependencies] には入れない
 vox-testkit = { path = "../vox-testkit" }
+# ガイドの ①-4 のテストが、レンダラーに渡る仮の版を記録する `VoiceRenderer` を書く (`app_tests/guide_manual_step.rs`)。 ワークスペースのクレート
+vox-render = { path = "../vox-render" }

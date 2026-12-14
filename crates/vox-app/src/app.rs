@@ -628,16 +628,21 @@ impl VoxApp {
                 let cover = guide::cover_vocal_step(&self.session, self.selection.track);
                 // 閉じる処理の最中は、「トラック」>「歌ってみたボーカルを読み込む…」と同じく読み込みを始めない
                 let load_enabled = !self.flow.closing;
-                if guide::show(
+                let scales = self.scale_view();
+                let output = guide::show(
                     ui,
                     rects.content,
                     &mut self.guide_stage,
                     cover,
                     load_enabled,
-                ) {
+                    &mut self.vocal_editor.snap_to_semitone,
+                    &scales,
+                );
+                if output.load_requested {
                     // ファイル選択は、メニューの項目と同じ `show_dialogs` の経路で、このフレームの最後に開く
                     self.guide_load_requested = true;
                 }
+                self.layout.modulation_slider = output.modulation_slider;
                 self.layout.guide = Some(rects.content);
             }
         }

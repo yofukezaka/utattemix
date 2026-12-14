@@ -1,16 +1,19 @@
 //! 右ペインの「ガイド」。 4 段階 (① 基本補正、② もっと補正、③ MIX、④ 書き出し) の見出しと、開いている段階の手順。
 //!
-//! 常に 1 つの段階だけを開く。 使える手順は ① の手順 1 「歌ってみたボーカルを読み込む」だけで、題の下に読み込みの
-//! ボタンと、音符に分けた結果を出す。 ほかの手順は無効の表示 (番号と題だけ) にし、説明文・ボタン・スライダー・選択・
-//! 結果の表示は置かない。 開いている段階は UI 状態で、保存しない。
+//! 常に 1 つの段階だけを開く。 使える手順は ① の手順 1 「歌ってみたボーカルを読み込む」と手順 4 「気になるところを手で
+//! 直す」だけで、手順 1 は題の下に読み込みのボタンと、音符に分けた結果を、手順 4 は題の下に操作の説明と「半音に合わせる」と
+//! 「揺れ」のスライダーを出す。 ほかの手順は無効の表示 (番号と題だけ) にし、説明文・ボタン・スライダー・選択・結果の表示は
+//! 置かない。 開いている段階は UI 状態で、保存しない。
 
 use eframe::egui::{
     self, Align, Align2, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, UiBuilder, vec2,
 };
 
-use vox_core::{Session, TrackId};
+use vox_core::{NoteScaleKind, Session, TrackId};
 
+use crate::note_section::{ScaleView, visible_part};
 use crate::panels::HANDLE_WIDTH;
+use crate::scale_slider::{ScaleSliderLayout, show_scale_slider};
 use crate::theme;
 use crate::vocal_editor::vocal_editor_target;
 
@@ -26,6 +29,13 @@ const NUMBER_FONT_SIZE: f32 = 11.0;
 const SIDE_PADDING: f32 = 8.0;
 /// 手順の丸と題の間 (px)。
 const CIRCLE_TITLE_GAP: f32 = 8.0;
+/// ① の手順 4 の、項目の間 (px)。 「詳細」の「音符」の欄と同じ。
+const MANUAL_ITEM_GAP: f32 = 6.0;
+/// ① の手順 4 の、スライダーの下の余白 (px)。
+const MANUAL_BOTTOM_PADDING: f32 = 8.0;
+/// ① の手順 4 の説明の文。
+const MANUAL_DESCRIPTION: &str =
+    "音符を上下にドラッグすると音の高さが変わります。右クリックで分割・結合・無音にできます。";
 /// 結果の行の、文とボタンの間 (px)。
 const RESULT_GAP: f32 = 8.0;
 
@@ -165,18 +175,32 @@ pub fn cover_vocal_step(session: &Session, selected: Option<TrackId>) -> CoverVo
     }
 }
 
+/// `show` が返す、描いたガイドの結果。
+#[derive(Debug, Default, Clone, Copy)]
+pub struct GuideOutput {
+    /// `読み込む…` か `＋ 追加` が押された。
+    pub load_requested: bool,
+    /// ① の手順 4 の「揺れ」スライダーの当たり判定。
+    pub modulation_slider: Option<ScaleSliderLayout>,
+}
+
 /// `rect` にガイドを描く。 閉じている段階の見出しを押したら、その段階を `open` にする。
 /// 右ペインの高さが足りないときは縦にスクロールする。 右ペインの境界をつかむ場所 (左端の `HANDLE_WIDTH`) には、
 /// スクロールの領域も部品も置かない。 ① の手順 1 は `cover` の状態で描く。 `読み込む…` か `＋ 追加` が押されたら
-/// `true` を返す (`load_enabled` が `false` のときは押せない)。
+/// `load_requested` が真になる (`load_enabled` が `false` のときは押せない)。 ① の手順 4 は、「半音に合わせる」を
+/// `snap_to_semitone` に読み書きし、「揺れ」のスライダーに `scale` の値を出す。 そのスライダーの当たり判定は、スクロールの
+/// 領域の見えている部分に切って `modulation_slider` に返す (見えなければ、また ① を開いていなければ `None`)。
 pub fn show(
     ui: &mut egui::Ui,
     rect: Rect,
     open: &mut GuideStage,
     cover: CoverVocalStep,
     load_enabled: bool,
-) -> bool {
+    snap_to_semitone: &mut bool,
+    scale: &ScaleView,
+) -> GuideOutput {
     let mut load_pressed = false;
+    let mut slider = None;
     ui.painter().rect_filled(rect, 0.0, theme::PANEL_BACKGROUND);
     let scroll_rect = Rect::from_min_max(
         Pos2::new((rect.left() + HANDLE_WIDTH).min(rect.right()), rect.top()),
@@ -189,7 +213,7 @@ pub fn show(
             .layout(Layout::top_down(Align::Min)),
     );
     child.set_clip_rect(scroll_rect.intersect(ui.clip_rect()));
-    egui::ScrollArea::vertical()
+    let scroll = egui::ScrollArea::vertical()
         .id_salt("guide_scroll")
         .auto_shrink([false, false])
         .show(&mut child, |ui| {
@@ -204,6 +228,8 @@ pub fn show(
                     for step in steps(stage) {
                         if stage == GuideStage::Basic && step.number == 1 {
                             load_pressed |= show_cover_vocal_step(ui, step, cover, load_enabled);
+                        } else if stage == GuideStage::Basic && step.number == 4 {
+                            slider = Some(show_manual_step(ui, step, snap_to_semitone, scale));
                         } else {
                             show_step(ui, step);
                         }
@@ -211,7 +237,12 @@ pub fn show(
                 }
             }
         });
-    load_pressed
+    GuideOutput {
+        load_requested: load_pressed,
+        // 隠れた部分を押しても動かさず、右ペインの外にも出さない
+        modulation_slider: slider
+            .and_then(|slider| visible_part(slider, scroll.inner_rect.intersect(scroll_rect))),
+    }
 }
 
 /// 段階の見出しの行を描く。 見出しのボタンを押したら `true`。 ② の行の右に `任意` を置く。
@@ -354,6 +385,64 @@ fn show_cover_vocal_step(
     result_ui
         .add_enabled(load_enabled, egui::Button::new(button))
         .clicked()
+}
+
+/// ① の手順 4 の行と、その下の中身を描く。 題は有効の表示で、番号は有効の色の丸で囲む。 中身は、ガイドの内容の左端
+/// (左の `HANDLE_WIDTH` を除いた範囲) から `SIDE_PADDING` 内側、右も `SIDE_PADDING` 内側の幅に、上から説明の文 (折り返す。
+/// 切り詰めない)、チェックボックス「半音に合わせる」、「揺れ」のスライダーを、項目の間 6 px で並べ、スライダーの下に 8 px を
+/// 空ける。 スライダーの位置 (見えている部分に切る前) を返す。
+fn show_manual_step(
+    ui: &mut egui::Ui,
+    step: &GuideStep,
+    snap_to_semitone: &mut bool,
+    scale: &ScaleView,
+) -> ScaleSliderLayout {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), STEP_HEIGHT), Sense::hover());
+    let center = step_center(row);
+    paint_number(ui, center, step.number, theme::TEXT);
+    let mut title_ui = title_ui(ui, row, center);
+    title_ui.add(
+        egui::Label::new(RichText::new(step.title).color(theme::TEXT))
+            .selectable(false)
+            .truncate(),
+    );
+
+    let left = (row.left() + SIDE_PADDING).min(row.right());
+    let right = (row.right() - SIDE_PADDING).max(left);
+    let mut body = ui.new_child(
+        UiBuilder::new()
+            .id_salt("guide_manual_step")
+            .max_rect(Rect::from_min_max(
+                Pos2::new(left, row.bottom()),
+                Pos2::new(right, f32::INFINITY),
+            ))
+            .layout(Layout::top_down(Align::Min)),
+    );
+    body.spacing_mut().item_spacing = vec2(MANUAL_ITEM_GAP, MANUAL_ITEM_GAP);
+    body.add(
+        egui::Label::new(RichText::new(MANUAL_DESCRIPTION).color(theme::TEXT))
+            .selectable(false)
+            .wrap(),
+    );
+    body.checkbox(snap_to_semitone, "半音に合わせる");
+    let width = body.available_width();
+    let slider = show_scale_slider(
+        &mut body,
+        width,
+        NoteScaleKind::Modulation,
+        scale.modulation_percent,
+        scale.enabled,
+    );
+    // 中身の高さと、スライダーの下の余白を、スクロールの領域の高さに入れる
+    let used = body.min_rect();
+    ui.allocate_rect(
+        Rect::from_min_max(
+            Pos2::new(row.left(), row.bottom()),
+            Pos2::new(row.right(), used.bottom() + MANUAL_BOTTOM_PADDING),
+        ),
+        Sense::hover(),
+    );
+    slider
 }
 
 /// 済みの印。 番号の丸と同じ中心・半径の `theme::DONE_GREEN` の塗りの丸に、白の 2 本線のチェック。
