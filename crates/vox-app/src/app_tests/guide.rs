@@ -1282,6 +1282,68 @@ fn gc1_analyzing_text_shows_the_same_percent_as_the_status_row_late_in_the_run()
     );
 }
 
+/// `guide::show` に `CoverVocalStep::Analyzing` を直接渡し、①-1 の文が進捗の値をそのまま `{percent}%` で出すことを確かめる
+/// (進捗 0 と、ジョブでは止めにくい 100。 境界の両側)。
+#[test]
+fn gc1_show_writes_the_percent_of_analyzing_as_given() {
+    for (percent, expected) in [
+        (0_u8, "音符に分けています… 0%"),
+        (1, "音符に分けています… 1%"),
+        (99, "音符に分けています… 99%"),
+        (100, "音符に分けています… 100%"),
+    ] {
+        let mut stage = GuideStage::Basic;
+        let mut snap = true;
+        let mut strength = crate::auto_correction::CorrectionStrength::default();
+        let scale = crate::note_section::ScaleView {
+            enabled: false,
+            modulation_percent: 100,
+            drift_percent: 100,
+        };
+        let mut harness = Harness::builder()
+            .with_size(vec2(400.0, 400.0))
+            .allow_missing_glyphs()
+            .build_ui(move |ui| {
+                let rect = ui.max_rect();
+                crate::guide::show(
+                    ui,
+                    rect,
+                    &mut stage,
+                    crate::guide::GuideView {
+                        cover: crate::guide::CoverVocalStep::Analyzing { percent },
+                        load_enabled: true,
+                        snap_to_semitone: &mut snap,
+                        scale: &scale,
+                        correction: crate::guide::CorrectionView {
+                            key: None,
+                            strength: &mut strength,
+                            can_apply: false,
+                            can_clear: false,
+                            result: None,
+                            notices: Vec::new(),
+                        },
+                    },
+                );
+            });
+        harness.run();
+        let sentences: Vec<String> = harness
+            .root()
+            .children_recursive()
+            .filter(|node| node.accesskit_node().role() == Role::Label)
+            .filter_map(|node| node_text(&node))
+            .filter(|text| text.starts_with("音符に分けています"))
+            .collect();
+        assert_eq!(sentences, vec![expected.to_string()], "percent = {percent}");
+        assert!(
+            harness
+                .query_all_by_role_and_label(Role::Button, "＋ 追加")
+                .next()
+                .is_some(),
+            "percent = {percent}: ボタンは `＋ 追加`"
+        );
+    }
+}
+
 #[test]
 fn gc2_karaoke_step_has_only_the_load_button() {
     let mut fixture = Fixture::new("gc2");
@@ -1356,6 +1418,17 @@ fn gc2_karaoke_step_has_only_the_load_button() {
     fixture.click_at(button.center());
     assert_eq!(fixture.dialog.answers.lock().unwrap().len(), 0);
     assert_eq!(fixture.track_count(), 1);
+    let second = fixture.tmp.write("karaoke2.wav", &one_note_wav());
+    fixture.dialog.push(Some(second));
+    let (button, _) = must_part(fixture.guide_step_part(1, Role::Button, "読み込む…"));
+    fixture.click_at(button.center());
+    assert_eq!(fixture.dialog.answers.lock().unwrap().len(), 0);
+    fixture.wait_jobs();
+    assert_eq!(
+        fixture.roles(),
+        vec![TrackRole::Karaoke, TrackRole::Karaoke],
+        "もう一度押すと、カラオケ音源が 2 つになる"
+    );
 }
 
 /// 閉じる処理の最中は、①-2 の `読み込む…` が無効で、押しても読み込みを始めない。

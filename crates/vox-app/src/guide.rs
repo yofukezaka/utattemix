@@ -145,7 +145,8 @@ pub enum CoverVocalStep {
     /// 歌ってみたボーカルのトラックがない。
     NoVocal,
     /// 表示対象の解析のジョブが動いている (解析結果を持っていても、こちらを使う)。 `percent` はそのジョブの進捗
-    /// (0〜100。 ステータス表示の行と同じ値)。
+    /// (0〜100。 ステータス表示の行と同じ `entry.percent`)。 ただし、同じフレームでも 1 段ずれることがある。 ステータス表示の行は
+    /// `jobs()` のスナップショットを読み、①-1 は描くときに読み直す (`cover_vocal_step`) ため。
     Analyzing { percent: u8 },
     /// 表示対象が解析結果を持つ。 `notes` は表示対象の音符の数。
     Analyzed { notes: usize },
@@ -183,7 +184,7 @@ pub fn cover_vocal_step(session: &Session, selected: Option<TrackId>) -> CoverVo
 /// `show` が返す、描いたガイドの結果。
 #[derive(Debug, Default, Clone, Copy)]
 pub struct GuideOutput {
-    /// `読み込む…` か `＋ 追加` が押された。
+    /// ① の手順 1 の `読み込む…` か `＋ 追加` が押された (役割は歌ってみたボーカル)。
     pub load_requested: bool,
     /// ① の手順 2 の `読み込む…` が押された (役割はカラオケ音源)。
     pub karaoke_load_requested: bool,

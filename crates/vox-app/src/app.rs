@@ -470,12 +470,17 @@ impl VoxApp {
         }
     }
 
-    /// 全体の補正か取り消しを実行し、結果の行を置く。 ①-3 のボタンと「補正」メニューが同じ操作を通る。 処理の順は次のとおり。
+    /// 全体の補正か取り消しを実行し、結果の行を置く。 ①-3 のボタンと「補正」メニューが同じ操作を通る。
+    /// トランザクション (ドラッグ) の最中は何もしない。 最中に押されると、数える版 (最後に commit した版) と適用される版
+    /// (ドラッグの仮の版) がずれるため。 `set_selected_notes_muted` などの音符の操作と同じである。 処理の順は次のとおり。
     /// 1. 入力中の欄があれば確定する
     /// 2. 最後に commit した版で、補正の数を数える (有効の条件もこの数で決める。 押せない状態なら何もしない)
     /// 3. `ApplyPitchCorrection` (選んでいる強さの補正率) か `ClearPitchCorrection` を適用する
     /// 4. 結果の行を、新しい結果に替える (ドキュメントが変わらず履歴が増えなくても出す)
     pub(crate) fn run_correction(&mut self, request: CorrectionRequest) {
+        if self.session.in_transaction() {
+            return;
+        }
         self.commit_pending_input();
         let counts = pitch_correction_counts(self.session.committed_document());
         let (result, command) = match request {

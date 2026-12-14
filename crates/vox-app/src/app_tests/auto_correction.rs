@@ -15,7 +15,7 @@ use vox_core::{
 };
 
 use super::guide::{STAGES, must_part, two_note_wav};
-use super::note_selection::ids;
+use super::pitch_move::{RecordingStorage, contains_ignore_case, files_under};
 use super::vocal_editor::{RATE, note};
 use super::*;
 use crate::auto_correction::{
@@ -673,23 +673,18 @@ fn gc6_clear_after_zero_percent_selected_notes_counts_two() {
         "gc6-zero",
         &[plain(&[Kind::Plain, Kind::Plain, Kind::Plain])],
     );
-    let track = fixture.track_id(0);
-    // 「詳細」の欄は別の Task。 ここでは、補正率 0% で 2 つの音符だけを補正したのと同じ状態をコマンドで作る
-    assert!(
-        fixture
-            .session_mut()
-            .apply(Command::ApplyPitchCorrectionToNotes {
-                track,
-                notes: ids(&[1, 2]),
-                amount: 0.0,
-            })
-    );
-    fixture.harness.run();
+    // 「詳細」で 2 つの音符を選び、補正率を 0% にして押す (画面の経路)
+    fixture.show_detail();
+    fixture.select_notes_of(0, &[1, 2]);
+    fixture.set_percent(0.0);
+    assert_eq!(fixture.app().correction_percent(), 0);
+    fixture.press_detail(APPLY_SELECTED);
     assert_eq!(
         fixture.autos(0),
         vec![(1, Some(6040.0)), (2, Some(6040.0)), (3, None)],
         "補正率 0% でも補正の値を書く"
     );
+    fixture.show_guide();
     assert!(fixture.step_button_enabled(CLEAR));
     fixture.press_step(CLEAR);
     assert_eq!(
@@ -958,7 +953,55 @@ fn gc8_result_row_and_notices_wrap_in_the_narrowest_side_pane() {
     }
 }
 
-// ---- GC11: 強さは差し替えで変わらず、起動し直すと戻る ----
+// ---- GC11: 強さと補正率は差し替えで変わらず、保存されず、起動し直すと戻る ----
+
+/// 強さ (`弱い`) と補正率 (50%) の値が書かれる形跡の語。 大文字と小文字は区別しない。
+const PERSISTED_NEEDLES: [&str; 4] = ["weak", "弱い", "strength", "percent"];
+
+impl Fixture {
+    /// 保存したプロジェクト `saved` のどのファイルにも、アプリの設定のフォルダのどのファイルにも、`eframe::App::save` の
+    /// 書き込みにも、強さと補正率の値が書かれていないことを確かめる。
+    fn assert_correction_values_not_persisted(&mut self, saved: &Path) {
+        let project_files = files_under(saved);
+        assert!(
+            project_files.iter().any(|(name, _)| name == "project.json"),
+            "保存で project.json が書かれている: {:?}",
+            project_files
+                .iter()
+                .map(|(name, _)| name)
+                .collect::<Vec<_>>()
+        );
+        let settings_files = files_under(&self.tmp.path().join("settings"));
+        for (name, bytes) in project_files.iter().chain(&settings_files) {
+            for needle in PERSISTED_NEEDLES {
+                assert!(
+                    !contains_ignore_case(bytes, needle),
+                    "{name} に {needle} がない"
+                );
+            }
+        }
+        // eframe の永続化の保存先にも書かれない
+        let mut storage = RecordingStorage::default();
+        eframe::App::save(self.harness.state_mut(), &mut storage);
+        for (key, value) in &storage.writes {
+            for needle in PERSISTED_NEEDLES {
+                assert!(
+                    !contains_ignore_case(key.as_bytes(), needle)
+                        && !contains_ignore_case(value.as_bytes(), needle),
+                    "永続化の保存先に書いたキー {key} と値に {needle} がない"
+                );
+            }
+        }
+    }
+
+    /// 同じ設定のフォルダで、新しいアプリを起動し直す。
+    fn restart_with_same_settings(&self, label: &str) -> Fixture {
+        let settings_dir = self.tmp.path().join("settings");
+        Fixture::with_config(label, move |config, _| {
+            config.settings_dir = settings_dir;
+        })
+    }
+}
 
 #[test]
 fn gc11_strength_survives_new_and_open_but_not_restart() {
@@ -978,8 +1021,12 @@ fn gc11_strength_survives_new_and_open_but_not_restart() {
         80,
         "強さを変えても補正率は変わらない"
     );
+    fixture.show_detail();
+    fixture.set_percent(50.0);
+    fixture.show_guide();
 
     let song = fixture.save_as("song");
+    fixture.assert_correction_values_not_persisted(&song);
     fixture.file_item("新規プロジェクト");
     assert_eq!(
         fixture.app().correction_strength(),
@@ -999,12 +1046,13 @@ fn gc11_strength_survives_new_and_open_but_not_restart() {
         CorrectionStrength::Weak
     );
 
-    // 起動し直す (新しい `Fixture`) と `ふつう`
-    let restarted = Fixture::new("gc11-restart");
+    // 同じ設定のフォルダで起動し直すと、強さは `ふつう`、補正率は 80
+    let restarted = fixture.restart_with_same_settings("gc11-restart");
     assert_eq!(
         restarted.app().correction_strength(),
         CorrectionStrength::Normal
     );
+    assert_eq!(restarted.app().correction_percent(), 80);
 }
 
 // ---- Review Focus 1〜3 ----
@@ -1088,6 +1136,47 @@ fn undo_of_another_edit_clears_the_result_row() {
     assert_eq!(fixture.app().correction_result_text(), None);
     assert_eq!(fixture.step_sentences(), Vec::<String>::new());
     assert_eq!(fixture.autos(0), autos, "補正の値は残る");
+}
+
+#[test]
+fn run_correction_does_nothing_during_a_transaction() {
+    let mut fixture = Fixture::correction_fixture("rf4", &[plain(&[Kind::Plain, Kind::Plain])]);
+
+    // 補正がないとき: 全体を補正しても、ドキュメントも結果の行も変わらない
+    let before = Arc::clone(fixture.session().document());
+    let history = fixture.history();
+    assert!(fixture.session_mut().begin_transaction());
+    fixture
+        .harness
+        .state_mut()
+        .run_correction(CorrectionRequest::Apply);
+    assert!(fixture.session().in_transaction(), "トランザクションは続く");
+    assert!(
+        **fixture.session().document() == *before,
+        "最中の補正でドキュメントは変わらない"
+    );
+    assert_eq!(fixture.history(), history);
+    assert_eq!(fixture.app().correction_result_text(), None);
+    fixture.session_mut().discard_transaction();
+
+    // 補正があるとき: 取り消しも、ドキュメントも結果の行も変わらない
+    fixture.press_step(APPLY);
+    let applied = Arc::clone(fixture.session().document());
+    let history = fixture.history();
+    let row = fixture.app().correction_result_text();
+    assert!(row.is_some());
+    assert!(fixture.session_mut().begin_transaction());
+    fixture
+        .harness
+        .state_mut()
+        .run_correction(CorrectionRequest::Clear);
+    assert!(
+        **fixture.session().document() == *applied,
+        "最中の取り消しでドキュメントは変わらない"
+    );
+    assert_eq!(fixture.history(), history);
+    assert_eq!(fixture.app().correction_result_text(), row);
+    fixture.session_mut().discard_transaction();
 }
 
 // ---- GC9・GC11: 「詳細」の `自動補正` の欄 ----
@@ -1309,6 +1398,40 @@ fn gc9_selected_notes_get_their_own_amount_then_the_global_apply_replaces_it() {
 }
 
 #[test]
+fn closing_disables_detail_correction_buttons() {
+    let mut fixture = Fixture::correction_fixture("gc9-closing", &[with_auto(&[Kind::Plain])]);
+    fixture.show_detail();
+    fixture.select_notes_of(0, &[1]);
+    fixture.harness.run();
+    assert!(fixture.detail_button_enabled(APPLY_SELECTED));
+    assert!(fixture.detail_button_enabled(CLEAR_SELECTED));
+    // 未保存の変更がなければ、閉じる要求はそのまま通り、閉じる処理の最中になる
+    fixture.save_as("song");
+    let history = fixture.history();
+    let document = Arc::clone(fixture.session().document());
+
+    fixture.push_close();
+    fixture.harness.step();
+    assert!(
+        !fixture.detail_button_enabled(APPLY_SELECTED),
+        "閉じる途中は無効"
+    );
+    assert!(
+        !fixture.detail_button_enabled(CLEAR_SELECTED),
+        "閉じる途中は無効"
+    );
+    for label in [APPLY_SELECTED, CLEAR_SELECTED] {
+        let (rect, _) = must_part(fixture.side_part(Role::Button, label));
+        fixture.click_at(rect.center());
+    }
+    assert_eq!(fixture.history(), history, "押しても履歴は変わらない");
+    assert!(
+        **fixture.session().document() == *document,
+        "押してもドキュメントは変わらない"
+    );
+}
+
+#[test]
 fn gc9_button_enabled_conditions() {
     // (名前, トラック 0 の音符, 選ぶ識別子, 補正が有効か, 消すが有効か)
     #[allow(clippy::type_complexity)]
@@ -1450,7 +1573,7 @@ fn gc9_clear_of_selected_notes_keeps_the_result_row() {
 
 #[test]
 fn gc11_percent_survives_new_and_open_and_is_independent() {
-    let mut fixture = Fixture::correction_fixture("gc11-percent", &[plain(&[Kind::Plain])]);
+    let mut fixture = Fixture::correction_fixture("gc11-rate", &[plain(&[Kind::Plain])]);
     assert_eq!(fixture.app().correction_percent(), 80);
 
     // 強さを変えても、補正率は変わらない
@@ -1465,8 +1588,9 @@ fn gc11_percent_survives_new_and_open_and_is_independent() {
         CorrectionStrength::Weak
     );
 
-    // 新規・開くの後も 50%
+    // 保存しても、プロジェクトにもアプリの設定にも書かれない。 新規・開くの後も 50%
     let song = fixture.save_as("song");
+    fixture.assert_correction_values_not_persisted(&song);
     fixture.file_item("新規プロジェクト");
     assert_eq!(fixture.app().correction_percent(), 50);
     assert!(fixture.side_part(Role::Label, "50%").is_some());
@@ -1474,9 +1598,13 @@ fn gc11_percent_survives_new_and_open_and_is_independent() {
     assert_eq!(fixture.app().correction_percent(), 50);
     assert_eq!(fixture.rate_slider_value(), Some(50.0));
 
-    // 起動し直す (新しい `Fixture`) と 80%
-    let restarted = Fixture::new("gc11-percent-restart");
+    // 同じ設定のフォルダで起動し直すと、補正率は 80、強さは `ふつう`
+    let restarted = fixture.restart_with_same_settings("gc11-rate-restart");
     assert_eq!(restarted.app().correction_percent(), 80);
+    assert_eq!(
+        restarted.app().correction_strength(),
+        CorrectionStrength::Normal
+    );
 }
 
 // ---- GC10: 「補正」メニュー ----
@@ -1494,10 +1622,29 @@ impl Fixture {
         self.open_menu(&["補正", parent]);
     }
 
+    /// 最後に開いたサブメニュー (最後の `Role::Menu`) の中にある、`child` のボタン。 親のメニューにも同じ名前の項目
+    /// (「補正を取り消す」) があるため、探す範囲をこのサブメニューの子孫に限る。
+    fn submenu_child<'a>(&'a self, child: &'a str) -> Option<egui_kittest::Node<'a>> {
+        let submenu = self
+            .harness
+            .root()
+            .children_recursive()
+            .filter(|node| node.accesskit_node().role() == Role::Menu)
+            .last()?
+            .accesskit_node()
+            .id();
+        self.harness
+            .query_all_by_role_and_label(Role::Button, child)
+            .find(|node| {
+                std::iter::successors(node.accesskit_node().parent(), |parent| parent.parent())
+                    .any(|ancestor| ancestor.id() == submenu)
+            })
+    }
+
     /// 「補正」>`parent` の子 `child` が有効か。 子がなければ失敗する。
     fn correction_child_enabled(&mut self, parent: &str, child: &str) -> bool {
         self.open_correction_submenu(parent);
-        let node = self.menu_item(child);
+        let node = self.submenu_child(child);
         assert!(node.is_some(), "「{parent}」の子に「{child}」がある");
         node.is_some_and(|node| !node.accesskit_node().is_disabled())
     }
@@ -1505,7 +1652,7 @@ impl Fixture {
     /// 「補正」>`parent` の子 `child` を押す。
     fn choose_correction_child(&mut self, parent: &str, child: &str) {
         self.open_correction_submenu(parent);
-        let node = self.menu_item(child);
+        let node = self.submenu_child(child);
         assert!(node.is_some(), "「{parent}」の子に「{child}」がある");
         if let Some(node) = node {
             node.click();
