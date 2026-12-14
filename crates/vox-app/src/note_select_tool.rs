@@ -80,8 +80,6 @@ struct NoteDrag {
 /// 音符を選ぶ操作。
 #[derive(Default)]
 pub struct NoteSelectTool {
-    /// 押している最中か (押してから、離す・取り消すまで)。
-    active: bool,
     /// 押した時点の修飾キー。
     modifiers: Modifiers,
     /// 押した位置にあった音符の本体 (重なるときは、後に描いた (前面の) 音符)。
@@ -95,18 +93,12 @@ pub struct NoteSelectTool {
 }
 
 impl NoteSelectTool {
-    /// 押している最中か。
-    pub fn is_active(&self) -> bool {
-        self.active
-    }
-
     /// ドラッグの最中の四角。 ドラッグでなければ `None`。
     pub fn band(&self) -> Option<Rect> {
         self.band
     }
 
     fn finish(&mut self) {
-        self.active = false;
         self.band = None;
         self.before = None;
         self.drag = None;
@@ -204,7 +196,6 @@ impl EditTool for NoteSelectTool {
     }
 
     fn on_press(&mut self, _session: &mut Session, env: &mut NoteSelectEnv<'_>, press: Pos2) {
-        self.active = true;
         self.band = None;
         self.before = None;
         self.drag = None;

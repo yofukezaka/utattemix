@@ -125,8 +125,8 @@ impl<T: EditTool> ToolMachine<T> {
         }
     }
 
-    /// 今の状態 (テストが読む)。
-    #[cfg(test)]
+    /// 今の状態。 操作の最中か (`Idle` でないか) は、ツールの旗でなくこの状態で判定する (ドラッグを始められずに離した
+    /// 場合も、状態は `Idle` に戻る)。
     pub fn state(&self) -> ToolState {
         self.state
     }

@@ -1431,6 +1431,80 @@ fn pm8_a_right_press_during_a_drag_changes_nothing() {
 }
 
 #[test]
+fn pm8_a_press_that_could_not_begin_a_drag_does_not_block_the_next_right_click() {
+    // 音符を押したあと、4 px 動かす前に Esc で選択を解除すると、ドラッグを始められない (動かす音符がない)。
+    // そのまま動かして離しても、操作は終わっている。 次の右クリックでメニューが開く
+    let mut fixture = three_notes_fixture("pm8-no-begin");
+    let history = fixture.history();
+    let press = at(&fixture, A_BODY.0, A_BODY.1);
+    fixture.press_with(press, NONE);
+    assert_eq!(selected(&fixture).0, ids(&[1]), "押した時点で A を選ぶ");
+    fixture.press_escape_once();
+    assert_eq!(selected(&fixture), (ids(&[]), None), "Esc で選択が空になる");
+    fixture.move_to(fixture.dragged_to(A_BODY, PX_PER_SEMITONE));
+    assert!(
+        !fixture.session().in_transaction(),
+        "動かす音符がないのでドラッグにならない"
+    );
+    fixture.release_with(fixture.dragged_to(A_BODY, PX_PER_SEMITONE), NONE);
+    fixture.harness.run();
+    assert_eq!(fixture.history(), history);
+
+    fixture.right_click(at(&fixture, B_BODY.0, B_BODY.1));
+
+    assert_eq!(selected(&fixture), (ids(&[2]), Some(NoteId(2))));
+    assert!(fixture.popup_is_open(), "メニューが開く");
+    assert_eq!(fixture.popup_labels(), [RESET_LABEL]);
+}
+
+#[test]
+fn pm8_a_band_drag_closes_the_open_menu() {
+    // 空いた場所から範囲選択をドラッグしている最中は、開いているメニューを閉じる (トランザクションは使わない)
+    let mut fixture = three_notes_fixture("pm8-band-menu");
+    fixture.right_click(at(&fixture, A_BODY.0, A_BODY.1));
+    assert!(fixture.popup_is_open(), "メニューが開いている");
+
+    let press = at(&fixture, EMPTY_SPOT.0, EMPTY_SPOT.1);
+    fixture.press_with(press, NONE);
+    fixture.move_to(at(&fixture, EMPTY_SPOT.0 + 30.0, EMPTY_SPOT.1 + 30.0));
+    fixture.harness.run();
+    assert!(
+        !fixture.session().in_transaction(),
+        "範囲選択はトランザクションを使わない"
+    );
+    assert!(!fixture.popup_is_open(), "範囲選択の最中はメニューが閉じる");
+
+    fixture.release_with(at(&fixture, EMPTY_SPOT.0 + 30.0, EMPTY_SPOT.1 + 30.0), NONE);
+    fixture.harness.run();
+}
+
+#[test]
+fn pm8_a_transaction_without_the_note_select_tool_closes_the_open_menu() {
+    // `note_select` を使わずにトランザクションを始める操作 (タイムラインでトラックの開始位置をドラッグする) の最中も、
+    // 開いているメニューを閉じる
+    let mut fixture = three_notes_fixture("pm8-lane-menu");
+    fixture.right_click(at(&fixture, A_BODY.0, A_BODY.1));
+    assert!(fixture.popup_is_open(), "メニューが開いている");
+
+    let press = fixture.lane_pos(100.0, 0);
+    fixture.harness.hover_at(press);
+    fixture.harness.drag_at(press);
+    fixture.harness.run();
+    let moved = fixture.lane_pos(150.0, 0);
+    fixture.harness.hover_at(moved);
+    fixture.harness.run();
+    assert!(fixture.session().in_transaction(), "レーンのドラッグの最中");
+    assert!(
+        !fixture.popup_is_open(),
+        "トランザクションの最中はメニューが閉じる"
+    );
+
+    fixture.harness.drop_at(moved);
+    fixture.harness.run();
+    assert!(!fixture.session().in_transaction());
+}
+
+#[test]
 fn pm8_a_drag_closes_the_open_menu_and_pushes_only_the_drag_step() {
     // メニューを開いたまま音符をドラッグすると、トランザクションの最中はメニューを閉じる
     // (キーボードで項目を実行すると、`Session::apply` に溜まって、離したあとに余計な段が積まれる)

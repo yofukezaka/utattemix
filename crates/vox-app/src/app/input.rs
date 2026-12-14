@@ -12,7 +12,7 @@ use vox_core::{Cents, Command, Seconds, TrackId};
 
 use super::menu::EditAction;
 use super::{Layout, VoxApp};
-use crate::edit_tool::{CancelKind, ToolEvent};
+use crate::edit_tool::{CancelKind, ToolEvent, ToolState};
 use crate::inspector::SliderLayouts;
 use crate::lower_pane::LowerBorderEnv;
 use crate::note_select_tool::{NoteSelectEnv, selected_notes};
@@ -264,15 +264,21 @@ impl VoxApp {
     /// 何も起こらない。 右の領域の外へ出ても、押している間は届け続ける。
     fn send_to_note_select(&mut self, event: ToolEvent, modifiers: Modifiers) {
         // 押下は、`cancel_note_select_press` で前の押下を取り消したあとに届く
-        if !matches!(event, ToolEvent::Press(_)) && !self.note_select.tool_mut().is_active() {
+        if !matches!(event, ToolEvent::Press(_)) && !self.note_select_pressed() {
             return;
         }
         self.run_note_select(event, modifiers);
     }
 
+    /// 音符を選ぶ操作が、押している最中 (状態機械が `Idle` でない) か。 ドラッグを始められずに離した場合は、状態機械が
+    /// `Idle` に戻るので、偽になる。
+    pub(super) fn note_select_pressed(&self) -> bool {
+        self.note_select.state() != ToolState::Idle
+    }
+
     /// 離されずに残っている音符の選択の操作 (押したまま) があれば、その時点の状態で確定して終える。
     fn cancel_note_select_press(&mut self) {
-        if self.note_select.tool_mut().is_active() {
+        if self.note_select_pressed() {
             self.run_note_select(ToolEvent::Cancel(CancelKind::Commit), Modifiers::NONE);
         }
     }
@@ -302,7 +308,7 @@ impl VoxApp {
     /// 変えない。 左ボタンで押している最中の操作 (ドラッグなど) とトランザクションの最中は、何もしない。
     /// 修飾キーは見ない。
     fn on_secondary_press(&mut self, ctx: &egui::Context, pos: Pos2) {
-        if self.note_select.tool_mut().is_active() || self.session.in_transaction() {
+        if self.note_select_pressed() || self.session.in_transaction() {
             return;
         }
         if !panels::is_base_layer_at(ctx, pos) || self.over_panel_border(pos) {

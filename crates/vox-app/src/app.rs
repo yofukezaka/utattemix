@@ -719,10 +719,7 @@ impl VoxApp {
         };
         let ctx = ui.ctx();
         let id = note_menu_id();
-        if self.session.in_transaction()
-            || self.note_select.tool_mut().is_active()
-            || self.shutting_down()
-        {
+        if self.session.in_transaction() || self.note_select_pressed() || self.shutting_down() {
             egui::Popup::close_id(ctx, id);
             self.note_menu = None;
             return;
