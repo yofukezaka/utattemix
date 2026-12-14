@@ -668,11 +668,100 @@ fn sm12_playback_of_a_split_note_is_bit_identical_to_the_source() {
         "分割したフレーズは再解析の後も残る"
     );
 
+    // レンダリングは起きず、再生の列は音源の全体を参照する 1 要素
+    assert_plays_the_source_without_rendering(&mut loaded, &source);
+}
+
+/// レンダリングのジョブが 1 つも始まらず、トラックの再生の列が `0..48000` の `Source` の 1 要素で、再生の出力が
+/// `source` とビット単位で同じであること。
+#[track_caller]
+fn assert_plays_the_source_without_rendering(loaded: &mut Loaded, source: &[f32]) {
+    use vox_engine::SegmentContent;
+    use vox_model::{SourceFrame, SourceRange};
+
+    loaded.pump();
+    assert_eq!(loaded.session.render_jobs_started_for_test(), 0);
+    let track = &loaded.session.playback().snapshot().tracks[0];
+    assert_eq!(track.segments.len(), 1, "再生の列の要素の数");
+    assert_eq!(
+        track.segments[0].range,
+        SourceRange {
+            start: SourceFrame(0),
+            end: SourceFrame(48000),
+        }
+    );
+    assert!(matches!(
+        track.segments[0].content,
+        SegmentContent::Source(_)
+    ));
+
     // 再生の出力は元の音源とビット単位で同じ
     let out = loaded.play_from_the_start(100, 0);
-    assert_bit_identical(&out.left, &source, "左");
-    assert_bit_identical(&out.right, &source, "右");
+    assert_bit_identical(&out.left, source, "左");
+    assert_bit_identical(&out.right, source, "右");
     assert_not_silent(&out.left, "左");
+}
+
+#[test]
+fn sm12_playback_of_merged_notes_is_the_source_without_rendering() {
+    use vox_model::NoteId;
+    use vox_testkit::{SynthNote, note_sequence};
+    const LONG: usize = 48000;
+    let tmp = TempDir::new("null");
+    let source = note_sequence(
+        RATE,
+        1.0,
+        &[
+            SynthNote {
+                start: 0.1,
+                end: 0.5,
+                cents: 6900.0,
+            },
+            SynthNote {
+                start: 0.5,
+                end: 0.9,
+                cents: 7100.0,
+            },
+        ],
+    );
+    let path = tmp.write("merge.wav", &wav_f32(1, RATE, &source));
+    let mut loaded = Loaded::load_with(&tmp, &path, LONG, None, true);
+
+    // 中心音高の違う 2 つの音符 (解析の結果をそのまま使うので、手で直した値はない)
+    let analysis = loaded.session.document().tracks()[0]
+        .analysis
+        .clone()
+        .expect("解析の結果を反映している");
+    let notes: Vec<_> = analysis
+        .phrases
+        .iter()
+        .flat_map(|phrase| phrase.notes().iter().cloned())
+        .collect();
+    assert_eq!(notes.len(), 2, "音符が 2 つ");
+    assert_ne!(notes[0].center.base, notes[1].center.base);
+    assert_eq!(
+        notes[0].src.end, notes[1].src.start,
+        "2 つの音符は接している"
+    );
+    let ids: Vec<NoteId> = notes.iter().map(|note| note.id).collect();
+
+    assert!(loaded.session.apply(Command::MergeNotes {
+        track: loaded.track,
+        notes: ids,
+    }));
+    let merged = loaded.session.document().tracks()[0]
+        .analysis
+        .clone()
+        .expect("解析の結果がある");
+    let merged_notes: Vec<_> = merged
+        .phrases
+        .iter()
+        .flat_map(|phrase| phrase.notes().iter())
+        .collect();
+    assert_eq!(merged_notes.len(), 1, "結合して 1 つ");
+    assert!(merged_notes[0].boundaries_edited);
+
+    assert_plays_the_source_without_rendering(&mut loaded, &source);
 }
 
 // ---- P12 (f046): ピッチマークを求めた後の再生 ----
