@@ -1087,3 +1087,392 @@ fn undo_of_another_edit_clears_the_result_row() {
     assert_eq!(fixture.step_sentences(), Vec::<String>::new());
     assert_eq!(fixture.autos(0), autos, "補正の値は残る");
 }
+
+// ---- GC9・GC11: 「詳細」の `自動補正` の欄 ----
+
+const SECTION: &str = "自動補正";
+const RATE_LABEL: &str = "補正率";
+const APPLY_SELECTED: &str = "選択中の音符を補正";
+const CLEAR_SELECTED: &str = "選択中の音符の補正を消す";
+
+impl Fixture {
+    /// 右ペインの中の、役割が `role` で文言が `label` のノード。
+    fn side_node(&self, role: Role, label: &str) -> Option<egui_kittest::Node<'_>> {
+        let side = self.app().layout().side_pane?;
+        self.harness
+            .root()
+            .children_recursive()
+            .filter(|node| {
+                node.accesskit_node().bounding_box().is_some()
+                    && side.contains(node.rect().center())
+            })
+            .find(|node| {
+                node.accesskit_node().role() == role && node_text(node).as_deref() == Some(label)
+            })
+    }
+
+    /// 右ペインの中の、役割が `role` で文言が `label` のノードの (位置、無効か)。
+    fn side_part(&self, role: Role, label: &str) -> Option<(egui::Rect, bool)> {
+        self.side_node(role, label)
+            .map(|node| (node.rect(), node.accesskit_node().is_disabled()))
+    }
+
+    /// 「詳細」の `label` のボタンが有効か。 ボタンがなければ失敗する。
+    fn detail_button_enabled(&self, label: &str) -> bool {
+        !must_part(self.side_part(Role::Button, label)).1
+    }
+
+    /// 「詳細」の `label` のボタンを押す。
+    fn press_detail(&mut self, label: &str) {
+        let (rect, _) = must_part(self.side_part(Role::Button, label));
+        self.click_at(rect.center());
+        self.harness.run_steps(3);
+    }
+
+    /// 補正率のスライダーを、読み上げの経路で `percent` にする。
+    fn set_percent(&mut self, percent: f64) {
+        let node = self.side_node(Role::Slider, RATE_LABEL);
+        assert!(node.is_some(), "補正率のスライダーがある");
+        if let Some(node) = node {
+            node.set_value_accesskit(percent);
+        }
+        self.harness.run();
+    }
+
+    /// 補正率のスライダーにフォーカスして、キー `key` を `times` 回押す。
+    fn press_key_on_rate_slider(&mut self, key: Key, times: usize) {
+        let node = self.side_node(Role::Slider, RATE_LABEL);
+        assert!(node.is_some(), "補正率のスライダーがある");
+        if let Some(node) = node {
+            node.focus();
+        }
+        self.harness.run();
+        for _ in 0..times {
+            self.harness.key_press(key);
+            self.harness.run();
+        }
+    }
+
+    /// 補正率のスライダーの読み上げの値。
+    fn rate_slider_value(&self) -> Option<f64> {
+        self.side_node(Role::Slider, RATE_LABEL)
+            .and_then(|node| node.accesskit_node().numeric_value())
+    }
+
+    /// 表示対象のトラック `index` の `ids` の音符を選ぶ (起点は先頭)。
+    fn select_notes_of(&mut self, index: usize, ids: &[u64]) {
+        let track = self.track_id(index);
+        let notes: Vec<NoteId> = ids.iter().copied().map(NoteId).collect();
+        let anchor = notes.first().copied();
+        self.set_note_selection(|selection| {
+            selection.clear();
+            if let Some(anchor) = anchor {
+                selection.select_notes(track, notes, anchor);
+            }
+        });
+    }
+}
+
+/// 補正の値の期待値 (`expected`) と実際の値が、1e-9 以内で一致するか。
+#[track_caller]
+fn assert_autos_close(
+    actual: Vec<(u64, Option<f64>)>,
+    expected: &[(u64, Option<f64>)],
+    what: &str,
+) {
+    assert_eq!(actual.len(), expected.len(), "{what}: 音符の数");
+    for ((id, actual), (expected_id, expected)) in actual.iter().zip(expected) {
+        assert_eq!(id, expected_id, "{what}: 識別子");
+        match (actual, expected) {
+            (Some(actual), Some(expected)) => assert!(
+                (actual - expected).abs() < 1e-9,
+                "{what}: 音符 {id} は {expected} のはず ({actual})"
+            ),
+            _ => assert_eq!(actual, expected, "{what}: 音符 {id}"),
+        }
+    }
+}
+
+#[test]
+fn gc9_section_layout_and_slider_range() {
+    let mut fixture = Fixture::correction_fixture("gc9-layout", &[plain(&[Kind::Plain])]);
+    fixture.show_detail();
+    let history = fixture.history();
+    let side = must(fixture.app().layout().side_pane, "side_pane");
+
+    // 「音符」の欄の下に、見出し → 補正率の行 (文字・スライダー・値) → 2 つのボタンが上から順に並ぶ
+    let note_heading = must_part(fixture.side_part(Role::Label, "音符")).0;
+    let draw_curve = must_part(fixture.side_part(Role::CheckBox, "カーブを描く")).0;
+    let heading = must_part(fixture.side_part(Role::Label, SECTION)).0;
+    let rate_text = must_part(fixture.side_part(Role::Label, RATE_LABEL)).0;
+    let slider = must_part(fixture.side_part(Role::Slider, RATE_LABEL)).0;
+    let value = must_part(fixture.side_part(Role::Label, "80%")).0;
+    let apply = must_part(fixture.side_part(Role::Button, APPLY_SELECTED)).0;
+    let clear = must_part(fixture.side_part(Role::Button, CLEAR_SELECTED)).0;
+    assert!(note_heading.bottom() <= draw_curve.top());
+    assert!(draw_curve.bottom() <= heading.top(), "「音符」の欄の下");
+    assert!(heading.bottom() <= rate_text.top());
+    for part in [slider, value] {
+        assert!(
+            (part.center().y - rate_text.center().y).abs() <= 6.0,
+            "同じ行"
+        );
+    }
+    assert!(rate_text.right() <= slider.left() && slider.right() <= value.left());
+    assert!(rate_text.bottom() <= apply.top());
+    assert!(apply.bottom() <= clear.top(), "ボタンは上から下に 1 つずつ");
+    assert!(
+        clear.bottom() <= side.bottom() - 8.0,
+        "欄の余白 8 px を含めて、右ペインの下端に収まる"
+    );
+    assert_eq!(fixture.app().correction_percent(), 80);
+    assert_eq!(fixture.rate_slider_value(), Some(80.0));
+
+    // 右ペインを最小の幅にしても、行の右端とボタンの右端は内側
+    fixture.narrow_side_pane();
+    let side = must(fixture.app().layout().side_pane, "side_pane");
+    for (role, label) in [
+        (Role::Label, "80%"),
+        (Role::Slider, RATE_LABEL),
+        (Role::Button, APPLY_SELECTED),
+        (Role::Button, CLEAR_SELECTED),
+    ] {
+        let rect = must_part(fixture.side_part(role, label)).0;
+        assert!(
+            rect.right() <= side.right(),
+            "「{label}」の右端は右ペインの内側: {rect:?} {side:?}"
+        );
+    }
+
+    // 0% で左へ動かしても 0%
+    fixture.set_percent(0.0);
+    assert_eq!(fixture.app().correction_percent(), 0);
+    fixture.press_key_on_rate_slider(Key::ArrowLeft, 1);
+    assert_eq!(fixture.app().correction_percent(), 0);
+    assert!(fixture.side_part(Role::Label, "0%").is_some());
+    // 100% で右へ動かしても 100%
+    fixture.set_percent(100.0);
+    assert_eq!(fixture.app().correction_percent(), 100);
+    fixture.press_key_on_rate_slider(Key::ArrowRight, 1);
+    assert_eq!(fixture.app().correction_percent(), 100);
+    assert!(fixture.side_part(Role::Label, "100%").is_some());
+    // 1 回で 1% (80% → 81% → 80%)
+    fixture.set_percent(80.0);
+    fixture.press_key_on_rate_slider(Key::ArrowRight, 1);
+    assert_eq!(fixture.app().correction_percent(), 81);
+    assert!(fixture.side_part(Role::Label, "81%").is_some());
+    fixture.press_key_on_rate_slider(Key::ArrowLeft, 1);
+    assert_eq!(fixture.app().correction_percent(), 80);
+
+    assert_eq!(
+        fixture.history(),
+        history,
+        "スライダーを動かしても履歴は増えない"
+    );
+}
+
+#[test]
+fn gc9_selected_notes_get_their_own_amount_then_the_global_apply_replaces_it() {
+    let mut fixture = Fixture::correction_fixture("gc9-own", &[plain(&[Kind::Plain; 4])]);
+    // ふつう (0.8) で全体を補正する。 基準 6040 セントの音符は、6000 との差の 8 割だけ寄る
+    fixture.press_step(APPLY);
+    let all_normal: Vec<(u64, Option<f64>)> = (1..=4).map(|id| (id, Some(6008.0))).collect();
+    assert_autos_close(fixture.autos(0), &all_normal, "全体の補正の後");
+    let row = fixture.app().correction_result_text();
+    assert!(row.is_some());
+
+    // 2 つの音符を選び、30% にして押す: その 2 つだけが 0.3 の値になる
+    fixture.show_detail();
+    fixture.select_notes_of(0, &[1, 2]);
+    fixture.set_percent(30.0);
+    let history = fixture.history();
+    fixture.press_detail(APPLY_SELECTED);
+    assert_autos_close(
+        fixture.autos(0),
+        &[
+            (1, Some(6028.0)),
+            (2, Some(6028.0)),
+            (3, Some(6008.0)),
+            (4, Some(6008.0)),
+        ],
+        "選んだ 2 つの音符の補正の後",
+    );
+    assert_eq!(fixture.history(), history + 1);
+
+    // 全体の補正を押すと、2 つも 0.8 の値になる
+    fixture.show_guide();
+    fixture.press_step(APPLY);
+    assert_autos_close(fixture.autos(0), &all_normal, "もう一度全体を補正した後");
+    assert_eq!(fixture.history(), history + 2);
+}
+
+#[test]
+fn gc9_button_enabled_conditions() {
+    // (名前, トラック 0 の音符, 選ぶ識別子, 補正が有効か, 消すが有効か)
+    #[allow(clippy::type_complexity)]
+    let cases: Vec<(&str, Vec<Spec>, Vec<u64>, bool, bool)> = vec![
+        (
+            "選んだ音符 0 個",
+            plain(&[Kind::Plain]),
+            vec![],
+            false,
+            false,
+        ),
+        (
+            "選んだ音符 1 個・補正の値なし",
+            plain(&[Kind::Plain]),
+            vec![1],
+            true,
+            false,
+        ),
+        (
+            "選んだ音符 1 個・補正の値あり",
+            with_auto(&[Kind::Plain]),
+            vec![1],
+            true,
+            true,
+        ),
+        (
+            "手で音高を直した音符だけ・補正の値あり",
+            with_auto(&[Kind::HandPitch]),
+            vec![1],
+            true,
+            true,
+        ),
+        (
+            "無音の音符だけ・補正の値あり",
+            with_auto(&[Kind::Muted]),
+            vec![1],
+            true,
+            true,
+        ),
+        (
+            "描いたカーブの音符だけ・補正の値あり",
+            with_auto(&[Kind::Curve]),
+            vec![1],
+            true,
+            false,
+        ),
+        (
+            "補正の値のない音符だけ (手で直した音符)",
+            plain(&[Kind::HandPitch, Kind::Muted]),
+            vec![1, 2],
+            true,
+            false,
+        ),
+        (
+            "補正の値のある音符と、ない音符",
+            vec![(Kind::Plain, true), (Kind::Plain, false)],
+            vec![1, 2],
+            true,
+            true,
+        ),
+        (
+            "補正の値のある音符を選んでいない",
+            vec![(Kind::Plain, true), (Kind::Plain, false)],
+            vec![2],
+            true,
+            false,
+        ),
+    ];
+    for (name, specs, selected, apply, clear) in cases {
+        let mut fixture = Fixture::correction_fixture("gc9-enabled", &[specs]);
+        fixture.click_row(0);
+        fixture.show_detail();
+        fixture.select_notes_of(0, &selected);
+        assert_eq!(
+            fixture.detail_button_enabled(APPLY_SELECTED),
+            apply,
+            "{name}: 補正"
+        );
+        assert_eq!(
+            fixture.detail_button_enabled(CLEAR_SELECTED),
+            clear,
+            "{name}: 消す"
+        );
+    }
+
+    // 選んだ音符が表示対象と違うトラックのものなら、どちらも無効
+    let mut fixture = Fixture::correction_fixture(
+        "gc9-other-track",
+        &[
+            with_auto(&[Kind::Plain]),
+            with_auto(&[Kind::Plain, Kind::Plain]),
+        ],
+    );
+    fixture.click_row(0);
+    fixture.show_detail();
+    fixture.select_notes_of(0, &[1]);
+    assert!(fixture.detail_button_enabled(APPLY_SELECTED));
+    assert!(fixture.detail_button_enabled(CLEAR_SELECTED));
+    fixture.select_notes_of(1, &[1]);
+    assert!(
+        !fixture.detail_button_enabled(APPLY_SELECTED),
+        "別のトラックの音符"
+    );
+    assert!(
+        !fixture.detail_button_enabled(CLEAR_SELECTED),
+        "別のトラックの音符"
+    );
+}
+
+#[test]
+fn gc9_clear_of_selected_notes_keeps_the_result_row() {
+    let mut fixture = Fixture::correction_fixture("gc9-row", &[plain(&[Kind::Plain; 3])]);
+    fixture.press_step(APPLY);
+    let row = fixture.app().correction_result_text();
+    assert_eq!(row.as_deref(), Some("3 個の音符を補正しました"));
+    fixture.show_detail();
+    fixture.select_notes_of(0, &[1, 2]);
+
+    // 選んだ音符の補正を消しても、結果の行は変わらない
+    let history = fixture.history();
+    fixture.press_detail(CLEAR_SELECTED);
+    assert_eq!(
+        fixture.autos(0),
+        vec![(1, None), (2, None), (3, Some(6008.0))]
+    );
+    assert_eq!(fixture.history(), history + 1);
+    assert_eq!(fixture.app().correction_result_text(), row);
+
+    // 選んだ音符を補正しても、結果の行は変わらない
+    fixture.press_detail(APPLY_SELECTED);
+    assert_eq!(fixture.history(), history + 2);
+    assert_eq!(fixture.app().correction_result_text(), row);
+    fixture.show_guide();
+    assert_eq!(
+        fixture.step_sentences(),
+        vec!["3 個の音符を補正しました".to_string()]
+    );
+}
+
+#[test]
+fn gc11_percent_survives_new_and_open_and_is_independent() {
+    let mut fixture = Fixture::correction_fixture("gc11-percent", &[plain(&[Kind::Plain])]);
+    assert_eq!(fixture.app().correction_percent(), 80);
+
+    // 強さを変えても、補正率は変わらない
+    fixture.press_step("弱い");
+    assert_eq!(fixture.app().correction_percent(), 80);
+    // 補正率を変えても、強さは変わらない
+    fixture.show_detail();
+    fixture.set_percent(50.0);
+    assert_eq!(fixture.app().correction_percent(), 50);
+    assert_eq!(
+        fixture.app().correction_strength(),
+        CorrectionStrength::Weak
+    );
+
+    // 新規・開くの後も 50%
+    let song = fixture.save_as("song");
+    fixture.file_item("新規プロジェクト");
+    assert_eq!(fixture.app().correction_percent(), 50);
+    assert!(fixture.side_part(Role::Label, "50%").is_some());
+    fixture.open_dir(&song);
+    assert_eq!(fixture.app().correction_percent(), 50);
+    assert_eq!(fixture.rate_slider_value(), Some(50.0));
+
+    // 起動し直す (新しい `Fixture`) と 80%
+    let restarted = Fixture::new("gc11-percent-restart");
+    assert_eq!(restarted.app().correction_percent(), 80);
+}

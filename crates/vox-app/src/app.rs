@@ -20,6 +20,7 @@ use project_flow::{Env, Flow};
 
 use crate::audio_settings_window::AudioSettingsWindow;
 use crate::auto_correction::{self, CorrectionRequest, CorrectionResult, CorrectionStrength};
+use crate::auto_correction_section::{self, AUTO_CORRECTION_SECTION_HEIGHT};
 use crate::cache_settings_window::CacheSettingsWindow;
 use crate::edit_tool::ToolMachine;
 use crate::error_window::ErrorWindow;
@@ -190,8 +191,6 @@ pub struct VoxApp {
     /// ドキュメントの差し替えでは変えない。 「詳細」の補正率 (`correction_percent`) とは別の値。
     correction_strength: CorrectionStrength,
     /// 「詳細」の補正率のスライダーの値 (0〜100 の整数。 %)。 UI 状態で、保存しない。 ドキュメントの差し替えでは変えない。
-    // 「詳細」の補正の欄 (f062 の次の Task) が読む。 それまでは、テストのアクセサだけが読む
-    #[cfg_attr(not(test), allow(dead_code))]
     correction_percent: u8,
     /// ① の手順 3 のボタンか「補正」メニューの全体の補正・取り消しを押した後に出す結果の行。 UI 状態で、保存しない。
     /// Undo・Redo (履歴が動いたとき) とドキュメントの差し替えで消す。 もう一度押したら新しい結果に替える。
@@ -682,17 +681,23 @@ impl VoxApp {
         match self.side_pane_mode {
             SidePaneMode::Detail => {
                 self.clear_stale_selection();
-                // 下に「音符」の欄を置き、残りにインスペクターを描く (どちらも全体に背景を塗る)
-                let section_height = NOTE_SECTION_HEIGHT.min(rects.content.height());
+                // 下から「自動補正」の欄、「音符」の欄を置き、残りにインスペクターを描く (どれも全体に背景を塗る)。
+                // 2 つの欄の高さの和は、中身の高さまでに抑える
+                let auto_height = AUTO_CORRECTION_SECTION_HEIGHT.min(rects.content.height());
+                let section_height = NOTE_SECTION_HEIGHT.min(rects.content.height() - auto_height);
                 let inspector_rect = Rect::from_min_max(
                     rects.content.min,
                     Pos2::new(
                         rects.content.right(),
-                        rects.content.bottom() - section_height,
+                        rects.content.bottom() - auto_height - section_height,
                     ),
                 );
                 let section_rect = Rect::from_min_max(
                     Pos2::new(rects.content.left(), inspector_rect.bottom()),
+                    Pos2::new(rects.content.right(), rects.content.bottom() - auto_height),
+                );
+                let auto_rect = Rect::from_min_max(
+                    Pos2::new(rects.content.left(), section_rect.bottom()),
                     rects.content.max,
                 );
                 let sliders = inspector::show(
@@ -712,6 +717,22 @@ impl VoxApp {
                     draw_curve_enabled,
                     &scales,
                 );
+                let can_apply = self.can_apply_correction_to_selected_notes() && !self.flow.closing;
+                let can_clear = self.can_clear_correction_of_selected_notes() && !self.flow.closing;
+                let correction = auto_correction_section::show(
+                    ui,
+                    auto_rect,
+                    &mut self.correction_percent,
+                    can_apply,
+                    can_clear,
+                );
+                // 選んだ音符への操作は、結果の行を変えない (結果の行は、全体の補正と取り消しだけが置く)
+                if correction.apply {
+                    self.apply_correction_to_selected_notes();
+                }
+                if correction.clear {
+                    self.clear_correction_of_selected_notes();
+                }
                 self.layout.inspector = Some(rects.content);
                 self.layout.volume_slider = sliders.volume;
                 self.layout.pan_slider = sliders.pan;

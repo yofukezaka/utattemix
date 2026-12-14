@@ -169,19 +169,32 @@ impl Fixture {
         self.harness.run();
     }
 
-    /// 右ペインの中身の高さが `target` (px) になるように、ウィンドウの高さを合わせる。
+    /// 右ペインの中身から、下に置いた「自動補正」の欄 (f062。 高さは固定) を除いた四角。 「音符」の欄とインスペクターが入る範囲。
+    fn side_content_above_auto_section(&self) -> egui::Rect {
+        let content = self.inspector_rect();
+        egui::Rect::from_min_max(
+            content.min,
+            egui::pos2(
+                content.right(),
+                content.bottom() - crate::auto_correction_section::AUTO_CORRECTION_SECTION_HEIGHT,
+            ),
+        )
+    }
+
+    /// 右ペインの中身から「自動補正」の欄 (f062。 高さは固定) を除いた高さが `target` (px) になるように、ウィンドウの高さを
+    /// 合わせる。 「自動補正」の欄を足す前の、「音符」の欄とインスペクターだけの右ペインの中身の高さと同じ。
     fn fit_side_content_height(&mut self, target: f32) {
         for _ in 0..3 {
-            let height = self.inspector_rect().height();
+            let height = self.side_content_above_auto_section().height();
             self.size.y += target - height;
             let size = self.size;
             self.harness.set_size(size);
             self.harness.run();
         }
         assert_close(
-            f64::from(self.inspector_rect().height()),
+            f64::from(self.side_content_above_auto_section().height()),
             f64::from(target),
-            "右ペインの中身の高さ",
+            "右ペインの中身の高さ (「自動補正」の欄を除く)",
         );
     }
 }
@@ -593,7 +606,7 @@ fn rf3_a_slider_hidden_by_a_low_window_does_not_react() {
     fixture.select_notes_for_scale(&[1], Some(1));
     // 中身の高さ 80 px: 揺れのスライダーは見え、ふらつきのスライダーは欄の下に切れて見えない
     fixture.fit_side_content_height(80.0);
-    let content = fixture.inspector_rect();
+    let content = fixture.side_content_above_auto_section();
     let hidden = fixture
         .harness
         .get_by_role_and_label(Role::Slider, DRIFT)
@@ -641,7 +654,7 @@ fn rf3_a_partly_hidden_slider_reacts_only_in_the_visible_part() {
     fixture.select_notes_for_scale(&[1], Some(1));
     // 中身の高さ 100 px: ふらつきのスライダーは下の部分が切れて見えない
     fixture.fit_side_content_height(100.0);
-    let content = fixture.inspector_rect();
+    let content = fixture.side_content_above_auto_section();
     let full = fixture
         .harness
         .get_by_role_and_label(Role::Slider, DRIFT)

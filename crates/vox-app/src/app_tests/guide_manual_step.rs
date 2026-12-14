@@ -76,7 +76,7 @@ impl Fixture {
     }
 
     /// 「ガイド」に切り替える。
-    fn show_guide(&mut self) {
+    pub(super) fn show_guide(&mut self) {
         self.click_button("ガイド");
     }
 

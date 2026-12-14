@@ -259,6 +259,65 @@ impl VoxApp {
             .is_some()
     }
 
+    /// 選んだ音符を、「詳細」の補正率 (`correction_percent`) で補正する (`Command::ApplyPitchCorrectionToNotes`)。 全体の補正の結果の行は
+    /// 変えない。 コマンドを適用して履歴を積んだら真。 トランザクションの最中と、選んだ音符がない (表示対象のトラックの音符でない)
+    /// ときは何もせず偽。
+    pub(crate) fn apply_correction_to_selected_notes(&mut self) -> bool {
+        if self.session.in_transaction() {
+            return false;
+        }
+        let Some((track, notes)) = self.selected_notes_of_target() else {
+            return false;
+        };
+        self.commit_pending_input();
+        self.session.apply(Command::ApplyPitchCorrectionToNotes {
+            track,
+            notes,
+            amount: f64::from(self.correction_percent) / 100.0,
+        })
+    }
+
+    /// 選んだ音符の補正の値を消す (`Command::ClearPitchCorrectionOfNotes`)。 全体の補正の結果の行は変えない。 コマンドを適用して
+    /// 履歴を積んだら真。 トランザクションの最中と、選んだ音符がない (表示対象のトラックの音符でない) ときは何もせず偽。
+    pub(crate) fn clear_correction_of_selected_notes(&mut self) -> bool {
+        if self.session.in_transaction() {
+            return false;
+        }
+        let Some((track, notes)) = self.selected_notes_of_target() else {
+            return false;
+        };
+        self.commit_pending_input();
+        self.session
+            .apply(Command::ClearPitchCorrectionOfNotes { track, notes })
+    }
+
+    /// `選択中の音符を補正` の有効。 表示対象のトラックの音符を 1 つ以上選んでいる。
+    pub(crate) fn can_apply_correction_to_selected_notes(&self) -> bool {
+        self.selected_notes_of_target().is_some()
+    }
+
+    /// `選択中の音符の補正を消す` の有効。 選んだ音符のうち、補正の値を持ち、描いたカーブを持たない音符が 1 つ以上ある。
+    pub(crate) fn can_clear_correction_of_selected_notes(&self) -> bool {
+        let document = self.session.document();
+        let Some((track, notes)) = self.selected_notes_of_target() else {
+            return false;
+        };
+        notes_of(document, track).iter().any(|note| {
+            notes.contains(&note.id)
+                && note.center.auto.is_some()
+                && !note.keeps_pitch_correction_on_clear()
+        })
+    }
+
+    /// 表示対象のトラックと、そのトラックの音符として選んでいる音符の識別子。 選んでいる音符が表示対象のトラックのものでない、
+    /// または 1 つもないときは `None`。
+    fn selected_notes_of_target(&self) -> Option<(TrackId, BTreeSet<NoteId>)> {
+        let track = vocal_editor_target(self.selection.track, self.session.document())?;
+        let notes = self.selection.notes.ids();
+        (self.selection.notes.target() == Some(track) && !notes.is_empty())
+            .then(|| (track, notes.clone()))
+    }
+
     /// 選んだ音符への `operation` のコマンドを、今の版に適用できるときだけ返す (対象のトラックも)。
     fn selected_notes_command(&self, operation: SelectedOperation) -> Option<(TrackId, Command)> {
         let document = self.session.document();
