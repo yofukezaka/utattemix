@@ -134,7 +134,7 @@ impl Fixture {
     }
 
     /// 1 つのトラックを読み込み、その行を選ぶ。
-    fn load_and_select(&mut self, name: &str, rate: u32, frames: usize) {
+    pub(super) fn load_and_select(&mut self, name: &str, rate: u32, frames: usize) {
         self.load_wav(name, rate, frames);
         self.click_row(0);
         assert_eq!(self.app().selected_track(), Some(self.track_id(0)));

@@ -37,6 +37,7 @@ mod curve_draw;
 mod guide;
 mod guide_manual_step;
 mod inspector;
+mod key_select;
 mod lane;
 mod logging;
 mod loudness_graph;

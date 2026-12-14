@@ -427,12 +427,14 @@ impl VoxApp {
                 self.session.playhead_frames(),
                 self.session.output_rate(),
             ),
+            key: self.session.document().key(),
         }
     }
 
     /// ツールバーで押されたボタンを実行する。 元に戻す・やり直すは「編集」メニューと同じ操作 (入力中の欄の確定を含む)、
     /// 先頭へは時間ルーラーの時刻 0 のクリックと同じ操作、再生・一時停止は Space と同じ操作である。
-    fn run_toolbar_command(&mut self, command: ToolbarCommand) {
+    /// キーの選択は、入力中の欄を確定してからキーを変える。
+    pub(crate) fn run_toolbar_command(&mut self, command: ToolbarCommand) {
         match command {
             ToolbarCommand::Undo => self.run_edit_action(EditAction::Undo),
             ToolbarCommand::Redo => self.run_edit_action(EditAction::Redo),
@@ -447,6 +449,11 @@ impl VoxApp {
             ToolbarCommand::Stop => self.session.stop(),
             ToolbarCommand::PlayPause => self.toggle_play_pause(),
             ToolbarCommand::SetLoop(looping) => self.session.set_loop(looping),
+            // 入力中の欄があれば先に確定して、欄の値とキーの変更を別々の履歴にする
+            ToolbarCommand::SetKey(key) => {
+                self.commit_pending_input();
+                self.session.apply(Command::SetKey { key });
+            }
         }
     }
 
