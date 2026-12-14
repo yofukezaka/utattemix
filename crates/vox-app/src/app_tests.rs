@@ -33,6 +33,7 @@ mod audio;
 mod autosave;
 mod cache_settings;
 mod calibrate;
+mod curve_draw;
 mod guide;
 mod inspector;
 mod lane;

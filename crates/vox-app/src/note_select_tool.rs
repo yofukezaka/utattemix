@@ -10,17 +10,27 @@
 //!   だけで測り、水平の動きはドラッグにしない。 押した時点の選択は仮の変更で、ドラッグにならずに離したら押す前の選択に
 //!   戻して f051 のクリックの規則を当てる。 動かす間は `SetNoteCenters` で仮の版を作り (トランザクション)、離すと確定する。
 //!
+//! - 「カーブを描く」が ON のとき (f055): 押した点の時刻がどれかの音符の有効なタイミングの範囲 (`[start, end)`) にあれば、
+//!   縦の位置を問わず、その音符のカーブを描く操作になる。 距離は縦横の距離で測り、`DRAG_THRESHOLD_PX` 以上でドラッグ
+//!   (未満で離したら、f051 のクリック)。 ドラッグが始まったら、その音符だけを選んで起点にし、押した点と動かすたびの点
+//!   (時刻は音符の範囲に収めてホップの倍数に丸め、音高は縦軸から求める) を、トランザクションの `DrawNoteCurve` で適用し直す。
+//!   本体のドラッグで音高は変えない。 範囲の外の点を押したときは、今のとおり範囲の選択になる。
+//!
 //! 選択の規則に使う修飾キー (Ctrl・Shift) は押した時点の状態で見る (`on_press` で `NoteSelectEnv::modifiers` を覚える)。
 //! 音符を動かすときのスナップの反転 (Alt) は押した時点でなく、動きのたびに今の状態を見る (`NoteSelectEnv::alt_held`)。
 //! 選ぶだけの操作はドキュメントを変えず、履歴を積まない。 音符を動かす操作だけがトランザクションを使う。
 
+use std::collections::BTreeMap;
+
 use eframe::egui::{Modifiers, Pos2, Rect};
-use vox_core::{Cents, Command, Document, NoteId, Session, SourceFrame, TrackId};
+use vox_core::{Cents, Command, Document, NoteId, Session, SourceFrame, SourceRange, TrackId};
 
 use crate::edit_tool::{CancelKind, EditTool, ToolState};
 use crate::interaction::DRAG_THRESHOLD_PX;
 use crate::pitch_move::{MoveRange, free_amount, move_range, snapped_drag_amount};
 use crate::selection::NoteSelection;
+use crate::split_point::round_to_hop;
+use crate::vocal_editor::PitchAxis;
 
 /// 半音のセント数 (半音の位置は 100 セントの整数倍)。
 const SEMITONE_CENTS: f64 = 100.0;
@@ -41,6 +51,59 @@ pub struct NoteSelectEnv<'a> {
     pub alt_held: bool,
     /// 縦軸の換算 (1 px あたりのセント。 上へ動かす向きが正)。
     pub cents_per_px: f64,
+    /// 「カーブを描く」が ON か (`VocalEditorState::draw_curve`)。 押す出来事を届けるときだけ読まれる。
+    pub draw_curve: bool,
+    /// カーブを描くための換算。 ON のときだけ作る。 ON でも作れなければ (解析のフレームがないなど) `None` で、
+    /// 音符の本体のドラッグは何もしない (音高は動かさない)。
+    pub draw: Option<CurveDrawEnv<'a>>,
+}
+
+/// カーブを描く対象になる音符。 画面の x の範囲は有効なタイミングの範囲 (`[left, right)`)。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DrawableNote {
+    pub id: NoteId,
+    /// 有効なタイミングの範囲の左端の x (画面の座標)。 範囲に含む。
+    pub left: f32,
+    /// 有効なタイミングの範囲の右端の x (画面の座標)。 範囲に含まない。
+    pub right: f32,
+    /// 音符の元音源の範囲。 点の時刻は `[src.start, src.end − 1]` に収める。
+    pub src: SourceRange,
+}
+
+/// カーブを描く操作が使う、画面の位置から点への換算。
+pub struct CurveDrawEnv<'a> {
+    /// 表示対象のトラックの音符。
+    pub notes: &'a [DrawableNote],
+    /// 縦軸 (`y_to_cents` で音高にする)。
+    pub axis: &'a PitchAxis,
+    /// 右の領域の上端の y (画面の座標)。
+    pub area_top: f32,
+    /// 解析のフレームのホップ (サンプル)。
+    pub hop: u32,
+    /// 画面の x から元音源時刻への換算。 音源より前なら `None`。
+    pub source_frame_at: &'a dyn Fn(f32) -> Option<SourceFrame>,
+}
+
+impl CurveDrawEnv<'_> {
+    /// 位置 `pos` を、音符 `note` に描く点にする。 時刻は、x を音符の有効なタイミングの範囲に収めて元音源時刻にし、
+    /// ホップの倍数に丸めて、`[src.start, src.end − 1]` に収める。 音高は縦軸の音高で、半音には合わせない。
+    fn point_at(&self, note: &DrawableNote, pos: Pos2) -> (SourceFrame, Cents) {
+        let x = pos.x.max(note.left).min(note.right);
+        let frame = (self.source_frame_at)(x).unwrap_or(note.src.start);
+        let rounded = round_to_hop(frame, self.hop).0;
+        let first = note.src.start.0;
+        let last = note.src.end.0.saturating_sub(1).max(first);
+        let cents = self.axis.y_to_cents(f64::from(pos.y - self.area_top));
+        (SourceFrame(rounded.max(first).min(last)), cents)
+    }
+}
+
+/// カーブを描くドラッグの、始めたときに決まる値と、ここまでの軌跡。
+struct CurveStroke {
+    track: TrackId,
+    note: DrawableNote,
+    /// 軌跡の点。 同じ時刻は後の点で上書きする (最後になぞった値)。 空なら、まだ 1 点も作っていない。
+    points: BTreeMap<SourceFrame, Cents>,
 }
 
 /// 音符の本体を押したとき、選択の規則に使う修飾キー (feature doc の `### ドラッグ`)。
@@ -92,6 +155,12 @@ pub struct NoteSelectTool {
     before: Option<NoteSelection>,
     /// 音符を動かすドラッグ。 始めたときだけ持つ。
     drag: Option<NoteDrag>,
+    /// 押した時点で「カーブを描く」が ON だったか。 ON の間は、音符の本体のドラッグで音高を動かさない。
+    draw_mode: bool,
+    /// 押した点の時刻を有効なタイミングの範囲に持つ音符 (ON のときだけ。 縦の位置は問わない)。
+    draw_target: Option<DrawableNote>,
+    /// カーブを描くドラッグ。 始めたときだけ持つ。
+    stroke: Option<CurveStroke>,
 }
 
 impl NoteSelectTool {
@@ -104,6 +173,34 @@ impl NoteSelectTool {
         self.band = None;
         self.before = None;
         self.drag = None;
+        self.draw_target = None;
+        self.stroke = None;
+    }
+
+    /// カーブを描くドラッグの 1 歩。 最初の 1 歩では、描く音符だけを選んで起点にし、押した点を軌跡に入れる。
+    /// 軌跡のすべての点を持つ `DrawNoteCurve` で、仮の版を作り直す (範囲が広がるだけで、同じ範囲を置き換え直す)。
+    fn draw_step(
+        &mut self,
+        session: &mut Session,
+        env: &mut NoteSelectEnv<'_>,
+        press: Pos2,
+        now: Pos2,
+    ) {
+        let (Some(stroke), Some(draw)) = (&mut self.stroke, &env.draw) else {
+            return;
+        };
+        if stroke.points.is_empty() {
+            let (frame, cents) = draw.point_at(&stroke.note, press);
+            stroke.points.insert(frame, cents);
+            env.selection.select_only(stroke.track, stroke.note.id);
+        }
+        let (frame, cents) = draw.point_at(&stroke.note, now);
+        stroke.points.insert(frame, cents);
+        session.update_transaction(Command::DrawNoteCurve {
+            track: stroke.track,
+            note: stroke.note.id,
+            points: stroke.points.iter().map(|(f, c)| (*f, *c)).collect(),
+        });
     }
 }
 
@@ -199,27 +296,40 @@ impl EditTool for NoteSelectTool {
     }
 
     /// 押した位置からの距離。 音符の本体を押したときは垂直の距離だけ (水平の動きはドラッグにしない)、空いた場所を
-    /// 押したときは縦横の両方で測る。 2 つの差は `f64` にしてから求める。
+    /// 押したときと、「カーブを描く」が ON のときは縦横の両方で測る。 2 つの差は `f64` にしてから求める。
     fn distance(&self, press: Pos2, now: Pos2) -> f64 {
         let dx = f64::from(now.x) - f64::from(press.x);
         let dy = f64::from(now.y) - f64::from(press.y);
-        if self.pressed_on.is_some() {
+        if self.pressed_on.is_some() && !self.draw_mode {
             dy.abs()
         } else {
             dx.hypot(dy)
         }
     }
 
-    /// 音符の本体を押したドラッグだけが、トランザクションを使う。
+    /// 音符の本体を押したドラッグと、カーブを描くドラッグだけが、トランザクションを使う。
     fn uses_transaction(&self) -> bool {
-        self.pressed_on.is_some()
+        self.pressed_on.is_some() || self.draw_target.is_some()
     }
 
     fn on_press(&mut self, _session: &mut Session, env: &mut NoteSelectEnv<'_>, press: Pos2) {
         self.band = None;
         self.before = None;
         self.drag = None;
+        self.stroke = None;
         self.modifiers = env.modifiers;
+        // ON のとき、押した点の時刻が音符の有効なタイミングの範囲 `[left, right)` にあれば、その音符を描く対象にする
+        self.draw_mode = env.draw_curve;
+        self.draw_target = env
+            .draw
+            .as_ref()
+            .filter(|_| env.draw_curve)
+            .and_then(|draw| {
+                draw.notes
+                    .iter()
+                    .find(|note| note.left <= press.x && press.x < note.right)
+            })
+            .copied();
         self.pressed_on = env
             .notes
             .iter()
@@ -235,6 +345,22 @@ impl EditTool for NoteSelectTool {
     /// 音符の本体を押したドラッグを始める値 (動かす音符の押した時点の有効値と、動かせる量の範囲) を取る。
     /// 動かす音符が見つからなければ始めない。 空いた場所からのドラッグは、いつでも始められる。
     fn can_begin(&mut self, _session: &Session, env: &NoteSelectEnv<'_>) -> bool {
+        if self.draw_mode {
+            // カーブを描くドラッグ。 描く音符を持つなら始める。 持たないときは、空いた場所 (範囲の外) の押下だけが範囲の選択に
+            // なり、音符の本体の押下は何もしない (音高を動かさない)
+            let Some(note) = self.draw_target else {
+                return self.pressed_on.is_none();
+            };
+            let Some(track) = env.target.filter(|_| env.draw.is_some()) else {
+                return false;
+            };
+            self.stroke = Some(CurveStroke {
+                track,
+                note,
+                points: BTreeMap::new(),
+            });
+            return true;
+        }
         let Some(grabbed) = self.pressed_on else {
             return true;
         };
@@ -272,6 +398,10 @@ impl EditTool for NoteSelectTool {
         press: Pos2,
         now: Pos2,
     ) {
+        if self.stroke.is_some() {
+            self.draw_step(session, env, press, now);
+            return;
+        }
         if self.pressed_on.is_none() {
             self.band = Some(Rect::from_two_pos(press, now));
             return;
@@ -339,7 +469,7 @@ impl EditTool for NoteSelectTool {
         press: Pos2,
         release: Pos2,
     ) {
-        let was_from_empty = self.pressed_on.is_none();
+        let was_from_empty = self.pressed_on.is_none() && self.stroke.is_none();
         self.finish();
         let Some(target) = env.target.filter(|_| was_from_empty) else {
             return;
@@ -462,6 +592,8 @@ mod tests {
                 snap_to_semitone: true,
                 alt_held: false,
                 cents_per_px: 100.0 / 19.0,
+                draw_curve: false,
+                draw: None,
             };
             machine.handle(&mut session, &mut env, event);
         };

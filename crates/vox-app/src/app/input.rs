@@ -15,7 +15,7 @@ use super::{Layout, VoxApp};
 use crate::edit_tool::{CancelKind, ToolEvent, ToolState};
 use crate::inspector::SliderLayouts;
 use crate::lower_pane::LowerBorderEnv;
-use crate::note_select_tool::{NoteSelectEnv, reference_note, selected_notes};
+use crate::note_select_tool::{CurveDrawEnv, NoteSelectEnv, reference_note, selected_notes};
 use crate::panels::{self, PanelBorderEnv};
 use crate::pitch_move::{clamped_step, move_range, next_semitone_amount};
 use crate::scale_slider::NoteScaleEnv;
@@ -236,6 +236,17 @@ impl VoxApp {
         }
         // 境界が重なる点では、最後に設定したカーソルが勝つ。 押したときに押し始める境界 (`press_borders`。
         // 右ペイン、下段、トラック一覧の順) と同じ境界のカーソルになるように、優先の低い方から設定する
+        // 「カーブを描く」が ON の間、ボーカル編集の右の領域の上は十字のポインター (境界のカーソルは、これより後に設定して勝たせる)
+        if self.vocal_editor.draw_curve
+            && let Some(pos) = pos
+            && self
+                .layout
+                .vocal_editor_area
+                .is_some_and(|area| area.contains(pos))
+            && panels::is_base_layer_at(ctx, pos)
+        {
+            ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+        }
         self.track_list_width
             .show_cursor(ctx, self.layout.resize_handle, pos);
         self.lower_height
@@ -306,9 +317,29 @@ impl VoxApp {
     fn run_note_select(&mut self, event: ToolEvent, modifiers: Modifiers) {
         let document = Arc::clone(self.session.document());
         let (target, notes) = self.note_body_rects();
+        // カーブを描く操作の換算 (「カーブを描く」が ON のときだけ)
+        let draw_curve = self.vocal_editor.draw_curve;
+        let curve_notes = draw_curve
+            .then(|| self.curve_draw_notes(target, &notes))
+            .flatten();
+        let viewport = &self.timeline.viewport;
+        let source_frame_at = |x: f32| {
+            let (timebase, area_left) = curve_notes
+                .as_ref()
+                .map(|data| (data.timebase, data.area.left()))?;
+            let seconds = viewport.x_to_time(f64::from(x - area_left));
+            timebase.source_frame(timebase.frame_at(seconds))
+        };
         // 縦軸の 1 px あたりのセント (上へ動かす向きが正)
         let axis = &self.vocal_editor.axis;
         let cents_per_px = axis.y_to_cents(0.0).0 - axis.y_to_cents(1.0).0;
+        let draw = curve_notes.as_ref().map(|data| CurveDrawEnv {
+            notes: &data.notes,
+            axis,
+            area_top: data.area.top(),
+            hop: data.hop,
+            source_frame_at: &source_frame_at,
+        });
         let mut env = NoteSelectEnv {
             selection: &mut self.selection.notes,
             document: &document,
@@ -318,6 +349,8 @@ impl VoxApp {
             snap_to_semitone: self.vocal_editor.snap_to_semitone,
             alt_held: modifiers.alt,
             cents_per_px,
+            draw_curve,
+            draw,
         };
         self.note_select.handle(&mut self.session, &mut env, event);
     }

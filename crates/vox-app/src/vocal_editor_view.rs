@@ -9,8 +9,8 @@ use eframe::egui::epaint::RectShape;
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Shape};
 use eframe::egui::{Stroke, StrokeKind};
 use vox_core::{
-    AnalysisFrames, Cents, FrameClass, Note, NoteId, Seconds, SourceFrame, TrackFrame,
-    TrackTimebase, VocalAnalysis,
+    AnalysisFrames, Cents, FrameClass, FrameCount, Note, NoteId, Seconds, SourceFrame, TrackFrame,
+    TrackTimebase, VocalAnalysis, phrase_render_range, target_pitch_curve_in,
 };
 
 use crate::time_axis::TimeAxis;
@@ -92,6 +92,8 @@ const PLAYHEAD_WIDTH: f32 = 1.0;
 pub struct AnalysisView<'a> {
     /// トラックのサンプルレートと開始位置補正。
     pub timebase: TrackTimebase,
+    /// 音源の長さ (フレーム)。 レンダリングの範囲 (`phrase_render_range`) を求めるのに使う。
+    pub source_frames: FrameCount,
     pub analysis: &'a VocalAnalysis,
     /// セッションが持つフレームの値。 持たないとき (読み込みの途中など) は `None`。
     pub frames: Option<&'a AnalysisFrames>,
@@ -515,6 +517,7 @@ fn hatch_lines(rect: Rect) -> Vec<Shape> {
 
 /// 表示するフレーム `first..=last` の、ピッチカーブの音高 (有声でないフレームも F0 のまま `None` を持つ)。
 /// 編集値を持つ音符 (`Note::has_render_edit`) を含むフレーズの範囲は、F0 でなく目標のピッチカーブの値にする。
+/// 目標は、レンダリングと同じ範囲 (`phrase_render_range`) で求める (範囲の端のつなぎの規則が、再生と同じになる)。
 /// ほかのフレームは F0。 フレーズは `analysis.analysis` (ドラッグの間は仮の版) から読む。
 fn curve_cents(
     analysis: &AnalysisView<'_>,
@@ -526,17 +529,23 @@ fn curve_cents(
     let hop = u64::from(frames.hop());
     let to_frame =
         |source: SourceFrame| usize::try_from(source.0.div_ceil(hop)).unwrap_or(usize::MAX);
-    for phrase in &analysis.analysis.phrases {
+    for (index, phrase) in analysis.analysis.phrases.iter().enumerate() {
         let notes = phrase.notes();
         let (Some(head), Some(tail)) = (notes.first(), notes.last()) else {
             continue;
         };
-        // フレーズのフレームの範囲 (`first_frame..end_frame`。 `target_pitch_curve` が音符を置くのと同じ範囲)
+        // フレーズのフレームの範囲 (`first_frame..end_frame`。 `target_pitch_curve_in` が音符を置くのと同じ範囲)
         let (first_frame, end_frame) = (to_frame(head.src.start), to_frame(tail.src.end));
         if end_frame <= first || first_frame > last || !notes.iter().any(Note::has_render_edit) {
             continue;
         }
-        let target = vox_core::target_pitch_curve(phrase, frames);
+        let range = phrase_render_range(
+            &analysis.analysis.phrases,
+            index,
+            analysis.source_frames,
+            analysis.timebase.sample_rate(),
+        );
+        let target = target_pitch_curve_in(phrase, frames, range);
         let (from, to) = (first_frame.max(first), end_frame.min(last + 1));
         cents[from - first..to - first].copy_from_slice(&target[from..to]);
     }

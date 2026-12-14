@@ -47,8 +47,8 @@ impl Fixture {
 
 /// eframe の永続化の保存先の代わり。 書き込んだキーと値を覚える。
 #[derive(Default)]
-struct RecordingStorage {
-    writes: Vec<(String, String)>,
+pub(super) struct RecordingStorage {
+    pub(super) writes: Vec<(String, String)>,
 }
 
 impl eframe::Storage for RecordingStorage {
@@ -66,7 +66,7 @@ impl eframe::Storage for RecordingStorage {
 }
 
 /// フォルダ `dir` の下のすべてのファイルの (相対のパス, 中身)。
-fn files_under(dir: &Path) -> Vec<(String, Vec<u8>)> {
+pub(super) fn files_under(dir: &Path) -> Vec<(String, Vec<u8>)> {
     let mut found = Vec::new();
     let mut pending = vec![dir.to_path_buf()];
     while let Some(current) = pending.pop() {
@@ -90,7 +90,7 @@ fn files_under(dir: &Path) -> Vec<(String, Vec<u8>)> {
 }
 
 /// `bytes` に、大文字と小文字を区別せず `needle` が含まれるか。
-fn contains_ignore_case(bytes: &[u8], needle: &str) -> bool {
+pub(super) fn contains_ignore_case(bytes: &[u8], needle: &str) -> bool {
     let haystack = bytes.to_ascii_lowercase();
     let needle = needle.to_ascii_lowercase();
     haystack
@@ -250,7 +250,8 @@ fn pm9_the_section_is_below_the_inspector_and_inside_the_detail_area() {
 }
 
 /// 右ペインが低く、隠れたスライダーの当たり判定が「半音に合わせる」のチェックボックスに重なる窓の高さ (px)。
-const LOW_WINDOW_HEIGHT: f32 = 296.0;
+/// 「音符」の欄に「カーブを描く」(f055) が加わって 28 px 高くなったので、296 から 324 にした。
+const LOW_WINDOW_HEIGHT: f32 = 324.0;
 
 #[test]
 fn pm9_pressing_the_checkbox_in_a_low_window_does_not_move_a_hidden_slider() {
@@ -643,7 +644,7 @@ fn selected(fixture: &Fixture) -> (std::collections::BTreeSet<NoteId>, Option<No
 }
 
 /// 選んでいる音符を、`values` の順に `toggle` で置く (最後が起点)。
-fn select_in_order(fixture: &mut Fixture, values: &[u64]) {
+pub(super) fn select_in_order(fixture: &mut Fixture, values: &[u64]) {
     let track = fixture.track_id(0);
     fixture.set_note_selection(|notes| {
         notes.select_only(track, NoteId(values[0]));
