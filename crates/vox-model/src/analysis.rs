@@ -99,13 +99,14 @@ impl Note {
     }
 
     /// 音を作り直す編集値を持つか。 中心音高・揺れの倍率・ドリフトの倍率のどれかで有効値が解析値と
-    /// 一致しないか、`muted` が真なら真。 値の一致は `f64` の `==` で判定する (許容差なし。
+    /// 一致しないか、`muted` が真か、描いたカーブ (`curve_override`) があれば真。 値の一致は `f64` の `==` で判定する (許容差なし。
     /// `-0.0` と `0.0` は一致、NaN は不一致)。 音量と開始位置・長さは見ない。
     pub fn has_render_edit(&self) -> bool {
         self.center.effective() != self.center.base
             || self.modulation_scale.effective() != self.modulation_scale.base
             || self.drift_scale.effective() != self.drift_scale.base
             || self.muted
+            || self.curve_override.is_some()
     }
 }
 
@@ -700,6 +701,26 @@ mod tests {
             }
         }
         assert_eq!(checked, 2, "gain_db と timing の 2 件を確かめる");
+    }
+
+    #[test]
+    fn cd8_has_render_edit_is_true_for_a_curve_override_only() {
+        let with_curve = Note {
+            curve_override: Some(sample_curve()),
+            ..note1()
+        };
+        assert!(
+            with_curve.has_render_edit(),
+            "描いたカーブだけを持つ音符は真"
+        );
+        let without_curve = Note {
+            curve_override: None,
+            ..note1()
+        };
+        assert!(
+            !without_curve.has_render_edit(),
+            "描いたカーブのない音符は偽"
+        );
     }
 
     #[test]
