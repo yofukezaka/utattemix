@@ -476,6 +476,16 @@ impl VoxApp {
                 | ShortcutAction::RaisePitchFine
                 | ShortcutAction::LowerPitchFine),
             ) => self.move_selected_notes(action),
+            Some(ShortcutAction::SplitNoteAtPointer) => {
+                // ポインターが画面の外にあるときは位置がなく、何もしない
+                if let Some(pos) = ctx.input(|input| input.pointer.latest_pos()) {
+                    self.split_note_at(pos);
+                }
+            }
+            Some(ShortcutAction::MergeSelectedNotes) => {
+                self.run_edit_action(EditAction::MergeNotes)
+            }
+            Some(ShortcutAction::MuteSelectedNotes) => self.run_edit_action(EditAction::MuteNotes),
             None => {}
         }
     }

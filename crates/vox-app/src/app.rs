@@ -12,6 +12,7 @@ use vox_core::{
 mod dialogs;
 mod input;
 mod menu;
+mod note_ops;
 mod project_flow;
 
 use menu::EditAction;

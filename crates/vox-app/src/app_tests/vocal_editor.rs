@@ -120,7 +120,7 @@ pub(super) fn note_b() -> Note {
 }
 
 /// 共通の場面の解析のフレーム (1000 フレーム = 5 秒)。
-fn frames() -> AnalysisFrames {
+pub(super) fn frames() -> AnalysisFrames {
     let mut f0 = Vec::new();
     let mut class = Vec::new();
     for i in 0..1000usize {
@@ -180,14 +180,31 @@ impl Fixture {
         notes: Vec<Note>,
         frames: Option<AnalysisFrames>,
     ) {
-        let id = self.track_id(index);
         let hash = match frames {
             Some(frames) => self.session_mut().insert_analysis_frames(frames),
             None => AnalysisHash([7; 32]),
         };
-        let phrases = notes
+        let phrases = notes.into_iter().map(|note| vec![note]).collect();
+        self.install_phrases_on(index, phrases, hash);
+    }
+
+    /// 先頭のトラックの解析結果を、フレーズごとの音符の列で置き換える (接する音符を同じフレーズに置ける)。
+    /// 解析のフレームは、今の解析結果のものを引き継ぐ。
+    pub(super) fn install_phrases(&mut self, phrases: Vec<Vec<Note>>) {
+        let hash = self
+            .track_at(0)
+            .analysis
+            .as_ref()
+            .map(|analysis| analysis.frames)
+            .expect("解析結果がある");
+        self.install_phrases_on(0, phrases, hash);
+    }
+
+    fn install_phrases_on(&mut self, index: usize, phrases: Vec<Vec<Note>>, hash: AnalysisHash) {
+        let id = self.track_id(index);
+        let phrases = phrases
             .into_iter()
-            .map(|note| Arc::new(Phrase::new(vec![note]).expect("音符が 1 つのフレーズ")))
+            .map(|notes| Arc::new(Phrase::new(notes).expect("順に並ぶ音符のフレーズ")))
             .collect();
         let next_note_id = NoteId(100);
         let analysis = VocalAnalysis {

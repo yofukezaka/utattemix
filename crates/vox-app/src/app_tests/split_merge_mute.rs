@@ -1,0 +1,615 @@
+//! f053 (音符の分割・結合・無音化) の画面の操作のテスト (feature doc の `### 分割の操作`・`### 結合の操作`・
+//! `### 無音化の操作`、検証項目 SM2・SM6・SM7・SM11 と、実装計画の Review Focus 1・2・5)。
+//!
+//! 期待値は feature doc の literal。 場面は `app_tests/vocal_editor.rs` の共通の場面 (48000 Hz、拡大率 100 px/秒、
+//! 解析のフレームのホップ 240) に、接する音符を足したもの。 音符は 3 つで、位置は右の領域の左上から測った px で書く。
+//! - 識別子 1: 元音源 [48000, 72000) (x 100〜150)、中心 6000 セント (y 33.5〜49.5)。 識別子 2 と同じフレーズ
+//! - 識別子 2: 元音源 [72000, 96000) (x 150〜200)、中心 6000 セント。 識別子 1 に接する
+//! - 識別子 3: 元音源 [144000, 168000) (x 300〜350)、中心 6100 セント (y 14.5〜30.5)。 別のフレーズ
+
+use egui::{Event, Key};
+use vox_core::{Command, Note, NoteId};
+
+use super::note_selection::{at, ids};
+use super::vocal_editor::note;
+use super::*;
+
+/// 縦軸の半音 1 つの高さ (px)。
+const PX_PER_SEMITONE: f32 = 19.0;
+/// 識別子 1 の本体の中心の y。
+const BODY_Y: f32 = 41.5;
+
+fn n1() -> Note {
+    note(1, 48000, 24000, 6000.0, 1.0)
+}
+
+fn n2() -> Note {
+    note(2, 72000, 24000, 6000.0, 1.0)
+}
+
+fn n3() -> Note {
+    note(3, 144_000, 24000, 6100.0, 1.0)
+}
+
+impl Fixture {
+    /// 識別子 1・2 (接する。 同じフレーズ) と 3 (別のフレーズ) の場面。 解析のフレームを持つ。
+    fn scene(label: &str) -> Fixture {
+        Fixture::scene_with(label, vec![vec![n1(), n2()], vec![n3()]])
+    }
+
+    fn scene_with(label: &str, phrases: Vec<Vec<Note>>) -> Fixture {
+        let mut fixture = Fixture::vocal_fixture(label);
+        fixture.install_phrases(phrases);
+        fixture
+    }
+
+    /// 表示対象のトラックの音符を、フレーズの順に並べたもの (今の版)。
+    fn notes(&self) -> Vec<Note> {
+        self.track_at(0)
+            .analysis
+            .as_ref()
+            .map(|analysis| {
+                analysis
+                    .phrases
+                    .iter()
+                    .flat_map(|phrase| phrase.notes().iter().cloned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn note_ids(&self) -> Vec<u64> {
+        self.notes().iter().map(|note| note.id.0).collect()
+    }
+
+    fn note(&self, id: u64) -> Note {
+        let notes = self.notes();
+        let found = notes.iter().find(|note| note.id == NoteId(id));
+        assert!(found.is_some(), "音符 {id} がある");
+        found.cloned().unwrap_or_else(n1)
+    }
+
+    /// 音符 `id` の元音源の範囲 (開始, 終わり)。
+    fn src_of(&self, id: u64) -> (u64, u64) {
+        let range = self.note(id).src;
+        (range.start.0, range.end.0)
+    }
+
+    fn muted_ids(&self) -> Vec<u64> {
+        self.notes()
+            .iter()
+            .filter(|note| note.muted)
+            .map(|note| note.id.0)
+            .collect()
+    }
+
+    /// `values` の音符を選ぶ (最後が起点)。
+    fn select(&mut self, values: &[u64]) {
+        let track = self.track_id(0);
+        self.set_note_selection(|notes| {
+            notes.select_only(track, NoteId(values[0]));
+            for value in &values[1..] {
+                notes.toggle(track, NoteId(*value));
+            }
+        });
+    }
+
+    /// 音符 `values` を、画面の操作を通さずに無音にする (履歴を 1 段積む)。
+    fn mute_directly(&mut self, values: &[u64]) {
+        let track = self.track_id(0);
+        let applied = self.session_mut().apply(Command::SetNotesMuted {
+            track,
+            notes: values.iter().copied().map(NoteId).collect(),
+            muted: true,
+        });
+        assert!(applied);
+        self.harness.run();
+    }
+
+    /// `key` の押下 (修飾キーなし) を 1 フレームに入れて処理させ、そのあと落ち着くまで描く。 egui は、離していないキーの
+    /// 次の押下を、繰り返しの押下 (`repeat`) として扱う。
+    fn press_plain(&mut self, key: Key) {
+        self.key_event(key, true);
+    }
+
+    /// `key` を離す (1 フレーム)。
+    fn release_plain(&mut self, key: Key) {
+        self.key_event(key, false);
+    }
+
+    fn key_event(&mut self, key: Key, pressed: bool) {
+        self.frame_with(vec![Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: NONE,
+        }]);
+        self.harness.run();
+    }
+
+    /// 「編集」メニューを開いて、項目が無効かを読み、閉じる。
+    fn edit_item_is_disabled(&mut self, item: &str) -> bool {
+        self.click_menu("編集");
+        let disabled = self.item_disabled(item);
+        self.click_menu("編集");
+        disabled
+    }
+
+    fn any_popup_open(&self) -> bool {
+        egui::Popup::is_any_open(&self.harness.ctx)
+    }
+}
+
+// ---- SM2: S で分割する ----
+
+#[test]
+fn sm2_s_splits_the_note_under_the_pointer_at_a_frame_boundary() {
+    // x 125.4 = 1.254 秒 = 元音源 60192。 ホップ 240 の整数倍のうち最も近いのは 60240 (48 離れる。 60000 は 192 離れる)。
+    // x 125.1 = 1.251 秒 = 60048。 最も近いのは 60000 (48 離れる)
+    for (x, boundary) in [(125.4, 60240), (125.1, 60000)] {
+        let mut fixture = Fixture::scene("sm2-split");
+        assert_eq!(boundary % 240, 0);
+        fixture.select(&[3]);
+        let history = fixture.history();
+        fixture.hover(at(&fixture, x, BODY_Y));
+        assert!(
+            !fixture.press_key_in_one_frame(NONE, Key::S),
+            "S を消費する"
+        );
+        assert_eq!(fixture.note_ids(), [1, 100, 2, 3], "x {x}");
+        assert_eq!(fixture.src_of(1), (48000, boundary), "x {x}");
+        assert_eq!(fixture.src_of(100), (boundary, 72000), "x {x}");
+        assert_eq!(fixture.src_of(2), (72000, 96000), "x {x}");
+        assert_eq!(fixture.history(), history + 1, "x {x}");
+        // 選択は分けた 2 つ。 起点は前の音符
+        assert_eq!(fixture.selected_note_ids(), ids(&[1, 100]), "x {x}");
+        assert_eq!(fixture.anchor(), Some(NoteId(1)), "x {x}");
+    }
+}
+
+#[test]
+fn sm2_s_splits_regardless_of_the_selection() {
+    // 選んでいる音符がなくても、別の音符を選んでいても、ポインターの下の音符を分割する
+    let mut fixture = Fixture::scene("sm2-no-selection");
+    assert!(fixture.selected_note_ids().is_empty());
+    fixture.hover(at(&fixture, 325.0, 22.5));
+    fixture.press_key_in_one_frame(NONE, Key::S);
+    // 識別子 3 は x 300〜350。 325 = 3.25 秒 = 156000 = 240 の 650 倍
+    assert_eq!(fixture.src_of(3), (144_000, 156_000));
+    assert_eq!(fixture.src_of(100), (156_000, 168_000));
+    assert_eq!(fixture.selected_note_ids(), ids(&[3, 100]));
+    assert_eq!(fixture.anchor(), Some(NoteId(3)));
+}
+
+#[test]
+fn sm2_s_outside_a_note_body_or_at_an_edge_does_nothing() {
+    // (x, y): 空いた場所、本体の下 (本体は y 33.5〜49.5)、左の端 (x 100.1 は 48048 で、最も近い境 48000 が音符の開始と同じ)、
+    // 右の端 (x 149.9 は 71952 で、最も近い境 72000 が音符の終わりと同じ)、領域の外 (左の列の上)
+    for (x, y) in [
+        (20.0, 5.0),
+        (125.0, 60.0),
+        (100.1, BODY_Y),
+        (149.9, BODY_Y),
+        (-20.0, BODY_Y),
+    ] {
+        let mut fixture = Fixture::scene("sm2-nothing");
+        let before = Arc::clone(fixture.session().document());
+        let history = fixture.history();
+        fixture.hover(at(&fixture, x, y));
+        fixture.press_key_in_one_frame(NONE, Key::S);
+        assert!(**fixture.session().document() == *before, "({x}, {y})");
+        assert_eq!(fixture.history(), history, "({x}, {y})");
+    }
+}
+
+#[test]
+fn sm2_s_in_the_keys_column_does_nothing_even_over_a_note_that_extends_there() {
+    // 拡大して表示開始を 1.2 秒にすると (200 px/秒)、識別子 1 (1.0〜1.5 秒) の本体は右の領域の左端の外 (x -40〜60) に
+    // はみ出す。 左の列 (x -10 = 1.15 秒 = 55200 = 240 の 230 倍) の上では分割しない。 領域の中 (x 20 = 1.3 秒 = 62400) では分割する
+    let mut fixture = Fixture::scene("sm2-keys-column");
+    fixture.click_menu("表示");
+    let zoom_in = fixture.menu_item("拡大");
+    assert!(zoom_in.is_some(), "「拡大」の項目がある");
+    if let Some(item) = zoom_in {
+        item.click();
+    }
+    fixture.harness.run();
+    fixture.harness.state_mut().set_view_start(Seconds(1.2));
+    fixture.harness.run();
+    let history = fixture.history();
+
+    fixture.hover(at(&fixture, -10.0, BODY_Y));
+    fixture.press_plain(Key::S);
+    fixture.release_plain(Key::S);
+    assert_eq!(fixture.note_ids(), [1, 2, 3]);
+    assert_eq!(fixture.history(), history);
+
+    fixture.hover(at(&fixture, 20.0, BODY_Y));
+    fixture.press_plain(Key::S);
+    assert_eq!(fixture.src_of(1), (48000, 62400));
+    assert_eq!(fixture.history(), history + 1);
+}
+
+#[test]
+fn sm2_s_without_the_analysis_frames_does_nothing() {
+    // 解析のフレームを得られないとき (セッションが持たないハッシュ) は、何もしない
+    let mut fixture = Fixture::vocal_fixture("sm2-no-frames");
+    fixture.install_analysis(vec![n1(), n2(), n3()], None);
+    let history = fixture.history();
+    fixture.hover(at(&fixture, 125.4, BODY_Y));
+    fixture.press_key_in_one_frame(NONE, Key::S);
+    assert_eq!(fixture.note_ids(), [1, 2, 3]);
+    assert_eq!(fixture.history(), history);
+}
+
+#[test]
+fn sm2_a_repeated_s_press_does_nothing() {
+    let mut fixture = Fixture::scene("sm2-repeat");
+    let history = fixture.history();
+    // x 112 = 1.12 秒 = 53760 = 240 の 224 倍で分割する。 S を押したまま、ポインターを x 137 (= 65760) へ動かして
+    // もう一度押す (離していないキーの押下は、繰り返しの押下)。 分割しない
+    fixture.hover(at(&fixture, 112.0, BODY_Y));
+    fixture.press_plain(Key::S);
+    assert_eq!(fixture.note_ids(), [1, 100, 2, 3]);
+    assert_eq!(fixture.history(), history + 1);
+    fixture.hover(at(&fixture, 137.0, BODY_Y));
+    fixture.press_plain(Key::S);
+    assert_eq!(fixture.note_ids(), [1, 100, 2, 3]);
+    assert_eq!(fixture.history(), history + 1);
+    // 離してから押すと、分割する
+    fixture.release_plain(Key::S);
+    fixture.press_plain(Key::S);
+    assert_eq!(fixture.note_ids(), [1, 100, 101, 2, 3]);
+    assert_eq!(fixture.src_of(100), (53760, 65760));
+    assert_eq!(fixture.src_of(101), (65760, 72000));
+    assert_eq!(fixture.history(), history + 2);
+}
+
+#[test]
+fn sm2_s_cannot_split_a_note_with_a_manual_timing() {
+    // 開始位置・長さを手で変えた音符 (`timing.manual`) は分割できない (Command が拒む。 アプリは同じ判定を使う)
+    let mut manual = n1();
+    manual.timing.manual = Some(manual.timing.base);
+    let mut fixture = Fixture::scene_with("sm2-manual", vec![vec![manual, n2()], vec![n3()]]);
+    let history = fixture.history();
+    fixture.hover(at(&fixture, 125.4, BODY_Y));
+    fixture.press_key_in_one_frame(NONE, Key::S);
+    assert_eq!(fixture.note_ids(), [1, 2, 3]);
+    assert_eq!(fixture.history(), history);
+}
+
+// ---- SM6: J で結合する ----
+
+#[test]
+fn sm6_j_merges_two_adjacent_selected_notes() {
+    let mut fixture = Fixture::scene("sm6-merge");
+    fixture.select(&[1, 2]);
+    let history = fixture.history();
+    assert!(
+        !fixture.press_key_in_one_frame(NONE, Key::J),
+        "J を消費する"
+    );
+    assert_eq!(fixture.note_ids(), [1, 3]);
+    assert_eq!(fixture.src_of(1), (48000, 96000));
+    assert_eq!(fixture.history(), history + 1);
+    // まとめた音符が選ばれている (消えた識別子は外れる)
+    assert_eq!(fixture.selected_note_ids(), ids(&[1]));
+}
+
+#[test]
+fn sm6_the_edit_menu_merges_like_j() {
+    let mut fixture = Fixture::scene("sm6-menu");
+    fixture.select(&[1, 2]);
+    let history = fixture.history();
+    assert!(!fixture.edit_item_is_disabled("音符を結合"));
+    fixture.edit_menu("音符を結合");
+    assert_eq!(fixture.note_ids(), [1, 3]);
+    assert_eq!(fixture.src_of(1), (48000, 96000));
+    assert_eq!(fixture.history(), history + 1);
+    assert_eq!(fixture.selected_note_ids(), ids(&[1]));
+    assert_eq!(fixture.anchor(), Some(NoteId(1)));
+}
+
+#[test]
+fn sm6_j_with_a_one_frame_gap_does_nothing() {
+    // 識別子 2 を 1 フレームずらして、識別子 1 との間を 1 フレームにする
+    let gapped = note(2, 72001, 24000, 6000.0, 1.0);
+    let mut fixture = Fixture::scene_with("sm6-gap", vec![vec![n1(), gapped], vec![n3()]]);
+    fixture.select(&[1, 2]);
+    let history = fixture.history();
+    assert!(
+        fixture.edit_item_is_disabled("音符を結合"),
+        "まとめられる列がないときは無効"
+    );
+    fixture.press_key_in_one_frame(NONE, Key::J);
+    assert_eq!(fixture.note_ids(), [1, 2, 3]);
+    assert_eq!(fixture.history(), history);
+    assert_eq!(fixture.selected_note_ids(), ids(&[1, 2]));
+}
+
+#[test]
+fn sm6_j_with_one_selected_note_or_none_does_nothing() {
+    let mut fixture = Fixture::scene("sm6-single");
+    let history = fixture.history();
+    // 選んでいない: J を消費せず、「音符を結合」は無効
+    assert!(fixture.press_key_in_one_frame(NONE, Key::J));
+    assert!(fixture.edit_item_is_disabled("音符を結合"));
+    fixture.select(&[1]);
+    assert!(fixture.edit_item_is_disabled("音符を結合"));
+    fixture.press_key_in_one_frame(NONE, Key::J);
+    assert_eq!(fixture.note_ids(), [1, 2, 3]);
+    assert_eq!(fixture.history(), history);
+    // 2 つ選ぶと有効になる
+    fixture.select(&[1, 2]);
+    assert!(!fixture.edit_item_is_disabled("音符を結合"));
+}
+
+#[test]
+fn sm6_merge_without_an_anchor_keeps_no_anchor() {
+    // Ctrl+A はすべての音符を選ぶが、起点は決めない。 結合の後も、起点は決めない
+    let mut fixture = Fixture::scene("sm6-no-anchor");
+    fixture.press_key_in_one_frame(CTRL, Key::A);
+    assert_eq!(fixture.selected_note_ids(), ids(&[1, 2, 3]));
+    assert_eq!(fixture.anchor(), None);
+    fixture.press_key_in_one_frame(NONE, Key::J);
+    assert_eq!(fixture.note_ids(), [1, 3]);
+    assert_eq!(fixture.selected_note_ids(), ids(&[1, 3]));
+    assert_eq!(fixture.anchor(), None);
+}
+
+#[test]
+fn sm6_merge_keeps_the_merged_note_as_anchor() {
+    // (選ぶ音符 (最後が起点), 結合の後の選択, 結合の後の起点)
+    let cases: [(&[u64], &[u64], u64); 3] = [
+        // 起点 (2) が消える: まとめた音符 (1) が起点
+        (&[1, 2], &[1], 1),
+        // 起点 (1) が先頭として残る
+        (&[2, 1], &[1], 1),
+        // 起点 (3) は結合に入らない: そのまま起点
+        (&[1, 2, 3], &[1, 3], 3),
+    ];
+    for (selected, expected_ids, expected_anchor) in cases {
+        let mut fixture = Fixture::scene("sm6-anchor");
+        fixture.select(selected);
+        fixture.press_key_in_one_frame(NONE, Key::J);
+        assert_eq!(
+            fixture.selected_note_ids(),
+            ids(expected_ids),
+            "{selected:?}"
+        );
+        assert_eq!(
+            fixture.anchor(),
+            Some(NoteId(expected_anchor)),
+            "{selected:?}"
+        );
+    }
+}
+
+// ---- SM7: Delete で無音にする ----
+
+#[test]
+fn sm7_delete_mutes_the_selected_notes() {
+    let mut fixture = Fixture::scene("sm7-mute");
+    fixture.select(&[1, 3]);
+    let history = fixture.history();
+    assert!(
+        !fixture.press_key_in_one_frame(NONE, Key::Delete),
+        "Delete を消費する"
+    );
+    assert_eq!(fixture.muted_ids(), [1, 3]);
+    assert_eq!(fixture.history(), history + 1);
+    // 選択は変わらない。 音符は消えない
+    assert_eq!(fixture.selected_note_ids(), ids(&[1, 3]));
+    assert_eq!(fixture.anchor(), Some(NoteId(3)));
+    assert_eq!(fixture.note_ids(), [1, 2, 3]);
+}
+
+#[test]
+fn sm7_the_edit_menu_mutes_like_delete() {
+    let mut fixture = Fixture::scene("sm7-menu");
+    fixture.select(&[1, 3]);
+    let history = fixture.history();
+    assert!(!fixture.edit_item_is_disabled("音符を無音化"));
+    fixture.edit_menu("音符を無音化");
+    assert_eq!(fixture.muted_ids(), [1, 3]);
+    assert_eq!(fixture.history(), history + 1);
+    assert_eq!(fixture.selected_note_ids(), ids(&[1, 3]));
+}
+
+#[test]
+fn sm7_delete_with_a_mix_of_muted_and_unmuted_notes_mutes_the_rest() {
+    let mut fixture = Fixture::scene("sm7-mixed");
+    fixture.mute_directly(&[1]);
+    fixture.select(&[1, 2]);
+    let history = fixture.history();
+    assert!(
+        !fixture.edit_item_is_disabled("音符を無音化"),
+        "どれかが無音でなければ有効"
+    );
+    fixture.press_key_in_one_frame(NONE, Key::Delete);
+    assert_eq!(fixture.muted_ids(), [1, 2]);
+    assert_eq!(fixture.history(), history + 1);
+}
+
+#[test]
+fn sm7_delete_when_all_are_muted_does_nothing() {
+    let mut fixture = Fixture::scene("sm7-all-muted");
+    fixture.mute_directly(&[1, 3]);
+    fixture.select(&[1, 3]);
+    let history = fixture.history();
+    assert!(
+        fixture.edit_item_is_disabled("音符を無音化"),
+        "選んだ音符がすべて無音なら無効"
+    );
+    fixture.press_key_in_one_frame(NONE, Key::Delete);
+    assert_eq!(fixture.muted_ids(), [1, 3]);
+    assert_eq!(fixture.history(), history);
+}
+
+#[test]
+fn sm7_delete_without_a_selection_does_nothing() {
+    let mut fixture = Fixture::scene("sm7-none");
+    let history = fixture.history();
+    assert!(
+        fixture.press_key_in_one_frame(NONE, Key::Delete),
+        "選んでいなければ消費しない"
+    );
+    assert!(fixture.edit_item_is_disabled("音符を無音化"));
+    assert!(fixture.muted_ids().is_empty());
+    assert_eq!(fixture.history(), history);
+}
+
+// ---- SM11: アプリの Undo / Redo ----
+
+#[test]
+fn sm11_app_undo_redo_after_each_operation() {
+    // 操作の前の版、後の版を覚え、Ctrl+Z で前に、Ctrl+Y で後に戻る。 履歴は 1 段ずつ動く
+    type Operation = fn(&mut Fixture);
+    let split: Operation = |fixture| {
+        fixture.hover(at(fixture, 125.4, BODY_Y));
+        fixture.press_key_in_one_frame(NONE, Key::S);
+    };
+    let merge: Operation = |fixture| {
+        fixture.select(&[1, 2]);
+        fixture.press_key_in_one_frame(NONE, Key::J);
+    };
+    let mute: Operation = |fixture| {
+        fixture.select(&[1, 3]);
+        fixture.press_key_in_one_frame(NONE, Key::Delete);
+    };
+    for (name, operation) in [("split", split), ("merge", merge), ("mute", mute)] {
+        let mut fixture = Fixture::scene("sm11");
+        let before = Arc::clone(fixture.session().document());
+        let history = fixture.history();
+        operation(&mut fixture);
+        let after = Arc::clone(fixture.session().document());
+        assert!(*after != *before, "{name}: 操作で版が変わる");
+        assert_eq!(fixture.history(), history + 1, "{name}");
+
+        assert!(!fixture.press_key_in_one_frame(CTRL, Key::Z));
+        assert!(**fixture.session().document() == *before, "{name}: Undo");
+        assert_eq!(fixture.history(), history, "{name}: Undo");
+        // 選んでいる音符は、今の版にある音符だけ
+        let present: Vec<u64> = fixture.note_ids();
+        assert!(
+            fixture
+                .selected_note_ids()
+                .iter()
+                .all(|id| present.contains(&id.0)),
+            "{name}: Undo の後の選択"
+        );
+
+        assert!(!fixture.press_key_in_one_frame(CTRL, Key::Y));
+        assert!(**fixture.session().document() == *after, "{name}: Redo");
+        assert_eq!(fixture.history(), history + 1, "{name}: Redo");
+    }
+}
+
+// ---- Review Focus 1: ドラッグの最中は何もしない ----
+
+#[test]
+fn sm_keys_do_nothing_during_a_drag() {
+    let mut fixture = Fixture::scene("sm-drag");
+    fixture.select(&[1, 2]);
+    let history = fixture.history();
+    // 選んでいる識別子 1 の本体を押して、ちょうど半音ぶん (19 px) 上へ動かす。 本体は動き、ポインターは本体の上のまま
+    let press = at(&fixture, 125.4, BODY_Y);
+    fixture.press_with(press, NONE);
+    let moved = at(&fixture, 125.4, BODY_Y - PX_PER_SEMITONE);
+    fixture.move_to(moved);
+    assert!(fixture.session().in_transaction(), "ドラッグの最中");
+    let during = Arc::clone(fixture.session().document());
+
+    for key in [Key::S, Key::J, Key::Delete] {
+        fixture.press_key_in_one_frame(NONE, key);
+        assert!(fixture.session().in_transaction(), "{key:?}");
+        assert!(**fixture.session().document() == *during, "{key:?}");
+        assert_eq!(fixture.history(), history, "{key:?}");
+    }
+    // メニューの項目と音符のメニューが呼ぶ操作も、同じに何もしない
+    {
+        let app = fixture.harness.state_mut();
+        assert!(!app.split_note_at(moved));
+        assert!(!app.merge_selected_notes());
+        assert!(!app.set_selected_notes_muted(true));
+        assert!(!app.set_selected_notes_muted(false));
+    }
+    assert!(**fixture.session().document() == *during);
+
+    // 離すと、動かした 1 段だけが積まれる (溜めた操作が後から適用されることもない)
+    fixture.release_with(moved, NONE);
+    fixture.harness.run();
+    assert!(!fixture.session().in_transaction());
+    assert_eq!(fixture.history(), history + 1);
+    assert_eq!(fixture.note_ids(), [1, 2, 3]);
+    assert!(fixture.muted_ids().is_empty());
+    assert_eq!(fixture.src_of(1), (48000, 72000));
+    assert_eq!(fixture.src_of(2), (72000, 96000));
+}
+
+// ---- Review Focus 2: 開いているメニューには譲る ----
+
+#[test]
+fn sm_keys_yield_to_an_open_popup() {
+    let mut fixture = Fixture::scene("sm-popup");
+    fixture.select(&[1, 2]);
+    // 選んでいる識別子 1 を右クリックすると、選択を変えずに音符のメニューが開く
+    let pos = at(&fixture, 125.4, BODY_Y);
+    fixture.frame_with(vec![pointer_moved(pos), secondary_button(pos, true)]);
+    fixture.frame_with(vec![pointer_moved(pos), secondary_button(pos, false)]);
+    fixture.harness.run();
+    assert!(fixture.any_popup_open(), "音符のメニューが開いている");
+    assert_eq!(fixture.selected_note_ids(), ids(&[1, 2]));
+    let before = Arc::clone(fixture.session().document());
+    let history = fixture.history();
+
+    for key in [Key::S, Key::J, Key::Delete] {
+        // 消費せずに入力に残る (メニューの操作に使える)
+        assert!(
+            fixture.press_key_in_one_frame(NONE, key),
+            "{key:?} は消費されない"
+        );
+        assert!(**fixture.session().document() == *before, "{key:?}");
+        assert_eq!(fixture.history(), history, "{key:?}");
+    }
+}
+
+// ---- Review Focus 5: 無音の音符も選ぶ・動かす・分割する・結合する ----
+
+#[test]
+fn sm_a_muted_note_can_be_split_merged_and_moved() {
+    // 分割: 無音の識別子 1 を分割すると、2 つとも無音のまま
+    let mut fixture = Fixture::scene("sm-muted-split");
+    fixture.mute_directly(&[1]);
+    fixture.hover(at(&fixture, 125.4, BODY_Y));
+    fixture.press_key_in_one_frame(NONE, Key::S);
+    assert_eq!(fixture.note_ids(), [1, 100, 2, 3]);
+    assert_eq!(fixture.muted_ids(), [1, 100]);
+    assert_eq!(fixture.selected_note_ids(), ids(&[1, 100]));
+
+    // 結合: 無音の識別子 1 と、識別子 2 を結合すると、先頭 (無音) の値を引き継ぐ
+    let mut fixture = Fixture::scene("sm-muted-merge");
+    fixture.mute_directly(&[1]);
+    fixture.select(&[1, 2]);
+    fixture.press_key_in_one_frame(NONE, Key::J);
+    assert_eq!(fixture.note_ids(), [1, 3]);
+    assert_eq!(fixture.muted_ids(), [1]);
+    assert_eq!(fixture.src_of(1), (48000, 96000));
+
+    // 動かす: 矢印キーで中心音高を動かせる (6000 から次の半音 6100)
+    let mut fixture = Fixture::scene("sm-muted-move");
+    fixture.mute_directly(&[1]);
+    fixture.select(&[1]);
+    let history = fixture.history();
+    fixture.press_key_in_one_frame(NONE, Key::ArrowUp);
+    assert_eq!(fixture.note(1).center.manual, Some(vox_core::Cents(6100.0)));
+    assert_eq!(fixture.history(), history + 1);
+    assert_eq!(fixture.muted_ids(), [1]);
+
+    // 選ぶ: クリックで選べる
+    let mut fixture = Fixture::scene("sm-muted-select");
+    fixture.mute_directly(&[1]);
+    fixture.click_with(at(&fixture, 125.4, BODY_Y), NONE);
+    assert_eq!(fixture.selected_note_ids(), ids(&[1]));
+}

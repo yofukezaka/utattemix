@@ -29,12 +29,18 @@ pub enum ShortcutAction {
     RaisePitchFine,
     /// ボーカル編集 (Shift+↓): スナップによらず 10 セント下へ動かす。
     LowerPitchFine,
+    /// ボーカル編集 (S): ポインターの下の音符を、ポインターの位置で分割する。
+    SplitNoteAtPointer,
+    /// ボーカル編集 (J): 選んだ音符のうち、接して並ぶものを 1 つにまとめる。
+    MergeSelectedNotes,
+    /// ボーカル編集 (Delete): 選んだ音符を無音にする。
+    MuteSelectedNotes,
 }
 
 impl ShortcutAction {
     /// すべての操作。 操作を足したら、ここに加える (単体テストが、表の行が 1 つずつあることを確かめる)。
     #[cfg(test)]
-    pub const ALL: [ShortcutAction; 12] = [
+    pub const ALL: [ShortcutAction; 15] = [
         ShortcutAction::Undo,
         ShortcutAction::Redo,
         ShortcutAction::SaveProject,
@@ -47,6 +53,9 @@ impl ShortcutAction {
         ShortcutAction::LowerPitchInverted,
         ShortcutAction::RaisePitchFine,
         ShortcutAction::LowerPitchFine,
+        ShortcutAction::SplitNoteAtPointer,
+        ShortcutAction::MergeSelectedNotes,
+        ShortcutAction::MuteSelectedNotes,
     ];
 
     /// 1 つ以上の音符を選んでいるときだけ効く操作か。
@@ -54,6 +63,8 @@ impl ShortcutAction {
         matches!(
             self,
             ShortcutAction::RaisePitch
+                | ShortcutAction::MergeSelectedNotes
+                | ShortcutAction::MuteSelectedNotes
                 | ShortcutAction::LowerPitch
                 | ShortcutAction::RaisePitchInverted
                 | ShortcutAction::LowerPitchInverted
@@ -98,8 +109,8 @@ pub struct ShortcutTable;
 
 impl ShortcutTable {
     /// 評価する順に並べた表 (保存、元に戻す、やり直す (Ctrl+Y)、やり直す (Ctrl+Shift+Z)、再生 / 一時停止、すべての音符を選択、音符の選択を解除、
-    /// 音高を動かす矢印キー 6 行)。
-    pub const ROWS: [Shortcut; 13] = [
+    /// 音高を動かす矢印キー 6 行、音符の分割 (S)・結合 (J)・無音化 (Delete))。
+    pub const ROWS: [Shortcut; 16] = [
         Shortcut {
             action: ShortcutAction::SaveProject,
             modifiers: egui::Modifiers::COMMAND,
@@ -236,6 +247,40 @@ impl ShortcutTable {
             repeat: true,
             yields_to_popup: true,
         },
+        // 音符の分割・結合・無音化 (f053)。 押し続けたときの繰り返しの押下では何もしない (1 回の押下が履歴の 1 段)。
+        // S は選択によらず、ポインターの下の音符を分割する。 J と Delete は、1 つ以上の音符を選んでいるときだけ効く
+        // (`needs_note_selection`)。 開いているメニューが使うキーとして、3 つともポップアップに譲る。
+        // S の行には「編集」メニューに項目がない (`in_menu` は表記を引ける行の印。 画面には出ない)
+        Shortcut {
+            action: ShortcutAction::SplitNoteAtPointer,
+            modifiers: egui::Modifiers::NONE,
+            key: egui::Key::S,
+            scope: ShortcutScope::VocalEditor,
+            in_text_edit: false,
+            in_menu: true,
+            repeat: false,
+            yields_to_popup: true,
+        },
+        Shortcut {
+            action: ShortcutAction::MergeSelectedNotes,
+            modifiers: egui::Modifiers::NONE,
+            key: egui::Key::J,
+            scope: ShortcutScope::VocalEditor,
+            in_text_edit: false,
+            in_menu: true,
+            repeat: false,
+            yields_to_popup: true,
+        },
+        Shortcut {
+            action: ShortcutAction::MuteSelectedNotes,
+            modifiers: egui::Modifiers::NONE,
+            key: egui::Key::Delete,
+            scope: ShortcutScope::VocalEditor,
+            in_text_edit: false,
+            in_menu: true,
+            repeat: false,
+            yields_to_popup: true,
+        },
     ];
 
     /// メニューに出す表記 ("Ctrl+Z" など)。
@@ -277,8 +322,8 @@ impl ShortcutTable {
     /// `consume` のボーカル編集の行 (`ShortcutScope::VocalEditor`) の版。 呼ぶ側が、ボーカル編集のキーが効く条件
     /// (下段がボーカル編集のタブで、表示対象があり、文字の入力欄にフォーカスがない) を満たすと判定したときだけ呼ぶ。
     /// 呼ばなければ、その行のキーは消費されずに入力に残る。 `popup_open` が真のときは、`yields_to_popup` の行
-    /// (Esc と矢印キー) を見ない (開いているメニューなどを閉じる・選ぶキーとして残す)。 `notes_selected` が偽のときは、
-    /// 音符を選んでいるときだけ効く行 (`ShortcutAction::needs_note_selection`。 矢印キー) を見ない (キーを入力に残す)。
+    /// (Esc、矢印キー、S・J・Delete) を見ない (開いているメニューなどを閉じる・選ぶキーとして残す)。 `notes_selected` が偽のときは、
+    /// 音符を選んでいるときだけ効く行 (`ShortcutAction::needs_note_selection`。 矢印キー、J、Delete) を見ない (キーを入力に残す)。
     pub fn consume_vocal_editor(
         input: &mut egui::InputState,
         text_edit_focused: bool,
@@ -479,10 +524,13 @@ mod tests {
             ShortcutAction::LowerPitchInverted => 9,
             ShortcutAction::RaisePitchFine => 10,
             ShortcutAction::LowerPitchFine => 11,
+            ShortcutAction::SplitNoteAtPointer => 12,
+            ShortcutAction::MergeSelectedNotes => 13,
+            ShortcutAction::MuteSelectedNotes => 14,
         };
         let mut numbers = ShortcutAction::ALL.map(number);
         numbers.sort_unstable();
-        assert_eq!(numbers, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+        assert_eq!(numbers, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
     }
 
     /// メニューの表記に使う行 (`in_menu`) が、操作ごとにちょうど 1 つあること (やり直すは 2 行のうち 1 行だけ)。
@@ -711,7 +759,7 @@ mod tests {
     }
 
     #[test]
-    fn the_vocal_editor_rows_are_select_all_escape_and_the_pitch_arrows() {
+    fn the_vocal_editor_rows_are_select_all_escape_the_pitch_arrows_and_the_note_operations() {
         let vocal: Vec<ShortcutAction> = ShortcutTable::ROWS
             .iter()
             .filter(|row| row.scope == ShortcutScope::VocalEditor)
@@ -728,6 +776,9 @@ mod tests {
                 ShortcutAction::LowerPitchInverted,
                 ShortcutAction::RaisePitchFine,
                 ShortcutAction::LowerPitchFine,
+                ShortcutAction::SplitNoteAtPointer,
+                ShortcutAction::MergeSelectedNotes,
+                ShortcutAction::MuteSelectedNotes,
             ]
         );
     }
@@ -851,5 +902,117 @@ mod tests {
         let mut input = input_with(vec![key_press(Key::ArrowUp, Modifiers::NONE)]);
         assert_eq!(ShortcutTable::consume(&mut input, false), None);
         assert_eq!(input.events.len(), 1);
+    }
+
+    // ---- f053 SM2・SM6・SM7: S・J・Delete ----
+
+    #[test]
+    fn sm_the_note_operation_keys_map_by_exact_modifiers() {
+        let cases = [
+            (Key::S, ShortcutAction::SplitNoteAtPointer),
+            (Key::J, ShortcutAction::MergeSelectedNotes),
+            (Key::Delete, ShortcutAction::MuteSelectedNotes),
+        ];
+        for (key, expected) in cases {
+            assert_eq!(
+                consume_arrow(key, Modifiers::NONE, false, true),
+                (Some(expected), 0),
+                "{key:?}"
+            );
+            // 修飾キーつきでは当たらず、キーが残る
+            for modifiers in [SHIFT, ALT, CTRL, CTRL_SHIFT] {
+                assert_eq!(
+                    consume_arrow(key, modifiers, false, true),
+                    (None, 1),
+                    "{key:?} {modifiers:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sm_the_note_operation_rows_have_the_documented_attributes() {
+        // (操作, 選択が要るか)。 S は選択によらない
+        for (action, needs_selection) in [
+            (ShortcutAction::SplitNoteAtPointer, false),
+            (ShortcutAction::MergeSelectedNotes, true),
+            (ShortcutAction::MuteSelectedNotes, true),
+        ] {
+            let rows: Vec<_> = ShortcutTable::ROWS
+                .iter()
+                .filter(|row| row.action == action)
+                .collect();
+            assert_eq!(rows.len(), 1, "{action:?}");
+            let row = rows[0];
+            assert_eq!(row.scope, ShortcutScope::VocalEditor, "{action:?}");
+            assert!(!row.in_text_edit, "{action:?}");
+            assert!(!row.repeat, "{action:?}");
+            assert!(row.yields_to_popup, "{action:?}");
+            assert_eq!(action.needs_note_selection(), needs_selection, "{action:?}");
+        }
+    }
+
+    #[test]
+    fn sm_the_menu_texts_of_merge_and_mute_are_j_and_delete() {
+        assert_eq!(
+            ShortcutTable::menu_text(ShortcutAction::MergeSelectedNotes),
+            "J"
+        );
+        assert_eq!(
+            ShortcutTable::menu_text(ShortcutAction::MuteSelectedNotes),
+            "Delete"
+        );
+    }
+
+    #[test]
+    fn sm_s_is_taken_without_a_note_selection_but_j_and_delete_are_left() {
+        assert_eq!(
+            consume_arrow(Key::S, Modifiers::NONE, false, false),
+            (Some(ShortcutAction::SplitNoteAtPointer), 0)
+        );
+        for key in [Key::J, Key::Delete] {
+            assert_eq!(
+                consume_arrow(key, Modifiers::NONE, false, false),
+                (None, 1),
+                "{key:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn sm_the_note_operation_keys_yield_to_an_open_popup_and_a_text_edit() {
+        for key in [Key::S, Key::J, Key::Delete] {
+            assert_eq!(
+                consume_arrow(key, Modifiers::NONE, true, true),
+                (None, 1),
+                "popup {key:?}"
+            );
+            let mut input = input_with(vec![key_press(key, Modifiers::NONE)]);
+            assert_eq!(
+                ShortcutTable::consume_vocal_editor(&mut input, true, false, true),
+                None,
+                "text edit {key:?}"
+            );
+            assert_eq!(input.events.len(), 1, "text edit {key:?}");
+        }
+    }
+
+    #[test]
+    fn sm_a_repeated_note_operation_key_is_consumed_without_an_action() {
+        for key in [Key::S, Key::J, Key::Delete] {
+            let mut input = input_with(vec![Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: true,
+                modifiers: Modifiers::NONE,
+            }]);
+            assert_eq!(
+                ShortcutTable::consume_vocal_editor(&mut input, false, false, true),
+                None,
+                "{key:?}"
+            );
+            assert!(input.events.is_empty(), "{key:?}: 繰り返しの押下も消費する");
+        }
     }
 }

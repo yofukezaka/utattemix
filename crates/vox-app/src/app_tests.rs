@@ -44,6 +44,7 @@ mod pitch_move;
 mod project;
 mod scrollbar;
 mod shortcuts;
+mod split_merge_mute;
 mod theme;
 mod time_types;
 mod toolbar;
