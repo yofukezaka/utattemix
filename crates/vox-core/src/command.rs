@@ -2952,6 +2952,23 @@ mod tests {
     }
 
     #[test]
+    fn cd1_a_previous_note_one_frame_away_is_not_trimmed() {
+        // 音符 1 は 0..5999 で、音符 2 (6000..) と 1 フレーム離れる。 点は取り除く範囲 (5060 以降) にもある
+        let first: &[&[(u64, f64)]] = &[&[(4000, 10.0), (5900, 20.0)]];
+        let analysis = sm_analysis(
+            vec![vec![
+                cd_note(1, 0, 5999, first),
+                cd_note(2, 6000, 8000, &[]),
+            ]],
+            3,
+        );
+        let (reg, doc) = sm_setup("cd1prevgap", analysis);
+        let new = applied(&draw_second(), &doc, &reg);
+        assert_curve_points(&curve_of_note(&new, 1), first);
+        assert_curve_points(&curve_of_note(&new, 2), &[&[(6500, 0.0), (7500, 100.0)]]);
+    }
+
+    #[test]
     fn cd1_a_neighbour_with_no_span_left_has_no_curve() {
         let (reg, doc) = cd_neighbours_setup(
             "cd1gone",
@@ -3003,8 +3020,10 @@ mod tests {
             &[&[(6000, 200.0), (7999, 300.0)]],
         );
         // 描き直した区間が最初と最後の点だけを持つ最小の場合
+        // 取り除く範囲の始まり (0 − 1440) は 0 に丸まり、音符 1 の今の区間 [100, 200] と [4000, 5900] はすべて消える
         let minimal = applied(&draw(1, &[(0, 6000.0), (5999, 6000.0)]), &doc, &reg);
         assert_curve_invariants(&minimal);
+        assert_curve_points(&curve_of_note(&minimal, 1), &[&[(0, 0.0), (5999, 0.0)]]);
     }
 
     #[test]
@@ -3049,6 +3068,67 @@ mod tests {
         assert!(session.undo());
         assert!(curve_of_note(session.document(), 1).is_empty());
         assert_eq!(session.history_len(), before);
+    }
+
+    #[test]
+    fn cd1_widening_a_drawing_in_a_transaction_matches_one_application_to_the_base() {
+        let tmp = crate::test_support::TempDir::new("cd1widen");
+        let path = tmp.write(
+            "source.wav",
+            &vox_testkit::wav_pcm16(1, 48000, &[0i16; 1000]),
+        );
+        let mut session = crate::Session::new(crate::test_support::config(tmp.cache_dir()));
+        crate::test_support::load_and_wait(&mut session, TrackRole::CoverVocal, &path);
+        let source = session.document().tracks()[0].source;
+        let doc = Document::new().with_track_added(TrackRole::CoverVocal, source, "a".to_string());
+        let spans: &[&[(u64, f64)]] = &[
+            &[(8000, 0.0), (9000, 100.0)],
+            &[(13000, 0.0), (14000, 100.0)],
+        ];
+        let analysis = sm_analysis(vec![vec![cd_note(1, 0, 20000, spans)]], 2);
+        let doc = doc.with_track_analysis(T1, Some(analysis));
+        assert!(doc.is_some());
+        session.reset_for_test(doc.unwrap());
+        let base = Arc::clone(session.document());
+
+        // 狭い区間 [10000, 11000] (取り除く範囲 [8560, 12440]) で切ってから、左右へ広げる
+        let narrow = draw(1, &[(10000, 6050.0), (11000, 6100.0)]);
+        let wide = draw(
+            1,
+            &[
+                (9500, 6050.0),
+                (10000, 6000.0),
+                (11000, 6100.0),
+                (12500, 6050.0),
+            ],
+        );
+        assert!(session.begin_transaction());
+        session.update_transaction(narrow);
+        assert_curve_points(
+            &curve_of_note(session.document(), 1),
+            &[
+                &[(8000, 0.0), (8559, 55.9)],
+                &[(10000, 50.0), (11000, 100.0)],
+                &[(13000, 0.0), (14000, 100.0)],
+            ],
+        );
+        session.update_transaction(wide.clone());
+        assert!(session.commit_transaction());
+
+        let direct = wide.apply_to(&base, session.registry());
+        assert!(direct.is_some());
+        let expected = curve_of_note(&direct.unwrap(), 1);
+        let expected_refs: Vec<&[(u64, f64)]> = expected.iter().map(Vec::as_slice).collect();
+        assert_curve_points(&curve_of_note(session.document(), 1), &expected_refs);
+        // 取り除く範囲 [8060, 13940] の端は、基の区間を直接切った値
+        assert_curve_points(
+            &curve_of_note(session.document(), 1),
+            &[
+                &[(8000, 0.0), (8059, 5.9)],
+                &[(9500, 50.0), (10000, 0.0), (11000, 100.0), (12500, 50.0)],
+                &[(13941, 94.1), (14000, 100.0)],
+            ],
+        );
     }
 
     #[test]

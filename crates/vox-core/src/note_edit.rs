@@ -1,4 +1,4 @@
-//! 音符の分割・結合・無音化。 音符とフレーズを組み直す純粋な関数だけを置く。
+//! 音符の分割・結合・無音化と、描いたカーブの置き換え。 音符とフレーズを組み直す純粋な関数だけを置く。
 //!
 //! どの関数も、変わらないフレーズは `Arc` を共有したまま返す。 結果が元と変わらないときは `None`。
 
@@ -148,21 +148,22 @@ pub(crate) fn draw_note_curve(
         edited.push((phrase_index, note_index, rebuild_curve(spans, current.src)?));
     }
 
+    // 描いたカーブが変わる音符だけ残し、その音符を含むフレーズだけ作り直す (ほかは `Arc` を共有する)
+    edited.retain(|(phrase_index, note_index, curve)| {
+        analysis.phrases[*phrase_index].notes()[*note_index].curve_override != *curve
+    });
     let mut phrases = analysis.phrases.clone();
-    let mut changed = false;
-    for (phrase_index, phrase) in phrases.iter_mut().enumerate() {
-        let mut notes = phrase.notes().to_vec();
-        let mut phrase_changed = false;
+    let changed = !edited.is_empty();
+    let touched: BTreeSet<usize> = edited
+        .iter()
+        .map(|(phrase_index, _, _)| *phrase_index)
+        .collect();
+    for phrase_index in touched {
+        let mut notes = phrases[phrase_index].notes().to_vec();
         for (_, note_index, curve) in edited.iter().filter(|(index, _, _)| *index == phrase_index) {
-            if notes[*note_index].curve_override != *curve {
-                notes[*note_index].curve_override = curve.clone();
-                phrase_changed = true;
-            }
+            notes[*note_index].curve_override = curve.clone();
         }
-        if phrase_changed {
-            *phrase = Arc::new(Phrase::new(notes)?);
-            changed = true;
-        }
+        phrases[phrase_index] = Arc::new(Phrase::new(notes)?);
     }
     changed.then(|| VocalAnalysis {
         phrases,
