@@ -804,10 +804,82 @@ fn sm3_split_here_is_disabled_where_it_rounds_to_an_edge() {
         assert!(**fixture.session().document() == *before, "x {x}");
         assert_eq!(fixture.history(), history, "x {x}");
     }
-    // 端から 1 つ内側の境に丸まる位置は有効 (x 100.7 = 48336 は、48240 が最も近い)
-    let mut fixture = Fixture::scene("sm3-inside");
-    fixture.open_note_menu_at(at(&fixture, 100.7, BODY_Y));
+    // 端から 1 つ内側の境に丸まる位置は有効。 x 100.7 = 48336 は、48240 が最も近い。 x 149.3 = 71664 は、71760 が最も近い
+    // (71520 は 144、71760 は 96 離れる)
+    for x in [100.7, 149.3] {
+        let mut fixture = Fixture::scene("sm3-inside");
+        fixture.open_note_menu_at(at(&fixture, x, BODY_Y));
+        assert!(!fixture.item_disabled(SPLIT_LABEL), "x {x}");
+    }
+}
+
+#[test]
+fn sm3_split_here_uses_the_position_decided_when_the_menu_opened_after_a_horizontal_scroll() {
+    // 先に 200 px/秒に拡大する (Ctrl+ホイール。 x = 0 の時刻 0 秒が固定点で、表示開始時刻は 0 秒のまま。 全体が表示幅に
+    // 収まっていると、横にスクロールできない)。 音符 1 は x 200〜300 になる。 x 250.6 = 1.253 秒 = 60144 で、最も近い境は
+    // 60240 (96 離れる。 60000 は 144)。 メニューを開いたあと、ポップアップの外 (空いた場所) で Shift+ホイールを回して
+    // 時間の軸を動かす。 押すと、開いた時点の位置 (60240) で分かれる
+    let mut fixture = Fixture::scene("sm3-scroll-x");
+    let history = fixture.history();
+    fixture.hover(at(&fixture, 0.0, 150.0));
+    fixture.lines(-1.0, CTRL);
+    assert_eq!(fixture.app().viewport().pixels_per_second, 200.0);
+    assert_eq!(fixture.app().viewport().start_sec, Seconds(0.0));
+    fixture.open_note_menu_at(at(&fixture, 250.6, BODY_Y));
+    fixture.hover(at(&fixture, 500.0, 150.0));
+    fixture.lines(1.0, SHIFT);
+    assert!(
+        fixture.app().viewport().start_sec > Seconds(0.0),
+        "時間の軸が動いた"
+    );
+    assert!(fixture.any_popup_open(), "メニューは開いたまま");
+
     assert!(!fixture.item_disabled(SPLIT_LABEL));
+    fixture.press_note_menu_item(SPLIT_LABEL);
+    assert_eq!(fixture.note_ids(), [1, 100, 2, 3]);
+    assert_eq!(fixture.src_of(1), (48000, 60240));
+    assert_eq!(fixture.src_of(100), (60240, 72000));
+    assert_eq!(fixture.history(), history + 1);
+    assert_eq!(fixture.selected_note_ids(), ids(&[1, 100]));
+}
+
+#[test]
+fn sm3_split_here_uses_the_position_decided_when_the_menu_opened_after_a_vertical_scroll() {
+    // 縦にスクロールすると、開いた位置の下に音符がなくなる。 それでも、開いた時点の音符・位置で分かれる
+    let mut fixture = Fixture::scene("sm3-scroll-y");
+    let history = fixture.history();
+    fixture.open_note_menu_at(at(&fixture, 125.4, BODY_Y));
+    let scroll = fixture.app().vocal_editor().axis.scroll_px();
+    fixture.hover(at(&fixture, 500.0, 150.0));
+    fixture.lines(1.0, NONE);
+    assert_eq!(
+        fixture.app().vocal_editor().axis.scroll_px(),
+        scroll + 40.0,
+        "音高の軸が動いた"
+    );
+    assert!(fixture.any_popup_open(), "メニューは開いたまま");
+
+    assert!(!fixture.item_disabled(SPLIT_LABEL));
+    fixture.press_note_menu_item(SPLIT_LABEL);
+    assert_eq!(fixture.note_ids(), [1, 100, 2, 3]);
+    assert_eq!(fixture.src_of(1), (48000, 60240));
+    assert_eq!(fixture.src_of(100), (60240, 72000));
+    assert_eq!(fixture.history(), history + 1);
+}
+
+#[test]
+fn sm3_split_here_after_reopening_the_menu_on_another_note_splits_at_the_new_position() {
+    // 開いたまま別の音符 (識別子 3、x 325 = 3.25 秒 = 156000) を右クリックすると、そこで開き直す。 押すと新しい位置で分かれる
+    let mut fixture = Fixture::scene("sm3-reopen");
+    let history = fixture.history();
+    fixture.open_note_menu_at(at(&fixture, 125.4, BODY_Y));
+    fixture.open_note_menu_at(at(&fixture, 325.0, 22.5));
+    fixture.press_note_menu_item(SPLIT_LABEL);
+    assert_eq!(fixture.note_ids(), [1, 2, 3, 100]);
+    assert_eq!(fixture.src_of(1), (48000, 72000), "最初の音符は分かれない");
+    assert_eq!(fixture.src_of(3), (144_000, 156_000));
+    assert_eq!(fixture.src_of(100), (156_000, 168_000));
+    assert_eq!(fixture.history(), history + 1);
 }
 
 #[test]
@@ -937,4 +1009,31 @@ fn sm8_unmute_item_is_disabled_when_none_is_muted() {
     fixture.select(&[1, 2]);
     fixture.open_note_menu_at(at(&fixture, 125.0, BODY_Y));
     assert!(!fixture.item_disabled(UNMUTE_LABEL), "1 個のとき有効");
+}
+
+#[test]
+fn sm6_a_disabled_merge_item_does_nothing() {
+    let mut fixture = Fixture::scene("sm6-disabled-click");
+    fixture.select(&[1]);
+    let before = Arc::clone(fixture.session().document());
+    let history = fixture.history();
+    fixture.open_note_menu_at(at(&fixture, 125.0, BODY_Y));
+    assert!(fixture.item_disabled(MERGE_LABEL));
+    fixture.press_note_menu_item(MERGE_LABEL);
+    assert!(**fixture.session().document() == *before);
+    assert_eq!(fixture.history(), history);
+}
+
+#[test]
+fn sm7_a_disabled_mute_item_does_nothing() {
+    let mut fixture = Fixture::scene("sm7-disabled-click");
+    fixture.mute_directly(&[1]);
+    fixture.select(&[1]);
+    let before = Arc::clone(fixture.session().document());
+    let history = fixture.history();
+    fixture.open_note_menu_at(at(&fixture, 125.0, BODY_Y));
+    assert!(fixture.item_disabled(MUTE_LABEL));
+    fixture.press_note_menu_item(MUTE_LABEL);
+    assert!(**fixture.session().document() == *before);
+    assert_eq!(fixture.history(), history);
 }

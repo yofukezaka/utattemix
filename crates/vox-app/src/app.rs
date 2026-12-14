@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use eframe::egui::{self, Color32, Pos2, Rect};
 use vox_core::{
-    Command, Document, MissingKind, Seconds, Session, SessionEvent, TrackId, TrackRole,
-    TrackTimebase,
+    Command, Document, MissingKind, NoteId, Seconds, Session, SessionEvent, SourceFrame, TrackId,
+    TrackRole, TrackTimebase,
 };
 
 mod dialogs;
@@ -119,6 +119,9 @@ struct NoteMenuOpen {
     /// 開いた (開き直した) フレームか。 `show_note_menu` が egui に「開き直す」を渡したら下ろす (開いたまま別の音符を
     /// 右クリックしたとき、離したときに閉じないよう、egui の規則で開き直す)。
     reopened: bool,
+    /// 開いた位置で分割する (トラック、音符、元音源時刻)。 開く (開き直す) ときに 1 回だけ決める。 開いたあとに表示が
+    /// スクロール・ズームされても、「ここで分割」が別の時刻・別の音符を分割しないようにするため。 分割できない位置は `None`。
+    split: Option<(TrackId, NoteId, SourceFrame)>,
 }
 
 /// 音符のメニューのポップアップの識別子 (固定。 egui は識別子ごとの状態を捨てないため、開くたびに変えない)。
@@ -705,6 +708,7 @@ impl VoxApp {
         self.note_menu = Some(NoteMenuOpen {
             pos,
             reopened: true,
+            split: self.split_target_at(pos),
         });
     }
 
@@ -738,8 +742,11 @@ impl VoxApp {
         }
         let state = NoteMenuState {
             can_reset_pitch: notes.iter().any(|note| note.has_manual),
-            // 「ここで分割」は、メニューを開いた位置で S と同じ規則を試す (層は見ない。 メニューは同じ位置に重なっている)
-            can_split: self.split_target_at(open.pos).is_some(),
+            // 「ここで分割」は、開いたときに決めた分割を、今の版に試しに適用できるときだけ有効 (表示が動いても変わらない。
+            // Undo などで文書が変わると無効になる)
+            can_split: open
+                .split
+                .is_some_and(|(track, note, at)| self.can_split_note(track, note, at)),
             can_merge: self.can_merge_selected_notes(),
             can_mute: self.can_set_selected_notes_muted(true),
             can_unmute: self.can_set_selected_notes_muted(false),
@@ -769,7 +776,9 @@ impl VoxApp {
                 }
             }
             NoteMenuAction::SplitHere => {
-                self.split_note_at(open.pos);
+                if let Some((track, note, at)) = open.split {
+                    self.split_note(track, note, at);
+                }
             }
             NoteMenuAction::Merge => {
                 self.merge_selected_notes();

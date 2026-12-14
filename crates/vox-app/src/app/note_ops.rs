@@ -71,8 +71,8 @@ impl VoxApp {
             .map(|_| (target, id, at))
     }
 
-    /// 画面の位置 `pos` の下の音符を、`split_target_at` の位置で分割する。 分けた 2 つの音符を選び、起点を前の音符にする。
-    /// 適用して履歴を積んだら真。 トランザクションの最中と、分割できないときは何もせず偽。
+    /// 画面の位置 `pos` の下の音符を、`split_target_at` の位置で分割する (S)。 適用して履歴を積んだら真。
+    /// トランザクションの最中と、分割できないときは何もせず偽。
     pub(crate) fn split_note_at(&mut self, pos: Pos2) -> bool {
         if self.session.in_transaction() {
             return false;
@@ -80,6 +80,27 @@ impl VoxApp {
         let Some((target, note, at)) = self.split_target_at(pos) else {
             return false;
         };
+        self.split_note(target, note, at)
+    }
+
+    /// `target` の音符 `note` を元音源時刻 `at` で分割できるか (今の版に、コマンドを試しに適用できるか)。 音符のメニューの
+    /// 「ここで分割」が、開いたときに決めた分割の位置を、毎フレーム確かめるのに使う。
+    pub(crate) fn can_split_note(&self, target: TrackId, note: NoteId, at: SourceFrame) -> bool {
+        Command::SplitNote {
+            track: target,
+            note,
+            at,
+        }
+        .apply_to(self.session.document(), self.session.registry())
+        .is_some()
+    }
+
+    /// `target` の音符 `note` を元音源時刻 `at` で分割する。 分けた 2 つの音符を選び、起点を前の音符にする。
+    /// 適用して履歴を積んだら真。 トランザクションの最中と、分割できないときは何もせず偽。
+    pub(crate) fn split_note(&mut self, target: TrackId, note: NoteId, at: SourceFrame) -> bool {
+        if self.session.in_transaction() {
+            return false;
+        }
         if !self.session.apply(Command::SplitNote {
             track: target,
             note,
