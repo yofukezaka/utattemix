@@ -27,6 +27,8 @@
 | ドリフト | `drift` | 音符内のゆっくりした音高の変化。 しゃくり・フォールの区間 (中心音高の計算が外したフレーム) は F0 − 中心音高、安定した区間は F0 − 中心音高を端の傾きを延ばした直線で埋めて通した 3 Hz の低域通過 (境目から 180 ms は前後の区間の値からつなぐ) |
 | モジュレーション | `modulation` | 音符内の速い揺れ（ビブラートなど） |
 | ビブラート | `Vibrato` | 周期的な音高の揺れ |
+| 揺れ | `modulation_scale` | UI での名前。 音符のモジュレーションの倍率。 解析値 (`base`) は 1.0 で、手動値 (`manual`) を `Layered<f64>` で持つ。 範囲は 0〜200% (0.0〜2.0)、既定は 100%。 100% は `manual` を持たない。 右ペインの「詳細」の「音符」の欄のスライダーで、選んだ音符ごとに変える (f054)。 ガイドの ①-4 のスライダー (f056) も同じ値を変える |
+| ふらつき | `drift_scale` | UI での名前。 音符のドリフトの倍率。 範囲・既定・持ち方・スライダーは「揺れ」と同じ (f054) |
 | しゃくり | `Scoop` | 音符の頭で下から目標の音高へ上がる表現 |
 | フォール | `Fall` | 音符の終わりで音高が下がる表現 |
 | 解析信頼度 | `confidence` | 解析結果の確からしさ（0.0〜1.0） |
@@ -233,6 +235,8 @@
 | 音符を分割するコマンド | `Command::SplitNote` | `{ track, note, at: SourceFrame }`。 音符を元音源時刻 `at` で 2 つに分ける。 前の音符は元の識別子、後ろの音符は `next_note_id` の識別子を持つ。 2 つとも元の音符の値を引き継ぎ、`boundaries_edited` が真になる。 `src.start` < `at` < `src.end` でないとき、`timing.manual` を持つ音符、ない音符・トラック、歌ってみたボーカルでないか解析結果のないトラックのときは何も変えない。 `setting_target()` は `None` で、トランザクションで受けない。 組み直しは `note_edit::split_note` |
 | 音符を結合するコマンド | `Command::MergeNotes` | `{ track, notes: Vec<NoteId> }`。 `notes` の中の、接して並ぶ (前の `src.end` = 次の `src.start`) 音符の列を、1 つずつ 1 つの音符にまとめる。 先頭の音符の識別子と値を持ち、`confidence` は `src` の長さの重みの平均、`tags` は和集合、`boundaries_edited` は真になる。 まとめる列がないとき、知らない識別子を含むとき、ない音符・トラックのとき、歌ってみたボーカルでないか解析結果のないトラックのときは何も変えない。 2 つのフレーズにまたがる列は、1 つのフレーズになる。 `setting_target()` は `None` で、トランザクションで受けない。 組み直しは `note_edit::merge_notes` |
 | 音符を無音化するコマンド | `Command::SetNotesMuted` | `{ track, notes: Vec<NoteId>, muted: bool }`。 `notes` の音符の `muted` を `muted` にする。 無音にする (`muted` = 真) も、無音を解除する (`muted` = 偽) も、このコマンドで行う。 どの音符も変わらないとき、知らない識別子を含むとき、ない音符・トラックのとき、歌ってみたボーカルでないか解析結果のないトラックのときは何も変えない。 `setting_target()` は `None` で、トランザクションで受けない。 組み直しは `note_edit::set_notes_muted` |
+| 音符の揺れ・ふらつきの倍率を設定するコマンド | `Command::SetNoteScale` | `{ track, kind: NoteScaleKind, notes: Vec<NoteId>, scale: f64 }`。 `notes` のすべての音符で、`kind` の倍率の `manual` を `scale` にする。 `scale` は 0.0 以上 2.0 (`NOTE_SCALE_MAX`) 以下に寄せ、`-0.0` は `0.0` にする。 1.0 のときは `manual` を `None` にする。 有限でない値・ない音符・ないトラックを含むとき、歌ってみたボーカルでないか解析結果のないトラックのとき、すべての音符で値が変わらないときは何も変えない。 `setting_target()` が対象のトラックを返し、トランザクションで受ける (スライダーのドラッグ) |
+| 倍率の種類 | `NoteScaleKind` | `SetNoteScale` が変える倍率を選ぶ vox-core の列挙型。 `Modulation` は揺れ (`modulation_scale`)、`Drift` はふらつき (`drift_scale`) |
 | 音符の組み直し | `note_edit` (`note_edit.rs`) | vox-core の、`SplitNote`・`MergeNotes`・`SetNotesMuted` が音符とフレーズを組み直す純粋な関数 (`split_note`・`merge_notes`・`set_notes_muted`) を置くモジュール。 変わらないフレーズは `Arc` を共有する |
 | 分割 | `SplitNote`、`ShortcutAction::SplitNoteAtPointer`、`NoteMenuAction::SplitHere` | 1 つの音符を、元音源時刻の 1 点で 2 つにすること。 S (ポインターの位置) か、音符のメニューの「ここで分割」 (開いた位置) で行う。 位置は最も近い解析のフレームの境 (ホップの整数倍。 ちょうど中間は後ろ) に丸める (`round_to_hop`。 `split_point.rs`)。 分割しても音は変わらない |
 | 分割の位置の丸め | `round_to_hop` (`split_point.rs`) | `SourceFrame` を、ホップの整数倍のうち最も近いものに丸める vox-app の関数。 ちょうど中間のときは後ろ (大きいほう) へ丸める |
@@ -254,7 +258,7 @@
 | 読み込みのエラーの種類 | `NotFound`、`DecodeFailed`、`UnsupportedChannels`、`UnsupportedSampleRate`、`ReadFailed`、`CacheWriteFailed` | vox-io が返す読み込みのエラーの種類。 ユーザー向けの文は vox-app が組み立てる |
 | トラックの識別子 | `TrackId` | ドキュメントの中でトラックを一意に指す整数。 ドキュメントごとに 1 から振る |
 | インスペクター | `Inspector` | 右ペインの「詳細」に出す、選んだトラック (Phase 2 以降は音符も) の設定を表示・編集する部品 |
-| 「詳細」の「音符」の欄 | `note_section` (`note_section.rs`) | 右ペインの「詳細」の、インスペクターの下に出す欄。 区切りの線、見出し「音符」、チェックボックス「半音に合わせる」を並べる。 選択に結びつかない設定を置くので、トラックや音符を選んでいないときも出す |
+| 「詳細」の「音符」の欄 | `note_section` (`note_section.rs`) | 右ペインの「詳細」の、インスペクターの下に出す欄。 区切りの線、見出し「音符」、チェックボックス「半音に合わせる」、「揺れ」「ふらつき」のスライダー (f054) を並べる。 チェックボックスは選択に結びつかない設定なので、トラックや音符を選んでいないときも出す。 スライダーは、音符を選んでいないときは無効 |
 | 音符のメニュー | `VoxApp::note_menu`、`NoteMenuOpen`、`note_menu.rs` | 音符の本体を右クリックして開くポップアップ。 選んでいない音符なら、その音符だけを選んでから開く。 開いた位置と「開き直した」の印を `VoxApp::note_menu` が持つ。 項目は「ここで分割」「結合」 (f053)、「音高を元に戻す」 (f052)、「無音にする」「無音を解除」 (f053)。 「描いたカーブを消す」(f055) は後で足す。 「ここで分割」の分割の位置は、開くとき (開き直すとき) に 1 回だけ決めて `NoteMenuOpen` に持つ |
 | ショートカットの表 | `ShortcutTable` | キーの割り当てと、それが効く条件、メニューの表記を 1 か所に集めた表 |
 | 編集ツール | `EditTool` | 押す・動かす・離す・取り消しで行う 1 つの操作の定義。 クリックとドラッグを分ける距離の測り方と閾値、トランザクションを使うかを持ち、共通の状態機械 (`ToolMachine`) が動かす |
