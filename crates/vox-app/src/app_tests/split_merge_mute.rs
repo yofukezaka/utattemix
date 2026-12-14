@@ -231,6 +231,100 @@ fn sm2_s_in_the_keys_column_does_nothing_even_over_a_note_that_extends_there() {
     assert_eq!(fixture.history(), history + 1);
 }
 
+impl Fixture {
+    /// 「設定」>「オーディオ設定…」のウィンドウを開く。
+    fn open_floating_window(&mut self) {
+        self.click_menu("設定");
+        let item = self.menu_item("オーディオ設定…");
+        assert!(item.is_some(), "「オーディオ設定…」の項目がある");
+        if let Some(item) = item {
+            item.click();
+        }
+        self.harness.run_steps(4);
+        // ウィンドウは画面の中央 (上段の下端あたり) に開く。 見出しをつかんで、右の領域に重なるまで下へ動かす
+        let area = self.vocal_area();
+        let title = self.spot_under_a_floating_window_anywhere();
+        let from = Pos2::new(title.x, title.y + 5.0);
+        let to = Pos2::new(title.x, area.top() + 120.0);
+        self.drag(from, to);
+        self.harness.run_steps(4);
+    }
+
+    /// 画面のどこかで、浮いたウィンドウの一番上の端に近い位置 (見出しの上)。
+    fn spot_under_a_floating_window_anywhere(&self) -> Pos2 {
+        let screen = self.harness.ctx.content_rect();
+        let mut y = screen.top();
+        while y < screen.bottom() {
+            let mut x = screen.left();
+            while x < screen.right() {
+                let pos = Pos2::new(x, y);
+                if !crate::panels::is_base_layer_at(&self.harness.ctx, pos) {
+                    return pos;
+                }
+                x += 5.0;
+            }
+            y += 5.0;
+        }
+        panic!("ウィンドウが開いている");
+    }
+
+    /// 右の領域の中で、浮いたウィンドウ (土台でない層) が重なっている位置。
+    fn spot_under_a_floating_window(&self) -> Pos2 {
+        let area = self.vocal_area();
+        let mut found = None;
+        let mut y = area.top();
+        while y < area.bottom() && found.is_none() {
+            let mut x = area.left();
+            while x < area.right() && found.is_none() {
+                let pos = Pos2::new(x, y);
+                if !crate::panels::is_base_layer_at(&self.harness.ctx, pos) {
+                    found = Some(pos);
+                }
+                x += 10.0;
+            }
+            y += 10.0;
+        }
+        assert!(found.is_some(), "右の領域にウィンドウが重なっている");
+        found.unwrap_or(Pos2::ZERO)
+    }
+
+    /// `spot` (画面の位置) の下に本体がある、1 つの音符 (識別子 1。 幅 80 px) だけの場面。
+    fn note_under(label: &str, spot: Pos2) -> Fixture {
+        let mut fixture = Fixture::vocal_fixture(label);
+        let area = fixture.vocal_area();
+        // 100 px/秒、縦は表示位置 880 px、1 半音 19 px (10850 セントが範囲の上端)
+        let center_frame = f64::from(spot.x - area.left()) / 100.0 * 48000.0;
+        let start = ((center_frame - 19200.0) / 240.0).round() as i64 * 240;
+        assert!(start >= 0, "音符の開始が 0 以上");
+        let cents = 10850.0 - (f64::from(spot.y - area.top()) + 880.0) / 19.0 * 100.0;
+        fixture.install_phrases(vec![vec![note(1, start, 38400, cents, 1.0)]]);
+        fixture
+    }
+}
+
+#[test]
+fn sm2_s_over_a_floating_window_does_not_split_the_note_under_it() {
+    let mut probe = Fixture::vocal_fixture("sm2-window-probe");
+    probe.open_floating_window();
+    let spot = probe.spot_under_a_floating_window();
+
+    // ウィンドウがないとき、その位置の下の音符は S で分割できる (場面の確認)
+    let mut fixture = Fixture::note_under("sm2-window-control", spot);
+    fixture.hover(spot);
+    fixture.press_plain(Key::S);
+    assert_eq!(fixture.note_ids(), [1, 100], "ウィンドウがなければ分割する");
+
+    // ウィンドウが重なっているとき、同じ位置で S を押しても、版も履歴も変わらない
+    let mut fixture = Fixture::note_under("sm2-window", spot);
+    fixture.open_floating_window();
+    let before = Arc::clone(fixture.session().document());
+    let history = fixture.history();
+    fixture.hover(spot);
+    fixture.press_plain(Key::S);
+    assert!(**fixture.session().document() == *before);
+    assert_eq!(fixture.history(), history);
+}
+
 #[test]
 fn sm2_s_without_the_analysis_frames_does_nothing() {
     // 解析のフレームを得られないとき (セッションが持たないハッシュ) は、何もしない

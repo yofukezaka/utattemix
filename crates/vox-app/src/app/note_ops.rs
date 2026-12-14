@@ -139,6 +139,7 @@ impl VoxApp {
         });
         match new_anchor {
             Some(anchor) => self.selection.notes.select_notes(target, kept, anchor),
+            // 元から起点がないので、起点は変えない (`select_rect` は起点を変えない)
             None => self.selection.notes.select_rect(target, kept),
         }
         true

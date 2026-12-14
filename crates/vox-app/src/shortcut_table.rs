@@ -63,13 +63,13 @@ impl ShortcutAction {
         matches!(
             self,
             ShortcutAction::RaisePitch
-                | ShortcutAction::MergeSelectedNotes
-                | ShortcutAction::MuteSelectedNotes
                 | ShortcutAction::LowerPitch
                 | ShortcutAction::RaisePitchInverted
                 | ShortcutAction::LowerPitchInverted
                 | ShortcutAction::RaisePitchFine
                 | ShortcutAction::LowerPitchFine
+                | ShortcutAction::MergeSelectedNotes
+                | ShortcutAction::MuteSelectedNotes
         )
     }
 }
