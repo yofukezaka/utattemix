@@ -1050,6 +1050,27 @@ mod tests {
         assert_target_steps_below(&curve, 26, 34, 200.0 / 6.0 + 1e-6);
     }
 
+    #[test]
+    fn cd7_inner_ramp_continues_across_an_unvoiced_frame() {
+        // 範囲の最後のサンプルは 7920 (フレーム 33)。 つなぎの窓は 6480..7920 で、区間の内側の端にかかる。
+        // 区間の中のフレーム 29 が有声でない。 内側のつなぎは有声でないフレームで打ち切らず、重みだけで決める
+        // (そのフレームは f047 の値 0 のまま、その先のフレーム 30 のつなぎは続く)
+        let hole = frames_with_unvoiced(100, 0..100, 29..30, 0..100, |_| (6000.0, 0.0));
+        let curve = pitch_shift_curve_in(&plateau_phrase(), &hole, source_range(0, 7921));
+        assert_curve(
+            &curve,
+            &[
+                (27, 200.0),
+                (28, 500.0 / 3.0),
+                (29, 0.0),
+                (30, 100.0),
+                (31, 200.0 / 3.0),
+                (32, 100.0 / 3.0),
+                (33, 0.0),
+            ],
+        );
+    }
+
     /// 同じ音符に、フレーム 20..30 を +200、`second_start` から 12000 までを -100 で描いたフレーズ。
     fn two_spans_phrase(second_start: u64) -> Phrase {
         phrase(vec![drawn(
@@ -1262,9 +1283,10 @@ mod tests {
     }
 
     #[test]
-    fn cd7_short_span_near_the_range_edge_does_not_touch_frames_before_it() {
+    fn cd7_short_span_near_the_range_end_weights_the_frames_before_it_by_the_smaller_weight() {
         // 区間はフレーム 20 と 21。 範囲の最後のサンプルは 5760 (フレーム 24)。 終わりのつなぎの窓 (4320..5760) は
-        // 区間の始まりより前に出るが、区間の外の手前のフレーム 19 には、終わりのつなぎは入らない
+        // 区間の始まりより前に出る。 区間の手前のフレームの重みは、始まりのつなぎの重みと終わりのつなぎの重みの小さい方。
+        // 始まりの窓は 3360..4800。 フレーム 19 (4560) は 2 つの重みがどちらも 5/6 で等しく、フレーム 20 からは終わりの重みが小さい
         let frames = flat_frames();
         let phrase = phrase(vec![drawn(
             note(2400, 12000),
@@ -1274,7 +1296,7 @@ mod tests {
         assert_curve(
             &curve,
             &[
-                // 始まりのつなぎだけ (終わりのつなぎなら 200 より小さい)
+                // フレーム 19 は 200 × 5/6 (2 つの重みが等しい)、フレーム 20 からは終わりのつなぎの重み (4/6, 3/6, ...)
                 (19, 500.0 / 3.0),
                 (20, 400.0 / 3.0),
                 (21, 100.0),
@@ -1388,6 +1410,33 @@ mod tests {
                 (25, 150.0),
                 (28, 200.0),
                 (29, 200.0),
+            ],
+        );
+    }
+
+    #[test]
+    fn cd14_blend_width_is_limited_to_half_of_a_short_next_note() {
+        // 音符 A は 2400..13920 (11520 サンプル)、B は 13920..16800 (2880 サンプル)。 中心は A が 6000、B が 6200。
+        // 幅は min(50 ms = 2400, A の半分 = 5760, B の半分 = 1440) = 1440 で、窓は 12480..15360 (フレーム 52..64)
+        let first = drawn(note(2400, 13920), &[&[(3600, 0.0), (13919, 0.0)]]);
+        let mut second = with_center(
+            drawn(note(13920, 16800), &[&[(13920, 0.0), (16560, 0.0)]]),
+            6200.0,
+        );
+        second.id = NoteId(2);
+        let phrase = phrase(vec![first, second]);
+        let frames = frames(100, 0..100, 0..100);
+        let curve = pitch_shift_curve_in(&phrase, &frames, whole(&frames));
+        assert_curve(
+            &curve,
+            &[
+                (51, 0.0),
+                (52, 0.0),
+                (55, 50.0),
+                (58, 100.0),
+                (61, 150.0),
+                (64, 200.0),
+                (65, 200.0),
             ],
         );
     }
