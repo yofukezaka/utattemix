@@ -594,7 +594,7 @@ mod tests {
         );
     }
 
-    /// 2400..5280 (60 ms) を 3840 で 30 ms ずつ 2 つに分けた音符。 値は `second_center` と `first_center`。
+    /// 2400..5280 (60 ms) を 3840 で 30 ms ずつ 2 つに分けた音符。 値は `first_center` と `second_center`。
     fn split_pair(first_center: f64, second_center: f64) -> Phrase {
         let mut second = with_center(note(3840, 5280), second_center);
         second.id = NoteId(2);

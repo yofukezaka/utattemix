@@ -1145,7 +1145,7 @@ fn assert_split_keeps_the_render(fixture: &Fixture, edit: impl Fn(Note) -> Note,
 const EDITED_START: u64 = 14_400;
 const EDITED_END: u64 = 24_000;
 
-/// 前の音符が 40 ms 未満・後ろの音符が 40 ms 未満になる位置を含む、分ける位置。
+/// 分ける位置。 片側が 100 ms 未満 (片側の半分が 50 ms 未満) になる位置 (前 40 ms、後ろ 37.5 ms) と、ちょうど真ん中 (100 ms ずつ) を含む。
 const SPLIT_POINTS: [u64; 3] = [EDITED_START + 1_920, 19_200, EDITED_END - 1_800];
 
 /// SM4: 中心音高の `manual` を持つ音符を分けても、レンダリングの結果が変わらない。
