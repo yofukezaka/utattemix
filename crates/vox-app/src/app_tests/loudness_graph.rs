@@ -961,10 +961,10 @@ fn g14_the_wheel_over_the_graph_scrolls_like_the_content() {
 
         assert_ne!(graph_views, before, "{name}: 欄の上でも動く");
         if modifiers == ALT {
-            // 縦の表示位置は、ポインターの y による: y 100 (音符の領域) → 1125、y 296 (欄の上) → 1174
-            // (拡大後の縦の表示位置 = 880 × 1.25 + y × 0.25)
+            // 縦の表示位置は、ポインターの y による: y 100 (音符の領域) → 1125 (880 × 1.25 + 100 × 0.25)。
+            // 欄の上は、音符の領域の下端 (y 267.5) の音高を保つ → 1166.875 (880 × 1.25 + 267.5 × 0.25)
             assert_views_near(note_views, (1125.0, 23.75, 0.0, 100.0), name);
-            assert_views_near(graph_views, (1174.0, 23.75, 0.0, 100.0), name);
+            assert_views_near(graph_views, (1166.875, 23.75, 0.0, 100.0), name);
         } else {
             assert_eq!(graph_views, note_views, "{name}");
         }
