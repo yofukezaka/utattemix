@@ -843,6 +843,7 @@ fn pm10_an_edited_phrase_draws_the_target_curve() {
     let area = fixture.vocal_area();
     let paths = curve_paths(&fixture);
     assert_eq!(paths.len(), 3, "切れ目と点の数は変わらない");
+    assert_eq!(paths[0].points.len(), 100);
     assert_eq!(paths[1].points.len(), 100);
     assert!(all_y_near(&paths[1], area, 3.5), "{:?}", paths[1].points);
     assert!(near(paths[1].points[0].x - area.left(), 150.0));

@@ -463,6 +463,34 @@ fn pm3_returning_a_note_without_a_manual_value_to_the_press_point_keeps_it_unset
 }
 
 #[test]
+fn pm3_a_note_off_the_semitone_grid_snaps_and_stays_snapped_when_returned_to_the_press_point() {
+    // docs/thoughts/2026-12-14-f052-drag-return-to-press-point.md の 2 (ユーザー確認済み): base 6030・手動値なしの音符を
+    // 「半音に合わせる」ON のまま 4 px 以上ドラッグし、押した位置に戻して離しても、押した時点の値 (6030) には戻らず、
+    // 最も近い半音の位置 6000 に吸い付いたまま確定する。 手動値が付き、履歴が 1 段増える
+    let mut fixture = Fixture::vocal_fixture("pm3g");
+    fixture.install_analysis(vec![note(1, 48000, 48000, 6030.0, 0.5), note_b()], None);
+    assert!(fixture.snap_to_semitone(), "半音に合わせるは ON");
+    assert_eq!(fixture.manual_of(1), None);
+    let history = fixture.history();
+    let press = at(&fixture, A_BODY.0, A_BODY.1);
+    fixture.press_with(press, NONE);
+    fixture.move_to(fixture.dragged_to(A_BODY, 5.0));
+    assert!(fixture.session().in_transaction(), "ドラッグの最中");
+    assert_eq!(fixture.manual_of(1), Some(Cents(6100.0)), "途中は仮の版");
+    fixture.move_to(press);
+    assert_eq!(
+        fixture.manual_of(1),
+        Some(Cents(6000.0)),
+        "押した位置に戻しても吸い付く"
+    );
+    fixture.release_with(press, NONE);
+    fixture.harness.run();
+    assert_eq!(fixture.manual_of(1), Some(Cents(6000.0)));
+    assert_eq!(fixture.history(), history + 1, "履歴が 1 段増える");
+    assert!(!fixture.session().in_transaction());
+}
+
+#[test]
 fn pm5_returning_every_selected_note_to_the_press_point_keeps_them_unset() {
     let mut fixture = three_notes_fixture("pm5e");
     select_all_three(&mut fixture);
@@ -743,6 +771,44 @@ fn pm6_ctrl_shift_acts_as_ctrl_for_the_click_and_the_drag() {
     assert_eq!(fixture.manual_of(1), Some(Cents(6100.0)));
     assert_eq!(fixture.manual_of(3), Some(Cents(6100.0)));
     assert_eq!(fixture.manual_of(2), None);
+}
+
+#[test]
+fn pm6_shift_drag_without_an_anchor_acts_as_no_modifier() {
+    // 起点がない (何も選んでいない) とき、Shift のクリックとドラッグは修飾キーなしと同じ。 押した音符だけが選ばれて起点になり、動く
+    let mut fixture = three_notes_fixture("pm6l");
+    assert_eq!(selected(&fixture), (ids(&[]), None));
+    fixture.drag_up(B_BODY, PX_PER_SEMITONE, SHIFT);
+    assert_eq!(selected(&fixture), (ids(&[2]), Some(NoteId(2))));
+    assert_eq!(fixture.manual_of(2), Some(Cents(6200.0)));
+    assert_eq!(fixture.manual_of(1), None);
+    assert_eq!(fixture.manual_of(3), None);
+}
+
+#[test]
+fn pm6_losing_the_focus_during_a_drag_commits_the_current_value_and_keeps_the_pressed_selection() {
+    // `on_cancel` の `Dragging` かつ `Commit`: その時点の値 (6100) で確定し、押した時点の選択 (A だけ。 押す前は B) を保つ。 履歴は 1 段
+    let mut fixture = three_notes_fixture("pm6m");
+    select_in_order(&mut fixture, &[2]);
+    let history = fixture.history();
+    let press = at(&fixture, A_BODY.0, A_BODY.1);
+    fixture.press_with(press, NONE);
+    fixture.move_to(fixture.dragged_to(A_BODY, PX_PER_SEMITONE));
+    assert!(fixture.session().in_transaction(), "ドラッグの最中");
+
+    fixture.harness.event(Event::WindowFocused(false));
+    fixture.harness.run();
+
+    assert!(!fixture.session().in_transaction());
+    assert_eq!(fixture.manual_of(1), Some(Cents(6100.0)));
+    assert_eq!(selected(&fixture), (ids(&[1]), Some(NoteId(1))));
+    assert_eq!(fixture.history(), history + 1, "履歴は 1 段");
+
+    // 取り消し後に離しても、動かさず、履歴も増えない
+    fixture.release_with(fixture.dragged_to(A_BODY, 2.0 * PX_PER_SEMITONE), NONE);
+    fixture.harness.run();
+    assert_eq!(fixture.manual_of(1), Some(Cents(6100.0)));
+    assert_eq!(fixture.history(), history + 1);
 }
 
 #[test]
