@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use vox_analysis::AnalyzedNote;
 use vox_model::{
-    AnalysisHash, Cents, Document, FrameCount, FrameOffset, Note, NoteId, PAN_MAX, PAN_MIN, Phrase,
-    SourceFrame, SourceHash, Track, TrackId, TrackRole, TrackTimebase, VOLUME_DB_MAX,
-    VOLUME_DB_MIN, VocalAnalysis,
+    AnalysisHash, Cents, Document, FrameCount, FrameOffset, MusicalKey, Note, NoteId, PAN_MAX,
+    PAN_MIN, Phrase, SourceFrame, SourceHash, Track, TrackId, TrackRole, TrackTimebase,
+    VOLUME_DB_MAX, VOLUME_DB_MIN, VocalAnalysis,
 };
 
 use crate::analysis_result::merge_analysis;
@@ -145,11 +145,16 @@ pub enum Command {
         track: TrackId,
         notes: Vec<NoteId>,
     },
+    /// ドキュメントのキーを `key` にする (`None` はキーなし)。 今のキーと同じなら、何も変えない。
+    /// 補正の記録 (`auto_pitch`) と、トラック・音符は変えない。
+    SetKey {
+        key: Option<MusicalKey>,
+    },
 }
 
 impl Command {
     /// 設定を変えるコマンドの対象のトラック。 トラックの追加と削除、解析の反映、音符の中心音高を元に戻す、
-    /// 音符の分割・結合・無音化、描いたカーブを消すは `None` (トランザクションが受けない)。
+    /// 音符の分割・結合・無音化、描いたカーブを消す、キーの変更は `None` (トランザクションが受けない)。
     pub(crate) fn setting_target(&self) -> Option<TrackId> {
         match self {
             Command::AddTrack { .. }
@@ -159,7 +164,8 @@ impl Command {
             | Command::SplitNote { .. }
             | Command::MergeNotes { .. }
             | Command::SetNotesMuted { .. }
-            | Command::ClearNoteCurves { .. } => None,
+            | Command::ClearNoteCurves { .. }
+            | Command::SetKey { .. } => None,
             Command::SetName { track, .. }
             | Command::SetVolume { track, .. }
             | Command::SetPan { track, .. }
@@ -316,6 +322,12 @@ impl Command {
                         note.curve_override = None;
                     }
                 })
+            }
+            Command::SetKey { key } => {
+                if doc.key() == *key {
+                    return None;
+                }
+                Some(doc.with_key(*key))
             }
         }
     }
@@ -3182,5 +3194,82 @@ mod tests {
             notes: vec![NoteId(1)],
         };
         assert_eq!(unknown_track.apply_to(&doc, &reg.registry), None);
+    }
+
+    // ---- SetKey (f060 KA4) ----
+
+    fn key_of(tonic: u8, mode: crate::KeyMode) -> MusicalKey {
+        let key = MusicalKey::new(tonic, mode);
+        assert!(key.is_some());
+        key.unwrap()
+    }
+
+    fn a_minor() -> MusicalKey {
+        key_of(9, crate::KeyMode::Minor)
+    }
+
+    #[test]
+    fn set_key_changes_only_the_key() {
+        let (reg, doc) = sm_setup("setkey", sm_standard());
+        let record = crate::AutoPitchRecord {
+            key: Some(key_of(0, crate::KeyMode::Major)),
+            reanalyzed: true,
+        };
+        let doc = doc.with_auto_pitch(Some(record));
+        assert_eq!(doc.key(), None);
+
+        let new = applied(
+            &Command::SetKey {
+                key: Some(a_minor()),
+            },
+            &doc,
+            &reg,
+        );
+
+        assert_eq!(new.key(), Some(a_minor()));
+        assert_eq!(new.auto_pitch(), Some(record));
+        assert_eq!(doc.key(), None);
+        assert_eq!(new.tracks().len(), 2);
+        for (old_track, new_track) in doc.tracks().iter().zip(new.tracks()) {
+            assert!(Arc::ptr_eq(old_track, new_track));
+        }
+        assert_eq!(new.next_track_id(), doc.next_track_id());
+        // キーなしにも戻せる
+        let cleared = applied(&Command::SetKey { key: None }, &new, &reg);
+        assert_eq!(cleared.key(), None);
+    }
+
+    #[test]
+    fn set_key_to_the_same_key_is_none() {
+        let (reg, doc) = sm_setup("setkeysame", sm_standard());
+        let none = Command::SetKey { key: None };
+        assert_eq!(none.apply_to(&doc, &reg.registry), None);
+
+        let set = Command::SetKey {
+            key: Some(a_minor()),
+        };
+        let with_key = applied(&set, &doc, &reg);
+        assert_eq!(set.apply_to(&with_key, &reg.registry), None);
+        // 長調と短調、主音の違いは別のキー
+        let a_major = Command::SetKey {
+            key: Some(key_of(9, crate::KeyMode::Major)),
+        };
+        assert!(a_major.apply_to(&with_key, &reg.registry).is_some());
+        let c_minor = Command::SetKey {
+            key: Some(key_of(0, crate::KeyMode::Minor)),
+        };
+        assert!(c_minor.apply_to(&with_key, &reg.registry).is_some());
+    }
+
+    #[test]
+    fn set_key_is_not_a_setting_target() {
+        assert_eq!(
+            Command::SetKey {
+                key: Some(a_minor())
+            }
+            .setting_target(),
+            None
+        );
+        assert_eq!(Command::SetKey { key: None }.setting_target(), None);
     }
 }
