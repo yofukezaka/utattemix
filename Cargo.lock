@@ -3069,6 +3069,7 @@ dependencies = [
  "rfd",
  "tracing",
  "vox-core",
+ "vox-render",
  "vox-testkit",
  "windows-sys 0.61.2",
 ]

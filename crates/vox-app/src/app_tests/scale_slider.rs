@@ -21,7 +21,10 @@ const A_BODY: (f32, f32) = (150.0, 41.5);
 impl Fixture {
     /// 3 つの音符 (識別子 1〜3) の場面で、トラックを選んで「詳細」を出す。 `manual` の (識別子, 揺れ, ふらつき) の
     /// 音符は、倍率の手動値を持つ。
-    fn scale_fixture(label: &str, manual: &[(u64, Option<f64>, Option<f64>)]) -> Fixture {
+    pub(super) fn scale_fixture(
+        label: &str,
+        manual: &[(u64, Option<f64>, Option<f64>)],
+    ) -> Fixture {
         let mut fixture = Fixture::vocal_fixture(label);
         let mut notes = vec![note_a(), note_b(), note_c()];
         for (id, modulation, drift) in manual {
@@ -37,7 +40,7 @@ impl Fixture {
     }
 
     /// `ids` の音符を選ぶ。 `anchor` があれば起点にし、なければ起点を置かない。
-    fn select_notes_for_scale(&mut self, ids: &[u64], anchor: Option<u64>) {
+    pub(super) fn select_notes_for_scale(&mut self, ids: &[u64], anchor: Option<u64>) {
         let track = self.track_id(0);
         let ids: Vec<NoteId> = ids.iter().copied().map(NoteId).collect();
         self.set_note_selection(|notes| {
@@ -65,7 +68,7 @@ impl Fixture {
     }
 
     /// スライダーの、値が `percent` % の位置。
-    fn scale_slider_at(&self, kind: NoteScaleKind, percent: f32) -> Pos2 {
+    pub(super) fn scale_slider_at(&self, kind: NoteScaleKind, percent: f32) -> Pos2 {
         let slider = self.scale_slider(kind);
         Pos2::new(
             slider.x0 + (slider.x1 - slider.x0) * percent / 200.0,
@@ -137,7 +140,7 @@ impl Fixture {
     }
 
     /// 音符 `id` の揺れの手動値 (今の版。 ドラッグの間は仮の版)。
-    fn modulation_of(&self, id: u64) -> Option<f64> {
+    pub(super) fn modulation_of(&self, id: u64) -> Option<f64> {
         self.scale_note(id).modulation_scale.manual
     }
 

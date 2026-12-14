@@ -443,6 +443,7 @@ fn m2_view_menu_items() {
             "詳細",
             "お手本のピッチ",
             "ピッチカーブ",
+            "声の大きさ",
             "拡大",
             "縮小",
             "全体を表示",
@@ -454,14 +455,15 @@ fn m2_view_menu_items() {
         pairs(&[
             ("ミキサー", "ガイド"),
             ("詳細", "お手本のピッチ"),
-            ("ピッチカーブ", "拡大"),
+            ("声の大きさ", "拡大"),
             ("全体を表示", "パネル"),
         ])
     );
-    // 「ピッチカーブ」は f031 で有効になった (起動直後はチェックあり)
+    // 「ピッチカーブ」は f031 で有効になった (起動直後はチェックあり)。 「声の大きさ」は f056 で足した (起動直後はチェックあり)
     assert_eq!(fixture.popup_disabled_labels(), ["お手本のピッチ"]);
     assert_eq!(fixture.menu_checked("お手本のピッチ"), Some(Toggled::False));
     assert_eq!(fixture.menu_checked("ピッチカーブ"), Some(Toggled::True));
+    assert_eq!(fixture.menu_checked("声の大きさ"), Some(Toggled::True));
 
     // 「パネル」を開くと 2 つのチェック付きの項目が出る (有効で、起動時はどれもチェックあり)。 開いたメニューが増える
     let menus = fixture.menu_count();
