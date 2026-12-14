@@ -1190,7 +1190,9 @@ fn pm7_an_arrow_during_a_drag_does_nothing() {
 #[test]
 fn select_all_menu_and_ctrl_a_read_the_same_version() {
     // 持ち越し (f051): ドラッグの最中も、メニューの有効の判定 (`target_has_notes`) と Ctrl+A の実行が、同じ版
-    // (`document()`) を読む。 どちらも音符がある (A・B・C) ので、有効で、Ctrl+A はすべてを選ぶ
+    // (`document()`) を読む。 どちらも音符がある (A・B・C) ので、有効で、Ctrl+A はすべてを選ぶ。
+    // 注意: 今は、仮の版と確定版で音符の有無が変わる操作がない (音符の追加・削除はドラッグでできない)。 そのため、
+    // このテストは両者が同じ版を読むという契約を固定するだけで、版を取り違えた実装を落とせるわけではない
     let mut fixture = three_notes_fixture("select-all-version");
     let press = at(&fixture, A_BODY.0, A_BODY.1);
     fixture.press_with(press, NONE);

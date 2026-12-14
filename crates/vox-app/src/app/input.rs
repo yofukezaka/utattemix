@@ -305,7 +305,7 @@ impl VoxApp {
 
     /// 右ボタンを押した。 ボーカル編集の右の領域の音符の本体の上なら、その音符が選ばれていなければ選択をその音符だけに
     /// して (起点もその音符に)、選ばれていれば選択を変えずに、音符のメニューを開く。 空いた場所では、メニューを開かず、選択も
-    /// 変えない。 左ボタンで押している最中の操作 (ドラッグなど) とトランザクションの最中は、何もしない。
+    /// 変えない。 音符を選ぶ操作の最中 (`note_select_pressed`) とトランザクションの最中は、何もしない。
     /// 修飾キーは見ない。
     fn on_secondary_press(&mut self, ctx: &egui::Context, pos: Pos2) {
         if self.note_select_pressed() || self.session.in_transaction() {
@@ -437,7 +437,7 @@ impl VoxApp {
         let vocal_text_edit_focused = text_edit_focused || self.text_edit_was_focused;
         let vocal_editor_keys = self.vocal_editor_keys_active(vocal_text_edit_focused);
         let popup_open = egui::Popup::is_any_open(ctx);
-        // 矢印キーは、音符を選んでいるときだけ消費する (選んでいなければ、入力に残して部品のフォーカスの移動などに任せる)
+        // 矢印キーは、音符を選んでいるときだけ消費する (f051 のキーと同じく、効かないキーは消費しない)
         let notes_selected = !self.selection.notes.ids().is_empty();
         let action = ctx.input_mut(|input| {
             ShortcutTable::consume(input, text_edit_focused).or_else(|| {
