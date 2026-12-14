@@ -17,7 +17,7 @@ use crate::autosave::{AutosaveSession, AutosaveStatus, default_autosave_dir, for
 use crate::clock::Clock;
 use crate::project_test_support::StopSignal;
 use crate::project_tests::{
-    Rig, RigOptions, history_header, missing_project, read_json, three_migrations,
+    Rig, RigOptions, five_migrations, history_header, missing_project, read_json,
 };
 use crate::test_support::{StopHandle, TempDir, WAIT_LIMIT, config, l1_wav, wait_idle};
 use crate::{Command, Migrations, Session, TrackId, ViewSettings};
@@ -1083,7 +1083,7 @@ fn without_an_autosave_session_the_tick_does_nothing() {
 // ---- スキーマバージョンの正本: P1、P2 (f014) ----
 
 #[test]
-fn p1_the_autosave_files_carry_schema_version_4() {
+fn p1_the_autosave_files_carry_schema_version_5() {
     let mut rig = AutosaveRig::new();
     rig.rig.add_track(&[0.25; 4]);
     rig.set_volume(-3.0);
@@ -1092,17 +1092,17 @@ fn p1_the_autosave_files_carry_schema_version_4() {
 
     assert_eq!(rig.count(), 1);
     let folder = rig.folder();
-    assert_eq!(read_json(&folder, "project.json")["schema_version"], 4);
+    assert_eq!(read_json(&folder, "project.json")["schema_version"], 5);
     assert_eq!(
         history_header(&folder),
-        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 4, 0, 0, 0]
+        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 5, 0, 0, 0]
     );
 }
 
 #[test]
 fn p2_the_autosave_files_carry_the_version_of_the_session_migrations() {
     let rig = Rig::with(RigOptions {
-        migrations: Some(three_migrations()),
+        migrations: Some(five_migrations()),
         ..RigOptions::default()
     });
     let mut rig = AutosaveRig::start(rig, ScriptAutosaveFs::new(), 0, "autosave");
@@ -1113,10 +1113,10 @@ fn p2_the_autosave_files_carry_the_version_of_the_session_migrations() {
 
     assert_eq!(rig.count(), 1);
     let folder = rig.folder();
-    assert_eq!(read_json(&folder, "project.json")["schema_version"], 4);
+    assert_eq!(read_json(&folder, "project.json")["schema_version"], 6);
     assert_eq!(
         history_header(&folder),
-        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 4, 0, 0, 0]
+        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 6, 0, 0, 0]
     );
 }
 
