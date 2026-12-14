@@ -74,7 +74,7 @@ impl VoxApp {
         })
     }
 
-    /// 画面の位置 `pos` の下の音符と、そこで分割する位置 (元音源時刻) を返す。 `pos` が右の領域の中で、音符の本体の上にあり
+    /// 画面の位置 `pos` の下の音符と、そこで分割する位置 (元音源時刻) を返す。 `pos` が音符の領域の中 (欄の上を除く) で、音符の本体の上にあり
     /// (重なるときは後に描いた音符)、位置を元音源時刻にして、最も近い解析のフレームの境 (ホップの整数倍。 ちょうど中間は後ろ) に
     /// 丸めたものが音符の `src` の内側にあり、分割のコマンドが適用できるときだけ `Some`。 解析のフレームを得られないときも `None`。
     /// S と、音符のメニューの「ここで分割」が使う。
@@ -82,7 +82,7 @@ impl VoxApp {
         let area = self
             .layout
             .vocal_editor_area
-            .filter(|area| area.contains(pos))?;
+            .filter(|_| self.layout.over_note_area(pos))?;
         let (target, rects) = self.note_body_rects();
         let target = target?;
         let id = rects

@@ -222,7 +222,8 @@ fn p2_vocal_editor_area_matches_the_timeline_x() {
         );
     };
     same_x(&fixture, "起動直後");
-    // 中身の領域は、下段の見出しの行の下から下段の下端まで
+    // 中身の領域は、下段の見出しの行の下から下段の下端まで。 右の領域は、そのうち音符の領域で、下端は
+    // 声の大きさのグラフの欄 (高さ 57 px) の上端
     let layout = fixture.app().layout().clone();
     let area = must(layout.vocal_editor_area, "vocal_editor_area");
     assert_close(
@@ -232,8 +233,8 @@ fn p2_vocal_editor_area_matches_the_timeline_x() {
     );
     assert_close(
         f64::from(area.bottom()),
-        f64::from(must(layout.lower, "lower").bottom()),
-        "右の領域の下端 = 下段の下端",
+        f64::from(must(layout.lower, "lower").bottom()) - 57.0,
+        "右の領域の下端 = 下段の下端 − 欄の高さ 57 px",
     );
 
     // トラック一覧の境界を 100 px 右へドラッグした後

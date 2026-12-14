@@ -93,11 +93,16 @@ impl VoxApp {
                         continue;
                     };
                     if let Some(area) = self.layout.vocal_editor_area {
-                        let over_area = area.contains(pos);
-                        let over_keys = self
-                            .layout
-                            .vocal_editor_keys
-                            .is_some_and(|r| r.contains(pos));
+                        // 声の大きさのグラフの欄の上も、ボーカル編集の中身の上として扱う
+                        let over_area = area.contains(pos)
+                            || self.layout.loudness_graph.is_some_and(|r| r.contains(pos));
+                        let over_keys = [
+                            self.layout.vocal_editor_keys,
+                            self.layout.loudness_graph_keys,
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .any(|r| r.contains(pos));
                         if over_area || over_keys {
                             self.on_vocal_editor_wheel(
                                 keys,
@@ -173,13 +178,8 @@ impl VoxApp {
                             track,
                         );
                     }
-                    // ボーカル編集の右の領域 (パネルの境界の上を除く) の押下は、音符を選ぶ操作へ
-                    if !on_border
-                        && self
-                            .layout
-                            .vocal_editor_area
-                            .is_some_and(|area| area.contains(pos))
-                    {
+                    // ボーカル編集の音符の領域 (パネルの境界の上と、声の大きさのグラフの欄の上を除く) の押下は、音符を選ぶ操作へ
+                    if !on_border && self.layout.over_note_area(pos) {
                         self.send_to_note_select(ToolEvent::Press(pos), modifiers);
                     }
                 }
@@ -236,15 +236,12 @@ impl VoxApp {
         }
         // 境界が重なる点では、最後に設定したカーソルが勝つ。 押したときに押し始める境界 (`press_borders`。
         // 右ペイン、下段、トラック一覧の順) と同じ境界のカーソルになるように、優先の低い方から設定する
-        // 「カーブを描く」が ON の間、ボーカル編集の右の領域の上は十字のポインター (境界のカーソルは、これより後に設定して勝たせる)
+        // 「カーブを描く」が ON の間、ボーカル編集の音符の領域の上 (欄の上を除く) は十字のポインター (境界のカーソルは、これより後に設定して勝たせる)
         // (チェックボックスが無効の間 (表示対象がない、音符が 0 個) は出さない)
         if self.vocal_editor.draw_curve
             && self.target_has_notes()
             && let Some(pos) = pos
-            && self
-                .layout
-                .vocal_editor_area
-                .is_some_and(|area| area.contains(pos))
+            && self.layout.over_note_area(pos)
             && panels::is_base_layer_at(ctx, pos)
         {
             ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
@@ -259,10 +256,12 @@ impl VoxApp {
         self.timeline.clamp(tracks, self.project_len_sec());
     }
 
-    /// 「ボーカル編集」の中身の上のホイール。 `area` は右の領域、`over_area` はポインターが右の領域の上にあるか
-    /// (なければ左の列の上)。 段の数え方と端数は、タイムラインと同じ `WheelAccumulator` を使う。
+    /// 「ボーカル編集」の中身 (音符の領域と、声の大きさのグラフの欄) の上のホイール。 `area` は右の領域のうち音符の領域
+    /// (欄を除く)、`over_area` はポインターが右の領域 (欄の部分を含む) の上にあるか (なければ左の列の上)。
+    /// 段の数え方と端数は、タイムラインと同じ `WheelAccumulator` を使う。
     /// Ctrl は横の拡大・縮小 (右の領域ではポインターの位置の時刻を、左の列では表示幅の中央の時刻を固定点にする)、
-    /// Shift は横のスクロール、Alt は縦の拡大・縮小 (ポインターの y の音高を保つ)、なしは縦のスクロール。
+    /// Shift は横のスクロール、Alt は縦の拡大・縮小 (音符の領域の上ではポインターの y の音高を、欄の上では音符の領域の
+    /// 下端の音高を保つ)、なしは縦のスクロール。
     fn on_vocal_editor_wheel(
         &mut self,
         keys: WheelKeys,
@@ -282,7 +281,7 @@ impl VoxApp {
             WheelModifiers::Alt => self
                 .vocal_editor
                 .axis
-                .zoom_by_notches_at(f64::from(pos.y - area.top()), notches),
+                .zoom_by_notches_at(f64::from(pos.y.min(area.bottom()) - area.top()), notches),
             WheelModifiers::Shift | WheelModifiers::Ctrl => {
                 let pointer_x = over_area.then(|| f64::from(pos.x - area.left()));
                 self.timeline
@@ -368,11 +367,7 @@ impl VoxApp {
         if !panels::is_base_layer_at(ctx, pos) || self.over_panel_border(pos) {
             return;
         }
-        if !self
-            .layout
-            .vocal_editor_area
-            .is_some_and(|area| area.contains(pos))
-        {
+        if !self.layout.over_note_area(pos) {
             return;
         }
         // 当たり判定は、左ボタンと同じ (重なるときは、後に描いた (前面の) 音符)

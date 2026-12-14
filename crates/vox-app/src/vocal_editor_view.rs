@@ -1,7 +1,9 @@
-//! ボーカル編集の描画 (音高の目盛り、段の背景、無声区間、声の大きさの帯、音符、手で直した印、ピッチカーブ、再生位置、範囲のドラッグの四角)。
+//! ボーカル編集の描画 (音高の目盛り、段の背景、無声区間、音符、手で直した線、ピッチカーブ、再生位置、範囲のドラッグの四角、
+//! 下端の声の大きさのグラフの欄)。
 //!
 //! 横軸は `TimeAxis` (タイムラインと共有)、縦軸は `PitchAxis`。 表示範囲の外は描かない。
-//! 描く順は、段の背景、無声区間、声の大きさの帯、音符、手で直した印、ピッチカーブ、再生位置、範囲のドラッグの四角。
+//! 描く順は、段の背景、無声区間、(音符ごとに) 塗り、手で直した線、輪郭、ピッチカーブ、再生位置、範囲のドラッグの四角。 欄は、背景、グラフ、上端の線、
+//! 再生位置の順。
 
 use std::collections::BTreeSet;
 
@@ -32,6 +34,15 @@ const KEY_TEXT: Color32 = Color32::from_rgb(0xD5, 0xD9, 0xE3);
 const KEY_TEXT_SIZE: f32 = 10.0;
 const KEY_TEXT_PADDING_RIGHT: f32 = 6.0;
 const KEY_TEXT_PADDING_TOP: f32 = 2.0;
+
+/// 声の大きさのグラフの欄の高さ (px)。 縦の拡大率に依らない。
+pub(crate) const LOUDNESS_GRAPH_HEIGHT: f32 = 57.0;
+/// 声の大きさのグラフの欄の背景。 左の列の部分と右の領域の部分の両方に塗る。
+pub(crate) const LOUDNESS_GRAPH_BACKGROUND: Color32 = Color32::from_rgb(0x0E, 0x10, 0x14);
+/// 欄の上端の線の太さ (px)。 欄の縦の範囲は、この線のすぐ下から。
+const GRAPH_TOP_LINE_WIDTH: f32 = 1.0;
+/// 左の列の欄の部分に書く文字。
+const LOUDNESS_GRAPH_LABEL: &str = "音量";
 
 /// 右の領域の段の背景。
 const ROW_WHITE: Color32 = Color32::from_rgb(0x19, 0x1C, 0x22);
@@ -74,22 +85,18 @@ const CURVE_WIDTH: f32 = 1.25;
 /// 無音の音符の範囲の区間のカーブの不透明度 0.3 (255 × 0.3 = 76.5 → 77)。 色は `CURVE_COLOR` と同じ。
 const MUTED_CURVE_ALPHA: u8 = 77;
 
-/// 声の大きさの帯。 音符の本体の下端から `LOUDNESS_BAND_GAP` px 下を上端として、下へフレームの声の大きさに応じた太さで伸ばす。
-/// 太さは、`LOUDNESS_MIN_DB` (dBFS) 以下で 0 (描かない)、`LOUDNESS_MAX_DB` 以上で `LOUDNESS_BAND_MAX_HEIGHT` px、その間は線形。
-/// 色は音符の橙 (無音の音符は灰色) の不透明度 77 (255 × 0.3 = 76.5 → 77)。
+/// 声の大きさのグラフ。 縦は、`LOUDNESS_MIN_DB` (dBFS) を欄の下端、`LOUDNESS_MAX_DB` を欄の上端の線のすぐ下とし、その間は dB に線形。
+/// 色は音符の橙 (無音の音符の範囲は灰色) の不透明度 158 (255 × 0.62 = 158.1 → 158)。
 pub(crate) const LOUDNESS_MIN_DB: f32 = -60.0;
-pub(crate) const LOUDNESS_MAX_DB: f32 = -10.0;
-pub(crate) const LOUDNESS_BAND_MAX_HEIGHT: f32 = 6.0;
-pub(crate) const LOUDNESS_BAND_GAP: f32 = 2.0;
-pub(crate) const LOUDNESS_BAND_ALPHA: u8 = 77;
+pub(crate) const LOUDNESS_MAX_DB: f32 = 0.0;
+const LOUDNESS_GRAPH_ALPHA: u8 = 158;
 
-/// 手で直した音符の印。 本体の左上の `MANUAL_MARK_INSET` px 内側に、直角を左上に置いた直角三角形を白で塗る。
-/// 直角を挟む 2 辺の長さは `MANUAL_MARK_SIZE` px (本体が狭いときは、本体の幅 − 2 × `MANUAL_MARK_INSET` px まで縮める)。
-pub(crate) const MANUAL_MARK_COLOR: Color32 = Color32::WHITE;
-pub(crate) const MANUAL_MARK_SIZE: f32 = 7.0;
-pub(crate) const MANUAL_MARK_INSET: f32 = 2.0;
-/// 印を描く最小の辺の長さ (px)。 これより短くなる狭い音符には描かない。
-const MANUAL_MARK_MIN_SIZE: f32 = 2.0;
+/// 手で直した音符の線。 本体の上端から `MANUAL_LINE_INSET` px 下を上端とする、高さ `MANUAL_LINE_HEIGHT` px の白の不透明度 0.6
+/// (255 × 0.6 = 153) の矩形で、横は本体の左端から右端まで。 `MANUAL_LINE_INSET` は、選んだ音符の青い枠 (内側 2 px) の
+/// 太さと同じで、線が枠・破線・1 px の輪郭のどの上辺にも重ならない。
+const MANUAL_LINE_COLOR: Color32 = Color32::from_rgba_unmultiplied_const(0xFF, 0xFF, 0xFF, 153);
+const MANUAL_LINE_HEIGHT: f32 = 2.0;
+const MANUAL_LINE_INSET: f32 = 2.0;
 
 /// 無声区間の帯。 領域の下端から 4 px 上に、高さ 12 px、角の丸み 3 px、斜線は 2 px の線と 3 px の間。
 const BAND_BOTTOM_MARGIN: f32 = 4.0;
@@ -118,16 +125,18 @@ pub struct AnalysisView<'a> {
 
 /// 描画に渡すもの。
 pub struct VocalEditorView<'a> {
-    /// 左の列 (目盛り)。 幅が 0 のときは `None`。
+    /// 左の列 (目盛り。 音符の領域の高さの部分)。 幅が 0 のときは `None`。
     pub keys: Option<Rect>,
-    /// 右の領域。 x の範囲はタイムラインと同じ。
+    /// 右の領域のうち、音符の領域 (声の大きさのグラフの欄を除く)。 x の範囲はタイムラインと同じ。
     pub area: Rect,
+    /// 声の大きさのグラフの欄 (右の領域の部分)。 出していないときは `None`。
+    pub graph: Option<Rect>,
+    /// 声の大きさのグラフの欄の左の列の部分。 欄がないとき、左の列の幅が 0 のときは `None`。
+    pub graph_keys: Option<Rect>,
     pub axis: &'a PitchAxis,
     pub time: &'a TimeAxis,
     pub playhead: Seconds,
     pub show_curve: bool,
-    /// 声の大きさの帯を描くか。
-    pub show_loudness: bool,
     /// 解析結果。 なければ `None` (目盛り・段の背景・再生位置だけを描く)。
     pub analysis: Option<AnalysisView<'a>>,
     /// 選んでいる音符の識別子 (表示対象のトラックのもの)。
@@ -172,22 +181,72 @@ pub fn paint(ui: &egui::Ui, view: &VocalEditorView<'_>) {
     if let Some(analysis) = &view.analysis {
         if let Some(frames) = analysis.frames {
             paint_unvoiced_bands(&painter, view, analysis, frames);
-            if view.show_loudness {
-                paint_loudness_bands(&painter, view, analysis, frames);
-            }
         }
         paint_notes(&painter, view, analysis);
-        paint_manual_marks(&painter, view, analysis);
         if view.show_curve
             && let Some(frames) = analysis.frames
         {
             paint_curve(&painter, view, analysis, frames);
         }
     }
-    paint_playhead(&painter, view);
+    paint_playhead(&painter, view, view.area);
     if let Some(band) = view.band {
         paint_band_rect(&painter, band);
     }
+    if let Some(graph) = view.graph {
+        paint_graph_area(&ui.painter().with_clip_rect(graph), view, graph);
+    }
+    if let Some(graph_keys) = view.graph_keys {
+        paint_graph_keys(&ui.painter().with_clip_rect(graph_keys), graph_keys);
+    }
+}
+
+/// 声の大きさのグラフの欄の右の領域の部分: 背景、グラフ (解析のフレームがあるとき)、上端の 1 px の線 (`ROW_LINE_C`)、
+/// 再生位置の順。
+fn paint_graph_area(painter: &Painter, view: &VocalEditorView<'_>, graph: Rect) {
+    painter.rect_filled(graph, 0.0, LOUDNESS_GRAPH_BACKGROUND);
+    if let Some(analysis) = &view.analysis
+        && let Some(frames) = analysis.frames
+    {
+        paint_loudness_graph(painter, view, analysis, frames, graph);
+    }
+    paint_graph_top_line(
+        painter,
+        graph.left(),
+        graph.right(),
+        graph.top(),
+        ROW_LINE_C,
+    );
+    paint_playhead(painter, view, graph);
+}
+
+/// 声の大きさのグラフの欄の左の列の部分: 背景、上端の 1 px の線 (`KEY_LINE_C`)、「音量」の文字。
+/// 文字は左の列の音名と同じ大きさ・色・寄せ方で、上端は欄の上端の線の 1 px の下から `KEY_TEXT_PADDING_TOP` px 下。
+fn paint_graph_keys(painter: &Painter, keys: Rect) {
+    let top = keys.top();
+    painter.rect_filled(keys, 0.0, LOUDNESS_GRAPH_BACKGROUND);
+    paint_graph_top_line(painter, keys.left(), keys.right(), top, KEY_LINE_C);
+    painter.text(
+        Pos2::new(
+            keys.right() - KEY_TEXT_PADDING_RIGHT,
+            top + GRAPH_TOP_LINE_WIDTH + KEY_TEXT_PADDING_TOP,
+        ),
+        Align2::RIGHT_TOP,
+        LOUDNESS_GRAPH_LABEL,
+        FontId::proportional(KEY_TEXT_SIZE),
+        KEY_TEXT,
+    );
+}
+
+/// 声の大きさのグラフの欄の上端 (`top` から下へ 1 px) の線。
+fn paint_graph_top_line(painter: &Painter, left: f32, right: f32, top: f32, color: Color32) {
+    painter.line_segment(
+        [
+            Pos2::new(left, top + GRAPH_TOP_LINE_WIDTH / 2.0),
+            Pos2::new(right, top + GRAPH_TOP_LINE_WIDTH / 2.0),
+        ],
+        Stroke::new(GRAPH_TOP_LINE_WIDTH, color),
+    );
 }
 
 /// 黒鍵の段か。
@@ -306,119 +365,129 @@ fn clamp_x_range(area: Rect, left: f32, right: f32) -> Option<(f32, f32)> {
     })
 }
 
-/// フレームの声の大きさ `db` (dBFS) の帯の太さ (px)。 `LOUDNESS_MIN_DB` 以下で 0、`LOUDNESS_MAX_DB` 以上で最大、その間は線形。
-fn loudness_band_height(db: f32) -> f32 {
+/// フレームの声の大きさ `db` (dBFS) のグラフの高さ (px)。 `LOUDNESS_MIN_DB` 以下で 0 (描かない)、`LOUDNESS_MAX_DB` 以上で
+/// 欄の上端の線の下から下端までの高さ (`LOUDNESS_GRAPH_HEIGHT` − 線の 1 px = 56 px)、その間は線形。 −∞・NaN は 0。
+pub(crate) fn loudness_graph_height(db: f32) -> f32 {
     let fraction = (db - LOUDNESS_MIN_DB) / (LOUDNESS_MAX_DB - LOUDNESS_MIN_DB);
     if fraction.is_nan() {
         return 0.0;
     }
-    fraction.clamp(0.0, 1.0) * LOUDNESS_BAND_MAX_HEIGHT
+    fraction.clamp(0.0, 1.0) * (LOUDNESS_GRAPH_HEIGHT - GRAPH_TOP_LINE_WIDTH)
 }
 
-/// 1 px の列にまとめた声の大きさの帯の矩形の元 (`paint_loudness_bands`)。
-struct BandColumn {
+/// 1 px の列にまとめた声の大きさのグラフの矩形の元 (`paint_loudness_graph`)。
+struct GraphColumn {
     /// 列の番号 (右の領域の左端から測った、列の最初のフレームの x の整数部)。
     index: f32,
     /// 列の最初のフレームの左端と、最後のフレームの右端 (画面の x)。
     left: f32,
     right: f32,
-    /// 列のフレームの太さの最大 (px)。
-    height: f32,
+    /// 列のフレームの声の大きさ (dBFS) の最大と、その値を持つフレームが無音の音符の範囲にあるか。
+    /// 同じ値のフレームが複数あるとき、1 つでも無音の範囲の外にあれば `false` (橙)。
+    db: f32,
+    muted: bool,
 }
 
-/// 声の大きさの帯: 見えている音符ごとに、本体の下端の `LOUDNESS_BAND_GAP` px 下から下へ、矩形を 1 つの `Mesh` に並べる。
-/// 矩形は、フレームが覆う元音源時刻 [n·hop, (n+1)·hop) の x の整数部が同じ 1 px の列ごとに、連続するフレームをまとめた
-/// もの (本番のホップは約 5 ms で、既定の拡大率では 1 フレームが 1 px 未満なので、フレームごとに描くと、`Mesh` に
-/// アンチエイリアスがかからず、拾うフレームが入れ替わって帯がちらつく)。 太さは列のフレームの太さの最大で、横は列の最初の
-/// フレームの左端から最後のフレームの右端まで (どちらも音符の本体の横の範囲で切る。 本体の横の範囲と重ならないフレームは
-/// 数えない)。 太さの最大が 0 の列は矩形を作らず、矩形が 1 つもない音符は `Mesh` を作らない。 1 フレームが 1 px 以上の
-/// 拡大率では、フレームごとの矩形になる。 表示だけで、当たり判定には入れない。
-fn paint_loudness_bands(
+/// 声の大きさのグラフ: 欄 `graph` の下端から上へ、フレームの声の大きさに応じた高さの矩形を、橙と灰色の `Mesh` 1 つずつに並べる
+/// (矩形のない色の `Mesh` は作らない)。 矩形は、フレームが覆う元音源時刻 [n·hop, (n+1)·hop) の x の整数部が同じ 1 px の列ごとに、
+/// 連続するフレームをまとめたもの (本番のホップは約 5 ms で、既定の拡大率では 1 フレームが 1 px 未満なので、フレームごとに描くと、
+/// `Mesh` にアンチエイリアスがかからず、拾うフレームが入れ替わってちらつく)。 高さは列のフレームの声の大きさの最大で、
+/// 横は列の最初のフレームの左端から最後のフレームの右端まで (領域の左右の外 `EDGE_MARGIN` で止める)。 高さが 0 の列は矩形を
+/// 作らない。 1 フレームが 1 px 以上の拡大率では、フレームごとの矩形になる。 色は、列の最大の値を持つフレームが無音の音符の
+/// 範囲 (`muted_frames`) にあれば灰色、そうでなければ橙 (同じ値が混ざるときは橙)。 走査するのは表示範囲のフレームだけで、
+/// 音符の有無に依らない。 表示だけで、当たり判定には入れない。 `painter` は欄で切ったもの。
+fn paint_loudness_graph(
     painter: &Painter,
     view: &VocalEditorView<'_>,
     analysis: &AnalysisView<'_>,
     frames: &AnalysisFrames,
+    graph: Rect,
 ) {
     let timebase = &analysis.timebase;
+    let Some((first, last)) = visible_frames(view, timebase, frames) else {
+        return;
+    };
     let loudness = frames.loudness_db();
-    let area_left = view.area.left();
-    for note in analysis
-        .analysis
-        .phrases
-        .iter()
-        .flat_map(|phrase| phrase.notes())
-    {
-        // 領域の外の音符 (縦・横) は、フレームの走査も `Mesh` も作らない
-        let Some(body) = note_rect(view, timebase, note) else {
-            continue;
+    let muted = muted_frames(analysis, frames, first, last);
+    let orange = {
+        let [red, green, blue, _] = NOTE_COLOR.to_array();
+        Color32::from_rgba_unmultiplied(red, green, blue, LOUDNESS_GRAPH_ALPHA)
+    };
+    let gray = {
+        let [red, green, blue, _] = MUTED_NOTE_COLOR.to_array();
+        Color32::from_rgba_unmultiplied(red, green, blue, LOUDNESS_GRAPH_ALPHA)
+    };
+    let mut orange_mesh = Mesh::default();
+    let mut gray_mesh = Mesh::default();
+    let mut add_column = |column: &GraphColumn| {
+        let height = loudness_graph_height(column.db);
+        if height <= 0.0 {
+            return;
+        }
+        let Some((left, right)) = clamp_x_range(graph, column.left, column.right) else {
+            return;
         };
-        let Some((first, last)) = frames_in_x_range(
-            view,
-            timebase,
-            frames,
-            f64::from(body.left() - area_left),
-            f64::from(body.right() - area_left),
-        ) else {
-            continue;
-        };
-        let base = if note.muted {
-            MUTED_NOTE_COLOR
+        let rect = Rect::from_min_max(
+            Pos2::new(left, graph.bottom() - height),
+            Pos2::new(right, graph.bottom()),
+        );
+        if column.muted {
+            gray_mesh.add_colored_rect(rect, gray);
         } else {
-            NOTE_COLOR
+            orange_mesh.add_colored_rect(rect, orange);
+        }
+    };
+    let mut column: Option<GraphColumn> = None;
+    for index in first..=last {
+        // NaN は、どの値より小さいものとして扱う (`AnalysisFrames` は有限でない値を持たないので、念のため)
+        let db = if loudness[index].is_nan() {
+            f32::NEG_INFINITY
+        } else {
+            loudness[index]
         };
-        let [red, green, blue, _] = base.to_array();
-        let color = Color32::from_rgba_unmultiplied(red, green, blue, LOUDNESS_BAND_ALPHA);
-        let top = body.bottom() + LOUDNESS_BAND_GAP;
-        let mut mesh = Mesh::default();
-        let mut add_column = |column: &BandColumn| {
-            let left = column.left.max(body.left());
-            let right = column.right.min(body.right());
-            if column.height > 0.0 && right > left {
-                mesh.add_colored_rect(
-                    Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, top + column.height)),
-                    color,
-                );
-            }
-        };
-        let mut column: Option<BandColumn> = None;
-        for (index, db) in loudness.iter().enumerate().take(last + 1).skip(first) {
-            let frame_left = frame_x(view, timebase, frames, index);
-            let frame_right = frame_x(view, timebase, frames, index + 1);
-            if frame_right <= body.left() || frame_left >= body.right() {
-                continue;
-            }
-            let height = loudness_band_height(*db);
-            // 列は、領域の左端を足す前の x で決める (左端が小数でも、境のフレームの列が変わらない)
-            let column_index = frame_offset_x(view, timebase, frames, index).floor();
-            match &mut column {
-                Some(current) if current.index == column_index => {
-                    current.right = frame_right;
-                    current.height = current.height.max(height);
-                }
-                _ => {
-                    if let Some(finished) = column.take() {
-                        add_column(&finished);
-                    }
-                    column = Some(BandColumn {
-                        index: column_index,
-                        left: frame_left,
-                        right: frame_right,
-                        height,
-                    });
+        let is_muted = muted[index - first];
+        let frame_left = frame_x(view, timebase, frames, index);
+        let frame_right = frame_x(view, timebase, frames, index + 1);
+        // 列は、領域の左端を足す前の x で決める (左端が小数でも、境のフレームの列が変わらない)
+        let column_index = frame_offset_x(view, timebase, frames, index).floor();
+        match &mut column {
+            Some(current) if current.index == column_index => {
+                current.right = frame_right;
+                if db > current.db {
+                    current.db = db;
+                    current.muted = is_muted;
+                } else if db == current.db && !is_muted {
+                    current.muted = false;
                 }
             }
+            _ => {
+                if let Some(finished) = column.take() {
+                    add_column(&finished);
+                }
+                column = Some(GraphColumn {
+                    index: column_index,
+                    left: frame_left,
+                    right: frame_right,
+                    db,
+                    muted: is_muted,
+                });
+            }
         }
-        if let Some(finished) = column {
-            add_column(&finished);
-        }
-        if !mesh.is_empty() {
-            painter.add(Shape::mesh(mesh));
-        }
+    }
+    if let Some(finished) = column {
+        add_column(&finished);
+    }
+    if !orange_mesh.is_empty() {
+        painter.add(Shape::mesh(orange_mesh));
+    }
+    if !gray_mesh.is_empty() {
+        painter.add(Shape::mesh(gray_mesh));
     }
 }
 
 /// 音符: 有効なタイミングの x の範囲、有効な中心音高の y を中心にした高さ 16 px の角の丸い四角。
-/// 選んだ音符は、塗りはそのままで、輪郭を 2 px の選択色の実線にする (信頼度の低い音符も破線をやめる)。
+/// 音符ごとに、塗り (輪郭なし)、手で直した線 (`paint_manual_line`)、輪郭の順に描く。 輪郭は、選んだ音符なら 2 px の選択色の実線
+/// (信頼度の低い音符も破線をやめる)、無音の音符なら灰色の 1 px の実線、信頼度の低い音符なら破線、それ以外は 1 px の実線。
 /// 無音の音符は、灰色の塗りと灰色の実線の輪郭で描く。
 fn paint_notes(painter: &Painter, view: &VocalEditorView<'_>, analysis: &AnalysisView<'_>) {
     let timebase = &analysis.timebase;
@@ -447,32 +516,32 @@ fn paint_notes(painter: &Painter, view: &VocalEditorView<'_>, analysis: &Analysi
             };
             Color32::from_rgba_unmultiplied(0xFF, 0x9F, 0x45, fill_alpha)
         };
+        painter.add(Shape::Rect(RectShape::filled(rect, radius, fill)));
+        if note.has_manual_edit() {
+            paint_manual_line(painter, view, analysis, note);
+        }
         if view.selected.contains(&note.id) {
-            painter.add(Shape::Rect(RectShape::new(
+            painter.add(Shape::Rect(RectShape::stroke(
                 rect,
                 radius,
-                fill,
                 selected_outline,
                 StrokeKind::Inside,
             )));
         } else if note.muted {
-            painter.add(Shape::Rect(RectShape::new(
+            painter.add(Shape::Rect(RectShape::stroke(
                 rect,
                 radius,
-                fill,
                 muted_outline,
                 StrokeKind::Inside,
             )));
         } else if !weak {
-            painter.add(Shape::Rect(RectShape::new(
+            painter.add(Shape::Rect(RectShape::stroke(
                 rect,
                 radius,
-                fill,
                 outline,
                 StrokeKind::Inside,
             )));
         } else {
-            painter.add(Shape::Rect(RectShape::filled(rect, radius, fill)));
             // 輪郭は、四角の 0.5 px 内側 (実線の `StrokeKind::Inside` と同じ位置) に、角を丸めずに引く
             let inner = rect.shrink(0.5);
             if inner.width() > 0.0 && inner.height() > 0.0 {
@@ -489,52 +558,26 @@ fn paint_notes(painter: &Painter, view: &VocalEditorView<'_>, analysis: &Analysi
     }
 }
 
-/// 手で直した音符 (`Note::has_manual_edit`) の本体の左上に、白い直角三角形の印を描く。 本体と輪郭のあとに描く。
-/// 位置と大きさは、領域で切らない本体 (`note_body_rect`) から求める (領域の左端の外にはみ出した音符で、切った左端から
-/// 求めると、印が領域の左端に寄って白い点が出る)。 辺の長さは `min(MANUAL_MARK_SIZE, 本体の幅 − 2 × MANUAL_MARK_INSET)` で、
-/// `MANUAL_MARK_MIN_SIZE` 未満なら描かない。 音符が見えない (`note_rect` が `None`) とき、印の外接矩形が領域と交わらない
-/// (接するだけを含む) ときも描かない。 選んだ音符の輪郭 (内側 2 px) の内側に収まる。 表示だけで、当たり判定には入れない。
-fn paint_manual_marks(painter: &Painter, view: &VocalEditorView<'_>, analysis: &AnalysisView<'_>) {
-    let timebase = &analysis.timebase;
-    let geometry = view.geometry();
-    for note in analysis
-        .analysis
-        .phrases
-        .iter()
-        .flat_map(|phrase| phrase.notes())
-        .filter(|note| note.has_manual_edit())
-    {
-        if note_rect(view, timebase, note).is_none() {
-            continue;
-        }
-        let body = note_body_rect(&geometry, timebase, note);
-        let size = MANUAL_MARK_SIZE.min(body.width() - 2.0 * MANUAL_MARK_INSET);
-        if size.is_nan() || size < MANUAL_MARK_MIN_SIZE {
-            continue;
-        }
-        let corner = Pos2::new(
-            body.left() + MANUAL_MARK_INSET,
-            body.top() + MANUAL_MARK_INSET,
-        );
-        let area = view.area;
-        // 外接矩形が領域と、幅と高さのある重なりを持つか (接するだけは重ならない)
-        if corner.x + size <= area.left()
-            || corner.x >= area.right()
-            || corner.y + size <= area.top()
-            || corner.y >= area.bottom()
-        {
-            continue;
-        }
-        painter.add(Shape::convex_polygon(
-            vec![
-                corner,
-                Pos2::new(corner.x + size, corner.y),
-                Pos2::new(corner.x, corner.y + size),
-            ],
-            MANUAL_MARK_COLOR,
-            Stroke::NONE,
-        ));
+/// 手で直した音符 (`Note::has_manual_edit`) の本体の上端の内側に、白い半透明の線を描く。 塗りのあと、輪郭の前に描く。
+/// 位置と幅は、領域で切らない本体 (`note_body_rect`) から求め (領域の左右の外にはみ出した音符で、切った本体から求めると、
+/// 線の長さが変わる)、はみ出す部分は `painter` の切る範囲 (音符の領域) で切る。 線が領域と重ならない (接するだけを含む) ときは
+/// 描かない (本体が領域の下端にかかり、線が下端の外 = 欄の中になるとき)。 表示だけで、当たり判定には入れない。
+fn paint_manual_line(
+    painter: &Painter,
+    view: &VocalEditorView<'_>,
+    analysis: &AnalysisView<'_>,
+    note: &Note,
+) {
+    let body = note_body_rect(&view.geometry(), &analysis.timebase, note);
+    let top = body.top() + MANUAL_LINE_INSET;
+    let line = Rect::from_min_max(
+        Pos2::new(body.left(), top),
+        Pos2::new(body.right(), top + MANUAL_LINE_HEIGHT),
+    );
+    if !overlaps_vertically(view.area, line.top(), line.bottom()) {
+        return;
     }
+    painter.rect_filled(line, 0.0, MANUAL_LINE_COLOR);
 }
 
 /// 範囲のドラッグの四角: 1 px の選択色の輪郭と、同じ色の alpha 40 の塗り。 `painter` の切る範囲で切られる。
@@ -840,16 +883,14 @@ fn paint_curve(
     flush(&mut run, color_of(run_faint));
 }
 
-/// 再生位置: タイムラインの再生位置と同じ時刻の 1 px の白い縦線。 表示範囲の外なら描かない。
-fn paint_playhead(painter: &Painter, view: &VocalEditorView<'_>) {
+/// 再生位置: タイムラインの再生位置と同じ時刻の 1 px の白い縦線を、`span` (右の領域の部分: 音符の領域か欄) の上端から
+/// 下端まで引く。 表示範囲の外と、高さのない `span` には描かない。
+fn paint_playhead(painter: &Painter, view: &VocalEditorView<'_>, span: Rect) {
     let x = view.time.time_to_x(view.playhead);
-    if (0.0..=view.time.width_px).contains(&x) {
-        let x = view.area.left() + x as f32;
+    if (0.0..=view.time.width_px).contains(&x) && span.height() > 0.0 {
+        let x = span.left() + x as f32;
         painter.line_segment(
-            [
-                Pos2::new(x, view.area.top()),
-                Pos2::new(x, view.area.bottom()),
-            ],
+            [Pos2::new(x, span.top()), Pos2::new(x, span.bottom())],
             Stroke::new(PLAYHEAD_WIDTH, PLAYHEAD_COLOR),
         );
     }
@@ -941,6 +982,32 @@ mod tests {
         assert_eq!(rect.right(), 10200.0);
         assert_eq!(rect.height(), 16.0);
         assert_eq!(rect.center().y, 971.5);
+    }
+
+    #[test]
+    fn loudness_graph_height_is_linear_between_minus_60_and_0_db() {
+        // 境の両側: −60 は 0、−59 は 56 ÷ 60 = 0.93333、0 は 56、+6 も 56 (上端で止める)
+        let cases: [(f32, f32); 6] = [
+            (-60.0, 0.0),
+            (-59.0, 0.93333),
+            (-30.0, 28.0),
+            (0.0, 56.0),
+            (6.0, 56.0),
+            (-120.0, 0.0),
+        ];
+        for (db, expected) in cases {
+            let actual = loudness_graph_height(db);
+            assert!(
+                (actual - expected).abs() < 1e-4,
+                "{db} dB の高さ {actual} は {expected} のはず"
+            );
+        }
+    }
+
+    #[test]
+    fn loudness_graph_height_is_zero_for_non_finite_values() {
+        assert_eq!(loudness_graph_height(f32::NEG_INFINITY), 0.0);
+        assert_eq!(loudness_graph_height(f32::NAN), 0.0);
     }
 
     #[test]

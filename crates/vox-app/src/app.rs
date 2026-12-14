@@ -46,7 +46,9 @@ use crate::timeline::{self, LaneSource, TimelineRects, TimelineState, TimelineTo
 use crate::toolbar::{self, ToolbarCommand, ToolbarState};
 use crate::track_list::{self, TrackListView};
 use crate::vocal_editor::{VocalEditorState, vocal_editor_target};
-use crate::vocal_editor_view::{self, AnalysisView, NoteGeometry, VocalEditorView};
+use crate::vocal_editor_view::{
+    self, AnalysisView, LOUDNESS_GRAPH_HEIGHT, NoteGeometry, VocalEditorView,
+};
 
 /// 停止中 (再生もジョブもない間) に、次の描画を要求する間隔。 入力がなくても、オーディオ出力のワーカーの結果
 /// (開き直しの成否、デバイスのエラー、設定の保存の失敗、デバイスの一覧の取り直し) が画面に出るようにする。
@@ -79,11 +81,18 @@ pub struct Layout {
     pub lower_handle: Option<Rect>,
     /// 下段のタブの見出しの行。
     pub lower_tabs: Option<Rect>,
-    /// 「ボーカル編集」の中身の右の領域 (x の範囲はタイムラインと同じ)。 「ミキサー」のときは `None`。
+    /// 「ボーカル編集」の中身の右の領域のうち、音符の領域 (声の大きさのグラフの欄を除く。 x の範囲はタイムラインと同じ)。
+    /// 「ミキサー」のときは `None`。
     pub vocal_editor_area: Option<Rect>,
-    /// 「ボーカル編集」の中身の左の列 (音高の目盛り。 トラック一覧と同じ幅)。 「ミキサー」のときと、
-    /// トラック一覧を隠していて幅が 0 のときは `None`。
+    /// 「ボーカル編集」の中身の左の列 (音高の目盛り。 トラック一覧と同じ幅) のうち、音符の領域の分 (高さは
+    /// `vocal_editor_area` と同じ)。 「ミキサー」のときと、トラック一覧を隠していて幅が 0 のときは `None`。
     pub vocal_editor_keys: Option<Rect>,
+    /// 声の大きさのグラフの欄 (右の領域の下端。 x の範囲は `vocal_editor_area` と同じ)。 隠しているとき、
+    /// 「ミキサー」のとき、中身の高さが 0 のときは `None`。
+    pub loudness_graph: Option<Rect>,
+    /// 声の大きさのグラフの欄の左の列の部分。 欄がないときと、左の列の幅が 0 のときは `None`
+    /// (中身の高さが 0 のときも、欄がないので `None`)。
+    pub loudness_graph_keys: Option<Rect>,
     /// 右ペイン全体。 隠したら `None`。
     pub side_pane: Option<Rect>,
     pub track_list: Option<Rect>,
@@ -114,6 +123,28 @@ pub struct Layout {
     /// トラック一覧の各行の左端の役割の色の帯 (表示の順。 表示の外の行も含む)。
     pub track_strips: Vec<(TrackId, Color32)>,
     pub lane_tops: Vec<f32>,
+}
+
+impl Layout {
+    /// `pos` が、音符の領域の上か (欄の上を含めない)。 `Rect::contains` は下端を含むので、欄があるときは、
+    /// 欄の上端ちょうど (音符の領域の下端) を除く。
+    pub fn over_note_area(&self, pos: Pos2) -> bool {
+        self.vocal_editor_area.is_some_and(|area| {
+            area.contains(pos) && (self.loudness_graph.is_none() || pos.y < area.bottom())
+        })
+    }
+}
+
+/// 「ボーカル編集」の中身の矩形 (`show_vocal_editor` に渡す)。
+struct VocalEditorRects {
+    /// 左の列 (音符の領域の高さの部分)。
+    keys: Option<Rect>,
+    /// 右の領域のうち、音符の領域 (欄を除く)。
+    area: Rect,
+    /// 声の大きさのグラフの欄 (右の領域の部分)。
+    graph: Option<Rect>,
+    /// 声の大きさのグラフの欄の左の列の部分。
+    graph_keys: Option<Rect>,
 }
 
 /// 開いている音符のメニュー。
@@ -685,10 +716,19 @@ impl VoxApp {
             &tabs,
             &mut self.lower_tab,
         );
-        let vocal_editor_area = (self.lower_tab == LowerTab::VocalEditor).then(|| {
+        // 中身 (`rects.content`) の下端から `LOUDNESS_GRAPH_HEIGHT` px を、声の大きさのグラフの欄にする (「ボーカル編集」で、
+        // 「表示」>「声の大きさ」が表示のとき)。 中身が欄より低いときは、中身全体が欄で、音符の領域の高さは 0
+        let on_vocal_editor = self.lower_tab == LowerTab::VocalEditor;
+        let graph_height = if on_vocal_editor && self.vocal_editor.show_loudness {
+            LOUDNESS_GRAPH_HEIGHT.min(rects.content.height().max(0.0))
+        } else {
+            0.0
+        };
+        let split_y = rects.content.bottom() - graph_height;
+        let vocal_editor_area = on_vocal_editor.then(|| {
             Rect::from_min_max(
                 Pos2::new(timeline_rect.left(), rects.content.top()),
-                Pos2::new(timeline_rect.right(), rects.content.bottom()),
+                Pos2::new(timeline_rect.right(), split_y),
             )
         });
         let vocal_editor_keys = vocal_editor_area
@@ -699,18 +739,54 @@ impl VoxApp {
                 )
             })
             .filter(|keys| keys.width() > 0.0);
-        lower_pane::paint_content(ui, rects.content, vocal_editor_area);
+        let loudness_graph = vocal_editor_area
+            .filter(|_| graph_height > 0.0)
+            .map(|area| {
+                Rect::from_min_max(
+                    Pos2::new(area.left(), area.bottom()),
+                    Pos2::new(area.right(), rects.content.bottom()),
+                )
+            });
+        let loudness_graph_keys = loudness_graph
+            .zip(vocal_editor_area)
+            .map(|(graph, area)| {
+                Rect::from_min_max(
+                    Pos2::new(rects.content.left(), graph.top()),
+                    Pos2::new(area.left(), graph.bottom()),
+                )
+            })
+            .filter(|keys| keys.width() > 0.0);
+        // 右の領域の背景は、音符の領域と欄の分まで 1 枚で塗る (表示対象がないときは、欄の分も今の背景のまま)
+        let vocal_editor_region =
+            vocal_editor_area.map(|area| loudness_graph.map_or(area, |graph| area.union(graph)));
+        lower_pane::paint_content(ui, rects.content, vocal_editor_region);
         if let Some(area) = vocal_editor_area {
-            self.show_vocal_editor(ui, vocal_editor_keys, area);
+            self.show_vocal_editor(
+                ui,
+                VocalEditorRects {
+                    keys: vocal_editor_keys,
+                    area,
+                    graph: loudness_graph,
+                    graph_keys: loudness_graph_keys,
+                },
+            );
         }
         self.layout.lower_tabs = Some(rects.tabs);
         self.layout.vocal_editor_area = vocal_editor_area;
         self.layout.vocal_editor_keys = vocal_editor_keys;
+        self.layout.loudness_graph = loudness_graph;
+        self.layout.loudness_graph_keys = loudness_graph_keys;
     }
 
     /// 「ボーカル編集」の中身を描く。 表示対象 (`vocal_editor_target`) がなければ、背景だけ (描かない)。
-    /// 描く前に、縦の表示の高さを設定し、縦の表示位置を置き直すか判定する。 `keys` は左の列、`area` は右の領域。
-    fn show_vocal_editor(&mut self, ui: &egui::Ui, keys: Option<Rect>, area: Rect) {
+    /// 描く前に、縦の表示の高さ (音符の領域の高さ) を設定し、縦の表示位置を置き直すか判定する。
+    fn show_vocal_editor(&mut self, ui: &egui::Ui, rects: VocalEditorRects) {
+        let VocalEditorRects {
+            keys,
+            area,
+            graph,
+            graph_keys,
+        } = rects;
         let document = Arc::clone(self.session.document());
         let target = vocal_editor_target(self.selection.track, &document);
         let track = target.and_then(|id| document.tracks().iter().find(|track| track.id == id));
@@ -743,11 +819,12 @@ impl VoxApp {
             &VocalEditorView {
                 keys,
                 area,
+                graph,
+                graph_keys,
                 axis: &self.vocal_editor.axis,
                 time: &self.timeline.viewport,
                 playhead: self.timeline.playhead,
                 show_curve: self.vocal_editor.show_curve,
-                show_loudness: self.vocal_editor.show_loudness,
                 analysis: analysis_view,
                 selected: self.selection.notes.ids(),
                 band,
