@@ -544,6 +544,25 @@ impl JobHost {
         })
     }
 
+    /// `any_active_of` と同じ条件 (キャンセルを要求したジョブは除く) で、最初に合うジョブの進捗 (0〜100) を返す。
+    /// 合うジョブがなければ `None`。 ステータス表示の行 (`statuses`) と同じ値を読む。
+    pub(crate) fn active_percent_of<D: JobDefinition>(
+        &self,
+        matches: impl Fn(&D) -> bool,
+    ) -> Option<u8> {
+        self.entries
+            .iter()
+            .find(|entry| {
+                !entry.cancel.load(Ordering::SeqCst)
+                    && entry
+                        .definition
+                        .as_any()
+                        .downcast_ref::<D>()
+                        .is_some_and(&matches)
+            })
+            .map(|entry| entry.percent.load(Ordering::SeqCst))
+    }
+
     /// すべてのジョブが終わるのを待ち、1 つにつき「job cancelled」を書き、届いていた結果を捨てる。 旗を立てるのは
     /// 呼び出す側が先に行う (`cancel_all`)。
     pub(crate) fn wait_all_and_discard(&mut self) {

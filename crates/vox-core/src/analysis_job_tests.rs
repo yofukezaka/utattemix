@@ -635,6 +635,61 @@ fn j9_a_second_analysis_of_the_same_track_does_not_start_while_running() {
 }
 
 #[test]
+fn analysis_percent_reads_the_running_job_of_the_track() {
+    let mut fx = Fixture::new();
+    // ジョブがないときは None
+    assert_eq!(fx.session.analysis_percent(fx.track), None);
+
+    // 始めた直後 (推定器で止めている間) は、ステータス表示の行と同じ値
+    let id = fx.start_paused();
+    let jobs = fx.session.jobs();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(fx.session.analysis_percent(fx.track), Some(jobs[0].percent));
+    // 別のトラックは None
+    assert_eq!(fx.session.analysis_percent(TrackId(99)), None);
+    assert_eq!(fx.session.analysis_percent(TrackId(2)), None);
+
+    // キャンセルを要求したジョブは None (`analysis_running` と同じ)
+    fx.session.cancel_job(id);
+    assert!(!fx.session.analysis_running(fx.track));
+    assert_eq!(fx.session.analysis_percent(fx.track), None);
+    fx.release_and_wait();
+    assert_eq!(fx.session.analysis_percent(fx.track), None);
+}
+
+#[test]
+fn analysis_percent_is_100_once_the_body_finished_and_none_after_the_result_is_taken() {
+    let mut fx = Fixture::new();
+    fx.gate.set_late(true);
+    assert!(fx.session.start_analysis(fx.track).is_some());
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while !fx.gate.inner_done() {
+        assert!(Instant::now() < deadline, "推定器が推定を終えない");
+        std::thread::yield_now();
+    }
+    // 終わり近くで止めている間は、行と同じ 79 以上 99 以下
+    let percent = fx.session.analysis_percent(fx.track);
+    assert!(
+        percent.is_some_and(|p| (79..=99).contains(&p)),
+        "{percent:?}"
+    );
+    assert_eq!(Some(fx.session.jobs()[0].percent), percent);
+
+    // 本体が終わると、結果を受け取る前に 100 になる
+    fx.gate.release();
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while fx.session.analysis_percent(fx.track) != Some(100) {
+        assert!(Instant::now() < deadline, "進捗が 100 にならない");
+        std::thread::yield_now();
+    }
+    assert_eq!(fx.session.jobs()[0].percent, 100);
+
+    // 結果を受け取った後は None
+    wait_idle(&mut fx.session);
+    assert_eq!(fx.session.analysis_percent(fx.track), None);
+}
+
+#[test]
 fn start_analysis_refuses_a_missing_track_a_non_cover_vocal_and_an_unreadable_source() {
     let mut fx = Fixture::new();
     // ドキュメントにないトラック

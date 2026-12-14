@@ -194,11 +194,11 @@ fn dg5_opening_basic_shows_step_4_contents_in_order() {
     let circles = fixture.guide_circles();
     assert_eq!(circles.len(), 4);
     assert_eq!(circles[3].1, theme::TEXT, "手順 4 の丸の線の色");
-    // 手順 2・3 は無効のまま
-    assert_eq!(circles[1].1, theme::WEAK_TEXT);
+    // 手順 2 は有効 (f062)、手順 3 は無効のまま
+    assert_eq!(circles[1].1, theme::TEXT);
     assert_eq!(circles[2].1, theme::WEAK_TEXT);
     let titles = fixture.guide_step_titles();
-    assert_eq!(titles[1], ("カラオケ音源を読み込む".to_string(), true));
+    assert_eq!(titles[1], ("カラオケ音源を読み込む".to_string(), false));
     assert_eq!(titles[2], ("ボーカルを自動補正".to_string(), true));
 
     // 題の下に、説明の文・チェックボックス・スライダーが、この順に上から並ぶ
@@ -272,11 +272,12 @@ fn dg5_opening_basic_shows_step_4_contents_in_order() {
     assert!(fixture.guide_rect(Role::Slider, DRIFT).is_none());
     assert!(fixture.guide_rect(Role::CheckBox, ON_BEAT).is_none());
     assert!(fixture.app().layout().drift_slider.is_none());
-    // 押せる部品は、見出しと `読み込む…` のほかに、チェックボックスとスライダーの 2 つだけ
+    // 押せる部品は、見出しと `読み込む…` (手順 1 と手順 2) のほかに、チェックボックスとスライダーの 2 つだけ
     assert_eq!(
         fixture.guide_pressables(),
         vec![
             "▾ ① 基本補正".to_string(),
+            "読み込む…".to_string(),
             "読み込む…".to_string(),
             SNAP.to_string(),
             MODULATION.to_string(),

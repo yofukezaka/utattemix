@@ -181,9 +181,10 @@ pub struct VoxApp {
     side_pane_mode: SidePaneMode,
     /// ガイドで開いている段階。 UI 状態で、保存しない。
     guide_stage: GuideStage,
-    /// ガイドの手順 1 の `読み込む…`・`＋ 追加` が押されたか。 そのフレームの最後に、メニューの項目と同じ経路
-    /// (`show_dialogs`) で歌ってみたボーカルの読み込みを始め、下ろす。 UI 状態で、保存しない。
-    guide_load_requested: bool,
+    /// ガイドの手順 1 の `読み込む…`・`＋ 追加` (役割は歌ってみたボーカル) か、手順 2 の `読み込む…` (役割はカラオケ音源) が
+    /// 押されたときの役割。 そのフレームの最後に、メニューの項目と同じ経路 (`show_dialogs`) で読み込みを始め、`None` に戻す。
+    /// UI 状態で、保存しない。
+    guide_load_requested: Option<TrackRole>,
     /// 下段で選んでいるタブ。 UI 状態で、保存しない。
     lower_tab: LowerTab,
     /// 下段の高さ (タブの見出しを含む)。 UI 状態で、履歴にもプロジェクトにも入れない。
@@ -253,7 +254,7 @@ impl VoxApp {
             side_pane_toggle: PanelToggle::shown("右ペイン"),
             side_pane_mode: SidePaneMode::default(),
             guide_stage: GuideStage::default(),
-            guide_load_requested: false,
+            guide_load_requested: None,
             lower_tab: LowerTab::default(),
             lower_height: LowerPaneHeight::new(),
             vocal_editor: VocalEditorState::new(),
@@ -406,9 +407,8 @@ impl VoxApp {
         self.timeline.playhead = self.session.playhead_seconds();
         self.show_central(ui, project_len);
 
-        // ガイドの手順 1 のボタンが押されていれば、メニューで選んだ読み込みがないときに、歌ってみたボーカルを読み込む
-        let guide_role =
-            std::mem::take(&mut self.guide_load_requested).then_some(TrackRole::CoverVocal);
+        // ガイドの手順 1・2 のボタンが押されていれば、メニューで選んだ読み込みがないときに、その役割の読み込みをする
+        let guide_role = self.guide_load_requested.take();
         self.show_dialogs(env, menu.pending_role().or(guide_role), closing);
 
         // 描画の中で始めたジョブ (読み込みなど) も数えて、次の描画の間隔を決め直す
@@ -671,14 +671,19 @@ impl VoxApp {
                     ui,
                     rects.content,
                     &mut self.guide_stage,
-                    cover,
-                    load_enabled,
-                    &mut self.vocal_editor.snap_to_semitone,
-                    &scales,
+                    guide::GuideView {
+                        cover,
+                        load_enabled,
+                        snap_to_semitone: &mut self.vocal_editor.snap_to_semitone,
+                        scale: &scales,
+                    },
                 );
+                // ファイル選択は、メニューの項目と同じ `show_dialogs` の経路で、このフレームの最後に開く。 手順 1 と手順 2 の
+                // ボタンが同じフレームに押されたら、手順 1 を優先する
                 if output.load_requested {
-                    // ファイル選択は、メニューの項目と同じ `show_dialogs` の経路で、このフレームの最後に開く
-                    self.guide_load_requested = true;
+                    self.guide_load_requested = Some(TrackRole::CoverVocal);
+                } else if output.karaoke_load_requested {
+                    self.guide_load_requested = Some(TrackRole::Karaoke);
                 }
                 self.layout.modulation_slider = output.modulation_slider;
                 self.layout.guide = Some(rects.content);
