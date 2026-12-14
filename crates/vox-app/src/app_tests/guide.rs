@@ -81,19 +81,30 @@ impl Fixture {
         nodes
     }
 
-    /// ガイドの領域の中の、ラベルの役割のノードのうち、手順の題 (`STAGES` の題) だけを上から順に。 ① の手順 3 の中身
-    /// (`キー`・`補正の強さ`・結果の行・知らせ) と手順 4 の中身 (説明の文と「揺れ」スライダーの名前・値) は数えない。
+    /// ガイドの領域の中の、ラベルの役割のノードのうち `任意` のほか (手順の題) を上から順に。 ① の手順 4 の中身 (説明の文と
+    /// 「揺れ」スライダーの名前・値) と、① の手順 3 の中身 (`キー`・`補正の強さ`・結果の行・知らせ。 手順 3 の題の行の下端から
+    /// 手順 4 の題の行の上端までにあるラベル) は数えない。
     pub(super) fn guide_step_titles(&self) -> Vec<(String, bool)> {
+        let step_3_body = self.step_3_body_range();
         self.guide_nodes()
             .into_iter()
-            .filter(|(role, text, _, _)| {
+            .filter(|(role, text, _, rect)| {
                 *role == Role::Label
-                    && STAGES
-                        .iter()
-                        .any(|(_, titles)| titles.contains(&text.as_str()))
+                    && text != "任意"
+                    && !is_manual_step_text(text)
+                    && !step_3_body.is_some_and(|(top, bottom)| {
+                        rect.center().y > top && rect.center().y < bottom
+                    })
             })
             .map(|(_, text, disabled, _)| (text, disabled))
             .collect()
+    }
+
+    /// ① の手順 3 の題の行の下端から、手順 4 の題の行の上端までの範囲 (y)。 手順 3 と手順 4 の題が描かれていなければ `None`。
+    fn step_3_body_range(&self) -> Option<(f32, f32)> {
+        let title_3 = self.guide_part(Role::Label, STAGES[0].1[2])?.0;
+        let title_4 = self.guide_part(Role::Label, STAGES[0].1[3])?.0;
+        Some((title_3.center().y + 14.0, title_4.center().y - 14.0))
     }
 
     /// ガイドの領域の中の、押せる役割のノードの文言を上から順に。

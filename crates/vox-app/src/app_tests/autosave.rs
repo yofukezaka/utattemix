@@ -1727,6 +1727,25 @@ fn ns12_b_recovering_leaves_the_note_selection_empty() {
     assert_eq!(notes.anchor(), None);
 }
 
+/// f062 (GC8): 復旧の後に、補正の結果の行は消える (復旧も `reset_for_replacement` を通る)。
+#[test]
+fn gc8_result_row_is_cleared_by_recovering() {
+    let (mut fixture, _folder) = a8_start("a-gc8", Opts::new());
+    fixture
+        .harness
+        .state_mut()
+        .set_correction_result_for_test(Some(crate::auto_correction::CorrectionResult::Applied {
+            targets: 2,
+            non_targets: 0,
+        }));
+    fixture.harness.run();
+    assert!(fixture.app().correction_result_text().is_some());
+    fixture.recover();
+    fixture.wait_recovered();
+    assert_eq!(fixture.track_count(), 2, "復旧した");
+    assert_eq!(fixture.app().correction_result_text(), None);
+}
+
 /// f064 (ST3): 表示設定の `status` が `false` の自動保存から復旧しても、ステータス表示が描かれる。 その後に「新規プロジェクト」にしても描かれる。
 #[test]
 fn st3_recovering_with_status_false_still_draws_the_status_bar() {

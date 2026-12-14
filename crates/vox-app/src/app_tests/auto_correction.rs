@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use egui::Key;
 use egui::accesskit::{Role, Toggled};
 use vox_core::{
     AutoPitchRecord, Cents, Command, KeyMode, MusicalKey, Note, NoteId, Pyin, SourceFrame,
@@ -837,6 +838,13 @@ fn gc8_result_row_lifetime() {
     let track = fixture.track_id(0);
     let row = "2 個の音符を補正しました".to_string();
     fixture.press_step(APPLY);
+    assert_eq!(fixture.step_sentences(), vec![row.clone()]);
+
+    // 履歴が動かなかった Redo (Redo の列は空) では消えない
+    let history = fixture.history();
+    fixture.harness.key_press_modifiers(CTRL_SHIFT, Key::Z);
+    fixture.harness.run();
+    assert_eq!(fixture.history(), history, "Redo の列は空");
     assert_eq!(fixture.step_sentences(), vec![row.clone()]);
 
     // 選んだ音符への操作 (無音にする) の後も残る

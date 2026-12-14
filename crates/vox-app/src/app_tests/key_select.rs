@@ -317,7 +317,7 @@ fn k5_longest_name_is_not_truncated() {
     fixture.choose_key(NO_KEY);
     assert_eq!(fixture.key_text().as_deref(), Some(NO_KEY));
     let none_width = fixture
-        .combo_node(KEY)
+        .toolbar_key_node()
         .map(|node| node.rect().width())
         .unwrap_or_default();
     assert!(

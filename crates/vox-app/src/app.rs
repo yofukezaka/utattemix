@@ -745,6 +745,7 @@ impl VoxApp {
                         correction: guide::CorrectionView {
                             key: self.session.document().key(),
                             strength: &mut self.correction_strength,
+                            // 閉じる処理の最中は `draw` が画面全体を無効にする (`ui.disable()`)。 `closing` の項はそれに重ねた防御
                             can_apply: can_apply && !self.flow.closing,
                             can_clear: can_clear && !self.flow.closing,
                             result: self.correction_result.map(CorrectionResult::text),
@@ -1306,6 +1307,12 @@ impl VoxApp {
     #[cfg(test)]
     pub fn correction_percent(&self) -> u8 {
         self.correction_percent
+    }
+
+    /// 結果の行を、`run_correction` を通さずに置く。
+    #[cfg(test)]
+    pub fn set_correction_result_for_test(&mut self, result: Option<CorrectionResult>) {
+        self.correction_result = result;
     }
 
     /// 結果の行の文。 出していなければ `None`。
