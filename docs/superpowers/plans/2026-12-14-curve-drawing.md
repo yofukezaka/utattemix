@@ -116,6 +116,7 @@
 | `crates/vox-render/src/cache.rs` のキャッシュキーの単体テスト | `NoteKey` に `curve` が加わる。 キーの等しさの期待値は変えない |
 | `crates/vox-app/src/app_tests/pitch_move.rs` の `LOW_WINDOW_HEIGHT` (296) | 欄が 28 px 高くなるので、テストの前提 (チェックボックスが音量のスライダーに重なる) を保つために窓の高さだけを改めてよい。 アサーションは変えない |
 | `crates/vox-app/src/app_tests/scale_slider.rs` の `rf3_*` の窓の高さ | 同じ理由で、窓の高さの設定だけを改めてよい |
+| `crates/vox-app/src/app_tests/pitch_move.rs` の `NOTE_MENU_LABELS` (pm8_* の 5 件) と、`split_merge_mute.rs` の `sm_note_menu_lists_the_f053_items_in_the_documented_order` | 音符のメニューに「描いたカーブを消す」が加わる (feature doc の `### 描いたカーブを消す`)。 「音高を元に戻す」の次に、この項目を足すことだけを許す。 ほかの項目と区切りは変えない (Task 5 の実装中に見つけ、計画を訂正した) |
 
 `curve_override` を `Some` にしている既存のテストは、事前に調べた。 どれも、データの検査だけで、レンダリング・ジョブの数・音源との一致を確かめていない。 そのため、Task 1 で `has_render_edit` を変えても、期待値は変わらない見込みである。 対象のテストは次のとおり。
 - vox-core の `command.rs` の `sm1_*` と `sm5_*`
