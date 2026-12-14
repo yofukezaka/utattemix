@@ -39,6 +39,7 @@ mod inspector;
 mod lane;
 mod logging;
 mod loudness_band;
+mod manual_mark;
 mod menu;
 mod note_selection;
 mod panes;

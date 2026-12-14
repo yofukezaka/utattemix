@@ -84,6 +84,14 @@ pub(crate) const LOUDNESS_BAND_GAP: f32 = 2.0;
 pub(crate) const LOUDNESS_BAND_ALPHA: u8 = 77;
 
 /// 無声区間の帯。 領域の下端から 4 px 上に、高さ 12 px、角の丸み 3 px、斜線は 2 px の線と 3 px の間。
+/// 手で直した音符の印。 本体の左上の `MANUAL_MARK_INSET` px 内側に、直角を左上に置いた直角三角形を白で塗る。
+/// 直角を挟む 2 辺の長さは `MANUAL_MARK_SIZE` px (本体が狭いときは、本体の幅 − 2 × `MANUAL_MARK_INSET` px まで縮める)。
+pub(crate) const MANUAL_MARK_COLOR: Color32 = Color32::WHITE;
+pub(crate) const MANUAL_MARK_SIZE: f32 = 7.0;
+pub(crate) const MANUAL_MARK_INSET: f32 = 2.0;
+/// 印を描く最小の辺の長さ (px)。 これより短くなる狭い音符には描かない。
+const MANUAL_MARK_MIN_SIZE: f32 = 2.0;
+
 const BAND_BOTTOM_MARGIN: f32 = 4.0;
 const BAND_HEIGHT: f32 = 12.0;
 const BAND_RADIUS: u8 = 3;
@@ -169,6 +177,7 @@ pub fn paint(ui: &egui::Ui, view: &VocalEditorView<'_>) {
             }
         }
         paint_notes(&painter, view, analysis);
+        paint_manual_marks(&painter, view, analysis);
         if view.show_curve
             && let Some(frames) = analysis.frames
         {
@@ -434,6 +443,41 @@ fn paint_notes(painter: &Painter, view: &VocalEditorView<'_>, analysis: &Analysi
                 painter.extend(Shape::dashed_line(&path, outline, DASH_LENGTH, DASH_GAP));
             }
         }
+    }
+}
+
+/// 手で直した音符 (`Note::has_manual_edit`) の本体の左上に、白い直角三角形の印を描く。 本体と輪郭のあとに描く。
+/// 辺の長さは `min(MANUAL_MARK_SIZE, 本体の幅 − 2 × MANUAL_MARK_INSET)` で、`MANUAL_MARK_MIN_SIZE` 未満なら描かない。
+/// 選んだ音符の輪郭 (内側 2 px) の内側に収まる。 表示だけで、当たり判定には入れない。
+fn paint_manual_marks(painter: &Painter, view: &VocalEditorView<'_>, analysis: &AnalysisView<'_>) {
+    let timebase = &analysis.timebase;
+    for note in analysis
+        .analysis
+        .phrases
+        .iter()
+        .flat_map(|phrase| phrase.notes())
+        .filter(|note| note.has_manual_edit())
+    {
+        let Some(rect) = note_rect(view, timebase, note) else {
+            continue;
+        };
+        let size = MANUAL_MARK_SIZE.min(rect.width() - 2.0 * MANUAL_MARK_INSET);
+        if size.is_nan() || size < MANUAL_MARK_MIN_SIZE {
+            continue;
+        }
+        let corner = Pos2::new(
+            rect.left() + MANUAL_MARK_INSET,
+            rect.top() + MANUAL_MARK_INSET,
+        );
+        painter.add(Shape::convex_polygon(
+            vec![
+                corner,
+                Pos2::new(corner.x + size, corner.y),
+                Pos2::new(corner.x, corner.y + size),
+            ],
+            MANUAL_MARK_COLOR,
+            Stroke::NONE,
+        ));
     }
 }
 

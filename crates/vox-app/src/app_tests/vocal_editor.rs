@@ -275,7 +275,7 @@ impl Fixture {
             .count()
     }
 
-    fn path_shapes(&self) -> Vec<PathShape> {
+    pub(super) fn path_shapes(&self) -> Vec<PathShape> {
         self.shapes()
             .into_iter()
             .filter_map(|shape| match shape {
