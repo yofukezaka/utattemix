@@ -37,11 +37,16 @@ const STAGES: [(&str, &[&str]); 4] = [
     ("④ 書き出し", &["MIX 音源を書き出す"]),
 ];
 
-/// ① の手順 4 の中身のラベル (説明の文、「揺れ」スライダーの名前と値 `100%` の形)。
+/// ① の手順 4 の中身のラベル (説明の文、「揺れ」スライダーの名前と、値の `0%`〜`200%` の整数の形)。
 fn is_manual_step_text(text: &str) -> bool {
+    let is_percent = text.strip_suffix('%').is_some_and(|digits| {
+        !digits.is_empty()
+            && digits.chars().all(|c| c.is_ascii_digit())
+            && digits.parse::<u32>().is_ok_and(|value| value <= 200)
+    });
     text == "音符を上下にドラッグすると音の高さが変わります。右クリックで分割・結合・無音にできます。"
         || text == "揺れ"
-        || text.ends_with('%')
+        || is_percent
 }
 
 /// 段階の見出しのボタンの文言。 開いていれば `▾`、閉じていれば `▸`。
@@ -76,16 +81,13 @@ impl Fixture {
         nodes
     }
 
-    /// ガイドの領域の中の、ラベルの役割のノードのうち手順の題 (`STAGES` の題) を上から順に。 ① の手順 4 の中身 (説明の文と
+    /// ガイドの領域の中の、ラベルの役割のノードのうち `任意` のほか (手順の題) を上から順に。 ① の手順 4 の中身 (説明の文と
     /// 「揺れ」スライダーの名前・値) は数えない (`guide_manual_step.rs`)。
     pub(super) fn guide_step_titles(&self) -> Vec<(String, bool)> {
         self.guide_nodes()
             .into_iter()
             .filter(|(role, text, _, _)| {
-                *role == Role::Label
-                    && STAGES
-                        .iter()
-                        .any(|(_, titles)| titles.contains(&text.as_str()))
+                *role == Role::Label && text != "任意" && !is_manual_step_text(text)
             })
             .map(|(_, text, disabled, _)| (text, disabled))
             .collect()

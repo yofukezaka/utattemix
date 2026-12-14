@@ -25,8 +25,6 @@ const DRIFT: &str = "ふらつき";
 const ON_BEAT: &str = "拍に合わせる";
 /// 音符 A の本体の中心 (右の領域の左上から)。
 const A_BODY: (f32, f32) = (150.0, 41.5);
-/// 縦軸の 1 半音の px。
-const PX_PER_SEMITONE: f32 = 19.0;
 /// 右ペインの左端の、境界をつかむ場所の幅 (px)。
 const HANDLE_WIDTH: f32 = 6.0;
 /// ガイドの項目の左右の余白 (px)。
@@ -357,8 +355,6 @@ fn dg6_the_guide_setting_decides_the_snap_of_a_pitch_drag() {
     assert!(fixture.guide_snap_on());
     fixture.drag_note_a_up(10.0);
     assert_eq!(fixture.manual_pitch_of(1), Some(Cents(6100.0)));
-    // 19 px (1 半音) の動きの値も確かめて、取り違えを防ぐ
-    assert_close(f64::from(PX_PER_SEMITONE), 19.0, "縦軸の 1 半音");
 }
 
 // ---- DG7: 「揺れ」スライダー ----
@@ -548,13 +544,12 @@ impl Fixture {
 }
 
 #[test]
-fn dg7_dragging_during_playback_replaces_the_phrase_each_time_a_job_finishes() {
+fn dg7_dragging_hands_the_provisional_scale_to_the_renderer() {
     let (mut fixture, recorder) = Fixture::recording_fixture("dg7-play");
     fixture.select_notes_for_scale(&[1], Some(1));
     // 基準を取る前に、動いているジョブの結果がすべて届くまで待つ
     fixture.wait_render_jobs_settled();
     let history = fixture.history();
-    let before = recorder.seen().len();
 
     // 150% までドラッグする (離さない)。 トランザクションの最中に、倍率 1.5 のジョブがレンダラーに渡る
     let start = fixture.guide_slider_at(100.0);
@@ -580,7 +575,6 @@ fn dg7_dragging_during_playback_replaces_the_phrase_each_time_a_job_finishes() {
     assert!(!fixture.session().in_transaction());
     assert_eq!(fixture.history(), history + 1);
     assert_eq!(fixture.modulation_of(1), Some(1.8));
-    assert!(recorder.seen().len() > before);
 }
 
 // ---- DG8: 説明の文の折り返しと、見えている部分だけの当たり判定 ----
@@ -632,7 +626,8 @@ fn dg8_the_description_wraps_at_the_narrowest_side_pane() {
         "描いた文字 {visual:?} は {area:?} の内側"
     );
 
-    // 最小の幅でも、チェックボックスとスライダーの行がガイドの領域の内側に収まり、レールが 40 px を割らない
+    // 最小の幅 (内容の幅 178 px) でも、チェックボックスとスライダーの行がガイドの領域の内側に収まる。 スライダーの幅は
+    // 178 − 名前の列 64 − 値の列 48 − 間 6 × 2 = 54 px で、値が動くレールはつまみの半径 7 px を両端から引いた 40 px
     let checkbox = fixture.guide_rect_must(Role::CheckBox, SNAP);
     let slider = fixture.guide_slider();
     let value = fixture.guide_rect_must(Role::Label, "100%");
@@ -642,11 +637,22 @@ fn dg8_the_description_wraps_at_the_narrowest_side_pane() {
             "{what} {rect:?} は {area:?} の内側"
         );
     }
-    assert!(slider.rect.right() <= value.left() + 1e-3);
+    assert_close(f64::from(slider.rect.width()), 54.0, "スライダーの幅");
+    assert_close(f64::from(slider.x1 - slider.x0), 40.0, "レールの幅");
+    assert_close(
+        f64::from(slider.rect.left()),
+        f64::from(area.left() + HANDLE_WIDTH + SIDE_PADDING + 64.0 + 6.0),
+        "スライダーの左端は、名前の列と間の右",
+    );
+    // 値の列 (48 px) は、スライダーの右に間 6 px を空けて、右の余白 8 px の内側に収まる
+    assert_close(
+        f64::from(slider.rect.right() + 6.0 + 48.0),
+        f64::from(area.right() - SIDE_PADDING),
+        "値の列の右端は、右の余白の内側の端",
+    );
     assert!(
-        slider.rect.width() >= 40.0,
-        "スライダーの幅 {} が 40 px 以上",
-        slider.rect.width()
+        value.right() <= area.right() - SIDE_PADDING + 1e-3,
+        "値 {value:?} は右の余白の内側"
     );
 }
 
@@ -727,6 +733,36 @@ fn dg8_a_partly_scrolled_slider_reacts_only_in_the_visible_part() {
         Some(1.5),
         "スクロールの後の見える部分"
     );
+    fixture.ctrl_z();
+
+    // 領域をスライダーより低くして最後までスクロールすると、スライダーは上の端で切れる。 上の隠れた部分は押しても変わらない
+    fixture.select_notes_for_scale(&[1], Some(1));
+    fixture.fit_guide_height(20.0);
+    fixture.harness.hover_at(fixture.guide_area().center());
+    fixture.pixels(-1000.0, NONE);
+    let node = fixture
+        .harness
+        .get_by_role_and_label(Role::Slider, MODULATION)
+        .rect();
+    fixture.pixels(node.top() - fixture.guide_area().top() + 10.0, NONE);
+    let area = fixture.guide_area();
+    let node = fixture
+        .harness
+        .get_by_role_and_label(Role::Slider, MODULATION)
+        .rect();
+    assert!(
+        node.top() < area.top() && node.bottom() > area.top() && node.bottom() < area.bottom(),
+        "スライダーは領域の上の端で切れている: {node:?} {area:?}"
+    );
+    let x = fixture.guide_slider_at(150.0).x;
+    let history = fixture.history();
+    let hidden_y = (node.top() + area.top()) / 2.0;
+    fixture.click_with(Pos2::new(x, hidden_y), NONE);
+    assert_eq!(fixture.modulation_of(1), None, "上の隠れた部分");
+    assert_eq!(fixture.history(), history);
+    let visible_y = (area.top() + node.bottom()) / 2.0;
+    fixture.click_with(Pos2::new(x, visible_y), NONE);
+    assert_eq!(fixture.modulation_of(1), Some(1.5), "上の見える部分");
 }
 
 // ---- Review Focus 2: ドラッグの途中で別のことが起きる ----
@@ -749,11 +785,14 @@ fn dg7_switching_to_detail_mid_drag_leaves_no_transaction() {
         "「詳細」はレールの左にある"
     );
 
+    let guide_rect = fixture.guide_slider().rect;
     fixture.show_detail();
     assert!(!fixture.session().in_transaction());
     assert_eq!(fixture.modulation_of(1), Some(0.0));
     assert_eq!(fixture.history(), history + 1);
+    // 「詳細」の矩形に替わっている
     assert!(fixture.app().layout().modulation_slider.is_some());
+    assert_ne!(fixture.guide_slider().rect, guide_rect);
 
     // 動かしても、離しても、値を変えず履歴を積まない
     let later = Pos2::new(moved.x + 20.0, moved.y);
@@ -782,6 +821,7 @@ fn dg7_switching_to_detail_mid_drag_leaves_no_transaction() {
     }
     fixture.harness.run();
     assert!(fixture.app().layout().modulation_slider.is_some());
+    assert_ne!(fixture.guide_slider().rect, pressed.rect, "「詳細」の矩形");
     // 離すまでの動きは、押したスライダーの位置で値になる (「詳細」のスライダーは別の位置にある)
     let later = Pos2::new(
         pressed.x0 + (pressed.x1 - pressed.x0) * 120.0 / 200.0,
@@ -793,6 +833,11 @@ fn dg7_switching_to_detail_mid_drag_leaves_no_transaction() {
     assert!(!fixture.session().in_transaction());
     assert_eq!(fixture.modulation_of(1), Some(1.2));
     assert_eq!(fixture.history(), history + 1);
+
+    // ガイドに戻すと、「ふらつき」の当たり判定はない
+    fixture.show_guide();
+    assert!(fixture.app().layout().modulation_slider.is_some());
+    assert!(fixture.app().layout().drift_slider.is_none());
 }
 
 #[test]
