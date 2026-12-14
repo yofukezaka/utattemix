@@ -7,7 +7,7 @@
 //! 印は、手で直した音符 (`Note::has_manual_edit` が真) の本体の左上の、白 (`#FFFFFF`) の直角三角形。 頂点は
 //! `(left+2, top+2)`、`(left+2+L, top+2)`、`(left+2, top+2+L)`。 `L = min(7, 本体の幅 − 4)` で、`L < 2` なら描かない。
 
-use egui::epaint::PathShape;
+use egui::epaint::{PathShape, PathStroke};
 use egui::{Rect, Stroke, StrokeKind};
 use vox_core::{
     Cents, Command, FrameCount, NoteId, NoteScaleKind, OutputSpan, SourceFrame, TrackFrame,
@@ -333,4 +333,99 @@ fn dg4_a_narrow_note_has_no_mark() {
             .iter()
             .any(|rect| near(rect.left() - area.left(), 500.0) && near(rect.width(), 5.0))
     );
+}
+
+#[test]
+fn dg4_the_mark_is_a_closed_triangle_without_an_outline() {
+    let mut manual = note_at_px(1, 100, 50);
+    manual.center.manual = Some(Cents(6000.0));
+    let mut fixture = Fixture::vocal_fixture("dg4-shape");
+    fixture.install_analysis(vec![manual], None);
+    let paths = fixture.mark_paths();
+    assert_eq!(paths.len(), 1, "{paths:?}");
+    assert_eq!(paths[0].stroke, PathStroke::NONE, "印に輪郭はない");
+    assert!(paths[0].closed, "印は閉じた図形");
+    assert_eq!(paths[0].fill, WHITE);
+}
+
+/// 印の頂点 (右の領域の左上から測った px の (x, y) の 3 点)。
+type MarkVertices = [(f32, f32); 3];
+
+/// 本体が右の領域の左端から `left_samples` (出力のフレーム。 480 サンプル = 1 px)、幅 `width_samples` の、手で直した音符を
+/// 1 つだけ置いたときの印の頂点 (右の領域の左上から測った px)。
+fn mark_of_note_at(
+    fixture: &mut Fixture,
+    left_samples: i64,
+    width_samples: u64,
+) -> Vec<MarkVertices> {
+    let mut manual = note(1, left_samples, width_samples, 6000.0, 1.0);
+    manual.center.manual = Some(Cents(6000.0));
+    fixture.install_analysis(vec![manual], None);
+    fixture.mark_vertices()
+}
+
+#[test]
+fn dg4_the_mark_is_placed_by_the_uncut_body_at_the_left_edge_of_the_area() {
+    let mut fixture = Fixture::vocal_fixture("dg4-left-edge");
+    // 本体の左端が領域の左端の 8 px 外 (音符の本体を切る位置の境) と、その 0.5 px 内側。 本体は y 33.5〜。
+    // 印は切らない本体から求める: 左端 −8 → 頂点の x は −6、1。 左端 −8.5 → −6.5、0.5 (切った本体の −8 からではない)
+    let cases: [(i64, u64, Option<MarkVertices>); 5] = [
+        // 左端 −9 px: 印の右端が領域の左端に接するだけで、見える部分がない
+        (-4320, 48000, None),
+        // 左端 −8.5 px
+        (
+            -4080,
+            48000,
+            Some([(-6.5, 35.5), (0.5, 35.5), (-6.5, 42.5)]),
+        ),
+        // 左端 −8 px
+        (
+            -3840,
+            48000,
+            Some([(-6.0, 35.5), (1.0, 35.5), (-6.0, 42.5)]),
+        ),
+        // 左端 −8.25 px、幅 10.5 px: L = min(7, 10.5 − 4) = 6.5 (切った本体の幅 10.25 からの 6.25 ではない)
+        (
+            -3960,
+            5040,
+            Some([(-6.25, 35.5), (0.25, 35.5), (-6.25, 42.0)]),
+        ),
+        // 左端 −12 px: 本体は領域に入るが、印は領域の外
+        (-5760, 48000, None),
+    ];
+    for (left, width, expected) in cases {
+        let marks = mark_of_note_at(&mut fixture, left, width);
+        let body = note_rects(&fixture, note_fill());
+        assert_eq!(body.len(), 1, "本体は描かれる: 左端 {left} サンプル");
+        match expected {
+            None => assert!(
+                marks.is_empty(),
+                "左端 {left} サンプル: 印は描かない: {marks:?}"
+            ),
+            Some(vertices) => {
+                assert_eq!(marks.len(), 1, "左端 {left} サンプル: {marks:?}");
+                for (actual, expected) in marks[0].iter().zip(vertices) {
+                    assert!(
+                        near(actual.0, expected.0) && near(actual.1, expected.1),
+                        "左端 {left} サンプル: 頂点 {actual:?} は {expected:?} のはず ({:?})",
+                        marks[0]
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn dg4_a_note_at_the_right_edge_of_the_area_has_no_mark_outside_it() {
+    let mut fixture = Fixture::vocal_fixture("dg4-right-edge");
+    let width = fixture.vocal_area().width();
+    // 本体の左端が領域の右端の 1 px 内側 (整数 px) では、印の左端 (本体の左端 + 2 px) は領域の外
+    let left_px = width.floor() as i64 - 1;
+    let marks = mark_of_note_at(&mut fixture, left_px * 480, 48000);
+    assert_eq!(note_rects(&fixture, note_fill()).len(), 1, "本体は描かれる");
+    assert!(marks.is_empty(), "印は描かない: {marks:?}");
+    // 本体の左端が領域の右端の 3 px 内側では、印の左端 (1 px 内側) は領域の中
+    let marks = mark_of_note_at(&mut fixture, (left_px - 2) * 480, 48000);
+    assert_eq!(marks.len(), 1, "{marks:?}");
 }

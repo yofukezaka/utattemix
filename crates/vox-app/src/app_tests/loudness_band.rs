@@ -6,7 +6,8 @@
 //! - 音符 A (識別子 1): x 100〜200 (フレーム 200〜399)、本体の y 33.5〜49.5。 信頼度 0.5
 //! - 音符 B (識別子 2): x 300〜350 (フレーム 600〜699)、本体の y 14.5〜30.5。 信頼度 0.49
 //!
-//! 帯は音符ごとの `Shape::Mesh` (フレームごとに頂点 4 つの矩形)。 色は `#FF9F45` の不透明度 77 (無音の音符は `#8A8A8A`
+//! 帯は音符ごとの `Shape::Mesh` (x の整数部が同じ 1 px の列ごとに、頂点 4 つの矩形 1 つ。 太さはその列のフレームの太さの最大)。
+//! 本番のホップは 1 フレーム 0.5 px (100 px/秒) で、1 つの列に 2 フレーム入る。 色は `#FF9F45` の不透明度 77 (無音の音符は `#8A8A8A`
 //! の不透明度 77)。 太さは、−60 dBFS 以下で 0、−10 dBFS 以上で 6 px、その間は線形。 上端は本体の下端の 2 px 下。
 
 use egui::accesskit::Toggled;
@@ -16,7 +17,8 @@ use vox_core::{Command, FrameOffset};
 use super::note_selection::{at, ids};
 use super::pitch_move::{RecordingStorage, contains_ignore_case, files_under};
 use super::vocal_editor::{
-    curve_paths, frames_with_loudness, near, note_a, note_b, note_fill, note_rects, weak_note_fill,
+    curve_paths, frames_with_loudness, near, note, note_a, note_b, note_fill, note_rects,
+    weak_note_fill,
 };
 use super::*;
 
@@ -60,15 +62,21 @@ impl Fixture {
             .collect()
     }
 
-    /// 描いた図形の列のうち、最初に `color` の頂点の `Mesh` が現れる位置。
-    fn first_band_index(&self, color: Color32) -> Option<usize> {
-        self.shapes().iter().position(|shape| match shape {
-            Shape::Mesh(mesh) => {
-                !mesh.vertices.is_empty()
-                    && mesh.vertices.iter().all(|vertex| vertex.color == color)
-            }
-            _ => false,
-        })
+    /// 描いた図形の列のうち、すべての頂点の色が `color` の `Mesh` の位置 (描いた順)。
+    fn band_indices(&self, color: Color32) -> Vec<usize> {
+        self.shapes()
+            .iter()
+            .enumerate()
+            .filter_map(|(index, shape)| match shape {
+                Shape::Mesh(mesh)
+                    if !mesh.vertices.is_empty()
+                        && mesh.vertices.iter().all(|vertex| vertex.color == color) =>
+                {
+                    Some(index)
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     /// 起動時の場面 (音符 A・B) で、解析のフレームの声の大きさだけ `loudness` にする。
@@ -163,8 +171,13 @@ fn dg1_the_band_is_drawn_under_each_note_and_grows_with_loudness() {
         match height {
             None => assert!(quads.is_empty(), "x {from}〜{to} に矩形がない: {quads:?}"),
             Some(height) => {
-                assert_eq!(quads.len(), 20, "x {from}〜{to} は 20 フレーム");
+                assert_eq!(quads.len(), 10, "x {from}〜{to} は 10 列 (1 列 2 フレーム)");
                 for quad in quads {
+                    assert!(
+                        near(quad.width(), 1.0),
+                        "x {from}〜{to} の矩形の幅 {} は 1 px のはず",
+                        quad.width()
+                    );
                     assert!(
                         near(quad.height(), height),
                         "x {from}〜{to} の太さ {} は {height} のはず",
@@ -176,16 +189,16 @@ fn dg1_the_band_is_drawn_under_each_note_and_grows_with_loudness() {
     }
     // −30 dBFS の区間は 3.6 px
     let quads = quads_between(a_quads, area, 180.0, 200.0);
-    assert_eq!(quads.len(), 40);
+    assert_eq!(quads.len(), 20);
     assert!(quads.iter().all(|quad| near(quad.height(), 3.6)));
-    // 各フレームの矩形は、そのフレームの時刻から次のフレームの時刻まで (0.5 px)
+    // 各列の矩形は、列の最初のフレームの時刻から最後のフレームの次の時刻まで (1 px)
     assert!(
         a_quads
             .iter()
-            .any(|quad| near(quad.left() - area.left(), 110.0) && near(quad.width(), 0.5))
+            .any(|quad| near(quad.left() - area.left(), 110.0) && near(quad.width(), 1.0))
     );
     // 音符 B (x 300〜350。 −30 dBFS) の帯は、本体の下端 (y 30.5) の 2 px 下で、本体の横の範囲に収まる
-    assert_eq!(b_quads.len(), 100);
+    assert_eq!(b_quads.len(), 50);
     for quad in b_quads {
         assert!(near(quad.top() - area.top(), 32.5));
         assert!(near(quad.height(), 3.6));
@@ -196,15 +209,28 @@ fn dg1_the_band_is_drawn_under_each_note_and_grows_with_loudness() {
 
 #[test]
 fn dg1_the_band_is_drawn_before_the_note_bodies() {
+    // 音符 A・B の帯 (どちらも橙) と本体 (A は通常の塗り、B は信頼度の低い薄い塗り)。 すべての帯が、すべての本体より先
     let fixture = Fixture::vocal_fixture("dg1-order");
-    let band = fixture.first_band_index(band_color());
-    let body = fixture
+    let bands = fixture.band_indices(band_color());
+    let bodies: Vec<usize> = fixture
         .shapes()
         .iter()
-        .position(|shape| matches!(shape, Shape::Rect(rect) if rect.fill == note_fill()));
-    assert!(band.is_some(), "帯がある");
-    assert!(body.is_some(), "音符 A の本体がある");
-    assert!(band < body, "帯 {band:?} は本体 {body:?} より先に描かれる");
+        .enumerate()
+        .filter_map(|(index, shape)| match shape {
+            Shape::Rect(rect) if rect.fill == note_fill() || rect.fill == weak_note_fill() => {
+                Some(index)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(bands.len(), 2, "音符 A・B の帯: {bands:?}");
+    assert_eq!(bodies.len(), 2, "音符 A・B の本体: {bodies:?}");
+    let last_band = bands.iter().max();
+    let first_body = bodies.iter().min();
+    assert!(
+        last_band < first_body,
+        "最後の帯 {last_band:?} は最初の本体 {first_body:?} より先に描かれる"
+    );
 }
 
 #[test]
@@ -249,6 +275,132 @@ fn dg1_no_band_without_analysis_frames() {
     );
     assert!(fixture.band_meshes(band_color()).is_empty());
     assert!(fixture.band_meshes(muted_band_color()).is_empty());
+}
+
+#[test]
+fn dg1_a_zoomed_out_view_has_at_most_one_rect_per_pixel_of_the_body() {
+    // 25 px/秒 (100 から縮小を 2 回): 1 フレーム 0.125 px、1 px に 8 フレーム
+    let mut fixture = Fixture::vocal_fixture("dg1-zoom-out");
+    fixture.click_button("縮小");
+    fixture.click_button("縮小");
+    assert_eq!(fixture.app().viewport().pixels_per_second, 25.0);
+    let area = fixture.vocal_area();
+    let meshes = fixture.band_meshes(band_color());
+    assert_eq!(meshes.len(), 2, "音符 A・B にそれぞれ帯が 1 つ");
+    // 音符 A: 1.0〜2.0 秒 = x 25〜50 (本体の幅 25 px)。 矩形は 25 個で、1 px ごとに幅 1 px
+    let (a_quads, b_quads) = (&meshes[0], &meshes[1]);
+    assert_eq!(a_quads.len(), 25, "本体の幅 25 px 以下");
+    for (index, quad) in a_quads.iter().enumerate() {
+        assert!(
+            near(quad.left() - area.left(), 25.0 + index as f32),
+            "{index} 番目の左端 {}",
+            quad.left() - area.left()
+        );
+        assert!(near(quad.width(), 1.0), "{index} 番目の幅 {}", quad.width());
+        assert!(near(quad.height(), 3.6));
+    }
+    // 音符 B: 3.0〜3.5 秒 = x 75〜87.5。 列 75〜87 の 13 個で、最後の矩形は本体の右端で切れて幅 0.5 px
+    assert_eq!(b_quads.len(), 13);
+    assert!(near(b_quads[0].left() - area.left(), 75.0));
+    assert!(near(b_quads[12].left() - area.left(), 87.0));
+    assert!(near(b_quads[12].right() - area.left(), 87.5));
+}
+
+#[test]
+fn dg1_a_column_takes_the_thickest_frame_in_it() {
+    // 音符 A の x 125 の列 (フレーム 250・251) は、250 が静か (−59 dBFS = 0.12 px)、251 が大きい (−10 dBFS = 6 px)。
+    // 隣の x 126 の列 (フレーム 252・253) は静かなフレームだけ (0.12 px)。 そのほかは −60 dBFS (描かない)
+    let fixture = Fixture::loudness_fixture("dg1-max", |frame| match frame {
+        251 => -10.0,
+        250 | 252 | 253 => -59.0,
+        _ => -60.0,
+    });
+    let area = fixture.vocal_area();
+    let meshes = fixture.band_meshes(band_color());
+    assert_eq!(meshes.len(), 1, "矩形がある音符 A だけに帯がある");
+    let quads = &meshes[0];
+    assert_eq!(quads.len(), 2, "{quads:?}");
+    assert!(near(quads[0].left() - area.left(), 125.0));
+    assert!(near(quads[0].right() - area.left(), 126.0));
+    assert!(
+        near(quads[0].height(), 6.0),
+        "列の太さは大きいフレームの太さ: {}",
+        quads[0].height()
+    );
+    assert!(near(quads[1].left() - area.left(), 126.0));
+    assert!(near(quads[1].right() - area.left(), 127.0));
+    assert!(near(quads[1].height(), 0.12), "{}", quads[1].height());
+}
+
+#[test]
+fn dg1_the_frame_on_a_column_boundary_belongs_to_the_next_column() {
+    // フレーム 200 (x 100.0) から 2 フレームずつが 1 つの列 (フレーム n の x は n ÷ 2)。 境は x 101.0 (フレーム 202)。
+    // 201 (列 100 の 2 つ目) は大きい (6 px)、202 (列 101 の 1 つ目) は −35 dBFS (3 px)、203 は描かない。
+    // 207 (列 103 の 2 つ目) は −20 dBFS (4.8 px)。 列 102 は描かない
+    let fixture = Fixture::loudness_fixture("dg1-boundary", |frame| match frame {
+        201 => -10.0,
+        202 => -35.0,
+        207 => -20.0,
+        _ => -60.0,
+    });
+    let area = fixture.vocal_area();
+    let meshes = fixture.band_meshes(band_color());
+    assert_eq!(meshes.len(), 1, "矩形がある音符 A だけに帯がある");
+    let quads = &meshes[0];
+    let expected = [
+        (100.0, 101.0, 6.0),
+        (101.0, 102.0, 3.0),
+        (103.0, 104.0, 4.8),
+    ];
+    assert_eq!(quads.len(), expected.len(), "{quads:?}");
+    for (quad, (left, right, height)) in quads.iter().zip(expected) {
+        assert!(
+            near(quad.left() - area.left(), left)
+                && near(quad.right() - area.left(), right)
+                && near(quad.height(), height),
+            "x {left}〜{right}、太さ {height} のはず: {quad:?}"
+        );
+    }
+}
+
+#[test]
+fn dg1_the_band_ends_match_the_body_when_the_body_edges_are_inside_a_frame() {
+    // 本体は x (48100 + 24100) ÷ 480 = 150.4167 から 250.4167 (開始位置補正 24100 サンプル、音符は 48100 から
+    // 48000 サンプル)。 フレーム 200 は x 150.2083〜150.7083、フレーム 400 は x 250.2083〜250.7083 で、
+    // 本体の左右の端はそれぞれのフレームの途中にある
+    let mut fixture = Fixture::vocal_fixture("dg1-mid-frame");
+    fixture.install_analysis(
+        vec![note(1, 48100, 48000, 6000.0, 1.0), note_b()],
+        Some(frames_with_loudness(|_| -30.0)),
+    );
+    let id = fixture.track_id(0);
+    fixture.session_mut().apply(Command::SetOffset {
+        track: id,
+        samples: FrameOffset(24100),
+    });
+    fixture.harness.run();
+    let area = fixture.vocal_area();
+    let body = note_rects(&fixture, note_fill());
+    assert_eq!(body.len(), 1);
+    assert!(near(body[0].rect.left() - area.left(), 150.41667));
+    assert!(near(body[0].rect.right() - area.left(), 250.41667));
+    let meshes = fixture.band_meshes(band_color());
+    assert_eq!(meshes.len(), 2);
+    let quads = &meshes[0];
+    // 列 150〜250 の 101 個
+    assert_eq!(quads.len(), 101);
+    assert!(
+        near(quads[0].left() - area.left(), 150.41667),
+        "左端 {}",
+        quads[0].left() - area.left()
+    );
+    assert!(near(quads[0].right() - area.left(), 151.20833));
+    assert!(near(quads[100].left() - area.left(), 250.20833));
+    assert!(
+        near(quads[100].right() - area.left(), 250.41667),
+        "右端 {}",
+        quads[100].right() - area.left()
+    );
 }
 
 #[test]
