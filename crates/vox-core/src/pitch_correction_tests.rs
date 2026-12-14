@@ -919,3 +919,262 @@ fn pitch_correction_commands_are_not_setting_targets() {
     assert_eq!(apply_notes(T1, &[1], 0.5).setting_target(), None);
     assert_eq!(clear_notes(T2, &[1]).setting_target(), None);
 }
+
+// ---- PC11・PC12: 再解析 ----
+
+/// 元音源 `start..end`、中心音高 6000 の解析した音符。
+fn analyzed_at(start: u64, end: u64) -> vox_analysis::AnalyzedNote {
+    vox_analysis::AnalyzedNote {
+        src: SourceRange {
+            start: SourceFrame(start),
+            end: SourceFrame(end),
+        },
+        center: Cents(6000.0),
+        confidence: 0.75,
+        tags: BTreeSet::new(),
+    }
+}
+
+fn reanalyze(
+    track: TrackId,
+    source: SourceHash,
+    notes: Vec<vox_analysis::AnalyzedNote>,
+) -> Command {
+    Command::ApplyAnalysis {
+        track,
+        source,
+        frames: AnalysisHash([0xcd; 32]),
+        notes,
+    }
+}
+
+/// 識別子 1〜6 は PC6 の 6 種 (1 つ目の揺れの倍率は手で直してある。 1 つのフレーズで、残る)、
+/// 識別子 11・12 は補正の値だけを持つフレーズ (手で直した値がないので、分け直す)。
+fn pc11_doc(source: SourceHash) -> Document {
+    let mut kept = six_kinds(1);
+    kept[0].modulation_scale.manual = Some(0.5);
+    let dropped = vec![
+        with_auto(note(11, 6040.0), Some(6020.0)),
+        with_auto(note(12, 6140.0), Some(6170.0)),
+    ];
+    build_doc(source, vec![cover(vec![kept, dropped])])
+}
+
+fn pc11_reanalysis(source: SourceHash) -> Command {
+    // 残すフレーズ (10000..64800) と重ならない 2 つの音符
+    reanalyze(
+        T1,
+        source,
+        vec![analyzed_at(110_000, 114_800), analyzed_at(200_000, 204_800)],
+    )
+}
+
+#[test]
+fn reanalysis_clears_auto_except_curved_notes() {
+    let doc = pc11_doc(hash(1)).with_key(Some(c_major()));
+    let new = applied(&pc11_reanalysis(hash(1)), &doc);
+
+    // 残すフレーズの音符: 描いたカーブを持たない 3 つの補正の値だけが消え、ほかの値は変わらない
+    for id in 1..=6 {
+        let old = note_of(&doc, T1, id);
+        let expected_auto = old.curve_override.as_ref().map(|_| 6020.0);
+        assert_eq!(
+            note_of(&new, T1, id),
+            with_auto(old, expected_auto),
+            "音符 {id}"
+        );
+    }
+    assert_eq!(note_of(&new, T1, 1).modulation_scale.manual, Some(0.5));
+    assert_eq!(note_of(&new, T1, 2).center.manual, Some(Cents(6050.0)));
+    assert!(note_of(&new, T1, 3).muted);
+    assert!(note_of(&new, T1, 4).curve_override.is_some());
+
+    // 分け直したフレーズの音符: 新しい識別子で、補正の値を持たない
+    let ids: Vec<u64> = track_notes(&new, T1).iter().map(|n| n.id.0).collect();
+    assert_eq!(ids, [1, 2, 3, 4, 5, 6, 13, 14]);
+    for id in [13, 14] {
+        assert_eq!(auto_of(&new, T1, id), None, "音符 {id}");
+    }
+
+    // 補正の記録は、{今のキー、再解析の印あり}
+    assert_eq!(new.auto_pitch(), record(Some(c_major()), true));
+    assert_eq!(new.key(), Some(c_major()));
+}
+
+#[test]
+fn reanalysis_keeps_the_key_of_an_existing_record() {
+    let doc = pc11_doc(hash(1))
+        .with_key(Some(c_major()))
+        .with_auto_pitch(record(None, false));
+    let new = applied(&pc11_reanalysis(hash(1)), &doc);
+    assert_eq!(new.auto_pitch(), record(None, true));
+    // 記録の印が立っていても、立てたままにする
+    let marked = doc.with_auto_pitch(record(None, true));
+    let new = applied(&pc11_reanalysis(hash(1)), &marked);
+    assert_eq!(new.auto_pitch(), record(None, true));
+}
+
+#[test]
+fn reanalysis_marks_the_record_when_only_a_replaced_phrase_had_auto() {
+    // 手で直した値がなく、フレーズごと置き換わる音符の補正の値も、消えた数に入る
+    let doc = build_doc(
+        hash(1),
+        vec![cover(vec![vec![with_auto(note(1, 6040.0), Some(6020.0))]])],
+    )
+    .with_auto_pitch(record(None, false));
+    let new = applied(&reanalyze(T1, hash(1), vec![analyzed_at(0, 4800)]), &doc);
+    assert_eq!(new.auto_pitch(), record(None, true));
+    assert_eq!(auto_of(&new, T1, 2), None);
+}
+
+#[test]
+fn reanalysis_without_auto_keeps_record_and_arcs() {
+    let manual_phrase = |id: u64| vec![manual(note(id, 6040.0), 6050.0)];
+    // 消した数 0: 補正の値を持たない手で直したフレーズと、描いたカーブだけが補正の値を持つフレーズ
+    let doc = build_doc(
+        hash(1),
+        vec![cover(vec![
+            manual_phrase(1),
+            vec![with_auto(curved(note(2, 6040.0)), Some(6020.0))],
+            vec![note(3, 6040.0)],
+        ])],
+    )
+    .with_auto_pitch(record(None, false));
+    let new = applied(
+        &reanalyze(T1, hash(1), vec![analyzed_at(300_000, 304_800)]),
+        &doc,
+    );
+    assert_eq!(
+        new.auto_pitch(),
+        record(None, false),
+        "消した数が 0 なら記録は変わらない"
+    );
+    let old_arcs = phrase_arcs(&doc, T1);
+    let new_arcs = phrase_arcs(&new, T1);
+    assert!(Arc::ptr_eq(&old_arcs[0], &new_arcs[0]));
+    assert!(Arc::ptr_eq(&old_arcs[1], &new_arcs[1]));
+    // 記録がなければ、記録がないまま
+    let no_record = doc.with_auto_pitch(None);
+    let new = applied(
+        &reanalyze(T1, hash(1), vec![analyzed_at(300_000, 304_800)]),
+        &no_record,
+    );
+    assert_eq!(new.auto_pitch(), None);
+
+    // 消した数 1: 補正の値を持つ手で直したフレーズだけが作り直され、記録に印が付く
+    let with_one = build_doc(
+        hash(1),
+        vec![cover(vec![
+            manual_phrase(1),
+            vec![with_auto(manual(note(2, 6040.0), 6050.0), Some(6020.0))],
+        ])],
+    )
+    .with_auto_pitch(record(None, false));
+    let new = applied(&reanalyze(T1, hash(1), Vec::new()), &with_one);
+    assert_eq!(new.auto_pitch(), record(None, true));
+    let old_arcs = phrase_arcs(&with_one, T1);
+    let new_arcs = phrase_arcs(&new, T1);
+    assert!(Arc::ptr_eq(&old_arcs[0], &new_arcs[0]));
+    assert!(!Arc::ptr_eq(&old_arcs[1], &new_arcs[1]));
+    assert_eq!(auto_of(&new, T1, 2), None);
+    assert_eq!(note_of(&new, T1, 2).center.manual, Some(Cents(6050.0)));
+}
+
+// ---- PC9 の後半: 再解析の後に手の値を消す ----
+
+#[test]
+fn reset_after_reanalysis_returns_to_base() {
+    let doc = build_doc(
+        hash(1),
+        vec![cover(vec![vec![
+            note(1, 6040.0),
+            with_auto(curved(note(2, 6040.0)), Some(6100.0)),
+        ]])],
+    )
+    .with_key(Some(c_major()));
+    let effective = |doc: &Document, id: u64| note_of(doc, T1, id).center.effective();
+
+    let corrected = applied(&apply_all(0.5), &doc);
+    let moved = applied(
+        &Command::SetNoteCenters {
+            track: T1,
+            centers: vec![(NoteId(1), Cents(6045.0)), (NoteId(2), Cents(6050.0))],
+        },
+        &corrected,
+    );
+    assert_eq!(auto_of(&moved, T1, 1), Some(6020.0));
+    // 手で直した音符を含むフレーズは残り、描いたカーブを持たない音符の補正の値だけが消える
+    let reanalyzed = applied(&reanalyze(T1, hash(1), Vec::new()), &moved);
+    assert_eq!(auto_of(&reanalyzed, T1, 1), None);
+    assert_eq!(auto_of(&reanalyzed, T1, 2), Some(6100.0));
+    assert_eq!(effective(&reanalyzed, 1), Cents(6045.0));
+    assert_eq!(effective(&reanalyzed, 2), Cents(6050.0));
+
+    // 手の値を消すと、描いたカーブを持たない音符は解析値、持つ音符は補正の値に戻る
+    let reset = applied(
+        &Command::ResetNoteCenters {
+            track: T1,
+            notes: vec![NoteId(1), NoteId(2)],
+        },
+        &reanalyzed,
+    );
+    assert_eq!(effective(&reset, 1), Cents(6040.0));
+    assert_eq!(effective(&reset, 2), Cents(6100.0));
+}
+
+// ---- PC12: 新しく読み込んだトラック ----
+
+#[test]
+fn newly_loaded_track_has_no_auto_until_reapplied() {
+    let doc = build_doc(
+        hash(1),
+        vec![cover(vec![vec![note(1, 6040.0), note(2, 6140.0)]])],
+    )
+    .with_key(Some(c_major()));
+    let corrected = applied(&apply_all(1.0), &doc);
+    assert_eq!(corrected.auto_pitch(), record(Some(c_major()), false));
+
+    // 歌ってみたボーカルのトラックを足して、解析を入れる
+    let added = applied(
+        &Command::AddTrack {
+            role: TrackRole::CoverVocal,
+            source: hash(1),
+            name: "new".to_string(),
+        },
+        &corrected,
+    );
+    let with_notes = applied(
+        &reanalyze(
+            T2,
+            hash(1),
+            vec![analyzed_at(0, 4800), analyzed_at(20_000, 24_800)],
+        ),
+        &added,
+    );
+    assert_eq!(auto_of(&with_notes, T2, 1), None);
+    assert_eq!(auto_of(&with_notes, T2, 2), None);
+    // 補正済みのトラックと、記録は変わらない
+    assert_eq!(auto_of(&with_notes, T1, 1), Some(6000.0));
+    assert_eq!(with_notes.auto_pitch(), record(Some(c_major()), false));
+
+    // 次の補正で、新しいトラックも補正される
+    let again = applied(&apply_all(1.0), &with_notes);
+    assert_eq!(auto_of(&again, T2, 1), Some(6000.0));
+    assert_eq!(auto_of(&again, T2, 2), Some(6000.0));
+}
+
+// ---- Review Focus 5: 再解析の Undo ----
+
+#[test]
+fn undo_after_reanalysis_restores_auto_and_record() {
+    let mut fixture = Fixture::new("reanalysis-undo");
+    let doc =
+        fixture.install(pc11_doc(fixture.source).with_auto_pitch(record(Some(c_major()), false)));
+    let after = fixture.assert_one_step_and_one_undo(pc11_reanalysis(fixture.source), &doc);
+    assert_eq!(auto_of(&after, T1, 1), None);
+    assert_eq!(after.auto_pitch(), record(Some(c_major()), true));
+    // Undo の後は、補正の値と記録が両方とも元のまま
+    assert_eq!(auto_of(&doc, T1, 1), Some(6020.0));
+    assert_eq!(doc.auto_pitch(), record(Some(c_major()), false));
+    assert_eq!(**fixture.session.document(), doc);
+}

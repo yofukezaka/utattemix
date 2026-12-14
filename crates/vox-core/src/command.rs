@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use vox_analysis::AnalyzedNote;
 use vox_model::{
-    AnalysisHash, Cents, Document, FrameCount, FrameOffset, MusicalKey, Note, NoteId, PAN_MAX,
-    PAN_MIN, Phrase, SourceFrame, SourceHash, Track, TrackId, TrackRole, TrackTimebase,
-    VOLUME_DB_MAX, VOLUME_DB_MIN, VocalAnalysis,
+    AnalysisHash, AutoPitchRecord, Cents, Document, FrameCount, FrameOffset, MusicalKey, Note,
+    NoteId, PAN_MAX, PAN_MIN, Phrase, SourceFrame, SourceHash, Track, TrackId, TrackRole,
+    TrackTimebase, VOLUME_DB_MAX, VOLUME_DB_MIN, VocalAnalysis,
 };
 
 use crate::analysis_result::merge_analysis;
@@ -280,7 +280,22 @@ impl Command {
                 let sample_rate = registry.get(source)?.sample_rate;
                 let timebase = TrackTimebase::new(sample_rate, target.offset);
                 let merged = merge_analysis(target.analysis.as_ref(), notes, *frames, timebase);
-                doc.with_track_analysis(*track, Some(merged))
+                let replaced = doc.with_track_analysis(*track, Some(merged.analysis))?;
+                if merged.cleared_auto == 0 {
+                    return Some(replaced);
+                }
+                // 補正の値が消えたので、記録に再解析の印を付ける (記録がなければ今のキーで作る)
+                let record = match replaced.auto_pitch() {
+                    Some(record) => AutoPitchRecord {
+                        reanalyzed: true,
+                        ..record
+                    },
+                    None => AutoPitchRecord {
+                        key: replaced.key(),
+                        reanalyzed: true,
+                    },
+                };
+                Some(replaced.with_auto_pitch(Some(record)))
             }
             Command::SetNoteCenters { track, centers } => set_note_centers(doc, *track, centers),
             Command::ResetNoteCenters { track, notes } => {

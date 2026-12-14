@@ -108,7 +108,8 @@ pub fn prepare(
         &output.notes,
         AnalysisHash([0; 32]),
         TrackTimebase::new(sample_rate, FrameOffset(0)),
-    );
+    )
+    .analysis;
     let shift = f64::from(shift_cents);
     let phrases = analysis
         .phrases
