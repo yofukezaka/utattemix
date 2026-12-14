@@ -196,14 +196,13 @@ impl Context<'_> {
         }
     }
 
-    /// 無音化した音符の範囲 (範囲と重なる部分) に係数を掛ける。
+    /// 無音化した音符の範囲 (範囲と重なる部分) に係数を掛ける。 接して並ぶ無音化した音符の列は
+    /// 1 つの範囲として扱い、フェードは範囲の両端にだけ入れる (間の音符の境界にはフェードを入れない)。
     fn mute(&self, phrase: &Phrase, samples: &mut [f32]) {
-        for note in phrase.notes().iter().filter(|note| note.muted) {
-            let note_start = frame_index(note.src.start.0);
-            let note_end = frame_index(note.src.end.0);
-            let len = note_end.saturating_sub(note_start);
-            for frame in note_start.max(self.start)..note_end.min(self.end) {
-                let coefficient = mute_coefficient(frame - note_start, len, self.ramp_max);
+        for (range_start, range_end) in muted_ranges(phrase) {
+            let len = range_end.saturating_sub(range_start);
+            for frame in range_start.max(self.start)..range_end.min(self.end) {
+                let coefficient = mute_coefficient(frame - range_start, len, self.ramp_max);
                 let base = (frame - self.start) * self.channels;
                 for sample in &mut samples[base..base + self.channels] {
                     *sample = if coefficient <= 0.0 {
@@ -240,6 +239,28 @@ impl Context<'_> {
             }
         }
     }
+}
+
+/// 無音化した音符の範囲 `(始まり, 終わり)` (音源のフレーム)。 前の `src.end` が次の `src.start` に等しい
+/// 無音化した音符の列は、1 つの範囲にまとめる。
+fn muted_ranges(phrase: &Phrase) -> Vec<(usize, usize)> {
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    let mut previous_end: Option<u64> = None;
+    for note in phrase.notes() {
+        if !note.muted {
+            previous_end = None;
+            continue;
+        }
+        let end = frame_index(note.src.end.0);
+        match (ranges.last_mut(), previous_end) {
+            (Some(range), Some(previous_end)) if previous_end == note.src.start.0 => {
+                range.1 = end;
+            }
+            _ => ranges.push((frame_index(note.src.start.0), end)),
+        }
+        previous_end = Some(note.src.end.0);
+    }
+    ranges
 }
 
 /// 連続した `Voiced` のフレームの区間を `(最初のフレーム, 最後のフレームの次)` で返す。
