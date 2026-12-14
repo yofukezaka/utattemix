@@ -942,8 +942,10 @@ fn cd9_clearing_curves_plays_the_source() {
         points,
     }));
     loaded.pump();
-    let jobs_after_drawing = loaded.session.render_jobs_started_for_test();
-    assert!(jobs_after_drawing >= 1, "描くと作り直す");
+    assert!(
+        loaded.session.render_jobs_started_for_test() >= 1,
+        "描くと作り直す"
+    );
     let deadline = std::time::Instant::now() + crate::test_support::WAIT_LIMIT;
     while loaded.session.render_results_received_for_test()
         < loaded.session.render_jobs_started_for_test()
@@ -953,6 +955,8 @@ fn cd9_clearing_curves_plays_the_source() {
         std::thread::yield_now();
     }
     loaded.pump();
+    // 待った後の値を基準にする (待つ間に、結果を受けて出るジョブがあっても、消した後に増えないことを確かめる)
+    let jobs_after_drawing = loaded.session.render_jobs_started_for_test();
     let drawn = loaded.play_from_the_start(100, 0);
     assert!(
         first_mismatch(&drawn.left, &source).is_some(),

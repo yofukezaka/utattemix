@@ -1016,7 +1016,7 @@ fn cd6_drawn_span_meets_the_f0_limit() {
         let frames: Vec<usize> = (0..TOTAL / HOP)
             .filter(|i| (DRAWN_START + DRAWN_EDGE..=DRAWN_END - DRAWN_EDGE).contains(&(i * HOP)))
             .collect();
-        assert!(frames.len() > 80, "判定のフレームは 80 個より多い");
+        assert_eq!(frames.len(), 89, "判定のフレームの数");
         // 目標の音高が、描いた値 (リテラルの式) になる
         let curve = target_pitch_curve_in(
             &phrase,

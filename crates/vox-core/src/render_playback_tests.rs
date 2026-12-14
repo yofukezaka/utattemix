@@ -2317,19 +2317,34 @@ fn measure_f0(samples: &[f32]) -> Vec<Option<f64>> {
         .collect()
 }
 
-/// 測定した F0 `measured` の、時刻が `center ± half` のフレームのうち、隣り合う 2 つがどちらも有声と判定された組の、F0 の差の
-/// 絶対値の最大 (セント) と、比べた組の数を返す。 段差があると `Pyin` は有声と判定しないフレームを出すので、組の数も見る。
-fn largest_f0_step(measured: &[Option<f64>], center: usize, half: usize) -> (f64, usize) {
-    let near = |frame: usize| (frame * HOP).abs_diff(center) <= half;
-    let mut largest = 0.0_f64;
-    let mut pairs = 0;
-    for frame in (0..measured.len() - 1).filter(|&frame| near(frame) && near(frame + 1)) {
-        if let (Some(a), Some(b)) = (measured[frame], measured[frame + 1]) {
-            largest = largest.max((b - a).abs());
-            pairs += 1;
-        }
-    }
-    (largest, pairs)
+/// 測定した F0 `measured` の、時刻が `center ± half` のフレームの、時刻が続く有声の測定点どうしの F0 の差の絶対値の最大
+/// (セント) と、窓の中のフレームの数、そのうち有声のフレームの数を返す。 有声でないフレームは飛ばし、その前後の有声の値を
+/// 比べる (段差をまたぐフレームを `Pyin` が有声と判定しなくても、段差の組を除かない)。
+fn largest_f0_step(measured: &[Option<f64>], center: usize, half: usize) -> (f64, usize, usize) {
+    let window: Vec<Option<f64>> = (0..measured.len())
+        .filter(|frame| (frame * HOP).abs_diff(center) <= half)
+        .map(|frame| measured[frame])
+        .collect();
+    let voiced: Vec<f64> = window.iter().copied().flatten().collect();
+    let largest = voiced
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]).abs())
+        .fold(0.0_f64, f64::max);
+    (largest, window.len(), voiced.len())
+}
+
+/// `center` の前後 30 ms (1440 サンプル。 13 フレーム) の F0 に段差がないことを確かめる: 時刻が続く有声の測定点どうしの差の
+/// 最大が 200 セントより小さく、窓の中の 13 フレームがすべて有声と判定されている (段差は、`Pyin` が有声と判定しない
+/// フレームを作りやすいので、有声でないフレームがあれば、差の最大が小さくても落とす)。
+#[track_caller]
+fn assert_no_f0_step(measured: &[Option<f64>], center: usize, what: &str) {
+    let (largest, frames, voiced) = largest_f0_step(measured, center, 1_440);
+    println!(
+        "[{what}] 隣り合う有声の測定点の差の最大 {largest:.1} セント (窓 {frames} フレームのうち有声 {voiced})"
+    );
+    assert!(largest < 200.0, "{what}: F0 の差の最大 {largest} セント");
+    assert_eq!(frames, 13, "{what}: 窓のフレームの数");
+    assert_eq!(voiced, 13, "{what}: 窓の中の有声のフレームの数");
 }
 
 /// 測定した F0 `measured` の、時刻が `from..=to` の有声のフレームの中央値 (セント)。 有声のフレームが 5 つ未満なら panic する。
@@ -2458,6 +2473,7 @@ fn cd7_range_edge_has_no_step_in_playback() {
         note: NoteId(1),
         points: draw_points(&flat_line(drawn_from, drawn_to, PITCH + 300.0)),
     }));
+    assert_eq!(rig.started(), 1, "描くとジョブが出る");
     rig.wait_jobs_finished();
     let a_range = span_of(3_840, RANGE_END as u64);
     rig.wait_rendered(&[a_range]);
@@ -2488,13 +2504,7 @@ fn cd7_range_edge_has_no_step_in_playback() {
         "描いた区間の F0 の中央値 {drawn_f0}"
     );
     // 範囲の端の前後 30 ms で、F0 に段差がない
-    let (largest, pairs) = largest_f0_step(&measured, RANGE_END, 1_440);
-    println!("[CD7 範囲の端] 隣り合う測定点の差の最大 {largest:.1} セント ({pairs} 組)");
-    assert!(pairs >= 10, "比べた組が少ない: {pairs}");
-    assert!(
-        largest < 200.0,
-        "範囲の端の前後 30 ms の F0 の差が {largest} セント"
-    );
+    assert_no_f0_step(&measured, RANGE_END, "CD7 範囲の端 (のりしろ 960)");
 }
 
 /// 4 つのフレーズ: A (音符 1・2)、母音 B を 2 つのフレーズに分けた前半 (音符 3、`[19200, 24000)`) と後半 (音符 4、
@@ -2543,6 +2553,7 @@ fn cd15_cross_phrase_boundary_has_no_step() {
     let (mut rig, renderer) = recording_rig(&tmp, phrases_with_split_b());
     // 前半の最後の点 (23760) まで +300、後半の最初の点 (24000) から -300
     draw_flat(&mut rig, 3, 20_160, 23_760, 300.0);
+    assert_eq!(rig.started(), 1, "前半を描くとジョブが出る");
     rig.wait_jobs_finished();
     draw_flat(&mut rig, 4, 24_000, 27_600, -300.0);
     rig.wait_jobs_finished();
@@ -2586,13 +2597,50 @@ fn cd15_cross_phrase_boundary_has_no_step() {
         (back_f0 - (PITCH - 300.0)).abs() <= 15.0,
         "後半の F0 の中央値 {back_f0}"
     );
-    let (largest, pairs) = largest_f0_step(&measured, SPLIT, 1_440);
-    println!("[CD15 境] 隣り合う測定点の差の最大 {largest:.1} セント ({pairs} 組)");
-    assert!(pairs >= 10, "比べた組が少ない: {pairs}");
+    assert_no_f0_step(&measured, SPLIT, "CD15 別のフレーズの境");
+}
+
+/// CD7 (再生の出力の部分。 のりしろが 0 の範囲の端): 描いた区間がフレーズの最後の音符の終わりまであり、その先も有声が続き、
+/// 範囲の端がのりしろなしで音符の終わりにあるとき、再生の出力の範囲の端の前後 30 ms で F0 に段差がない。
+///
+/// 前半のフレーズ (音符 3、範囲 `[18240, 24000)`) だけを、20160〜23760 で +300 セントに描く。 後半 (音符 4) は描かないので、
+/// 24000 から先は音源のまま鳴る。 範囲の端の規則がなければ、24000 で +250 セント近い段差が出る。
+#[test]
+fn cd7_range_edge_without_margin_has_no_step_in_playback() {
+    let tmp = TempDir::new("render-playback");
+    let (mut rig, renderer) = recording_rig(&tmp, phrases_with_split_b());
+    draw_flat(&mut rig, 3, 20_160, 23_760, 300.0);
+    assert_eq!(rig.started(), 1, "描くとジョブが出る");
+    rig.wait_jobs_finished();
+    rig.wait_rendered(&[FRONT_RANGE]);
+    assert_eq!(renderer.jobs_for(FRONT_RANGE), 1);
+    assert_eq!(renderer.jobs_for(BACK_RANGE), 0);
+
+    let output = rig.loaded.play_from_the_start(100, 0);
+    // 前提: 範囲の中はレンダリングされ、範囲の外 (後半) は元の音とビット単位で同じ
     assert!(
-        largest < 200.0,
-        "境の前後 30 ms の F0 の差が {largest} セント"
+        output.left[18_240..24_000]
+            .iter()
+            .zip(&rig.samples[18_240..24_000])
+            .any(|(a, b)| a.to_bits() != b.to_bits()),
+        "範囲の中は、描いたカーブでレンダリングされている"
     );
+    assert_bit_identical(
+        &output.left[24_000..],
+        &rig.samples[24_000..],
+        "範囲の外は元の音",
+    );
+    let measured = measure_f0(&output.left);
+    let drawn_f0 = median_f0(&measured, 20_640, 22_560);
+    println!(
+        "[CD7 のりしろ 0 の描いた区間] F0 の中央値 {drawn_f0:.1} (期待 {})",
+        PITCH + 300.0
+    );
+    assert!(
+        (drawn_f0 - (PITCH + 300.0)).abs() <= 15.0,
+        "描いた区間の F0 の中央値 {drawn_f0}"
+    );
+    assert_no_f0_step(&measured, SPLIT, "CD7 範囲の端 (のりしろ 0)");
 }
 
 /// CD15 (キャッシュの部分): 後半のフレーズの音符だけを描き直したとき、前半のフレーズのジョブは、前半の音符の点が
@@ -2606,7 +2654,10 @@ fn cd15_previous_phrase_key_changes_only_when_its_points_are_removed() {
     for (name, front_last, front_job_expected) in [
         // 前半の最後の点は 23760 で、境 (24000) から 240 サンプル (5 ms) 手前
         ("境から 30 ms 以内に点がある", 23_760, 2),
-        // 前半の最後の点は 22320 で、境から 1680 サンプル (35 ms) 手前。 後半の区間の始まりの 30 ms 前は 22560
+        // 前半の最後の点は 22560 で、境からちょうど 1440 サンプル (30 ms) 手前。 後半の区間の始まりの 30 ms 前と同じ時刻で、
+        // 取り除かれる (境の内側)
+        ("境からちょうど 30 ms の点がある", 22_560, 2),
+        // 前半の最後の点は 22320 で、境から 1680 サンプル (35 ms) 手前。 取り除かれない (境の外側。 22560 の 1 つ前の点)
         ("境から 30 ms 以内に点がない", 22_320, 1),
     ] {
         let tmp = TempDir::new("render-playback");
@@ -2638,12 +2689,6 @@ fn cd15_previous_phrase_key_changes_only_when_its_points_are_removed() {
         // どちらの場合も、境の前後に段差がない
         let output = rig.loaded.play_from_the_start(100, 0);
         let measured = measure_f0(&output.left);
-        let (largest, pairs) = largest_f0_step(&measured, SPLIT, 1_440);
-        println!("[CD15 {name}] 隣り合う測定点の差の最大 {largest:.1} セント ({pairs} 組)");
-        assert!(pairs >= 10, "{name}: 比べた組が少ない: {pairs}");
-        assert!(
-            largest < 200.0,
-            "{name}: 境の前後 30 ms の F0 の差 {largest}"
-        );
+        assert_no_f0_step(&measured, SPLIT, &format!("CD15 {name}"));
     }
 }
