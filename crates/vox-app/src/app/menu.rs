@@ -7,6 +7,7 @@ use vox_core::{Command, TrackId, TrackRole};
 
 use super::VoxApp;
 use super::project_flow::Env;
+use crate::auto_correction::CorrectionRequest;
 use crate::lower_pane::LowerTab;
 use crate::menu_items;
 use crate::panels;
@@ -45,6 +46,10 @@ pub(super) enum TrackAction {
 pub(super) enum CorrectionAction {
     /// 「解析し直す」>「音符」。 メニューを開いた時点の表示対象のトラック (解析を始められるもの) の解析を始める。
     ReanalyzeNotes(TrackId),
+    /// 「ボーカルを自動補正」>「全体を補正」。 ①-3 の `補正する` と同じ操作。
+    ApplyAll,
+    /// 「ボーカルを自動補正」>「補正を取り消す」と、「補正を取り消す」>「自動補正」。 ①-3 の `補正を取り消す` と同じ操作。
+    ClearAll,
 }
 
 /// 「トラック」メニューの、読み込みの項目 (上から) と、区切り線の位置。 `true` の項目の前に区切り線を置く。
@@ -145,15 +150,38 @@ impl VoxApp {
         if let Some(action) = outcome.file_action.filter(|_| !closing) {
             self.run_file_action(action, env);
         }
-        if let Some(CorrectionAction::ReanalyzeNotes(track)) =
-            outcome.correction_action.filter(|_| !closing)
-        {
-            self.session.start_analysis(track);
+        match outcome.correction_action.filter(|_| !closing) {
+            Some(CorrectionAction::ReanalyzeNotes(track)) => {
+                self.session.start_analysis(track);
+            }
+            Some(CorrectionAction::ApplyAll) => self.run_correction(CorrectionRequest::Apply),
+            Some(CorrectionAction::ClearAll) => self.run_correction(CorrectionRequest::Clear),
+            None => {}
         }
         if let Some(command) = outcome.playback {
             self.run_toolbar_command(command);
         }
         self.run_view_outcome(outcome);
+    }
+
+    /// 「補正」メニューの全体の補正・取り消しが選ばれたものとして、`run_menu_outcome` を通して実行する (テスト用)。
+    /// `closing` は、閉じる途中のフレームかどうか。
+    #[cfg(test)]
+    pub(crate) fn run_menu_correction_for_test(
+        &mut self,
+        ctx: &egui::Context,
+        request: CorrectionRequest,
+        closing: bool,
+    ) {
+        let action = match request {
+            CorrectionRequest::Apply => CorrectionAction::ApplyAll,
+            CorrectionRequest::Clear => CorrectionAction::ClearAll,
+        };
+        let outcome = MenuOutcome {
+            correction_action: Some(action),
+            ..MenuOutcome::default()
+        };
+        self.run_menu_outcome(&outcome, closing, Env { ctx, frame: None });
     }
 
     /// 「表示」で選ばれた項目 (拡大・縮小、下段のタブ、右ペインの表示) を実行する。
@@ -271,24 +299,38 @@ impl VoxApp {
         action
     }
 
-    /// 「補正」メニューの項目を並べ、選ばれた項目を返す。 「解析し直す」だけが有効で、サブメニューを開ける。
-    /// サブメニューの `音符` は、表示対象のトラックを解析できるときだけ有効で、ほかの 3 つの子は常に無効。
-    /// そのほかの 5 つの項目は Phase 2 以降の機能のため常に無効で、押しても何も起きない
-    /// (「補正を取り消す」はサブメニューを持つが、無効のため開かない)。
+    /// 「補正」メニューの項目を並べ、選ばれた項目を返す。 サブメニューを開ける項目は 3 つで、いつでも開ける
+    /// (有効・無効は子の項目で示す)。
+    /// - 「ボーカルを自動補正」: 子は `全体を補正` と `補正を取り消す`。 ガイドの ①-3 の `補正する` と `補正を取り消す` と
+    ///   同じ条件で有効になり、同じ操作 (`run_correction`) を実行する。 補正率は ①-3 で選んでいる強さ
+    /// - 「補正を取り消す」: 子の `自動補正` が `補正を取り消す` と同じ条件で有効。 ほかの 3 つの子は常に無効
+    /// - 「解析し直す」: 子の `音符` は、表示対象のトラックを解析できるときだけ有効で、ほかの 3 つの子は常に無効
+    ///
+    /// そのほかの 3 つの項目 (「もっと補正（オリジナル基準）」など) は Phase 2 より先の機能のため常に無効で、押しても何も起きない。
     fn correction_menu(&self, ui: &mut egui::Ui) -> Option<CorrectionAction> {
-        for label in ["ボーカルを自動補正", "もっと補正（オリジナル基準）"] {
-            menu_items::disabled_item(ui, label);
+        let (can_apply, can_clear) = self.correction_enabled();
+        let mut action = None;
+        let apply_children = [("全体を補正", can_apply), ("補正を取り消す", can_clear)];
+        match menu_items::submenu(ui, "ボーカルを自動補正", &apply_children) {
+            Some(0) => action = Some(CorrectionAction::ApplyAll),
+            Some(1) => action = Some(CorrectionAction::ClearAll),
+            _ => {}
         }
+        menu_items::disabled_item(ui, "もっと補正（オリジナル基準）");
         ui.separator();
         for label in ["声の大きさをそろえる", "バランスと音圧を整える"] {
             menu_items::disabled_item(ui, label);
         }
         ui.separator();
-        menu_items::disabled_submenu(
-            ui,
-            "補正を取り消す",
-            &["自動補正", "もっと補正", "声の大きさ", "バランスと音圧"],
-        );
+        let undo_children = [
+            ("自動補正", can_clear),
+            ("もっと補正", false),
+            ("声の大きさ", false),
+            ("バランスと音圧", false),
+        ];
+        if menu_items::submenu(ui, "補正を取り消す", &undo_children) == Some(0) {
+            action = Some(CorrectionAction::ClearAll);
+        }
         ui.separator();
         let target = vocal_editor_target(self.selection.track, self.session.committed_document())
             .filter(|track| self.session.can_start_analysis(*track));
@@ -298,10 +340,11 @@ impl VoxApp {
             ("歌い出しの位置", false),
             ("お手本の歌声", false),
         ];
-        match (menu_items::submenu(ui, "解析し直す", &children), target) {
-            (Some(0), Some(track)) => Some(CorrectionAction::ReanalyzeNotes(track)),
-            _ => None,
+        if let (Some(0), Some(track)) = (menu_items::submenu(ui, "解析し直す", &children), target)
+        {
+            action = Some(CorrectionAction::ReanalyzeNotes(track));
         }
+        action
     }
 
     /// 「再生」メニューの項目を並べ、選ばれた操作を返す。 4 つの有効な項目は、ツールバーの同じ操作のボタンと

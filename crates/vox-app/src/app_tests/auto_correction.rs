@@ -18,7 +18,9 @@ use super::guide::{STAGES, must_part, two_note_wav};
 use super::note_selection::ids;
 use super::vocal_editor::{RATE, note};
 use super::*;
-use crate::auto_correction::{CorrectionStrength, KEY_CHANGED_NOTICE, REANALYZED_NOTICE};
+use crate::auto_correction::{
+    CorrectionRequest, CorrectionStrength, KEY_CHANGED_NOTICE, REANALYZED_NOTICE,
+};
 use crate::theme;
 
 const KEY: &str = "キー";
@@ -1475,4 +1477,203 @@ fn gc11_percent_survives_new_and_open_and_is_independent() {
     // 起動し直す (新しい `Fixture`) と 80%
     let restarted = Fixture::new("gc11-percent-restart");
     assert_eq!(restarted.app().correction_percent(), 80);
+}
+
+// ---- GC10: 「補正」メニュー ----
+
+const APPLY_PARENT: &str = "ボーカルを自動補正";
+const CLEAR_PARENT: &str = "補正を取り消す";
+const APPLY_ALL: &str = "全体を補正";
+
+impl Fixture {
+    /// 開いているメニューをすべて閉じてから、「補正」>`parent` のサブメニューを開く。
+    fn open_correction_submenu(&mut self, parent: &str) {
+        if self.menu_count() > 1 {
+            self.click_menu("補正");
+        }
+        self.open_menu(&["補正", parent]);
+    }
+
+    /// 「補正」>`parent` の子 `child` が有効か。 子がなければ失敗する。
+    fn correction_child_enabled(&mut self, parent: &str, child: &str) -> bool {
+        self.open_correction_submenu(parent);
+        let node = self.menu_item(child);
+        assert!(node.is_some(), "「{parent}」の子に「{child}」がある");
+        node.is_some_and(|node| !node.accesskit_node().is_disabled())
+    }
+
+    /// 「補正」>`parent` の子 `child` を押す。
+    fn choose_correction_child(&mut self, parent: &str, child: &str) {
+        self.open_correction_submenu(parent);
+        let node = self.menu_item(child);
+        assert!(node.is_some(), "「{parent}」の子に「{child}」がある");
+        if let Some(node) = node {
+            node.click();
+        }
+        self.harness.run();
+    }
+}
+
+#[test]
+fn gc10_menu_apply_and_clear_match_step_3() {
+    // 補正がない状態 (音符 7 個、補正の値も記録もない): 全体を補正だけが有効。 ①-3 の 2 つのボタンと同じ
+    let mut fixture = two_track_fixture("gc10-enabled");
+    assert_eq!(
+        fixture.correction_child_enabled(APPLY_PARENT, APPLY_ALL),
+        fixture.step_button_enabled(APPLY)
+    );
+    assert!(fixture.step_button_enabled(APPLY));
+    assert_eq!(
+        fixture.correction_child_enabled(APPLY_PARENT, CLEAR),
+        fixture.step_button_enabled(CLEAR)
+    );
+    assert!(!fixture.step_button_enabled(CLEAR));
+    // 補正した後: どちらも有効
+    fixture.press_step(APPLY);
+    assert!(fixture.correction_child_enabled(APPLY_PARENT, APPLY_ALL));
+    assert!(fixture.correction_child_enabled(APPLY_PARENT, CLEAR));
+    assert!(fixture.step_button_enabled(APPLY));
+    assert!(fixture.step_button_enabled(CLEAR));
+
+    // 音符がない状態: どちらも無効
+    let mut fixture = Fixture::new("gc10-empty");
+    assert!(!fixture.correction_child_enabled(APPLY_PARENT, APPLY_ALL));
+    assert!(!fixture.correction_child_enabled(APPLY_PARENT, CLEAR));
+    assert!(!fixture.step_button_enabled(APPLY));
+    assert!(!fixture.step_button_enabled(CLEAR));
+}
+
+#[test]
+fn gc10_menu_apply_uses_the_strength_chosen_in_step_3() {
+    // (①-3 の強さ, トラック 0 の補正の値, トラック 1 の補正の値)
+    let cases = [
+        (
+            "弱い",
+            [(1, Some(6020.0)), (2, None), (3, None), (4, Some(6080.0))],
+            [(1, Some(6020.0)), (2, None), (3, Some(6085.0))],
+        ),
+        (
+            "ふつう",
+            [(1, Some(6008.0)), (2, None), (3, None), (4, Some(6092.0))],
+            [(1, Some(6008.0)), (2, None), (3, Some(6094.0))],
+        ),
+        (
+            "強い",
+            [(1, Some(6000.0)), (2, None), (3, None), (4, Some(6100.0))],
+            [(1, Some(6000.0)), (2, None), (3, Some(6100.0))],
+        ),
+    ];
+    for (strength, track0, track1) in cases {
+        let mut fixture = two_track_fixture("gc10-apply");
+        let history = fixture.history();
+        fixture.press_step(strength);
+        fixture.choose_correction_child(APPLY_PARENT, APPLY_ALL);
+        assert_autos_close(fixture.autos(0), &track0, strength);
+        assert_autos_close(fixture.autos(1), &track1, strength);
+        assert_eq!(fixture.history(), history + 1, "{strength}: 履歴は 1 段");
+        let expected = "4 個の音符を補正しました。手で直した 3 個はそのままです";
+        assert_eq!(
+            fixture.app().correction_result_text().as_deref(),
+            Some(expected),
+            "{strength}"
+        );
+        assert_eq!(fixture.step_sentences(), vec![expected.to_string()]);
+    }
+}
+
+#[test]
+fn gc10_menu_clear_matches_the_step_3_button() {
+    // メニューで取り消す場面と、①-3 のボタンで取り消す場面を並べ、結果が同じことを確かめる
+    let mut by_menu = two_track_fixture("gc10-clear-menu");
+    let mut by_button = two_track_fixture("gc10-clear-button");
+    for fixture in [&mut by_menu, &mut by_button] {
+        fixture.press_step(APPLY);
+    }
+    let history = by_menu.history();
+    by_menu.choose_correction_child(APPLY_PARENT, CLEAR);
+    by_button.press_step(CLEAR);
+
+    let expected = "4 個の音符の補正を取り消しました。手で直した 3 個はそのままです";
+    assert_eq!(by_menu.step_sentences(), vec![expected.to_string()]);
+    assert_eq!(by_button.step_sentences(), vec![expected.to_string()]);
+    assert_eq!(
+        by_menu.autos(0),
+        vec![(1, None), (2, None), (3, None), (4, None)]
+    );
+    assert_eq!(by_menu.autos(0), by_button.autos(0));
+    assert_eq!(by_menu.autos(1), by_button.autos(1));
+    assert_eq!(by_menu.session().document().auto_pitch(), None);
+    assert_eq!(by_menu.history(), history + 1, "履歴は 1 段");
+    assert_eq!(by_menu.history(), by_button.history());
+}
+
+#[test]
+fn gc10_undo_submenu_auto_correction_clears() {
+    // 補正の値も記録もない: 無効
+    let mut fixture = two_track_fixture("gc10-undo");
+    assert!(!fixture.correction_child_enabled(CLEAR_PARENT, "自動補正"));
+    assert!(!fixture.step_button_enabled(CLEAR));
+
+    // 補正した後: ①-3 の `補正を取り消す` と同じ条件で有効
+    fixture.press_step(APPLY);
+    assert!(fixture.correction_child_enabled(CLEAR_PARENT, "自動補正"));
+    assert!(fixture.step_button_enabled(CLEAR));
+    // 残りの 3 つの子は無効
+    for child in ["もっと補正", "声の大きさ", "バランスと音圧"] {
+        assert!(
+            !fixture.correction_child_enabled(CLEAR_PARENT, child),
+            "「{child}」は無効"
+        );
+    }
+
+    // 押すと、①-3 の `補正を取り消す` と同じ取り消しになる
+    let history = fixture.history();
+    fixture.choose_correction_child(CLEAR_PARENT, "自動補正");
+    assert_eq!(
+        fixture.autos(0),
+        vec![(1, None), (2, None), (3, None), (4, None)]
+    );
+    assert_eq!(fixture.session().document().auto_pitch(), None);
+    assert_eq!(fixture.history(), history + 1, "履歴は 1 段");
+    assert_eq!(
+        fixture.app().correction_result_text().as_deref(),
+        Some("4 個の音符の補正を取り消しました。手で直した 3 個はそのままです")
+    );
+    // 取り消した後は無効
+    assert!(!fixture.correction_child_enabled(CLEAR_PARENT, "自動補正"));
+}
+
+#[test]
+fn gc10_closing_does_not_run_menu_corrections() {
+    // 閉じる処理の最中は画面全体が無効になりメニューを開けないため、`run_menu_outcome` に選ばれた項目を直接渡して確かめる
+    let mut fixture = two_track_fixture("gc10-closing");
+    fixture.press_step(APPLY);
+    fixture.press_step("弱い");
+    let history = fixture.history();
+    let row = fixture.app().correction_result_text();
+    assert!(row.is_some());
+    let autos = fixture.autos(0);
+    let ctx = fixture.harness.ctx.clone();
+
+    for request in [CorrectionRequest::Apply, CorrectionRequest::Clear] {
+        fixture
+            .harness
+            .state_mut()
+            .run_menu_correction_for_test(&ctx, request, true);
+        assert_eq!(
+            fixture.history(),
+            history,
+            "{request:?}: 閉じる途中はドキュメントが変わらない"
+        );
+        assert_eq!(fixture.autos(0), autos, "{request:?}");
+        assert_eq!(fixture.app().correction_result_text(), row, "{request:?}");
+    }
+
+    // 閉じる途中でなければ、同じ入力で実行される (上の確認が空振りでないことの裏付け)
+    fixture
+        .harness
+        .state_mut()
+        .run_menu_correction_for_test(&ctx, CorrectionRequest::Apply, false);
+    assert_eq!(fixture.history(), history + 1);
+    assert_ne!(fixture.autos(0), autos);
 }
