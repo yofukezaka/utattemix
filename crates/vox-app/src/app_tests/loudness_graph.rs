@@ -1512,10 +1512,37 @@ fn g8_a_zoomed_out_long_track_has_at_most_one_rect_per_pixel() {
         assert!(near(quad.width(), 1.0), "{index} 番目の幅 {}", quad.width());
         assert!(near(quad.top(), graph.bottom() - 28.0));
     }
-    // 最小の拡大率でも、矩形の数は欄の幅 (px) + 1 以下
-    for _ in 0..12 {
+}
+
+#[test]
+fn g8_at_the_minimum_zoom_the_rects_stay_within_the_graph_width_plus_one() {
+    // 最小の拡大率 (0.5 px/秒) で、欄の幅の 2 倍以上の列になる長さの解析のフレーム (200 フレーム/秒の 100 万フレーム =
+    // 5000 秒 = 2500 列) を置く。 表示している範囲の外のフレームは、矩形にならない
+    let mut fixture = Fixture::vocal_fixture("g8-min-zoom");
+    let frame_count = 1_000_000;
+    let long_frames = vox_core::AnalysisFrames::new(
+        super::vocal_editor::RATE,
+        240,
+        1,
+        vec![None; frame_count],
+        vec![None; frame_count],
+        vec![0.5; frame_count],
+        vec![-30.0; frame_count],
+        vec![vox_core::FrameClass::Silence; frame_count],
+    )
+    .expect("列の長さがそろっている");
+    fixture.install_analysis(vec![note_a(), note_b()], Some(long_frames));
+    for _ in 0..10 {
         fixture.click_button("縮小");
     }
+    assert_eq!(fixture.app().viewport().pixels_per_second, 0.5);
+    let graph = fixture.graph();
+    let column_count = frame_count as f64 / 200.0 * 0.5;
+    assert!(
+        column_count >= 2.0 * f64::from(graph.width()),
+        "フレーム全体 {column_count} 列は欄の幅 {} の 2 倍以上",
+        graph.width()
+    );
     let quads = fixture.graph_quads(graph_orange());
     assert!(!quads.is_empty());
     assert!(

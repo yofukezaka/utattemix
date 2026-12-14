@@ -81,15 +81,17 @@ pub struct Layout {
     pub lower_handle: Option<Rect>,
     /// 下段のタブの見出しの行。
     pub lower_tabs: Option<Rect>,
-    /// 「ボーカル編集」の中身の右の領域 (x の範囲はタイムラインと同じ)。 「ミキサー」のときは `None`。
+    /// 「ボーカル編集」の中身の右の領域のうち、音符の領域 (声の大きさのグラフの欄を除く。 x の範囲はタイムラインと同じ)。
+    /// 「ミキサー」のときは `None`。
     pub vocal_editor_area: Option<Rect>,
-    /// 「ボーカル編集」の中身の左の列 (音高の目盛り。 トラック一覧と同じ幅)。 「ミキサー」のときと、
-    /// トラック一覧を隠していて幅が 0 のときは `None`。
+    /// 「ボーカル編集」の中身の左の列 (音高の目盛り。 トラック一覧と同じ幅) のうち、音符の領域の分 (高さは
+    /// `vocal_editor_area` と同じ)。 「ミキサー」のときと、トラック一覧を隠していて幅が 0 のときは `None`。
     pub vocal_editor_keys: Option<Rect>,
     /// 声の大きさのグラフの欄 (右の領域の下端。 x の範囲は `vocal_editor_area` と同じ)。 隠しているとき、
-    /// 「ミキサー」のときは `None`。
+    /// 「ミキサー」のとき、中身の高さが 0 のときは `None`。
     pub loudness_graph: Option<Rect>,
-    /// 声の大きさのグラフの欄の左の列の部分。 欄がないときと、左の列の幅が 0 のときは `None`。
+    /// 声の大きさのグラフの欄の左の列の部分。 欄がないときと、左の列の幅が 0 のときは `None`
+    /// (中身の高さが 0 のときも、欄がないので `None`)。
     pub loudness_graph_keys: Option<Rect>,
     /// 右ペイン全体。 隠したら `None`。
     pub side_pane: Option<Rect>,

@@ -550,6 +550,26 @@ fn m4_the_line_coexists_with_the_muted_gray_fill_and_outline() {
         "信頼度 1.0 と 0.5 の音符: {orange_fills:?}"
     );
     assert!(orange_fills.iter().any(|left| near(*left, 400.0)));
+
+    // 描く順は、塗り < 線 < 灰色の輪郭 (線は塗りの上、輪郭は線の上)
+    let shapes = fixture.clipped_shapes();
+    let fill_index = shapes.iter().position(|(_, shape)| {
+        matches!(shape, Shape::Rect(rect) if rect.fill == muted_fill()
+            && rect.stroke == Stroke::NONE && near(rect.rect.left() - area.left(), 600.0))
+    });
+    let line_index = shapes.iter().position(|(_, shape)| {
+        matches!(shape, Shape::Rect(rect) if rect.fill == line_color()
+            && near(rect.rect.left() - area.left(), 600.0))
+    });
+    let outline_index = shapes.iter().position(|(_, shape)| {
+        matches!(shape, Shape::Rect(rect)
+            if rect.fill == Color32::TRANSPARENT && rect.stroke == Stroke::new(1.0, MUTED_GRAY)
+                && near(rect.rect.left() - area.left(), 600.0))
+    });
+    assert!(
+        matches!((fill_index, line_index, outline_index), (Some(fill), Some(line), Some(outline)) if fill < line && line < outline),
+        "塗り {fill_index:?} < 線 {line_index:?} < 灰色の輪郭 {outline_index:?}"
+    );
 }
 
 // ---- M5: 三角の印はどこにもない ----
@@ -641,10 +661,14 @@ fn m6_a_body_across_the_top_of_the_graph_has_the_line_only_inside_the_note_area(
         area.height()
     );
     // 本体の上端が、音符の領域の下端 (y 267.5) の 8 px 上 (線 y 261.5〜263.5: 領域の中)、3 px 上 (線 y 266.5〜268.5:
-    // 下端をまたぐ)、1 px 上 (線 y 268.5〜270.5: 領域の外 = 欄の中。 本体は領域にかかるので見える)
+    // 下端をまたぐ)、2.5 px 上 (線 y 267.0〜269.0: 下端を 0.5 px またぐ)、2 px 上 (線 y 267.5〜269.5: 線の上端が領域の
+    // 下端にちょうど接する。 接するだけは重ならないので描かない)、1 px 上 (線 y 268.5〜270.5: 領域の外 = 欄の中。
+    // 本体は領域にかかるので見える)
     let cases = [
         (8.0, true, "線が領域の中"),
         (3.0, true, "線が領域の下端をまたぐ"),
+        (2.5, true, "線が領域の下端を 0.5 px またぐ"),
+        (2.0, false, "線の上端が領域の下端にちょうど接する"),
         (1.0, false, "線が領域の下端の外 (欄の中)"),
     ];
     for (top_offset, drawn, what) in cases {

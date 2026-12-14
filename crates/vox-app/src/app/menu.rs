@@ -352,7 +352,7 @@ impl VoxApp {
         if menu_items::check_item(ui, "ピッチカーブ", true, self.vocal_editor.show_curve) {
             self.vocal_editor.show_curve = !self.vocal_editor.show_curve;
         }
-        // 「声の大きさ」は、音符の下の声の大きさの帯の表示・非表示 (UI 状態で、保存しない)
+        // 「声の大きさ」は、ボーカル編集の下端の声の大きさのグラフの欄の出し入れ (UI 状態で、保存しない)
         if menu_items::check_item(ui, "声の大きさ", true, self.vocal_editor.show_loudness) {
             self.vocal_editor.show_loudness = !self.vocal_editor.show_loudness;
         }

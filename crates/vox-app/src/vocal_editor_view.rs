@@ -94,7 +94,7 @@ const LOUDNESS_GRAPH_ALPHA: u8 = 158;
 /// 手で直した音符の線。 本体の上端から `MANUAL_LINE_INSET` px 下を上端とする、高さ `MANUAL_LINE_HEIGHT` px の白の不透明度 0.6
 /// (255 × 0.6 = 153) の矩形で、横は本体の左端から右端まで。 `MANUAL_LINE_INSET` は、選んだ音符の青い枠 (内側 2 px) の
 /// 太さと同じで、線が枠・破線・1 px の輪郭のどの上辺にも重ならない。
-const MANUAL_LINE_ALPHA: u8 = 153;
+const MANUAL_LINE_COLOR: Color32 = Color32::from_rgba_unmultiplied_const(0xFF, 0xFF, 0xFF, 153);
 const MANUAL_LINE_HEIGHT: f32 = 2.0;
 const MANUAL_LINE_INSET: f32 = 2.0;
 
@@ -197,11 +197,7 @@ pub fn paint(ui: &egui::Ui, view: &VocalEditorView<'_>) {
         paint_graph_area(&ui.painter().with_clip_rect(graph), view, graph);
     }
     if let Some(graph_keys) = view.graph_keys {
-        paint_graph_keys(
-            &ui.painter().with_clip_rect(graph_keys),
-            graph_keys,
-            view.graph,
-        );
+        paint_graph_keys(&ui.painter().with_clip_rect(graph_keys), graph_keys);
     }
 }
 
@@ -226,8 +222,8 @@ fn paint_graph_area(painter: &Painter, view: &VocalEditorView<'_>, graph: Rect) 
 
 /// 声の大きさのグラフの欄の左の列の部分: 背景、上端の 1 px の線 (`KEY_LINE_C`)、「音量」の文字。
 /// 文字は左の列の音名と同じ大きさ・色・寄せ方で、上端は欄の上端の線の 1 px の下から `KEY_TEXT_PADDING_TOP` px 下。
-fn paint_graph_keys(painter: &Painter, keys: Rect, graph: Option<Rect>) {
-    let top = graph.map_or(keys.top(), |graph| graph.top());
+fn paint_graph_keys(painter: &Painter, keys: Rect) {
+    let top = keys.top();
     painter.rect_filled(keys, 0.0, LOUDNESS_GRAPH_BACKGROUND);
     paint_graph_top_line(painter, keys.left(), keys.right(), top, KEY_LINE_C);
     painter.text(
@@ -581,11 +577,7 @@ fn paint_manual_line(
     if !overlaps_vertically(view.area, line.top(), line.bottom()) {
         return;
     }
-    painter.rect_filled(
-        line,
-        0.0,
-        Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, MANUAL_LINE_ALPHA),
-    );
+    painter.rect_filled(line, 0.0, MANUAL_LINE_COLOR);
 }
 
 /// 範囲のドラッグの四角: 1 px の選択色の輪郭と、同じ色の alpha 40 の塗り。 `painter` の切る範囲で切られる。
