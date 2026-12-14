@@ -178,4 +178,4 @@ spec.md: 未実装の機能の追記
 
 ## 登録 Issue
 
-Issue の登録後に記録する。
+- #162: f071 (README の開発状況を補い、spec.md の書き漏れと Phase 表を埋める)
