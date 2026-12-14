@@ -1316,4 +1316,79 @@ mod tests {
         let curve = pitch_shift_curve_in(&phrase, &frames, source_range(4800, 5041));
         assert_curve(&curve, &[(19, 0.0), (20, 0.0), (21, 0.0), (22, 0.0)]);
     }
+
+    #[test]
+    fn cd7_ramp_starts_inside_when_the_range_start_is_near() {
+        // 音符 9600..16800 を 9600 (フレーム 40) から +200 で描く。 範囲は 9600 から
+        let frames = flat_frames();
+        let phrase = phrase(vec![drawn(
+            note(9600, 16800),
+            &[&[(9600, 200.0), (14400, 200.0)]],
+        )]);
+        let curve = pitch_shift_curve_in(&phrase, &frames, source_range(9600, 17760));
+        assert_curve(
+            &curve,
+            &[
+                // 範囲の外は触れない
+                (39, 0.0),
+                (40, 0.0),
+                (41, 100.0 / 3.0),
+                (45, 500.0 / 3.0),
+                (46, 200.0),
+                (50, 200.0),
+            ],
+        );
+        // 範囲の始まりがフレームの時刻に合わない (9500)。 フレーム 40 の重みは 100 / 1440
+        let curve = pitch_shift_curve_in(&phrase, &frames, source_range(9500, 17760));
+        assert_curve(&curve, &[(39, 0.0), (40, 125.0 / 9.0), (46, 200.0)]);
+    }
+
+    #[test]
+    fn cd15_a_range_ending_on_a_hop_leaves_a_small_shift_at_the_last_frame() {
+        // 実際の範囲の終わりはホップの倍数 (9600) で、最後のサンプルは 9599。 区間の終わりの点も 9599
+        let frames = flat_frames();
+        let phrase = phrase(vec![drawn(
+            note(2400, 9600),
+            &[&[(4800, 200.0), (9599, 200.0)]],
+        )]);
+        let curve = pitch_shift_curve_in(&phrase, &frames, source_range(0, 9600));
+        assert_curve(
+            &curve,
+            &[
+                (30, 200.0),
+                (33, 200.0),
+                (34, 200.0 * 1439.0 / 1440.0),
+                (39, 200.0 * 239.0 / 1440.0),
+                // 範囲の外 (フレーム 40 は 9600) は f047 の値
+                (40, 0.0),
+            ],
+        );
+    }
+
+    #[test]
+    fn cd14_blend_width_is_limited_to_half_of_the_shorter_note() {
+        // 音符 A は 2400..5280 (2880 サンプル)、B は 5280..21600。 中心は A が 6000、B が 6200。
+        // 幅は min(50 ms = 2400, A の半分 = 1440, B の半分) = 1440 で、窓は 3840..6720 (フレーム 16..28)
+        let first = drawn(note(2400, 5280), &[&[(3600, 0.0), (5279, 0.0)]]);
+        let mut second = with_center(
+            drawn(note(5280, 21600), &[&[(5280, 0.0), (9600, 0.0)]]),
+            6200.0,
+        );
+        second.id = NoteId(2);
+        let phrase = phrase(vec![first, second]);
+        let frames = frames(100, 0..100, 0..100);
+        let curve = pitch_shift_curve_in(&phrase, &frames, whole(&frames));
+        assert_curve(
+            &curve,
+            &[
+                (15, 0.0),
+                (16, 0.0),
+                (19, 50.0),
+                (22, 100.0),
+                (25, 150.0),
+                (28, 200.0),
+                (29, 200.0),
+            ],
+        );
+    }
 }

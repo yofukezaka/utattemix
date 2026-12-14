@@ -617,4 +617,19 @@ mod tests {
             range(0, 0)
         );
     }
+
+    #[test]
+    fn phrase_render_range_starts_after_the_end_of_the_previous_rendered_range() {
+        // 重なったフレーズ (`plan_segments` はデバッグビルドで拒むが、この関数は拒まない)。
+        // 前のフレーズの範囲は 99_040..110_000 (隙間 0 でのりしろ 0)。 後ろのフレーズの範囲の始まりは、
+        // 自分の始まり (105_000) ではなく、前の範囲の終わり (110_000) に保たれる
+        let phrases = [
+            phrase(vec![edited(100_000, 110_000)]),
+            phrase(vec![edited(105_000, 120_000)]),
+        ];
+        assert_eq!(
+            phrase_render_range(&phrases, 1, FrameCount(TOTAL), RATE),
+            range(110_000, 120_960)
+        );
+    }
 }
