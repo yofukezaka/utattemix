@@ -584,7 +584,7 @@ pub(crate) fn moved_by_correction(note: &Note) -> bool {
 
 /// 補正で動いた音符 (`moved_by_correction`) の元の位置 (`center.base`) を、細い線で描く。 音符 (塗り、手で直した線、輪郭) のあと、
 /// ピッチカーブの前に描く (元の位置が本体と重なっても線が見え、カーブは隠さない)。
-/// 横は本体と同じ範囲 (`note_body_rect` の左右。 領域で切らず、はみ出す部分は `painter` の切る範囲 = 音符の領域で切る。 領域と
+/// 横は本体と同じ範囲 (`note_body_rect` を画素の境に丸めた左右。 領域で切らず、はみ出す部分は `painter` の切る範囲 = 音符の領域で切る。 領域と
 /// 横に重ならない音符は描かない)、縦は `center.base` の高さを画素の中心に合わせた y (領域と縦に重ならないときは描かない)。
 /// 無音・選択・信頼度の低さ・手で直した線に関わらず描く。 表示だけで、当たり判定 (`note_body_rect`) には入れない。
 fn paint_original_position_lines(
@@ -602,7 +602,9 @@ fn paint_original_position_lines(
         .flat_map(|phrase| phrase.notes())
         .filter(|note| moved_by_correction(note))
     {
-        let body = note_body_rect(&geometry, &analysis.timebase, note);
+        // 手で直した線 (`paint_manual_line`) と同じく、本体を画素の境に丸めてから左右の端を使う
+        let body = note_body_rect(&geometry, &analysis.timebase, note)
+            .round_to_pixels(painter.pixels_per_point());
         if body.right() <= area.left() || body.left() >= area.right() {
             continue;
         }

@@ -239,6 +239,81 @@ fn bl2_line_is_clipped_to_the_note_area() {
 }
 
 #[test]
+fn bl2_line_is_hidden_exactly_when_the_body_only_touches_the_note_area_horizontally() {
+    let area = scene("bl2-edge-h", vec![]).vocal_area();
+    let width = area.width().floor();
+    // 左端: 本体の右端が x 0 にちょうど接する (x −50〜0) と描かない。 1 px かかる (x −49〜1) と、線も x −49〜1 で描く
+    let touching = scene("bl2-edge-left-touch", vec![moved(1, -24000, 24000, 6100.0)]);
+    assert_eq!(touching.original_line_count(), 0, "左端に接するだけ");
+    let overlapping = scene("bl2-edge-left-1px", vec![moved(1, -23520, 24000, 6100.0)]);
+    assert!(
+        overlapping.has_original_line(BASE_Y, -49.0, 1.0),
+        "左端に 1 px かかる: {:?}",
+        overlapping.original_lines()
+    );
+    assert_eq!(overlapping.original_line_count(), 1);
+    // 右端: 本体の左端が領域の右端にちょうど接する (x W〜W+50) と描かない。 1 px かかる (x W−1〜W+49) と、線も同じ範囲で描く
+    let start = width as i64 * 480;
+    let touching = scene("bl2-edge-right-touch", vec![moved(1, start, 24000, 6100.0)]);
+    assert_eq!(touching.original_line_count(), 0, "右端に接するだけ");
+    let overlapping = scene(
+        "bl2-edge-right-1px",
+        vec![moved(1, start - 480, 24000, 6100.0)],
+    );
+    assert!(
+        overlapping.has_original_line(BASE_Y, width - 1.0, width + 49.0),
+        "右端に 1 px かかる: {:?}",
+        overlapping.original_lines()
+    );
+    assert_eq!(overlapping.original_line_count(), 1);
+}
+
+/// `base` が、縦の表示位置 880 px・19 px/半音で、右の領域の上端から `y` px になる中心 (セント)。
+fn base_cents_at_y(y: f64) -> f64 {
+    10850.0 - (y + 880.0) / 19.0 * 100.0
+}
+
+#[test]
+fn bl2_line_is_hidden_exactly_when_it_only_touches_the_note_area_vertically() {
+    // 線は 1 px で、y を中心に y ± 0.5 を覆う (y は画素の中心)。 領域の高さは 267.5。
+    // (y, 描くか): 上端 (y 0) に接する (y −0.5。 覆う範囲 −1〜0) と描かない。 0.5 px 内側 (y 0.5。 覆う範囲 0〜1) は描く。
+    // 下端 (y 267.5) より 0.5 px 内側に上端がある (y 267.5。 覆う範囲 267〜268) は描く。 上端が下端の外 (y 268.5) は描かない
+    let cases = [
+        (-0.5, false, "線が領域の上端に接する"),
+        (0.5, true, "線が領域の上端の 0.5 px 内側から始まる"),
+        (267.5, true, "線が領域の下端に 0.5 px かかる"),
+        (268.5, false, "線が領域の下端の外"),
+    ];
+    for (y, drawn, what) in cases {
+        let mut moved_note = moved(1, 48000, 48000, 6100.0);
+        moved_note.center.base = Cents(base_cents_at_y(f64::from(y)));
+        moved_note.center.auto = Some(Cents(base_cents_at_y(f64::from(y)) + 100.0));
+        let fixture = scene("bl2-edge-v", vec![moved_note]);
+        assert_eq!(
+            fixture.has_original_line(y, 100.0, 200.0),
+            drawn,
+            "{what}: {:?}",
+            fixture.original_lines()
+        );
+        assert_eq!(fixture.original_line_count(), usize::from(drawn), "{what}");
+    }
+}
+
+#[test]
+fn bl2_line_ends_are_aligned_to_the_pixels_like_the_manual_line() {
+    // 本体の x が 100.5〜200.5 (開始 240 フレーム = 0.5 px) の音符。 egui は本体を画素の境に丸める (半分は大きいほうへ。
+    // 領域の左上は整数の位置で、表示倍率は 1.0) ので、線の両端も x 101〜201 になる (手で直した線と同じ)
+    let fixture = scene("bl2-pixels", vec![moved(1, 48240, 48000, 6100.0)]);
+    assert_eq!(fixture.harness.ctx.pixels_per_point(), 1.0);
+    assert_eq!(fixture.vocal_area().left().fract(), 0.0, "領域の左端は整数");
+    assert!(
+        fixture.has_original_line(BASE_Y, 101.0, 201.0),
+        "{:?}",
+        fixture.original_lines()
+    );
+}
+
+#[test]
 fn bl2_line_coexists_with_muted_selected_weak_and_manual_mark() {
     // 4 つとも base 6000、auto 6100、manual なし。 本体は y 14.5〜30.5、線は y 41.5
     // 識別子 1 (x 100〜200): 無音。 識別子 2 (x 300〜350): 選ぶ。 識別子 3 (x 400〜450): 信頼度 0.49。
