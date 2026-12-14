@@ -89,7 +89,7 @@ impl Fixture {
     }
 
     /// 描いた図形と、それを描いた painter の切る範囲。 描いた順。
-    fn clipped_shapes(&self) -> Vec<(Rect, Shape)> {
+    pub(super) fn clipped_shapes(&self) -> Vec<(Rect, Shape)> {
         fn collect(shape: &Shape, clip: Rect, out: &mut Vec<(Rect, Shape)>) {
             match shape {
                 Shape::Vec(shapes) => shapes.iter().for_each(|inner| collect(inner, clip, out)),

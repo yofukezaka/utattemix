@@ -14,7 +14,7 @@ use egui::{Event, Key, Rect, Shape, Stroke, StrokeKind};
 use vox_core::{NoteId, TrackId};
 
 use super::vocal_editor::{
-    NOTE_OUTLINE, RATE, near, note, note_a, note_b, note_fill, note_rects, rect_near,
+    NOTE_OUTLINE, RATE, near, note, note_a, note_b, note_fill, note_rects, outline_of, rect_near,
     weak_note_fill,
 };
 use super::*;
@@ -915,7 +915,10 @@ fn ns9_selected_notes_look_different() {
     // 選んでいないとき: A (信頼度 0.5) は 1 px の実線 (`#FF9F45`)、B (0.49) は輪郭なしの薄い塗りと破線
     let normal = note_rects(&fixture, note_fill());
     assert_eq!(normal.len(), 1);
-    assert_eq!(normal[0].stroke, Stroke::new(1.0, NOTE_OUTLINE));
+    assert_eq!(
+        outline_of(&fixture, &normal[0]).stroke,
+        Stroke::new(1.0, NOTE_OUTLINE)
+    );
     let weak = note_rects(&fixture, weak_note_fill());
     assert_eq!(weak.len(), 1);
     assert_eq!(weak[0].stroke, Stroke::NONE);
@@ -938,12 +941,14 @@ fn ns9_selected_notes_look_different() {
     let selected_stroke = Stroke::new(2.0, SELECTED);
     let normal = note_rects(&fixture, note_fill());
     assert_eq!(normal.len(), 1);
-    assert_eq!(normal[0].stroke, selected_stroke);
-    assert_eq!(normal[0].stroke_kind, StrokeKind::Inside);
+    let normal_outline = outline_of(&fixture, &normal[0]);
+    assert_eq!(normal_outline.stroke, selected_stroke);
+    assert_eq!(normal_outline.stroke_kind, StrokeKind::Inside);
     let weak = note_rects(&fixture, weak_note_fill());
     assert_eq!(weak.len(), 1);
-    assert_eq!(weak[0].stroke, selected_stroke);
-    assert_eq!(weak[0].stroke_kind, StrokeKind::Inside);
+    let weak_outline = outline_of(&fixture, &weak[0]);
+    assert_eq!(weak_outline.stroke, selected_stroke);
+    assert_eq!(weak_outline.stroke_kind, StrokeKind::Inside);
     assert_eq!(dashes(&fixture), 0, "選んだ音符は破線をやめて実線にする");
     // 位置と大きさは変わらない
     let expected_a = Rect::from_min_max(
@@ -959,7 +964,7 @@ fn ns9_selected_notes_look_different() {
     assert_eq!(weak[0].stroke, Stroke::NONE);
     assert!(dashes(&fixture) > 0);
     let normal = note_rects(&fixture, note_fill());
-    assert_eq!(normal[0].stroke, selected_stroke);
+    assert_eq!(outline_of(&fixture, &normal[0]).stroke, selected_stroke);
 }
 
 // ---- 選んだトラックを変えるクリックの同じフレーム ----

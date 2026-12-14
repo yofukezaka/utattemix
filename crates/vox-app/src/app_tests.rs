@@ -40,7 +40,7 @@ mod inspector;
 mod lane;
 mod logging;
 mod loudness_graph;
-mod manual_mark;
+mod manual_line;
 mod menu;
 mod note_selection;
 mod panes;

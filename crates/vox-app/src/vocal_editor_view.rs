@@ -91,13 +91,12 @@ pub(crate) const LOUDNESS_MIN_DB: f32 = -60.0;
 pub(crate) const LOUDNESS_MAX_DB: f32 = 0.0;
 const LOUDNESS_GRAPH_ALPHA: u8 = 158;
 
-/// 手で直した音符の印。 本体の左上の `MANUAL_MARK_INSET` px 内側に、直角を左上に置いた直角三角形を白で塗る。
-/// 直角を挟む 2 辺の長さは `MANUAL_MARK_SIZE` px (本体が狭いときは、本体の幅 − 2 × `MANUAL_MARK_INSET` px まで縮める)。
-pub(crate) const MANUAL_MARK_COLOR: Color32 = Color32::WHITE;
-pub(crate) const MANUAL_MARK_SIZE: f32 = 7.0;
-pub(crate) const MANUAL_MARK_INSET: f32 = 2.0;
-/// 印を描く最小の辺の長さ (px)。 これより短くなる狭い音符には描かない。
-const MANUAL_MARK_MIN_SIZE: f32 = 2.0;
+/// 手で直した音符の線。 本体の上端から `MANUAL_LINE_INSET` px 下を上端とする、高さ `MANUAL_LINE_HEIGHT` px の白の不透明度 0.6
+/// (255 × 0.6 = 153) の矩形で、横は本体の左端から右端まで。 `MANUAL_LINE_INSET` は、選んだ音符の青い枠 (内側 2 px) の
+/// 太さと同じで、線が枠・破線・1 px の輪郭のどの上辺にも重ならない。
+const MANUAL_LINE_ALPHA: u8 = 153;
+const MANUAL_LINE_HEIGHT: f32 = 2.0;
+const MANUAL_LINE_INSET: f32 = 2.0;
 
 /// 無声区間の帯。 領域の下端から 4 px 上に、高さ 12 px、角の丸み 3 px、斜線は 2 px の線と 3 px の間。
 const BAND_BOTTOM_MARGIN: f32 = 4.0;
@@ -184,7 +183,6 @@ pub fn paint(ui: &egui::Ui, view: &VocalEditorView<'_>) {
             paint_unvoiced_bands(&painter, view, analysis, frames);
         }
         paint_notes(&painter, view, analysis);
-        paint_manual_marks(&painter, view, analysis);
         if view.show_curve
             && let Some(frames) = analysis.frames
         {
@@ -492,7 +490,8 @@ fn paint_loudness_graph(
 }
 
 /// 音符: 有効なタイミングの x の範囲、有効な中心音高の y を中心にした高さ 16 px の角の丸い四角。
-/// 選んだ音符は、塗りはそのままで、輪郭を 2 px の選択色の実線にする (信頼度の低い音符も破線をやめる)。
+/// 音符ごとに、塗り (輪郭なし)、手で直した線 (`paint_manual_line`)、輪郭の順に描く。 輪郭は、選んだ音符なら 2 px の選択色の実線
+/// (信頼度の低い音符も破線をやめる)、無音の音符なら灰色の 1 px の実線、信頼度の低い音符なら破線、それ以外は 1 px の実線。
 /// 無音の音符は、灰色の塗りと灰色の実線の輪郭で描く。
 fn paint_notes(painter: &Painter, view: &VocalEditorView<'_>, analysis: &AnalysisView<'_>) {
     let timebase = &analysis.timebase;
@@ -521,32 +520,32 @@ fn paint_notes(painter: &Painter, view: &VocalEditorView<'_>, analysis: &Analysi
             };
             Color32::from_rgba_unmultiplied(0xFF, 0x9F, 0x45, fill_alpha)
         };
+        painter.add(Shape::Rect(RectShape::filled(rect, radius, fill)));
+        if note.has_manual_edit() {
+            paint_manual_line(painter, view, analysis, note);
+        }
         if view.selected.contains(&note.id) {
-            painter.add(Shape::Rect(RectShape::new(
+            painter.add(Shape::Rect(RectShape::stroke(
                 rect,
                 radius,
-                fill,
                 selected_outline,
                 StrokeKind::Inside,
             )));
         } else if note.muted {
-            painter.add(Shape::Rect(RectShape::new(
+            painter.add(Shape::Rect(RectShape::stroke(
                 rect,
                 radius,
-                fill,
                 muted_outline,
                 StrokeKind::Inside,
             )));
         } else if !weak {
-            painter.add(Shape::Rect(RectShape::new(
+            painter.add(Shape::Rect(RectShape::stroke(
                 rect,
                 radius,
-                fill,
                 outline,
                 StrokeKind::Inside,
             )));
         } else {
-            painter.add(Shape::Rect(RectShape::filled(rect, radius, fill)));
             // 輪郭は、四角の 0.5 px 内側 (実線の `StrokeKind::Inside` と同じ位置) に、角を丸めずに引く
             let inner = rect.shrink(0.5);
             if inner.width() > 0.0 && inner.height() > 0.0 {
@@ -563,52 +562,30 @@ fn paint_notes(painter: &Painter, view: &VocalEditorView<'_>, analysis: &Analysi
     }
 }
 
-/// 手で直した音符 (`Note::has_manual_edit`) の本体の左上に、白い直角三角形の印を描く。 本体と輪郭のあとに描く。
-/// 位置と大きさは、領域で切らない本体 (`note_body_rect`) から求める (領域の左端の外にはみ出した音符で、切った左端から
-/// 求めると、印が領域の左端に寄って白い点が出る)。 辺の長さは `min(MANUAL_MARK_SIZE, 本体の幅 − 2 × MANUAL_MARK_INSET)` で、
-/// `MANUAL_MARK_MIN_SIZE` 未満なら描かない。 音符が見えない (`note_rect` が `None`) とき、印の外接矩形が領域と交わらない
-/// (接するだけを含む) ときも描かない。 選んだ音符の輪郭 (内側 2 px) の内側に収まる。 表示だけで、当たり判定には入れない。
-fn paint_manual_marks(painter: &Painter, view: &VocalEditorView<'_>, analysis: &AnalysisView<'_>) {
-    let timebase = &analysis.timebase;
-    let geometry = view.geometry();
-    for note in analysis
-        .analysis
-        .phrases
-        .iter()
-        .flat_map(|phrase| phrase.notes())
-        .filter(|note| note.has_manual_edit())
-    {
-        if note_rect(view, timebase, note).is_none() {
-            continue;
-        }
-        let body = note_body_rect(&geometry, timebase, note);
-        let size = MANUAL_MARK_SIZE.min(body.width() - 2.0 * MANUAL_MARK_INSET);
-        if size.is_nan() || size < MANUAL_MARK_MIN_SIZE {
-            continue;
-        }
-        let corner = Pos2::new(
-            body.left() + MANUAL_MARK_INSET,
-            body.top() + MANUAL_MARK_INSET,
-        );
-        let area = view.area;
-        // 外接矩形が領域と、幅と高さのある重なりを持つか (接するだけは重ならない)
-        if corner.x + size <= area.left()
-            || corner.x >= area.right()
-            || corner.y + size <= area.top()
-            || corner.y >= area.bottom()
-        {
-            continue;
-        }
-        painter.add(Shape::convex_polygon(
-            vec![
-                corner,
-                Pos2::new(corner.x + size, corner.y),
-                Pos2::new(corner.x, corner.y + size),
-            ],
-            MANUAL_MARK_COLOR,
-            Stroke::NONE,
-        ));
+/// 手で直した音符 (`Note::has_manual_edit`) の本体の上端の内側に、白い半透明の線を描く。 塗りのあと、輪郭の前に描く。
+/// 位置と幅は、領域で切らない本体 (`note_body_rect`) から求め (領域の左右の外にはみ出した音符で、切った本体から求めると、
+/// 線の長さが変わる)、はみ出す部分は `painter` の切る範囲 (音符の領域) で切る。 線が領域と重ならない (接するだけを含む) ときは
+/// 描かない (本体が領域の下端にかかり、線が下端の外 = 欄の中になるとき)。 表示だけで、当たり判定には入れない。
+fn paint_manual_line(
+    painter: &Painter,
+    view: &VocalEditorView<'_>,
+    analysis: &AnalysisView<'_>,
+    note: &Note,
+) {
+    let body = note_body_rect(&view.geometry(), &analysis.timebase, note);
+    let top = body.top() + MANUAL_LINE_INSET;
+    let line = Rect::from_min_max(
+        Pos2::new(body.left(), top),
+        Pos2::new(body.right(), top + MANUAL_LINE_HEIGHT),
+    );
+    if !overlaps_vertically(view.area, line.top(), line.bottom()) {
+        return;
     }
+    painter.rect_filled(
+        line,
+        0.0,
+        Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, MANUAL_LINE_ALPHA),
+    );
 }
 
 /// 範囲のドラッグの四角: 1 px の選択色の輪郭と、同じ色の alpha 40 の塗り。 `painter` の切る範囲で切られる。

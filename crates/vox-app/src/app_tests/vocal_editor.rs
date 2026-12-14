@@ -567,6 +567,23 @@ pub(super) fn note_rects(fixture: &Fixture, fill: Color32) -> Vec<RectShape> {
         .collect()
 }
 
+/// 塗りの図形 `body` と同じ四角の、輪郭の図形 (塗りのない `RectShape`)。 音符は、塗り (輪郭なし) と輪郭を別の図形で描くので、
+/// 実線の輪郭 (1 px の実線・無音の灰色・選択の青い枠) はこちらにある。 ちょうど 1 つあることを確かめて返す。
+pub(super) fn outline_of(fixture: &Fixture, body: &RectShape) -> RectShape {
+    let outlines: Vec<RectShape> = fixture
+        .rect_shapes()
+        .into_iter()
+        .filter(|shape| shape.fill == Color32::TRANSPARENT && rect_near(shape.rect, body.rect))
+        .collect();
+    assert_eq!(
+        outlines.len(),
+        1,
+        "{:?} の輪郭は 1 つ: {outlines:?}",
+        body.rect
+    );
+    outlines.into_iter().next().expect("輪郭が 1 つ")
+}
+
 #[test]
 fn e3_a_note_has_the_effective_timing_x_range_the_center_y_and_16_px_height() {
     let fixture = Fixture::vocal_fixture("vocal-e3");
@@ -585,9 +602,11 @@ fn e3_a_note_has_the_effective_timing_x_range_the_center_y_and_16_px_height() {
         shape.rect
     );
     assert!(near(shape.rect.height(), 16.0));
-    assert_eq!(shape.stroke, Stroke::new(1.0, NOTE_OUTLINE));
-    assert_eq!(shape.stroke_kind, StrokeKind::Inside);
     assert_eq!(shape.corner_radius, egui::CornerRadius::same(3));
+    let outline = outline_of(&fixture, shape);
+    assert_eq!(outline.stroke, Stroke::new(1.0, NOTE_OUTLINE));
+    assert_eq!(outline.stroke_kind, StrokeKind::Inside);
+    assert_eq!(outline.corner_radius, egui::CornerRadius::same(3));
 }
 
 #[test]
@@ -662,7 +681,10 @@ fn e4_a_note_with_confidence_one_half_has_a_solid_outline_and_one_below_is_weak_
     // 信頼度 0.5: 通常の塗りと実線の輪郭 (四角の stroke)。 破線の線分はない
     let normal = note_rects(&fixture, note_fill());
     assert_eq!(normal.len(), 1);
-    assert_eq!(normal[0].stroke, Stroke::new(1.0, NOTE_OUTLINE));
+    assert_eq!(
+        outline_of(&fixture, &normal[0]).stroke,
+        Stroke::new(1.0, NOTE_OUTLINE)
+    );
 
     // 信頼度 0.49: 薄い塗りだけの四角 (x 300〜350、中心 6100 セント = y 22.5、高さ 16)
     let weak = note_rects(&fixture, weak_note_fill());
@@ -965,8 +987,10 @@ fn sm9_a_muted_note_is_drawn_gray() {
         Pos2::new(area.left() + 200.0, area.top() + 49.5),
     );
     assert!(rect_near(muted[0].rect, expected), "{:?}", muted[0].rect);
-    assert_eq!(muted[0].stroke, Stroke::new(1.0, MUTED_GRAY));
-    assert_eq!(muted[0].stroke_kind, StrokeKind::Inside);
+    let outline = outline_of(&fixture, &muted[0]);
+    assert_eq!(outline.stroke, Stroke::new(1.0, MUTED_GRAY));
+    assert_eq!(outline.stroke_kind, StrokeKind::Inside);
+    assert_eq!(outline.corner_radius, egui::CornerRadius::same(3));
     assert_eq!(muted[0].corner_radius, egui::CornerRadius::same(3));
     // A は通常の塗りでは描かれない
     assert!(note_rects(&fixture, note_fill()).is_empty());
@@ -984,12 +1008,16 @@ fn sm9_a_selected_muted_note_has_the_selected_stroke() {
     // 塗りは灰色のまま、輪郭は 2 px の選択色の実線
     let muted = note_rects(&fixture, muted_note_fill());
     assert_eq!(muted.len(), 1);
-    assert_eq!(muted[0].stroke, Stroke::new(2.0, SELECTED_BLUE));
-    assert_eq!(muted[0].stroke_kind, StrokeKind::Inside);
+    let outline = outline_of(&fixture, &muted[0]);
+    assert_eq!(outline.stroke, Stroke::new(2.0, SELECTED_BLUE));
+    assert_eq!(outline.stroke_kind, StrokeKind::Inside);
     // 選びを外すと、灰色の輪郭に戻る
     fixture.set_note_selection(|notes| notes.select_only(track, NoteId(2)));
     let muted = note_rects(&fixture, muted_note_fill());
-    assert_eq!(muted[0].stroke, Stroke::new(1.0, MUTED_GRAY));
+    assert_eq!(
+        outline_of(&fixture, &muted[0]).stroke,
+        Stroke::new(1.0, MUTED_GRAY)
+    );
 }
 
 #[test]
@@ -1085,7 +1113,10 @@ fn sm9_a_muted_weak_note_is_drawn_gray_with_a_solid_outline() {
         Pos2::new(area.left() + 350.0, area.top() + 30.5),
     );
     assert!(rect_near(muted[0].rect, expected), "{:?}", muted[0].rect);
-    assert_eq!(muted[0].stroke, Stroke::new(1.0, MUTED_GRAY));
+    assert_eq!(
+        outline_of(&fixture, &muted[0]).stroke,
+        Stroke::new(1.0, MUTED_GRAY)
+    );
     assert!(note_rects(&fixture, weak_note_fill()).is_empty());
     // 破線の線分 (音符の橙の 1 px) が右の領域にない
     let outline = Stroke::new(1.0, NOTE_OUTLINE);
