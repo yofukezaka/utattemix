@@ -28,8 +28,8 @@ use crate::logging::{Logging, RealLogFs, start};
 use crate::peaks::WaveformPeaks;
 use crate::registry::SourceRegistry;
 use crate::{
-    JobId, ObserverHook, RealSettingsFs, Session, SessionConfig, SessionEvent, SettingsFs,
-    TrackRole,
+    JobId, KeyMode, MusicalKey, ObserverHook, RealSettingsFs, Session, SessionConfig, SessionEvent,
+    SettingsFs, TrackRole,
 };
 
 /// 待ちの上限。 同期はチャンネルと条件変数で取り、この時間は止まったテストを失敗させるためだけに使う。
@@ -233,7 +233,11 @@ pub(crate) fn registry_with(label: &str, sources: &[(u8, u32, u64)]) -> TestRegi
 // ---- 解析結果 ----
 
 fn layered(base: f64) -> Layered<f64> {
-    Layered { base, manual: None }
+    Layered {
+        base,
+        auto: None,
+        manual: None,
+    }
 }
 
 /// 音符 1 (feature doc f029 の「テストで使う値」)。 id 1、`src` 4800..9600、`timing.base` start 4800・len 4800、
@@ -247,6 +251,7 @@ fn example_note1() -> Note {
         },
         center: Layered {
             base: Cents(6900.0),
+            auto: None,
             manual: None,
         },
         modulation_scale: layered(1.0),
@@ -277,6 +282,7 @@ fn example_note2() -> Note {
         },
         center: Layered {
             base: Cents(7100.0),
+            auto: None,
             manual: Some(Cents(7000.0)),
         },
         confidence: 0.5,
@@ -305,6 +311,13 @@ pub(crate) fn example_analysis() -> VocalAnalysis {
         phrases: vec![Arc::new(first.unwrap()), Arc::new(second.unwrap())],
         next_note_id: NoteId(3),
     }
+}
+
+/// 主音 (0〜11) と調から `MusicalKey` を作る。 作れなければテストを失敗させる。
+pub(crate) fn key_of(tonic: u8, mode: KeyMode) -> MusicalKey {
+    let key = MusicalKey::new(tonic, mode);
+    assert!(key.is_some());
+    key.unwrap()
 }
 
 // ---- ログの取り込み ----

@@ -9,11 +9,12 @@ use proptest::test_runner::{Config, TestRunner};
 use vox_io::Stage;
 
 use crate::test_support::{
-    CountingDecoder, StopHandle, TempDir, WAIT_LIMIT, config, example_analysis, l1_wav,
+    CountingDecoder, StopHandle, TempDir, WAIT_LIMIT, config, example_analysis, key_of, l1_wav,
     load_and_wait, stopping_hook, wait_idle,
 };
 use crate::{
-    Command, Document, FrameOffset, Session, SessionEvent, SourceHash, Track, TrackId, TrackRole,
+    Command, Document, FrameOffset, KeyMode, Session, SessionEvent, SourceHash, Track, TrackId,
+    TrackRole,
 };
 use vox_testkit::wav_pcm16;
 
@@ -274,6 +275,62 @@ fn a_committed_transaction_after_undo_also_discards_the_redo_history() {
     assert_eq!(session.history_len(), 1);
 }
 
+// ---- SetKey (f060 KA4) ----
+
+#[test]
+fn set_key_is_one_undo_step() {
+    let mut fixture = Fixture::new("setkey-undo");
+    fixture.reset(1);
+    let session = &mut fixture.session;
+    let a_minor = Some(key_of(9, KeyMode::Minor));
+    let before_track = Arc::clone(&session.document().tracks()[0]);
+
+    assert!(session.apply(Command::SetKey { key: a_minor }));
+    assert_eq!(session.history_len(), 1);
+    assert_eq!(session.document().key(), a_minor);
+    assert!(Arc::ptr_eq(&before_track, &session.document().tracks()[0]));
+
+    // 同じキーは版を増やさず、false
+    assert!(!session.apply(Command::SetKey { key: a_minor }));
+    assert_eq!(session.history_len(), 1);
+
+    assert!(session.undo());
+    assert_eq!(session.document().key(), None);
+    assert!(session.redo());
+    assert_eq!(session.document().key(), a_minor);
+    assert_eq!(session.history_len(), 1);
+}
+
+#[test]
+fn set_key_during_a_transaction_is_applied_after_commit() {
+    let mut fixture = Fixture::new("setkey-tx");
+    fixture.reset(1);
+    let session = &mut fixture.session;
+    let c_major = Some(key_of(0, KeyMode::Major));
+
+    assert!(session.begin_transaction());
+    session.update_transaction(set_volume(T1, -6.0));
+    // トランザクションの最中は保留され、false。 キーはまだ変わらない
+    assert!(!session.apply(Command::SetKey { key: c_major }));
+    assert_eq!(session.document().key(), None);
+    // トランザクションの update では受けない
+    session.update_transaction(Command::SetKey { key: c_major });
+    assert_eq!(session.document().key(), None);
+
+    assert!(session.commit_transaction());
+    assert_eq!(session.document().key(), c_major);
+    assert_eq!(track(session, T1).volume_db, -6.0);
+    // 履歴は、ドラッグ → キーの 2 段
+    assert_eq!(session.history_len(), 2);
+
+    // Undo ではキーだけが戻り、音量は残る
+    assert!(session.undo());
+    assert_eq!(session.document().key(), None);
+    assert_eq!(track(session, T1).volume_db, -6.0);
+    assert!(session.undo());
+    assert_eq!(track(session, T1).volume_db, 0.0);
+}
+
 // ---- H3 ----
 
 /// H3 の生成するコマンド。 識別子は 1〜`tracks`。 値はすべて有限で範囲の中。 トラックは 48000 Hz、1000 フレーム。
@@ -309,6 +366,14 @@ pub(crate) fn command_strategy(tracks: u64) -> BoxedStrategy<Command> {
             .prop_map(|(track, samples)| Command::SetOffset {
                 track,
                 samples: FrameOffset(samples),
+            })
+            .boxed(),
+        // キーの設定 (なし、または 12 の主音と長調・短調)
+        4 => proptest::option::of((0u8..=11, proptest::bool::ANY))
+            .prop_map(|key| Command::SetKey {
+                key: key.map(|(tonic, minor)| {
+                    key_of(tonic, if minor { KeyMode::Minor } else { KeyMode::Major })
+                }),
             })
             .boxed(),
     ]

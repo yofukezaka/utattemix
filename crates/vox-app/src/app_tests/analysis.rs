@@ -47,7 +47,7 @@ impl Fixture {
     }
 
     /// 歌声の WAV を `name` で書き、歌ってみたボーカルとして読み込む。
-    fn load_voice(&mut self, name: &str) {
+    pub(super) fn load_voice(&mut self, name: &str) {
         let path = self.tmp.write(name, &voice_wav());
         self.load(&path);
     }

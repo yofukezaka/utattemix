@@ -11,18 +11,18 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
 use vox_model::{
-    AnalysisHash, Cents, CurveOverride, CurveSpan, Document, ExpressionTag, FrameCount,
-    FrameOffset, Layered, Note, NoteId, OutputSpan, PanelVisibility, Phrase, Seconds, Source,
-    SourceFrame, SourceHash, SourceRange, TimingLayers, Track, TrackFrame, TrackId, TrackRole,
-    ViewSettings, VocalAnalysis,
+    AnalysisHash, AutoPitchRecord, Cents, CurveOverride, CurveSpan, Document, ExpressionTag,
+    FrameCount, FrameOffset, KeyMode, Layered, MusicalKey, Note, NoteId, OutputSpan,
+    PanelVisibility, Phrase, Seconds, Source, SourceFrame, SourceHash, SourceRange, TimingLayers,
+    Track, TrackFrame, TrackId, TrackRole, ViewSettings, VocalAnalysis,
 };
 
 use crate::fs_ops::{FileOps, RealFileOps};
 use crate::project::{
     HistoryData, Migrations, OpenError, OpenedProject, ProjectData, SaveError,
     ensure_voxproj_suffix, has_voxproj_suffix, migrate_history_v1_to_v2, migrate_history_v3_to_v4,
-    migrate_project_v1_to_v2, migrate_project_v3_to_v4, read_project, serialize_history,
-    serialize_project, write_project,
+    migrate_history_v4_to_v5, migrate_project_v1_to_v2, migrate_project_v3_to_v4,
+    migrate_project_v4_to_v5, read_project, serialize_history, serialize_project, write_project,
 };
 use crate::test_support::TempDir;
 
@@ -154,34 +154,6 @@ fn saved(label: &str, volumes: &[f64], current: usize) -> (TempDir, PathBuf) {
     let tmp = TempDir::new(label);
     let dir = tmp.path().join("song.voxproj");
     save_volumes(&dir, volumes, current);
-    (tmp, dir)
-}
-
-/// `saved` の版 3 版。 音量が `volumes` の履歴を、版 3 で保存済み。
-fn saved_v3(label: &str, volumes: &[f64], current: usize) -> (TempDir, PathBuf) {
-    let tmp = TempDir::new(label);
-    let dir = tmp.path().join("song.voxproj");
-    let result = write_project_v3(
-        &dir,
-        &project_with(doc(volumes[current])),
-        &history_of(volumes, current),
-        &RealFileOps,
-    );
-    assert_eq!(result, Ok(()), "保存できる");
-    (tmp, dir)
-}
-
-/// `saved` の版 4 版。 音量が `volumes` の履歴を、版 4 で保存済み。
-fn saved_v4(label: &str, volumes: &[f64], current: usize) -> (TempDir, PathBuf) {
-    let tmp = TempDir::new(label);
-    let dir = tmp.path().join("song.voxproj");
-    let result = write_project_v4(
-        &dir,
-        &project_with(doc(volumes[current])),
-        &history_of(volumes, current),
-        &RealFileOps,
-    );
-    assert_eq!(result, Ok(()), "保存できる");
     (tmp, dir)
 }
 
@@ -553,13 +525,13 @@ fn s1_save_makes_the_folder_with_exactly_the_two_files() {
 
 #[test]
 fn s1_project_json_has_exactly_the_documented_keys_and_values() {
-    let (_tmp, dir) = saved_v3("s1-json", &[0.0], 0);
+    let (_tmp, dir) = saved_v5("s1-json", &[0.0], 0);
     let expected = json!({
-        "schema_version": 3,
+        "schema_version": 5,
         "sources": [
             { "hash": HASH_AA, "path": "C:\\audio\\vocal.wav", "sample_rate": 48000, "channels": 1, "frames": 48000 }
         ],
-        "document": { "next_track_id": 2, "tracks": [ track_json_value() ] },
+        "document": { "next_track_id": 2, "tracks": [ track_json_value() ], "key": null, "auto_pitch": null },
         "view": {
             "pixels_per_second": 100.0,
             "view_start": 0.0,
@@ -612,13 +584,13 @@ fn s1_project_json_writes_every_role_name() {
 }
 
 #[test]
-fn s2_schema_version_is_4_and_the_history_header_is_12_literal_bytes() {
-    let (_tmp, dir) = saved_v4("s2", &[0.0], 0);
-    assert_eq!(read_json(&dir, "project.json")["schema_version"], json!(4));
+fn s2_schema_version_is_5_and_the_history_header_is_12_literal_bytes() {
+    let (_tmp, dir) = saved_v5("s2", &[0.0], 0);
+    assert_eq!(read_json(&dir, "project.json")["schema_version"], json!(5));
     assert_eq!(
         history_header(&dir),
         vec![
-            0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 0x04, 0x00, 0x00, 0x00
+            0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 0x05, 0x00, 0x00, 0x00
         ]
     );
 }
@@ -640,7 +612,7 @@ fn history_bin_has_the_documented_shape_and_keys_tracks_by_the_blake3_of_their_j
     let expected = json!({
         "phrases": {},
         "tracks": { key.clone(): track_json_value() },
-        "versions": [ { "next_track_id": 2, "tracks": [ key ] } ],
+        "versions": [ { "next_track_id": 2, "tracks": [ key ], "key": null, "auto_pitch": null } ],
         "current": 0
     });
     assert_eq!(read_history_json(&dir), expected);
@@ -1303,8 +1275,8 @@ fn s7_history_migration_uses_its_own_list_and_adds_no_schema_version() {
 }
 
 #[test]
-fn the_default_migrations_have_current_version_4() {
-    assert_eq!(Migrations::default().current_version(), 4);
+fn the_default_migrations_have_current_version_5() {
+    assert_eq!(Migrations::default().current_version(), 5);
 }
 
 #[test]
@@ -1316,7 +1288,7 @@ fn s8_schema_version_1_opens() {
 #[test]
 fn s8_a_newer_schema_version_is_not_opened() {
     let (_tmp, dir) = saved("s8-newer", &[0.0], 0);
-    edit_json(&dir, "project.json", |v| v["schema_version"] = json!(5));
+    edit_json(&dir, "project.json", |v| v["schema_version"] = json!(6));
     assert_eq!(open(&dir).err(), Some(OpenError::NewerVersion));
 }
 
@@ -1362,7 +1334,7 @@ fn s8_an_invalid_project_json_wins_over_a_newer_history_header() {
         v["document"]["tracks"][0]["name"] = json!("")
     });
     let mut bytes = read_bytes(&dir.join("history.bin"));
-    bytes[8..12].copy_from_slice(&4u32.to_le_bytes());
+    bytes[8..12].copy_from_slice(&6u32.to_le_bytes());
     write_bytes(&dir.join("history.bin"), &bytes);
     assert_eq!(open(&dir).err(), Some(OpenError::CannotOpen));
 }
@@ -1372,7 +1344,7 @@ fn s8_a_newer_project_json_wins_over_other_invalid_values() {
     // (2) は (3) より先
     let (_tmp, dir) = saved("s8-order-2", &[0.0], 0);
     edit_json(&dir, "project.json", |v| {
-        v["schema_version"] = json!(5);
+        v["schema_version"] = json!(6);
         v["document"]["tracks"][0]["name"] = json!("");
     });
     assert_eq!(open(&dir).err(), Some(OpenError::NewerVersion));
@@ -1387,7 +1359,7 @@ fn set_history_header_version(dir: &Path, version: u32) {
 #[test]
 fn s8b_a_newer_history_header_does_not_open_the_whole_project() {
     let (_tmp, dir) = saved("s8b-a", &[0.0], 0);
-    set_history_header_version(&dir, 5);
+    set_history_header_version(&dir, 6);
     assert_eq!(open(&dir).err(), Some(OpenError::NewerVersion));
 }
 
@@ -2009,7 +1981,7 @@ fn s28c_j_an_invalid_project_json_wins_over_a_newer_history_header() {
     edit_json(&dir, "project.json", |v| {
         v["document"]["tracks"][0]["name"] = json!("")
     });
-    set_history_header_version(&dir, 4);
+    set_history_header_version(&dir, 6);
     assert_eq!(open(&dir).err(), Some(OpenError::CannotOpen));
 }
 
@@ -2451,13 +2423,13 @@ fn p2_write_project_writes_the_given_version_to_both_files() {
     );
 }
 
-// ---- P3: 保存形式 (版 4) のバイト列のゴールデン ----
+// ---- P3: 保存形式 (版 5) のバイト列のゴールデン ----
 // 期待値は、feature doc (f029) の表から手で書いた literal (トラックのハッシュは、literal のトラックの JSON の blake3)。
 // 型定義を変えても同じバイト列が出ることを確かめる。
 
-/// 版 4 の `history.bin` の先頭 12 バイト。
+/// 版 5 の `history.bin` の先頭 12 バイト。
 const GOLDEN_HISTORY_HEADER: [u8; 12] = [
-    0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 0x04, 0x00, 0x00, 0x00,
+    0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 0x05, 0x00, 0x00, 0x00,
 ];
 
 fn golden_project(sources: Vec<Source>, document: Document) -> (ProjectData, HistoryData) {
@@ -2567,12 +2539,12 @@ fn assert_golden(
     expected_project: &str,
     expected_history_body: &str,
 ) {
-    let project_bytes = crate::project_format::encode_project(&project, 4).expect("直列化できる");
+    let project_bytes = crate::project_format::encode_project(&project, 5).expect("直列化できる");
     assert_eq!(
         String::from_utf8(project_bytes).expect("UTF-8"),
         expected_project
     );
-    let history_bytes = crate::project_format::encode_history(&history, 4).expect("直列化できる");
+    let history_bytes = crate::project_format::encode_history(&history, 5).expect("直列化できる");
     assert_eq!(history_bytes[..12], GOLDEN_HISTORY_HEADER);
     assert_eq!(
         String::from_utf8(history_bytes[12..].to_vec()).expect("UTF-8"),
@@ -2622,11 +2594,13 @@ fn p3_golden_bytes_of_extreme_floats() {
 }
 
 const GOLDEN_EMPTY_PROJECT: &str = r#"{
-  "schema_version": 4,
+  "schema_version": 5,
   "sources": [],
   "document": {
     "next_track_id": 1,
-    "tracks": []
+    "tracks": [],
+    "key": null,
+    "auto_pitch": null
   },
   "view": {
     "pixels_per_second": 100.0,
@@ -2644,11 +2618,10 @@ const GOLDEN_EMPTY_PROJECT: &str = r#"{
   "pitch_marks": []
 }"#;
 
-const GOLDEN_EMPTY_HISTORY: &str =
-    r#"{"phrases":{},"tracks":{},"versions":[{"next_track_id":1,"tracks":[]}],"current":0}"#;
+const GOLDEN_EMPTY_HISTORY: &str = r#"{"phrases":{},"tracks":{},"versions":[{"next_track_id":1,"tracks":[],"key":null,"auto_pitch":null}],"current":0}"#;
 
 const GOLDEN_ONE_MONO_TRACK_PROJECT: &str = r#"{
-  "schema_version": 4,
+  "schema_version": 5,
   "sources": [
     {
       "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -2676,7 +2649,9 @@ const GOLDEN_ONE_MONO_TRACK_PROJECT: &str = r#"{
         "offset": 0,
         "analysis": null
       }
-    ]
+    ],
+    "key": null,
+    "auto_pitch": null
   },
   "view": {
     "pixels_per_second": 100.0,
@@ -2694,10 +2669,10 @@ const GOLDEN_ONE_MONO_TRACK_PROJECT: &str = r#"{
   "pitch_marks": []
 }"#;
 
-const GOLDEN_ONE_MONO_TRACK_HISTORY: &str = r#"{"phrases":{},"tracks":{"8ebed6b78b435d01ff5111520b5c4dc1f890f980a0da88065e88a78869e4f7fc":{"id":1,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"vocal","volume_db":0.0,"pan":0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":0,"analysis":null}},"versions":[{"next_track_id":2,"tracks":["8ebed6b78b435d01ff5111520b5c4dc1f890f980a0da88065e88a78869e4f7fc"]}],"current":0}"#;
+const GOLDEN_ONE_MONO_TRACK_HISTORY: &str = r#"{"phrases":{},"tracks":{"8ebed6b78b435d01ff5111520b5c4dc1f890f980a0da88065e88a78869e4f7fc":{"id":1,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"vocal","volume_db":0.0,"pan":0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":0,"analysis":null}},"versions":[{"next_track_id":2,"tracks":["8ebed6b78b435d01ff5111520b5c4dc1f890f980a0da88065e88a78869e4f7fc"],"key":null,"auto_pitch":null}],"current":0}"#;
 
 const GOLDEN_VERSIONS_SHARING_A_TRACK_PROJECT: &str = r#"{
-  "schema_version": 4,
+  "schema_version": 5,
   "sources": [
     {
       "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -2740,7 +2715,9 @@ const GOLDEN_VERSIONS_SHARING_A_TRACK_PROJECT: &str = r#"{
         "offset": 0,
         "analysis": null
       }
-    ]
+    ],
+    "key": null,
+    "auto_pitch": null
   },
   "view": {
     "pixels_per_second": 100.0,
@@ -2758,10 +2735,10 @@ const GOLDEN_VERSIONS_SHARING_A_TRACK_PROJECT: &str = r#"{
   "pitch_marks": []
 }"#;
 
-const GOLDEN_VERSIONS_SHARING_A_TRACK_HISTORY: &str = r#"{"phrases":{},"tracks":{"2dab8121fa33d2bd6862634cf4a5d4216b718f1af65d29cc089fbccb71156c4d":{"id":1,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"a","volume_db":1.5,"pan":0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":0,"analysis":null},"37bceed54f2855ef53ad0374d44da30de2039bee79221d35f410e77fba15ee54":{"id":2,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"b","volume_db":-3.0,"pan":0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":0,"analysis":null},"cdc22740a065cc5c65ec350a83bf036b1237fb6559b8f43b7b7874aa0228b18a":{"id":1,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"a","volume_db":0.0,"pan":0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":0,"analysis":null}},"versions":[{"next_track_id":2,"tracks":["cdc22740a065cc5c65ec350a83bf036b1237fb6559b8f43b7b7874aa0228b18a"]},{"next_track_id":3,"tracks":["cdc22740a065cc5c65ec350a83bf036b1237fb6559b8f43b7b7874aa0228b18a","37bceed54f2855ef53ad0374d44da30de2039bee79221d35f410e77fba15ee54"]},{"next_track_id":3,"tracks":["2dab8121fa33d2bd6862634cf4a5d4216b718f1af65d29cc089fbccb71156c4d","37bceed54f2855ef53ad0374d44da30de2039bee79221d35f410e77fba15ee54"]}],"current":1}"#;
+const GOLDEN_VERSIONS_SHARING_A_TRACK_HISTORY: &str = r#"{"phrases":{},"tracks":{"2dab8121fa33d2bd6862634cf4a5d4216b718f1af65d29cc089fbccb71156c4d":{"id":1,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"a","volume_db":1.5,"pan":0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":0,"analysis":null},"37bceed54f2855ef53ad0374d44da30de2039bee79221d35f410e77fba15ee54":{"id":2,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"b","volume_db":-3.0,"pan":0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":0,"analysis":null},"cdc22740a065cc5c65ec350a83bf036b1237fb6559b8f43b7b7874aa0228b18a":{"id":1,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"a","volume_db":0.0,"pan":0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":0,"analysis":null}},"versions":[{"next_track_id":2,"tracks":["cdc22740a065cc5c65ec350a83bf036b1237fb6559b8f43b7b7874aa0228b18a"],"key":null,"auto_pitch":null},{"next_track_id":3,"tracks":["cdc22740a065cc5c65ec350a83bf036b1237fb6559b8f43b7b7874aa0228b18a","37bceed54f2855ef53ad0374d44da30de2039bee79221d35f410e77fba15ee54"],"key":null,"auto_pitch":null},{"next_track_id":3,"tracks":["2dab8121fa33d2bd6862634cf4a5d4216b718f1af65d29cc089fbccb71156c4d","37bceed54f2855ef53ad0374d44da30de2039bee79221d35f410e77fba15ee54"],"key":null,"auto_pitch":null}],"current":1}"#;
 
 const GOLDEN_STEREO_NEGATIVE_OFFSET_PROJECT: &str = r#"{
-  "schema_version": 4,
+  "schema_version": 5,
   "sources": [
     {
       "hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
@@ -2789,7 +2766,9 @@ const GOLDEN_STEREO_NEGATIVE_OFFSET_PROJECT: &str = r#"{
         "offset": -48000,
         "analysis": null
       }
-    ]
+    ],
+    "key": null,
+    "auto_pitch": null
   },
   "view": {
     "pixels_per_second": 100.0,
@@ -2807,10 +2786,10 @@ const GOLDEN_STEREO_NEGATIVE_OFFSET_PROJECT: &str = r#"{
   "pitch_marks": []
 }"#;
 
-const GOLDEN_STEREO_NEGATIVE_OFFSET_HISTORY: &str = r#"{"phrases":{},"tracks":{"17b88761756f327702bcdb5561b287744c12b4e724c4564b8b6ce5aa51ca6df1":{"id":1,"role":"Karaoke","source":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","name":"karaoke","volume_db":-12.5,"pan":0.25,"fade_in":4410,"fade_out":8820,"mute":true,"solo":false,"visible":true,"offset":-48000,"analysis":null}},"versions":[{"next_track_id":2,"tracks":["17b88761756f327702bcdb5561b287744c12b4e724c4564b8b6ce5aa51ca6df1"]}],"current":0}"#;
+const GOLDEN_STEREO_NEGATIVE_OFFSET_HISTORY: &str = r#"{"phrases":{},"tracks":{"17b88761756f327702bcdb5561b287744c12b4e724c4564b8b6ce5aa51ca6df1":{"id":1,"role":"Karaoke","source":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","name":"karaoke","volume_db":-12.5,"pan":0.25,"fade_in":4410,"fade_out":8820,"mute":true,"solo":false,"visible":true,"offset":-48000,"analysis":null}},"versions":[{"next_track_id":2,"tracks":["17b88761756f327702bcdb5561b287744c12b4e724c4564b8b6ce5aa51ca6df1"],"key":null,"auto_pitch":null}],"current":0}"#;
 
 const GOLDEN_EXTREME_FLOATS_PROJECT: &str = r#"{
-  "schema_version": 4,
+  "schema_version": 5,
   "sources": [
     {
       "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -2883,7 +2862,9 @@ const GOLDEN_EXTREME_FLOATS_PROJECT: &str = r#"{
         "offset": 0,
         "analysis": null
       }
-    ]
+    ],
+    "key": null,
+    "auto_pitch": null
   },
   "view": {
     "pixels_per_second": 33.333333333333336,
@@ -2901,7 +2882,7 @@ const GOLDEN_EXTREME_FLOATS_PROJECT: &str = r#"{
   "pitch_marks": []
 }"#;
 
-const GOLDEN_EXTREME_FLOATS_HISTORY: &str = r#"{"phrases":{},"tracks":{"4954f341df7b4bc357cc1c869b7f98041f00d35f9704fc92bba06c557ed07988":{"id":3,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"t","volume_db":0.30000000000000004,"pan":-0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":false,"offset":0,"analysis":null},"bf1765e1b99fdbbedbf9b60024b4634914beac48c8061ac3869cc8747bac7c88":{"id":2,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"t","volume_db":6.0,"pan":1.0,"fade_in":0,"fade_out":0,"mute":false,"solo":true,"visible":true,"offset":0,"analysis":null},"ce7f3cd0c1d39018e4e393373ed051b3efce4b45e7d591520e824faf4ede39da":{"id":4,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"t","volume_db":-0.0,"pan":0.3333333333333333,"fade_in":0,"fade_out":0,"mute":false,"solo":true,"visible":true,"offset":0,"analysis":null},"e241a7500edb7c4e242b4514693ca0c61b3941e6015230f71e781d8f0d3d5878":{"id":1,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"t","volume_db":-60.0,"pan":-1.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":0,"analysis":null}},"versions":[{"next_track_id":5,"tracks":["e241a7500edb7c4e242b4514693ca0c61b3941e6015230f71e781d8f0d3d5878","bf1765e1b99fdbbedbf9b60024b4634914beac48c8061ac3869cc8747bac7c88","4954f341df7b4bc357cc1c869b7f98041f00d35f9704fc92bba06c557ed07988","ce7f3cd0c1d39018e4e393373ed051b3efce4b45e7d591520e824faf4ede39da"]}],"current":0}"#;
+const GOLDEN_EXTREME_FLOATS_HISTORY: &str = r#"{"phrases":{},"tracks":{"4954f341df7b4bc357cc1c869b7f98041f00d35f9704fc92bba06c557ed07988":{"id":3,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"t","volume_db":0.30000000000000004,"pan":-0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":false,"offset":0,"analysis":null},"bf1765e1b99fdbbedbf9b60024b4634914beac48c8061ac3869cc8747bac7c88":{"id":2,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"t","volume_db":6.0,"pan":1.0,"fade_in":0,"fade_out":0,"mute":false,"solo":true,"visible":true,"offset":0,"analysis":null},"ce7f3cd0c1d39018e4e393373ed051b3efce4b45e7d591520e824faf4ede39da":{"id":4,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"t","volume_db":-0.0,"pan":0.3333333333333333,"fade_in":0,"fade_out":0,"mute":false,"solo":true,"visible":true,"offset":0,"analysis":null},"e241a7500edb7c4e242b4514693ca0c61b3941e6015230f71e781d8f0d3d5878":{"id":1,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"t","volume_db":-60.0,"pan":-1.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":0,"analysis":null}},"versions":[{"next_track_id":5,"tracks":["e241a7500edb7c4e242b4514693ca0c61b3941e6015230f71e781d8f0d3d5878","bf1765e1b99fdbbedbf9b60024b4634914beac48c8061ac3869cc8747bac7c88","4954f341df7b4bc357cc1c869b7f98041f00d35f9704fc92bba06c557ed07988","ce7f3cd0c1d39018e4e393373ed051b3efce4b45e7d591520e824faf4ede39da"],"key":null,"auto_pitch":null}],"current":0}"#;
 
 // ---- f014: 読む側の型変換 (P5〜P8、P15、オブジェクトの確認) ----
 // sample_rate の範囲 (P5) は s28d_a、フェードの範囲 (P6) は s28b_fade_in・s28b_fade_out、未知のキー (P7) は
@@ -3235,7 +3216,7 @@ fn p3_golden_bytes_of_large_numbers() {
 }
 
 const GOLDEN_LARGE_NUMBERS_PROJECT: &str = r#"{
-  "schema_version": 4,
+  "schema_version": 5,
   "sources": [
     {
       "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -3278,7 +3259,9 @@ const GOLDEN_LARGE_NUMBERS_PROJECT: &str = r#"{
         "offset": -9223372036854775808,
         "analysis": null
       }
-    ]
+    ],
+    "key": null,
+    "auto_pitch": null
   },
   "view": {
     "pixels_per_second": 65536.0,
@@ -3296,7 +3279,7 @@ const GOLDEN_LARGE_NUMBERS_PROJECT: &str = r#"{
   "pitch_marks": []
 }"#;
 
-const GOLDEN_LARGE_NUMBERS_HISTORY: &str = r#"{"phrases":{},"tracks":{"61a580c01b951606152b4c3b03d41ba37d9690c79e8d72cbecfb41740ef1e570":{"id":2,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"t","volume_db":0.0,"pan":0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":-9223372036854775808,"analysis":null},"d80805a41093cae9bbcfa8c43de55cc36e7f9718cdb2d6475a5d540e22bd39b2":{"id":1,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"t","volume_db":0.0,"pan":0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":9223372036854775807,"analysis":null}},"versions":[{"next_track_id":3,"tracks":["d80805a41093cae9bbcfa8c43de55cc36e7f9718cdb2d6475a5d540e22bd39b2","61a580c01b951606152b4c3b03d41ba37d9690c79e8d72cbecfb41740ef1e570"]}],"current":0}"#;
+const GOLDEN_LARGE_NUMBERS_HISTORY: &str = r#"{"phrases":{},"tracks":{"61a580c01b951606152b4c3b03d41ba37d9690c79e8d72cbecfb41740ef1e570":{"id":2,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"t","volume_db":0.0,"pan":0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":-9223372036854775808,"analysis":null},"d80805a41093cae9bbcfa8c43de55cc36e7f9718cdb2d6475a5d540e22bd39b2":{"id":1,"role":"CoverVocal","source":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"t","volume_db":0.0,"pan":0.0,"fade_in":0,"fade_out":0,"mute":false,"solo":false,"visible":true,"offset":9223372036854775807,"analysis":null}},"versions":[{"next_track_id":3,"tracks":["d80805a41093cae9bbcfa8c43de55cc36e7f9718cdb2d6475a5d540e22bd39b2","61a580c01b951606152b4c3b03d41ba37d9690c79e8d72cbecfb41740ef1e570"],"key":null,"auto_pitch":null}],"current":0}"#;
 
 /// 識別子・次の識別子・フェードの長さのうち `field` を `value` にした、トラック 1 つのドキュメント。
 fn document_with_large(field: &str, value: u64) -> Document {
@@ -3393,7 +3376,11 @@ fn versions_of_a_saved_history_share_the_arc_of_a_track_with_the_same_content() 
 const FRAMES_HEX: &str = "abababababababababababababababababababababababababababababababab";
 
 fn layered(base: f64) -> Layered<f64> {
-    Layered { base, manual: None }
+    Layered {
+        base,
+        auto: None,
+        manual: None,
+    }
 }
 
 /// 音符 1。 id 1、`src` 4800..9600 (48000 Hz)。 手動値なし。
@@ -3406,6 +3393,7 @@ fn note1() -> Note {
         },
         center: Layered {
             base: Cents(6900.0),
+            auto: None,
             manual: None,
         },
         modulation_scale: layered(1.0),
@@ -3436,6 +3424,7 @@ fn note2() -> Note {
         },
         center: Layered {
             base: Cents(7100.0),
+            auto: None,
             manual: Some(Cents(7000.0)),
         },
         confidence: 0.5,
@@ -3491,19 +3480,23 @@ fn floaty_analysis() -> VocalAnalysis {
     let note = Note {
         center: Layered {
             base: Cents(0.1 + 0.2),
+            auto: None,
             manual: Some(Cents(1.0 / 3.0)),
         },
         // 倍率の `base` は読み込みで 1.0 にそろえる (f067) ので、往復で変わらない 1.0 にする
         modulation_scale: Layered {
             base: 1.0,
+            auto: None,
             manual: Some(5e-324),
         },
         drift_scale: Layered {
             base: 1.0,
+            auto: None,
             manual: Some(1e-310),
         },
         gain_db: Layered {
             base: f64::MIN_POSITIVE,
+            auto: None,
             manual: Some(5.999999999999999),
         },
         confidence: 1.0 / 3.0,
@@ -3613,7 +3606,7 @@ fn three_track_document() -> Document {
 fn save_to_new_dir(label: &str, data: &ProjectData, history: &HistoryData) -> (TempDir, PathBuf) {
     let tmp = TempDir::new(label);
     let dir = tmp.path().join("song.voxproj");
-    let result = write_project_v4(&dir, data, history, &RealFileOps);
+    let result = write_project_v5(&dir, data, history, &RealFileOps);
     assert_eq!(result, Ok(()), "保存できる");
     (tmp, dir)
 }
@@ -3627,15 +3620,15 @@ fn v2_project_json_has_the_documented_analysis_keys() {
     };
     let tmp = TempDir::new("v1-keys");
     let dir = tmp.path().join("song.voxproj");
-    let result = write_project_v4(&dir, &project_with(document), &history, &RealFileOps);
+    let result = write_project_v5(&dir, &project_with(document), &history, &RealFileOps);
     assert_eq!(result, Ok(()), "保存できる");
 
     let project = read_json(&dir, "project.json");
-    assert_eq!(project["schema_version"], json!(4));
+    assert_eq!(project["schema_version"], json!(5));
     assert_eq!(
         history_header(&dir),
         vec![
-            0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 0x04, 0x00, 0x00, 0x00
+            0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 0x05, 0x00, 0x00, 0x00
         ]
     );
     let base = |id: u64, role: &str, name: &str| {
@@ -3651,6 +3644,8 @@ fn v2_project_json_has_the_documented_analysis_keys() {
     };
     let expected = json!({
         "next_track_id": 4,
+        "key": null,
+        "auto_pitch": null,
         "tracks": [
             with_analysis(base(1, "CoverVocal", "vocal"), json!({
                 "frames": FRAMES_HEX,
@@ -3725,6 +3720,7 @@ fn history_writes_an_unchanged_phrase_once_and_shares_it_on_read() {
     let edited_note2 = Note {
         center: Layered {
             base: Cents(7100.0),
+            auto: None,
             manual: Some(Cents(7050.0)),
         },
         ..note2()
@@ -3797,7 +3793,7 @@ fn phrase_and_track_hashes_are_the_blake3_of_their_compact_json() {
             second_hash.clone(): parse(&second_text)
         },
         "tracks": { track_hash.clone(): parse(&track_text) },
-        "versions": [ { "next_track_id": 2, "tracks": [ track_hash ] } ],
+        "versions": [ { "next_track_id": 2, "tracks": [ track_hash ], "key": null, "auto_pitch": null } ],
         "current": 0
     });
     assert_eq!(read_history_json(&dir), expected);
@@ -3820,7 +3816,7 @@ fn p3_golden_bytes_of_a_track_with_analysis() {
         .map(|(hash, text)| format!("\"{hash}\":{text}"))
         .collect();
     let history = format!(
-        "{{\"phrases\":{{{}}},\"tracks\":{{\"{track_hash}\":{track_text}}},\"versions\":[{{\"next_track_id\":2,\"tracks\":[\"{track_hash}\"]}}],\"current\":0}}",
+        "{{\"phrases\":{{{}}},\"tracks\":{{\"{track_hash}\":{track_text}}},\"versions\":[{{\"next_track_id\":2,\"tracks\":[\"{track_hash}\"],\"key\":null,\"auto_pitch\":null}}],\"current\":0}}",
         phrase_entries.join(",")
     );
     assert_golden(
@@ -3834,7 +3830,7 @@ fn p3_golden_bytes_of_a_track_with_analysis() {
 }
 
 const GOLDEN_TRACK_WITH_ANALYSIS_PROJECT: &str = r#"{
-  "schema_version": 4,
+  "schema_version": 5,
   "sources": [
     {
       "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -3961,7 +3957,9 @@ const GOLDEN_TRACK_WITH_ANALYSIS_PROJECT: &str = r#"{
           ]
         }
       }
-    ]
+    ],
+    "key": null,
+    "auto_pitch": null
   },
   "view": {
     "pixels_per_second": 100.0,
@@ -4055,7 +4053,7 @@ fn open_history_with_track_edit(label: &str, edit: &dyn Fn(&mut Value)) -> Opene
     }
     written["tracks"]["edited"] = track;
     written["versions"][0]["tracks"][0] = json!("edited");
-    write_history(&dir, 4, &written);
+    write_history(&dir, 5, &written);
     open_ok(&dir)
 }
 
@@ -4202,7 +4200,8 @@ fn invalid_analysis_cases() -> Vec<(String, TrackEdit)> {
     }
     for layer in ["center", "modulation_scale", "drift_scale", "gain_db"] {
         cases.push(edit_case(
-            format!("{layer}.auto が null でない"),
+            // `center` は範囲の外 (`center.base` は 6900 なので 1.0 は 1200 セントより遠い)、ほかの層は `null` でない
+            format!("{layer}.auto が 1.0 (center は範囲の外、ほかの層は null でない)"),
             move |t| note_of(t, 0, 0)[layer]["auto"] = json!(1.0),
         ));
         cases.push(edit_case(format!("{layer}.base が null"), move |t| {
@@ -4447,12 +4446,13 @@ fn downgrade_to_v1(dir: &Path) {
 }
 
 #[test]
-fn a_v1_project_opens_without_analysis_and_saves_as_v4() {
+fn a_v1_project_opens_without_analysis_and_saves_as_v5() {
     let tmp = TempDir::new("v8");
     let dir = tmp.path().join("song.voxproj");
     let history = history_of(&[0.0, 1.0], 1);
-    let result = write_project_v4(&dir, &project_with(doc(1.0)), &history, &RealFileOps);
+    let result = write_project_v5(&dir, &project_with(doc(1.0)), &history, &RealFileOps);
     assert_eq!(result, Ok(()));
+    strip_key_and_auto_pitch(&dir);
     downgrade_to_v1(&dir);
     // 前提: 版 1 の形になっている
     let project = read_json(&dir, "project.json");
@@ -4477,19 +4477,19 @@ fn a_v1_project_opens_without_analysis_and_saves_as_v4() {
     assert_eq!(read.current, 1);
     assert_eq!(read.versions[read.current - 1].tracks()[0].volume_db, 0.0);
 
-    // 保存すると版 4 で書かれる
+    // 保存すると版 5 で書かれる
     let resaved = tmp.path().join("resaved.voxproj");
-    let result = write_project_v4(&resaved, &opened.project, &read, &RealFileOps);
+    let result = write_project_v5(&resaved, &opened.project, &read, &RealFileOps);
     assert_eq!(result, Ok(()));
     assert_eq!(
         read_json(&resaved, "project.json")["schema_version"],
-        json!(4)
+        json!(5)
     );
     assert_eq!(
         read_json(&resaved, "project.json")["pitch_marks"],
         json!([])
     );
-    assert_eq!(&history_header(&resaved)[8..], &[4, 0, 0, 0]);
+    assert_eq!(&history_header(&resaved)[8..], &[5, 0, 0, 0]);
     assert!(read_json(&resaved, "project.json")["document"]["tracks"][0]["analysis"].is_null());
     assert!(read_history_json(&resaved)["phrases"].is_object());
     let reopened = open_ok(&resaved);
@@ -6318,20 +6318,20 @@ mod f046 {
         assert_eq!(opened.project.pitch_marks, Vec::<PitchMarksHash>::new());
         assert!(opened.history.is_some(), "編集履歴を読める");
         let migrations = Migrations::default();
-        assert_eq!(migrations.current_version(), 4);
+        assert_eq!(migrations.current_version(), 5);
         assert_eq!(
             migrations.migrate_history(history_before.clone(), 2),
             history_before,
             "history.bin の JSON は移行で変わらない"
         );
-        // 版 2 の project.json を移行すると `pitch_marks` が `[]`、版が 4
+        // 版 2 の project.json を移行すると `pitch_marks` が `[]`、版が 5
         let migrated = migrations.migrate_project(project, 2);
         assert_eq!(migrated["pitch_marks"], json!([]));
-        assert_eq!(migrated["schema_version"], json!(4));
+        assert_eq!(migrated["schema_version"], json!(5));
     }
 
     #[test]
-    fn saving_an_opened_v2_project_writes_version_4_with_an_empty_pitch_marks_array() {
+    fn saving_an_opened_v2_project_writes_version_5_with_an_empty_pitch_marks_array() {
         let (tmp, dir) = saved_with_marks("f046-v2-resave");
         downgrade_to_v2(&dir);
         let opened = open_ok(&dir);
@@ -6339,14 +6339,14 @@ mod f046 {
 
         let resaved = tmp.path().join("resaved.voxproj");
         assert_eq!(
-            write_project(&resaved, &opened.project, &history, &RealFileOps, 4),
+            write_project(&resaved, &opened.project, &history, &RealFileOps, 5),
             Ok(())
         );
 
         let project = read_json(&resaved, "project.json");
-        assert_eq!(project["schema_version"], json!(4));
+        assert_eq!(project["schema_version"], json!(5));
         assert_eq!(project["pitch_marks"], json!([]));
-        assert_eq!(&history_header(&resaved)[8..], &[4, 0, 0, 0]);
+        assert_eq!(&history_header(&resaved)[8..], &[5, 0, 0, 0]);
     }
 
     // ---- P8: 開くときに読む (`read_project_pitch_marks`) ----
@@ -7225,12 +7225,12 @@ fn ns15_a_curve_and_a_boundary_mark_round_trip() {
     let data = project_with(document);
     let (_tmp, dir) = save_to_new_dir("ns15", &data, &history);
 
-    // 保存したファイルの版が 4
-    assert_eq!(read_json(&dir, "project.json")["schema_version"], json!(4));
+    // 保存したファイルの版が 5
+    assert_eq!(read_json(&dir, "project.json")["schema_version"], json!(5));
     assert_eq!(
         history_header(&dir),
         vec![
-            0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 0x04, 0x00, 0x00, 0x00
+            0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 0x05, 0x00, 0x00, 0x00
         ]
     );
     // 書かれた形: 区間の配列、点は [元音源時刻, 相対値]
@@ -7369,8 +7369,9 @@ fn ns16_v1_v2_v3_projects_open_as_v4() {
     let tmp = TempDir::new("ns16-v1");
     let dir = tmp.path().join("song.voxproj");
     let history = history_of(&[0.0, 1.0, 2.0], 2);
-    let result = write_project_v4(&dir, &project_with(doc(2.0)), &history, &RealFileOps);
+    let result = write_project_v5(&dir, &project_with(doc(2.0)), &history, &RealFileOps);
     assert_eq!(result, Ok(()));
+    strip_key_and_auto_pitch(&dir);
     downgrade_to_v1(&dir);
     assert_eq!(read_json(&dir, "project.json")["schema_version"], json!(1));
     let opened = open_ok(&dir);
@@ -7654,34 +7655,657 @@ fn ns17_the_boundary_values_of_a_curve_override_open() {
     }
 }
 
+// ---- f060: キーと補正の記録 (`key`・`auto_pitch`)、`center.auto`、保存形式の版 5 ----
+// 期待値は feature doc (f060) の `### 保存形式の版 5` と KA8〜KA11 の literal。
+
+/// 保存形式の版 5 で `write_project` を呼ぶ (f060 の保存の版)。
+fn write_project_v5(
+    dir: &Path,
+    data: &ProjectData,
+    history: &HistoryData,
+    fs: &dyn FileOps,
+) -> Result<(), SaveError> {
+    write_project(dir, data, history, fs, 5)
+}
+
+/// `saved` の版 5 版。 音量が `volumes` の履歴を、版 5 で保存済み。
+fn saved_v5(label: &str, volumes: &[f64], current: usize) -> (TempDir, PathBuf) {
+    let tmp = TempDir::new(label);
+    let dir = tmp.path().join("song.voxproj");
+    let result = write_project_v5(
+        &dir,
+        &project_with(doc(volumes[current])),
+        &history_of(volumes, current),
+        &RealFileOps,
+    );
+    assert_eq!(result, Ok(()), "保存できる");
+    (tmp, dir)
+}
+
+fn musical_key(tonic: u8, mode: KeyMode) -> MusicalKey {
+    let key = MusicalKey::new(tonic, mode);
+    assert!(key.is_some(), "キーを作れる: {tonic}");
+    key.unwrap()
+}
+
+/// 音符 1 (`center.base` は 6900) の `center.auto` を `auto` にした音符。
+fn note1_with_center_auto(auto: Option<f64>) -> Note {
+    let note = note1();
+    Note {
+        center: Layered {
+            auto: auto.map(Cents),
+            ..note.center
+        },
+        ..note
+    }
+}
+
+/// キー・補正の記録・音符 1 の `center.auto` を組にしたドキュメント (音符 2 は今のまま)。
+fn f060_document(
+    key: Option<MusicalKey>,
+    record: Option<AutoPitchRecord>,
+    center_auto: Option<f64>,
+) -> Document {
+    let analysis = analysis_of(
+        vec![
+            phrase_of(vec![note1_with_center_auto(center_auto)]),
+            phrase_of(vec![note2()]),
+        ],
+        3,
+    );
+    doc_with_analysis(Some(analysis))
+        .with_key(key)
+        .with_auto_pitch(record)
+}
+
+/// 検査の土台にするキーと補正の記録: `B minor`、`{key: Some(C major), reanalyzed: true}`。
+fn f060_base_document() -> Document {
+    f060_document(
+        Some(musical_key(11, KeyMode::Minor)),
+        Some(AutoPitchRecord {
+            key: Some(musical_key(0, KeyMode::Major)),
+            reanalyzed: true,
+        }),
+        Some(7000.0),
+    )
+}
+
 #[test]
-fn ns18_version_5_is_newer() {
-    // 版 4 は開ける (境界の対照)
-    let (_tmp, dir) = saved_v4("ns18-ok", &[0.0, 1.0], 1);
+fn v5_round_trips_key_auto_pitch_and_center_auto() {
+    let keys = [
+        None,
+        Some(musical_key(0, KeyMode::Major)),
+        Some(musical_key(11, KeyMode::Minor)),
+    ];
+    let records = [
+        None,
+        Some(AutoPitchRecord {
+            key: Some(musical_key(0, KeyMode::Major)),
+            reanalyzed: false,
+        }),
+        Some(AutoPitchRecord {
+            key: None,
+            reanalyzed: true,
+        }),
+    ];
+    // 音符 1 の `center.base` 6900 + 1200
+    let center_autos = [None, Some(8100.0)];
+    let mut combinations = Vec::new();
+    for key in keys {
+        for record in records {
+            for center_auto in center_autos {
+                combinations.push(f060_document(key, record, center_auto));
+            }
+        }
+    }
+    assert_eq!(combinations.len(), 18);
+
+    // 組ごとに保存して開く (編集履歴は、何もない版と、その組の版)
+    for (index, document) in combinations.iter().enumerate() {
+        let history = HistoryData {
+            versions: vec![f060_document(None, None, None), document.clone()],
+            current: 1,
+        };
+        let data = project_with(document.clone());
+        let (_tmp, dir) = save_to_new_dir("v5-round-trip", &data, &history);
+        let opened = open_ok(&dir);
+        assert_eq!(opened.project, data, "組 {index} の project.json");
+        assert_eq!(opened.history, Some(history), "組 {index} の history.bin");
+        assert_eq!(opened.project.document.key(), document.key());
+        assert_eq!(opened.project.document.auto_pitch(), document.auto_pitch());
+    }
+
+    // 編集履歴のすべての版 (18 の組) が、版ごとに同じ値で戻る
+    let history = HistoryData {
+        versions: combinations.clone(),
+        current: 17,
+    };
+    let data = project_with(combinations[17].clone());
+    let (_tmp, dir) = save_to_new_dir("v5-round-trip-all", &data, &history);
+    let opened = open_ok(&dir);
+    assert_eq!(opened.project, data);
+    assert_eq!(opened.history, Some(history));
+
+    // 保存したファイルの版が 5、書かれた形
+    assert_eq!(read_json(&dir, "project.json")["schema_version"], json!(5));
+    assert_eq!(
+        history_header(&dir),
+        vec![
+            0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 0x05, 0x00, 0x00, 0x00
+        ]
+    );
+    let project = read_json(&dir, "project.json");
+    // 最後の組: `B minor`、補正の記録は `{key: None, reanalyzed: true}`、`center.auto` は 8100
+    assert_eq!(
+        project["document"]["key"],
+        json!({ "tonic": 11, "mode": "minor" })
+    );
+    assert_eq!(
+        project["document"]["auto_pitch"],
+        json!({ "key": null, "reanalyzed": true })
+    );
+    assert_eq!(
+        project["document"]["tracks"][0]["analysis"]["phrases"][0]["notes"][0]["center"],
+        json!({ "base": 6900.0, "auto": 8100.0, "manual": null })
+    );
+    let written = read_history_json(&dir);
+    assert_eq!(written["versions"][1]["key"], Value::Null);
+    assert_eq!(written["versions"][1]["auto_pitch"], Value::Null);
+    assert_eq!(
+        written["versions"][17]["key"],
+        json!({ "tonic": 11, "mode": "minor" })
+    );
+    assert_eq!(
+        written["versions"][2]["auto_pitch"],
+        json!({ "key": { "tonic": 0, "mode": "major" }, "reanalyzed": false })
+    );
+    assert_eq!(
+        written["versions"][4]["auto_pitch"],
+        json!({ "key": null, "reanalyzed": true })
+    );
+}
+
+/// 版 4 以前の形にするため、`project.json` の `document` と `history.bin` の `versions[]` から `key` と `auto_pitch` を除く。
+/// `history.bin` のヘッダーの版は変えない。
+fn strip_key_and_auto_pitch(dir: &Path) {
+    edit_json(dir, "project.json", |project| {
+        let document = project["document"].as_object_mut().expect("document");
+        assert!(document.remove("key").is_some());
+        assert!(document.remove("auto_pitch").is_some());
+    });
+    let header = history_header(dir);
+    let version = u32::from_le_bytes([header[8], header[9], header[10], header[11]]);
+    let mut history = read_history_json(dir);
+    for item in history["versions"].as_array_mut().expect("versions は配列") {
+        let item = item.as_object_mut().expect("版はオブジェクト");
+        assert!(item.remove("key").is_some());
+        assert!(item.remove("auto_pitch").is_some());
+    }
+    write_history(dir, version, &history);
+}
+
+/// 編集履歴 (何もない版、解析結果を持つ版) を持つ、キーなし・補正の記録なしのドキュメントの組。
+fn f060_old_project() -> (Document, HistoryData) {
+    let expected_document = doc_with_analysis(Some(two_phrase_analysis()));
+    let expected_history = HistoryData {
+        versions: vec![doc_with_analysis(None), expected_document.clone()],
+        current: 1,
+    };
+    (expected_document, expected_history)
+}
+
+#[test]
+fn v1_to_v4_projects_migrate_to_v5() {
+    let (expected_document, expected_history) = f060_old_project();
+    // 版 4・3・2: 音符を持つ (その版にないキーを除いた形にして開く)
+    for version in [4u32, 3, 2] {
+        let tmp = TempDir::new("v5-from-old");
+        let dir = tmp.path().join("song.voxproj");
+        let result = write_project(
+            &dir,
+            &project_with(expected_document.clone()),
+            &expected_history,
+            &RealFileOps,
+            version,
+        );
+        assert_eq!(result, Ok(()), "保存できる");
+        strip_key_and_auto_pitch(&dir);
+        if version < 4 {
+            strip_boundaries_edited(&dir, version);
+        }
+        edit_json(&dir, "project.json", |project| {
+            project["schema_version"] = json!(version);
+            if version == 2 {
+                project.as_object_mut().unwrap().remove("pitch_marks");
+            }
+        });
+        // 前提: 版 `version` の形になっている
+        let before = read_json(&dir, "project.json");
+        assert_eq!(before["schema_version"], json!(version));
+        assert!(before["document"].get("key").is_none());
+        assert!(before["document"].get("auto_pitch").is_none());
+        assert!(read_history_json(&dir)["versions"][0].get("key").is_none());
+        assert_eq!(&history_header(&dir)[8..], &[version as u8, 0, 0, 0]);
+
+        let opened = open_ok(&dir);
+
+        assert_eq!(opened.project.document.key(), None, "版 {version}");
+        assert_eq!(opened.project.document.auto_pitch(), None, "版 {version}");
+        assert_eq!(opened.project.document, expected_document, "版 {version}");
+        for note in notes_of(&opened.project.document) {
+            assert_eq!(note.center.auto, None, "版 {version}");
+            assert_eq!(note.modulation_scale.auto, None, "版 {version}");
+            assert_eq!(note.drift_scale.auto, None, "版 {version}");
+            assert_eq!(note.gain_db.auto, None, "版 {version}");
+        }
+        // 編集履歴の版の数が変わらない
+        let history = opened.history.expect("編集履歴を読める");
+        assert_eq!(history.versions.len(), 2, "版 {version}");
+        assert_eq!(history.current, 1, "版 {version}");
+        assert_eq!(history, expected_history, "版 {version}");
+        for document in &history.versions {
+            assert_eq!(document.key(), None, "版 {version}");
+            assert_eq!(document.auto_pitch(), None, "版 {version}");
+        }
+    }
+
+    // 版 1: 音符を持たない。 編集履歴の版の数が変わらない
+    let tmp = TempDir::new("v5-from-v1");
+    let dir = tmp.path().join("song.voxproj");
+    let history = history_of(&[0.0, 1.0, 2.0], 2);
+    let result = write_project_v4(&dir, &project_with(doc(2.0)), &history, &RealFileOps);
+    assert_eq!(result, Ok(()));
+    strip_key_and_auto_pitch(&dir);
+    downgrade_to_v1(&dir);
+    assert_eq!(read_json(&dir, "project.json")["schema_version"], json!(1));
+    let opened = open_ok(&dir);
+    assert_eq!(opened.project.document, doc(2.0));
+    assert_eq!(opened.project.document.key(), None);
+    assert_eq!(opened.project.document.auto_pitch(), None);
+    let read = opened.history.expect("編集履歴を読める");
+    assert_eq!(read.versions.len(), 3);
+    assert_eq!(read.current, 2);
+    assert_eq!(read, history);
+}
+
+#[test]
+fn the_v4_to_v5_migrations_add_null_key_and_auto_pitch() {
+    let project = json!({
+        "schema_version": 4,
+        "document": { "next_track_id": 2, "tracks": [] },
+        "view": {}
+    });
+    assert_eq!(
+        migrate_project_v4_to_v5(project),
+        json!({
+            "schema_version": 4,
+            "document": { "next_track_id": 2, "tracks": [], "key": null, "auto_pitch": null },
+            "view": {}
+        }),
+        "document にだけ足し、ほかは変えない"
+    );
+    // 版 4 では未知のキーだった `key` と `auto_pitch` は null に置き換える
+    assert_eq!(
+        migrate_project_v4_to_v5(json!({ "document": { "key": 7, "auto_pitch": "x" } })),
+        json!({ "document": { "key": null, "auto_pitch": null } })
+    );
+    // 形が違うものはそのまま通す
+    assert_eq!(migrate_project_v4_to_v5(json!(7)), json!(7));
+    assert_eq!(migrate_project_v4_to_v5(json!({})), json!({}));
+    assert_eq!(
+        migrate_project_v4_to_v5(json!({ "document": 3 })),
+        json!({ "document": 3 })
+    );
+
+    let history = json!({
+        "phrases": {},
+        "tracks": { "t1": { "id": 1, "analysis": null } },
+        "versions": [
+            { "next_track_id": 2, "tracks": ["t1"] },
+            { "next_track_id": 2, "tracks": ["t1"], "key": 1 },
+            5
+        ],
+        "current": 0
+    });
+    assert_eq!(
+        migrate_history_v4_to_v5(history),
+        json!({
+            "phrases": {},
+            "tracks": { "t1": { "id": 1, "analysis": null } },
+            "versions": [
+                { "next_track_id": 2, "tracks": ["t1"], "key": null, "auto_pitch": null },
+                { "next_track_id": 2, "tracks": ["t1"], "key": null, "auto_pitch": null },
+                5
+            ],
+            "current": 0
+        }),
+        "versions[] の各要素に足し、ほかは変えない (オブジェクトでないものも)"
+    );
+    assert_eq!(migrate_history_v4_to_v5(json!([1])), json!([1]));
+    assert_eq!(migrate_history_v4_to_v5(json!({})), json!({}));
+}
+
+/// 土台 (`f060_base_document`) を版 5 で保存し、`project.json` の `document` を `edit` で書き換えて開く。
+fn open_project_with_document_edit(
+    label: &str,
+    edit: &dyn Fn(&mut Value),
+) -> Result<OpenedProject, OpenError> {
+    let document = f060_base_document();
+    let history = HistoryData {
+        versions: vec![document.clone()],
+        current: 0,
+    };
+    let (_tmp, dir) = save_to_new_dir(label, &project_with(document), &history);
+    edit_json(&dir, "project.json", |project| {
+        edit(&mut project["document"])
+    });
+    open(&dir)
+}
+
+/// 版 0 (土台) と現在の版 1 (キーなし) の履歴を版 5 で保存し、`history.bin` の版 0 の項目を `edit` で書き換えて開く。
+/// 現在の版 (`project.json`) は書き換えない。
+fn open_history_with_version_edit(label: &str, edit: &dyn Fn(&mut Value)) -> OpenedProject {
+    let history = HistoryData {
+        versions: vec![f060_base_document(), f060_document(None, None, None)],
+        current: 1,
+    };
+    let (_tmp, dir) = save_to_new_dir(label, &project_with(history.versions[1].clone()), &history);
+    let mut written = read_history_json(&dir);
+    edit(&mut written["versions"][0]);
+    write_history(&dir, 5, &written);
+    open_ok(&dir)
+}
+
+/// `document` の JSON を書き換える不正の組。
+fn invalid_key_cases() -> Vec<(String, TrackEdit)> {
+    let mut cases = vec![
+        edit_case("key がない", |d| remove_key(d, "", "key")),
+        edit_case("auto_pitch がない", |d| remove_key(d, "", "auto_pitch")),
+        edit_case("key が配列", |d| d["key"] = json!([11, "minor"])),
+        edit_case("key が文字列", |d| d["key"] = json!("C major")),
+        edit_case("key.tonic がない", |d| remove_key(d, "/key", "tonic")),
+        edit_case("key.mode がない", |d| remove_key(d, "/key", "mode")),
+        edit_case("key.mode が null", |d| d["key"]["mode"] = Value::Null),
+        edit_case("key.mode が大文字", |d| {
+            d["key"]["mode"] = json!("Major")
+        }),
+        edit_case("auto_pitch が配列", |d| {
+            d["auto_pitch"] = json!([null, true])
+        }),
+        edit_case("auto_pitch.key がない", |d| {
+            remove_key(d, "/auto_pitch", "key")
+        }),
+        edit_case("auto_pitch.reanalyzed がない", |d| {
+            remove_key(d, "/auto_pitch", "reanalyzed")
+        }),
+        edit_case("auto_pitch.reanalyzed が数 1", |d| {
+            d["auto_pitch"]["reanalyzed"] = json!(1)
+        }),
+        edit_case("auto_pitch.reanalyzed が null", |d| {
+            d["auto_pitch"]["reanalyzed"] = Value::Null
+        }),
+        edit_case("auto_pitch.key.tonic がない", |d| {
+            remove_key(d, "/auto_pitch/key", "tonic")
+        }),
+    ];
+    for tonic in [json!(12), json!(-1), json!(1.5), json!("0"), json!(256)] {
+        let label = format!("key.tonic が {tonic}");
+        let tonic_of_key = tonic.clone();
+        cases.push(edit_case(label, move |d| {
+            d["key"]["tonic"] = tonic_of_key.clone()
+        }));
+        let label = format!("auto_pitch.key.tonic が {tonic}");
+        cases.push(edit_case(label, move |d| {
+            d["auto_pitch"]["key"]["tonic"] = tonic.clone()
+        }));
+    }
+    for mode in [json!("dorian"), json!(0)] {
+        let label = format!("key.mode が {mode}");
+        let mode_of_key = mode.clone();
+        cases.push(edit_case(label, move |d| {
+            d["key"]["mode"] = mode_of_key.clone()
+        }));
+        let label = format!("auto_pitch.key.mode が {mode}");
+        cases.push(edit_case(label, move |d| {
+            d["auto_pitch"]["key"]["mode"] = mode.clone()
+        }));
+    }
+    cases.push(edit_case("auto_pitch.reanalyzed が \"yes\"", |d| {
+        d["auto_pitch"]["reanalyzed"] = json!("yes")
+    }));
+    cases
+}
+
+/// トラックの JSON の音符 (フレーズ 0 の音符 0。 `center.base` は 6900) を書き換える不正の組。
+fn invalid_auto_cases() -> Vec<(String, TrackEdit)> {
+    vec![
+        edit_case("center.auto が \"x\"", |t| {
+            note_of(t, 0, 0)["center"]["auto"] = json!("x")
+        }),
+        edit_case("center.auto が base + 1200.000001", |t| {
+            note_of(t, 0, 0)["center"]["auto"] = json!(8100.000001)
+        }),
+        edit_case("center.auto が base - 1200.000001", |t| {
+            note_of(t, 0, 0)["center"]["auto"] = json!(5699.999999)
+        }),
+        edit_case("center.auto が配列", |t| {
+            note_of(t, 0, 0)["center"]["auto"] = json!([6900.0])
+        }),
+        edit_case("center.auto がない", |t| {
+            remove_key(note_of(t, 0, 0), "/center", "auto")
+        }),
+        edit_case("modulation_scale.auto が 1.0", |t| {
+            note_of(t, 0, 0)["modulation_scale"]["auto"] = json!(1.0)
+        }),
+        edit_case("drift_scale.auto が 1.0", |t| {
+            note_of(t, 0, 0)["drift_scale"]["auto"] = json!(1.0)
+        }),
+        edit_case("gain_db.auto が 0.0", |t| {
+            note_of(t, 0, 0)["gain_db"]["auto"] = json!(0.0)
+        }),
+    ]
+}
+
+#[test]
+fn v5_rejects_invalid_key_and_auto() {
+    // 対照: 書き換えない土台は、project.json でも history.bin でも開ける
+    let control = open_project_with_document_edit("v5-control", &|_| {});
+    assert!(control.is_ok(), "{control:?}");
+    let control = control.unwrap();
+    assert_eq!(control.project.document, f060_base_document());
+    let control = open_history_with_version_edit("v5-history-control", &|_| {});
+    assert!(control.history.is_some(), "{HISTORY_CORRUPT}");
+
+    let key_cases = invalid_key_cases();
+    assert_eq!(key_cases.len(), 29);
+    for (label, edit) in &key_cases {
+        let result = open_project_with_document_edit("v5-key-project", edit.as_ref());
+        assert_eq!(result.err(), Some(OpenError::CannotOpen), "{label}");
+    }
+    let auto_cases = invalid_auto_cases();
+    assert_eq!(auto_cases.len(), 8);
+    for (label, edit) in &auto_cases {
+        let result = open_project_with_track_edit("v5-auto-project", edit.as_ref());
+        assert_eq!(result.err(), Some(OpenError::CannotOpen), "{label}");
+    }
+
+    // history.bin の版の中にある同じ不正は「編集履歴を読み込めなかった」。 3 つで確かめる
+    let history_cases = vec![
+        edit_case("key.tonic が 12", |version| {
+            version["key"]["tonic"] = json!(12)
+        }),
+        edit_case("auto_pitch がない", |version| {
+            remove_key(version, "", "auto_pitch")
+        }),
+    ];
+    for (label, edit) in &history_cases {
+        let opened = open_history_with_version_edit("v5-history", edit.as_ref());
+        assert_eq!(volume_of(&opened), 0.0, "{label}");
+        assert_eq!(opened.history, None, "{label}: {HISTORY_CORRUPT}");
+    }
+    let out_of_range =
+        |track: &mut Value| note_of(track, 0, 0)["center"]["auto"] = json!(8100.000001);
+    let opened = open_history_with_track_edit("v5-history-center-auto", &out_of_range);
+    assert_eq!(
+        opened.history, None,
+        "center.auto が範囲の外: {HISTORY_CORRUPT}"
+    );
+
+    // 開ける境界: tonic は 0 と 11、center.auto は base ± 1200 ちょうど
+    for tonic in [0u8, 11] {
+        let edit = move |document: &mut Value| {
+            document["key"]["tonic"] = json!(tonic);
+            document["auto_pitch"]["key"]["tonic"] = json!(tonic);
+        };
+        let opened = open_project_with_document_edit("v5-tonic-boundary", &edit);
+        assert!(opened.is_ok(), "tonic {tonic}: {opened:?}");
+        let document = opened.unwrap().project.document;
+        assert_eq!(document.key().map(MusicalKey::tonic), Some(tonic));
+        assert_eq!(
+            document
+                .auto_pitch()
+                .and_then(|record| record.key)
+                .map(MusicalKey::tonic),
+            Some(tonic)
+        );
+        let opened = open_history_with_version_edit("v5-tonic-boundary-history", &edit);
+        let history = opened.history.expect("編集履歴を読める");
+        assert_eq!(
+            history.versions[0].key().map(MusicalKey::tonic),
+            Some(tonic)
+        );
+    }
+    for (written, expected) in [(8100.0, Cents(8100.0)), (5700.0, Cents(5700.0))] {
+        let edit = move |track: &mut Value| note_of(track, 0, 0)["center"]["auto"] = json!(written);
+        for analysis in read_analysis_both_ways("v5-auto-boundary", &edit) {
+            let note = &analysis.phrases[0].notes()[0];
+            assert_eq!(note.center.auto, Some(expected), "{written}");
+        }
+    }
+    // 未知のキーは無視する
+    let opened = open_project_with_document_edit("v5-unknown-key", &|document| {
+        document["key"]["extra"] = json!(1);
+        document["auto_pitch"]["extra"] = json!("x");
+    });
+    assert!(opened.is_ok(), "{opened:?}");
+}
+
+#[test]
+fn v6_is_newer_version() {
+    // 版 5 は開ける (境界の対照)
+    let (_tmp, dir) = saved_v5("v6-ok", &[0.0, 1.0], 1);
     let opened = open_ok(&dir);
     assert!(opened.history.is_some(), "{HISTORY_CORRUPT}");
 
-    // project.json の版が 5
-    let (_tmp, dir) = saved_v4("ns18-project", &[0.0], 0);
-    edit_json(&dir, "project.json", |v| v["schema_version"] = json!(5));
+    // project.json の版が 6
+    let (_tmp, dir) = saved_v5("v6-project", &[0.0], 0);
+    edit_json(&dir, "project.json", |v| v["schema_version"] = json!(6));
     assert_eq!(open(&dir).err(), Some(OpenError::NewerVersion));
 
-    // project.json は版 4 で、history.bin のヘッダーの版が 5
-    let (_tmp, dir) = saved_v4("ns18-history", &[0.0], 0);
-    set_history_header_version(&dir, 5);
+    // project.json は版 5 で、history.bin のヘッダーの版が 6
+    let (_tmp, dir) = saved_v5("v6-history", &[0.0], 0);
+    set_history_header_version(&dir, 6);
     assert_eq!(open(&dir).err(), Some(OpenError::NewerVersion));
 
     // 判定の順: project.json の不正は history.bin の版より先、新しい版は不正より先
-    let (_tmp, dir) = saved_v4("ns18-order", &[0.0], 0);
+    let (_tmp, dir) = saved_v5("v6-order", &[0.0], 0);
     edit_json(&dir, "project.json", |v| {
-        v["schema_version"] = json!(5);
+        v["schema_version"] = json!(6);
         v["document"]["tracks"][0]["name"] = json!("");
     });
     assert_eq!(open(&dir).err(), Some(OpenError::NewerVersion));
-    let (_tmp, dir) = saved_v4("ns18-order-2", &[0.0], 0);
+    let (_tmp, dir) = saved_v5("v6-order-2", &[0.0], 0);
     edit_json(&dir, "project.json", |v| {
         v["document"]["tracks"][0]["name"] = json!("")
     });
-    set_history_header_version(&dir, 5);
+    set_history_header_version(&dir, 6);
     assert_eq!(open(&dir).err(), Some(OpenError::CannotOpen));
+}
+
+/// 音符 1 の `gain_db.auto` だけを持たせたドキュメント。
+fn document_with_gain_db_auto(auto: Option<f64>) -> Document {
+    let note = note1();
+    let note = Note {
+        gain_db: Layered {
+            auto,
+            ..note.gain_db
+        },
+        ..note
+    };
+    let analysis = analysis_of(vec![phrase_of(vec![note])], 2);
+    doc_with_analysis(Some(analysis))
+}
+
+#[test]
+fn the_writer_refuses_an_auto_value_the_reader_would_reject() {
+    // 範囲の境界: 音符 1 の `center.base` は 6900。 +1200 ちょうど (8100) は書け、それを超えると書けない
+    let cases: [(&str, Document, bool); 7] = [
+        (
+            "center.auto が base + 1200 ちょうど",
+            f060_document(None, None, Some(6900.0 + 1200.0)),
+            true,
+        ),
+        (
+            "center.auto が base - 1200 ちょうど",
+            f060_document(None, None, Some(6900.0 - 1200.0)),
+            true,
+        ),
+        (
+            "center.auto が base + 1200.000001",
+            f060_document(None, None, Some(6900.0 + 1200.000001)),
+            false,
+        ),
+        (
+            "center.auto が base - 1200.000001",
+            f060_document(None, None, Some(6900.0 - 1200.000001)),
+            false,
+        ),
+        (
+            "center.auto が NaN",
+            f060_document(None, None, Some(f64::NAN)),
+            false,
+        ),
+        (
+            "gain_db.auto が Some(0.0)",
+            document_with_gain_db_auto(Some(0.0)),
+            false,
+        ),
+        (
+            "gain_db.auto が None (対照)",
+            document_with_gain_db_auto(None),
+            true,
+        ),
+    ];
+    for (label, document, writable) in cases {
+        // project.json
+        assert_eq!(
+            crate::project_format::encode_project(&project_with(document.clone()), 1).is_some(),
+            writable,
+            "encode_project: {label}"
+        );
+        // history.bin
+        let history = HistoryData {
+            versions: vec![document.clone()],
+            current: 0,
+        };
+        assert_eq!(
+            crate::project_format::encode_history(&history, 1).is_some(),
+            writable,
+            "encode_history: {label}"
+        );
+        // 保存の全体: 書けないなら保存が失敗し、何も作らない
+        let tmp = TempDir::new("auto-refusal");
+        let dir = tmp.path().join("song.voxproj");
+        let result = write_project(&dir, &project_with(document), &history, &RealFileOps, 1);
+        if writable {
+            assert_eq!(result, Ok(()), "write_project: {label}");
+        } else {
+            assert_eq!(
+                result,
+                Err(SaveError::WriteFailed),
+                "write_project: {label}"
+            );
+            assert!(!dir.exists(), "write_project (何も作らない): {label}");
+        }
+    }
 }

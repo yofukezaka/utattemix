@@ -1,8 +1,10 @@
 //! vox-model: ドキュメントのデータ型と不変条件。
 
 mod analysis;
+mod auto_pitch;
 mod curve;
 mod document;
+mod key;
 mod pitch_marks;
 mod source;
 mod time;
@@ -13,8 +15,10 @@ pub use analysis::{
     AnalysisFrames, AnalysisHash, ExpressionTag, FrameClass, Layered, Note, NoteId, OutputSpan,
     Phrase, TimingLayers, VocalAnalysis, group_phrases,
 };
+pub use auto_pitch::AutoPitchRecord;
 pub use curve::{CurveOverride, CurveSpan};
 pub use document::Document;
+pub use key::{KeyMode, MusicalKey};
 pub use pitch_marks::{PitchMarks, PitchMarksHash};
 pub use source::{Source, SourceHash};
 pub use time::{

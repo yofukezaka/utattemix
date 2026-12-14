@@ -200,7 +200,11 @@ mod tests {
     const TOLERANCE: f64 = 1e-9;
 
     fn layered(base: f64) -> Layered<f64> {
-        Layered { base, manual: None }
+        Layered {
+            base,
+            auto: None,
+            manual: None,
+        }
     }
 
     fn note(start: u64, end: u64) -> Note {
@@ -212,6 +216,7 @@ mod tests {
             },
             center: Layered {
                 base: Cents(6000.0),
+                auto: None,
                 manual: None,
             },
             modulation_scale: layered(1.0),

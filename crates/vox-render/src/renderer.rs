@@ -498,7 +498,11 @@ mod tests {
         use vox_model::{
             Cents, FrameCount, Layered, Note, NoteId, OutputSpan, TimingLayers, TrackFrame,
         };
-        let layered = |base| Layered { base, manual: None };
+        let layered = |base| Layered {
+            base,
+            auto: None,
+            manual: None,
+        };
         Note {
             id: NoteId(1),
             src: SourceRange {
@@ -507,6 +511,7 @@ mod tests {
             },
             center: Layered {
                 base: Cents(6000.0),
+                auto: None,
                 manual: None,
             },
             modulation_scale: layered(1.0),

@@ -182,12 +182,12 @@ impl Fixture {
     // ---- コンボボックス ----
 
     /// ラベル `label` が付いたコンボボックスの、選ばれている文言。 なければ `None`。
-    fn combo_text(&self, label: &str) -> Option<String> {
+    pub(super) fn combo_text(&self, label: &str) -> Option<String> {
         self.combo_node(label)
             .and_then(|node| node.accesskit_node().value())
     }
 
-    fn combo_node(&self, label: &str) -> Option<egui_kittest::Node<'_>> {
+    pub(super) fn combo_node(&self, label: &str) -> Option<egui_kittest::Node<'_>> {
         self.harness
             .root()
             .children_recursive()
@@ -196,7 +196,7 @@ impl Fixture {
     }
 
     /// 開いているポップアップの選択肢 (上から順)。
-    fn popup_choices(&self) -> Vec<egui_kittest::Node<'_>> {
+    pub(super) fn popup_choices(&self) -> Vec<egui_kittest::Node<'_>> {
         let popup = self
             .harness
             .root()

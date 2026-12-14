@@ -1,15 +1,18 @@
 //! ツールバー。 左から、履歴 (元に戻す・やり直す)、再生コントローラー (先頭へ・停止・再生 / 一時停止・ループ再生)、
-//! 表示 (再生位置・小節・BPM・拍子・キー)、右端に比較の部品を並べる。
+//! 表示 (再生位置・小節・BPM・拍子)、キーの選択、右端に比較の部品を並べる。
 //!
 //! ボタンはアイコンだけで、名前の文字は描かない。 名前は読み上げの名前とツールチップで出す (`named_button`)。
-//! アイコンはフォントの記号に頼らず、図形で描く。 小節・BPM・拍子・キーと比較の部品は Phase 1 では値がないため、
-//! 置き場所だけを作り、キーの選択と比較の部品は無効にする。 押されたボタンは `ToolbarCommand` として返し、
+//! アイコンはフォントの記号に頼らず、図形で描く。 小節・BPM・拍子と比較の部品は Phase 1 では値がないため、
+//! 置き場所だけを作り、比較の部品は無効にする。 キーの選択は有効で、選んだキーを `SetKey` として返す。
+//! 押されたボタンは `ToolbarCommand` として返し、
 //! 実行はアプリが行う (この部品は `Session` に触れない)。
 
 use eframe::egui::{
     self, Align, Color32, CornerRadius, Layout, Margin, Painter, Rect, Shape, Stroke, Ui, pos2,
     vec2,
 };
+
+use vox_core::MusicalKey;
 
 use crate::named_button;
 use crate::theme;
@@ -31,9 +34,12 @@ const PLAY_BUTTON_CORNER_RADIUS: u8 = 4;
 const PLAY_BUTTON_FILL: Color32 = theme::ACCENT;
 const PLAY_BUTTON_FILL_HOVERED: Color32 = Color32::from_rgb(0xFF, 0xB2, 0x6A);
 const PLAY_BUTTON_FILL_PRESSED: Color32 = Color32::from_rgb(0xE0, 0x86, 0x30);
-/// 小節・BPM・拍子・キーの、値がないときの表示。
+/// 小節・拍子の、値がないときの表示。 BPM は `NO_BPM`。
 const NO_VALUE: &str = "—";
 const NO_BPM: &str = "— BPM";
+/// キーがないときの表示と、キーの選択の読み上げの名前。
+const NO_KEY: &str = "キーなし";
+const KEY_NAME: &str = "キー";
 /// 比較対象の選択肢。 先頭が選んでいる状態。 Phase 1 では選択を無効にする。
 const COMPARE_TARGETS: [&str; 3] = ["比較なし", "補正前", "オリジナル"];
 /// アイコンの線の太さ (px)。
@@ -48,6 +54,8 @@ pub struct ToolbarState {
     pub looping: bool,
     /// 再生位置の表示 (`m:ss.mmm`)。
     pub position: String,
+    /// ドキュメントのキー。 `None` は「キーなし」。
+    pub key: Option<MusicalKey>,
 }
 
 /// ツールバーで押されたボタン。
@@ -60,6 +68,8 @@ pub enum ToolbarCommand {
     PlayPause,
     /// ループ再生を、指定した状態にする。
     SetLoop(bool),
+    /// キーを、指定したキー (`None` は「キーなし」) にする。
+    SetKey(Option<MusicalKey>),
 }
 
 /// ボタンのアイコン。
@@ -113,16 +123,9 @@ pub fn show(ui: &mut Ui, state: &ToolbarState) -> Option<ToolbarCommand> {
         readout(ui, NO_VALUE, 0.0);
         readout(ui, NO_BPM, 0.0);
         readout(ui, NO_VALUE, 0.0);
-        ui.add_enabled_ui(false, |ui| {
-            egui::ComboBox::from_id_salt("key_select")
-                .selected_text(NO_VALUE)
-                .width(40.0)
-                .show_ui(ui, |ui| {
-                    ui.label(NO_VALUE);
-                })
-                .response
-                .accessible_name("キー");
-        });
+        if let Some(key) = key_select(ui, state.key) {
+            command = Some(ToolbarCommand::SetKey(key));
+        }
 
         // 右端: 比較の部品。 右から左へ置くため、チェック、選択、文字の順に加える
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -144,6 +147,45 @@ pub fn show(ui: &mut Ui, state: &ToolbarState) -> Option<ToolbarCommand> {
         });
     });
     command
+}
+
+/// キーの表示。 `None` は「キーなし」。
+fn key_text(key: Option<MusicalKey>) -> &'static str {
+    key.map_or(NO_KEY, MusicalKey::name)
+}
+
+/// キーの選択を描く。 一覧は「キーなし」と 24 種のキーで、選ばれたキー (`None` は「キーなし」) を返す。
+/// すでに選んでいるキーを選んでも返さない。 選択の幅は、一覧の最も長い名前が切れない幅にして、
+/// 選ぶ名前が変わっても後ろの部品が動かないようにする。
+fn key_select(ui: &mut Ui, current: Option<MusicalKey>) -> Option<Option<MusicalKey>> {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let widest = std::iter::once(NO_KEY)
+        .chain(MusicalKey::ALL.iter().map(|key| key.name()))
+        .map(|name| {
+            ui.painter()
+                .layout_no_wrap(name.to_string(), font.clone(), Color32::WHITE)
+                .size()
+                .x
+        })
+        .fold(0.0_f32, f32::max);
+    let spacing = ui.spacing();
+    let width = widest + spacing.icon_width + spacing.icon_spacing + spacing.button_padding.x * 2.0;
+    let mut chosen = None;
+    egui::ComboBox::from_id_salt("key_select")
+        .selected_text(key_text(current))
+        .width(width)
+        .show_ui(ui, |ui| {
+            let none = std::iter::once(None);
+            for key in none.chain(MusicalKey::ALL.iter().copied().map(Some)) {
+                let is_selected = key == current;
+                if ui.selectable_label(is_selected, key_text(key)).clicked() && !is_selected {
+                    chosen = Some(key);
+                }
+            }
+        })
+        .response
+        .accessible_name(KEY_NAME);
+    chosen
 }
 
 /// 名前が `name` のアイコンのボタンを 28 × 24 px で置き、押されたかを返す。 再生のボタン (再生・一時停止) は、

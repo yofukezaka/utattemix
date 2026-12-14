@@ -140,7 +140,8 @@ fn b1_toolbar_has_the_parts_in_order() {
         .collect();
     dashes.sort_by(|a, b| a.left().total_cmp(&b.left()));
     assert_eq!(dashes.len(), 2, "小節と拍子の `—`");
-    let key = fixture.combo_with_value("—").map(|node| node.rect());
+    // キーの選択は有効で、キーがないときは `キーなし` を選んでいる
+    let key = fixture.combo_with_value("キーなし").map(|node| node.rect());
     let key = must(key, "キーの選択");
     assert!(position.right() < dashes[0].left(), "小節は再生位置の右");
     assert!(dashes[0].right() < bpm.left(), "BPM は小節の右");
@@ -431,13 +432,17 @@ fn b5_readouts_show_placeholders() {
     let check = |fixture: &Fixture, when: &str| {
         assert_eq!(fixture.label_count("0:00.000"), 1, "{when}: 再生位置");
         assert_eq!(fixture.label_count("— BPM"), 1, "{when}: BPM");
-        // 小節と拍子の `—` は 2 つのラベル、キーの `—` は無効の選択
+        // 小節と拍子の `—` は 2 つのラベル。 キーは `—` ではなく、有効な選択で `キーなし` を選んでいる
         assert_eq!(fixture.painted_label_count("—"), 2, "{when}: 小節と拍子");
-        let key = fixture.combo_with_value("—");
+        assert!(
+            fixture.combo_with_value("—").is_none(),
+            "{when}: `—` を選んでいる選択はない"
+        );
+        let key = fixture.combo_with_value("キーなし");
         assert!(key.is_some(), "{when}: キーの選択がある");
         assert!(
-            key.is_some_and(|node| node.accesskit_node().is_disabled()),
-            "{when}: キーの選択は無効"
+            key.is_some_and(|node| !node.accesskit_node().is_disabled()),
+            "{when}: キーの選択は有効"
         );
     };
     fixture.harness.run_steps(3);
@@ -559,7 +564,8 @@ fn b9_saving_keeps_the_other_panel_values() {
 fn b12_only_the_expected_toolbar_parts_are_enabled() {
     let mut fixture = Fixture::new("tb-b12");
     fixture.harness.run_steps(3);
-    let base = ["先頭へ", "停止", "再生", "ループ再生"];
+    // キーの選択は選んでいる文言 (キーがないときは `キーなし`) を名前とする
+    let base = ["先頭へ", "停止", "再生", "ループ再生", "キーなし"];
     // 履歴 0 件
     assert_eq!(fixture.history(), 0);
     let expected: std::collections::BTreeSet<String> =

@@ -15,10 +15,11 @@ use serde::de::{Deserializer, MapAccess, Visitor};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use vox_model::{
-    AnalysisHash, Cents, CurveOverride, CurveSpan, Document, ExpressionTag, FrameCount,
-    FrameOffset, Layered, Note, NoteId, OutputSpan, PAN_MAX, PAN_MIN, PanelVisibility, Phrase,
-    PitchMarksHash, Seconds, Source, SourceFrame, SourceHash, SourceRange, TimingLayers, Track,
-    TrackFrame, TrackId, TrackRole, VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings, VocalAnalysis,
+    AnalysisHash, AutoPitchRecord, Cents, CurveOverride, CurveSpan, Document, ExpressionTag,
+    FrameCount, FrameOffset, KeyMode, Layered, MusicalKey, Note, NoteId, OutputSpan, PAN_MAX,
+    PAN_MIN, PanelVisibility, Phrase, PitchMarksHash, Seconds, Source, SourceFrame, SourceHash,
+    SourceRange, TimingLayers, Track, TrackFrame, TrackId, TrackRole, VOLUME_DB_MAX, VOLUME_DB_MIN,
+    ViewSettings, VocalAnalysis,
 };
 
 use crate::project::{HistoryData, ProjectData};
@@ -46,7 +47,7 @@ struct SourceJson {
     frames: u64,
 }
 
-/// 常に `null` で書き、`null` だけを読む値 (`auto`・`quantize`・`original`)。
+/// 常に `null` で書き、`null` だけを読む値 (`quantize`・`original`)。
 /// キーが欠けたとき・`null` 以外のときは誤りになる。
 struct Null;
 
@@ -94,11 +95,13 @@ struct TimingJson {
     manual: Option<SpanJson>,
 }
 
-/// 値の層。 `auto` は常に `null`。
+/// 値の層。 `auto` は `center` だけが `null` 以外を持てる (版 5)。 ほかの層の `auto` は `null` でなければ不正で、
+/// `center.auto` の範囲の検査は `note_from_json` が行う。 キーは必須 (欠けたら誤り)。
 #[derive(Serialize, Deserialize)]
 struct LayerJson {
     base: f64,
-    auto: Null,
+    #[serde(deserialize_with = "required_option")]
+    auto: Option<f64>,
     #[serde(deserialize_with = "required_option")]
     manual: Option<f64>,
 }
@@ -179,11 +182,40 @@ struct TrackJson<P> {
     analysis: Option<AnalysisJson<P>>,
 }
 
+/// キーの `mode`。 小文字の `major` か `minor` だけを受け付ける。
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum KeyModeJson {
+    Major,
+    Minor,
+}
+
+/// キー。 `tonic` は 0 以上 11 以下の整数 (範囲の検査は `key_from_json`)。
+#[derive(Serialize, Deserialize)]
+struct KeyJson {
+    tonic: u8,
+    mode: KeyModeJson,
+}
+
+/// 自動ピッチ補正の記録 (版 5)。
+#[derive(Serialize, Deserialize)]
+struct AutoPitchJson {
+    #[serde(deserialize_with = "required_option_object")]
+    key: Option<KeyJson>,
+    reanalyzed: bool,
+}
+
 #[derive(Serialize, Deserialize)]
 struct DocumentJson {
     next_track_id: i64,
     #[serde(deserialize_with = "objects")]
     tracks: Vec<TrackJson<PhraseJson>>,
+    /// 楽曲のキー (版 5)。 キーは必須 (欠けたら誤り)。
+    #[serde(deserialize_with = "required_option_object")]
+    key: Option<KeyJson>,
+    /// 自動ピッチ補正の記録 (版 5)。 キーは必須 (欠けたら誤り)。
+    #[serde(deserialize_with = "required_option_object")]
+    auto_pitch: Option<AutoPitchJson>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -224,6 +256,12 @@ struct ProjectJson {
 struct VersionJson {
     next_track_id: i64,
     tracks: Vec<String>,
+    /// 楽曲のキー (版 5)。 キーは必須 (欠けたら誤り)。
+    #[serde(deserialize_with = "required_option_object")]
+    key: Option<KeyJson>,
+    /// 自動ピッチ補正の記録 (版 5)。 キーは必須 (欠けたら誤り)。
+    #[serde(deserialize_with = "required_option_object")]
+    auto_pitch: Option<AutoPitchJson>,
 }
 
 /// `history.bin` の JSON。 `T` は `tracks` の値の型、`P` は `phrases` の値の型で、書く側は `TrackJson<String>` と
@@ -348,11 +386,24 @@ fn tag_from_name(name: &str) -> Option<ExpressionTag> {
     }
 }
 
-fn layer_json(base: f64, manual: Option<f64>) -> LayerJson {
-    LayerJson {
-        base,
-        auto: Null,
-        manual,
+fn layer_json(base: f64, auto: Option<f64>, manual: Option<f64>) -> LayerJson {
+    LayerJson { base, auto, manual }
+}
+
+fn key_json(key: MusicalKey) -> KeyJson {
+    KeyJson {
+        tonic: key.tonic(),
+        mode: match key.mode() {
+            KeyMode::Major => KeyModeJson::Major,
+            KeyMode::Minor => KeyModeJson::Minor,
+        },
+    }
+}
+
+fn auto_pitch_json(record: AutoPitchRecord) -> AutoPitchJson {
+    AutoPitchJson {
+        key: record.key.map(key_json),
+        reanalyzed: record.reanalyzed,
     }
 }
 
@@ -366,14 +417,41 @@ fn span_json(span: OutputSpan) -> Option<SpanJson> {
 
 /// 64 bit 符号付き整数に収まらない識別子と元音源時刻、長さは書けない (`None`)。
 fn note_json(note: &Note) -> Option<NoteJson> {
+    // 読む側 (`note_from_json`) が不正とするものは書かない。 `center.auto` は有限で `center.base` ± 1200 セント以内、
+    // ほかの層の `auto` は `None` だけ。 書けなければ `None` を返し、保存を失敗にする
+    if let Some(auto) = note.center.auto
+        && !(auto.0.is_finite()
+            && note.center.base.0 - 1200.0 <= auto.0
+            && auto.0 <= note.center.base.0 + 1200.0)
+    {
+        return None;
+    }
+    if note.modulation_scale.auto.is_some()
+        || note.drift_scale.auto.is_some()
+        || note.gain_db.auto.is_some()
+    {
+        return None;
+    }
     Some(NoteJson {
         id: i64::try_from(note.id.0).ok()?,
         src_start: i64::try_from(note.src.start.0).ok()?,
         src_end: i64::try_from(note.src.end.0).ok()?,
-        center: layer_json(note.center.base.0, note.center.manual.map(|cents| cents.0)),
-        modulation_scale: layer_json(note.modulation_scale.base, note.modulation_scale.manual),
-        drift_scale: layer_json(note.drift_scale.base, note.drift_scale.manual),
-        gain_db: layer_json(note.gain_db.base, note.gain_db.manual),
+        center: layer_json(
+            note.center.base.0,
+            note.center.auto.map(|cents| cents.0),
+            note.center.manual.map(|cents| cents.0),
+        ),
+        modulation_scale: layer_json(
+            note.modulation_scale.base,
+            note.modulation_scale.auto,
+            note.modulation_scale.manual,
+        ),
+        drift_scale: layer_json(
+            note.drift_scale.base,
+            note.drift_scale.auto,
+            note.drift_scale.manual,
+        ),
+        gain_db: layer_json(note.gain_db.base, note.gain_db.auto, note.gain_db.manual),
         confidence: note.confidence,
         tags: note
             .tags
@@ -488,6 +566,8 @@ fn document_json(document: &Document) -> Option<DocumentJson> {
             .iter()
             .map(|track| track_json(track, |phrase| phrase_json(phrase)))
             .collect::<Option<Vec<_>>>()?,
+        key: document.key().map(key_json),
+        auto_pitch: document.auto_pitch().map(auto_pitch_json),
     })
 }
 
@@ -554,6 +634,8 @@ pub(crate) fn encode_history(history: &HistoryData, schema_version: u32) -> Opti
         versions.push(VersionJson {
             next_track_id: i64::try_from(document.next_track_id().0).ok()?,
             tracks: keys,
+            key: document.key().map(key_json),
+            auto_pitch: document.auto_pitch().map(auto_pitch_json),
         });
     }
     let json = HistoryJson {
@@ -632,11 +714,44 @@ fn document_from_json(json: &DocumentJson, sources: &[Source]) -> Option<Documen
         })?;
         tracks.push(Arc::new(track));
     }
-    build_document(json.next_track_id, tracks)
+    build_document(
+        json.next_track_id,
+        tracks,
+        json.key.as_ref(),
+        json.auto_pitch.as_ref(),
+    )
 }
 
-/// 識別子が重ならず、`next_track_id` が 1 以上で最大の識別子より大きいときだけ作る。
-fn build_document(next_track_id: i64, tracks: Vec<Arc<Track>>) -> Option<Document> {
+/// キーを読む。 `tonic` が 11 を超えるときは `None`。
+fn key_from_json(json: &KeyJson) -> Option<MusicalKey> {
+    let mode = match json.mode {
+        KeyModeJson::Major => KeyMode::Major,
+        KeyModeJson::Minor => KeyMode::Minor,
+    };
+    MusicalKey::new(json.tonic, mode)
+}
+
+/// 識別子が重ならず、`next_track_id` が 1 以上で最大の識別子より大きく、キーと補正の記録の `tonic` が 11 以下のときだけ作る。
+fn build_document(
+    next_track_id: i64,
+    tracks: Vec<Arc<Track>>,
+    key: Option<&KeyJson>,
+    auto_pitch: Option<&AutoPitchJson>,
+) -> Option<Document> {
+    let key = match key {
+        Some(key) => Some(key_from_json(key)?),
+        None => None,
+    };
+    let auto_pitch = match auto_pitch {
+        Some(record) => Some(AutoPitchRecord {
+            key: match &record.key {
+                Some(key) => Some(key_from_json(key)?),
+                None => None,
+            },
+            reanalyzed: record.reanalyzed,
+        }),
+        None => None,
+    };
     let next_track_id = u64::try_from(next_track_id).ok().filter(|id| *id >= 1)?;
     let mut ids = HashSet::new();
     for track in &tracks {
@@ -644,7 +759,11 @@ fn build_document(next_track_id: i64, tracks: Vec<Arc<Track>>) -> Option<Documen
             return None;
         }
     }
-    Some(Document::from_parts(tracks, TrackId(next_track_id)))
+    Some(
+        Document::from_parts(tracks, TrackId(next_track_id))
+            .with_key(key)
+            .with_auto_pitch(auto_pitch),
+    )
 }
 
 /// 音符 1 つを読む。 識別子が 1 未満、`src_start` が `src_end` 以上、タイミングの `len` が 1 未満なら `None`。
@@ -663,11 +782,19 @@ fn note_from_json(json: &NoteJson) -> Option<Note> {
     if src_start >= src_end {
         return None;
     }
-    let layer = |layer: &LayerJson| Layered {
-        base: layer.base,
-        manual: layer.manual,
-    };
     let center = &json.center;
+    // `center.auto` は有限で、`center.base` から 1200 セント以内。 ほかの層の `auto` は `null` だけ
+    if let Some(auto) = center.auto
+        && !(auto.is_finite() && center.base - 1200.0 <= auto && auto <= center.base + 1200.0)
+    {
+        return None;
+    }
+    if json.modulation_scale.auto.is_some()
+        || json.drift_scale.auto.is_some()
+        || json.gain_db.auto.is_some()
+    {
+        return None;
+    }
     Some(Note {
         id: NoteId(u64::try_from(json.id).ok().filter(|id| *id >= 1)?),
         src: SourceRange {
@@ -676,11 +803,16 @@ fn note_from_json(json: &NoteJson) -> Option<Note> {
         },
         center: Layered {
             base: Cents(center.base),
+            auto: center.auto.map(Cents),
             manual: center.manual.map(Cents),
         },
         modulation_scale: scale_layer_from_json(&json.modulation_scale),
         drift_scale: scale_layer_from_json(&json.drift_scale),
-        gain_db: layer(&json.gain_db),
+        gain_db: Layered {
+            base: json.gain_db.base,
+            auto: None,
+            manual: json.gain_db.manual,
+        },
         confidence: json.confidence.clamp(0.0, 1.0),
         tags: json
             .tags
@@ -738,6 +870,7 @@ fn curve_override_from_json(
 fn scale_layer_from_json(layer: &LayerJson) -> Layered<f64> {
     Layered {
         base: 1.0,
+        auto: None,
         manual: layer.manual,
     }
 }
@@ -884,7 +1017,12 @@ pub(crate) fn parse_history(value: &Value, sources: &[Source]) -> Option<History
             };
             tracks.push(track);
         }
-        versions.push(build_document(version.next_track_id, tracks)?);
+        versions.push(build_document(
+            version.next_track_id,
+            tracks,
+            version.key.as_ref(),
+            version.auto_pitch.as_ref(),
+        )?);
     }
     Some(HistoryData { versions, current })
 }

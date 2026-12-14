@@ -23,7 +23,7 @@
 | ピッチカーブ | `PitchCurve` | 時間とともに変わる音高（セント）の列 |
 | 音符 | `Note` | ボーカル編集で操作する単位。開始・終了・音高を持つ |
 | フレーズ | `Phrase` | 無声区間で区切った音符のまとまり。 音符列の構造共有、編集履歴の重複除去、レンダリングのセグメントの単位 |
-| 中心音高 | `center` | 音符を代表する音高 (セントの絶対値)。 解析値 (`base`) と手動値 (`manual`) の層を持つ `Layered<Cents>` で、補正が動かすのはこの値。 ずらし量ではない |
+| 中心音高 | `center` | 音符を代表する音高 (セントの絶対値)。 解析値 (`base`)・自動補正値 (`auto`)・手動値 (`manual`) の層を持つ `Layered<Cents>` で、補正が動かすのはこの値 (`auto` を持つのは `center` だけ)。 ずらし量ではない |
 | ドリフト | `drift` | 音符内のゆっくりした音高の変化。 しゃくり・フォールの区間 (中心音高の計算が外したフレーム) は F0 − 中心音高、安定した区間は F0 − 中心音高を端の傾きを延ばした直線で埋めて通した 3 Hz の低域通過 (境目から 180 ms は前後の区間の値からつなぐ) |
 | モジュレーション | `modulation` | 音符内の速い揺れ（ビブラートなど） |
 | ビブラート | `Vibrato` | 周期的な音高の揺れ |
@@ -40,7 +40,7 @@
 | 解析結果のハッシュ | `AnalysisHash` | 解析結果のファイルの内容の blake3 ハッシュ (32 バイト)。 ドキュメントが解析のフレームの値を参照するときの名前 |
 | ピッチマーク | `PitchMarks` | 声の 1 周期ごとの基準点と、その作り元。 音源のハッシュ (`SourceHash`)、解析のフレームの値のハッシュ (`AnalysisHash`)、サンプルレート、求め方の版、マークの列 (`SourceFrame`。 狭義に増える) を持つ。 マークの列が狭義に増えない値は `PitchMarks::new` が `None` を返す。 ドキュメントの版 (`VocalAnalysis`) には入れず、(音源のハッシュ、解析のフレームの値のハッシュ) の組で引く |
 | ピッチマークのハッシュ | `PitchMarksHash` | ピッチマークのファイルの内容の blake3 ハッシュ (32 バイト)。 `project.json` の `pitch_marks` が参照するときの名前で、ファイルの名前になる |
-| 層を持つ値 | `Layered<T>` | 解析値 (`base`) と手動値 (`manual: Option<T>`) を持つ値。 有効値 (`effective`) は `manual` があれば `manual`、なければ `base`。 `Note` の `center`・`modulation_scale`・`drift_scale`・`gain_db` が使う |
+| 層を持つ値 | `Layered<T>` | 解析値 (`base`)、自動補正値 (`auto: Option<T>`)、手動値 (`manual: Option<T>`) を持つ値。 有効値 (`effective`) は `manual` があれば `manual`、なければ `auto` があれば `auto`、どちらもなければ `base`。 `Note` の `center`・`modulation_scale`・`drift_scale`・`gain_db` が使う |
 | 出力上の範囲 | `OutputSpan` | 出力上の開始位置 (`TrackFrame`) と長さ (`FrameCount`) の組。 音符のタイミングの層が持つ |
 | 表現のタグ | `ExpressionTag` | 音符につける表現の種類。 `Vibrato`、`Scoop`、`Fall` |
 | 解析した音符 | `AnalyzedNote` | 解析が返す音符。 元音源上の範囲、中心音高、信頼度、タグを持つ。 ドキュメントの `Note` に入れるときに層と出力時刻が加わる |
@@ -130,7 +130,12 @@
 | 拍へのクオンタイズ | `quantize` | 発音位置をカラオケのグリッドに寄せる補正 |
 | オリジナル基準の補正 | `original` | ピッチ・タイミングをオリジナルボーカルに寄せる補正 |
 | 起点 | `baseline` | オリジナル基準のタイミング補正の出発点。クオンタイズ後の位置、なければ元の位置 |
-| 解析値・自動補正値・手動値 | `base`、`auto`、`manual` | 1つの値が持つ3つの層。有効値は手動 → 自動 → 解析の順に決まる。 Phase 2 round 1 は `base` と `manual` だけを持ち、`auto` の型は補正とともに加える |
+| 解析値・自動補正値・手動値 | `base`、`auto`、`manual` | 1つの値が持つ3つの層。有効値は手動 → 自動 → 解析の順に決まる。 `auto` は `Layered<T>` が持つ (保存形式の版 5 から)。 値を持つのは `Note::center` の `auto` だけで、`modulation_scale`・`drift_scale`・`gain_db` の `auto` は常に `None`。 `Note::has_manual_edit` は `auto` を見ない (補正だけの音符は手で直した音符ではない)。 `auto` を書くのは補正 (f061) で、それまでは常に `None` |
+| キー | `MusicalKey` | 曲全体で 1 つの調。 主音 (`tonic`) と調 (`KeyMode`) の組で、フィールドは非公開。 名前 (`name`) は「主音の名前 + 半角の空白 + `major` か `minor`」(`C major`、`Db major`、`F# minor`)。 24 種の並び (`MusicalKey::ALL`) は、長調を主音の番号の順、続けて短調。 `Document::key` が持つ (vox-model) |
+| 主音 | `tonic` | キーの主音の番号。 0〜11 で、C を 0 とし半音ごとに 1 増やす。 12 以上は作れない (`MusicalKey::new` が `None`)。 黒鍵の名前は、長調が `Db`・`Eb`・`F#`・`Ab`・`Bb`、短調が `C#`・`Eb`・`F#`・`G#`・`Bb` |
+| 調 | `KeyMode` | 長調 (`Major`) か短調 (`Minor`)。 保存形式では `"major"`・`"minor"` |
+| キーなし | `Document::key` が `None` | キーを選んでいない状態。 新規のドキュメントの既定。 ツールバーのキーの選択には `キーなし` と出る (読み上げの名前は `キー`) |
+| 補正の記録 | `AutoPitchRecord` | 自動ピッチ補正を最後に行ったときの記録。 補正に使ったキー (`key: Option<MusicalKey>`) と、再解析で補正の値を消したか (`reanalyzed: bool`)。 `Document::auto_pitch` が持つ (補正をかけていなければ `None`)。 値を作り・改めるのは f061 のコマンドで、ガイドの ①-3 の知らせ (f062) に使う |
 | タイミングの層 | `TimingLayers` | 音符の出力上の開始位置と長さを、解析値 (`base`)、クオンタイズ (`quantize`)、オリジナル基準 (`original`)、手動値 (`manual`) の層で持つ値。 有効値は手動 → オリジナル基準 → クオンタイズ → 解析の順に決まる。 Phase 2 round 1 は `base` と `manual` だけを持ち、`quantize` と `original` の型は Phase 3 以降で加える (保存形式には `null` の鍵を置く) |
 | 部分適用 | `selection` | 選んだ音符・フレーズだけに補正をかけること |
 
@@ -241,6 +246,7 @@
 | 音符を結合するコマンド | `Command::MergeNotes` | `{ track, notes: Vec<NoteId> }`。 `notes` の中の、接して並ぶ (前の `src.end` = 次の `src.start`) 音符の列を、1 つずつ 1 つの音符にまとめる。 先頭の音符の識別子と値を持ち、`confidence` は `src` の長さの重みの平均、`tags` は和集合、`boundaries_edited` は真になる。 まとめる列がないとき、知らない識別子を含むとき、ない音符・トラックのとき、歌ってみたボーカルでないか解析結果のないトラックのときは何も変えない。 2 つのフレーズにまたがる列は、1 つのフレーズになる。 `setting_target()` は `None` で、トランザクションで受けない。 組み直しは `note_edit::merge_notes` |
 | 音符を無音化するコマンド | `Command::SetNotesMuted` | `{ track, notes: Vec<NoteId>, muted: bool }`。 `notes` の音符の `muted` を `muted` にする。 無音にする (`muted` = 真) も、無音を解除する (`muted` = 偽) も、このコマンドで行う。 どの音符も変わらないとき、知らない識別子を含むとき、ない音符・トラックのとき、歌ってみたボーカルでないか解析結果のないトラックのときは何も変えない。 `setting_target()` は `None` で、トランザクションで受けない。 組み直しは `note_edit::set_notes_muted` |
 | 音符の揺れ・ふらつきの倍率を設定するコマンド | `Command::SetNoteScale` | `{ track, kind: NoteScaleKind, notes: Vec<NoteId>, scale: f64 }`。 `notes` のすべての音符で、`kind` の倍率の `manual` を `scale` にする。 `scale` は 0.0 以上 2.0 (`NOTE_SCALE_MAX`) 以下に寄せ、`-0.0` は `0.0` にする。 1.0 のときは `manual` を `None` にする。 有限でない値・ない音符・ないトラックを含むとき、歌ってみたボーカルでないか解析結果のないトラックのとき、すべての音符で値が変わらないときは何も変えない。 `setting_target()` が対象のトラックを返し、トランザクションで受ける (スライダーのドラッグ) |
+| キーを変えるコマンド | `Command::SetKey` | `{ key: Option<MusicalKey> }`。 `Document::key` を `key` にした版を作る (`None` は「キーなし」)。 今のキーと同じなら何もしない。 音符・補正の記録・トラックの `Arc` は変えない。 トランザクションでは受けない。 ツールバーのキーの選択が実行する (入力中の欄は先に確定する) |
 | 音符のカーブを描くコマンド | `Command::DrawNoteCurve` | `{ track, note, points: Vec<(SourceFrame, Cents)> }`。 点は音高の絶対値 (セント) で、`center.base` ± 1200 セントに寄せ、有効な中心音高を引いた相対値にして持つ。 `points` に有限でない値が 1 つでもあれば (`src` の外の点も含めて調べる) 何も変えない。 次に音符の `src` の外の点を捨てて元音源時刻の順に並べ (同じ時刻は後の点)、2 点未満のときも、結果が元と変わらないときも何も変えない。 新しい区間を置き、押した音符自身の今の描いたカーブと、接する隣の音符の描いたカーブから、新しい区間の外 30 ms までの点を取り除く。 `setting_target()` が対象のトラックを返し、トランザクションで受ける (ドラッグ)。 組み直しは `note_edit::draw_note_curve` |
 | 音符の描いたカーブを消すコマンド | `Command::ClearNoteCurves` | `{ track, notes: Vec<NoteId> }`。 `notes` の音符の `curve_override` を `None` にする。 どの音符も描いたカーブを持たないとき、知らない識別子・ないトラックを含むとき、歌ってみたボーカルでないか解析結果のないトラックのときは何も変えない。 `setting_target()` は `None` で、トランザクションで受けない (右クリックメニューの「描いたカーブを消す」) |
 | 倍率の種類 | `NoteScaleKind` | `SetNoteScale` が変える倍率を選ぶ vox-core の列挙型。 `Modulation` は揺れ (`modulation_scale`)、`Drift` はふらつき (`drift_scale`) |

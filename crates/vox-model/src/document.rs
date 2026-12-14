@@ -2,13 +2,18 @@
 
 use std::sync::Arc;
 
-use crate::{FrameCount, FrameOffset, SourceHash, Track, TrackId, TrackRole, VocalAnalysis};
+use crate::{
+    AutoPitchRecord, FrameCount, FrameOffset, MusicalKey, SourceHash, Track, TrackId, TrackRole,
+    VocalAnalysis,
+};
 
 /// プロジェクトの編集状態を表す不変の値。変更は新しい版を作る。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Document {
     tracks: Vec<Arc<Track>>,
     next_track_id: TrackId,
+    key: Option<MusicalKey>,
+    auto_pitch: Option<AutoPitchRecord>,
 }
 
 impl Document {
@@ -16,6 +21,8 @@ impl Document {
         Self {
             tracks: Vec::new(),
             next_track_id: TrackId(1),
+            key: None,
+            auto_pitch: None,
         }
     }
 
@@ -25,6 +32,8 @@ impl Document {
         Document {
             tracks,
             next_track_id,
+            key: None,
+            auto_pitch: None,
         }
     }
 
@@ -34,6 +43,32 @@ impl Document {
 
     pub fn next_track_id(&self) -> TrackId {
         self.next_track_id
+    }
+
+    /// 楽曲のキー。 未設定 (キーなし) なら `None`。
+    pub fn key(&self) -> Option<MusicalKey> {
+        self.key
+    }
+
+    /// 自動ピッチ補正の記録。 補正していなければ `None`。
+    pub fn auto_pitch(&self) -> Option<AutoPitchRecord> {
+        self.auto_pitch
+    }
+
+    /// キーを `key` に置き換えた新しい版を返す。 トラックの `Arc` はすべて共有し、補正の記録は変えない。
+    pub fn with_key(&self, key: Option<MusicalKey>) -> Document {
+        Document {
+            key,
+            ..self.clone()
+        }
+    }
+
+    /// 自動ピッチ補正の記録を `record` に置き換えた新しい版を返す。 トラックの `Arc` はすべて共有し、キーは変えない。
+    pub fn with_auto_pitch(&self, record: Option<AutoPitchRecord>) -> Document {
+        Document {
+            auto_pitch: record,
+            ..self.clone()
+        }
     }
 
     /// トラックを末尾に加えた新しい版を返す。既存のトラックの `Arc` は共有する。
@@ -58,6 +93,8 @@ impl Document {
         Document {
             tracks,
             next_track_id: TrackId(self.next_track_id.0 + 1),
+            key: self.key,
+            auto_pitch: self.auto_pitch,
         }
     }
 
@@ -70,6 +107,8 @@ impl Document {
         Some(Document {
             tracks,
             next_track_id: self.next_track_id,
+            key: self.key,
+            auto_pitch: self.auto_pitch,
         })
     }
 
@@ -82,6 +121,8 @@ impl Document {
         Some(Document {
             tracks,
             next_track_id: self.next_track_id,
+            key: self.key,
+            auto_pitch: self.auto_pitch,
         })
     }
 
@@ -110,7 +151,7 @@ impl Default for Document {
 mod tests {
     use super::*;
     use crate::analysis::fixtures;
-    use crate::{AnalysisHash, NoteId, Phrase};
+    use crate::{AnalysisHash, KeyMode, NoteId, Phrase};
 
     fn hash(byte: u8) -> SourceHash {
         SourceHash([byte; 32])
@@ -301,5 +342,82 @@ mod tests {
         let first = Document::new().with_track_added(TrackRole::Karaoke, hash(1), "a".to_string());
         let second = first.with_track_added(TrackRole::CoverVocal, hash(2), "b".to_string());
         assert!(Arc::ptr_eq(&first.tracks()[0], &second.tracks()[0]));
+    }
+
+    fn a_minor() -> MusicalKey {
+        let key = MusicalKey::new(9, KeyMode::Minor);
+        assert!(key.is_some());
+        key.unwrap()
+    }
+
+    fn record() -> AutoPitchRecord {
+        AutoPitchRecord {
+            key: Some(a_minor()),
+            reanalyzed: true,
+        }
+    }
+
+    #[test]
+    fn document_key_and_auto_pitch_default_to_none() {
+        let new = Document::new();
+        assert_eq!(new.key(), None);
+        assert_eq!(new.auto_pitch(), None);
+        let parts = Document::from_parts(Vec::new(), TrackId(1));
+        assert_eq!(parts.key(), None);
+        assert_eq!(parts.auto_pitch(), None);
+    }
+
+    #[test]
+    fn with_key_shares_tracks_and_keeps_auto_pitch() {
+        let base = three_tracks().with_auto_pitch(Some(record()));
+        let keyed = base.with_key(Some(a_minor()));
+        assert_eq!(keyed.key(), Some(a_minor()));
+        assert_eq!(keyed.auto_pitch(), Some(record()));
+        assert_eq!(base.key(), None, "元の版は変わらない");
+        assert_eq!(keyed.next_track_id(), base.next_track_id());
+        assert_eq!(keyed.tracks().len(), 3);
+        for (old, new) in base.tracks().iter().zip(keyed.tracks()) {
+            assert!(Arc::ptr_eq(old, new));
+        }
+        assert_eq!(keyed.with_key(None).key(), None);
+    }
+
+    #[test]
+    fn with_auto_pitch_shares_tracks_and_keeps_key() {
+        let base = three_tracks().with_key(Some(a_minor()));
+        let recorded = base.with_auto_pitch(Some(record()));
+        assert_eq!(recorded.auto_pitch(), Some(record()));
+        assert_eq!(recorded.key(), Some(a_minor()));
+        assert_eq!(base.auto_pitch(), None, "元の版は変わらない");
+        for (old, new) in base.tracks().iter().zip(recorded.tracks()) {
+            assert!(Arc::ptr_eq(old, new));
+        }
+        assert_eq!(recorded.with_auto_pitch(None).auto_pitch(), None);
+    }
+
+    #[test]
+    fn track_edits_keep_the_key_and_the_auto_pitch_record() {
+        let base = three_tracks()
+            .with_key(Some(a_minor()))
+            .with_auto_pitch(Some(record()));
+        let added = base.with_track_added(TrackRole::Karaoke, hash(4), "w".to_string());
+        let mut changed = (*base.tracks()[1]).clone();
+        changed.name = "w".to_string();
+        let replaced = base.with_track_replaced(changed);
+        assert!(replaced.is_some());
+        let removed = base.with_track_removed(TrackId(2));
+        assert!(removed.is_some());
+        let analyzed = base.with_track_analysis(TrackId(1), None);
+        assert!(analyzed.is_some());
+        let versions = [
+            added,
+            replaced.unwrap(),
+            removed.unwrap(),
+            analyzed.unwrap(),
+        ];
+        for doc in versions {
+            assert_eq!(doc.key(), Some(a_minor()));
+            assert_eq!(doc.auto_pitch(), Some(record()));
+        }
     }
 }

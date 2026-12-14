@@ -86,7 +86,7 @@ pub enum OpenError {
 /// 版 n の JSON を版 n + 1 の JSON にする関数。
 pub type MigrationFn = fn(Value) -> Value;
 
-/// スキーマバージョンの移行関数の列。 テストから列を与えられる。 `Default` は現在の版 (4) までの移行関数を持つ。
+/// スキーマバージョンの移行関数の列。 テストから列を与えられる。 `Default` は現在の版 (5) までの移行関数を持つ。
 #[derive(Debug, Clone)]
 pub struct Migrations {
     /// `project.json` 用。 `project[n - 1]` が版 n → n + 1。 長さがアプリの現在の版 - 1 になる。
@@ -102,11 +102,13 @@ impl Default for Migrations {
                 migrate_project_v1_to_v2,
                 migrate_project_v2_to_v3,
                 migrate_project_v3_to_v4,
+                migrate_project_v4_to_v5,
             ],
             history: vec![
                 migrate_history_v1_to_v2,
                 migrate_history_v2_to_v3,
                 migrate_history_v3_to_v4,
+                migrate_history_v4_to_v5,
             ],
         }
     }
@@ -197,6 +199,33 @@ pub fn migrate_history_v3_to_v4(mut value: Value) -> Value {
         phrases.values_mut().for_each(set_boundaries_edited_false);
     }
     value
+}
+
+/// `project.json` の版 4 → 版 5。 `document` に `key: null` と `auto_pitch: null` を置く (版 4 では未知のキーだった
+/// `key` と `auto_pitch` があれば `null` に置き換える)。 オブジェクト以外は変えない (読む側が不正として扱う)。
+pub fn migrate_project_v4_to_v5(mut value: Value) -> Value {
+    if let Some(document) = value.get_mut("document") {
+        set_key_and_auto_pitch_null(document);
+    }
+    value
+}
+
+/// `history.bin` の JSON の版 4 → 版 5。 `versions` の各要素に `key: null` と `auto_pitch: null` を置く。
+/// トラックとフレーズの鍵 (ハッシュ) は変えない (`center` 以外の層の `auto` は版 4 のまま `null` で書くため、トラックの
+/// JSON は変わらない)。 オブジェクト以外は変えない。
+pub fn migrate_history_v4_to_v5(mut value: Value) -> Value {
+    if let Some(versions) = value.get_mut("versions").and_then(Value::as_array_mut) {
+        versions.iter_mut().for_each(set_key_and_auto_pitch_null);
+    }
+    value
+}
+
+/// オブジェクトに `key: null` と `auto_pitch: null` を置く。 オブジェクト以外は変えない。
+fn set_key_and_auto_pitch_null(target: &mut Value) {
+    if let Some(object) = target.as_object_mut() {
+        object.insert("key".to_string(), Value::Null);
+        object.insert("auto_pitch".to_string(), Value::Null);
+    }
 }
 
 impl Migrations {
