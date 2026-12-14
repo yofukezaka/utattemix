@@ -119,8 +119,13 @@ pub(super) fn note_b() -> Note {
     note(2, 144_000, 24000, 6100.0, 0.49)
 }
 
-/// 共通の場面の解析のフレーム (1000 フレーム = 5 秒)。
+/// 共通の場面の解析のフレーム (1000 フレーム = 5 秒。 声の大きさはすべて −30 dBFS)。
 fn frames() -> AnalysisFrames {
+    frames_with_loudness(|_| -30.0)
+}
+
+/// 共通の場面と同じ F0・分類で、フレーム `index` の声の大きさ (dBFS) が `loudness(index)` の解析のフレーム。
+pub(super) fn frames_with_loudness(loudness: impl Fn(usize) -> f32) -> AnalysisFrames {
     let mut f0 = Vec::new();
     let mut class = Vec::new();
     for i in 0..1000usize {
@@ -133,7 +138,18 @@ fn frames() -> AnalysisFrames {
         class.push(c);
         f0.push(value);
     }
-    frames_from(f0, class)
+    let len = class.len();
+    AnalysisFrames::new(
+        RATE,
+        HOP,
+        1,
+        f0,
+        vec![None; len],
+        vec![0.5; len],
+        (0..len).map(loudness).collect(),
+        class,
+    )
+    .expect("列の長さがそろっている")
 }
 
 fn frames_from(f0: Vec<Option<Cents>>, class: Vec<FrameClass>) -> AnalysisFrames {

@@ -1,12 +1,12 @@
-//! ボーカル編集の描画 (音高の目盛り、段の背景、無声区間、音符、ピッチカーブ、再生位置、範囲のドラッグの四角)。
+//! ボーカル編集の描画 (音高の目盛り、段の背景、無声区間、声の大きさの帯、音符、ピッチカーブ、再生位置、範囲のドラッグの四角)。
 //!
 //! 横軸は `TimeAxis` (タイムラインと共有)、縦軸は `PitchAxis`。 表示範囲の外は描かない。
-//! 描く順は、段の背景、無声区間、音符、ピッチカーブ、再生位置、範囲のドラッグの四角。
+//! 描く順は、段の背景、無声区間、声の大きさの帯、音符、ピッチカーブ、再生位置、範囲のドラッグの四角。
 
 use std::collections::BTreeSet;
 
 use eframe::egui::epaint::RectShape;
-use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Shape};
+use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Mesh, Painter, Pos2, Rect, Shape};
 use eframe::egui::{Stroke, StrokeKind};
 use vox_core::{
     AnalysisFrames, Cents, FrameClass, FrameCount, Note, NoteId, Seconds, SourceFrame, TrackFrame,
@@ -74,6 +74,15 @@ const CURVE_WIDTH: f32 = 1.25;
 /// 無音の音符の範囲の区間のカーブの不透明度 0.3 (255 × 0.3 = 76.5 → 77)。 色は `CURVE_COLOR` と同じ。
 const MUTED_CURVE_ALPHA: u8 = 77;
 
+/// 声の大きさの帯。 音符の本体の下端から `LOUDNESS_BAND_GAP` px 下を上端として、下へフレームの声の大きさに応じた太さで伸ばす。
+/// 太さは、`LOUDNESS_MIN_DB` (dBFS) 以下で 0 (描かない)、`LOUDNESS_MAX_DB` 以上で `LOUDNESS_BAND_MAX_HEIGHT` px、その間は線形。
+/// 色は音符の橙 (無音の音符は灰色) の不透明度 77 (255 × 0.3 = 76.5 → 77)。
+pub(crate) const LOUDNESS_MIN_DB: f32 = -60.0;
+pub(crate) const LOUDNESS_MAX_DB: f32 = -10.0;
+pub(crate) const LOUDNESS_BAND_MAX_HEIGHT: f32 = 6.0;
+pub(crate) const LOUDNESS_BAND_GAP: f32 = 2.0;
+pub(crate) const LOUDNESS_BAND_ALPHA: u8 = 77;
+
 /// 無声区間の帯。 領域の下端から 4 px 上に、高さ 12 px、角の丸み 3 px、斜線は 2 px の線と 3 px の間。
 const BAND_BOTTOM_MARGIN: f32 = 4.0;
 const BAND_HEIGHT: f32 = 12.0;
@@ -109,6 +118,8 @@ pub struct VocalEditorView<'a> {
     pub time: &'a TimeAxis,
     pub playhead: Seconds,
     pub show_curve: bool,
+    /// 声の大きさの帯を描くか。
+    pub show_loudness: bool,
     /// 解析結果。 なければ `None` (目盛り・段の背景・再生位置だけを描く)。
     pub analysis: Option<AnalysisView<'a>>,
     /// 選んでいる音符の識別子 (表示対象のトラックのもの)。
@@ -153,6 +164,9 @@ pub fn paint(ui: &egui::Ui, view: &VocalEditorView<'_>) {
     if let Some(analysis) = &view.analysis {
         if let Some(frames) = analysis.frames {
             paint_unvoiced_bands(&painter, view, analysis, frames);
+            if view.show_loudness {
+                paint_loudness_bands(&painter, view, analysis, frames);
+            }
         }
         paint_notes(&painter, view, analysis);
         if view.show_curve
@@ -283,6 +297,74 @@ fn clamp_x_range(area: Rect, left: f32, right: f32) -> Option<(f32, f32)> {
     })
 }
 
+/// フレームの声の大きさ `db` (dBFS) の帯の太さ (px)。 `LOUDNESS_MIN_DB` 以下で 0、`LOUDNESS_MAX_DB` 以上で最大、その間は線形。
+fn loudness_band_height(db: f32) -> f32 {
+    let fraction = (db - LOUDNESS_MIN_DB) / (LOUDNESS_MAX_DB - LOUDNESS_MIN_DB);
+    if fraction.is_nan() {
+        return 0.0;
+    }
+    fraction.clamp(0.0, 1.0) * LOUDNESS_BAND_MAX_HEIGHT
+}
+
+/// 声の大きさの帯: 見えている音符ごとに、本体の下端の `LOUDNESS_BAND_GAP` px 下から下へ、フレームごとの矩形を 1 つの
+/// `Mesh` に並べる。 横は、フレームが覆う元音源時刻 [n·hop, (n+1)·hop) を、音符の本体の横の範囲で切った範囲。 太さが 0 の
+/// フレームは矩形を作らず、矩形が 1 つもない音符は `Mesh` を作らない。 表示だけで、当たり判定には入れない。
+fn paint_loudness_bands(
+    painter: &Painter,
+    view: &VocalEditorView<'_>,
+    analysis: &AnalysisView<'_>,
+    frames: &AnalysisFrames,
+) {
+    let timebase = &analysis.timebase;
+    let loudness = frames.loudness_db();
+    for note in analysis
+        .analysis
+        .phrases
+        .iter()
+        .flat_map(|phrase| phrase.notes())
+    {
+        // 領域の外の音符 (縦・横) は、フレームの走査も `Mesh` も作らない
+        let Some(body) = note_rect(view, timebase, note) else {
+            continue;
+        };
+        let Some((first, last)) = frames_in_x_range(
+            view,
+            timebase,
+            frames,
+            f64::from(body.left() - view.area.left()),
+            f64::from(body.right() - view.area.left()),
+        ) else {
+            continue;
+        };
+        let base = if note.muted {
+            MUTED_NOTE_COLOR
+        } else {
+            NOTE_COLOR
+        };
+        let [red, green, blue, _] = base.to_array();
+        let color = Color32::from_rgba_unmultiplied(red, green, blue, LOUDNESS_BAND_ALPHA);
+        let top = body.bottom() + LOUDNESS_BAND_GAP;
+        let mut mesh = Mesh::default();
+        for (index, db) in loudness.iter().enumerate().take(last + 1).skip(first) {
+            let height = loudness_band_height(*db);
+            if height <= 0.0 {
+                continue;
+            }
+            let left = frame_x(view, timebase, frames, index).max(body.left());
+            let right = frame_x(view, timebase, frames, index + 1).min(body.right());
+            if right > left {
+                mesh.add_colored_rect(
+                    Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, top + height)),
+                    color,
+                );
+            }
+        }
+        if !mesh.is_empty() {
+            painter.add(Shape::mesh(mesh));
+        }
+    }
+}
+
 /// 音符: 有効なタイミングの x の範囲、有効な中心音高の y を中心にした高さ 16 px の角の丸い四角。
 /// 選んだ音符は、塗りはそのままで、輪郭を 2 px の選択色の実線にする (信頼度の低い音符も破線をやめる)。
 /// 無音の音符は、灰色の塗りと灰色の実線の輪郭で描く。
@@ -398,6 +480,17 @@ fn visible_frames(
     timebase: &TrackTimebase,
     frames: &AnalysisFrames,
 ) -> Option<(usize, usize)> {
+    frames_in_x_range(view, timebase, frames, 0.0, f64::from(view.area.width()))
+}
+
+/// 右の領域の左端から `left`〜`right` (px) に入るフレームの番号の範囲 (前後に 1 つずつ余分に含める)。
+fn frames_in_x_range(
+    view: &VocalEditorView<'_>,
+    timebase: &TrackTimebase,
+    frames: &AnalysisFrames,
+    left: f64,
+    right: f64,
+) -> Option<(usize, usize)> {
     let frame_count = frames.len();
     if frame_count == 0 {
         return None;
@@ -406,8 +499,8 @@ fn visible_frames(
         let source_seconds = view.time.x_to_time(x).0 - timebase.offset_seconds().0;
         source_seconds * f64::from(timebase.sample_rate()) / f64::from(frames.hop())
     };
-    let first = (to_frame(0.0).floor() - 1.0).max(0.0);
-    let last = (to_frame(f64::from(view.area.width())).ceil() + 1.0).min(frame_count as f64 - 1.0);
+    let first = (to_frame(left).floor() - 1.0).max(0.0);
+    let last = (to_frame(right).ceil() + 1.0).min(frame_count as f64 - 1.0);
     (first <= last).then_some((first as usize, last as usize))
 }
 

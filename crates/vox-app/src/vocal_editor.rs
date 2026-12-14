@@ -154,6 +154,8 @@ pub struct VocalEditorState {
     pub axis: PitchAxis,
     /// 「表示」>「ピッチカーブ」。
     pub show_curve: bool,
+    /// 「表示」>「声の大きさ」。 音符の下の声の大きさの帯。 保存しない。 ドキュメントの差し替えでは変えない。
+    pub show_loudness: bool,
     /// 「半音に合わせる」(右ペインの「詳細」の「音符」の欄)。 アプリを起動するたびに ON。 ドキュメントの差し替えでは変えない。
     pub snap_to_semitone: bool,
     /// 「カーブを描く」(右ペインの「詳細」の「音符」の欄)。 起動時は OFF。 保存しない。 右ペインを「ガイド」にすると OFF に戻る。
@@ -169,6 +171,7 @@ impl VocalEditorState {
         Self {
             axis: PitchAxis::new(),
             show_curve: true,
+            show_loudness: true,
             snap_to_semitone: true,
             draw_curve: false,
             last_target: None,
@@ -637,6 +640,22 @@ mod tests {
         assert!(!state.last_had_notes);
         assert!(!state.recenter_pending);
         assert_eq!(VocalEditorState::default(), state);
+    }
+
+    #[test]
+    fn new_state_shows_the_loudness_band() {
+        let state = VocalEditorState::new();
+        assert!(state.show_loudness);
+    }
+
+    #[test]
+    fn request_recenter_keeps_the_loudness_visibility() {
+        let mut state = VocalEditorState::new();
+        prepare(&mut state, Some(TrackId(1)), 400.0, &[]);
+        state.show_loudness = false;
+        state.request_recenter();
+        prepare(&mut state, Some(TrackId(1)), 400.0, &[]);
+        assert!(!state.show_loudness);
     }
 
     // ---- median_cents ----
