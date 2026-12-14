@@ -1,16 +1,18 @@
 //! ドキュメントを変更するコマンド。 適用すると新しい版のドキュメントができる。
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use vox_analysis::AnalyzedNote;
 use vox_model::{
-    AnalysisHash, Cents, Document, FrameCount, FrameOffset, MusicalKey, Note, NoteId, PAN_MAX,
-    PAN_MIN, Phrase, SourceFrame, SourceHash, Track, TrackId, TrackRole, TrackTimebase,
-    VOLUME_DB_MAX, VOLUME_DB_MIN, VocalAnalysis,
+    AnalysisHash, AutoPitchRecord, Cents, Document, FrameCount, FrameOffset, MusicalKey, Note,
+    NoteId, PAN_MAX, PAN_MIN, Phrase, SourceFrame, SourceHash, Track, TrackId, TrackRole,
+    TrackTimebase, VOLUME_DB_MAX, VOLUME_DB_MIN, VocalAnalysis,
 };
 
 use crate::analysis_result::merge_analysis;
 use crate::note_edit;
+use crate::pitch_correction;
 use crate::registry::SourceRegistry;
 
 /// 音符の倍率の種類。 `Modulation` は揺れ (`modulation_scale`)、`Drift` はふらつき (`drift_scale`)。
@@ -82,6 +84,8 @@ pub enum Command {
     /// ボーカルの解析の結果を、トラックの解析結果に反映する。 `source` はジョブを始めたときのトラックのソース
     /// (今のトラックのソースと違えば拒む)。 `frames` はセッションに加えた解析のフレームの値のハッシュ。
     /// 音符は、今の解析結果の手で直した値を持つフレーズを残して合わせる (解析し直す)。
+    /// 残すフレーズでも、描いたカーブを持たない音符の補正の値 (`center.auto`) は消す。 補正の値が 1 つでも消えたら、
+    /// 補正の記録の `reanalyzed` を真にする (記録がなければ今のキーで作る)。
     ApplyAnalysis {
         track: TrackId,
         source: SourceHash,
@@ -150,11 +154,36 @@ pub enum Command {
     SetKey {
         key: Option<MusicalKey>,
     },
+    /// お手本なしのピッチ補正。 解析結果を持つすべての歌ってみたボーカルのトラックの、対象の音符
+    /// (`Note::is_pitch_correction_target`) の `center.auto` を、ドキュメントのキーと `amount` で求めた値にする。
+    /// 補正の記録を {今のキー、`reanalyzed` = 偽} にする。 `amount` は 0.0 以上 1.0 以下に寄せ、有限でなければ何も変えない。
+    /// 解析結果を持ち 1 つ以上の音符を持つ歌ってみたボーカルのトラックがなければ、何も変えない。
+    ApplyPitchCorrection {
+        amount: f64,
+    },
+    /// すべての歌ってみたボーカルのトラックの、描いたカーブを持たない音符の `center.auto` を `None` にする
+    /// (`Note::keeps_pitch_correction_on_clear` が真の音符は残す)。 補正の記録を `None` にする。
+    ClearPitchCorrection,
+    /// トラック `track` の `notes` のうち、対象の音符の `center.auto` を、ドキュメントのキーと `amount` で求めた値にする。
+    /// 補正の記録が `None` なら {今のキー、偽} にし、あれば変えない。 `amount` は 0.0 以上 1.0 以下に寄せ、有限でなければ何も変えない。
+    /// `notes` が空、ドキュメントにない音符を含む、トラックが歌ってみたボーカルでないか解析結果がないときは、何も変えない。
+    ApplyPitchCorrectionToNotes {
+        track: TrackId,
+        notes: BTreeSet<NoteId>,
+        amount: f64,
+    },
+    /// トラック `track` の `notes` のうち、描いたカーブを持たない音符の `center.auto` を `None` にする。 補正の記録は変えない。
+    /// `notes` が空、ドキュメントにない音符を含む、トラックが歌ってみたボーカルでないか解析結果がないときは、何も変えない。
+    ClearPitchCorrectionOfNotes {
+        track: TrackId,
+        notes: BTreeSet<NoteId>,
+    },
 }
 
 impl Command {
     /// 設定を変えるコマンドの対象のトラック。 トラックの追加と削除、解析の反映、音符の中心音高を元に戻す、
-    /// 音符の分割・結合・無音化、描いたカーブを消す、キーの変更は `None` (トランザクションが受けない)。
+    /// 音符の分割・結合・無音化、描いたカーブを消す、キーの変更、お手本なしのピッチ補正の 4 つのコマンドは
+    /// `None` (トランザクションが受けない)。
     pub(crate) fn setting_target(&self) -> Option<TrackId> {
         match self {
             Command::AddTrack { .. }
@@ -165,7 +194,11 @@ impl Command {
             | Command::MergeNotes { .. }
             | Command::SetNotesMuted { .. }
             | Command::ClearNoteCurves { .. }
-            | Command::SetKey { .. } => None,
+            | Command::SetKey { .. }
+            | Command::ApplyPitchCorrection { .. }
+            | Command::ClearPitchCorrection
+            | Command::ApplyPitchCorrectionToNotes { .. }
+            | Command::ClearPitchCorrectionOfNotes { .. } => None,
             Command::SetName { track, .. }
             | Command::SetVolume { track, .. }
             | Command::SetPan { track, .. }
@@ -250,7 +283,22 @@ impl Command {
                 let sample_rate = registry.get(source)?.sample_rate;
                 let timebase = TrackTimebase::new(sample_rate, target.offset);
                 let merged = merge_analysis(target.analysis.as_ref(), notes, *frames, timebase);
-                doc.with_track_analysis(*track, Some(merged))
+                let replaced = doc.with_track_analysis(*track, Some(merged.analysis))?;
+                if merged.cleared_auto == 0 {
+                    return Some(replaced);
+                }
+                // 補正の値が消えたので、記録に再解析の印を付ける (記録がなければ今のキーで作る)
+                let record = match replaced.auto_pitch() {
+                    Some(record) => AutoPitchRecord {
+                        reanalyzed: true,
+                        ..record
+                    },
+                    None => AutoPitchRecord {
+                        key: replaced.key(),
+                        reanalyzed: true,
+                    },
+                };
+                Some(replaced.with_auto_pitch(Some(record)))
             }
             Command::SetNoteCenters { track, centers } => set_note_centers(doc, *track, centers),
             Command::ResetNoteCenters { track, notes } => {
@@ -329,6 +377,18 @@ impl Command {
                 }
                 Some(doc.with_key(*key))
             }
+            Command::ApplyPitchCorrection { amount } => {
+                pitch_correction::apply_to_all(doc, *amount)
+            }
+            Command::ClearPitchCorrection => pitch_correction::clear_all(doc),
+            Command::ApplyPitchCorrectionToNotes {
+                track,
+                notes,
+                amount,
+            } => pitch_correction::apply_to_notes(doc, *track, notes, *amount),
+            Command::ClearPitchCorrectionOfNotes { track, notes } => {
+                pitch_correction::clear_notes(doc, *track, notes)
+            }
         }
     }
 }
@@ -345,7 +405,7 @@ fn track_timebase(doc: &Document, registry: &SourceRegistry, id: TrackId) -> Opt
 pub(crate) const NOTE_CENTER_RANGE_CENTS: f64 = 1200.0;
 
 /// 識別子 `id` のトラックの解析結果。 トラックが歌ってみたボーカルでない、または解析結果がなければ `None`。
-fn cover_vocal_analysis(doc: &Document, id: TrackId) -> Option<&VocalAnalysis> {
+pub(crate) fn cover_vocal_analysis(doc: &Document, id: TrackId) -> Option<&VocalAnalysis> {
     let track = doc.tracks().iter().find(|track| track.id == id)?;
     if track.role != TrackRole::CoverVocal {
         return None;
@@ -354,7 +414,7 @@ fn cover_vocal_analysis(doc: &Document, id: TrackId) -> Option<&VocalAnalysis> {
 }
 
 /// 解析結果に、識別子 `note_id` の音符があるか。
-fn has_note(analysis: &VocalAnalysis, note_id: NoteId) -> bool {
+pub(crate) fn has_note(analysis: &VocalAnalysis, note_id: NoteId) -> bool {
     analysis
         .phrases
         .iter()
@@ -429,7 +489,7 @@ fn replace_note_centers(
 
 /// 各音符に `edit` を施した新しい版を返す。 `edit` で値が変わる音符を含むフレーズだけ新しい `Arc` にする
 /// (音符の元音源の範囲を変えない編集に限る)。 1 つも変わらなければ `None`。
-fn replace_notes(
+pub(crate) fn replace_notes(
     doc: &Document,
     id: TrackId,
     analysis: &VocalAnalysis,
@@ -1751,6 +1811,8 @@ mod tests {
         let mut analysis = sm_standard();
         let mut first = analysis.phrases[0].notes()[0].clone();
         first.center.manual = Some(Cents(6100.0));
+        // 補正の値 (f061)。 分けた 2 つとも同じ値を持つ
+        first.center.auto = Some(Cents(6020.0));
         first.modulation_scale.manual = Some(0.5);
         first.muted = true;
         first.tags = std::collections::BTreeSet::from([vox_model::ExpressionTag::Vibrato]);
@@ -1770,6 +1832,7 @@ mod tests {
         for note in [&front, &back] {
             assert_eq!(note.center.base, Cents(6000.0));
             assert_eq!(note.center.manual, Some(Cents(6100.0)));
+            assert_eq!(note.center.auto, Some(Cents(6020.0)));
             assert_eq!(note.modulation_scale.manual, Some(0.5));
             assert_eq!(note.drift_scale.manual, None);
             assert_eq!(note.gain_db.manual, None);
@@ -1886,6 +1949,8 @@ mod tests {
         first.confidence = 0.9;
         first.tags = std::collections::BTreeSet::from([vox_model::ExpressionTag::Vibrato]);
         first.center.manual = Some(Cents(6100.0));
+        // 補正の値 (f061)。 結合した音符は先頭の値を持つ
+        first.center.auto = Some(Cents(6020.0));
         first.modulation_scale.manual = Some(0.5);
         first.drift_scale.manual = Some(0.25);
         first.gain_db.manual = Some(-3.0);
@@ -1895,6 +1960,7 @@ mod tests {
         second.confidence = 0.3;
         second.tags = std::collections::BTreeSet::from([vox_model::ExpressionTag::Scoop]);
         second.center.manual = Some(Cents(7000.0));
+        second.center.auto = Some(Cents(6180.0));
         let mut third = pm_note(5, 9600, 12000, 6400.0);
         third.confidence = 0.6;
         let other = pm_note(3, 20000, 24000, 6400.0);
@@ -1909,6 +1975,7 @@ mod tests {
         assert_eq!(merged.timing.base, span_of(0, 12000));
         assert_eq!(merged.center.base, Cents(6000.0));
         assert_eq!(merged.center.manual, Some(Cents(6100.0)));
+        assert_eq!(merged.center.auto, Some(Cents(6020.0)));
         assert_eq!(merged.modulation_scale.manual, Some(0.5));
         assert_eq!(merged.drift_scale.manual, Some(0.25));
         assert_eq!(merged.gain_db.manual, Some(-3.0));

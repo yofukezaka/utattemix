@@ -3136,6 +3136,9 @@ dependencies = [
 [[package]]
 name = "vox-model"
 version = "0.1.0"
+dependencies = [
+ "proptest",
+]
 
 [[package]]
 name = "vox-render"

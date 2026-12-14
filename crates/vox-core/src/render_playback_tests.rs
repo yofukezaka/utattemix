@@ -17,10 +17,13 @@ use vox_analysis::{AnalysisProgress, F0Estimator, PITCH_MARK_METHOD_VERSION, Pyi
 use vox_engine::{PlaybackSegment, SegmentContent};
 use vox_model::{
     AnalysisFrames, AnalysisHash, Cents, CurveOverride, CurveSpan, FrameClass, FrameCount, Layered,
-    Note, NoteId, OutputSpan, Phrase, PitchMarks, SourceFrame, SourceHash, SourceRange,
-    TimingLayers, TrackFrame, VocalAnalysis,
+    Note, NoteId, OutputSpan, Phrase, PitchMarks, PitchMarksHash, SourceFrame, SourceHash,
+    SourceRange, TimingLayers, TrackFrame, VocalAnalysis,
 };
-use vox_render::{PhraseRenderInput, PsolaRenderer, RenderedSegment, SourceSamples, VoiceRenderer};
+use vox_render::{
+    PhraseRenderInput, PsolaRenderer, RenderKey, RenderedSegment, SourceSamples, VoiceRenderer,
+    target_pitch_curve,
+};
 use vox_testkit::{formant_voice, noise, wav_f32};
 
 use crate::null_tests::{Loaded, Output, assert_bit_identical};
@@ -87,6 +90,15 @@ fn analysis_frames_with(confidence: f32) -> AnalysisFrames {
 
 /// `analysis_frames` と、有声のフレーム `frame` の F0 が `f0_of(frame)` (セント) の解析のフレームの値。
 fn analysis_frames_with_f0(confidence: f32, f0_of: impl Fn(usize) -> f64) -> AnalysisFrames {
+    analysis_frames_with_f0_and_drift(confidence, f0_of, |_| 0.0)
+}
+
+/// `analysis_frames_with_f0` と、有声のフレーム `frame` のドリフトが `drift_of(frame)` (セント) の解析のフレームの値。
+fn analysis_frames_with_f0_and_drift(
+    confidence: f32,
+    f0_of: impl Fn(usize) -> f64,
+    drift_of: impl Fn(usize) -> f64,
+) -> AnalysisFrames {
     let class: Vec<FrameClass> = (0..TOTAL / HOP)
         .map(|frame| {
             let start = frame * HOP;
@@ -113,7 +125,8 @@ fn analysis_frames_with_f0(confidence: f32, f0_of: impl Fn(usize) -> f64) -> Ana
             .collect(),
         class
             .iter()
-            .map(|class| voiced(class).then_some(Cents(0.0)))
+            .enumerate()
+            .map(|(frame, class)| voiced(class).then(|| Cents(drift_of(frame))))
             .collect(),
         vec![confidence; len],
         vec![-20.0; len],
@@ -2694,5 +2707,419 @@ fn cd15_previous_phrase_key_changes_only_when_its_points_are_removed() {
         let output = rig.loaded.play_from_the_start(100, 0);
         let measured = measure_f0(&output.left);
         assert_no_f0_step(&measured, SPLIT, &format!("CD15 {name}"));
+    }
+}
+
+// ---- f061: お手本なしのピッチ補正の再生とレンダリング (PC13・PC14・PC15・PC18) ----
+
+/// 音符 (識別子 1〜6) ごとの中心音高の解析値。 どれも 100 の整数倍から外れていて、キーなしの補正率 1.0 の目標の音は
+/// 5700、5800、5800、5700、5600、5600。 変化量 (目標 − 解析値) は -40、+40、+40、-40、-30、-40 セント。
+const CORRECTION_BASES: [f64; 6] = [5_740.0, 5_760.0, 5_760.0, 5_740.0, 5_630.0, 5_640.0];
+/// 補正率 1.0 の目標の音 (`CORRECTION_BASES` と同じ順)。
+const CORRECTION_TARGETS: [f64; 6] = [5_700.0, 5_800.0, 5_800.0, 5_700.0, 5_600.0, 5_600.0];
+/// 補正率 1.0 の変化量 (`CORRECTION_BASES` と同じ順)。
+const CORRECTION_SHIFTS: [f64; 6] = [-40.0, 40.0, 40.0, -40.0, -30.0, -40.0];
+/// 目標の音から決まる、フレーズ A・B・C の最初の音符の門を選ぶ値。
+const GATE_A: i64 = 5_700;
+const GATE_B: i64 = 5_800;
+const GATE_C: i64 = 5_600;
+/// f047 のつなぎの幅の上限 (50 ms) を、48 kHz のフレームで表した値。
+const RAMP_FRAMES: u64 = 2_400;
+
+fn base_of(id: NoteId) -> f64 {
+    CORRECTION_BASES[id.0 as usize - 1]
+}
+
+/// 音符の中心音高の解析値を `CORRECTION_BASES` にする。
+fn with_correction_base(mut note: Note) -> Note {
+    note.center.base = Cents(base_of(note.id));
+    note
+}
+
+/// 音符の中心音高の補正の値を、補正率 1.0 の目標の音にする (コマンドを使わずに、期待する版を作る)。
+fn with_correction_target(note: Note) -> Note {
+    let mut note = with_correction_base(note);
+    note.center.auto = Some(Cents(CORRECTION_TARGETS[note.id.0 as usize - 1]));
+    note
+}
+
+/// 解析のフレームの値。 有声のフレームの F0 は、音符の中心音高の解析値に、ビブラート (5.5 Hz、振れ幅 30 セント) と
+/// ドリフト (0.8 Hz、振れ幅 20 セント) を足した値。 音符が変わると F0 の中心が変わる。
+fn correction_frames() -> AnalysisFrames {
+    let time_of = |frame: usize| (frame * HOP) as f64 / f64::from(RATE);
+    let drift_of =
+        move |frame: usize| 20.0 * (2.0 * std::f64::consts::PI * 0.8 * time_of(frame)).sin();
+    let f0_of = move |frame: usize| {
+        let position = (frame * HOP) as u64;
+        let base = PHRASE_NOTES
+            .iter()
+            .flatten()
+            .find(|(_, start, end)| (*start..*end).contains(&position))
+            .map_or(PITCH, |(id, _, _)| base_of(NoteId(*id)));
+        let vibrato = 30.0 * (2.0 * std::f64::consts::PI * 5.5 * time_of(frame)).sin();
+        base + drift_of(frame) + vibrato
+    };
+    analysis_frames_with_f0_and_drift(0.5, f0_of, drift_of)
+}
+
+/// 補正の前の `Rig`。 3 つのフレーズの音符の解析値は `CORRECTION_BASES` で、補正の値も手の値もない。
+fn correction_rig(tmp: &TempDir) -> Rig {
+    let mut rig = Rig::with_frames(tmp, correction_frames());
+    rig.insert_marks();
+    rig.show(phrases_with(with_correction_base));
+    rig
+}
+
+/// ドキュメントの歌ってみたボーカルのトラックのフレーズ。
+fn document_phrases(rig: &Rig) -> Vec<Arc<Phrase>> {
+    rig.loaded.session.document().tracks()[0]
+        .analysis
+        .as_ref()
+        .expect("解析結果がある")
+        .phrases
+        .clone()
+}
+
+/// ドキュメントの音符を、識別子の順に並べたもの。
+fn document_notes(rig: &Rig) -> Vec<Note> {
+    document_phrases(rig)
+        .iter()
+        .flat_map(|phrase| phrase.notes().to_vec())
+        .collect()
+}
+
+/// フレーズ A・B・C のレンダリングのキャッシュキー。 音源・解析・ピッチマークの値は固定とし、フレーズの音符だけで決まる。
+fn render_keys(phrases: &[Arc<Phrase>]) -> Vec<RenderKey> {
+    [A_RANGE, B_RANGE, C_RANGE]
+        .iter()
+        .zip(phrases)
+        .map(|(range, phrase)| {
+            RenderKey::new(
+                SourceHash([1; 32]),
+                AnalysisHash([2; 32]),
+                PitchMarksHash([3; 32]),
+                phrase,
+                *range,
+                RATE,
+                "pc-key-test-1",
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn pc13_correction_keeps_vibrato_and_drift_shape() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = correction_rig(&tmp);
+    assert!(
+        rig.loaded
+            .session
+            .apply(Command::ApplyPitchCorrection { amount: 1.0 })
+    );
+    // 前提: 揺れがある (音符 1 の F0 の幅が 40 セントを超える)
+    let f0 = |frame: usize| rig.frames.f0()[frame].expect("有声").0;
+    let spread = |frames: std::ops::Range<usize>| {
+        let values: Vec<f64> = frames.map(f0).collect();
+        values.iter().copied().fold(f64::MIN, f64::max)
+            - values.iter().copied().fold(f64::MAX, f64::min)
+    };
+    assert!(spread(20..40) > 40.0, "ビブラートとドリフトがある");
+
+    // 隣の音符との境から RAMP_FRAMES 以上離れたフレームを確かめる。 f047 のつなぎは、境の前後それぞれ RAMP_FRAMES の
+    // 幅の線形な補間で、端 (境から RAMP_FRAMES ちょうど) の重みは 0 か 1 になる。 端のフレームは、その音符自身の変化量と
+    // 等しい値になるので、確かめる範囲に含める (境からの距離が RAMP_FRAMES 以上)
+    let mut checked = 0;
+    for phrase in document_phrases(&rig) {
+        let curve = target_pitch_curve(&phrase, &rig.frames);
+        let boundary = phrase.notes()[1].src.start.0;
+        for note in phrase.notes() {
+            let shift = note.center.auto.expect("補正した").0 - note.center.base.0;
+            assert_eq!(
+                shift,
+                CORRECTION_SHIFTS[note.id.0 as usize - 1],
+                "音符 {}",
+                note.id.0
+            );
+            for frame in (note.src.start.0 / HOP as u64)..(note.src.end.0 / HOP as u64) {
+                let frame = frame as usize;
+                if ((frame * HOP) as u64).abs_diff(boundary) < RAMP_FRAMES {
+                    continue;
+                }
+                let target = curve[frame].expect("有声のフレーム").0;
+                assert!(
+                    (target - f0(frame) - shift).abs() <= 1e-6,
+                    "音符 {} のフレーム {frame}: 目標 {target} F0 {} 変化量 {shift}",
+                    note.id.0,
+                    f0(frame)
+                );
+                checked += 1;
+            }
+        }
+    }
+    // 1 つの音符に 20 フレーム。 前の音符の 31..=39 の 9 フレームと、後ろの音符の 40..=49 の 10 フレームを除いて、
+    // 1 つのフレーズで 11 + 10 = 21 フレーム、3 つのフレーズで 63 フレーム
+    assert_eq!(checked, 63);
+
+    // 前提: 境の前後のつなぎの中では、変化量は 2 つの音符の間を線形につなぐ (境から 5 フレーム後で -40 と +40 の 3/4 の点)
+    let curve_a = target_pitch_curve(&document_phrases(&rig)[0], &rig.frames);
+    let shift_at = |frame: usize| curve_a[frame].expect("有声").0 - f0(frame);
+    assert!((shift_at(40) - 0.0).abs() <= 1e-6, "境の変化量");
+    assert!(
+        (shift_at(45) - 20.0).abs() <= 1e-6,
+        "境から 5 フレーム後の変化量"
+    );
+}
+
+#[test]
+fn pc14_amount_0_and_clear_are_bit_identical() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = correction_rig(&tmp);
+    rig.assert_plays_the_source("補正の前");
+
+    // 補正率 0.0 では、すべての音符の補正の値が解析値と同じ値で、ジョブが出ず、出力は元の音とビット単位で同じ
+    assert!(
+        rig.loaded
+            .session
+            .apply(Command::ApplyPitchCorrection { amount: 0.0 })
+    );
+    for note in document_notes(&rig) {
+        assert_eq!(
+            note.center.auto,
+            Some(note.center.base),
+            "音符 {}",
+            note.id.0
+        );
+        assert!(!note.has_render_edit(), "音符 {}", note.id.0);
+    }
+    rig.settle();
+    assert_eq!(rig.started(), 0);
+    assert!(rendered_ranges(&rig.column()).is_empty());
+    rig.assert_plays_the_source("補正率 0.0");
+
+    // 補正率 1.0 では、補正の値が解析値と違う音符を含むフレーズがレンダリングされる
+    assert!(
+        rig.loaded
+            .session
+            .apply(Command::ApplyPitchCorrection { amount: 1.0 })
+    );
+    for note in document_notes(&rig) {
+        assert_ne!(
+            note.center.auto,
+            Some(note.center.base),
+            "音符 {}",
+            note.id.0
+        );
+        assert!(note.has_render_edit(), "音符 {}", note.id.0);
+    }
+    assert_eq!(rig.started(), 3);
+    rig.wait_jobs_finished();
+    rig.wait_rendered(&[A_RANGE, B_RANGE, C_RANGE]);
+    let targets = phrases_with(with_correction_target);
+    let expected = rig.expected_of(&[
+        (&targets[0], A_RANGE),
+        (&targets[1], B_RANGE),
+        (&targets[2], C_RANGE),
+    ]);
+    assert_differs(&expected, &rig.samples);
+    rig.assert_plays(100, &expected, "補正率 1.0");
+    let keys_full = render_keys(&document_phrases(&rig));
+
+    // 補正を消すと、ジョブが出ず、出力は元の音とビット単位で同じ
+    assert!(rig.loaded.session.apply(Command::ClearPitchCorrection));
+    assert!(rendered_ranges(&rig.column()).is_empty());
+    rig.assert_plays_the_source("補正を消した後");
+    assert_eq!(rig.started(), 3);
+
+    // 同じ版 (補正率 1.0) にかけ直すと、同じキャッシュキーで、キャッシュの結果がすぐ使われる (ジョブは出ない)
+    assert!(
+        rig.loaded
+            .session
+            .apply(Command::ApplyPitchCorrection { amount: 1.0 })
+    );
+    assert_eq!(render_keys(&document_phrases(&rig)), keys_full);
+    rig.poll();
+    assert_eq!(
+        rendered_ranges(&rig.column()),
+        vec![A_RANGE, B_RANGE, C_RANGE]
+    );
+    rig.assert_plays(100, &expected, "同じ版にかけ直した直後");
+    assert_eq!(rig.started(), 3);
+
+    // 補正の値が違う版 (補正率 0.5) は、3 つのフレーズとも別のキャッシュキーで、新しくジョブが出る
+    assert!(
+        rig.loaded
+            .session
+            .apply(Command::ApplyPitchCorrection { amount: 0.5 })
+    );
+    let keys_half = render_keys(&document_phrases(&rig));
+    for (index, (full, half)) in keys_full.iter().zip(&keys_half).enumerate() {
+        assert_ne!(full, half, "フレーズ {index}");
+    }
+    assert_eq!(rig.started(), 6);
+}
+
+#[test]
+fn pc15_apply_while_playing_switches_per_phrase() {
+    // 「再生中」は、PM16 と同じく、再生のスナップショットに版を知らせる経路で確かめる。
+    // 鳴っている途中の切り替え (クロスフェード) は、f049 のエンジンのテスト
+    // (`vox-engine/src/engine/live_switch_tests.rs`) が受け持つ。
+    let tmp = TempDir::new("render-playback");
+    let (mut rig, renderer) = gated_rig_over(Rig::with_frames(&tmp, correction_frames()), 3);
+    rig.show(phrases_with(with_correction_base));
+    let targets = phrases_with(with_correction_target);
+    let b_only = rig.expected_of(&[(&targets[1], B_RANGE)]);
+    let a_and_b = rig.expected_of(&[(&targets[0], A_RANGE), (&targets[1], B_RANGE)]);
+    let all = rig.expected_of(&[
+        (&targets[0], A_RANGE),
+        (&targets[1], B_RANGE),
+        (&targets[2], C_RANGE),
+    ]);
+    assert_differs(&b_only, &rig.samples);
+    assert_differs(&b_only, &a_and_b);
+    assert_differs(&a_and_b, &all);
+
+    // 3 つのフレーズを変える。 3 つのジョブがレンダラーに入って止まっている間は、元の音のまま
+    assert!(
+        rig.loaded
+            .session
+            .apply(Command::ApplyPitchCorrection { amount: 1.0 })
+    );
+    assert_eq!(rig.started(), 3);
+    for key in [GATE_A, GATE_B, GATE_C] {
+        rig.wait_inside_key(&renderer, key);
+    }
+    rig.assert_plays_the_source("3 つのジョブが動いている間");
+
+    // 2 つ目のフレーズ (B) のジョブだけが終わると、B だけが補正後の出力で、A と C は補正前のまま
+    rig.finish_key(&renderer, GATE_B);
+    assert_eq!(rendered_ranges(&rig.column()), vec![B_RANGE]);
+    assert_tiles(&rig.column());
+    rig.assert_plays(100, &b_only, "B のジョブだけが終わった後");
+
+    // A のジョブが終わると A も替わり、C はまだ補正前のまま
+    rig.finish_key(&renderer, GATE_A);
+    assert_eq!(rendered_ranges(&rig.column()), vec![A_RANGE, B_RANGE]);
+    assert_tiles(&rig.column());
+    rig.assert_plays(100, &a_and_b, "A のジョブも終わった後");
+
+    // 残りの C のジョブが終わると、すべて補正後の出力になる
+    rig.finish_key(&renderer, GATE_C);
+    assert_eq!(
+        rendered_ranges(&rig.column()),
+        vec![A_RANGE, B_RANGE, C_RANGE]
+    );
+    assert_tiles(&rig.column());
+    rig.assert_plays(100, &all, "すべてのジョブが終わった後");
+    assert_eq!(rig.started(), 3);
+}
+
+#[test]
+fn pc18_clear_keeps_manual_curve_and_muted_output() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = correction_rig(&tmp);
+    let track = rig.loaded.track;
+
+    // 補正率 1.0 で補正した後に、A の 2 つの音符 (識別子 1・2) の音高を手で直し、B の 2 つの音符 (識別子 3・4) に
+    // カーブを描き、C の音符 (識別子 5) を無音にする。 C の音符 6 は補正の値だけを持つ
+    assert!(
+        rig.loaded
+            .session
+            .apply(Command::ApplyPitchCorrection { amount: 1.0 })
+    );
+    rig.wait_jobs_finished();
+    assert!(rig.loaded.session.apply(Command::SetNoteCenters {
+        track,
+        centers: vec![(NoteId(1), Cents(5_900.0)), (NoteId(2), Cents(5_650.0))],
+    }));
+    rig.wait_jobs_finished();
+    for (note, from, to) in [(3, DRAW_FROM, DRAW_TO), (4, 24_720, 27_840)] {
+        assert!(rig.loaded.session.apply(Command::DrawNoteCurve {
+            track,
+            note: NoteId(note),
+            points: draw_points(&flat_line(from, to, 5_900.0)),
+        }));
+        rig.wait_jobs_finished();
+    }
+    assert!(rig.loaded.session.apply(Command::SetNotesMuted {
+        track,
+        notes: vec![NoteId(5)],
+        muted: true,
+    }));
+    rig.wait_jobs_finished();
+    rig.wait_rendered(&[A_RANGE, B_RANGE, C_RANGE]);
+    let autos: Vec<Option<f64>> = document_notes(&rig)
+        .iter()
+        .map(|note| note.center.auto.map(|auto| auto.0))
+        .collect();
+    assert_eq!(
+        autos,
+        CORRECTION_TARGETS.map(Some).to_vec(),
+        "前提: すべての音符が補正の値を持つ"
+    );
+    let keys_before = render_keys(&document_phrases(&rig));
+    let before = rig.loaded.play_from_the_start(100, 0);
+    let started = rig.started();
+
+    // 補正を消す。 手で直した音符 (1・2) と描いたカーブを持つ音符 (3・4) のフレーズは変わらず、ジョブも出ない。
+    // 出るジョブは C の 1 つだけ (音符 5・6 の補正の値が消える)
+    assert!(rig.loaded.session.apply(Command::ClearPitchCorrection));
+    let autos: Vec<Option<f64>> = document_notes(&rig)
+        .iter()
+        .map(|note| note.center.auto.map(|auto| auto.0))
+        .collect();
+    assert_eq!(
+        autos,
+        vec![None, None, Some(5_800.0), Some(5_700.0), None, None],
+        "描いたカーブを持つ音符 (3・4) の補正の値だけが残る"
+    );
+    assert_eq!(rig.started(), started + 1, "C のジョブだけが出る");
+    rig.wait_jobs_finished();
+    assert_eq!(
+        rendered_ranges(&rig.column()),
+        vec![A_RANGE, B_RANGE, C_RANGE],
+        "補正を消した後も、3 つのフレーズがレンダリングされている"
+    );
+    let keys_after = render_keys(&document_phrases(&rig));
+    let after = rig.loaded.play_from_the_start(100, 0);
+
+    // A と B のキャッシュキーは変わらず、出力 (C の前まで) はビット単位で同じ
+    assert_eq!(keys_before[0], keys_after[0], "A のキャッシュキー");
+    assert_eq!(keys_before[1], keys_after[1], "B のキャッシュキー");
+    assert_ne!(
+        keys_before[2], keys_after[2],
+        "前提: C のキャッシュキーは変わる"
+    );
+    let c_start = C_RANGE.start.0 as usize;
+    assert_differs(&before.left[..c_start], &rig.samples[..c_start]);
+    assert_bit_identical(
+        &after.left[..c_start],
+        &before.left[..c_start],
+        "A と B の出力 (左)",
+    );
+    assert_bit_identical(
+        &after.right[..c_start],
+        &before.right[..c_start],
+        "A と B の出力 (右)",
+    );
+    // 前提: C の中の補正の値だけを持つ音符 6 の出力は、補正を消すと変わる
+    assert_differs(&before.left[38_640..43_200], &after.left[38_640..43_200]);
+
+    // 無音の音符 5 (`[33600, 38400)`) は、範囲の内側の両端の 5 ms (240 フレーム) を除いて、前も後も 0
+    let (silent_from, silent_to) = (33_600 + 240, 38_400 - 240);
+    assert!(
+        rig.samples[silent_from..silent_to]
+            .iter()
+            .any(|sample| sample.abs() > 0.02),
+        "前提: 元の音は、その範囲で無音ではない"
+    );
+    for (name, output) in [("前", &before), ("後", &after)] {
+        for (channel, samples) in [("左", &output.left), ("右", &output.right)] {
+            assert!(
+                samples[silent_from..silent_to]
+                    .iter()
+                    .all(|sample| *sample == 0.0),
+                "補正を消す{name}の無音の音符 ({channel}) が 0 ではない"
+            );
+        }
     }
 }

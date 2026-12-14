@@ -13,8 +13,8 @@ use crate::test_support::{
     load_and_wait, stopping_hook, wait_idle,
 };
 use crate::{
-    Command, Document, FrameOffset, KeyMode, Session, SessionEvent, SourceHash, Track, TrackId,
-    TrackRole,
+    Command, Document, FrameOffset, KeyMode, NoteId, Session, SessionEvent, SourceHash, Track,
+    TrackId, TrackRole,
 };
 use vox_testkit::wav_pcm16;
 
@@ -375,6 +375,29 @@ pub(crate) fn command_strategy(tracks: u64) -> BoxedStrategy<Command> {
                     key_of(tonic, if minor { KeyMode::Minor } else { KeyMode::Major })
                 }),
             })
+            .boxed(),
+        // お手本なしのピッチ補正の 4 つのコマンド。 このトラックは解析を持たないので、4 つとも常に `None` を返す
+        // (履歴を積まないことの確認)。 解析を持つ場合の Undo は、`pitch_correction_tests.rs` の Session のテストで確かめる
+        2 => (0.0f64..=1.0)
+            .prop_map(|amount| Command::ApplyPitchCorrection { amount })
+            .boxed(),
+        2 => Just(Command::ClearPitchCorrection).boxed(),
+        2 => (
+            (1..=tracks).prop_map(TrackId),
+            proptest::collection::btree_set((1u64..=5).prop_map(NoteId), 0..=3),
+            0.0f64..=1.0,
+        )
+            .prop_map(|(track, notes, amount)| Command::ApplyPitchCorrectionToNotes {
+                track,
+                notes,
+                amount,
+            })
+            .boxed(),
+        2 => (
+            (1..=tracks).prop_map(TrackId),
+            proptest::collection::btree_set((1u64..=5).prop_map(NoteId), 0..=3),
+        )
+            .prop_map(|(track, notes)| Command::ClearPitchCorrectionOfNotes { track, notes })
             .boxed(),
     ]
     .boxed()

@@ -42,6 +42,9 @@ mod output_worker;
 mod peaks;
 #[cfg(test)]
 mod peaks_tests;
+mod pitch_correction;
+#[cfg(test)]
+mod pitch_correction_tests;
 mod pitch_mark_job;
 mod pitch_mark_store;
 #[cfg(test)]
@@ -99,6 +102,7 @@ pub use command::{Command, NOTE_SCALE_MAX, NoteScaleKind};
 pub use history::VersionId;
 pub use job::{JobId, JobKind, JobStatus};
 pub use peaks::{PeakSource, WaveformPeaks, select_level, visible_range};
+pub use pitch_correction::{PitchCorrectionCounts, pitch_correction_counts};
 pub use playback::Notice;
 pub use project_session::ProjectOpenFailure;
 pub use recovery::LeftoverSession;
@@ -130,7 +134,7 @@ pub use vox_model::{
     OutputSpan, PAN_MAX, PAN_MIN, PanelVisibility, Phrase, PitchMarks, PitchMarksHash, Seconds,
     Source, SourceFrame, SourceHash, SourceRange, TimingLayers, Track, TrackFrame, TrackId,
     TrackRole, TrackTimebase, VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings, VocalAnalysis,
-    track_name_from_file_name,
+    corrected_center, correction_target, track_name_from_file_name,
 };
 
 // テストでは、確保・解放の検出 (assert_no_alloc) を有効にする。 コールバックの中の確保・解放を数える (RT8、RT11)。

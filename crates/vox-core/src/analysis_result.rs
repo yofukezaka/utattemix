@@ -67,9 +67,18 @@ pub(crate) fn notes_from_output(
         .collect()
 }
 
+/// `merge_analysis` の結果。
+pub(crate) struct MergedAnalysis {
+    pub analysis: VocalAnalysis,
+    /// 解析し直しで失った補正の値 (`center.auto`) の数。
+    pub cleared_auto: usize,
+}
+
 /// 新しい音符を今の解析結果と合わせた `VocalAnalysis` (解析し直すときの規則)。
 ///
-/// 今の解析結果のフレーズのうち、手で直した値を持つ音符を含むものは、`Arc` を共有してそのまま残す。
+/// 今の解析結果のフレーズのうち、手で直した値を持つ音符を含むものは残す。 残すフレーズの音符のうち、描いたカーブを持たない
+/// ものは補正の値 (`center.auto`) を消す (1 つも消さなければ `Arc` を共有してそのまま残す)。
+/// 捨てるフレーズの補正の値も含め、消えた補正の値の数を `cleared_auto` に入れる。
 /// 残すフレーズの元音源上の範囲 (最初の音符の始まりから最後の音符の終わりまで) と重なる新しい音符は捨てる。
 /// 残りの新しい音符は、今の解析結果の次の識別子から時刻順に番号を振り、残すフレーズの境界で区切った
 /// 区間ごとにフレーズへ分ける。 残すフレーズと新しいフレーズは、元音源時刻の順に並べる。
@@ -78,16 +87,23 @@ pub(crate) fn merge_analysis(
     new_notes: &[AnalyzedNote],
     frames: AnalysisHash,
     timebase: TrackTimebase,
-) -> VocalAnalysis {
-    let kept: Vec<&Arc<Phrase>> = current
-        .map(|analysis| {
-            analysis
-                .phrases
+) -> MergedAnalysis {
+    // 残すフレーズでは描いたカーブを持たない音符の補正の値を消し、捨てるフレーズでは補正の値の数を数える
+    let mut cleared_auto = 0;
+    let mut kept: Vec<Arc<Phrase>> = Vec::new();
+    for phrase in current.iter().flat_map(|analysis| analysis.phrases.iter()) {
+        if phrase.notes().iter().any(Note::has_manual_edit) {
+            let (kept_phrase, cleared) = without_pitch_correction(phrase);
+            cleared_auto += cleared;
+            kept.push(kept_phrase);
+        } else {
+            cleared_auto += phrase
+                .notes()
                 .iter()
-                .filter(|phrase| phrase.notes().iter().any(Note::has_manual_edit))
-                .collect()
-        })
-        .unwrap_or_default();
+                .filter(|note| note.center.auto.is_some())
+                .count();
+        }
+    }
     let mut ranges: Vec<(u64, u64)> = kept
         .iter()
         .filter_map(|phrase| source_span(phrase))
@@ -132,11 +148,41 @@ pub(crate) fn merge_analysis(
     }
     phrases.sort_by_key(|&(start, _)| start);
 
-    VocalAnalysis {
-        frames,
-        phrases: phrases.into_iter().map(|(_, phrase)| phrase).collect(),
-        next_note_id,
+    MergedAnalysis {
+        analysis: VocalAnalysis {
+            frames,
+            phrases: phrases.into_iter().map(|(_, phrase)| phrase).collect(),
+            next_note_id,
+        },
+        cleared_auto,
     }
+}
+
+/// 補正の値 (`center.auto`) のうち、描いたカーブを持たない音符のものを消したフレーズと、消した数。
+/// 1 つも消さなければ、同じ `Arc` を返す。
+fn without_pitch_correction(phrase: &Arc<Phrase>) -> (Arc<Phrase>, usize) {
+    let cleared = phrase
+        .notes()
+        .iter()
+        .filter(|note| note.center.auto.is_some() && !note.keeps_pitch_correction_on_clear())
+        .count();
+    if cleared == 0 {
+        return (Arc::clone(phrase), 0);
+    }
+    let notes = phrase
+        .notes()
+        .iter()
+        .cloned()
+        .map(|mut note| {
+            if !note.keeps_pitch_correction_on_clear() {
+                note.center.auto = None;
+            }
+            note
+        })
+        .collect();
+    let rebuilt =
+        Phrase::new(notes).expect("音符の元音源の範囲は変えないので、フレーズの条件を満たす");
+    (Arc::new(rebuilt), cleared)
 }
 
 /// フレーズの元音源上の範囲 `(最初の音符の始まり, 最後の音符の終わり)`。
@@ -407,7 +453,8 @@ mod tests {
             &[analyzed(0, 4800, 6000.0), analyzed(9600, 14400, 6200.0)],
             hash(0x22),
             timebase(),
-        );
+        )
+        .analysis;
         assert_eq!(merged.next_note_id, NoteId(3));
         assert_eq!(ids(&merged), [1, 2]);
         assert_eq!(merged.frames, hash(0x22));
@@ -422,13 +469,14 @@ mod tests {
             &[analyzed(0, 4800, 6000.0), analyzed(9599, 14400, 6200.0)],
             hash(0x22),
             timebase(),
-        );
+        )
+        .analysis;
         assert_eq!(phrase_starts(&merged), [vec![0, 9599]]);
     }
 
     #[test]
     fn merge_with_zero_new_notes_is_an_empty_analysis() {
-        let merged = merge_analysis(None, &[], hash(0x33), timebase());
+        let merged = merge_analysis(None, &[], hash(0x33), timebase()).analysis;
         assert!(merged.phrases.is_empty());
         assert_eq!(merged.next_note_id, NoteId(1));
         assert_eq!(merged.frames, hash(0x33));
@@ -450,7 +498,8 @@ mod tests {
             &[analyzed(0, 4800, 6000.0), analyzed(9600, 14400, 6200.0)],
             hash(0x44),
             timebase(),
-        );
+        )
+        .analysis;
         assert_eq!(ids(&merged), [4, 5]);
         assert_eq!(merged.next_note_id, NoteId(6));
         assert_eq!(merged.frames, hash(0x44));
@@ -474,7 +523,8 @@ mod tests {
             ],
             hash(0x55),
             timebase(),
-        );
+        )
+        .analysis;
         assert_eq!(merged.phrases.len(), 4);
         // 手で直したフレーズは同じ Arc で、音符は変わらない
         assert!(Arc::ptr_eq(&merged.phrases[2], &kept));
@@ -495,6 +545,30 @@ mod tests {
                 .iter()
                 .all(|phrase| !Arc::ptr_eq(phrase, &untouched))
         );
+
+        // 補正の値 (`center.auto`) を持つ場合: 手で直した音符を含む残すフレーズの補正の値は消えて `Arc` を作り直し、
+        // 捨てるフレーズの補正の値は数に足す
+        let mut edited_with_auto = edited_note(3, 96000, 97000);
+        edited_with_auto.center.auto = Some(Cents(6050.0));
+        let mut dropped_with_auto = plain_note(1, 10000, 15000);
+        dropped_with_auto.center.auto = Some(Cents(6000.0));
+        let kept_with_auto = phrase(vec![edited_with_auto.clone()]);
+        let current = analysis(
+            vec![phrase(vec![dropped_with_auto]), Arc::clone(&kept_with_auto)],
+            4,
+        );
+        let merged = merge_analysis(
+            Some(&current),
+            &[analyzed(10000, 15000, 6000.0)],
+            hash(0x55),
+            timebase(),
+        );
+        assert_eq!(merged.cleared_auto, 2);
+        assert_eq!(merged.analysis.phrases.len(), 2);
+        assert!(!Arc::ptr_eq(&merged.analysis.phrases[1], &kept_with_auto));
+        let mut expected = edited_with_auto;
+        expected.center.auto = None;
+        assert_eq!(merged.analysis.phrases[1].notes(), [expected]);
     }
 
     /// `src` が `start..end` で、2 点のカーブだけを描いた音符。
@@ -547,7 +621,8 @@ mod tests {
             ],
             hash(0x99),
             timebase(),
-        );
+        )
+        .analysis;
         // 2 つのフレーズは同じ `Arc`・識別子・値で残る
         assert_eq!(merged.phrases.len(), 4);
         assert!(Arc::ptr_eq(&merged.phrases[0], &curved));
@@ -567,6 +642,40 @@ mod tests {
             phrase_starts(&merged),
             [vec![10000], vec![30000], vec![50000], vec![70000]]
         );
+    }
+
+    #[test]
+    fn ns14_reanalysis_clears_auto_except_on_curved_notes() {
+        let with_auto = |mut note: Note| {
+            note.center.auto = Some(Cents(6010.0));
+            note
+        };
+        // 描いたカーブを持つ音符の補正の値だけなら、消す数は 0 で、`Arc` を共有したままになる
+        let curved = phrase(vec![with_auto(curved_note(1, 10000, 15000))]);
+        let only_curved = analysis(vec![Arc::clone(&curved)], 2);
+        let merged = merge_analysis(Some(&only_curved), &[], hash(0x99), timebase());
+        assert_eq!(merged.cleared_auto, 0);
+        assert!(Arc::ptr_eq(&merged.analysis.phrases[0], &curved));
+
+        // 境界の印だけを持つ音符の補正の値は消え (1)、何もないフレーズの補正の値は数に足す (2)
+        let marked = phrase(vec![with_auto(boundary_marked_note(2, 30000, 31000))]);
+        let untouched = phrase(vec![with_auto(plain_note(3, 50000, 51000))]);
+        let current = analysis(
+            vec![
+                Arc::clone(&curved),
+                Arc::clone(&marked),
+                Arc::clone(&untouched),
+            ],
+            4,
+        );
+        let merged = merge_analysis(Some(&current), &[], hash(0x99), timebase());
+        assert_eq!(merged.cleared_auto, 2);
+        assert_eq!(merged.analysis.phrases.len(), 2);
+        assert!(Arc::ptr_eq(&merged.analysis.phrases[0], &curved));
+        assert!(!Arc::ptr_eq(&merged.analysis.phrases[1], &marked));
+        let mut expected = marked.notes()[0].clone();
+        expected.center.auto = None;
+        assert_eq!(merged.analysis.phrases[1].notes(), [expected]);
     }
 
     #[test]
@@ -619,7 +728,8 @@ mod tests {
             ],
             hash(0x12),
             timebase(),
-        );
+        )
+        .analysis;
 
         // 分割したフレーズと結合したフレーズは、同じ `Arc`・識別子・値で残る
         assert_eq!(merged.phrases.len(), 3);
@@ -647,7 +757,8 @@ mod tests {
             &[analyzed(94000, 96000, 6000.0)],
             hash(0x55),
             timebase(),
-        );
+        )
+        .analysis;
         assert_eq!(phrase_starts(&touching), [vec![94000], vec![96000]]);
         assert_eq!(ids(&touching), [2, 1]);
         // K の中に 1 フレーム入る (94000..96001) は捨てる
@@ -656,7 +767,8 @@ mod tests {
             &[analyzed(94000, 96001, 6000.0)],
             hash(0x55),
             timebase(),
-        );
+        )
+        .analysis;
         assert_eq!(phrase_starts(&overlapping), [vec![96000]]);
         assert_eq!(ids(&overlapping), [1]);
         assert_eq!(overlapping.next_note_id, NoteId(2));
@@ -674,7 +786,8 @@ mod tests {
             ],
             hash(0x66),
             timebase(),
-        );
+        )
+        .analysis;
         // m1 と m2 は 2000 フレームしか離れていない (残すフレーズがなければ同じフレーズ) が、別のフレーズ
         assert_eq!(
             phrase_starts(&merged),
@@ -698,7 +811,8 @@ mod tests {
             ],
             hash(0x77),
             timebase(),
-        );
+        )
+        .analysis;
         assert_eq!(
             phrase_starts(&merged),
             [
@@ -722,7 +836,8 @@ mod tests {
             &[],
             hash(0x88),
             TrackTimebase::new(48000, FrameOffset(100)),
-        );
+        )
+        .analysis;
         assert_eq!(ids(&merged), [9]);
         assert_eq!(merged.next_note_id, NoteId(10));
     }

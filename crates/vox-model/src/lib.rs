@@ -5,6 +5,7 @@ mod auto_pitch;
 mod curve;
 mod document;
 mod key;
+mod pitch_correction;
 mod pitch_marks;
 mod source;
 mod time;
@@ -19,6 +20,7 @@ pub use auto_pitch::AutoPitchRecord;
 pub use curve::{CurveOverride, CurveSpan};
 pub use document::Document;
 pub use key::{KeyMode, MusicalKey};
+pub use pitch_correction::{corrected_center, correction_target};
 pub use pitch_marks::{PitchMarks, PitchMarksHash};
 pub use source::{Source, SourceHash};
 pub use time::{
