@@ -122,6 +122,15 @@ mod tests {
         assert_eq!((last.tonic(), last.mode()), (11, KeyMode::Minor));
         assert_eq!(MusicalKey::ALL[0].name(), "C major");
         assert_eq!(MusicalKey::ALL[23].name(), "B minor");
+        assert_eq!(
+            MusicalKey::ALL.map(MusicalKey::name),
+            [
+                "C major", "Db major", "D major", "Eb major", "E major", "F major", "F# major",
+                "G major", "Ab major", "A major", "Bb major", "B major", "C minor", "C# minor",
+                "D minor", "Eb minor", "E minor", "F minor", "F# minor", "G minor", "G# minor",
+                "A minor", "Bb minor", "B minor",
+            ]
+        );
         for (i, a) in MusicalKey::ALL.iter().enumerate() {
             for b in &MusicalKey::ALL[i + 1..] {
                 assert_ne!(a, b, "24 個はすべて異なる");
