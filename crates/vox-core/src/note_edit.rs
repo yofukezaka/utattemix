@@ -1,0 +1,426 @@
+//! 音符の分割・結合・無音化。 音符とフレーズを組み直す純粋な関数だけを置く。
+//!
+//! どの関数も、変わらないフレーズは `Arc` を共有したまま返す。 結果が元と変わらないときは `None`。
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use vox_model::{
+    Cents, CurveOverride, CurveSpan, Note, NoteId, Phrase, SourceFrame, SourceRange, TrackTimebase,
+    VocalAnalysis,
+};
+
+use crate::analysis_result::base_timing;
+
+/// 音符 `note` を元音源時刻 `at` で 2 つに分けた解析結果。
+///
+/// ない音符、`src.start` < `at` < `src.end` でない `at`、`timing.manual` を持つ音符は `None`。
+/// 前の音符は元の識別子、後ろの音符は `next_note_id` の識別子 (`next_note_id` は 1 進む)。
+pub(crate) fn split_note(
+    analysis: &VocalAnalysis,
+    note: NoteId,
+    at: SourceFrame,
+    timebase: TrackTimebase,
+) -> Option<VocalAnalysis> {
+    let (phrase_index, note_index) = find_note(analysis, note)?;
+    let phrase = &analysis.phrases[phrase_index];
+    let original = &phrase.notes()[note_index];
+    if original.src.start >= at || at >= original.src.end || original.timing.manual.is_some() {
+        return None;
+    }
+    let (front_curve, back_curve) = split_curve(original.curve_override.as_ref(), at);
+
+    let front_src = SourceRange {
+        start: original.src.start,
+        end: at,
+    };
+    let back_src = SourceRange {
+        start: at,
+        end: original.src.end,
+    };
+    let mut front = original.clone();
+    front.src = front_src;
+    front.timing.base = base_timing(front_src, timebase);
+    front.curve_override = rebuild_curve(front_curve, front_src)?;
+    front.boundaries_edited = true;
+    let mut back = original.clone();
+    back.id = analysis.next_note_id;
+    back.src = back_src;
+    back.timing.base = base_timing(back_src, timebase);
+    back.curve_override = rebuild_curve(back_curve, back_src)?;
+    back.boundaries_edited = true;
+
+    let mut notes = phrase.notes().to_vec();
+    notes.splice(note_index..=note_index, [front, back]);
+    let mut phrases = analysis.phrases.clone();
+    phrases[phrase_index] = Arc::new(Phrase::new(notes)?);
+    Some(VocalAnalysis {
+        phrases,
+        next_note_id: NoteId(analysis.next_note_id.0.checked_add(1)?),
+        ..analysis.clone()
+    })
+}
+
+/// `note` を含むフレーズの番号と、フレーズの中での音符の番号。
+fn find_note(analysis: &VocalAnalysis, note: NoteId) -> Option<(usize, usize)> {
+    analysis
+        .phrases
+        .iter()
+        .enumerate()
+        .find_map(|(phrase_index, phrase)| {
+            phrase
+                .notes()
+                .iter()
+                .position(|candidate| candidate.id == note)
+                .map(|note_index| (phrase_index, note_index))
+        })
+}
+
+/// 描いたカーブの区間 (点は (元音源時刻, 相対値))。
+type CurvePoints = Vec<(SourceFrame, Cents)>;
+
+/// 描いたカーブを `at` で、前 (`at` より前の点) と後ろ (`at` 以後の点) の区間に分ける。
+///
+/// `at` をまたぐ区間は、`at` − 1 と `at` の位置に、またぐ 2 点の間の線形補間の値の点を加えて切る
+/// (その位置にすでに点があれば加えない)。 点が 1 つになる側の区間は捨てる。
+fn split_curve(
+    curve: Option<&CurveOverride>,
+    at: SourceFrame,
+) -> (Vec<CurvePoints>, Vec<CurvePoints>) {
+    let mut front = Vec::new();
+    let mut back = Vec::new();
+    let Some(curve) = curve else {
+        return (front, back);
+    };
+    for span in curve.spans() {
+        let points = span.points();
+        let split = points.partition_point(|(frame, _)| *frame < at);
+        let mut front_points: CurvePoints = points[..split].to_vec();
+        let mut back_points: CurvePoints = points[split..].to_vec();
+        if let (Some(&(before_frame, before_value)), Some(&(after_frame, after_value))) =
+            (front_points.last(), back_points.first())
+        {
+            // `at` をまたぐ区間。 またぐ 2 点の間を線形補間した値の点を、切った位置に加える
+            let interpolate = |frame: SourceFrame| {
+                let ratio =
+                    (frame.0 - before_frame.0) as f64 / (after_frame.0 - before_frame.0) as f64;
+                Cents(before_value.0 + (after_value.0 - before_value.0) * ratio)
+            };
+            let last_before_at = SourceFrame(at.0 - 1);
+            if before_frame < last_before_at {
+                front_points.push((last_before_at, interpolate(last_before_at)));
+            }
+            if at < after_frame {
+                back_points.insert(0, (at, interpolate(at)));
+            }
+        }
+        // 点が 1 つの側は区間にならず、`None` で捨てる
+        if CurveSpan::new(front_points.clone()).is_some() {
+            front.push(front_points);
+        }
+        if CurveSpan::new(back_points.clone()).is_some() {
+            back.push(back_points);
+        }
+    }
+    (front, back)
+}
+
+/// 区間の点の列から、音符 (`src`) に載せる描いたカーブを作る。 区間がなければ `Some(None)`。
+/// 区間があるのにカーブを作れなければ (起きない) `None`。
+fn rebuild_curve(spans: Vec<CurvePoints>, src: SourceRange) -> Option<Option<CurveOverride>> {
+    if spans.is_empty() {
+        return Some(None);
+    }
+    let spans = spans
+        .into_iter()
+        .map(CurveSpan::new)
+        .collect::<Option<Vec<_>>>()?;
+    CurveOverride::new(spans, src).map(Some)
+}
+
+/// `notes` の中の、接して並ぶ音符の列を 1 つずつにまとめた解析結果。
+///
+/// 列は、トラックの中で間にほかの音符がなく、前の音符の `src.end` が次の音符の `src.start` と等しい、
+/// すべて `notes` に含まれる音符の続き。 `timing.manual` を持つ音符は列を切る。 まとめる列がなければ `None`。
+/// まとめた音符は先頭の音符の識別子と値を持つ (`confidence` は `src` の長さの重みの平均、`tags` は和集合)。
+/// 列が複数のフレーズにまたがるとき、またがったフレーズは 1 つになる。
+pub(crate) fn merge_notes(
+    analysis: &VocalAnalysis,
+    notes: &[NoteId],
+    timebase: TrackTimebase,
+) -> Option<VocalAnalysis> {
+    // フレーズの番号付きで、全音符を元音源時刻の順に並べる
+    let flat: Vec<(usize, &Note)> = analysis
+        .phrases
+        .iter()
+        .enumerate()
+        .flat_map(|(phrase_index, phrase)| {
+            phrase.notes().iter().map(move |note| (phrase_index, note))
+        })
+        .collect();
+    let selected = |note: &Note| notes.contains(&note.id) && note.timing.manual.is_none();
+
+    // 2 つ以上の音符の列を `flat` の範囲で集める
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut start = 0;
+    while start < flat.len() {
+        let mut end = start + 1;
+        if selected(flat[start].1) {
+            while end < flat.len()
+                && selected(flat[end].1)
+                && flat[end - 1].1.src.end == flat[end].1.src.start
+            {
+                end += 1;
+            }
+        }
+        if end - start >= 2 {
+            runs.push((start, end));
+        }
+        start = end;
+    }
+    if runs.is_empty() {
+        return None;
+    }
+
+    // フレーズごとの新しい音符の列。 まとめた音符は列の先頭の音符の位置に置く
+    let mut new_notes: Vec<Vec<Note>> = vec![Vec::new(); analysis.phrases.len()];
+    let mut changed = vec![false; analysis.phrases.len()];
+    // 列が次のフレーズへまたがるフレーズは、次のフレーズと 1 つにする
+    let mut joined_with_next = vec![false; analysis.phrases.len()];
+    let mut next_run = runs.iter().peekable();
+    let mut index = 0;
+    while index < flat.len() {
+        let (phrase_index, note) = flat[index];
+        if let Some(&&(run_start, run_end)) = next_run.peek()
+            && run_start == index
+        {
+            let members: Vec<&Note> = flat[run_start..run_end].iter().map(|(_, n)| *n).collect();
+            new_notes[phrase_index].push(merged_note(&members, timebase));
+            let last_phrase = flat[run_end - 1].0;
+            for phrase in phrase_index..=last_phrase {
+                changed[phrase] = true;
+                if phrase < last_phrase {
+                    joined_with_next[phrase] = true;
+                }
+            }
+            next_run.next();
+            index = run_end;
+            continue;
+        }
+        new_notes[phrase_index].push(note.clone());
+        index += 1;
+    }
+
+    let mut phrases = Vec::new();
+    let mut phrase_index = 0;
+    while phrase_index < analysis.phrases.len() {
+        let first = phrase_index;
+        let mut group_notes = std::mem::take(&mut new_notes[first]);
+        let mut group_changed = changed[first];
+        while joined_with_next[phrase_index] {
+            phrase_index += 1;
+            group_notes.append(&mut new_notes[phrase_index]);
+            group_changed |= changed[phrase_index];
+        }
+        phrase_index += 1;
+        if group_changed {
+            phrases.push(Arc::new(Phrase::new(group_notes)?));
+        } else {
+            phrases.push(Arc::clone(&analysis.phrases[first]));
+        }
+    }
+    Some(VocalAnalysis {
+        phrases,
+        ..analysis.clone()
+    })
+}
+
+/// 接して並ぶ音符の列 (2 つ以上) を 1 つにまとめた音符。 先頭の音符の識別子と値を持つ。
+fn merged_note(members: &[&Note], timebase: TrackTimebase) -> Note {
+    let head = members[0];
+    let src = SourceRange {
+        start: head.src.start,
+        end: members[members.len() - 1].src.end,
+    };
+    let total_len: f64 = members.iter().map(|note| note.src.len().0 as f64).sum();
+    let weighted: f64 = members
+        .iter()
+        .map(|note| note.confidence * note.src.len().0 as f64)
+        .sum();
+    let tags: BTreeSet<_> = members
+        .iter()
+        .flat_map(|note| note.tags.iter().copied())
+        .collect();
+    let mut merged = head.clone();
+    merged.src = src;
+    merged.timing.base = base_timing(src, timebase);
+    merged.confidence = weighted / total_len;
+    merged.tags = tags;
+    merged.boundaries_edited = true;
+    merged
+}
+
+/// `notes` の音符の `muted` を `muted` にした解析結果。 `notes` にない音符は変えない。
+/// 変わる音符がなければ `None`。 変わらないフレーズは `Arc` を共有する。
+pub(crate) fn set_notes_muted(
+    analysis: &VocalAnalysis,
+    notes: &[NoteId],
+    muted: bool,
+) -> Option<VocalAnalysis> {
+    let mut changed = false;
+    let phrases = analysis
+        .phrases
+        .iter()
+        .map(|phrase| {
+            let differs = |note: &Note| notes.contains(&note.id) && note.muted != muted;
+            if !phrase.notes().iter().any(differs) {
+                return Some(Arc::clone(phrase));
+            }
+            changed = true;
+            let edited = phrase
+                .notes()
+                .iter()
+                .map(|note| {
+                    let mut note = note.clone();
+                    if differs(&note) {
+                        note.muted = muted;
+                    }
+                    note
+                })
+                .collect();
+            Phrase::new(edited).map(Arc::new)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    changed.then(|| VocalAnalysis {
+        phrases,
+        ..analysis.clone()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+    use vox_model::{
+        AnalysisHash, FrameCount, FrameOffset, Layered, OutputSpan, TimingLayers, TrackFrame,
+    };
+
+    fn note(id: u64, start: u64, end: u64) -> Note {
+        Note {
+            id: NoteId(id),
+            src: SourceRange {
+                start: SourceFrame(start),
+                end: SourceFrame(end),
+            },
+            center: Layered {
+                base: Cents(6000.0),
+                manual: None,
+            },
+            modulation_scale: Layered {
+                base: 1.0,
+                manual: None,
+            },
+            drift_scale: Layered {
+                base: 1.0,
+                manual: None,
+            },
+            gain_db: Layered {
+                base: 0.0,
+                manual: None,
+            },
+            confidence: 0.5,
+            tags: BTreeSet::new(),
+            timing: TimingLayers {
+                base: OutputSpan {
+                    start: TrackFrame(start as i64),
+                    len: FrameCount(end - start),
+                },
+                manual: None,
+            },
+            muted: false,
+            curve_override: None,
+            boundaries_edited: false,
+        }
+    }
+
+    fn analysis_of(notes: Vec<Note>, next: u64) -> VocalAnalysis {
+        let phrase = Phrase::new(notes);
+        assert!(phrase.is_some());
+        VocalAnalysis {
+            frames: AnalysisHash([1; 32]),
+            phrases: vec![Arc::new(phrase.unwrap())],
+            next_note_id: NoteId(next),
+        }
+    }
+
+    fn timebase() -> TrackTimebase {
+        TrackTimebase::new(48000, FrameOffset(0))
+    }
+
+    #[test]
+    fn sm1_split_at_an_existing_curve_point_does_not_duplicate_it() {
+        let mut target = note(1, 0, 4800);
+        let span = CurveSpan::new(vec![
+            (SourceFrame(1000), Cents(0.0)),
+            (SourceFrame(2000), Cents(10.0)),
+            (SourceFrame(3000), Cents(20.0)),
+        ]);
+        assert!(span.is_some());
+        target.curve_override = CurveOverride::new(vec![span.unwrap()], target.src);
+        assert!(target.curve_override.is_some());
+        let analysis = analysis_of(vec![target], 2);
+        let split = split_note(&analysis, NoteId(1), SourceFrame(2000), timebase());
+        assert!(split.is_some());
+        let notes = split.unwrap().phrases[0].notes().to_vec();
+        assert_eq!(notes.len(), 2);
+        let points = |note: &Note| -> Vec<(u64, f64)> {
+            note.curve_override.as_ref().map_or_else(Vec::new, |curve| {
+                curve.spans()[0]
+                    .points()
+                    .iter()
+                    .map(|(frame, cents)| (frame.0, cents.0))
+                    .collect()
+            })
+        };
+        let front = points(&notes[0]);
+        let back = points(&notes[1]);
+        assert_eq!(front.len(), 2, "{front:?}");
+        assert_eq!(front[0], (1000, 0.0));
+        assert_eq!(front[1].0, 1999);
+        assert!((front[1].1 - 9.99).abs() <= 1e-9, "{front:?}");
+        assert_eq!(back, vec![(2000, 10.0), (3000, 20.0)]);
+    }
+
+    #[test]
+    fn sm5_merged_confidence_is_weighted_by_the_length() {
+        let mut first = note(1, 0, 1000);
+        first.confidence = 0.2;
+        let mut second = note(2, 1000, 4000);
+        second.confidence = 0.6;
+        let analysis = analysis_of(vec![first, second], 3);
+        let merged = merge_notes(&analysis, &[NoteId(1), NoteId(2)], timebase());
+        assert!(merged.is_some());
+        let notes = merged.unwrap().phrases[0].notes().to_vec();
+        assert_eq!(notes.len(), 1);
+        // (0.2 × 1000 + 0.6 × 3000) / 4000 = 0.5
+        assert!(
+            (notes[0].confidence - 0.5).abs() <= 1e-12,
+            "{}",
+            notes[0].confidence
+        );
+    }
+
+    #[test]
+    fn sm7_set_notes_muted_shares_the_untouched_phrases() {
+        let mut analysis = analysis_of(vec![note(1, 0, 100), note(2, 100, 200)], 3);
+        let other = Phrase::new(vec![note(3, 100_000, 100_100)]);
+        assert!(other.is_some());
+        analysis.phrases.push(Arc::new(other.unwrap()));
+        let muted = set_notes_muted(&analysis, &[NoteId(1)], true);
+        assert!(muted.is_some());
+        let muted = muted.unwrap();
+        assert!(!Arc::ptr_eq(&analysis.phrases[0], &muted.phrases[0]));
+        assert!(Arc::ptr_eq(&analysis.phrases[1], &muted.phrases[1]));
+        assert_eq!(set_notes_muted(&muted, &[NoteId(1)], true), None);
+    }
+}

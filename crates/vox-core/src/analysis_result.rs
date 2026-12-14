@@ -4,9 +4,20 @@ use std::sync::Arc;
 
 use vox_analysis::AnalyzedNote;
 use vox_model::{
-    AnalysisHash, FrameCount, Layered, Note, NoteId, OutputSpan, Phrase, TimingLayers, TrackFrame,
-    TrackTimebase, VocalAnalysis, group_phrases,
+    AnalysisHash, FrameCount, Layered, Note, NoteId, OutputSpan, Phrase, SourceRange, TimingLayers,
+    TrackFrame, TrackTimebase, VocalAnalysis, group_phrases,
 };
+
+/// 元音源上の範囲 `src` を `timebase` で出力時刻にした、タイミングの `base` (開始位置と長さ)。
+pub(crate) fn base_timing(src: SourceRange, timebase: TrackTimebase) -> OutputSpan {
+    // `i64` に収まらない開始位置は起きない範囲だが、`expect` ではなく端に飽和させる
+    OutputSpan {
+        start: timebase
+            .track_frame(src.start)
+            .unwrap_or(TrackFrame(i64::MAX)),
+        len: FrameCount(src.end.0.saturating_sub(src.start.0)),
+    }
+}
 
 /// 解析した音符を、手で直した値のない `Note` に変える。 識別子は `first_id` から 1 ずつ振る。
 ///
@@ -42,13 +53,7 @@ pub(crate) fn notes_from_output(
             confidence: note.confidence,
             tags: note.tags.clone(),
             timing: TimingLayers {
-                // `i64` に収まらない開始位置は起きない範囲だが、`expect` ではなく端に飽和させる
-                base: OutputSpan {
-                    start: timebase
-                        .track_frame(note.src.start)
-                        .unwrap_or(TrackFrame(i64::MAX)),
-                    len: FrameCount(note.src.end.0.saturating_sub(note.src.start.0)),
-                },
+                base: base_timing(note.src, timebase),
                 manual: None,
             },
             muted: false,
