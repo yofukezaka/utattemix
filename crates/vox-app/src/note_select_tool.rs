@@ -149,6 +149,9 @@ pub struct NoteSelectTool {
     modifiers: Modifiers,
     /// 押した位置にあった音符の本体 (重なるときは、後に描いた (前面の) 音符)。
     pressed_on: Option<NoteId>,
+    /// 「カーブを描く」が ON で、押した点が本体の上にあるのに、時刻が音符の範囲の外 (本体の右端ちょうど) のとき、その音符。
+    /// ドラッグは範囲の選択 (`pressed_on` は `None`) だが、クリックは f051 のとおり、その音符への選択の規則を当てる。
+    edge_body: Option<NoteId>,
     /// ドラッグの最中の四角 (画面の座標)。
     band: Option<Rect>,
     /// 音符の本体を押す前の選択と起点 (ドラッグにならずに離したとき・取り消したときに戻す)。
@@ -320,6 +323,7 @@ impl EditTool for NoteSelectTool {
         self.modifiers = env.modifiers;
         // ON のとき、押した点の時刻が音符の有効なタイミングの範囲 `[left, right)` にあれば、その音符を描く対象にする
         self.draw_mode = env.draw_curve;
+        self.edge_body = None;
         self.draw_target = env
             .draw
             .as_ref()
@@ -339,7 +343,7 @@ impl EditTool for NoteSelectTool {
         // 描ける (換算がある) のに押した点の時刻が音符の範囲の外 (本体の右端ちょうどなど) なら、本体の上でも空いた場所と同じ
         // 扱い (範囲の選択) にする。 描けないとき (換算がない) は、今のまま
         if self.draw_mode && env.draw.is_some() && self.draw_target.is_none() {
-            self.pressed_on = None;
+            self.edge_body = self.pressed_on.take();
         }
         if let (Some(id), Some(target)) = (self.pressed_on, env.target) {
             self.before = Some(env.selection.clone());
@@ -456,7 +460,7 @@ impl EditTool for NoteSelectTool {
         let Some(target) = env.target else {
             return;
         };
-        match self.pressed_on {
+        match self.pressed_on.or(self.edge_body) {
             Some(id) => match PressKind::of(self.modifiers) {
                 PressKind::Ctrl => env.selection.toggle(target, id),
                 PressKind::Shift => env.selection.select_range(target, env.document, id),

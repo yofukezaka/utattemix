@@ -679,6 +679,46 @@ fn cd4_a_press_at_the_right_edge_of_the_body_in_draw_mode_selects_a_range() {
     assert_eq!(fixture.history(), history);
 }
 
+#[test]
+fn cd4_the_right_edge_of_the_body_in_draw_mode_is_a_click_at_3_px_and_a_range_at_4_px() {
+    // 本体の右端ちょうど (x 200) を押す。 3 px で離すとクリックで、f051 のとおりその音符 (A) を選び、起点にする。
+    // 4 px で離すと範囲の選択で、四角 (x 200〜204) が A に辺で接して {A} になり、起点は変わらない (B のまま)
+    let mut fixture = draw_fixture("cd4o");
+    fixture.turn_draw_on();
+    let history = fixture.history();
+
+    select_in_order(&mut fixture, &[2]);
+    let press = at(&fixture, 200.0, Y_BODY);
+    fixture.press_with(press, NONE);
+    let to = at(&fixture, 203.0, Y_BODY);
+    fixture.move_to(to);
+    assert!(!fixture.session().in_transaction());
+    fixture.release_with(to, NONE);
+    fixture.harness.run();
+    assert_eq!(fixture.selected_note_ids(), ids(&[1]), "3 px はクリック");
+    assert_eq!(fixture.anchor(), Some(NoteId(1)), "クリックは起点になる");
+
+    select_in_order(&mut fixture, &[2]);
+    let press = at(&fixture, 200.0, Y_BODY);
+    fixture.press_with(press, NONE);
+    let to = at(&fixture, 204.0, Y_BODY);
+    fixture.move_to(to);
+    assert!(
+        !fixture.session().in_transaction(),
+        "範囲の選択はトランザクションを使わない"
+    );
+    fixture.release_with(to, NONE);
+    fixture.harness.run();
+    assert_eq!(fixture.selected_note_ids(), ids(&[1]), "4 px は範囲の選択");
+    assert_eq!(
+        fixture.anchor(),
+        Some(NoteId(2)),
+        "範囲の選択は起点を変えない"
+    );
+    assert_eq!(fixture.curve_of(1), None);
+    assert_eq!(fixture.history(), history);
+}
+
 /// 左端が `x` より左の音符 (識別子 1)、`start`・`len` は元音源の範囲 (開始位置補正 0)。 音符 B は変えない。
 fn fixture_with_note_a_at(label: &str, start: i64, len: u64) -> Fixture {
     let mut fixture = Fixture::vocal_fixture(label);
