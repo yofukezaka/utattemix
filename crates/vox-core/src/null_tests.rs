@@ -592,6 +592,89 @@ fn j15_playback_after_analysis_is_bit_identical() {
     assert_not_silent(&out.left, "左");
 }
 
+// ---- SM12 (f053): 分割した音符を含むフレーズの再生 ----
+
+#[test]
+fn sm12_playback_of_a_split_note_is_bit_identical_to_the_source() {
+    use vox_model::SourceFrame;
+    use vox_testkit::{SynthNote, note_sequence};
+    const LONG: usize = 48000;
+    let tmp = TempDir::new("null");
+    let source = note_sequence(
+        RATE,
+        1.0,
+        &[
+            SynthNote {
+                start: 0.1,
+                end: 0.5,
+                cents: 6900.0,
+            },
+            SynthNote {
+                start: 0.5,
+                end: 0.9,
+                cents: 7100.0,
+            },
+        ],
+    );
+    assert_eq!(source.len(), LONG);
+    let path = tmp.write("split.wav", &wav_f32(1, RATE, &source));
+    let mut loaded = Loaded::load_with(&tmp, &path, LONG, None, true);
+
+    // 解析で見つかった最初の音符を、真ん中で分ける
+    let analysis = loaded.session.document().tracks()[0]
+        .analysis
+        .clone()
+        .expect("解析の結果を反映している");
+    let note = analysis.phrases[0].notes()[0].clone();
+    let at = SourceFrame((note.src.start.0 + note.src.end.0) / 2);
+    assert!(note.src.start < at && at < note.src.end);
+    let notes_before: usize = analysis.phrases.iter().map(|p| p.notes().len()).sum();
+    assert!(loaded.session.apply(Command::SplitNote {
+        track: loaded.track,
+        note: note.id,
+        at,
+    }));
+    let split = loaded.session.document().tracks()[0]
+        .analysis
+        .clone()
+        .expect("解析の結果がある");
+    let notes_split: usize = split.phrases.iter().map(|p| p.notes().len()).sum();
+    assert_eq!(notes_split, notes_before + 1, "音符が 1 つ増える");
+    assert!(
+        split
+            .phrases
+            .iter()
+            .flat_map(|phrase| phrase.notes())
+            .any(|note| note.boundaries_edited)
+    );
+
+    // 再解析する: 分割した音符のフレーズは残る
+    assert!(loaded.session.start_analysis(loaded.track).is_some());
+    crate::test_support::wait_idle(&mut loaded.session);
+    let reanalyzed = loaded.session.document().tracks()[0]
+        .analysis
+        .clone()
+        .expect("解析の結果がある");
+    let kept = split
+        .phrases
+        .iter()
+        .find(|phrase| phrase.notes().iter().any(|note| note.boundaries_edited))
+        .expect("分割したフレーズ");
+    assert!(
+        reanalyzed
+            .phrases
+            .iter()
+            .any(|phrase| std::sync::Arc::ptr_eq(phrase, kept)),
+        "分割したフレーズは再解析の後も残る"
+    );
+
+    // 再生の出力は元の音源とビット単位で同じ
+    let out = loaded.play_from_the_start(100, 0);
+    assert_bit_identical(&out.left, &source, "左");
+    assert_bit_identical(&out.right, &source, "右");
+    assert_not_silent(&out.left, "左");
+}
+
 // ---- P12 (f046): ピッチマークを求めた後の再生 ----
 
 #[test]
