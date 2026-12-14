@@ -1,17 +1,46 @@
-//! 「詳細」の「音符」の欄。 選択に結びつかない音符の編集の設定を置く。
+//! 「詳細」の「音符」の欄。 選択に結びつかない音符の編集の設定 (半音スナップ) と、選んだ音符の揺れ・ふらつきの
+//! 量のスライダー (f054) を置く。
 
 use eframe::egui::{Align, Layout, Rect, RichText, Stroke, Ui, UiBuilder, vec2};
+use vox_core::NoteScaleKind;
 
+use crate::inspector::SliderLayout;
+use crate::scale_slider::show_scale_slider;
 use crate::theme;
 
-/// 欄の高さ (px)。 区切りの線、上下の余白、見出し、チェックボックスが入る大きさ。
-pub const NOTE_SECTION_HEIGHT: f32 = 72.0;
+/// 欄の高さ (px)。 区切りの線、上下の余白、見出し、チェックボックス、スライダー 2 行 (1 行 22 px と行の間隔 6 px) が入る大きさ。
+pub const NOTE_SECTION_HEIGHT: f32 = 128.0;
 /// 欄の内側の余白 (px)。 インスペクターの余白とそろえる。
 const PADDING: f32 = 8.0;
 
+/// 揺れとふらつきのスライダーに出す値。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScaleView {
+    /// 倍率を変える音符を選んでいるか。 偽なら、スライダーは無効。
+    pub enabled: bool,
+    /// 揺れの値 (整数の %)。
+    pub modulation_percent: u32,
+    /// ふらつきの値 (整数の %)。
+    pub drift_percent: u32,
+}
+
+/// 描いた 2 つのスライダーの当たり判定。 欄の見えている部分に切ってあり、見えなければ `None`。
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ScaleSliders {
+    pub modulation: Option<SliderLayout>,
+    pub drift: Option<SliderLayout>,
+}
+
 /// 「音符」の欄を `rect` に描く。 上端に区切りの線を引き、見出し「音符」と、チェックボックス「半音に合わせる」
-/// (`snap_to_semitone` を読み書きする) を並べる。 背景は `rect` の全体に塗る。
-pub fn show(ui: &mut Ui, rect: Rect, snap_to_semitone: &mut bool) {
+/// (`snap_to_semitone` を読み書きする)、揺れとふらつきのスライダー (`scales` の値を出す) を並べる。
+/// 背景は `rect` の全体に塗る。 スライダーの当たり判定は、欄の外に切れた部分を除いて返す
+/// (低い窓で欄が切れたとき、見えないスライダーを押しても動かさず、下の部品に重ならないようにする)。
+pub fn show(
+    ui: &mut Ui,
+    rect: Rect,
+    snap_to_semitone: &mut bool,
+    scales: &ScaleView,
+) -> ScaleSliders {
     let painter = ui.painter().with_clip_rect(rect);
     painter.rect_filled(rect, 0.0, theme::PANEL_BACKGROUND);
     painter.line_segment(
@@ -28,4 +57,32 @@ pub fn show(ui: &mut Ui, rect: Rect, snap_to_semitone: &mut bool) {
     child.spacing_mut().item_spacing = vec2(6.0, 6.0);
     child.label(RichText::new("音符").strong());
     child.checkbox(snap_to_semitone, "半音に合わせる");
+    let width = child.available_width();
+    let modulation = show_scale_slider(
+        &mut child,
+        width,
+        NoteScaleKind::Modulation,
+        scales.modulation_percent,
+        scales.enabled,
+    );
+    let drift = show_scale_slider(
+        &mut child,
+        width,
+        NoteScaleKind::Drift,
+        scales.drift_percent,
+        scales.enabled,
+    );
+    ScaleSliders {
+        modulation: visible_part(modulation, rect),
+        drift: visible_part(drift, rect),
+    }
+}
+
+/// `slider` の当たり判定を、見える範囲 `visible` に切る。 見える部分がなければ `None`。
+fn visible_part(slider: SliderLayout, visible: Rect) -> Option<SliderLayout> {
+    let clipped = slider.rect.intersect(visible);
+    (clipped.width() > 0.0 && clipped.height() > 0.0).then_some(SliderLayout {
+        rect: clipped,
+        ..slider
+    })
 }

@@ -42,6 +42,7 @@ mod note_selection;
 mod panes;
 mod pitch_move;
 mod project;
+mod scale_slider;
 mod scrollbar;
 mod shortcuts;
 mod split_merge_mute;

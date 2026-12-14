@@ -690,4 +690,131 @@ mod tests {
         assert_close(cents_or_nan(&target, 25), 6200.0, 25);
         assert_close(cents_or_nan(&target, 44), 6000.0, 44);
     }
+
+    // ---- VA7 (f054): 倍率が目標のずらし量に効く ----
+
+    /// 音符 (2400..9600、フレーム 10..40、中心音高 6000) 1 つのフレーズと、フレーム 21..=29 のドリフトと
+    /// モジュレーションの成分を持つフレーム。 有声はフレーム 5..45、F0 = 6000 + ドリフト + モジュレーション。
+    /// フレーム 21..=29 は、音符の端のつなぎ (10 フレーム) の外側にある。 ほかのフレームは F0 = 6000・ドリフト = 0。
+    fn single_note_with_components(
+        modulation_scale: f64,
+        drift_scale: f64,
+    ) -> (Phrase, AnalysisFrames) {
+        const DRIFT: [f64; 9] = [10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 24.0, 26.0];
+        const MODULATION: [f64; 9] = [30.0, -20.0, 10.0, 5.0, -40.0, 25.0, 15.0, -15.0, 35.0];
+        let mut note = note(2400, 9600);
+        note.modulation_scale.manual = Some(modulation_scale);
+        note.drift_scale.manual = Some(drift_scale);
+        let frames = frames_with(50, 5..45, 10..40, |i| match i.checked_sub(21) {
+            Some(index) if index < 9 => (6000.0 + DRIFT[index] + MODULATION[index], DRIFT[index]),
+            _ => (6000.0, 0.0),
+        });
+        (phrase(vec![note]), frames)
+    }
+
+    /// フレーム 21..=29 の変化量が `expected` であること。
+    fn assert_inner_shift(phrase: &Phrase, frames: &AnalysisFrames, expected: [f64; 9]) {
+        let curve = pitch_shift_curve(phrase, frames);
+        for (index, value) in expected.into_iter().enumerate() {
+            assert_close(curve[21 + index], value, 21 + index);
+        }
+    }
+
+    #[test]
+    fn va7_two_hundred_percent_doubles_the_modulation() {
+        // 倍率 2.0: 目標 = 中心音高 + ドリフト + 2 × モジュレーション。 F0 = 中心音高 + ドリフト + モジュレーションなので、
+        // 変化量はモジュレーションの成分 (30, -20, 10, 5, -40, 25, 15, -15, 35) と同じ
+        let (phrase, frames) = single_note_with_components(2.0, 1.0);
+        assert_inner_shift(
+            &phrase,
+            &frames,
+            [30.0, -20.0, 10.0, 5.0, -40.0, 25.0, 15.0, -15.0, 35.0],
+        );
+        // 倍率 0.0: 変化量は -モジュレーション
+        let (phrase, frames) = single_note_with_components(0.0, 1.0);
+        assert_inner_shift(
+            &phrase,
+            &frames,
+            [-30.0, 20.0, -10.0, -5.0, 40.0, -25.0, -15.0, 15.0, -35.0],
+        );
+        // 倍率 1.0: 変化量は 0
+        let (phrase, frames) = single_note_with_components(1.0, 1.0);
+        assert_inner_shift(&phrase, &frames, [0.0; 9]);
+    }
+
+    #[test]
+    fn va7_drift_scale_scales_only_the_drift() {
+        // 倍率 2.0: 変化量はドリフトの成分 (10, 12, ..., 26) と同じ
+        let (phrase, frames) = single_note_with_components(1.0, 2.0);
+        assert_inner_shift(
+            &phrase,
+            &frames,
+            [10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 24.0, 26.0],
+        );
+        // 倍率 0.0: 変化量は -ドリフト
+        let (phrase, frames) = single_note_with_components(1.0, 0.0);
+        assert_inner_shift(
+            &phrase,
+            &frames,
+            [
+                -10.0, -12.0, -14.0, -16.0, -18.0, -20.0, -22.0, -24.0, -26.0,
+            ],
+        );
+        // 2 つの倍率は独立: 揺れ 2.0 とふらつき 2.0 の変化量は、それぞれの成分の和
+        let (phrase, frames) = single_note_with_components(2.0, 2.0);
+        assert_inner_shift(
+            &phrase,
+            &frames,
+            [40.0, -8.0, 24.0, 21.0, -22.0, 45.0, 37.0, 9.0, 61.0],
+        );
+    }
+
+    // ---- RF5 (f054): 倍率の違いで塊が分かれる ----
+
+    /// 2400..5280 (60 ms) を 3840 で 30 ms ずつ 2 つに分けた音符。 揺れの倍率の手動値は `first` と `second`。
+    fn split_pair_with_modulation(first: f64, second: f64) -> Phrase {
+        let mut first_note = note(2400, 3840);
+        first_note.modulation_scale.manual = Some(first);
+        let mut second_note = note(3840, 5280);
+        second_note.id = NoteId(2);
+        second_note.modulation_scale.manual = Some(second);
+        phrase(vec![first_note, second_note])
+    }
+
+    /// 全フレームで F0 = 6100、ドリフト = 0 (中心音高 6000 に対するモジュレーションは 100)。 有声はフレーム 5..30。
+    fn constant_modulation_frames() -> AnalysisFrames {
+        frames_with(40, 5..30, 10..22, |_| (6100.0, 0.0))
+    }
+
+    #[test]
+    fn rf5_different_scales_split_a_block_and_equal_scales_join_it() {
+        let frames = constant_modulation_frames();
+        // 60 ms の音符 1 つ (揺れ 150%) のとき、つなぎの幅は 30 ms (6 フレーム)。 つなぎの外 (フレーム 16) の
+        // 変化量は 50 (= 100 × 0.5)
+        let mut whole_note = note(2400, 5280);
+        whole_note.modulation_scale.manual = Some(1.5);
+        let whole = pitch_shift_curve(&phrase(vec![whole_note]), &frames);
+        assert_curve(&whole, &[(13, 25.0), (16, 50.0)]);
+
+        // 前半だけ 150%、後半は 100%: 境界 (3840 = フレーム 16) の前後 15 ms (3 フレーム) で、50 から 0 へつなぐ。 つなぎの幅が 30 ms の音符 1 つのときと違う
+        let different = pitch_shift_curve(&split_pair_with_modulation(1.5, 1.0), &frames);
+        assert_curve(
+            &different,
+            &[
+                (13, 50.0),
+                (14, 125.0 / 3.0),
+                (15, 100.0 / 3.0),
+                (16, 25.0),
+                (17, 50.0 / 3.0),
+                (18, 25.0 / 3.0),
+                (19, 0.0),
+            ],
+        );
+
+        // 両方 150%: 分けない 150% の音符とビット単位で同じ
+        let equal = pitch_shift_curve(&split_pair_with_modulation(1.5, 1.5), &frames);
+        let whole_bits: Vec<u64> = whole.iter().map(|shift| shift.to_bits()).collect();
+        let equal_bits: Vec<u64> = equal.iter().map(|shift| shift.to_bits()).collect();
+        assert_eq!(equal_bits, whole_bits);
+    }
 }

@@ -24,7 +24,7 @@ use vox_testkit::{formant_voice, noise, wav_f32};
 
 use crate::null_tests::{Loaded, Output, assert_bit_identical};
 use crate::test_support::{TempDir, WAIT_LIMIT, load_and_wait};
-use crate::{Command, Session, SessionEvent, TrackRole, ViewSettings};
+use crate::{Command, NoteScaleKind, Session, SessionEvent, TrackRole, ViewSettings};
 
 const RATE: u32 = 48_000;
 const HOP: usize = 240;
@@ -81,6 +81,11 @@ fn analysis_frames() -> AnalysisFrames {
 
 /// `analysis_frames` と、信頼度だけが違う解析のフレームの値 (別の解析結果として扱われる)。
 fn analysis_frames_with(confidence: f32) -> AnalysisFrames {
+    analysis_frames_with_f0(confidence, |_| PITCH)
+}
+
+/// `analysis_frames` と、有声のフレーム `frame` の F0 が `f0_of(frame)` (セント) の解析のフレームの値。
+fn analysis_frames_with_f0(confidence: f32, f0_of: impl Fn(usize) -> f64) -> AnalysisFrames {
     let class: Vec<FrameClass> = (0..TOTAL / HOP)
         .map(|frame| {
             let start = frame * HOP;
@@ -102,7 +107,8 @@ fn analysis_frames_with(confidence: f32) -> AnalysisFrames {
         1,
         class
             .iter()
-            .map(|class| voiced(class).then_some(Cents(PITCH)))
+            .enumerate()
+            .map(|(frame, class)| voiced(class).then(|| Cents(f0_of(frame))))
             .collect(),
         class
             .iter()
@@ -261,23 +267,31 @@ struct Rig {
     analysis: AnalysisHash,
     samples: Vec<f32>,
     marks: Vec<u64>,
+    /// セッションに入れた解析のフレームの値。
+    frames: AnalysisFrames,
     /// `poll` が返した出来事 (読み込みの後のもの)。
     events: Vec<SessionEvent>,
 }
 
 impl Rig {
     fn new(tmp: &TempDir) -> Rig {
+        Rig::with_frames(tmp, analysis_frames())
+    }
+
+    /// 解析のフレームの値が `frames` の `Rig`。
+    fn with_frames(tmp: &TempDir, frames: AnalysisFrames) -> Rig {
         let (samples, marks) = source_samples();
         let path = tmp.write("voice.wav", &wav_f32(1, RATE, &samples));
         let mut loaded = Loaded::load_with(tmp, &path, TOTAL, None, false);
         let source = loaded.session.document().tracks()[0].source;
-        let analysis = loaded.session.insert_analysis_frames(analysis_frames());
+        let analysis = loaded.session.insert_analysis_frames(frames.clone());
         Rig {
             loaded,
             source,
             analysis,
             samples,
             marks,
+            frames,
             events: Vec::new(),
         }
     }
@@ -398,7 +412,7 @@ impl Rig {
             source: &VecSource(self.samples.clone()),
             phrase,
             range,
-            frames: &analysis_frames(),
+            frames: &self.frames,
             pitch_marks: &self.pitch_marks(),
         })
     }
@@ -1525,8 +1539,9 @@ struct Gate {
     changed: Condvar,
 }
 
-/// 入力のフレーズの最初の音符の中心音高の有効値ごとに門を持つレンダラー。 門は最初は閉じていて、`open` で開ける。
-/// 門を選ぶ値は、ジョブがレンダラーに入った順にも、ジョブを出した版にもよらない。 入った数と描き終えた数を、値ごとに数える。
+/// 入力のフレーズの最初の音符の中心音高の有効値と揺れの倍率の有効値ごとに門を持つレンダラー。 門は最初は閉じていて、
+/// `open` で開ける。 門を選ぶ値は、ジョブがレンダラーに入った順にも、ジョブを出した版にもよらない。
+/// 入った数と描き終えた数を、値ごとに数える。
 struct PhraseGatedRenderer {
     gates: Mutex<HashMap<i64, Arc<Gate>>>,
     entered: Mutex<Vec<i64>>,
@@ -1536,6 +1551,20 @@ struct PhraseGatedRenderer {
 /// 最初の音符の中心音高を、解析値より `raise` セント高くしたフレーズの、門を選ぶ値。
 fn gate_key(raise: f64) -> i64 {
     (PITCH + raise).round() as i64
+}
+
+/// 揺れの倍率が 1% 違うときの、門を選ぶ値の差。 中心音高の違いと重ならない大きさ。
+const SCALE_KEY_STEP: i64 = 100_000;
+
+/// 最初の音符の中心音高の有効値が解析値のままで、揺れの倍率の有効値が `scale` のフレーズの、門を選ぶ値。
+fn scale_gate_key(scale: f64) -> i64 {
+    gate_key(0.0) + ((scale - 1.0) * 100.0).round() as i64 * SCALE_KEY_STEP
+}
+
+/// `note` の、門を選ぶ値。 揺れの倍率の有効値が 1.0 なら、中心音高の有効値だけで決まる (`gate_key` と同じ)。
+fn gate_key_of(note: &Note) -> i64 {
+    let scale = ((note.modulation_scale.effective() - 1.0) * 100.0).round() as i64;
+    note.center.effective().0.round() as i64 + scale * SCALE_KEY_STEP
 }
 
 impl PhraseGatedRenderer {
@@ -1559,14 +1588,23 @@ impl PhraseGatedRenderer {
 
     /// `raise` の値の門を開ける。
     fn open(&self, raise: f64) {
-        let gate = self.gate(gate_key(raise));
+        self.open_key(gate_key(raise));
+    }
+
+    /// 門を選ぶ値が `key` の門を開ける。
+    fn open_key(&self, key: i64) {
+        let gate = self.gate(key);
         *gate.open.lock().expect("ロック") = true;
         gate.changed.notify_all();
     }
 
     /// `raise` の値でレンダラーに入ったジョブの数。
     fn entered(&self, raise: f64) -> usize {
-        let key = gate_key(raise);
+        self.entered_key(gate_key(raise))
+    }
+
+    /// 門を選ぶ値が `key` でレンダラーに入ったジョブの数。
+    fn entered_key(&self, key: i64) -> usize {
         self.entered
             .lock()
             .expect("ロック")
@@ -1575,9 +1613,8 @@ impl PhraseGatedRenderer {
             .count()
     }
 
-    /// `raise` の値で描き終えたジョブの数。
-    fn finished(&self, raise: f64) -> usize {
-        let key = gate_key(raise);
+    /// 門を選ぶ値が `key` で描き終えたジョブの数。
+    fn finished_key(&self, key: i64) -> usize {
         self.finished
             .lock()
             .expect("ロック")
@@ -1593,8 +1630,7 @@ impl VoiceRenderer for PhraseGatedRenderer {
     }
 
     fn render(&self, input: &PhraseRenderInput<'_>) -> RenderedSegment {
-        let center = input.phrase.notes()[0].center.effective().0;
-        let key = center.round() as i64;
+        let key = gate_key_of(&input.phrase.notes()[0]);
         self.entered.lock().expect("ロック").push(key);
         let gate = self.gate(key);
         let open = gate.open.lock().expect("ロック");
@@ -1659,17 +1695,29 @@ impl Rig {
     /// `raise` の値で出したジョブが、門の前で止まってレンダラーに入っているまで待つ。
     #[track_caller]
     fn wait_inside(&mut self, renderer: &PhraseGatedRenderer, raise: f64) {
+        self.wait_inside_key(renderer, gate_key(raise));
+    }
+
+    /// 門を選ぶ値が `key` のジョブが、門の前で止まってレンダラーに入っているまで待つ。
+    #[track_caller]
+    fn wait_inside_key(&mut self, renderer: &PhraseGatedRenderer, key: i64) {
         self.wait_until("ジョブがレンダラーに入る", |_| {
-            renderer.entered(raise) > renderer.finished(raise)
+            renderer.entered_key(key) > renderer.finished_key(key)
         });
     }
 
     /// `raise` の値の門を開け、そのジョブの結果を受けて列を作り直すまで待つ (その後の列は、結果を反映し終えている)。
     #[track_caller]
     fn finish(&mut self, renderer: &PhraseGatedRenderer, raise: f64) {
-        self.wait_inside(renderer, raise);
+        self.finish_key(renderer, gate_key(raise));
+    }
+
+    /// 門を選ぶ値が `key` の門を開け、そのジョブの結果を受けて列を作り直すまで待つ。
+    #[track_caller]
+    fn finish_key(&mut self, renderer: &PhraseGatedRenderer, key: i64) {
+        self.wait_inside_key(renderer, key);
         let received = self.loaded.session.render_results_received_for_test();
-        renderer.open(raise);
+        renderer.open_key(key);
         self.wait_until("門を開けたジョブの結果を受ける", |session| {
             session.render_results_received_for_test() > received
         });
@@ -1691,7 +1739,11 @@ impl Rig {
 
 /// 門を持つレンダラーを入れ、ピッチマークを入れて、解析結果のあるドキュメント (編集値なし) にした `Rig`。
 fn gated_rig(tmp: &TempDir, threads: usize) -> (Rig, Arc<PhraseGatedRenderer>) {
-    let mut rig = Rig::new(tmp);
+    gated_rig_over(Rig::new(tmp), threads)
+}
+
+/// `gated_rig` と同じ。 ただし、使う `Rig` (解析のフレームの値) を指す。
+fn gated_rig_over(mut rig: Rig, threads: usize) -> (Rig, Arc<PhraseGatedRenderer>) {
     rig.loaded.session.set_worker_threads_for_test(threads);
     let renderer = PhraseGatedRenderer::new();
     rig.loaded
@@ -2092,4 +2144,78 @@ fn pm13_an_older_job_does_not_bring_back_a_version_left_by_undo() {
     rig.finish(&renderer, 300.0);
     rig.assert_plays(100, &expected_300, "+300 のジョブが終わった後");
     assert_ne!(expected_200, expected_300);
+}
+
+// ---- f054: 揺れの倍率のドラッグの中の再生の追従 (VA8) ----
+
+/// 有声のフレームの F0 が、解析値 (`PITCH`) の周りを ±50 セント、40 フレーム周期で揺れる解析のフレームの値。
+/// ドリフトは 0 なので、モジュレーションの成分は F0 − `PITCH` になり、揺れの倍率で音が変わる。
+fn wobbling_frames() -> AnalysisFrames {
+    analysis_frames_with_f0(0.5, |frame| {
+        PITCH + 50.0 * (2.0 * std::f64::consts::PI * frame as f64 / 40.0).sin()
+    })
+}
+
+/// 音符 `id` の揺れの倍率の `manual` を `scale` にする。
+fn modulate(id: u64, scale: f64) -> impl Fn(Note) -> Note {
+    move |mut note| {
+        if note.id == NoteId(id) {
+            note.modulation_scale.manual = Some(scale);
+        }
+        note
+    }
+}
+
+#[test]
+fn va8_dragging_a_scale_replaces_the_phrase_each_time_a_job_finishes() {
+    let tmp = TempDir::new("render-playback");
+    let (mut rig, renderer) = gated_rig_over(Rig::with_frames(&tmp, wobbling_frames()), 2);
+    let track = rig.loaded.track;
+    let set_scale = |scale: f64| Command::SetNoteScale {
+        track,
+        kind: NoteScaleKind::Modulation,
+        notes: vec![NoteId(3)],
+        scale,
+    };
+    // 門を選ぶ値: 倍率 1.5 は 5700 + 50 × 100000、1.8 は 5700 + 80 × 100000。 倍率 1.0 は 5700 (`gate_key(0.0)`)
+    assert_eq!(scale_gate_key(1.0), gate_key(0.0));
+    assert_eq!(scale_gate_key(1.5), 5_005_700);
+    assert_eq!(scale_gate_key(1.8), 8_005_700);
+    let expected_150 = rig.expected_b(&phrases_with(modulate(3, 1.5)));
+    let expected_180 = rig.expected_b(&phrases_with(modulate(3, 1.8)));
+    assert_differs(&expected_150, &expected_180);
+    assert_differs(&expected_150, &rig.samples);
+    assert_differs(&expected_180, &rig.samples);
+    rig.assert_plays_the_source("ドラッグの前");
+
+    // ドラッグを始めて 150% にする。 ジョブが動いている間は、音源のまま
+    assert!(rig.loaded.session.begin_transaction());
+    rig.loaded.session.update_transaction(set_scale(1.5));
+    assert_eq!(rig.started(), 1);
+    rig.wait_inside_key(&renderer, scale_gate_key(1.5));
+    rig.assert_plays_the_source("150% のジョブが動いている間");
+
+    // ジョブが終わると、離す前に 150% の出力に替わる
+    rig.finish_key(&renderer, scale_gate_key(1.5));
+    assert!(rig.loaded.session.in_transaction(), "まだ離していない");
+    assert_eq!(rendered_ranges(&rig.column()), vec![B_RANGE]);
+    rig.assert_plays(100, &expected_150, "150% のジョブが終わった後");
+
+    // 続けて 180% にする。 ジョブが動いている間は、150% の出力のまま
+    rig.loaded.session.update_transaction(set_scale(1.8));
+    assert_eq!(rig.started(), 2);
+    rig.wait_inside_key(&renderer, scale_gate_key(1.8));
+    rig.assert_plays(100, &expected_150, "180% のジョブが動いている間");
+
+    // ジョブが終わると、離す前に 180% の出力に替わる
+    rig.finish_key(&renderer, scale_gate_key(1.8));
+    assert!(rig.loaded.session.in_transaction(), "まだ離していない");
+    assert_eq!(rendered_ranges(&rig.column()), vec![B_RANGE]);
+    rig.assert_plays(100, &expected_180, "180% のジョブが終わった後");
+
+    // 離すと、180% の出力のまま (ジョブを出し直さない)
+    assert!(rig.loaded.session.commit_transaction());
+    rig.assert_plays(100, &expected_180, "離した後");
+    assert_eq!(rig.started(), 2);
+    assert!(rig.events.is_empty());
 }

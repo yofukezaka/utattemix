@@ -778,6 +778,80 @@ fn modulation_and_drift_scales_follow_the_target() {
     report.finish();
 }
 
+/// VA6 (f054): 揺れの倍率 0 の音符と、ドリフトの倍率 0 の音符を `PsolaRenderer` で直接レンダリングし、変換後の F0 が、
+/// その成分を持たない目標に 5 セント以内で従う。 目標自体にも、その成分がない。
+///
+/// 成分を持たない目標は、合成の定義から書く。 `Kind::VibratoDrift` の音高は、中心音高 (220 Hz の音高 + 30 セント) +
+/// ドリフト (1 秒で 60 セントの直線、中心は 0) + モジュレーション (±50 セントのビブラート) である。
+/// - 揺れなし: 220 Hz の音高 + 1 秒で 60 セントの直線 (中心音高 + ドリフト)
+/// - ドリフトなし: 220 Hz の音高 + 30 セント + ビブラート (中心音高 + モジュレーション)
+#[test]
+fn va6_zero_scale_leaves_no_modulation_or_drift() {
+    let fixture = mono_fixture(Kind::VibratoDrift);
+    let frames = judged_frames(LEAD, VOWEL_END);
+    let local = |time: f64| time - LEAD as f64;
+    let without_modulation = |time: f64| cents_of(220.0) + 60.0 * local(time) / f64::from(RATE);
+    let without_drift = |time: f64| {
+        cents_of(220.0) + 30.0 + 50.0 * (2.0 * PI * 5.5 * local(time) / f64::from(RATE)).sin()
+    };
+    let mut report = Report::default();
+    check_zero_scale(
+        &mut report,
+        &fixture,
+        &frames,
+        "揺れ 0",
+        (0.0, 1.0),
+        &without_modulation,
+    );
+    check_zero_scale(
+        &mut report,
+        &fixture,
+        &frames,
+        "ドリフト 0",
+        (1.0, 0.0),
+        &without_drift,
+    );
+    report.finish();
+}
+
+/// VA6 の 1 つの場合。 揺れとドリフトの倍率を `scales` (揺れ, ドリフト) にした音符の、目標の音高が `expected` (時刻 →
+/// セント) と等しく、変換後の F0 が `expected` に従うこと。
+fn check_zero_scale(
+    report: &mut Report,
+    fixture: &Fixture,
+    frames: &[usize],
+    name: &str,
+    scales: (f64, f64),
+    expected: &dyn Fn(f64) -> f64,
+) {
+    let edited = scaled(note(fixture.kind, 1, LEAD, VOWEL_END), scales.0, scales.1);
+    let phrase = phrase(vec![edited]);
+    // 目標の音高に、除いた成分が残っていない: 有声のどのフレームでも、目標 − 期待する音高 = 0
+    let curve = target_pitch_curve(&phrase, &fixture.frames);
+    let voiced: Vec<usize> = (0..curve.len()).filter(|&i| curve[i].is_some()).collect();
+    assert!(
+        voiced.len() > frames.len(),
+        "有声のフレームは判定の対象より多い"
+    );
+    for &frame in &voiced {
+        let actual = curve[frame].expect("有声").0;
+        let wanted = expected((frame * HOP) as f64);
+        assert!(
+            (actual - wanted).abs() < 1e-9,
+            "[VA6 {name}] フレーム {frame}: 目標 {actual} != {wanted}"
+        );
+    }
+    // 変換後の F0 が、その目標に従う
+    let output = render(fixture, &phrase);
+    let f0 = f0_error_median(&output[0], expected, frames);
+    report.check(
+        &format!("[VA6 {name}] F0 と成分を持たない目標の差の中央値"),
+        f0,
+        F0_LIMIT,
+        "セント",
+    );
+}
+
 /// 2 つの音符 (前半は編集しない、後半は +200 セント) を並べたフレーズ。
 fn two_note_phrase(kind: Kind, middle: usize) -> Phrase {
     phrase(vec![

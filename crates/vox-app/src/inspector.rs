@@ -155,7 +155,7 @@ const KNOB: Color32 = Color32::from_gray(210);
 /// パネルの内側の余白 (px)。
 const PADDING: f32 = 8.0;
 /// スライダーの高さ (px)。
-const SLIDER_HEIGHT: f32 = 22.0;
+pub(crate) const SLIDER_HEIGHT: f32 = 22.0;
 /// スライダーのつまみの半径 (px)。 値が動く範囲は、左右の端からこの分だけ内側。
 const KNOB_RADIUS: f32 = 7.0;
 /// 数値の入力欄の幅 (px)。
@@ -602,8 +602,9 @@ impl Panel<'_> {
 }
 
 /// 横向きのスライダーを描く。 左端が最小、右端が最大。 描いた位置を返す。
-/// 値は x に対して線形。 クリックとドラッグは `InspectorState` が、押したイベントから扱う。
-fn draw_slider(
+/// 値の割り当ては呼び出し側が決める (音量・パンは x に対して線形。 「音符」の欄のスライダーは、100% の位置だけ物理画素に合わせる)。 クリックとドラッグは `InspectorState` が、押したイベントから扱う
+/// (「音符」の欄のスライダーは `scale_slider::NoteScaleTool`)。
+pub(crate) fn draw_slider(
     ui: &mut Ui,
     width: f32,
     ratio: f64,

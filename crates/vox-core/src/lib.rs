@@ -95,7 +95,7 @@ pub use cache_limit::{
     clamp_cache_limit_gb,
 };
 pub use clock::{Clock, SystemClock};
-pub use command::Command;
+pub use command::{Command, NOTE_SCALE_MAX, NoteScaleKind};
 pub use history::VersionId;
 pub use job::{JobId, JobKind, JobStatus};
 pub use peaks::{PeakSource, WaveformPeaks, select_level, visible_range};
