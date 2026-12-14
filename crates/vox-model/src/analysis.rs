@@ -63,6 +63,7 @@ pub enum ExpressionTag {
 ///
 /// `center`・`modulation_scale`・`drift_scale`・`gain_db` の `base` と `manual`、`confidence` は
 /// すべて有限の値とし、`confidence` は 0.0 以上 1.0 以下とする。
+/// `center` は解析値 (`base`)・自動補正値 (`auto`)・手動値 (`manual`) を持ち、分割・結合で `auto` も引き継ぐ。
 /// `center.auto` は値を持つなら有限。 ほかの層 (`modulation_scale`・`drift_scale`・`gain_db`) の `auto` は常に `None`。
 /// `has_manual_edit` は `auto` を見ない (自動補正の値は手で直した値ではない)。
 #[derive(Debug, Clone, PartialEq)]
@@ -111,6 +112,17 @@ impl Note {
             || self.drift_scale.effective() != self.drift_scale.base
             || self.muted
             || self.curve_override.is_some()
+    }
+
+    /// お手本なしのピッチ補正の対象か。 `center.manual` が `None`、`curve_override` が `None`、`muted` が偽なら真。
+    /// 揺れ・ドリフトの倍率だけを手で直した音符と、`boundaries_edited` だけが真の音符も対象とする。
+    pub fn is_pitch_correction_target(&self) -> bool {
+        self.center.manual.is_none() && self.curve_override.is_none() && !self.muted
+    }
+
+    /// 補正の値を消す操作で `center.auto` を残す音符か。 `curve_override` が値を持つなら真。
+    pub fn keeps_pitch_correction_on_clear(&self) -> bool {
+        self.curve_override.is_some()
     }
 }
 
@@ -1090,5 +1102,82 @@ mod tests {
             ..auto_only
         };
         assert!(muted.has_manual_edit());
+    }
+
+    #[test]
+    fn pitch_correction_target_excludes_manual_curve_and_muted() {
+        // 手の値のない音符は対象 (auto があっても対象)
+        assert!(note1().is_pitch_correction_target());
+        let with_auto = Note {
+            center: Layered {
+                auto: Some(Cents(6950.0)),
+                ..note1().center
+            },
+            ..note1()
+        };
+        assert!(with_auto.is_pitch_correction_target());
+        // 手で音高を直した・描いたカーブ・無音は対象外
+        let manual = Note {
+            center: Layered {
+                manual: Some(Cents(7000.0)),
+                ..note1().center
+            },
+            ..note1()
+        };
+        assert!(!manual.is_pitch_correction_target(), "center.manual あり");
+        let curve = Note {
+            curve_override: Some(sample_curve()),
+            ..note1()
+        };
+        assert!(!curve.is_pitch_correction_target(), "curve_override あり");
+        let muted = Note {
+            muted: true,
+            ..note1()
+        };
+        assert!(!muted.is_pitch_correction_target(), "muted");
+        // 揺れの倍率だけ・境界の印だけの音符は対象
+        let modulation_only = Note {
+            modulation_scale: Layered {
+                manual: Some(0.5),
+                ..layered(1.0)
+            },
+            ..note1()
+        };
+        assert!(modulation_only.is_pitch_correction_target());
+        let boundaries_only = Note {
+            boundaries_edited: true,
+            ..note1()
+        };
+        assert!(boundaries_only.is_pitch_correction_target());
+    }
+
+    #[test]
+    fn keeps_on_clear_only_with_a_curve() {
+        assert!(!note1().keeps_pitch_correction_on_clear());
+        let curve = Note {
+            curve_override: Some(sample_curve()),
+            ..note1()
+        };
+        assert!(curve.keeps_pitch_correction_on_clear());
+        // 手で音高を直した・無音でも、描いたカーブがなければ残さない
+        let manual = Note {
+            center: Layered {
+                manual: Some(Cents(7000.0)),
+                ..note1().center
+            },
+            ..note1()
+        };
+        assert!(!manual.keeps_pitch_correction_on_clear());
+        let muted = Note {
+            muted: true,
+            ..note1()
+        };
+        assert!(!muted.keeps_pitch_correction_on_clear());
+        // 手で直した上に描いたカーブがあれば残す
+        let manual_with_curve = Note {
+            curve_override: Some(sample_curve()),
+            ..manual
+        };
+        assert!(manual_with_curve.keeps_pitch_correction_on_clear());
     }
 }
