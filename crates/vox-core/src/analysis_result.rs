@@ -4,9 +4,20 @@ use std::sync::Arc;
 
 use vox_analysis::AnalyzedNote;
 use vox_model::{
-    AnalysisHash, FrameCount, Layered, Note, NoteId, OutputSpan, Phrase, TimingLayers, TrackFrame,
-    TrackTimebase, VocalAnalysis, group_phrases,
+    AnalysisHash, FrameCount, Layered, Note, NoteId, OutputSpan, Phrase, SourceRange, TimingLayers,
+    TrackFrame, TrackTimebase, VocalAnalysis, group_phrases,
 };
+
+/// 元音源上の範囲 `src` を `timebase` で出力時刻にした、タイミングの `base` (開始位置と長さ)。
+pub(crate) fn base_timing(src: SourceRange, timebase: TrackTimebase) -> OutputSpan {
+    // `i64` に収まらない開始位置は起きない範囲だが、`expect` ではなく端に飽和させる
+    OutputSpan {
+        start: timebase
+            .track_frame(src.start)
+            .unwrap_or(TrackFrame(i64::MAX)),
+        len: FrameCount(src.end.0.saturating_sub(src.start.0)),
+    }
+}
 
 /// 解析した音符を、手で直した値のない `Note` に変える。 識別子は `first_id` から 1 ずつ振る。
 ///
@@ -42,13 +53,7 @@ pub(crate) fn notes_from_output(
             confidence: note.confidence,
             tags: note.tags.clone(),
             timing: TimingLayers {
-                // `i64` に収まらない開始位置は起きない範囲だが、`expect` ではなく端に飽和させる
-                base: OutputSpan {
-                    start: timebase
-                        .track_frame(note.src.start)
-                        .unwrap_or(TrackFrame(i64::MAX)),
-                    len: FrameCount(note.src.end.0.saturating_sub(note.src.start.0)),
-                },
+                base: base_timing(note.src, timebase),
                 manual: None,
             },
             muted: false,
@@ -548,6 +553,74 @@ mod tests {
         assert_eq!(
             phrase_starts(&merged),
             [vec![10000], vec![30000], vec![50000], vec![70000]]
+        );
+    }
+
+    #[test]
+    fn sm12_split_and_merged_notes_survive_reanalysis() {
+        use crate::note_edit::{merge_notes, split_note};
+
+        // 編集の前: 手で直した値のない 3 つのフレーズ (音符 1 は 10000..20000、音符 2 と 3 は接している、音符 4 は別)
+        let before = analysis(
+            vec![
+                phrase(vec![plain_note(1, 10000, 20000)]),
+                phrase(vec![
+                    plain_note(2, 30000, 31000),
+                    plain_note(3, 31000, 32000),
+                ]),
+                phrase(vec![plain_note(4, 50000, 51000)]),
+            ],
+            5,
+        );
+        for phrase in &before.phrases {
+            assert!(phrase.notes().iter().all(|note| !note.has_manual_edit()));
+        }
+        let split = split_note(&before, NoteId(1), SourceFrame(15000), timebase());
+        assert!(split.is_some());
+        let split = split.unwrap();
+        let current = merge_notes(&split, &[NoteId(2), NoteId(3)], timebase());
+        assert!(current.is_some());
+        let current = current.unwrap();
+        // 前提: 分割したフレーズは 2 つの音符 (1 と 5)、結合したフレーズは 1 つの音符 (2)。 ほかの編集値はない
+        assert_eq!(ids(&current), [1, 5, 2, 4]);
+        assert_eq!(
+            phrase_starts(&current),
+            [vec![10000, 15000], vec![30000], vec![50000]]
+        );
+        for note in current.phrases[0..2]
+            .iter()
+            .flat_map(|phrase| phrase.notes().iter())
+        {
+            assert!(note.boundaries_edited);
+            assert_eq!(note.center.manual, None);
+            assert_eq!(note.curve_override, None);
+            assert!(!note.muted);
+        }
+
+        let merged = merge_analysis(
+            Some(&current),
+            &[
+                analyzed(10000, 15000, 6000.0), // 分割したフレーズと重なる: 捨てる
+                analyzed(30000, 32000, 6000.0), // 結合したフレーズと重なる: 捨てる
+                analyzed(50000, 51000, 6000.0), // 編集していないフレーズと同じ範囲: 新しい音符が残る
+            ],
+            hash(0x12),
+            timebase(),
+        );
+
+        // 分割したフレーズと結合したフレーズは、同じ `Arc`・識別子・値で残る
+        assert_eq!(merged.phrases.len(), 3);
+        assert!(Arc::ptr_eq(&merged.phrases[0], &current.phrases[0]));
+        assert!(Arc::ptr_eq(&merged.phrases[1], &current.phrases[1]));
+        assert_eq!(merged.phrases[0].notes(), current.phrases[0].notes());
+        assert_eq!(merged.phrases[1].notes(), current.phrases[1].notes());
+        // 編集していないフレーズは置き換わり、新しい音符には続きの識別子が振られる
+        assert!(!Arc::ptr_eq(&merged.phrases[2], &current.phrases[2]));
+        assert_eq!(ids(&merged), [1, 5, 2, 6]);
+        assert_eq!(merged.next_note_id, NoteId(7));
+        assert_eq!(
+            phrase_starts(&merged),
+            [vec![10000, 15000], vec![30000], vec![50000]]
         );
     }
 

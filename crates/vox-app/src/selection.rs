@@ -98,6 +98,19 @@ impl NoteSelection {
         self.ids.extend(ids);
     }
 
+    /// `target` のトラックの `ids` の音符だけを選び、`anchor` を起点にする。 `anchor` は `ids` に含める必要はない
+    /// (呼ぶ側が、選んだ音符から起点を決める)。
+    pub fn select_notes(
+        &mut self,
+        target: TrackId,
+        ids: impl IntoIterator<Item = NoteId>,
+        anchor: NoteId,
+    ) {
+        self.move_to(target);
+        self.ids = ids.into_iter().collect();
+        self.anchor = Some(anchor);
+    }
+
     /// `target` のトラックのすべての音符 (無音化したものを含む) を選ぶ。 起点は変えない。
     pub fn select_all(&mut self, target: TrackId, document: &Document) {
         self.move_to(target);
@@ -282,6 +295,22 @@ mod tests {
         let mut notes = selection(1, &[1, 2], Some(2));
         notes.select_only(TrackId(2), id(5));
         assert_eq!(notes, selection(2, &[5], Some(5)));
+    }
+
+    // ---- select_notes ----
+
+    #[test]
+    fn select_notes_replaces_the_selection_and_sets_the_anchor() {
+        let mut notes = selection(1, &[1, 2], Some(2));
+        notes.select_notes(TRACK, [id(3), id(5)], id(5));
+        assert_eq!(notes, selection(1, &[3, 5], Some(5)));
+    }
+
+    #[test]
+    fn select_notes_on_another_target_replaces_the_target() {
+        let mut notes = selection(1, &[1, 2], Some(2));
+        notes.select_notes(TrackId(2), [id(7)], id(7));
+        assert_eq!(notes, selection(2, &[7], Some(7)));
     }
 
     // ---- toggle ----

@@ -10,32 +10,32 @@ const RAMP_MS: u64 = 50;
 /// 音符の中の有声のフレームは、目標の音高と F0 の差とする。 目標は、中心音高の有効値、
 /// ドリフトにドリフトの倍率の有効値を掛けた値、モジュレーションに揺れの倍率の有効値を掛けた値の和。
 /// 同じ有声の区間の中で変化量が変わる境界の前後 50 ms 以内 (短い音符では音符の長さの半分以内) は、
-/// 線形につなぐ。
+/// 線形につなぐ。 接して並び、目標の式に使う値が同じ音符の列は 1 つの塊として扱い、
+/// 塊の中の音符の境界ではつながない (つなぎの幅は塊の長さで決める)。
 pub fn pitch_shift_curve(phrase: &Phrase, frames: &AnalysisFrames) -> Vec<f64> {
     let mut curve = vec![0.0; frames.len()];
     let hop = u64::from(frames.hop());
     let ramp_max = (u64::from(frames.sample_rate()) * RAMP_MS / 1000) as f64;
-    let notes = phrase.notes();
-    for (index, note) in notes.iter().enumerate() {
-        let (start, end) = (note.src.start.0, note.src.end.0);
+    let blocks = blocks(phrase.notes());
+    for (index, block) in blocks.iter().enumerate() {
+        let note = block.note;
+        let (start, end) = (block.start, block.end);
         let first = frame_index(start.div_ceil(hop));
         let last = frame_index(end.div_ceil(hop)).min(frames.len());
         let previous = index
             .checked_sub(1)
-            .map(|previous| &notes[previous])
-            .filter(|previous| previous.src.end == note.src.start);
-        let next = notes
-            .get(index + 1)
-            .filter(|next| next.src.start == note.src.end);
+            .map(|previous| &blocks[previous])
+            .filter(|previous| previous.end == start);
+        let next = blocks.get(index + 1).filter(|next| next.start == end);
         // 音符と音符の外の有声のフレームの境界にだけ、音符の内側につなぎを置く
         let voiced_before = first > 0 && frames.class().get(first - 1) == Some(&FrameClass::Voiced);
         let voiced_after = frames.class().get(last) == Some(&FrameClass::Voiced);
-        let half_length = span(note) / 2.0;
+        let half_length = block.span() / 2.0;
         let start_width = previous.map_or(ramp_max.min(half_length), |previous| {
-            ramp_max.min(half_length).min(span(previous) / 2.0)
+            ramp_max.min(half_length).min(previous.span() / 2.0)
         });
         let end_width = next.map_or(ramp_max.min(half_length), |next| {
-            ramp_max.min(half_length).min(span(next) / 2.0)
+            ramp_max.min(half_length).min(next.span() / 2.0)
         });
         let (start_time, end_time) = (start as f64, end as f64);
         for (frame, slot) in curve.iter_mut().enumerate().take(last).skip(first) {
@@ -47,7 +47,7 @@ pub fn pitch_shift_curve(phrase: &Phrase, frames: &AnalysisFrames) -> Vec<f64> {
             *slot = if start_width > 0.0 && time <= start_time + start_width {
                 match previous {
                     Some(previous) => lerp(
-                        shift(previous, frames, frame),
+                        shift(previous.note, frames, frame),
                         own,
                         (time - start_time + start_width) / (2.0 * start_width),
                     ),
@@ -58,7 +58,7 @@ pub fn pitch_shift_curve(phrase: &Phrase, frames: &AnalysisFrames) -> Vec<f64> {
                 match next {
                     Some(next) => lerp(
                         own,
-                        shift(next, frames, frame),
+                        shift(next.note, frames, frame),
                         (time - end_time + end_width) / (2.0 * end_width),
                     ),
                     None if voiced_after => own * ((end_time - time) / end_width),
@@ -70,6 +70,53 @@ pub fn pitch_shift_curve(phrase: &Phrase, frames: &AnalysisFrames) -> Vec<f64> {
         }
     }
     curve
+}
+
+/// 接して並び、目標の式に使う値が同じ音符の列 (塊)。
+struct Block<'a> {
+    /// 塊の始まり (音源のフレーム)。
+    start: u64,
+    /// 塊の終わり (音源のフレーム)。
+    end: u64,
+    /// 塊の目標の式に使う音符。 塊の中の音符はどれも同じ値を返すので、先頭の音符とする。
+    note: &'a Note,
+}
+
+impl Block<'_> {
+    fn span(&self) -> f64 {
+        (self.end - self.start) as f64
+    }
+}
+
+/// `notes` を塊に分ける。 前の `src.end` が次の `src.start` に等しく、`same_target_values` が
+/// 真の音符は、同じ塊に入れる。
+fn blocks(notes: &[Note]) -> Vec<Block<'_>> {
+    let mut blocks: Vec<Block<'_>> = Vec::new();
+    let mut previous: Option<&Note> = None;
+    for note in notes {
+        match (blocks.last_mut(), previous) {
+            (Some(block), Some(previous))
+                if previous.src.end == note.src.start && same_target_values(previous, note) =>
+            {
+                block.end = note.src.end.0;
+            }
+            _ => blocks.push(Block {
+                start: note.src.start.0,
+                end: note.src.end.0,
+                note,
+            }),
+        }
+        previous = Some(note);
+    }
+    blocks
+}
+
+/// 目標の式に使う 4 つの値 (中心音高の解析値と有効値、揺れの倍率とドリフトの倍率の有効値) がすべて等しいか。
+fn same_target_values(left: &Note, right: &Note) -> bool {
+    left.center.base == right.center.base
+        && left.center.effective() == right.center.effective()
+        && left.modulation_scale.effective() == right.modulation_scale.effective()
+        && left.drift_scale.effective() == right.drift_scale.effective()
 }
 
 /// 解析のフレームごとの目標の音高。 有声のフレームは `f0 + 変化量`、ほかは `None`。
@@ -91,10 +138,6 @@ fn shift(note: &Note, frames: &AnalysisFrames, frame: usize) -> f64 {
     (note.center.effective().0 - note.center.base.0)
         + drift * (note.drift_scale.effective() - 1.0)
         + modulation * (note.modulation_scale.effective() - 1.0)
-}
-
-fn span(note: &Note) -> f64 {
-    (note.src.end.0 - note.src.start.0) as f64
 }
 
 fn lerp(from: f64, to: f64, amount: f64) -> f64 {
@@ -549,6 +592,89 @@ mod tests {
                 (20, 0.0),
             ],
         );
+    }
+
+    /// 2400..5280 (60 ms) を 3840 で 30 ms ずつ 2 つに分けた音符。 値は `first_center` と `second_center`。
+    fn split_pair(first_center: f64, second_center: f64) -> Phrase {
+        let mut second = with_center(note(3840, 5280), second_center);
+        second.id = NoteId(2);
+        phrase(vec![with_center(note(2400, 3840), first_center), second])
+    }
+
+    #[test]
+    fn equal_adjacent_notes_are_one_block() {
+        // 60 ms の音符 (+200 セント) を 30 ms ずつに分ける。 前後 (フレーム 5..10、22..30) は有声。
+        // 1 つのとき W = min(50 ms, 30 ms) = 1440 (6 フレーム)。 分けた 30 ms の片方だけで測ると W = 720 になり、
+        // 外側のつなぎの幅が変わる
+        let whole = phrase(vec![with_center(note(2400, 5280), 6200.0)]);
+        let split = split_pair(6200.0, 6200.0);
+        let frames = frames(40, 5..30, 10..22);
+        let expected = pitch_shift_curve(&whole, &frames);
+        assert_curve(
+            &expected,
+            &[
+                (9, 0.0),
+                (10, 0.0),
+                (11, 200.0 / 6.0),
+                (13, 100.0),
+                (15, 200.0 * 5.0 / 6.0),
+                (16, 200.0),
+                (17, 200.0 * 5.0 / 6.0),
+                (21, 200.0 / 6.0),
+                (22, 0.0),
+            ],
+        );
+        let actual = pitch_shift_curve(&split, &frames);
+        let expected_bits: Vec<u64> = expected.iter().map(|shift| shift.to_bits()).collect();
+        let actual_bits: Vec<u64> = actual.iter().map(|shift| shift.to_bits()).collect();
+        assert_eq!(actual_bits, expected_bits);
+    }
+
+    #[test]
+    fn different_adjacent_notes_still_blend() {
+        // 片方の値が 1 セントだけ違うと、境界 (3840 = フレーム 16) でつなぐ。 W = min(50 ms, 15 ms, 15 ms) = 720
+        let whole = pitch_shift_curve(
+            &phrase(vec![with_center(note(2400, 5280), 6200.0)]),
+            &frames(40, 5..30, 10..22),
+        );
+        let split = pitch_shift_curve(&split_pair(6200.0, 6201.0), &frames(40, 5..30, 10..22));
+        assert_curve(
+            &split,
+            &[
+                (15, 200.0 + 1.0 / 3.0),
+                (16, 200.5),
+                (17, 200.0 + 2.0 / 3.0),
+            ],
+        );
+        assert_ne!(split[16].to_bits(), whole[16].to_bits());
+    }
+
+    #[test]
+    fn splitting_an_unedited_neighbour_keeps_the_blend_width() {
+        // A (2400..9600、+200 セント) の次の B (9600..11520、32 ms、編集なし) を 10560 で分ける。
+        // A の終わりのつなぎの幅は、B 全体の長さの半分 (960) で決まる。 有声はフレーム 10..48
+        let a = with_center(note(2400, 9600), 6200.0);
+        let mut whole_b = note(9600, 11520);
+        whole_b.id = NoteId(2);
+        let whole = phrase(vec![a.clone(), whole_b]);
+        let mut second = note(10560, 11520);
+        second.id = NoteId(3);
+        let mut first = note(9600, 10560);
+        first.id = NoteId(2);
+        let split = phrase(vec![a, first, second]);
+        let frames = frames(60, 10..48, 10..48);
+        let expected = pitch_shift_curve(&whole, &frames);
+        // つなぎは 8640..10560 (フレーム 36..44)。 境界 (フレーム 40) で 100
+        assert_curve(
+            &expected,
+            &[(35, 200.0), (36, 200.0), (40, 100.0), (44, 0.0)],
+        );
+        let expected_bits: Vec<u64> = expected.iter().map(|shift| shift.to_bits()).collect();
+        let actual_bits: Vec<u64> = pitch_shift_curve(&split, &frames)
+            .iter()
+            .map(|shift| shift.to_bits())
+            .collect();
+        assert_eq!(actual_bits, expected_bits);
     }
 
     #[test]

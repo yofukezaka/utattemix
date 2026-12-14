@@ -476,6 +476,21 @@ impl VoxApp {
                 | ShortcutAction::RaisePitchFine
                 | ShortcutAction::LowerPitchFine),
             ) => self.move_selected_notes(action),
+            Some(ShortcutAction::SplitNoteAtPointer) => {
+                // ポインターが画面の外にあるとき、浮いたウィンドウ・メニューの上にあるとき (下の音符は隠れている)、
+                // パネルの境界の上にあるときは、何もしない (この判定は `split_target_at` に入れない。
+                // 音符のメニューの「ここで分割」は、メニューが重なる位置で呼ぶため)
+                let pos = ctx.input(|input| input.pointer.latest_pos()).filter(|pos| {
+                    panels::is_base_layer_at(ctx, *pos) && !self.over_panel_border(*pos)
+                });
+                if let Some(pos) = pos {
+                    self.split_note_at(pos);
+                }
+            }
+            Some(ShortcutAction::MergeSelectedNotes) => {
+                self.run_edit_action(EditAction::MergeNotes)
+            }
+            Some(ShortcutAction::MuteSelectedNotes) => self.run_edit_action(EditAction::MuteNotes),
             None => {}
         }
     }

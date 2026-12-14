@@ -1076,3 +1076,267 @@ fn a_range_past_the_source_is_clamped_in_release_builds() {
     assert_eq!(rendered.range, span(30_000, TOTAL as u64));
     assert_eq!(rendered.samples.len(), TOTAL - 30_000);
 }
+
+/// 母音の F0 を、フレームごとに ±40 セント揺らし、ドリフトも付けた解析結果に差し替えたフィクスチャ。
+/// 揺れの倍率とドリフトの倍率が目標の式に効くようにする (音源の波形は変えない)。
+fn wobbling_fixture() -> Fixture {
+    let mut fixture = mono_fixture();
+    let class = standard_class();
+    let voiced = |frame: usize| class[frame] == FrameClass::Voiced;
+    let f0 = (0..class.len())
+        .map(|frame| voiced(frame).then(|| Cents(PITCH + 40.0 * (frame as f64 * 0.7).sin())))
+        .collect();
+    let drift = (0..class.len())
+        .map(|frame| voiced(frame).then(|| Cents(15.0 * (frame as f64 * 0.05).cos())))
+        .collect();
+    let len = class.len();
+    fixture.frames = AnalysisFrames::new(
+        RATE,
+        HOP as u32,
+        1,
+        f0,
+        drift,
+        vec![0.5; len],
+        vec![-20.0; len],
+        class,
+    )
+    .expect("解析のフレームの値");
+    fixture
+}
+
+/// `whole` の音符を `at` (音源のフレーム) で 2 つに分ける。 値は引き継ぎ、後ろの音符の識別子は
+/// `new_id`、前後とも `boundaries_edited` を真にする。 `Note` を直接組み直す (vox-core の `SplitNote` は使えない)。
+fn split_note(whole: &Note, at: u64, new_id: u64) -> [Note; 2] {
+    let mut first = whole.clone();
+    first.src.end = SourceFrame(at);
+    first.timing.base.len = FrameCount(at - whole.src.start.0);
+    first.boundaries_edited = true;
+    let mut second = whole.clone();
+    second.id = NoteId(new_id);
+    second.src.start = SourceFrame(at);
+    second.timing.base.start = TrackFrame(at as i64);
+    second.timing.base.len = FrameCount(whole.src.end.0 - at);
+    second.boundaries_edited = true;
+    [first, second]
+}
+
+/// 母音の途中 (14400..24000) の 1 つの音符に `edit` を掛けたフレーズと、それを `at` で分けたフレーズのレンダリングが
+/// `bits` で等しいことを確かめる。 分ける前のレンダリングが音源と違う (編集が効いている) ことも確かめる。
+fn assert_split_keeps_the_render(fixture: &Fixture, edit: impl Fn(Note) -> Note, at: u64) {
+    let whole_note = edit(note(1, EDITED_START, EDITED_END));
+    let whole = render(fixture, &phrase(vec![whole_note.clone()]), WIDE);
+    let split = render(
+        fixture,
+        &phrase(split_note(&whole_note, at, 2).to_vec()),
+        WIDE,
+    );
+    assert_eq!(
+        bits(&split.samples),
+        bits(&whole.samples),
+        "分ける位置 {at}"
+    );
+    assert!(
+        differing(&whole.samples, &source_slice(fixture, WIDE)) > 1_000,
+        "編集が効いていない"
+    );
+}
+
+/// 分ける音符の範囲。 前後も有声の区間なので、音符の外側の端にもつなぎが入る。
+const EDITED_START: u64 = 14_400;
+const EDITED_END: u64 = 24_000;
+
+/// 分ける位置。 片側が 100 ms 未満 (片側の半分が 50 ms 未満) になる位置 (前 40 ms、後ろ 37.5 ms) と、ちょうど真ん中 (100 ms ずつ) を含む。
+const SPLIT_POINTS: [u64; 3] = [EDITED_START + 1_920, 19_200, EDITED_END - 1_800];
+
+/// SM4: 中心音高の `manual` を持つ音符を分けても、レンダリングの結果が変わらない。
+#[test]
+fn sm4_splitting_a_note_with_a_manual_center_keeps_the_render_bit_identical() {
+    let fixture = mono_fixture();
+    for at in SPLIT_POINTS {
+        assert_split_keeps_the_render(&fixture, |note| raised(note, 200.0), at);
+    }
+}
+
+/// SM4: 揺れの倍率とドリフトの倍率を持つ音符を分けても、レンダリングの結果が変わらない。
+#[test]
+fn sm4_splitting_a_note_with_modulation_and_drift_scales_keeps_the_render_bit_identical() {
+    let fixture = wobbling_fixture();
+    for at in SPLIT_POINTS {
+        assert_split_keeps_the_render(
+            &fixture,
+            |mut note| {
+                note.modulation_scale.manual = Some(0.2);
+                note.drift_scale.manual = Some(2.0);
+                note
+            },
+            at,
+        );
+    }
+}
+
+/// SM4: 無音化した音符を分けても、レンダリングの結果が変わらない (無音の範囲は分ける前と同じ)。
+#[test]
+fn sm4_splitting_a_muted_note_keeps_the_render_bit_identical() {
+    let fixture = mono_fixture();
+    let build_phrase = |split: bool| {
+        let middle = muted(note(2, 15_000, 17_400));
+        let middle_notes = if split {
+            split_note(&middle, 15_960, 5).to_vec()
+        } else {
+            vec![middle]
+        };
+        let mut notes = vec![raised(note(1, VOICED_START, 15_000), 200.0)];
+        notes.extend(middle_notes);
+        notes.push(raised(note(3, 17_400, VOICED_END), 200.0));
+        phrase(notes)
+    };
+    let whole = render(&fixture, &build_phrase(false), WIDE);
+    let split = render(&fixture, &build_phrase(true), WIDE);
+    assert_eq!(bits(&split.samples), bits(&whole.samples));
+    // 無音の範囲の内側は 0、外側は編集が効いている
+    let offset = WIDE.start.0 as usize;
+    assert!(
+        whole.samples[15_240 - offset..17_160 - offset]
+            .iter()
+            .all(|sample| *sample == 0.0)
+    );
+    assert!(differing(&whole.samples, &source_slice(&fixture, WIDE)) > 1_000);
+}
+
+/// SM4: 編集値のない音符を分けても、レンダリングの結果が変わらない。 編集値のないフレーズは実際にはレンダリングされず
+/// 音源のまま出るので (`has_render_edit`)、ここでは `PsolaRenderer` を直接呼んで分ける前と後を比べる。
+/// (中心音高が解析値のままでも、PSOLA の出力は音源と 216 サンプルで違うため、音源そのものとの比較はしない。)
+#[test]
+fn sm4_splitting_an_unedited_note_keeps_the_render_bit_identical() {
+    let fixture = mono_fixture();
+    let whole_note = note(1, EDITED_START, EDITED_END);
+    let whole = render(&fixture, &phrase(vec![whole_note.clone()]), WIDE);
+    for at in SPLIT_POINTS {
+        let split = render(
+            &fixture,
+            &phrase(split_note(&whole_note, at, 2).to_vec()),
+            WIDE,
+        );
+        assert_eq!(
+            bits(&split.samples),
+            bits(&whole.samples),
+            "分ける位置 {at}"
+        );
+    }
+}
+
+/// SM4: 編集した音符 A の隣の、編集値のない音符 B (100 ms 未満) を分けても、レンダリングの結果が変わらない。
+/// A の終わりのつなぎの幅は、B 全体の長さで決まる。
+#[test]
+fn sm4_splitting_an_unedited_neighbour_keeps_the_edited_note_bit_identical() {
+    let fixture = mono_fixture();
+    let a = raised(note(1, EDITED_START, 18_000), 200.0);
+    let b = note(2, 18_000, 19_920);
+    let whole = render(&fixture, &phrase(vec![a.clone(), b.clone()]), WIDE);
+    assert!(differing(&whole.samples, &source_slice(&fixture, WIDE)) > 1_000);
+    for at in [18_960, 18_480, 19_440] {
+        let [first, second] = split_note(&b, at, 3);
+        let split = render(&fixture, &phrase(vec![a.clone(), first, second]), WIDE);
+        assert_eq!(
+            bits(&split.samples),
+            bits(&whole.samples),
+            "分ける位置 {at}"
+        );
+    }
+}
+
+/// SM10: 接する 2 つの無音の音符は 1 つの範囲で、間にフェードはなく、外側の両端だけに 5 ms のフェードが入る。
+#[test]
+fn sm10_adjacent_muted_notes_are_one_range() {
+    let fixture = mono_fixture();
+    let build_phrase = |mute: bool| {
+        let (first, second) = (note(2, 15_000, 16_000), note(3, 16_000, 17_000));
+        let (first, second) = if mute {
+            (muted(first), muted(second))
+        } else {
+            (first, second)
+        };
+        phrase(vec![
+            note(1, VOICED_START, 15_000),
+            first,
+            second,
+            note(4, 17_000, VOICED_END),
+        ])
+    };
+    let plain = render(&fixture, &build_phrase(false), WIDE);
+    let silenced = render(&fixture, &build_phrase(true), WIDE);
+    let offset = WIDE.start.0 as usize;
+    // 間の境 (16000) の前後 2 サンプル
+    for frame in [15_998, 15_999, 16_000, 16_001] {
+        assert_eq!(silenced.samples[frame - offset], 0.0, "間 {frame}");
+    }
+    // 範囲 (15000..17000) の外側の両端だけが 5 ms のフェード。 (音符の中の位置, 係数)
+    let mut sensitive = 0;
+    for (position, coefficient) in [
+        (0_usize, 239.0 / 240.0),
+        (1, 238.0 / 240.0),
+        (120, 119.0 / 240.0),
+        (238, 1.0 / 240.0),
+        (239, 0.0),
+        (1_760, 0.0),
+        (1_761, 1.0 / 240.0),
+        (1_879, 119.0 / 240.0),
+        (1_998, 238.0 / 240.0),
+        (1_999, 239.0 / 240.0),
+    ] {
+        let index = 15_000 + position - offset;
+        let (plain_sample, muted_sample) = (plain.samples[index], silenced.samples[index]);
+        let expected = f64::from(plain_sample) * coefficient;
+        assert!(
+            (f64::from(muted_sample) - expected).abs() < 1e-6,
+            "位置 {position}: {muted_sample} {expected}"
+        );
+        if coefficient > 0.0 && plain_sample.abs() > 0.02 {
+            sensitive += 1;
+        }
+    }
+    assert!(sensitive >= 4, "{sensitive}");
+    // 範囲の外は変わらない
+    for frame in (WIDE.start.0 as usize..15_000).chain(17_000..WIDE.end.0 as usize) {
+        assert_eq!(
+            silenced.samples[frame - offset].to_bits(),
+            plain.samples[frame - offset].to_bits(),
+            "範囲の外 {frame}"
+        );
+    }
+}
+
+/// SM10: 無音の音符の直前の無声のフレームは、元のサンプルのままである (無音の範囲は音符の範囲だけ)。
+/// 接する 2 つの無音の音符の先頭でも同じ。
+#[test]
+fn sm10_the_frame_before_a_muted_note_is_kept() {
+    let fixture = mono_fixture();
+    let build_phrase = |mute: bool| {
+        let (first, second) = (note(1, VOICED_START, 15_000), note(2, 15_000, VOICED_END));
+        let (first, second) = if mute {
+            (muted(first), muted(second))
+        } else {
+            (first, second)
+        };
+        phrase(vec![first, second])
+    };
+    let plain = render(&fixture, &build_phrase(false), WIDE);
+    let silenced = render(&fixture, &build_phrase(true), WIDE);
+    let source = source_slice(&fixture, WIDE);
+    let offset = WIDE.start.0 as usize;
+    // フレーム 39 (9360..9600) は無声 (雑音)
+    let before = 9_360 - offset..VOICED_START as usize - offset;
+    assert_eq!(
+        bits(&silenced.samples[before.clone()]),
+        bits(&source[before.clone()])
+    );
+    assert!(source[before].iter().any(|sample| sample.abs() > 0.05));
+    // 音符の最初のサンプルから無音のフェードが入る
+    let index = VOICED_START as usize - offset;
+    let expected = f64::from(plain.samples[index]) * (239.0 / 240.0);
+    assert!((f64::from(silenced.samples[index]) - expected).abs() < 1e-6);
+    // 間 (15000) にはフェードがない
+    let middle = 15_000 - offset;
+    assert_eq!(silenced.samples[middle - 1], 0.0);
+    assert_eq!(silenced.samples[middle], 0.0);
+}

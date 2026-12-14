@@ -25,6 +25,10 @@ pub(super) enum EditAction {
     Redo,
     /// 表示対象のトラックの音符をすべて選ぶ (Ctrl+A と同じ)。
     SelectAllNotes,
+    /// 選んだ音符のうち、接して並ぶ列を 1 つにまとめる (J と同じ)。
+    MergeNotes,
+    /// 選んだ音符を無音にする (Delete と同じ)。
+    MuteNotes,
 }
 
 /// 「トラック」メニューの項目。
@@ -201,7 +205,8 @@ impl VoxApp {
 
     /// 「編集」メニューの項目を並べ、選ばれた項目を返す。 履歴がないときは「元に戻す」「やり直す」を無効にする。
     /// 「すべての音符を選択」は、表示対象のトラックが 1 つ以上の音符を持つときだけ有効にする。
-    /// ほかの音符の項目は常に無効で、押しても何も起きない。
+    /// 「音符を結合」は、選んだ音符にまとめられる列があるときだけ、「音符を無音化」は、選んだ音符のどれかが無音でないときだけ
+    /// 有効にする (判定は、コマンドを今の版に試しに適用できるか)。 「音符を分割」と「音符を解析値に戻す」は常に無効で、押しても何も起きない。
     fn edit_menu(&self, ui: &mut egui::Ui) -> Option<EditAction> {
         let mut action = None;
         let undo_shortcut = Some(ShortcutTable::menu_text(ShortcutAction::Undo));
@@ -222,8 +227,25 @@ impl VoxApp {
         ) {
             action = Some(EditAction::SelectAllNotes);
         }
-        for label in ["音符を分割", "音符を結合", "音符を無音化"] {
-            menu_items::disabled_item(ui, label);
+        // 「音符を分割」は、ポインターの位置が要るため常に無効 (S と音符のメニューの「ここで分割」で分割する)
+        menu_items::disabled_item(ui, "音符を分割");
+        let merge_shortcut = Some(ShortcutTable::menu_text(ShortcutAction::MergeSelectedNotes));
+        if menu_items::item(
+            ui,
+            "音符を結合",
+            self.can_merge_selected_notes(),
+            merge_shortcut,
+        ) {
+            action = Some(EditAction::MergeNotes);
+        }
+        let mute_shortcut = Some(ShortcutTable::menu_text(ShortcutAction::MuteSelectedNotes));
+        if menu_items::item(
+            ui,
+            "音符を無音化",
+            self.can_set_selected_notes_muted(true),
+            mute_shortcut,
+        ) {
+            action = Some(EditAction::MuteNotes);
         }
         ui.separator();
         menu_items::disabled_item(ui, "音符を解析値に戻す");
@@ -387,6 +409,12 @@ impl VoxApp {
                 self.session.redo();
             }
             EditAction::SelectAllNotes => self.select_all_notes(),
+            EditAction::MergeNotes => {
+                self.merge_selected_notes();
+            }
+            EditAction::MuteNotes => {
+                self.set_selected_notes_muted(true);
+            }
         }
         self.clear_stale_selection();
     }

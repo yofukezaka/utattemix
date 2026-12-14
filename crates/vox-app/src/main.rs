@@ -29,6 +29,7 @@ mod ruler;
 mod selection;
 mod shortcut_table;
 mod side_pane;
+mod split_point;
 mod startup;
 mod status;
 mod theme;

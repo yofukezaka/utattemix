@@ -5,11 +5,12 @@ use std::sync::Arc;
 use vox_analysis::AnalyzedNote;
 use vox_model::{
     AnalysisHash, Cents, Document, FrameCount, FrameOffset, Note, NoteId, PAN_MAX, PAN_MIN, Phrase,
-    SourceHash, Track, TrackId, TrackRole, TrackTimebase, VOLUME_DB_MAX, VOLUME_DB_MIN,
-    VocalAnalysis,
+    SourceFrame, SourceHash, Track, TrackId, TrackRole, TrackTimebase, VOLUME_DB_MAX,
+    VOLUME_DB_MIN, VocalAnalysis,
 };
 
 use crate::analysis_result::merge_analysis;
+use crate::note_edit;
 use crate::registry::SourceRegistry;
 
 /// ドキュメントを変更する操作の単位 (Undo/Redo の単位でもある)。
@@ -88,17 +89,41 @@ pub enum Command {
         track: TrackId,
         notes: Vec<NoteId>,
     },
+    /// 音符を元音源時刻 `at` で 2 つに分ける。 前の音符は元の識別子、後ろの音符は新しい識別子を持つ。
+    /// `at` が音符の内側 (`src.start` < `at` < `src.end`) になければ、または開始位置・長さを手で変えた音符なら、何も変えない。
+    /// 歌ってみたボーカルの、解析結果のあるトラックだけが対象。
+    SplitNote {
+        track: TrackId,
+        note: NoteId,
+        at: SourceFrame,
+    },
+    /// `notes` の中の、接して (間が 0 フレームで) 並ぶ音符の列を、先頭の音符の値で 1 つずつにまとめる。
+    /// まとめる列がない、またはない音符の識別子が 1 つでもあれば、何も変えない。 歌ってみたボーカルの、解析結果のあるトラックだけが対象。
+    MergeNotes {
+        track: TrackId,
+        notes: Vec<NoteId>,
+    },
+    /// `notes` の音符の無音を `muted` にする。 どれも変わらない、またはない音符の識別子が 1 つでもあれば、何も変えない。
+    /// 歌ってみたボーカルの、解析結果のあるトラックだけが対象。
+    SetNotesMuted {
+        track: TrackId,
+        notes: Vec<NoteId>,
+        muted: bool,
+    },
 }
 
 impl Command {
-    /// 設定を変えるコマンドの対象のトラック。 トラックの追加と削除、解析の反映、音符の中心音高を元に戻すのは `None`
-    /// (トランザクションが受けない)。
+    /// 設定を変えるコマンドの対象のトラック。 トラックの追加と削除、解析の反映、音符の中心音高を元に戻す、
+    /// 音符の分割・結合・無音化は `None` (トランザクションが受けない)。
     pub(crate) fn setting_target(&self) -> Option<TrackId> {
         match self {
             Command::AddTrack { .. }
             | Command::RemoveTrack { .. }
             | Command::ApplyAnalysis { .. }
-            | Command::ResetNoteCenters { .. } => None,
+            | Command::ResetNoteCenters { .. }
+            | Command::SplitNote { .. }
+            | Command::MergeNotes { .. }
+            | Command::SetNotesMuted { .. } => None,
             Command::SetName { track, .. }
             | Command::SetVolume { track, .. }
             | Command::SetPan { track, .. }
@@ -197,8 +222,43 @@ impl Command {
                     }
                 })
             }
+            Command::SplitNote { track, note, at } => {
+                let analysis = cover_vocal_analysis(doc, *track)?;
+                let timebase = track_timebase(doc, registry, *track)?;
+                let edited = note_edit::split_note(analysis, *note, *at, timebase)?;
+                doc.with_track_analysis(*track, Some(edited))
+            }
+            Command::MergeNotes { track, notes } => {
+                let analysis = cover_vocal_analysis(doc, *track)?;
+                if !notes.iter().all(|note_id| has_note(analysis, *note_id)) {
+                    return None;
+                }
+                let timebase = track_timebase(doc, registry, *track)?;
+                let edited = note_edit::merge_notes(analysis, notes, timebase)?;
+                doc.with_track_analysis(*track, Some(edited))
+            }
+            Command::SetNotesMuted {
+                track,
+                notes,
+                muted,
+            } => {
+                let analysis = cover_vocal_analysis(doc, *track)?;
+                if !notes.iter().all(|note_id| has_note(analysis, *note_id)) {
+                    return None;
+                }
+                let edited = note_edit::set_notes_muted(analysis, notes, *muted)?;
+                doc.with_track_analysis(*track, Some(edited))
+            }
         }
     }
+}
+
+/// 識別子 `id` のトラックの時間の基準 (ソースのサンプルレートと開始位置補正)。
+/// トラックがない、またはソースが登録簿になければ `None`。
+fn track_timebase(doc: &Document, registry: &SourceRegistry, id: TrackId) -> Option<TrackTimebase> {
+    let track = doc.tracks().iter().find(|track| track.id == id)?;
+    let sample_rate = registry.get(&track.source)?.sample_rate;
+    Some(TrackTimebase::new(sample_rate, track.offset))
 }
 
 /// 音符の中心音高の手動値は、音符の解析値から上下にこの幅 (セント) の範囲に収める。
@@ -643,6 +703,20 @@ mod tests {
             Command::ResetNoteCenters {
                 track: ghost,
                 notes: vec![NoteId(1)],
+            },
+            Command::SplitNote {
+                track: ghost,
+                note: NoteId(1),
+                at: SourceFrame(2400),
+            },
+            Command::MergeNotes {
+                track: ghost,
+                notes: vec![NoteId(1), NoteId(2)],
+            },
+            Command::SetNotesMuted {
+                track: ghost,
+                notes: vec![NoteId(1)],
+                muted: true,
             },
         ];
         for command in commands {
@@ -1388,5 +1462,708 @@ mod tests {
         // ない音符を除けば、音符 1 の手動値は消える
         let new = applied(&reset_centers(&[1]), &doc, &reg);
         assert_eq!(manual_of(&new, 1), None);
+    }
+
+    // ---- SplitNote・MergeNotes・SetNotesMuted (f053 SM1・SM5〜SM7・SM11) ----
+
+    /// 音符の列 (フレーズごと) と `next_note_id` から作った解析結果。
+    fn sm_analysis(phrases: Vec<Vec<Note>>, next: u64) -> VocalAnalysis {
+        let phrases = phrases
+            .into_iter()
+            .map(|notes| {
+                let phrase = Phrase::new(notes);
+                assert!(phrase.is_some());
+                Arc::new(phrase.unwrap())
+            })
+            .collect();
+        VocalAnalysis {
+            frames: AnalysisHash([0xab; 32]),
+            phrases,
+            next_note_id: NoteId(next),
+        }
+    }
+
+    /// 歌ってみたボーカル (トラック 1。 解析結果は `analysis`) とカラオケ (トラック 2) のドキュメント。
+    fn sm_setup(label: &str, analysis: VocalAnalysis) -> (TestRegistry, Document) {
+        let (reg, doc) = setup(label, 48000, 48000);
+        let doc = doc.with_track_added(TrackRole::Karaoke, hash(1), "k".to_string());
+        let doc = doc.with_track_analysis(T1, Some(analysis));
+        assert!(doc.is_some());
+        (reg, doc.unwrap())
+    }
+
+    /// 音符 1 (0..4800)・2 (4800..9600) がフレーズ 1、3 (14400..19200) がフレーズ 2、`next_note_id` = 4 の解析結果。
+    fn sm_standard() -> VocalAnalysis {
+        pm_analysis(&[])
+    }
+
+    fn sm_analysis_of(doc: &Document) -> VocalAnalysis {
+        let track = doc.tracks().iter().find(|track| track.id == T1);
+        assert!(track.is_some());
+        let analysis = track.unwrap().analysis.clone();
+        assert!(analysis.is_some());
+        analysis.unwrap()
+    }
+
+    /// フレーズごとの音符の識別子。
+    fn sm_layout(doc: &Document) -> Vec<Vec<u64>> {
+        sm_analysis_of(doc)
+            .phrases
+            .iter()
+            .map(|phrase| phrase.notes().iter().map(|note| note.id.0).collect())
+            .collect()
+    }
+
+    fn sm_note_of(doc: &Document, id: u64) -> Note {
+        let found = sm_analysis_of(doc)
+            .phrases
+            .iter()
+            .flat_map(|phrase| phrase.notes().to_vec())
+            .find(|note| note.id == NoteId(id));
+        assert!(found.is_some(), "音符 {id}");
+        found.unwrap()
+    }
+
+    fn range(start: u64, end: u64) -> vox_model::SourceRange {
+        vox_model::SourceRange {
+            start: vox_model::SourceFrame(start),
+            end: vox_model::SourceFrame(end),
+        }
+    }
+
+    fn span_of(start: u64, len: u64) -> vox_model::OutputSpan {
+        vox_model::OutputSpan {
+            start: vox_model::TrackFrame(start as i64),
+            len: FrameCount(len),
+        }
+    }
+
+    fn split(at: u64) -> Command {
+        split_note(1, at)
+    }
+
+    fn split_note(note: u64, at: u64) -> Command {
+        Command::SplitNote {
+            track: T1,
+            note: NoteId(note),
+            at: SourceFrame(at),
+        }
+    }
+
+    fn merge(notes: &[u64]) -> Command {
+        Command::MergeNotes {
+            track: T1,
+            notes: notes.iter().map(|id| NoteId(*id)).collect(),
+        }
+    }
+
+    fn mute(notes: &[u64], muted: bool) -> Command {
+        Command::SetNotesMuted {
+            track: T1,
+            notes: notes.iter().map(|id| NoteId(*id)).collect(),
+            muted,
+        }
+    }
+
+    /// 描いたカーブの区間 (点は (元音源時刻, 相対値))。
+    fn curve_of(spans: &[&[(u64, f64)]], src: vox_model::SourceRange) -> vox_model::CurveOverride {
+        let spans = spans
+            .iter()
+            .map(|points| {
+                let span = vox_model::CurveSpan::new(
+                    points
+                        .iter()
+                        .map(|(frame, cents)| (SourceFrame(*frame), Cents(*cents)))
+                        .collect(),
+                );
+                assert!(span.is_some());
+                span.unwrap()
+            })
+            .collect();
+        let curve = vox_model::CurveOverride::new(spans, src);
+        assert!(curve.is_some());
+        curve.unwrap()
+    }
+
+    /// 音符の描いたカーブの、区間ごとの点。
+    fn curve_points(note: &Note) -> Vec<Vec<(u64, f64)>> {
+        note.curve_override
+            .as_ref()
+            .map(|curve| {
+                curve
+                    .spans()
+                    .iter()
+                    .map(|span| {
+                        span.points()
+                            .iter()
+                            .map(|(frame, cents)| (frame.0, cents.0))
+                            .collect()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// 区間ごとの点の時刻が等しく、値の差が 1e-9 セント以下であること。
+    #[track_caller]
+    fn assert_curve_points(actual: &[Vec<(u64, f64)>], expected: &[&[(u64, f64)]]) {
+        assert_eq!(actual.len(), expected.len(), "区間の数 {actual:?}");
+        for (actual_span, expected_span) in actual.iter().zip(expected) {
+            assert_eq!(actual_span.len(), expected_span.len(), "{actual_span:?}");
+            for ((frame, cents), (expected_frame, expected_cents)) in
+                actual_span.iter().zip(*expected_span)
+            {
+                assert_eq!(frame, expected_frame);
+                assert!(
+                    (cents - expected_cents).abs() <= 1e-9,
+                    "{frame}: {cents} と {expected_cents}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sm1_split_note_makes_two_notes_with_the_original_values() {
+        let mut analysis = sm_standard();
+        let mut first = analysis.phrases[0].notes()[0].clone();
+        first.center.manual = Some(Cents(6100.0));
+        first.modulation_scale.manual = Some(0.5);
+        first.muted = true;
+        first.tags = std::collections::BTreeSet::from([vox_model::ExpressionTag::Vibrato]);
+        let second = analysis.phrases[0].notes()[1].clone();
+        analysis.phrases[0] = Arc::new(Phrase::new(vec![first, second]).unwrap());
+        let (reg, doc) = sm_setup("sm1split", analysis);
+        let new = applied(&split(2400), &doc, &reg);
+
+        assert_eq!(sm_layout(&new), vec![vec![1, 4, 2], vec![3]]);
+        assert_eq!(sm_analysis_of(&new).next_note_id, NoteId(5));
+        let front = sm_note_of(&new, 1);
+        let back = sm_note_of(&new, 4);
+        assert_eq!(front.src, range(0, 2400));
+        assert_eq!(front.timing.base, span_of(0, 2400));
+        assert_eq!(back.src, range(2400, 4800));
+        assert_eq!(back.timing.base, span_of(2400, 2400));
+        for note in [&front, &back] {
+            assert_eq!(note.center.base, Cents(6000.0));
+            assert_eq!(note.center.manual, Some(Cents(6100.0)));
+            assert_eq!(note.modulation_scale.manual, Some(0.5));
+            assert_eq!(note.drift_scale.manual, None);
+            assert_eq!(note.gain_db.manual, None);
+            assert_eq!(note.confidence, 0.75);
+            assert_eq!(
+                note.tags,
+                std::collections::BTreeSet::from([vox_model::ExpressionTag::Vibrato])
+            );
+            assert!(note.muted);
+            assert!(note.boundaries_edited);
+            assert_eq!(note.timing.manual, None);
+            assert_eq!(note.curve_override, None);
+        }
+        // 分けた音符を含むフレーズだけ新しくなり、元のドキュメントは変わらない
+        let old_phrases = phrase_arcs(&doc);
+        let new_phrases = phrase_arcs(&new);
+        assert!(!Arc::ptr_eq(&old_phrases[0], &new_phrases[0]));
+        assert!(Arc::ptr_eq(&old_phrases[1], &new_phrases[1]));
+        assert_eq!(sm_layout(&doc), vec![vec![1, 2], vec![3]]);
+        assert_eq!(sm_analysis_of(&doc).next_note_id, NoteId(4));
+    }
+
+    #[test]
+    fn sm1_split_at_the_edges_is_none() {
+        let (reg, doc) = sm_setup("sm1edges", sm_standard());
+        // 音符 1 は 0..4800
+        assert_eq!(split(0).apply_to(&doc, &reg.registry), None);
+        assert_eq!(split(4800).apply_to(&doc, &reg.registry), None);
+        assert_eq!(split(5000).apply_to(&doc, &reg.registry), None);
+        let near_start = applied(&split(1), &doc, &reg);
+        assert_eq!(sm_note_of(&near_start, 1).src, range(0, 1));
+        assert_eq!(sm_note_of(&near_start, 4).src, range(1, 4800));
+        let near_end = applied(&split(4799), &doc, &reg);
+        assert_eq!(sm_note_of(&near_end, 1).src, range(0, 4799));
+        assert_eq!(sm_note_of(&near_end, 4).src, range(4799, 4800));
+    }
+
+    #[test]
+    fn sm1_split_a_note_with_timing_manual_is_none() {
+        let mut analysis = sm_standard();
+        let mut first = analysis.phrases[0].notes()[0].clone();
+        first.timing.manual = Some(span_of(10, 4800));
+        let second = analysis.phrases[0].notes()[1].clone();
+        analysis.phrases[0] = Arc::new(Phrase::new(vec![first, second]).unwrap());
+        let (reg, doc) = sm_setup("sm1timing", analysis);
+        assert_eq!(split(2400).apply_to(&doc, &reg.registry), None);
+        // 音符 2 は手で変えていないので分けられる
+        assert!(split_note(2, 7200).apply_to(&doc, &reg.registry).is_some());
+    }
+
+    #[test]
+    fn sm1_split_moves_curve_points_to_each_side() {
+        let mut analysis = sm_standard();
+        let mut first = analysis.phrases[0].notes()[0].clone();
+        first.curve_override = Some(curve_of(
+            &[
+                &[(500, 0.0), (600, 5.0)],
+                &[(1000, 10.0), (3000, 30.0)],
+                &[(3500, 1.0), (3600, 2.0)],
+            ],
+            first.src,
+        ));
+        let second = analysis.phrases[0].notes()[1].clone();
+        analysis.phrases[0] = Arc::new(Phrase::new(vec![first, second]).unwrap());
+        let (reg, doc) = sm_setup("sm1curve", analysis);
+        let new = applied(&split(2000), &doc, &reg);
+
+        assert_curve_points(
+            &curve_points(&sm_note_of(&new, 1)),
+            &[&[(500, 0.0), (600, 5.0)], &[(1000, 10.0), (1999, 19.99)]],
+        );
+        assert_curve_points(
+            &curve_points(&sm_note_of(&new, 4)),
+            &[&[(2000, 20.0), (3000, 30.0)], &[(3500, 1.0), (3600, 2.0)]],
+        );
+    }
+
+    #[test]
+    fn sm1_split_gives_a_curve_only_to_the_side_that_has_points() {
+        let mut analysis = sm_standard();
+        let mut first = analysis.phrases[0].notes()[0].clone();
+        first.curve_override = Some(curve_of(&[&[(3000, 1.0), (3500, 2.0)]], first.src));
+        let second = analysis.phrases[0].notes()[1].clone();
+        analysis.phrases[0] = Arc::new(Phrase::new(vec![first, second]).unwrap());
+        let (reg, doc) = sm_setup("sm1oneside", analysis);
+        let new = applied(&split(2000), &doc, &reg);
+        assert_eq!(sm_note_of(&new, 1).curve_override, None);
+        assert_curve_points(
+            &curve_points(&sm_note_of(&new, 4)),
+            &[&[(3000, 1.0), (3500, 2.0)]],
+        );
+    }
+
+    #[test]
+    fn sm1_split_drops_a_side_left_with_one_point() {
+        let mut analysis = sm_standard();
+        let mut first = analysis.phrases[0].notes()[0].clone();
+        first.curve_override = Some(curve_of(&[&[(1000, 0.0), (2000, 10.0)]], first.src));
+        let second = analysis.phrases[0].notes()[1].clone();
+        analysis.phrases[0] = Arc::new(Phrase::new(vec![first, second]).unwrap());
+        let (reg, doc) = sm_setup("sm1onepoint", analysis);
+        let new = applied(&split(1001), &doc, &reg);
+        // 前: 加える位置 1000 に元の点があるので加えず、点が 1 つの区間は捨てる
+        assert_eq!(sm_note_of(&new, 1).curve_override, None);
+        assert_curve_points(
+            &curve_points(&sm_note_of(&new, 4)),
+            &[&[(1001, 0.01), (2000, 10.0)]],
+        );
+    }
+
+    #[test]
+    fn sm5_merge_three_adjacent_notes_takes_the_first_values() {
+        let mut first = pm_note(1, 0, 4800, 6000.0);
+        first.confidence = 0.9;
+        first.tags = std::collections::BTreeSet::from([vox_model::ExpressionTag::Vibrato]);
+        first.center.manual = Some(Cents(6100.0));
+        first.modulation_scale.manual = Some(0.5);
+        first.drift_scale.manual = Some(0.25);
+        first.gain_db.manual = Some(-3.0);
+        first.muted = true;
+        first.curve_override = Some(curve_of(&[&[(100, 1.0), (200, 2.0)]], first.src));
+        let mut second = pm_note(2, 4800, 9600, 6200.0);
+        second.confidence = 0.3;
+        second.tags = std::collections::BTreeSet::from([vox_model::ExpressionTag::Scoop]);
+        second.center.manual = Some(Cents(7000.0));
+        let mut third = pm_note(5, 9600, 12000, 6400.0);
+        third.confidence = 0.6;
+        let other = pm_note(3, 20000, 24000, 6400.0);
+        let analysis = sm_analysis(vec![vec![first, second, third], vec![other]], 6);
+        let (reg, doc) = sm_setup("sm5three", analysis);
+        let new = applied(&merge(&[1, 2, 5]), &doc, &reg);
+
+        assert_eq!(sm_layout(&new), vec![vec![1], vec![3]]);
+        assert_eq!(sm_analysis_of(&new).next_note_id, NoteId(6));
+        let merged = sm_note_of(&new, 1);
+        assert_eq!(merged.src, range(0, 12000));
+        assert_eq!(merged.timing.base, span_of(0, 12000));
+        assert_eq!(merged.center.base, Cents(6000.0));
+        assert_eq!(merged.center.manual, Some(Cents(6100.0)));
+        assert_eq!(merged.modulation_scale.manual, Some(0.5));
+        assert_eq!(merged.drift_scale.manual, Some(0.25));
+        assert_eq!(merged.gain_db.manual, Some(-3.0));
+        assert!(merged.muted);
+        assert_curve_points(&curve_points(&merged), &[&[(100, 1.0), (200, 2.0)]]);
+        assert!(
+            (merged.confidence - 0.6).abs() <= 1e-12,
+            "{}",
+            merged.confidence
+        );
+        assert_eq!(
+            merged.tags,
+            std::collections::BTreeSet::from([
+                vox_model::ExpressionTag::Vibrato,
+                vox_model::ExpressionTag::Scoop
+            ])
+        );
+        assert!(merged.boundaries_edited);
+        assert_eq!(merged.timing.manual, None);
+        // 結合に関わらなかったフレーズの Arc は同じ
+        assert!(Arc::ptr_eq(&phrase_arcs(&doc)[1], &phrase_arcs(&new)[1]));
+    }
+
+    #[test]
+    fn sm5_merge_across_two_phrases_makes_one_phrase() {
+        let analysis = sm_analysis(
+            vec![
+                vec![pm_note(1, 0, 4800, 6000.0), pm_note(2, 4800, 9600, 6200.0)],
+                vec![
+                    pm_note(3, 9600, 14400, 6400.0),
+                    pm_note(4, 19200, 24000, 6400.0),
+                ],
+                vec![pm_note(5, 30000, 33600, 6400.0)],
+            ],
+            6,
+        );
+        let (reg, doc) = sm_setup("sm5phrases", analysis);
+        let new = applied(&merge(&[2, 3]), &doc, &reg);
+        assert_eq!(sm_layout(&new), vec![vec![1, 2, 4], vec![5]]);
+        assert_eq!(sm_note_of(&new, 2).src, range(4800, 14400));
+        assert_eq!(sm_note_of(&new, 2).timing.base, span_of(4800, 9600));
+        assert!(Arc::ptr_eq(&phrase_arcs(&doc)[2], &phrase_arcs(&new)[1]));
+        // 3 つの音符を選べば、3 つが 1 つになり、フレーズの残りの音符はそのまま残る
+        let all_three = applied(&merge(&[1, 2, 3]), &doc, &reg);
+        assert_eq!(sm_layout(&all_three), vec![vec![1, 4], vec![5]]);
+        assert_eq!(sm_note_of(&all_three, 1).src, range(0, 14400));
+    }
+
+    #[test]
+    fn sm6_merge_with_a_one_frame_gap_is_none() {
+        let with_gap = sm_analysis(
+            vec![vec![
+                pm_note(2, 4800, 9600, 6200.0),
+                pm_note(3, 9601, 12000, 6400.0),
+            ]],
+            4,
+        );
+        let (reg, doc) = sm_setup("sm6gap", with_gap);
+        assert_eq!(merge(&[2, 3]).apply_to(&doc, &reg.registry), None);
+        let touching = sm_analysis(
+            vec![vec![
+                pm_note(2, 4800, 9600, 6200.0),
+                pm_note(3, 9600, 12000, 6400.0),
+            ]],
+            4,
+        );
+        let (reg, doc) = sm_setup("sm6touch", touching);
+        let new = applied(&merge(&[2, 3]), &doc, &reg);
+        assert_eq!(sm_layout(&new), vec![vec![2]]);
+        assert_eq!(sm_note_of(&new, 2).src, range(4800, 12000));
+    }
+
+    #[test]
+    fn sm6_merge_skipping_an_unselected_note_is_none() {
+        let analysis = sm_analysis(
+            vec![vec![
+                pm_note(1, 0, 4800, 6000.0),
+                pm_note(2, 4800, 9600, 6200.0),
+                pm_note(3, 9600, 14400, 6400.0),
+            ]],
+            4,
+        );
+        let (reg, doc) = sm_setup("sm6skip", analysis);
+        assert_eq!(merge(&[1, 3]).apply_to(&doc, &reg.registry), None);
+        // 1 つだけ選んでも、まとめる列はない
+        assert_eq!(merge(&[2]).apply_to(&doc, &reg.registry), None);
+        assert_eq!(merge(&[]).apply_to(&doc, &reg.registry), None);
+        let new = applied(&merge(&[1, 2, 3]), &doc, &reg);
+        assert_eq!(sm_layout(&new), vec![vec![1]]);
+        // 順序や重複は結果に影響しない
+        let shuffled = applied(&merge(&[3, 1, 2, 2]), &doc, &reg);
+        assert_eq!(shuffled, new);
+    }
+
+    #[test]
+    fn sm6_timing_manual_breaks_a_run() {
+        let build = |manual_on: Option<u64>| {
+            let notes = [(1, 0, 4800), (2, 4800, 9600), (3, 9600, 14400)]
+                .into_iter()
+                .map(|(id, start, end)| {
+                    let mut note = pm_note(id, start, end, 6000.0);
+                    if manual_on == Some(id) {
+                        note.timing.manual = Some(span_of(start + 1, end - start));
+                    }
+                    note
+                })
+                .collect();
+            sm_analysis(vec![notes], 4)
+        };
+        let (reg, doc) = sm_setup("sm6manual", build(Some(2)));
+        assert_eq!(merge(&[1, 2, 3]).apply_to(&doc, &reg.registry), None);
+        let (reg, doc) = sm_setup("sm6nomanual", build(None));
+        let new = applied(&merge(&[1, 2, 3]), &doc, &reg);
+        assert_eq!(sm_layout(&new), vec![vec![1]]);
+        // 端の音符だけが持つなら、残りの 2 つはまとまる
+        let (reg, doc) = sm_setup("sm6edge", build(Some(3)));
+        let new = applied(&merge(&[1, 2, 3]), &doc, &reg);
+        assert_eq!(sm_layout(&new), vec![vec![1, 3]]);
+        assert_eq!(sm_note_of(&new, 1).src, range(0, 9600));
+        assert_eq!(sm_note_of(&new, 3).timing.manual, Some(span_of(9601, 4800)));
+    }
+
+    #[test]
+    fn sm1_split_and_merge_use_the_track_offset() {
+        let (reg, doc) = sm_setup("sm1offset", sm_standard());
+        let doc = applied(
+            &Command::SetOffset {
+                track: T1,
+                samples: FrameOffset(1000),
+            },
+            &doc,
+            &reg,
+        );
+        let split_doc = applied(&split(2400), &doc, &reg);
+        assert_eq!(sm_note_of(&split_doc, 1).timing.base, span_of(1000, 2400));
+        assert_eq!(sm_note_of(&split_doc, 4).timing.base, span_of(3400, 2400));
+        let merged = applied(&merge(&[1, 2]), &doc, &reg);
+        assert_eq!(sm_note_of(&merged, 1).timing.base, span_of(1000, 9600));
+        // 負の開始位置補正
+        let doc = applied(
+            &Command::SetOffset {
+                track: T1,
+                samples: FrameOffset(-500),
+            },
+            &doc,
+            &reg,
+        );
+        let split_doc = applied(&split(2400), &doc, &reg);
+        assert_eq!(
+            sm_note_of(&split_doc, 4).timing.base,
+            vox_model::OutputSpan {
+                start: vox_model::TrackFrame(1900),
+                len: FrameCount(2400)
+            }
+        );
+    }
+
+    #[test]
+    fn sm7_set_notes_muted_mutes_the_given_notes() {
+        let (reg, doc) = sm_setup("sm7mute", sm_standard());
+        let new = applied(&mute(&[1, 3], true), &doc, &reg);
+        assert!(sm_note_of(&new, 1).muted);
+        assert!(!sm_note_of(&new, 2).muted);
+        assert!(sm_note_of(&new, 3).muted);
+        assert_eq!(sm_layout(&new), vec![vec![1, 2], vec![3]]);
+        // 変わらないフレーズの Arc は同じ
+        let only_third = applied(&mute(&[3], true), &doc, &reg);
+        assert!(Arc::ptr_eq(
+            &phrase_arcs(&doc)[0],
+            &phrase_arcs(&only_third)[0]
+        ));
+        assert!(!Arc::ptr_eq(
+            &phrase_arcs(&doc)[1],
+            &phrase_arcs(&only_third)[1]
+        ));
+        // すでに無音の音符が混ざっていても、ほかの音符は変わる
+        let mixed = applied(&mute(&[1, 2], true), &new, &reg);
+        assert!(sm_note_of(&mixed, 2).muted);
+        // 解除する
+        let unmuted = applied(&mute(&[1, 3], false), &new, &reg);
+        assert!(!sm_note_of(&unmuted, 1).muted);
+        assert!(!sm_note_of(&unmuted, 3).muted);
+        assert_eq!(unmuted, doc);
+    }
+
+    #[test]
+    fn sm7_set_notes_muted_with_no_change_is_none() {
+        let (reg, doc) = sm_setup("sm7none", sm_standard());
+        // 無音でない音符を解除しても変わらない
+        assert_eq!(mute(&[1, 2, 3], false).apply_to(&doc, &reg.registry), None);
+        let muted = applied(&mute(&[1], true), &doc, &reg);
+        assert_eq!(mute(&[1], true).apply_to(&muted, &reg.registry), None);
+        assert_eq!(mute(&[], true).apply_to(&doc, &reg.registry), None);
+        // ない音符の識別子が混ざれば、ほかが正しくても何も変えない
+        assert_eq!(mute(&[2, 99], true).apply_to(&doc, &reg.registry), None);
+    }
+
+    #[test]
+    fn sm_three_commands_are_not_accepted_by_a_transaction() {
+        let tmp = crate::test_support::TempDir::new("smtx");
+        let path = tmp.write(
+            "source.wav",
+            &vox_testkit::wav_pcm16(1, 48000, &[0i16; 1000]),
+        );
+        let mut session = crate::Session::new(crate::test_support::config(tmp.cache_dir()));
+        crate::test_support::load_and_wait(&mut session, TrackRole::CoverVocal, &path);
+        let source = session.document().tracks()[0].source;
+        let doc = Document::new().with_track_added(TrackRole::CoverVocal, source, "a".to_string());
+        let doc = doc.with_track_analysis(T1, Some(sm_standard()));
+        assert!(doc.is_some());
+        session.reset_for_test(doc.unwrap());
+
+        assert!(session.begin_transaction());
+        let before = (**session.document()).clone();
+        for command in [split(2400), merge(&[1, 2]), mute(&[1], true)] {
+            session.update_transaction(command.clone());
+            assert_eq!(**session.document(), before, "{command:?}");
+        }
+        for command in [split(2400), merge(&[1, 2]), mute(&[1], true)] {
+            assert_eq!(command.setting_target(), None, "{command:?}");
+        }
+    }
+
+    #[test]
+    fn sm_unknown_track_note_or_karaoke_is_none() {
+        let (reg, doc) = sm_setup("smunknown", sm_standard());
+        let karaoke = TrackId(2);
+        let none_of = |command: Command, target: &Document| {
+            assert_eq!(command.apply_to(target, &reg.registry), None, "{command:?}");
+        };
+        let on_track = |track: TrackId| {
+            [
+                Command::SplitNote {
+                    track,
+                    note: NoteId(1),
+                    at: SourceFrame(2400),
+                },
+                Command::MergeNotes {
+                    track,
+                    notes: vec![NoteId(1), NoteId(2)],
+                },
+                Command::SetNotesMuted {
+                    track,
+                    notes: vec![NoteId(1)],
+                    muted: true,
+                },
+            ]
+        };
+        // ないトラック
+        for command in on_track(TrackId(9)) {
+            none_of(command, &doc);
+        }
+        // カラオケのトラック (解析結果を持たせても受け付けない)
+        let with_karaoke_analysis = doc.with_track_analysis(karaoke, Some(sm_standard()));
+        assert!(with_karaoke_analysis.is_some());
+        let with_karaoke_analysis = with_karaoke_analysis.unwrap();
+        for command in on_track(karaoke) {
+            none_of(command, &with_karaoke_analysis);
+        }
+        // 解析結果のない歌ってみたボーカル
+        let without_analysis = doc.with_track_analysis(T1, None);
+        assert!(without_analysis.is_some());
+        let without_analysis = without_analysis.unwrap();
+        for command in on_track(T1) {
+            none_of(command, &without_analysis);
+        }
+        // ない音符
+        none_of(split_note(99, 2400), &doc);
+        none_of(merge(&[1, 99]), &doc);
+        none_of(merge(&[99, 1, 2]), &doc);
+        none_of(mute(&[1, 99], true), &doc);
+    }
+
+    #[test]
+    fn sm5_merge_handles_several_runs_at_once() {
+        let analysis = sm_analysis(
+            vec![
+                vec![pm_note(1, 0, 4800, 6000.0), pm_note(2, 4800, 9600, 6200.0)],
+                vec![pm_note(3, 20000, 24000, 6400.0)],
+                vec![
+                    pm_note(4, 30000, 34800, 6000.0),
+                    pm_note(5, 34800, 39600, 6200.0),
+                ],
+            ],
+            6,
+        );
+        let (reg, doc) = sm_setup("sm5runs", analysis);
+        let new = applied(&merge(&[1, 2, 4, 5]), &doc, &reg);
+        assert_eq!(sm_layout(&new), vec![vec![1], vec![3], vec![4]]);
+        assert_eq!(sm_note_of(&new, 1).src, range(0, 9600));
+        assert_eq!(sm_note_of(&new, 4).src, range(30000, 39600));
+        assert!(Arc::ptr_eq(&phrase_arcs(&doc)[1], &phrase_arcs(&new)[1]));
+        // 片方の列だけを選べば、もう片方は変わらない
+        let one = applied(&merge(&[4, 5]), &doc, &reg);
+        assert_eq!(sm_layout(&one), vec![vec![1, 2], vec![3], vec![4]]);
+        assert!(Arc::ptr_eq(&phrase_arcs(&doc)[0], &phrase_arcs(&one)[0]));
+    }
+
+    /// 読み込んだソースを持つセッションに、歌ってみたボーカルのトラック (解析結果は `analysis`) だけのドキュメントを置く。
+    fn sm_session(
+        label: &str,
+        analysis: VocalAnalysis,
+    ) -> (crate::test_support::TempDir, crate::Session) {
+        let tmp = crate::test_support::TempDir::new(label);
+        let path = tmp.write(
+            "source.wav",
+            &vox_testkit::wav_pcm16(1, 48000, &[0i16; 1000]),
+        );
+        let mut session = crate::Session::new(crate::test_support::config(tmp.cache_dir()));
+        crate::test_support::load_and_wait(&mut session, TrackRole::CoverVocal, &path);
+        let source = session.document().tracks()[0].source;
+        let doc = Document::new().with_track_added(TrackRole::CoverVocal, source, "a".to_string());
+        let doc = doc.with_track_analysis(T1, Some(analysis));
+        assert!(doc.is_some());
+        session.reset_for_test(doc.unwrap());
+        (tmp, session)
+    }
+
+    #[test]
+    fn sm11_undo_and_redo_restore_ids_and_next_note_id() {
+        // 結合は 2 つのフレーズにまたがる (フレーズの並びも元に戻る)
+        let across = sm_analysis(
+            vec![
+                vec![pm_note(1, 0, 4800, 6000.0), pm_note(2, 4800, 9600, 6200.0)],
+                vec![pm_note(3, 9600, 14400, 6400.0)],
+            ],
+            4,
+        );
+        let mut muted_analysis = sm_standard();
+        let mut muted_note = muted_analysis.phrases[0].notes()[0].clone();
+        muted_note.muted = true;
+        let second = muted_analysis.phrases[0].notes()[1].clone();
+        muted_analysis.phrases[0] = Arc::new(Phrase::new(vec![muted_note, second]).unwrap());
+        let cases = [
+            ("sm11split", sm_standard(), split(2400)),
+            ("sm11merge", across, merge(&[2, 3])),
+            ("sm11mute", sm_standard(), mute(&[1, 3], true)),
+            ("sm11unmute", muted_analysis, mute(&[1], false)),
+        ];
+        for (label, analysis, command) in cases {
+            let (_tmp, mut session) = sm_session(label, analysis);
+            let before = (**session.document()).clone();
+            assert!(session.apply(command.clone()), "{command:?}");
+            let after = (**session.document()).clone();
+            assert_ne!(after, before, "{command:?}");
+            assert!(session.undo(), "{command:?}");
+            assert_eq!(**session.document(), before, "{command:?} の Undo");
+            assert_eq!(
+                sm_analysis_of(session.document()).next_note_id,
+                sm_analysis_of(&before).next_note_id
+            );
+            assert!(!session.undo(), "履歴は 1 段だけ増える: {command:?}");
+            assert!(session.redo(), "{command:?}");
+            assert_eq!(**session.document(), after, "{command:?} の Redo");
+        }
+    }
+
+    #[test]
+    fn sm5_one_application_of_several_runs_is_one_history_step() {
+        let analysis = sm_analysis(
+            vec![
+                vec![pm_note(1, 0, 4800, 6000.0), pm_note(2, 4800, 9600, 6200.0)],
+                vec![pm_note(3, 20000, 24000, 6400.0)],
+                vec![
+                    pm_note(4, 30000, 34800, 6000.0),
+                    pm_note(5, 34800, 39600, 6200.0),
+                ],
+            ],
+            6,
+        );
+        let (_tmp, mut session) = sm_session("sm5step", analysis);
+        let before = (**session.document()).clone();
+        assert!(session.apply(merge(&[1, 2, 4, 5])));
+        assert_eq!(
+            sm_layout(session.document()),
+            vec![vec![1], vec![3], vec![4]]
+        );
+        assert!(session.undo());
+        assert_eq!(**session.document(), before);
+        assert!(!session.undo());
     }
 }
