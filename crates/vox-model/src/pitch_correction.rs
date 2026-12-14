@@ -28,6 +28,8 @@ fn is_allowed(m: i64, key: Option<MusicalKey>) -> bool {
 
 /// 目標の音。 候補のうち `base` との差の絶対値が最も小さいもの。 ちょうど中間で 2 つあるときは高い方。
 /// `key` が `None` なら 12 の音名すべてが候補になる。
+///
+/// `base` は有限で、`|base|` が 1e14 未満であることを前提とする (`Note` の不変条件)。
 pub fn correction_target(base: Cents, key: Option<MusicalKey>) -> Cents {
     // 音階の隣り合う音は 2 半音以内なので、`base` を挟む半音から 12 半音ずつ探せば必ず見つかる。
     // 極端に大きい値でも整数がはみ出さないよう、探し始めの位置を寄せる。
@@ -45,6 +47,7 @@ pub fn correction_target(base: Cents, key: Option<MusicalKey>) -> Cents {
     }
     match best {
         Some((m, _)) => Cents(100.0 * m as f64),
+        // 届かない防御の処理。 探す範囲 (26 半音) は、どのキーでも音階の音を必ず含む
         None => base,
     }
 }
@@ -61,6 +64,7 @@ pub fn corrected_center(base: Cents, key: Option<MusicalKey>, amount: f64) -> Ce
         return target;
     }
     let value = base.0 + amount * (target.0 - base.0);
+    // 届かない防御の処理。 `correction_target` は `-0.0` を返さないので、式の結果は `-0.0` にならない。
     // `-0.0` は `0.0` と等しいので、`==` で `-0.0` も `0.0` に置き換わる
     Cents(if value == 0.0 { 0.0 } else { value })
 }
@@ -100,8 +104,13 @@ mod tests {
     #[test]
     fn key_target_is_on_the_scale() {
         let c_major = key(0, KeyMode::Major);
-        // C# ちょうどは D へ、E と F の中間は高い方の F へ
+        // C# と D の中間は D へ、E と F の中間は高い方の F へ
         assert_eq!(target_of(6150.0, c_major), 6200.0);
+        // C# (6100) は音階の外で、C と D のちょうど中間。 高い方の D が目標
+        assert_eq!(target_of(6100.0, c_major), 6200.0);
+        assert_eq!(target_of(f64::next_down(6100.0), c_major), 6000.0);
+        assert_eq!(target_of(f64::next_up(6100.0), c_major), 6200.0);
+        assert_eq!(target_of(f64::next_up(6450.0), c_major), 6500.0);
         assert_eq!(target_of(6450.0, c_major), 6500.0);
         assert_eq!(target_of(f64::next_down(6450.0), c_major), 6400.0);
         // 音階の中の音はそのまま
@@ -243,16 +252,16 @@ mod tests {
                 if in_scale {
                     assert_eq!(target, pitch, "{} m = {m} は音階の中", scale_key.name());
                 } else {
-                    // 音階の外の音は目標にならない。 目標は音階の中の音で、半音離れた隣のどちらか
-                    assert_ne!(target, pitch, "{} m = {m} は音階の外", scale_key.name());
-                    let target_name = ((target / 100.0).round() as i32).rem_euclid(12);
-                    assert!(scale[target_name as usize], "{} m = {m}", scale_key.name());
+                    // 音階の外の音は目標にならない。 長調と自然短音階では、音階の外の音名は音階の 2 つの音の
+                    // ちょうど中間にあり、高い方が目標になる
                     assert_eq!(
-                        (target - pitch).abs(),
-                        100.0,
-                        "{} m = {m}",
+                        target,
+                        pitch + 100.0,
+                        "{} m = {m} は音階の外",
                         scale_key.name()
                     );
+                    let target_name = (m + 1).rem_euclid(12);
+                    assert!(scale[target_name as usize], "{} m = {m}", scale_key.name());
                 }
             }
         }
@@ -277,12 +286,12 @@ mod tests {
                 assert_eq!(corrected_center(Cents(base), scale_key, 0.5).0, half);
             }
         }
-        // C major の 6150 (C# ちょうど) の目標は 6200。 半分は 6175
+        // C major の 6150 (C# と D の中間) の目標は 6200。 半分は 6175
         assert_eq!(
             corrected_center(Cents(6150.0), key(0, KeyMode::Major), 0.5),
             Cents(6175.0)
         );
-        // 結果が -0.0 になる例は 0.0 にする
+        // 式の結果が -0.0 にならないことを確かめる (base = -0.0 でも 0.0 になる)
         let zero = corrected_center(Cents(-0.0), None, 0.5);
         assert_eq!(zero.0.to_bits(), 0);
     }
@@ -292,6 +301,12 @@ mod tests {
     }
 
     proptest! {
+        #![proptest_config(ProptestConfig {
+            // 失敗の記録のファイル (proptest-regressions) をリポジトリに作らない
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
         #[test]
         fn auto_stays_within_100_cents(
             base in -12000.0f64..=12000.0,

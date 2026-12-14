@@ -1144,6 +1144,14 @@ mod tests {
             ..note1()
         };
         assert!(modulation_only.is_pitch_correction_target());
+        let drift_only = Note {
+            drift_scale: Layered {
+                manual: Some(0.5),
+                ..layered(1.0)
+            },
+            ..note1()
+        };
+        assert!(drift_only.is_pitch_correction_target());
         let boundaries_only = Note {
             boundaries_edited: true,
             ..note1()
