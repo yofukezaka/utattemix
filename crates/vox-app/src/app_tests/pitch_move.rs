@@ -1215,6 +1215,14 @@ fn select_all_menu_and_ctrl_a_read_the_same_version() {
 // 閉じるフレームは、そのフレームの終わりに egui の記憶 (`Popup::is_any_open`) から消え、読み上げの木からは次のフレームで消える。
 
 const RESET_LABEL: &str = "音高を元に戻す";
+/// 音符のメニューの項目の名前 (上から。 f053 が「ここで分割」「結合」「無音にする」「無音を解除」を足した)。
+const NOTE_MENU_LABELS: [&str; 5] = [
+    "ここで分割",
+    "結合",
+    "音高を元に戻す",
+    "無音にする",
+    "無音を解除",
+];
 /// 音符のない場所 (x 700 は A・B・C のどれの本体からも離れている)。
 const EMPTY_SPOT: (f32, f32) = (700.0, 200.0);
 
@@ -1285,7 +1293,7 @@ fn pm8_right_click_on_an_unselected_note_selects_only_it_and_opens_the_menu() {
     );
     assert!(fixture.popup_is_open());
     assert!(fixture.menu_count() > closed, "メニューが開いている");
-    assert_eq!(fixture.popup_labels(), [RESET_LABEL]);
+    assert_eq!(fixture.popup_labels(), NOTE_MENU_LABELS);
     assert_eq!(fixture.history(), history, "選ぶだけで履歴は積まない");
 }
 
@@ -1303,7 +1311,7 @@ fn pm8_right_click_on_a_selected_note_keeps_the_selection() {
         "選択も起点も変わらない"
     );
     assert!(fixture.popup_is_open());
-    assert_eq!(fixture.popup_labels(), [RESET_LABEL]);
+    assert_eq!(fixture.popup_labels(), NOTE_MENU_LABELS);
 }
 
 #[test]
@@ -1312,14 +1320,14 @@ fn pm8_reset_is_enabled_only_when_a_selected_note_has_manual() {
     let mut fixture = Fixture::three_notes_with_manual("pm8-enabled-0", &[(3, 6010.0)]);
     select_in_order(&mut fixture, &[1, 2]);
     fixture.right_click(at(&fixture, A_BODY.0, A_BODY.1));
-    assert_eq!(fixture.popup_labels(), [RESET_LABEL]);
+    assert_eq!(fixture.popup_labels(), NOTE_MENU_LABELS);
     assert!(fixture.item_disabled(RESET_LABEL), "0 個のとき無効");
 
     // 1 個 (選んだ B だけが持つ): 有効
     let mut fixture = Fixture::three_notes_with_manual("pm8-enabled-1", &[(2, 6110.0)]);
     select_in_order(&mut fixture, &[1, 2]);
     fixture.right_click(at(&fixture, A_BODY.0, A_BODY.1));
-    assert_eq!(fixture.popup_labels(), [RESET_LABEL]);
+    assert_eq!(fixture.popup_labels(), NOTE_MENU_LABELS);
     assert!(!fixture.item_disabled(RESET_LABEL), "1 個のとき有効");
 
     // 右クリックで選び直した結果で決まる: manual を持つ B を、持たない A を選んだ状態から右クリックすると有効になる
@@ -1409,13 +1417,13 @@ fn pm8_right_clicking_another_note_while_the_menu_is_open_moves_the_menu() {
     let mut fixture = three_notes_fixture("pm8-reopen");
     fixture.right_click(at(&fixture, A_BODY.0, A_BODY.1));
     assert_eq!(selected(&fixture).0, ids(&[1]));
-    assert_eq!(fixture.popup_labels(), [RESET_LABEL]);
+    assert_eq!(fixture.popup_labels(), NOTE_MENU_LABELS);
 
     // 開いたまま別の音符を右クリックすると、その音符だけを選んで、メニューは開いたままになる (離したときに閉じない)
     fixture.right_click(at(&fixture, C_BODY.0, C_BODY.1));
     assert_eq!(selected(&fixture), (ids(&[3]), Some(NoteId(3))));
     assert!(fixture.popup_is_open());
-    assert_eq!(fixture.popup_labels(), [RESET_LABEL]);
+    assert_eq!(fixture.popup_labels(), NOTE_MENU_LABELS);
 }
 
 #[test]
@@ -1456,7 +1464,7 @@ fn pm8_a_press_that_could_not_begin_a_drag_does_not_block_the_next_right_click()
 
     assert_eq!(selected(&fixture), (ids(&[2]), Some(NoteId(2))));
     assert!(fixture.popup_is_open(), "メニューが開く");
-    assert_eq!(fixture.popup_labels(), [RESET_LABEL]);
+    assert_eq!(fixture.popup_labels(), NOTE_MENU_LABELS);
 }
 
 #[test]
