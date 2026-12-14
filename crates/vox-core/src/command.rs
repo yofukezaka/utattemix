@@ -13,6 +13,16 @@ use crate::analysis_result::merge_analysis;
 use crate::note_edit;
 use crate::registry::SourceRegistry;
 
+/// 音符の倍率の種類。 `Modulation` は揺れ (`modulation_scale`)、`Drift` はふらつき (`drift_scale`)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoteScaleKind {
+    Modulation,
+    Drift,
+}
+
+/// 音符の揺れ・ふらつきの倍率の上限 (200%)。 下限は 0.0。
+pub const NOTE_SCALE_MAX: f64 = 2.0;
+
 /// ドキュメントを変更する操作の単位 (Undo/Redo の単位でもある)。
 ///
 /// 範囲の外の有限の値は、範囲の端にして適用する。 有限でない値、ドキュメントにないトラック、
@@ -110,6 +120,15 @@ pub enum Command {
         notes: Vec<NoteId>,
         muted: bool,
     },
+    /// `notes` のすべての音符の `kind` の倍率の手動値を `scale` にする。 `scale` は 0.0 以上 `NOTE_SCALE_MAX` 以下に寄せ、
+    /// 1.0 のときは手動値を消す。 有限でない値、ない音符の識別子が 1 つでもあれば、何も変えない。
+    /// 歌ってみたボーカルの、解析結果のあるトラックだけが対象。
+    SetNoteScale {
+        track: TrackId,
+        kind: NoteScaleKind,
+        notes: Vec<NoteId>,
+        scale: f64,
+    },
 }
 
 impl Command {
@@ -133,7 +152,8 @@ impl Command {
             | Command::SetSolo { track, .. }
             | Command::SetVisible { track, .. }
             | Command::SetOffset { track, .. }
-            | Command::SetNoteCenters { track, .. } => Some(*track),
+            | Command::SetNoteCenters { track, .. }
+            | Command::SetNoteScale { track, .. } => Some(*track),
         }
     }
 
@@ -249,6 +269,12 @@ impl Command {
                 let edited = note_edit::set_notes_muted(analysis, notes, *muted)?;
                 doc.with_track_analysis(*track, Some(edited))
             }
+            Command::SetNoteScale {
+                track,
+                kind,
+                notes,
+                scale,
+            } => set_note_scale(doc, *track, *kind, notes, *scale),
         }
     }
 }
@@ -308,6 +334,32 @@ fn set_note_centers(doc: &Document, id: TrackId, centers: &[(NoteId, Cents)]) ->
     })
 }
 
+/// `SetNoteScale` の適用。 値と音符の識別子を先に全部検査し、1 つでも不正なら `None`。
+fn set_note_scale(
+    doc: &Document,
+    id: TrackId,
+    kind: NoteScaleKind,
+    targets: &[NoteId],
+    scale: f64,
+) -> Option<Document> {
+    let analysis = cover_vocal_analysis(doc, id)?;
+    if !scale.is_finite() || !targets.iter().all(|note_id| has_note(analysis, *note_id)) {
+        return None;
+    }
+    let clamped = normalize_zero(scale.clamp(0.0, NOTE_SCALE_MAX));
+    // 100% は手動値を持たない (`Some(1.0)` を持たない)
+    let manual = if clamped == 1.0 { None } else { Some(clamped) };
+    replace_notes(doc, id, analysis, |note| {
+        if !targets.contains(&note.id) {
+            return;
+        }
+        match kind {
+            NoteScaleKind::Modulation => note.modulation_scale.manual = manual,
+            NoteScaleKind::Drift => note.drift_scale.manual = manual,
+        }
+    })
+}
+
 /// 各音符の中心音高の手動値を `new_manual` が返す値にした新しい版を返す。 手動値が変わる音符を含むフレーズだけ
 /// 新しい `Arc` にする。 1 つも変わらなければ `None`。
 fn replace_note_centers(
@@ -315,6 +367,19 @@ fn replace_note_centers(
     id: TrackId,
     analysis: &VocalAnalysis,
     new_manual: impl Fn(&Note) -> Option<Cents>,
+) -> Option<Document> {
+    replace_notes(doc, id, analysis, |note| {
+        note.center.manual = new_manual(note);
+    })
+}
+
+/// 各音符に `edit` を施した新しい版を返す。 `edit` で値が変わる音符を含むフレーズだけ新しい `Arc` にする
+/// (音符の元音源の範囲を変えない編集に限る)。 1 つも変わらなければ `None`。
+fn replace_notes(
+    doc: &Document,
+    id: TrackId,
+    analysis: &VocalAnalysis,
+    edit: impl Fn(&mut Note),
 ) -> Option<Document> {
     let mut changed = false;
     let phrases = analysis
@@ -324,9 +389,9 @@ fn replace_note_centers(
             let mut notes = phrase.notes().to_vec();
             let mut phrase_changed = false;
             for note in &mut notes {
-                let manual = new_manual(note);
-                if manual != note.center.manual {
-                    note.center.manual = manual;
+                let before = note.clone();
+                edit(note);
+                if *note != before {
                     phrase_changed = true;
                 }
             }
@@ -2165,5 +2230,337 @@ mod tests {
         assert!(session.undo());
         assert_eq!(**session.document(), before);
         assert!(!session.undo());
+    }
+
+    // ---- SetNoteScale (f054 VA1・VA2・VA6) ----
+
+    /// `pm_analysis` と同じ形 (フレーズ 1 は音符 1・2、フレーズ 2 は音符 3) で、揺れとふらつきの倍率の手動値を
+    /// 音符ごとに指定した解析結果。 指定のない音符は `None`。
+    fn sc_analysis(modulation: &[(u64, f64)], drift: &[(u64, f64)]) -> VocalAnalysis {
+        let mut notes = [
+            pm_note(1, 0, 4800, 6000.0),
+            pm_note(2, 4800, 9600, 6200.0),
+            pm_note(3, 14400, 19200, 6400.0),
+        ];
+        for note in &mut notes {
+            if let Some((_, value)) = modulation.iter().find(|(id, _)| *id == note.id.0) {
+                note.modulation_scale.manual = Some(*value);
+            }
+            if let Some((_, value)) = drift.iter().find(|(id, _)| *id == note.id.0) {
+                note.drift_scale.manual = Some(*value);
+            }
+        }
+        let [first, second, third] = notes;
+        let phrase1 = Phrase::new(vec![first, second]);
+        let phrase2 = Phrase::new(vec![third]);
+        assert!(phrase1.is_some() && phrase2.is_some());
+        VocalAnalysis {
+            frames: AnalysisHash([0xab; 32]),
+            phrases: vec![Arc::new(phrase1.unwrap()), Arc::new(phrase2.unwrap())],
+            next_note_id: NoteId(4),
+        }
+    }
+
+    /// 歌ってみたボーカル (トラック 1。 解析結果は `sc_analysis(modulation, drift)`) とカラオケ (トラック 2) のドキュメント。
+    fn sc_setup(
+        label: &str,
+        modulation: &[(u64, f64)],
+        drift: &[(u64, f64)],
+    ) -> (TestRegistry, Document) {
+        let (reg, doc) = setup(label, 48000, 48000);
+        let doc = doc.with_track_added(TrackRole::Karaoke, hash(1), "k".to_string());
+        let doc = doc.with_track_analysis(T1, Some(sc_analysis(modulation, drift)));
+        assert!(doc.is_some());
+        (reg, doc.unwrap())
+    }
+
+    fn set_scale(kind: NoteScaleKind, notes: &[u64], scale: f64) -> Command {
+        Command::SetNoteScale {
+            track: T1,
+            kind,
+            notes: notes.iter().map(|id| NoteId(*id)).collect(),
+            scale,
+        }
+    }
+
+    /// トラック 1 の音符 `id`。
+    fn note_of(doc: &Document, id: u64) -> Note {
+        let track = doc.tracks().iter().find(|track| track.id == T1);
+        assert!(track.is_some());
+        let analysis = track.unwrap().analysis.as_ref();
+        assert!(analysis.is_some());
+        let note = analysis
+            .unwrap()
+            .phrases
+            .iter()
+            .flat_map(|phrase| phrase.notes())
+            .find(|note| note.id == NoteId(id));
+        assert!(note.is_some());
+        note.unwrap().clone()
+    }
+
+    fn modulation_manual(doc: &Document, id: u64) -> Option<f64> {
+        note_of(doc, id).modulation_scale.manual
+    }
+
+    fn drift_manual(doc: &Document, id: u64) -> Option<f64> {
+        note_of(doc, id).drift_scale.manual
+    }
+
+    #[test]
+    fn va1_scale_is_clamped_and_one_clears_manual() {
+        let (reg, doc) = sc_setup("va1clamp", &[], &[]);
+        for (given, expected) in [
+            (0.0, Some(0.0)),
+            (-0.01, Some(0.0)),
+            (2.0, Some(2.0)),
+            (2.01, Some(2.0)),
+            (1.5, Some(1.5)),
+        ] {
+            let new = applied(
+                &set_scale(NoteScaleKind::Modulation, &[1], given),
+                &doc,
+                &reg,
+            );
+            assert_eq!(modulation_manual(&new, 1), expected, "入力 {given}");
+        }
+        // 1.0 は manual を None に戻す。 先に 1.5 にしておく
+        let raised = applied(&set_scale(NoteScaleKind::Modulation, &[1], 1.5), &doc, &reg);
+        assert_eq!(modulation_manual(&raised, 1), Some(1.5));
+        let back = applied(
+            &set_scale(NoteScaleKind::Modulation, &[1], 1.0),
+            &raised,
+            &reg,
+        );
+        assert_eq!(modulation_manual(&back, 1), None);
+        // 1.0 のすぐ外側は manual に持つ
+        let near = applied(
+            &set_scale(NoteScaleKind::Modulation, &[1], 1.01),
+            &doc,
+            &reg,
+        );
+        assert_eq!(modulation_manual(&near, 1), Some(1.01));
+        let below = applied(
+            &set_scale(NoteScaleKind::Modulation, &[1], 0.99),
+            &doc,
+            &reg,
+        );
+        assert_eq!(modulation_manual(&below, 1), Some(0.99));
+        // ふらつきも同じに寄せる
+        let drift = applied(&set_scale(NoteScaleKind::Drift, &[1], 2.01), &doc, &reg);
+        assert_eq!(drift_manual(&drift, 1), Some(2.0));
+        let drift = applied(&set_scale(NoteScaleKind::Drift, &[1], -0.01), &doc, &reg);
+        assert_eq!(drift_manual(&drift, 1), Some(0.0));
+    }
+
+    #[test]
+    fn va1_negative_zero_is_stored_as_zero() {
+        let (reg, doc) = sc_setup("va1negzero", &[], &[]);
+        for kind in [NoteScaleKind::Modulation, NoteScaleKind::Drift] {
+            let new = applied(&set_scale(kind, &[1], -0.0), &doc, &reg);
+            let note = note_of(&new, 1);
+            let layered = match kind {
+                NoteScaleKind::Modulation => note.modulation_scale,
+                NoteScaleKind::Drift => note.drift_scale,
+            };
+            assert_eq!(layered.manual, Some(0.0));
+            assert!(!layered.manual.unwrap().is_sign_negative());
+        }
+    }
+
+    #[test]
+    fn va1_only_the_given_kind_changes() {
+        let (reg, doc) = sc_setup("va1kind", &[], &[]);
+        let modulated = applied(&set_scale(NoteScaleKind::Modulation, &[1], 0.5), &doc, &reg);
+        assert_eq!(modulation_manual(&modulated, 1), Some(0.5));
+        assert_eq!(drift_manual(&modulated, 1), None);
+        let drifted = applied(&set_scale(NoteScaleKind::Drift, &[1], 0.5), &doc, &reg);
+        assert_eq!(drift_manual(&drifted, 1), Some(0.5));
+        assert_eq!(modulation_manual(&drifted, 1), None);
+        // 揺れを変えたフレーズで、ふらつきの手動値は保たれる (音符 1 も、同じフレーズの音符 2 も)
+        let (reg, doc) = sc_setup("va1keep", &[(2, 1.3)], &[(1, 0.4), (2, 1.7)]);
+        let new = applied(&set_scale(NoteScaleKind::Modulation, &[1], 0.5), &doc, &reg);
+        assert_eq!(modulation_manual(&new, 1), Some(0.5));
+        assert_eq!(modulation_manual(&new, 2), Some(1.3));
+        assert_eq!(drift_manual(&new, 1), Some(0.4));
+        assert_eq!(drift_manual(&new, 2), Some(1.7));
+        // ふらつきを変えたときの、揺れの手動値
+        let new = applied(&set_scale(NoteScaleKind::Drift, &[2], 0.9), &doc, &reg);
+        assert_eq!(drift_manual(&new, 2), Some(0.9));
+        assert_eq!(drift_manual(&new, 1), Some(0.4));
+        assert_eq!(modulation_manual(&new, 2), Some(1.3));
+    }
+
+    #[test]
+    fn va1_rejects_non_finite_and_unknown_notes() {
+        let (reg, doc) = sc_setup("va1reject", &[], &[]);
+        let none = |command: Command| command.apply_to(&doc, &reg.registry);
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(none(set_scale(NoteScaleKind::Modulation, &[1], bad)), None);
+            assert_eq!(none(set_scale(NoteScaleKind::Drift, &[1], bad)), None);
+        }
+        // ない音符が 1 つでも混ざれば、あるほうの音符も変えない
+        assert_eq!(
+            none(set_scale(NoteScaleKind::Modulation, &[1, 99], 0.5)),
+            None
+        );
+        assert_eq!(none(set_scale(NoteScaleKind::Drift, &[99, 1], 0.5)), None);
+        // ないトラック
+        let missing = Command::SetNoteScale {
+            track: TrackId(9),
+            kind: NoteScaleKind::Modulation,
+            notes: vec![NoteId(1)],
+            scale: 0.5,
+        };
+        assert_eq!(none(missing), None);
+        // カラオケのトラック
+        let karaoke = Command::SetNoteScale {
+            track: TrackId(2),
+            kind: NoteScaleKind::Modulation,
+            notes: vec![NoteId(1)],
+            scale: 0.5,
+        };
+        assert_eq!(none(karaoke), None);
+        // 解析結果のないトラック
+        let (reg, plain) = setup("va1plain", 48000, 48000);
+        assert_eq!(
+            set_scale(NoteScaleKind::Modulation, &[1], 0.5).apply_to(&plain, &reg.registry),
+            None
+        );
+    }
+
+    #[test]
+    fn va1_returns_none_when_nothing_changes() {
+        let (reg, doc) = sc_setup("va1same", &[(1, 1.5)], &[(1, 1.5)]);
+        assert_eq!(
+            set_scale(NoteScaleKind::Modulation, &[1], 1.5).apply_to(&doc, &reg.registry),
+            None
+        );
+        assert_eq!(
+            set_scale(NoteScaleKind::Drift, &[1], 1.5).apply_to(&doc, &reg.registry),
+            None
+        );
+        // manual が None の音符に 1.0 を適用しても変わらない
+        assert_eq!(
+            set_scale(NoteScaleKind::Modulation, &[2], 1.0).apply_to(&doc, &reg.registry),
+            None
+        );
+        assert_eq!(
+            set_scale(NoteScaleKind::Drift, &[2, 3], 1.0).apply_to(&doc, &reg.registry),
+            None
+        );
+        // 範囲の外の値は、寄せた後の値が今と同じなら変わらない
+        let (reg, at_max) = sc_setup("va1samemax", &[(1, 2.0)], &[]);
+        assert_eq!(
+            set_scale(NoteScaleKind::Modulation, &[1], 2.5).apply_to(&at_max, &reg.registry),
+            None
+        );
+    }
+
+    #[test]
+    fn va1_sets_all_given_notes_to_the_same_value() {
+        let (reg, doc) = sc_setup("va1all", &[(1, 0.5), (3, 1.8)], &[]);
+        let new = applied(
+            &set_scale(NoteScaleKind::Modulation, &[1, 2, 3], 1.2),
+            &doc,
+            &reg,
+        );
+        for id in [1, 2, 3] {
+            assert_eq!(modulation_manual(&new, id), Some(1.2), "音符 {id}");
+        }
+    }
+
+    #[test]
+    fn va1_unchanged_phrases_share_their_arc() {
+        let (reg, doc) = sc_setup("va1arc", &[], &[]);
+        let new = applied(&set_scale(NoteScaleKind::Modulation, &[1], 0.5), &doc, &reg);
+        let old_phrases = phrase_arcs(&doc);
+        let new_phrases = phrase_arcs(&new);
+        assert!(!Arc::ptr_eq(&old_phrases[0], &new_phrases[0]));
+        assert!(Arc::ptr_eq(&old_phrases[1], &new_phrases[1]));
+    }
+
+    #[test]
+    fn va1_is_accepted_by_a_transaction() {
+        let command = set_scale(NoteScaleKind::Modulation, &[1], 0.5);
+        assert_eq!(command.setting_target(), Some(T1));
+
+        let tmp = crate::test_support::TempDir::new("va1tx");
+        let path = tmp.write(
+            "source.wav",
+            &vox_testkit::wav_pcm16(1, 48000, &[0i16; 1000]),
+        );
+        let mut session = crate::Session::new(crate::test_support::config(tmp.cache_dir()));
+        crate::test_support::load_and_wait(&mut session, TrackRole::CoverVocal, &path);
+        let source = session.document().tracks()[0].source;
+        let doc = Document::new().with_track_added(TrackRole::CoverVocal, source, "a".to_string());
+        let doc = doc.with_track_analysis(T1, Some(sc_analysis(&[], &[])));
+        assert!(doc.is_some());
+        session.reset_for_test(doc.unwrap());
+
+        let before = session.history_len();
+        assert!(session.begin_transaction());
+        session.update_transaction(set_scale(NoteScaleKind::Modulation, &[1], 0.5));
+        assert_eq!(modulation_manual(session.document(), 1), Some(0.5));
+        assert_eq!(modulation_manual(session.committed_document(), 1), None);
+        session.update_transaction(set_scale(NoteScaleKind::Modulation, &[1], 0.7));
+        assert_eq!(modulation_manual(session.document(), 1), Some(0.7));
+        assert!(session.commit_transaction());
+        assert_eq!(session.history_len(), before + 1);
+        assert_eq!(modulation_manual(session.document(), 1), Some(0.7));
+        assert!(session.undo());
+        assert_eq!(modulation_manual(session.document(), 1), None);
+        assert_eq!(session.history_len(), before);
+    }
+
+    #[test]
+    fn va6_zero_scale_matches_the_scaled_fixture() {
+        // psola_quality.rs の R3 は、`scaled(note, 0.0, 1.0)` / `scaled(note, 1.0, 0.0)` の音符
+        // (`manual` が `Some(0.0)`) で、変換後の F0 が目標に従うことを確かめている
+        let (reg, doc) = sc_setup("va6zero", &[], &[]);
+        let modulated = applied(&set_scale(NoteScaleKind::Modulation, &[1], 0.0), &doc, &reg);
+        let note = note_of(&modulated, 1);
+        assert_eq!(
+            note.modulation_scale,
+            vox_model::Layered {
+                base: 1.0,
+                manual: Some(0.0)
+            }
+        );
+        assert_eq!(note.drift_scale.manual, None);
+        let drifted = applied(&set_scale(NoteScaleKind::Drift, &[1], 0.0), &doc, &reg);
+        let note = note_of(&drifted, 1);
+        assert_eq!(
+            note.drift_scale,
+            vox_model::Layered {
+                base: 1.0,
+                manual: Some(0.0)
+            }
+        );
+        assert_eq!(note.modulation_scale.manual, None);
+    }
+
+    #[test]
+    fn va2_back_to_one_leaves_no_manual_edit() {
+        let (reg, doc) = sc_setup("va2back", &[], &[]);
+        let raised = applied(&set_scale(NoteScaleKind::Drift, &[1], 1.5), &doc, &reg);
+        assert!(note_of(&raised, 1).has_manual_edit());
+        let back = applied(&set_scale(NoteScaleKind::Drift, &[1], 1.0), &raised, &reg);
+        assert!(!note_of(&back, 1).has_manual_edit());
+        // ほかに中心音高の手動値がある音符は、倍率を 1.0 に戻しても手で直した値が残る
+        let (reg, doc) = sc_setup("va2center", &[], &[]);
+        let with_center = applied(&set_centers(&[(1, 6500.0)]), &doc, &reg);
+        let raised = applied(
+            &set_scale(NoteScaleKind::Modulation, &[1], 1.5),
+            &with_center,
+            &reg,
+        );
+        let back = applied(
+            &set_scale(NoteScaleKind::Modulation, &[1], 1.0),
+            &raised,
+            &reg,
+        );
+        assert!(note_of(&back, 1).has_manual_edit());
+        assert_eq!(note_of(&back, 1).modulation_scale.manual, None);
     }
 }
