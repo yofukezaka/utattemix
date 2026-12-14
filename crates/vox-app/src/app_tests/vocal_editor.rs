@@ -242,7 +242,7 @@ impl Fixture {
     }
 
     /// 縦の表示位置を、範囲の上端から `notches` 段 (1 段 40 px) にする。
-    fn scroll_vocal_to(&mut self, notches: i32) {
+    pub(super) fn scroll_vocal_to(&mut self, notches: i32) {
         let axis = &mut self.harness.state_mut().vocal_editor_mut().axis;
         axis.scroll_by_notches(-1000);
         axis.scroll_by_notches(notches);
@@ -307,7 +307,7 @@ impl Fixture {
     }
 
     /// 色が `color`、太さが `width` の水平線のうち、y が `y`、x の範囲が `left`〜`right` のものがあるか。
-    fn has_horizontal_line(
+    pub(super) fn has_horizontal_line(
         &self,
         color: Color32,
         width: f32,

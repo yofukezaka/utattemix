@@ -198,7 +198,7 @@ impl Fixture {
 
     /// 縦の拡大率 (px/半音) を、拡大・縮小で `target` にする (下限・上限で止まる)。 今の値と同じなら何もしない。
     #[track_caller]
-    fn zoom_vocal_to(&mut self, target: f64) {
+    pub(super) fn zoom_vocal_to(&mut self, target: f64) {
         let current = self.app().vocal_editor().axis.px_per_semitone();
         if (current - target).abs() > 1e-9 {
             let notches = if target < current { 12 } else { -12 };
