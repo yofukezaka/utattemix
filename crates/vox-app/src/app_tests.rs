@@ -39,7 +39,6 @@ mod guide_manual_step;
 mod inspector;
 mod lane;
 mod logging;
-mod loudness_band;
 mod loudness_graph;
 mod manual_mark;
 mod menu;

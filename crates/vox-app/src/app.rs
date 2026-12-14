@@ -823,7 +823,6 @@ impl VoxApp {
                 time: &self.timeline.viewport,
                 playhead: self.timeline.playhead,
                 show_curve: self.vocal_editor.show_curve,
-                show_loudness: self.vocal_editor.show_loudness,
                 analysis: analysis_view,
                 selected: self.selection.notes.ids(),
                 band,

@@ -1,5 +1,5 @@
 //! f069 (声の大きさのグラフの欄) の画面のテスト (feature doc の `### 縦の分け方`・`### 欄の見た目`・`### 欄の入力`、
-//! 検証項目 G2〜G5・G10・G12〜G15 と、実装計画の Review Focus 1〜3・5)。
+//! 検証項目 G1〜G15 と、実装計画の Review Focus 1〜5)。
 //!
 //! 期待値は feature doc と実装計画の literal。 共通の場面は `app_tests/vocal_editor.rs` と同じ (48000 Hz、拡大率 100 px/秒、
 //! 縦軸 19 px/半音)。 この場面の下段の中身 (見出しの行の下から下段の下端まで) は高さ 324.5 px で、欄を出しているときは
@@ -11,6 +11,7 @@
 use egui::Key;
 use egui::Rect;
 use egui::accesskit::Toggled;
+use vox_core::{Command, FrameOffset, NoteId};
 
 use super::note_selection::{at, ids};
 use super::pitch_move::{RecordingStorage, contains_ignore_case, files_under};
@@ -35,9 +36,13 @@ const CURVE: Color32 = Color32::from_rgb(0xFF, 0xE2, 0xC2);
 const HATCH: Color32 = Color32::from_rgb(0x6B, 0x72, 0x85);
 const BAND_OUTLINE: Color32 = Color32::from_rgb(0x4A, 0x50, 0x62);
 const PLAYHEAD: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
-/// 帯 (f056。 Task 2 でなくなる) の色 (`#FF9F45` の不透明度 77)。
-fn band_color() -> Color32 {
-    Color32::from_rgba_unmultiplied(0xFF, 0x9F, 0x45, 77)
+/// グラフの橙 (`#FF9F45` の不透明度 158 = 0.62) と、無音の範囲の灰色 (`#8A8A8A` の不透明度 158)。
+fn graph_orange() -> Color32 {
+    Color32::from_rgba_unmultiplied(0xFF, 0x9F, 0x45, 158)
+}
+
+fn graph_gray() -> Color32 {
+    Color32::from_rgba_unmultiplied(0x8A, 0x8A, 0x8A, 158)
 }
 
 /// 欄にはみ出す音符の中心 (セント)。 縦の表示位置 880 px、19 px/半音で、音符の領域の下端 (y 267.5) になる値
@@ -223,6 +228,48 @@ impl Fixture {
         )
     }
 
+    /// すべての頂点の色が `color` の `Mesh` ごとの、矩形 (頂点 4 つずつ) の並び。 描いた順。
+    fn graph_meshes(&self, color: Color32) -> Vec<Vec<Rect>> {
+        self.shapes()
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::Mesh(mesh)
+                    if !mesh.vertices.is_empty()
+                        && mesh.vertices.iter().all(|vertex| vertex.color == color) =>
+                {
+                    Some(
+                        mesh.vertices
+                            .chunks(4)
+                            .map(|quad| {
+                                let mut rect = Rect::NOTHING;
+                                for vertex in quad {
+                                    rect.extend_with(vertex.pos);
+                                }
+                                rect
+                            })
+                            .collect(),
+                    )
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// `graph_meshes` を 1 列にしたもの。
+    fn graph_quads(&self, color: Color32) -> Vec<Rect> {
+        self.graph_meshes(color).into_iter().flatten().collect()
+    }
+
+    /// 共通の場面 (音符 A・B) で、解析のフレームの声の大きさだけ `loudness` にする。
+    fn graph_loudness_fixture(label: &str, loudness: impl Fn(usize) -> f32) -> Fixture {
+        let mut fixture = Fixture::vocal_fixture(label);
+        fixture.install_analysis(
+            vec![note_a(), note_b()],
+            Some(super::vocal_editor::frames_with_loudness(loudness)),
+        );
+        fixture
+    }
+
     /// 欄にはみ出す音符 (識別子 1) と音符 B を解析結果にする。
     fn straddling_fixture(label: &str) -> Fixture {
         let mut fixture = Fixture::vocal_fixture(label);
@@ -391,11 +438,12 @@ fn g4_nothing_of_the_note_area_is_drawn_in_the_graph() {
                 path.stroke.color == egui::epaint::ColorMode::Solid(CURVE),
             ),
             Shape::LineSegment { stroke, .. } => (area, stroke.color == HATCH),
+            // グラフの `Mesh` (橙と灰色) は、切る範囲が欄の中。 音符の領域の図形ではない
             Shape::Mesh(mesh) => (
-                area,
+                graph,
                 mesh.vertices
                     .iter()
-                    .all(|vertex| vertex.color == band_color()),
+                    .all(|vertex| [graph_orange(), graph_gray()].contains(&vertex.color)),
             ),
             _ => (area, false),
         };
@@ -408,6 +456,12 @@ fn g4_nothing_of_the_note_area_is_drawn_in_the_graph() {
         }
     }
     assert!(checked > 20, "音符の領域の図形を確かめた: {checked}");
+    // グラフの `Mesh` (橙と灰色。 この場面は橙だけ) がある
+    assert!(
+        shapes.iter().any(|(_, shape)| matches!(shape,
+            Shape::Mesh(mesh) if mesh.vertices.iter().all(|vertex| vertex.color == graph_orange()))),
+        "グラフの Mesh がある"
+    );
     // 左の列の目盛り (段の塗り・音名) の切る範囲は、左の列の上の部分
     for (clip, shape) in &shapes {
         let belongs = match shape {
@@ -429,7 +483,7 @@ fn g4_nothing_of_the_note_area_is_drawn_in_the_graph() {
         }
     }
 
-    // 欄の矩形と重なる図形は、背景・欄の背景・欄の線・「音量」・再生位置だけ
+    // 欄の矩形と重なる図形は、背景・欄の背景・欄の線・「音量」・再生位置・グラフの `Mesh` (橙と灰色) だけ
     for (clip, shape) in &shapes {
         let bounds = match shape {
             Shape::Rect(rect) => rect.rect,
@@ -455,6 +509,14 @@ fn g4_nothing_of_the_note_area_is_drawn_in_the_graph() {
                     || rect.rect.contains_rect(graph_keys)
             }
             Shape::Text(text) => text.galley.text() == "音量",
+            // グラフ。 欄で切って描かれ、左の列の部分には入らない
+            Shape::Mesh(mesh) => {
+                mesh.vertices
+                    .iter()
+                    .all(|vertex| [graph_orange(), graph_gray()].contains(&vertex.color))
+                    && in_note_area(*clip, graph)
+                    && !touches(graph_keys)
+            }
             Shape::LineSegment { points, stroke } => {
                 // 欄の上端の線 (1 px) と再生位置
                 (stroke.width == 1.0 && stroke.color == PLAYHEAD && points[0].x == points[1].x)
@@ -1199,4 +1261,457 @@ fn focus_the_mixer_tab_has_no_graph() {
     // 「ボーカル編集」に戻すと欄が戻る
     fixture.click_button("ボーカル編集");
     assert!(fixture.app().layout().loudness_graph.is_some());
+}
+
+// ---- G1・G6〜G9・G11: 声の大きさのグラフ ----
+//
+// 共通の場面は、拡大率 100 px/秒、解析のフレームのホップ 240 = 1 フレーム 0.5 px (フレーム n の x は n ÷ 2)。
+// 欄の縦は、下端が −60 dB、上端の線の 1 px 下 (欄の上端 + 1) が 0 dB の 56 px。 矩形の位置は、右の領域の左端から測る。
+
+/// 矩形のうち、中心の x (右の領域の左端から) が `from` より大きく `to` より小さいもの。
+fn quads_between(quads: &[Rect], graph: Rect, from: f32, to: f32) -> Vec<Rect> {
+    quads
+        .iter()
+        .copied()
+        .filter(|quad| {
+            let center = quad.center().x - graph.left();
+            center > from && center < to
+        })
+        .collect()
+}
+
+#[test]
+fn g1_no_band_under_notes_and_a_graph_in_the_strip() {
+    let fixture = Fixture::vocal_fixture("g1");
+    let area = fixture.vocal_area();
+    let graph = fixture.graph();
+    // 音符 A (x 100〜200、本体の下端 y 49.5) と B (x 300〜350、本体の下端 y 30.5) の、本体の下端から 2〜8 px の帯
+    let under_a = Rect::from_min_max(
+        Pos2::new(area.left() + 100.0, area.top() + 51.5),
+        Pos2::new(area.left() + 200.0, area.top() + 57.5),
+    );
+    let under_b = Rect::from_min_max(
+        Pos2::new(area.left() + 300.0, area.top() + 32.5),
+        Pos2::new(area.left() + 350.0, area.top() + 38.5),
+    );
+    let mut meshes = 0;
+    for shape in fixture.shapes() {
+        if let Shape::Mesh(mesh) = shape {
+            meshes += 1;
+            let bounds = mesh.calc_bounds();
+            for under in [under_a, under_b] {
+                let overlap = bounds.intersect(under);
+                assert!(
+                    !(overlap.width() > 1e-3 && overlap.height() > 1e-3),
+                    "音符の本体の下に Mesh がある: {bounds:?}"
+                );
+            }
+        }
+    }
+    assert!(meshes > 0, "Mesh がある (確かめる図形がある)");
+    // 欄の中に橙の Mesh がある。 すべて欄の中に収まる
+    let orange = fixture.graph_quads(graph_orange());
+    assert!(!orange.is_empty(), "欄の中に橙の Mesh がある");
+    for quad in &orange {
+        assert!(
+            graph.contains_rect(quad.intersect(graph)) && quad.top() >= graph.top() - 1e-3,
+            "{quad:?} は欄 {graph:?} の中"
+        );
+        assert!(quad.bottom() <= graph.bottom() + 1e-3);
+    }
+}
+
+#[test]
+fn g6_the_column_height_follows_the_loudness() {
+    // 1 フレームが 1 px になる拡大率 (200 px/秒。 拡大は表示の中央 5 秒を固定するので、表示の左端は 2.5 秒) にすると、
+    // フレーム n の x は n − 500。 10 フレーム (10 px) ごとに値を変える。 −60・−59・−30・0・+6 dB
+    let mut fixture = Fixture::graph_loudness_fixture("g6", |frame| match frame {
+        610..=619 => -59.0,
+        620..=629 => -30.0,
+        630..=639 => 0.0,
+        640..=649 => 6.0,
+        _ => -60.0,
+    });
+    fixture.click_button("拡大");
+    assert_eq!(fixture.app().viewport().pixels_per_second, 200.0);
+    assert_eq!(fixture.app().viewport().start_sec.0, 2.5);
+    let graph = fixture.graph();
+    let quads = fixture.graph_quads(graph_orange());
+    // (x の範囲、上端の欄の下端からの距離。 None は矩形がない)
+    let expected: [(f32, f32, Option<f32>); 5] = [
+        (100.0, 110.0, None),
+        (110.0, 120.0, Some(0.93333)),
+        (120.0, 130.0, Some(28.0)),
+        (130.0, 140.0, Some(56.0)),
+        (140.0, 150.0, Some(56.0)),
+    ];
+    for (from, to, height) in expected {
+        let found = quads_between(&quads, graph, from + 1.0, to - 1.0);
+        match height {
+            None => assert!(found.is_empty(), "x {from}〜{to} に矩形がない: {found:?}"),
+            Some(height) => {
+                assert_eq!(found.len(), 8, "x {from}〜{to} の内側は 8 列");
+                for quad in found {
+                    assert!(near(quad.width(), 1.0), "幅 {}", quad.width());
+                    assert!(
+                        near(quad.bottom(), graph.bottom()),
+                        "下端 {} は欄の下端",
+                        quad.bottom()
+                    );
+                    assert!(
+                        near(quad.top(), graph.bottom() - height),
+                        "x {from}〜{to} の上端 {} は欄の下端 − {height} のはず",
+                        quad.top()
+                    );
+                }
+            }
+        }
+    }
+    // 0 dB と +6 dB の上端は、欄の上端 + 1 (上端の線の 1 px 下)。 線を覆わない
+    let loudest = quads_between(&quads, graph, 131.0, 149.0);
+    assert!(!loudest.is_empty());
+    for quad in loudest {
+        assert!(near(quad.top(), graph.top() + 1.0), "上端 {}", quad.top());
+    }
+    // −60 dB の外 (x 110 より左と 150 より右) には矩形がない
+    assert!(quads_between(&quads, graph, -1.0, 109.5).is_empty());
+    assert!(quads_between(&quads, graph, 150.5, 2000.0).is_empty());
+}
+
+#[test]
+fn g7_the_graph_is_drawn_outside_notes() {
+    // すべて −30 dB。 音符 A は x 100〜200、B は x 300〜350。 無声区間は x 100〜150 (フレーム 200〜299) と x 250〜280
+    let fixture = Fixture::graph_loudness_fixture("g7", |_| -30.0);
+    let graph = fixture.graph();
+    let quads = fixture.graph_quads(graph_orange());
+    let covers = |from: f32, to: f32| {
+        quads.iter().any(|quad| {
+            quad.left() - graph.left() <= from + 1e-3 && quad.right() - graph.left() >= to - 1e-3
+        })
+    };
+    assert!(covers(50.0, 51.0), "最初の音符の前");
+    assert!(covers(250.0, 251.0), "音符と音符の間");
+    assert!(covers(260.0, 261.0), "2 つ目の無声区間 (音符の外)");
+    assert!(covers(110.0, 111.0), "無声区間 (音符 A の中)");
+    assert!(covers(400.0, 401.0), "最後の音符の後");
+    // 本体の端 (x 100 と 200) の外のすぐ隣の列
+    assert!(covers(99.0, 100.0), "音符 A の左のすぐ隣の列");
+    assert!(covers(200.0, 201.0), "音符 A の右のすぐ隣の列");
+    // 5 秒 (x 0〜500) をすべて描く
+    assert_eq!(quads.len(), 500);
+}
+
+#[test]
+fn g8_a_column_takes_the_loudest_frame() {
+    // x 125 の列 (フレーム 250・251) は、250 が −59 dB (0.93333 px)、251 が −30 dB (28 px)。
+    // 隣の x 126 の列 (フレーム 252・253) は −59 dB だけ。 そのほかは −60 dB (描かない)
+    let fixture = Fixture::graph_loudness_fixture("g8-max", |frame| match frame {
+        251 => -30.0,
+        250 | 252 | 253 => -59.0,
+        _ => -60.0,
+    });
+    let graph = fixture.graph();
+    let meshes = fixture.graph_meshes(graph_orange());
+    assert_eq!(meshes.len(), 1, "橙の Mesh は 1 つ");
+    let quads = &meshes[0];
+    assert_eq!(quads.len(), 2, "{quads:?}");
+    assert!(near(quads[0].left() - graph.left(), 125.0));
+    assert!(near(quads[0].right() - graph.left(), 126.0));
+    assert!(
+        near(quads[0].top(), graph.bottom() - 28.0),
+        "列の高さは大きいフレームの高さ: {}",
+        graph.bottom() - quads[0].top()
+    );
+    assert!(near(quads[1].left() - graph.left(), 126.0));
+    assert!(near(quads[1].right() - graph.left(), 127.0));
+    assert!(
+        near(quads[1].top(), graph.bottom() - 0.93333),
+        "{}",
+        graph.bottom() - quads[1].top()
+    );
+}
+
+#[test]
+fn g8_the_frame_on_a_column_boundary_belongs_to_the_next_column() {
+    // フレーム 200 (x 100.0) から 2 フレームずつが 1 つの列 (フレーム n の x は n ÷ 2)。 境は x 101.0 (フレーム 202)。
+    // 201 (列 100 の 2 つ目) は −30 dB (28 px)、202 (列 101 の 1 つ目) は −45 dB (14 px)、203 は描かない。
+    // 207 (列 103 の 2 つ目) は −15 dB (42 px)。 列 102 は描かない
+    let fixture = Fixture::graph_loudness_fixture("g8-boundary", |frame| match frame {
+        201 => -30.0,
+        202 => -45.0,
+        207 => -15.0,
+        _ => -60.0,
+    });
+    let graph = fixture.graph();
+    let meshes = fixture.graph_meshes(graph_orange());
+    assert_eq!(meshes.len(), 1);
+    let quads = &meshes[0];
+    let expected = [
+        (100.0, 101.0, 28.0),
+        (101.0, 102.0, 14.0),
+        (103.0, 104.0, 42.0),
+    ];
+    assert_eq!(quads.len(), expected.len(), "{quads:?}");
+    for (quad, (left, right, height)) in quads.iter().zip(expected) {
+        assert!(
+            near(quad.left() - graph.left(), left)
+                && near(quad.right() - graph.left(), right)
+                && near(quad.top(), graph.bottom() - height),
+            "x {left}〜{right}、高さ {height} のはず: {quad:?}"
+        );
+    }
+}
+
+#[test]
+fn g8_one_rect_per_frame_when_a_frame_is_wider_than_a_pixel() {
+    // 400 px/秒 (拡大 2 回。 表示の左端は 3.75 秒): 1 フレーム 2 px。 フレーム 800・801・802 (4.0 秒 = x 100) は
+    // −30・−45・−15 dB (28・14・42 px)
+    let mut fixture = Fixture::graph_loudness_fixture("g8-wide", |frame| match frame {
+        800 => -30.0,
+        801 => -45.0,
+        802 => -15.0,
+        _ => -60.0,
+    });
+    fixture.click_button("拡大");
+    fixture.click_button("拡大");
+    assert_eq!(fixture.app().viewport().pixels_per_second, 400.0);
+    let graph = fixture.graph();
+    let meshes = fixture.graph_meshes(graph_orange());
+    assert_eq!(meshes.len(), 1);
+    let quads = &meshes[0];
+    assert_eq!(quads.len(), 3, "フレームごとの矩形: {quads:?}");
+    for (index, (quad, height)) in quads.iter().zip([28.0, 14.0, 42.0]).enumerate() {
+        assert!(near(quad.width(), 2.0), "{index} 番目の幅 {}", quad.width());
+        assert!(
+            near(quad.top(), graph.bottom() - height),
+            "{index} 番目の高さ {}",
+            graph.bottom() - quad.top()
+        );
+        assert!(near(quad.left() - quads[0].left(), 2.0 * index as f32));
+    }
+}
+
+#[test]
+fn g8_a_zoomed_out_long_track_has_at_most_one_rect_per_pixel() {
+    // 25 px/秒 (縮小 2 回): 1 フレーム 0.125 px、1 px に 8 フレーム。 5 秒 (フレーム 0〜999) は x 0〜125 の 125 列
+    let mut fixture = Fixture::graph_loudness_fixture("g8-zoom-out", |_| -30.0);
+    fixture.click_button("縮小");
+    fixture.click_button("縮小");
+    assert_eq!(fixture.app().viewport().pixels_per_second, 25.0);
+    let graph = fixture.graph();
+    let meshes = fixture.graph_meshes(graph_orange());
+    assert_eq!(meshes.len(), 1);
+    let quads = &meshes[0];
+    assert_eq!(quads.len(), 125, "1 px に 1 つ");
+    for (index, quad) in quads.iter().enumerate() {
+        assert!(
+            near(quad.left() - graph.left(), index as f32),
+            "{index} 番目の左端 {}",
+            quad.left() - graph.left()
+        );
+        assert!(near(quad.width(), 1.0), "{index} 番目の幅 {}", quad.width());
+        assert!(near(quad.top(), graph.bottom() - 28.0));
+    }
+    // 最小の拡大率でも、矩形の数は欄の幅 (px) + 1 以下
+    for _ in 0..12 {
+        fixture.click_button("縮小");
+    }
+    let quads = fixture.graph_quads(graph_orange());
+    assert!(!quads.is_empty());
+    assert!(
+        quads.len() as f32 <= graph.width() + 1.0,
+        "{} 個は欄の幅 {} + 1 以下",
+        quads.len(),
+        graph.width()
+    );
+}
+
+#[test]
+fn g9_muted_range_is_gray_and_unmuting_restores_orange() {
+    // すべて −30 dB。 音符 A (信頼度 0.5) は x 100〜200、B (信頼度 0.49) は x 300〜350
+    let mut fixture = Fixture::graph_loudness_fixture("g9", |_| -30.0);
+    let graph = fixture.graph();
+    assert!(
+        fixture.graph_quads(graph_gray()).is_empty(),
+        "無音がなければ灰色はない"
+    );
+    let orange = fixture.graph_quads(graph_orange());
+    assert_eq!(
+        quads_between(&orange, graph, 100.0, 200.0).len(),
+        100,
+        "信頼度 0.5 の音符の範囲は橙"
+    );
+    assert_eq!(
+        quads_between(&orange, graph, 300.0, 350.0).len(),
+        50,
+        "信頼度 0.49 の音符の範囲も橙"
+    );
+
+    // 音符 A を無音にする。 x 100〜200 の 100 列が灰色になり、外は橙のまま
+    let track = fixture.track_id(0);
+    let applied = fixture.session_mut().apply(Command::SetNotesMuted {
+        track,
+        notes: vec![NoteId(1)],
+        muted: true,
+    });
+    assert!(applied);
+    fixture.harness.run();
+    let gray = fixture.graph_quads(graph_gray());
+    assert_eq!(gray.len(), 100, "無音の範囲の列だけが灰色");
+    assert_eq!(quads_between(&gray, graph, 100.0, 200.0).len(), 100);
+    let orange = fixture.graph_quads(graph_orange());
+    assert!(quads_between(&orange, graph, 100.0, 200.0).is_empty());
+    assert_eq!(
+        quads_between(&orange, graph, 0.0, 100.0).len(),
+        100,
+        "範囲の前は橙"
+    );
+    assert_eq!(
+        quads_between(&orange, graph, 200.0, 300.0).len(),
+        100,
+        "範囲の後は橙"
+    );
+    assert_eq!(quads_between(&orange, graph, 300.0, 350.0).len(), 50);
+
+    // 無音を解除すると、橙に戻る
+    let applied = fixture.session_mut().apply(Command::SetNotesMuted {
+        track,
+        notes: vec![NoteId(1)],
+        muted: false,
+    });
+    assert!(applied);
+    fixture.harness.run();
+    assert!(fixture.graph_quads(graph_gray()).is_empty());
+    let orange = fixture.graph_quads(graph_orange());
+    assert_eq!(quads_between(&orange, graph, 100.0, 200.0).len(), 100);
+}
+
+#[test]
+fn g9_a_column_on_the_edge_of_the_muted_range_takes_the_color_of_its_loudest_frame() {
+    // 開始位置補正 240 サンプル (= 1 フレーム = 0.5 px) で、フレーム n の x は (n + 1) ÷ 2。 列は (奇数, 次の偶数) の 2 フレーム。
+    // 音符 A の元音源の範囲はフレーム 200〜399 (無音にすると、ここが灰色の範囲)。
+    // 列 100 = フレーム 199 (範囲の外) と 200 (範囲の中)、列 200 = フレーム 399 (範囲の中) と 400 (範囲の外)
+    let mixed = |loudness: [(usize, f32); 4]| {
+        let mut fixture = Fixture::graph_loudness_fixture("g9-edge", move |frame| {
+            loudness
+                .iter()
+                .find(|(index, _)| *index == frame)
+                .map_or(-60.0, |(_, db)| *db)
+        });
+        let track = fixture.track_id(0);
+        fixture.session_mut().apply(Command::SetOffset {
+            track,
+            samples: FrameOffset(240),
+        });
+        let applied = fixture.session_mut().apply(Command::SetNotesMuted {
+            track,
+            notes: vec![NoteId(1)],
+            muted: true,
+        });
+        assert!(applied);
+        fixture.harness.run();
+        fixture
+    };
+    // 範囲の外のフレームが大きい列 100 は橙、範囲の中のフレームが大きい列 200 は灰色
+    let fixture = mixed([(199, -30.0), (200, -45.0), (399, -30.0), (400, -45.0)]);
+    let graph = fixture.graph();
+    let orange = fixture.graph_quads(graph_orange());
+    let gray = fixture.graph_quads(graph_gray());
+    assert_eq!(orange.len(), 1, "{orange:?}");
+    assert!(near(orange[0].left() - graph.left(), 100.0));
+    assert!(near(orange[0].right() - graph.left(), 101.0));
+    assert!(near(orange[0].top(), graph.bottom() - 28.0));
+    assert_eq!(gray.len(), 1, "{gray:?}");
+    assert!(near(gray[0].left() - graph.left(), 200.0));
+    assert!(near(gray[0].right() - graph.left(), 201.0));
+    assert!(near(gray[0].top(), graph.bottom() - 28.0));
+    // 同じ値なら橙 (どちらの列も)
+    let fixture = mixed([(199, -30.0), (200, -30.0), (399, -30.0), (400, -30.0)]);
+    let graph = fixture.graph();
+    assert!(fixture.graph_quads(graph_gray()).is_empty());
+    let orange = fixture.graph_quads(graph_orange());
+    assert_eq!(orange.len(), 2, "{orange:?}");
+    assert!(near(orange[0].left() - graph.left(), 100.0));
+    assert!(near(orange[1].left() - graph.left(), 200.0));
+}
+
+#[test]
+fn g11_the_graph_follows_horizontal_view_and_offset_but_not_vertical() {
+    // フレーム 200 (音符 A の開始。 1.0 秒) だけ −30 dB。 その列の矩形の左端は、音符 A の本体の左端と一致する
+    let loud_at_a_start = |frame: usize| if frame == 200 { -30.0 } else { -60.0 };
+    let note_left = |fixture: &Fixture| {
+        let bodies = note_rects(fixture, note_fill());
+        assert_eq!(bodies.len(), 1);
+        bodies[0].rect.left()
+    };
+    let column_left = |fixture: &Fixture| {
+        let quads = fixture.graph_quads(graph_orange());
+        assert_eq!(quads.len(), 1, "{quads:?}");
+        quads[0].left()
+    };
+
+    // 横の拡大とスクロールの後
+    let mut fixture = Fixture::graph_loudness_fixture("g11-h", loud_at_a_start);
+    let area = fixture.vocal_area();
+    assert!(near(column_left(&fixture), note_left(&fixture)));
+    assert!(near(column_left(&fixture) - area.left(), 100.0));
+    zoom_horizontally(&mut fixture);
+    let pos = at(&fixture, 300.0, 100.0);
+    fixture.hover(pos);
+    fixture.lines(1.0, SHIFT);
+    let viewport = fixture.app().viewport();
+    assert_eq!(viewport.pixels_per_second, 400.0);
+    assert!(
+        viewport.start_sec.0 > 0.75,
+        "横にスクロールした: {:?}",
+        viewport.start_sec
+    );
+    let left = column_left(&fixture);
+    assert!(
+        near(left, note_left(&fixture)),
+        "拡大・スクロール後も音符の左端と一致"
+    );
+    assert!(
+        !near(left - area.left(), 100.0),
+        "拡大・スクロール前の x と違う: {}",
+        left - area.left()
+    );
+
+    // 開始位置補正 0 と 4800 サンプル (0.1 秒 = 10 px)
+    let mut fixture = Fixture::graph_loudness_fixture("g11-offset", loud_at_a_start);
+    let area = fixture.vocal_area();
+    let before = column_left(&fixture) - area.left();
+    assert!(near(before, 100.0));
+    let track = fixture.track_id(0);
+    fixture.session_mut().apply(Command::SetOffset {
+        track,
+        samples: FrameOffset(4800),
+    });
+    fixture.harness.run();
+    let after = column_left(&fixture) - area.left();
+    assert!(near(after, 110.0), "列が 10 px 動く: {after}");
+    assert!(near(column_left(&fixture), note_left(&fixture)));
+
+    // 縦のスクロールと縦の拡大・縮小の前後で、グラフの矩形の集合が同じ
+    let mut fixture = Fixture::graph_loudness_fixture("g11-v", |frame| match frame {
+        200..=299 => -30.0,
+        300..=399 => -10.0,
+        _ => -60.0,
+    });
+    let before = fixture.graph_quads(graph_orange());
+    assert!(before.len() > 50);
+    fixture
+        .harness
+        .state_mut()
+        .vocal_editor_mut()
+        .axis
+        .scroll_by_notches(7);
+    fixture.harness.run();
+    fixture.zoom_vocal_to(8.0);
+    fixture.zoom_vocal_to(48.0);
+    let after = fixture.graph_quads(graph_orange());
+    assert_eq!(before.len(), after.len());
+    for (a, b) in before.iter().zip(&after) {
+        assert!(rect_near(*a, *b), "{a:?} と {b:?} は同じ");
+    }
 }

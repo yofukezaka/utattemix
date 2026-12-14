@@ -1,7 +1,9 @@
-//! ボーカル編集の描画 (音高の目盛り、段の背景、無声区間、声の大きさの帯、音符、手で直した印、ピッチカーブ、再生位置、範囲のドラッグの四角)。
+//! ボーカル編集の描画 (音高の目盛り、段の背景、無声区間、音符、手で直した印、ピッチカーブ、再生位置、範囲のドラッグの四角、
+//! 下端の声の大きさのグラフの欄)。
 //!
 //! 横軸は `TimeAxis` (タイムラインと共有)、縦軸は `PitchAxis`。 表示範囲の外は描かない。
-//! 描く順は、段の背景、無声区間、声の大きさの帯、音符、手で直した印、ピッチカーブ、再生位置、範囲のドラッグの四角。
+//! 描く順は、段の背景、無声区間、音符、手で直した印、ピッチカーブ、再生位置、範囲のドラッグの四角。 欄は、背景、グラフ、上端の線、
+//! 再生位置の順。
 
 use std::collections::BTreeSet;
 
@@ -83,14 +85,11 @@ const CURVE_WIDTH: f32 = 1.25;
 /// 無音の音符の範囲の区間のカーブの不透明度 0.3 (255 × 0.3 = 76.5 → 77)。 色は `CURVE_COLOR` と同じ。
 const MUTED_CURVE_ALPHA: u8 = 77;
 
-/// 声の大きさの帯。 音符の本体の下端から `LOUDNESS_BAND_GAP` px 下を上端として、下へフレームの声の大きさに応じた太さで伸ばす。
-/// 太さは、`LOUDNESS_MIN_DB` (dBFS) 以下で 0 (描かない)、`LOUDNESS_MAX_DB` 以上で `LOUDNESS_BAND_MAX_HEIGHT` px、その間は線形。
-/// 色は音符の橙 (無音の音符は灰色) の不透明度 77 (255 × 0.3 = 76.5 → 77)。
+/// 声の大きさのグラフ。 縦は、`LOUDNESS_MIN_DB` (dBFS) を欄の下端、`LOUDNESS_MAX_DB` を欄の上端の線のすぐ下とし、その間は dB に線形。
+/// 色は音符の橙 (無音の音符の範囲は灰色) の不透明度 158 (255 × 0.62 = 158.1 → 158)。
 pub(crate) const LOUDNESS_MIN_DB: f32 = -60.0;
-pub(crate) const LOUDNESS_MAX_DB: f32 = -10.0;
-pub(crate) const LOUDNESS_BAND_MAX_HEIGHT: f32 = 6.0;
-pub(crate) const LOUDNESS_BAND_GAP: f32 = 2.0;
-pub(crate) const LOUDNESS_BAND_ALPHA: u8 = 77;
+pub(crate) const LOUDNESS_MAX_DB: f32 = 0.0;
+const LOUDNESS_GRAPH_ALPHA: u8 = 158;
 
 /// 手で直した音符の印。 本体の左上の `MANUAL_MARK_INSET` px 内側に、直角を左上に置いた直角三角形を白で塗る。
 /// 直角を挟む 2 辺の長さは `MANUAL_MARK_SIZE` px (本体が狭いときは、本体の幅 − 2 × `MANUAL_MARK_INSET` px まで縮める)。
@@ -139,8 +138,6 @@ pub struct VocalEditorView<'a> {
     pub time: &'a TimeAxis,
     pub playhead: Seconds,
     pub show_curve: bool,
-    /// 声の大きさの帯を描くか。
-    pub show_loudness: bool,
     /// 解析結果。 なければ `None` (目盛り・段の背景・再生位置だけを描く)。
     pub analysis: Option<AnalysisView<'a>>,
     /// 選んでいる音符の識別子 (表示対象のトラックのもの)。
@@ -185,9 +182,6 @@ pub fn paint(ui: &egui::Ui, view: &VocalEditorView<'_>) {
     if let Some(analysis) = &view.analysis {
         if let Some(frames) = analysis.frames {
             paint_unvoiced_bands(&painter, view, analysis, frames);
-            if view.show_loudness {
-                paint_loudness_bands(&painter, view, analysis, frames);
-            }
         }
         paint_notes(&painter, view, analysis);
         paint_manual_marks(&painter, view, analysis);
@@ -213,9 +207,15 @@ pub fn paint(ui: &egui::Ui, view: &VocalEditorView<'_>) {
     }
 }
 
-/// 声の大きさのグラフの欄の右の領域の部分: 背景、上端の 1 px の線 (`ROW_LINE_C`)、再生位置の順。
+/// 声の大きさのグラフの欄の右の領域の部分: 背景、グラフ (解析のフレームがあるとき)、上端の 1 px の線 (`ROW_LINE_C`)、
+/// 再生位置の順。
 fn paint_graph_area(painter: &Painter, view: &VocalEditorView<'_>, graph: Rect) {
     painter.rect_filled(graph, 0.0, LOUDNESS_GRAPH_BACKGROUND);
+    if let Some(analysis) = &view.analysis
+        && let Some(frames) = analysis.frames
+    {
+        paint_loudness_graph(painter, view, analysis, frames, graph);
+    }
     paint_graph_top_line(
         painter,
         graph.left(),
@@ -371,114 +371,123 @@ fn clamp_x_range(area: Rect, left: f32, right: f32) -> Option<(f32, f32)> {
     })
 }
 
-/// フレームの声の大きさ `db` (dBFS) の帯の太さ (px)。 `LOUDNESS_MIN_DB` 以下で 0、`LOUDNESS_MAX_DB` 以上で最大、その間は線形。
-fn loudness_band_height(db: f32) -> f32 {
+/// フレームの声の大きさ `db` (dBFS) のグラフの高さ (px)。 `LOUDNESS_MIN_DB` 以下で 0 (描かない)、`LOUDNESS_MAX_DB` 以上で
+/// 欄の上端の線の下から下端までの高さ (`LOUDNESS_GRAPH_HEIGHT` − 線の 1 px = 56 px)、その間は線形。 −∞・NaN は 0。
+pub(crate) fn loudness_graph_height(db: f32) -> f32 {
     let fraction = (db - LOUDNESS_MIN_DB) / (LOUDNESS_MAX_DB - LOUDNESS_MIN_DB);
     if fraction.is_nan() {
         return 0.0;
     }
-    fraction.clamp(0.0, 1.0) * LOUDNESS_BAND_MAX_HEIGHT
+    fraction.clamp(0.0, 1.0) * (LOUDNESS_GRAPH_HEIGHT - GRAPH_TOP_LINE_WIDTH)
 }
 
-/// 1 px の列にまとめた声の大きさの帯の矩形の元 (`paint_loudness_bands`)。
-struct BandColumn {
+/// 1 px の列にまとめた声の大きさのグラフの矩形の元 (`paint_loudness_graph`)。
+struct GraphColumn {
     /// 列の番号 (右の領域の左端から測った、列の最初のフレームの x の整数部)。
     index: f32,
     /// 列の最初のフレームの左端と、最後のフレームの右端 (画面の x)。
     left: f32,
     right: f32,
-    /// 列のフレームの太さの最大 (px)。
-    height: f32,
+    /// 列のフレームの声の大きさ (dBFS) の最大と、その値を持つフレームが無音の音符の範囲にあるか。
+    /// 同じ値のフレームが複数あるとき、1 つでも無音の範囲の外にあれば `false` (橙)。
+    db: f32,
+    muted: bool,
 }
 
-/// 声の大きさの帯: 見えている音符ごとに、本体の下端の `LOUDNESS_BAND_GAP` px 下から下へ、矩形を 1 つの `Mesh` に並べる。
-/// 矩形は、フレームが覆う元音源時刻 [n·hop, (n+1)·hop) の x の整数部が同じ 1 px の列ごとに、連続するフレームをまとめた
-/// もの (本番のホップは約 5 ms で、既定の拡大率では 1 フレームが 1 px 未満なので、フレームごとに描くと、`Mesh` に
-/// アンチエイリアスがかからず、拾うフレームが入れ替わって帯がちらつく)。 太さは列のフレームの太さの最大で、横は列の最初の
-/// フレームの左端から最後のフレームの右端まで (どちらも音符の本体の横の範囲で切る。 本体の横の範囲と重ならないフレームは
-/// 数えない)。 太さの最大が 0 の列は矩形を作らず、矩形が 1 つもない音符は `Mesh` を作らない。 1 フレームが 1 px 以上の
-/// 拡大率では、フレームごとの矩形になる。 表示だけで、当たり判定には入れない。
-fn paint_loudness_bands(
+/// 声の大きさのグラフ: 欄 `graph` の下端から上へ、フレームの声の大きさに応じた高さの矩形を、橙と灰色の `Mesh` 1 つずつに並べる
+/// (矩形のない色の `Mesh` は作らない)。 矩形は、フレームが覆う元音源時刻 [n·hop, (n+1)·hop) の x の整数部が同じ 1 px の列ごとに、
+/// 連続するフレームをまとめたもの (本番のホップは約 5 ms で、既定の拡大率では 1 フレームが 1 px 未満なので、フレームごとに描くと、
+/// `Mesh` にアンチエイリアスがかからず、拾うフレームが入れ替わってちらつく)。 高さは列のフレームの声の大きさの最大で、
+/// 横は列の最初のフレームの左端から最後のフレームの右端まで (領域の左右の外 `EDGE_MARGIN` で止める)。 高さが 0 の列は矩形を
+/// 作らない。 1 フレームが 1 px 以上の拡大率では、フレームごとの矩形になる。 色は、列の最大の値を持つフレームが無音の音符の
+/// 範囲 (`muted_frames`) にあれば灰色、そうでなければ橙 (同じ値が混ざるときは橙)。 走査するのは表示範囲のフレームだけで、
+/// 音符の有無に依らない。 表示だけで、当たり判定には入れない。 `painter` は欄で切ったもの。
+fn paint_loudness_graph(
     painter: &Painter,
     view: &VocalEditorView<'_>,
     analysis: &AnalysisView<'_>,
     frames: &AnalysisFrames,
+    graph: Rect,
 ) {
     let timebase = &analysis.timebase;
+    let Some((first, last)) = visible_frames(view, timebase, frames) else {
+        return;
+    };
     let loudness = frames.loudness_db();
-    let area_left = view.area.left();
-    for note in analysis
-        .analysis
-        .phrases
-        .iter()
-        .flat_map(|phrase| phrase.notes())
-    {
-        // 領域の外の音符 (縦・横) は、フレームの走査も `Mesh` も作らない
-        let Some(body) = note_rect(view, timebase, note) else {
-            continue;
+    let muted = muted_frames(analysis, frames, first, last);
+    let orange = {
+        let [red, green, blue, _] = NOTE_COLOR.to_array();
+        Color32::from_rgba_unmultiplied(red, green, blue, LOUDNESS_GRAPH_ALPHA)
+    };
+    let gray = {
+        let [red, green, blue, _] = MUTED_NOTE_COLOR.to_array();
+        Color32::from_rgba_unmultiplied(red, green, blue, LOUDNESS_GRAPH_ALPHA)
+    };
+    let mut orange_mesh = Mesh::default();
+    let mut gray_mesh = Mesh::default();
+    let mut add_column = |column: &GraphColumn| {
+        let height = loudness_graph_height(column.db);
+        if height <= 0.0 {
+            return;
+        }
+        let Some((left, right)) = clamp_x_range(graph, column.left, column.right) else {
+            return;
         };
-        let Some((first, last)) = frames_in_x_range(
-            view,
-            timebase,
-            frames,
-            f64::from(body.left() - area_left),
-            f64::from(body.right() - area_left),
-        ) else {
-            continue;
-        };
-        let base = if note.muted {
-            MUTED_NOTE_COLOR
+        let rect = Rect::from_min_max(
+            Pos2::new(left, graph.bottom() - height),
+            Pos2::new(right, graph.bottom()),
+        );
+        if column.muted {
+            gray_mesh.add_colored_rect(rect, gray);
         } else {
-            NOTE_COLOR
+            orange_mesh.add_colored_rect(rect, orange);
+        }
+    };
+    let mut column: Option<GraphColumn> = None;
+    for index in first..=last {
+        // NaN は、どの値より小さいものとして扱う (`AnalysisFrames` は有限でない値を持たないので、念のため)
+        let db = if loudness[index].is_nan() {
+            f32::NEG_INFINITY
+        } else {
+            loudness[index]
         };
-        let [red, green, blue, _] = base.to_array();
-        let color = Color32::from_rgba_unmultiplied(red, green, blue, LOUDNESS_BAND_ALPHA);
-        let top = body.bottom() + LOUDNESS_BAND_GAP;
-        let mut mesh = Mesh::default();
-        let mut add_column = |column: &BandColumn| {
-            let left = column.left.max(body.left());
-            let right = column.right.min(body.right());
-            if column.height > 0.0 && right > left {
-                mesh.add_colored_rect(
-                    Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, top + column.height)),
-                    color,
-                );
-            }
-        };
-        let mut column: Option<BandColumn> = None;
-        for (index, db) in loudness.iter().enumerate().take(last + 1).skip(first) {
-            let frame_left = frame_x(view, timebase, frames, index);
-            let frame_right = frame_x(view, timebase, frames, index + 1);
-            if frame_right <= body.left() || frame_left >= body.right() {
-                continue;
-            }
-            let height = loudness_band_height(*db);
-            // 列は、領域の左端を足す前の x で決める (左端が小数でも、境のフレームの列が変わらない)
-            let column_index = frame_offset_x(view, timebase, frames, index).floor();
-            match &mut column {
-                Some(current) if current.index == column_index => {
-                    current.right = frame_right;
-                    current.height = current.height.max(height);
-                }
-                _ => {
-                    if let Some(finished) = column.take() {
-                        add_column(&finished);
-                    }
-                    column = Some(BandColumn {
-                        index: column_index,
-                        left: frame_left,
-                        right: frame_right,
-                        height,
-                    });
+        let is_muted = muted[index - first];
+        let frame_left = frame_x(view, timebase, frames, index);
+        let frame_right = frame_x(view, timebase, frames, index + 1);
+        // 列は、領域の左端を足す前の x で決める (左端が小数でも、境のフレームの列が変わらない)
+        let column_index = frame_offset_x(view, timebase, frames, index).floor();
+        match &mut column {
+            Some(current) if current.index == column_index => {
+                current.right = frame_right;
+                if db > current.db {
+                    current.db = db;
+                    current.muted = is_muted;
+                } else if db == current.db && !is_muted {
+                    current.muted = false;
                 }
             }
+            _ => {
+                if let Some(finished) = column.take() {
+                    add_column(&finished);
+                }
+                column = Some(GraphColumn {
+                    index: column_index,
+                    left: frame_left,
+                    right: frame_right,
+                    db,
+                    muted: is_muted,
+                });
+            }
         }
-        if let Some(finished) = column {
-            add_column(&finished);
-        }
-        if !mesh.is_empty() {
-            painter.add(Shape::mesh(mesh));
-        }
+    }
+    if let Some(finished) = column {
+        add_column(&finished);
+    }
+    if !orange_mesh.is_empty() {
+        painter.add(Shape::mesh(orange_mesh));
+    }
+    if !gray_mesh.is_empty() {
+        painter.add(Shape::mesh(gray_mesh));
     }
 }
 
@@ -1004,6 +1013,32 @@ mod tests {
         assert_eq!(rect.right(), 10200.0);
         assert_eq!(rect.height(), 16.0);
         assert_eq!(rect.center().y, 971.5);
+    }
+
+    #[test]
+    fn loudness_graph_height_is_linear_between_minus_60_and_0_db() {
+        // 境の両側: −60 は 0、−59 は 56 ÷ 60 = 0.93333、0 は 56、+6 も 56 (上端で止める)
+        let cases: [(f32, f32); 6] = [
+            (-60.0, 0.0),
+            (-59.0, 0.93333),
+            (-30.0, 28.0),
+            (0.0, 56.0),
+            (6.0, 56.0),
+            (-120.0, 0.0),
+        ];
+        for (db, expected) in cases {
+            let actual = loudness_graph_height(db);
+            assert!(
+                (actual - expected).abs() < 1e-4,
+                "{db} dB の高さ {actual} は {expected} のはず"
+            );
+        }
+    }
+
+    #[test]
+    fn loudness_graph_height_is_zero_for_non_finite_values() {
+        assert_eq!(loudness_graph_height(f32::NEG_INFINITY), 0.0);
+        assert_eq!(loudness_graph_height(f32::NAN), 0.0);
     }
 
     #[test]

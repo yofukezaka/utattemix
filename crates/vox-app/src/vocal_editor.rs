@@ -154,7 +154,7 @@ pub struct VocalEditorState {
     pub axis: PitchAxis,
     /// 「表示」>「ピッチカーブ」。
     pub show_curve: bool,
-    /// 「表示」>「声の大きさ」。 音符の下の声の大きさの帯。 保存しない。 ドキュメントの差し替えでは変えない。
+    /// 「表示」>「声の大きさ」。 ボーカル編集の下端の声の大きさのグラフの欄。 保存しない。 ドキュメントの差し替えでは変えない。
     pub show_loudness: bool,
     /// 「半音に合わせる」(右ペインの「詳細」の「音符」の欄)。 アプリを起動するたびに ON。 ドキュメントの差し替えでは変えない。
     pub snap_to_semitone: bool,
