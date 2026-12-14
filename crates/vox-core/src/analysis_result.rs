@@ -36,18 +36,22 @@ pub(crate) fn notes_from_output(
             src: note.src,
             center: Layered {
                 base: note.center,
+                auto: None,
                 manual: None,
             },
             modulation_scale: Layered {
                 base: 1.0,
+                auto: None,
                 manual: None,
             },
             drift_scale: Layered {
                 base: 1.0,
+                auto: None,
                 manual: None,
             },
             gain_db: Layered {
                 base: 0.0,
+                auto: None,
                 manual: None,
             },
             confidence: note.confidence,
@@ -178,7 +182,11 @@ mod tests {
     }
 
     fn layered(base: f64) -> Layered<f64> {
-        Layered { base, manual: None }
+        Layered {
+            base,
+            auto: None,
+            manual: None,
+        }
     }
 
     /// 手で直していない音符。 `src` は `start..end`、`timing.base` は同じ値 (開始位置補正 0)。
@@ -191,6 +199,7 @@ mod tests {
             },
             center: Layered {
                 base: Cents(6000.0),
+                auto: None,
                 manual: None,
             },
             modulation_scale: layered(1.0),
@@ -280,6 +289,7 @@ mod tests {
             note.center,
             Layered {
                 base: Cents(6000.0),
+                auto: None,
                 manual: None
             }
         );
@@ -287,6 +297,7 @@ mod tests {
             note.modulation_scale,
             Layered {
                 base: 1.0,
+                auto: None,
                 manual: None
             }
         );
@@ -294,6 +305,7 @@ mod tests {
             note.drift_scale,
             Layered {
                 base: 1.0,
+                auto: None,
                 manual: None
             }
         );
@@ -301,6 +313,7 @@ mod tests {
             note.gain_db,
             Layered {
                 base: 0.0,
+                auto: None,
                 manual: None
             }
         );
@@ -712,5 +725,21 @@ mod tests {
         );
         assert_eq!(ids(&merged), [9]);
         assert_eq!(merged.next_note_id, NoteId(10));
+    }
+
+    #[test]
+    fn notes_from_output_leaves_every_auto_layer_empty() {
+        let notes = notes_from_output(
+            &[analyzed(0, 4800, 6000.0), analyzed(9600, 14400, 6200.0)],
+            NoteId(1),
+            timebase(),
+        );
+        assert_eq!(notes.len(), 2);
+        for note in &notes {
+            assert_eq!(note.center.auto, None);
+            assert_eq!(note.modulation_scale.auto, None);
+            assert_eq!(note.drift_scale.auto, None);
+            assert_eq!(note.gain_db.auto, None);
+        }
     }
 }

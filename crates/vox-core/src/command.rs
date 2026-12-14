@@ -1289,18 +1289,22 @@ mod tests {
             },
             center: vox_model::Layered {
                 base: Cents(base),
+                auto: None,
                 manual: None,
             },
             modulation_scale: vox_model::Layered {
                 base: 1.0,
+                auto: None,
                 manual: None,
             },
             drift_scale: vox_model::Layered {
                 base: 1.0,
+                auto: None,
                 manual: None,
             },
             gain_db: vox_model::Layered {
                 base: 0.0,
+                auto: None,
                 manual: None,
             },
             confidence: 0.75,
@@ -2566,6 +2570,7 @@ mod tests {
             note.modulation_scale,
             vox_model::Layered {
                 base: 1.0,
+                auto: None,
                 manual: Some(0.0)
             }
         );
@@ -2576,6 +2581,7 @@ mod tests {
             note.drift_scale,
             vox_model::Layered {
                 base: 1.0,
+                auto: None,
                 manual: Some(0.0)
             }
         );

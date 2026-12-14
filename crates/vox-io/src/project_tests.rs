@@ -3393,7 +3393,11 @@ fn versions_of_a_saved_history_share_the_arc_of_a_track_with_the_same_content() 
 const FRAMES_HEX: &str = "abababababababababababababababababababababababababababababababab";
 
 fn layered(base: f64) -> Layered<f64> {
-    Layered { base, manual: None }
+    Layered {
+        base,
+        auto: None,
+        manual: None,
+    }
 }
 
 /// 音符 1。 id 1、`src` 4800..9600 (48000 Hz)。 手動値なし。
@@ -3406,6 +3410,7 @@ fn note1() -> Note {
         },
         center: Layered {
             base: Cents(6900.0),
+            auto: None,
             manual: None,
         },
         modulation_scale: layered(1.0),
@@ -3436,6 +3441,7 @@ fn note2() -> Note {
         },
         center: Layered {
             base: Cents(7100.0),
+            auto: None,
             manual: Some(Cents(7000.0)),
         },
         confidence: 0.5,
@@ -3491,19 +3497,23 @@ fn floaty_analysis() -> VocalAnalysis {
     let note = Note {
         center: Layered {
             base: Cents(0.1 + 0.2),
+            auto: None,
             manual: Some(Cents(1.0 / 3.0)),
         },
         // 倍率の `base` は読み込みで 1.0 にそろえる (f067) ので、往復で変わらない 1.0 にする
         modulation_scale: Layered {
             base: 1.0,
+            auto: None,
             manual: Some(5e-324),
         },
         drift_scale: Layered {
             base: 1.0,
+            auto: None,
             manual: Some(1e-310),
         },
         gain_db: Layered {
             base: f64::MIN_POSITIVE,
+            auto: None,
             manual: Some(5.999999999999999),
         },
         confidence: 1.0 / 3.0,
@@ -3725,6 +3735,7 @@ fn history_writes_an_unchanged_phrase_once_and_shares_it_on_read() {
     let edited_note2 = Note {
         center: Layered {
             base: Cents(7100.0),
+            auto: None,
             manual: Some(Cents(7050.0)),
         },
         ..note2()

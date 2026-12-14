@@ -272,18 +272,22 @@ fn note(kind: Kind, id: u64, start: usize, end: usize) -> Note {
         src: range(start, end),
         center: Layered {
             base: Cents(kind.center()),
+            auto: None,
             manual: None,
         },
         modulation_scale: Layered {
             base: 1.0,
+            auto: None,
             manual: None,
         },
         drift_scale: Layered {
             base: 1.0,
+            auto: None,
             manual: None,
         },
         gain_db: Layered {
             base: 0.0,
+            auto: None,
             manual: None,
         },
         confidence: 1.0,

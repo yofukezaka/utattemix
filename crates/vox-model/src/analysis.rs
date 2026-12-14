@@ -14,17 +14,19 @@ use crate::{Cents, CurveOverride, FrameCount, FrameOffset, SourceRange, TrackFra
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NoteId(pub u64);
 
-/// 解析値 (`base`) と手動値 (`manual`) の層を持つ値。 有効値は `manual` があればそれ、なければ `base`。
+/// 解析値 (`base`)・自動補正値 (`auto`)・手動値 (`manual`) の層を持つ値。
+/// 有効値は `manual` があればそれ、なければ `auto`、どちらもなければ `base`。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Layered<T> {
     pub base: T,
+    pub auto: Option<T>,
     pub manual: Option<T>,
 }
 
 impl<T: Copy> Layered<T> {
-    /// 有効値。 `manual` があれば `manual`、なければ `base`。
+    /// 有効値。 `manual`、`auto`、`base` の順で、値を持つ最初のもの。
     pub fn effective(&self) -> T {
-        self.manual.unwrap_or(self.base)
+        self.manual.or(self.auto).unwrap_or(self.base)
     }
 }
 
@@ -61,6 +63,8 @@ pub enum ExpressionTag {
 ///
 /// `center`・`modulation_scale`・`drift_scale`・`gain_db` の `base` と `manual`、`confidence` は
 /// すべて有限の値とし、`confidence` は 0.0 以上 1.0 以下とする。
+/// `center.auto` は値を持つなら有限。 ほかの層 (`modulation_scale`・`drift_scale`・`gain_db`) の `auto` は常に `None`。
+/// `has_manual_edit` は `auto` を見ない (自動補正の値は手で直した値ではない)。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Note {
     pub id: NoteId,
@@ -369,7 +373,11 @@ pub(crate) mod fixtures {
     }
 
     pub(crate) fn layered(base: f64) -> Layered<f64> {
-        Layered { base, manual: None }
+        Layered {
+            base,
+            auto: None,
+            manual: None,
+        }
     }
 
     /// 音符 1。 id 1、`src` 4800..9600 (48000 Hz)。
@@ -382,6 +390,7 @@ pub(crate) mod fixtures {
             },
             center: Layered {
                 base: Cents(6900.0),
+                auto: None,
                 manual: None,
             },
             modulation_scale: layered(1.0),
@@ -412,6 +421,7 @@ pub(crate) mod fixtures {
             },
             center: Layered {
                 base: Cents(7100.0),
+                auto: None,
                 manual: Some(Cents(7000.0)),
             },
             confidence: 0.5,
@@ -519,6 +529,7 @@ mod tests {
                 Note {
                     center: Layered {
                         base: Cents(6900.0),
+                        auto: None,
                         manual: Some(Cents(7000.0)),
                     },
                     ..note1()
@@ -527,21 +538,33 @@ mod tests {
             (
                 "modulation_scale",
                 Note {
-                    modulation_scale: Layered { base: 1.0, manual },
+                    modulation_scale: Layered {
+                        base: 1.0,
+                        auto: None,
+                        manual,
+                    },
                     ..note1()
                 },
             ),
             (
                 "drift_scale",
                 Note {
-                    drift_scale: Layered { base: 1.0, manual },
+                    drift_scale: Layered {
+                        base: 1.0,
+                        auto: None,
+                        manual,
+                    },
                     ..note1()
                 },
             ),
             (
                 "gain_db",
                 Note {
-                    gain_db: Layered { base: 0.0, manual },
+                    gain_db: Layered {
+                        base: 0.0,
+                        auto: None,
+                        manual,
+                    },
                     ..note1()
                 },
             ),
@@ -647,14 +670,17 @@ mod tests {
         Note {
             center: Layered {
                 base: Cents(6900.0),
+                auto: None,
                 manual: center.map(Cents),
             },
             modulation_scale: Layered {
                 base: 1.0,
+                auto: None,
                 manual: modulation,
             },
             drift_scale: Layered {
                 base: 1.0,
+                auto: None,
                 manual: drift,
             },
             ..note1()
@@ -771,14 +797,17 @@ mod tests {
         let zero_base = |manual: f64| Note {
             center: Layered {
                 base: Cents(0.0),
+                auto: None,
                 manual: Some(Cents(manual)),
             },
             modulation_scale: Layered {
                 base: 0.0,
+                auto: None,
                 manual: Some(manual),
             },
             drift_scale: Layered {
                 base: 0.0,
+                auto: None,
                 manual: Some(manual),
             },
             ..note1()
@@ -1018,5 +1047,48 @@ mod tests {
             AnalysisHash(bytes).to_string(),
             "01000000000000000000000000000000000000000000000000000000000000f0"
         );
+    }
+
+    #[test]
+    fn layered_effective_prefers_manual_then_auto_then_base() {
+        let layer = |auto: Option<f64>, manual: Option<f64>| Layered {
+            base: 100.0,
+            auto,
+            manual,
+        };
+        assert_eq!(layer(None, None).effective(), 100.0);
+        assert_eq!(layer(Some(200.0), None).effective(), 200.0);
+        assert_eq!(layer(None, Some(300.0)).effective(), 300.0);
+        assert_eq!(layer(Some(200.0), Some(300.0)).effective(), 300.0);
+    }
+
+    #[test]
+    fn auto_alone_is_not_a_manual_edit() {
+        let auto_only = Note {
+            center: Layered {
+                base: Cents(6900.0),
+                auto: Some(Cents(50.0)),
+                manual: None,
+            },
+            ..note1()
+        };
+        assert!(
+            !auto_only.has_manual_edit(),
+            "auto だけの音符は手で直していない"
+        );
+        let with_manual = Note {
+            center: Layered {
+                base: Cents(6900.0),
+                auto: Some(Cents(50.0)),
+                manual: Some(Cents(0.0)),
+            },
+            ..note1()
+        };
+        assert!(with_manual.has_manual_edit());
+        let muted = Note {
+            muted: true,
+            ..auto_only
+        };
+        assert!(muted.has_manual_edit());
     }
 }

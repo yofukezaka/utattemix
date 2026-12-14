@@ -244,12 +244,17 @@ mod tests {
     }
 
     fn note(start: u64, end: u64) -> Note {
-        let layered = |base| Layered { base, manual: None };
+        let layered = |base| Layered {
+            base,
+            auto: None,
+            manual: None,
+        };
         Note {
             id: NoteId(1),
             src: span(start, end),
             center: Layered {
                 base: Cents(5700.0),
+                auto: None,
                 manual: None,
             },
             modulation_scale: layered(1.0),

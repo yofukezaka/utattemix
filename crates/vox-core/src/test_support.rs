@@ -233,7 +233,11 @@ pub(crate) fn registry_with(label: &str, sources: &[(u8, u32, u64)]) -> TestRegi
 // ---- 解析結果 ----
 
 fn layered(base: f64) -> Layered<f64> {
-    Layered { base, manual: None }
+    Layered {
+        base,
+        auto: None,
+        manual: None,
+    }
 }
 
 /// 音符 1 (feature doc f029 の「テストで使う値」)。 id 1、`src` 4800..9600、`timing.base` start 4800・len 4800、
@@ -247,6 +251,7 @@ fn example_note1() -> Note {
         },
         center: Layered {
             base: Cents(6900.0),
+            auto: None,
             manual: None,
         },
         modulation_scale: layered(1.0),
@@ -277,6 +282,7 @@ fn example_note2() -> Note {
         },
         center: Layered {
             base: Cents(7100.0),
+            auto: None,
             manual: Some(Cents(7000.0)),
         },
         confidence: 0.5,

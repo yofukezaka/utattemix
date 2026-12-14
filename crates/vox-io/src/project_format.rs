@@ -665,6 +665,7 @@ fn note_from_json(json: &NoteJson) -> Option<Note> {
     }
     let layer = |layer: &LayerJson| Layered {
         base: layer.base,
+        auto: None,
         manual: layer.manual,
     };
     let center = &json.center;
@@ -676,6 +677,7 @@ fn note_from_json(json: &NoteJson) -> Option<Note> {
         },
         center: Layered {
             base: Cents(center.base),
+            auto: None,
             manual: center.manual.map(Cents),
         },
         modulation_scale: scale_layer_from_json(&json.modulation_scale),
@@ -738,6 +740,7 @@ fn curve_override_from_json(
 fn scale_layer_from_json(layer: &LayerJson) -> Layered<f64> {
     Layered {
         base: 1.0,
+        auto: None,
         manual: layer.manual,
     }
 }

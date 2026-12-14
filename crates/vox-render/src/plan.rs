@@ -160,7 +160,11 @@ mod tests {
     const TOTAL: u64 = 480_000;
 
     fn layered(base: f64) -> Layered<f64> {
-        Layered { base, manual: None }
+        Layered {
+            base,
+            auto: None,
+            manual: None,
+        }
     }
 
     fn note(start: u64, end: u64) -> Note {
@@ -169,6 +173,7 @@ mod tests {
             src: range(start, end),
             center: Layered {
                 base: Cents(6900.0),
+                auto: None,
                 manual: None,
             },
             modulation_scale: layered(1.0),
