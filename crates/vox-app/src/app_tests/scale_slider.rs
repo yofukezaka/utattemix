@@ -73,6 +73,23 @@ impl Fixture {
         )
     }
 
+    /// スライダーの溝の中央に最も近い整数の x に、`offset` px (右が正) 足した位置。 マウスのポインターは整数の位置に来るので、
+    /// 小数の x を使う `scale_slider_at` では見つからない、溝の幅が奇数のときの中央の押し方を確かめるのに使う。
+    fn scale_slider_center_pixel(&self, kind: NoteScaleKind, offset: f32) -> Pos2 {
+        let slider = self.scale_slider(kind);
+        Pos2::new(
+            ((slider.x0 + slider.x1) / 2.0).round() + offset,
+            slider.rect.center().y,
+        )
+    }
+
+    /// 右ペインの境界を 1 px 左へ動かして、幅を 281 px にする (スライダーの溝の幅が奇数になる)。
+    fn widen_side_pane_by_one_pixel(&mut self) {
+        let from = must(self.app().layout().side_pane_handle, "side_pane_handle").center();
+        self.drag(from, from - egui::vec2(1.0, 0.0));
+        assert_close(self.app().side_pane_width(), 281.0, "右ペインの幅");
+    }
+
     /// スライダーの行に出ている値の文字。
     fn shown_percent(&self, kind: NoteScaleKind) -> String {
         let slider = self.scale_slider(kind);
@@ -367,6 +384,35 @@ fn va5_slider_stops_at_0_and_200_and_moves_by_one_percent() {
         let pos = fixture.scale_slider_at(NoteScaleKind::Modulation, percent);
         fixture.click_with(pos, NONE);
         assert_eq!(fixture.modulation_of(1), expected, "{percent}% の位置");
+    }
+}
+
+#[test]
+fn va5_an_odd_wide_rail_can_still_select_100_at_a_whole_pixel() {
+    // 右ペインの境界を 1 px 動かして、溝の幅を奇数にする。 整数の x のどこを押しても 100% にならなかった幅
+    for kind in [NoteScaleKind::Modulation, NoteScaleKind::Drift] {
+        let mut fixture = Fixture::scale_fixture("va5-odd", &[(1, Some(1.5), Some(1.5))]);
+        fixture.widen_side_pane_by_one_pixel();
+        fixture.select_notes_for_scale(&[1], Some(1));
+        let slider = fixture.scale_slider(kind);
+        assert_close(f64::from(slider.x1 - slider.x0), 127.0, "溝の幅は奇数");
+        let history = fixture.history();
+
+        // 中央の画素を押すと 100% になり、手動値は持たない
+        fixture.click_with(fixture.scale_slider_center_pixel(kind, 0.0), NONE);
+        let manual = match kind {
+            NoteScaleKind::Modulation => fixture.modulation_of(1),
+            NoteScaleKind::Drift => fixture.drift_of(1),
+        };
+        assert_eq!(manual, None, "{kind:?}: 中央の画素は 100%");
+        assert_eq!(fixture.shown_percent(kind), "100%");
+        assert_eq!(fixture.history(), history + 1);
+
+        // 1 画素ずれると 100% でなくなる (吸着の帯はない。 溝の幅は 127 px で、1 画素は約 1.6%)
+        fixture.click_with(fixture.scale_slider_center_pixel(kind, -1.0), NONE);
+        assert_eq!(fixture.shown_percent(kind), "98%", "{kind:?}");
+        fixture.click_with(fixture.scale_slider_center_pixel(kind, 1.0), NONE);
+        assert_eq!(fixture.shown_percent(kind), "102%", "{kind:?}");
     }
 }
 

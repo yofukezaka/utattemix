@@ -1,7 +1,7 @@
 //! 揺れ・ふらつきの量のスライダー (f054)。 描画 (`show_scale_slider`) と、押す・動かす・離すの操作 (`NoteScaleTool`)。
 //!
 //! 見た目と値の動きは、インスペクターの音量・パンのスライダー (`inspector::draw_slider`) とそろえる。 値は 0〜200% の
-//! 整数で、位置と値は線形に対応する (`percent_at`、`ratio_of_percent`)。 キーボードでは値を変えない
+//! 整数で、位置と値は線形に対応する (`percent_at`、`ratio_of_percent`。 100% の位置だけは物理画素に合わせる)。 キーボードでは値を変えない
 //! (矢印キーはボーカル編集で音高の移動に使う)。 ガイドの ①-4 (f056) からも同じ部品を使う。
 //!
 //! `NoteScaleTool` は、クリックなら押した位置の値を 1 つのコマンドで、水平に 4 px 以上動かしたドラッグなら
@@ -12,7 +12,7 @@ use eframe::egui::{Align, Layout, Pos2, Ui, vec2};
 use vox_core::{Command, NoteId, NoteScaleKind, Session, TrackId};
 
 use crate::edit_tool::EditTool;
-use crate::inspector::{SLIDER_HEIGHT, SliderLayout, draw_slider, slider_ratio};
+use crate::inspector::{SLIDER_HEIGHT, SliderLayout, draw_slider};
 use crate::interaction::DRAG_THRESHOLD_PX;
 
 /// スライダーの最大の値 (%)。 vox-core の `NOTE_SCALE_MAX` (2.0) の 100 倍。
@@ -28,10 +28,45 @@ const MIN_SLIDER_WIDTH: f32 = 40.0;
 pub(crate) type ScaleSliderLayout = SliderLayout;
 
 /// スライダーの x に当たる値 (整数の %、0〜200)。 `x0`〜`x1` の外は端の値。
-pub(crate) fn percent_at(x: f32, x0: f32, x1: f32) -> u32 {
-    let percent = (slider_ratio(x, x0, x1) * f64::from(PERCENT_MAX)).round();
+///
+/// 位置と値は線形だが、溝の中央 (100%) だけは物理画素の格子に合わせる。 ポインターは物理画素の位置にしか来ないので、
+/// 溝の幅が奇数の物理画素のときは、中央が画素の境に来て、どの画素も 100% に当たらなくなる。 そこで、中央の物理座標を
+/// 最も近い画素に丸めた位置を 100% とし、そこから両端へ (端の値は変えずに) 線形に値を割り当てる。 動かすのは 0.5 画素
+/// 以下で、吸着の帯は持たない (中央の隣の画素は 99% と 101% のまま)。 `pixels_per_point` は画面の拡大率 (論理 px あたりの
+/// 物理画素の数)。 正の有限な値でなければ、画素に合わせない。
+pub(crate) fn percent_at(x: f32, x0: f32, x1: f32, pixels_per_point: f32) -> u32 {
+    let (x, x0, x1) = (f64::from(x), f64::from(x0), f64::from(x1));
+    if x1 <= x0 {
+        return 0;
+    }
+    let center = snapped_center(x0, x1, f64::from(pixels_per_point));
+    let ratio = if x <= center {
+        piece_ratio(x, x0, center) * 0.5
+    } else {
+        0.5 + piece_ratio(x, center, x1) * 0.5
+    };
+    let percent = (ratio * f64::from(PERCENT_MAX)).round();
     // 割合は 0.0〜1.0 に収まっているので、整数にしても 0〜200 に収まる
     (percent as u32).min(PERCENT_MAX)
+}
+
+/// 溝 `x0`〜`x1` の中央を、物理画素の格子に合わせた位置。 `x0`〜`x1` の中に収める。
+fn snapped_center(x0: f64, x1: f64, pixels_per_point: f64) -> f64 {
+    let center = (x0 + x1) / 2.0;
+    if !(pixels_per_point.is_finite() && pixels_per_point > 0.0) {
+        return center;
+    }
+    let snapped = (center * pixels_per_point).round() / pixels_per_point;
+    snapped.clamp(x0.min(x1), x0.max(x1))
+}
+
+/// `from`〜`to` に対する `x` の位置の割合 (0.0〜1.0。 範囲の外は端。 範囲が空なら 0.0)。
+fn piece_ratio(x: f64, from: f64, to: f64) -> f64 {
+    let width = to - from;
+    if width <= 0.0 {
+        return 0.0;
+    }
+    ((x - from) / width).clamp(0.0, 1.0)
 }
 
 /// 値 `percent` (%) の、スライダー上の割合 (0.0〜1.0)。
@@ -112,6 +147,8 @@ pub(crate) struct NoteScaleEnv<'a> {
     /// スライダーの値が動く範囲の左端と右端の x。
     pub x0: f32,
     pub x1: f32,
+    /// 画面の拡大率 (論理 px あたりの物理画素の数)。 100% の位置を物理画素に合わせるのに使う。
+    pub pixels_per_point: f32,
 }
 
 impl NoteScaleEnv<'static> {
@@ -123,6 +160,7 @@ impl NoteScaleEnv<'static> {
             notes: &[],
             x0: 0.0,
             x1: 0.0,
+            pixels_per_point: 1.0,
         }
     }
 }
@@ -134,6 +172,7 @@ pub(crate) struct NoteScaleTool {
     notes: Vec<NoteId>,
     x0: f32,
     x1: f32,
+    pixels_per_point: f32,
     /// ドラッグを始めようとしたか (始められなかったときに、動くたびに始め直さない)。
     tried: bool,
 }
@@ -146,6 +185,7 @@ impl NoteScaleTool {
             notes: Vec::new(),
             x0: 0.0,
             x1: 0.0,
+            pixels_per_point: 1.0,
             tried: false,
         }
     }
@@ -156,7 +196,7 @@ impl NoteScaleTool {
             track: self.track,
             kind: self.kind,
             notes: self.notes.clone(),
-            scale: f64::from(percent_at(x, self.x0, self.x1)) / 100.0,
+            scale: f64::from(percent_at(x, self.x0, self.x1, self.pixels_per_point)) / 100.0,
         }
     }
 }
@@ -184,6 +224,7 @@ impl EditTool for NoteScaleTool {
         self.notes = env.notes.to_vec();
         self.x0 = env.x0;
         self.x1 = env.x1;
+        self.pixels_per_point = env.pixels_per_point;
         self.tried = false;
     }
 
@@ -236,8 +277,61 @@ mod tests {
             (250.0, 200),
         ];
         for (x, expected) in cases {
-            assert_eq!(percent_at(x, 0.0, 200.0), expected, "x = {x}");
+            assert_eq!(percent_at(x, 0.0, 200.0, 1.0), expected, "x = {x}");
         }
+    }
+
+    #[test]
+    fn percent_at_reaches_100_on_exactly_one_physical_pixel() {
+        // (x0, x1, 拡大率, 100% になる物理画素の番号)。 中央 (x0 + x1) / 2 の物理座標に最も近い画素。
+        // 溝の幅が偶数 (200) と奇数 (201、199) で、拡大率 1.0・1.25・1.5 のそれぞれ
+        let cases: [(f32, f32, f32, i32); 11] = [
+            (0.0, 200.0, 1.0, 100),
+            (0.0, 201.0, 1.0, 101),
+            (10.0, 211.0, 1.0, 111),
+            (0.0, 200.0, 1.25, 125),
+            (0.0, 201.0, 1.25, 126),
+            (0.0, 200.0, 1.5, 150),
+            (0.0, 201.0, 1.5, 151),
+            (0.0, 199.0, 1.5, 149),
+            // 右ペインの幅 281 px のときの溝の幅 (139)。 整数の位置では 100% に届かなかった幅
+            (0.0, 139.0, 1.0, 70),
+            (0.0, 139.0, 1.25, 87),
+            (0.0, 139.0, 1.5, 104),
+        ];
+        for (x0, x1, ppp, expected) in cases {
+            // 物理画素の格子上のポインターの位置 (論理 px) を、範囲の外も含めて調べる
+            let last = (x1 * ppp).ceil() as i32 + 3;
+            let hits: Vec<i32> = (-3..=last)
+                .filter(|&pixel| percent_at(pixel as f32 / ppp, x0, x1, ppp) == 100)
+                .collect();
+            assert_eq!(hits, vec![expected], "x0 = {x0}, x1 = {x1}, ppp = {ppp}");
+        }
+    }
+
+    #[test]
+    fn percent_at_is_zero_for_an_empty_rail() {
+        assert_eq!(percent_at(5.0, 10.0, 10.0, 1.0), 0);
+        assert_eq!(percent_at(50.0, 10.0, 10.0, 1.0), 0);
+        assert_eq!(percent_at(5.0, 10.0, 0.0, 1.0), 0);
+    }
+
+    #[test]
+    fn percent_at_keeps_the_values_next_to_100() {
+        // 100% のすぐ隣の画素 (中央の画素の 1 つ左・右) は 99% と 101% (吸着の帯を入れない)。 レールは幅 201、拡大率 1.0
+        assert_eq!(percent_at(100.0, 0.0, 201.0, 1.0), 99);
+        assert_eq!(percent_at(101.0, 0.0, 201.0, 1.0), 100);
+        assert_eq!(percent_at(102.0, 0.0, 201.0, 1.0), 101);
+        // 幅 139、拡大率 1.0
+        assert_eq!(percent_at(69.0, 0.0, 139.0, 1.0), 99);
+        assert_eq!(percent_at(70.0, 0.0, 139.0, 1.0), 100);
+        assert_eq!(percent_at(71.0, 0.0, 139.0, 1.0), 101);
+        // 幅 200、拡大率 1.0
+        assert_eq!(percent_at(99.0, 0.0, 200.0, 1.0), 99);
+        assert_eq!(percent_at(101.0, 0.0, 200.0, 1.0), 101);
+        // 端はそのまま 0% と 200%
+        assert_eq!(percent_at(0.0, 0.0, 201.0, 1.0), 0);
+        assert_eq!(percent_at(201.0, 0.0, 201.0, 1.0), 200);
     }
 
     #[test]

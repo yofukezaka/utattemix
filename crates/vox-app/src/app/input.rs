@@ -151,7 +151,7 @@ impl VoxApp {
                         ctx.memory_mut(|memory| memory.request_focus(id));
                     }
                     // 「音符」の欄のスライダー。 ほかの操作のトランザクションの最中は、押しを受けない
-                    if !other_transaction && let Some(id) = self.press_scale_slider(pos) {
+                    if !other_transaction && let Some(id) = self.press_scale_slider(ctx, pos) {
                         ctx.memory_mut(|memory| memory.request_focus(id));
                     }
                     if let Some(rects) = timeline_rects
@@ -438,7 +438,7 @@ impl VoxApp {
     /// 「音符」の欄の揺れ・ふらつきのスライダーの上で押した。 押したスライダーがあり、選んだ音符があれば、その音符を
     /// 対象にして押しを始め、スライダーの識別子 (フォーカスを渡す先) を返す。 当たり判定は、欄の見えている部分
     /// (`Layout::modulation_slider`、`drift_slider`)。 選んだ音符がなければ (スライダーは無効)、何もしない。
-    fn press_scale_slider(&mut self, pos: Pos2) -> Option<egui::Id> {
+    fn press_scale_slider(&mut self, ctx: &egui::Context, pos: Pos2) -> Option<egui::Id> {
         let (kind, slider) = [
             (NoteScaleKind::Modulation, self.layout.modulation_slider),
             (NoteScaleKind::Drift, self.layout.drift_slider),
@@ -464,6 +464,7 @@ impl VoxApp {
             notes: &notes,
             x0: slider.x0,
             x1: slider.x1,
+            pixels_per_point: ctx.pixels_per_point(),
         };
         self.scale_slider
             .handle(&mut self.session, &mut env, ToolEvent::Press(pos));
