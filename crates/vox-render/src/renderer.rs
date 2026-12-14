@@ -3,7 +3,7 @@
 use vox_dsp::psola_shift_with_span;
 use vox_model::{AnalysisFrames, FrameClass, Phrase, PitchMarks, SourceFrame, SourceRange};
 
-use crate::{SourceSamples, pitch_shift_curve};
+use crate::{SourceSamples, pitch_shift_curve_in};
 
 /// 1 つのフレーズのセグメントをレンダリングする手法。 ワーカープールのスレッドから呼べる。
 pub trait VoiceRenderer: Send + Sync {
@@ -95,7 +95,7 @@ impl VoiceRenderer for PsolaRenderer {
             input.frames.sample_rate(),
         );
         let mut samples = interleaved[start * channels..end * channels].to_vec();
-        let curve = pitch_shift_curve(input.phrase, input.frames);
+        let curve = pitch_shift_curve_in(input.phrase, input.frames, input.range);
         for (first, after_last) in voiced_runs(input.frames.class()) {
             context.render_run(input, &curve, first, after_last, &mut samples);
         }

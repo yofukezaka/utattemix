@@ -7,10 +7,11 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use eframe::egui::Pos2;
+use eframe::egui::{Pos2, Rect};
 use vox_core::{Command, Document, Note, NoteId, SourceFrame, TrackId, TrackTimebase};
 
 use super::VoxApp;
+use crate::note_select_tool::DrawableNote;
 use crate::split_point::round_to_hop;
 use crate::vocal_editor::vocal_editor_target;
 
@@ -21,9 +22,58 @@ enum SelectedOperation {
     Merge,
     /// 無音にする (`true`)・無音を解除する (`false`) (`Command::SetNotesMuted`)。
     SetMuted(bool),
+    /// 描いたカーブを消す (`Command::ClearNoteCurves`)。
+    ClearCurves,
+}
+
+/// カーブを描く操作が使う、表示対象のトラックの音符と換算の値。
+pub(super) struct CurveDrawNotes {
+    pub notes: Vec<DrawableNote>,
+    pub timebase: TrackTimebase,
+    /// 解析のフレームのホップ (サンプル)。
+    pub hop: u32,
+    /// 右の領域 (前のフレームで置いたもの)。
+    pub area: Rect,
 }
 
 impl VoxApp {
+    /// 表示対象のトラックの、カーブを描く対象になる音符 (`rects` は `note_body_rects` の四角で、音符と同じ順)。 右の領域、
+    /// 解析結果、音源、解析のフレームのどれかがなければ `None`。
+    pub(super) fn curve_draw_notes(
+        &self,
+        target: Option<TrackId>,
+        rects: &[(NoteId, Rect)],
+    ) -> Option<CurveDrawNotes> {
+        let area = self.layout.vocal_editor_area?;
+        let document = self.session.document();
+        let track = document
+            .tracks()
+            .iter()
+            .find(|track| Some(track.id) == target)?;
+        let analysis = track.analysis.as_ref()?;
+        let source = self.session.registry().get(&track.source)?;
+        let frames = self.session.analysis_frames(&analysis.frames)?;
+        let notes = analysis
+            .phrases
+            .iter()
+            .flat_map(|phrase| phrase.notes())
+            .zip(rects)
+            .filter(|(note, (id, _))| note.id == *id)
+            .map(|(note, (_, rect))| DrawableNote {
+                id: note.id,
+                left: rect.left(),
+                right: rect.right(),
+                src: note.src,
+            })
+            .collect();
+        Some(CurveDrawNotes {
+            notes,
+            timebase: TrackTimebase::new(source.sample_rate, track.offset),
+            hop: frames.hop(),
+            area,
+        })
+    }
+
     /// 画面の位置 `pos` の下の音符と、そこで分割する位置 (元音源時刻) を返す。 `pos` が右の領域の中で、音符の本体の上にあり
     /// (重なるときは後に描いた音符)、位置を元音源時刻にして、最も近い解析のフレームの境 (ホップの整数倍。 ちょうど中間は後ろ) に
     /// 丸めたものが音符の `src` の内側にあり、分割のコマンドが適用できるときだけ `Some`。 解析のフレームを得られないときも `None`。
@@ -191,6 +241,24 @@ impl VoxApp {
             .is_some()
     }
 
+    /// 選んだ音符の描いたカーブを消す (`Command::ClearNoteCurves`)。 選択は変えない。 適用して履歴を積んだら真。
+    /// トランザクションの最中と、選んだ音符のどれも描いたカーブを持たないときは何もせず偽。
+    pub(crate) fn clear_selected_curves(&mut self) -> bool {
+        if self.session.in_transaction() {
+            return false;
+        }
+        match self.selected_notes_command(SelectedOperation::ClearCurves) {
+            Some((_, command)) => self.session.apply(command),
+            None => false,
+        }
+    }
+
+    /// 選んだ音符のどれかが描いたカーブを持つか (音符のメニューの「描いたカーブを消す」の有効)。
+    pub(crate) fn can_clear_selected_curves(&self) -> bool {
+        self.selected_notes_command(SelectedOperation::ClearCurves)
+            .is_some()
+    }
+
     /// 選んだ音符への `operation` のコマンドを、今の版に適用できるときだけ返す (対象のトラックも)。
     fn selected_notes_command(&self, operation: SelectedOperation) -> Option<(TrackId, Command)> {
         let document = self.session.document();
@@ -206,6 +274,7 @@ impl VoxApp {
                 notes,
                 muted,
             },
+            SelectedOperation::ClearCurves => Command::ClearNoteCurves { track, notes },
         };
         command
             .apply_to(document, self.session.registry())

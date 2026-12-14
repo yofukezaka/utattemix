@@ -1,8 +1,8 @@
-//! 音符の分割・結合・無音化。 音符とフレーズを組み直す純粋な関数だけを置く。
+//! 音符の分割・結合・無音化と、描いたカーブの置き換え。 音符とフレーズを組み直す純粋な関数だけを置く。
 //!
 //! どの関数も、変わらないフレーズは `Arc` を共有したまま返す。 結果が元と変わらないときは `None`。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use vox_model::{
@@ -11,6 +11,7 @@ use vox_model::{
 };
 
 use crate::analysis_result::base_timing;
+use crate::command::NOTE_CENTER_RANGE_CENTS;
 
 /// 音符 `note` を元音源時刻 `at` で 2 つに分けた解析結果。
 ///
@@ -57,6 +58,115 @@ pub(crate) fn split_note(
     Some(VocalAnalysis {
         phrases,
         next_note_id: NoteId(analysis.next_note_id.0.checked_add(1)?),
+        ..analysis.clone()
+    })
+}
+
+/// 描いたカーブの両端のつなぎの幅 (ミリ秒)。
+const CURVE_BLEND_MILLIS: u64 = 30;
+
+/// 音符 `note` の描いたカーブの一部を、`points` (元音源時刻と音高の絶対値 (セント)) で置き換えた解析結果。
+///
+/// `src` の外の点を捨て、元音源時刻の順に並べる (同じ時刻は後の点を残す)。 各点の音高は音符の解析値から上下
+/// `NOTE_CENTER_RANGE_CENTS` に寄せ、有効な中心音高からの相対値にする。 新しい区間の前後 30 ms を取り除く範囲とし、
+/// 音符と、接する前後の音符の描いたカーブから、その範囲の点を取り除く (範囲をまたぐ区間は切る)。
+///
+/// ない音符、有限でない値を含む列、`src` の中の点が 2 つ未満、結果が元と変わらないときは `None`。
+/// 変わらないフレーズは `Arc` を共有する。
+pub(crate) fn draw_note_curve(
+    analysis: &VocalAnalysis,
+    note: NoteId,
+    points: &[(SourceFrame, Cents)],
+    timebase: TrackTimebase,
+) -> Option<VocalAnalysis> {
+    if points.iter().any(|(_, cents)| !cents.0.is_finite()) {
+        return None;
+    }
+    let (phrase_index, note_index) = find_note(analysis, note)?;
+    let target = &analysis.phrases[phrase_index].notes()[note_index];
+
+    // `src` の中の点を、元音源時刻の順に、同じ時刻は後の点で
+    let mut by_frame = BTreeMap::new();
+    for &(frame, cents) in points {
+        if target.src.start <= frame && frame < target.src.end {
+            by_frame.insert(frame, cents);
+        }
+    }
+    let center = target.center.effective().0;
+    let base = target.center.base.0;
+    let new_span: CurvePoints = by_frame
+        .into_iter()
+        .map(|(frame, cents)| {
+            let clamped = cents.0.clamp(
+                base - NOTE_CENTER_RANGE_CENTS,
+                base + NOTE_CENTER_RANGE_CENTS,
+            );
+            (frame, Cents(clamped - center))
+        })
+        .collect();
+    let first = new_span.first()?.0;
+    let last = new_span.last()?.0;
+    let new_span = CurveSpan::new(new_span)?;
+
+    // 取り除く範囲 [first − 30 ms, last + 30 ms]
+    let blend = u64::from(timebase.sample_rate()) * CURVE_BLEND_MILLIS / 1000;
+    let removed_start = SourceFrame(first.0.saturating_sub(blend));
+    let removed_end = SourceFrame(last.0.saturating_add(blend));
+    let after_removed = SourceFrame(removed_end.0.checked_add(1)?);
+
+    // 音符と、接する前後の音符 (フレーズをまたいで平らに並べた列の前後)
+    let flat: Vec<(usize, usize)> = analysis
+        .phrases
+        .iter()
+        .enumerate()
+        .flat_map(|(phrase_index, phrase)| {
+            (0..phrase.notes().len()).map(move |note_index| (phrase_index, note_index))
+        })
+        .collect();
+    let note_at = |&(phrase_index, note_index): &(usize, usize)| -> &Note {
+        &analysis.phrases[phrase_index].notes()[note_index]
+    };
+    let flat_index = flat
+        .iter()
+        .position(|&at| at == (phrase_index, note_index))?;
+    let previous = flat_index
+        .checked_sub(1)
+        .filter(|&index| note_at(&flat[index]).src.end == target.src.start);
+    let next = Some(flat_index + 1)
+        .filter(|&index| index < flat.len() && note_at(&flat[index]).src.start == target.src.end);
+
+    let mut edited: Vec<(usize, usize, Option<CurveOverride>)> = Vec::new();
+    for index in [previous, Some(flat_index), next].into_iter().flatten() {
+        let (phrase_index, note_index) = flat[index];
+        let current = &analysis.phrases[phrase_index].notes()[note_index];
+        let mut spans = split_curve(current.curve_override.as_ref(), removed_start).0;
+        let mut back = split_curve(current.curve_override.as_ref(), after_removed).1;
+        if index == flat_index {
+            spans.push(new_span.points().to_vec());
+        }
+        spans.append(&mut back);
+        edited.push((phrase_index, note_index, rebuild_curve(spans, current.src)?));
+    }
+
+    // 描いたカーブが変わる音符だけ残し、その音符を含むフレーズだけ作り直す (ほかは `Arc` を共有する)
+    edited.retain(|(phrase_index, note_index, curve)| {
+        analysis.phrases[*phrase_index].notes()[*note_index].curve_override != *curve
+    });
+    let mut phrases = analysis.phrases.clone();
+    let changed = !edited.is_empty();
+    let touched: BTreeSet<usize> = edited
+        .iter()
+        .map(|(phrase_index, _, _)| *phrase_index)
+        .collect();
+    for phrase_index in touched {
+        let mut notes = phrases[phrase_index].notes().to_vec();
+        for (_, note_index, curve) in edited.iter().filter(|(index, _, _)| *index == phrase_index) {
+            notes[*note_index].curve_override = curve.clone();
+        }
+        phrases[phrase_index] = Arc::new(Phrase::new(notes)?);
+    }
+    changed.then(|| VocalAnalysis {
+        phrases,
         ..analysis.clone()
     })
 }

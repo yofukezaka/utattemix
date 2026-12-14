@@ -37,7 +37,6 @@ pub fn plan_segments(
         "plan_segments: フレーズが元音源時刻の順でないか、重なっている"
     );
     let total = source_frames.0;
-    let default_margin = u64::from(sample_rate) * 20 / 1000;
     let mut segments = Vec::new();
     // ここまでを計画に入れた。 次の区間はここから始まる
     let mut cursor = 0u64;
@@ -45,29 +44,7 @@ pub fn plan_segments(
         if !phrase.notes().iter().any(Note::has_render_edit) {
             continue;
         }
-        let first_start = phrase.notes().first().map_or(0, |note| note.src.start.0);
-        let last_end = phrase.notes().last().map_or(0, |note| note.src.end.0);
-        let previous_end = index
-            .checked_sub(1)
-            .and_then(|previous| phrases[previous].notes().last())
-            .map(|note| note.src.end.0);
-        let next_start = phrases
-            .get(index + 1)
-            .and_then(|next| next.notes().first())
-            .map(|note| note.src.start.0);
-        let margin_before = margin(
-            default_margin,
-            previous_end.map(|end| first_start.saturating_sub(end)),
-        );
-        let margin_after = margin(
-            default_margin,
-            next_start.map(|start| start.saturating_sub(last_end)),
-        );
-        let start = first_start
-            .saturating_sub(margin_before)
-            .min(total)
-            .max(cursor);
-        let end = last_end.saturating_add(margin_after).min(total);
+        let (start, end) = candidate_range(phrases, index, source_frames, sample_rate, cursor);
         if start >= end {
             continue;
         }
@@ -84,6 +61,75 @@ pub fn plan_segments(
         segments.push(PlannedSegment::Source(span(cursor, total)));
     }
     segments
+}
+
+/// `phrases[index]` のレンダリングの範囲 (のりしろを含む)。 `plan_segments` が `Render` にする範囲と同じ値を返す。
+/// `index` のフレーズが手で直した値を持たなくても、持つとみなして範囲を求める。 範囲が空になるときは空の範囲、
+/// `index` が `phrases` の外のときは `[0, 0)` を返す。
+pub fn phrase_render_range(
+    phrases: &[Arc<Phrase>],
+    index: usize,
+    source_frames: FrameCount,
+    sample_rate: u32,
+) -> SourceRange {
+    if index >= phrases.len() {
+        return span(0, 0);
+    }
+    // `plan_segments` と同じく、手で直した値を持つ前のフレーズの終わりまでを使い済みとして数える
+    let mut cursor = 0u64;
+    for (previous, phrase) in phrases.iter().enumerate().take(index) {
+        if !phrase.notes().iter().any(Note::has_render_edit) {
+            continue;
+        }
+        let (start, end) = candidate_range(phrases, previous, source_frames, sample_rate, cursor);
+        if start < end {
+            cursor = end;
+        }
+    }
+    let (start, end) = candidate_range(phrases, index, source_frames, sample_rate, cursor);
+    if start < end {
+        span(start, end)
+    } else {
+        span(start, start)
+    }
+}
+
+/// `phrases[index]` の範囲 `(start, end)` (のりしろを含む)。 `cursor` はそれまでの計画の終わりで、
+/// 範囲の始まりはこれ以上に保つ。 範囲が空 (`start >= end`) のこともある。
+fn candidate_range(
+    phrases: &[Arc<Phrase>],
+    index: usize,
+    source_frames: FrameCount,
+    sample_rate: u32,
+    cursor: u64,
+) -> (u64, u64) {
+    let total = source_frames.0;
+    let default_margin = u64::from(sample_rate) * 20 / 1000;
+    let notes = phrases[index].notes();
+    let first_start = notes.first().map_or(0, |note| note.src.start.0);
+    let last_end = notes.last().map_or(0, |note| note.src.end.0);
+    let previous_end = index
+        .checked_sub(1)
+        .and_then(|previous| phrases[previous].notes().last())
+        .map(|note| note.src.end.0);
+    let next_start = phrases
+        .get(index + 1)
+        .and_then(|next| next.notes().first())
+        .map(|note| note.src.start.0);
+    let margin_before = margin(
+        default_margin,
+        previous_end.map(|end| first_start.saturating_sub(end)),
+    );
+    let margin_after = margin(
+        default_margin,
+        next_start.map(|start| start.saturating_sub(last_end)),
+    );
+    let start = first_start
+        .saturating_sub(margin_before)
+        .min(total)
+        .max(cursor);
+    let end = last_end.saturating_add(margin_after).min(total);
+    (start, end)
 }
 
 /// のりしろのフレーム数。 隣のフレーズまでの間 `gap` の半分と `default_margin` の小さい方。
@@ -499,5 +545,91 @@ mod tests {
             ]
         );
         assert_tiles(&segments, TOTAL);
+    }
+
+    /// `plan_segments` が `Render` にする各フレーズについて、`phrase_render_range` が同じ範囲を返す。
+    /// 返り値は確かめたフレーズの数。
+    fn assert_ranges_match_plan(phrases: &[Arc<Phrase>]) -> usize {
+        let segments = plan(phrases);
+        let mut checked = 0;
+        for segment in &segments {
+            let PlannedSegment::Render {
+                phrase: rendered,
+                range: planned,
+            } = segment
+            else {
+                continue;
+            };
+            let index = phrases
+                .iter()
+                .position(|candidate| Arc::ptr_eq(candidate, rendered))
+                .unwrap();
+            assert_eq!(
+                phrase_render_range(phrases, index, FrameCount(TOTAL), RATE),
+                *planned,
+                "phrase {index}: {segments:?}"
+            );
+            checked += 1;
+        }
+        checked
+    }
+
+    #[test]
+    fn phrase_render_range_matches_plan_segments() {
+        // 隙間が 40 ms (1920) 未満: のりしろは隙間の半分
+        let close = [
+            phrase(vec![edited(100_000, 110_000)]),
+            phrase(vec![edited(110_500, 120_000)]),
+            phrase(vec![edited(121_001, 130_000)]),
+        ];
+        assert_eq!(assert_ranges_match_plan(&close), 3);
+        // 隙間が 0 (接している)
+        let touching = [
+            phrase(vec![edited(100_000, 110_000)]),
+            phrase(vec![edited(110_000, 120_000)]),
+        ];
+        assert_eq!(assert_ranges_match_plan(&touching), 2);
+        // 編集したフレーズが続く。 間に編集していないフレーズがあるときと、音源の端に近いとき
+        let consecutive = [
+            phrase(vec![edited(100, 5_000)]),
+            phrase(vec![edited(5_900, 20_000)]),
+            phrase(vec![note(20_500, 30_000)]),
+            phrase(vec![edited(31_000, 40_000)]),
+            phrase(vec![edited(200_000, 210_000)]),
+            phrase(vec![edited(479_000, 479_900)]),
+        ];
+        assert_eq!(assert_ranges_match_plan(&consecutive), 5);
+    }
+
+    #[test]
+    fn phrase_render_range_of_an_unedited_phrase_and_of_a_missing_index() {
+        let phrases = [
+            phrase(vec![edited(100_000, 110_000)]),
+            phrase(vec![note(111_000, 120_000)]),
+        ];
+        // 編集していないフレーズも、編集していたときの範囲を返す (表示が使う)
+        assert_eq!(
+            phrase_render_range(&phrases, 1, FrameCount(TOTAL), RATE),
+            range(110_500, 120_960)
+        );
+        assert_eq!(
+            phrase_render_range(&phrases, 2, FrameCount(TOTAL), RATE),
+            range(0, 0)
+        );
+    }
+
+    #[test]
+    fn phrase_render_range_starts_after_the_end_of_the_previous_rendered_range() {
+        // 重なったフレーズ (`plan_segments` はデバッグビルドで拒むが、この関数は拒まない)。
+        // 前のフレーズの範囲は 99_040..110_000 (隙間 0 でのりしろ 0)。 後ろのフレーズの範囲の始まりは、
+        // 自分の始まり (105_000) ではなく、前の範囲の終わり (110_000) に保たれる
+        let phrases = [
+            phrase(vec![edited(100_000, 110_000)]),
+            phrase(vec![edited(105_000, 120_000)]),
+        ];
+        assert_eq!(
+            phrase_render_range(&phrases, 1, FrameCount(TOTAL), RATE),
+            range(110_000, 120_960)
+        );
     }
 }

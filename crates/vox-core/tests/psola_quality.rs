@@ -31,11 +31,13 @@ use std::f64::consts::PI;
 use rayon::prelude::*;
 use vox_analysis::{AnalysisProgress, F0Estimator, Pyin};
 use vox_model::{
-    AnalysisFrames, AnalysisHash, Cents, FrameClass, FrameCount, Layered, Note, NoteId, OutputSpan,
-    Phrase, PitchMarks, SourceFrame, SourceHash, SourceRange, TimingLayers, TrackFrame,
+    AnalysisFrames, AnalysisHash, Cents, CurveOverride, CurveSpan, FrameClass, FrameCount, Layered,
+    Note, NoteId, OutputSpan, Phrase, PitchMarks, SourceFrame, SourceHash, SourceRange,
+    TimingLayers, TrackFrame,
 };
 use vox_render::{
     PhraseRenderInput, PsolaRenderer, SourceSamples, VoiceRenderer, target_pitch_curve,
+    target_pitch_curve_in,
 };
 use vox_testkit::{formant_envelope_db, formant_voice};
 
@@ -953,5 +955,98 @@ fn a_boundary_between_notes_has_no_pitch_step() {
         F0_LIMIT,
         "セント",
     );
+    report.finish();
+}
+
+/// 描いたカーブの区間の始まりと終わり (母音の始まりの 0.25 秒後から 0.75 秒後。 どちらも `HOP` の倍数)。
+const DRAWN_START: usize = LEAD + 12_000;
+const DRAWN_END: usize = LEAD + 36_000;
+/// 描いた区間の両端のつなぎの長さ (30 ms)。
+const DRAWN_EDGE: usize = 1_440;
+
+/// 描いた区間の点 (元音源時刻, 有効な中心音高からの相対値)。 `HOP` ごとに、+100 セントを中心にした
+/// ±100 セント・周期 0.5 秒の正弦波を置く。 区間の中で音高が動くので、音高が動く音を測れることも確かめる。
+fn drawn_points() -> Vec<(SourceFrame, Cents)> {
+    (DRAWN_START..=DRAWN_END)
+        .step_by(HOP)
+        .map(|time| {
+            let local = (time - DRAWN_START) as f64 / f64::from(RATE);
+            (
+                SourceFrame(time as u64),
+                Cents(100.0 + 100.0 * (2.0 * PI * 2.0 * local).sin()),
+            )
+        })
+        .collect()
+}
+
+/// 描いた区間の中の音高 (セント): 中心音高の有効値 `center` + 点の間を線形に補間した相対値。
+fn drawn_pitch(center: f64, time: f64) -> f64 {
+    let points = drawn_points();
+    let index = points
+        .partition_point(|(frame, _)| frame.0 as f64 <= time)
+        .clamp(1, points.len() - 1);
+    let ((from_time, from), (to_time, to)) = (points[index - 1], points[index]);
+    let ratio = (time - from_time.0 as f64) / (to_time.0 - from_time.0) as f64;
+    center + from.0 + (to.0 - from.0) * ratio
+}
+
+/// CD6 (f055): 描いたカーブを持つ音符を `PsolaRenderer` で直接レンダリングすると、描いた区間の中 (両端から 30 ms を除く)
+/// で、変換後の F0 と描いた値の差の絶対値の中央値が 5 セント以下 (R1 と同じ測り方)。 目標の音高も、描いた値
+/// (中心音高の有効値 + 相対値) に 1e-9 セント以内で等しい。
+///
+/// 描いた区間は元の音高 (一定、またはビブラート) と違う音高を持つ。 中心音高に手で直した値がある音符 (+100) でも、
+/// 描いた値は有効な中心音高からの相対値になる。
+#[test]
+fn cd6_drawn_span_meets_the_f0_limit() {
+    let mut report = Report::default();
+    for (name, kind, shift) in [
+        ("100 Hz", Kind::Steady(100.0), 0.0),
+        ("220 Hz", Kind::Steady(220.0), 0.0),
+        ("400 Hz", Kind::Steady(400.0), 0.0),
+        ("ビブラート", Kind::Vibrato, 0.0),
+        ("ビブラート 中心 +100", Kind::Vibrato, 100.0),
+    ] {
+        let fixture = mono_fixture(kind);
+        let mut drawn = shifted(note(kind, 1, LEAD, VOWEL_END), shift);
+        let span = CurveSpan::new(drawn_points()).expect("点が 2 つ以上で、時刻が狭義に増える");
+        drawn.curve_override =
+            Some(CurveOverride::new(vec![span], drawn.src).expect("区間が音符の中にある"));
+        let center = kind.center() + shift;
+        let phrase = phrase(vec![drawn]);
+        let frames: Vec<usize> = (0..TOTAL / HOP)
+            .filter(|i| (DRAWN_START + DRAWN_EDGE..=DRAWN_END - DRAWN_EDGE).contains(&(i * HOP)))
+            .collect();
+        assert_eq!(frames.len(), 89, "判定のフレームの数");
+        // 目標の音高が、描いた値 (リテラルの式) になる
+        let curve = target_pitch_curve_in(
+            &phrase,
+            &fixture.frames,
+            range(LEAD - MARGIN, VOWEL_END + MARGIN),
+        );
+        for &frame in &frames {
+            let expected = drawn_pitch(center, (frame * HOP) as f64);
+            let actual = curve[frame].expect("有声").0;
+            assert!(
+                (actual - expected).abs() < 1e-9,
+                "[{name}] フレーム {frame}: 目標 {actual} != 描いた値 {expected}"
+            );
+        }
+        // 変換後の F0 が、その目標に従う。 期待値は、元の音高と描いた区間をつないだリテラルの式
+        let pitch = |time: f64| {
+            if (DRAWN_START as f64..=DRAWN_END as f64).contains(&time) {
+                drawn_pitch(center, time)
+            } else {
+                kind.pitch(time) + shift
+            }
+        };
+        let output = render(&fixture, &phrase);
+        let f0 = f0_error_median(&output[0], &pitch, &frames);
+        report.check(
+            &format!("[CD6 {name}] F0 と描いた値の差の中央値"),
+            f0,
+            F0_LIMIT,
+            "セント",
+        );
+    }
     report.finish();
 }

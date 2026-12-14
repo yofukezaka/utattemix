@@ -893,6 +893,100 @@ fn va2_ninety_nine_and_one_hundred_one_percent_render() {
     }
 }
 
+// ---- CD9 (f055): 描いたカーブを消した後の再生 ----
+
+/// CD9: 描いたカーブを消すと、ほかに編集値がなければ、再生の出力が元の音とビット単位で同じになり、レンダリングのジョブは出ない。
+/// 描いたカーブを持つ音符が 0 個のときは、何も変わらない (`apply` は `false`)。 ジョブを出し直さないことを確かめるので、
+/// 描いたときのジョブの結果が届くまで待ってから基準を取る (VA2 と同じ。 待たないと、範囲の重なるジョブが出ず、誤って合格する)。
+#[test]
+fn cd9_clearing_curves_plays_the_source() {
+    let tmp = TempDir::new("null");
+    let (mut loaded, source, ids) = load_analyzed_two_notes(&tmp, "cd9.wav");
+    let track = loaded.track;
+    let note = loaded.session.document().tracks()[0]
+        .analysis
+        .as_ref()
+        .expect("解析の結果がある")
+        .phrases
+        .iter()
+        .flat_map(|phrase| phrase.notes().iter())
+        .find(|note| note.id == ids[0])
+        .expect("音符がある")
+        .clone();
+    // 点は、音符の中に収まる、`HOP` (240) の倍数の時刻。 音高は、音符の解析値より 300 セント高い一定の値
+    let first = note.src.start.0.div_ceil(240) * 240 + 2400;
+    let last = note.src.end.0 / 240 * 240 - 2400;
+    assert!(last > first + 4800, "音符が短い: {first}..{last}");
+    let points: Vec<_> = (first..=last)
+        .step_by(240)
+        .map(|frame| {
+            (
+                vox_model::SourceFrame(frame),
+                vox_model::Cents(note.center.base.0 + 300.0),
+            )
+        })
+        .collect();
+    let clear = Command::ClearNoteCurves {
+        track,
+        notes: vec![ids[0]],
+    };
+
+    // 描いたカーブを持つ音符が 0 個: 消せない。 ジョブは出ない
+    assert!(!loaded.session.apply(clear.clone()), "消すものがない");
+    assert_plays_the_source_without_rendering(&mut loaded, &source);
+
+    // 描く: 音を作り直すジョブが出る。 その結果が届くまで待ち、出力が音源と違うことを確かめる
+    assert!(loaded.session.apply(Command::DrawNoteCurve {
+        track,
+        note: ids[0],
+        points,
+    }));
+    loaded.pump();
+    assert!(
+        loaded.session.render_jobs_started_for_test() >= 1,
+        "描くと作り直す"
+    );
+    let deadline = std::time::Instant::now() + crate::test_support::WAIT_LIMIT;
+    while loaded.session.render_results_received_for_test()
+        < loaded.session.render_jobs_started_for_test()
+    {
+        loaded.session.poll();
+        assert!(std::time::Instant::now() < deadline, "ジョブが終わらない");
+        std::thread::yield_now();
+    }
+    loaded.pump();
+    // 待った後の値を基準にする (待つ間に、結果を受けて出るジョブがあっても、消した後に増えないことを確かめる)
+    let jobs_after_drawing = loaded.session.render_jobs_started_for_test();
+    let drawn = loaded.play_from_the_start(100, 0);
+    assert!(
+        first_mismatch(&drawn.left, &source).is_some(),
+        "描いた後の出力は、音源と違う"
+    );
+
+    // 消す: ジョブは増えず、再生の出力は音源とビット単位で同じ
+    assert!(loaded.session.apply(clear.clone()), "描いたカーブを消す");
+    loaded.pump();
+    assert_eq!(
+        loaded.session.render_jobs_started_for_test(),
+        jobs_after_drawing,
+        "消してもジョブを出さない"
+    );
+    assert!(
+        loaded.session.document().tracks()[0]
+            .analysis
+            .as_ref()
+            .expect("解析の結果がある")
+            .phrases
+            .iter()
+            .flat_map(|phrase| phrase.notes())
+            .all(|note| note.curve_override.is_none() && !note.has_manual_edit()),
+        "描いたカーブも手動編集もない"
+    );
+    assert_plays_the_source(&mut loaded, &source);
+    // もう消すものがない
+    assert!(!loaded.session.apply(clear), "消すものがない");
+}
+
 // ---- P12 (f046): ピッチマークを求めた後の再生 ----
 
 #[test]

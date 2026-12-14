@@ -156,6 +156,9 @@ pub struct VocalEditorState {
     pub show_curve: bool,
     /// 「半音に合わせる」(右ペインの「詳細」の「音符」の欄)。 アプリを起動するたびに ON。 ドキュメントの差し替えでは変えない。
     pub snap_to_semitone: bool,
+    /// 「カーブを描く」(右ペインの「詳細」の「音符」の欄)。 起動時は OFF。 保存しない。 右ペインを「ガイド」にすると OFF に戻る。
+    /// ドキュメントの差し替えでは変えない。
+    pub draw_curve: bool,
     last_target: Option<TrackId>,
     last_had_notes: bool,
     recenter_pending: bool,
@@ -167,6 +170,7 @@ impl VocalEditorState {
             axis: PitchAxis::new(),
             show_curve: true,
             snap_to_semitone: true,
+            draw_curve: false,
             last_target: None,
             last_had_notes: false,
             recenter_pending: false,

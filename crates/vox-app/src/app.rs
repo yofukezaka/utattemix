@@ -601,10 +601,13 @@ impl VoxApp {
                     &mut self.inspector,
                 );
                 let scales = self.scale_view();
+                let draw_curve_enabled = self.target_has_notes();
                 let scale_sliders = note_section::show(
                     ui,
                     section_rect,
                     &mut self.vocal_editor.snap_to_semitone,
+                    &mut self.vocal_editor.draw_curve,
+                    draw_curve_enabled,
                     &scales,
                 );
                 self.layout.inspector = Some(rects.content);
@@ -619,6 +622,9 @@ impl VoxApp {
             SidePaneMode::Guide => {
                 // 「詳細」から「ガイド」に切り替えたら、入力中の欄は確定する
                 self.inspector.commit_pending(&mut self.session);
+                // 見えない「カーブを描く」を残さない。 右ペインの「ガイド」への切り替え (見出しと「表示」メニュー。 どちらも右ペインを
+                // 出す) は、すべてこの腕を通る
+                self.vocal_editor.draw_curve = false;
                 let cover = guide::cover_vocal_step(&self.session, self.selection.track);
                 // 閉じる処理の最中は、「トラック」>「歌ってみたボーカルを読み込む…」と同じく読み込みを始めない
                 let load_enabled = !self.flow.closing;
@@ -723,6 +729,7 @@ impl VoxApp {
         let frames = analysis.and_then(|analysis| self.session.analysis_frames(&analysis.frames));
         let analysis_view = analysis.zip(source).map(|(analysis, source)| AnalysisView {
             timebase: TrackTimebase::new(source.sample_rate, track.offset),
+            source_frames: source.frames,
             analysis,
             frames: frames.as_deref(),
         });
@@ -781,6 +788,7 @@ impl VoxApp {
         }
         let state = NoteMenuState {
             can_reset_pitch: notes.iter().any(|note| note.has_manual),
+            can_clear_curves: self.can_clear_selected_curves(),
             // 「ここで分割」は、開いたときに決めた分割を、今の版に試しに適用できるときだけ有効 (表示が動いても変わらない。
             // Undo などで文書が変わると無効になる)
             can_split: open
@@ -813,6 +821,9 @@ impl VoxApp {
                         notes: notes.iter().map(|note| note.id).collect(),
                     });
                 }
+            }
+            NoteMenuAction::ClearCurves => {
+                self.clear_selected_curves();
             }
             NoteMenuAction::SplitHere => {
                 if let Some((track, note, at)) = open.split {

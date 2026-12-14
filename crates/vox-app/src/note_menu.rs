@@ -2,12 +2,11 @@
 //!
 //! 1. 「ここで分割」「結合」 (f053)
 //! 2. 区切り
-//! 3. 「音高を元に戻す」 (本 feature)、「描いたカーブを消す」 (f055)
+//! 3. 「音高を元に戻す」 (f052)、「描いたカーブを消す」 (本 feature)
 //! 4. 区切り
 //! 5. 「無音にする」「無音を解除」 (f053)
 //!
-//! 項目のない区切りは描かない (`Groups`)。 f053・f055 は、`show` の中の該当する番号の組に項目を足す。 開く・閉じる・
-//! 位置は呼ぶ側 (`VoxApp::show_note_menu`) が持ち、ここは中身だけを描く。
+//! 項目のない区切りは描かない (`Groups`)。 開く・閉じる・位置は呼ぶ側 (`VoxApp::show_note_menu`) が持ち、ここは中身だけを描く。
 
 use eframe::egui::Ui;
 
@@ -18,6 +17,8 @@ use crate::menu_items;
 pub enum NoteMenuAction {
     /// 「音高を元に戻す」: 選んだ音符すべての手動の中心音高を消す。
     ResetPitch,
+    /// 「描いたカーブを消す」: 選んだ音符すべての描いたカーブ (`curve_override`) を消す。
+    ClearCurves,
     /// 「ここで分割」: メニューを開いた位置で音符を分割する。
     SplitHere,
     /// 「結合」: 選んだ音符のうち、接して並ぶ列を 1 つにまとめる。
@@ -33,6 +34,8 @@ pub enum NoteMenuAction {
 pub struct NoteMenuState {
     /// 選んだ音符のどれかが手動の中心音高 (`center.manual`) を持つか (「音高を元に戻す」の有効)。
     pub can_reset_pitch: bool,
+    /// 選んだ音符のどれかが描いたカーブ (`curve_override`) を持つか (「描いたカーブを消す」の有効)。
+    pub can_clear_curves: bool,
     /// メニューを開いた位置で音符を分割できるか (「ここで分割」の有効)。
     pub can_split: bool,
     /// 選んだ音符を結合できるか (「結合」の有効)。
@@ -88,11 +91,15 @@ pub fn show(ui: &mut Ui, state: NoteMenuState) -> Option<NoteMenuAction> {
         action = Some(NoteMenuAction::Merge);
     }
 
-    // 3. 「音高を元に戻す」 (f055 は「描いたカーブを消す」をここに足す)
+    // 3. 「音高を元に戻す」「描いたカーブを消す」
     groups.begin_group();
     groups.before_item(ui);
     if menu_items::item(ui, "音高を元に戻す", state.can_reset_pitch, None) {
         action = Some(NoteMenuAction::ResetPitch);
+    }
+    groups.before_item(ui);
+    if menu_items::item(ui, "描いたカーブを消す", state.can_clear_curves, None) {
+        action = Some(NoteMenuAction::ClearCurves);
     }
 
     // 5. 「無音にする」「無音を解除」

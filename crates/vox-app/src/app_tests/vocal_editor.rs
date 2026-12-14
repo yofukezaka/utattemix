@@ -694,7 +694,7 @@ fn e4_a_note_with_confidence_one_half_has_a_solid_outline_and_one_below_is_weak_
 
 // ---- E5: ピッチカーブ ----
 
-fn curve_paths(fixture: &Fixture) -> Vec<PathShape> {
+pub(super) fn curve_paths(fixture: &Fixture) -> Vec<PathShape> {
     fixture
         .path_shapes()
         .into_iter()

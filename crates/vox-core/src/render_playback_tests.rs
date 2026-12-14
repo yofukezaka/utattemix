@@ -1,4 +1,5 @@
-//! f048 (再生をセグメントの列にしてレンダリングする) の検証項目 S1〜S8、S12、S16 のテスト。
+//! f048 (再生をセグメントの列にしてレンダリングする) の検証項目 S1〜S8、S12、S16 のテストと、f055 (ピッチカーブの
+//! 描き直し) の検証項目 CD7・CD8・CD15 の再生のテスト。
 //!
 //! 3 つのフレーズ (それぞれ 2 音符の母音) を持つ歌ってみたボーカルを読み込み、テストが解析のフレームの値とピッチマークを
 //! セッションに入れ、編集値を持つ版を `push_version_for_test` と `notify_playback_for_test` で作る。 出力は偽のデバイスの
@@ -12,12 +13,12 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
-use vox_analysis::PITCH_MARK_METHOD_VERSION;
+use vox_analysis::{AnalysisProgress, F0Estimator, PITCH_MARK_METHOD_VERSION, Pyin};
 use vox_engine::{PlaybackSegment, SegmentContent};
 use vox_model::{
-    AnalysisFrames, AnalysisHash, Cents, FrameClass, FrameCount, Layered, Note, NoteId, OutputSpan,
-    Phrase, PitchMarks, SourceFrame, SourceHash, SourceRange, TimingLayers, TrackFrame,
-    VocalAnalysis,
+    AnalysisFrames, AnalysisHash, Cents, CurveOverride, CurveSpan, FrameClass, FrameCount, Layered,
+    Note, NoteId, OutputSpan, Phrase, PitchMarks, SourceFrame, SourceHash, SourceRange,
+    TimingLayers, TrackFrame, VocalAnalysis,
 };
 use vox_render::{PhraseRenderInput, PsolaRenderer, RenderedSegment, SourceSamples, VoiceRenderer};
 use vox_testkit::{formant_voice, noise, wav_f32};
@@ -2218,4 +2219,476 @@ fn va8_dragging_a_scale_replaces_the_phrase_each_time_a_job_finishes() {
     rig.assert_plays(100, &expected_180, "離した後");
     assert_eq!(rig.started(), 2);
     assert!(rig.events.is_empty());
+}
+
+// ---- f055: 描いたカーブが再生の音に反映される (CD7・CD8・CD15) ----
+
+/// 音符 `id` に、描いたカーブを持たせる。 `spans` は区間ごとの (元音源時刻, 有効な中心音高からの相対値) の列。
+fn curved(id: u64, spans: Vec<Vec<(u64, f64)>>) -> impl Fn(Note) -> Note {
+    move |mut note| {
+        if note.id == NoteId(id) {
+            let spans = spans
+                .iter()
+                .map(|points| {
+                    CurveSpan::new(
+                        points
+                            .iter()
+                            .map(|&(frame, relative)| (SourceFrame(frame), Cents(relative)))
+                            .collect(),
+                    )
+                    .expect("点が 2 つ以上で、時刻が狭義に増える")
+                })
+                .collect();
+            note.curve_override =
+                Some(CurveOverride::new(spans, note.src).expect("区間が音符の中にある"));
+        }
+        note
+    }
+}
+
+/// `from` から `to` まで (含む) の `HOP` ごとの時刻に、同じ値 `value` を置いた点の列。
+fn flat_line<T: Copy>(from: u64, to: u64, value: T) -> Vec<(u64, T)> {
+    (from..=to)
+        .step_by(HOP)
+        .map(|frame| (frame, value))
+        .collect()
+}
+
+/// 音高の絶対値 (セント) の点の列を、`DrawNoteCurve` の `points` にする。
+fn draw_points(line: &[(u64, f64)]) -> Vec<(SourceFrame, Cents)> {
+    line.iter()
+        .map(|&(frame, cents)| (SourceFrame(frame), Cents(cents)))
+        .collect()
+}
+
+/// レンダリングの範囲を記録して、`PsolaRenderer` で描くレンダラー。 フレーズのジョブが出た回数を、範囲で数える。
+struct RangeRecordingRenderer {
+    ranges: Mutex<Vec<SourceRange>>,
+}
+
+impl RangeRecordingRenderer {
+    fn new() -> Arc<RangeRecordingRenderer> {
+        Arc::new(RangeRecordingRenderer {
+            ranges: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// 範囲が `range` のジョブの数。
+    fn jobs_for(&self, range: SourceRange) -> usize {
+        self.ranges
+            .lock()
+            .expect("ロック")
+            .iter()
+            .filter(|recorded| **recorded == range)
+            .count()
+    }
+}
+
+impl VoiceRenderer for RangeRecordingRenderer {
+    fn method(&self) -> &'static str {
+        "range-recording-1"
+    }
+
+    fn render(&self, input: &PhraseRenderInput<'_>) -> RenderedSegment {
+        self.ranges.lock().expect("ロック").push(input.range);
+        PsolaRenderer.render(input)
+    }
+}
+
+struct Quiet;
+
+impl AnalysisProgress for Quiet {
+    fn report(&self, _fraction: f64) {}
+    fn is_cancelled(&self) -> bool {
+        false
+    }
+}
+
+/// `samples` を `Pyin` で測った、解析のフレーム (ホップ 240) ごとの F0 (セント)。 有声でないフレームは `None`。
+fn measure_f0(samples: &[f32]) -> Vec<Option<f64>> {
+    let track = Pyin::new()
+        .estimate(samples, RATE, &Quiet)
+        .expect("キャンセルしない");
+    assert_eq!(track.hop().0, HOP as u64);
+    track
+        .frames()
+        .iter()
+        .map(|frame| frame.f0.map(|cents| cents.0))
+        .collect()
+}
+
+/// 測定した F0 `measured` の、時刻が `center ± half` のフレームの、時刻が続く有声の測定点どうしの F0 の差の絶対値の最大
+/// (セント) と、窓の中のフレームの数、そのうち有声のフレームの数を返す。 有声でないフレームは飛ばし、その前後の有声の値を
+/// 比べる (段差をまたぐフレームを `Pyin` が有声と判定しなくても、段差の組を除かない)。
+fn largest_f0_step(measured: &[Option<f64>], center: usize, half: usize) -> (f64, usize, usize) {
+    let window: Vec<Option<f64>> = (0..measured.len())
+        .filter(|frame| (frame * HOP).abs_diff(center) <= half)
+        .map(|frame| measured[frame])
+        .collect();
+    let voiced: Vec<f64> = window.iter().copied().flatten().collect();
+    let largest = voiced
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]).abs())
+        .fold(0.0_f64, f64::max);
+    (largest, window.len(), voiced.len())
+}
+
+/// `center` の前後 30 ms (1440 サンプル。 13 フレーム) の F0 に段差がないことを確かめる: 時刻が続く有声の測定点どうしの差の
+/// 最大が 200 セントより小さく、窓の中の 13 フレームがすべて有声と判定されている (段差は、`Pyin` が有声と判定しない
+/// フレームを作りやすいので、有声でないフレームがあれば、差の最大が小さくても落とす)。
+#[track_caller]
+fn assert_no_f0_step(measured: &[Option<f64>], center: usize, what: &str) {
+    let (largest, frames, voiced) = largest_f0_step(measured, center, 1_440);
+    println!(
+        "[{what}] 隣り合う有声の測定点の差の最大 {largest:.1} セント (窓 {frames} フレームのうち有声 {voiced})"
+    );
+    assert!(largest < 200.0, "{what}: F0 の差の最大 {largest} セント");
+    assert_eq!(frames, 13, "{what}: 窓のフレームの数");
+    assert_eq!(voiced, 13, "{what}: 窓の中の有声のフレームの数");
+}
+
+/// 測定した F0 `measured` の、時刻が `from..=to` の有声のフレームの中央値 (セント)。 有声のフレームが 5 つ未満なら panic する。
+#[track_caller]
+fn median_f0(measured: &[Option<f64>], from: usize, to: usize) -> f64 {
+    let mut values: Vec<f64> = (0..measured.len())
+        .filter(|frame| (from..=to).contains(&(frame * HOP)))
+        .filter_map(|frame| measured[frame])
+        .collect();
+    assert!(
+        values.len() >= 5,
+        "有声のフレームが少ない: {}",
+        values.len()
+    );
+    values.sort_by(f64::total_cmp);
+    values[values.len() / 2]
+}
+
+impl Rig {
+    /// 出したジョブがすべて結果を届けるまで待つ。 動いているジョブがあると、範囲の重なる新しいジョブは出ないので、
+    /// ジョブの数を確かめる前に使う。 出したジョブの数は、待つたびに読み直す。
+    #[track_caller]
+    fn wait_jobs_finished(&mut self) {
+        self.wait_until("ジョブの結果", |session| {
+            session.render_results_received_for_test() >= session.render_jobs_started_for_test()
+        });
+    }
+}
+
+/// 解析結果のあるドキュメント (編集値なし) の `Rig`。 レンダラーは範囲を記録する。
+fn recording_rig(tmp: &TempDir, phrases: Vec<Arc<Phrase>>) -> (Rig, Arc<RangeRecordingRenderer>) {
+    let mut rig = Rig::new(tmp);
+    let renderer = RangeRecordingRenderer::new();
+    rig.loaded
+        .session
+        .set_voice_renderer_for_test(renderer.clone());
+    rig.insert_marks();
+    rig.show(phrases);
+    (rig, renderer)
+}
+
+/// B の音符 (識別子 3、`[19200, 24000)`) の、描いたカーブの区間 (母音の中。 点は `HOP` の倍数)。
+const DRAW_FROM: u64 = 19_920;
+const DRAW_TO: u64 = 23_040;
+
+#[test]
+fn cd8_a_curve_only_phrase_renders_and_same_curves_reuse_the_result() {
+    let tmp = TempDir::new("render-playback");
+    let (mut rig, renderer) = recording_rig(&tmp, phrases_with(|note| note));
+    let track = rig.loaded.track;
+    // 描く値は、音符の中心音高 (`PITCH`) より 200 セントと 400 セント高い一定の値。 相対値で書いた期待値の版も作る
+    let draw = |cents: f64| Command::DrawNoteCurve {
+        track,
+        note: NoteId(3),
+        points: draw_points(&flat_line(DRAW_FROM, DRAW_TO, PITCH + cents)),
+    };
+    let expected_a = rig.expected_b(&phrases_with(curved(
+        3,
+        vec![flat_line(DRAW_FROM, DRAW_TO, 200.0)],
+    )));
+    let expected_b = rig.expected_b(&phrases_with(curved(
+        3,
+        vec![flat_line(DRAW_FROM, DRAW_TO, 400.0)],
+    )));
+    assert_differs(&expected_a, &expected_b);
+    assert_differs(&expected_a, &rig.samples);
+    assert_differs(&expected_b, &rig.samples);
+    rig.assert_plays_the_source("描く前");
+    assert_eq!(rig.started(), 0, "前提: ジョブはない");
+
+    // 1. カーブ A を描くと、描いたカーブだけを持つフレーズがレンダリングされる
+    assert!(rig.loaded.session.apply(draw(200.0)));
+    assert_eq!(rig.started(), 1, "A を描くとジョブが出る");
+    rig.wait_jobs_finished();
+    rig.wait_rendered(&[B_RANGE]);
+    rig.assert_plays(100, &expected_a, "A を描いた後");
+    assert_eq!(renderer.jobs_for(B_RANGE), 1);
+
+    // 2. カーブ B を描く。 キャッシュキーが違うので、ジョブが増える
+    assert!(rig.loaded.session.apply(draw(400.0)));
+    assert_eq!(rig.started(), 2, "B を描くとジョブが増える");
+    rig.wait_jobs_finished();
+    rig.assert_plays(100, &expected_b, "B を描いた後");
+    assert_eq!(renderer.jobs_for(B_RANGE), 2);
+
+    // 3. Undo で A に戻す。 A の結果はキャッシュにあるので、ジョブは増えない
+    assert!(rig.loaded.session.undo());
+    rig.settle();
+    assert_eq!(rig.started(), 2, "A に戻してもジョブは増えない");
+    rig.assert_plays(100, &expected_a, "A に戻した後");
+    assert_eq!(renderer.jobs_for(B_RANGE), 2);
+    assert!(rig.events.is_empty());
+}
+
+/// CD7 (再生の出力の部分): 描いた区間がフレーズの最後の音符の終わりまであり、その先も有声が続くとき、レンダリングの
+/// 範囲の端の前後 30 ms で、再生の出力の F0 の隣り合う測定点の差が 200 セントより小さい。 足りない分のつなぎは、
+/// 描いた区間の内側に入る (範囲の端に最も近い測定点が元の F0 にそろう)。
+///
+/// フレーズは、母音 A (`[4800, 14400)`) の前半の音符 (識別子 1、`[4800, 9600)`) だけを持つ。 後半の有声の区間は、
+/// どのフレーズにもなく、音源のまま鳴る。 レンダリングの範囲は `[3840, 10560)` で、描いた区間の最後の点 (9360) から範囲の
+/// 最後のサンプル (10559) まで 1199 サンプル (30 ms の 1440 サンプルより短い)。
+#[test]
+fn cd7_range_edge_has_no_step_in_playback() {
+    const RANGE_END: usize = 10_560;
+    let tmp = TempDir::new("render-playback");
+    let first_half = |note: &Note| note.id == NoteId(1);
+    let phrases: Vec<Arc<Phrase>> = phrases_with(|note| note)
+        .iter()
+        .enumerate()
+        .map(|(index, phrase)| {
+            if index == 0 {
+                let notes = phrase.notes().iter().filter(|n| first_half(n)).cloned();
+                Arc::new(Phrase::new(notes.collect()).expect("順に並んだ音符"))
+            } else {
+                Arc::clone(phrase)
+            }
+        })
+        .collect();
+    let (mut rig, _renderer) = recording_rig(&tmp, phrases);
+    let track = rig.loaded.track;
+    let drawn_from = 5_280;
+    let drawn_to = 9_360;
+    // 描く値は、中心音高より 300 セント高い一定の値
+    assert!(rig.loaded.session.apply(Command::DrawNoteCurve {
+        track,
+        note: NoteId(1),
+        points: draw_points(&flat_line(drawn_from, drawn_to, PITCH + 300.0)),
+    }));
+    assert_eq!(rig.started(), 1, "描くとジョブが出る");
+    rig.wait_jobs_finished();
+    let a_range = span_of(3_840, RANGE_END as u64);
+    rig.wait_rendered(&[a_range]);
+    let output = rig.loaded.play_from_the_start(100, 0);
+    // 前提: 範囲の端の前後で、出力は元の音と、範囲の中で違い、範囲の外で同じ
+    let rendered = &output.left[3_840..RANGE_END];
+    assert!(
+        rendered
+            .iter()
+            .zip(&rig.samples[3_840..RANGE_END])
+            .any(|(a, b)| a.to_bits() != b.to_bits()),
+        "範囲の中は、描いたカーブでレンダリングされている"
+    );
+    assert_bit_identical(
+        &output.left[RANGE_END..],
+        &rig.samples[RANGE_END..],
+        "範囲の外は元の音",
+    );
+    let measured = measure_f0(&output.left);
+    // 描いた区間の中 (つなぎの外) は、描いた値 (中心音高 + 300 セント) で鳴る
+    let drawn_f0 = median_f0(&measured, 6_240, 8_400);
+    println!(
+        "[CD7 描いた区間] F0 の中央値 {drawn_f0:.1} (期待 {})",
+        PITCH + 300.0
+    );
+    assert!(
+        (drawn_f0 - (PITCH + 300.0)).abs() <= 15.0,
+        "描いた区間の F0 の中央値 {drawn_f0}"
+    );
+    // 範囲の端の前後 30 ms で、F0 に段差がない
+    assert_no_f0_step(&measured, RANGE_END, "CD7 範囲の端 (のりしろ 960)");
+}
+
+/// 4 つのフレーズ: A (音符 1・2)、母音 B を 2 つのフレーズに分けた前半 (音符 3、`[19200, 24000)`) と後半 (音符 4、
+/// `[24000, 28800)`)、C (音符 5・6)。 前半と後半は接している。
+fn phrases_with_split_b() -> Vec<Arc<Phrase>> {
+    let whole = phrases_with(|note| note);
+    let notes_of = |phrase: &Arc<Phrase>, id: u64| -> Vec<Note> {
+        phrase
+            .notes()
+            .iter()
+            .filter(|note| note.id == NoteId(id))
+            .cloned()
+            .collect()
+    };
+    let phrase_of = |notes: Vec<Note>| Arc::new(Phrase::new(notes).expect("順に並んだ音符"));
+    vec![
+        Arc::clone(&whole[0]),
+        phrase_of(notes_of(&whole[1], 3)),
+        phrase_of(notes_of(&whole[1], 4)),
+        Arc::clone(&whole[2]),
+    ]
+}
+
+/// 前半のフレーズ (音符 3) のレンダリングの範囲 (前は A まで 4800 でのりしろ 960、後ろは接しているのでのりしろなし)。
+const FRONT_RANGE: SourceRange = span_of(18_240, 24_000);
+/// 後半のフレーズ (音符 4) のレンダリングの範囲 (前は接しているのでのりしろなし、後ろは C まで 4800 でのりしろ 960)。
+const BACK_RANGE: SourceRange = span_of(24_000, 29_760);
+/// 前半と後半の境。
+const SPLIT: usize = 24_000;
+
+/// 音符 `note` に、中心音高より `relative` セント高い一定の値を `from..=to` で描く。
+fn draw_flat(rig: &mut Rig, note: u64, from: u64, to: u64, relative: f64) {
+    let track = rig.loaded.track;
+    assert!(rig.loaded.session.apply(Command::DrawNoteCurve {
+        track,
+        note: NoteId(note),
+        points: draw_points(&flat_line(from, to, PITCH + relative)),
+    }));
+}
+
+/// CD15 (再生の出力の部分): 別のフレーズにある接する 2 つの音符を、それぞれ境まで 600 セント違う値で描いても、
+/// 再生の出力で境の前後 30 ms の F0 に段差がない。 両側のレンダリングの範囲の端が、境でそろうため。
+#[test]
+fn cd15_cross_phrase_boundary_has_no_step() {
+    let tmp = TempDir::new("render-playback");
+    let (mut rig, renderer) = recording_rig(&tmp, phrases_with_split_b());
+    // 前半の最後の点 (23760) まで +300、後半の最初の点 (24000) から -300
+    draw_flat(&mut rig, 3, 20_160, 23_760, 300.0);
+    assert_eq!(rig.started(), 1, "前半を描くとジョブが出る");
+    rig.wait_jobs_finished();
+    draw_flat(&mut rig, 4, 24_000, 27_600, -300.0);
+    rig.wait_jobs_finished();
+    rig.wait_rendered(&[FRONT_RANGE, BACK_RANGE]);
+    assert_eq!(
+        renderer.jobs_for(FRONT_RANGE),
+        2,
+        "前半は、点が取り除かれて作り直す"
+    );
+    assert_eq!(renderer.jobs_for(BACK_RANGE), 1);
+
+    let output = rig.loaded.play_from_the_start(100, 0);
+    // 前提: 境の前後は、どちらも描いたカーブでレンダリングされた音
+    for range in [FRONT_RANGE, BACK_RANGE] {
+        let (start, end) = (range.start.0 as usize, range.end.0 as usize);
+        assert!(
+            output.left[start..end]
+                .iter()
+                .zip(&rig.samples[start..end])
+                .any(|(a, b)| a.to_bits() != b.to_bits()),
+            "{range:?} はレンダリングされている"
+        );
+    }
+    let measured = measure_f0(&output.left);
+    // 前半は +300、後半は -300 (どちらもつなぎの外) で鳴る
+    let front_f0 = median_f0(&measured, 20_640, 22_560);
+    let back_f0 = median_f0(&measured, 25_920, 27_600);
+    println!(
+        "[CD15 前半] F0 の中央値 {front_f0:.1} (期待 {})",
+        PITCH + 300.0
+    );
+    println!(
+        "[CD15 後半] F0 の中央値 {back_f0:.1} (期待 {})",
+        PITCH - 300.0
+    );
+    assert!(
+        (front_f0 - (PITCH + 300.0)).abs() <= 15.0,
+        "前半の F0 の中央値 {front_f0}"
+    );
+    assert!(
+        (back_f0 - (PITCH - 300.0)).abs() <= 15.0,
+        "後半の F0 の中央値 {back_f0}"
+    );
+    assert_no_f0_step(&measured, SPLIT, "CD15 別のフレーズの境");
+}
+
+/// CD7 (再生の出力の部分。 のりしろが 0 の範囲の端): 描いた区間がフレーズの最後の音符の終わりまであり、その先も有声が続き、
+/// 範囲の端がのりしろなしで音符の終わりにあるとき、再生の出力の範囲の端の前後 30 ms で F0 に段差がない。
+///
+/// 前半のフレーズ (音符 3、範囲 `[18240, 24000)`) だけを、20160〜23760 で +300 セントに描く。 後半 (音符 4) は描かないので、
+/// 24000 から先は音源のまま鳴る。 範囲の端の規則がなければ、24000 で +250 セント近い段差が出る。
+#[test]
+fn cd7_range_edge_without_margin_has_no_step_in_playback() {
+    let tmp = TempDir::new("render-playback");
+    let (mut rig, renderer) = recording_rig(&tmp, phrases_with_split_b());
+    draw_flat(&mut rig, 3, 20_160, 23_760, 300.0);
+    assert_eq!(rig.started(), 1, "描くとジョブが出る");
+    rig.wait_jobs_finished();
+    rig.wait_rendered(&[FRONT_RANGE]);
+    assert_eq!(renderer.jobs_for(FRONT_RANGE), 1);
+    assert_eq!(renderer.jobs_for(BACK_RANGE), 0);
+
+    let output = rig.loaded.play_from_the_start(100, 0);
+    // 前提: 範囲の中はレンダリングされ、範囲の外 (後半) は元の音とビット単位で同じ
+    assert!(
+        output.left[18_240..24_000]
+            .iter()
+            .zip(&rig.samples[18_240..24_000])
+            .any(|(a, b)| a.to_bits() != b.to_bits()),
+        "範囲の中は、描いたカーブでレンダリングされている"
+    );
+    assert_bit_identical(
+        &output.left[24_000..],
+        &rig.samples[24_000..],
+        "範囲の外は元の音",
+    );
+    let measured = measure_f0(&output.left);
+    let drawn_f0 = median_f0(&measured, 20_640, 22_560);
+    println!(
+        "[CD7 のりしろ 0 の描いた区間] F0 の中央値 {drawn_f0:.1} (期待 {})",
+        PITCH + 300.0
+    );
+    assert!(
+        (drawn_f0 - (PITCH + 300.0)).abs() <= 15.0,
+        "描いた区間の F0 の中央値 {drawn_f0}"
+    );
+    assert_no_f0_step(&measured, SPLIT, "CD7 範囲の端 (のりしろ 0)");
+}
+
+/// CD15 (キャッシュの部分): 後半のフレーズの音符だけを描き直したとき、前半のフレーズのジョブは、前半の音符の点が
+/// 取り除かれたときだけ出る。 点は、後半に描く区間の始まりの 30 ms 前から取り除かれる。
+/// - 取り除かれる: 前半の音符に、境から 30 ms 以内の点がある。
+/// - 取り除かれない: 前半の音符の点は、境から 30 ms より遠い。
+///
+/// どちらも、描き直す前に、前半のジョブの結果が届くまで待ってから基準を取る。
+#[test]
+fn cd15_previous_phrase_key_changes_only_when_its_points_are_removed() {
+    for (name, front_last, front_job_expected) in [
+        // 前半の最後の点は 23760 で、境 (24000) から 240 サンプル (5 ms) 手前
+        ("境から 30 ms 以内に点がある", 23_760, 2),
+        // 前半の最後の点は 22560 で、境からちょうど 1440 サンプル (30 ms) 手前。 後半の区間の始まりの 30 ms 前と同じ時刻で、
+        // 取り除かれる (境の内側)
+        ("境からちょうど 30 ms の点がある", 22_560, 2),
+        // 前半の最後の点は 22320 で、境から 1680 サンプル (35 ms) 手前。 取り除かれない (境の外側。 22560 の 1 つ前の点)
+        ("境から 30 ms 以内に点がない", 22_320, 1),
+    ] {
+        let tmp = TempDir::new("render-playback");
+        let (mut rig, renderer) = recording_rig(&tmp, phrases_with_split_b());
+        draw_flat(&mut rig, 3, 20_160, front_last, 300.0);
+        rig.wait_jobs_finished();
+        assert_eq!(renderer.jobs_for(FRONT_RANGE), 1, "{name}: 前提");
+        assert_eq!(renderer.jobs_for(BACK_RANGE), 0, "{name}: 前提");
+        let started = rig.started();
+
+        // 後半の音符を描く
+        draw_flat(&mut rig, 4, 24_000, 27_600, -300.0);
+        rig.wait_jobs_finished();
+        assert_eq!(
+            renderer.jobs_for(BACK_RANGE),
+            1,
+            "{name}: 後半は、描くとジョブが出る"
+        );
+        assert_eq!(
+            renderer.jobs_for(FRONT_RANGE),
+            front_job_expected,
+            "{name}: 前半のジョブの数"
+        );
+        assert_eq!(
+            rig.started(),
+            started + front_job_expected as u64,
+            "{name}: ジョブの合計"
+        );
+        // どちらの場合も、境の前後に段差がない
+        let output = rig.loaded.play_from_the_start(100, 0);
+        let measured = measure_f0(&output.left);
+        assert_no_f0_step(&measured, SPLIT, &format!("CD15 {name}"));
+    }
 }
