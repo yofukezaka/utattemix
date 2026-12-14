@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 
-use eframe::egui::epaint::RectShape;
+use eframe::egui::epaint::{PathShape, RectShape};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Mesh, Painter, Pos2, Rect, Shape};
 use eframe::egui::{Stroke, StrokeKind};
 use vox_core::{
@@ -53,6 +53,8 @@ const ROW_LINE: Color32 = Color32::from_rgb(0x1E, 0x21, 0x29);
 /// 音符の帯。 高さ 16 px、角の丸み 3 px、輪郭 1 px の `#FF9F45`、塗りは不透明度 0.62 (信頼度 0.5 未満は 0.2)。
 const NOTE_HEIGHT: f32 = 16.0;
 const NOTE_RADIUS: u8 = 3;
+/// 選んでいない音符の輪郭 (実線・破線・無音の灰色) の太さ (px)。
+const NOTE_OUTLINE_WIDTH: f32 = 1.0;
 const NOTE_COLOR: Color32 = Color32::from_rgb(0xFF, 0x9F, 0x45);
 /// 不透明度 0.62 と 0.2 の α (255 × 0.62 = 158.1 → 158、255 × 0.2 = 51)。
 const NOTE_FILL_ALPHA: u8 = 158;
@@ -91,12 +93,12 @@ pub(crate) const LOUDNESS_MIN_DB: f32 = -60.0;
 pub(crate) const LOUDNESS_MAX_DB: f32 = 0.0;
 const LOUDNESS_GRAPH_ALPHA: u8 = 158;
 
-/// 手で直した音符の線。 本体の上端から `MANUAL_LINE_INSET` px 下を上端とする、高さ `MANUAL_LINE_HEIGHT` px の白の不透明度 0.6
-/// (255 × 0.6 = 153) の矩形で、横は本体の左端から右端まで。 `MANUAL_LINE_INSET` は、選んだ音符の青い枠 (内側 2 px) の
-/// 太さと同じで、線が枠・破線・1 px の輪郭のどの上辺にも重ならない。
+/// 手で直した音符の線。 高さ `MANUAL_LINE_HEIGHT` px の白の不透明度 0.6 (255 × 0.6 = 153) の台形 (4 頂点の凸多角形) で、
+/// 横は本体の左端から右端まで。 本体の下端の内側に引き、線の下端は、本体の下端からその音符に描く枠線の太さだけ上
+/// (選んでいない音符は `NOTE_OUTLINE_WIDTH`、選んだ音符は `SELECTED_NOTE_STROKE_WIDTH`)。 線が枠・破線・輪郭の下辺に重ならず、
+/// すき間もなく接する。 下の左右の角は、本体の角の丸み (`NOTE_RADIUS`) の弧の内側へ寄せる (`manual_line_points`)。
 const MANUAL_LINE_COLOR: Color32 = Color32::from_rgba_unmultiplied_const(0xFF, 0xFF, 0xFF, 153);
 const MANUAL_LINE_HEIGHT: f32 = 2.0;
-const MANUAL_LINE_INSET: f32 = 2.0;
 
 /// 無声区間の帯。 領域の下端から 4 px 上に、高さ 12 px、角の丸み 3 px、斜線は 2 px の線と 3 px の間。
 const BAND_BOTTOM_MARGIN: f32 = 4.0;
@@ -492,8 +494,8 @@ fn paint_loudness_graph(
 fn paint_notes(painter: &Painter, view: &VocalEditorView<'_>, analysis: &AnalysisView<'_>) {
     let timebase = &analysis.timebase;
     let radius = CornerRadius::same(NOTE_RADIUS);
-    let outline = Stroke::new(1.0, NOTE_COLOR);
-    let muted_outline = Stroke::new(1.0, MUTED_NOTE_COLOR);
+    let outline = Stroke::new(NOTE_OUTLINE_WIDTH, NOTE_COLOR);
+    let muted_outline = Stroke::new(NOTE_OUTLINE_WIDTH, MUTED_NOTE_COLOR);
     let selected_outline = Stroke::new(SELECTED_NOTE_STROKE_WIDTH, SELECTED_NOTE_STROKE);
     for note in analysis
         .analysis
@@ -517,10 +519,11 @@ fn paint_notes(painter: &Painter, view: &VocalEditorView<'_>, analysis: &Analysi
             Color32::from_rgba_unmultiplied(0xFF, 0x9F, 0x45, fill_alpha)
         };
         painter.add(Shape::Rect(RectShape::filled(rect, radius, fill)));
+        let selected = view.selected.contains(&note.id);
         if note.has_manual_edit() {
-            paint_manual_line(painter, view, analysis, note);
+            paint_manual_line(painter, view, analysis, note, selected);
         }
-        if view.selected.contains(&note.id) {
+        if selected {
             painter.add(Shape::Rect(RectShape::stroke(
                 rect,
                 radius,
@@ -558,26 +561,65 @@ fn paint_notes(painter: &Painter, view: &VocalEditorView<'_>, analysis: &Analysi
     }
 }
 
-/// 手で直した音符 (`Note::has_manual_edit`) の本体の上端の内側に、白い半透明の線を描く。 塗りのあと、輪郭の前に描く。
+/// 手で直した音符 (`Note::has_manual_edit`) の本体の下端の内側に、白い半透明の線を描く。 塗りのあと、輪郭の前に描く。
+/// `selected` は、その音符を選んでいるか (選んでいると、2 px の青い枠を描くので、線は 1 px 上に引く)。
 /// 位置と幅は、領域で切らない本体 (`note_body_rect`) から求め (領域の左右の外にはみ出した音符で、切った本体から求めると、
-/// 線の長さが変わる)、はみ出す部分は `painter` の切る範囲 (音符の領域) で切る。 線が領域と重ならない (接するだけを含む) ときは
-/// 描かない (本体が領域の下端にかかり、線が下端の外 = 欄の中になるとき)。 表示だけで、当たり判定には入れない。
+/// 線の長さが変わる)、はみ出す部分は `painter` の切る範囲 (音符の領域) で切る。 線が領域と縦に重ならない (接するだけを含む) ときは
+/// 描かない (本体の下の部分だけが領域の上端にかかるときや、本体が領域の下端にかかり、線が下端の外 = 欄の中になるとき)。
+/// egui は、高さ 2 px の塗りだけの四角を線分として描き、角の丸みを無視するので、4 頂点の凸多角形で描く。
+/// 表示だけで、当たり判定には入れない。
 fn paint_manual_line(
     painter: &Painter,
     view: &VocalEditorView<'_>,
     analysis: &AnalysisView<'_>,
     note: &Note,
+    selected: bool,
 ) {
     let body = note_body_rect(&view.geometry(), &analysis.timebase, note);
-    let top = body.top() + MANUAL_LINE_INSET;
-    let line = Rect::from_min_max(
-        Pos2::new(body.left(), top),
-        Pos2::new(body.right(), top + MANUAL_LINE_HEIGHT),
-    );
-    if !overlaps_vertically(view.area, line.top(), line.bottom()) {
+    let points = manual_line_points(body, selected);
+    if !overlaps_vertically(view.area, points[0].y, points[2].y) {
         return;
     }
-    painter.rect_filled(line, 0.0, MANUAL_LINE_COLOR);
+    painter.add(Shape::Path(PathShape::convex_polygon(
+        points.to_vec(),
+        MANUAL_LINE_COLOR,
+        Stroke::NONE,
+    )));
+}
+
+/// 手で直した線の 4 頂点 (左上、右上、右下、左下の時計回り)。 `body` は領域で切らない本体の四角、`selected` はその音符を選んでいるか。
+///
+/// 線の下端は、本体の下端からその音符に描く枠線の太さ (`selected` なら `SELECTED_NOTE_STROKE_WIDTH`、でなければ
+/// `NOTE_OUTLINE_WIDTH`) だけ上、上端はそこから `MANUAL_LINE_HEIGHT` 上。 上の 2 頂点は本体の左右の端に置く。 下の 2 頂点は、
+/// 本体の角の丸み (実効値は `NOTE_RADIUS`、本体の幅の半分、高さの半分の最小。 egui が角の丸みを本体の大きさで止めるのと同じ)
+/// の弧の内側へ寄せ、線が輪郭の外へはみ出さないようにする。 弧は凸なので、上下の頂点を結ぶ辺も弧の内側にある。
+fn manual_line_points(body: Rect, selected: bool) -> [Pos2; 4] {
+    let bottom_height = if selected {
+        SELECTED_NOTE_STROKE_WIDTH
+    } else {
+        NOTE_OUTLINE_WIDTH
+    };
+    let top_height = bottom_height + MANUAL_LINE_HEIGHT;
+    let radius = f32::from(NOTE_RADIUS)
+        .min(body.width() / 2.0)
+        .min(body.height() / 2.0)
+        .max(0.0);
+    // 本体の下端から `height` 上での、角の弧の内側への寄せ幅 (弧の始まりより上なら 0)
+    let inset = |height: f32| {
+        if height >= radius {
+            0.0
+        } else {
+            radius - (radius * radius - (radius - height) * (radius - height)).sqrt()
+        }
+    };
+    let (top_y, bottom_y) = (body.bottom() - top_height, body.bottom() - bottom_height);
+    let (top_inset, bottom_inset) = (inset(top_height), inset(bottom_height));
+    [
+        Pos2::new(body.left() + top_inset, top_y),
+        Pos2::new(body.right() - top_inset, top_y),
+        Pos2::new(body.right() - bottom_inset, bottom_y),
+        Pos2::new(body.left() + bottom_inset, bottom_y),
+    ]
 }
 
 /// 範囲のドラッグの四角: 1 px の選択色の輪郭と、同じ色の alpha 40 の塗り。 `painter` の切る範囲で切られる。
@@ -982,6 +1024,59 @@ mod tests {
         assert_eq!(rect.right(), 10200.0);
         assert_eq!(rect.height(), 16.0);
         assert_eq!(rect.center().y, 971.5);
+    }
+
+    /// 4 頂点が `expected` と 1e-4 以内で一致するか。
+    fn assert_points_near(actual: [Pos2; 4], expected: [(f32, f32); 4], what: &str) {
+        for (index, (point, (x, y))) in actual.iter().zip(expected).enumerate() {
+            assert!(
+                (point.x - x).abs() < 1e-4 && (point.y - y).abs() < 1e-4,
+                "{what}: 頂点 {index} は ({x}, {y}) のはずが {point:?} (全体 {actual:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn manual_line_points_of_an_unselected_note_sit_3_to_1_px_above_the_bottom() {
+        // 本体 x 100〜200、y 40〜56 (r = 3)。 線は y 53〜55。 下の左右は角の弧の内側へ寄る (inset(1) = 3 − √5)
+        let body = Rect::from_min_max(Pos2::new(100.0, 40.0), Pos2::new(200.0, 56.0));
+        assert_points_near(
+            manual_line_points(body, false),
+            [
+                (100.0, 53.0),
+                (200.0, 53.0),
+                (199.236_07, 55.0),
+                (100.763_93, 55.0),
+            ],
+            "選んでいない音符",
+        );
+    }
+
+    #[test]
+    fn manual_line_points_of_a_selected_note_sit_4_to_2_px_above_the_bottom() {
+        // 線は y 52〜54。 inset(2) = 3 − √8
+        let body = Rect::from_min_max(Pos2::new(100.0, 40.0), Pos2::new(200.0, 56.0));
+        assert_points_near(
+            manual_line_points(body, true),
+            [
+                (100.0, 52.0),
+                (200.0, 52.0),
+                (199.828_43, 54.0),
+                (100.171_57, 54.0),
+            ],
+            "選んだ音符",
+        );
+    }
+
+    #[test]
+    fn manual_line_points_of_a_1_px_wide_body_stay_on_the_body_edges() {
+        // 幅 1 px の本体は、角の丸みの実効値 r = 0.5。 頂点が左右で交差せず、4 点とも本体の左右の端に乗る
+        let body = Rect::from_min_max(Pos2::new(100.0, 40.0), Pos2::new(101.0, 56.0));
+        assert_points_near(
+            manual_line_points(body, false),
+            [(100.0, 53.0), (101.0, 53.0), (101.0, 55.0), (100.0, 55.0)],
+            "幅 1 px",
+        );
     }
 
     #[test]
