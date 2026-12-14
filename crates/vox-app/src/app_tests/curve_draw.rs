@@ -939,6 +939,35 @@ fn cd11_the_display_uses_the_render_range_at_the_end_of_the_phrase() {
     assert!((y - 25.68).abs() < 0.05, "x 199.5 の y {y} は 25.68 のはず");
 }
 
+#[test]
+fn cd11_the_display_shows_the_blend_in_the_margin_after_the_last_note() {
+    // 上と同じ場面。 つなぎの窓 (95519, 96959] は、フレーズの最後の音符の終わり (96000 = フレーム 400) の先ののりしろにも
+    // かかる。 レンダリングはのりしろの中でもつなぎを続けるので、表示も同じ値にする (F0 に戻して段差を作らない)。
+    // 重みは (96959 − t) / 1440。 フレーム 400 (t = 96000) は 959 / 1440 で、目標は 6000 + 100 × 0.665972 = 6066.597 セント、
+    // y = 41.5 − 66.597 × 0.19 = 28.847 (x 200.0)。 フレーム 403 (t = 96720) は 239 / 1440 で、目標は 6016.597 セント、
+    // y = 41.5 − 16.597 × 0.19 = 38.347 (x 201.5)。 フレーム 404 (t = 96960) は範囲の外で F0 (y 41.5、x 202.0)
+    let mut fixture = Fixture::vocal_fixture("cd11c");
+    fixture.install_analysis(vec![note_a(), note_b()], Some(frames_voiced_in(200..450)));
+    fixture.turn_draw_on();
+    fixture.draw_through(&[(190.0, Y_6100), (230.0, Y_6100)]);
+
+    let area = fixture.vocal_area();
+    let paths = curve_paths(&fixture);
+    assert_eq!(paths.len(), 1, "有声のフレームの連続は 1 本");
+    for (x, expected_y) in [(200.0, 28.847), (201.5, 38.347), (202.0, Y_BODY)] {
+        let point = paths[0]
+            .points
+            .iter()
+            .find(|point| near(point.x - area.left(), x));
+        assert!(point.is_some(), "x {x} の点がある");
+        let y = point.map_or(f32::NAN, |point| point.y - area.top());
+        assert!(
+            (y - expected_y).abs() < 0.05,
+            "x {x} の y {y} は {expected_y} のはず"
+        );
+    }
+}
+
 // ---- CD9: 「描いたカーブを消す」 ----
 
 #[test]

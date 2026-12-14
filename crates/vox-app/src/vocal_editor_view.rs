@@ -517,7 +517,8 @@ fn hatch_lines(rect: Rect) -> Vec<Shape> {
 
 /// 表示するフレーム `first..=last` の、ピッチカーブの音高 (有声でないフレームも F0 のまま `None` を持つ)。
 /// 編集値を持つ音符 (`Note::has_render_edit`) を含むフレーズの範囲は、F0 でなく目標のピッチカーブの値にする。
-/// 目標は、レンダリングと同じ範囲 (`phrase_render_range`) で求める (範囲の端のつなぎの規則が、再生と同じになる)。
+/// 目標は、レンダリングと同じ範囲 (`phrase_render_range`) で求め、その範囲 (音符の外ののりしろを含む) のフレームを
+/// 表示に写す (範囲の端のつなぎの規則も、のりしろの中のつなぎも、再生と同じになる)。
 /// ほかのフレームは F0。 フレーズは `analysis.analysis` (ドラッグの間は仮の版) から読む。
 fn curve_cents(
     analysis: &AnalysisView<'_>,
@@ -530,13 +531,7 @@ fn curve_cents(
     let to_frame =
         |source: SourceFrame| usize::try_from(source.0.div_ceil(hop)).unwrap_or(usize::MAX);
     for (index, phrase) in analysis.analysis.phrases.iter().enumerate() {
-        let notes = phrase.notes();
-        let (Some(head), Some(tail)) = (notes.first(), notes.last()) else {
-            continue;
-        };
-        // フレーズのフレームの範囲 (`first_frame..end_frame`。 `target_pitch_curve_in` が音符を置くのと同じ範囲)
-        let (first_frame, end_frame) = (to_frame(head.src.start), to_frame(tail.src.end));
-        if end_frame <= first || first_frame > last || !notes.iter().any(Note::has_render_edit) {
+        if !phrase.notes().iter().any(Note::has_render_edit) {
             continue;
         }
         let range = phrase_render_range(
@@ -545,6 +540,12 @@ fn curve_cents(
             analysis.source_frames,
             analysis.timebase.sample_rate(),
         );
+        // 表示に写すフレームの範囲 (`first_frame..end_frame`)。 レンダリングの範囲 (のりしろを含む) と同じ範囲で、
+        // フレーズの音符の外ののりしろでも、レンダリングと同じつなぎを表示する
+        let (first_frame, end_frame) = (to_frame(range.start), to_frame(range.end));
+        if end_frame <= first || first_frame > last {
+            continue;
+        }
         let target = target_pitch_curve_in(phrase, frames, range);
         let (from, to) = (first_frame.max(first), end_frame.min(last + 1));
         cents[from - first..to - first].copy_from_slice(&target[from..to]);
