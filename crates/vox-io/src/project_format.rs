@@ -417,6 +417,21 @@ fn span_json(span: OutputSpan) -> Option<SpanJson> {
 
 /// 64 bit 符号付き整数に収まらない識別子と元音源時刻、長さは書けない (`None`)。
 fn note_json(note: &Note) -> Option<NoteJson> {
+    // 読む側 (`note_from_json`) が不正とするものは書かない。 `center.auto` は有限で `center.base` ± 1200 セント以内、
+    // ほかの層の `auto` は `None` だけ。 書けなければ `None` を返し、保存を失敗にする
+    if let Some(auto) = note.center.auto
+        && !(auto.0.is_finite()
+            && note.center.base.0 - 1200.0 <= auto.0
+            && auto.0 <= note.center.base.0 + 1200.0)
+    {
+        return None;
+    }
+    if note.modulation_scale.auto.is_some()
+        || note.drift_scale.auto.is_some()
+        || note.gain_db.auto.is_some()
+    {
+        return None;
+    }
     Some(NoteJson {
         id: i64::try_from(note.id.0).ok()?,
         src_start: i64::try_from(note.src.start.0).ok()?,

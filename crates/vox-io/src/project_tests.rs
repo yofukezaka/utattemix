@@ -8220,3 +8220,91 @@ fn v6_is_newer_version() {
     set_history_header_version(&dir, 6);
     assert_eq!(open(&dir).err(), Some(OpenError::CannotOpen));
 }
+
+/// 音符 1 の `gain_db.auto` だけを持たせたドキュメント。
+fn document_with_gain_db_auto(auto: Option<f64>) -> Document {
+    let note = note1();
+    let note = Note {
+        gain_db: Layered {
+            auto,
+            ..note.gain_db
+        },
+        ..note
+    };
+    let analysis = analysis_of(vec![phrase_of(vec![note])], 2);
+    doc_with_analysis(Some(analysis))
+}
+
+#[test]
+fn the_writer_refuses_an_auto_value_the_reader_would_reject() {
+    // 範囲の境界: 音符 1 の `center.base` は 6900。 +1200 ちょうど (8100) は書け、それを超えると書けない
+    let cases: [(&str, Document, bool); 7] = [
+        (
+            "center.auto が base + 1200 ちょうど",
+            f060_document(None, None, Some(6900.0 + 1200.0)),
+            true,
+        ),
+        (
+            "center.auto が base - 1200 ちょうど",
+            f060_document(None, None, Some(6900.0 - 1200.0)),
+            true,
+        ),
+        (
+            "center.auto が base + 1200.000001",
+            f060_document(None, None, Some(6900.0 + 1200.000001)),
+            false,
+        ),
+        (
+            "center.auto が base - 1200.000001",
+            f060_document(None, None, Some(6900.0 - 1200.000001)),
+            false,
+        ),
+        (
+            "center.auto が NaN",
+            f060_document(None, None, Some(f64::NAN)),
+            false,
+        ),
+        (
+            "gain_db.auto が Some(0.0)",
+            document_with_gain_db_auto(Some(0.0)),
+            false,
+        ),
+        (
+            "gain_db.auto が None (対照)",
+            document_with_gain_db_auto(None),
+            true,
+        ),
+    ];
+    for (label, document, writable) in cases {
+        // project.json
+        assert_eq!(
+            crate::project_format::encode_project(&project_with(document.clone()), 1).is_some(),
+            writable,
+            "encode_project: {label}"
+        );
+        // history.bin
+        let history = HistoryData {
+            versions: vec![document.clone()],
+            current: 0,
+        };
+        assert_eq!(
+            crate::project_format::encode_history(&history, 1).is_some(),
+            writable,
+            "encode_history: {label}"
+        );
+        // 保存の全体: 書けないなら保存が失敗し、何も作らない
+        let tmp = TempDir::new("auto-refusal");
+        let dir = tmp.path().join("song.voxproj");
+        let result = write_project(&dir, &project_with(document), &history, &RealFileOps, 1);
+        if writable {
+            assert_eq!(result, Ok(()), "write_project: {label}");
+        } else {
+            assert_eq!(
+                result,
+                Err(SaveError::WriteFailed),
+                "write_project: {label}"
+            );
+            assert!(!dir.exists(), "write_project (何も作らない): {label}");
+        }
+    }
+}
