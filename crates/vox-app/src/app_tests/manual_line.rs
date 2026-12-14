@@ -966,7 +966,9 @@ fn l7_line_hidden_exactly_at_the_note_area_edges() {
     // (選んでいるか, 本体の上端の y (右の領域の上端から), 線の (上端, 下端) の y。 描かれないなら `None`, 場面)。
     // 本体は上端から 16 px で、線は、画素の境に丸めた本体の下端 B から、選んでいない音符は B − 3〜B − 1、選んだ音符は
     // B − 4〜B − 2。 B は x.5 を大きいほうへ丸める (領域の左上は整数の位置で、表示倍率は 1.0)。 丸めた線の端は整数で、
-    // 領域の端 (下端は y 267.5、上端は y 0) と比べる。 本体の上端が x.5 の場面は、丸めの向きも確かめる
+    // 領域の端 (下端は y 267.5、上端は y 0) と比べる。 本体の上端が x.5 の場面は、丸めの向きも確かめる。
+    // 欄の側 (領域の下端) のちょうど接する場面は、表示倍率 1.0 では作れないので、表示倍率 2.0 のテスト
+    // (`l7_line_touching_the_bottom_of_the_note_area_is_hidden_at_pixels_per_point_2`) で確かめる
     #[allow(clippy::type_complexity)]
     let cases: [(bool, f64, Option<(f32, f32)>, &str); 16] = [
         // 欄の上端の側 (音符の領域の下端は y 267.5)。 選んでいない音符: B = 270 で線の上端 y 267 (0.5 px かかる)
@@ -1164,6 +1166,81 @@ fn l9_line_is_aligned_to_the_pixel_boundaries_of_the_rounded_body() {
                     "上の頂点が丸めた本体の左右の端: {polygon:?}"
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn l7_line_touching_the_bottom_of_the_note_area_is_hidden_at_pixels_per_point_2() {
+    // 表示倍率 1.0 では、線の端が整数に丸まり、領域の下端 (x.5) にちょうど置けない。 表示倍率 2.0 で、ウィンドウの高さ 800 (点)
+    // のとき、領域の下端が 0.5 px 刻みの画素の境 (y 715) に乗る。 位置は、画面の座標 (領域の上端は y 568.75)
+    let mut fixture = Fixture::vocal_fixture("l7-ppp2");
+    fixture.harness.ctx.set_pixels_per_point(2.0);
+    // 表示倍率を変えたあとの配置は、画面の大きさを 2 回入れて落ち着かせる (1 回目では領域の大きさが変わらない)
+    for _ in 0..2 {
+        fixture.harness.set_size(egui::vec2(1400.0, 800.0));
+        fixture.harness.run();
+    }
+    let area = fixture.vocal_area();
+    assert_eq!(fixture.harness.ctx.pixels_per_point(), 2.0);
+    assert!(
+        near(area.top(), 568.75) && near(area.bottom(), 715.0),
+        "領域 {area:?}"
+    );
+
+    // (選んでいるか, 本体の上端の画面の y, 線の (上端, 下端) の画面の y。 描かれないなら `None`, 場面)。 本体は上端から 16 px。
+    // 本体の下端 B は 0.5 px 刻みに丸まり、線は選んでいない音符で B − 3〜B − 1、選んだ音符で B − 4〜B − 2
+    #[allow(clippy::type_complexity)]
+    let cases: [(bool, f64, Option<(f32, f32)>, &str); 4] = [
+        (
+            false,
+            702.0,
+            None,
+            "選んでいない: 線の上端が領域の下端 (y 715) にちょうど接する (B 718)",
+        ),
+        (
+            false,
+            701.5,
+            Some((714.5, 716.5)),
+            "選んでいない: 線が領域の下端に 0.5 px かかる (B 717.5)",
+        ),
+        (
+            true,
+            703.0,
+            None,
+            "選んだ: 線の上端が領域の下端にちょうど接する (B 719)",
+        ),
+        (
+            true,
+            702.5,
+            Some((714.5, 716.5)),
+            "選んだ: 線が領域の下端に 0.5 px かかる (B 718.5)",
+        ),
+    ];
+    for (selected, body_top, expected, what) in cases {
+        let mut manual = note(1, 48000, 48000, 6000.0, 1.0);
+        manual.center.manual = Some(Cents(center_with_body_top_at(
+            body_top - f64::from(area.top()),
+        )));
+        fixture.install_analysis(vec![manual], None);
+        select_notes(&mut fixture, if selected { &[1] } else { &[] });
+
+        // 本体の塗りは、線が描かれなくても描かれる
+        let fills = fixture
+            .rect_shapes()
+            .into_iter()
+            .filter(|shape| shape.fill == note_fill() && shape.stroke == Stroke::NONE)
+            .count();
+        assert_eq!(fills, 1, "{what}: 本体の塗りは描かれる");
+
+        let shapes = fixture.line_shapes();
+        assert_eq!(
+            shapes.len(),
+            usize::from(expected.is_some()),
+            "{what}: {shapes:?}"
+        );
+        if let (Some((top, bottom)), Some((_, path))) = (expected, shapes.first()) {
+            assert_line_y(&path.points, top, bottom, what);
         }
     }
 }
