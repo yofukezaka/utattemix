@@ -826,9 +826,14 @@ fn check_zero_scale(
 ) {
     let edited = scaled(note(fixture.kind, 1, LEAD, VOWEL_END), scales.0, scales.1);
     let phrase = phrase(vec![edited]);
-    // 目標の音高に、除いた成分が残っていない: 判定の対象のどのフレームでも、目標 − 期待する音高 = 0
+    // 目標の音高に、除いた成分が残っていない: 有声のどのフレームでも、目標 − 期待する音高 = 0
     let curve = target_pitch_curve(&phrase, &fixture.frames);
-    for &frame in frames {
+    let voiced: Vec<usize> = (0..curve.len()).filter(|&i| curve[i].is_some()).collect();
+    assert!(
+        voiced.len() > frames.len(),
+        "有声のフレームは判定の対象より多い"
+    );
+    for &frame in &voiced {
         let actual = curve[frame].expect("有声").0;
         let wanted = expected((frame * HOP) as f64);
         assert!(

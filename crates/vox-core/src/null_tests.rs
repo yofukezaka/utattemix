@@ -820,7 +820,7 @@ fn va2_scale_back_to_one_plays_the_source_without_rendering() {
         (NoteScaleKind::Drift, "va2-drift.wav"),
     ] {
         let (mut loaded, source, ids) = load_analyzed_two_notes(&tmp, name);
-        for scale in [1.5, 1.0] {
+        let set_scale = |loaded: &mut Loaded, scale: f64| {
             assert!(
                 loaded.session.apply(Command::SetNoteScale {
                     track: loaded.track,
@@ -831,13 +831,26 @@ fn va2_scale_back_to_one_plays_the_source_without_rendering() {
                 "{kind:?} を {scale} にする"
             );
             loaded.pump();
+        };
+        // 150% にする: 音を作り直すジョブが出る (ジョブは `apply` の中で出る)。 その基準の値を取り、ジョブの結果が届くまで
+        // 待つ (動いているジョブがあると、同じ範囲の新しいジョブは出ないので、100% でジョブが出ても見逃す)
+        set_scale(&mut loaded, 1.5);
+        let jobs_at_150 = loaded.session.render_jobs_started_for_test();
+        assert!(jobs_at_150 >= 1, "{kind:?}: 150% では作り直す");
+        let deadline = std::time::Instant::now() + crate::test_support::WAIT_LIMIT;
+        while loaded.session.render_results_received_for_test() < jobs_at_150 {
+            loaded.session.poll();
+            assert!(std::time::Instant::now() < deadline, "ジョブが終わらない");
+            std::thread::yield_now();
         }
-        // 前提: 1.5 の間に、音を作り直すジョブが出ている
-        assert!(
-            loaded.session.render_jobs_started_for_test() >= 1,
-            "{kind:?}: 150% では作り直す"
+        // 100% に戻す: ジョブは増えない
+        set_scale(&mut loaded, 1.0);
+        assert_eq!(
+            loaded.session.render_jobs_started_for_test(),
+            jobs_at_150,
+            "{kind:?}: 100% に戻してもジョブを出さない"
         );
-        // 100% に戻した後は、手動値を持たない
+        // 100% に戻した後は、手動編集を持たない
         assert!(
             loaded.session.document().tracks()[0]
                 .analysis
@@ -846,14 +859,10 @@ fn va2_scale_back_to_one_plays_the_source_without_rendering() {
                 .phrases
                 .iter()
                 .flat_map(|phrase| phrase.notes())
-                .all(|note| note.modulation_scale.manual.is_none()
-                    && note.drift_scale.manual.is_none()),
-            "{kind:?}: 手動値がない"
+                .all(|note| !note.has_manual_edit()),
+            "{kind:?}: 手動編集がない"
         );
-        // 100% に戻した後の再生は、音源のまま。 ジョブの数は 150% の間の分から増えない
-        let jobs = loaded.session.render_jobs_started_for_test();
-        loaded.pump();
-        assert_eq!(loaded.session.render_jobs_started_for_test(), jobs);
+        // 100% に戻した後の再生は、音源のまま
         assert_plays_the_source(&mut loaded, &source);
     }
 }
