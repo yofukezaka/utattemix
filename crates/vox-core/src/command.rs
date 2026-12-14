@@ -129,11 +129,27 @@ pub enum Command {
         notes: Vec<NoteId>,
         scale: f64,
     },
+    /// 音符 `note` の描いたカーブの一部を、`points` (元音源時刻と、音高の絶対値 (セント) の組の列) で置き換える。
+    /// `src` の外の点は捨て、同じ時刻は後の点を残す。 各点の音高は、音符の解析値から上下 1200 セントの範囲に収め、
+    /// 適用する版の有効な中心音高からの相対値にする。 新しい区間の前後 30 ms の範囲は、接する隣の音符を含めて、
+    /// 今の描いたカーブの点を取り除く。 残りが 2 点未満、有限でない値を含む、ない音符、結果が変わらないときは、何も変えない。
+    /// 歌ってみたボーカルの、解析結果のあるトラックだけが対象。
+    DrawNoteCurve {
+        track: TrackId,
+        note: NoteId,
+        points: Vec<(SourceFrame, Cents)>,
+    },
+    /// `notes` の音符の描いたカーブを消す。 どれも描いたカーブを持たない、またはない音符の識別子が 1 つでもあれば、何も変えない。
+    /// 歌ってみたボーカルの、解析結果のあるトラックだけが対象。
+    ClearNoteCurves {
+        track: TrackId,
+        notes: Vec<NoteId>,
+    },
 }
 
 impl Command {
     /// 設定を変えるコマンドの対象のトラック。 トラックの追加と削除、解析の反映、音符の中心音高を元に戻す、
-    /// 音符の分割・結合・無音化は `None` (トランザクションが受けない)。
+    /// 音符の分割・結合・無音化、描いたカーブを消すは `None` (トランザクションが受けない)。
     pub(crate) fn setting_target(&self) -> Option<TrackId> {
         match self {
             Command::AddTrack { .. }
@@ -142,7 +158,8 @@ impl Command {
             | Command::ResetNoteCenters { .. }
             | Command::SplitNote { .. }
             | Command::MergeNotes { .. }
-            | Command::SetNotesMuted { .. } => None,
+            | Command::SetNotesMuted { .. }
+            | Command::ClearNoteCurves { .. } => None,
             Command::SetName { track, .. }
             | Command::SetVolume { track, .. }
             | Command::SetPan { track, .. }
@@ -153,7 +170,8 @@ impl Command {
             | Command::SetVisible { track, .. }
             | Command::SetOffset { track, .. }
             | Command::SetNoteCenters { track, .. }
-            | Command::SetNoteScale { track, .. } => Some(*track),
+            | Command::SetNoteScale { track, .. }
+            | Command::DrawNoteCurve { track, .. } => Some(*track),
         }
     }
 
@@ -275,6 +293,30 @@ impl Command {
                 notes,
                 scale,
             } => set_note_scale(doc, *track, *kind, notes, *scale),
+            Command::DrawNoteCurve {
+                track,
+                note,
+                points,
+            } => {
+                let analysis = cover_vocal_analysis(doc, *track)?;
+                if !has_note(analysis, *note) {
+                    return None;
+                }
+                let timebase = track_timebase(doc, registry, *track)?;
+                let edited = note_edit::draw_note_curve(analysis, *note, points, timebase)?;
+                doc.with_track_analysis(*track, Some(edited))
+            }
+            Command::ClearNoteCurves { track, notes } => {
+                let analysis = cover_vocal_analysis(doc, *track)?;
+                if !notes.iter().all(|note_id| has_note(analysis, *note_id)) {
+                    return None;
+                }
+                replace_notes(doc, *track, analysis, |note| {
+                    if notes.contains(&note.id) {
+                        note.curve_override = None;
+                    }
+                })
+            }
         }
     }
 }
@@ -288,7 +330,7 @@ fn track_timebase(doc: &Document, registry: &SourceRegistry, id: TrackId) -> Opt
 }
 
 /// 音符の中心音高の手動値は、音符の解析値から上下にこの幅 (セント) の範囲に収める。
-const NOTE_CENTER_RANGE_CENTS: f64 = 1200.0;
+pub(crate) const NOTE_CENTER_RANGE_CENTS: f64 = 1200.0;
 
 /// 識別子 `id` のトラックの解析結果。 トラックが歌ってみたボーカルでない、または解析結果がなければ `None`。
 fn cover_vocal_analysis(doc: &Document, id: TrackId) -> Option<&VocalAnalysis> {
@@ -2562,5 +2604,497 @@ mod tests {
         );
         assert!(note_of(&back, 1).has_manual_edit());
         assert_eq!(note_of(&back, 1).modulation_scale.manual, None);
+    }
+
+    // ---- DrawNoteCurve・ClearNoteCurves (f055 CD1・CD2) ----
+
+    /// 点 (元音源時刻, 音高の絶対値) の列。
+    fn abs_points(points: &[(u64, f64)]) -> Vec<(SourceFrame, Cents)> {
+        points
+            .iter()
+            .map(|(frame, cents)| (SourceFrame(*frame), Cents(*cents)))
+            .collect()
+    }
+
+    fn draw(note: u64, points: &[(u64, f64)]) -> Command {
+        Command::DrawNoteCurve {
+            track: T1,
+            note: NoteId(note),
+            points: abs_points(points),
+        }
+    }
+
+    fn clear_curves(notes: &[u64]) -> Command {
+        Command::ClearNoteCurves {
+            track: T1,
+            notes: notes.iter().map(|id| NoteId(*id)).collect(),
+        }
+    }
+
+    /// `pm_note` に描いたカーブ (区間ごとの (元音源時刻, 相対値)) を載せた音符。
+    fn cd_note(id: u64, start: u64, end: u64, spans: &[&[(u64, f64)]]) -> Note {
+        let mut note = pm_note(id, start, end, 6000.0);
+        if !spans.is_empty() {
+            note.curve_override = Some(curve_of(spans, note.src));
+        }
+        note
+    }
+
+    /// 音符 `id` の描いたカーブの、区間ごとの点。
+    fn curve_of_note(doc: &Document, id: u64) -> Vec<Vec<(u64, f64)>> {
+        curve_points(&sm_note_of(doc, id))
+    }
+
+    /// すべての音符の描いたカーブが、`CurveOverride::new` で作り直せる (不変条件を満たす)。
+    #[track_caller]
+    fn assert_curve_invariants(doc: &Document) {
+        for phrase in &sm_analysis_of(doc).phrases {
+            for note in phrase.notes() {
+                let Some(curve) = &note.curve_override else {
+                    continue;
+                };
+                let spans: Vec<vox_model::CurveSpan> = curve
+                    .spans()
+                    .iter()
+                    .map(|span| vox_model::CurveSpan::new(span.points().to_vec()))
+                    .collect::<Option<Vec<_>>>()
+                    .unwrap_or_default();
+                assert_eq!(spans.len(), curve.spans().len(), "音符 {}", note.id.0);
+                assert!(
+                    vox_model::CurveOverride::new(spans, note.src).is_some(),
+                    "音符 {}",
+                    note.id.0
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cd1_points_are_relative_to_the_effective_center_and_clamped() {
+        // 音符 1 の中心音高は、解析値 6000、手動値 6100 (有効値 6100)
+        let (reg, doc) = pm_setup("cd1center", &[(1, 6100.0)]);
+        let command = draw(
+            1,
+            &[(100, 7200.0), (200, 7201.0), (300, 4800.0), (400, 4799.0)],
+        );
+        let new = applied(&command, &doc, &reg);
+        assert_curve_points(
+            &curve_of_note(&new, 1),
+            &[&[(100, 1100.0), (200, 1100.0), (300, -1300.0), (400, -1300.0)]],
+        );
+        // 手動値のない音符は、解析値からの相対値になる (音符 2 の解析値は 6200)
+        let on_second = draw(2, &[(5000, 6200.0), (5100, 7400.0), (5200, 7401.0)]);
+        let new = applied(&on_second, &doc, &reg);
+        assert_curve_points(
+            &curve_of_note(&new, 2),
+            &[&[(5000, 0.0), (5100, 1200.0), (5200, 1200.0)]],
+        );
+    }
+
+    #[test]
+    fn cd1_points_use_the_center_of_the_version_it_is_applied_to() {
+        let (reg, doc) = pm_setup("cd1version", &[]);
+        let command = draw(1, &[(100, 6100.0), (200, 6200.0)]);
+        let before = applied(&command, &doc, &reg);
+        assert_curve_points(&curve_of_note(&before, 1), &[&[(100, 100.0), (200, 200.0)]]);
+        // 中心音高を動かした版に重ねて適用すると、その版の有効値からの相対値になる
+        let moved = applied(&set_centers(&[(1, 6500.0)]), &doc, &reg);
+        let after = applied(&command, &moved, &reg);
+        assert_curve_points(
+            &curve_of_note(&after, 1),
+            &[&[(100, -400.0), (200, -300.0)]],
+        );
+    }
+
+    #[test]
+    fn cd1_points_outside_src_are_dropped_and_two_are_required() {
+        // 音符 2 は 4800..9600、解析値は 6200
+        let (reg, doc) = pm_setup("cd1src", &[]);
+        let none_of = |points: &[(u64, f64)]| {
+            assert_eq!(draw(2, points).apply_to(&doc, &reg.registry), None);
+        };
+        // src の外の 2 点を捨てると、残りは 1 点
+        none_of(&[(4799, 6200.0), (4800, 6200.0), (9600, 6200.0)]);
+        none_of(&[(4800, 6200.0)]);
+        none_of(&[]);
+        none_of(&[(4799, 6200.0), (9600, 6200.0)]);
+        // src の端は残り、外は捨てる
+        let new = applied(
+            &draw(
+                2,
+                &[
+                    (4799, 6300.0),
+                    (4800, 6210.0),
+                    (9599, 6220.0),
+                    (9600, 6400.0),
+                ],
+            ),
+            &doc,
+            &reg,
+        );
+        assert_curve_points(&curve_of_note(&new, 2), &[&[(4800, 10.0), (9599, 20.0)]]);
+        // 2 点なら成立する
+        assert!(
+            draw(2, &[(5000, 6200.0), (5001, 6200.0)])
+                .apply_to(&doc, &reg.registry)
+                .is_some()
+        );
+        // 同じ時刻は後の点を残し、時刻の順に並べる
+        let new = applied(
+            &draw(2, &[(5100, 6200.0), (5000, 6300.0), (5000, 6250.0)]),
+            &doc,
+            &reg,
+        );
+        assert_curve_points(&curve_of_note(&new, 2), &[&[(5000, 50.0), (5100, 0.0)]]);
+        // 有限でない値を含めば (src の外の点でも) 何も変えない
+        none_of(&[(5000, f64::NAN), (5100, 6200.0), (5200, 6200.0)]);
+        none_of(&[(5000, 6200.0), (5100, f64::INFINITY), (5200, 6200.0)]);
+        none_of(&[(4000, f64::NAN), (5000, 6200.0), (5100, 6200.0)]);
+        // ない音符、ないトラック、解析結果のないトラック
+        assert_eq!(
+            draw(99, &[(5000, 6200.0), (5100, 6200.0)]).apply_to(&doc, &reg.registry),
+            None
+        );
+        let unknown_track = Command::DrawNoteCurve {
+            track: TrackId(9),
+            note: NoteId(2),
+            points: abs_points(&[(5000, 6200.0), (5100, 6200.0)]),
+        };
+        assert_eq!(unknown_track.apply_to(&doc, &reg.registry), None);
+        let without_analysis = doc.with_track_analysis(T1, None);
+        assert!(without_analysis.is_some());
+        assert_eq!(
+            draw(2, &[(5000, 6200.0), (5100, 6200.0)])
+                .apply_to(&without_analysis.unwrap(), &reg.registry),
+            None
+        );
+    }
+
+    #[test]
+    fn cd1_drawing_the_same_curve_again_is_none() {
+        let (reg, doc) = pm_setup("cd1same", &[]);
+        let command = draw(1, &[(100, 6100.0), (200, 6200.0)]);
+        let new = applied(&command, &doc, &reg);
+        assert_eq!(command.apply_to(&new, &reg.registry), None);
+    }
+
+    /// 音符 1 (0..20000) の描いたカーブが `spans` のドキュメント。 48 kHz なので 30 ms は 1440 サンプル。
+    fn cd_single_note_setup(label: &str, spans: &[&[(u64, f64)]]) -> (TestRegistry, Document) {
+        sm_setup(
+            label,
+            sm_analysis(vec![vec![cd_note(1, 0, 20000, spans)]], 2),
+        )
+    }
+
+    /// 新しい区間 [10000, 12000] (相対値は 50・100・50)。 取り除く範囲は [8560, 13440]。
+    fn draw_ten_to_twelve() -> Command {
+        draw(1, &[(10000, 6050.0), (11000, 6100.0), (12000, 6050.0)])
+    }
+
+    #[test]
+    fn cd1_old_points_within_30ms_are_cut() {
+        let new_span: &[(u64, f64)] = &[(10000, 50.0), (11000, 100.0), (12000, 50.0)];
+        let (reg, doc) = cd_single_note_setup(
+            "cd1cut",
+            &[
+                &[(8000, 0.0), (9000, 100.0)],
+                &[(13000, 0.0), (14000, 100.0)],
+            ],
+        );
+        let new = applied(&draw_ten_to_twelve(), &doc, &reg);
+        assert_curve_points(
+            &curve_of_note(&new, 1),
+            &[
+                // 8560 の手前の 8559 に、補間の点を持って切れる
+                &[(8000, 0.0), (8559, 55.9)],
+                new_span,
+                // 13440 の後ろの 13441 から始まる
+                &[(13441, 44.1), (14000, 100.0)],
+            ],
+        );
+        assert_curve_invariants(&new);
+
+        // 取り除く範囲の外の区間 ([8000, 8559]) は変わらない
+        let (reg, doc) = cd_single_note_setup("cd1outside", &[&[(8000, 0.0), (8559, 10.0)]]);
+        let new = applied(&draw_ten_to_twelve(), &doc, &reg);
+        assert_curve_points(
+            &curve_of_note(&new, 1),
+            &[&[(8000, 0.0), (8559, 10.0)], new_span],
+        );
+
+        // 8560 は取り除く範囲の端なので取り除く。 8559 に線形補間の点を加える
+        let (reg, doc) = cd_single_note_setup("cd1edgeleft", &[&[(8000, 0.0), (8560, 10.0)]]);
+        let new = applied(&draw_ten_to_twelve(), &doc, &reg);
+        assert_curve_points(
+            &curve_of_note(&new, 1),
+            &[&[(8000, 0.0), (8559, 9.982142857142858)], new_span],
+        );
+
+        // 13440 も取り除く範囲の端。 13441 から始まる
+        let (reg, doc) = cd_single_note_setup("cd1edgeright", &[&[(13440, 0.0), (14000, 56.0)]]);
+        let new = applied(&draw_ten_to_twelve(), &doc, &reg);
+        assert_curve_points(
+            &curve_of_note(&new, 1),
+            &[new_span, &[(13441, 0.1), (14000, 56.0)]],
+        );
+
+        // 取り除く範囲に丸ごと入る区間は捨てる。 13441 は残る
+        let (reg, doc) = cd_single_note_setup(
+            "cd1inside",
+            &[&[(10500, 0.0), (11500, 5.0)], &[(13441, 7.0), (13500, 8.0)]],
+        );
+        let new = applied(&draw_ten_to_twelve(), &doc, &reg);
+        assert_curve_points(
+            &curve_of_note(&new, 1),
+            &[new_span, &[(13441, 7.0), (13500, 8.0)]],
+        );
+
+        // 取り除く範囲の両側にまたがる 1 つの区間は、前と後ろの 2 つに切れる
+        let (reg, doc) = cd_single_note_setup("cd1both", &[&[(8000, 0.0), (14000, 60.0)]]);
+        let new = applied(&draw_ten_to_twelve(), &doc, &reg);
+        assert_curve_points(
+            &curve_of_note(&new, 1),
+            &[
+                &[(8000, 0.0), (8559, 5.59)],
+                new_span,
+                &[(13441, 54.41), (14000, 60.0)],
+            ],
+        );
+    }
+
+    /// フレーズ A (音符 1: 0..6000、音符 2: 6000..8000)、フレーズ B (音符 3: `third_start`..14000、無音)。
+    /// 音符 3 の描いたカーブは `third_spans`、音符 1 のものは `first_spans`。
+    fn cd_neighbours_setup(
+        label: &str,
+        third_start: u64,
+        first_spans: &[&[(u64, f64)]],
+        third_spans: &[&[(u64, f64)]],
+    ) -> (TestRegistry, Document) {
+        let mut third = cd_note(3, third_start, 14000, third_spans);
+        third.muted = true;
+        sm_setup(
+            label,
+            sm_analysis(
+                vec![
+                    vec![
+                        cd_note(1, 0, 6000, first_spans),
+                        cd_note(2, 6000, 8000, &[]),
+                    ],
+                    vec![third],
+                ],
+                4,
+            ),
+        )
+    }
+
+    /// 音符 2 (6000..8000) の [6500, 7500] を描く。 取り除く範囲は [5060, 8940]。
+    fn draw_second() -> Command {
+        draw(2, &[(6500, 6000.0), (7500, 6100.0)])
+    }
+
+    #[test]
+    fn cd1_touching_neighbours_are_trimmed_and_others_are_not() {
+        let (reg, doc) = cd_neighbours_setup(
+            "cd1touch",
+            8000,
+            &[&[(1000, 1.0), (2000, 2.0)], &[(4000, 10.0), (5900, 20.0)]],
+            &[
+                &[(8100, 30.0), (8600, 35.0)],
+                &[(8700, 30.0), (9700, 40.0)],
+                &[(12000, 0.0), (13000, 3.0)],
+            ],
+        );
+        let new = applied(&draw_second(), &doc, &reg);
+        // 前の音符: 5060 の手前で切れる。 5900 の側は 1 点になるので捨てる
+        assert_curve_points(
+            &curve_of_note(&new, 1),
+            &[
+                &[(1000, 1.0), (2000, 2.0)],
+                &[(4000, 10.0), (5059, 15.573684210526316)],
+            ],
+        );
+        assert_curve_points(&curve_of_note(&new, 2), &[&[(6500, 0.0), (7500, 100.0)]]);
+        // 無音で別のフレーズの、後ろの音符: 8940 の後ろで切れる
+        assert_curve_points(
+            &curve_of_note(&new, 3),
+            &[
+                &[(8941, 32.41), (9700, 40.0)],
+                &[(12000, 0.0), (13000, 3.0)],
+            ],
+        );
+        assert!(sm_note_of(&new, 3).muted);
+        assert_eq!(
+            sm_layout(&new),
+            vec![vec![1, 2], vec![3]],
+            "音符の並びは変わらない"
+        );
+        assert_curve_invariants(&new);
+    }
+
+    #[test]
+    fn cd1_a_note_one_frame_away_is_not_trimmed() {
+        // 音符 3 は 8001 から始まり、音符 2 (… 8000) と 1 フレーム離れる
+        let third: &[&[(u64, f64)]] = &[&[(8100, 30.0), (8600, 35.0)]];
+        let (reg, doc) =
+            cd_neighbours_setup("cd1gap", 8001, &[&[(4000, 10.0), (5900, 20.0)]], third);
+        let new = applied(&draw_second(), &doc, &reg);
+        assert_curve_points(&curve_of_note(&new, 3), third);
+        // 前の音符は接するので、5060 から後ろが取り除かれる
+        assert_curve_points(
+            &curve_of_note(&new, 1),
+            &[&[(4000, 10.0), (5059, 15.573684210526316)]],
+        );
+        // 変わらない音符のフレーズは Arc を共有する
+        let old_phrases = phrase_arcs(&doc);
+        let new_phrases = phrase_arcs(&new);
+        assert!(!Arc::ptr_eq(&old_phrases[0], &new_phrases[0]));
+        assert!(Arc::ptr_eq(&old_phrases[1], &new_phrases[1]));
+    }
+
+    #[test]
+    fn cd1_a_neighbour_with_no_span_left_has_no_curve() {
+        let (reg, doc) = cd_neighbours_setup(
+            "cd1gone",
+            8000,
+            &[&[(5100, 10.0), (5900, 20.0)]],
+            &[&[(8100, 30.0), (8600, 35.0)]],
+        );
+        let new = applied(&draw_second(), &doc, &reg);
+        assert_eq!(sm_note_of(&new, 1).curve_override, None);
+        assert_eq!(sm_note_of(&new, 3).curve_override, None);
+        assert!(sm_note_of(&new, 2).curve_override.is_some());
+        // 描いたカーブ以外は変わらない
+        let mut expected = sm_note_of(&doc, 3);
+        expected.curve_override = None;
+        assert_eq!(sm_note_of(&new, 3), expected);
+    }
+
+    #[test]
+    fn cd1_a_curve_on_the_far_side_of_the_note_is_not_touched() {
+        // 接する隣の音符でも、取り除く範囲の外の点は変わらない
+        let first: &[&[(u64, f64)]] = &[&[(1000, 1.0), (2000, 2.0)]];
+        let third: &[&[(u64, f64)]] = &[&[(12000, 0.0), (13000, 3.0)]];
+        let (reg, doc) = cd_neighbours_setup("cd1far", 8000, first, third);
+        let new = applied(&draw_second(), &doc, &reg);
+        assert_curve_points(&curve_of_note(&new, 1), first);
+        assert_curve_points(&curve_of_note(&new, 3), third);
+        let old_phrases = phrase_arcs(&doc);
+        let new_phrases = phrase_arcs(&new);
+        assert!(Arc::ptr_eq(&old_phrases[1], &new_phrases[1]));
+    }
+
+    #[test]
+    fn cd1_result_keeps_curve_override_invariants() {
+        let (reg, doc) = cd_neighbours_setup(
+            "cd1invariant",
+            8000,
+            &[&[(100, 1.0), (200, 2.0)], &[(4000, 10.0), (5900, 20.0)]],
+            &[&[(8100, 30.0), (8600, 35.0)], &[(8700, 30.0), (9700, 40.0)]],
+        );
+        // 1 回目 (音符 2 の前半)、2 回目 (音符 2 の後半と接する音符 3 の近く)
+        let first = applied(&draw(2, &[(6500, 6200.0), (6600, 6300.0)]), &doc, &reg);
+        assert_curve_invariants(&first);
+        let second = applied(&draw(2, &[(7400, 6200.0), (7999, 6300.0)]), &first, &reg);
+        assert_curve_invariants(&second);
+        let third = applied(&draw(2, &[(6000, 6200.0), (7999, 6300.0)]), &second, &reg);
+        assert_curve_invariants(&third);
+        assert_curve_points(
+            &curve_of_note(&third, 2),
+            &[&[(6000, 200.0), (7999, 300.0)]],
+        );
+        // 描き直した区間が最初と最後の点だけを持つ最小の場合
+        let minimal = applied(&draw(1, &[(0, 6000.0), (5999, 6000.0)]), &doc, &reg);
+        assert_curve_invariants(&minimal);
+    }
+
+    #[test]
+    fn cd1_draw_note_curve_is_accepted_by_a_transaction() {
+        let tmp = crate::test_support::TempDir::new("cd1tx");
+        let path = tmp.write(
+            "source.wav",
+            &vox_testkit::wav_pcm16(1, 48000, &[0i16; 1000]),
+        );
+        let mut session = crate::Session::new(crate::test_support::config(tmp.cache_dir()));
+        crate::test_support::load_and_wait(&mut session, TrackRole::CoverVocal, &path);
+        let source = session.document().tracks()[0].source;
+        let doc = Document::new().with_track_added(TrackRole::CoverVocal, source, "a".to_string());
+        let analysis = sm_analysis(vec![vec![cd_note(1, 0, 20000, &[])]], 2);
+        let doc = doc.with_track_analysis(T1, Some(analysis));
+        assert!(doc.is_some());
+        session.reset_for_test(doc.unwrap());
+
+        let narrow = draw(1, &[(10000, 6050.0), (11000, 6100.0)]);
+        let wide = draw(1, &[(10000, 6050.0), (11000, 6100.0), (12000, 6050.0)]);
+        assert_eq!(narrow.setting_target(), Some(T1));
+        let before = session.history_len();
+        assert!(session.begin_transaction());
+        session.update_transaction(narrow);
+        assert_curve_points(
+            &curve_of_note(session.document(), 1),
+            &[&[(10000, 50.0), (11000, 100.0)]],
+        );
+        assert!(curve_of_note(session.committed_document(), 1).is_empty());
+        // 区間を広げて同じ範囲を置き換え直しても、区間は 1 つのまま
+        session.update_transaction(wide);
+        assert_curve_points(
+            &curve_of_note(session.document(), 1),
+            &[&[(10000, 50.0), (11000, 100.0), (12000, 50.0)]],
+        );
+        assert!(session.commit_transaction());
+        assert_eq!(session.history_len(), before + 1);
+        assert_curve_points(
+            &curve_of_note(session.document(), 1),
+            &[&[(10000, 50.0), (11000, 100.0), (12000, 50.0)]],
+        );
+        assert!(session.undo());
+        assert!(curve_of_note(session.document(), 1).is_empty());
+        assert_eq!(session.history_len(), before);
+    }
+
+    #[test]
+    fn cd2_clear_note_curves_clears_and_returns_none_without_curves() {
+        let mut analysis = sm_standard();
+        for (phrase_index, note_index, spans) in [
+            (0usize, 0usize, vec![(100u64, 1.0), (200, 2.0)]),
+            (0, 1, vec![(5000, 3.0), (5100, 4.0)]),
+        ] {
+            let mut notes = analysis.phrases[phrase_index].notes().to_vec();
+            notes[note_index].curve_override =
+                Some(curve_of(&[spans.as_slice()], notes[note_index].src));
+            analysis.phrases[phrase_index] = Arc::new(Phrase::new(notes).unwrap());
+        }
+        let (reg, doc) = sm_setup("cd2", analysis);
+        assert_eq!(clear_curves(&[1]).setting_target(), None);
+
+        // 選んだ音符だけ消える
+        let new = applied(&clear_curves(&[1]), &doc, &reg);
+        assert_eq!(sm_note_of(&new, 1).curve_override, None);
+        assert!(sm_note_of(&new, 2).curve_override.is_some());
+        let mut expected = sm_note_of(&doc, 1);
+        expected.curve_override = None;
+        assert_eq!(sm_note_of(&new, 1), expected);
+        // 描いたカーブのない音符 3 を含んでも、ほかの音符は消える
+        let new = applied(&clear_curves(&[1, 2, 3]), &doc, &reg);
+        for id in [1, 2, 3] {
+            assert_eq!(sm_note_of(&new, id).curve_override, None, "音符 {id}");
+        }
+        // 触れないフレーズは Arc を共有する
+        let old_phrases = phrase_arcs(&doc);
+        let new_phrases = phrase_arcs(&new);
+        assert!(!Arc::ptr_eq(&old_phrases[0], &new_phrases[0]));
+        assert!(Arc::ptr_eq(&old_phrases[1], &new_phrases[1]));
+
+        // どれも描いたカーブを持たなければ何も変えない
+        assert_eq!(clear_curves(&[3]).apply_to(&doc, &reg.registry), None);
+        assert_eq!(clear_curves(&[]).apply_to(&doc, &reg.registry), None);
+        assert_eq!(clear_curves(&[1]).apply_to(&new, &reg.registry), None);
+        // ない音符が混ざれば何も変えない
+        assert_eq!(clear_curves(&[1, 99]).apply_to(&doc, &reg.registry), None);
+        // ないトラック
+        let unknown_track = Command::ClearNoteCurves {
+            track: TrackId(9),
+            notes: vec![NoteId(1)],
+        };
+        assert_eq!(unknown_track.apply_to(&doc, &reg.registry), None);
     }
 }
