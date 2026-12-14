@@ -738,6 +738,11 @@ impl VoxApp {
         }
         let state = NoteMenuState {
             can_reset_pitch: notes.iter().any(|note| note.has_manual),
+            // 「ここで分割」は、メニューを開いた位置で S と同じ規則を試す (層は見ない。 メニューは同じ位置に重なっている)
+            can_split: self.split_target_at(open.pos).is_some(),
+            can_merge: self.can_merge_selected_notes(),
+            can_mute: self.can_set_selected_notes_muted(true),
+            can_unmute: self.can_set_selected_notes_muted(false),
         };
         // 開き直すときは `Bool(true)` を渡す (egui が「開いたばかり」とみなし、右クリックを離したときに閉じない)
         let set_open = open.reopened.then_some(egui::SetOpenCommand::Bool(true));
@@ -751,13 +756,30 @@ impl VoxApp {
             .style(egui::containers::menu::menu_style)
             .open_memory(set_open)
             .show(|ui| note_menu::show(ui, state));
-        if let (Some(target), Some(shown)) = (target, shown)
-            && let Some(NoteMenuAction::ResetPitch) = shown.inner
-        {
-            self.session.apply(Command::ResetNoteCenters {
-                track: target,
-                notes: notes.iter().map(|note| note.id).collect(),
-            });
+        let Some(action) = shown.and_then(|shown| shown.inner) else {
+            return;
+        };
+        match action {
+            NoteMenuAction::ResetPitch => {
+                if let Some(target) = target {
+                    self.session.apply(Command::ResetNoteCenters {
+                        track: target,
+                        notes: notes.iter().map(|note| note.id).collect(),
+                    });
+                }
+            }
+            NoteMenuAction::SplitHere => {
+                self.split_note_at(open.pos);
+            }
+            NoteMenuAction::Merge => {
+                self.merge_selected_notes();
+            }
+            NoteMenuAction::Mute => {
+                self.set_selected_notes_muted(true);
+            }
+            NoteMenuAction::Unmute => {
+                self.set_selected_notes_muted(false);
+            }
         }
     }
 

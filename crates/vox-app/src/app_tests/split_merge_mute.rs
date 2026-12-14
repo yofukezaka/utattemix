@@ -707,3 +707,234 @@ fn sm_a_muted_note_can_be_split_merged_and_moved() {
     fixture.click_with(at(&fixture, 125.4, BODY_Y), NONE);
     assert_eq!(fixture.selected_note_ids(), ids(&[1]));
 }
+
+// ---- SM3・SM6・SM7・SM8: 音符のメニューの項目 ----
+//
+// 右クリックは、押して離す 2 つのフレームで送り、メニューの寸法を測るフレームを `run` で落ち着かせる (pitch_move.rs の PM8 と
+// 同じ)。 右クリックした音符が選ばれていなければ、選択がその音符だけになる。 項目の並びは feature doc f052 の
+// `### 右クリックメニュー` のとおり。
+
+const SPLIT_LABEL: &str = "ここで分割";
+const MERGE_LABEL: &str = "結合";
+const RESET_LABEL: &str = "音高を元に戻す";
+const MUTE_LABEL: &str = "無音にする";
+const UNMUTE_LABEL: &str = "無音を解除";
+
+impl Fixture {
+    /// `pos` を右クリックして (押して離す)、落ち着くまで描く。
+    fn open_note_menu_at(&mut self, pos: Pos2) {
+        self.frame_with(vec![pointer_moved(pos), secondary_button(pos, true)]);
+        self.frame_with(vec![pointer_moved(pos), secondary_button(pos, false)]);
+        self.harness.run();
+        assert!(self.any_popup_open(), "音符のメニューが開いている");
+    }
+
+    /// 開いている音符のメニューの項目 `label` を押して、落ち着くまで描く。
+    fn press_note_menu_item(&mut self, label: &str) {
+        let item = self.menu_item(label);
+        assert!(item.is_some(), "「{label}」の項目がある");
+        if let Some(item) = item {
+            item.click();
+        }
+        self.harness.run();
+    }
+}
+
+#[test]
+fn sm_note_menu_lists_the_f053_items_in_the_documented_order() {
+    let mut fixture = Fixture::scene("sm-menu-order");
+    fixture.select(&[1, 2]);
+    fixture.open_note_menu_at(at(&fixture, 125.4, BODY_Y));
+    assert_eq!(
+        fixture.popup_labels(),
+        [
+            SPLIT_LABEL,
+            MERGE_LABEL,
+            RESET_LABEL,
+            MUTE_LABEL,
+            UNMUTE_LABEL
+        ]
+    );
+    assert_eq!(
+        fixture.popup_separators(),
+        [
+            (MERGE_LABEL.to_string(), RESET_LABEL.to_string()),
+            (RESET_LABEL.to_string(), MUTE_LABEL.to_string()),
+        ]
+    );
+}
+
+#[test]
+fn sm3_split_here_splits_at_the_menu_position() {
+    // x 125.4 = 1.254 秒 = 元音源 60192。 最も近い境は 60240 (S と同じ)
+    let mut fixture = Fixture::scene("sm3-split-here");
+    let history = fixture.history();
+    fixture.open_note_menu_at(at(&fixture, 125.4, BODY_Y));
+    assert!(!fixture.item_disabled(SPLIT_LABEL), "分割できる位置は有効");
+    fixture.press_note_menu_item(SPLIT_LABEL);
+
+    assert_eq!(fixture.note_ids(), [1, 100, 2, 3]);
+    assert_eq!(fixture.src_of(1), (48000, 60240));
+    assert_eq!(fixture.src_of(100), (60240, 72000));
+    assert_eq!(fixture.src_of(2), (72000, 96000));
+    assert_eq!(fixture.history(), history + 1);
+    assert_eq!(fixture.selected_note_ids(), ids(&[1, 100]));
+    assert_eq!(fixture.anchor(), Some(NoteId(1)));
+    assert!(!fixture.any_popup_open(), "押したらメニューが閉じる");
+
+    // S と同じ結果
+    let mut by_key = Fixture::scene("sm3-split-here-key");
+    by_key.hover(at(&by_key, 125.4, BODY_Y));
+    by_key.press_key_in_one_frame(NONE, Key::S);
+    assert_eq!(fixture.notes(), by_key.notes());
+    assert_eq!(fixture.selected_note_ids(), by_key.selected_note_ids());
+    assert_eq!(fixture.anchor(), by_key.anchor());
+}
+
+#[test]
+fn sm3_split_here_is_disabled_where_it_rounds_to_an_edge() {
+    // 左の端 (x 100.1 = 48048 は最も近い境 48000 が音符の開始と同じ)、右の端 (x 149.9 = 71952 は 72000 が音符の終わりと同じ)
+    for x in [100.1, 149.9] {
+        let mut fixture = Fixture::scene("sm3-edge");
+        let before = Arc::clone(fixture.session().document());
+        let history = fixture.history();
+        fixture.open_note_menu_at(at(&fixture, x, BODY_Y));
+        assert!(fixture.item_disabled(SPLIT_LABEL), "x {x}");
+        fixture.press_note_menu_item(SPLIT_LABEL);
+        assert!(**fixture.session().document() == *before, "x {x}");
+        assert_eq!(fixture.history(), history, "x {x}");
+    }
+    // 端から 1 つ内側の境に丸まる位置は有効 (x 100.7 = 48336 は、48240 が最も近い)
+    let mut fixture = Fixture::scene("sm3-inside");
+    fixture.open_note_menu_at(at(&fixture, 100.7, BODY_Y));
+    assert!(!fixture.item_disabled(SPLIT_LABEL));
+}
+
+#[test]
+fn sm6_merge_item_is_enabled_only_for_a_mergeable_selection() {
+    // (選ぶ音符, 結合が有効か)。 1 と 2 は接する。 3 は別のフレーズで、間に音符のない 2 と 3 は 48000 フレーム離れる
+    for (selection, enabled) in [
+        (vec![1, 2], true),
+        (vec![1], false),
+        (vec![1, 3], false),
+        (vec![2, 3], false),
+    ] {
+        let mut fixture = Fixture::scene("sm6-item");
+        fixture.select(&selection);
+        // 選んだ音符のうち、音符 1 か 2 の上を右クリックする (選択を保つ)
+        let x = if selection.contains(&1) { 125.0 } else { 175.0 };
+        fixture.open_note_menu_at(at(&fixture, x, BODY_Y));
+        assert_eq!(
+            fixture.selected_note_ids(),
+            selection.iter().map(|id| NoteId(*id)).collect(),
+            "{selection:?}: 選択は変わらない"
+        );
+        assert_eq!(
+            !fixture.item_disabled(MERGE_LABEL),
+            enabled,
+            "{selection:?}"
+        );
+    }
+}
+
+#[test]
+fn sm6_merge_item_merges_and_pushes_one_step() {
+    let mut fixture = Fixture::scene("sm6-item-click");
+    fixture.select(&[1, 2]);
+    let history = fixture.history();
+    fixture.open_note_menu_at(at(&fixture, 125.0, BODY_Y));
+    fixture.press_note_menu_item(MERGE_LABEL);
+    assert_eq!(fixture.note_ids(), [1, 3]);
+    assert_eq!(fixture.src_of(1), (48000, 96000));
+    assert_eq!(fixture.history(), history + 1);
+    assert_eq!(fixture.selected_note_ids(), ids(&[1]));
+    assert_eq!(fixture.anchor(), Some(NoteId(1)));
+}
+
+#[test]
+fn sm6_merge_item_with_a_one_frame_gap_is_disabled() {
+    // 識別子 2 を 1 フレーム (240) ずらして、識別子 1 との間を 1 フレームにする
+    let mut gapped = n2();
+    gapped.src.start.0 += 240;
+    let mut fixture = Fixture::scene_with("sm6-gap", vec![vec![n1(), gapped]]);
+    fixture.select(&[1, 2]);
+    fixture.open_note_menu_at(at(&fixture, 125.0, BODY_Y));
+    assert!(fixture.item_disabled(MERGE_LABEL));
+}
+
+#[test]
+fn sm7_mute_item_is_enabled_only_when_a_selected_note_is_not_muted() {
+    // 選んだ音符のうち無音でないものが 0 個 (1 だけが無音で、1 だけを選ぶ): 無効
+    let mut fixture = Fixture::scene("sm7-item-0");
+    fixture.mute_directly(&[1]);
+    fixture.select(&[1]);
+    fixture.open_note_menu_at(at(&fixture, 125.0, BODY_Y));
+    assert!(fixture.item_disabled(MUTE_LABEL), "0 個のとき無効");
+
+    // 1 個 (1 は無音、2 は無音でない): 有効
+    let mut fixture = Fixture::scene("sm7-item-1");
+    fixture.mute_directly(&[1]);
+    fixture.select(&[1, 2]);
+    fixture.open_note_menu_at(at(&fixture, 125.0, BODY_Y));
+    assert!(!fixture.item_disabled(MUTE_LABEL), "1 個のとき有効");
+}
+
+#[test]
+fn sm7_mute_item_mutes_the_selected_notes_and_pushes_one_step() {
+    let mut fixture = Fixture::scene("sm7-item-click");
+    fixture.mute_directly(&[1]);
+    fixture.select(&[1, 2]);
+    let history = fixture.history();
+    fixture.open_note_menu_at(at(&fixture, 125.0, BODY_Y));
+    fixture.press_note_menu_item(MUTE_LABEL);
+    assert_eq!(fixture.muted_ids(), [1, 2]);
+    assert_eq!(fixture.history(), history + 1);
+    assert_eq!(
+        fixture.selected_note_ids(),
+        ids(&[1, 2]),
+        "選択は変わらない"
+    );
+}
+
+#[test]
+fn sm8_unmute_item_clears_mute_and_pushes_one_step() {
+    let mut fixture = Fixture::scene("sm8-unmute");
+    fixture.mute_directly(&[1, 2, 3]);
+    fixture.select(&[1, 2]);
+    let history = fixture.history();
+    fixture.open_note_menu_at(at(&fixture, 125.0, BODY_Y));
+    assert!(!fixture.item_disabled(UNMUTE_LABEL));
+    fixture.press_note_menu_item(UNMUTE_LABEL);
+    assert_eq!(fixture.muted_ids(), [3], "選んでいない 3 は無音のまま");
+    assert_eq!(fixture.history(), history + 1);
+    assert_eq!(
+        fixture.selected_note_ids(),
+        ids(&[1, 2]),
+        "選択は変わらない"
+    );
+
+    // 1 回の Undo で戻る
+    fixture.session_mut().undo();
+    fixture.harness.run();
+    assert_eq!(fixture.muted_ids(), [1, 2, 3]);
+}
+
+#[test]
+fn sm8_unmute_item_is_disabled_when_none_is_muted() {
+    // 選んだ音符のうち無音のものが 0 個 (3 だけが無音で、選んでいない): 無効
+    let mut fixture = Fixture::scene("sm8-item-0");
+    fixture.mute_directly(&[3]);
+    fixture.select(&[1, 2]);
+    let history = fixture.history();
+    fixture.open_note_menu_at(at(&fixture, 125.0, BODY_Y));
+    assert!(fixture.item_disabled(UNMUTE_LABEL), "0 個のとき無効");
+    fixture.press_note_menu_item(UNMUTE_LABEL);
+    assert_eq!(fixture.history(), history, "無効の項目は何もしない");
+
+    // 1 個 (2 だけが無音): 有効
+    let mut fixture = Fixture::scene("sm8-item-1");
+    fixture.mute_directly(&[2]);
+    fixture.select(&[1, 2]);
+    fixture.open_note_menu_at(at(&fixture, 125.0, BODY_Y));
+    assert!(!fixture.item_disabled(UNMUTE_LABEL), "1 個のとき有効");
+}
