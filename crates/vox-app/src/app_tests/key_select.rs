@@ -75,8 +75,36 @@ impl Fixture {
         item.map_or(egui::Rect::NOTHING, |node| node.rect())
     }
 
+    /// 開いている一覧の、見える範囲。 一覧の項目の文字を描くときの切り取りの範囲 (スクロールの領域) で測る。
+    /// (一覧のノード (`Role::ListBox`) は領域を持たないため、ノードからは測れない。) 一覧が開いていなければ失敗する。
+    fn key_list_viewport(&self) -> egui::Rect {
+        let combo = self.combo_node(KEY).map(|node| node.rect());
+        assert!(combo.is_some(), "「{KEY}」の選択が表示されている");
+        let combo_bottom = combo.map_or(0.0, |rect| rect.bottom());
+        let mut viewport: Option<egui::Rect> = None;
+        let mut pending: Vec<(&egui::Shape, egui::Rect)> = Vec::new();
+        for clipped in &self.harness.output().shapes {
+            pending.push((&clipped.shape, clipped.clip_rect));
+        }
+        while let Some((shape, clip)) = pending.pop() {
+            match shape {
+                egui::Shape::Vec(shapes) => {
+                    pending.extend(shapes.iter().map(|inner| (inner, clip)))
+                }
+                egui::Shape::Text(text)
+                    if NAMES.contains(&text.galley.text())
+                        && text.visual_bounding_rect().top() > combo_bottom =>
+                {
+                    viewport = Some(viewport.map_or(clip, |found| found.union(clip)));
+                }
+                _ => {}
+            }
+        }
+        assert!(viewport.is_some(), "一覧の項目が描かれている");
+        viewport.unwrap_or(egui::Rect::NOTHING)
+    }
+
     /// 一覧を開き、項目 `name` が一覧の見える範囲に入るまでホイールで送り、押して選ぶ。
-    /// 一覧は、先頭までスクロールしたときの最初の項目の上端から `combo_height` (px) の範囲だけが見える。
     fn choose_key(&mut self, name: &str) {
         self.open_key_list();
         // 前に開いたときのスクロールが残っていても、先頭までスクロールして始める
@@ -86,21 +114,20 @@ impl Fixture {
         self.harness
             .hover_at(egui::pos2(combo.center().x, combo.bottom() + 30.0));
         self.pixels(-5000.0, Modifiers::NONE);
-        let viewport_top = self.key_item_rect(NO_KEY).top();
-        let viewport_bottom = viewport_top + self.harness.ctx.global_style().spacing.combo_height;
+        let viewport = self.key_list_viewport();
         for _ in 0..20 {
             let rect = self.key_item_rect(name);
-            if rect.top() >= viewport_top && rect.bottom() <= viewport_bottom {
+            if viewport.contains_rect(rect) {
                 break;
             }
             self.harness
-                .hover_at(egui::pos2(rect.center().x, viewport_top + 10.0));
+                .hover_at(egui::pos2(rect.center().x, viewport.top() + 10.0));
             self.lines(3.0, Modifiers::NONE);
         }
         let rect = self.key_item_rect(name);
         assert!(
-            rect.top() >= viewport_top && rect.bottom() <= viewport_bottom,
-            "「{name}」が一覧の見える範囲にある: {rect:?}"
+            viewport.contains_rect(rect),
+            "「{name}」が一覧の見える範囲 {viewport:?} にある: {rect:?}"
         );
         self.click_at(rect.center());
         self.harness.run_steps(3);
@@ -115,6 +142,22 @@ impl Fixture {
     fn set_key(&mut self, key: Option<MusicalKey>) {
         self.session_mut().apply(Command::SetKey { key });
         self.harness.run();
+    }
+
+    /// キーの選択 (閉じた状態) に描かれた文字 `name` が、省略されていないか。 描かれていなければ `None`。
+    /// 省略されると、文字の列は同じでも、描いた行に省略の印が付く。
+    fn key_name_painted(&self, name: &str) -> Option<bool> {
+        let combo = self.combo_node(KEY)?.rect();
+        let mut found = None;
+        for shape in self.shapes() {
+            if let egui::Shape::Text(text) = shape
+                && text.galley.text() == name
+                && combo.contains_rect(text.visual_bounding_rect())
+            {
+                found = Some(text.galley.elided);
+            }
+        }
+        found
     }
 
     /// ボタンの文字の太さと大きさで測った、文言の幅 (px)。
@@ -216,7 +259,9 @@ fn k4_opening_a_project_shows_its_key() {
 fn k5_longest_name_is_not_truncated() {
     let mut fixture = Fixture::new("ks-k5");
     fixture.harness.run_steps(3);
-    let arrow = fixture.harness.ctx.global_style().spacing.icon_width;
+    // 選択の幅の下限 = 文字 + 矢印 (`icon_width`) + 矢印との間 (`icon_spacing`) + 左右の余白 (`button_padding.x` の 2 倍)
+    let spacing = fixture.harness.ctx.global_style().spacing.clone();
+    let chrome = spacing.icon_width + spacing.icon_spacing + 2.0 * spacing.button_padding.x;
 
     // 25 個をフォントで測り、最も幅の広い名前を選ぶ
     let widest = NAMES
@@ -241,12 +286,17 @@ fn k5_longest_name_is_not_truncated() {
     assert!(combo.is_some(), "キーの選択がある");
     let wide_width = combo.unwrap_or_default();
     assert!(
-        wide_width >= fixture.text_width(widest) + arrow,
-        "{widest} が切れない: 幅 {wide_width}、文字 {}、矢印 {arrow}",
+        wide_width >= fixture.text_width(widest) + chrome,
+        "{widest} が切れない: 幅 {wide_width}、文字 {}、矢印と余白 {chrome}",
         fixture.text_width(widest)
     );
+    assert_eq!(
+        fixture.key_name_painted(widest),
+        Some(false),
+        "{widest} の全文が描かれ、省略されない"
+    );
 
-    // 「キーなし」でも同じ。 選ぶ名前が変わっても、選択の幅は変わらず、後ろの部品が動かない
+    // 「キーなし」でも同じ (選んでいる名前が短くても、最も幅の広い名前が切れない幅のまま)。 選ぶ名前が変わっても、選択の幅は変わらず、後ろの部品が動かない
     fixture.choose_key(NO_KEY);
     assert_eq!(fixture.key_text().as_deref(), Some(NO_KEY));
     let none_width = fixture
@@ -254,8 +304,13 @@ fn k5_longest_name_is_not_truncated() {
         .map(|node| node.rect().width())
         .unwrap_or_default();
     assert!(
-        none_width >= fixture.text_width(NO_KEY) + arrow,
-        "{NO_KEY} が切れない: 幅 {none_width}"
+        none_width >= fixture.text_width(widest) + chrome,
+        "{NO_KEY} を選んでも、最も幅の広い {widest} が切れない幅: 幅 {none_width}、矢印と余白 {chrome}"
+    );
+    assert_eq!(
+        fixture.key_name_painted(NO_KEY),
+        Some(false),
+        "{NO_KEY} の全文が描かれ、省略されない"
     );
     assert_close(
         f64::from(none_width),
@@ -298,12 +353,21 @@ fn k7_pending_input_is_committed_before_the_key() {
     let mut fixture = Fixture::new("ks-k7");
     fixture.show_detail();
     fixture.load_and_select("sine.wav", 44100, 100);
+    // 再生位置を 0 以外にしておく (キーを選んでも動かないことを確かめるため)
+    fixture.session_mut().seek(Seconds(0.001));
+    let playhead = fixture.session().playhead_frames();
+    assert!(playhead > 0, "再生位置が先頭にない: {playhead}");
+    let selected = fixture.app().selected_track();
+    assert_eq!(selected, Some(fixture.track_id(0)), "トラックを選んでいる");
     let history = fixture.history();
 
     fixture.replace_text("名前", "bc");
     assert_eq!(fixture.track_at(0).name, "sine", "確定前");
     fixture.choose_key("A minor");
 
+    // キーを選んでも、トラックの選択と再生位置は変わらない
+    assert_eq!(fixture.app().selected_track(), selected, "トラックの選択");
+    assert_eq!(fixture.session().playhead_frames(), playhead, "再生位置");
     assert_eq!(fixture.track_at(0).name, "bc", "欄の値が反映される");
     assert_eq!(
         fixture.session().document().key(),
@@ -355,6 +419,22 @@ fn k7b_set_key_command_commits_the_typed_text_first() {
 #[test]
 fn k8_last_item_is_reachable() {
     let mut fixture = Fixture::new("ks-k8");
+    fixture.harness.run_steps(3);
+    fixture.open_key_list();
+    // 一覧の見える範囲の下端は、画面の下端以下 (一覧が画面の外にはみ出さない)
+    let viewport = fixture.key_list_viewport();
+    let screen = fixture.harness.ctx.content_rect();
+    assert!(
+        viewport.bottom() <= screen.bottom(),
+        "一覧の下端 {} が画面の下端 {} 以下: {viewport:?}",
+        viewport.bottom(),
+        screen.bottom()
+    );
+    // 先頭の項目は見え、最後の項目は一覧の外にある (スクロールが要る)
+    assert!(viewport.contains_rect(fixture.key_item_rect(NO_KEY)));
+    assert!(!viewport.contains_rect(fixture.key_item_rect("B minor")));
+    // 開いたままの一覧を、いったん閉じてから選び直す (`choose_key` は一覧を開く)
+    fixture.harness.key_press(egui::Key::Escape);
     fixture.harness.run_steps(3);
     fixture.choose_key("B minor");
     assert_eq!(fixture.key_text().as_deref(), Some("B minor"));
