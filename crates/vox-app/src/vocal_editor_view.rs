@@ -574,7 +574,7 @@ fn muted_frames(
 /// ピッチカーブ: `Voiced` のフレームの音高を結んだ折れ線。 音高は、編集値を持つフレーズでは目標のピッチカーブ、
 /// ほかは F0 (`curve_cents`)。 `Voiced` でないフレームで切る。 1 px の列ごとに点を間引く。
 /// 無音の音符の範囲のフレームは薄い色 (`MUTED_CURVE_ALPHA`) で描き、通常の色との境で折れ線を分ける
-/// (境の線分は、その先のフレームの色。 分けた 2 本は境の点を共有して、つながって見える)。
+/// (境の線分は、その手前のフレームの色。 分けた 2 本は境のフレームの点を共有して、つながって見える)。
 fn paint_curve(
     painter: &Painter,
     view: &VocalEditorView<'_>,
@@ -610,11 +610,11 @@ fn paint_curve(
                 let faint = muted[index - first];
                 let x = f64::from(frame_x(view, &analysis.timebase, frames, index) - area.left());
                 let point = (x, view.axis.cents_to_y(pitch));
-                if let Some(&previous) = run.last()
-                    && faint != run_faint
-                {
+                if !run.is_empty() && faint != run_faint {
+                    // 色が変わるフレーム: 境の線分は手前のフレームの色なので、この点を今の折れ線に足して閉じ、
+                    // 新しい折れ線を同じ点から始める
+                    run.push(point);
                     flush(&mut run, color_of(run_faint));
-                    run.push(previous);
                 }
                 run_faint = faint;
                 run.push(point);

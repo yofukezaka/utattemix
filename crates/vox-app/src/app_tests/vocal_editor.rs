@@ -950,9 +950,7 @@ fn sm9_a_muted_note_is_drawn_gray() {
     assert_eq!(muted[0].stroke, Stroke::new(1.0, MUTED_GRAY));
     assert_eq!(muted[0].stroke_kind, StrokeKind::Inside);
     assert_eq!(muted[0].corner_radius, egui::CornerRadius::same(3));
-    // 無音でない音符・信頼度の低い音符の塗りとは別の色で、A は通常の塗りでは描かれない
-    assert_ne!(muted_note_fill(), note_fill());
-    assert_ne!(muted_note_fill(), weak_note_fill());
+    // A は通常の塗りでは描かれない
     assert!(note_rects(&fixture, note_fill()).is_empty());
     // 信頼度 0.49 の音符 B は、無音でないので薄い橙の塗りのまま
     let weak = note_rects(&fixture, weak_note_fill());
@@ -995,30 +993,90 @@ fn sm9_the_curve_over_a_muted_note_is_faint() {
     assert!(all_y_near(&faint[0], area, 22.5));
 }
 
-#[test]
-fn sm9_the_curve_changes_color_at_the_edge_of_a_muted_note() {
-    // 音符 (識別子 1) は元音源 30000〜48000 = フレーム 125〜199 (x 62.5〜99.5)。 カーブの 1 本目 (フレーム 100〜199) の
-    // 前半 (100〜124) は通常の色、後半 (125〜199) は薄い色。 色が変わる所で線がつながるよう、薄い色の線は
-    // 通常の色の最後の点 (フレーム 124) から始まる
-    let mut fixture = Fixture::vocal_fixture_without_analysis("vocal-sm9-edge");
-    let mut muted = note(1, 30000, 18000, 6000.0, 1.0);
+/// 音符 (識別子 1) の元音源の範囲を `start`〜`end` にして無音にした、カーブの境目の場面。
+fn sm9_edge_fixture(label: &str, start: u64, end: u64) -> Fixture {
+    let mut fixture = Fixture::vocal_fixture_without_analysis(label);
+    let mut muted = note(1, start as i64, end - start, 6000.0, 1.0);
     muted.muted = true;
     fixture.install_analysis(vec![muted], Some(frames()));
     fixture.scroll_vocal_to(SCROLL_NOTCHES);
+    fixture
+}
+
+#[test]
+fn sm9_the_curve_changes_color_at_the_start_of_a_muted_note() {
+    // 音符は元音源 30000〜48000 = フレーム 125〜199 (x 62.5〜99.5)。 カーブの 1 本目 (フレーム 100〜199) は、
+    // 音符の外の 100〜124 が通常の色、中の 125〜199 が薄い色。 色が変わる所の線分 (フレーム 124〜125) は、
+    // 手前のフレーム (音符の外) の色で、薄い色の線は境のフレーム 125 の点から始まる
+    let fixture = sm9_edge_fixture("vocal-sm9-edge-start", 30000, 48000);
     let area = fixture.vocal_area();
     let normal = paths_colored(&fixture, CURVE);
     let faint = paths_colored(&fixture, faint_curve());
-    // 通常の色: フレーム 100〜124 の 25 点と、無音の音符の外の 2 本目 (フレーム 300〜399) の 100 点
+    // 通常の色: フレーム 100〜125 の 26 点と、音符の外の 2 本目 (フレーム 300〜399) の 100 点
     assert_eq!(normal.len(), 2);
-    assert_eq!(normal[0].points.len(), 25);
-    assert!(near(normal[0].points[24].x - area.left(), 62.0));
+    assert_eq!(normal[0].points.len(), 26);
+    assert!(near(normal[0].points[25].x - area.left(), 62.5));
     assert_eq!(normal[1].points.len(), 100);
-    // 薄い色: フレーム 124〜199 の 76 点
+    // 薄い色: フレーム 125〜199 の 75 点
     assert_eq!(faint.len(), 1);
-    assert_eq!(faint[0].points.len(), 76);
-    assert!(near(faint[0].points[0].x - area.left(), 62.0));
-    assert!(near(faint[0].points[0].y - area.top(), 41.5 - 0.19 * 24.0));
-    assert!(near(faint[0].points[75].x - area.left(), 99.5));
+    assert_eq!(faint[0].points.len(), 75);
+    assert!(near(faint[0].points[0].x - area.left(), 62.5));
+    assert!(near(faint[0].points[0].y - area.top(), 41.5 - 0.19 * 25.0));
+    assert!(near(faint[0].points[74].x - area.left(), 99.5));
+}
+
+#[test]
+fn sm9_the_curve_changes_color_at_the_end_of_a_muted_note() {
+    // 音符は元音源 30000〜42000 = フレーム 125〜174 (x 62.5〜87)。 有声の区間 (フレーム 100〜199) の中で、
+    // 100〜125 が通常の色、125〜175 が薄い色、175〜199 が通常の色。 終わりの境の線分 (フレーム 174〜175) は、
+    // 手前のフレーム (音符の中) の色の薄い色で、通常の色の線は境のフレーム 175 の点から始まる
+    let fixture = sm9_edge_fixture("vocal-sm9-edge-end", 30000, 42000);
+    let area = fixture.vocal_area();
+    let normal = paths_colored(&fixture, CURVE);
+    let faint = paths_colored(&fixture, faint_curve());
+    assert_eq!(normal.len(), 3);
+    assert_eq!(normal[0].points.len(), 26);
+    assert_eq!(normal[1].points.len(), 25);
+    assert!(near(normal[1].points[0].x - area.left(), 87.5));
+    assert!(near(normal[1].points[0].y - area.top(), 41.5 - 0.19 * 75.0));
+    assert!(near(normal[1].points[24].x - area.left(), 99.5));
+    assert_eq!(normal[2].points.len(), 100);
+    assert_eq!(faint.len(), 1);
+    assert_eq!(faint[0].points.len(), 51);
+    assert!(near(faint[0].points[0].x - area.left(), 62.5));
+    assert!(near(faint[0].points[50].x - area.left(), 87.5));
+}
+
+#[test]
+fn sm9_a_muted_weak_note_is_drawn_gray_with_a_solid_outline() {
+    // 信頼度 0.49 の音符 B (識別子 2) を無音にする。 薄い橙の塗りと破線ではなく、灰色の塗りと灰色の実線の輪郭になる
+    let mut fixture = Fixture::vocal_fixture("vocal-sm9-weak");
+    let track = fixture.track_id(0);
+    let applied = fixture.session_mut().apply(Command::SetNotesMuted {
+        track,
+        notes: vec![NoteId(2)],
+        muted: true,
+    });
+    assert!(applied);
+    fixture.harness.run();
+    let area = fixture.vocal_area();
+    let muted = note_rects(&fixture, muted_note_fill());
+    assert_eq!(muted.len(), 1);
+    let expected = Rect::from_min_max(
+        Pos2::new(area.left() + 300.0, area.top() + 14.5),
+        Pos2::new(area.left() + 350.0, area.top() + 30.5),
+    );
+    assert!(rect_near(muted[0].rect, expected), "{:?}", muted[0].rect);
+    assert_eq!(muted[0].stroke, Stroke::new(1.0, MUTED_GRAY));
+    assert!(note_rects(&fixture, weak_note_fill()).is_empty());
+    // 破線の線分 (音符の橙の 1 px) が右の領域にない
+    let outline = Stroke::new(1.0, NOTE_OUTLINE);
+    let dashes = fixture
+        .segments()
+        .into_iter()
+        .filter(|(points, stroke)| *stroke == outline && points[0].y >= area.top())
+        .count();
+    assert_eq!(dashes, 0);
 }
 
 // ---- E6: 無声区間 ----
