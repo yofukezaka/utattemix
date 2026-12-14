@@ -421,15 +421,9 @@ fn k8_last_item_is_reachable() {
     let mut fixture = Fixture::new("ks-k8");
     fixture.harness.run_steps(3);
     fixture.open_key_list();
-    // 一覧の見える範囲の下端は、画面の下端以下 (一覧が画面の外にはみ出さない)
+    // 見える範囲を測る clip_rect は画面との積なので、一覧が画面からはみ出しても、この方法では検出できない。
+    // 最後の項目まで届くことは、`choose_key` の見える範囲の assert で確かめる。
     let viewport = fixture.key_list_viewport();
-    let screen = fixture.harness.ctx.content_rect();
-    assert!(
-        viewport.bottom() <= screen.bottom(),
-        "一覧の下端 {} が画面の下端 {} 以下: {viewport:?}",
-        viewport.bottom(),
-        screen.bottom()
-    );
     // 先頭の項目は見え、最後の項目は一覧の外にある (スクロールが要る)
     assert!(viewport.contains_rect(fixture.key_item_rect(NO_KEY)));
     assert!(!viewport.contains_rect(fixture.key_item_rect("B minor")));
