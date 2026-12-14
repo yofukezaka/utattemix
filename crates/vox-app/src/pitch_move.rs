@@ -44,8 +44,11 @@ pub fn snapped_drag_amount(grabbed_start: f64, mouse_diff: f64, range: MoveRange
 }
 
 /// 半音に合わせないときの量。 範囲に収める。
-/// 範囲が空 (low > high) のときは `high` を返す。
+/// 範囲が空 (low > high) のときは、動かさない (0 を返す)。
 pub fn free_amount(mouse_diff: f64, range: MoveRange) -> f64 {
+    if range.low > range.high {
+        return 0.0;
+    }
     mouse_diff.max(range.low).min(range.high)
 }
 
@@ -62,8 +65,11 @@ pub fn next_semitone_amount(reference: f64, up: bool, range: MoveRange) -> Optio
 }
 
 /// 100 セント・10 セントの動き `step` を範囲に収める。
-/// 範囲が空 (low > high) のときは `high` を返す。
+/// 範囲が空 (low > high) のときは、動かさない (0 を返す)。
 pub fn clamped_step(step: f64, range: MoveRange) -> f64 {
+    if range.low > range.high {
+        return 0.0;
+    }
     step.max(range.low).min(range.high)
 }
 
@@ -177,6 +183,21 @@ mod tests {
             next_semitone_amount(6000.0, false, range(-99.0, 1200.0)),
             None
         );
+    }
+
+    #[test]
+    fn free_amount_is_zero_when_the_range_is_empty() {
+        // 範囲が空 (low > high) のときは動かさない。 `high` (負) を返すと、上へ動かしたのに下へ動く
+        assert_eq!(free_amount(80.0, range(60.0, -60.0)), 0.0);
+        assert_eq!(free_amount(-80.0, range(60.0, -60.0)), 0.0);
+        assert_eq!(free_amount(0.0, range(60.0, -60.0)), 0.0);
+    }
+
+    #[test]
+    fn clamped_step_is_zero_when_the_range_is_empty() {
+        assert_eq!(clamped_step(100.0, range(60.0, -60.0)), 0.0);
+        assert_eq!(clamped_step(-100.0, range(60.0, -60.0)), 0.0);
+        assert_eq!(clamped_step(10.0, range(60.0, -60.0)), 0.0);
     }
 
     #[test]
