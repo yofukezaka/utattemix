@@ -508,7 +508,8 @@ fn clamp_fade(samples: i64, frames: FrameCount) -> FrameCount {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{TestRegistry, example_analysis, registry_with};
+    use crate::test_support::{TestRegistry, example_analysis, key_of, registry_with};
+    use crate::{AutoPitchRecord, KeyMode};
 
     fn hash(byte: u8) -> SourceHash {
         SourceHash([byte; 32])
@@ -3198,21 +3199,15 @@ mod tests {
 
     // ---- SetKey (f060 KA4) ----
 
-    fn key_of(tonic: u8, mode: crate::KeyMode) -> MusicalKey {
-        let key = MusicalKey::new(tonic, mode);
-        assert!(key.is_some());
-        key.unwrap()
-    }
-
     fn a_minor() -> MusicalKey {
-        key_of(9, crate::KeyMode::Minor)
+        key_of(9, KeyMode::Minor)
     }
 
     #[test]
     fn set_key_changes_only_the_key() {
         let (reg, doc) = sm_setup("setkey", sm_standard());
-        let record = crate::AutoPitchRecord {
-            key: Some(key_of(0, crate::KeyMode::Major)),
+        let record = AutoPitchRecord {
+            key: Some(key_of(0, KeyMode::Major)),
             reanalyzed: true,
         };
         let doc = doc.with_auto_pitch(Some(record));
@@ -3252,11 +3247,11 @@ mod tests {
         assert_eq!(set.apply_to(&with_key, &reg.registry), None);
         // 長調と短調、主音の違いは別のキー
         let a_major = Command::SetKey {
-            key: Some(key_of(9, crate::KeyMode::Major)),
+            key: Some(key_of(9, KeyMode::Major)),
         };
         assert!(a_major.apply_to(&with_key, &reg.registry).is_some());
         let c_minor = Command::SetKey {
-            key: Some(key_of(0, crate::KeyMode::Minor)),
+            key: Some(key_of(0, KeyMode::Minor)),
         };
         assert!(c_minor.apply_to(&with_key, &reg.registry).is_some());
     }

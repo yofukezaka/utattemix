@@ -9,12 +9,12 @@ use proptest::test_runner::{Config, TestRunner};
 use vox_io::Stage;
 
 use crate::test_support::{
-    CountingDecoder, StopHandle, TempDir, WAIT_LIMIT, config, example_analysis, l1_wav,
+    CountingDecoder, StopHandle, TempDir, WAIT_LIMIT, config, example_analysis, key_of, l1_wav,
     load_and_wait, stopping_hook, wait_idle,
 };
 use crate::{
-    Command, Document, FrameOffset, KeyMode, MusicalKey, Session, SessionEvent, SourceHash, Track,
-    TrackId, TrackRole,
+    Command, Document, FrameOffset, KeyMode, Session, SessionEvent, SourceHash, Track, TrackId,
+    TrackRole,
 };
 use vox_testkit::wav_pcm16;
 
@@ -277,12 +277,6 @@ fn a_committed_transaction_after_undo_also_discards_the_redo_history() {
 
 // ---- SetKey (f060 KA4) ----
 
-fn key_of(tonic: u8, mode: KeyMode) -> MusicalKey {
-    let key = MusicalKey::new(tonic, mode);
-    assert!(key.is_some());
-    key.unwrap()
-}
-
 #[test]
 fn set_key_is_one_undo_step() {
     let mut fixture = Fixture::new("setkey-undo");
@@ -372,6 +366,14 @@ pub(crate) fn command_strategy(tracks: u64) -> BoxedStrategy<Command> {
             .prop_map(|(track, samples)| Command::SetOffset {
                 track,
                 samples: FrameOffset(samples),
+            })
+            .boxed(),
+        // キーの設定 (なし、または 12 の主音と長調・短調)
+        4 => proptest::option::of((0u8..=11, proptest::bool::ANY))
+            .prop_map(|key| Command::SetKey {
+                key: key.map(|(tonic, minor)| {
+                    key_of(tonic, if minor { KeyMode::Minor } else { KeyMode::Major })
+                }),
             })
             .boxed(),
     ]

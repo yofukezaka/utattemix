@@ -28,8 +28,8 @@ use crate::logging::{Logging, RealLogFs, start};
 use crate::peaks::WaveformPeaks;
 use crate::registry::SourceRegistry;
 use crate::{
-    JobId, ObserverHook, RealSettingsFs, Session, SessionConfig, SessionEvent, SettingsFs,
-    TrackRole,
+    JobId, KeyMode, MusicalKey, ObserverHook, RealSettingsFs, Session, SessionConfig, SessionEvent,
+    SettingsFs, TrackRole,
 };
 
 /// 待ちの上限。 同期はチャンネルと条件変数で取り、この時間は止まったテストを失敗させるためだけに使う。
@@ -311,6 +311,13 @@ pub(crate) fn example_analysis() -> VocalAnalysis {
         phrases: vec![Arc::new(first.unwrap()), Arc::new(second.unwrap())],
         next_note_id: NoteId(3),
     }
+}
+
+/// 主音 (0〜11) と調から `MusicalKey` を作る。 作れなければテストを失敗させる。
+pub(crate) fn key_of(tonic: u8, mode: KeyMode) -> MusicalKey {
+    let key = MusicalKey::new(tonic, mode);
+    assert!(key.is_some());
+    key.unwrap()
 }
 
 // ---- ログの取り込み ----
