@@ -53,8 +53,7 @@ pub(crate) fn apply(
     if edge > 0 && last >= first {
         let window = Window { first, last, edge };
         for (index, span) in spans.iter().enumerate() {
-            layer.ramp_after(index, span, &window);
-            layer.ramp_before(index, span, &window);
+            layer.ramp(index, span, &window);
         }
     }
 }
@@ -263,119 +262,72 @@ impl Layer<'_> {
         }
     }
 
-    /// 区間の終わりの側のつなぎ。 窓 `(w0, w1]` で、区間の目標から区間の外の目標へ移る。
-    fn ramp_after(&mut self, index: usize, span: &Span<'_>, window: &Window) {
-        let end = span.last();
-        let w1 = (end + window.edge).min(window.last);
-        let w0 = w1 - window.edge;
-        let Ok(anchor) = usize::try_from(end.div_euclid(self.hop)) else {
-            return;
-        };
-        if self.voiced_f0(anchor).is_none() {
-            return;
-        }
-        let held = span.target_at(end);
-        // 区間の内側 (窓が範囲の端にかかるときの、足りない分)
-        for frame in (0..=anchor).rev() {
-            let time = self.time(frame);
-            if time <= w0 {
-                break;
-            }
-            if time > w1 {
-                continue;
-            }
-            if self.owner[frame] != Some(index) || time < window.first {
-                break;
-            }
-            let Some(f0) = self.voiced_f0(frame) else {
-                break;
-            };
-            let Some(base) = self.drawn[frame] else {
-                break;
-            };
-            self.fade_to_outside(frame, base, f0, (time - w0) as f64 / window.edge as f64);
-        }
-        // 区間の外
-        for frame in anchor + 1..self.frames.len() {
-            let time = self.time(frame);
-            if time > w1 {
-                break;
-            }
-            if self.owner[frame].is_some() || self.joined[frame] {
-                break;
-            }
-            let Some(f0) = self.voiced_f0(frame) else {
-                break;
-            };
-            if time < window.first {
-                continue;
-            }
-            self.fade_to_outside(frame, held, f0, (time - w0) as f64 / window.edge as f64);
-        }
-    }
-
-    /// 区間の始まりの側のつなぎ。 窓 `[w0, w1)` で、区間の外の目標から区間の目標へ移る。
-    fn ramp_before(&mut self, index: usize, span: &Span<'_>, window: &Window) {
+    /// 区間の両端のつなぎ。 区間の目標と区間の外の目標の間を、時刻ごとの重み `weight(t)` (0 なら外、1 なら区間の目標) で
+    /// つなぐ。 重みは、始まりのつなぎの重みと終わりのつなぎの重みの小さい方で、次のとおり。
+    /// - 始まり: 窓の始まり `w0 = max(s - R, r_first)` から `R` かけて 0 から 1 へ。
+    /// - 終わり: 窓の終わり `w1 = min(e + R, r_last)` へ向かって `R` かけて 1 から 0 へ。
+    ///
+    /// 普段は、始まりの側は `s` の手前、終わりの側は `e` の先だけが 1 未満で、区間の中は 1 (描いた値のまま) になる。
+    /// 範囲の端が近いと、足りない分が区間の内側に入り、短い区間では 2 つの窓が重なる。
+    fn ramp(&mut self, index: usize, span: &Span<'_>, window: &Window) {
         let (start, end) = (span.first(), span.last());
         let w0 = (start - window.edge).max(window.first);
-        let w1 = w0 + window.edge;
-        let Ok(anchor) = usize::try_from((start.max(0) + self.hop - 1) / self.hop) else {
-            return;
+        let w1 = (end + window.edge).min(window.last);
+        let weight = |time: i64| {
+            let rising = ((time - w0) as f64 / window.edge as f64).clamp(0.0, 1.0);
+            let falling = ((w1 - time) as f64 / window.edge as f64).clamp(0.0, 1.0);
+            rising.min(falling)
         };
-        if self.voiced_f0(anchor).is_none() {
-            return;
-        }
-        let held = span.target_at(start);
-        // 区間の内側 (窓が範囲の端にかかるときの、足りない分)
-        for frame in anchor..self.frames.len() {
-            let time = self.time(frame);
-            if time >= w1 || time > end {
-                break;
-            }
-            if time < w0 {
+        // 区間の内側 (範囲の内側のフレームだけ)
+        for frame in self.frames_in(start.max(window.first), end.min(window.last)) {
+            let weight = weight(self.time(frame));
+            if self.owner[frame] != Some(index) || weight >= 1.0 {
                 continue;
             }
-            if self.owner[frame] != Some(index) || time > window.last {
-                break;
+            if let (Some(f0), Some(base)) = (self.voiced_f0(frame), self.drawn[frame]) {
+                self.fade(frame, base, f0, weight);
             }
-            let Some(f0) = self.voiced_f0(frame) else {
-                break;
-            };
-            let Some(base) = self.drawn[frame] else {
-                break;
-            };
-            self.fade_from_outside(frame, base, f0, (time - w0) as f64 / window.edge as f64);
         }
-        // 区間の外
-        for frame in (0..anchor.min(self.frames.len())).rev() {
-            let time = self.time(frame);
-            if time < w0 {
-                break;
+        // 区間の外。 区間の端のフレームと同じ有声の区間にあるフレームだけ
+        let before = start.max(0).div_euclid(self.hop) + i64::from(start.rem_euclid(self.hop) != 0);
+        if let Ok(anchor) = usize::try_from(before)
+            && self.voiced_f0(anchor).is_some()
+        {
+            let held = span.target_at(start);
+            for frame in (0..anchor).rev() {
+                let time = self.time(frame);
+                if time < w0 || self.owner[frame].is_some() || self.joined[frame] {
+                    break;
+                }
+                let Some(f0) = self.voiced_f0(frame) else {
+                    break;
+                };
+                if time <= window.last {
+                    self.fade(frame, held, f0, weight(time));
+                }
             }
-            if self.owner[frame].is_some() || self.joined[frame] {
-                break;
+        }
+        if let Ok(anchor) = usize::try_from(end.div_euclid(self.hop))
+            && self.voiced_f0(anchor).is_some()
+        {
+            let held = span.target_at(end);
+            for frame in anchor + 1..self.frames.len() {
+                let time = self.time(frame);
+                if time > w1 || self.owner[frame].is_some() || self.joined[frame] {
+                    break;
+                }
+                let Some(f0) = self.voiced_f0(frame) else {
+                    break;
+                };
+                if time >= window.first {
+                    self.fade(frame, held, f0, weight(time));
+                }
             }
-            let Some(f0) = self.voiced_f0(frame) else {
-                break;
-            };
-            if time > window.last {
-                continue;
-            }
-            self.fade_from_outside(frame, held, f0, (time - w0) as f64 / window.edge as f64);
         }
     }
 
-    /// `base` (目標の音高) から区間の外の目標へ、重み `weight` (0 なら `base`、1 なら外) で移る。
-    fn fade_to_outside(&mut self, frame: usize, base: f64, f0: f64, weight: f64) {
-        self.curve[frame] = if weight >= 1.0 {
-            self.outside[frame]
-        } else {
-            lerp(base - f0, self.outside[frame], weight)
-        };
-    }
-
-    /// 区間の外の目標から `base` へ、重み `weight` (0 なら外、1 なら `base`) で移る。
-    fn fade_from_outside(&mut self, frame: usize, base: f64, f0: f64, weight: f64) {
+    /// 区間の外の目標から `base` (目標の音高) へ、重み `weight` (0 なら外、1 なら `base`) で移る。
+    fn fade(&mut self, frame: usize, base: f64, f0: f64, weight: f64) {
         self.curve[frame] = if weight <= 0.0 {
             self.outside[frame]
         } else {

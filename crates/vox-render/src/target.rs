@@ -1285,4 +1285,35 @@ mod tests {
             ],
         );
     }
+
+    #[test]
+    fn cd7_short_span_at_the_range_start_uses_the_smaller_of_the_two_weights() {
+        // 区間はフレーム 20 と 21 (4800..5040、+200)。 範囲は 4800 から。 始まりのつなぎの窓は 4800..6240、
+        // 終わりのつなぎの窓は 5040 の 30 ms 先の 6480 までで、重なる。 重みは 2 つの小さい方
+        let frames = flat_frames();
+        let phrase = phrase(vec![drawn(
+            note(2400, 12000),
+            &[&[(4800, 200.0), (5040, 200.0)]],
+        )]);
+        let curve = pitch_shift_curve_in(&phrase, &frames, source_range(4800, 100_000));
+        assert_curve(
+            &curve,
+            &[
+                (19, 0.0),
+                (20, 0.0),
+                (21, 100.0 / 3.0),
+                (22, 200.0 / 3.0),
+                (23, 100.0),
+                (24, 100.0),
+                (25, 200.0 / 3.0),
+                (26, 100.0 / 3.0),
+                (27, 0.0),
+                (28, 0.0),
+            ],
+        );
+        assert_target_steps_below(&curve, 20, 27, 200.0 / 6.0 + 1e-6);
+        // 範囲の最後のサンプルが 5040 (フレーム 21) のとき、範囲の両端のフレームが f047 の値 (0) に戻る
+        let curve = pitch_shift_curve_in(&phrase, &frames, source_range(4800, 5041));
+        assert_curve(&curve, &[(19, 0.0), (20, 0.0), (21, 0.0), (22, 0.0)]);
+    }
 }
