@@ -11,7 +11,7 @@ use crate::guide::GuideStage;
 use crate::theme;
 
 /// 4 つの段階の見出しの文字 (印を除く) と、その段階の手順の題 (feature doc の表のとおり)。
-const STAGES: [(&str, &[&str]); 4] = [
+pub(super) const STAGES: [(&str, &[&str]); 4] = [
     (
         "① 基本補正",
         &[
@@ -81,13 +81,16 @@ impl Fixture {
         nodes
     }
 
-    /// ガイドの領域の中の、ラベルの役割のノードのうち `任意` のほか (手順の題) を上から順に。 ① の手順 4 の中身 (説明の文と
-    /// 「揺れ」スライダーの名前・値) は数えない (`guide_manual_step.rs`)。
+    /// ガイドの領域の中の、ラベルの役割のノードのうち、手順の題 (`STAGES` の題) だけを上から順に。 ① の手順 3 の中身
+    /// (`キー`・`補正の強さ`・結果の行・知らせ) と手順 4 の中身 (説明の文と「揺れ」スライダーの名前・値) は数えない。
     pub(super) fn guide_step_titles(&self) -> Vec<(String, bool)> {
         self.guide_nodes()
             .into_iter()
             .filter(|(role, text, _, _)| {
-                *role == Role::Label && text != "任意" && !is_manual_step_text(text)
+                *role == Role::Label
+                    && STAGES
+                        .iter()
+                        .any(|(_, titles)| titles.contains(&text.as_str()))
             })
             .map(|(_, text, disabled, _)| (text, disabled))
             .collect()
@@ -241,30 +244,38 @@ fn p8_only_the_open_stage_steps_are_shown_disabled() {
             fixture.click_button(&heading(index, false));
         }
         let shown = fixture.guide_step_titles();
-        // ① の手順 1 (J12)・手順 2 (f062)・手順 4 (f056) だけは有効。 ほかの手順はすべて無効
+        // ① の手順 1 (J12)・手順 2・手順 3 (f062)・手順 4 (f056) はすべて有効。 ほかの段階の手順はすべて無効
         let expected: Vec<(String, bool)> = titles
             .iter()
-            .enumerate()
-            .map(|(step, t)| {
-                (
-                    (*t).to_string(),
-                    !(index == 0 && (step == 0 || step == 1 || step == 3)),
-                )
-            })
+            .map(|t| ((*t).to_string(), index != 0))
             .collect();
         assert_eq!(
             shown, expected,
             "{} を開いたときの手順の題 (題、無効か) を上から順に",
             STAGES[index].0
         );
-        // 押せる部品は 4 つの見出しだけ。 ただし ① を開いたときは、手順 1 と手順 2 の `読み込む…` が ① の見出しの下に、手順 4 の
-        // `半音に合わせる` と `揺れ` が ② の見出しの上に加わる
+        // 押せる部品は 4 つの見出しだけ。 ただし ① を開いたときは、手順 1 と手順 2 の `読み込む…` が ① の見出しの下に、手順 3 の
+        // `キー`・`弱い`・`ふつう`・`強い`・`補正する`・`補正を取り消す` がその下に、手順 4 の `半音に合わせる` と `揺れ` が
+        // ② の見出しの上に加わる
         let mut expected_pressables: Vec<String> = (0..4).map(|i| heading(i, i == index)).collect();
         if index == 0 {
-            expected_pressables.insert(1, "読み込む…".to_string());
-            expected_pressables.insert(2, "読み込む…".to_string());
-            expected_pressables.insert(3, "半音に合わせる".to_string());
-            expected_pressables.insert(4, "揺れ".to_string());
+            for (offset, label) in [
+                "読み込む…",
+                "読み込む…",
+                "キー",
+                "弱い",
+                "ふつう",
+                "強い",
+                "補正する",
+                "補正を取り消す",
+                "半音に合わせる",
+                "揺れ",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                expected_pressables.insert(1 + offset, label.to_string());
+            }
         }
         assert_eq!(
             fixture.guide_pressables(),
@@ -282,15 +293,15 @@ fn p8_only_the_open_stage_steps_are_shown_disabled() {
         let mut sorted = digits.clone();
         sorted.sort();
         assert_eq!(sorted, expected_digits, "{} の手順の番号", STAGES[index].0);
-        // 丸の数と線の色: 有効の手順 (① の手順 1・2・4) だけ `TEXT`、ほかはすべて無効の色 `WEAK_TEXT`
+        // 丸の数と線の色: 有効の手順 (① の手順 1〜4) だけ `TEXT`、ほかはすべて無効の色 `WEAK_TEXT`
         let colors: Vec<Color32> = fixture
             .guide_circles()
             .into_iter()
             .map(|(_, color)| color)
             .collect();
         let expected_colors: Vec<Color32> = (0..titles.len())
-            .map(|step| {
-                if index == 0 && (step == 0 || step == 1 || step == 3) {
+            .map(|_| {
+                if index == 0 {
                     theme::TEXT
                 } else {
                     theme::WEAK_TEXT
@@ -308,7 +319,12 @@ fn p8_step_rows_are_28_px_high_with_the_circle_left_of_the_title() {
     assert_eq!(circles.len(), 4);
     for (index, pair) in circles.windows(2).enumerate() {
         // 手順 1 と手順 2 の下には、高さ 28 px の行が 1 つずつある (J12、f062)
-        let expected = if index <= 1 { 56.0 } else { 28.0 };
+        // 手順 3 の下には、キー・補正の強さ・ボタンの行と 8 px の余白がある (f062)。 その高さは 108 px
+        let expected = match index {
+            0 | 1 => 56.0,
+            2 => 108.0,
+            _ => 28.0,
+        };
         assert_close(
             f64::from(pair[1].y - pair[0].y),
             expected,
@@ -445,7 +461,7 @@ impl F0Estimator for HoldingEstimator {
 }
 
 /// 1 つの音符 (0.1〜0.5 秒、A4) だけを持つ 1 秒・48000 Hz の歌声の WAV。
-fn one_note_wav() -> Vec<u8> {
+pub(super) fn one_note_wav() -> Vec<u8> {
     let samples = note_sequence(
         48000,
         1.0,
@@ -459,7 +475,7 @@ fn one_note_wav() -> Vec<u8> {
 }
 
 /// 2 つの音符を持つ 1 秒・48000 Hz の歌声の WAV。
-fn two_note_wav() -> Vec<u8> {
+pub(super) fn two_note_wav() -> Vec<u8> {
     let samples = note_sequence(
         48000,
         1.0,
@@ -482,27 +498,35 @@ fn two_note_wav() -> Vec<u8> {
 /// 済みの印の緑 (`#5FD38D`)。
 const DONE_GREEN: Color32 = Color32::from_rgb(0x5F, 0xD3, 0x8D);
 
-fn must_part(part: Option<(egui::Rect, bool)>) -> (egui::Rect, bool) {
+pub(super) fn must_part(part: Option<(egui::Rect, bool)>) -> (egui::Rect, bool) {
     assert!(part.is_some(), "部品が表示されている");
     part.unwrap_or((egui::Rect::NOTHING, false))
 }
 
 impl Fixture {
     /// 推定器を差したセッションで起動する (自動の解析はしない)。
-    fn with_estimator(label: &str, estimator: Arc<dyn F0Estimator + Send + Sync>) -> Fixture {
+    pub(super) fn with_estimator(
+        label: &str,
+        estimator: Arc<dyn F0Estimator + Send + Sync>,
+    ) -> Fixture {
         Fixture::with_config(label, move |config, _| {
             config.analysis_estimator = Some(estimator);
             config.auto_analyze = false;
         })
     }
 
-    /// ガイドの手順 1 の結果の文 (手順の題と `任意` のほかのラベル)。 なければ `None`。 2 つ以上あれば失敗する。
+    /// ガイドの手順 1 の結果の文 (手順の題と `任意` のほかのラベル。 ① の手順 3 の題の行より下は数えない)。 なければ
+    /// `None`。 2 つ以上あれば失敗する。
     fn guide_result_text(&self) -> Option<String> {
+        let step_3_top = self
+            .guide_part(Role::Label, STAGES[0].1[2])
+            .map_or(f32::INFINITY, |(rect, _)| rect.center().y - 14.0);
         let mut found: Vec<String> = self
             .guide_nodes()
             .into_iter()
-            .filter(|(role, text, _, _)| {
+            .filter(|(role, text, _, rect)| {
                 *role == Role::Label
+                    && rect.center().y < step_3_top
                     && text != "任意"
                     && !STAGES[0].1.contains(&text.as_str())
                     && !is_manual_step_text(text)
@@ -515,7 +539,7 @@ impl Fixture {
 
     /// ① の手順 `step` (0 から) の行と、その下の行の中にある、読み上げのノード (上から順)。 手順の題の行の上端から、次の手順の
     /// 題の行の上端までを範囲にする (最後の手順は下端まで)。
-    fn guide_step_nodes(&self, step: usize) -> Vec<(Role, String, bool, egui::Rect)> {
+    pub(super) fn guide_step_nodes(&self, step: usize) -> Vec<(Role, String, bool, egui::Rect)> {
         let row_top = |index: usize| -> f32 {
             let title = must_part(self.guide_part(Role::Label, STAGES[0].1[index])).0;
             title.center().y - 14.0
@@ -533,7 +557,12 @@ impl Fixture {
     }
 
     /// ① の手順 `step` の中の、役割が `role` で文言が `label` のノードの (位置、無効か)。
-    fn guide_step_part(&self, step: usize, role: Role, label: &str) -> Option<(egui::Rect, bool)> {
+    pub(super) fn guide_step_part(
+        &self,
+        step: usize,
+        role: Role,
+        label: &str,
+    ) -> Option<(egui::Rect, bool)> {
         self.guide_step_nodes(step)
             .into_iter()
             .find(|(found_role, text, _, _)| *found_role == role && text == label)
@@ -555,7 +584,7 @@ impl Fixture {
     }
 
     /// ガイドの領域の中の、役割が `role` で文言が `label` のノードの (位置、無効か)。
-    fn guide_part(&self, role: Role, label: &str) -> Option<(egui::Rect, bool)> {
+    pub(super) fn guide_part(&self, role: Role, label: &str) -> Option<(egui::Rect, bool)> {
         self.guide_nodes()
             .into_iter()
             .find(|(found_role, text, _, _)| *found_role == role && text == label)
@@ -656,13 +685,13 @@ fn j12_no_vocal_shows_the_number_and_load_button() {
     let fixture = Fixture::new("j12-none");
     assert_eq!(fixture.track_count(), 0);
     fixture.assert_no_vocal_display();
-    // 手順 1・2 (f062) と手順 4 (f056) の題は有効 (無効の色でない)。 手順 3 の題は無効
+    // 手順 1〜4 の題は有効 (無効の色でない)
     assert_eq!(
         fixture.guide_step_titles(),
         vec![
             ("歌ってみたボーカルを読み込む".to_string(), false),
             ("カラオケ音源を読み込む".to_string(), false),
-            ("ボーカルを自動補正".to_string(), true),
+            ("ボーカルを自動補正".to_string(), false),
             ("気になるところを手で直す".to_string(), false),
         ]
     );
@@ -1059,6 +1088,7 @@ fn j12_show_disables_the_button_when_load_is_not_enabled() {
         let seen_karaoke = std::rc::Rc::clone(&karaoke_pressed);
         let mut stage = GuideStage::Basic;
         let mut snap = true;
+        let mut strength = crate::auto_correction::CorrectionStrength::default();
         let scale = crate::note_section::ScaleView {
             enabled: false,
             modulation_percent: 100,
@@ -1078,6 +1108,14 @@ fn j12_show_disables_the_button_when_load_is_not_enabled() {
                         load_enabled,
                         snap_to_semitone: &mut snap,
                         scale: &scale,
+                        correction: crate::guide::CorrectionView {
+                            key: None,
+                            strength: &mut strength,
+                            can_apply: false,
+                            can_clear: false,
+                            result: None,
+                            notices: Vec::new(),
+                        },
                     },
                 );
                 seen_cover.set(seen_cover.get() | output.load_requested);

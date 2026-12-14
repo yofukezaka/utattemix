@@ -406,11 +406,16 @@ impl VoxApp {
     pub(super) fn run_edit_action(&mut self, action: EditAction) {
         self.commit_pending_input();
         match action {
+            // 履歴が実際に動いたときだけ、補正の結果の行を消す
             EditAction::Undo => {
-                self.session.undo();
+                if self.session.undo() {
+                    self.correction_result = None;
+                }
             }
             EditAction::Redo => {
-                self.session.redo();
+                if self.session.redo() {
+                    self.correction_result = None;
+                }
             }
             EditAction::SelectAllNotes => self.select_all_notes(),
             EditAction::MergeNotes => {

@@ -1,21 +1,24 @@
 //! 右ペインの「ガイド」。 4 段階 (① 基本補正、② もっと補正、③ MIX、④ 書き出し) の見出しと、開いている段階の手順。
 //!
 //! 常に 1 つの段階だけを開く。 使える手順は ① の手順 1 「歌ってみたボーカルを読み込む」、手順 2 「カラオケ音源を読み込む」、
-//! 手順 4 「気になるところを手で直す」だけで、手順 1 は題の下に読み込みのボタンと、音符に分けた結果 (解析中は進み具合) を、
-//! 手順 2 は題の下に読み込みのボタンだけを、手順 4 は題の下に操作の説明と「半音に合わせる」と「揺れ」のスライダーを出す。
-//! ほかの手順は無効の表示 (番号と題だけ) にし、説明文・ボタン・スライダー・選択・結果の表示は置かない。 開いている段階は
+//! 手順 3 「ボーカルを自動補正」、手順 4 「気になるところを手で直す」だけである。 手順 1 は題の下に読み込みのボタンと、
+//! 音符に分けた結果 (解析中は進み具合) を、手順 2 は題の下に読み込みのボタンだけを、手順 3 は題の下にキーの選択・補正の強さ・
+//! `補正する`・`補正を取り消す` と、結果の行・知らせを、手順 4 は題の下に操作の説明と「半音に合わせる」と「揺れ」のスライダーを
+//! 出す。 ほかの手順は無効の表示 (番号と題だけ) にし、説明文・ボタン・スライダー・選択・結果の表示は置かない。 開いている段階は
 //! UI 状態で、保存しない。
 
 use eframe::egui::{
     self, Align, Align2, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, UiBuilder, vec2,
 };
 
-use vox_core::{NoteScaleKind, Session, TrackId};
+use vox_core::{MusicalKey, NoteScaleKind, Session, TrackId};
 
+use crate::auto_correction::{CorrectionRequest, CorrectionStrength};
 use crate::note_section::{ScaleView, visible_part};
 use crate::panels::HANDLE_WIDTH;
 use crate::scale_slider::{ScaleSliderLayout, show_scale_slider};
 use crate::theme;
+use crate::toolbar;
 use crate::vocal_editor::vocal_editor_target;
 
 /// 段階の見出しの行の高さ (px)。
@@ -186,6 +189,10 @@ pub struct GuideOutput {
     pub karaoke_load_requested: bool,
     /// ① の手順 4 の「揺れ」スライダーの当たり判定。
     pub modulation_slider: Option<ScaleSliderLayout>,
+    /// ① の手順 3 のキーの選択で選ばれたキー (`Some(None)` は「キーなし」)。
+    pub key_choice: Option<Option<MusicalKey>>,
+    /// ① の手順 3 で押された `補正する` か `補正を取り消す`。
+    pub correction: Option<CorrectionRequest>,
 }
 
 /// `show` が読む、ガイドに出す値。
@@ -198,6 +205,24 @@ pub struct GuideView<'a> {
     pub snap_to_semitone: &'a mut bool,
     /// ① の手順 4 の「揺れ」のスライダーに出す値。
     pub scale: &'a ScaleView,
+    /// ① の手順 3 に出す値。
+    pub correction: CorrectionView<'a>,
+}
+
+/// ① の手順 3 「ボーカルを自動補正」に出す値。
+pub struct CorrectionView<'a> {
+    /// 表示するキー (`None` は「キーなし」)。 ツールバーのキーの選択と同じ値。
+    pub key: Option<MusicalKey>,
+    /// 補正の強さ。 読み書きする。
+    pub strength: &'a mut CorrectionStrength,
+    /// `補正する` を押せるか。
+    pub can_apply: bool,
+    /// `補正を取り消す` を押せるか。
+    pub can_clear: bool,
+    /// 結果の行の文。 なければ `None`。
+    pub result: Option<String>,
+    /// 結果の行の下に並べる知らせの文 (上から順)。
+    pub notices: Vec<&'static str>,
 }
 
 /// `rect` にガイドを描く。 閉じている段階の見出しを押したら、その段階を `open` にする。
@@ -207,7 +232,8 @@ pub struct GuideView<'a> {
 /// `読み込む…` だけを置き、押されたら `karaoke_load_requested` が真になる (有効の条件は手順 1 と同じ)。 ① の手順 4 は、
 /// 「半音に合わせる」を `view.snap_to_semitone` に読み書きし、「揺れ」のスライダーに `view.scale` の値を出す。 そのスライダーの
 /// 当たり判定は、スクロールの領域の見えている部分に切って `modulation_slider` に返す (見えなければ、また ① を開いていなければ
-/// `None`)。
+/// `None`)。 ① の手順 3 は `view.correction` の値を出し、キーの選択で選ばれたキーを `key_choice`、押されたボタンを
+/// `correction` に返す (強さは `view.correction.strength` に読み書きする)。
 pub fn show(
     ui: &mut egui::Ui,
     rect: Rect,
@@ -219,7 +245,11 @@ pub fn show(
         load_enabled,
         snap_to_semitone,
         scale,
+        correction,
     } = view;
+    let mut correction = Some(correction);
+    let mut key_choice = None;
+    let mut correction_request = None;
     let mut karaoke_pressed = false;
     let mut load_pressed = false;
     let mut slider = None;
@@ -252,6 +282,11 @@ pub fn show(
                             load_pressed |= show_cover_vocal_step(ui, step, cover, load_enabled);
                         } else if stage == GuideStage::Basic && step.number == 2 {
                             karaoke_pressed |= show_karaoke_step(ui, step, load_enabled);
+                        } else if stage == GuideStage::Basic
+                            && step.number == 3
+                            && let Some(view) = correction.take()
+                        {
+                            (key_choice, correction_request) = show_correction_step(ui, step, view);
                         } else if stage == GuideStage::Basic && step.number == 4 {
                             slider = Some(show_manual_step(ui, step, snap_to_semitone, scale));
                         } else {
@@ -267,6 +302,8 @@ pub fn show(
         // 隠れた部分を押しても動かさず、右ペインの外にも出さない
         modulation_slider: slider
             .and_then(|slider| visible_part(slider, scroll.inner_rect.intersect(scroll_rect))),
+        key_choice,
+        correction: correction_request,
     }
 }
 
@@ -439,6 +476,95 @@ fn result_row_ui(ui: &mut egui::Ui, center: Pos2) -> egui::Ui {
     );
     result_ui.spacing_mut().item_spacing = vec2(RESULT_GAP, 0.0);
     result_ui
+}
+
+/// ① の手順 3 の行と、その下の中身を描く。 題は有効の表示で、番号は有効の色の丸で囲む。 中身は、①-4 (`show_manual_step`) と
+/// 同じ左右の余白・項目の間の子の `Ui` に、上から次の行を並べ、最後に `MANUAL_BOTTOM_PADDING` を空ける。
+/// - 文字 `キー` とキーの選択 (ツールバーと同じ部品 `toolbar::key_select`)
+/// - 文字 `補正の強さ` と、`弱い`・`ふつう`・`強い` のトグルのボタン (選んでいるものは選択の背景)
+/// - ボタン `補正する` と `補正を取り消す` (`can_apply`・`can_clear` が偽なら無効)
+/// - 結果の行 (あれば) と知らせ。 どれも折り返して全文を出す
+///
+/// 選ばれたキー (`Some(None)` は「キーなし」) と、押されたボタンを返す。
+fn show_correction_step(
+    ui: &mut egui::Ui,
+    step: &GuideStep,
+    view: CorrectionView<'_>,
+) -> (Option<Option<MusicalKey>>, Option<CorrectionRequest>) {
+    let CorrectionView {
+        key,
+        strength,
+        can_apply,
+        can_clear,
+        result,
+        notices,
+    } = view;
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), STEP_HEIGHT), Sense::hover());
+    let center = step_center(row);
+    paint_number(ui, center, step.number, theme::TEXT);
+    let mut title_ui = title_ui(ui, row, center);
+    title_ui.add(
+        egui::Label::new(RichText::new(step.title).color(theme::TEXT))
+            .selectable(false)
+            .truncate(),
+    );
+
+    let left = (row.left() + SIDE_PADDING).min(row.right());
+    let right = (row.right() - SIDE_PADDING).max(left);
+    let mut body = ui.new_child(
+        UiBuilder::new()
+            .id_salt("guide_correction_step")
+            .max_rect(Rect::from_min_max(
+                Pos2::new(left, row.bottom()),
+                Pos2::new(right, f32::INFINITY),
+            ))
+            .layout(Layout::top_down(Align::Min)),
+    );
+    body.spacing_mut().item_spacing = vec2(MANUAL_ITEM_GAP, MANUAL_ITEM_GAP);
+
+    let mut key_choice = None;
+    body.horizontal(|ui| {
+        ui.add(egui::Label::new(RichText::new("キー").color(theme::TEXT)).selectable(false));
+        key_choice = toolbar::key_select(ui, key);
+    });
+    body.horizontal_wrapped(|ui| {
+        ui.add(egui::Label::new(RichText::new("補正の強さ").color(theme::TEXT)).selectable(false));
+        for choice in CorrectionStrength::ALL {
+            ui.selectable_value(strength, choice, choice.label());
+        }
+    });
+    let mut request = None;
+    body.horizontal_wrapped(|ui| {
+        if ui
+            .add_enabled(can_apply, egui::Button::new("補正する"))
+            .clicked()
+        {
+            request = Some(CorrectionRequest::Apply);
+        }
+        if ui
+            .add_enabled(can_clear, egui::Button::new("補正を取り消す"))
+            .clicked()
+        {
+            request = Some(CorrectionRequest::Clear);
+        }
+    });
+    for sentence in result.iter().map(String::as_str).chain(notices) {
+        body.add(
+            egui::Label::new(RichText::new(sentence).color(theme::TEXT))
+                .selectable(false)
+                .wrap(),
+        );
+    }
+    // 中身の高さと、下の余白を、スクロールの領域の高さに入れる
+    let used = body.min_rect();
+    ui.allocate_rect(
+        Rect::from_min_max(
+            Pos2::new(row.left(), row.bottom()),
+            Pos2::new(row.right(), used.bottom() + MANUAL_BOTTOM_PADDING),
+        ),
+        Sense::hover(),
+    );
+    (key_choice, request)
 }
 
 /// ① の手順 4 の行と、その下の中身を描く。 題は有効の表示で、番号は有効の色の丸で囲む。 中身は、ガイドの内容の左端

@@ -46,14 +46,26 @@ fn key(tonic: u8, mode: KeyMode) -> MusicalKey {
 }
 
 impl Fixture {
+    /// ツールバーのキーの選択のノード (ガイドの ①-3 にも同じ名前の選択がある)。
+    pub(super) fn toolbar_key_node(&self) -> Option<egui_kittest::Node<'_>> {
+        let toolbar = self.app().layout().toolbar?;
+        self.harness
+            .root()
+            .children_recursive()
+            .filter(|node| node.accesskit_node().role() == egui::accesskit::Role::ComboBox)
+            .filter(|node| node.accesskit_node().label().as_deref() == Some(KEY))
+            .find(|node| toolbar.contains(node.rect().center()))
+    }
+
     /// キーの選択の、選んでいる文言。
-    fn key_text(&self) -> Option<String> {
-        self.combo_text(KEY)
+    pub(super) fn key_text(&self) -> Option<String> {
+        self.toolbar_key_node()
+            .and_then(|node| node.accesskit_node().value())
     }
 
     /// キーの選択を押して一覧を開き、項目の文言を上から順に返す。
     fn open_key_list(&mut self) -> Vec<String> {
-        let node = self.combo_node(KEY);
+        let node = self.toolbar_key_node();
         assert!(node.is_some(), "「{KEY}」の選択が表示されている");
         if let Some(node) = node {
             node.click();
@@ -78,9 +90,11 @@ impl Fixture {
     /// 開いている一覧の、見える範囲。 一覧の項目の文字を描くときの切り取りの範囲 (スクロールの領域) で測る。
     /// (一覧のノード (`Role::ListBox`) は領域を持たないため、ノードからは測れない。) 一覧が開いていなければ失敗する。
     fn key_list_viewport(&self) -> egui::Rect {
-        let combo = self.combo_node(KEY).map(|node| node.rect());
+        let combo = self.toolbar_key_node().map(|node| node.rect());
         assert!(combo.is_some(), "「{KEY}」の選択が表示されている");
         let combo_bottom = combo.map_or(0.0, |rect| rect.bottom());
+        // ガイドの ①-3 にも同じ名前のキーの選択がある。 その選択に描いた文字は、一覧の項目に数えない
+        let guide_combo = self.guide_key_node().map(|node| node.rect());
         let mut viewport: Option<egui::Rect> = None;
         let mut pending: Vec<(&egui::Shape, egui::Rect)> = Vec::new();
         for clipped in &self.harness.output().shapes {
@@ -93,7 +107,10 @@ impl Fixture {
                 }
                 egui::Shape::Text(text)
                     if NAMES.contains(&text.galley.text())
-                        && text.visual_bounding_rect().top() > combo_bottom =>
+                        && text.visual_bounding_rect().top() > combo_bottom
+                        && !guide_combo.is_some_and(|rect| {
+                            rect.contains_rect(text.visual_bounding_rect())
+                        }) =>
                 {
                     viewport = Some(viewport.map_or(clip, |found| found.union(clip)));
                 }
@@ -105,10 +122,10 @@ impl Fixture {
     }
 
     /// 一覧を開き、項目 `name` が一覧の見える範囲に入るまでホイールで送り、押して選ぶ。
-    fn choose_key(&mut self, name: &str) {
+    pub(super) fn choose_key(&mut self, name: &str) {
         self.open_key_list();
         // 前に開いたときのスクロールが残っていても、先頭までスクロールして始める
-        let combo = self.combo_node(KEY).map(|node| node.rect());
+        let combo = self.toolbar_key_node().map(|node| node.rect());
         assert!(combo.is_some(), "「{KEY}」の選択が表示されている");
         let combo = combo.unwrap_or(egui::Rect::NOTHING);
         self.harness
@@ -135,11 +152,11 @@ impl Fixture {
 
     /// キーの選択が有効か。
     fn key_enabled(&self) -> bool {
-        self.combo_node(KEY)
+        self.toolbar_key_node()
             .is_some_and(|node| !node.accesskit_node().is_disabled())
     }
 
-    fn set_key(&mut self, key: Option<MusicalKey>) {
+    pub(super) fn set_key(&mut self, key: Option<MusicalKey>) {
         self.session_mut().apply(Command::SetKey { key });
         self.harness.run();
     }
@@ -147,7 +164,7 @@ impl Fixture {
     /// キーの選択 (閉じた状態) に描かれた文字 `name` が、省略されていないか。 描かれていなければ `None`。
     /// 省略されると、文字の列は同じでも、描いた行に省略の印が付く。
     fn key_name_painted(&self, name: &str) -> Option<bool> {
-        let combo = self.combo_node(KEY)?.rect();
+        let combo = self.toolbar_key_node()?.rect();
         let mut found = None;
         for shape in self.shapes() {
             if let egui::Shape::Text(text) = shape
@@ -282,7 +299,7 @@ fn k5_longest_name_is_not_truncated() {
 
     fixture.choose_key(widest);
     assert_eq!(fixture.key_text().as_deref(), Some(widest));
-    let combo = fixture.combo_node(KEY).map(|node| node.rect().width());
+    let combo = fixture.toolbar_key_node().map(|node| node.rect().width());
     assert!(combo.is_some(), "キーの選択がある");
     let wide_width = combo.unwrap_or_default();
     assert!(

@@ -6,7 +6,7 @@ use std::time::Duration;
 use eframe::egui::{self, Color32, Pos2, Rect};
 use vox_core::{
     Command, Document, MissingKind, NoteId, Seconds, Session, SessionEvent, SourceFrame, TrackId,
-    TrackRole, TrackTimebase,
+    TrackRole, TrackTimebase, pitch_correction_counts,
 };
 
 mod dialogs;
@@ -19,6 +19,7 @@ use menu::EditAction;
 use project_flow::{Env, Flow};
 
 use crate::audio_settings_window::AudioSettingsWindow;
+use crate::auto_correction::{self, CorrectionRequest, CorrectionResult, CorrectionStrength};
 use crate::cache_settings_window::CacheSettingsWindow;
 use crate::edit_tool::ToolMachine;
 use crate::error_window::ErrorWindow;
@@ -185,6 +186,16 @@ pub struct VoxApp {
     /// 押されたときの役割。 そのフレームの最後に、メニューの項目と同じ経路 (`show_dialogs`) で読み込みを始め、`None` に戻す。
     /// UI 状態で、保存しない。
     guide_load_requested: Option<TrackRole>,
+    /// ガイドの ① の手順 3 で選んでいる補正の強さ。 UI 状態で、プロジェクトにもアプリの設定にも保存しない。
+    /// ドキュメントの差し替えでは変えない。 「詳細」の補正率 (`correction_percent`) とは別の値。
+    correction_strength: CorrectionStrength,
+    /// 「詳細」の補正率のスライダーの値 (0〜100 の整数。 %)。 UI 状態で、保存しない。 ドキュメントの差し替えでは変えない。
+    // 「詳細」の補正の欄 (f062 の次の Task) が読む。 それまでは、テストのアクセサだけが読む
+    #[cfg_attr(not(test), allow(dead_code))]
+    correction_percent: u8,
+    /// ① の手順 3 のボタンか「補正」メニューの全体の補正・取り消しを押した後に出す結果の行。 UI 状態で、保存しない。
+    /// Undo・Redo (履歴が動いたとき) とドキュメントの差し替えで消す。 もう一度押したら新しい結果に替える。
+    correction_result: Option<CorrectionResult>,
     /// 下段で選んでいるタブ。 UI 状態で、保存しない。
     lower_tab: LowerTab,
     /// 下段の高さ (タブの見出しを含む)。 UI 状態で、履歴にもプロジェクトにも入れない。
@@ -255,6 +266,9 @@ impl VoxApp {
             side_pane_mode: SidePaneMode::default(),
             guide_stage: GuideStage::default(),
             guide_load_requested: None,
+            correction_strength: CorrectionStrength::default(),
+            correction_percent: auto_correction::default_percent(),
+            correction_result: None,
             lower_tab: LowerTab::default(),
             lower_height: LowerPaneHeight::new(),
             vocal_editor: VocalEditorState::new(),
@@ -455,6 +469,56 @@ impl VoxApp {
                 self.session.apply(Command::SetKey { key });
             }
         }
+    }
+
+    /// 全体の補正か取り消しを実行し、結果の行を置く。 ①-3 のボタンと「補正」メニューが同じ操作を通る。 処理の順は次のとおり。
+    /// 1. 入力中の欄があれば確定する
+    /// 2. 最後に commit した版で、補正の数を数える (有効の条件もこの数で決める。 押せない状態なら何もしない)
+    /// 3. `ApplyPitchCorrection` (選んでいる強さの補正率) か `ClearPitchCorrection` を適用する
+    /// 4. 結果の行を、新しい結果に替える (ドキュメントが変わらず履歴が増えなくても出す)
+    pub(crate) fn run_correction(&mut self, request: CorrectionRequest) {
+        self.commit_pending_input();
+        let counts = pitch_correction_counts(self.session.committed_document());
+        let (result, command) = match request {
+            CorrectionRequest::Apply => {
+                if !auto_correction::can_apply(counts) {
+                    return;
+                }
+                (
+                    CorrectionResult::Applied {
+                        targets: counts.targets,
+                        non_targets: counts.non_targets,
+                    },
+                    Command::ApplyPitchCorrection {
+                        amount: self.correction_strength.amount(),
+                    },
+                )
+            }
+            CorrectionRequest::Clear => {
+                if !auto_correction::can_clear(counts, self.session.committed_document()) {
+                    return;
+                }
+                (
+                    CorrectionResult::Cleared {
+                        cleared: counts.targets_with_auto,
+                        non_targets: counts.non_targets,
+                    },
+                    Command::ClearPitchCorrection,
+                )
+            }
+        };
+        self.session.apply(command);
+        self.correction_result = Some(result);
+    }
+
+    /// (`補正する` を押せるか、`補正を取り消す` を押せるか)。 最後に commit した版から求める。
+    pub(crate) fn correction_enabled(&self) -> (bool, bool) {
+        let document = self.session.committed_document();
+        let counts = pitch_correction_counts(document);
+        (
+            auto_correction::can_apply(counts),
+            auto_correction::can_clear(counts, document),
+        )
     }
 
     /// 中央の領域を、左の列 (上段と下段) と右ペインに分けて描く。 上段にトラック一覧とタイムライン、
@@ -667,6 +731,8 @@ impl VoxApp {
                 // 閉じる処理の最中は、「トラック」>「歌ってみたボーカルを読み込む…」と同じく読み込みを始めない
                 let load_enabled = !self.flow.closing;
                 let scales = self.scale_view();
+                let (can_apply, can_clear) = self.correction_enabled();
+                let notices = auto_correction::notices(self.session.committed_document());
                 let output = guide::show(
                     ui,
                     rects.content,
@@ -676,8 +742,22 @@ impl VoxApp {
                         load_enabled,
                         snap_to_semitone: &mut self.vocal_editor.snap_to_semitone,
                         scale: &scales,
+                        correction: guide::CorrectionView {
+                            key: self.session.document().key(),
+                            strength: &mut self.correction_strength,
+                            can_apply: can_apply && !self.flow.closing,
+                            can_clear: can_clear && !self.flow.closing,
+                            result: self.correction_result.map(CorrectionResult::text),
+                            notices,
+                        },
                     },
                 );
+                if let Some(key) = output.key_choice {
+                    self.run_toolbar_command(ToolbarCommand::SetKey(key));
+                }
+                if let Some(request) = output.correction.filter(|_| !self.flow.closing) {
+                    self.run_correction(request);
+                }
                 // ファイル選択は、メニューの項目と同じ `show_dialogs` の経路で、このフレームの最後に開く。 手順 1 と手順 2 の
                 // ボタンが同じフレームに押されたら、手順 1 を優先する
                 if output.load_requested {
@@ -1214,6 +1294,24 @@ impl VoxApp {
     #[cfg(test)]
     pub fn side_pane_mode(&self) -> SidePaneMode {
         self.side_pane_mode
+    }
+
+    /// ① の手順 3 で選んでいる補正の強さ。
+    #[cfg(test)]
+    pub fn correction_strength(&self) -> CorrectionStrength {
+        self.correction_strength
+    }
+
+    /// 「詳細」の補正率のスライダーの値 (%)。
+    #[cfg(test)]
+    pub fn correction_percent(&self) -> u8 {
+        self.correction_percent
+    }
+
+    /// 結果の行の文。 出していなければ `None`。
+    #[cfg(test)]
+    pub fn correction_result_text(&self) -> Option<String> {
+        self.correction_result.map(CorrectionResult::text)
     }
 
     /// ガイドで開いている段階。

@@ -30,6 +30,7 @@ use crate::timeline::{PLAYHEAD_COLOR, TICK_COLOR};
 
 mod analysis;
 mod audio;
+mod auto_correction;
 mod autosave;
 mod cache_settings;
 mod calibrate;
