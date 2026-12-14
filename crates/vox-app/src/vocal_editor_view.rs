@@ -53,6 +53,11 @@ const WEAK_CONFIDENCE: f64 = 0.5;
 /// ピッチカーブの薄い橙のどれとも見分けられる。
 pub const SELECTED_NOTE_STROKE: Color32 = Color32::from_rgb(0x5B, 0xB8, 0xFF);
 const SELECTED_NOTE_STROKE_WIDTH: f32 = 2.0;
+/// 無音にした音符。 塗りは灰色 `#8A8A8A` の不透明度 0.35 (255 × 0.35 = 89.25 → 89)、輪郭は同じ灰色の 1 px の実線
+/// (選んだときは、ほかの音符と同じ選択色の 2 px の実線)。 信頼度の低い音符 (橙の薄い塗りと破線の輪郭) とは、
+/// 色と輪郭の形の両方で見分けられる。 信頼度が低くても、無音の音符は実線にする。
+const MUTED_NOTE_COLOR: Color32 = Color32::from_rgb(0x8A, 0x8A, 0x8A);
+const MUTED_NOTE_FILL_ALPHA: u8 = 89;
 /// 範囲のドラッグの四角。 1 px の選択色の輪郭と、同じ色の alpha 40 の塗り。
 const BAND_STROKE_WIDTH: f32 = 1.0;
 const BAND_FILL_ALPHA: u8 = 40;
@@ -66,6 +71,8 @@ const EDGE_MARGIN: f32 = 8.0;
 /// ピッチカーブ。
 const CURVE_COLOR: Color32 = Color32::from_rgb(0xFF, 0xE2, 0xC2);
 const CURVE_WIDTH: f32 = 1.25;
+/// 無音の音符の範囲の区間のカーブの不透明度 0.3 (255 × 0.3 = 76.5 → 77)。 色は `CURVE_COLOR` と同じ。
+const MUTED_CURVE_ALPHA: u8 = 77;
 
 /// 無声区間の帯。 領域の下端から 4 px 上に、高さ 12 px、角の丸み 3 px、斜線は 2 px の線と 3 px の間。
 const BAND_BOTTOM_MARGIN: f32 = 4.0;
@@ -276,10 +283,12 @@ fn clamp_x_range(area: Rect, left: f32, right: f32) -> Option<(f32, f32)> {
 
 /// 音符: 有効なタイミングの x の範囲、有効な中心音高の y を中心にした高さ 16 px の角の丸い四角。
 /// 選んだ音符は、塗りはそのままで、輪郭を 2 px の選択色の実線にする (信頼度の低い音符も破線をやめる)。
+/// 無音の音符は、灰色の塗りと灰色の実線の輪郭で描く。
 fn paint_notes(painter: &Painter, view: &VocalEditorView<'_>, analysis: &AnalysisView<'_>) {
     let timebase = &analysis.timebase;
     let radius = CornerRadius::same(NOTE_RADIUS);
     let outline = Stroke::new(1.0, NOTE_COLOR);
+    let muted_outline = Stroke::new(1.0, MUTED_NOTE_COLOR);
     let selected_outline = Stroke::new(SELECTED_NOTE_STROKE_WIDTH, SELECTED_NOTE_STROKE);
     for note in analysis
         .analysis
@@ -291,18 +300,31 @@ fn paint_notes(painter: &Painter, view: &VocalEditorView<'_>, analysis: &Analysi
             continue;
         };
         let weak = note.confidence < WEAK_CONFIDENCE;
-        let fill_alpha = if weak {
-            WEAK_NOTE_FILL_ALPHA
+        let fill = if note.muted {
+            let [red, green, blue, _] = MUTED_NOTE_COLOR.to_array();
+            Color32::from_rgba_unmultiplied(red, green, blue, MUTED_NOTE_FILL_ALPHA)
         } else {
-            NOTE_FILL_ALPHA
+            let fill_alpha = if weak {
+                WEAK_NOTE_FILL_ALPHA
+            } else {
+                NOTE_FILL_ALPHA
+            };
+            Color32::from_rgba_unmultiplied(0xFF, 0x9F, 0x45, fill_alpha)
         };
-        let fill = Color32::from_rgba_unmultiplied(0xFF, 0x9F, 0x45, fill_alpha);
         if view.selected.contains(&note.id) {
             painter.add(Shape::Rect(RectShape::new(
                 rect,
                 radius,
                 fill,
                 selected_outline,
+                StrokeKind::Inside,
+            )));
+        } else if note.muted {
+            painter.add(Shape::Rect(RectShape::new(
+                rect,
+                radius,
+                fill,
+                muted_outline,
                 StrokeKind::Inside,
             )));
         } else if !weak {
@@ -521,8 +543,38 @@ fn curve_cents(
     cents
 }
 
+/// フレーム `first`〜`last` (両端を含む) のうち、無音の音符の範囲にあるもの。 音符の範囲は元音源の範囲
+/// `src.start..src.end` で、レンダラーが無音にする範囲と同じ (フレームの開始位置が範囲の中なら中)。
+fn muted_frames(
+    analysis: &AnalysisView<'_>,
+    frames: &AnalysisFrames,
+    first: usize,
+    last: usize,
+) -> Vec<bool> {
+    let mut muted = vec![false; last - first + 1];
+    let hop = u64::from(frames.hop());
+    let to_frame =
+        |source: SourceFrame| usize::try_from(source.0.div_ceil(hop)).unwrap_or(usize::MAX);
+    for note in analysis
+        .analysis
+        .phrases
+        .iter()
+        .flat_map(|phrase| phrase.notes())
+        .filter(|note| note.muted)
+    {
+        let (from, to) = (to_frame(note.src.start), to_frame(note.src.end));
+        // `from..to` と `first..=last` の重なり
+        for index in from.max(first)..to.min(last.saturating_add(1)) {
+            muted[index - first] = true;
+        }
+    }
+    muted
+}
+
 /// ピッチカーブ: `Voiced` のフレームの音高を結んだ折れ線。 音高は、編集値を持つフレーズでは目標のピッチカーブ、
 /// ほかは F0 (`curve_cents`)。 `Voiced` でないフレームで切る。 1 px の列ごとに点を間引く。
+/// 無音の音符の範囲のフレームは薄い色 (`MUTED_CURVE_ALPHA`) で描き、通常の色との境で折れ線を分ける
+/// (境の線分は、その先のフレームの色。 分けた 2 本は境の点を共有して、つながって見える)。
 fn paint_curve(
     painter: &Painter,
     view: &VocalEditorView<'_>,
@@ -533,8 +585,10 @@ fn paint_curve(
         return;
     };
     let area = view.area;
+    let [red, green, blue, _] = CURVE_COLOR.to_array();
+    let faint_color = Color32::from_rgba_unmultiplied(red, green, blue, MUTED_CURVE_ALPHA);
     let mut run: Vec<(f64, f64)> = Vec::new();
-    let flush = |run: &mut Vec<(f64, f64)>| {
+    let flush = |run: &mut Vec<(f64, f64)>, color: Color32| {
         let thinned = thin_curve(run);
         run.clear();
         if thinned.len() >= 2 {
@@ -542,20 +596,33 @@ fn paint_curve(
                 .into_iter()
                 .map(|(x, y)| Pos2::new(area.left() + x as f32, area.top() + y as f32))
                 .collect();
-            painter.add(Shape::line(points, Stroke::new(CURVE_WIDTH, CURVE_COLOR)));
+            painter.add(Shape::line(points, Stroke::new(CURVE_WIDTH, color)));
         }
     };
     let cents = curve_cents(analysis, frames, first, last);
+    let muted = muted_frames(analysis, frames, first, last);
+    let color_of = |faint: bool| if faint { faint_color } else { CURVE_COLOR };
+    // 今の折れ線の色が薄い色か。 折れ線が空のときは意味を持たない
+    let mut run_faint = false;
     for index in first..=last {
         match (frames.class()[index], cents[index - first]) {
             (FrameClass::Voiced, Some(pitch)) => {
+                let faint = muted[index - first];
                 let x = f64::from(frame_x(view, &analysis.timebase, frames, index) - area.left());
-                run.push((x, view.axis.cents_to_y(pitch)));
+                let point = (x, view.axis.cents_to_y(pitch));
+                if let Some(&previous) = run.last()
+                    && faint != run_faint
+                {
+                    flush(&mut run, color_of(run_faint));
+                    run.push(previous);
+                }
+                run_faint = faint;
+                run.push(point);
             }
-            _ => flush(&mut run),
+            _ => flush(&mut run, color_of(run_faint)),
         }
     }
-    flush(&mut run);
+    flush(&mut run, color_of(run_faint));
 }
 
 /// 再生位置: タイムラインの再生位置と同じ時刻の 1 px の白い縦線。 表示範囲の外なら描かない。
