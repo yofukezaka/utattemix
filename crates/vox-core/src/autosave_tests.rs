@@ -17,7 +17,7 @@ use crate::autosave::{AutosaveSession, AutosaveStatus, default_autosave_dir, for
 use crate::clock::Clock;
 use crate::project_test_support::StopSignal;
 use crate::project_tests::{
-    Rig, RigOptions, five_migrations, history_header, missing_project, read_json,
+    Rig, RigOptions, history_header, missing_project, newer_than_default_migrations, read_json,
 };
 use crate::test_support::{StopHandle, TempDir, WAIT_LIMIT, config, l1_wav, wait_idle};
 use crate::{Command, Migrations, Session, TrackId, ViewSettings};
@@ -1102,7 +1102,7 @@ fn p1_the_autosave_files_carry_schema_version_5() {
 #[test]
 fn p2_the_autosave_files_carry_the_version_of_the_session_migrations() {
     let rig = Rig::with(RigOptions {
-        migrations: Some(five_migrations()),
+        migrations: Some(newer_than_default_migrations()),
         ..RigOptions::default()
     });
     let mut rig = AutosaveRig::start(rig, ScriptAutosaveFs::new(), 0, "autosave");

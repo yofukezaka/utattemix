@@ -7748,7 +7748,8 @@ fn v5_round_trips_key_auto_pitch_and_center_auto() {
             reanalyzed: true,
         }),
     ];
-    let center_autos = [None, Some(6900.0 + 1200.0)];
+    // 音符 1 の `center.base` 6900 + 1200
+    let center_autos = [None, Some(8100.0)];
     let mut combinations = Vec::new();
     for key in keys {
         for record in records {

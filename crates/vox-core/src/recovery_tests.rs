@@ -28,7 +28,7 @@ use crate::project_tests::f030::{
 };
 use crate::project_tests::f033::{corrupt_last_byte, path_of};
 use crate::project_tests::{
-    Rig, RigOptions, five_migrations, history_header, read_json, rewrite_json,
+    Rig, RigOptions, history_header, newer_than_default_migrations, read_json, rewrite_json,
 };
 use crate::test_support::{
     Capture, StopHandle, TempDir, WAIT_LIMIT, cancelling_hook, l1_wav, panicking_hook, wait_idle,
@@ -1765,7 +1765,7 @@ fn the_recovered_autosave_is_readable_as_a_project_in_the_f006_format() {
 fn p2_the_forced_autosave_carries_the_version_of_the_session_migrations() {
     let (base, writer, _folder, _song) = a8_setup();
     let options = RigOptions {
-        migrations: Some(five_migrations()),
+        migrations: Some(newer_than_default_migrations()),
         ..RigOptions::default()
     };
     let mut app = App::start_with(base, vec![writer], ScriptAutosaveFs::new(), options);
@@ -2117,7 +2117,7 @@ fn a_v4_autosave_session_recovers_with_no_key_and_no_auto_pitch() {
     assert_eq!(recovery_events(&events), vec![recovered(None)]);
     assert!(!app.session().opened_without_history());
     assert_eq!(app.session().history_parts(), expected_history);
-    assert!(expected_history.0.len() >= 2);
+    assert_eq!(expected_history.0.len(), 2);
     for version in app.session().history_parts().0 {
         assert_eq!(version.key(), None);
         assert_eq!(version.auto_pitch(), None);

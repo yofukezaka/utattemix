@@ -2115,8 +2115,8 @@ fn identity_migration(value: Value) -> Value {
     value
 }
 
-/// 移行関数を `project.json` と `history.bin` に 5 つずつ持つ (現在の版は 6。 既定の移行 (版 5) より 1 つ新しい)。
-pub(crate) fn five_migrations() -> Migrations {
+/// 既定の移行より 1 つ新しい版 (版 6) を持つ移行関数 (`project.json` と `history.bin` に 5 つずつ。 既定の現在の版は 5)。
+pub(crate) fn newer_than_default_migrations() -> Migrations {
     Migrations {
         project: vec![identity_migration; 5],
         history: vec![identity_migration; 5],
@@ -2156,9 +2156,9 @@ fn p1_the_default_session_saves_schema_version_5_in_both_files() {
 }
 
 #[test]
-fn p2_a_session_with_five_migrations_saves_version_6_and_opens_it_again() {
+fn p2_a_session_with_migrations_newer_than_the_default_saves_version_6_and_opens_it_again() {
     let options = || RigOptions {
-        migrations: Some(five_migrations()),
+        migrations: Some(newer_than_default_migrations()),
         ..RigOptions::default()
     };
     let mut writer = Rig::with(options());
@@ -2181,7 +2181,7 @@ fn p2_a_session_with_five_migrations_saves_version_6_and_opens_it_again() {
 #[test]
 fn p2_version_5_is_migrated_and_version_7_is_newer() {
     let options = || RigOptions {
-        migrations: Some(five_migrations()),
+        migrations: Some(newer_than_default_migrations()),
         ..RigOptions::default()
     };
     let mut writer = Rig::with(options());
