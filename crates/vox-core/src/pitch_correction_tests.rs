@@ -501,10 +501,16 @@ fn six_kinds(first_id: u64) -> Vec<Note> {
     ]
 }
 
+/// 描いたカーブを持つ音符だけのフレーズ (補正を消しても変わらない)。 音符の識別子は `id`。
+fn curved_only_phrase(id: u64) -> Vec<Note> {
+    vec![with_auto(curved(note(id, 6040.0)), Some(6020.0))]
+}
+
+/// 各トラックは、6 種の音符のフレーズと、変わらないフレーズ (識別子 7 と 17) を持つ。
 fn pc6_doc(source: SourceHash, tracks: usize) -> Document {
-    let mut specs = vec![cover(vec![six_kinds(1)])];
+    let mut specs = vec![cover(vec![six_kinds(1), curved_only_phrase(7)])];
     if tracks == 2 {
-        specs.push(cover(vec![six_kinds(11)]));
+        specs.push(cover(vec![six_kinds(11), curved_only_phrase(17)]));
     }
     build_doc(source, specs).with_auto_pitch(record(Some(c_major()), false))
 }
@@ -533,6 +539,21 @@ fn clear_pitch_correction_keeps_only_curved_notes() {
                 note_of(&new, track, id),
                 with_auto(old, expected_auto),
                 "トラック {track:?} の音符 {id}"
+            );
+        }
+        // 描いたカーブを持つ音符だけのフレーズは変わらず、`Arc` を共有する
+        let unchanged = if tracks == 1 {
+            vec![(T1, 1)]
+        } else {
+            vec![(T1, 1), (T2, 1)]
+        };
+        for (track, phrase_index) in unchanged {
+            assert!(
+                Arc::ptr_eq(
+                    &phrase_arcs(&doc, track)[phrase_index],
+                    &phrase_arcs(&new, track)[phrase_index]
+                ),
+                "トラック {track:?} の変わらないフレーズ"
             );
         }
         assert_eq!(new.auto_pitch(), None);
@@ -631,9 +652,16 @@ fn notes_variant_writes_the_record_only_when_there_is_none() {
 fn clear_of_notes_removes_only_the_selected_notes_without_a_curve() {
     let mut notes = six_kinds(1);
     notes.push(with_auto(note(7, 6040.0), Some(6020.0)));
-    let doc =
-        build_doc(hash(1), vec![cover(vec![notes])]).with_auto_pitch(record(Some(c_major()), true));
+    // 選んでいない音符だけのフレーズ (補正の値を持つが、消す対象ではない)
+    let unselected_phrase = vec![with_auto(note(8, 6040.0), Some(6020.0))];
+    let doc = build_doc(hash(1), vec![cover(vec![notes, unselected_phrase])])
+        .with_auto_pitch(record(Some(c_major()), true));
     let new = applied(&clear_notes(T1, &[1, 2, 3, 4, 5, 6]), &doc);
+    assert!(
+        Arc::ptr_eq(&phrase_arcs(&doc, T1)[1], &phrase_arcs(&new, T1)[1]),
+        "選んでいない音符だけのフレーズは変わらない"
+    );
+    assert_eq!(auto_of(&new, T1, 8), Some(6020.0));
     for id in 1..=3 {
         assert_eq!(
             note_of(&new, T1, id),
@@ -924,12 +952,17 @@ fn pitch_correction_commands_are_not_setting_targets() {
 
 /// 元音源 `start..end`、中心音高 6000 の解析した音符。
 fn analyzed_at(start: u64, end: u64) -> vox_analysis::AnalyzedNote {
+    analyzed_with_center(start, end, 6000.0)
+}
+
+/// 元音源 `start..end`、中心音高 `center` の解析した音符。
+fn analyzed_with_center(start: u64, end: u64, center: f64) -> vox_analysis::AnalyzedNote {
     vox_analysis::AnalyzedNote {
         src: SourceRange {
             start: SourceFrame(start),
             end: SourceFrame(end),
         },
-        center: Cents(6000.0),
+        center: Cents(center),
         confidence: 0.75,
         tags: BTreeSet::new(),
     }
@@ -975,9 +1008,16 @@ fn reanalysis_clears_auto_except_curved_notes() {
     let new = applied(&pc11_reanalysis(hash(1)), &doc);
 
     // 残すフレーズの音符: 描いたカーブを持たない 3 つの補正の値だけが消え、ほかの値は変わらない
-    for id in 1..=6 {
+    let expected_autos: [(u64, Option<f64>); 6] = [
+        (1, None),
+        (2, None),
+        (3, None),
+        (4, Some(6020.0)),
+        (5, Some(6020.0)),
+        (6, Some(6020.0)),
+    ];
+    for (id, expected_auto) in expected_autos {
         let old = note_of(&doc, T1, id);
-        let expected_auto = old.curve_override.as_ref().map(|_| 6020.0);
         assert_eq!(
             note_of(&new, T1, id),
             with_auto(old, expected_auto),
@@ -1147,7 +1187,11 @@ fn newly_loaded_track_has_no_auto_until_reapplied() {
         &reanalyze(
             T2,
             hash(1),
-            vec![analyzed_at(0, 4800), analyzed_at(20_000, 24_800)],
+            // 中心音高は目標 (6000・6200) と違う値
+            vec![
+                analyzed_with_center(0, 4800, 6040.0),
+                analyzed_with_center(20_000, 24_800, 6140.0),
+            ],
         ),
         &added,
     );
@@ -1160,7 +1204,7 @@ fn newly_loaded_track_has_no_auto_until_reapplied() {
     // 次の補正で、新しいトラックも補正される
     let again = applied(&apply_all(1.0), &with_notes);
     assert_eq!(auto_of(&again, T2, 1), Some(6000.0));
-    assert_eq!(auto_of(&again, T2, 2), Some(6000.0));
+    assert_eq!(auto_of(&again, T2, 2), Some(6200.0));
 }
 
 // ---- Review Focus 5: 再解析の Undo ----
@@ -1174,7 +1218,8 @@ fn undo_after_reanalysis_restores_auto_and_record() {
     assert_eq!(auto_of(&after, T1, 1), None);
     assert_eq!(after.auto_pitch(), record(Some(c_major()), true));
     // Undo の後は、補正の値と記録が両方とも元のまま
-    assert_eq!(auto_of(&doc, T1, 1), Some(6020.0));
-    assert_eq!(doc.auto_pitch(), record(Some(c_major()), false));
-    assert_eq!(**fixture.session.document(), doc);
+    let undone = fixture.session.document();
+    assert_eq!(auto_of(undone, T1, 1), Some(6020.0));
+    assert_eq!(undone.auto_pitch(), record(Some(c_major()), false));
+    assert_eq!(**undone, doc);
 }

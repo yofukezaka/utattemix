@@ -2960,6 +2960,9 @@ fn pc14_amount_0_and_clear_are_bit_identical() {
 
 #[test]
 fn pc15_apply_while_playing_switches_per_phrase() {
+    // 「再生中」は、PM16 と同じく、再生のスナップショットに版を知らせる経路で確かめる。
+    // 鳴っている途中の切り替え (クロスフェード) は、f049 のエンジンのテスト
+    // (`vox-engine/src/engine/live_switch_tests.rs`) が受け持つ。
     let tmp = TempDir::new("render-playback");
     let (mut rig, renderer) = gated_rig_over(Rig::with_frames(&tmp, correction_frames()), 3);
     rig.show(phrases_with(with_correction_base));

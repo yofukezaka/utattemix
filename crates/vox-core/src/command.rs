@@ -84,6 +84,8 @@ pub enum Command {
     /// ボーカルの解析の結果を、トラックの解析結果に反映する。 `source` はジョブを始めたときのトラックのソース
     /// (今のトラックのソースと違えば拒む)。 `frames` はセッションに加えた解析のフレームの値のハッシュ。
     /// 音符は、今の解析結果の手で直した値を持つフレーズを残して合わせる (解析し直す)。
+    /// 残すフレーズでも、描いたカーブを持たない音符の補正の値 (`center.auto`) は消す。 補正の値が 1 つでも消えたら、
+    /// 補正の記録の `reanalyzed` を真にする (記録がなければ今のキーで作る)。
     ApplyAnalysis {
         track: TrackId,
         source: SourceHash,
@@ -180,7 +182,8 @@ pub enum Command {
 
 impl Command {
     /// 設定を変えるコマンドの対象のトラック。 トラックの追加と削除、解析の反映、音符の中心音高を元に戻す、
-    /// 音符の分割・結合・無音化、描いたカーブを消す、キーの変更は `None` (トランザクションが受けない)。
+    /// 音符の分割・結合・無音化、描いたカーブを消す、キーの変更、お手本なしのピッチ補正の 4 つのコマンドは
+    /// `None` (トランザクションが受けない)。
     pub(crate) fn setting_target(&self) -> Option<TrackId> {
         match self {
             Command::AddTrack { .. }
@@ -1808,6 +1811,8 @@ mod tests {
         let mut analysis = sm_standard();
         let mut first = analysis.phrases[0].notes()[0].clone();
         first.center.manual = Some(Cents(6100.0));
+        // 補正の値 (f061)。 分けた 2 つとも同じ値を持つ
+        first.center.auto = Some(Cents(6020.0));
         first.modulation_scale.manual = Some(0.5);
         first.muted = true;
         first.tags = std::collections::BTreeSet::from([vox_model::ExpressionTag::Vibrato]);
@@ -1827,6 +1832,7 @@ mod tests {
         for note in [&front, &back] {
             assert_eq!(note.center.base, Cents(6000.0));
             assert_eq!(note.center.manual, Some(Cents(6100.0)));
+            assert_eq!(note.center.auto, Some(Cents(6020.0)));
             assert_eq!(note.modulation_scale.manual, Some(0.5));
             assert_eq!(note.drift_scale.manual, None);
             assert_eq!(note.gain_db.manual, None);
@@ -1943,6 +1949,8 @@ mod tests {
         first.confidence = 0.9;
         first.tags = std::collections::BTreeSet::from([vox_model::ExpressionTag::Vibrato]);
         first.center.manual = Some(Cents(6100.0));
+        // 補正の値 (f061)。 結合した音符は先頭の値を持つ
+        first.center.auto = Some(Cents(6020.0));
         first.modulation_scale.manual = Some(0.5);
         first.drift_scale.manual = Some(0.25);
         first.gain_db.manual = Some(-3.0);
@@ -1952,6 +1960,7 @@ mod tests {
         second.confidence = 0.3;
         second.tags = std::collections::BTreeSet::from([vox_model::ExpressionTag::Scoop]);
         second.center.manual = Some(Cents(7000.0));
+        second.center.auto = Some(Cents(6180.0));
         let mut third = pm_note(5, 9600, 12000, 6400.0);
         third.confidence = 0.6;
         let other = pm_note(3, 20000, 24000, 6400.0);
@@ -1966,6 +1975,7 @@ mod tests {
         assert_eq!(merged.timing.base, span_of(0, 12000));
         assert_eq!(merged.center.base, Cents(6000.0));
         assert_eq!(merged.center.manual, Some(Cents(6100.0)));
+        assert_eq!(merged.center.auto, Some(Cents(6020.0)));
         assert_eq!(merged.modulation_scale.manual, Some(0.5));
         assert_eq!(merged.drift_scale.manual, Some(0.25));
         assert_eq!(merged.gain_db.manual, Some(-3.0));
