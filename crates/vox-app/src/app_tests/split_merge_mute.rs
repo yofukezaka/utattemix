@@ -717,6 +717,7 @@ fn sm_a_muted_note_can_be_split_merged_and_moved() {
 const SPLIT_LABEL: &str = "ここで分割";
 const MERGE_LABEL: &str = "結合";
 const RESET_LABEL: &str = "音高を元に戻す";
+const CLEAR_CURVES_LABEL: &str = "描いたカーブを消す";
 const MUTE_LABEL: &str = "無音にする";
 const UNMUTE_LABEL: &str = "無音を解除";
 
@@ -751,6 +752,7 @@ fn sm_note_menu_lists_the_f053_items_in_the_documented_order() {
             SPLIT_LABEL,
             MERGE_LABEL,
             RESET_LABEL,
+            CLEAR_CURVES_LABEL,
             MUTE_LABEL,
             UNMUTE_LABEL
         ]
@@ -759,7 +761,7 @@ fn sm_note_menu_lists_the_f053_items_in_the_documented_order() {
         fixture.popup_separators(),
         [
             (MERGE_LABEL.to_string(), RESET_LABEL.to_string()),
-            (RESET_LABEL.to_string(), MUTE_LABEL.to_string()),
+            (CLEAR_CURVES_LABEL.to_string(), MUTE_LABEL.to_string()),
         ]
     );
 }
