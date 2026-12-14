@@ -601,7 +601,7 @@ impl VoxApp {
                     &mut self.inspector,
                 );
                 let scales = self.scale_view();
-                let draw_curve_enabled = self.has_vocal_editor_notes();
+                let draw_curve_enabled = self.target_has_notes();
                 let scale_sliders = note_section::show(
                     ui,
                     section_rect,
@@ -642,20 +642,6 @@ impl VoxApp {
             }
         }
         side_pane::paint_left_separator(ui, side_pane_rect);
-    }
-
-    /// ボーカル編集の表示対象のトラックに、音符が 1 個以上あるか (「カーブを描く」の有効)。
-    fn has_vocal_editor_notes(&self) -> bool {
-        let document = self.session.document();
-        vocal_editor_target(self.selection.track, document)
-            .and_then(|target| document.tracks().iter().find(|track| track.id == target))
-            .and_then(|track| track.analysis.as_ref())
-            .is_some_and(|analysis| {
-                analysis
-                    .phrases
-                    .iter()
-                    .any(|phrase| !phrase.notes().is_empty())
-            })
     }
 
     /// 「音符」の欄の揺れ・ふらつきのスライダーに出す値。 基準の音符 (起点が選ばれていれば起点、なければ選んだ音符のうち

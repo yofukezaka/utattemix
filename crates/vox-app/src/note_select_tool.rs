@@ -336,6 +336,11 @@ impl EditTool for NoteSelectTool {
             .rev()
             .find(|(_, rect)| rect.contains(press))
             .map(|(id, _)| *id);
+        // 描ける (換算がある) のに押した点の時刻が音符の範囲の外 (本体の右端ちょうどなど) なら、本体の上でも空いた場所と同じ
+        // 扱い (範囲の選択) にする。 描けないとき (換算がない) は、今のまま
+        if self.draw_mode && env.draw.is_some() && self.draw_target.is_none() {
+            self.pressed_on = None;
+        }
         if let (Some(id), Some(target)) = (self.pressed_on, env.target) {
             self.before = Some(env.selection.clone());
             apply_press(PressKind::of(self.modifiers), env, target, id);
@@ -346,8 +351,8 @@ impl EditTool for NoteSelectTool {
     /// 動かす音符が見つからなければ始めない。 空いた場所からのドラッグは、いつでも始められる。
     fn can_begin(&mut self, _session: &Session, env: &NoteSelectEnv<'_>) -> bool {
         if self.draw_mode {
-            // カーブを描くドラッグ。 描く音符を持つなら始める。 持たないときは、空いた場所 (範囲の外) の押下だけが範囲の選択に
-            // なり、音符の本体の押下は何もしない (音高を動かさない)
+            // カーブを描くドラッグ。 描く音符を持つなら始める。 持たないときは、空いた場所 (範囲の外。 描けるときは本体の上を含む)
+            // の押下だけが範囲の選択になり、音符の本体の押下 (描けないとき) は何もしない (音高を動かさない)
             let Some(note) = self.draw_target else {
                 return self.pressed_on.is_none();
             };

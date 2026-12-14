@@ -354,6 +354,19 @@ fn cd3_the_pointer_is_a_crosshair_over_the_vocal_editor_only_while_on() {
     );
 }
 
+#[test]
+fn cd3_no_crosshair_while_the_checkbox_is_disabled() {
+    // 音符が 0 個でチェックボックスが無効の間は、ON のままでも十字のポインターを出さない
+    let mut fixture = draw_fixture("cd3f");
+    fixture.install_analysis(Vec::new(), Some(frames_voiced_in_a()));
+    fixture.turn_draw_on();
+    assert_eq!(fixture.draw_checkbox_disabled(), Some(true));
+    assert!(fixture.draw_curve(), "値は ON のまま");
+    let inside = at(&fixture, 150.0, Y_6100);
+    fixture.hover(inside);
+    assert_ne!(fixture.cursor_icon(), egui::CursorIcon::Crosshair);
+}
+
 // ---- CD4: なぞる操作 ----
 
 #[test]
@@ -600,6 +613,132 @@ fn cd4_clicking_a_note_body_in_draw_mode_selects_it() {
     fixture.release_with(to, NONE);
     fixture.harness.run();
     assert_eq!(fixture.note_center_manual(1), None, "音高は動かない");
+}
+
+#[test]
+fn cd4_a_horizontal_move_from_the_note_body_is_a_click_at_3_px_and_draws_at_4_px() {
+    // ON の間は、本体を押しても距離は縦横の距離で測る (OFF では垂直だけで、水平の動きはドラッグにならない)
+    let mut fixture = draw_fixture("cd4j");
+    fixture.turn_draw_on();
+    select_in_order(&mut fixture, &[2]);
+    let history = fixture.history();
+    let press = at(&fixture, 150.0, Y_BODY);
+    fixture.press_with(press, NONE);
+    let to = at(&fixture, 153.0, Y_BODY);
+    fixture.move_to(to);
+    assert!(
+        !fixture.session().in_transaction(),
+        "横 3 px はドラッグにならない"
+    );
+    fixture.release_with(to, NONE);
+    fixture.harness.run();
+    assert_eq!(fixture.selected_note_ids(), ids(&[1]), "クリックの選択");
+    assert_eq!(fixture.curve_of(1), None);
+    assert_eq!(fixture.history(), history);
+
+    let press = at(&fixture, 150.0, Y_BODY);
+    fixture.press_with(press, NONE);
+    let to = at(&fixture, 154.0, Y_BODY);
+    fixture.move_to(to);
+    assert!(
+        fixture.session().in_transaction(),
+        "横 4 px でドラッグになる"
+    );
+    fixture.release_with(to, NONE);
+    fixture.harness.run();
+    assert!(!fixture.session().in_transaction());
+    assert_eq!(fixture.history(), history + 1);
+    assert_points(
+        &fixture.only_span(1),
+        &[(72000, 0.0), (73920, 0.0)],
+        "横 4 px",
+    );
+    assert_eq!(fixture.note_center_manual(1), None);
+}
+
+#[test]
+fn cd4_a_press_at_the_right_edge_of_the_body_in_draw_mode_selects_a_range() {
+    // 本体の右端ちょうど (x 200。 `Rect::contains` は右端を含む) は、時刻が音符の範囲の外。 本体の y でも範囲の選択になる。
+    // 四角 (x 200〜320、y 25〜41.5) は音符 A (辺で接する) と B にかかり、置き換えの選択で {A, B} になる
+    let mut fixture = draw_fixture("cd4k");
+    fixture.turn_draw_on();
+    select_in_order(&mut fixture, &[2]);
+    let history = fixture.history();
+    let press = at(&fixture, 200.0, Y_BODY);
+    fixture.press_with(press, NONE);
+    let to = at(&fixture, 320.0, 25.0);
+    fixture.move_to(to);
+    assert!(
+        !fixture.session().in_transaction(),
+        "範囲の選択はトランザクションを使わない"
+    );
+    fixture.release_with(to, NONE);
+    fixture.harness.run();
+    assert_eq!(fixture.selected_note_ids(), ids(&[1, 2]));
+    assert_eq!(fixture.curve_of(1), None);
+    assert_eq!(fixture.history(), history);
+}
+
+/// 左端が `x` より左の音符 (識別子 1)、`start`・`len` は元音源の範囲 (開始位置補正 0)。 音符 B は変えない。
+fn fixture_with_note_a_at(label: &str, start: i64, len: u64) -> Fixture {
+    let mut fixture = Fixture::vocal_fixture(label);
+    fixture.install_analysis(
+        vec![
+            super::vocal_editor::note(1, start, len, 6000.0, 0.5),
+            note_b(),
+        ],
+        Some(frames_voiced_in_a()),
+    );
+    fixture
+}
+
+#[test]
+fn cd4_the_time_is_rounded_to_the_nearest_hop_with_ties_going_later() {
+    // x 120.25 = 1.2025 秒 = 57720 サンプル = 240.5 ホップ (ちょうど中間は後ろ) で 57840。
+    // x 120.24 = 57715.2 サンプルで、最も近いホップは 57600
+    for (x, expected) in [(120.25_f32, 57840_u64), (120.24, 57600)] {
+        let mut fixture = draw_fixture("cd4l");
+        fixture.turn_draw_on();
+        fixture.draw_through(&[(x, Y_6100), (160.0, Y_6100)]);
+        assert_points(
+            &fixture.only_span(1),
+            &[(expected, 100.0), (76800, 100.0)],
+            &format!("x {x}"),
+        );
+    }
+}
+
+#[test]
+fn cd4_the_first_point_is_the_note_start_when_it_is_not_a_multiple_of_the_hop() {
+    // 音符 A の元音源が [48100, 96100)。 左へはみ出すと、x は音符の左端 (x 100.208) に収まり、時刻は 48100。
+    // 最も近いホップは 48000 だが、音符の始まり 48100 より前には点を置かない
+    let mut fixture = fixture_with_note_a_at("cd4m", 48100, 48000);
+    fixture.turn_draw_on();
+    fixture.draw_through(&[(110.0, Y_6100), (20.0, Y_6100)]);
+    assert_points(
+        &fixture.only_span(1),
+        &[(48100, 100.0), (52800, 100.0)],
+        "始まりが範囲の下限",
+    );
+}
+
+#[test]
+fn cd4_the_time_follows_the_track_offset() {
+    // 開始位置補正 4800 サンプル (0.1 秒): 音符 A の出力の時刻は x 110〜210 になる。 x 130 は出力 62400、元音源 57600
+    let mut fixture = draw_fixture("cd4n");
+    let track = fixture.track_id(0);
+    fixture.session_mut().apply(vox_core::Command::SetOffset {
+        track,
+        samples: vox_core::FrameOffset(4800),
+    });
+    fixture.harness.run();
+    fixture.turn_draw_on();
+    fixture.draw_through(&[(130.0, Y_6100), (150.0, Y_6100)]);
+    assert_points(
+        &fixture.only_span(1),
+        &[(57600, 100.0), (67200, 100.0)],
+        "開始位置補正あり",
+    );
 }
 
 #[test]
