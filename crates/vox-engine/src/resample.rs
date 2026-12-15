@@ -17,7 +17,7 @@
 use vox_dsp::{INPUT_BUFFER_FRAMES, ResampleError, StreamResampler};
 use vox_model::TrackId;
 
-use crate::mixer::{SwitchView, gains_at};
+use crate::mixer::{LayerRoute, SwitchView, gains_at};
 use crate::snapshot::{
     StreamLayer, TrackInput, TrackMix, TrackPlayback, crossfade_frames, scale_rounded,
     uncorrected_is_silent,
@@ -159,12 +159,13 @@ impl Resampler {
         frames: usize,
         out: &mut [f32],
     ) -> Result<(), ResampleError> {
-        self.render_add_switching(input_source, frames, out, None, None)
+        self.render_add_switching(input_source, frames, out, None, None, LayerRoute::Stereo)
     }
 
     /// `render_add` と同じで、再生中の切り替えの間は、入力の窓 (長さは `old` の 2 つ目) の中を旧の入力 `old` の 1 つ目から新しい入力へ混ぜ
     /// (窓の始まりは旧そのもの。 同じ中身のフレームは新しい入力そのもの)、出力の段で係数を `ramp` のとおりに
-    /// 旧から新へ変える。 `old` がなければ、窓があっても混ぜない。
+    /// 旧から新へ変える。 `old` がなければ、窓があっても混ぜない。 リサンプルした左右の値は、`route` の足し方で `out` に足す
+    /// (トラックのチャンネル数のままリサンプルしてから、左右に振る)。
     fn render_add_switching(
         &mut self,
         input_source: &TrackInput<'_>,
@@ -172,6 +173,7 @@ impl Resampler {
         out: &mut [f32],
         old: Option<(&TrackInput<'_>, u64)>,
         ramp: Option<GainRamp>,
+        route: LayerRoute,
     ) -> Result<(), ResampleError> {
         let mix = input_source.mix;
         let channels = self.channels();
@@ -201,7 +203,7 @@ impl Resampler {
                     let left = frame[0];
                     let right = if channels == 2 { frame[1] } else { left };
                     let target = (produced + index) * 2;
-                    let (left_gain, right_gain) = match ramp {
+                    let gains = match ramp {
                         Some(ramp) => gains_at(
                             ramp.old,
                             mix,
@@ -210,8 +212,9 @@ impl Resampler {
                         ),
                         None => (mix.left_gain, mix.right_gain),
                     };
-                    out[target] += left * left_gain;
-                    out[target + 1] += right * right_gain;
+                    if let Some(frame) = out[target..].first_chunk_mut::<2>() {
+                        route.add(frame, (left, right), gains);
+                    }
                 }
             },
         )?;
@@ -710,6 +713,7 @@ impl ResamplerBank {
             out,
             old_input.as_ref().map(|old| (old, window_frames)),
             ramp,
+            LayerRoute::of(track, layer),
         );
         if result.is_err() {
             active.invalidate();

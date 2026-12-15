@@ -2928,3 +2928,167 @@ fn a2_a_spare_is_refilled_for_each_stream_after_a_seek() {
     assert_eq!(rig.session.engine_handle().streams_wanting_spare(), vec![]);
     assert_eq!(rig.session.engine_handle().spare_count(), 2);
 }
+
+// ---- f078: 左右で比較 (補正前を左、補正後を右) ----
+
+/// 再生用スナップショットのトラック `index` の (左の係数, 右の係数)。
+fn gains(rig: &Rig, index: usize) -> (f32, f32) {
+    let mix = rig.session.playback().snapshot().tracks[index].mix;
+    (mix.left_gain, mix.right_gain)
+}
+
+fn expected_gains(volume_db: f64, pan: f64) -> (f32, f32) {
+    let mix = vox_engine::TrackMix::new(
+        volume_db,
+        pan,
+        true,
+        vox_model::FrameCount(0),
+        vox_model::FrameCount(0),
+        FrameOffset(0),
+    );
+    (mix.left_gain, mix.right_gain)
+}
+
+#[test]
+fn a3_split_routes_the_cover_vocal_only_and_ignores_its_pan() {
+    let mut rig = Rig::new();
+    let vocal = rig.numbered_track(TrackRole::CoverVocal);
+    let karaoke = rig.numbered_track(TrackRole::Karaoke);
+    for track in [vocal, karaoke] {
+        assert!(rig.session.apply(Command::SetPan { track, pan: 0.7 }));
+        assert!(rig.session.apply(Command::SetVolume { track, db: -6.0 }));
+    }
+    let panned = expected_gains(-6.0, 0.7);
+    assert_ne!(panned.0, panned.1);
+    assert_eq!(gains(&rig, 0), panned);
+
+    rig.session.set_compare_target(CompareTarget::Uncorrected);
+    rig.session.set_split_compare(true);
+
+    let snapshot = Arc::clone(rig.session.playback().snapshot());
+    assert_eq!(snapshot.tracks[0].compare, CompareRoute::Split);
+    assert!(snapshot.tracks[0].uncorrected.is_some());
+    // 歌ってみたボーカルの係数は、パンを使わない (左右とも音量だけ)
+    let unpanned = expected_gains(-6.0, 0.0);
+    assert_eq!(unpanned.0, unpanned.1);
+    assert_eq!(gains(&rig, 0), unpanned);
+    // ほかの役割のトラックは、比較なしで、パンを使ったまま
+    assert_eq!(snapshot.tracks[1].compare, CompareRoute::Off);
+    assert!(snapshot.tracks[1].uncorrected.is_none());
+    assert_eq!(gains(&rig, 1), panned);
+}
+
+#[test]
+fn a3_the_split_toggle_switches_between_the_overlay_and_the_split_without_new_input_versions() {
+    let mut rig = Rig::new();
+    let vocal = rig.numbered_track(TrackRole::CoverVocal);
+    rig.numbered_track(TrackRole::Karaoke);
+    assert!(rig.session.apply(Command::SetPan {
+        track: vocal,
+        pan: 0.7
+    }));
+    let versions = |rig: &Rig| -> Vec<u64> { routes(rig).into_iter().map(|(v, _)| v).collect() };
+    rig.session.set_compare_target(CompareTarget::Uncorrected);
+    let before = versions(&rig);
+    assert_eq!(routes(&rig)[0].1, CompareRoute::Overlay);
+    assert_eq!(gains(&rig, 0), expected_gains(0.0, 0.7));
+
+    rig.session.set_split_compare(true);
+    assert_eq!(routes(&rig)[0].1, CompareRoute::Split);
+    assert_eq!(versions(&rig), before);
+    assert_eq!(gains(&rig, 0), expected_gains(0.0, 0.0));
+
+    // オフにすると、重ねる形に戻り、パンも戻る
+    rig.session.set_split_compare(false);
+    assert_eq!(routes(&rig)[0].1, CompareRoute::Overlay);
+    assert_eq!(versions(&rig), before);
+    assert_eq!(gains(&rig, 0), expected_gains(0.0, 0.7));
+}
+
+#[test]
+fn a3_the_split_alone_does_not_change_the_pan_or_the_route_when_nothing_is_compared() {
+    let mut rig = Rig::new();
+    let vocal = rig.numbered_track(TrackRole::CoverVocal);
+    assert!(rig.session.apply(Command::SetPan {
+        track: vocal,
+        pan: 0.7
+    }));
+    let before = routes(&rig);
+
+    rig.session.set_split_compare(true);
+
+    assert_eq!(routes(&rig), before);
+    assert_eq!(gains(&rig, 0), expected_gains(0.0, 0.7));
+}
+
+#[test]
+fn a3_the_split_plays_the_uncorrected_stream_to_the_left_and_the_corrected_one_to_the_right() {
+    // 補正後も補正前も音源そのままなので、パンを使わない左右は同じ値 (補正前を重ねた 2 倍にはならない)
+    let mut rig = Rig::new();
+    let vocal = rig.numbered_track(TrackRole::CoverVocal);
+    assert!(rig.session.apply(Command::SetPan {
+        track: vocal,
+        pan: 0.7
+    }));
+    rig.session.set_compare_target(CompareTarget::Uncorrected);
+    rig.session.set_split_compare(true);
+    rig.pump();
+    rig.session.play();
+    let (left, right) = rig.read_stereo(256);
+    let expected: Vec<f32> = numbered(48000)[..256].to_vec();
+    assert_eq!(left, expected);
+    assert_eq!(right, expected);
+}
+
+#[test]
+fn a3_a_resampled_cover_vocal_in_the_split_reads_both_streams_from_the_same_position() {
+    let (_, plain) = read_resampled_cover_vocal(CompareTarget::None);
+    let mut rig = Rig::new();
+    rig.session.set_sample_rate(RateChoice::Fixed(48000));
+    rig.pump();
+    rig.load(
+        TrackRole::CoverVocal,
+        44100,
+        &vox_testkit::sine(44100, 1000.0, 0.5, 44100),
+    );
+    rig.session.set_compare_target(CompareTarget::Uncorrected);
+    rig.session.set_split_compare(true);
+    rig.pump();
+    rig.session.play();
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    for _ in 0..16 {
+        let (l, r) = rig.read_stereo(256);
+        left.extend(l);
+        right.extend(r);
+    }
+    assert_eq!(rig.session.engine_handle().resampler_count(), 2);
+    assert!(plain.iter().any(|value| value.abs() > 0.4));
+    // 同じ音源を別々のリサンプラーで読むので、左右とも補正前だけのときの値 (比較なしの出力) と同じ
+    let bits = |values: &[f32]| -> Vec<u32> { values.iter().map(|v| v.to_bits()).collect() };
+    assert_eq!(bits(&left), bits(&plain));
+    assert_eq!(bits(&right), bits(&plain));
+}
+
+#[test]
+fn a3_toggling_only_the_split_while_nothing_is_compared_keeps_the_output_bit_for_bit() {
+    let (_, plain) = read_resampled_cover_vocal(CompareTarget::None);
+    let mut rig = Rig::new();
+    rig.session.set_sample_rate(RateChoice::Fixed(48000));
+    rig.pump();
+    rig.load(
+        TrackRole::CoverVocal,
+        44100,
+        &vox_testkit::sine(44100, 1000.0, 0.5, 44100),
+    );
+    rig.session.play();
+    let mut out = Vec::new();
+    for step in 0..16 {
+        if step % 4 == 2 {
+            rig.session.set_split_compare(step % 8 == 2);
+        }
+        out.extend(rig.read(256));
+    }
+    assert_eq!(rig.session.engine_handle().resampler_count(), 1);
+    let bits = |values: &[f32]| -> Vec<u32> { values.iter().map(|v| v.to_bits()).collect() };
+    assert_eq!(bits(&out), bits(&plain));
+}

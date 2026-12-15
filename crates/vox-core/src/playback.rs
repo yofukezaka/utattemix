@@ -522,14 +522,17 @@ impl Playback {
             } else {
                 !track.mute
             };
-            let mix = TrackMix::new(
-                track.volume_db,
-                track.pan,
-                audible,
-                track.fade_in,
-                track.fade_out,
-                track.offset,
-            );
+            let mix_with_pan = |pan: f64| {
+                TrackMix::new(
+                    track.volume_db,
+                    pan,
+                    audible,
+                    track.fade_in,
+                    track.fade_out,
+                    track.offset,
+                )
+            };
+            let mix = mix_with_pan(track.pan);
             // 前の版に同じソースのトラックがあり、引き継ぐ入力もそのソースのものであるときだけ、前の入力を引き継げる
             // (ドキュメントの差し替えの前後で同じ `TrackId` が別のソースを指しても、前の入力を使わない)
             let previous = old
@@ -584,6 +587,10 @@ impl Playback {
             // 比較の設定だけが変わっても、入力の版番号は変えない (比較の切り替えは、組になるトラックの切り替えに乗る)
             (playback.uncorrected, playback.compare) =
                 self.compare_streams(track, registry, prior_uncorrected);
+            // 左右で比較では、補正前を左・補正後を右だけに流すので、パンは使わない (音量とミュート・ソロだけの係数)
+            if playback.compare == CompareRoute::Split {
+                playback.mix = mix_with_pan(0.0);
+            }
             kept.insert(track.id, playback.clone());
             ordered.push(playback);
         }
@@ -705,7 +712,7 @@ impl Playback {
         registry: &SourceRegistry,
         prior: Option<Arc<[PlaybackSegment]>>,
     ) -> (Option<Arc<[PlaybackSegment]>>, CompareRoute) {
-        let route = compare_route(track.role, self.compare_target);
+        let route = compare_route(track.role, self.compare_target, self.split_compare);
         if route == CompareRoute::Off {
             return (None, CompareRoute::Off);
         }
@@ -873,6 +880,7 @@ impl Playback {
         self.compare_target = target;
     }
 
+    /// 「左右で比較」のオン・オフを変える。 再生用スナップショットへは、呼び出し側が `refresh` で反映する (入力の版番号は変わらない)。
     pub(crate) fn set_split_compare(&mut self, split: bool) {
         self.split_compare = split;
     }

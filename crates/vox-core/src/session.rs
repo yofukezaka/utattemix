@@ -1117,6 +1117,11 @@ impl Session {
             return;
         }
         self.playback.set_compare_target(target);
+        self.rebuild_playback();
+    }
+
+    /// 比較の設定を変えたときに、再生用スナップショットを今のドキュメントから作り直して差し替える。
+    fn rebuild_playback(&mut self) {
         let document = Arc::clone(self.document());
         let inputs = RenderInputs {
             analysis: &self.analysis,
@@ -1130,8 +1135,14 @@ impl Session {
         self.playback.split_compare()
     }
 
+    /// 「左右で比較」を切り替える。 変わったときは、再生用スナップショットを今のドキュメントから作り直して差し替える
+    /// (トラックの入力の版番号は変えない。 ドキュメントも履歴も変えない)。 比較対象が補正前のときだけ、音が変わる。
     pub fn set_split_compare(&mut self, split: bool) {
+        if self.playback.split_compare() == split {
+            return;
+        }
         self.playback.set_split_compare(split);
+        self.rebuild_playback();
     }
 
     /// 出力のサンプルレート (Hz)。

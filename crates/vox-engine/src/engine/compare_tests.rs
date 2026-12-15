@@ -407,3 +407,283 @@ fn a2_muting_and_unmuting_a_resampled_overlay_always_adopts_the_next_snapshot() 
     }
     assert!(stuck.is_empty(), "unmute not adopted at {stuck:?}");
 }
+
+// ---- A3: 左右で比較 (補正前を左、補正後を右) ----
+
+/// 補正後の係数 (左 0.5、右 0.25)。 パンを使わない係数で、左右が違うので、どちらのチャンネルの係数を掛けたか分かる。
+fn split_mix() -> TrackMix {
+    TrackMix {
+        left_gain: 0.5,
+        right_gain: 0.25,
+        ..TrackMix::UNITY
+    }
+}
+
+#[test]
+fn a3_split_sends_the_uncorrected_stereo_stream_to_the_left_and_the_corrected_one_to_the_right() {
+    // 補正後 (l, r) = (0.5, 0.25), (-0.5, 0.75), (1.0, -0.5), (0.0, 0.125)
+    let corrected = with_mix(
+        track(
+            1,
+            vec![0.5, 0.25, -0.5, 0.75, 1.0, -0.5, 0.0, 0.125],
+            2,
+            48000,
+        ),
+        split_mix(),
+    );
+    // 補正前 (l, r) = (0.75, -0.25), (0.25, 0.25), (-1.0, 0.5), (0.5, 0.0)
+    let split = with_uncorrected(
+        corrected,
+        vec![0.75, -0.25, 0.25, 0.25, -1.0, 0.5, 0.5, 0.0],
+        CompareRoute::Split,
+    );
+    let mut rig = Rig::new(48000, vec![split]);
+    rig.play(0);
+    let out = rig.read(4);
+    // 左 = (補正前の左 + 補正前の右) × 0.5 × 左の係数 (0.5)
+    assert_eq!(bits(&left(&out)), bits(&[0.125, 0.125, -0.125, 0.125]));
+    // 右 = (補正後の左 + 補正後の右) × 0.5 × 右の係数 (0.25)
+    assert_eq!(
+        bits(&right(&out)),
+        bits(&[0.09375, 0.03125, 0.0625, 0.015625])
+    );
+}
+
+#[test]
+fn a3_split_gives_a_mono_track_different_left_and_right_values() {
+    let corrected = with_mix(mono_track(1, vec![0.5, -0.25, 0.75, 0.125]), split_mix());
+    let split = with_uncorrected(corrected, vec![0.25, 0.5, -0.5, 1.0], CompareRoute::Split);
+    let mut rig = Rig::new(48000, vec![split]);
+    rig.play(0);
+    let out = rig.read(4);
+    // 左 = 補正前 × 0.5、右 = 補正後 × 0.25
+    assert_eq!(bits(&left(&out)), bits(&[0.125, 0.25, -0.25, 0.5]));
+    assert_eq!(bits(&right(&out)), bits(&[0.125, -0.0625, 0.1875, 0.03125]));
+}
+
+/// 補正後 `corrected` (係数 `split_mix`) と補正前 `uncorrected` を `Split` で流した出力が、同じ操作で
+/// 「補正後だけ」「補正前だけ」を `Off` で流した (係数は 1.0) 出力の、チャンネルを平均して係数を掛けた値になること。
+/// 補正前だけ・補正後だけの出力はリサンプラーを通した値なので、リサンプルするトラックの値の確かめにもなる。
+fn check_split(
+    corrected: TrackPlayback,
+    uncorrected: Vec<f32>,
+    scenario: impl Fn(&mut Rig) -> Vec<f32>,
+) {
+    let unit = |mut track: TrackPlayback| {
+        track.mix = TrackMix {
+            left_gain: 1.0,
+            right_gain: 1.0,
+            ..corrected.mix
+        };
+        track
+    };
+    let output_rate = 48000;
+    let corrected_alone = scenario(&mut Rig::new(output_rate, vec![unit(corrected.clone())]));
+    let uncorrected_alone = scenario(&mut Rig::new(output_rate, {
+        let mut alone = unit(corrected.clone());
+        alone.segments = crate::test_support::whole_segments(
+            uncorrected.clone(),
+            corrected.channels(),
+            corrected.sample_rate(),
+        );
+        vec![alone]
+    }));
+    let mut mixed = corrected.clone();
+    mixed.mix = TrackMix {
+        left_gain: 0.5,
+        right_gain: 0.25,
+        ..corrected.mix
+    };
+    let both = scenario(&mut Rig::new(
+        output_rate,
+        vec![with_uncorrected(mixed, uncorrected, CompareRoute::Split)],
+    ));
+    let mono = |stream: &[f32]| -> Vec<f32> {
+        left(stream)
+            .iter()
+            .zip(right(stream))
+            .map(|(l, r)| (l + r) * 0.5)
+            .collect()
+    };
+    let expected_left: Vec<f32> = mono(&uncorrected_alone).iter().map(|v| v * 0.5).collect();
+    let expected_right: Vec<f32> = mono(&corrected_alone).iter().map(|v| v * 0.25).collect();
+    assert!(
+        expected_left.iter().any(|value| value.abs() > 1e-3),
+        "silent uncorrected side"
+    );
+    assert!(
+        expected_right.iter().any(|value| value.abs() > 1e-3),
+        "silent corrected side"
+    );
+    for (name, actual, expected) in [
+        ("left", left(&both), expected_left),
+        ("right", right(&both), expected_right),
+    ] {
+        assert_eq!(actual.len(), expected.len());
+        for (index, (a, e)) in actual.iter().zip(&expected).enumerate() {
+            assert!(
+                (a - e).abs() <= TOLERANCE,
+                "{name} sample {index}: {a} vs {e}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a3_split_reads_the_streams_with_the_same_offset_and_fades() {
+    check_split(
+        with_mix(mono_track(1, ramp(600, 0.001)), busy_mix()),
+        ramp(600, -0.0007),
+        play_and_read(800),
+    );
+    let stereo = |scale: f32| -> Vec<f32> {
+        (0..600)
+            .flat_map(|i| [(i + 1) as f32 * scale, -((i + 1) as f32) * scale * 0.5])
+            .collect()
+    };
+    check_split(
+        with_mix(track(1, stereo(0.001), 2, 48000), busy_mix()),
+        stereo(-0.0007),
+        play_and_read(800),
+    );
+}
+
+#[test]
+fn a3_split_keeps_the_streams_aligned_after_a_seek() {
+    check_split(
+        with_mix(mono_track(1, ramp(2000, 0.0005)), busy_mix()),
+        ramp(2000, -0.0003),
+        |rig| {
+            rig.play(0);
+            let mut out = rig.read(700);
+            rig.send(TransportCommand::Seek(900));
+            out.extend(rig.read(700));
+            out
+        },
+    );
+}
+
+#[test]
+fn a3_split_resamples_a_mono_track_before_routing_it() {
+    let corrected = with_mix(
+        track(1, sine(44100, 1000.0, 0.5, 4000), 1, 44100),
+        busy_mix(),
+    );
+    let uncorrected = sine(44100, 330.0, 0.25, 4000);
+    check_split(corrected.clone(), uncorrected.clone(), play_and_read(3000));
+    // 左右は違う値 (補正前は左だけ、補正後は右だけ)
+    let split = with_uncorrected(corrected, uncorrected, CompareRoute::Split);
+    let mut rig = Rig::new(48000, vec![split]);
+    rig.play(0);
+    let out = rig.read(3000);
+    let differing = left(&out)
+        .iter()
+        .zip(right(&out))
+        .filter(|(l, r)| (**l - *r).abs() > 1e-3)
+        .count();
+    assert!(differing > 1000, "{differing}");
+}
+
+#[test]
+fn a3_split_resamples_a_stereo_track_with_a_seek() {
+    let stereo = |frequency: f64| -> Vec<f32> {
+        sine(44100, frequency, 0.4, 6000)
+            .into_iter()
+            .flat_map(|value| [value, -value * 0.5])
+            .collect()
+    };
+    check_split(
+        with_mix(track(1, stereo(800.0), 2, 44100), busy_mix()),
+        stereo(300.0),
+        |rig| {
+            rig.play(0);
+            let mut out = rig.read(1500);
+            rig.send(TransportCommand::Seek(2000));
+            out.extend(rig.read(2500));
+            out
+        },
+    );
+}
+
+#[test]
+fn a3_split_does_not_change_the_other_tracks() {
+    let split_vocal = || {
+        with_uncorrected(
+            with_mix(mono_track(1, ramp(600, 0.001)), split_mix()),
+            ramp(600, -0.0007),
+            CompareRoute::Split,
+        )
+    };
+    let karaoke = || {
+        with_mix(
+            track(2, ramp(1400, 0.0002), 2, 48000),
+            TrackMix {
+                left_gain: 0.75,
+                right_gain: 0.5,
+                ..TrackMix::UNITY
+            },
+        )
+    };
+    let read = |tracks: Vec<TrackPlayback>| {
+        let mut rig = Rig::new(48000, tracks);
+        rig.play(0);
+        rig.read(700)
+    };
+    let all = read(vec![split_vocal(), karaoke()]);
+    let vocal = read(vec![split_vocal()]);
+    let others = read(vec![karaoke()]);
+    assert_sum(&left(&all), &left(&vocal), &left(&others));
+    assert_sum(&right(&all), &right(&vocal), &right(&others));
+    // カラオケだけの出力は、比較の機能のない今までの足し方と同じ (左 0.75 倍、右 0.5 倍)
+    let stereo_ramp = ramp(1400, 0.0002);
+    let expected_left: Vec<f32> = (0..700).map(|i| stereo_ramp[2 * i] * 0.75).collect();
+    let expected_right: Vec<f32> = (0..700).map(|i| stereo_ramp[2 * i + 1] * 0.5).collect();
+    assert_sum(&left(&others), &expected_left, &[0.0; 700]);
+    assert_sum(&right(&others), &expected_right, &[0.0; 700]);
+}
+
+/// 補正後 0.5、補正前 0.25 の `Split` のトラック (係数 `gain`)。
+fn constant_split(rate: u32, gain: f32) -> TrackPlayback {
+    let mut split = constant_overlay(rate, gain);
+    split.compare = CompareRoute::Split;
+    split
+}
+
+/// `Split` のトラックの係数を 1.0 から 0.5 へ変えたとき、切り替えの間も、左 (補正前) は 0.25 × 係数、右 (補正後) は
+/// 0.5 × 係数のまま、段差なく変わること。
+fn assert_split_gain_change_is_smooth(rate: u32) {
+    let mut rig = Rig::new(48000, vec![constant_split(rate, 1.0)]);
+    rig.play(0);
+    let before = rig.read(3000);
+    assert!((left(&before)[2999] - 0.25).abs() < 1e-3);
+    assert!((right(&before)[2999] - 0.5).abs() < 1e-3);
+    rig.swap(vec![constant_split(rate, 0.5)]);
+    let out = rig.read(1024);
+    let (lefts, rights) = (left(&out), right(&out));
+    for k in 0..480 {
+        let progress = k as f32 / 480.0;
+        let gain = 1.0 - 0.5 * progress;
+        assert!(
+            (lefts[k] - 0.25 * gain).abs() < 2e-3,
+            "{rate} Hz left {k}: {}",
+            lefts[k]
+        );
+        assert!(
+            (rights[k] - 0.5 * gain).abs() < 2e-3,
+            "{rate} Hz right {k}: {}",
+            rights[k]
+        );
+    }
+    assert!((lefts[900] - 0.125).abs() < 1e-3, "{}", lefts[900]);
+    assert!((rights[900] - 0.25).abs() < 1e-3, "{}", rights[900]);
+}
+
+#[test]
+fn a3_a_gain_change_keeps_the_routing_while_it_fades() {
+    assert_split_gain_change_is_smooth(48000);
+}
+
+#[test]
+fn a3_a_gain_change_keeps_the_routing_of_a_resampled_track_while_it_fades() {
+    assert_split_gain_change_is_smooth(44100);
+}

@@ -1,7 +1,9 @@
 //! ミキサー。全トラックのセグメントを足し合わせる。
 
 use crate::resample::ResamplerBank;
-use crate::snapshot::{StreamLayer, TrackInput, TrackMix, TrackPlayback, uncorrected_is_silent};
+use crate::snapshot::{
+    CompareRoute, StreamLayer, TrackInput, TrackMix, TrackPlayback, uncorrected_is_silent,
+};
 use vox_dsp::ResampleError;
 
 /// 再生中の切り替え (クロスフェード) の間に、ミキサーとリサンプラーの置き場へ渡す古いスナップショットの見え方。
@@ -13,6 +15,42 @@ pub(crate) struct SwitchView<'a> {
     pub(crate) elapsed: u64,
     /// 切り替えの長さ (出力のフレーム数)。
     pub(crate) length: u64,
+}
+
+/// 1 つの流れの出力への足し方。 リサンプルの後 (出力のサンプルレート) の左右の値を、どのチャンネルへ足すか。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum LayerRoute {
+    /// 左右をそのまま、それぞれのチャンネルへ。 (`Off` と `Overlay` のトラック。)
+    Stereo,
+    /// 左右を平均して (`(左 + 右) × 0.5`)、左のチャンネルだけへ。 (`Split` の補正前の流れ。)
+    Left,
+    /// 左右を平均して (`(左 + 右) × 0.5`)、右のチャンネルだけへ。 (`Split` の補正後の流れ。)
+    Right,
+}
+
+impl LayerRoute {
+    /// トラック `track` の流れ `layer` の足し方。
+    pub(crate) fn of(track: &TrackPlayback, layer: StreamLayer) -> Self {
+        match (track.compare, layer) {
+            (CompareRoute::Split, StreamLayer::Uncorrected) => LayerRoute::Left,
+            (CompareRoute::Split, StreamLayer::Corrected) => LayerRoute::Right,
+            _ => LayerRoute::Stereo,
+        }
+    }
+
+    /// 係数を掛ける前の (左, 右) の値を、係数 `gains` (左, 右) を掛けて、出力の 1 フレーム `frame` に足す。
+    /// `Stereo` は今までと同じ足し算 (ほかの足し方の項を混ぜない)。 メモリの確保はしない。
+    #[inline]
+    pub(crate) fn add(self, frame: &mut [f32; 2], values: (f32, f32), gains: (f32, f32)) {
+        match self {
+            LayerRoute::Stereo => {
+                frame[0] += values.0 * gains.0;
+                frame[1] += values.1 * gains.1;
+            }
+            LayerRoute::Left => frame[0] += (values.0 + values.1) * 0.5 * gains.0,
+            LayerRoute::Right => frame[1] += (values.0 + values.1) * 0.5 * gains.1,
+        }
+    }
 }
 
 /// 全トラックを足し合わせる。出力は 2 チャンネルのインターリーブ。
@@ -105,6 +143,7 @@ impl Mixer {
         {
             return Ok(());
         }
+        let route = LayerRoute::of(track, layer);
         let mut crossfaded = 0;
         if let Some((switch, previous)) = switching
             && let Some(old_input) = previous.layer_input(layer)
@@ -115,12 +154,13 @@ impl Mixer {
                 &old_input,
                 (track.mix, previous.mix),
                 (switch.elapsed, switch.length),
+                route,
                 from,
                 &mut out[..crossfaded * 2],
             );
         }
         // 切り替えのないフレーム (切り替えの後ろのフレームを含む) は、新しいものだけを足す。
-        let (left_gain, right_gain) = (track.mix.left_gain, track.mix.right_gain);
+        let gains = (track.mix.left_gain, track.mix.right_gain);
         for (index, frame) in out
             .as_chunks_mut::<2>()
             .0
@@ -133,9 +173,7 @@ impl Mixer {
             let Some(sample) = input.index_at(from + index as u64) else {
                 continue;
             };
-            let (left, right) = input.frame_at(sample);
-            frame[0] += left * left_gain;
-            frame[1] += right * right_gain;
+            route.add(frame, input.frame_at(sample), gains);
         }
         Ok(())
     }
@@ -143,6 +181,7 @@ impl Mixer {
 
 /// 切り替えの間のフレームを、新旧で混ぜて足す。 `out` の長さ ÷ 2 フレーム分で、出力のフレーム `from` から始まる。
 /// `mixes` は (新しい係数, 古い係数)、`progress` は (切り替えの始まりから混ぜたフレーム数, 切り替えの長さ)。
+/// 混ぜた左右の値は、`route` の足し方で `out` に足す。
 ///
 /// 経過 0 のフレームは旧のサンプルと旧の係数そのもの。 それ以外は、同じ中身のサンプルは新しいサンプル
 /// そのもの、違う中身のサンプルは旧から新へ、係数も同じでなければ旧から新へ、線形に切り替える
@@ -152,6 +191,7 @@ fn add_crossfaded(
     old_input: &TrackInput<'_>,
     mixes: (TrackMix, TrackMix),
     progress: (u64, u64),
+    route: LayerRoute,
     from: u64,
     out: &mut [f32],
 ) {
@@ -169,8 +209,11 @@ fn add_crossfaded(
         let (old_left, old_right) = old_index.map_or((0.0, 0.0), |at| old_input.frame_at(at));
         let passed = elapsed + k as u64;
         if passed == 0 {
-            frame[0] += old_left * old_mix.left_gain;
-            frame[1] += old_right * old_mix.right_gain;
+            route.add(
+                frame,
+                (old_left, old_right),
+                (old_mix.left_gain, old_mix.right_gain),
+            );
             continue;
         }
         let ratio = passed as f32 / length as f32;
@@ -183,9 +226,7 @@ fn add_crossfaded(
                 old_right * keep + right * ratio,
             )
         };
-        let (left_gain, right_gain) = gains_at(old_mix, mix, passed, length);
-        frame[0] += left * left_gain;
-        frame[1] += right * right_gain;
+        route.add(frame, (left, right), gains_at(old_mix, mix, passed, length));
     }
 }
 

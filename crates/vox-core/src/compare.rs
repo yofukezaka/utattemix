@@ -16,10 +16,12 @@ pub enum CompareTarget {
     Original,
 }
 
-/// 比較対象 `target` のときの、`role` のトラックの出力の形。 歌ってみたボーカルで、比較対象が補正前のときだけ
-/// 補正前の音を重ねる (`Overlay`)。 ほかの役割のトラックと、比較なし・オリジナル (Phase 4 まで選べない) は `Off`。
-pub(crate) fn compare_route(role: TrackRole, target: CompareTarget) -> CompareRoute {
+/// 比較対象 `target`・「左右で比較」`split` のときの、`role` のトラックの出力の形。 歌ってみたボーカルで、比較対象が
+/// 補正前のときだけ、補正前の音を重ねる (`Overlay`)。 「左右で比較」がオンなら、補正前を左・補正後を右に分ける (`Split`)。
+/// ほかの役割のトラックと、比較なし・オリジナル (Phase 4 まで選べない) は、`split` によらず `Off`。
+pub(crate) fn compare_route(role: TrackRole, target: CompareTarget, split: bool) -> CompareRoute {
     match (role, target) {
+        (TrackRole::CoverVocal, CompareTarget::Uncorrected) if split => CompareRoute::Split,
         (TrackRole::CoverVocal, CompareTarget::Uncorrected) => CompareRoute::Overlay,
         _ => CompareRoute::Off,
     }
