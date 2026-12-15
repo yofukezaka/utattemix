@@ -278,7 +278,7 @@ pub fn start(dir: PathBuf, clock: &dyn Clock, pid: u32, fs: Arc<dyn LogFs>) -> L
         });
 
     // 書くのは vox-core と vox-app の INFO 以上の出来事だけ。 winit など依存が出す出来事は書かない。
-    // vox-app の bin のクレート名は `utattemix` で、出来事のターゲットの先頭になる。 `vox_app` はテストなどのために残す
+    // vox-app の bin のクレート名は `utattemix` で、出来事のターゲットの先頭になる。 `vox_app` は、vox-core のログのテスト (`logging_tests.rs`) が `vox_app::...` のターゲットで絞り込みを確かめているため残す (テストの literal を変えない)
     let app_targets = Targets::new()
         .with_target("vox_core", Level::INFO)
         .with_target("vox_app", Level::INFO)
