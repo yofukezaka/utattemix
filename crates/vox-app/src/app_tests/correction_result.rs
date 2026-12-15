@@ -589,6 +589,19 @@ fn h1_text_form_follows_the_correction_state() {
         "取り消しを Redo"
     );
 
+    // 補正そのものを Undo して補正の前の版に戻すと、矢印が消える
+    assert!(fixture.session_mut().undo());
+    assert!(fixture.session_mut().undo());
+    fixture.harness.run();
+    assert_eq!(
+        fixture.hover_texts(),
+        ["元の高さ C4 -0.3"],
+        "補正そのものを Undo"
+    );
+    assert!(fixture.session_mut().redo());
+    assert!(fixture.session_mut().redo());
+    fixture.harness.run();
+
     // 補正の後に、全音符へ手で直した値を置いても、矢印が出る (本体は 6200 の位置 y −4.5〜11.5)
     assert!(fixture.session_mut().undo());
     fixture.harness.run();
