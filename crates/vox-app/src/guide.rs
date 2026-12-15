@@ -473,16 +473,17 @@ fn show_cover_vocal_step(
             egui::TextStyle::Button.resolve(result_ui.style()),
             theme::TEXT,
         );
-        let button_width = button_galley.size().x + 2.0 * result_ui.spacing().button_padding.x;
+        let button_width = button_galley.size().x + 2.0 * theme::ROOMY_BUTTON_PADDING.x;
         let sentence_width = (result_ui.available_width() - button_width - RESULT_GAP).max(0.0);
         result_ui.scope(|ui| {
             ui.set_max_width(sentence_width);
             ui.add(egui::Label::new(sentence).selectable(false).truncate());
         });
     }
-    result_ui
-        .add_enabled(load_enabled, egui::Button::new(button))
-        .clicked()
+    theme::with_roomy_buttons(&mut result_ui, |ui| {
+        ui.add_enabled(load_enabled, egui::Button::new(button))
+            .clicked()
+    })
 }
 
 /// ① の手順 2 の行と、その下のボタンの行を描く。 題は有効の表示で、番号は有効の色の丸で囲む。 `done` (カラオケ音源の
@@ -500,9 +501,10 @@ fn show_karaoke_step(ui: &mut egui::Ui, step: &GuideStep, done: bool, load_enabl
     );
 
     let mut result_ui = result_row_ui(ui, center);
-    result_ui
-        .add_enabled(load_enabled, egui::Button::new("読み込む…"))
-        .clicked()
+    theme::with_roomy_buttons(&mut result_ui, |ui| {
+        ui.add_enabled(load_enabled, egui::Button::new("読み込む…"))
+            .clicked()
+    })
 }
 
 /// 結果の行 (高さ 28 px) を確保し、題と同じ左端から左に詰めて並べる子の `Ui` を返す。 項目の間は `RESULT_GAP`。
@@ -573,26 +575,33 @@ fn show_correction_step(
         ui.add(egui::Label::new(RichText::new("キー").color(theme::TEXT)).selectable(false));
         key_choice = toolbar::key_select(ui, key);
     });
-    body.horizontal_wrapped(|ui| {
-        ui.add(egui::Label::new(RichText::new("補正の強さ").color(theme::TEXT)).selectable(false));
-        for choice in CorrectionStrength::ALL {
-            ui.selectable_value(strength, choice, choice.label());
-        }
+    // 折り返す行は、行ごと余白を広げた `Ui` で描く (ボタンごとの `scope` だと、折り返した先の左端がずれる)
+    theme::with_roomy_buttons(&mut body, |body| {
+        body.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::Label::new(RichText::new("補正の強さ").color(theme::TEXT)).selectable(false),
+            );
+            for choice in CorrectionStrength::ALL {
+                ui.selectable_value(strength, choice, choice.label());
+            }
+        });
     });
     let mut request = None;
-    body.horizontal_wrapped(|ui| {
-        if ui
-            .add_enabled(can_apply, egui::Button::new("補正する"))
-            .clicked()
-        {
-            request = Some(CorrectionRequest::Apply);
-        }
-        if ui
-            .add_enabled(can_clear, egui::Button::new("補正を取り消す"))
-            .clicked()
-        {
-            request = Some(CorrectionRequest::Clear);
-        }
+    theme::with_roomy_buttons(&mut body, |body| {
+        body.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(can_apply, egui::Button::new("補正する"))
+                .clicked()
+            {
+                request = Some(CorrectionRequest::Apply);
+            }
+            if ui
+                .add_enabled(can_clear, egui::Button::new("補正を取り消す"))
+                .clicked()
+            {
+                request = Some(CorrectionRequest::Clear);
+            }
+        });
     });
     for sentence in result.iter().map(String::as_str).chain(notices) {
         body.add(

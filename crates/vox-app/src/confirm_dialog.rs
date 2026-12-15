@@ -6,6 +6,7 @@ use std::path::Path;
 use eframe::egui::{self, Key, Modifiers};
 
 use crate::messages::{UNSAVED_CHANGES_QUESTION, overwrite_question};
+use crate::theme;
 
 /// 未保存の変更の確認で選んだもの。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,16 +34,18 @@ pub fn unsaved_changes(ctx: &egui::Context) -> Option<UnsavedChoice> {
     egui::Modal::new(egui::Id::unique("unsaved_changes_dialog")).show(ctx, |ui| {
         ui.label(UNSAVED_CHANGES_QUESTION);
         ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            if ui.button("保存する").clicked() {
-                choice = Some(UnsavedChoice::Save);
-            }
-            if ui.button("保存しない").clicked() {
-                choice = Some(UnsavedChoice::Discard);
-            }
-            if ui.button("キャンセル").clicked() {
-                choice = Some(UnsavedChoice::Cancel);
-            }
+        theme::with_roomy_buttons(ui, |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("保存する").clicked() {
+                    choice = Some(UnsavedChoice::Save);
+                }
+                if ui.button("保存しない").clicked() {
+                    choice = Some(UnsavedChoice::Discard);
+                }
+                if ui.button("キャンセル").clicked() {
+                    choice = Some(UnsavedChoice::Cancel);
+                }
+            });
         });
     });
     if choice.is_none() && escape_pressed(ctx) {
@@ -57,13 +60,15 @@ pub fn overwrite(ctx: &egui::Context, path: &Path) -> Option<OverwriteChoice> {
     egui::Modal::new(egui::Id::unique("overwrite_dialog")).show(ctx, |ui| {
         ui.label(overwrite_question(path));
         ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            if ui.button("上書きする").clicked() {
-                choice = Some(OverwriteChoice::Overwrite);
-            }
-            if ui.button("キャンセル").clicked() {
-                choice = Some(OverwriteChoice::Cancel);
-            }
+        theme::with_roomy_buttons(ui, |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("上書きする").clicked() {
+                    choice = Some(OverwriteChoice::Overwrite);
+                }
+                if ui.button("キャンセル").clicked() {
+                    choice = Some(OverwriteChoice::Cancel);
+                }
+            });
         });
     });
     if choice.is_none() && escape_pressed(ctx) {

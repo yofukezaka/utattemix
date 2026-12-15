@@ -334,10 +334,10 @@ fn p8_step_rows_are_28_px_high_with_the_circle_left_of_the_title() {
     assert_eq!(circles.len(), 4);
     for (index, pair) in circles.windows(2).enumerate() {
         // 手順 1 と手順 2 の下には、高さ 28 px の行が 1 つずつある (J12、f062)
-        // 手順 3 の下には、キー・補正の強さ・ボタンの行と 8 px の余白がある (f062)。 その高さは 108 px
+        // 手順 3 の下には、キー・補正の強さ・ボタンの行と 8 px の余白がある (f062)。 ボタンの余白を広げた (f076) ので、その高さは 122 px
         let expected = match index {
             0 | 1 => 56.0,
-            2 => 108.0,
+            2 => 122.0,
             _ => 28.0,
         };
         assert_close(
