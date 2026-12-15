@@ -217,7 +217,8 @@
 | 比較対象 | `CompareTarget` (vox-core) | 「比較して聴く」で選ぶ、補正後と比べる音。 比較なし (`None`)、補正前 (`Uncorrected`)、オリジナル (`Original`。 Phase 4 まで選べない)。 UI の状態で、`Session::compare_target`・`set_compare_target` が読み書きする。 プロジェクトにもアプリの設定にも保存せず、Undo の履歴に入れない |
 | 左右で比較 | `split_compare` | 左のチャンネルに比較対象、右に補正後を流す比較のオン・オフ。 オフなら重ねて流す。 比較なしのときも切り替えられ、出力には影響しない。 `Session::split_compare`・`set_split_compare` が読み書きする (`CompareTarget` と同じく UI の状態) |
 | 比較の出力の形 | `CompareRoute` (vox-engine) | トラックごとの、比較の音の出し方。 比較なし (`Off`)、補正前を重ねる (`Overlay`)、左に補正前・右に補正後 (`Split`)。 UI の設定 (`CompareTarget`・`split_compare`) とトラックの役割から vox-core が決める。 `Original` は `Off` になる |
-| 音の流れ | `StreamLayer` (vox-engine) | トラックが出す音の流れ。 補正後 (`Corrected`。 `TrackPlayback::segments`) と、補正前 (`Uncorrected`。 読み込んだ音源のまま。 `TrackPlayback::uncorrected`)。 流れごとに足し方 (`LayerRoute`) を持ち、リサンプルするトラックでは別のリサンプラー (`ResamplerBank` の鍵は (トラック, 流れ)) を持つ。 補正前の流れは `CompareRoute` が `Off` でないときだけ鳴る (`TrackPlayback::has_layer`) |
+| 音の流れ | `StreamLayer` (vox-engine) | トラックが出す音の流れ。 補正後 (`Corrected`。 `TrackPlayback::segments`) と、補正前 (`Uncorrected`。 読み込んだ音源のまま。 `TrackPlayback::uncorrected`)。 流れごとに足し方 (`LayerRoute`) が決まり、リサンプルするトラックでは別のリサンプラーを持つ (`ResamplerBank` は、従来の鍵に流れ (`layer`) を加えて引く)。 補正前の流れは `CompareRoute` が `Off` でないときだけ鳴る (`TrackPlayback::has_layer`) |
+| 足し方 | `LayerRoute` (vox-engine。 `mixer.rs`) | ミキサーが、1 つの流れのリサンプルの後の左右の値を、どのチャンネルへ足すかの規則。 トラックの `compare` と流れ (`StreamLayer`) から `LayerRoute::of` が決める。 `Stereo` は左右をそのまま (`Off`・`Overlay` と、`Split` でないすべて)、`Left` は左右の平均を左だけへ (`Split` の補正前)、`Right` は左右の平均を右だけへ (`Split` の補正後)。 `Stereo` は比較の機能の前と同じ足し算 |
 | 書き出し | `export` | 音声ファイルとして出力すること。プロジェクトの保存（`save`）と区別する |
 | トランスポート | `Transport` | 再生・一時停止・停止・ループの操作と再生位置の表示 |
 | オーディオ設定 | `AudioSettings` | 出力デバイス、サンプルレート、バッファサイズの設定 |
