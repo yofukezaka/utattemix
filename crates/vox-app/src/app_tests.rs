@@ -41,6 +41,7 @@ mod guide_manual_step;
 mod inspector;
 mod key_select;
 mod lane;
+mod layout_and_hints;
 mod logging;
 mod loudness_graph;
 mod manual_line;

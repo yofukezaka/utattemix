@@ -68,6 +68,7 @@ pub fn show(
         NoteScaleKind::Modulation,
         scales.modulation_percent,
         scales.enabled,
+        true,
     );
     let drift = show_scale_slider(
         &mut child,
@@ -75,6 +76,7 @@ pub fn show(
         NoteScaleKind::Drift,
         scales.drift_percent,
         scales.enabled,
+        true,
     );
     child.add_enabled(
         draw_curve_enabled,

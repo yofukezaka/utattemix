@@ -1,6 +1,6 @@
-//! 画面の配色と、トラックの役割の色。 ダーク基調に固定し、OS の明暗の設定には従わない。
+//! 画面の配色と、トラックの役割の色と、ガイドとダイアログのボタンの余白。 ダーク基調に固定し、OS の明暗の設定には従わない。
 
-use eframe::egui::{self, Color32};
+use eframe::egui::{self, Color32, Ui, Vec2, vec2};
 use vox_core::TrackRole;
 
 /// ウィンドウの背景。
@@ -23,6 +23,20 @@ pub const SELECTED_ROW: Color32 = Color32::from_rgb(0x26, 0x2A, 0x34);
 pub const DONE_GREEN: Color32 = Color32::from_rgb(0x5F, 0xD3, 0x8D);
 /// 再生位置の縦線。
 pub const PLAYHEAD: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+
+/// ガイドとダイアログのボタンの文字の周りの余白 (横 14 px・縦 6 px)。 egui の既定 (横 8 px・縦 2 px) より広い。
+/// 対象のボタンだけを `with_roomy_buttons` で囲んで当てる。
+pub const ROOMY_BUTTON_PADDING: Vec2 = vec2(14.0, 6.0);
+
+/// `add` を、ボタンの余白を `ROOMY_BUTTON_PADDING` にした子の `Ui` で呼ぶ。 余白は `add` の中だけに効き、
+/// 親の `Ui` と、あとに描く部品には及ばない。
+pub fn with_roomy_buttons<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = ROOMY_BUTTON_PADDING;
+        add(ui)
+    })
+    .inner
+}
 
 /// トラックの役割の色。 色は役割だけで決まる。
 pub fn role_color(role: TrackRole) -> Color32 {

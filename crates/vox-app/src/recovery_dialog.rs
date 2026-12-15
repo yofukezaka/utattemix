@@ -6,6 +6,7 @@ use eframe::egui;
 use vox_core::LeftoverSession;
 
 use crate::messages::{RECOVERY_QUESTION, recovery_project_line, recovery_saved_at_line};
+use crate::theme;
 
 /// 提案で選んだもの。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,13 +28,15 @@ pub fn show(
         ui.label(recovery_saved_at_line(leftover.saved_at, offset_seconds));
         ui.label(recovery_project_line(leftover.project_path.as_deref()));
         ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            if ui.button("復旧する").clicked() {
-                choice = Some(RecoveryChoice::Recover);
-            }
-            if ui.button("破棄する").clicked() {
-                choice = Some(RecoveryChoice::Discard);
-            }
+        theme::with_roomy_buttons(ui, |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("復旧する").clicked() {
+                    choice = Some(RecoveryChoice::Recover);
+                }
+                if ui.button("破棄する").clicked() {
+                    choice = Some(RecoveryChoice::Discard);
+                }
+            });
         });
     });
     choice

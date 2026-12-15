@@ -2,6 +2,8 @@
 
 use eframe::egui;
 
+use crate::theme;
+
 /// ウィンドウの題。
 const TITLE: &str = "エラー";
 /// ウィンドウの幅 (px)。 長い文はこの幅で折り返す。
@@ -52,7 +54,7 @@ impl ErrorWindow {
                     ui.label(message);
                 }
                 ui.add_space(4.0);
-                if ui.button("閉じる").clicked() {
+                if theme::with_roomy_buttons(ui, |ui| ui.button("閉じる")).clicked() {
                     close = true;
                 }
             });

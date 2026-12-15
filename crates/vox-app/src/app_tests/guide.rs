@@ -334,10 +334,10 @@ fn p8_step_rows_are_28_px_high_with_the_circle_left_of_the_title() {
     assert_eq!(circles.len(), 4);
     for (index, pair) in circles.windows(2).enumerate() {
         // 手順 1 と手順 2 の下には、高さ 28 px の行が 1 つずつある (J12、f062)
-        // 手順 3 の下には、キー・補正の強さ・ボタンの行と 8 px の余白がある (f062)。 その高さは 108 px
+        // 手順 3 の下には、キー・補正の強さ・ボタンの行と 8 px の余白がある (f062)。 ボタンの余白を広げた (f076) ので、その高さは 122 px
         let expected = match index {
             0 | 1 => 56.0,
-            2 => 108.0,
+            2 => 122.0,
             _ => 28.0,
         };
         assert_close(
@@ -1183,9 +1183,23 @@ fn j12_the_buttons_stay_inside_the_narrowest_side_pane() {
     assert_close(fixture.app().side_pane_width(), 200.0, "最小の幅");
     let area = fixture.guide_area().expand(1e-3);
 
-    // 歌ってみたボーカルがない: `読み込む…` だけ
-    let button = must_part(fixture.guide_step_part(0, Role::Button, "読み込む…")).0;
-    assert!(area.contains_rect(button), "{button:?} は {area:?} の内側");
+    // 歌ってみたボーカルがない: ①-1 と ①-2 の `読み込む…`、①-3 の 5 つのボタン
+    for (step, label) in [
+        (0, "読み込む…"),
+        (1, "読み込む…"),
+        (2, "補正する"),
+        (2, "補正を取り消す"),
+        (2, "弱い"),
+        (2, "ふつう"),
+        (2, "強い"),
+    ] {
+        let button = must_part(fixture.guide_step_part(step, Role::Button, label)).0;
+        assert!(
+            area.contains_rect(button),
+            "①-{} の {label} {button:?} は {area:?} の内側",
+            step + 1
+        );
+    }
 
     let path = fixture.tmp.write("vocal.wav", &two_note_wav());
     fixture.load(&path);

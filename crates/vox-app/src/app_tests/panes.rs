@@ -18,13 +18,13 @@ const NO_TRACK: &str = "トラックを選んでください";
 /// 高さ 400 px + 横スクロールバー 16 px。 行の高さ (ルーラー 24 px、スクロールバー 16 px) は固定の値で、フォントに
 /// 依存しない。
 const DEFAULT_UPPER_HEIGHT: f64 = 440.0;
-/// `Fixture` の既定の大きさでの、下段の高さ (px。 タブの見出しを含む)。 最初の描画の左の列の高さ (705 px) の半分で
+/// `Fixture` の既定の大きさでの、下段の高さ (px。 タブの見出しを含む)。 最初の描画の左の列の高さ (705 px) の 0.6 倍で
 /// 決まり、そのあとウィンドウの大きさを合わせても保たれる。 最初の描画の左の列の高さは、ツールバー・ステータス表示の
 /// 行の高さで決まり、その行の高さは egui に組み込みのフォントの metrics で決まる。 システムフォントの選び方には依存しない。
-const DEFAULT_LOWER_HEIGHT: f64 = 352.5;
+const DEFAULT_LOWER_HEIGHT: f64 = 423.0;
 /// `Fixture` の既定の大きさでの、左の列と右ペインの高さ (px)。 上段 + 下段。 `DEFAULT_LOWER_HEIGHT` と同じく、
 /// 行の高さは egui に組み込みのフォントの metrics で決まり、システムフォントの選び方には依存しない。
-const DEFAULT_COLUMN_HEIGHT: f64 = 792.5;
+const DEFAULT_COLUMN_HEIGHT: f64 = 863.0;
 
 impl Fixture {
     /// 下段の境界をつかむ場所の中心。
@@ -164,7 +164,7 @@ fn p1_upper_lower_and_side_pane_are_arranged() {
     assert_close(f64::from(upper.left()), f64::from(lower.left()), "左端");
     // 右ペインの幅は 280 px (Phase 1 のインスペクターの既定の幅)
     assert_close(f64::from(side.width()), 280.0, "右ペインの幅");
-    // 既定の高さ: 下段は左の列の半分 (最初の描画で決まる)、上段は残り
+    // 既定の高さ: 下段は左の列の 0.6 倍 (最初の描画で決まる)、上段は残り
     assert_close(
         f64::from(upper.height()),
         DEFAULT_UPPER_HEIGHT,
@@ -261,9 +261,9 @@ fn p3_border_drag_changes_the_lower_height() {
     let mut fixture = Fixture::new("p3a");
     let handle = fixture.lower_handle_center();
     fixture.drag(handle, handle - vec2(0.0, 50.0));
-    // 既定の高さ (352.5 px) から、上へ 50 px
-    assert_close(fixture.lower_height_px(), 402.5, "上へ 50 px");
-    assert_close(f64::from(fixture.app().lower_height()), 402.5, "値");
+    // 既定の高さ (423 px) から、上へ 50 px
+    assert_close(fixture.lower_height_px(), 473.0, "上へ 50 px");
+    assert_close(f64::from(fixture.app().lower_height()), 473.0, "値");
     assert_close(fixture.upper_height(), 390.0, "上段は 50 px 低くなる");
     // 上段と下段は隙間なく、左の列を分ける
     assert_close(
@@ -295,12 +295,12 @@ fn p3_upper_stops_at_120() {
 
 #[test]
 fn p3_lower_stops_at_120() {
-    // 既定の下段は 352.5 px。 下へ 231.5 px で 121 px、232.5 px で 120 px、233.5 px でも 120 px で止まる
+    // 既定の下段は 423 px。 下へ 302 px で 121 px、303 px で 120 px、304 px でも 120 px で止まる
     for (down, expected) in [
-        (231.5_f32, 121.0),
-        (232.5, 120.0),
-        (233.5, 120.0),
-        (292.5, 120.0),
+        (302.0_f32, 121.0),
+        (303.0, 120.0),
+        (304.0, 120.0),
+        (363.0, 120.0),
     ] {
         let mut fixture = Fixture::new("p3c");
         let handle = fixture.lower_handle_center();
@@ -325,7 +325,7 @@ fn p3_three_pixels_is_a_click_four_is_a_drag() {
     );
     let handle = fixture.lower_handle_center();
     fixture.drag(handle, handle - vec2(0.0, 4.0));
-    assert_close(fixture.lower_height_px(), 356.5, "垂直に 4 px はドラッグ");
+    assert_close(fixture.lower_height_px(), 427.0, "垂直に 4 px はドラッグ");
 }
 
 #[test]
@@ -348,18 +348,18 @@ fn p3_focus_lost_ends_the_drag() {
     fixture.harness.drag_at(from);
     fixture.harness.run();
     fixture.hover(from - vec2(0.0, 30.0));
-    assert_close(fixture.lower_height_px(), 382.5, "動かした高さ");
+    assert_close(fixture.lower_height_px(), 453.0, "動かした高さ");
 
     fixture.harness.event(egui::Event::WindowFocused(false));
     fixture.harness.run();
-    assert_close(fixture.lower_height_px(), 382.5, "その時点の高さのまま");
+    assert_close(fixture.lower_height_px(), 453.0, "その時点の高さのまま");
 
     // そのあとの動きと離すイベントは、高さを変えない
     fixture.hover(from - vec2(0.0, 60.0));
-    assert_close(fixture.lower_height_px(), 382.5, "動きは高さを変えない");
+    assert_close(fixture.lower_height_px(), 453.0, "動きは高さを変えない");
     fixture.harness.drop_at(from - vec2(0.0, 60.0));
     fixture.harness.run();
-    assert_close(fixture.lower_height_px(), 382.5, "離しは高さを変えない");
+    assert_close(fixture.lower_height_px(), 453.0, "離しは高さを変えない");
 }
 
 #[test]
@@ -548,12 +548,12 @@ fn p4_tab_buttons_do_not_overlap_the_border_handle() {
 
 #[test]
 fn p4_press_in_the_border_band_and_release_on_a_button_only_drags_the_border() {
-    // 下段を最小の高さ (120 px) にして、境界が動けないようにする。 境界の帯の中 (下段の上端から 3 px) で押し、
+    // 下段を最小の高さ (120 px) にして、境界が動けないようにする (既定の 423 px から下へ 400 px)。 境界の帯の中 (下段の上端から 3 px) で押し、
     // 5 px 下の見出しのボタンの範囲 (上端から 8 px) で離す: 境界のドラッグだけが起き (高さは 120 px のまま)、
     // 見出しは押されない
     let mut fixture = Fixture::new("p4f");
     let handle = fixture.lower_handle_center();
-    fixture.drag(handle, handle + vec2(0.0, 300.0));
+    fixture.drag(handle, handle + vec2(0.0, 400.0));
     assert_close(fixture.lower_height_px(), 120.0, "最小の高さ");
     let lower = must(fixture.app().layout().lower, "lower");
     let mixer_x = fixture.button_rect("ミキサー").center().x;
@@ -987,7 +987,7 @@ fn p10_ui_states_survive_new_and_open() {
     fixture.show_detail();
     let handle = fixture.lower_handle_center();
     fixture.drag(handle, handle - vec2(0.0, 50.0));
-    assert_close(fixture.lower_height_px(), 402.5, "下段の高さを変えた");
+    assert_close(fixture.lower_height_px(), 473.0, "下段の高さを変えた");
     let song = fixture.save_as("p10");
 
     // 保存した project.json に、UI 状態のキーがない
@@ -1004,7 +1004,7 @@ fn p10_ui_states_survive_new_and_open() {
             "{what}"
         );
         assert_eq!(fixture.app().guide_stage(), GuideStage::Mix, "{what}");
-        assert_close(fixture.lower_height_px(), 402.5, what);
+        assert_close(fixture.lower_height_px(), 473.0, what);
     };
     fixture.file_item("新規プロジェクト");
     same_ui(&fixture, "新規プロジェクトのあと");
