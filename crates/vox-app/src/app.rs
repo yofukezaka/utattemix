@@ -755,6 +755,10 @@ impl VoxApp {
                 // 出す) は、すべてこの腕を通る
                 self.vocal_editor.draw_curve = false;
                 let cover = guide::cover_vocal_step(&self.session, self.selection.track);
+                // ①-2・①-3 の済みも、①-1 と同じく最後に commit した版から求める
+                let karaoke_done = guide::karaoke_step_done(self.session.committed_document());
+                let correction_done =
+                    guide::correction_step_done(self.session.committed_document());
                 // 閉じる処理の最中は、「トラック」>「歌ってみたボーカルを読み込む…」と同じく読み込みを始めない
                 let load_enabled = !self.flow.closing;
                 let scales = self.scale_view();
@@ -766,6 +770,8 @@ impl VoxApp {
                     &mut self.guide_stage,
                     guide::GuideView {
                         cover,
+                        karaoke_done,
+                        correction_done,
                         load_enabled,
                         snap_to_semitone: &mut self.vocal_editor.snap_to_semitone,
                         scale: &scales,

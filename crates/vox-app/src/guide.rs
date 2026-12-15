@@ -4,14 +4,14 @@
 //! 手順 3 「ボーカルを自動補正」、手順 4 「気になるところを手で直す」だけである。 手順 1 は題の下に読み込みのボタンと、
 //! 音符に分けた結果 (解析中は進み具合) を、手順 2 は題の下に読み込みのボタンだけを、手順 3 は題の下にキーの選択・補正の強さ・
 //! `補正する`・`補正を取り消す` と、結果の行・知らせを、手順 4 は題の下に操作の説明と「半音に合わせる」と「揺れ」のスライダーを
-//! 出す。 ほかの手順は無効の表示 (番号と題だけ) にし、説明文・ボタン・スライダー・選択・結果の表示は置かない。 開いている段階は
-//! UI 状態で、保存しない。
+//! 出す。 手順 1〜3 は、済みのとき番号の代わりに済みの印を同じ位置に出す。 ほかの手順は無効の表示 (番号と題だけ) にし、
+//! 説明文・ボタン・スライダー・選択・結果の表示は置かない。 開いている段階は UI 状態で、保存しない。
 
 use eframe::egui::{
     self, Align, Align2, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, UiBuilder, vec2,
 };
 
-use vox_core::{MusicalKey, NoteScaleKind, Session, TrackId};
+use vox_core::{Document, MusicalKey, NoteScaleKind, Session, TrackId, TrackRole};
 
 use crate::auto_correction::{CorrectionRequest, CorrectionStrength};
 use crate::note_section::{ScaleView, visible_part};
@@ -181,6 +181,29 @@ pub fn cover_vocal_step(session: &Session, selected: Option<TrackId>) -> CoverVo
     }
 }
 
+/// ① の手順 2 「カラオケ音源を読み込む」が済みか。 役割がカラオケ音源のトラックが 1 つ以上あれば真。 ドキュメントのトラックだけを
+/// 見る (参照切れ・非表示・ミュートは見ない。 読み込みの途中で、まだトラックがないときは偽)。
+pub fn karaoke_step_done(document: &Document) -> bool {
+    document
+        .tracks()
+        .iter()
+        .any(|track| track.role == TrackRole::Karaoke)
+}
+
+/// ① の手順 3 「ボーカルを自動補正」が済みか。 補正の記録があり、かつ、解析結果を持つ歌ってみたボーカルのどれかに、補正の値
+/// (`center.auto`) を持つ音符が 1 つ以上あれば真。 手で直した音符も数え、表示対象には依らない。 補正を取り消すと偽に戻る。
+pub fn correction_step_done(document: &Document) -> bool {
+    document.auto_pitch().is_some()
+        && document
+            .tracks()
+            .iter()
+            .filter(|track| track.role == TrackRole::CoverVocal)
+            .filter_map(|track| track.analysis.as_ref())
+            .flat_map(|analysis| analysis.phrases.iter())
+            .flat_map(|phrase| phrase.notes())
+            .any(|note| note.center.auto.is_some())
+}
+
 /// `show` が返す、描いたガイドの結果。
 #[derive(Debug, Default, Clone, Copy)]
 pub struct GuideOutput {
@@ -200,6 +223,10 @@ pub struct GuideOutput {
 pub struct GuideView<'a> {
     /// ① の手順 1 の状態。
     pub cover: CoverVocalStep,
+    /// ① の手順 2 が済みか (`karaoke_step_done`)。
+    pub karaoke_done: bool,
+    /// ① の手順 3 が済みか (`correction_step_done`)。
+    pub correction_done: bool,
     /// 読み込みのボタン (① の手順 1 と手順 2) を押せるか。 `false` なら無効にする。
     pub load_enabled: bool,
     /// ① の手順 4 の「半音に合わせる」。 読み書きする。
@@ -230,7 +257,9 @@ pub struct CorrectionView<'a> {
 /// 右ペインの高さが足りないときは縦にスクロールする。 右ペインの境界をつかむ場所 (左端の `HANDLE_WIDTH`) には、
 /// スクロールの領域も部品も置かない。 ① の手順 1 は `view.cover` の状態で描く。 `読み込む…` か `＋ 追加` が押されたら
 /// `load_requested` が真になる (`view.load_enabled` が `false` のときは押せない)。 ① の手順 2 は、題の下に
-/// `読み込む…` だけを置き、押されたら `karaoke_load_requested` が真になる (有効の条件は手順 1 と同じ)。 ① の手順 4 は、
+/// `読み込む…` だけを置き、押されたら `karaoke_load_requested` が真になる (有効の条件は手順 1 と同じ)。 ① の手順 2・3 は、
+/// `view.karaoke_done`・`view.correction_done` が真なら、番号の代わりに済みの印を同じ位置に描く (題の下の部品は変えない)。
+/// ① の手順 4 は、
 /// 「半音に合わせる」を `view.snap_to_semitone` に読み書きし、「揺れ」のスライダーに `view.scale` の値を出す。 そのスライダーの
 /// 当たり判定は、スクロールの領域の見えている部分に切って `modulation_slider` に返す (見えなければ、また ① を開いていなければ
 /// `None`)。 ① の手順 3 は `view.correction` の値を出し、キーの選択で選ばれたキーを `key_choice`、押されたボタンを
@@ -243,6 +272,8 @@ pub fn show(
 ) -> GuideOutput {
     let GuideView {
         cover,
+        karaoke_done,
+        correction_done,
         load_enabled,
         snap_to_semitone,
         scale,
@@ -282,12 +313,14 @@ pub fn show(
                         if stage == GuideStage::Basic && step.number == 1 {
                             load_pressed |= show_cover_vocal_step(ui, step, cover, load_enabled);
                         } else if stage == GuideStage::Basic && step.number == 2 {
-                            karaoke_pressed |= show_karaoke_step(ui, step, load_enabled);
+                            karaoke_pressed |=
+                                show_karaoke_step(ui, step, karaoke_done, load_enabled);
                         } else if stage == GuideStage::Basic
                             && step.number == 3
                             && let Some(view) = correction.take()
                         {
-                            (key_choice, correction_request) = show_correction_step(ui, step, view);
+                            (key_choice, correction_request) =
+                                show_correction_step(ui, step, correction_done, view);
                         } else if stage == GuideStage::Basic && step.number == 4 {
                             slider = Some(show_manual_step(ui, step, snap_to_semitone, scale));
                         } else {
@@ -370,6 +403,15 @@ fn paint_number(ui: &egui::Ui, center: Pos2, number: u8, color: egui::Color32) {
     );
 }
 
+/// 手順の番号の位置に、済みなら済みの印を、でなければ有効の色の番号を描く (① の手順 1〜3 が共有する)。
+fn paint_step_marker(ui: &egui::Ui, center: Pos2, number: u8, done: bool) {
+    if done {
+        paint_done_mark(ui, center);
+    } else {
+        paint_number(ui, center, number, theme::TEXT);
+    }
+}
+
 /// 手順の行 `row` の、題を置く領域 (番号の丸の右から行の右端まで) を子の `Ui` にして返す。
 fn title_ui(ui: &mut egui::Ui, row: Rect, center: Pos2) -> egui::Ui {
     ui.new_child(
@@ -399,11 +441,12 @@ fn show_cover_vocal_step(
 ) -> bool {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), STEP_HEIGHT), Sense::hover());
     let center = step_center(row);
-    if matches!(cover, CoverVocalStep::Analyzed { .. }) {
-        paint_done_mark(ui, center);
-    } else {
-        paint_number(ui, center, step.number, theme::TEXT);
-    }
+    paint_step_marker(
+        ui,
+        center,
+        step.number,
+        matches!(cover, CoverVocalStep::Analyzed { .. }),
+    );
     let mut title_ui = title_ui(ui, row, center);
     title_ui.add(
         egui::Label::new(RichText::new(step.title).color(theme::TEXT))
@@ -442,13 +485,13 @@ fn show_cover_vocal_step(
         .clicked()
 }
 
-/// ① の手順 2 の行と、その下のボタンの行を描く。 題は有効の表示で、番号は有効の色の丸で囲む。 ボタンの行は高さ 28 px で、
-/// 題と同じ左端に `読み込む…` だけを置く (文・済みの印は置かない)。 ボタンを押したら `true`。 `load_enabled` が `false` なら、
-/// ボタンは無効。
-fn show_karaoke_step(ui: &mut egui::Ui, step: &GuideStep, load_enabled: bool) -> bool {
+/// ① の手順 2 の行と、その下のボタンの行を描く。 題は有効の表示で、番号は有効の色の丸で囲む。 `done` (カラオケ音源の
+/// トラックがある) ときは、番号の代わりに済みの印を同じ中心に描く。 ボタンの行は高さ 28 px で、題と同じ左端に `読み込む…` だけを
+/// 置く (文は置かない。 済みでも同じ)。 ボタンを押したら `true`。 `load_enabled` が `false` なら、ボタンは無効。
+fn show_karaoke_step(ui: &mut egui::Ui, step: &GuideStep, done: bool, load_enabled: bool) -> bool {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), STEP_HEIGHT), Sense::hover());
     let center = step_center(row);
-    paint_number(ui, center, step.number, theme::TEXT);
+    paint_step_marker(ui, center, step.number, done);
     let mut title_ui = title_ui(ui, row, center);
     title_ui.add(
         egui::Label::new(RichText::new(step.title).color(theme::TEXT))
@@ -479,7 +522,8 @@ fn result_row_ui(ui: &mut egui::Ui, center: Pos2) -> egui::Ui {
     result_ui
 }
 
-/// ① の手順 3 の行と、その下の中身を描く。 題は有効の表示で、番号は有効の色の丸で囲む。 中身は、①-4 (`show_manual_step`) と
+/// ① の手順 3 の行と、その下の中身を描く。 題は有効の表示で、番号は有効の色の丸で囲む。 `done` (補正が済み) のときは、番号の
+/// 代わりに済みの印を同じ中心に描く (中身は済みでも同じで、説明の文は足さない)。 中身は、①-4 (`show_manual_step`) と
 /// 同じ左右の余白・項目の間の子の `Ui` に、上から次の行を並べ、最後に `MANUAL_BOTTOM_PADDING` を空ける。
 /// - 文字 `キー` とキーの選択 (ツールバーと同じ部品 `toolbar::key_select`)
 /// - 文字 `補正の強さ` と、`弱い`・`ふつう`・`強い` のトグルのボタン (選んでいるものは選択の背景)
@@ -490,6 +534,7 @@ fn result_row_ui(ui: &mut egui::Ui, center: Pos2) -> egui::Ui {
 fn show_correction_step(
     ui: &mut egui::Ui,
     step: &GuideStep,
+    done: bool,
     view: CorrectionView<'_>,
 ) -> (Option<Option<MusicalKey>>, Option<CorrectionRequest>) {
     let CorrectionView {
@@ -502,7 +547,7 @@ fn show_correction_step(
     } = view;
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), STEP_HEIGHT), Sense::hover());
     let center = step_center(row);
-    paint_number(ui, center, step.number, theme::TEXT);
+    paint_step_marker(ui, center, step.number, done);
     let mut title_ui = title_ui(ui, row, center);
     title_ui.add(
         egui::Label::new(RichText::new(step.title).color(theme::TEXT))
@@ -634,4 +679,235 @@ fn paint_done_mark(ui: &egui::Ui, center: Pos2) {
     let elbow = center + vec2(-1.5, 3.0);
     painter.line_segment([center + vec2(-4.5, 0.0), elbow], stroke);
     painter.line_segment([elbow, center + vec2(4.0, -3.5)], stroke);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    use vox_core::{
+        AnalysisHash, AutoPitchRecord, Cents, CurveOverride, CurveSpan, FrameCount, Layered, Note,
+        NoteId, OutputSpan, Phrase, SourceFrame, SourceHash, SourceRange, TimingLayers, TrackFrame,
+        VocalAnalysis,
+    };
+
+    use super::*;
+
+    /// 役割が `roles` のトラック (識別子は 1 から。 ソースは登録しない) を持つドキュメント。
+    fn document(roles: &[TrackRole]) -> Document {
+        let mut document = Document::new();
+        for (index, role) in roles.iter().enumerate() {
+            document = document.with_track_added(
+                *role,
+                SourceHash([index as u8; 32]),
+                format!("track{index}"),
+            );
+        }
+        document
+    }
+
+    /// `base` と `auto` を持つ音符 (識別子 1、手で直した値なし)。
+    fn note(base: f64, auto: Option<f64>) -> Note {
+        Note {
+            id: NoteId(1),
+            src: SourceRange {
+                start: SourceFrame(4800),
+                end: SourceFrame(9600),
+            },
+            center: Layered {
+                base: Cents(base),
+                auto: auto.map(Cents),
+                manual: None,
+            },
+            modulation_scale: Layered {
+                base: 1.0,
+                auto: None,
+                manual: None,
+            },
+            drift_scale: Layered {
+                base: 1.0,
+                auto: None,
+                manual: None,
+            },
+            gain_db: Layered {
+                base: 0.0,
+                auto: None,
+                manual: None,
+            },
+            confidence: 0.75,
+            tags: BTreeSet::new(),
+            timing: TimingLayers {
+                base: OutputSpan {
+                    start: TrackFrame(4800),
+                    len: FrameCount(4800),
+                },
+                manual: None,
+            },
+            muted: false,
+            curve_override: None,
+            boundaries_edited: false,
+        }
+    }
+
+    /// 識別子 `track` のトラックの解析結果を、1 つのフレーズの `notes` にする。
+    fn with_notes(document: &Document, track: u64, notes: Vec<Note>) -> Document {
+        let analysis = VocalAnalysis {
+            frames: AnalysisHash([0; 32]),
+            phrases: vec![Arc::new(Phrase::new(notes).expect("フレーズになる音符"))],
+            next_note_id: NoteId(100),
+        };
+        document
+            .with_track_analysis(TrackId(track), Some(analysis))
+            .expect("トラックがある")
+    }
+
+    /// キーなしの補正の記録。
+    fn record() -> Option<AutoPitchRecord> {
+        Some(AutoPitchRecord {
+            key: None,
+            reanalyzed: false,
+        })
+    }
+
+    /// 音符 1 の範囲の中に収まる、描いたカーブ。
+    fn curve() -> CurveOverride {
+        let span = CurveSpan::new(vec![
+            (SourceFrame(5000), Cents(0.0)),
+            (SourceFrame(6000), Cents(-40.0)),
+        ]);
+        assert!(span.is_some());
+        let curve = CurveOverride::new(
+            span.into_iter().collect(),
+            SourceRange {
+                start: SourceFrame(4800),
+                end: SourceFrame(9600),
+            },
+        );
+        assert!(curve.is_some());
+        curve.expect("カーブを作れる")
+    }
+
+    #[test]
+    fn karaoke_step_done_follows_the_karaoke_tracks() {
+        assert!(!karaoke_step_done(&Document::new()), "トラックなし");
+        assert!(
+            !karaoke_step_done(&document(&[TrackRole::CoverVocal])),
+            "歌ってみたボーカルだけ"
+        );
+        assert!(
+            !karaoke_step_done(&document(&[TrackRole::OriginalMix])),
+            "オリジナル音源 (ミックス) だけ"
+        );
+        assert!(
+            !karaoke_step_done(&document(&[TrackRole::OriginalVocal])),
+            "オリジナル音源 (ボーカル) だけ"
+        );
+        // ソースを登録せずに作ったトラックでも、ドキュメントにあれば真 (参照切れと同じ)
+        assert!(
+            karaoke_step_done(&document(&[TrackRole::Karaoke])),
+            "カラオケ音源 1 つ"
+        );
+        assert!(
+            karaoke_step_done(&document(&[TrackRole::CoverVocal, TrackRole::Karaoke])),
+            "ほかの役割と並ぶカラオケ音源"
+        );
+        assert!(
+            karaoke_step_done(&document(&[TrackRole::Karaoke, TrackRole::Karaoke])),
+            "カラオケ音源 2 つ"
+        );
+    }
+
+    #[test]
+    fn karaoke_step_done_ignores_hidden_and_muted_tracks() {
+        let base = document(&[TrackRole::Karaoke]);
+        let mut track = (*base.tracks()[0]).clone();
+        track.visible = false;
+        track.mute = true;
+        let replaced = base.with_track_replaced(track);
+        assert!(replaced.is_some());
+        assert!(karaoke_step_done(&replaced.expect("トラックがある")));
+    }
+
+    #[test]
+    fn correction_step_done_needs_a_record() {
+        let analyzed = with_notes(
+            &document(&[TrackRole::CoverVocal]),
+            1,
+            vec![note(6000.0, Some(6005.0))],
+        );
+        assert!(!correction_step_done(&analyzed), "記録なし・auto 6005");
+        assert!(
+            correction_step_done(&analyzed.with_auto_pitch(record())),
+            "記録あり・auto 6005"
+        );
+    }
+
+    #[test]
+    fn correction_step_done_needs_an_auto_value_on_a_cover_vocal_note() {
+        let cover = document(&[TrackRole::CoverVocal]);
+        // 記録あり・どのトラックにも auto なし (補正の値を消した解析し直しの後)
+        let no_auto = with_notes(&cover, 1, vec![note(6000.0, None)]).with_auto_pitch(record());
+        assert!(!correction_step_done(&no_auto), "auto なし");
+        // 記録あり・解析結果のない歌ってみたボーカルだけ
+        assert!(
+            !correction_step_done(&cover.with_auto_pitch(record())),
+            "解析結果なし"
+        );
+        // 記録あり・トラックなし
+        assert!(!correction_step_done(
+            &Document::new().with_auto_pitch(record())
+        ));
+        // 歌ってみたボーカル以外のトラックの auto は数えない
+        for role in [
+            TrackRole::Karaoke,
+            TrackRole::OriginalMix,
+            TrackRole::OriginalVocal,
+        ] {
+            let other = with_notes(&document(&[role]), 1, vec![note(6000.0, Some(6005.0))])
+                .with_auto_pitch(record());
+            assert!(!correction_step_done(&other), "{role:?} の auto");
+        }
+        // 歌ってみたボーカルの音符 1 つが auto を持つ
+        let one_auto =
+            with_notes(&cover, 1, vec![note(6000.0, Some(6005.0))]).with_auto_pitch(record());
+        assert!(correction_step_done(&one_auto), "auto が 1 個");
+    }
+
+    #[test]
+    fn correction_step_done_counts_hand_edited_and_uncorrected_looking_notes() {
+        let cover = document(&[TrackRole::CoverVocal]);
+        // auto を持つ音符が center.manual も持つだけ
+        let mut manual = note(6000.0, Some(6005.0));
+        manual.center.manual = Some(Cents(6200.0));
+        assert!(correction_step_done(
+            &with_notes(&cover, 1, vec![manual]).with_auto_pitch(record())
+        ));
+        // auto を持つ音符が描いたカーブを持つだけ
+        let mut drawn = note(6000.0, Some(6005.0));
+        drawn.curve_override = Some(curve());
+        assert!(correction_step_done(
+            &with_notes(&cover, 1, vec![drawn]).with_auto_pitch(record())
+        ));
+        // auto == base (補正率 0%)
+        assert!(correction_step_done(
+            &with_notes(&cover, 1, vec![note(6000.0, Some(6000.0))]).with_auto_pitch(record())
+        ));
+    }
+
+    #[test]
+    fn correction_step_done_looks_at_every_cover_vocal_track() {
+        // 歌ってみたボーカルが 2 本で、2 つ目 (表示対象でない) にだけ auto
+        let two = document(&[TrackRole::CoverVocal, TrackRole::CoverVocal]);
+        let two = with_notes(&two, 1, vec![note(6000.0, None)]);
+        assert!(
+            !correction_step_done(&two.with_auto_pitch(record())),
+            "どちらにも auto なし"
+        );
+        let two = with_notes(&two, 2, vec![note(6000.0, Some(6005.0))]);
+        assert!(
+            correction_step_done(&two.with_auto_pitch(record())),
+            "2 つ目だけが auto を持つ"
+        );
+    }
 }
