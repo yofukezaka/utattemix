@@ -4,7 +4,7 @@
 //! 期待値は手で計算した literal。 長さ 20 秒のトラックを表示幅 1000 px、拡大率 100 px/秒で見ると、
 //! 表示している時間は 10 秒で、横の 1 段は 1 秒 (表示している時間の 10%)。 表示開始時刻の上限は 10 秒。
 
-// feature doc の表の値 (番号付きの信号の値。 例: 0.3662261962890625) をそのまま literal で書く。 f32 で正確に表せる値である
+// 番号付きの音源の信号の値 (例: 0.3662261962890625) をそのまま literal で書く。 f32 で正確に表せる値である
 #![allow(clippy::excessive_precision)]
 
 use egui::accesskit::Role;
@@ -499,6 +499,34 @@ fn m1_middle_click_seeks_on_ruler_lanes_and_empty_vocal_editor() {
 }
 
 #[test]
+fn m1_middle_press_that_strays_four_px_or_more_is_not_a_click_even_if_it_returns() {
+    let mut fixture = Fixture::vocal_fixture("pz-m1-stray");
+    let pos = fixture.ruler_pos(500.0);
+    // 押している間に 10 px 離れ、押した位置へ戻して離す: クリックでなく、再生位置は変わらない
+    fixture.put_playhead_at(900.0);
+    fixture.middle_press(pos);
+    fixture.frame_with(vec![pointer_moved(pos + vec2(10.0, 0.0))]);
+    fixture.middle_release(pos);
+    fixture.harness.run_steps(3);
+    assert_near(fixture.playhead_sec(), 9.0, "10 px 離れて戻した");
+
+    // 境目: 3 px 離れて戻して離すと、クリックで押した位置の時刻へ移る
+    fixture.middle_press(pos);
+    fixture.frame_with(vec![pointer_moved(pos + vec2(3.0, 0.0))]);
+    fixture.middle_release(pos);
+    fixture.harness.run_steps(3);
+    assert_near(fixture.playhead_sec(), 5.0, "3 px 離れて戻した");
+
+    // 4 px 離れて戻して離すと、クリックでない
+    fixture.put_playhead_at(900.0);
+    fixture.middle_press(pos);
+    fixture.frame_with(vec![pointer_moved(pos + vec2(4.0, 0.0))]);
+    fixture.middle_release(pos);
+    fixture.harness.run_steps(3);
+    assert_near(fixture.playhead_sec(), 9.0, "4 px 離れて戻した");
+}
+
+#[test]
 fn m1_middle_click_keeps_playing_from_the_new_position() {
     let fake = FakeOutput::new(vec![speakers()]);
     let mut fixture = Fixture::with_audio("pz-m1-play", &fake, None);
@@ -679,7 +707,6 @@ fn m2_press_and_release_in_different_places_use_the_press_position() {
 #[test]
 fn m3_left_click_and_drag_are_unchanged() {
     let mut fixture = Fixture::vocal_fixture("pz-m3");
-    let track = fixture.track_id(0);
     let history = fixture.history();
 
     // 時間ルーラーのクリック: 再生位置が移り、範囲選択が消える
@@ -722,7 +749,6 @@ fn m3_left_click_and_drag_are_unchanged() {
         5.0,
         "レーンのドラッグは再生位置を変えない",
     );
-    let _ = track;
 }
 
 /// 20 秒のトラック `a` と `b` を読み込み、右ペインを「詳細」にして、表示幅 1000 px にそろえる。

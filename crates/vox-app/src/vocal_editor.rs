@@ -109,7 +109,7 @@ impl PitchAxis {
         self.clamp();
     }
 
-    /// 縦の拡大・縮小。 `notches` は手前 (下) が正で、`TimeAxis::zoom_by_notches_at` と同じ向き。
+    /// 縦の拡大・縮小。 `notches` は手前 (下) が正で、`TimeAxis::zoom_by_steps_at` と同じ向き。
     /// 負 (奥) なら拡大、正 (手前) なら縮小を `|notches|` 回行う。 1 段で 1.25 倍 (縮小は 1 ÷ 1.25 倍) し、
     /// 8 px と 48 px で止める。 `y` (領域の上端からの距離) の音高を、同じ y に保つ。 1 段ごとに制限をかける。
     pub fn zoom_by_notches_at(&mut self, y: f64, notches: i32) {

@@ -3,7 +3,7 @@
 //! 押す・動かす・離すの 5 つの操作 (パネルの境界、時間ルーラー、レーン、スクロールバー、スライダー) は
 //! `EditTool` の状態機械で動かし、ここは出来事を届ける。
 //! 右ボタンの押下は、ボーカル編集の音符の上なら音符のメニューを開く (`on_secondary_press`)。
-//! 中ボタンのクリック (動き 4 px 未満) は、効く場所 (`middle_click_applies_at`) で押したときだけ、押した位置の時刻へ再生位置を移す。
+//! 中ボタンのクリック (押している間の動きが 4 px 未満) は、効く場所 (`middle_click_applies_at`) で押したときだけ、押した位置の時刻へ再生位置を移す。
 //! レーンの左クリックは、再生位置を移したあとに、押したトラックを選ぶ (`select_track_from_lane`)。
 //! `VoxApp` の子モジュールのため、`VoxApp` の非公開のフィールドを読み書きできる。
 
@@ -16,6 +16,7 @@ use super::menu::EditAction;
 use super::{Layout, VoxApp};
 use crate::edit_tool::{CancelKind, ToolEvent, ToolState};
 use crate::inspector::SliderLayouts;
+use crate::interaction::DRAG_THRESHOLD_PX;
 use crate::lower_pane::LowerBorderEnv;
 use crate::note_select_tool::{CurveDrawEnv, NoteSelectEnv, reference_note, selected_notes};
 use crate::panels::{self, PanelBorderEnv};
@@ -27,8 +28,8 @@ use crate::track_list;
 use crate::vocal_editor::vocal_editor_target;
 use crate::wheel::{WheelDelta, WheelModifiers};
 
-/// 中クリックにする、押してから離すまでの動きの上限 (px)。 この値未満の動きがクリックで、左ボタンのクリックと同じ閾値。
-const MIDDLE_CLICK_DISTANCE_PX: f32 = 4.0;
+/// 中クリックにする、押している間の動きの上限 (px)。 この値未満の動きがクリックで、左ボタンのクリックと同じ閾値。
+const MIDDLE_CLICK_DISTANCE_PX: f32 = DRAG_THRESHOLD_PX as f32;
 
 /// 1 フレームに届いた入力のうち、タイムラインとパネルが使うもの。 届いた順に処理する。
 #[derive(Debug, Clone, Copy)]
@@ -213,8 +214,8 @@ impl VoxApp {
                     .then_some(pos);
                 }
                 InputEvent::MiddleRelease(pos) => {
-                    // 押した位置との距離が 4 px 未満なら中クリック。 押した位置の x の時刻へ移す
-                    // (離した位置は、距離を測るだけに使う)
+                    // 押している間に押した位置から 4 px 以上離れなかった (`Move` が `middle_press` を消す) うえで、
+                    // 離した位置も押した位置から 4 px 未満なら中クリック。 押した位置の x の時刻へ移す
                     let press = self.middle_press.take();
                     if let Some(press) =
                         press.filter(|press| press.distance(pos) < MIDDLE_CLICK_DISTANCE_PX)
@@ -229,6 +230,14 @@ impl VoxApp {
                     }
                 }
                 InputEvent::Move(pos) => {
+                    // 押している間に一度でも 4 px 以上離れたら、押した位置へ戻しても中クリックにしない
+                    // (左ボタンの、一度 4 px 以上でドラッグになるのと同じ)
+                    if self
+                        .middle_press
+                        .is_some_and(|press| press.distance(pos) >= MIDDLE_CLICK_DISTANCE_PX)
+                    {
+                        self.middle_press = None;
+                    }
                     self.send_to_borders(ToolEvent::Move(pos));
                     self.send_to_note_select(ToolEvent::Move(pos), ctx.input(|i| i.modifiers));
                     self.inspector.move_to(pos, &mut self.session);
@@ -388,6 +397,7 @@ impl VoxApp {
                 .axis
                 .zoom_by_notches_at(f64::from(pos.y.min(area.bottom()) - area.top()), notches),
             WheelModifiers::Shift => self.timeline.scroll_time_by_notches(notches, project_len),
+            // Ctrl は上で早く return するので来ない
             WheelModifiers::Ctrl => {}
         }
     }

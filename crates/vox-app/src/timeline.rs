@@ -228,6 +228,7 @@ impl TimelineState {
         match modifiers {
             WheelModifiers::None => self.lane_axis.scroll_by_notches(notches, lanes),
             WheelModifiers::Shift => self.scroll_time_by_notches(notches, project_len_sec),
+            // Ctrl は上で早く return し、Alt はタイムラインへ渡されない (`WheelKeys::for_timeline`) ので来ない
             WheelModifiers::Ctrl | WheelModifiers::Alt => {}
         }
     }
