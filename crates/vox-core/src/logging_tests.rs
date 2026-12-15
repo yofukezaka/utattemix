@@ -785,3 +785,27 @@ fn only_vox_core_and_vox_app_events_at_info_or_above_are_written() {
     assert!(!text.contains("dropped"), "{text}");
     assert_eq!(line_count(&text), 3, "{text}");
 }
+
+#[test]
+fn utattemix_targets_are_written_at_info_and_above() {
+    let temp = TempDir::new("log-targets-bin");
+    let dir = temp.path().join("logs");
+    let logging = start_real(&dir, 8_000_000_000, 1);
+
+    keep_interest_dispatch();
+    let subscription = tracing::dispatcher::set_default(&logging.dispatch());
+    tracing::info!(target: "utattemix::startup", "kept bin info");
+    tracing::error!(target: "utattemix::startup", "kept bin error");
+    tracing::debug!(target: "utattemix::startup", "dropped bin debug");
+    tracing::trace!(target: "utattemix::startup", "dropped bin trace");
+    tracing::error!(target: "winit::window", "dropped winit error");
+    drop(subscription);
+
+    assert!(logging.flush(FLUSH_LIMIT));
+    let text = text_of(&dir, "8000-1.log");
+    assert!(text.contains("kept bin info"), "{text}");
+    assert!(text.contains("kept bin error"), "{text}");
+    assert!(text.contains("utattemix::startup"), "{text}");
+    assert!(!text.contains("dropped"), "{text}");
+    assert_eq!(line_count(&text), 2, "{text}");
+}

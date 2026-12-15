@@ -124,6 +124,7 @@ fn e1_started_and_exited_lines_carry_the_version_and_pid() {
     assert!(started[0].contains(" INFO "), "{}", started[0]);
     assert!(started[0].contains("version=0.1.0"), "{}", started[0]);
     assert!(started[0].contains("pid=4242"), "{}", started[0]);
+    assert!(started[0].contains("utattemix::startup"), "{}", started[0]);
     let exited = lines_with(&text, "app exited");
     assert_eq!(exited.len(), 1, "終了の行は 1 行: {text}");
     assert!(exited[0].contains(" INFO "), "{}", exited[0]);

@@ -32,7 +32,7 @@ vox-app（GUI）
 | vox-engine | リアルタイム再生、デバイス管理、ミキサー。レンダリング済みバッファを読むだけ | vox-model、vox-dsp、cpal、arc-swap、rtrb、assert_no_alloc | Phase 1 で作成 |
 | vox-io | 音声のデコード・書き出し、ソース管理、プロジェクトの保存・読み込み | vox-model | Phase 1 で作成 |
 | vox-core | 編集セッション。コマンド処理、Undo/Redo、ジョブ管理、GUI向けAPI。ワーカープール（rayon のスレッドプール）を作る | 上記すべて、rayon | Phase 1 で作成 |
-| vox-app | egui/eframe による GUI | vox-core のみ（開発用の依存として vox-testkit を使う） | Phase 1 で作成 |
+| vox-app | egui/eframe による GUI。実行ファイル名は `utattemix.exe` (`Cargo.toml` の `[[bin]] name = "utattemix"`。パッケージ名は `vox-app` のまま) | vox-core のみ（開発用の依存として vox-testkit を使う） | Phase 1 で作成 |
 | vox-testkit | テストとベンチマークが使う合成信号（正弦波、倍音を持つ音、グライド、ビブラート、パルス列、乱数波形、無音）と WAV のバイト列の組み立て、一時フォルダ | なし（ワークスペースのほかのクレートにも外部のクレートにも依存しない）。開発用の依存（`[dev-dependencies]`）としてだけ使う | Phase 2 の準備で作成 |
 | vox-separator | ボーカル分離を行う別プロセスの実行ファイル | ort | 未作成 |
 
@@ -401,7 +401,7 @@ struct TimingLayers {
 - ライブラリ側は thiserror で型付きエラーを返し、panic しない。アプリ側（vox-app）は、型付きのエラーからユーザー向けの文を組み立てて表示する。anyhow は使わない（[ADR 0022](adr/0022-phase1-changes-from-tech-spec.md)）。
 - ワーカーのジョブは panic を捕まえて失敗として報告する。1つのジョブの失敗でアプリを落とさない。
 - オーディオコールバックで異常があれば無音を出し、エラーはキュー経由で UI に知らせる。
-- ログは tracing で書く。 置き場所は `%LOCALAPPDATA%\Utattemix\logs\` (`%LOCALAPPDATA%` がなければ一時フォルダの下) で、起動のたびに `<起動時刻の Unix ミリ秒>-<プロセス ID>.log` を 1 つ作る。 上限は、今回を含めて 10 個、1 ファイル 10 MiB で、名前の規則に合わないファイルとフォルダには触れない。 ファイルの作成・古いファイルの削除・書き込みは、ログの専用のスレッド (`vox-log`) で行い、UI スレッドとワーカーは行をキューに渡すだけである。 ログを出すのは vox-core と vox-app だけで、オーディオコールバックからは出さない (コールバックの異常は、上のとおりキューで UI スレッドに届き、UI スレッドが書く)。 ログの失敗は表示せず、ほかの処理の結果を変えない ([ADR 0024](adr/0024-core-tracing.md))。
+- ログは tracing で書く。 置き場所は `%LOCALAPPDATA%\Utattemix\logs\` (`%LOCALAPPDATA%` がなければ一時フォルダの下) で、起動のたびに `<起動時刻の Unix ミリ秒>-<プロセス ID>.log` を 1 つ作る。 上限は、今回を含めて 10 個、1 ファイル 10 MiB で、名前の規則に合わないファイルとフォルダには触れない。 ファイルの作成・古いファイルの削除・書き込みは、ログの専用のスレッド (`vox-log`) で行い、UI スレッドとワーカーは行をキューに渡すだけである。 ログを出すのは vox-core と vox-app だけで、vox-app の出来事のターゲットは bin のクレート名 `utattemix` で始まるため、絞り込み (`Targets`) には `vox_core`・`vox_app` に加えて `utattemix` を INFO 以上で入れている。 オーディオコールバックからは出さない (コールバックの異常は、上のとおりキューで UI スレッドに届き、UI スレッドが書く)。 ログの失敗は表示せず、ほかの処理の結果を変えない ([ADR 0024](adr/0024-core-tracing.md))。
 
 ## 性能と動作環境の要件
 

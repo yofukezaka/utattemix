@@ -5,6 +5,11 @@ edition.workspace = true
 rust-version.workspace = true
 license = "MIT"
 
+# 実行ファイル名を `utattemix.exe` にする。 bin のクレート名も `utattemix` になり、ログの出来事のターゲットの先頭になる (`vox-core` の `logging.rs`)
+[[bin]]
+name = "utattemix"
+path = "src/main.rs"
+
 [dependencies]
 vox-core = { path = "../vox-core" }
 # ログの出来事を書く (`startup.rs`、`error_window.rs`)。 購読者は vox-core の `logging` が作る。 docs/adr/0024-core-tracing.md
