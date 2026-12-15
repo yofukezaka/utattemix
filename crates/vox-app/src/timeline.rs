@@ -178,30 +178,37 @@ impl TimelineState {
         self.wheel.feed(modifiers, delta)
     }
 
-    /// 横の操作のホイール (`Shift` は横のスクロール、`Ctrl` は拡大・縮小)。 `notches` は `feed_wheel` が返した段数
-    /// (0 でない)。 `pointer_x` はポインターの位置のタイムラインの左端からの x。 `None` なら表示幅の中央を固定点にする。
-    /// 修飾キーが `Shift` と `Ctrl` 以外なら何もしない。
-    pub fn on_time_wheel(
+    /// 横のスクロールの 1 段 (表示している時間の 10%)。 `notches` は後ろの時刻へ動かす向きが正。
+    pub fn scroll_time_by_notches(&mut self, notches: i32, project_len_sec: Seconds) {
+        self.viewport.scroll_by_notches(notches, project_len_sec);
+    }
+
+    /// 横ホイール (水平成分) のイベント。 `delta` は後ろの時刻へ動かす向きが正。 修飾キーに依らず、横にスクロールする。
+    /// 端数は縦とは別に持ち越す。
+    pub fn on_horizontal_wheel(&mut self, delta: WheelDelta, project_len_sec: Seconds) {
+        let notches = self.wheel.feed_horizontal(delta);
+        if notches != 0 {
+            self.scroll_time_by_notches(notches, project_len_sec);
+        }
+    }
+
+    /// Ctrl+ホイール。 `delta` は手前 (下) が正で、奥へ回すと拡大する。 端数は持ち越さず、実数の段数
+    /// (`WheelDelta::notches`) でそのまま拡大・縮小する (`TimeAxis::zoom_by_steps_at`)。 `pointer_x` はポインターの位置の
+    /// タイムラインの左端からの x。 `None` なら表示幅の中央を固定点にする。
+    pub fn zoom_by_wheel(
         &mut self,
-        modifiers: WheelModifiers,
-        notches: i32,
+        delta: WheelDelta,
         pointer_x: Option<f64>,
         project_len_sec: Seconds,
     ) {
-        match modifiers {
-            WheelModifiers::Shift => self.viewport.scroll_by_notches(notches, project_len_sec),
-            WheelModifiers::Ctrl => {
-                let x = pointer_x.unwrap_or_else(|| self.viewport.center_x());
-                self.viewport
-                    .zoom_by_notches_at(x, notches, project_len_sec);
-            }
-            WheelModifiers::None | WheelModifiers::Alt => {}
-        }
+        let x = pointer_x.unwrap_or_else(|| self.viewport.center_x());
+        self.viewport
+            .zoom_by_steps_at(x, delta.notches(), project_len_sec);
     }
 
     /// タイムラインとトラック一覧の上のホイールのイベント。 `toward_user` は手前 (下) を正にした変化量。
     /// `pointer_x` はポインターがタイムラインの上にあるときのタイムラインの左端からの x (トラック一覧の上などでは
-    /// `None`)。 `modifiers` に `Alt` は来ない (呼ぶ側が Alt を落とす)。
+    /// `None`)。 `modifiers` に `Alt` は来ない (呼ぶ側が Alt を落とす)。 `Ctrl` は端数を数えずに拡大・縮小する。
     pub fn on_wheel(
         &mut self,
         modifiers: WheelModifiers,
@@ -210,15 +217,19 @@ impl TimelineState {
         lanes: usize,
         project_len_sec: Seconds,
     ) {
+        if modifiers == WheelModifiers::Ctrl {
+            self.zoom_by_wheel(delta, pointer_x, project_len_sec);
+            return;
+        }
         let notches = self.feed_wheel(modifiers, delta);
         if notches == 0 {
             return;
         }
         match modifiers {
             WheelModifiers::None => self.lane_axis.scroll_by_notches(notches, lanes),
-            WheelModifiers::Shift | WheelModifiers::Ctrl | WheelModifiers::Alt => {
-                self.on_time_wheel(modifiers, notches, pointer_x, project_len_sec);
-            }
+            WheelModifiers::Shift => self.scroll_time_by_notches(notches, project_len_sec),
+            // Ctrl は上で早く return し、Alt はタイムラインへ渡されない (`WheelKeys::for_timeline`) ので来ない
+            WheelModifiers::Ctrl | WheelModifiers::Alt => {}
         }
     }
 
@@ -262,6 +273,13 @@ pub fn seek(
     *time_selection = None;
     session.set_selection(None);
     session.seek(time_sec);
+}
+
+/// 再生位置を、`x` (タイムラインの左端を 0 とした px) の時刻に移し、範囲選択を消す。 レーンのクリックと同じ結果
+/// (`Surface::LaneArea` のクリック)。 中クリックが使う。
+pub fn seek_at_x(session: &mut Session, env: &mut TimelineEnv<'_>, x: f64) {
+    let edit = resolve_gesture(Surface::LaneArea, Gesture::Click(x), &env.timeline.viewport);
+    apply_timeline_edit(session, env.timeline, env.time_selection, edit);
 }
 
 /// 時間ルーラー・レーンの操作の結果を、タイムラインの表示と再生の制御 (セッション) に写す。 クリックは
@@ -413,11 +431,13 @@ impl EditTool for ScrollbarTool {
     }
 }
 
-/// レーンを押す操作。 クリックは再生位置の移動、水平に動かしたドラッグは、押したトラックの開始位置補正を
-/// トランザクションで変える。
+/// レーンを押す操作。 クリックは再生位置の移動と、押したトラックを選ぶ依頼 (`TimelineTools::take_clicked_track`)、
+/// 水平に動かしたドラッグは、押したトラックの開始位置補正をトランザクションで変える。
 pub struct LaneTool {
     /// 押したレーンのトラック (レーンのない領域では `None`)。 押す前に `arm` で渡す。
     pressed: Option<TrackId>,
+    /// クリックで押したトラック。 呼ぶ側が `take` で取り出すまで残る (取り出して、選ぶ手順に渡す)。
+    clicked: Option<TrackId>,
     /// ドラッグを始めた時点の、開始位置補正を変えるトラックの値。
     begun: Option<LaneBegun>,
 }
@@ -434,6 +454,7 @@ impl LaneTool {
     pub fn new() -> Self {
         Self {
             pressed: None,
+            clicked: None,
             begun: None,
         }
     }
@@ -441,6 +462,7 @@ impl LaneTool {
     /// 次に押すレーンのトラックを渡す (`Press` を渡す前に呼ぶ)。
     pub fn arm(&mut self, track: Option<TrackId>) {
         self.pressed = track;
+        self.clicked = None;
         self.begun = None;
     }
 }
@@ -508,12 +530,8 @@ impl EditTool for LaneTool {
     }
 
     fn on_click(&mut self, session: &mut Session, env: &mut TimelineEnv<'_>, press: Pos2) {
-        let edit = resolve_gesture(
-            Surface::LaneArea,
-            Gesture::Click(f64::from(press.x)),
-            &env.timeline.viewport,
-        );
-        apply_timeline_edit(session, env.timeline, env.time_selection, edit);
+        seek_at_x(session, env, f64::from(press.x));
+        self.clicked = self.pressed;
     }
 }
 
@@ -559,6 +577,12 @@ impl TimelineTools {
             }
             TimelineRegion::Scrollbar => self.scrollbar.handle(session, env, ToolEvent::Press(pos)),
         }
+    }
+
+    /// レーンをクリックして (動き 4 px 未満で) 離したときの、押したトラック。 取り出すと空になる。
+    /// レーンのない領域のクリックと、レーンのドラッグでは `None`。
+    pub fn take_clicked_track(&mut self) -> Option<TrackId> {
+        self.lane.tool_mut().clicked.take()
     }
 
     /// 動いた。 `pos` はタイムラインの左端を 0 とした x の位置。

@@ -627,10 +627,10 @@ fn e3_the_note_x_matches_the_timeline_after_zooming_and_scrolling() {
     };
     assert_eq!(note_x(&fixture), (100.0, 200.0));
 
-    // 横の拡大 (Ctrl+ホイール。 x = 100 の時刻 1.0 秒を固定点): 200 px/秒、表示開始時刻 0.5 秒
+    // 横の拡大 (Ctrl+ホイールの奥へ 4 段 = 2 倍。 x = 100 の時刻 1.0 秒を固定点): 200 px/秒、表示開始時刻 0.5 秒
     let pos = fixture.lanes_pos(100.0, 10.0);
     fixture.hover(pos);
-    fixture.lines(-1.0, CTRL);
+    fixture.lines(-4.0, CTRL);
     assert_eq!(fixture.app().viewport().pixels_per_second, 200.0);
     assert_eq!(fixture.app().viewport().start_sec, Seconds(0.5));
     // 1.0 秒 → (1.0 − 0.5) × 200 = 100、2.0 秒 → 300
@@ -819,7 +819,8 @@ fn e5_a_dense_zoomed_out_curve_keeps_the_peaks_and_valleys_within_one_pixel() {
     // 間引く拡大率 (25 px/秒 = 1 px に 8 フレーム): 点が減り、山と谷の y は 1 px 未満しかずれない
     let pos = fixture.lanes_pos(0.0, 10.0);
     fixture.hover(pos);
-    fixture.lines(2.0, CTRL);
+    // 手前へ 8 段 = 1/4 倍 (1 段は 2^(-1/4) 倍)
+    fixture.lines(8.0, CTRL);
     assert_eq!(fixture.app().viewport().pixels_per_second, 25.0);
     let paths = curve_paths(&fixture);
     assert_eq!(paths.len(), 1);
@@ -1755,7 +1756,8 @@ fn e8_alt_shift_wheel_is_also_a_vertical_zoom_and_the_left_column_zooms_too() {
     // Ctrl を押していれば Alt があっても横の拡大・縮小 (縦は動かない)
     let pos = fixture.vocal_pos(400.0, 32.0);
     fixture.hover(pos);
-    fixture.lines(-1.0, CTRL_ALT);
+    // 奥へ 4 段 = 2 倍 (1 段は 2^(1/4) 倍)
+    fixture.lines(-4.0, CTRL_ALT);
     assert_eq!(fixture.app().viewport().pixels_per_second, 200.0);
     assert_close(fixture.px_per_semitone(), 19.0, "縦の拡大率は変わらない");
 }
@@ -1800,20 +1802,20 @@ fn viewports_after(label: &str, steps: &[(Modifiers, f32)]) -> ((f64, Seconds), 
 
 #[test]
 fn e9_ctrl_and_shift_wheel_over_the_right_area_match_the_timeline() {
-    // Ctrl + 奥に 1 段: x = 400 (4 秒) を固定点に 200 px/秒。 表示開始 = 4 − 400 ÷ 200 = 2 秒
-    let (timeline, editor) = viewports_after("vocal-e9a", &[(CTRL, -1.0)]);
+    // Ctrl + 奥に 4 段 (1 段は 2^(1/4) 倍): x = 400 (4 秒) を固定点に 200 px/秒。 表示開始 = 4 − 400 ÷ 200 = 2 秒
+    let (timeline, editor) = viewports_after("vocal-e9a", &[(CTRL, -4.0)]);
     assert_eq!(timeline, (200.0, Seconds(2.0)));
     assert_eq!(editor, timeline);
-    // Ctrl + 手前に 1 段: 50 px/秒。 表示開始 = 4 − 400 ÷ 50 = −4 を 0 に制限
-    let (timeline, editor) = viewports_after("vocal-e9b", &[(CTRL, 1.0)]);
+    // Ctrl + 手前に 4 段: 50 px/秒。 表示開始 = 4 − 400 ÷ 50 = −4 を 0 に制限
+    let (timeline, editor) = viewports_after("vocal-e9b", &[(CTRL, 4.0)]);
     assert_eq!(timeline, (50.0, Seconds(0.0)));
     assert_eq!(editor, timeline);
     // 拡大した後の Shift + 手前に 1 段: 表示幅 5 秒の 10% = 0.5 秒だけ後ろ
-    let (timeline, editor) = viewports_after("vocal-e9c", &[(CTRL, -1.0), (SHIFT, 1.0)]);
+    let (timeline, editor) = viewports_after("vocal-e9c", &[(CTRL, -4.0), (SHIFT, 1.0)]);
     assert_eq!(timeline, (200.0, Seconds(2.5)));
     assert_eq!(editor, timeline);
     // Shift + 奥に 1 段: 0.5 秒だけ前
-    let (timeline, editor) = viewports_after("vocal-e9d", &[(CTRL, -1.0), (SHIFT, -1.0)]);
+    let (timeline, editor) = viewports_after("vocal-e9d", &[(CTRL, -4.0), (SHIFT, -1.0)]);
     assert_eq!(timeline, (200.0, Seconds(1.5)));
     assert_eq!(editor, timeline);
 }
@@ -1823,8 +1825,8 @@ fn e9_ctrl_wheel_over_the_left_column_zooms_about_the_center_of_the_view() {
     let mut fixture = Fixture::vocal_fixture("vocal-e9e");
     let pos = fixture.keys_pos(20.0, 100.0);
     fixture.hover(pos);
-    // 表示幅 1000 px の中央 (x = 500) の 5 秒を固定点にする: 5 − 500 ÷ 200 = 2.5
-    fixture.lines(-1.0, CTRL);
+    // 表示幅 1000 px の中央 (x = 500) の 5 秒を固定点にする (奥へ 4 段 = 2 倍): 5 − 500 ÷ 200 = 2.5
+    fixture.lines(-4.0, CTRL);
     let viewport = fixture.app().viewport();
     assert_eq!(viewport.pixels_per_second, 200.0);
     assert_eq!(viewport.start_sec, Seconds(2.5));

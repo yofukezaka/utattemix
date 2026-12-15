@@ -226,6 +226,11 @@ pub struct VoxApp {
     repaint_after: Option<Duration>,
     /// 時間ルーラー・レーン・スクロールバーを押す操作。
     timeline_tools: TimelineTools,
+    /// 中ボタンを押した位置 (中クリックが効く場所で押したときだけ)。 離したときの位置との距離が 4 px 未満なら、
+    /// 押した位置の時刻へ再生位置を移す。 左ボタンの押下とフォーカスの喪失で忘れる。
+    middle_press: Option<Pos2>,
+    /// 左ボタンを押しているか (`Press` で真、`Release` と `FocusLost` で偽)。 押している間の中ボタンは無視する。
+    primary_held: bool,
     /// プロジェクトの保存・開く・新規・閉じるの流れ (確認のダイアログを含む)。
     flow: Flow,
     /// 復旧の提案の日時を書式にする、ローカル時刻の時差の取得元 (提案を出す時点の時差を得る)。
@@ -286,6 +291,8 @@ impl VoxApp {
             layout: Layout::default(),
             repaint_after: None,
             timeline_tools: TimelineTools::new(),
+            middle_press: None,
+            primary_held: false,
             flow: Flow::default(),
             local_offset: Arc::new(SystemLocalOffset),
             theme_applied: false,
@@ -613,11 +620,7 @@ impl VoxApp {
                         &mut self.layout.track_strips,
                     );
                     if let Some(id) = clicked {
-                        // 入力中の欄は、フォーカスを得たときに選んでいたトラックに確定してから、行のトラックを選ぶ
-                        self.commit_pending_input();
-                        self.selection.track = Some(id);
-                        // 表示対象が変わるなら、このフレームのボーカル編集を描く前に、選んでいる音符を改める
-                        self.refresh_note_selection();
+                        self.select_track(id);
                     }
                     self.layout.track_list = Some(list_rect);
                     self.layout.resize_handle = Some(panels::handle_rect(list_rect, Edge::Right));
@@ -1144,6 +1147,30 @@ impl VoxApp {
     /// 入力中の欄があれば、フォーカスを得たときに選んでいたトラックに確定する。
     fn commit_pending_input(&mut self) {
         self.inspector.commit_pending(&mut self.session);
+    }
+
+    /// トラック `id` を選ぶ。 トラック一覧の行のクリックと、レーンのクリック (`select_track_from_lane`) の手順。
+    /// 入力中の欄は、フォーカスを得たときに選んでいたトラックに確定してから選ぶ。 表示対象が変わるなら、
+    /// このフレームのボーカル編集を描く前に、選んでいる音符を改める (縦の表示位置は、描くときに新しい表示対象の
+    /// 音域へ合わせ直す)。
+    fn select_track(&mut self, id: TrackId) {
+        self.commit_pending_input();
+        self.selection.track = Some(id);
+        self.refresh_note_selection();
+    }
+
+    /// レーンをクリックして離したとき、そのトラックを選ぶ。 押してから離すまでにトラックが消えていたら (Undo など) 選ばない。
+    /// 非表示のトラックも選ぶ。
+    fn select_track_from_lane(&mut self, id: TrackId) {
+        if self
+            .session
+            .document()
+            .tracks()
+            .iter()
+            .any(|track| track.id == id)
+        {
+            self.select_track(id);
+        }
     }
 
     /// 選んでいるトラックが版から消えていたら (削除、Undo/Redo) 選択を外す。 続けて、選んでいる音符を改める

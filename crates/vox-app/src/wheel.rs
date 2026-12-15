@@ -3,7 +3,9 @@
 //! 修飾キーの状態 (なし、Shift、Ctrl (Ctrl と Shift・Alt の同時押しを含む)、Alt (Shift の同時押しを含む)) ごとに、
 //! 符号付きの段数の端数を別々に持つ。 Alt は、ボーカル編集の中身の領域の上でだけ別の状態にする (呼び出す側が決める)。
 //! 変化量は手前 (下) を正とする。 egui のホイールのイベントの向きとは符号が逆になる場合があるため、
-//! 呼び出す側が手前を正にそろえて渡す。 イベントの水平成分は呼び出す側が捨て、垂直成分だけを渡す。
+//! 呼び出す側が手前を正にそろえて渡す。 垂直成分は `feed` (Ctrl の拡大・縮小は端数を持たず、`WheelDelta::notches` の
+//! 実数の段数をそのまま使う)、水平成分は修飾キーに依らない別の端数 `feed_horizontal` で数える
+//! (後ろの時刻へ動かす向きを正にそろえて渡す)。
 
 /// ピクセル単位で報告されるイベントを 1 段に換算する px 数。
 pub const PIXELS_PER_NOTCH: f64 = 40.0;
@@ -42,6 +44,16 @@ pub enum WheelDelta {
     Pixels(f64),
 }
 
+impl WheelDelta {
+    /// 段数 (実数)。 行単位は 1.0 が 1 段、ピクセル単位は `PIXELS_PER_NOTCH` が 1 段。
+    pub fn notches(self) -> f64 {
+        match self {
+            Self::Lines(lines) => lines,
+            Self::Pixels(pixels) => pixels / PIXELS_PER_NOTCH,
+        }
+    }
+}
+
 /// 修飾キーの状態ごとの、段数の端数。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct WheelAccumulator {
@@ -49,6 +61,8 @@ pub struct WheelAccumulator {
     shift: f64,
     ctrl: f64,
     alt: f64,
+    /// 横ホイールの端数 (修飾キーに依らず 1 つ)。 後ろの時刻へ動かす向きが正。
+    horizontal: f64,
 }
 
 impl WheelAccumulator {
@@ -59,21 +73,28 @@ impl WheelAccumulator {
     /// イベントを足し、操作を行う段数 (手前 (下) が正、奥 (上) が負) を返す。
     /// 整数部 (0 の方向へ切り捨て) を返し、残りをその修飾キーの状態の端数として持ち越す。
     pub fn feed(&mut self, modifiers: WheelModifiers, delta: WheelDelta) -> i32 {
-        let notches = match delta {
-            WheelDelta::Lines(lines) => lines,
-            WheelDelta::Pixels(pixels) => pixels / PIXELS_PER_NOTCH,
-        };
         let fraction = match modifiers {
             WheelModifiers::None => &mut self.none,
             WheelModifiers::Shift => &mut self.shift,
             WheelModifiers::Ctrl => &mut self.ctrl,
             WheelModifiers::Alt => &mut self.alt,
         };
-        let total = *fraction + notches;
-        let whole = total.trunc();
-        *fraction = total - whole;
-        whole as i32
+        take_whole_notches(fraction, delta.notches())
     }
+
+    /// 横ホイールのイベントを足し、横のスクロールの段数 (後ろの時刻へ動かす向きが正) を返す。
+    /// 整数部 (0 の方向へ切り捨て) を返し、残りを横の端数として持ち越す。 縦の端数 (`feed`) とは独立。
+    pub fn feed_horizontal(&mut self, delta: WheelDelta) -> i32 {
+        take_whole_notches(&mut self.horizontal, delta.notches())
+    }
+}
+
+/// 端数 `fraction` に `notches` を足し、整数部 (0 の方向へ切り捨て) を返して、残りを `fraction` に戻す。
+fn take_whole_notches(fraction: &mut f64, notches: f64) -> i32 {
+    let total = *fraction + notches;
+    let whole = total.trunc();
+    *fraction = total - whole;
+    whole as i32
 }
 
 #[cfg(test)]
@@ -152,6 +173,35 @@ mod tests {
         assert_eq!(acc.feed(WheelModifiers::None, WheelDelta::Pixels(39.0)), 0);
         assert_eq!(acc.feed(WheelModifiers::None, WheelDelta::Pixels(1.0)), 1);
         assert_eq!(acc.none, 0.0);
+    }
+
+    #[test]
+    fn w1_horizontal_pixels_below_one_notch_boundary() {
+        let mut acc = WheelAccumulator::new();
+        assert_eq!(acc.feed_horizontal(WheelDelta::Pixels(39.0)), 0);
+        assert_eq!(acc.feed_horizontal(WheelDelta::Pixels(1.0)), 1);
+        assert_eq!(acc.horizontal, 0.0);
+    }
+
+    #[test]
+    fn w1_horizontal_lines_and_signed_fraction() {
+        let mut acc = WheelAccumulator::new();
+        assert_eq!(acc.feed_horizontal(WheelDelta::Lines(1.0)), 1);
+        assert_eq!(acc.feed_horizontal(WheelDelta::Lines(-2.5)), -2);
+        assert_eq!(acc.horizontal, -0.5);
+        assert_eq!(acc.feed_horizontal(WheelDelta::Lines(-0.5)), -1);
+        assert_eq!(acc.horizontal, 0.0);
+    }
+
+    #[test]
+    fn w1_horizontal_fraction_is_independent_of_the_vertical_ones() {
+        let mut acc = WheelAccumulator::new();
+        assert_eq!(acc.feed(WheelModifiers::None, WheelDelta::Pixels(39.0)), 0);
+        assert_eq!(acc.feed_horizontal(WheelDelta::Pixels(1.0)), 0);
+        assert_eq!(acc.horizontal, 0.025);
+        assert_eq!(acc.none, 0.975);
+        // 縦の端数も横に巻き込まれない
+        assert_eq!(acc.feed(WheelModifiers::None, WheelDelta::Pixels(1.0)), 1);
     }
 
     #[test]
