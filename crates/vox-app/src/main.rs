@@ -7,6 +7,7 @@ mod auto_correction_section;
 mod cache_settings_window;
 mod confirm_dialog;
 mod correction_result;
+mod drop_queue;
 mod edit_tool;
 mod error_window;
 mod file_dialog;
