@@ -32,10 +32,10 @@ const INBOX_CAPACITY: usize = 512;
 
 /// 使い終えたリサンプラーの一時置き場の大きさ。 手放す場所 (回収スレッドへのキュー) が空かないと送りきれず、
 /// 複数のコールバックにまたがって残ることがある。 上限は、`bank` 全体が持つリサンプラーの数で決まる:
-/// `slots` (最大 256 トラック) と `inbox` (最大 512 件) の各 2 個 (使うものと予備) の 1536 個と、
-/// 届いた 1 件の 2 個を合わせた 1538 個を、すべて一度に手放す場合でも超えない (使い終えたものは
+/// `slots`・`fading` (各最大 256 トラックの流れ) と `inbox` (最大 512 件) の各 2 個 (使うものと予備) の 2048 個と、
+/// 届いた 1 件の 2 個を合わせた 2050 個を、すべて一度に手放す場合でも超えない (使い終えたものは
 /// 手放した分だけ `bank` から出るので、置き場の中の数がこれを超えて増えることはない)。
-const RETIRED_CAPACITY: usize = 2048;
+const RETIRED_CAPACITY: usize = 2560;
 
 /// トラックのレートから出力のレートへの、1 トラック分のリサンプラー。
 ///
@@ -431,6 +431,10 @@ pub struct ResamplerBank {
     slots: Vec<ResamplerDelivery>,
     /// 採用のときに `slots` を組み替える作業用の置き場 (空)。
     scratch: Vec<ResamplerDelivery>,
+    /// 再生中の切り替えの間だけ、消えていく補正前の流れのために残すもの。 `slots` と別に持つので、`deliver`・
+    /// `adopt_arrived`・`can_adopt`・`publish_spare_wanted` からは見えず、同じ鍵で届いた新しいリサンプラーを取り込まない。
+    /// 使うのは `mix_track` の消えていく流れだけ。 切り替えを終えるとき (または切り替えないとき) に `release_fading` で手放す。
+    fading: Vec<ResamplerDelivery>,
     /// 届いたが、まだ採用済みのスナップショットで使っていないもの。
     inbox: Vec<ResamplerDelivery>,
     /// 使い終えて、エンジンが回収スレッドへ送るのを待つもの。
@@ -446,6 +450,7 @@ impl ResamplerBank {
             output_rate,
             slots: Vec::with_capacity(MAX_RESAMPLER_TRACKS),
             scratch: Vec::with_capacity(MAX_RESAMPLER_TRACKS),
+            fading: Vec::with_capacity(MAX_RESAMPLER_TRACKS),
             inbox: Vec::with_capacity(INBOX_CAPACITY),
             retired: Vec::with_capacity(RETIRED_CAPACITY),
             retire_budget: 0,
@@ -600,8 +605,8 @@ impl ResamplerBank {
     /// それまでのリサンプラーを状態ごと引き継ぎ、変わったものと、`tracks` にないものは使い終えたものとする。
     ///
     /// ただし、`previous` (入れ替える前に使っていたトラック) の補正前の流れが、組になる新しいトラックでは消える
-    /// (比較をやめる) ときは、その流れのリサンプラーを残す。 再生中の切り替えの間、消えていく音を流すため。
-    /// 残した分は、切り替えを終えるとき (または切り替えを始めないとき) に `release_unused` で手放す。
+    /// (比較をやめる) ときは、その流れのリサンプラーを `fading` に移して残す。 再生中の切り替えの間、消えていく音を流すため。
+    /// 残した分は、切り替えを終えるとき (または切り替えを始めないとき) に `release_fading` で手放す。
     pub fn adopt(&mut self, tracks: &[TrackPlayback], previous: &[TrackPlayback]) {
         let output_rate = self.output_rate;
         for track in tracks {
@@ -641,9 +646,9 @@ impl ResamplerBank {
             for old in previous.iter().filter(|old| track.pairs_with(old)) {
                 for layer in resampled_layers(old, output_rate) {
                     if track.has_layer(layer)
-                        || self.scratch.len() >= MAX_RESAMPLER_TRACKS
+                        || self.fading.len() >= MAX_RESAMPLER_TRACKS
                         || self
-                            .scratch
+                            .fading
                             .iter()
                             .any(|entry| entry.track == track.track && entry.layer == layer)
                     {
@@ -653,7 +658,7 @@ impl ResamplerBank {
                         entry.active.is_some() && entry.matches(old, layer, output_rate)
                     }) {
                         let kept = self.slots.swap_remove(index);
-                        self.scratch.push(kept);
+                        self.fading.push(kept);
                     }
                 }
             }
@@ -664,22 +669,10 @@ impl ResamplerBank {
         std::mem::swap(&mut self.slots, &mut self.scratch);
     }
 
-    /// `tracks` が使わない流れのリサンプラー (`adopt` が切り替えのために残したもの) を、使い終えたものとする。
-    pub(crate) fn release_unused(&mut self, tracks: &[TrackPlayback]) {
-        let output_rate = self.output_rate;
-        let mut index = 0;
-        while index < self.slots.len() {
-            let slot = &self.slots[index];
-            let used = tracks.iter().any(|track| {
-                resampled_layers(track, output_rate)
-                    .any(|layer| slot.layer == layer && slot.matches(track, layer, output_rate))
-            });
-            if used {
-                index += 1;
-            } else {
-                let unused = self.slots.remove(index);
-                retire_delivery(&mut self.retired, unused);
-            }
+    /// 消えていく流れのために残していたリサンプラー (`fading`) を、使い終えたものとする。
+    pub(crate) fn release_fading(&mut self) {
+        for entry in self.fading.drain(..) {
+            retire_delivery(&mut self.retired, entry);
         }
     }
 
@@ -691,7 +684,7 @@ impl ResamplerBank {
     /// なければ今のリサンプラーを作り直さずに使い始め直す。 必要な入力が入力のバッファに収まらなければ `Err`。
     ///
     /// 新しいトラックが流れを持たず、古いトラックが持つとき (補正前の流れが消える切り替え) は、古いトラックの流れを
-    /// 切り替えの長さの間だけ、古い係数で足す (その間、古い流れのリサンプラーは、`adopt` が残している)。
+    /// 切り替えの長さの間だけ、古い係数で足す (その間、古い流れのリサンプラーは、`adopt` が `fading` に残している)。
     pub(crate) fn mix_track(
         &mut self,
         track: &TrackPlayback,
@@ -716,8 +709,13 @@ impl ResamplerBank {
             return Ok(());
         }
         let end = track.end_frame(output_rate);
-        let Some(index) = self
-            .slots
+        // 新しいトラックが流れを持たないときは、切り替えのために残した `fading` のリサンプラーを使う。
+        let slots = if new_has {
+            &mut self.slots
+        } else {
+            &mut self.fading
+        };
+        let Some(index) = slots
             .iter()
             .position(|slot| slot.matches(track, layer, output_rate))
         else {
@@ -727,20 +725,20 @@ impl ResamplerBank {
             && uncorrected_is_silent(new_has.then_some(track), live.map(|(_, old)| old))
         {
             // 聞こえない間は入力が進まないので、切り替えの入力の窓も消す (開けたままだと切り替えが終わらない)。
-            if let Some(active) = self.slots[index].active.as_mut() {
+            if let Some(active) = slots[index].active.as_mut() {
                 active.crossfade_from = None;
             }
             return Ok(());
         }
         if from >= end {
             // トラックの終端に達して入力が進まなくなったので、切り替えの入力の窓を消す。
-            if let Some(active) = self.slots[index].active.as_mut() {
+            if let Some(active) = slots[index].active.as_mut() {
                 active.crossfade_from = None;
             }
             return Ok(());
         }
         let channels = usize::from(track.channels());
-        let slot = &mut self.slots[index];
+        let slot = &mut slots[index];
         let Some(active) = slot.active.as_ref() else {
             return Ok(());
         };
@@ -786,6 +784,8 @@ impl ResamplerBank {
             .and_then(|(_, old)| old.layer_input(layer));
         let window_frames = crossfade_frames(track.sample_rate());
         // 足し方か流れの有無が変わる切り替えか。 そうなら、古い側と新しい側を別々に足して混ぜる。
+        // 足し方の変更と要素の列の変更が同時に起きたときは、古い側と新しい側がリサンプラーの 1 つの出力
+        // (入力の窓で新旧を混ぜた値) を共有するので、式は近似になる (比較だけの変更では、中身が同じなので厳密)。
         let route = LayerRoute::of(track, layer);
         let routes_change = in_progress.is_some()
             && (new_has != live.is_some()
@@ -850,6 +850,9 @@ impl ResamplerBank {
         for slot in self.slots.drain(..) {
             retire_delivery(&mut self.retired, slot);
         }
+        for entry in self.fading.drain(..) {
+            retire_delivery(&mut self.retired, entry);
+        }
         for entry in self.inbox.drain(..) {
             retire_delivery(&mut self.retired, entry);
         }
@@ -893,6 +896,12 @@ impl ResamplerBank {
             .iter()
             .filter(|slot| slot.spare.is_some())
             .count()
+    }
+
+    /// 切り替えの間だけ残している、消えていく流れのリサンプラーの数。
+    #[cfg(test)]
+    pub(crate) fn fading_count(&self) -> usize {
+        self.fading.len()
     }
 
     #[cfg(test)]

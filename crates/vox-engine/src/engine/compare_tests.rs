@@ -1004,10 +1004,12 @@ fn a4_the_uncorrected_resampler_of_a_removed_stream_is_released_when_the_switch_
     rig.swap(vec![scene_track(&scene, CompareRoute::Off, mix)]);
     // 補正前の流れは、切り替えの間は消えていく音のために残す。
     assert!(rig.engine.switch.is_some());
-    assert_eq!(rig.engine.bank.active_count(), 2);
+    assert_eq!(rig.engine.bank.active_count(), 1);
+    assert_eq!(rig.engine.bank.fading_count(), 1);
     rig.read(AFTER_FRAMES);
     assert!(rig.engine.switch.is_none());
     assert_eq!(rig.engine.bank.active_count(), 1);
+    assert_eq!(rig.engine.bank.fading_count(), 0);
 }
 
 #[test]
@@ -1019,4 +1021,49 @@ fn a4_the_uncorrected_resampler_of_a_removed_stream_is_released_when_nothing_is_
     rig.swap(vec![scene_track(&scene, CompareRoute::Off, mix)]);
     assert!(rig.engine.switch.is_none());
     assert_eq!(rig.engine.bank.active_count(), 1);
+    assert_eq!(rig.engine.bank.fading_count(), 0);
+}
+
+/// 44100 Hz の、補正後 0.5・補正前 0.25 のトラック。 `compare` が `Off` なら補正前の列を持たない。
+fn resampled_with(compare: CompareRoute) -> TrackPlayback {
+    let mut overlay = resampled_overlay(1.0);
+    if compare == CompareRoute::Off {
+        overlay.uncorrected = None;
+    }
+    overlay.compare = compare;
+    overlay
+}
+
+#[test]
+fn a4_a_redelivered_uncorrected_resampler_is_used_after_the_fade_out_ends() {
+    let overlay = resampled_with(CompareRoute::Overlay);
+    let mut rig = Rig::new(48000, vec![overlay.clone()]);
+    rig.play(0);
+    rig.read(SWITCH_AT);
+    // 補正前をやめる。 切り替えの間、消えていく音のために古いリサンプラーが残る。
+    rig.swap(vec![resampled_with(CompareRoute::Off)]);
+    assert!(rig.engine.switch.is_some());
+    // 切り替えが終わる前に、補正前をもう一度選ぶ (UI は、同じ鍵の新しいリサンプラーを送る)。
+    rig.deliver_layer(&overlay, StreamLayer::Uncorrected, true, true);
+    rig.swap_without_resamplers(vec![overlay]);
+    let out = left(&rig.read(8192));
+    assert!(rig.engine.switch.is_none(), "the switch did not finish");
+    assert!(
+        rig.engine.current.tracks[0].has_layer(StreamLayer::Uncorrected),
+        "the next snapshot was never adopted"
+    );
+    assert!((out[8000] - 0.75).abs() < 1e-3, "{}", out[8000]);
+}
+
+#[test]
+fn a4_an_overlay_off_overlay_round_trip_sounds_again() {
+    let mut rig = Rig::new(48000, vec![resampled_with(CompareRoute::Overlay)]);
+    rig.play(0);
+    rig.read(SWITCH_AT);
+    rig.swap(vec![resampled_with(CompareRoute::Off)]);
+    let off = left(&rig.read(4096));
+    assert!((off[4000] - 0.5).abs() < 1e-3, "{}", off[4000]);
+    rig.swap(vec![resampled_with(CompareRoute::Overlay)]);
+    let overlay = left(&rig.read(4096));
+    assert!((overlay[4000] - 0.75).abs() < 1e-3, "{}", overlay[4000]);
 }

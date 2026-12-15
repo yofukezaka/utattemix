@@ -210,7 +210,7 @@ impl Engine {
         // 再生位置が飛ぶので、再生中の切り替えは終える (コールバックの外なので、ここで解放してよい)。
         self.switch = None;
         self.bank.end_switch();
-        self.bank.release_unused(&self.current.tracks);
+        self.bank.release_fading();
         self.last_prefetch_start = state.position;
         self.prefetch_request = state.playing.then_some(state.position);
         self.publish();
@@ -382,7 +382,7 @@ impl Engine {
         switch.elapsed = switch.length;
         self.bank.end_switch();
         // 切り替えの間だけ残していた、消えていく音のリサンプラーを手放す。
-        self.bank.release_unused(&self.current.tracks);
+        self.bank.release_fading();
         if self.reclaim.free_room() >= 1
             && let Some(switch) = self.switch.take()
         {
@@ -460,7 +460,7 @@ impl Engine {
         } else {
             self.reclaim.send(Reclaimed::Snapshot(old));
             // 切り替えないので、消えていく音のために残したリサンプラーは要らない。
-            self.bank.release_unused(&self.current.tracks);
+            self.bank.release_fading();
         }
         // どのスナップショットでも二度と使われない、版が古い受け渡しを手放す。
         self.bank

@@ -355,7 +355,18 @@ impl Rig {
     }
 
     /// UI 側として、まだ渡していないリサンプルするトラックに新しいリサンプラーと予備を渡す。
+    /// スナップショットがもう持たない流れは「渡し済み」から外す (vox-core と同じ。 その流れがまた現れたら、新しく渡す)。
     pub fn provide(&mut self, tracks: &[TrackPlayback]) {
+        let output_rate = self.output_rate;
+        self.provided.retain(|(id, layer, version, rate, out)| {
+            *out == output_rate
+                && tracks.iter().any(|track| {
+                    track.track == *id
+                        && track.has_layer(*layer)
+                        && track.input_version == *version
+                        && track.sample_rate() == *rate
+                })
+        });
         for track in tracks {
             let rate = track.sample_rate();
             if rate == self.output_rate {
