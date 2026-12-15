@@ -23,6 +23,7 @@ use crate::auto_correction::{self, CorrectionRequest, CorrectionResult, Correcti
 use crate::auto_correction_section::{self, AUTO_CORRECTION_SECTION_HEIGHT};
 use crate::cache_settings_window::CacheSettingsWindow;
 use crate::correction_result::{correction_applied, hover_text};
+use crate::drop_queue::DropQueue;
 use crate::edit_tool::ToolMachine;
 use crate::error_window::ErrorWindow;
 use crate::file_dialog::{FileDialog, RfdFileDialog};
@@ -188,6 +189,9 @@ pub struct VoxApp {
     /// 押されたときの役割。 そのフレームの最後に、メニューの項目と同じ経路 (`show_dialogs`) で読み込みを始め、`None` に戻す。
     /// UI 状態で、保存しない。
     guide_load_requested: Option<TrackRole>,
+    /// ウィンドウにドロップした音声ファイルの待ち行列。 並びの順に、1 つずつ歌ってみたボーカルとして読み込む。
+    /// UI 状態で、保存しない。
+    drop_queue: DropQueue,
     /// ガイドの ① の手順 3 で選んでいる補正の強さ。 UI 状態で、プロジェクトにもアプリの設定にも保存しない。
     /// ドキュメントの差し替えでは変えない。 「詳細」の補正率 (`correction_percent`) とは別の値。
     correction_strength: CorrectionStrength,
@@ -271,6 +275,7 @@ impl VoxApp {
             side_pane_mode: SidePaneMode::default(),
             guide_stage: GuideStage::default(),
             guide_load_requested: None,
+            drop_queue: DropQueue::default(),
             correction_strength: CorrectionStrength::default(),
             correction_percent: auto_correction::default_percent(),
             correction_result: None,
@@ -343,7 +348,37 @@ impl VoxApp {
             self.session.autosave_tick();
         }
         self.flow.closing = passing || self.shutting_down();
+        self.run_drop_queue(ctx);
         self.schedule_repaint(ctx);
+    }
+
+    /// ドロップしたファイルを待ち行列に積み、待ち行列を 1 つ進める。 ドロップは、ウィンドウのどこでも、歌ってみたボーカルの
+    /// 読み込みになる (メニューの「歌ってみたボーカルを読み込む…」と同じ `Session::start_load`。 ファイルの選択は開かない)。
+    /// `Session::poll` は終わったジョブを終わった順に反映するため、前のファイルのジョブが終わってから次を始め、並びの順を保つ。
+    /// ドロップは読むと同時に取り出す。 描画なしの処理 (`update_logic_only`、最小化中など) は `InputState::raw` を替えないため、
+    /// 取り出さないと、同じドロップを描画のたびに読み直してしまう。
+    /// 閉じる処理の最中は、ドロップと待っているファイルを捨てる (エラーも出さない)。 モーダルのダイアログの間は、新しいドロップを
+    /// 捨て、待っているファイルは止めて (始めず、捨てず)、ダイアログが閉じたら続ける。 ドキュメントの差し替えでも捨てる
+    /// (`reset_for_replacement`)。
+    fn run_drop_queue(&mut self, ctx: &egui::Context) {
+        let dropped: Vec<_> = ctx
+            .input_mut(|input| std::mem::take(&mut input.raw.dropped_files))
+            .iter()
+            .map(|file| file.path().to_path_buf())
+            .collect();
+        if self.flow.closing {
+            self.drop_queue.clear();
+            return;
+        }
+        if self.modal_open() {
+            return;
+        }
+        self.drop_queue.push(dropped);
+        let running: Vec<_> = self.session.jobs().iter().map(|job| job.id).collect();
+        let session = &mut self.session;
+        self.drop_queue.advance(&running, |path| {
+            session.start_load(TrackRole::CoverVocal, path)
+        });
     }
 
     /// 次の描画を要求する間隔を決める。 再生中は入力がなくても、描画のたびに間隔 0 で次の描画を要求し、再生位置の表示を
