@@ -189,6 +189,12 @@ impl NoteSelectTool {
         self.clicked_track.take()
     }
 
+    /// 音符の音高を動かすドラッグの間、掴んだ音符 (押した音符) のトラックと識別子。 ドラッグを始める前 (押しただけ・4 px 未満)、
+    /// 範囲のドラッグ、カーブを描くドラッグ、ドラッグを終えた・取り消したあとは `None`。
+    pub fn grabbed_note(&self) -> Option<(TrackId, NoteId)> {
+        self.drag.as_ref().map(|drag| (drag.track, drag.grabbed))
+    }
+
     fn finish(&mut self) {
         self.band = None;
         self.before = None;

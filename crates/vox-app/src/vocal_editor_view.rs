@@ -1,8 +1,11 @@
-//! ボーカル編集の描画 (音高の目盛り、段の背景、無声区間、音符、手で直した線、半音に合った音符のチェック、ピッチカーブ、再生位置、
-//! 範囲のドラッグの四角、下端の声の大きさのグラフの欄) と、音符へのホバーの文。
+//! ボーカル編集の描画 (音高の目盛り、音高のドラッグ中の鍵盤の枠、段の背景、無声区間、ほかの歌ってみたボーカルの半透明の音符、音符、
+//! 手で直した線、半音に合った音符のチェック、ピッチカーブ、再生位置、範囲のドラッグの四角、下端の声の大きさのグラフの欄) と、
+//! 音符へのホバーの文。
 //!
 //! 横軸は `TimeAxis` (タイムラインと共有)、縦軸は `PitchAxis`。 表示範囲の外は描かない。
-//! 描く順は、段の背景、無声区間、(音符ごとに) 塗り、手で直した線、輪郭、チェック (補正をかけた後のトラックの、半音に合った音符)、
+//! 左の列は、段の塗り・線・音名のあとに鍵盤の枠 (音高のドラッグの間だけ) を描く。
+//! 音符の領域の描く順は、段の背景、無声区間、半透明の音符 (表示対象でない歌ってみたボーカルのトラックごと・音符ごとに、塗り、輪郭)、
+//! (表示対象の音符ごとに) 塗り、手で直した線、輪郭、チェック (補正をかけた後のトラックの、半音に合った音符)、
 //! ピッチカーブ、再生位置、範囲のドラッグの四角。 欄は、背景、グラフ、上端の線、
 //! 再生位置の順。
 
@@ -70,6 +73,8 @@ const WEAK_CONFIDENCE: f64 = 0.5;
 /// ピッチカーブの薄い橙のどれとも見分けられる。
 pub const SELECTED_NOTE_STROKE: Color32 = Color32::from_rgb(0x5B, 0xB8, 0xFF);
 const SELECTED_NOTE_STROKE_WIDTH: f32 = 2.0;
+/// 音高のドラッグ中に左の列へ描く枠の線の太さ (px)。 色は `SELECTED_NOTE_STROKE`。
+const KEY_FRAME_STROKE_WIDTH: f32 = 2.0;
 
 /// 半透明の音符 (表示対象でない歌ってみたボーカルのトラックの音符) の色の RGB。
 const OVERLAY_NOTE_RGB: [u8; 3] = [0xB4, 0xBC, 0xCC];
@@ -179,6 +184,8 @@ pub struct VocalEditorView<'a> {
     pub check_key: Option<Option<MusicalKey>>,
     /// 半透明の音符として重ねるトラック。 描く順 (後のものが前面)。 表示対象がないときは空。
     pub overlays: &'a [OverlayTrack<'a>],
+    /// 音高のドラッグの間、掴んだ音符の今の版の有効な中心音高。 左の列にこの音高を中心とする枠を描く。 ドラッグでないときは `None`。
+    pub key_frame: Option<Cents>,
 }
 
 impl<'a> VocalEditorView<'a> {
@@ -210,7 +217,11 @@ impl NoteGeometry<'_> {
 /// 表示対象があるときのボーカル編集を描く。
 pub fn paint(ui: &egui::Ui, view: &VocalEditorView<'_>) {
     if let Some(keys) = view.keys {
-        paint_keys(&ui.painter().with_clip_rect(keys), keys, view.axis);
+        let painter = ui.painter().with_clip_rect(keys);
+        paint_keys(&painter, keys, view.axis);
+        if let Some(cents) = view.key_frame {
+            paint_key_frame(&painter, keys, view.axis, cents);
+        }
     }
     let painter = ui.painter().with_clip_rect(view.area);
     paint_rows(&painter, view);
@@ -354,6 +365,22 @@ fn paint_keys(painter: &Painter, keys: Rect, axis: &PitchAxis) {
             );
         }
     }
+}
+
+/// 音高のドラッグ中の、左の列の枠: 掴んだ音符の有効な中心音高 `cents` の y を中心とする高さ `NOTE_HEIGHT` の四角を、左の列の幅いっぱいに、
+/// 線 `KEY_FRAME_STROKE_WIDTH` の `SELECTED_NOTE_STROKE` (`StrokeKind::Inside`、角の丸みなし、塗りなし) で描く。 音名の文字の後に描く。
+fn paint_key_frame(painter: &Painter, keys: Rect, axis: &PitchAxis, cents: Cents) {
+    let center = keys.top() + axis.cents_to_y(cents) as f32;
+    let frame = Rect::from_min_max(
+        Pos2::new(keys.left(), center - NOTE_HEIGHT / 2.0),
+        Pos2::new(keys.right(), center + NOTE_HEIGHT / 2.0),
+    );
+    painter.add(Shape::Rect(RectShape::stroke(
+        frame,
+        CornerRadius::ZERO,
+        Stroke::new(KEY_FRAME_STROKE_WIDTH, SELECTED_NOTE_STROKE),
+        StrokeKind::Inside,
+    )));
 }
 
 /// 右の領域: 段の塗りと下端の線。

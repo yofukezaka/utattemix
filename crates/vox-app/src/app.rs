@@ -949,6 +949,14 @@ impl VoxApp {
             .as_ref()
             .map(|view| (view.analysis, view.timebase));
         let overlays = self.overlay_tracks(&document);
+        // 音高のドラッグの間だけ、掴んだ音符の今の版の有効な中心音高 (左の列の枠)
+        let key_frame = self
+            .note_select
+            .tool_mut()
+            .grabbed_note()
+            .filter(|(grabbed_track, _)| *grabbed_track == track.id)
+            .and_then(|(_, grabbed)| notes().find(|note| note.id == grabbed))
+            .map(|note| note.center.effective());
         vocal_editor_view::paint(
             ui,
             &VocalEditorView {
@@ -965,6 +973,7 @@ impl VoxApp {
                 band,
                 check_key: applied.then(|| document.key()),
                 overlays: &overlays,
+                key_frame,
             },
         );
         if let Some((analysis, timebase)) = hover {

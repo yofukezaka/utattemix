@@ -933,3 +933,223 @@ fn o3_a_middle_click_on_an_overlay_seeks_like_an_empty_place() {
     ));
     assert_eq!(fixture.app().selected_track(), Some(a));
 }
+
+// ---- B1・B2: 音高のドラッグ中の鍵盤の枠 ----
+//
+// 枠は左の列 (`keys`) の幅いっぱい、高さ 16 px、線 2 px の `#5BB8FF` (`StrokeKind::Inside`、角の丸みなし、塗りなし)。
+// 位置は左の列の上端から測った y で書く。 中心 6000 セントの枠は y 33.5〜49.5、6100 セントは 14.5〜30.5、5900 セントは 52.5〜68.5。
+
+/// 枠の線 (太さ 2 px、`#5BB8FF`)。
+fn key_frame_stroke() -> Stroke {
+    Stroke::new(2.0, SELECTED_BLUE)
+}
+
+impl Fixture {
+    /// 左の列の四角。 上端は右の領域と同じ。
+    fn keys_rect(&self) -> Rect {
+        let keys = must(self.app().layout().vocal_editor_keys, "vocal_editor_keys");
+        assert_eq!(keys.top(), self.vocal_area().top());
+        keys
+    }
+
+    /// 左の列の幅いっぱいの、上端から測った `[top, bottom]` の四角。
+    fn keys_span(&self, top: f32, bottom: f32) -> Rect {
+        let keys = self.keys_rect();
+        Rect::from_min_max(
+            Pos2::new(keys.left(), keys.top() + top),
+            Pos2::new(keys.right(), keys.top() + bottom),
+        )
+    }
+
+    /// 鍵盤の枠 (左の列の幅いっぱいで、塗りがなく、枠の線を持つ四角) を、描いた順に返す。
+    fn key_frames(&self) -> Vec<RectShape> {
+        let keys = self.keys_rect();
+        self.rect_shapes()
+            .into_iter()
+            .filter(|shape| {
+                shape.fill == Color32::TRANSPARENT
+                    && shape.stroke == key_frame_stroke()
+                    && shape.rect.left() == keys.left()
+                    && shape.rect.right() == keys.right()
+            })
+            .collect()
+    }
+
+    /// 枠が 1 つで、`top`〜`bottom` の位置にあることを確かめる。
+    fn assert_one_key_frame(&self, top: f32, bottom: f32, label: &str) {
+        let frames = self.key_frames();
+        assert_eq!(frames.len(), 1, "{label}: 枠は 1 つ");
+        let expected = self.keys_span(top, bottom);
+        assert!(
+            rect_near(frames[0].rect, expected),
+            "{label}: {:?} は {expected:?} のはず",
+            frames[0].rect
+        );
+        assert_eq!(frames[0].corner_radius, CornerRadius::ZERO);
+        assert_eq!(frames[0].stroke_kind, StrokeKind::Inside);
+        assert_eq!(frames[0].stroke, key_frame_stroke());
+        assert_eq!(frames[0].fill, Color32::TRANSPARENT);
+    }
+}
+
+/// 歌ってみたボーカルが 2 本で、表示対象 (A) が 2 つの音符を持つ場面。 音符 1 は x 100〜200 (中心 6000 セント、y 33.5〜49.5)、
+/// 音符 2 は x 300〜400 (中心 5900 セント、y 52.5〜68.5)。 B の音符は x 250〜350、y 52.5〜68.5。 先頭の行 (A) を選んである。
+fn two_covers_with_two_target_notes(label: &str) -> Fixture {
+    two_covers_with_two_target_notes_and_frames(label, None)
+}
+
+/// `two_covers_with_two_target_notes` で、A に解析のフレームを持たせる (「カーブを描く」の場面)。
+fn two_covers_with_two_target_notes_and_frames(
+    label: &str,
+    frames: Option<vox_core::AnalysisFrames>,
+) -> Fixture {
+    let mut fixture = load_covers(label, 2);
+    fixture.install_analysis_on(
+        0,
+        vec![note_a(), note(2, 144000, 48000, 5900.0, 1.0)],
+        frames,
+    );
+    fixture.install_analysis_on(1, vec![note(11, 96000, 48000, 5900.0, 1.0)], None);
+    set_offset(&mut fixture, 1, 24000);
+    fixture.click_row(0);
+    fixture.scroll_vocal_to(SCROLL_NOTCHES);
+    assert_eq!(fixture.app().selected_track(), Some(fixture.track_id(0)));
+    fixture
+}
+
+#[test]
+fn b1_pitch_drag_draws_a_key_frame_from_the_threshold_and_it_follows_the_note() {
+    let mut fixture = two_covers_with_two_target_notes("b1-follow");
+    assert_eq!(fixture.key_frames().len(), 0, "ドラッグの前");
+    let press = fixture.vocal_pos(150.0, 41.5);
+    fixture.press_with(press, NONE);
+    assert_eq!(fixture.key_frames().len(), 0, "押しただけ");
+    // 3 px 上: 閾値の手前 (枠なし)。 4 px 上: 閾値 (枠あり。 半音に合わせるので音符はまだ 6000 セント)
+    fixture.move_to(fixture.vocal_pos(150.0, 38.5));
+    assert_eq!(fixture.key_frames().len(), 0, "3 px 動かした");
+    fixture.move_to(fixture.vocal_pos(150.0, 37.5));
+    fixture.assert_one_key_frame(33.5, 49.5, "4 px 動かした");
+
+    // 19 px (1 半音) 上: 半音に合わせて 6100 セント (中心 y 22.5)
+    fixture.move_to(fixture.vocal_pos(150.0, 22.5));
+    fixture.assert_one_key_frame(14.5, 30.5, "1 半音上 (半音に合わせる)");
+    // 半音に合わせるが ON のとき、半半音 (9.5 px) 上は、近い半音 (6000 セント か 6100 セント) に合う。 12 px 上は 6100 セント
+    fixture.move_to(fixture.vocal_pos(150.0, 29.5));
+    fixture.assert_one_key_frame(14.5, 30.5, "12 px 上 (半音に合わせる)");
+
+    // 離す → 消える。 音符は 6100 セント
+    fixture.release_with(fixture.vocal_pos(150.0, 29.5), NONE);
+    fixture.harness.run();
+    assert_eq!(fixture.key_frames().len(), 0, "離した後");
+    assert_eq!(fixture.note_in_track(0, 1).center.effective().0, 6100.0);
+}
+
+#[test]
+fn b1_the_key_frame_moves_continuously_when_snapping_is_off() {
+    let mut fixture = two_covers_with_two_target_notes("b1-free");
+    fixture
+        .harness
+        .state_mut()
+        .vocal_editor_mut()
+        .snap_to_semitone = false;
+    fixture.harness.run();
+    let press = fixture.vocal_pos(150.0, 41.5);
+    fixture.press_with(press, NONE);
+    // 4 px 上: 連続なので、その分だけ動く (中心 y 37.5)
+    fixture.move_to(fixture.vocal_pos(150.0, 37.5));
+    fixture.assert_one_key_frame(29.5, 45.5, "4 px 上 (連続)");
+    // 9.5 px 上: 中心 y 32
+    fixture.move_to(fixture.vocal_pos(150.0, 32.0));
+    fixture.assert_one_key_frame(24.0, 40.0, "9.5 px 上 (連続)");
+    fixture.release_with(fixture.vocal_pos(150.0, 32.0), NONE);
+    fixture.harness.run();
+    assert_eq!(fixture.key_frames().len(), 0);
+}
+
+#[test]
+fn b1_dragging_two_selected_notes_draws_one_frame_for_the_grabbed_note() {
+    let mut fixture = two_covers_with_two_target_notes("b1-two");
+    // 音符 1 を押して、Ctrl で音符 2 を足す → 2 つ選んだ
+    fixture.click_with(fixture.vocal_pos(150.0, 41.5), NONE);
+    fixture.click_with(fixture.vocal_pos(380.0, 60.5), CTRL);
+    assert_eq!(fixture.selected_note_ids(), ids(&[1, 2]));
+
+    // 音符 2 (5900 セント、y 60.5 が中心) を掴んで 19 px 上へ: 音符 2 は 6000 セント (枠は y 33.5〜49.5)、音符 1 は 6100 セント
+    fixture.press_with(fixture.vocal_pos(380.0, 60.5), NONE);
+    fixture.move_to(fixture.vocal_pos(380.0, 41.5));
+    fixture.assert_one_key_frame(33.5, 49.5, "音符 2 を掴んだ");
+    assert_eq!(fixture.note_in_track(0, 1).center.effective().0, 6100.0);
+    assert_eq!(fixture.note_in_track(0, 2).center.effective().0, 6000.0);
+    fixture.release_with(fixture.vocal_pos(380.0, 41.5), NONE);
+    fixture.harness.run();
+    assert_eq!(fixture.key_frames().len(), 0);
+}
+
+#[test]
+fn b1_the_frame_is_gone_when_the_drag_is_cancelled_and_escape_does_not_cancel_it() {
+    let mut fixture = two_covers_with_two_target_notes("b1-cancel");
+    let press = fixture.vocal_pos(150.0, 41.5);
+    fixture.press_with(press, NONE);
+    fixture.move_to(fixture.vocal_pos(150.0, 22.5));
+    assert!(fixture.session().in_transaction());
+    fixture.assert_one_key_frame(14.5, 30.5, "ドラッグ中");
+
+    // Esc は音符の選択の解除で、音高のドラッグの取り消しではない。 ドラッグは続き、枠も残る
+    fixture.press_key_in_one_frame(NONE, Key::Escape);
+    assert!(fixture.session().in_transaction(), "Esc では取り消されない");
+    fixture.assert_one_key_frame(14.5, 30.5, "Esc の後");
+
+    // ウィンドウが外れる (離すイベントなしでドラッグが終わる) と、同じフレームで消える
+    fixture.harness.event(Event::WindowFocused(false));
+    fixture.harness.step();
+    assert!(!fixture.session().in_transaction());
+    assert_eq!(fixture.key_frames().len(), 0, "取り消した同じフレーム");
+}
+
+#[test]
+fn b2_other_operations_draw_no_key_frame() {
+    // 矢印キーの音高の変更
+    let mut fixture = two_covers_with_two_target_notes("b2-arrow");
+    fixture.click_with(fixture.vocal_pos(150.0, 41.5), NONE);
+    assert_eq!(fixture.selected_note_ids(), ids(&[1]));
+    fixture.press_key_in_one_frame(NONE, Key::ArrowUp);
+    assert_eq!(fixture.note_in_track(0, 1).center.effective().0, 6100.0);
+    assert_eq!(fixture.key_frames().len(), 0, "矢印キー");
+    fixture.release_key(Key::ArrowUp);
+    assert_eq!(fixture.key_frames().len(), 0);
+
+    // 「カーブを描く」ON のドラッグ (音符の上から 20 px 上へ)
+    let mut fixture = two_covers_with_two_target_notes_and_frames(
+        "b2-draw",
+        Some(super::curve_draw::frames_voiced_in_a()),
+    );
+    fixture.show_detail();
+    fixture.harness.state_mut().vocal_editor_mut().draw_curve = true;
+    fixture.harness.run();
+    fixture.press_with(fixture.vocal_pos(150.0, 41.5), NONE);
+    fixture.move_to(fixture.vocal_pos(160.0, 41.5));
+    fixture.move_to(fixture.vocal_pos(170.0, 21.5));
+    assert!(fixture.session().in_transaction(), "カーブを描いている");
+    assert_eq!(fixture.key_frames().len(), 0, "カーブを描く");
+    fixture.release_with(fixture.vocal_pos(170.0, 21.5), NONE);
+    fixture.harness.run();
+    assert_eq!(fixture.key_frames().len(), 0);
+
+    // 空いた場所からの範囲のドラッグ
+    let mut fixture = two_covers_with_two_target_notes("b2-band");
+    fixture.press_with(fixture.vocal_pos(600.0, 100.0), NONE);
+    fixture.move_to(fixture.vocal_pos(650.0, 150.0));
+    assert!(!fixture.session().in_transaction());
+    assert_eq!(fixture.key_frames().len(), 0, "範囲のドラッグ");
+    fixture.release_with(fixture.vocal_pos(650.0, 150.0), NONE);
+    fixture.harness.run();
+    assert_eq!(fixture.key_frames().len(), 0);
+
+    // 半透明の音符 (B) からの範囲のドラッグ
+    let mut fixture = two_covers_with_two_target_notes("b2-overlay");
+    fixture.press_with(fixture.vocal_pos(270.0, 60.5), NONE);
+    fixture.move_to(fixture.vocal_pos(270.0, 80.5));
+    assert_eq!(fixture.key_frames().len(), 0, "半透明の音符からのドラッグ");
+    fixture.release_with(fixture.vocal_pos(270.0, 80.5), NONE);
+    fixture.harness.run();
+}
