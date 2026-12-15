@@ -14,7 +14,7 @@
 - tracing-subscriber の feature は `default-features = false` で `fmt` と `std` だけを有効にする。 既定の `ansi` (色)、`tracing-log`、`smallvec` は使わない。 `fmt` は `registry` (sharded-slab、thread_local) と `std` を有効にする (`tracing-subscriber-0.3.23\Cargo.toml` の `[features]`)。 ターゲットで絞る `filter::Targets` と、層ごとの絞り込み `Layer::with_filter` は、この 2 つの feature (`std`、`registry`) だけで使える (`src\filter\mod.rs` の `feature! { #![any(feature = "std", feature = "alloc")] pub mod targets; ... }`、`src\layer\mod.rs` の `with_filter` の `#[cfg(all(feature = "registry", feature = "std"))]`)。 `env-filter` (regex に依存する) は使わない。 tracing は既定の feature (`std`、`attributes`) のままとする。
 - 使った API (すべて `fmt` の購読者とスレッドごとの既定の購読者の範囲に限る)。
   - `tracing_subscriber::registry() -> Registry` (`src\lib.rs`)、`tracing_subscriber::layer::SubscriberExt::with` (`src\layer\mod.rs`)、`tracing_subscriber::fmt::layer() -> fmt::Layer` と `Layer::with_ansi(bool)`・`with_writer(W)` (`src\fmt\fmt_layer.rs`)。 `with_ansi(false)` は `ansi` feature がなくても使え、色を出さない (同ファイルの `Layer::with_ansi` の doc)。 `with_ansi(true)` だけが feature を要求する。
-  - `tracing_subscriber::Layer::with_filter(filter)` と `tracing_subscriber::filter::Targets::new()`・`Targets::with_target(target, level)` (`src\layer\mod.rs`、`src\filter\targets.rs`)。 `Targets` は、ターゲットの名前が前方一致する出来事を、指定した重要度以上だけ通す。 `vox_core` と `vox_app` を INFO 以上にし、ほかのターゲットは通さない。
+  - `tracing_subscriber::Layer::with_filter(filter)` と `tracing_subscriber::filter::Targets::new()`・`Targets::with_target(target, level)` (`src\layer\mod.rs`、`src\filter\targets.rs`)。 `Targets` は、ターゲットの名前が前方一致する出来事を、指定した重要度以上だけ通す。 `vox_core`・`vox_app`・`utattemix` を INFO 以上にし、ほかのターゲットは通さない。 `utattemix` は、vox-app の bin のクレート名 (実行ファイル名 `utattemix.exe`) で、vox-app の出来事のターゲットの先頭になる。
   - `tracing_subscriber::fmt::MakeWriter<'a>` (`type Writer: io::Write` と `fn make_writer(&'a self) -> Self::Writer`。 `src\fmt\writer.rs`)。 `fmt` の層は、1 つの出来事を 1 つのバッファに整形し終えてから、`make_writer_for` で作った書き込み先に `write_all` で 1 回だけ渡す (`src\fmt\fmt_layer.rs` の `on_event`)。 この性質を使い、書き込み先の drop を「1 つの出来事の行の終わり」として、ログの専用のスレッドへ行を渡す。
   - 時刻は既定の `SystemTime` で、`src\fmt\time\mod.rs` の `FormatTime for SystemTime` が `src\fmt\time\datetime.rs` で UTC の `YYYY-MM-DDTHH:MM:SS.ffffffZ` に整形する。 `time`・`chrono` の feature は要らない。
   - `tracing::Dispatch::new(subscriber)`、`Dispatch::clone`、`tracing::Level`、`tracing::dispatcher::{set_default, with_default, get_default, set_global_default}` (`tracing-0.1.44\src\dispatcher.rs` と `src\lib.rs`。 実体は tracing-core 0.1.36 の `src\dispatcher.rs`)。 `set_default` と `with_default` はスレッドごとの既定、`set_global_default` は全体の既定を設定する。 `get_default` は、スレッドごとの既定がなければ全体の既定を返す。
@@ -36,7 +36,7 @@
 
 ### 既存ライブラリとの競合
 
-- 競合するライブラリはない。 winit が tracing 0.1.44 を推移依存として使っており、同じ版に揃う。 tracing を使う依存は winit だけで、その出来事 (ターゲットは `winit` で始まる) は、`Targets` の絞り込みで書かない。 書くのは、ターゲットが `vox_core` と `vox_app` で始まる INFO 以上の出来事だけである。
+- 競合するライブラリはない。 winit が tracing 0.1.44 を推移依存として使っており、同じ版に揃う。 tracing を使う依存は winit だけで、その出来事 (ターゲットは `winit` で始まる) は、`Targets` の絞り込みで書かない。 書くのは、ターゲットが `vox_core`・`vox_app`・`utattemix` で始まる INFO 以上の出来事だけである。
 - 選ばなかった候補: tracing-appender (tracing-subscriber と同じプロジェクトのクレート)。 ファイルの回転 (日・時間ごと) と最大の個数の指定を持つが、1 ファイルの大きさの上限 (10 MiB で以後の行を書かない) と、`<起動時刻の Unix ミリ秒>-<プロセス ID>.log` というファイル名の規則 (ADR 0015 の自動保存のセッションと同じ規則) を持てない。 そのため、書き込み先は自前の `MakeWriter` とログの専用のスレッドで作る。 `log` クレートの `env_logger` などは、`tracing` の出来事を扱えないため選ばない。
 
 ### 未成熟・実験的な場合のリスクと撤退方法
@@ -47,5 +47,5 @@
 ## 決定
 
 - vox-core に tracing 0.1 (`tracing = "0.1"`) と tracing-subscriber 0.3 (`default-features = false`、`features = ["fmt", "std"]`) を、vox-app に tracing 0.1 を直接の依存として加える。 `Cargo.lock` は tracing 0.1.44、tracing-subscriber 0.3.23 に固定する。
-- ログの購読者は、tracing-subscriber の `registry` に、`fmt` の層 (ログの専用のスレッドへ行を渡す自前の `MakeWriter` を書き込み先にする) を載せ、`Targets` で `vox_core` と `vox_app` の INFO 以上だけに絞って作る。 tracing-appender は使わない。
+- ログの購読者は、tracing-subscriber の `registry` に、`fmt` の層 (ログの専用のスレッドへ行を渡す自前の `MakeWriter` を書き込み先にする) を載せ、`Targets` で `vox_core`・`vox_app`・`utattemix` の INFO 以上だけに絞って作る。 tracing-appender は使わない。
 - vox-engine・vox-io・vox-render・vox-model の `[dependencies]` には tracing を加えない。

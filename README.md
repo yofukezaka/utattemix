@@ -51,6 +51,8 @@ cargo build --release -p vox-app
 cargo run --release -p vox-app
 ```
 
+実行ファイルは `target/release/utattemix.exe` にできます。
+
 ## ドキュメント
 
 | ファイル | 内容 |
