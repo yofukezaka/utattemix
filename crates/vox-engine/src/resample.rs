@@ -17,7 +17,7 @@
 use vox_dsp::{INPUT_BUFFER_FRAMES, ResampleError, StreamResampler};
 use vox_model::TrackId;
 
-use crate::mixer::{LayerRoute, SwitchView, gains_at};
+use crate::mixer::{LayerRoute, Side, SwitchView, add_route_switched, gains_at, paired_previous};
 use crate::snapshot::{
     StreamLayer, TrackInput, TrackMix, TrackPlayback, crossfade_frames, scale_rounded,
     uncorrected_is_silent,
@@ -65,6 +65,23 @@ struct GainRamp {
     elapsed: u64,
     /// 切り替えの長さ (出力のフレーム数)。
     length: u64,
+}
+
+/// リサンプラーの出力の段の、再生中の切り替えの間の足し方。
+#[derive(Clone, Copy)]
+enum OutputSwitch {
+    /// 足し方が同じ。 係数だけを旧から新へ線形に変えて、新しい足し方で足す。
+    Gains(GainRamp),
+    /// 足し方か、流れの有無が変わる。 古い側を古い足し方と古い係数で `1 − r` 倍、新しい側を新しい足し方と新しい係数で
+    /// `r` 倍して足す (`add_route_switched`)。 流れが現れる (消える) ときは、古い (新しい) 側がない。
+    Routes {
+        old: Option<Side>,
+        new: Option<Side>,
+        /// 切り替えの始まりから、この呼び出しの最初の出力のフレームまでの出力のフレーム数。
+        elapsed: u64,
+        /// 切り替えの長さ (出力のフレーム数)。
+        length: u64,
+    },
 }
 
 impl Resampler {
@@ -165,14 +182,15 @@ impl Resampler {
     /// `render_add` と同じで、再生中の切り替えの間は、入力の窓 (長さは `old` の 2 つ目) の中を旧の入力 `old` の 1 つ目から新しい入力へ混ぜ
     /// (窓の始まりは旧そのもの。 同じ中身のフレームは新しい入力そのもの)、出力の段で係数を `ramp` のとおりに
     /// 旧から新へ変える。 `old` がなければ、窓があっても混ぜない。 リサンプルした左右の値は、`route` の足し方で `out` に足す
-    /// (トラックのチャンネル数のままリサンプルしてから、左右に振る)。
+    /// (トラックのチャンネル数のままリサンプルしてから、左右に振る)。 `ramp` が `OutputSwitch::Routes` のときは、
+    /// 係数と足し方も `ramp` のとおりに古い側と新しい側へ分けて足す。
     fn render_add_switching(
         &mut self,
         input_source: &TrackInput<'_>,
         frames: usize,
         out: &mut [f32],
         old: Option<(&TrackInput<'_>, u64)>,
-        ramp: Option<GainRamp>,
+        ramp: Option<OutputSwitch>,
         route: LayerRoute,
     ) -> Result<(), ResampleError> {
         let mix = input_source.mix;
@@ -203,8 +221,28 @@ impl Resampler {
                     let left = frame[0];
                     let right = if channels == 2 { frame[1] } else { left };
                     let target = (produced + index) * 2;
+                    let Some(frame) = out[target..].first_chunk_mut::<2>() else {
+                        debug_assert!(false, "the resampler produced more than `frames`");
+                        continue;
+                    };
+                    let values = (left, right);
                     let gains = match ramp {
-                        Some(ramp) => gains_at(
+                        Some(OutputSwitch::Routes {
+                            old,
+                            new,
+                            elapsed,
+                            length,
+                        }) => {
+                            add_route_switched(
+                                frame,
+                                old.map(|side| (side, values)),
+                                new.map(|side| (side, values)),
+                                elapsed + (produced + index) as u64,
+                                length,
+                            );
+                            continue;
+                        }
+                        Some(OutputSwitch::Gains(ramp)) => gains_at(
                             ramp.old,
                             mix,
                             ramp.elapsed + (produced + index) as u64,
@@ -212,9 +250,7 @@ impl Resampler {
                         ),
                         None => (mix.left_gain, mix.right_gain),
                     };
-                    if let Some(frame) = out[target..].first_chunk_mut::<2>() {
-                        route.add(frame, (left, right), gains);
-                    }
+                    route.add(frame, values, gains);
                 }
             },
         )?;
@@ -562,7 +598,11 @@ impl ResamplerBank {
 
     /// `tracks` を使い始める。 `can_adopt(tracks)` が `true` のときに呼ぶ。 4 つの値が変わらないトラックは
     /// それまでのリサンプラーを状態ごと引き継ぎ、変わったものと、`tracks` にないものは使い終えたものとする。
-    pub fn adopt(&mut self, tracks: &[TrackPlayback]) {
+    ///
+    /// ただし、`previous` (入れ替える前に使っていたトラック) の補正前の流れが、組になる新しいトラックでは消える
+    /// (比較をやめる) ときは、その流れのリサンプラーを残す。 再生中の切り替えの間、消えていく音を流すため。
+    /// 残した分は、切り替えを終えるとき (または切り替えを始めないとき) に `release_unused` で手放す。
+    pub fn adopt(&mut self, tracks: &[TrackPlayback], previous: &[TrackPlayback]) {
         let output_rate = self.output_rate;
         for track in tracks {
             for layer in resampled_layers(track, output_rate) {
@@ -597,10 +637,50 @@ impl ResamplerBank {
                 self.scratch.push(entry);
             }
         }
+        for track in tracks {
+            for old in previous.iter().filter(|old| track.pairs_with(old)) {
+                for layer in resampled_layers(old, output_rate) {
+                    if track.has_layer(layer)
+                        || self.scratch.len() >= MAX_RESAMPLER_TRACKS
+                        || self
+                            .scratch
+                            .iter()
+                            .any(|entry| entry.track == track.track && entry.layer == layer)
+                    {
+                        continue;
+                    }
+                    if let Some(index) = self.slots.iter().position(|entry| {
+                        entry.active.is_some() && entry.matches(old, layer, output_rate)
+                    }) {
+                        let kept = self.slots.swap_remove(index);
+                        self.scratch.push(kept);
+                    }
+                }
+            }
+        }
         for unused in self.slots.drain(..) {
             retire_delivery(&mut self.retired, unused);
         }
         std::mem::swap(&mut self.slots, &mut self.scratch);
+    }
+
+    /// `tracks` が使わない流れのリサンプラー (`adopt` が切り替えのために残したもの) を、使い終えたものとする。
+    pub(crate) fn release_unused(&mut self, tracks: &[TrackPlayback]) {
+        let output_rate = self.output_rate;
+        let mut index = 0;
+        while index < self.slots.len() {
+            let slot = &self.slots[index];
+            let used = tracks.iter().any(|track| {
+                resampled_layers(track, output_rate)
+                    .any(|layer| slot.layer == layer && slot.matches(track, layer, output_rate))
+            });
+            if used {
+                index += 1;
+            } else {
+                let unused = self.slots.remove(index);
+                retire_delivery(&mut self.retired, unused);
+            }
+        }
     }
 
     /// トラックの流れ `layer` を、出力のフレーム `from` から `out.len() / 2` フレームのうち、トラックの終端の手前まで
@@ -609,6 +689,9 @@ impl ResamplerBank {
     ///
     /// 続きの位置ならそのまま使い、そうでなければ (使い始め、シーク、ループの折り返し) 予備があれば入れ替え、
     /// なければ今のリサンプラーを作り直さずに使い始め直す。 必要な入力が入力のバッファに収まらなければ `Err`。
+    ///
+    /// 新しいトラックが流れを持たず、古いトラックが持つとき (補正前の流れが消える切り替え) は、古いトラックの流れを
+    /// 切り替えの長さの間だけ、古い係数で足す (その間、古い流れのリサンプラーは、`adopt` が残している)。
     pub(crate) fn mix_track(
         &mut self,
         track: &TrackPlayback,
@@ -618,18 +701,20 @@ impl ResamplerBank {
         out: &mut [f32],
     ) -> Result<(), ResampleError> {
         let output_rate = self.output_rate;
-        if !needs_resampler(track, output_rate) || !track.has_layer(layer) {
+        if !needs_resampler(track, output_rate) {
             return Ok(());
         }
         // 再生中の切り替えの間で、同じ流れを持つ、組になる古いトラックがあるときだけ、入力の窓の中を新旧で混ぜ、
         // 係数を旧から新へ変える。
-        let previous = switch.and_then(|switch| {
-            switch
-                .previous
-                .iter()
-                .find(|old| track.pairs_with(old) && old.has_layer(layer))
-                .map(|old| (switch, old))
-        });
+        let paired = paired_previous(track, switch);
+        let previous = paired.filter(|(_, old)| old.has_layer(layer));
+        // 切り替えの長さの途中の、組になる古いトラックと、それが同じ流れを持つとき。
+        let in_progress = paired.filter(|(switch, _)| switch.elapsed < switch.length);
+        let live = in_progress.filter(|(_, old)| old.has_layer(layer));
+        let new_has = track.has_layer(layer);
+        if !new_has && live.is_none() {
+            return Ok(());
+        }
         let end = track.end_frame(output_rate);
         let Some(index) = self
             .slots
@@ -639,12 +724,7 @@ impl ResamplerBank {
             return Ok(());
         };
         if layer == StreamLayer::Uncorrected
-            && uncorrected_is_silent(
-                track,
-                previous
-                    .filter(|(switch, _)| switch.elapsed < switch.length)
-                    .map(|(_, old)| old),
-            )
+            && uncorrected_is_silent(new_has.then_some(track), live.map(|(_, old)| old))
         {
             // 聞こえない間は入力が進まないので、切り替えの入力の窓も消す (開けたままだと切り替えが終わらない)。
             if let Some(active) = self.slots[index].active.as_mut() {
@@ -685,22 +765,47 @@ impl ResamplerBank {
                 active.start(from, source);
             }
         }
-        let frames = ((out.len() / 2) as u64).min(end - from) as usize;
-        let Some(input) = track.layer_input(layer) else {
+        let mut frames = ((out.len() / 2) as u64).min(end - from) as usize;
+        // 新しいトラックが流れを持たないときは、古いトラックの流れを読む (切り替えの長さの分だけ。 その後ろは足さない)。
+        let input = match (new_has, live) {
+            (true, _) => track.layer_input(layer),
+            (false, Some((switch, old))) => {
+                frames = frames.min((switch.length - switch.elapsed) as usize);
+                old.layer_input(layer)
+            }
+            (false, None) => return Ok(()),
+        };
+        let Some(input) = input else {
             return Ok(());
         };
         let Some(active) = slot.active.as_mut() else {
             return Ok(());
         };
-        let old_input = previous.and_then(|(_, old)| old.layer_input(layer));
+        let old_input = previous
+            .filter(|_| new_has)
+            .and_then(|(_, old)| old.layer_input(layer));
         let window_frames = crossfade_frames(track.sample_rate());
-        let ramp = previous
-            .filter(|(switch, _)| switch.elapsed < switch.length)
-            .map(|(switch, old)| GainRamp {
-                old: old.mix,
+        // 足し方か流れの有無が変わる切り替えか。 そうなら、古い側と新しい側を別々に足して混ぜる。
+        let route = LayerRoute::of(track, layer);
+        let routes_change = in_progress.is_some()
+            && (new_has != live.is_some()
+                || live.is_some_and(|(_, old)| LayerRoute::of(old, layer) != route));
+        let ramp = if routes_change {
+            in_progress.map(|(switch, old)| OutputSwitch::Routes {
+                old: live.map(|_| Side::of(old, layer)),
+                new: new_has.then(|| Side::of(track, layer)),
                 elapsed: switch.elapsed,
                 length: switch.length,
-            });
+            })
+        } else {
+            live.map(|(switch, old)| {
+                OutputSwitch::Gains(GainRamp {
+                    old: old.mix,
+                    elapsed: switch.elapsed,
+                    length: switch.length,
+                })
+            })
+        };
         if switch.is_none() || old_input.is_none() {
             active.crossfade_from = None;
         } else if ramp.is_some() && active.crossfade_from.is_none() {
@@ -713,7 +818,7 @@ impl ResamplerBank {
             out,
             old_input.as_ref().map(|old| (old, window_frames)),
             ramp,
-            LayerRoute::of(track, layer),
+            route,
         );
         if result.is_err() {
             active.invalidate();

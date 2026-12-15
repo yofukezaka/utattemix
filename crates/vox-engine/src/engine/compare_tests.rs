@@ -687,3 +687,336 @@ fn a3_a_gain_change_keeps_the_routing_while_it_fades() {
 fn a3_a_gain_change_keeps_the_routing_of_a_resampled_track_while_it_fades() {
     assert_split_gain_change_is_smooth(44100);
 }
+
+// ---- A4: 再生中の比較の切り替え ----
+//
+// 切り替えの間のトラックの出力は、「古い形と古い係数で出した音 × (1 − r) + 新しい形と新しい係数で出した音 × r」
+// (r = 経過 ÷ 長さ。 経過 0 は古い音そのもの、長さ以上は新しい音そのもの)。 古い音・新しい音は、補正後と補正前の
+// 流れを「補正後だけのトラック」に流して求めた (係数 1.0 の) 音に、形と係数を当てて組み立てる。
+
+/// 切り替えを始める出力のフレーム。 256 フレームごとのコールバックの境から外れた位置にして、
+/// 切り替えが 2 つのコールバックにまたがるようにする。
+const SWITCH_AT: usize = 1000;
+
+/// 切り替えのあとに読むフレーム数 (切り替えの長さ 480 より長い)。
+const AFTER_FRAMES: usize = 1024;
+
+/// 補正後と補正前の 2 つの音源 (トラックのサンプルレート `rate`、チャンネル数 `channels`)。
+struct Scene {
+    rate: u32,
+    channels: u16,
+    corrected: Vec<f32>,
+    uncorrected: Vec<f32>,
+}
+
+fn scene(rate: u32, channels: u16) -> Scene {
+    let make = |frequency: f64, amplitude: f64| -> Vec<f32> {
+        let mono = sine(rate, frequency, amplitude, 6000);
+        if channels == 2 {
+            mono.into_iter()
+                .flat_map(|value| [value, -value * 0.5])
+                .collect()
+        } else {
+            mono
+        }
+    };
+    Scene {
+        rate,
+        channels,
+        corrected: make(1000.0, 0.5),
+        uncorrected: make(330.0, 0.25),
+    }
+}
+
+fn scene_mix(left_gain: f32, right_gain: f32) -> TrackMix {
+    TrackMix {
+        left_gain,
+        right_gain,
+        ..TrackMix::UNITY
+    }
+}
+
+/// 出力の形 `compare` で流すトラック。 `Off` は補正前の列を持たない。
+fn scene_track(scene: &Scene, compare: CompareRoute, mix: TrackMix) -> TrackPlayback {
+    let base = with_mix(
+        track(1, scene.corrected.clone(), scene.channels, scene.rate),
+        mix,
+    );
+    if compare == CompareRoute::Off {
+        base
+    } else {
+        with_uncorrected(base, scene.uncorrected.clone(), compare)
+    }
+}
+
+type Stereo = (Vec<f32>, Vec<f32>);
+
+/// 係数 1.0 の `Off` のトラックに `samples` を流し、出力のフレーム `SWITCH_AT` から `AFTER_FRAMES` フレームを
+/// 読んだ (左, 右)。 `start` から再生を始めて、切り替えのあるリグと同じコールバックの区切りで読む。
+fn stream_of(scene: &Scene, samples: &[f32], start: usize) -> Stereo {
+    let mut rig = Rig::new(
+        48000,
+        vec![track(1, samples.to_vec(), scene.channels, scene.rate)],
+    );
+    rig.play(start as u64);
+    if start < SWITCH_AT {
+        rig.read(SWITCH_AT - start);
+    }
+    let out = rig.read(AFTER_FRAMES);
+    (left(&out), right(&out))
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Dest {
+    Both,
+    Left,
+    Right,
+}
+
+/// 流れの値 `stream` を、足し先 `dest` と係数 `gains` で出力に当てた (左, 右)。 `Left`・`Right` は左右の平均。
+fn routed(stream: &Stereo, dest: Dest, gains: (f32, f32)) -> Stereo {
+    let count = stream.0.len();
+    let mut out = (vec![0.0; count], vec![0.0; count]);
+    for k in 0..count {
+        let (l, r) = (stream.0[k], stream.1[k]);
+        let mean = (l + r) * 0.5;
+        match dest {
+            Dest::Both => {
+                out.0[k] = l * gains.0;
+                out.1[k] = r * gains.1;
+            }
+            Dest::Left => out.0[k] = mean * gains.0,
+            Dest::Right => out.1[k] = mean * gains.1,
+        }
+    }
+    out
+}
+
+fn add(total: &mut Stereo, part: &Stereo) {
+    for (a, b) in total.0.iter_mut().zip(&part.0) {
+        *a += b;
+    }
+    for (a, b) in total.1.iter_mut().zip(&part.1) {
+        *a += b;
+    }
+}
+
+/// 形 `compare`、係数 `mix` のトラックの出力。 補正前の流れは、出力のフレーム `uncorrected_start` から読み始めたもの。
+fn expected_output(
+    scene: &Scene,
+    compare: CompareRoute,
+    mix: TrackMix,
+    uncorrected_start: usize,
+) -> Stereo {
+    let gains = (mix.left_gain, mix.right_gain);
+    let (corrected_dest, uncorrected_dest) = match compare {
+        CompareRoute::Split => (Dest::Right, Dest::Left),
+        _ => (Dest::Both, Dest::Both),
+    };
+    let mut total = routed(
+        &stream_of(scene, &scene.corrected, 0),
+        corrected_dest,
+        gains,
+    );
+    if compare != CompareRoute::Off {
+        let uncorrected = stream_of(scene, &scene.uncorrected, uncorrected_start);
+        add(&mut total, &routed(&uncorrected, uncorrected_dest, gains));
+    }
+    total
+}
+
+/// 再生中に (`before` の形と係数) から (`after` の形と係数) へ差し替えたとき、出力が古い音から新しい音へ
+/// 10 ms で線形に変わり、再生が止まらず位置が飛ばないこと。
+fn assert_switch(
+    scene: &Scene,
+    before: (CompareRoute, TrackMix),
+    after: (CompareRoute, TrackMix),
+) -> Vec<f32> {
+    let label = format!(
+        "{} Hz x{}: {:?} -> {:?}",
+        scene.rate, scene.channels, before.0, after.0
+    );
+    // 補正前の流れが新しく現れるときは、切り替えの位置から読み始める。 すでに流れているときは、続きから。
+    let new_start = if before.0 == CompareRoute::Off {
+        SWITCH_AT
+    } else {
+        0
+    };
+    let old = expected_output(scene, before.0, before.1, 0);
+    let new = expected_output(scene, after.0, after.1, new_start);
+
+    let mut rig = Rig::new(48000, vec![scene_track(scene, before.0, before.1)]);
+    rig.play(0);
+    rig.read(SWITCH_AT);
+    rig.swap(vec![scene_track(scene, after.0, after.1)]);
+    assert!(rig.is_playing(), "{label}: stopped");
+    assert_eq!(rig.position(), SWITCH_AT as u64, "{label}: position jumped");
+    let out = rig.read(AFTER_FRAMES);
+    assert!(rig.is_playing(), "{label}: stopped");
+    assert_eq!(
+        rig.position(),
+        (SWITCH_AT + AFTER_FRAMES) as u64,
+        "{label}: position"
+    );
+    for (name, actual, old, new) in [
+        ("left", left(&out), &old.0, &new.0),
+        ("right", right(&out), &old.1, &new.1),
+    ] {
+        for t in 0..AFTER_FRAMES {
+            let expected = match t {
+                0 => old[t],
+                480.. => new[t],
+                _ => {
+                    let ratio = t as f32 / 480.0;
+                    old[t] * (1.0 - ratio) + new[t] * ratio
+                }
+            };
+            assert!(
+                (actual[t] - expected).abs() <= TOLERANCE,
+                "{label}: {name} frame {t}: {} vs {expected} (old {}, new {})",
+                actual[t],
+                old[t],
+                new[t]
+            );
+        }
+    }
+    out
+}
+
+const ALL_CHANGES: [(CompareRoute, CompareRoute); 6] = [
+    (CompareRoute::Off, CompareRoute::Overlay),
+    (CompareRoute::Overlay, CompareRoute::Off),
+    (CompareRoute::Overlay, CompareRoute::Split),
+    (CompareRoute::Split, CompareRoute::Overlay),
+    (CompareRoute::Off, CompareRoute::Split),
+    (CompareRoute::Split, CompareRoute::Off),
+];
+
+fn assert_every_change(scene: &Scene, before: TrackMix, after: TrackMix) {
+    for (from, to) in ALL_CHANGES {
+        assert_switch(scene, (from, before), (to, after));
+    }
+}
+
+#[test]
+fn a4_a_route_change_blends_the_old_and_new_outputs_linearly() {
+    let mix = scene_mix(0.5, 0.25);
+    assert_every_change(&scene(48000, 1), mix, mix);
+}
+
+#[test]
+fn a4_a_route_change_of_a_resampled_track_blends_the_old_and_new_outputs_linearly() {
+    let mix = scene_mix(0.5, 0.25);
+    assert_every_change(&scene(44100, 1), mix, mix);
+}
+
+#[test]
+fn a4_a_route_change_of_a_stereo_track_blends_the_old_and_new_outputs_linearly() {
+    let mix = scene_mix(0.5, 0.25);
+    assert_every_change(&scene(48000, 2), mix, mix);
+    assert_every_change(&scene(44100, 2), mix, mix);
+}
+
+#[test]
+fn a4_a_route_change_together_with_a_gain_change_blends_each_side_with_its_own_gains() {
+    for rate in [48000, 44100] {
+        assert_every_change(&scene(rate, 1), scene_mix(0.5, 0.25), scene_mix(0.75, 1.0));
+    }
+}
+
+#[test]
+fn a4_the_first_frame_is_the_old_output_and_the_frames_from_the_length_on_are_the_new_output() {
+    let scene = scene(48000, 1);
+    let mix = scene_mix(0.5, 0.25);
+    let out = assert_switch(
+        &scene,
+        (CompareRoute::Off, mix),
+        (CompareRoute::Overlay, mix),
+    );
+    let old = expected_output(&scene, CompareRoute::Off, mix, 0);
+    let new = expected_output(&scene, CompareRoute::Overlay, mix, SWITCH_AT);
+    // 古い音は補正後だけで、補正前は 0 を足さない。 ビット単位で同じ。
+    assert_eq!(bits(&left(&out)[..1]), bits(&old.0[..1]));
+    assert_eq!(bits(&right(&out)[..1]), bits(&old.1[..1]));
+    // 480 フレーム目以降は新しい音だけ。 比較なしと同じ足し方 (補正後、補正前の順) なので、ビット単位で同じ。
+    assert_eq!(bits(&left(&out)[480..]), bits(&new.0[480..]));
+    assert_eq!(bits(&right(&out)[480..]), bits(&new.1[480..]));
+}
+
+#[test]
+fn a4_a_resampled_split_track_that_is_muted_and_unmuted_sounds_in_both_channels_again() {
+    let split = |gain: f32| {
+        let mut split = resampled_overlay(gain);
+        split.compare = CompareRoute::Split;
+        split
+    };
+    let mut stuck = Vec::new();
+    // 再生位置を変えて、切り替えの窓が入力のどこで終わっても、切り替えが終わり、次のスナップショットが採用されること。
+    for k in 0..40 {
+        let mut rig = Rig::new(48000, vec![split(1.0)]);
+        rig.play(0);
+        rig.read(3000 + k * 37);
+        rig.swap(vec![split(0.0)]);
+        rig.read(4096);
+        assert!(rig.engine.switch.is_none(), "{k}: the mute did not finish");
+        rig.swap(vec![split(1.0)]);
+        let out = rig.read(4096);
+        // 左は補正前 (0.25)、右は補正後 (0.5)。
+        let (lefts, rights) = (left(&out), right(&out));
+        if (lefts[4000] - 0.25).abs() > 1e-3 || (rights[4000] - 0.5).abs() > 1e-3 {
+            stuck.push((k, lefts[4000], rights[4000]));
+        }
+        assert!(
+            rig.engine.switch.is_none(),
+            "{k}: the unmute did not finish"
+        );
+    }
+    assert!(stuck.is_empty(), "unmute not adopted at {stuck:?}");
+}
+
+#[test]
+fn a4_changing_only_the_split_flag_of_off_tracks_does_not_switch() {
+    // 比較なしのとき、左右で比較の切り替えで作り直したスナップショットは、どのトラックも `Off` で中身も同じ。
+    let off = |samples: Vec<f32>| with_mix(mono_track(1, samples), scene_mix(0.5, 0.25));
+    let samples = ramp(3000, 0.0003);
+    let rebuilt = off(samples.clone());
+    assert!(!rebuilt.needs_crossfade(&off(samples.clone())));
+    let mut rig = Rig::new(48000, vec![off(samples.clone())]);
+    rig.play(0);
+    let mut out = rig.read(700);
+    rig.swap(vec![rebuilt]);
+    assert!(rig.engine.switch.is_none(), "a switch started");
+    out.extend(rig.read(1000));
+    let mut reference = Rig::new(48000, vec![off(samples)]);
+    reference.play(0);
+    let expected = reference.read(700 + 1000);
+    assert_eq!(bits(&out), bits(&expected));
+}
+
+#[test]
+fn a4_the_uncorrected_resampler_of_a_removed_stream_is_released_when_the_switch_ends() {
+    let scene = scene(44100, 1);
+    let mix = scene_mix(0.5, 0.25);
+    let mut rig = Rig::new(48000, vec![scene_track(&scene, CompareRoute::Overlay, mix)]);
+    rig.play(0);
+    rig.read(SWITCH_AT);
+    assert_eq!(rig.engine.bank.active_count(), 2);
+    rig.swap(vec![scene_track(&scene, CompareRoute::Off, mix)]);
+    // 補正前の流れは、切り替えの間は消えていく音のために残す。
+    assert!(rig.engine.switch.is_some());
+    assert_eq!(rig.engine.bank.active_count(), 2);
+    rig.read(AFTER_FRAMES);
+    assert!(rig.engine.switch.is_none());
+    assert_eq!(rig.engine.bank.active_count(), 1);
+}
+
+#[test]
+fn a4_the_uncorrected_resampler_of_a_removed_stream_is_released_when_nothing_is_playing() {
+    let scene = scene(44100, 1);
+    let mix = scene_mix(0.5, 0.25);
+    let mut rig = Rig::new(48000, vec![scene_track(&scene, CompareRoute::Overlay, mix)]);
+    assert_eq!(rig.engine.bank.active_count(), 2);
+    rig.swap(vec![scene_track(&scene, CompareRoute::Off, mix)]);
+    assert!(rig.engine.switch.is_none());
+    assert_eq!(rig.engine.bank.active_count(), 1);
+}

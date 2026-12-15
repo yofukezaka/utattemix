@@ -3092,3 +3092,74 @@ fn a3_toggling_only_the_split_while_nothing_is_compared_keeps_the_output_bit_for
     let bits = |values: &[f32]| -> Vec<u32> { values.iter().map(|v| v.to_bits()).collect() };
     assert_eq!(bits(&out), bits(&plain));
 }
+
+#[test]
+fn a4_switching_the_compare_target_while_playing_fades_without_a_step_and_keeps_playing() {
+    // 比較なしのまま 6144 フレーム読んだ出力 (補正後だけ)。 同じ音源を補正前の流れでも読むので、重ねると 2 倍になる。
+    let plain = {
+        let mut rig = Rig::new();
+        rig.session.set_sample_rate(RateChoice::Fixed(48000));
+        rig.pump();
+        rig.load(
+            TrackRole::CoverVocal,
+            44100,
+            &vox_testkit::sine(44100, 1000.0, 0.5, 44100),
+        );
+        rig.session.play();
+        (0..24).flat_map(|_| rig.read(256)).collect::<Vec<f32>>()
+    };
+    let mut rig = Rig::new();
+    rig.session.set_sample_rate(RateChoice::Fixed(48000));
+    rig.pump();
+    rig.load(
+        TrackRole::CoverVocal,
+        44100,
+        &vox_testkit::sine(44100, 1000.0, 0.5, 44100),
+    );
+    rig.session.play();
+    let mut out: Vec<f32> = (0..8).flat_map(|_| rig.read(256)).collect();
+    // 再生中に、補正前を重ねる。
+    rig.session.set_compare_target(CompareTarget::Uncorrected);
+    rig.pump();
+    out.extend((0..8).flat_map(|_| rig.read(256)));
+    assert!(rig.session.is_playing());
+    // 再生中に、補正前をやめる。
+    rig.session.set_compare_target(CompareTarget::None);
+    rig.pump();
+    out.extend((0..8).flat_map(|_| rig.read(256)));
+    assert!(rig.session.is_playing());
+    assert_eq!(rig.session.playhead_frames(), 6144);
+
+    // 比較の前は、補正後だけの出力とビット単位で同じ。
+    let bits = |values: &[f32]| -> Vec<u32> { values.iter().map(|v| v.to_bits()).collect() };
+    assert_eq!(bits(&out[..2048]), bits(&plain[..2048]));
+    // 振幅 0.5 の 1 kHz の正弦波は、隣り合うフレームの差が最大でも 0.5 × 2π × 1000 ÷ 48000 ≒ 0.0654。 2 倍になる
+    // 間も、段差なく (差が 2 倍の 0.131 を超えずに) 変わる。
+    for (index, pair) in out.windows(2).enumerate() {
+        assert!(
+            (pair[1] - pair[0]).abs() < 0.14,
+            "step at {index}: {} -> {}",
+            pair[0],
+            pair[1]
+        );
+    }
+    // 切り替えが終わった後は、重ねている間は 2 倍、やめた後は補正後だけの出力に戻る。 補正前の流れのリサンプラーは、
+    // 切り替えの位置から読み始める (ソースのフレームに丸めるので、続きのリサンプラーとの位置の差は 0.5 ソースフレーム
+    // 以下。 1 kHz・振幅 0.5 では 0.036 以下の差)。
+    for index in 2048 + 600..4096 {
+        assert!(
+            (out[index] - plain[index] * 2.0).abs() < 0.04,
+            "overlay {index}: {} vs {}",
+            out[index],
+            plain[index] * 2.0
+        );
+    }
+    for index in 4096 + 600..6144 {
+        assert!(
+            (out[index] - plain[index]).abs() < 2e-3,
+            "off {index}: {} vs {}",
+            out[index],
+            plain[index]
+        );
+    }
+}
