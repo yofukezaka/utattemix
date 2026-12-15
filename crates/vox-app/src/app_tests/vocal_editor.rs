@@ -32,7 +32,7 @@ use crate::lower_pane::LowerTab;
 pub(super) const RATE: u32 = 48000;
 const HOP: u32 = 240;
 /// 縦の表示位置 (40 px × 22 段)。
-const SCROLL_NOTCHES: i32 = 22;
+pub(super) const SCROLL_NOTCHES: i32 = 22;
 
 const KEY_WHITE: Color32 = Color32::from_rgb(0x2A, 0x2F, 0x3A);
 const KEY_BLACK: Color32 = Color32::from_rgb(0x14, 0x16, 0x1B);

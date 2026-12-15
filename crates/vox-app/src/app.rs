@@ -22,6 +22,7 @@ use crate::audio_settings_window::AudioSettingsWindow;
 use crate::auto_correction::{self, CorrectionRequest, CorrectionResult, CorrectionStrength};
 use crate::auto_correction_section::{self, AUTO_CORRECTION_SECTION_HEIGHT};
 use crate::cache_settings_window::CacheSettingsWindow;
+use crate::correction_result::correction_applied;
 use crate::edit_tool::ToolMachine;
 use crate::error_window::ErrorWindow;
 use crate::file_dialog::{FileDialog, RfdFileDialog};
@@ -924,6 +925,8 @@ impl VoxApp {
             return;
         };
         let band = self.note_select.tool_mut().band();
+        // 補正の済み (チェックを描くか。 ホバーの文の補正後の形も同じ値を使う)。 描くフレームごとに 1 回求める
+        let applied = correction_applied(&document, track.id);
         // 音符の位置を秒にするには、ソースのサンプルレートがいる。 ソースがなければ、音符もカーブも描かない
         let source = self.session.registry().get(&track.source);
         let frames = analysis.and_then(|analysis| self.session.analysis_frames(&analysis.frames));
@@ -947,6 +950,7 @@ impl VoxApp {
                 analysis: analysis_view,
                 selected: self.selection.notes.ids(),
                 band,
+                check_key: applied.then(|| document.key()),
             },
         );
     }

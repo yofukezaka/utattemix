@@ -13,10 +13,12 @@ use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Mesh, Painter, P
 use eframe::egui::{Stroke, StrokeKind};
 use eframe::emath::GuiRounding as _;
 use vox_core::{
-    AnalysisFrames, Cents, FrameClass, FrameCount, Note, NoteId, Seconds, SourceFrame, TrackFrame,
-    TrackTimebase, VocalAnalysis, phrase_render_range, target_pitch_curve_in,
+    AnalysisFrames, Cents, FrameClass, FrameCount, MusicalKey, Note, NoteId, Seconds, SourceFrame,
+    TrackFrame, TrackTimebase, VocalAnalysis, phrase_render_range, target_pitch_curve_in,
 };
 
+use crate::correction_result::shows_check;
+use crate::theme;
 use crate::time_axis::TimeAxis;
 use crate::vocal_editor::{PitchAxis, thin_curve};
 
@@ -102,12 +104,14 @@ const LOUDNESS_GRAPH_ALPHA: u8 = 158;
 const MANUAL_LINE_COLOR: Color32 = Color32::from_rgba_unmultiplied_const(0xFF, 0xFF, 0xFF, 153);
 const MANUAL_LINE_HEIGHT: f32 = 2.0;
 
-/// 補正で動いた音符の元の位置 (`center.base`) の線。 淡い灰青 `#C8CCD6` の不透明度 0.5 (255 × 0.5 = 127.5 → 128) の
-/// 1 px の実線。 音符の橙・ピッチカーブの薄い橙・無音の灰色・手で直した印の白・選択の青のどれとも違う色で、
-/// 横は本体と同じ範囲、縦は元の位置の高さ (画素の中心に合わせる)。 表示だけで、当たり判定には入れない。
-pub(crate) const ORIGINAL_POSITION_COLOR: Color32 =
-    Color32::from_rgba_unmultiplied_const(0xC8, 0xCC, 0xD6, 0x80);
-pub(crate) const ORIGINAL_POSITION_WIDTH: f32 = 1.0;
+/// 半音に合った音符の左端のチェック。 色は `theme::DONE_GREEN` の開いた折れ線 3 点で、線の太さ 2 px、幅 9 px・高さ 7 px。
+/// 本体の左端から `CHECK_PADDING_LEFT` の余白をあけ、本体の縦の中央にそろえる。 表示だけで、当たり判定には入れない。
+const CHECK_PADDING_LEFT: f32 = 3.0;
+const CHECK_WIDTH: f32 = 9.0;
+const CHECK_HEIGHT: f32 = 7.0;
+const CHECK_STROKE_WIDTH: f32 = 2.0;
+/// チェックの折れ曲がる点 (下の点) の、左端の点からの距離 (x)。
+const CHECK_FOOT_OFFSET: f32 = 3.5;
 
 /// 無声区間の帯。 領域の下端から 4 px 上に、高さ 12 px、角の丸み 3 px、斜線は 2 px の線と 3 px の間。
 const BAND_BOTTOM_MARGIN: f32 = 4.0;
@@ -154,6 +158,9 @@ pub struct VocalEditorView<'a> {
     pub selected: &'a BTreeSet<NoteId>,
     /// 範囲のドラッグの四角 (画面の座標。 ドラッグの最中だけ `Some`)。 右の領域で切って描く。
     pub band: Option<Rect>,
+    /// 補正の済みなら `Some(ドキュメントの今のキー)`。 半音に合った音符の左端にチェックを描く。 補正の済みでないなら `None`
+    /// (チェックを描かない)。
+    pub check_key: Option<Option<MusicalKey>>,
 }
 
 impl<'a> VocalEditorView<'a> {
@@ -194,7 +201,6 @@ pub fn paint(ui: &egui::Ui, view: &VocalEditorView<'_>) {
             paint_unvoiced_bands(&painter, view, analysis, frames);
         }
         paint_notes(&painter, view, analysis);
-        paint_original_position_lines(&painter, view, analysis);
         if view.show_curve
             && let Some(frames) = analysis.frames
         {
@@ -498,10 +504,9 @@ fn paint_loudness_graph(
 }
 
 /// 音符: 有効なタイミングの x の範囲、有効な中心音高の y を中心にした高さ 16 px の角の丸い四角。
-/// 音符ごとに、塗り (輪郭なし)、手で直した線 (`paint_manual_line`)、輪郭の順に描く。 輪郭は、選んだ音符なら 2 px の選択色の実線
+/// 音符ごとに、塗り (輪郭なし)、手で直した線 (`paint_manual_line`)、輪郭、半音に合った音符のチェック (`paint_check`) の順に描く。 輪郭は、選んだ音符なら 2 px の選択色の実線
 /// (信頼度の低い音符も破線をやめる)、無音の音符なら灰色の 1 px の実線、信頼度の低い音符なら破線、それ以外は 1 px の実線。
-/// 無音の音符は、灰色の塗りと灰色の実線の輪郭で描く。 補正で動いた音符の元の位置の線は、ここでは描かず、すべての音符のあとに
-/// `paint_original_position_lines` が描く。
+/// 無音の音符は、灰色の塗りと灰色の実線の輪郭で描く。
 fn paint_notes(painter: &Painter, view: &VocalEditorView<'_>, analysis: &AnalysisView<'_>) {
     let timebase = &analysis.timebase;
     let radius = CornerRadius::same(NOTE_RADIUS);
@@ -569,56 +574,34 @@ fn paint_notes(painter: &Painter, view: &VocalEditorView<'_>, analysis: &Analysi
                 painter.extend(Shape::dashed_line(&path, outline, DASH_LENGTH, DASH_GAP));
             }
         }
+        if let Some(key) = view.check_key
+            && shows_check(note, key)
+        {
+            paint_check(painter, note_body_rect(&view.geometry(), timebase, note));
+        }
     }
 }
 
-/// 補正で動いた音符か (元の位置の線を描く音符)。 `center.manual` がなく、`center.auto` があり、`center.auto` が `center.base` と
-/// 違う (`f64` の `!=`)。 補正の後に手で動かした音符 (`center.manual` と `center.auto` の両方を持つ) は、補正で動いた音符に入れない。
-pub(crate) fn moved_by_correction(note: &Note) -> bool {
-    note.center.manual.is_none()
-        && note
-            .center
-            .auto
-            .is_some_and(|auto| auto != note.center.base)
-}
-
-/// 補正で動いた音符 (`moved_by_correction`) の元の位置 (`center.base`) を、細い線で描く。 音符 (塗り、手で直した線、輪郭) のあと、
-/// ピッチカーブの前に描く (元の位置が本体と重なっても線が見え、カーブは隠さない)。
-/// 横は本体と同じ範囲 (`note_body_rect` を画素の境に丸めた左右。 領域で切らず、はみ出す部分は `painter` の切る範囲 = 音符の領域で切る。 領域と
-/// 横に重ならない音符は描かない)、縦は `center.base` の高さを画素の中心に合わせた y (領域と縦に重ならないときは描かない)。
-/// 無音・選択・信頼度の低さ・手で直した線に関わらず描く。 表示だけで、当たり判定 (`note_body_rect`) には入れない。
-fn paint_original_position_lines(
-    painter: &Painter,
-    view: &VocalEditorView<'_>,
-    analysis: &AnalysisView<'_>,
-) {
-    let area = view.area;
-    let geometry = view.geometry();
-    let stroke = Stroke::new(ORIGINAL_POSITION_WIDTH, ORIGINAL_POSITION_COLOR);
-    for note in analysis
-        .analysis
-        .phrases
-        .iter()
-        .flat_map(|phrase| phrase.notes())
-        .filter(|note| moved_by_correction(note))
-    {
-        // 手で直した線 (`paint_manual_line`) と同じく、本体を画素の境に丸めてから左右の端を使う
-        let body = note_body_rect(&geometry, &analysis.timebase, note)
-            .round_to_pixels(painter.pixels_per_point());
-        if body.right() <= area.left() || body.left() >= area.right() {
-            continue;
-        }
-        let y = painter
-            .round_to_pixel_center(area.top() + view.axis.cents_to_y(note.center.base) as f32);
-        let half = ORIGINAL_POSITION_WIDTH / 2.0;
-        if !overlaps_vertically(area, y - half, y + half) {
-            continue;
-        }
-        painter.line_segment(
-            [Pos2::new(body.left(), y), Pos2::new(body.right(), y)],
-            stroke,
-        );
+/// 半音に合った音符の左端に、チェックを描く (`view.check_key` が `Some` で、`shows_check` が真の音符)。 本体 (`note_body_rect`。
+/// 領域で切らない) の範囲に、`painter` の切る範囲 (音符の領域) との共通部分で切って描く。 切る範囲が空 (幅や高さが 0 以下) なら描かない。
+/// 点は、本体の左端 L・縦の中央 C から `(L+3, C)`、`(L+6.5, C+3.5)`、`(L+12, C−3.5)`。
+fn paint_check(painter: &Painter, body: Rect) {
+    let clip = body.intersect(painter.clip_rect());
+    if !clip.is_positive() {
+        return;
     }
+    let left = body.left() + CHECK_PADDING_LEFT;
+    let center_y = body.center().y;
+    let foot = Pos2::new(left + CHECK_FOOT_OFFSET, center_y + CHECK_HEIGHT / 2.0);
+    let points = vec![
+        Pos2::new(left, center_y),
+        foot,
+        Pos2::new(left + CHECK_WIDTH, center_y - CHECK_HEIGHT / 2.0),
+    ];
+    painter.with_clip_rect(clip).add(PathShape::line(
+        points,
+        Stroke::new(CHECK_STROKE_WIDTH, theme::DONE_GREEN),
+    ));
 }
 
 /// 手で直した音符 (`Note::has_manual_edit`) の本体の下端の内側に、白い半透明の線を描く。 塗りのあと、輪郭の前に描く。
@@ -1091,41 +1074,6 @@ mod tests {
         assert_eq!(rect.right(), 10200.0);
         assert_eq!(rect.height(), 16.0);
         assert_eq!(rect.center().y, 971.5);
-    }
-
-    /// `base` 6000 セントの音符に、`auto`・`manual` を入れたもの。
-    fn note_with_layers(auto: Option<f64>, manual: Option<f64>) -> Note {
-        let mut note = note_at(48000, 24000, 6000.0);
-        note.center.auto = auto.map(Cents);
-        note.center.manual = manual.map(Cents);
-        note
-    }
-
-    #[test]
-    fn moved_by_correction_requires_auto_differing_from_base_without_manual() {
-        // (auto, manual, 結果)
-        let cases = [
-            (None, None, false),
-            (Some(6000.0), None, false),
-            (Some(6020.0), None, true),
-            (Some(5980.0), None, true),
-            (Some(6020.0), Some(6100.0), false),
-            (None, Some(6100.0), false),
-        ];
-        for (auto, manual, expected) in cases {
-            assert_eq!(
-                moved_by_correction(&note_with_layers(auto, manual)),
-                expected,
-                "auto {auto:?}、manual {manual:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn moved_by_correction_is_true_for_a_muted_note_with_auto_differing_from_base() {
-        let mut note = note_with_layers(Some(6020.0), None);
-        note.muted = true;
-        assert!(moved_by_correction(&note));
     }
 
     /// 4 頂点が `expected` と 1e-4 以内で一致するか。

@@ -1244,3 +1244,50 @@ fn l7_line_touching_the_bottom_of_the_note_area_is_hidden_at_pixels_per_point_2(
         }
     }
 }
+
+// ---- BL3 (f063 から移した): 補正だけの音符には手で直した線がない ----
+
+/// 識別子 1、x 100〜200、base 6000 セントで `auto` が 6100 セントの音符 (信頼度 1.0)。
+fn auto_only_note() -> vox_core::Note {
+    let mut auto_only = note(1, 48000, 48000, 6000.0, 1.0);
+    auto_only.center.auto = Some(Cents(6100.0));
+    auto_only
+}
+
+#[test]
+fn bl3_auto_only_note_has_no_manual_mark_until_manual_is_added() {
+    let mut fixture = Fixture::vocal_fixture("bl3");
+    fixture.install_analysis(
+        vec![auto_only_note()],
+        Some(frames_with_loudness(|_| -30.0)),
+    );
+    // auto だけ: 手で直した線がない
+    assert_eq!(fixture.line_rects(), Vec::<Rect>::new());
+
+    // 同じ音符に manual を加えた版を入れる: 手で直した線が出る
+    let mut with_manual = auto_only_note();
+    with_manual.center.manual = Some(Cents(6100.0));
+    fixture.install_analysis(vec![with_manual], Some(frames_with_loudness(|_| -30.0)));
+    let rects = fixture.line_rects();
+    assert_eq!(rects.len(), 1, "{rects:?}");
+    assert!(near(rects[0].left(), 100.0), "{rects:?}");
+}
+
+#[test]
+fn bl3_applying_a_manual_pitch_edit_adds_the_mark() {
+    // 画面の操作に近い経路 (コマンド) でも同じ: auto の音符に手で音高を直すと、手で直した線が出る
+    let mut fixture = Fixture::vocal_fixture("bl3-command");
+    fixture.install_analysis(
+        vec![auto_only_note()],
+        Some(frames_with_loudness(|_| -30.0)),
+    );
+    assert_eq!(fixture.line_rects(), Vec::<Rect>::new());
+    let track = fixture.track_id(0);
+    let applied = fixture.session_mut().apply(Command::SetNoteCenters {
+        track,
+        centers: vec![(NoteId(1), Cents(6200.0))],
+    });
+    assert!(applied, "音高を手で直せた");
+    fixture.harness.run();
+    assert_eq!(fixture.line_rects().len(), 1);
+}
