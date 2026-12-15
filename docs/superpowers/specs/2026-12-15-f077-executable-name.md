@@ -29,7 +29,7 @@
 ### ログの絞り込み
 
 - vox-app のモジュールは bin のターゲットのクレートなので、tracing の出来事の既定のターゲット (モジュールのパス) の先頭は、bin のターゲットの名前になる。 名前を `utattemix` にすると、vox-app のログ (`crates/vox-app/src/startup.rs` 42・47 行の起動と終了、`crates/vox-app/src/error_window.rs` 19 行のエラーの表示) のターゲットは `vox_app::...` から `utattemix::...` に変わる
-- ログの購読者は、ターゲットが `vox_core` と `vox_app` で始まる INFO 以上の出来事だけを書く (`crates/vox-core/src/logging.rs` 280〜283 行の `Targets`)。 このままでは vox-app のログが書かれなくなる
+- ログの購読者は、ターゲットが `vox_core` と `vox_app` で始まる INFO 以上の出来事だけを書く (`crates/vox-core/src/logging.rs` 280〜283 行の `Targets`)。 既定のターゲットが `module_path!()` であることと、`Targets` が前方一致で絞ることの出典は、design doc の `### 外部クレートの裏取り` (tracing 0.1.44、tracing-core 0.1.36、tracing-subscriber 0.3.23) とする。 このままでは vox-app のログが書かれなくなる
 - vox-core の `Targets` に、ターゲット `utattemix` を INFO 以上で加える。 vox-app のテストの中の出来事 (`crates/vox-app/src/app_tests/logging.rs` 67 行など) も同じターゲットになるので、テストを変えずに書かれる。 vox-app の各出来事に `target:` を明示する案は、テストの中の出来事にも書き足す必要があり、今後足すログでも書き忘れが起きるので採らない
 - `vox_app` のターゲットは `Targets` に残す。 vox-core のログのテスト (`crates/vox-core/src/logging_tests.rs` 764〜777 行) が `target: "vox_app::startup"` の出来事で絞り込みを確かめており、消すとそのテストの期待値が変わるため (R1)
 - ログのファイルの行に出るターゲットの文字列は `utattemix::...` になる。 ログの置き場所・ファイル名・上限は変えない
