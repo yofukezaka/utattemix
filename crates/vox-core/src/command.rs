@@ -2648,6 +2648,48 @@ mod tests {
     }
 
     #[test]
+    fn update_transaction_from_base_ignores_the_path_through_100_percent() {
+        // 音符 1 は揺れの手動値 50% だけを手で直した値に持ち、補正の値と補正の保留の印がある
+        let mut analysis = sc_analysis(&[(1, 0.5)], &[]);
+        let mut first = analysis.phrases[0].notes().to_vec();
+        first[0].center.auto = Some(Cents(5900.0));
+        first[0].pitch_correction_held = true;
+        let rebuilt = Phrase::new(first);
+        assert!(rebuilt.is_some());
+        analysis.phrases[0] = Arc::new(rebuilt.unwrap());
+
+        let tmp = crate::test_support::TempDir::new("fromBase");
+        let path = tmp.write(
+            "source.wav",
+            &vox_testkit::wav_pcm16(1, 48000, &[0i16; 1000]),
+        );
+        let mut session = crate::Session::new(crate::test_support::config(tmp.cache_dir()));
+        crate::test_support::load_and_wait(&mut session, TrackRole::CoverVocal, &path);
+        let source = session.document().tracks()[0].source;
+        let doc = Document::new().with_track_added(TrackRole::CoverVocal, source, "a".to_string());
+        let doc = doc.with_track_analysis(T1, Some(analysis));
+        assert!(doc.is_some());
+        session.reset_for_test(doc.unwrap());
+        let before = session.history_len();
+
+        // 50% → 100% → 150% の経路で動かしても、150% の結果は 50% → 150% と同じ (印が残る)
+        assert!(session.begin_transaction());
+        session.update_transaction_from_base(set_scale(NoteScaleKind::Modulation, &[1], 1.0));
+        assert!(!note_of(session.document(), 1).pitch_correction_held);
+        session.update_transaction_from_base(set_scale(NoteScaleKind::Modulation, &[1], 1.5));
+        let drafted = note_of(session.document(), 1);
+        assert_eq!(drafted.modulation_scale.manual, Some(1.5));
+        assert!(drafted.pitch_correction_held);
+        assert_eq!(drafted.effective_center(), Cents(6000.0));
+
+        // 基の版と同じ値に戻すと、仮の版も基の版に戻り、履歴を積まない
+        session.update_transaction_from_base(set_scale(NoteScaleKind::Modulation, &[1], 0.5));
+        assert_eq!(session.document(), session.committed_document());
+        assert!(!session.commit_transaction());
+        assert_eq!(session.history_len(), before);
+    }
+
+    #[test]
     fn va6_zero_scale_matches_the_scaled_fixture() {
         // psola_quality.rs の R3 は、`scaled(note, 0.0, 1.0)` / `scaled(note, 1.0, 0.0)` の音符
         // (`manual` が `Some(0.0)`) で、変換後の F0 が目標に従うことを確かめている

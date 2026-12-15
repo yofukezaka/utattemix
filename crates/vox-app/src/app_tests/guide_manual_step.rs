@@ -10,8 +10,8 @@ use egui::accesskit::{Role, Toggled};
 use vox_core::{AnalysisFrames, Cents, FrameClass, NoteId, NoteScaleKind, PitchMarks, SourceFrame};
 use vox_render::{PhraseRenderInput, PsolaRenderer, RenderedSegment, VoiceRenderer};
 
-use super::note_selection::{at, three_notes_fixture};
-use super::vocal_editor::RATE;
+use super::note_selection::{at, note_c, three_notes_fixture};
+use super::vocal_editor::{RATE, note_a, note_b};
 use super::*;
 use crate::inspector::SliderLayout;
 use crate::theme;
@@ -437,6 +437,36 @@ fn dg7_dragging_the_guide_slider_sets_the_scale_with_one_history_step() {
     assert_eq!(fixture.modulation_of(1), None);
     assert_eq!(fixture.modulation_of(2), None);
     assert_eq!(fixture.history(), history);
+}
+
+#[test]
+fn dg7_dragging_the_guide_slider_through_100_keeps_the_hold_of_a_held_note() {
+    // 音符 A (base 6000) は、補正の値 5900 と補正の保留の印を持ち、手で直した値は揺れの 50% だけ
+    let mut held = note_a();
+    held.modulation_scale.manual = Some(0.5);
+    held.center.auto = Some(Cents(5900.0));
+    held.pitch_correction_held = true;
+    let mut fixture = Fixture::vocal_fixture("dg7-held");
+    fixture.install_analysis(vec![held, note_b(), note_c()], None);
+    fixture.click_row(0);
+    fixture.select_notes_for_scale(&[1], Some(1));
+    let history = fixture.history();
+
+    // 1 回のドラッグで 50% → 100% → 150%
+    let start = fixture.guide_slider_at(50.0);
+    let middle = fixture.guide_slider_at(100.0);
+    let end = fixture.guide_slider_at(150.0);
+    fixture.press_with(start, NONE);
+    fixture.move_to(middle);
+    fixture.move_to(end);
+    fixture.release_with(end, NONE);
+    fixture.harness.run();
+
+    let note = fixture.scale_note(1);
+    assert_eq!(note.modulation_scale.manual, Some(1.5));
+    assert!(note.pitch_correction_held, "100% を通っても印が残る");
+    assert_eq!(note.effective_center(), Cents(6000.0));
+    assert_eq!(fixture.history(), history + 1);
 }
 
 /// 渡された音符の (識別子, 揺れの倍率の有効値) を記録して、`PsolaRenderer` に任せるレンダラー。

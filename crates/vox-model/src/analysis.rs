@@ -159,7 +159,7 @@ impl Note {
 
     /// 解析し直し (`ApplyAnalysis`) で補正の値 (`center.auto`) を残す音符か。 `curve_override` が値を持つなら真。
     /// お手本なしのピッチ補正の取り消しはすべての音符の値を消すので、この関数を使わない。
-    pub fn keeps_pitch_correction_on_clear(&self) -> bool {
+    pub fn keeps_pitch_correction_on_reanalysis(&self) -> bool {
         self.curve_override.is_some()
     }
 }
@@ -1322,12 +1322,12 @@ mod tests {
 
     #[test]
     fn keeps_on_clear_only_with_a_curve() {
-        assert!(!note1().keeps_pitch_correction_on_clear());
+        assert!(!note1().keeps_pitch_correction_on_reanalysis());
         let curve = Note {
             curve_override: Some(sample_curve()),
             ..note1()
         };
-        assert!(curve.keeps_pitch_correction_on_clear());
+        assert!(curve.keeps_pitch_correction_on_reanalysis());
         // 手で音高を直した・無音でも、描いたカーブがなければ残さない
         let manual = Note {
             center: Layered {
@@ -1336,17 +1336,17 @@ mod tests {
             },
             ..note1()
         };
-        assert!(!manual.keeps_pitch_correction_on_clear());
+        assert!(!manual.keeps_pitch_correction_on_reanalysis());
         let muted = Note {
             muted: true,
             ..note1()
         };
-        assert!(!muted.keeps_pitch_correction_on_clear());
+        assert!(!muted.keeps_pitch_correction_on_reanalysis());
         // 手で直した上に描いたカーブがあれば残す
         let manual_with_curve = Note {
             curve_override: Some(sample_curve()),
             ..manual
         };
-        assert!(manual_with_curve.keeps_pitch_correction_on_clear());
+        assert!(manual_with_curve.keeps_pitch_correction_on_reanalysis());
     }
 }

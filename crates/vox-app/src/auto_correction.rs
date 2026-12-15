@@ -221,7 +221,7 @@ mod tests {
 
     #[test]
     fn apply_and_clear_conditions() {
-        // 全体の補正: 対象と対象でない音符の合計が 0 のとき偽、1 のとき真
+        // 全体の補正: 音符が 0 個のとき偽、1 個以上のとき真
         assert!(!can_apply(counts(0, 0, 0)));
         assert!(can_apply(counts(1, 0, 0)));
         assert!(can_apply(counts(1, 1, 0)));

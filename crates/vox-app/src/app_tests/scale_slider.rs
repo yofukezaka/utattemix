@@ -125,7 +125,7 @@ impl Fixture {
             .is_disabled()
     }
 
-    fn scale_note(&self, id: u64) -> vox_core::Note {
+    pub(super) fn scale_note(&self, id: u64) -> vox_core::Note {
         let track = &self.session().document().tracks()[0];
         let found = track.analysis.as_ref().and_then(|analysis| {
             analysis
@@ -364,6 +364,87 @@ fn va4_a_drag_that_ends_at_the_same_value_pushes_no_step() {
     assert_eq!(fixture.modulation_of(1), Some(1.5));
     assert_eq!(fixture.history(), history, "値が変わらなければ積まない");
     assert!(!fixture.session().in_transaction());
+}
+
+/// 音符 A (base 6000) を、補正の値 (auto) 5900 を持つ補正の保留の印のある音符にし、揺れの手動値を 50% にした場面。
+/// 手で直した値は揺れだけなので、揺れを 100% にすると印が外れる。
+fn held_modulated_a_fixture(label: &str) -> Fixture {
+    let mut held = note_a();
+    held.modulation_scale.manual = Some(0.5);
+    held.center.auto = Some(vox_core::Cents(5900.0));
+    held.pitch_correction_held = true;
+    let mut fixture = Fixture::vocal_fixture(label);
+    fixture.install_analysis(vec![held, note_b(), note_c()], None);
+    fixture.click_row(0);
+    fixture.show_detail();
+    fixture.select_notes_for_scale(&[1], Some(1));
+    fixture
+}
+
+#[test]
+fn h1_dragging_the_slider_through_100_keeps_the_hold_of_a_held_note() {
+    let mut fixture = held_modulated_a_fixture("h1-through-100");
+    let history = fixture.history();
+
+    // 1 回のドラッグで 50% → 100% → 150%。 途中の 100% で手動値がなくなっても、最後の 150% で手で直した音符に戻る
+    let start = fixture.scale_slider_at(NoteScaleKind::Modulation, 50.0);
+    let middle = fixture.scale_slider_at(NoteScaleKind::Modulation, 100.0);
+    let end = fixture.scale_slider_at(NoteScaleKind::Modulation, 150.0);
+    fixture.press_with(start, NONE);
+    fixture.move_to(middle);
+    fixture.move_to(end);
+    fixture.release_with(end, NONE);
+    fixture.harness.run();
+
+    let note = fixture.scale_note(1);
+    assert_eq!(note.modulation_scale.manual, Some(1.5));
+    assert!(note.pitch_correction_held, "100% を通っても印が残る");
+    assert_eq!(
+        note.effective_center(),
+        vox_core::Cents(6000.0),
+        "音高は解析した高さのまま"
+    );
+    assert_eq!(fixture.history(), history + 1, "履歴は 1 段");
+}
+
+#[test]
+fn h1_the_drag_result_does_not_depend_on_the_path() {
+    // 100% の位置を通らずに 50% → 150% へ動かした結果と同じ
+    let mut skipped = held_modulated_a_fixture("h1-skip-100");
+    skipped.drag_scale(NoteScaleKind::Modulation, 50.0, 150.0);
+    let mut through = held_modulated_a_fixture("h1-via-100");
+    let start = through.scale_slider_at(NoteScaleKind::Modulation, 50.0);
+    let middle = through.scale_slider_at(NoteScaleKind::Modulation, 100.0);
+    let end = through.scale_slider_at(NoteScaleKind::Modulation, 150.0);
+    through.press_with(start, NONE);
+    through.move_to(middle);
+    through.move_to(end);
+    through.release_with(end, NONE);
+    through.harness.run();
+
+    assert_eq!(skipped.scale_note(1), through.scale_note(1));
+    assert!(skipped.scale_note(1).pitch_correction_held);
+}
+
+#[test]
+fn h1_dragging_back_to_the_start_value_pushes_no_step_for_a_held_note() {
+    let mut fixture = held_modulated_a_fixture("h1-back");
+    let history = fixture.history();
+    let before = fixture.scale_note(1);
+
+    // 50% で押して、100% を通って 150% まで動かし、50% に戻して離す
+    let start = fixture.scale_slider_at(NoteScaleKind::Modulation, 50.0);
+    let middle = fixture.scale_slider_at(NoteScaleKind::Modulation, 100.0);
+    let far = fixture.scale_slider_at(NoteScaleKind::Modulation, 150.0);
+    fixture.press_with(start, NONE);
+    fixture.move_to(middle);
+    fixture.move_to(far);
+    fixture.move_to(start);
+    fixture.release_with(start, NONE);
+    fixture.harness.run();
+
+    assert_eq!(fixture.scale_note(1), before);
+    assert_eq!(fixture.history(), history, "値が戻れば履歴を積まない");
 }
 
 // ---- VA5: 範囲と刻み ----

@@ -265,7 +265,8 @@ impl EditTool for NoteScaleTool {
                 .any(|track| track.id == self.track)
     }
 
-    /// ドラッグ中の x の値を、トランザクションの仮の版に反映する。
+    /// ドラッグ中の x の値を、トランザクションの仮の版に反映する。 仮の版は押した時点の版に当てて作り直す
+    /// (途中で 100% の位置を通って手動値がなくなっても、補正の保留の印が外れたままにならない)。
     fn on_drag(
         &mut self,
         session: &mut Session,
@@ -273,7 +274,7 @@ impl EditTool for NoteScaleTool {
         _press: Pos2,
         now: Pos2,
     ) {
-        session.update_transaction(self.command_at(now.x));
+        session.update_transaction_from_base(self.command_at(now.x));
     }
 
     /// クリックは、押した x の値にする 1 つのコマンド。 値が変わらなければ履歴を積まない。
