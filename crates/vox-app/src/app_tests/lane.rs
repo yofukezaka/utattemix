@@ -703,19 +703,19 @@ fn u12_the_vertical_scroll_follows_the_track_count_after_delete_and_undo() {
     let pos = fixture.lanes_pos(250.0, 10.0);
     fixture.hover(pos);
     fixture.lines(10.0, NONE);
-    assert_eq!(fixture.app().vertical_scroll(), 400.0);
+    assert_close(fixture.app().vertical_scroll(), 400.0, "縦スクロール量");
 
     // (a) 最後のトラックを選んで削除する
     fixture.click_row(9);
     assert_eq!(fixture.app().selected_track(), Some(fixture.track_id(9)));
     fixture.track_menu("トラックを削除");
     assert_eq!(fixture.track_count(), 9);
-    assert_eq!(fixture.app().vertical_scroll(), 320.0);
+    assert_close(fixture.app().vertical_scroll(), 320.0, "縦スクロール量");
 
     // (b) 続けて Undo する
     fixture.edit_menu("元に戻す");
     assert_eq!(fixture.track_count(), 10);
-    assert_eq!(fixture.app().vertical_scroll(), 320.0);
+    assert_close(fixture.app().vertical_scroll(), 320.0, "縦スクロール量");
 }
 
 #[test]

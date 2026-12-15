@@ -41,6 +41,7 @@ mod guide_manual_step;
 mod inspector;
 mod key_select;
 mod lane;
+mod layout_and_hints;
 mod logging;
 mod loudness_graph;
 mod manual_line;
@@ -2082,7 +2083,7 @@ fn u11_the_track_list_scrolls_with_the_timeline_and_the_scroll_is_clamped() {
     let pos = a.lanes_pos(250.0, 10.0);
     a.hover(pos);
     a.lines(10.0, NONE);
-    assert_eq!(a.app().vertical_scroll(), 400.0);
+    assert_close(a.app().vertical_scroll(), 400.0, "縦スクロール量");
 
     let mut b = Fixture::new("u11b");
     b.load_long_tracks(10);
@@ -2090,7 +2091,7 @@ fn u11_the_track_list_scrolls_with_the_timeline_and_the_scroll_is_clamped() {
     let pos = b.lanes_pos(250.0, 10.0);
     b.hover(pos);
     b.lines(30.0, NONE);
-    assert_eq!(b.app().vertical_scroll(), 400.0);
+    assert_close(b.app().vertical_scroll(), 400.0, "縦スクロール量");
     b.lines(-30.0, NONE);
     assert_eq!(b.app().vertical_scroll(), 0.0);
 
@@ -2101,9 +2102,9 @@ fn u11_the_track_list_scrolls_with_the_timeline_and_the_scroll_is_clamped() {
     let pos = d.lanes_pos(250.0, 10.0);
     d.hover(pos);
     d.lines(10.0, NONE);
-    assert_eq!(d.app().vertical_scroll(), 400.0);
+    assert_close(d.app().vertical_scroll(), 400.0, "縦スクロール量");
     d.calibrate(None, 600.0);
-    assert_eq!(d.app().vertical_scroll(), 200.0);
+    assert_close(d.app().vertical_scroll(), 200.0, "縦スクロール量");
 
     // (e) 縦スクロール量 200、表示の高さ 400 px の状態で、表示の高さを 600 px にする
     let mut e = Fixture::new("u11e");
@@ -2112,9 +2113,9 @@ fn u11_the_track_list_scrolls_with_the_timeline_and_the_scroll_is_clamped() {
     let pos = e.lanes_pos(250.0, 10.0);
     e.hover(pos);
     e.lines(5.0, NONE);
-    assert_eq!(e.app().vertical_scroll(), 200.0);
+    assert_close(e.app().vertical_scroll(), 200.0, "縦スクロール量");
     e.calibrate(None, 600.0);
-    assert_eq!(e.app().vertical_scroll(), 200.0);
+    assert_close(e.app().vertical_scroll(), 200.0, "縦スクロール量");
 }
 
 // ---- V8、V12、V20、V22、V23: 座標とクリック ----

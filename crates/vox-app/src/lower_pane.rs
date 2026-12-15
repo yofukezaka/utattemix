@@ -13,6 +13,9 @@ use crate::theme;
 /// 上段と下段それぞれが残す高さ (px)。
 pub const MIN_PANE_HEIGHT: f32 = 120.0;
 
+/// 下段の高さが決まっていないときの、左の列の高さに対する下段の高さの比 (上段 4 : 下段 6)。
+pub const LOWER_PANE_DEFAULT_RATIO: f32 = 0.6;
+
 /// 上段との境界をつかむ場所の高さ (px)。 下段の上端の内側に置く。
 pub const HANDLE_HEIGHT: f32 = panels::HANDLE_WIDTH;
 
@@ -42,7 +45,7 @@ impl LowerTab {
     }
 }
 
-/// 下段の高さ (タブの見出しを含む)。 決まるまでは左の列の高さの半分で、境界のドラッグで決まる。
+/// 下段の高さ (タブの見出しを含む)。 決まるまでは左の列の高さの `LOWER_PANE_DEFAULT_RATIO` 倍で、境界のドラッグで決まる。
 #[derive(Debug, Default)]
 pub struct LowerPaneHeight {
     /// 決まった高さ (px)。 未決定なら `None`。
@@ -56,8 +59,8 @@ impl LowerPaneHeight {
         Self::default()
     }
 
-    /// 左の列の高さが `column_height` のときの下段の高さ。 未決定なら半分で決める。 決まっていれば、上段と下段が
-    /// それぞれ `MIN_PANE_HEIGHT` 以上残るように切り詰め、切り詰めた値を保つ。 列が `MIN_PANE_HEIGHT` の 2 倍に
+    /// 左の列の高さが `column_height` のときの下段の高さ。 未決定なら列の高さの `LOWER_PANE_DEFAULT_RATIO` 倍で決める。
+    /// 決まっていれば (未決定の既定も)、上段と下段がそれぞれ `MIN_PANE_HEIGHT` 以上残るように切り詰め、切り詰めた値を保つ。 列が `MIN_PANE_HEIGHT` の 2 倍に
     /// 満たないときは半分ずつにし、保っている値は `MIN_PANE_HEIGHT` に切り詰める (列がどれだけ狭くなっても、
     /// 広がったときの高さが 240 px 以上の列のときと同じになるように)。 まだ決まっていなければ決めない。
     pub fn resolve(&mut self, column_height: f32) -> f32 {
@@ -69,7 +72,7 @@ impl LowerPaneHeight {
         }
         let height = self
             .px
-            .unwrap_or(column_height / 2.0)
+            .unwrap_or(column_height * LOWER_PANE_DEFAULT_RATIO)
             .clamp(MIN_PANE_HEIGHT, column_height - MIN_PANE_HEIGHT);
         self.px = Some(height);
         height
@@ -294,9 +297,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_is_half_of_the_column() {
+    fn default_is_six_tenths_of_the_column() {
         let mut height = LowerPaneHeight::new();
-        assert_eq!(height.resolve(600.0), 300.0);
+        assert_eq!(height.resolve(1000.0), 600.0);
+    }
+
+    #[test]
+    fn default_keeps_the_upper_pane_at_120_on_both_sides() {
+        // 列 300 px: 0.6 倍 = 180、上段はちょうど 120 px
+        assert_eq!(LowerPaneHeight::new().resolve(300.0), 180.0);
+        // 列 299 px: 0.6 倍 = 179.4 だと上段が 119.6 px になるため、上段 120 px を残して 179 px
+        assert_eq!(LowerPaneHeight::new().resolve(299.0), 179.0);
+        // 列 301 px: 0.6 倍 = 180.6、上段は 120.4 px
+        assert_eq!(LowerPaneHeight::new().resolve(301.0), 180.6);
+        // 列 240 px: 0.6 倍 = 144 だと上段が 96 px になるため、半分ずつと同じ 120 px
+        assert_eq!(LowerPaneHeight::new().resolve(240.0), 120.0);
+        // 列 241 px: 上段 120 px を残して 121 px
+        assert_eq!(LowerPaneHeight::new().resolve(241.0), 121.0);
+    }
+
+    #[test]
+    fn dragged_height_does_not_return_to_six_tenths() {
+        let mut height = LowerPaneHeight::new();
+        height.set_dragged(400.0, 1000.0);
+        assert_eq!(height.resolve(1000.0), 400.0);
+        // 列が広がっても、0.6 倍 (1200) には戻らない
+        assert_eq!(height.resolve(2000.0), 400.0);
     }
 
     #[test]
@@ -355,9 +381,9 @@ mod tests {
 
     #[test]
     fn small_column_keeps_an_undecided_height_undecided() {
-        // まだ決まっていなければ、小さい列を通っても、広がったときの既定は列の半分
+        // まだ決まっていなければ、小さい列を通っても、広がったときの既定は列の 0.6 倍
         let mut height = LowerPaneHeight::new();
         assert_eq!(height.resolve(200.0), 100.0);
-        assert_eq!(height.resolve(800.0), 400.0);
+        assert_eq!(height.resolve(1000.0), 600.0);
     }
 }

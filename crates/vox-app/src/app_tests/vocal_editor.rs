@@ -175,9 +175,27 @@ impl Fixture {
     /// 48000 Hz、10 秒の歌ってみたボーカルを 1 つ読み込み、表示幅 1000 px にそろえる (解析結果はなし)。
     pub(super) fn vocal_fixture_without_analysis(label: &str) -> Fixture {
         let mut fixture = Fixture::new(label);
+        fixture.set_lower_height_for_scene();
         fixture.load_wav("cover.wav", RATE, RATE as usize * 10);
         fixture.calibrate_default(Some(1000.0));
         fixture
+    }
+
+    /// 共通の場面の下段の高さ (px。 タブの見出しを含む)。 下段の中身は 324.5 px になる。 起動時の既定 (423 px) ではなく、
+    /// この場面の位置の literal を保つために、境界のドラッグで合わせる。
+    const SCENE_LOWER_HEIGHT: f64 = 352.5;
+
+    /// 下段の高さを `SCENE_LOWER_HEIGHT` に合わせる (境界を下へドラッグする。 起動時の既定の高さから動かす)。
+    pub(super) fn set_lower_height_for_scene(&mut self) {
+        let handle = must(self.app().layout().lower_handle, "lower_handle").center();
+        let lower = must(self.app().layout().lower, "lower");
+        let down = f64::from(lower.height()) - Self::SCENE_LOWER_HEIGHT;
+        self.drag(handle, handle + vec2(0.0, down as f32));
+        assert_close(
+            f64::from(must(self.app().layout().lower, "lower").height()),
+            Self::SCENE_LOWER_HEIGHT,
+            "共通の場面の下段の高さ",
+        );
     }
 
     /// 共通の場面 (音符 A・B と解析のフレームを持つ歌ってみたボーカル、縦の表示位置 880 px)。
