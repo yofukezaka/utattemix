@@ -567,7 +567,16 @@ fn b12_only_the_expected_toolbar_parts_are_enabled() {
     let mut fixture = Fixture::new("tb-b12");
     fixture.harness.run_steps(3);
     // キーの選択は選んでいる文言 (キーがないときは `キーなし`) を名前とする
-    let base = ["先頭へ", "停止", "再生", "ループ再生", "キーなし"];
+    // 比較の部品 (比較対象の選択と「左右で比較」) も有効 (f078)
+    let base = [
+        "先頭へ",
+        "停止",
+        "再生",
+        "ループ再生",
+        "キーなし",
+        "比較なし",
+        "左右で比較",
+    ];
     // 履歴 0 件
     assert_eq!(fixture.history(), 0);
     let expected: std::collections::BTreeSet<String> =
