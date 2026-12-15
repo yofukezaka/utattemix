@@ -370,3 +370,40 @@ fn a2_a_gain_change_fades_the_uncorrected_stream_with_the_corrected_one() {
 fn a2_a_gain_change_fades_the_resampled_uncorrected_stream_with_the_corrected_one() {
     assert_gain_change_is_smooth(44100);
 }
+
+// ---- 聞こえなくなった補正前の流れが、切り替えの窓を開けたままにしない ----
+
+/// 44100 Hz の補正前を重ねたトラック (係数 `gain`。 補正後 0.5、補正前 0.25)。
+fn resampled_overlay(gain: f32) -> TrackPlayback {
+    with_mix(
+        with_uncorrected(
+            track(1, vec![0.5; 44100], 1, 44100),
+            vec![0.25; 44100],
+            CompareRoute::Overlay,
+        ),
+        TrackMix {
+            left_gain: gain,
+            right_gain: gain,
+            ..TrackMix::UNITY
+        },
+    )
+}
+
+#[test]
+fn a2_muting_and_unmuting_a_resampled_overlay_always_adopts_the_next_snapshot() {
+    let mut stuck = Vec::new();
+    // 再生位置を変えて、切り替えの窓が入力のどこで終わっても、次のスナップショットが採用されること。
+    for k in 0..40 {
+        let mut rig = Rig::new(48000, vec![resampled_overlay(1.0)]);
+        rig.play(0);
+        rig.read(3000 + k * 37);
+        rig.swap(vec![resampled_overlay(0.0)]);
+        rig.read(4096);
+        rig.swap(vec![resampled_overlay(1.0)]);
+        let out = left(&rig.read(4096));
+        if out[4000] < 0.5 {
+            stuck.push((k, out[4000]));
+        }
+    }
+    assert!(stuck.is_empty(), "unmute not adopted at {stuck:?}");
+}

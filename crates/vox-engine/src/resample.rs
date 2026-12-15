@@ -293,7 +293,8 @@ fn resampled_layers(
         .filter(move |layer| needs_resampler(track, output_rate) && track.has_layer(*layer))
 }
 
-/// 流れを、`spare_wanted` の 1 つの値にする (下位 1 ビットが流れ、上が識別子 + 1)。
+/// 流れを、`spare_wanted` の 1 つの値にする (下位 1 ビットが流れ、上が識別子 + 1)。 トラックの識別子は
+/// セッションの連番なので 2^63 未満とみなす (超えると上位 1 ビットが落ち、別のトラックの値と重なる)。
 fn encode_spare_wanted(track: TrackId, layer: StreamLayer) -> u64 {
     let layer_bit = match layer {
         StreamLayer::Corrected => 0,
@@ -626,16 +627,6 @@ impl ResamplerBank {
                 .find(|old| track.pairs_with(old) && old.has_layer(layer))
                 .map(|old| (switch, old))
         });
-        if layer == StreamLayer::Uncorrected
-            && uncorrected_is_silent(
-                track,
-                previous
-                    .filter(|(switch, _)| switch.elapsed < switch.length)
-                    .map(|(_, old)| old),
-            )
-        {
-            return Ok(());
-        }
         let end = track.end_frame(output_rate);
         let Some(index) = self
             .slots
@@ -644,6 +635,20 @@ impl ResamplerBank {
         else {
             return Ok(());
         };
+        if layer == StreamLayer::Uncorrected
+            && uncorrected_is_silent(
+                track,
+                previous
+                    .filter(|(switch, _)| switch.elapsed < switch.length)
+                    .map(|(_, old)| old),
+            )
+        {
+            // 聞こえない間は入力が進まないので、切り替えの入力の窓も消す (開けたままだと切り替えが終わらない)。
+            if let Some(active) = self.slots[index].active.as_mut() {
+                active.crossfade_from = None;
+            }
+            return Ok(());
+        }
         if from >= end {
             // トラックの終端に達して入力が進まなくなったので、切り替えの入力の窓を消す。
             if let Some(active) = self.slots[index].active.as_mut() {

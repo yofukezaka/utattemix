@@ -13,7 +13,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use crate::engine::Shared;
-use crate::snapshot::{SegmentContent, SegmentSamples, scale_rounded};
+use crate::snapshot::{SegmentContent, SegmentSamples, StreamLayer, scale_rounded};
 
 /// 先読みする長さ (秒)。
 const LOOKAHEAD_SECONDS: u64 = 2;
@@ -179,16 +179,25 @@ impl Prefetcher {
                 };
                 let converted = convert(range.start)..convert(range.end).min(track.frames().0);
                 // 範囲を要素ごとに切り分け、音源を指す要素 (`Source`) の分だけ先読みする。 レンダリング結果
-                // (`Rendered`) はヒープ上にあり、先読みは要らない。
-                for segment in track.segments.iter() {
-                    let SegmentContent::Source(samples) = &segment.content else {
-                        continue;
-                    };
-                    let part = converted.start.max(segment.range.start.0)
-                        ..converted.end.min(segment.range.end.0);
-                    if part.start < part.end {
-                        touch(&**samples, &part);
-                        ranges.push(part);
+                // (`Rendered`) はヒープ上にあり、先読みは要らない。 補正前の流れ (比較して聴くとき) も、音源を直接読むので、
+                // 同じ範囲を先読みする。
+                let lists = std::iter::once(&track.segments).chain(
+                    track
+                        .has_layer(StreamLayer::Uncorrected)
+                        .then_some(track.uncorrected.as_ref())
+                        .flatten(),
+                );
+                for list in lists {
+                    for segment in list.iter() {
+                        let SegmentContent::Source(samples) = &segment.content else {
+                            continue;
+                        };
+                        let part = converted.start.max(segment.range.start.0)
+                            ..converted.end.min(segment.range.end.0);
+                        if part.start < part.end {
+                            touch(&**samples, &part);
+                            ranges.push(part);
+                        }
                     }
                 }
             }
