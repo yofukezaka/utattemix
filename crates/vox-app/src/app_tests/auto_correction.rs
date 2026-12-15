@@ -935,6 +935,31 @@ fn gc8_result_row_lifetime() {
 }
 
 #[test]
+fn gc8_a_redo_that_moves_the_history_clears_the_result_row() {
+    let mut fixture =
+        Fixture::correction_fixture("gc8-redo", &[plain(&[Kind::Plain, Kind::Plain])]);
+    let track = fixture.track_id(0);
+    fixture.press_step(APPLY);
+    // 音符 1 を無音にして Undo する。 補正の後の版に戻り、Redo の列に無音化が残る (Undo で行は消える)
+    fixture.set_note_selection(|notes| notes.select_only(track, NoteId(1)));
+    fixture.edit_menu("音符を無音化");
+    fixture.press("元に戻す");
+    assert_eq!(fixture.step_sentences(), Vec::<String>::new());
+    // もう一度押す。 手で直した音符がなく、同じ値なのでドキュメントは変わらず、Redo の列は残る。 行は出る
+    let history = fixture.history();
+    fixture.press_step(APPLY);
+    assert_eq!(fixture.history(), history, "ドキュメントは変わらない");
+    assert_eq!(
+        fixture.step_sentences(),
+        vec!["2 個の音符を補正しました".to_string()]
+    );
+    // 履歴が実際に動く Redo で、行が消える
+    fixture.press("やり直す");
+    assert_eq!(fixture.history(), history + 1, "Redo で履歴が動いた");
+    assert_eq!(fixture.step_sentences(), Vec::<String>::new());
+}
+
+#[test]
 fn gc8_result_row_is_cleared_by_open() {
     let mut fixture = Fixture::correction_fixture("gc8-open", &[plain(&[Kind::Plain])]);
     fixture.press_step(APPLY);
@@ -1134,26 +1159,23 @@ fn same_strength_twice_keeps_history_and_shows_the_row() {
     assert_eq!(fixture.history(), history + 1);
     assert_eq!(fixture.step_sentences(), vec![first]);
 
-    // 押す前の結果の行が別の文なら、新しい文に替わる。 補正で動いた音符を 1 つ無音にすると、その音符は前の補正の後に手を
-    // 入れた音符になり、3 回目の押下で直前の高さが `center.manual` に固定される。 ドキュメントが変わり (履歴が 1 つ増え)、
-    // N は 7 のまま、M は 5 になる
+    // 押す前の結果の行が別の文なら、新しい文に替わる。 印のある無音の音符 (トラック 0 の音符 3) の無音を解除すると、手で直した
+    // 音符でなくなって印が外れ (有効な中心音高は補正後の高さに切り替わる)、表の 1 行目の音符になる。 同じ強さで押すと、
+    // 同じ値が書かれるのでドキュメントは変わらず (履歴は増えない)、M だけが 4 から 3 に変わる
     let track = fixture.track_id(0);
     assert!(fixture.session_mut().apply(Command::SetNotesMuted {
         track,
-        notes: vec![NoteId(1)],
-        muted: true,
+        notes: vec![NoteId(3)],
+        muted: false,
     }));
     fixture.harness.run();
+    assert!(!fixture.correction_note(0, 3).pitch_correction_held);
     let history = fixture.history();
     fixture.press_step(APPLY);
-    assert_eq!(
-        fixture.history(),
-        history + 1,
-        "直前の高さを固定するのでドキュメントが変わる"
-    );
+    assert_eq!(fixture.history(), history, "ドキュメントは変わらない");
     assert_eq!(
         fixture.step_sentences(),
-        vec!["7 個の音符を補正しました。手で直した 5 個はそのままです".to_string()]
+        vec!["7 個の音符を補正しました。手で直した 3 個はそのままです".to_string()]
     );
 }
 
