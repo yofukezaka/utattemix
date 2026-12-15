@@ -952,7 +952,7 @@ impl VoxApp {
         // 音高のドラッグの間だけ、掴んだ音符の今の版の有効な中心音高 (左の列の枠)
         let key_frame = self
             .note_select
-            .tool_mut()
+            .tool()
             .grabbed_note()
             .filter(|(grabbed_track, _)| *grabbed_track == track.id)
             .and_then(|(_, grabbed)| notes().find(|note| note.id == grabbed))
@@ -1214,16 +1214,15 @@ impl VoxApp {
     }
 
     /// 半透明の音符をクリックして離したとき、そのトラックを選ぶ。 選び方はトラック一覧の行のクリックと同じ (`select_track`) だが、
-    /// 縦の表示位置 (縦のスクロール量と拡大率) は置き直さない (クリックした音符が同じ位置に見え続ける)。 押してから離すまでに
-    /// トラックが消えていたら (Undo など) 選ばない。
+    /// 縦の表示位置 (縦のスクロール量と拡大率) は置き直さない (クリックした音符が同じ位置に見え続ける)。 離した時点で、
+    /// そのトラックが半透明の音符でなくなっていたら (トラックが消えた・非表示になった・解析結果をなくした・役割が変わった・
+    /// 表示対象になった。 Undo など) 選ばない。
     fn select_track_from_overlay(&mut self, id: TrackId) {
-        if self
-            .session
-            .document()
-            .tracks()
+        let still_overlay = self
+            .overlay_tracks(self.session.document())
             .iter()
-            .any(|track| track.id == id)
-        {
+            .any(|overlay| overlay.id == id);
+        if still_overlay {
             self.select_track(id);
             self.vocal_editor.keep_position_for(id);
         }

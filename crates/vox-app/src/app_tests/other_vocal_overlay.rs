@@ -215,6 +215,19 @@ fn o1_muted_and_soloed_tracks_are_still_drawn() {
     fixture.harness.run();
     assert!(fixture.track_at(1).mute);
     assert_eq!(fixture.overlay_fills().len(), 1, "ミュートしても描く");
+
+    // A をソロにすると B は鳴らないが、B は描く
+    let mut fixture = two_covers("o1-solo");
+    let a = fixture.track_id(0);
+    assert!(
+        fixture
+            .session_mut()
+            .apply(Command::SetSolo { track: a, on: true })
+    );
+    fixture.harness.run();
+    assert!(fixture.track_at(0).solo);
+    assert!(!fixture.track_at(1).solo);
+    assert_eq!(fixture.overlay_fills().len(), 1, "ソロで鳴らなくても描く");
 }
 
 #[test]
@@ -727,6 +740,24 @@ fn p1_a_track_removed_between_press_and_release_is_not_selected() {
 }
 
 #[test]
+fn p1_a_track_hidden_between_press_and_release_is_not_selected() {
+    let mut fixture = two_covers_with_first_selected("p1-hidden-between");
+    let (a, b) = (fixture.track_id(0), fixture.track_id(1));
+    let press = fixture.first_overlay_center();
+    fixture.press_with(press, NONE);
+    // 離す前に B が非表示になる (半透明の音符でなくなる。 トラックは残る)
+    assert!(fixture.session_mut().apply(Command::SetVisible {
+        track: b,
+        visible: false,
+    }));
+    fixture.harness.run();
+    assert_eq!(fixture.track_count(), 2);
+    fixture.release_with(press, NONE);
+    fixture.harness.run_steps(3);
+    assert_eq!(fixture.app().selected_track(), Some(a));
+}
+
+#[test]
 fn p1_a_track_hidden_in_the_previous_frame_is_neither_drawn_nor_hit() {
     let mut fixture = two_covers_with_first_selected("p1-hidden");
     let (a, b) = (fixture.track_id(0), fixture.track_id(1));
@@ -927,10 +958,7 @@ fn o3_a_middle_click_on_an_overlay_seeks_like_an_empty_place() {
     fixture.frame_with(vec![pointer_moved(pos), middle(pos, false)]);
     fixture.harness.run_steps(3);
     // x 300 = 3.0 秒。 トラックは変わらない
-    assert!(near(
-        fixture.app().playhead().0 as f32,
-        (pos.x - fixture.vocal_area().left()) / 100.0
-    ));
+    assert!(near(fixture.app().playhead().0 as f32, 3.0));
     assert_eq!(fixture.app().selected_track(), Some(a));
 }
 
@@ -1152,4 +1180,5 @@ fn b2_other_operations_draw_no_key_frame() {
     assert_eq!(fixture.key_frames().len(), 0, "半透明の音符からのドラッグ");
     fixture.release_with(fixture.vocal_pos(270.0, 80.5), NONE);
     fixture.harness.run();
+    assert_eq!(fixture.key_frames().len(), 0);
 }
