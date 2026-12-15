@@ -6,7 +6,7 @@ use std::time::Duration;
 use eframe::egui::{self, Color32, Pos2, Rect};
 use vox_core::{
     Command, Document, MissingKind, NoteId, Seconds, Session, SessionEvent, SourceFrame, TrackId,
-    TrackRole, TrackTimebase, pitch_correction_counts,
+    TrackRole, TrackTimebase, VocalAnalysis, pitch_correction_counts,
 };
 
 mod dialogs;
@@ -22,7 +22,7 @@ use crate::audio_settings_window::AudioSettingsWindow;
 use crate::auto_correction::{self, CorrectionRequest, CorrectionResult, CorrectionStrength};
 use crate::auto_correction_section::{self, AUTO_CORRECTION_SECTION_HEIGHT};
 use crate::cache_settings_window::CacheSettingsWindow;
-use crate::correction_result::correction_applied;
+use crate::correction_result::{correction_applied, hover_text};
 use crate::edit_tool::ToolMachine;
 use crate::error_window::ErrorWindow;
 use crate::file_dialog::{FileDialog, RfdFileDialog};
@@ -936,6 +936,9 @@ impl VoxApp {
             analysis,
             frames: frames.as_deref(),
         });
+        let hover = analysis_view
+            .as_ref()
+            .map(|view| (view.analysis, view.timebase));
         vocal_editor_view::paint(
             ui,
             &VocalEditorView {
@@ -953,6 +956,55 @@ impl VoxApp {
                 check_key: applied.then(|| document.key()),
             },
         );
+        if let Some((analysis, timebase)) = hover {
+            self.show_hover_text(ui, area, analysis, timebase, applied);
+        }
+    }
+
+    /// 音符へのホバーの文を出す (描くフレームごとに、描いたあと。 待ち時間なし)。 出す条件は、右の領域 (`area`) の中にポインターが
+    /// あり、ほかの層 (音符のメニューなど) に隠れていないこと、どのボタンも押していないこと、このフレームの幾何で求めた
+    /// 音符の本体の四角にポインターが当たること (重なるときは後に描いた音符)。 文は `applied` (補正の済み) で形が決まる。
+    fn show_hover_text(
+        &self,
+        ui: &egui::Ui,
+        area: Rect,
+        analysis: &VocalAnalysis,
+        timebase: TrackTimebase,
+        applied: bool,
+    ) {
+        let ctx = ui.ctx();
+        let Some(pointer) = ctx.input(|input| {
+            if input.pointer.any_down() {
+                None
+            } else {
+                input.pointer.interact_pos()
+            }
+        }) else {
+            return;
+        };
+        if !ctx.rect_contains_pointer(ui.layer_id(), area) {
+            return;
+        }
+        let geometry = NoteGeometry {
+            area,
+            time: &self.timeline.viewport,
+            axis: &self.vocal_editor.axis,
+        };
+        let notes = || analysis.phrases.iter().flat_map(|phrase| phrase.notes());
+        let rects: Vec<(NoteId, Rect)> = notes()
+            .map(|note| {
+                (
+                    note.id,
+                    vocal_editor_view::note_body_rect(&geometry, &timebase, note),
+                )
+            })
+            .collect();
+        let Some(hovered) = vocal_editor_view::hovered_note(&rects, pointer) else {
+            return;
+        };
+        if let Some(note) = notes().find(|note| note.id == hovered) {
+            vocal_editor_view::paint_hover_text(ctx, pointer, &hover_text(note, applied));
+        }
     }
 
     /// 音符のメニューを開く (右クリックした音符の本体の上)。 すでに別のメニューが開いていれば閉じて、これだけにする。

@@ -8,8 +8,8 @@
 //! チェックは、色 `#5FD38D` の開いた 3 点の `Shape::Path` (線の太さ 2 px)。 点は、本体の左端 L・縦の中央 C から
 //! `(L+3, C)`、`(L+6.5, C+3.5)`、`(L+12, C−3.5)`。 本体の範囲で切る。
 
-use egui::epaint::{ColorMode, PathShape};
-use egui::{Rect, Stroke};
+use egui::epaint::{ColorMode, PathShape, RectShape};
+use egui::{CornerRadius, Rect, Stroke};
 use vox_core::{
     AutoPitchRecord, Cents, Command, FrameCount, KeyMode, MusicalKey, NoteId, OutputSpan,
     SourceFrame,
@@ -474,4 +474,409 @@ fn k5_other_vocal_tracks_get_no_check() {
         &[100.0, 300.0],
         "表示対象のトラックの音符の数だけ",
     );
+}
+
+// ---- H: ホバーの文 ----
+//
+// 文は、`painted_texts` のうち `元の高さ` で始まるもの。 中心 c セントの音符の本体の中央 y は 41.5 + (6000 − c) × 0.19
+// (19 px/半音)。 5970 は 47.2、6005 は 40.55、6050 は 32.0、6100 は 22.5、6200 は 3.5。
+
+/// 文の先頭。
+const HOVER_TEXT_HEAD: &str = "元の高さ";
+
+/// 識別子 `id`、左端 `left` px・幅 `width` px で、`base` と `auto` を持つ音符。
+fn based(id: u64, left: i64, width: u64, base: f64, auto: Option<f64>) -> vox_core::Note {
+    let mut based = corrected(id, left, width, auto);
+    based.center.base = Cents(base);
+    based
+}
+
+impl Fixture {
+    /// いま描いている文 (`元の高さ` で始まるもの)。
+    fn hover_texts(&self) -> Vec<String> {
+        self.painted_texts()
+            .into_iter()
+            .filter(|text| text.starts_with(HOVER_TEXT_HEAD))
+            .collect()
+    }
+
+    /// 右の領域の左上から測った (x, y) へポインターを置いたあとの文。
+    fn hover_texts_at(&mut self, x: f32, y: f32) -> Vec<String> {
+        let pos = self.vocal_pos(x, y);
+        self.hover(pos);
+        self.hover_texts()
+    }
+}
+
+#[test]
+fn h0_before_correction_the_text_has_only_the_original_pitch() {
+    // 記録なし: base 5970 → ずれあり、base 6000 → ずれなし
+    let mut fixture = scene(
+        "h0",
+        vec![
+            based(1, 100, 50, 5970.0, None),
+            based(2, 300, 50, 6000.0, None),
+        ],
+        false,
+    );
+    assert_eq!(fixture.hover_texts_at(125.0, 47.2), ["元の高さ C4 -0.3"]);
+    assert_eq!(fixture.hover_texts_at(325.0, 41.5), ["元の高さ C4"]);
+
+    // 記録あり・表示対象のトラックに auto なし (ほかのトラックにだけ auto) でも、矢印なし
+    let mut fixture = two_track_scene(
+        "h0-other-track",
+        vec![based(1, 100, 50, 5970.0, None)],
+        vec![corrected(1, 200, 50, Some(6000.0))],
+    );
+    assert_eq!(fixture.hover_texts_at(125.0, 47.2), ["元の高さ C4 -0.3"]);
+}
+
+#[test]
+fn h1_text_appears_only_inside_the_body_without_buttons() {
+    // 本体 x 100〜150・y 33.5〜49.5
+    let mut fixture = scene("h1-body", vec![corrected(1, 100, 50, None)], false);
+    for (x, y) in [(100.0, 41.5), (150.0, 41.5), (125.0, 33.5), (125.0, 49.5)] {
+        assert_eq!(fixture.hover_texts_at(x, y), ["元の高さ C4"], "({x}, {y})");
+    }
+    for (x, y) in [(99.0, 41.5), (151.0, 41.5), (125.0, 32.5), (125.0, 50.5)] {
+        assert_eq!(
+            fixture.hover_texts_at(x, y),
+            Vec::<String>::new(),
+            "({x}, {y})"
+        );
+    }
+
+    // 本体の上で左ボタンを押している間は出ない。 離すと出る
+    let pos = fixture.vocal_pos(125.0, 41.5);
+    fixture.press_with(pos, NONE);
+    fixture.harness.run();
+    assert_eq!(fixture.hover_texts(), Vec::<String>::new(), "押している間");
+    fixture.release_with(pos, NONE);
+    fixture.harness.run();
+    assert_eq!(fixture.hover_texts(), ["元の高さ C4"], "離したあと");
+}
+
+#[test]
+fn h1_text_form_follows_the_correction_state() {
+    // 識別子 1: base 5970。 補正の前の本体は y 39.2〜55.2、補正のあと (6000) は y 33.5〜49.5。 y 44 は両方の中
+    let mut fixture = scene("h1-form", vec![based(1, 100, 50, 5970.0, None)], false);
+    let track = fixture.track_id(0);
+    assert_eq!(fixture.hover_texts_at(125.0, 44.0), ["元の高さ C4 -0.3"]);
+
+    assert!(
+        fixture
+            .session_mut()
+            .apply(Command::ApplyPitchCorrection { amount: 1.0 })
+    );
+    fixture.harness.run();
+    assert_eq!(fixture.hover_texts(), ["元の高さ C4 -0.3 → C4"], "補正の後");
+
+    assert!(fixture.session_mut().apply(Command::ClearPitchCorrection));
+    fixture.harness.run();
+    assert_eq!(fixture.hover_texts(), ["元の高さ C4 -0.3"], "取り消しの後");
+    assert!(fixture.session_mut().undo());
+    fixture.harness.run();
+    assert_eq!(
+        fixture.hover_texts(),
+        ["元の高さ C4 -0.3 → C4"],
+        "取り消しを Undo"
+    );
+    assert!(fixture.session_mut().redo());
+    fixture.harness.run();
+    assert_eq!(
+        fixture.hover_texts(),
+        ["元の高さ C4 -0.3"],
+        "取り消しを Redo"
+    );
+
+    // 補正の後に、全音符へ手で直した値を置いても、矢印が出る (本体は 6200 の位置 y −4.5〜11.5)
+    assert!(fixture.session_mut().undo());
+    fixture.harness.run();
+    assert!(fixture.session_mut().apply(Command::SetNoteCenters {
+        track,
+        centers: vec![(NoteId(1), Cents(6200.0))],
+    }));
+    fixture.harness.run();
+    assert_eq!(
+        fixture.hover_texts_at(125.0, 3.5),
+        ["元の高さ C4 -0.3 → D4"],
+        "手で直した後"
+    );
+
+    // 「選択中の音符の補正を消す」で、表示対象のトラックの auto が 0 になったら、矢印なし
+    let mut fixture = scene(
+        "h1-clear-notes",
+        vec![based(1, 100, 50, 5970.0, None)],
+        false,
+    );
+    let track = fixture.track_id(0);
+    assert!(
+        fixture
+            .session_mut()
+            .apply(Command::ApplyPitchCorrection { amount: 1.0 })
+    );
+    fixture.harness.run();
+    assert_eq!(
+        fixture.hover_texts_at(125.0, 44.0),
+        ["元の高さ C4 -0.3 → C4"]
+    );
+    assert!(
+        fixture
+            .session_mut()
+            .apply(Command::ClearPitchCorrectionOfNotes {
+                track,
+                notes: [NoteId(1)].into_iter().collect(),
+            })
+    );
+    fixture.harness.run();
+    assert_eq!(
+        fixture.hover_texts(),
+        ["元の高さ C4 -0.3"],
+        "auto が 0 の後"
+    );
+}
+
+#[test]
+fn h2_deviation_and_original_name_on_screen() {
+    // 識別子 1・2・3 の中央 y は 6005.0 → 40.55、6004.9 → 40.569、6050.0 → 32.0。 左端は 100・300・500
+    let mut fixture = scene(
+        "h2",
+        vec![
+            based(1, 100, 50, 6005.0, None),
+            based(2, 300, 50, 6004.9, None),
+            based(3, 500, 50, 6050.0, None),
+        ],
+        false,
+    );
+    assert_eq!(fixture.hover_texts_at(125.0, 40.55), ["元の高さ C4 +0.1"]);
+    assert_eq!(fixture.hover_texts_at(325.0, 40.57), ["元の高さ C4"]);
+    assert_eq!(fixture.hover_texts_at(525.0, 32.0), ["元の高さ C#4 -0.5"]);
+}
+
+#[test]
+fn h3_corrected_name_uses_the_effective_center() {
+    // 識別子 1: base 5970・auto 5900 (本体の中央 y 60.5)。 2: base 6000・auto 6000 (41.5)。 3: manual 6200 (3.5)
+    let mut manual = based(3, 500, 50, 5970.0, Some(5900.0));
+    manual.center.manual = Some(Cents(6200.0));
+    let mut fixture = scene(
+        "h3",
+        vec![
+            based(1, 100, 50, 5970.0, Some(5900.0)),
+            based(2, 300, 50, 6000.0, Some(6000.0)),
+            manual,
+        ],
+        true,
+    );
+    assert_eq!(
+        fixture.hover_texts_at(125.0, 60.5),
+        ["元の高さ C4 -0.3 → B3"]
+    );
+    assert_eq!(fixture.hover_texts_at(325.0, 41.5), ["元の高さ C4 → C4"]);
+    assert_eq!(
+        fixture.hover_texts_at(525.0, 3.5),
+        ["元の高さ C4 -0.3 → D4"]
+    );
+}
+
+#[test]
+fn h4_black_keys_use_sharps() {
+    // 補正の前: base 6100 (C#4。 本体の中央 y 22.5)
+    let mut fixture = scene("h4", vec![based(1, 100, 50, 6100.0, None)], false);
+    let mut texts = fixture.hover_texts_at(125.0, 22.5);
+    assert_eq!(texts, ["元の高さ C#4"]);
+
+    // 補正の後: base = auto の 6100 (C#4)、5800 (A#3。 中央 y 79.5)、5600 (G#3。 中央 y 117.5)
+    let mut fixture = scene(
+        "h4-applied",
+        vec![
+            based(1, 100, 50, 6100.0, Some(6100.0)),
+            based(2, 300, 50, 5800.0, Some(5800.0)),
+            based(3, 500, 50, 5600.0, Some(5600.0)),
+        ],
+        true,
+    );
+    texts.extend(fixture.hover_texts_at(125.0, 22.5));
+    texts.extend(fixture.hover_texts_at(325.0, 79.5));
+    texts.extend(fixture.hover_texts_at(525.0, 117.5));
+    assert_eq!(
+        texts,
+        [
+            "元の高さ C#4",
+            "元の高さ C#4 → C#4",
+            "元の高さ A#3 → A#3",
+            "元の高さ G#3 → G#3"
+        ]
+    );
+    for text in &texts {
+        assert!(!text.contains('♭') && !text.contains('b'), "{text}");
+    }
+}
+
+#[test]
+fn h5_only_the_target_track_notes_show_text_and_the_front_note_wins() {
+    // 表示対象でない 2 本目の音符 (x 200〜250) の上は、文なし。 表示対象の音符 (x 100〜150) の上は、文あり
+    let mut fixture = two_track_scene(
+        "h5-other",
+        vec![corrected(1, 100, 50, None)],
+        vec![corrected(1, 200, 50, None)],
+    );
+    assert_eq!(
+        fixture.hover_texts_at(225.0, 41.5),
+        Vec::<String>::new(),
+        "表示対象でないトラック"
+    );
+    assert_eq!(fixture.hover_texts_at(125.0, 41.5), ["元の高さ C4"]);
+
+    // 本体が重なる 2 音符 (識別子 1 base 5970 が先、識別子 2 base 6000 が後。 本体の y は 39.2〜55.2 と 33.5〜49.5)。
+    // 重なりの位置 (y 44) は、後に描いた識別子 2 の文だけ
+    let mut fixture = scene(
+        "h5-front",
+        vec![
+            based(1, 100, 50, 5970.0, None),
+            based(2, 100, 50, 6000.0, None),
+        ],
+        false,
+    );
+    assert_eq!(fixture.hover_texts_at(125.0, 44.0), ["元の高さ C4"]);
+    // 識別子 2 の外 (y 52) は識別子 1 だけ
+    assert_eq!(fixture.hover_texts_at(125.0, 52.0), ["元の高さ C4 -0.3"]);
+}
+
+#[test]
+fn h5_no_text_over_the_note_menu() {
+    // 音符の上 (125, 41.5) を右クリックして、メニューを開く。 メニューの項目の上 (本体と重なる (135, 45)) では、文なし
+    let mut fixture = scene("h5-menu", vec![corrected(1, 100, 50, None)], false);
+    assert_eq!(
+        fixture.hover_texts_at(135.0, 45.0),
+        ["元の高さ C4"],
+        "メニューがなければ出る"
+    );
+    let pos = fixture.vocal_pos(125.0, 41.5);
+    fixture.frame_with(vec![pointer_moved(pos), secondary_button(pos, true)]);
+    fixture.frame_with(vec![pointer_moved(pos), secondary_button(pos, false)]);
+    fixture.harness.run();
+    assert!(
+        egui::Popup::is_any_open(&fixture.harness.ctx),
+        "メニューが開いた"
+    );
+    assert_eq!(
+        fixture.hover_texts_at(135.0, 45.0),
+        Vec::<String>::new(),
+        "メニューの上"
+    );
+}
+
+#[test]
+fn h5_no_text_when_the_pointer_is_outside_the_area_over_the_body() {
+    // 本体が右の領域の左端の外まで伸びた音符 (x −30〜50)。 左の列 (領域の外。 本体の四角の中) では、文なし
+    let mut fixture = scene("h5-outside", vec![corrected(1, -30, 80, None)], false);
+    assert_eq!(
+        fixture.hover_texts_at(10.0, 41.5),
+        ["元の高さ C4"],
+        "領域の中の本体"
+    );
+    assert_eq!(
+        fixture.hover_texts_at(-10.0, 41.5),
+        Vec::<String>::new(),
+        "左の列"
+    );
+}
+
+#[test]
+fn h_text_box_sits_at_the_pointer_offset_with_the_fixed_padding_font_and_colors() {
+    let mut fixture = scene("h-box", vec![corrected(1, 100, 50, None)], false);
+    assert_eq!(fixture.hover_texts_at(125.0, 41.5), ["元の高さ C4"]);
+    let pointer = fixture.vocal_pos(125.0, 41.5);
+    let visuals = fixture.harness.ctx.global_style().visuals.clone();
+
+    // 背景: 左上はポインター + (14, 18)。 角の丸みは 4 px、塗りと枠は `window_fill`・`window_stroke`
+    let boxes: Vec<RectShape> = fixture
+        .rect_shapes()
+        .into_iter()
+        .filter(|rect| {
+            rect.fill == visuals.window_fill
+                && near(rect.rect.min.x, pointer.x + 14.0)
+                && near(rect.rect.min.y, pointer.y + 18.0)
+        })
+        .collect();
+    assert_eq!(boxes.len(), 1, "{boxes:?}");
+    let background = &boxes[0];
+    assert_eq!(background.corner_radius, CornerRadius::same(4));
+    assert_eq!(background.stroke, visuals.window_stroke);
+
+    // 文字: 背景の左上から (6, 4)、`FontId::proportional(13.0)`、`text_color()`。 背景の大きさは文字の大きさ + (12, 8)
+    let texts: Vec<_> = fixture
+        .shapes()
+        .into_iter()
+        .filter_map(|shape| match shape {
+            Shape::Text(text) if text.galley.text().starts_with(HOVER_TEXT_HEAD) => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts.len(), 1);
+    let text = &texts[0];
+    assert!(
+        near(text.pos.x, background.rect.min.x + 6.0)
+            && near(text.pos.y, background.rect.min.y + 4.0),
+        "{:?} {:?}",
+        text.pos,
+        background.rect
+    );
+    assert!(near(background.rect.width(), text.galley.size().x + 12.0));
+    assert!(near(background.rect.height(), text.galley.size().y + 8.0));
+    assert_eq!(text.fallback_color, visuals.text_color());
+    assert_eq!(
+        text.galley.job.sections[0].format.font_id,
+        egui::FontId::proportional(13.0)
+    );
+
+    // 一番手前 (ほかの図形のあと) に描く
+    let shapes = fixture.shapes();
+    assert!(
+        matches!(&shapes[shapes.len() - 1], Shape::Text(last) if last.galley.text() == "元の高さ C4"),
+        "最後の図形が文"
+    );
+    assert!(
+        matches!(&shapes[shapes.len() - 2], Shape::Rect(last) if last.rect == background.rect),
+        "最後から 2 番目が背景"
+    );
+}
+
+#[test]
+fn h_text_box_stays_inside_the_window_near_the_bottom_edge() {
+    // 声の大きさの欄を隠して、右の領域を下端まで使う。 本体の中央が領域の下端の 2 px 上になる音符
+    // (中央 y = 領域の高さ − 2。 中心 = 6000 − (y − 41.5) ÷ 19 × 100)
+    let mut fixture = Fixture::vocal_fixture_without_analysis("h-bottom");
+    fixture.hide_loudness_graph();
+    let area_height = fixture.vocal_area().height();
+    let y = area_height - 2.0;
+    let center = 6000.0 - f64::from(y - 41.5) / 19.0 * 100.0;
+    fixture.install_analysis(vec![based(1, 900, 50, center, None)], None);
+    fixture.scroll_vocal_to(SCROLL_NOTCHES);
+    let pos = fixture.vocal_pos(925.0, y);
+    let window = fixture.harness.ctx.content_rect();
+    // 下端の近く: 位置をずらさなければ、文の背景 (高さ 21 px 前後) は下端を超える
+    assert!(pos.y + 18.0 + 20.0 > window.bottom(), "{pos:?} {window:?}");
+    fixture.hover(pos);
+    let texts: Vec<_> = fixture
+        .shapes()
+        .into_iter()
+        .filter_map(|shape| match shape {
+            Shape::Text(text) if text.galley.text().starts_with(HOVER_TEXT_HEAD) => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts.len(), 1);
+    let bounds = texts[0].visual_bounding_rect();
+    assert!(
+        window.contains_rect(bounds),
+        "{bounds:?} は {window:?} の中"
+    );
+    assert!(bounds.top() < pos.y + 18.0, "上へずらしている");
+    // 背景も収まる
+    let background = fixture
+        .rect_shapes()
+        .into_iter()
+        .find(|rect| rect.rect.contains_rect(bounds) && rect.fill != Color32::TRANSPARENT);
+    assert!(background.is_some_and(|rect| window.contains_rect(rect.rect)));
 }

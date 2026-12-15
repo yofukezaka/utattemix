@@ -680,6 +680,59 @@ fn paint_band_rect(painter: &Painter, band: Rect) {
     )));
 }
 
+/// ホバーの文の背景の角の丸み。
+const HOVER_TEXT_RADIUS: u8 = 4;
+/// ホバーの文の背景の内側の余白 (横・縦)。
+const HOVER_TEXT_PADDING: egui::Vec2 = egui::vec2(6.0, 4.0);
+/// ホバーの文の文字の大きさ。
+const HOVER_TEXT_FONT_SIZE: f32 = 13.0;
+/// ホバーの文の背景の左上の、ポインターからのずれ。
+const HOVER_TEXT_OFFSET: egui::Vec2 = egui::vec2(14.0, 18.0);
+
+/// ホバーの文の背景の左上。 ポインター + (14, 18) px。 `bounds` (ウィンドウの内容の四角) の右端・下端からはみ出すときは、
+/// 背景 (大きさ `size`) が収まるよう左・上へずらす。
+pub fn hover_text_origin(pointer: Pos2, size: egui::Vec2, bounds: Rect) -> Pos2 {
+    let origin = pointer + HOVER_TEXT_OFFSET;
+    Pos2::new(
+        origin.x.min(bounds.right() - size.x),
+        origin.y.min(bounds.bottom() - size.y),
+    )
+}
+
+/// 後ろ (後に描いた方) から探して、`pos` を (端を含めて) 含む最初の本体の音符。 クリックの当たり判定と同じ規則。
+pub fn hovered_note(rects: &[(NoteId, Rect)], pos: Pos2) -> Option<NoteId> {
+    rects
+        .iter()
+        .rev()
+        .find(|(_, rect)| rect.contains(pos))
+        .map(|(id, _)| *id)
+}
+
+/// ホバーの文を、ポインター `pointer` の近くに描く。 層は Tooltip の順位で、待ち時間はない。 背景は `window_fill` と
+/// `window_stroke` (角の丸み 4 px、内側の余白 横 6 px 縦 4 px)、文字は `FontId::proportional(13.0)` と `text_color()`。
+pub fn paint_hover_text(ctx: &egui::Context, pointer: Pos2, text: &str) {
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        egui::Id::unique("vocal_editor_hover_text"),
+    ));
+    let visuals = ctx.global_style().visuals.clone();
+    let galley = painter.layout_no_wrap(
+        text.to_owned(),
+        FontId::proportional(HOVER_TEXT_FONT_SIZE),
+        visuals.text_color(),
+    );
+    let size = galley.size() + HOVER_TEXT_PADDING * 2.0;
+    let origin = hover_text_origin(pointer, size, ctx.content_rect());
+    painter.add(RectShape::new(
+        Rect::from_min_size(origin, size),
+        CornerRadius::same(HOVER_TEXT_RADIUS),
+        visuals.window_fill,
+        visuals.window_stroke,
+        StrokeKind::Inside,
+    ));
+    painter.galley(origin + HOVER_TEXT_PADDING, galley, visuals.text_color());
+}
+
 /// 音符の本体の四角。 横は有効なタイミングの範囲、縦は有効な中心音高を中心にした 16 px。 領域では切らない
 /// (クリックの当たり判定と範囲の交差が使う)。
 pub fn note_body_rect(geometry: &NoteGeometry<'_>, timebase: &TrackTimebase, note: &Note) -> Rect {
@@ -1174,5 +1227,84 @@ mod tests {
         assert_eq!(octave_name(61), None);
         assert_eq!(octave_name(59), None);
         assert_eq!(octave_name(21), None);
+    }
+
+    #[test]
+    fn hover_text_origin_is_the_pointer_plus_14_18_when_it_fits() {
+        let bounds = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1000.0, 800.0));
+        let size = egui::vec2(100.0, 21.0);
+        assert_eq!(
+            hover_text_origin(Pos2::new(200.0, 300.0), size, bounds),
+            Pos2::new(214.0, 318.0)
+        );
+        // 右端・下端にちょうど収まる (886 + 14 + 100 = 1000、761 + 18 + 21 = 800)
+        assert_eq!(
+            hover_text_origin(Pos2::new(886.0, 761.0), size, bounds),
+            Pos2::new(900.0, 779.0)
+        );
+    }
+
+    #[test]
+    fn hover_text_origin_shifts_left_and_up_to_stay_inside_the_bounds() {
+        let bounds = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1000.0, 800.0));
+        let size = egui::vec2(100.0, 21.0);
+        // 右端を 1 px 超える (887 + 14 + 100 = 1001) → x は 900。 下端を 1 px 超える (762 + 18 + 21 = 801) → y は 779
+        assert_eq!(
+            hover_text_origin(Pos2::new(887.0, 300.0), size, bounds),
+            Pos2::new(900.0, 318.0)
+        );
+        assert_eq!(
+            hover_text_origin(Pos2::new(200.0, 762.0), size, bounds),
+            Pos2::new(214.0, 779.0)
+        );
+        // 隅
+        assert_eq!(
+            hover_text_origin(Pos2::new(999.0, 799.0), size, bounds),
+            Pos2::new(900.0, 779.0)
+        );
+        // 内容の四角が原点でないとき
+        let moved = Rect::from_min_max(Pos2::new(50.0, 60.0), Pos2::new(550.0, 460.0));
+        assert_eq!(
+            hover_text_origin(Pos2::new(540.0, 450.0), size, moved),
+            Pos2::new(450.0, 439.0)
+        );
+    }
+
+    #[test]
+    fn hovered_note_picks_the_last_drawn_body_that_contains_the_point_edges_included() {
+        let rects = [
+            (
+                NoteId(1),
+                Rect::from_min_max(Pos2::new(100.0, 30.0), Pos2::new(150.0, 46.0)),
+            ),
+            (
+                NoteId(2),
+                Rect::from_min_max(Pos2::new(120.0, 36.0), Pos2::new(170.0, 52.0)),
+            ),
+        ];
+        // 重なり: 後ろの 2
+        assert_eq!(
+            hovered_note(&rects, Pos2::new(130.0, 40.0)),
+            Some(NoteId(2))
+        );
+        // 1 だけ
+        assert_eq!(
+            hovered_note(&rects, Pos2::new(110.0, 32.0)),
+            Some(NoteId(1))
+        );
+        // 端を含む (1 の左上、2 の右下)
+        assert_eq!(
+            hovered_note(&rects, Pos2::new(100.0, 30.0)),
+            Some(NoteId(1))
+        );
+        assert_eq!(
+            hovered_note(&rects, Pos2::new(170.0, 52.0)),
+            Some(NoteId(2))
+        );
+        // 外
+        assert_eq!(hovered_note(&rects, Pos2::new(99.0, 30.0)), None);
+        assert_eq!(hovered_note(&rects, Pos2::new(171.0, 52.0)), None);
+        assert_eq!(hovered_note(&rects, Pos2::new(170.0, 53.0)), None);
+        assert_eq!(hovered_note(&[], Pos2::new(130.0, 40.0)), None);
     }
 }
