@@ -1183,9 +1183,23 @@ fn j12_the_buttons_stay_inside_the_narrowest_side_pane() {
     assert_close(fixture.app().side_pane_width(), 200.0, "最小の幅");
     let area = fixture.guide_area().expand(1e-3);
 
-    // 歌ってみたボーカルがない: `読み込む…` だけ
-    let button = must_part(fixture.guide_step_part(0, Role::Button, "読み込む…")).0;
-    assert!(area.contains_rect(button), "{button:?} は {area:?} の内側");
+    // 歌ってみたボーカルがない: ①-1 と ①-2 の `読み込む…`、①-3 の 5 つのボタン
+    for (step, label) in [
+        (0, "読み込む…"),
+        (1, "読み込む…"),
+        (2, "補正する"),
+        (2, "補正を取り消す"),
+        (2, "弱い"),
+        (2, "ふつう"),
+        (2, "強い"),
+    ] {
+        let button = must_part(fixture.guide_step_part(step, Role::Button, label)).0;
+        assert!(
+            area.contains_rect(button),
+            "①-{} の {label} {button:?} は {area:?} の内側",
+            step + 1
+        );
+    }
 
     let path = fixture.tmp.write("vocal.wav", &two_note_wav());
     fixture.load(&path);

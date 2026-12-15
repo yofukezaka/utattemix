@@ -175,6 +175,9 @@ fn b2_other_widgets_keep_the_default_padding() {
     let mut fixture = Fixture::new("f076-b2");
     let ctx = fixture.harness.ctx.clone();
 
+    // 次の 3 つ (見出し・再生のボタン・チェックボックス) は `button_padding` を使わないので、余白が変わっても
+    // 値は動かない。 余白の変化は、あとの (a)・(b) と、インスペクターの 1 つ (別のテスト) で検出する
+
     // ガイドの手順の題 (段階の見出しのボタン。 枠なしで、高さは 32 px): 幅は文字だけ
     let heading = "▾ ① 基本補正";
     let rect = fixture.button_rect(heading);
@@ -185,14 +188,25 @@ fn b2_other_widgets_keep_the_default_padding() {
     );
     assert_close(f64::from(rect.height()), 32.0, "見出しの高さ");
 
+    // (b) ツールバーのキーの選択の幅 = 最も長い名前の幅 + 矢印 (`icon_width`) + 矢印との間 (`icon_spacing`) + 2 × 8 (既定の余白の横)
+    let widest = std::iter::once("キーなし")
+        .chain(vox_core::MusicalKey::ALL.iter().map(|key| key.name()))
+        .map(|name| f64::from(button_text_size(&ctx, name).x))
+        .fold(0.0_f64, f64::max);
+    let spacing = ctx.global_style().spacing.clone();
+    let toolbar_key = fixture
+        .toolbar_key_node()
+        .map_or(egui::Rect::NOTHING, |node| node.rect());
+    assert_close(
+        f64::from(toolbar_key.width()),
+        widest + f64::from(spacing.icon_width) + f64::from(spacing.icon_spacing) + 2.0 * 8.0,
+        "ツールバーのキーの選択の幅",
+    );
     // ①-3 のキーの選択は、ツールバーのキーの選択と同じ大きさ
     let guide_key = must(
         fixture.guide_key_node().map(|node| node.rect()),
         "guide key select",
     );
-    let toolbar_key = fixture
-        .toolbar_key_node()
-        .map_or(egui::Rect::NOTHING, |node| node.rect());
     assert_close(
         f64::from(guide_key.width()),
         f64::from(toolbar_key.width()),
@@ -226,6 +240,42 @@ fn b2_other_widgets_keep_the_default_padding() {
     assert_close(f64::from(snap.height()), 20.0, "チェックボックスの高さ");
 }
 
+/// (a) 「詳細」の枠ありの既定のボタン (`選択中の音符を補正`): 幅 = 文字 + 2 × 8、高さ = max(文字 + 2 × 2, `interact_size.y`)。
+#[test]
+fn b2_the_detail_button_keeps_the_default_padding() {
+    let mut fixture = Fixture::new("f076-b2-detail");
+    let ctx = fixture.harness.ctx.clone();
+    fixture.show_detail();
+    let rect = fixture.button_rect("選択中の音符を補正");
+    let text = button_text_size(&ctx, "選択中の音符を補正");
+    assert_default_padding(&ctx, rect, text, "選択中の音符を補正");
+}
+
+/// ボタンの矩形が、文字の大きさに egui の既定の余白 (横 8 px ずつ・縦 2 px ずつ) を足した大きさ (縦は `interact_size.y` 以上) になる。
+fn assert_default_padding(ctx: &egui::Context, rect: egui::Rect, text: egui::Vec2, what: &str) {
+    assert_close(
+        f64::from(rect.width()),
+        f64::from(text.x) + 16.0,
+        &format!("{what} の幅 (文字 + 16)"),
+    );
+    assert_close(
+        f64::from(rect.height()),
+        (f64::from(text.y) + 4.0).max(f64::from(ctx.global_style().spacing.interact_size.y)),
+        &format!("{what} の高さ (文字 + 4)"),
+    );
+}
+
+#[test]
+fn b2_the_inspector_button_keeps_the_default_padding() {
+    // 参照切れのトラックだけに出る `再リンク` (インスペクターの枠ありのボタン)
+    let (mut fixture, _a, _project) = super::project::s14("f076-b2-inspector", None);
+    fixture.show_detail();
+    fixture.click_row(0);
+    let ctx = fixture.harness.ctx.clone();
+    let rect = fixture.button_rect("再リンク");
+    assert_default_padding(&ctx, rect, button_text_size(&ctx, "再リンク"), "再リンク");
+}
+
 // ---- T1・T2: 揺れとふらつきの説明 ----
 
 const MODULATION_HINT: &str =
@@ -248,6 +298,16 @@ impl Fixture {
             .into_iter()
             .filter(|text| text == MODULATION_HINT || text == DRIFT_HINT)
             .collect()
+    }
+
+    /// いま描いている文のうち、位置 `pos` を含むもの (なければ `None`)。
+    fn painted_text_at(&self, pos: Pos2) -> Option<String> {
+        self.shapes().into_iter().find_map(|shape| match shape {
+            Shape::Text(text) if text.visual_bounding_rect().contains(pos) => {
+                Some(text.galley.text().to_string())
+            }
+            _ => None,
+        })
     }
 
     /// 「詳細」の `label` (「揺れ」か「ふらつき」) の名前のラベルの中心。
@@ -324,15 +384,34 @@ fn t2_guide_label_and_slider_parts_show_no_hint() {
             "slider",
         );
         // スライダーの中央と、値の列 (スライダーの右 6 px の間隔のあと) の文字の上
+        let percent_pos = Pos2::new(slider.right() + 6.0 + 10.0, slider.center().y);
+        // 位置の仮定が外れたら (パーセントの文字がそこにないなら) ここで落ちる
+        assert_eq!(
+            fixture.painted_text_at(percent_pos).as_deref(),
+            Some("100%"),
+            "{name}: パーセントの欄の位置にある文字"
+        );
         for (pos, what) in [
             (slider.center(), "スライダー"),
-            (
-                Pos2::new(slider.right() + 6.0 + 10.0, slider.center().y),
-                "パーセントの欄",
-            ),
+            (percent_pos, "パーセントの欄"),
         ] {
             fixture.hover_and_wait(pos);
             assert_eq!(fixture.shown_hints(), Vec::<String>::new(), "{name} {what}");
+        }
+        // 音符を選んだ状態 (①-4 が有効) のガイドの「揺れ」のラベルにも、説明は出ない
+        if selected {
+            fixture.show_guide();
+            let label = fixture
+                .guide_nodes()
+                .into_iter()
+                .find(|(role, text, _, _)| *role == egui::accesskit::Role::Label && text == "揺れ")
+                .map(|(_, _, _, rect)| rect);
+            fixture.hover_and_wait(must(label, "有効のガイドの揺れのラベル").center());
+            assert_eq!(
+                fixture.shown_hints(),
+                Vec::<String>::new(),
+                "有効のガイドの揺れのラベル"
+            );
         }
     }
 }

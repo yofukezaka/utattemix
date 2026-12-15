@@ -1387,7 +1387,7 @@ fn p0(label: &str) -> (Fixture, Arc<ScriptFs>) {
 
 /// S14: `a.wav` のトラックと、サンプル `[0.25]` が続く別のトラック (48000 Hz、モノラル) を保存し、`a.wav` を削除してから開く。
 /// 画面、`a.wav` のパス、プロジェクトのフォルダを返す。
-fn s14(label: &str, fs: Option<Arc<ScriptFs>>) -> (Fixture, PathBuf, PathBuf) {
+pub(super) fn s14(label: &str, fs: Option<Arc<ScriptFs>>) -> (Fixture, PathBuf, PathBuf) {
     let mut fixture = match fs {
         Some(fs) => Fixture::with_fs(label, fs),
         None => Fixture::new(label),
