@@ -50,7 +50,7 @@ use crate::toolbar::{self, ToolbarCommand, ToolbarState};
 use crate::track_list::{self, TrackListView};
 use crate::vocal_editor::{VocalEditorState, vocal_editor_target};
 use crate::vocal_editor_view::{
-    self, AnalysisView, LOUDNESS_GRAPH_HEIGHT, NoteGeometry, VocalEditorView,
+    self, AnalysisView, LOUDNESS_GRAPH_HEIGHT, NoteGeometry, OverlayTrack, VocalEditorView,
 };
 
 /// 停止中 (再生もジョブもない間) に、次の描画を要求する間隔。 入力がなくても、オーディオ出力のワーカーの結果
@@ -948,6 +948,7 @@ impl VoxApp {
         let hover = analysis_view
             .as_ref()
             .map(|view| (view.analysis, view.timebase));
+        let overlays = self.overlay_tracks(&document);
         vocal_editor_view::paint(
             ui,
             &VocalEditorView {
@@ -963,11 +964,41 @@ impl VoxApp {
                 selected: self.selection.notes.ids(),
                 band,
                 check_key: applied.then(|| document.key()),
+                overlays: &overlays,
             },
         );
         if let Some((analysis, timebase)) = hover {
             self.show_hover_text(ui, area, analysis, timebase, applied);
         }
+    }
+
+    /// 半透明の音符として重ねるトラックを、描く順 (`track_list::display_order`。 後のトラックが前面) に返す。 対象は、表示対象
+    /// (`vocal_editor_target`) でない歌ってみたボーカルで、解析結果を持ち、表示 (`visible`) で、ソースが登録済みのもの。 ミュート・
+    /// ソロは見ない。 表示対象がなければ空。 描画 (`show_vocal_editor`) と当たり判定が同じ列を使う。
+    fn overlay_tracks<'d>(&self, document: &'d Document) -> Vec<OverlayTrack<'d>> {
+        let Some(target) = vocal_editor_target(self.selection.track, document) else {
+            return Vec::new();
+        };
+        track_list::display_order(document.tracks())
+            .iter()
+            .filter(|ordered| ordered.role == TrackRole::CoverVocal && ordered.id != target)
+            .filter_map(|ordered| {
+                let track = document
+                    .tracks()
+                    .iter()
+                    .find(|track| track.id == ordered.id)?;
+                if !track.visible {
+                    return None;
+                }
+                let analysis = track.analysis.as_ref()?;
+                let source = self.session.registry().get(&track.source)?;
+                Some(OverlayTrack {
+                    id: track.id,
+                    timebase: TrackTimebase::new(source.sample_rate, track.offset),
+                    analysis,
+                })
+            })
+            .collect()
     }
 
     /// 音符へのホバーの文を出す (描くフレームごとに、描いたあと。 待ち時間なし)。 出す条件は、右の領域 (`area`) の中にポインターが

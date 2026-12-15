@@ -14,7 +14,7 @@ use eframe::egui::{Stroke, StrokeKind};
 use eframe::emath::GuiRounding as _;
 use vox_core::{
     AnalysisFrames, Cents, FrameClass, FrameCount, MusicalKey, Note, NoteId, Seconds, SourceFrame,
-    TrackFrame, TrackTimebase, VocalAnalysis, phrase_render_range, target_pitch_curve_in,
+    TrackFrame, TrackId, TrackTimebase, VocalAnalysis, phrase_render_range, target_pitch_curve_in,
 };
 
 use crate::correction_result::shows_check;
@@ -70,6 +70,13 @@ const WEAK_CONFIDENCE: f64 = 0.5;
 /// ピッチカーブの薄い橙のどれとも見分けられる。
 pub const SELECTED_NOTE_STROKE: Color32 = Color32::from_rgb(0x5B, 0xB8, 0xFF);
 const SELECTED_NOTE_STROKE_WIDTH: f32 = 2.0;
+
+/// 半透明の音符 (表示対象でない歌ってみたボーカルのトラックの音符) の色の RGB。
+const OVERLAY_NOTE_RGB: [u8; 3] = [0xB4, 0xBC, 0xCC];
+/// 半透明の音符の塗りの不透明度。
+const OVERLAY_NOTE_FILL_ALPHA: u8 = 56;
+/// 半透明の音符の輪郭 (1 px) の不透明度。
+const OVERLAY_NOTE_OUTLINE_ALPHA: u8 = 110;
 /// 無音にした音符。 塗りは灰色 `#8A8A8A` の不透明度 0.35 (255 × 0.35 = 89.25 → 89)、輪郭は同じ灰色の 1 px の実線
 /// (選んだときは、ほかの音符と同じ選択色の 2 px の実線)。 信頼度の低い音符 (橙の薄い塗りと破線の輪郭) とは、
 /// 色と輪郭の形の両方で見分けられる。 信頼度が低くても、無音の音符は実線にする。
@@ -138,6 +145,16 @@ pub struct AnalysisView<'a> {
     pub frames: Option<&'a AnalysisFrames>,
 }
 
+/// 半透明の音符として重ねる、表示対象でない歌ってみたボーカルのトラック。 位置は、そのトラック自身の時間の対応で決める。
+pub struct OverlayTrack<'a> {
+    /// トラックの識別子 (半透明の音符のクリックの当たり判定が読む)。
+    #[allow(dead_code)]
+    pub id: TrackId,
+    /// そのトラックのサンプルレートと開始位置補正。
+    pub timebase: TrackTimebase,
+    pub analysis: &'a VocalAnalysis,
+}
+
 /// 描画に渡すもの。
 pub struct VocalEditorView<'a> {
     /// 左の列 (目盛り。 音符の領域の高さの部分)。 幅が 0 のときは `None`。
@@ -161,6 +178,8 @@ pub struct VocalEditorView<'a> {
     /// 補正の済みなら `Some(ドキュメントの今のキー)`。 半音に合った音符の左端にチェックを描く。 補正の済みでないなら `None`
     /// (チェックを描かない)。
     pub check_key: Option<Option<MusicalKey>>,
+    /// 半透明の音符として重ねるトラック。 描く順 (後のものが前面)。 表示対象がないときは空。
+    pub overlays: &'a [OverlayTrack<'a>],
 }
 
 impl<'a> VocalEditorView<'a> {
@@ -196,10 +215,13 @@ pub fn paint(ui: &egui::Ui, view: &VocalEditorView<'_>) {
     }
     let painter = ui.painter().with_clip_rect(view.area);
     paint_rows(&painter, view);
+    if let Some(analysis) = &view.analysis
+        && let Some(frames) = analysis.frames
+    {
+        paint_unvoiced_bands(&painter, view, analysis, frames);
+    }
+    paint_overlay_notes(&painter, view);
     if let Some(analysis) = &view.analysis {
-        if let Some(frames) = analysis.frames {
-            paint_unvoiced_bands(&painter, view, analysis, frames);
-        }
         paint_notes(&painter, view, analysis);
         if view.show_curve
             && let Some(frames) = analysis.frames
@@ -500,6 +522,38 @@ fn paint_loudness_graph(
     }
     if !gray_mesh.is_empty() {
         painter.add(Shape::mesh(gray_mesh));
+    }
+}
+
+/// 半透明の音符 (`view.overlays`): 描く順に、トラックごと、音符ごとに、塗り (輪郭なし)、1 px の輪郭 (`StrokeKind::Inside`) の順。
+/// 本体の形と位置は表示対象の音符と同じ (`note_rect`。 そのトラック自身の `TrackTimebase` と有効な中心音高)。 無音・信頼度の低さは描き分けず、
+/// 手で直した線・選択の枠・破線・チェックは描かない。
+fn paint_overlay_notes(painter: &Painter, view: &VocalEditorView<'_>) {
+    let [red, green, blue] = OVERLAY_NOTE_RGB;
+    let fill = Color32::from_rgba_unmultiplied(red, green, blue, OVERLAY_NOTE_FILL_ALPHA);
+    let outline = Stroke::new(
+        NOTE_OUTLINE_WIDTH,
+        Color32::from_rgba_unmultiplied(red, green, blue, OVERLAY_NOTE_OUTLINE_ALPHA),
+    );
+    let radius = CornerRadius::same(NOTE_RADIUS);
+    for overlay in view.overlays {
+        for note in overlay
+            .analysis
+            .phrases
+            .iter()
+            .flat_map(|phrase| phrase.notes())
+        {
+            let Some(rect) = note_rect(view, &overlay.timebase, note) else {
+                continue;
+            };
+            painter.add(Shape::Rect(RectShape::filled(rect, radius, fill)));
+            painter.add(Shape::Rect(RectShape::stroke(
+                rect,
+                radius,
+                outline,
+                StrokeKind::Inside,
+            )));
+        }
     }
 }
 
