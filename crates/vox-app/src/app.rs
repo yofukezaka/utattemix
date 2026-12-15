@@ -538,8 +538,8 @@ impl VoxApp {
                 }
                 (
                     CorrectionResult::Applied {
-                        targets: counts.notes,
-                        non_targets: counts.hand_edited,
+                        notes: counts.notes,
+                        hand_edited: counts.hand_edited,
                     },
                     Command::ApplyPitchCorrection {
                         amount: self.correction_strength.amount(),
@@ -553,7 +553,7 @@ impl VoxApp {
                 (
                     CorrectionResult::Cleared {
                         cleared: counts.clearable,
-                        non_targets: counts.clearable_kept,
+                        kept: counts.clearable_kept,
                     },
                     Command::ClearPitchCorrection,
                 )

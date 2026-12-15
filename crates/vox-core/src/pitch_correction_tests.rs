@@ -446,7 +446,7 @@ fn apply_pitch_correction_with_one_track_is_one_history_step_and_one_undo() {
 }
 
 #[test]
-fn apply_pitch_correction_without_targets_is_none() {
+fn apply_pitch_correction_without_notes_is_none() {
     // 歌ってみたボーカルのトラックがない
     rejected(&apply_all(0.5), &Document::new());
     let karaoke_only = build_doc(

@@ -1735,8 +1735,8 @@ fn gc8_result_row_is_cleared_by_recovering() {
         .harness
         .state_mut()
         .set_correction_result_for_test(Some(crate::auto_correction::CorrectionResult::Applied {
-            targets: 2,
-            non_targets: 0,
+            notes: 2,
+            hand_edited: 0,
         }));
     fixture.harness.run();
     assert!(fixture.app().correction_result_text().is_some());

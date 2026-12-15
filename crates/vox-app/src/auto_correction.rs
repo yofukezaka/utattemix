@@ -45,32 +45,29 @@ impl CorrectionStrength {
 /// 補正・取り消しを押した後に出す結果。 数は、コマンドを適用する前の版で数えたもの。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CorrectionResult {
-    /// 補正した。 `targets` は対象の音符の数、`non_targets` は対象でない (手で直した) 音符の数。
-    Applied { targets: usize, non_targets: usize },
-    /// 取り消した。 `cleared` は補正の値を持っていた対象の音符の数。
-    Cleared { cleared: usize, non_targets: usize },
+    /// 補正した。 `notes` は `center.auto` を書いた音符の数 (N。 範囲のすべての音符)、`hand_edited` はそのうち補正を
+    /// かける時点で手で直した音符の数 (M。 画面と音を保った音符)。
+    Applied { notes: usize, hand_edited: usize },
+    /// 取り消した。 `cleared` は `center.auto` を消した音符の数 (N)、`kept` はそのうち適用する前の版で補正の保留の印か
+    /// `center.manual` を持っていた音符の数 (M。 取り消しで画面と音が変わらない音符)。
+    Cleared { cleared: usize, kept: usize },
 }
 
 impl CorrectionResult {
-    /// 結果の行の文。 対象でない音符が 0 個なら 1 文目だけ。
+    /// 結果の行の文。 M (手で直した音符として画面と音を保った音符) が 0 個なら 1 文目だけ。
     pub fn text(self) -> String {
-        let (sentence, non_targets) = match self {
-            Self::Applied {
-                targets,
-                non_targets,
-            } => (format!("{targets} 個の音符を補正しました"), non_targets),
-            Self::Cleared {
-                cleared,
-                non_targets,
-            } => (
-                format!("{cleared} 個の音符の補正を取り消しました"),
-                non_targets,
-            ),
+        let (sentence, kept) = match self {
+            Self::Applied { notes, hand_edited } => {
+                (format!("{notes} 個の音符を補正しました"), hand_edited)
+            }
+            Self::Cleared { cleared, kept } => {
+                (format!("{cleared} 個の音符の補正を取り消しました"), kept)
+            }
         };
-        if non_targets == 0 {
+        if kept == 0 {
             sentence
         } else {
-            format!("{sentence}。手で直した {non_targets} 個はそのままです")
+            format!("{sentence}。手で直した {kept} 個はそのままです")
         }
     }
 }
@@ -159,13 +156,7 @@ mod tests {
 
     #[test]
     fn applied_text_with_and_without_hand_edited_notes() {
-        let text = |targets, non_targets| {
-            CorrectionResult::Applied {
-                targets,
-                non_targets,
-            }
-            .text()
-        };
+        let text = |notes, hand_edited| CorrectionResult::Applied { notes, hand_edited }.text();
         assert_eq!(
             text(5, 3),
             "5 個の音符を補正しました。手で直した 3 個はそのままです"
@@ -179,13 +170,7 @@ mod tests {
 
     #[test]
     fn cleared_text_with_and_without_hand_edited_notes() {
-        let text = |cleared, non_targets| {
-            CorrectionResult::Cleared {
-                cleared,
-                non_targets,
-            }
-            .text()
-        };
+        let text = |cleared, kept| CorrectionResult::Cleared { cleared, kept }.text();
         assert_eq!(
             text(4, 2),
             "4 個の音符の補正を取り消しました。手で直した 2 個はそのままです"

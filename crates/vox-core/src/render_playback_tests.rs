@@ -3133,6 +3133,271 @@ fn pc18_clear_keeps_manual_pitch_and_muted_output() {
     }
 }
 
+// ---- f080: 手で直した音符は、補正をかけても取り消しても出力が変わらない (E1・E2) ----
+
+/// E1 の音符 (識別子 1〜6) の、補正をかける時点の手で直した値 (描いたカーブを除く)。 `with_manual` が偽なら `center.manual` を
+/// 持たない音符 (印が付く)、真ならすべて `center.manual` を持つ音符 (印は付かない)。 4 つの条件 (`center.manual`、描いたカーブ、
+/// 倍率が 100% 以外、無音) が、そろって現れる。 描いたカーブは `draw_e1_curves` が描く。
+/// - 偽: 1 描いたカーブ、2 揺れの倍率、3 ふらつきの倍率、4 無音、5 描いたカーブと無音、6 揺れとふらつきの倍率
+/// - 真: 1 `center.manual` だけ、2 描いたカーブ、3 揺れの倍率、4 ふらつきの倍率、5 無音、6 無音と揺れの倍率
+fn e1_hand_edit(with_manual: bool) -> impl Fn(Note) -> Note {
+    move |note| {
+        let mut note = with_correction_base(note);
+        let id = note.id.0;
+        if with_manual {
+            note.center.manual = Some(Cents(note.center.base.0 + 150.0));
+            match id {
+                3 => note.modulation_scale.manual = Some(1.5),
+                4 => note.drift_scale.manual = Some(0.5),
+                5 => note.muted = true,
+                6 => {
+                    note.muted = true;
+                    note.modulation_scale.manual = Some(1.5);
+                }
+                _ => {}
+            }
+        } else {
+            match id {
+                2 => note.modulation_scale.manual = Some(1.5),
+                3 => note.drift_scale.manual = Some(0.5),
+                4 => note.muted = true,
+                5 => note.muted = true,
+                6 => {
+                    note.modulation_scale.manual = Some(1.5);
+                    note.drift_scale.manual = Some(0.5);
+                }
+                _ => {}
+            }
+        }
+        note
+    }
+}
+
+/// `e1_hand_edit(with_manual)` の描いたカーブ (音符の範囲の中で、解析値より 200 セント高い一定の値)。
+fn draw_e1_curves(rig: &mut Rig, with_manual: bool) {
+    let notes: &[u64] = if with_manual { &[2] } else { &[1, 5] };
+    for &id in notes {
+        let &(_, start, end) = PHRASE_NOTES
+            .iter()
+            .flatten()
+            .find(|(note, _, _)| *note == id)
+            .expect("音符がある");
+        let track = rig.loaded.track;
+        assert!(rig.loaded.session.apply(Command::DrawNoteCurve {
+            track,
+            note: NoteId(id),
+            points: draw_points(&flat_line(
+                start + 240,
+                end - 240,
+                base_of(NoteId(id)) + 200.0
+            )),
+        }));
+        rig.wait_jobs_finished();
+    }
+}
+
+/// 音符ごとの有効な中心音高。
+fn effective_centers(rig: &Rig) -> Vec<Cents> {
+    document_notes(rig)
+        .iter()
+        .map(Note::effective_center)
+        .collect()
+}
+
+/// すべての音符が手で直した音符のトラックで、補正をかける前・補正の後・取り消しの後の再生の出力 (隣の音符とのつなぎを含む。
+/// トラックの全体) が左右ともビット単位で同じで、レンダリングのキャッシュキーも変わらず、ジョブも出ない。
+fn assert_hand_edited_track_plays_the_same(with_manual: bool) {
+    let name = if with_manual {
+        "manual あり"
+    } else {
+        "manual なし"
+    };
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::with_frames(&tmp, correction_frames());
+    rig.insert_marks();
+    rig.show(phrases_with(e1_hand_edit(with_manual)));
+    draw_e1_curves(&mut rig, with_manual);
+    rig.wait_jobs_finished();
+    rig.wait_rendered(&[A_RANGE, B_RANGE, C_RANGE]);
+    let notes = document_notes(&rig);
+    assert!(
+        notes.iter().all(Note::is_hand_edited),
+        "{name}: 前提: すべての音符が手で直した音符"
+    );
+    assert!(
+        notes.iter().all(|note| note.center.auto.is_none()),
+        "{name}: 前提: 補正の値がない"
+    );
+    // 4 つの条件が、それぞれ 1 つ以上の音符に現れる
+    assert!(notes.iter().any(|note| note.center.manual.is_some()) == with_manual);
+    assert!(notes.iter().any(|note| note.curve_override.is_some()));
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.modulation_scale.manual.is_some())
+    );
+    assert!(notes.iter().any(|note| note.muted));
+
+    let centers = effective_centers(&rig);
+    let manuals: Vec<_> = notes.iter().map(|note| note.center.manual).collect();
+    let keys = render_keys(&document_phrases(&rig));
+    let before = rig.loaded.play_from_the_start(100, 0);
+    assert_differs(&before.left, &rig.samples);
+    let started = rig.started();
+
+    // 補正 (補正率 1.0)。 すべての音符に補正の値が書かれ、印は `center.manual` を持たない音符だけに付く
+    assert!(
+        rig.loaded
+            .session
+            .apply(Command::ApplyPitchCorrection { amount: 1.0 })
+    );
+    rig.settle();
+    let applied = document_notes(&rig);
+    for note in &applied {
+        let index = note.id.0 as usize - 1;
+        assert_eq!(
+            note.center.auto,
+            Some(Cents(CORRECTION_TARGETS[index])),
+            "{name}: 音符 {} の補正の値",
+            note.id.0
+        );
+        assert_eq!(
+            note.pitch_correction_held, !with_manual,
+            "{name}: 音符 {} の印",
+            note.id.0
+        );
+        assert_eq!(note.center.manual, manuals[index], "{name}: 手で直した音高");
+    }
+    assert_eq!(
+        effective_centers(&rig),
+        centers,
+        "{name}: 補正の後の中心音高"
+    );
+    assert_eq!(
+        render_keys(&document_phrases(&rig)),
+        keys,
+        "{name}: 補正の後のキャッシュキー"
+    );
+    assert_eq!(rig.started(), started, "{name}: 補正でジョブは出ない");
+    let after_apply = rig.loaded.play_from_the_start(100, 0);
+    assert_bit_identical(
+        &after_apply.left,
+        &before.left,
+        &format!("{name}: 補正の後 (左)"),
+    );
+    assert_bit_identical(
+        &after_apply.right,
+        &before.right,
+        &format!("{name}: 補正の後 (右)"),
+    );
+
+    // 取り消し
+    assert!(rig.loaded.session.apply(Command::ClearPitchCorrection));
+    rig.settle();
+    for note in document_notes(&rig) {
+        let index = note.id.0 as usize - 1;
+        assert_eq!(
+            note.center.auto, None,
+            "{name}: 音符 {} の補正の値",
+            note.id.0
+        );
+        assert!(
+            !note.pitch_correction_held,
+            "{name}: 音符 {} の印",
+            note.id.0
+        );
+        assert_eq!(note.center.manual, manuals[index], "{name}: 手で直した音高");
+    }
+    assert_eq!(
+        effective_centers(&rig),
+        centers,
+        "{name}: 取り消しの後の中心音高"
+    );
+    assert_eq!(
+        render_keys(&document_phrases(&rig)),
+        keys,
+        "{name}: 取り消しの後のキャッシュキー"
+    );
+    assert_eq!(rig.started(), started, "{name}: 取り消しでジョブは出ない");
+    let after_clear = rig.loaded.play_from_the_start(100, 0);
+    assert_bit_identical(
+        &after_clear.left,
+        &before.left,
+        &format!("{name}: 取り消しの後 (左)"),
+    );
+    assert_bit_identical(
+        &after_clear.right,
+        &before.right,
+        &format!("{name}: 取り消しの後 (右)"),
+    );
+}
+
+#[test]
+fn e1_hand_edited_notes_without_manual_play_the_same_through_apply_and_clear() {
+    assert_hand_edited_track_plays_the_same(false);
+}
+
+#[test]
+fn e1_hand_edited_notes_with_manual_play_the_same_through_apply_and_clear() {
+    assert_hand_edited_track_plays_the_same(true);
+}
+
+#[test]
+fn e2_notes_that_are_not_hand_edited_change_while_the_hand_edited_phrase_does_not() {
+    // フレーズ A (音符 1・2) だけが手で直した音符 (1 は無音、2 は揺れの倍率)。 B と C (音符 3〜6) は手で直していない
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::with_frames(&tmp, correction_frames());
+    rig.insert_marks();
+    rig.show(phrases_with(|note| {
+        let mut note = with_correction_base(note);
+        match note.id.0 {
+            1 => note.muted = true,
+            2 => note.modulation_scale.manual = Some(1.5),
+            _ => {}
+        }
+        note
+    }));
+    rig.wait_jobs_finished();
+    rig.wait_rendered(&[A_RANGE]);
+    let before = rig.loaded.play_from_the_start(100, 0);
+
+    assert!(
+        rig.loaded
+            .session
+            .apply(Command::ApplyPitchCorrection { amount: 1.0 })
+    );
+    rig.wait_jobs_finished();
+    rig.wait_rendered(&[A_RANGE, B_RANGE, C_RANGE]);
+    let notes = document_notes(&rig);
+    assert!(notes[..2].iter().all(|note| note.pitch_correction_held));
+    assert!(notes[2..].iter().all(|note| !note.pitch_correction_held));
+    assert!(notes[2..].iter().all(|note| note.center.auto.is_some()));
+    let after = rig.loaded.play_from_the_start(100, 0);
+
+    // A の範囲 (B の手前まで) は、左右ともビット単位で同じ。 B と C は補正で動く
+    let b_start = B_RANGE.start.0 as usize;
+    assert_bit_identical(
+        &after.left[..b_start],
+        &before.left[..b_start],
+        "A の出力 (左)",
+    );
+    assert_bit_identical(
+        &after.right[..b_start],
+        &before.right[..b_start],
+        "A の出力 (右)",
+    );
+    assert_differs(&before.left[b_start..], &after.left[b_start..]);
+    assert_differs(&before.right[b_start..], &after.right[b_start..]);
+    // B と C の出力は、補正の値の高さで直接描いた結果と同じ
+    let targets = phrases_with(with_correction_target);
+    let b_direct = rig.direct(&targets[1], B_RANGE);
+    let c_direct = rig.direct(&targets[2], C_RANGE);
+    let (b_from, b_to) = (B_RANGE.start.0 as usize, B_RANGE.end.0 as usize);
+    let (c_from, c_to) = (C_RANGE.start.0 as usize, C_RANGE.end.0 as usize);
+    assert_bit_identical(&after.left[b_from..b_to], &b_direct.samples, "B の出力");
+    assert_bit_identical(&after.left[c_from..c_to], &c_direct.samples, "C の出力");
+}
+
 // ---- f078: 補正前の列は、編集を当てた区間でも音源のまま ----
 
 #[test]
