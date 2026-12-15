@@ -2075,3 +2075,171 @@ fn applying_drops_a_stale_hold_on_a_note_that_is_not_hand_edited() {
     assert!(!after.pitch_correction_held);
     assert_eq!(after.effective_center(), Cents(6020.0));
 }
+
+// ---- 実装計画 Task 4: 印の変化の Undo・Redo が、保存して開いた後の編集履歴でも同じになる ----
+
+/// `(音符の識別子, 印)` を、トラック 1 の音符の並びの順に返す。
+fn marks_of(doc: &Document) -> Vec<(u64, bool)> {
+    track_notes(doc, T1)
+        .iter()
+        .map(|note| (note.id.0, note.pitch_correction_held))
+        .collect()
+}
+
+/// 音符 1 (印、無音)、音符 2 (印、隣の音符 3 と接する端にだけカーブを持つ)、音符 3 (補正の値だけ)、
+/// 音符 4 (印、無音)、音符 5 (補正の値だけ。 音符 4 に接する) の 3 つのフレーズ。 解析結果のファイルは F。
+fn marks_history_doc(source: SourceHash) -> Document {
+    let held_muted = |id: u64, start: u64, end: u64| {
+        held(muted(with_auto(
+            note_at(id, start, end, 6040.0),
+            Some(6020.0),
+        )))
+    };
+    let first = held_muted(1, 10_000, 14_800);
+    let mut second = held(with_auto(note_at(2, 20_000, 24_800, 6040.0), Some(6020.0)));
+    let span = some(
+        CurveSpan::new(vec![
+            (SourceFrame(24_000), Cents(0.0)),
+            (SourceFrame(24_700), Cents(10.0)),
+        ]),
+        "区間",
+    );
+    second.curve_override = Some(some(CurveOverride::new(vec![span], second.src), "カーブ"));
+    let third = with_auto(note_at(3, 24_800, 29_600, 6040.0), Some(6020.0));
+    let fourth = held_muted(4, 30_000, 34_800);
+    let fifth = with_auto(note_at(5, 34_800, 39_600, 6040.0), Some(6020.0));
+    let doc = build_doc(
+        source,
+        vec![cover(vec![
+            vec![first],
+            vec![second, third],
+            vec![fourth, fifth],
+        ])],
+    );
+    let analysis = some(doc.tracks()[0].analysis.clone(), "解析結果");
+    some(
+        doc.with_track_analysis(
+            T1,
+            Some(VocalAnalysis {
+                frames: crate::project_tests::f030::hash_of(crate::project_tests::f030::F),
+                ..analysis
+            }),
+        ),
+        "トラック",
+    )
+}
+
+#[test]
+fn undo_and_redo_of_the_mark_changes_are_the_same_after_saving_and_opening() {
+    use crate::project_tests::Rig;
+    use crate::project_tests::f030::{F, frames_of, hash_of};
+
+    let mut writer = Rig::new();
+    let (_, id) = writer.add_file("marks.wav", &wav_pcm16(1, 48000, &[0i16; 60_000]));
+    assert_eq!(id, T1);
+    let source = writer.session.document().tracks()[0].source;
+    writer.session.insert_analysis_frames(frames_of(F));
+    writer.session.reset_for_test(marks_history_doc(source));
+
+    // 版 0 の後に、分割・カーブを描く (隣の音符のカーブが切られる)・結合・解析し直しを 1 つずつ適用する
+    let commands = [
+        Command::SplitNote {
+            track: T1,
+            note: NoteId(1),
+            at: SourceFrame(12_400),
+        },
+        Command::DrawNoteCurve {
+            track: T1,
+            note: NoteId(3),
+            points: vec![
+                (SourceFrame(24_900), Cents(6040.0)),
+                (SourceFrame(25_000), Cents(6060.0)),
+            ],
+        },
+        Command::MergeNotes {
+            track: T1,
+            notes: vec![NoteId(4), NoteId(5)],
+        },
+        Command::ApplyAnalysis {
+            track: T1,
+            source,
+            frames: hash_of(F),
+            notes: vec![analyzed_at(45_000, 49_800)],
+        },
+    ];
+    let expected_marks: [Vec<(u64, bool)>; 5] = [
+        vec![(1, true), (2, true), (3, false), (4, true), (5, false)],
+        // 分割: どちらの音符にも印が付く (新しい音符の識別子は 6)
+        vec![
+            (1, true),
+            (6, true),
+            (2, true),
+            (3, false),
+            (4, true),
+            (5, false),
+        ],
+        // カーブを描く: 音符 2 の唯一のカーブが切られ、印が外れる
+        vec![
+            (1, true),
+            (6, true),
+            (2, false),
+            (3, false),
+            (4, true),
+            (5, false),
+        ],
+        // 結合: 先頭の音符の印が残る
+        vec![(1, true), (6, true), (2, false), (3, false), (4, true)],
+        // 解析し直し: 補正の値が消える音符の印が外れる (解析した音符の識別子は 7)
+        vec![
+            (1, false),
+            (6, false),
+            (2, false),
+            (3, false),
+            (4, false),
+            (7, false),
+        ],
+    ];
+    let mut versions = vec![(**writer.session.document()).clone()];
+    assert_eq!(marks_of(&versions[0]), expected_marks[0]);
+    for (index, command) in commands.into_iter().enumerate() {
+        assert!(writer.session.apply(command), "コマンド {index}");
+        let document = (**writer.session.document()).clone();
+        assert_eq!(
+            marks_of(&document),
+            expected_marks[index + 1],
+            "版 {}",
+            index + 1
+        );
+        versions.push(document);
+    }
+
+    let dir = writer.dir("marks.voxproj");
+    assert_eq!(
+        writer.save(&dir),
+        vec![crate::project_tests::saved(&dir)],
+        "保存できる"
+    );
+    let mut reader = Rig::new();
+    let events = reader.open(&dir);
+    assert!(
+        events.contains(&crate::project_tests::opened(&dir)),
+        "開ける: {events:?}"
+    );
+    assert!(!reader.session.opened_without_history());
+
+    // 開いた直後は最後の版。 Undo で 1 つずつ戻り、印がすべての版で書いたときと同じ
+    assert_eq!(**reader.session.document(), versions[4]);
+    for index in (0..4).rev() {
+        assert!(reader.session.undo(), "Undo で版 {index} へ");
+        assert_eq!(**reader.session.document(), versions[index], "版 {index}");
+        assert_eq!(marks_of(reader.session.document()), expected_marks[index]);
+    }
+    assert!(!reader.session.undo());
+    // Redo で 1 つずつ進む
+    for index in 1..5 {
+        assert!(reader.session.redo(), "Redo で版 {index} へ");
+        assert_eq!(**reader.session.document(), versions[index], "版 {index}");
+        assert_eq!(marks_of(reader.session.document()), expected_marks[index]);
+    }
+    assert!(!reader.session.redo());
+}

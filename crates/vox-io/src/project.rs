@@ -86,7 +86,7 @@ pub enum OpenError {
 /// 版 n の JSON を版 n + 1 の JSON にする関数。
 pub type MigrationFn = fn(Value) -> Value;
 
-/// スキーマバージョンの移行関数の列。 テストから列を与えられる。 `Default` は現在の版 (5) までの移行関数を持つ。
+/// スキーマバージョンの移行関数の列。 テストから列を与えられる。 `Default` は現在の版 (6) までの移行関数を持つ。
 #[derive(Debug, Clone)]
 pub struct Migrations {
     /// `project.json` 用。 `project[n - 1]` が版 n → n + 1。 長さがアプリの現在の版 - 1 になる。
@@ -103,12 +103,14 @@ impl Default for Migrations {
                 migrate_project_v2_to_v3,
                 migrate_project_v3_to_v4,
                 migrate_project_v4_to_v5,
+                migrate_project_v5_to_v6,
             ],
             history: vec![
                 migrate_history_v1_to_v2,
                 migrate_history_v2_to_v3,
                 migrate_history_v3_to_v4,
                 migrate_history_v4_to_v5,
+                migrate_history_v5_to_v6,
             ],
         }
     }
@@ -216,6 +218,50 @@ pub fn migrate_project_v4_to_v5(mut value: Value) -> Value {
 pub fn migrate_history_v4_to_v5(mut value: Value) -> Value {
     if let Some(versions) = value.get_mut("versions").and_then(Value::as_array_mut) {
         versions.iter_mut().for_each(set_key_and_auto_pitch_null);
+    }
+    value
+}
+
+/// 音符の JSON の `notes` の配列にある各音符 (オブジェクト) に `"pitch_correction_held": false` を置く
+/// (版 5 では未知のキーだった `pitch_correction_held` があれば `false` に置き換える)。 オブジェクト以外は変えない
+/// (読む側が不正として扱う)。
+fn set_pitch_correction_held_false(phrase: &mut Value) {
+    if let Some(notes) = phrase.get_mut("notes").and_then(Value::as_array_mut) {
+        for note in notes {
+            if let Some(note) = note.as_object_mut() {
+                note.insert("pitch_correction_held".to_string(), Value::Bool(false));
+            }
+        }
+    }
+}
+
+/// `project.json` の版 5 → 版 6。 `document.tracks` の各トラックの `analysis.phrases` の各音符に
+/// `"pitch_correction_held": false` を加える (古いデータは印なしとして読む)。 オブジェクト以外は変えない。
+pub fn migrate_project_v5_to_v6(mut value: Value) -> Value {
+    if let Some(tracks) = value
+        .pointer_mut("/document/tracks")
+        .and_then(Value::as_array_mut)
+    {
+        for track in tracks {
+            if let Some(phrases) = track
+                .pointer_mut("/analysis/phrases")
+                .and_then(Value::as_array_mut)
+            {
+                phrases.iter_mut().for_each(set_pitch_correction_held_false);
+            }
+        }
+    }
+    value
+}
+
+/// `history.bin` の JSON の版 5 → 版 6。 `phrases` の各フレーズの各音符に `"pitch_correction_held": false` を加える。
+/// 移行したフレーズとトラックの鍵 (ハッシュ) は版 5 のまま (読むときの名前にしか使わない。 次の保存で版 6 のハッシュで
+/// 書き直す)。 オブジェクト以外は変えない。
+pub fn migrate_history_v5_to_v6(mut value: Value) -> Value {
+    if let Some(phrases) = value.get_mut("phrases").and_then(Value::as_object_mut) {
+        phrases
+            .values_mut()
+            .for_each(set_pitch_correction_held_false);
     }
     value
 }

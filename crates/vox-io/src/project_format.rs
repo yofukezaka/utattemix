@@ -130,6 +130,9 @@ struct NoteJson {
     muted: bool,
     /// 分割・結合でできた音符なら真 (版 4)。 キーは必須。
     boundaries_edited: bool,
+    /// 補正の保留の印 (版 6)。 キーは必須。 真は、`center.auto` を持ち、`center.manual` を持たず、手で直した音符のときだけ
+    /// 許す (モデルへの変換 `note_from_json` が検査する)。
+    pitch_correction_held: bool,
 }
 
 /// フレーズ。 `history.bin` のフレーズのハッシュは、この型の JSON (整形なし) のバイト列から求める。
@@ -415,6 +418,14 @@ fn span_json(span: OutputSpan) -> Option<SpanJson> {
     })
 }
 
+/// 補正の保留の印が不変条件を破っているか。 印が真で、`center.auto` が `None`、`center.manual` が値を持つ、
+/// 手で直した音符 (`Note::is_hand_edited`) でない、のどれかなら真。 読む側 (`note_from_json`) は不正とし、
+/// 書く側 (`note_json`) は書かない。
+fn breaks_hold_invariant(note: &Note) -> bool {
+    note.pitch_correction_held
+        && (note.center.auto.is_none() || note.center.manual.is_some() || !note.is_hand_edited())
+}
+
 /// 64 bit 符号付き整数に収まらない識別子と元音源時刻、長さは書けない (`None`)。
 fn note_json(note: &Note) -> Option<NoteJson> {
     // 読む側 (`note_from_json`) が不正とするものは書かない。 `center.auto` は有限で `center.base` ± 1200 セント以内、
@@ -430,6 +441,9 @@ fn note_json(note: &Note) -> Option<NoteJson> {
         || note.drift_scale.auto.is_some()
         || note.gain_db.auto.is_some()
     {
+        return None;
+    }
+    if breaks_hold_invariant(note) {
         return None;
     }
     Some(NoteJson {
@@ -486,6 +500,7 @@ fn note_json(note: &Note) -> Option<NoteJson> {
         },
         muted: note.muted,
         boundaries_edited: note.boundaries_edited,
+        pitch_correction_held: note.pitch_correction_held,
     })
 }
 
@@ -767,6 +782,7 @@ fn build_document(
 }
 
 /// 音符 1 つを読む。 識別子が 1 未満、`src_start` が `src_end` 以上、タイミングの `len` が 1 未満なら `None`。
+/// 補正の保留の印が真で、`center.auto` が `null`・`center.manual` が値を持つ・手で直した音符でない、のどれかなら `None`。
 /// `confidence` は 0.0 以上 1.0 以下にする。 揺れの倍率とドリフトの倍率の `base` は、読んだ値によらず 1.0 にする
 /// (`scale_layer_from_json`)。 トラックの中での順序・重なり・識別子の重なり、ソースのフレーム数との
 /// 比較は、トラック全体を見る `analysis_from_json` が行う。
@@ -795,7 +811,7 @@ fn note_from_json(json: &NoteJson) -> Option<Note> {
     {
         return None;
     }
-    Some(Note {
+    let note = Note {
         id: NoteId(u64::try_from(json.id).ok().filter(|id| *id >= 1)?),
         src: SourceRange {
             start: SourceFrame(src_start),
@@ -829,8 +845,9 @@ fn note_from_json(json: &NoteJson) -> Option<Note> {
         muted: json.muted,
         curve_override: curve_override_from_json(json, src_start, src_end)?,
         boundaries_edited: json.boundaries_edited,
-        pitch_correction_held: false,
-    })
+        pitch_correction_held: json.pitch_correction_held,
+    };
+    (!breaks_hold_invariant(&note)).then_some(note)
 }
 
 /// 描いたカーブを読む。 外側の `Option` は不正 (`None`)、内側の `Option` は描いていない (`null`)。
