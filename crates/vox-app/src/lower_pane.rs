@@ -13,8 +13,10 @@ use crate::theme;
 /// 上段と下段それぞれが残す高さ (px)。
 pub const MIN_PANE_HEIGHT: f32 = 120.0;
 
-/// 下段の高さが決まっていないときの、左の列の高さに対する下段の高さの比 (上段 4 : 下段 6)。
-pub const LOWER_PANE_DEFAULT_RATIO: f32 = 0.6;
+/// 下段の高さが決まっていないときの、左の列の高さに対する下段の高さの割合の分子 (分母は 10。 上段 4 : 下段 6)。
+/// `0.6` を掛けると f32 の丸めで 705 px が 423.00003 px になるため、6 を掛けて 10 で割る (6 の掛け算は実用の高さで
+/// 厳密で、割り算は 1 回だけなので、705 → 423、800 → 480 が厳密に出る)。
+pub const LOWER_PANE_DEFAULT_TENTHS: f32 = 6.0;
 
 /// 上段との境界をつかむ場所の高さ (px)。 下段の上端の内側に置く。
 pub const HANDLE_HEIGHT: f32 = panels::HANDLE_WIDTH;
@@ -45,7 +47,7 @@ impl LowerTab {
     }
 }
 
-/// 下段の高さ (タブの見出しを含む)。 決まるまでは左の列の高さの `LOWER_PANE_DEFAULT_RATIO` 倍で、境界のドラッグで決まる。
+/// 下段の高さ (タブの見出しを含む)。 決まるまでは左の列の高さの 6/10 (`LOWER_PANE_DEFAULT_TENTHS`) で、境界のドラッグで決まる。
 #[derive(Debug, Default)]
 pub struct LowerPaneHeight {
     /// 決まった高さ (px)。 未決定なら `None`。
@@ -59,10 +61,11 @@ impl LowerPaneHeight {
         Self::default()
     }
 
-    /// 左の列の高さが `column_height` のときの下段の高さ。 未決定なら列の高さの `LOWER_PANE_DEFAULT_RATIO` 倍で決める。
-    /// 決まっていれば (未決定の既定も)、上段と下段がそれぞれ `MIN_PANE_HEIGHT` 以上残るように切り詰め、切り詰めた値を保つ。 列が `MIN_PANE_HEIGHT` の 2 倍に
-    /// 満たないときは半分ずつにし、保っている値は `MIN_PANE_HEIGHT` に切り詰める (列がどれだけ狭くなっても、
-    /// 広がったときの高さが 240 px 以上の列のときと同じになるように)。 まだ決まっていなければ決めない。
+    /// 左の列の高さが `column_height` のときの下段の高さ。 未決定なら、列の高さの 6/10 (`LOWER_PANE_DEFAULT_TENTHS`) で決めてから、
+    /// 決まっている値と同じ規則で切り詰める。 上段と下段がそれぞれ `MIN_PANE_HEIGHT` 以上残るように切り詰め、切り詰めた値を保つ。
+    /// 列が `MIN_PANE_HEIGHT` の 2 倍に満たないときは半分ずつにし、保っている値は `MIN_PANE_HEIGHT` に切り詰める
+    /// (列がどれだけ狭くなっても、広がったときの高さが 240 px 以上の列のときと同じになるように)。
+    /// 列が小さい間は、まだ決まっていなければ決めない。
     pub fn resolve(&mut self, column_height: f32) -> f32 {
         if column_height < MIN_PANE_HEIGHT * 2.0 {
             if self.px.is_some() {
@@ -72,7 +75,7 @@ impl LowerPaneHeight {
         }
         let height = self
             .px
-            .unwrap_or(column_height * LOWER_PANE_DEFAULT_RATIO)
+            .unwrap_or(column_height * LOWER_PANE_DEFAULT_TENTHS / 10.0)
             .clamp(MIN_PANE_HEIGHT, column_height - MIN_PANE_HEIGHT);
         self.px = Some(height);
         height
@@ -384,6 +387,6 @@ mod tests {
         // まだ決まっていなければ、小さい列を通っても、広がったときの既定は列の 0.6 倍
         let mut height = LowerPaneHeight::new();
         assert_eq!(height.resolve(200.0), 100.0);
-        assert_eq!(height.resolve(1000.0), 600.0);
+        assert_eq!(height.resolve(800.0), 480.0);
     }
 }
