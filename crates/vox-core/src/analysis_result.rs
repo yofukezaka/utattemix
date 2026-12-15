@@ -177,6 +177,8 @@ fn without_pitch_correction(phrase: &Arc<Phrase>) -> (Arc<Phrase>, usize) {
         .map(|mut note| {
             if !note.keeps_pitch_correction_on_clear() {
                 note.center.auto = None;
+                // `center.auto` が消えたので、補正の保留の印も外す (不変条件)
+                note.settle_correction_hold();
             }
             note
         })

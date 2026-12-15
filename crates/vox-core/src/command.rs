@@ -493,6 +493,7 @@ fn replace_note_centers(
 
 /// 各音符に `edit` を施した新しい版を返す。 `edit` で値が変わる音符を含むフレーズだけ新しい `Arc` にする
 /// (音符の元音源の範囲を変えない編集に限る)。 1 つも変わらなければ `None`。
+/// 音符を変えるコマンドの共通の出口で、`edit` の後に `Note::settle_correction_hold` を通す (補正の保留の印の不変条件を保つ)。
 pub(crate) fn replace_notes(
     doc: &Document,
     id: TrackId,
@@ -509,6 +510,8 @@ pub(crate) fn replace_notes(
             for note in &mut notes {
                 let before = note.clone();
                 edit(note);
+                // 手で直した状態が変わって、補正の保留の印の不変条件が崩れたら、同じ編集で印を外す
+                note.settle_correction_hold();
                 if *note != before {
                     phrase_changed = true;
                 }

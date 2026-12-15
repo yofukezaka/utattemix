@@ -71,6 +71,8 @@ fn write_correction(note: &mut Note, new_auto: Cents) {
         }
     }
     note.center.auto = Some(new_auto);
+    // 不変条件が崩れた音符 (手で直した音符でないのに印が真など) が、古い印を持ち越さないようにする
+    note.settle_correction_hold();
 }
 
 /// `note` の補正の値を消す。 `center.auto` と補正の保留の印を消し、`center.manual` は残す。

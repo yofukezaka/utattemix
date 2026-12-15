@@ -1722,3 +1722,356 @@ fn first_correction_of_a_track_with_only_hand_edited_notes_writes_auto_to_all_of
     assert_eq!((counts.notes, counts.clearable), (4, 4));
     assert_eq!(new.auto_pitch(), record(Some(c_major()), false));
 }
+
+// ---- f080 Task 3: 編集コマンドでの印の外れ方 (H2・U1・U2・U3・A1・分割・結合・解析し直し) ----
+
+/// 解析値 6040、補正の値 6020 で、印を持つ音符。 `edit` で手で直した値を 1 つ以上足す。
+fn held_note(id: u64, edit: impl FnOnce(Note) -> Note) -> Note {
+    held(with_auto(edit(note(id, 6040.0)), Some(6020.0)))
+}
+
+fn doc_of(notes: Vec<Note>) -> Document {
+    build_doc(hash(1), vec![cover(vec![notes])]).with_key(Some(c_major()))
+}
+
+fn set_center(note: u64, value: f64) -> Command {
+    Command::SetNoteCenters {
+        track: T1,
+        centers: vec![(NoteId(note), Cents(value))],
+    }
+}
+
+fn reset_center(note: u64) -> Command {
+    Command::ResetNoteCenters {
+        track: T1,
+        notes: vec![NoteId(note)],
+    }
+}
+
+fn scale_to_one(kind: NoteScaleKind, note: u64) -> Command {
+    Command::SetNoteScale {
+        track: T1,
+        kind,
+        notes: vec![NoteId(note)],
+        scale: 1.0,
+    }
+}
+
+fn unmute(note: u64) -> Command {
+    Command::SetNotesMuted {
+        track: T1,
+        notes: vec![NoteId(note)],
+        muted: false,
+    }
+}
+
+fn clear_curve(note: u64) -> Command {
+    Command::ClearNoteCurves {
+        track: T1,
+        notes: vec![NoteId(note)],
+    }
+}
+
+fn drifted(mut note: Note) -> Note {
+    note.drift_scale.manual = Some(0.5);
+    note
+}
+
+#[test]
+fn h2_setting_a_center_on_a_held_note_drops_the_hold_and_reset_goes_to_auto() {
+    let doc = doc_of(vec![held_note(1, muted)]);
+    assert_eq!(note_of(&doc, T1, 1).effective_center(), Cents(6040.0));
+
+    let set = applied(&set_center(1, 6100.0), &doc);
+    let after = note_of(&set, T1, 1);
+    assert!(!after.pitch_correction_held, "手で音高を直した印の外れ");
+    assert_eq!(after.center.manual, Some(Cents(6100.0)));
+    assert_eq!(after.effective_center(), Cents(6100.0));
+    assert_eq!(after.center.auto, Some(Cents(6020.0)), "auto は残る");
+
+    // 「音高を元に戻す」は補正後の高さ (印は外れたまま)
+    let reset = applied(&reset_center(1), &set);
+    let back = note_of(&reset, T1, 1);
+    assert!(!back.pitch_correction_held);
+    assert_eq!(back.center.manual, None);
+    assert_eq!(back.effective_center(), Cents(6020.0));
+
+    // 同じコマンドの Undo で印と高さが戻る
+    let mut fixture = Fixture::new("f080-h2");
+    let installed = fixture.install(doc.clone());
+    fixture.assert_one_step_and_one_undo(set_center(1, 6100.0), &installed);
+    assert!(note_of(&installed, T1, 1).pitch_correction_held);
+}
+
+#[test]
+fn u1_the_last_release_drops_the_hold_and_the_height_becomes_auto() {
+    let cases: Vec<(&str, Note, Command)> = vec![
+        ("カーブを消す", held_note(1, curved), clear_curve(1)),
+        (
+            "揺れを 100%",
+            held_note(1, modulated),
+            scale_to_one(NoteScaleKind::Modulation, 1),
+        ),
+        (
+            "ふらつきを 100%",
+            held_note(1, drifted),
+            scale_to_one(NoteScaleKind::Drift, 1),
+        ),
+        ("無音の解除", held_note(1, muted), unmute(1)),
+    ];
+    for (label, held_note, command) in cases {
+        let doc = doc_of(vec![held_note]);
+        assert_eq!(
+            note_of(&doc, T1, 1).effective_center(),
+            Cents(6040.0),
+            "{label}: 解除の前は解析値"
+        );
+        let new = applied(&command, &doc);
+        let after = note_of(&new, T1, 1);
+        assert!(!after.pitch_correction_held, "{label}: 印が外れる");
+        assert!(!after.is_hand_edited(), "{label}");
+        assert_eq!(after.effective_center(), Cents(6020.0), "{label}");
+
+        let mut fixture = Fixture::new("f080-u1");
+        let installed = fixture.install(doc);
+        fixture.assert_one_step_and_one_undo(command, &installed);
+    }
+}
+
+#[test]
+fn u2_a_release_that_leaves_another_hand_edit_keeps_the_hold() {
+    let cases: Vec<(&str, Note, Command)> = vec![
+        (
+            "無音だけを解除",
+            held_note(1, |n| modulated(muted(n))),
+            unmute(1),
+        ),
+        (
+            "カーブだけを消す",
+            held_note(1, |n| muted(curved(n))),
+            clear_curve(1),
+        ),
+        (
+            "揺れだけを 100%",
+            held_note(1, |n| drifted(modulated(n))),
+            scale_to_one(NoteScaleKind::Modulation, 1),
+        ),
+    ];
+    for (label, held_note, command) in cases {
+        let doc = doc_of(vec![held_note]);
+        let new = applied(&command, &doc);
+        let after = note_of(&new, T1, 1);
+        assert!(after.pitch_correction_held, "{label}: 印が残る");
+        assert_eq!(after.effective_center(), Cents(6040.0), "{label}");
+    }
+}
+
+#[test]
+fn u3_reset_goes_to_auto_or_base_whatever_else_remains() {
+    let keep_others = |note: Note| curved(modulated(drifted(muted(note))));
+    let doc = doc_of(vec![
+        // 1: auto あり、manual のほかにカーブ・揺れ・ふらつき・無音も持つ
+        with_auto(keep_others(manual(note(1, 6040.0), 6100.0)), Some(6020.0)),
+        // 2: auto なし
+        keep_others(manual(note(2, 6040.0), 6100.0)),
+        // 3: auto あり、manual だけ
+        with_auto(manual(note(3, 6040.0), 6100.0), Some(6020.0)),
+    ]);
+    let all = Command::ResetNoteCenters {
+        track: T1,
+        notes: vec![NoteId(1), NoteId(2), NoteId(3)],
+    };
+    let new = applied(&all, &doc);
+    assert_eq!(note_of(&new, T1, 1).effective_center(), Cents(6020.0));
+    assert_eq!(note_of(&new, T1, 2).effective_center(), Cents(6040.0));
+    assert_eq!(note_of(&new, T1, 3).effective_center(), Cents(6020.0));
+    for id in [1, 2, 3] {
+        assert!(!note_of(&new, T1, id).pitch_correction_held, "音符 {id}");
+    }
+    assert!(note_of(&new, T1, 1).muted, "ほかの手で直した値は残る");
+}
+
+#[test]
+fn a1_hand_edits_after_a_correction_do_not_set_the_hold() {
+    let doc = doc_of(vec![
+        with_auto(note(1, 6040.0), Some(6020.0)),
+        with_auto(note(2, 6040.0), Some(6020.0)),
+        with_auto(note(3, 6040.0), Some(6020.0)),
+    ]);
+    let edits = [
+        (
+            1,
+            Command::DrawNoteCurve {
+                track: T1,
+                note: NoteId(1),
+                points: vec![
+                    (SourceFrame(10_100), Cents(6040.0)),
+                    (SourceFrame(10_200), Cents(6060.0)),
+                ],
+            },
+        ),
+        (
+            2,
+            Command::SetNoteScale {
+                track: T1,
+                kind: NoteScaleKind::Modulation,
+                notes: vec![NoteId(2)],
+                scale: 0.5,
+            },
+        ),
+        (
+            3,
+            Command::SetNotesMuted {
+                track: T1,
+                notes: vec![NoteId(3)],
+                muted: true,
+            },
+        ),
+    ];
+    for (id, command) in edits {
+        let new = applied(&command, &doc);
+        let after = note_of(&new, T1, id);
+        assert!(!after.pitch_correction_held, "音符 {id}: 印は付かない");
+        assert_eq!(after.effective_center(), Cents(6020.0), "音符 {id}");
+    }
+}
+
+#[test]
+fn split_gives_both_notes_the_hold() {
+    let doc = doc_of(vec![held_note(1, muted)]);
+    let new = applied(
+        &Command::SplitNote {
+            track: T1,
+            note: NoteId(1),
+            at: SourceFrame(12_400),
+        },
+        &doc,
+    );
+    for id in [1, 2] {
+        let after = note_of(&new, T1, id);
+        assert!(after.pitch_correction_held, "音符 {id}");
+        assert_eq!(after.effective_center(), Cents(6040.0), "音符 {id}");
+    }
+}
+
+#[test]
+fn split_drops_the_hold_of_a_side_that_is_no_longer_hand_edited() {
+    // カーブだけで手で直した音符を、カーブのある側とない側に分ける
+    let doc = doc_of(vec![held_note(1, curved)]);
+    let new = applied(
+        &Command::SplitNote {
+            track: T1,
+            note: NoteId(1),
+            at: SourceFrame(12_400),
+        },
+        &doc,
+    );
+    let front = note_of(&new, T1, 1);
+    let back = note_of(&new, T1, 2);
+    assert!(front.curve_override.is_some());
+    assert!(front.pitch_correction_held, "カーブを持つ側は残る");
+    assert!(back.curve_override.is_none());
+    assert!(
+        !back.pitch_correction_held,
+        "手で直した値がなくなった側は外れる"
+    );
+    assert_eq!(back.effective_center(), Cents(6020.0));
+}
+
+#[test]
+fn merge_takes_the_hold_of_the_head_note() {
+    let head_held = held(with_auto(
+        muted(note_at(1, 10_000, 14_800, 6040.0)),
+        Some(6020.0),
+    ));
+    let tail = with_auto(note_at(2, 14_800, 19_600, 6140.0), Some(6120.0));
+    let merged = applied(
+        &Command::MergeNotes {
+            track: T1,
+            notes: vec![NoteId(1), NoteId(2)],
+        },
+        &doc_of(vec![head_held.clone(), tail.clone()]),
+    );
+    assert!(
+        note_of(&merged, T1, 1).pitch_correction_held,
+        "先頭の印を引き継ぐ"
+    );
+
+    // 先頭が印を持たなければ、後ろの印は引き継がない
+    let tail_held = held(with_auto(
+        muted(note_at(2, 14_800, 19_600, 6140.0)),
+        Some(6120.0),
+    ));
+    let head = with_auto(note_at(1, 10_000, 14_800, 6040.0), Some(6020.0));
+    let merged = applied(
+        &Command::MergeNotes {
+            track: T1,
+            notes: vec![NoteId(1), NoteId(2)],
+        },
+        &doc_of(vec![head, tail_held]),
+    );
+    assert!(!note_of(&merged, T1, 1).pitch_correction_held);
+}
+
+#[test]
+fn drawing_next_to_a_held_note_that_loses_its_only_curve_drops_its_hold() {
+    // 音符 1 (印、カーブだけ) の終わり近くのカーブが、隣の音符 2 の描き直しの範囲に入り、すべて切られる
+    let mut first = held(with_auto(note_at(1, 10_000, 14_800, 6040.0), Some(6020.0)));
+    let span = some(
+        CurveSpan::new(vec![
+            (SourceFrame(14_000), Cents(0.0)),
+            (SourceFrame(14_700), Cents(10.0)),
+        ]),
+        "区間",
+    );
+    first.curve_override = Some(some(CurveOverride::new(vec![span], first.src), "カーブ"));
+    let second = with_auto(note_at(2, 14_800, 19_600, 6040.0), Some(6020.0));
+    let doc = doc_of(vec![first, second]);
+    let new = applied(
+        &Command::DrawNoteCurve {
+            track: T1,
+            note: NoteId(2),
+            points: vec![
+                (SourceFrame(14_900), Cents(6040.0)),
+                (SourceFrame(15_000), Cents(6060.0)),
+            ],
+        },
+        &doc,
+    );
+    let after = note_of(&new, T1, 1);
+    assert!(after.curve_override.is_none(), "カーブが切られた");
+    assert!(!after.pitch_correction_held);
+    assert_eq!(after.effective_center(), Cents(6020.0));
+}
+
+#[test]
+fn reanalysis_drops_the_hold_of_the_notes_that_lose_auto_and_keeps_curved_ones() {
+    // 1: 印 + 揺れ (auto が消える)、2: 印 + カーブ (auto が残る)
+    let doc = build_doc(
+        hash(1),
+        vec![cover(vec![
+            vec![held_note(1, modulated), held_note(2, curved)],
+            vec![with_auto(note(11, 6040.0), Some(6020.0))],
+        ])],
+    );
+    let new = applied(
+        &reanalyze(T1, hash(1), vec![analyzed_at(110_000, 114_800)]),
+        &doc,
+    );
+    let first = note_of(&new, T1, 1);
+    assert_eq!(first.center.auto, None);
+    assert!(!first.pitch_correction_held, "auto が消えれば印も外れる");
+    let second = note_of(&new, T1, 2);
+    assert_eq!(second.center.auto, Some(Cents(6020.0)));
+    assert!(second.pitch_correction_held, "auto が残れば印も残る");
+}
+
+#[test]
+fn applying_drops_a_stale_hold_on_a_note_that_is_not_hand_edited() {
+    // 不変条件が崩れた音符 (印が真で手で直した音符でない) が、補正で印を持ち越さない
+    let doc = doc_of(vec![held(note(1, 6040.0))]);
+    let new = applied(&apply_all(0.5), &doc);
+    let after = note_of(&new, T1, 1);
+    assert!(!after.pitch_correction_held);
+    assert_eq!(after.effective_center(), Cents(6020.0));
+}
