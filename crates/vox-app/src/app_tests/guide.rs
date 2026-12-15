@@ -1696,8 +1696,9 @@ fn g2_correction_shows_the_done_mark_on_step_3() {
 }
 
 #[test]
-fn g2_drawn_curve_auto_left_after_clear_still_returns_to_the_number() {
-    // 識別子 1 は補正の対象、識別子 2 は描いたカーブを持ち、補正の値 (6025) をもともと持つ
+fn g2_drawn_curve_auto_is_cleared_too_and_returns_to_the_number() {
+    // 識別子 1 は手で直していない音符、識別子 2 は描いたカーブを持ち、補正の値 (6025) をもともと持つ (前の補正の後に手を
+    // 入れた音符)。 取り消しは描いたカーブの音符の補正の値も消すので、補正の値が 0 個になり、番号に戻る
     let mut fixture = Fixture::correction_fixture(
         "g2-curve",
         &[vec![(Kind::Plain, false), (Kind::Curve, true)]],
@@ -1708,12 +1709,45 @@ fn g2_drawn_curve_auto_left_after_clear_still_returns_to_the_number() {
     fixture.press_step(CLEAR);
     assert_eq!(
         fixture.autos(0),
-        vec![(1, None), (2, Some(6025.0))],
-        "描いたカーブの音符の補正の値は残る"
+        vec![(1, None), (2, None)],
+        "描いたカーブの音符の補正の値も消える"
     );
+    let manual_of_curve = fixture
+        .track_at(0)
+        .analysis
+        .iter()
+        .flat_map(|analysis| analysis.phrases.iter())
+        .flat_map(|phrase| phrase.notes().iter())
+        .find(|note| note.id == NoteId(2))
+        .and_then(|note| note.center.manual);
+    assert_eq!(
+        manual_of_curve,
+        Some(Cents(6025.0)),
+        "かけ直しで固定した高さは残る"
+    );
+    assert_eq!(fixture.counts().clearable, 0);
     assert_eq!(fixture.session().document().auto_pitch(), None);
     assert_eq!(fixture.step_done_flags(), vec![true, false, false, false]);
     assert_eq!(fixture.number_text_count(3), 1);
+}
+
+#[test]
+fn s1_the_first_correction_of_only_hand_edited_notes_shows_the_mark_on_step_3() {
+    // 手で直した音符だけのトラックに初めて補正をかけると、補正の値が書かれ、①-3 は印になる (番号 3 に戻らない)
+    let mut fixture = Fixture::correction_fixture(
+        "g2-s1",
+        &[plain(&[Kind::HandPitch, Kind::Muted, Kind::ModulationOnly])],
+    );
+    assert_eq!(fixture.step_done_flags(), vec![true, false, false, false]);
+    assert_eq!(fixture.number_text_count(3), 1);
+    fixture.press_step(APPLY);
+    assert_eq!(fixture.step_done_flags(), vec![true, false, true, false]);
+    assert_eq!(fixture.number_text_count(3), 0);
+    assert_eq!(
+        fixture.counts().clearable,
+        3,
+        "補正の値がすべての音符に書かれた"
+    );
 }
 
 #[test]
@@ -1727,8 +1761,12 @@ fn g2_all_notes_hand_edited_keep_the_mark() {
         centers: vec![(NoteId(1), Cents(6200.0)), (NoteId(2), Cents(6300.0))],
     }));
     fixture.harness.run();
-    assert_eq!(fixture.counts().targets, 0, "すべての音符を手で直した");
-    assert_eq!(fixture.counts().non_targets, 2);
+    assert_eq!(
+        fixture.counts().notes - fixture.counts().hand_edited,
+        0,
+        "すべての音符を手で直した"
+    );
+    assert_eq!(fixture.counts().hand_edited, 2);
     assert_eq!(fixture.step_done_flags(), vec![true, false, true, false]);
     assert_eq!(fixture.number_text_count(3), 0);
 }
@@ -1746,14 +1784,14 @@ fn g2_clearing_selected_notes_until_no_auto_returns_to_the_number() {
     fixture.select_notes_of(0, &[1, 2]);
     fixture.press_detail(CLEAR_SELECTED);
     fixture.show_guide();
-    assert_eq!(fixture.counts().targets_with_auto, 1, "1 つだけ残る");
+    assert_eq!(fixture.counts().clearable, 1, "1 つだけ残る");
     assert_eq!(fixture.step_done_flags(), vec![true, false, true, false]);
     assert_eq!(fixture.number_text_count(3), 0);
     fixture.show_detail();
     fixture.select_notes_of(0, &[3]);
     fixture.press_detail(CLEAR_SELECTED);
     fixture.show_guide();
-    assert_eq!(fixture.counts().targets_with_auto, 0, "0 個になった");
+    assert_eq!(fixture.counts().clearable, 0, "0 個になった");
     assert!(
         fixture.session().document().auto_pitch().is_some(),
         "補正の記録は残る"
@@ -1769,7 +1807,7 @@ fn g2_clearing_selected_notes_until_no_auto_returns_to_the_number() {
     fixture.select_notes_of(0, &[1, 2]);
     fixture.press_detail(CLEAR_SELECTED);
     fixture.show_guide();
-    assert_eq!(fixture.counts().targets_with_auto, 0);
+    assert_eq!(fixture.counts().clearable, 0);
     assert_eq!(fixture.step_done_flags(), vec![true, false, false, false]);
 }
 

@@ -63,6 +63,7 @@ pub(crate) fn notes_from_output(
             muted: false,
             curve_override: None,
             boundaries_edited: false,
+            pitch_correction_held: false,
         })
         .collect()
 }
@@ -164,7 +165,7 @@ fn without_pitch_correction(phrase: &Arc<Phrase>) -> (Arc<Phrase>, usize) {
     let cleared = phrase
         .notes()
         .iter()
-        .filter(|note| note.center.auto.is_some() && !note.keeps_pitch_correction_on_clear())
+        .filter(|note| note.center.auto.is_some() && !note.keeps_pitch_correction_on_reanalysis())
         .count();
     if cleared == 0 {
         return (Arc::clone(phrase), 0);
@@ -174,8 +175,10 @@ fn without_pitch_correction(phrase: &Arc<Phrase>) -> (Arc<Phrase>, usize) {
         .iter()
         .cloned()
         .map(|mut note| {
-            if !note.keeps_pitch_correction_on_clear() {
+            if !note.keeps_pitch_correction_on_reanalysis() {
                 note.center.auto = None;
+                // `center.auto` が消えたので、補正の保留の印も外す (不変条件)
+                note.settle_correction_hold();
             }
             note
         })
@@ -263,6 +266,7 @@ mod tests {
             muted: false,
             curve_override: None,
             boundaries_edited: false,
+            pitch_correction_held: false,
         }
     }
 

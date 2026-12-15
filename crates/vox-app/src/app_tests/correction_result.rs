@@ -317,7 +317,8 @@ fn k3_a_hand_edited_note_does_not_remove_the_check_of_the_others() {
 
 #[test]
 fn k3_check_disappears_after_clear_and_undo() {
-    // 識別子 1: base 6040 (補正の対象)。 識別子 2: 描いたカーブを持つ音符で、補正の値 6000 を持つ (取り消しで残る)
+    // 識別子 1: base 6040 (手で直していない音符)。 識別子 2: 描いたカーブを持つ音符で、補正の値 6000 を持つ (前の補正の後に
+    // 手を入れた音符。 取り消しでも補正の値は消えるが、かけ直しで固定した高さの `center.manual` は残る)
     let plain = {
         let mut plain = corrected(1, 100, 50, None);
         plain.center.base = Cents(6040.0);
@@ -339,7 +340,8 @@ fn k3_check_disappears_after_clear_and_undo() {
     fixture.harness.run();
     assert_eq!(fixture.check_count(), 0, "補正の前");
 
-    // 補正をかける: 識別子 1 は 6000 に動く。 識別子 3 も補正の値 6000 を持つ。 描いたカーブの音符 (手で直した) は出ない
+    // 補正をかける: 識別子 1 は 6000 に動く。 識別子 3 も補正の値 6000 を持つ。 描いたカーブの音符 (手で直した) は出ない。
+    // 識別子 2 は直前の高さ 6000 を `center.manual` に固定して新しい補正の値を書く
     assert!(
         fixture
             .session_mut()
@@ -348,19 +350,26 @@ fn k3_check_disappears_after_clear_and_undo() {
     fixture.harness.run();
     assert_lefts(&fixture.check_note_lefts(), &[100.0, 300.0], "補正の後");
 
-    // 取り消し: 記録が消えるのでチェックなし。 描いたカーブの音符の auto は残る
+    // 取り消し: 記録が消えるのでチェックなし。 描いたカーブの音符の補正の値も消え、固定した `center.manual` は残る
     assert!(fixture.session_mut().apply(Command::ClearPitchCorrection));
     fixture.harness.run();
     assert_eq!(fixture.check_count(), 0, "取り消しの後");
-    assert!(
-        fixture
-            .track_at(0)
-            .analysis
-            .iter()
-            .flat_map(|analysis| analysis.phrases.iter())
-            .flat_map(|phrase| phrase.notes().iter())
-            .any(|note| note.id == NoteId(2) && note.center.auto.is_some()),
-        "描いたカーブの音符の補正の値は残る"
+    let after_clear: Vec<_> = fixture
+        .track_at(0)
+        .analysis
+        .iter()
+        .flat_map(|analysis| analysis.phrases.iter())
+        .flat_map(|phrase| phrase.notes().iter())
+        .map(|note| (note.id.0, note.center.auto, note.center.manual))
+        .collect();
+    assert_eq!(
+        after_clear,
+        vec![
+            (1, None, None),
+            (2, None, Some(Cents(6000.0))),
+            (3, None, None)
+        ],
+        "描いたカーブの音符の補正の値も消え、固定した高さは残る"
     );
 
     // Undo: 取り消しの前 (あり)。 もう一度 Undo: 補正の前 (なし)。 Redo: あり
@@ -892,4 +901,61 @@ fn h_text_box_stays_inside_the_window_near_the_bottom_edge() {
         .into_iter()
         .find(|rect| rect.rect.contains_rect(bounds) && rect.fill != Color32::TRANSPARENT);
     assert!(background.is_some_and(|rect| window.contains_rect(rect.rect)));
+}
+
+#[test]
+fn e3_a_held_note_is_drawn_and_named_at_its_analyzed_pitch() {
+    // 識別子 1: base 5970・auto 5900 の印のある音符 (無音)。 有効な中心音高は base の 5970 で、本体の中央 y は 47.2。
+    // 印がなければ auto の 5900 (y 60.5) で、文は `→ B3` になる
+    let mut held = based(1, 100, 50, 5970.0, Some(5900.0));
+    held.muted = true;
+    held.pitch_correction_held = true;
+    let mut fixture = scene("e3", vec![held], true);
+    assert_eq!(
+        fixture.hover_texts_at(125.0, 47.2),
+        ["元の高さ C4 -0.3 → C4"]
+    );
+
+    // 印のない同じ音符 (無音): 有効な中心音高は補正の値の 5900 で、本体の中央 y は 60.5、文は `→ B3`
+    let mut unheld = based(1, 100, 50, 5970.0, Some(5900.0));
+    unheld.muted = true;
+    let mut fixture = scene("e3-unheld", vec![unheld], true);
+    assert_eq!(
+        fixture.hover_texts_at(125.0, 60.5),
+        ["元の高さ C4 -0.3 → B3"]
+    );
+}
+
+#[test]
+fn s1_the_first_correction_of_only_hand_edited_notes_shows_the_arrow_and_no_check() {
+    // 手で直した音符だけのトラック (識別子 1: 無音、2: 手で音高を直した音符)。 補正の記録も補正の値もない
+    let mut muted = based(1, 100, 50, 5970.0, None);
+    muted.muted = true;
+    let mut manual = based(2, 300, 50, 5970.0, None);
+    manual.center.manual = Some(Cents(6200.0));
+    let mut fixture = scene("s1", vec![muted, manual], false);
+    assert_eq!(
+        fixture.hover_texts_at(125.0, 47.2),
+        ["元の高さ C4 -0.3"],
+        "補正の前は `→` 以降がない"
+    );
+    assert_eq!(fixture.check_count(), 0);
+
+    // 初めて補正する: 補正の値と記録が書かれる。 無音の音符は印が付き (有効な中心音高は解析値の 5970 のまま、
+    // `→ C4`)、手で音高を直した音符は 6200 のまま (`→ D4`)。 どの音符にもチェックは付かない (手で直した音符のため)
+    assert!(
+        fixture
+            .session_mut()
+            .apply(Command::ApplyPitchCorrection { amount: 1.0 })
+    );
+    fixture.harness.run();
+    assert_eq!(
+        fixture.hover_texts_at(125.0, 47.2),
+        ["元の高さ C4 -0.3 → C4"]
+    );
+    assert_eq!(
+        fixture.hover_texts_at(325.0, 3.5),
+        ["元の高さ C4 -0.3 → D4"]
+    );
+    assert_eq!(fixture.check_count(), 0, "チェックはどの音符にも付かない");
 }

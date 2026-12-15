@@ -1,12 +1,12 @@
 //! 補正の結果の表示 (f072) の判定。 ホバーの文と、半音に合った音符のチェックを決める、egui の型を持たない純粋な関数。
 //!
-//! 有効な中心音高は `effective_center` だけを通して読む (f080 が差し替える口)。
+//! 有効な中心音高は `effective_center` だけを通して読む (`Note::effective_center` を呼ぶ)。
 
 use vox_core::{Cents, Document, MusicalKey, Note, TrackId, correction_target};
 
 /// 音符が持つ有効な中心音高。 この関数だけが `Note` から読む。
 fn effective_center(note: &Note) -> Cents {
-    note.center.effective()
+    note.effective_center()
 }
 
 /// シャープの音名 (音名の番号 0 = C 〜 11 = B)。
@@ -141,6 +141,7 @@ mod tests {
             muted: false,
             curve_override: None,
             boundaries_edited: false,
+            pitch_correction_held: false,
         }
     }
 

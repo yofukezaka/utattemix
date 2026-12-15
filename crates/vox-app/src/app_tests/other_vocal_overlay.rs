@@ -177,6 +177,39 @@ fn o1_an_overlay_is_drawn_at_the_effective_center_pitch() {
     ));
 }
 
+/// 揺れの倍率を 150% にした (手で直した) 音符。 基準 `base`、補正の値 `auto`、補正の保留の印 `held`。
+fn modulated_note(id: u64, start: i64, base: f64, auto: f64, held: bool) -> vox_core::Note {
+    let mut made = note(id, start, 48000, base, 1.0);
+    made.modulation_scale.manual = Some(1.5);
+    made.center.auto = Some(Cents(auto));
+    made.pitch_correction_held = held;
+    made
+}
+
+#[test]
+fn o1_an_overlay_of_a_held_note_is_drawn_at_the_analyzed_pitch() {
+    // 基準 5900 セント、補正の値 6100 セントの、揺れを直した音符。 印があれば補正の値を無視して基準の 5900 セント (本体は
+    // y 52.5〜68.5)、印がなければ補正の値の 6100 セント (本体は y 14.5〜30.5) に描く
+    for (held, top, bottom) in [(true, 52.5, 68.5), (false, 14.5, 30.5)] {
+        let mut fixture = load_covers("o1-held", 2);
+        fixture.install_analysis_on(0, vec![note_a()], None);
+        fixture.install_analysis_on(
+            1,
+            vec![modulated_note(11, 96000, 5900.0, 6100.0, held)],
+            None,
+        );
+        fixture.scroll_vocal_to(SCROLL_NOTCHES);
+        let fills = fixture.overlay_fills();
+        assert_eq!(fills.len(), 1, "印 {held}");
+        let expected = fixture.area_rect(200.0, top, 300.0, bottom);
+        assert!(
+            rect_near(fills[0].rect, expected),
+            "印 {held}: {:?} は {expected:?} のはず",
+            fills[0].rect
+        );
+    }
+}
+
 // ---- O1: 描かないトラック ----
 
 #[test]
@@ -640,7 +673,7 @@ fn p1_after_switching_the_tracks_note_can_be_dragged_without_moving_the_view() {
     assert_eq!(fixture.app().vocal_editor().axis, axis_before);
 
     // B の音符 (中心 5900 セント) を、1 半音 (29.6875 px) 上へドラッグ → 半音に合わせて 6000 セント
-    assert_eq!(fixture.note_in_track(1, 11).center.effective().0, 5900.0);
+    assert_eq!(fixture.note_in_track(1, 11).effective_center().0, 5900.0);
     let history = fixture.history();
     let body = super::vocal_editor::note_rects(&fixture, note_fill());
     assert_eq!(body.len(), 1);
@@ -650,12 +683,12 @@ fn p1_after_switching_the_tracks_note_can_be_dragged_without_moving_the_view() {
     fixture.move_to(to);
     fixture.release_with(to, NONE);
     fixture.harness.run();
-    assert_eq!(fixture.note_in_track(1, 11).center.effective().0, 6000.0);
+    assert_eq!(fixture.note_in_track(1, 11).effective_center().0, 6000.0);
     assert_eq!(fixture.history(), history + 1);
     assert_eq!(fixture.selected_note_ids(), ids(&[11]));
     assert_eq!(fixture.app().vocal_editor().axis, axis_before);
     // A の音符は変わらない
-    assert_eq!(fixture.note_in_track(0, 1).center.effective().0, 6000.0);
+    assert_eq!(fixture.note_in_track(0, 1).effective_center().0, 6000.0);
 }
 
 /// 歌ってみたボーカルが 2 本の場面で、B の開始位置補正を 0 にして B の音符を x 200〜300 (中心 5900 セント、y 52.5〜68.5) にする。
@@ -918,7 +951,7 @@ fn o3_overlay_notes_are_not_editable() {
     // A の音符を選んだ Delete・矢印キーは、A の音符だけを変える。 B のトラックは変わらない
     fixture.press_key_in_one_frame(NONE, Key::ArrowUp);
     fixture.release_key(Key::ArrowUp);
-    assert_ne!(fixture.note_in_track(0, 1).center.effective().0, 6000.0);
+    assert_ne!(fixture.note_in_track(0, 1).effective_center().0, 6000.0);
     fixture.press_key_in_one_frame(NONE, Key::Delete);
     assert!(fixture.note_in_track(0, 1).muted);
     assert!(
@@ -1069,7 +1102,28 @@ fn b1_pitch_drag_draws_a_key_frame_from_the_threshold_and_it_follows_the_note() 
     fixture.release_with(fixture.vocal_pos(150.0, 29.5), NONE);
     fixture.harness.run();
     assert_eq!(fixture.key_frames().len(), 0, "離した後");
-    assert_eq!(fixture.note_in_track(0, 1).center.effective().0, 6100.0);
+    assert_eq!(fixture.note_in_track(0, 1).effective_center().0, 6100.0);
+}
+
+#[test]
+fn b1_the_key_frame_of_a_held_note_sits_at_the_analyzed_pitch() {
+    // 表示対象 (A) の音符 1 は基準 6000 セント、補正の値 6100 セントで、印がある (揺れを直した音符)。 本体は印があるので
+    // 基準の 6000 セントの y 33.5〜49.5 にあり、押して 4 px 動かしたときの枠も同じ位置 (補正の値の 6100 セントの
+    // y 14.5〜30.5 ではない)
+    let mut fixture = load_covers("b1-held", 2);
+    fixture.install_analysis_on(
+        0,
+        vec![modulated_note(1, 48000, 6000.0, 6100.0, true)],
+        None,
+    );
+    fixture.install_analysis_on(1, vec![note(11, 96000, 48000, 5900.0, 1.0)], None);
+    fixture.click_row(0);
+    fixture.scroll_vocal_to(SCROLL_NOTCHES);
+    fixture.press_with(fixture.vocal_pos(150.0, 41.5), NONE);
+    fixture.move_to(fixture.vocal_pos(150.0, 37.5));
+    fixture.assert_one_key_frame(33.5, 49.5, "印のある音符を 4 px 動かした");
+    fixture.release_with(fixture.vocal_pos(150.0, 37.5), NONE);
+    fixture.harness.run();
 }
 
 #[test]
@@ -1106,8 +1160,8 @@ fn b1_dragging_two_selected_notes_draws_one_frame_for_the_grabbed_note() {
     fixture.press_with(fixture.vocal_pos(380.0, 60.5), NONE);
     fixture.move_to(fixture.vocal_pos(380.0, 41.5));
     fixture.assert_one_key_frame(33.5, 49.5, "音符 2 を掴んだ");
-    assert_eq!(fixture.note_in_track(0, 1).center.effective().0, 6100.0);
-    assert_eq!(fixture.note_in_track(0, 2).center.effective().0, 6000.0);
+    assert_eq!(fixture.note_in_track(0, 1).effective_center().0, 6100.0);
+    assert_eq!(fixture.note_in_track(0, 2).effective_center().0, 6000.0);
     fixture.release_with(fixture.vocal_pos(380.0, 41.5), NONE);
     fixture.harness.run();
     assert_eq!(fixture.key_frames().len(), 0);
@@ -1141,7 +1195,7 @@ fn b2_other_operations_draw_no_key_frame() {
     fixture.click_with(fixture.vocal_pos(150.0, 41.5), NONE);
     assert_eq!(fixture.selected_note_ids(), ids(&[1]));
     fixture.press_key_in_one_frame(NONE, Key::ArrowUp);
-    assert_eq!(fixture.note_in_track(0, 1).center.effective().0, 6100.0);
+    assert_eq!(fixture.note_in_track(0, 1).effective_center().0, 6100.0);
     assert_eq!(fixture.key_frames().len(), 0, "矢印キー");
     fixture.release_key(Key::ArrowUp);
     assert_eq!(fixture.key_frames().len(), 0);

@@ -1539,18 +1539,18 @@ mod pitch_mark_job {
         assert!(reader.session.can_undo());
         assert!(!reader.session.is_dirty());
 
-        // 保存すると版 5 で書かれ、ピッチマークのファイルができる
+        // 保存すると版 6 で書かれ、ピッチマークのファイルができる
         let saved_dir = reader.dir("v3.voxproj");
         assert_eq!(reader.save(&saved_dir), vec![saved(&saved_dir)]);
         let project = read_json(&saved_dir, "project.json");
-        assert_eq!(project["schema_version"], serde_json::json!(5));
+        assert_eq!(project["schema_version"], serde_json::json!(6));
         let mut listed = vec![
             pitch_hex(source, F, &JOB_MARKS_F),
             pitch_hex(source, G, &JOB_MARKS_G),
         ];
         listed.sort();
         assert_eq!(project["pitch_marks"], serde_json::json!(listed));
-        assert_eq!(&history_header(&saved_dir)[8..], &[5, 0, 0, 0]);
+        assert_eq!(&history_header(&saved_dir)[8..], &[6, 0, 0, 0]);
         assert_eq!(
             analysis_names(&saved_dir),
             sorted(vec![
@@ -1599,12 +1599,12 @@ mod pitch_mark_job {
         assert!(!reader.session.opened_without_history());
         assert_eq!(pitch_job_count(&reader), 0);
         assert!(!reader.session.is_dirty());
-        // 保存すると版 5 になる
+        // 保存すると版 6 になる
         let saved_dir = reader.dir("v3.voxproj");
         assert_eq!(reader.save(&saved_dir), vec![saved(&saved_dir)]);
         assert_eq!(
             read_json(&saved_dir, "project.json")["schema_version"],
-            serde_json::json!(5)
+            serde_json::json!(6)
         );
         assert_eq!(
             read_json(&saved_dir, "project.json")["pitch_marks"],

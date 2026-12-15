@@ -142,7 +142,7 @@ fn collect_spans(phrase: &Phrase) -> Vec<Span<'_>> {
                 note_index,
                 note,
                 points: span.points(),
-                center: note.center.effective().0,
+                center: note.effective_center().0,
                 blends: Vec::new(),
             });
         }

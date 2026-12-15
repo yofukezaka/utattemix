@@ -302,6 +302,7 @@ fn note(kind: Kind, id: u64, start: usize, end: usize) -> Note {
         muted: false,
         curve_override: None,
         boundaries_edited: false,
+        pitch_correction_held: false,
     }
 }
 

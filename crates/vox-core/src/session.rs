@@ -554,19 +554,52 @@ impl Session {
         }
     }
 
+    /// トランザクションの最中に、コマンドを仮の版ではなく基の版 (始めたときの版) に適用して、仮の版を置き換える。
+    /// 仮の版は、これまでの動きによらず、最後のコマンドと基の版だけで決まる。 再生には、前の仮の版から新しい仮の版への
+    /// 変更を 1 回知らせる。
+    ///
+    /// スライダーのように、1 回のドラッグの間、同じ種類の絶対値のコマンドを何度も当てる操作に使う。 `update_transaction` は
+    /// 仮の版に重ねるため、途中の値が補正の保留の印 (`Note::pitch_correction_held`) を外すと、あとで手で直した状態に戻っても
+    /// 印が戻らず、ドラッグの経路で結果が変わる。
+    ///
+    /// コマンドが基の版を変えない (適用できない、または基の版と同じ値) ときは、仮の版を基の版に戻す
+    /// (`revert_transaction_draft` と同じ)。 最中でないとき、AddTrack・RemoveTrack は何もしない。
+    pub fn update_transaction_from_base(&mut self, cmd: Command) {
+        let Some(transaction) = &self.transaction else {
+            return;
+        };
+        if cmd.setting_target().is_none() {
+            return;
+        }
+        let next = match cmd.apply_to(&transaction.base, &self.registry) {
+            Some(next) => Arc::new(next),
+            None => Arc::clone(&transaction.base),
+        };
+        self.replace_transaction_draft(next);
+    }
+
     /// トランザクションの仮の版を、始めたときの版 (基の版) に戻す。 トランザクションは続く。 仮の版が基の版と違うときだけ、
     /// 仮の版を基の版にして、再生に知らせる。 最中でないときは何もしない。
     ///
     /// ドラッグで動かした値が押した時点の値に戻ったとき、`update_transaction` では表せない状態 (手動値がないこと)
     /// まで含めて元に戻し、確定しても履歴を積まないようにするために使う。
     pub fn revert_transaction_draft(&mut self) {
+        let Some(transaction) = &self.transaction else {
+            return;
+        };
+        let base = Arc::clone(&transaction.base);
+        self.replace_transaction_draft(base);
+    }
+
+    /// 仮の版を `next` に置き換え、違っていれば前の仮の版から `next` への変更を再生に知らせる。 最中でないときは何もしない。
+    fn replace_transaction_draft(&mut self, next: Arc<Document>) {
         let Some(transaction) = &mut self.transaction else {
             return;
         };
-        if *transaction.draft == *transaction.base {
+        if Arc::ptr_eq(&transaction.draft, &next) || *transaction.draft == *next {
             return;
         }
-        let old = std::mem::replace(&mut transaction.draft, Arc::clone(&transaction.base));
+        let old = std::mem::replace(&mut transaction.draft, next);
         let inputs = RenderInputs {
             analysis: &self.analysis,
             pitch_marks: &self.pitch_marks,

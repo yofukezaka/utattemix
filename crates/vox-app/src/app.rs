@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use eframe::egui::{self, Color32, Pos2, Rect};
 use vox_core::{
-    Command, Document, MissingKind, NoteId, Seconds, Session, SessionEvent, SourceFrame, TrackId,
-    TrackRole, TrackTimebase, VocalAnalysis, pitch_correction_counts,
+    Command, Document, MissingKind, Note, NoteId, Seconds, Session, SessionEvent, SourceFrame,
+    TrackId, TrackRole, TrackTimebase, VocalAnalysis, pitch_correction_counts,
 };
 
 mod dialogs;
@@ -538,8 +538,8 @@ impl VoxApp {
                 }
                 (
                     CorrectionResult::Applied {
-                        targets: counts.targets,
-                        non_targets: counts.non_targets,
+                        notes: counts.notes,
+                        hand_edited: counts.hand_edited,
                     },
                     Command::ApplyPitchCorrection {
                         amount: self.correction_strength.amount(),
@@ -552,8 +552,8 @@ impl VoxApp {
                 }
                 (
                     CorrectionResult::Cleared {
-                        cleared: counts.targets_with_auto,
-                        non_targets: counts.non_targets,
+                        cleared: counts.clearable,
+                        kept: counts.clearable_kept,
                     },
                     Command::ClearPitchCorrection,
                 )
@@ -968,7 +968,7 @@ impl VoxApp {
         };
         self.vocal_editor
             .prepare(target, f64::from(area.height()), notes().count(), || {
-                notes().map(|note| note.center.effective()).collect()
+                notes().map(Note::effective_center).collect()
             });
         let Some(track) = track else {
             return;
@@ -996,7 +996,7 @@ impl VoxApp {
             .grabbed_note()
             .filter(|(grabbed_track, _)| *grabbed_track == track.id)
             .and_then(|(_, grabbed)| notes().find(|note| note.id == grabbed))
-            .map(|note| note.center.effective());
+            .map(Note::effective_center);
         vocal_editor_view::paint(
             ui,
             &VocalEditorView {

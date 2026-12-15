@@ -154,17 +154,20 @@ pub enum Command {
     SetKey {
         key: Option<MusicalKey>,
     },
-    /// お手本なしのピッチ補正。 解析結果を持つすべての歌ってみたボーカルのトラックの、対象の音符
-    /// (`Note::is_pitch_correction_target`) の `center.auto` を、ドキュメントのキーと `amount` で求めた値にする。
+    /// お手本なしのピッチ補正。 解析結果を持つすべての歌ってみたボーカルのトラックの、範囲のすべての音符の `center.auto` を、
+    /// ドキュメントのキーと `amount` で求めた値にする。 手で直した音符 (`Note::is_hand_edited`) は、補正の保留の印
+    /// (`Note::pitch_correction_held`) か `center.manual` で画面と音を保つ。 `center.manual` も印も持たず `center.auto` を持つ
+    /// 手で直した音符 (前の補正の後に手を入れた音符) は、書き換える直前の有効な中心音高を `center.manual` に固定してから書く。
     /// 補正の記録を {今のキー、`reanalyzed` = 偽} にする。 `amount` は 0.0 以上 1.0 以下に寄せ、有限でなければ何も変えない。
     /// 解析結果を持ち 1 つ以上の音符を持つ歌ってみたボーカルのトラックがなければ、何も変えない。
     ApplyPitchCorrection {
         amount: f64,
     },
-    /// すべての歌ってみたボーカルのトラックの、描いたカーブを持たない音符の `center.auto` を `None` にする
-    /// (`Note::keeps_pitch_correction_on_clear` が真の音符は残す)。 補正の記録を `None` にする。
+    /// すべての歌ってみたボーカルのトラックの、すべての音符 (描いたカーブを持つ音符を含む) の `center.auto` を `None` にし、
+    /// 補正の保留の印を外す。 `center.manual` は残す。 補正の記録を `None` にする。
     ClearPitchCorrection,
-    /// トラック `track` の `notes` のうち、対象の音符の `center.auto` を、ドキュメントのキーと `amount` で求めた値にする。
+    /// トラック `track` の `notes` の `center.auto` を、ドキュメントのキーと `amount` で求めた値にする (印と `center.manual` の決め方は
+    /// `ApplyPitchCorrection` と同じ)。
     /// 補正の記録が `None` なら {今のキー、偽} にし、あれば変えない。 `amount` は 0.0 以上 1.0 以下に寄せ、有限でなければ何も変えない。
     /// `notes` が空、ドキュメントにない音符を含む、トラックが歌ってみたボーカルでないか解析結果がないときは、何も変えない。
     ApplyPitchCorrectionToNotes {
@@ -172,7 +175,8 @@ pub enum Command {
         notes: BTreeSet<NoteId>,
         amount: f64,
     },
-    /// トラック `track` の `notes` のうち、描いたカーブを持たない音符の `center.auto` を `None` にする。 補正の記録は変えない。
+    /// トラック `track` の `notes` の `center.auto` を `None` にし、補正の保留の印を外す (描いたカーブを持つ音符を含む。
+    /// `center.manual` は残す)。 補正の記録は変えない。
     /// `notes` が空、ドキュメントにない音符を含む、トラックが歌ってみたボーカルでないか解析結果がないときは、何も変えない。
     ClearPitchCorrectionOfNotes {
         track: TrackId,
@@ -489,6 +493,7 @@ fn replace_note_centers(
 
 /// 各音符に `edit` を施した新しい版を返す。 `edit` で値が変わる音符を含むフレーズだけ新しい `Arc` にする
 /// (音符の元音源の範囲を変えない編集に限る)。 1 つも変わらなければ `None`。
+/// 音符を変えるコマンドの共通の出口で、`edit` の後に `Note::settle_correction_hold` を通す (補正の保留の印の不変条件を保つ)。
 pub(crate) fn replace_notes(
     doc: &Document,
     id: TrackId,
@@ -505,6 +510,8 @@ pub(crate) fn replace_notes(
             for note in &mut notes {
                 let before = note.clone();
                 edit(note);
+                // 手で直した状態が変わって、補正の保留の印の不変条件が崩れたら、同じ編集で印を外す
+                note.settle_correction_hold();
                 if *note != before {
                     phrase_changed = true;
                 }
@@ -1392,6 +1399,7 @@ mod tests {
             muted: false,
             curve_override: None,
             boundaries_edited: false,
+            pitch_correction_held: false,
         }
     }
 
@@ -2636,6 +2644,48 @@ mod tests {
         assert_eq!(modulation_manual(session.document(), 1), Some(0.7));
         assert!(session.undo());
         assert_eq!(modulation_manual(session.document(), 1), None);
+        assert_eq!(session.history_len(), before);
+    }
+
+    #[test]
+    fn update_transaction_from_base_ignores_the_path_through_100_percent() {
+        // 音符 1 は揺れの手動値 50% だけを手で直した値に持ち、補正の値と補正の保留の印がある
+        let mut analysis = sc_analysis(&[(1, 0.5)], &[]);
+        let mut first = analysis.phrases[0].notes().to_vec();
+        first[0].center.auto = Some(Cents(5900.0));
+        first[0].pitch_correction_held = true;
+        let rebuilt = Phrase::new(first);
+        assert!(rebuilt.is_some());
+        analysis.phrases[0] = Arc::new(rebuilt.unwrap());
+
+        let tmp = crate::test_support::TempDir::new("fromBase");
+        let path = tmp.write(
+            "source.wav",
+            &vox_testkit::wav_pcm16(1, 48000, &[0i16; 1000]),
+        );
+        let mut session = crate::Session::new(crate::test_support::config(tmp.cache_dir()));
+        crate::test_support::load_and_wait(&mut session, TrackRole::CoverVocal, &path);
+        let source = session.document().tracks()[0].source;
+        let doc = Document::new().with_track_added(TrackRole::CoverVocal, source, "a".to_string());
+        let doc = doc.with_track_analysis(T1, Some(analysis));
+        assert!(doc.is_some());
+        session.reset_for_test(doc.unwrap());
+        let before = session.history_len();
+
+        // 50% → 100% → 150% の経路で動かしても、150% の結果は 50% → 150% と同じ (印が残る)
+        assert!(session.begin_transaction());
+        session.update_transaction_from_base(set_scale(NoteScaleKind::Modulation, &[1], 1.0));
+        assert!(!note_of(session.document(), 1).pitch_correction_held);
+        session.update_transaction_from_base(set_scale(NoteScaleKind::Modulation, &[1], 1.5));
+        let drafted = note_of(session.document(), 1);
+        assert_eq!(drafted.modulation_scale.manual, Some(1.5));
+        assert!(drafted.pitch_correction_held);
+        assert_eq!(drafted.effective_center(), Cents(6000.0));
+
+        // 基の版と同じ値に戻すと、仮の版も基の版に戻り、履歴を積まない
+        session.update_transaction_from_base(set_scale(NoteScaleKind::Modulation, &[1], 0.5));
+        assert_eq!(session.document(), session.committed_document());
+        assert!(!session.commit_transaction());
         assert_eq!(session.history_len(), before);
     }
 

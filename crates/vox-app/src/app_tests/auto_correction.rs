@@ -2,7 +2,7 @@
 //! (feature doc f062 の `### ①-3 ボーカルを自動補正`・`### ①-3 の知らせと結果の行`・`### 強さとスライダーの値`、検証項目
 //! GC3〜GC8・GC11 の強さの部分と、実装計画の Review Focus 1〜3)。
 //!
-//! 期待値は feature doc の literal。 補正の値は、キーなしのとき最も近い半音 (100 セントの倍数) になる。 補正の対象の音符の
+//! 期待値は feature doc の literal。 補正の値は、キーなしのとき最も近い半音 (100 セントの倍数) になる。 音符の
 //! 中心音高 (基準値) は、種類ごとに 6040 (→6000)、6060 (→6100)、6070 (→6100) セントなど、半音の中間 (6050) を避けて選ぶ。
 
 use std::sync::Arc;
@@ -30,21 +30,23 @@ pub(super) const CLEAR: &str = "補正を取り消す";
 /// 手順 3 (① の 3 番目) の番号 (0 から)。
 const STEP: usize = 2;
 
-/// 音符の種類。 補正の対象かどうかと、補正の値 (`center.auto`) の有無は、`Spec` で決める。
+/// 音符の種類。 手で直した音符かどうかは種類で決まり、補正の値 (`center.auto`) の有無は `Spec` で決める。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
-    /// 手の値なし (対象)。 基準 6040 セント。
+    /// 手の値なし (手で直していない音符)。 基準 6040 セント。
     Plain,
-    /// 手で音高を直した (対象外)。 基準 6030、手の値 6200。
+    /// 手で音高を直した (手で直した音符。 `center.manual`)。 基準 6030、手の値 6200。
     HandPitch,
-    /// 無音 (対象外)。 基準 6050。
+    /// 無音 (手で直した音符)。 基準 6050。
     Muted,
-    /// 描いたカーブ (対象外)。 基準 6020。
+    /// 描いたカーブ (手で直した音符)。 基準 6020。
     Curve,
-    /// 揺れの倍率だけを直した (対象)。 基準 6060。
+    /// 揺れの倍率だけを直した (手で直した音符)。 基準 6060。
     ModulationOnly,
-    /// 境界の印だけ (対象)。 基準 6070。
+    /// 境界の印だけ (手で直した音符でない)。 基準 6070。
     BoundariesOnly,
+    /// 開始位置・長さの手動値だけ (手で直した音符でない)。 基準 6080。
+    TimingOnly,
 }
 
 /// (種類, 補正の値を持つか)。
@@ -69,6 +71,7 @@ fn kind_note(id: u64, (kind, has_auto): Spec) -> Note {
         Kind::Curve => 6020.0,
         Kind::ModulationOnly => 6060.0,
         Kind::BoundariesOnly => 6070.0,
+        Kind::TimingOnly => 6080.0,
     };
     let mut made = note(id, id as i64 * 48000, 24000, base, 1.0);
     match kind {
@@ -76,6 +79,11 @@ fn kind_note(id: u64, (kind, has_auto): Spec) -> Note {
         Kind::Muted => made.muted = true,
         Kind::ModulationOnly => made.modulation_scale.manual = Some(1.5),
         Kind::BoundariesOnly => made.boundaries_edited = true,
+        Kind::TimingOnly => {
+            let mut span = made.timing.base;
+            span.len = vox_core::FrameCount(span.len.0 / 2);
+            made.timing.manual = Some(span);
+        }
         Kind::Plain | Kind::Curve => {}
     }
     if has_auto {
@@ -257,8 +265,8 @@ fn c_major() -> Option<MusicalKey> {
     key_of(0, KeyMode::Major)
 }
 
-/// 2 つのトラックの場面。 補正の対象は 4 つ (トラック 0 の識別子 1 と 4、トラック 1 の識別子 1 と 3)、手で直した (対象外) は
-/// 3 つ (トラック 0 の識別子 2 と 3、トラック 1 の識別子 2)。
+/// 2 つのトラックの場面。 補正の値を書く音符は 7 つすべてで、手で直した音符は 4 つ (トラック 0 の識別子 2・3・4、トラック 1 の識別子 2)、
+/// 手で直していない音符は 3 つ (トラック 0 の識別子 1、トラック 1 の識別子 1 と 3)。
 fn two_track_fixture(label: &str) -> Fixture {
     Fixture::correction_fixture(
         label,
@@ -448,20 +456,26 @@ fn gc5_apply_counts_and_replaces_with_the_new_strength() {
     let mut fixture = two_track_fixture("gc5");
     let history = fixture.history();
     let counts = fixture.counts();
-    assert_eq!((counts.targets, counts.non_targets), (4, 3));
+    // N は範囲のすべての音符 (7)、M はそのうち手で直した音符 (HandPitch、Muted、ModulationOnly、Curve の 4)
+    assert_eq!((counts.notes, counts.hand_edited), (7, 4));
 
-    // 強い (補正率 1.0)
+    // 強い (補正率 1.0)。 手で直した音符にも補正の値が書かれる (基準 6030 → 6000、6050 → 6100、6060 → 6100、6020 → 6000)
     fixture.press_step("強い");
     fixture.press_step(APPLY);
     assert_eq!(
         fixture.autos(0),
-        vec![(1, Some(6000.0)), (2, None), (3, None), (4, Some(6100.0))]
+        vec![
+            (1, Some(6000.0)),
+            (2, Some(6000.0)),
+            (3, Some(6100.0)),
+            (4, Some(6100.0))
+        ]
     );
     assert_eq!(
         fixture.autos(1),
-        vec![(1, Some(6000.0)), (2, None), (3, Some(6100.0))]
+        vec![(1, Some(6000.0)), (2, Some(6000.0)), (3, Some(6100.0))]
     );
-    let expected = "4 個の音符を補正しました。手で直した 3 個はそのままです";
+    let expected = "7 個の音符を補正しました。手で直した 4 個はそのままです";
     assert_eq!(fixture.step_sentences(), vec![expected.to_string()]);
     assert_eq!(
         fixture.app().correction_result_text().as_deref(),
@@ -469,16 +483,21 @@ fn gc5_apply_counts_and_replaces_with_the_new_strength() {
     );
     assert_eq!(fixture.history(), history + 1);
 
-    // 弱い (補正率 0.5) に変えて押すと、置き換わる
+    // 弱い (補正率 0.5) に変えて押すと、置き換わる。 かけ直しでは、前の補正の後に手を入れた音符はないので、M は 4 のまま
     fixture.press_step("弱い");
     fixture.press_step(APPLY);
     assert_eq!(
         fixture.autos(0),
-        vec![(1, Some(6020.0)), (2, None), (3, None), (4, Some(6080.0))]
+        vec![
+            (1, Some(6020.0)),
+            (2, Some(6015.0)),
+            (3, Some(6075.0)),
+            (4, Some(6080.0))
+        ]
     );
     assert_eq!(
         fixture.autos(1),
-        vec![(1, Some(6020.0)), (2, None), (3, Some(6085.0))]
+        vec![(1, Some(6020.0)), (2, Some(6010.0)), (3, Some(6085.0))]
     );
     assert_eq!(fixture.step_sentences(), vec![expected.to_string()]);
     assert_eq!(fixture.history(), history + 2);
@@ -486,12 +505,12 @@ fn gc5_apply_counts_and_replaces_with_the_new_strength() {
 
 #[test]
 fn gc5_apply_has_no_second_sentence_without_hand_edited_notes() {
-    // 揺れの倍率だけを直した音符と境界の印だけの音符は、手で直した数に入らず、補正した数に入る
+    // 境界の印だけの音符は手で直した音符でなく、補正した数 (N) にだけ入る。 M は 0 なので 1 文目だけ
     let mut fixture = Fixture::correction_fixture(
         "gc5-none",
         &[plain(&[
             Kind::Plain,
-            Kind::ModulationOnly,
+            Kind::BoundariesOnly,
             Kind::BoundariesOnly,
         ])],
     );
@@ -501,13 +520,22 @@ fn gc5_apply_has_no_second_sentence_without_hand_edited_notes() {
         vec!["3 個の音符を補正しました".to_string()]
     );
 
-    // 手で直した音符が 1 つ: 2 文目は `1 個`
+    // 揺れの倍率だけを直した音符は手で直した音符 (M に入る)。 手で直した音符が 1 つ: 2 文目は `1 個`
     let mut fixture =
-        Fixture::correction_fixture("gc5-one", &[plain(&[Kind::Plain, Kind::HandPitch])]);
+        Fixture::correction_fixture("gc5-one", &[plain(&[Kind::Plain, Kind::ModulationOnly])]);
     fixture.press_step(APPLY);
     assert_eq!(
         fixture.step_sentences(),
-        vec!["1 個の音符を補正しました。手で直した 1 個はそのままです".to_string()]
+        vec!["2 個の音符を補正しました。手で直した 1 個はそのままです".to_string()]
+    );
+
+    // 手で音高を直した音符だけでも、N は 1、M は 1
+    let mut fixture =
+        Fixture::correction_fixture("gc5-pitch", &[plain(&[Kind::Plain, Kind::HandPitch])]);
+    fixture.press_step(APPLY);
+    assert_eq!(
+        fixture.step_sentences(),
+        vec!["2 個の音符を補正しました。手で直した 1 個はそのままです".to_string()]
     );
 }
 
@@ -523,16 +551,16 @@ fn gc5_apply_is_disabled_without_notes() {
 
     // 解析結果はあるが音符が 0 個
     let fixture = Fixture::correction_fixture("gc5-zero", &[plain(&[])]);
-    assert_eq!(fixture.counts().targets + fixture.counts().non_targets, 0);
+    assert_eq!(fixture.counts().notes, 0);
     assert!(!fixture.step_button_enabled(APPLY));
 
     // 音符が 1 個: 有効
     let fixture = Fixture::correction_fixture("gc5-one-note", &[plain(&[Kind::Plain])]);
     assert!(fixture.step_button_enabled(APPLY));
 
-    // 手で直した音符が 1 個だけでも有効 (対象は 0 個)
+    // 手で直した音符が 1 個だけでも有効 (手で直していない音符は 0 個)
     let fixture = Fixture::correction_fixture("gc5-hand-only", &[plain(&[Kind::HandPitch])]);
-    assert_eq!(fixture.counts().targets, 0);
+    assert_eq!(fixture.counts().notes - fixture.counts().hand_edited, 0);
     assert!(fixture.step_button_enabled(APPLY));
 }
 
@@ -568,9 +596,9 @@ fn gc6_clear_enabled_conditions_and_text() {
         (
             "描いたカーブの音符だけが値を持つ",
             with_auto(&[Kind::Curve]),
-            0,
+            1,
             false,
-            false,
+            true,
         ),
         (
             "値は 0 個で記録がある",
@@ -587,6 +615,15 @@ fn gc6_clear_enabled_conditions_and_text() {
                 .session_mut()
                 .apply(Command::ApplyPitchCorrection { amount: 1.0 });
             assert!(applied, "{name}: 補正の記録を置く");
+            // 補正はすべての音符に値を書くので、音符の補正を消して、値が 0 個で記録だけが残る状態にする
+            let track = fixture.track_id(0);
+            let cleared = fixture
+                .session_mut()
+                .apply(Command::ClearPitchCorrectionOfNotes {
+                    track,
+                    notes: [NoteId(1)].into_iter().collect(),
+                });
+            assert!(cleared, "{name}: 音符の補正の値を消す");
             fixture.harness.run();
         }
         assert_eq!(
@@ -612,12 +649,17 @@ fn gc6_clear_removes_values_and_shows_the_count() {
     fixture.press_step(CLEAR);
     assert_eq!(
         fixture.step_sentences(),
-        vec!["4 個の音符の補正を取り消しました。手で直した 3 個はそのままです".to_string()]
+        vec!["7 個の音符の補正を取り消しました。手で直した 4 個はそのままです".to_string()]
     );
     assert_eq!(fixture.history(), history + 1);
     assert_eq!(
         fixture.autos(0),
         vec![(1, None), (2, None), (3, None), (4, None)]
+    );
+    assert_eq!(
+        fixture.autos(1),
+        vec![(1, None), (2, None), (3, None)],
+        "描いたカーブの音符の値も消える"
     );
     assert_eq!(fixture.session().document().auto_pitch(), None);
     // 取り消した後は、消せる値も記録もないため無効
@@ -625,8 +667,10 @@ fn gc6_clear_removes_values_and_shows_the_count() {
 }
 
 #[test]
-fn gc6_clear_does_not_count_hand_edited_notes_that_lose_their_value() {
-    // 手で音高を直した音符と無音の音符が補正の値を持つ。 取り消しで値は消えるが、取り消した数には入らない
+fn gc6_clear_counts_only_the_notes_that_keep_their_pitch_as_kept() {
+    // 補正の値を持つ 3 つの音符。 手で音高を直した音符 (`center.manual`) は取り消しの後も手で直した音高のままなので M に入る。
+    // 手で直していない音符と、補正の後に手を入れた音符 (無音。 印も `center.manual` もない) は補正後の高さから解析値に戻るので、
+    // M に入らない。 取り消しの前の版で数えるので、N は 3、M は 1
     let mut fixture = Fixture::correction_fixture(
         "gc6-hand-values",
         &[vec![
@@ -635,11 +679,12 @@ fn gc6_clear_does_not_count_hand_edited_notes_that_lose_their_value() {
             (Kind::Muted, true),
         ]],
     );
-    assert_eq!(fixture.counts().targets_with_auto, 1);
+    assert_eq!(fixture.counts().clearable, 3);
+    assert_eq!(fixture.counts().clearable_kept, 1);
     fixture.press_step(CLEAR);
     assert_eq!(
         fixture.step_sentences(),
-        vec!["1 個の音符の補正を取り消しました。手で直した 2 個はそのままです".to_string()]
+        vec!["3 個の音符の補正を取り消しました。手で直した 1 個はそのままです".to_string()]
     );
     assert_eq!(
         fixture.autos(0),
@@ -650,18 +695,30 @@ fn gc6_clear_does_not_count_hand_edited_notes_that_lose_their_value() {
 
 #[test]
 fn gc6_clear_with_only_a_record_removes_it_and_says_zero() {
+    // 補正の記録だけを持ち、補正の値を持つ音符が 0 個の状態 (補正した後に、全音符の補正の値を音符ごとの取り消しで消す)
     let mut fixture = Fixture::correction_fixture("gc6-record", &[plain(&[Kind::Muted])]);
     assert!(
         fixture
             .session_mut()
             .apply(Command::ApplyPitchCorrection { amount: 1.0 })
     );
+    let track = fixture.track_id(0);
+    assert!(
+        fixture
+            .session_mut()
+            .apply(Command::ClearPitchCorrectionOfNotes {
+                track,
+                notes: [NoteId(1)].into_iter().collect(),
+            })
+    );
     fixture.harness.run();
+    assert_eq!(fixture.counts().clearable, 0);
+    assert!(fixture.session().document().auto_pitch().is_some());
     let history = fixture.history();
     fixture.press_step(CLEAR);
     assert_eq!(
         fixture.step_sentences(),
-        vec!["0 個の音符の補正を取り消しました。手で直した 1 個はそのままです".to_string()]
+        vec!["0 個の音符の補正を取り消しました".to_string()]
     );
     assert_eq!(fixture.history(), history + 1);
     assert_eq!(fixture.session().document().auto_pitch(), None);
@@ -698,8 +755,8 @@ fn gc6_clear_after_zero_percent_selected_notes_counts_two() {
 #[test]
 fn gc7_notices_appear_and_disappear() {
     let mut fixture = Fixture::correction_fixture("gc7", &[plain(&[Kind::Plain, Kind::HandPitch])]);
-    let row = "1 個の音符を補正しました。手で直した 1 個はそのままです".to_string();
-    let cleared = "1 個の音符の補正を取り消しました。手で直した 1 個はそのままです".to_string();
+    let row = "2 個の音符を補正しました。手で直した 1 個はそのままです".to_string();
+    let cleared = "2 個の音符の補正を取り消しました。手で直した 1 個はそのままです".to_string();
     let key_notice = KEY_CHANGED_NOTICE.to_string();
 
     // 記録がなければ、キーを変えても出ない
@@ -753,7 +810,11 @@ fn gc7_reanalyzing_shows_the_notice_until_applied_cleared_or_undone() {
     fixture.load(&path);
     fixture.choose_notes();
     fixture.wait_jobs();
-    assert_eq!(fixture.counts().targets, 2, "2 つの音符に分けた");
+    assert_eq!(
+        fixture.counts().notes - fixture.counts().hand_edited,
+        2,
+        "2 つの音符に分けた"
+    );
 
     // 補正してから解析し直すと、補正の値が消えて、知らせが出る。 結果の行は残る
     fixture.press_step(APPLY);
@@ -860,14 +921,41 @@ fn gc8_result_row_lifetime() {
     assert_eq!(fixture.autos(0).len(), 2);
     assert!(fixture.autos(0).iter().all(|(_, auto)| auto.is_some()));
 
-    // もう一度押す (補正の値は変わらないので、ドキュメントは変わらず、Redo の列も残る)。 無音の音符 1 つが対象から外れた数で、
-    // 行は出る。 Redo で消える
+    // もう一度押す。 無音にした音符 1 つは、前の補正の後に手を入れた音符なので、直前の高さが `center.manual` に固定され、
+    // ドキュメントが変わる (履歴が 1 つ増え、Redo の列は消える)。 N は 2、M は 1 で、行は出る。 Undo で消える
+    let history = fixture.history();
     fixture.press_step(APPLY);
+    assert_eq!(fixture.history(), history + 1);
     assert_eq!(
         fixture.step_sentences(),
-        vec!["1 個の音符を補正しました。手で直した 1 個はそのままです".to_string()]
+        vec!["2 個の音符を補正しました。手で直した 1 個はそのままです".to_string()]
     );
+    fixture.press("元に戻す");
+    assert_eq!(fixture.step_sentences(), Vec::<String>::new());
+}
+
+#[test]
+fn gc8_a_redo_that_moves_the_history_clears_the_result_row() {
+    let mut fixture =
+        Fixture::correction_fixture("gc8-redo", &[plain(&[Kind::Plain, Kind::Plain])]);
+    let track = fixture.track_id(0);
+    fixture.press_step(APPLY);
+    // 音符 1 を無音にして Undo する。 補正の後の版に戻り、Redo の列に無音化が残る (Undo で行は消える)
+    fixture.set_note_selection(|notes| notes.select_only(track, NoteId(1)));
+    fixture.edit_menu("音符を無音化");
+    fixture.press("元に戻す");
+    assert_eq!(fixture.step_sentences(), Vec::<String>::new());
+    // もう一度押す。 手で直した音符がなく、同じ値なのでドキュメントは変わらず、Redo の列は残る。 行は出る
+    let history = fixture.history();
+    fixture.press_step(APPLY);
+    assert_eq!(fixture.history(), history, "ドキュメントは変わらない");
+    assert_eq!(
+        fixture.step_sentences(),
+        vec!["2 個の音符を補正しました".to_string()]
+    );
+    // 履歴が実際に動く Redo で、行が消える
     fixture.press("やり直す");
+    assert_eq!(fixture.history(), history + 1, "Redo で履歴が動いた");
     assert_eq!(fixture.step_sentences(), Vec::<String>::new());
 }
 
@@ -911,7 +999,7 @@ fn gc8_result_row_and_notices_wrap_in_the_narrowest_side_pane() {
     fixture.narrow_side_pane();
     let side = must(fixture.app().layout().side_pane, "side_pane");
     let sentences = [
-        "1 個の音符を補正しました。手で直した 1 個はそのままです",
+        "2 個の音符を補正しました。手で直した 1 個はそのままです",
         KEY_CHANGED_NOTICE,
         REANALYZED_NOTICE,
     ];
@@ -1062,7 +1150,7 @@ fn same_strength_twice_keeps_history_and_shows_the_row() {
     let mut fixture = two_track_fixture("rf1");
     let history = fixture.history();
     fixture.press_step(APPLY);
-    let first = "4 個の音符を補正しました。手で直した 3 個はそのままです".to_string();
+    let first = "7 個の音符を補正しました。手で直した 4 個はそのままです".to_string();
     assert_eq!(fixture.step_sentences(), vec![first.clone()]);
     assert_eq!(fixture.history(), history + 1);
 
@@ -1071,21 +1159,23 @@ fn same_strength_twice_keeps_history_and_shows_the_row() {
     assert_eq!(fixture.history(), history + 1);
     assert_eq!(fixture.step_sentences(), vec![first]);
 
-    // 押す前の結果の行が別の文なら、新しい文に替わる。 補正の対象だった音符を 1 つ無音にしても、補正の値は変わらないため、
-    // 3 回目の押下でもドキュメントは変わらず、数だけが変わる
+    // 押す前の結果の行が別の文なら、新しい文に替わる。 印のある無音の音符 (トラック 0 の音符 3) の無音を解除すると、手で直した
+    // 音符でなくなって印が外れ (有効な中心音高は補正後の高さに切り替わる)、表の 1 行目の音符になる。 同じ強さで押すと、
+    // 同じ値が書かれるのでドキュメントは変わらず (履歴は増えない)、M だけが 4 から 3 に変わる
     let track = fixture.track_id(0);
     assert!(fixture.session_mut().apply(Command::SetNotesMuted {
         track,
-        notes: vec![NoteId(1)],
-        muted: true,
+        notes: vec![NoteId(3)],
+        muted: false,
     }));
     fixture.harness.run();
+    assert!(!fixture.correction_note(0, 3).pitch_correction_held);
     let history = fixture.history();
     fixture.press_step(APPLY);
     assert_eq!(fixture.history(), history, "ドキュメントは変わらない");
     assert_eq!(
         fixture.step_sentences(),
-        vec!["3 個の音符を補正しました。手で直した 4 個はそのままです".to_string()]
+        vec!["7 個の音符を補正しました。手で直した 3 個はそのままです".to_string()]
     );
 }
 
@@ -1476,7 +1566,7 @@ fn gc9_button_enabled_conditions() {
             with_auto(&[Kind::Curve]),
             vec![1],
             true,
-            false,
+            true,
         ),
         (
             "補正の値のない音符だけ (手で直した音符)",
@@ -1692,22 +1782,38 @@ fn gc10_menu_apply_and_clear_match_step_3() {
 
 #[test]
 fn gc10_menu_apply_uses_the_strength_chosen_in_step_3() {
-    // (①-3 の強さ, トラック 0 の補正の値, トラック 1 の補正の値)
+    // (①-3 の強さ, トラック 0 の補正の値, トラック 1 の補正の値)。 手で直した音符 (トラック 0 の 2・3・4、トラック 1 の 2) にも
+    // 補正の値を書く
     let cases = [
         (
             "弱い",
-            [(1, Some(6020.0)), (2, None), (3, None), (4, Some(6080.0))],
-            [(1, Some(6020.0)), (2, None), (3, Some(6085.0))],
+            [
+                (1, Some(6020.0)),
+                (2, Some(6015.0)),
+                (3, Some(6075.0)),
+                (4, Some(6080.0)),
+            ],
+            [(1, Some(6020.0)), (2, Some(6010.0)), (3, Some(6085.0))],
         ),
         (
             "ふつう",
-            [(1, Some(6008.0)), (2, None), (3, None), (4, Some(6092.0))],
-            [(1, Some(6008.0)), (2, None), (3, Some(6094.0))],
+            [
+                (1, Some(6008.0)),
+                (2, Some(6006.0)),
+                (3, Some(6090.0)),
+                (4, Some(6092.0)),
+            ],
+            [(1, Some(6008.0)), (2, Some(6004.0)), (3, Some(6094.0))],
         ),
         (
             "強い",
-            [(1, Some(6000.0)), (2, None), (3, None), (4, Some(6100.0))],
-            [(1, Some(6000.0)), (2, None), (3, Some(6100.0))],
+            [
+                (1, Some(6000.0)),
+                (2, Some(6000.0)),
+                (3, Some(6100.0)),
+                (4, Some(6100.0)),
+            ],
+            [(1, Some(6000.0)), (2, Some(6000.0)), (3, Some(6100.0))],
         ),
     ];
     for (strength, track0, track1) in cases {
@@ -1718,7 +1824,7 @@ fn gc10_menu_apply_uses_the_strength_chosen_in_step_3() {
         assert_autos_close(fixture.autos(0), &track0, strength);
         assert_autos_close(fixture.autos(1), &track1, strength);
         assert_eq!(fixture.history(), history + 1, "{strength}: 履歴は 1 段");
-        let expected = "4 個の音符を補正しました。手で直した 3 個はそのままです";
+        let expected = "7 個の音符を補正しました。手で直した 4 個はそのままです";
         assert_eq!(
             fixture.app().correction_result_text().as_deref(),
             Some(expected),
@@ -1740,7 +1846,7 @@ fn gc10_menu_clear_matches_the_step_3_button() {
     by_menu.choose_correction_child(APPLY_PARENT, CLEAR);
     by_button.press_step(CLEAR);
 
-    let expected = "4 個の音符の補正を取り消しました。手で直した 3 個はそのままです";
+    let expected = "7 個の音符の補正を取り消しました。手で直した 4 個はそのままです";
     assert_eq!(by_menu.step_sentences(), vec![expected.to_string()]);
     assert_eq!(by_button.step_sentences(), vec![expected.to_string()]);
     assert_eq!(
@@ -1784,7 +1890,7 @@ fn gc10_undo_submenu_auto_correction_clears() {
     assert_eq!(fixture.history(), history + 1, "履歴は 1 段");
     assert_eq!(
         fixture.app().correction_result_text().as_deref(),
-        Some("4 個の音符の補正を取り消しました。手で直した 3 個はそのままです")
+        Some("7 個の音符の補正を取り消しました。手で直した 4 個はそのままです")
     );
     // 取り消した後は無効
     assert!(!fixture.correction_child_enabled(CLEAR_PARENT, "自動補正"));
@@ -1823,4 +1929,164 @@ fn gc10_closing_does_not_run_menu_corrections() {
         .run_menu_correction_for_test(&ctx, CorrectionRequest::Apply, false);
     assert_eq!(fixture.history(), history + 1);
     assert_ne!(fixture.autos(0), autos);
+}
+
+// ---- f080: 手で直した音符にも補正の値を書く ----
+
+impl Fixture {
+    /// トラック `index` の音符 `id`。
+    fn correction_note(&self, index: usize, id: u64) -> Note {
+        let found = self.track_at(index).analysis.as_ref().and_then(|analysis| {
+            analysis
+                .phrases
+                .iter()
+                .flat_map(|phrase| phrase.notes())
+                .find(|note| note.id == NoteId(id))
+                .cloned()
+        });
+        assert!(found.is_some(), "トラック {index} に音符 {id} がある");
+        found.unwrap_or_else(|| kind_note(id, (Kind::Plain, false)))
+    }
+
+    /// トラック `index` の音符 `ids` を無音にする (補正の後に手を入れる)。
+    fn mute_notes_of(&mut self, index: usize, ids: &[u64]) {
+        let track = self.track_id(index);
+        assert!(self.session_mut().apply(Command::SetNotesMuted {
+            track,
+            notes: ids.iter().copied().map(NoteId).collect(),
+            muted: true,
+        }));
+        self.harness.run();
+    }
+}
+
+/// L1・L2 の場面。 音符 1 は手で直していない音符、2 は開始位置・長さだけを変えた音符 (手で直した音符でない)、3 は境界の印だけの
+/// 音符 (同じ)、4 は手で音高を直した音符 (`center.manual`)、5 は無音の音符、6 は揺れの倍率を直した音符。
+fn l_scene(label: &str) -> Fixture {
+    Fixture::correction_fixture(
+        label,
+        &[plain(&[
+            Kind::Plain,
+            Kind::TimingOnly,
+            Kind::BoundariesOnly,
+            Kind::HandPitch,
+            Kind::Muted,
+            Kind::ModulationOnly,
+        ])],
+    )
+}
+
+#[test]
+fn l1_the_apply_row_counts_each_row_of_the_table() {
+    let mut fixture = l_scene("l1");
+    // 初めての補正: N は 6 (すべての音符)。 M は、手で直した音符 3 つ (4 は `center.manual` = 表の 2 行目、5 と 6 は
+    // 印を付ける = 4 行目)。 手で直していない 1・2・3 (開始位置・長さを変えた音符と境界の印だけの音符を含む) は N だけ
+    fixture.press_step(APPLY);
+    assert_eq!(
+        fixture.step_sentences(),
+        vec!["6 個の音符を補正しました。手で直した 3 個はそのままです".to_string()]
+    );
+    let held: Vec<bool> = (1..=6)
+        .map(|id| fixture.correction_note(0, id).pitch_correction_held)
+        .collect();
+    assert_eq!(held, [false, false, false, false, true, true]);
+
+    // 音符 1 に補正の後で手を入れ (無音)、もう一度補正する。 音符 1 は表の 5 行目 (直前の高さを `center.manual` に固定。
+    // N と M の両方に入る)。 4 は 2 行目、5 と 6 は 3 行目 (印のまま)。 M は 4
+    fixture.mute_notes_of(0, &[1]);
+    fixture.press_step(APPLY);
+    assert_eq!(
+        fixture.step_sentences(),
+        vec!["6 個の音符を補正しました。手で直した 4 個はそのままです".to_string()]
+    );
+    let first = fixture.correction_note(0, 1);
+    assert!(first.center.manual.is_some(), "音符 1 の高さを固定した");
+    assert!(!first.pitch_correction_held);
+}
+
+#[test]
+fn l2_the_clear_row_counts_the_notes_that_keep_their_pitch() {
+    let mut fixture = l_scene("l2");
+    fixture.press_step(APPLY);
+    // 音符 1 に補正の後で手を入れる (無音)。 印も `center.manual` もないので、取り消しで補正後の高さから解析値に戻り、M に入らない
+    fixture.mute_notes_of(0, &[1]);
+    // N は `center.auto` を持つ 6 つ。 M は印を持つ 5・6 と `center.manual` を持つ 4 の 3 つ
+    fixture.press_step(CLEAR);
+    assert_eq!(
+        fixture.step_sentences(),
+        vec!["6 個の音符の補正を取り消しました。手で直した 3 個はそのままです".to_string()]
+    );
+
+    // M が 0 のときは 1 文目だけ (手で直していない音符だけが補正の値を持つ)
+    let mut fixture = l_scene("l2-zero");
+    fixture.show_detail();
+    fixture.select_notes_of(0, &[1, 2, 3]);
+    fixture.press_detail(APPLY_SELECTED);
+    fixture.show_guide();
+    fixture.press_step(CLEAR);
+    assert_eq!(
+        fixture.step_sentences(),
+        vec!["3 個の音符の補正を取り消しました".to_string()]
+    );
+}
+
+#[test]
+fn c2_selecting_only_held_notes_enables_clear_selected() {
+    let mut fixture = l_scene("c2-held");
+    fixture.show_detail();
+    // 補正の前は、補正の値を持つ音符がないので押せない
+    fixture.select_notes_of(0, &[5, 6]);
+    assert!(!fixture.detail_button_enabled(CLEAR_SELECTED));
+    fixture.show_guide();
+    fixture.press_step(APPLY);
+    fixture.show_detail();
+    // 補正の後、印のある音符 (5、6。 `center.manual` を持たず、補正の値の `center.auto` を持つ) だけを選んで押せる
+    fixture.select_notes_of(0, &[5, 6]);
+    assert!(fixture.correction_note(0, 5).pitch_correction_held);
+    assert!(fixture.correction_note(0, 6).pitch_correction_held);
+    assert!(fixture.detail_button_enabled(CLEAR_SELECTED));
+    // 押すと、選んだ音符の補正の値と印が消え、ほかの音符は変わらない
+    fixture.press_detail(CLEAR_SELECTED);
+    for id in [5, 6] {
+        let cleared = fixture.correction_note(0, id);
+        assert_eq!(cleared.center.auto, None, "音符 {id} の補正の値");
+        assert!(!cleared.pitch_correction_held, "音符 {id} の印");
+    }
+    assert!(fixture.correction_note(0, 1).center.auto.is_some());
+    // 選んだ音符に補正の値が残っていなければ、また押せない
+    assert!(!fixture.detail_button_enabled(CLEAR_SELECTED));
+}
+
+#[test]
+fn c2_undo_of_clear_selected_restores_the_values_and_the_holds() {
+    let mut fixture = l_scene("c2-undo");
+    fixture.press_step(APPLY);
+    let applied = Arc::clone(fixture.session().document());
+    fixture.show_detail();
+    // 手で音高を直した音符 (4)、印のある音符 (5、6)、手で直していない音符 (1) を選ぶ
+    fixture.select_notes_of(0, &[1, 4, 5, 6]);
+    let history = fixture.history();
+    fixture.press_detail(CLEAR_SELECTED);
+    assert_eq!(fixture.history(), history + 1);
+    assert!(
+        **fixture.session().document() != *applied,
+        "取り消しでドキュメントが変わる"
+    );
+    assert_eq!(
+        fixture.correction_note(0, 4).center.manual,
+        Some(Cents(6200.0))
+    );
+    // 1 回の Undo で、補正の値も印も戻る
+    fixture.press("元に戻す");
+    assert!(
+        **fixture.session().document() == *applied,
+        "1 回の Undo で補正の後に戻る"
+    );
+    assert!(fixture.correction_note(0, 5).pitch_correction_held);
+    assert!(fixture.correction_note(0, 6).pitch_correction_held);
+    assert!(fixture.correction_note(0, 5).center.auto.is_some());
+    // Redo で、また消える
+    fixture.press("やり直す");
+    assert_eq!(fixture.correction_note(0, 5).center.auto, None);
+    assert!(!fixture.correction_note(0, 5).pitch_correction_held);
 }

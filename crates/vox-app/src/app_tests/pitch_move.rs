@@ -306,7 +306,7 @@ impl Fixture {
 
     /// 音符 `id` の中心音高の有効値。
     fn effective_of(&self, id: u64) -> f64 {
-        self.note_of(id).center.effective().0
+        self.note_of(id).effective_center().0
     }
 
     fn note_of(&self, id: u64) -> vox_core::Note {
@@ -1573,4 +1573,86 @@ fn pm8_escape_closes_the_menu_and_keeps_the_selection() {
     // 閉じたあとの Esc は、選択を解除する
     fixture.press_escape_once();
     assert_eq!(selected(&fixture), (ids(&[]), None));
+}
+
+#[test]
+fn e3_dragging_a_held_note_starts_from_its_analyzed_pitch() {
+    // 音符 A (base 6000) を、auto 5900 の印のある音符にする。 本体は base の位置 (A_BODY) にあり、半音 1 つ上へ動かすと 6100
+    let mut held = note_a();
+    held.muted = true;
+    held.center.auto = Some(Cents(5900.0));
+    held.pitch_correction_held = true;
+    let mut fixture = Fixture::vocal_fixture("e3");
+    fixture.install_analysis(vec![held, note_b(), note_c()], None);
+
+    fixture.drag_up(A_BODY, PX_PER_SEMITONE, NONE);
+
+    assert_eq!(fixture.manual_of(1), Some(Cents(6100.0)));
+}
+
+/// 音符 A (base 6000) を、auto 5900 の印のある音符 (無音) にした場面。 手で直す前の有効な中心音高は base の 6000。
+fn fixture_with_held_a(label: &str) -> Fixture {
+    let mut held = note_a();
+    held.muted = true;
+    held.center.auto = Some(Cents(5900.0));
+    held.pitch_correction_held = true;
+    let mut fixture = Fixture::vocal_fixture(label);
+    fixture.install_analysis(vec![held, note_b(), note_c()], None);
+    fixture
+}
+
+#[test]
+fn h2_dragging_a_held_note_drops_the_hold_and_reset_goes_to_auto() {
+    let mut fixture = fixture_with_held_a("h2-drag");
+    let history = fixture.history();
+
+    fixture.drag_up(A_BODY, PX_PER_SEMITONE, NONE);
+
+    let dragged = fixture.note_of(1);
+    assert!(!dragged.pitch_correction_held, "ドラッグで印が外れる");
+    assert_eq!(dragged.center.manual, Some(Cents(6100.0)));
+    assert_eq!(dragged.effective_center(), Cents(6100.0));
+    assert_eq!(fixture.history(), history + 1, "履歴は 1 段");
+
+    // 「音高を元に戻す」で補正後の高さ (auto) になる
+    select_in_order(&mut fixture, &[1]);
+    fixture.right_click(at(&fixture, A_BODY.0, A_BODY.1 - PX_PER_SEMITONE));
+    let item = fixture.menu_item(RESET_LABEL);
+    assert!(item.is_some(), "項目がある");
+    if let Some(item) = item {
+        item.click();
+    }
+    fixture.harness.run();
+    let reset = fixture.note_of(1);
+    assert!(!reset.pitch_correction_held);
+    assert_eq!(reset.effective_center(), Cents(5900.0));
+
+    // 戻すと印と高さが戻る (リセットとドラッグの 2 段)
+    fixture.session_mut().undo();
+    fixture.session_mut().undo();
+    fixture.harness.run();
+    let undone = fixture.note_of(1);
+    assert!(undone.pitch_correction_held, "Undo で印が戻る");
+    assert_eq!(undone.center.manual, None);
+    assert_eq!(undone.effective_center(), Cents(6000.0));
+}
+
+#[test]
+fn h2_an_arrow_key_on_a_held_note_drops_the_hold() {
+    let mut fixture = fixture_with_held_a("h2-key");
+    select_in_order(&mut fixture, &[1]);
+    let history = fixture.history();
+
+    assert!(!fixture.press_arrow(NONE, UP, false), "キーを消費する");
+
+    let moved = fixture.note_of(1);
+    assert!(!moved.pitch_correction_held, "キー操作で印が外れる");
+    assert_eq!(moved.effective_center(), Cents(6100.0));
+    assert_eq!(fixture.history(), history + 1, "履歴は 1 段");
+
+    fixture.session_mut().undo();
+    fixture.harness.run();
+    let undone = fixture.note_of(1);
+    assert!(undone.pitch_correction_held, "Undo で印が戻る");
+    assert_eq!(undone.effective_center(), Cents(6000.0));
 }

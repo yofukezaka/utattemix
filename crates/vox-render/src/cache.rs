@@ -51,7 +51,7 @@ impl RenderKey {
             .map(|note| NoteKey {
                 src: note.src,
                 center_base: float_bits(note.center.base.0),
-                center_effective: float_bits(note.center.effective().0),
+                center_effective: float_bits(note.effective_center().0),
                 modulation_scale: float_bits(note.modulation_scale.effective()),
                 drift_scale: float_bits(note.drift_scale.effective()),
                 muted: note.muted,
@@ -242,6 +242,7 @@ mod tests {
             muted: false,
             curve_override: None,
             boundaries_edited: false,
+            pitch_correction_held: false,
         }
     }
 
@@ -490,6 +491,21 @@ mod tests {
         let mut other_drift = note(100, 200);
         other_drift.drift_scale.manual = Some(0.5);
         assert_ne!(key_of_note(other_drift), plain);
+    }
+
+    #[test]
+    fn e1_held_note_makes_the_same_key_as_a_note_without_auto() {
+        let corrected = |auto: Option<f64>, held: bool| {
+            let mut note = note(100, 200);
+            note.muted = true;
+            note.center.auto = auto.map(Cents);
+            note.pitch_correction_held = held;
+            note
+        };
+        let plain = key_of_note(corrected(None, false));
+        assert_eq!(key_of_note(corrected(Some(6200.0), true)), plain);
+        // 印がなければ auto が有効値になり、違うキー
+        assert_ne!(key_of_note(corrected(Some(6200.0), false)), plain);
     }
 
     /// `note(100, 200)` の中に収まる、区間の列 `spans` (各区間は点の列) のカーブ。

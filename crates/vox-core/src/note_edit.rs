@@ -44,12 +44,15 @@ pub(crate) fn split_note(
     front.timing.base = base_timing(front_src, timebase);
     front.curve_override = rebuild_curve(front_curve, front_src)?;
     front.boundaries_edited = true;
+    // どちらも元の音符の印を引き継ぐ。 引き継いだ後に不変条件を満たさなければ外れる (カーブを持たない側など)
+    front.settle_correction_hold();
     let mut back = original.clone();
     back.id = analysis.next_note_id;
     back.src = back_src;
     back.timing.base = base_timing(back_src, timebase);
     back.curve_override = rebuild_curve(back_curve, back_src)?;
     back.boundaries_edited = true;
+    back.settle_correction_hold();
 
     let mut notes = phrase.notes().to_vec();
     notes.splice(note_index..=note_index, [front, back]);
@@ -92,7 +95,7 @@ pub(crate) fn draw_note_curve(
             by_frame.insert(frame, cents);
         }
     }
-    let center = target.center.effective().0;
+    let center = target.effective_center().0;
     let base = target.center.base.0;
     let new_span: CurvePoints = by_frame
         .into_iter()
@@ -162,6 +165,8 @@ pub(crate) fn draw_note_curve(
         let mut notes = phrases[phrase_index].notes().to_vec();
         for (_, note_index, curve) in edited.iter().filter(|(index, _, _)| *index == phrase_index) {
             notes[*note_index].curve_override = curve.clone();
+            // 接する音符のカーブが切られて手で直した値がなくなったら、補正の保留の印を外す
+            notes[*note_index].settle_correction_hold();
         }
         phrases[phrase_index] = Arc::new(Phrase::new(notes)?);
     }
@@ -367,6 +372,8 @@ fn merged_note(members: &[&Note], timebase: TrackTimebase) -> Note {
     merged.confidence = weighted / total_len;
     merged.tags = tags;
     merged.boundaries_edited = true;
+    // `center` を引き継ぐ先頭の音符の印を引き継ぐ。 引き継いだ後に不変条件を満たさなければ外れる
+    merged.settle_correction_hold();
     merged
 }
 
@@ -394,6 +401,8 @@ pub(crate) fn set_notes_muted(
                     let mut note = note.clone();
                     if differs(&note) {
                         note.muted = muted;
+                        // 無音の解除で手で直した値がなくなったら、補正の保留の印を外す
+                        note.settle_correction_hold();
                     }
                     note
                 })
@@ -454,6 +463,7 @@ mod tests {
             muted: false,
             curve_override: None,
             boundaries_edited: false,
+            pitch_correction_held: false,
         }
     }
 
@@ -536,5 +546,28 @@ mod tests {
         assert!(!Arc::ptr_eq(&analysis.phrases[0], &muted.phrases[0]));
         assert!(Arc::ptr_eq(&analysis.phrases[1], &muted.phrases[1]));
         assert_eq!(set_notes_muted(&muted, &[NoteId(1)], true), None);
+    }
+
+    #[test]
+    fn k1_curve_points_are_relative_to_the_effective_center_of_a_held_note() {
+        // 印のある音符 (解析値 6000、補正の値 6200、無音)。 有効な中心音高は解析値 6000
+        let mut held = note(1, 0, 4800);
+        held.muted = true;
+        held.center.auto = Some(Cents(6200.0));
+        held.pitch_correction_held = true;
+        let analysis = analysis_of(vec![held], 2);
+        let points = [
+            (SourceFrame(1000), Cents(6050.0)),
+            (SourceFrame(2000), Cents(6100.0)),
+        ];
+        let drawn = draw_note_curve(&analysis, NoteId(1), &points, timebase());
+        assert!(drawn.is_some());
+        let drawn = drawn.unwrap();
+        let note = &drawn.phrases[0].notes()[0];
+        assert_eq!(note.effective_center(), Cents(6000.0));
+        let spans = note.curve_override.as_ref().unwrap().spans();
+        assert_eq!(spans.len(), 1);
+        let relative: Vec<f64> = spans[0].points().iter().map(|point| point.1.0).collect();
+        assert_eq!(relative, vec![50.0, 100.0]);
     }
 }

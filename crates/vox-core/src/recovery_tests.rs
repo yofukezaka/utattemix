@@ -774,9 +774,9 @@ fn a_v1_autosave_session_recovers_like_a_v1_project() {
         assert_eq!(version.key(), None);
         assert_eq!(version.auto_pitch(), None);
     }
-    // 復旧の強制の自動保存は版 5 で書く
+    // 復旧の強制の自動保存は版 6 で書く
     let own = app.rig.folder();
-    assert_eq!(read_json(&own, "project.json")["schema_version"], 5);
+    assert_eq!(read_json(&own, "project.json")["schema_version"], 6);
     // Undo で前の版 (2 つ目のトラックの音量の変更の前) に戻る
     assert!(app.session().undo());
     assert_eq!(app.volumes(), vec![-3.0, 0.0]);
@@ -993,7 +993,7 @@ fn a17_a_newer_version_keeps_the_folder_and_proposes_the_next() {
     let older = writer.leftover(&root, "1000-42", 1000, None);
     let newer = writer.leftover(&root, "2000-42", 2000, None);
     rewrite_json(&newer, "project.json", |value| {
-        value["schema_version"] = json!(6);
+        value["schema_version"] = json!(7);
     });
     let before = snapshot(&newer);
     let mut app = App::start(base, vec![writer]);
@@ -1777,10 +1777,10 @@ fn p2_the_forced_autosave_carries_the_version_of_the_session_migrations() {
     // 強制の自動保存が 1 回書かれている (残ったセッションは版 1 で、移行を通ってから書き直される)
     assert_eq!(app.rig.count(), 1);
     let own = app.rig.folder();
-    assert_eq!(read_json(&own, "project.json")["schema_version"], 6);
+    assert_eq!(read_json(&own, "project.json")["schema_version"], 7);
     assert_eq!(
         history_header(&own),
-        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 6, 0, 0, 0]
+        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 7, 0, 0, 0]
     );
 }
 
@@ -1963,11 +1963,11 @@ fn ns15_recovering_an_autosave_keeps_the_curve_and_the_mark() {
     assert_eq!(rig.count(), 1);
     let mut writer = Writer { rig };
     let folder = writer.leftover(&base.path().join("autosave"), "1000-42", 1000, None);
-    // 前提: 自動保存したファイルの版が 5 で、音符が描いたカーブと境界の印を持つ
-    assert_eq!(read_json(&folder, "project.json")["schema_version"], 5);
+    // 前提: 自動保存したファイルの版が 6 で、音符が描いたカーブと境界の印を持つ
+    assert_eq!(read_json(&folder, "project.json")["schema_version"], 6);
     assert_eq!(
         history_header(&folder),
-        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 5, 0, 0, 0]
+        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 6, 0, 0, 0]
     );
     let mut app = App::start(base, vec![writer]);
     let leftover = app.only();
@@ -1982,10 +1982,10 @@ fn ns15_recovering_an_autosave_keeps_the_curve_and_the_mark() {
         app.session().document().tracks()[0].analysis,
         Some(curve_analysis())
     );
-    // 強制の自動保存が書き直した自分のフォルダにも、同じ値が版 5 の形で書かれている
+    // 強制の自動保存が書き直した自分のフォルダにも、同じ値が版 6 の形で書かれている
     let own = app.rig.folder();
     let project = read_json(&own, "project.json");
-    assert_eq!(project["schema_version"], 5);
+    assert_eq!(project["schema_version"], 6);
     let phrases = &project["document"]["tracks"][0]["analysis"]["phrases"];
     assert_eq!(
         phrases[0]["notes"][0]["curve_override"],
@@ -2000,6 +2000,79 @@ fn ns15_recovering_an_autosave_keeps_the_curve_and_the_mark() {
         ])
     );
     assert_eq!(phrases[1]["notes"][0]["boundaries_edited"], json!(true));
+}
+
+/// `curve_analysis` の最初の音符に `center.auto` (6950) を加え、補正の保留の印を `held` にした解析結果。
+/// 最初の音符は描いたカーブを持つので、印を付けられる (手で直した音符で、`center.manual` を持たない)。
+fn held_analysis(held: bool) -> vox_model::VocalAnalysis {
+    use vox_model::{Cents, Phrase};
+    let mut analysis = curve_analysis();
+    let mut note = analysis.phrases[0].notes()[0].clone();
+    note.center.auto = Some(Cents(6950.0));
+    note.pitch_correction_held = held;
+    analysis.phrases[0] = Arc::new(Phrase::new(vec![note]).expect("音符が 1 つ"));
+    analysis
+}
+
+#[test]
+fn p1_recovering_an_autosave_keeps_the_pitch_correction_hold_in_every_history_version() {
+    let base = TempDir::new("f080-recovery");
+    let mut rig = AutosaveRig::start(Rig::new(), ScriptAutosaveFs::new(), 0, "autosave");
+    let (_, id) = rig
+        .rig
+        .add_file("f080.wav", &wav_f32(1, 48000, &[0.25; 48000]));
+    let document = (**rig.rig.session.document()).clone();
+    rig.rig.session.insert_analysis_frames(frames_of(F));
+    let with_analysis = |held: bool| {
+        document
+            .with_track_analysis(id, Some(held_analysis(held)))
+            .expect("トラックがある")
+    };
+    // 版 0 は印なし、版 1 (現在の版) は印あり
+    rig.rig.session.reset_for_test(with_analysis(false));
+    rig.rig.session.push_version_for_test(with_analysis(true));
+    rig.tick_at(s(60));
+    assert_eq!(rig.count(), 1);
+    let mut writer = Writer { rig };
+    let expected_history = writer.rig.session().history_parts();
+    let folder = writer.leftover(&base.path().join("autosave"), "1000-42", 1000, None);
+    // 前提: 自動保存したファイルの `project.json` が、印のキーを真で持つ
+    let written = read_json(&folder, "project.json");
+    assert_eq!(
+        written["document"]["tracks"][0]["analysis"]["phrases"][0]["notes"][0]["pitch_correction_held"],
+        json!(true)
+    );
+    let mut app = App::start(base, vec![writer]);
+    let leftover = app.only();
+
+    app.recover(&leftover);
+    let events = app.settle();
+
+    // 編集履歴ごと復旧し、現在の版と、Undo で戻る版の印が同じ値で戻る
+    assert_eq!(recovery_events(&events), vec![recovered(None)]);
+    assert!(!app.session().opened_without_history());
+    assert_eq!(app.session().history_parts(), expected_history);
+    assert_eq!(
+        app.session().document().tracks()[0].analysis,
+        Some(held_analysis(true))
+    );
+    assert!(app.session().undo());
+    assert_eq!(
+        app.session().document().tracks()[0].analysis,
+        Some(held_analysis(false))
+    );
+    assert!(app.session().redo());
+    assert_eq!(
+        app.session().document().tracks()[0].analysis,
+        Some(held_analysis(true))
+    );
+    // 強制の自動保存が書き直した自分のフォルダにも、印が書かれている
+    let own = app.rig.folder();
+    let project = read_json(&own, "project.json");
+    assert_eq!(
+        project["document"]["tracks"][0]["analysis"]["phrases"][0]["notes"][0]["pitch_correction_held"],
+        json!(true)
+    );
 }
 
 /// `curve_analysis` の最初の音符に、`center.base` (6900) より 1200 セント高い `center.auto` を加えた解析結果。
@@ -2047,7 +2120,7 @@ fn recovery_restores_key_auto_pitch_and_center_auto() {
     let folder = writer.leftover(&base.path().join("autosave"), "1000-42", 1000, None);
     // 前提: 自動保存したファイルに、キーと補正の記録と `center.auto` が書かれている
     let project = read_json(&folder, "project.json");
-    assert_eq!(project["schema_version"], 5);
+    assert_eq!(project["schema_version"], 6);
     assert_eq!(
         project["document"]["key"],
         json!({ "tonic": 11, "mode": "minor" })
@@ -2087,7 +2160,7 @@ fn recovery_restores_key_auto_pitch_and_center_auto() {
     // 強制の自動保存が書き直した自分のフォルダにも、同じ値が書かれている
     let own = app.rig.folder();
     let project = read_json(&own, "project.json");
-    assert_eq!(project["schema_version"], 5);
+    assert_eq!(project["schema_version"], 6);
     assert_eq!(
         project["document"]["key"],
         json!({ "tonic": 11, "mode": "minor" })
@@ -2122,10 +2195,10 @@ fn a_v4_autosave_session_recovers_with_no_key_and_no_auto_pitch() {
         assert_eq!(version.key(), None);
         assert_eq!(version.auto_pitch(), None);
     }
-    // 強制の自動保存は版 5 で書く
+    // 強制の自動保存は版 6 で書く
     assert_eq!(
         read_json(&app.rig.folder(), "project.json")["schema_version"],
-        json!(5)
+        json!(6)
     );
 }
 
@@ -2613,10 +2686,10 @@ fn f046_p9_recovering_a_v2_autosave_session_starts_one_pitch_mark_job_per_pair()
             .started_job_count_for_test(JobKind::PitchMarks),
         2
     );
-    // 自動保存は版 5 で書く
+    // 自動保存は版 6 で書く
     assert_eq!(
         read_json(&app.rig.folder(), "project.json")["schema_version"],
-        json!(5)
+        json!(6)
     );
 }
 
