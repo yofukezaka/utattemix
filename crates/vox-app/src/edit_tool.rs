@@ -131,8 +131,7 @@ impl<T: EditTool> ToolMachine<T> {
         self.state
     }
 
-    /// 定義 (テストが読む)。
-    #[cfg(test)]
+    /// 定義 (読むだけ)。
     pub fn tool(&self) -> &T {
         &self.tool
     }

@@ -31,7 +31,7 @@ const Y_6200: f32 = 3.5;
 const Y_BODY: f32 = 41.5;
 
 /// 音符 A の範囲 (フレーム 200〜399) がすべて有声 (F0 6000 セント) の解析のフレーム (1000 フレーム)。
-fn frames_voiced_in_a() -> AnalysisFrames {
+pub(super) fn frames_voiced_in_a() -> AnalysisFrames {
     frames_voiced_in(200..400)
 }
 

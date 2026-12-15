@@ -285,6 +285,10 @@ impl VoxApp {
                     if let Some(id) = self.timeline_tools.take_clicked_track() {
                         self.select_track_from_lane(id);
                     }
+                    // 半透明の音符のクリックで押したトラックを選ぶ (縦の表示位置は変えない)
+                    if let Some(id) = self.note_select.tool_mut().take_clicked_track() {
+                        self.select_track_from_overlay(id);
+                    }
                 }
                 InputEvent::FocusLost => {
                     self.primary_held = false;
@@ -430,6 +434,12 @@ impl VoxApp {
     fn run_note_select(&mut self, event: ToolEvent, modifiers: Modifiers) {
         let document = Arc::clone(self.session.document());
         let (target, notes) = self.note_body_rects();
+        // 半透明の音符の当たり判定。 押す出来事でだけ読まれる
+        let overlays = if matches!(event, ToolEvent::Press(_)) {
+            self.overlay_body_rects()
+        } else {
+            Vec::new()
+        };
         // カーブを描く操作の換算 (「カーブを描く」が ON のときだけ)
         let draw_curve = self.vocal_editor.draw_curve;
         let curve_notes = draw_curve
@@ -458,6 +468,7 @@ impl VoxApp {
             document: &document,
             target,
             notes: &notes,
+            overlays: &overlays,
             modifiers,
             snap_to_semitone: self.vocal_editor.snap_to_semitone,
             alt_held: modifiers.alt,

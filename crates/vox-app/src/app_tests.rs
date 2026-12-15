@@ -46,6 +46,7 @@ mod loudness_graph;
 mod manual_line;
 mod menu;
 mod note_selection;
+mod other_vocal_overlay;
 mod panes;
 mod pitch_move;
 mod pointer_and_zoom;

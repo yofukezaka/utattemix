@@ -50,7 +50,7 @@ use crate::toolbar::{self, ToolbarCommand, ToolbarState};
 use crate::track_list::{self, TrackListView};
 use crate::vocal_editor::{VocalEditorState, vocal_editor_target};
 use crate::vocal_editor_view::{
-    self, AnalysisView, LOUDNESS_GRAPH_HEIGHT, NoteGeometry, VocalEditorView,
+    self, AnalysisView, LOUDNESS_GRAPH_HEIGHT, NoteGeometry, OverlayTrack, VocalEditorView,
 };
 
 /// 停止中 (再生もジョブもない間) に、次の描画を要求する間隔。 入力がなくても、オーディオ出力のワーカーの結果
@@ -948,6 +948,15 @@ impl VoxApp {
         let hover = analysis_view
             .as_ref()
             .map(|view| (view.analysis, view.timebase));
+        let overlays = self.overlay_tracks(&document);
+        // 音高のドラッグの間だけ、掴んだ音符の今の版の有効な中心音高 (左の列の枠)
+        let key_frame = self
+            .note_select
+            .tool()
+            .grabbed_note()
+            .filter(|(grabbed_track, _)| *grabbed_track == track.id)
+            .and_then(|(_, grabbed)| notes().find(|note| note.id == grabbed))
+            .map(|note| note.center.effective());
         vocal_editor_view::paint(
             ui,
             &VocalEditorView {
@@ -963,11 +972,42 @@ impl VoxApp {
                 selected: self.selection.notes.ids(),
                 band,
                 check_key: applied.then(|| document.key()),
+                overlays: &overlays,
+                key_frame,
             },
         );
         if let Some((analysis, timebase)) = hover {
             self.show_hover_text(ui, area, analysis, timebase, applied);
         }
+    }
+
+    /// 半透明の音符として重ねるトラックを、描く順 (`track_list::display_order`。 後のトラックが前面) に返す。 対象は、表示対象
+    /// (`vocal_editor_target`) でない歌ってみたボーカルで、解析結果を持ち、表示 (`visible`) で、ソースが登録済みのもの。 ミュート・
+    /// ソロは見ない。 表示対象がなければ空。 描画 (`show_vocal_editor`) と当たり判定が同じ列を使う。
+    fn overlay_tracks<'d>(&self, document: &'d Document) -> Vec<OverlayTrack<'d>> {
+        let Some(target) = vocal_editor_target(self.selection.track, document) else {
+            return Vec::new();
+        };
+        track_list::display_order(document.tracks())
+            .iter()
+            .filter(|ordered| ordered.role == TrackRole::CoverVocal && ordered.id != target)
+            .filter_map(|ordered| {
+                let track = document
+                    .tracks()
+                    .iter()
+                    .find(|track| track.id == ordered.id)?;
+                if !track.visible {
+                    return None;
+                }
+                let analysis = track.analysis.as_ref()?;
+                let source = self.session.registry().get(&track.source)?;
+                Some(OverlayTrack {
+                    id: track.id,
+                    timebase: TrackTimebase::new(source.sample_rate, track.offset),
+                    analysis,
+                })
+            })
+            .collect()
     }
 
     /// 音符へのホバーの文を出す (描くフレームごとに、描いたあと。 待ち時間なし)。 出す条件は、右の領域 (`area`) の中にポインターが
@@ -1171,6 +1211,52 @@ impl VoxApp {
         {
             self.select_track(id);
         }
+    }
+
+    /// 半透明の音符をクリックして離したとき、そのトラックを選ぶ。 選び方はトラック一覧の行のクリックと同じ (`select_track`) だが、
+    /// 縦の表示位置 (縦のスクロール量と拡大率) は置き直さない (クリックした音符が同じ位置に見え続ける)。 離した時点で、
+    /// そのトラックが半透明の音符でなくなっていたら (トラックが消えた・非表示になった・解析結果をなくした・役割が変わった・
+    /// 表示対象になった。 Undo など) 選ばない。
+    fn select_track_from_overlay(&mut self, id: TrackId) {
+        let still_overlay = self
+            .overlay_tracks(self.session.document())
+            .iter()
+            .any(|overlay| overlay.id == id);
+        if still_overlay {
+            self.select_track(id);
+            self.vocal_editor.keep_position_for(id);
+        }
+    }
+
+    /// 半透明の音符の本体の四角 (画面の座標) を、トラックごと・描く順 (`overlay_tracks` の順。 後のトラックが前面) に返す。
+    /// 音符の本体の四角と同じ式 (`note_body_rect`) で、右の領域は前のフレームで置いたもの。 右の領域がなければ空。
+    /// 選ぶ操作の当たり判定が使う。
+    fn overlay_body_rects(&self) -> Vec<(TrackId, Rect)> {
+        let Some(area) = self.layout.vocal_editor_area else {
+            return Vec::new();
+        };
+        let geometry = NoteGeometry {
+            area,
+            time: &self.timeline.viewport,
+            axis: &self.vocal_editor.axis,
+        };
+        self.overlay_tracks(self.session.document())
+            .iter()
+            .flat_map(|overlay| {
+                let geometry = &geometry;
+                overlay
+                    .analysis
+                    .phrases
+                    .iter()
+                    .flat_map(|phrase| phrase.notes())
+                    .map(move |note| {
+                        (
+                            overlay.id,
+                            vocal_editor_view::note_body_rect(geometry, &overlay.timebase, note),
+                        )
+                    })
+            })
+            .collect()
     }
 
     /// 選んでいるトラックが版から消えていたら (削除、Undo/Redo) 選択を外す。 続けて、選んでいる音符を改める

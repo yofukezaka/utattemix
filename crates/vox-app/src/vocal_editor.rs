@@ -209,6 +209,15 @@ impl VocalEditorState {
         self.recenter_pending = false;
     }
 
+    /// 表示対象が `target` に変わっても、次の `prepare` で縦の表示位置 (縦のスクロール量と拡大率) を置き直さないようにする。
+    /// 半透明の音符のクリックで表示対象を切り替えるときに呼ぶ (クリックした音符が同じ位置に見え続ける)。 前回の表示対象を
+    /// `target`、音符ありとして覚えるので、切り替え前後の音符の有無にも置き直されない。 そのあとの表示対象の変化は、今までどおり
+    /// 置き直す。
+    pub fn keep_position_for(&mut self, target: TrackId) {
+        self.last_target = Some(target);
+        self.last_had_notes = true;
+    }
+
     /// 次の `prepare` で、縦の表示位置を置き直す。 ドキュメントの差し替え (新規・開く・復旧) の後に呼ぶ。
     /// 拡大率と `show_curve` は変えない。
     pub fn request_recenter(&mut self) {
@@ -799,6 +808,43 @@ mod tests {
         state.axis.scroll_by_notches(3);
         assert!(prepare(&mut state, Some(TrackId(2)), 400.0, &[6200.0]));
         assert_eq!(state.axis.scroll_px(), 683.5);
+    }
+
+    #[test]
+    fn keep_position_for_skips_the_recenter_for_that_target_only() {
+        let mut state = VocalEditorState::new();
+        prepare(&mut state, Some(TrackId(1)), 400.0, &[6200.0]);
+        state.axis.scroll_by_notches(3);
+        assert_eq!(state.axis.scroll_px(), 803.5);
+        // 表示対象が 2 に変わるが、位置を保つ: 置き直さず、スクロール量は 803.5 のまま
+        state.keep_position_for(TrackId(2));
+        assert!(!prepare(&mut state, Some(TrackId(2)), 400.0, &[6000.0]));
+        assert_eq!(state.axis.scroll_px(), 803.5);
+        // 次の表示対象の変化 (3) では、今までどおり置き直す
+        assert!(prepare(&mut state, Some(TrackId(3)), 400.0, &[6000.0]));
+        assert_eq!(state.axis.scroll_px(), 721.5);
+    }
+
+    #[test]
+    fn keep_position_for_also_skips_the_recenter_when_the_new_target_had_no_notes_before() {
+        // 切り替え前の表示対象が音符を持たず (`last_had_notes` が偽)、切り替え先が音符を持つ場合も置き直さない
+        let mut state = VocalEditorState::new();
+        prepare(&mut state, Some(TrackId(1)), 400.0, &[]);
+        state.axis.scroll_by_notches(3);
+        assert_eq!(state.axis.scroll_px(), 841.5);
+        state.keep_position_for(TrackId(2));
+        assert!(!prepare(&mut state, Some(TrackId(2)), 400.0, &[6000.0]));
+        assert_eq!(state.axis.scroll_px(), 841.5);
+    }
+
+    #[test]
+    fn without_keep_position_for_the_same_switch_recenters() {
+        // 上の 2 つの対照: `keep_position_for` を呼ばないと、同じ切り替えで置き直す
+        let mut state = VocalEditorState::new();
+        prepare(&mut state, Some(TrackId(1)), 400.0, &[6200.0]);
+        state.axis.scroll_by_notches(3);
+        assert!(prepare(&mut state, Some(TrackId(2)), 400.0, &[6000.0]));
+        assert_eq!(state.axis.scroll_px(), 721.5);
     }
 
     #[test]
