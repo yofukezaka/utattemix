@@ -1,0 +1,377 @@
+//! 補正の結果の表示 (f072) の判定。 ホバーの文と、半音に合った音符のチェックを決める、egui の型を持たない純粋な関数。
+//!
+//! 有効な中心音高は `effective_center` だけを通して読む (f080 が差し替える口)。
+
+use vox_core::{Cents, Document, MusicalKey, Note, TrackId, correction_target};
+
+/// 音符が持つ有効な中心音高。 この関数だけが `Note` から読む。
+fn effective_center(note: &Note) -> Cents {
+    note.center.effective()
+}
+
+/// シャープの音名 (音名の番号 0 = C 〜 11 = B)。
+const PITCH_CLASS_NAMES: [&str; 12] = [
+    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+];
+
+/// `cents` に最も近い半音の番号 (MIDI ノート番号)。 規則は `correction_target(cents, None)` と同じ (ちょうど中間は高い方)。
+fn nearest_semitone(cents: Cents) -> i64 {
+    (correction_target(cents, None).0 / 100.0).round() as i64
+}
+
+/// 半音の番号 (MIDI ノート番号。 60 が `C4`) の音名。 シャープの英字とオクターブ番号で、フラットは使わない。
+/// 負のオクターブも `div_euclid` で番号を振る (`0` は `C-1`、`-1` は `B-2`)。
+pub fn pitch_name(semitone: i64) -> String {
+    let name = PITCH_CLASS_NAMES[semitone.rem_euclid(12) as usize];
+    let octave = semitone.div_euclid(12) - 1;
+    format!("{name}{octave}")
+}
+
+/// 元の半音からのずれ。 `(base − 元の半音) ÷ 100` を小数 1 桁に四捨五入した値 (ちょうど中間は 0 から遠い方)。
+/// 0.0 になるなら `None` (`+0.0`・`-0.0` は書かない)。
+fn deviation_text(base: Cents, semitone: i64) -> Option<String> {
+    let tenths = ((base.0 - 100.0 * semitone as f64) / 10.0).round() as i64;
+    if tenths == 0 {
+        return None;
+    }
+    let sign = if tenths > 0 { '+' } else { '-' };
+    let magnitude = tenths.abs();
+    Some(format!("{sign}{}.{}", magnitude / 10, magnitude % 10))
+}
+
+/// ホバーの文。 `applied` が偽なら補正の前の形 (`元の高さ ...`)、真なら補正後の音名を `→` でつなぐ。
+pub fn hover_text(note: &Note, applied: bool) -> String {
+    let base = note.center.base;
+    let original = nearest_semitone(base);
+    let mut text = format!("元の高さ {}", pitch_name(original));
+    if let Some(deviation) = deviation_text(base, original) {
+        text.push(' ');
+        text.push_str(&deviation);
+    }
+    if applied {
+        text.push_str(" → ");
+        text.push_str(&pitch_name(nearest_semitone(effective_center(note))));
+    }
+    text
+}
+
+/// 半音に合った音符として、左端にチェックを描くか。 手で直した音符は偽。
+/// 補正の済みの確認は呼ぶ側が行う (`correction_applied`)。
+pub fn shows_check(note: &Note, key: Option<MusicalKey>) -> bool {
+    if note.is_hand_edited() {
+        return false;
+    }
+    let effective = effective_center(note);
+    (effective.0 - correction_target(effective, key).0).abs() <= CHECK_TOLERANCE_CENTS
+}
+
+/// チェックを出す、目標の音との差の許容 (セント)。 この値ちょうどは出す。
+const CHECK_TOLERANCE_CENTS: f64 = 5.0;
+
+/// 表示対象のトラックが補正の済みか。 自動補正の記録があり、そのトラックに `center.auto` を持つ音符が 1 つ以上ある
+/// (手で直した音符も数える)。
+pub fn correction_applied(document: &Document, track: TrackId) -> bool {
+    if document.auto_pitch().is_none() {
+        return false;
+    }
+    document
+        .tracks()
+        .iter()
+        .find(|candidate| candidate.id == track)
+        .and_then(|found| found.analysis.as_ref())
+        .is_some_and(|analysis| {
+            analysis
+                .phrases
+                .iter()
+                .flat_map(|phrase| phrase.notes())
+                .any(|note| note.center.auto.is_some())
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    use vox_core::{
+        AnalysisHash, AutoPitchRecord, CurveOverride, CurveSpan, ExpressionTag, FrameCount,
+        KeyMode, Layered, NoteId, OutputSpan, Phrase, SourceFrame, SourceHash, SourceRange,
+        TimingLayers, TrackFrame, TrackRole, VocalAnalysis,
+    };
+
+    use super::*;
+
+    /// 解析値 `base`、補正値 `auto` を持つ音符 (手で直した値なし)。
+    fn note(base: f64, auto: Option<f64>) -> Note {
+        Note {
+            id: NoteId(1),
+            src: SourceRange {
+                start: SourceFrame(4800),
+                end: SourceFrame(9600),
+            },
+            center: Layered {
+                base: Cents(base),
+                auto: auto.map(Cents),
+                manual: None,
+            },
+            modulation_scale: Layered {
+                base: 1.0,
+                auto: None,
+                manual: None,
+            },
+            drift_scale: Layered {
+                base: 1.0,
+                auto: None,
+                manual: None,
+            },
+            gain_db: Layered {
+                base: 0.0,
+                auto: None,
+                manual: None,
+            },
+            confidence: 0.75,
+            tags: BTreeSet::<ExpressionTag>::new(),
+            timing: TimingLayers {
+                base: OutputSpan {
+                    start: TrackFrame(4800),
+                    len: FrameCount(4800),
+                },
+                manual: None,
+            },
+            muted: false,
+            curve_override: None,
+            boundaries_edited: false,
+        }
+    }
+
+    fn with_manual(mut note: Note, manual: f64) -> Note {
+        note.center.manual = Some(Cents(manual));
+        note
+    }
+
+    #[test]
+    fn pitch_name_uses_sharps_and_euclidean_octaves() {
+        let cases: [(i64, &str); 11] = [
+            (60, "C4"),
+            (61, "C#4"),
+            (59, "B3"),
+            (71, "B4"),
+            (72, "C5"),
+            (63, "D#4"),
+            (66, "F#4"),
+            (68, "G#4"),
+            (70, "A#4"),
+            (0, "C-1"),
+            (-1, "B-2"),
+        ];
+        for (semitone, expected) in cases {
+            assert_eq!(pitch_name(semitone), expected, "semitone {semitone}");
+        }
+    }
+
+    #[test]
+    fn hover_text_before_correction_shows_original_name_and_deviation() {
+        let cases: [(f64, &str); 14] = [
+            (5970.0, "元の高さ C4 -0.3"),
+            (6000.0, "元の高さ C4"),
+            (6004.9, "元の高さ C4"),
+            (6005.0, "元の高さ C4 +0.1"),
+            (5995.1, "元の高さ C4"),
+            (5995.0, "元の高さ C4 -0.1"),
+            (6015.0, "元の高さ C4 +0.2"),
+            (6014.9, "元の高さ C4 +0.1"),
+            (5985.0, "元の高さ C4 -0.2"),
+            (6050.0, "元の高さ C#4 -0.5"),
+            (6049.9, "元の高さ C4 +0.5"),
+            (5900.0, "元の高さ B3"),
+            (6100.0, "元の高さ C#4"),
+            (5999.9, "元の高さ C4"),
+        ];
+        for (base, expected) in cases {
+            assert_eq!(
+                hover_text(&note(base, None), false),
+                expected,
+                "base {base}"
+            );
+        }
+    }
+
+    #[test]
+    fn hover_text_before_correction_ignores_auto_and_manual() {
+        assert_eq!(
+            hover_text(&note(5970.0, Some(5900.0)), false),
+            "元の高さ C4 -0.3"
+        );
+        assert_eq!(
+            hover_text(&with_manual(note(5970.0, Some(5900.0)), 6200.0), false),
+            "元の高さ C4 -0.3"
+        );
+    }
+
+    #[test]
+    fn hover_text_after_correction_adds_the_corrected_name() {
+        assert_eq!(
+            hover_text(&note(5970.0, Some(5900.0)), true),
+            "元の高さ C4 -0.3 → B3"
+        );
+        assert_eq!(
+            hover_text(&note(6000.0, Some(6000.0)), true),
+            "元の高さ C4 → C4"
+        );
+        assert_eq!(hover_text(&note(6000.0, None), true), "元の高さ C4 → C4");
+        assert_eq!(
+            hover_text(&with_manual(note(5970.0, Some(5900.0)), 6200.0), true),
+            "元の高さ C4 -0.3 → D4"
+        );
+        assert_eq!(
+            hover_text(&note(6000.0, Some(6050.0)), true),
+            "元の高さ C4 → C#4"
+        );
+        assert_eq!(
+            hover_text(&note(6000.0, Some(6049.9)), true),
+            "元の高さ C4 → C4"
+        );
+    }
+
+    #[test]
+    fn shows_check_without_key_accepts_within_five_cents_of_a_semitone() {
+        let cases: [(f64, bool); 5] = [
+            (6005.0, true),
+            (6005.1, false),
+            (5995.0, true),
+            (5994.9, false),
+            (6000.0, true),
+        ];
+        for (effective, expected) in cases {
+            assert_eq!(
+                shows_check(&note(5000.0, Some(effective)), None),
+                expected,
+                "effective {effective}"
+            );
+        }
+    }
+
+    #[test]
+    fn shows_check_with_key_requires_a_scale_tone() {
+        let c_major = MusicalKey::new(0, KeyMode::Major);
+        assert!(c_major.is_some());
+        let cases: [(f64, bool); 4] = [
+            (6200.0, true),
+            (6100.0, false),
+            (6205.0, true),
+            (6205.1, false),
+        ];
+        for (effective, expected) in cases {
+            assert_eq!(
+                shows_check(&note(5000.0, Some(effective)), c_major),
+                expected,
+                "effective {effective}"
+            );
+        }
+    }
+
+    #[test]
+    fn shows_check_is_false_for_hand_edited_notes_only() {
+        let base = note(6000.0, Some(6000.0));
+        assert!(shows_check(&base, None), "手で直していない音符は真");
+        assert!(
+            !shows_check(&with_manual(base.clone(), 6000.0), None),
+            "center.manual ありは偽"
+        );
+        let muted = Note {
+            muted: true,
+            ..base.clone()
+        };
+        assert!(!shows_check(&muted, None), "muted は偽");
+        let span = CurveSpan::new(vec![
+            (SourceFrame(5000), Cents(0.0)),
+            (SourceFrame(6000), Cents(-40.0)),
+        ]);
+        assert!(span.is_some());
+        let curve = CurveOverride::new(span.into_iter().collect(), base.src);
+        assert!(curve.is_some());
+        let with_curve = Note {
+            curve_override: curve,
+            ..base.clone()
+        };
+        assert!(!shows_check(&with_curve, None), "curve_override ありは偽");
+        let scaled = |manual: f64| {
+            let mut note = base.clone();
+            note.modulation_scale.manual = Some(manual);
+            note
+        };
+        assert!(!shows_check(&scaled(0.5), None), "揺れ 50% は偽");
+        assert!(shows_check(&scaled(1.0), None), "揺れ 100% は真");
+        let timing_only = Note {
+            timing: TimingLayers {
+                base: base.timing.base,
+                manual: Some(OutputSpan {
+                    start: TrackFrame(4900),
+                    len: FrameCount(4800),
+                }),
+            },
+            ..base.clone()
+        };
+        assert!(shows_check(&timing_only, None), "timing.manual だけなら真");
+        let boundaries_only = Note {
+            boundaries_edited: true,
+            ..base.clone()
+        };
+        assert!(shows_check(&boundaries_only, None), "境界の印だけなら真");
+        let mut gain_only = base.clone();
+        gain_only.gain_db.manual = Some(-3.0);
+        assert!(shows_check(&gain_only, None), "gain_db.manual だけなら真");
+    }
+
+    /// 歌のトラック (識別子 1) と、もう 1 つのトラック (識別子 2) に、それぞれ音符 1 つの解析結果を持たせた版。
+    /// `record` が真なら自動補正の記録を付ける。
+    fn document(first: Note, second: Note, record: bool) -> Document {
+        let mut document = Document::new();
+        for (role, note) in [
+            (TrackRole::CoverVocal, first),
+            (TrackRole::CoverVocal, second),
+        ] {
+            document = document.with_track_added(role, SourceHash([0; 32]), String::new());
+            let id = TrackId(document.next_track_id().0 - 1);
+            let phrase = Phrase::new(vec![note]);
+            assert!(phrase.is_some());
+            let analysis = VocalAnalysis {
+                frames: AnalysisHash([0; 32]),
+                phrases: phrase.into_iter().map(Arc::new).collect(),
+                next_note_id: NoteId(2),
+            };
+            let replaced = document.with_track_analysis(id, Some(analysis));
+            assert!(replaced.is_some());
+            document = replaced.unwrap_or(document);
+        }
+        if record {
+            document = document.with_auto_pitch(Some(AutoPitchRecord {
+                key: None,
+                reanalyzed: false,
+            }));
+        }
+        document
+    }
+
+    #[test]
+    fn correction_applied_needs_a_record_and_an_auto_note_on_the_track() {
+        let with_auto = note(6000.0, Some(6100.0));
+        let without_auto = note(6000.0, None);
+        // 記録なし・auto ありの音符 → 偽
+        let no_record = document(with_auto.clone(), without_auto.clone(), false);
+        assert!(!correction_applied(&no_record, TrackId(1)));
+        // 記録あり・表示対象のトラックに auto の音符 → 真
+        let recorded = document(with_auto.clone(), without_auto.clone(), true);
+        assert!(correction_applied(&recorded, TrackId(1)));
+        // 記録あり・表示対象のトラックに auto なし (ほかのトラックだけ auto あり) → 偽
+        assert!(!correction_applied(&recorded, TrackId(2)));
+        // 記録あり・auto を持つ音符が center.manual も持つだけ → 真
+        let manual_too = document(with_manual(with_auto.clone(), 6200.0), without_auto, true);
+        assert!(correction_applied(&manual_too, TrackId(1)));
+        // 補正率 0% (auto == base) → 真
+        let zero_amount = document(note(6000.0, Some(6000.0)), note(6000.0, None), true);
+        assert!(correction_applied(&zero_amount, TrackId(1)));
+        // 存在しないトラック ID → 偽
+        assert!(!correction_applied(&recorded, TrackId(99)));
+    }
+}

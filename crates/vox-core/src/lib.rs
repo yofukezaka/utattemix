@@ -129,12 +129,12 @@ pub use vox_io::{
 pub use vox_io::autosave_files::{AutosaveFs, LockHandle, RealAutosaveFs};
 pub use vox_io::project::{Migrations, SaveError, ensure_voxproj_suffix, has_voxproj_suffix};
 pub use vox_model::{
-    AnalysisFrames, AnalysisHash, AutoPitchRecord, Cents, Document, ExpressionTag, FrameClass,
-    FrameCount, FrameOffset, KeyMode, Layered, MusicalKey, Note, NoteId, OFFSET_LIMIT_SECONDS,
-    OutputSpan, PAN_MAX, PAN_MIN, PanelVisibility, Phrase, PitchMarks, PitchMarksHash, Seconds,
-    Source, SourceFrame, SourceHash, SourceRange, TimingLayers, Track, TrackFrame, TrackId,
-    TrackRole, TrackTimebase, VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings, VocalAnalysis,
-    corrected_center, correction_target, track_name_from_file_name,
+    AnalysisFrames, AnalysisHash, AutoPitchRecord, Cents, CurveOverride, CurveSpan, Document,
+    ExpressionTag, FrameClass, FrameCount, FrameOffset, KeyMode, Layered, MusicalKey, Note, NoteId,
+    OFFSET_LIMIT_SECONDS, OutputSpan, PAN_MAX, PAN_MIN, PanelVisibility, Phrase, PitchMarks,
+    PitchMarksHash, Seconds, Source, SourceFrame, SourceHash, SourceRange, TimingLayers, Track,
+    TrackFrame, TrackId, TrackRole, TrackTimebase, VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings,
+    VocalAnalysis, corrected_center, correction_target, track_name_from_file_name,
 };
 
 // テストでは、確保・解放の検出 (assert_no_alloc) を有効にする。 コールバックの中の確保・解放を数える (RT8、RT11)。

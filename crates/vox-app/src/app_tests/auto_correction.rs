@@ -231,7 +231,7 @@ impl Fixture {
     }
 
     /// 補正の記録を `record` にした版を置く (履歴に積む)。
-    fn set_record(&mut self, record: Option<AutoPitchRecord>) {
+    pub(super) fn set_record(&mut self, record: Option<AutoPitchRecord>) {
         let document = self.session().document().with_auto_pitch(record);
         self.session_mut().push_version_for_test(document);
         self.harness.run();
