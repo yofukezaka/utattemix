@@ -43,6 +43,11 @@ impl TrackMix {
         offset: FrameOffset(0),
     };
 
+    /// 左右の係数がどちらも 0.0 か (ミュートか、ほかのトラックのソロ)。 足しても音にならない。
+    pub(crate) fn is_silent(&self) -> bool {
+        self.left_gain == 0.0 && self.right_gain == 0.0
+    }
+
     /// 設定から係数を求める。 係数は `f64` で求めて `f32` にする。
     ///
     /// 音量は 10^(`volume_db` ÷ 20)、パンの左は min(1.0, 1.0 − `pan`)、右は min(1.0, 1.0 + `pan`)。
@@ -74,6 +79,28 @@ impl TrackMix {
             offset,
         }
     }
+}
+
+/// トラックの出力の形 (比較して聴くときの、補正前の音の足し方)。 比較の設定と、トラックの役割から vox-core が決める。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CompareRoute {
+    /// 比較しない。 補正後の音だけを、今までどおりに足す。 `uncorrected` は `None`。
+    #[default]
+    Off,
+    /// 補正前の音を、補正後の音と重ねて足す (同じ係数)。
+    Overlay,
+    /// 補正前の音を左のチャンネルだけに、補正後の音を右のチャンネルだけに足す。
+    Split,
+}
+
+/// トラックが出す音の流れ。 補正後の列 (`TrackPlayback::segments`) と、補正前の列 (`TrackPlayback::uncorrected`) は、
+/// それぞれ別の流れで、リサンプルするトラックでは別のリサンプラーの状態を持つ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StreamLayer {
+    /// 補正後 (編集と補正を当てた音。 `TrackPlayback::segments`)。
+    Corrected,
+    /// 補正前 (読み込んだ音源のまま。 `TrackPlayback::uncorrected`)。
+    Uncorrected,
 }
 
 /// 再生用スナップショットのトラックを元音源時刻で区切った 1 つの要素。
@@ -310,6 +337,11 @@ pub struct TrackPlayback {
     pub input_version: u64,
     /// 音量・パン・フェード・開始位置補正の係数。
     pub mix: TrackMix,
+    /// 補正前の音 (読み込んだ音源のまま) の列。 補正後の列と同じサンプルレート・チャンネル数・フレーム数で、
+    /// `compare` が `Off` のときだけ `None`。 `Some` のときは、`mix` の開始位置補正とフェードを補正後と同じに当てて読む。
+    pub uncorrected: Option<Arc<[PlaybackSegment]>>,
+    /// 出力の形。 `Off` なら、補正後の音だけを今までと同じ経路で足す。
+    pub compare: CompareRoute,
 }
 
 impl TrackPlayback {
@@ -336,6 +368,35 @@ impl TrackPlayback {
         )
     }
 
+    /// 流れ `layer` の入力。 補正前の流れは、`has_layer` が真のときだけ。 チャンネル数が 1 か 2 でなければ `None`。
+    /// 係数は `mix` (どちらの流れも同じ)。
+    pub(crate) fn layer_input(&self, layer: StreamLayer) -> Option<TrackInput<'_>> {
+        match layer {
+            StreamLayer::Corrected => TrackInput::of(self),
+            StreamLayer::Uncorrected => {
+                let channels = usize::from(self.channels());
+                if !self.has_layer(layer) || !(1..=2).contains(&channels) {
+                    return None;
+                }
+                Some(TrackInput::new(
+                    self.uncorrected.as_deref()?,
+                    channels,
+                    self.mix,
+                ))
+            }
+        }
+    }
+
+    /// 流れ `layer` を鳴らすか。 補正後は常に。 補正前は、出力の形が `Off` でなく、`uncorrected` が `Some` のとき。
+    pub fn has_layer(&self, layer: StreamLayer) -> bool {
+        match layer {
+            StreamLayer::Corrected => true,
+            StreamLayer::Uncorrected => {
+                self.compare != CompareRoute::Off && self.uncorrected.is_some()
+            }
+        }
+    }
+
     /// 音源の全体 `[0, segment.frames())` を `Source` の 1 要素で覆う列。 編集値を持つフレーズのないトラックの列。
     pub fn whole_source(segment: Arc<dyn SegmentSamples>) -> Arc<[PlaybackSegment]> {
         let range = SourceRange {
@@ -360,11 +421,17 @@ impl TrackPlayback {
     /// 新しいスナップショットのこのトラックを、古いもの `previous` と混ぜる切り替えが要るか。
     ///
     /// `pairs_with` が偽なら偽 (組にならない。 新しい方だけを鳴らす)。
-    /// 組になるなら、左右の係数がビット単位で違うか、要素の列に中身の違う重なり (または片方だけが覆う区間) が
-    /// あれば真。 メモリの確保はしない。
+    /// 組になるなら、出力の形が違うか、補正前の流れを鳴らすかどうかが違うか、左右の係数がビット単位で違うか、
+    /// 要素の列に中身の違う重なり (または片方だけが覆う区間) があれば真。 メモリの確保はしない。
     pub fn needs_crossfade(&self, previous: &TrackPlayback) -> bool {
         if !self.pairs_with(previous) {
             return false;
+        }
+        if self.compare != previous.compare
+            || self.has_layer(StreamLayer::Uncorrected)
+                != previous.has_layer(StreamLayer::Uncorrected)
+        {
+            return true;
         }
         if self.mix.left_gain.to_bits() != previous.mix.left_gain.to_bits()
             || self.mix.right_gain.to_bits() != previous.mix.right_gain.to_bits()
@@ -384,6 +451,16 @@ impl TrackPlayback {
         let end = u64::try_from(end.max(0)).unwrap_or(u64::MAX);
         scale_rounded(end, output_rate, self.sample_rate())
     }
+}
+
+/// 補正前の流れが聞こえないか。 新しいトラック `track` (補正前の流れを持つなら `Some`) の係数が 0 (ミュートか、
+/// ほかのトラックのソロ) か、持たないかで、切り替えの間に混ぜる古いトラック `previous` (補正前の流れを持つもの) の
+/// 係数も 0 か、なければ真。 聞こえない流れは足さない。
+pub(crate) fn uncorrected_is_silent(
+    track: Option<&TrackPlayback>,
+    previous: Option<&TrackPlayback>,
+) -> bool {
+    track.is_none_or(|new| new.mix.is_silent()) && previous.is_none_or(|old| old.mix.is_silent())
 }
 
 /// 再生中の切り替え (クロスフェード) の長さ (出力のフレーム数)。 サンプルレートの 100 分の 1 (10 ms) の切り捨て。
@@ -944,6 +1021,49 @@ mod tests {
             ..base.clone()
         };
         assert!(zero.needs_crossfade(&negative_zero));
+    }
+
+    /// 補正後の列 (係数と列は `base` と同じ) に、補正前の列と出力の形 `compare` を持たせたトラック。
+    fn compared(compare: CompareRoute, with_list: bool) -> TrackPlayback {
+        let base = track(1, vec![0.5; 8], 1, 48000);
+        TrackPlayback {
+            uncorrected: with_list.then(|| whole_segments(vec![0.25; 8], 1, 48000)),
+            compare,
+            ..base
+        }
+    }
+
+    #[test]
+    fn needs_crossfade_is_true_when_the_compare_route_changes() {
+        let off = compared(CompareRoute::Off, false);
+        let overlay = compared(CompareRoute::Overlay, true);
+        let split = compared(CompareRoute::Split, true);
+        for (new, old) in [
+            (&overlay, &off),
+            (&off, &overlay),
+            (&split, &overlay),
+            (&overlay, &split),
+            (&off, &split),
+            (&split, &off),
+        ] {
+            assert!(new.needs_crossfade(old));
+        }
+        // 形が同じなら、列が別の `Arc` でも偽 (今までと同じ判定)。
+        assert!(!overlay.needs_crossfade(&compared(CompareRoute::Overlay, true)));
+        assert!(!split.needs_crossfade(&split.clone()));
+        assert!(!off.needs_crossfade(&compared(CompareRoute::Off, false)));
+    }
+
+    #[test]
+    fn needs_crossfade_is_true_when_the_uncorrected_list_appears_or_disappears() {
+        let with_list = compared(CompareRoute::Overlay, true);
+        let without_list = compared(CompareRoute::Overlay, false);
+        assert!(with_list.needs_crossfade(&without_list));
+        assert!(without_list.needs_crossfade(&with_list));
+        // `Off` のトラックは補正前の列を鳴らさないので、列が残っていても切り替えない。
+        assert!(
+            !compared(CompareRoute::Off, true).needs_crossfade(&compared(CompareRoute::Off, false))
+        );
     }
 
     #[test]

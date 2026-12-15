@@ -24,8 +24,8 @@ use crate::mixer::{Mixer, SwitchView};
 use crate::prefetch::{PrefetchState, PrefetchTrigger, Prefetcher};
 use crate::queues::{EngineError, EngineMessage, ErrorSender};
 use crate::reclaim::{ReclaimControl, ReclaimSender, Reclaimed};
-use crate::resample::{ResamplerBank, ResamplerDelivery};
-use crate::snapshot::{PlaybackSnapshot, crossfade_frames};
+use crate::resample::{ResamplerBank, ResamplerDelivery, decode_spare_wanted};
+use crate::snapshot::{PlaybackSnapshot, StreamLayer, crossfade_frames};
 use crate::transport::{Transport, TransportCommand, TransportState};
 
 /// 1 回のコールバックで処理するフレーム数の上限。
@@ -210,6 +210,7 @@ impl Engine {
         // 再生位置が飛ぶので、再生中の切り替えは終える (コールバックの外なので、ここで解放してよい)。
         self.switch = None;
         self.bank.end_switch();
+        self.bank.release_fading();
         self.last_prefetch_start = state.position;
         self.prefetch_request = state.playing.then_some(state.position);
         self.publish();
@@ -380,6 +381,8 @@ impl Engine {
         };
         switch.elapsed = switch.length;
         self.bank.end_switch();
+        // 切り替えの間だけ残していた、消えていく音のリサンプラーを手放す。
+        self.bank.release_fading();
         if self.reclaim.free_room() >= 1
             && let Some(switch) = self.switch.take()
         {
@@ -439,7 +442,7 @@ impl Engine {
         let Some(next) = self.candidate.take() else {
             return;
         };
-        self.bank.adopt(&next.tracks);
+        self.bank.adopt(&next.tracks, &self.current.tracks);
         let old = std::mem::replace(&mut self.current, next);
         let length = crossfade_frames(self.output_rate);
         if length > 0
@@ -456,6 +459,8 @@ impl Engine {
             });
         } else {
             self.reclaim.send(Reclaimed::Snapshot(old));
+            // 切り替えないので、消えていく音のために残したリサンプラーは要らない。
+            self.bank.release_fading();
         }
         // どのスナップショットでも二度と使われない、版が古い受け渡しを手放す。
         self.bank
@@ -595,16 +600,25 @@ impl EngineHandle {
         self.shared.spare_count.load(Ordering::Relaxed)
     }
 
-    /// 予備の補充が要るトラック (使うリサンプラーがあり、予備がないトラック)。 シークやループの折り返しで
+    /// 予備の補充が要るトラック (補正後の流れに、使うリサンプラーがあり、予備がない)。 シークやループの折り返しで
     /// 予備に入れ替えた後に現れ、`ResamplerDelivery { active: None, spare: Some(..) }` を送って
     /// エンジンが受け取ると消える。 エンジンがコールバックのたびに更新するので、UI は描画のたびに読む。
+    /// 補正前の流れも含めるなら `streams_wanting_spare`。
     pub fn tracks_wanting_spare(&self) -> Vec<TrackId> {
+        self.streams_wanting_spare()
+            .into_iter()
+            .filter(|(_, layer)| *layer == StreamLayer::Corrected)
+            .map(|(track, _)| track)
+            .collect()
+    }
+
+    /// 予備の補充が要る流れ (使うリサンプラーがあり、予備がない、トラックと流れの組)。 `tracks_wanting_spare` と
+    /// 同じく、`ResamplerDelivery { layer, active: None, spare: Some(..) }` を送ると消える。
+    pub fn streams_wanting_spare(&self) -> Vec<(TrackId, StreamLayer)> {
         self.shared
             .spare_wanted
             .iter()
-            .map(|cell| cell.load(Ordering::Relaxed))
-            .filter(|value| *value != 0)
-            .map(|value| TrackId(value - 1))
+            .filter_map(|cell| decode_spare_wanted(cell.load(Ordering::Relaxed)))
             .collect()
     }
 
@@ -1311,6 +1325,8 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod compare_tests;
 #[cfg(test)]
 mod live_switch_tests;
 #[cfg(test)]

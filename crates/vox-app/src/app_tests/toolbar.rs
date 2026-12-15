@@ -15,7 +15,7 @@ use super::*;
 
 impl Fixture {
     /// 役割が `role` で名前が `name` の部品。 なければ失敗する。
-    fn part<'a>(&'a self, role: Role, name: &'a str) -> egui_kittest::Node<'a> {
+    pub(super) fn part<'a>(&'a self, role: Role, name: &'a str) -> egui_kittest::Node<'a> {
         let node = self.query_part(role, name);
         assert!(node.is_some(), "{role:?}「{name}」が表示されている");
         node.expect("直前の assert で存在を確かめた")
@@ -454,40 +454,42 @@ fn b5_readouts_show_placeholders() {
 // ---- B6: 比較の部品 ----
 
 #[test]
-fn b6_compare_parts_are_disabled() {
+fn b6_compare_parts_are_enabled_and_original_is_disabled() {
     let mut fixture = Fixture::new("tb-b6");
     fixture.harness.run_steps(3);
+    // 一覧は有効で、`比較なし` を選んでいる
     let combo = fixture.combo_with_value("比較なし");
     assert!(combo.is_some(), "比較対象の選択が `比較なし` を表示する");
-    assert!(combo.is_some_and(|node| node.accesskit_node().is_disabled()));
+    assert!(combo.is_some_and(|node| !node.accesskit_node().is_disabled()));
 
-    // 押しても選択肢は開かない
+    // 「左右で比較」は有効でオフ
+    let checkbox = fixture.part(Role::CheckBox, "左右で比較");
+    assert!(!checkbox.accesskit_node().is_disabled());
+    assert_eq!(checkbox.accesskit_node().toggled(), Some(Toggled::False));
+
+    // 押すと選択肢が開く。 `比較なし` と `補正前` は選べ、`オリジナル` は選べない (無効)
     if let Some(node) = fixture.combo_with_value("比較なし") {
         node.click();
     }
     fixture.harness.run_steps(3);
-    for item in ["補正前", "オリジナル"] {
-        assert!(!fixture.has_label(item), "{item} は現れない");
-    }
-    assert!(fixture.combo_with_value("比較なし").is_some());
-
-    // 「左右で比較」は無効でオフ。 押してもオフのまま
-    let checkbox = |fixture: &Fixture| {
-        fixture
-            .part(Role::CheckBox, "左右で比較")
-            .accesskit_node()
-            .toggled()
-    };
-    assert!(
-        fixture
-            .part(Role::CheckBox, "左右で比較")
-            .accesskit_node()
-            .is_disabled()
+    let choices: Vec<(String, bool)> = fixture
+        .popup_choices()
+        .iter()
+        .map(|node| {
+            (
+                node.accesskit_node().label().unwrap_or_default(),
+                node.accesskit_node().is_disabled(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        choices,
+        [
+            ("比較なし".to_string(), false),
+            ("補正前".to_string(), false),
+            ("オリジナル".to_string(), true),
+        ]
     );
-    assert_eq!(checkbox(&fixture), Some(Toggled::False));
-    fixture.part(Role::CheckBox, "左右で比較").click();
-    fixture.harness.run_steps(3);
-    assert_eq!(checkbox(&fixture), Some(Toggled::False));
 }
 
 // ---- B9: 「表示」メニューと表示設定 ----
@@ -565,7 +567,16 @@ fn b12_only_the_expected_toolbar_parts_are_enabled() {
     let mut fixture = Fixture::new("tb-b12");
     fixture.harness.run_steps(3);
     // キーの選択は選んでいる文言 (キーがないときは `キーなし`) を名前とする
-    let base = ["先頭へ", "停止", "再生", "ループ再生", "キーなし"];
+    // 比較の部品 (比較対象の選択と「左右で比較」) も有効 (f078)
+    let base = [
+        "先頭へ",
+        "停止",
+        "再生",
+        "ループ再生",
+        "キーなし",
+        "比較なし",
+        "左右で比較",
+    ];
     // 履歴 0 件
     assert_eq!(fixture.history(), 0);
     let expected: std::collections::BTreeSet<String> =

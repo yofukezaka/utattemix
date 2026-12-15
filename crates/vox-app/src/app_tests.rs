@@ -34,6 +34,7 @@ mod auto_correction;
 mod autosave;
 mod cache_settings;
 mod calibrate;
+mod compare;
 mod correction_result;
 mod curve_draw;
 mod guide;

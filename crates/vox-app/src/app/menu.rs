@@ -15,7 +15,7 @@ use crate::project_menu::{FileAction, MenuState};
 use crate::shortcut_table::{ShortcutAction, ShortcutTable};
 use crate::side_pane::SidePaneMode;
 use crate::timeline::ZoomAction;
-use crate::toolbar::ToolbarCommand;
+use crate::toolbar::{self, ToolbarCommand};
 use crate::track_list::role_label;
 use crate::vocal_editor::vocal_editor_target;
 
@@ -350,6 +350,8 @@ impl VoxApp {
     /// 「再生」メニューの項目を並べ、選ばれた操作を返す。 4 つの有効な項目は、ツールバーの同じ操作のボタンと
     /// 同じ操作 (`run_toolbar_command`) で、「再生 / 一時停止」の名前は再生中かどうかによらない。
     /// 「ループ再生」は、オンの間チェックを付ける。 「再生 / 一時停止」にだけショートカットの表記を出す。
+    /// 「比較して聴く」はラジオの項目 (比較なし・補正前・オリジナル。 オリジナルは無効)、「左右で比較」はチェック付きの項目で、
+    /// どちらもツールバーの比較の部品と同じ操作 (`SetCompareTarget`・`SetSplitCompare`) を返す。
     fn playback_menu(&self, ui: &mut egui::Ui) -> Option<ToolbarCommand> {
         let mut command = None;
         let play_shortcut = Some(ShortcutTable::menu_text(ShortcutAction::PlayPause));
@@ -369,8 +371,21 @@ impl VoxApp {
         }
         menu_items::disabled_item(ui, "選択範囲をループ範囲にする");
         ui.separator();
-        menu_items::disabled_submenu(ui, "比較して聴く", &["比較なし", "補正前", "オリジナル"]);
-        menu_items::disabled_item(ui, "左右で比較");
+        // 比較の設定はツールバーと同じ値 (`Session`) を読み書きする。 「オリジナル」は Phase 4 まで無効
+        let compare_target = self.session.compare_target();
+        ui.menu_button("比較して聴く", |ui| {
+            for target in toolbar::COMPARE_TARGETS {
+                let label = toolbar::compare_target_label(target);
+                let enabled = toolbar::compare_target_enabled(target);
+                if menu_items::radio_item(ui, label, enabled, target == compare_target) {
+                    command = Some(ToolbarCommand::SetCompareTarget(target));
+                }
+            }
+        });
+        let split_compare = self.session.split_compare();
+        if menu_items::check_item(ui, "左右で比較", true, split_compare) {
+            command = Some(ToolbarCommand::SetSplitCompare(!split_compare));
+        }
         command
     }
 

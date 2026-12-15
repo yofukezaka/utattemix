@@ -16,16 +16,17 @@ use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender};
 use vox_engine::{
-    DeviceInfo, Engine, EngineHandle, EngineMessage, OpenError, PlaybackSnapshot, PrefetchWorker,
-    Resampler, ResamplerDelivery, TrackMix, TrackPlayback, Transport, TransportCommand,
-    TransportState,
+    CompareRoute, DeviceInfo, Engine, EngineHandle, EngineMessage, OpenError, PlaybackSegment,
+    PlaybackSnapshot, PrefetchWorker, Resampler, ResamplerDelivery, StreamLayer, TrackMix,
+    TrackPlayback, Transport, TransportCommand, TransportState,
 };
-use vox_model::{Document, Seconds, SourceHash, TrackId};
+use vox_model::{Document, Seconds, SourceHash, Track, TrackId};
 
 use crate::audio_settings::{
     AudioSettings, BufferChoice, DeviceChoice, RateChoice, RateFallback, cover_vocal_rate,
     missing_device_name, resolve_output,
 };
+use crate::compare::{CompareTarget, compare_route};
 use crate::output_worker::{
     DeliveryKey, FALLBACK_CLOSED_RATE, OpenFailed, Opened, Outcome, OutputController,
     ReopenRequest, Request, TrackToResample, closed_rate_of, convert_state, needs_resampler,
@@ -142,6 +143,10 @@ pub(crate) struct Playback {
     /// 送った操作はすべて反映済み。 リサンプラーの受け渡しは数えない。
     last_transport_pushed: u64,
     selection: Option<(Seconds, Seconds)>,
+    /// 「比較して聴く」の比較対象。 UI の状態で、保存せず、Undo の履歴に入れない (ループと同じ置き方)。
+    compare_target: CompareTarget,
+    /// 「左右で比較」のオン・オフ。 `compare_target` が比較なしのときも切り替えられる。
+    split_compare: bool,
     /// 再生中にサンプルレートの状況が変わった。 再生が止まった時点で見直す。
     rate_check_pending: bool,
 
@@ -157,8 +162,9 @@ pub(crate) struct Playback {
     /// 再生の版番号。 ドキュメントの変化を受ける (`document_changed`) たびに 1 増える。 レンダリング待ちの要素の
     /// 新しさ (どの版の結果をどの単位に使うか) を比べるのに使う。 入力の版番号とは別。
     playback_version: u64,
-    delivered: HashMap<TrackId, DeliveryKey>,
-    spare_sent: HashMap<TrackId, (DeliveryKey, u64)>,
+    /// リサンプラーを渡した流れ (トラックと、補正後か補正前か) と、そのときの値。
+    delivered: HashMap<(TrackId, StreamLayer), DeliveryKey>,
+    spare_sent: HashMap<(TrackId, StreamLayer), (DeliveryKey, u64)>,
 
     events: Vec<SessionEvent>,
 }
@@ -259,6 +265,8 @@ impl Playback {
             rebuilds_sent: 0,
             last_transport_pushed: 0,
             selection: None,
+            compare_target: CompareTarget::default(),
+            split_compare: false,
             rate_check_pending: false,
             planner: SegmentPlanner::new(pool),
             tracks: HashMap::new(),
@@ -335,6 +343,14 @@ impl Playback {
 
     pub(crate) fn is_looping(&self) -> bool {
         self.shadow.looping
+    }
+
+    pub(crate) fn compare_target(&self) -> CompareTarget {
+        self.compare_target
+    }
+
+    pub(crate) fn split_compare(&self) -> bool {
+        self.split_compare
     }
 
     pub(crate) fn render_count(&self) -> u64 {
@@ -506,14 +522,17 @@ impl Playback {
             } else {
                 !track.mute
             };
-            let mix = TrackMix::new(
-                track.volume_db,
-                track.pan,
-                audible,
-                track.fade_in,
-                track.fade_out,
-                track.offset,
-            );
+            let mix_with_pan = |pan: f64| {
+                TrackMix::new(
+                    track.volume_db,
+                    pan,
+                    audible,
+                    track.fade_in,
+                    track.fade_out,
+                    track.offset,
+                )
+            };
+            let mix = mix_with_pan(track.pan);
             // 前の版に同じソースのトラックがあり、引き継ぐ入力もそのソースのものであるときだけ、前の入力を引き継げる
             // (ドキュメントの差し替えの前後で同じ `TrackId` が別のソースを指しても、前の入力を使わない)
             let previous = old
@@ -530,11 +549,14 @@ impl Playback {
             let prior = existing
                 .as_ref()
                 .map(|existing| Arc::clone(&existing.segments));
+            let prior_uncorrected = existing
+                .as_ref()
+                .and_then(|existing| existing.uncorrected.clone());
             let segments = self
                 .planner
                 .plan_track(track, registry, inputs, prior.as_ref())
                 .or(prior);
-            let playback = match (previous, existing, segments) {
+            let mut playback = match (previous, existing, segments) {
                 (Some(before), Some(existing), Some(segments))
                     if before.offset == track.offset
                         && before.fade_in == track.fade_in
@@ -557,15 +579,28 @@ impl Playback {
                     segments,
                     input_version: self.next_input_version(),
                     mix,
+                    uncorrected: None,
+                    compare: CompareRoute::Off,
                 },
                 (_, _, None) => continue,
             };
+            // 比較の設定だけが変わっても、入力の版番号は変えない (比較の切り替えは、組になるトラックの切り替えに乗る)
+            (playback.uncorrected, playback.compare) =
+                self.compare_streams(track, registry, prior_uncorrected);
+            // 左右で比較では、補正前を左・補正後を右だけに流すので、パンは使わない (音量とミュート・ソロだけの係数)
+            if playback.compare == CompareRoute::Split {
+                playback.mix = mix_with_pan(0.0);
+            }
             kept.insert(track.id, playback.clone());
             ordered.push(playback);
         }
         // ドキュメントから消えたトラックの受け渡しの記録は捨てる (戻ってくるトラックには新しい版番号を振る)
-        self.delivered.retain(|id, _| kept.contains_key(id));
-        self.spare_sent.retain(|id, _| kept.contains_key(id));
+        // 補正前の流れは、比較をやめると渡した記録も捨てる (エンジンは使い終えたリサンプラーを手放すので、また比較するときに送る)
+        let in_use = |id: &TrackId, layer: StreamLayer| {
+            kept.get(id).is_some_and(|track| track.has_layer(layer))
+        };
+        self.delivered.retain(|(id, layer), _| in_use(id, *layer));
+        self.spare_sent.retain(|(id, layer), _| in_use(id, *layer));
         self.track_sources = new
             .tracks()
             .iter()
@@ -669,7 +704,29 @@ impl Playback {
 
     // ---- リサンプラーとキュー ----
 
+    /// トラック `track` の、比較のための補正前の列と出力の形。 比較しない (`Off`) か、補正前の列を作れない (登録簿に
+    /// ソースがない) ときは `(None, Off)`。 `prior` は、前の再生用スナップショットの同じソースの補正前の列 (使い回す)。
+    fn compare_streams(
+        &mut self,
+        track: &Track,
+        registry: &SourceRegistry,
+        prior: Option<Arc<[PlaybackSegment]>>,
+    ) -> (Option<Arc<[PlaybackSegment]>>, CompareRoute) {
+        let route = compare_route(track.role, self.compare_target, self.split_compare);
+        if route == CompareRoute::Off {
+            return (None, CompareRoute::Off);
+        }
+        match self
+            .planner
+            .whole_source(track.source, registry, prior.as_ref())
+        {
+            Some(uncorrected) => (Some(uncorrected), route),
+            None => (None, CompareRoute::Off),
+        }
+    }
+
     /// 再生用スナップショットのリサンプルするトラックのうち、まだ渡していないものに、新しいリサンプラーと予備を渡す。
+    /// 補正後の流れと、比較のための補正前の流れ (`StreamLayer`) に、それぞれ渡す。
     fn sync_resamplers(&mut self) {
         if !self.stream_open || self.reopen_in_flight > 0 {
             return;
@@ -683,18 +740,23 @@ impl Playback {
                 continue;
             }
             let key = (track.input_version, track_rate, output_rate);
-            if self.delivered.get(&track.track) == Some(&key) {
-                continue;
+            for layer in [StreamLayer::Corrected, StreamLayer::Uncorrected] {
+                if !track.has_layer(layer)
+                    || self.delivered.get(&(track.track, layer)) == Some(&key)
+                {
+                    continue;
+                }
+                self.delivered.insert((track.track, layer), key);
+                self.push_message(EngineMessage::Resamplers(ResamplerDelivery {
+                    track: track.track,
+                    layer,
+                    input_version: track.input_version,
+                    track_rate,
+                    output_rate,
+                    active: Some(Box::new(Resampler::new(track_rate, output_rate, channels))),
+                    spare: Some(Box::new(Resampler::new(track_rate, output_rate, channels))),
+                }));
             }
-            self.delivered.insert(track.track, key);
-            self.push_message(EngineMessage::Resamplers(ResamplerDelivery {
-                track: track.track,
-                input_version: track.input_version,
-                track_rate,
-                output_rate,
-                active: Some(Box::new(Resampler::new(track_rate, output_rate, channels))),
-                spare: Some(Box::new(Resampler::new(track_rate, output_rate, channels))),
-            }));
         }
     }
 
@@ -707,7 +769,7 @@ impl Playback {
         // 取り込み済みの件数を先に読む (その後に読むトラックの一覧は、その件数と同じかより新しい)
         let processed = self.handle.processed_messages();
         let output_rate = self.rate;
-        for id in self.handle.tracks_wanting_spare() {
+        for (id, layer) in self.handle.streams_wanting_spare() {
             // スナップショットにないトラック (まだ公開していない、または外れた) には送らない
             let Some(track) = self
                 .snapshot
@@ -720,8 +782,11 @@ impl Playback {
             };
             let track_rate = track.sample_rate();
             let channels = track.channels();
+            if !track.has_layer(layer) {
+                continue;
+            }
             let key = (track.input_version, track_rate, output_rate);
-            if let Some((sent_key, at)) = self.spare_sent.get(&id)
+            if let Some((sent_key, at)) = self.spare_sent.get(&(id, layer))
                 && *sent_key == key
                 && processed < *at
             {
@@ -729,6 +794,7 @@ impl Playback {
             }
             self.push_message(EngineMessage::Resamplers(ResamplerDelivery {
                 track: id,
+                layer,
                 input_version: track.input_version,
                 track_rate,
                 output_rate,
@@ -736,7 +802,7 @@ impl Playback {
                 spare: Some(Box::new(Resampler::new(track_rate, output_rate, channels))),
             }));
             let at = self.pushed + self.pending.len() as u64;
-            self.spare_sent.insert(id, (key, at));
+            self.spare_sent.insert((id, layer), (key, at));
         }
     }
 
@@ -807,6 +873,16 @@ impl Playback {
 
     pub(crate) fn set_loop(&mut self, looping: bool) {
         self.operate(HeldOp::SetLoop(looping));
+    }
+
+    /// 比較対象を変える。 再生用スナップショットへは、呼び出し側が `refresh` で反映する (入力の版番号は変わらない)。
+    pub(crate) fn set_compare_target(&mut self, target: CompareTarget) {
+        self.compare_target = target;
+    }
+
+    /// 「左右で比較」のオン・オフを変える。 再生用スナップショットへは、呼び出し側が `refresh` で反映する (入力の版番号は変わらない)。
+    pub(crate) fn set_split_compare(&mut self, split: bool) {
+        self.split_compare = split;
     }
 
     pub(crate) fn set_selection(&mut self, selection: Option<(Seconds, Seconds)>) {
@@ -1065,7 +1141,10 @@ impl Playback {
         // ワーカーは、閉じるときにエンジンへ 1 回だけメッセージを取り込ませ (エンジンが断ったものはキューに残り
         // うる。 その分は最初のコールバックが取り込む)、使うリサンプラーを渡した。 渡した分は重ねて送らない。
         // 送った累計は、ワーカーが閉じた時点の取り込み済みの件数に、渡した件数を足した値にそろえる
-        self.delivered = delivered.into_iter().collect();
+        self.delivered = delivered
+            .into_iter()
+            .map(|(id, key)| ((id, StreamLayer::Corrected), key))
+            .collect();
         self.spare_sent.clear();
         self.pushed = pushed;
         self.last_transport_pushed = transport_pushed;

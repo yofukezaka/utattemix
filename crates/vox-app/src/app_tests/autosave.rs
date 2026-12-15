@@ -2533,3 +2533,21 @@ fn m9_menu_is_disabled_while_shutting_down() {
     );
     stop.release();
 }
+
+/// f078 の U2: 復旧しても、「比較して聴く」の設定 (UI の状態) は変わらない。
+#[test]
+fn u2_recovering_keeps_the_compare_settings() {
+    let (mut fixture, _folder) = a8_start("a-cmp-u2", Opts::new());
+    fixture
+        .session_mut()
+        .set_compare_target(vox_core::CompareTarget::Uncorrected);
+    fixture.session_mut().set_split_compare(true);
+    fixture.recover();
+    fixture.wait_recovered();
+    assert_eq!(fixture.track_count(), 2, "復旧した");
+    assert_eq!(
+        fixture.session().compare_target(),
+        vox_core::CompareTarget::Uncorrected
+    );
+    assert!(fixture.session().split_compare());
+}

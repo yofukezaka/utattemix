@@ -7,9 +7,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use vox_engine::{
-    AudioOutput, CpalOutput, Engine, EngineConfig, EngineMessage, MAX_OUTPUT_RATE, MIN_OUTPUT_RATE,
-    PlaybackSnapshot, Resampler, ResamplerDelivery, SegmentSamples, TrackMix, TrackPlayback,
-    TransportCommand,
+    AudioOutput, CompareRoute, CpalOutput, Engine, EngineConfig, EngineMessage, MAX_OUTPUT_RATE,
+    MIN_OUTPUT_RATE, PlaybackSnapshot, Resampler, ResamplerDelivery, SegmentSamples, StreamLayer,
+    TrackMix, TrackPlayback, TransportCommand,
 };
 use vox_model::{FrameCount, TrackId};
 
@@ -225,6 +225,8 @@ fn x2_a_resampled_track_plays_through_the_real_device_without_errors_or_allocati
             segments: TrackPlayback::whole_source(segment),
             input_version: 1,
             mix: TrackMix::UNITY,
+            uncorrected: None,
+            compare: CompareRoute::Off,
         }],
     }));
     let delivery = ResamplerDelivery {
@@ -234,6 +236,7 @@ fn x2_a_resampled_track_plays_through_the_real_device_without_errors_or_allocati
         output_rate: rate,
         active: Some(Box::new(Resampler::new(track_rate, rate, 1))),
         spare: Some(Box::new(Resampler::new(track_rate, rate, 1))),
+        layer: StreamLayer::Corrected,
     };
     assert!(
         handle

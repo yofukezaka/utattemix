@@ -1,7 +1,9 @@
 //! ミキサー。全トラックのセグメントを足し合わせる。
 
 use crate::resample::ResamplerBank;
-use crate::snapshot::{TrackInput, TrackMix, TrackPlayback};
+use crate::snapshot::{
+    CompareRoute, StreamLayer, TrackInput, TrackMix, TrackPlayback, uncorrected_is_silent,
+};
 use vox_dsp::ResampleError;
 
 /// 再生中の切り替え (クロスフェード) の間に、ミキサーとリサンプラーの置き場へ渡す古いスナップショットの見え方。
@@ -13,6 +15,111 @@ pub(crate) struct SwitchView<'a> {
     pub(crate) elapsed: u64,
     /// 切り替えの長さ (出力のフレーム数)。
     pub(crate) length: u64,
+}
+
+/// 1 つの流れの出力への足し方。 リサンプルの後 (出力のサンプルレート) の左右の値を、どのチャンネルへ足すか。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum LayerRoute {
+    /// 左右をそのまま、それぞれのチャンネルへ。 (`Off` と `Overlay` のトラック。)
+    Stereo,
+    /// 左右を平均して (`(左 + 右) × 0.5`)、左のチャンネルだけへ。 (`Split` の補正前の流れ。)
+    Left,
+    /// 左右を平均して (`(左 + 右) × 0.5`)、右のチャンネルだけへ。 (`Split` の補正後の流れ。)
+    Right,
+}
+
+impl LayerRoute {
+    /// トラック `track` の流れ `layer` の足し方。
+    pub(crate) fn of(track: &TrackPlayback, layer: StreamLayer) -> Self {
+        match (track.compare, layer) {
+            (CompareRoute::Split, StreamLayer::Uncorrected) => LayerRoute::Left,
+            (CompareRoute::Split, StreamLayer::Corrected) => LayerRoute::Right,
+            _ => LayerRoute::Stereo,
+        }
+    }
+
+    /// 係数を掛ける前の (左, 右) の値を、係数 `gains` (左, 右) を掛けて、出力の 1 フレーム `frame` に足す。
+    /// `Stereo` は今までと同じ足し算 (ほかの足し方の項を混ぜない)。 メモリの確保はしない。
+    #[inline]
+    pub(crate) fn add(self, frame: &mut [f32; 2], values: (f32, f32), gains: (f32, f32)) {
+        match self {
+            LayerRoute::Stereo => {
+                frame[0] += values.0 * gains.0;
+                frame[1] += values.1 * gains.1;
+            }
+            LayerRoute::Left => frame[0] += (values.0 + values.1) * 0.5 * gains.0,
+            LayerRoute::Right => frame[1] += (values.0 + values.1) * 0.5 * gains.1,
+        }
+    }
+}
+
+/// 切り替えの間の、1 つの流れの片側 (古い方か新しい方) の足し方。 足し方と、その側の係数 (左, 右)。
+#[derive(Clone, Copy)]
+pub(crate) struct Side {
+    pub(crate) route: LayerRoute,
+    pub(crate) gains: (f32, f32),
+}
+
+impl Side {
+    /// トラック `track` の流れ `layer` の足し方と係数。
+    pub(crate) fn of(track: &TrackPlayback, layer: StreamLayer) -> Self {
+        Self {
+            route: LayerRoute::of(track, layer),
+            gains: (track.mix.left_gain, track.mix.right_gain),
+        }
+    }
+}
+
+/// 切り替えの間の、トラックと組になる古いトラック (切り替えを始めた時点の古いスナップショットのもの)。
+/// 切り替えがなければ、組になるトラックがなければ `None`。
+pub(crate) fn paired_previous<'a>(
+    track: &TrackPlayback,
+    switch: Option<SwitchView<'a>>,
+) -> Option<(SwitchView<'a>, &'a TrackPlayback)> {
+    let switch = switch?;
+    switch
+        .previous
+        .iter()
+        .find(|old| track.pairs_with(old))
+        .map(|old| (switch, old))
+}
+
+/// 流れの出力の形か、流れの有無が変わる切り替えの、1 フレーム分を `frame` に足す。 古い側 `old` と新しい側 `new` は
+/// (足し方と係数, その側の (左, 右) の値)。 古い側は古い形と古い係数で足して `1 − r` 倍、新しい側は新しい形と
+/// 新しい係数で足して `r` 倍 (r = `passed` ÷ `length`)。 `passed` が 0 のフレームは古い側そのもの、`length` 以上は
+/// 新しい側そのもの (端の値を線形の式に任せない)。 側がなければ (流れが現れる・消える) その側は足さない。
+/// メモリの確保はしない。
+#[inline]
+pub(crate) fn add_route_switched(
+    frame: &mut [f32; 2],
+    old: Option<(Side, (f32, f32))>,
+    new: Option<(Side, (f32, f32))>,
+    passed: u64,
+    length: u64,
+) {
+    if passed == 0 {
+        if let Some((side, values)) = old {
+            side.route.add(frame, values, side.gains);
+        }
+        return;
+    }
+    if passed >= length {
+        if let Some((side, values)) = new {
+            side.route.add(frame, values, side.gains);
+        }
+        return;
+    }
+    let ratio = passed as f32 / length as f32;
+    let keep = 1.0 - ratio;
+    for (part, weight) in [(old, keep), (new, ratio)] {
+        if let Some((side, values)) = part {
+            side.route.add(
+                frame,
+                values,
+                (side.gains.0 * weight, side.gains.1 * weight),
+            );
+        }
+    }
 }
 
 /// 全トラックを足し合わせる。出力は 2 チャンネルのインターリーブ。
@@ -49,7 +156,9 @@ impl Mixer {
         Ok(())
     }
 
-    /// 1 トラック分を足す。切り詰めない。
+    /// 1 トラック分を足す。切り詰めない。 補正後の流れを今までと同じ経路で足し、出力の形が `Off` でなければ、
+    /// 続けて補正前の流れを足す (`Off` のトラックは、補正前の流れの経路に入らない)。 古い形が補正前の流れを
+    /// 鳴らしていた切り替えの間は、新しい形が `Off` でも、消えていく補正前の流れを足す。
     fn add_track(
         &mut self,
         bank: &mut ResamplerBank,
@@ -58,12 +167,39 @@ impl Mixer {
         from: u64,
         out: &mut [f32],
     ) -> Result<(), ResampleError> {
+        self.add_layer(bank, track, StreamLayer::Corrected, switch, from, out)?;
+        let fading_out = paired_previous(track, switch).is_some_and(|(switch, old)| {
+            switch.elapsed < switch.length && old.has_layer(StreamLayer::Uncorrected)
+        });
+        if track.has_layer(StreamLayer::Uncorrected) || fading_out {
+            self.add_layer(bank, track, StreamLayer::Uncorrected, switch, from, out)?;
+        }
+        Ok(())
+    }
+
+    /// トラックの流れ `layer` を足す。 係数と開始位置補正とフェードは、どちらの流れもトラックのもの。
+    fn add_layer(
+        &mut self,
+        bank: &mut ResamplerBank,
+        track: &TrackPlayback,
+        layer: StreamLayer,
+        switch: Option<SwitchView<'_>>,
+        from: u64,
+        out: &mut [f32],
+    ) -> Result<(), ResampleError> {
         // リサンプルが要るトラック (レートが違うトラック) は、リサンプラーを通す。
         if track.sample_rate() != self.output_rate {
-            return bank.mix_track(track, switch, from, out);
+            return bank.mix_track(track, layer, switch, from, out);
         }
-        let Some(input) = TrackInput::of(track) else {
-            return Ok(());
+        // 新しいトラックがこの流れを鳴らさないとき (補正前の流れが消えていく切り替え) は、新しい側の入力がない。
+        let new_has = track.has_layer(layer);
+        let input = if new_has {
+            let Some(input) = track.layer_input(layer) else {
+                return Ok(());
+            };
+            Some(input)
+        } else {
+            None
         };
         // 出力のレートとトラックのレートが同じなので、出力のフレームがそのまま出力時刻のフレーム。
         let end = track.end_frame(self.output_rate);
@@ -71,24 +207,63 @@ impl Mixer {
             return Ok(());
         }
         let frames = ((out.len() / 2) as u64).min(end - from) as usize;
-        // 切り替えの間で、組になる古いトラックがあるときだけ、切り替えの残りのフレームを新旧で混ぜる。
-        let mut crossfaded = 0;
-        if let Some(switch) = switch.filter(|switch| switch.elapsed < switch.length)
-            && let Some(previous) = switch.previous.iter().find(|old| track.pairs_with(old))
-            && let Some(old_input) = TrackInput::of(previous)
+        // 切り替えの間 (混ぜる長さの途中) で、組になる古いトラックと、それが同じ流れを持つか。
+        let live =
+            paired_previous(track, switch).filter(|(switch, _)| switch.elapsed < switch.length);
+        let old_layer = live.filter(|(_, old)| old.has_layer(layer));
+        if input.is_none() && old_layer.is_none() {
+            return Ok(());
+        }
+        // 聞こえない補正前の流れは足さない。
+        if layer == StreamLayer::Uncorrected
+            && uncorrected_is_silent(new_has.then_some(track), old_layer.map(|(_, old)| old))
         {
-            crossfaded = (switch.length - switch.elapsed).min(frames as u64) as usize;
-            add_crossfaded(
-                &input,
-                &old_input,
-                (track.mix, previous.mix),
-                (switch.elapsed, switch.length),
-                from,
-                &mut out[..crossfaded * 2],
-            );
+            return Ok(());
+        }
+        let route = LayerRoute::of(track, layer);
+        // 流れの足し方か、流れの有無が変わる切り替えか。 そうなら、古い側と新しい側を別々に足して混ぜる。
+        let routes_change = live.is_some()
+            && (new_has != old_layer.is_some()
+                || old_layer.is_some_and(|(_, old)| LayerRoute::of(old, layer) != route));
+        let mut crossfaded = 0;
+        if let Some((switch, previous)) = live {
+            let progress = (switch.elapsed, switch.length);
+            let count = (switch.length - switch.elapsed).min(frames as u64) as usize;
+            if routes_change {
+                let old_side = old_layer
+                    .and_then(|_| previous.layer_input(layer))
+                    .map(|old_input| (old_input, Side::of(previous, layer)));
+                let new_side = input.as_ref().map(|input| (input, Side::of(track, layer)));
+                add_route_switched_frames(
+                    old_side.as_ref().map(|(input, side)| (input, *side)),
+                    new_side,
+                    progress,
+                    from,
+                    &mut out[..count * 2],
+                );
+                crossfaded = count;
+            } else if old_layer.is_some()
+                && let Some(input) = input.as_ref()
+                && let Some(old_input) = previous.layer_input(layer)
+            {
+                // 同じ足し方の流れは、新旧の値を混ぜてから、新しい足し方で 1 回足す。
+                crossfaded = count;
+                add_crossfaded(
+                    input,
+                    &old_input,
+                    (track.mix, previous.mix),
+                    progress,
+                    route,
+                    from,
+                    &mut out[..crossfaded * 2],
+                );
+            }
         }
         // 切り替えのないフレーム (切り替えの後ろのフレームを含む) は、新しいものだけを足す。
-        let (left_gain, right_gain) = (track.mix.left_gain, track.mix.right_gain);
+        let Some(input) = input else {
+            return Ok(());
+        };
+        let gains = (track.mix.left_gain, track.mix.right_gain);
         for (index, frame) in out
             .as_chunks_mut::<2>()
             .0
@@ -101,16 +276,36 @@ impl Mixer {
             let Some(sample) = input.index_at(from + index as u64) else {
                 continue;
             };
-            let (left, right) = input.frame_at(sample);
-            frame[0] += left * left_gain;
-            frame[1] += right * right_gain;
+            route.add(frame, input.frame_at(sample), gains);
         }
         Ok(())
     }
 }
 
+/// 足し方か流れの有無が変わる切り替えの間のフレームを、古い側と新しい側に分けて足す。 `out` の長さ ÷ 2 フレーム分で、
+/// 出力のフレーム `from` から始まる。 `progress` は (切り替えの始まりから混ぜたフレーム数, 切り替えの長さ)。
+/// 側は (入力, 足し方と係数)。 流れが現れる (消える) ときは、古い (新しい) 側がない。
+fn add_route_switched_frames(
+    old: Option<(&TrackInput<'_>, Side)>,
+    new: Option<(&TrackInput<'_>, Side)>,
+    progress: (u64, u64),
+    from: u64,
+    out: &mut [f32],
+) {
+    let (elapsed, length) = progress;
+    for (k, frame) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+        let time = from + k as u64;
+        // 開始位置補正の前と、トラックの終端の後ろは、その側を足さない。
+        let read = |part: Option<(&TrackInput<'_>, Side)>| {
+            part.and_then(|(input, side)| input.index_at(time).map(|at| (side, input.frame_at(at))))
+        };
+        add_route_switched(frame, read(old), read(new), elapsed + k as u64, length);
+    }
+}
+
 /// 切り替えの間のフレームを、新旧で混ぜて足す。 `out` の長さ ÷ 2 フレーム分で、出力のフレーム `from` から始まる。
 /// `mixes` は (新しい係数, 古い係数)、`progress` は (切り替えの始まりから混ぜたフレーム数, 切り替えの長さ)。
+/// 混ぜた左右の値は、`route` の足し方で `out` に足す。
 ///
 /// 経過 0 のフレームは旧のサンプルと旧の係数そのもの。 それ以外は、同じ中身のサンプルは新しいサンプル
 /// そのもの、違う中身のサンプルは旧から新へ、係数も同じでなければ旧から新へ、線形に切り替える
@@ -120,6 +315,7 @@ fn add_crossfaded(
     old_input: &TrackInput<'_>,
     mixes: (TrackMix, TrackMix),
     progress: (u64, u64),
+    route: LayerRoute,
     from: u64,
     out: &mut [f32],
 ) {
@@ -137,8 +333,11 @@ fn add_crossfaded(
         let (old_left, old_right) = old_index.map_or((0.0, 0.0), |at| old_input.frame_at(at));
         let passed = elapsed + k as u64;
         if passed == 0 {
-            frame[0] += old_left * old_mix.left_gain;
-            frame[1] += old_right * old_mix.right_gain;
+            route.add(
+                frame,
+                (old_left, old_right),
+                (old_mix.left_gain, old_mix.right_gain),
+            );
             continue;
         }
         let ratio = passed as f32 / length as f32;
@@ -151,9 +350,7 @@ fn add_crossfaded(
                 old_right * keep + right * ratio,
             )
         };
-        let (left_gain, right_gain) = gains_at(old_mix, mix, passed, length);
-        frame[0] += left * left_gain;
-        frame[1] += right * right_gain;
+        route.add(frame, (left, right), gains_at(old_mix, mix, passed, length));
     }
 }
 

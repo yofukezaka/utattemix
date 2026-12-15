@@ -7,10 +7,10 @@ use std::thread;
 use vox_model::{FrameCount, FrameOffset, SourceFrame, SourceRange, TrackId};
 use vox_testkit::sine;
 
-use crate::snapshot::{PlaybackSegment, SegmentContent, TrackMix, TrackPlayback};
+use crate::snapshot::{CompareRoute, PlaybackSegment, SegmentContent, TrackMix, TrackPlayback};
 use crate::test_support::{
     Element, Rig, left, list_track, mono_track, numbered_track, probe_segment, right, wait_until,
-    with_mix,
+    whole_segments, with_mix, with_uncorrected,
 };
 use crate::transport::TransportCommand;
 
@@ -384,6 +384,38 @@ fn prefetch_touches_only_the_source_elements() {
 }
 
 #[test]
+fn prefetch_also_touches_the_source_elements_of_the_uncorrected_list() {
+    // 補正後の列は `[30000, 60000)` がレンダリング結果。 補正前の列は音源の全体 (読み込んだ音源のまま)。
+    let source = vec![0.25_f32; 96000];
+    let corrected = list_track(
+        1,
+        vec![
+            (0, 30000, Element::Source(source.clone())),
+            (30000, 60000, Element::Rendered(vec![0.5; 30000])),
+            (60000, 96000, Element::Source(source.clone())),
+        ],
+        1,
+        48000,
+    );
+    let overlaid = with_uncorrected(corrected.clone(), source.clone(), CompareRoute::Overlay);
+    let mut rig = Rig::new(48000, vec![overlaid]);
+    rig.play(0);
+    assert_eq!(
+        rig.prefetcher.run_once(),
+        Some(vec![0..30000, 60000..96000, 0..96000])
+    );
+    // 比較なし (`Off`) のトラックの補正前の列は、足されないので先読みしない。
+    let mut off = corrected;
+    off.uncorrected = Some(whole_segments(source, 1, 48000));
+    let mut rig = Rig::new(48000, vec![off]);
+    rig.play(0);
+    assert_eq!(
+        rig.prefetcher.run_once(),
+        Some(vec![0..30000, 60000..96000])
+    );
+}
+
+#[test]
 fn the_track_reports_the_rate_channels_and_frames_of_its_list() {
     let track = mixed_track();
     assert_eq!(track.sample_rate(), 48000);
@@ -394,6 +426,8 @@ fn the_track_reports_the_rate_channels_and_frames_of_its_list() {
         segments: std::iter::empty::<PlaybackSegment>().collect(),
         input_version: 0,
         mix: TrackMix::UNITY,
+        uncorrected: None,
+        compare: CompareRoute::Off,
     };
     assert_eq!(empty.sample_rate(), 0);
     assert_eq!(empty.channels(), 0);

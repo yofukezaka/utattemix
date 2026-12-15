@@ -2,8 +2,9 @@
 //! 表示 (再生位置・小節・BPM・拍子)、キーの選択、右端に比較の部品を並べる。
 //!
 //! ボタンはアイコンだけで、名前の文字は描かない。 名前は読み上げの名前とツールチップで出す (`named_button`)。
-//! アイコンはフォントの記号に頼らず、図形で描く。 小節・BPM・拍子と比較の部品は Phase 1 では値がないため、
-//! 置き場所だけを作り、比較の部品は無効にする。 キーの選択は有効で、選んだキーを `SetKey` として返す。
+//! アイコンはフォントの記号に頼らず、図形で描く。 小節・BPM・拍子は Phase 1 では値がないため、置き場所だけを作る。
+//! キーの選択は有効で、選んだキーを `SetKey` として返す。 比較の部品 (比較対象の選択と「左右で比較」) も有効で、
+//! 選んだ値を `SetCompareTarget`・`SetSplitCompare` として返す (「オリジナル」は Phase 4 まで選べない無効の項目)。
 //! 押されたボタンは `ToolbarCommand` として返し、
 //! 実行はアプリが行う (この部品は `Session` に触れない)。
 
@@ -12,7 +13,7 @@ use eframe::egui::{
     vec2,
 };
 
-use vox_core::MusicalKey;
+use vox_core::{CompareTarget, MusicalKey};
 
 use crate::named_button;
 use crate::theme;
@@ -40,8 +41,26 @@ const NO_BPM: &str = "— BPM";
 /// キーがないときの表示と、キーの選択の読み上げの名前。
 const NO_KEY: &str = "キーなし";
 const KEY_NAME: &str = "キー";
-/// 比較対象の選択肢。 先頭が選んでいる状態。 Phase 1 では選択を無効にする。
-const COMPARE_TARGETS: [&str; 3] = ["比較なし", "補正前", "オリジナル"];
+/// 比較対象の選択肢 (上から)。
+pub(crate) const COMPARE_TARGETS: [CompareTarget; 3] = [
+    CompareTarget::None,
+    CompareTarget::Uncorrected,
+    CompareTarget::Original,
+];
+
+/// 比較対象の表示の名前。
+pub(crate) fn compare_target_label(target: CompareTarget) -> &'static str {
+    match target {
+        CompareTarget::None => "比較なし",
+        CompareTarget::Uncorrected => "補正前",
+        CompareTarget::Original => "オリジナル",
+    }
+}
+
+/// 比較対象のうち、選べるもの。 「オリジナル」は Phase 4 まで選べない。
+pub(crate) fn compare_target_enabled(target: CompareTarget) -> bool {
+    target != CompareTarget::Original
+}
 /// アイコンの線の太さ (px)。
 const ICON_STROKE_WIDTH: f32 = 1.6;
 
@@ -56,6 +75,10 @@ pub struct ToolbarState {
     pub position: String,
     /// ドキュメントのキー。 `None` は「キーなし」。
     pub key: Option<MusicalKey>,
+    /// 比較対象 (「比較して聴く」)。
+    pub compare_target: CompareTarget,
+    /// 「左右で比較」がオンか。
+    pub split_compare: bool,
 }
 
 /// ツールバーで押されたボタン。
@@ -70,6 +93,10 @@ pub enum ToolbarCommand {
     SetLoop(bool),
     /// キーを、指定したキー (`None` は「キーなし」) にする。
     SetKey(Option<MusicalKey>),
+    /// 比較対象を、指定したものにする。
+    SetCompareTarget(CompareTarget),
+    /// 「左右で比較」を、指定した状態にする。
+    SetSplitCompare(bool),
 }
 
 /// ボタンのアイコン。
@@ -129,24 +156,39 @@ pub fn show(ui: &mut Ui, state: &ToolbarState) -> Option<ToolbarCommand> {
 
         // 右端: 比較の部品。 右から左へ置くため、チェック、選択、文字の順に加える
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add_enabled_ui(false, |ui| {
-                let mut side_by_side = false;
-                ui.checkbox(&mut side_by_side, "左右で比較");
-                egui::ComboBox::from_id_salt("compare_target")
-                    .selected_text(COMPARE_TARGETS[0])
-                    .width(88.0)
-                    .show_ui(ui, |ui| {
-                        for target in COMPARE_TARGETS {
-                            ui.label(target);
-                        }
-                    })
-                    .response
-                    .accessible_name("比較対象");
-            });
+            let mut split_compare = state.split_compare;
+            if ui.checkbox(&mut split_compare, "左右で比較").changed() {
+                command = Some(ToolbarCommand::SetSplitCompare(split_compare));
+            }
+            if let Some(target) = compare_select(ui, state.compare_target) {
+                command = Some(ToolbarCommand::SetCompareTarget(target));
+            }
             ui.label("比較して聴く");
         });
     });
     command
+}
+
+/// 比較対象の選択を描く。 一覧は「比較なし」「補正前」「オリジナル」で、選ばれたものを返す。
+/// 「オリジナル」は無効の項目として並べる。 すでに選んでいるものを選んでも返さない。
+fn compare_select(ui: &mut Ui, current: CompareTarget) -> Option<CompareTarget> {
+    let mut chosen = None;
+    egui::ComboBox::from_id_salt("compare_target")
+        .selected_text(compare_target_label(current))
+        .width(88.0)
+        .show_ui(ui, |ui| {
+            for target in COMPARE_TARGETS {
+                let is_selected = target == current;
+                let button = egui::Button::selectable(is_selected, compare_target_label(target));
+                let response = ui.add_enabled(compare_target_enabled(target), button);
+                if response.clicked() && !is_selected {
+                    chosen = Some(target);
+                }
+            }
+        })
+        .response
+        .accessible_name("比較対象");
+    chosen
 }
 
 /// キーの表示。 `None` は「キーなし」。

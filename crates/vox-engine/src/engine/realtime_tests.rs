@@ -13,7 +13,7 @@ use vox_model::TrackId;
 use crate::engine::{Engine, EngineConfig, MAX_CALLBACK_FRAMES};
 use crate::queues::{EngineError, EngineMessage};
 use crate::resample::{Resampler, ResamplerDelivery};
-use crate::snapshot::TrackPlayback;
+use crate::snapshot::{StreamLayer, TrackPlayback};
 use crate::test_support::{
     Rig, left, mono_track, numbered_samples, numbered_track, probe_track, snapshot, track, track_v,
     wait_until,
@@ -47,6 +47,7 @@ fn resamplers(track: &TrackPlayback, output_rate: u32, active: bool, spare: bool
         output_rate,
         active: active.then(make),
         spare: spare.then(make),
+        layer: StreamLayer::Corrected,
     })
 }
 
@@ -293,6 +294,7 @@ fn small_delivery(track: &TrackPlayback) -> EngineMessage {
         output_rate: 48000,
         active: small(),
         spare: small(),
+        layer: StreamLayer::Corrected,
     })
 }
 
@@ -462,6 +464,7 @@ fn a_seek_keeps_the_resampler_when_there_is_no_room_to_hand_over_the_old_one() {
             output_rate: 96000,
             active: small(),
             spare: small(),
+            layer: StreamLayer::Corrected,
         });
     }
     let first = rig.active_serial(1).unwrap();
@@ -605,6 +608,7 @@ fn extra_input_beyond_the_buffer_reports_a_resampler_input_overflow() {
                 44100, 48000, 1, 587,
             ))),
             spare: None,
+            layer: StreamLayer::Corrected,
         }))
         .unwrap();
     rig.swap_without_resamplers(vec![numbered_track(), b]);

@@ -28,6 +28,7 @@ use crate::autosave::{AutosaveSession, AutosaveSnapshot, AutosaveStatus};
 use crate::cache_cleaner::{CacheCleaner, CacheUsage};
 use crate::cache_limit::{BYTES_PER_GB, clamp_cache_limit_gb};
 use crate::command::Command;
+use crate::compare::CompareTarget;
 use crate::history::{History, VersionId};
 use crate::job::{JobDefinition, JobHost, JobId, JobKind, JobStatus, handle_done};
 use crate::load_job::LoadJob;
@@ -1102,6 +1103,46 @@ impl Session {
 
     pub fn is_looping(&self) -> bool {
         self.playback.is_looping()
+    }
+
+    /// 比較対象 (「比較して聴く」)。 UI の状態で、保存せず、Undo の履歴に入れない。
+    pub fn compare_target(&self) -> CompareTarget {
+        self.playback.compare_target()
+    }
+
+    /// 比較対象を変える。 変わったときは、再生用スナップショットを今のドキュメントから作り直して差し替える
+    /// (トラックの入力の版番号は変えない。 ドキュメントも履歴も変えない)。
+    pub fn set_compare_target(&mut self, target: CompareTarget) {
+        if self.playback.compare_target() == target {
+            return;
+        }
+        self.playback.set_compare_target(target);
+        self.rebuild_playback();
+    }
+
+    /// 比較の設定を変えたときに、再生用スナップショットを今のドキュメントから作り直して差し替える。
+    fn rebuild_playback(&mut self) {
+        let document = Arc::clone(self.document());
+        let inputs = RenderInputs {
+            analysis: &self.analysis,
+            pitch_marks: &self.pitch_marks,
+        };
+        self.playback.refresh(&document, &self.registry, &inputs);
+    }
+
+    /// 「左右で比較」のオン・オフ。 比較対象によらず切り替えられる。
+    pub fn split_compare(&self) -> bool {
+        self.playback.split_compare()
+    }
+
+    /// 「左右で比較」を切り替える。 変わったときは、再生用スナップショットを今のドキュメントから作り直して差し替える
+    /// (トラックの入力の版番号は変えない。 ドキュメントも履歴も変えない)。 比較対象が補正前のときだけ、音が変わる。
+    pub fn set_split_compare(&mut self, split: bool) {
+        if self.playback.split_compare() == split {
+            return;
+        }
+        self.playback.set_split_compare(split);
+        self.rebuild_playback();
     }
 
     /// 出力のサンプルレート (Hz)。
