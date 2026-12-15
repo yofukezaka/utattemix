@@ -274,6 +274,13 @@ pub fn seek(
     session.seek(time_sec);
 }
 
+/// 再生位置を、`x` (タイムラインの左端を 0 とした px) の時刻に移し、範囲選択を消す。 レーンのクリックと同じ結果
+/// (`Surface::LaneArea` のクリック)。 中クリックが使う。
+pub fn seek_at_x(session: &mut Session, env: &mut TimelineEnv<'_>, x: f64) {
+    let edit = resolve_gesture(Surface::LaneArea, Gesture::Click(x), &env.timeline.viewport);
+    apply_timeline_edit(session, env.timeline, env.time_selection, edit);
+}
+
 /// 時間ルーラー・レーンの操作の結果を、タイムラインの表示と再生の制御 (セッション) に写す。 クリックは
 /// 再生位置の移動 (範囲選択は消える)、ルーラーのドラッグは範囲選択 (範囲指定再生の範囲になる)。
 fn apply_timeline_edit(
@@ -423,11 +430,13 @@ impl EditTool for ScrollbarTool {
     }
 }
 
-/// レーンを押す操作。 クリックは再生位置の移動、水平に動かしたドラッグは、押したトラックの開始位置補正を
-/// トランザクションで変える。
+/// レーンを押す操作。 クリックは再生位置の移動と、押したトラックを選ぶ依頼 (`TimelineTools::take_clicked_track`)、
+/// 水平に動かしたドラッグは、押したトラックの開始位置補正をトランザクションで変える。
 pub struct LaneTool {
     /// 押したレーンのトラック (レーンのない領域では `None`)。 押す前に `arm` で渡す。
     pressed: Option<TrackId>,
+    /// クリックで押したトラック。 呼ぶ側が `take` で取り出すまで残る (取り出して、選ぶ手順に渡す)。
+    clicked: Option<TrackId>,
     /// ドラッグを始めた時点の、開始位置補正を変えるトラックの値。
     begun: Option<LaneBegun>,
 }
@@ -444,6 +453,7 @@ impl LaneTool {
     pub fn new() -> Self {
         Self {
             pressed: None,
+            clicked: None,
             begun: None,
         }
     }
@@ -451,6 +461,7 @@ impl LaneTool {
     /// 次に押すレーンのトラックを渡す (`Press` を渡す前に呼ぶ)。
     pub fn arm(&mut self, track: Option<TrackId>) {
         self.pressed = track;
+        self.clicked = None;
         self.begun = None;
     }
 }
@@ -518,12 +529,8 @@ impl EditTool for LaneTool {
     }
 
     fn on_click(&mut self, session: &mut Session, env: &mut TimelineEnv<'_>, press: Pos2) {
-        let edit = resolve_gesture(
-            Surface::LaneArea,
-            Gesture::Click(f64::from(press.x)),
-            &env.timeline.viewport,
-        );
-        apply_timeline_edit(session, env.timeline, env.time_selection, edit);
+        seek_at_x(session, env, f64::from(press.x));
+        self.clicked = self.pressed;
     }
 }
 
@@ -569,6 +576,12 @@ impl TimelineTools {
             }
             TimelineRegion::Scrollbar => self.scrollbar.handle(session, env, ToolEvent::Press(pos)),
         }
+    }
+
+    /// レーンをクリックして (動き 4 px 未満で) 離したときの、押したトラック。 取り出すと空になる。
+    /// レーンのない領域のクリックと、レーンのドラッグでは `None`。
+    pub fn take_clicked_track(&mut self) -> Option<TrackId> {
+        self.lane.tool_mut().clicked.take()
     }
 
     /// 動いた。 `pos` はタイムラインの左端を 0 とした x の位置。

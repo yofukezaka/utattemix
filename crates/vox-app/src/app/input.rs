@@ -3,6 +3,8 @@
 //! 押す・動かす・離すの 5 つの操作 (パネルの境界、時間ルーラー、レーン、スクロールバー、スライダー) は
 //! `EditTool` の状態機械で動かし、ここは出来事を届ける。
 //! 右ボタンの押下は、ボーカル編集の音符の上なら音符のメニューを開く (`on_secondary_press`)。
+//! 中ボタンのクリック (動き 4 px 未満) は、効く場所 (`middle_click_applies_at`) で押したときだけ、押した位置の時刻へ再生位置を移す。
+//! レーンの左クリックは、再生位置を移したあとに、押したトラックを選ぶ (`select_track_from_lane`)。
 //! `VoxApp` の子モジュールのため、`VoxApp` の非公開のフィールドを読み書きできる。
 
 use std::sync::Arc;
@@ -20,10 +22,13 @@ use crate::panels::{self, PanelBorderEnv};
 use crate::pitch_move::{clamped_step, move_range, next_semitone_amount};
 use crate::scale_slider::NoteScaleEnv;
 use crate::shortcut_table::{ShortcutAction, ShortcutTable};
-use crate::timeline::{TimelineEnv, TimelineRects, TimelineRegion};
+use crate::timeline::{self, TimelineEnv, TimelineRects, TimelineRegion};
 use crate::track_list;
 use crate::vocal_editor::vocal_editor_target;
 use crate::wheel::{WheelDelta, WheelModifiers};
+
+/// 中クリックにする、押してから離すまでの動きの上限 (px)。 この値未満の動きがクリックで、左ボタンのクリックと同じ閾値。
+const MIDDLE_CLICK_DISTANCE_PX: f32 = 4.0;
 
 /// 1 フレームに届いた入力のうち、タイムラインとパネルが使うもの。 届いた順に処理する。
 #[derive(Debug, Clone, Copy)]
@@ -38,6 +43,10 @@ enum InputEvent {
     Press(Pos2, Modifiers),
     /// 右ボタンを押した位置 (音符のメニューを開く)。
     SecondaryPress(Pos2),
+    /// 中ボタンを押した位置。
+    MiddlePress(Pos2),
+    /// 中ボタンを離した位置。
+    MiddleRelease(Pos2),
     Move(Pos2),
     Release(Pos2),
     /// ウィンドウがフォーカスを失った (離すイベントが来ないままドラッグが終わる場合がある)。
@@ -135,6 +144,9 @@ impl VoxApp {
                     }
                 }
                 InputEvent::Press(pos, modifiers) => {
+                    // 左ボタンの操作が挟まった中ボタンの押下は、中クリックにしない
+                    self.primary_held = true;
+                    self.middle_press = None;
                     // 離されずに残っている揺れ・ふらつきのスライダーの押しは、どこを押しても新しい押しの前に
                     // その時点の値で確定する。 そのあとに残っているトランザクションは、ほかの操作のもの
                     self.cancel_scale_slider(CancelKind::Commit);
@@ -194,6 +206,28 @@ impl VoxApp {
                     }
                 }
                 InputEvent::SecondaryPress(pos) => self.on_secondary_press(ctx, pos),
+                InputEvent::MiddlePress(pos) => {
+                    // 左ボタンを押している間は無視する。 効かない場所で押したときも、押した位置を覚えない
+                    self.middle_press = (!self.primary_held
+                        && self.middle_click_applies_at(ctx, pos))
+                    .then_some(pos);
+                }
+                InputEvent::MiddleRelease(pos) => {
+                    // 押した位置との距離が 4 px 未満なら中クリック。 押した位置の x の時刻へ移す
+                    // (離した位置は、距離を測るだけに使う)
+                    let press = self.middle_press.take();
+                    if let Some(press) =
+                        press.filter(|press| press.distance(pos) < MIDDLE_CLICK_DISTANCE_PX)
+                        && let Some(x) = x_of(press)
+                    {
+                        let mut env = TimelineEnv {
+                            timeline: &mut self.timeline,
+                            time_selection: &mut self.selection.time,
+                            project_len,
+                        };
+                        timeline::seek_at_x(&mut self.session, &mut env, x);
+                    }
+                }
                 InputEvent::Move(pos) => {
                     self.send_to_borders(ToolEvent::Move(pos));
                     self.send_to_note_select(ToolEvent::Move(pos), ctx.input(|i| i.modifiers));
@@ -217,6 +251,7 @@ impl VoxApp {
                     }
                 }
                 InputEvent::Release(pos) => {
+                    self.primary_held = false;
                     self.send_to_borders(ToolEvent::Release(pos));
                     self.send_to_note_select(ToolEvent::Release(pos), ctx.input(|i| i.modifiers));
                     self.inspector.release(pos, &mut self.session);
@@ -237,8 +272,14 @@ impl VoxApp {
                             rects.local_pos(pos),
                         );
                     }
+                    // レーンのクリックで押したトラックを選ぶ (再生位置の移動は、レーンの操作が済ませている)
+                    if let Some(id) = self.timeline_tools.take_clicked_track() {
+                        self.select_track_from_lane(id);
+                    }
                 }
                 InputEvent::FocusLost => {
+                    self.primary_held = false;
+                    self.middle_press = None;
                     // 離すイベントが来ないままドラッグが終わる。 トランザクションを開いたままにしない
                     self.cancel_tools(CancelKind::Commit);
                 }
@@ -290,6 +331,29 @@ impl VoxApp {
         let over_timeline = self.layout.timeline.is_some_and(|r| r.contains(pos));
         let over_list = self.layout.track_list.is_some_and(|r| r.contains(pos));
         (over_timeline || over_list).then_some(WheelTarget::Timeline { over_timeline })
+    }
+
+    /// `pos` で中ボタンを押したときに、中クリックが効く場所か。 浮いたウィンドウ・メニューの上とパネルの境界の上は効かない。
+    /// 効くのは、時間ルーラーとレーンの表示領域 (レーンのない下の部分を含む) と、ボーカル編集の音符の領域のうち、
+    /// 表示対象の音符の本体の外。 スクロールバー、拡大・縮小のボタン、トラック一覧、ボーカル編集の左の列と声の大きさの欄は効かない。
+    fn middle_click_applies_at(&self, ctx: &egui::Context, pos: Pos2) -> bool {
+        if !panels::is_base_layer_at(ctx, pos) || self.over_panel_border(pos) {
+            return false;
+        }
+        let over_timeline = self.timeline_rects().is_some_and(|rects| {
+            matches!(
+                rects.region_at(pos),
+                Some(TimelineRegion::Ruler | TimelineRegion::Lanes)
+            )
+        });
+        if over_timeline {
+            return true;
+        }
+        if !self.layout.over_note_area(pos) {
+            return false;
+        }
+        let (_, notes) = self.note_body_rects();
+        !notes.iter().any(|(_, rect)| rect.contains(pos))
     }
 
     /// 「ボーカル編集」の中身 (音符の領域と、声の大きさのグラフの欄) の上のホイール。 `area` は右の領域のうち音符の領域
@@ -777,6 +841,16 @@ fn input_events(event: &Event) -> Vec<InputEvent> {
             pressed: true,
             ..
         } => vec![InputEvent::SecondaryPress(*pos)],
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Middle,
+            pressed,
+            ..
+        } => vec![if *pressed {
+            InputEvent::MiddlePress(*pos)
+        } else {
+            InputEvent::MiddleRelease(*pos)
+        }],
         Event::PointerMoved(pos) => vec![InputEvent::Move(*pos)],
         Event::WindowFocused(false) => vec![InputEvent::FocusLost],
         _ => Vec::new(),
