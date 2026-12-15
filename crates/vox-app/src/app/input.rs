@@ -31,6 +31,9 @@ enum InputEvent {
     /// ホイール。 修飾キーは、押されているキーのまま持つ。 どの `WheelModifiers` にするかは、ポインターの位置で決まる
     /// (Alt は、ボーカル編集の中身の領域の上でだけ別の状態にする)。
     Wheel(WheelKeys, WheelDelta),
+    /// 横ホイール (egui の水平成分)。 後ろの時刻へ動かす向きが正。 修飾キーに依らず、縦のホイールと同じ領域の上で
+    /// 横にスクロールする。
+    HorizontalWheel(WheelDelta),
     /// 押した位置と、押した時点の修飾キー。
     Press(Pos2, Modifiers),
     /// 右ボタンを押した位置 (音符のメニューを開く)。
@@ -62,6 +65,15 @@ impl WheelKeys {
     }
 }
 
+/// ホイールを受ける領域。
+#[derive(Debug, Clone, Copy)]
+enum WheelTarget {
+    /// 「ボーカル編集」の中身。 `area` は音符の領域、`over_area` は右の領域 (欄を含む) の上か (でなければ左の列の上)。
+    VocalEditor { area: Rect, over_area: bool },
+    /// トラック一覧かタイムライン。 `over_timeline` はタイムラインの上か。
+    Timeline { over_timeline: bool },
+}
+
 impl VoxApp {
     /// ホイール・押す・動かす・離すを、前のフレームで置いた部品の位置で振り分ける。
     /// イベントは届いた順に 1 つずつ処理する。 押した位置と、4 px の判定に使う動きは、
@@ -69,7 +81,7 @@ impl VoxApp {
     pub(super) fn handle_input(&mut self, ctx: &egui::Context) {
         self.handle_shortcuts(ctx);
         let (events, pos) = ctx.input(|i| {
-            let events: Vec<InputEvent> = i.events.iter().filter_map(input_event).collect();
+            let events: Vec<InputEvent> = i.events.iter().flat_map(input_events).collect();
             (events, i.pointer.latest_pos())
         });
 
@@ -89,21 +101,11 @@ impl VoxApp {
                 InputEvent::Wheel(keys, delta) => {
                     // ホイール: トラック一覧、タイムライン、「ボーカル編集」の中身の上だけ。
                     // ツールバー・メニュー・ステータス表示の上は無視する
-                    let Some(pos) = pos.filter(|pos| panels::is_base_layer_at(ctx, *pos)) else {
+                    let Some(pos) = pos else {
                         continue;
                     };
-                    if let Some(area) = self.layout.vocal_editor_area {
-                        // 声の大きさのグラフの欄の上も、ボーカル編集の中身の上として扱う
-                        let over_area = area.contains(pos)
-                            || self.layout.loudness_graph.is_some_and(|r| r.contains(pos));
-                        let over_keys = [
-                            self.layout.vocal_editor_keys,
-                            self.layout.loudness_graph_keys,
-                        ]
-                        .into_iter()
-                        .flatten()
-                        .any(|r| r.contains(pos));
-                        if over_area || over_keys {
+                    match self.wheel_target(ctx, pos) {
+                        Some(WheelTarget::VocalEditor { area, over_area }) => {
                             self.on_vocal_editor_wheel(
                                 keys,
                                 delta,
@@ -112,16 +114,24 @@ impl VoxApp {
                                 over_area,
                                 project_len,
                             );
-                            continue;
                         }
+                        Some(WheelTarget::Timeline { over_timeline }) => {
+                            let pointer_x = if over_timeline { x_of(pos) } else { None };
+                            self.timeline.on_wheel(
+                                keys.for_timeline(),
+                                delta,
+                                pointer_x,
+                                tracks,
+                                project_len,
+                            );
+                        }
+                        None => {}
                     }
-                    let modifiers = keys.for_timeline();
-                    let over_timeline = self.layout.timeline.is_some_and(|r| r.contains(pos));
-                    let over_list = self.layout.track_list.is_some_and(|r| r.contains(pos));
-                    if over_timeline || over_list {
-                        let pointer_x = if over_timeline { x_of(pos) } else { None };
-                        self.timeline
-                            .on_wheel(modifiers, delta, pointer_x, tracks, project_len);
+                }
+                InputEvent::HorizontalWheel(delta) => {
+                    // 縦のホイールと同じ領域の上だけ。 修飾キーに依らず、横にスクロールする
+                    if pos.is_some_and(|pos| self.wheel_target(ctx, pos).is_some()) {
+                        self.timeline.on_horizontal_wheel(delta, project_len);
                     }
                 }
                 InputEvent::Press(pos, modifiers) => {
@@ -256,12 +266,38 @@ impl VoxApp {
         self.timeline.clamp(tracks, self.project_len_sec());
     }
 
+    /// `pos` のホイールを受ける領域。 トラック一覧、タイムライン、「ボーカル編集」の中身の上 (声の大きさの欄と
+    /// 左の列を含む) だけ。 ツールバー・メニュー・ステータス表示・浮いたウィンドウの上は `None`。
+    fn wheel_target(&self, ctx: &egui::Context, pos: Pos2) -> Option<WheelTarget> {
+        if !panels::is_base_layer_at(ctx, pos) {
+            return None;
+        }
+        if let Some(area) = self.layout.vocal_editor_area {
+            // 声の大きさのグラフの欄の上も、ボーカル編集の中身の上として扱う
+            let over_area =
+                area.contains(pos) || self.layout.loudness_graph.is_some_and(|r| r.contains(pos));
+            let over_keys = [
+                self.layout.vocal_editor_keys,
+                self.layout.loudness_graph_keys,
+            ]
+            .into_iter()
+            .flatten()
+            .any(|r| r.contains(pos));
+            if over_area || over_keys {
+                return Some(WheelTarget::VocalEditor { area, over_area });
+            }
+        }
+        let over_timeline = self.layout.timeline.is_some_and(|r| r.contains(pos));
+        let over_list = self.layout.track_list.is_some_and(|r| r.contains(pos));
+        (over_timeline || over_list).then_some(WheelTarget::Timeline { over_timeline })
+    }
+
     /// 「ボーカル編集」の中身 (音符の領域と、声の大きさのグラフの欄) の上のホイール。 `area` は右の領域のうち音符の領域
     /// (欄を除く)、`over_area` はポインターが右の領域 (欄の部分を含む) の上にあるか (なければ左の列の上)。
     /// 段の数え方と端数は、タイムラインと同じ `WheelAccumulator` を使う。
-    /// Ctrl は横の拡大・縮小 (右の領域ではポインターの位置の時刻を、左の列では表示幅の中央の時刻を固定点にする)、
-    /// Shift は横のスクロール、Alt は縦の拡大・縮小 (音符の領域の上ではポインターの y の音高を、欄の上では音符の領域の
-    /// 下端の音高を保つ)、なしは縦のスクロール。
+    /// Ctrl は横の拡大・縮小 (端数を持たず、実数の段数で拡大する。 右の領域ではポインターの位置の時刻を、左の列では
+    /// 表示幅の中央の時刻を固定点にする)、Shift は横のスクロール、Alt は縦の拡大・縮小 (音符の領域の上ではポインターの
+    /// y の音高を、欄の上では音符の領域の下端の音高を保つ)、なしは縦のスクロール。
     fn on_vocal_editor_wheel(
         &mut self,
         keys: WheelKeys,
@@ -272,6 +308,11 @@ impl VoxApp {
         project_len: Seconds,
     ) {
         let modifiers = keys.for_vocal_editor();
+        if modifiers == WheelModifiers::Ctrl {
+            let pointer_x = over_area.then(|| f64::from(pos.x - area.left()));
+            self.timeline.zoom_by_wheel(delta, pointer_x, project_len);
+            return;
+        }
         let notches = self.timeline.feed_wheel(modifiers, delta);
         if notches == 0 {
             return;
@@ -282,11 +323,8 @@ impl VoxApp {
                 .vocal_editor
                 .axis
                 .zoom_by_notches_at(f64::from(pos.y.min(area.bottom()) - area.top()), notches),
-            WheelModifiers::Shift | WheelModifiers::Ctrl => {
-                let pointer_x = over_area.then(|| f64::from(pos.x - area.left()));
-                self.timeline
-                    .on_time_wheel(modifiers, notches, pointer_x, project_len);
-            }
+            WheelModifiers::Shift => self.timeline.scroll_time_by_notches(notches, project_len),
+            WheelModifiers::Ctrl => {}
         }
     }
 
@@ -692,7 +730,7 @@ fn column_height(layout: &Layout) -> f32 {
 }
 
 /// egui のイベントのうち、タイムラインとパネルが使うものを `InputEvent` にする。
-fn input_event(event: &Event) -> Option<InputEvent> {
+fn input_events(event: &Event) -> Vec<InputEvent> {
     match event {
         Event::MouseWheel {
             unit,
@@ -700,42 +738,47 @@ fn input_event(event: &Event) -> Option<InputEvent> {
             modifiers,
             ..
         } => {
+            // 1 つのイベントが縦と横の成分を持てる。 縦、横の順に出す (成分が 0 のものは出さない)
+            let keys = WheelKeys {
+                ctrl: modifiers.ctrl || modifiers.command,
+                shift: modifiers.shift,
+                alt: modifiers.alt,
+            };
+            let wheel_delta = |amount: f64| match unit {
+                MouseWheelUnit::Point => WheelDelta::Pixels(amount),
+                MouseWheelUnit::Line | MouseWheelUnit::Page => WheelDelta::Lines(amount),
+            };
+            let mut events = Vec::new();
             // egui の垂直成分は、ホイールを奥へ回すと正。 手前 (下) を正にそろえるため符号を逆にする
             let toward_user = -f64::from(delta.y);
-            if toward_user == 0.0 {
-                return None;
+            if toward_user != 0.0 {
+                events.push(InputEvent::Wheel(keys, wheel_delta(toward_user)));
             }
-            let delta = match unit {
-                MouseWheelUnit::Point => WheelDelta::Pixels(toward_user),
-                MouseWheelUnit::Line | MouseWheelUnit::Page => WheelDelta::Lines(toward_user),
-            };
-            Some(InputEvent::Wheel(
-                WheelKeys {
-                    ctrl: modifiers.ctrl || modifiers.command,
-                    shift: modifiers.shift,
-                    alt: modifiers.alt,
-                },
-                delta,
-            ))
+            // egui の水平成分は、右へ傾けると負。 後ろの時刻へ動かす向きを正にそろえるため符号を逆にする
+            let toward_later = -f64::from(delta.x);
+            if toward_later != 0.0 {
+                events.push(InputEvent::HorizontalWheel(wheel_delta(toward_later)));
+            }
+            events
         }
         Event::PointerButton {
             pos,
             button: PointerButton::Primary,
             pressed,
             modifiers,
-        } => Some(if *pressed {
+        } => vec![if *pressed {
             InputEvent::Press(*pos, *modifiers)
         } else {
             InputEvent::Release(*pos)
-        }),
+        }],
         Event::PointerButton {
             pos,
             button: PointerButton::Secondary,
             pressed: true,
             ..
-        } => Some(InputEvent::SecondaryPress(*pos)),
-        Event::PointerMoved(pos) => Some(InputEvent::Move(*pos)),
-        Event::WindowFocused(false) => Some(InputEvent::FocusLost),
-        _ => None,
+        } => vec![InputEvent::SecondaryPress(*pos)],
+        Event::PointerMoved(pos) => vec![InputEvent::Move(*pos)],
+        Event::WindowFocused(false) => vec![InputEvent::FocusLost],
+        _ => Vec::new(),
     }
 }

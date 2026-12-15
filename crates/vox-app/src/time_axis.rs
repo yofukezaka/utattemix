@@ -114,17 +114,13 @@ impl TimeAxis {
         self.zoom_out_at(self.center_x(), project_len_sec);
     }
 
-    /// Ctrl+ホイール。 `notches` は手前 (下) が正。 負なら拡大、正なら縮小を `|notches|` 回行う。
-    /// 1 段ごとに、拡大率を変え、固定点の計算をし、表示開始時刻の制限をかける。
-    /// 2 段目以降の固定点の時刻は、1 つ前の段の後の表示で同じ x の時刻になる。
-    pub fn zoom_by_notches_at(&mut self, x: f64, notches: i32, project_len_sec: Seconds) {
-        for _ in 0..notches.unsigned_abs() {
-            if notches < 0 {
-                self.zoom_in_at(x, project_len_sec);
-            } else {
-                self.zoom_out_at(x, project_len_sec);
-            }
+    /// Ctrl+ホイール。 `steps` は手前 (下) が正の実数の段数。 倍率は `2^(−steps/4)` (負なら拡大、正なら縮小)。
+    /// 拡大率を範囲の端で止め、x の時刻を同じ x に保ち、表示開始時刻の制限をかける。 `steps` が 0 なら何もしない。
+    pub fn zoom_by_steps_at(&mut self, x: f64, steps: f64, project_len_sec: Seconds) {
+        if steps == 0.0 {
+            return;
         }
+        self.zoom_at(x, 2f64.powf(-steps / 4.0), project_len_sec);
     }
 
     /// 「全体を表示」。 長さが 0 以下なら何もしない (拡大率と表示開始時刻を変えない)。
@@ -371,36 +367,62 @@ mod tests {
         assert_eq!(vp, viewport(7.0, 123.0, 1000.0));
     }
 
-    #[test]
-    fn u20_ctrl_wheel_multiple_notches_chain_fixed_points() {
-        // 奥 (上) に 2 段 = notches -2。 1 段目 200・1.25、2 段目 400・1.875。
-        let mut vp = viewport(0.0, 100.0, 1000.0);
-        vp.zoom_by_notches_at(250.0, -2, Seconds(20.0));
-        assert_eq!(vp.pixels_per_second, 400.0);
-        assert_eq!(vp.start_sec, Seconds(1.875));
+    fn assert_close(actual: f64, expected: f64) {
+        assert!(
+            (actual - expected).abs() < 1e-9,
+            "actual {actual}, expected {expected}"
+        );
     }
 
     #[test]
-    fn u20_ctrl_wheel_stays_at_upper_limit() {
-        let mut vp = viewport(0.0, 32768.0, 1000.0);
-        vp.zoom_by_notches_at(250.0, -2, Seconds(20.0));
-        assert_eq!(vp.pixels_per_second, 65536.0);
+    fn z1_steps_zoom_by_a_quarter_octave_per_step_and_keep_the_fixed_point() {
+        let mut vp = viewport(0.0, 100.0, 1000.0);
+        vp.zoom_by_steps_at(500.0, -1.0, Seconds(100.0));
+        assert_close(vp.pixels_per_second, 118.9207115002721);
+        assert_close(vp.x_to_time(500.0).0, 5.0);
+        assert_close(vp.time_to_x(Seconds(5.0)), 500.0);
     }
 
     #[test]
-    fn u9_ctrl_wheel_zoom_out_clamps_start() {
-        let mut vp = viewport(0.0, 100.0, 1000.0);
-        vp.zoom_by_notches_at(250.0, 1, Seconds(20.0));
-        assert_eq!(vp.pixels_per_second, 50.0);
-        assert_eq!(vp.start_sec, Seconds(0.0));
+    fn z1_steps_literal_scales() {
+        for (steps, expected) in [
+            (-4.0, 200.0),
+            (1.0, 84.08964152537145),
+            (-0.5, 109.05077326652577),
+            (0.5, 91.70040432046711),
+            (4.0, 50.0),
+        ] {
+            let mut vp = viewport(0.0, 100.0, 1000.0);
+            vp.zoom_by_steps_at(500.0, steps, Seconds(100.0));
+            assert_close(vp.pixels_per_second, expected);
+        }
     }
 
     #[test]
-    fn u9_ctrl_wheel_zoom_in_keeps_pointer_time() {
-        let mut vp = viewport(0.0, 100.0, 1000.0);
-        vp.zoom_by_notches_at(250.0, -1, Seconds(20.0));
-        assert_eq!(vp.pixels_per_second, 200.0);
-        assert_eq!(vp.start_sec, Seconds(1.25));
+    fn z1_zero_steps_change_nothing() {
+        let mut vp = viewport(3.0, 123.0, 1000.0);
+        vp.zoom_by_steps_at(250.0, 0.0, Seconds(100.0));
+        assert_eq!(vp, viewport(3.0, 123.0, 1000.0));
+    }
+
+    #[test]
+    fn z2_steps_stop_at_the_limits_without_moving_the_start() {
+        let mut upper = viewport(0.0, 65536.0, 1000.0);
+        upper.zoom_by_steps_at(250.0, -1.0, Seconds(100.0));
+        assert_eq!(upper.pixels_per_second, 65536.0);
+        assert_eq!(upper.start_sec, Seconds(0.0));
+        let mut lower = viewport(0.0, 0.5, 1000.0);
+        lower.zoom_by_steps_at(250.0, 1.0, Seconds(100.0));
+        assert_eq!(lower.pixels_per_second, 0.5);
+        assert_eq!(lower.start_sec, Seconds(0.0));
+        // 上限のすぐ手前から 1 段で上限に止まり、固定点の計算は止めた拡大率で行う
+        let mut near = viewport(0.0, 60000.0, 1000.0);
+        near.zoom_by_steps_at(0.0, -1.0, Seconds(100.0));
+        assert_eq!(near.pixels_per_second, 65536.0);
+        // 反対側は止まらずに 1 段進む
+        let mut away = viewport(0.0, 65536.0, 1000.0);
+        away.zoom_by_steps_at(0.0, 1.0, Seconds(100.0));
+        assert_close(away.pixels_per_second, 65536.0 * 2f64.powf(-0.25));
     }
 
     #[test]

@@ -922,8 +922,8 @@ fn g13_s_on_the_part_of_a_body_in_the_graph_does_nothing() {
 fn zoom_horizontally(fixture: &mut Fixture) {
     let pos = at(fixture, 100.0, 100.0);
     fixture.hover(pos);
-    fixture.lines(-1.0, CTRL);
-    fixture.lines(-1.0, CTRL);
+    // 奥へ 8 段 = 4 倍 (1 段は 2^(1/4) 倍)。 x = 100 の時刻 1.0 秒が固定点
+    fixture.lines(-8.0, CTRL);
 }
 
 #[test]

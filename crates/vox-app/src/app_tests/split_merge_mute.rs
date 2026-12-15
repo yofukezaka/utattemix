@@ -824,7 +824,8 @@ fn sm3_split_here_uses_the_position_decided_when_the_menu_opened_after_a_horizon
     let mut fixture = Fixture::scene("sm3-scroll-x");
     let history = fixture.history();
     fixture.hover(at(&fixture, 0.0, 150.0));
-    fixture.lines(-1.0, CTRL);
+    // 奥へ 4 段 = 2 倍 (1 段は 2^(1/4) 倍)
+    fixture.lines(-4.0, CTRL);
     assert_eq!(fixture.app().viewport().pixels_per_second, 200.0);
     assert_eq!(fixture.app().viewport().start_sec, Seconds(0.0));
     fixture.open_note_menu_at(at(&fixture, 250.6, BODY_Y));

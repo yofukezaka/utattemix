@@ -48,6 +48,7 @@ mod menu;
 mod note_selection;
 mod panes;
 mod pitch_move;
+mod pointer_and_zoom;
 mod project;
 mod scale_slider;
 mod scrollbar;
@@ -1725,8 +1726,17 @@ fn u9_ctrl_wheel_zooms_around_the_pointer() {
     let pos = a.lanes_pos(250.0, 10.0);
     a.hover(pos);
     a.lines(-1.0, CTRL);
-    assert_eq!(a.app().viewport().pixels_per_second, 200.0);
-    assert_eq!(a.app().viewport().start_sec, Seconds(1.25));
+    // 1 段は 2^(1/4) 倍 (無段階の拡大・縮小)。 250 px の時刻 2.5 秒が同じ x に残る
+    assert_close(
+        a.app().viewport().pixels_per_second,
+        118.9207115002721,
+        "拡大率",
+    );
+    assert_close(
+        a.app().viewport().start_sec.0,
+        0.3977589618657138,
+        "表示開始時刻",
+    );
 
     // (b) 手前 (下) に 1 段
     let mut b = Fixture::new("u9b");
@@ -1735,7 +1745,11 @@ fn u9_ctrl_wheel_zooms_around_the_pointer() {
     let pos = b.lanes_pos(250.0, 10.0);
     b.hover(pos);
     b.lines(1.0, CTRL);
-    assert_eq!(b.app().viewport().pixels_per_second, 50.0);
+    assert_close(
+        b.app().viewport().pixels_per_second,
+        84.08964152537145,
+        "拡大率",
+    );
     assert_eq!(b.app().viewport().start_sec, Seconds(0.0));
 }
 
@@ -1900,16 +1914,17 @@ fn u18_wheel_notches_are_counted_per_modifier_state() {
         assert_eq!(f.app().vertical_scroll(), 0.0);
     }
 
-    // (g) 水平成分だけのイベントは無視する
+    // (g) 水平成分だけのイベントは、縦のスクロールを動かさずに、横のスクロールを 1 段 (1 秒) 動かす
+    //     (f074 で、水平成分を無視する挙動から改めた)。 egui の水平成分が負 (右へ傾ける) なら後ろの時刻へ
     let mut g = Fixture::new("u18g");
     g.load_long_tracks(10);
     g.calibrate_default(Some(1000.0));
     let pos = g.lanes_pos(250.0, 10.0);
     g.hover(pos);
-    for mods in [NONE, SHIFT] {
-        g.wheel(MouseWheelUnit::Point, 0.0, 80.0, mods);
+    for (index, mods) in [NONE, SHIFT].into_iter().enumerate() {
+        g.wheel(MouseWheelUnit::Point, 0.0, -40.0, mods);
         assert_eq!(g.app().vertical_scroll(), 0.0);
-        assert_eq!(g.app().viewport().start_sec, Seconds(0.0));
+        assert_eq!(g.app().viewport().start_sec, Seconds(1.0 + index as f64));
     }
 }
 
@@ -1936,8 +1951,16 @@ fn u20_wheel_areas_and_modifiers() {
     let center = must(a.app().layout().track_list, "track_list").center();
     a.hover(center);
     a.lines(-1.0, CTRL);
-    assert_eq!(a.app().viewport().pixels_per_second, 200.0);
-    assert_eq!(a.app().viewport().start_sec, Seconds(2.5));
+    assert_close(
+        a.app().viewport().pixels_per_second,
+        118.9207115002721,
+        "拡大率",
+    );
+    assert_close(
+        a.app().viewport().start_sec.0,
+        0.7955179237314276,
+        "表示開始時刻",
+    );
 
     // (b) トラック一覧の上で Shift + 手前に 1 段
     let mut b = Fixture::new("u20b");
@@ -1967,8 +1990,16 @@ fn u20_wheel_areas_and_modifiers() {
     let pos = d.lanes_pos(250.0, 10.0);
     d.hover(pos);
     d.lines(-1.0, CTRL_SHIFT);
-    assert_eq!(d.app().viewport().pixels_per_second, 200.0);
-    assert_eq!(d.app().viewport().start_sec, Seconds(1.25));
+    assert_close(
+        d.app().viewport().pixels_per_second,
+        118.9207115002721,
+        "拡大率",
+    );
+    assert_close(
+        d.app().viewport().start_sec.0,
+        0.3977589618657138,
+        "表示開始時刻",
+    );
 
     // (e) Ctrl + 行単位 2.0 (奥向き) を 1 回
     let mut e = Fixture::new("u20e");
@@ -1977,10 +2008,18 @@ fn u20_wheel_areas_and_modifiers() {
     let pos = e.lanes_pos(250.0, 10.0);
     e.hover(pos);
     e.lines(-2.0, CTRL);
-    assert_eq!(e.app().viewport().pixels_per_second, 400.0);
-    assert_eq!(e.app().viewport().start_sec, Seconds(1.875));
+    assert_close(
+        e.app().viewport().pixels_per_second,
+        141.4213562373095,
+        "拡大率",
+    );
+    assert_close(
+        e.app().viewport().start_sec.0,
+        0.7322330470336313,
+        "表示開始時刻",
+    );
 
-    // (f) 拡大率を 32768 にしてから同じことをする (2 段目は上限ちょうどのまま)
+    // (f) 拡大率を 32768 にしてから、上限を超える段数 (奥へ 8 段 = 4 倍) を回す
     let mut f = Fixture::new("u20f");
     f.load_long_tracks(10);
     f.calibrate_default(Some(1000.0));
@@ -1992,7 +2031,7 @@ fn u20_wheel_areas_and_modifiers() {
     assert_eq!(f.app().viewport().pixels_per_second, 32768.0);
     let pos = f.lanes_pos(250.0, 10.0);
     f.hover(pos);
-    f.lines(-2.0, CTRL);
+    f.lines(-8.0, CTRL);
     assert_eq!(f.app().viewport().pixels_per_second, 65536.0);
 }
 
@@ -2112,10 +2151,10 @@ fn v8_b_the_ruler_the_waveform_and_the_playhead_use_the_same_x_when_zoomed() {
         .write("peak.wav", &silent_wav(20, &[(16000, 16384)]));
     fixture.load(&path);
     fixture.calibrate_default(Some(1000.0));
-    // 拡大率 200、表示開始時刻 1.25 にする (Ctrl+ホイールで x = 250 を固定)
+    // 拡大率 200、表示開始時刻 1.25 にする (Ctrl+ホイールの奥へ 4 段 = 2 倍で x = 250 を固定)
     let pos = fixture.lanes_pos(250.0, 10.0);
     fixture.hover(pos);
-    fixture.lines(-1.0, CTRL);
+    fixture.lines(-4.0, CTRL);
     assert_eq!(fixture.app().viewport().pixels_per_second, 200.0);
     assert_eq!(fixture.app().viewport().start_sec, Seconds(1.25));
     let pos = fixture.ruler_pos(150.0);

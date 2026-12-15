@@ -178,30 +178,37 @@ impl TimelineState {
         self.wheel.feed(modifiers, delta)
     }
 
-    /// 横の操作のホイール (`Shift` は横のスクロール、`Ctrl` は拡大・縮小)。 `notches` は `feed_wheel` が返した段数
-    /// (0 でない)。 `pointer_x` はポインターの位置のタイムラインの左端からの x。 `None` なら表示幅の中央を固定点にする。
-    /// 修飾キーが `Shift` と `Ctrl` 以外なら何もしない。
-    pub fn on_time_wheel(
+    /// 横のスクロールの 1 段 (表示している時間の 10%)。 `notches` は後ろの時刻へ動かす向きが正。
+    pub fn scroll_time_by_notches(&mut self, notches: i32, project_len_sec: Seconds) {
+        self.viewport.scroll_by_notches(notches, project_len_sec);
+    }
+
+    /// 横ホイール (水平成分) のイベント。 `delta` は後ろの時刻へ動かす向きが正。 修飾キーに依らず、横にスクロールする。
+    /// 端数は縦とは別に持ち越す。
+    pub fn on_horizontal_wheel(&mut self, delta: WheelDelta, project_len_sec: Seconds) {
+        let notches = self.wheel.feed_horizontal(delta);
+        if notches != 0 {
+            self.scroll_time_by_notches(notches, project_len_sec);
+        }
+    }
+
+    /// Ctrl+ホイール。 `delta` は手前 (下) が正で、奥へ回すと拡大する。 端数は持ち越さず、実数の段数
+    /// (`WheelDelta::notches`) でそのまま拡大・縮小する (`TimeAxis::zoom_by_steps_at`)。 `pointer_x` はポインターの位置の
+    /// タイムラインの左端からの x。 `None` なら表示幅の中央を固定点にする。
+    pub fn zoom_by_wheel(
         &mut self,
-        modifiers: WheelModifiers,
-        notches: i32,
+        delta: WheelDelta,
         pointer_x: Option<f64>,
         project_len_sec: Seconds,
     ) {
-        match modifiers {
-            WheelModifiers::Shift => self.viewport.scroll_by_notches(notches, project_len_sec),
-            WheelModifiers::Ctrl => {
-                let x = pointer_x.unwrap_or_else(|| self.viewport.center_x());
-                self.viewport
-                    .zoom_by_notches_at(x, notches, project_len_sec);
-            }
-            WheelModifiers::None | WheelModifiers::Alt => {}
-        }
+        let x = pointer_x.unwrap_or_else(|| self.viewport.center_x());
+        self.viewport
+            .zoom_by_steps_at(x, delta.notches(), project_len_sec);
     }
 
     /// タイムラインとトラック一覧の上のホイールのイベント。 `toward_user` は手前 (下) を正にした変化量。
     /// `pointer_x` はポインターがタイムラインの上にあるときのタイムラインの左端からの x (トラック一覧の上などでは
-    /// `None`)。 `modifiers` に `Alt` は来ない (呼ぶ側が Alt を落とす)。
+    /// `None`)。 `modifiers` に `Alt` は来ない (呼ぶ側が Alt を落とす)。 `Ctrl` は端数を数えずに拡大・縮小する。
     pub fn on_wheel(
         &mut self,
         modifiers: WheelModifiers,
@@ -210,15 +217,18 @@ impl TimelineState {
         lanes: usize,
         project_len_sec: Seconds,
     ) {
+        if modifiers == WheelModifiers::Ctrl {
+            self.zoom_by_wheel(delta, pointer_x, project_len_sec);
+            return;
+        }
         let notches = self.feed_wheel(modifiers, delta);
         if notches == 0 {
             return;
         }
         match modifiers {
             WheelModifiers::None => self.lane_axis.scroll_by_notches(notches, lanes),
-            WheelModifiers::Shift | WheelModifiers::Ctrl | WheelModifiers::Alt => {
-                self.on_time_wheel(modifiers, notches, pointer_x, project_len_sec);
-            }
+            WheelModifiers::Shift => self.scroll_time_by_notches(notches, project_len_sec),
+            WheelModifiers::Ctrl | WheelModifiers::Alt => {}
         }
     }
 
