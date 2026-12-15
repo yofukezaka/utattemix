@@ -448,7 +448,10 @@ fn gc5_apply_counts_and_replaces_with_the_new_strength() {
     let mut fixture = two_track_fixture("gc5");
     let history = fixture.history();
     let counts = fixture.counts();
-    assert_eq!((counts.targets, counts.non_targets), (4, 3));
+    assert_eq!(
+        (counts.notes - counts.hand_edited, counts.hand_edited),
+        (4, 3)
+    );
 
     // 強い (補正率 1.0)
     fixture.press_step("強い");
@@ -523,7 +526,7 @@ fn gc5_apply_is_disabled_without_notes() {
 
     // 解析結果はあるが音符が 0 個
     let fixture = Fixture::correction_fixture("gc5-zero", &[plain(&[])]);
-    assert_eq!(fixture.counts().targets + fixture.counts().non_targets, 0);
+    assert_eq!(fixture.counts().notes, 0);
     assert!(!fixture.step_button_enabled(APPLY));
 
     // 音符が 1 個: 有効
@@ -532,7 +535,7 @@ fn gc5_apply_is_disabled_without_notes() {
 
     // 手で直した音符が 1 個だけでも有効 (対象は 0 個)
     let fixture = Fixture::correction_fixture("gc5-hand-only", &[plain(&[Kind::HandPitch])]);
-    assert_eq!(fixture.counts().targets, 0);
+    assert_eq!(fixture.counts().notes - fixture.counts().hand_edited, 0);
     assert!(fixture.step_button_enabled(APPLY));
 }
 
@@ -568,9 +571,9 @@ fn gc6_clear_enabled_conditions_and_text() {
         (
             "描いたカーブの音符だけが値を持つ",
             with_auto(&[Kind::Curve]),
-            0,
+            1,
             false,
-            false,
+            true,
         ),
         (
             "値は 0 個で記録がある",
@@ -587,6 +590,15 @@ fn gc6_clear_enabled_conditions_and_text() {
                 .session_mut()
                 .apply(Command::ApplyPitchCorrection { amount: 1.0 });
             assert!(applied, "{name}: 補正の記録を置く");
+            // 補正はすべての音符に値を書くので、音符の補正を消して、値が 0 個で記録だけが残る状態にする
+            let track = fixture.track_id(0);
+            let cleared = fixture
+                .session_mut()
+                .apply(Command::ClearPitchCorrectionOfNotes {
+                    track,
+                    notes: [NoteId(1)].into_iter().collect(),
+                });
+            assert!(cleared, "{name}: 音符の補正の値を消す");
             fixture.harness.run();
         }
         assert_eq!(
@@ -635,7 +647,7 @@ fn gc6_clear_does_not_count_hand_edited_notes_that_lose_their_value() {
             (Kind::Muted, true),
         ]],
     );
-    assert_eq!(fixture.counts().targets_with_auto, 1);
+    assert_eq!(fixture.counts().clearable, 1);
     fixture.press_step(CLEAR);
     assert_eq!(
         fixture.step_sentences(),
@@ -753,7 +765,11 @@ fn gc7_reanalyzing_shows_the_notice_until_applied_cleared_or_undone() {
     fixture.load(&path);
     fixture.choose_notes();
     fixture.wait_jobs();
-    assert_eq!(fixture.counts().targets, 2, "2 つの音符に分けた");
+    assert_eq!(
+        fixture.counts().notes - fixture.counts().hand_edited,
+        2,
+        "2 つの音符に分けた"
+    );
 
     // 補正してから解析し直すと、補正の値が消えて、知らせが出る。 結果の行は残る
     fixture.press_step(APPLY);
@@ -1476,7 +1492,7 @@ fn gc9_button_enabled_conditions() {
             with_auto(&[Kind::Curve]),
             vec![1],
             true,
-            false,
+            true,
         ),
         (
             "補正の値のない音符だけ (手で直した音符)",

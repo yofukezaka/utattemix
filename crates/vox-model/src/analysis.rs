@@ -157,13 +157,8 @@ impl Note {
             || self.muted
     }
 
-    /// お手本なしのピッチ補正の対象か。 `center.manual` が `None`、`curve_override` が `None`、`muted` が偽なら真。
-    /// 揺れ・ドリフトの倍率だけを手で直した音符と、`boundaries_edited` だけが真の音符も対象とする。
-    pub fn is_pitch_correction_target(&self) -> bool {
-        self.center.manual.is_none() && self.curve_override.is_none() && !self.muted
-    }
-
-    /// 補正の値を消す操作で `center.auto` を残す音符か。 `curve_override` が値を持つなら真。
+    /// 解析し直し (`ApplyAnalysis`) で補正の値 (`center.auto`) を残す音符か。 `curve_override` が値を持つなら真。
+    /// お手本なしのピッチ補正の取り消しはすべての音符の値を消すので、この関数を使わない。
     pub fn keeps_pitch_correction_on_clear(&self) -> bool {
         self.curve_override.is_some()
     }
@@ -1323,61 +1318,6 @@ mod tests {
             ..auto_only
         };
         assert!(muted.has_manual_edit());
-    }
-
-    #[test]
-    fn pitch_correction_target_excludes_manual_curve_and_muted() {
-        // 手の値のない音符は対象 (auto があっても対象)
-        assert!(note1().is_pitch_correction_target());
-        let with_auto = Note {
-            center: Layered {
-                auto: Some(Cents(6950.0)),
-                ..note1().center
-            },
-            ..note1()
-        };
-        assert!(with_auto.is_pitch_correction_target());
-        // 手で音高を直した・描いたカーブ・無音は対象外
-        let manual = Note {
-            center: Layered {
-                manual: Some(Cents(7000.0)),
-                ..note1().center
-            },
-            ..note1()
-        };
-        assert!(!manual.is_pitch_correction_target(), "center.manual あり");
-        let curve = Note {
-            curve_override: Some(sample_curve()),
-            ..note1()
-        };
-        assert!(!curve.is_pitch_correction_target(), "curve_override あり");
-        let muted = Note {
-            muted: true,
-            ..note1()
-        };
-        assert!(!muted.is_pitch_correction_target(), "muted");
-        // 揺れの倍率だけ・境界の印だけの音符は対象
-        let modulation_only = Note {
-            modulation_scale: Layered {
-                manual: Some(0.5),
-                ..layered(1.0)
-            },
-            ..note1()
-        };
-        assert!(modulation_only.is_pitch_correction_target());
-        let drift_only = Note {
-            drift_scale: Layered {
-                manual: Some(0.5),
-                ..layered(1.0)
-            },
-            ..note1()
-        };
-        assert!(drift_only.is_pitch_correction_target());
-        let boundaries_only = Note {
-            boundaries_edited: true,
-            ..note1()
-        };
-        assert!(boundaries_only.is_pitch_correction_target());
     }
 
     #[test]

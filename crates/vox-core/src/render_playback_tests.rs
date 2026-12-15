@@ -3017,7 +3017,7 @@ fn pc15_apply_while_playing_switches_per_phrase() {
 }
 
 #[test]
-fn pc18_clear_keeps_manual_curve_and_muted_output() {
+fn pc18_clear_keeps_manual_pitch_and_muted_output() {
     let tmp = TempDir::new("render-playback");
     let mut rig = correction_rig(&tmp);
     let track = rig.loaded.track;
@@ -3063,8 +3063,8 @@ fn pc18_clear_keeps_manual_curve_and_muted_output() {
     let before = rig.loaded.play_from_the_start(100, 0);
     let started = rig.started();
 
-    // 補正を消す。 手で直した音符 (1・2) と描いたカーブを持つ音符 (3・4) のフレーズは変わらず、ジョブも出ない。
-    // 出るジョブは C の 1 つだけ (音符 5・6 の補正の値が消える)
+    // 補正を消す。 手で音高を直した音符 (1・2) のフレーズは変わらず、ジョブも出ない (`center.manual` が残る)。
+    // 出るジョブは B と C の 2 つ (描いたカーブを持つ音符 3・4 と、無音の音符 5・6 の補正の値が消える。 f080)
     assert!(rig.loaded.session.apply(Command::ClearPitchCorrection));
     let autos: Vec<Option<f64>> = document_notes(&rig)
         .iter()
@@ -3072,10 +3072,10 @@ fn pc18_clear_keeps_manual_curve_and_muted_output() {
         .collect();
     assert_eq!(
         autos,
-        vec![None, None, Some(5_800.0), Some(5_700.0), None, None],
-        "描いたカーブを持つ音符 (3・4) の補正の値だけが残る"
+        vec![None; 6],
+        "描いたカーブを持つ音符 (3・4) の補正の値も消える"
     );
-    assert_eq!(rig.started(), started + 1, "C のジョブだけが出る");
+    assert_eq!(rig.started(), started + 2, "B と C のジョブが出る");
     rig.wait_jobs_finished();
     assert_eq!(
         rendered_ranges(&rig.column()),
@@ -3085,25 +3085,31 @@ fn pc18_clear_keeps_manual_curve_and_muted_output() {
     let keys_after = render_keys(&document_phrases(&rig));
     let after = rig.loaded.play_from_the_start(100, 0);
 
-    // A と B のキャッシュキーは変わらず、出力 (C の前まで) はビット単位で同じ
+    // A のキャッシュキーは変わらず、出力 (B の前まで) はビット単位で同じ
     assert_eq!(keys_before[0], keys_after[0], "A のキャッシュキー");
-    assert_eq!(keys_before[1], keys_after[1], "B のキャッシュキー");
+    assert_ne!(
+        keys_before[1], keys_after[1],
+        "前提: B のキャッシュキーは変わる"
+    );
     assert_ne!(
         keys_before[2], keys_after[2],
         "前提: C のキャッシュキーは変わる"
     );
-    let c_start = C_RANGE.start.0 as usize;
-    assert_differs(&before.left[..c_start], &rig.samples[..c_start]);
+    let b_start = B_RANGE.start.0 as usize;
+    assert_differs(&before.left[..b_start], &rig.samples[..b_start]);
     assert_bit_identical(
-        &after.left[..c_start],
-        &before.left[..c_start],
-        "A と B の出力 (左)",
+        &after.left[..b_start],
+        &before.left[..b_start],
+        "A の出力 (左)",
     );
     assert_bit_identical(
-        &after.right[..c_start],
-        &before.right[..c_start],
-        "A と B の出力 (右)",
+        &after.right[..b_start],
+        &before.right[..b_start],
+        "A の出力 (右)",
     );
+    // 前提: B の中の、描いたカーブを持つ音符の出力は、補正の値が消えると中心音高が解析値に戻るので変わる
+    let b_end = C_RANGE.start.0 as usize;
+    assert_differs(&before.left[b_start..b_end], &after.left[b_start..b_end]);
     // 前提: C の中の補正の値だけを持つ音符 6 の出力は、補正を消すと変わる
     assert_differs(&before.left[38_640..43_200], &after.left[38_640..43_200]);
 

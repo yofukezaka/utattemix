@@ -154,17 +154,20 @@ pub enum Command {
     SetKey {
         key: Option<MusicalKey>,
     },
-    /// お手本なしのピッチ補正。 解析結果を持つすべての歌ってみたボーカルのトラックの、対象の音符
-    /// (`Note::is_pitch_correction_target`) の `center.auto` を、ドキュメントのキーと `amount` で求めた値にする。
+    /// お手本なしのピッチ補正。 解析結果を持つすべての歌ってみたボーカルのトラックの、範囲のすべての音符の `center.auto` を、
+    /// ドキュメントのキーと `amount` で求めた値にする。 手で直した音符 (`Note::is_hand_edited`) は、補正の保留の印
+    /// (`Note::pitch_correction_held`) か `center.manual` で画面と音を保つ。 `center.manual` も印も持たず `center.auto` を持つ
+    /// 手で直した音符 (前の補正の後に手を入れた音符) は、書き換える直前の有効な中心音高を `center.manual` に固定してから書く。
     /// 補正の記録を {今のキー、`reanalyzed` = 偽} にする。 `amount` は 0.0 以上 1.0 以下に寄せ、有限でなければ何も変えない。
     /// 解析結果を持ち 1 つ以上の音符を持つ歌ってみたボーカルのトラックがなければ、何も変えない。
     ApplyPitchCorrection {
         amount: f64,
     },
-    /// すべての歌ってみたボーカルのトラックの、描いたカーブを持たない音符の `center.auto` を `None` にする
-    /// (`Note::keeps_pitch_correction_on_clear` が真の音符は残す)。 補正の記録を `None` にする。
+    /// すべての歌ってみたボーカルのトラックの、すべての音符 (描いたカーブを持つ音符を含む) の `center.auto` を `None` にし、
+    /// 補正の保留の印を外す。 `center.manual` は残す。 補正の記録を `None` にする。
     ClearPitchCorrection,
-    /// トラック `track` の `notes` のうち、対象の音符の `center.auto` を、ドキュメントのキーと `amount` で求めた値にする。
+    /// トラック `track` の `notes` の `center.auto` を、ドキュメントのキーと `amount` で求めた値にする (印と `center.manual` の決め方は
+    /// `ApplyPitchCorrection` と同じ)。
     /// 補正の記録が `None` なら {今のキー、偽} にし、あれば変えない。 `amount` は 0.0 以上 1.0 以下に寄せ、有限でなければ何も変えない。
     /// `notes` が空、ドキュメントにない音符を含む、トラックが歌ってみたボーカルでないか解析結果がないときは、何も変えない。
     ApplyPitchCorrectionToNotes {
@@ -172,7 +175,8 @@ pub enum Command {
         notes: BTreeSet<NoteId>,
         amount: f64,
     },
-    /// トラック `track` の `notes` のうち、描いたカーブを持たない音符の `center.auto` を `None` にする。 補正の記録は変えない。
+    /// トラック `track` の `notes` の `center.auto` を `None` にし、補正の保留の印を外す (描いたカーブを持つ音符を含む。
+    /// `center.manual` は残す)。 補正の記録は変えない。
     /// `notes` が空、ドキュメントにない音符を含む、トラックが歌ってみたボーカルでないか解析結果がないときは、何も変えない。
     ClearPitchCorrectionOfNotes {
         track: TrackId,

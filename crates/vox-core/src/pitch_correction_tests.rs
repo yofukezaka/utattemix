@@ -9,9 +9,9 @@ use vox_model::{CurveOverride, CurveSpan};
 use crate::test_support::{TempDir, config, key_of, load_and_wait, registry_with};
 use crate::{
     AnalysisHash, AutoPitchRecord, Cents, Command, Document, FrameCount, KeyMode, Layered,
-    MusicalKey, Note, NoteId, OutputSpan, Phrase, PitchCorrectionCounts, Session, SourceFrame,
-    SourceHash, SourceRange, TimingLayers, TrackFrame, TrackId, TrackRole, VocalAnalysis,
-    pitch_correction_counts,
+    MusicalKey, Note, NoteId, NoteScaleKind, OutputSpan, Phrase, PitchCorrectionCounts, Session,
+    SourceFrame, SourceHash, SourceRange, TimingLayers, TrackFrame, TrackId, TrackRole,
+    VocalAnalysis, pitch_correction_counts,
 };
 use vox_testkit::wav_pcm16;
 
@@ -95,6 +95,18 @@ fn manual(mut note: Note, value: f64) -> Note {
 
 fn muted(mut note: Note) -> Note {
     note.muted = true;
+    note
+}
+
+/// 補正の保留の印を付けた音符。
+fn held(mut note: Note) -> Note {
+    note.pitch_correction_held = true;
+    note
+}
+
+/// 揺れの倍率だけを 50% に手で直した音符。
+fn modulated(mut note: Note) -> Note {
+    note.modulation_scale.manual = Some(0.5);
     note
 }
 
@@ -357,39 +369,45 @@ fn pc4_doc(source: SourceHash) -> Document {
 }
 
 #[test]
-fn apply_pitch_correction_writes_targets_only() {
+fn apply_pitch_correction_writes_every_note() {
     let doc = pc4_doc(hash(1));
     let new = applied(&apply_all(0.5), &doc);
 
-    // 対象の音符だけに、C 長調の目標 (6040 -> 6000、6140 -> 6200) への 0.5 の値が入る。 ほかの値は変わらない
-    let expect = |doc: &Document, track: TrackId, id: u64, auto: Option<f64>| {
+    // すべての音符に、C 長調の目標 (6040 -> 6000、6140 -> 6200) への 0.5 の値が入る。 手で直した音符は、印か `center.manual` で
+    // 画面と音を保つ (印と `center.manual` は `five_rows` のテストで確かめる)。 ほかの値は変わらない
+    let expect = |track: TrackId, id: u64, edit: &dyn Fn(Note) -> Note| {
         assert_eq!(
             note_of(&new, track, id),
-            with_auto(note_of(doc, track, id), auto),
+            edit(note_of(&doc, track, id)),
             "トラック {track:?} の音符 {id}"
         );
     };
-    expect(&doc, T1, 1, Some(6020.0));
-    expect(&doc, T1, 2, Some(6170.0));
-    expect(&doc, T1, 3, Some(5000.0));
-    expect(&doc, T1, 4, Some(5100.0));
-    expect(&doc, T1, 5, Some(5200.0));
-    expect(&doc, T1, 6, None);
-    expect(&doc, T1, 7, Some(6020.0));
-    expect(&doc, T2, 11, Some(6020.0));
-    expect(&doc, T2, 12, Some(6170.0));
-    expect(&doc, T2, 13, Some(5000.0));
+    let plain = |auto: f64| move |note: Note| with_auto(note, Some(auto));
+    expect(T1, 1, &plain(6020.0));
+    // 揺れの倍率だけを手で直した音符は、手で直した音符なので印が付く
+    expect(T1, 2, &|note| held(with_auto(note, Some(6170.0))));
+    // `center.manual` を持つ音符は、値だけを書き換える
+    expect(T1, 3, &plain(6020.0));
+    // 前の補正の後に手を入れた音符は、直前の有効な中心音高 (前の `center.auto`) を `center.manual` に固定する
+    expect(T1, 4, &|note| with_auto(manual(note, 5100.0), Some(6020.0)));
+    expect(T1, 5, &|note| with_auto(manual(note, 5200.0), Some(6020.0)));
+    expect(T1, 6, &plain(6020.0));
+    expect(T1, 7, &plain(6020.0));
+    expect(T2, 11, &plain(6020.0));
+    expect(T2, 12, &plain(6170.0));
+    expect(T2, 13, &plain(6020.0));
 
-    // 変わらないフレーズ・解析のないトラック・歌ってみたボーカルでないトラックは `Arc` を共有する
+    // 解析のないトラック・歌ってみたボーカルでないトラックは `Arc` を共有する。 どのフレーズも音符が変わる
     let old1 = phrase_arcs(&doc, T1);
     let new1 = phrase_arcs(&new, T1);
-    assert!(!Arc::ptr_eq(&old1[0], &new1[0]));
-    assert!(Arc::ptr_eq(&old1[1], &new1[1]));
-    assert!(!Arc::ptr_eq(&old1[2], &new1[2]));
+    for index in 0..3 {
+        assert!(!Arc::ptr_eq(&old1[index], &new1[index]), "フレーズ {index}");
+    }
     let old2 = phrase_arcs(&doc, T2);
     let new2 = phrase_arcs(&new, T2);
-    assert!(!Arc::ptr_eq(&old2[0], &new2[0]));
-    assert!(Arc::ptr_eq(&old2[1], &new2[1]));
+    for index in 0..2 {
+        assert!(!Arc::ptr_eq(&old2[index], &new2[index]), "フレーズ {index}");
+    }
     assert!(
         Arc::ptr_eq(&doc.tracks()[2], &new.tracks()[2]),
         "解析のないトラック"
@@ -454,15 +472,17 @@ fn apply_pitch_correction_without_targets_is_none() {
 }
 
 #[test]
-fn the_record_is_written_even_when_no_note_is_a_target() {
-    // 対象の音符がなくても、解析と音符があれば適用した記録を残す (記録が変わるので、ドキュメントが変わる)
+fn the_record_and_the_value_are_written_when_every_note_is_hand_edited() {
+    // 手で直した音符だけでも、補正の値と適用した記録を書く
     let doc = build_doc(
         hash(1),
         vec![cover(vec![vec![manual(note(1, 6040.0), 6050.0)]])],
     );
     let new = applied(&apply_all(0.5), &doc);
     assert_eq!(new.auto_pitch(), record(None, false));
-    assert!(Arc::ptr_eq(&doc.tracks()[0], &new.tracks()[0]));
+    assert_eq!(auto_of(&new, T1, 1), Some(6020.0));
+    assert_eq!(note_of(&new, T1, 1).center.manual, Some(Cents(6050.0)));
+    assert!(!Arc::ptr_eq(&doc.tracks()[0], &new.tracks()[0]));
     rejected(&apply_all(0.5), &new);
 }
 
@@ -502,12 +522,12 @@ fn six_kinds(first_id: u64) -> Vec<Note> {
     ]
 }
 
-/// 描いたカーブを持つ音符だけのフレーズ (補正を消しても変わらない)。 音符の識別子は `id`。
+/// 描いたカーブを持つ音符だけのフレーズ (補正の値を持つ)。 音符の識別子は `id`。
 fn curved_only_phrase(id: u64) -> Vec<Note> {
     vec![with_auto(curved(note(id, 6040.0)), Some(6020.0))]
 }
 
-/// 各トラックは、6 種の音符のフレーズと、変わらないフレーズ (識別子 7 と 17) を持つ。
+/// 各トラックは、6 種の音符のフレーズと、描いたカーブを持つ音符だけのフレーズ (識別子 7 と 17) を持つ。
 fn pc6_doc(source: SourceHash, tracks: usize) -> Document {
     let mut specs = vec![cover(vec![six_kinds(1), curved_only_phrase(7)])];
     if tracks == 2 {
@@ -517,44 +537,25 @@ fn pc6_doc(source: SourceHash, tracks: usize) -> Document {
 }
 
 #[test]
-fn clear_pitch_correction_keeps_only_curved_notes() {
+fn clear_pitch_correction_removes_every_value_including_curved_notes() {
     for tracks in [1, 2] {
         let doc = pc6_doc(hash(1), tracks);
         let new = applied(&Command::ClearPitchCorrection, &doc);
         let ids: Vec<(TrackId, u64)> = if tracks == 1 {
-            (1..=6).map(|id| (T1, id)).collect()
+            (1..=7).map(|id| (T1, id)).collect()
         } else {
-            (1..=6)
+            (1..=7)
                 .map(|id| (T1, id))
-                .chain((11..=16).map(|id| (T2, id)))
+                .chain((11..=17).map(|id| (T2, id)))
                 .collect()
         };
+        // 描いたカーブを持つ音符の値も消え、`center.manual` は残る
         for (track, id) in ids {
             let old = note_of(&doc, track, id);
-            let expected_auto = if old.curve_override.is_some() {
-                Some(6020.0)
-            } else {
-                None
-            };
             assert_eq!(
                 note_of(&new, track, id),
-                with_auto(old, expected_auto),
+                with_auto(old, None),
                 "トラック {track:?} の音符 {id}"
-            );
-        }
-        // 描いたカーブを持つ音符だけのフレーズは変わらず、`Arc` を共有する
-        let unchanged = if tracks == 1 {
-            vec![(T1, 1)]
-        } else {
-            vec![(T1, 1), (T2, 1)]
-        };
-        for (track, phrase_index) in unchanged {
-            assert!(
-                Arc::ptr_eq(
-                    &phrase_arcs(&doc, track)[phrase_index],
-                    &phrase_arcs(&new, track)[phrase_index]
-                ),
-                "トラック {track:?} の変わらないフレーズ"
             );
         }
         assert_eq!(new.auto_pitch(), None);
@@ -577,7 +578,7 @@ fn clear_pitch_correction_without_clearable_values_or_record_is_none() {
     // 補正の値がない
     rejected(&Command::ClearPitchCorrection, &one_track_doc(None));
     rejected(&Command::ClearPitchCorrection, &Document::new());
-    // 描いたカーブを持つ音符の補正の値だけで、記録がない
+    // 描いたカーブを持つ音符の補正の値は、記録がなくても消せる
     let curved_only = build_doc(
         hash(1),
         vec![cover(vec![vec![with_auto(
@@ -585,7 +586,9 @@ fn clear_pitch_correction_without_clearable_values_or_record_is_none() {
             Some(6020.0),
         )]])],
     );
-    rejected(&Command::ClearPitchCorrection, &curved_only);
+    let new = applied(&Command::ClearPitchCorrection, &curved_only);
+    assert_eq!(auto_of(&new, T1, 1), None);
+    rejected(&Command::ClearPitchCorrection, &new);
     // 記録だけがあれば、記録を消す (トラックは変えない)
     let record_only = one_track_doc(None).with_auto_pitch(record(None, true));
     let new = applied(&Command::ClearPitchCorrection, &record_only);
@@ -614,22 +617,29 @@ fn notes_variant_changes_only_the_selection() {
     assert_cents(auto_of(&all, T1, 1), 6008.0, "全体 1");
     assert_cents(auto_of(&all, T1, 2), 6188.0, "全体 2");
 
-    // 2 つ (と、対象でない音符 2 つ) を選んで別の補正率にする。 選んだ対象の 2 つだけが変わる
-    let some_notes = applied(&apply_notes(T1, &[1, 2, 4, 5], 0.3), &all);
+    // 手で直した音符も補正の値を持つ
+    assert_cents(auto_of(&all, T1, 4), 6008.0, "全体 4");
+    assert_cents(auto_of(&all, T1, 5), 6008.0, "全体 5");
+
+    // 3 つ (手で直した音符を含む) を選んで別の補正率にする。 選んだ 3 つだけが変わる
+    let some_notes = applied(&apply_notes(T1, &[1, 2, 4], 0.3), &all);
     assert_cents(auto_of(&some_notes, T1, 1), 6028.0, "選んだ 1");
     assert_cents(auto_of(&some_notes, T1, 2), 6158.0, "選んだ 2");
+    assert_cents(auto_of(&some_notes, T1, 4), 6028.0, "選んだ 4");
+    assert_eq!(
+        note_of(&some_notes, T1, 4).center.manual,
+        Some(Cents(6050.0)),
+        "手で直した音高は変わらない"
+    );
     assert_eq!(note_of(&some_notes, T1, 3), note_of(&all, T1, 3));
-    assert_eq!(note_of(&some_notes, T1, 4), note_of(&all, T1, 4));
     assert_eq!(note_of(&some_notes, T1, 5), note_of(&all, T1, 5));
-    assert_eq!(auto_of(&some_notes, T1, 4), None);
-    assert_eq!(auto_of(&some_notes, T1, 5), None);
     // 変わらないフレーズは `Arc` を共有する
     assert!(Arc::ptr_eq(
         &phrase_arcs(&all, T1)[1],
         &phrase_arcs(&some_notes, T1)[1]
     ));
 
-    // 全体を同じ補正率でかけ直すと、2 つも元の値に戻る
+    // 全体を同じ補正率でかけ直すと、選んだ音符も元の値に戻る
     let again = applied(&apply_all(0.8), &some_notes);
     assert_eq!(track_notes(&again, T1), track_notes(&all, T1));
 }
@@ -650,7 +660,7 @@ fn notes_variant_writes_the_record_only_when_there_is_none() {
 }
 
 #[test]
-fn clear_of_notes_removes_only_the_selected_notes_without_a_curve() {
+fn clear_of_notes_removes_the_selected_notes_including_curved_ones() {
     let mut notes = six_kinds(1);
     notes.push(with_auto(note(7, 6040.0), Some(6020.0)));
     // 選んでいない音符だけのフレーズ (補正の値を持つが、消す対象ではない)
@@ -663,16 +673,19 @@ fn clear_of_notes_removes_only_the_selected_notes_without_a_curve() {
         "選んでいない音符だけのフレーズは変わらない"
     );
     assert_eq!(auto_of(&new, T1, 8), Some(6020.0));
-    for id in 1..=3 {
+    // 描いたカーブを持つ音符の値も消え、`center.manual` は残る
+    for id in 1..=6 {
         assert_eq!(
             note_of(&new, T1, id),
             with_auto(note_of(&doc, T1, id), None),
             "音符 {id}"
         );
     }
-    for id in 4..=7 {
-        assert_eq!(note_of(&new, T1, id), note_of(&doc, T1, id), "音符 {id}");
-    }
+    assert_eq!(
+        note_of(&new, T1, 7),
+        note_of(&doc, T1, 7),
+        "選んでいない音符"
+    );
     // 記録は変えない
     assert_eq!(new.auto_pitch(), record(Some(c_major()), true));
     // もう一度は変わらない
@@ -766,10 +779,14 @@ fn manual_edit_and_reset_follow_auto() {
     assert_eq!(effective(&moved, 1), Cents(6045.0));
     assert_eq!(auto_of(&moved, T1, 1), Some(6020.0));
     assert_eq!(effective(&moved, 2), Cents(6050.0));
-    assert_eq!(auto_of(&moved, T1, 2), Some(6100.0));
+    // 描いたカーブを持つ音符も補正の値を書き換える (前の高さ 6100 は手で動かして `center.manual` の 6050 になった)
+    assert_eq!(auto_of(&moved, T1, 2), Some(6020.0));
 
-    // 動かした後のかけ直しでは、その音符の `auto` は変わらない
-    assert_eq!(apply_all(1.0).apply_to(&moved, &reg.registry), None);
+    // 動かした後のかけ直しは、`auto` を書き換えるが、手で動かした有効値は変えない
+    let reapplied = apply(apply_all(1.0), &moved);
+    assert_eq!(auto_of(&reapplied, T1, 1), Some(6000.0));
+    assert_eq!(effective(&reapplied, 1), Cents(6045.0));
+    assert_eq!(effective(&reapplied, 2), Cents(6050.0));
 
     // 手の値を消すと、有効値は `auto` に戻る
     let reset = Command::ResetNoteCenters {
@@ -778,16 +795,16 @@ fn manual_edit_and_reset_follow_auto() {
     };
     let back = apply(reset.clone(), &moved);
     assert_eq!(effective(&back, 1), Cents(6020.0));
-    assert_eq!(effective(&back, 2), Cents(6100.0));
+    assert_eq!(effective(&back, 2), Cents(6020.0));
 
-    // 動かした後に補正を消してから手の値を消すと、描いたカーブを持たない音符は解析値、持つ音符は `auto`
+    // 動かした後に補正を消してから手の値を消すと、描いたカーブを持つ音符も含めて解析値
     let cleared = apply(Command::ClearPitchCorrection, &moved);
     assert_eq!(auto_of(&cleared, T1, 1), None);
     assert_eq!(effective(&cleared, 1), Cents(6045.0));
-    assert_eq!(auto_of(&cleared, T1, 2), Some(6100.0));
+    assert_eq!(auto_of(&cleared, T1, 2), None);
     let reset_after_clear = apply(reset, &cleared);
     assert_eq!(effective(&reset_after_clear, 1), Cents(6040.0));
-    assert_eq!(effective(&reset_after_clear, 2), Cents(6100.0));
+    assert_eq!(effective(&reset_after_clear, 2), Cents(6040.0));
 }
 
 // ---- PC10: 分割と結合 ----
@@ -872,12 +889,12 @@ fn split_and_merge_carry_auto() {
 fn counts_of_a_hand_built_document() {
     let track1 = vec![
         vec![
-            note(1, 6040.0),                                          // 対象・補正の値なし
-            with_auto(note(2, 6040.0), Some(6020.0)),                 // 対象・補正の値あり
+            note(1, 6040.0),                          // 手で直していない・補正の値なし
+            with_auto(note(2, 6040.0), Some(6020.0)), // 手で直していない・補正の値あり
             with_auto(manual(note(3, 6040.0), 6050.0), Some(6020.0)), // 手で直した・補正の値あり
-            with_auto(muted(note(4, 6040.0)), Some(6020.0)),          // 無音・補正の値あり
-            with_auto(curved(note(5, 6040.0)), Some(6020.0)),         // 描いたカーブ・補正の値あり
-            curved(manual(note(6, 6040.0), 6050.0)), // 手で直し描いたカーブ・補正の値なし
+            held(with_auto(muted(note(4, 6040.0)), Some(6020.0))), // 無音・補正の値あり・印あり
+            with_auto(curved(note(5, 6040.0)), Some(6020.0)), // 描いたカーブ・補正の値あり
+            curved(manual(note(6, 6040.0), 6050.0)),  // 手で直し描いたカーブ・補正の値なし
         ],
         vec![{
             let mut n = with_auto(note(7, 6040.0), Some(6020.0));
@@ -898,10 +915,10 @@ fn counts_of_a_hand_built_document() {
     assert_eq!(
         pitch_correction_counts(&doc),
         PitchCorrectionCounts {
-            targets: 4,
-            non_targets: 4,
-            targets_with_auto: 3,
-            clearable: 5,
+            notes: 8,
+            hand_edited: 4,
+            clearable: 6,
+            clearable_kept: 2,
         }
     );
     assert_eq!(
@@ -911,10 +928,10 @@ fn counts_of_a_hand_built_document() {
     assert_eq!(
         PitchCorrectionCounts::default(),
         PitchCorrectionCounts {
-            targets: 0,
-            non_targets: 0,
-            targets_with_auto: 0,
+            notes: 0,
+            hand_edited: 0,
             clearable: 0,
+            clearable_kept: 0,
         }
     );
 }
@@ -935,21 +952,21 @@ fn counts_include_amount_0_values() {
     assert_eq!(
         before,
         PitchCorrectionCounts {
-            targets: 3,
-            non_targets: 2,
-            targets_with_auto: 0,
+            notes: 5,
+            hand_edited: 2,
             clearable: 0,
+            clearable_kept: 0,
         }
     );
-    // 補正率 0.0 で書いた `center.auto` も、補正の値として数える
+    // 補正率 0.0 で書いた `center.auto` も、補正の値として数える。 手で直した 2 つは印か `center.manual` で保つ
     let zero = applied(&apply_all(0.0), &doc);
     assert_eq!(
         pitch_correction_counts(&zero),
         PitchCorrectionCounts {
-            targets: 3,
-            non_targets: 2,
-            targets_with_auto: 3,
-            clearable: 3,
+            notes: 5,
+            hand_edited: 2,
+            clearable: 5,
+            clearable_kept: 2,
         }
     );
     // 消すと、数も元に戻る
@@ -1165,7 +1182,7 @@ fn reset_after_reanalysis_returns_to_base() {
     // 手で直した音符を含むフレーズは残り、描いたカーブを持たない音符の補正の値だけが消える
     let reanalyzed = applied(&reanalyze(T1, hash(1), Vec::new()), &moved);
     assert_eq!(auto_of(&reanalyzed, T1, 1), None);
-    assert_eq!(auto_of(&reanalyzed, T1, 2), Some(6100.0));
+    assert_eq!(auto_of(&reanalyzed, T1, 2), Some(6020.0));
     assert_eq!(effective(&reanalyzed, 1), Cents(6045.0));
     assert_eq!(effective(&reanalyzed, 2), Cents(6050.0));
 
@@ -1178,7 +1195,7 @@ fn reset_after_reanalysis_returns_to_base() {
         &reanalyzed,
     );
     assert_eq!(effective(&reset, 1), Cents(6040.0));
-    assert_eq!(effective(&reset, 2), Cents(6100.0));
+    assert_eq!(effective(&reset, 2), Cents(6020.0));
 }
 
 // ---- PC12: 新しく読み込んだトラック ----
@@ -1241,4 +1258,467 @@ fn undo_after_reanalysis_restores_auto_and_record() {
     assert_eq!(auto_of(undone, T1, 1), Some(6020.0));
     assert_eq!(undone.auto_pitch(), record(Some(c_major()), false));
     assert_eq!(**undone, doc);
+}
+
+// ---- f080: すべての音符に補正の値を書く ----
+
+/// 表の 5 つの行の音符を 1 つずつ持つ (識別子は `first_id` から)。 すべて解析値 6040、キーは C 長調で補正率 0.5 なら新しい値は 6020。
+/// 1 行目: 手で直していない。 2 行目: `center.manual` を持つ。 3 行目: 印がある。
+/// 4 行目: 無音で `center.auto` がない。 5 行目: 補正の後に揺れを手で直した (前の `center.auto` は端数を持つ)。
+fn five_rows(first_id: u64) -> Vec<Note> {
+    vec![
+        note(first_id, 6040.0),
+        with_auto(manual(note(first_id + 1, 6040.0), 6055.0), Some(6010.0)),
+        held(with_auto(muted(note(first_id + 2, 6040.0)), Some(5000.0))),
+        muted(note(first_id + 3, 6040.0)),
+        with_auto(modulated(note(first_id + 4, 6040.0)), Some(6100.123)),
+    ]
+}
+
+fn five_rows_doc(source: SourceHash) -> Document {
+    build_doc(source, vec![cover(vec![five_rows(1)])]).with_key(Some(c_major()))
+}
+
+/// `five_rows` の音符を補正率 0.5 でかけた後の状態を、`before` と比べて確かめる。 `first_id` は音符の識別子の先頭。
+/// 表の「画面と音」(有効な中心音高) も確かめる。
+fn assert_five_rows_after_half_correction(before: &Document, after: &Document, first_id: u64) {
+    let get = |doc: &Document, offset: u64| note_of(doc, T1, first_id + offset);
+    // 1 行目: 補正後の高さに動く
+    let (old, new) = (get(before, 0), get(after, 0));
+    assert_eq!(new, with_auto(old, Some(6020.0)), "1 行目");
+    assert_eq!(new.effective_center(), Cents(6020.0), "1 行目の有効値");
+    // 2 行目: `center.manual` が優先
+    let (old, new) = (get(before, 1), get(after, 1));
+    assert_eq!(new, with_auto(old.clone(), Some(6020.0)), "2 行目");
+    assert_eq!(
+        new.effective_center(),
+        old.effective_center(),
+        "2 行目の有効値"
+    );
+    // 3 行目: 印は付けたまま。 解析値のまま
+    let (old, new) = (get(before, 2), get(after, 2));
+    assert_eq!(new, with_auto(old.clone(), Some(6020.0)), "3 行目");
+    assert!(new.pitch_correction_held, "3 行目の印");
+    assert_eq!(new.effective_center(), Cents(6040.0), "3 行目の有効値");
+    // 4 行目: 印を付ける。 解析値のまま
+    let (old, new) = (get(before, 3), get(after, 3));
+    assert_eq!(new, with_auto(held(old), Some(6020.0)), "4 行目");
+    assert_eq!(new.effective_center(), Cents(6040.0), "4 行目の有効値");
+    // 5 行目: 直前の有効な中心音高を `center.manual` に固定する (ビット単位で同じ)。 印はなし
+    let (old, new) = (get(before, 4), get(after, 4));
+    let previous = old.effective_center();
+    assert_eq!(previous, Cents(6100.123));
+    assert_eq!(
+        new,
+        with_auto(manual(old, previous.0), Some(6020.0)),
+        "5 行目"
+    );
+    assert!(!new.pitch_correction_held, "5 行目の印");
+    assert_eq!(
+        new.center.manual.map(|cents| cents.0.to_bits()),
+        Some(previous.0.to_bits()),
+        "5 行目の固定はビット単位で同じ"
+    );
+    assert_eq!(
+        new.effective_center().0.to_bits(),
+        previous.0.to_bits(),
+        "5 行目の有効値はビット単位で同じ"
+    );
+}
+
+#[test]
+fn apply_to_all_writes_auto_to_every_note_and_sets_the_hold_by_the_five_rows() {
+    let doc = five_rows_doc(hash(1));
+    let new = applied(&apply_all(0.5), &doc);
+    assert_five_rows_after_half_correction(&doc, &new, 1);
+    assert_eq!(new.auto_pitch(), record(Some(c_major()), false));
+}
+
+#[test]
+fn apply_to_notes_writes_auto_to_the_selected_notes_by_the_five_rows() {
+    // 選んでいない音符 (識別子 6、手で直した音符) は変わらない
+    let mut notes = five_rows(1);
+    notes.push(muted(note(6, 6040.0)));
+    let doc = build_doc(hash(1), vec![cover(vec![notes])]).with_key(Some(c_major()));
+    let new = applied(&apply_notes(T1, &[1, 2, 3, 4, 5], 0.5), &doc);
+    assert_five_rows_after_half_correction(&doc, &new, 1);
+    assert_eq!(
+        note_of(&new, T1, 6),
+        note_of(&doc, T1, 6),
+        "選んでいない音符"
+    );
+    assert_eq!(new.auto_pitch(), record(Some(c_major()), false));
+}
+
+#[test]
+fn only_the_hand_edited_definition_decides_the_hold() {
+    // J1: 開始位置・長さ・境界の印・音量だけを手で直した音符と、倍率が 100% ちょうどの音符は、手で直した音符ではない (1 行目)
+    let mut timing = note(1, 6040.0);
+    timing.timing.manual = Some(timing.timing.base);
+    let mut boundaries = note(2, 6040.0);
+    boundaries.boundaries_edited = true;
+    let mut gain = note(3, 6040.0);
+    gain.gain_db.manual = Some(3.0);
+    let mut unit_modulation = note(4, 6040.0);
+    unit_modulation.modulation_scale.manual = Some(1.0);
+    let mut unit_drift = note(5, 6040.0);
+    unit_drift.drift_scale.manual = Some(1.0);
+    // 100% 以外の倍率は手で直した音符 (印が付く)
+    let half_modulation = modulated(note(6, 6040.0));
+    let mut half_drift = note(7, 6040.0);
+    half_drift.drift_scale.manual = Some(0.5);
+    let doc = build_doc(
+        hash(1),
+        vec![cover(vec![vec![
+            timing,
+            boundaries,
+            gain,
+            unit_modulation,
+            unit_drift,
+            half_modulation,
+            half_drift,
+        ]])],
+    )
+    .with_key(Some(c_major()));
+    let new = applied(&apply_all(0.5), &doc);
+    for id in 1..=5 {
+        let after = note_of(&new, T1, id);
+        assert_eq!(
+            after,
+            with_auto(note_of(&doc, T1, id), Some(6020.0)),
+            "音符 {id}"
+        );
+        assert!(!after.pitch_correction_held, "音符 {id} の印");
+        assert_eq!(after.effective_center(), Cents(6020.0), "音符 {id}");
+    }
+    for id in 6..=7 {
+        let after = note_of(&new, T1, id);
+        assert!(after.pitch_correction_held, "音符 {id} の印");
+        assert_eq!(after.center.auto, Some(Cents(6020.0)), "音符 {id}");
+        assert_eq!(after.effective_center(), Cents(6040.0), "音符 {id}");
+    }
+}
+
+#[test]
+fn applying_does_not_change_hand_edited_values_except_the_fixed_center() {
+    // W2: 補正の前後で、すべての音符の `has_manual_edit` が同じ。 手で直した値は 5 行目の `center.manual` を除いて同じ
+    let doc = five_rows_doc(hash(1));
+    for command in [apply_all(0.5), apply_notes(T1, &[1, 2, 3, 4, 5], 0.5)] {
+        let new = applied(&command, &doc);
+        for id in 1..=5 {
+            let before = note_of(&doc, T1, id);
+            let after = note_of(&new, T1, id);
+            assert_eq!(
+                after.has_manual_edit(),
+                before.has_manual_edit(),
+                "音符 {id}"
+            );
+            assert_eq!(after.is_hand_edited(), before.is_hand_edited(), "音符 {id}");
+            let mut normalized = after.clone();
+            normalized.center.auto = before.center.auto;
+            normalized.pitch_correction_held = before.pitch_correction_held;
+            if id == 5 {
+                normalized.center.manual = before.center.manual;
+            }
+            assert_eq!(normalized, before, "音符 {id}");
+        }
+    }
+    // 1 回の Undo で前の版 (`Document` の比較) に戻る
+    for command in [apply_all(0.5), apply_notes(T1, &[1, 2, 3, 4, 5], 0.5)] {
+        let mut fixture = Fixture::new("f080-w2-undo");
+        let doc = fixture.install(five_rows_doc(fixture.source));
+        let after = fixture.assert_one_step_and_one_undo(command, &doc);
+        assert_five_rows_after_half_correction(&doc, &after, 1);
+    }
+}
+
+#[test]
+fn reapplying_follows_the_five_rows_again() {
+    // RA: かけ直しの 1 回目と 2 回目
+    let mut notes = five_rows(1);
+    // 6: `center.manual` と揺れを持つ (補正の値なし)。 印は付かない
+    notes.push(modulated(manual(note(6, 6040.0), 6030.0)));
+    // 7: 前の補正の後に手で直した状態をすべて解除した音符 (補正の値あり、印なし)。 手で直していないので 1 行目
+    notes.push(with_auto(note(7, 6040.0), Some(6100.0)));
+    let doc = build_doc(hash(1), vec![cover(vec![notes])]).with_key(Some(c_major()));
+    let first = applied(&apply_all(0.5), &doc);
+    assert_five_rows_after_half_correction(&doc, &first, 1);
+    let six = note_of(&first, T1, 6);
+    assert!(!six.pitch_correction_held, "center.manual と揺れを持つ音符");
+    assert_eq!(six.center.manual, Some(Cents(6030.0)));
+    assert_eq!(six.center.auto, Some(Cents(6020.0)));
+    let seven = note_of(&first, T1, 7);
+    assert!(!seven.pitch_correction_held);
+    assert_eq!(seven.center.manual, None);
+    assert_eq!(seven.center.auto, Some(Cents(6020.0)));
+
+    // 2 回目 (補正率 1.0)。 1 回目で固定した 5 行目は 2 行目に当たり、印は付かず `center.manual` のまま
+    let second = applied(&apply_all(1.0), &first);
+    for id in 1..=7 {
+        let before = note_of(&first, T1, id);
+        let after = note_of(&second, T1, id);
+        assert_eq!(after, with_auto(before.clone(), Some(6000.0)), "音符 {id}");
+        assert_eq!(
+            after.pitch_correction_held, before.pitch_correction_held,
+            "音符 {id} の印"
+        );
+    }
+    let fixed = note_of(&second, T1, 5);
+    assert_eq!(fixed.center.manual, Some(Cents(6100.123)));
+    assert!(!fixed.pitch_correction_held);
+    assert_eq!(fixed.effective_center(), Cents(6100.123));
+    assert!(note_of(&second, T1, 4).pitch_correction_held);
+    assert_eq!(note_of(&second, T1, 4).effective_center(), Cents(6040.0));
+    assert_eq!(note_of(&second, T1, 1).effective_center(), Cents(6000.0));
+}
+
+#[test]
+fn reapplying_after_an_edit_fixes_the_previous_height_and_reset_goes_to_the_new_auto() {
+    // RF: 補正 -> 手を入れる (カーブ・揺れ・ふらつき・無音) -> かけ直し
+    let doc = build_doc(
+        hash(1),
+        vec![cover(vec![vec![
+            note(1, 6040.0),
+            note(2, 6040.0),
+            note(3, 6040.0),
+            note(4, 6040.0),
+        ]])],
+    )
+    .with_key(Some(c_major()));
+    let reg = registry();
+    let apply = |command: Command, doc: &Document| {
+        some(command.apply_to(doc, &reg.registry), "ドキュメントが変わる")
+    };
+    let corrected = apply(apply_all(0.5), &doc);
+    let effective = |doc: &Document, id: u64| note_of(doc, T1, id).effective_center();
+    let all: Vec<NoteId> = (1..=4).map(NoteId).collect();
+
+    let mut edited = apply(
+        Command::DrawNoteCurve {
+            track: T1,
+            note: NoteId(1),
+            points: vec![
+                (SourceFrame(10_100), Cents(6040.0)),
+                (SourceFrame(10_200), Cents(6060.0)),
+            ],
+        },
+        &corrected,
+    );
+    edited = apply(
+        Command::SetNoteScale {
+            track: T1,
+            kind: NoteScaleKind::Modulation,
+            notes: vec![NoteId(2)],
+            scale: 0.5,
+        },
+        &edited,
+    );
+    edited = apply(
+        Command::SetNoteScale {
+            track: T1,
+            kind: NoteScaleKind::Drift,
+            notes: vec![NoteId(3)],
+            scale: 0.5,
+        },
+        &edited,
+    );
+    edited = apply(
+        Command::SetNotesMuted {
+            track: T1,
+            notes: vec![NoteId(4)],
+            muted: true,
+        },
+        &edited,
+    );
+    for id in 1..=4 {
+        assert_eq!(
+            effective(&edited, id),
+            Cents(6020.0),
+            "手を入れた後の音符 {id}"
+        );
+        assert!(!note_of(&edited, T1, id).pitch_correction_held);
+    }
+
+    // かけ直し: 有効な中心音高はビット単位で同じ。 印はなし、`center.manual` は直前の値
+    let reapplied = apply(apply_all(1.0), &edited);
+    for id in 1..=4 {
+        let after = note_of(&reapplied, T1, id);
+        assert_eq!(
+            after.effective_center().0.to_bits(),
+            effective(&edited, id).0.to_bits(),
+            "音符 {id}"
+        );
+        assert!(!after.pitch_correction_held, "音符 {id} の印");
+        assert_eq!(after.center.manual, Some(Cents(6020.0)), "音符 {id}");
+        assert_eq!(after.center.auto, Some(Cents(6000.0)), "音符 {id}");
+    }
+
+    // 「音高を元に戻す」で新しい auto に
+    let reset = apply(
+        Command::ResetNoteCenters {
+            track: T1,
+            notes: all.clone(),
+        },
+        &reapplied,
+    );
+    for id in 1..=4 {
+        assert_eq!(effective(&reset, id), Cents(6000.0), "音符 {id}");
+    }
+
+    // 2 回目のかけ直しでも `center.manual` が残る
+    let again = apply(apply_all(0.5), &reapplied);
+    for id in 1..=4 {
+        let after = note_of(&again, T1, id);
+        assert_eq!(after.center.manual, Some(Cents(6020.0)), "音符 {id}");
+        assert_eq!(after.center.auto, Some(Cents(6020.0)), "音符 {id}");
+        assert!(!after.pitch_correction_held);
+    }
+
+    // 取り消しでも固定した高さのまま。 そのあと「音高を元に戻す」で解析値になる
+    let cleared = apply(Command::ClearPitchCorrection, &again);
+    for id in 1..=4 {
+        let after = note_of(&cleared, T1, id);
+        assert_eq!(after.center.auto, None, "音符 {id}");
+        assert_eq!(after.effective_center(), Cents(6020.0), "音符 {id}");
+    }
+    let back = apply(
+        Command::ResetNoteCenters {
+            track: T1,
+            notes: all,
+        },
+        &cleared,
+    );
+    for id in 1..=4 {
+        assert_eq!(effective(&back, id), Cents(6040.0), "音符 {id}");
+    }
+}
+
+#[test]
+fn clear_all_removes_auto_and_hold_from_every_note_and_keeps_manual() {
+    // C1: カーブの音符と印の音符を含む
+    let mut notes = five_rows(1);
+    // 6: 補正の値だけを持つ描いたカーブの音符 (印も manual もない手直しの音符)
+    notes.push(with_auto(curved(note(6, 6040.0)), Some(6020.0)));
+    // 7: 印を持つ描いたカーブの音符
+    notes.push(held(with_auto(curved(note(7, 6040.0)), Some(6020.0))));
+    let mut fixture = Fixture::new("f080-c1");
+    let doc = fixture.install(
+        build_doc(fixture.source, vec![cover(vec![notes])])
+            .with_key(Some(c_major()))
+            .with_auto_pitch(record(Some(c_major()), false)),
+    );
+    let after = fixture.assert_one_step_and_one_undo(Command::ClearPitchCorrection, &doc);
+    for id in 1..=7 {
+        let before = note_of(&doc, T1, id);
+        let cleared = note_of(&after, T1, id);
+        let mut expected = before.clone();
+        expected.center.auto = None;
+        expected.pitch_correction_held = false;
+        assert_eq!(cleared, expected, "音符 {id}: manual は残る");
+        assert_eq!(cleared.center.manual, before.center.manual, "音符 {id}");
+    }
+    // 印も manual もない手直しの音符は解析値に戻る。 印のある音符と manual の音符は画面と音が変わらない
+    assert_eq!(note_of(&after, T1, 5).effective_center(), Cents(6040.0));
+    assert_eq!(note_of(&after, T1, 6).effective_center(), Cents(6040.0));
+    for id in [2, 3, 7] {
+        assert_eq!(
+            note_of(&after, T1, id).effective_center(),
+            note_of(&doc, T1, id).effective_center(),
+            "音符 {id}"
+        );
+    }
+    // 補正の済みが偽 (消せる補正の値も記録もない)
+    assert_eq!(pitch_correction_counts(&after).clearable, 0);
+    assert_eq!(after.auto_pitch(), None);
+}
+
+#[test]
+fn clear_notes_removes_auto_and_hold_of_the_selected_notes_only() {
+    // C2
+    let mut notes = five_rows(1);
+    notes.push(held(with_auto(curved(note(6, 6040.0)), Some(6020.0))));
+    let doc = build_doc(hash(1), vec![cover(vec![notes])])
+        .with_key(Some(c_major()))
+        .with_auto_pitch(record(Some(c_major()), true));
+    // 2・3・5・6 を選ぶ (1・4 は選ばない。 1 は補正の値なし、4 は印も補正の値もない)
+    let new = applied(&clear_notes(T1, &[2, 3, 5, 6]), &doc);
+    for id in [2, 3, 5, 6] {
+        let before = note_of(&doc, T1, id);
+        let mut expected = before.clone();
+        expected.center.auto = None;
+        expected.pitch_correction_held = false;
+        assert_eq!(note_of(&new, T1, id), expected, "音符 {id}");
+    }
+    assert_eq!(note_of(&new, T1, 2).center.manual, Some(Cents(6055.0)));
+    for id in [1, 4] {
+        assert_eq!(note_of(&new, T1, id), note_of(&doc, T1, id), "音符 {id}");
+    }
+    assert_eq!(
+        new.auto_pitch(),
+        record(Some(c_major()), true),
+        "記録は変えない"
+    );
+
+    // 選んだ音符が補正の値を持たなければ何も変えない
+    rejected(&clear_notes(T1, &[1, 4]), &doc);
+}
+
+#[test]
+fn counts_of_the_five_rows_before_and_after_correction() {
+    // 補正の前: N (clearable) と M (clearable_kept) は取り消しの数
+    let doc = five_rows_doc(hash(1));
+    assert_eq!(
+        pitch_correction_counts(&doc),
+        PitchCorrectionCounts {
+            notes: 5,
+            hand_edited: 4,
+            clearable: 3,
+            clearable_kept: 2,
+        }
+    );
+    // 補正の後: 5 つともすべて補正の値を持ち、2〜5 行目は印か `center.manual` を持つ
+    let new = applied(&apply_all(0.5), &doc);
+    assert_eq!(
+        pitch_correction_counts(&new),
+        PitchCorrectionCounts {
+            notes: 5,
+            hand_edited: 4,
+            clearable: 5,
+            clearable_kept: 4,
+        }
+    );
+    // 1 行目だけ
+    let first_only = build_doc(hash(1), vec![cover(vec![vec![note(1, 6040.0)]])]);
+    assert_eq!(
+        pitch_correction_counts(&first_only),
+        PitchCorrectionCounts {
+            notes: 1,
+            hand_edited: 0,
+            clearable: 0,
+            clearable_kept: 0,
+        }
+    );
+}
+
+#[test]
+fn first_correction_of_a_track_with_only_hand_edited_notes_writes_auto_to_all_of_them() {
+    // S1 (core)
+    let doc = build_doc(
+        hash(1),
+        vec![cover(vec![vec![
+            manual(note(1, 6040.0), 6055.0),
+            muted(note(2, 6040.0)),
+            curved(note(3, 6040.0)),
+            modulated(note(4, 6040.0)),
+        ]])],
+    )
+    .with_key(Some(c_major()));
+    assert_eq!(pitch_correction_counts(&doc).clearable, 0);
+    let new = applied(&apply_all(0.5), &doc);
+    for id in 1..=4 {
+        assert_eq!(auto_of(&new, T1, id), Some(6020.0), "音符 {id}");
+    }
+    let counts = pitch_correction_counts(&new);
+    assert_eq!((counts.notes, counts.clearable), (4, 4));
+    assert_eq!(new.auto_pitch(), record(Some(c_major()), false));
 }

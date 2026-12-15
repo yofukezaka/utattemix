@@ -1727,8 +1727,12 @@ fn g2_all_notes_hand_edited_keep_the_mark() {
         centers: vec![(NoteId(1), Cents(6200.0)), (NoteId(2), Cents(6300.0))],
     }));
     fixture.harness.run();
-    assert_eq!(fixture.counts().targets, 0, "すべての音符を手で直した");
-    assert_eq!(fixture.counts().non_targets, 2);
+    assert_eq!(
+        fixture.counts().notes - fixture.counts().hand_edited,
+        0,
+        "すべての音符を手で直した"
+    );
+    assert_eq!(fixture.counts().hand_edited, 2);
     assert_eq!(fixture.step_done_flags(), vec![true, false, true, false]);
     assert_eq!(fixture.number_text_count(3), 0);
 }
@@ -1746,14 +1750,14 @@ fn g2_clearing_selected_notes_until_no_auto_returns_to_the_number() {
     fixture.select_notes_of(0, &[1, 2]);
     fixture.press_detail(CLEAR_SELECTED);
     fixture.show_guide();
-    assert_eq!(fixture.counts().targets_with_auto, 1, "1 つだけ残る");
+    assert_eq!(fixture.counts().clearable, 1, "1 つだけ残る");
     assert_eq!(fixture.step_done_flags(), vec![true, false, true, false]);
     assert_eq!(fixture.number_text_count(3), 0);
     fixture.show_detail();
     fixture.select_notes_of(0, &[3]);
     fixture.press_detail(CLEAR_SELECTED);
     fixture.show_guide();
-    assert_eq!(fixture.counts().targets_with_auto, 0, "0 個になった");
+    assert_eq!(fixture.counts().clearable, 0, "0 個になった");
     assert!(
         fixture.session().document().auto_pitch().is_some(),
         "補正の記録は残る"
@@ -1769,7 +1773,7 @@ fn g2_clearing_selected_notes_until_no_auto_returns_to_the_number() {
     fixture.select_notes_of(0, &[1, 2]);
     fixture.press_detail(CLEAR_SELECTED);
     fixture.show_guide();
-    assert_eq!(fixture.counts().targets_with_auto, 0);
+    assert_eq!(fixture.counts().clearable, 0);
     assert_eq!(fixture.step_done_flags(), vec![true, false, false, false]);
 }
 

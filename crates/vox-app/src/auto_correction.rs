@@ -104,9 +104,9 @@ pub fn notices(doc: &Document) -> Vec<&'static str> {
     found
 }
 
-/// 全体の補正を押せるか。 対象と対象でない音符が合わせて 1 個以上あるとき。
+/// 全体の補正を押せるか。 音符が 1 個以上あるとき。
 pub fn can_apply(counts: PitchCorrectionCounts) -> bool {
-    counts.targets + counts.non_targets >= 1
+    counts.notes >= 1
 }
 
 /// 全体の取り消しを押せるか。 消せる補正の値が 1 個以上あるか、補正の記録があるとき。
@@ -123,12 +123,12 @@ mod tests {
         MusicalKey::new(tonic, mode)
     }
 
-    fn counts(targets: usize, non_targets: usize, clearable: usize) -> PitchCorrectionCounts {
+    fn counts(notes: usize, hand_edited: usize, clearable: usize) -> PitchCorrectionCounts {
         PitchCorrectionCounts {
-            targets,
-            non_targets,
-            targets_with_auto: 0,
+            notes,
+            hand_edited,
             clearable,
+            clearable_kept: 0,
         }
     }
 
@@ -239,7 +239,7 @@ mod tests {
         // 全体の補正: 対象と対象でない音符の合計が 0 のとき偽、1 のとき真
         assert!(!can_apply(counts(0, 0, 0)));
         assert!(can_apply(counts(1, 0, 0)));
-        assert!(can_apply(counts(0, 1, 0)));
+        assert!(can_apply(counts(1, 1, 0)));
         // 全体の取り消し: 消せる値が 0 で記録なしは偽、1 で記録なしは真、0 で記録ありは真
         let record = Some(AutoPitchRecord {
             key: None,

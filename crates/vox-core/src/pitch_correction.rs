@@ -1,28 +1,33 @@
 //! お手本なしのピッチ補正のコマンドの実装と、補正の数。
 //!
-//! どのコマンドも、音符では `center.auto` だけを書き、消す (一部のコマンドは補正の記録も書く)。
+//! 補正のコマンドは、範囲のすべての音符の `center.auto` を書き、補正の保留の印と、前の補正の後に手を入れた音符の
+//! `center.manual` の固定も書く (`write_correction`)。 取り消しのコマンドは、範囲のすべての音符の `center.auto` と印を消す。
+//! 一部のコマンドは補正の記録も書く。
 //! 変わった音符を含むフレーズとトラックの `Arc` だけを作り直し (`replace_notes`)、
 //! 複数のトラックにかけるときは、トラックごとの結果をドキュメントの版に順に重ねる。
 
 use std::collections::BTreeSet;
 
 use vox_model::{
-    AutoPitchRecord, Document, NoteId, TrackId, TrackRole, VocalAnalysis, corrected_center,
+    AutoPitchRecord, Cents, Document, Note, NoteId, TrackId, TrackRole, VocalAnalysis,
+    corrected_center,
 };
 
 use crate::command::{cover_vocal_analysis, has_note, replace_notes};
 
-/// 補正の数。 すべての歌ってみたボーカルのトラックの音符を数える。
+/// 補正の数。 すべての歌ってみたボーカルのトラックの音符を数える。 補正は範囲のすべての音符に `center.auto` を書くので、
+/// 補正の `notes` は範囲のすべての音符の数 (結果の行の N)、`hand_edited` はそのうち手で直した音符 (`Note::is_hand_edited`) の数 (M) である。
+/// 取り消しの `clearable` は `center.auto` を持つ音符の数 (N)、`clearable_kept` はそのうち補正の保留の印か `center.manual` を持つ音符の数 (M) である。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PitchCorrectionCounts {
-    /// 対象の音符 (`Note::is_pitch_correction_target` が真) の数。
-    pub targets: usize,
-    /// 対象でない音符の数。
-    pub non_targets: usize,
-    /// `center.auto` を持つ対象の音符の数。
-    pub targets_with_auto: usize,
-    /// `center.auto` を持ち、描いたカーブを持たない音符 (消せる補正の値) の数。
+    /// 範囲のすべての音符の数。
+    pub notes: usize,
+    /// `notes` のうち、手で直した音符 (`Note::is_hand_edited` が真) の数。
+    pub hand_edited: usize,
+    /// `center.auto` を持つ音符の数。
     pub clearable: usize,
+    /// `clearable` のうち、補正の保留の印か `center.manual` を持つ音符の数。
+    pub clearable_kept: usize,
 }
 
 /// ドキュメントの補正の数。 解析結果を持つすべての歌ってみたボーカルのトラックを数える。
@@ -37,21 +42,41 @@ pub fn pitch_correction_counts(doc: &Document) -> PitchCorrectionCounts {
             continue;
         };
         for note in analysis.phrases.iter().flat_map(|phrase| phrase.notes()) {
-            let has_auto = note.center.auto.is_some();
-            if note.is_pitch_correction_target() {
-                counts.targets += 1;
-                if has_auto {
-                    counts.targets_with_auto += 1;
-                }
-            } else {
-                counts.non_targets += 1;
+            counts.notes += 1;
+            if note.is_hand_edited() {
+                counts.hand_edited += 1;
             }
-            if has_auto && !note.keeps_pitch_correction_on_clear() {
+            if note.center.auto.is_some() {
                 counts.clearable += 1;
+                if note.pitch_correction_held || note.center.manual.is_some() {
+                    counts.clearable_kept += 1;
+                }
             }
         }
     }
     counts
+}
+
+/// `note` に補正の値を書く。 `center.auto` に `new_auto` を書き、補正の保留の印と `center.manual` を次の規則で決める。
+/// 手で直していない音符 (`Note::is_hand_edited` が偽) と、`center.manual` を持つ音符は、印も `center.manual` も変えない。
+/// 手で直した音符で `center.manual` がなければ、印がある音符は印を付けたまま、印がなく `center.auto` もない音符は印を付ける。
+/// 印がなく `center.auto` がある音符 (前の補正の後に手を入れた音符) は、書き換える前の有効な中心音高 (前の `center.auto`) を
+/// `center.manual` に書いてから新しい値を書く。 どの場合も、手で直した音符の画面と音は変わらない。
+fn write_correction(note: &mut Note, new_auto: Cents) {
+    if note.is_hand_edited() && note.center.manual.is_none() && !note.pitch_correction_held {
+        if note.center.auto.is_some() {
+            note.center.manual = Some(note.effective_center());
+        } else {
+            note.pitch_correction_held = true;
+        }
+    }
+    note.center.auto = Some(new_auto);
+}
+
+/// `note` の補正の値を消す。 `center.auto` と補正の保留の印を消し、`center.manual` は残す。
+fn clear_correction(note: &mut Note) {
+    note.center.auto = None;
+    note.pitch_correction_held = false;
 }
 
 /// 補正率を 0.0 以上 1.0 以下に寄せる。 有限でなければ `None`。
@@ -120,9 +145,8 @@ pub(crate) fn apply_to_all(doc: &Document, amount: f64) -> Option<Document> {
     let key = doc.key();
     let changed = fold_tracks(doc, &tracks, |base, id, analysis| {
         replace_notes(base, id, analysis, |note| {
-            if note.is_pitch_correction_target() {
-                note.center.auto = Some(corrected_center(note.center.base, key, amount));
-            }
+            let new_auto = corrected_center(note.center.base, key, amount);
+            write_correction(note, new_auto);
         })
     });
     with_record(
@@ -139,11 +163,7 @@ pub(crate) fn apply_to_all(doc: &Document, amount: f64) -> Option<Document> {
 pub(crate) fn clear_all(doc: &Document) -> Option<Document> {
     let tracks = analyzed_cover_tracks(doc);
     let changed = fold_tracks(doc, &tracks, |base, id, analysis| {
-        replace_notes(base, id, analysis, |note| {
-            if !note.keeps_pitch_correction_on_clear() {
-                note.center.auto = None;
-            }
-        })
+        replace_notes(base, id, analysis, clear_correction)
     });
     with_record(doc, changed, None)
 }
@@ -173,8 +193,9 @@ pub(crate) fn apply_to_notes(
     let analysis = selected_analysis(doc, track, notes)?;
     let key = doc.key();
     let changed = replace_notes(doc, track, analysis, |note| {
-        if notes.contains(&note.id) && note.is_pitch_correction_target() {
-            note.center.auto = Some(corrected_center(note.center.base, key, amount));
+        if notes.contains(&note.id) {
+            let new_auto = corrected_center(note.center.base, key, amount);
+            write_correction(note, new_auto);
         }
     });
     let record = doc.auto_pitch().or(Some(AutoPitchRecord {
@@ -192,8 +213,8 @@ pub(crate) fn clear_notes(
 ) -> Option<Document> {
     let analysis = selected_analysis(doc, track, notes)?;
     replace_notes(doc, track, analysis, |note| {
-        if notes.contains(&note.id) && !note.keeps_pitch_correction_on_clear() {
-            note.center.auto = None;
+        if notes.contains(&note.id) {
+            clear_correction(note);
         }
     })
 }

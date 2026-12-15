@@ -296,17 +296,16 @@ impl VoxApp {
         self.selected_notes_of_target().is_some()
     }
 
-    /// `選択中の音符の補正を消す` の有効。 選んだ音符のうち、補正の値を持ち、描いたカーブを持たない音符が 1 つ以上ある。
+    /// `選択中の音符の補正を消す` の有効。 選んだ音符のうち、補正の値 (`center.auto`) を持つ音符が 1 つ以上ある
+    /// (補正の保留の印のある音符と、描いたカーブを持つ音符を含む)。
     pub(crate) fn can_clear_correction_of_selected_notes(&self) -> bool {
         let document = self.session.document();
         let Some((track, notes)) = self.selected_notes_of_target() else {
             return false;
         };
-        notes_of(document, track).iter().any(|note| {
-            notes.contains(&note.id)
-                && note.center.auto.is_some()
-                && !note.keeps_pitch_correction_on_clear()
-        })
+        notes_of(document, track)
+            .iter()
+            .any(|note| notes.contains(&note.id) && note.center.auto.is_some())
     }
 
     /// 表示対象のトラックと、そのトラックの音符として選んでいる音符の識別子。 選んでいる音符が表示対象のトラックのものでない、
