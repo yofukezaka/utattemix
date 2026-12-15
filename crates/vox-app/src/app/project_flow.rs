@@ -162,6 +162,8 @@ impl VoxApp {
     /// ドキュメントを差し替えたあとの UI 状態の初期化。 同じ `TrackId` が別のトラックを指しうるため、選択、範囲選択、
     /// インスペクターの未確定の入力、押している操作 (スライダー、レーン、パネルの境界など)、縦スクロールを引き継がない。
     fn reset_for_replacement(&mut self, ctx: &egui::Context, view: ViewSettings) {
+        // ドロップの待ち行列の残りは、差し替える前のドキュメントのもの (差し替えで読み込みのジョブはキャンセルされる)
+        self.drop_queue.clear();
         self.selection.track = None;
         self.inspector.discard_edit();
         self.selection.time = None;

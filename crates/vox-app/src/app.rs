@@ -355,18 +355,22 @@ impl VoxApp {
     /// ドロップしたファイルを待ち行列に積み、待ち行列を 1 つ進める。 ドロップは、ウィンドウのどこでも、歌ってみたボーカルの
     /// 読み込みになる (メニューの「歌ってみたボーカルを読み込む…」と同じ `Session::start_load`。 ファイルの選択は開かない)。
     /// `Session::poll` は終わったジョブを終わった順に反映するため、前のファイルのジョブが終わってから次を始め、並びの順を保つ。
-    /// 閉じる処理の最中とモーダルのダイアログの間は、ドロップを捨て、待っているファイルも捨てる (エラーも出さない)。
+    /// ドロップは読むと同時に取り出す。 描画なしの処理 (`update_logic_only`、最小化中など) は `InputState::raw` を替えないため、
+    /// 取り出さないと、同じドロップを描画のたびに読み直してしまう。
+    /// 閉じる処理の最中は、ドロップと待っているファイルを捨てる (エラーも出さない)。 モーダルのダイアログの間は、新しいドロップを
+    /// 捨て、待っているファイルは止めて (始めず、捨てず)、ダイアログが閉じたら続ける。 ドキュメントの差し替えでも捨てる
+    /// (`reset_for_replacement`)。
     fn run_drop_queue(&mut self, ctx: &egui::Context) {
-        let dropped: Vec<_> = ctx.input(|input| {
-            input
-                .raw
-                .dropped_files
-                .iter()
-                .map(|file| file.path().to_path_buf())
-                .collect()
-        });
-        if self.flow.closing || self.modal_open() {
+        let dropped: Vec<_> = ctx
+            .input_mut(|input| std::mem::take(&mut input.raw.dropped_files))
+            .iter()
+            .map(|file| file.path().to_path_buf())
+            .collect();
+        if self.flow.closing {
             self.drop_queue.clear();
+            return;
+        }
+        if self.modal_open() {
             return;
         }
         self.drop_queue.push(dropped);

@@ -161,8 +161,11 @@ fn p1_the_pointer_position_does_not_matter() {
 
 // ---- P2: 複数のファイル ----
 
+/// 長さの違う 2 つのファイルをドロップした結果が、メニューから 1 つずつ読み込んだ結果と等しい。 並びの順が守られることの
+/// 保証は、先頭のジョブを止めて次が始まらないことを見る `p2_the_next_file_starts_only_after_the_previous_job_finished` が担う
+/// (このテストの順は、実際の読み込みの速さに依る)。
 #[test]
-fn p2_two_files_load_in_order_even_when_the_second_is_shorter() {
+fn p2_two_files_of_different_lengths_load_like_the_menu() {
     let files = [("long.wav", silent(20)), ("short.wav", l1_wav())];
     let expected = loaded_by_menu("drop-p2-menu", &files);
     assert_eq!(expected.tracks.len(), 2);
@@ -370,7 +373,7 @@ fn p4_a_drop_in_the_frame_the_window_closes_is_discarded() {
 }
 
 #[test]
-fn p4_the_rest_of_the_queue_is_discarded_when_a_modal_dialog_opens() {
+fn p4_a_modal_dialog_pauses_the_queue_and_it_resumes_in_order_when_cancelled() {
     let mut fixture = Fixture::stopping("drop-p4-queue");
     // 未保存の変更を作る (トラックを 1 つ読み込む)
     let first = fixture.write_dummy("first.wav");
@@ -383,17 +386,19 @@ fn p4_the_rest_of_the_queue_is_discarded_when_a_modal_dialog_opens() {
 
     let a = fixture.write_dummy("a.wav");
     let b = fixture.write_dummy("b.wav");
+    let c = fixture.write_dummy("c.wav");
     fixture.drop_files(&[&a, &b], None);
     fixture.wait_jobs_started(2);
     fixture.stop(1).wait_arrived();
-    // a が止まっている間に、確認のダイアログが開く
+    // a が止まっている間に、確認のダイアログが開く。 その間のドロップ (c) は捨てる
     fixture.request_close();
     assert!(fixture.has_label(CONFIRM));
+    fixture.drop_files(&[&c], None);
     fixture.stop(1).release();
     fixture.wait_jobs();
-    fixture.click_button("キャンセル");
-    fixture.wait_jobs();
-    // a は始めていたので読み込まれ、待っていた b は捨てられる
+    // a は終わったが、確認のダイアログの間は、待っている b を始めない
+    fixture.harness.run();
+    assert_eq!(fixture.stops.lock().unwrap().len(), 2);
     let names: Vec<String> = fixture
         .load_snapshot()
         .tracks
@@ -401,5 +406,69 @@ fn p4_the_rest_of_the_queue_is_discarded_when_a_modal_dialog_opens() {
         .map(|t| t.0)
         .collect();
     assert_eq!(names, ["first", "a"]);
-    assert_eq!(fixture.stops.lock().unwrap().len(), 2);
+
+    // 「キャンセル」で確認のダイアログを閉じると、b の読み込みが続く (c は読み込まれない)
+    fixture.click_button("キャンセル");
+    fixture.wait_jobs_started(3);
+    fixture.stop(2).wait_arrived();
+    fixture.stop(2).release();
+    fixture.wait_jobs();
+    let names: Vec<String> = fixture
+        .load_snapshot()
+        .tracks
+        .into_iter()
+        .map(|t| t.0)
+        .collect();
+    assert_eq!(names, ["first", "a", "b"]);
+    assert_eq!(fixture.stops.lock().unwrap().len(), 3);
+}
+
+// ---- 読み直しと差し替え ----
+
+#[test]
+fn p2_logic_only_frames_do_not_read_the_same_drop_again() {
+    // 最小化中などで `InputState::raw` が替わらない描画なしの処理 (`logic_pass` だけ) を、ドロップの後に続けて呼ぶ
+    let mut fixture = Fixture::with_config("drop-logic-only", |config, _| {
+        config.decoder = Arc::new(HalfwayDecoder);
+    });
+    let a = fixture.write_dummy("a.wav");
+    let b = fixture.write_dummy("b.wav");
+    fixture.drop_files(&[&a, &b], None);
+    let ctx = fixture.harness.ctx.clone();
+    for _ in 0..2 {
+        fixture.harness.state_mut().logic_pass(&ctx, None);
+    }
+    fixture.wait_jobs();
+    let names: Vec<String> = fixture
+        .load_snapshot()
+        .tracks
+        .into_iter()
+        .map(|t| t.0)
+        .collect();
+    assert_eq!(names, ["a", "b"]);
+}
+
+#[test]
+fn p2_replacing_the_document_discards_the_rest_of_the_queue() {
+    let mut fixture = Fixture::stopping("drop-replace");
+    let a = fixture.write_dummy("a.wav");
+    let b = fixture.write_dummy("b.wav");
+    let c = fixture.write_dummy("c.wav");
+    fixture.drop_files(&[&a, &b, &c], None);
+    fixture.wait_jobs_started(1);
+    fixture.stop(0).wait_arrived();
+    // ドキュメントは変わっていないので、確認なしで新しいプロジェクトになる (a の読み込みはキャンセルされる)
+    fixture.file_item("新規プロジェクト");
+    assert!(!fixture.has_label(CONFIRM));
+    fixture.stop(0).release();
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while fixture.session().has_running_jobs() && fixture.stops.lock().unwrap().len() < 2 {
+        fixture.harness.step();
+        assert!(Instant::now() < deadline, "ジョブが終わらない");
+    }
+    fixture.harness.run();
+    // a がなくなった後に、b を始めない
+    assert_eq!(fixture.stops.lock().unwrap().len(), 1);
+    assert!(!fixture.session().has_running_jobs());
+    assert_eq!(fixture.track_count(), 0);
 }
