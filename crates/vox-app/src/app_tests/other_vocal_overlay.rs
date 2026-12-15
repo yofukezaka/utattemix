@@ -9,9 +9,10 @@
 //! 不透明度 110 の 2 つの `RectShape` (角の丸み 3)。 段の背景と無声区間の帯のあと、表示対象の音符より前に描く。
 
 use egui::epaint::{ColorMode, PathShape, RectShape};
-use egui::{CornerRadius, Rect, Stroke, StrokeKind};
-use vox_core::{AutoPitchRecord, Cents, Command, FrameOffset, NoteId, TrackRole};
+use egui::{CornerRadius, Event, Key, Modifiers, Rect, Stroke, StrokeKind};
+use vox_core::{AutoPitchRecord, Cents, Command, FrameOffset, NoteId, TrackId, TrackRole};
 
+use super::note_selection::ids;
 use super::vocal_editor::{
     RATE, SCROLL_NOTCHES, frames_with_loudness, near, note, note_a, note_fill, rect_near,
     weak_note_fill,
@@ -479,4 +480,456 @@ fn o2_an_overlay_has_no_decorations() {
         .filter(|path| path.stroke.color == ColorMode::Solid(CURVE))
         .count();
     assert_eq!(curves, 0, "ピッチカーブ");
+}
+
+// ---- P1・P2・O3: 半透明の音符のクリックでトラックを切り替える ----
+
+/// 歌ってみたボーカルが 2 本の場面 (`two_covers`) で、トラック一覧の先頭の行 (A) を選ぶ。 縦の表示位置は `SCROLL_NOTCHES` 段。
+fn two_covers_with_first_selected(label: &str) -> Fixture {
+    let mut fixture = two_covers(label);
+    fixture.click_row(0);
+    fixture.scroll_vocal_to(SCROLL_NOTCHES);
+    assert_eq!(fixture.app().selected_track(), Some(fixture.track_id(0)));
+    fixture
+}
+
+impl Fixture {
+    /// 最初の半透明の音符の本体の中心 (画面の座標)。
+    fn first_overlay_center(&self) -> Pos2 {
+        let fills = self.overlay_fills();
+        assert!(!fills.is_empty(), "半透明の音符がある");
+        fills[0].rect.center()
+    }
+
+    /// `index` 番目のトラックの音符 `id`。
+    fn note_in_track(&self, index: usize, id: u64) -> vox_core::Note {
+        let track = self.track_at(index);
+        let found = track.analysis.as_ref().and_then(|analysis| {
+            analysis
+                .phrases
+                .iter()
+                .flat_map(|phrase| phrase.notes())
+                .find(|note| note.id == NoteId(id))
+                .cloned()
+        });
+        assert!(found.is_some(), "トラック {index} に音符 {id} がある");
+        found.unwrap_or_else(note_a)
+    }
+
+    /// 今の版のドキュメント。
+    fn document_now(&self) -> Arc<vox_core::Document> {
+        Arc::clone(self.session().document())
+    }
+
+    /// `key` を離す (1 フレーム)。 離さないキーの次の押下は、egui が繰り返しの押下として扱う。
+    fn release_key(&mut self, key: Key) {
+        self.frame_with(vec![Event::Key {
+            key,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: NONE,
+        }]);
+        self.harness.run();
+    }
+
+    /// 先頭の行を選び直し、縦の表示位置を `SCROLL_NOTCHES` 段にそろえる (拡大率はそのまま)。
+    fn reselect_first(&mut self) {
+        self.click_row(0);
+        self.scroll_vocal_to(SCROLL_NOTCHES);
+        assert_eq!(self.app().selected_track(), Some(self.track_id(0)));
+    }
+}
+
+#[test]
+fn p1_clicking_an_overlay_note_selects_its_track_and_keeps_the_view() {
+    // 修飾キーなし・3 px 動かして離す・Shift・Ctrl・Ctrl+Shift のどれも、同じ結果
+    let cases: [(&str, Modifiers, f32); 5] = [
+        ("p1-plain", NONE, 0.0),
+        ("p1-moved", NONE, 3.0),
+        ("p1-shift", SHIFT, 0.0),
+        ("p1-ctrl", CTRL, 0.0),
+        ("p1-ctrl-shift", CTRL_SHIFT, 0.0),
+    ];
+    for (label, mods, move_px) in cases {
+        let mut fixture = two_covers_with_first_selected(label);
+        // 縦の拡大率を変えておく (19 px/半音 → 29.6875 px/半音)
+        fixture
+            .harness
+            .state_mut()
+            .vocal_editor_mut()
+            .axis
+            .zoom_by_notches_at(50.0, -2);
+        fixture.harness.run();
+        let (a, b) = (fixture.track_id(0), fixture.track_id(1));
+        fixture.set_note_selection(|notes| notes.select_only(a, NoteId(1)));
+        assert_eq!(fixture.selected_note_ids(), ids(&[1]));
+        let axis_before = fixture.app().vocal_editor().axis;
+        assert_eq!(axis_before.px_per_semitone(), 29.6875);
+        let document_before = fixture.document_now();
+        let history = fixture.history();
+
+        let press = fixture.first_overlay_center();
+        let release = Pos2::new(press.x + move_px, press.y);
+        fixture.press_with(press, mods);
+        fixture.move_to(release);
+        fixture.release_with(release, mods);
+        fixture.harness.run();
+
+        let what = label;
+        assert_eq!(fixture.app().selected_track(), Some(b), "{what}");
+        assert_eq!(
+            fixture.app().selection_state().notes.target(),
+            Some(b),
+            "{what}"
+        );
+        // トラック一覧で選んだときと同じく、前のトラックの音符の選択は残らない
+        assert_eq!(fixture.selected_note_ids(), ids(&[]), "{what}");
+        assert_eq!(fixture.anchor(), None, "{what}");
+        // 縦のスクロール量と拡大率 (と表示の高さ) は変わらない
+        assert_eq!(fixture.app().vocal_editor().axis, axis_before, "{what}");
+        // 選ぶだけの操作は、ドキュメントも履歴も変えない
+        assert!(
+            *fixture.document_now() == *document_before,
+            "{what}: ドキュメント"
+        );
+        assert_eq!(fixture.history(), history, "{what}");
+        // 前の表示対象 (A) の音符が半透明になる (x 100〜200)
+        assert_eq!(fixture.overlay_x_ranges(), vec![(100.0, 200.0)], "{what}");
+        assert_eq!(fixture.overlay_outlines().len(), 1, "{what}");
+        // B の音符は表示対象の音符として描かれる (x 250〜350)
+        let targets = super::vocal_editor::note_rects(&fixture, note_fill());
+        assert_eq!(targets.len(), 1, "{what}");
+        assert!(
+            near(targets[0].rect.left() - fixture.vocal_area().left(), 250.0),
+            "{what}"
+        );
+    }
+}
+
+#[test]
+fn p1_after_switching_the_tracks_note_can_be_dragged_without_moving_the_view() {
+    let mut fixture = two_covers_with_first_selected("p1-then-drag");
+    fixture
+        .harness
+        .state_mut()
+        .vocal_editor_mut()
+        .axis
+        .zoom_by_notches_at(50.0, -2);
+    fixture.harness.run();
+    let axis_before = fixture.app().vocal_editor().axis;
+    let click = fixture.first_overlay_center();
+    fixture.click_with(click, NONE);
+    assert_eq!(fixture.app().selected_track(), Some(fixture.track_id(1)));
+    assert_eq!(fixture.app().vocal_editor().axis, axis_before);
+    // 次のフレームも置き直さない (`prepare` が次のフレームで置き直す場合を含む)
+    fixture.harness.run_steps(3);
+    assert_eq!(fixture.app().vocal_editor().axis, axis_before);
+
+    // B の音符 (中心 5900 セント) を、1 半音 (29.6875 px) 上へドラッグ → 半音に合わせて 6000 セント
+    assert_eq!(fixture.note_in_track(1, 11).center.effective().0, 5900.0);
+    let history = fixture.history();
+    let body = super::vocal_editor::note_rects(&fixture, note_fill());
+    assert_eq!(body.len(), 1);
+    let press = body[0].rect.center();
+    let to = Pos2::new(press.x, press.y - 29.6875);
+    fixture.press_with(press, NONE);
+    fixture.move_to(to);
+    fixture.release_with(to, NONE);
+    fixture.harness.run();
+    assert_eq!(fixture.note_in_track(1, 11).center.effective().0, 6000.0);
+    assert_eq!(fixture.history(), history + 1);
+    assert_eq!(fixture.selected_note_ids(), ids(&[11]));
+    assert_eq!(fixture.app().vocal_editor().axis, axis_before);
+    // A の音符は変わらない
+    assert_eq!(fixture.note_in_track(0, 1).center.effective().0, 6000.0);
+}
+
+/// 歌ってみたボーカルが 2 本の場面で、B の開始位置補正を 0 にして B の音符を x 200〜300 (中心 5900 セント、y 52.5〜68.5) にする。
+/// A の音符は x 100〜200 (y 33.5〜49.5)。 先頭の行 (A) を選んである。
+fn two_covers_side_by_side(label: &str) -> Fixture {
+    let mut fixture = two_covers(label);
+    set_offset(&mut fixture, 1, 0);
+    fixture.click_row(0);
+    fixture.scroll_vocal_to(SCROLL_NOTCHES);
+    assert_eq!(fixture.overlay_x_ranges(), vec![(200.0, 300.0)]);
+    assert_eq!(fixture.app().selected_track(), Some(fixture.track_id(0)));
+    fixture
+}
+
+#[test]
+fn p1_a_drag_of_four_pixels_or_more_from_an_overlay_is_a_range_drag_and_keeps_the_track() {
+    // 押す位置 (202, 53) は B の本体の中 (x 200〜300、y 52.5〜68.5)。 A の本体 (x 100〜200、y 33.5〜49.5) の外
+    // (左へ 4 px・上へ 4 px = 距離 5.66 で、四角 x 198〜202・y 49〜53 は A の本体にかかる)
+    let mut fixture = two_covers_side_by_side("p1-drag");
+    let document_before = fixture.document_now();
+    let history = fixture.history();
+    let press = fixture.vocal_pos(202.0, 53.0);
+    let to = fixture.vocal_pos(198.0, 49.0);
+    fixture.press_with(press, NONE);
+    fixture.move_to(to);
+    fixture.release_with(to, NONE);
+    fixture.harness.run();
+    assert_eq!(
+        fixture.app().selected_track(),
+        Some(fixture.track_id(0)),
+        "トラックは変わらない"
+    );
+    assert_eq!(fixture.selected_note_ids(), ids(&[1]), "A の音符が選ばれる");
+    assert!(*fixture.document_now() == *document_before);
+    assert_eq!(fixture.history(), history);
+
+    // 左へ 4 px ちょうど (距離 4): ドラッグ。 四角 (高さ 0) は A にかからず、トラックは変わらない
+    let mut fixture = two_covers_side_by_side("p1-drag-4px");
+    let (press, to) = (
+        fixture.vocal_pos(202.0, 53.0),
+        fixture.vocal_pos(198.0, 53.0),
+    );
+    fixture.press_with(press, NONE);
+    fixture.move_to(to);
+    fixture.release_with(to, NONE);
+    fixture.harness.run();
+    assert_eq!(fixture.app().selected_track(), Some(fixture.track_id(0)));
+    assert_eq!(fixture.selected_note_ids(), ids(&[]));
+
+    // 左へ 3 px (距離 3): クリック。 トラックが B になる
+    let mut fixture = two_covers_side_by_side("p1-click-3px");
+    let (press, to) = (
+        fixture.vocal_pos(202.0, 53.0),
+        fixture.vocal_pos(199.0, 53.0),
+    );
+    fixture.press_with(press, NONE);
+    fixture.move_to(to);
+    fixture.release_with(to, NONE);
+    fixture.harness.run();
+    assert_eq!(fixture.app().selected_track(), Some(fixture.track_id(1)));
+}
+
+#[test]
+fn p1_a_track_removed_between_press_and_release_is_not_selected() {
+    let mut fixture = two_covers_with_first_selected("p1-removed");
+    let a = fixture.track_id(0);
+    let b = fixture.track_id(1);
+    let press = fixture.first_overlay_center();
+    fixture.press_with(press, NONE);
+    // 離す前に B が消える
+    assert!(
+        fixture
+            .session_mut()
+            .apply(Command::RemoveTrack { track: b })
+    );
+    fixture.harness.run();
+    assert_eq!(fixture.track_count(), 1);
+    fixture.release_with(press, NONE);
+    fixture.harness.run_steps(3);
+    assert_eq!(fixture.app().selected_track(), Some(a));
+    assert_eq!(fixture.track_count(), 1);
+}
+
+#[test]
+fn p1_a_track_hidden_in_the_previous_frame_is_neither_drawn_nor_hit() {
+    let mut fixture = two_covers_with_first_selected("p1-hidden");
+    let (a, b) = (fixture.track_id(0), fixture.track_id(1));
+    let pos = fixture.first_overlay_center();
+    fixture.set_note_selection(|notes| notes.select_only(a, NoteId(1)));
+    assert!(fixture.session_mut().apply(Command::SetVisible {
+        track: b,
+        visible: false,
+    }));
+    fixture.frame_with(vec![]);
+    assert_eq!(fixture.overlay_fills().len(), 0, "描かれない");
+    // 同じ位置のクリックは空いた場所のクリック (選択の解除)。 トラックは変わらない
+    fixture.click_with(pos, NONE);
+    assert_eq!(fixture.app().selected_track(), Some(a));
+    assert_eq!(fixture.selected_note_ids(), ids(&[]));
+}
+
+#[test]
+fn p1_a_click_on_the_overlay_does_not_touch_the_target_notes_outside_it() {
+    // 表示対象の音符 (A) の本体のクリックは今までどおり。 トラックは変わらず、A の音符が選ばれる
+    let mut fixture = two_covers_with_first_selected("p1-target-click");
+    let press = fixture.vocal_pos(150.0, 41.5);
+    fixture.click_with(press, NONE);
+    assert_eq!(fixture.app().selected_track(), Some(fixture.track_id(0)));
+    assert_eq!(fixture.selected_note_ids(), ids(&[1]));
+}
+
+#[test]
+fn p2_the_target_note_wins_where_it_overlaps_an_overlay() {
+    // A (x 100〜200) と B (x 150〜250) は同じ高さ (中心 6000 セント、y 33.5〜49.5) で x 150〜200 が重なる
+    let mut fixture = load_covers("p2-target", 2);
+    fixture.install_analysis_on(0, vec![note_a()], None);
+    fixture.install_analysis_on(1, vec![note(11, 72000, 48000, 6000.0, 1.0)], None);
+    fixture.reselect_first();
+    assert_eq!(fixture.overlay_x_ranges(), vec![(150.0, 250.0)]);
+    let (a, b) = (fixture.track_id(0), fixture.track_id(1));
+    // (x, 期待する表示対象のトラック, 期待する選択)
+    let cases: [(f32, TrackId, &[u64]); 5] = [
+        (125.0, a, &[1]),
+        (175.0, a, &[1]),
+        (199.0, a, &[1]),
+        (201.0, b, &[]),
+        (249.0, b, &[]),
+    ];
+    for (x, expected_track, expected_notes) in cases {
+        fixture.set_note_selection(|notes| notes.clear());
+        let pos = fixture.vocal_pos(x, 41.5);
+        fixture.click_with(pos, NONE);
+        assert_eq!(
+            fixture.app().selected_track(),
+            Some(expected_track),
+            "x {x}"
+        );
+        assert_eq!(fixture.selected_note_ids(), ids(expected_notes), "x {x}");
+        fixture.reselect_first();
+    }
+}
+
+#[test]
+fn p2_the_front_overlay_wins_where_overlays_overlap() {
+    // 歌ってみたボーカルが 3 本。 A が表示対象、B は x 250〜350、C は x 300〜400 (同じ高さ)。 後のトラック (C) が前面
+    let mut fixture = load_covers("p2-front", 3);
+    fixture.install_analysis_on(0, vec![note_a()], None);
+    fixture.install_analysis_on(1, vec![note(11, 96000, 48000, 5900.0, 1.0)], None);
+    fixture.install_analysis_on(2, vec![note(21, 144_000, 48000, 5900.0, 1.0)], None);
+    set_offset(&mut fixture, 1, 24000);
+    fixture.reselect_first();
+    assert_eq!(
+        fixture.overlay_x_ranges(),
+        vec![(250.0, 350.0), (300.0, 400.0)]
+    );
+    let (b, c) = (fixture.track_id(1), fixture.track_id(2));
+    for (x, expected) in [
+        (251.0, b),
+        (299.0, b),
+        (301.0, c),
+        (349.0, c),
+        (351.0, c),
+        (399.0, c),
+    ] {
+        let pos = fixture.vocal_pos(x, 60.5);
+        fixture.click_with(pos, NONE);
+        assert_eq!(fixture.app().selected_track(), Some(expected), "x {x}");
+        fixture.reselect_first();
+    }
+    // 外 (B の 1 px 左と C の 1 px 右) は空いた場所のクリックで、トラックは変わらない
+    for x in [249.0, 401.0] {
+        let pos = fixture.vocal_pos(x, 60.5);
+        fixture.click_with(pos, NONE);
+        assert_eq!(
+            fixture.app().selected_track(),
+            Some(fixture.track_id(0)),
+            "x {x}"
+        );
+    }
+}
+
+#[test]
+fn o3_overlay_notes_are_not_editable() {
+    let mut fixture = two_covers_with_first_selected("o3");
+    let b_before = fixture.track_at(1);
+    let document_before = fixture.document_now();
+    let history = fixture.history();
+    let a = fixture.track_id(0);
+    let on_b = fixture.first_overlay_center();
+
+    // すべて選択 (Ctrl+A): A の音符だけ。 B の音符 (識別子 11) は入らない
+    assert!(
+        !fixture.press_key_in_one_frame(CTRL, Key::A),
+        "Ctrl+A を消費する"
+    );
+    assert_eq!(fixture.selected_note_ids(), ids(&[1]));
+    assert_eq!(fixture.app().selection_state().notes.target(), Some(a));
+    // 結合 (J): A の音符は 1 つだけなので何もしない。 B の音符は結合の対象にならない
+    fixture.press_key_in_one_frame(NONE, Key::J);
+    assert!(*fixture.document_now() == *document_before);
+
+    // 範囲のドラッグ (B の音符だけにかかる四角): 何も選ばれない (置き換え)
+    fixture.set_note_selection(|notes| notes.select_only(a, NoteId(1)));
+    let from = fixture.vocal_pos(400.0, 100.0);
+    let to = fixture.vocal_pos(300.0, 60.0);
+    fixture.press_with(from, NONE);
+    fixture.move_to(to);
+    fixture.release_with(to, NONE);
+    fixture.harness.run();
+    assert_eq!(fixture.selected_note_ids(), ids(&[]));
+    assert_eq!(fixture.app().selected_track(), Some(a));
+    // Ctrl つきでも、B の音符は加わらない
+    fixture.press_with(from, CTRL);
+    fixture.move_to(to);
+    fixture.release_with(to, CTRL);
+    fixture.harness.run();
+    assert_eq!(fixture.selected_note_ids(), ids(&[]));
+
+    // 分割 (S) は、ポインターの下が B の音符でも何もしない
+    fixture.hover(on_b);
+    fixture.press_key_in_one_frame(NONE, Key::S);
+    fixture.release_key(Key::S);
+    // 矢印キーと Delete は、選んでいる音符がなければ何もしない
+    fixture.set_note_selection(|notes| notes.clear());
+    for key in [Key::ArrowUp, Key::ArrowDown, Key::Delete] {
+        fixture.press_key_in_one_frame(NONE, key);
+        fixture.release_key(key);
+    }
+    assert!(*fixture.document_now() == *document_before);
+    assert_eq!(fixture.history(), history);
+
+    // 右クリックは空いた場所と同じ: メニューを開かず、選択も変えない
+    fixture.set_note_selection(|notes| notes.select_only(a, NoteId(1)));
+    fixture.frame_with(vec![pointer_moved(on_b), secondary_button(on_b, true)]);
+    fixture.frame_with(vec![pointer_moved(on_b), secondary_button(on_b, false)]);
+    fixture.harness.run();
+    assert!(!egui::Popup::is_any_open(&fixture.harness.ctx));
+    assert_eq!(fixture.selected_note_ids(), ids(&[1]));
+    assert_eq!(fixture.app().selected_track(), Some(a));
+    assert!(*fixture.document_now() == *document_before);
+
+    // A の音符を選んだ Delete・矢印キーは、A の音符だけを変える。 B のトラックは変わらない
+    fixture.press_key_in_one_frame(NONE, Key::ArrowUp);
+    fixture.release_key(Key::ArrowUp);
+    assert_ne!(fixture.note_in_track(0, 1).center.effective().0, 6000.0);
+    fixture.press_key_in_one_frame(NONE, Key::Delete);
+    assert!(fixture.note_in_track(0, 1).muted);
+    assert!(
+        *fixture.track_at(1) == *b_before,
+        "B のトラックは変わらない"
+    );
+}
+
+#[test]
+fn o3_the_edge_of_an_overlay_body_is_inside_and_one_pixel_outside_is_an_empty_click() {
+    let mut fixture = two_covers_with_first_selected("o3-edge");
+    let a = fixture.track_id(0);
+    let rect = fixture.overlay_fills()[0].rect;
+    let y = rect.center().y;
+    // 外 (左の 1 px 外): 空いた場所のクリックで、選択を解除する。 トラックは変わらない
+    fixture.set_note_selection(|notes| notes.select_only(a, NoteId(1)));
+    fixture.click_with(Pos2::new(rect.left() - 1.0, y), NONE);
+    assert_eq!(fixture.selected_note_ids(), ids(&[]));
+    assert_eq!(fixture.app().selected_track(), Some(a));
+    // 内 (左の 1 px 内): トラックを選ぶ
+    fixture.click_with(Pos2::new(rect.left() + 1.0, y), NONE);
+    assert_eq!(fixture.app().selected_track(), Some(fixture.track_id(1)));
+}
+
+#[test]
+fn o3_a_middle_click_on_an_overlay_seeks_like_an_empty_place() {
+    let mut fixture = two_covers_with_first_selected("o3-middle");
+    let a = fixture.track_id(0);
+    let pos = fixture.first_overlay_center();
+    let middle = |pos: Pos2, pressed: bool| Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Middle,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    fixture.frame_with(vec![pointer_moved(pos), middle(pos, true)]);
+    fixture.frame_with(vec![pointer_moved(pos), middle(pos, false)]);
+    fixture.harness.run_steps(3);
+    // x 300 = 3.0 秒。 トラックは変わらない
+    assert!(near(
+        fixture.app().playhead().0 as f32,
+        (pos.x - fixture.vocal_area().left()) / 100.0
+    ));
+    assert_eq!(fixture.app().selected_track(), Some(a));
 }

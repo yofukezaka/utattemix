@@ -1204,6 +1204,53 @@ impl VoxApp {
         }
     }
 
+    /// 半透明の音符をクリックして離したとき、そのトラックを選ぶ。 選び方はトラック一覧の行のクリックと同じ (`select_track`) だが、
+    /// 縦の表示位置 (縦のスクロール量と拡大率) は置き直さない (クリックした音符が同じ位置に見え続ける)。 押してから離すまでに
+    /// トラックが消えていたら (Undo など) 選ばない。
+    fn select_track_from_overlay(&mut self, id: TrackId) {
+        if self
+            .session
+            .document()
+            .tracks()
+            .iter()
+            .any(|track| track.id == id)
+        {
+            self.select_track(id);
+            self.vocal_editor.keep_position_for(id);
+        }
+    }
+
+    /// 半透明の音符の本体の四角 (画面の座標) を、トラックごと・描く順 (`overlay_tracks` の順。 後のトラックが前面) に返す。
+    /// 音符の本体の四角と同じ式 (`note_body_rect`) で、右の領域は前のフレームで置いたもの。 右の領域がなければ空。
+    /// 選ぶ操作の当たり判定が使う。
+    fn overlay_body_rects(&self) -> Vec<(TrackId, Rect)> {
+        let Some(area) = self.layout.vocal_editor_area else {
+            return Vec::new();
+        };
+        let geometry = NoteGeometry {
+            area,
+            time: &self.timeline.viewport,
+            axis: &self.vocal_editor.axis,
+        };
+        self.overlay_tracks(self.session.document())
+            .iter()
+            .flat_map(|overlay| {
+                let geometry = &geometry;
+                overlay
+                    .analysis
+                    .phrases
+                    .iter()
+                    .flat_map(|phrase| phrase.notes())
+                    .map(move |note| {
+                        (
+                            overlay.id,
+                            vocal_editor_view::note_body_rect(geometry, &overlay.timebase, note),
+                        )
+                    })
+            })
+            .collect()
+    }
+
     /// 選んでいるトラックが版から消えていたら (削除、Undo/Redo) 選択を外す。 続けて、選んでいる音符を改める
     /// (`refresh_note_selection`)。
     fn clear_stale_selection(&mut self) {

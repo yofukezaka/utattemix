@@ -16,6 +16,10 @@
 //!   (時刻は音符の範囲に収めてホップの倍数に丸め、音高は縦軸から求める) を、トランザクションの `DrawNoteCurve` で適用し直す。
 //!   本体のドラッグで音高は変えない。 範囲の外の点を押したときは、今のとおり範囲の選択になる。
 //!
+//! - 半透明の音符 (`NoteSelectEnv::overlays`。 f075): 表示対象の音符の本体 (と、「カーブを描く」の範囲の外の右端) に当たらない
+//!   押下が半透明の音符の上なら、ドラッグにならずに離したとき、選択を変えずにそのトラックを `take_clicked_track` で渡す
+//!   (修飾キーに依らない)。 重なるときは前面 (描く順で後) のトラック。 ドラッグになったときは、空いた場所からのドラッグと同じ。
+//!
 //! 選択の規則に使う修飾キー (Ctrl・Shift) は押した時点の状態で見る (`on_press` で `NoteSelectEnv::modifiers` を覚える)。
 //! 音符を動かすときのスナップの反転 (Alt) は押した時点でなく、動きのたびに今の状態を見る (`NoteSelectEnv::alt_held`)。
 //! 選ぶだけの操作はドキュメントを変えず、履歴を積まない。 音符を動かす操作だけがトランザクションを使う。
@@ -43,6 +47,9 @@ pub struct NoteSelectEnv<'a> {
     pub target: Option<TrackId>,
     /// 表示対象の音符の本体の四角 (画面の座標)。 描く順で、後ろの音符が前に描かれる。
     pub notes: &'a [(NoteId, Rect)],
+    /// 半透明の音符 (表示対象でない歌ってみたボーカルの音符) の本体の四角 (画面の座標) を、トラックごとに、描く順で。
+    /// 後ろのトラックが前に描かれる。 押す出来事を届けるときだけ読まれる。
+    pub overlays: &'a [(TrackId, Rect)],
     /// 押したときの修飾キー。 押す出来事を届けるときだけ読まれる (それ以外の出来事では何でもよい)。
     pub modifiers: Modifiers,
     /// 「半音に合わせる」の設定 (`VocalEditorState::snap_to_semitone`)。
@@ -152,6 +159,11 @@ pub struct NoteSelectTool {
     /// 「カーブを描く」が ON で、押した点が本体の上にあるのに、時刻が音符の範囲の外 (本体の右端ちょうど) のとき、その音符。
     /// ドラッグは範囲の選択 (`pressed_on` は `None`) だが、クリックは f051 のとおり、その音符への選択の規則を当てる。
     edge_body: Option<NoteId>,
+    /// 押した位置にあった半透明の音符のトラック (重なるときは、後に描いた (前面の) トラック)。 表示対象の音符の本体
+    /// (`pressed_on`・`edge_body`) に当たらなかったときだけ持つ。
+    pressed_overlay: Option<TrackId>,
+    /// 半透明の音符をクリックして離した (ドラッグにならなかった) ときの、押したトラック。 `take_clicked_track` で取り出す。
+    clicked_track: Option<TrackId>,
     /// ドラッグの最中の四角 (画面の座標)。
     band: Option<Rect>,
     /// 音符の本体を押す前の選択と起点 (ドラッグにならずに離したとき・取り消したときに戻す)。
@@ -170,6 +182,11 @@ impl NoteSelectTool {
     /// ドラッグの最中の四角。 ドラッグでなければ `None`。
     pub fn band(&self) -> Option<Rect> {
         self.band
+    }
+
+    /// 半透明の音符のクリックで押したトラック。 取り出すと空になる。 半透明の音符のドラッグと、そのほかの操作では `None`。
+    pub fn take_clicked_track(&mut self) -> Option<TrackId> {
+        self.clicked_track.take()
     }
 
     fn finish(&mut self) {
@@ -324,6 +341,8 @@ impl EditTool for NoteSelectTool {
         // ON のとき、押した点の時刻が音符の有効なタイミングの範囲 `[left, right)` にあれば、その音符を描く対象にする
         self.draw_mode = env.draw_curve;
         self.edge_body = None;
+        self.pressed_overlay = None;
+        self.clicked_track = None;
         self.draw_target = env
             .draw
             .as_ref()
@@ -344,6 +363,16 @@ impl EditTool for NoteSelectTool {
         // 扱い (範囲の選択) にする。 描けないとき (換算がない) は、今のまま
         if self.draw_mode && env.draw.is_some() && self.draw_target.is_none() {
             self.edge_body = self.pressed_on.take();
+        }
+        // 表示対象の音符の本体 (と `edge_body`) に当たらないときだけ、半透明の音符を探す (重なるときは前面のトラック)。
+        // ドラッグになったら見ない (空いた場所からのドラッグと同じ)
+        if self.pressed_on.is_none() && self.edge_body.is_none() {
+            self.pressed_overlay = env
+                .overlays
+                .iter()
+                .rev()
+                .find(|(_, rect)| rect.contains(press))
+                .map(|(track, _)| *track);
         }
         if let (Some(id), Some(target)) = (self.pressed_on, env.target) {
             self.before = Some(env.selection.clone());
@@ -457,6 +486,11 @@ impl EditTool for NoteSelectTool {
             *env.selection = before;
         }
         self.finish();
+        // 半透明の音符のクリック: 選択は変えず (空いた場所のクリックの選択の解除もしない)、押したトラックを依頼する
+        if let Some(track) = self.pressed_overlay.take() {
+            self.clicked_track = Some(track);
+            return;
+        }
         let Some(target) = env.target else {
             return;
         };
@@ -597,6 +631,7 @@ mod tests {
                 document: &document,
                 target: Some(TRACK),
                 notes: &notes,
+                overlays: &[],
                 modifiers,
                 snap_to_semitone: true,
                 alt_held: false,
@@ -686,5 +721,336 @@ mod tests {
         });
         assert!(selection.ids().is_empty());
         assert_eq!(selection.anchor(), None);
+    }
+
+    // ---- 半透明の音符の押下 (f075) ----
+
+    const OVERLAY_B: TrackId = TrackId(2);
+    const OVERLAY_C: TrackId = TrackId(3);
+
+    fn body(left: f32, top: f32, right: f32, bottom: f32) -> Rect {
+        Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, bottom))
+    }
+
+    /// 音符 1 (x 100〜200・y 0〜16) と音符 2 (x 300〜400) を表示対象の本体にし、`overlays` を半透明の音符にして、
+    /// `events` を順に届ける。 最初の選択は音符 2 だけ。 返すのは、最後の選択と、取り出した押したトラック。
+    fn run_overlay_events(
+        overlays: &[(TrackId, Rect)],
+        modifiers: Modifiers,
+        events: &[ToolEvent],
+    ) -> (NoteSelection, Option<TrackId>) {
+        let tmp = TempDir::new();
+        let mut session = empty_session(&tmp);
+        let document = Arc::clone(session.document());
+        let notes = [
+            (NoteId(1), body(100.0, 0.0, 200.0, 16.0)),
+            (NoteId(2), body(300.0, 0.0, 400.0, 16.0)),
+        ];
+        let mut selection = NoteSelection::default();
+        select_only(&mut selection, 2);
+        let mut machine = ToolMachine::new(NoteSelectTool::default());
+        for event in events {
+            let mut env = NoteSelectEnv {
+                selection: &mut selection,
+                document: &document,
+                target: Some(TRACK),
+                notes: &notes,
+                overlays,
+                modifiers,
+                snap_to_semitone: true,
+                alt_held: false,
+                cents_per_px: 100.0 / 19.0,
+                draw_curve: false,
+                draw: None,
+            };
+            machine.handle(&mut session, &mut env, *event);
+        }
+        let clicked = machine.tool_mut().take_clicked_track();
+        (selection, clicked)
+    }
+
+    fn click_events(pos: Pos2) -> [ToolEvent; 2] {
+        [ToolEvent::Press(pos), ToolEvent::Release(pos)]
+    }
+
+    fn selected_ids(selection: &NoteSelection) -> Vec<u64> {
+        selection.ids().iter().map(|id| id.0).collect()
+    }
+
+    #[test]
+    fn a_click_on_an_overlay_outside_the_target_notes_returns_its_track_and_keeps_the_selection() {
+        // 半透明の音符 (x 500〜600)。 表示対象の本体には当たらない
+        let overlays = [(OVERLAY_B, body(500.0, 0.0, 600.0, 16.0))];
+        let (selection, clicked) = run_overlay_events(
+            &overlays,
+            Modifiers::NONE,
+            &click_events(Pos2::new(550.0, 8.0)),
+        );
+        assert_eq!(clicked, Some(OVERLAY_B));
+        // 選択は音符 2 のまま (空いた場所のクリックの選択の解除もしない)
+        assert_eq!(selected_ids(&selection), [2]);
+        assert_eq!(selection.anchor(), Some(NoteId(2)));
+    }
+
+    #[test]
+    fn the_overlay_click_does_not_depend_on_the_modifier_keys() {
+        let overlays = [(OVERLAY_B, body(500.0, 0.0, 600.0, 16.0))];
+        for modifiers in [
+            Modifiers::NONE,
+            Modifiers::SHIFT,
+            Modifiers::CTRL,
+            Modifiers::ALT,
+            Modifiers::CTRL | Modifiers::SHIFT,
+        ] {
+            let (selection, clicked) =
+                run_overlay_events(&overlays, modifiers, &click_events(Pos2::new(550.0, 8.0)));
+            assert_eq!(clicked, Some(OVERLAY_B), "{modifiers:?}");
+            assert_eq!(selected_ids(&selection), [2], "{modifiers:?}");
+        }
+    }
+
+    #[test]
+    fn the_overlay_edges_are_inclusive_and_one_pixel_outside_is_an_empty_click() {
+        let overlays = [(OVERLAY_B, body(500.0, 0.0, 600.0, 16.0))];
+        // 本体の端ちょうど (左上・右下) は当たる
+        for pos in [Pos2::new(500.0, 0.0), Pos2::new(600.0, 16.0)] {
+            let (_, clicked) = run_overlay_events(&overlays, Modifiers::NONE, &click_events(pos));
+            assert_eq!(clicked, Some(OVERLAY_B), "{pos:?}");
+        }
+        // 1 px 外は、空いた場所のクリック (修飾キーなしは選択の解除)
+        for pos in [
+            Pos2::new(499.0, 8.0),
+            Pos2::new(601.0, 8.0),
+            Pos2::new(550.0, -1.0),
+            Pos2::new(550.0, 17.0),
+        ] {
+            let (selection, clicked) =
+                run_overlay_events(&overlays, Modifiers::NONE, &click_events(pos));
+            assert_eq!(clicked, None, "{pos:?}");
+            assert!(selection.ids().is_empty(), "{pos:?}: 選択の解除");
+        }
+    }
+
+    #[test]
+    fn a_press_on_a_target_note_body_wins_over_an_overlay_there() {
+        // 半透明の音符 (x 120〜250) は音符 1 の本体 (x 100〜200) の右半分と重なる
+        let overlays = [(OVERLAY_B, body(120.0, 0.0, 250.0, 16.0))];
+        // 重なる位置 (x 150): 音符 1 の操作 (音符 1 だけが選ばれる)。 トラックは返さない
+        let (selection, clicked) = run_overlay_events(
+            &overlays,
+            Modifiers::NONE,
+            &click_events(Pos2::new(150.0, 8.0)),
+        );
+        assert_eq!(clicked, None);
+        assert_eq!(selected_ids(&selection), [1]);
+        // 本体の右端ちょうど (x 200) も本体: 音符 1
+        let (selection, clicked) = run_overlay_events(
+            &overlays,
+            Modifiers::NONE,
+            &click_events(Pos2::new(200.0, 8.0)),
+        );
+        assert_eq!(clicked, None);
+        assert_eq!(selected_ids(&selection), [1]);
+        // 本体の 1 px 外 (x 201) で半透明の音符の中: トラックを返し、選択は変えない
+        let (selection, clicked) = run_overlay_events(
+            &overlays,
+            Modifiers::NONE,
+            &click_events(Pos2::new(201.0, 8.0)),
+        );
+        assert_eq!(clicked, Some(OVERLAY_B));
+        assert_eq!(selected_ids(&selection), [2]);
+    }
+
+    #[test]
+    fn the_front_overlay_wins_where_overlays_overlap() {
+        // 描く順は B、C (C が前面)。 x 550〜600 は重なる
+        let overlays = [
+            (OVERLAY_B, body(500.0, 0.0, 600.0, 16.0)),
+            (OVERLAY_C, body(550.0, 0.0, 650.0, 16.0)),
+        ];
+        let click = |x: f32| {
+            run_overlay_events(&overlays, Modifiers::NONE, &click_events(Pos2::new(x, 8.0))).1
+        };
+        assert_eq!(click(575.0), Some(OVERLAY_C), "重なる位置は前面");
+        assert_eq!(click(549.0), Some(OVERLAY_B), "C の 1 px 外 (B だけ)");
+        assert_eq!(click(550.0), Some(OVERLAY_C), "C の左端ちょうど");
+        assert_eq!(click(601.0), Some(OVERLAY_C), "B の 1 px 外 (C だけ)");
+        // 描く順が逆なら、B が前面
+        let reversed = [overlays[1], overlays[0]];
+        let (_, clicked) = run_overlay_events(
+            &reversed,
+            Modifiers::NONE,
+            &click_events(Pos2::new(575.0, 8.0)),
+        );
+        assert_eq!(clicked, Some(OVERLAY_B));
+    }
+
+    #[test]
+    fn dragging_from_an_overlay_is_a_range_drag_and_returns_no_track() {
+        // 半透明の音符 (x 120〜250) の外側の x 250 付近から、音符 1 の本体にかかる四角を作る
+        let overlays = [(OVERLAY_B, body(120.0, 20.0, 250.0, 36.0))];
+        let press = Pos2::new(240.0, 28.0);
+        let release = Pos2::new(150.0, 8.0);
+        let (selection, clicked) = run_overlay_events(
+            &overlays,
+            Modifiers::NONE,
+            &[
+                ToolEvent::Press(press),
+                ToolEvent::Move(release),
+                ToolEvent::Release(release),
+            ],
+        );
+        assert_eq!(clicked, None);
+        // 四角が音符 1 の本体にかかる: 範囲のドラッグの選択 (置き換え) で音符 1 だけ
+        assert_eq!(selected_ids(&selection), [1]);
+    }
+
+    #[test]
+    fn the_overlay_click_threshold_is_under_four_pixels_in_any_direction() {
+        let overlays = [(OVERLAY_B, body(500.0, 0.0, 600.0, 16.0))];
+        let press = Pos2::new(550.0, 8.0);
+        for (dx, dy, is_click) in [
+            (3.0_f32, 0.0_f32, true),
+            (0.0, 3.0, true),
+            (4.0, 0.0, false),
+            (0.0, 4.0, false),
+            (3.0, 3.0, false),
+        ] {
+            let to = Pos2::new(press.x + dx, press.y + dy);
+            let (_, clicked) = run_overlay_events(
+                &overlays,
+                Modifiers::NONE,
+                &[
+                    ToolEvent::Press(press),
+                    ToolEvent::Move(to),
+                    ToolEvent::Release(to),
+                ],
+            );
+            assert_eq!(clicked.is_some(), is_click, "動き ({dx}, {dy})");
+        }
+    }
+
+    #[test]
+    fn the_clicked_track_is_taken_once_and_a_later_empty_press_does_not_return_it() {
+        let overlays = [(OVERLAY_B, body(500.0, 0.0, 600.0, 16.0))];
+        let tmp = TempDir::new();
+        let mut session = empty_session(&tmp);
+        let document = Arc::clone(session.document());
+        let mut selection = NoteSelection::default();
+        let mut machine = ToolMachine::new(NoteSelectTool::default());
+        let mut run = |machine: &mut ToolMachine<NoteSelectTool>, pos: Pos2| {
+            for event in click_events(pos) {
+                let mut env = NoteSelectEnv {
+                    selection: &mut selection,
+                    document: &document,
+                    target: Some(TRACK),
+                    notes: &[],
+                    overlays: &overlays,
+                    modifiers: Modifiers::NONE,
+                    snap_to_semitone: true,
+                    alt_held: false,
+                    cents_per_px: 100.0 / 19.0,
+                    draw_curve: false,
+                    draw: None,
+                };
+                machine.handle(&mut session, &mut env, event);
+            }
+        };
+        // 半透明の音符を押して、取り出す前に、空いた場所を押して離す
+        run(&mut machine, Pos2::new(550.0, 8.0));
+        run(&mut machine, Pos2::new(50.0, 8.0));
+        assert_eq!(machine.tool_mut().take_clicked_track(), None);
+        // 半透明の音符のクリックは、取り出すと空になる
+        run(&mut machine, Pos2::new(550.0, 8.0));
+        assert_eq!(machine.tool_mut().take_clicked_track(), Some(OVERLAY_B));
+        assert_eq!(machine.tool_mut().take_clicked_track(), None);
+    }
+
+    #[test]
+    fn a_cancelled_overlay_press_returns_no_track() {
+        let overlays = [(OVERLAY_B, body(500.0, 0.0, 600.0, 16.0))];
+        for kind in [CancelKind::Commit, CancelKind::Discard] {
+            let (_, clicked) = run_overlay_events(
+                &overlays,
+                Modifiers::NONE,
+                &[
+                    ToolEvent::Press(Pos2::new(550.0, 8.0)),
+                    ToolEvent::Cancel(kind),
+                ],
+            );
+            assert_eq!(clicked, None, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn an_edge_body_press_keeps_the_target_rule_even_over_an_overlay() {
+        // 「カーブを描く」が ON で、本体 (x 100〜200) の右端ちょうど (x 200) は時刻が範囲の外 (`edge_body`)。
+        // そこに半透明の音符があっても、表示対象の音符 1 のクリックとして扱い、トラックは返さない
+        let tmp = TempDir::new();
+        let mut session = empty_session(&tmp);
+        let document = Arc::clone(session.document());
+        let notes = [(NoteId(1), body(100.0, 0.0, 200.0, 16.0))];
+        let overlays = [(OVERLAY_B, body(150.0, 0.0, 250.0, 16.0))];
+        let drawable = [DrawableNote {
+            id: NoteId(1),
+            left: 100.0,
+            right: 200.0,
+            src: SourceRange {
+                start: SourceFrame(0),
+                end: SourceFrame(48000),
+            },
+        }];
+        let axis = PitchAxis::new();
+        let source_frame_at = |_: f32| Some(SourceFrame(0));
+        let mut selection = NoteSelection::default();
+        let mut machine = ToolMachine::new(NoteSelectTool::default());
+        for event in click_events(Pos2::new(200.0, 8.0)) {
+            let mut env = NoteSelectEnv {
+                selection: &mut selection,
+                document: &document,
+                target: Some(TRACK),
+                notes: &notes,
+                overlays: &overlays,
+                modifiers: Modifiers::NONE,
+                snap_to_semitone: true,
+                alt_held: false,
+                cents_per_px: 100.0 / 19.0,
+                draw_curve: true,
+                draw: Some(CurveDrawEnv {
+                    notes: &drawable,
+                    axis: &axis,
+                    area_top: 0.0,
+                    hop: 240,
+                    source_frame_at: &source_frame_at,
+                }),
+            };
+            machine.handle(&mut session, &mut env, event);
+        }
+        assert_eq!(machine.tool_mut().take_clicked_track(), None);
+        assert_eq!(selected_ids(&selection), [1]);
+        // 右端の 1 px 外 (x 201) は本体の外で半透明の音符の中: トラックを返す
+        for event in click_events(Pos2::new(201.0, 8.0)) {
+            let mut env = NoteSelectEnv {
+                selection: &mut selection,
+                document: &document,
+                target: Some(TRACK),
+                notes: &notes,
+                overlays: &overlays,
+                modifiers: Modifiers::NONE,
+                snap_to_semitone: true,
+                alt_held: false,
+                cents_per_px: 100.0 / 19.0,
+                draw_curve: true,
+                draw: Some(CurveDrawEnv {
+                    notes: &drawable,
+                    axis: &axis,
+                    area_top: 0.0,
+                    hop: 240,
+                    source_frame_at: &source_frame_at,
+                }),
+            };
+            machine.handle(&mut session, &mut env, event);
+        }
+        assert_eq!(machine.tool_mut().take_clicked_track(), Some(OVERLAY_B));
     }
 }

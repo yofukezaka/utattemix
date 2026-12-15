@@ -148,7 +148,6 @@ pub struct AnalysisView<'a> {
 /// 半透明の音符として重ねる、表示対象でない歌ってみたボーカルのトラック。 位置は、そのトラック自身の時間の対応で決める。
 pub struct OverlayTrack<'a> {
     /// トラックの識別子 (半透明の音符のクリックの当たり判定が読む)。
-    #[allow(dead_code)]
     pub id: TrackId,
     /// そのトラックのサンプルレートと開始位置補正。
     pub timebase: TrackTimebase,
