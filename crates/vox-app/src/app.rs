@@ -449,6 +449,8 @@ impl VoxApp {
                 self.session.output_rate(),
             ),
             key: self.session.document().key(),
+            compare_target: self.session.compare_target(),
+            split_compare: self.session.split_compare(),
         }
     }
 
@@ -470,6 +472,9 @@ impl VoxApp {
             ToolbarCommand::Stop => self.session.stop(),
             ToolbarCommand::PlayPause => self.toggle_play_pause(),
             ToolbarCommand::SetLoop(looping) => self.session.set_loop(looping),
+            // 比較の設定は UI の状態で、ドキュメントにも履歴にも入れない
+            ToolbarCommand::SetCompareTarget(target) => self.session.set_compare_target(target),
+            ToolbarCommand::SetSplitCompare(split) => self.session.set_split_compare(split),
             // 入力中の欄があれば先に確定して、欄の値とキーの変更を別々の履歴にする
             ToolbarCommand::SetKey(key) => {
                 self.commit_pending_input();

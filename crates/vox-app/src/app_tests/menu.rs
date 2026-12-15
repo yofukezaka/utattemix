@@ -87,6 +87,13 @@ impl Fixture {
         node.and_then(|node| node.accesskit_node().toggled())
     }
 
+    /// 開いているメニュー (サブメニューを含む) の、ラジオの項目のノード。
+    pub(super) fn menu_radio<'a>(&'a self, item: &'a str) -> Option<egui_kittest::Node<'a>> {
+        self.harness
+            .query_all_by_role_and_label(Role::RadioButton, item)
+            .find(in_menu_popup)
+    }
+
     /// 開いているメニューの、ボタンまたはチェック付きの項目のノード。
     fn menu_part<'a>(&'a self, item: &'a str) -> Option<egui_kittest::Node<'a>> {
         self.menu_item(item).or_else(|| self.menu_check(item))
@@ -425,7 +432,7 @@ fn m2_playback_menu_items() {
     );
     assert_eq!(
         fixture.popup_disabled_labels(),
-        ["選択範囲をループ範囲にする", "比較して聴く", "左右で比較"]
+        ["選択範囲をループ範囲にする"]
     );
 }
 
@@ -1106,7 +1113,7 @@ impl Fixture {
 }
 
 /// 表の「無効」の項目 (メニュー, 項目)。 条件で無効になる項目 (「元に戻す」など) は含めない。
-const DISABLED_ITEMS: [(&str, &str); 15] = [
+const DISABLED_ITEMS: [(&str, &str); 13] = [
     ("ファイル", "最近使ったプロジェクト"),
     ("ファイル", "MIX 音源を書き出す…"),
     ("編集", "音符を分割"),
@@ -1115,8 +1122,6 @@ const DISABLED_ITEMS: [(&str, &str); 15] = [
     ("補正", "声の大きさをそろえる"),
     ("補正", "バランスと音圧を整える"),
     ("再生", "選択範囲をループ範囲にする"),
-    ("再生", "比較して聴く"),
-    ("再生", "左右で比較"),
     ("表示", "お手本のピッチ"),
     ("ヘルプ", "使い方"),
     ("ヘルプ", "ショートカット一覧"),
@@ -1125,8 +1130,7 @@ const DISABLED_ITEMS: [(&str, &str); 15] = [
 ];
 
 /// 無効のサブメニューの親の項目と、押しても出てはいけない子の項目の名前。
-const DISABLED_SUBMENU_CHILDREN: [(&str, &[&str]); 1] =
-    [("比較して聴く", &["比較なし", "補正前", "オリジナル"])];
+const DISABLED_SUBMENU_CHILDREN: [(&str, &[&str]); 0] = [];
 
 impl Fixture {
     /// 描かれている文字と、その文字の領域。

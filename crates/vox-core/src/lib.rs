@@ -21,6 +21,9 @@ mod cache_limit;
 mod cache_limit_tests;
 mod clock;
 mod command;
+mod compare;
+#[cfg(test)]
+mod compare_tests;
 #[doc(hidden)]
 pub mod dev;
 mod history;
@@ -99,6 +102,7 @@ pub use cache_limit::{
 };
 pub use clock::{Clock, SystemClock};
 pub use command::{Command, NOTE_SCALE_MAX, NoteScaleKind};
+pub use compare::CompareTarget;
 pub use history::VersionId;
 pub use job::{JobId, JobKind, JobStatus};
 pub use peaks::{PeakSource, WaveformPeaks, select_level, visible_range};

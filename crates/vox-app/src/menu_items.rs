@@ -1,5 +1,5 @@
 //! メニューの項目の部品。 メニューごとの組み立て (`app/menu.rs`) が、項目の種類 (押せる項目、無効の項目、
-//! 開けるサブメニュー、無効のサブメニュー、チェック付きの項目) ごとに 1 つずつ呼ぶ。 項目の読み上げの名前は、
+//! 開けるサブメニュー、無効のサブメニュー、チェック付きの項目、ラジオの項目) ごとに 1 つずつ呼ぶ。 項目の読み上げの名前は、
 //! ショートカットの表記を含めない項目の名前とする。
 
 use eframe::egui;
@@ -61,4 +61,16 @@ pub fn check_item(ui: &mut egui::Ui, label: &str, enabled: bool, checked: bool) 
     let mut value = checked;
     ui.add_enabled(enabled, egui::Checkbox::new(&mut value, label))
         .changed()
+}
+
+/// ラジオの項目。 `selected` が真なら選んでいる印を付けて描く。 押されたら、メニューを閉じて `true` を返す
+/// (選んでいる項目を押しても `true` で、呼び出し側がそのまま選び続ける)。 `enabled` が偽なら押せない。
+pub fn radio_item(ui: &mut egui::Ui, label: &str, enabled: bool, selected: bool) -> bool {
+    let response = ui.add_enabled(enabled, egui::RadioButton::new(selected, label));
+    if response.clicked() {
+        ui.close();
+        true
+    } else {
+        false
+    }
 }

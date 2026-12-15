@@ -214,8 +214,9 @@
 | 列の版つきの要素 | `ColumnElement` | `SegmentPlanner` が持つ、鳴らしている列の要素に、その要素を作った計画の版 (`version`) と、置き場の印 (`placeholder`) を加えたもの。 置き換えられる条件は `version < V || (placeholder && version == V)` (`replaceable_by`) |
 | 置き場 | `placeholder` | 結果を出せない間の、音源を参照する要素の印。 置き場を作った計画の版を持ち、同じ版のジョブの結果には替わるが、古い番号の版のジョブの結果には替わらない。 版 0 の置き場は、直前の列のないときの全体の置き場と、列を持たない直前の列から作った要素だけ |
 | 動いているジョブとの重なり | `RenderJobs::overlaps_in_flight` | 同じ音源 (`SourceHash`) の動いているレンダリングのジョブの範囲のどれかが、指定の範囲と重なるか。 端が接するだけは重ならない。 音源が違えば、範囲が同じでも重ならない。 重なるジョブが動いている要素には、ジョブを出さない |
-| 比較対象 | `CompareTarget` | 「比較して聴く」で選ぶ、補正後と比べる音。 比較なし (`None`)、補正前 (`Uncorrected`)、オリジナル (`Original`) |
-| 左右で比較 | `SplitCompare` | 左のチャンネルに比較対象、右に補正後を流す比較。 オフなら重ねて流す |
+| 比較対象 | `CompareTarget` (vox-core) | 「比較して聴く」で選ぶ、補正後と比べる音。 比較なし (`None`)、補正前 (`Uncorrected`)、オリジナル (`Original`。 Phase 4 まで選べない)。 UI の状態で、`Session::compare_target`・`set_compare_target` が読み書きする。 プロジェクトにもアプリの設定にも保存せず、Undo の履歴に入れない |
+| 左右で比較 | `split_compare` | 左のチャンネルに比較対象、右に補正後を流す比較のオン・オフ。 オフなら重ねて流す。 比較なしのときも切り替えられ、出力には影響しない。 `Session::split_compare`・`set_split_compare` が読み書きする (`CompareTarget` と同じく UI の状態) |
+| 比較の出力の形 | `CompareRoute` (vox-engine) | トラックごとの、比較の音の出し方。 比較なし (`Off`)、補正前を重ねる (`Overlay`)、左に補正前・右に補正後 (`Split`)。 UI の設定 (`CompareTarget`・`split_compare`) とトラックの役割から vox-core が決める。 `Original` は `Off` になる |
 | 書き出し | `export` | 音声ファイルとして出力すること。プロジェクトの保存（`save`）と区別する |
 | トランスポート | `Transport` | 再生・一時停止・停止・ループの操作と再生位置の表示 |
 | オーディオ設定 | `AudioSettings` | 出力デバイス、サンプルレート、バッファサイズの設定 |

@@ -26,6 +26,7 @@ use crate::audio_settings::{
     AudioSettings, BufferChoice, DeviceChoice, RateChoice, RateFallback, cover_vocal_rate,
     missing_device_name, resolve_output,
 };
+use crate::compare::CompareTarget;
 use crate::output_worker::{
     DeliveryKey, FALLBACK_CLOSED_RATE, OpenFailed, Opened, Outcome, OutputController,
     ReopenRequest, Request, TrackToResample, closed_rate_of, convert_state, needs_resampler,
@@ -142,6 +143,10 @@ pub(crate) struct Playback {
     /// 送った操作はすべて反映済み。 リサンプラーの受け渡しは数えない。
     last_transport_pushed: u64,
     selection: Option<(Seconds, Seconds)>,
+    /// 「比較して聴く」の比較対象。 UI の状態で、保存せず、Undo の履歴に入れない (ループと同じ置き方)。
+    compare_target: CompareTarget,
+    /// 「左右で比較」のオン・オフ。 `compare_target` が比較なしのときも切り替えられる。
+    split_compare: bool,
     /// 再生中にサンプルレートの状況が変わった。 再生が止まった時点で見直す。
     rate_check_pending: bool,
 
@@ -259,6 +264,8 @@ impl Playback {
             rebuilds_sent: 0,
             last_transport_pushed: 0,
             selection: None,
+            compare_target: CompareTarget::default(),
+            split_compare: false,
             rate_check_pending: false,
             planner: SegmentPlanner::new(pool),
             tracks: HashMap::new(),
@@ -335,6 +342,14 @@ impl Playback {
 
     pub(crate) fn is_looping(&self) -> bool {
         self.shadow.looping
+    }
+
+    pub(crate) fn compare_target(&self) -> CompareTarget {
+        self.compare_target
+    }
+
+    pub(crate) fn split_compare(&self) -> bool {
+        self.split_compare
     }
 
     pub(crate) fn render_count(&self) -> u64 {
@@ -807,6 +822,15 @@ impl Playback {
 
     pub(crate) fn set_loop(&mut self, looping: bool) {
         self.operate(HeldOp::SetLoop(looping));
+    }
+
+    /// 比較対象を変える。 スナップショットへの反映は、比較の音を作る Task が行う。
+    pub(crate) fn set_compare_target(&mut self, target: CompareTarget) {
+        self.compare_target = target;
+    }
+
+    pub(crate) fn set_split_compare(&mut self, split: bool) {
+        self.split_compare = split;
     }
 
     pub(crate) fn set_selection(&mut self, selection: Option<(Seconds, Seconds)>) {
