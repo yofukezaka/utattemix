@@ -43,6 +43,11 @@ impl TrackMix {
         offset: FrameOffset(0),
     };
 
+    /// 左右の係数がどちらも 0.0 か (ミュートか、ほかのトラックのソロ)。 足しても音にならない。
+    pub(crate) fn is_silent(&self) -> bool {
+        self.left_gain == 0.0 && self.right_gain == 0.0
+    }
+
     /// 設定から係数を求める。 係数は `f64` で求めて `f32` にする。
     ///
     /// 音量は 10^(`volume_db` ÷ 20)、パンの左は min(1.0, 1.0 − `pan`)、右は min(1.0, 1.0 + `pan`)。
@@ -74,6 +79,28 @@ impl TrackMix {
             offset,
         }
     }
+}
+
+/// トラックの出力の形 (比較して聴くときの、補正前の音の足し方)。 比較の設定と、トラックの役割から vox-core が決める。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CompareRoute {
+    /// 比較しない。 補正後の音だけを、今までどおりに足す。 `uncorrected` は `None`。
+    #[default]
+    Off,
+    /// 補正前の音を、補正後の音と重ねて足す (同じ係数)。
+    Overlay,
+    /// 補正前の音を左のチャンネルだけに、補正後の音を右のチャンネルだけに足す。
+    Split,
+}
+
+/// トラックが出す音の流れ。 補正後の列 (`TrackPlayback::segments`) と、補正前の列 (`TrackPlayback::uncorrected`) は、
+/// それぞれ別の流れで、リサンプルするトラックでは別のリサンプラーの状態を持つ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StreamLayer {
+    /// 補正後 (編集と補正を当てた音。 `TrackPlayback::segments`)。
+    Corrected,
+    /// 補正前 (読み込んだ音源のまま。 `TrackPlayback::uncorrected`)。
+    Uncorrected,
 }
 
 /// 再生用スナップショットのトラックを元音源時刻で区切った 1 つの要素。
@@ -310,6 +337,11 @@ pub struct TrackPlayback {
     pub input_version: u64,
     /// 音量・パン・フェード・開始位置補正の係数。
     pub mix: TrackMix,
+    /// 補正前の音 (読み込んだ音源のまま) の列。 補正後の列と同じサンプルレート・チャンネル数・フレーム数で、
+    /// `compare` が `Off` のときだけ `None`。 `Some` のときは、`mix` の開始位置補正とフェードを補正後と同じに当てて読む。
+    pub uncorrected: Option<Arc<[PlaybackSegment]>>,
+    /// 出力の形。 `Off` なら、補正後の音だけを今までと同じ経路で足す。
+    pub compare: CompareRoute,
 }
 
 impl TrackPlayback {
@@ -334,6 +366,35 @@ impl TrackPlayback {
                 .last()
                 .map_or(0, |segment| segment.range.end.0),
         )
+    }
+
+    /// 流れ `layer` の入力。 補正前の流れは、`has_layer` が真のときだけ。 チャンネル数が 1 か 2 でなければ `None`。
+    /// 係数は `mix` (どちらの流れも同じ)。
+    pub(crate) fn layer_input(&self, layer: StreamLayer) -> Option<TrackInput<'_>> {
+        match layer {
+            StreamLayer::Corrected => TrackInput::of(self),
+            StreamLayer::Uncorrected => {
+                let channels = usize::from(self.channels());
+                if !self.has_layer(layer) || !(1..=2).contains(&channels) {
+                    return None;
+                }
+                Some(TrackInput::new(
+                    self.uncorrected.as_deref()?,
+                    channels,
+                    self.mix,
+                ))
+            }
+        }
+    }
+
+    /// 流れ `layer` を鳴らすか。 補正後は常に。 補正前は、出力の形が `Off` でなく、`uncorrected` が `Some` のとき。
+    pub fn has_layer(&self, layer: StreamLayer) -> bool {
+        match layer {
+            StreamLayer::Corrected => true,
+            StreamLayer::Uncorrected => {
+                self.compare != CompareRoute::Off && self.uncorrected.is_some()
+            }
+        }
     }
 
     /// 音源の全体 `[0, segment.frames())` を `Source` の 1 要素で覆う列。 編集値を持つフレーズのないトラックの列。
@@ -384,6 +445,15 @@ impl TrackPlayback {
         let end = u64::try_from(end.max(0)).unwrap_or(u64::MAX);
         scale_rounded(end, output_rate, self.sample_rate())
     }
+}
+
+/// 補正前の流れが聞こえないか。 トラックの係数が 0 (ミュートか、ほかのトラックのソロ) で、切り替えの間に
+/// 混ぜる古いトラック `previous` (補正前の流れを持つもの) の係数も 0 のとき。 聞こえない流れは足さない。
+pub(crate) fn uncorrected_is_silent(
+    track: &TrackPlayback,
+    previous: Option<&TrackPlayback>,
+) -> bool {
+    track.mix.is_silent() && previous.is_none_or(|old| old.mix.is_silent())
 }
 
 /// 再生中の切り替え (クロスフェード) の長さ (出力のフレーム数)。 サンプルレートの 100 分の 1 (10 ms) の切り捨て。

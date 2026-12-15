@@ -473,7 +473,7 @@ impl SegmentPlanner {
     }
 
     /// 音源の全体を参照する 1 要素の列。 直前の列がすでにそうなら、それを使い回す。
-    fn whole_source(
+    pub(crate) fn whole_source(
         &mut self,
         source: SourceHash,
         registry: &SourceRegistry,

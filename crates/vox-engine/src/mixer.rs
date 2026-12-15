@@ -1,7 +1,7 @@
 //! ミキサー。全トラックのセグメントを足し合わせる。
 
 use crate::resample::ResamplerBank;
-use crate::snapshot::{TrackInput, TrackMix, TrackPlayback};
+use crate::snapshot::{StreamLayer, TrackInput, TrackMix, TrackPlayback, uncorrected_is_silent};
 use vox_dsp::ResampleError;
 
 /// 再生中の切り替え (クロスフェード) の間に、ミキサーとリサンプラーの置き場へ渡す古いスナップショットの見え方。
@@ -49,7 +49,8 @@ impl Mixer {
         Ok(())
     }
 
-    /// 1 トラック分を足す。切り詰めない。
+    /// 1 トラック分を足す。切り詰めない。 補正後の流れを今までと同じ経路で足し、出力の形が `Off` でなければ、
+    /// 続けて補正前の流れを足す (`Off` のトラックは、補正前の流れの経路に入らない)。
     fn add_track(
         &mut self,
         bank: &mut ResamplerBank,
@@ -58,11 +59,28 @@ impl Mixer {
         from: u64,
         out: &mut [f32],
     ) -> Result<(), ResampleError> {
+        self.add_layer(bank, track, StreamLayer::Corrected, switch, from, out)?;
+        if track.has_layer(StreamLayer::Uncorrected) {
+            self.add_layer(bank, track, StreamLayer::Uncorrected, switch, from, out)?;
+        }
+        Ok(())
+    }
+
+    /// トラックの流れ `layer` を足す。 係数と開始位置補正とフェードは、どちらの流れもトラックのもの。
+    fn add_layer(
+        &mut self,
+        bank: &mut ResamplerBank,
+        track: &TrackPlayback,
+        layer: StreamLayer,
+        switch: Option<SwitchView<'_>>,
+        from: u64,
+        out: &mut [f32],
+    ) -> Result<(), ResampleError> {
         // リサンプルが要るトラック (レートが違うトラック) は、リサンプラーを通す。
         if track.sample_rate() != self.output_rate {
-            return bank.mix_track(track, switch, from, out);
+            return bank.mix_track(track, layer, switch, from, out);
         }
-        let Some(input) = TrackInput::of(track) else {
+        let Some(input) = track.layer_input(layer) else {
             return Ok(());
         };
         // 出力のレートとトラックのレートが同じなので、出力のフレームがそのまま出力時刻のフレーム。
@@ -71,11 +89,25 @@ impl Mixer {
             return Ok(());
         }
         let frames = ((out.len() / 2) as u64).min(end - from) as usize;
-        // 切り替えの間で、組になる古いトラックがあるときだけ、切り替えの残りのフレームを新旧で混ぜる。
+        // 切り替えの間で、同じ流れを持つ、組になる古いトラックがあるときだけ、切り替えの残りのフレームを新旧で混ぜる。
+        let switching = switch
+            .filter(|switch| switch.elapsed < switch.length)
+            .and_then(|switch| {
+                switch
+                    .previous
+                    .iter()
+                    .find(|old| track.pairs_with(old) && old.has_layer(layer))
+                    .map(|old| (switch, old))
+            });
+        // 聞こえない補正前の流れは足さない。
+        if layer == StreamLayer::Uncorrected
+            && uncorrected_is_silent(track, switching.map(|(_, old)| old))
+        {
+            return Ok(());
+        }
         let mut crossfaded = 0;
-        if let Some(switch) = switch.filter(|switch| switch.elapsed < switch.length)
-            && let Some(previous) = switch.previous.iter().find(|old| track.pairs_with(old))
-            && let Some(old_input) = TrackInput::of(previous)
+        if let Some((switch, previous)) = switching
+            && let Some(old_input) = previous.layer_input(layer)
         {
             crossfaded = (switch.length - switch.elapsed).min(frames as u64) as usize;
             add_crossfaded(

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
 use vox_analysis::{AnalysisProgress, F0Estimator, PITCH_MARK_METHOD_VERSION, Pyin};
-use vox_engine::{PlaybackSegment, SegmentContent};
+use vox_engine::{CompareRoute, PlaybackSegment, SegmentContent};
 use vox_model::{
     AnalysisFrames, AnalysisHash, Cents, CurveOverride, CurveSpan, FrameClass, FrameCount, Layered,
     Note, NoteId, OutputSpan, Phrase, PitchMarks, PitchMarksHash, SourceFrame, SourceHash,
@@ -28,7 +28,9 @@ use vox_testkit::{formant_voice, noise, wav_f32};
 
 use crate::null_tests::{Loaded, Output, assert_bit_identical};
 use crate::test_support::{TempDir, WAIT_LIMIT, load_and_wait};
-use crate::{Command, NoteScaleKind, Session, SessionEvent, TrackRole, ViewSettings};
+use crate::{
+    Command, CompareTarget, NoteScaleKind, Session, SessionEvent, TrackRole, ViewSettings,
+};
 
 const RATE: u32 = 48_000;
 const HOP: usize = 240;
@@ -3122,4 +3124,46 @@ fn pc18_clear_keeps_manual_curve_and_muted_output() {
             );
         }
     }
+}
+
+// ---- f078: 補正前の列は、編集を当てた区間でも音源のまま ----
+
+#[test]
+fn f078_the_uncorrected_stream_is_the_whole_source_even_where_notes_are_edited() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    rig.insert_marks();
+    let edited = phrases_with(raise(3, 100.0));
+    rig.show(edited.clone());
+    rig.wait_rendered(&[B_RANGE]);
+    let direct = rig.direct(&edited[1], B_RANGE);
+    let corrected = rig.replaced(&[(B_RANGE, &direct.samples)]);
+    assert_ne!(corrected, rig.samples, "前提: 補正後は音源と違う");
+
+    rig.loaded
+        .session
+        .set_compare_target(CompareTarget::Uncorrected);
+
+    let track = Arc::clone(&rig.loaded.session.playback().snapshot().tracks[0].segments);
+    assert_eq!(
+        rendered_ranges(&track),
+        vec![B_RANGE],
+        "補正後の列は変わらない"
+    );
+    let snapshot = Arc::clone(rig.loaded.session.playback().snapshot());
+    let vocal = &snapshot.tracks[0];
+    assert_eq!(vocal.compare, CompareRoute::Overlay);
+    assert_eq!(vocal.input_version, 1, "入力の版番号");
+    let uncorrected = vocal.uncorrected.as_ref().expect("補正前の列");
+    assert_eq!(uncorrected.len(), 1);
+    assert_eq!(uncorrected[0].range, span_of(0, TOTAL as u64));
+    assert!(is_source(&uncorrected[0]));
+
+    // 出力は、補正後 + 音源のまま (ビット単位)
+    let expected: Vec<f32> = corrected
+        .iter()
+        .zip(&rig.samples)
+        .map(|(corrected, source)| corrected + source)
+        .collect();
+    rig.assert_plays(100, &expected, "補正後と補正前の和");
 }

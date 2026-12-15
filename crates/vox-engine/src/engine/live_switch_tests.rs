@@ -11,7 +11,9 @@ use std::sync::{Arc, Mutex};
 use vox_model::{FrameCount, FrameOffset, SourceFrame, SourceRange, TrackId};
 
 use crate::engine::EngineConfig;
-use crate::snapshot::{PlaybackSegment, SegmentContent, SegmentSamples, TrackMix, TrackPlayback};
+use crate::snapshot::{
+    CompareRoute, PlaybackSegment, SegmentContent, SegmentSamples, TrackMix, TrackPlayback,
+};
 use crate::test_support::{
     Element, Rig, left, list_track, mono_track, probe_segment, right, snapshot, track_v,
     wait_until, with_mix,
@@ -461,6 +463,8 @@ fn probe_rendered(
         segments: Arc::from(vec![segment]),
         input_version: 0,
         mix: TrackMix::UNITY,
+        uncorrected: None,
+        compare: CompareRoute::Off,
     };
     (track, dropped_name)
 }
@@ -746,6 +750,8 @@ fn x8_the_old_snapshot_outlives_the_input_window() {
         }]),
         input_version: 0,
         mix: TrackMix::UNITY,
+        uncorrected: None,
+        compare: CompareRoute::Off,
     };
     let mut rig = Rig::new(48000, vec![old]);
     rig.play(10000);

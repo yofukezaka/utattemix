@@ -1110,8 +1110,19 @@ impl Session {
         self.playback.compare_target()
     }
 
+    /// 比較対象を変える。 変わったときは、再生用スナップショットを今のドキュメントから作り直して差し替える
+    /// (トラックの入力の版番号は変えない。 ドキュメントも履歴も変えない)。
     pub fn set_compare_target(&mut self, target: CompareTarget) {
+        if self.playback.compare_target() == target {
+            return;
+        }
         self.playback.set_compare_target(target);
+        let document = Arc::clone(self.document());
+        let inputs = RenderInputs {
+            analysis: &self.analysis,
+            pitch_marks: &self.pitch_marks,
+        };
+        self.playback.refresh(&document, &self.registry, &inputs);
     }
 
     /// 「左右で比較」のオン・オフ。 比較対象によらず切り替えられる。

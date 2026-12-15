@@ -11,7 +11,8 @@ use crate::prefetch::Prefetcher;
 use crate::queues::EngineMessage;
 use crate::resample::{Resampler, ResamplerDelivery};
 use crate::snapshot::{
-    PlaybackSegment, PlaybackSnapshot, SegmentContent, SegmentSamples, TrackMix, TrackPlayback,
+    CompareRoute, PlaybackSegment, PlaybackSnapshot, SegmentContent, SegmentSamples, StreamLayer,
+    TrackMix, TrackPlayback,
 };
 use crate::transport::TransportCommand;
 
@@ -96,6 +97,8 @@ pub fn probe_track(id: u64, samples: Vec<f32>) -> (TrackPlayback, Arc<Mutex<Opti
         })),
         input_version: 0,
         mix: TrackMix::UNITY,
+        uncorrected: None,
+        compare: CompareRoute::Off,
     };
     (track, dropped_on)
 }
@@ -155,6 +158,8 @@ pub fn list_track(
         segments: Arc::from(segments),
         input_version: 0,
         mix: TrackMix::UNITY,
+        uncorrected: None,
+        compare: CompareRoute::Off,
     }
 }
 
@@ -212,6 +217,8 @@ pub fn track_v(
         })),
         input_version,
         mix: TrackMix::UNITY,
+        uncorrected: None,
+        compare: CompareRoute::Off,
     }
 }
 
@@ -280,8 +287,23 @@ pub fn right(interleaved: &[f32]) -> Vec<f32> {
         .collect()
 }
 
-/// リサンプラーを渡し済みかどうかを区別する値 (トラックの識別子、入力の版番号、トラックのレート、出力のレート)。
-type DeliveryKey = (TrackId, u64, u32, u32);
+/// リサンプラーを渡し済みかどうかを区別する値 (トラックの識別子、流れ、入力の版番号、トラックのレート、出力のレート)。
+type DeliveryKey = (TrackId, StreamLayer, u64, u32, u32);
+
+/// `track` に補正前の列 `samples` (インターリーブ。 補正後と同じチャンネル数・レート) と出力の形 `route` を持たせる。
+pub fn with_uncorrected(
+    mut track: TrackPlayback,
+    samples: Vec<f32>,
+    route: CompareRoute,
+) -> TrackPlayback {
+    track.uncorrected = Some(whole_segments(
+        samples,
+        track.channels(),
+        track.sample_rate(),
+    ));
+    track.compare = route;
+    track
+}
 
 /// コールバックを直接呼ぶ偽のデバイスと、UI 側の操作口。
 pub struct Rig {
@@ -339,22 +361,45 @@ impl Rig {
             if rate == self.output_rate {
                 continue;
             }
-            let key = (track.track, track.input_version, rate, self.output_rate);
-            if self.provided.contains(&key) {
-                continue;
+            for layer in [StreamLayer::Corrected, StreamLayer::Uncorrected] {
+                if !track.has_layer(layer) {
+                    continue;
+                }
+                let key = (
+                    track.track,
+                    layer,
+                    track.input_version,
+                    rate,
+                    self.output_rate,
+                );
+                if self.provided.contains(&key) {
+                    continue;
+                }
+                self.provided.push(key);
+                self.deliver_layer(track, layer, true, true);
             }
-            self.provided.push(key);
-            self.deliver(track, true, true);
         }
     }
 
-    /// `track` の新しいリサンプラー (`active`) か予備 (`spare`) をエンジンに渡す。
+    /// `track` の補正後の流れの新しいリサンプラー (`active`) か予備 (`spare`) をエンジンに渡す。
     pub fn deliver(&mut self, track: &TrackPlayback, active: bool, spare: bool) {
+        self.deliver_layer(track, StreamLayer::Corrected, active, spare);
+    }
+
+    /// `track` の流れ `layer` の新しいリサンプラー (`active`) か予備 (`spare`) をエンジンに渡す。
+    pub fn deliver_layer(
+        &mut self,
+        track: &TrackPlayback,
+        layer: StreamLayer,
+        active: bool,
+        spare: bool,
+    ) {
         let rate = track.sample_rate();
         let channels = track.channels();
         let make = || Box::new(Resampler::new(rate, self.output_rate, channels));
         self.send_delivery(ResamplerDelivery {
             track: track.track,
+            layer,
             input_version: track.input_version,
             track_rate: rate,
             output_rate: self.output_rate,

@@ -7,7 +7,7 @@ use std::thread;
 use vox_model::{FrameCount, FrameOffset, SourceFrame, SourceRange, TrackId};
 use vox_testkit::sine;
 
-use crate::snapshot::{PlaybackSegment, SegmentContent, TrackMix, TrackPlayback};
+use crate::snapshot::{CompareRoute, PlaybackSegment, SegmentContent, TrackMix, TrackPlayback};
 use crate::test_support::{
     Element, Rig, left, list_track, mono_track, numbered_track, probe_segment, right, wait_until,
     with_mix,
@@ -394,6 +394,8 @@ fn the_track_reports_the_rate_channels_and_frames_of_its_list() {
         segments: std::iter::empty::<PlaybackSegment>().collect(),
         input_version: 0,
         mix: TrackMix::UNITY,
+        uncorrected: None,
+        compare: CompareRoute::Off,
     };
     assert_eq!(empty.sample_rate(), 0);
     assert_eq!(empty.channels(), 0);

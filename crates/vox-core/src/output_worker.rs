@@ -17,8 +17,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use vox_engine::{
     AudioOutput, DeviceInfo, Engine, EngineHandle, EngineMessage, ErrorNotifier, OpenError,
-    OpenFailure, OutputStream, Resampler, ResamplerDelivery, Transport, TransportCommand,
-    TransportState,
+    OpenFailure, OutputStream, Resampler, ResamplerDelivery, StreamLayer, Transport,
+    TransportCommand, TransportState,
 };
 use vox_model::TrackId;
 
@@ -369,6 +369,7 @@ impl OutputController {
             }
             let message = EngineMessage::Resamplers(ResamplerDelivery {
                 track: source.track,
+                layer: StreamLayer::Corrected,
                 input_version: source.input_version,
                 track_rate: source.track_rate,
                 output_rate: rate,

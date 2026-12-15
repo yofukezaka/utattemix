@@ -4,7 +4,7 @@ use vox_model::TrackId;
 use vox_testkit::sine;
 
 use crate::resample::{Resampler, ResamplerDelivery};
-use crate::snapshot::TrackPlayback;
+use crate::snapshot::{StreamLayer, TrackPlayback};
 use crate::test_support::{
     Rig, argmax_abs, impulses, left, mono_track, numbered_samples, numbered_track, right, track,
     track_v,
@@ -401,6 +401,7 @@ fn delivery(
         output_rate,
         active: active.then(make),
         spare: spare.then(make),
+        layer: StreamLayer::Corrected,
     }
 }
 
@@ -515,6 +516,7 @@ fn needing_more_input_than_the_buffer_holds_is_a_callback_abnormality() {
                 44100, 48000, 1, capacity,
             ))),
             spare: None,
+            layer: StreamLayer::Corrected,
         });
         rig.swap_without_resamplers(vec![numbered_track(), b]);
         rig.play(0);

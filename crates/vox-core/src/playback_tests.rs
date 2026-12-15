@@ -10,8 +10,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
-use vox_engine::{DeviceInfo, EngineConfig, EngineError, FakeOutput, fake_device};
+use vox_engine::{
+    CompareRoute, DeviceInfo, EngineConfig, EngineError, FakeOutput, SegmentContent, fake_device,
+};
 
+use crate::CompareTarget;
 use crate::audio_settings::{BufferChoice, DeviceChoice, RateChoice, RateFallback};
 use crate::playback::Notice;
 use crate::session::{Session, SessionEvent};
@@ -2751,4 +2754,177 @@ fn applying_an_add_track_command_directly_updates_playback_and_reports_the_addit
     rig.session.play();
     let doubled: Vec<f32> = numbered(48000)[..256].iter().map(|s| s * 2.0).collect();
     assert_eq!(rig.read(256), doubled);
+}
+
+// ---- f078: 比較して聴く (補正前を重ねる) ----
+
+/// 再生用スナップショットのトラックの (入力の版番号, 出力の形)。
+fn routes(rig: &Rig) -> Vec<(u64, CompareRoute)> {
+    rig.session
+        .playback()
+        .snapshot()
+        .tracks
+        .iter()
+        .map(|track| (track.input_version, track.compare))
+        .collect()
+}
+
+#[test]
+fn a2_the_uncorrected_target_overlays_the_whole_source_on_the_cover_vocal_only() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.numbered_track(TrackRole::Karaoke);
+
+    rig.session.set_compare_target(CompareTarget::Uncorrected);
+
+    let snapshot = Arc::clone(rig.session.playback().snapshot());
+    let vocal = &snapshot.tracks[0];
+    assert_eq!(vocal.compare, CompareRoute::Overlay);
+    let unc = vocal.uncorrected.as_ref().expect("補正前の列");
+    assert_eq!(unc.len(), 1);
+    assert_eq!(unc[0].range.start.0, 0);
+    assert_eq!(unc[0].range.end.0, 48000);
+    assert!(matches!(unc[0].content, SegmentContent::Source(_)));
+    let karaoke = &snapshot.tracks[1];
+    assert_eq!(karaoke.compare, CompareRoute::Off);
+    assert!(karaoke.uncorrected.is_none());
+
+    // 比較なしに戻すと、補正前の列は載らない
+    rig.session.set_compare_target(CompareTarget::None);
+    for track in &rig.session.playback().snapshot().tracks {
+        assert_eq!(track.compare, CompareRoute::Off);
+        assert!(track.uncorrected.is_none());
+    }
+}
+
+#[test]
+fn a2_the_original_target_is_not_played_as_a_comparison() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+
+    rig.session.set_compare_target(CompareTarget::Original);
+
+    assert_eq!(routes(&rig), vec![(1, CompareRoute::Off)]);
+    assert!(
+        rig.session.playback().snapshot().tracks[0]
+            .uncorrected
+            .is_none()
+    );
+}
+
+#[test]
+fn a2_changing_only_the_compare_target_keeps_every_input_version() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.numbered_track(TrackRole::Karaoke);
+    let versions = |rig: &Rig| -> Vec<u64> { routes(rig).into_iter().map(|(v, _)| v).collect() };
+    let before = versions(&rig);
+
+    rig.session.set_compare_target(CompareTarget::Uncorrected);
+    assert_eq!(versions(&rig), before);
+    rig.session.set_compare_target(CompareTarget::None);
+    assert_eq!(versions(&rig), before);
+}
+
+#[test]
+fn a1_the_split_toggle_alone_leaves_every_track_without_a_comparison() {
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.numbered_track(TrackRole::Karaoke);
+    let before = routes(&rig);
+
+    rig.session.set_split_compare(true);
+    assert_eq!(routes(&rig), before);
+    rig.session.set_split_compare(false);
+    assert_eq!(routes(&rig), before);
+    for track in &rig.session.playback().snapshot().tracks {
+        assert!(track.uncorrected.is_none());
+    }
+}
+
+#[test]
+fn a2_the_uncorrected_stream_is_played_over_the_same_source() {
+    // 編集のない歌ってみたボーカルは、補正後も補正前も音源そのまま。 重ねると 2 倍になる。
+    let mut rig = Rig::new();
+    rig.numbered_track(TrackRole::CoverVocal);
+    rig.session.set_compare_target(CompareTarget::Uncorrected);
+    rig.pump();
+    rig.session.play();
+    let doubled: Vec<f32> = numbered(48000)[..256].iter().map(|s| s * 2.0).collect();
+    assert_eq!(rig.read(256), doubled);
+}
+
+/// 出力 48000 Hz 固定で、44100 Hz の正弦波の歌ってみたボーカルを読み込み、`target` を選んで、先頭から 4096 フレーム読む。
+fn read_resampled_cover_vocal(target: CompareTarget) -> (Rig, Vec<f32>) {
+    let mut rig = Rig::new();
+    rig.session.set_sample_rate(RateChoice::Fixed(48000));
+    rig.pump();
+    rig.load(
+        TrackRole::CoverVocal,
+        44100,
+        &vox_testkit::sine(44100, 1000.0, 0.5, 44100),
+    );
+    assert_eq!(rig.session.output_rate(), 48000);
+    rig.session.set_compare_target(target);
+    rig.pump();
+    rig.session.play();
+    let mut out = Vec::new();
+    for _ in 0..16 {
+        out.extend(rig.read(256));
+    }
+    (rig, out)
+}
+
+#[test]
+fn a2_a_resampled_cover_vocal_overlays_its_own_resampled_uncorrected_stream() {
+    let (plain_rig, plain) = read_resampled_cover_vocal(CompareTarget::None);
+    assert_eq!(plain_rig.session.engine_handle().resampler_count(), 1);
+    let (rig, overlaid) = read_resampled_cover_vocal(CompareTarget::Uncorrected);
+
+    // 補正後と補正前のそれぞれにリサンプラーがあり、同じ音源なので、重ねると補正後だけの 2 倍
+    assert_eq!(rig.session.engine_handle().resampler_count(), 2);
+    assert!(plain.iter().any(|value| value.abs() > 0.4));
+    let doubled: Vec<u32> = plain.iter().map(|value| (value * 2.0).to_bits()).collect();
+    let actual: Vec<u32> = overlaid.iter().map(|value| value.to_bits()).collect();
+    assert_eq!(actual, doubled);
+}
+
+#[test]
+fn a2_the_uncorrected_resampler_is_sent_once_and_again_after_a_comparison_ends() {
+    let (mut rig, _) = read_resampled_cover_vocal(CompareTarget::None);
+    let before = rig.session.playback().rebuilds_sent();
+
+    rig.session.set_compare_target(CompareTarget::Uncorrected);
+    assert_eq!(rig.session.playback().rebuilds_sent(), before + 1);
+    rig.session.set_compare_target(CompareTarget::Uncorrected);
+    assert_eq!(rig.session.playback().rebuilds_sent(), before + 1);
+    // 比較をやめると、エンジンは補正前のリサンプラーを手放す。 もう一度選ぶと、新しいものを送る
+    rig.session.set_compare_target(CompareTarget::None);
+    rig.read(256);
+    assert_eq!(rig.session.engine_handle().resampler_count(), 1);
+    rig.session.set_compare_target(CompareTarget::Uncorrected);
+    assert_eq!(rig.session.playback().rebuilds_sent(), before + 2);
+    rig.read(256);
+    assert_eq!(rig.session.engine_handle().resampler_count(), 2);
+}
+
+#[test]
+fn a2_a_spare_is_refilled_for_each_stream_after_a_seek() {
+    let (mut rig, _) = read_resampled_cover_vocal(CompareTarget::Uncorrected);
+    assert_eq!(rig.session.engine_handle().spare_count(), 2);
+
+    // シークで、補正後と補正前の予備が使われる
+    rig.session.seek(Seconds(0.25));
+    rig.read(256);
+    let wanting = rig.session.engine_handle().streams_wanting_spare();
+    assert_eq!(wanting.len(), 2, "{wanting:?}");
+    let pushed_before = pushed(&rig);
+
+    rig.events.extend(rig.session.poll());
+    assert_eq!(pushed(&rig), pushed_before + 2);
+    // 取り込み済みなら、補充は要らない
+    rig.read(256);
+    rig.events.extend(rig.session.poll());
+    assert_eq!(rig.session.engine_handle().streams_wanting_spare(), vec![]);
+    assert_eq!(rig.session.engine_handle().spare_count(), 2);
 }

@@ -124,7 +124,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use vox_engine::{
-        Engine, EngineConfig, PlaybackSnapshot, TrackMix, TrackPlayback, TransportCommand,
+        CompareRoute, Engine, EngineConfig, PlaybackSnapshot, TrackMix, TrackPlayback,
+        TransportCommand,
     };
     use vox_model::{SourceFrame, SourceHash, SourceRange, TrackId};
 
@@ -249,6 +250,8 @@ mod tests {
                 segments: TrackPlayback::whole_source(Arc::new(SegmentView::new(segment))),
                 input_version: 1,
                 mix: TrackMix::UNITY,
+                uncorrected: None,
+                compare: CompareRoute::Off,
             }],
         }));
         engine.process(&mut [], 2);
