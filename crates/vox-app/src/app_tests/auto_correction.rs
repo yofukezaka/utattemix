@@ -25,14 +25,14 @@ use crate::theme;
 
 const KEY: &str = "キー";
 const STRENGTH: &str = "補正の強さ";
-const APPLY: &str = "補正する";
-const CLEAR: &str = "補正を取り消す";
+pub(super) const APPLY: &str = "補正する";
+pub(super) const CLEAR: &str = "補正を取り消す";
 /// 手順 3 (① の 3 番目) の番号 (0 から)。
 const STEP: usize = 2;
 
 /// 音符の種類。 補正の対象かどうかと、補正の値 (`center.auto`) の有無は、`Spec` で決める。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     /// 手の値なし (対象)。 基準 6040 セント。
     Plain,
     /// 手で音高を直した (対象外)。 基準 6030、手の値 6200。
@@ -48,15 +48,15 @@ enum Kind {
 }
 
 /// (種類, 補正の値を持つか)。
-type Spec = (Kind, bool);
+pub(super) type Spec = (Kind, bool);
 
 /// 補正の値を持たない音符の並び。
-fn plain(kinds: &[Kind]) -> Vec<Spec> {
+pub(super) fn plain(kinds: &[Kind]) -> Vec<Spec> {
     kinds.iter().map(|kind| (*kind, false)).collect()
 }
 
 /// すべて補正の値を持つ音符の並び。
-fn with_auto(kinds: &[Kind]) -> Vec<Spec> {
+pub(super) fn with_auto(kinds: &[Kind]) -> Vec<Spec> {
     kinds.iter().map(|kind| (*kind, true)).collect()
 }
 
@@ -87,7 +87,7 @@ fn kind_note(id: u64, (kind, has_auto): Spec) -> Note {
 impl Fixture {
     /// 歌ってみたボーカルを `tracks.len()` 個読み込み (表示幅 1000 px)、トラックごとに音符を置く。 音符の識別子は
     /// トラックの中で 1 から。 `Kind::Curve` の音符には、描いたカーブを付ける。
-    fn correction_fixture(label: &str, tracks: &[Vec<Spec>]) -> Fixture {
+    pub(super) fn correction_fixture(label: &str, tracks: &[Vec<Spec>]) -> Fixture {
         let mut fixture = Fixture::new(label);
         for index in 0..tracks.len() {
             fixture.load_wav(&format!("cover{index}.wav"), RATE, RATE as usize * 10);
@@ -123,12 +123,12 @@ impl Fixture {
     }
 
     /// 最後に commit した版の補正の数。
-    fn counts(&self) -> vox_core::PitchCorrectionCounts {
+    pub(super) fn counts(&self) -> vox_core::PitchCorrectionCounts {
         pitch_correction_counts(self.session().committed_document())
     }
 
     /// トラック `index` の音符の (識別子, 補正の値)。 識別子の順。
-    fn autos(&self, index: usize) -> Vec<(u64, Option<f64>)> {
+    pub(super) fn autos(&self, index: usize) -> Vec<(u64, Option<f64>)> {
         let track = self.track_at(index);
         let mut found: Vec<(u64, Option<f64>)> = track
             .analysis
@@ -152,14 +152,14 @@ impl Fixture {
     }
 
     /// ①-3 のボタン `label` を押す。
-    fn press_step(&mut self, label: &str) {
+    pub(super) fn press_step(&mut self, label: &str) {
         let (rect, _) = must_part(self.step_part(Role::Button, label));
         self.click_at(rect.center());
         self.harness.run_steps(3);
     }
 
     /// ①-3 の題の下の、ラベル (役割が `Label`) の文言を、`キー` と `補正の強さ` を除いて上から順に。 結果の行と知らせ。
-    fn step_sentences(&self) -> Vec<String> {
+    pub(super) fn step_sentences(&self) -> Vec<String> {
         let mut found: Vec<(f32, String)> = self
             .guide_step_nodes(STEP)
             .into_iter()
@@ -238,7 +238,7 @@ impl Fixture {
     }
 
     /// 右ペインを最小の幅 (200 px) にする。
-    fn narrow_side_pane(&mut self) {
+    pub(super) fn narrow_side_pane(&mut self) {
         let handle = must(self.app().layout().side_pane_handle, "side_pane_handle").center();
         self.drag(handle, handle + vec2(100.0, 0.0));
         assert_close(self.app().side_pane_width(), 200.0, "最小の幅");
@@ -1184,7 +1184,7 @@ fn run_correction_does_nothing_during_a_transaction() {
 const SECTION: &str = "自動補正";
 const RATE_LABEL: &str = "補正率";
 const APPLY_SELECTED: &str = "選択中の音符を補正";
-const CLEAR_SELECTED: &str = "選択中の音符の補正を消す";
+pub(super) const CLEAR_SELECTED: &str = "選択中の音符の補正を消す";
 
 impl Fixture {
     /// 右ペインの中の、役割が `role` で文言が `label` のノード。
@@ -1214,7 +1214,7 @@ impl Fixture {
     }
 
     /// 「詳細」の `label` のボタンを押す。
-    fn press_detail(&mut self, label: &str) {
+    pub(super) fn press_detail(&mut self, label: &str) {
         let (rect, _) = must_part(self.side_part(Role::Button, label));
         self.click_at(rect.center());
         self.harness.run_steps(3);
@@ -1251,7 +1251,7 @@ impl Fixture {
     }
 
     /// 表示対象のトラック `index` の `ids` の音符を選ぶ (起点は先頭)。
-    fn select_notes_of(&mut self, index: usize, ids: &[u64]) {
+    pub(super) fn select_notes_of(&mut self, index: usize, ids: &[u64]) {
         let track = self.track_id(index);
         let notes: Vec<NoteId> = ids.iter().copied().map(NoteId).collect();
         let anchor = notes.first().copied();
@@ -1610,7 +1610,7 @@ fn gc11_percent_survives_new_and_open_and_is_independent() {
 // ---- GC10: 「補正」メニュー ----
 
 const APPLY_PARENT: &str = "ボーカルを自動補正";
-const CLEAR_PARENT: &str = "補正を取り消す";
+pub(super) const CLEAR_PARENT: &str = "補正を取り消す";
 const APPLY_ALL: &str = "全体を補正";
 
 impl Fixture {
@@ -1650,7 +1650,7 @@ impl Fixture {
     }
 
     /// 「補正」>`parent` の子 `child` を押す。
-    fn choose_correction_child(&mut self, parent: &str, child: &str) {
+    pub(super) fn choose_correction_child(&mut self, parent: &str, child: &str) {
         self.open_correction_submenu(parent);
         let node = self.submenu_child(child);
         assert!(node.is_some(), "「{parent}」の子に「{child}」がある");
