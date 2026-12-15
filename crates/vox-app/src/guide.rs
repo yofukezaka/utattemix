@@ -257,8 +257,9 @@ pub struct CorrectionView<'a> {
 /// 右ペインの高さが足りないときは縦にスクロールする。 右ペインの境界をつかむ場所 (左端の `HANDLE_WIDTH`) には、
 /// スクロールの領域も部品も置かない。 ① の手順 1 は `view.cover` の状態で描く。 `読み込む…` か `＋ 追加` が押されたら
 /// `load_requested` が真になる (`view.load_enabled` が `false` のときは押せない)。 ① の手順 2 は、題の下に
-/// `読み込む…` だけを置き、押されたら `karaoke_load_requested` が真になる (有効の条件は手順 1 と同じ)。 ① の手順 2・3 は、`view.karaoke_done`・`view.correction_done` が真なら、番号の代わりに済みの印を同じ位置に描く
-/// (題の下の部品は変えない)。 ① の手順 4 は、
+/// `読み込む…` だけを置き、押されたら `karaoke_load_requested` が真になる (有効の条件は手順 1 と同じ)。 ① の手順 2・3 は、
+/// `view.karaoke_done`・`view.correction_done` が真なら、番号の代わりに済みの印を同じ位置に描く (題の下の部品は変えない)。
+/// ① の手順 4 は、
 /// 「半音に合わせる」を `view.snap_to_semitone` に読み書きし、「揺れ」のスライダーに `view.scale` の値を出す。 そのスライダーの
 /// 当たり判定は、スクロールの領域の見えている部分に切って `modulation_slider` に返す (見えなければ、また ① を開いていなければ
 /// `None`)。 ① の手順 3 は `view.correction` の値を出し、キーの選択で選ばれたキーを `key_choice`、押されたボタンを

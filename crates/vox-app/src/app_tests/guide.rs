@@ -3,9 +3,13 @@
 //! 期待値は feature doc の literal。 見出しの文字は `▾ ① 基本補正` の形 (印、空白 1 つ、見出しの文字)。
 
 use egui::accesskit::Role;
-use vox_core::{AnalysisProgress, F0Estimator, F0Track, Pyin, TrackId, TrackRole};
+use vox_core::{
+    AnalysisProgress, AutoPitchRecord, Cents, Command, F0Estimator, F0Track, NoteId, Pyin, TrackId,
+    TrackRole,
+};
 use vox_testkit::{SynthNote, note_sequence, wav_f32};
 
+use super::auto_correction::{APPLY, CLEAR, CLEAR_PARENT, CLEAR_SELECTED, Kind, plain, with_auto};
 use super::*;
 use crate::guide::GuideStage;
 use crate::theme;
@@ -1468,9 +1472,6 @@ fn must_rect(node: Option<egui_kittest::Node<'_>>) -> egui::Rect {
 }
 
 // ---- f073: ①-2・①-3 の済みの印 (検証項目 G1〜G4) ----
-
-use super::auto_correction::{APPLY, CLEAR, CLEAR_PARENT, CLEAR_SELECTED, Kind, plain, with_auto};
-use vox_core::{AutoPitchRecord, Cents, Command, NoteId};
 
 impl Fixture {
     /// ガイドの ① の手順 1〜4 の番号の位置を、上から順に (丸の中心, 済みの印か)。 番号の丸は線の丸、済みの印は
