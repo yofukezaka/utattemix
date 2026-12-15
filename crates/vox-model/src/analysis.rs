@@ -114,6 +114,19 @@ impl Note {
             || self.curve_override.is_some()
     }
 
+    /// 補正の結果の表示 (チェックと、補正の後のホバーの文) で「手で直した音符」とみなすか。 合意要件 20 の 4 条件で、
+    /// 中心音高の手動値 (`center.manual`、解析値と同じ値でも)、描いたカーブ (`curve_override`)、
+    /// 揺れ・ドリフトの倍率の有効値が 1.0 でないこと、`muted` のどれかなら真。
+    /// `has_manual_edit` (手で直した線の範囲) とは違い、開始位置・長さ (`timing.manual`)、音量 (`gain_db.manual`)、
+    /// 境界の印 (`boundaries_edited`) だけでは偽になる。
+    pub fn is_hand_edited(&self) -> bool {
+        self.center.manual.is_some()
+            || self.curve_override.is_some()
+            || self.modulation_scale.effective() != 1.0
+            || self.drift_scale.effective() != 1.0
+            || self.muted
+    }
+
     /// お手本なしのピッチ補正の対象か。 `center.manual` が `None`、`curve_override` が `None`、`muted` が偽なら真。
     /// 揺れ・ドリフトの倍率だけを手で直した音符と、`boundaries_edited` だけが真の音符も対象とする。
     pub fn is_pitch_correction_target(&self) -> bool {
@@ -669,6 +682,99 @@ mod tests {
         assert!(note2().has_manual_edit());
         for (name, note) in manual_variants() {
             assert!(note.has_manual_edit(), "{name} だけを持つ音符は真");
+        }
+    }
+
+    #[test]
+    fn is_hand_edited_follows_the_four_conditions_only() {
+        assert!(!note1().is_hand_edited(), "手動値なしは偽");
+        let center_same_as_base = Note {
+            center: Layered {
+                base: Cents(6900.0),
+                auto: None,
+                manual: Some(Cents(6900.0)),
+            },
+            ..note1()
+        };
+        assert!(
+            center_same_as_base.is_hand_edited(),
+            "center.manual は解析値と同じ値でも真"
+        );
+        let with_curve = Note {
+            curve_override: Some(sample_curve()),
+            ..note1()
+        };
+        assert!(with_curve.is_hand_edited(), "curve_override ありは真");
+        let scale = |modulation: Option<f64>, drift: Option<f64>| Note {
+            modulation_scale: Layered {
+                base: 1.0,
+                auto: None,
+                manual: modulation,
+            },
+            drift_scale: Layered {
+                base: 1.0,
+                auto: None,
+                manual: drift,
+            },
+            ..note1()
+        };
+        assert!(scale(Some(0.5), None).is_hand_edited(), "揺れ 50% は真");
+        assert!(
+            !scale(Some(1.0), None).is_hand_edited(),
+            "揺れ 100% は境界の内側で偽"
+        );
+        assert!(
+            scale(None, Some(1.5)).is_hand_edited(),
+            "ドリフト 150% は真"
+        );
+        assert!(
+            !scale(None, Some(1.0)).is_hand_edited(),
+            "ドリフト 100% は境界の内側で偽"
+        );
+        let muted = Note {
+            muted: true,
+            ..note1()
+        };
+        assert!(muted.is_hand_edited(), "muted は真");
+    }
+
+    #[test]
+    fn is_hand_edited_ignores_timing_boundaries_and_gain() {
+        let timing_only = Note {
+            timing: TimingLayers {
+                base: note1().timing.base,
+                manual: Some(OutputSpan {
+                    start: TrackFrame(4900),
+                    len: FrameCount(4800),
+                }),
+            },
+            ..note1()
+        };
+        let boundaries_only = Note {
+            boundaries_edited: true,
+            ..note1()
+        };
+        let gain_only = Note {
+            gain_db: Layered {
+                base: 0.0,
+                auto: None,
+                manual: Some(-3.0),
+            },
+            ..note1()
+        };
+        for (name, note) in [
+            ("timing", timing_only),
+            ("boundaries_edited", boundaries_only),
+            ("gain_db", gain_only),
+        ] {
+            assert!(
+                note.has_manual_edit(),
+                "{name} だけでも has_manual_edit は真"
+            );
+            assert!(
+                !note.is_hand_edited(),
+                "{name} だけでは手で直した音符ではない"
+            );
         }
     }
 
