@@ -324,7 +324,9 @@ fn k3_check_disappears_after_clear_and_undo() {
         plain
     };
     let curve = corrected(2, 200, 50, Some(6000.0));
-    let mut fixture = scene("k3-clear", vec![plain, curve], false);
+    // 識別子 3: 手で直しておらず、補正の値なしで base 6000 (差 0)。 補正の記録がなければ、チェックを付けない
+    let exact = corrected(3, 300, 50, None);
+    let mut fixture = scene("k3-clear", vec![plain, curve, exact], false);
     let track = fixture.track_id(0);
     assert!(fixture.session_mut().apply(Command::DrawNoteCurve {
         track,
@@ -337,14 +339,14 @@ fn k3_check_disappears_after_clear_and_undo() {
     fixture.harness.run();
     assert_eq!(fixture.check_count(), 0, "補正の前");
 
-    // 補正をかける: 識別子 1 は 6000 に動く。 描いたカーブの音符 (手で直した) は出ない
+    // 補正をかける: 識別子 1 は 6000 に動く。 識別子 3 も補正の値 6000 を持つ。 描いたカーブの音符 (手で直した) は出ない
     assert!(
         fixture
             .session_mut()
             .apply(Command::ApplyPitchCorrection { amount: 1.0 })
     );
     fixture.harness.run();
-    assert_lefts(&fixture.check_note_lefts(), &[100.0], "補正の後");
+    assert_lefts(&fixture.check_note_lefts(), &[100.0, 300.0], "補正の後");
 
     // 取り消し: 記録が消えるのでチェックなし。 描いたカーブの音符の auto は残る
     assert!(fixture.session_mut().apply(Command::ClearPitchCorrection));
@@ -364,13 +366,13 @@ fn k3_check_disappears_after_clear_and_undo() {
     // Undo: 取り消しの前 (あり)。 もう一度 Undo: 補正の前 (なし)。 Redo: あり
     assert!(fixture.session_mut().undo());
     fixture.harness.run();
-    assert_lefts(&fixture.check_note_lefts(), &[100.0], "Undo 1 回");
+    assert_lefts(&fixture.check_note_lefts(), &[100.0, 300.0], "Undo 1 回");
     assert!(fixture.session_mut().undo());
     fixture.harness.run();
     assert_eq!(fixture.check_count(), 0, "Undo 2 回");
     assert!(fixture.session_mut().redo());
     fixture.harness.run();
-    assert_lefts(&fixture.check_note_lefts(), &[100.0], "Redo");
+    assert_lefts(&fixture.check_note_lefts(), &[100.0, 300.0], "Redo");
 }
 
 // ---- K4: 切り方、選択・信頼度の低さ、当たり判定 ----
