@@ -823,7 +823,7 @@ pub fn note_body_rect(geometry: &NoteGeometry<'_>, timebase: &TrackTimebase, not
         .saturating_add(i64::try_from(span.len.0).unwrap_or(i64::MAX));
     let left = geometry.x(timebase.seconds_at(span.start));
     let right = geometry.x(timebase.seconds_at(TrackFrame(end)));
-    let center_y = geometry.area.top() + geometry.axis.cents_to_y(note.center.effective()) as f32;
+    let center_y = geometry.area.top() + geometry.axis.cents_to_y(note.effective_center()) as f32;
     Rect::from_min_max(
         Pos2::new(left, center_y - NOTE_HEIGHT / 2.0),
         Pos2::new(right, center_y + NOTE_HEIGHT / 2.0),
@@ -1167,6 +1167,7 @@ mod tests {
             muted: false,
             curve_override: None,
             boundaries_edited: false,
+            pitch_correction_held: false,
         }
     }
 
@@ -1199,6 +1200,18 @@ mod tests {
         );
     }
 
+    #[test]
+    fn e3_note_body_rect_of_a_held_note_sits_at_the_analyzed_pitch() {
+        let plain = body_rect_of(&note_at(48000, 24000, 6000.0));
+        let mut held = note_at(48000, 24000, 6000.0);
+        held.muted = true;
+        held.center.auto = Some(Cents(5900.0));
+        held.pitch_correction_held = true;
+        assert_eq!(body_rect_of(&held), plain);
+        // 印がなければ auto の位置 (19 px 下)
+        held.pitch_correction_held = false;
+        assert_eq!(body_rect_of(&held).center().y, plain.center().y + 19.0);
+    }
     #[test]
     fn note_body_rect_is_not_cut_at_the_area() {
         // 100 秒 = x 10000 (領域の右端 1100 の遥か外)。 縦も領域の外 (y 971.5 は領域の下端 450 より下)。 切らずにそのまま返す

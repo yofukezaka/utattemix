@@ -893,3 +893,17 @@ fn h_text_box_stays_inside_the_window_near_the_bottom_edge() {
         .find(|rect| rect.rect.contains_rect(bounds) && rect.fill != Color32::TRANSPARENT);
     assert!(background.is_some_and(|rect| window.contains_rect(rect.rect)));
 }
+
+#[test]
+fn e3_a_held_note_is_drawn_and_named_at_its_analyzed_pitch() {
+    // 識別子 1: base 5970・auto 5900 の印のある音符 (無音)。 有効な中心音高は base の 5970 で、本体の中央 y は 47.2。
+    // 印がなければ auto の 5900 (y 60.5) で、文は `→ B3` になる
+    let mut held = based(1, 100, 50, 5970.0, Some(5900.0));
+    held.muted = true;
+    held.pitch_correction_held = true;
+    let mut fixture = scene("e3", vec![held], true);
+    assert_eq!(
+        fixture.hover_texts_at(125.0, 47.2),
+        ["元の高さ C4 -0.3 → C4"]
+    );
+}

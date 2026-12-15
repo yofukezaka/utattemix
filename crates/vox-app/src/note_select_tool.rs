@@ -246,7 +246,7 @@ pub(crate) struct SelectedNote {
     pub id: NoteId,
     /// 解析した中心音高 (`center.base`)。
     pub base: f64,
-    /// 今の有効値 (`center.effective()`)。
+    /// 今の有効な中心音高 (`Note::effective_center`)。
     pub effective: f64,
     /// 手動の中心音高 (`center.manual`) を持つか。
     pub has_manual: bool,
@@ -295,7 +295,7 @@ pub(crate) fn selected_notes(
         .map(|note| SelectedNote {
             id: note.id,
             base: note.center.base.0,
-            effective: note.center.effective().0,
+            effective: note.effective_center().0,
             has_manual: note.center.manual.is_some(),
             start: note.src.start,
             modulation_scale: note.modulation_scale.effective(),

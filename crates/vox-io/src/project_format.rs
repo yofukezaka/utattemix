@@ -829,6 +829,7 @@ fn note_from_json(json: &NoteJson) -> Option<Note> {
         muted: json.muted,
         curve_override: curve_override_from_json(json, src_start, src_end)?,
         boundaries_edited: json.boundaries_edited,
+        pitch_correction_held: false,
     })
 }
 

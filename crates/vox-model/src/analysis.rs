@@ -87,9 +87,39 @@ pub struct Note {
     pub curve_override: Option<CurveOverride>,
     /// 分割・結合でできた音符なら真。 `has_manual_edit` を真にして、解析し直しで音符の識別子と境界を残す印。
     pub boundaries_edited: bool,
+    /// 補正の保留の印。 お手本なしのピッチ補正が `center.auto` を書いた、手で直した音符 (`center.manual` を持たないもの) に付き、
+    /// 印がある間は `center.auto` を有効な中心音高に使わない (`effective_center`)。 補正のコマンドだけが付ける。
+    /// 印が真なら `center.auto` を持ち、`center.manual` を持たず、`is_hand_edited` が真 (崩れる編集は `settle_correction_hold` で印を外す)。
+    /// `has_manual_edit` と `is_hand_edited` は印を見ない。
+    pub pitch_correction_held: bool,
 }
 
 impl Note {
+    /// 音符の有効な中心音高。 `center.manual` があればその値。 なければ、補正の保留の印があれば `center.base`、
+    /// 印がなければ `center.auto`、それもなければ `center.base`。 レンダラー・キャッシュの鍵・描いたカーブ・画面は、
+    /// 中心音高を必ずこの関数で求める (`Layered::effective` を中心音高に使わない)。
+    pub fn effective_center(&self) -> Cents {
+        if let Some(manual) = self.center.manual {
+            return manual;
+        }
+        if self.pitch_correction_held {
+            return self.center.base;
+        }
+        self.center.auto.unwrap_or(self.center.base)
+    }
+
+    /// 補正の保留の印の不変条件を整える。 印が真で、`center.auto` がない、`center.manual` がある、手で直した音符
+    /// (`is_hand_edited`) でない、のどれかなら印を外す。 印が偽なら何もしない。 音符を変える編集の出口で呼ぶ。
+    pub fn settle_correction_hold(&mut self) {
+        if self.pitch_correction_held
+            && (self.center.auto.is_none()
+                || self.center.manual.is_some()
+                || !self.is_hand_edited())
+        {
+            self.pitch_correction_held = false;
+        }
+    }
+
     /// 手で直した値を持つか。 `Layered` のどれかの `manual`、または `timing.manual` が値を持つか、
     /// `muted` が真か、描いたカーブ (`curve_override`) があるか、境界の印 (`boundaries_edited`) が真なら真。
     pub fn has_manual_edit(&self) -> bool {
@@ -107,7 +137,7 @@ impl Note {
     /// 一致しないか、`muted` が真か、描いたカーブ (`curve_override`) があれば真。 値の一致は `f64` の `==` で判定する (許容差なし。
     /// `-0.0` と `0.0` は一致、NaN は不一致)。 音量と開始位置・長さは見ない。
     pub fn has_render_edit(&self) -> bool {
-        self.center.effective() != self.center.base
+        self.effective_center() != self.center.base
             || self.modulation_scale.effective() != self.modulation_scale.base
             || self.drift_scale.effective() != self.drift_scale.base
             || self.muted
@@ -433,6 +463,7 @@ pub(crate) mod fixtures {
             muted: false,
             curve_override: None,
             boundaries_edited: false,
+            pitch_correction_held: false,
         }
     }
 
@@ -937,6 +968,90 @@ mod tests {
         assert!(note_with_render_manuals(Some(nan), None, None).has_render_edit());
         assert!(note_with_render_manuals(None, Some(nan), None).has_render_edit());
         assert!(note_with_render_manuals(None, None, Some(nan)).has_render_edit());
+    }
+
+    /// 解析値 6900、`center.auto` 6800 を持ち、無音 (手で直した音符) の音符。 `held` で印を決める。
+    fn corrected_muted_note(held: bool) -> Note {
+        Note {
+            center: Layered {
+                base: Cents(6900.0),
+                auto: Some(Cents(6800.0)),
+                manual: None,
+            },
+            muted: true,
+            pitch_correction_held: held,
+            ..note1()
+        }
+    }
+
+    #[test]
+    fn effective_center_follows_manual_then_hold_then_auto_then_base() {
+        // manual あり: 印の有無にかかわらず manual。
+        let manual = |held: bool| Note {
+            center: Layered {
+                base: Cents(6900.0),
+                auto: Some(Cents(6800.0)),
+                manual: Some(Cents(7000.0)),
+            },
+            pitch_correction_held: held,
+            ..note1()
+        };
+        assert_eq!(manual(false).effective_center(), Cents(7000.0));
+        assert_eq!(manual(true).effective_center(), Cents(7000.0));
+        // 印あり (manual なし): auto があっても base。
+        assert_eq!(corrected_muted_note(true).effective_center(), Cents(6900.0));
+        // 印なしで auto あり: auto。
+        assert_eq!(
+            corrected_muted_note(false).effective_center(),
+            Cents(6800.0)
+        );
+        // どれもなし: base。
+        assert_eq!(note1().effective_center(), Cents(6900.0));
+    }
+
+    #[test]
+    fn settle_correction_hold_drops_the_hold_when_an_invariant_breaks() {
+        // 印が真で不変条件を満たせば残す。
+        let mut kept = corrected_muted_note(true);
+        kept.settle_correction_hold();
+        assert!(kept.pitch_correction_held, "不変条件を満たせば残す");
+        // (a) auto がない。
+        let mut no_auto = corrected_muted_note(true);
+        no_auto.center.auto = None;
+        no_auto.settle_correction_hold();
+        assert!(!no_auto.pitch_correction_held, "auto がなければ外す");
+        // (b) manual がある。
+        let mut with_manual = corrected_muted_note(true);
+        with_manual.center.manual = Some(Cents(7000.0));
+        with_manual.settle_correction_hold();
+        assert!(!with_manual.pitch_correction_held, "manual があれば外す");
+        // (c) 手で直した音符でない。
+        let mut not_edited = corrected_muted_note(true);
+        not_edited.muted = false;
+        not_edited.settle_correction_hold();
+        assert!(
+            !not_edited.pitch_correction_held,
+            "手で直していなければ外す"
+        );
+        // 印が偽なら何もしない (ほかの値も変えない)。
+        let mut unheld = corrected_muted_note(false);
+        let before = unheld.clone();
+        unheld.settle_correction_hold();
+        assert_eq!(unheld, before);
+    }
+
+    #[test]
+    fn has_render_edit_uses_the_effective_center() {
+        // 印のある音符は、auto が base と違っても中心の編集値なしと判定する。
+        let mut only_center = Note {
+            muted: false,
+            ..corrected_muted_note(true)
+        };
+        // 手で直した値を持たない印付きの音符 (不変条件は崩れているが、判定の関数だけを見る)。
+        assert!(!only_center.has_render_edit(), "印があれば auto を見ない");
+        // 印がなければ auto が base と違うので真。
+        only_center.pitch_correction_held = false;
+        assert!(only_center.has_render_edit());
     }
 
     #[test]

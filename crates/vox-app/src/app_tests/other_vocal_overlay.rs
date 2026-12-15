@@ -640,7 +640,7 @@ fn p1_after_switching_the_tracks_note_can_be_dragged_without_moving_the_view() {
     assert_eq!(fixture.app().vocal_editor().axis, axis_before);
 
     // B の音符 (中心 5900 セント) を、1 半音 (29.6875 px) 上へドラッグ → 半音に合わせて 6000 セント
-    assert_eq!(fixture.note_in_track(1, 11).center.effective().0, 5900.0);
+    assert_eq!(fixture.note_in_track(1, 11).effective_center().0, 5900.0);
     let history = fixture.history();
     let body = super::vocal_editor::note_rects(&fixture, note_fill());
     assert_eq!(body.len(), 1);
@@ -650,12 +650,12 @@ fn p1_after_switching_the_tracks_note_can_be_dragged_without_moving_the_view() {
     fixture.move_to(to);
     fixture.release_with(to, NONE);
     fixture.harness.run();
-    assert_eq!(fixture.note_in_track(1, 11).center.effective().0, 6000.0);
+    assert_eq!(fixture.note_in_track(1, 11).effective_center().0, 6000.0);
     assert_eq!(fixture.history(), history + 1);
     assert_eq!(fixture.selected_note_ids(), ids(&[11]));
     assert_eq!(fixture.app().vocal_editor().axis, axis_before);
     // A の音符は変わらない
-    assert_eq!(fixture.note_in_track(0, 1).center.effective().0, 6000.0);
+    assert_eq!(fixture.note_in_track(0, 1).effective_center().0, 6000.0);
 }
 
 /// 歌ってみたボーカルが 2 本の場面で、B の開始位置補正を 0 にして B の音符を x 200〜300 (中心 5900 セント、y 52.5〜68.5) にする。
@@ -918,7 +918,7 @@ fn o3_overlay_notes_are_not_editable() {
     // A の音符を選んだ Delete・矢印キーは、A の音符だけを変える。 B のトラックは変わらない
     fixture.press_key_in_one_frame(NONE, Key::ArrowUp);
     fixture.release_key(Key::ArrowUp);
-    assert_ne!(fixture.note_in_track(0, 1).center.effective().0, 6000.0);
+    assert_ne!(fixture.note_in_track(0, 1).effective_center().0, 6000.0);
     fixture.press_key_in_one_frame(NONE, Key::Delete);
     assert!(fixture.note_in_track(0, 1).muted);
     assert!(
@@ -1069,7 +1069,7 @@ fn b1_pitch_drag_draws_a_key_frame_from_the_threshold_and_it_follows_the_note() 
     fixture.release_with(fixture.vocal_pos(150.0, 29.5), NONE);
     fixture.harness.run();
     assert_eq!(fixture.key_frames().len(), 0, "離した後");
-    assert_eq!(fixture.note_in_track(0, 1).center.effective().0, 6100.0);
+    assert_eq!(fixture.note_in_track(0, 1).effective_center().0, 6100.0);
 }
 
 #[test]
@@ -1106,8 +1106,8 @@ fn b1_dragging_two_selected_notes_draws_one_frame_for_the_grabbed_note() {
     fixture.press_with(fixture.vocal_pos(380.0, 60.5), NONE);
     fixture.move_to(fixture.vocal_pos(380.0, 41.5));
     fixture.assert_one_key_frame(33.5, 49.5, "音符 2 を掴んだ");
-    assert_eq!(fixture.note_in_track(0, 1).center.effective().0, 6100.0);
-    assert_eq!(fixture.note_in_track(0, 2).center.effective().0, 6000.0);
+    assert_eq!(fixture.note_in_track(0, 1).effective_center().0, 6100.0);
+    assert_eq!(fixture.note_in_track(0, 2).effective_center().0, 6000.0);
     fixture.release_with(fixture.vocal_pos(380.0, 41.5), NONE);
     fixture.harness.run();
     assert_eq!(fixture.key_frames().len(), 0);
@@ -1141,7 +1141,7 @@ fn b2_other_operations_draw_no_key_frame() {
     fixture.click_with(fixture.vocal_pos(150.0, 41.5), NONE);
     assert_eq!(fixture.selected_note_ids(), ids(&[1]));
     fixture.press_key_in_one_frame(NONE, Key::ArrowUp);
-    assert_eq!(fixture.note_in_track(0, 1).center.effective().0, 6100.0);
+    assert_eq!(fixture.note_in_track(0, 1).effective_center().0, 6100.0);
     assert_eq!(fixture.key_frames().len(), 0, "矢印キー");
     fixture.release_key(Key::ArrowUp);
     assert_eq!(fixture.key_frames().len(), 0);

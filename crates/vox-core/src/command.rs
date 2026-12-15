@@ -1392,6 +1392,7 @@ mod tests {
             muted: false,
             curve_override: None,
             boundaries_edited: false,
+            pitch_correction_held: false,
         }
     }
 

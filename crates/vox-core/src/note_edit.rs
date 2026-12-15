@@ -92,7 +92,7 @@ pub(crate) fn draw_note_curve(
             by_frame.insert(frame, cents);
         }
     }
-    let center = target.center.effective().0;
+    let center = target.effective_center().0;
     let base = target.center.base.0;
     let new_span: CurvePoints = by_frame
         .into_iter()
@@ -454,6 +454,7 @@ mod tests {
             muted: false,
             curve_override: None,
             boundaries_edited: false,
+            pitch_correction_held: false,
         }
     }
 
@@ -536,5 +537,28 @@ mod tests {
         assert!(!Arc::ptr_eq(&analysis.phrases[0], &muted.phrases[0]));
         assert!(Arc::ptr_eq(&analysis.phrases[1], &muted.phrases[1]));
         assert_eq!(set_notes_muted(&muted, &[NoteId(1)], true), None);
+    }
+
+    #[test]
+    fn k1_curve_points_are_relative_to_the_effective_center_of_a_held_note() {
+        // 印のある音符 (解析値 6000、補正の値 6200、無音)。 有効な中心音高は解析値 6000
+        let mut held = note(1, 0, 4800);
+        held.muted = true;
+        held.center.auto = Some(Cents(6200.0));
+        held.pitch_correction_held = true;
+        let analysis = analysis_of(vec![held], 2);
+        let points = [
+            (SourceFrame(1000), Cents(6050.0)),
+            (SourceFrame(2000), Cents(6100.0)),
+        ];
+        let drawn = draw_note_curve(&analysis, NoteId(1), &points, timebase());
+        assert!(drawn.is_some());
+        let drawn = drawn.unwrap();
+        let note = &drawn.phrases[0].notes()[0];
+        assert_eq!(note.effective_center(), Cents(6000.0));
+        let spans = note.curve_override.as_ref().unwrap().spans();
+        assert_eq!(spans.len(), 1);
+        let relative: Vec<f64> = spans[0].points().iter().map(|point| point.1.0).collect();
+        assert_eq!(relative, vec![50.0, 100.0]);
     }
 }

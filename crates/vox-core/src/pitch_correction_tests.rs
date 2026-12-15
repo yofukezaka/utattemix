@@ -74,6 +74,7 @@ fn note_at(id: u64, start: u64, end: u64, base: f64) -> Note {
         muted: false,
         curve_override: None,
         boundaries_edited: false,
+        pitch_correction_held: false,
     }
 }
 
@@ -750,7 +751,7 @@ fn manual_edit_and_reset_follow_auto() {
     let apply = |command: Command, doc: &Document| {
         some(command.apply_to(doc, &reg.registry), "ドキュメントが変わる")
     };
-    let effective = |doc: &Document, id: u64| note_of(doc, T1, id).center.effective();
+    let effective = |doc: &Document, id: u64| note_of(doc, T1, id).effective_center();
 
     // 補正 -> 手で動かす: 有効値は手の値、`auto` は残る
     let corrected = apply(apply_all(0.5), &doc);
@@ -1150,7 +1151,7 @@ fn reset_after_reanalysis_returns_to_base() {
         ]])],
     )
     .with_key(Some(c_major()));
-    let effective = |doc: &Document, id: u64| note_of(doc, T1, id).center.effective();
+    let effective = |doc: &Document, id: u64| note_of(doc, T1, id).effective_center();
 
     let corrected = applied(&apply_all(0.5), &doc);
     let moved = applied(

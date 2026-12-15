@@ -173,6 +173,7 @@ fn note(id: u64, start: u64, end: u64) -> Note {
         muted: false,
         curve_override: None,
         boundaries_edited: false,
+        pitch_correction_held: false,
     }
 }
 
@@ -1584,7 +1585,7 @@ fn scale_gate_key(scale: f64) -> i64 {
 /// `note` の、門を選ぶ値。 揺れの倍率の有効値が 1.0 なら、中心音高の有効値だけで決まる (`gate_key` と同じ)。
 fn gate_key_of(note: &Note) -> i64 {
     let scale = ((note.modulation_scale.effective() - 1.0) * 100.0).round() as i64;
-    note.center.effective().0.round() as i64 + scale * SCALE_KEY_STEP
+    note.effective_center().0.round() as i64 + scale * SCALE_KEY_STEP
 }
 
 impl PhraseGatedRenderer {

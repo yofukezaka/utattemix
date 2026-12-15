@@ -306,7 +306,7 @@ impl Fixture {
 
     /// 音符 `id` の中心音高の有効値。
     fn effective_of(&self, id: u64) -> f64 {
-        self.note_of(id).center.effective().0
+        self.note_of(id).effective_center().0
     }
 
     fn note_of(&self, id: u64) -> vox_core::Note {
@@ -1573,4 +1573,19 @@ fn pm8_escape_closes_the_menu_and_keeps_the_selection() {
     // 閉じたあとの Esc は、選択を解除する
     fixture.press_escape_once();
     assert_eq!(selected(&fixture), (ids(&[]), None));
+}
+
+#[test]
+fn e3_dragging_a_held_note_starts_from_its_analyzed_pitch() {
+    // 音符 A (base 6000) を、auto 5900 の印のある音符にする。 本体は base の位置 (A_BODY) にあり、半音 1 つ上へ動かすと 6100
+    let mut held = note_a();
+    held.muted = true;
+    held.center.auto = Some(Cents(5900.0));
+    held.pitch_correction_held = true;
+    let mut fixture = Fixture::vocal_fixture("e3");
+    fixture.install_analysis(vec![held, note_b(), note_c()], None);
+
+    fixture.drag_up(A_BODY, PX_PER_SEMITONE, NONE);
+
+    assert_eq!(fixture.manual_of(1), Some(Cents(6100.0)));
 }

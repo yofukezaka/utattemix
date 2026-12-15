@@ -140,7 +140,7 @@ fn blocks(notes: &[Note]) -> Vec<Block<'_>> {
 /// 目標の式に使う 4 つの値 (中心音高の解析値と有効値、揺れの倍率とドリフトの倍率の有効値) がすべて等しいか。
 fn same_target_values(left: &Note, right: &Note) -> bool {
     left.center.base == right.center.base
-        && left.center.effective() == right.center.effective()
+        && left.effective_center() == right.effective_center()
         && left.modulation_scale.effective() == right.modulation_scale.effective()
         && left.drift_scale.effective() == right.drift_scale.effective()
 }
@@ -164,13 +164,13 @@ pub fn target_pitch_curve_in(
 }
 
 /// `note` の式による、フレーム `frame` の変化量 (目標 − F0)。 目標は
-/// `center.effective() + drift × drift_scale + (f0 − center.base − drift) × modulation_scale`。
+/// `Note::effective_center() + drift × drift_scale + (f0 − center.base − drift) × modulation_scale`。
 /// 倍率 1・中心音高が解析値のままなら、丸め誤差なしに 0 になる形で計算する。
 fn shift(note: &Note, frames: &AnalysisFrames, frame: usize) -> f64 {
     let f0 = frames.f0()[frame].map_or(0.0, |cents| cents.0);
     let drift = frames.drift()[frame].map_or(0.0, |cents| cents.0);
     let modulation = f0 - note.center.base.0 - drift;
-    (note.center.effective().0 - note.center.base.0)
+    (note.effective_center().0 - note.center.base.0)
         + drift * (note.drift_scale.effective() - 1.0)
         + modulation * (note.modulation_scale.effective() - 1.0)
 }
@@ -234,6 +234,7 @@ mod tests {
             muted: false,
             curve_override: None,
             boundaries_edited: false,
+            pitch_correction_held: false,
         }
     }
 
@@ -1443,6 +1444,56 @@ mod tests {
                 (64, 200.0),
                 (65, 200.0),
             ],
+        );
+    }
+
+    // ---- f080: 補正の保留の印。 印のある音符は `center.auto` があっても有効な中心音高を `center.base` とする ----
+
+    /// 無音 (手で直した音符) にして `center.auto` を書き、印の有無を `held` にした音符。
+    fn corrected_note(mut note: Note, auto: Option<f64>, held: bool) -> Note {
+        note.muted = true;
+        note.center.auto = auto.map(Cents);
+        note.pitch_correction_held = held;
+        note
+    }
+
+    fn assert_same_bits(left: &[f64], right: &[f64]) {
+        assert_eq!(left.len(), right.len());
+        for (frame, (left, right)) in left.iter().zip(right).enumerate() {
+            assert_eq!(left.to_bits(), right.to_bits(), "frame {frame}");
+        }
+    }
+
+    /// 隣り合う 2 つの音符 (解析値のまま、片方に描いたカーブ) のフレーズ。 `auto` と `held` を両方の音符に同じに置く。
+    fn corrected_pair(auto: Option<f64>, held: bool) -> Phrase {
+        let first = corrected_note(
+            drawn(note(2400, 7200), &[&[(3600, 50.0), (6000, 80.0)]]),
+            auto,
+            held,
+        );
+        let mut second = corrected_note(note(7200, 12000), auto.map(|auto| auto + 100.0), held);
+        second.id = NoteId(2);
+        phrase(vec![first, second])
+    }
+
+    #[test]
+    fn e1_held_note_shifts_exactly_like_a_note_without_auto() {
+        let frames = frames_with(60, 5..55, 5..55, |frame| (6000.0 + frame as f64, 3.0));
+        let range = whole(&frames);
+        let plain = corrected_pair(None, false);
+        let held = corrected_pair(Some(6200.0), true);
+        assert_same_bits(
+            &pitch_shift_curve_in(&held, &frames, range),
+            &pitch_shift_curve_in(&plain, &frames, range),
+        );
+        let held_target = target_pitch_curve_in(&held, &frames, range);
+        let plain_target = target_pitch_curve_in(&plain, &frames, range);
+        assert_eq!(held_target, plain_target);
+        // 印がなければ auto が効いて変わる (比較が auto を見ていることの確認)
+        let unheld = corrected_pair(Some(6200.0), false);
+        assert_ne!(
+            pitch_shift_curve_in(&unheld, &frames, range),
+            pitch_shift_curve_in(&plain, &frames, range)
         );
     }
 }

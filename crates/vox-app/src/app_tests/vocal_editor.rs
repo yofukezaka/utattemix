@@ -112,6 +112,7 @@ pub(super) fn note(id: u64, start: i64, len: u64, center: f64, confidence: f64) 
         muted: false,
         curve_override: None,
         boundaries_edited: false,
+        pitch_correction_held: false,
     }
 }
 
