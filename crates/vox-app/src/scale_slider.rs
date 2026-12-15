@@ -8,7 +8,7 @@
 //! 1 つのトランザクションで、押した時点で選んでいた音符すべてに `Command::SetNoteScale` を当てる。 対象の音符と
 //! トラックは押した時点で決め、ドラッグの途中で選択が変わっても変えない。
 
-use eframe::egui::{Align, Layout, Pos2, Ui, vec2};
+use eframe::egui::{Align, Layout, Pos2, Response, Ui, vec2};
 use vox_core::{Command, NoteId, NoteScaleKind, Session, TrackId};
 
 use crate::edit_tool::EditTool;
@@ -89,8 +89,24 @@ fn labels(kind: NoteScaleKind) -> (&'static str, &'static str) {
     }
 }
 
+/// 揺れの名前のラベルのホバーで出す説明 (spec.md の `## ボーカル編集` と同じ文)。
+const MODULATION_HINT: &str =
+    "ビブラートなどの速い音の高さの動きの量です。100% で元のまま、0% で動きがなくなります。";
+/// ふらつきの名前のラベルのホバーで出す説明 (spec.md の `## ボーカル編集` と同じ文)。
+const DRIFT_HINT: &str =
+    "音符の中でゆっくり上下する音の高さのずれの量です。100% で元のまま、0% でずれがなくなります。";
+
+/// 名前のラベルのホバーで出す説明。
+fn hint_of(kind: NoteScaleKind) -> &'static str {
+    match kind {
+        NoteScaleKind::Modulation => MODULATION_HINT,
+        NoteScaleKind::Drift => DRIFT_HINT,
+    }
+}
+
 /// 名前・スライダー・値 (`100%` の形) を横に並べた行を描く。 `width` は行の幅で、スライダーの幅は
 /// そこから名前の列と値の列を引いた幅 (下限 40 px)。 `enabled` が偽なら無効 (薄く描き、読み上げでも無効)。
+/// `hint` が真なら、名前のラベルにホバーで説明を出す (有効でも無効でも。 スライダーと値の欄は変えない)。
 /// 描いたスライダーの位置を返す。 押す・動かす・離すは `NoteScaleTool` が扱う。
 pub(crate) fn show_scale_slider(
     ui: &mut Ui,
@@ -98,6 +114,7 @@ pub(crate) fn show_scale_slider(
     kind: NoteScaleKind,
     percent: u32,
     enabled: bool,
+    hint: bool,
 ) -> ScaleSliderLayout {
     let (name, accessible_label) = labels(kind);
     ui.add_enabled_ui(enabled, |ui| {
@@ -105,7 +122,12 @@ pub(crate) fn show_scale_slider(
             let spacing = ui.spacing().item_spacing.x;
             let slider_width = (width - NAME_COLUMN_WIDTH - VALUE_COLUMN_WIDTH - 2.0 * spacing)
                 .max(MIN_SLIDER_WIDTH);
-            fixed_column(ui, NAME_COLUMN_WIDTH, name);
+            let name_label = fixed_column(ui, NAME_COLUMN_WIDTH, name);
+            if hint {
+                // スライダーが無効 (音符を選んでいない) のときも、同じ説明を出す
+                let text = hint_of(kind);
+                name_label.on_hover_text(text).on_disabled_hover_text(text);
+            }
             let layout = draw_slider(
                 ui,
                 slider_width,
@@ -123,17 +145,18 @@ pub(crate) fn show_scale_slider(
 }
 
 /// 幅 `width` の列を 1 つ取り、左寄せで縦中央に `text` を置く。 文字の幅によらず、列の幅は変わらない
-/// (名前と値の列がそろい、スライダーの位置が行によらず同じになる)。
-fn fixed_column(ui: &mut Ui, width: f32, text: &str) {
+/// (名前と値の列がそろい、スライダーの位置が行によらず同じになる)。 `text` のラベルの `Response` を返す。
+fn fixed_column(ui: &mut Ui, width: f32, text: &str) -> Response {
     ui.allocate_ui_with_layout(
         vec2(width, SLIDER_HEIGHT),
         Layout::left_to_right(Align::Center),
         |ui| {
             // 文字が短くても、列の大きさを保つ
             ui.set_min_size(vec2(width, SLIDER_HEIGHT));
-            ui.label(text);
+            ui.label(text)
         },
-    );
+    )
+    .inner
 }
 
 /// スライダーを押した時点で決まるもの。 `NoteScaleTool` は、押した出来事 (`ToolEvent::Press`) のときだけ読む。

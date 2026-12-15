@@ -172,7 +172,7 @@
 | 用語 | コード上の名前 | 意味 |
 | --- | --- | --- |
 | 上段 | `upper pane` | 画面の中央の左の上側。 トラック一覧とタイムラインを置く |
-| 下段 | `lower pane` | 画面の中央の左の下側。 「ボーカル編集」「ミキサー」のタブを置く。 上段との境界のドラッグで高さを変えられる |
+| 下段 | `lower pane` | 画面の中央の左の下側。 「ボーカル編集」「ミキサー」のタブを置く。 上段との境界のドラッグで高さを変えられる。 高さが決まるまで (起動直後) は、中央の左の列の高さの 0.6 倍 (`lower_pane::LOWER_PANE_DEFAULT_TENTHS` = 6.0 を掛けて 10 で割る。 f076) |
 | 下段のタブ | `LowerTab` | 下段で表示するもの。 ボーカル編集 (`VocalEditor`) とミキサー (`MixerTab`) |
 | ボーカル編集 | `VocalEditor` | 下段のタブの 1 つ。 音符とピッチカーブを表示・編集する。 横軸をタイムラインと共有する。 対象は選んだ歌ってみたボーカルのトラック |
 | ミキサー (タブ) | `MixerTab` | 下段のタブの 1 つ。 トラックの出力を足し合わせる処理の `Mixer` とは別のもの |
@@ -185,6 +185,8 @@
 | ガイドの ①-4 | `guide::show` | ① の手順 4 「気になるところを手で直す」の、題の下に並べる内容 (f056)。 説明の文 (折り返して全文を出す)、チェックボックス「半音に合わせる」(`snap_to_semitone` を読み書きする)、「揺れ」のスライダー (`show_scale_slider`) を上から並べる。 `guide::show` が返す `GuideOutput` の `modulation_slider` (「揺れ」のスライダーの当たり判定。 ガイドのスクロールの見えている範囲に切る。 ① を開いていないときは `None`) は `Layout::modulation_slider` に入れ、「詳細」の「揺れ」と同じ押下の経路 (`press_scale_slider`) を共有する |
 | ガイドの ①-2・①-3 | `guide::show`、`GuideView`、`CorrectionView`、`GuideOutput` | ① の手順 2 は、題の下にボタン `読み込む…` だけを置く (f062)。 手順 3 は、題の下に、キーの選択・補正の強さ (`補正の強さ`)・ボタン `補正する` と `補正を取り消す`・結果の行・知らせを置く。 `guide::show` の引数は `GuideView` (`cover`・`karaoke_done`・`correction_done`・`load_enabled`・`snap_to_semitone`・`scale`・`correction`) にまとめ、手順 3 に出す値は `CorrectionView` (`key`・`strength`・`can_apply`・`can_clear`・`result`・`notices`)。 `GuideOutput` は、`load_requested` (①-1 の読み込みのボタンが押された)、`karaoke_load_requested` (①-2 の読み込みのボタンが押された。 役割はカラオケ音源)、`modulation_slider`、`key_choice` (①-3 のキーの選択で選ばれたキー。 `Some(None)` は「キーなし」。 `run_toolbar_command(ToolbarCommand::SetKey(..))` で実行する)、`correction` (押された補正の操作 `CorrectionRequest::{Apply, Clear}`。 `VoxApp::run_correction` で実行する) を持つ |
 | ガイドの ①-2・①-3 の済み | `karaoke_step_done`、`correction_step_done`、`GuideView::karaoke_done`・`correction_done`、`paint_step_marker` | 手順 2・3 に、番号の代わりに済みの印を出すかを決める 2 つの関数と、その真偽を `guide::show` に渡すフィールド (f073)。 `karaoke_step_done` は、役割がカラオケ音源のトラックが 1 つ以上あるとき真。 `correction_step_done` は、補正の記録があり、解析結果を持つ歌ってみたボーカルのどれかに `center.auto` を持つ音符が 1 つ以上あるとき真。 どちらも最後に commit した版のドキュメントから求める。 `paint_step_marker` は手順 1〜3 が共有する描画で、済みなら済みの印、でなければ有効の色の番号を描く |
+| ボタンの余白 | `theme::ROOMY_BUTTON_PADDING`、`theme::with_roomy_buttons` | ガイドとダイアログのボタンだけ広げた、文字の周りの余白 (f076)。 `ROOMY_BUTTON_PADDING` は横 14 px・縦 6 px (egui の既定は横 8 px・縦 2 px)。 `with_roomy_buttons(ui, add)` が、`add` の中だけ `Spacing::button_padding` をこの値にする。 対象は、ガイドの ①-1・①-2・①-3 のボタン (手順の題とキーの選択を除く) と、保存の確認・上書きの確認・復旧・エラーの表示のダイアログのボタン |
+| 揺れとふらつきの説明 | `scale_slider::MODULATION_HINT`、`scale_slider::DRIFT_HINT` | 「詳細」の「揺れ」「ふらつき」の名前のラベルのホバーで出す説明の文 (f076)。 `show_scale_slider` の引数 `hint` が真のときだけ出す (「詳細」は真、ガイドの ①-4 は偽)。 スライダーが無効のときも出す。 文は spec.md の `## ボーカル編集` と同じ |
 | 済みの色 | `DONE_GREEN` | ガイドの手順の済みの印 (塗りの丸とチェック) の緑 (`#5FD38D`) |
 | 役割の色 | `role color` | トラックの役割ごとに固定した色 |
 | 表示対象 (ボーカル編集) | `vocal_editor_target` | ボーカル編集、ガイドの ①-1、「解析し直す → 音符」の対象になる 1 つの歌ってみたボーカルのトラックを決める規則。 選んでいるトラックが歌ってみたボーカルならそのトラック、そうでなければトラック一覧の表示順で最も上の歌ってみたボーカル。 なければ表示対象はない |

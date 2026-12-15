@@ -667,6 +667,7 @@ fn show_manual_step(
         NoteScaleKind::Modulation,
         scale.modulation_percent,
         scale.enabled,
+        false,
     );
     // 中身の高さと、スライダーの下の余白を、スクロールの領域の高さに入れる
     let used = body.min_rect();

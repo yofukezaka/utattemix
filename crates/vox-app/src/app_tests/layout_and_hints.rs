@@ -225,3 +225,114 @@ fn b2_other_widgets_keep_the_default_padding() {
     );
     assert_close(f64::from(snap.height()), 20.0, "チェックボックスの高さ");
 }
+
+// ---- T1・T2: 揺れとふらつきの説明 ----
+
+const MODULATION_HINT: &str =
+    "ビブラートなどの速い音の高さの動きの量です。100% で元のまま、0% で動きがなくなります。";
+const DRIFT_HINT: &str =
+    "音符の中でゆっくり上下する音の高さのずれの量です。100% で元のまま、0% でずれがなくなります。";
+
+impl Fixture {
+    /// ポインターを `pos` に置き、ツールチップの遅れ (egui の既定 0.5 秒) より十分長く描画を進める。
+    fn hover_and_wait(&mut self, pos: Pos2) {
+        self.harness.hover_at(pos);
+        for _ in 0..30 {
+            self.harness.step();
+        }
+    }
+
+    /// いま描いている文のうち、説明の 2 文のどれかに一致するもの。
+    fn shown_hints(&self) -> Vec<String> {
+        self.painted_texts()
+            .into_iter()
+            .filter(|text| text == MODULATION_HINT || text == DRIFT_HINT)
+            .collect()
+    }
+
+    /// 「詳細」の `label` (「揺れ」か「ふらつき」) の名前のラベルの中心。
+    fn detail_label_center(&self, label: &str) -> Pos2 {
+        let mut nodes = self
+            .harness
+            .query_all_by_role_and_label(egui::accesskit::Role::Label, label);
+        let first = nodes.next();
+        assert!(nodes.next().is_none(), "ラベル「{label}」が 2 つ以上ある");
+        must(first.map(|node| node.rect()), label).center()
+    }
+}
+
+#[test]
+fn t1_detail_labels_show_the_hints_with_and_without_a_selection() {
+    for (selected, name) in [(false, "disabled"), (true, "enabled")] {
+        for (label, hint, other) in [
+            ("揺れ", MODULATION_HINT, DRIFT_HINT),
+            ("ふらつき", DRIFT_HINT, MODULATION_HINT),
+        ] {
+            let mut fixture = Fixture::scale_fixture(&format!("f076-t1-{name}"), &[]);
+            if selected {
+                fixture.select_notes_for_scale(&[1], Some(1));
+            }
+            // 境界: ポインターを置く前は出ない
+            assert_eq!(
+                fixture.shown_hints(),
+                Vec::<String>::new(),
+                "{name} {label} 置く前"
+            );
+            let center = fixture.detail_label_center(label);
+            fixture.hover_and_wait(center);
+            let shown = fixture.shown_hints();
+            assert!(
+                shown.contains(&hint.to_string()),
+                "{name} {label}: {shown:?}"
+            );
+            assert!(
+                !shown.contains(&other.to_string()),
+                "{name} {label}: {shown:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn t2_guide_label_and_slider_parts_show_no_hint() {
+    // ガイドの ①-4 の「揺れ」のラベル。 説明が出ないことを、同じ手順で「詳細」のラベルに出ることと並べて確かめる
+    let mut guide = Fixture::new("f076-t2-guide");
+    let label = guide
+        .guide_nodes()
+        .into_iter()
+        .find(|(role, text, _, _)| *role == egui::accesskit::Role::Label && text == "揺れ")
+        .map(|(_, _, _, rect)| rect);
+    guide.hover_and_wait(must(label, "ガイドの揺れのラベル").center());
+    assert_eq!(
+        guide.shown_hints(),
+        Vec::<String>::new(),
+        "ガイドの揺れのラベル"
+    );
+
+    // 「詳細」のスライダーとパーセントの欄の上 (有効・無効の両方)
+    for (selected, name) in [(false, "disabled"), (true, "enabled")] {
+        let mut fixture = Fixture::scale_fixture(&format!("f076-t2-{name}"), &[]);
+        if selected {
+            fixture.select_notes_for_scale(&[1], Some(1));
+        }
+        let slider = must(
+            fixture
+                .app()
+                .layout()
+                .modulation_slider
+                .map(|slider| slider.rect),
+            "slider",
+        );
+        // スライダーの中央と、値の列 (スライダーの右 6 px の間隔のあと) の文字の上
+        for (pos, what) in [
+            (slider.center(), "スライダー"),
+            (
+                Pos2::new(slider.right() + 6.0 + 10.0, slider.center().y),
+                "パーセントの欄",
+            ),
+        ] {
+            fixture.hover_and_wait(pos);
+            assert_eq!(fixture.shown_hints(), Vec::<String>::new(), "{name} {what}");
+        }
+    }
+}
