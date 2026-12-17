@@ -28,7 +28,7 @@
 - `ClearNoteCurves` (`crates/vox-core/src/command.rs` 367〜377 行) は、選んだ音符がすべてあるかを `has_note` (420〜426 行。 全フレーズの全音符をたどる) で 1 つずつ確かめ、各音符について `notes.contains` (選択の列をたどる) で対象かを判定する。 どちらも O(選択数 × 全音符数)
 - `replace_notes` (`command.rs` 494〜539 行) は、すべてのフレーズについて音符の列を複製し (`phrase.notes().to_vec()`)、音符ごとに複製を取って `edit` と `Note::settle_correction_hold` の前後を比べる。 変わらなかったフレーズは結果で前の `Arc` を使うが、一時的な複製は作って捨てる
 - `replace_notes` を呼ぶのは、`SetNoteCenters`・`ResetNoteCenters` (`replace_note_centers` 経由)、`SetNoteScale`、`ClearNoteCurves` (`command.rs`) と、補正のコマンドの `apply_to_all`・`clear_all`・`apply_to_notes`・`clear_notes` (`crates/vox-core/src/pitch_correction.rs` 149、168、197、217 行)。 `apply_to_all` と `clear_all` はすべての音符を対象にする
-- 仮の版の置き換え (`crates/vox-core/src/session.rs` 599 行)、確定 (620 行)、破棄 (638 行) は、`Document` の値を `==` で比べる。 `Document`・`Track`・`VocalAnalysis`・`Phrase`・`Note` は `PartialEq` を導出していて (`crates/vox-model/src/document.rs` 11 行、`crates/vox-model/src/analysis.rs` 69、168、220 行)、`Arc<T>` の `==` は値を比べ、ポインタが同じでも短絡しない
+- 仮の版の置き換え (`crates/vox-core/src/session.rs` 599 行) は、最上位の `Document` の `Arc` が同じとき (`Arc::ptr_eq`) だけ短絡し、それ以外は `Document` の値を `==` で比べる。 確定 (620 行) と破棄 (638 行) は、最上位でも短絡せず値を `==` で比べる。 `Document`・`Track`・`VocalAnalysis`・`Phrase`・`Note` は `PartialEq` を導出していて (`crates/vox-model/src/document.rs` 11 行、`crates/vox-model/src/analysis.rs` 69、168、220 行)、`Arc<T>` の `==` は値を比べるので、どの比較も、トラック・フレーズの階層では `Arc` のポインタが同じでも短絡しない
 - ドキュメントの浮動小数点の値は、どれも有限である。 根拠は次の 3 つである。 有限の値だけなら、同じ値どうしの `==` は常に真なので、ポインタが同じときに値を比べずに真とする比較は、値の比較と同じ結果になる
   - 解析の型 (音符、フレーズ、解析結果) の値はすべて有限とする決まり (`analysis.rs` 3〜4 行)
   - トラックの値を変えるコマンドが有限でない値を退ける (`crates/vox-core/src/command.rs` 238〜251 行。 `SetVolume` の `volume_db`、`SetPan` の `pan`)
