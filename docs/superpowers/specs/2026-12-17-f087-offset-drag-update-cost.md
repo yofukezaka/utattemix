@@ -65,7 +65,9 @@
 ## 実装計画で決めること
 
 - リサンプラーを作らずに済ませる方法 (エンジンが持っているものを `reset` して新しい版番号の流れに使い回すか、ほかの方法か) と、UI の側がドラッグ中の更新と数値の入力を見分けて送り方を変える方法、受け渡しの鍵 (`ResamplerDelivery`) の扱い
+- リサンプラーの使い回しを、UI がドラッグ中の更新に限って明示して指示する経路で入れ、既存のエンジンのテストを変えずに済ませる方法。 対象のテストは `a_new_input_version_replaces_the_resampler_and_a_removed_track_releases_it` (crates/vox-engine/src/engine/resample_tests.rs 474 行)、`snapshot_is_not_adopted_until_every_needed_resampler_has_arrived` (同 409 行)、`a_resampler_with_any_different_key_value_does_not_satisfy_the_snapshot` (同 427 行) で、新しい版番号のたびに黙って `reset` して使い回す形はこれらと両立しない。 共通の方針と R1・R3・A2 が結果を縛るので、(A)〜(D) は変わらない
 - 離したときにリサンプラーを作るか (作らずに済むか)
+- 離した後の扱い。 今は、UI の側の受け渡し済みの鍵 (`delivered`、crates/vox-core/src/playback.rs 742〜749 行) がドラッグ前の版のまま残り、確定 (commit) は再生に知らせない。 その後の別の変更 (パン、音符の編集など) で `sync_resamplers` がリサンプラーを作り直し、再生中の音が切り替わることのないようにする扱いを決める。 A2 と R1 の「離したとき」が結果を縛るので、(A)〜(D) は変わらない
 - R1 の「作らない」を確かめる手段 (数を数える補助をテストのときだけ持つか)
 - R3・A2 の「今と同じ」と比べる方法
 - 各検証項目を確かめる手段 (`cargo test` か検証コマンドか)、その期待値、テストの置き場所
