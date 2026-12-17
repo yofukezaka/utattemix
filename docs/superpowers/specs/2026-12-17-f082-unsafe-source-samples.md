@@ -48,7 +48,7 @@
 | --- | --- | --- | --- |
 | U1 | `unsafe` を付けない `impl SourceSamples for ...` がコンパイルできない | `unsafe impl` と `impl` | 2 |
 | U2 | トレイトの文書に `### 安全の条件` の 3 つの条件と、破ったときに起きることが書かれ、10 か所の実装すべてに条件を満たす理由の SAFETY のコメントがあり、`SegmentView` の SAFETY のコメントが `unsafe trait` の条件を根拠にしている | なし | 2 |
-| U3 | 既存のテストが期待値 (literal) を変えずに成功し、`cargo clippy --workspace --all-targets -- -D warnings` が通る | なし | 2 |
+| U3 | 既存のテストが期待値 (literal) を変えずに成功し、lint の警告がない | なし | 2 |
 
 ## 受け入れ条件
 
