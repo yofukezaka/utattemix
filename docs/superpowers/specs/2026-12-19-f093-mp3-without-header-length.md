@@ -31,7 +31,7 @@
 - 判定の条件は f092 の `### 判定の対象` のとおりとし、変えない (symphonia の MP3 のデマルチプレクサーが最初のフレームとして読むフレームに、総フレーム数の印のある Xing/Info のタグ、または版が 1 の VBRI のタグがあるか)
 - 結果は「ある」「ない」「判定できない」の 3 つを区別する。 定義は design doc の `### ヘッダーの判定の共有` のとおりで、symphonia 0.6.1 の扱いに合わせる
   - ある: symphonia の `try_read_info_tag`・`try_read_vbri_tag` と同じく、タグ全体を最初のフレームの中で読み切れ、総フレーム数がある
-  - ない: 読み切った最初のフレームにタグがない、総フレーム数の印のない Xing/Info である、またはタグの欄 (Xing/Info の flags が示す総フレーム数・バイト数・TOC・品質、VBRI の欄など) がフレームに収まらない。 symphonia はタグの読み取りの失敗を `None` に潰してタグなしとして扱うため (`### symphonia の挙動の確認`)、これも「ない」とする
+  - ない: 読み切った最初のフレームにタグがない、総フレーム数の印のない Xing/Info である、または Xing/Info のタグの flags が示す欄 (総フレーム数・バイト数・TOC・品質) がフレームに収まらない。 VBRI は版が 1 でないものをタグなしとする (symphonia は VBRI ではフレームが 62 バイト以上あることを先に確かめ、54 バイトまでしか読まないため、欄が収まらないことはない。 `src/demuxer.rs` 994〜1016 行、1007〜1009 行、1024〜1035 行)。 symphonia はタグの読み取りの失敗を `None` に潰してタグなしとして扱うため (`### symphonia の挙動の確認`)、これも「ない」とする
   - 判定できない: 最初のフレームそのものを元ファイルから見つけられない・読めない場合に限る
 - 「ある」のときは、design doc の `### ヘッダーの判定の共有` の食い違いの確かめ (f092 の `### 判定の対象` の式と同じ) を行う
 - 判定は、symphonia が判定したコンテナが MP3 (`FORMAT_ID_MP3`) のときだけ行う
@@ -88,6 +88,7 @@
 | symphonia-bundle-mp3 0.6.1 | `src/demuxer.rs` | 683-733 | 見積もりは、最初のフレームから 17 フレーム (16 を超えたところ) か 16 KB を超えるまでのフレームの長さの平均で、最初のフレームから後ろのバイト数を割る |
 | symphonia-bundle-mp3 0.6.1 | `src/demuxer.rs` | 761-765、980-984 | `try_read_info_tag`・`try_read_vbri_tag` は、中のタグの読み取りのエラーを `.ok().flatten()` で `None` に潰す (タグなしとして扱う) |
 | symphonia-bundle-mp3 0.6.1 | `src/demuxer.rs` | 795-810 | Xing/Info の flags の印ごとに、総フレーム数 (797)・バイト数 (799)・TOC 100 バイト (801-805)・品質 (810) をフレームの中から `?` で読む。 欄がフレームに収まらないとエラーになり、タグ全体が `None` になる |
+| symphonia-bundle-mp3 0.6.1 | `src/demuxer.rs` | 994-1016、1007-1009、1024-1035 | VBRI は、フレームが 62 バイト (ヘッダー 4 + 32 + 26) 以上あることを先に確かめ (1033)、読むのは 54 バイトまで。 版が 1 でなければ `Ok(None)` (タグなし) |
 | symphonia-bundle-mp3 0.6.1 | `src/decoder.rs` | 129-132 | gapless が有効なら、パケットの `trim_start`・`trim_end` の分を出力から除く |
 | symphonia-core 0.6.1 | `src/packet.rs` | 48-75 | `Packet` は `#[non_exhaustive]` のため構造体の literal では作れないが、`trim_start`・`trim_end` は `pub` の欄で書き換えられる (`Packet::new` (79 行) と `PacketBuilder` は `pub`) |
 | symphonia-core 0.6.1 | `src/packet.rs` | 106-118 | `as_packet_ref` は `trim_start`・`trim_end` を写す |
