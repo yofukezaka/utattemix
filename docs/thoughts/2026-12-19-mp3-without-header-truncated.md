@@ -38,3 +38,7 @@ symphonia 0.6.1 の MP3 のデマルチプレクサーは、Xing/Info・VBRI の
 | --- | --- |
 | 記録だけにする | 採らない。 正常なファイルの内容が黙って失われ、原則 (読み込んだ音をそのまま扱う) に反する |
 | 設計ステージにかけ、修正を決める | 採る。 着手の時期はユーザーと決める |
+
+## 登録 Issue
+
+- 2026-12-19: 設計ステージで修正を決め、[#190](https://github.com/yofukezaka/utattemix/issues/190) (f093) を登録した。 design doc は [2026-12-19-mp3-without-header-length-design.md](../superpowers/specs/2026-12-19-mp3-without-header-length-design.md)。 #189 (f092) とは最初のフレームのタグの判定を共有する

@@ -129,3 +129,4 @@
 
 | feature | Issue |
 | --- | --- |
+| [f093](2026-12-19-f093-mp3-without-header-length.md) | [#190](https://github.com/yofukezaka/utattemix/issues/190) |
