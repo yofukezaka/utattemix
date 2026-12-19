@@ -29,7 +29,7 @@
 
 1. **symphonia と違うフレームを最初のフレームに選ぶ**: 先頭の ID3v2 の後ろに余分なバイトや偽の同期 (0xFF 0xE?) があるとき、vox-io が symphonia と違うフレームを選ぶと、タグの有無を誤る。 選び方は symphonia の `read_mpeg_frame_strict` (次のフレームのヘッダーが似ていることを確かめる) と同じにし、迷う場合は食い違いの確かめで比べない側に倒れる。 Task 1 の H7 (ID3v2 の後ろの余分なバイトと偽の同期) で確かめる
 2. **探す範囲が際限なく広がる**: MP3 と判定されたファイルで最初のフレームが見つからないまま、ファイル全体を読む。 探す範囲は symphonia の probe が MP3 の印を探す範囲と同じ上限にし、超えたら「判定できない」(H8)
-3. **キャンセルが効かない**: 判定の読み取りの前ごとに `sink.check_cancel` を呼ぶ (f011 の走査と同じ)。 Task 2 の M11 で確かめる
+3. **キャンセルが効かない** (取り下げ。 f025 の C9 に合わせて呼ばない。 `docs/thoughts/2026-12-20-f092-first-frame-header-check.md` の決めること 4): 判定の読み取りの前ごとに `sink.check_cancel` を呼ぶ (f011 の走査と同じ)。 Task 2 の M11 で確かめる
 4. **長いチェインの ID3v2 や footer 付きの ID3v2**: ID3v2 のヘッダーの footer の印 (flags の 0x10) があれば 10 バイト足す。 続けて ID3v2 があれば続けて読み飛ばす (symphonia の probe と同じ) (H6)
 5. **判定のための読み取りの後に読み位置を戻し忘れる**: 判定の後は `start` に戻して probe をやり直す (Ogg の経路と同じ)。 ID3v2 のある正常なファイルが今と同じ長さで読めることで確かめる (M6)
 
@@ -92,7 +92,7 @@
   - M7 `m7_files_without_a_frame_count_header_are_not_checked`: タグのフレームのないもの (音声のフレーム 20)、総フレーム数の印のない Info (20) → 読める。 それぞれ末尾の 2 フレームを除いたものも読める。 さらに、symphonia の見積もり (`demuxer.rs` 683-733 行: 最初の 17 フレームの平均の長さでファイルの残りの長さを割る) が実際の長さより 1152 を超えて大きくなる素材として、それぞれの末尾にフレームでない 0 のバイトを 4 × 417 バイト付けたものを作る。 テストの中で前提として、symphonia を直接開いたときの `Track::num_frames` が `Some(24 × 1152)` (タグのないもの。 印のない Info は Step 2 で実際の値を確かめて literal にする) で、読み込まれた長さ 23040 との差が 1152 を超えることを assert し、そのうえで読めることを確かめる (`Track::num_frames` が `Some` なら比べる誤った実装で落ちる)
   - M8 `m8_same_length_damage_is_not_detected`: M1 の 10 番目のフレームのサイド情報より後のバイトを変えたもの → 読める。 長さ 23040
   - M10 `m10_mpeg2_uses_the_same_1152_threshold`: MPEG-2 の Info (20、1 フレーム 576) → 読める (長さ 11520)。 末尾の 2 フレームを除いたもの (差 1152) → 読める。 末尾の 3 フレームを除いたもの (差 1728) → `Corrupt`
-  - M11 `m11_cancel_during_the_header_check_is_cancelled`: 判定の読み取りでキャンセルが要求されると `DecodeError::Sink(SinkError::Cancelled)` (f011 の走査のキャンセルのテストと同じ形)
+  - M11 (取り下げ。 判断記録の決めること 4。 実装では「判定は `check_cancel` を呼ばない」を確かめるテストに替えた) `m11_cancel_during_the_header_check_is_cancelled`: 判定の読み取りでキャンセルが要求されると `DecodeError::Sink(SinkError::Cancelled)` (f011 の走査のキャンセルのテストと同じ形)
   - 上の値 (遅延・パディング・長さ) は、Step 2 の RED の実行で symphonia の実際の値と合うことを確かめる。 合わなければ止めて、合わない値と symphonia のソースの根拠を報告する (期待値を実装の出力に合わせて変えない)
   - E1 `expected_length_compares_only_agreeing_present_headers` (純粋な関数の単体テスト): `expected_length(&FrameCountHeader, num_frames, delay, padding) -> Option<u64>` が、食い違わない `Present` で `Some(num_frames の値)`、食い違う `Present` (Info (20) に `num_frames` `Some(24 × 1152)`) で `None`、`Absent` と `Undeterminable` で `None` を返す
 - [ ] **Step 2: RED を確かめる**: `cargo test -p vox-io m` の結果を記録する。 実装の前に失敗するのは M2、M3 の 1153 の側、M5・M6 の壊れた側、M10 の 3 フレームの側 (`Corrupt` にならない) と E1 (関数がない)。 実装の前から成功するもの (M1、M3 の 1152 の側、M4、M5・M6 の正常な側、M7、M8、M10 の正常な側と 2 フレームの側) は、成功したことを記録する。 Step 4 の後に次の変異でそれぞれ落ちることを確かめる: 「差の判定を `> 0` にする」(M3・M4 の正常な側)、「食い違いの確かめを飛ばす」(E1)、「`Absent` でも `Track::num_frames` と比べる」(M7 の 0 を付けた素材)

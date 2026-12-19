@@ -57,5 +57,5 @@
 ### 理由
 
 - 既存の仕様 f025 の C9 は、probe が MP3 と判定する入力では `check_cancel` を 1 回も呼ばないことを求めている。 f092 の feature doc は、呼ぶかどうかを実装計画に委ねていた。 そのため、既存の仕様に合わせた。 1 にすると f025 の C9 のテスト (`c9_mp3_from_ffmpeg_does_not_call_check_cancel`) の期待値を変えることになる。
-- 判定で読むのは、symphonia の probe が MP3 の印を探す範囲 (約 1 MiB) までと、最初のフレームだけである。 Ogg の走査のようにファイル全体を読むことはない。
+- 判定で読む範囲は、symphonia の probe と MP3 のリーダーが開くときに読む範囲と同じである。 symphonia も、その間 `check_cancel` を呼ばない。 正常なファイルでは最初のフレームの近くで止まる。
 - `read_frame_count_header` の引数 `check_cancel` は残す。 #190 や単体テストで使えるようにするためで、デコードの経路からは何もしない関数を渡す。
