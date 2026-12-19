@@ -456,8 +456,9 @@ fn v1_the_last_block_shorter_than_32_covers_the_last_sample() {
     };
     let columns = waveform_columns(&vp, &lane, 0);
     let last = columns.last().expect("列がある");
-    assert_eq!(last.x, ((frames - 1) as f64 / 100.0).floor());
-    assert!(columns.iter().any(|c| c.max == 0.75));
+    // 最後のサンプル (フレーム 1286) は x = 12 の列。 その列の最大が最後のサンプルの 0.75
+    assert_eq!(last.x, 12.0);
+    assert_eq!(last.max, 0.75);
     assert!(columns.iter().any(|c| c.min == -0.5));
 }
 
