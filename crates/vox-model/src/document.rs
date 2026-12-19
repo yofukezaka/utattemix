@@ -152,6 +152,9 @@ impl Document {
     /// ポインタが違うときは値で比べる (短絡は等しいときの近道だけ)。 ポインタが同じなら等しいと言えるのは、
     /// ドキュメントの浮動小数点の値がどれも有限で、有限なら `x == x` だから。
     /// ドラッグの更新で毎回、変わっていないトラックとフレーズの全音符を比べないために使う。
+    ///
+    /// ポインタが同じなら同じ実体なので、等しいとする方が呼び出し側にとって正しい (`==` が NaN で偽になるのは、
+    /// 同じ実体を「違う」と言う誤りになる)。 有限でない値を持つ項目をドキュメントに足すときは、この前提を見直す。
     pub fn same_content(&self, other: &Document) -> bool {
         // 項目を足したら、ここで受け取る形が合わなくなり、比べ漏れをコンパイルで知らせる。
         let Document {
@@ -516,13 +519,13 @@ mod tests {
 
     /// トラック 3 つで、2 番目に `sample_analysis` を持つ。 キーと補正の記録も置く。
     fn analyzed_document() -> Document {
-        three_tracks()
-            .with_track_analysis(TrackId(2), Some(sample_analysis()))
-            .map(|doc| {
-                doc.with_key(Some(a_minor()))
-                    .with_auto_pitch(Some(record()))
-            })
-            .unwrap_or_default()
+        let analyzed = fixtures::expect_some(
+            three_tracks().with_track_analysis(TrackId(2), Some(sample_analysis())),
+            "解析結果を置く",
+        );
+        analyzed
+            .with_key(Some(a_minor()))
+            .with_auto_pitch(Some(record()))
     }
 
     /// 値は同じで、トラックとフレーズの `Arc` をすべて新しく作った版。

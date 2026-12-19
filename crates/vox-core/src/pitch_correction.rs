@@ -62,6 +62,9 @@ pub fn pitch_correction_counts(doc: &Document) -> PitchCorrectionCounts {
 /// 手で直した音符で `center.manual` がなければ、印がある音符は印を付けたまま、印がなく `center.auto` もない音符は印を付ける。
 /// 印がなく `center.auto` がある音符 (前の補正の後に手を入れた音符) は、書き換える前の有効な中心音高 (前の `center.auto`) を
 /// `center.manual` に書いてから新しい値を書く。 どの場合も、手で直した音符の画面と音は変わらない。
+///
+/// `pub(crate)` なのは、`note_targets_tests` の凍結した写し (対象を取らない `replace_notes`) が、コマンドと同じ書き方を
+/// 使って結果を比べるため。
 pub(crate) fn write_correction(note: &mut Note, new_auto: Cents) {
     if note.is_hand_edited() && note.center.manual.is_none() && !note.pitch_correction_held {
         if note.center.auto.is_some() {
@@ -76,6 +79,8 @@ pub(crate) fn write_correction(note: &mut Note, new_auto: Cents) {
 }
 
 /// `note` の補正の値を消す。 `center.auto` と補正の保留の印を消し、`center.manual` は残す。
+///
+/// `pub(crate)` なのは、`write_correction` と同じ理由 (`note_targets_tests` の凍結した写しから使う)。
 pub(crate) fn clear_correction(note: &mut Note) {
     note.center.auto = None;
     note.pitch_correction_held = false;

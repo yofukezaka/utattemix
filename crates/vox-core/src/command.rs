@@ -465,10 +465,9 @@ fn set_note_centers(doc: &Document, id: TrackId, centers: &[(NoteId, Cents)]) ->
         return None;
     }
     let note_ids: Vec<NoteId> = centers.iter().map(|(note_id, _)| *note_id).collect();
-    selected_note_set(analysis, &note_ids)?;
+    let targets = selected_note_set(analysis, &note_ids)?;
     // 同じ音符が複数あれば、後ろの値を使う (後ろの値で上書きする)。 以降は表だけを引く
     let centers: HashMap<NoteId, Cents> = centers.iter().copied().collect();
-    let targets: HashSet<NoteId> = centers.keys().copied().collect();
     replace_note_centers(doc, id, analysis, &targets, |note| {
         count_note_id_visit();
         let Some(value) = centers.get(&note.id) else {

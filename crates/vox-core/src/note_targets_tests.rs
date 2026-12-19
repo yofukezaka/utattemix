@@ -361,6 +361,30 @@ fn all_clones_every_phrase() {
 
 // ---- 飛ばす前提の確かめ (debug のビルドだけ) ----
 
+/// panic のメッセージ。 `&str` でも `String` でもなければ空。
+#[cfg(debug_assertions)]
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|message| (*message).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_default()
+}
+
+/// `replace_notes` の飛ばす前提の確かめ (`debug_assert!`) が panic したこと。
+#[cfg(debug_assertions)]
+#[track_caller]
+fn assert_skip_assertion_panicked(result: std::thread::Result<Option<Document>>, what: &str) {
+    let Err(payload) = result else {
+        panic!("{what}: panic しなかった");
+    };
+    let message = panic_message(payload.as_ref());
+    assert!(
+        message.contains("NoteTargets::Only で飛ばした"),
+        "{what}: 別の panic: {message}"
+    );
+}
+
 #[cfg(debug_assertions)]
 #[test]
 fn debug_build_panics_when_the_edit_changes_a_note_outside_the_targets() {
@@ -376,7 +400,7 @@ fn debug_build_panics_when_the_edit_changes_a_note_outside_the_targets() {
             |note| note.modulation_scale.manual = Some(0.5),
         )
     }));
-    assert!(result.is_err(), "前提が崩れた呼び出しを debug で検出する");
+    assert_skip_assertion_panicked(result, "前提が崩れた呼び出しを debug で検出する");
 }
 
 #[cfg(debug_assertions)]
@@ -397,10 +421,7 @@ fn debug_build_panics_when_the_hold_invariant_of_a_skipped_note_is_broken() {
             halve_note_one,
         )
     }));
-    assert!(
-        result.is_err(),
-        "印の不変条件が崩れた入力を debug で知らせる"
-    );
+    assert_skip_assertion_panicked(result, "印の不変条件が崩れた入力を debug で知らせる");
 }
 
 #[cfg(debug_assertions)]
@@ -692,21 +713,32 @@ fn eight_commands_match_the_frozen_replace_notes_when_values_do_not_change() {
 
 #[test]
 fn eight_commands_change_only_the_phrases_with_targets() {
-    // 凍結した写しと同じ形なので、対象を含まないフレーズの `Arc` が残ることを literal でも確かめる
+    // 凍結した写しと同じ形なので、対象を含まないフレーズ (や、対象の音符が変わらないフレーズ) の `Arc` が残ることを、
+    // 8 つのコマンドすべてで literal でも確かめる。 `standard_doc` のフレーズは [1, 2]・[3, 4]・[5]。
     let doc = standard_doc();
     let reg = registry();
-    let scale = some(
-        cases()
-            .into_iter()
-            .find(|case| case.name == "SetNoteScale")
-            .map(|case| case.command),
-        "SetNoteScale",
-    );
-    let applied = some(scale.apply_to(&doc, &reg.registry), "適用");
-    assert_eq!(sharing(&doc, &applied), vec![true, false, false]);
-    let curves = some(
-        clear_curves(&[1]).apply_to(&doc, &reg.registry),
-        "カーブを消す",
-    );
-    assert_eq!(sharing(&doc, &curves), vec![false, true, true]);
+    let expected: [(&str, [bool; 3]); 8] = [
+        // 1・4・5 の値がどれも変わる
+        ("SetNoteCenters", [false, false, false]),
+        // 5 は手動値がなく変わらない
+        ("ResetNoteCenters", [false, false, true]),
+        // 3 と 5 だけが対象
+        ("SetNoteScale", [true, false, false]),
+        // 4 はカーブがなく、3 は対象でない
+        ("ClearNoteCurves", [false, true, true]),
+        // 1 と 3 だけが対象
+        ("ApplyPitchCorrectionToNotes", [false, false, true]),
+        // 3 は補正の値がなく、5 は対象でない
+        ("ClearPitchCorrectionOfNotes", [false, true, true]),
+        ("ApplyPitchCorrection", [false, false, false]),
+        // 補正の値を持つのは 2 と 5
+        ("ClearPitchCorrection", [false, true, false]),
+    ];
+    let cases = cases();
+    assert_eq!(cases.len(), expected.len());
+    for (case, (name, shared)) in cases.iter().zip(expected) {
+        assert_eq!(case.name, name);
+        let applied = some(case.command.apply_to(&doc, &reg.registry), name);
+        assert_eq!(sharing(&doc, &applied), shared.to_vec(), "{name}");
+    }
 }

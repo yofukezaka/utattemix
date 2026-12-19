@@ -657,7 +657,8 @@ fn a_draft_with_a_changed_note_value_is_pushed_on_commit_and_a_discard_returns_t
     assert!(session.commit_transaction());
     assert_eq!(session.history_len(), 1);
 
-    // 破棄すると、表示の版は履歴の現在の版に戻る
+    // 破棄すると、表示の版は履歴の現在の版に戻る。 ここで確かめるのは戻る版だけで、再生に知らせる条件
+    // (仮の版が履歴の現在の版と違うときだけ知らせる) は playback_tests が確かめる
     assert!(session.begin_transaction());
     session.update_transaction(set_offset(T1, 500));
     assert_eq!(first_note_start(session, T1), 4800 + 500);

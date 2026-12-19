@@ -3695,7 +3695,7 @@ fn n6_a_pitch_drag_update_builds_keys_only_for_the_changed_phrase() {
             .update_transaction(drag(200.0))),
         1
     );
-    // 同じ値への更新は、変わったフレーズが 0
+    // 同じ値への更新は、仮の版が変わらない (`apply_to` が基と同じ版を返し、置き換えない) ので、計画を作り直さず 0
     assert_eq!(
         builds_during(&mut rig, |rig| rig
             .loaded
@@ -3729,6 +3729,7 @@ fn n6_a_slider_drag_update_builds_keys_only_for_the_changed_phrase() {
             1
         );
     }
+    // 同じ値への更新は、仮の版が変わらない (`same_content` が真で置き換えない) ので、計画を作り直さず 0
     assert_eq!(
         builds_during(&mut rig, |rig| rig
             .loaded
@@ -3737,6 +3738,36 @@ fn n6_a_slider_drag_update_builds_keys_only_for_the_changed_phrase() {
         0
     );
     rig.assert_keys_fresh("スライダーのドラッグの途中");
+}
+
+#[test]
+fn n6_a_replan_without_a_changed_phrase_builds_no_keys() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = marked_rig(&tmp);
+    let track = rig.loaded.track;
+    let set_volume = |db: f64| Command::SetVolume { track, db };
+
+    assert!(rig.loaded.session.begin_transaction());
+    // 前提: 使い回さない計画なら、音量の更新でも計画を作り直し、3 つのフレーズのキーをすべて作る
+    rig.loaded.session.set_key_reuse_for_test(false);
+    assert_eq!(
+        builds_during(&mut rig, |rig| rig
+            .loaded
+            .session
+            .update_transaction(set_volume(-3.0))),
+        3
+    );
+    // 使い回す計画なら、仮の版は変わるが (計画は作り直される)、フレーズは変わらないのでキーは 0
+    rig.loaded.session.set_key_reuse_for_test(true);
+    assert_eq!(
+        builds_during(&mut rig, |rig| rig
+            .loaded
+            .session
+            .update_transaction(set_volume(-6.0))),
+        0
+    );
+    assert_eq!(rig.loaded.session.document().tracks()[0].volume_db, -6.0);
+    rig.assert_keys_fresh("音量の更新の後");
 }
 
 #[test]
@@ -3784,7 +3815,9 @@ fn n6_a_phrase_whose_range_changed_builds_a_key_too() {
     rig.assert_keys_fresh("範囲が変わった");
 }
 
-/// 音高のドラッグとスライダーのドラッグを、順に行った後の再生の出力 (左) と、Undo の後の出力 (左)。
+/// 再生の出力 (左チャンネル) の列を、(ドラッグの前、音高のドラッグの後、スライダーのドラッグの後) の順に返す。
+/// 途中で、ドラッグ 1 回が Undo 1 回で戻ること (スライダーの後の Undo は音高のドラッグの後の出力に、続く Undo は
+/// ドラッグの前の出力に、ビット単位で戻ること) も確かめる。 `reuse` が偽なら、毎回キーを作り直す計画で行う。
 fn dragged_outputs(tmp: &TempDir, reuse: bool) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
     // 揺れのある F0 にして、揺れの倍率で音が変わるようにする
     let mut rig = marked_rig_with(Rig::with_frames(tmp, wobbling_frames()));
