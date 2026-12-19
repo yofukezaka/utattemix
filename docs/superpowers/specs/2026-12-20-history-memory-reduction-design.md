@@ -185,5 +185,5 @@
 
 | feature | Issue |
 | --- | --- |
-| [f095](2026-12-20-f095-history-phrase-sharing.md) | (登録後に記入) |
-| [f096](2026-12-20-f096-offset-free-note-timing.md) | (登録後に記入) |
+| [f095](2026-12-20-f095-history-phrase-sharing.md) | [#205](https://github.com/yofukezaka/utattemix/issues/205) |
+| [f096](2026-12-20-f096-offset-free-note-timing.md) | [#206](https://github.com/yofukezaka/utattemix/issues/206) |

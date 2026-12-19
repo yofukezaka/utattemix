@@ -116,4 +116,4 @@ f095・f096 は [2026-12-20-history-memory-reduction-design.md](2026-12-20-histo
 
 | feature | Issue |
 | --- | --- |
-| [f094](2026-12-20-f094-recovery-reopen-wait.md) | (登録後に記入) |
+| [f094](2026-12-20-f094-recovery-reopen-wait.md) | [#204](https://github.com/yofukezaka/utattemix/issues/204) |
