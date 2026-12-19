@@ -36,7 +36,8 @@ struct VecSource {
 }
 
 // SAFETY: `&self` からは `Vec` を変えられず (内部可変性を持たない)、`interleaved` は毎回同じ `Vec` の中身を返す。
-// `frames()` は `len / channels` で、`build_at` がチャンネルごとの波形を 1 フレームずつ交互に並べる (`フレーム数 × チャンネル数` 個) ので割り切れ、長さは `frames() × channels()` になる。
+// `frames()` は `len / channels` で、`build_at` がチャンネルごとの波形を 1 フレームずつ交互に並べる
+// (`フレーム数 × チャンネル数` 個) ので割り切れ、長さは `frames() × channels()` になる。
 unsafe impl SourceSamples for VecSource {
     fn interleaved(&self) -> &[f32] {
         &self.samples

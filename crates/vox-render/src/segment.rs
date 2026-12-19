@@ -17,14 +17,17 @@ use vox_model::{FrameCount, SourceFrame, SourceRange};
 ///
 /// # Examples
 ///
-/// `unsafe` を付けない `impl` はコンパイルできない。
+/// `unsafe` を付けない `impl` はコンパイルできない。 次の 2 つの例は、`impl` の `unsafe` の有無以外を同じに
+/// 保つこと。 安定版の rustdoc は `compile_fail` のエラーコード (E0200) を確かめないので、`unsafe` 以外の
+/// 理由 (書き間違い) で失敗していないことは、2 つ目の `unsafe impl` の例が成功することで確かめる。
 ///
 /// ```compile_fail,E0200
 /// use vox_model::FrameCount;
+/// use vox_render::SourceSamples;
 ///
 /// struct Mono(Vec<f32>);
 ///
-/// impl vox_render::SourceSamples for Mono {
+/// impl SourceSamples for Mono {
 ///     fn interleaved(&self) -> &[f32] {
 ///         &self.0
 ///     }
@@ -44,12 +47,13 @@ use vox_model::{FrameCount, SourceFrame, SourceRange};
 ///
 /// ```rust
 /// use vox_model::FrameCount;
+/// use vox_render::SourceSamples;
 ///
 /// struct Mono(Vec<f32>);
 ///
 /// // SAFETY: `Vec` は `&self` からは変えられず、`interleaved` は毎回同じ `Vec` の中身を返す。
 /// // 長さは `frames() × channels()` (チャンネル数 1 で、`frames()` が `Vec` の長さ) である。
-/// unsafe impl vox_render::SourceSamples for Mono {
+/// unsafe impl SourceSamples for Mono {
 ///     fn interleaved(&self) -> &[f32] {
 ///         &self.0
 ///     }
@@ -64,7 +68,6 @@ use vox_model::{FrameCount, SourceFrame, SourceRange};
 ///     }
 /// }
 ///
-/// use vox_render::SourceSamples;
 /// let source = Mono(vec![0.25, -0.5]);
 /// assert_eq!(source.interleaved().as_ptr(), source.interleaved().as_ptr());
 /// assert_eq!(source.interleaved().len(), 2);
@@ -143,8 +146,9 @@ mod tests {
         }
     }
 
-    // SAFETY: `&self` からは `Vec` を変えられず (内部可変性を持たない)、`interleaved` は毎回同じ `Vec` の中身を返す。
-    // `frames()` は `len / channels` で、テストが渡すのはモノラル (`mono`) と 2 チャンネルの 6 サンプルだけなので割り切れ、長さは `frames() × channels()` になる。
+    // SAFETY: `&self` からは `Vec` を変えられず (内部可変性を持たない)、`interleaved` は毎回同じ `Vec` の
+    // 中身を返す。 `frames()` は `len / channels` で、テストが渡すのはモノラル (`mono`) と 2 チャンネルの
+    // 6 サンプルだけなので割り切れ、長さは `frames() × channels()` になる。
     unsafe impl SourceSamples for VecSource {
         fn interleaved(&self) -> &[f32] {
             &self.samples
