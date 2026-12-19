@@ -50,7 +50,12 @@ pub(crate) fn apply(
         window,
     };
     #[cfg(test)]
-    for len in [layer.outside.len(), layer.drawn.len(), layer.owner.len()] {
+    for len in [
+        layer.outside.len(),
+        layer.drawn.len(),
+        layer.owner.len(),
+        layer.joined.len(),
+    ] {
         crate::target::record_work_len(len);
     }
     for (index, span) in spans.iter().enumerate() {
@@ -171,6 +176,13 @@ fn frames_between(lower: i64, upper: i64, hop: i64) -> i64 {
     (after_last - first).max(0)
 }
 
+/// 近い 2 つの区間 (前の最後の点 `p` と次の最初の点 `q` が `q - p <= max_gap` で、間のフレームがある) なら
+/// `Some((p, q))`。 `join` と `joined_at` が同じ条件で判定する。
+fn joining_gap(previous: &Span<'_>, next: &Span<'_>, max_gap: i64, hop: i64) -> Option<(i64, i64)> {
+    let (p, q) = (previous.last(), next.first());
+    (q - p <= max_gap && frames_between(p, q, hop) != 0).then_some((p, q))
+}
+
 /// 続く区間 (別の音符にあり、間のフレームが 0 個の組) で、2 つの音符の中心音高の有効値が違うときに、
 /// 境の前後の中心音高のつなぎを区間に足す。 つなぎの幅は、`blend_max` (50 ms) と 2 つの音符の長さの半分の最小。
 fn add_center_blends(spans: &mut [Span<'_>], hop: i64, blend_max: i64) {
@@ -261,10 +273,10 @@ impl Layer<'_> {
         if let Some(slot) = self.slot(frame) {
             return self.owner[slot];
         }
-        let time = self.time(frame);
         if frame >= self.frames.len() {
             return None;
         }
+        let time = self.time(frame);
         spans
             .iter()
             .rposition(|span| (span.first()..=span.last()).contains(&time))
@@ -278,8 +290,8 @@ impl Layer<'_> {
         let time = self.time(frame);
         frame < self.frames.len()
             && spans.windows(2).any(|pair| {
-                let (p, q) = (pair[0].last(), pair[1].first());
-                q - p <= max_gap && frames_between(p, q, self.hop) != 0 && p < time && time < q
+                joining_gap(&pair[0], &pair[1], max_gap, self.hop)
+                    .is_some_and(|(p, q)| p < time && time < q)
             })
     }
 
@@ -299,10 +311,9 @@ impl Layer<'_> {
     /// 近い 2 つの区間 (最後の点 `p` と次の最初の点 `q` が `q - p <= max_gap` で、間のフレームがある) の間を、
     /// 両端の値の間の線形にする。
     fn join(&mut self, previous: &Span<'_>, next: &Span<'_>, max_gap: i64) {
-        let (p, q) = (previous.last(), next.first());
-        if q - p > max_gap || frames_between(p, q, self.hop) == 0 {
+        let Some((p, q)) = joining_gap(previous, next, max_gap, self.hop) else {
             return;
-        }
+        };
         let (from, to) = (previous.target_at(p), next.target_at(q));
         for frame in self.frames_in(p + 1, q - 1) {
             let time = self.time(frame);
@@ -319,11 +330,11 @@ impl Layer<'_> {
 
     /// 区間の両端のつなぎ。 区間の目標と区間の外の目標の間を、時刻ごとの重み `weight(t)` (0 なら外、1 なら区間の目標) で
     /// つなぐ。 重みは、始まりのつなぎの重みと終わりのつなぎの重みの小さい方で、次のとおり。
-    /// - 始まり: 窓の始まり `w0 = max(s - R, r_first)` から `R` かけて 0 から 1 へ。
-    /// - 終わり: 窓の終わり `w1 = min(e + R, r_last)` へ向かって `R` かけて 1 から 0 へ。
+    /// - 始まり: つなぎの区間の始まり `w0 = max(s - R, r_first)` から `R` かけて 0 から 1 へ。
+    /// - 終わり: つなぎの区間の終わり `w1 = min(e + R, r_last)` へ向かって `R` かけて 1 から 0 へ。
     ///
     /// 普段は、始まりの側は `s` の手前、終わりの側は `e` の先だけが 1 未満で、区間の中は 1 (描いた値のまま) になる。
-    /// 範囲の端が近いと、足りない分が区間の内側に入り、短い区間では 2 つの窓が重なる。
+    /// 範囲の端が近いと、足りない分が区間の内側に入り、短い区間では 2 つのつなぎの区間が重なる。
     ///
     /// `spans` は全区間、`max_gap` は `join` の間隔の上限。 窓の外のフレームの `owner`・`joined` は、これらから求める。
     fn ramp(

@@ -34,6 +34,7 @@ pub fn pitch_shift_curve_in(
 pub struct FrameWindow<T> {
     /// `values[0]` のフレーム番号。
     pub first: usize,
+    /// `first` から並ぶフレームごとの値。
     pub values: Vec<T>,
 }
 
@@ -65,7 +66,7 @@ pub fn target_pitch_curve_window(
     }
 }
 
-/// `pitch_shift_curve_in` の、フレーム `window` だけの版 (長さは `window.len()`)。
+/// `pitch_shift_curve_in` の、フレーム `window` だけの版。 長さは、`window` を解析のフレームの中に収めた範囲の長さ。
 pub(crate) fn pitch_shift_curve_window(
     phrase: &Phrase,
     frames: &AnalysisFrames,
