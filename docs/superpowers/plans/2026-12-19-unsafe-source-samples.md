@@ -19,7 +19,7 @@
 
 ## 実装計画で決めること への答え
 
-- U1 の手段: トレイトの doc コメントに 2 つの doctest を置く。 `unsafe` を付けない `impl` が E0200 で失敗する ```` ```compile_fail,E0200 ```` と、同じ型に `unsafe impl` を書くとコンパイルできる ```` ```rust ```` (境界の両側)。 `cargo test -p vox-render --doc` で走る (CI の `cargo test --workspace` にも含まれる)。 エラーコードを指定するので、ほかの理由 (書き間違い) で失敗しても doctest は失敗になる
+- U1 の手段: トレイトの doc コメントに 2 つの doctest を置く。 `unsafe` を付けない `impl` が E0200 で失敗する ```` ```compile_fail,E0200 ```` と、同じ型に `unsafe impl` を書くとコンパイルできる ```` ```rust ```` (境界の両側)。 `cargo test -p vox-render --doc` で走る (CI の `cargo test --workspace` にも含まれる)。 安定版の rustdoc はエラーコードを確かめないため、ほかの理由 (書き間違い) の失敗を防ぐのは、同じ本体の `unsafe impl` の doctest が成功することである (実装後のレビューで判明。 判断記録を参照)
 - `# Safety` の節の言い回し: 下の Task 1 の Step 3 に文を決めた
 - 実装ごとの SAFETY のコメント: 「`// SAFETY: <返すスライスの持ち主>は<なぜ場所と内容が変わらないか>。 長さは<なぜ frames() × channels() か>。」 の形で、3 つの条件に対応させる。 下の表の理由を使う
 - 各検証項目の手段: 下の表
