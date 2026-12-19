@@ -40,19 +40,12 @@ pub fn plan_segments(
     let mut segments = Vec::new();
     // ここまでを計画に入れた。 次の区間はここから始まる
     let mut cursor = 0u64;
-    for (index, phrase) in phrases.iter().enumerate() {
-        if !phrase.notes().iter().any(Note::has_render_edit) {
-            continue;
-        }
-        let (start, end) = candidate_range(phrases, index, source_frames, sample_rate, cursor);
-        if start >= end {
-            continue;
-        }
+    for (index, start, end) in render_ranges(phrases, source_frames, sample_rate) {
         if cursor < start {
             segments.push(PlannedSegment::Source(span(cursor, start)));
         }
         segments.push(PlannedSegment::Render {
-            phrase: Arc::clone(phrase),
+            phrase: Arc::clone(&phrases[index]),
             range: span(start, end),
         });
         cursor = end;
@@ -61,6 +54,44 @@ pub fn plan_segments(
         segments.push(PlannedSegment::Source(span(cursor, total)));
     }
     segments
+}
+
+/// 手で直した値を持ち、範囲が空でないすべてのフレーズの (番号, レンダリングの範囲)。 `plan_segments` が
+/// `Render` にするフレーズと範囲の列と同じで、範囲の規則 (`candidate_range` と `cursor` の引き継ぎ) を共有する。
+/// `plan_segments` と違い、前提 (フレーズが元音源時刻の順で重ならない) を `debug_assert!` で確かめない
+/// (表示の経路で、デバッグビルドだけ panic させないため)。
+pub fn phrase_render_ranges(
+    phrases: &[Arc<Phrase>],
+    source_frames: FrameCount,
+    sample_rate: u32,
+) -> Vec<(usize, SourceRange)> {
+    render_ranges(phrases, source_frames, sample_rate)
+        .map(|(index, start, end)| (index, span(start, end)))
+        .collect()
+}
+
+/// 手で直した値を持ち、範囲が空でないフレーズの (番号, 始まり, 終わり) を順に返す。 `cursor` (それまでの
+/// 計画の終わり) を引き継いで、範囲の始まりをそれ以上に保つ。
+fn render_ranges(
+    phrases: &[Arc<Phrase>],
+    source_frames: FrameCount,
+    sample_rate: u32,
+) -> impl Iterator<Item = (usize, u64, u64)> + '_ {
+    let mut cursor = 0u64;
+    phrases
+        .iter()
+        .enumerate()
+        .filter_map(move |(index, phrase)| {
+            if !phrase.notes().iter().any(Note::has_render_edit) {
+                return None;
+            }
+            let (start, end) = candidate_range(phrases, index, source_frames, sample_rate, cursor);
+            if start >= end {
+                return None;
+            }
+            cursor = end;
+            Some((index, start, end))
+        })
 }
 
 /// `phrases[index]` のレンダリングの範囲 (のりしろを含む)。 `plan_segments` が `Render` にする範囲と同じ値を返す。
@@ -637,5 +668,70 @@ mod tests {
             phrase_render_range(&phrases, 1, FrameCount(TOTAL), RATE),
             range(110_000, 120_960)
         );
+    }
+
+    #[test]
+    fn phrase_render_ranges_match_plan_segments() {
+        // 各場合: (フレーズの列, 期待する (番号, 範囲))
+        type Case = (Vec<Arc<Phrase>>, Vec<(usize, SourceRange)>);
+        let cases: Vec<Case> = vec![
+            // 先頭のフレーズ
+            (
+                vec![
+                    phrase(vec![edited(100_000, 110_000)]),
+                    phrase(vec![note(200_000, 210_000)]),
+                ],
+                vec![(0, range(99_040, 110_960))],
+            ),
+            // 末尾のフレーズ
+            (
+                vec![
+                    phrase(vec![note(100_000, 110_000)]),
+                    phrase(vec![edited(200_000, 210_000)]),
+                ],
+                vec![(1, range(199_040, 210_960))],
+            ),
+            // 範囲が音源の終わりで切られる
+            (
+                vec![phrase(vec![edited(TOTAL - 5_000, TOTAL - 100)])],
+                vec![(0, range(TOTAL - 5_960, TOTAL))],
+            ),
+            // 範囲が空になるフレーズがある
+            (
+                vec![
+                    phrase(vec![edited(100_000, 110_000)]),
+                    phrase(vec![edited(TOTAL + 1_000, TOTAL + 2_000)]),
+                ],
+                vec![(0, range(99_040, 110_960))],
+            ),
+            // 手で直した値を持たないフレーズが間にある
+            (
+                vec![
+                    phrase(vec![edited(100_000, 110_000)]),
+                    phrase(vec![note(111_000, 120_000)]),
+                    phrase(vec![edited(121_000, 130_000)]),
+                ],
+                vec![(0, range(99_040, 110_500)), (2, range(120_500, 130_960))],
+            ),
+        ];
+        for (phrases, expected) in cases {
+            let ranges = phrase_render_ranges(&phrases, FrameCount(TOTAL), RATE);
+            assert_eq!(ranges, expected, "{phrases:?}");
+            // `plan_segments` の `Render` の (フレーズ, 範囲) の列と同じ
+            let planned: Vec<(usize, SourceRange)> = plan(&phrases)
+                .iter()
+                .filter_map(|segment| match segment {
+                    PlannedSegment::Render { phrase, range } => {
+                        let index = phrases
+                            .iter()
+                            .position(|candidate| Arc::ptr_eq(candidate, phrase))
+                            .unwrap();
+                        Some((index, *range))
+                    }
+                    PlannedSegment::Source(_) => None,
+                })
+                .collect();
+            assert_eq!(ranges, planned, "{phrases:?}");
+        }
     }
 }

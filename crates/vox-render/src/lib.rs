@@ -8,7 +8,7 @@ mod segment;
 mod target;
 
 pub use cache::{DEFAULT_RENDER_CACHE_BYTES, RenderCache, RenderKey};
-pub use plan::{PlannedSegment, phrase_render_range, plan_segments};
+pub use plan::{PlannedSegment, phrase_render_range, phrase_render_ranges, plan_segments};
 pub use renderer::{PhraseRenderInput, PsolaRenderer, RenderedSegment, VoiceRenderer};
 pub use segment::{Segment, SourceSamples};
 pub use target::{
