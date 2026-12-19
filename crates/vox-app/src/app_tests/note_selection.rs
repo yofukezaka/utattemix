@@ -272,7 +272,7 @@ fn ns12_new_open_and_recover_clear_the_note_selection() {
     assert_eq!(fixture.selected_note_ids(), ids(&[1, 2]));
     fixture.dialog.push_folder(Some(saved));
     fixture.file_item("開く…");
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     let opened = fixture.session().document().tracks()[0]
         .analysis
         .as_ref()

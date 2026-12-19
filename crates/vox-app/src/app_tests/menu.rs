@@ -567,7 +567,7 @@ fn m3_track_menu_loads_each_role() {
         let path = fixture.tmp.write("sine.wav", &l1_wav());
         fixture.dialog.push(Some(path));
         fixture.choose_menu_item("トラック", item);
-        fixture.wait_jobs();
+        fixture.wait_jobs_and_reopen();
         let tracks = fixture.session().document().tracks().to_vec();
         assert_eq!(tracks.len(), 1, "{item}");
         assert_eq!(tracks[0].role, role, "{item}");

@@ -1319,7 +1319,8 @@ impl Fixture {
     }
 
     /// 一時フォルダの `source_name` (読み込み済みの音源) を 1 つ参照する別のプロジェクトを作り、ファイルの選択を
-    /// 通さずにセッションで開いて、差し替えのジョブの完了と出力ストリームの開き直しの完了まで描画する。 ポインターのボタンを押したままでも差し替えられる
+    /// 通さずにセッションで開いて、差し替えのジョブの完了と出力ストリームの開き直しの完了まで描画する。
+    /// ポインターのボタンを押したままでも差し替えられる
     /// (メニューの操作は押す・離すを届けるため、押している操作の最中の差し替えには使えない)。
     pub(super) fn replace_by_opening_a_project(&mut self, source_name: &str) {
         let source = self.tmp.path().join(source_name);
@@ -2056,7 +2057,7 @@ fn s32_a_folder_whose_name_is_not_voxproj_is_refused_without_a_job() {
             assert!(!fixture.session().is_opening() || opens);
             fixture.harness.step();
         }
-        fixture.wait_jobs();
+        fixture.wait_jobs_and_reopen();
         if opens {
             assert_eq!(fixture.track_count(), 1);
             assert!(fixture.project_line_is("プロジェクト: Upper.VOXPROJ"));
@@ -2163,7 +2164,7 @@ fn s19_the_open_job_row_and_cancel_button_show_while_the_old_document_stays_edit
     fixture.click_label("ファイル");
 
     stop.release();
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     assert_eq!(fixture.volume(), 3.0);
     for _ in 0..3 {
         assert!(fixture.session_mut().undo());
@@ -2296,7 +2297,7 @@ fn s30_a_replacement_clears_the_selection_the_range_and_the_uncommitted_input() 
     );
     fixture.replace_text("名前", "zz");
     stop.release();
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
 
     assert!(fixture.inspector_has("トラックを選んでください"));
     assert_eq!(fixture.app().selection(), None);

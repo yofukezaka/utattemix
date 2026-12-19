@@ -1021,7 +1021,7 @@ fn j12_buttons_open_the_cover_vocal_dialog() {
     let (button, _) = must_part(fixture.guide_step_part(0, Role::Button, "読み込む…"));
     fixture.click_at(button.center());
     assert_eq!(fixture.dialog.answers.lock().unwrap().len(), 0);
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     assert_eq!(fixture.track_count(), 1);
     assert_eq!(fixture.roles(), vec![TrackRole::CoverVocal]);
 
@@ -1030,7 +1030,7 @@ fn j12_buttons_open_the_cover_vocal_dialog() {
     fixture.dialog.push(Some(second));
     fixture.click_button("＋ 追加");
     assert_eq!(fixture.dialog.answers.lock().unwrap().len(), 0);
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     assert_eq!(
         fixture.roles(),
         vec![TrackRole::CoverVocal, TrackRole::CoverVocal]
@@ -1236,7 +1236,7 @@ fn j12_the_buttons_stay_inside_the_narrowest_side_pane() {
     fixture.dialog.push(Some(second));
     fixture.click_button("＋ 追加");
     assert_eq!(fixture.dialog.answers.lock().unwrap().len(), 0);
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     assert_eq!(fixture.track_count(), 2);
 }
 
@@ -1415,7 +1415,7 @@ fn gc2_karaoke_step_has_only_the_load_button() {
     fixture.dialog.push(Some(first));
     fixture.click_at(button.center());
     assert_eq!(fixture.dialog.answers.lock().unwrap().len(), 0);
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     assert_eq!(fixture.roles(), vec![TrackRole::Karaoke]);
 
     // 読み込んだ後も、①-2 の行は同じ (テンポとキーの結果は出ない)
@@ -1454,7 +1454,7 @@ fn gc2_karaoke_step_has_only_the_load_button() {
     let (button, _) = must_part(fixture.guide_step_part(1, Role::Button, "読み込む…"));
     fixture.click_at(button.center());
     assert_eq!(fixture.dialog.answers.lock().unwrap().len(), 0);
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     assert_eq!(
         fixture.roles(),
         vec![TrackRole::Karaoke, TrackRole::Karaoke],
@@ -1556,7 +1556,7 @@ fn g1_karaoke_track_shows_the_done_mark_on_step_2() {
 
     // 読み込みが終わると、①-2 だけが済みの印 (番号の丸と同じ中心)
     fixture.stop(0).release();
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     assert_eq!(fixture.roles(), vec![TrackRole::Karaoke]);
     let centers: Vec<egui::Pos2> = before.iter().map(|(center, _)| *center).collect();
     let marked: Vec<(egui::Pos2, bool)> = centers
