@@ -124,7 +124,8 @@ pub use vox_engine::{
 };
 pub use vox_io::LoadError;
 pub use vox_render::{
-    phrase_render_range, phrase_render_ranges, target_pitch_curve, target_pitch_curve_in,
+    FrameWindow, phrase_render_range, phrase_render_ranges, target_pitch_curve,
+    target_pitch_curve_in, target_pitch_curve_window,
 };
 // `SessionConfig` に差し込む部品の型。 vox-app は vox-io に依存せず、テストの偽の部品を vox-core 経由で作る。
 pub use vox_io::{

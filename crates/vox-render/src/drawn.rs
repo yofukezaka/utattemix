@@ -7,6 +7,12 @@
 //! 4. 区間の端の 30 ms のつなぎ
 //!
 //! 時刻は音源のサンプルで数え、フレーム `n` の時刻は `n * hop`。
+//!
+//! 計算は、フレームの窓 (配列に持つフレームの範囲) で行う。 窓の外のフレームは、書き込まず、配列にも持たない。
+//! ただし区間の端のつなぎは、窓の外のフレームの状態 (`owner`・`joined`) を見て止まる場所を決めるので、
+//! それは区間の列から関数で求める。
+
+use std::ops::Range;
 
 use vox_model::{AnalysisFrames, Cents, FrameClass, Note, Phrase, SourceFrame, SourceRange};
 
@@ -15,13 +21,15 @@ use crate::target::{RAMP_MS, lerp};
 /// 区間の端のつなぎの長さ (ミリ秒)。
 const EDGE_RAMP_MS: u64 = 30;
 
-/// `curve` (f047 の式による変化量) に、`phrase` の描いた区間とつなぎを当てる。 `range` はレンダリングの範囲で、
-/// 区間の端のつなぎは範囲の内側のフレームだけに入れる。
+/// `curve` (f047 の式による変化量。 フレーム `window` の分で、長さは `window.len()`) に、`phrase` の描いた区間と
+/// つなぎを当てる。 `range` はレンダリングの範囲で、区間の端のつなぎは範囲の内側のフレームだけに入れる。
+/// `window` の外のフレームには書かない。
 pub(crate) fn apply(
     curve: &mut [f64],
     phrase: &Phrase,
     frames: &AnalysisFrames,
     range: SourceRange,
+    window: Range<usize>,
 ) {
     let mut spans = collect_spans(phrase);
     if spans.is_empty() {
@@ -36,30 +44,36 @@ pub(crate) fn apply(
         hop,
         outside: &outside,
         curve,
-        drawn: vec![None; frames.len()],
-        owner: vec![None; frames.len()],
-        joined: vec![false; frames.len()],
+        drawn: vec![None; window.len()],
+        owner: vec![None; window.len()],
+        joined: vec![false; window.len()],
+        window,
     };
+    #[cfg(test)]
+    for len in [layer.outside.len(), layer.drawn.len(), layer.owner.len()] {
+        crate::target::record_work_len(len);
+    }
     for (index, span) in spans.iter().enumerate() {
         layer.draw(index, span);
     }
     let edge = sample_rate * EDGE_RAMP_MS as i64 / 1000;
+    let max_gap = 2 * edge;
     for pair in spans.windows(2) {
-        layer.join(&pair[0], &pair[1], 2 * edge);
+        layer.join(&pair[0], &pair[1], max_gap);
     }
     // 範囲が空、または 30 ms が 0 サンプルなら、端のつなぎは入れない
     let first = to_i64(range.start.0);
     let last = to_i64(range.end.0) - 1;
     if edge > 0 && last >= first {
-        let window = Window { first, last, edge };
+        let limit = Limit { first, last, edge };
         for (index, span) in spans.iter().enumerate() {
-            layer.ramp(index, span, &window);
+            layer.ramp(index, span, &spans, max_gap, &limit);
         }
     }
 }
 
 /// 端のつなぎを入れてよい範囲。
-struct Window {
+struct Limit {
     /// レンダリングの範囲の最初のサンプル。
     first: i64,
     /// レンダリングの範囲の最後のサンプル。
@@ -202,6 +216,8 @@ struct Layer<'a> {
     owner: Vec<Option<usize>>,
     /// 2 つの区間の間の線形のつなぎに入ったフレーム。
     joined: Vec<bool>,
+    /// 配列に持つフレームの範囲。 上の配列の長さは `window.len()` で、先頭が `window.start` のフレーム。
+    window: Range<usize>,
 }
 
 impl Layer<'_> {
@@ -222,22 +238,60 @@ impl Layer<'_> {
             .map(|cents| cents.0)
     }
 
-    /// 時刻が `first..=last` のフレームの範囲 (配列の中に収める)。
-    fn frames_in(&self, first: i64, last: i64) -> std::ops::Range<usize> {
+    /// フレーム `frame` の、配列の中の位置。 窓の外なら `None`。
+    fn slot(&self, frame: usize) -> Option<usize> {
+        self.window
+            .contains(&frame)
+            .then(|| frame - self.window.start)
+    }
+
+    /// 時刻が `first..=last` のフレームの範囲 (窓の中に収める)。
+    fn frames_in(&self, first: i64, last: i64) -> Range<usize> {
         let len = self.frames.len() as i64;
         let start = ((first.max(0) + self.hop - 1) / self.hop).min(len);
         let end = (last.div_euclid(self.hop) + 1).clamp(start, len);
-        start as usize..end as usize
+        let start = (start as usize).max(self.window.start);
+        let end = (end as usize).min(self.window.end).max(start);
+        start..end
+    }
+
+    /// フレームを含む描いた区間 (`spans` の位置)。 窓の中は配列の値、窓の外は区間の列から求める。
+    /// 区間が重なるときは、`draw` が後から書く、後の区間。
+    fn owner_of(&self, spans: &[Span<'_>], frame: usize) -> Option<usize> {
+        if let Some(slot) = self.slot(frame) {
+            return self.owner[slot];
+        }
+        let time = self.time(frame);
+        if frame >= self.frames.len() {
+            return None;
+        }
+        spans
+            .iter()
+            .rposition(|span| (span.first()..=span.last()).contains(&time))
+    }
+
+    /// フレームが 2 つの区間の間の線形のつなぎに入っているか。 窓の中は配列の値、窓の外は区間の列から求める。
+    fn joined_at(&self, spans: &[Span<'_>], max_gap: i64, frame: usize) -> bool {
+        if let Some(slot) = self.slot(frame) {
+            return self.joined[slot];
+        }
+        let time = self.time(frame);
+        frame < self.frames.len()
+            && spans.windows(2).any(|pair| {
+                let (p, q) = (pair[0].last(), pair[1].first());
+                q - p <= max_gap && frames_between(p, q, self.hop) != 0 && p < time && time < q
+            })
     }
 
     /// 区間の中の有声のフレームの目標を、描いた値にする。
     fn draw(&mut self, index: usize, span: &Span<'_>) {
         for frame in self.frames_in(span.first(), span.last()) {
-            self.owner[frame] = Some(index);
+            let slot = frame - self.window.start;
+            self.owner[slot] = Some(index);
             if let Some(f0) = self.voiced_f0(frame) {
                 let target = span.target_at(self.time(frame));
-                self.drawn[frame] = Some(target);
-                self.curve[frame] = target - f0;
+                self.drawn[slot] = Some(target);
+                self.curve[slot] = target - f0;
             }
         }
     }
@@ -255,9 +309,10 @@ impl Layer<'_> {
             if time <= p || time >= q {
                 continue;
             }
-            self.joined[frame] = true;
+            let slot = frame - self.window.start;
+            self.joined[slot] = true;
             if let Some(f0) = self.voiced_f0(frame) {
-                self.curve[frame] = lerp(from, to, (time - p) as f64 / (q - p) as f64) - f0;
+                self.curve[slot] = lerp(from, to, (time - p) as f64 / (q - p) as f64) - f0;
             }
         }
     }
@@ -269,22 +324,32 @@ impl Layer<'_> {
     ///
     /// 普段は、始まりの側は `s` の手前、終わりの側は `e` の先だけが 1 未満で、区間の中は 1 (描いた値のまま) になる。
     /// 範囲の端が近いと、足りない分が区間の内側に入り、短い区間では 2 つの窓が重なる。
-    fn ramp(&mut self, index: usize, span: &Span<'_>, window: &Window) {
+    ///
+    /// `spans` は全区間、`max_gap` は `join` の間隔の上限。 窓の外のフレームの `owner`・`joined` は、これらから求める。
+    fn ramp(
+        &mut self,
+        index: usize,
+        span: &Span<'_>,
+        spans: &[Span<'_>],
+        max_gap: i64,
+        limit: &Limit,
+    ) {
         let (start, end) = (span.first(), span.last());
-        let w0 = (start - window.edge).max(window.first);
-        let w1 = (end + window.edge).min(window.last);
+        let w0 = (start - limit.edge).max(limit.first);
+        let w1 = (end + limit.edge).min(limit.last);
         let weight = |time: i64| {
-            let rising = ((time - w0) as f64 / window.edge as f64).clamp(0.0, 1.0);
-            let falling = ((w1 - time) as f64 / window.edge as f64).clamp(0.0, 1.0);
+            let rising = ((time - w0) as f64 / limit.edge as f64).clamp(0.0, 1.0);
+            let falling = ((w1 - time) as f64 / limit.edge as f64).clamp(0.0, 1.0);
             rising.min(falling)
         };
         // 区間の内側 (範囲の内側のフレームだけ)
-        for frame in self.frames_in(start.max(window.first), end.min(window.last)) {
+        for frame in self.frames_in(start.max(limit.first), end.min(limit.last)) {
             let weight = weight(self.time(frame));
-            if self.owner[frame] != Some(index) || weight >= 1.0 {
+            let slot = frame - self.window.start;
+            if self.owner[slot] != Some(index) || weight >= 1.0 {
                 continue;
             }
-            if let (Some(f0), Some(base)) = (self.voiced_f0(frame), self.drawn[frame]) {
+            if let (Some(f0), Some(base)) = (self.voiced_f0(frame), self.drawn[slot]) {
                 self.fade(frame, base, f0, weight);
             }
         }
@@ -296,13 +361,16 @@ impl Layer<'_> {
             let held = span.target_at(start);
             for frame in (0..anchor).rev() {
                 let time = self.time(frame);
-                if time < w0 || self.owner[frame].is_some() || self.joined[frame] {
+                if time < w0
+                    || self.owner_of(spans, frame).is_some()
+                    || self.joined_at(spans, max_gap, frame)
+                {
                     break;
                 }
                 let Some(f0) = self.voiced_f0(frame) else {
                     break;
                 };
-                if time <= window.last {
+                if time <= limit.last {
                     self.fade(frame, held, f0, weight(time));
                 }
             }
@@ -313,13 +381,16 @@ impl Layer<'_> {
             let held = span.target_at(end);
             for frame in anchor + 1..self.frames.len() {
                 let time = self.time(frame);
-                if time > w1 || self.owner[frame].is_some() || self.joined[frame] {
+                if time > w1
+                    || self.owner_of(spans, frame).is_some()
+                    || self.joined_at(spans, max_gap, frame)
+                {
                     break;
                 }
                 let Some(f0) = self.voiced_f0(frame) else {
                     break;
                 };
-                if time >= window.first {
+                if time >= limit.first {
                     self.fade(frame, held, f0, weight(time));
                 }
             }
@@ -327,11 +398,15 @@ impl Layer<'_> {
     }
 
     /// 区間の外の目標から `base` (目標の音高) へ、重み `weight` (0 なら外、1 なら `base`) で移る。
+    /// 窓の外のフレームには書かない。
     fn fade(&mut self, frame: usize, base: f64, f0: f64, weight: f64) {
-        self.curve[frame] = if weight <= 0.0 {
-            self.outside[frame]
+        let Some(slot) = self.slot(frame) else {
+            return;
+        };
+        self.curve[slot] = if weight <= 0.0 {
+            self.outside[slot]
         } else {
-            lerp(self.outside[frame], base - f0, weight)
+            lerp(self.outside[slot], base - f0, weight)
         };
     }
 }

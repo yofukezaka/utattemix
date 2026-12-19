@@ -15,7 +15,6 @@ const RAMP_MS: u64 = 50;
 const EDGE_RAMP_MS: u64 = 30;
 
 /// 作り直す前の `pitch_shift_curve_in`。 全体の長さの変化量を返す。
-#[allow(dead_code)] // 次のコミットのテストが使う
 pub(crate) fn reference_pitch_shift_curve_in(
     phrase: &Phrase,
     frames: &AnalysisFrames,
