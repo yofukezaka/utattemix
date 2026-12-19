@@ -27,7 +27,7 @@ pub use output::{
 };
 pub use prefetch::{PrefetchWorker, Prefetcher};
 pub use queues::{EngineError, EngineMessage};
-pub use resample::{Resampler, ResamplerDelivery};
+pub use resample::{Resampler, ResamplerDelivery, ResamplerReuse};
 pub use snapshot::{
     CompareRoute, PlaybackSegment, PlaybackSnapshot, SegmentContent, SegmentSamples, StreamLayer,
     TrackMix, TrackPlayback,

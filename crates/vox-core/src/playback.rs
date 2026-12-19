@@ -1057,7 +1057,7 @@ impl Playback {
             .drain(..)
             .filter_map(|message| match message {
                 EngineMessage::Transport(command) => Some(command),
-                EngineMessage::Resamplers(_) => None,
+                EngineMessage::Resamplers(_) | EngineMessage::ReuseResamplers(_) => None,
             })
             .collect();
         self.delivered.clear();
