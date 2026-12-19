@@ -666,10 +666,22 @@ fn l4_release_instance_lock_removes_the_file_and_a_later_drop_is_harmless() {
 fn l4_an_uncreatable_cache_folder_for_the_instance_lock_still_starts_and_cleans() {
     let tmp = TempDir::new("l4-uncreatable");
     let blocker = tmp.write("blocker", b"file");
-    let session = Session::new(config(blocker.join("cache")));
+    let mut session = Session::new(config(blocker.join("cache")));
 
     // 自分のロックを取れなくても、起動と掃除の依頼は続く
     assert_eq!(session.cleanup_requests_for_test(), 1);
+    // 画面に何も出ない
+    let deadline = Instant::now() + WAIT_LIMIT;
+    let mut events = Vec::new();
+    while session.cache_usage() == CacheUsage::Measuring {
+        events.extend(session.poll());
+        assert!(Instant::now() < deadline, "使用量が確定しない");
+        std::thread::yield_now();
+    }
+    assert_eq!(events, vec![]);
+    // 知らせは、ロックを取れた (ふつうの) 起動と同じ。 ロックの失敗の分は増えない
+    let normal = Session::new(config(TempDir::new("l4-uncreatable-baseline").cache_dir()));
+    assert_eq!(session.status_notices(), normal.status_notices());
 }
 
 #[test]
@@ -720,6 +732,7 @@ fn c4_another_instance_keeps_every_pcm_at_all_three_triggers() {
 
     // 起動の掃除
     rig.settle();
+    assert_eq!(rig.session.cleanup_requests_for_test(), 1);
     assert_eq!(rig.tmp.pcm_files(), vec![big_name.clone()]);
     assert!(other_lock.exists());
 
@@ -727,6 +740,7 @@ fn c4_another_instance_keeps_every_pcm_at_all_three_triggers() {
     let wav = rig.tmp.write("vocal.wav", &l1_wav());
     load_and_wait(&mut rig.session, TrackRole::CoverVocal, &wav);
     rig.settle();
+    assert_eq!(rig.session.cleanup_requests_for_test(), 2);
     assert_eq!(rig.tmp.pcm_files().len(), 2, "{:?}", rig.tmp.pcm_files());
     assert!(rig.tmp.pcm_files().contains(&big_name));
     assert!(other_lock.exists());
@@ -734,8 +748,10 @@ fn c4_another_instance_keeps_every_pcm_at_all_three_triggers() {
     // 上限を変えたときの掃除 (2 GB にしてから、1 GB に戻す)
     rig.session.set_cache_limit_gb(2);
     rig.settle();
+    assert_eq!(rig.session.cleanup_requests_for_test(), 3);
     rig.session.set_cache_limit_gb(1);
     rig.settle();
+    assert_eq!(rig.session.cleanup_requests_for_test(), 4);
     assert_eq!(rig.tmp.pcm_files().len(), 2, "{:?}", rig.tmp.pcm_files());
     assert!(rig.tmp.pcm_files().contains(&big_name));
     assert!(other_lock.exists());
@@ -767,4 +783,52 @@ fn c4_a_cleanup_beside_another_instance_logs_that_it_kept_the_pcm_files() {
         "起動の掃除と上限を変えた掃除の 2 回"
     );
     drop(holder);
+}
+
+#[test]
+fn c4_a_stale_instance_lock_file_removed_or_not_removed_is_logged() {
+    let capture = Capture::start();
+    let stale_time = std::time::SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60);
+    let place_stale = |tmp: &TempDir| {
+        let dir = tmp.cache_dir().join("instances");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("99999-1.lock");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_modified(stale_time).unwrap();
+        path
+    };
+
+    // 異常終了で残った古いロックのファイルを消せたとき
+    let mut stale = None;
+    let mut rig = Rig::with("c4-log-stale", CleanupFs::new(), |tmp| {
+        stale = Some(place_stale(tmp));
+    });
+    rig.settle();
+    let removed = capture.lines("stale instance lock file removed");
+    assert_eq!(removed.len(), 1, "{removed:?}");
+    assert!(removed[0].contains("99999-1.lock"), "{}", removed[0]);
+    assert!(!stale.unwrap().exists());
+    assert_eq!(
+        capture.lines("stale instance lock file not removed"),
+        Vec::<String>::new()
+    );
+    drop(rig);
+
+    // 消せなかったとき
+    let fs = CleanupFs::new();
+    fs.set_fail_remove(true);
+    let mut stale = None;
+    let mut rig = Rig::with("c4-log-stale-failed", fs, |tmp| {
+        stale = Some(place_stale(tmp));
+    });
+    rig.settle();
+    let failed = capture.lines("stale instance lock file not removed");
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(failed[0].contains("99999-1.lock"), "{}", failed[0]);
+    assert!(stale.unwrap().exists());
+    assert_eq!(
+        capture.lines("stale instance lock file removed").len(),
+        1,
+        "1 つ目の掃除の 1 行のまま"
+    );
 }

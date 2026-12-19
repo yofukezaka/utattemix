@@ -10,7 +10,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::fs_ops::{EntryKind, FileOps, LockProbe};
+use crate::fs_ops::{EntryKind, FileOps, LockProbe, RealFileOps};
 
 /// キャッシュのフォルダの下の、ロックのファイルを置くフォルダの名前。
 pub const INSTANCES_DIR: &str = "instances";
@@ -38,6 +38,12 @@ impl InstanceLock {
     pub fn acquire(cache_dir: &Path, now: SystemTime) -> io::Result<InstanceLock> {
         let dir = cache_dir.join(INSTANCES_DIR);
         std::fs::create_dir_all(&dir)?;
+        // 再解析ポイント (ジャンクションなど) やフォルダでないものはたどらない。 キャッシュの外にロックのファイルを作らない
+        if RealFileOps.inspect(&dir)?.kind != EntryKind::Dir {
+            return Err(io::Error::other(
+                "instances is not a plain folder (reparse point or file)",
+            ));
+        }
         let nanos = now
             .duration_since(UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_nanos());
@@ -110,6 +116,8 @@ pub struct OtherInstances {
 /// `own` (自分のロックのファイル。 ファイル名で比べる) 以外にロックを試す。
 ///
 /// - `instances\` がない・ロックのファイルがない: 動いていない
+/// - `instances\` が再解析ポイント (ジャンクションなど) やフォルダでない、または調べられない: 動いている
+///   (たどらず、何も消さない)
 /// - ロックを取れない (`Held`)、ロックのファイルやフォルダを調べられない: 動いている (`.pcm` を消さない側に倒す)
 /// - ロックを取れた (`Free`): 動いていない。 更新から 24 時間より長く経っていれば、異常終了の跡として消す
 /// - 列挙の後に消えた (`Gone`): 無視する
@@ -122,7 +130,17 @@ pub fn check_other_instances(
     fs: &dyn FileOps,
 ) -> OtherInstances {
     let mut found = OtherInstances::default();
-    let entries = match fs.list_dir(&cache_dir.join(INSTANCES_DIR)) {
+    let instances = cache_dir.join(INSTANCES_DIR);
+    match fs.inspect(&instances) {
+        Ok(info) if info.kind == EntryKind::Dir => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return found,
+        // 再解析ポイント、フォルダでないもの、調べられないもの: たどらず、何も消さず、動いているとする
+        _ => {
+            found.running = true;
+            return found;
+        }
+    }
+    let entries = match fs.list_dir(&instances) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return found,
         Err(_) => {
@@ -339,6 +357,8 @@ mod tests {
     struct StubFs {
         list: Result<Vec<PathBuf>, io::ErrorKind>,
         inspect: Result<EntryKind, io::ErrorKind>,
+        /// `instances\` 自体の `inspect` の結果。
+        folder: Result<EntryKind, io::ErrorKind>,
         probe: Result<LockProbe, io::ErrorKind>,
         remove: Result<(), io::ErrorKind>,
         modified: SystemTime,
@@ -355,6 +375,7 @@ mod tests {
             StubFs {
                 list: Ok(vec![lock_path()]),
                 inspect: Ok(EntryKind::File),
+                folder: Ok(EntryKind::Dir),
                 probe: Ok(LockProbe::Free),
                 remove: Ok(()),
                 modified: ago(86_401),
@@ -372,8 +393,13 @@ mod tests {
             self.list.clone().map_err(io::Error::from)
         }
 
-        fn inspect(&self, _path: &Path) -> io::Result<EntryInfo> {
-            self.inspect
+        fn inspect(&self, path: &Path) -> io::Result<EntryInfo> {
+            let result = if path == Path::new("cache").join("instances") {
+                self.folder
+            } else {
+                self.inspect
+            };
+            result
                 .map(|kind| EntryInfo {
                     kind,
                     len: 0,
@@ -400,6 +426,88 @@ mod tests {
 
         fs.list = Err(io::ErrorKind::NotFound);
         assert_eq!(fs.check(), OtherInstances::default());
+    }
+
+    #[test]
+    fn l3_an_instances_folder_that_is_a_reparse_point_or_a_file_is_not_followed() {
+        for kind in [EntryKind::Reparse, EntryKind::File] {
+            let mut fs = StubFs::stale();
+            fs.folder = Ok(kind);
+            let found = fs.check();
+            assert!(found.running, "{kind:?}");
+            assert_eq!(found.removed, Vec::<PathBuf>::new(), "{kind:?}");
+            assert_eq!(fs.remove_calls.lock().unwrap().len(), 0, "{kind:?}");
+        }
+        // 調べられないときも、動いているとして何も消さない
+        let mut fs = StubFs::stale();
+        fs.folder = Err(io::ErrorKind::PermissionDenied);
+        assert!(fs.check().running);
+        assert_eq!(fs.remove_calls.lock().unwrap().len(), 0);
+        // ない (NotFound) ときは動いていない
+        fs.folder = Err(io::ErrorKind::NotFound);
+        assert_eq!(fs.check(), OtherInstances::default());
+    }
+
+    /// `link` を `target` へのジャンクションにする。 作れない環境では `false`。
+    fn make_junction(link: &Path, target: &Path) -> bool {
+        std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .map(|output| output.status.success())
+            .unwrap_or(false)
+    }
+
+    #[test]
+    fn l3_a_junction_as_the_instances_folder_is_not_followed_and_nothing_outside_is_removed() {
+        let tmp = TempDir::new("lock-l3-junction");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let victim = outside.join("100-1.lock");
+        std::fs::write(&victim, b"").unwrap();
+        RealFileOps.set_modified(&victim, ago(86_401 * 2)).unwrap();
+        let cache = tmp.path().join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let link = instances_dir(&cache);
+        if !make_junction(&link, &outside) {
+            eprintln!("ジャンクションを作れない環境のため、このテストを飛ばす");
+            return;
+        }
+
+        let found = check(&cache, None);
+        assert!(found.running);
+        assert_eq!(found.removed, Vec::<PathBuf>::new());
+        assert!(victim.exists(), "キャッシュの外のファイルを消さない");
+        // 後始末: ジャンクションだけを消す
+        std::fs::remove_dir(&link).unwrap();
+    }
+
+    #[test]
+    fn l4_acquire_fails_when_instances_is_a_junction_or_a_file() {
+        let tmp = TempDir::new("lock-l4-not-plain");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let cache = tmp.path().join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let link = instances_dir(&cache);
+        if make_junction(&link, &outside) {
+            assert!(InstanceLock::acquire(&cache, now()).is_err());
+            assert_eq!(
+                std::fs::read_dir(&outside).unwrap().count(),
+                0,
+                "キャッシュの外に作らない"
+            );
+            std::fs::remove_dir(&link).unwrap();
+        } else {
+            eprintln!("ジャンクションを作れない環境のため、ジャンクションの場合を飛ばす");
+        }
+
+        // フォルダでなくファイルのとき
+        let file_cache = tmp.path().join("file-cache");
+        std::fs::create_dir_all(&file_cache).unwrap();
+        std::fs::write(instances_dir(&file_cache), b"x").unwrap();
+        assert!(InstanceLock::acquire(&file_cache, now()).is_err());
     }
 
     #[test]

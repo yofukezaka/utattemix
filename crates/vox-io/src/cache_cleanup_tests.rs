@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use vox_model::SourceHash;
 
 use crate::cache_cleanup::{CleanupReport, clean_cache, measure_cache};
-use crate::fs_ops::{EntryInfo, EntryKind, FileOps, RealFileOps};
+use crate::fs_ops::{EntryInfo, EntryKind, FileOps, LockProbe, RealFileOps};
 use crate::instance_lock::InstanceLock;
 use crate::pins::PcmPins;
 use crate::test_support::TempDir;
@@ -35,6 +35,10 @@ struct FakeFs {
     deny_remove: HashSet<PathBuf>,
     /// 消そうとすると (別のプロセスが先に消したように) `NotFound` で失敗する。
     gone_on_remove: HashSet<PathBuf>,
+    /// `probe_lock` が `Held` (ほかのプロセスがロックしている) を返すパス。
+    held: HashSet<PathBuf>,
+    /// `probe_lock` がエラー (調べられない) を返すパス。
+    deny_probe: HashSet<PathBuf>,
 }
 
 impl FakeFs {
@@ -137,6 +141,22 @@ impl FileOps for FakeFs {
 
     fn exists(&self, path: &Path) -> bool {
         self.has(path)
+    }
+
+    /// 偽のエントリがあれば `Free`、なければ `Gone`。 `held`・`deny_probe` のパスは `Held`・エラー。
+    /// 相対パスの実ファイルは開かない。
+    fn probe_lock(&self, path: &Path) -> io::Result<LockProbe> {
+        if self.deny_probe.contains(path) {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "denied"));
+        }
+        if self.held.contains(path) {
+            return Ok(LockProbe::Held);
+        }
+        if self.has(path) {
+            Ok(LockProbe::Free)
+        } else {
+            Ok(LockProbe::Gone)
+        }
     }
 }
 
@@ -660,6 +680,7 @@ fn c1_no_pcm_is_removed_while_another_app_holds_its_lock() {
 
     // 上限ちょうど
     let report = real_run(tmp.path(), 300, None);
+    assert!(report.other_instances_running);
     assert_eq!(report.removed, Vec::<PathBuf>::new());
     assert_eq!(report.bytes_after, 300);
     assert!(first.exists() && second.exists() && third.exists());
@@ -751,6 +772,55 @@ fn c2_a_lock_folder_that_cannot_be_listed_counts_as_another_app() {
     assert_eq!(report.removed, Vec::<PathBuf>::new());
     assert_eq!(report.bytes_after, 600);
     assert_eq!(fs.remove_calls(), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn c2_a_fake_lock_that_is_held_or_cannot_be_probed_counts_as_another_app() {
+    let lock = cache_dir().join("instances").join("100-1.lock");
+    let mut fs = three_pcm();
+    fs.file(&lock, 0, ago(86_401));
+    fs.held.insert(lock.clone());
+    let report = run(&fs, 0);
+    assert!(report.other_instances_running);
+    assert_eq!(report.removed, Vec::<PathBuf>::new());
+    assert_eq!(fs.remove_calls(), Vec::<PathBuf>::new());
+
+    let mut fs = three_pcm();
+    fs.file(&lock, 0, ago(86_401));
+    fs.deny_probe.insert(lock.clone());
+    let report = run(&fs, 0);
+    assert!(report.other_instances_running);
+    assert_eq!(fs.remove_calls(), Vec::<PathBuf>::new());
+
+    // ロックされていない古いファイルは、動いていないアプリのものとして消す
+    let fs = three_pcm();
+    fs.file(&lock, 0, ago(86_401));
+    let report = run(&fs, 0);
+    assert!(!report.other_instances_running);
+    assert_eq!(report.locks_removed, vec![lock]);
+    assert_eq!(report.removed.len(), 3);
+}
+
+#[test]
+fn c2_an_instances_folder_that_is_a_reparse_point_or_a_file_counts_as_another_app() {
+    for kind_is_reparse in [true, false] {
+        let fs = three_pcm();
+        let folder = cache_dir().join("instances");
+        if kind_is_reparse {
+            fs.reparse(&folder, 0, ago(0));
+        } else {
+            fs.file(&folder, 0, ago(0));
+        }
+        let report = run(&fs, 0);
+        assert!(report.other_instances_running, "{kind_is_reparse}");
+        assert_eq!(report.removed, Vec::<PathBuf>::new(), "{kind_is_reparse}");
+        assert_eq!(report.bytes_after, 600, "{kind_is_reparse}");
+        assert_eq!(fs.remove_calls(), Vec::<PathBuf>::new());
+        assert!(
+            !fs.list_calls().contains(&folder),
+            "再解析ポイントやファイルは列挙しない"
+        );
+    }
 }
 
 #[test]
