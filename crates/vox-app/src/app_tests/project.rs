@@ -1320,8 +1320,8 @@ impl Fixture {
 
     /// 一時フォルダの `source_name` (読み込み済みの音源) を 1 つ参照する別のプロジェクトを作り、ファイルの選択を
     /// 通さずにセッションで開いて、差し替えのジョブの完了と出力ストリームの開き直しの完了まで描画する。
-    /// ポインターのボタンを押したままでも差し替えられる
-    /// (メニューの操作は押す・離すを届けるため、押している操作の最中の差し替えには使えない)。
+    /// ポインターのボタンを押したままでも差し替えられる (メニューの操作は押す・離すを届けるため、
+    /// 押している操作の最中の差し替えには使えない)。
     pub(super) fn replace_by_opening_a_project(&mut self, source_name: &str) {
         let source = self.tmp.path().join(source_name);
         let dir = make_project(self.tmp.path(), "replacement", &[&source], &[]);
