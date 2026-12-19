@@ -610,7 +610,7 @@ impl Session {
         let Some(transaction) = &mut self.transaction else {
             return;
         };
-        if Arc::ptr_eq(&transaction.draft, &next) || *transaction.draft == *next {
+        if Arc::ptr_eq(&transaction.draft, &next) || transaction.draft.same_content(&next) {
             return;
         }
         let old = std::mem::replace(&mut transaction.draft, next);
@@ -631,7 +631,8 @@ impl Session {
         let Some(transaction) = self.transaction.take() else {
             return false;
         };
-        let changed = *transaction.draft != *transaction.base;
+        let changed = !Arc::ptr_eq(&transaction.draft, &transaction.base)
+            && !transaction.draft.same_content(&transaction.base);
         if changed {
             self.history.push(transaction.draft);
         }
@@ -649,7 +650,8 @@ impl Session {
         self.pending_commands.clear();
         self.deferred_events.clear();
         if let Some(transaction) = transaction
-            && *transaction.draft != **self.history.current()
+            && !Arc::ptr_eq(&transaction.draft, self.history.current())
+            && !transaction.draft.same_content(self.history.current())
         {
             let current = Arc::clone(self.history.current());
             let inputs = RenderInputs {
@@ -2141,6 +2143,12 @@ impl Session {
     #[cfg(test)]
     pub(crate) fn playback(&self) -> &Playback {
         &self.playback
+    }
+
+    /// 再生の計画が、前の計画のレンダリングのキーを使い回すかを切り替える (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn set_key_reuse_for_test(&mut self, reuse: bool) {
+        self.playback.set_key_reuse(reuse);
     }
 
     /// レンダリングに使う `VoiceRenderer` を差し替える (テスト用。 次のジョブから効く)。

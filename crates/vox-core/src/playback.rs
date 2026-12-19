@@ -363,6 +363,18 @@ impl Playback {
         self.planner.cached_sources()
     }
 
+    /// 前の計画のレンダリングのキーを使い回すかを切り替える (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn set_key_reuse(&mut self, reuse: bool) {
+        self.planner.set_key_reuse(reuse);
+    }
+
+    /// トラック `track` の、前の計画のレンダリングのキー (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn planned_keys(&self, track: vox_model::TrackId) -> Vec<vox_render::RenderKey> {
+        self.planner.planned_keys(track)
+    }
+
     /// これまでに出したレンダリングのジョブの数 (テスト用)。
     #[cfg(any(test, feature = "test-hooks"))]
     pub(crate) fn render_jobs_started(&self) -> u64 {
