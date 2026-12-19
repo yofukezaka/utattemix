@@ -17,10 +17,13 @@ use symphonia::core::formats::well_known::{FORMAT_ID_FLAC, FORMAT_ID_MP3, FORMAT
 use symphonia::core::formats::{FormatId, FormatOptions, FormatReader, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
+use symphonia::core::units::Duration;
 
 use crate::decode::{AudioFormat, DecodeSink, ReadSeek};
 use crate::error::DecodeError;
-use crate::mp3_header::{FrameCountHeader, expected_length, read_frame_count_header};
+use crate::mp3_header::{
+    FrameCountHeader, drops_trim_end, expected_length, read_frame_count_header,
+};
 use crate::ogg_scan::{OggVerdict, ScanError, scan_ogg_pages_checked};
 
 /// 読み取りの状態。 `Source` と呼び出し側で共有する。
@@ -231,6 +234,8 @@ fn scan_verdict(
 /// 元ファイルから判定し、読み位置を戻して probe をやり直す。 ヘッダーがあり、`Track::num_frames` と食い違わないときだけ、
 /// パケットを返し終えた時点で、読み込まれた長さがヘッダーの長さより 1152 サンプルを超えて短ければ `Corrupt` を返す。
 /// この判定では `sink.check_cancel` を呼ばない (f025 の C9: MP3 では `check_cancel` を呼ばない)。
+/// 判定が「ない」のとき、または「ある」で `Track::num_frames` と食い違うときは、パケットの末尾のトリム (`trim_end`) を 0 にして、
+/// symphonia の見積もりの長さで末尾を切らずに最後のフレームまで読む (f093。 `drops_trim_end`)。 先頭のトリムは変えない。
 /// 対応しない形式、対応しないコーデック、チャンネル数 0 は、`sink.format` を呼ぶ前に `Unsupported` を返す。
 pub(crate) fn decode_symphonia(
     src: &mut dyn ReadSeek,
@@ -298,6 +303,16 @@ pub(crate) fn decode_symphonia(
     } else {
         None
     };
+    // MP3 で、総フレーム数のヘッダーがない、またはヘッダーと `Track::num_frames` が食い違うときは、symphonia が
+    // `Track::num_frames` から求めるパケットの末尾のトリム (`Packet::trim_end`) を外す。 見積もりが実際より短いと
+    // 末尾を切ってしまうため。 先頭のトリム (`trim_start`) は外さない
+    let drop_trim_end = container == FORMAT_ID_MP3
+        && drops_trim_end(
+            &frame_count_header,
+            track.num_frames,
+            track.delay,
+            track.padding,
+        );
     let params = track
         .codec_params
         .as_ref()
@@ -337,13 +352,16 @@ pub(crate) fn decode_symphonia(
     let mut interleaved: Vec<f32> = Vec::new();
     let mut reported: u64 = 0;
     loop {
-        let packet = match format.next_packet() {
+        let mut packet = match format.next_packet() {
             Ok(Some(packet)) => packet,
             Ok(None) => break,
             Err(_) => return Err(map_decode_error(&state)),
         };
         if packet.track_id != track_id {
             continue;
+        }
+        if drop_trim_end {
+            packet.trim_end = Duration::ZERO;
         }
         if let Some(check) = flac_check.as_mut() {
             check.check_packet(packet.pts.get(), packet.dur.get())?;

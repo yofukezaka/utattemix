@@ -1,4 +1,4 @@
-//! 外部コマンドの ffmpeg で作った FLAC・MP3・OGG Vorbis を `DefaultDecoder` で読むテスト (X1〜X4)。
+//! 外部コマンドの ffmpeg で作った FLAC・MP3・OGG Vorbis を `DefaultDecoder` で読むテスト (X1〜X4 と、f093 の X1〜X3)。
 //!
 //! ffmpeg が PATH にない環境では `#[ignore]` のため通常の `cargo test` では動かない。
 //! `cargo test -p vox-io -- --ignored` で実行する (ffmpeg が PATH にない場合は
@@ -14,6 +14,10 @@ use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, TrackType};
+use symphonia::core::io::MediaSourceStream;
+use symphonia::core::meta::MetadataOptions;
 use vox_io::{
     AudioFormat, DecodeError, DecodeSink, Decoder, DefaultDecoder, Flow, LoadEnv, LoadError,
     LoadObserver, LoadOutcome, LoadRequest, PcmPins, RealFileOps, SinkError, Stage, check_format,
@@ -808,4 +812,154 @@ fn x7_truncated_mp3_with_a_frame_count_header_is_decode_failed() {
             );
         }
     }
+}
+
+// ---- f093: 総フレーム数のヘッダーがない MP3 を末尾まで読み込む (X1〜X3) ----
+
+/// symphonia を直接開いたときの `Track::num_frames` と `Track::delay` (ヘッダーがなければ見積もりの長さ)。
+fn symphonia_track(path: &Path) -> (Option<u64>, Option<u32>) {
+    let file = File::open(path).expect("ファイルを開ける");
+    let stream = MediaSourceStream::new(Box::new(file), Default::default());
+    let format = symphonia::default::get_probe()
+        .probe(
+            &Hint::new(),
+            stream,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
+        .expect("symphonia が開ける");
+    let track = format
+        .default_track(TrackType::Audio)
+        .expect("音声のトラックがある");
+    (track.num_frames, track.delay)
+}
+
+/// 読み込まれたフレーム数 (チャンネルあたり)。
+fn frame_count(decoded: &Decoded) -> usize {
+    decoded.samples.len() / usize::from(decoded.format.channels)
+}
+
+/// 前提の確かめ: タグなしの MP3 を symphonia で直接開いた `Track::num_frames` (見積もり) が、読み込まれた長さより短い。
+/// 見積もりが足りている入力は、修正の前でも通ってしまい、この修正を確かめられない。
+/// 長さの期待値を確かめた後で呼ぶ (修正の前は、読み込まれた長さが見積もりに切られて、先に長さの期待値で落ちる)。
+fn assert_estimate_was_short(label: &str, path: &Path, decoded: &Decoded) {
+    let (estimate, _) = symphonia_track(path);
+    let estimate = estimate.expect("タグなしでも見積もりがある");
+    assert!(
+        estimate < frame_count(decoded) as u64,
+        "{label}: 前提が成り立たない。 見積もり {estimate} は読み込まれた長さ {} より短いはず",
+        frame_count(decoded)
+    );
+}
+
+/// X1 の入力: 48 kHz ステレオ・30 秒。 先頭 2 秒が振幅 0.9 の 1 kHz、続く 28 秒が振幅 0.01 の 1 kHz。
+fn x1_input_wav() -> Vec<u8> {
+    let mut mono = sine_pcm16(48000, 1000.0, 0.9, 2 * 48000);
+    mono.extend(sine_pcm16(48000, 1000.0, 0.01, 28 * 48000));
+    let stereo: Vec<i16> = mono.iter().flat_map(|&s| [s, s]).collect();
+    wav_pcm16(2, 48000, &stereo)
+}
+
+/// X2・X3 の入力: 44.1 kHz モノラル・10 秒の 1 kHz・振幅 0.5。
+fn x2_long_input_wav() -> Vec<u8> {
+    wav_pcm16(1, 44100, &sine_pcm16(44100, 1000.0, 0.5, 10 * 44100))
+}
+
+/// X1: 先頭が大きな音で続きが小さな音の 30 秒をタグなしで作ると、見積もりが短くなっても末尾まで読める。
+/// タグなしの [遅延, 遅延 + タグありの長さ) が、タグありの出力とビット単位で一致する。
+#[test]
+#[ignore = "ffmpeg が必要"]
+fn x1_untagged_loud_then_quiet_mp3_reads_to_the_end() {
+    let dir = TempDir::new("f093-x1");
+    let wav = dir.path("in.wav");
+    fs::write(&wav, x1_input_wav()).expect("書ける");
+    let tagged = dir.path("tagged.mp3");
+    ffmpeg_convert(&wav, &tagged, &["-c:a", "libmp3lame", "-q:a", "0"]);
+    let tagged_decoded = decode_ok(&tagged);
+    let (_, delay) = symphonia_track(&tagged);
+    let delay = delay.expect("タグありの LAME 拡張に遅延がある") as usize;
+    let tagged_len = frame_count(&tagged_decoded);
+
+    for (label, id3v2_version) in [("no-tag-id3v2", "3"), ("no-tag-no-id3v2", "0")] {
+        let untagged = dir.path(&format!("{label}.mp3"));
+        ffmpeg_convert(
+            &wav,
+            &untagged,
+            &[
+                "-c:a",
+                "libmp3lame",
+                "-q:a",
+                "0",
+                "-write_xing",
+                "0",
+                "-id3v2_version",
+                id3v2_version,
+            ],
+        );
+
+        let decoded = decode_ok(&untagged);
+
+        assert!(
+            frame_count(&decoded) >= tagged_len + delay,
+            "{label}: 読み込まれた長さ {} はタグありの長さ {tagged_len} + 遅延 {delay} 以上のはず",
+            frame_count(&decoded)
+        );
+        let channels = usize::from(decoded.format.channels);
+        assert_eq!(
+            decoded.samples[delay * channels..(delay + tagged_len) * channels],
+            tagged_decoded.samples[..],
+            "{label}: タグなしの [遅延, 遅延 + タグありの長さ) はタグありの出力と一致する"
+        );
+        assert_estimate_was_short(label, &untagged, &decoded);
+    }
+}
+
+/// X2: 44.1 kHz モノラル 10 秒をビットレート 96k・160k・192k のタグなしで作ると、読み込まれた長さが
+/// 元の長さ + 遅延以上になる。
+#[test]
+#[ignore = "ffmpeg が必要"]
+fn x2_untagged_mp3_at_several_bitrates_reads_to_the_end() {
+    let dir = TempDir::new("f093-x2");
+    let wav = dir.path("in.wav");
+    fs::write(&wav, x2_long_input_wav()).expect("書ける");
+
+    for bitrate in ["96k", "160k", "192k"] {
+        let tagged = dir.path(&format!("tagged-{bitrate}.mp3"));
+        ffmpeg_convert(&wav, &tagged, &["-c:a", "libmp3lame", "-b:a", bitrate]);
+        let (_, delay) = symphonia_track(&tagged);
+        let delay = delay.expect("タグありの LAME 拡張に遅延がある") as usize;
+        let untagged = dir.path(&format!("untagged-{bitrate}.mp3"));
+        ffmpeg_convert(
+            &wav,
+            &untagged,
+            &["-c:a", "libmp3lame", "-b:a", bitrate, "-write_xing", "0"],
+        );
+
+        let decoded = decode_ok(&untagged);
+
+        assert!(
+            frame_count(&decoded) >= 441000 + delay,
+            "{bitrate}: 読み込まれた長さ {} は元の長さ 441000 + 遅延 {delay} 以上のはず",
+            frame_count(&decoded)
+        );
+        assert_estimate_was_short(bitrate, &untagged, &decoded);
+    }
+}
+
+/// X3: 総フレーム数のヘッダーのあるものは、今までどおり元の長さになる (VBR の 30 秒と CBR の 10 秒)。
+#[test]
+#[ignore = "ffmpeg が必要"]
+fn x3_tagged_mp3_keeps_the_original_length() {
+    let dir = TempDir::new("f093-x3");
+    let vbr_wav = dir.path("in-vbr.wav");
+    fs::write(&vbr_wav, x1_input_wav()).expect("書ける");
+    let vbr = dir.path("vbr.mp3");
+    ffmpeg_convert(&vbr_wav, &vbr, &["-c:a", "libmp3lame", "-q:a", "0"]);
+    let cbr_wav = dir.path("in-cbr.wav");
+    fs::write(&cbr_wav, x2_long_input_wav()).expect("書ける");
+    let cbr = dir.path("cbr.mp3");
+    ffmpeg_convert(&cbr_wav, &cbr, &["-c:a", "libmp3lame", "-b:a", "128k"]);
+
+    assert_eq!(frame_count(&decode_ok(&vbr)), 1_440_000, "VBR 30 秒");
+    assert_eq!(frame_count(&decode_ok(&cbr)), 441_000, "CBR 10 秒");
 }

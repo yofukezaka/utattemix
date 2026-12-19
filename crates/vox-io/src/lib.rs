@@ -22,6 +22,8 @@ mod mp3_corrupt_tests;
 mod mp3_header;
 #[cfg(test)]
 mod mp3_header_tests;
+#[cfg(test)]
+mod mp3_trim_tests;
 mod ogg_scan;
 #[cfg(test)]
 mod ogg_scan_cancel_tests;

@@ -104,7 +104,7 @@ fn decode(bytes: &[u8]) -> Result<Decoded, DecodeError> {
 }
 
 /// 読めることを確かめて、読み込まれたサンプル数 (モノラルなのでフレーム数) を返す。
-fn length_of(label: &str, bytes: &[u8]) -> usize {
+pub(crate) fn length_of(label: &str, bytes: &[u8]) -> usize {
     let result = decode(bytes).map(|decoded| decoded.samples.len());
     assert!(result.is_ok(), "{label}: 読み込めるはずだが {result:?}");
     result.unwrap_or_default()
@@ -120,7 +120,7 @@ fn assert_corrupt(label: &str, bytes: &[u8]) {
 }
 
 /// symphonia を直接開いたときの `Track::num_frames`。
-fn symphonia_num_frames(bytes: &[u8]) -> Option<u64> {
+pub(crate) fn symphonia_num_frames(bytes: &[u8]) -> Option<u64> {
     let stream = MediaSourceStream::new(Box::new(Cursor::new(bytes.to_vec())), Default::default());
     let format = symphonia::default::get_probe()
         .probe(
