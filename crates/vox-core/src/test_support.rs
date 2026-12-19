@@ -188,6 +188,20 @@ impl LoadObserver for Silent {
     }
 }
 
+/// コールバックの中の確保・解放の検出 (`assert_no_alloc`) の違反の回数。 検出は debug のときだけ有効 (lib.rs の `ALLOCATOR`)。
+/// release のテストのビルド (編集履歴の計測 `history_growth` を release で走らせる) でも、このクレートのテストがコンパイルできるよう、
+/// release では常に 0 を返す。
+pub(crate) fn alloc_violation_count() -> u32 {
+    #[cfg(debug_assertions)]
+    {
+        assert_no_alloc::violation_count()
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        0
+    }
+}
+
 /// テスト用のソースの登録簿。 登録簿のメモリマップが一時フォルダのファイルを指すため、
 /// 一時フォルダより先に登録簿を解放するよう、登録簿を先のフィールドに置く。
 pub(crate) struct TestRegistry {
