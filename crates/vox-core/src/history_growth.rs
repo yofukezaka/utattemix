@@ -319,6 +319,7 @@ pub(crate) struct GrowthRun {
     scenario: GrowthScenario,
     history: History,
     registry: TestRegistry,
+    pitch_marks: PitchMarkStore,
     rng: u64,
     pushed: usize,
     counts: OperationCounts,
@@ -334,9 +335,11 @@ impl GrowthRun {
                 (3, 48_000, 48_000),
             ],
         );
+        let document = growth_document();
         GrowthRun {
             scenario,
-            history: History::new(Arc::new(growth_document())),
+            pitch_marks: growth_pitch_mark_store(&document),
+            history: History::new(Arc::new(document)),
             registry,
             rng: SEED,
             pushed: 0,
@@ -514,16 +517,40 @@ pub(crate) struct UiSnapshot {
 }
 
 /// 本番と同じ呼び出しで写しを作る (`history.versions().to_vec()`、`AnalysisStore::referenced_by`、
-/// `PitchMarkStore::referenced_by`、`registry.all_sources()`)。 2 つのストアは空 (全版 × 全トラックの走査の時間を測り、
-/// 参照する解析結果の `Arc` の複製は含めない。 筋書きの文書の解析結果は 2 本分で、複製は無視できる)。
-pub(crate) fn ui_snapshot(history: &History, registry: &SourceRegistry) -> UiSnapshot {
+/// `PitchMarkStore::referenced_by`、`registry.all_sources()`)。
+/// `PitchMarkStore::referenced_by` は版 × 解析を持つトラックのたびに `get` (64 バイトの鍵のハッシュ、探索、ヒットしたときの
+/// `Arc` の複製) を呼ぶので、組を持つストア (`growth_pitch_mark_store`) を渡して、版ごとのコストを本番と同じにする。
+/// `AnalysisStore` は空にする: `referenced_by` の走査 (`referenced_hashes`) は版 × トラックの数で決まり、ストアの中身は
+/// 重複を除いた後のハッシュ (筋書きでは 2 つ) の `get` と `Arc` の複製にしか効かないので、版の数に比例する時間は変わらない。
+pub(crate) fn ui_snapshot(
+    history: &History,
+    registry: &SourceRegistry,
+    pitch_marks: &PitchMarkStore,
+) -> UiSnapshot {
     let versions = history.versions();
     UiSnapshot {
         versions: versions.to_vec(),
         analysis: AnalysisStore::default().referenced_by(versions),
-        pitch_marks: PitchMarkStore::default().referenced_by(versions),
+        pitch_marks: pitch_marks.referenced_by(versions),
         sources: registry.all_sources(),
     }
+}
+
+/// 解析を持つトラックごとの組 (トラックのソースと解析のフレームの値のハッシュ) のピッチマークを持つ保持の場所。
+/// ソース・解析のハッシュは `growth_document` の合成の値と一致させる (本番の Phase 2 で、解析の済んだトラックが組を持つのと同じ)。
+/// マークは短い (20 個)。
+pub(crate) fn growth_pitch_mark_store(doc: &Document) -> PitchMarkStore {
+    let mut store = PitchMarkStore::default();
+    for track in doc.tracks() {
+        let Some(analysis) = &track.analysis else {
+            continue;
+        };
+        let marks = (0..20).map(|index| SourceFrame(index * 480)).collect();
+        let pitch_marks = PitchMarks::new(track.source, analysis.frames, 48_000, 1, marks)
+            .expect("マークは狭義に増える");
+        store.insert(pitch_marks);
+    }
+    store
 }
 
 /// 前の測る点 (`(積んだ版の数, 値)`) からの、版あたりの増え (小数 1 桁)。 前の点がない・版の数が増えていないときは `-`。
@@ -569,6 +596,7 @@ fn measure(run: &GrowthRun, sample_process: bool) -> Measurement {
     };
     let memory = history_memory(versions);
     let sources = run.registry.registry.all_sources();
+    let referenced_pitch_marks = run.pitch_marks.referenced_by(versions);
     let schema_version = Migrations::default().current_version();
     let mut ui_snapshot_times = Vec::with_capacity(TIMING_RUNS);
     let mut build_times = Vec::with_capacity(TIMING_RUNS);
@@ -576,7 +604,7 @@ fn measure(run: &GrowthRun, sample_process: bool) -> Measurement {
     let mut history_bin_bytes = 0;
     for _ in 0..TIMING_RUNS {
         let start = Instant::now();
-        let snapshot = ui_snapshot(&run.history, &run.registry.registry);
+        let snapshot = ui_snapshot(&run.history, &run.registry.registry, &run.pitch_marks);
         ui_snapshot_times.push(start.elapsed());
         drop(std::hint::black_box(snapshot));
         let start = Instant::now();
@@ -584,7 +612,7 @@ fn measure(run: &GrowthRun, sample_process: bool) -> Measurement {
             versions,
             position,
             &sources,
-            &[],
+            &referenced_pitch_marks,
             ViewSettings::default(),
             Path::new("."),
         );
@@ -887,15 +915,28 @@ mod tests {
     fn ui_snapshot_copies_every_version_and_the_registry_sources() {
         let mut run = GrowthRun::new(GrowthScenario::Offset);
         run.grow_to(5);
-        let snapshot = ui_snapshot(run.history(), &run.registry.registry);
+        let snapshot = ui_snapshot(run.history(), &run.registry.registry, &run.pitch_marks);
         assert_eq!(snapshot.versions.len(), 6);
         for (copy, original) in snapshot.versions.iter().zip(run.history().versions()) {
             assert!(Arc::ptr_eq(copy, original));
         }
         assert_eq!(snapshot.sources.len(), 3);
-        // 空のストアなので、解析のフレームの値と組のピッチマークは含まない
+        // 解析を持つ 2 つのトラック (メインとハモリ) の組のピッチマークを含む。 解析のフレームの値のストアは空
+        assert_eq!(snapshot.pitch_marks.len(), 2);
         assert!(snapshot.analysis.is_empty());
-        assert!(snapshot.pitch_marks.is_empty());
+    }
+
+    #[test]
+    fn growth_pitch_mark_store_holds_a_pair_for_each_track_with_an_analysis() {
+        let doc = growth_document();
+        let store = growth_pitch_mark_store(&doc);
+        for id in [MAIN, HARMONY] {
+            let track = doc.tracks().iter().find(|track| track.id == id).unwrap();
+            let analysis = track.analysis.as_ref().unwrap();
+            assert!(store.contains(&track.source, &analysis.frames), "{id:?}");
+        }
+        // 解析のないカラオケのトラックの組は持たない
+        assert_eq!(store.referenced_by(&[Arc::new(doc)]).len(), 2);
     }
 
     #[test]
