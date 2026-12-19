@@ -65,10 +65,13 @@ pub(crate) struct CacheCleaner {
 
 impl CacheCleaner {
     /// スレッド `cache-cleanup` を作る。 作れなければ、以後の依頼にすぐ `Unavailable` を返す。
+    /// `own_lock` は自分のロックのファイルのパス (取れなかったときは `None`)。 掃除は、これ以外のロックのファイルを
+    /// 「ほかのアプリ」として調べる。
     pub(crate) fn new(
         cache_dir: PathBuf,
         fs: Arc<dyn FileOps>,
         pins: Arc<PcmPins>,
+        own_lock: Option<PathBuf>,
     ) -> CacheCleaner {
         let (request_sender, request_receiver) = crossbeam_channel::unbounded();
         let (outcome_sender, outcomes) = crossbeam_channel::unbounded();
@@ -83,6 +86,7 @@ impl CacheCleaner {
                     fs.as_ref(),
                     &pins,
                     &worker_stop,
+                    own_lock.as_deref(),
                     &request_receiver,
                     &worker_sender,
                 );
@@ -113,6 +117,7 @@ impl CacheCleaner {
             PathBuf::new(),
             Arc::new(vox_io::RealFileOps),
             Arc::new(PcmPins::new()),
+            None,
         );
         // 作ったスレッドを止めて捨て、依頼の送り口を持たない状態にする
         cleaner.stop.store(true, Ordering::SeqCst);
@@ -207,6 +212,7 @@ fn run_worker(
     fs: &dyn FileOps,
     pins: &PcmPins,
     stop: &AtomicBool,
+    own_lock: Option<&std::path::Path>,
     requests: &Receiver<Request>,
     outcomes: &Sender<Outcome>,
 ) {
@@ -222,7 +228,7 @@ fn run_worker(
                 fs,
                 pins,
                 stop,
-                None,
+                own_lock,
             )),
             Request::Measure => Outcome::Measured(measure_cache(cache_dir, fs, stop)),
         }))
@@ -234,8 +240,18 @@ fn run_worker(
     }
 }
 
-/// 消したファイルと消せなかったファイルを、1 件ずつログに書く。
+/// 消したファイルと消せなかったファイルを、1 件ずつログに書く。 ほかのアプリが動いていて `.pcm` を消さなかったときは、
+/// その旨を 1 行書く。 ロックのファイル (異常終了で残ったもの) の削除も 1 件ずつ書く。
 fn log_report(report: &CleanupReport) {
+    if report.other_instances_running {
+        tracing::info!("other app instances are running, so .pcm files were not removed");
+    }
+    for path in &report.locks_removed {
+        tracing::info!(path = %path.display(), "stale instance lock file removed");
+    }
+    for path in &report.locks_failed {
+        tracing::warn!(path = %path.display(), "stale instance lock file not removed");
+    }
     for path in &report.removed {
         tracing::info!(path = %path.display(), "cache file removed");
     }

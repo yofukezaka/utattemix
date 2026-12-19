@@ -285,16 +285,17 @@ impl VoxApp {
         self.flow.shutdown != Shutdown::Idle
     }
 
-    /// 閉じる要求を経ない終了 (`on_exit`) で、まだ終えていない終了の処理を済ませる。 ウィンドウはもうないため、
-    /// 自動保存の書き込みの最中でも終わるのを待つ。
+    /// 閉じる要求を経ない終了 (`on_exit`) で、まだ終えていない終了の処理を済ませ、自分のロックを外す。
+    /// ウィンドウはもうないため、自動保存の書き込みの最中でも終わるのを待つ。
     pub(super) fn finish_shutdown(&mut self) {
-        if self.flow.shutdown == Shutdown::Done {
-            return;
+        if self.flow.shutdown != Shutdown::Done {
+            self.session.cancel_all_and_wait();
+            self.session.begin_shutdown_autosave();
+            self.session.shutdown_autosave();
+            self.flow.shutdown = Shutdown::Done;
         }
-        self.session.cancel_all_and_wait();
-        self.session.begin_shutdown_autosave();
-        self.session.shutdown_autosave();
-        self.flow.shutdown = Shutdown::Done;
+        // 閉じる要求を経ていて 2 段目まで済んでいても、自分のロックはここで外す (eframe が `VoxApp` を捨てるとは限らない)
+        self.session.release_instance_lock();
     }
 
     /// セッションの出来事のうち、プロジェクトの保存・開く・再リンクに関するものを扱う。

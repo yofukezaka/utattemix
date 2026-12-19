@@ -272,6 +272,9 @@ pub struct Session {
     pins: Arc<vox_io::PcmPins>,
     /// キャッシュの掃除と使用量の測定のスレッド。
     cache_cleaner: CacheCleaner,
+    /// 自分のロック (キャッシュのフォルダの `instances\` のロックのファイル)。 取れなかったとき、外した後は `None`。
+    /// 掃除のスレッドを止めた後に外すため、`cache_cleaner` より後ろに置く (フィールドは宣言の順に捨てる)。
+    instance_lock: Option<vox_io::InstanceLock>,
 }
 
 /// 復旧の進み具合。
@@ -319,10 +322,20 @@ impl Session {
         // 起動時のトラックのない最初の版は、「最後に保存した版」と同じに扱う (未保存の変更なし)
         let last_saved = history.current_id();
         let pins = Arc::new(vox_io::PcmPins::new());
+        // 最初の掃除の依頼より前に、自分のロックを取って持ち続ける。 取れなくても、起動と掃除は続ける
+        let instance_lock =
+            match vox_io::InstanceLock::acquire(&config.cache_dir, std::time::SystemTime::now()) {
+                Ok(lock) => Some(lock),
+                Err(error) => {
+                    tracing::warn!(error = %error, "instance lock not taken");
+                    None
+                }
+            };
         let cache_cleaner = CacheCleaner::new(
             config.cache_dir.clone(),
             Arc::clone(&config.cache_cleanup_fs),
             Arc::clone(&pins),
+            instance_lock.as_ref().map(|lock| lock.path().to_path_buf()),
         );
         let mut session = Session {
             config,
@@ -359,6 +372,7 @@ impl Session {
             recovered_dirty: false,
             pins,
             cache_cleaner,
+            instance_lock,
         };
         // 起動時の掃除 (使用量の測定を兼ねる)
         session.request_cache_cleanup();
@@ -1264,6 +1278,12 @@ impl Session {
     #[cfg(test)]
     pub(crate) fn last_cleanup_limit_bytes_for_test(&self) -> Option<u64> {
         self.cache_cleaner.last_clean_limit()
+    }
+
+    /// 自分のロックを外してファイルを消す。 アプリの正常な終了で呼ぶ。 2 回目以降は何もしない。
+    /// `Session` を捨てても同じことをする (アプリが `Session` を捨てるとは限らないので、終了の処理から明示的に呼ぶ)。
+    pub fn release_instance_lock(&mut self) {
+        self.instance_lock = None;
     }
 
     /// 出力デバイスの一覧を取り直す (設定画面を開いたとき)。
