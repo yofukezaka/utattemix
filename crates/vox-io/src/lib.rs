@@ -17,6 +17,9 @@ mod instance_lock;
 mod load;
 #[cfg(test)]
 mod load_tests;
+mod mp3_header;
+#[cfg(test)]
+mod mp3_header_tests;
 mod ogg_scan;
 #[cfg(test)]
 mod ogg_scan_cancel_tests;
@@ -32,6 +35,8 @@ mod project_tests;
 mod symphonia_decoder;
 #[cfg(test)]
 mod test_flac;
+#[cfg(test)]
+mod test_mp3;
 #[cfg(test)]
 mod test_ogg;
 #[cfg(test)]
