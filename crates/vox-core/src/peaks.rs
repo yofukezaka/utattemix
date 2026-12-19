@@ -2,6 +2,7 @@
 //!
 //! 段 k (8 以上) のブロック i は、サンプル i × 2^k 以上 (i + 1) × 2^k 未満の範囲。
 //! 段は、ブロックが 1 つになる段まで作る。
+//! これとは別に、拡大した波形の描画のために段 5 (32 サンプルのブロック) を 1 つだけ持つ。
 
 use std::ops::{Range, RangeInclusive};
 
@@ -11,16 +12,23 @@ use vox_model::{FrameCount, Seconds};
 /// 作る最小の段。 ブロックは 2^8 = 256 サンプル。
 const MIN_LEVEL: u32 = 8;
 
+/// 拡大した波形の描画のために別に持つ段。 ブロックは 2^5 = 32 サンプル。
+/// 段 8 以上とは別に持ち、`levels()` には含めない。
+pub const ZOOMED_LEVEL: u32 = 5;
+
 /// 進捗を通知する間隔のブロック数 (256 ブロック = 65536 フレームごと)。
 const BLOCKS_PER_NOTIFICATION: usize = 256;
 
 /// 波形ピーク。 チャンネルごと・段 k (8 以上) ごとに、ブロックの (最小, 最大) を持つ。
+/// 段 5 (`ZOOMED_LEVEL`) は `levels()` に含めず、`block` で読める。
 #[derive(Debug, Clone, PartialEq)]
 pub struct WaveformPeaks {
     /// `channels[c][k - MIN_LEVEL][i]` が、チャンネル c の段 k のブロック i の (最小, 最大)。
     channels: Vec<Vec<Vec<(f32, f32)>>>,
     /// 作った段の数。 フレーム数が 0 なら 0。
     level_count: u32,
+    /// `zoomed[c][i]` が、チャンネル c の段 5 (`ZOOMED_LEVEL`) のブロック i の (最小, 最大)。
+    zoomed: Vec<Vec<(f32, f32)>>,
 }
 
 impl WaveformPeaks {
@@ -35,24 +43,36 @@ impl WaveformPeaks {
             return Some(WaveformPeaks {
                 channels: Vec::new(),
                 level_count: 0,
+                zoomed: Vec::new(),
             });
         }
         let frames = samples.len() / channel_count;
         let block_size = 1_usize << MIN_LEVEL;
+        let zoomed_size = 1_usize << ZOOMED_LEVEL;
         let block_count = frames.div_ceil(block_size);
 
+        let mut zoomed: Vec<Vec<(f32, f32)>> =
+            vec![Vec::with_capacity(frames.div_ceil(zoomed_size)); channel_count];
         let mut base: Vec<Vec<(f32, f32)>> = vec![Vec::with_capacity(block_count); channel_count];
         for block in 0..block_count {
             let first = block * block_size;
             let last = (first + block_size).min(frames);
-            for (channel, blocks) in base.iter_mut().enumerate() {
-                blocks.push(min_max(
-                    samples[first * channel_count..last * channel_count]
-                        .iter()
-                        .skip(channel)
-                        .step_by(channel_count)
-                        .copied(),
-                ));
+            // 段 5 のブロックを作り、段 8 のブロックはその最小・最大をまとめて作る
+            for (channel, (zoomed_blocks, base_blocks)) in
+                zoomed.iter_mut().zip(base.iter_mut()).enumerate()
+            {
+                let zoomed_start = zoomed_blocks.len();
+                for zoomed_first in (first..last).step_by(zoomed_size) {
+                    let zoomed_last = (zoomed_first + zoomed_size).min(last);
+                    zoomed_blocks.push(min_max(
+                        samples[zoomed_first * channel_count..zoomed_last * channel_count]
+                            .iter()
+                            .skip(channel)
+                            .step_by(channel_count)
+                            .copied(),
+                    ));
+                }
+                base_blocks.push(merge_min_max(&zoomed_blocks[zoomed_start..]));
             }
             if (block + 1) % BLOCKS_PER_NOTIFICATION == 0 && last < frames {
                 let fraction = last as f64 / frames as f64;
@@ -71,7 +91,16 @@ impl WaveformPeaks {
         Some(WaveformPeaks {
             channels: per_channel,
             level_count,
+            zoomed,
         })
+    }
+
+    /// 段 5 のメモリの大きさ (バイト)。
+    pub fn zoomed_bytes(&self) -> usize {
+        self.zoomed
+            .iter()
+            .map(|blocks| blocks.len() * std::mem::size_of::<(f32, f32)>())
+            .sum()
     }
 
     /// 作った段の範囲。 フレーム数が 0 なら空の範囲。
@@ -87,6 +116,9 @@ impl WaveformPeaks {
     /// `levels()` と `visible_range` が返す範囲の中なら存在する。
     pub fn block(&self, channel: u16, level: u32, index: u64) -> (f32, f32) {
         let index = usize::try_from(index).expect("ブロックの添字が大きすぎる");
+        if level == ZOOMED_LEVEL {
+            return self.zoomed[usize::from(channel)][index];
+        }
         self.channels[usize::from(channel)][(level - MIN_LEVEL) as usize][index]
     }
 }
@@ -99,18 +131,18 @@ fn build_levels(base: Vec<(f32, f32)>) -> Vec<Vec<(f32, f32)>> {
     let mut levels = vec![base];
     while levels.last().is_some_and(|level| level.len() > 1) {
         let below = levels.last().expect("ループの条件で存在する");
-        let next: Vec<(f32, f32)> = below
-            .chunks(2)
-            .map(|pair| {
-                pair.iter().fold(
-                    (f32::INFINITY, f32::NEG_INFINITY),
-                    |(min, max), &(lo, hi)| (min.min(lo), max.max(hi)),
-                )
-            })
-            .collect();
+        let next: Vec<(f32, f32)> = below.chunks(2).map(merge_min_max).collect();
         levels.push(next);
     }
     levels
+}
+
+/// 複数のブロックの (最小, 最大) をまとめる。
+fn merge_min_max(blocks: &[(f32, f32)]) -> (f32, f32) {
+    blocks.iter().fold(
+        (f32::INFINITY, f32::NEG_INFINITY),
+        |(min, max), &(lo, hi)| (min.min(lo), max.max(hi)),
+    )
 }
 
 fn min_max(values: impl Iterator<Item = f32>) -> (f32, f32) {
@@ -146,6 +178,27 @@ pub fn select_level(sample_rate: u32, pixels_per_second: f64, max_level: u32) ->
         level += 1;
     }
     PeakSource::Level(level)
+}
+
+/// 拡大した波形の描画で読むものを選ぶ。 `select_level` に段 5 を加えたもの。
+///
+/// 1 px あたりのサンプル数 s が 32 以上 256 未満なら `Level(5)`。
+/// それ以外は `select_level` と同じ (拡大率が正の有限値でない、`max_level` が 8 未満なら `Samples`)。
+pub fn select_zoomed_source(
+    sample_rate: u32,
+    pixels_per_second: f64,
+    max_level: u32,
+) -> PeakSource {
+    if !(pixels_per_second.is_finite() && pixels_per_second > 0.0) || max_level < MIN_LEVEL {
+        return PeakSource::Samples;
+    }
+    let samples_per_pixel = f64::from(sample_rate) / pixels_per_second;
+    if samples_per_pixel >= f64::from(1_u32 << ZOOMED_LEVEL)
+        && samples_per_pixel < f64::from(1_u32 << MIN_LEVEL)
+    {
+        return PeakSource::Level(ZOOMED_LEVEL);
+    }
+    select_level(sample_rate, pixels_per_second, max_level)
 }
 
 /// 表示範囲のサンプル (`Samples`) またはブロック (`Level`) の添字の範囲。

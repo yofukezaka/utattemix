@@ -107,7 +107,9 @@ pub use command::{Command, NOTE_SCALE_MAX, NoteScaleKind};
 pub use compare::CompareTarget;
 pub use history::VersionId;
 pub use job::{JobId, JobKind, JobStatus};
-pub use peaks::{PeakSource, WaveformPeaks, select_level, visible_range};
+pub use peaks::{
+    PeakSource, WaveformPeaks, ZOOMED_LEVEL, select_level, select_zoomed_source, visible_range,
+};
 pub use pitch_correction::{PitchCorrectionCounts, pitch_correction_counts};
 pub use playback::Notice;
 pub use project_session::ProjectOpenFailure;
