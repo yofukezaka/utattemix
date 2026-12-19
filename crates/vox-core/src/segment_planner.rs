@@ -84,6 +84,9 @@ struct TrackColumn {
     /// 要素から作って、再生に渡した列。
     published: Arc<[PlaybackSegment]>,
     elements: Vec<ColumnElement>,
+    /// この列を作った計画の要素 (最新の版)。 次の計画が、変わっていないフレーズのレンダリングのキーを使い回すために引く。
+    /// 要素が `Arc<Phrase>` を持つので、前の計画のフレーズと同じ `Arc` なら、そのフレーズの値は変わっていない。
+    plan: Vec<PlanElement>,
 }
 
 /// ある版の計画の要素 1 つ。
@@ -99,8 +102,24 @@ enum PlanKind {
     Source,
     /// レンダリングする範囲だが、解析のフレームの値かピッチマークがないので、音源を参照する (置き場)。
     Unavailable,
-    /// レンダリングする。
-    Render { key: RenderKey, phrase: Arc<Phrase> },
+    /// レンダリングする。 `key` は `phrase` と `inputs` と要素の範囲から作った値。 `phrase` の `Arc` を持つので、次の計画が
+    /// 同じ `Arc` のフレーズを見つければ、そのフレーズの値は変わっていない (持っている間は、`Arc` が指す値の持ち主は別の
+    /// 値で置き換えられない)。
+    Render {
+        key: Arc<RenderKey>,
+        phrase: Arc<Phrase>,
+        inputs: KeyInputs,
+    },
+}
+
+/// レンダリングのキーの、フレーズと範囲以外の入力。
+#[derive(Clone, Copy, PartialEq)]
+struct KeyInputs {
+    source: SourceHash,
+    analysis: vox_model::AnalysisHash,
+    pitch_marks: PitchMarksHash,
+    sample_rate: u32,
+    method: &'static str,
 }
 
 /// 列の計画と、レンダリング結果の置き場。
@@ -128,6 +147,9 @@ pub(crate) struct SegmentPlanner {
     version_plans: HashMap<(TrackId, u64), Vec<PlanElement>>,
     /// 終わったジョブを出した版 (次の計画で、その版の計画との比べを行うために)。
     completed: BTreeSet<u64>,
+    /// 前の計画のレンダリングのキーを使い回すか (テストで、毎回作り直す計画と比べるために切り替える)。
+    #[cfg(test)]
+    reuse_keys: bool,
 }
 
 impl SegmentPlanner {
@@ -146,6 +168,8 @@ impl SegmentPlanner {
             columns: HashMap::new(),
             version_plans: HashMap::new(),
             completed: BTreeSet::new(),
+            #[cfg(test)]
+            reuse_keys: true,
         }
     }
 
@@ -233,12 +257,17 @@ impl SegmentPlanner {
         let frames = inputs.analysis.get(&analysis.frames);
         let marks = inputs.pitch_marks.get(&track.source, &analysis.frames);
         let latest = self.latest_version;
+        let previous = self
+            .columns
+            .get(&track.id)
+            .map_or(&[][..], |column| column.plan.as_slice());
         let plan = self.plan_elements(
             track.source,
             analysis,
             &handle,
             frames.is_some() && marks.is_some(),
             marks.as_ref().map(|(_, hash)| *hash),
+            previous,
         );
 
         let mut elements = self.playing_elements(track.id, prior, &handle);
@@ -264,12 +293,12 @@ impl SegmentPlanner {
 
         if let (Some(frames), Some((marks, _))) = (&frames, &marks) {
             for element in &plan {
-                if let PlanKind::Render { key, phrase } = &element.kind
+                if let PlanKind::Render { key, phrase, .. } = &element.kind
                     && matches!(self.lookup(key, &handle), Lookup::Pending)
                     && !self.jobs.overlaps_in_flight(track.source, &element.range)
                 {
                     self.jobs.submit(RenderRequest {
-                        key: key.clone(),
+                        key: RenderKey::clone(key),
                         version: latest,
                         source: Arc::clone(&handle.data),
                         phrase: Arc::clone(phrase),
@@ -280,6 +309,7 @@ impl SegmentPlanner {
                 }
             }
         }
+        let planned_now = plan.clone();
         if plan
             .iter()
             .any(|element| matches!(element.kind, PlanKind::Render { .. }))
@@ -299,6 +329,7 @@ impl SegmentPlanner {
             TrackColumn {
                 published: Arc::clone(&published),
                 elements,
+                plan: planned_now,
             },
         );
         Some(published)
@@ -306,6 +337,9 @@ impl SegmentPlanner {
 
     /// 最新の版の計画の要素。 レンダリングするフレーズは、解析のフレームの値とピッチマークがそろっているとき
     /// (`renderable`。 そろっていれば `marks_hash` がある) だけ、結果を引くキーを持つ。
+    ///
+    /// `previous` はこのトラックの前の計画。 同じ `Arc` のフレーズが、同じ範囲と同じ入力で前の計画にあれば、その
+    /// キーを使い回す (キーは作り直さない)。
     fn plan_elements(
         &self,
         source: SourceHash,
@@ -313,6 +347,7 @@ impl SegmentPlanner {
         handle: &SourceHandle,
         renderable: bool,
         marks_hash: Option<PitchMarksHash>,
+        previous: &[PlanElement],
     ) -> Vec<PlanElement> {
         plan_segments(&analysis.phrases, handle.frames, handle.sample_rate)
             .into_iter()
@@ -323,21 +358,36 @@ impl SegmentPlanner {
                 },
                 PlannedSegment::Render { phrase, range } => match marks_hash.filter(|_| renderable)
                 {
-                    Some(marks_hash) => PlanElement {
-                        range,
-                        kind: PlanKind::Render {
-                            key: RenderKey::new(
-                                source,
-                                analysis.frames,
-                                marks_hash,
-                                &phrase,
-                                range,
-                                handle.sample_rate,
-                                self.renderer.method(),
-                            ),
-                            phrase,
-                        },
-                    },
+                    Some(marks_hash) => {
+                        let inputs = KeyInputs {
+                            source,
+                            analysis: analysis.frames,
+                            pitch_marks: marks_hash,
+                            sample_rate: handle.sample_rate,
+                            method: self.renderer.method(),
+                        };
+                        let key = self
+                            .reusable_key(previous, &phrase, range, inputs)
+                            .unwrap_or_else(|| {
+                                Arc::new(new_render_key(
+                                    inputs.source,
+                                    inputs.analysis,
+                                    inputs.pitch_marks,
+                                    &phrase,
+                                    range,
+                                    inputs.sample_rate,
+                                    inputs.method,
+                                ))
+                            });
+                        PlanElement {
+                            range,
+                            kind: PlanKind::Render {
+                                key,
+                                phrase,
+                                inputs,
+                            },
+                        }
+                    }
                     None => PlanElement {
                         range,
                         kind: PlanKind::Unavailable,
@@ -345,6 +395,54 @@ impl SegmentPlanner {
                 },
             })
             .collect()
+    }
+
+    /// 前の計画 `previous` に、`phrase` と同じ `Arc` のフレーズが、同じ範囲・同じ入力のキーでいれば、そのキー。
+    fn reusable_key(
+        &self,
+        previous: &[PlanElement],
+        phrase: &Arc<Phrase>,
+        range: SourceRange,
+        inputs: KeyInputs,
+    ) -> Option<Arc<RenderKey>> {
+        #[cfg(test)]
+        if !self.reuse_keys {
+            return None;
+        }
+        previous.iter().find_map(|element| match &element.kind {
+            PlanKind::Render {
+                key,
+                phrase: before,
+                inputs: before_inputs,
+            } if element.range == range
+                && *before_inputs == inputs
+                && Arc::ptr_eq(before, phrase) =>
+            {
+                Some(Arc::clone(key))
+            }
+            _ => None,
+        })
+    }
+
+    /// 前の計画のレンダリングのキーを使い回すかを切り替える (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn set_key_reuse(&mut self, reuse: bool) {
+        self.reuse_keys = reuse;
+    }
+
+    /// トラック `track` の、前の計画のレンダリングのキー (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn planned_keys(&self, track: TrackId) -> Vec<RenderKey> {
+        self.columns.get(&track).map_or_else(Vec::new, |column| {
+            column
+                .plan
+                .iter()
+                .filter_map(|element| match &element.kind {
+                    PlanKind::Render { key, .. } => Some(RenderKey::clone(key)),
+                    _ => None,
+                })
+                .collect()
+        })
     }
 
     /// 今鳴らしている列の、版つきの要素。 直前の列がなければ、音源の全体を参照する置き場 1 つにする。 持っている要素が
@@ -621,6 +719,35 @@ impl SegmentPlanner {
     pub(crate) fn set_cache_capacity(&mut self, bytes: usize) {
         self.render_cache = RenderCache::with_capacity(bytes);
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// `RenderKey::new` を呼んだ数 (テストのときだけ。 計画は呼び出したスレッドで動く)。
+    pub(crate) static RENDER_KEY_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// 再生の計画のレンダリングのキーを作る。 作った数をテストのときだけ数える。
+fn new_render_key(
+    source: SourceHash,
+    analysis: vox_model::AnalysisHash,
+    pitch_marks: PitchMarksHash,
+    phrase: &Phrase,
+    range: SourceRange,
+    sample_rate: u32,
+    method: &'static str,
+) -> RenderKey {
+    #[cfg(test)]
+    RENDER_KEY_BUILDS.with(|builds| builds.set(builds.get() + 1));
+    RenderKey::new(
+        source,
+        analysis,
+        pitch_marks,
+        phrase,
+        range,
+        sample_rate,
+        method,
+    )
 }
 
 /// `elements` のうち音源を参照する要素を、`plan` の要素の境で分ける (版はそのまま)。

@@ -2145,6 +2145,12 @@ impl Session {
         &self.playback
     }
 
+    /// 再生の計画が、前の計画のレンダリングのキーを使い回すかを切り替える (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn set_key_reuse_for_test(&mut self, reuse: bool) {
+        self.playback.set_key_reuse(reuse);
+    }
+
     /// レンダリングに使う `VoiceRenderer` を差し替える (テスト用。 次のジョブから効く)。
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn set_voice_renderer_for_test(&mut self, renderer: Arc<dyn vox_render::VoiceRenderer>) {

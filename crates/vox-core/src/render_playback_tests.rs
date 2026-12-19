@@ -3441,3 +3441,414 @@ fn f078_the_uncorrected_stream_is_the_whole_source_even_where_notes_are_edited()
         .collect();
     rig.assert_plays(100, &expected, "補正後と補正前の和");
 }
+
+// ---- f086: 変わっていないフレーズのレンダリングのキーを使い回す (N5・N6・N7) ----
+
+/// 3 つのフレーズのすべての音符に、手の値 (中心音高 +50 セント) を持たせたもの。 3 つとも `Render` の要素になる。
+fn all_edited() -> Vec<Arc<Phrase>> {
+    phrases_with(raise_notes(vec![
+        (1, 50.0),
+        (2, 50.0),
+        (3, 50.0),
+        (4, 50.0),
+        (5, 50.0),
+        (6, 50.0),
+    ]))
+}
+
+/// 音符の列から作ったフレーズ。
+fn phrase_of(notes: Vec<Note>) -> Arc<Phrase> {
+    Arc::new(Phrase::new(notes).expect("順に並んだ音符"))
+}
+
+/// 呼び出したスレッドで `RenderKey::new` を再生の計画が呼んだ数。
+fn key_builds() -> usize {
+    crate::segment_planner::RENDER_KEY_BUILDS.with(std::cell::Cell::get)
+}
+
+impl Rig {
+    /// ドキュメントの今の解析結果から、独立に作ったレンダリングのキー (`Render` の要素の順)。
+    fn fresh_keys(&mut self) -> Vec<RenderKey> {
+        let marks_hash = self.loaded.session.insert_pitch_marks(self.pitch_marks());
+        let analysis = self.loaded.session.document().tracks()[0]
+            .analysis
+            .clone()
+            .expect("解析結果がある");
+        vox_render::plan_segments(&analysis.phrases, FrameCount(TOTAL as u64), RATE)
+            .into_iter()
+            .filter_map(|planned| match planned {
+                vox_render::PlannedSegment::Render { phrase, range } => Some(RenderKey::new(
+                    self.source,
+                    analysis.frames,
+                    marks_hash,
+                    &phrase,
+                    range,
+                    RATE,
+                    PsolaRenderer.method(),
+                )),
+                vox_render::PlannedSegment::Source(_) => None,
+            })
+            .collect()
+    }
+
+    /// 再生の計画が持っているキーが、独立に作ったキーと等しい。
+    #[track_caller]
+    fn assert_keys_fresh(&mut self, what: &str) {
+        let planned = self
+            .loaded
+            .session
+            .playback()
+            .planned_keys(self.loaded.track);
+        let fresh = self.fresh_keys();
+        assert!(
+            !fresh.is_empty(),
+            "{what}: 前提: レンダリングする要素がある"
+        );
+        assert_eq!(planned, fresh, "{what}");
+    }
+
+    fn set_center(&mut self, note: u64, raise: f64) -> bool {
+        let track = self.loaded.track;
+        self.loaded.session.apply(Command::SetNoteCenters {
+            track,
+            centers: vec![(NoteId(note), Cents(PITCH + raise))],
+        })
+    }
+}
+
+fn marked_rig(tmp: &TempDir) -> Rig {
+    marked_rig_with(Rig::new(tmp))
+}
+
+fn marked_rig_with(mut rig: Rig) -> Rig {
+    rig.insert_marks();
+    rig.show(all_edited());
+    rig
+}
+
+#[test]
+fn n5_reused_keys_equal_fresh_keys_after_a_note_value_change_and_undo_redo() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = marked_rig(&tmp);
+    rig.assert_keys_fresh("最初");
+
+    assert!(rig.set_center(3, 150.0));
+    rig.assert_keys_fresh("音符の音高の変更");
+    assert!(rig.set_center(3, 200.0));
+    rig.assert_keys_fresh("もう一度変更");
+    assert!(rig.loaded.session.undo());
+    rig.assert_keys_fresh("Undo");
+    assert!(rig.loaded.session.undo());
+    rig.assert_keys_fresh("もう一度 Undo");
+    assert!(rig.loaded.session.redo());
+    rig.assert_keys_fresh("Redo");
+}
+
+#[test]
+fn n5_reused_keys_equal_fresh_keys_when_only_a_neighbour_moves_the_range() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = marked_rig(&tmp);
+    let before = document_phrases(&rig);
+    // B の最初の音符の始まりを A に近づける。 A はそのまま (同じ `Arc`) で、レンダリングの範囲の後ろだけが縮む
+    let moved = |note: &Note| {
+        let mut moved = note.clone();
+        if note.id == NoteId(3) {
+            moved.src = span_of(15_000, 24_000);
+        }
+        moved
+    };
+    let neighbour = phrase_of(before[1].notes().iter().map(moved).collect());
+    rig.show(vec![
+        Arc::clone(&before[0]),
+        neighbour,
+        Arc::clone(&before[2]),
+    ]);
+    rig.assert_keys_fresh("隣の音符が動いた");
+    let keys = rig.loaded.session.playback().planned_keys(rig.loaded.track);
+    assert_ne!(
+        keys[0],
+        render_keys_of(&mut rig, &before)[0],
+        "前提: A の範囲が変わった"
+    );
+}
+
+/// 解析結果が `phrases` だったときの、独立に作ったキー。
+fn render_keys_of(rig: &mut Rig, phrases: &[Arc<Phrase>]) -> Vec<RenderKey> {
+    let marks_hash = rig.loaded.session.insert_pitch_marks(rig.pitch_marks());
+    vox_render::plan_segments(phrases, FrameCount(TOTAL as u64), RATE)
+        .into_iter()
+        .filter_map(|planned| match planned {
+            vox_render::PlannedSegment::Render { phrase, range } => Some(RenderKey::new(
+                rig.source,
+                rig.analysis,
+                marks_hash,
+                &phrase,
+                range,
+                RATE,
+                PsolaRenderer.method(),
+            )),
+            vox_render::PlannedSegment::Source(_) => None,
+        })
+        .collect()
+}
+
+#[test]
+fn n5_reused_keys_equal_fresh_keys_after_split_merge_and_phrase_boundary_changes() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = marked_rig(&tmp);
+    let track = rig.loaded.track;
+    assert!(rig.loaded.session.apply(Command::SplitNote {
+        track,
+        note: NoteId(4),
+        at: SourceFrame(26_400),
+    }));
+    rig.assert_keys_fresh("音符の分割");
+    assert!(rig.loaded.session.apply(Command::MergeNotes {
+        track,
+        notes: vec![NoteId(4), NoteId(100)],
+    }));
+    rig.assert_keys_fresh("音符の結合");
+    // フレーズの境が変わる: B を 2 つのフレーズに分ける (A と C は同じ `Arc`)
+    let before = document_phrases(&rig);
+    let notes = before[1].notes().to_vec();
+    rig.show(vec![
+        Arc::clone(&before[0]),
+        phrase_of(vec![notes[0].clone()]),
+        phrase_of(vec![notes[1].clone()]),
+        Arc::clone(&before[2]),
+    ]);
+    rig.assert_keys_fresh("フレーズの分割");
+    rig.show(before);
+    rig.assert_keys_fresh("フレーズの結合");
+}
+
+#[test]
+fn n5_reused_keys_equal_fresh_keys_when_pitch_marks_arrive() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    // ピッチマークがない間は、キーがない
+    rig.show(all_edited());
+    assert!(
+        rig.loaded
+            .session
+            .playback()
+            .planned_keys(rig.loaded.track)
+            .is_empty()
+    );
+    rig.complete_marks();
+    rig.assert_keys_fresh("ピッチマークが届いた");
+    assert!(rig.set_center(3, 150.0));
+    rig.assert_keys_fresh("届いた後の変更");
+}
+
+#[test]
+fn n5_reused_keys_equal_fresh_keys_when_the_analysis_is_replaced() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = marked_rig(&tmp);
+    let phrases = document_phrases(&rig);
+    // 同じフレーズ (同じ `Arc`) のまま、解析のフレームの値だけが別のものに替わる
+    let replaced = rig
+        .loaded
+        .session
+        .insert_analysis_frames(analysis_frames_with(0.7));
+    let old = rig.analysis;
+    rig.analysis = replaced;
+    rig.insert_marks();
+    rig.show_analysis(replaced, phrases.clone());
+    rig.assert_keys_fresh("解析のフレームの値の置き換え");
+    // 元の解析結果に戻す
+    rig.analysis = old;
+    rig.show_analysis(old, phrases);
+    rig.assert_keys_fresh("解析のフレームの値を戻した");
+}
+
+/// 1 回の更新で再生の計画が `RenderKey::new` を呼んだ数。
+fn builds_during(rig: &mut Rig, update: impl FnOnce(&mut Rig)) -> usize {
+    let before = key_builds();
+    update(rig);
+    key_builds() - before
+}
+
+#[test]
+fn n6_a_pitch_drag_update_builds_keys_only_for_the_changed_phrase() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = marked_rig(&tmp);
+    let track = rig.loaded.track;
+    let drag = |raise: f64| Command::SetNoteCenters {
+        track,
+        centers: vec![(NoteId(3), Cents(PITCH + raise))],
+    };
+
+    assert!(rig.loaded.session.begin_transaction());
+    // 変わったフレーズは B の 1 つだけ
+    assert_eq!(
+        builds_during(&mut rig, |rig| rig
+            .loaded
+            .session
+            .update_transaction(drag(150.0))),
+        1
+    );
+    assert_eq!(
+        builds_during(&mut rig, |rig| rig
+            .loaded
+            .session
+            .update_transaction(drag(200.0))),
+        1
+    );
+    // 同じ値への更新は、変わったフレーズが 0
+    assert_eq!(
+        builds_during(&mut rig, |rig| rig
+            .loaded
+            .session
+            .update_transaction(drag(200.0))),
+        0
+    );
+    assert!(rig.loaded.session.commit_transaction());
+    rig.assert_keys_fresh("ドラッグの後");
+}
+
+#[test]
+fn n6_a_slider_drag_update_builds_keys_only_for_the_changed_phrase() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = marked_rig(&tmp);
+    let track = rig.loaded.track;
+    let scale = |scale: f64| Command::SetNoteScale {
+        track,
+        kind: NoteScaleKind::Drift,
+        notes: vec![NoteId(5)],
+        scale,
+    };
+
+    assert!(rig.loaded.session.begin_transaction());
+    for value in [0.5, 0.25] {
+        assert_eq!(
+            builds_during(&mut rig, |rig| rig
+                .loaded
+                .session
+                .update_transaction_from_base(scale(value))),
+            1
+        );
+    }
+    assert_eq!(
+        builds_during(&mut rig, |rig| rig
+            .loaded
+            .session
+            .update_transaction_from_base(scale(0.25))),
+        0
+    );
+    rig.assert_keys_fresh("スライダーのドラッグの途中");
+}
+
+#[test]
+fn n6_the_other_track_does_not_build_keys() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    rig.insert_marks();
+    assert!(rig.loaded.session.apply(Command::AddTrack {
+        role: TrackRole::CoverVocal,
+        source: rig.source,
+        name: "second".to_owned(),
+    }));
+    rig.show(all_edited());
+
+    // 2 本あるうち、1 本目だけの B が変わる。 キーを作るのは 1 本目の B の 1 回だけ
+    assert_eq!(
+        builds_during(&mut rig, |rig| assert!(rig.set_center(3, 150.0))),
+        1
+    );
+}
+
+#[test]
+fn n6_a_phrase_whose_range_changed_builds_a_key_too() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = marked_rig(&tmp);
+    let before = document_phrases(&rig);
+    let moved = |note: &Note| {
+        let mut moved = note.clone();
+        if note.id == NoteId(3) {
+            moved.src = span_of(15_000, 24_000);
+        }
+        moved
+    };
+    let neighbour = phrase_of(before[1].notes().iter().map(moved).collect());
+
+    // 変わったフレーズ B (新しい `Arc`) と、範囲が変わった A (同じ `Arc`) の 2 つ。 C は変わらない
+    let builds = builds_during(&mut rig, |rig| {
+        rig.show(vec![
+            Arc::clone(&before[0]),
+            neighbour,
+            Arc::clone(&before[2]),
+        ]);
+    });
+    assert_eq!(builds, 2);
+    rig.assert_keys_fresh("範囲が変わった");
+}
+
+/// 音高のドラッグとスライダーのドラッグを、順に行った後の再生の出力 (左) と、Undo の後の出力 (左)。
+fn dragged_outputs(tmp: &TempDir, reuse: bool) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+    // 揺れのある F0 にして、揺れの倍率で音が変わるようにする
+    let mut rig = marked_rig_with(Rig::with_frames(tmp, wobbling_frames()));
+    rig.loaded.session.set_key_reuse_for_test(reuse);
+    let track = rig.loaded.track;
+    rig.wait_jobs_finished();
+    let baseline = rig.loaded.play_from_the_start(100, 0).left;
+
+    assert!(rig.loaded.session.begin_transaction());
+    for raise in [150.0, 200.0, 250.0] {
+        rig.loaded
+            .session
+            .update_transaction(Command::SetNoteCenters {
+                track,
+                centers: vec![(NoteId(3), Cents(PITCH + raise))],
+            });
+        rig.wait_jobs_finished();
+    }
+    assert!(rig.loaded.session.commit_transaction());
+    let pitch_dragged = rig.loaded.play_from_the_start(100, 0).left;
+
+    assert!(rig.loaded.session.begin_transaction());
+    for scale in [0.5, 0.25] {
+        rig.loaded
+            .session
+            .update_transaction_from_base(Command::SetNoteScale {
+                track,
+                kind: NoteScaleKind::Modulation,
+                notes: vec![NoteId(5)],
+                scale,
+            });
+        rig.wait_jobs_finished();
+    }
+    assert!(rig.loaded.session.commit_transaction());
+    let slider_dragged = rig.loaded.play_from_the_start(100, 0).left;
+
+    // 1 回のドラッグは 1 回の Undo で戻る
+    assert!(rig.loaded.session.undo());
+    rig.wait_jobs_finished();
+    assert_bit_identical(
+        &rig.loaded.play_from_the_start(100, 0).left,
+        &pitch_dragged,
+        "スライダーのドラッグを Undo",
+    );
+    assert!(rig.loaded.session.undo());
+    rig.wait_jobs_finished();
+    assert_bit_identical(
+        &rig.loaded.play_from_the_start(100, 0).left,
+        &baseline,
+        "音高のドラッグを Undo",
+    );
+    (baseline, pitch_dragged, slider_dragged)
+}
+
+#[test]
+fn n7_dragging_plays_the_same_with_and_without_reusing_keys() {
+    let tmp_reuse = TempDir::new("render-playback");
+    let tmp_rebuild = TempDir::new("render-playback");
+    let reused = dragged_outputs(&tmp_reuse, true);
+    let rebuilt = dragged_outputs(&tmp_rebuild, false);
+
+    assert_ne!(reused.0, reused.1, "前提: ドラッグで音が変わる");
+    assert_ne!(reused.1, reused.2, "前提: スライダーで音が変わる");
+    assert_bit_identical(&reused.0, &rebuilt.0, "ドラッグの前");
+    assert_bit_identical(&reused.1, &rebuilt.1, "音高のドラッグの後");
+    assert_bit_identical(&reused.2, &rebuilt.2, "スライダーのドラッグの後");
+}
