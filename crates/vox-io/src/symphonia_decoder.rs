@@ -267,8 +267,9 @@ pub(crate) fn decode_symphonia(
             return Err(DecodeError::Corrupt);
         }
         if is_mp3 {
-            // f025 の C9: probe が MP3 と判定する入力では `check_cancel` を呼ばない。 判定の読み取りは先頭の
-            // フレームまでの短い範囲なので、何もしない確かめを渡す
+            // f025 の C9: probe が MP3 と判定する入力では `check_cancel` を呼ばない。 判定で読む範囲は、symphonia の
+            // probe と MP3 のリーダーが開くときに読む範囲と同じで、symphonia もその間 `check_cancel` を呼ばないため、
+            // 何もしない確かめを渡す
             frame_count_header = read_frame_count_header(src, start, &mut || Ok(()))?;
         }
         src.seek(SeekFrom::Start(start))?;
