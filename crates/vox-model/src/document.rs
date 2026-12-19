@@ -3,9 +3,15 @@
 use std::sync::Arc;
 
 use crate::{
-    AutoPitchRecord, FrameCount, FrameOffset, MusicalKey, SourceHash, Track, TrackId, TrackRole,
-    VocalAnalysis,
+    AutoPitchRecord, FrameCount, FrameOffset, MusicalKey, Phrase, SourceHash, Track, TrackId,
+    TrackRole, VocalAnalysis,
 };
+
+#[cfg(test)]
+thread_local! {
+    /// テストのときだけ。 `same_content` がフレーズの値を比べた回数。
+    static PHRASE_VALUE_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// プロジェクトの編集状態を表す不変の値。変更は新しい版を作る。
 #[derive(Debug, Clone, PartialEq)]
@@ -139,6 +145,91 @@ impl Document {
         replaced.analysis = analysis;
         self.with_track_replaced(replaced)
     }
+
+    /// `other` と値が等しいか。 `==` と同じ結果を返す。
+    ///
+    /// トラックと、解析結果の中のフレーズは、`Arc` のポインタが同じならその中を比べずに等しいとする。
+    /// ポインタが違うときは値で比べる (短絡は等しいときの近道だけ)。 ポインタが同じなら等しいと言えるのは、
+    /// ドキュメントの浮動小数点の値がどれも有限で、有限なら `x == x` だから。
+    /// ドラッグの更新で毎回、変わっていないトラックとフレーズの全音符を比べないために使う。
+    pub fn same_content(&self, other: &Document) -> bool {
+        // 項目を足したら、ここで受け取る形が合わなくなり、比べ漏れをコンパイルで知らせる。
+        let Document {
+            tracks,
+            next_track_id,
+            key,
+            auto_pitch,
+        } = self;
+        *next_track_id == other.next_track_id
+            && *key == other.key
+            && *auto_pitch == other.auto_pitch
+            && tracks.len() == other.tracks.len()
+            && tracks
+                .iter()
+                .zip(&other.tracks)
+                .all(|(left, right)| Arc::ptr_eq(left, right) || same_track_content(left, right))
+    }
+}
+
+/// `left` と `right` のトラックの値が等しいか (`Track` の `==` と同じ結果)。 解析結果の中のフレーズは `Arc` で短絡する。
+fn same_track_content(left: &Track, right: &Track) -> bool {
+    // 項目を足したら、ここで受け取る形が合わなくなり、比べ漏れをコンパイルで知らせる。
+    let Track {
+        id,
+        role,
+        source,
+        name,
+        volume_db,
+        pan,
+        fade_in,
+        fade_out,
+        mute,
+        solo,
+        visible,
+        offset,
+        analysis,
+    } = left;
+    *id == right.id
+        && *role == right.role
+        && *source == right.source
+        && *name == right.name
+        && *volume_db == right.volume_db
+        && *pan == right.pan
+        && *fade_in == right.fade_in
+        && *fade_out == right.fade_out
+        && *mute == right.mute
+        && *solo == right.solo
+        && *visible == right.visible
+        && *offset == right.offset
+        && match (analysis, &right.analysis) {
+            (Some(left), Some(right)) => same_analysis_content(left, right),
+            (None, None) => true,
+            _ => false,
+        }
+}
+
+/// `left` と `right` の解析結果の値が等しいか (`VocalAnalysis` の `==` と同じ結果)。 フレーズは `Arc` で短絡する。
+fn same_analysis_content(left: &VocalAnalysis, right: &VocalAnalysis) -> bool {
+    // 項目を足したら、ここで受け取る形が合わなくなり、比べ漏れをコンパイルで知らせる。
+    let VocalAnalysis {
+        frames,
+        phrases,
+        next_note_id,
+    } = left;
+    *frames == right.frames
+        && *next_note_id == right.next_note_id
+        && phrases.len() == right.phrases.len()
+        && phrases
+            .iter()
+            .zip(&right.phrases)
+            .all(|(left, right)| Arc::ptr_eq(left, right) || same_phrase_value(left, right))
+}
+
+/// フレーズの値を比べる。 テストのときは、比べた回数を数える。
+fn same_phrase_value(left: &Phrase, right: &Phrase) -> bool {
+    #[cfg(test)]
+    PHRASE_VALUE_COMPARISONS.with(|count| count.set(count.get() + 1));
+    left == right
 }
 
 impl Default for Document {
@@ -149,6 +240,8 @@ impl Default for Document {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
     use crate::analysis::fixtures;
     use crate::{AnalysisHash, KeyMode, NoteId, Phrase};
@@ -419,5 +512,195 @@ mod tests {
             assert_eq!(doc.key(), Some(a_minor()));
             assert_eq!(doc.auto_pitch(), Some(record()));
         }
+    }
+
+    /// トラック 3 つで、2 番目に `sample_analysis` を持つ。 キーと補正の記録も置く。
+    fn analyzed_document() -> Document {
+        three_tracks()
+            .with_track_analysis(TrackId(2), Some(sample_analysis()))
+            .map(|doc| {
+                doc.with_key(Some(a_minor()))
+                    .with_auto_pitch(Some(record()))
+            })
+            .unwrap_or_default()
+    }
+
+    /// 値は同じで、トラックとフレーズの `Arc` をすべて新しく作った版。
+    fn deep_copy(doc: &Document) -> Document {
+        let tracks: Vec<Arc<Track>> = doc
+            .tracks()
+            .iter()
+            .map(|track| {
+                let mut copy = (**track).clone();
+                if let Some(analysis) = &mut copy.analysis {
+                    analysis.phrases = analysis
+                        .phrases
+                        .iter()
+                        .map(|phrase| Arc::new((**phrase).clone()))
+                        .collect();
+                }
+                Arc::new(copy)
+            })
+            .collect();
+        let mut copy = Document::from_parts(tracks, doc.next_track_id());
+        copy = copy.with_key(doc.key());
+        copy.with_auto_pitch(doc.auto_pitch())
+    }
+
+    /// 2 番目のトラックを `edit` で変えて新しい `Arc` に置いた版 (ほかのトラックの `Arc` は共有する)。
+    fn with_second_track_edited(doc: &Document, edit: impl FnOnce(&mut Track)) -> Document {
+        let mut track = (*doc.tracks()[1]).clone();
+        edit(&mut track);
+        fixtures::expect_some(
+            doc.with_track_replaced(track),
+            "2 番目のトラックを置き換える",
+        )
+    }
+
+    fn phrase_value_comparisons() -> usize {
+        PHRASE_VALUE_COMPARISONS.with(Cell::get)
+    }
+
+    fn reset_phrase_value_comparisons() {
+        PHRASE_VALUE_COMPARISONS.with(|count| count.set(0));
+    }
+
+    /// `same_content` が `==` と同じ結果を返し、向きを入れ替えても変わらないことを確かめる。
+    #[track_caller]
+    fn assert_same_content_matches_eq(left: &Document, right: &Document, expected: bool) {
+        assert_eq!(left == right, expected, "== の結果");
+        assert_eq!(left.same_content(right), expected, "same_content の結果");
+        assert_eq!(right.same_content(left), expected, "逆向きの結果");
+    }
+
+    #[test]
+    fn same_content_is_true_for_the_same_arcs() {
+        let doc = analyzed_document();
+        let shared = doc.clone();
+        assert!(Arc::ptr_eq(&doc.tracks()[1], &shared.tracks()[1]));
+        assert_same_content_matches_eq(&doc, &shared, true);
+        assert_same_content_matches_eq(&doc, &doc, true);
+        assert_same_content_matches_eq(&Document::new(), &Document::new(), true);
+    }
+
+    #[test]
+    fn same_content_is_true_for_different_arcs_with_equal_values() {
+        let doc = analyzed_document();
+        let copy = deep_copy(&doc);
+        assert!(!Arc::ptr_eq(&doc.tracks()[1], &copy.tracks()[1]));
+        assert_same_content_matches_eq(&doc, &copy, true);
+    }
+
+    #[test]
+    fn same_content_is_false_when_a_track_value_differs() {
+        let doc = analyzed_document();
+        let renamed = with_second_track_edited(&doc, |track| track.name = "w".to_string());
+        assert_same_content_matches_eq(&doc, &renamed, false);
+        let louder = with_second_track_edited(&doc, |track| track.volume_db = 3.0);
+        assert_same_content_matches_eq(&doc, &louder, false);
+        let no_analysis = with_second_track_edited(&doc, |track| track.analysis = None);
+        assert_same_content_matches_eq(&doc, &no_analysis, false);
+        let other_frames = with_second_track_edited(&doc, |track| {
+            if let Some(analysis) = &mut track.analysis {
+                analysis.frames = AnalysisHash([0xcd; 32]);
+            }
+        });
+        assert_same_content_matches_eq(&doc, &other_frames, false);
+        let other_next_note = with_second_track_edited(&doc, |track| {
+            if let Some(analysis) = &mut track.analysis {
+                analysis.next_note_id = NoteId(9);
+            }
+        });
+        assert_same_content_matches_eq(&doc, &other_next_note, false);
+    }
+
+    #[test]
+    fn same_content_is_false_when_a_note_value_in_a_phrase_differs() {
+        let doc = analyzed_document();
+        let edited = with_second_track_edited(&doc, |track| {
+            if let Some(analysis) = &mut track.analysis {
+                let mut note = analysis.phrases[1].notes()[0].clone();
+                note.muted = true;
+                let phrase = fixtures::expect_some(Phrase::new(vec![note]), "フレーズ");
+                analysis.phrases[1] = Arc::new(phrase);
+            }
+        });
+        // 1 つ目のフレーズの `Arc` は共有したまま、2 つ目だけが違う。
+        let before = doc.tracks()[1].analysis.as_ref();
+        let after = edited.tracks()[1].analysis.as_ref();
+        assert!(matches!((before, after), (Some(b), Some(a))
+            if Arc::ptr_eq(&b.phrases[0], &a.phrases[0]) && !Arc::ptr_eq(&b.phrases[1], &a.phrases[1])));
+        assert_same_content_matches_eq(&doc, &edited, false);
+    }
+
+    #[test]
+    fn same_content_is_false_when_the_phrase_count_differs() {
+        let doc = analyzed_document();
+        let fewer = with_second_track_edited(&doc, |track| {
+            if let Some(analysis) = &mut track.analysis {
+                analysis.phrases.pop();
+            }
+        });
+        assert_same_content_matches_eq(&doc, &fewer, false);
+    }
+
+    #[test]
+    fn same_content_is_false_when_the_track_count_differs() {
+        let doc = analyzed_document();
+        let more = doc.with_track_added(TrackRole::Karaoke, hash(9), "n".to_string());
+        assert_same_content_matches_eq(&doc, &more, false);
+        let fewer = fixtures::expect_some(doc.with_track_removed(TrackId(3)), "取り除く");
+        assert_same_content_matches_eq(&doc, &fewer, false);
+    }
+
+    #[test]
+    fn same_content_is_false_when_a_top_level_value_differs() {
+        let doc = analyzed_document();
+        assert_same_content_matches_eq(&doc, &doc.with_key(None), false);
+        assert_same_content_matches_eq(&doc, &doc.with_auto_pitch(None), false);
+        let other_next_id = Document::from_parts(doc.tracks().to_vec(), TrackId(9));
+        let same_next_id = Document::from_parts(doc.tracks().to_vec(), doc.next_track_id());
+        assert_same_content_matches_eq(&doc, &other_next_id.with_key(doc.key()), false);
+        assert_same_content_matches_eq(
+            &doc,
+            &same_next_id
+                .with_key(doc.key())
+                .with_auto_pitch(doc.auto_pitch()),
+            true,
+        );
+    }
+
+    #[test]
+    fn same_content_does_not_compare_phrases_of_shared_tracks_or_shared_phrases() {
+        let doc = analyzed_document();
+        // トラックの `Arc` が同じなら、フレーズの値を比べない。
+        reset_phrase_value_comparisons();
+        assert!(doc.same_content(&doc.clone()));
+        assert_eq!(phrase_value_comparisons(), 0);
+        // トラックの `Arc` は違うが、フレーズの `Arc` が同じなら、フレーズの値を比べない。
+        let replaced = with_second_track_edited(&doc, |_| {});
+        assert!(!Arc::ptr_eq(&doc.tracks()[1], &replaced.tracks()[1]));
+        reset_phrase_value_comparisons();
+        assert!(doc.same_content(&replaced));
+        assert_eq!(phrase_value_comparisons(), 0);
+    }
+
+    #[test]
+    fn same_content_compares_only_the_phrases_with_a_different_arc() {
+        let doc = analyzed_document();
+        // フレーズの `Arc` が違えば値で比べる (短絡は等しいときの近道だけ)。
+        let copy = deep_copy(&doc);
+        reset_phrase_value_comparisons();
+        assert!(doc.same_content(&copy));
+        assert_eq!(phrase_value_comparisons(), 2);
+        // 2 つ目だけ別の `Arc` なら、その 1 つだけを比べる。
+        let one_copied = with_second_track_edited(&doc, |track| {
+            if let Some(analysis) = &mut track.analysis {
+                analysis.phrases[1] = Arc::new((*analysis.phrases[1]).clone());
+            }
+        });
+        reset_phrase_value_comparisons();
+        assert!(doc.same_content(&one_copied));
+        assert_eq!(phrase_value_comparisons(), 1);
     }
 }

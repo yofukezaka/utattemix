@@ -610,7 +610,7 @@ impl Session {
         let Some(transaction) = &mut self.transaction else {
             return;
         };
-        if Arc::ptr_eq(&transaction.draft, &next) || *transaction.draft == *next {
+        if Arc::ptr_eq(&transaction.draft, &next) || transaction.draft.same_content(&next) {
             return;
         }
         let old = std::mem::replace(&mut transaction.draft, next);
@@ -631,7 +631,8 @@ impl Session {
         let Some(transaction) = self.transaction.take() else {
             return false;
         };
-        let changed = *transaction.draft != *transaction.base;
+        let changed = !Arc::ptr_eq(&transaction.draft, &transaction.base)
+            && !transaction.draft.same_content(&transaction.base);
         if changed {
             self.history.push(transaction.draft);
         }
@@ -649,7 +650,8 @@ impl Session {
         self.pending_commands.clear();
         self.deferred_events.clear();
         if let Some(transaction) = transaction
-            && *transaction.draft != **self.history.current()
+            && !Arc::ptr_eq(&transaction.draft, self.history.current())
+            && !transaction.draft.same_content(self.history.current())
         {
             let current = Arc::clone(self.history.current());
             let inputs = RenderInputs {

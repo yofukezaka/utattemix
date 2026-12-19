@@ -607,6 +607,69 @@ fn drag_shifts_notes_by_the_net_change_once() {
     assert_eq!(first_note_start(session, T1), 4800);
 }
 
+/// トラックの解析結果のフレーズの `Arc` の列。
+fn phrase_arcs(document: &Document, id: TrackId) -> Vec<Arc<vox_model::Phrase>> {
+    let found = document.tracks().iter().find(|t| t.id == id);
+    let analysis = found.and_then(|track| track.analysis.as_ref());
+    assert!(analysis.is_some());
+    analysis.map(|a| a.phrases.clone()).unwrap_or_default()
+}
+
+#[test]
+fn a_draft_with_new_arcs_and_the_same_values_as_the_base_pushes_nothing_on_commit() {
+    let mut fixture = Fixture::new("equal-arcs");
+    reset_with_analysis(&mut fixture);
+    let session = &mut fixture.session;
+    let base = Arc::clone(session.committed_document());
+
+    assert!(session.begin_transaction());
+    session.update_transaction(set_offset(T1, 100));
+    session.update_transaction(set_offset(T1, 0));
+    // 仮の版のトラックもフレーズも、基の版とは別の `Arc` で、値は同じ
+    assert!(!Arc::ptr_eq(session.document(), &base));
+    assert!(!Arc::ptr_eq(
+        &session.document().tracks()[0],
+        &base.tracks()[0]
+    ));
+    let draft_phrases = phrase_arcs(session.document(), T1);
+    let base_phrases = phrase_arcs(&base, T1);
+    assert!(!draft_phrases.is_empty());
+    for (draft, original) in draft_phrases.iter().zip(&base_phrases) {
+        assert!(!Arc::ptr_eq(draft, original));
+    }
+    assert_eq!(**session.document(), *base);
+
+    assert!(!session.commit_transaction());
+    assert_eq!(session.history_len(), 0);
+    assert_eq!(first_note_start(session, T1), 4800);
+}
+
+#[test]
+fn a_draft_with_a_changed_note_value_is_pushed_on_commit_and_a_discard_returns_to_the_base() {
+    let mut fixture = Fixture::new("changed-notes");
+    reset_with_analysis(&mut fixture);
+    let session = &mut fixture.session;
+
+    assert!(session.begin_transaction());
+    session.update_transaction(set_offset(T1, 100));
+    session.update_transaction(set_offset(T1, 300));
+    assert_eq!(first_note_start(session, T1), 4800 + 300);
+    assert!(session.commit_transaction());
+    assert_eq!(session.history_len(), 1);
+
+    // 破棄すると、表示の版は履歴の現在の版に戻る
+    assert!(session.begin_transaction());
+    session.update_transaction(set_offset(T1, 500));
+    assert_eq!(first_note_start(session, T1), 4800 + 500);
+    session.discard_transaction();
+    assert!(!session.in_transaction());
+    assert!(Arc::ptr_eq(
+        session.document(),
+        session.committed_document()
+    ));
+    assert_eq!(first_note_start(session, T1), 4800 + 300);
+}
+
 #[test]
 fn committed_document_does_not_include_the_draft() {
     let mut fixture = Fixture::new("committed");
