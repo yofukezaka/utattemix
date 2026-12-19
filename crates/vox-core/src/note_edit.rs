@@ -2,7 +2,7 @@
 //!
 //! どの関数も、変わらないフレーズは `Arc` を共有したまま返す。 結果が元と変わらないときは `None`。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use vox_model::{
@@ -11,7 +11,7 @@ use vox_model::{
 };
 
 use crate::analysis_result::base_timing;
-use crate::command::NOTE_CENTER_RANGE_CENTS;
+use crate::command::{NOTE_CENTER_RANGE_CENTS, count_note_id_visit};
 
 /// 音符 `note` を元音源時刻 `at` で 2 つに分けた解析結果。
 ///
@@ -261,7 +261,7 @@ fn rebuild_curve(spans: Vec<CurvePoints>, src: SourceRange) -> Option<Option<Cur
 /// 列が複数のフレーズにまたがるとき、またがったフレーズは 1 つになる。
 pub(crate) fn merge_notes(
     analysis: &VocalAnalysis,
-    notes: &[NoteId],
+    notes: &HashSet<NoteId>,
     timebase: TrackTimebase,
 ) -> Option<VocalAnalysis> {
     // フレーズの番号付きで、全音符を元音源時刻の順に並べる
@@ -273,7 +273,10 @@ pub(crate) fn merge_notes(
             phrase.notes().iter().map(move |note| (phrase_index, note))
         })
         .collect();
-    let selected = |note: &Note| notes.contains(&note.id) && note.timing.manual.is_none();
+    let selected = |note: &Note| {
+        count_note_id_visit();
+        notes.contains(&note.id) && note.timing.manual.is_none()
+    };
 
     // 2 つ以上の音符の列を `flat` の範囲で集める
     let mut runs: Vec<(usize, usize)> = Vec::new();
@@ -381,7 +384,7 @@ fn merged_note(members: &[&Note], timebase: TrackTimebase) -> Note {
 /// 変わる音符がなければ `None`。 変わらないフレーズは `Arc` を共有する。
 pub(crate) fn set_notes_muted(
     analysis: &VocalAnalysis,
-    notes: &[NoteId],
+    notes: &HashSet<NoteId>,
     muted: bool,
 ) -> Option<VocalAnalysis> {
     let mut changed = false;
@@ -389,7 +392,10 @@ pub(crate) fn set_notes_muted(
         .phrases
         .iter()
         .map(|phrase| {
-            let differs = |note: &Note| notes.contains(&note.id) && note.muted != muted;
+            let differs = |note: &Note| {
+                count_note_id_visit();
+                notes.contains(&note.id) && note.muted != muted
+            };
             if !phrase.notes().iter().any(differs) {
                 return Some(Arc::clone(phrase));
             }
@@ -522,7 +528,11 @@ mod tests {
         let mut second = note(2, 1000, 4000);
         second.confidence = 0.6;
         let analysis = analysis_of(vec![first, second], 3);
-        let merged = merge_notes(&analysis, &[NoteId(1), NoteId(2)], timebase());
+        let merged = merge_notes(
+            &analysis,
+            &HashSet::from([NoteId(1), NoteId(2)]),
+            timebase(),
+        );
         assert!(merged.is_some());
         let notes = merged.unwrap().phrases[0].notes().to_vec();
         assert_eq!(notes.len(), 1);
@@ -540,12 +550,15 @@ mod tests {
         let other = Phrase::new(vec![note(3, 100_000, 100_100)]);
         assert!(other.is_some());
         analysis.phrases.push(Arc::new(other.unwrap()));
-        let muted = set_notes_muted(&analysis, &[NoteId(1)], true);
+        let muted = set_notes_muted(&analysis, &HashSet::from([NoteId(1)]), true);
         assert!(muted.is_some());
         let muted = muted.unwrap();
         assert!(!Arc::ptr_eq(&analysis.phrases[0], &muted.phrases[0]));
         assert!(Arc::ptr_eq(&analysis.phrases[1], &muted.phrases[1]));
-        assert_eq!(set_notes_muted(&muted, &[NoteId(1)], true), None);
+        assert_eq!(
+            set_notes_muted(&muted, &HashSet::from([NoteId(1)]), true),
+            None
+        );
     }
 
     #[test]
