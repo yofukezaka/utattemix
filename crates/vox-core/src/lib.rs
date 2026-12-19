@@ -28,6 +28,8 @@ mod compare_tests;
 pub mod dev;
 mod history;
 #[cfg(test)]
+mod history_growth;
+#[cfg(test)]
 mod history_tests;
 mod job;
 #[cfg(test)]

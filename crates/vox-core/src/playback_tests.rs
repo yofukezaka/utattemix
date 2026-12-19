@@ -154,10 +154,10 @@ impl Rig {
 
     /// コールバックを `frames` フレーム呼び、左を返す。 コールバックの中の確保・解放があれば失敗する。
     fn read(&self, frames: usize) -> Vec<f32> {
-        let before = assert_no_alloc::violation_count();
+        let before = crate::test_support::alloc_violation_count();
         let out = self.fake.callback(frames).expect("ストリームを開いている");
         assert_eq!(
-            assert_no_alloc::violation_count(),
+            crate::test_support::alloc_violation_count(),
             before,
             "コールバックが確保・解放した"
         );
@@ -166,10 +166,10 @@ impl Rig {
 
     /// コールバックを `frames` フレーム呼び、(左, 右) を返す。 コールバックの中の確保・解放があれば失敗する。
     fn read_stereo(&self, frames: usize) -> (Vec<f32>, Vec<f32>) {
-        let before = assert_no_alloc::violation_count();
+        let before = crate::test_support::alloc_violation_count();
         let out = self.fake.callback(frames).expect("ストリームを開いている");
         assert_eq!(
-            assert_no_alloc::violation_count(),
+            crate::test_support::alloc_violation_count(),
             before,
             "コールバックが確保・解放した"
         );
