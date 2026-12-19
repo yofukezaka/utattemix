@@ -56,7 +56,7 @@ pub fn plan_segments(
     segments
 }
 
-/// 手で直した値を持ち、範囲が空でないすべてのフレーズの (番号, レンダリングの範囲)。 `plan_segments` が
+/// 音を作り直す編集値 (`has_render_edit`) を持つ音符を含み、範囲が空でないすべてのフレーズの (番号, レンダリングの範囲)。 `plan_segments` が
 /// `Render` にするフレーズと範囲の列と同じで、範囲の規則 (`candidate_range` と `cursor` の引き継ぎ) を共有する。
 /// `plan_segments` と違い、前提 (フレーズが元音源時刻の順で重ならない) を `debug_assert!` で確かめない
 /// (表示の経路で、デバッグビルドだけ panic させないため)。
@@ -70,7 +70,7 @@ pub fn phrase_render_ranges(
         .collect()
 }
 
-/// 手で直した値を持ち、範囲が空でないフレーズの (番号, 始まり, 終わり) を順に返す。 `cursor` (それまでの
+/// 音を作り直す編集値 (`has_render_edit`) を持つ音符を含み、範囲が空でないフレーズの (番号, 始まり, 終わり) を順に返す。 `cursor` (それまでの
 /// 計画の終わり) を引き継いで、範囲の始まりをそれ以上に保つ。
 fn render_ranges(
     phrases: &[Arc<Phrase>],
@@ -95,7 +95,7 @@ fn render_ranges(
 }
 
 /// `phrases[index]` のレンダリングの範囲 (のりしろを含む)。 `plan_segments` が `Render` にする範囲と同じ値を返す。
-/// `index` のフレーズが手で直した値を持たなくても、持つとみなして範囲を求める。 範囲が空になるときは空の範囲、
+/// `index` のフレーズが音を作り直す編集値を持つ音符を含まなくても、含むとみなして範囲を求める。 範囲が空になるときは空の範囲、
 /// `index` が `phrases` の外のときは `[0, 0)` を返す。
 pub fn phrase_render_range(
     phrases: &[Arc<Phrase>],
@@ -106,7 +106,7 @@ pub fn phrase_render_range(
     if index >= phrases.len() {
         return span(0, 0);
     }
-    // `plan_segments` と同じく、手で直した値を持つ前のフレーズの終わりまでを使い済みとして数える
+    // `plan_segments` と同じく、音を作り直す編集値を持つ音符を含む前のフレーズの終わりまでを使い済みとして数える
     let cursor = render_ranges(phrases, source_frames, sample_rate)
         .take_while(|&(previous, _, _)| previous < index)
         .last()
@@ -698,7 +698,7 @@ mod tests {
                 ],
                 vec![(0, range(99_040, 110_960))],
             ),
-            // 手で直した値を持たないフレーズが間にある
+            // 音を作り直す編集値を持つ音符を含まないフレーズが間にある
             (
                 vec![
                     phrase(vec![edited(100_000, 110_000)]),
