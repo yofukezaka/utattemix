@@ -1107,7 +1107,7 @@ mod tests {
         assert_curve(
             &curve,
             &[
-                // 区間の内側の端の 3 フレームにつなぎが入る。 つなぎの窓は 6480..7920
+                // 区間の内側の端の 3 フレームにつなぎが入る。 つなぎの区間は 6480..7920
                 (26, 200.0),
                 (27, 200.0),
                 (28, 500.0 / 3.0),
@@ -1126,7 +1126,7 @@ mod tests {
 
     #[test]
     fn cd7_inner_ramp_continues_across_an_unvoiced_frame() {
-        // 範囲の最後のサンプルは 7920 (フレーム 33)。 つなぎの窓は 6480..7920 で、区間の内側の端にかかる。
+        // 範囲の最後のサンプルは 7920 (フレーム 33)。 つなぎの区間は 6480..7920 で、区間の内側の端にかかる。
         // 区間の中のフレーム 29 が有声でない。 内側のつなぎは有声でないフレームで打ち切らず、重みだけで決める
         // (そのフレームは f047 の値 0 のまま、その先のフレーム 30 のつなぎは続く)
         let hole = frames_with_unvoiced(100, 0..100, 29..30, 0..100, |_| (6000.0, 0.0));
@@ -1191,7 +1191,7 @@ mod tests {
                 (35, 100.0 / 3.0),
                 (36, 0.0),
                 (37, 0.0),
-                // 2 つ目の区間の始まりのつなぎ (窓は 8880..10320)
+                // 2 つ目の区間の始まりのつなぎ (つなぎの区間は 8880..10320)
                 (38, -50.0 / 3.0),
                 (40, -50.0),
                 (42, -250.0 / 3.0),
@@ -1248,22 +1248,22 @@ mod tests {
 
     #[test]
     fn cd14_moved_continuous_span_blends_center_within_50ms() {
-        // 後ろの音符の中心だけ +200。 境は 12000 (フレーム 50)、窓は 9600..14400 (フレーム 40..60)
+        // 後ろの音符の中心だけ +200。 境は 12000 (フレーム 50)、つなぎの区間は 9600..14400 (フレーム 40..60)
         let frames = frames(120, 0..120, 0..120);
         let curve = pitch_shift_curve_in(&split_span_phrase(Some(6200.0)), &frames, whole(&frames));
         assert_curve(
             &curve,
             &[
-                // 窓の外 (前): 前の音符の中心 + 相対値
+                // つなぎの区間の外 (前): 前の音符の中心 + 相対値
                 (39, 114.0),
-                // 窓の中
+                // つなぎの区間の中
                 (40, 120.0),
                 (45, 140.0),
                 (49, 156.0),
                 (50, 160.0),
                 (55, 180.0),
                 (60, 200.0),
-                // 窓の外 (後ろ): 後ろの音符の中心の有効値 + 相対値
+                // つなぎの区間の外 (後ろ): 後ろの音符の中心の有効値 + 相対値
                 (61, 200.0 - 6.0),
                 (65, 170.0),
                 (70, 140.0),
@@ -1284,7 +1284,7 @@ mod tests {
         assert_curve(
             &curve,
             &[
-                // つなぎの窓は 8160..9600。 区間の内側の端の 5 フレームと、区間の外の 1 フレームに入る
+                // つなぎの区間は 8160..9600。 区間の内側の端の 5 フレームと、区間の外の 1 フレームに入る
                 (30, 200.0),
                 (34, 200.0),
                 (35, 500.0 / 3.0),
@@ -1345,11 +1345,11 @@ mod tests {
             note(2400, 5400),
             &[&[(4800, 200.0), (5040, 200.0)]],
         )]);
-        // 範囲は配列より先まである (つなぎの窓が配列の終わりを越える)
+        // 範囲は配列より先まである (つなぎの区間が配列の終わりを越える)
         let curve = pitch_shift_curve_in(&near_end, &frames, source_range(0, 100_000));
         assert_eq!(curve.len(), 24);
         assert_curve(&curve, &[(21, 200.0), (22, 500.0 / 3.0), (23, 400.0 / 3.0)]);
-        // 配列の始まりに近い区間 (フレーム 2 と 3)。 始まりのつなぎの窓は範囲の始まりで止まる
+        // 配列の始まりに近い区間 (フレーム 2 と 3)。 始まりのつなぎの区間は範囲の始まりで止まる
         let near_start = phrase(vec![drawn(note(0, 2400), &[&[(480, 200.0), (720, 200.0)]])]);
         let curve = pitch_shift_curve_in(&near_start, &frames, whole(&frames));
         assert_eq!(curve.len(), 24);
@@ -1358,9 +1358,9 @@ mod tests {
 
     #[test]
     fn cd7_short_span_near_the_range_end_weights_the_frames_before_it_by_the_smaller_weight() {
-        // 区間はフレーム 20 と 21。 範囲の最後のサンプルは 5760 (フレーム 24)。 終わりのつなぎの窓 (4320..5760) は
+        // 区間はフレーム 20 と 21。 範囲の最後のサンプルは 5760 (フレーム 24)。 終わりのつなぎの区間 (4320..5760) は
         // 区間の始まりより前に出る。 区間の手前のフレームの重みは、始まりのつなぎの重みと終わりのつなぎの重みの小さい方。
-        // 始まりの窓は 3360..4800。 フレーム 19 (4560) は 2 つの重みがどちらも 5/6 で等しく、フレーム 20 からは終わりの重みが小さい
+        // 始まりのつなぎの区間は 3360..4800。 フレーム 19 (4560) は 2 つの重みがどちらも 5/6 で等しく、フレーム 20 からは終わりの重みが小さい
         let frames = flat_frames();
         let phrase = phrase(vec![drawn(
             note(2400, 12000),
@@ -1384,8 +1384,8 @@ mod tests {
 
     #[test]
     fn cd7_short_span_at_the_range_start_uses_the_smaller_of_the_two_weights() {
-        // 区間はフレーム 20 と 21 (4800..5040、+200)。 範囲は 4800 から。 始まりのつなぎの窓は 4800..6240、
-        // 終わりのつなぎの窓は 5040 の 30 ms 先の 6480 までで、重なる。 重みは 2 つの小さい方
+        // 区間はフレーム 20 と 21 (4800..5040、+200)。 範囲は 4800 から。 始まりのつなぎの区間は 4800..6240、
+        // 終わりのつなぎの区間は 5040 の 30 ms 先の 6480 までで、重なる。 重みは 2 つの小さい方
         let frames = flat_frames();
         let phrase = phrase(vec![drawn(
             note(2400, 12000),
@@ -1464,7 +1464,7 @@ mod tests {
     #[test]
     fn cd14_blend_width_is_limited_to_half_of_the_shorter_note() {
         // 音符 A は 2400..5280 (2880 サンプル)、B は 5280..21600。 中心は A が 6000、B が 6200。
-        // 幅は min(50 ms = 2400, A の半分 = 1440, B の半分) = 1440 で、窓は 3840..6720 (フレーム 16..28)
+        // 幅は min(50 ms = 2400, A の半分 = 1440, B の半分) = 1440 で、つなぎの区間は 3840..6720 (フレーム 16..28)
         let first = drawn(note(2400, 5280), &[&[(3600, 0.0), (5279, 0.0)]]);
         let mut second = with_center(
             drawn(note(5280, 21600), &[&[(5280, 0.0), (9600, 0.0)]]),
@@ -1491,7 +1491,7 @@ mod tests {
     #[test]
     fn cd14_blend_width_is_limited_to_half_of_a_short_next_note() {
         // 音符 A は 2400..13920 (11520 サンプル)、B は 13920..16800 (2880 サンプル)。 中心は A が 6000、B が 6200。
-        // 幅は min(50 ms = 2400, A の半分 = 5760, B の半分 = 1440) = 1440 で、窓は 12480..15360 (フレーム 52..64)
+        // 幅は min(50 ms = 2400, A の半分 = 5760, B の半分 = 1440) = 1440 で、つなぎの区間は 12480..15360 (フレーム 52..64)
         let first = drawn(note(2400, 13920), &[&[(3600, 0.0), (13919, 0.0)]]);
         let mut second = with_center(
             drawn(note(13920, 16800), &[&[(13920, 0.0), (16560, 0.0)]]),
@@ -1564,6 +1564,7 @@ mod tests {
             pitch_shift_curve_in(&plain, &frames, range)
         );
     }
+
     // ---- f088: フレームの窓で計算する。 変更の前の実装 (`reference_curve`) とビット単位で比べる ----
 
     /// 描いたカーブ (区間 2 つ以上)・音符の境のつなぎ・有声でないフレームを含む、F0 が揺れるフレーム。
@@ -1633,7 +1634,7 @@ mod tests {
         value.map(|cents| cents.0.to_bits())
     }
 
-    /// `target_pitch_curve_window` と核の値が、参照の全体の長さの結果の同じフレームとビット単位で同じ。
+    /// `target_pitch_curve_window`・核・全体の長さの `pitch_shift_curve_in` の値が、参照の全体の長さの結果の同じフレームとビット単位で同じ。
     fn assert_window_matches_reference(
         phrase: &Phrase,
         frames: &AnalysisFrames,
@@ -1650,6 +1651,16 @@ mod tests {
             let frame = start + offset;
             let expected = frames.f0()[frame].map(|f0| Cents(f0.0 + reference[frame]));
             assert_eq!(bits(*value), bits(expected), "{range:?} frame {frame}");
+        }
+        // 全体の長さの `pitch_shift_curve_in` (レンダラーが使う。 窓を全体にして核を通る) も参照と同じ
+        let whole = pitch_shift_curve_in(phrase, frames, range);
+        assert_eq!(whole.len(), reference.len(), "{range:?}");
+        for (frame, (actual, expected)) in whole.iter().zip(&reference).enumerate() {
+            assert_eq!(
+                actual.to_bits(),
+                expected.to_bits(),
+                "{range:?} whole frame {frame}"
+            );
         }
         let core = pitch_shift_curve_window(phrase, frames, range, start..end);
         assert_eq!(core.len(), end - start);

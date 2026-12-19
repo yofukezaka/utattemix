@@ -1009,7 +1009,7 @@ fn curve_cents(
 }
 
 /// `curve_cents` の計算。 レンダリングの範囲の列を求める `ranges` は 1 回だけ呼び (`FnOnce`)、目標を計算する
-/// `compute` は、範囲が表示 `first..=last` に入るフレーズ (編集値を持つもの) だけに呼ぶ。
+/// `compute` は、`ranges` が返すフレーズのうち、範囲が表示 `first..=last` に入るものだけに呼ぶ。
 fn curve_cents_with(
     analysis: &AnalysisView<'_>,
     frames: &AnalysisFrames,
@@ -1029,10 +1029,6 @@ fn curve_cents_with(
         analysis.timebase.sample_rate(),
     ) {
         let phrase = &phrases[index];
-        // 手で直した値は持つが、音を作り直す編集値のないフレーズ (開始位置だけを直したものなど) は F0 のまま
-        if !phrase.notes().iter().any(Note::has_render_edit) {
-            continue;
-        }
         // 表示に写すフレームの範囲 (`first_frame..end_frame`)。 レンダリングの範囲 (のりしろを含む) と同じ範囲で、
         // フレーズの音符の外ののりしろでも、レンダリングと同じつなぎを表示する
         let (first_frame, end_frame) = (to_frame(range.start), to_frame(range.end));
@@ -1432,6 +1428,7 @@ mod tests {
         assert_eq!(hovered_note(&rects, Pos2::new(170.0, 53.0)), None);
         assert_eq!(hovered_note(&[], Pos2::new(130.0, 40.0)), None);
     }
+
     /// 48000 Hz、ホップ 240、`len` フレームの全フレーム有声の解析のフレーム。 F0 は `f0_of(フレーム番号)` セント、ドリフトは 0。
     fn voiced_frames(len: usize, f0_of: impl Fn(usize) -> f64) -> AnalysisFrames {
         AnalysisFrames::new(
@@ -1558,8 +1555,9 @@ mod tests {
     }
 
     #[test]
-    fn curve_cents_computes_only_phrases_with_a_render_edit() {
-        // 手で直した値は持つが、音を作り直す編集値のない (開始位置だけを直した) フレーズは、表示に入っても計算しない
+    fn curve_cents_does_not_compute_phrases_outside_the_range_list() {
+        // 範囲の列に入らないフレーズ (手で直した値は持つが、音を作り直す編集値のない、開始位置だけを直したフレーズ) は、
+        // 表示に入っても計算しない
         let mut timing_only = edited_note(1, 300_000, 310_000);
         timing_only.center.manual = None;
         timing_only.timing.manual = Some(OutputSpan {
@@ -1574,6 +1572,8 @@ mod tests {
     }
 
     /// 変更の前の `curve_cents` と同じ計算 (フレーズごとに `phrase_render_range` と全体の長さの目標を求める)。
+    /// 本番の 2 つの経路 (フレーズごとの範囲と全体の長さ / 範囲の列と窓) の差分を確かめるための比較対象で、
+    /// 範囲の規則と核の退行は vox-render の `plan.rs`・`target.rs` のテストが確かめる。
     fn reference_curve_cents(
         analysis: &AnalysisView<'_>,
         frames: &AnalysisFrames,
