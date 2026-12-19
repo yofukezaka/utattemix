@@ -451,10 +451,11 @@ fn decode_cancelling_at(
     (result, sink)
 }
 
+/// M11 (f025 の C9 に合わせて取り下げた「判定の読み取りでキャンセルする」を、「呼ばない」に変えたもの):
+/// MP3 の判定は `check_cancel` を呼ばない。 1 回目で `Err(Cancelled)` を返す受け手でも、呼ばれず、読み込みは成功する。
+/// 先頭の ID3v2 が元ファイルの読み取りの窓 (65,536 バイト) を超えて、判定の読み取りが 2 回以上になる MP3 でも同じ。
 #[test]
-fn m11_cancel_during_the_header_check_is_cancelled() {
-    // 1 つ目は小さな MP3。 2 つ目は、先頭の ID3v2 が元ファイルの読み取りの窓 (65,536 バイト) を超えるため、
-    // 判定の読み取りが 2 回以上になる MP3
+fn m11_the_header_check_does_not_call_check_cancel() {
     let small = info20().bytes;
     let large = build_mp3(&Mp3Spec {
         tag: TagSpec::info(20),
@@ -467,21 +468,12 @@ fn m11_cancel_during_the_header_check_is_cancelled() {
     })
     .bytes;
 
-    for (label, bytes, cancel_ats) in [("small", &small, vec![1]), ("large", &large, vec![1, 2])] {
-        for cancel_at in cancel_ats {
-            let (result, sink) = decode_cancelling_at(bytes, cancel_at);
+    for (label, bytes) in [("small", &small), ("large", &large)] {
+        let (result, sink) = decode_cancelling_at(bytes, 1);
 
-            assert!(
-                matches!(result, Err(DecodeError::Sink(SinkError::Cancelled))),
-                "{label}: cancel_at = {cancel_at}: {result:?}"
-            );
-            assert_eq!(
-                sink.check_calls, cancel_at,
-                "{label}: cancel_at = {cancel_at}"
-            );
-            assert_eq!(sink.format_calls, 0, "{label}: cancel_at = {cancel_at}");
-            assert_eq!(sink.sample_calls, 0, "{label}: cancel_at = {cancel_at}");
-        }
+        assert!(result.is_ok(), "{label}: {result:?}");
+        assert_eq!(sink.check_calls, 0, "{label}");
+        assert_eq!(sink.format_calls, 1, "{label}");
     }
 }
 

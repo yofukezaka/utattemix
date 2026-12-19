@@ -494,11 +494,10 @@ fn decode_counting_checks(path: &Path) -> (AudioFormat, CheckCountingSink) {
     (format, sink)
 }
 
-/// C9: probe が MP3 と判定する入力は、Ogg の走査をしない。 `check_cancel` は総フレーム数のヘッダーの判定 (f092) が元ファイルを
-/// 読む前だけに呼び、小さなファイル (読み取りの窓 65,536 バイトに収まる) では 1 回。 結果は今と同じ (X2 と同じ期待値)。
+/// C9: probe が MP3 と判定する入力は、走査をしないため `check_cancel` を 1 回も呼ばず、結果は今と同じ (X2 と同じ期待値)。
 #[test]
 #[ignore = "ffmpeg が必要"]
-fn c9_mp3_from_ffmpeg_calls_check_cancel_only_for_the_header_check() {
+fn c9_mp3_from_ffmpeg_does_not_call_check_cancel() {
     let dir = TempDir::new("c9-mp3");
     let wav = dir.path("in.wav");
     fs::write(&wav, x2_input_wav()).expect("書ける");
@@ -507,7 +506,7 @@ fn c9_mp3_from_ffmpeg_calls_check_cancel_only_for_the_header_check() {
 
     let (format, sink) = decode_counting_checks(&mp3);
 
-    assert_eq!(sink.check_calls, 1);
+    assert_eq!(sink.check_calls, 0);
     assert_eq!(
         format,
         AudioFormat {

@@ -230,7 +230,7 @@ fn scan_verdict(
 /// probe がコンテナを MP3 と判定したときは、デコードの前に最初のフレームの総フレーム数のヘッダー (Xing/Info・VBRI) を
 /// 元ファイルから判定し、読み位置を戻して probe をやり直す。 ヘッダーがあり、`Track::num_frames` と食い違わないときだけ、
 /// パケットを返し終えた時点で、読み込まれた長さがヘッダーの長さより 1152 サンプルを超えて短ければ `Corrupt` を返す。
-/// 判定の途中でキャンセルが要求されたら (`sink.check_cancel` が `Err`)、`DecodeError::Sink` で返す。
+/// この判定では `sink.check_cancel` を呼ばない (f025 の C9: MP3 では `check_cancel` を呼ばない)。
 /// 対応しない形式、対応しないコーデック、チャンネル数 0 は、`sink.format` を呼ぶ前に `Unsupported` を返す。
 pub(crate) fn decode_symphonia(
     src: &mut dyn ReadSeek,
@@ -267,7 +267,9 @@ pub(crate) fn decode_symphonia(
             return Err(DecodeError::Corrupt);
         }
         if is_mp3 {
-            frame_count_header = read_frame_count_header(src, start, &mut || sink.check_cancel())?;
+            // f025 の C9: probe が MP3 と判定する入力では `check_cancel` を呼ばない。 判定の読み取りは先頭の
+            // フレームまでの短い範囲なので、何もしない確かめを渡す
+            frame_count_header = read_frame_count_header(src, start, &mut || Ok(()))?;
         }
         src.seek(SeekFrom::Start(start))?;
         let (reprobed, new_state) = open_format(&mut *src, len, start);
