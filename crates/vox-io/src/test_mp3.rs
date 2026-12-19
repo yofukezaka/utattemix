@@ -1,12 +1,13 @@
 //! テスト用の MP3 のバイト列を作る補助関数。
 //!
 //! フレームはサイド情報と本体をすべて 0 にした無音のフレーム (symphonia はエラーにせずデコードする)。
-//! CRC なし・パディングなしで、フレームの長さは 1 つの種類 (`FrameKind`) の中で一定にする。
+//! CRC なしで、パディングは既定でなし。 `Mp3Spec::padded` を立てると、すべてのフレームが 1 バイト長くなる。
+//! フレームの長さは、1 つの種類 (`FrameKind`) と `padded` の組の中で一定にする。
 //! 最初のフレームにタグ (Xing/Info・VBRI) を置け、先頭に ID3v2 の形のバイト列を置ける。
 
 use std::ops::Range;
 
-/// フレームヘッダーの値の組。 すべてモノラル・Layer III・CRC なし・パディングなし。
+/// フレームヘッダーの値の組。 すべてモノラル・Layer III・CRC なし。 パディングは既定でなし (`header_padded` で立てる)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FrameKind {
     /// MPEG-1、44100 Hz、128 kbps。 フレームの長さ 417 バイト、1 フレーム 1152 サンプル。

@@ -20,6 +20,7 @@ use symphonia::core::meta::MetadataOptions;
 
 use crate::decode::{AudioFormat, DecodeSink, ReadSeek};
 use crate::error::DecodeError;
+use crate::mp3_header::{FrameCountHeader, expected_length, read_frame_count_header};
 use crate::ogg_scan::{OggVerdict, ScanError, scan_ogg_pages_checked};
 
 /// 読み取りの状態。 `Source` と呼び出し側で共有する。
@@ -124,6 +125,10 @@ fn map_decode_error(state: &SharedState) -> DecodeError {
     }
 }
 
+/// MP3 の、ヘッダーの長さより読み込まれた長さが短くてもよい上限 (サンプル数)。
+/// 差がこれを超えると `Corrupt`。 1152 は MPEG のバージョン (1 フレームのサンプル数) によらず固定する。
+const MAX_MP3_SHORTFALL_FRAMES: u64 = 1152;
+
 /// FLAC のデコードの途中と終わりの判定。 パケットの時刻の連続性と、デコードした総フレーム数を確かめる。
 ///
 /// 欠けたフレームは時刻の飛びとして、末尾の切れは総フレーム数の不足として見える。
@@ -221,6 +226,11 @@ fn scan_verdict(
 /// 壊れていれば `Corrupt` を返す (コンテナとコーデックの組の確かめと `sink.format` より前)。
 /// 走査の途中でキャンセルが要求されたら (`sink.check_cancel` が `Err`)、`DecodeError::Sink` で返す。
 /// probe が Ogg 以外 (FLAC・MP3) と判定したときは走査しない。
+///
+/// probe がコンテナを MP3 と判定したときは、デコードの前に最初のフレームの総フレーム数のヘッダー (Xing/Info・VBRI) を
+/// 元ファイルから判定し、読み位置を戻して probe をやり直す。 ヘッダーがあり、`Track::num_frames` と食い違わないときだけ、
+/// パケットを返し終えた時点で、読み込まれた長さがヘッダーの長さより 1152 サンプルを超えて短ければ `Corrupt` を返す。
+/// 判定の途中でキャンセルが要求されたら (`sink.check_cancel` が `Err`)、`DecodeError::Sink` で返す。
 /// 対応しない形式、対応しないコーデック、チャンネル数 0 は、`sink.format` を呼ぶ前に `Unsupported` を返す。
 pub(crate) fn decode_symphonia(
     src: &mut dyn ReadSeek,
@@ -246,11 +256,18 @@ pub(crate) fn decode_symphonia(
             OggVerdict::Intact => Err(mapped),
         };
     }
-    let mut format = if is_ogg {
-        // 走査のために入力の借用を手放し、壊れていなければ新しい読み取りの状態で probe をやり直す
+    let is_mp3 = format
+        .as_ref()
+        .is_some_and(|f| f.format_info().format == FORMAT_ID_MP3);
+    let mut frame_count_header = FrameCountHeader::Undeterminable;
+    let mut format = if is_ogg || is_mp3 {
+        // 走査と判定のために入力の借用を手放し、壊れていなければ新しい読み取りの状態で probe をやり直す
         drop(format);
-        if scan_verdict(src, sink)? == OggVerdict::Corrupt {
+        if is_ogg && scan_verdict(src, sink)? == OggVerdict::Corrupt {
             return Err(DecodeError::Corrupt);
+        }
+        if is_mp3 {
+            frame_count_header = read_frame_count_header(src, start, &mut || sink.check_cancel())?;
         }
         src.seek(SeekFrom::Start(start))?;
         let (reprobed, new_state) = open_format(&mut *src, len, start);
@@ -267,6 +284,17 @@ pub(crate) fn decode_symphonia(
         .ok_or(DecodeError::Unsupported)?;
     let track_id = track.id;
     let expected_frames = track.num_frames;
+    // MP3 は、総フレーム数のヘッダーがあり `Track::num_frames` と食い違わないときだけ、長さを比べる
+    let mp3_expected_frames = if container == FORMAT_ID_MP3 {
+        expected_length(
+            &frame_count_header,
+            track.num_frames,
+            track.delay,
+            track.padding,
+        )
+    } else {
+        None
+    };
     let params = track
         .codec_params
         .as_ref()
@@ -301,6 +329,8 @@ pub(crate) fn decode_symphonia(
 
     // FLAC のときだけ、時刻の連続性と総フレーム数を確かめる
     let mut flac_check = (container == FORMAT_ID_FLAC).then(|| FlacCheck::new(expected_frames));
+    // gapless のトリムの後にデコーダーが出したフレーム数 (MP3 の長さの比較に使う)
+    let mut decoded_frames: u64 = 0;
     let mut interleaved: Vec<f32> = Vec::new();
     let mut reported: u64 = 0;
     loop {
@@ -328,6 +358,7 @@ pub(crate) fn decode_symphonia(
         if let Some(check) = flac_check.as_mut() {
             check.add_decoded(sample_count, channel_count);
         }
+        decoded_frames += (sample_count / channel_count) as u64;
         if sample_count == 0 {
             continue;
         }
@@ -339,6 +370,11 @@ pub(crate) fn decode_symphonia(
     }
     if let Some(check) = &flac_check {
         check.finish()?;
+    }
+    if let Some(expected) = mp3_expected_frames
+        && expected.saturating_sub(decoded_frames) > MAX_MP3_SHORTFALL_FRAMES
+    {
+        return Err(DecodeError::Corrupt);
     }
     Ok(audio_format)
 }

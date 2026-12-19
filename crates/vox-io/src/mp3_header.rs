@@ -13,9 +13,6 @@
 //!
 //! 読み位置は戻さない (呼び出し側が戻す)。 ファイル全体をメモリに載せない (持つのは固定長の読み取りの窓と、1 フレーム)。
 
-// 判定は `symphonia_decoder` から使う (f092 の Task 2)。 使い始めるまでの間は未使用の警告を出さない
-#![allow(dead_code)]
-
 use std::io::{ErrorKind, SeekFrom};
 
 use crate::decode::ReadSeek;
@@ -96,6 +93,24 @@ pub(crate) fn read_frame_count_header(
         return Ok(FrameCountHeader::Undeterminable);
     };
     Ok(classify_first_frame(&header, &frame))
+}
+
+/// 読み込まれた長さと比べる、ヘッダーの長さ (`Track::num_frames`)。 比べないときは `None`。
+///
+/// 判定が `Present` で、タグのフレーム数が `num_frames` と食い違わない (`HeaderFrames::agrees_with`) ときだけ
+/// `Some(num_frames)`。 `Absent`・`Undeterminable`・食い違う `Present` は `None` (symphonia の見積もりの長さは信用しない)。
+pub(crate) fn expected_length(
+    header: &FrameCountHeader,
+    num_frames: Option<u64>,
+    delay: Option<u32>,
+    padding: Option<u32>,
+) -> Option<u64> {
+    match header {
+        FrameCountHeader::Present(frames) if frames.agrees_with(num_frames, delay, padding) => {
+            num_frames
+        }
+        _ => None,
+    }
 }
 
 // ---- 元ファイルの読み取り ----
@@ -503,7 +518,7 @@ fn sync_frame(window: &mut SourceWindow<'_>, pos: u64) -> Result<Option<(u32, u6
 /// 次のヘッダーの語が読めない (ファイルの終わり) ときは確かめずに受け入れる。
 ///
 /// この段は symphonia と同じく読む範囲に上限がない (不合格のフレームの 2 バイト目から探し直し続ける)。
-/// 止まるのはファイルの終わりかキャンセル (`SourceWindow` が塊を読む前に確かめる) のときだけ。
+/// 止まるのはファイルの終わり、キャンセル (`SourceWindow` が塊を読む前に確かめる)、読み取りのエラー (`DecodeError::Io`) のときだけ。
 fn read_first_frame_strict(
     window: &mut SourceWindow<'_>,
     mut pos: u64,

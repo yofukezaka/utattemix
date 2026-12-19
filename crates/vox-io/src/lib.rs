@@ -17,6 +17,8 @@ mod instance_lock;
 mod load;
 #[cfg(test)]
 mod load_tests;
+#[cfg(test)]
+mod mp3_corrupt_tests;
 mod mp3_header;
 #[cfg(test)]
 mod mp3_header_tests;
