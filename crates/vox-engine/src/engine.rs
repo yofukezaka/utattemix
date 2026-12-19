@@ -24,7 +24,7 @@ use crate::mixer::{Mixer, SwitchView};
 use crate::prefetch::{PrefetchState, PrefetchTrigger, Prefetcher};
 use crate::queues::{EngineError, EngineMessage, ErrorSender};
 use crate::reclaim::{ReclaimControl, ReclaimSender, Reclaimed};
-use crate::resample::{ResamplerBank, ResamplerDelivery, decode_spare_wanted};
+use crate::resample::{ResamplerBank, ResamplerDelivery, ResamplerReuse, decode_spare_wanted};
 use crate::snapshot::{PlaybackSnapshot, StreamLayer, crossfade_frames};
 use crate::transport::{Transport, TransportCommand, TransportState};
 
@@ -69,6 +69,9 @@ pub(crate) struct Shared {
     spare_count: AtomicUsize,
     /// 予備の補充が要るトラックの識別子 + 1 (不要な要素は 0)。 コールバックのたびに書き直す。
     spare_wanted: Box<[AtomicU64]>,
+    /// 使い回しの指示を満たせなかった流れ (`encode_spare_wanted` の値。 空きは 0)。 エンジンが空いている要素に書き、
+    /// UI が `take_reuse_failures` で読んで 0 に戻す。
+    reuse_failed: Box<[AtomicU64]>,
     pub(crate) prefetch: PrefetchState,
     reclaim: Arc<ReclaimControl>,
 }
@@ -153,6 +156,7 @@ impl Engine {
             resampler_count: AtomicUsize::new(0),
             spare_count: AtomicUsize::new(0),
             spare_wanted: (0..SPARE_WANTED_SLOTS).map(|_| AtomicU64::new(0)).collect(),
+            reuse_failed: (0..SPARE_WANTED_SLOTS).map(|_| AtomicU64::new(0)).collect(),
             prefetch: PrefetchState::new(),
             reclaim: Arc::clone(&reclaim_control),
         });
@@ -326,6 +330,9 @@ impl Engine {
                 Err(_) => break,
                 Ok(EngineMessage::Transport(_)) => (false, false),
                 Ok(EngineMessage::Resamplers(delivery)) => (true, !self.bank.can_receive(delivery)),
+                Ok(EngineMessage::ReuseResamplers(reuse)) => {
+                    (true, !self.bank.can_receive_reuse(reuse))
+                }
             };
             if full {
                 let candidate = self.candidate.as_ref().map_or(&[][..], |next| &next.tracks);
@@ -336,6 +343,7 @@ impl Engine {
             if is_delivery {
                 let receivable = match self.messages.peek() {
                     Ok(EngineMessage::Resamplers(delivery)) => self.bank.can_receive(delivery),
+                    Ok(EngineMessage::ReuseResamplers(reuse)) => self.bank.can_receive_reuse(reuse),
                     _ => false,
                 };
                 if !receivable || self.reclaim.free_room() < ResamplerBank::RETIRE_ON_DELIVER {
@@ -349,6 +357,7 @@ impl Engine {
             match message {
                 EngineMessage::Transport(command) => self.apply_transport(command),
                 EngineMessage::Resamplers(delivery) => self.receive_delivery(delivery),
+                EngineMessage::ReuseResamplers(reuse) => self.receive_reuse(reuse),
             }
         }
     }
@@ -408,6 +417,13 @@ impl Engine {
         self.drain_retired();
     }
 
+    /// 使い回しの指示を受け取る。 リサンプラーはまだ採用済みのスナップショットのものにしない
+    /// (指示に合う入力の版番号のスナップショットが採用されるときに引き継ぐ)。
+    fn receive_reuse(&mut self, reuse: ResamplerReuse) {
+        self.bank.deliver_reuse(reuse);
+        self.drain_retired();
+    }
+
     /// UI が差し替えたスナップショットを取り込み、必要なリサンプラーがそろっていれば採用する。
     ///
     /// 古いものは回収スレッドへ送る (コールバックの中で解放しない)。 手放す場所がなければ、取り込みも
@@ -434,6 +450,9 @@ impl Engine {
         let Some(next) = self.candidate.as_ref() else {
             return;
         };
+        // 元のチャンネル数が合わず使い回せない指示は、ここで失敗として知らせて取り除く (`can_adopt` が偽のまま
+        // 止まらないように、UI が本物の受け渡しを送り直せる)。
+        self.bank.reject_unusable_reuses(&next.tracks);
         // 手放す場所は、古いスナップショット 1 件分があればよい。 採用で手放すリサンプラーが多くて送りきれない
         // 分は、`bank` に残し、コールバックのたびに送り直す (その間は次の手放しをしない)。
         if !self.bank.can_adopt(&next.tracks) || self.reclaim.free_room() < 1 {
@@ -503,7 +522,7 @@ impl Engine {
     }
 
     /// 再生位置などを UI から読めるようにする。
-    fn publish(&self) {
+    fn publish(&mut self) {
         self.shared
             .position
             .store(self.transport.position(), Ordering::Relaxed);
@@ -520,6 +539,7 @@ impl Engine {
             .spare_count
             .store(self.bank.spare_count(), Ordering::Relaxed);
         self.bank.publish_spare_wanted(&self.shared.spare_wanted);
+        self.bank.publish_reuse_failures(&self.shared.reuse_failed);
         // ほかの値の後に書く: これを読んだ UI は、ここまでの値も読める
         self.shared
             .processed_messages
@@ -549,7 +569,7 @@ impl EngineHandle {
             .map_err(|message| match message {
                 EngineMessage::Transport(command) => command,
                 // 送ったのは `Transport` なので、返ってくるのも `Transport`。
-                EngineMessage::Resamplers(_) => command,
+                EngineMessage::Resamplers(_) | EngineMessage::ReuseResamplers(_) => command,
             })
     }
 
@@ -619,6 +639,17 @@ impl EngineHandle {
             .spare_wanted
             .iter()
             .filter_map(|cell| decode_spare_wanted(cell.load(Ordering::Relaxed)))
+            .collect()
+    }
+
+    /// 使い回しの指示が満たせなかった流れ (取り出すと消える)。 エンジンが受け取ったときに、指示に合う
+    /// リサンプラーがなかった流れと、使い回しできなかった流れ。 UI は、その流れの今のスナップショットの
+    /// リサンプラーを `ResamplerDelivery` で送る。
+    pub fn take_reuse_failures(&self) -> Vec<(TrackId, StreamLayer)> {
+        self.shared
+            .reuse_failed
+            .iter()
+            .filter_map(|cell| decode_spare_wanted(cell.swap(0, Ordering::Relaxed)))
             .collect()
     }
 

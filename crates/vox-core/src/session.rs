@@ -36,7 +36,7 @@ use crate::logging;
 use crate::peaks::WaveformPeaks;
 use crate::pitch_mark_job::PitchMarkJob;
 use crate::pitch_mark_store::PitchMarkStore;
-use crate::playback::{Notice, Playback};
+use crate::playback::{Notice, Playback, ResamplerPolicy};
 use crate::project_session::{
     OpenJob, OpenedBundle, ProjectOpenFailure, SaveJob, SaveOutcome, run_save,
 };
@@ -149,6 +149,16 @@ impl Default for SessionConfig {
             auto_analyze: true,
             analysis_estimator: None,
         }
+    }
+}
+
+/// トランザクションの更新 `cmd` が変えた流れのリサンプラーの渡し方。 開始位置の補正 (ドラッグ) だけ、エンジンが持つ
+/// リサンプラーの使い回しを指示する。 そのほかのコマンドの更新 (フェードのスライダーなど) は、今までどおり作って渡す。
+fn resampler_policy(cmd: &Command) -> ResamplerPolicy {
+    if matches!(cmd, Command::SetOffset { .. }) {
+        ResamplerPolicy::ReuseOffsetDrag
+    } else {
+        ResamplerPolicy::Build
     }
 }
 
@@ -557,14 +567,20 @@ impl Session {
         if cmd.setting_target().is_none() {
             return;
         }
+        let policy = resampler_policy(&cmd);
         if let Some(next) = cmd.apply_to(&transaction.draft, &self.registry) {
             let old = std::mem::replace(&mut transaction.draft, Arc::new(next));
             let inputs = RenderInputs {
                 analysis: &self.analysis,
                 pitch_marks: &self.pitch_marks,
             };
-            self.playback
-                .document_changed(&old, &transaction.draft, &self.registry, &inputs);
+            self.playback.document_changed_with(
+                &old,
+                &transaction.draft,
+                &self.registry,
+                &inputs,
+                policy,
+            );
         }
     }
 
@@ -589,7 +605,7 @@ impl Session {
             Some(next) => Arc::new(next),
             None => Arc::clone(&transaction.base),
         };
-        self.replace_transaction_draft(next);
+        self.replace_transaction_draft(next, resampler_policy(&cmd));
     }
 
     /// トランザクションの仮の版を、始めたときの版 (基の版) に戻す。 トランザクションは続く。 仮の版が基の版と違うときだけ、
@@ -602,11 +618,11 @@ impl Session {
             return;
         };
         let base = Arc::clone(&transaction.base);
-        self.replace_transaction_draft(base);
+        self.replace_transaction_draft(base, ResamplerPolicy::Build);
     }
 
     /// 仮の版を `next` に置き換え、違っていれば前の仮の版から `next` への変更を再生に知らせる。 最中でないときは何もしない。
-    fn replace_transaction_draft(&mut self, next: Arc<Document>) {
+    fn replace_transaction_draft(&mut self, next: Arc<Document>, policy: ResamplerPolicy) {
         let Some(transaction) = &mut self.transaction else {
             return;
         };
@@ -618,8 +634,13 @@ impl Session {
             analysis: &self.analysis,
             pitch_marks: &self.pitch_marks,
         };
-        self.playback
-            .document_changed(&old, &transaction.draft, &self.registry, &inputs);
+        self.playback.document_changed_with(
+            &old,
+            &transaction.draft,
+            &self.registry,
+            &inputs,
+            policy,
+        );
     }
 
     /// トランザクションを確定し、仮の版を 1 つの履歴として積む。 始めたときと同じ版なら積まず `false`。
@@ -2149,6 +2170,22 @@ impl Session {
     #[cfg(test)]
     pub(crate) fn set_key_reuse_for_test(&mut self, reuse: bool) {
         self.playback.set_key_reuse(reuse);
+    }
+
+    /// 開始位置のドラッグの更新で、リサンプラーを使い回すかを切り替える (テスト用。 偽なら今までどおり毎回作る)。
+    #[cfg(test)]
+    pub(crate) fn set_resampler_reuse_for_test(&mut self, enabled: bool) {
+        self.playback.set_resampler_reuse(enabled);
+    }
+
+    /// 流れのリサンプラーを、エンジンに送らずに渡し済みと記録する (テスト用。 UI の記録とエンジンの食い違いを作る)。
+    #[cfg(test)]
+    pub(crate) fn claim_delivered_for_test(
+        &mut self,
+        track: TrackId,
+        layer: vox_engine::StreamLayer,
+    ) {
+        self.playback.claim_delivered(track, layer);
     }
 
     /// レンダリングに使う `VoiceRenderer` を差し替える (テスト用。 次のジョブから効く)。

@@ -4,7 +4,7 @@ use std::fmt;
 
 use rtrb::{Producer, PushError};
 
-use crate::resample::ResamplerDelivery;
+use crate::resample::{ResamplerDelivery, ResamplerReuse};
 use crate::transport::TransportCommand;
 
 /// UI からエンジンへ、キュー (rtrb) で送る 1 件。 送った順にエンジンが取り出す。
@@ -13,6 +13,8 @@ pub enum EngineMessage {
     Transport(TransportCommand),
     /// トラックのリサンプラーと予備の受け渡し。
     Resamplers(ResamplerDelivery),
+    /// エンジンが持っているリサンプラーを、新しい入力の版番号の流れに使い回す指示。
+    ReuseResamplers(ResamplerReuse),
 }
 
 impl fmt::Debug for EngineMessage {
@@ -28,6 +30,9 @@ impl fmt::Debug for EngineMessage {
                 .field("active", &delivery.active.is_some())
                 .field("spare", &delivery.spare.is_some())
                 .finish(),
+            EngineMessage::ReuseResamplers(reuse) => {
+                f.debug_tuple("ReuseResamplers").field(reuse).finish()
+            }
         }
     }
 }

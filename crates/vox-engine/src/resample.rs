@@ -162,6 +162,13 @@ impl Resampler {
         self.started = false;
     }
 
+    /// 作った直後と同じ「まだ使い始めていない」状態に戻す (使い回すとき)。 次の `mix_track` は、予備と入れ替えずに
+    /// `start` (内部で `StreamResampler::reset`) で使い始める。 切り替えの入力の窓も消す。 メモリの確保・解放をしない。
+    fn make_unstarted(&mut self) {
+        self.started = false;
+        self.crossfade_from = None;
+    }
+
     /// リサンプルした出力を `frames` フレーム、`out` (2 チャンネルのインターリーブ) に足す。
     ///
     /// `input` はトラックの入力で、開始位置補正とフェードを当てた値をリサンプラーへ入れる (補正の前と
@@ -388,6 +395,47 @@ impl ResamplerDelivery {
             && self.track_rate == track.sample_rate()
             && self.output_rate == output_rate
     }
+
+    /// `reuse` の使い回しの元になるか。 入力の版番号以外 (トラック・流れ・トラックのレート・出力のレート) が
+    /// 同じで、使うリサンプラーを持つとき。
+    fn is_source_for(&self, reuse: &ResamplerReuse) -> bool {
+        self.active.is_some()
+            && self.track == reuse.track
+            && self.layer == reuse.layer
+            && self.track_rate == reuse.track_rate
+            && self.output_rate == reuse.output_rate
+    }
+}
+
+/// UI からエンジンへの、リサンプラーの使い回しの指示。 トラックの流れ `track`・`layer` の入力の版番号
+/// `input_version` (トラックのレート `track_rate`、出力のレート `output_rate`) には、エンジンが今持っている同じトラック・
+/// 流れ・トラックのレートのリサンプラーを使い回せ、という明示の指示。 使い回したリサンプラーは、作った直後と
+/// 同じ状態から使い始める。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResamplerReuse {
+    pub track: TrackId,
+    pub layer: StreamLayer,
+    pub input_version: u64,
+    pub track_rate: u32,
+    pub output_rate: u32,
+}
+
+impl ResamplerReuse {
+    fn matches(&self, track: &TrackPlayback, layer: StreamLayer, output_rate: u32) -> bool {
+        self.track == track.track
+            && self.layer == layer
+            && self.input_version == track.input_version
+            && self.track_rate == track.sample_rate()
+            && self.output_rate == output_rate
+    }
+}
+
+/// 受け渡しの使うリサンプラーのチャンネル数が、トラックと同じか (使うリサンプラーがなければ偽)。
+fn entry_has_channels(entry: &ResamplerDelivery, track: &TrackPlayback) -> bool {
+    entry
+        .active
+        .as_ref()
+        .is_some_and(|active| active.channels() == usize::from(track.channels()))
 }
 
 /// 使い終えたリサンプラーを、エンジンが回収スレッドへ送るまで置いておく。 コールバックの中で解放しない。
@@ -439,9 +487,17 @@ pub struct ResamplerBank {
     inbox: Vec<ResamplerDelivery>,
     /// 使い終えて、エンジンが回収スレッドへ送るのを待つもの。
     retired: Vec<Box<Resampler>>,
+    /// UI の使い回しの指示のうち、元が `slots` にあり、指示に合う入力の版番号のスナップショットがまだ採用されて
+    /// いないもの (トラックと流れごとに 1 件)。 採用のときに `slots` の元を引き継ぐ。
+    reuses: Vec<ResamplerReuse>,
+    /// 使い回しの指示を満たせなかった流れ。 `publish_reuse_failures` が UI から読める場所へ移す。
+    failed: Vec<(TrackId, StreamLayer)>,
     /// 1 回のコールバックの中で、リサンプラーの入れ替えで手放してよい個数の上限 (回収スレッドへ送れる
     /// 空きから、すでに置いたものを引いた分)。 足りなければ予備に入れ替えず、今のものを使い続ける。
     retire_budget: usize,
+    /// テスト用: 回収スレッドへ送るために取り出した (`pop_retired`) リサンプラーの累計。
+    #[cfg(test)]
+    retired_total: usize,
 }
 
 impl ResamplerBank {
@@ -453,7 +509,11 @@ impl ResamplerBank {
             fading: Vec::with_capacity(MAX_RESAMPLER_TRACKS),
             inbox: Vec::with_capacity(INBOX_CAPACITY),
             retired: Vec::with_capacity(RETIRED_CAPACITY),
+            reuses: Vec::with_capacity(MAX_RESAMPLER_TRACKS),
+            failed: Vec::with_capacity(MAX_RESAMPLER_TRACKS),
             retire_budget: 0,
+            #[cfg(test)]
+            retired_total: 0,
         }
     }
 
@@ -520,7 +580,183 @@ impl ResamplerBank {
 
     /// 使い終えて、まだ回収スレッドへ送っていないものを 1 つ取り出す。
     pub fn pop_retired(&mut self) -> Option<Box<Resampler>> {
-        self.retired.pop()
+        let popped = self.retired.pop();
+        #[cfg(test)]
+        if popped.is_some() {
+            self.retired_total += 1;
+        }
+        popped
+    }
+
+    /// 使い回しの指示 `reuse` を `deliver_reuse` で受け取れるか。 指示の置き場が満杯で、同じトラックと流れの
+    /// 指示を置き換えられないときは受け取れない (エンジンは UI からのキューに残す)。 同じトラックと流れは
+    /// 置き換えるので、`slots` の流れの数を超えず、実際には起きない。
+    pub fn can_receive_reuse(&self, reuse: &ResamplerReuse) -> bool {
+        let can = reuse.output_rate != self.output_rate
+            || self.reuses.len() < MAX_RESAMPLER_TRACKS
+            || self
+                .reuses
+                .iter()
+                .any(|held| held.track == reuse.track && held.layer == reuse.layer);
+        debug_assert!(can, "the reuse slots hold at most one per stream");
+        can
+    }
+
+    /// 使い回しの指示を受け取る。 `can_receive_reuse` が `true` のときに呼ぶ。 手放すのは、重なった受け渡しの
+    /// 使うものと予備の最大 `RETIRE_ON_DELIVER` 個。
+    ///
+    /// UI が指示を送るのは、開始位置の更新 (同じソースのトラックの入力の版番号だけが変わる) に限る。
+    /// 同じトラックのチャンネル数は変わらない前提で、`inbox` の受け渡しの書き換えは元のチャンネル数を確かめない
+    /// (`slots` の元は採用のときに確かめる)。
+    ///
+    /// 1. 出力のレートが今と違えば捨てる。
+    /// 2. まだ採用されていない受け渡し (`inbox`) に、同じトラック・流れ・トラックのレートで使うリサンプラーを持つ
+    ///    ものがあれば、版番号が最も大きいものの鍵を指示の入力の版番号に書き換える (指示は置かない)。
+    /// 3. なければ、採用済みの置き場 (`slots`) に同じものがあれば、指示を置く (同じトラックと流れの指示は置き換える)。
+    /// 4. どちらにもなければ (元がない)、失敗として知らせる。 指示は置かない。
+    pub fn deliver_reuse(&mut self, reuse: ResamplerReuse) {
+        if reuse.output_rate != self.output_rate {
+            return;
+        }
+        let newest_in_inbox = self
+            .inbox
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.is_source_for(&reuse))
+            .max_by_key(|(_, entry)| entry.input_version)
+            .map(|(index, _)| index);
+        if let Some(index) = newest_in_inbox {
+            let mut entry = self.inbox.remove(index);
+            entry.input_version = reuse.input_version;
+            while let Some(other) = self.inbox.iter().position(|other| other.same_key(&entry)) {
+                let other = self.inbox.remove(other);
+                merge(&mut entry, other, &mut self.retired);
+            }
+            // 1 件取り除いたので、空きがある。
+            self.inbox.push(entry);
+            return;
+        }
+        if !self.slots.iter().any(|slot| slot.is_source_for(&reuse)) {
+            self.report_reuse_failure(reuse.track, reuse.layer);
+            return;
+        }
+        if let Some(held) = self
+            .reuses
+            .iter_mut()
+            .find(|held| held.track == reuse.track && held.layer == reuse.layer)
+        {
+            *held = reuse;
+        } else if self.reuses.len() < MAX_RESAMPLER_TRACKS {
+            self.reuses.push(reuse);
+        } else {
+            // 呼び出し側が `can_receive_reuse` で確かめるので起こらない。
+            self.report_reuse_failure(reuse.track, reuse.layer);
+        }
+    }
+
+    /// 使い回しの指示を満たせなかった流れとして知らせる (同じ流れの知らせが残っていれば足さない)。
+    fn report_reuse_failure(&mut self, track: TrackId, layer: StreamLayer) {
+        if self.failed.len() < MAX_RESAMPLER_TRACKS && !self.failed.contains(&(track, layer)) {
+            self.failed.push((track, layer));
+        }
+    }
+
+    /// 使い回しを満たせなかった流れを、`cells` (UI が読んで 0 に戻す) の空いている要素に書く。 書けなかった
+    /// ものは、次の呼び出しまで残す。 値は `encode_spare_wanted` と同じ。 メモリの確保をしない。
+    pub fn publish_reuse_failures(&mut self, cells: &[std::sync::atomic::AtomicU64]) {
+        use std::sync::atomic::Ordering;
+        let mut index = 0;
+        while index < self.failed.len() {
+            let (track, layer) = self.failed[index];
+            let value = encode_spare_wanted(track, layer);
+            let placed = cells
+                .iter()
+                .any(|cell| cell.load(Ordering::Relaxed) == value)
+                || cells
+                    .iter()
+                    .find(|cell| cell.load(Ordering::Relaxed) == 0)
+                    .map(|cell| cell.store(value, Ordering::Relaxed))
+                    .is_some();
+            if placed {
+                self.failed.remove(index);
+            } else {
+                index += 1;
+            }
+        }
+    }
+
+    /// `track` の流れ `layer` の使い回しの元の `slots` の位置。 使い回しの指示があり、元の使うリサンプラーの
+    /// チャンネル数がトラックと同じときだけ。
+    fn reuse_source(&self, track: &TrackPlayback, layer: StreamLayer) -> Option<usize> {
+        let reuse = self
+            .reuses
+            .iter()
+            .find(|reuse| reuse.matches(track, layer, self.output_rate))?;
+        self.slots.iter().position(|slot| {
+            slot.is_source_for(reuse)
+                && slot
+                    .active
+                    .as_ref()
+                    .is_some_and(|active| active.channels() == usize::from(track.channels()))
+        })
+    }
+
+    /// `tracks` (採用を待つスナップショット) のトラックに合う使い回しの指示のうち、元のチャンネル数がトラックと
+    /// 違って使えないものを取り除き、失敗として知らせる (本物の受け渡しがすでにあれば、指示は要らないので触れない)。
+    pub fn reject_unusable_reuses(&mut self, tracks: &[TrackPlayback]) {
+        let output_rate = self.output_rate;
+        let mut index = 0;
+        while index < self.reuses.len() {
+            let reuse = self.reuses[index];
+            let unusable = tracks.iter().any(|track| {
+                resampled_layers(track, output_rate)
+                    .any(|layer| reuse.matches(track, layer, output_rate))
+                    && !self.slots.iter().chain(self.inbox.iter()).any(|entry| {
+                        entry.active.is_some() && entry.matches(track, reuse.layer, output_rate)
+                    })
+                    && self.reuse_source(track, reuse.layer).is_none()
+            });
+            if unusable {
+                self.reuses.remove(index);
+                self.report_reuse_failure(reuse.track, reuse.layer);
+            } else {
+                index += 1;
+            }
+        }
+    }
+
+    /// 採用の後、使い回しの指示の置き場を片づける。 採用したスナップショット `tracks` が同じトラックの同じ流れで
+    /// すでに使った版番号以下のものは取り除く。 `tracks` にないトラックのものは、`tracks` と入れ替える前の
+    /// `previous` を合わせた全トラックの版番号の最大値より小さいものだけ取り除く (`purge_stale_inbox` の
+    /// `include_removed` と同じ規則。 それ以上は、まだ公開されていない新しいスナップショットの分)。 残ったもののうち、
+    /// 元の `slots` が手放されたものは使い回せないので取り除き、失敗として知らせる。
+    fn settle_reuses(&mut self, tracks: &[TrackPlayback], previous: &[TrackPlayback]) {
+        let newest_published = tracks
+            .iter()
+            .chain(previous)
+            .map(|track| track.input_version)
+            .max();
+        let mut index = 0;
+        while index < self.reuses.len() {
+            let reuse = self.reuses[index];
+            let adopted = tracks
+                .iter()
+                .filter(|track| track.track == reuse.track)
+                .map(|track| track.input_version)
+                .max();
+            let stale = match adopted {
+                Some(version) => version >= reuse.input_version,
+                None => newest_published.is_some_and(|version| reuse.input_version < version),
+            };
+            if stale {
+                self.reuses.remove(index);
+            } else if !self.slots.iter().any(|slot| slot.is_source_for(&reuse)) {
+                self.reuses.remove(index);
+                self.report_reuse_failure(reuse.track, reuse.layer);
+            } else {
+                index += 1;
+            }
+        }
     }
 
     /// 使い終えたものをすべて、ここで解放する (コールバックの外で呼ぶ)。
@@ -594,9 +830,19 @@ impl ResamplerBank {
     pub fn can_adopt(&self, tracks: &[TrackPlayback]) -> bool {
         tracks.iter().all(|track| {
             resampled_layers(track, self.output_rate).all(|layer| {
-                self.slots.iter().chain(self.inbox.iter()).any(|entry| {
+                self.slots.iter().any(|entry| {
                     entry.active.is_some() && entry.matches(track, layer, self.output_rate)
-                })
+                }) || self.inbox.iter().any(|entry| {
+                    let found =
+                        entry.active.is_some() && entry.matches(track, layer, self.output_rate);
+                    // 使い回しで鍵を書き換えた受け渡しは、元のチャンネル数を確かめていない (UI が指示を送るのは
+                    // 同じソースのトラックだけなので、トラックと同じはず)。
+                    debug_assert!(
+                        !found || entry_has_channels(entry, track),
+                        "an inbox resampler has another channel count than its track"
+                    );
+                    found
+                }) || self.reuse_source(track, layer).is_some()
             })
         })
     }
@@ -627,7 +873,21 @@ impl ResamplerBank {
                 } else if let Some(index) = self.inbox.iter().position(|entry| {
                     entry.active.is_some() && entry.matches(track, layer, output_rate)
                 }) {
-                    self.inbox.remove(index)
+                    let entry = self.inbox.remove(index);
+                    debug_assert!(
+                        entry_has_channels(&entry, track),
+                        "an inbox resampler has another channel count than its track"
+                    );
+                    entry
+                } else if let Some(index) = self.reuse_source(track, layer) {
+                    // UI の指示で、元を新しい版番号の流れに使い回す。 作った直後と同じ状態から使い始める
+                    // (予備はそのまま引き継ぐ)。
+                    let mut entry = self.slots.swap_remove(index);
+                    entry.input_version = track.input_version;
+                    if let Some(active) = entry.active.as_mut() {
+                        active.make_unstarted();
+                    }
+                    entry
                 } else {
                     continue;
                 };
@@ -667,6 +927,7 @@ impl ResamplerBank {
             retire_delivery(&mut self.retired, unused);
         }
         std::mem::swap(&mut self.slots, &mut self.scratch);
+        self.settle_reuses(tracks, previous);
     }
 
     /// 消えていく流れのために残していたリサンプラー (`fading`) を、使い終えたものとする。
@@ -856,6 +1117,8 @@ impl ResamplerBank {
         for entry in self.inbox.drain(..) {
             retire_delivery(&mut self.retired, entry);
         }
+        self.reuses.clear();
+        self.failed.clear();
     }
 
     /// どのリサンプラーも、次は使い始め直す (コールバックの異常で、再生位置を巻き戻したとき)。
@@ -902,6 +1165,24 @@ impl ResamplerBank {
     #[cfg(test)]
     pub(crate) fn fading_count(&self) -> usize {
         self.fading.len()
+    }
+
+    /// テスト用: 回収スレッドへ送るために取り出したリサンプラーの累計。
+    #[cfg(test)]
+    pub(crate) fn retired_total(&self) -> usize {
+        self.retired_total
+    }
+
+    /// テスト用: 使い回しの指示の置き場にある数。
+    #[cfg(test)]
+    pub(crate) fn reuse_count(&self) -> usize {
+        self.reuses.len()
+    }
+
+    /// テスト用: まだ採用済みのスナップショットで使っていない受け渡しの数。
+    #[cfg(test)]
+    pub(crate) fn inbox_count(&self) -> usize {
+        self.inbox.len()
     }
 
     #[cfg(test)]
