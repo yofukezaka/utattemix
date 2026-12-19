@@ -12,13 +12,16 @@ use std::time::{Duration, Instant};
 
 use vox_io::project::serialize_history;
 use vox_model::{
-    AnalysisHash, Cents, ExpressionTag, FrameCount, FrameOffset, Layered, Note, NoteId, OutputSpan,
-    Phrase, SourceFrame, SourceHash, SourceRange, TimingLayers, Track, TrackFrame, TrackId,
-    TrackRole, ViewSettings, VocalAnalysis,
+    AnalysisFrames, AnalysisHash, Cents, ExpressionTag, FrameCount, FrameOffset, Layered, Note,
+    NoteId, OutputSpan, Phrase, PitchMarks, PitchMarksHash, Source, SourceFrame, SourceHash,
+    SourceRange, TimingLayers, Track, TrackFrame, TrackId, TrackRole, ViewSettings, VocalAnalysis,
 };
 
+use crate::analysis_store::AnalysisStore;
 use crate::history::History;
+use crate::pitch_mark_store::PitchMarkStore;
 use crate::project_session::build_project_data;
+use crate::registry::SourceRegistry;
 use crate::test_support::{TestRegistry, key_of, registry_with};
 use crate::{Command, Document, KeyMode, Migrations, NoteScaleKind};
 
@@ -170,7 +173,11 @@ const TAGS_NODE_BYTES: usize = 24;
 
 /// `versions` の版が (共有を含めて) 届く `Document`・`Track`・`Phrase` を、`Arc` のポインターで重複を除いて数える。
 /// それぞれ `size_of` と、持つ `Vec` などの要素の分を足す。 `Vec` の `capacity` は、公開の取り出し口が長さだけを返す
-/// もの (`Document::tracks`・`Phrase::notes`・`CurveOverride::spans`) では長さで代える (作り直した列は長さと容量が等しい)。
+/// もの (`Document::tracks`・`Phrase::notes`・`CurveOverride::spans`・`CurveSpan::points`) では長さで代える。
+/// 計測の筋書きで使う経路では、`Document::tracks`・`Phrase::notes`・`CurveSpan::points` の列の容量は長さと等しい
+/// (`Vec::clone`・`to_vec`・`Vec::with_capacity`・長さの分かる `collect` で作る)。 例外は `CurveOverride::spans` の列で、
+/// `rebuild_curve` の `collect::<Option<Vec<_>>>` は容量が長さより大きくなりうる (描いたカーブを持つ音符 1 つにつき数十バイトの
+/// 過小。 音符 1 つの `size_of::<Note>()` に比べて小さい)。 ほかの経路で作った列には当てはまらない。
 /// 内容ではなくポインターで比べるので、共有しない複製は別々に数え、共有する `Arc` は 1 回だけ数える。
 /// 版の列そのもの (版 1 つにつき 16 バイト) と、アロケーターの端数は含めない。
 pub(crate) fn history_memory(versions: &[Arc<Document>]) -> MemoryTally {
@@ -488,10 +495,50 @@ pub(crate) struct Measurement {
     pub(crate) memory: MemoryTally,
     /// 測る点の時点のプロセスのメモリ。 測らないとき・測れないときは `None`。
     pub(crate) process: Option<ProcessMemory>,
-    /// `build_project_data` (UI スレッドが全版を複製する時間)。
-    pub(crate) build: TimeSummary,
-    /// `serialize_history` (ワーカーの `encode_history`)。
+    /// UI スレッドが保存・自動保存を始めるときの写しの作成 (`ui_snapshot`)。 UI が止まる時間。
+    pub(crate) ui_snapshot: TimeSummary,
+    /// 保存・自動保存のワーカーが全版を浅く複製する時間 (`build_project_data`)。 UI は止まらない。
+    pub(crate) worker_build: TimeSummary,
+    /// 保存・自動保存のワーカーの `serialize_history` (`encode_history`)。 UI は止まらない。
     pub(crate) serialize: TimeSummary,
+}
+
+/// UI スレッドが保存・自動保存を始めるときに作る写し (`Session::save_project` の `SaveJob` と `autosave_snapshot` の
+/// `AutosaveSnapshot` の、版・解析のフレームの値・組のピッチマーク・ソースの部分)。 ここまでが UI スレッドの仕事で、
+/// `build_project_data` と `encode_history` はワーカーで動く。
+pub(crate) struct UiSnapshot {
+    pub(crate) versions: Vec<Arc<Document>>,
+    pub(crate) analysis: Vec<Arc<AnalysisFrames>>,
+    pub(crate) pitch_marks: Vec<(Arc<PitchMarks>, PitchMarksHash)>,
+    pub(crate) sources: Vec<Source>,
+}
+
+/// 本番と同じ呼び出しで写しを作る (`history.versions().to_vec()`、`AnalysisStore::referenced_by`、
+/// `PitchMarkStore::referenced_by`、`registry.all_sources()`)。 2 つのストアは空 (全版 × 全トラックの走査の時間を測り、
+/// 参照する解析結果の `Arc` の複製は含めない。 筋書きの文書の解析結果は 2 本分で、複製は無視できる)。
+pub(crate) fn ui_snapshot(history: &History, registry: &SourceRegistry) -> UiSnapshot {
+    let versions = history.versions();
+    UiSnapshot {
+        versions: versions.to_vec(),
+        analysis: AnalysisStore::default().referenced_by(versions),
+        pitch_marks: PitchMarkStore::default().referenced_by(versions),
+        sources: registry.all_sources(),
+    }
+}
+
+/// 前の測る点 (`(積んだ版の数, 値)`) からの、版あたりの増え (小数 1 桁)。 前の点がない・版の数が増えていないときは `-`。
+pub(crate) fn growth_per_version(
+    previous: Option<(usize, usize)>,
+    versions: usize,
+    value: usize,
+) -> String {
+    match previous {
+        Some((previous_versions, previous_value)) if versions > previous_versions => {
+            let grown = value as f64 - previous_value as f64;
+            format!("{:.1}", grown / (versions - previous_versions) as f64)
+        }
+        _ => "-".to_string(),
+    }
 }
 
 /// 自分のプロセスの `PrivateMemorySize64`・`WorkingSet64` を、`powershell` を起こして読む。 起こせないときは `None`。
@@ -514,18 +561,24 @@ fn process_memory() -> Option<ProcessMemory> {
 fn measure(run: &GrowthRun, sample_process: bool) -> Measurement {
     let versions = run.history.versions();
     let position = run.history.position();
-    let memory = history_memory(versions);
+    // 時間の測定が確保したメモリを含めないよう、プロセスのメモリを最初に読む
     let process = if sample_process {
         process_memory()
     } else {
         None
     };
+    let memory = history_memory(versions);
     let sources = run.registry.registry.all_sources();
     let schema_version = Migrations::default().current_version();
+    let mut ui_snapshot_times = Vec::with_capacity(TIMING_RUNS);
     let mut build_times = Vec::with_capacity(TIMING_RUNS);
     let mut serialize_times = Vec::with_capacity(TIMING_RUNS);
     let mut history_bin_bytes = 0;
     for _ in 0..TIMING_RUNS {
+        let start = Instant::now();
+        let snapshot = ui_snapshot(&run.history, &run.registry.registry);
+        ui_snapshot_times.push(start.elapsed());
+        drop(std::hint::black_box(snapshot));
         let start = Instant::now();
         let (data, history_data) = build_project_data(
             versions,
@@ -547,7 +600,8 @@ fn measure(run: &GrowthRun, sample_process: bool) -> Measurement {
         history_bin_bytes,
         memory,
         process,
-        build: summarize(build_times),
+        ui_snapshot: summarize(ui_snapshot_times),
+        worker_build: summarize(build_times),
         serialize: summarize(serialize_times),
     }
 }
@@ -558,20 +612,28 @@ fn milliseconds(duration: Duration) -> f64 {
 
 fn print_header() {
     println!(
-        "scenario versions history_bin_bytes delta_bytes_per_version arcs memory_bytes \
+        "scenario versions history_bin_bytes delta_bin_bytes_per_version arcs memory_bytes \
+         delta_memory_bytes_per_version \
          private_bytes working_set_bytes \
-         build_ms(median/min/max) serialize_ms(median/min/max)"
+         ui_snapshot_ms(median/min/max) worker_build_ms(median/min/max) \
+         worker_serialize_ms(median/min/max)"
     );
 }
 
 fn print_row(scenario: GrowthScenario, previous: Option<&Measurement>, row: &Measurement) {
-    let delta = match previous {
-        Some(previous) if row.versions > previous.versions => {
-            let grown = row.history_bin_bytes as f64 - previous.history_bin_bytes as f64;
-            format!("{:.1}", grown / (row.versions - previous.versions) as f64)
-        }
-        _ => "-".to_string(),
+    let previous_point = |value: fn(&Measurement) -> usize| {
+        previous.map(|previous| (previous.versions, value(previous)))
     };
+    let bin_delta = growth_per_version(
+        previous_point(|row| row.history_bin_bytes),
+        row.versions,
+        row.history_bin_bytes,
+    );
+    let memory_delta = growth_per_version(
+        previous_point(|row| row.memory.bytes),
+        row.versions,
+        row.memory.bytes,
+    );
     let process = row.process.map_or_else(
         || ("n/a".to_string(), "n/a".to_string()),
         |process| {
@@ -582,18 +644,22 @@ fn print_row(scenario: GrowthScenario, previous: Option<&Measurement>, row: &Mea
         },
     );
     println!(
-        "{} {} {} {} {} {} {} {} {:.3}/{:.3}/{:.3} {:.3}/{:.3}/{:.3}",
+        "{} {} {} {} {} {} {} {} {} {:.3}/{:.3}/{:.3} {:.3}/{:.3}/{:.3} {:.3}/{:.3}/{:.3}",
         scenario.label(),
         row.versions,
         row.history_bin_bytes,
-        delta,
+        bin_delta,
         row.memory.arcs,
         row.memory.bytes,
+        memory_delta,
         process.0,
         process.1,
-        milliseconds(row.build.median),
-        milliseconds(row.build.min),
-        milliseconds(row.build.max),
+        milliseconds(row.ui_snapshot.median),
+        milliseconds(row.ui_snapshot.min),
+        milliseconds(row.ui_snapshot.max),
+        milliseconds(row.worker_build.median),
+        milliseconds(row.worker_build.min),
+        milliseconds(row.worker_build.max),
         milliseconds(row.serialize.median),
         milliseconds(row.serialize.min),
         milliseconds(row.serialize.max),
@@ -625,11 +691,6 @@ pub(crate) fn run_scenario(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{key_of, registry_with};
-    use crate::{
-        Command, Note, NoteId, Phrase, SourceFrame, Track, TrackId, TrackRole, VocalAnalysis,
-    };
-    use vox_model::Cents;
 
     const MAIN: TrackId = TrackId(2);
     const HARMONY: TrackId = TrackId(3);
@@ -728,7 +789,7 @@ mod tests {
         assert!(doc.tracks()[0].analysis.is_none());
         assert_eq!(counts(&doc, MAIN), (600, 80));
         assert_eq!(counts(&doc, HARMONY), (300, 40));
-        assert_eq!(doc.key(), Some(key_of(0, crate::KeyMode::Major)));
+        assert_eq!(doc.key(), Some(key_of(0, KeyMode::Major)));
         let first_note = doc.tracks()[1]
             .analysis
             .as_ref()
@@ -790,8 +851,8 @@ mod tests {
         run.grow_to(4);
         let versions = run.history().versions();
         assert_eq!(versions.len(), 5);
-        assert_eq!(versions[0].key(), Some(key_of(0, crate::KeyMode::Major)));
-        assert_eq!(versions[1].key(), Some(key_of(2, crate::KeyMode::Major)));
+        assert_eq!(versions[0].key(), Some(key_of(0, KeyMode::Major)));
+        assert_eq!(versions[1].key(), Some(key_of(2, KeyMode::Major)));
         assert!(versions[1].auto_pitch().is_none());
         assert!(versions[2].auto_pitch().is_some());
         assert!(versions[3].auto_pitch().is_none());
@@ -820,6 +881,29 @@ mod tests {
         assert!(rows[2].history_bin_bytes > rows[1].history_bin_bytes);
         assert!(rows[1].memory.arcs > rows[0].memory.arcs);
         assert!(rows[0].process.is_none());
+    }
+
+    #[test]
+    fn ui_snapshot_copies_every_version_and_the_registry_sources() {
+        let mut run = GrowthRun::new(GrowthScenario::Offset);
+        run.grow_to(5);
+        let snapshot = ui_snapshot(run.history(), &run.registry.registry);
+        assert_eq!(snapshot.versions.len(), 6);
+        for (copy, original) in snapshot.versions.iter().zip(run.history().versions()) {
+            assert!(Arc::ptr_eq(copy, original));
+        }
+        assert_eq!(snapshot.sources.len(), 3);
+        // 空のストアなので、解析のフレームの値と組のピッチマークは含まない
+        assert!(snapshot.analysis.is_empty());
+        assert!(snapshot.pitch_marks.is_empty());
+    }
+
+    #[test]
+    fn growth_per_version_divides_the_difference_by_the_versions_between() {
+        assert_eq!(growth_per_version(None, 500, 1000), "-");
+        assert_eq!(growth_per_version(Some((0, 1000)), 500, 2000), "2.0");
+        assert_eq!(growth_per_version(Some((500, 3000)), 1000, 2000), "-2.0");
+        assert_eq!(growth_per_version(Some((500, 1000)), 500, 1000), "-");
     }
 
     // ---- 計測 (release で手で実行する) ----
