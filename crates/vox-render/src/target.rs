@@ -1,5 +1,7 @@
 //! 目標のピッチカーブ: 音符の編集値から、解析のフレームごとの音高の変化量を求める。
 
+use std::ops::Range;
+
 use vox_model::{AnalysisFrames, Cents, FrameClass, Note, Phrase, SourceFrame, SourceRange};
 
 use crate::drawn;
@@ -24,9 +26,71 @@ pub fn pitch_shift_curve_in(
     frames: &AnalysisFrames,
     range: SourceRange,
 ) -> Vec<f64> {
-    let mut curve = outside_curve(phrase, frames);
-    drawn::apply(&mut curve, phrase, frames, range);
+    pitch_shift_curve_window(phrase, frames, range, 0..frames.len())
+}
+
+/// 解析のフレーム `first..first + values.len()` の値。
+#[derive(Debug, Clone, PartialEq)]
+pub struct FrameWindow<T> {
+    /// `values[0]` のフレーム番号。
+    pub first: usize,
+    /// `first` から並ぶフレームごとの値。
+    pub values: Vec<T>,
+}
+
+/// `range` の中のフレーム (`range.start.div_ceil(hop)..range.end.div_ceil(hop)`) を、解析のフレームの中に収めた範囲。
+fn range_window(frames: &AnalysisFrames, range: SourceRange) -> Range<usize> {
+    let hop = u64::from(frames.hop());
+    let len = frames.len();
+    let start = frame_index(range.start.0.div_ceil(hop)).min(len);
+    let end = frame_index(range.end.0.div_ceil(hop)).clamp(start, len);
+    start..end
+}
+
+/// `target_pitch_curve_in` の、`range` のフレームだけの版。 値は `target_pitch_curve_in` の同じフレームと同じ。
+pub fn target_pitch_curve_window(
+    phrase: &Phrase,
+    frames: &AnalysisFrames,
+    range: SourceRange,
+) -> FrameWindow<Option<Cents>> {
+    let window = range_window(frames, range);
+    let shifts = pitch_shift_curve_window(phrase, frames, range, window.clone());
+    let values = shifts
+        .into_iter()
+        .zip(&frames.f0()[window.clone()])
+        .map(|(shift, f0)| f0.map(|f0| Cents(f0.0 + shift)))
+        .collect();
+    FrameWindow {
+        first: window.start,
+        values,
+    }
+}
+
+/// `pitch_shift_curve_in` の、フレーム `window` だけの版。 長さは、`window` を解析のフレームの中に収めた範囲の長さ。
+pub(crate) fn pitch_shift_curve_window(
+    phrase: &Phrase,
+    frames: &AnalysisFrames,
+    range: SourceRange,
+    window: Range<usize>,
+) -> Vec<f64> {
+    let len = frames.len();
+    let start = window.start.min(len);
+    let window = start..window.end.clamp(start, len);
+    let mut curve = outside_curve(phrase, frames, window.clone());
+    drawn::apply(&mut curve, phrase, frames, range, window);
     curve
+}
+
+#[cfg(test)]
+thread_local! {
+    /// テストのとき、確保した作業用の配列の長さの最大。
+    pub(crate) static MAX_WORK_LEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// テストのとき、作業用の配列の長さを `MAX_WORK_LEN` に記録する。
+#[cfg(test)]
+pub(crate) fn record_work_len(len: usize) {
+    MAX_WORK_LEN.with(|max| max.set(max.get().max(len)));
 }
 
 /// 解析のフレーム全体を覆う範囲。
@@ -37,9 +101,11 @@ fn whole_range(frames: &AnalysisFrames) -> SourceRange {
     }
 }
 
-/// f047 の式による、描いた区間の外の変化量。
-fn outside_curve(phrase: &Phrase, frames: &AnalysisFrames) -> Vec<f64> {
-    let mut curve = vec![0.0; frames.len()];
+/// f047 の式による、描いた区間の外の変化量。 フレーム `window` の分だけを求める (長さは `window.len()`)。
+fn outside_curve(phrase: &Phrase, frames: &AnalysisFrames, window: Range<usize>) -> Vec<f64> {
+    let mut curve = vec![0.0; window.len()];
+    #[cfg(test)]
+    record_work_len(curve.len());
     let hop = u64::from(frames.hop());
     let ramp_max = (u64::from(frames.sample_rate()) * RAMP_MS / 1000) as f64;
     let blocks = blocks(phrase.notes());
@@ -64,10 +130,11 @@ fn outside_curve(phrase: &Phrase, frames: &AnalysisFrames) -> Vec<f64> {
             ramp_max.min(half_length).min(next.span() / 2.0)
         });
         let (start_time, end_time) = (start as f64, end as f64);
-        for (frame, slot) in curve.iter_mut().enumerate().take(last).skip(first) {
+        for frame in first.max(window.start)..last.min(window.end) {
             if frames.class()[frame] != FrameClass::Voiced {
                 continue;
             }
+            let slot = &mut curve[frame - window.start];
             let time = (frame as u64 * hop) as f64;
             let own = shift(note, frames, frame);
             *slot = if start_width > 0.0 && time <= start_time + start_width {
@@ -194,6 +261,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::reference_curve::reference_pitch_shift_curve_in;
 
     const RATE: u32 = 48_000;
     const HOP: u32 = 240;
@@ -1039,7 +1107,7 @@ mod tests {
         assert_curve(
             &curve,
             &[
-                // 区間の内側の端の 3 フレームにつなぎが入る。 つなぎの窓は 6480..7920
+                // 区間の内側の端の 3 フレームにつなぎが入る。 つなぎの区間は 6480..7920
                 (26, 200.0),
                 (27, 200.0),
                 (28, 500.0 / 3.0),
@@ -1058,7 +1126,7 @@ mod tests {
 
     #[test]
     fn cd7_inner_ramp_continues_across_an_unvoiced_frame() {
-        // 範囲の最後のサンプルは 7920 (フレーム 33)。 つなぎの窓は 6480..7920 で、区間の内側の端にかかる。
+        // 範囲の最後のサンプルは 7920 (フレーム 33)。 つなぎの区間は 6480..7920 で、区間の内側の端にかかる。
         // 区間の中のフレーム 29 が有声でない。 内側のつなぎは有声でないフレームで打ち切らず、重みだけで決める
         // (そのフレームは f047 の値 0 のまま、その先のフレーム 30 のつなぎは続く)
         let hole = frames_with_unvoiced(100, 0..100, 29..30, 0..100, |_| (6000.0, 0.0));
@@ -1123,7 +1191,7 @@ mod tests {
                 (35, 100.0 / 3.0),
                 (36, 0.0),
                 (37, 0.0),
-                // 2 つ目の区間の始まりのつなぎ (窓は 8880..10320)
+                // 2 つ目の区間の始まりのつなぎ (つなぎの区間は 8880..10320)
                 (38, -50.0 / 3.0),
                 (40, -50.0),
                 (42, -250.0 / 3.0),
@@ -1180,22 +1248,22 @@ mod tests {
 
     #[test]
     fn cd14_moved_continuous_span_blends_center_within_50ms() {
-        // 後ろの音符の中心だけ +200。 境は 12000 (フレーム 50)、窓は 9600..14400 (フレーム 40..60)
+        // 後ろの音符の中心だけ +200。 境は 12000 (フレーム 50)、つなぎの区間は 9600..14400 (フレーム 40..60)
         let frames = frames(120, 0..120, 0..120);
         let curve = pitch_shift_curve_in(&split_span_phrase(Some(6200.0)), &frames, whole(&frames));
         assert_curve(
             &curve,
             &[
-                // 窓の外 (前): 前の音符の中心 + 相対値
+                // つなぎの区間の外 (前): 前の音符の中心 + 相対値
                 (39, 114.0),
-                // 窓の中
+                // つなぎの区間の中
                 (40, 120.0),
                 (45, 140.0),
                 (49, 156.0),
                 (50, 160.0),
                 (55, 180.0),
                 (60, 200.0),
-                // 窓の外 (後ろ): 後ろの音符の中心の有効値 + 相対値
+                // つなぎの区間の外 (後ろ): 後ろの音符の中心の有効値 + 相対値
                 (61, 200.0 - 6.0),
                 (65, 170.0),
                 (70, 140.0),
@@ -1216,7 +1284,7 @@ mod tests {
         assert_curve(
             &curve,
             &[
-                // つなぎの窓は 8160..9600。 区間の内側の端の 5 フレームと、区間の外の 1 フレームに入る
+                // つなぎの区間は 8160..9600。 区間の内側の端の 5 フレームと、区間の外の 1 フレームに入る
                 (30, 200.0),
                 (34, 200.0),
                 (35, 500.0 / 3.0),
@@ -1277,11 +1345,11 @@ mod tests {
             note(2400, 5400),
             &[&[(4800, 200.0), (5040, 200.0)]],
         )]);
-        // 範囲は配列より先まである (つなぎの窓が配列の終わりを越える)
+        // 範囲は配列より先まである (つなぎの区間が配列の終わりを越える)
         let curve = pitch_shift_curve_in(&near_end, &frames, source_range(0, 100_000));
         assert_eq!(curve.len(), 24);
         assert_curve(&curve, &[(21, 200.0), (22, 500.0 / 3.0), (23, 400.0 / 3.0)]);
-        // 配列の始まりに近い区間 (フレーム 2 と 3)。 始まりのつなぎの窓は範囲の始まりで止まる
+        // 配列の始まりに近い区間 (フレーム 2 と 3)。 始まりのつなぎの区間は範囲の始まりで止まる
         let near_start = phrase(vec![drawn(note(0, 2400), &[&[(480, 200.0), (720, 200.0)]])]);
         let curve = pitch_shift_curve_in(&near_start, &frames, whole(&frames));
         assert_eq!(curve.len(), 24);
@@ -1290,9 +1358,9 @@ mod tests {
 
     #[test]
     fn cd7_short_span_near_the_range_end_weights_the_frames_before_it_by_the_smaller_weight() {
-        // 区間はフレーム 20 と 21。 範囲の最後のサンプルは 5760 (フレーム 24)。 終わりのつなぎの窓 (4320..5760) は
+        // 区間はフレーム 20 と 21。 範囲の最後のサンプルは 5760 (フレーム 24)。 終わりのつなぎの区間 (4320..5760) は
         // 区間の始まりより前に出る。 区間の手前のフレームの重みは、始まりのつなぎの重みと終わりのつなぎの重みの小さい方。
-        // 始まりの窓は 3360..4800。 フレーム 19 (4560) は 2 つの重みがどちらも 5/6 で等しく、フレーム 20 からは終わりの重みが小さい
+        // 始まりのつなぎの区間は 3360..4800。 フレーム 19 (4560) は 2 つの重みがどちらも 5/6 で等しく、フレーム 20 からは終わりの重みが小さい
         let frames = flat_frames();
         let phrase = phrase(vec![drawn(
             note(2400, 12000),
@@ -1316,8 +1384,8 @@ mod tests {
 
     #[test]
     fn cd7_short_span_at_the_range_start_uses_the_smaller_of_the_two_weights() {
-        // 区間はフレーム 20 と 21 (4800..5040、+200)。 範囲は 4800 から。 始まりのつなぎの窓は 4800..6240、
-        // 終わりのつなぎの窓は 5040 の 30 ms 先の 6480 までで、重なる。 重みは 2 つの小さい方
+        // 区間はフレーム 20 と 21 (4800..5040、+200)。 範囲は 4800 から。 始まりのつなぎの区間は 4800..6240、
+        // 終わりのつなぎの区間は 5040 の 30 ms 先の 6480 までで、重なる。 重みは 2 つの小さい方
         let frames = flat_frames();
         let phrase = phrase(vec![drawn(
             note(2400, 12000),
@@ -1396,7 +1464,7 @@ mod tests {
     #[test]
     fn cd14_blend_width_is_limited_to_half_of_the_shorter_note() {
         // 音符 A は 2400..5280 (2880 サンプル)、B は 5280..21600。 中心は A が 6000、B が 6200。
-        // 幅は min(50 ms = 2400, A の半分 = 1440, B の半分) = 1440 で、窓は 3840..6720 (フレーム 16..28)
+        // 幅は min(50 ms = 2400, A の半分 = 1440, B の半分) = 1440 で、つなぎの区間は 3840..6720 (フレーム 16..28)
         let first = drawn(note(2400, 5280), &[&[(3600, 0.0), (5279, 0.0)]]);
         let mut second = with_center(
             drawn(note(5280, 21600), &[&[(5280, 0.0), (9600, 0.0)]]),
@@ -1423,7 +1491,7 @@ mod tests {
     #[test]
     fn cd14_blend_width_is_limited_to_half_of_a_short_next_note() {
         // 音符 A は 2400..13920 (11520 サンプル)、B は 13920..16800 (2880 サンプル)。 中心は A が 6000、B が 6200。
-        // 幅は min(50 ms = 2400, A の半分 = 5760, B の半分 = 1440) = 1440 で、窓は 12480..15360 (フレーム 52..64)
+        // 幅は min(50 ms = 2400, A の半分 = 5760, B の半分 = 1440) = 1440 で、つなぎの区間は 12480..15360 (フレーム 52..64)
         let first = drawn(note(2400, 13920), &[&[(3600, 0.0), (13919, 0.0)]]);
         let mut second = with_center(
             drawn(note(13920, 16800), &[&[(13920, 0.0), (16560, 0.0)]]),
@@ -1495,5 +1563,250 @@ mod tests {
             pitch_shift_curve_in(&unheld, &frames, range),
             pitch_shift_curve_in(&plain, &frames, range)
         );
+    }
+
+    // ---- f088: フレームの窓で計算する。 変更の前の実装 (`reference_curve`) とビット単位で比べる ----
+
+    /// 描いたカーブ (区間 2 つ以上)・音符の境のつなぎ・有声でないフレームを含む、F0 が揺れるフレーム。
+    fn wobbling_frames(len: usize) -> AnalysisFrames {
+        let wobble = |i: usize| {
+            (
+                6000.0 + ((i * 7) % 13) as f64 * 2.0,
+                ((i * 5) % 9) as f64 - 4.0,
+            )
+        };
+        frames_with_unvoiced(len, 5..len.saturating_sub(5), 38..40, 0..len, wobble)
+    }
+
+    /// 2 つの音符 (中心音高の手動値が違う) に描いた 5 つの区間。 音符の境で、前の区間の最後の点 (11760) と
+    /// 次の区間の最初の点 (12000) の間にフレームがなく、中心音高のつなぎが入る。
+    fn two_note_phrase() -> Phrase {
+        let mut first = with_center(
+            drawn(
+                note(2400, 12000),
+                &[
+                    &[(4800, 100.0), (7200, -50.0)],
+                    &[(8400, 30.0), (11760, 60.0)],
+                ],
+            ),
+            6200.0,
+        );
+        first.modulation_scale.manual = Some(1.5);
+        let mut second = with_center(
+            drawn(
+                note(12000, 19200),
+                &[&[(12000, 20.0), (15000, -20.0), (18600, 40.0)]],
+            ),
+            6150.0,
+        );
+        second.id = NoteId(2);
+        phrase(vec![first, second])
+    }
+
+    /// 1 つの音符に描いた 3 つの区間。 A と B は間のフレームがなく (つなぎなし)、B と C は 60 ms 以内で間のフレームがある (線形のつなぎ)。
+    fn three_span_phrase() -> Phrase {
+        phrase(vec![drawn(
+            note(2400, 19200),
+            &[
+                &[(3840, 10.0), (4560, 20.0)],
+                &[(4800, 30.0), (7200, -40.0)],
+                &[(8400, 0.0), (9600, 50.0)],
+            ],
+        )])
+    }
+
+    /// 窓の外のフレームの状態 (`owner`・`joined`) が効く、短い区間を持つ 1 つの音符。
+    /// - 区間 X0 (4800..5040、フレーム 20..21) の直後に、間のフレームなしで S0 (5280..6000)。
+    /// - 区間 X1 (10081..10200) は間にフレームを持たず、1200 サンプル先の Y1 (11400..11640) との間のフレーム 43..47 が線形のつなぎ。
+    fn tiny_span_phrase() -> Phrase {
+        phrase(vec![drawn(
+            note(2400, 19200),
+            &[
+                &[(4800, 5.0), (5040, 15.0)],
+                &[(5280, 0.0), (6000, 20.0)],
+                &[(10081, 5.0), (10200, 15.0)],
+                &[(11400, 0.0), (11640, 10.0)],
+            ],
+        )])
+    }
+
+    fn bits(value: Option<Cents>) -> Option<u64> {
+        value.map(|cents| cents.0.to_bits())
+    }
+
+    /// `target_pitch_curve_window`・核・全体の長さの `pitch_shift_curve_in` の値が、参照の全体の長さの結果の同じフレームとビット単位で同じ。
+    fn assert_window_matches_reference(
+        phrase: &Phrase,
+        frames: &AnalysisFrames,
+        range: SourceRange,
+    ) {
+        let reference = reference_pitch_shift_curve_in(phrase, frames, range);
+        let hop = u64::from(HOP);
+        let start = (range.start.0.div_ceil(hop) as usize).min(frames.len());
+        let end = (range.end.0.div_ceil(hop) as usize).clamp(start, frames.len());
+        let window = target_pitch_curve_window(phrase, frames, range);
+        assert_eq!(window.first, start, "{range:?}");
+        assert_eq!(window.values.len(), end - start, "{range:?}");
+        for (offset, value) in window.values.iter().enumerate() {
+            let frame = start + offset;
+            let expected = frames.f0()[frame].map(|f0| Cents(f0.0 + reference[frame]));
+            assert_eq!(bits(*value), bits(expected), "{range:?} frame {frame}");
+        }
+        // 全体の長さの `pitch_shift_curve_in` (レンダラーが使う。 窓を全体にして核を通る) も参照と同じ
+        let whole = pitch_shift_curve_in(phrase, frames, range);
+        assert_eq!(whole.len(), reference.len(), "{range:?}");
+        for (frame, (actual, expected)) in whole.iter().zip(&reference).enumerate() {
+            assert_eq!(
+                actual.to_bits(),
+                expected.to_bits(),
+                "{range:?} whole frame {frame}"
+            );
+        }
+        let core = pitch_shift_curve_window(phrase, frames, range, start..end);
+        assert_eq!(core.len(), end - start);
+        for (offset, shift) in core.iter().enumerate() {
+            assert_eq!(
+                shift.to_bits(),
+                reference[start + offset].to_bits(),
+                "{range:?} core frame {}",
+                start + offset
+            );
+        }
+    }
+
+    #[test]
+    fn window_matches_the_whole_length_curve() {
+        let frames = wobbling_frames(100);
+        let two_notes = two_note_phrase();
+        let three_spans = three_span_phrase();
+        // (a) 範囲が音符の全体とのりしろ (20 ms = 960 サンプル)
+        // (b) 範囲の最初と最後のフレーム (窓の端の 2 フレームを個別に比べる)
+        let range = source_range(1440, 20160);
+        assert_window_matches_reference(&two_notes, &frames, range);
+        let window = target_pitch_curve_window(&two_notes, &frames, range);
+        let reference = reference_pitch_shift_curve_in(&two_notes, &frames, range);
+        for (offset, frame) in [(0, 6), (window.values.len() - 1, 83)] {
+            assert_eq!(window.first + offset, frame);
+            let expected = frames.f0()[frame].map(|f0| Cents(f0.0 + reference[frame]));
+            assert_eq!(bits(window.values[offset]), bits(expected), "frame {frame}");
+        }
+        // (c) 描いた区間の端が範囲の端から 30 ms 以内 (終わりの端 18600 と 19080、始まりの端 4800 と 4320)
+        assert_window_matches_reference(&two_notes, &frames, source_range(1440, 19080));
+        assert_window_matches_reference(&two_notes, &frames, source_range(4320, 20160));
+        // (d) 範囲が音源の終わりで切られる (フレーム 70 = 16800)
+        let short = wobbling_frames(70);
+        assert_window_matches_reference(&two_notes, &short, source_range(1440, 20160));
+        // (e) 範囲が音符より狭い。 区間の両端 (4800 と 7200) が範囲の外
+        assert_window_matches_reference(&three_spans, &frames, source_range(5400, 6600));
+        // (f) 範囲が区間の手前で終わり、区間の端の外側の有声のフレームが範囲の外に続く。
+        // 3840..4560 の区間 A が、窓の外のフレーム 19 を持つ
+        assert_window_matches_reference(&three_spans, &frames, source_range(3000, 4500));
+        // 範囲が B と C の間の線形のつなぎの途中から始まり、つなぎのフレーム (31..34) が窓の外にある
+        assert_window_matches_reference(&three_spans, &frames, source_range(7500, 8200));
+        // (f) S0 の手前のフレーム 19..21 (窓の外) のうち 20・21 は区間 X0 に含まれ、S0 のつなぎはそこで止まって窓の中のフレーム 18 へ延びない
+        let tiny = tiny_span_phrase();
+        assert_window_matches_reference(&tiny, &frames, source_range(3000, 4500));
+        // (f) Y1 の手前のフレーム 43..47 (窓の外) は線形のつなぎに入り、Y1 のつなぎはそこで止まって窓の中のフレーム 42 へ延びない
+        assert_window_matches_reference(&tiny, &frames, source_range(8000, 10200));
+    }
+
+    #[test]
+    fn window_matches_the_reference_for_every_range_edge() {
+        let times = [2400, 19200, 3840, 4560, 4800, 7200, 8400, 9600];
+        sweep_range_edges(&three_span_phrase(), &times);
+        let times = [
+            2400, 19200, 4800, 5040, 5280, 6000, 10081, 10200, 11400, 11640,
+        ];
+        sweep_range_edges(&tiny_span_phrase(), &times);
+    }
+
+    /// `times` の前後 30 ms + 3 フレームの、hop の倍数とその前後 1 サンプルの組すべてを範囲にして比べる。
+    fn sweep_range_edges(phrase: &Phrase, times: &[i64]) {
+        let frames = wobbling_frames(100);
+        let hop = i64::from(HOP);
+        let reach = 30 * i64::from(RATE) / 1000 + 3 * hop;
+        let mut edges = BTreeSet::new();
+        // 音符の端と、各区間の最初と最後の点の時刻
+        for &time in times {
+            for frame in (time - reach).div_euclid(hop)..=(time + reach).div_euclid(hop) + 1 {
+                for sample in [frame * hop - 1, frame * hop, frame * hop + 1] {
+                    if (time - reach..=time + reach).contains(&sample) && sample >= 0 {
+                        edges.insert(sample as u64);
+                    }
+                }
+            }
+        }
+        let edges: Vec<u64> = edges.into_iter().collect();
+        let mut checked = 0;
+        for (index, &start) in edges.iter().enumerate() {
+            for &end in &edges[index + 1..] {
+                assert_window_matches_reference(phrase, &frames, source_range(start, end));
+                checked += 1;
+            }
+        }
+        assert!(checked > 10_000, "{checked}");
+    }
+
+    #[test]
+    fn whole_window_matches_the_reference() {
+        let frames = wobbling_frames(100);
+        for phrase in [two_note_phrase(), three_span_phrase(), tiny_span_phrase()] {
+            let ranges = [
+                whole(&frames),
+                source_range(1440, 20160),
+                source_range(5400, 6600),
+                source_range(7500, 8200),
+                source_range(3000, 4500),
+                source_range(8000, 10200),
+                source_range(0, 0),
+            ];
+            for range in ranges {
+                assert_same_bits(
+                    &pitch_shift_curve_in(&phrase, &frames, range),
+                    &reference_pitch_shift_curve_in(&phrase, &frames, range),
+                );
+            }
+            assert_same_bits(
+                &pitch_shift_curve(&phrase, &frames),
+                &reference_pitch_shift_curve_in(&phrase, &frames, whole(&frames)),
+            );
+        }
+    }
+
+    /// 窓で計算したときの、値の数と、作業用の配列の長さの最大。
+    fn window_len_and_work_len(
+        phrase: &Phrase,
+        frames: &AnalysisFrames,
+        range: SourceRange,
+    ) -> (usize, usize) {
+        MAX_WORK_LEN.with(|max| max.set(0));
+        let window = target_pitch_curve_window(phrase, frames, range);
+        (window.values.len(), MAX_WORK_LEN.with(std::cell::Cell::get))
+    }
+
+    #[test]
+    fn window_allocates_in_proportion_to_the_range() {
+        // 範囲は 4800 サンプル (0.1 秒) = 20 フレーム。 曲の長さ (40 フレームと 60 秒 = 12000 フレーム) に依らない
+        let phrase_in_range = phrase(vec![drawn(
+            note(2400, 7200),
+            &[&[(3600, 10.0), (6000, -10.0)]],
+        )]);
+        let narrow = phrase(vec![drawn(
+            note(2400, 19200),
+            &[&[(5000, 10.0), (9000, -10.0)]],
+        )]);
+        for len in [40, 12_000] {
+            let frames = frames_with(len, 0..len, 0..len, |_| (6000.0, 0.0));
+            // 範囲が音符の全体
+            let (values, work) =
+                window_len_and_work_len(&phrase_in_range, &frames, source_range(2400, 7200));
+            assert_eq!(values, 20, "len {len}");
+            assert!((1..=20).contains(&work), "len {len}: work {work}");
+            // 範囲が音符より狭い (音符は 70 フレーム、範囲は 20..40)
+            let (values, work) =
+                window_len_and_work_len(&narrow, &frames, source_range(4800, 9600));
+            assert_eq!(values, 20, "len {len}");
+            assert!((1..=20).contains(&work), "len {len}: work {work}");
+        }
     }
 }

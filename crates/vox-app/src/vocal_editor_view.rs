@@ -10,14 +10,16 @@
 //! 再生位置の順。
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use eframe::egui::epaint::{PathShape, RectShape};
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Mesh, Painter, Pos2, Rect, Shape};
 use eframe::egui::{Stroke, StrokeKind};
 use eframe::emath::GuiRounding as _;
 use vox_core::{
-    AnalysisFrames, Cents, FrameClass, FrameCount, MusicalKey, Note, NoteId, Seconds, SourceFrame,
-    TrackFrame, TrackId, TrackTimebase, VocalAnalysis, phrase_render_range, target_pitch_curve_in,
+    AnalysisFrames, Cents, FrameClass, FrameCount, FrameWindow, MusicalKey, Note, NoteId, Phrase,
+    Seconds, SourceFrame, SourceRange, TrackFrame, TrackId, TrackTimebase, VocalAnalysis,
+    phrase_render_ranges, target_pitch_curve_window,
 };
 
 use crate::correction_result::shows_check;
@@ -143,7 +145,7 @@ const PLAYHEAD_WIDTH: f32 = 1.0;
 pub struct AnalysisView<'a> {
     /// トラックのサンプルレートと開始位置補正。
     pub timebase: TrackTimebase,
-    /// 音源の長さ (フレーム)。 レンダリングの範囲 (`phrase_render_range`) を求めるのに使う。
+    /// 音源の長さ (フレーム)。 レンダリングの範囲 (`phrase_render_ranges`) を求めるのに使う。
     pub source_frames: FrameCount,
     pub analysis: &'a VocalAnalysis,
     /// セッションが持つフレームの値。 持たないとき (読み込みの途中など) は `None`。
@@ -986,8 +988,9 @@ fn hatch_lines(rect: Rect) -> Vec<Shape> {
 
 /// 表示するフレーム `first..=last` の、ピッチカーブの音高 (有声でないフレームも F0 のまま `None` を持つ)。
 /// 編集値を持つ音符 (`Note::has_render_edit`) を含むフレーズの範囲は、F0 でなく目標のピッチカーブの値にする。
-/// 目標は、レンダリングと同じ範囲 (`phrase_render_range`) で求め、その範囲 (音符の外ののりしろを含む) のフレームを
-/// 表示に写す (範囲の端のつなぎの規則も、のりしろの中のつなぎも、再生と同じになる)。
+/// 目標は、レンダリングと同じ範囲 (`phrase_render_ranges`。 1 回の描画で 1 回だけまとめて求める) のフレーム
+/// (音符の外ののりしろを含む) を表示に写す (範囲の端のつなぎの規則も、のりしろの中のつなぎも、再生と同じになる)。
+/// 目標を計算するのは、範囲が表示に入るフレーズだけで、その範囲の長さの窓 (`target_pitch_curve_window`) で計算する。
 /// ほかのフレームは F0。 フレーズは `analysis.analysis` (ドラッグの間は仮の版) から読む。
 fn curve_cents(
     analysis: &AnalysisView<'_>,
@@ -995,29 +998,50 @@ fn curve_cents(
     first: usize,
     last: usize,
 ) -> Vec<Option<Cents>> {
+    curve_cents_with(
+        analysis,
+        frames,
+        first,
+        last,
+        phrase_render_ranges,
+        |phrase, range| target_pitch_curve_window(phrase, frames, range),
+    )
+}
+
+/// `curve_cents` の計算。 レンダリングの範囲の列を求める `ranges` は 1 回だけ呼び (`FnOnce`)、目標を計算する
+/// `compute` は、`ranges` が返すフレーズのうち、範囲が表示 `first..=last` に入るものだけに呼ぶ。
+fn curve_cents_with(
+    analysis: &AnalysisView<'_>,
+    frames: &AnalysisFrames,
+    first: usize,
+    last: usize,
+    ranges: impl FnOnce(&[Arc<Phrase>], FrameCount, u32) -> Vec<(usize, SourceRange)>,
+    mut compute: impl FnMut(&Phrase, SourceRange) -> FrameWindow<Option<Cents>>,
+) -> Vec<Option<Cents>> {
     let mut cents = frames.f0()[first..=last].to_vec();
     let hop = u64::from(frames.hop());
     let to_frame =
         |source: SourceFrame| usize::try_from(source.0.div_ceil(hop)).unwrap_or(usize::MAX);
-    for (index, phrase) in analysis.analysis.phrases.iter().enumerate() {
-        if !phrase.notes().iter().any(Note::has_render_edit) {
-            continue;
-        }
-        let range = phrase_render_range(
-            &analysis.analysis.phrases,
-            index,
-            analysis.source_frames,
-            analysis.timebase.sample_rate(),
-        );
+    let phrases = &analysis.analysis.phrases;
+    for (index, range) in ranges(
+        phrases,
+        analysis.source_frames,
+        analysis.timebase.sample_rate(),
+    ) {
+        let phrase = &phrases[index];
         // 表示に写すフレームの範囲 (`first_frame..end_frame`)。 レンダリングの範囲 (のりしろを含む) と同じ範囲で、
         // フレーズの音符の外ののりしろでも、レンダリングと同じつなぎを表示する
         let (first_frame, end_frame) = (to_frame(range.start), to_frame(range.end));
         if end_frame <= first || first_frame > last {
             continue;
         }
-        let target = target_pitch_curve_in(phrase, frames, range);
-        let (from, to) = (first_frame.max(first), end_frame.min(last + 1));
-        cents[from - first..to - first].copy_from_slice(&target[from..to]);
+        let target = compute(phrase, range);
+        let target_end = target.first + target.values.len();
+        let (from, to) = (target.first.max(first), target_end.min(last + 1));
+        if from < to {
+            cents[from - first..to - first]
+                .copy_from_slice(&target.values[from - target.first..to - target.first]);
+        }
     }
     cents
 }
@@ -1120,9 +1144,13 @@ fn paint_playhead(painter: &Painter, view: &VocalEditorView<'_>, span: Rect) {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
     use vox_core::{
-        FrameCount, FrameOffset, Layered, OutputSpan, SourceRange, TimingLayers, TrackFrame,
+        AnalysisHash, CurveOverride, CurveSpan, FrameOffset, Layered, OutputSpan, Phrase,
+        SourceRange, TimingLayers, TrackFrame, VocalAnalysis, phrase_render_ranges,
+        target_pitch_curve_window,
     };
 
     use super::*;
@@ -1399,5 +1427,283 @@ mod tests {
         assert_eq!(hovered_note(&rects, Pos2::new(171.0, 52.0)), None);
         assert_eq!(hovered_note(&rects, Pos2::new(170.0, 53.0)), None);
         assert_eq!(hovered_note(&[], Pos2::new(130.0, 40.0)), None);
+    }
+
+    /// 48000 Hz、ホップ 240、`len` フレームの全フレーム有声の解析のフレーム。 F0 は `f0_of(フレーム番号)` セント、ドリフトは 0。
+    fn voiced_frames(len: usize, f0_of: impl Fn(usize) -> f64) -> AnalysisFrames {
+        AnalysisFrames::new(
+            48000,
+            240,
+            1,
+            (0..len).map(|index| Some(Cents(f0_of(index)))).collect(),
+            vec![Some(Cents(0.0)); len],
+            vec![1.0; len],
+            vec![-20.0; len],
+            vec![FrameClass::Voiced; len],
+        )
+        .unwrap()
+    }
+
+    /// 元音源の `start..end` にある、中心音高の手動値 (6100 セント、解析値は 6000) を持つ音符。
+    fn edited_note(id: u64, start: u64, end: u64) -> Note {
+        let mut note = note_at(0, end - start, 6000.0);
+        note.id = NoteId(id);
+        note.src = SourceRange {
+            start: SourceFrame(start),
+            end: SourceFrame(end),
+        };
+        note.center.manual = Some(Cents(6100.0));
+        note
+    }
+
+    fn phrase_of(notes: Vec<Note>) -> Arc<Phrase> {
+        Arc::new(Phrase::new(notes).unwrap())
+    }
+
+    fn analysis_of(phrases: Vec<Arc<Phrase>>) -> VocalAnalysis {
+        VocalAnalysis {
+            frames: AnalysisHash([0; 32]),
+            phrases,
+            next_note_id: NoteId(1_000_000),
+        }
+    }
+
+    /// 表示 `first = 1000`、`last = 1999` (ホップ 240、のりしろ 960 サンプル = 4 フレーム) で、`notes` だけを持つ曲の
+    /// `curve_cents_with` が目標を計算したフレーズの範囲の列と、`ranges` を呼んだ回数。
+    fn computed_ranges(phrases: Vec<Arc<Phrase>>) -> (Vec<(u64, u64)>, usize) {
+        let frames = voiced_frames(3200, |_| 6000.0);
+        let analysis = analysis_of(phrases);
+        let view = AnalysisView {
+            timebase: TrackTimebase::new(48000, FrameOffset(0)),
+            source_frames: FrameCount(3200 * 240),
+            analysis: &analysis,
+            frames: Some(&frames),
+        };
+        let mut ranges_calls = 0;
+        let mut computed = Vec::new();
+        let cents = curve_cents_with(
+            &view,
+            &frames,
+            1000,
+            1999,
+            |phrases, source_frames, sample_rate| {
+                ranges_calls += 1;
+                phrase_render_ranges(phrases, source_frames, sample_rate)
+            },
+            |phrase, range| {
+                computed.push((range.start.0, range.end.0));
+                target_pitch_curve_window(phrase, &frames, range)
+            },
+        );
+        assert_eq!(cents.len(), 1000);
+        (computed, ranges_calls)
+    }
+
+    #[test]
+    fn curve_cents_computes_only_visible_phrases() {
+        // 表示のフレーム 1000..=1999 は、サンプルの 240000..480000。 範囲は音符の前後 960 サンプル (4 フレーム) ずつ。
+        struct Case {
+            label: &'static str,
+            /// 音符の始まりと終わり (サンプル)
+            note: (u64, u64),
+            /// 期待する計算した範囲 (なければ空)
+            expected: &'static [(u64, u64)],
+        }
+        let cases = [
+            // 範囲の最後のフレーム (end_frame - 1) が 999: 範囲の終わり 240000 = フレーム 1000 の始まり
+            Case {
+                label: "最後のフレームが 999",
+                note: (236_640, 239_040),
+                expected: &[],
+            },
+            // 最後のフレームが 1000: 範囲の終わり 240240
+            Case {
+                label: "最後のフレームが 1000",
+                note: (236_880, 239_280),
+                expected: &[(235_920, 240_240)],
+            },
+            // 範囲の最初のフレームが 2000: 範囲の始まり 480000
+            Case {
+                label: "最初のフレームが 2000",
+                note: (480_960, 483_360),
+                expected: &[],
+            },
+            // 最初のフレームが 1999: 範囲の始まり 479760
+            Case {
+                label: "最初のフレームが 1999",
+                note: (480_720, 483_120),
+                expected: &[(479_760, 484_080)],
+            },
+            // のりしろだけが表示に入る: 音符は表示の外 (前) で、のりしろが表示の最初のフレーム (1000) に掛かる
+            Case {
+                label: "のりしろだけが表示に入る",
+                note: (230_000, 239_280),
+                expected: &[(229_040, 240_240)],
+            },
+        ];
+        for Case {
+            label,
+            note: (start, end),
+            expected,
+        } in cases
+        {
+            let (computed, ranges_calls) =
+                computed_ranges(vec![phrase_of(vec![edited_note(1, start, end)])]);
+            assert_eq!(computed, expected, "{label}");
+            assert_eq!(ranges_calls, 1, "{label}: 範囲は 1 回だけ求める");
+        }
+    }
+
+    #[test]
+    fn curve_cents_does_not_compute_phrases_outside_the_range_list() {
+        // 範囲の列に入らないフレーズ (手で直した値は持つが、音を作り直す編集値のない、開始位置だけを直したフレーズ) は、
+        // 表示に入っても計算しない
+        let mut timing_only = edited_note(1, 300_000, 310_000);
+        timing_only.center.manual = None;
+        timing_only.timing.manual = Some(OutputSpan {
+            start: TrackFrame(300_000),
+            len: FrameCount(10_000),
+        });
+        let edited = edited_note(2, 400_000, 410_000);
+        let (computed, ranges_calls) =
+            computed_ranges(vec![phrase_of(vec![timing_only]), phrase_of(vec![edited])]);
+        assert_eq!(computed, vec![(399_040, 410_960)]);
+        assert_eq!(ranges_calls, 1);
+    }
+
+    /// 変更の前の `curve_cents` と同じ計算 (フレーズごとに `phrase_render_range` と全体の長さの目標を求める)。
+    /// 本番の 2 つの経路 (フレーズごとの範囲と全体の長さ / 範囲の列と窓) の差分を確かめるための比較対象で、
+    /// 範囲の規則と核の退行は vox-render の `plan.rs`・`target.rs` のテストが確かめる。
+    fn reference_curve_cents(
+        analysis: &AnalysisView<'_>,
+        frames: &AnalysisFrames,
+        first: usize,
+        last: usize,
+    ) -> Vec<Option<Cents>> {
+        let mut cents = frames.f0()[first..=last].to_vec();
+        let hop = u64::from(frames.hop());
+        let to_frame = |source: SourceFrame| source.0.div_ceil(hop) as usize;
+        for (index, phrase) in analysis.analysis.phrases.iter().enumerate() {
+            if !phrase.notes().iter().any(Note::has_render_edit) {
+                continue;
+            }
+            let range = vox_core::phrase_render_range(
+                &analysis.analysis.phrases,
+                index,
+                analysis.source_frames,
+                analysis.timebase.sample_rate(),
+            );
+            let (first_frame, end_frame) = (to_frame(range.start), to_frame(range.end));
+            if end_frame <= first || first_frame > last {
+                continue;
+            }
+            let target = vox_core::target_pitch_curve_in(phrase, frames, range);
+            let (from, to) = (first_frame.max(first), end_frame.min(last + 1));
+            cents[from - first..to - first].copy_from_slice(&target[from..to]);
+        }
+        cents
+    }
+
+    #[test]
+    fn curve_cents_matches_the_whole_length_computation_for_every_visible_range() {
+        // 描いたカーブを持つフレーズ、近い 2 つのフレーズ (のりしろが縮む)、音源の終わりで切られるフレーズ、音符だけの手動値
+        let frames = voiced_frames(3200, |index| 6000.0 + 7.0 * (index as f64 * 0.31).sin());
+        let mut drawn = edited_note(1, 100_000, 140_000);
+        let points = [(110_000, 40.0), (120_000, -30.0), (130_000, 20.0)]
+            .map(|(time, relative)| (SourceFrame(time), Cents(relative)))
+            .to_vec();
+        drawn.curve_override = CurveOverride::new(
+            vec![CurveSpan::new(points).unwrap()],
+            SourceRange {
+                start: SourceFrame(100_000),
+                end: SourceFrame(140_000),
+            },
+        );
+        let analysis = analysis_of(vec![
+            phrase_of(vec![drawn]),
+            phrase_of(vec![edited_note(2, 141_000, 200_000)]),
+            phrase_of(vec![edited_note(3, 400_000, 450_000)]),
+            phrase_of(vec![edited_note(4, 760_000, 790_000)]),
+        ]);
+        let view = AnalysisView {
+            timebase: TrackTimebase::new(48000, FrameOffset(0)),
+            source_frames: FrameCount(3200 * 240),
+            analysis: &analysis,
+            frames: Some(&frames),
+        };
+        for (first, last) in [
+            (0, 3199),
+            (400, 410),
+            (410, 420),
+            (580, 590),
+            (1000, 1999),
+            (1660, 1670),
+            (1665, 1667),
+            (3190, 3199),
+        ] {
+            let actual = curve_cents(&view, &frames, first, last);
+            let expected = reference_curve_cents(&view, &frames, first, last);
+            assert_eq!(actual.len(), expected.len());
+            for (offset, (actual, expected)) in actual.iter().zip(&expected).enumerate() {
+                assert_eq!(
+                    actual.map(|cents| cents.0.to_bits()),
+                    expected.map(|cents| cents.0.to_bits()),
+                    "表示 {first}..={last} のフレーム {}",
+                    first + offset
+                );
+            }
+        }
+    }
+
+    /// 10 分の曲 (120_000 フレーム) の、手で直した 120 個のフレーズ (どれも 2 つの音符。 1 つ目に描いたカーブ) で、
+    /// 全体 (`first = 0`、`last = 119_999`) を表示する `curve_cents` の計算を、21 回測った中央値・最大・最小。
+    fn measure_curve_cents_of_a_10_minute_song() -> (Duration, Duration, Duration) {
+        let frames = voiced_frames(120_000, |index| 6000.0 + 3.0 * (index as f64 * 0.05).sin());
+        let phrases: Vec<Arc<Phrase>> = (0..120u64)
+            .map(|k| {
+                let base = 240_000 * k;
+                let mut first = edited_note(2 * k + 1, base, base + 96_000);
+                let src = first.src;
+                let points = [(24_000, 50.0), (48_000, -50.0), (72_000, 50.0)]
+                    .map(|(offset, relative)| (SourceFrame(base + offset), Cents(relative)))
+                    .to_vec();
+                first.curve_override =
+                    CurveOverride::new(vec![CurveSpan::new(points).unwrap()], src);
+                assert!(first.curve_override.is_some());
+                let second = edited_note(2 * k + 2, base + 96_000, base + 192_000);
+                phrase_of(vec![first, second])
+            })
+            .collect();
+        let analysis = analysis_of(phrases);
+        let view = AnalysisView {
+            timebase: TrackTimebase::new(48000, FrameOffset(0)),
+            source_frames: FrameCount(28_800_000),
+            analysis: &analysis,
+            frames: Some(&frames),
+        };
+        // 予熱
+        std::hint::black_box(curve_cents(&view, &frames, 0, 119_999));
+        let mut times: Vec<Duration> = (0..21)
+            .map(|_| {
+                let started = Instant::now();
+                std::hint::black_box(curve_cents(&view, &frames, 0, 119_999));
+                started.elapsed()
+            })
+            .collect();
+        times.sort();
+        (times[10], times[20], times[0])
+    }
+
+    /// 計測のテスト (release で実行する): `cargo test -p vox-app --release -- --ignored v5_curve_cents`。
+    /// 表示に入るフレーズだけを範囲の長さで計算するので、曲の長さに依らず中央値が 4 ms 以下になる。
+    #[test]
+    #[ignore = "計測のテスト。 release で `-- --ignored` を付けて実行する"]
+    fn v5_curve_cents_of_a_10_minute_song_with_120_edited_phrases() {
+        let (median, max, min) = measure_curve_cents_of_a_10_minute_song();
+        println!("V5: 中央値 {median:?}、最大 {max:?}、最小 {min:?}");
+        assert!(
+            median <= Duration::from_millis(4),
+            "中央値 {median:?} (最大 {max:?}、最小 {min:?}) が 4 ms を超えた"
+        );
     }
 }
