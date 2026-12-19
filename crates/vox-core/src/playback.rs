@@ -17,7 +17,7 @@ use std::time::Duration;
 use crossbeam_channel::{Receiver, Sender};
 use vox_engine::{
     CompareRoute, DeviceInfo, Engine, EngineHandle, EngineMessage, OpenError, PlaybackSegment,
-    PlaybackSnapshot, PrefetchWorker, Resampler, ResamplerDelivery, StreamLayer, TrackMix,
+    PlaybackSnapshot, PrefetchWorker, ResamplerDelivery, ResamplerReuse, StreamLayer, TrackMix,
     TrackPlayback, Transport, TransportCommand, TransportState,
 };
 use vox_model::{Document, Seconds, SourceHash, Track, TrackId};
@@ -29,7 +29,8 @@ use crate::audio_settings::{
 use crate::compare::{CompareTarget, compare_route};
 use crate::output_worker::{
     DeliveryKey, FALLBACK_CLOSED_RATE, OpenFailed, Opened, Outcome, OutputController,
-    ReopenRequest, Request, TrackToResample, closed_rate_of, convert_state, needs_resampler,
+    ReopenRequest, Request, TrackToResample, build_resampler, closed_rate_of, convert_state,
+    needs_resampler,
 };
 use crate::registry::SourceRegistry;
 use crate::segment_planner::{RenderInputs, SegmentPlanner};
@@ -80,6 +81,16 @@ fn buffer_text(buffer: Option<u32>) -> String {
 /// 使うリサンプラーを作り直す受け渡し (`active` を持つ) か。
 fn is_active_delivery(message: &EngineMessage) -> bool {
     matches!(message, EngineMessage::Resamplers(delivery) if delivery.active.is_some())
+}
+
+/// ドキュメントの変化のうち、入力の版番号が変わった流れのリサンプラーの渡し方。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ResamplerPolicy {
+    /// 新しいリサンプラーと予備を作って渡す (既定)。
+    Build,
+    /// 開始位置のドラッグの更新。 エンジンが今持っている、同じトラック・流れ・レートのリサンプラーを使い回すよう、
+    /// 明示して指示する (`EngineMessage::ReuseResamplers`)。 受け渡し済みの流れがなければ `Build` と同じ。
+    ReuseOffsetDrag,
 }
 
 /// 秒をフレーム番号にする (出力のサンプルレートを掛けて四捨五入。 0.5 は 0 から遠い方)。
@@ -165,6 +176,10 @@ pub(crate) struct Playback {
     /// リサンプラーを渡した流れ (トラックと、補正後か補正前か) と、そのときの値。
     delivered: HashMap<(TrackId, StreamLayer), DeliveryKey>,
     spare_sent: HashMap<(TrackId, StreamLayer), (DeliveryKey, u64)>,
+    /// 作ったリサンプラーの累計の数え口 (`build_resampler`。 出力のワーカーとも共有する)。
+    resamplers_built: Arc<AtomicU64>,
+    /// 偽なら、使い回しを指定されても毎回作る (テストが、使い回さない場合と音を比べる)。
+    reuse_resamplers: bool,
 
     events: Vec<SessionEvent>,
 }
@@ -189,6 +204,7 @@ impl Playback {
         let handle = Arc::new(handle);
         let attempts = Arc::new(AtomicUsize::new(0));
         let error_flag = Arc::new(AtomicU64::new(0));
+        let resamplers_built = Arc::new(AtomicU64::new(0));
         let mut controller = OutputController::new(
             Arc::clone(&config.output),
             engine,
@@ -196,6 +212,7 @@ impl Playback {
             FALLBACK_CLOSED_RATE,
             Arc::clone(&attempts),
             Arc::clone(&error_flag),
+            Arc::clone(&resamplers_built),
         );
         let first = controller.handle(Request::Reopen(ReopenRequest {
             settings: settings.clone(),
@@ -276,6 +293,8 @@ impl Playback {
             playback_version: 0,
             delivered: HashMap::new(),
             spare_sent: HashMap::new(),
+            resamplers_built,
+            reuse_resamplers: true,
             events: Vec::new(),
         };
         playback.apply_outcome(first);
@@ -441,6 +460,35 @@ impl Playback {
         self.rebuilds_sent
     }
 
+    /// この `Playback` が作ったリサンプラーの累計 (使うものと予備。 `sync_resamplers`・`refill_spares`・
+    /// 出力のワーカーのすべて。 テスト用)。
+    #[cfg(test)]
+    pub(crate) fn resamplers_built(&self) -> u64 {
+        self.resamplers_built.load(Ordering::Relaxed)
+    }
+
+    /// 偽にすると、使い回しを指定されても今までどおり毎回作る (テスト用。 使い回した音の比べる相手)。
+    #[cfg(test)]
+    pub(crate) fn set_resampler_reuse(&mut self, enabled: bool) {
+        self.reuse_resamplers = enabled;
+    }
+
+    /// 流れ `layer` のリサンプラーを、今のスナップショットの値で渡し済みと記録する (テスト用。 エンジンに送らない。
+    /// エンジンが持たない元に使い回しを指示する、UI の記録とエンジンの食い違いを作る)。
+    #[cfg(test)]
+    pub(crate) fn claim_delivered(&mut self, track: TrackId, layer: StreamLayer) {
+        let found = self
+            .snapshot
+            .tracks
+            .iter()
+            .find(|candidate| candidate.track == track)
+            .map(|found| (found.input_version, found.sample_rate()));
+        if let Some((version, track_rate)) = found {
+            self.delivered
+                .insert((track, layer), (version, track_rate, self.rate));
+        }
+    }
+
     /// UI が読むトランスポートの状態。 ストリームを開いていて、送った操作をエンジンがすべて取り込んだ後なら
     /// エンジンの値、そうでなければ UI 側の写し。
     fn view(&self) -> TransportState {
@@ -495,9 +543,22 @@ impl Playback {
         registry: &SourceRegistry,
         inputs: &RenderInputs,
     ) {
+        self.document_changed_with(old, new, registry, inputs, ResamplerPolicy::Build);
+    }
+
+    /// `document_changed` と同じ。 入力の版番号が変わった流れのリサンプラーを、`policy` で渡す
+    /// (開始位置のドラッグの更新は、新しく作らず、エンジンが持つものの使い回しを指示する)。
+    pub(crate) fn document_changed_with(
+        &mut self,
+        old: &Document,
+        new: &Document,
+        registry: &SourceRegistry,
+        inputs: &RenderInputs,
+        policy: ResamplerPolicy,
+    ) {
         self.playback_version += 1;
         self.planner.begin_version(self.playback_version);
-        self.rebuild(old, new, registry, inputs);
+        self.rebuild(old, new, registry, inputs, policy);
     }
 
     /// 版を変えずに、列を作り直して差し替える (ピッチマークが加わったとき、レンダリングの結果を受けたとき、再リンクが
@@ -509,7 +570,7 @@ impl Playback {
         registry: &SourceRegistry,
         inputs: &RenderInputs,
     ) {
-        self.rebuild(document, document, registry, inputs);
+        self.rebuild(document, document, registry, inputs, ResamplerPolicy::Build);
     }
 
     /// 終わったレンダリングのジョブの結果を受ける。 1 つでも受けたら真 (呼び出し側が `refresh` を呼ぶ)。
@@ -523,6 +584,7 @@ impl Playback {
         new: &Document,
         registry: &SourceRegistry,
         inputs: &RenderInputs,
+        policy: ResamplerPolicy,
     ) {
         self.planner.begin_plan();
         let any_solo = new.tracks().iter().any(|track| track.solo);
@@ -638,7 +700,7 @@ impl Playback {
                 .zip(new.tracks())
                 .any(|(before, after)| before.id != after.id);
         self.cover_rate = cover_rate;
-        self.sync_resamplers();
+        self.sync_resamplers(policy);
         if rate_may_change {
             self.reevaluate_rate();
         }
@@ -739,7 +801,12 @@ impl Playback {
 
     /// 再生用スナップショットのリサンプルするトラックのうち、まだ渡していないものに、新しいリサンプラーと予備を渡す。
     /// 補正後の流れと、比較のための補正前の流れ (`StreamLayer`) に、それぞれ渡す。
-    fn sync_resamplers(&mut self) {
+    ///
+    /// `policy` が `ReuseOffsetDrag` で、その流れの渡し済みの鍵が、トラックのレートと出力のレートは同じで入力の版番号
+    /// だけが違うときは、新しく作らず、エンジンが持つリサンプラーの使い回しの指示 (`ReuseResamplers`) を送る。
+    /// 指示は、使うリサンプラーを作り直す受け渡しとして数えない (`rebuilds_sent`)。 エンジンが満たせなかった指示は、
+    /// `recover_reuse_failures` が本物の受け渡しに替える。
+    fn sync_resamplers(&mut self, policy: ResamplerPolicy) {
         if !self.stream_open || self.reopen_in_flight > 0 {
             return;
         }
@@ -758,18 +825,61 @@ impl Playback {
                 {
                     continue;
                 }
-                self.delivered.insert((track.track, layer), key);
+                let previous = self.delivered.insert((track.track, layer), key);
+                let reusable = policy == ResamplerPolicy::ReuseOffsetDrag
+                    && self.reuse_resamplers
+                    && previous.is_some_and(|(_, previous_rate, previous_output)| {
+                        previous_rate == track_rate && previous_output == output_rate
+                    });
+                if reusable {
+                    self.push_message(EngineMessage::ReuseResamplers(ResamplerReuse {
+                        track: track.track,
+                        layer,
+                        input_version: track.input_version,
+                        track_rate,
+                        output_rate,
+                    }));
+                    continue;
+                }
                 self.push_message(EngineMessage::Resamplers(ResamplerDelivery {
                     track: track.track,
                     layer,
                     input_version: track.input_version,
                     track_rate,
                     output_rate,
-                    active: Some(Box::new(Resampler::new(track_rate, output_rate, channels))),
-                    spare: Some(Box::new(Resampler::new(track_rate, output_rate, channels))),
+                    active: Some(build_resampler(
+                        &self.resamplers_built,
+                        track_rate,
+                        output_rate,
+                        channels,
+                    )),
+                    spare: Some(build_resampler(
+                        &self.resamplers_built,
+                        track_rate,
+                        output_rate,
+                        channels,
+                    )),
                 }));
             }
         }
+    }
+
+    /// エンジンが満たせなかった使い回しの指示の流れ (元がない、チャンネル数が違う、元が手放された) を、本物の
+    /// 受け渡し (今のスナップショットの使うリサンプラーと予備) に替える。 UI は受け渡し済みの記録を進めているので、
+    /// その流れの記録を消して、使い回しを指定せずに渡し直す。 そうしないと、そのスナップショットは、リサンプラーが
+    /// そろわず採用されない。 ストリームを開いていない間と開き直しの間は読まない (開いた結果の処理が捨てる)。
+    fn recover_reuse_failures(&mut self) {
+        if !self.stream_open || self.reopen_in_flight > 0 {
+            return;
+        }
+        let failures = self.handle.take_reuse_failures();
+        if failures.is_empty() {
+            return;
+        }
+        for stream in failures {
+            self.delivered.remove(&stream);
+        }
+        self.sync_resamplers(ResamplerPolicy::Build);
     }
 
     /// 使うリサンプラーがあり予備がないトラックに、予備を補充する。 同じトラックには、エンジンが前に送った
@@ -811,7 +921,12 @@ impl Playback {
                 track_rate,
                 output_rate,
                 active: None,
-                spare: Some(Box::new(Resampler::new(track_rate, output_rate, channels))),
+                spare: Some(build_resampler(
+                    &self.resamplers_built,
+                    track_rate,
+                    output_rate,
+                    channels,
+                )),
             }));
             let at = self.pushed + self.pending.len() as u64;
             self.spare_sent.insert((id, layer), (key, at));
@@ -861,6 +976,7 @@ impl Playback {
     /// 送り直しと、予備の補充。 描画のたびに呼ぶ。
     pub(crate) fn resend_pending(&mut self) {
         self.flush_pending();
+        self.recover_reuse_failures();
         self.refill_spares();
     }
 
@@ -1140,6 +1256,9 @@ impl Playback {
         // 古いストリームのエラーの通知は、通し番号が合わないので `check_output_errors` が除く。 ここで消すと、
         // この結果を処理する前に新しいストリームが出したエラーまで消えてしまう
         self.finish_reopen();
+        // 開き直す前の使い回しの指示の失敗は、すでに捨てた指示のもの (開き直しはエンジンの置き場を作り直し、
+        // 受け渡し済みの記録もここで渡し直したものに替わる)。 読んで捨てないと、渡し直したばかりの流れを、もう一度作る
+        self.handle.take_reuse_failures();
         self.devices = devices;
         self.stream_open = true;
         self.stream_serial = serial;
@@ -1203,7 +1322,7 @@ impl Playback {
         if self.reopen_in_flight > 0 {
             return;
         }
-        self.sync_resamplers();
+        self.sync_resamplers(ResamplerPolicy::Build);
         for op in std::mem::take(&mut self.held) {
             if let HeldOp::Play(_) = op
                 && !self.stream_open

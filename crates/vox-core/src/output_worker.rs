@@ -33,6 +33,18 @@ pub(crate) const FALLBACK_CLOSED_RATE: u32 = 48000;
 /// リサンプラーの受け渡しを送ったときの、トラックの入力の版番号・トラックのレート・出力のレート。
 pub(crate) type DeliveryKey = (u64, u32, u32);
 
+/// リサンプラーを作る (vox-core でリサンプラーを作る唯一の場所)。 `built` は、作った累計を数える口
+/// (`Playback` ごとに 1 つ。 出力のワーカーとも共有する。 テストが「作らなかった」ことを確かめるのに使う)。
+pub(crate) fn build_resampler(
+    built: &AtomicU64,
+    track_rate: u32,
+    output_rate: u32,
+    channels: u16,
+) -> Box<Resampler> {
+    built.fetch_add(1, Ordering::Relaxed);
+    Box::new(Resampler::new(track_rate, output_rate, channels))
+}
+
 /// トラックが、出力のサンプルレート `output_rate` でリサンプラーを要るか。 チャンネル数が 1 か 2 で、
 /// トラックのレートが 0 でなく、出力と違うとき。
 pub(crate) fn needs_resampler(track_rate: u32, channels: u16, output_rate: u32) -> bool {
@@ -175,6 +187,8 @@ pub(crate) struct OutputController {
     serial: u64,
     /// デバイスのエラーの通知の置き場 (値はエラーを報告したストリームの通し番号。 0 はなし)。
     error_flag: Arc<AtomicU64>,
+    /// 作ったリサンプラーの累計の数え口 (`build_resampler`。 `Playback` と共有する)。
+    resamplers_built: Arc<AtomicU64>,
 }
 
 impl OutputController {
@@ -185,6 +199,7 @@ impl OutputController {
         engine_rate: u32,
         attempts: Arc<AtomicUsize>,
         error_flag: Arc<AtomicU64>,
+        resamplers_built: Arc<AtomicU64>,
     ) -> OutputController {
         OutputController {
             output,
@@ -197,6 +212,7 @@ impl OutputController {
             failed_state: None,
             serial: 0,
             error_flag,
+            resamplers_built,
         }
     }
 
@@ -373,16 +389,18 @@ impl OutputController {
                 input_version: source.input_version,
                 track_rate: source.track_rate,
                 output_rate: rate,
-                active: Some(Box::new(Resampler::new(
+                active: Some(build_resampler(
+                    &self.resamplers_built,
                     source.track_rate,
                     rate,
                     source.channels,
-                ))),
-                spare: Some(Box::new(Resampler::new(
+                )),
+                spare: Some(build_resampler(
+                    &self.resamplers_built,
                     source.track_rate,
                     rate,
                     source.channels,
-                ))),
+                )),
             });
             if self.handle.send_message(message).is_err() {
                 break;

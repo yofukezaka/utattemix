@@ -3163,3 +3163,357 @@ fn a4_switching_the_compare_target_while_playing_fades_without_a_step_and_keeps_
         );
     }
 }
+
+// ---- f087: 開始位置のドラッグの更新でリサンプラーを作り直さない ----
+//
+// 前文: 出力のレートを固定し、リサンプルが要る歌ってみたボーカルを再生しながら、開始位置の補正のトランザクション
+// (ドラッグ) を更新する。 UI の毎フレームの処理 (`poll`) の後に、コールバックを 256 フレームずつ呼ぶ。
+
+fn set_offset(track: TrackId, samples: i64) -> Command {
+    Command::SetOffset {
+        track,
+        samples: FrameOffset(samples),
+    }
+}
+
+/// この `Playback` が作ったリサンプラーの累計。
+fn built(rig: &Rig) -> u64 {
+    rig.session.playback().resamplers_built()
+}
+
+/// UI の毎フレームの処理の後に、コールバックを 256 フレーム呼び、左を返す。
+fn frame(rig: &mut Rig) -> Vec<f32> {
+    rig.events.extend(rig.session.poll());
+    rig.read(256)
+}
+
+/// `frame` を `count` 回呼び、左をつなげて返す。
+fn frames(rig: &mut Rig, count: usize) -> Vec<f32> {
+    (0..count).flat_map(|_| frame(rig)).collect()
+}
+
+fn bit_patterns(values: &[f32]) -> Vec<u32> {
+    values.iter().map(|value| value.to_bits()).collect()
+}
+
+/// 出力を `output_rate` に固定し、`track_rate` の正弦波 (2 秒) の歌ってみたボーカルを読み込んで、比較の対象 `target` を
+/// 選び、再生を始めて数回コールバックを呼ぶ。
+fn drag_rig_with(
+    options: RigOptions,
+    output_rate: u32,
+    track_rate: u32,
+    target: CompareTarget,
+) -> (Rig, TrackId) {
+    let mut rig = Rig::start(options);
+    rig.session.set_sample_rate(RateChoice::Fixed(output_rate));
+    rig.pump();
+    let samples = vox_testkit::sine(track_rate, 1000.0, 0.5, track_rate as usize * 2);
+    let track = rig.load(TrackRole::CoverVocal, track_rate, &samples);
+    assert_eq!(rig.session.output_rate(), output_rate);
+    rig.session.set_compare_target(target);
+    rig.pump();
+    rig.session.play();
+    frames(&mut rig, 4);
+    (rig, track)
+}
+
+/// 44100 Hz のトラックを 48000 Hz の出力で再生する (`Fft`)。
+fn drag_rig(target: CompareTarget) -> (Rig, TrackId) {
+    drag_rig_with(RigOptions::default(), 48000, 44100, target)
+}
+
+/// 開始位置のドラッグ: 始めて、`offsets` を順に更新し (更新のたびに `frames_per_update` 回コールバックを呼び)、確定する。
+/// 読んだ音を返す。
+fn drag_offsets(
+    rig: &mut Rig,
+    track: TrackId,
+    offsets: &[i64],
+    frames_per_update: usize,
+) -> Vec<f32> {
+    let mut out = Vec::new();
+    assert!(rig.session.begin_transaction());
+    for samples in offsets {
+        rig.session.update_transaction(set_offset(track, *samples));
+        out.extend(frames(rig, frames_per_update));
+    }
+    assert!(rig.session.commit_transaction());
+    out.extend(frames(rig, frames_per_update));
+    out
+}
+
+#[test]
+fn r1_dragging_an_offset_builds_no_resampler_until_release() {
+    for target in [CompareTarget::None, CompareTarget::Uncorrected] {
+        let (mut rig, track) = drag_rig(target);
+        // ドラッグしない 2 本目のトラック (リサンプルが要る)。 読み込みで作る分は、始める前に数える
+        let other = rig.load(TrackRole::Karaoke, 44100, &spike_44100());
+        frames(&mut rig, 4);
+        let baseline = built(&rig);
+
+        assert!(rig.session.begin_transaction());
+        for samples in [441, 882, 1323] {
+            rig.session.update_transaction(set_offset(track, samples));
+            for _ in 0..3 {
+                frame(&mut rig);
+                assert_eq!(built(&rig), baseline, "{target:?} {samples}");
+            }
+        }
+        assert!(rig.session.commit_transaction());
+        frames(&mut rig, 3);
+        assert_eq!(built(&rig), baseline, "{target:?} 確定");
+
+        // 確定の後の、開始位置の補正でない変更は、受け渡し済みの鍵がドラッグの最後の版に合っているので、作らない
+        assert!(rig.session.apply(Command::SetPan { track, pan: 0.5 }));
+        assert!(rig.session.apply(Command::SetPan {
+            track: other,
+            pan: -0.5
+        }));
+        frames(&mut rig, 3);
+        assert_eq!(built(&rig), baseline, "{target:?} SetPan");
+    }
+}
+
+#[test]
+fn r2_offset_changes_build_as_before_for_numeric_input_and_same_rate_tracks() {
+    // (a) 出力と同じレートのトラックは、リサンプラーが要らない。 ドラッグでも作らず、何も送らない
+    let (mut rig, track) = drag_rig_with(RigOptions::default(), 48000, 48000, CompareTarget::None);
+    let baseline = built(&rig);
+    let sent = pushed(&rig);
+    drag_offsets(&mut rig, track, &[441, 882], 3);
+    assert_eq!(built(&rig), baseline);
+    assert_eq!(pushed(&rig), sent);
+
+    // (b) 数値の入力 (`apply`) は、1 回の変更につき、使うものと予備の組を 1 回送る
+    let (mut rig, track) = drag_rig(CompareTarget::None);
+    let baseline = built(&rig);
+    let rebuilds = rig.session.playback().rebuilds_sent();
+    assert!(rig.session.apply(set_offset(track, 441)));
+    assert_eq!(rig.session.playback().rebuilds_sent(), rebuilds + 1);
+    assert_eq!(built(&rig), baseline + 2);
+    assert!(rig.session.apply(set_offset(track, 882)));
+    assert_eq!(rig.session.playback().rebuilds_sent(), rebuilds + 2);
+    assert_eq!(built(&rig), baseline + 4);
+}
+
+#[test]
+fn r2_the_first_update_after_a_rate_change_reopen_reuses_the_resampler_the_worker_delivered() {
+    let mut rig = Rig::new();
+    let track = rig.numbered_track(TrackRole::CoverVocal);
+    rig.session.play();
+    frames(&mut rig, 2);
+
+    // 48000 Hz のトラックは、44100 Hz の出力ではリサンプルされる。 ワーカーが渡したリサンプラーで、開き直しの後から鳴る
+    let before_reopen = built(&rig);
+    rig.session.set_sample_rate(RateChoice::Fixed(44100));
+    rig.pump();
+    assert_eq!(rig.session.output_rate(), 44100);
+    frames(&mut rig, 2);
+    assert_eq!(rig.session.engine_handle().resampler_count(), 1);
+    // 開き直しそのものが作る分 (ワーカーが渡す、使うものと予備) は、ここまでで数え終える。 UI は重ねて作らない
+    let baseline = built(&rig);
+    assert_eq!(baseline, before_reopen + 2);
+
+    assert!(rig.session.begin_transaction());
+    rig.session.update_transaction(set_offset(track, 441));
+    for _ in 0..3 {
+        frame(&mut rig);
+        assert_eq!(built(&rig), baseline);
+    }
+    rig.session.update_transaction(set_offset(track, 882));
+    frames(&mut rig, 3);
+    assert_eq!(built(&rig), baseline);
+    assert!(rig.session.commit_transaction());
+    assert_eq!(rig.session.engine_handle().resampler_count(), 1);
+}
+
+/// `drag_offsets` を、使い回す rig と使い回さない rig (`set_resampler_reuse_for_test(false)`) で行い、(使い回す側の音と
+/// 作った数、使い回さない側の音と作った数) を返す。
+fn drag_with_and_without_reuse(
+    make: impl Fn() -> (Rig, TrackId),
+    offsets: &[i64],
+) -> ((Vec<f32>, u64), (Vec<f32>, u64)) {
+    let run = |reuse: bool| {
+        let (mut rig, track) = make();
+        rig.session.set_resampler_reuse_for_test(reuse);
+        let baseline = built(&rig);
+        let out = drag_offsets(&mut rig, track, offsets, 3);
+        (out, built(&rig) - baseline)
+    };
+    (run(true), run(false))
+}
+
+fn assert_reuse_sounds_like_building(
+    make: impl Fn() -> (Rig, TrackId),
+    offsets: &[i64],
+    streams: u64,
+) {
+    let ((reused, reused_built), (fresh, fresh_built)) = drag_with_and_without_reuse(make, offsets);
+    assert_eq!(reused_built, 0);
+    // 使い回さない側は、更新のたびに、流れごとに使うものと予備を作る (確定では作らない)
+    assert_eq!(fresh_built, 2 * streams * offsets.len() as u64);
+    assert!(reused.iter().any(|value| value.abs() > 0.1));
+    assert_eq!(bit_patterns(&reused), bit_patterns(&fresh));
+}
+
+#[test]
+fn r3_dragging_while_playing_sounds_as_a_fresh_resampler_with_fft() {
+    assert_reuse_sounds_like_building(|| drag_rig(CompareTarget::None), &[441, 882, 1323], 1);
+}
+
+#[test]
+fn r3_dragging_while_playing_sounds_as_a_fresh_resampler_with_async() {
+    // 383999 Hz → 8000 Hz は `Async` (出力のブロックは 32 フレーム)
+    let make = || {
+        let options = RigOptions {
+            devices: vec![device(SPEAKERS, true, &[8000, 44100, 48000])],
+            ..RigOptions::default()
+        };
+        drag_rig_with(options, 8000, 383_999, CompareTarget::None)
+    };
+    assert_reuse_sounds_like_building(make, &[3840, 7680, 11520], 1);
+}
+
+#[test]
+fn r3_dragging_with_a_comparison_sounds_as_fresh_resamplers() {
+    assert_reuse_sounds_like_building(
+        || drag_rig(CompareTarget::Uncorrected),
+        &[441, 882, 1323],
+        2,
+    );
+}
+
+#[test]
+fn r4_a_failed_reuse_falls_back_to_building() {
+    // 定数 0.5 (1 秒) の歌ってみたボーカル。 開始位置が 2 秒先に動けば、再生位置の付近は無音になる
+    let mut rig = Rig::new();
+    rig.session.set_sample_rate(RateChoice::Fixed(48000));
+    rig.pump();
+    let track = rig.load(TrackRole::CoverVocal, 44100, &vec![0.5; 44100]);
+    rig.session.play();
+    frames(&mut rig, 4);
+    assert!(
+        frames(&mut rig, 2).iter().any(|value| value.abs() > 0.4),
+        "動かす前は鳴っている"
+    );
+
+    // UI の記録だけが、補正前の流れを渡し済みとする (エンジンはその元を持たない) 状態で、比較を始める
+    rig.session
+        .claim_delivered_for_test(track, vox_engine::StreamLayer::Uncorrected);
+    rig.session.set_compare_target(CompareTarget::Uncorrected);
+    frames(&mut rig, 2);
+    let baseline = built(&rig);
+
+    assert!(rig.session.begin_transaction());
+    rig.session.update_transaction(set_offset(track, 88200));
+    // 補正後の流れは使い回せる。 補正前の流れは元がなく、エンジンが失敗を知らせ、UI が次の処理の回で本物を送り直す
+    let after = frames(&mut rig, 8);
+    assert_eq!(built(&rig), baseline + 2, "使うものと予備の 2");
+    assert!(after.iter().rev().take(512).all(|value| value.abs() < 1e-3));
+    assert_eq!(rig.session.engine_handle().resampler_count(), 2);
+    assert!(rig.session.commit_transaction());
+}
+
+#[test]
+fn r5_a_failure_published_before_a_reopen_is_not_acted_on_after_it() {
+    // 32000 Hz のトラックは、44100 Hz と 48000 Hz のどちらの出力でもリサンプルされる
+    let options = RigOptions {
+        devices: vec![device(SPEAKERS, true, &[32000, 44100, 48000])],
+        ..RigOptions::default()
+    };
+    let mut rig = Rig::start(options);
+    rig.session.set_sample_rate(RateChoice::Fixed(44100));
+    rig.pump();
+    let track = rig.load(TrackRole::CoverVocal, 32000, &vec![0.5; 32000]);
+    rig.session.play();
+    frames(&mut rig, 4);
+    rig.session
+        .claim_delivered_for_test(track, vox_engine::StreamLayer::Uncorrected);
+    rig.session.set_compare_target(CompareTarget::Uncorrected);
+    frames(&mut rig, 2);
+
+    // 使い回しの失敗をエンジンが公開した後、UI が読む前に、出力のレートを変えて開き直す
+    assert!(rig.session.begin_transaction());
+    rig.session.update_transaction(set_offset(track, 64000));
+    rig.fake.callback(256);
+    assert!(rig.session.commit_transaction());
+    let before = built(&rig);
+    rig.session.set_sample_rate(RateChoice::Fixed(48000));
+    rig.pump();
+    assert_eq!(rig.session.output_rate(), 48000);
+    frames(&mut rig, 4);
+
+    // 開き直しが作った分 (ワーカーが補正後の流れの使うものと予備、UI が補正前の流れの使うものと予備) だけで、古い失敗で
+    // もう一度作らない
+    assert_eq!(built(&rig), before + 4);
+}
+
+#[test]
+fn a1_an_offset_drag_commits_one_undoable_version() {
+    let (mut rig, track) = drag_rig(CompareTarget::None);
+    let (mut control, control_track) = drag_rig(CompareTarget::None);
+    let before = Arc::clone(rig.session.document());
+    let length = rig.session.history_len();
+
+    drag_offsets(&mut rig, track, &[441, 882, 1323], 2);
+    assert_eq!(rig.session.history_len(), length + 1);
+    // 離したときの版は、始めたときの版に、離した時点の値の `SetOffset` を当てた版と値で等しい
+    assert!(control.session.apply(set_offset(control_track, 1323)));
+    assert!(
+        rig.session
+            .document()
+            .same_content(control.session.document())
+    );
+    let committed = Arc::clone(rig.session.document());
+
+    assert!(rig.session.undo());
+    assert!(rig.session.document().same_content(&before));
+    assert!(rig.session.redo());
+    assert!(rig.session.document().same_content(&committed));
+
+    // 動かした量が 0 に戻って離したときは、履歴を積まない
+    let length = rig.session.history_len();
+    assert!(rig.session.begin_transaction());
+    rig.session.update_transaction(set_offset(track, 441));
+    frames(&mut rig, 2);
+    rig.session.update_transaction(set_offset(track, 1323));
+    frames(&mut rig, 2);
+    assert!(!rig.session.commit_transaction());
+    assert_eq!(rig.session.history_len(), length);
+}
+
+#[test]
+fn a2_playback_after_release_matches_always_building() {
+    // ドラッグするトラック: リサンプルが要る歌ってみたボーカル (補正前の流れも鳴らす)、リサンプルが要るカラオケ、
+    // リサンプルが要らないカラオケ
+    for dragged in 0..3 {
+        let run = |reuse: bool| {
+            let mut rig = Rig::new();
+            rig.session.set_sample_rate(RateChoice::Fixed(48000));
+            rig.pump();
+            let sine = vox_testkit::sine(44100, 1000.0, 0.5, 88200);
+            let tracks = [
+                rig.load(TrackRole::CoverVocal, 44100, &sine),
+                rig.load(TrackRole::Karaoke, 44100, &spike_44100()),
+                rig.load(TrackRole::Karaoke, 48000, &numbered(96000)),
+            ];
+            rig.session.set_compare_target(CompareTarget::Uncorrected);
+            rig.pump();
+            rig.session.set_resampler_reuse_for_test(reuse);
+            rig.session.play();
+            frames(&mut rig, 4);
+            let track = tracks[dragged];
+            let mut out = drag_offsets(&mut rig, track, &[441, 882, 1323], 2);
+            // 離した後に、開始位置の補正でない変更を挟む
+            assert!(rig.session.apply(Command::SetPan { track, pan: 0.5 }));
+            out.extend(frames(&mut rig, 6));
+            // シークしても、同じ音が鳴る
+            rig.session.seek(Seconds(0.1));
+            out.extend(frames(&mut rig, 6));
+            out
+        };
+        let reused = run(true);
+        let fresh = run(false);
+        assert!(reused.iter().any(|value| value.abs() > 0.1), "{dragged}");
+        assert_eq!(bit_patterns(&reused), bit_patterns(&fresh), "{dragged}");
+    }
+}
