@@ -430,6 +430,14 @@ impl ResamplerReuse {
     }
 }
 
+/// 受け渡しの使うリサンプラーのチャンネル数が、トラックと同じか (使うリサンプラーがなければ偽)。
+fn entry_has_channels(entry: &ResamplerDelivery, track: &TrackPlayback) -> bool {
+    entry
+        .active
+        .as_ref()
+        .is_some_and(|active| active.channels() == usize::from(track.channels()))
+}
+
 /// 使い終えたリサンプラーを、エンジンが回収スレッドへ送るまで置いておく。 コールバックの中で解放しない。
 /// 置き場所の大きさ (`RETIRED_CAPACITY`) は一度に手放せる個数の上限より大きいので、確保しなおさない。
 fn retire_box(retired: &mut Vec<Box<Resampler>>, resampler: Box<Resampler>) {
@@ -596,6 +604,10 @@ impl ResamplerBank {
 
     /// 使い回しの指示を受け取る。 `can_receive_reuse` が `true` のときに呼ぶ。 手放すのは、重なった受け渡しの
     /// 使うものと予備の最大 `RETIRE_ON_DELIVER` 個。
+    ///
+    /// UI が指示を送るのは、開始位置の更新 (同じソースのトラックの入力の版番号だけが変わる) に限る。
+    /// 同じトラックのチャンネル数は変わらない前提で、`inbox` の受け渡しの書き換えは元のチャンネル数を確かめない
+    /// (`slots` の元は採用のときに確かめる)。
     ///
     /// 1. 出力のレートが今と違えば捨てる。
     /// 2. まだ採用されていない受け渡し (`inbox`) に、同じトラック・流れ・トラックのレートで使うリサンプラーを持つ
@@ -818,8 +830,18 @@ impl ResamplerBank {
     pub fn can_adopt(&self, tracks: &[TrackPlayback]) -> bool {
         tracks.iter().all(|track| {
             resampled_layers(track, self.output_rate).all(|layer| {
-                self.slots.iter().chain(self.inbox.iter()).any(|entry| {
+                self.slots.iter().any(|entry| {
                     entry.active.is_some() && entry.matches(track, layer, self.output_rate)
+                }) || self.inbox.iter().any(|entry| {
+                    let found =
+                        entry.active.is_some() && entry.matches(track, layer, self.output_rate);
+                    // 使い回しで鍵を書き換えた受け渡しは、元のチャンネル数を確かめていない (UI が指示を送るのは
+                    // 同じソースのトラックだけなので、トラックと同じはず)。
+                    debug_assert!(
+                        !found || entry_has_channels(entry, track),
+                        "an inbox resampler has another channel count than its track"
+                    );
+                    found
                 }) || self.reuse_source(track, layer).is_some()
             })
         })
@@ -851,7 +873,12 @@ impl ResamplerBank {
                 } else if let Some(index) = self.inbox.iter().position(|entry| {
                     entry.active.is_some() && entry.matches(track, layer, output_rate)
                 }) {
-                    self.inbox.remove(index)
+                    let entry = self.inbox.remove(index);
+                    debug_assert!(
+                        entry_has_channels(&entry, track),
+                        "an inbox resampler has another channel count than its track"
+                    );
+                    entry
                 } else if let Some(index) = self.reuse_source(track, layer) {
                     // UI の指示で、元を新しい版番号の流れに使い回す。 作った直後と同じ状態から使い始める
                     // (予備はそのまま引き継ぐ)。

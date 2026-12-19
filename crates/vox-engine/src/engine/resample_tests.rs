@@ -894,4 +894,58 @@ fn receiving_and_adopting_a_reuse_does_not_allocate() {
     assert_eq!(assert_no_alloc::violation_count(), before);
     // 受け取りと採用が実際に起きている。
     assert_eq!(adopted_version(&rig, 1), Some(2));
+
+    // 失敗の経路 (元がない指示の受け取りと、失敗の知らせの公開) でも確保しない。
+    let missing = track_v(9, vec![0.5; 44100], 1, 44100, 3);
+    #[cfg(debug_assertions)]
+    let before = assert_no_alloc::violation_count();
+    send_reuse(&mut rig, reuse_for(&missing, StreamLayer::Corrected, 48000));
+    rig.read(256);
+    #[cfg(debug_assertions)]
+    assert_eq!(assert_no_alloc::violation_count(), before);
+    // 失敗の知らせが実際に出ている。
+    assert_eq!(
+        rig.handle.take_reuse_failures(),
+        vec![(TrackId(9), StreamLayer::Corrected)]
+    );
+}
+
+#[test]
+fn a_pending_reuse_survives_the_adoption_of_a_snapshot_that_keeps_the_old_version() {
+    let v1 = offset_track(440.0, 1);
+    let v3 = offset_track(523.0, 3);
+    let other = mono_track(2, numbered_samples());
+    let mut rig = Rig::new(48000, vec![v1.clone()]);
+    rig.play(0);
+    rig.read(256);
+    let serial = rig.active_serial(1).unwrap();
+    send_reuse(&mut rig, reuse_for(&v3, StreamLayer::Corrected, 48000));
+    // トラック 1 は v1 のまま、ほかのトラックだけが増えるスナップショットを採用する。
+    rig.swap(vec![v1, other.clone()]);
+    assert_eq!(adopted_version(&rig, 1), Some(1));
+    assert_eq!(adopted_version(&rig, 2), Some(0));
+    assert_eq!(rig.engine.bank.reuse_count(), 1);
+    assert!(rig.handle.take_reuse_failures().is_empty());
+
+    rig.swap_without_resamplers(vec![v3, other]);
+    assert_eq!(adopted_version(&rig, 1), Some(3));
+    assert_eq!(rig.active_serial(1), Some(serial));
+    assert_eq!(rig.engine.bank.reuse_count(), 0);
+    assert!(rig.handle.take_reuse_failures().is_empty());
+}
+
+#[test]
+fn a_stale_reuse_of_a_removed_track_is_dropped_without_a_failure() {
+    let v1 = offset_track(440.0, 1);
+    let v2 = offset_track(523.0, 2);
+    // 公開済みの最大の入力の版番号 (5) が、指示の版番号 (2) より大きい。
+    let newer = track_v(2, numbered_samples(), 1, 48000, 5);
+    let mut rig = Rig::new(48000, vec![v1, newer.clone()]);
+    send_reuse(&mut rig, reuse_for(&v2, StreamLayer::Corrected, 48000));
+    assert_eq!(rig.engine.bank.reuse_count(), 1);
+    // トラック 1 が消えるスナップショット。 元は手放されるが、指示はもう使われないので知らせない。
+    rig.swap(vec![newer]);
+    assert_eq!(rig.handle.resampler_count(), 0);
+    assert_eq!(rig.engine.bank.reuse_count(), 0);
+    assert!(rig.handle.take_reuse_failures().is_empty());
 }
