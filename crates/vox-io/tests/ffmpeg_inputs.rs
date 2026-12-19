@@ -614,3 +614,198 @@ fn c6_ogg_vorbis_load_reports_zero_during_the_scan_and_never_decreases() {
     );
     assert_eq!(fractions.last(), Some(&1.0));
 }
+
+// ---- 総フレーム数のヘッダーがある MP3 の欠けの検出 (f092 の X6・X7) ----
+
+/// ffmpeg で作る MP3 の種類。 ヘッダーの種類と ID3v2 の有無の組。
+struct Mp3Variant {
+    label: &'static str,
+    /// `-c:a` 以降の引数。
+    args: &'static [&'static str],
+    /// Xing/Info のタグ (総フレーム数) があるか。
+    has_frame_count_header: bool,
+    /// 切る長さ (バイト)。 少なくとも 3 フレーム分。 CBR は 3 * 418、VBR は 1 フレームの最大の長さ 1441 の 3 倍。
+    cut_len: usize,
+}
+
+const MP3_VARIANTS: [Mp3Variant; 6] = [
+    Mp3Variant {
+        label: "cbr-id3v2",
+        args: &["-c:a", "libmp3lame", "-b:a", "128k", "-id3v2_version", "3"],
+        has_frame_count_header: true,
+        cut_len: 3 * 418,
+    },
+    Mp3Variant {
+        label: "cbr-no-id3v2",
+        args: &[
+            "-c:a",
+            "libmp3lame",
+            "-b:a",
+            "128k",
+            "-id3v2_version",
+            "0",
+            "-write_id3v1",
+            "0",
+        ],
+        has_frame_count_header: true,
+        cut_len: 3 * 418,
+    },
+    Mp3Variant {
+        label: "vbr-id3v2",
+        args: &["-c:a", "libmp3lame", "-q:a", "4", "-id3v2_version", "3"],
+        has_frame_count_header: true,
+        cut_len: 3 * 1441,
+    },
+    Mp3Variant {
+        label: "vbr-no-id3v2",
+        args: &[
+            "-c:a",
+            "libmp3lame",
+            "-q:a",
+            "4",
+            "-id3v2_version",
+            "0",
+            "-write_id3v1",
+            "0",
+        ],
+        has_frame_count_header: true,
+        cut_len: 3 * 1441,
+    },
+    Mp3Variant {
+        label: "no-tag-id3v2",
+        args: &[
+            "-c:a",
+            "libmp3lame",
+            "-b:a",
+            "128k",
+            "-write_xing",
+            "0",
+            "-id3v2_version",
+            "3",
+        ],
+        has_frame_count_header: false,
+        cut_len: 3 * 418,
+    },
+    Mp3Variant {
+        label: "no-tag-no-id3v2",
+        args: &[
+            "-c:a",
+            "libmp3lame",
+            "-b:a",
+            "128k",
+            "-write_xing",
+            "0",
+            "-id3v2_version",
+            "0",
+            "-write_id3v1",
+            "0",
+        ],
+        has_frame_count_header: false,
+        cut_len: 3 * 418,
+    },
+];
+
+/// 2 秒の正弦波の WAV から `variant` の MP3 を作り、バイト列を返す。 ID3v1 が末尾にないことを確かめる。
+fn x6_mp3_bytes(dir: &TempDir, variant: &Mp3Variant) -> Vec<u8> {
+    let wav = dir.path("in2s.wav");
+    fs::write(
+        &wav,
+        wav_pcm16(1, 44100, &sine_pcm16(44100, 1000.0, 0.5, 88200)),
+    )
+    .expect("書ける");
+    let mp3 = dir.path(&format!("{}.mp3", variant.label));
+    ffmpeg_convert(&wav, &mp3, variant.args);
+    let bytes = fs::read(&mp3).expect("読める");
+    assert!(bytes.len() > 128, "{}: 短すぎる", variant.label);
+    assert_ne!(
+        &bytes[bytes.len() - 128..bytes.len() - 125],
+        b"TAG",
+        "{}: ffmpeg が末尾に ID3v1 を書いた",
+        variant.label
+    );
+    bytes
+}
+
+/// 読み込みの入口で `bytes` を読む。
+fn load_mp3_bytes(dir: &TempDir, file_name: &str, bytes: &[u8]) -> Result<LoadOutcome, LoadError> {
+    let path = dir.path(file_name);
+    fs::write(&path, bytes).expect("書ける");
+    let request = LoadRequest {
+        path,
+        cache_dir: dir.path("cache"),
+        job_id: 1,
+        pcm_created: Arc::new(AtomicBool::new(false)),
+    };
+    let env = LoadEnv {
+        fs: Arc::new(RealFileOps),
+        decoder: Arc::new(DefaultDecoder),
+        pins: Arc::new(PcmPins::new()),
+    };
+    load_source(&request, &env, &DecodeFractions(Mutex::new(Vec::new())))
+}
+
+/// X6: ffmpeg の MP3 (CBR・VBR、ID3v2 の有無、タグなし) がすべて読める (`Corrupt` にならない)。
+#[test]
+#[ignore = "ffmpeg が必要"]
+fn x6_mp3_from_ffmpeg_is_not_corrupt() {
+    let dir = TempDir::new("x6");
+    for variant in &MP3_VARIANTS {
+        let bytes = x6_mp3_bytes(&dir, variant);
+        let path = dir.path(&format!("x6-{}.mp3", variant.label));
+        fs::write(&path, &bytes).expect("書ける");
+
+        let decoded = decode_ok(&path);
+
+        assert_eq!(decoded.format.sample_rate, 44100, "{}", variant.label);
+        assert_eq!(decoded.format.channels, 1, "{}", variant.label);
+        if variant.has_frame_count_header {
+            assert_eq!(
+                decoded.samples.len(),
+                88200,
+                "{}: gapless で遅延とパディングを除いた 2 秒",
+                variant.label
+            );
+        } else {
+            // タグがないと遅延とパディングを除けない。 2 秒より 3 フレーム (1152 サンプル) まで長い
+            assert!(
+                (88200..=88200 + 3 * 1152).contains(&decoded.samples.len()),
+                "{}: {}",
+                variant.label,
+                decoded.samples.len()
+            );
+        }
+        let result = load_mp3_bytes(&dir, &format!("x6-load-{}.mp3", variant.label), &bytes);
+        assert!(
+            matches!(result, Ok(LoadOutcome::Loaded { .. })),
+            "{}: {result:?}",
+            variant.label
+        );
+    }
+}
+
+/// X7: Xing/Info のタグのある MP3 は、末尾を 3 フレーム以上切ると `DecodeFailed`。 タグなしのものは同じだけ切っても読める。
+#[test]
+#[ignore = "ffmpeg が必要"]
+fn x7_truncated_mp3_with_a_frame_count_header_is_decode_failed() {
+    let dir = TempDir::new("x7");
+    for variant in &MP3_VARIANTS {
+        let bytes = x6_mp3_bytes(&dir, variant);
+        let cut = &bytes[..bytes.len() - variant.cut_len];
+
+        let result = load_mp3_bytes(&dir, &format!("x7-{}.mp3", variant.label), cut);
+
+        if variant.has_frame_count_header {
+            assert!(
+                matches!(result, Err(LoadError::DecodeFailed { .. })),
+                "{}: {result:?}",
+                variant.label
+            );
+        } else {
+            assert!(
+                matches!(result, Ok(LoadOutcome::Loaded { .. })),
+                "{}: {result:?}",
+                variant.label
+            );
+        }
+    }
+}
