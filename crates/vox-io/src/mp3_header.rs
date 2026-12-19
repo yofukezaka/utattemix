@@ -501,6 +501,9 @@ fn sync_frame(window: &mut SourceWindow<'_>, pos: u64) -> Result<Option<(u32, u6
 /// 無効なヘッダーを読み飛ばして次の同期を探し (`read_mpeg_frame`)、フレームを読んだ後、次のヘッダーの語が
 /// 読めれば、それが同期していて似ていることを確かめる。 通らなければフレームの 2 バイト目から探し直す。
 /// 次のヘッダーの語が読めない (ファイルの終わり) ときは確かめずに受け入れる。
+///
+/// この段は symphonia と同じく読む範囲に上限がない (不合格のフレームの 2 バイト目から探し直し続ける)。
+/// 止まるのはファイルの終わりかキャンセル (`SourceWindow` が塊を読む前に確かめる) のときだけ。
 fn read_first_frame_strict(
     window: &mut SourceWindow<'_>,
     mut pos: u64,
@@ -578,14 +581,15 @@ fn be_u32(buf: &[u8], at: usize) -> Option<u32> {
 ///
 /// 条件は `is_maybe_info_tag` (942-968 行): Layer III で、フレームの先頭から 4 + サイド情報の長さ (CRC を
 /// 含めない) の位置に `Xing`・`Info` と、続く 4 バイト (flags) があり、ヘッダー (と CRC) の後ろからその位置
-/// までがすべて 0。 欄の読み取りは `try_read_info_tag_inner` (770-935 行): flags の順にフレーム数・バイト数・
-/// TOC (100)・品質を読み、続けて LAME 拡張を読む。 LAME 拡張は、残りが 24 バイト以上のとき最初の 24 バイトを
-/// 読み、さらに 12 バイト以上残っていれば続きを読む。 続きを読んだとき、ヘッダーに CRC があるかエンコーダー名が
-/// `LAME` なら、タグの CRC の 2 バイトも読む (その 2 バイトが残っていなければ全体が読めなかったことになる)。
+/// までがすべて 0。 欄の読み取りは `try_read_info_tag_inner` (767-935 行): flags の順にフレーム数・バイト数・
+/// TOC (100)・品質を読む。 どれかが収まらなければ `None`。
+///
+/// その後ろの LAME 拡張 (820-899 行) は読まない。 symphonia は、残りが 24 バイト以上のときだけ最初の 24 バイトを、
+/// さらに 12 バイト以上残っているときだけ続きの 12 バイト (タグの CRC の 2 バイトを含む) を読むので、読み取りが
+/// 収まらずにタグ全体が `None` になる経路がない。 拡張の有無・長さ・エンコーダー名・タグの CRC は判定に影響せず、
+/// 遅延とパディングは呼び出し側が `Track::delay`・`Track::padding` から受け取る (`agrees_with`)。
 fn read_info_tag(frame: &[u8], header: &FrameHeader) -> Option<InfoTag> {
     const MIN_XING_TAG_LEN: usize = 8;
-    const MIN_LAME_EXT_LEN: usize = 24;
-    const LAME_EXT_LEN: usize = 36;
 
     if header.layer != MpegLayer::Layer3 {
         return None;
@@ -623,19 +627,8 @@ fn read_info_tag(frame: &[u8], header: &FrameHeader) -> Option<InfoTag> {
     }
     if flags & 0x8 != 0 {
         be_u32(tag, cursor)?;
-        cursor += 4;
     }
 
-    if tag.len() - cursor >= MIN_LAME_EXT_LEN {
-        let encoder_is_lame = &tag[cursor..cursor + 4] == b"LAME";
-        cursor += MIN_LAME_EXT_LEN;
-        if tag.len() - cursor >= LAME_EXT_LEN - MIN_LAME_EXT_LEN {
-            cursor += LAME_EXT_LEN - MIN_LAME_EXT_LEN;
-            if (header.has_crc || encoder_is_lame) && tag.len() - cursor < 2 {
-                return None;
-            }
-        }
-    }
     Some(InfoTag { kind, frames })
 }
 
@@ -679,16 +672,32 @@ mod tests {
         parse_frame_header(0xFFFB_90C0).expect("有効なヘッダー")
     }
 
-    /// 長さ `len` のフレーム。 サイド情報の直後 (21 バイト目) に総フレーム数 10 の Info、続けて `encoder` を置く。
-    fn info_frame(len: usize, encoder: &[u8; 9]) -> Vec<u8> {
+    /// 長さ `len` のフレーム。 サイド情報の直後 (21 バイト目) に総フレーム数 10 の Info (flags は `flags`)、
+    /// 続けて `encoder` から始まる LAME 拡張の形の 0 以外のバイトを、フレームの終わりまで置く。
+    /// flags の印のある欄は、フレーム数 (10)、バイト数 (0)、TOC (0)、品質 (0) の順。 収まらない分は切る。
+    fn info_frame(len: usize, flags: u32, encoder: Option<&[u8; 9]>) -> Vec<u8> {
         let mut frame = vec![0u8; len];
         frame[..4].copy_from_slice(&[0xFF, 0xFB, 0x90, 0xC0]);
-        frame[21..25].copy_from_slice(b"Info");
-        frame[25..29].copy_from_slice(&1u32.to_be_bytes());
-        frame[29..33].copy_from_slice(&10u32.to_be_bytes());
-        // フレームの長さが足りないときは、エンコーダー名を入れられる分だけ置く
-        let end = (33 + encoder.len()).min(len);
-        frame[33..end].copy_from_slice(&encoder[..end - 33]);
+        let mut fields = b"Info".to_vec();
+        fields.extend_from_slice(&flags.to_be_bytes());
+        if flags & 0x1 != 0 {
+            fields.extend_from_slice(&10u32.to_be_bytes());
+        }
+        if flags & 0x2 != 0 {
+            fields.extend_from_slice(&[0; 4]);
+        }
+        if flags & 0x4 != 0 {
+            fields.extend_from_slice(&[0; 100]);
+        }
+        if flags & 0x8 != 0 {
+            fields.extend_from_slice(&[0; 4]);
+        }
+        if let Some(encoder) = encoder {
+            fields.extend_from_slice(encoder);
+            fields.resize(fields.len() + 40, 0x55);
+        }
+        let end = (21 + fields.len()).min(len);
+        frame[21..end].copy_from_slice(&fields[..end - 21]);
         frame
     }
 
@@ -705,47 +714,58 @@ mod tests {
     }
 
     #[test]
-    fn lame_tag_crc_must_fit_after_the_lame_extension() {
-        // symphonia は、LAME 拡張の続き (12 バイト) を読めるかを 12 バイトの残りで確かめ、その後に
-        // タグの CRC の 2 バイトを読む。 エンコーダー名が `LAME` のとき、拡張の 36 バイトの後に
-        // 2 バイト残らなければ、タグ全体が読めなかったことになる (symphonia は `None` にする)。
-        // 欄の終わりは 21 + 12 (Info の欄) + 36 (LAME 拡張) = 69 バイト
-        assert_eq!(
-            classify(&info_frame(69, b"LAME3.100")),
-            FrameCountHeader::Absent
-        );
-        assert_eq!(
-            classify(&info_frame(70, b"LAME3.100")),
-            FrameCountHeader::Absent
-        );
-        assert_eq!(classify(&info_frame(71, b"LAME3.100")), info_10());
-        // `LAME` でないエンコーダーで、ヘッダーに CRC がなければ、CRC は読まない
-        assert_eq!(classify(&info_frame(69, b"Lavf58.76")), info_10());
-        assert_eq!(classify(&info_frame(69, &[0; 9])), info_10());
-        // 拡張の続きの 12 バイトが残らなければ、CRC を読まずに通る
-        assert_eq!(
-            classify(&info_frame(21 + 12 + 24 + 11, b"LAME3.100")),
-            info_10()
-        );
-        // 24 バイトも残らなければ、LAME 拡張を読まずに通る
-        assert_eq!(classify(&info_frame(21 + 12 + 23, b"LAME3.100")), info_10());
+    fn lame_extension_never_changes_the_result() {
+        // symphonia は LAME 拡張 (36 バイト。 タグの CRC の 2 バイトを含む) を、残りが 24 バイト以上、
+        // 続きは 12 バイト以上のときだけ読むので、拡張の長さ・エンコーダー名・ヘッダーの CRC の有無で
+        // 判定が変わらない (実在のフレームでの突き合わせは `mp3_header_tests` の
+        // `lame_extension_length_agrees_with_symphonia`)。 欄 (flags 1) の終わりは 21 + 12 = 33 バイト
+        let encoders: [Option<&[u8; 9]>; 4] =
+            [None, Some(b"LAME3.100"), Some(b"Lavf58.76"), Some(&[0; 9])];
+        for header_word in [0xFFFB_90C0u32, 0xFFFA_90C0] {
+            let header = parse_frame_header(header_word).expect("有効なヘッダー");
+            for len in [33, 34, 56, 57, 58, 68, 69, 70, 71, 72, 73] {
+                for encoder in encoders {
+                    let mut frame = info_frame(len, 0x1, encoder);
+                    frame[..4].copy_from_slice(&header_word.to_be_bytes());
+                    assert_eq!(
+                        classify_first_frame(&header, &frame),
+                        info_10(),
+                        "ヘッダー {header_word:#x}、長さ {len}、エンコーダー {encoder:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
-    fn header_with_crc_needs_the_tag_crc_for_any_encoder() {
-        // CRC あり (保護ビットが 0) のヘッダーは、エンコーダー名によらず拡張の後にタグの CRC を読む
-        let header = parse_frame_header(0xFFFA_90C0).expect("有効なヘッダー");
-        assert!(header.has_crc);
-        let build = |len: usize| {
-            let mut frame = info_frame(len, b"Lavf58.76");
-            frame[..4].copy_from_slice(&[0xFF, 0xFA, 0x90, 0xC0]);
-            frame
-        };
+    fn tag_fields_must_fit_exactly_in_the_frame() {
+        // 欄の終わりがフレームの終わりにちょうど収まれば `Present`、1 バイト足りなければ `Absent`。
+        // 欄は 21 バイト目から、識別子 4 + flags 4 + 印のある欄 (フレーム数 4、バイト数 4、TOC 100、品質 4)
+        assert_eq!(classify(&info_frame(33, 0x1, None)), info_10());
         assert_eq!(
-            classify_first_frame(&header, &build(69)),
+            classify(&info_frame(32, 0x1, None)),
             FrameCountHeader::Absent
         );
-        assert_eq!(classify_first_frame(&header, &build(71)), info_10());
+        assert_eq!(classify(&info_frame(37, 0x1 | 0x2, None)), info_10());
+        assert_eq!(
+            classify(&info_frame(36, 0x1 | 0x2, None)),
+            FrameCountHeader::Absent
+        );
+        assert_eq!(classify(&info_frame(133, 0x1 | 0x4, None)), info_10());
+        assert_eq!(
+            classify(&info_frame(132, 0x1 | 0x4, None)),
+            FrameCountHeader::Absent
+        );
+        assert_eq!(classify(&info_frame(37, 0x1 | 0x8, None)), info_10());
+        assert_eq!(
+            classify(&info_frame(36, 0x1 | 0x8, None)),
+            FrameCountHeader::Absent
+        );
+        // 総フレーム数の印だけのフレーム数の欄が収まらない (flags の欄までしかない) ときも `Absent`
+        assert_eq!(
+            classify(&info_frame(29, 0x1, None)),
+            FrameCountHeader::Absent
+        );
     }
 
     #[test]

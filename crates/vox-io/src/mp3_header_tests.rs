@@ -568,3 +568,81 @@ fn frame_kinds_match_their_headers() {
         assert_eq!(num_frames, Some(u64::from(5 * samples)));
     }
 }
+
+// ---- LAME 拡張の長さによらないこと ----
+
+#[test]
+fn lame_extension_length_agrees_with_symphonia() {
+    // MPEG-2 Layer III、24000 Hz、56 kbps、モノラルの 168 バイトのフレーム (パディングありで 169)。
+    // Xing/Info の欄 (flags の組み合わせ) と LAME 拡張 (なし、`LAME`、`Lavf`) の組み合わせで、欄の終わりから
+    // フレームの終わりまでの残りが 36 バイトちょうど・1 バイト少ない・多いものなどを作り、
+    // symphonia が読んだ `Track` の値と突き合わせる。 symphonia はどれも総フレーム数を読み、遅延とパディングを
+    // LAME 拡張から取る (`LAME`・`Lavf` のとき)。 CRC ありのヘッダーも同じ
+    let lame = |encoder: [u8; 9]| LameSpec {
+        encoder,
+        delay_field: 0,
+        padding_field: 529,
+    };
+    let encoders = [None, Some(lame(*b"LAME3.100")), Some(lame(*b"Lavf58.76"))];
+    let mut compared = 0;
+    for padded in [false, true] {
+        for with_crc in [false, true] {
+            for flags in [0x1, 0x3, 0x5, 0x7, 0x9, 0xB, 0xD, 0xF] {
+                for encoder in encoders {
+                    let built = build_mp3(&Mp3Spec {
+                        frame: FrameKind::Mpeg2Mono24000Kbps56,
+                        tag: TagSpec::Xing {
+                            id: XingId::Xing,
+                            flags,
+                            frames: 5,
+                            lame: encoder,
+                        },
+                        audio_frames: 5,
+                        padded,
+                        ..Mp3Spec::default()
+                    });
+                    let mut bytes = built.bytes.clone();
+                    if with_crc {
+                        // 保護ビット (2 バイト目の最下位) を 0 にして、CRC ありのヘッダーにする。
+                        // CRC の 2 バイトはサイド情報と同じく 0 で、フレームの長さは変わらない
+                        for frame in &built.frames {
+                            bytes[frame.start + 1] &= 0xFE;
+                        }
+                    }
+                    let label = format!(
+                        "padded {padded}, crc {with_crc}, flags {flags:#x}, encoder {encoder:?}"
+                    );
+                    let (num_frames, delay, padding) = symphonia_track_values(&bytes);
+                    // symphonia が総フレーム数をタグから読んでいる (見積もりではない)
+                    let expected = 5 * 576 - u64::from(delay.unwrap_or(0) + padding.unwrap_or(0));
+                    assert_eq!(num_frames, Some(expected), "symphonia: {label}");
+                    assert_eq!(
+                        read(&bytes),
+                        present(HeaderKind::Xing, 5, 576),
+                        "vox-io: {label}"
+                    );
+                    let FrameCountHeader::Present(header) = read(&bytes) else {
+                        unreachable!()
+                    };
+                    assert!(header.agrees_with(num_frames, delay, padding), "{label}");
+                    compared += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(compared, 96);
+}
+
+#[test]
+fn padded_frame_is_one_byte_longer() {
+    let built = build_mp3(&Mp3Spec {
+        frame: FrameKind::Mpeg2Mono24000Kbps56,
+        tag: TagSpec::xing(5),
+        audio_frames: 2,
+        padded: true,
+        ..Mp3Spec::default()
+    });
+    assert_eq!(built.frames[0].len(), 169);
+    assert_eq!(built.bytes.len(), 3 * 169);
+    assert_eq!(read(&built.bytes), present(HeaderKind::Xing, 5, 576));
+}

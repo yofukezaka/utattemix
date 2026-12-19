@@ -15,11 +15,21 @@ pub(crate) enum FrameKind {
     Mpeg2Mono22050Kbps64,
     /// MPEG-1、48000 Hz、32 kbps。 フレームの長さ 96 バイト、1 フレーム 1152 サンプル。
     Mpeg1Mono48000Kbps32,
+    /// MPEG-2、24000 Hz、56 kbps。 フレームの長さ 168 バイト (パディングありで 169)、1 フレーム 576 サンプル。
+    Mpeg2Mono24000Kbps56,
 }
 
 impl FrameKind {
-    /// フレームヘッダーの 4 バイト。
-    pub(crate) fn header(self) -> [u8; 4] {
+    /// フレームヘッダーの 4 バイト。 `padded` ならパディングの bit (3 バイト目の 0x02) を立てる。
+    pub(crate) fn header_padded(self, padded: bool) -> [u8; 4] {
+        let mut header = self.base_header();
+        if padded {
+            header[2] |= 0x02;
+        }
+        header
+    }
+
+    fn base_header(self) -> [u8; 4] {
         match self {
             // 同期 11 bit + MPEG-1 + Layer III + CRC なし、ビットレート 128 kbps (9)・44100 Hz (0)、モノラル
             FrameKind::Mpeg1Mono44100Kbps128 => [0xFF, 0xFB, 0x90, 0xC0],
@@ -27,23 +37,32 @@ impl FrameKind {
             FrameKind::Mpeg2Mono22050Kbps64 => [0xFF, 0xF3, 0x80, 0xC0],
             // 同期 11 bit + MPEG-1 + Layer III + CRC なし、ビットレート 32 kbps (1)・48000 Hz (1)、モノラル
             FrameKind::Mpeg1Mono48000Kbps32 => [0xFF, 0xFB, 0x14, 0xC0],
+            // 同期 11 bit + MPEG-2 + Layer III + CRC なし、ビットレート 56 kbps (7)・24000 Hz (1)、モノラル
+            FrameKind::Mpeg2Mono24000Kbps56 => [0xFF, 0xF3, 0x74, 0xC0],
         }
     }
 
     /// ヘッダーを含むフレームの長さ (バイト)。
     pub(crate) fn frame_len(self) -> usize {
-        match self {
+        self.frame_len_padded(false)
+    }
+
+    /// ヘッダーを含むフレームの長さ (バイト)。 `padded` ならパディングの 1 バイトを足す。
+    pub(crate) fn frame_len_padded(self, padded: bool) -> usize {
+        let base = match self {
             FrameKind::Mpeg1Mono44100Kbps128 => 417,
             FrameKind::Mpeg2Mono22050Kbps64 => 208,
             FrameKind::Mpeg1Mono48000Kbps32 => 96,
-        }
+            FrameKind::Mpeg2Mono24000Kbps56 => 168,
+        };
+        base + usize::from(padded)
     }
 
     /// サイド情報の長さ (バイト)。 MPEG-1 のモノラルは 17、MPEG-2 のモノラルは 9。
     pub(crate) fn side_info_len(self) -> usize {
         match self {
             FrameKind::Mpeg1Mono44100Kbps128 | FrameKind::Mpeg1Mono48000Kbps32 => 17,
-            FrameKind::Mpeg2Mono22050Kbps64 => 9,
+            FrameKind::Mpeg2Mono22050Kbps64 | FrameKind::Mpeg2Mono24000Kbps56 => 9,
         }
     }
 
@@ -51,7 +70,7 @@ impl FrameKind {
     pub(crate) fn samples_per_frame(self) -> u32 {
         match self {
             FrameKind::Mpeg1Mono44100Kbps128 | FrameKind::Mpeg1Mono48000Kbps32 => 1152,
-            FrameKind::Mpeg2Mono22050Kbps64 => 576,
+            FrameKind::Mpeg2Mono22050Kbps64 | FrameKind::Mpeg2Mono24000Kbps56 => 576,
         }
     }
 
@@ -61,6 +80,7 @@ impl FrameKind {
             FrameKind::Mpeg1Mono44100Kbps128 => 44100,
             FrameKind::Mpeg2Mono22050Kbps64 => 22050,
             FrameKind::Mpeg1Mono48000Kbps32 => 48000,
+            FrameKind::Mpeg2Mono24000Kbps56 => 24000,
         }
     }
 }
@@ -72,7 +92,7 @@ pub(crate) enum XingId {
     Info,
 }
 
-/// LAME 拡張 (Xing/Info のタグの後ろに続く 38 バイト)。 タグの CRC は 0 (symphonia は 0 を「確かめない」とみなす)。
+/// LAME 拡張 (Xing/Info のタグの後ろに続く 36 バイト)。 タグの CRC は 0 (symphonia は 0 を「確かめない」とみなす)。
 ///
 /// trim の欄は symphonia の読み方に合わせる。 遅延 = 529 + `delay_field`、パディング = `padding_field` − 529 (0 で止める)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,7 +127,7 @@ impl LameSpec {
 
     fn bytes(&self) -> Vec<u8> {
         let trim = (u32::from(self.delay_field) << 12) | u32::from(self.padding_field);
-        let mut out = Vec::with_capacity(38);
+        let mut out = Vec::with_capacity(36);
         out.extend_from_slice(&self.encoder); // エンコーダー名 9
         out.push(0); // revision
         out.push(0); // lowpass
@@ -229,6 +249,8 @@ pub(crate) struct Mp3Spec {
     pub audio_frames: usize,
     /// 先頭に順に置く ID3v2 の形のバイト列。
     pub id3v2: Vec<Id3v2Spec>,
+    /// すべてのフレームのヘッダーにパディングの bit を立て、フレームを 1 バイト長くする。
+    pub padded: bool,
 }
 
 impl Default for Mp3Spec {
@@ -239,6 +261,7 @@ impl Default for Mp3Spec {
             tag: TagSpec::None,
             audio_frames: 0,
             id3v2: Vec::new(),
+            padded: false,
         }
     }
 }
@@ -284,14 +307,24 @@ impl BuiltMp3 {
 
 /// 無音のフレーム (ヘッダー以外が 0)。
 pub(crate) fn silent_frame(kind: FrameKind) -> Vec<u8> {
-    let mut frame = vec![0u8; kind.frame_len()];
-    frame[..4].copy_from_slice(&kind.header());
+    silent_frame_padded(kind, false)
+}
+
+/// 無音のフレーム。 `padded` ならパディングの bit を立て、1 バイト長くする。
+pub(crate) fn silent_frame_padded(kind: FrameKind, padded: bool) -> Vec<u8> {
+    let mut frame = vec![0u8; kind.frame_len_padded(padded)];
+    frame[..4].copy_from_slice(&kind.header_padded(padded));
     frame
 }
 
 /// タグのフレーム。 `TagSpec::None` は無音のフレームと同じ。
 pub(crate) fn tag_frame(kind: FrameKind, tag: &TagSpec) -> Vec<u8> {
-    let mut frame = silent_frame(kind);
+    tag_frame_padded(kind, tag, false)
+}
+
+/// タグのフレーム。 `padded` ならパディングの bit を立て、1 バイト長くする。
+pub(crate) fn tag_frame_padded(kind: FrameKind, tag: &TagSpec, padded: bool) -> Vec<u8> {
+    let mut frame = silent_frame_padded(kind, padded);
     match *tag {
         TagSpec::None => {}
         TagSpec::Xing {
@@ -354,10 +387,13 @@ pub(crate) fn build_mp3(spec: &Mp3Spec) -> BuiltMp3 {
         frames.push(start..bytes.len());
     };
     if spec.tag != TagSpec::None {
-        push_frame(&mut bytes, tag_frame(spec.frame, &spec.tag));
+        push_frame(
+            &mut bytes,
+            tag_frame_padded(spec.frame, &spec.tag, spec.padded),
+        );
     }
     for _ in 0..spec.audio_frames {
-        push_frame(&mut bytes, silent_frame(spec.frame));
+        push_frame(&mut bytes, silent_frame_padded(spec.frame, spec.padded));
     }
     BuiltMp3 { bytes, frames }
 }
