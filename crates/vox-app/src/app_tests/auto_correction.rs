@@ -981,6 +981,7 @@ fn gc8_result_row_is_cleared_by_new() {
     fixture.save_as("song");
 
     fixture.file_item("新規プロジェクト");
+    fixture.wait_reopen();
     assert_eq!(fixture.track_count(), 0, "新規プロジェクトになった");
     assert_eq!(fixture.step_sentences(), Vec::<String>::new());
     assert_eq!(fixture.app().correction_result_text(), None);
@@ -1116,6 +1117,7 @@ fn gc11_strength_survives_new_and_open_but_not_restart() {
     let song = fixture.save_as("song");
     fixture.assert_correction_values_not_persisted(&song);
     fixture.file_item("新規プロジェクト");
+    fixture.wait_reopen();
     assert_eq!(
         fixture.app().correction_strength(),
         CorrectionStrength::Weak
@@ -1682,6 +1684,7 @@ fn gc11_percent_survives_new_and_open_and_is_independent() {
     let song = fixture.save_as("song");
     fixture.assert_correction_values_not_persisted(&song);
     fixture.file_item("新規プロジェクト");
+    fixture.wait_reopen();
     assert_eq!(fixture.app().correction_percent(), 50);
     assert!(fixture.side_part(Role::Label, "50%").is_some());
     fixture.open_dir(&song);

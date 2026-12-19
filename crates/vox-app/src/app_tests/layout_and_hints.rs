@@ -52,6 +52,7 @@ fn l2_a_dragged_height_survives_new_and_open_and_is_not_saved() {
     let json = std::fs::read_to_string(song.join("project.json")).unwrap();
     assert!(!json.contains("lower_height"), "高さは保存しない");
     fixture.file_item("新規プロジェクト");
+    fixture.wait_reopen();
     assert_close(lower_height(&fixture), 473.0, "新規のあと");
     fixture.open_dir(&song);
     assert_close(lower_height(&fixture), 473.0, "開いたあと");

@@ -157,7 +157,7 @@ impl Fixture {
     pub(super) fn load_numbered(&mut self, role_item: &str) {
         let path = self.tmp.write("signal.wav", &numbered_signal_wav());
         self.start_load(role_item, &path);
-        self.wait_jobs();
+        self.wait_jobs_and_reopen();
     }
 
     /// 時間ルーラーの位置 `x` をクリックする (再生中でも使える)。
@@ -425,7 +425,7 @@ fn u5_the_position_is_rounded_to_milliseconds_with_halves_away_from_zero() {
         .tmp
         .write("long.wav", &wav_pcm16(1, 48000, &samples));
     fixture.start_load("カラオケ音源", &path);
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     let cases = [
         (23, "0:00.000"),
         (24, "0:00.001"),
@@ -772,7 +772,7 @@ fn e1_a_device_that_cannot_be_opened_shows_the_error_and_play_tries_again() {
         .tmp
         .write("a.wav", &wav_pcm16(1, 44100, &[0, 16384]));
     fixture.start_load("カラオケ音源", &path);
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     fixture.press("再生");
     fixture.settle();
     assert_eq!(fixture.session().output_open_attempts(), 2);
@@ -814,7 +814,7 @@ fn e2_a_device_error_while_playing_stops_playback_and_the_next_play_reopens() {
     // トラックの読み込みができる
     let other = fixture.tmp.write("b.wav", &l1_wav());
     fixture.start_load("歌ってみたボーカル", &other);
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     assert_eq!(fixture.track_count(), 2);
 
     // 「再生」で開き直す
@@ -851,7 +851,7 @@ fn e4_the_rate_follows_the_cover_vocal_without_trying_to_open_a_closed_stream() 
         .tmp
         .write("a.wav", &wav_pcm16(1, 44100, &[0, 16384]));
     fixture.start_load("歌ってみたボーカル", &first);
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     assert_eq!(fixture.session().output_rate(), 44100);
     assert_eq!(fixture.session().output_open_attempts(), 1);
     assert_eq!(fixture.error_messages(), [E1_MESSAGE]);
@@ -861,7 +861,7 @@ fn e4_the_rate_follows_the_cover_vocal_without_trying_to_open_a_closed_stream() 
         .tmp
         .write("b.wav", &wav_pcm16(1, 48000, &[0, 16384]));
     fixture.start_load("歌ってみたボーカル", &second);
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     assert_eq!(fixture.session().output_open_attempts(), 1);
     assert_eq!(fixture.error_messages(), [E1_MESSAGE]);
     assert_no_fallback_sentence(&fixture);
@@ -889,7 +889,7 @@ fn e6_no_output_device_shows_its_own_sentence() {
     let mut fixture = Fixture::with_audio("ae6", &fake, None);
     let path = fixture.tmp.write("a.wav", &wav_pcm16(1, 44100, &[0; 100]));
     fixture.start_load("歌ってみたボーカル", &path);
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     fixture.click_ruler(50.0);
 
     let sentence = "出力デバイスが見つかりません。デバイスの接続を確かめてください。";

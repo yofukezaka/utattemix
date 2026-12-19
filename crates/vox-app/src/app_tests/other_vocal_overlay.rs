@@ -275,7 +275,7 @@ fn o1_tracks_without_an_analysis_or_with_another_role_are_not_drawn() {
         &vox_testkit::wav_pcm16(1, RATE, &vec![1000i16; RATE as usize * 10]),
     );
     fixture.start_load("カラオケ音源", &path);
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     assert_eq!(fixture.track_at(3).role, TrackRole::Karaoke);
     fixture.install_analysis_on(3, vec![note(21, 0, 48000, 6000.0, 1.0)], None);
     fixture.scroll_vocal_to(SCROLL_NOTCHES);
@@ -349,7 +349,7 @@ fn o1_the_mixer_tab_and_no_cover_vocal_draw_nothing() {
         &vox_testkit::wav_pcm16(1, RATE, &vec![1000i16; RATE as usize * 10]),
     );
     fixture.start_load("カラオケ音源", &path);
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     fixture.calibrate_default(Some(1000.0));
     fixture.install_analysis_on(0, vec![note_a()], None);
     assert_eq!(fixture.overlay_fills().len(), 0);

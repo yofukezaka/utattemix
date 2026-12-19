@@ -241,3 +241,181 @@ fn load_of_a_44100_hz_track_leaves_no_no_cover_vocal_notice() {
     // 表示の高さが 400 であることは `calibrate_default` が確かめる
     fixture.calibrate_default(Some(1000.0));
 }
+
+// ---- Fixture::load を通らない経路の開き直しの待ち (Issue #144) ----
+
+/// 開き直しを止め、別のスレッドが止まったのを見てから少し置いて放すスレッドを始める。
+/// 放すまで、待ちの補助の関数は戻れない。
+fn release_opens_after_a_second(fake: &FakeOutput) -> std::thread::JoinHandle<()> {
+    fake.block_opens();
+    let fake = fake.clone();
+    std::thread::spawn(move || {
+        fake.wait_until_open_blocked();
+        std::thread::sleep(Duration::from_secs(1));
+        fake.release_opens();
+    })
+}
+
+/// 下段の位置が、続けて 3 回描画しても動かない (戻った時点で配置が落ち着いている)。
+fn assert_layout_settled(fixture: &mut Fixture, message: &str) {
+    let tabs_top = fixture.app().layout().lower_tabs.map(|rect| rect.top());
+    fixture.harness.run_steps(3);
+    assert_eq!(
+        fixture.app().layout().lower_tabs.map(|rect| rect.top()),
+        tabs_top,
+        "{message}"
+    );
+}
+
+#[test]
+fn wait_jobs_and_reopen_waits_for_the_stream_reopen_after_start_load() {
+    let fake = FakeOutput::new(vec![super::audio::speakers()]);
+    let mut fixture = Fixture::with_audio("reopen_start_load", &fake, None);
+    assert!(
+        fixture.has_label(NO_COVER_VOCAL_NOTICE),
+        "起動直後は知らせが出ている"
+    );
+    let releaser = release_opens_after_a_second(&fake);
+    let path = fixture
+        .tmp
+        .write("lane.wav", &wav_pcm16(1, 44100, &vec![1000i16; 44100]));
+    fixture.start_load("歌ってみたボーカル", &path);
+    fixture.wait_jobs_and_reopen();
+    assert!(
+        !fixture.has_label(NO_COVER_VOCAL_NOTICE),
+        "待ちから戻った時点で知らせが消えている"
+    );
+    assert_layout_settled(
+        &mut fixture,
+        "待ちから戻った時点で下段の位置が落ち着いている",
+    );
+    releaser.join().unwrap();
+}
+
+#[test]
+fn open_dir_waits_for_the_stream_reopen() {
+    let fake = FakeOutput::new(vec![super::audio::speakers()]);
+    let mut fixture = Fixture::with_audio("reopen_open_dir", &fake, None);
+    assert!(
+        fixture.has_label(NO_COVER_VOCAL_NOTICE),
+        "起動直後は知らせが出ている"
+    );
+    let path = fixture
+        .tmp
+        .write("lane.wav", &wav_pcm16(1, 44100, &vec![1000i16; 44100]));
+    let dir = super::project::make_project(fixture.tmp.path(), "reopen_project", &[&path], &[]);
+    let releaser = release_opens_after_a_second(&fake);
+    fixture.open_dir(&dir);
+    assert_eq!(fixture.track_count(), 1, "開けた");
+    assert!(
+        !fixture.has_label(NO_COVER_VOCAL_NOTICE),
+        "開いて戻った時点で知らせが消えている"
+    );
+    assert_layout_settled(&mut fixture, "開いて戻った時点で下段の位置が落ち着いている");
+    releaser.join().unwrap();
+}
+
+#[test]
+fn new_project_wait_reopen_waits_for_the_stream_reopen() {
+    let fake = FakeOutput::new(vec![super::audio::speakers()]);
+    let mut fixture = Fixture::with_audio("reopen_new_project", &fake, None);
+    let path = fixture
+        .tmp
+        .write("lane.wav", &wav_pcm16(1, 44100, &vec![1000i16; 44100]));
+    fixture.load(&path);
+    assert!(
+        !fixture.has_label(NO_COVER_VOCAL_NOTICE),
+        "読み込んだ後は知らせが消えている"
+    );
+    // 変更のない状態にして、確認なしで「新規プロジェクト」になるようにする
+    fixture.save_as("reopen_new");
+    let releaser = release_opens_after_a_second(&fake);
+    fixture.file_item("新規プロジェクト");
+    assert!(
+        !fixture.has_label(super::project::CONFIRM),
+        "確認なしで新規プロジェクトになる"
+    );
+    fixture.wait_reopen();
+    assert_eq!(fixture.track_count(), 0, "新規プロジェクトになった");
+    assert!(
+        fixture.has_label(NO_COVER_VOCAL_NOTICE),
+        "待ちから戻った時点で知らせが出ている"
+    );
+    assert_layout_settled(
+        &mut fixture,
+        "待ちから戻った時点で下段の位置が落ち着いている",
+    );
+    releaser.join().unwrap();
+}
+
+#[test]
+fn wait_jobs_and_reopen_after_start_load_of_a_44100_hz_track_without_blocking() {
+    let mut fixture = Fixture::new("reopen_start_load_plain");
+    assert!(
+        fixture.has_label(NO_COVER_VOCAL_NOTICE),
+        "起動直後は知らせが出ている"
+    );
+    let path = fixture
+        .tmp
+        .write("lane.wav", &wav_pcm16(1, 44100, &vec![1000i16; 44100]));
+    fixture.start_load("歌ってみたボーカル", &path);
+    fixture.wait_jobs_and_reopen();
+    assert!(
+        !fixture.has_label(NO_COVER_VOCAL_NOTICE),
+        "待ちから戻った時点で知らせが消えている"
+    );
+    assert_layout_settled(
+        &mut fixture,
+        "待ちから戻った時点で下段の位置が落ち着いている",
+    );
+}
+
+#[test]
+fn open_dir_of_a_project_with_a_44100_hz_cover_vocal_without_blocking() {
+    let mut fixture = Fixture::new("reopen_open_dir_plain");
+    assert!(
+        fixture.has_label(NO_COVER_VOCAL_NOTICE),
+        "起動直後は知らせが出ている"
+    );
+    let path = fixture
+        .tmp
+        .write("lane.wav", &wav_pcm16(1, 44100, &vec![1000i16; 44100]));
+    let dir = super::project::make_project(fixture.tmp.path(), "reopen_project", &[&path], &[]);
+    fixture.open_dir(&dir);
+    assert_eq!(fixture.track_count(), 1, "開けた");
+    assert!(
+        !fixture.has_label(NO_COVER_VOCAL_NOTICE),
+        "開いて戻った時点で知らせが消えている"
+    );
+    assert_layout_settled(&mut fixture, "開いて戻った時点で下段の位置が落ち着いている");
+}
+
+#[test]
+fn new_project_wait_reopen_after_a_44100_hz_track_without_blocking() {
+    let mut fixture = Fixture::new("reopen_new_project_plain");
+    let path = fixture
+        .tmp
+        .write("lane.wav", &wav_pcm16(1, 44100, &vec![1000i16; 44100]));
+    fixture.load(&path);
+    assert!(
+        !fixture.has_label(NO_COVER_VOCAL_NOTICE),
+        "読み込んだ後は知らせが消えている"
+    );
+    // 変更のない状態にして、確認なしで「新規プロジェクト」になるようにする
+    fixture.save_as("reopen_new_plain");
+    fixture.file_item("新規プロジェクト");
+    assert!(
+        !fixture.has_label(super::project::CONFIRM),
+        "確認なしで新規プロジェクトになる"
+    );
+    fixture.wait_reopen();
+    assert_eq!(fixture.track_count(), 0, "新規プロジェクトになった");
+    assert!(
+        fixture.has_label(NO_COVER_VOCAL_NOTICE),
+        "待ちから戻った時点で知らせが出ている"
+    );
+    assert_layout_settled(
+        &mut fixture,
+        "待ちから戻った時点で下段の位置が落ち着いている",
+    );
+}

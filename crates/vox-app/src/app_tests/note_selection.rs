@@ -272,7 +272,7 @@ fn ns12_new_open_and_recover_clear_the_note_selection() {
     assert_eq!(fixture.selected_note_ids(), ids(&[1, 2]));
     fixture.dialog.push_folder(Some(saved));
     fixture.file_item("開く…");
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     let opened = fixture.session().document().tracks()[0]
         .analysis
         .as_ref()
@@ -285,6 +285,7 @@ fn ns12_new_open_and_recover_clear_the_note_selection() {
     fixture.set_note_selection(|notes| notes.select_only(track, NoteId(1)));
     assert_eq!(fixture.selected_note_ids(), ids(&[1]));
     fixture.file_item("新規プロジェクト");
+    fixture.wait_reopen();
     assert_eq!(fixture.track_count(), 0);
     assert_eq!(fixture.selected_note_ids(), ids(&[]));
     assert_eq!(fixture.anchor(), None);

@@ -413,7 +413,7 @@ fn e1_without_a_target_only_the_background_is_painted() {
     // カラオケ音源だけ (歌ってみたボーカルがない) のときも同じ
     let karaoke = fixture.tmp.write("karaoke.wav", &l1_wav());
     fixture.start_load("カラオケ音源", &karaoke);
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     fixture.calibrate_default(Some(1000.0));
     assert_background_only(&fixture, "カラオケ音源だけ");
     // 歌ってみたボーカルを足すと、表示対象ができて描かれる
@@ -1969,6 +1969,7 @@ fn e10_the_curve_visibility_is_not_saved_and_survives_new_and_open() {
         assert!(!json.contains(key), "project.json に「{key}」がある");
     }
     fixture.file_item("新規プロジェクト");
+    fixture.wait_reopen();
     assert_eq!(fixture.track_count(), 0);
     assert!(!fixture.app().vocal_editor().show_curve, "新規のあと");
     assert_eq!(fixture.curve_item_checked(), Some(Toggled::False));
@@ -2126,6 +2127,7 @@ fn e11_a_new_project_keeps_the_zoom_and_the_curve_visibility() {
     fixture.click_curve_item();
     fixture.save_as("e11d");
     fixture.file_item("新規プロジェクト");
+    fixture.wait_reopen();
     assert_eq!(fixture.track_count(), 0);
     assert_eq!(fixture.px_per_semitone(), 29.6875);
     assert!(!fixture.app().vocal_editor().show_curve);

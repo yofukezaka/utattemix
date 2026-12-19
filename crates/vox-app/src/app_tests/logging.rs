@@ -142,7 +142,7 @@ fn e6_a_message_in_the_error_window_is_logged_once() {
     let mut fixture = Fixture::new("log-e6-app");
     let path = broken_wav(&fixture);
     fixture.start_load("歌ってみたボーカル", &path);
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     assert_eq!(fixture.error_messages(), vec![E1_MESSAGE.to_string()]);
 
     let text = written(&logging, dir.path());

@@ -97,7 +97,7 @@ fn loaded_by_menu(label: &str, files: &[(&str, Vec<u8>)]) -> LoadSnapshot {
     for (name, bytes) in files {
         let path = fixture.tmp.write(name, bytes);
         fixture.start_load("歌ってみたボーカル", &path);
-        fixture.wait_jobs();
+        fixture.wait_jobs_and_reopen();
     }
     fixture.load_snapshot()
 }
@@ -111,7 +111,7 @@ fn loaded_by_drop(label: &str, files: &[(&str, Vec<u8>)]) -> LoadSnapshot {
         .collect();
     let refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
     fixture.drop_files(&refs, None);
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     fixture.load_snapshot()
 }
 
@@ -135,7 +135,7 @@ fn p1_a_dropped_wav_loads_like_the_menu_and_opens_no_dialog() {
         .dialog
         .push(Some(fixture.tmp.write("other.wav", &l1_wav())));
     fixture.drop_files(&[&path], None);
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     assert_eq!(fixture.load_snapshot(), expected);
     assert_eq!(fixture.unused_dialog_answers(), 1);
 }
@@ -154,7 +154,7 @@ fn p1_the_pointer_position_does_not_matter() {
         };
         let pointer = must(rect, place).center();
         fixture.drop_files(&[&path], Some(pointer));
-        fixture.wait_jobs();
+        fixture.wait_jobs_and_reopen();
         assert_eq!(fixture.load_snapshot(), expected, "{place}");
     }
 }
@@ -191,7 +191,7 @@ fn p2_the_next_file_starts_only_after_the_previous_job_finished() {
     fixture.wait_jobs_started(2);
     fixture.stop(1).wait_arrived();
     fixture.stop(1).release();
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     let names: Vec<String> = fixture
         .load_snapshot()
         .tracks
@@ -244,7 +244,7 @@ fn p2_files_dropped_while_loading_go_behind_the_queue() {
             assert!(Instant::now() < deadline, "ジョブが終わらない");
         }
     }
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     let names: Vec<String> = fixture
         .load_snapshot()
         .tracks
@@ -275,7 +275,7 @@ fn p2_a_menu_load_while_dropped_files_load_starts_at_once() {
     fixture.wait_jobs_started(3);
     fixture.stop(2).wait_arrived();
     fixture.stop(2).release();
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     let mut names: Vec<String> = fixture
         .load_snapshot()
         .tracks
@@ -325,7 +325,7 @@ fn p3_other_audio_extensions_reach_the_loader_like_wav() {
         .collect();
     let refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
     fixture.drop_files(&refs, None);
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     let names: Vec<String> = fixture
         .load_snapshot()
         .tracks
@@ -381,7 +381,7 @@ fn p4_a_modal_dialog_pauses_the_queue_and_it_resumes_in_order_when_cancelled() {
     fixture.wait_jobs_started(1);
     fixture.stop(0).wait_arrived();
     fixture.stop(0).release();
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     assert_eq!(fixture.track_count(), 1);
 
     let a = fixture.write_dummy("a.wav");
@@ -395,7 +395,7 @@ fn p4_a_modal_dialog_pauses_the_queue_and_it_resumes_in_order_when_cancelled() {
     assert!(fixture.has_label(CONFIRM));
     fixture.drop_files(&[&c], None);
     fixture.stop(1).release();
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     // a は終わったが、確認のダイアログの間は、待っている b を始めない
     fixture.harness.run();
     assert_eq!(fixture.stops.lock().unwrap().len(), 2);
@@ -412,7 +412,7 @@ fn p4_a_modal_dialog_pauses_the_queue_and_it_resumes_in_order_when_cancelled() {
     fixture.wait_jobs_started(3);
     fixture.stop(2).wait_arrived();
     fixture.stop(2).release();
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     let names: Vec<String> = fixture
         .load_snapshot()
         .tracks
@@ -438,7 +438,7 @@ fn p2_logic_only_frames_do_not_read_the_same_drop_again() {
     for _ in 0..2 {
         fixture.harness.state_mut().logic_pass(&ctx, None);
     }
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     let names: Vec<String> = fixture
         .load_snapshot()
         .tracks
