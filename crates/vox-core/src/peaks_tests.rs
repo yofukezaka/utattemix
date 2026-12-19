@@ -5,7 +5,9 @@ use std::sync::Mutex;
 use vox_io::{Flow, LoadObserver, Stage};
 use vox_model::{FrameCount, Seconds};
 
-use crate::peaks::{PeakSource, WaveformPeaks, select_level, visible_range};
+use crate::peaks::{
+    PeakSource, WaveformPeaks, ZOOMED_LEVEL, select_level, select_zoomed_source, visible_range,
+};
 
 /// 進捗を記録するだけの受け手。 `cancel_from` 以上の割合で `Cancel` を返す。
 struct Recorder {
@@ -411,4 +413,240 @@ fn w8_tail_block_uses_only_existing_samples() {
     assert_eq!(peaks.levels(), 8..=9);
     assert_eq!(peaks.block(0, 8, 1), (0.25, 0.25));
     assert_eq!(peaks.block(0, 9, 0), (0.25, 0.5));
+}
+
+/// 段 5 の検証用の合成信号。 チャンネルごとに別の値になる。
+fn synthetic_stereo(frames: usize) -> Vec<f32> {
+    let mut samples = Vec::with_capacity(frames * 2);
+    for frame in 0..frames {
+        let left = ((frame * 37 % 101) as f32 - 50.0) / 100.0;
+        let right = ((frame * 53 % 89) as f32 - 44.0) / 100.0 + 0.5;
+        samples.extend([left, right]);
+    }
+    samples
+}
+
+fn channel_samples(samples: &[f32], channels: usize, channel: usize) -> Vec<f32> {
+    samples
+        .iter()
+        .skip(channel)
+        .step_by(channels)
+        .copied()
+        .collect()
+}
+
+fn direct_min_max(values: &[f32]) -> (f32, f32) {
+    values
+        .iter()
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(min, max), &value| {
+            (min.min(value), max.max(value))
+        })
+}
+
+#[test]
+fn zoomed_level_blocks_match_direct_min_max_per_channel() {
+    // 100 フレーム = 段 5 のブロック 4 つ (最後は 4 サンプル)
+    let samples = synthetic_stereo(100);
+    let peaks = WaveformPeaks::build(&samples, 2, &Recorder::new()).unwrap();
+    assert_eq!(ZOOMED_LEVEL, 5);
+    for channel in 0..2_usize {
+        let values = channel_samples(&samples, 2, channel);
+        for index in 0..4_usize {
+            let first = index * 32;
+            let last = (first + 32).min(100);
+            assert_eq!(
+                peaks.block(channel as u16, ZOOMED_LEVEL, index as u64),
+                direct_min_max(&values[first..last]),
+                "channel {channel} block {index}"
+            );
+        }
+    }
+    // チャンネル 0 と 1 は値が違う (混ざっていない)
+    assert_ne!(
+        peaks.block(0, ZOOMED_LEVEL, 0),
+        peaks.block(1, ZOOMED_LEVEL, 0)
+    );
+    // 最後のブロックはサンプル 96〜99 だけ
+    let right = channel_samples(&samples, 2, 1);
+    assert_eq!(
+        peaks.block(1, ZOOMED_LEVEL, 3),
+        direct_min_max(&right[96..100])
+    );
+}
+
+#[test]
+fn zoomed_level_covers_a_multi_block_track() {
+    // 段 8 の 2 ブロック + 端数 (700 フレーム)。 段 5 は 22 ブロック
+    let samples = synthetic_stereo(700);
+    let peaks = WaveformPeaks::build(&samples, 2, &Recorder::new()).unwrap();
+    for channel in 0..2_usize {
+        let values = channel_samples(&samples, 2, channel);
+        for index in 0..22_usize {
+            let first = index * 32;
+            let last = (first + 32).min(700);
+            assert_eq!(
+                peaks.block(channel as u16, ZOOMED_LEVEL, index as u64),
+                direct_min_max(&values[first..last]),
+            );
+        }
+    }
+}
+
+#[test]
+fn levels_8_and_above_equal_the_direct_values() {
+    let samples = synthetic_stereo(2000);
+    let peaks = WaveformPeaks::build(&samples, 2, &Recorder::new()).unwrap();
+    // 2000 フレームは段 8 (8 ブロック) から段 11 (1 ブロック) まで
+    assert_eq!(peaks.levels(), 8..=11);
+    for channel in 0..2_usize {
+        let values = channel_samples(&samples, 2, channel);
+        for level in peaks.levels() {
+            let size = 1_usize << level;
+            for index in 0..2000_usize.div_ceil(size) {
+                let first = index * size;
+                let last = (first + size).min(2000);
+                assert_eq!(
+                    peaks.block(channel as u16, level, index as u64),
+                    direct_min_max(&values[first..last]),
+                    "channel {channel} level {level} block {index}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn build_progress_sequence_is_unchanged() {
+    // 200000 フレームは段 8 のブロックが 782 個。 256 ブロックごと (最後のブロックの前) に通知する
+    let observer = Recorder::new();
+    WaveformPeaks::build(&vec![0.0_f32; 200_000], 1, &observer).unwrap();
+    let expected = vec![
+        (Stage::Peaks, 65_536.0 / 200_000.0),
+        (Stage::Peaks, 131_072.0 / 200_000.0),
+        (Stage::Peaks, 196_608.0 / 200_000.0),
+        (Stage::Peaks, 1.0),
+    ];
+    assert_eq!(*observer.calls.lock().unwrap(), expected);
+}
+
+#[test]
+fn zoomed_level_is_empty_or_single_block_for_tiny_tracks() {
+    let empty = build_mono(&[]);
+    assert_eq!(empty.zoomed_bytes(), 0);
+    for frames in [1_usize, 31, 32] {
+        let samples: Vec<f32> = (0..frames).map(|frame| frame as f32 / 100.0).collect();
+        let peaks = build_mono(&samples);
+        assert_eq!(peaks.zoomed_bytes(), 8, "frames {frames}");
+        assert_eq!(
+            peaks.block(0, ZOOMED_LEVEL, 0),
+            (0.0, (frames - 1) as f32 / 100.0)
+        );
+    }
+    assert_eq!(build_mono(&[0.0; 33]).zoomed_bytes(), 16);
+}
+
+#[test]
+fn zoomed_bytes_is_one_sixteenth_of_the_pcm() {
+    // チャンネルごとに ceil(frames / 32) ブロック × 8 バイト
+    let frames = 6400;
+    let samples = vec![0.0_f32; frames * 2];
+    let peaks = WaveformPeaks::build(&samples, 2, &Recorder::new()).unwrap();
+    assert_eq!(peaks.zoomed_bytes(), 2 * 200 * 8);
+    let pcm_bytes = frames * 2 * 4;
+    assert_eq!(peaks.zoomed_bytes() * 16, pcm_bytes);
+    // 10 分・48 kHz・ステレオ。 式で計算する (メモリを使わない)
+    let frames_10_min = FRAMES_10_MIN as usize;
+    let zoomed_10_min = 2 * frames_10_min.div_ceil(32) * 8;
+    let pcm_10_min = frames_10_min * 2 * 4;
+    assert!(zoomed_10_min * 8 <= pcm_10_min);
+    assert_eq!(zoomed_10_min, 14_400_000);
+    assert_eq!(pcm_10_min, 230_400_000);
+}
+
+#[test]
+fn zoomed_level_build_is_cancellable() {
+    let observer = Recorder::cancelling_from(f64::MIN_POSITIVE);
+    assert!(WaveformPeaks::build(&vec![0.0_f32; 200_000], 1, &observer).is_none());
+}
+
+#[test]
+fn zoomed_source_boundaries_at_48khz() {
+    // s = 256 ちょうどは段 8、直下 (188 px/秒、s ≈ 255.3) は段 5
+    assert_eq!(select_zoomed_source(48000, 187.5, 25), PeakSource::Level(8));
+    assert_eq!(select_zoomed_source(48000, 188.0, 25), PeakSource::Level(5));
+    // s = 32 ちょうど (1500 px/秒) は段 5、直下 (1501 px/秒) と s = 1、s < 1 は Samples
+    assert_eq!(
+        select_zoomed_source(48000, 1500.0, 25),
+        PeakSource::Level(5)
+    );
+    assert_eq!(select_zoomed_source(48000, 1501.0, 25), PeakSource::Samples);
+    assert_eq!(
+        select_zoomed_source(48000, 48000.0, 25),
+        PeakSource::Samples
+    );
+    assert_eq!(
+        select_zoomed_source(48000, 96000.0, 25),
+        PeakSource::Samples
+    );
+}
+
+#[test]
+fn zoomed_source_ignores_invalid_input() {
+    for pixels_per_second in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(
+            select_zoomed_source(48000, pixels_per_second, 25),
+            PeakSource::Samples,
+            "{pixels_per_second}"
+        );
+    }
+    // 段を持たない (max_level が 8 未満) ときは、s が 32 以上 256 未満でも Samples
+    assert_eq!(select_zoomed_source(48000, 1000.0, 7), PeakSource::Samples);
+}
+
+#[test]
+fn zoomed_source_equals_select_level_from_256_samples_per_pixel() {
+    // 期待値は select_level の既存のテスト (w2、w3) と 1 px あたりのサンプル数の計算から求めた literal
+    for (sample_rate, pixels_per_second, max_level, expected) in [
+        (48000, 187.5, 25, PeakSource::Level(8)),
+        (48000, 93.75, 25, PeakSource::Level(9)),
+        (48000, 94.0, 25, PeakSource::Level(8)),
+        (48000, 0.5, 22, PeakSource::Level(16)),
+        (48000, 0.5, 15, PeakSource::Level(15)),
+        (131072, 1.0, 25, PeakSource::Level(17)),
+        (131071, 1.0, 25, PeakSource::Level(16)),
+        // s = 441 は 2^8 以上 2^9 未満
+        (44100, 100.0, 25, PeakSource::Level(8)),
+    ] {
+        assert_eq!(
+            select_zoomed_source(sample_rate, pixels_per_second, max_level),
+            expected,
+            "{sample_rate} {pixels_per_second} {max_level}"
+        );
+    }
+}
+
+#[test]
+fn nan_samples_are_ignored_and_all_nan_blocks_stay_empty() {
+    // 300 フレームのモノラル。 段 5 のブロックは 10 個 (サンプル 0..32、32..64、...、288..300)
+    let mut samples = vec![0.0_f32; 300];
+    // ブロック 0 (0..32) はすべて NaN
+    samples[..32].fill(f32::NAN);
+    // ブロック 1 (32..64) は 0.25 を基本に、NaN と -0.5 を含む
+    samples[32..64].fill(0.25);
+    samples[40] = f32::NAN;
+    samples[50] = -0.5;
+    // サンプル 256..300 (段 5 のブロック 8、9) はすべて NaN
+    samples[256..].fill(f32::NAN);
+    let peaks = build_mono(&samples);
+    let empty = (f32::INFINITY, f32::NEG_INFINITY);
+    assert_eq!(peaks.block(0, ZOOMED_LEVEL, 0), empty);
+    assert_eq!(peaks.block(0, ZOOMED_LEVEL, 1), (-0.5, 0.25));
+    assert_eq!(peaks.block(0, ZOOMED_LEVEL, 2), (0.0, 0.0));
+    assert_eq!(peaks.block(0, ZOOMED_LEVEL, 8), empty);
+    assert_eq!(peaks.block(0, ZOOMED_LEVEL, 9), empty);
+    // 段 8: ブロック 0 は NaN のブロックを無視してまとめ、ブロック 1 は全部 NaN
+    assert_eq!(peaks.block(0, 8, 0), (-0.5, 0.25));
+    assert_eq!(peaks.block(0, 8, 1), empty);
+    // 段 9: 全部 NaN のブロックは結果に影響しない
+    assert_eq!(peaks.block(0, 9, 0), (-0.5, 0.25));
 }

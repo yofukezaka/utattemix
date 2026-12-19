@@ -7,7 +7,7 @@
 use eframe::egui::{self, Color32, Pos2, Rect, Shape, Stroke, vec2};
 use vox_core::{
     Command, FrameOffset, PeakSource, Seconds, Session, Source, SourceFrame, TrackId,
-    TrackTimebase, WaveformPeaks, select_level, visible_range,
+    TrackTimebase, WaveformPeaks, ZOOMED_LEVEL, select_zoomed_source, visible_range,
 };
 
 use crate::edit_tool::{CancelKind, EditTool, ToolEvent, ToolMachine};
@@ -628,22 +628,38 @@ pub struct Column {
 
 /// チャンネル `channel` の、表示範囲の波形の縦線。 描く範囲のブロック (またはサンプル) だけを読む。
 pub fn waveform_columns(vp: &TimeAxis, lane: &LaneSource<'_>, channel: usize) -> Vec<Column> {
+    waveform_columns_counted(vp, lane, channel).0
+}
+
+/// `waveform_columns` と、読んだサンプルとブロックの数 (1 つ読むごとに 1)。
+pub(crate) fn waveform_columns_counted(
+    vp: &TimeAxis,
+    lane: &LaneSource<'_>,
+    channel: usize,
+) -> (Vec<Column>, usize) {
     let source = lane.source;
     let channels = usize::from(source.channels);
     let max_level = *lane.peaks.levels().end();
-    let kind = select_level(source.sample_rate, vp.pixels_per_second, max_level);
+    // 1 px あたり 32〜256 サンプル未満は、32 サンプルの段 (`ZOOMED_LEVEL`) を読む
+    let kind = select_zoomed_source(source.sample_rate, vp.pixels_per_second, max_level);
     // サンプル k は出力時刻 (k + offset) ÷ レート。 表示範囲のサンプルは、表示開始時刻を offset ÷ レートだけ
     // 前にした範囲として求める
     let timebase = TrackTimebase::new(source.sample_rate, lane.offset);
     let frame_time = |frame: u64| timebase.seconds_at_source(SourceFrame(frame));
-    let range = visible_range(
+    // 見えているサンプルの範囲を 1 回だけ求め、ブロックの範囲はそこから導く
+    let samples = visible_range(
         Seconds(vp.start_sec.0 - timebase.offset_seconds().0),
         vp.width_px,
         vp.pixels_per_second,
         source.sample_rate,
         source.frames,
-        kind,
+        PeakSource::Samples,
     );
+    let range = match kind {
+        PeakSource::Samples => samples.clone(),
+        PeakSource::Level(_) if samples.is_empty() => samples.start..samples.start,
+        PeakSource::Level(level) => (samples.start >> level)..(((samples.end - 1) >> level) + 1),
+    };
     let mut columns: Vec<Column> = Vec::new();
     let mut add = |x: f64, min: f32, max: f32| {
         let column = x.floor();
@@ -659,10 +675,12 @@ pub fn waveform_columns(vp: &TimeAxis, lane: &LaneSource<'_>, channel: usize) ->
             }),
         }
     };
+    let mut reads = 0_usize;
     match kind {
         PeakSource::Samples => {
             let mut previous: Option<f32> = None;
             for frame in range {
+                reads += 1;
                 let value = lane.samples[frame as usize * channels + channel];
                 let x = vp.time_to_x(frame_time(frame));
                 // 前のサンプルとつなげて、拡大したときも線が途切れないようにする
@@ -673,15 +691,68 @@ pub fn waveform_columns(vp: &TimeAxis, lane: &LaneSource<'_>, channel: usize) ->
                 previous = Some(value);
             }
         }
+        PeakSource::Level(ZOOMED_LEVEL) => {
+            // 32 サンプルのブロックは、先頭の時刻の列にまとめる。 見えている範囲 (サンプル) の外に
+            // はみ出す最後のブロックは、見えているサンプルだけを読み直す (32 未満)。 はみ出しを含めると、
+            // 今の描き方に無いサンプルが列に混ざる
+            let last_x = vp.time_to_x(frame_time(samples.end.saturating_sub(1)));
+            let mut last: Option<(f32, f32)> = None;
+            for block in range {
+                let first_frame = block << ZOOMED_LEVEL;
+                let (min, max) = if (block + 1) << ZOOMED_LEVEL > samples.end {
+                    let frames = first_frame.max(samples.start)..samples.end;
+                    reads += frames.clone().count();
+                    frames
+                        .map(|frame| lane.samples[frame as usize * channels + channel])
+                        .fold((f32::INFINITY, f32::NEG_INFINITY), |(min, max), value| {
+                            (min.min(value), max.max(value))
+                        })
+                } else {
+                    reads += 1;
+                    lane.peaks.block(channel as u16, ZOOMED_LEVEL, block)
+                };
+                add(vp.time_to_x(frame_time(first_frame)), min, max);
+                last = Some((min, max));
+            }
+            // 表示の右端か音源の終わりの列には、先頭がその列に入るブロックがないことがある。
+            // 見えている最後のサンプルの列にも最後のブロックを足し、縦線を描く列の集合を今と同じにする
+            if let Some((min, max)) = last {
+                add(last_x, min, max);
+            }
+            fill_empty_columns(&mut columns);
+        }
         PeakSource::Level(level) => {
             for block in range {
+                reads += 1;
                 let (min, max) = lane.peaks.block(channel as u16, level, block);
                 let x = vp.time_to_x(frame_time(block << level));
                 add(x, min, max);
             }
         }
     }
-    columns
+    (columns, reads)
+}
+
+/// 隣り合う 2 つの列の間が空いているとき、空いた列を前の列の値で埋める。
+/// 1 px あたり 32 サンプルちょうどのとき、ブロックの先頭が列の境にぴったり来て、浮動小数点数の誤差で
+/// 先頭が入らない列ができることがある。 そのサンプルは前のブロックの末尾に入っている。
+///
+/// 埋めても ±1 列の包含は保たれる。 ブロックの 32 サンプルは先頭の列から右へ 1 px 未満しか広がらないので、
+/// 前の列の値は今の描き方の (x − 1) 列と x 列の和に収まる。 埋めるのは、次の列の
+/// つなぐ値 (列 x の最後のサンプル) を含めるためにも必要。
+fn fill_empty_columns(columns: &mut Vec<Column>) {
+    let mut filled: Vec<Column> = Vec::with_capacity(columns.len());
+    for column in columns.iter() {
+        if let Some(previous) = filled.last().copied() {
+            let mut x = previous.x + 1.0;
+            while x < column.x {
+                filled.push(Column { x, ..previous });
+                x += 1.0;
+            }
+        }
+        filled.push(*column);
+    }
+    *columns = filled;
 }
 
 /// 時間ルーラー・レーン・範囲選択・再生位置・スクロールバーを描く。
@@ -837,6 +908,45 @@ mod tests {
             Pos2::new(200.0, 50.0),
             Pos2::new(1200.0, 450.0),
         ))
+    }
+
+    fn column(x: f64, min: f32, max: f32) -> Column {
+        Column { x, min, max }
+    }
+
+    #[test]
+    fn fill_empty_columns_copies_the_previous_column_into_the_gap() {
+        let mut columns = vec![
+            column(3.0, -0.25, 0.5),
+            column(4.0, -0.5, 0.75),
+            column(7.0, -0.125, 0.25),
+        ];
+        fill_empty_columns(&mut columns);
+        assert_eq!(
+            columns,
+            vec![
+                column(3.0, -0.25, 0.5),
+                column(4.0, -0.5, 0.75),
+                column(5.0, -0.5, 0.75),
+                column(6.0, -0.5, 0.75),
+                column(7.0, -0.125, 0.25),
+            ]
+        );
+    }
+
+    #[test]
+    fn fill_empty_columns_keeps_columns_without_a_gap_and_empty_input() {
+        let mut columns = vec![
+            column(-1.0, -0.25, 0.5),
+            column(0.0, -0.5, 0.75),
+            column(1.0, -0.125, 0.25),
+        ];
+        let expected = columns.clone();
+        fill_empty_columns(&mut columns);
+        assert_eq!(columns, expected);
+        let mut none: Vec<Column> = Vec::new();
+        fill_empty_columns(&mut none);
+        assert!(none.is_empty());
     }
 
     #[test]

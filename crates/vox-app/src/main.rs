@@ -40,6 +40,8 @@ mod status;
 mod theme;
 mod time_axis;
 mod timeline;
+#[cfg(test)]
+mod timeline_tests;
 mod toolbar;
 mod track_list;
 mod vocal_editor;
