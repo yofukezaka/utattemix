@@ -605,20 +605,48 @@ fn zoomed_source_ignores_invalid_input() {
 
 #[test]
 fn zoomed_source_equals_select_level_from_256_samples_per_pixel() {
-    for (sample_rate, pixels_per_second, max_level) in [
-        (48000, 187.5, 25),
-        (48000, 93.75, 25),
-        (48000, 94.0, 25),
-        (48000, 0.5, 22),
-        (48000, 0.5, 15),
-        (131072, 1.0, 25),
-        (131071, 1.0, 25),
-        (44100, 100.0, 25),
+    // 期待値は select_level の既存のテスト (w2、w3) と 1 px あたりのサンプル数の計算から求めた literal
+    for (sample_rate, pixels_per_second, max_level, expected) in [
+        (48000, 187.5, 25, PeakSource::Level(8)),
+        (48000, 93.75, 25, PeakSource::Level(9)),
+        (48000, 94.0, 25, PeakSource::Level(8)),
+        (48000, 0.5, 22, PeakSource::Level(16)),
+        (48000, 0.5, 15, PeakSource::Level(15)),
+        (131072, 1.0, 25, PeakSource::Level(17)),
+        (131071, 1.0, 25, PeakSource::Level(16)),
+        // s = 441 は 2^8 以上 2^9 未満
+        (44100, 100.0, 25, PeakSource::Level(8)),
     ] {
         assert_eq!(
             select_zoomed_source(sample_rate, pixels_per_second, max_level),
-            select_level(sample_rate, pixels_per_second, max_level),
+            expected,
             "{sample_rate} {pixels_per_second} {max_level}"
         );
     }
+}
+
+#[test]
+fn nan_samples_are_ignored_and_all_nan_blocks_stay_empty() {
+    // 300 フレームのモノラル。 段 5 のブロックは 10 個 (サンプル 0..32、32..64、...、288..300)
+    let mut samples = vec![0.0_f32; 300];
+    // ブロック 0 (0..32) はすべて NaN
+    samples[..32].fill(f32::NAN);
+    // ブロック 1 (32..64) は 0.25 を基本に、NaN と -0.5 を含む
+    samples[32..64].fill(0.25);
+    samples[40] = f32::NAN;
+    samples[50] = -0.5;
+    // サンプル 256..300 (段 5 のブロック 8、9) はすべて NaN
+    samples[256..].fill(f32::NAN);
+    let peaks = build_mono(&samples);
+    let empty = (f32::INFINITY, f32::NEG_INFINITY);
+    assert_eq!(peaks.block(0, ZOOMED_LEVEL, 0), empty);
+    assert_eq!(peaks.block(0, ZOOMED_LEVEL, 1), (-0.5, 0.25));
+    assert_eq!(peaks.block(0, ZOOMED_LEVEL, 2), (0.0, 0.0));
+    assert_eq!(peaks.block(0, ZOOMED_LEVEL, 8), empty);
+    assert_eq!(peaks.block(0, ZOOMED_LEVEL, 9), empty);
+    // 段 8: ブロック 0 は NaN のブロックを無視してまとめ、ブロック 1 は全部 NaN
+    assert_eq!(peaks.block(0, 8, 0), (-0.5, 0.25));
+    assert_eq!(peaks.block(0, 8, 1), empty);
+    // 段 9: 全部 NaN のブロックは結果に影響しない
+    assert_eq!(peaks.block(0, 9, 0), (-0.5, 0.25));
 }

@@ -51,9 +51,14 @@ impl WaveformPeaks {
         let zoomed_size = 1_usize << ZOOMED_LEVEL;
         let block_count = frames.div_ceil(block_size);
 
-        let mut zoomed: Vec<Vec<(f32, f32)>> =
-            vec![Vec::with_capacity(frames.div_ceil(zoomed_size)); channel_count];
-        let mut base: Vec<Vec<(f32, f32)>> = vec![Vec::with_capacity(block_count); channel_count];
+        // 容量はちょうど最終的な長さにする (`zoomed_bytes` が実際のヒープの量になる)
+        let zoomed_count = frames.div_ceil(zoomed_size);
+        let mut zoomed: Vec<Vec<(f32, f32)>> = (0..channel_count)
+            .map(|_| Vec::with_capacity(zoomed_count))
+            .collect();
+        let mut base: Vec<Vec<(f32, f32)>> = (0..channel_count)
+            .map(|_| Vec::with_capacity(block_count))
+            .collect();
         for block in 0..block_count {
             let first = block * block_size;
             let last = (first + block_size).min(frames);
@@ -95,11 +100,11 @@ impl WaveformPeaks {
         })
     }
 
-    /// 段 5 のメモリの大きさ (バイト)。
+    /// 段 5 のメモリの大きさ (バイト)。 確保した容量で数える (容量はブロック数と同じ)。
     pub fn zoomed_bytes(&self) -> usize {
         self.zoomed
             .iter()
-            .map(|blocks| blocks.len() * std::mem::size_of::<(f32, f32)>())
+            .map(|blocks| blocks.capacity() * std::mem::size_of::<(f32, f32)>())
             .sum()
     }
 
@@ -113,6 +118,7 @@ impl WaveformPeaks {
     /// # Panics
     ///
     /// チャンネル・段・ブロックが存在しないときは panic する。
+    /// 段 5 (`ZOOMED_LEVEL`) は、フレーム数が 1 以上でチャンネル数が 1 以上のときに存在する。
     /// `levels()` と `visible_range` が返す範囲の中なら存在する。
     pub fn block(&self, channel: u16, level: u32, index: u64) -> (f32, f32) {
         let index = usize::try_from(index).expect("ブロックの添字が大きすぎる");
