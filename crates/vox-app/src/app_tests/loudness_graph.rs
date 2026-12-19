@@ -1122,6 +1122,7 @@ fn g15_new_and_open_keep_the_setting_and_it_is_not_saved() {
 
     // 新規・開くの後も非表示のまま
     fixture.file_item("新規プロジェクト");
+    fixture.wait_reopen();
     assert_eq!(fixture.track_count(), 0);
     assert!(!fixture.show_loudness(), "新規のあと");
     assert!(

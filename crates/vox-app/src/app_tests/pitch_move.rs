@@ -129,6 +129,7 @@ fn pm9_new_and_open_keep_the_setting() {
     assert!(!fixture.snap_to_semitone());
 
     fixture.file_item("新規プロジェクト");
+    fixture.wait_reopen();
     assert_eq!(fixture.track_count(), 0, "新規で空のドキュメントになる");
     assert!(!fixture.snap_to_semitone(), "新規の後も OFF");
     assert_eq!(fixture.snap_checkbox(), Some(Toggled::False));

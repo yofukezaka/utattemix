@@ -255,6 +255,7 @@ fn cd3_draw_curve_starts_off_and_is_not_saved() {
         "保存したプロジェクトを開いても OFF"
     );
     restarted.file_item("新規プロジェクト");
+    restarted.wait_reopen();
     assert!(!restarted.draw_curve(), "新規の後も OFF");
 }
 

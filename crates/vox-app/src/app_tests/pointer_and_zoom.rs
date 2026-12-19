@@ -351,6 +351,7 @@ fn z3_buttons_and_menu_keep_doubling_and_non_power_of_two_is_saved() {
     assert_near(scale, 118.9207115002721, "保存前の拡大率");
     let song = fixture.save_as("zoom");
     fixture.file_item("新規プロジェクト");
+    fixture.wait_reopen();
     assert_eq!(fixture.scale(), 100.0);
     fixture.open_dir(&song);
     assert!(

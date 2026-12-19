@@ -979,7 +979,7 @@ fn j12_state_follows_the_display_target() {
     assert_eq!(fixture.note_count(TrackId(2)), Some(1));
     let karaoke = fixture.tmp.write("karaoke.wav", &two_note_wav());
     fixture.start_load("カラオケ音源", &karaoke);
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     assert_eq!(fixture.track_count(), 3);
 
     // 下の行 (解析結果あり) を選んでいる
@@ -1599,7 +1599,7 @@ fn g1_hidden_or_missing_karaoke_tracks_still_show_the_mark() {
     let mut fixture = Fixture::new("g1-hidden");
     let karaoke = fixture.tmp.write("karaoke.wav", &one_note_wav());
     fixture.start_load("カラオケ音源", &karaoke);
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     assert_eq!(fixture.step_done_flags(), vec![false, true, false, false]);
     let track = fixture.track_id(0);
     assert!(fixture.session_mut().apply(Command::SetVisible {
@@ -1637,9 +1637,9 @@ fn g1_other_roles_keep_the_number() {
     assert_eq!(fixture.number_text_count(2), 1);
     // オリジナル音源 (ミックス) とオリジナルボーカルを足しても同じ
     fixture.start_load("オリジナル音源", &path);
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     fixture.start_load("オリジナルボーカル", &path);
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     assert_eq!(
         fixture.roles(),
         vec![
@@ -1856,7 +1856,7 @@ fn g3_marks_have_the_same_shape_and_keep_the_parts() {
         // 印の状態: カラオケ音源を読み込み、補正をかける
         let karaoke = fixture.tmp.write("karaoke.wav", &one_note_wav());
         fixture.start_load("カラオケ音源", &karaoke);
-        fixture.wait_jobs();
+        fixture.wait_jobs_and_reopen();
         fixture.press_step(APPLY);
         assert_eq!(fixture.step_done_flags(), vec![true, true, true, false]);
         let centers: Vec<egui::Pos2> = numbers.iter().map(|(center, _)| *center).take(3).collect();

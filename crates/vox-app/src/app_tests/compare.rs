@@ -181,7 +181,7 @@ fn u3_original_cannot_be_chosen_even_with_an_original_track() {
         .tmp
         .write("original.wav", &wav_pcm16(1, 8000, &vec![1000i16; 8000]));
     fixture.start_load("オリジナル音源", &path);
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     fixture.harness.run_steps(3);
     assert_eq!(fixture.track_count(), 1);
 
@@ -261,6 +261,7 @@ fn u2_a_new_project_and_an_opened_project_keep_the_settings() {
     fixture.harness.run_steps(3);
 
     fixture.file_item("新規プロジェクト");
+    fixture.wait_reopen();
     assert_eq!(
         fixture.session().compare_target(),
         CompareTarget::Uncorrected

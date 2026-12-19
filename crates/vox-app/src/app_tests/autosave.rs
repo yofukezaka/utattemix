@@ -1597,7 +1597,7 @@ fn g7_proposal_with_undo_and_redo_available(label: &str) -> (AutoFixture, PathBu
     fixture
         .session_mut()
         .start_load(TrackRole::CoverVocal, path);
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     fixture.set_volume(2.0);
     fixture.set_volume(-6.0);
     assert!(fixture.session_mut().undo());
@@ -1766,7 +1766,7 @@ fn st3_recovering_with_status_false_still_draws_the_status_bar() {
 
     fixture.file_item("新規プロジェクト");
     fixture.click_button("保存しない");
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     assert_eq!(fixture.track_count(), 0);
     assert!(fixture.app().layout().status.is_some());
 }
@@ -2075,6 +2075,7 @@ fn a43_the_unsaved_state_ends_with_a_new_project_or_an_opened_one() {
     fixture.wait_recovered();
     fixture.file_item("新規プロジェクト");
     fixture.click_button("保存しない");
+    fixture.wait_reopen();
     assert_eq!(
         fixture.project_line().as_deref(),
         Some("プロジェクト: 無題")
@@ -2089,7 +2090,7 @@ fn a43_the_unsaved_state_ends_with_a_new_project_or_an_opened_one() {
     fixture.dialog.push_folder(Some(s4));
     fixture.file_item("開く…");
     fixture.click_button("保存しない");
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     assert_eq!(
         fixture.project_line().as_deref(),
         Some("プロジェクト: s4a.voxproj")

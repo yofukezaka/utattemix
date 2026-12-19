@@ -81,7 +81,7 @@ impl Fixture {
                 &wav_pcm16(1, 8000, &vec![level; 8000]),
             );
             self.start_load(item, &path);
-            self.wait_jobs();
+            self.wait_jobs_and_reopen();
             paths.push(path);
         }
         assert_eq!(self.track_count(), items.len());

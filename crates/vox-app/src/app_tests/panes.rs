@@ -860,6 +860,7 @@ fn p9_view_menu_toggles_the_side_pane_and_width_is_saved() {
     fixture.toggle_view_item("右ペイン");
     let song = fixture.save_as("p9");
     fixture.file_item("新規プロジェクト");
+    fixture.wait_reopen();
     assert_close(
         fixture.app().side_pane_width(),
         280.0,
@@ -1007,6 +1008,7 @@ fn p10_ui_states_survive_new_and_open() {
         assert_close(fixture.lower_height_px(), 473.0, what);
     };
     fixture.file_item("新規プロジェクト");
+    fixture.wait_reopen();
     same_ui(&fixture, "新規プロジェクトのあと");
     fixture.open_dir(&song);
     same_ui(&fixture, "開いたあと");

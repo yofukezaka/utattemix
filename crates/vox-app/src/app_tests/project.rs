@@ -606,6 +606,7 @@ fn u4_new_project_asks_first_and_cancel_keeps_the_document() {
     fixture.file_item("新規プロジェクト");
     assert!(fixture.has_label(CONFIRM));
     fixture.click_button("保存しない");
+    fixture.wait_reopen();
     assert_eq!(fixture.track_count(), 0);
     assert_eq!(
         fixture.project_line().as_deref(),
@@ -620,6 +621,7 @@ fn u5_new_project_does_not_ask_when_nothing_changed() {
     fixture.save_as("song");
     assert_eq!(fixture.track_count(), 1);
     fixture.file_item("新規プロジェクト");
+    fixture.wait_reopen();
     assert!(!fixture.has_label(CONFIRM));
     assert_eq!(fixture.track_count(), 0);
 }
@@ -685,6 +687,7 @@ fn u7_save_then_new_writes_the_change_and_clears_the_document() {
     fixture.step_until("保存して新規にならない", |f| {
         f.track_count() == 0
     });
+    fixture.wait_reopen();
     assert_eq!(json_field(&song, "volume_db"), "3.0");
     assert_eq!(
         fixture.project_line().as_deref(),
@@ -773,7 +776,7 @@ fn u8_c_discarding_then_opening_another_project_opens_it() {
     fixture.file_item("開く…");
     fixture.dialog.push_folder(Some(other));
     fixture.click_button("保存しない");
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     assert_eq!(fixture.track_count(), 1);
     assert_eq!(fixture.volume(), 2.0);
     assert_eq!(
@@ -1316,7 +1319,7 @@ impl Fixture {
     }
 
     /// 一時フォルダの `source_name` (読み込み済みの音源) を 1 つ参照する別のプロジェクトを作り、ファイルの選択を
-    /// 通さずにセッションで開いて、差し替えが済むまで描画する。 ポインターのボタンを押したままでも差し替えられる
+    /// 通さずにセッションで開いて、差し替えのジョブの完了と出力ストリームの開き直しの完了まで描画する。 ポインターのボタンを押したままでも差し替えられる
     /// (メニューの操作は押す・離すを届けるため、押している操作の最中の差し替えには使えない)。
     pub(super) fn replace_by_opening_a_project(&mut self, source_name: &str) {
         let source = self.tmp.path().join(source_name);
@@ -2323,6 +2326,7 @@ fn s30_b_new_project_resets_the_vertical_scroll_without_asking() {
     );
 
     fixture.file_item("新規プロジェクト");
+    fixture.wait_reopen();
     assert!(!fixture.has_label(CONFIRM));
     assert_eq!(fixture.track_count(), 0);
     assert!(fixture.inspector_has("トラックを選んでください"));
@@ -2389,6 +2393,7 @@ fn s18_the_lost_history_message_clears_on_save_new_and_a_good_open() {
     // (b) 新規
     let (mut fixture, _) = s13_state("p-s18b");
     fixture.file_item("新規プロジェクト");
+    fixture.wait_reopen();
     assert!(!fixture.has_label(CONFIRM));
     assert!(!fixture.has_label(LOST_HISTORY));
     // (c) 編集履歴が正常な別のプロジェクト (S4 の 2 つ目: Undo を 1 回してから保存)
@@ -2453,6 +2458,7 @@ fn s12_the_view_settings_are_saved_and_restored_after_new_project() {
     let song = fixture.save_as("view");
 
     fixture.file_item("新規プロジェクト");
+    fixture.wait_reopen();
     assert!(!fixture.has_label(CONFIRM));
     assert_eq!(fixture.track_count(), 0);
     fixture.open_dir(&song);
@@ -2486,6 +2492,7 @@ fn s42_new_project_restores_the_default_view_settings() {
     assert_eq!(before.inspector_width, 400.0);
 
     fixture.file_item("新規プロジェクト");
+    fixture.wait_reopen();
     let view = fixture.app().view_settings();
     assert_eq!(view.pixels_per_second, 100.0);
     assert_eq!(view.view_start, Seconds(0.0));
@@ -2516,6 +2523,7 @@ fn st3_opening_or_recovering_with_status_false_still_draws_the_status_bar() {
         assert!(fixture.project_line().is_some(), "status={value}");
 
         fixture.file_item("新規プロジェクト");
+        fixture.wait_reopen();
         assert_eq!(fixture.track_count(), 0, "status={value}");
         assert!(fixture.app().layout().status.is_some(), "status={value}");
     }
@@ -3129,7 +3137,7 @@ fn s35_loading_a_same_content_file_relinks_the_missing_tracks() {
     let copy = copy_dir.join("a-copy.wav");
     std::fs::write(&copy, l1_wav()).unwrap();
     fixture.start_load("カラオケ音源", &copy);
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     assert_eq!(fixture.track_count(), 3);
     assert!(fixture.missing_rows().is_empty());
     assert!(fixture.lane_texts("音源が見つかりません: ").is_empty());

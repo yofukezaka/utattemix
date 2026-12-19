@@ -1253,7 +1253,7 @@ fn h12_a_load_waits_for_the_transaction_and_undo_does_nothing_in_the_meantime() 
     fixture.start_load("歌ってみたボーカル", &first);
     fixture.stop(0).wait_arrived();
     fixture.stop(0).release();
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     assert_eq!(fixture.track_count(), 1);
     assert_eq!(fixture.history(), 1);
 

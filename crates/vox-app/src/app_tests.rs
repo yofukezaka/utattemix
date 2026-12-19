@@ -1020,7 +1020,7 @@ fn u2_the_menu_loads_a_track_with_each_role() {
         let mut fixture = Fixture::new("u2");
         let path = fixture.tmp.write("sine.wav", &l1_wav());
         fixture.start_load(item, &path);
-        fixture.wait_jobs();
+        fixture.wait_jobs_and_reopen();
         assert_eq!(fixture.label_count("sine"), 1, "{item}: トラックの名前");
         assert_eq!(fixture.label_count(item), 1, "{item}: 役割の表示");
         let tracks = fixture.session().document().tracks().to_vec();
@@ -2320,7 +2320,7 @@ fn e1_a_broken_file_shows_the_error_window() {
     let mut fixture = Fixture::new("e1");
     let path = broken_wav(&fixture);
     fixture.start_load("歌ってみたボーカル", &path);
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     assert_eq!(fixture.label_count(E1_MESSAGE), 1);
     assert!(fixture.has_label("エラー"));
     assert_eq!(fixture.track_count(), 0);
@@ -2332,7 +2332,7 @@ fn e2_closing_the_window_and_loading_a_good_file() {
     let mut fixture = Fixture::new("e2");
     let path = broken_wav(&fixture);
     fixture.start_load("歌ってみたボーカル", &path);
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     assert!(fixture.has_label("エラー"));
 
     fixture.click_label("閉じる");
@@ -2350,7 +2350,7 @@ fn e3_a_missing_file_shows_the_path() {
     let mut fixture = Fixture::new("e3");
     let missing = fixture.tmp.path().join("missing.wav");
     fixture.start_load("歌ってみたボーカル", &missing);
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     let expected = format!(
         "「{}」が見つかりません。ファイルが移動または削除されていないか確かめてください。",
         missing.display()
@@ -2364,7 +2364,7 @@ fn e4_a_low_sample_rate_file_shows_the_range() {
     let mut fixture = Fixture::new("e4");
     let path = low_wav(&fixture);
     fixture.start_load("歌ってみたボーカル", &path);
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     assert_eq!(fixture.label_count(E4_MESSAGE), 1);
     assert_eq!(fixture.track_count(), 0);
 }
@@ -2378,7 +2378,7 @@ fn e5_an_unwritable_cache_folder_shows_the_pcm_folder() {
     });
     let path = fixture.tmp.write("sine.wav", &l1_wav());
     fixture.start_load("歌ってみたボーカル", &path);
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     let expected = format!(
         "「sine.wav」の一時データを書き込めませんでした。ディスクの空き容量と、フォルダ「{}\\cache\\pcm\\」に書き込めるかを確かめてください。",
         fixture.tmp.path().display()
@@ -2397,7 +2397,7 @@ fn e6_the_error_window_is_not_modal_and_collects_messages_in_order() {
     let mut fixture = Fixture::new("e6");
     let broken = broken_wav(&fixture);
     fixture.start_load("歌ってみたボーカル", &broken);
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     assert_eq!(fixture.error_messages(), [E1_MESSAGE]);
 
     // 開いたまま「拡大」を押せる
@@ -2408,7 +2408,7 @@ fn e6_the_error_window_is_not_modal_and_collects_messages_in_order() {
     // 続けて E3 のパスで読み込む
     let missing = fixture.tmp.path().join("missing.wav");
     fixture.start_load("歌ってみたボーカル", &missing);
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     let e3 = format!(
         "「{}」が見つかりません。ファイルが移動または削除されていないか確かめてください。",
         missing.display()
@@ -2419,7 +2419,7 @@ fn e6_the_error_window_is_not_modal_and_collects_messages_in_order() {
     fixture.click_label("閉じる");
     let low = low_wav(&fixture);
     fixture.start_load("歌ってみたボーカル", &low);
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     assert_eq!(fixture.error_messages(), [E4_MESSAGE]);
     assert_eq!(fixture.label_count(E4_MESSAGE), 1);
     assert!(!fixture.has_label(E1_MESSAGE));
@@ -2433,7 +2433,7 @@ fn e7_read_failures_show_the_path() {
     });
     let locked = fixture.tmp.write("locked.wav", &l1_wav());
     fixture.start_load("歌ってみたボーカル", &locked);
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     let expected = format!(
         "「{}」を読み取れませんでした。ほかのアプリがファイルを使っていないか、読み取りの権限があるかを確かめてください。",
         locked.display()
@@ -2444,7 +2444,7 @@ fn e7_read_failures_show_the_path() {
 
     let flaky = fixture.tmp.write("flaky.wav", &l1_wav());
     fixture.start_load("歌ってみたボーカル", &flaky);
-    fixture.wait_jobs();
+    fixture.wait_jobs_and_reopen();
     let messages = fixture.error_messages();
     assert_eq!(messages.len(), 2, "{messages:?}");
     let prefix = format!("「{}」を読み取れませんでした。", flaky.display());

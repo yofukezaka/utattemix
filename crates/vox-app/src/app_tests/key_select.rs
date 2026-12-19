@@ -263,6 +263,7 @@ fn k4_opening_a_project_shows_its_key() {
     let song = fixture.save_as("song");
 
     fixture.file_item("新規プロジェクト");
+    fixture.wait_reopen();
     assert_eq!(fixture.track_count(), 0, "新規プロジェクトになった");
     assert_eq!(fixture.key_text().as_deref(), Some(NO_KEY), "新規の後");
 
@@ -349,7 +350,7 @@ fn k6_loading_and_analysis_keep_the_key() {
 
         let karaoke = fixture.tmp.write("karaoke.wav", &l1_wav());
         fixture.start_load("カラオケ音源", &karaoke);
-        fixture.wait_jobs();
+        fixture.wait_jobs_and_reopen();
         fixture.load_voice("vocal.wav");
         fixture.wait_jobs();
 

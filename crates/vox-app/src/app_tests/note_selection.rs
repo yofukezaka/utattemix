@@ -285,6 +285,7 @@ fn ns12_new_open_and_recover_clear_the_note_selection() {
     fixture.set_note_selection(|notes| notes.select_only(track, NoteId(1)));
     assert_eq!(fixture.selected_note_ids(), ids(&[1]));
     fixture.file_item("新規プロジェクト");
+    fixture.wait_reopen();
     assert_eq!(fixture.track_count(), 0);
     assert_eq!(fixture.selected_note_ids(), ids(&[]));
     assert_eq!(fixture.anchor(), None);
