@@ -258,6 +258,7 @@ cargo test -p vox-core --release history_growth -- --ignored --nocapture --test-
 - (b) 補正の取り消しや、補正と同じ内容に戻る操作で、元の版の `Phrase` の `Arc` を使い回す (値が変わらないフレーズは新しい `Arc` を作らない)。 メモリと保存の直列化の時間が下がる。 `history.bin` は今も内容の重複を 1 回しか書かない
 - (c) 開始位置補正の値を、音符を複製せずトラックが持つ 1 つの値として持つ (音符の `timing` を変えずに、レンダリングの側で足す)。 版あたり約 182 KB のメモリと約 298 KB の `history.bin` が、数十バイトになる。 ただし、音符は開始位置補正を含む絶対の時刻をフレーズの中に値で持つので、この案は表示・再生の計画・レンダリングに及ぶ契約の変更になり、保存形式の変更も伴う。 同じ理由で f087 では見送った ([2026-12-17-code-review-followup-design.md](../superpowers/specs/2026-12-17-code-review-followup-design.md) の `## 検討した代替案`)。 設計の Issue が要る
 - どちらも、必要になるまで着手しない。 `## 取り直し` の条件で基準を超えると分かったときに、その結果を根拠に Issue を作る
+- 追記 (2026-12-20): 基準は超えていないが、ユーザーの判断で余裕を広げるために両案に着手した。 設計は [2026-12-20-history-memory-reduction-design.md](../superpowers/specs/2026-12-20-history-memory-reduction-design.md) (f095 が (b)、f096 が (c))
 
 ## 付録: 計測の出力
 
