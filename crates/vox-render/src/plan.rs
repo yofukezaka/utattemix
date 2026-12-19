@@ -107,16 +107,10 @@ pub fn phrase_render_range(
         return span(0, 0);
     }
     // `plan_segments` と同じく、手で直した値を持つ前のフレーズの終わりまでを使い済みとして数える
-    let mut cursor = 0u64;
-    for (previous, phrase) in phrases.iter().enumerate().take(index) {
-        if !phrase.notes().iter().any(Note::has_render_edit) {
-            continue;
-        }
-        let (start, end) = candidate_range(phrases, previous, source_frames, sample_rate, cursor);
-        if start < end {
-            cursor = end;
-        }
-    }
+    let cursor = render_ranges(phrases, source_frames, sample_rate)
+        .take_while(|&(previous, _, _)| previous < index)
+        .last()
+        .map_or(0, |(_, _, end)| end);
     let (start, end) = candidate_range(phrases, index, source_frames, sample_rate, cursor);
     if start < end {
         span(start, end)
@@ -733,5 +727,20 @@ mod tests {
                 .collect();
             assert_eq!(ranges, planned, "{phrases:?}");
         }
+    }
+
+    #[test]
+    fn phrase_render_ranges_keep_each_start_at_or_after_the_previous_end() {
+        // 重なったフレーズ (`plan_segments` はデバッグビルドで拒むので、突き合わせない)。
+        // 前の範囲は 99_040..110_000 (隙間 0 でのりしろ 0)。 後ろの範囲の始まりは自分の始まり
+        // (105_000) ではなく、前の範囲の終わり (110_000) に保たれる
+        let phrases = [
+            phrase(vec![edited(100_000, 110_000)]),
+            phrase(vec![edited(105_000, 120_000)]),
+        ];
+        assert_eq!(
+            phrase_render_ranges(&phrases, FrameCount(TOTAL), RATE),
+            vec![(0, range(99_040, 110_000)), (1, range(110_000, 120_960))]
+        );
     }
 }
