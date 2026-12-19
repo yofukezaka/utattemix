@@ -1843,6 +1843,159 @@ fn l3_float_wav_values_are_written_to_the_cache_unchanged() {
     assert_eq!(loaded.info.sample_rate, 96000);
 }
 
+// ---- 有限でないサンプルは 0 にして書く (f081) ----
+
+const QUIET_NAN: u32 = 0x7FC0_0000;
+const SIGNALING_NAN: u32 = 0x7F80_0001;
+const NEGATIVE_NAN_WITH_PAYLOAD: u32 = 0xFFC1_2345;
+const POS_INF: u32 = 0x7F80_0000;
+const NEG_INF: u32 = 0xFF80_0000;
+/// 有限の特別な値 (正の 0、-0.0、最小の非正規化数、負の最大の非正規化数、最小の正規化数、`f32::MAX`、`-f32::MAX`、0.25)。
+const FINITE_SPECIAL_BITS: [u32; 8] = [
+    0x0000_0000,
+    0x8000_0000,
+    0x0000_0001,
+    0x807F_FFFF,
+    0x0080_0000,
+    0x7F7F_FFFF,
+    0xFF7F_FFFF,
+    0x3E80_0000,
+];
+/// `.pcm` のヘッダーのバイト数。 サンプルはその後ろに並ぶ。
+const PCM_HEADER_LEN: usize = 32;
+
+fn floats_from_bits(bits: &[u32]) -> Vec<f32> {
+    bits.iter().map(|b| f32::from_bits(*b)).collect()
+}
+
+fn bits_of(values: &[f32]) -> Vec<u32> {
+    values.iter().map(|v| v.to_bits()).collect()
+}
+
+/// `.pcm` のバイト列のうち、ヘッダーより後ろのサンプルのビット列。
+fn pcm_sample_bits(pcm: &[u8]) -> Vec<u32> {
+    pcm[PCM_HEADER_LEN..]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| u32::from_le_bytes(*c))
+        .collect()
+}
+
+#[test]
+fn z1_non_finite_float_wav_samples_are_written_as_positive_zero() {
+    let fx = Fixture::new("z1-mono");
+    let input = floats_from_bits(&[
+        0x7F7F_FFFF,
+        QUIET_NAN,
+        SIGNALING_NAN,
+        NEGATIVE_NAN_WITH_PAYLOAD,
+        POS_INF,
+        NEG_INF,
+        0xFF7F_FFFF,
+    ]);
+    let path = fx.write("nan.wav", &wav(fmt_plain(3, 1, 48000, 32), le_f32(&input)));
+    let expected = [0x7F7F_FFFF, 0, 0, 0, 0, 0, 0xFF7F_FFFF];
+
+    let loaded = expect_loaded(load(&fx, &path, &real_env()));
+
+    assert!(loaded.decoded);
+    assert_eq!(bits_of(loaded.pcm.samples()), expected);
+    let hash = loaded.info.hash.to_string();
+    let pcm = fx.read_pcm(&hash);
+    assert_eq!(pcm.len(), PCM_HEADER_LEN + 7 * 4);
+    assert_eq!(pcm_sample_bits(&pcm), expected);
+
+    // 同じファイルをもう一度読み込む (デコードしない) ときも、0 になった値を読む
+    let again = expect_loaded(load(&fx, &path, &real_env()));
+    assert!(!again.decoded);
+    assert_eq!(bits_of(again.pcm.samples()), expected);
+}
+
+#[test]
+fn z1_stereo_keeps_the_other_channel_when_one_channel_is_non_finite() {
+    let fx = Fixture::new("z1-stereo");
+    let input = floats_from_bits(&[
+        POS_INF,
+        0x3E80_0000,
+        0x3E80_0000,
+        QUIET_NAN,
+        NEG_INF,
+        SIGNALING_NAN,
+    ]);
+    let path = fx.write(
+        "stereo.wav",
+        &wav(fmt_plain(3, 2, 48000, 32), le_f32(&input)),
+    );
+
+    let loaded = expect_loaded(load(&fx, &path, &real_env()));
+
+    let hash = loaded.info.hash.to_string();
+    assert_eq!(
+        pcm_sample_bits(&fx.read_pcm(&hash)),
+        [0, 0x3E80_0000, 0x3E80_0000, 0, 0, 0]
+    );
+}
+
+/// `FnDecoder` で、1 チャンネルの 48000 Hz の形式のあと、`calls` の各列を順に `samples` に渡す。
+fn decoder_passing(calls: Vec<Vec<f32>>) -> Arc<dyn Decoder> {
+    Arc::new(FnDecoder(move |sink: &mut dyn DecodeSink| {
+        let format = AudioFormat {
+            sample_rate: 48000,
+            channels: 1,
+        };
+        sink.format(format)?;
+        for call in &calls {
+            sink.samples(call, 0)?;
+        }
+        Ok(format)
+    }))
+}
+
+#[test]
+fn z2_non_finite_samples_from_a_decoder_are_written_as_positive_zero() {
+    let fx = Fixture::new("z2");
+    let path = fx.write("x.wav", &l1_wav());
+    let env = env_with_decoder(decoder_passing(vec![
+        floats_from_bits(&[POS_INF, 0x3E80_0000, QUIET_NAN, 0x7F7F_FFFF]),
+        floats_from_bits(&[NEGATIVE_NAN_WITH_PAYLOAD, 0x8000_0000, NEG_INF]),
+    ]));
+
+    let loaded = expect_loaded(load(&fx, &path, &env));
+
+    let expected = [0, 0x3E80_0000, 0, 0x7F7F_FFFF, 0, 0x8000_0000, 0];
+    assert_eq!(bits_of(loaded.pcm.samples()), expected);
+    let pcm = fx.read_pcm(&loaded.info.hash.to_string());
+    assert_eq!(pcm.len(), PCM_HEADER_LEN + 7 * 4);
+    assert_eq!(pcm_sample_bits(&pcm), expected);
+}
+
+#[test]
+fn z3_finite_special_values_are_written_bit_for_bit() {
+    let input = floats_from_bits(&FINITE_SPECIAL_BITS);
+
+    // float の WAV
+    let fx = Fixture::new("z3-wav");
+    let path = fx.write("f.wav", &wav(fmt_plain(3, 1, 48000, 32), le_f32(&input)));
+    let loaded = expect_loaded(load(&fx, &path, &real_env()));
+    assert_eq!(bits_of(loaded.pcm.samples()), FINITE_SPECIAL_BITS);
+    assert_eq!(
+        pcm_sample_bits(&fx.read_pcm(&loaded.info.hash.to_string())),
+        FINITE_SPECIAL_BITS
+    );
+
+    // 差し替えのデコーダー
+    let fx = Fixture::new("z3-decoder");
+    let path = fx.write("x.wav", &l1_wav());
+    let env = env_with_decoder(decoder_passing(vec![input]));
+    let loaded = expect_loaded(load(&fx, &path, &env));
+    assert_eq!(bits_of(loaded.pcm.samples()), FINITE_SPECIAL_BITS);
+    assert_eq!(
+        pcm_sample_bits(&fx.read_pcm(&loaded.info.hash.to_string())),
+        FINITE_SPECIAL_BITS
+    );
+}
+
 // ---- 期待するハッシュを指定した読み込み (プロジェクトを開く f006) ----
 
 #[test]
