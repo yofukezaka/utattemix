@@ -32,4 +32,4 @@
 
 選択肢: (1) `Session`、(2) vox-app の起動の処理 (`main.rs`)
 
-選んだもの: 1。 最初の掃除の依頼は `Session::new` の中で出るので、その前に取れるのは `Session::new` だけである。 テストのセッションも同じ経路を通り、L4 を vox-core のテストで確かめられる。 正常な終了で `Session` が drop されると、ロックが外れてファイルが消える。
+選んだもの: 1。 最初の掃除の依頼は `Session::new` の中で出るので、その前に取れるのは `Session::new` だけである。 テストのセッションも同じ経路を通り、L4 を vox-core のテストで確かめられる。 正常な終了では、eframe がアプリを drop するとは限らないため、終了の処理 (`finish_shutdown`) から `Session::release_instance_lock` を明示的に呼んでロックを外し、ファイルを消す。 `Session` の drop でも同じく外して消す。
