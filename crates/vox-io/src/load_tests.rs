@@ -503,7 +503,7 @@ fn cache_write_failed(fx: &Fixture, file_name: &str) -> LoadError {
 
 /// 手で組み立てた有効な `.pcm` (モノラル、44100 Hz、サンプル `[0.25]`)。 L14 とは別の内容。
 fn other_valid_pcm() -> Vec<u8> {
-    let mut bytes = b"VOXPCM01".to_vec();
+    let mut bytes = b"VOXPCM02".to_vec();
     bytes.extend_from_slice(&44100u32.to_le_bytes());
     bytes.extend_from_slice(&1u16.to_le_bytes());
     bytes.extend_from_slice(&0u16.to_le_bytes());
@@ -513,10 +513,10 @@ fn other_valid_pcm() -> Vec<u8> {
     bytes
 }
 
-/// L23 (a): 先頭 8 バイトを `VOXPCM02` にした L14 のバイト列。
+/// L23 (a): 先頭 8 バイトを、古い版でも新しい版でもない `VOXPCM00` にした L14 のバイト列。
 fn broken_pcm() -> Vec<u8> {
     let mut bytes = L14_BYTES.to_vec();
-    bytes[7] = b'2';
+    bytes[7] = b'0';
     bytes
 }
 
@@ -2808,4 +2808,231 @@ fn a_denied_rename_failing_again_after_the_destination_vanished_is_cache_write_f
     // やり直しは 1 回だけ
     assert_eq!(fs.rename_calls.load(Ordering::SeqCst), 2);
     assert!(fx.pcm_files().is_empty());
+}
+
+// ---- .pcm の版の印 (C1〜C4) ----
+
+/// 古い版 (`VOXPCM01`) の `.pcm` の 2 通り (ラベル、内容)。 ほかの欄が正しいもの (L14 とは別のサンプル) と、長さが合わないもの。
+fn outdated_pcms() -> Vec<(&'static str, Vec<u8>)> {
+    let mut valid_fields = other_valid_pcm();
+    valid_fields[..8].copy_from_slice(b"VOXPCM01");
+    let mut wrong_length = L14_BYTES[..44].to_vec();
+    wrong_length[..8].copy_from_slice(b"VOXPCM01");
+    vec![
+        ("valid fields", valid_fields),
+        ("wrong length", wrong_length),
+    ]
+}
+
+#[test]
+fn c1_the_pcm_header_starts_with_voxpcm02() {
+    let fx = Fixture::new("c1");
+    let l1 = l1_wav();
+    let path = fx.write("sine.wav", &l1);
+    let hash = blake3_hex(&l1);
+
+    expect_loaded(load(&fx, &path, &real_env()));
+
+    let bytes = fx.read_pcm(&hash);
+    assert_eq!(&bytes[0..8], b"VOXPCM02");
+    assert_eq!(&bytes[8..12], &44100u32.to_le_bytes());
+    assert_eq!(&bytes[12..14], &1u16.to_le_bytes());
+    assert_eq!(&bytes[14..16], &[0, 0]);
+    assert_eq!(&bytes[16..24], &4u64.to_le_bytes());
+    assert_eq!(&bytes[24..32], &[0; 8]);
+    assert_eq!(bytes.len(), 32 + 4 * 4);
+}
+
+#[test]
+fn c2_an_outdated_pcm_is_decoded_again_and_replaced() {
+    for (label, outdated) in outdated_pcms() {
+        for via_expecting in [false, true] {
+            let fx = Fixture::new("c2");
+            let l1 = l1_wav();
+            let path = fx.write("sine.wav", &l1);
+            let hash = blake3_hex(&l1);
+            fx.place_pcm(&hash, &outdated);
+            let removed = Arc::new(AtomicUsize::new(0));
+            let removed_in_hook = removed.clone();
+            let fs = Arc::new(TestFs {
+                remove_hook: Some(Box::new(move |_| {
+                    removed_in_hook.fetch_add(1, Ordering::SeqCst);
+                    None
+                })),
+                ..TestFs::default()
+            });
+            let request = fx.request(&path, 1);
+            let env = env_with_fs(fs);
+
+            let result = if via_expecting {
+                load_source_expecting(
+                    &request,
+                    &env,
+                    &Recorder::new(),
+                    Some(SourceHash(*blake3::hash(&l1).as_bytes())),
+                )
+            } else {
+                load_source(&request, &env, &Recorder::new())
+            };
+            let loaded = expect_loaded(result);
+
+            let context = format!("{label} via_expecting={via_expecting}");
+            assert!(loaded.decoded, "{context}");
+            assert!(request.pcm_created.load(Ordering::SeqCst), "{context}");
+            assert_eq!(loaded.pcm.samples(), L1_EXPECTED, "{context}");
+            assert_eq!(&fx.read_pcm(&hash)[0..8], b"VOXPCM02", "{context}");
+            assert_eq!(fx.read_pcm(&hash), L14_BYTES, "{context}");
+            assert!(fx.tmp_files().is_empty(), "{context}");
+            // 古い版は消さずに、リネームで置き換える
+            assert_eq!(removed.load(Ordering::SeqCst), 0, "{context}");
+        }
+    }
+}
+
+#[test]
+fn c3_an_outdated_pcm_that_cannot_be_removed_is_still_replaced_by_the_rename() {
+    for (label, outdated) in outdated_pcms() {
+        let fx = Fixture::new("c3-replace");
+        let l1 = l1_wav();
+        let path = fx.write("sine.wav", &l1);
+        let hash = blake3_hex(&l1);
+        fx.place_pcm(&hash, &outdated);
+        let fs = Arc::new(TestFs {
+            remove_error: true,
+            ..TestFs::default()
+        });
+        let request = fx.request(&path, 1);
+
+        let loaded = expect_loaded(load_source(&request, &env_with_fs(fs), &Recorder::new()));
+
+        assert!(loaded.decoded, "{label}");
+        assert!(request.pcm_created.load(Ordering::SeqCst), "{label}");
+        assert_eq!(loaded.pcm.samples(), L1_EXPECTED, "{label}");
+        assert_eq!(fx.read_pcm(&hash), L14_BYTES, "{label}");
+    }
+}
+
+#[test]
+fn c3_an_outdated_pcm_that_cannot_be_replaced_falls_back_to_the_tmp_map() {
+    for (label, outdated) in outdated_pcms() {
+        let fx = Fixture::new("c3-tmp");
+        let l1 = l1_wav();
+        let path = fx.write("sine.wav", &l1);
+        let hash = blake3_hex(&l1);
+        fx.place_pcm(&hash, &outdated);
+        let fs = Arc::new(TestFs {
+            rename_hook: Some(Box::new(|_, _, _| Err(denied()))),
+            remove_error: true,
+            ..TestFs::default()
+        });
+        let request = fx.request(&path, 1);
+
+        let loaded = expect_loaded(load_source(
+            &request,
+            &env_with_fs(fs.clone()),
+            &Recorder::new(),
+        ));
+
+        assert!(loaded.decoded, "{label}");
+        assert_eq!(loaded.pcm.samples(), L1_EXPECTED, "{label}");
+        assert!(!request.pcm_created.load(Ordering::SeqCst), "{label}");
+        // 古い版は置き換わらずに残り、一時ファイルも残る (24 時間後の掃除が消す)
+        assert_eq!(fx.read_pcm(&hash), outdated, "{label}");
+        assert!(fx.tmp_files().contains(&tmp_name(&hash)), "{label}");
+        // やり直しは 1 回だけ
+        assert_eq!(fs.rename_calls.load(Ordering::SeqCst), 2, "{label}");
+    }
+}
+
+#[test]
+fn c3_a_rename_failure_with_an_outdated_destination_retries_once_and_then_uses_the_tmp_map() {
+    let outdated = outdated_pcms().remove(0).1;
+    for remove_fails in [false, true] {
+        for retry_succeeds in [false, true] {
+            let context = format!("remove_fails={remove_fails} retry_succeeds={retry_succeeds}");
+            let fx = Fixture::new("c3-recover");
+            let l1 = l1_wav();
+            let path = fx.write("sine.wav", &l1);
+            let hash = blake3_hex(&l1);
+            let pcm_file = fx.pcm_dir().join(format!("{hash}.pcm"));
+            let placed = outdated.clone();
+            let fs = Arc::new(TestFs {
+                rename_hook: Some(Box::new(move |index, from, to| {
+                    if index == 0 {
+                        std::fs::write(&pcm_file, &placed)?;
+                        Err(denied())
+                    } else if retry_succeeds {
+                        std::fs::rename(from, to)
+                    } else {
+                        Err(denied())
+                    }
+                })),
+                remove_error: remove_fails,
+                ..TestFs::default()
+            });
+            let request = fx.request(&path, 1);
+
+            let loaded = expect_loaded(load_source(
+                &request,
+                &env_with_fs(fs.clone()),
+                &Recorder::new(),
+            ));
+
+            assert!(loaded.decoded, "{context}");
+            assert_eq!(loaded.pcm.samples(), L1_EXPECTED, "{context}");
+            assert_eq!(fs.rename_calls.load(Ordering::SeqCst), 2, "{context}");
+            assert_eq!(
+                request.pcm_created.load(Ordering::SeqCst),
+                retry_succeeds,
+                "{context}"
+            );
+            if retry_succeeds {
+                assert_eq!(fx.read_pcm(&hash), L14_BYTES, "{context}");
+                assert!(fx.tmp_files().is_empty(), "{context}");
+            } else {
+                assert!(fx.tmp_files().contains(&tmp_name(&hash)), "{context}");
+            }
+        }
+    }
+}
+
+#[test]
+fn c4_other_bad_headers_are_still_broken() {
+    // 古い版でも新しい版でもない印 (VOXPCM00) と、新しい版の印で長さの合わないもの
+    let cases = [
+        ("magic 00", broken_pcm()),
+        ("current magic wrong length", L14_BYTES[..44].to_vec()),
+    ];
+    for (label, existing) in cases {
+        // 消されて、デコードし直される
+        let fx = Fixture::new("c4-removed");
+        let l1 = l1_wav();
+        let path = fx.write("sine.wav", &l1);
+        let hash = blake3_hex(&l1);
+        fx.place_pcm(&hash, &existing);
+        let decoder = CountingDecoder::new();
+
+        let loaded = expect_loaded(load(&fx, &path, &env_with_decoder(decoder.clone())));
+
+        assert_eq!(decoder.count(), 1, "{label}");
+        assert!(loaded.decoded, "{label}");
+        assert_eq!(fx.read_pcm(&hash), L14_BYTES, "{label}");
+
+        // 消せないときは、古い版と違って CacheWriteFailed
+        let fx = Fixture::new("c4-denied");
+        let path = fx.write("sine.wav", &l1);
+        fx.place_pcm(&hash, &existing);
+        let fs = Arc::new(TestFs {
+            remove_error: true,
+            ..TestFs::default()
+        });
+
+        let result = load(&fx, &path, &env_with_fs(fs));
+
+        assert_eq!(
+            error_of(&result),
+            Some(&cache_write_failed(&fx, "sine.wav")),
+            "{label}"
+        );
+    }
 }
