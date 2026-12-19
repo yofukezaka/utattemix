@@ -668,6 +668,42 @@ fn the_transport_buttons_play_pause_and_stop_the_session() {
     assert_eq!(fixture.session().playhead_frames(), 1024);
 }
 
+// ---- f081: 有限でないサンプルは再生に出ない ----
+
+#[test]
+fn z5_playing_a_source_with_non_finite_samples_outputs_only_finite_values() {
+    let fake = FakeOutput::new(vec![speakers()]);
+    let mut fixture = Fixture::with_audio("au-z5", &fake, None);
+    // 番号付きの信号のフレーム 0・1・2 を、静かな NaN・+∞・-∞ にする
+    let mut samples: Vec<f32> = (0..48000).map(|i| (i + 1) as f32 / 65536.0).collect();
+    samples[0] = f32::from_bits(0x7FC0_0000);
+    samples[1] = f32::from_bits(0x7F80_0000);
+    samples[2] = f32::from_bits(0xFF80_0000);
+    let path = fixture
+        .tmp
+        .write("non-finite.wav", &wav_f32(1, 48000, &samples));
+    fixture.start_load("カラオケ音源", &path);
+    fixture.wait_jobs_and_reopen();
+
+    fixture.press("再生");
+    fixture.settle();
+    let mut output = Vec::new();
+    for _ in 0..4 {
+        let block = fake.callback(256);
+        assert!(block.is_some(), "ストリームが開いている");
+        output.extend(block.unwrap_or_default());
+    }
+
+    assert_eq!(output.len(), 4 * 256 * 2);
+    assert!(
+        output.iter().all(|sample| sample.is_finite()),
+        "出力の全サンプル (両チャンネル) が有限"
+    );
+    let left: Vec<f32> = output.chunks(2).map(|frame| frame[0]).collect();
+    assert_eq!(left[..3], [0.0, 0.0, 0.0]);
+    assert_eq!(left[3], 0.00006103515625);
+}
+
 #[test]
 fn the_loop_button_switches_looping() {
     let fake = FakeOutput::new(vec![speakers()]);

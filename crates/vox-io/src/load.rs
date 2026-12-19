@@ -424,7 +424,13 @@ impl<'a> Job<'a> {
     }
 }
 
-/// 一時ファイルに書く `DecodeSink`。 受け取ったサンプルはそのまま書き、ヒープに溜めない。
+/// 有限でない値 (NaN、+∞、-∞) は正の 0 にし、有限の値 (-0.0 と非正規化数を含む) はビット単位でそのまま返す。
+fn finite_or_zero(sample: f32) -> f32 {
+    if sample.is_finite() { sample } else { 0.0 }
+}
+
+/// 一時ファイルに書く `DecodeSink`。 受け取ったサンプルのうち、有限でない値 (NaN、±∞) は正の 0 にし、
+/// 有限の値はそのまま書く。 ヒープには溜めない。
 /// 破棄するとき、リネームしていない一時ファイルを消す。
 struct CacheSink<'a> {
     job: &'a Job<'a>,
@@ -532,7 +538,8 @@ impl DecodeSink for CacheSink<'_> {
     fn samples(&mut self, interleaved: &[f32], bytes_read: u64) -> Result<(), SinkError> {
         self.bytes.clear();
         for sample in interleaved {
-            self.bytes.extend_from_slice(&sample.to_le_bytes());
+            self.bytes
+                .extend_from_slice(&finite_or_zero(*sample).to_le_bytes());
         }
         let Some(writer) = self.writer.as_mut() else {
             // 形式の通知より前のサンプルは、デコーダーの契約違反
