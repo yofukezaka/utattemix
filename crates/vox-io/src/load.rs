@@ -9,7 +9,9 @@ use std::time::SystemTime;
 
 use vox_model::{Source, SourceHash};
 
-use crate::cache::{FRAMES_OFFSET, HEADER_LEN, PcmHeader, PcmMap, pcm_path, tmp_path};
+use crate::cache::{
+    FRAMES_OFFSET, HEADER_LEN, PcmHeader, PcmMap, is_outdated_version, pcm_path, tmp_path,
+};
 use crate::decode::{AudioFormat, DecodeSink, Decoder, ReadSeek, check_format};
 use crate::error::{DecodeError, LoadError, SinkError};
 use crate::fs_ops::{FileOps, FileStamp};
@@ -64,12 +66,13 @@ pub enum LoadOutcome {
 /// 読み込みを行う。
 ///
 /// 手順: 元ファイルの長さと最終更新時刻を読む → blake3 でハッシュを求める → `.pcm` の保護を取る
-/// → 同じハッシュの正しい `.pcm` があればメモリマップして使う (マップの前に消されていたらデコードする)
+/// → 同じハッシュの正しい `.pcm` があればメモリマップして使う (マップの前に消されていたらデコードする。
+/// 先頭 8 バイトが古い版の印 `VOXPCM01` のものは、ほかの欄や長さによらず使わずにデコードする)
 /// → デコードして一時ファイルに書く (ヘッダーを 1 回目、サンプルを 2 回目以降の書き込みで書く)
 /// → 元ファイルが変わっていないか確かめる → 一時ファイルをメモリマップする (できなければリネームの後にマップする)
 /// → `.pcm` にリネームする。 リネームに失敗したら、既存の正しい `.pcm` を使うか、リネームを 1 回だけやり直す。
-/// 既存の `.pcm` が消えていてやり直しも失敗したときは、一時ファイルのマップをそのまま使い、一時ファイルを残す
-/// (その後にキャンセルで終わったときは、マップを捨ててから消す)。
+/// 既存の `.pcm` が消えている、または古い版で、やり直しも失敗したときは、一時ファイルのマップをそのまま使い、
+/// 一時ファイルを残す (その後にキャンセルで終わったときは、マップを捨ててから消す)。
 /// 使った `.pcm` の更新時刻は今に書き換える (書き換えに失敗しても読み込みは続ける)。
 /// 成功以外で終わるときは、自分の一時ファイルを必ず消す。
 pub fn load_source(
@@ -111,7 +114,8 @@ pub fn load_source_expecting(
     let pin = env.pins.pin(&req.cache_dir, hash);
 
     // 同じハッシュの正しい .pcm があれば、デコードせずに使う。 壊れたものは消して、デコードし直す。
-    // 開けない・マップできない (別のプロセスが消した、または消している最中) ものは、消さずにデコードし直す
+    // 古い版 (印が `VOXPCM01`) と、開けない・マップできない (別のプロセスが消した、または消している最中) ものは、
+    // 消さずにデコードし直す (古い版は、書き終えた一時ファイルのリネームで置き換える)
     if job.fs.exists(&pcm_file) {
         match check_existing(job.fs, &pcm_file) {
             Existing::Valid => match job.fs.map(&pcm_file) {
@@ -125,7 +129,7 @@ pub fn load_source_expecting(
             Existing::Broken => {
                 remove_if_present(job.fs, &pcm_file).map_err(|_| job.cache_error())?;
             }
-            Existing::Unavailable { .. } => {}
+            Existing::Outdated | Existing::Unavailable { .. } => {}
         }
     }
 
@@ -142,6 +146,7 @@ enum Recovered {
     /// 残す (24 時間後の掃除が消す)。 次の場合がある。
     /// - 行き先の `.pcm` が消えている最中 (開けない・マップできない・`metadata` が `PermissionDenied`)
     /// - 行き先の `.pcm` が消えていて、やり直したリネームも失敗した
+    /// - 行き先の `.pcm` が古い版で、やり直したリネームも失敗した
     TmpOnly,
 }
 
@@ -355,10 +360,11 @@ impl<'a> Job<'a> {
     }
 
     /// リネームが失敗したとき。 行き先の `.pcm` の `metadata` で場合を分ける。
-    /// - 成功 (ある): 正しければそれを使う。 壊れていれば消して、リネームを 1 回だけやり直す。 開けない・マップできない
-    ///   理由が `PermissionDenied` なら、別のプロセスが消している最中なので、やり直さず、一時ファイルのマップを
-    ///   そのまま使う。 `NotFound` なら、消えたところなので、やり直す。 やり直しも失敗したら、一時ファイルのマップを
-    ///   そのまま使う。
+    /// - 成功 (ある): 正しければそれを使う。 壊れていれば消して、リネームを 1 回だけやり直す。 古い版なら、消そうとして
+    ///   (消せなくても失敗にしない)、リネームを 1 回だけやり直し、やり直しも失敗したら、一時ファイルのマップを
+    ///   そのまま使う。 開けない・マップできない理由が `PermissionDenied` なら、別のプロセスが消している最中なので、
+    ///   やり直さず、一時ファイルのマップをそのまま使う。 `NotFound` なら、消えたところなので、やり直す。
+    ///   やり直しも失敗したら、一時ファイルのマップをそのまま使う。
     /// - `PermissionDenied`: 消している最中。 やり直さず、一時ファイルのマップをそのまま使う。
     /// - `NotFound`: 消え終わったところかもしれない。 リネームの失敗が `NotFound` か `PermissionDenied` なら、
     ///   1 回だけやり直す。 ほかの種類の失敗なら、やり直さない。 やり直しの失敗は、`CacheWriteFailed`。
@@ -373,6 +379,7 @@ impl<'a> Job<'a> {
         tmp_map: &mut Option<PcmMap>,
     ) -> Result<Recovered, LoadError> {
         let mut vanished = false;
+        let mut outdated = false;
         match self.fs.metadata(pcm_file) {
             Ok(_) => match check_existing(self.fs, pcm_file) {
                 Existing::Valid => match self.fs.map(pcm_file) {
@@ -389,6 +396,12 @@ impl<'a> Job<'a> {
                 Existing::Broken => {
                     remove_if_present(self.fs, pcm_file).map_err(|_| self.cache_error())?;
                 }
+                Existing::Outdated => {
+                    // 消せなくても読み込みは失敗させない。 リネームのやり直しが置き換えられればそれでよく、
+                    // 置き換えられなければ一時ファイルのマップを使う
+                    let _ = remove_if_present(self.fs, pcm_file);
+                    outdated = true;
+                }
                 Existing::Unavailable { gone: true } => vanished = true,
                 Existing::Unavailable { gone: false } => return self.use_tmp_only(sink, tmp_map),
             },
@@ -404,7 +417,7 @@ impl<'a> Job<'a> {
                 self.req.pcm_created.store(true, Ordering::SeqCst);
                 Ok(Recovered::Renamed)
             }
-            Err(_) if vanished => self.use_tmp_only(sink, tmp_map),
+            Err(_) if vanished || outdated => self.use_tmp_only(sink, tmp_map),
             Err(_) => Err(self.cache_error()),
         }
     }
@@ -574,11 +587,15 @@ impl DecodeSink for CacheSink<'_> {
 enum Existing {
     /// ヘッダーと長さが正しい。
     Valid,
-    /// 開けない・読めない理由が `NotFound`・`PermissionDenied` 以外のもの、または開けたが中身が正しくないもの。
+    /// 開けない・読めない理由が `NotFound`・`PermissionDenied` 以外のもの、または開けたが中身が正しくないもの
+    /// (古い版の印のものを除く)。
     Broken,
     /// 開けない (`NotFound` か `PermissionDenied`)。 別のプロセスが消した、または消している最中かもしれず、
     /// 壊れているとは限らない。 `gone` は、`NotFound` (消えた) か。 偽なら `PermissionDenied` (消している最中)。
     Unavailable { gone: bool },
+    /// 先頭 8 バイトが古い版の印 (`VOXPCM01`)。 ほかの欄や長さによらず、使わない。 壊れたものではないので、
+    /// 消せないことを理由に読み込みを失敗させず、デコードして一時ファイルのリネームで置き換える。
+    Outdated,
 }
 
 /// 同じハッシュの `.pcm` がすでにあるとき、使ってよいか。 ヘッダーとファイルの長さだけを読む。
@@ -598,6 +615,9 @@ fn check_existing(fs: &dyn FileOps, pcm_file: &Path) -> Existing {
             Err(e) if is_unavailable(&e) => return unavailable(&e),
             Err(_) => return Existing::Broken,
         }
+    }
+    if is_outdated_version(&head[..filled]) {
+        return Existing::Outdated;
     }
     let Ok(len) = file.seek(SeekFrom::End(0)) else {
         return Existing::Broken;

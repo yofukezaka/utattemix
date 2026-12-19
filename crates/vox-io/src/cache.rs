@@ -1,8 +1,11 @@
 //! デコード済み PCM のキャッシュファイル (`.pcm`) の形式とメモリマップ。
 //!
-//! 形式 (数値はリトルエンディアン): 位置 0 に ASCII の `VOXPCM01` (8 バイト)、8 にサンプルレート (u32)、
+//! 形式 (数値はリトルエンディアン): 位置 0 に版の印 (ASCII の `VOXPCM02`、8 バイト)、8 にサンプルレート (u32)、
 //! 12 にチャンネル数 (u16)、14 に 0 (2 バイト)、16 にフレーム数 (u64)、24 に 0 (8 バイト)、
 //! 32 からチャンネルを交互に並べた 32-bit float のサンプル。
+//!
+//! 版の印は、読み込みの結果が変わる変更のたびに上げる。 `VOXPCM01` は古い版で、使わずにデコードし直して
+//! 新しい版に置き換える (`is_outdated_version`)。 `PcmMap::open` と `PcmHeader::parse` は現在の印だけを正しいとする。
 
 use std::fmt;
 use std::fs::File;
@@ -22,8 +25,16 @@ const _: () = assert!(cfg!(target_endian = "little"));
 pub(crate) const HEADER_LEN: usize = 32;
 /// ヘッダーの中のフレーム数 (u64) の位置。
 pub(crate) const FRAMES_OFFSET: u64 = 16;
-const MAGIC: &[u8; 8] = b"VOXPCM01";
+/// 現在の版の印。
+const MAGIC: &[u8; 8] = b"VOXPCM02";
+/// 古い版の印。 総フレーム数のヘッダーがない MP3 の末尾を、見積もりで切って保存したものがありうる。
+const OUTDATED_MAGIC: &[u8; 8] = b"VOXPCM01";
 const BYTES_PER_SAMPLE: u64 = 4;
+
+/// 先頭のバイト列が古い版 (`VOXPCM01`) の印か。 ほかの欄や長さは見ない。
+pub(crate) fn is_outdated_version(head: &[u8]) -> bool {
+    head.get(..OUTDATED_MAGIC.len()) == Some(OUTDATED_MAGIC.as_slice())
+}
 
 /// `.pcm` のヘッダーの内容。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,7 +201,7 @@ mod tests {
             frames: 0x0807_0605_0403_0201,
         };
         let bytes = header.to_bytes();
-        assert_eq!(&bytes[0..8], b"VOXPCM01");
+        assert_eq!(&bytes[0..8], b"VOXPCM02");
         assert_eq!(&bytes[8..12], &[0x04, 0x03, 0x02, 0x01]);
         assert_eq!(&bytes[12..14], &[0x02, 0x00]);
         assert_eq!(&bytes[14..16], &[0x00, 0x00]);
@@ -219,8 +230,8 @@ mod tests {
             let bytes = l14_with(|b| b[index] ^= 0x01);
             assert_eq!(parse_whole(&bytes), None, "magic byte {index}");
         }
-        // 版の番号 (VOXPCM02) は受け付けない
-        assert_eq!(parse_whole(&l14_with(|b| b[7] = b'2')), None);
+        // 古い版でも新しい版でもない印 (VOXPCM00) は受け付けない
+        assert_eq!(parse_whole(&l14_with(|b| b[7] = b'0')), None);
     }
 
     #[test]
@@ -330,11 +341,31 @@ mod tests {
         assert!(PcmMap::open(&empty).is_err());
 
         let bad = tmp.path().join("bad.pcm");
-        std::fs::write(&bad, l14_with(|b| b[7] = b'2')).unwrap();
+        std::fs::write(&bad, l14_with(|b| b[7] = b'0')).unwrap();
         let err = PcmMap::open(&bad).err().map(|e| e.kind());
         assert_eq!(err, Some(io::ErrorKind::InvalidData));
 
         assert!(PcmMap::open(&tmp.path().join("missing.pcm")).is_err());
+    }
+
+    #[test]
+    fn c1_open_accepts_voxpcm02_and_rejects_voxpcm01() {
+        let tmp = TempDir::new("pcmmap-versions");
+        assert_eq!(&L14_BYTES[0..8], b"VOXPCM02");
+        let current = tmp.path().join("current.pcm");
+        std::fs::write(&current, L14_BYTES).unwrap();
+        assert!(PcmMap::open(&current).is_ok());
+
+        // ほかの欄が正しくても、古い版の印 (VOXPCM01) は受け付けない
+        let outdated_bytes = l14_with(|b| b[7] = b'1');
+        assert_eq!(&outdated_bytes[0..8], b"VOXPCM01");
+        assert_eq!(parse_whole(&outdated_bytes), None);
+        let outdated = tmp.path().join("outdated.pcm");
+        std::fs::write(&outdated, outdated_bytes).unwrap();
+        assert_eq!(
+            PcmMap::open(&outdated).err().map(|e| e.kind()),
+            Some(io::ErrorKind::InvalidData)
+        );
     }
 
     #[test]

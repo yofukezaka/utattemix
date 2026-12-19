@@ -582,6 +582,51 @@ fn real_files_are_removed_oldest_first() {
     assert!(middle.exists() && newest.exists());
 }
 
+/// 実際のファイルシステムに、先頭 8 バイトが `magic` の `.pcm` を 100 バイトで作り、更新時刻を `secs` 秒にする。
+fn real_pcm_with_magic(cache: &Path, n: u8, magic: &[u8; 8], secs: u64) -> PathBuf {
+    let path = cache.join("pcm").join(format!("{}.pcm", hex(n)));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut bytes = magic.to_vec();
+    bytes.resize(100, n);
+    std::fs::write(&path, bytes).unwrap();
+    RealFileOps.set_modified(&path, at(secs)).unwrap();
+    path
+}
+
+#[test]
+fn c5_cleanup_removes_outdated_pcm_files_like_current_ones() {
+    let tmp = TempDir::new("cleanup-outdated");
+    // 古い版 (`VOXPCM01`) と新しい版 (`VOXPCM02`) を混ぜ、名前の順と更新時刻の順を逆にする
+    let protected_oldest = real_pcm_with_magic(tmp.path(), 4, b"VOXPCM01", 1);
+    let outdated_old = real_pcm_with_magic(tmp.path(), 3, b"VOXPCM01", 2);
+    let current_middle = real_pcm_with_magic(tmp.path(), 2, b"VOXPCM02", 3);
+    let outdated_newest = real_pcm_with_magic(tmp.path(), 1, b"VOXPCM01", 4);
+    let pins = Arc::new(PcmPins::new());
+    let pin = pins.pin(tmp.path(), SourceHash([4; 32]));
+
+    // 使用量 400 バイトが上限 250 バイトを超えているので、保護されていない更新時刻の古いものから 2 つ消す
+    let report = clean_cache(
+        tmp.path(),
+        250,
+        now(),
+        &RealFileOps,
+        &pins,
+        &AtomicBool::new(false),
+        None,
+    );
+
+    assert_eq!(
+        report.removed,
+        vec![outdated_old.clone(), current_middle.clone()]
+    );
+    assert_eq!(report.failed, Vec::<PathBuf>::new());
+    assert_eq!(report.bytes_after, 200);
+    assert!(!outdated_old.exists() && !current_middle.exists());
+    assert!(protected_oldest.exists(), "保護した古い版は消えない");
+    assert!(outdated_newest.exists());
+    drop(pin);
+}
+
 #[test]
 fn real_files_a_pcm_pinned_with_pin_is_kept() {
     let tmp = TempDir::new("cleanup-real-pinned");

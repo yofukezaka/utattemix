@@ -5,7 +5,17 @@
 //! フレームの長さは、1 つの種類 (`FrameKind`) と `padded` の組の中で一定にする。
 //! 最初のフレームにタグ (Xing/Info・VBRI) を置け、先頭に ID3v2 の形のバイト列を置ける。
 
+use std::io::Cursor;
 use std::ops::Range;
+
+use symphonia::core::formats::FormatOptions;
+use symphonia::core::formats::TrackType;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::io::MediaSourceStream;
+use symphonia::core::meta::MetadataOptions;
+
+use crate::decode::{AudioFormat, DecodeSink, Decoder, DefaultDecoder, check_format};
+use crate::error::{DecodeError, SinkError};
 
 /// フレームヘッダーの値の組。 すべてモノラル・Layer III・CRC なし。 パディングは既定でなし (`header_padded` で立てる)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,6 +28,16 @@ pub(crate) enum FrameKind {
     Mpeg1Mono48000Kbps32,
     /// MPEG-2、24000 Hz、56 kbps。 フレームの長さ 168 バイト (パディングありで 169)、1 フレーム 576 サンプル。
     Mpeg2Mono24000Kbps56,
+    /// MPEG-1、44100 Hz、320 kbps。 フレームの長さ 1044 バイト、1 フレーム 1152 サンプル。
+    Mpeg1Mono44100Kbps320,
+    /// MPEG-1、44100 Hz、32 kbps。 フレームの長さ 104 バイト、1 フレーム 1152 サンプル。
+    Mpeg1Mono44100Kbps32,
+    /// MPEG-2、22050 Hz、160 kbps。 フレームの長さ 522 バイト、1 フレーム 576 サンプル。
+    Mpeg2Mono22050Kbps160,
+    /// MPEG-2、22050 Hz、8 kbps。 フレームの長さ 26 バイト、1 フレーム 576 サンプル。
+    Mpeg2Mono22050Kbps8,
+    /// MPEG-1、48000 Hz、320 kbps。 フレームの長さ 960 バイト、1 フレーム 1152 サンプル。
+    Mpeg1Mono48000Kbps320,
 }
 
 impl FrameKind {
@@ -40,6 +60,16 @@ impl FrameKind {
             FrameKind::Mpeg1Mono48000Kbps32 => [0xFF, 0xFB, 0x14, 0xC0],
             // 同期 11 bit + MPEG-2 + Layer III + CRC なし、ビットレート 56 kbps (7)・24000 Hz (1)、モノラル
             FrameKind::Mpeg2Mono24000Kbps56 => [0xFF, 0xF3, 0x74, 0xC0],
+            // MPEG-1・44100 Hz (0)、ビットレート 320 kbps (14)
+            FrameKind::Mpeg1Mono44100Kbps320 => [0xFF, 0xFB, 0xE0, 0xC0],
+            // MPEG-1・44100 Hz (0)、ビットレート 32 kbps (1)
+            FrameKind::Mpeg1Mono44100Kbps32 => [0xFF, 0xFB, 0x10, 0xC0],
+            // MPEG-2・22050 Hz (0)、ビットレート 160 kbps (14)
+            FrameKind::Mpeg2Mono22050Kbps160 => [0xFF, 0xF3, 0xE0, 0xC0],
+            // MPEG-2・22050 Hz (0)、ビットレート 8 kbps (1)
+            FrameKind::Mpeg2Mono22050Kbps8 => [0xFF, 0xF3, 0x10, 0xC0],
+            // MPEG-1・48000 Hz (1)、ビットレート 320 kbps (14)
+            FrameKind::Mpeg1Mono48000Kbps320 => [0xFF, 0xFB, 0xE4, 0xC0],
         }
     }
 
@@ -55,6 +85,11 @@ impl FrameKind {
             FrameKind::Mpeg2Mono22050Kbps64 => 208,
             FrameKind::Mpeg1Mono48000Kbps32 => 96,
             FrameKind::Mpeg2Mono24000Kbps56 => 168,
+            FrameKind::Mpeg1Mono44100Kbps320 => 1044,
+            FrameKind::Mpeg1Mono44100Kbps32 => 104,
+            FrameKind::Mpeg2Mono22050Kbps160 => 522,
+            FrameKind::Mpeg2Mono22050Kbps8 => 26,
+            FrameKind::Mpeg1Mono48000Kbps320 => 960,
         };
         base + usize::from(padded)
     }
@@ -62,25 +97,43 @@ impl FrameKind {
     /// サイド情報の長さ (バイト)。 MPEG-1 のモノラルは 17、MPEG-2 のモノラルは 9。
     pub(crate) fn side_info_len(self) -> usize {
         match self {
-            FrameKind::Mpeg1Mono44100Kbps128 | FrameKind::Mpeg1Mono48000Kbps32 => 17,
-            FrameKind::Mpeg2Mono22050Kbps64 | FrameKind::Mpeg2Mono24000Kbps56 => 9,
+            FrameKind::Mpeg1Mono44100Kbps128
+            | FrameKind::Mpeg1Mono48000Kbps32
+            | FrameKind::Mpeg1Mono44100Kbps320
+            | FrameKind::Mpeg1Mono44100Kbps32
+            | FrameKind::Mpeg1Mono48000Kbps320 => 17,
+            FrameKind::Mpeg2Mono22050Kbps64
+            | FrameKind::Mpeg2Mono24000Kbps56
+            | FrameKind::Mpeg2Mono22050Kbps160
+            | FrameKind::Mpeg2Mono22050Kbps8 => 9,
         }
     }
 
     /// 1 フレームのサンプル数 (チャンネルあたり)。
     pub(crate) fn samples_per_frame(self) -> u32 {
         match self {
-            FrameKind::Mpeg1Mono44100Kbps128 | FrameKind::Mpeg1Mono48000Kbps32 => 1152,
-            FrameKind::Mpeg2Mono22050Kbps64 | FrameKind::Mpeg2Mono24000Kbps56 => 576,
+            FrameKind::Mpeg1Mono44100Kbps128
+            | FrameKind::Mpeg1Mono48000Kbps32
+            | FrameKind::Mpeg1Mono44100Kbps320
+            | FrameKind::Mpeg1Mono44100Kbps32
+            | FrameKind::Mpeg1Mono48000Kbps320 => 1152,
+            FrameKind::Mpeg2Mono22050Kbps64
+            | FrameKind::Mpeg2Mono24000Kbps56
+            | FrameKind::Mpeg2Mono22050Kbps160
+            | FrameKind::Mpeg2Mono22050Kbps8 => 576,
         }
     }
 
     /// サンプルレート (Hz)。
     pub(crate) fn sample_rate(self) -> u32 {
         match self {
-            FrameKind::Mpeg1Mono44100Kbps128 => 44100,
-            FrameKind::Mpeg2Mono22050Kbps64 => 22050,
-            FrameKind::Mpeg1Mono48000Kbps32 => 48000,
+            FrameKind::Mpeg1Mono44100Kbps128
+            | FrameKind::Mpeg1Mono44100Kbps320
+            | FrameKind::Mpeg1Mono44100Kbps32 => 44100,
+            FrameKind::Mpeg2Mono22050Kbps64
+            | FrameKind::Mpeg2Mono22050Kbps160
+            | FrameKind::Mpeg2Mono22050Kbps8 => 22050,
+            FrameKind::Mpeg1Mono48000Kbps32 | FrameKind::Mpeg1Mono48000Kbps320 => 48000,
             FrameKind::Mpeg2Mono24000Kbps56 => 24000,
         }
     }
@@ -246,8 +299,11 @@ pub(crate) struct Mp3Spec {
     pub frame: FrameKind,
     /// 最初のフレーム (タグのフレーム)。 `TagSpec::None` なら置かない。
     pub tag: TagSpec,
-    /// 音声のフレームの数 (タグのフレームを含めない)。
+    /// 音声のフレームの数 (タグのフレームを含めない)。 `frame` の種類で並べる。 `audio_runs` が空でないときは使わない。
     pub audio_frames: usize,
+    /// 音声のフレームを、種類 (ビットレート) と連続する数の組の並びで指定する。 空でなければ `audio_frames` の代わりに使う。
+    /// 種類は `frame` と MPEG の版・サンプルレート・チャンネルの形式が同じものにする (symphonia が次のフレームを似ているとみなす条件)。
+    pub audio_runs: Vec<(FrameKind, usize)>,
     /// 先頭に順に置く ID3v2 の形のバイト列。
     pub id3v2: Vec<Id3v2Spec>,
     /// すべてのフレームのヘッダーにパディングの bit を立て、フレームを 1 バイト長くする。
@@ -261,6 +317,7 @@ impl Default for Mp3Spec {
             frame: FrameKind::Mpeg1Mono44100Kbps128,
             tag: TagSpec::None,
             audio_frames: 0,
+            audio_runs: Vec::new(),
             id3v2: Vec::new(),
             padded: false,
         }
@@ -393,8 +450,83 @@ pub(crate) fn build_mp3(spec: &Mp3Spec) -> BuiltMp3 {
             tag_frame_padded(spec.frame, &spec.tag, spec.padded),
         );
     }
-    for _ in 0..spec.audio_frames {
-        push_frame(&mut bytes, silent_frame_padded(spec.frame, spec.padded));
+    if spec.audio_runs.is_empty() {
+        for _ in 0..spec.audio_frames {
+            push_frame(&mut bytes, silent_frame_padded(spec.frame, spec.padded));
+        }
+    } else {
+        for &(kind, count) in &spec.audio_runs {
+            for _ in 0..count {
+                push_frame(&mut bytes, silent_frame_padded(kind, spec.padded));
+            }
+        }
     }
     BuiltMp3 { bytes, frames }
+}
+
+// ---- 読み込み (`DefaultDecoder` と symphonia を直接開く。 f092・f093 のテストが共通で使う) ----
+
+/// `DefaultDecoder` の結果。
+pub(crate) struct Decoded {
+    pub(crate) format: AudioFormat,
+    pub(crate) samples: Vec<f32>,
+}
+
+/// `format` で `check_format` を呼ぶ受け手 (読み込みの処理と同じ使い方)。
+struct CheckingSink<'a> {
+    file_name: &'a str,
+    samples: Vec<f32>,
+}
+
+impl DecodeSink for CheckingSink<'_> {
+    fn format(&mut self, f: AudioFormat) -> Result<(), SinkError> {
+        check_format(self.file_name, &f)?;
+        Ok(())
+    }
+
+    fn samples(&mut self, interleaved: &[f32], _bytes_read: u64) -> Result<(), SinkError> {
+        self.samples.extend_from_slice(interleaved);
+        Ok(())
+    }
+}
+
+/// `DefaultDecoder` で読む。
+pub(crate) fn decode(bytes: &[u8]) -> Result<Decoded, DecodeError> {
+    let mut sink = CheckingSink {
+        file_name: "m.mp3",
+        samples: Vec::new(),
+    };
+    let format = DefaultDecoder.decode(
+        &mut Cursor::new(bytes.to_vec()),
+        bytes.len() as u64,
+        &mut sink,
+    )?;
+    Ok(Decoded {
+        format,
+        samples: sink.samples,
+    })
+}
+
+/// 読めることを確かめて、読み込まれたサンプル数 (モノラルなのでフレーム数) を返す。
+pub(crate) fn length_of(label: &str, bytes: &[u8]) -> usize {
+    let result = decode(bytes).map(|decoded| decoded.samples.len());
+    assert!(result.is_ok(), "{label}: 読み込めるはずだが {result:?}");
+    result.unwrap_or_default()
+}
+
+/// symphonia を直接開いたときの `Track::num_frames`。
+pub(crate) fn symphonia_num_frames(bytes: &[u8]) -> Option<u64> {
+    let stream = MediaSourceStream::new(Box::new(Cursor::new(bytes.to_vec())), Default::default());
+    let format = symphonia::default::get_probe()
+        .probe(
+            &Hint::new(),
+            stream,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
+        .expect("symphonia が開ける");
+    format
+        .default_track(TrackType::Audio)
+        .expect("音声のトラックがある")
+        .num_frames
 }

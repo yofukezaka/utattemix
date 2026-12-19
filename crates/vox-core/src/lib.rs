@@ -26,6 +26,8 @@ mod compare;
 mod compare_tests;
 #[doc(hidden)]
 pub mod dev;
+#[cfg(test)]
+mod extended_source_tests;
 mod history;
 #[cfg(test)]
 mod history_growth;

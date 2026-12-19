@@ -113,6 +113,23 @@ pub(crate) fn expected_length(
     }
 }
 
+/// 末尾のトリム (`Packet::trim_end`) を外すか。
+///
+/// `Absent` は真 (symphonia の見積もりの長さは信用しない)。 `Present` は、タグのフレーム数が `num_frames` と
+/// 食い違う (`HeaderFrames::agrees_with` が偽) ときだけ真。 食い違わない `Present` と `Undeterminable` は偽。
+pub(crate) fn drops_trim_end(
+    header: &FrameCountHeader,
+    num_frames: Option<u64>,
+    delay: Option<u32>,
+    padding: Option<u32>,
+) -> bool {
+    match header {
+        FrameCountHeader::Absent => true,
+        FrameCountHeader::Present(frames) => !frames.agrees_with(num_frames, delay, padding),
+        FrameCountHeader::Undeterminable => false,
+    }
+}
+
 // ---- 元ファイルの読み取り ----
 
 /// 一度に読む長さ (バイト)。

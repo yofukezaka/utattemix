@@ -89,10 +89,10 @@ fn stop_handles(handles: &Mutex<Vec<Arc<StopHandle>>>, expected: usize) -> Vec<A
     handles
 }
 
-/// L14 の先頭 8 バイトを `VOXPCM02` にしたバイト列 (L23 (a) の壊れた内容)。
+/// L14 の先頭 8 バイトを `VOXPCM00` にしたバイト列 (L23 (a) の壊れた内容)。
 fn l23_a_bytes() -> Vec<u8> {
     let mut bytes = L14_BYTES.to_vec();
-    bytes[..8].copy_from_slice(b"VOXPCM02");
+    bytes[..8].copy_from_slice(b"VOXPCM00");
     bytes
 }
 

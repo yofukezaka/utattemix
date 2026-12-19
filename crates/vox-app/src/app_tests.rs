@@ -38,6 +38,7 @@ mod compare;
 mod correction_result;
 mod curve_draw;
 mod drop_load;
+mod extended_source;
 mod guide;
 mod guide_manual_step;
 mod inspector;

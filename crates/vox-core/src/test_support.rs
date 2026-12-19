@@ -116,7 +116,7 @@ pub(crate) const L1_SAMPLES: [f32; 4] = [0.0, 0.5, -1.0, 0.999969482421875];
 
 /// feature doc L14 のキャッシュファイルの全 48 バイト (L1 の WAV を読み込んだ結果)。
 pub(crate) const L14_BYTES: [u8; 48] = [
-    0x56, 0x4F, 0x58, 0x50, 0x43, 0x4D, 0x30, 0x31, // VOXPCM01
+    0x56, 0x4F, 0x58, 0x50, 0x43, 0x4D, 0x30, 0x32, // VOXPCM02
     0x44, 0xAC, 0x00, 0x00, // 44100
     0x01, 0x00, // チャンネル数 1
     0x00, 0x00, // 0
@@ -216,7 +216,7 @@ pub(crate) fn registry_with(label: &str, sources: &[(u8, u32, u64)]) -> TestRegi
     let mut registry = SourceRegistry::new();
     for &(byte, sample_rate, frames) in sources {
         let mut bytes = Vec::new();
-        bytes.extend_from_slice(b"VOXPCM01");
+        bytes.extend_from_slice(b"VOXPCM02");
         bytes.extend_from_slice(&sample_rate.to_le_bytes());
         bytes.extend_from_slice(&1u16.to_le_bytes());
         bytes.extend_from_slice(&[0, 0]);
