@@ -147,7 +147,9 @@ struct MemorySource<'a> {
     sample_rate: u32,
 }
 
-impl SourceSamples for MemorySource<'_> {
+// SAFETY: `&'a [f32]` を借りていて、借りている間は誰も書き換えられない。
+// `frames()` は `len / channels` (チャンネル数 0 は 1 として扱う) なので、`len` がチャンネル数 (1 以上) で割り切れるときだけ `frames() × channels()` に等しい。 `prepare` は 0 チャンネルと割り切れない `len` を弾くが、`render` 自身は確かめない (報告した)。
+unsafe impl SourceSamples for MemorySource<'_> {
     fn interleaved(&self) -> &[f32] {
         self.samples
     }
