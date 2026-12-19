@@ -3,6 +3,8 @@
 mod cache;
 mod drawn;
 mod plan;
+#[cfg(test)]
+mod reference_curve;
 mod renderer;
 mod segment;
 mod target;
