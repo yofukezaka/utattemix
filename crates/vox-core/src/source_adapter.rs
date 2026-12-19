@@ -13,7 +13,11 @@ use vox_render::{RenderedSegment, Segment, SourceSamples};
 /// vox-io の `PcmMap` (メモリマップしたソースのキャッシュ) を、vox-render が読む `SourceSamples` に包む。
 pub(crate) struct PcmSource(pub(crate) Arc<PcmMap>);
 
-impl SourceSamples for PcmSource {
+// SAFETY: `Arc<PcmMap>` を持ち、マップは読み取り専用で、`PcmSource` が生きている間はマップも生きていて、
+// 位置が変わらない。 内容が変わらないことは、`PcmMap::open` の SAFETY の前提 (ほかのプロセスがファイルを
+// 書き換えない) に依る。 `PcmMap::samples` の長さはヘッダーのフレーム数 × チャンネル数で (`PcmMap` が開く
+// ときにヘッダーの値とファイルの長さの一致を確かめる)、`frames()` と `channels()` も同じヘッダーの値を返す。
+unsafe impl SourceSamples for PcmSource {
     fn interleaved(&self) -> &[f32] {
         self.0.samples()
     }
@@ -42,7 +46,9 @@ pub(crate) struct SegmentView {
     len: usize,
 }
 
-// SAFETY: 指す先は `segment` が持つソースのサンプルで、読み取り専用で変わらない。 `Segment` は `Send + Sync`。
+// SAFETY: 指す先は `segment` が持つソースのサンプルである。 `SourceSamples` は `unsafe trait` で、実装は
+// 「`interleaved` が同じ先頭と長さを返し、生きている間は場所も内容も変わらない」ことを `# Safety` の条件として
+// 引き受けているため、`segment` が生きている間、指す先は読み取り専用で変わらない。 `Segment` は `Send + Sync`。
 unsafe impl Send for SegmentView {}
 unsafe impl Sync for SegmentView {}
 
@@ -60,9 +66,11 @@ impl SegmentView {
 
 impl SegmentSamples for SegmentView {
     fn interleaved(&self) -> &[f32] {
-        // SAFETY: `samples` と `len` は `Segment::samples` が返した範囲で、その置き場 (`Segment` が持つ
-        // `Arc<dyn SourceSamples>`) は `segment` が生かしている。 `SourceSamples::interleaved` は、同じ
-        // オブジェクトに対して呼ぶたびに同じメモリを指す (トレイトの約束)。 範囲は読み取り専用で変わらない。
+        // SAFETY: `samples` と `len` は `Segment::samples` が返したスライスの先頭と長さで、`len` は境界を
+        // 確かめたスライスの長さである。 その置き場 (`Segment` が持つ `Arc<dyn SourceSamples>`) は `segment`
+        // が生かしている。 `SourceSamples` は `unsafe trait` で、実装は `# Safety` の条件として、`interleaved`
+        // が同じ先頭と同じ長さのスライスを返し、オブジェクトが生きている間は場所も内容も変わらないことを
+        // 引き受けている。 そのため、作るときに覚えた範囲は今も有効で、読み取り専用で変わらない。
         unsafe { std::slice::from_raw_parts(self.samples, self.len) }
     }
 
@@ -145,7 +153,10 @@ mod tests {
         reads: Arc<AtomicUsize>,
     }
 
-    impl SourceSamples for CountingSource {
+    // SAFETY: `&self` からは `Vec` を変えられず (内部可変性を持たない)、`interleaved` は毎回同じ `Vec` の
+    // 中身を返す。 `reads` (`AtomicUsize`) は数を数えるだけで、返すスライスに関わらない。
+    // チャンネル数が 1 で、`frames()` が `Vec` の長さなので、長さは `frames() × channels()` になる。
+    unsafe impl SourceSamples for CountingSource {
         fn interleaved(&self) -> &[f32] {
             self.reads.fetch_add(1, Ordering::SeqCst);
             &self.samples

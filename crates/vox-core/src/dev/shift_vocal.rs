@@ -147,7 +147,10 @@ struct MemorySource<'a> {
     sample_rate: u32,
 }
 
-impl SourceSamples for MemorySource<'_> {
+// SAFETY: `&'a [f32]` を借りていて、借りている間は誰も書き換えられない。 `MemorySource` は `render` だけが
+// 作り、`render` は先頭でチャンネル数が 1 以上で `len` がその倍数であることを確かめる (満たさなければ
+// panic する)。 そのため `frames()` は `len / channels` で割り切れ、長さは `frames() × channels()` になる。
+unsafe impl SourceSamples for MemorySource<'_> {
     fn interleaved(&self) -> &[f32] {
         self.samples
     }
@@ -167,7 +170,17 @@ impl SourceSamples for MemorySource<'_> {
 
 /// `prepared.segments` の順に、音源をそのまま参照する範囲は `samples` の写しを、レンダリングする範囲は
 /// `PsolaRenderer` の結果を並べた、インターリーブの出力。 長さは `samples` と同じ。
+///
+/// # Panics
+///
+/// `prepared.channels` が 0 のとき、または `samples` の長さがチャンネル数の倍数でないとき (`prepare` が
+/// 返した `Prepared` と、それに渡したサンプルなら起きない)。
 pub fn render(samples: &[f32], prepared: &Prepared) -> Vec<f32> {
+    assert!(prepared.channels > 0, "チャンネル数が 0 です");
+    assert!(
+        samples.len().is_multiple_of(usize::from(prepared.channels)),
+        "サンプル数がチャンネル数の倍数ではありません"
+    );
     let channels = usize::from(prepared.channels).max(1);
     let total_frames = samples.len() / channels;
     let source = MemorySource {
@@ -471,9 +484,52 @@ pub fn run(args: &[String], workspace_root: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use vox_model::SourceFrame;
+    use vox_model::{FrameClass, SourceFrame};
 
     use super::*;
+
+    /// 計画が空の `Prepared`。 `render` の前提の確認にだけ使う。
+    fn empty_prepared(channels: u16) -> Prepared {
+        let frames = AnalysisFrames::new(
+            48_000,
+            240,
+            1,
+            vec![None],
+            vec![None],
+            vec![0.0],
+            vec![-60.0],
+            vec![FrameClass::Silence],
+        )
+        .expect("解析のフレームの値");
+        let pitch_marks = PitchMarks::new(
+            SourceHash([1; 32]),
+            AnalysisHash([2; 32]),
+            48_000,
+            1,
+            Vec::new(),
+        )
+        .expect("空のマーク");
+        Prepared {
+            sample_rate: 48_000,
+            channels,
+            frames,
+            pitch_marks,
+            phrases: Vec::new(),
+            segments: Vec::new(),
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "チャンネル数の倍数")]
+    fn render_panics_when_the_length_is_not_a_multiple_of_the_channels() {
+        let _ = render(&[0.0; 5], &empty_prepared(2));
+    }
+
+    #[test]
+    #[should_panic(expected = "チャンネル数が 0")]
+    fn render_panics_when_the_channel_count_is_zero() {
+        let _ = render(&[0.0; 4], &empty_prepared(0));
+    }
 
     #[test]
     fn shift_limits_are_inclusive() {

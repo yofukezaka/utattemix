@@ -174,7 +174,10 @@ struct VecSource {
     channels: u16,
 }
 
-impl SourceSamples for VecSource {
+// SAFETY: `&self` からは `Vec` を変えられず (内部可変性を持たない)、`interleaved` は毎回同じ `Vec` の中身を返す。
+// `frames()` は `len / channels` で、`fixture` がチャンネルごとの波形を 1 フレームずつ交互に並べる
+// (`TOTAL × チャンネル数` 個) ので割り切れ、長さは `frames() × channels()` になる。
+unsafe impl SourceSamples for VecSource {
     fn interleaved(&self) -> &[f32] {
         &self.samples
     }

@@ -296,7 +296,9 @@ mod tests {
         samples: Vec<f32>,
     }
 
-    impl SourceSamples for VecSource {
+    // SAFETY: `&self` からは `Vec` を変えられず (内部可変性を持たない)、`interleaved` は毎回同じ `Vec` の中身を返す。
+    // チャンネル数が 1 で、`frames()` が `Vec` の長さなので、長さは `frames() × channels()` になる。
+    unsafe impl SourceSamples for VecSource {
         fn interleaved(&self) -> &[f32] {
             &self.samples
         }

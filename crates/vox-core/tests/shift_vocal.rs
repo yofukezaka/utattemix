@@ -57,7 +57,10 @@ struct TestSource {
     channels: u16,
 }
 
-impl SourceSamples for TestSource {
+// SAFETY: `&self` からは `Vec` を変えられず (内部可変性を持たない)、`interleaved` は毎回同じ `Vec` の中身を返す。
+// `frames()` は `len / channels` で、`signal(channels)` がモノラル (1 チャンネル) か、モノラルの各サンプルを
+// 2 つに並べたステレオ (2 チャンネル) を作るので割り切れ、長さは `frames() × channels()` になる。
+unsafe impl SourceSamples for TestSource {
     fn interleaved(&self) -> &[f32] {
         &self.samples
     }

@@ -5,9 +5,75 @@ use std::sync::Arc;
 use vox_model::{FrameCount, SourceFrame, SourceRange};
 
 /// ソースのサンプルを読む口。 vox-core が vox-io の `PcmMap` を包んで実装する。
-pub trait SourceSamples: Send + Sync {
-    /// インターリーブされた全サンプル。 長さは `frames() × channels()`。 同じオブジェクトに対して、
-    /// 呼ぶたびに同じメモリを指す (オブジェクトが生きている間、場所も内容も変わらない)。
+///
+/// # Safety
+///
+/// 実装する側は、次の 3 つを守る。 `SegmentView` (vox-core) は `interleaved` が返したスライスの先頭と長さを
+/// 覚えて、あとで生のポインタから読むため、破ると解放済み、または書き換え中のメモリを読む (未定義動作)。
+///
+/// - 同じオブジェクトに対して `interleaved` を何度呼んでも、同じ先頭のアドレスと同じ長さのスライスを返す。
+/// - オブジェクトが生きている間 (drop されるまで)、そのメモリの場所と内容は変わらない (どこからも書き換えない)。
+/// - スライスの長さは `frames() × channels()` である。
+///
+/// # Examples
+///
+/// `unsafe` を付けない `impl` はコンパイルできない。 次の 2 つの例は、`impl` の `unsafe` の有無以外を同じに
+/// 保つこと。 安定版の rustdoc は `compile_fail` のエラーコード (E0200) を確かめないので、`unsafe` 以外の
+/// 理由 (書き間違い) で失敗していないことは、2 つ目の `unsafe impl` の例が成功することで確かめる。
+///
+/// ```compile_fail,E0200
+/// use vox_model::FrameCount;
+/// use vox_render::SourceSamples;
+///
+/// struct Mono(Vec<f32>);
+///
+/// impl SourceSamples for Mono {
+///     fn interleaved(&self) -> &[f32] {
+///         &self.0
+///     }
+///     fn channels(&self) -> u16 {
+///         1
+///     }
+///     fn sample_rate(&self) -> u32 {
+///         48000
+///     }
+///     fn frames(&self) -> FrameCount {
+///         FrameCount(self.0.len() as u64)
+///     }
+/// }
+/// ```
+///
+/// `unsafe impl` で実装すると、コンパイルできる。
+///
+/// ```rust
+/// use vox_model::FrameCount;
+/// use vox_render::SourceSamples;
+///
+/// struct Mono(Vec<f32>);
+///
+/// // SAFETY: `Vec` は `&self` からは変えられず、`interleaved` は毎回同じ `Vec` の中身を返す。
+/// // 長さは `frames() × channels()` (チャンネル数 1 で、`frames()` が `Vec` の長さ) である。
+/// unsafe impl SourceSamples for Mono {
+///     fn interleaved(&self) -> &[f32] {
+///         &self.0
+///     }
+///     fn channels(&self) -> u16 {
+///         1
+///     }
+///     fn sample_rate(&self) -> u32 {
+///         48000
+///     }
+///     fn frames(&self) -> FrameCount {
+///         FrameCount(self.0.len() as u64)
+///     }
+/// }
+///
+/// let source = Mono(vec![0.25, -0.5]);
+/// assert_eq!(source.interleaved().as_ptr(), source.interleaved().as_ptr());
+/// assert_eq!(source.interleaved().len(), 2);
+/// ```
+pub unsafe trait SourceSamples: Send + Sync {
+    /// インターリーブされた全サンプル。
     fn interleaved(&self) -> &[f32];
     fn channels(&self) -> u16;
     fn sample_rate(&self) -> u32;
@@ -80,7 +146,10 @@ mod tests {
         }
     }
 
-    impl SourceSamples for VecSource {
+    // SAFETY: `&self` からは `Vec` を変えられず (内部可変性を持たない)、`interleaved` は毎回同じ `Vec` の
+    // 中身を返す。 `frames()` は `len / channels` で、テストが渡すのはモノラル (`mono`) と 2 チャンネルの
+    // 6 サンプルだけなので割り切れ、長さは `frames() × channels()` になる。
+    unsafe impl SourceSamples for VecSource {
         fn interleaved(&self) -> &[f32] {
             &self.samples
         }
