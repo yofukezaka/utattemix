@@ -2,7 +2,7 @@
 //!
 //! どの関数も、変わらないフレーズは `Arc` を共有したまま返す。 結果が元と変わらないときは `None`。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use vox_model::{
@@ -11,7 +11,7 @@ use vox_model::{
 };
 
 use crate::analysis_result::base_timing;
-use crate::command::NOTE_CENTER_RANGE_CENTS;
+use crate::command::{NOTE_CENTER_RANGE_CENTS, count_note_id_visit};
 
 /// 音符 `note` を元音源時刻 `at` で 2 つに分けた解析結果。
 ///
@@ -264,6 +264,7 @@ pub(crate) fn merge_notes(
     notes: &[NoteId],
     timebase: TrackTimebase,
 ) -> Option<VocalAnalysis> {
+    let notes: HashSet<NoteId> = notes.iter().copied().collect();
     // フレーズの番号付きで、全音符を元音源時刻の順に並べる
     let flat: Vec<(usize, &Note)> = analysis
         .phrases
@@ -273,7 +274,10 @@ pub(crate) fn merge_notes(
             phrase.notes().iter().map(move |note| (phrase_index, note))
         })
         .collect();
-    let selected = |note: &Note| notes.contains(&note.id) && note.timing.manual.is_none();
+    let selected = |note: &Note| {
+        count_note_id_visit();
+        notes.contains(&note.id) && note.timing.manual.is_none()
+    };
 
     // 2 つ以上の音符の列を `flat` の範囲で集める
     let mut runs: Vec<(usize, usize)> = Vec::new();
@@ -384,12 +388,16 @@ pub(crate) fn set_notes_muted(
     notes: &[NoteId],
     muted: bool,
 ) -> Option<VocalAnalysis> {
+    let notes: HashSet<NoteId> = notes.iter().copied().collect();
     let mut changed = false;
     let phrases = analysis
         .phrases
         .iter()
         .map(|phrase| {
-            let differs = |note: &Note| notes.contains(&note.id) && note.muted != muted;
+            let differs = |note: &Note| {
+                count_note_id_visit();
+                notes.contains(&note.id) && note.muted != muted
+            };
             if !phrase.notes().iter().any(differs) {
                 return Some(Arc::clone(phrase));
             }

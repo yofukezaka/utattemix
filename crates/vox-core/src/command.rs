@@ -1,6 +1,6 @@
 //! ドキュメントを変更するコマンド。 適用すると新しい版のドキュメントができる。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use vox_analysis::AnalyzedNote;
@@ -307,11 +307,10 @@ impl Command {
             Command::SetNoteCenters { track, centers } => set_note_centers(doc, *track, centers),
             Command::ResetNoteCenters { track, notes } => {
                 let analysis = cover_vocal_analysis(doc, *track)?;
-                if !notes.iter().all(|note_id| has_note(analysis, *note_id)) {
-                    return None;
-                }
+                let selected = selected_note_set(analysis, notes)?;
                 replace_note_centers(doc, *track, analysis, |note| {
-                    if notes.contains(&note.id) {
+                    count_note_id_visit();
+                    if selected.contains(&note.id) {
                         None
                     } else {
                         note.center.manual
@@ -326,9 +325,7 @@ impl Command {
             }
             Command::MergeNotes { track, notes } => {
                 let analysis = cover_vocal_analysis(doc, *track)?;
-                if !notes.iter().all(|note_id| has_note(analysis, *note_id)) {
-                    return None;
-                }
+                selected_note_set(analysis, notes)?;
                 let timebase = track_timebase(doc, registry, *track)?;
                 let edited = note_edit::merge_notes(analysis, notes, timebase)?;
                 doc.with_track_analysis(*track, Some(edited))
@@ -339,9 +336,7 @@ impl Command {
                 muted,
             } => {
                 let analysis = cover_vocal_analysis(doc, *track)?;
-                if !notes.iter().all(|note_id| has_note(analysis, *note_id)) {
-                    return None;
-                }
+                selected_note_set(analysis, notes)?;
                 let edited = note_edit::set_notes_muted(analysis, notes, *muted)?;
                 doc.with_track_analysis(*track, Some(edited))
             }
@@ -417,30 +412,66 @@ pub(crate) fn cover_vocal_analysis(doc: &Document, id: TrackId) -> Option<&Vocal
     track.analysis.as_ref()
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static NOTE_ID_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// 識別子を 1 回見たことを数える (テストのときだけ)。
+#[inline]
+pub(crate) fn count_note_id_visit() {
+    #[cfg(test)]
+    NOTE_ID_VISITS.with(|visits| visits.set(visits.get() + 1));
+}
+
 /// 解析結果に、識別子 `note_id` の音符があるか。
 pub(crate) fn has_note(analysis: &VocalAnalysis, note_id: NoteId) -> bool {
-    analysis
-        .phrases
-        .iter()
-        .any(|phrase| phrase.notes().iter().any(|note| note.id == note_id))
+    analysis.phrases.iter().any(|phrase| {
+        phrase.notes().iter().any(|note| {
+            count_note_id_visit();
+            note.id == note_id
+        })
+    })
+}
+
+/// 解析結果の全音符の識別子を 1 回たどって、`notes` がすべてあるかを確かめ、`notes` の識別子の集合を返す。
+/// 1 つでもない識別子があれば `None`。 同じ識別子が重なれば 1 つになる。 `notes` が空なら空の集合を返す。
+/// 計算は O(`notes` の数 + 全音符数)。
+pub(crate) fn selected_note_set(
+    analysis: &VocalAnalysis,
+    notes: &[NoteId],
+) -> Option<HashSet<NoteId>> {
+    let mut all = HashSet::new();
+    for phrase in &analysis.phrases {
+        for note in phrase.notes() {
+            count_note_id_visit();
+            all.insert(note.id);
+        }
+    }
+    let mut selected = HashSet::with_capacity(notes.len());
+    for note_id in notes {
+        count_note_id_visit();
+        if !all.contains(note_id) {
+            return None;
+        }
+        selected.insert(*note_id);
+    }
+    Some(selected)
 }
 
 /// `SetNoteCenters` の適用。 値と音符の識別子を先に全部検査し、1 つでも不正なら `None`。
 fn set_note_centers(doc: &Document, id: TrackId, centers: &[(NoteId, Cents)]) -> Option<Document> {
     let analysis = cover_vocal_analysis(doc, id)?;
-    if centers
-        .iter()
-        .any(|(note_id, value)| !value.0.is_finite() || !has_note(analysis, *note_id))
-    {
+    if centers.iter().any(|(_, value)| !value.0.is_finite()) {
         return None;
     }
+    let note_ids: Vec<NoteId> = centers.iter().map(|(note_id, _)| *note_id).collect();
+    selected_note_set(analysis, &note_ids)?;
+    // 同じ音符が複数あれば、後ろの値を使う (後ろの値で上書きする)
+    let values: HashMap<NoteId, Cents> = centers.iter().copied().collect();
     replace_note_centers(doc, id, analysis, |note| {
-        // 同じ音符が複数あれば、後ろの値を使う
-        let Some((_, value)) = centers
-            .iter()
-            .rev()
-            .find(|(note_id, _)| *note_id == note.id)
-        else {
+        count_note_id_visit();
+        let Some(value) = values.get(&note.id) else {
             return note.center.manual;
         };
         let base = note.center.base.0;
@@ -461,14 +492,16 @@ fn set_note_scale(
     scale: f64,
 ) -> Option<Document> {
     let analysis = cover_vocal_analysis(doc, id)?;
-    if !scale.is_finite() || !targets.iter().all(|note_id| has_note(analysis, *note_id)) {
+    if !scale.is_finite() {
         return None;
     }
+    let selected = selected_note_set(analysis, targets)?;
     let clamped = normalize_zero(scale.clamp(0.0, NOTE_SCALE_MAX));
     // 100% は手動値を持たない (`Some(1.0)` を持たない)
     let manual = if clamped == 1.0 { None } else { Some(clamped) };
     replace_notes(doc, id, analysis, |note| {
-        if !targets.contains(&note.id) {
+        count_note_id_visit();
+        if !selected.contains(&note.id) {
             return;
         }
         match kind {
@@ -1656,6 +1689,113 @@ mod tests {
         assert_eq!(manual_of(&new, 1), None);
     }
 
+    #[test]
+    fn pm1_the_later_of_two_values_for_the_same_note_wins() {
+        let (reg, doc) = pm_setup("pm1later", &[]);
+        let new = applied(
+            &set_centers(&[(1, 6100.0), (2, 6300.0), (1, 5900.0)]),
+            &doc,
+            &reg,
+        );
+        assert_eq!(manual_of(&new, 1), Some(Cents(5900.0)));
+        assert_eq!(manual_of(&new, 2), Some(Cents(6300.0)));
+        assert_eq!(manual_of(&new, 3), None);
+        // ない音符が混ざれば何も変えない
+        assert_eq!(
+            set_centers(&[(1, 6100.0), (9, 6000.0)]).apply_to(&doc, &reg.registry),
+            None
+        );
+        assert_eq!(
+            set_centers(&[(1, f64::INFINITY)]).apply_to(&doc, &reg.registry),
+            None
+        );
+    }
+
+    #[test]
+    fn pm2_reset_with_duplicated_ids_and_one_manual_note() {
+        let (reg, doc) = pm_setup("pm2dup", &[(1, 6100.0)]);
+        let new = applied(&reset_centers(&[1, 1, 2]), &doc, &reg);
+        assert_eq!(manual_of(&new, 1), None);
+        // 手動値を持つ音符が 0 個なら変わらない
+        let (reg, plain) = pm_setup("pm2zero", &[]);
+        assert_eq!(reset_centers(&[1, 2]).apply_to(&plain, &reg.registry), None);
+    }
+
+    // ---- 一括コマンドの計算量 (f089 B6) ----
+
+    /// 1 つのフレーズに、識別子 1〜`count`、長さ 10 フレームで隙間なく並ぶ音符を持つ解析結果。
+    /// `manual` が `Some` なら、全音符の中心音高の手動値をその値にする。
+    fn bulk_analysis(count: u64, manual: Option<f64>) -> VocalAnalysis {
+        let notes: Vec<Note> = (1..=count)
+            .map(|id| {
+                let mut note = pm_note(id, (id - 1) * 10, id * 10, 6000.0);
+                note.center.manual = manual.map(Cents);
+                note
+            })
+            .collect();
+        sm_analysis(vec![notes], count + 1)
+    }
+
+    #[test]
+    fn bulk_note_commands_visit_ids_in_proportion_to_the_sum() {
+        let selected: Vec<NoteId> = (1..=1000).map(NoteId).collect();
+        let (reg, plain) = sm_setup("bulk6", bulk_analysis(2000, None));
+        let (_, with_manual) = sm_setup("bulk6manual", bulk_analysis(2000, Some(6100.0)));
+        let cases = [
+            (
+                "SetNoteScale",
+                Command::SetNoteScale {
+                    track: T1,
+                    kind: NoteScaleKind::Modulation,
+                    notes: selected.clone(),
+                    scale: 0.5,
+                },
+                &plain,
+            ),
+            (
+                "SetNotesMuted",
+                Command::SetNotesMuted {
+                    track: T1,
+                    notes: selected.clone(),
+                    muted: true,
+                },
+                &plain,
+            ),
+            (
+                "SetNoteCenters",
+                Command::SetNoteCenters {
+                    track: T1,
+                    centers: selected.iter().map(|id| (*id, Cents(6100.0))).collect(),
+                },
+                &plain,
+            ),
+            (
+                "ResetNoteCenters",
+                Command::ResetNoteCenters {
+                    track: T1,
+                    notes: selected.clone(),
+                },
+                &with_manual,
+            ),
+            (
+                "MergeNotes",
+                Command::MergeNotes {
+                    track: T1,
+                    notes: selected.clone(),
+                },
+                &plain,
+            ),
+        ];
+        for (name, command, doc) in cases {
+            NOTE_ID_VISITS.with(|visits| visits.set(0));
+            let applied = command.apply_to(doc, &reg.registry);
+            let visits = NOTE_ID_VISITS.with(|visits| visits.get());
+            assert!(applied.is_some(), "{name}");
+            // 4 × (選んだ数 1000 + 全音符数 2000)。 積は 2,000,000
+            assert!(visits <= 12000, "{name}: 識別子を見た回数 {visits}");
+        }
+    }
+
     // ---- SplitNote・MergeNotes・SetNotesMuted (f053 SM1・SM5〜SM7・SM11) ----
 
     /// 音符の列 (フレーズごと) と `next_note_id` から作った解析結果。
@@ -2182,6 +2322,19 @@ mod tests {
     }
 
     #[test]
+    fn sm7_duplicated_ids_and_one_changed_note() {
+        let (reg, doc) = sm_setup("sm7dup", sm_standard());
+        let new = applied(&mute(&[2, 2], true), &doc, &reg);
+        assert!(!sm_note_of(&new, 1).muted);
+        assert!(sm_note_of(&new, 2).muted);
+        assert!(!sm_note_of(&new, 3).muted);
+        // 変わる音符が 0 個
+        assert_eq!(mute(&[2], true).apply_to(&new, &reg.registry), None);
+        // ない識別子
+        assert_eq!(mute(&[2, 9], false).apply_to(&new, &reg.registry), None);
+    }
+
+    #[test]
     fn sm_three_commands_are_not_accepted_by_a_transaction() {
         let tmp = crate::test_support::TempDir::new("smtx");
         let path = tmp.write(
@@ -2364,6 +2517,17 @@ mod tests {
         assert!(session.undo());
         assert_eq!(**session.document(), before);
         assert!(!session.undo());
+    }
+
+    #[test]
+    fn sm5_merge_with_duplicated_ids_is_the_same_as_once() {
+        let (reg, doc) = sm_setup("sm5dup", sm_standard());
+        let new = applied(&merge(&[1, 2, 2, 1]), &doc, &reg);
+        assert_eq!(sm_layout(&new), vec![vec![1], vec![3]]);
+        // ない識別子
+        assert_eq!(merge(&[1, 2, 9]).apply_to(&doc, &reg.registry), None);
+        // まとめる列が 0 個 (音符 1 と 3 は接していない)
+        assert_eq!(merge(&[1, 3]).apply_to(&doc, &reg.registry), None);
     }
 
     // ---- SetNoteScale (f054 VA1・VA2・VA6) ----
@@ -2559,6 +2723,40 @@ mod tests {
         let (reg, plain) = setup("va1plain", 48000, 48000);
         assert_eq!(
             set_scale(NoteScaleKind::Modulation, &[1], 0.5).apply_to(&plain, &reg.registry),
+            None
+        );
+    }
+
+    #[test]
+    fn va1_duplicated_ids_are_the_same_as_once() {
+        let (reg, doc) = sc_setup("va1dup", &[], &[]);
+        let modulated = applied(
+            &set_scale(NoteScaleKind::Modulation, &[1, 1, 3], 0.5),
+            &doc,
+            &reg,
+        );
+        let once = applied(
+            &set_scale(NoteScaleKind::Modulation, &[1, 3], 0.5),
+            &doc,
+            &reg,
+        );
+        assert_eq!(modulated, once);
+        assert_eq!(modulation_manual(&modulated, 1), Some(0.5));
+        assert_eq!(modulation_manual(&modulated, 2), None);
+        assert_eq!(modulation_manual(&modulated, 3), Some(0.5));
+        let drifted = applied(&set_scale(NoteScaleKind::Drift, &[2, 2], 1.5), &doc, &reg);
+        assert_eq!(
+            drifted,
+            applied(&set_scale(NoteScaleKind::Drift, &[2], 1.5), &doc, &reg)
+        );
+        assert_eq!(drift_manual(&drifted, 2), Some(1.5));
+        // ない識別子と有限でない値は何も変えない
+        assert_eq!(
+            set_scale(NoteScaleKind::Modulation, &[1, 9], 0.5).apply_to(&doc, &reg.registry),
+            None
+        );
+        assert_eq!(
+            set_scale(NoteScaleKind::Modulation, &[1], f64::NAN).apply_to(&doc, &reg.registry),
             None
         );
     }
