@@ -11,7 +11,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use vox_model::SourceHash;
 
 use crate::cache_cleanup::{CleanupReport, clean_cache, measure_cache};
-use crate::fs_ops::{EntryInfo, EntryKind, FileOps, RealFileOps};
+use crate::fs_ops::{EntryInfo, EntryKind, FileOps, LockProbe, RealFileOps};
+use crate::instance_lock::InstanceLock;
 use crate::pins::PcmPins;
 use crate::test_support::TempDir;
 
@@ -34,6 +35,10 @@ struct FakeFs {
     deny_remove: HashSet<PathBuf>,
     /// 消そうとすると (別のプロセスが先に消したように) `NotFound` で失敗する。
     gone_on_remove: HashSet<PathBuf>,
+    /// `probe_lock` が `Held` (ほかのプロセスがロックしている) を返すパス。
+    held: HashSet<PathBuf>,
+    /// `probe_lock` がエラー (調べられない) を返すパス。
+    deny_probe: HashSet<PathBuf>,
 }
 
 impl FakeFs {
@@ -137,6 +142,22 @@ impl FileOps for FakeFs {
     fn exists(&self, path: &Path) -> bool {
         self.has(path)
     }
+
+    /// 偽のエントリがあれば `Free`、なければ `Gone`。 `held`・`deny_probe` のパスは `Held`・エラー。
+    /// 相対パスの実ファイルは開かない。
+    fn probe_lock(&self, path: &Path) -> io::Result<LockProbe> {
+        if self.deny_probe.contains(path) {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "denied"));
+        }
+        if self.held.contains(path) {
+            return Ok(LockProbe::Held);
+        }
+        if self.has(path) {
+            Ok(LockProbe::Free)
+        } else {
+            Ok(LockProbe::Gone)
+        }
+    }
 }
 
 /// 基準の時刻から `secs` 秒後。
@@ -195,6 +216,7 @@ fn run_with(fs: &FakeFs, limit: u64, pins: &PcmPins) -> CleanupReport {
         fs,
         pins,
         &AtomicBool::new(false),
+        None,
     )
 }
 
@@ -464,6 +486,7 @@ fn c8_a_missing_folder_is_zero_and_nothing_is_created() {
         &RealFileOps,
         &PcmPins::new(),
         &AtomicBool::new(false),
+        None,
     );
     assert_eq!(report, CleanupReport::default());
     assert_eq!(
@@ -519,7 +542,7 @@ fn a_set_stop_flag_ends_the_work_early() {
     fs.file(&tmp(7, "1-1"), 40, ago(86_401));
     let stop = AtomicBool::new(true);
 
-    let report = clean_cache(&cache_dir(), 0, now(), &fs, &PcmPins::new(), &stop);
+    let report = clean_cache(&cache_dir(), 0, now(), &fs, &PcmPins::new(), &stop, None);
     assert_eq!(report.removed, Vec::<PathBuf>::new());
     assert_eq!(report.failed, Vec::<PathBuf>::new());
     assert_eq!(fs.remove_calls(), Vec::<PathBuf>::new());
@@ -550,6 +573,7 @@ fn real_files_are_removed_oldest_first() {
         &RealFileOps,
         &PcmPins::new(),
         &AtomicBool::new(false),
+        None,
     );
     assert_eq!(report.removed, vec![oldest.clone()]);
     assert_eq!(report.failed, Vec::<PathBuf>::new());
@@ -576,6 +600,7 @@ fn real_files_a_pcm_pinned_with_pin_is_kept() {
         &RealFileOps,
         &pins,
         &AtomicBool::new(false),
+        None,
     );
     assert_eq!(report.removed, vec![middle.clone()]);
     assert_eq!(report.bytes_after, 200);
@@ -592,10 +617,239 @@ fn real_files_a_pcm_pinned_with_pin_is_kept() {
         &RealFileOps,
         &pins,
         &AtomicBool::new(false),
+        None,
     );
     assert_eq!(report.removed, vec![oldest.clone()]);
     assert_eq!(report.failed, Vec::<PathBuf>::new());
     assert_eq!(report.bytes_after, 100);
     assert!(!oldest.exists());
     assert!(newest.exists());
+}
+
+/// 実際のファイルで、`instances\<name>` に、ほかのハンドルでロックしたファイルを作る (動いているほかのアプリの代わり)。
+fn other_app_lock(cache: &Path, name: &str) -> (PathBuf, std::fs::File) {
+    let path = cache.join("instances").join(name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .unwrap();
+    file.lock().unwrap();
+    (path, file)
+}
+
+/// 実際のファイルで、`instances\<name>` に、ロックしていないファイル (異常終了の跡) を作る。
+fn stale_lock_file(cache: &Path, name: &str, modified: SystemTime) -> PathBuf {
+    let path = cache.join("instances").join(name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"").unwrap();
+    RealFileOps.set_modified(&path, modified).unwrap();
+    path
+}
+
+fn real_run(cache: &Path, limit: u64, own_lock: Option<&Path>) -> CleanupReport {
+    clean_cache(
+        cache,
+        limit,
+        now(),
+        &RealFileOps,
+        &PcmPins::new(),
+        &AtomicBool::new(false),
+        own_lock,
+    )
+}
+
+#[test]
+fn c1_no_pcm_is_removed_while_another_app_holds_its_lock() {
+    let tmp = TempDir::new("cleanup-c1");
+    let first = real_pcm(tmp.path(), 1, 100, 1);
+    let second = real_pcm(tmp.path(), 2, 100, 2);
+    let third = real_pcm(tmp.path(), 3, 100, 3);
+    let (_lock_path, _handle) = other_app_lock(tmp.path(), "100-1.lock");
+
+    // 上限を 1 バイト超えている
+    let report = real_run(tmp.path(), 299, None);
+    assert_eq!(report.removed, Vec::<PathBuf>::new());
+    assert_eq!(report.failed, Vec::<PathBuf>::new());
+    assert_eq!(report.bytes_after, 300);
+    assert!(report.other_instances_running);
+    assert!(first.exists() && second.exists() && third.exists());
+
+    // 上限ちょうど
+    let report = real_run(tmp.path(), 300, None);
+    assert!(report.other_instances_running);
+    assert_eq!(report.removed, Vec::<PathBuf>::new());
+    assert_eq!(report.bytes_after, 300);
+    assert!(first.exists() && second.exists() && third.exists());
+}
+
+#[test]
+fn c1_pcm_files_are_removed_again_once_the_other_app_lets_go() {
+    let tmp = TempDir::new("cleanup-c1-release");
+    let first = real_pcm(tmp.path(), 1, 100, 1);
+    let second = real_pcm(tmp.path(), 2, 100, 2);
+    let (lock_path, handle) = other_app_lock(tmp.path(), "100-1.lock");
+    assert!(real_run(tmp.path(), 0, None).other_instances_running);
+    assert!(first.exists() && second.exists());
+
+    // ほかのアプリが正常に終了した (ロックを外してファイルを消した)
+    drop(handle);
+    std::fs::remove_file(&lock_path).unwrap();
+    let report = real_run(tmp.path(), 0, None);
+    assert!(!report.other_instances_running);
+    assert_eq!(report.removed, vec![first.clone(), second.clone()]);
+    assert_eq!(report.bytes_after, 0);
+}
+
+#[test]
+fn c2_unlocked_lock_files_do_not_stop_the_usual_removal() {
+    let tmp = TempDir::new("cleanup-c2");
+    // 名前の順と更新時刻の順を逆にする
+    let newest = real_pcm(tmp.path(), 1, 100, 3);
+    let oldest = real_pcm(tmp.path(), 3, 100, 1);
+    let middle = real_pcm(tmp.path(), 2, 100, 2);
+    let lock = stale_lock_file(tmp.path(), "100-1.lock", ago(0));
+
+    let report = real_run(tmp.path(), 150, None);
+    assert!(!report.other_instances_running);
+    assert_eq!(report.removed, vec![oldest.clone(), middle.clone()]);
+    assert_eq!(report.failed, Vec::<PathBuf>::new());
+    assert_eq!(report.locks_removed, Vec::<PathBuf>::new());
+    assert_eq!(report.bytes_after, 100);
+    assert!(newest.exists());
+    assert!(lock.exists(), "新しいロックのファイルは消さない");
+}
+
+#[test]
+fn c2_a_stale_lock_file_is_removed_and_reported_apart_from_the_pcm_files() {
+    let tmp = TempDir::new("cleanup-c2-stale");
+    let pcm_file = real_pcm(tmp.path(), 1, 100, 1);
+    let stale = stale_lock_file(tmp.path(), "100-1.lock", ago(86_401));
+
+    // 使用量が上限以下でも、異常終了の跡は消す
+    let report = real_run(tmp.path(), 1_000, None);
+    assert!(!report.other_instances_running);
+    assert_eq!(report.locks_removed, vec![stale.clone()]);
+    assert_eq!(report.locks_failed, Vec::<PathBuf>::new());
+    assert_eq!(report.removed, Vec::<PathBuf>::new());
+    assert!(!stale.exists());
+    assert!(pcm_file.exists());
+}
+
+#[test]
+fn c2_the_own_lock_file_is_not_another_app() {
+    let tmp = TempDir::new("cleanup-c2-own");
+    let pcm_file = real_pcm(tmp.path(), 1, 100, 1);
+    let own = InstanceLock::acquire(tmp.path(), now());
+    assert!(own.is_ok(), "ロックを取れる: {:?}", own.as_ref().err());
+    let own = own.unwrap();
+
+    // 自分のロックのパスを渡すと、動いていない側として消す
+    let report = real_run(tmp.path(), 0, Some(own.path()));
+    assert!(!report.other_instances_running);
+    assert_eq!(report.removed, vec![pcm_file.clone()]);
+    assert!(own.path().exists(), "自分のロックのファイルは消さない");
+
+    // 渡さない (自分のロックを取れなかった) と、全部を試すので、自分のロックが「ほかのアプリ」になる
+    let pcm_file = real_pcm(tmp.path(), 1, 100, 1);
+    let report = real_run(tmp.path(), 0, None);
+    assert!(report.other_instances_running);
+    assert_eq!(report.removed, Vec::<PathBuf>::new());
+    assert!(pcm_file.exists());
+}
+
+#[test]
+fn c2_a_lock_folder_that_cannot_be_listed_counts_as_another_app() {
+    let mut fs = three_pcm();
+    fs.file(&cache_dir().join("instances").join("100-1.lock"), 0, ago(0));
+    fs.deny_list.insert(cache_dir().join("instances"));
+
+    let report = run(&fs, 0);
+    assert!(report.other_instances_running);
+    assert_eq!(report.removed, Vec::<PathBuf>::new());
+    assert_eq!(report.bytes_after, 600);
+    assert_eq!(fs.remove_calls(), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn c2_a_fake_lock_that_is_held_or_cannot_be_probed_counts_as_another_app() {
+    let lock = cache_dir().join("instances").join("100-1.lock");
+    let mut fs = three_pcm();
+    fs.file(&lock, 0, ago(86_401));
+    fs.held.insert(lock.clone());
+    let report = run(&fs, 0);
+    assert!(report.other_instances_running);
+    assert_eq!(report.removed, Vec::<PathBuf>::new());
+    assert_eq!(fs.remove_calls(), Vec::<PathBuf>::new());
+
+    let mut fs = three_pcm();
+    fs.file(&lock, 0, ago(86_401));
+    fs.deny_probe.insert(lock.clone());
+    let report = run(&fs, 0);
+    assert!(report.other_instances_running);
+    assert_eq!(fs.remove_calls(), Vec::<PathBuf>::new());
+
+    // ロックされていない古いファイルは、動いていないアプリのものとして消す
+    let fs = three_pcm();
+    fs.file(&lock, 0, ago(86_401));
+    let report = run(&fs, 0);
+    assert!(!report.other_instances_running);
+    assert_eq!(report.locks_removed, vec![lock]);
+    assert_eq!(report.removed.len(), 3);
+}
+
+#[test]
+fn c2_an_instances_folder_that_is_a_reparse_point_or_a_file_counts_as_another_app() {
+    for kind_is_reparse in [true, false] {
+        let fs = three_pcm();
+        let folder = cache_dir().join("instances");
+        if kind_is_reparse {
+            fs.reparse(&folder, 0, ago(0));
+        } else {
+            fs.file(&folder, 0, ago(0));
+        }
+        let report = run(&fs, 0);
+        assert!(report.other_instances_running, "{kind_is_reparse}");
+        assert_eq!(report.removed, Vec::<PathBuf>::new(), "{kind_is_reparse}");
+        assert_eq!(report.bytes_after, 600, "{kind_is_reparse}");
+        assert_eq!(fs.remove_calls(), Vec::<PathBuf>::new());
+        assert!(
+            !fs.list_calls().contains(&folder),
+            "再解析ポイントやファイルは列挙しない"
+        );
+    }
+}
+
+#[test]
+fn c3_old_tmp_files_are_still_removed_while_another_app_is_running() {
+    let tmp = TempDir::new("cleanup-c3");
+    let pcm_file = real_pcm(tmp.path(), 1, 100, 1);
+    let tmp_path = |ids: &str| {
+        tmp.path()
+            .join("pcm")
+            .join(format!("{}.{ids}.pcm.tmp", hex(7)))
+    };
+    let old = tmp_path("1-1");
+    let exact = tmp_path("1-2");
+    let future = tmp_path("1-3");
+    for (path, modified) in [
+        (&old, ago(86_401)),
+        (&exact, ago(86_400)),
+        (&future, now() + Duration::from_secs(1)),
+    ] {
+        std::fs::write(path, [0u8; 10]).unwrap();
+        RealFileOps.set_modified(path, modified).unwrap();
+    }
+    let (_lock_path, _handle) = other_app_lock(tmp.path(), "100-1.lock");
+
+    let report = real_run(tmp.path(), 0, None);
+    assert!(report.other_instances_running);
+    assert_eq!(report.removed, vec![old.clone()]);
+    assert_eq!(report.bytes_after, 120);
+    assert!(!old.exists());
+    assert!(exact.exists() && future.exists());
+    assert!(pcm_file.exists(), ".pcm は消さない");
 }

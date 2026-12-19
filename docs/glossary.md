@@ -258,6 +258,9 @@
 | キャッシュの上限 | `cache_limit_gb` (`Session::cache_limit_gb`) | アプリ全体のキャッシュのフォルダの容量の上限。 1〜1000 GB の整数で、既定は 10 GB。 `settings.json` の `cache_limit_gb` に保存する |
 | キャッシュの使用量 | `CacheUsage` | キャッシュのフォルダの使用量の状態 (vox-core)。 測っている間の `Measuring`、測り終えた `Measured { bytes }`、求められなかった `Unavailable` の 3 つ。 `Session::cache_usage` が返す |
 | キャッシュの掃除 | cache cleanup (`clean_cache`、スレッド `cache-cleanup`) | 使用量が上限を超えたとき、更新時刻の古い `.pcm` から消す処理。 24 時間を過ぎた `.pcm.tmp` も消す。 専用のバックグラウンドのスレッドで行う |
+| 自分のロック | `InstanceLock` (vox-io の `instance_lock.rs`。 `Session` が持つ) | 起動したアプリが、キャッシュのフォルダの `instances\` に作る自分だけのロックのファイルと、その OS のファイルロック (排他)。 `Session::new` が最初の掃除の依頼より前に取って持ち続け、正常な終了で `Session::release_instance_lock` が外してファイルを消す。 異常終了では OS がロックを外す。 取れなくても起動と掃除は続く |
+| ほかのアプリの判定 | `check_other_instances` (結果は `OtherInstances`) | 掃除が `.pcm` を消す前に、`instances\` の自分以外のロックのファイルにロックを試し、取れないもの (または調べられないもの) があれば、ほかのアプリが動いているとする判定。 動いていれば `.pcm` を消さない。 試しにロックが取れ、更新から 24 時間より長く経ったファイル (異常終了の跡) は消す |
+| ロックのファイルのフォルダ | `instances\` (`INSTANCES_DIR`) | キャッシュのフォルダの下の、ロックのファイル (`<プロセス ID>-<起動の時刻のナノ秒>.lock`) を置くフォルダ。 `pcm\` の外にあるので、`.pcm`・`.pcm.tmp` の名前の規則に当たらない |
 | 解析結果のファイル | `analysis` | プロジェクトのフォルダの中の、音の生成が依存する解析結果のファイル。 内容のハッシュで参照する変更不可のファイル |
 | 解析のフレームの値を引く・加える | `Session::analysis_frames`、`Session::insert_analysis_frames` | セッションが持つ、解析のフレームの値 (`AnalysisFrames`) をハッシュから引く・加える操作。 引くのは `Option<Arc<AnalysisFrames>>` を返し、加えるのは `encode_analysis_frames` のバイト列の `analysis_hash` を返す (同じハッシュがあれば加えない)。 ソースの登録簿と同じく、ドキュメントの版の外にあり、Undo/Redo で変わらない |
 | 解析のフレームの値の保持の場所 | `AnalysisStore` | セッションが持つ、ハッシュから `Arc<AnalysisFrames>` への対応 (vox-core の内部の型)。 手放すのはドキュメントを差し替える `install` (新規プロジェクト、開く、復旧) だけで、版を作るときと Undo/Redo では手放さない。 保存と自動保存には、編集履歴のどれかの版が参照するものだけを `Arc` の複製で渡す |

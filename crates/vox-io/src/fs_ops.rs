@@ -1,7 +1,7 @@
 //! ファイル操作の口。 テストが個々の操作だけを差し替えられるように、`FileOps` の各メソッドは
 //! 既定で `RealFileOps` に委ねる。
 
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -31,6 +31,17 @@ pub struct EntryInfo {
     pub kind: EntryKind,
     pub len: u64,
     pub modified: SystemTime,
+}
+
+/// `probe_lock` の結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockProbe {
+    /// 試しにロックが取れた (取ってすぐ外した)。 どのアプリも持っていない。
+    Free,
+    /// ほかのハンドルがロックを持っている。
+    Held,
+    /// 開くときにファイルがなかった (列挙の後に消えた)。
+    Gone,
 }
 
 /// 読み込みが使うファイル操作。
@@ -109,6 +120,12 @@ pub trait FileOps: Send + Sync {
     /// リンクをたどらずに、エントリの種類・長さ・最終更新時刻を読む。 なければ `NotFound`。
     fn inspect(&self, path: &Path) -> io::Result<EntryInfo> {
         RealFileOps.inspect(path)
+    }
+
+    /// すでにあるファイルを、作らずに開いて排他のロックを試す。 取れたらすぐ外す。
+    /// ほかのハンドルが持っていれば `Held`、開くときにファイルがなければ `Gone`、それ以外の失敗は `Err`。
+    fn probe_lock(&self, path: &Path) -> io::Result<LockProbe> {
+        RealFileOps.probe_lock(path)
     }
 }
 
@@ -216,6 +233,24 @@ impl FileOps for RealFileOps {
             len: metadata.len(),
             modified: metadata.modified()?,
         })
+    }
+
+    fn probe_lock(&self, path: &Path) -> io::Result<LockProbe> {
+        // 作らずに、すでにあるファイルだけを開く
+        let file = match OpenOptions::new().read(true).write(true).open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(LockProbe::Gone),
+            Err(error) => return Err(error),
+        };
+        match file.try_lock() {
+            Ok(()) => {
+                // 外し忘れると、動いているアプリの `File::lock` がずっと待つ。 失敗してもハンドルを閉じれば外れる
+                let _ = file.unlock();
+                Ok(LockProbe::Free)
+            }
+            Err(TryLockError::WouldBlock) => Ok(LockProbe::Held),
+            Err(TryLockError::Error(error)) => Err(error),
+        }
     }
 }
 
@@ -511,6 +546,35 @@ mod tests {
         // 後始末: ジャンクションだけを消す (ターゲットの中身には触れない)
         std::fs::remove_dir(&link).unwrap();
         assert!(target.exists());
+    }
+
+    #[test]
+    fn probe_lock_tells_free_held_and_gone_and_releases_the_probe() {
+        let tmp = TempDir::new("fsops-probe-lock");
+        let path = tmp.path().join("a.lock");
+        std::fs::write(&path, b"").unwrap();
+
+        assert_eq!(RealFileOps.probe_lock(&path).unwrap(), LockProbe::Free);
+        // 試しのロックは外れている (別のハンドルで取れる)
+        let holder = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        assert!(holder.try_lock().is_ok(), "試しのロックが外れている");
+        assert_eq!(RealFileOps.probe_lock(&path).unwrap(), LockProbe::Held);
+        drop(holder);
+        assert_eq!(RealFileOps.probe_lock(&path).unwrap(), LockProbe::Free);
+
+        let missing = tmp.path().join("missing.lock");
+        assert_eq!(RealFileOps.probe_lock(&missing).unwrap(), LockProbe::Gone);
+        assert!(!missing.exists(), "作らない");
+    }
+
+    #[test]
+    fn probe_lock_fails_on_a_folder() {
+        let tmp = TempDir::new("fsops-probe-lock-dir");
+        assert!(RealFileOps.probe_lock(tmp.path()).is_err());
     }
 
     /// 既定のメソッドが `RealFileOps` に委ねる (差し替えた操作だけが変わる)。

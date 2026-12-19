@@ -654,6 +654,47 @@ fn a6_a_normal_exit_removes_the_session_folder() {
     assert!(!folder.exists(), "このセッションのフォルダが残っていない");
 }
 
+/// キャッシュのフォルダの `instances\` の直下の `.lock` のファイルの数 (f083)。
+fn instance_lock_count(fixture: &AutoFixture) -> usize {
+    std::fs::read_dir(fixture.tmp.cache_dir().join("instances"))
+        .map(|entries| {
+            entries
+                .filter(|entry| {
+                    entry
+                        .as_ref()
+                        .unwrap()
+                        .path()
+                        .extension()
+                        .is_some_and(|extension| extension == "lock")
+                })
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+#[test]
+fn f083_a_normal_exit_releases_the_instance_lock_in_on_exit() {
+    let mut fixture = AutoFixture::new("a-f083-exit");
+    assert_eq!(instance_lock_count(&fixture), 1);
+    // 閉じる要求を経て、終了の 2 段目まで済んでいても、`on_exit` で自分のロックを外す
+    assert!(fixture.close_exits());
+    assert_eq!(instance_lock_count(&fixture), 1);
+
+    eframe::App::on_exit(fixture.fixture.harness.state_mut());
+
+    assert_eq!(instance_lock_count(&fixture), 0);
+}
+
+#[test]
+fn f083_an_exit_without_a_close_request_releases_the_instance_lock_in_on_exit() {
+    let mut fixture = AutoFixture::new("a-f083-exit-direct");
+    assert_eq!(instance_lock_count(&fixture), 1);
+
+    eframe::App::on_exit(fixture.fixture.harness.state_mut());
+
+    assert_eq!(instance_lock_count(&fixture), 0);
+}
+
 // ---- A10、A11、A14、A18: 自動保存の最中と失敗の表示 ----
 
 #[test]

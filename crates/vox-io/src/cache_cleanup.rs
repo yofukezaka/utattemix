@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime};
 use vox_model::SourceHash;
 
 use crate::fs_ops::{EntryKind, FileOps};
+use crate::instance_lock::check_other_instances;
 use crate::pins::{PcmPins, Removal};
 
 /// 一時ファイルを消す年齢の境。 これより大きく古いものだけ消す。
@@ -24,6 +25,12 @@ pub struct CleanupReport {
     pub failed: Vec<PathBuf>,
     /// 掃除の後の使用量 (バイト)。
     pub bytes_after: u64,
+    /// ほかのアプリが動いていると判定した (動いている間は `.pcm` を消さない)。
+    pub other_instances_running: bool,
+    /// 異常終了で残ったロックのファイルのうち、消したもの。
+    pub locks_removed: Vec<PathBuf>,
+    /// 異常終了で残ったロックのファイルのうち、消そうとして失敗したもの。
+    pub locks_failed: Vec<PathBuf>,
 }
 
 /// 消す候補のファイル。
@@ -38,6 +45,8 @@ struct Candidate {
 /// キャッシュのフォルダをたどった結果。
 #[derive(Default)]
 struct Scan {
+    /// キャッシュのフォルダ自身が (再解析ポイントでない) フォルダだった。
+    cache_is_dir: bool,
     /// 数えたすべてのファイルの大きさの合計。
     total: u64,
     pcm_files: Vec<Candidate>,
@@ -46,6 +55,11 @@ struct Scan {
 
 /// キャッシュのフォルダを掃除する。 古い一時ファイルを消し、使用量が `limit_bytes` を超えている間、
 /// 更新時刻の古い `.pcm` から消す。 `stop` が真になったら途中でやめる (そのときの結果は使わない)。
+///
+/// 一時ファイルを消した後、`.pcm` を消す前に、ほかのアプリが動いているかを 1 回調べる
+/// (`own_lock` は自分のロックのファイルのパス。 `check_other_instances` を参照)。
+/// 動いている (調べられない場合を含む) ときは `.pcm` を 1 つも消さない。 キャッシュのフォルダが
+/// フォルダでないときは、調べずに何もしない。
 pub fn clean_cache(
     cache_dir: &Path,
     limit_bytes: u64,
@@ -53,6 +67,7 @@ pub fn clean_cache(
     fs: &dyn FileOps,
     pins: &PcmPins,
     stop: &AtomicBool,
+    own_lock: Option<&Path>,
 ) -> CleanupReport {
     let mut report = CleanupReport::default();
     let scan = scan_cache(cache_dir, fs, stop);
@@ -82,10 +97,17 @@ pub fn clean_cache(
         }
     }
 
+    if scan.cache_is_dir && !stop.load(Ordering::Relaxed) {
+        let others = check_other_instances(cache_dir, own_lock, now, fs);
+        report.other_instances_running = others.running;
+        report.locks_removed = others.removed;
+        report.locks_failed = others.failed;
+    }
+
     let mut pcm_files = scan.pcm_files;
     pcm_files.sort_by(|a, b| (a.modified, &a.name).cmp(&(b.modified, &b.name)));
     for pcm in &pcm_files {
-        if total <= limit_bytes || stop.load(Ordering::Relaxed) {
+        if report.other_instances_running || total <= limit_bytes || stop.load(Ordering::Relaxed) {
             break;
         }
         match pins.remove_unless_pinned(&pcm.path, fs) {
@@ -116,6 +138,7 @@ fn scan_cache(cache_dir: &Path, fs: &dyn FileOps, stop: &AtomicBool) -> Scan {
         .inspect(cache_dir)
         .is_ok_and(|info| info.kind == EntryKind::Dir);
     if is_dir {
+        scan.cache_is_dir = true;
         let pcm_dir = cache_dir.join("pcm");
         scan_dir(cache_dir, &pcm_dir, fs, stop, &mut scan);
     }

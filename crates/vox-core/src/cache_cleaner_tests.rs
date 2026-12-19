@@ -546,3 +546,289 @@ fn c13_without_a_thread_every_request_gives_unavailable_at_the_next_poll() {
     cleaner.poll();
     assert_eq!(cleaner.usage(), CacheUsage::Unavailable);
 }
+
+// ---- ほかのアプリが動いている間 (f083 の L4・C4) ----
+
+/// `<cache>\instances\` の直下の `.lock` のファイル (並べ替え済み)。 フォルダがなければ空。
+fn lock_files(tmp: &TempDir) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(tmp.cache_dir().join("instances")) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "lock")
+        })
+        .collect();
+    paths.sort();
+    paths
+}
+
+/// ほかのアプリの代わりに、`instances\` に別のロックのファイルを作って排他のロックを取り、ハンドルを返す。
+/// ハンドルを捨てるまでロックは続く。
+fn hold_other_instance_lock(tmp: &TempDir) -> std::fs::File {
+    let dir = tmp.cache_dir().join("instances");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(dir.join("99999-1.lock"))
+        .unwrap();
+    file.lock().unwrap();
+    file
+}
+
+/// 別のハンドルで開いて、排他のロックを試す。 持ち続けているなら `WouldBlock` で取れない。
+fn is_locked_by_someone(path: &Path) -> bool {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+}
+
+/// 最初の `list_dir` の時点の、`instances\` の `.lock` のファイルの数を覚える `FileOps`。
+struct LockCountAtFirstList {
+    cache_dir: PathBuf,
+    count: Mutex<Option<usize>>,
+}
+
+impl FileOps for LockCountAtFirstList {
+    fn list_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
+        let mut count = self.count.lock().unwrap();
+        if count.is_none() {
+            let found = std::fs::read_dir(self.cache_dir.join("instances"))
+                .map(|entries| entries.count())
+                .unwrap_or(0);
+            *count = Some(found);
+        }
+        drop(count);
+        RealFileOps.list_dir(path)
+    }
+}
+
+#[test]
+fn l4_instance_lock_is_taken_before_the_first_cleanup_and_held() {
+    let tmp = TempDir::new("l4-held");
+    let fs = Arc::new(LockCountAtFirstList {
+        cache_dir: tmp.cache_dir(),
+        count: Mutex::new(None),
+    });
+    let mut session_config = config(tmp.cache_dir());
+    session_config.cache_cleanup_fs = fs.clone();
+    let mut session = Session::new(session_config);
+
+    let files = lock_files(&tmp);
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert!(is_locked_by_someone(&files[0]));
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while session.cache_usage() == CacheUsage::Measuring {
+        session.poll();
+        assert!(Instant::now() < deadline, "使用量が確定しない");
+        std::thread::yield_now();
+    }
+    // 最初の掃除がファイルを列挙したとき、すでに自分のロックのファイルがあった
+    assert_eq!(*fs.count.lock().unwrap(), Some(1));
+    // 掃除を経ても、持ち続けている
+    assert!(is_locked_by_someone(&files[0]));
+}
+
+#[test]
+fn l4_dropping_the_session_removes_its_instance_lock_file() {
+    let tmp = TempDir::new("l4-drop");
+    let session = Session::new(config(tmp.cache_dir()));
+    assert_eq!(lock_files(&tmp).len(), 1);
+
+    drop(session);
+
+    assert_eq!(lock_files(&tmp), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn l4_release_instance_lock_removes_the_file_and_a_later_drop_is_harmless() {
+    let tmp = TempDir::new("l4-release");
+    let mut session = Session::new(config(tmp.cache_dir()));
+    assert_eq!(lock_files(&tmp).len(), 1);
+
+    session.release_instance_lock();
+    assert_eq!(lock_files(&tmp), Vec::<PathBuf>::new());
+    // 二重に呼んでも害がない
+    session.release_instance_lock();
+    drop(session);
+
+    assert_eq!(lock_files(&tmp), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn l4_an_uncreatable_cache_folder_for_the_instance_lock_still_starts_and_cleans() {
+    let tmp = TempDir::new("l4-uncreatable");
+    let blocker = tmp.write("blocker", b"file");
+    let mut session = Session::new(config(blocker.join("cache")));
+
+    // 自分のロックを取れなくても、起動と掃除の依頼は続く
+    assert_eq!(session.cleanup_requests_for_test(), 1);
+    // 画面に何も出ない
+    let deadline = Instant::now() + WAIT_LIMIT;
+    let mut events = Vec::new();
+    while session.cache_usage() == CacheUsage::Measuring {
+        events.extend(session.poll());
+        assert!(Instant::now() < deadline, "使用量が確定しない");
+        std::thread::yield_now();
+    }
+    assert_eq!(events, vec![]);
+    // 知らせは、ロックを取れた (ふつうの) 起動と同じ。 ロックの失敗の分は増えない
+    let normal = Session::new(config(TempDir::new("l4-uncreatable-baseline").cache_dir()));
+    assert_eq!(session.status_notices(), normal.status_notices());
+}
+
+#[test]
+fn l4_two_sessions_sharing_a_cache_folder_use_different_instance_lock_files() {
+    let tmp = TempDir::new("l4-two");
+    let first = Session::new(config(tmp.cache_dir()));
+    let second = Session::new(config(tmp.cache_dir()));
+
+    assert_eq!(lock_files(&tmp).len(), 2);
+
+    drop(first);
+    drop(second);
+    assert_eq!(lock_files(&tmp), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn c4_the_sessions_own_instance_lock_does_not_stop_a_cleanup() {
+    let mut rig = Rig::with("c4-own", CleanupFs::new(), place_three);
+    rig.settle();
+    assert_eq!(lock_files(&rig.tmp).len(), 1);
+
+    rig.session.set_cache_limit_bytes_for_test(350);
+    rig.settle();
+
+    // 自分のロックしかないので、今までどおり古い順に消える
+    assert_eq!(rig.tmp.pcm_files(), vec!["c".repeat(64) + ".pcm"]);
+}
+
+#[test]
+fn c4_another_instance_keeps_every_pcm_at_all_three_triggers() {
+    // 上限の最小 (1 GB) を超える .pcm を、ファイルの長さだけ伸ばして置く
+    let one_gb_and_one = 1_073_741_825;
+    let mut holder = None;
+    let mut rig = Rig::with("c4-other", CleanupFs::new(), |tmp| {
+        let dir = settings_dir_beside(&tmp.cache_dir());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("settings.json"), br#"{"cache_limit_gb": 1}"#).unwrap();
+        let big = pcm_file(tmp, &"d".repeat(64));
+        std::fs::create_dir_all(big.parent().unwrap()).unwrap();
+        let file = std::fs::File::create(&big).unwrap();
+        file.set_len(one_gb_and_one).unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(1000))
+            .unwrap();
+        holder = Some(hold_other_instance_lock(tmp));
+    });
+    let other_lock = rig.tmp.cache_dir().join("instances").join("99999-1.lock");
+    let big_name = "d".repeat(64) + ".pcm";
+
+    // 起動の掃除
+    rig.settle();
+    assert_eq!(rig.session.cleanup_requests_for_test(), 1);
+    assert_eq!(rig.tmp.pcm_files(), vec![big_name.clone()]);
+    assert!(other_lock.exists());
+
+    // 読み込みでキャッシュが増えたときの掃除
+    let wav = rig.tmp.write("vocal.wav", &l1_wav());
+    load_and_wait(&mut rig.session, TrackRole::CoverVocal, &wav);
+    rig.settle();
+    assert_eq!(rig.session.cleanup_requests_for_test(), 2);
+    assert_eq!(rig.tmp.pcm_files().len(), 2, "{:?}", rig.tmp.pcm_files());
+    assert!(rig.tmp.pcm_files().contains(&big_name));
+    assert!(other_lock.exists());
+
+    // 上限を変えたときの掃除 (2 GB にしてから、1 GB に戻す)
+    rig.session.set_cache_limit_gb(2);
+    rig.settle();
+    assert_eq!(rig.session.cleanup_requests_for_test(), 3);
+    rig.session.set_cache_limit_gb(1);
+    rig.settle();
+    assert_eq!(rig.session.cleanup_requests_for_test(), 4);
+    assert_eq!(rig.tmp.pcm_files().len(), 2, "{:?}", rig.tmp.pcm_files());
+    assert!(rig.tmp.pcm_files().contains(&big_name));
+    assert!(other_lock.exists());
+    assert_eq!(
+        rig.session.cache_usage(),
+        CacheUsage::Measured {
+            bytes: one_gb_and_one + 48
+        }
+    );
+    drop(holder);
+}
+
+#[test]
+fn c4_a_cleanup_beside_another_instance_logs_that_it_kept_the_pcm_files() {
+    let capture = Capture::start();
+    let mut holder = None;
+    let mut rig = Rig::with("c4-log", CleanupFs::new(), |tmp| {
+        place_three(tmp);
+        holder = Some(hold_other_instance_lock(tmp));
+    });
+    rig.settle();
+    rig.session.set_cache_limit_bytes_for_test(350);
+    rig.settle();
+
+    assert_eq!(rig.tmp.pcm_files().len(), 3);
+    assert_eq!(
+        capture.lines("other app instances are running").len(),
+        2,
+        "起動の掃除と上限を変えた掃除の 2 回"
+    );
+    drop(holder);
+}
+
+#[test]
+fn c4_a_stale_instance_lock_file_removed_or_not_removed_is_logged() {
+    let capture = Capture::start();
+    let stale_time = std::time::SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60);
+    let place_stale = |tmp: &TempDir| {
+        let dir = tmp.cache_dir().join("instances");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("99999-1.lock");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_modified(stale_time).unwrap();
+        path
+    };
+
+    // 異常終了で残った古いロックのファイルを消せたとき
+    let mut stale = None;
+    let mut rig = Rig::with("c4-log-stale", CleanupFs::new(), |tmp| {
+        stale = Some(place_stale(tmp));
+    });
+    rig.settle();
+    let removed = capture.lines("stale instance lock file removed");
+    assert_eq!(removed.len(), 1, "{removed:?}");
+    assert!(removed[0].contains("99999-1.lock"), "{}", removed[0]);
+    assert!(!stale.unwrap().exists());
+    assert_eq!(
+        capture.lines("stale instance lock file not removed"),
+        Vec::<String>::new()
+    );
+    drop(rig);
+
+    // 消せなかったとき
+    let fs = CleanupFs::new();
+    fs.set_fail_remove(true);
+    let mut stale = None;
+    let mut rig = Rig::with("c4-log-stale-failed", fs, |tmp| {
+        stale = Some(place_stale(tmp));
+    });
+    rig.settle();
+    let failed = capture.lines("stale instance lock file not removed");
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(failed[0].contains("99999-1.lock"), "{}", failed[0]);
+    assert!(stale.unwrap().exists());
+    assert_eq!(
+        capture.lines("stale instance lock file removed").len(),
+        1,
+        "1 つ目の掃除の 1 行のまま"
+    );
+}
