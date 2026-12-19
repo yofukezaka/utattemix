@@ -852,7 +852,7 @@ fn assert_estimate_was_short(label: &str, path: &Path, decoded: &Decoded) {
     );
 }
 
-/// X1 の入力: 48 kHz ステレオ・30 秒。 先頭 2 秒が振幅 0.9 の 1 kHz、続く 28 秒が振幅 0.01 の 1 kHz。
+/// f093 の X1 の入力: 48 kHz ステレオ・30 秒。 先頭 2 秒が振幅 0.9 の 1 kHz、続く 28 秒が振幅 0.01 の 1 kHz。
 fn x1_input_wav() -> Vec<u8> {
     let mut mono = sine_pcm16(48000, 1000.0, 0.9, 2 * 48000);
     mono.extend(sine_pcm16(48000, 1000.0, 0.01, 28 * 48000));
@@ -860,12 +860,12 @@ fn x1_input_wav() -> Vec<u8> {
     wav_pcm16(2, 48000, &stereo)
 }
 
-/// X2・X3 の入力: 44.1 kHz モノラル・10 秒の 1 kHz・振幅 0.5。
+/// f093 の X2・X3 の入力: 44.1 kHz モノラル・10 秒の 1 kHz・振幅 0.5。
 fn x2_long_input_wav() -> Vec<u8> {
     wav_pcm16(1, 44100, &sine_pcm16(44100, 1000.0, 0.5, 10 * 44100))
 }
 
-/// X1: 先頭が大きな音で続きが小さな音の 30 秒をタグなしで作ると、見積もりが短くなっても末尾まで読める。
+/// f093 の X1: 先頭が大きな音で続きが小さな音の 30 秒をタグなしで作ると、見積もりが短くなっても末尾まで読める。
 /// タグなしの [遅延, 遅延 + タグありの長さ) が、タグありの出力とビット単位で一致する。
 #[test]
 #[ignore = "ffmpeg が必要"]
@@ -914,7 +914,7 @@ fn x1_untagged_loud_then_quiet_mp3_reads_to_the_end() {
     }
 }
 
-/// X2: 44.1 kHz モノラル 10 秒をビットレート 96k・160k・192k のタグなしで作ると、読み込まれた長さが
+/// f093 の X2: 44.1 kHz モノラル 10 秒をビットレート 96k・160k・192k のタグなしで作ると、読み込まれた長さが
 /// 元の長さ + 遅延以上になる。
 #[test]
 #[ignore = "ffmpeg が必要"]
@@ -946,7 +946,7 @@ fn x2_untagged_mp3_at_several_bitrates_reads_to_the_end() {
     }
 }
 
-/// X3: 総フレーム数のヘッダーのあるものは、今までどおり元の長さになる (VBR の 30 秒と CBR の 10 秒)。
+/// f093 の X3: 総フレーム数のヘッダーのあるものは、今までどおり元の長さになる (VBR の 30 秒と CBR の 10 秒)。
 #[test]
 #[ignore = "ffmpeg が必要"]
 fn x3_tagged_mp3_keeps_the_original_length() {

@@ -2812,7 +2812,8 @@ fn a_denied_rename_failing_again_after_the_destination_vanished_is_cache_write_f
 
 // ---- .pcm の版の印 (C1〜C4) ----
 
-/// 古い版 (`VOXPCM01`) の `.pcm` の 2 通り (ラベル、内容)。 ほかの欄が正しいもの (L14 とは別のサンプル) と、長さが合わないもの。
+/// 古い版 (`VOXPCM01`) の `.pcm` の 3 通り (ラベル、内容)。 ほかの欄が正しいもの (L14 とは別のサンプル) と、長さが合わないもの、
+/// 印の 8 バイトだけでヘッダーの 32 バイトに満たないもの。
 fn outdated_pcms() -> Vec<(&'static str, Vec<u8>)> {
     let mut valid_fields = other_valid_pcm();
     valid_fields[..8].copy_from_slice(b"VOXPCM01");
@@ -2821,6 +2822,7 @@ fn outdated_pcms() -> Vec<(&'static str, Vec<u8>)> {
     vec![
         ("valid fields", valid_fields),
         ("wrong length", wrong_length),
+        ("magic only", b"VOXPCM01".to_vec()),
     ]
 }
 
@@ -2991,6 +2993,13 @@ fn c3_a_rename_failure_with_an_outdated_destination_retries_once_and_then_uses_t
                 assert!(fx.tmp_files().is_empty(), "{context}");
             } else {
                 assert!(fx.tmp_files().contains(&tmp_name(&hash)), "{context}");
+                // 古い版は、消せたなら消えたまま (消そうとしたことの証拠)、消せないなら残る
+                let pcm_name = format!("{hash}.pcm");
+                assert_eq!(
+                    fx.pcm_files().contains(&pcm_name),
+                    remove_fails,
+                    "{context}"
+                );
             }
         }
     }
@@ -3001,6 +3010,8 @@ fn c4_other_bad_headers_are_still_broken() {
     // 古い版でも新しい版でもない印 (VOXPCM00) と、新しい版の印で長さの合わないもの
     let cases = [
         ("magic 00", broken_pcm()),
+        // 古い版の印に 1 バイト足りない (ヘッダーより短い) ものは、古い版ではなく壊れたもの
+        ("old magic cut short", b"VOXPCM0".to_vec()),
         ("current magic wrong length", L14_BYTES[..44].to_vec()),
     ];
     for (label, existing) in cases {

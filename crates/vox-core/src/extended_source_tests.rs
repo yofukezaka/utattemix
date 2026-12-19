@@ -62,6 +62,29 @@ fn saved_source_frames(project_dir: &Path) -> u64 {
         .expect("音源のフレーム数")
 }
 
+/// トラックの解析結果の最後の音符の中心音高を 100 セント上げて (補正)、その後の解析結果を返す。
+fn correct_last_note(session: &mut Session, track: TrackId) -> VocalAnalysis {
+    let analysis = session.document().tracks()[0]
+        .analysis
+        .clone()
+        .expect("読み込みの後に自動で解析する");
+    let last = analysis
+        .phrases
+        .iter()
+        .flat_map(|phrase| phrase.notes().iter())
+        .last()
+        .expect("音符がある")
+        .clone();
+    assert!(session.apply(Command::SetNoteCenters {
+        track,
+        centers: vec![(last.id, Cents(last.center.base.0 + 100.0))],
+    }));
+    session.document().tracks()[0]
+        .analysis
+        .clone()
+        .expect("解析結果がある")
+}
+
 /// 修正の前に保存した、延びた音源のプロジェクトと、修正の後にそれを開いたセッション。
 ///
 /// フィールドは、セッション (メモリマップを持つ) が一時フォルダより先に捨てられる順に並べる。
@@ -107,25 +130,7 @@ impl Extended {
         );
 
         // 最後の音符の中心音高を 100 セント上げる (補正)
-        let analysis = writer.session.document().tracks()[0]
-            .analysis
-            .clone()
-            .expect("読み込みの後に自動で解析する");
-        let last = analysis
-            .phrases
-            .iter()
-            .flat_map(|phrase| phrase.notes().iter())
-            .last()
-            .expect("音符がある")
-            .clone();
-        assert!(writer.session.apply(Command::SetNoteCenters {
-            track,
-            centers: vec![(last.id, Cents(last.center.base.0 + 100.0))],
-        }));
-        let saved_analysis = writer.session.document().tracks()[0]
-            .analysis
-            .clone()
-            .expect("解析結果がある");
+        let saved_analysis = correct_last_note(&mut writer.session, track);
         let saved_analysis_frames = writer
             .session
             .analysis_frames(&saved_analysis.frames)
@@ -217,10 +222,15 @@ fn p1_a_project_with_a_shorter_saved_source_opens() {
 
 #[test]
 fn p1_a_project_whose_saved_length_equals_the_loaded_length_still_opens() {
-    // 書き換えない (延びていない) プロジェクト: 同じ WAV を先に置いた .pcm なしで読み込んで保存し、開く
-    let mut writer = Rig::new();
+    // 延びていないプロジェクト: 先に短い .pcm を置かずに読み込み、解析と補正をして保存し、開く
+    let mut writer = Rig::with(RigOptions {
+        auto_analyze: true,
+        ..RigOptions::default()
+    });
     let wav = wav_f32(1, RATE, &long_samples());
     let (_, track) = writer.add_file("plain.wav", &wav);
+    writer.session.wait_audio_idle();
+    let saved_analysis = correct_last_note(&mut writer.session, track);
     let dir = writer.dir("plain.voxproj");
     assert_eq!(writer.save(&dir), vec![saved(&dir)]);
     assert_eq!(saved_source_frames(&dir), LOADED_FRAMES as u64);
@@ -231,9 +241,20 @@ fn p1_a_project_whose_saved_length_equals_the_loaded_length_still_opens() {
     assert_eq!(project_events(&events), vec![opened(&dir)]);
     let source = reader.session.document().tracks()[0].source;
     assert_eq!(reader.session.document().tracks()[0].id, track);
+    // 解析の結果と解析のフレームは、保存したとおり
+    let analysis = reader.session.document().tracks()[0]
+        .analysis
+        .clone()
+        .expect("開いたトラックに解析結果がある");
+    assert_eq!(analysis, saved_analysis);
+    assert_eq!(
+        reader.session.analysis_frames(&analysis.frames),
+        writer.session.analysis_frames(&saved_analysis.frames)
+    );
+    assert!(reader.session.jobs().is_empty(), "解析し直さない");
     assert_eq!(
         reader.session.registry().get(&source).unwrap().frames,
-        FrameCount(LOADED_FRAMES as u64)
+        FrameCount(96_000)
     );
 }
 
@@ -284,6 +305,7 @@ fn p2_rendering_across_the_saved_length_keeps_the_original_after_the_analysis() 
         .expect("ストリームを開いている");
     session.play();
     let mut left: Vec<f32> = Vec::with_capacity(LOADED_FRAMES);
+    let mut right: Vec<f32> = Vec::with_capacity(LOADED_FRAMES);
     while left.len() < LOADED_FRAMES {
         let out = extended
             .reader
@@ -291,8 +313,10 @@ fn p2_rendering_across_the_saved_length_keeps_the_original_after_the_analysis() 
             .callback(100)
             .expect("ストリームを開いている");
         left.extend(out.iter().step_by(2));
+        right.extend(out.iter().skip(1).step_by(2));
     }
     left.truncate(LOADED_FRAMES);
+    right.truncate(LOADED_FRAMES);
 
     let source = long_samples();
     let end = extended.analysis_end();
@@ -305,13 +329,15 @@ fn p2_rendering_across_the_saved_length_keeps_the_original_after_the_analysis() 
         "補正した音がレンダリングされている"
     );
     // 解析のフレームが覆う範囲より後ろは、元の音源のサンプルとビット単位で一致する
-    for (index, (rendered, original)) in left[end..].iter().zip(&source[end..]).enumerate() {
-        assert_eq!(
-            rendered.to_bits(),
-            original.to_bits(),
-            "フレーム {} が元の音源と違う",
-            end + index
-        );
+    for (channel, samples) in [("左", &left), ("右", &right)] {
+        for (index, (rendered, original)) in samples[end..].iter().zip(&source[end..]).enumerate() {
+            assert_eq!(
+                rendered.to_bits(),
+                original.to_bits(),
+                "{channel}のフレーム {} が元の音源と違う",
+                end + index
+            );
+        }
     }
 }
 
@@ -344,6 +370,32 @@ fn p3_saving_updates_the_source_length_and_keeps_the_analysis_file() {
     );
     // 元のフォルダは変わらない
     assert_eq!(saved_source_frames(&extended.dir), SAVED_FRAMES as u64);
+}
+
+#[test]
+fn p3_saving_in_place_keeps_the_analysis_files_and_updates_the_source_length() {
+    let mut extended = Extended::open();
+    extended.assert_preconditions();
+    let analysis_dir = extended.dir.join("analysis");
+    let names_before = analysis_names(&analysis_dir);
+    let bytes_before: Vec<Vec<u8>> = names_before
+        .iter()
+        .map(|name| std::fs::read(analysis_dir.join(name)).expect("ファイルを読む"))
+        .collect();
+    assert_eq!(saved_source_frames(&extended.dir), SAVED_FRAMES as u64);
+
+    // 開いたプロジェクトと同じフォルダに上書きして保存する
+    let dir = extended.dir.clone();
+    assert_eq!(extended.reader.save_with(&dir, true), vec![saved(&dir)]);
+
+    assert_eq!(saved_source_frames(&dir), 96_000);
+    let names_after = analysis_names(&analysis_dir);
+    assert_eq!(names_after, names_before, "解析の結果のファイルの名前");
+    let bytes_after: Vec<Vec<u8>> = names_after
+        .iter()
+        .map(|name| std::fs::read(analysis_dir.join(name)).expect("ファイルを読む"))
+        .collect();
+    assert_eq!(bytes_after, bytes_before, "解析の結果のファイルの中身");
 }
 
 /// `analysis` フォルダのファイル名 (並べ替え済み)。

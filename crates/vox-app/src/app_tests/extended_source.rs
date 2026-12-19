@@ -17,11 +17,14 @@ const HOP: u32 = 240;
 /// 解析のフレームの数 (1000 フレーム = 5 秒。 音源は 10 秒)。
 const ANALYSIS_FRAME_COUNT: usize = 1000;
 
-/// フレーム 800〜999 (4.0〜5.0 秒) が有声 (F0 6100 セント) で、ほかは無音の解析のフレーム。
+/// フレーム 800〜994 (4.0〜4.975 秒) が有声 (F0 6100 セント)、995〜999 (4.975〜5.0 秒) が無声で、ほかは無音の解析のフレーム。
+/// 無声のフレームの帯が、解析のフレームが覆う範囲の終わりまで続く。
 fn frames_covering_the_first_half() -> AnalysisFrames {
     let class: Vec<FrameClass> = (0..ANALYSIS_FRAME_COUNT)
         .map(|i| {
-            if i >= 800 {
+            if i >= 995 {
+                FrameClass::Unvoiced
+            } else if i >= 800 {
                 FrameClass::Voiced
             } else {
                 FrameClass::Silence

@@ -2,13 +2,16 @@
 //! 検証項目は `docs/superpowers/specs/2026-12-19-f093-mp3-without-header-length.md` の D1〜D7、D9、D10 と、
 //! 末尾のトリムを外すかを決める関数 (`drops_trim_end`) の単体テスト。 期待値は feature doc と、入力から数えた literal。
 //!
-//! 入力はテストのコードで組み立てた MP3 のバイト列 (`test_mp3`)。 symphonia の見積もりは、最初の 16 フレームか 16 KiB
-//! (どちらか先) の平均のフレームの長さで、ファイルの残りの長さを割ったもの (`demuxer.rs` の `estimate_num_mpeg_frames`)。
+//! 入力はテストのコードで組み立てた MP3 のバイト列 (`test_mp3`)。 symphonia の見積もりは、読んだフレームが 17 個になるか
+//! 累計の長さが 16 KiB を超えるか (どちらか先) の平均のフレームの長さで、ファイルの残りの長さを割ったもの
+//! (`demuxer.rs` の `estimate_num_mpeg_frames`)。
 //! 先頭に長いフレームを置き、残りを短いフレームにすると、見積もりは実際より短くなる。
 
-use crate::mp3_corrupt_tests::{length_of, symphonia_num_frames};
 use crate::mp3_header::{FrameCountHeader, HeaderFrames, HeaderKind, drops_trim_end};
-use crate::test_mp3::{FrameKind, Id3v2Spec, LameSpec, Mp3Spec, TagSpec, XingId, build_mp3};
+use crate::test_mp3::{
+    FrameKind, Id3v2Spec, LameSpec, Mp3Spec, TagSpec, XingId, build_mp3, length_of,
+    symphonia_num_frames,
+};
 
 /// タグなしで、先頭の 17 フレームが `head` の種類、続く 43 フレームが `tail` の種類 (計 60 フレーム) の MP3。
 fn untagged_head_and_tail(head: FrameKind, tail: FrameKind) -> Mp3Spec {
@@ -66,8 +69,8 @@ fn d2_a_leading_id3v2_tag_does_not_change_d1() {
     };
     let built = build_mp3(&spec);
 
-    // 前提: 見積もりは実際より短い
-    assert!(num_frames_of("d2", &spec) < 69120);
+    // 前提: 見積もりは実際の 69120 より短い (D1 と同じ 21 フレーム × 1152)
+    assert_eq!(num_frames_of("d2", &spec), 24192);
     assert_eq!(length_of("d2", &built.bytes), 69120);
 }
 
@@ -81,6 +84,8 @@ fn d3_untagged_mp3_with_an_estimate_not_below_actual_is_unchanged() {
     };
     let built = build_mp3(&spec);
 
+    // 前提: 見積もりは実際の 23040 以上 (ちょうど 20 フレーム × 1152)
+    assert_eq!(num_frames_of("d3", &spec), 23040);
     assert_eq!(length_of("d3", &built.bytes), 23040);
 }
 
@@ -138,8 +143,8 @@ fn d6_mpeg2_follows_the_same_rule() {
         ..Mp3Spec::default()
     };
 
-    // タグなし: 見積もりは実際の 60 × 576 = 34560 より短い
-    assert!(num_frames_of("d6-untagged", &untagged) < 34560);
+    // タグなし: 見積もりは実際の 60 × 576 = 34560 より短い (19 フレーム × 576)
+    assert_eq!(num_frames_of("d6-untagged", &untagged), 10944);
     assert_eq!(length_of("d6-untagged", &build_mp3(&untagged).bytes), 34560);
     // 印のある Info (20): タグの値の 20 × 576 のまま
     assert_eq!(num_frames_of("d6-tagged", &tagged), 11520);
@@ -172,8 +177,8 @@ fn d9_a_tag_whose_fields_do_not_fit_reads_the_tag_frame_too() {
     // 総フレーム数の印だけ (欄の終わり 33 バイトがフレームに収まる)。 フレーム数 59
     let fit = d9_spec(TagSpec::xing(59));
 
-    // 前提: 見積もりは 60 × 1152 = 69120 より短い
-    assert!(num_frames_of("d9-unfit", &unfit) < 60 * 1152);
+    // 前提: 見積もりは 60 × 1152 = 69120 より短い (21 フレーム × 1152)
+    assert_eq!(num_frames_of("d9-unfit", &unfit), 24192);
     // タグのフレームも音声としてデコードされる (タグのフレームを含む 60 フレーム)
     assert_eq!(length_of("d9-unfit", &build_mp3(&unfit).bytes), 60 * 1152);
     // 収まるタグは、タグの値 (59 フレーム) のまま

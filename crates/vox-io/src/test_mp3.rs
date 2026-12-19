@@ -5,7 +5,17 @@
 //! フレームの長さは、1 つの種類 (`FrameKind`) と `padded` の組の中で一定にする。
 //! 最初のフレームにタグ (Xing/Info・VBRI) を置け、先頭に ID3v2 の形のバイト列を置ける。
 
+use std::io::Cursor;
 use std::ops::Range;
+
+use symphonia::core::formats::FormatOptions;
+use symphonia::core::formats::TrackType;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::io::MediaSourceStream;
+use symphonia::core::meta::MetadataOptions;
+
+use crate::decode::{AudioFormat, DecodeSink, Decoder, DefaultDecoder, check_format};
+use crate::error::{DecodeError, SinkError};
 
 /// フレームヘッダーの値の組。 すべてモノラル・Layer III・CRC なし。 パディングは既定でなし (`header_padded` で立てる)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -452,4 +462,71 @@ pub(crate) fn build_mp3(spec: &Mp3Spec) -> BuiltMp3 {
         }
     }
     BuiltMp3 { bytes, frames }
+}
+
+// ---- 読み込み (`DefaultDecoder` と symphonia を直接開く。 f092・f093 のテストが共通で使う) ----
+
+/// `DefaultDecoder` の結果。
+pub(crate) struct Decoded {
+    pub(crate) format: AudioFormat,
+    pub(crate) samples: Vec<f32>,
+}
+
+/// `format` で `check_format` を呼ぶ受け手 (読み込みの処理と同じ使い方)。
+struct CheckingSink<'a> {
+    file_name: &'a str,
+    samples: Vec<f32>,
+}
+
+impl DecodeSink for CheckingSink<'_> {
+    fn format(&mut self, f: AudioFormat) -> Result<(), SinkError> {
+        check_format(self.file_name, &f)?;
+        Ok(())
+    }
+
+    fn samples(&mut self, interleaved: &[f32], _bytes_read: u64) -> Result<(), SinkError> {
+        self.samples.extend_from_slice(interleaved);
+        Ok(())
+    }
+}
+
+/// `DefaultDecoder` で読む。
+pub(crate) fn decode(bytes: &[u8]) -> Result<Decoded, DecodeError> {
+    let mut sink = CheckingSink {
+        file_name: "m.mp3",
+        samples: Vec::new(),
+    };
+    let format = DefaultDecoder.decode(
+        &mut Cursor::new(bytes.to_vec()),
+        bytes.len() as u64,
+        &mut sink,
+    )?;
+    Ok(Decoded {
+        format,
+        samples: sink.samples,
+    })
+}
+
+/// 読めることを確かめて、読み込まれたサンプル数 (モノラルなのでフレーム数) を返す。
+pub(crate) fn length_of(label: &str, bytes: &[u8]) -> usize {
+    let result = decode(bytes).map(|decoded| decoded.samples.len());
+    assert!(result.is_ok(), "{label}: 読み込めるはずだが {result:?}");
+    result.unwrap_or_default()
+}
+
+/// symphonia を直接開いたときの `Track::num_frames`。
+pub(crate) fn symphonia_num_frames(bytes: &[u8]) -> Option<u64> {
+    let stream = MediaSourceStream::new(Box::new(Cursor::new(bytes.to_vec())), Default::default());
+    let format = symphonia::default::get_probe()
+        .probe(
+            &Hint::new(),
+            stream,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
+        .expect("symphonia が開ける");
+    format
+        .default_track(TrackType::Audio)
+        .expect("音声のトラックがある")
+        .num_frames
 }
