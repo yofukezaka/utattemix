@@ -589,6 +589,23 @@ impl Fixture {
         self.harness.run();
     }
 
+    /// 出力ストリームの開き直しの完了まで待ち、その結果が配置に落ち着くまで描画する。
+    ///
+    /// `Fixture::load` と同じ理由で必要になる。 開き直しの結果は次の描画で反映され、消えた (出た) 知らせの
+    /// 分の配置は、その次の描画で落ち着く (Issue #141・#144)。 「新規プロジェクト」が確認なしで済んだ直後のように、
+    /// ジョブを待たずに操作が完了する経路で使う。
+    fn wait_reopen(&mut self) {
+        self.settle();
+        self.harness.run();
+    }
+
+    /// ジョブが終わるまで描画し、続けて出力ストリームの開き直しの完了まで待つ (`wait_reopen`)。
+    /// 読み込み・開く・差し替えのジョブの終わりを待つ経路で使う。
+    fn wait_jobs_and_reopen(&mut self) {
+        self.wait_jobs();
+        self.wait_reopen();
+    }
+
     /// `path` を選ぶ答えを積み、`item` で読み込みを始める (ジョブの完了は待たない)。
     fn start_load(&mut self, item: &str, path: &Path) {
         self.dialog.push(Some(path.to_path_buf()));

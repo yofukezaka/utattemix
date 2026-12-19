@@ -1308,12 +1308,11 @@ enum Outcome {
 
 impl Fixture {
     /// 保存したことのない、まだ何も読み込んでいない状態から、フォルダの選択が `dir` を返すようにして開く。
-    /// ジョブの完了まで描画する。
+    /// ジョブの完了と出力ストリームの開き直しの完了まで描画する。
     pub(super) fn open_dir(&mut self, dir: &Path) {
         self.dialog.push_folder(Some(dir.to_path_buf()));
         self.file_item("開く…");
-        self.wait_jobs();
-        self.harness.run();
+        self.wait_jobs_and_reopen();
     }
 
     /// 一時フォルダの `source_name` (読み込み済みの音源) を 1 つ参照する別のプロジェクトを作り、ファイルの選択を
@@ -1323,8 +1322,7 @@ impl Fixture {
         let source = self.tmp.path().join(source_name);
         let dir = make_project(self.tmp.path(), "replacement", &[&source], &[]);
         assert!(self.session_mut().open_project(dir).is_some());
-        self.wait_jobs();
-        self.harness.run();
+        self.wait_jobs_and_reopen();
     }
 
     /// `dir` を開いて、結果を読む。
