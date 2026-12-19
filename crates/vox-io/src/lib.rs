@@ -13,6 +13,7 @@ mod error;
 #[cfg(test)]
 mod flac_ogg_tests;
 mod fs_ops;
+mod instance_lock;
 mod load;
 #[cfg(test)]
 mod load_tests;
@@ -46,7 +47,8 @@ pub use cache::PcmMap;
 pub use cache_cleanup::{CleanupReport, clean_cache, measure_cache};
 pub use decode::{AudioFormat, DecodeSink, Decoder, DefaultDecoder, ReadSeek, check_format};
 pub use error::{DecodeError, LoadError, SinkError};
-pub use fs_ops::{EntryInfo, EntryKind, FileOps, FileStamp, RealFileOps};
+pub use fs_ops::{EntryInfo, EntryKind, FileOps, FileStamp, LockProbe, RealFileOps};
+pub use instance_lock::{INSTANCES_DIR, InstanceLock, OtherInstances, check_other_instances};
 pub use load::{
     LoadEnv, LoadOutcome, LoadRequest, default_cache_dir, load_source, load_source_expecting,
 };

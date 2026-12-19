@@ -222,6 +222,7 @@ fn run_worker(
                 fs,
                 pins,
                 stop,
+                None,
             )),
             Request::Measure => Outcome::Measured(measure_cache(cache_dir, fs, stop)),
         }))
