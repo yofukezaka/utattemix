@@ -1,7 +1,7 @@
 # f089 の選んだ音符の集合の渡し方と、計算量の確かめ方
 
 - 日付: 2026-12-19
-- 対象: Issue #150 (f089)。 `crates/vox-core/src/command.rs`、`crates/vox-core/src/note_edit.rs`
+- 対象: Issue #150 (f089)。 `crates/vox-core/src/command.rs`、`crates/vox-core/src/note_edit.rs` (判断 1 で `merge_notes` の引数の型を変えたため、`crates/vox-core/src/analysis_result.rs` のテスト 1 件の呼び出しも書き換えた)
 - 関連: [docs/superpowers/plans/2026-12-19-bulk-note-command-cost.md](../superpowers/plans/2026-12-19-bulk-note-command-cost.md)
 
 ## 判断 1: `note_edit::merge_notes` と `set_notes_muted` に集合を渡す形
