@@ -42,6 +42,8 @@ mod logging_events_tests;
 mod logging_tests;
 mod note_edit;
 #[cfg(test)]
+mod note_targets_tests;
+#[cfg(test)]
 mod null_tests;
 mod output_worker;
 mod peaks;

@@ -308,7 +308,7 @@ impl Command {
             Command::ResetNoteCenters { track, notes } => {
                 let analysis = cover_vocal_analysis(doc, *track)?;
                 let notes = selected_note_set(analysis, notes)?;
-                replace_note_centers(doc, *track, analysis, |note| {
+                replace_note_centers(doc, *track, analysis, &notes, |note| {
                     count_note_id_visit();
                     if notes.contains(&note.id) {
                         None
@@ -361,10 +361,9 @@ impl Command {
             }
             Command::ClearNoteCurves { track, notes } => {
                 let analysis = cover_vocal_analysis(doc, *track)?;
-                if !notes.iter().all(|note_id| has_note(analysis, *note_id)) {
-                    return None;
-                }
-                replace_notes(doc, *track, analysis, |note| {
+                let notes = selected_note_set(analysis, notes)?;
+                replace_notes(doc, *track, analysis, NoteTargets::Only(&notes), |note| {
+                    count_note_id_visit();
                     if notes.contains(&note.id) {
                         note.curve_override = None;
                     }
@@ -469,7 +468,8 @@ fn set_note_centers(doc: &Document, id: TrackId, centers: &[(NoteId, Cents)]) ->
     selected_note_set(analysis, &note_ids)?;
     // 同じ音符が複数あれば、後ろの値を使う (後ろの値で上書きする)。 以降は表だけを引く
     let centers: HashMap<NoteId, Cents> = centers.iter().copied().collect();
-    replace_note_centers(doc, id, analysis, |note| {
+    let targets: HashSet<NoteId> = centers.keys().copied().collect();
+    replace_note_centers(doc, id, analysis, &targets, |note| {
         count_note_id_visit();
         let Some(value) = centers.get(&note.id) else {
             return note.center.manual;
@@ -499,7 +499,7 @@ fn set_note_scale(
     let clamped = normalize_zero(scale.clamp(0.0, NOTE_SCALE_MAX));
     // 100% は手動値を持たない (`Some(1.0)` を持たない)
     let manual = if clamped == 1.0 { None } else { Some(clamped) };
-    replace_notes(doc, id, analysis, |note| {
+    replace_notes(doc, id, analysis, NoteTargets::Only(&targets), |note| {
         count_note_id_visit();
         if !targets.contains(&note.id) {
             return;
@@ -517,20 +517,47 @@ fn replace_note_centers(
     doc: &Document,
     id: TrackId,
     analysis: &VocalAnalysis,
+    targets: &HashSet<NoteId>,
     new_manual: impl Fn(&Note) -> Option<Cents>,
 ) -> Option<Document> {
-    replace_notes(doc, id, analysis, |note| {
+    replace_notes(doc, id, analysis, NoteTargets::Only(targets), |note| {
         note.center.manual = new_manual(note);
     })
+}
+
+/// `replace_notes` の対象。
+#[derive(Clone, Copy)]
+pub(crate) enum NoteTargets<'a> {
+    /// すべての音符。
+    All,
+    /// 集合の音符だけ。 `edit` は集合にない音符を変えない。
+    Only(&'a HashSet<NoteId>),
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static NOTE_SEQUENCE_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// `replace_notes` がフレーズの音符の列を複製したことを数える (テストのときだけ)。
+#[inline]
+fn count_note_sequence_clone() {
+    #[cfg(test)]
+    NOTE_SEQUENCE_CLONES.with(|clones| clones.set(clones.get() + 1));
 }
 
 /// 各音符に `edit` を施した新しい版を返す。 `edit` で値が変わる音符を含むフレーズだけ新しい `Arc` にする
 /// (音符の元音源の範囲を変えない編集に限る)。 1 つも変わらなければ `None`。
 /// 音符を変えるコマンドの共通の出口で、`edit` の後に `Note::settle_correction_hold` を通す (補正の保留の印の不変条件を保つ)。
+///
+/// `targets` が `NoteTargets::Only` のときは、どの音符も集合にないフレーズは、音符の列を複製せずに前の `Arc` をそのまま使う。
+/// そのため `edit` は集合にない音符を変えてはならず、集合にない音符は補正の保留の印の不変条件を満たしていなければならない
+/// (`edit` と `settle_correction_hold` を施しても変わらない)。 debug のビルドでは、飛ばしたフレーズの音符にこれらを写しに施して確かめる。
 pub(crate) fn replace_notes(
     doc: &Document,
     id: TrackId,
     analysis: &VocalAnalysis,
+    targets: NoteTargets<'_>,
     edit: impl Fn(&mut Note),
 ) -> Option<Document> {
     let mut changed = false;
@@ -538,6 +565,14 @@ pub(crate) fn replace_notes(
         .phrases
         .iter()
         .map(|phrase| {
+            if let NoteTargets::Only(set) = targets
+                && !phrase.notes().iter().any(|note| set.contains(&note.id))
+            {
+                #[cfg(debug_assertions)]
+                debug_assert_untouched(phrase, &edit);
+                return Arc::clone(phrase);
+            }
+            count_note_sequence_clone();
             let mut notes = phrase.notes().to_vec();
             let mut phrase_changed = false;
             for note in &mut notes {
@@ -569,6 +604,22 @@ pub(crate) fn replace_notes(
             ..analysis.clone()
         }),
     )
+}
+
+/// `NoteTargets::Only` で飛ばしたフレーズの各音符に、`edit` と `settle_correction_hold` を写しに施して、値が変わらないことを確かめる
+/// (debug のビルドだけ)。
+#[cfg(debug_assertions)]
+fn debug_assert_untouched(phrase: &Phrase, edit: &impl Fn(&mut Note)) {
+    for note in phrase.notes() {
+        let mut copy = note.clone();
+        edit(&mut copy);
+        copy.settle_correction_hold();
+        debug_assert!(
+            copy == *note,
+            "NoteTargets::Only で飛ばしたフレーズの音符 {:?} が変わる。 edit が対象でない音符を変えたか、補正の保留の印の不変条件が崩れている",
+            note.id
+        );
+    }
 }
 
 /// `-0.0` を `0.0` にする (0.0 と同じ値として扱う)。

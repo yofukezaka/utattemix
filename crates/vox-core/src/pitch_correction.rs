@@ -6,14 +6,14 @@
 //! 変わった音符を含むフレーズとトラックの `Arc` だけを作り直し (`replace_notes`)、
 //! 複数のトラックにかけるときは、トラックごとの結果をドキュメントの版に順に重ねる。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use vox_model::{
     AutoPitchRecord, Cents, Document, Note, NoteId, TrackId, TrackRole, VocalAnalysis,
     corrected_center,
 };
 
-use crate::command::{cover_vocal_analysis, has_note, replace_notes};
+use crate::command::{NoteTargets, cover_vocal_analysis, has_note, replace_notes};
 
 /// 補正の数。 すべての歌ってみたボーカルのトラックの音符を数える。 補正は範囲のすべての音符に `center.auto` を書くので、
 /// 補正の `notes` は範囲のすべての音符の数 (結果の行の N)、`hand_edited` はそのうち手で直した音符 (`Note::is_hand_edited`) の数 (M) である。
@@ -62,7 +62,7 @@ pub fn pitch_correction_counts(doc: &Document) -> PitchCorrectionCounts {
 /// 手で直した音符で `center.manual` がなければ、印がある音符は印を付けたまま、印がなく `center.auto` もない音符は印を付ける。
 /// 印がなく `center.auto` がある音符 (前の補正の後に手を入れた音符) は、書き換える前の有効な中心音高 (前の `center.auto`) を
 /// `center.manual` に書いてから新しい値を書く。 どの場合も、手で直した音符の画面と音は変わらない。
-fn write_correction(note: &mut Note, new_auto: Cents) {
+pub(crate) fn write_correction(note: &mut Note, new_auto: Cents) {
     if note.is_hand_edited() && note.center.manual.is_none() && !note.pitch_correction_held {
         if note.center.auto.is_some() {
             note.center.manual = Some(note.effective_center());
@@ -76,7 +76,7 @@ fn write_correction(note: &mut Note, new_auto: Cents) {
 }
 
 /// `note` の補正の値を消す。 `center.auto` と補正の保留の印を消し、`center.manual` は残す。
-fn clear_correction(note: &mut Note) {
+pub(crate) fn clear_correction(note: &mut Note) {
     note.center.auto = None;
     note.pitch_correction_held = false;
 }
@@ -146,7 +146,7 @@ pub(crate) fn apply_to_all(doc: &Document, amount: f64) -> Option<Document> {
     }
     let key = doc.key();
     let changed = fold_tracks(doc, &tracks, |base, id, analysis| {
-        replace_notes(base, id, analysis, |note| {
+        replace_notes(base, id, analysis, NoteTargets::All, |note| {
             let new_auto = corrected_center(note.center.base, key, amount);
             write_correction(note, new_auto);
         })
@@ -165,7 +165,7 @@ pub(crate) fn apply_to_all(doc: &Document, amount: f64) -> Option<Document> {
 pub(crate) fn clear_all(doc: &Document) -> Option<Document> {
     let tracks = analyzed_cover_tracks(doc);
     let changed = fold_tracks(doc, &tracks, |base, id, analysis| {
-        replace_notes(base, id, analysis, clear_correction)
+        replace_notes(base, id, analysis, NoteTargets::All, clear_correction)
     });
     with_record(doc, changed, None)
 }
@@ -194,7 +194,8 @@ pub(crate) fn apply_to_notes(
     let amount = normalized_amount(amount)?;
     let analysis = selected_analysis(doc, track, notes)?;
     let key = doc.key();
-    let changed = replace_notes(doc, track, analysis, |note| {
+    let targets: HashSet<NoteId> = notes.iter().copied().collect();
+    let changed = replace_notes(doc, track, analysis, NoteTargets::Only(&targets), |note| {
         if notes.contains(&note.id) {
             let new_auto = corrected_center(note.center.base, key, amount);
             write_correction(note, new_auto);
@@ -214,7 +215,8 @@ pub(crate) fn clear_notes(
     notes: &BTreeSet<NoteId>,
 ) -> Option<Document> {
     let analysis = selected_analysis(doc, track, notes)?;
-    replace_notes(doc, track, analysis, |note| {
+    let targets: HashSet<NoteId> = notes.iter().copied().collect();
+    replace_notes(doc, track, analysis, NoteTargets::Only(&targets), |note| {
         if notes.contains(&note.id) {
             clear_correction(note);
         }
