@@ -307,10 +307,10 @@ impl Command {
             Command::SetNoteCenters { track, centers } => set_note_centers(doc, *track, centers),
             Command::ResetNoteCenters { track, notes } => {
                 let analysis = cover_vocal_analysis(doc, *track)?;
-                let selected = selected_note_set(analysis, notes)?;
+                let notes = selected_note_set(analysis, notes)?;
                 replace_note_centers(doc, *track, analysis, |note| {
                     count_note_id_visit();
-                    if selected.contains(&note.id) {
+                    if notes.contains(&note.id) {
                         None
                     } else {
                         note.center.manual
@@ -325,9 +325,9 @@ impl Command {
             }
             Command::MergeNotes { track, notes } => {
                 let analysis = cover_vocal_analysis(doc, *track)?;
-                selected_note_set(analysis, notes)?;
+                let notes = selected_note_set(analysis, notes)?;
                 let timebase = track_timebase(doc, registry, *track)?;
-                let edited = note_edit::merge_notes(analysis, notes, timebase)?;
+                let edited = note_edit::merge_notes(analysis, &notes, timebase)?;
                 doc.with_track_analysis(*track, Some(edited))
             }
             Command::SetNotesMuted {
@@ -336,8 +336,8 @@ impl Command {
                 muted,
             } => {
                 let analysis = cover_vocal_analysis(doc, *track)?;
-                selected_note_set(analysis, notes)?;
-                let edited = note_edit::set_notes_muted(analysis, notes, *muted)?;
+                let notes = selected_note_set(analysis, notes)?;
+                let edited = note_edit::set_notes_muted(analysis, &notes, *muted)?;
                 doc.with_track_analysis(*track, Some(edited))
             }
             Command::SetNoteScale {
@@ -467,11 +467,11 @@ fn set_note_centers(doc: &Document, id: TrackId, centers: &[(NoteId, Cents)]) ->
     }
     let note_ids: Vec<NoteId> = centers.iter().map(|(note_id, _)| *note_id).collect();
     selected_note_set(analysis, &note_ids)?;
-    // 同じ音符が複数あれば、後ろの値を使う (後ろの値で上書きする)
-    let values: HashMap<NoteId, Cents> = centers.iter().copied().collect();
+    // 同じ音符が複数あれば、後ろの値を使う (後ろの値で上書きする)。 以降は表だけを引く
+    let centers: HashMap<NoteId, Cents> = centers.iter().copied().collect();
     replace_note_centers(doc, id, analysis, |note| {
         count_note_id_visit();
-        let Some(value) = values.get(&note.id) else {
+        let Some(value) = centers.get(&note.id) else {
             return note.center.manual;
         };
         let base = note.center.base.0;
@@ -495,13 +495,13 @@ fn set_note_scale(
     if !scale.is_finite() {
         return None;
     }
-    let selected = selected_note_set(analysis, targets)?;
+    let targets = selected_note_set(analysis, targets)?;
     let clamped = normalize_zero(scale.clamp(0.0, NOTE_SCALE_MAX));
     // 100% は手動値を持たない (`Some(1.0)` を持たない)
     let manual = if clamped == 1.0 { None } else { Some(clamped) };
     replace_notes(doc, id, analysis, |note| {
         count_note_id_visit();
-        if !selected.contains(&note.id) {
+        if !targets.contains(&note.id) {
             return;
         }
         match kind {
@@ -1713,9 +1713,11 @@ mod tests {
 
     #[test]
     fn pm2_reset_with_duplicated_ids_and_one_manual_note() {
-        let (reg, doc) = pm_setup("pm2dup", &[(1, 6100.0)]);
+        let (reg, doc) = pm_setup("pm2dup", &[(1, 6100.0), (3, 6900.0)]);
         let new = applied(&reset_centers(&[1, 1, 2]), &doc, &reg);
         assert_eq!(manual_of(&new, 1), None);
+        // 選んでいない音符の手動値は残る
+        assert_eq!(manual_of(&new, 3), Some(Cents(6900.0)));
         // 手動値を持つ音符が 0 個なら変わらない
         let (reg, plain) = pm_setup("pm2zero", &[]);
         assert_eq!(reset_centers(&[1, 2]).apply_to(&plain, &reg.registry), None);
@@ -1740,7 +1742,7 @@ mod tests {
     fn bulk_note_commands_visit_ids_in_proportion_to_the_sum() {
         let selected: Vec<NoteId> = (1..=1000).map(NoteId).collect();
         let (reg, plain) = sm_setup("bulk6", bulk_analysis(2000, None));
-        let (_, with_manual) = sm_setup("bulk6manual", bulk_analysis(2000, Some(6100.0)));
+        let (manual_reg, with_manual) = sm_setup("bulk6manual", bulk_analysis(2000, Some(6100.0)));
         let cases = [
             (
                 "SetNoteScale",
@@ -1751,6 +1753,7 @@ mod tests {
                     scale: 0.5,
                 },
                 &plain,
+                &reg,
             ),
             (
                 "SetNotesMuted",
@@ -1760,6 +1763,7 @@ mod tests {
                     muted: true,
                 },
                 &plain,
+                &reg,
             ),
             (
                 "SetNoteCenters",
@@ -1768,6 +1772,7 @@ mod tests {
                     centers: selected.iter().map(|id| (*id, Cents(6100.0))).collect(),
                 },
                 &plain,
+                &reg,
             ),
             (
                 "ResetNoteCenters",
@@ -1776,6 +1781,7 @@ mod tests {
                     notes: selected.clone(),
                 },
                 &with_manual,
+                &manual_reg,
             ),
             (
                 "MergeNotes",
@@ -1784,14 +1790,16 @@ mod tests {
                     notes: selected.clone(),
                 },
                 &plain,
+                &reg,
             ),
         ];
-        for (name, command, doc) in cases {
+        for (name, command, doc, reg) in cases {
             NOTE_ID_VISITS.with(|visits| visits.set(0));
             let applied = command.apply_to(doc, &reg.registry);
             let visits = NOTE_ID_VISITS.with(|visits| visits.get());
             assert!(applied.is_some(), "{name}");
-            // 4 × (選んだ数 1000 + 全音符数 2000)。 積は 2,000,000
+            // 4 × (選んだ数 1000 + 全音符数 2000)。 積は 2,000,000。
+            // 対象かの判定は 1 回の判定で 1 と数える。 判定が O(1) であることは `HashSet`/`HashMap` の型で保証する
             assert!(visits <= 12000, "{name}: 識別子を見た回数 {visits}");
         }
     }

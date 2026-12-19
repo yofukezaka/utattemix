@@ -261,10 +261,9 @@ fn rebuild_curve(spans: Vec<CurvePoints>, src: SourceRange) -> Option<Option<Cur
 /// 列が複数のフレーズにまたがるとき、またがったフレーズは 1 つになる。
 pub(crate) fn merge_notes(
     analysis: &VocalAnalysis,
-    notes: &[NoteId],
+    notes: &HashSet<NoteId>,
     timebase: TrackTimebase,
 ) -> Option<VocalAnalysis> {
-    let notes: HashSet<NoteId> = notes.iter().copied().collect();
     // フレーズの番号付きで、全音符を元音源時刻の順に並べる
     let flat: Vec<(usize, &Note)> = analysis
         .phrases
@@ -385,10 +384,9 @@ fn merged_note(members: &[&Note], timebase: TrackTimebase) -> Note {
 /// 変わる音符がなければ `None`。 変わらないフレーズは `Arc` を共有する。
 pub(crate) fn set_notes_muted(
     analysis: &VocalAnalysis,
-    notes: &[NoteId],
+    notes: &HashSet<NoteId>,
     muted: bool,
 ) -> Option<VocalAnalysis> {
-    let notes: HashSet<NoteId> = notes.iter().copied().collect();
     let mut changed = false;
     let phrases = analysis
         .phrases
@@ -530,7 +528,11 @@ mod tests {
         let mut second = note(2, 1000, 4000);
         second.confidence = 0.6;
         let analysis = analysis_of(vec![first, second], 3);
-        let merged = merge_notes(&analysis, &[NoteId(1), NoteId(2)], timebase());
+        let merged = merge_notes(
+            &analysis,
+            &HashSet::from([NoteId(1), NoteId(2)]),
+            timebase(),
+        );
         assert!(merged.is_some());
         let notes = merged.unwrap().phrases[0].notes().to_vec();
         assert_eq!(notes.len(), 1);
@@ -548,12 +550,15 @@ mod tests {
         let other = Phrase::new(vec![note(3, 100_000, 100_100)]);
         assert!(other.is_some());
         analysis.phrases.push(Arc::new(other.unwrap()));
-        let muted = set_notes_muted(&analysis, &[NoteId(1)], true);
+        let muted = set_notes_muted(&analysis, &HashSet::from([NoteId(1)]), true);
         assert!(muted.is_some());
         let muted = muted.unwrap();
         assert!(!Arc::ptr_eq(&analysis.phrases[0], &muted.phrases[0]));
         assert!(Arc::ptr_eq(&analysis.phrases[1], &muted.phrases[1]));
-        assert_eq!(set_notes_muted(&muted, &[NoteId(1)], true), None);
+        assert_eq!(
+            set_notes_muted(&muted, &HashSet::from([NoteId(1)]), true),
+            None
+        );
     }
 
     #[test]

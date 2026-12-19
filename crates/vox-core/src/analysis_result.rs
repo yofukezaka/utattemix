@@ -704,7 +704,11 @@ mod tests {
         let split = split_note(&before, NoteId(1), SourceFrame(15000), timebase());
         assert!(split.is_some());
         let split = split.unwrap();
-        let current = merge_notes(&split, &[NoteId(2), NoteId(3)], timebase());
+        let current = merge_notes(
+            &split,
+            &std::collections::HashSet::from([NoteId(2), NoteId(3)]),
+            timebase(),
+        );
         assert!(current.is_some());
         let current = current.unwrap();
         // 前提: 分割したフレーズは 2 つの音符 (1 と 5)、結合したフレーズは 1 つの音符 (2)。 ほかの編集値はない
