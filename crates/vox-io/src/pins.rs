@@ -131,7 +131,8 @@ impl PcmPins {
     }
 
     fn lock(&self) -> MutexGuard<'_, PinTable> {
-        // 数を足し引きするだけなので、ほかのスレッドの panic で毒になっても中身は壊れていない
+        // ロックの中では数の足し引き、削除中の印の付け外し、待っている数の増減だけを行う (I/O や panic しうる
+        // 処理はしない) ので、ほかのスレッドの panic で毒になっても中身は壊れていない
         self.table.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -263,26 +264,43 @@ mod tests {
     }
 
     /// `remove_file` に入ったら `entered` で知らせ、`release` で放されるまで止まってから実際に消す。
+    /// `fails` なら、放された後にファイルを消さず `PermissionDenied` を返す。
     struct BlockingRemove {
         entered: Mutex<mpsc::Sender<()>>,
         release: Mutex<mpsc::Receiver<()>>,
+        fails: bool,
     }
 
     impl FileOps for BlockingRemove {
         fn remove_file(&self, path: &Path) -> io::Result<()> {
             self.entered.lock().unwrap().send(()).unwrap();
             self.release.lock().unwrap().recv().unwrap();
+            if self.fails {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "denied"));
+            }
             std::fs::remove_file(path)
         }
     }
 
     /// `(止める FileOps, 削除が I/O に入ったことを知る受け手, 削除を放す送り手)`。
     fn blocking_remove() -> (Arc<BlockingRemove>, mpsc::Receiver<()>, mpsc::Sender<()>) {
+        blocking_remove_with(false)
+    }
+
+    /// `blocking_remove` の、放された後に失敗する版。
+    fn blocking_failing_remove() -> (Arc<BlockingRemove>, mpsc::Receiver<()>, mpsc::Sender<()>) {
+        blocking_remove_with(true)
+    }
+
+    fn blocking_remove_with(
+        fails: bool,
+    ) -> (Arc<BlockingRemove>, mpsc::Receiver<()>, mpsc::Sender<()>) {
         let (entered_tx, entered_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
         let blocking = Arc::new(BlockingRemove {
             entered: Mutex::new(entered_tx),
             release: Mutex::new(release_rx),
+            fails,
         });
         (blocking, entered_rx, release_tx)
     }
@@ -403,6 +421,62 @@ mod tests {
         assert_eq!(first, Removal::Removed);
         assert_eq!(second, Removal::Gone);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_second_removal_after_a_failed_one_tries_to_remove_again() {
+        let tmp = TempDir::new("pins-failed-then-removal");
+        let pins = Arc::new(PcmPins::new());
+        let path = cache_with_file(&tmp, hash(1));
+        let (blocking, entered, release) = blocking_failing_remove();
+        let fired = spawn_watchdog(release.clone());
+
+        let (first, second) = std::thread::scope(|scope| {
+            let first = scope.spawn(|| pins.remove_unless_pinned(&path, &*blocking));
+            entered.recv().unwrap();
+            let second = scope.spawn(|| pins.remove_unless_pinned(&path, &RealFileOps));
+            spin_until_one_waiting(&pins, &fired);
+            assert_eq!(
+                pins.waiting(),
+                1,
+                "重なった 2 つ目の削除が待ちに入っていない"
+            );
+            release.send(()).unwrap();
+            (first.join().unwrap(), second.join().unwrap())
+        });
+
+        assert_eq!(first, Removal::Failed);
+        assert_eq!(second, Removal::Removed);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_pin_waiting_for_a_failed_removal_wakes_and_protects_the_remaining_file() {
+        let tmp = TempDir::new("pins-failed-then-pin");
+        let pins = Arc::new(PcmPins::new());
+        let path = cache_with_file(&tmp, hash(1));
+        let (blocking, entered, release) = blocking_failing_remove();
+        let fired = spawn_watchdog(release.clone());
+        let (pin_tx, pin_rx) = mpsc::channel();
+
+        let removal = std::thread::scope(|scope| {
+            let remover = scope.spawn(|| pins.remove_unless_pinned(&path, &*blocking));
+            entered.recv().unwrap();
+            scope.spawn(|| {
+                let pin = pins.pin(tmp.path(), hash(1));
+                pin_tx.send(pin).unwrap();
+            });
+            spin_until_one_waiting(&pins, &fired);
+            assert_eq!(pins.waiting(), 1, "同じパスの pin が待ちに入っていない");
+            release.send(()).unwrap();
+            remover.join().unwrap()
+        });
+
+        assert_eq!(removal, Removal::Failed);
+        let pin = pin_rx.recv().unwrap();
+        assert!(pins.is_pinned(&path));
+        assert!(path.exists());
+        drop(pin);
     }
 
     #[test]
