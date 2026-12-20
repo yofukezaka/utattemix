@@ -42,7 +42,7 @@
 | --- | --- |
 | `.claude/agents/consultant.md` | 新しく作る (`### consultant の定義`。 執筆方針の相談での振る舞いは `### 執筆方針の相談`) |
 | `.claude/agents/consultant-fallback.md` | 新しく作る (`### consultant の定義`。 執筆方針の相談での振る舞いは `### 執筆方針の相談`) |
-| `docs/rules/consultant-usage.md` | 新しく作る。 consultant の使い方の正本。 含める節は、`### dispatch で渡すものと返すもの`、`### dispatch の失敗`、`### 執筆方針の相談`、`### 設計ステージのエスカレーション`、`### 実装ステージのエスカレーション`、`### implementer の行き詰まり`、`### escalation-implementer`、`### code-reviewer の判定不能`、`### 人間への質問`、`### エスカレーションの報告` とする |
+| `docs/rules/consultant-usage.md` | 新しく作る。 consultant の使い方の正本。 含める内容は、`### consultant の定義` のうち相談の数え方 (consultant と consultant-fallback の相談を合わせて数えること、「1 dispatch あたり」を数える単位) と、本 doc の次の節の内容である (consultant-usage.md の節の構成は実装計画で決める): `### dispatch で渡すものと返すもの`、`### dispatch の失敗`、`### 執筆方針の相談`、`### 設計ステージのエスカレーション`、`### 実装ステージのエスカレーション`、`### implementer の行き詰まり`、`### escalation-implementer`、`### code-reviewer の判定不能`、`### 人間への質問`、`### エスカレーションの報告` |
 | `docs/rules/advisor-usage.md` | 削除する |
 | `.claude/agents/spec-writer.md` | 4 行の `tools` から `advisor` を除く。 6 行の `effort` を `high` にする (`### spec-writer と spec-reviewer の effort`)。 39 行を除き、`### spec-writer` の手順を加える。 `## 入力` に、初回の執筆で consultant の執筆方針を受け取ることを加える |
 | `.claude/agents/spec-reviewer.md` | 4 行の `tools` から `advisor` を除く。 6 行の `effort` を `xhigh` にする (`### spec-writer と spec-reviewer の effort`)。 36 行を除き、`### spec-reviewer` の手順を加える |
@@ -93,7 +93,7 @@
 - 渡す材料は `spec-writer` への初回の dispatch と同じ (合意要件、却下した代替案と理由、参照すべきファイルパス、書式の参考、design doc のファイル名・feature-id の開始番号・feature 分割の方針) とする。 外部クレートにかかわる設計では、`spec-writer` に渡すのと同じく、クレートのソースの場所 (`cargo metadata` の `manifest_path`) も渡す。 この相談では、`### dispatch で渡すものと返すもの` の 4 つの材料をこれらの材料で渡す (状況は合意要件と依頼する doc、試したことは却下した代替案、根拠のファイルパスは参照すべきファイルと書式の参考、選択肢は feature 分割の方針と却下した代替案に当たる)
 - consultant は推奨案と理由に代えて、doc の構成、feature の分け方、リポジトリで裏取りが必要な点、書き漏らしやすい境界や例外の 4 つからなる執筆方針を返す
 - consultant は合意要件とユーザーが選んだ方式を変えない。 合意要件の矛盾や抜けに気づいたら、方針を返さずに指摘だけを返す。 オーケストレーターは手順 2 に戻り、合意要件をユーザーに確かめ直した後に、改めて方針をまとめさせる
-- ユーザーが合意要件を変えずに再確認したときは、再依頼の dispatch に、前回の指摘の内容と、ユーザーが変更なしと確認したことを明示する。 consultant はその点を再び指摘せずに方針を返す。 それでも指摘だけが返ったら、方針なしで `spec-writer` に依頼し、そのことをユーザーに伝える (両方の dispatch が失敗したときと同じ扱い)
+- ユーザーが合意要件を変えずに再確認したときは、再依頼の dispatch に、前回の指摘の内容と、ユーザーが変更なしと確認したことを明示する。 consultant はその点を再び指摘せずに方針を返す。 再依頼でも指摘だけが返ったら、方針なしで `spec-writer` に依頼し、そのことと返った指摘の要旨をユーザーに伝える (両方の dispatch が失敗したときと同じく、返答を待たずに続ける)。 再依頼で返った指摘が前回と別の指摘でも同じ扱いとする。 指摘の要旨を伝えるのは、ユーザーが方針なしで進めてよいかを判断できるようにするためである
 - consultant.md と consultant-fallback.md に、執筆方針の相談での振る舞い (方針の 4 つの中身を返すこと、合意要件と方式を変えないこと、矛盾や抜けには指摘だけを返すこと、dispatch で確認済みと明示された指摘を繰り返さないこと) を定める。 consultant が自分の定義だけで正しく振る舞えるようにするためである
 - 方針をまとめさせるのは設計 1 件につき 1 回とする。 方針が返った相談だけを数え、指摘だけが返った相談は数えない
 - 次では呼ばない: 要件レビューゲート・仕様レビューゲートの指摘の反映 (計画送り、`PASS` 後の Minor を含む)、feature-id の振り直し、実装ステージの未付与経路での feature doc の修正、合意要件の再転記
@@ -145,7 +145,7 @@
 ### spec-writer
 
 - 初回の執筆では、dispatch で渡された consultant の執筆方針 (`### 執筆方針の相談`) を前提に書く。 調べた一次資料 (リポジトリのファイルの記述) が方針と食い違ったら一次資料に従い、食い違った点と理由を完了報告に書く
-- 方針が渡されないとき (指摘の反映、feature-id の振り直し、合意要件の再転記、consultant と consultant-fallback の dispatch がどちらも失敗したとき、確認済みの指摘が再び返ったとき) は、方針なしで書く
+- 方針が渡されないとき (指摘の反映、feature-id の振り直し、合意要件の再転記、consultant と consultant-fallback の dispatch がどちらも失敗したとき、再依頼でも指摘だけが返ったとき) は、方針なしで書く
 - 完了を報告する前に、書いた doc を合意要件と該当するゲートの観点で自己検証し、結果を完了報告に含める。 該当するゲートは、初回の執筆と要件レビューゲートの指摘の反映では要件レビューゲートの観点 1〜7、仕様レビューゲートの指摘の反映では仕様レビューゲートの観点 (feature doc にかかわる範囲で適用する。 `spec-writer` は Issue を編集しないため) と、追加された要件レビューゲートの観点とする
 - 合意要件の再転記の依頼では、要件レビューゲートの観点 1〜7 で自己検証する
 - feature-id の振り直しの依頼 (feature-id とファイル名のリンクだけを書き換える) は、自己検証の対象外とする
@@ -191,7 +191,7 @@
 | C12 | `docs/thoughts/`・`docs/superpowers/specs/`・`docs/superpowers/plans/` の既存のファイルを変更していない | なし | 11 |
 | C13 | workflow-1 と workflow-2 のエスカレーションの報告の定めが「consultant への相談の有無と結果」を求め、相談しなかったときの理由の書き方が定まっていて、advisor の状態を求めない。 同じ問題を相談済みのエスカレーションでは再び相談しないことが定まっている。 `### 人間への質問` の 2 つの場合の質問も同じ報告の書式に従うことが定まっている | `implementer` / `code-reviewer` の相談で相談済みの問題 (再び相談しない) と、相談していない問題 (相談する) | 12、5、6、8 |
 | C14 | workflow-2 の 51 行と、workflow-1 の `## エスカレーション` または consultant-usage.md で、consultant と consultant-fallback が「dispatch 時に `model` も `effort` も渡さない」の対象に入り、workflow-1 の 33 行・73 行が `spec-writer`・`spec-reviewer` の dispatch で `effort` も渡さないことを示し (consultant を並べない)、workflow-2 の対象の数の記述が `## サブエージェントの dispatch` の表の行の数と合い、model と effort を frontmatter だけで管理する方針が保たれている | なし | 1、3 |
-| C15 | workflow-1 と consultant-usage.md が、手順 2 の確認の後、`spec-writer` への初回の dispatch の前に consultant に執筆方針をまとめさせ、初回の dispatch で渡すことを定める。 渡す材料が `spec-writer` への初回の dispatch と同じで、方針が 4 つ (doc の構成、feature の分け方、裏取りが必要な点、書き漏らしやすい境界や例外) からなり、consultant が合意要件と方式を変えず、矛盾や抜けには指摘だけを返し、オーケストレーターが手順 2 に戻ることを定める。 外部クレートにかかわる設計ではクレートのソースの場所 (`manifest_path`) も渡すことを定める。 ユーザーが合意要件を変えずに再確認したときは、再依頼の dispatch に指摘の内容と変更なしの確認を明示し、それでも指摘だけが返ったら方針なしで `spec-writer` に依頼してユーザーに伝えることを定める。 consultant.md と consultant-fallback.md が、執筆方針の相談での振る舞い (方針の 4 つの中身、合意要件と方式を変えないこと、指摘だけを返すこと、確認済みの指摘を繰り返さないこと) を定める。 brainstorming の決まり (方式の選択、承認前に doc を作らない) を変えない | 指摘だけの返答 (手順 2 に戻る) と、方針が返った返答 (`spec-writer` に渡す)。 確認済みの指摘が再び返った場合 (方針なしで依頼する) | 14 |
+| C15 | workflow-1 と consultant-usage.md が、手順 2 の確認の後、`spec-writer` への初回の dispatch の前に consultant に執筆方針をまとめさせ、初回の dispatch で渡すことを定める。 渡す材料が `spec-writer` への初回の dispatch と同じで、方針が 4 つ (doc の構成、feature の分け方、裏取りが必要な点、書き漏らしやすい境界や例外) からなり、consultant が合意要件と方式を変えず、矛盾や抜けには指摘だけを返し、オーケストレーターが手順 2 に戻ることを定める。 外部クレートにかかわる設計ではクレートのソースの場所 (`manifest_path`) も渡すことを定める。 ユーザーが合意要件を変えずに再確認したときは、再依頼の dispatch に指摘の内容と変更なしの確認を明示し、再依頼でも指摘だけが返ったら (前回と別の指摘を含む) 方針なしで `spec-writer` に依頼し、そのことと指摘の要旨をユーザーに伝えることを定める。 consultant.md と consultant-fallback.md が、執筆方針の相談での振る舞い (方針の 4 つの中身、合意要件と方式を変えないこと、指摘だけを返すこと、確認済みの指摘を繰り返さないこと) を定める。 brainstorming の決まり (方式の選択、承認前に doc を作らない) を変えない | 指摘だけの返答 (手順 2 に戻る) と、方針が返った返答 (`spec-writer` に渡す)。 再依頼でも指摘だけが返った場合 (前回と別の指摘を含む。 方針なしで依頼し、指摘の要旨をユーザーに伝える) | 14 |
 | C16 | 執筆方針の相談が設計 1 件につき 1 回 (方針が返った相談だけを数える) で、指摘の反映・feature-id の振り直し・未付与経路の feature doc の修正では呼ばないこと、consultant と consultant-fallback の dispatch がどちらも失敗したら方針なしで `spec-writer` に依頼してユーザーに伝え、返答を待たずに続けること (`### 人間への質問` と `### エスカレーションの報告` に当たらない) が定まっていて、`### dispatch の失敗` と `### 人間への質問` の定めと食い違わない | 方針が返った 1 回目 (渡す) と、同じ設計の 2 回目 (呼ばない)。 consultant の失敗 (consultant-fallback に回す) と consultant-fallback の失敗 (方針なしで依頼する) | 14、3 |
 | C17 | `spec-writer.md` の frontmatter の `effort` が `high`、`spec-reviewer.md` の `effort` が `xhigh` で、model がどちらも `opus` のままであり、CLAUDE.md の `## サブエージェントのモデル指定` と workflow-2 の `## サブエージェントの dispatch` の表の値が frontmatter と一致する | なし | 15、16 |
 
