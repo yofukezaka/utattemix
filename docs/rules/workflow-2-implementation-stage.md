@@ -47,7 +47,7 @@ Issue 起点で実装を始めた場合も、 Issue の目的から外れるコ�
 | `code-reviewer` | `opus` | `high` | 手順 3 の task reviewer / scoped re-review 、手順 5 の code-reviewer / 最終ブランチレビュー |
 | `escalation-implementer` | `fable` | `high` | 手順 3 の修正ループ round 4-5 の fresh implementer |
 | `spec-writer` | `opus` | `high` | `## 対象 Issue の決定` の未付与経路で、doc 修正専用の worktree の feature doc を修正するとき |
-| `consultant` | `fable` | `high` | `## エスカレーション` の相談、手順 3 の `implementer` の行き詰まりと手順 5 の `code-reviewer` の判定不能の相談 ([consultant-usage.md](consultant-usage.md)) |
+| `consultant` | `fable` | `high` | `## エスカレーション` の相談、手順 3 の `implementer` の行き詰まりと、手順 3・手順 5 の `code-reviewer` の判定不能の相談 ([consultant-usage.md](consultant-usage.md)) |
 | `consultant-fallback` | `opus` | `xhigh` | `consultant` の dispatch が失敗したときの、同じ相談 |
 
 この 6 つは dispatch 時に `model` も `effort` も渡さない。 model と effort はいずれも定義ファイルの frontmatter が持つ。
@@ -83,6 +83,7 @@ superpowers のスキルが `general-purpose` を dispatch するよう指示し
    - subagent-driven-development の task reviewer と scoped re-review は `subagent_type: code-reviewer` を使う。 これらの dispatch は本手順の実行中に発生するため手順 5 ではなくここに従う。 ただし実装タスクが 1 件の場合は手順 5 の規定に従い、タスクレビューの dispatch に手順 5 の観点を含める
    - superpowers のスキルが `general-purpose` を dispatch するよう指示している箇所は、上記の `subagent_type` に読み替える
    - `implementer` から `NEEDS_CONSULT` の行き詰まりの報告を受けたときは、[consultant-usage.md](consultant-usage.md) の `## implementer の行き詰まり` に従い、consultant に相談して推奨案を `SendMessage` で同じ `implementer` に返す。 `NEEDS_CONSULT` は `BLOCKED` とは別の報告であり、`## エスカレーション` には直接入らない。 `escalation-implementer` には相談させない (同 doc の `## escalation-implementer`)
+   - `code-reviewer` (task reviewer / scoped re-review) から判定不能の報告を受けたときは、[consultant-usage.md](consultant-usage.md) の `## code-reviewer の判定不能` に従い、consultant に相談して推奨案を `SendMessage` で同じ `code-reviewer` に渡す
    - サブエージェントは superpowers:test-driven-development を厳守し、ユニットテストから書く。 RED と認める条件、スタブ、変異による確認と、完了報告に貼る出力は [implementer.md](../../.claude/agents/implementer.md) と [escalation-implementer.md](../../.claude/agents/escalation-implementer.md) の `## 守ること` と `## 完了報告` に従う
    - タスク完了ごとに `gh issue edit` で Issue のチェックボックスを処理済みにする
 4. 完了検証: superpowers:verification-before-completion を実行。 下記の検査をローカルですべて通す。 コマンド出力結果が正常なことを確認せず完了と判断しない
@@ -98,7 +99,7 @@ superpowers のスキルが `general-purpose` を dispatch するよう指示し
    - 実装計画の実装タスク (ファイルを変更する `### Task N`。検証のみのタスクは数えない) が 1 件だけの場合、そのタスクレビューと最終ブランチレビューは同じ diff を対象とするため 1 回にまとめる。 タスクレビューの dispatch に本手順の観点 (feature doc / design doc の `## 合意要件` / Issue との整合) を含め、最終ブランチレビューは実行しない。 このタスクレビューを本手順のレビューと見なし、requesting-code-review の `code-reviewer` も別途 dispatch しない。 これは superpowers:subagent-driven-development の定めを意図的に上書きするものである
    - requesting-code-review の code-reviewer と、subagent-driven-development の最終ブランチレビューは `subagent_type: code-reviewer` を使う
    - superpowers のスキルが `general-purpose` を dispatch するよう指示している箇所は `code-reviewer` に読み替える
-   - `code-reviewer` から判定不能の報告を受けたときは、[consultant-usage.md](consultant-usage.md) の `## code-reviewer の判定不能` に従い、consultant に相談して推奨案を `SendMessage` で同じ `code-reviewer` に渡す。 手順 3 の task reviewer / scoped re-review の `code-reviewer` の判定不能の報告も同じとする
+   - `code-reviewer` から判定不能の報告を受けたときは、[consultant-usage.md](consultant-usage.md) の `## code-reviewer の判定不能` に従い、consultant に相談して推奨案を `SendMessage` で同じ `code-reviewer` に渡す
 6. レビュー対応: superpowers:receiving-code-review で指摘を評価。 Critical / Important が残っていれば手順 3 に戻る
 7. PR 作成: `## コミットとプッシュの実施主体` に従ってすべての変更がコミット済みであることを `git status --porcelain` で確認し、プッシュして `gh pr create` する。本文に `Closes #<番号>` を含める
 8. マージ: `gh pr checks --watch` で CI 通過を確認 → PR の diff を最終検証 → 問題なければ `gh pr merge <PR 番号> --squash` を `--delete-branch` なしで実行 → `gh pr view <PR 番号> --json state` で `MERGED` を確認 → リモートの head ブランチを `gh api -X DELETE repos/<owner>/<repo>/git/refs/heads/<branch>` で削除
