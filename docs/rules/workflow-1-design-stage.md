@@ -30,15 +30,16 @@ design doc / feature doc の記述深度 (設計で決める範囲と実装計�
 
 ## spec-writer への委譲
 
-design doc / feature doc の執筆と、要件レビューゲート / 仕様レビューゲート の指摘の反映 (PASS 後の Minor を含む) は `subagent_type: spec-writer` に委譲する。 model と effort は [spec-writer.md](../../.claude/agents/spec-writer.md) の frontmatter が持つため、dispatch 時に `model` は渡さない。
+design doc / feature doc の執筆と、要件レビューゲート / 仕様レビューゲート の指摘の反映 (PASS 後の Minor を含む) は `subagent_type: spec-writer` に委譲する。 model と effort は [spec-writer.md](../../.claude/agents/spec-writer.md) の frontmatter が持つため、dispatch 時に `model` も `effort` も渡さない。
 
-初回の dispatch プロンプトには次を渡す。
+初回の dispatch の前に、`### 執筆方針の相談` に従って consultant に執筆方針をまとめさせる。 初回の dispatch プロンプトには次を渡す。
 
 - 手順 2 でユーザーの確認を得た合意要件
 - 対話で検討して却下した代替案と理由
 - 参照すべき既存 doc / コード / 規約のファイルパス
 - 書式の参考にする直近の design doc / feature doc のパス
 - design doc のファイル名、feature doc の feature-id の開始番号 (`### feature-id の採番` に従ってオーケストレーターが確かめた番号。 複数に分割する場合は `spec-writer` が連番で採番する)、feature 分割の方針
+- consultant の執筆方針 (`### 執筆方針の相談`)。 方針が返らなかったときは、そのこと
 
 依存に追加済みの外部クレートの API 名・型名・設定項目 (feature フラグなど) の裏取りは `spec-writer` の責務である。 `Cargo.lock` が固定するバージョンのクレートのソースを `Read` して確認し、確認したクレート名・バージョン・クレート内のファイルパスを doc に残させる。 `spec-writer` は `Bash` を持たないため、オーケストレーターが `cargo metadata --format-version 1` の `manifest_path` でソースの場所を調べ、dispatch で渡す。 これは要件レビューゲートの観点 6 の判定対象である。 Rust の標準ライブラリと、まだ依存に追加していないクレートは、この裏取りの対象外とする。
 
@@ -47,6 +48,19 @@ design doc / feature doc の執筆と、要件レビューゲート / 仕様レ�
 指摘の反映は、同じ `spec-writer` に `SendMessage` で `spec-reviewer` の指摘全文と対象ファイルのパスを渡して継続する。 計画送りの項目の渡し方は `### 判定の扱い` に従う。 セッションの再開などでエージェントが消えている場合は新規に dispatch し、既存 doc のパスと指摘を渡して修正のみを依頼する。
 
 オーケストレーターが design doc / feature doc を直接編集してよいのは、手順 8 の `## 登録 Issue` 節への Issue 番号の追記と、[CLAUDE.md](../../CLAUDE.md) の原則 3 の例外に当たる機械的な修正 (誤字・脱字の修正、リンク切れの修正、Markdown の書式の修正) だけとする。 design doc の `## 合意要件` 節は、機械的な修正であっても例外の対象外とし、手順 2 と `## エスカレーション` の再転記の定めに従う。 機械的な修正は、本節と `### 判定の扱い` が `spec-writer` に委譲すると定める指摘の反映であっても、オーケストレーターが直接行ってよい。 直接修正した後のレビューの扱いは、`spec-writer` が同じ修正をした場合と同じとする。 機械的な修正についての本段落の定めは、[workflow-2-implementation-stage.md](workflow-2-implementation-stage.md) の `## 対象 Issue の決定` の未付与経路で、本節に従って feature doc を修正するときにも適用する。
+
+### 執筆方針の相談
+
+手順 2 で合意要件の確認を得た後、`spec-writer` に初回の執筆を依頼する前に、オーケストレーターは consultant に執筆方針をまとめさせ、`spec-writer` への初回の dispatch で渡す。 渡す材料、方針の書式、相談の失敗の扱いの詳細は [consultant-usage.md](consultant-usage.md) の `## 執筆方針の相談` を正本とする。 本節には設計ステージの手順としての要点を書く。
+
+- dispatch プロンプトに、執筆方針の相談であることを明示する
+- 渡す材料は、`spec-writer` への初回の dispatch と同じとする。 外部クレートにかかわる設計では、クレートのソースの場所 (`cargo metadata` の `manifest_path`) も渡す
+- consultant が返す執筆方針は、doc の構成、feature の分け方、リポジトリで裏取りが必要な点、書き漏らしやすい境界や例外の 4 つからなる。 consultant は合意要件とユーザーが選んだ方式を変えない
+- consultant が合意要件の矛盾や抜けに気づいたときは、方針を返さずに指摘だけを返す。 オーケストレーターは手順 2 に戻り、合意要件をユーザーに確かめ直した後に、改めて方針をまとめさせる
+- ユーザーが合意要件を変えずに再確認したときは、再依頼の dispatch に、前回の指摘の内容と、ユーザーが変更なしと確認したことを明示する。 再依頼でも指摘だけが返ったら (前回と別の指摘を含む)、方針なしで `spec-writer` に依頼し、そのことと返った指摘の要旨をユーザーに伝える。 ユーザーの返答は待たずに設計ステージを続ける
+- 方針をまとめさせるのは設計 1 件につき 1 回とする。 方針が返った相談だけを数え、指摘だけが返った相談は数えない。 要件レビューゲート・仕様レビューゲートの指摘の反映 (計画送り、`PASS` 後の Minor を含む)、feature-id の振り直し、実装ステージの未付与経路での feature doc の修正、合意要件の再転記では呼ばない
+- consultant と consultant-fallback の dispatch がどちらも失敗したら (方針も指摘も含まずに返った場合を含む)、方針なしで `spec-writer` に依頼し、そのことをユーザーに伝える。 ほかの相談の失敗では人間に質問するが、この相談の失敗は人間への質問に当たらず、ユーザーの返答を待たずに設計ステージを続ける。 `## エスカレーション` の報告の書式も使わない
+- この相談は手順 2 と `spec-writer` への dispatch の間に挟むだけで、ユーザーが方式を選ぶこと、承認の前に doc を作らないことという superpowers:brainstorming の決まりには触れない
 
 ### feature-id の採番
 
@@ -70,7 +84,7 @@ main へ push する経路では、push は 1 つずつしか通らず、先に�
 
 ### dispatch の方法
 
-`subagent_type: spec-reviewer` で dispatch する。 model と effort はいずれも [spec-reviewer.md](../../.claude/agents/spec-reviewer.md) の frontmatter が持つため、dispatch 時に `model` は渡さない。
+`subagent_type: spec-reviewer` で dispatch する。 model と effort はいずれも [spec-reviewer.md](../../.claude/agents/spec-reviewer.md) の frontmatter が持つため、dispatch 時に `model` も `effort` も渡さない。
 
 プロンプトに渡すのは次の項目だけとする。 オーケストレーター自身の設計判断の根拠や弁明は渡さない。
 
@@ -120,17 +134,18 @@ doc の修正は `spec-writer` が行い (`## spec-writer への委譲`) 、Issu
 
 初回レビューを第 1 ラウンドと数え、同一の dispatch 単位 (要件レビューゲート全体でひとつ、Issue ごとにひとつ) に対するレビューは合計 3 回までとする。
 
-2 回目で `PASS` に至らない場合は advisor に相談する。 advisor の可用性は [advisor-usage.md](advisor-usage.md) が定める 3 状態 (存在しない / 呼び出しが失敗する / 助言が返る) で扱う。 状態の判定方法と、呼び出しが失敗したときの 1 回の再試行は同 doc を正本とする。
-助言が返った場合は、それを反映したうえで 3 回目のレビューを 1 回だけ行う。 それでも `PASS` に至らなければ人間にエスカレーションする。
-advisor が存在しない場合、および再試行を含めて呼び出しが失敗した場合は、相談も追加のレビューも行わず直接人間に質問する。 レビューゲートの経路では 2 回目の終了時点とする。 この扱いは本節のすべての相談の判断点に適用する。
+相談役 consultant の扱い (dispatch で渡すもの、consultant の dispatch が失敗したときの consultant-fallback、相談の数え方) は [consultant-usage.md](consultant-usage.md) を正本とする。 consultant と consultant-fallback は、ほかのサブエージェントと同じく model と effort を定義ファイルの frontmatter が持つため、dispatch 時に `model` も `effort` も渡さない。
+
+2 回目で `PASS` に至らない場合は consultant に 1 回相談する。 推奨案を反映したうえで 3 回目のレビューを 1 回だけ行う。 それでも `PASS` に至らなければ人間に質問する。
+consultant と consultant-fallback の dispatch がどちらも失敗した場合は、3 回目のレビューをせず、2 回目の終了時点で人間に質問する。
 
 レビューの指摘が合意要件そのもの (矛盾・曖昧さ) に及ぶ場合は、ラウンドを消費せず手順 2 に戻り、修正した合意要件をユーザーに提示して確認を得たうえでゲートを再実行する。 確認を得た合意要件の design doc の `## 合意要件` 節への再転記は、`## spec-writer への委譲` に従い `spec-writer` に依頼する。
 
-要件が矛盾している、破壊的操作が必要になったなど、レビュー以外の理由で判断できない場合も同様に advisor へ相談し、解決しなければ人間に質問する。
+要件が矛盾している、破壊的操作が必要になったなど、レビュー以外の理由で判断できない場合も、判断点ごとに consultant に 1 回相談し、解決しなければ人間に質問する。
 
-サブエージェントの dispatch (`Agent` / `SendMessage`) の呼び出し自体が失敗した場合の扱いは [subagent-dispatch.md](subagent-dispatch.md) を正本とする。 同 doc の定める再試行も失敗したときは、本節のエスカレーション (advisor へ相談し、解決しなければ人間に質問する) に入る。
+サブエージェントの dispatch (`Agent` / `SendMessage`) の呼び出し自体が失敗した場合の扱いは [subagent-dispatch.md](subagent-dispatch.md) を正本とする。 同 doc の定める再試行も失敗したときは、本節のエスカレーション (判断点ごとに consultant に 1 回相談し、解決しなければ人間に質問する) に入る。 consultant と consultant-fallback の dispatch の失敗は、同 doc の再試行の対象外であり、[consultant-usage.md](consultant-usage.md) の `## dispatch の失敗` に従う。
 
-エスカレーション時は「状況 / 試したこと / 選択肢と推奨案」と、観測した advisor の状態 (存在しない / 呼び出しが失敗する / 助言が返る) を添えること。
+エスカレーション時は「状況 / 試したこと / 選択肢と推奨案」と「consultant への相談の有無と結果」を添えること。 相談したときは、推奨案の要旨と、それでも解決しなかった理由を書く。 相談しなかったときは、理由 (consultant と consultant-fallback の dispatch がどちらも失敗した) を書く。 consultant-usage.md の `## 人間への質問` に従って人間に質問する場合も、同じ書式で報告する。
 
 ## GitHub Issue 記載事項
 
