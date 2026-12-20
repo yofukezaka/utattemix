@@ -123,7 +123,7 @@ CLAUDE.md では `@` インポートを使わず、通常のリンクで参照�
 
 spec-reviewer と code-reviewer を opus にしているのは、Max x5 プランでは Fable の週ごとの使用量上限により、週の後半に Fable が使えなくなるためである。
 
-consultant だけは fable にしている。 consultant はエスカレーションと相談のときだけ呼ぶため、使用量への影響が小さいためである。 使用量の上限で consultant の dispatch が失敗したときは、consultant-fallback を dispatch する。
+consultant は fable にしている。 consultant はエスカレーションと相談のときだけ呼ぶため、使用量への影響が小さいためである。 使用量の上限で consultant の dispatch が失敗したときは、consultant-fallback を dispatch する。
 
 組み込みの `/code-review` `/security-review` は別の dispatch 経路のため本ルールの対象外。
 
@@ -133,4 +133,4 @@ consultant だけは fable にしている。 consultant はエスカレーシ�
 
 ## 相談役 consultant の使用
 
-判断に迷ったとき、オーケストレーターは相談役の consultant (失敗したときは consultant-fallback) を dispatch して相談する。 dispatch で渡すもの、相談の上限、失敗したときの扱いは [docs/rules/consultant-usage.md](docs/rules/consultant-usage.md) に従う。 consultant を dispatch するかを判断する前に consultant-usage.md を読む。
+consultant-usage.md が定める場面 (執筆方針の相談、エスカレーション、`implementer` の行き詰まり、`code-reviewer` の判定不能) で、オーケストレーターは相談役の consultant (失敗したときは consultant-fallback) を dispatch して相談する。 いつ相談するか、dispatch で渡すもの、相談の上限、失敗したときの扱いは [docs/rules/consultant-usage.md](docs/rules/consultant-usage.md) に従う。 consultant を dispatch するかを判断する前に consultant-usage.md を読む。
