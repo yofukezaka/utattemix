@@ -186,6 +186,248 @@ impl Phrase {
     pub fn notes(&self) -> &[Note] {
         &self.notes
     }
+
+    /// 中身がビット単位で同じか。 音符の列の長さと各音符のすべての項目が一致すれば真。
+    /// `f64` は `to_bits` で比べるので、`-0.0` と `0.0` は違う中身で、NaN は同じビット列なら同じ中身。
+    pub fn same_bits(&self, other: &Phrase) -> bool {
+        self.notes.len() == other.notes.len()
+            && self
+                .notes
+                .iter()
+                .zip(&other.notes)
+                .all(|(left, right)| note_same_bits(left, right))
+    }
+
+    /// 中身をビット単位で `state` に流す。 `same_bits` が真の 2 つは同じ列を流す。
+    /// ハッシュは候補を絞るだけで、一致の判定は `same_bits` で行う。
+    pub fn hash_bits<H: std::hash::Hasher>(&self, state: &mut H) {
+        use std::hash::Hash;
+        self.notes.len().hash(state);
+        for note in &self.notes {
+            note_hash_bits(note, state);
+        }
+    }
+}
+
+// `Note` と、その項目の型の比較・ハッシュは、構造体を項目ごとに分解して受け取る。
+// 項目を足すと分解のパターンがコンパイルエラーになり、比較とハッシュの更新漏れに気づける。
+
+fn f64_same_bits(left: f64, right: f64) -> bool {
+    left.to_bits() == right.to_bits()
+}
+
+fn option_same_bits<T: Copy>(
+    left: Option<T>,
+    right: Option<T>,
+    same: impl Fn(T, T) -> bool,
+) -> bool {
+    match (left, right) {
+        (None, None) => true,
+        (Some(left), Some(right)) => same(left, right),
+        _ => false,
+    }
+}
+
+fn layered_same_bits<T: Copy>(
+    left: &Layered<T>,
+    right: &Layered<T>,
+    same: impl Fn(T, T) -> bool + Copy,
+) -> bool {
+    let Layered { base, auto, manual } = left;
+    let Layered {
+        base: other_base,
+        auto: other_auto,
+        manual: other_manual,
+    } = right;
+    same(*base, *other_base)
+        && option_same_bits(*auto, *other_auto, same)
+        && option_same_bits(*manual, *other_manual, same)
+}
+
+fn cents_same_bits(left: Cents, right: Cents) -> bool {
+    f64_same_bits(left.0, right.0)
+}
+
+fn span_same_bits(left: OutputSpan, right: OutputSpan) -> bool {
+    let OutputSpan { start, len } = left;
+    let OutputSpan {
+        start: other_start,
+        len: other_len,
+    } = right;
+    start == other_start && len == other_len
+}
+
+fn timing_same_bits(left: &TimingLayers, right: &TimingLayers) -> bool {
+    let TimingLayers { base, manual } = left;
+    let TimingLayers {
+        base: other_base,
+        manual: other_manual,
+    } = right;
+    span_same_bits(*base, *other_base) && option_same_bits(*manual, *other_manual, span_same_bits)
+}
+
+fn curve_same_bits(left: &CurveOverride, right: &CurveOverride) -> bool {
+    let (left_spans, right_spans) = (left.spans(), right.spans());
+    left_spans.len() == right_spans.len()
+        && left_spans.iter().zip(right_spans).all(|(left, right)| {
+            let (left_points, right_points) = (left.points(), right.points());
+            left_points.len() == right_points.len()
+                && left_points
+                    .iter()
+                    .zip(right_points)
+                    .all(|(left, right)| left.0 == right.0 && cents_same_bits(left.1, right.1))
+        })
+}
+
+fn note_same_bits(left: &Note, right: &Note) -> bool {
+    let Note {
+        id,
+        src,
+        center,
+        modulation_scale,
+        drift_scale,
+        gain_db,
+        confidence,
+        tags,
+        timing,
+        muted,
+        curve_override,
+        boundaries_edited,
+        pitch_correction_held,
+    } = left;
+    let Note {
+        id: other_id,
+        src: other_src,
+        center: other_center,
+        modulation_scale: other_modulation_scale,
+        drift_scale: other_drift_scale,
+        gain_db: other_gain_db,
+        confidence: other_confidence,
+        tags: other_tags,
+        timing: other_timing,
+        muted: other_muted,
+        curve_override: other_curve_override,
+        boundaries_edited: other_boundaries_edited,
+        pitch_correction_held: other_pitch_correction_held,
+    } = right;
+    let SourceRange { start, end } = src;
+    let SourceRange {
+        start: other_start,
+        end: other_end,
+    } = other_src;
+    let curve_matches = match (curve_override, other_curve_override) {
+        (None, None) => true,
+        (Some(left), Some(right)) => curve_same_bits(left, right),
+        _ => false,
+    };
+    id == other_id
+        && start == other_start
+        && end == other_end
+        && layered_same_bits(center, other_center, cents_same_bits)
+        && layered_same_bits(modulation_scale, other_modulation_scale, f64_same_bits)
+        && layered_same_bits(drift_scale, other_drift_scale, f64_same_bits)
+        && layered_same_bits(gain_db, other_gain_db, f64_same_bits)
+        && f64_same_bits(*confidence, *other_confidence)
+        && tags == other_tags
+        && timing_same_bits(timing, other_timing)
+        && muted == other_muted
+        && curve_matches
+        && boundaries_edited == other_boundaries_edited
+        && pitch_correction_held == other_pitch_correction_held
+}
+
+fn f64_hash_bits<H: std::hash::Hasher>(value: f64, state: &mut H) {
+    use std::hash::Hash;
+    value.to_bits().hash(state);
+}
+
+fn option_hash_bits<T: Copy, H: std::hash::Hasher>(
+    value: Option<T>,
+    state: &mut H,
+    hash: impl Fn(T, &mut H),
+) {
+    use std::hash::Hash;
+    match value {
+        None => 0u8.hash(state),
+        Some(value) => {
+            1u8.hash(state);
+            hash(value, state);
+        }
+    }
+}
+
+fn layered_hash_bits<T: Copy, H: std::hash::Hasher>(
+    value: &Layered<T>,
+    state: &mut H,
+    hash: impl Fn(T, &mut H) + Copy,
+) {
+    let Layered { base, auto, manual } = value;
+    hash(*base, state);
+    option_hash_bits(*auto, state, hash);
+    option_hash_bits(*manual, state, hash);
+}
+
+fn cents_hash_bits<H: std::hash::Hasher>(value: Cents, state: &mut H) {
+    f64_hash_bits(value.0, state);
+}
+
+fn span_hash_bits<H: std::hash::Hasher>(value: OutputSpan, state: &mut H) {
+    use std::hash::Hash;
+    let OutputSpan { start, len } = value;
+    start.hash(state);
+    len.hash(state);
+}
+
+fn note_hash_bits<H: std::hash::Hasher>(note: &Note, state: &mut H) {
+    use std::hash::Hash;
+    let Note {
+        id,
+        src,
+        center,
+        modulation_scale,
+        drift_scale,
+        gain_db,
+        confidence,
+        tags,
+        timing,
+        muted,
+        curve_override,
+        boundaries_edited,
+        pitch_correction_held,
+    } = note;
+    id.hash(state);
+    let SourceRange { start, end } = src;
+    start.hash(state);
+    end.hash(state);
+    layered_hash_bits(center, state, cents_hash_bits);
+    layered_hash_bits(modulation_scale, state, f64_hash_bits);
+    layered_hash_bits(drift_scale, state, f64_hash_bits);
+    layered_hash_bits(gain_db, state, f64_hash_bits);
+    f64_hash_bits(*confidence, state);
+    tags.len().hash(state);
+    for tag in tags {
+        tag.hash(state);
+    }
+    let TimingLayers { base, manual } = timing;
+    span_hash_bits(*base, state);
+    option_hash_bits(*manual, state, span_hash_bits);
+    muted.hash(state);
+    match curve_override {
+        None => 0u8.hash(state),
+        Some(curve) => {
+            1u8.hash(state);
+            curve.spans().len().hash(state);
+            for span in curve.spans() {
+                span.points().len().hash(state);
+                for (frame, relative) in span.points() {
+                    frame.hash(state);
+                    cents_hash_bits(*relative, state);
+                }
+            }
+        }
+    }
+    boundaries_edited.hash(state);
+    pitch_correction_held.hash(state);
 }
 
 /// 解析のフレームの値のファイルの内容のハッシュ (blake3 の 32 バイト)。
@@ -1348,5 +1590,150 @@ mod tests {
             ..manual
         };
         assert!(manual_with_curve.keeps_pitch_correction_on_reanalysis());
+    }
+
+    /// 音符 1 (`src` 4800..9600) の中に収まる、1 区間のカーブ。 2 つ目の点の相対値を `relative` にする。
+    fn curve_ending_at(relative: f64) -> CurveOverride {
+        let span = CurveSpan::new(vec![
+            (SourceFrame(5000), Cents(0.0)),
+            (SourceFrame(6000), Cents(relative)),
+        ]);
+        assert!(span.is_some());
+        let curve = CurveOverride::new(
+            vec![span.unwrap()],
+            SourceRange {
+                start: SourceFrame(4800),
+                end: SourceFrame(9600),
+            },
+        );
+        assert!(curve.is_some());
+        curve.unwrap()
+    }
+
+    /// 2 音符 (`curve_override` と `tags` を持つ) のフレーズ。 呼ぶたびに別の値として作る。
+    fn rich_phrase() -> Phrase {
+        let first = Note {
+            curve_override: Some(curve_ending_at(-40.0)),
+            ..note1()
+        };
+        let phrase = Phrase::new(vec![first, note2()]);
+        assert!(phrase.is_some());
+        phrase.unwrap()
+    }
+
+    /// 音符を 1 つ持つフレーズ。
+    fn single_phrase(note: Note) -> Phrase {
+        let phrase = Phrase::new(vec![note]);
+        assert!(phrase.is_some());
+        phrase.unwrap()
+    }
+
+    fn bits_hash(phrase: &Phrase) -> u64 {
+        use std::hash::Hasher;
+        let mut hasher = std::hash::DefaultHasher::new();
+        phrase.hash_bits(&mut hasher);
+        hasher.finish()
+    }
+
+    #[test]
+    fn same_bits_is_true_for_equal_phrases_and_their_hashes_match() {
+        let left = rich_phrase();
+        let right = rich_phrase();
+        assert!(!std::ptr::eq(&left, &right));
+        assert!(left.same_bits(&right));
+        assert!(right.same_bits(&left));
+        assert!(left.same_bits(&left));
+        assert_eq!(bits_hash(&left), bits_hash(&right));
+    }
+
+    #[test]
+    fn same_bits_is_false_when_one_value_differs() {
+        fn with_gain(base: f64) -> Phrase {
+            single_phrase(Note {
+                gain_db: layered(base),
+                ..note1()
+            })
+        }
+        let base = single_phrase(note1());
+        assert!(base.same_bits(&single_phrase(note1())));
+        assert!(!with_gain(0.5).same_bits(&with_gain(0.25)));
+        assert_ne!(bits_hash(&with_gain(0.5)), bits_hash(&with_gain(0.25)));
+
+        let differing = [
+            // center.auto の Some / None
+            Note {
+                center: Layered {
+                    auto: Some(Cents(6950.0)),
+                    ..note1().center
+                },
+                ..note1()
+            },
+            // tags の 1 つ
+            Note {
+                tags: BTreeSet::from([ExpressionTag::Scoop]),
+                ..note1()
+            },
+            // timing.manual
+            Note {
+                timing: TimingLayers {
+                    manual: Some(OutputSpan {
+                        start: TrackFrame(4800),
+                        len: FrameCount(4800),
+                    }),
+                    ..note1().timing
+                },
+                ..note1()
+            },
+            // pitch_correction_held
+            Note {
+                pitch_correction_held: true,
+                ..note1()
+            },
+        ];
+        for note in differing {
+            let other = single_phrase(note);
+            assert!(!base.same_bits(&other));
+            assert!(!other.same_bits(&base));
+            assert_ne!(bits_hash(&base), bits_hash(&other));
+        }
+
+        // curve_override の点の相対値 1 つ
+        let curve_a = single_phrase(Note {
+            curve_override: Some(curve_ending_at(-40.0)),
+            ..note1()
+        });
+        let curve_b = single_phrase(Note {
+            curve_override: Some(curve_ending_at(-41.0)),
+            ..note1()
+        });
+        assert!(!curve_a.same_bits(&curve_b));
+        assert_ne!(bits_hash(&curve_a), bits_hash(&curve_b));
+        assert!(!curve_a.same_bits(&base));
+        assert_ne!(bits_hash(&curve_a), bits_hash(&base));
+
+        // 音符の数 (1 と 2)
+        let one = single_phrase(note1());
+        let two = Phrase::new(vec![note1(), note2()]);
+        assert!(two.is_some());
+        let two = two.unwrap();
+        assert!(!one.same_bits(&two));
+        assert!(!two.same_bits(&one));
+        assert_ne!(bits_hash(&one), bits_hash(&two));
+    }
+
+    #[test]
+    fn same_bits_treats_negative_zero_as_different() {
+        let positive = single_phrase(Note {
+            gain_db: layered(0.0),
+            ..note1()
+        });
+        let negative = single_phrase(Note {
+            gain_db: layered(-0.0),
+            ..note1()
+        });
+        assert_eq!(positive, negative);
+        assert!(!positive.same_bits(&negative));
+        assert!(!negative.same_bits(&positive));
+        assert_ne!(bits_hash(&positive), bits_hash(&negative));
     }
 }
