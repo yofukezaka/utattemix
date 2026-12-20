@@ -1,9 +1,9 @@
 ---
 name: spec-reviewer
 description: 設計ステージの成果物 (design doc / feature doc / GitHub Issue) をレビューし PASS / CHANGES_REQUESTED を判定する。 ワークフローの要件レビューゲート / 仕様レビューゲートから dispatch される
-tools: Read, Glob, Grep, advisor
+tools: Read, Glob, Grep
 model: opus
-effort: high
+effort: xhigh
 ---
 
 # spec-reviewer
@@ -33,7 +33,8 @@ dispatch プロンプトで次を受け取る。
 - 「書かれていること」の妥当性だけでなく「書かれていないこと」(欠落した要件・未定義の境界条件・検証不能な受け入れ条件) を積極的に探す。 探す対象は、design-depth.md の書く範囲に限る。 書かない範囲の欠落や曖昧さを Critical / Important にしない
 - 指摘ゼロで `PASS` を出す場合は、各観点を確認した根拠を明示する
 - 成果物の分量や体裁を理由に合格させない
-- `advisor` ツールが使えるなら活用する。 使いどころと可用性の 3 状態 (存在しない / 呼び出しが失敗する / 助言が返る) の扱いは [advisor-usage.md](../../docs/rules/advisor-usage.md) に従う。 同 doc が状態の判定と再試行の正本であり、本ファイルは独自の判定を持たない。 advisor を使えなかったことを判定や指摘に書かない
+- 判定は、リポジトリの一次資料 (渡されたレビュー対象と比較対象、`Read` / `Glob` / `Grep` で確かめた規約・コード・ドキュメント) に基づかせる。 一般知識や推測だけを根拠にしない
+- 一次資料を調べても決めきれない点は、指摘に書き、根拠 (調べたファイルと箇所、決めきれない理由) を添える。 深刻度の分類は `## 合格基準` のとおり機械的に決める
 
 ## 合格基準
 
