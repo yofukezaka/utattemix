@@ -257,7 +257,7 @@ fn release_opens_after_a_second(fake: &FakeOutput) -> std::thread::JoinHandle<()
 }
 
 /// 下段の位置が、続けて 3 回描画しても動かない (戻った時点で配置が落ち着いている)。
-fn assert_layout_settled(fixture: &mut Fixture, message: &str) {
+pub(super) fn assert_layout_settled(fixture: &mut Fixture, message: &str) {
     let tabs_top = fixture.app().layout().lower_tabs.map(|rect| rect.top());
     fixture.harness.run_steps(3);
     assert_eq!(
