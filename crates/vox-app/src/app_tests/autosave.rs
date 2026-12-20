@@ -18,6 +18,8 @@ use vox_core::{
     TrackId,
 };
 
+use super::audio::NO_COVER_VOCAL_NOTICE;
+use super::calibrate::assert_layout_settled;
 use super::project::{
     CONFIRM, LOST_HISTORY, Op as SrcOp, ScriptFs, StopSignal, UNSAVED, accepts_close, edit_project,
     json_field, make_project, newer_version_message, poll_until, set_value,
@@ -353,6 +355,8 @@ struct Opts {
     source_fs: Option<Arc<ScriptFs>>,
     /// 起動の前に、一時フォルダと自動保存のフォルダを受け取って準備する。
     before: Option<Prepare>,
+    /// 出力の差し替え。 なければ `Fixture::with_parts` の既定の出力。
+    output: Option<FakeOutput>,
 }
 
 impl Opts {
@@ -365,7 +369,13 @@ impl Opts {
             fs: AutoFs::new(),
             source_fs: None,
             before: None,
+            output: None,
         }
+    }
+
+    fn output(mut self, fake: &FakeOutput) -> Opts {
+        self.output = Some(fake.clone());
+        self
     }
 
     fn fs(mut self, fs: &Arc<AutoFs>) -> Opts {
@@ -431,6 +441,7 @@ impl AutoFixture {
             fs,
             source_fs,
             before,
+            output,
         } = opts;
         let clock = FakeClock::new(wall_ns);
         let started_clock = Arc::clone(&clock);
@@ -440,6 +451,9 @@ impl AutoFixture {
             move |config, _| {
                 if let Some(source_fs) = source_fs {
                     config.fs = source_fs;
+                }
+                if let Some(output) = output {
+                    config.output = Arc::new(output);
                 }
             },
             move |session, tmp| {
@@ -569,6 +583,12 @@ impl AutoFixture {
                 && !fixture.session().autosave_in_flight()
                 && !fixture.session().leftover_cleanup_running()
         });
+    }
+
+    /// `wait_recovered` の後に、出力ストリームの開き直しの完了まで待つ。 開き直しが起きないとき (復旧に失敗したときなど) は待ち続けずに戻る (Issue #204)。
+    fn wait_recovered_and_reopen(&mut self) {
+        self.wait_recovered();
+        self.fixture.wait_reopen();
     }
 
     /// 「復旧する」を押す。
@@ -1480,7 +1500,7 @@ fn a9_a_discarded_session_is_removed_and_the_next_is_proposed() {
         f.has_label("自動保存した日時: 1970-01-01 00:16:40")
     });
     fixture.recover();
-    fixture.wait_recovered();
+    fixture.wait_recovered_and_reopen();
     let all = folders.lock().unwrap().clone();
     fixture.step_until("フォルダが消えない", |_| {
         all.iter().all(|f| !f.exists())
@@ -1500,7 +1520,7 @@ fn a9_a_discarded_session_is_removed_and_the_next_is_proposed() {
     );
     fixture.harness.run();
     fixture.recover();
-    fixture.wait_recovered();
+    fixture.wait_recovered_and_reopen();
     assert!(fixture.proposal_time().is_empty(), "2 つ目の提案は出ない");
     let all = folders.lock().unwrap().clone();
     fixture.step_until("2000 のフォルダが消えない", |_| !all[1].exists());
@@ -1709,11 +1729,48 @@ fn a8_start(label: &str, opts: Opts) -> (AutoFixture, PathBuf) {
 }
 
 #[test]
+fn t1_wait_recovered_and_reopen_waits_for_the_stream_reopen_after_recovering() {
+    // f094 T1: 開き直しを止めたまま復旧の終わりを待ち、その後に放す。 補助の関数は開き直しの完了まで戻らない
+    let fake = FakeOutput::new(vec![super::audio::speakers()]);
+    let (mut fixture, _folder) = a8_start("a-f094-t1", Opts::new().output(&fake));
+    assert!(
+        fixture.has_label(NO_COVER_VOCAL_NOTICE),
+        "起動直後は知らせが出ている"
+    );
+    fake.block_opens();
+    fixture.recover();
+    fixture.wait_recovered();
+    // 境界: 開き直しの完了が復旧の終わりより後になる
+    assert!(
+        fixture.has_label(NO_COVER_VOCAL_NOTICE),
+        "復旧の終わりの時点では開き直しが止まっていて知らせが残っている"
+    );
+    let releaser = {
+        let fake = fake.clone();
+        std::thread::spawn(move || {
+            fake.wait_until_open_blocked();
+            std::thread::sleep(Duration::from_secs(1));
+            fake.release_opens();
+        })
+    };
+    fixture.wait_recovered_and_reopen();
+    assert!(
+        !fixture.has_label(NO_COVER_VOCAL_NOTICE),
+        "待ちから戻った時点で知らせが消えている"
+    );
+    assert_layout_settled(
+        &mut fixture,
+        "待ちから戻った時点で下段の位置が落ち着いている",
+    );
+    releaser.join().unwrap();
+}
+
+#[test]
 fn a8_recovering_opens_the_work_and_writes_a_forced_autosave_before_removing_the_original() {
     let (mut fixture, folder) = a8_start("a-a8", Opts::new());
     assert!(fixture.proposal_shown());
     fixture.recover();
-    fixture.wait_recovered();
+    fixture.wait_recovered_and_reopen();
     assert_eq!(fixture.track_count(), 2);
     assert_eq!(
         fixture.project_line().as_deref(),
@@ -1740,7 +1797,7 @@ fn a8_recovering_keeps_the_pitch_zoom_and_the_curve_visibility_and_recenters_the
     fixture.harness.run();
     assert_eq!(fixture.app().vocal_editor().axis.px_per_semitone(), 29.6875);
     fixture.recover();
-    fixture.wait_recovered();
+    fixture.wait_recovered_and_reopen();
     assert_eq!(fixture.track_count(), 2);
     let vocal_editor = fixture.app().vocal_editor();
     assert_eq!(vocal_editor.axis.px_per_semitone(), 29.6875);
@@ -1761,7 +1818,7 @@ fn a8_recovering_keeps_the_pitch_zoom_and_the_curve_visibility_and_recenters_the
 fn ns12_b_recovering_leaves_the_note_selection_empty() {
     let (mut fixture, _folder) = a8_start("a-ns12b", Opts::new());
     fixture.recover();
-    fixture.wait_recovered();
+    fixture.wait_recovered_and_reopen();
     assert_eq!(fixture.track_count(), 2);
     let notes = &fixture.app().selection_state().notes;
     assert!(notes.ids().is_empty());
@@ -1782,7 +1839,7 @@ fn gc8_result_row_is_cleared_by_recovering() {
     fixture.harness.run();
     assert!(fixture.app().correction_result_text().is_some());
     fixture.recover();
-    fixture.wait_recovered();
+    fixture.wait_recovered_and_reopen();
     assert_eq!(fixture.track_count(), 2, "復旧した");
     assert_eq!(fixture.app().correction_result_text(), None);
 }
@@ -1801,7 +1858,7 @@ fn st3_recovering_with_status_false_still_draws_the_status_bar() {
     fixture.harness.run();
     assert!(fixture.proposal_shown());
     fixture.recover();
-    fixture.wait_recovered();
+    fixture.wait_recovered_and_reopen();
     assert_eq!(fixture.track_count(), 2, "開ける");
     assert!(fixture.app().layout().status.is_some());
 
@@ -1838,7 +1895,7 @@ fn a8b_a_failed_forced_autosave_keeps_the_original_folder() {
     fs.fail(AOp::WriteFile, "");
     let (mut fixture, folder) = a8_start("a-a8b", Opts::new().fs(&fs));
     fixture.recover();
-    fixture.wait_recovered();
+    fixture.wait_recovered_and_reopen();
     assert_eq!(fixture.track_count(), 2, "開ける");
     fixture.harness.run();
     assert_eq!(fixture.failure_lines(), [fixture.write_failure_text()]);
@@ -1861,7 +1918,7 @@ fn a12_a_broken_project_json_shows_only_the_corrupt_autosave_sentence() {
     fixture.harness.run();
     let folder = leftover.lock().unwrap().take().unwrap();
     fixture.recover();
-    fixture.wait_recovered();
+    fixture.wait_recovered_and_reopen();
     assert_eq!(fixture.error_messages(), [BROKEN]);
     fixture.step_until("フォルダが消えない", |_| !folder.exists());
     assert_eq!(fixture.track_count(), 0);
@@ -2079,7 +2136,7 @@ fn a32_an_untitled_recovery_has_no_project_name_and_ctrl_s_asks_for_a_folder() {
     );
     fixture.harness.run();
     fixture.recover();
-    fixture.wait_recovered();
+    fixture.wait_recovered_and_reopen();
     assert_eq!(fixture.track_count(), 2);
     assert_eq!(
         fixture.project_line().as_deref(),
@@ -2093,7 +2150,7 @@ fn a32_an_untitled_recovery_has_no_project_name_and_ctrl_s_asks_for_a_folder() {
 fn a36_a_recovered_project_stays_changed_after_undo_and_redo() {
     let (mut fixture, _folder) = a8_start("a-a36", Opts::new());
     fixture.recover();
-    fixture.wait_recovered();
+    fixture.wait_recovered_and_reopen();
     for _ in 0..2 {
         fixture.edit_menu("元に戻す");
     }
@@ -2113,7 +2170,7 @@ fn a43_the_unsaved_state_ends_with_a_new_project_or_an_opened_one() {
     // (a) 新規プロジェクト
     let (mut fixture, _folder) = a8_start("a-a43a", Opts::new());
     fixture.recover();
-    fixture.wait_recovered();
+    fixture.wait_recovered_and_reopen();
     fixture.file_item("新規プロジェクト");
     fixture.click_button("保存しない");
     fixture.wait_reopen();
@@ -2125,7 +2182,7 @@ fn a43_the_unsaved_state_ends_with_a_new_project_or_an_opened_one() {
     // (b) 別のプロジェクトを開く
     let (mut fixture, _folder) = a8_start("a-a43b", Opts::new());
     fixture.recover();
-    fixture.wait_recovered();
+    fixture.wait_recovered_and_reopen();
     let a = fixture.write_a();
     let s4 = make_project(fixture.tmp.path(), "s4a", &[&a], &[1.0, 2.0, 3.0]);
     fixture.dialog.push_folder(Some(s4));
@@ -2214,7 +2271,7 @@ fn recovering_with_an_unreadable_history_opens_without_history_and_says_so() {
     std::fs::write(folder.join("history.bin"), b"broken").unwrap();
     // 提案を出した後に書き換えても、読み込みのときに検査される
     fixture.recover();
-    fixture.wait_recovered();
+    fixture.wait_recovered_and_reopen();
     assert_eq!(fixture.track_count(), 2);
     assert!(fixture.has_label(LOST_HISTORY));
     assert!(!fixture.session().can_undo());
@@ -2302,7 +2359,7 @@ fn a28_a_history_from_a_later_autosave_opens_without_history_and_says_so() {
     fixture.harness.run();
     assert!(fixture.proposal_shown());
     fixture.recover();
-    fixture.wait_recovered();
+    fixture.wait_recovered_and_reopen();
     assert_eq!(fixture.track_count(), 2);
     assert!(fixture.has_label(LOST_HISTORY));
     assert!(!fixture.session().can_undo(), "Undo できない");
@@ -2347,7 +2404,7 @@ fn a31_the_forced_autosave_waits_for_the_normal_write_and_then_removes_the_origi
     assert!(folder.exists(), "元のセッションのフォルダは残る");
 
     write_stop.release();
-    fixture.wait_recovered();
+    fixture.wait_recovered_and_reopen();
     assert_eq!(fixture.count(), 2, "通常の後に強制の自動保存が行われる");
     assert_eq!(
         track_count_in(&own),
@@ -2362,7 +2419,7 @@ fn a44_the_forced_autosave_moves_the_base_time_to_when_it_started() {
     let (mut fixture, _folder) = a8_start("a-a44", Opts::new());
     fixture.clock.set(s(10));
     fixture.recover();
-    fixture.wait_recovered();
+    fixture.wait_recovered_and_reopen();
     assert_eq!(fixture.count(), 1, "10 秒に強制の自動保存");
     fixture.at(s(20));
     fixture.set_volume(-12.0);
@@ -2585,7 +2642,7 @@ fn u2_recovering_keeps_the_compare_settings() {
         .set_compare_target(vox_core::CompareTarget::Uncorrected);
     fixture.session_mut().set_split_compare(true);
     fixture.recover();
-    fixture.wait_recovered();
+    fixture.wait_recovered_and_reopen();
     assert_eq!(fixture.track_count(), 2, "復旧した");
     assert_eq!(
         fixture.session().compare_target(),
