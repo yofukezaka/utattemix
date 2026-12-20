@@ -47,9 +47,11 @@
 
 ### 予備の定義と dispatch の失敗 (合意要件 1・3)
 
-- 予備の定義 `consultant-fallback` (opus / xhigh。 ツールと役割は consultant と同じ) を用意する。 model と effort は、ほかのサブエージェントと同じく定義ファイルの frontmatter だけで管理し、dispatch 時に `model` を渡さない。 consultant と consultant-fallback もこの方針の対象に加える
+- 予備の定義 `consultant-fallback` (opus / xhigh。 ツールと役割は consultant と同じ) を用意する。 model と effort は、ほかのサブエージェントと同じく定義ファイルの frontmatter だけで管理し、dispatch 時に `model` も `effort` も渡さない。 consultant と consultant-fallback もこの方針の対象に加える
 - consultant と consultant-fallback の dispatch の失敗は、consultant-usage.md が扱い、subagent-dispatch.md の「同じ判断点で即時に 1 回だけ再試行」の対象から外す。 consultant の dispatch が失敗したら、consultant を再試行せず、consultant-fallback を dispatch する。 それも失敗したら人間に質問する
-- consultant と consultant-fallback の dispatch の失敗は、エスカレーション (consultant への相談) に入らない。 相談の失敗から相談に戻る循環を作らない
+- 呼び出しは返ったが推奨案を含まない dispatch も失敗として扱い、consultant-fallback に回す。 consultant-fallback も推奨案を返さなければ人間に質問する
+- consultant と consultant-fallback の dispatch の失敗を理由に、エスカレーションの相談の手順に戻って consultant に相談し直すことはしない。 相談の失敗から相談に戻る循環を作らない
+- consultant と consultant-fallback の dispatch がどちらも失敗したときと、`code-reviewer` の相談の後も判定を決められないときの人間への質問は、実装ステージでは 4 条件のエスカレーションと並んで自律実行を中断してよい場合とし、報告は `### エスカレーションの報告 (合意要件 12)` の書式に従う。 workflow-2 の「自律実行を中断してよい唯一の条件」の文は、これと矛盾しない形に直す
 - 本 doc と f100 で「consultant に相談する」と書くときは、consultant の dispatch が失敗して consultant-fallback に相談した場合を含む。 回数の上限も 2 つを合わせて数える
 
 ### 回数 (合意要件 4・5・6・8)
@@ -62,6 +64,8 @@
 | `implementer` の行き詰まり | 1 dispatch あたり最大 2 回 | `implementer` は `BLOCKED` を報告し、オーケストレーターは superpowers のスキルの手順で扱う |
 | `code-reviewer` の判定不能 | 1 dispatch あたり最大 1 回 | 相談の結果を添えて人間に質問する |
 
+- `implementer` と `code-reviewer` の「1 dispatch あたり」は、`Agent` で起動してから最終の完了報告を返すまでの 1 体のサブエージェントを単位とし、`SendMessage` による継続を含む。 相談の結果を `SendMessage` で渡して再開させても、数は元に戻らない
+- `implementer` は、相談の結果を受け取った時点で連続失敗の数を 0 に戻す。 相談の後に同じ原因で新たに 3 回続けて失敗したら、また行き詰まったとする
 - `implementer` と `code-reviewer` の相談で解決しなかった同じ問題がエスカレーションに至ったときは、エスカレーションで consultant に再び相談せず、相談の結果を添えて人間に質問する。 同じ問いを同じ材料で繰り返さないためである
 - `escalation-implementer` は相談の手順を持たない (合意要件 7)。 行き詰まりは完了報告の未解消の問題として返し、オーケストレーターは修正ループと実装ステージのエスカレーションの手順で扱う
 
