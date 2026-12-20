@@ -87,9 +87,9 @@ consultant と consultant-fallback の `model` と `effort` は、ほかのサ�
   - `NEEDS_CONSULT`: リポジトリと dispatch プロンプトの材料を調べても、判定や指摘の深刻度を決められず (判定の根拠の文書どうしが矛盾し、一次資料でどちらが正しいか決まらないなど)、相談を求める。 先頭行に続けて、決められない点と、矛盾する文書 (ファイルパスと箇所) を書く
   - `UNDECIDABLE`: 相談の結果 (推奨案と理由) を受け取った後も決められない。 先頭行に続けて、決められない点を書く
   - `NEEDS_CONTEXT`: dispatch プロンプトの情報が足りず判定できない。 先頭行に続けて、判定できないことと、足りない情報を書く
-- `NEEDS_CONSULT` と `NEEDS_CONTEXT` の両方の条件に当たるときは `NEEDS_CONTEXT` を返す。 情報を補った後もなお決められなければ `NEEDS_CONSULT` を返す
+- `NEEDS_CONSULT` と `NEEDS_CONTEXT` の両方の条件に当たるときは `NEEDS_CONTEXT` を返す。 相談の結果を受け取る前に情報を補い、なお決められなければ `NEEDS_CONSULT` を返す
 - 3 つの目印は通常の判定の出力とは別の報告である。 判定の中で一部の項目を確かめられなかったと書く報告 (task reviewer の「⚠️ Cannot verify from diff」を含む判定など) は判定であり、目印を付けない。 `NEEDS_CONTEXT` は、判定そのものを返せないときに限る
-- 相談の結果を受け取った後は `NEEDS_CONSULT` を返さない。 決められなければ `UNDECIDABLE` を返す
+- 相談の結果を受け取った後は `NEEDS_CONSULT` を返さない。 決められなければ `UNDECIDABLE` を返す。 相談の結果を受け取った後に情報を補い、足りない情報がなくなったうえでなお決められない場合も `UNDECIDABLE` を返す。 補った後もなお情報が足りない場合の扱いは、ここでは定めない。 情報を補って決められたときは、相談の前後を問わず、目印を付けずに判定を返す
 - 推奨案が一次資料と食い違うときは、追加の相談も目印の報告もせず、一次資料に基づいて判定する
 - オーケストレーターは、目印の報告を次のとおり扱う
   - `NEEDS_CONSULT`: consultant に相談し、推奨案と理由を `SendMessage` で同じ `code-reviewer` に渡す。 `code-reviewer` はそれを踏まえて判定する。 consultant の dispatch が失敗したときは consultant-fallback に回し (`## dispatch の失敗`)、どちらも失敗したときは人間に質問する (`## 人間への質問`)
