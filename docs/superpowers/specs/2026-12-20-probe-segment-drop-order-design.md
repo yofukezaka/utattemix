@@ -31,6 +31,7 @@
 - 順序を変えても、ロックが poisoned のときに解放 (Drop) が panic しない今の扱いは保つ (合意要件 1 の順序の変更に伴う不変。 回収スレッドの上で panic させない)
 - s10 の本体とアプリ本体のコードは変えない (合意要件 2・3)。 変更はテストの補助コード `test_support.rs` に収める
 - ユーザーから見える挙動、保存データ、`CLAUDE.md` の守るべき原則には影響しない
+- Issue の type は `test` とし、Issue・worktree・PR を通して直す (合意要件 5)
 
 ## 範囲外
 
@@ -49,7 +50,7 @@
 
 | feature-id | feature doc | 内容 | 依存 |
 | --- | --- | --- | --- |
-| f102 | [2026-12-20-f102-probe-segment-drop-order.md](2026-12-20-f102-probe-segment-drop-order.md) | `ProbeSegment` の解放で名前を記録してから ID を記録し、その保証をコメントで示す。 s10 を並列の繰り返し実行で確かめる | なし |
+| f102 | [2026-12-20-f102-probe-segment-drop-order.md](2026-12-20-f102-probe-segment-drop-order.md) | `ProbeSegment` の解放で名前を記録してから ID を記録し、その保証をコメントで示す。 `cargo test --workspace` が通ることと、s10 を並列の繰り返し実行で確かめる | なし |
 
 ## 合意要件の対応表
 
@@ -61,7 +62,7 @@
 | 2. s10 の確かめ方を変えない | f102 | `## 設計` | 対象 |
 | 3. アプリ本体のコードを変えず、テストの補助コードだけを直す | f102 | `## 設計`、`## 範囲外` | 対象 |
 | 4. `cargo test --workspace` が通り、並列の繰り返し実行で s10 が失敗しないことを確かめる | f102 | `## feature doc` | 対象 |
-| 5. Issue の type を `test` とし、Issue、worktree、PR を通して直す | f102 | 本 doc 全体 (進め方) | 対象外 (構成) |
+| 5. Issue の type を `test` とし、Issue、worktree、PR を通して直す | f102 | `## 設計` | 対象外 (構成) |
 
 ## 登録 Issue
 

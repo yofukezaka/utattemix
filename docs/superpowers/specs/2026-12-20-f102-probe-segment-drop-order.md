@@ -40,7 +40,7 @@
 
 ### 変えないもの
 
-- 変更は `crates/vox-engine/src/test_support.rs` に収める (合意要件 3)。 `test_support` は `crates/vox-engine/src/lib.rs` 16〜17 行で `#[cfg(test)]` のモジュールである。 合意要件 3 の「テストの補助コード」は、このファイルを指すと読む
+- コードの変更は `crates/vox-engine/src/test_support.rs` に収める (合意要件 3)。 `test_support` は `crates/vox-engine/src/lib.rs` 16〜17 行で `#[cfg(test)]` のモジュールである。 合意要件 3 の「テストの補助コード」は、このファイルを指すと読む
 - `#[cfg(test)]` でない製品のコード (`crates/vox-engine/src/reclaim.rs` の回収スレッドなど) を変えない (合意要件 3)
 - s10 の本体 (`crates/vox-engine/src/engine/segment_list_tests.rs` 255〜294 行。 288 行で ID を待ち、289 行でスレッドを、290〜293 行で名前を確かめる) を変えない (合意要件 2)
 - ほかのテストのファイルを変えず、既存のテストの期待値を変えない。 解放の前に置き場が `None` であることを確かめる既存のアサート (`live_switch_tests.rs` 481・485・534 行の名前、`segment_list_tests.rs` 284 行の ID) は、どれも解放の前の確認なので、順序を変えても成り立つ
@@ -58,10 +58,10 @@
 | ID | 確かめること | 境界の位置 | 対応する合意要件 |
 | --- | --- | --- | --- |
 | P1 | 名前の置き場があるとき、`ProbeSegment` の解放で名前の記録が ID の記録より先に終わる。 ID の置き場が `Some` になった時点で、名前の置き場に、解放したスレッドの名前が入っている。 直す前の順序 (ID を先に書く) では失敗する。 名前の置き場がないときは、今と同じく ID だけを記録する | 名前の置き場があるとき (`probe_segment`) とないとき (`probe_track`。 ID だけを記録する) | 1 |
-| P2 | ロックが poisoned でも、`ProbeSegment` の解放が panic せず、今と同じく記録を書く | なし | 1 |
+| P2 | ID のロックと名前のロックのどちらが poisoned でも (両方でも)、`ProbeSegment` の解放が panic せず、poisoned でないときと同じく記録を書く | なし | 1 |
 | P3 | `ProbeSegment` の解放のコメントが、名前を記録してから ID を記録することと、ID が記録された時点で名前の記録が終わっていること (片方向) を示し、名前の置き場がない場合と名前のないスレッドで解放された場合にも食い違わない | なし | 1 |
 | P4 | s10 の本体 (`segment_list_tests.rs` 255〜294 行) が変わっていない | なし | 2 |
-| P5 | 本 feature の変更が `crates/vox-engine/src/test_support.rs` に収まり、`#[cfg(test)]` でない製品のコードと、ほかのテストのファイルを変えていない。 既存のテストの期待値が変わっていない | なし | 3 |
+| P5 | 本 feature のコードの変更 (実装計画 `docs/superpowers/plans/` と判断記録 `docs/thoughts/` を除く) が `crates/vox-engine/src/test_support.rs` に収まり、`#[cfg(test)]` でない製品のコードと、ほかのテストのファイルを変えていない。 既存のテストの期待値が変わっていない | なし | 3 |
 | P6 | 直した後に `cargo test --workspace` が通る | なし | 4 |
 | P7 | s10 をほかのテストと並列に走らせる実行を繰り返して、s10 が 1 回も失敗しない | なし | 4 |
 
