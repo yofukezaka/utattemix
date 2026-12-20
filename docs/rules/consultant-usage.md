@@ -5,7 +5,7 @@ description: 相談役 consultant の使い方の正本。 いつ相談するか
 
 ## 目的と対象
 
-本 doc は、判断に迷った場面でオーケストレーターが相談役のサブエージェントに相談するときの扱いの正本である。 相談するのは、本 doc が定める場面 (`## 執筆方針の相談`、`## 設計ステージのエスカレーション`、`## 実装ステージのエスカレーション`、`## implementer の行き詰まり`、`## code-reviewer の判定不能`) である。
+本 doc は、規約が定める場面でオーケストレーターが相談役のサブエージェントに相談するときの扱いの正本である。 相談するのは、本 doc が定める場面 (`## 執筆方針の相談`、`## 設計ステージのエスカレーション`、`## 実装ステージのエスカレーション`、`## implementer の行き詰まり`、`## code-reviewer の判定不能`) である。
 
 - 相談役は [consultant](../../.claude/agents/consultant.md) (`fable` / `high`) と [consultant-fallback](../../.claude/agents/consultant-fallback.md) (`opus` / `xhigh`) の 2 つである。 2 つは役割とツール (`Read` / `Glob` / `Grep` だけ) が同じで、`model` と `effort` が異なる
 - consultant-fallback は、consultant の dispatch が失敗したときだけ使う予備の定義である (`## dispatch の失敗`)
@@ -83,11 +83,21 @@ consultant と consultant-fallback の `model` と `effort` は、ほかのサ�
 
 ## code-reviewer の判定不能
 
-- リポジトリと dispatch プロンプトの材料を調べても、判定や指摘の深刻度を決められないとき (判定の根拠の文書どうしが矛盾し、一次資料でどちらが正しいか決まらないなど) は、決められない点と、矛盾する文書 (ファイルパスと箇所) をオーケストレーターに報告する
-- オーケストレーターは consultant に相談し、推奨案と理由を `SendMessage` で同じ `code-reviewer` に渡す。 `code-reviewer` はそれを踏まえて判定する
-- 相談は `code-reviewer` の 1 dispatch あたり最大 1 回とする (数える単位は `## 相談の数え方` のとおりで、`SendMessage` で再開しても数は元に戻らない)。 推奨案が一次資料と食い違うときは、追加の相談をせず、一次資料に基づいて判定する
-- 相談した後も決められないとき、または consultant と consultant-fallback の dispatch がどちらも失敗したときは、オーケストレーターは人間に質問する (`## 人間への質問`)
-- dispatch プロンプトの情報不足で判定できないときは、判定できないことと不足する情報を報告する。 この場合はオーケストレーターに consultant への相談を求めない
+- `code-reviewer` は、判定の代わりに次の 3 種類の報告を返すとき、報告の先頭行を目印の語だけにする。 1 つの報告に付ける目印は 1 つとし、判定を返すときは目印を付けない
+  - `NEEDS_CONSULT`: リポジトリと dispatch プロンプトの材料を調べても、判定や指摘の深刻度を決められず (判定の根拠の文書どうしが矛盾し、一次資料でどちらが正しいか決まらないなど)、相談を求める。 先頭行に続けて、決められない点と、矛盾する文書 (ファイルパスと箇所) を書く
+  - `UNDECIDABLE`: 相談の結果 (推奨案と理由) を受け取った後も決められない。 先頭行に続けて、決められない点を書く
+  - `NEEDS_CONTEXT`: dispatch プロンプトの情報が足りず判定できない。 先頭行に続けて、判定できないことと、足りない情報を書く
+- `NEEDS_CONSULT` と `NEEDS_CONTEXT` の両方の条件に当たるときは `NEEDS_CONTEXT` を返す。 情報を補った後もなお決められなければ `NEEDS_CONSULT` を返す
+- 3 つの目印は通常の判定の出力とは別の報告である。 判定の中で一部の項目を確かめられなかったと書く報告 (task reviewer の「⚠️ Cannot verify from diff」を含む判定など) は判定であり、目印を付けない。 `NEEDS_CONTEXT` は、判定そのものを返せないときに限る
+- 相談の結果を受け取った後は `NEEDS_CONSULT` を返さない。 決められなければ `UNDECIDABLE` を返す
+- 推奨案が一次資料と食い違うときは、追加の相談も目印の報告もせず、一次資料に基づいて判定する
+- オーケストレーターは、目印の報告を次のとおり扱う
+  - `NEEDS_CONSULT`: consultant に相談し、推奨案と理由を `SendMessage` で同じ `code-reviewer` に渡す。 `code-reviewer` はそれを踏まえて判定する。 consultant の dispatch が失敗したときは consultant-fallback に回し (`## dispatch の失敗`)、どちらも失敗したときは人間に質問する (`## 人間への質問`)
+  - `UNDECIDABLE`: 人間に質問する。 `## 人間への質問` の「`code-reviewer` の相談の後も判定を決められない場合」に当たり、報告は `## エスカレーションの報告` の書式に従う
+  - `NEEDS_CONTEXT`: consultant に相談せずに、足りない情報を補って `code-reviewer` を dispatch し直す。 相談の回数は `## 相談の数え方` で数え、`NEEDS_CONTEXT` は相談の回数に数えない。 `NEEDS_CONSULT` の相談の後に `NEEDS_CONTEXT` を受けたときは、`SendMessage` で同じ `code-reviewer` に情報を補う。 新しい `Agent` で起動し直すと、相談の数が元に戻るためである。 相談の前に受けたときの dispatch し直す手段は限定しない
+- 先頭行が目印でなく、判定も返していない報告を受けたときは、`SendMessage` で同じ `code-reviewer` に、判定か 3 つの目印のどれかで返し直させる。 これは相談の回数に数えない
+- 相談は `code-reviewer` の 1 dispatch あたり最大 1 回とする (数える単位は `## 相談の数え方` のとおりで、`SendMessage` で再開しても数は元に戻らない)
+- 目印の報告はレビューの完了ではない。 判定が返るまで、レビューの対象 (タスクやブランチ) はレビュー済みにならない。 目印の報告は、[workflow-2-implementation-stage.md](workflow-2-implementation-stage.md) の手順 3 の修正ループのラウンドを消費せず、同 doc の `## エスカレーション` のレビューの失敗にも数えない
 
 ## 人間への質問
 

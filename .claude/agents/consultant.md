@@ -1,6 +1,6 @@
 ---
 name: consultant
-description: 判断に迷った場面で、渡された材料と根拠のファイルを読み、推奨案と理由 (執筆方針の相談では執筆方針) を返す相談役。 オーケストレーターだけが dispatch する。 自動委譲で選ばないこと
+description: consultant-usage.md が定める場面で、渡された材料と根拠のファイルを読み、推奨案と理由 (執筆方針の相談では執筆方針) を返す相談役。 オーケストレーターだけが dispatch する。 自動委譲で選ばないこと
 tools: Read, Glob, Grep
 model: fable
 effort: high
