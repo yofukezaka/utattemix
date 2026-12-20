@@ -71,6 +71,7 @@ superpowers のスキルが `general-purpose` を dispatch するよう指示し
      - 実装用の worktree を ExitWorktree で削除し、main のチェックアウトに戻る。 ユーザーに確認せず削除してよい条件は、この下の箇条に定める
      - main に戻ってから、`git branch -D <改名したブランチ>` で改名したローカルブランチを消す。 手順 7 までプッシュしないため、この時点でリモートにブランチはなく、リモートのブランチは削除しない
      - `## 対象 Issue の決定` の未付与経路のうち feature doc を修正する経路 (doc 修正専用の worktree、`spec-writer` による修正、PR のマージ、要件レビューゲートの観点 2・3 を加えた仕様レビューゲート) で修正する
+       - `spec-writer` に渡すものは、[spec-writer.md](../../.claude/agents/spec-writer.md) の `## 入力` の差し戻しの修正の段落のとおりとし、本規約には書き写さない
    - 修正が合意要件そのものに及ぶ場合は、[workflow-1-design-stage.md](workflow-1-design-stage.md) の `## エスカレーション` の合意要件の再確認に従う
    - 差し戻しの修正を終えて `approved` が付き直した後は、ユーザーの実装指示を待たずに手順 1 からやり直す。 実装指示は差し戻しの前に受けているため、未付与経路の表の「実装指示待ち」は、差し戻した経路には適用しない
    - 差し戻しで実装用の worktree を削除するときは、次の 2 つを両方満たせば、ユーザーに確認せず、ExitWorktree の `action: "remove"` に `discard_changes: true` を付けて実行してよい。 どちらかを満たさなければユーザーに確認する。 この条件は差し戻しの削除だけに使い、手順 9 の削除条件とは別とする
@@ -79,11 +80,15 @@ superpowers のスキルが `general-purpose` を dispatch するよう指示し
    - 実装計画のテストは、期待値を literal で書き本番コードの関数で計算しないこと、境界を持つ振る舞いは境界の両側の値で確かめることを満たす。 本番コードは、テストの対象であるクレートのコード (`#[cfg(test)]` のモジュールと `tests/` 配下を除く) を指す。 境界の定義は [design-depth.md](design-depth.md) を参照する
 3. 実装: superpowers:subagent-driven-development に従い、各実装タスクをサブエージェントに委譲。 互いに独立なタスクは superpowers:dispatching-parallel-agents で並列実行してよい
    - 実装タスクの dispatch は `subagent_type: implementer` を使う。 最終ブランチレビュー後の修正 dispatch も同じ `implementer` を使う
+   - `implementer` の dispatch プロンプトには、次の 2 つを書く。 最終ブランチレビュー後の修正 dispatch にも書く。 `escalation-implementer` の dispatch には書かない。 行き詰まりの定義と相談の上限は、プロンプトにも本規約にも書き写さず、[implementer.md](../../.claude/agents/implementer.md) と [consultant-usage.md](consultant-usage.md) の `## implementer の行き詰まり` を参照させる
+     - 行き詰まったときは、`NEEDS_CONSULT` を報告の状態として使うこと。 `NEEDS_CONSULT` は、superpowers のテンプレートの 4 つの状態 (`DONE` / `DONE_WITH_CONCERNS` / `BLOCKED` / `NEEDS_CONTEXT`) と並ぶ 5 つ目の状態である
+     - 報告ファイルを使う場合も、短い応答の先頭行を `NEEDS_CONSULT` の語だけにすること。 `Status:` の行の中には書かない。 続けて、`## implementer の行き詰まり` が定める 5 項目を短い応答に書くこと。 この定めは、テンプレートの短い応答の行数の指示より優先すること。 報告ファイルを使わない dispatch でも、報告の先頭行は `NEEDS_CONSULT` の語だけにすること
    - 修正ループ round 4-5 の fresh implementer は `subagent_type: escalation-implementer` を使う
    - subagent-driven-development の task reviewer と scoped re-review は `subagent_type: code-reviewer` を使う。 これらの dispatch は本手順の実行中に発生するため手順 5 ではなくここに従う。 ただし実装タスクが 1 件の場合は手順 5 の規定に従い、タスクレビューの dispatch に手順 5 の観点を含める
+   - 手順 3 で `code-reviewer` を dispatch するプロンプト (実装タスクが 1 件のときの、手順 5 の観点を含めたタスクレビューを含む) には、判定を決められないときなどは、判定の代わりに [code-reviewer.md](../../.claude/agents/code-reviewer.md) が定める目印 (`NEEDS_CONSULT` / `UNDECIDABLE` / `NEEDS_CONTEXT`) を先頭行にした報告を返してよいことを書く。 この報告は、superpowers のテンプレートが応答の先頭で求める判定の書式に代わる。 目印の意味と続けて書く項目は、プロンプトに書き写さず、code-reviewer.md を参照させる
    - superpowers のスキルが `general-purpose` を dispatch するよう指示している箇所は、上記の `subagent_type` に読み替える
    - `implementer` から `NEEDS_CONSULT` の行き詰まりの報告を受けたときは、[consultant-usage.md](consultant-usage.md) の `## implementer の行き詰まり` に従い、consultant に相談して推奨案を `SendMessage` で同じ `implementer` に返す。 `NEEDS_CONSULT` は `BLOCKED` とは別の報告であり、`## エスカレーション` には直接入らない。 `escalation-implementer` には相談させない (同 doc の `## escalation-implementer`)
-   - `code-reviewer` (task reviewer / scoped re-review) から判定不能の報告を受けたときは、[consultant-usage.md](consultant-usage.md) の `## code-reviewer の判定不能` に従い、consultant に相談して推奨案を `SendMessage` で同じ `code-reviewer` に渡す
+   - `code-reviewer` (task reviewer / scoped re-review) から目印 (`NEEDS_CONSULT` / `UNDECIDABLE` / `NEEDS_CONTEXT`) の報告を受けたときは、[consultant-usage.md](consultant-usage.md) の `## code-reviewer の判定不能` に従い、目印で扱いを分ける。 `NEEDS_CONSULT` は consultant に相談して推奨案を `SendMessage` で同じ `code-reviewer` に渡し、`UNDECIDABLE` は人間に質問し、`NEEDS_CONTEXT` は consultant に相談せず足りない情報を補う。 `NEEDS_CONSULT` の相談の後に `NEEDS_CONTEXT` を受けたときは、新しい `Agent` で起動し直さず、`SendMessage` で同じ `code-reviewer` に補う。 先頭行が目印でなく判定も返していない報告は、`SendMessage` で返し直させる。 目印の報告はレビューの完了ではなく、手順 3 の修正ループのラウンドを消費せず、`## エスカレーション` のレビューの失敗にも数えない。 一部の項目を確かめられなかったと書く判定は判定であり、目印の報告ではない
    - サブエージェントは superpowers:test-driven-development を厳守し、ユニットテストから書く。 RED と認める条件、スタブ、変異による確認と、完了報告に貼る出力は [implementer.md](../../.claude/agents/implementer.md) と [escalation-implementer.md](../../.claude/agents/escalation-implementer.md) の `## 守ること` と `## 完了報告` に従う
    - タスク完了ごとに `gh issue edit` で Issue のチェックボックスを処理済みにする
 4. 完了検証: superpowers:verification-before-completion を実行。 下記の検査をローカルですべて通す。 コマンド出力結果が正常なことを確認せず完了と判断しない
@@ -98,8 +103,9 @@ superpowers のスキルが `general-purpose` を dispatch するよう指示し
    - コードレビューの観点に、テストの期待値が literal であることと、境界を持つ振る舞いを境界の両側の値で確かめていることを加える。 実装タスクが 1 件の場合のタスクレビューは、次項の定めにより本手順の観点を含むため、この 2 点も含める
    - 実装計画の実装タスク (ファイルを変更する `### Task N`。検証のみのタスクは数えない) が 1 件だけの場合、そのタスクレビューと最終ブランチレビューは同じ diff を対象とするため 1 回にまとめる。 タスクレビューの dispatch に本手順の観点 (feature doc / design doc の `## 合意要件` / Issue との整合) を含め、最終ブランチレビューは実行しない。 このタスクレビューを本手順のレビューと見なし、requesting-code-review の `code-reviewer` も別途 dispatch しない。 これは superpowers:subagent-driven-development の定めを意図的に上書きするものである
    - requesting-code-review の code-reviewer と、subagent-driven-development の最終ブランチレビューは `subagent_type: code-reviewer` を使う
+   - 手順 5 で `code-reviewer` を dispatch するプロンプト (requesting-code-review の code-reviewer と最終ブランチレビュー。 実装タスクが 1 件のときのまとめたタスクレビューを含む) にも、手順 3 と同じく、判定の代わりに [code-reviewer.md](../../.claude/agents/code-reviewer.md) が定める目印 (`NEEDS_CONSULT` / `UNDECIDABLE` / `NEEDS_CONTEXT`) を先頭行にした報告を返してよいことを書く。 この報告は、superpowers のテンプレートが応答の先頭で求める判定の書式に代わる。 目印の意味と続けて書く項目は書き写さず、code-reviewer.md を参照させる
    - superpowers のスキルが `general-purpose` を dispatch するよう指示している箇所は `code-reviewer` に読み替える
-   - `code-reviewer` から判定不能の報告を受けたときは、[consultant-usage.md](consultant-usage.md) の `## code-reviewer の判定不能` に従い、consultant に相談して推奨案を `SendMessage` で同じ `code-reviewer` に渡す
+   - `code-reviewer` から目印 (`NEEDS_CONSULT` / `UNDECIDABLE` / `NEEDS_CONTEXT`) の報告を受けたときは、[consultant-usage.md](consultant-usage.md) の `## code-reviewer の判定不能` に従い、目印で扱いを分ける。 `NEEDS_CONSULT` は consultant に相談して推奨案を `SendMessage` で同じ `code-reviewer` に渡し、`UNDECIDABLE` は人間に質問し、`NEEDS_CONTEXT` は consultant に相談せず足りない情報を補う。 `NEEDS_CONSULT` の相談の後に `NEEDS_CONTEXT` を受けたときは、新しい `Agent` で起動し直さず、`SendMessage` で同じ `code-reviewer` に補う。 先頭行が目印でなく判定も返していない報告は、`SendMessage` で返し直させる。 目印の報告はレビューの完了ではなく、手順 3 の修正ループのラウンドを消費せず、`## エスカレーション` のレビューの失敗にも数えない。 一部の項目を確かめられなかったと書く判定は判定であり、目印の報告ではない
 6. レビュー対応: superpowers:receiving-code-review で指摘を評価。 Critical / Important が残っていれば手順 3 に戻る
 7. PR 作成: `## コミットとプッシュの実施主体` に従ってすべての変更がコミット済みであることを `git status --porcelain` で確認し、プッシュして `gh pr create` する。本文に `Closes #<番号>` を含める
 8. マージ: `gh pr checks --watch` で CI 通過を確認 → PR の diff を最終検証 → 問題なければ `gh pr merge <PR 番号> --squash` を `--delete-branch` なしで実行 → `gh pr view <PR 番号> --json state` で `MERGED` を確認 → リモートの head ブランチを `gh api -X DELETE repos/<owner>/<repo>/git/refs/heads/<branch>` で削除
