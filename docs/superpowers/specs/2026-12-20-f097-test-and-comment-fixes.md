@@ -69,7 +69,7 @@
 - 製品のコードを変えない (合意要件 7)。 変えてよいのは、テストのファイル (`*_tests.rs`、`crates/vox-app/src/app_tests/`、`crates/vox-core/tests/`) と、製品のファイルの中の `#[cfg(test)]` のテストのモジュール (`instance_lock.rs`・`fs_ops.rs` のテスト) だけとする
 - 既存のテストの期待値 (literal) を変えない (合意要件 7)。 足すのはアサートと、確かめる種類だけで、今あるアサートの期待値は変えない。 #184 で飛ばし方を失敗に変えるのは、期待値の変更ではない
 - ユーザーから見える挙動を変えない (合意要件 15)。 製品のコードを変えないことで満たす
-- f098・f099 が触る製品のコード (`crates/vox-core/src/dev/shift_vocal.rs`、`crates/vox-core/src/peaks.rs`、`crates/vox-app/src/timeline.rs`) と、そのテスト (`timeline_tests.rs`、`peaks_tests.rs`) を触らない
+- f098・f099 が触る製品のコード (`crates/vox-core/src/dev/shift_vocal.rs`、`crates/vox-core/src/peaks.rs`、`crates/vox-app/src/timeline.rs`) と、そのテスト (`timeline_tests.rs`、`peaks_tests.rs`) を触らない。 本 feature が r13 を直す `crates/vox-core/tests/shift_vocal.rs` は、f098 が既存のテストとして走らせるだけで変更しないので、衝突しない
 
 ## 検証項目
 

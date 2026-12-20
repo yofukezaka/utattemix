@@ -45,7 +45,7 @@
 - f098 と f099 は、どちらも `crates/vox-app/src/timeline.rs` (f098 は `fill_empty_columns` のコメント、f099 は `waveform_columns_counted` の段 5 の経路の、表示の幅が 1 px のときの読み方) を触りうる。 処理の上での依存はなく、起きうるのはテキストの衝突だけで、後からマージする側が取り込んで解く。 f099 が `fill_empty_columns` の処理やコメントに手を入れた場合も、後からマージする側が両方の内容を合わせる
 - f099 は、読み取りの上限の「表示の列 1 つあたり」の列の数を、表示の中の列の数 (⌈表示の幅⌉) と読む。 整数の幅では f085 の R1・R2 のテストの数え方 (`width_px` で割る) と同じ値になり、R1・R2 は幅 1000 px で確かめているので、それらの期待値を変えない。 詳細は f099 の feature doc の `### 上限` と `### 既存のテスト` に書く
 - f098 で `select_zoomed_source` の戻り値は変わらないので、f099 の論証 (f099 の feature doc の `### 上限と見た目の両立 (根拠)`) は、f098 の前後のどちらでも成り立つ
-- f097 は、f098・f099 が触る製品のコードとそのテストを触らない
+- f097 は、f098・f099 が変更するファイル (`crates/vox-core/src/dev/shift_vocal.rs`、`crates/vox-core/src/peaks.rs`、`crates/vox-app/src/timeline.rs`、`timeline_tests.rs`、`peaks_tests.rs`) を変更しない。 f097 が r13 を直す `crates/vox-core/tests/shift_vocal.rs` は、f098 が既存のテストとして走らせるだけで変更しないので、衝突しない
 
 ### 記録だけの合意要件 (合意要件 13・14)
 
