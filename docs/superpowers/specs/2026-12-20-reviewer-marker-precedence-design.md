@@ -32,7 +32,7 @@
 - consultant-usage.md の `## code-reviewer の判定不能` と code-reviewer.md の `## 守ること` の「情報を補った後もなお決められなければ `NEEDS_CONSULT` を返す」に、相談の結果を受け取った後に情報を補った場合は、なお決められなければ `UNDECIDABLE` を返すことを加える
 - 加えた後の 2 ファイルは、次の 3 つが読み取れるようにする
   - 相談の結果を受け取る前に情報を補い、なお決められない場合は `NEEDS_CONSULT` を返す
-  - 相談の結果を受け取った後に情報を補い、なお決められない場合は `UNDECIDABLE` を返す
+  - 相談の結果を受け取った後に情報を補い、足りない情報がなくなったうえでなお決められない場合は `UNDECIDABLE` を返す。 補った後もなお情報が足りない場合 (相談の結果を受け取った後に `UNDECIDABLE` と `NEEDS_CONTEXT` の両方の条件に当たる場合) は、この文の対象に含めない。 その場合の優先と `NEEDS_CONTEXT` の回数の上限は、`## 範囲外` のとおり本件では定めず、加える文の文言でも決めない
   - 情報を補って決められた場合は、相談の前後を問わず、目印を付けずに判定を返す
 - 「情報を補った後もなお決められなければ `NEEDS_CONSULT` を返す」の文は、その文だけを読んでも、相談の結果を受け取る前に限ると読めるようにする。 そのため、`UNDECIDABLE` を返すことを加える文の位置にかかわらず、この文そのものに、相談の結果を受け取る前に限ることを示す語を入れる
 - 「相談の結果を受け取った後」かどうかは、相談の数を数える単位 (consultant-usage.md の `## 相談の数え方`。 `Agent` で起動してから最終の完了報告を返すまでの 1 体) の中で、その `code-reviewer` が相談の結果を受け取ったかで決まる。 相談の前に `NEEDS_CONTEXT` を受け、新しい `Agent` で起動し直した場合 (consultant-usage.md は相談の前の dispatch し直す手段を限定しない) は、相談の前の側に入る。 これは既存の定め (相談の数え方、相談の後の `NEEDS_CONTEXT` は `SendMessage` で同じ `code-reviewer` に補うこと) から導ける読み方であり、新しい規則ではない
@@ -58,7 +58,7 @@
 
 - 目印の意味とオーケストレーターの扱いの中身、相談の上限 (`code-reviewer` の 1 dispatch あたり 1 回を含む) と相談の場面 (consultant-usage.md の `## 目的と対象` が挙げる 5 つ) の変更 (合意要件 3)
 - 手順 3・手順 5 の dispatch プロンプトに目印を書く箇条と、`implementer` の `NEEDS_CONSULT` の箇条の変更 (合意要件 3)
-- 本件で規則を足さないもの。 次の 2 つは今の規約に定めがなく、本件では足さない
+- 本件で規則を足さないもの。 次の 2 つは今の規約に定めがなく、本件では足さない。 合意要件 1 で加える文の文言でも、定めないまま残す
   - 相談の結果を受け取った後に、`UNDECIDABLE` と `NEEDS_CONTEXT` の両方の条件に当たるときの優先
   - `NEEDS_CONTEXT` の回数の上限
 - 合意要件が挙げていないファイルの変更: `.claude/agents/implementer.md`、`.claude/agents/escalation-implementer.md`、`.claude/agents/spec-reviewer.md`、`.claude/agents/spec-writer.md`、`.claude/agents/consultant.md`、`.claude/agents/consultant-fallback.md`、`docs/rules/workflow-1-design-stage.md`、`docs/rules/subagent-dispatch.md`、`CLAUDE.md`
