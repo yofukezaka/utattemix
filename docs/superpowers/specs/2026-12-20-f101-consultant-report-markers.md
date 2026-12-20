@@ -47,11 +47,12 @@
   - 要件レビューゲートの観点 2・3 (workflow-1 の `### 要件レビューゲート: design doc / feature doc (手順 4)`)
 - 根拠: 差し戻しの修正は、workflow-2 の手順 2 の差し戻しの箇条 (73 行) のとおり、未付与経路で「要件レビューゲートの観点 2・3 を加えた仕様レビューゲート」に通る
 - この経路を使うのは、差し戻しの最初の修正の依頼だけとする。 その修正の後の仕様レビューゲートが `CHANGES_REQUESTED` を返したときの反映は、既存の仕様レビューゲートの指摘の反映の経路で自己検証する。 修正が合意要件そのものに及び、design doc の `## 合意要件` を再転記する依頼は、既存の合意要件の再転記の経路 (要件レビューゲートの観点 1〜7) で自己検証する
-- 差し戻しの dispatch で渡すものは spec-writer.md の `## 入力` に書く (正本)。 workflow-2 の手順 2 の差し戻しの箇条は、spec-writer.md の `## 入力` を参照し、渡すものを書き写さない。 渡すものは次の 4 つとする
+- 差し戻しの dispatch で渡すものは spec-writer.md の `## 入力` に書く (正本)。 workflow-2 の手順 2 の差し戻しの箇条は、spec-writer.md の `## 入力` を参照し、渡すものを書き写さない。 渡すものは次の 3 つとする
   - 差し戻しの修正であることと、(A)〜(D) に関わると分かった項目とその理由
   - worktree 内の、修正する feature doc の絶対パス (workflow-2 の `## 対象 Issue の決定` の未付与経路の共通事項のとおり)
   - worktree 内の、design doc と、その design doc の全 feature doc の絶対パス (要件レビューゲートの観点 2・3 で比べるため。 workflow-1 の `### dispatch の方法` の比較対象と同じ範囲)
-  - consultant の執筆方針は渡さないこと。 consultant-usage.md の `## 執筆方針の相談` は、実装ステージの未付与経路での feature doc の修正では相談しないと定めるためである
+- consultant の執筆方針は渡さない (consultant-usage.md の `## 執筆方針の相談` が、未付与経路での feature doc の修正では相談しないと定めるため)
+- spec-writer.md の `## 入力` の差し戻しの段落に、変更してよい範囲の限定として次を書く: (A)〜(D) に関わると分かった項目を解消するのに要る箇所のほかは変更しない。 要る箇所とは、その項目を含む `## 実装計画で決めること` の項目と、それに対応する実装範囲の節と検証項目である
 
 ### code-reviewer の報告の目印
 
@@ -59,7 +60,8 @@
   - `NEEDS_CONSULT`: リポジトリと dispatch プロンプトの材料を調べても、判定や指摘の深刻度を決められず、相談を求める。 先頭行に続けて、決められない点と、矛盾する文書 (ファイルパスと箇所) を書く
   - `UNDECIDABLE`: 相談の結果 (推奨案と理由) を受け取った後も決められない。 先頭行に続けて、決められない点を書く
   - `NEEDS_CONTEXT`: dispatch プロンプトの情報が足りず判定できない。 先頭行に続けて、判定できないことと、足りない情報を書く
-- この 3 つは通常の判定の出力とは別の報告である。 判定の中で一部の項目を確かめられなかったと書く報告は判定であり、目印を付けない。 `NEEDS_CONTEXT` は、判定そのものを返せないときに限る
+- `NEEDS_CONSULT` と `NEEDS_CONTEXT` の両方の条件に当たるときは `NEEDS_CONTEXT` を返す。 情報を補った後もなお決められなければ `NEEDS_CONSULT` を返す
+- この 3 つは通常の判定の出力とは別の報告である。 判定の中で一部の項目を確かめられなかったと書く報告は判定であり、目印を付けない。 `NEEDS_CONTEXT` は、判定そのものを返せないときに限る。 この境目は consultant-usage.md の `## code-reviewer の判定不能` と code-reviewer.md に書く
 - 相談の結果を受け取った後は `NEEDS_CONSULT` を返さない。 決められなければ `UNDECIDABLE` を返す
 - 推奨案が一次資料と食い違うときは、今のとおり、目印を返さず一次資料に基づいて判定する
 - 3 つの目印の定義の正本は consultant-usage.md の `## code-reviewer の判定不能` に置く。 code-reviewer.md は、自分の定義だけで目印を返せるように同じ目印と続けて書く項目を持ち、「本ファイルは独自の判定を持たない」を保つ
@@ -71,12 +73,12 @@
 - consultant-usage.md の `## code-reviewer の判定不能` に、目印ごとの扱いを定める
   - `NEEDS_CONSULT`: 今の定めのとおり consultant に相談し、推奨案と理由を `SendMessage` で同じ `code-reviewer` に渡す。 consultant と consultant-fallback の dispatch がどちらも失敗したときは、今のとおり人間に質問する (`## 人間への質問`)
   - `UNDECIDABLE`: 人間に質問する。 これは `## 人間への質問` の「`code-reviewer` の相談の後も判定を決められない場合」に当たり、報告は `## エスカレーションの報告` の書式に従う。 `## 人間への質問` に場合を足さない
-  - `NEEDS_CONTEXT`: consultant に相談せずに、足りない情報を補って `code-reviewer` を dispatch し直す。 dispatch し直す手段は限定しない。 相談の回数は `## 相談の数え方` で数え、`NEEDS_CONTEXT` は相談の回数に数えない
+  - `NEEDS_CONTEXT`: consultant に相談せずに、足りない情報を補って `code-reviewer` を dispatch し直す。 相談の回数は `## 相談の数え方` で数え、`NEEDS_CONTEXT` は相談の回数に数えない。 `NEEDS_CONSULT` の相談の後に `NEEDS_CONTEXT` を受けたときは、`SendMessage` で同じ `code-reviewer` に情報を補う (新しい `Agent` で起動し直さない。 相談の数を元に戻さないため)。 相談の前に受けたときの dispatch し直す手段は限定しない
+- 先頭行が目印でなく、判定も返していない報告を受けたときは、`SendMessage` で同じ `code-reviewer` に、判定か 3 つの目印のどれかで返し直させる。 これは相談の回数に数えない
 - 相談の上限 (`code-reviewer` の 1 dispatch あたり 1 回) は変えない
-- 目印の報告はレビューの完了ではない。 判定が返るまで、レビューの対象 (タスクやブランチ) はレビュー済みにならない
-- 目印のない判定不能の報告の扱いは定めない
+- 目印の報告はレビューの完了ではない。 判定が返るまで、レビューの対象 (タスクやブランチ) はレビュー済みにならない。 目印の報告は、手順 3 の修正ループのラウンドを消費せず、workflow-2 の `## エスカレーション` のレビューの失敗にも数えない
 - workflow-2 の手順 3 の判定不能の箇条 (86 行) と手順 5 の判定不能の箇条 (102 行) は、3 つの目印で扱いを分ける形に直す。 どちらも consultant-usage.md の `## code-reviewer の判定不能` を参照し、2 か所で食い違う定めを持たない
-- `code-reviewer` の `NEEDS_CONTEXT` は、呼び出しが成功して報告が返った場合であり、subagent-dispatch.md の dispatch の失敗に当たらない。 subagent-dispatch.md は変えない
+- `code-reviewer` の `NEEDS_CONTEXT` は、呼び出しが成功して報告が返った場合であり、subagent-dispatch.md の dispatch の失敗に当たらない。 subagent-dispatch.md の `## 対象とする失敗` の `NEEDS_CONTEXT` の文 (superpowers のスキルの手順に従って処理する) にも当たるが、扱い (足りない情報を補って dispatch し直す) が一致するため subagent-dispatch.md は変えない
 
 ### code-reviewer の dispatch プロンプト
 
@@ -93,7 +95,7 @@
 - 先頭行は `NEEDS_CONSULT` の語だけとし、テンプレートの短い応答の状態の行 (`Status:`) の中に書かない。 報告ファイルを使わない dispatch でも同じとする
 - 報告ファイルを使う場合も、consultant-usage.md の `## implementer の行き詰まり` の定め (先頭行に続けて `状況`、`試したこと`、`根拠のファイルパス`、`選択肢`、`これまでの相談の回数` を書く) は短い応答に当てはまり、5 項目を短い応答に書く。 テンプレートの短い応答の行数の指示より、この定めを優先することがプロンプトから読める書き方にする。 根拠: オーケストレーターは報告から 4 つの材料を取り出して相談する (同節)。 テンプレートも `BLOCKED` / `NEEDS_CONTEXT` の詳細は最終の応答に書かせる
 - `NEEDS_CONSULT` は、テンプレートの 4 つの状態と並ぶ 5 つ目の報告の状態として選べる。 扱いは今のとおり `BLOCKED` とは別の報告であり、workflow-2 の `## エスカレーション` には直接入らない
-- 行き詰まりの定義と相談の上限は workflow-2 に書き写さず、プロンプトに書く内容も consultant-usage.md と implementer.md への参照にとどめる
+- 行き詰まりの定義と相談の上限は、workflow-2 にもプロンプトにも書き写さず、consultant-usage.md と implementer.md を参照させる。 本節の 2 つの指示と、テンプレートの行数の指示より優先する定めはプロンプトに書く
 
 ### 文面の修正
 
@@ -119,9 +121,9 @@
 | ID | 確かめること | 境界の位置 | 対応する合意要件 |
 | --- | --- | --- | --- |
 | V1 | spec-writer.md の `## 守ること` の自己検証の経路に workflow-2 の手順 2 の差し戻しの修正があり、観点が仕様レビューゲートの観点 (feature doc にかかわる範囲) と要件レビューゲートの観点 2・3 である。 その修正の後の仕様レビューゲートの `CHANGES_REQUESTED` の反映が既存の仕様レビューゲートの指摘の反映の経路に、合意要件の再転記が既存の再転記の経路 (観点 1〜7) になることが読み取れる | 差し戻しの最初の修正 (差し戻しの経路の観点) と、その後の仕様レビューゲートの指摘の反映 (既存の経路の観点)。 修正が合意要件に及ばない場合と、及んで再転記する場合 | 1 |
-| V2 | spec-writer.md の `## 入力` に差し戻しの修正で受け取るもの (差し戻しであることと (A)〜(D) に関わる項目とその理由、worktree 内の修正する feature doc の絶対パス、worktree 内の design doc とその全 feature doc の絶対パス、執筆方針を渡さないこと) があり、workflow-2 の手順 2 の差し戻しの箇条がそれを参照し、渡すものを別に定めていない | なし | 1 |
-| V3 | consultant-usage.md の `## code-reviewer の判定不能` と code-reviewer.md が、3 つの目印 (`NEEDS_CONSULT`、`UNDECIDABLE`、`NEEDS_CONTEXT`) を、判定の代わりに返す報告の先頭行の語として定め、目印ごとに続けて書く項目が合意要件 2 のとおり (`UNDECIDABLE` は決められない点だけ) で、1 つの報告に目印が 1 つで、判定を返すときは目印を付けないことが定まっている。 相談の結果を受け取った後は `NEEDS_CONSULT` を返さず `UNDECIDABLE` を返すこと、推奨案が一次資料と食い違うときは目印を返さず一次資料で判定することが定まっている。 code-reviewer.md が独自の判定を持たないことと、「返すのは判定と指摘のみ」が目印の報告と矛盾しないことを保つ | 判定を返す報告 (目印なし) と、判定の代わりに返す報告 (目印あり)。 相談の結果を受け取る前 (`NEEDS_CONSULT`) と後 (`UNDECIDABLE`) | 2 |
-| V4 | consultant-usage.md の `## code-reviewer の判定不能` が、`NEEDS_CONSULT` で consultant に相談して `SendMessage` で同じ `code-reviewer` に渡すこと、`UNDECIDABLE` で人間に質問すること (`## 人間への質問` の既存の場合に当たり、場合を足していない)、`NEEDS_CONTEXT` で相談せずに足りない情報を補って dispatch し直し、相談の回数に数えないことを定める。 `NEEDS_CONSULT` の相談で consultant と consultant-fallback の dispatch がどちらも失敗したら人間に質問することが残る。 目印の報告ではレビューが完了しないことが読み取れる。 workflow-2 の手順 3 と手順 5 の判定不能の箇条が、3 つの目印で扱いを分け、どちらも consultant-usage.md を参照し、独自の定めを持たない | 同じ dispatch で相談する前の報告 (`NEEDS_CONSULT` → 相談する) と、相談した後の報告 (`UNDECIDABLE` → 人間に質問する)。 `NEEDS_CONSULT` の相談の consultant の失敗 (consultant-fallback に回す) と consultant-fallback の失敗 (人間に質問する) | 3 |
+| V2 | spec-writer.md の `## 入力` に差し戻しの修正で受け取るもの (差し戻しであることと (A)〜(D) に関わる項目とその理由、worktree 内の修正する feature doc の絶対パス、worktree 内の design doc とその全 feature doc の絶対パス) と、(A)〜(D) に関わると分かった項目を解消するのに要る箇所 (その項目を含む `## 実装計画で決めること` の項目と、対応する実装範囲の節と検証項目) のほかは変更しないことがあり、workflow-2 の手順 2 の差し戻しの箇条がそれを参照し、渡すものを別に定めていない。 差し戻しの修正で consultant の執筆方針を渡さないことが定まっている | なし | 1 |
+| V3 | consultant-usage.md の `## code-reviewer の判定不能` と code-reviewer.md が、3 つの目印 (`NEEDS_CONSULT`、`UNDECIDABLE`、`NEEDS_CONTEXT`) を、判定の代わりに返す報告の先頭行の語として定め、目印ごとに続けて書く項目が合意要件 2 のとおり (`UNDECIDABLE` は決められない点だけ) で、1 つの報告に目印が 1 つで、判定を返すときは目印を付けないことが定まっている。 `NEEDS_CONSULT` と `NEEDS_CONTEXT` の両方に当たるときは `NEEDS_CONTEXT` を返し、情報を補った後もなお決められなければ `NEEDS_CONSULT` を返すことが定まっている。 一部の項目を確かめられなかった判定は目印を付けず、`NEEDS_CONTEXT` は判定そのものを返せないときに限ることが、consultant-usage.md と code-reviewer.md に定まっている。 相談の結果を受け取った後は `NEEDS_CONSULT` を返さず `UNDECIDABLE` を返すこと、推奨案が一次資料と食い違うときは目印を返さず一次資料で判定することが定まっている。 code-reviewer.md が独自の判定を持たないことと、「返すのは判定と指摘のみ」が目印の報告と矛盾しないことを保つ | 判定を返す報告 (目印なし) と、判定の代わりに返す報告 (目印あり)。 一部の項目を確かめられなかった判定 (目印なし) と、判定そのものを返せない報告 (`NEEDS_CONTEXT`)。 `NEEDS_CONSULT` と `NEEDS_CONTEXT` の両方に当たる報告 (`NEEDS_CONTEXT`)。 相談の結果を受け取る前 (`NEEDS_CONSULT`) と後 (`UNDECIDABLE`) | 2 |
+| V4 | consultant-usage.md の `## code-reviewer の判定不能` が、`NEEDS_CONSULT` で consultant に相談して `SendMessage` で同じ `code-reviewer` に渡すこと、`UNDECIDABLE` で人間に質問すること (`## 人間への質問` の既存の場合に当たり、場合を足していない)、`NEEDS_CONTEXT` で相談せずに足りない情報を補って dispatch し直し、相談の回数に数えないことを定める。 相談の後に `NEEDS_CONTEXT` を受けたときは `SendMessage` で同じ `code-reviewer` に情報を補うことを定める。 先頭行が目印でなく判定も返していない報告を受けたときは、`SendMessage` で同じ `code-reviewer` に判定か 3 つの目印のどれかで返し直させ、相談の回数に数えないことを定める。 `NEEDS_CONSULT` の相談で consultant と consultant-fallback の dispatch がどちらも失敗したら人間に質問することが残る。 目印の報告ではレビューが完了せず、目印の報告が修正ループのラウンドを消費せず、`## エスカレーション` のレビューの失敗にも数えないことが読み取れる。 workflow-2 の手順 3 と手順 5 の判定不能の箇条が、3 つの目印で扱いを分け、どちらも consultant-usage.md を参照し、独自の定めを持たない | 同じ dispatch で相談する前の報告 (`NEEDS_CONSULT` → 相談する) と、相談した後の報告 (`UNDECIDABLE` → 人間に質問する)。 `NEEDS_CONSULT` の相談の consultant の失敗 (consultant-fallback に回す) と consultant-fallback の失敗 (人間に質問する)。 相談の前の `NEEDS_CONTEXT` (手段を限定しない) と、相談の後の `NEEDS_CONTEXT` (`SendMessage` で同じ `code-reviewer` に補う) | 3 |
 | V5 | workflow-2 の手順 3 と手順 5 が、`code-reviewer` を dispatch するすべての場合 (task reviewer、scoped re-review、実装タスクが 1 件のときのまとめたタスクレビュー、requesting-code-review の code-reviewer、最終ブランチレビュー) で、判定の代わりに 3 つの目印の報告を返せることをプロンプトに書くよう定める | なし | 5 |
 | V6 | workflow-2 の手順 3 が、`implementer` の dispatch (最終ブランチレビュー後の修正 dispatch を含む) のプロンプトに、行き詰まったときは `NEEDS_CONSULT` を報告の状態として使うことと、報告ファイルを使う場合も短い応答の先頭行を `NEEDS_CONSULT` の語だけにすることを書くよう定める。 報告ファイルを使う場合に 5 項目を短い応答に書き、テンプレートの短い応答の行数の指示よりこれを優先することが読み取れる。 `NEEDS_CONSULT` が `BLOCKED` と別の報告で `## エスカレーション` に直接入らないことが残る。 行き詰まりの定義を workflow-2 に書き写していない | `implementer` の dispatch (書く) と `escalation-implementer` の dispatch (書かない)。 報告ファイルを使う dispatch と使わない dispatch (どちらも先頭行は `NEEDS_CONSULT` の語だけ) | 4 |
 | V7 | consultant-usage.md の `## 目的と対象`、consultant.md と consultant-fallback.md の `description` に「判断に迷った場面で」が残らず、consultant-usage.md の 1 文目と consultant.md の `description` から相談が規約の定める場面に限られることが分かる。 `## 目的と対象` の 2 文目の 5 つの場面の列挙が変わらない。 consultant.md の `description` にオーケストレーターだけが dispatch することと自動委譲で選ばないことが残り、consultant-fallback.md の `description` が変わらない。 consultant.md と consultant-fallback.md の本文が最初の見出しの行を除いて同じである | なし | 6 |
