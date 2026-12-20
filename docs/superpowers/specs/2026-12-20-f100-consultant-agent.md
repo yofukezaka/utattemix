@@ -7,7 +7,7 @@
 
 ## 目的
 
-組み込みの `advisor` ツールが 2027-01-05 に終了するため、advisor に持たせていた相談の役割を、オーケストレーターが dispatch する読み取り専用の相談役サブエージェント `consultant` に移す。 規約とエージェント定義から advisor への言及をなくし、advisor-usage.md を consultant-usage.md に置き換える。
+組み込みの `advisor` ツールが 2027-01-05 に終了するため、advisor に持たせていた相談の役割を、オーケストレーターが dispatch する読み取り専用の相談役サブエージェント `consultant` に移す。 規約とエージェント定義から advisor への言及をなくし、advisor-usage.md を consultant-usage.md に置き換える。 設計ステージでは、初回の執筆の前に consultant に執筆方針をまとめさせて `spec-writer` に渡し、`spec-writer` と `spec-reviewer` の effort を上げる。
 
 ## 割り当てた合意要件
 
@@ -23,11 +23,14 @@
 | 6. implementer の行き詰まり | `### implementer の行き詰まり` | 対象 | C6 |
 | 7. escalation-implementer は相談手順を持たない | `### escalation-implementer` | 対象 | C7 |
 | 8. code-reviewer の判定不能 | `### code-reviewer の判定不能` | 対象 | C8 |
-| 9. spec-writer の解釈・前提と自己検証 | `### spec-writer` | 対象 | C9 |
+| 9. spec-writer が執筆方針を前提に書き、一次資料との食い違いを報告し、自己検証する | `### spec-writer` | 対象 | C9 |
 | 10. spec-reviewer の一次資料に基づく判定 | `### spec-reviewer` | 対象 | C10 |
 | 11. advisor-usage.md の置き換えと advisor への言及の除去 | `### 対象ファイル`、`### advisor への言及の除去` | 対象 | C11、C12 |
 | 12. エスカレーション報告の「consultant への相談の有無と結果」 | `### 人間への質問`、`### エスカレーションの報告` | 対象 | C13 |
 | 13. 2027-01-05 より前に main へ反映する | design doc の `### 反映の期日 (合意要件 13)` | 対象外 (期日。 構成) | なし |
+| 14. 初回の執筆の前の執筆方針の相談 | `### 執筆方針の相談` | 対象 | C15、C16 |
+| 15. spec-writer の effort を high に上げる | `### spec-writer と spec-reviewer の effort` | 対象 | C17 |
+| 16. spec-reviewer の effort を xhigh に上げる | `### spec-writer と spec-reviewer の effort` | 対象 | C17 |
 
 ## 実装範囲
 
@@ -41,15 +44,15 @@
 | `.claude/agents/consultant-fallback.md` | 新しく作る (`### consultant の定義`) |
 | `docs/rules/consultant-usage.md` | 新しく作る。 consultant の使い方の正本 (`### dispatch で渡すものと返すもの` から `### エスカレーションの報告` まで) |
 | `docs/rules/advisor-usage.md` | 削除する |
-| `.claude/agents/spec-writer.md` | 4 行の `tools` から `advisor` を除く。 39 行を除き、`### spec-writer` の手順を加える |
-| `.claude/agents/spec-reviewer.md` | 4 行の `tools` から `advisor` を除く。 36 行を除き、`### spec-reviewer` の手順を加える |
+| `.claude/agents/spec-writer.md` | 4 行の `tools` から `advisor` を除く。 6 行の `effort` を `high` にする (`### spec-writer と spec-reviewer の effort`)。 39 行を除き、`### spec-writer` の手順を加える。 `## 入力` に、初回の執筆で consultant の執筆方針を受け取ることを加える |
+| `.claude/agents/spec-reviewer.md` | 4 行の `tools` から `advisor` を除く。 6 行の `effort` を `xhigh` にする (`### spec-writer と spec-reviewer の effort`)。 36 行を除き、`### spec-reviewer` の手順を加える |
 | `.claude/agents/implementer.md` | 19 行を、`### implementer の行き詰まり` の手順 (consultant-usage.md への参照) に置き換える |
 | `.claude/agents/escalation-implementer.md` | 20 行を除く (`### escalation-implementer`) |
 | `.claude/agents/code-reviewer.md` | 15 行を、`### code-reviewer の判定不能` の手順 (consultant-usage.md への参照) に置き換える |
-| `docs/rules/workflow-1-design-stage.md` | `## エスカレーション` (123〜133 行) を `### 設計ステージのエスカレーション`、`### 人間への質問`、`### エスカレーションの報告` に合わせる。 33 行 (`spec-writer`) と 73 行 (`spec-reviewer`) には、それぞれの dispatch で `effort` も渡さないことだけを加える。 consultant と consultant-fallback を dispatch 時に `model` も `effort` も渡さないことは、`## エスカレーション` か consultant-usage.md に書く (`### model と effort の管理`) |
-| `docs/rules/workflow-2-implementation-stage.md` | `## エスカレーション` (131〜142 行) を `### 実装ステージのエスカレーション`、`### 人間への質問`、`### エスカレーションの報告` に合わせる。 131 行の「自律実行を中断してよい唯一の条件」の文を、`### 人間への質問` の場合と矛盾しない形に直す。 `## サブエージェントの dispatch` の表 (44〜49 行) に consultant と consultant-fallback の行を加え、51 行の「この 4 つは」の数を表の行の数に合わせる。 52 行の理由づけを直す (`### model と effort の管理`)。 手順 3 に、`implementer` の行き詰まりと `code-reviewer` の判定不能の報告を受けたときは consultant-usage.md に従うことを加える |
+| `docs/rules/workflow-1-design-stage.md` | 手順 2 と手順 3 の間、または `## spec-writer への委譲` (35〜41 行の初回の dispatch プロンプト) に、`### 執筆方針の相談` を加える。 `## エスカレーション` (123〜133 行) を `### 設計ステージのエスカレーション`、`### 人間への質問`、`### エスカレーションの報告` に合わせる。 33 行 (`spec-writer`) と 73 行 (`spec-reviewer`) には、それぞれの dispatch で `effort` も渡さないことだけを加える。 consultant と consultant-fallback を dispatch 時に `model` も `effort` も渡さないことは、`## エスカレーション` か consultant-usage.md に書く (`### model と effort の管理`) |
+| `docs/rules/workflow-2-implementation-stage.md` | `## エスカレーション` (131〜142 行) を `### 実装ステージのエスカレーション`、`### 人間への質問`、`### エスカレーションの報告` に合わせる。 131 行の「自律実行を中断してよい唯一の条件」の文を、`### 人間への質問` の場合と矛盾しない形に直す。 `## サブエージェントの dispatch` の表 (44〜49 行) に consultant と consultant-fallback の行を加え、`spec-writer` の行 (49 行) の effort を `high` にし、51 行の「この 4 つは」の数を表の行の数に合わせる。 52 行の理由づけを直す (`### model と effort の管理`)。 手順 3 に、`implementer` の行き詰まりと `code-reviewer` の判定不能の報告を受けたときは consultant-usage.md に従うことを加える |
 | `docs/rules/subagent-dispatch.md` | 6 行を、consultant と consultant-fallback の dispatch の失敗は consultant-usage.md が定め、本 doc の再試行の対象外とする文に置き換える |
-| `CLAUDE.md` | `## サブエージェントのモデル指定` に consultant (fable / high) と consultant-fallback (opus / xhigh) の行を加える。 120 行の Fable の使用量上限の説明と矛盾しないように、consultant が fable を使う理由 (エスカレーションのときだけ呼び、上限のときは consultant-fallback を dispatch する) を添える。 `## \`advisor\` ツールの使用` (128〜130 行) を、consultant-usage.md を指す節 (オーケストレーターが consultant を dispatch するかを判断する前に読む) に置き換える |
+| `CLAUDE.md` | `## サブエージェントのモデル指定` に consultant (fable / high) と consultant-fallback (opus / xhigh) の行を加え、spec-writer の行 (109 行) の effort を `high`、spec-reviewer の行 (111 行) の effort を `xhigh` にする。 120 行の Fable の使用量上限の説明と矛盾しないように、consultant が fable を使う理由 (エスカレーションのときだけ呼び、上限のときは consultant-fallback を dispatch する) を添える。 `## \`advisor\` ツールの使用` (128〜130 行) を、consultant-usage.md を指す節 (オーケストレーターが consultant を dispatch するかを判断する前に読む) に置き換える |
 
 ### consultant の定義
 
@@ -58,7 +61,7 @@
   - consultant-fallback.md: `model: opus`、`effort: xhigh`。 consultant の dispatch が失敗したときだけ使う予備の定義である (`### dispatch の失敗`)
 - `tools` は `Read, Glob, Grep` だけとする。 ファイルの編集、git / gh の操作、サブエージェントの dispatch はしない
 - `description` に、オーケストレーターだけが dispatch することと、自動委譲で選ばないことを書く。 consultant-fallback.md の `description` には、consultant の dispatch が失敗したときだけ使うことも書く
-- 役割は、渡された材料と根拠のファイルを読み、推奨案と理由を返すことに限る。 判断の結果を自分で実行しない
+- 役割は、渡された材料と根拠のファイルを読み、推奨案と理由 (`### 執筆方針の相談` では執筆方針) を返すことに限る。 判断の結果を自分で実行しない
 - 以下、本 doc で「consultant に相談する」は、consultant の dispatch が失敗して consultant-fallback に相談した場合を含む。 相談の回数の上限は 2 つを合わせて数える。 `### dispatch で渡すものと返すもの` は consultant-fallback にも同じく適用する
 - `implementer` と `code-reviewer` の相談の上限 (「1 dispatch あたり」) を数える単位は、`Agent` で起動してから最終の完了報告を返すまでの 1 体のサブエージェントとする。 `SendMessage` による継続はこの単位に含め、相談の結果を `SendMessage` で渡して再開させても、数は元に戻らない
 
@@ -79,10 +82,26 @@
 ### dispatch の失敗
 
 - consultant の dispatch (`Agent` / `SendMessage`) が失敗したら (使用量の上限による失敗を含む)、同じ判断点で consultant-fallback を dispatch する。 consultant を即時に再試行することはしない
-- consultant-fallback の dispatch も失敗したら、それ以上再試行せず、人間に質問する
-- 呼び出しは返ったが推奨案を含まない dispatch (使用量の上限のメッセージが結果として返った、材料が足りず推奨できないと返したなど) も失敗として扱う。 consultant がそう返ったら consultant-fallback を dispatch し、consultant-fallback も推奨案を返さなければ人間に質問する
+- consultant-fallback の dispatch も失敗したら、それ以上再試行せず、人間に質問する。 ただし `### 執筆方針の相談` では人間に質問せず、方針なしで進める
+- 呼び出しは返ったが推奨案を含まない dispatch (使用量の上限のメッセージが結果として返った、材料が足りず推奨できないと返したなど) も失敗として扱う。 consultant がそう返ったら consultant-fallback を dispatch し、consultant-fallback も推奨案を返さなければ人間に質問する (`### 執筆方針の相談` を除く)。 `### 執筆方針の相談` では、執筆方針を推奨案と読み替える。 同節の合意要件の矛盾や抜けの指摘だけの返答は、失敗として扱わない
 - consultant と consultant-fallback の dispatch の失敗は、subagent-dispatch.md の再試行の対象外とする。 また、失敗したことを理由に workflow-1・workflow-2 の `## エスカレーション` の相談の手順に戻って consultant に相談し直すことはしない (相談の失敗から相談に戻る循環を作らない)。 失敗した後に人間に質問するときの扱いは `### 人間への質問` に従う
 - 失敗した dispatch (推奨案を含まずに返ったものを含む) は相談の回数に数えない。 推奨案が返った dispatch だけを数える
+
+### 執筆方針の相談
+
+- 設計ステージの手順 2 で合意要件の確認を得た後、`spec-writer` に初回の執筆 (design doc と feature doc) を依頼する前に、オーケストレーターは consultant に執筆方針をまとめさせ、`spec-writer` への初回の dispatch で方針を渡す
+- 渡す材料は `spec-writer` への初回の dispatch と同じ (合意要件、却下した代替案と理由、参照すべきファイルパス、書式の参考、design doc のファイル名・feature-id の開始番号・feature 分割の方針) とする。 この相談では、`### dispatch で渡すものと返すもの` の 4 つの材料をこれらの材料で渡す (状況は合意要件と依頼する doc、試したことは却下した代替案、根拠のファイルパスは参照すべきファイルと書式の参考、選択肢は feature 分割の方針と却下した代替案に当たる)
+- consultant は推奨案と理由に代えて、doc の構成、feature の分け方、リポジトリで裏取りが必要な点、書き漏らしやすい境界や例外の 4 つからなる執筆方針を返す
+- consultant は合意要件とユーザーが選んだ方式を変えない。 合意要件の矛盾や抜けに気づいたら、方針を返さずに指摘だけを返す。 オーケストレーターは手順 2 に戻り、合意要件をユーザーに確かめ直した後に、改めて方針をまとめさせる
+- 方針をまとめさせるのは設計 1 件につき 1 回とする。 方針が返った相談だけを数え、指摘だけが返った相談は数えない
+- 次では呼ばない: 要件レビューゲート・仕様レビューゲートの指摘の反映 (計画送り、`PASS` 後の Minor を含む)、feature-id の振り直し、実装ステージの未付与経路での feature doc の修正、合意要件の再転記
+- consultant と consultant-fallback の dispatch がどちらも失敗したら (方針を含まずに返った場合を含む)、方針なしで `spec-writer` に依頼し、そのことをユーザーに伝える。 合意要件 3 の「人間に質問する」の例外であり、ユーザーの返答を待たずに設計ステージを続ける。 `### 人間への質問` には当たらず、`### エスカレーションの報告` の書式は使わない
+- superpowers:brainstorming との関係: この相談は手順 2 と `spec-writer` への dispatch の間に挟むだけで、ユーザーが方式を選ぶこと、承認の前に doc を作らないことという brainstorming の決まりには触れない
+
+### spec-writer と spec-reviewer の effort
+
+- `spec-writer.md` の frontmatter の `effort` を `medium` から `high` に、`spec-reviewer.md` の frontmatter の `effort` を `high` から `xhigh` に上げる。 model はどちらも `opus` のままとする
+- `CLAUDE.md` の `## サブエージェントのモデル指定` の spec-writer・spec-reviewer の行と、workflow-2 の `## サブエージェントの dispatch` の表の `spec-writer` の行を、上げた後の値に合わせる
 
 ### 設計ステージのエスカレーション
 
@@ -123,7 +142,8 @@
 
 ### spec-writer
 
-- 書き始める前に、合意要件と dispatch の指示をどう解釈したかと、置いた前提を書き出し、完了報告に含める
+- 初回の執筆では、dispatch で渡された consultant の執筆方針 (`### 執筆方針の相談`) を前提に書く。 調べた一次資料 (リポジトリのファイルの記述) が方針と食い違ったら一次資料に従い、食い違った点と理由を完了報告に書く
+- 方針が渡されないとき (指摘の反映、feature-id の振り直し、consultant と consultant-fallback の dispatch がどちらも失敗したとき) は、方針なしで書く
 - 完了を報告する前に、書いた doc を合意要件と該当するゲートの観点で自己検証し、結果を完了報告に含める。 該当するゲートは、初回の執筆と要件レビューゲートの指摘の反映では要件レビューゲートの観点 1〜7、仕様レビューゲートの指摘の反映では仕様レビューゲートの観点 (feature doc にかかわる範囲で適用する。 `spec-writer` は Issue を編集しないため) と、追加された要件レビューゲートの観点とする
 - feature-id の振り直しの依頼 (feature-id とファイル名のリンクだけを書き換える) は、自己検証の対象外とする
 - 自己検証で見つけた不備は、完了報告の前に直す。 直せない点は、決めきれず判断を要する点として報告する
@@ -140,7 +160,7 @@
 
 ### 人間への質問
 
-- consultant-usage.md に従って人間に質問する場合は次の 2 つとする: consultant と consultant-fallback の dispatch がどちらも失敗した場合 (推奨案を含まずに返った場合を含む)、`code-reviewer` の相談の後も判定を決められない場合
+- consultant-usage.md に従って人間に質問する場合は次の 2 つとする: consultant と consultant-fallback の dispatch がどちらも失敗した場合 (推奨案を含まずに返った場合を含む。 `### 執筆方針の相談` の失敗を除く)、`code-reviewer` の相談の後も判定を決められない場合
 - 実装ステージでは、この 2 つを、4 条件のエスカレーションと subagent-dispatch.md の再試行も失敗してエスカレーションに入る場合と並んで、自律実行を中断してよい場合として扱う。 workflow-2 が個別にユーザーへの確認や報告を定める箇所 (worktree の削除、実行不能の報告など) は、この扱いと別に従う
 - この質問の報告は、設計ステージ・実装ステージのどちらでも `### エスカレーションの報告` の書式に従う
 
@@ -161,16 +181,19 @@
 | C6 | `implementer` が同じ原因の 3 回連続の失敗で作業を止め、`BLOCKED` / `NEEDS_CONTEXT` と区別できる行き詰まりの報告を返し、オーケストレーターが consultant に相談して `SendMessage` で返すことが定まっている。 行き詰まりに数えない 3 つの場合が定まっている。 相談の結果を受け取った時点で連続失敗の数を 0 に戻すことが定まっている。 相談の上限と、上限の後に `BLOCKED` を報告することが定まっていて、上限を数える単位が `Agent` で起動してから最終の完了報告までで、`SendMessage` で再開しても数が元に戻らない。 推奨案が一次資料と食い違うと分かったら 3 回の失敗を待たずに同じ書式で報告してよく、その相談も上限 2 回に数えることが定まっている | 同じ原因の失敗の 2 回目 (相談しない) と 3 回目 (相談する)。 相談後の同じ原因の失敗の 2 回目 (相談しない) と 3 回目 (相談する)。 相談の 2 回目 (できる) と 3 回目 (できない) | 6 |
 | C7 | escalation-implementer.md に相談の手順と着手時の例外がなく、consultant-usage.md がオーケストレーターに `escalation-implementer` の相談をさせない | なし | 7 |
 | C8 | `code-reviewer` が決められない点と矛盾する文書を報告し、オーケストレーターが consultant に相談して `SendMessage` で渡すこと、上限が 1 回で、推奨案と一次資料が食い違えば一次資料で判定すること、相談の後も決められないときに人間に質問すること、情報不足の判定不能は相談せず不足情報を報告することが定まっている。 上限を数える単位が `Agent` で起動してから最終の完了報告までで、`SendMessage` で再開しても数が元に戻らない | 相談の 1 回目 (できる) と 2 回目 (できない) | 8 |
-| C9 | spec-writer.md が、書き始める前の解釈と前提を完了報告に含めることと、完了前に合意要件と該当するゲートの観点で自己検証して結果を完了報告に含めることを定める。 該当するゲートの観点が経路 (初回・要件レビューゲート・仕様レビューゲート) ごとに定まっていて、仕様レビューゲートの観点を feature doc にかかわる範囲で適用すること、feature-id の振り直しの依頼を自己検証の対象外とすることが定まっている | なし | 9 |
+| C9 | spec-writer.md が、初回の執筆で consultant の執筆方針を前提に書くこと、調べた一次資料が方針と食い違ったら一次資料に従い、食い違った点と理由を完了報告に書くこと、方針が渡されないときは方針なしで書くことを定め、完了前に合意要件と該当するゲートの観点で自己検証して結果を完了報告に含めることを定める。 該当するゲートの観点が経路 (初回・要件レビューゲート・仕様レビューゲート) ごとに定まっていて、仕様レビューゲートの観点を feature doc にかかわる範囲で適用すること、feature-id の振り直しの依頼を自己検証の対象外とすることが定まっている | なし | 9 |
 | C10 | spec-reviewer.md が、判定をリポジトリの一次資料に基づかせ、決めきれない点を根拠を添えて指摘に書くことを定める | なし | 10 |
 | C11 | `docs/rules/advisor-usage.md` がなく、`docs/rules/consultant-usage.md` があり、`docs/rules/`・`.claude/`・`CLAUDE.md` に advisor への言及が残らない。 エージェント定義の `tools` に `advisor` がない。 CLAUDE.md のモデル指定の節に consultant と consultant-fallback の行があり、consultant-usage.md を指す節がある | なし | 11 |
 | C12 | `docs/thoughts/`・`docs/superpowers/specs/`・`docs/superpowers/plans/` の既存のファイルを変更していない | なし | 11 |
 | C13 | workflow-1 と workflow-2 のエスカレーションの報告の定めが「consultant への相談の有無と結果」を求め、相談しなかったときの理由の書き方が定まっていて、advisor の状態を求めない。 同じ問題を相談済みのエスカレーションでは再び相談しないことが定まっている。 `### 人間への質問` の 2 つの場合の質問も同じ報告の書式に従うことが定まっている | `implementer` / `code-reviewer` の相談で相談済みの問題 (再び相談しない) と、相談していない問題 (相談する) | 12、5、6、8 |
 | C14 | workflow-2 の 51 行と、workflow-1 の `## エスカレーション` または consultant-usage.md で、consultant と consultant-fallback が「dispatch 時に `model` も `effort` も渡さない」の対象に入り、workflow-1 の 33 行・73 行が `spec-writer`・`spec-reviewer` の dispatch で `effort` も渡さないことを示し (consultant を並べない)、workflow-2 の対象の数の記述が `## サブエージェントの dispatch` の表の行の数と合い、model と effort を frontmatter だけで管理する方針が保たれている | なし | 1、3 |
+| C15 | workflow-1 と consultant-usage.md が、手順 2 の確認の後、`spec-writer` への初回の dispatch の前に consultant に執筆方針をまとめさせ、初回の dispatch で渡すことを定める。 渡す材料が `spec-writer` への初回の dispatch と同じで、方針が 4 つ (doc の構成、feature の分け方、裏取りが必要な点、書き漏らしやすい境界や例外) からなり、consultant が合意要件と方式を変えず、矛盾や抜けには指摘だけを返し、オーケストレーターが手順 2 に戻ることを定める。 brainstorming の決まり (方式の選択、承認前に doc を作らない) を変えない | 指摘だけの返答 (手順 2 に戻る) と、方針が返った返答 (`spec-writer` に渡す) | 14 |
+| C16 | 執筆方針の相談が設計 1 件につき 1 回 (方針が返った相談だけを数える) で、指摘の反映・feature-id の振り直し・未付与経路の feature doc の修正では呼ばないこと、consultant と consultant-fallback の dispatch がどちらも失敗したら方針なしで `spec-writer` に依頼してユーザーに伝え、返答を待たずに続けること (`### 人間への質問` と `### エスカレーションの報告` に当たらない) が定まっていて、`### dispatch の失敗` と `### 人間への質問` の定めと食い違わない | 方針が返った 1 回目 (渡す) と、同じ設計の 2 回目 (呼ばない)。 consultant の失敗 (consultant-fallback に回す) と consultant-fallback の失敗 (方針なしで依頼する) | 14、3 |
+| C17 | `spec-writer.md` の frontmatter の `effort` が `high`、`spec-reviewer.md` の `effort` が `xhigh` で、model がどちらも `opus` のままであり、CLAUDE.md の `## サブエージェントのモデル指定` と workflow-2 の `## サブエージェントの dispatch` の表の値が frontmatter と一致する | なし | 15、16 |
 
 ## 受け入れ条件
 
-1. `## 検証項目` の C1〜C14 をすべて満たす
+1. `## 検証項目` の C1〜C17 をすべて満たす
 
 ## 実装計画で決めること
 
@@ -180,4 +203,5 @@
 - `implementer` の行き詰まりの報告の書式と、`BLOCKED` / `NEEDS_CONTEXT` と区別する目印の文言
 - workflow-1・workflow-2・subagent-dispatch.md・CLAUDE.md・各エージェント定義の文面と、節の中の配置
 - 各検証項目を確かめる手段 (検証コマンドか目視か)、その期待値
+- 執筆方針の相談を workflow-1 のどこに置くか (手順 2 と手順 3 の間の手順か、`## spec-writer への委譲` か) と、consultant が返す執筆方針の書式
 - Issue の内容を consultant に渡す方法。 consultant は `Read` / `Glob` / `Grep` しか持たず `gh` を実行できないため、Issue にかかわる相談で Issue の内容をどう渡すか (例: `spec-reviewer` と同じく `gh issue view` の出力をスクラッチパッドのファイルに保存し、「根拠のファイルパス」として渡す) を決める。 4 つの材料を明示して渡す手順と、consultant が根拠を読んで推奨案を返す結果は、渡し方によって変わらない
