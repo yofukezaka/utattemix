@@ -46,7 +46,7 @@
 | `.claude/agents/implementer.md` | 19 行を、`### implementer の行き詰まり` の手順 (consultant-usage.md への参照) に置き換える |
 | `.claude/agents/escalation-implementer.md` | 20 行を除く (`### escalation-implementer`) |
 | `.claude/agents/code-reviewer.md` | 15 行を、`### code-reviewer の判定不能` の手順 (consultant-usage.md への参照) に置き換える |
-| `docs/rules/workflow-1-design-stage.md` | `## エスカレーション` (123〜133 行) を `### 設計ステージのエスカレーション`、`### 人間への質問`、`### エスカレーションの報告` に合わせる。 33 行 (`spec-writer`) と 73 行 (`spec-reviewer`) の「dispatch 時に `model` は渡さない」に並べて、consultant と consultant-fallback も dispatch 時に `model` も `effort` も渡さないことを書く (`### model と effort の管理`) |
+| `docs/rules/workflow-1-design-stage.md` | `## エスカレーション` (123〜133 行) を `### 設計ステージのエスカレーション`、`### 人間への質問`、`### エスカレーションの報告` に合わせる。 33 行 (`spec-writer`) と 73 行 (`spec-reviewer`) には、それぞれの dispatch で `effort` も渡さないことだけを加える。 consultant と consultant-fallback を dispatch 時に `model` も `effort` も渡さないことは、`## エスカレーション` か consultant-usage.md に書く (`### model と effort の管理`) |
 | `docs/rules/workflow-2-implementation-stage.md` | `## エスカレーション` (131〜142 行) を `### 実装ステージのエスカレーション`、`### 人間への質問`、`### エスカレーションの報告` に合わせる。 131 行の「自律実行を中断してよい唯一の条件」の文を、`### 人間への質問` の場合と矛盾しない形に直す。 `## サブエージェントの dispatch` の表 (44〜49 行) に consultant と consultant-fallback の行を加え、51 行の「この 4 つは」の数を表の行の数に合わせる。 52 行の理由づけを直す (`### model と effort の管理`)。 手順 3 に、`implementer` の行き詰まりと `code-reviewer` の判定不能の報告を受けたときは consultant-usage.md に従うことを加える |
 | `docs/rules/subagent-dispatch.md` | 6 行を、consultant と consultant-fallback の dispatch の失敗は consultant-usage.md が定め、本 doc の再試行の対象外とする文に置き換える |
 | `CLAUDE.md` | `## サブエージェントのモデル指定` に consultant (fable / high) と consultant-fallback (opus / xhigh) の行を加える。 120 行の Fable の使用量上限の説明と矛盾しないように、consultant が fable を使う理由 (エスカレーションのときだけ呼び、上限のときは consultant-fallback を dispatch する) を添える。 `## \`advisor\` ツールの使用` (128〜130 行) を、consultant-usage.md を指す節 (オーケストレーターが consultant を dispatch するかを判断する前に読む) に置き換える |
@@ -65,7 +65,8 @@
 ### model と effort の管理
 
 - consultant と consultant-fallback の model と effort は、ほかのサブエージェントと同じく定義ファイルの frontmatter だけで管理し、dispatch 時に `model` も `effort` も渡さない。 この方針は変えない
-- workflow-1 の 33 行・73 行と workflow-2 の 51 行の「dispatch 時に `model` を渡さない」の対象に consultant と consultant-fallback を加え、workflow-2 の「この 4 つは」の数を、表に加えた後の行の数に合わせる。 これらの箇所に、dispatch 時に `effort` も渡さないことを書く
+- workflow-2 の 51 行の「dispatch 時に `model` を渡さない」の対象に consultant と consultant-fallback を加え、「この 4 つは」の数を、表に加えた後の行の数に合わせる。 51 行に、dispatch 時に `effort` も渡さないことを書く
+- workflow-1 では、consultant と consultant-fallback を dispatch 時に `model` も `effort` も渡さないことを、`## エスカレーション` か consultant-usage.md に書く。 33 行 (`spec-writer` の dispatch) と 73 行 (`spec-reviewer` の dispatch) には consultant を並べず、それぞれの dispatch で `effort` も渡さないことだけを加える
 - workflow-2 の 52 行の理由づけ (effort は `Agent` ツールの dispatch パラメーターに存在しない) は、方針を変えずに、管理箇所を 1 つにするためという理由に寄せる。 `Agent` ツールで `effort` を指定できるようになり、52 行の理由づけが事実に合わなくなったためである
 
 ### dispatch で渡すものと返すもの
@@ -93,7 +94,7 @@
 ### 実装ステージのエスカレーション
 
 - エスカレーションに入る 4 条件 (要件が判断できない・矛盾している、破壊的操作が必要、CI またはレビューの失敗が同一原因で 3 回連続して解消できない、superpowers のスキルが人間への確認を要求した) は変えない
-- workflow-2 の 131 行の「自律実行を中断してよい唯一の条件」の文は、`### 人間への質問` の場合 (consultant-usage.md に従って人間に質問する場合) も自律実行を中断してよいことと矛盾しない形に直す。 4 条件以外で中断してよいのは、この場合だけとする
+- workflow-2 の 131 行の「自律実行を中断してよい唯一の条件」の文は、`### 人間への質問` の場合 (consultant-usage.md に従って人間に質問する場合) も自律実行を中断してよいことと矛盾しない形に直す。 中断してよいのは、4 条件と、subagent-dispatch.md の再試行も失敗してエスカレーションに入る場合に加えて、`### 人間への質問` の場合とする。 本規約が個別にユーザーへの確認や報告を定める箇所 (worktree の削除、実行不能の報告など) はこの文の対象外とする
 - 4 条件のどれかに当たったら、人間に質問する前に、判断点ごとに consultant に 1 回相談する。 解決しなければ人間に質問する。 consultant と consultant-fallback の dispatch がどちらも失敗したら、相談を飛ばして人間に質問する
 - `implementer` の行き詰まりや `code-reviewer` の判定不能で consultant に相談して解決しなかった同じ問題がエスカレーションに至ったときは、consultant に再び相談せず、相談の結果を添えて人間に質問する
 - `## サブエージェントの dispatch` の表に、consultant (`fable` / `high`、エスカレーション・`implementer` の行き詰まり・`code-reviewer` の判定不能の相談) と consultant-fallback (`opus` / `xhigh`、consultant の dispatch が失敗したときの同じ相談) の行を加える
@@ -104,7 +105,7 @@
 - 相談の結果 (推奨案と理由) を受け取った時点で、連続失敗の数を 0 に戻す。 相談の後も、同じ原因で修正の試みが新たに 3 回続けて失敗したときに、また行き詰まったとする
 - 行き詰まった `implementer` は作業を止め、オーケストレーターに行き詰まりの報告を返す。 報告には、状況、試したこと、根拠のファイルパス、選択肢を含める。 この報告は superpowers の `BLOCKED` / `NEEDS_CONTEXT` とは区別できる形にする (オーケストレーターが `BLOCKED` の扱いや workflow-2 のエスカレーションと取り違えないため)
 - オーケストレーターは報告を受けたら consultant に相談し、推奨案と理由を `SendMessage` で同じ `implementer` に返す。 `implementer` は推奨案を踏まえて作業を続ける
-- 相談は `implementer` の 1 dispatch あたり最大 2 回とする (数える単位は `### consultant の定義` のとおりで、`SendMessage` で再開しても数は元に戻らない)。 推奨案と一次資料の食い違いを解くための相談も 2 回に含める。 2 回相談した後にまた行き詰まったら、`implementer` は行き詰まりの報告ではなく `BLOCKED` を報告し、オーケストレーターは superpowers のスキルの手順で扱う
+- 相談は `implementer` の 1 dispatch あたり最大 2 回とする (数える単位は `### consultant の定義` のとおりで、`SendMessage` で再開しても数は元に戻らない)。 推奨案と一次資料の食い違いを解くための相談も 2 回に含める。 推奨案が一次資料と食い違うと分かったら、`implementer` は 3 回の失敗を待たずに、行き詰まりの報告と同じ書式で報告してよい。 2 回相談した後にまた行き詰まったら、`implementer` は行き詰まりの報告ではなく `BLOCKED` を報告し、オーケストレーターは superpowers のスキルの手順で扱う
 - consultant と consultant-fallback の dispatch がどちらも失敗したら、オーケストレーターは人間に質問する (`### 人間への質問`)
 
 ### escalation-implementer
@@ -140,7 +141,7 @@
 ### 人間への質問
 
 - consultant-usage.md に従って人間に質問する場合は次の 2 つとする: consultant と consultant-fallback の dispatch がどちらも失敗した場合 (推奨案を含まずに返った場合を含む)、`code-reviewer` の相談の後も判定を決められない場合
-- 実装ステージでは、この 2 つを、4 条件のエスカレーションと並んで自律実行を中断してよい場合として扱う
+- 実装ステージでは、この 2 つを、4 条件のエスカレーションと subagent-dispatch.md の再試行も失敗してエスカレーションに入る場合と並んで、自律実行を中断してよい場合として扱う。 workflow-2 が個別にユーザーへの確認や報告を定める箇所 (worktree の削除、実行不能の報告など) は、この扱いと別に従う
 - この質問の報告は、設計ステージ・実装ステージのどちらでも `### エスカレーションの報告` の書式に従う
 
 ### エスカレーションの報告
@@ -157,7 +158,7 @@
 | C3 | consultant の dispatch が失敗したら consultant を再試行せずに consultant-fallback を dispatch し、それも失敗したら人間に質問すること、推奨案を含まずに返った dispatch も失敗として同じく扱うこと、2 つの dispatch の失敗が subagent-dispatch.md の再試行の対象外で、エスカレーションの相談の手順に戻らないこと、失敗した dispatch を回数に数えず、回数の上限を 2 つを合わせて数えることが定まっている | consultant の 1 段目の失敗、consultant-fallback の 2 段目の失敗。 それぞれについて、呼び出しのエラーと、推奨案を含まずに返った場合 | 3 |
 | C4 | workflow-1 で、2 回目のレビューで `PASS` に至らないときに consultant に 1 回相談し、3 回目のレビューを 1 回だけ行い、それでも至らなければ人間に質問する。 consultant と consultant-fallback の dispatch がどちらも失敗したら 2 回目の終了時点で人間に質問する。 レビュー以外の判断不能と dispatch の失敗も判断点ごとに 1 回相談する | 2 回目のレビューの終了時点、3 回目のレビュー | 4 |
 | C5 | workflow-2 の `## エスカレーション` の 4 条件の内容が変わらず、人間に質問する前の相談先が consultant (判断点ごとに 1 回) になり、consultant と consultant-fallback の行が `## サブエージェントの dispatch` の表にある。 131 行の「唯一の条件」の文が、`### 人間への質問` の 2 つの場合にも自律実行を中断してよいことと矛盾しない | 同じ判断点の相談の 1 回目 (できる) と 2 回目 (できない) | 5 |
-| C6 | `implementer` が同じ原因の 3 回連続の失敗で作業を止め、`BLOCKED` / `NEEDS_CONTEXT` と区別できる行き詰まりの報告を返し、オーケストレーターが consultant に相談して `SendMessage` で返すことが定まっている。 行き詰まりに数えない 3 つの場合が定まっている。 相談の結果を受け取った時点で連続失敗の数を 0 に戻すことが定まっている。 相談の上限と、上限の後に `BLOCKED` を報告することが定まっていて、上限を数える単位が `Agent` で起動してから最終の完了報告までで、`SendMessage` で再開しても数が元に戻らない | 同じ原因の失敗の 2 回目 (相談しない) と 3 回目 (相談する)。 相談後の同じ原因の失敗の 2 回目 (相談しない) と 3 回目 (相談する)。 相談の 2 回目 (できる) と 3 回目 (できない) | 6 |
+| C6 | `implementer` が同じ原因の 3 回連続の失敗で作業を止め、`BLOCKED` / `NEEDS_CONTEXT` と区別できる行き詰まりの報告を返し、オーケストレーターが consultant に相談して `SendMessage` で返すことが定まっている。 行き詰まりに数えない 3 つの場合が定まっている。 相談の結果を受け取った時点で連続失敗の数を 0 に戻すことが定まっている。 相談の上限と、上限の後に `BLOCKED` を報告することが定まっていて、上限を数える単位が `Agent` で起動してから最終の完了報告までで、`SendMessage` で再開しても数が元に戻らない。 推奨案が一次資料と食い違うと分かったら 3 回の失敗を待たずに同じ書式で報告してよく、その相談も上限 2 回に数えることが定まっている | 同じ原因の失敗の 2 回目 (相談しない) と 3 回目 (相談する)。 相談後の同じ原因の失敗の 2 回目 (相談しない) と 3 回目 (相談する)。 相談の 2 回目 (できる) と 3 回目 (できない) | 6 |
 | C7 | escalation-implementer.md に相談の手順と着手時の例外がなく、consultant-usage.md がオーケストレーターに `escalation-implementer` の相談をさせない | なし | 7 |
 | C8 | `code-reviewer` が決められない点と矛盾する文書を報告し、オーケストレーターが consultant に相談して `SendMessage` で渡すこと、上限が 1 回で、推奨案と一次資料が食い違えば一次資料で判定すること、相談の後も決められないときに人間に質問すること、情報不足の判定不能は相談せず不足情報を報告することが定まっている。 上限を数える単位が `Agent` で起動してから最終の完了報告までで、`SendMessage` で再開しても数が元に戻らない | 相談の 1 回目 (できる) と 2 回目 (できない) | 8 |
 | C9 | spec-writer.md が、書き始める前の解釈と前提を完了報告に含めることと、完了前に合意要件と該当するゲートの観点で自己検証して結果を完了報告に含めることを定める。 該当するゲートの観点が経路 (初回・要件レビューゲート・仕様レビューゲート) ごとに定まっていて、仕様レビューゲートの観点を feature doc にかかわる範囲で適用すること、feature-id の振り直しの依頼を自己検証の対象外とすることが定まっている | なし | 9 |
@@ -165,7 +166,7 @@
 | C11 | `docs/rules/advisor-usage.md` がなく、`docs/rules/consultant-usage.md` があり、`docs/rules/`・`.claude/`・`CLAUDE.md` に advisor への言及が残らない。 エージェント定義の `tools` に `advisor` がない。 CLAUDE.md のモデル指定の節に consultant と consultant-fallback の行があり、consultant-usage.md を指す節がある | なし | 11 |
 | C12 | `docs/thoughts/`・`docs/superpowers/specs/`・`docs/superpowers/plans/` の既存のファイルを変更していない | なし | 11 |
 | C13 | workflow-1 と workflow-2 のエスカレーションの報告の定めが「consultant への相談の有無と結果」を求め、相談しなかったときの理由の書き方が定まっていて、advisor の状態を求めない。 同じ問題を相談済みのエスカレーションでは再び相談しないことが定まっている。 `### 人間への質問` の 2 つの場合の質問も同じ報告の書式に従うことが定まっている | `implementer` / `code-reviewer` の相談で相談済みの問題 (再び相談しない) と、相談していない問題 (相談する) | 12、5、6、8 |
-| C14 | workflow-1 と workflow-2 で、consultant と consultant-fallback が「dispatch 時に `model` も `effort` も渡さない」の対象に入り、workflow-2 の対象の数の記述が `## サブエージェントの dispatch` の表の行の数と合い、model と effort を frontmatter だけで管理する方針が保たれている | なし | 1、3 |
+| C14 | workflow-2 の 51 行と、workflow-1 の `## エスカレーション` または consultant-usage.md で、consultant と consultant-fallback が「dispatch 時に `model` も `effort` も渡さない」の対象に入り、workflow-1 の 33 行・73 行が `spec-writer`・`spec-reviewer` の dispatch で `effort` も渡さないことを示し (consultant を並べない)、workflow-2 の対象の数の記述が `## サブエージェントの dispatch` の表の行の数と合い、model と effort を frontmatter だけで管理する方針が保たれている | なし | 1、3 |
 
 ## 受け入れ条件
 

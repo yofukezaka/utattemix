@@ -51,7 +51,7 @@
 - consultant と consultant-fallback の dispatch の失敗は、consultant-usage.md が扱い、subagent-dispatch.md の「同じ判断点で即時に 1 回だけ再試行」の対象から外す。 consultant の dispatch が失敗したら、consultant を再試行せず、consultant-fallback を dispatch する。 それも失敗したら人間に質問する
 - 呼び出しは返ったが推奨案を含まない dispatch も失敗として扱い、consultant-fallback に回す。 consultant-fallback も推奨案を返さなければ人間に質問する
 - consultant と consultant-fallback の dispatch の失敗を理由に、エスカレーションの相談の手順に戻って consultant に相談し直すことはしない。 相談の失敗から相談に戻る循環を作らない
-- consultant と consultant-fallback の dispatch がどちらも失敗したときと、`code-reviewer` の相談の後も判定を決められないときの人間への質問は、実装ステージでは 4 条件のエスカレーションと並んで自律実行を中断してよい場合とし、報告は `### エスカレーションの報告 (合意要件 12)` の書式に従う。 workflow-2 の「自律実行を中断してよい唯一の条件」の文は、これと矛盾しない形に直す
+- consultant と consultant-fallback の dispatch がどちらも失敗したときと、`code-reviewer` の相談の後も判定を決められないときの人間への質問は、実装ステージでは 4 条件のエスカレーションと、subagent-dispatch.md の再試行も失敗してエスカレーションに入る場合と並んで、自律実行を中断してよい場合とし (workflow-2 が個別にユーザーへの確認を定める箇所 (worktree の削除など) はこの対象外)、報告は `### エスカレーションの報告 (合意要件 12)` の書式に従う。 workflow-2 の「自律実行を中断してよい唯一の条件」の文は、これと矛盾しない形に直す
 - 本 doc と f100 で「consultant に相談する」と書くときは、consultant の dispatch が失敗して consultant-fallback に相談した場合を含む。 回数の上限も 2 つを合わせて数える
 
 ### 回数 (合意要件 4・5・6・8)
