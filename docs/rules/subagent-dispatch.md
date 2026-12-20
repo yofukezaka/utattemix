@@ -3,7 +3,7 @@ name: subagent-dispatch
 description: サブエージェントの dispatch の呼び出しが失敗したときの扱い
 ---
 
-本 doc は、サブエージェントの dispatch の呼び出し自体が失敗したときの扱いの正本である。 `advisor` の呼び出しが失敗したときの扱いは [advisor-usage.md](advisor-usage.md) が定め、サブエージェントの dispatch の呼び出しが失敗したときの扱いは本 doc が定める。
+本 doc は、サブエージェントの dispatch の呼び出し自体が失敗したときの扱いの正本である。 ただし、consultant と consultant-fallback の dispatch の失敗は [consultant-usage.md](consultant-usage.md) が定め、本 doc の再試行の対象外とする。
 
 ## 対象とする失敗
 

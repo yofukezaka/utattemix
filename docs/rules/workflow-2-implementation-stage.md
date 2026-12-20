@@ -46,10 +46,12 @@ Issue 起点で実装を始めた場合も、 Issue の目的から外れるコ�
 | `implementer` | `sonnet` | `high` | 手順 3 の実装タスク、最終ブランチレビュー後の修正 dispatch |
 | `code-reviewer` | `opus` | `high` | 手順 3 の task reviewer / scoped re-review 、手順 5 の code-reviewer / 最終ブランチレビュー |
 | `escalation-implementer` | `fable` | `high` | 手順 3 の修正ループ round 4-5 の fresh implementer |
-| `spec-writer` | `opus` | `medium` | `## 対象 Issue の決定` の未付与経路で、doc 修正専用の worktree の feature doc を修正するとき |
+| `spec-writer` | `opus` | `high` | `## 対象 Issue の決定` の未付与経路で、doc 修正専用の worktree の feature doc を修正するとき |
+| `consultant` | `fable` | `high` | `## エスカレーション` の相談、手順 3 の `implementer` の行き詰まりと手順 5 の `code-reviewer` の判定不能の相談 ([consultant-usage.md](consultant-usage.md)) |
+| `consultant-fallback` | `opus` | `xhigh` | `consultant` の dispatch が失敗したときの、同じ相談 |
 
-この 4 つは dispatch 時に `model` を渡さない。 model と effort はいずれも定義ファイルの frontmatter が持つ。
-effort は `Agent` ツールの dispatch パラメーターに存在せず frontmatter からしか渡せないため、model も frontmatter に置いて管理箇所を 1 つにする。 dispatch 時に `model` を渡すと frontmatter の値を上書きし、frontmatter の effort との組み合わせが崩れる。
+この 6 つは dispatch 時に `model` も `effort` も渡さない。 model と effort はいずれも定義ファイルの frontmatter が持つ。
+`Agent` ツールは dispatch 時に `effort` を指定できるが、model と effort の管理箇所を frontmatter の 1 つにするため、dispatch 時には渡さない。 dispatch 時に `model` や `effort` を渡すと frontmatter の値を上書きし、管理箇所が 2 つになって値が食い違う。
 
 superpowers のスキルが `general-purpose` を dispatch するよう指示している箇所は、上表の `subagent_type` に読み替える。
 
@@ -80,6 +82,7 @@ superpowers のスキルが `general-purpose` を dispatch するよう指示し
    - 修正ループ round 4-5 の fresh implementer は `subagent_type: escalation-implementer` を使う
    - subagent-driven-development の task reviewer と scoped re-review は `subagent_type: code-reviewer` を使う。 これらの dispatch は本手順の実行中に発生するため手順 5 ではなくここに従う。 ただし実装タスクが 1 件の場合は手順 5 の規定に従い、タスクレビューの dispatch に手順 5 の観点を含める
    - superpowers のスキルが `general-purpose` を dispatch するよう指示している箇所は、上記の `subagent_type` に読み替える
+   - `implementer` から `NEEDS_CONSULT` の行き詰まりの報告を受けたときは、[consultant-usage.md](consultant-usage.md) の `## implementer の行き詰まり` に従い、consultant に相談して推奨案を `SendMessage` で同じ `implementer` に返す。 `NEEDS_CONSULT` は `BLOCKED` とは別の報告であり、`## エスカレーション` には直接入らない。 `escalation-implementer` には相談させない (同 doc の `## escalation-implementer`)
    - サブエージェントは superpowers:test-driven-development を厳守し、ユニットテストから書く。 RED と認める条件、スタブ、変異による確認と、完了報告に貼る出力は [implementer.md](../../.claude/agents/implementer.md) と [escalation-implementer.md](../../.claude/agents/escalation-implementer.md) の `## 守ること` と `## 完了報告` に従う
    - タスク完了ごとに `gh issue edit` で Issue のチェックボックスを処理済みにする
 4. 完了検証: superpowers:verification-before-completion を実行。 下記の検査をローカルですべて通す。 コマンド出力結果が正常なことを確認せず完了と判断しない
@@ -95,6 +98,7 @@ superpowers のスキルが `general-purpose` を dispatch するよう指示し
    - 実装計画の実装タスク (ファイルを変更する `### Task N`。検証のみのタスクは数えない) が 1 件だけの場合、そのタスクレビューと最終ブランチレビューは同じ diff を対象とするため 1 回にまとめる。 タスクレビューの dispatch に本手順の観点 (feature doc / design doc の `## 合意要件` / Issue との整合) を含め、最終ブランチレビューは実行しない。 このタスクレビューを本手順のレビューと見なし、requesting-code-review の `code-reviewer` も別途 dispatch しない。 これは superpowers:subagent-driven-development の定めを意図的に上書きするものである
    - requesting-code-review の code-reviewer と、subagent-driven-development の最終ブランチレビューは `subagent_type: code-reviewer` を使う
    - superpowers のスキルが `general-purpose` を dispatch するよう指示している箇所は `code-reviewer` に読み替える
+   - `code-reviewer` から判定不能の報告を受けたときは、[consultant-usage.md](consultant-usage.md) の `## code-reviewer の判定不能` に従い、consultant に相談して推奨案を `SendMessage` で同じ `code-reviewer` に渡す。 手順 3 の task reviewer / scoped re-review の `code-reviewer` の判定不能の報告も同じとする
 6. レビュー対応: superpowers:receiving-code-review で指摘を評価。 Critical / Important が残っていれば手順 3 に戻る
 7. PR 作成: `## コミットとプッシュの実施主体` に従ってすべての変更がコミット済みであることを `git status --porcelain` で確認し、プッシュして `gh pr create` する。本文に `Closes #<番号>` を含める
 8. マージ: `gh pr checks --watch` で CI 通過を確認 → PR の diff を最終検証 → 問題なければ `gh pr merge <PR 番号> --squash` を `--delete-branch` なしで実行 → `gh pr view <PR 番号> --json state` で `MERGED` を確認 → リモートの head ブランチを `gh api -X DELETE repos/<owner>/<repo>/git/refs/heads/<branch>` で削除
@@ -128,15 +132,16 @@ superpowers のスキルが `general-purpose` を dispatch するよう指示し
 
 ## エスカレーション
 
-以下の場合はまず組み込みの 'advisor' ツールに相談し、それでも解決しない場合は人間に質問する。 自律実行を中断してよい唯一の条件。
-advisor の可用性は [advisor-usage.md](advisor-usage.md) が定める 3 状態 (存在しない / 呼び出しが失敗する / 助言が返る) で扱う。 状態の判定方法と、呼び出しが失敗したときの 1 回の再試行は同 doc を正本とする。
-advisor が存在しない場合、および再試行を含めて呼び出しが失敗した場合は、相談の手順をスキップし、直接人間に質問する。
+以下の場合はまず consultant に相談し、それでも解決しない場合は人間に質問する。 相談は判断点ごとに 1 回とする。 consultant の扱い (dispatch で渡すもの、consultant の dispatch が失敗したときの consultant-fallback、相談の数え方) は [consultant-usage.md](consultant-usage.md) を正本とする。
+自律実行を中断してよいのは、次の 4 項目と、サブエージェントの dispatch が [subagent-dispatch.md](subagent-dispatch.md) の再試行を含めて失敗してエスカレーションに入る場合と、consultant-usage.md の `## 人間への質問` の場合である。 本規約が個別にユーザーへの確認や報告を定める箇所 (worktree の削除、実行不能の報告など) は、この文の対象外とし、それぞれの定めに従う。
 
 - 要件が design doc / Issue から判断できない、または矛盾している
 - 破壊的操作 (データ削除、外部サービスへの不可逆な変更、依存の大規模更新など) が必要
 - CI またはレビューの失敗が同一原因で 3 回連続して解消できない
-- superpowers のスキル (subagent-driven-development のレビュー指摘と plan の矛盾、サーキットブレーカー発動時の BLOCKED 報告など) が人間への確認を要求した場合。 この場合も直接人間に質問せず、まず advisor に相談する
+- superpowers のスキル (subagent-driven-development のレビュー指摘と plan の矛盾、サーキットブレーカー発動時の BLOCKED 報告など) が人間への確認を要求した場合。 この場合も直接人間に質問せず、まず consultant に相談する
 
-サブエージェントの dispatch (`Agent` / `SendMessage`) の呼び出し自体が失敗した場合の扱いは [subagent-dispatch.md](subagent-dispatch.md) を正本とする。 同 doc の定める再試行も失敗したときは、上記の 4 項目と同じく本節のエスカレーションに入る。
+consultant と consultant-fallback の dispatch がどちらも失敗したら、相談を飛ばして人間に質問する。 同じ判断点で相談した後に、同じ判断点でもう一度相談はしない。 `implementer` の行き詰まりや `code-reviewer` の判定不能で consultant に相談して解決しなかった同じ問題がエスカレーションに至ったときは、consultant に再び相談せず、相談の結果を添えて人間に質問する。
 
-エスカレーション時は「状況 / 試したこと / 選択肢と推奨案」と、観測した advisor の状態 (存在しない / 呼び出しが失敗する / 助言が返る) を添えること。
+サブエージェントの dispatch (`Agent` / `SendMessage`) の呼び出し自体が失敗した場合の扱いは [subagent-dispatch.md](subagent-dispatch.md) を正本とする。 同 doc の定める再試行も失敗したときは、上記の 4 項目と同じく本節のエスカレーションに入る。 consultant と consultant-fallback の dispatch の失敗は、同 doc の再試行の対象外であり、consultant-usage.md の `## dispatch の失敗` に従う。
+
+エスカレーション時は「状況 / 試したこと / 選択肢と推奨案」と「consultant への相談の有無と結果」を添えること。 相談したときは、推奨案の要旨と、それでも解決しなかった理由を書く。 相談しなかったときは、理由 (consultant と consultant-fallback の dispatch がどちらも失敗した、または同じ問題を `implementer` / `code-reviewer` の相談で相談済みである) を書く。 consultant-usage.md の `## 人間への質問` に従って人間に質問する場合も、同じ書式で報告する。

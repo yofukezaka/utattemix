@@ -106,18 +106,24 @@ CLAUDE.md では `@` インポートを使わず、通常のリンクで参照�
 
 ## サブエージェントのモデル指定
 
-- 執筆 (spec-writer) 系サブエージェント: `model: "opus"`, `effort: "medium"`
+- 執筆 (spec-writer) 系サブエージェント: `model: "opus"`, `effort: "high"`
   - 設計ステージの design doc / feature doc の執筆と要件レビューゲート / 仕様レビューゲートの指摘反映
-- 仕様レビュー (spec-reviewer) 系サブエージェント: `model: "opus"`, `effort: "high"`
+- 仕様レビュー (spec-reviewer) 系サブエージェント: `model: "opus"`, `effort: "xhigh"`
   - 設計ステージの要件レビューゲート / 仕様レビューゲートの spec-reviewer
 - 実装 (implementer) 系サブエージェント: `model: "sonnet"`, `effort: "high"`
   - 修正ループ round 4-5 のエスカレーション実装者: `model: "fable"`, `effort: "high"`
 - コードレビュー (code-reviewer) 系サブエージェント: `model: "opus"`, `effort: "high"`
   - superpowers:requesting-code-review の code-reviewer
   - superpowers:subagent-driven-development の task-reviewer / re-review / 最終ブランチレビュー
+- 相談役 (consultant) 系サブエージェント: `model: "fable"`, `effort: "high"`
+  - 設計ステージの執筆方針の相談、エスカレーションの相談、`implementer` の行き詰まりと `code-reviewer` の判定不能の相談
+- 相談役の予備 (consultant-fallback) 系サブエージェント: `model: "opus"`, `effort: "xhigh"`
+  - consultant の dispatch が失敗したときの同じ相談
 - 上記以外の調査・探索系サブエージェント: `model: "sonnet"` を既定とする
 
 spec-reviewer と code-reviewer を opus にしているのは、Max x5 プランでは Fable の週ごとの使用量上限により、週の後半に Fable が使えなくなるためである。
+
+consultant だけは fable にしている。 consultant はエスカレーションと相談のときだけ呼ぶため、使用量への影響が小さいためである。 使用量の上限で consultant の dispatch が失敗したときは、consultant-fallback を dispatch する。
 
 組み込みの `/code-review` `/security-review` は別の dispatch 経路のため本ルールの対象外。
 
@@ -125,6 +131,6 @@ spec-reviewer と code-reviewer を opus にしているのは、Max x5 プラ�
 
 サブエージェントの dispatch (`Agent` / `SendMessage`) の呼び出し自体が失敗したときの扱いは [docs/rules/subagent-dispatch.md](docs/rules/subagent-dispatch.md) に従う。 dispatch が失敗したときに subagent-dispatch.md を読む。
 
-## `advisor` ツールの使用
+## 相談役 consultant の使用
 
-サブエージェントは Claude Code にビルトインされた `advisor` ツールを活用すること。 呼び出し条件と利用方法は [docs/rules/advisor-usage.md](docs/rules/advisor-usage.md) に従う。 advisor を呼ぶかを判断する前に advisor-usage.md を読む。
+判断に迷ったとき、オーケストレーターは相談役の consultant (失敗したときは consultant-fallback) を dispatch して相談する。 dispatch で渡すもの、相談の上限、失敗したときの扱いは [docs/rules/consultant-usage.md](docs/rules/consultant-usage.md) に従う。 consultant を dispatch するかを判断する前に consultant-usage.md を読む。
