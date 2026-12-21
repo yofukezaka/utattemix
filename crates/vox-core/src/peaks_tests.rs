@@ -675,6 +675,7 @@ fn reference_select_zoomed_source(
     max_level: u32,
 ) -> PeakSource {
     const MIN_LEVEL: u32 = 8;
+    const ZOOMED_LEVEL: u32 = 5;
     if !(pixels_per_second.is_finite() && pixels_per_second > 0.0) || max_level < MIN_LEVEL {
         return PeakSource::Samples;
     }
@@ -718,9 +719,12 @@ fn d2_selection_matches_the_previous_implementation_for_every_input() {
         }
         for pixels_per_second in zoom_factors {
             for max_level in [0_u32, 7, 8, 9, 12, u32::MAX] {
-                // s が無限大で max_level が u32::MAX のときは、今の実装も段を数えるループが
-                // 繰り返し続けて整数があふれ、panic する (f098 は panic の条件を変えない)。 比べない
+                // 拡大率が正の有限値で s が無限大 (MIN_POSITIVE) かつ max_level が u32::MAX の 2 組は、
+                // 今の実装も段を数えるループが繰り返し続けて整数があふれ、panic する (f098 は panic の
+                // 条件を変えない)。 この 2 組だけ比べない
                 if max_level == u32::MAX
+                    && pixels_per_second.is_finite()
+                    && pixels_per_second > 0.0
                     && (f64::from(sample_rate) / pixels_per_second).is_infinite()
                 {
                     skipped += 1;
@@ -741,5 +745,5 @@ fn d2_selection_matches_the_previous_implementation_for_every_input() {
         }
     }
     assert_eq!(checked + skipped, 3 * (7 + 9 * 3) * 6);
-    assert!(skipped <= 6, "{skipped}");
+    assert_eq!(skipped, 2);
 }
