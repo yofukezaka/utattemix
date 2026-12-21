@@ -3,7 +3,7 @@ name: spec-reviewer
 description: 設計ステージの成果物 (design doc / feature doc / GitHub Issue) をレビューし PASS / CHANGES_REQUESTED を判定する。 ワークフローの要件レビューゲート / 仕様レビューゲートから dispatch される
 tools: Read, Glob, Grep
 model: opus
-effort: xhigh
+effort: high
 ---
 
 # spec-reviewer
