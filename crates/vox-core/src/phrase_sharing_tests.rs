@@ -506,12 +506,14 @@ fn s8_new_project_does_not_share_with_the_previous_history() {
 
 fn s8_rebuilt_history_does_not_share_with_the_previous_history(how: Rebuild) {
     let tmp = TempDir::new("phrase-sharing");
-    let mut rig = plain_rig(&tmp, true);
+    // 解析結果のない版を保存してから、フレーズのある履歴にする
+    let mut rig = Rig::with_frames(&tmp, correction_frames());
+    let saved = save(&mut rig, &tmp, "without-phrases");
+    rig.show(phrases_with(with_correction_base));
     let old = current_phrases(&rig);
-    // フレーズのない履歴を保存し、開く (復旧する)
-    assert!(rig.loaded.session.new_project());
-    let saved = save(&mut rig, &tmp, "empty");
+    // フレーズのある履歴のまま、保存したプロジェクトを開く (復旧する)
     rebuild(&mut rig, &tmp, how, &saved);
+    assert!(rig.loaded.session.document().tracks()[0].analysis.is_none());
     assert_old_history_is_not_a_partner(&mut rig, &old, &format!("{how:?}"));
 }
 
@@ -648,7 +650,7 @@ fn record(rig: &mut Rig, steps: &mut Vec<Step>) {
 
 /// 補正・取り消し・音符の編集 (`apply_now` とドラッグの確定)・開始位置のドラッグ・Undo/Redo を混ぜた操作の列。
 /// 確定の直後 (ジョブが終わっているのを確かめた後、確定してすぐ) と、その次の編集の後の出力も記録する。
-fn run_sequence(rig: &mut Rig) -> Vec<Step> {
+fn run_sequence(rig: &mut Rig, sharing: bool) -> Vec<Step> {
     let mut steps = Vec::new();
     let drag_track = track(rig);
     // 補正をかける・取り消す・もう一度かける
@@ -670,6 +672,38 @@ fn run_sequence(rig: &mut Rig) -> Vec<Step> {
         rig.wait_jobs_finished();
     }
     assert!(rig.loaded.session.commit_transaction());
+    record(rig, &mut steps);
+    let dragged = current_phrases(rig);
+
+    // 音符 3 を別の値にして確定し、さらに履歴にすでにある値 (5950) に戻して確定する。 まとめる場合は、確定でフレーズ B が
+    // 仮の版の `Arc` から履歴の `Arc` に置き換わる。 確定の直後と、その次の編集の後の出力を記録する
+    drag_centers(rig, 3, &[6_000.0]);
+    rig.wait_jobs_finished();
+    assert!(rig.loaded.session.begin_transaction());
+    let command = set_center(rig, 3, 5_950.0);
+    rig.loaded.session.update_transaction(command);
+    rig.wait_jobs_finished();
+    let draft = phrases_of(rig.loaded.session.document());
+    assert!(
+        draft[1].same_bits(&dragged[1]),
+        "前提: 仮の版は、履歴にある中身に戻った"
+    );
+    assert!(
+        !Arc::ptr_eq(&draft[1], &dragged[1]),
+        "前提: 仮の版は別の Arc"
+    );
+    assert!(rig.loaded.session.commit_transaction());
+    let committed = current_phrases(rig);
+    assert_eq!(
+        Arc::ptr_eq(&committed[1], &dragged[1]),
+        sharing,
+        "確定で履歴のフレーズに置き換わるのは、まとめる場合だけ"
+    );
+    assert_eq!(
+        Arc::ptr_eq(&committed[1], &draft[1]),
+        !sharing,
+        "確定で仮の版のフレーズのままなのは、まとめない場合だけ"
+    );
     record(rig, &mut steps);
     let command = set_center(rig, 1, 5_800.0);
     apply(rig, command);
@@ -745,9 +779,9 @@ fn assert_same_history(on: &Rig, off: &Rig) {
 /// 同じ操作の列を、まとめる場合とまとめない場合で行った 2 つの `Rig`。 `(まとめる, まとめない)`。
 fn run_both(tmp_on: &TempDir, tmp_off: &TempDir) -> ((Rig, Vec<Step>), (Rig, Vec<Step>)) {
     let mut on = rendering_rig(tmp_on, true);
-    let on_steps = run_sequence(&mut on);
+    let on_steps = run_sequence(&mut on, true);
     let mut off = rendering_rig(tmp_off, false);
-    let off_steps = run_sequence(&mut off);
+    let off_steps = run_sequence(&mut off, false);
     ((on, on_steps), (off, off_steps))
 }
 
