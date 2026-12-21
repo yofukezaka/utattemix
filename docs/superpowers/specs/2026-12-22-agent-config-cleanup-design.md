@@ -63,7 +63,7 @@
 - `NEEDS_CONTEXT` は相談の回数に数えない。 これは consultant-usage.md の `NEEDS_CONTEXT` の扱い (97 行) に既にある定めであり、置き換える文はこれと矛盾させない
 - `NEEDS_CONTEXT` を返す回数の上限は定めない (`## 範囲外`)。 置き換える文は、上限を定める文言にも、「何度でも返してよい」と上限のないことを積極的に定める文言にもしない
 - 2 ファイルは同じ意味にする。 code-reviewer.md の「本ファイルは独自の判定を持たない」(15 行) を保つ
-- オーケストレーターの扱い (consultant-usage.md の 95〜97 行) と、workflow-2 の手順 3・手順 5 は変えない
+- 合意要件 5 では、オーケストレーターの扱い (consultant-usage.md の 95〜97 行) と、workflow-2 の手順 3・手順 5 を変えない (95 行の consultant-fallback にかかわる文は、合意要件 3 で f107 が変える)
 
 ### consultant の一本化と失敗時の扱い (合意要件 3)
 

@@ -119,18 +119,20 @@
 - workflow-2 の表の `implementer` と `code-reviewer` の行。 表に `spec-reviewer` の行を足さない
 - `docs/rules/design-depth.md`、`.claude/skills/create-github-issue/SKILL.md`、アプリのコード、CI の設定
 - 過去の記録: `docs/thoughts/`、既存の design doc / feature doc (`docs/superpowers/specs/`。 f100 とその design doc を含む)、既存の実装計画 (`docs/superpowers/plans/`。 consultant-fallback に触れる 2 ファイルを含む)
+- workflow-1・workflow-2・subagent-dispatch.md・spec-writer.md のうち、`### consultant の一本化と失敗時の扱い` の表と `### model / effort の値` の表にない記述 (表に挙げた行のうち、変えない部分を含む)
+- `### 対象ファイル` の表にない既存のファイル
 
 ## 検証項目
 
 | ID | 確かめること | 境界の位置 | 対応する合意要件 |
 | --- | --- | --- | --- |
 | V1 | consultant.md の frontmatter が `model: opus`、`effort: xhigh` であり、description・`tools`・本文が変わっていない。 `.claude/agents/consultant-fallback.md` が存在しない | なし | 3 |
-| V2 | `CLAUDE.md`、`docs/rules/`、`.claude/` に、consultant-fallback への参照 (文字列とリンク) が残っていない。 2 段構成を前提にした言い回し (相談役が 2 つ、2 つの相談を合わせて数える、両方・どちらもの dispatch の失敗、workflow-2 の表の行の数) が残っておらず、workflow-2 の 53 行が表の行の数と一致する。 削除したファイルへのリンク切れがない | なし | 3 |
+| V2 | `CLAUDE.md`、`docs/rules/`、`.claude/` に、consultant-fallback への参照 (文字列とリンク) が残っていない。 2 段構成を前提にした言い回し (相談役が 2 つ、2 つの相談を合わせて数える、両方・どちらもの dispatch の失敗、workflow-2 の表の行の数) が残っておらず、workflow-2 の 53 行が表のすべての行を指す (数を書く場合は、consultant-fallback の行をなくした後の表の行の数と一致する)。 削除したファイルへのリンク切れがない | なし | 3 |
 | V3 | consultant の dispatch が失敗したとき (呼び出しの失敗と、推奨案を含まない返答の両方) に再試行せず、1 回目の失敗で次のとおり扱うと、consultant-usage.md と、同じ場面を書く workflow-1・workflow-2・spec-writer.md から読み取れる: 執筆方針の相談は方針なしで `spec-writer` に依頼してユーザーに伝え、返答を待たない (人間への質問に当たらず、エスカレーションの報告の書式を使わない)。 設計ステージの 2 回目の終了時点は 3 回目のレビューをせず人間に質問する。 実装ステージのエスカレーションは相談を飛ばして人間に質問する。 `implementer` と `code-reviewer` の `NEEDS_CONSULT` は人間に質問する。 推奨案が返ったときは今と同じく相談の結果として扱う | 推奨案 (執筆方針の相談では執筆方針) が返ったか、返らなかったか。 失敗の回数が 1 回目か (1 回目で人間への質問などに移り、再試行は 0 回) | 3 |
-| V4 | 次が今と同じ意味で残っている: `REQUIREMENT_ISSUES` は失敗でない。 失敗した dispatch は相談の回数に数えない。 consultant の dispatch の失敗は subagent-dispatch.md の再試行の対象外である。 失敗を理由にエスカレーションの相談に戻らない。 `## 人間への質問` の 2 つの場合と自律実行を中断してよい扱い。 エスカレーションの報告の「相談しなかった理由」の 3 か所 (consultant-usage.md、workflow-1、workflow-2) が consultant の dispatch の失敗について同じ意味である。 `### 変えないもの` の節の名前が変わっていない | `REQUIREMENT_ISSUES` (失敗でない) と、方針も指摘も含まない返答 (失敗) | 3 |
+| V4 | 次が今と同じ意味で残っている: `REQUIREMENT_ISSUES` は失敗でない。 失敗した dispatch は相談の回数に数えない。 consultant の dispatch の失敗は subagent-dispatch.md の再試行の対象外である。 失敗を理由にエスカレーションの相談に戻らない。 `## 人間への質問` の 2 つの場合と自律実行を中断してよい扱い。 エスカレーションの報告の「相談しなかった理由」の 3 か所 (consultant-usage.md、workflow-1、workflow-2) が consultant の dispatch の失敗について同じ意味である。 `### consultant の一本化と失敗時の扱い` が挙げる節の名前 (`## dispatch の失敗`、`## 人間への質問`、`## 執筆方針の相談`、`## 相談の数え方`、`## model と effort` など) が変わっていない | `REQUIREMENT_ISSUES` (失敗でない) と、方針も指摘も含まない返答 (失敗) | 3 |
 | V5 | `spec-writer` (`opus` / `medium`)、`spec-reviewer` (`opus` / `high`)、`escalation-implementer` (`opus` / `xhigh`)、`consultant` (`opus` / `xhigh`) の値が、`### model / effort の値` の表の各箇所 (frontmatter、`CLAUDE.md`、workflow-2 の表、consultant-usage.md) で一致する。 `implementer` (`sonnet` / `high`) と `code-reviewer` (`opus` / `high`) の値がどの箇所でも変わっていない。 workflow-2 の表に `spec-reviewer` の行がない | 値を変える 4 つのエージェントと、変えない 2 つのエージェント (`implementer`、`code-reviewer`) | 4、3 |
 | V6 | `CLAUDE.md` の 124 行と 126 行の文が行ごとなくなり、代わりの理由の文がない。 `CLAUDE.md`、`docs/rules/`、`.claude/agents/` に fable (大文字小文字を問わない) の記載がない | なし | 4 |
-| V7 | `### 変えないもの` の記述 (consultant-usage.md の 92 行の文、相談の場面と上限、19 行と 39 行、code-reviewer.md と implementer.md、escalation-implementer.md の description と本文、`CLAUDE.md` の挙げた行、design-depth.md、SKILL.md、過去の記録を含む) が変わっていない | なし | 3、4 |
+| V7 | `### 変えないもの` の記述 (consultant-usage.md の 92 行の文、相談の場面と上限、19 行と 39 行、code-reviewer.md と implementer.md、escalation-implementer.md の description と本文、`CLAUDE.md` の挙げた行、design-depth.md、SKILL.md、過去の記録、workflow-1・workflow-2・subagent-dispatch.md・spec-writer.md のうち 2 つの表にない記述 (表に挙げた行のうち変えない部分を含む)、`### 対象ファイル` の表にない既存のファイルを含む) が変わっていない。 変わっていないことは、ブランチの元にした (rebase した後の) main との差分で確かめる。 f106 が先にマージされ、f106 の持ち分がすでに変わっている場合も、本 feature の差分がそこに触れていなければ満たす | なし | 3、4 |
 
 ## 受け入れ条件
 
