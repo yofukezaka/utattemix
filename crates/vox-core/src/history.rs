@@ -175,7 +175,11 @@ impl History {
                     new_analysis.phrases = phrases;
                 }
                 let base = rebuilt.as_ref().unwrap_or(&*version);
-                rebuilt = base.with_track_replaced(new_track);
+                // トラックは同じ版から取っており識別子が重ならないので、`None` は不変条件が崩れたときだけ返る
+                rebuilt = Some(
+                    base.with_track_replaced(new_track)
+                        .expect("同じ版のトラックを置き換えるので、トラックの識別子は重ならない"),
+                );
             }
         }
         match rebuilt {

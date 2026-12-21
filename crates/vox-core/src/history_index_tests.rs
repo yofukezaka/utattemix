@@ -222,6 +222,8 @@ fn discarded_redo_versions_are_not_kept_alive_by_the_index() {
     assert!(history.undo());
     assert!(history.undo());
     assert_eq!(history.position(), 0);
+    // Redo の側を捨てる確定の直前は、版 B がまだ Redo で戻れるので r は生きている
+    assert!(weak_r.upgrade().is_some());
     history.push(one_track_version(vec![phrase(1, 6003.0)]));
 
     assert!(weak_r.upgrade().is_none());
