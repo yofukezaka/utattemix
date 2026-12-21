@@ -524,6 +524,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn inspect_reports_a_reparse_point_as_reparse() {
         let tmp = TempDir::new("fsops-reparse");
@@ -537,10 +538,7 @@ mod tests {
             .output()
             .map(|output| output.status.success())
             .unwrap_or(false);
-        if !made {
-            eprintln!("ジャンクションを作れない環境のため、このテストを飛ばす");
-            return;
-        }
+        assert!(made, "ジャンクションを作れない: {link:?} -> {target:?}");
         assert_eq!(RealFileOps.inspect(&link).unwrap().kind, EntryKind::Reparse);
         assert_eq!(RealFileOps.inspect(&target).unwrap().kind, EntryKind::Dir);
         // 後始末: ジャンクションだけを消す (ターゲットの中身には触れない)

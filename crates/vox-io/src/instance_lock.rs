@@ -448,7 +448,9 @@ mod tests {
         assert_eq!(fs.check(), OtherInstances::default());
     }
 
-    /// `link` を `target` へのジャンクションにする。 作れない環境では `false`。
+    /// `link` を `target` へのジャンクションにする。 作れなければ `false` を返す。
+    /// 呼び出し側は、作れないときにテストを失敗させる。
+    #[cfg(windows)]
     fn make_junction(link: &Path, target: &Path) -> bool {
         std::process::Command::new("cmd")
             .args(["/C", "mklink", "/J"])
@@ -459,6 +461,7 @@ mod tests {
             .unwrap_or(false)
     }
 
+    #[cfg(windows)]
     #[test]
     fn l3_a_junction_as_the_instances_folder_is_not_followed_and_nothing_outside_is_removed() {
         let tmp = TempDir::new("lock-l3-junction");
@@ -470,10 +473,10 @@ mod tests {
         let cache = tmp.path().join("cache");
         std::fs::create_dir_all(&cache).unwrap();
         let link = instances_dir(&cache);
-        if !make_junction(&link, &outside) {
-            eprintln!("ジャンクションを作れない環境のため、このテストを飛ばす");
-            return;
-        }
+        assert!(
+            make_junction(&link, &outside),
+            "ジャンクションを作れない: {link:?} -> {outside:?}"
+        );
 
         let found = check(&cache, None);
         assert!(found.running);
@@ -490,8 +493,13 @@ mod tests {
         std::fs::create_dir_all(&outside).unwrap();
         let cache = tmp.path().join("cache");
         std::fs::create_dir_all(&cache).unwrap();
-        let link = instances_dir(&cache);
-        if make_junction(&link, &outside) {
+        #[cfg(windows)]
+        {
+            let link = instances_dir(&cache);
+            assert!(
+                make_junction(&link, &outside),
+                "ジャンクションを作れない: {link:?} -> {outside:?}"
+            );
             assert!(InstanceLock::acquire(&cache, now()).is_err());
             assert_eq!(
                 std::fs::read_dir(&outside).unwrap().count(),
@@ -499,8 +507,6 @@ mod tests {
                 "キャッシュの外に作らない"
             );
             std::fs::remove_dir(&link).unwrap();
-        } else {
-            eprintln!("ジャンクションを作れない環境のため、ジャンクションの場合を飛ばす");
         }
 
         // フォルダでなくファイルのとき

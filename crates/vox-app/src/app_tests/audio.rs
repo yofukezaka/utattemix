@@ -702,6 +702,29 @@ fn z5_playing_a_source_with_non_finite_samples_outputs_only_finite_values() {
     let left: Vec<f32> = output.chunks(2).map(|frame| frame[0]).collect();
     assert_eq!(left[..3], [0.0, 0.0, 0.0]);
     assert_eq!(left[3], 0.00006103515625);
+
+    // モノラルの音源は左右に同じ値を写し (既定の音量 0 dB・パン 0 でゲインは 1.0)、音源と出力はどちらも
+    // 48000 Hz なので、出力は元の音 (有限でない値を 0 にしたもの) とビット単位で同じになる
+    let right: Vec<f32> = output.chunks(2).map(|frame| frame[1]).collect();
+    let expected_bits: Vec<u32> = samples[..4 * 256]
+        .iter()
+        .map(|sample| if sample.is_finite() { *sample } else { 0.0 }.to_bits())
+        .collect();
+    for (name, channel) in [("左", &left), ("右", &right)] {
+        assert_eq!(
+            channel.len(),
+            expected_bits.len(),
+            "{name}チャンネルのフレーム数"
+        );
+        let first_mismatch = channel
+            .iter()
+            .zip(&expected_bits)
+            .position(|(sample, expected)| sample.to_bits() != *expected);
+        assert_eq!(
+            first_mismatch, None,
+            "{name}チャンネルの全フレームが元の音と同じ (最初に違うフレーム)"
+        );
+    }
 }
 
 #[test]
