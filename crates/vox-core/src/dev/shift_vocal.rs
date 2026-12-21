@@ -164,7 +164,7 @@ unsafe impl SourceSamples for MemorySource<'_> {
     }
 
     fn frames(&self) -> FrameCount {
-        FrameCount((self.samples.len() / usize::from(self.channels).max(1)) as u64)
+        FrameCount((self.samples.len() / usize::from(self.channels)) as u64)
     }
 }
 
@@ -181,7 +181,7 @@ pub fn render(samples: &[f32], prepared: &Prepared) -> Vec<f32> {
         samples.len().is_multiple_of(usize::from(prepared.channels)),
         "サンプル数がチャンネル数の倍数ではありません"
     );
-    let channels = usize::from(prepared.channels).max(1);
+    let channels = usize::from(prepared.channels);
     let total_frames = samples.len() / channels;
     let source = MemorySource {
         samples,

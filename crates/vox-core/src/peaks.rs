@@ -172,18 +172,10 @@ pub enum PeakSource {
 /// そうでなければ 2^k ≤ s を満たす最大の k の段で、`max_level` を上限とする。
 /// 拡大率が正の有限値でないとき、`max_level` が 8 未満 (段がない) のときは `Samples`。
 pub fn select_level(sample_rate: u32, pixels_per_second: f64, max_level: u32) -> PeakSource {
-    if !(pixels_per_second.is_finite() && pixels_per_second > 0.0) || max_level < MIN_LEVEL {
-        return PeakSource::Samples;
+    match samples_per_pixel(sample_rate, pixels_per_second, max_level) {
+        None => PeakSource::Samples,
+        Some(samples_per_pixel) => level_for(samples_per_pixel, max_level),
     }
-    let samples_per_pixel = f64::from(sample_rate) / pixels_per_second;
-    if samples_per_pixel < f64::from(1_u32 << MIN_LEVEL) {
-        return PeakSource::Samples;
-    }
-    let mut level = MIN_LEVEL;
-    while level < max_level && 2_f64.powi(level as i32 + 1) <= samples_per_pixel {
-        level += 1;
-    }
-    PeakSource::Level(level)
 }
 
 /// 拡大した波形の描画で読むものを選ぶ。 `select_level` に段 5 を加えたもの。
@@ -195,16 +187,40 @@ pub fn select_zoomed_source(
     pixels_per_second: f64,
     max_level: u32,
 ) -> PeakSource {
-    if !(pixels_per_second.is_finite() && pixels_per_second > 0.0) || max_level < MIN_LEVEL {
+    let Some(samples_per_pixel) = samples_per_pixel(sample_rate, pixels_per_second, max_level)
+    else {
         return PeakSource::Samples;
-    }
-    let samples_per_pixel = f64::from(sample_rate) / pixels_per_second;
+    };
     if samples_per_pixel >= f64::from(1_u32 << ZOOMED_LEVEL)
         && samples_per_pixel < f64::from(1_u32 << MIN_LEVEL)
     {
         return PeakSource::Level(ZOOMED_LEVEL);
     }
-    select_level(sample_rate, pixels_per_second, max_level)
+    level_for(samples_per_pixel, max_level)
+}
+
+/// 1 px あたりのサンプル数 s = `sample_rate` ÷ `pixels_per_second`。
+/// 拡大率が正の有限値でないとき、`max_level` が 8 未満 (段がない) のときは `None`。
+/// 段を選ぶ前の確認は、ここだけに書く。
+fn samples_per_pixel(sample_rate: u32, pixels_per_second: f64, max_level: u32) -> Option<f64> {
+    if !(pixels_per_second.is_finite() && pixels_per_second > 0.0) || max_level < MIN_LEVEL {
+        return None;
+    }
+    Some(f64::from(sample_rate) / pixels_per_second)
+}
+
+/// 1 px あたりのサンプル数 s から、描画で読むものを選ぶ。 `samples_per_pixel` が `Some` を返した
+/// 入力だけを渡す。 s が 256 未満なら `Samples`、そうでなければ 2^k ≤ s を満たす最大の k の段
+/// (`max_level` が上限)。
+fn level_for(samples_per_pixel: f64, max_level: u32) -> PeakSource {
+    if samples_per_pixel < f64::from(1_u32 << MIN_LEVEL) {
+        return PeakSource::Samples;
+    }
+    let mut level = MIN_LEVEL;
+    while level < max_level && 2_f64.powi(level as i32 + 1) <= samples_per_pixel {
+        level += 1;
+    }
+    PeakSource::Level(level)
 }
 
 /// 表示範囲のサンプル (`Samples`) またはブロック (`Level`) の添字の範囲。
