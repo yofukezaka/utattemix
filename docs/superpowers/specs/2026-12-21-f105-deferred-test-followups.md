@@ -104,8 +104,9 @@
 - M7 のテストの新しい名前
 - M8 で補正の記録を持つ解析結果の作り方 (`Document::with_auto_pitch` と、補正の値 `center.auto` を持つ音符を使い、再解析で記録が変わる状態にするか)
 - M12 のテストの作り方 (`offset_rig` を分けるか、新しい組み立てを足すか) と、比べる出力の範囲
-- 結果を返す版と失敗させる版の関係 (失敗させる版が結果を返す版を呼ぶか) と、それぞれの名前 (`try_pcm_sample_bits` のほう)
+- 結果を返す版と失敗させる版の関係 (失敗させる版が結果を返す版を呼ぶか) と、それぞれの名前 (`try_pcm_sample_bits` のほう)。 あわせて、M13 の失敗させる版の失敗の確かめ方を決める。 失敗させる版の失敗をテストで確かめると panic が起きるため、例えば、失敗させる版を結果を返す版の上に作って失敗を構成で保証し、境界の確認は結果を返す版で行う
 - M14 で `link.is_dir()` を見る形 (`instance_lock.rs` の `make_junction` に足すか、`fs_ops.rs` に同じ形の補助の関数を置くか)
+- M14 の境界の状況の作り方。 「`mklink` が失敗したとき」と「`mklink` が成功して `link.is_dir()` が偽のとき」は通常の実行では作れないため、判定を (終了コード, `is_dir`) の組から決める関数に分けて組ごとに確かめるか、コードを読んで確かめるかを決める
 - M15 のコメントの文面
 - M1・M6・M7・M15・M16・M17 を確かめる方法
 - 各検証項目を確かめる手段 (`cargo test` か検証コマンドか)、その期待値、テストの置き場所
@@ -115,7 +116,7 @@
 - 製品のコードの変更。 #225 の補足が挙げる、#205 の `Weak` の掃除、`Session::new` で `set_sharing` を呼ばないこと、#206 の `base_timing` の引数、#209 の `zoomed_columns_one_pixel` の doc コメント
 - 文書の先送り。 #206 の ADR 0040 のリンク先
 - #205 の「`project.json` の中身を `<tmp>` に置き換えて比べている箇所」(`crates/vox-core/src/phrase_sharing_tests.rs` 153〜163 行)。 理由は design doc の `### 記録だけの項目 (合意要件 3 の括弧書き)` の判断記録に書く
-- #206 の `drag_shifts_notes_by_the_net_change_once` の改名 (f096 の feature doc の T8 が名前で参照している)
+- #206 の `drag_shifts_notes_by_the_net_change_once` の改名 (#225 の補足が範囲外と明記している。 f096 の feature doc の T8 が名前で参照しているため)
 - `crates/vox-core/tests/shift_vocal.rs` の `make_junction` (すでに `link.is_dir()` を見ている)
 - 過去の feature doc (f094〜f097、f102) と、作った時点の計画 (`docs/superpowers/plans/`) の文面の書き換え
 - `select_level` と `select_zoomed_source` の打ち切りと、d2 の除外の撤去 (f104)
