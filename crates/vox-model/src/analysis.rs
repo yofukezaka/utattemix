@@ -8,7 +8,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::source::hex_digit;
-use crate::{Cents, CurveOverride, FrameCount, FrameOffset, SourceRange, TrackFrame};
+use crate::{Cents, CurveOverride, FrameCount, SourceRange, TrackFrame};
 
 /// トラックの中で一意な音符の識別子。 1 以上で、`VocalAnalysis::next_note_id` より小さい。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -31,6 +31,9 @@ impl<T: Copy> Layered<T> {
 }
 
 /// 出力上の範囲。 開始位置 (`TrackFrame`) と長さ (`FrameCount`)。 長さは 1 以上。
+///
+/// 音符の時刻 (`TimingLayers` の中の値) では、開始位置は開始位置補正を 0 としたときの出力時刻で、
+/// トラックの開始位置補正を足していない (`TrackFrame` の値として持つ)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OutputSpan {
     pub start: TrackFrame,
@@ -38,6 +41,9 @@ pub struct OutputSpan {
 }
 
 /// 音符の出力上の位置と長さの層。 Phase 2 round 1 は `base` と `manual` だけを持つ。
+///
+/// 開始位置は、開始位置補正を 0 としたときの出力時刻 (`TrackFrame` の値として持つが、開始位置補正を足して
+/// いない)。 画面に置くときに、表示の時間の基準の開始位置補正を足す。 長さは補正に関係しない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimingLayers {
     pub base: OutputSpan,
@@ -467,43 +473,6 @@ pub struct VocalAnalysis {
     pub phrases: Vec<Arc<Phrase>>,
     /// 次に振る音符の識別子 (再利用しない)。
     pub next_note_id: NoteId,
-}
-
-impl VocalAnalysis {
-    /// すべての音符の `timing.base.start` と、値があれば `timing.manual` の開始位置を `delta` だけ
-    /// ずらした解析結果。 `src` は変えない。
-    pub fn shifted(&self, delta: FrameOffset) -> VocalAnalysis {
-        let phrases = self
-            .phrases
-            .iter()
-            .map(|phrase| {
-                let notes = phrase
-                    .notes
-                    .iter()
-                    .map(|note| {
-                        let mut shifted = note.clone();
-                        shifted.timing.base.start = shift_frame(note.timing.base.start, delta);
-                        shifted.timing.manual = note.timing.manual.map(|span| OutputSpan {
-                            start: shift_frame(span.start, delta),
-                            ..span
-                        });
-                        shifted
-                    })
-                    .collect();
-                Arc::new(Phrase { notes })
-            })
-            .collect();
-        VocalAnalysis {
-            frames: self.frames,
-            phrases,
-            next_note_id: self.next_note_id,
-        }
-    }
-}
-
-/// `frame` を `delta` だけずらす (`i64` の端で止める)。
-fn shift_frame(frame: TrackFrame, delta: FrameOffset) -> TrackFrame {
-    TrackFrame(frame.0.saturating_add(delta.0))
 }
 
 /// 解析のフレームの区別。
@@ -1334,41 +1303,6 @@ mod tests {
             "1 つの音符はフレーズになる",
         );
         assert_eq!(single.notes().len(), 1);
-    }
-
-    #[test]
-    fn shifted_moves_base_and_manual_starts_and_keeps_src() {
-        let analysis = VocalAnalysis {
-            frames: AnalysisHash([0xab; 32]),
-            phrases: vec![
-                Arc::new(expect_some(Phrase::new(vec![note1()]), "フレーズ 1")),
-                Arc::new(expect_some(Phrase::new(vec![note2()]), "フレーズ 2")),
-            ],
-            next_note_id: NoteId(3),
-        };
-        let shifted = analysis.shifted(FrameOffset(-300));
-        let first = &shifted.phrases[0].notes()[0];
-        let second = &shifted.phrases[1].notes()[0];
-        assert_eq!(first.timing.base.start, TrackFrame(4500));
-        assert_eq!(first.timing.base.len, FrameCount(4800));
-        assert_eq!(first.timing.manual, None);
-        assert_eq!(first.src, note1().src);
-        assert_eq!(second.timing.base.start, TrackFrame(14100));
-        assert_eq!(
-            second.timing.manual.map(|span| span.start),
-            Some(TrackFrame(13700))
-        );
-        assert_eq!(
-            second.timing.manual.map(|span| span.len),
-            Some(FrameCount(5000))
-        );
-        assert_eq!(second.src, note2().src);
-        // ほかの値は変わらず、元の解析結果も変わらない。
-        assert_eq!(shifted.frames, analysis.frames);
-        assert_eq!(shifted.next_note_id, NoteId(3));
-        assert_eq!(first.center, note1().center);
-        assert_eq!(analysis.phrases[0].notes()[0], note1());
-        assert_eq!(analysis.phrases[1].notes()[0], note2());
     }
 
     /// F0、ドリフト、有声確率、音量、区別の列。

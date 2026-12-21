@@ -9,6 +9,7 @@ use vox_model::{
 };
 
 /// 元音源上の範囲 `src` を `timebase` で出力時刻にした、タイミングの `base` (開始位置と長さ)。
+/// 音符の時刻は開始位置補正を足す前の時刻なので、`timebase` の開始位置補正は 0 を渡す。
 pub(crate) fn base_timing(src: SourceRange, timebase: TrackTimebase) -> OutputSpan {
     // `i64` に収まらない開始位置は起きない範囲だが、`expect` ではなく端に飽和させる
     OutputSpan {

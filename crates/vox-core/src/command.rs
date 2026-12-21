@@ -265,14 +265,8 @@ impl Command {
             Command::SetOffset { track, samples } => {
                 let limit = offset_limit(doc, registry, *track)?;
                 let samples = (*samples).clamp(FrameOffset(-limit.0), limit);
-                change(doc, *track, |t| {
-                    // 音符の出力時刻は、切り詰めた後の開始位置補正の変化量だけずらす
-                    let delta = FrameOffset(samples.0.saturating_sub(t.offset.0));
-                    t.offset = samples;
-                    if delta != FrameOffset(0) {
-                        t.analysis = t.analysis.as_ref().map(|analysis| analysis.shifted(delta));
-                    }
-                })
+                // 音符の時刻は開始位置補正を足す前の時刻なので、音符 (解析結果) は触らない
+                change(doc, *track, |t| t.offset = samples)
             }
             Command::ApplyAnalysis {
                 track,
@@ -285,7 +279,8 @@ impl Command {
                     return None;
                 }
                 let sample_rate = registry.get(source)?.sample_rate;
-                let timebase = TrackTimebase::new(sample_rate, target.offset);
+                // 音符の時刻は開始位置補正を足す前の時刻なので、補正 0 の時間の基準で作る
+                let timebase = TrackTimebase::new(sample_rate, FrameOffset(0));
                 let merged = merge_analysis(target.analysis.as_ref(), notes, *frames, timebase);
                 let replaced = doc.with_track_analysis(*track, Some(merged.analysis))?;
                 if merged.cleared_auto == 0 {
@@ -391,12 +386,13 @@ impl Command {
     }
 }
 
-/// 識別子 `id` のトラックの時間の基準 (ソースのサンプルレートと開始位置補正)。
+/// 識別子 `id` のトラックの、音符を作るための時間の基準 (ソースのサンプルレートと、補正 0 の開始位置補正)。
+/// 音符の時刻は開始位置補正を足す前の時刻だから、トラックの `offset` は入れない。
 /// トラックがない、またはソースが登録簿になければ `None`。
 fn track_timebase(doc: &Document, registry: &SourceRegistry, id: TrackId) -> Option<TrackTimebase> {
     let track = doc.tracks().iter().find(|track| track.id == id)?;
     let sample_rate = registry.get(&track.source)?.sample_rate;
-    Some(TrackTimebase::new(sample_rate, track.offset))
+    Some(TrackTimebase::new(sample_rate, FrameOffset(0)))
 }
 
 /// 音符の中心音高の手動値は、音符の解析値から上下にこの幅 (セント) の範囲に収める。
@@ -1272,50 +1268,128 @@ mod tests {
         }
     }
 
+    /// トラックの解析結果のフレーズの `Arc` の列。
+    fn track_phrases(doc: &Document) -> Vec<Arc<Phrase>> {
+        let analysis = only_track(doc).analysis;
+        assert!(analysis.is_some());
+        analysis.unwrap().phrases
+    }
+
     #[test]
-    fn set_offset_shifts_every_note_by_the_offset_change() {
+    fn set_offset_changes_only_the_offset_and_keeps_the_notes_and_the_phrase_arcs() {
         let (reg, doc) = vocal_setup("shift");
-        let later = applied(&set_offset(1000), &doc, &reg);
-        assert_eq!(note_starts(&later), (5800, 15400, 15000));
-        assert_eq!(note_sources(&later), [4800, 9600, 14400, 19200]);
-        let earlier = applied(&set_offset(-500), &doc, &reg);
-        assert_eq!(note_starts(&earlier), (4300, 13900, 13500));
-        assert_eq!(note_sources(&earlier), [4800, 9600, 14400, 19200]);
+        let before = track_phrases(&doc);
+        for (samples, expected_offset) in [(1000, 1000), (-500, -500)] {
+            let new = applied(&set_offset(samples), &doc, &reg);
+            assert_eq!(only_track(&new).offset, FrameOffset(expected_offset));
+            assert_eq!(note_starts(&new), (4800, 14400, 14000));
+            assert_eq!(note_sources(&new), [4800, 9600, 14400, 19200]);
+            let after = track_phrases(&new);
+            assert_eq!(after.len(), 2);
+            for (old, new) in before.iter().zip(&after) {
+                assert!(Arc::ptr_eq(old, new));
+            }
+        }
     }
 
     #[test]
-    fn set_offset_shifts_by_the_difference_from_the_current_offset() {
-        let (reg, doc) = vocal_setup("shiftdiff");
+    fn set_offset_to_the_same_value_makes_no_version() {
+        let (reg, doc) = vocal_setup("shiftsame");
+        assert_eq!(set_offset(0).apply_to(&doc, &reg.registry), None);
         let at_1000 = applied(&set_offset(1000), &doc, &reg);
-        // 1000 → 400 は -600 だけずれる
-        let at_400 = applied(&set_offset(400), &at_1000, &reg);
-        assert_eq!(note_starts(&at_400), (5200, 14800, 14400));
-        // 400 → 0 で、音符は元の位置に戻る
-        let at_0 = applied(&set_offset(0), &at_400, &reg);
-        assert_eq!(note_starts(&at_0), (4800, 14400, 14000));
+        assert_eq!(set_offset(1000).apply_to(&at_1000, &reg.registry), None);
     }
 
     #[test]
-    fn set_offset_beyond_the_limit_shifts_by_the_clamped_change_only() {
+    fn set_offset_of_a_track_without_analysis_changes_only_the_offset() {
+        let (reg, doc) = setup("shiftplain", 48000, 48000);
+        let new = applied(&set_offset(-500), &doc, &reg);
+        assert_eq!(only_track(&new).offset, FrameOffset(-500));
+        assert!(only_track(&new).analysis.is_none());
+        let back = applied(&set_offset(0), &new, &reg);
+        assert_eq!(only_track(&back).offset, FrameOffset(0));
+    }
+
+    #[test]
+    fn set_offset_keeps_the_notes_through_repeated_changes() {
+        let (reg, doc) = vocal_setup("shiftdiff");
+        let before = track_phrases(&doc);
+        let mut current = doc;
+        for samples in [1000, 400, 0, -700] {
+            current = applied(&set_offset(samples), &current, &reg);
+            assert_eq!(only_track(&current).offset, FrameOffset(samples));
+            assert_eq!(note_starts(&current), (4800, 14400, 14000));
+            for (old, new) in before.iter().zip(&track_phrases(&current)) {
+                assert!(Arc::ptr_eq(old, new));
+            }
+        }
+    }
+
+    #[test]
+    fn set_offset_beyond_the_limit_clamps_the_offset_and_keeps_the_notes() {
         let (reg, doc) = vocal_setup("shiftclamp");
-        // 上限は 172_800_000。 0 から上限の外を指定すると、上限までの変化量だけずれる
+        // 上限は 172_800_000。 上限の外を指定すると上限に切り詰める
         let over = applied(&set_offset(172_900_000), &doc, &reg);
         assert_eq!(only_track(&over).offset, FrameOffset(172_800_000));
-        assert_eq!(note_starts(&over), (172_804_800, 172_814_400, 172_814_000));
+        assert_eq!(note_starts(&over), (4800, 14400, 14000));
         let under = applied(&set_offset(-172_900_000), &doc, &reg);
         assert_eq!(only_track(&under).offset, FrameOffset(-172_800_000));
-        assert_eq!(
-            note_starts(&under),
-            (-172_795_200, -172_785_600, -172_786_000)
-        );
-        // 上限の手前から上限の外を指定すると、残りの 1000 だけずれる
+        assert_eq!(note_starts(&under), (4800, 14400, 14000));
+        // 上限の手前から上限の外を指定すると上限になる。 上限のときの同じ値は版を作らない
         let near = applied(&set_offset(172_799_000), &doc, &reg);
-        assert_eq!(note_starts(&near), (172_803_800, 172_813_400, 172_813_000));
         let clamped = applied(&set_offset(172_900_000), &near, &reg);
+        assert_eq!(only_track(&clamped).offset, FrameOffset(172_800_000));
+        assert_eq!(note_starts(&clamped), (4800, 14400, 14000));
         assert_eq!(
-            note_starts(&clamped),
-            (172_804_800, 172_814_400, 172_814_000)
+            set_offset(172_900_000).apply_to(&clamped, &reg.registry),
+            None
         );
+    }
+
+    #[test]
+    fn apply_analysis_makes_the_notes_with_the_offset_zero_timebase_whatever_the_offset() {
+        // 解析結果を持たないトラックでも、補正 1000 の再解析の新しい音符は補正 0 のときと同じ時刻
+        let notes = vec![analyzed(5000, 9000), analyzed(15000, 16000)];
+        let (reg, doc) = setup("applyoffset", 48000, 48000);
+        let with_offset = applied(&set_offset(1000), &doc, &reg);
+        let at_zero = applied(&apply_analysis(T1, hash(1), notes.clone()), &doc, &reg);
+        let at_1000 = applied(&apply_analysis(T1, hash(1), notes), &with_offset, &reg);
+        let starts = |doc: &Document| -> Vec<(i64, u64)> {
+            track_phrases(doc)
+                .iter()
+                .flat_map(|phrase| phrase.notes().to_vec())
+                .map(|note| (note.timing.base.start.0, note.timing.base.len.0))
+                .collect()
+        };
+        assert_eq!(starts(&at_zero), [(5000, 4000), (15000, 1000)]);
+        assert_eq!(starts(&at_1000), [(5000, 4000), (15000, 1000)]);
+        assert_eq!(only_track(&at_1000).offset, FrameOffset(1000));
+        assert_eq!(note_ids(&at_1000), note_ids(&at_zero));
+        assert_eq!(at_1000.auto_pitch(), at_zero.auto_pitch());
+    }
+
+    #[test]
+    fn apply_analysis_keeps_the_kept_phrase_and_adds_the_new_notes_without_the_offset() {
+        let (reg, doc) = vocal_setup("applykept");
+        let doc = applied(&set_offset(1000), &doc, &reg);
+        let old_phrases = track_phrases(&doc);
+        let command = apply_analysis(
+            T1,
+            hash(1),
+            vec![analyzed(5000, 9000), analyzed(15000, 16000)],
+        );
+        let new = applied(&command, &doc, &reg);
+        let new_phrases = track_phrases(&new);
+        // 音符 2 のフレーズは同じ Arc で残り、時刻は変わらない
+        assert!(Arc::ptr_eq(&new_phrases[1], &old_phrases[1]));
+        let kept = &new_phrases[1].notes()[0];
+        assert_eq!(kept.timing.base.start.0, 14400);
+        assert_eq!(kept.timing.manual.map(|span| span.start.0), Some(14000));
+        // 新しい音符 (識別子 3) は、補正 0 の時間の基準の時刻
+        let added = &new_phrases[0].notes()[0];
+        assert_eq!(added.id, NoteId(3));
+        assert_eq!(added.timing.base.start.0, 5000);
+        assert_eq!(added.timing.base.len, FrameCount(4000));
     }
 
     // ---- ApplyAnalysis (f032) ----
@@ -2305,38 +2379,31 @@ mod tests {
     }
 
     #[test]
-    fn sm1_split_and_merge_use_the_track_offset() {
+    fn sm1_split_and_merge_make_the_timing_with_the_offset_zero_timebase() {
         let (reg, doc) = sm_setup("sm1offset", sm_standard());
-        let doc = applied(
-            &Command::SetOffset {
-                track: T1,
-                samples: FrameOffset(1000),
-            },
-            &doc,
-            &reg,
-        );
-        let split_doc = applied(&split(2400), &doc, &reg);
-        assert_eq!(sm_note_of(&split_doc, 1).timing.base, span_of(1000, 2400));
-        assert_eq!(sm_note_of(&split_doc, 4).timing.base, span_of(3400, 2400));
-        let merged = applied(&merge(&[1, 2]), &doc, &reg);
-        assert_eq!(sm_note_of(&merged, 1).timing.base, span_of(1000, 9600));
-        // 負の開始位置補正
-        let doc = applied(
-            &Command::SetOffset {
-                track: T1,
-                samples: FrameOffset(-500),
-            },
-            &doc,
-            &reg,
-        );
-        let split_doc = applied(&split(2400), &doc, &reg);
+        // 補正 0 のときの結果
+        let split_at_zero = applied(&split(2400), &doc, &reg);
+        assert_eq!(sm_note_of(&split_at_zero, 1).timing.base, span_of(0, 2400));
         assert_eq!(
-            sm_note_of(&split_doc, 4).timing.base,
-            vox_model::OutputSpan {
-                start: vox_model::TrackFrame(1900),
-                len: FrameCount(2400)
-            }
+            sm_note_of(&split_at_zero, 4).timing.base,
+            span_of(2400, 2400)
         );
+        let merged_at_zero = applied(&merge(&[1, 2]), &doc, &reg);
+        assert_eq!(sm_note_of(&merged_at_zero, 1).timing.base, span_of(0, 9600));
+        // 補正が正でも、できた音符の値は補正 0 のときと同じ
+        let doc = applied(&set_offset(1000), &doc, &reg);
+        let split_doc = applied(&split(2400), &doc, &reg);
+        assert_eq!(sm_note_of(&split_doc, 1).timing.base, span_of(0, 2400));
+        assert_eq!(sm_note_of(&split_doc, 4).timing.base, span_of(2400, 2400));
+        let merged = applied(&merge(&[1, 2]), &doc, &reg);
+        assert_eq!(sm_note_of(&merged, 1).timing.base, span_of(0, 9600));
+        // 補正が負でも同じ
+        let doc = applied(&set_offset(-500), &doc, &reg);
+        let split_doc = applied(&split(2400), &doc, &reg);
+        assert_eq!(sm_note_of(&split_doc, 1).timing.base, span_of(0, 2400));
+        assert_eq!(sm_note_of(&split_doc, 4).timing.base, span_of(2400, 2400));
+        let merged = applied(&merge(&[1, 2]), &doc, &reg);
+        assert_eq!(sm_note_of(&merged, 1).timing.base, span_of(0, 9600));
     }
 
     #[test]

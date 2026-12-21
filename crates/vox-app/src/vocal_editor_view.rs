@@ -817,13 +817,13 @@ pub fn paint_hover_text(ctx: &egui::Context, pointer: Pos2, text: &str) {
 
 /// 音符の本体の四角。 横は有効なタイミングの範囲、縦は有効な中心音高を中心にした 16 px。 領域では切らない
 /// (クリックの当たり判定と範囲の交差が使う)。
+///
+/// 音符の時刻は開始位置補正を足す前の時刻なので、`timebase` の開始位置補正を足した位置に置く。
 pub fn note_body_rect(geometry: &NoteGeometry<'_>, timebase: &TrackTimebase, note: &Note) -> Rect {
     let span = note.timing.effective();
-    let end = span
-        .start
-        .0
-        .saturating_add(i64::try_from(span.len.0).unwrap_or(i64::MAX));
-    let left = geometry.x(timebase.seconds_at(span.start));
+    let start = span.start.0.saturating_add(timebase.offset().0);
+    let end = start.saturating_add(i64::try_from(span.len.0).unwrap_or(i64::MAX));
+    let left = geometry.x(timebase.seconds_at(TrackFrame(start)));
     let right = geometry.x(timebase.seconds_at(TrackFrame(end)));
     let center_y = geometry.area.top() + geometry.axis.cents_to_y(note.effective_center()) as f32;
     Rect::from_min_max(
@@ -1201,6 +1201,11 @@ mod tests {
 
     /// 領域は左上が (100, 50)、幅 1000、高さ 400。 横は 100 px/秒で表示開始 0 秒、縦は 19 px/半音で上端から。
     fn body_rect_of(note: &Note) -> Rect {
+        body_rect_with_offset(note, 0)
+    }
+
+    /// `body_rect_of` と同じ領域に、開始位置補正 `offset` (サンプル) のトラックの音符を置いた四角。
+    fn body_rect_with_offset(note: &Note, offset: i64) -> Rect {
         let time = TimeAxis {
             start_sec: Seconds(0.0),
             pixels_per_second: 100.0,
@@ -1212,7 +1217,11 @@ mod tests {
             time: &time,
             axis: &axis,
         };
-        note_body_rect(&geometry, &TrackTimebase::new(48000, FrameOffset(0)), note)
+        note_body_rect(
+            &geometry,
+            &TrackTimebase::new(48000, FrameOffset(offset)),
+            note,
+        )
     }
 
     #[test]
@@ -1226,6 +1235,42 @@ mod tests {
                 Pos2::new(250.0, 50.0 + 921.5 + 8.0)
             )
         );
+    }
+
+    #[test]
+    fn note_body_rect_adds_the_track_offset_to_the_note_time() {
+        // 音符は 1.0〜1.5 秒 (時刻 48000、長さ 24000)。 100 px/秒で、補正 0 の x は 200〜250
+        let note = note_at(48000, 24000, 6000.0);
+        let y = (50.0 + 921.5 - 8.0, 50.0 + 921.5 + 8.0);
+        let rect_at =
+            |left: f32, right: f32| Rect::from_min_max(Pos2::new(left, y.0), Pos2::new(right, y.1));
+        // 補正が 0 でないと、補正の分 (4800 サンプル = 0.1 秒 = 10 px) だけ横へずれ、長さは変わらない
+        assert_eq!(body_rect_with_offset(&note, 0), rect_at(200.0, 250.0));
+        assert_eq!(body_rect_with_offset(&note, 4800), rect_at(210.0, 260.0));
+        assert_eq!(body_rect_with_offset(&note, -4800), rect_at(190.0, 240.0));
+        // 1500 サンプル = 3.125 px
+        assert_eq!(
+            body_rect_with_offset(&note, 1500),
+            rect_at(203.125, 253.125)
+        );
+        // 補正で、音符の時刻が 0 より小さい位置に来ても、補正を足した位置に置く
+        let early = note_at(2400, 24000, 6000.0);
+        assert_eq!(body_rect_with_offset(&early, 0), rect_at(105.0, 155.0));
+        assert_eq!(body_rect_with_offset(&early, -4800), rect_at(95.0, 145.0));
+        assert_eq!(body_rect_with_offset(&early, -7200), rect_at(90.0, 140.0));
+    }
+
+    #[test]
+    fn note_body_rect_adds_the_track_offset_to_the_manual_timing_too() {
+        let mut note = note_at(48000, 24000, 6000.0);
+        note.timing.manual = Some(OutputSpan {
+            start: TrackFrame(52800),
+            len: FrameCount(12000),
+        });
+        // 手で直した位置 1.1〜1.35 秒 (x 210〜235) に、補正 4800 サンプル (10 px) を足す
+        let rect = body_rect_with_offset(&note, 4800);
+        assert_eq!(rect.left(), 220.0);
+        assert_eq!(rect.right(), 245.0);
     }
 
     #[test]
