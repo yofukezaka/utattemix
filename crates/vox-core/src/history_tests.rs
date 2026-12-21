@@ -13,8 +13,8 @@ use crate::test_support::{
     load_and_wait, stopping_hook, wait_idle,
 };
 use crate::{
-    Command, Document, FrameOffset, KeyMode, NoteId, Session, SessionEvent, SourceHash, Track,
-    TrackId, TrackRole,
+    Cents, Command, Document, FrameOffset, KeyMode, NoteId, Session, SessionEvent, SourceHash,
+    Track, TrackId, TrackRole,
 };
 use vox_testkit::wav_pcm16;
 
@@ -568,7 +568,7 @@ fn set_offset(track: TrackId, samples: i64) -> Command {
 }
 
 #[test]
-fn undo_restores_the_notes() {
+fn undo_restores_the_offset_and_keeps_the_notes() {
     let mut fixture = Fixture::new("undonotes");
     reset_with_analysis(&mut fixture);
     let session = &mut fixture.session;
@@ -576,34 +576,49 @@ fn undo_restores_the_notes() {
     assert!(before.is_some());
 
     assert!(session.apply(set_offset(T1, 1000)));
-    assert_eq!(first_note_start(session, T1), 5800);
-    assert!(session.undo());
-
+    assert_eq!(track(session, T1).offset, FrameOffset(1000));
+    // 音符の時刻は開始位置補正を足す前の時刻なので、補正を変えても変わらない
     assert_eq!(track(session, T1).analysis, before);
     assert_eq!(first_note_start(session, T1), 4800);
-    // Redo で、ずれた音符に戻る
+    assert!(session.undo());
+
+    assert_eq!(track(session, T1).offset, FrameOffset(0));
+    assert_eq!(track(session, T1).analysis, before);
+    assert_eq!(first_note_start(session, T1), 4800);
+    // Redo で、補正が 1000 の版に戻る
     assert!(session.redo());
-    assert_eq!(first_note_start(session, T1), 5800);
+    assert_eq!(track(session, T1).offset, FrameOffset(1000));
+    assert_eq!(first_note_start(session, T1), 4800);
 }
 
+// 名前は #188 のときのまま。 音符の時刻は開始位置補正を足す前の時刻なので、ずれるのは補正の値だけ
 #[test]
 fn drag_shifts_notes_by_the_net_change_once() {
     let mut fixture = Fixture::new("dragnotes");
     reset_with_analysis(&mut fixture);
     let session = &mut fixture.session;
+    let base_phrases = phrase_arcs(session.document(), T1);
 
     assert!(session.begin_transaction());
-    // 仮の版に積み重ねて適用するので、+100 → +300 → +700 の最後の値だけ (差の合計) ずれる
-    for (offset, expected_start) in [(100, 4900), (300, 5100), (700, 5500)] {
+    // 仮の版に積み重ねて適用する。 補正は最後の値になり、音符の時刻は 4800 のまま、フレーズの `Arc` も基の版と同じ
+    for offset in [100, 300, 700] {
         session.update_transaction(set_offset(T1, offset));
-        assert_eq!(first_note_start(session, T1), expected_start);
+        assert_eq!(track(session, T1).offset, FrameOffset(offset));
+        assert_eq!(first_note_start(session, T1), 4800);
+        let draft_phrases = phrase_arcs(session.document(), T1);
+        assert_eq!(draft_phrases.len(), base_phrases.len());
+        for (draft, original) in draft_phrases.iter().zip(&base_phrases) {
+            assert!(Arc::ptr_eq(draft, original));
+        }
     }
     assert_eq!(session.history_len(), 0);
     assert!(session.commit_transaction());
 
-    assert_eq!(first_note_start(session, T1), 5500);
+    assert_eq!(track(session, T1).offset, FrameOffset(700));
+    assert_eq!(first_note_start(session, T1), 4800);
     assert_eq!(session.history_len(), 1);
     assert!(session.undo());
+    assert_eq!(track(session, T1).offset, FrameOffset(0));
     assert_eq!(first_note_start(session, T1), 4800);
 }
 
@@ -615,16 +630,43 @@ fn phrase_arcs(document: &Document, id: TrackId) -> Vec<Arc<vox_model::Phrase>> 
     analysis.map(|a| a.phrases.clone()).unwrap_or_default()
 }
 
+/// 音符 1・2 に中心音高の手動値 (7000.0・7000.0) を持たせた解析結果のトラック 1 つのドキュメントにして、履歴を空にする。
+fn reset_with_manual_centers(fixture: &mut Fixture) {
+    let mut analysis = example_analysis();
+    for phrase in &mut analysis.phrases {
+        let mut notes = phrase.notes().to_vec();
+        for note in &mut notes {
+            note.center.manual = Some(Cents(7000.0));
+        }
+        let rebuilt = vox_model::Phrase::new(notes);
+        assert!(rebuilt.is_some());
+        *phrase = Arc::new(rebuilt.unwrap());
+    }
+    let doc = Document::new().with_track_added(TrackRole::CoverVocal, fixture.source, "t1".into());
+    let doc = doc.with_track_analysis(T1, Some(analysis));
+    assert!(doc.is_some());
+    fixture.session.reset_for_test(doc.unwrap());
+}
+
+/// 音符 1・2 の中心音高の手動値を `value` にするコマンド。
+fn set_both_note_centers(value: f64) -> Command {
+    Command::SetNoteCenters {
+        track: T1,
+        centers: vec![(NoteId(1), Cents(value)), (NoteId(2), Cents(value))],
+    }
+}
+
 #[test]
 fn a_draft_with_new_arcs_and_the_same_values_as_the_base_pushes_nothing_on_commit() {
     let mut fixture = Fixture::new("equal-arcs");
-    reset_with_analysis(&mut fixture);
+    reset_with_manual_centers(&mut fixture);
     let session = &mut fixture.session;
     let base = Arc::clone(session.committed_document());
 
+    // 製品のコマンドで、手動値を別の値にして元の値に戻す。 どちらの音符も値が変わるので、フレーズが作り直される
     assert!(session.begin_transaction());
-    session.update_transaction(set_offset(T1, 100));
-    session.update_transaction(set_offset(T1, 0));
+    session.update_transaction(set_both_note_centers(7100.0));
+    session.update_transaction(set_both_note_centers(7000.0));
     // 仮の版のトラックもフレーズも、基の版とは別の `Arc` で、値は同じ
     assert!(!Arc::ptr_eq(session.document(), &base));
     assert!(!Arc::ptr_eq(
@@ -653,7 +695,7 @@ fn a_draft_with_a_changed_note_value_is_pushed_on_commit_and_a_discard_returns_t
     assert!(session.begin_transaction());
     session.update_transaction(set_offset(T1, 100));
     session.update_transaction(set_offset(T1, 300));
-    assert_eq!(first_note_start(session, T1), 4800 + 300);
+    assert_eq!(track(session, T1).offset, FrameOffset(300));
     assert!(session.commit_transaction());
     assert_eq!(session.history_len(), 1);
 
@@ -661,14 +703,14 @@ fn a_draft_with_a_changed_note_value_is_pushed_on_commit_and_a_discard_returns_t
     // (仮の版が履歴の現在の版と違うときだけ知らせる) は playback_tests が確かめる
     assert!(session.begin_transaction());
     session.update_transaction(set_offset(T1, 500));
-    assert_eq!(first_note_start(session, T1), 4800 + 500);
+    assert_eq!(track(session, T1).offset, FrameOffset(500));
     session.discard_transaction();
     assert!(!session.in_transaction());
     assert!(Arc::ptr_eq(
         session.document(),
         session.committed_document()
     ));
-    assert_eq!(first_note_start(session, T1), 4800 + 300);
+    assert_eq!(track(session, T1).offset, FrameOffset(300));
 }
 
 #[test]

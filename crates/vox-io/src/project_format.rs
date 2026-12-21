@@ -669,11 +669,26 @@ pub(crate) fn encode_history(history: &HistoryData, schema_version: u32) -> Opti
 
 // ---- 読む側 ----
 
-/// `project.json` の全体を読む。 範囲の外の値は範囲の端にする。
-pub(crate) fn parse_project(value: &Value) -> Option<ProjectData> {
+/// 音符の時刻が開始位置補正を含まなくなった保存形式の版。 これより前の版のファイルの音符の時刻は、開始位置補正を
+/// 足した値で書かれているので、読み込みで、切り詰めた後の `offset` を引く (`track_from_json`)。
+const OFFSET_FREE_NOTE_TIMING_VERSION: u32 = 7;
+
+/// 読み込みで音符の時刻から引く開始位置補正 (フレーム数)。 `file_version` は移行する前のファイルの版。
+/// 版 7 以降のファイルは音符の時刻が開始位置補正を含まないので 0 を返す。
+fn note_time_shift(file_version: u32, offset: FrameOffset) -> i64 {
+    if file_version < OFFSET_FREE_NOTE_TIMING_VERSION {
+        offset.0
+    } else {
+        0
+    }
+}
+
+/// `project.json` の全体を読む。 範囲の外の値は範囲の端にする。 `file_version` は移行する前のファイルの版で、
+/// 版 7 未満なら音符の時刻から開始位置補正を引く。
+pub(crate) fn parse_project(value: &Value, file_version: u32) -> Option<ProjectData> {
     let json: ProjectJson = from_object(value)?;
     let sources = sources_from_json(&json.sources)?;
-    let document = document_from_json(&json.document, &sources)?;
+    let document = document_from_json(&json.document, &sources, file_version)?;
     let view = view_from_json(&json.view);
     let pitch_marks = pitch_marks_from_json(&json.pitch_marks)?;
     Some(ProjectData {
@@ -721,11 +736,15 @@ fn sources_from_json(items: &[SourceJson]) -> Option<Vec<Source>> {
     Some(sources)
 }
 
-fn document_from_json(json: &DocumentJson, sources: &[Source]) -> Option<Document> {
+fn document_from_json(
+    json: &DocumentJson,
+    sources: &[Source],
+    file_version: u32,
+) -> Option<Document> {
     let mut tracks = Vec::new();
     for item in &json.tracks {
-        let track = track_from_json(item, sources, |phrase| {
-            Some(Arc::new(phrase_from_json(phrase)?))
+        let track = track_from_json(item, sources, file_version, |phrase, shift| {
+            Some(Arc::new(phrase_from_json(phrase, shift)?))
         })?;
         tracks.push(Arc::new(track));
     }
@@ -786,10 +805,12 @@ fn build_document(
 /// `confidence` は 0.0 以上 1.0 以下にする。 揺れの倍率とドリフトの倍率の `base` は、読んだ値によらず 1.0 にする
 /// (`scale_layer_from_json`)。 トラックの中での順序・重なり・識別子の重なり、ソースのフレーム数との
 /// 比較は、トラック全体を見る `analysis_from_json` が行う。
-fn note_from_json(json: &NoteJson) -> Option<Note> {
+/// `shift` は `timing.base.start` と `timing.manual.start` から引くフレーム数 (版 7 未満のファイルの読み替え)。
+/// 引き算が `i64` に収まらないときは `None`。
+fn note_from_json(json: &NoteJson, shift: i64) -> Option<Note> {
     let span = |span: &SpanJson| -> Option<OutputSpan> {
         Some(OutputSpan {
-            start: TrackFrame(span.start),
+            start: TrackFrame(span.start.checked_sub(shift)?),
             len: FrameCount(u64::try_from(span.len).ok().filter(|len| *len >= 1)?),
         })
     };
@@ -894,29 +915,31 @@ fn scale_layer_from_json(layer: &LayerJson) -> Layered<f64> {
 }
 
 /// フレーズ 1 つを読む。 `notes` が空、音符が元音源時刻の順でない・重なるときは `None`。
-fn phrase_from_json(json: &PhraseJson) -> Option<Phrase> {
+/// `shift` は各音符の時刻から引くフレーム数 (`note_from_json`)。
+fn phrase_from_json(json: &PhraseJson, shift: i64) -> Option<Phrase> {
     let notes = json
         .notes
         .iter()
-        .map(note_from_json)
+        .map(|note| note_from_json(note, shift))
         .collect::<Option<Vec<_>>>()?;
     Phrase::new(notes)
 }
 
-/// 解析結果を読む。 `resolve` はフレーズの表し方 (`P`) からフレーズを得る。 `source_frames` はトラックのソースのフレーム数。
+/// 解析結果を読む。 `resolve` はフレーズの表し方 (`P`) と、音符の時刻から引くフレーム数からフレーズを得る。 `source_frames` はトラックのソースのフレーム数。
 /// 音符の順序と重なり・識別子の重なり・識別子と `next_note_id` の関係・`src_end` とソースのフレーム数の関係を、
 /// フレーズをまたいでトラック全体で確かめる。
 fn analysis_from_json<P>(
     json: &AnalysisJson<P>,
     source_frames: FrameCount,
-    mut resolve: impl FnMut(&P) -> Option<Arc<Phrase>>,
+    shift: i64,
+    mut resolve: impl FnMut(&P, i64) -> Option<Arc<Phrase>>,
 ) -> Option<VocalAnalysis> {
     let frames = AnalysisHash::from_hex(&json.frames)?;
     let next_note_id = u64::try_from(json.next_note_id).ok()?;
     let phrases = json
         .phrases
         .iter()
-        .map(&mut resolve)
+        .map(|phrase| resolve(phrase, shift))
         .collect::<Option<Vec<_>>>()?;
     let mut ids = HashSet::new();
     let mut previous_end = 0;
@@ -938,11 +961,13 @@ fn analysis_from_json<P>(
 }
 
 /// トラック 1 つを読む。 ソースが `sources` になければ `None`。 範囲の外の値は、そのソースの範囲の端にする。
-/// `resolve` は解析結果のフレーズの表し方 (`P`) からフレーズを得る。
+/// `file_version` は移行する前のファイルの版で、7 未満なら、切り詰めた後の `offset` を全音符の時刻から引く
+/// (`note_time_shift`)。 `resolve` は解析結果のフレーズの表し方 (`P`) と、音符の時刻から引くフレーム数からフレーズを得る。
 fn track_from_json<P>(
     json: &TrackJson<P>,
     sources: &[Source],
-    resolve: impl FnMut(&P) -> Option<Arc<Phrase>>,
+    file_version: u32,
+    resolve: impl FnMut(&P, i64) -> Option<Arc<Phrase>>,
 ) -> Option<Track> {
     let id = u64::try_from(json.id).ok().filter(|id| *id >= 1)?;
     let role = role_from_name(&json.role)?;
@@ -952,10 +977,12 @@ fn track_from_json<P>(
         return None;
     }
     let offset_limit = FrameOffset::limit(source.sample_rate);
+    let offset = FrameOffset(json.offset).clamp(FrameOffset(-offset_limit.0), offset_limit);
+    let shift = note_time_shift(file_version, offset);
     // 解析結果は歌ってみたボーカルのトラックだけが持つ
     let analysis = match &json.analysis {
         Some(analysis) if role == TrackRole::CoverVocal => {
-            Some(analysis_from_json(analysis, source.frames, resolve)?)
+            Some(analysis_from_json(analysis, source.frames, shift, resolve)?)
         }
         Some(_) => return None,
         None => None,
@@ -972,7 +999,7 @@ fn track_from_json<P>(
         mute: json.mute,
         solo: json.solo,
         visible: json.visible,
-        offset: FrameOffset(json.offset).clamp(FrameOffset(-offset_limit.0), offset_limit),
+        offset,
         analysis,
     })
 }
@@ -1001,16 +1028,22 @@ fn view_from_json(json: &ViewJson) -> ViewSettings {
 
 /// `history.bin` の JSON を読む。 `sources` は `project.json` のもの。
 /// 版・トラックの不正、`current` の範囲外、`tracks` にないハッシュへの参照は `None`。
-/// どの版も参照しない `tracks` と `phrases` の項目は検査しない。
-pub(crate) fn parse_history(value: &Value, sources: &[Source]) -> Option<HistoryData> {
+/// どの版も参照しない `tracks` と `phrases` の項目は検査しない。 `file_version` は移行する前のファイルの版で、7 未満なら
+/// トラックの項目ごとに、切り詰めた後の `offset` を音符の時刻から引く。
+pub(crate) fn parse_history(
+    value: &Value,
+    sources: &[Source],
+    file_version: u32,
+) -> Option<HistoryData> {
     let json: HistoryJson<Value, Value> = from_object(value)?;
     let current = usize::try_from(json.current).ok()?;
     if current >= json.versions.len() {
         return None;
     }
-    // 同じトラック・同じフレーズを参照する版どうしは、読んだ `Arc` を共有する
+    // 同じトラック・同じフレーズを参照する版どうしは、読んだ `Arc` を共有する。 フレーズは (鍵, 音符の時刻から引く
+    // フレーム数) で区別する (版 7 以降は引かないので、常に鍵だけで区別するのと同じ)
     let mut parsed: HashMap<&str, Arc<Track>> = HashMap::new();
-    let mut parsed_phrases: HashMap<&str, Arc<Phrase>> = HashMap::new();
+    let mut parsed_phrases: HashMap<(&str, i64), Arc<Phrase>> = HashMap::new();
     let mut versions = Vec::with_capacity(json.versions.len());
     for version in &json.versions {
         let mut tracks = Vec::new();
@@ -1019,15 +1052,16 @@ pub(crate) fn parse_history(value: &Value, sources: &[Source]) -> Option<History
                 Some(track) => track.clone(),
                 None => {
                     let track_json: TrackJson<String> = from_object(json.tracks.get(key)?)?;
-                    let track = track_from_json(&track_json, sources, |hash| {
-                        if let Some(phrase) = parsed_phrases.get(hash.as_str()) {
-                            return Some(phrase.clone());
-                        }
-                        let (name, value) = json.phrases.get_key_value(hash)?;
-                        let phrase = Arc::new(phrase_from_json(&from_object(value)?)?);
-                        parsed_phrases.insert(name, phrase.clone());
-                        Some(phrase)
-                    })?;
+                    let track =
+                        track_from_json(&track_json, sources, file_version, |hash, shift| {
+                            if let Some(phrase) = parsed_phrases.get(&(hash.as_str(), shift)) {
+                                return Some(phrase.clone());
+                            }
+                            let (name, value) = json.phrases.get_key_value(hash)?;
+                            let phrase = Arc::new(phrase_from_json(&from_object(value)?, shift)?);
+                            parsed_phrases.insert((name.as_str(), shift), phrase.clone());
+                            Some(phrase)
+                        })?;
                     let track = Arc::new(track);
                     parsed.insert(key, track.clone());
                     track

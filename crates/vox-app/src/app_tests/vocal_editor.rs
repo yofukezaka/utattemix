@@ -695,6 +695,96 @@ fn e3_set_offset_moves_the_note_by_the_same_amount_as_the_waveform() {
     assert!(near(paths[0].points[0].x - area.left(), 150.0));
 }
 
+/// 音符の四角の、領域の左端からの x (左端、右端)。
+fn note_x_range(fixture: &Fixture) -> (f32, f32) {
+    let area = fixture.vocal_area();
+    let rects = note_rects(fixture, note_fill());
+    assert_eq!(rects.len(), 1);
+    (
+        rects[0].rect.left() - area.left(),
+        rects[0].rect.right() - area.left(),
+    )
+}
+
+#[test]
+fn t7_an_offset_input_and_a_drag_are_one_undo_each_and_the_note_follows_the_offset() {
+    let mut fixture = Fixture::vocal_fixture("vocal-t7-offset");
+    let id = fixture.track_id(0);
+    let history = fixture.session_mut().history_len();
+    assert_eq!(note_x_range(&fixture), (100.0, 200.0));
+
+    // 数値の入力 1 回 (+48000 サンプル = 1 秒 = 100 px)
+    assert!(fixture.session_mut().apply(Command::SetOffset {
+        track: id,
+        samples: FrameOffset(48000),
+    }));
+    fixture.harness.run();
+    assert_eq!(fixture.session_mut().history_len(), history + 1);
+    assert_eq!(note_x_range(&fixture), (200.0, 300.0));
+
+    // ドラッグ 1 回 (更新を重ねて -24000 サンプル = -0.5 秒 = -50 px で確定)
+    assert!(fixture.session_mut().begin_transaction());
+    for samples in [-4800, -12000, -24000] {
+        fixture
+            .session_mut()
+            .update_transaction(Command::SetOffset {
+                track: id,
+                samples: FrameOffset(samples),
+            });
+    }
+    fixture.harness.run();
+    assert_eq!(note_x_range(&fixture), (50.0, 150.0));
+    assert!(fixture.session_mut().commit_transaction());
+    assert_eq!(fixture.session_mut().history_len(), history + 2);
+
+    // ドラッグの Undo で入力の後に戻り、入力の Undo で元に戻る。 Redo で順に進む
+    assert!(fixture.session_mut().undo());
+    fixture.harness.run();
+    assert_eq!(note_x_range(&fixture), (200.0, 300.0));
+    assert!(fixture.session_mut().undo());
+    fixture.harness.run();
+    assert_eq!(note_x_range(&fixture), (100.0, 200.0));
+    assert!(fixture.session_mut().redo());
+    fixture.harness.run();
+    assert_eq!(note_x_range(&fixture), (200.0, 300.0));
+    assert!(fixture.session_mut().redo());
+    fixture.harness.run();
+    assert_eq!(note_x_range(&fixture), (50.0, 150.0));
+}
+
+#[test]
+fn t7_the_same_value_and_a_drag_back_to_zero_push_no_version() {
+    let mut fixture = Fixture::vocal_fixture("vocal-t7-same");
+    let id = fixture.track_id(0);
+    let history = fixture.session_mut().history_len();
+    // 補正 0 のトラックへの同じ値
+    assert!(!fixture.session_mut().apply(Command::SetOffset {
+        track: id,
+        samples: FrameOffset(0),
+    }));
+    assert_eq!(fixture.session_mut().history_len(), history);
+    // 動かして 0 に戻したドラッグは、確定しても版を積まない
+    assert!(fixture.session_mut().begin_transaction());
+    fixture
+        .session_mut()
+        .update_transaction(Command::SetOffset {
+            track: id,
+            samples: FrameOffset(4800),
+        });
+    fixture.harness.run();
+    assert_eq!(note_x_range(&fixture), (110.0, 210.0));
+    fixture
+        .session_mut()
+        .update_transaction(Command::SetOffset {
+            track: id,
+            samples: FrameOffset(0),
+        });
+    fixture.harness.run();
+    assert_eq!(note_x_range(&fixture), (100.0, 200.0));
+    assert!(!fixture.session_mut().commit_transaction());
+    assert_eq!(fixture.session_mut().history_len(), history);
+}
+
 // ---- E4: 信頼度の低い音符 ----
 
 #[test]

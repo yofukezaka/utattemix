@@ -1140,7 +1140,7 @@ fn s21_a_newer_schema_version_fails_the_job_and_changes_nothing() {
     let mut writer = Rig::new();
     let s4 = writer.s4_project();
     rewrite_json(&s4, "project.json", |json| {
-        json["schema_version"] = 7.into()
+        json["schema_version"] = 8.into()
     });
     let mut rig = Rig::new();
     let p0 = rig.p0();
@@ -2115,11 +2115,11 @@ fn identity_migration(value: Value) -> Value {
     value
 }
 
-/// 既定の移行より 1 つ新しい版 (版 7) を持つ移行関数 (`project.json` と `history.bin` に 6 つずつ。 既定の現在の版は 6)。
+/// 既定の移行より 1 つ新しい版 (版 8) を持つ移行関数 (`project.json` と `history.bin` に 7 つずつ。 既定の現在の版は 7)。
 pub(crate) fn newer_than_default_migrations() -> Migrations {
     Migrations {
-        project: vec![identity_migration; 6],
-        history: vec![identity_migration; 6],
+        project: vec![identity_migration; 7],
+        history: vec![identity_migration; 7],
     }
 }
 
@@ -2140,7 +2140,7 @@ fn rewrite_version(dir: &Path, version: u32) {
 }
 
 #[test]
-fn p1_the_default_session_saves_schema_version_6_in_both_files() {
+fn p1_the_default_session_saves_schema_version_7_in_both_files() {
     let mut rig = Rig::new();
     rig.add_file("a.wav", &l1_wav());
 
@@ -2148,15 +2148,15 @@ fn p1_the_default_session_saves_schema_version_6_in_both_files() {
 
     assert_eq!(events, vec![saved(&rig.dir("song.voxproj"))]);
     let dir = rig.dir("song.voxproj");
-    assert_eq!(read_json(&dir, "project.json")["schema_version"], 6);
+    assert_eq!(read_json(&dir, "project.json")["schema_version"], 7);
     assert_eq!(
         history_header(&dir),
-        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 6, 0, 0, 0]
+        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 7, 0, 0, 0]
     );
 }
 
 #[test]
-fn p2_a_session_with_migrations_newer_than_the_default_saves_version_7_and_opens_it_again() {
+fn p2_a_session_with_migrations_newer_than_the_default_saves_version_8_and_opens_it_again() {
     let options = || RigOptions {
         migrations: Some(newer_than_default_migrations()),
         ..RigOptions::default()
@@ -2164,10 +2164,10 @@ fn p2_a_session_with_migrations_newer_than_the_default_saves_version_7_and_opens
     let mut writer = Rig::with(options());
     let s4 = writer.s4_project();
 
-    assert_eq!(read_json(&s4, "project.json")["schema_version"], 7);
+    assert_eq!(read_json(&s4, "project.json")["schema_version"], 8);
     assert_eq!(
         history_header(&s4),
-        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 7, 0, 0, 0]
+        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 8, 0, 0, 0]
     );
     let mut rig = Rig::with(options());
     let events = rig.open(&s4);
@@ -2179,7 +2179,7 @@ fn p2_a_session_with_migrations_newer_than_the_default_saves_version_7_and_opens
 }
 
 #[test]
-fn p2_version_6_is_migrated_and_version_8_is_newer() {
+fn p2_version_7_is_migrated_and_version_9_is_newer() {
     let options = || RigOptions {
         migrations: Some(newer_than_default_migrations()),
         ..RigOptions::default()
@@ -2187,7 +2187,7 @@ fn p2_version_6_is_migrated_and_version_8_is_newer() {
     let mut writer = Rig::with(options());
     let s4 = writer.s4_project();
 
-    rewrite_version(&s4, 6);
+    rewrite_version(&s4, 7);
     let mut rig = Rig::with(options());
     let events = rig.open(&s4);
     assert_eq!(project_events(&events), vec![opened(&s4)]);
@@ -2195,7 +2195,7 @@ fn p2_version_6_is_migrated_and_version_8_is_newer() {
     assert!(rig.session.undo());
     assert_eq!(rig.volume(), 2.0);
 
-    rewrite_version(&s4, 8);
+    rewrite_version(&s4, 9);
     let mut rig = Rig::with(options());
     let events = rig.open(&s4);
     assert_eq!(

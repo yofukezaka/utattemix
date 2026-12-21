@@ -41,9 +41,9 @@
 | ピッチマーク | `PitchMarks` | 声の 1 周期ごとの基準点と、その作り元。 音源のハッシュ (`SourceHash`)、解析のフレームの値のハッシュ (`AnalysisHash`)、サンプルレート、求め方の版、マークの列 (`SourceFrame`。 狭義に増える) を持つ。 マークの列が狭義に増えない値は `PitchMarks::new` が `None` を返す。 ドキュメントの版 (`VocalAnalysis`) には入れず、(音源のハッシュ、解析のフレームの値のハッシュ) の組で引く |
 | ピッチマークのハッシュ | `PitchMarksHash` | ピッチマークのファイルの内容の blake3 ハッシュ (32 バイト)。 `project.json` の `pitch_marks` が参照するときの名前で、ファイルの名前になる |
 | 層を持つ値 | `Layered<T>` | 解析値 (`base`)、自動補正値 (`auto: Option<T>`)、手動値 (`manual: Option<T>`) を持つ値。 有効値 (`effective`) は `manual` があれば `manual`、なければ `auto` があれば `auto`、どちらもなければ `base`。 `Note` の `center`・`modulation_scale`・`drift_scale`・`gain_db` が使う |
-| 出力上の範囲 | `OutputSpan` | 出力上の開始位置 (`TrackFrame`) と長さ (`FrameCount`) の組。 音符のタイミングの層が持つ |
+| 出力上の範囲 | `OutputSpan` | 出力上の開始位置 (`TrackFrame`) と長さ (`FrameCount`) の組。 音符のタイミングの層が持つ (開始位置は開始位置補正を足す前の時刻) |
 | 表現のタグ | `ExpressionTag` | 音符につける表現の種類。 `Vibrato`、`Scoop`、`Fall` |
-| 解析した音符 | `AnalyzedNote` | 解析が返す音符。 元音源上の範囲、中心音高、信頼度、タグを持つ。 ドキュメントの `Note` に入れるときに層と出力時刻が加わる |
+| 解析した音符 | `AnalyzedNote` | 解析が返す音符。 元音源上の範囲、中心音高、信頼度、タグを持つ。 ドキュメントの `Note` に入れるときに層と出力時刻 (開始位置補正を足す前の出力時刻) が加わる |
 | F0 推定の結果 | `F0Track` | `F0Estimator` の結果。 ホップと、解析のフレームごとの F0 (セント。 無声なら値なし)、有声確率、有声の判定の列 |
 | 解析のフレームの F0 | `F0Frame` | `F0Track` の 1 フレーム分の値。 F0 (`f0`。 セント。 有声のフレームだけが持つ) と有声確率 (`voiced_probability`) の組。 有声の判定は `is_voiced` で、F0 を持つかどうかで決まる |
 | トラックの解析結果の置き換え | `Document::with_track_analysis` | 指定したトラックの解析結果 (`VocalAnalysis`) を置き換えた新しいドキュメントを返す。 解析の結果と解析し直した結果を、1 つの履歴として積むために使う |
@@ -55,17 +55,16 @@
 | 音を作り直す編集値を持つか | `Note::has_render_edit` | 中心音高・揺れの倍率 (`modulation_scale`)・ドリフトの倍率 (`drift_scale`) のどれかで有効値が解析値と一致しないか、無音化 (`muted`) されているか、描いたカーブ (`curve_override`) を持つ音符か (描いたカーブの判定は f055 から)。 値の一致は `f64` の `==` で判定する (許容差なし。 `-0.0` と `0.0` は一致、NaN は不一致)。 音量 (`gain_db`) と開始位置・長さ (`timing`) は見ない。 このような音符を 1 つでも含むフレーズだけが、`plan_segments` でレンダリングの範囲になる。 解析値と同じ値の `manual` だけを持つ音符は偽 (`has_manual_edit` とは別) |
 | フレーズの組み立て | `Phrase::new` | 音符の列からフレーズを作る。 空の列、元音源時刻の順でない列、重なる列は `None` を返し、接する列 (前の `src.end` が次の `src.start` と等しい) は作れる |
 | 解析のフレームの値の組み立て | `AnalysisFrames::new` | 列からフレームの値を作る。 列の長さの不一致、ホップ 0、F0 と `FrameClass::Voiced` の不一致、有限でない値、範囲外の有声確率は `None` を返す |
-| 開始位置補正に合わせた音符のずらし | `VocalAnalysis::shifted` | すべての音符の `timing.base.start` と、値があれば `timing.manual` の開始位置を、指定した量 (`FrameOffset`) だけずらした解析結果を返す。 `src` は変えない。 開始位置補正の変更で使う |
 
 ## 時間とテンポ
 
 | 用語 | コード上の名前 | 意味 |
 | --- | --- | --- |
 | 元音源時刻 | `source time`、`SourceFrame` | 音源ファイル上の位置。編集しても変わらない |
-| 出力時刻 | `output time`、`TrackFrame`、`Seconds` | タイムライン上の位置。タイミング編集・開始位置補正で変わる。 トラックの中は `TrackFrame`、トラックをまたぐ位置は `Seconds` で表す |
+| 出力時刻 | `output time`、`TrackFrame`、`Seconds` | タイムライン上の位置。タイミング編集・開始位置補正で変わる (音符の時刻 (`TimingLayers`) は開始位置補正を足す前の時刻で、補正では変わらない)。 トラックの中は `TrackFrame`、トラックをまたぐ位置は `Seconds` で表す |
 | 元音源のフレーム番号 | `SourceFrame` | 元音源時刻。 音源の先頭からのフレーム番号 (音源のサンプルレートで数える。 `u64`) |
 | 音源上の範囲 | `SourceRange` | 音源上の範囲 `[start, end)`。 `SourceFrame` の組 |
-| トラックのフレーム番号 | `TrackFrame` | 出力時刻を、そのトラックの音源のサンプルレートで数えたフレーム番号。 タイムラインの 0 秒が 0 で、開始位置補正で負になりうる (`i64`) |
+| トラックのフレーム番号 | `TrackFrame` | 出力時刻を、そのトラックの音源のサンプルレートで数えたフレーム番号。 タイムラインの 0 秒が 0 で、開始位置補正で負になりうる (`i64`)。 音符の時刻 (`TimingLayers`) は例外で、開始位置補正を足す前の時刻を `TrackFrame` の値として持つ |
 | フレーム数 | `FrameCount` | 音源のサンプルレートで数えた長さ (`u64`)。 フェードの長さ、音源の長さ (`Source::frames`)、音符の長さに使う |
 | フレームのずれ | `FrameOffset` | 元音源時刻と出力時刻の差 (`i64`)。 開始位置補正の型。 `TrackFrame` = `SourceFrame` + `FrameOffset` |
 | 秒 | `Seconds` | トラックをまたぐ時刻 (位置と長さ) を秒で表す型 (`f64`) |
@@ -158,7 +157,7 @@
 | 「補正」メニューの全体の補正 | `CorrectionAction::{ApplyAll, ClearAll}` | 「補正」メニューの「ボーカルを自動補正」>「全体を補正」(`ApplyAll`)、「ボーカルを自動補正」>「補正を取り消す」と「補正を取り消す」>「自動補正」(`ClearAll`) (f062)。 ガイドの ①-3 の `補正する`・`補正を取り消す` と同じ操作 (`VoxApp::run_correction`)・同じ有効の条件 (`VoxApp::correction_enabled`)・同じ結果の行で、補正率は ①-3 で選んでいる強さ。 「補正を取り消す」と「ボーカルを自動補正」の親の項目は、いつでも開ける。 閉じる処理の最中は実行しない |
 | 補正の知らせ | `KEY_CHANGED_NOTICE`、`REANALYZED_NOTICE`、`auto_correction::notices` | ガイドの ①-3 の結果の行の下に出す 2 つの文 (f062)。 `キーが変わりました。かけ直してください` (補正の記録があり、`AutoPitchRecord::key` が `Document::key` と違う)、`解析し直しました。補正をかけ直してください` (補正の記録があり、`AutoPitchRecord::reanalyzed` が真)。 状態を持たず、毎フレーム、最後に commit した版の補正の記録から求める。 並びはキーの知らせ、再解析の知らせの順 |
 | 補正の数 | `PitchCorrectionCounts`、`pitch_correction_counts` | すべての歌ってみたボーカルのトラックの音符を数えた結果と、それを求める vox-core の関数。 `notes` (補正で `center.auto` を書く音符 = 範囲のすべての音符。 補正の結果の行の N)、`hand_edited` (そのうち `is_hand_edited` が真の音符。 補正の M)、`clearable` (`center.auto` を持つ音符。 取り消しの N)、`clearable_kept` (そのうち印か `center.manual` を持つ音符。 取り消しの M) の 4 つの数を持つ。 補正率 0.0 で書いた `center.auto` も数える |
-| タイミングの層 | `TimingLayers` | 音符の出力上の開始位置と長さを、解析値 (`base`)、クオンタイズ (`quantize`)、オリジナル基準 (`original`)、手動値 (`manual`) の層で持つ値。 有効値は手動 → オリジナル基準 → クオンタイズ → 解析の順に決まる。 Phase 2 round 1 は `base` と `manual` だけを持ち、`quantize` と `original` の型は Phase 3 以降で加える (保存形式には `null` の鍵を置く) |
+| タイミングの層 | `TimingLayers` | 音符の開始位置 (開始位置補正を足す前の時刻。 `TrackFrame` の値として持つが補正を含まない。 画面に置くときに補正を足す) と長さを、解析値 (`base`)、クオンタイズ (`quantize`)、オリジナル基準 (`original`)、手動値 (`manual`) の層で持つ値。 有効値は手動 → オリジナル基準 → クオンタイズ → 解析の順に決まる。 Phase 2 round 1 は `base` と `manual` だけを持ち、`quantize` と `original` の型は Phase 3 以降で加える (保存形式には `null` の鍵を置く) |
 | 部分適用 | `selection` | 選んだ音符・フレーズだけに補正をかけること |
 
 ## オリジナルとの比較
