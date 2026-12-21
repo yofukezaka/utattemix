@@ -204,7 +204,6 @@ impl History {
     }
 
     /// 同じ中身のフレーズをまとめるか切り替える。 `Session` が履歴を作り直すたびに呼ぶ。 真にするときは、索引を履歴の版から作り直す。
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn set_sharing(&mut self, enabled: bool) {
         if enabled && !self.sharing {
             self.rebuild_index();

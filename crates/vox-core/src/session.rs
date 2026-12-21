@@ -220,6 +220,9 @@ pub struct Session {
     playback: Playback,
     /// 編集履歴。 現在の版が、最後に commit した版 (`committed_document`)。
     history: History,
+    /// 履歴に版を積むとき、同じ中身のフレーズをまとめるか。 既定は真。 履歴を作り直すたびに `history` へ伝える。
+    /// テストが偽にすると、まとめない場合と値・再生・保存を比べられる (`set_phrase_sharing_for_test`)。
+    phrase_sharing: bool,
     /// 進行中のトランザクション (ドラッグ)。
     transaction: Option<Transaction>,
     /// トランザクションの最中に受けたコマンドと、最中に完了した読み込みのトラックの追加 (受けた順)。
@@ -351,6 +354,7 @@ impl Session {
             config,
             playback,
             history,
+            phrase_sharing: true,
             transaction: None,
             pending_commands: Vec::new(),
             deferred_events: Vec::new(),
@@ -478,8 +482,9 @@ impl Session {
         let Some(next) = cmd.apply_to(&old, &self.registry) else {
             return false;
         };
-        let new = Arc::new(next);
-        self.history.push(Arc::clone(&new));
+        self.history.push(Arc::new(next));
+        // 再生に知らせる版は、積んだ版 (同じ中身のフレーズをまとめた後の版)
+        let new = Arc::clone(self.history.current());
         let inputs = RenderInputs {
             analysis: &self.analysis,
             pitch_marks: &self.pitch_marks,
@@ -702,6 +707,7 @@ impl Session {
         self.pending_commands.clear();
         self.deferred_events.clear();
         self.history = History::new(Arc::new(document));
+        self.history.set_sharing(self.phrase_sharing);
         self.last_saved = self.history.current_id();
     }
 
@@ -711,6 +717,20 @@ impl Session {
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn push_version_for_test(&mut self, document: Document) {
         self.history.push(Arc::new(document));
+    }
+
+    /// 同じ中身のフレーズをまとめるかを切り替える (テスト用。 まとめない場合と比べるときに使う。 履歴を作り直しても保つ)。
+    /// 機能 `test-hooks` を有効にすると、別のクレートのテストからも呼べる (本番のビルドには入らない)。
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn set_phrase_sharing_for_test(&mut self, enabled: bool) {
+        self.phrase_sharing = enabled;
+        self.history.set_sharing(enabled);
+    }
+
+    /// 確定のときに積む版のフレーズについて求めたハッシュの回数 (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn phrase_hashes_for_test(&self) -> usize {
+        self.history.commit_hashes_for_test()
     }
 
     /// 読み込みのジョブを始める。 ハッシュの計算、デコード、ピークの作成はワーカースレッドで動く。
@@ -1625,6 +1645,7 @@ impl Session {
             ),
             None => History::new(Arc::new(document)),
         };
+        self.history.set_sharing(self.phrase_sharing);
         self.registry = registry;
         self.analysis = analysis;
         self.pitch_marks = pitch_marks;
