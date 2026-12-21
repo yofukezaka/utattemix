@@ -53,6 +53,6 @@
 | V1 | `grep -c '`feat`、`fix`、`style`、`refactor`、`docs`、`perf`、`test`、`build`、`ci`、`chore`' CLAUDE.md` が 1。 10 種の順は `.claude/skills/create-github-issue/SKILL.md` の `### タイプ一覧` の表と目視で一致 |
 | V2・V3・V4 | 目視。 `ls docs/rules/workflow-1-design-stage.md` が成功し、`grep -c '^## spec-writer への委譲' docs/rules/workflow-1-design-stage.md` が 1 |
 | V5 | `grep -rc 'ここでは定めない' docs/rules/consultant-usage.md .claude/agents/code-reviewer.md` が両方 0。 `grep -c '補った後もなお情報が足りず判定そのものを返せない場合は' ` が各ファイル 1 |
-| V6 | `git diff --stat origin/main -- . ':!docs/superpowers/plans'` が 3 ファイル、`4 insertions(+), 4 deletions(-)` |
+| V6 | `git diff --stat origin/main -- . ':!docs/superpowers/plans' ':!docs/thoughts'` が 3 ファイル、`4 insertions(+), 4 deletions(-)` |
 
 - [ ] **Step 5: Commit** (`docs: コミットの種別・原則 3・NEEDS_CONTEXT の定めを整理する`)
