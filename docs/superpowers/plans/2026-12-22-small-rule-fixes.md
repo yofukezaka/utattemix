@@ -37,7 +37,7 @@
 - [ ] **Step 2: 原則 3 を次の 1 行に置き換える**
 
 ```
-3. オーケストレーターは仕様書とコードを直接書かない。 design doc / feature doc の執筆とレビュー、コードの実装とレビューはサブエージェントに委譲する。 機械的な修正の例外は、design doc / feature doc の意味・挙動を変えない誤字・脱字の修正、リンク切れの修正、Markdown の書式の修正に限る。 例外を使える経路などの条件は [workflow-1-design-stage.md](docs/rules/workflow-1-design-stage.md) の `## spec-writer への委譲` に従う
+3. オーケストレーターは仕様書とコードを直接書かない。 design doc / feature doc の執筆とレビュー、コードの実装とレビューはサブエージェントに委譲する。 例外として、オーケストレーターが直接行ってよい機械的な修正は、design doc / feature doc の意味・挙動を変えないもの (誤字・脱字の修正、リンク切れの修正、Markdown の書式の修正) に限る。 例外を使える経路などの条件は [workflow-1-design-stage.md](docs/rules/workflow-1-design-stage.md) の `## spec-writer への委譲` に従う
 ```
 
 - [ ] **Step 3: 2 ファイルの「補った後もなお情報が足りない場合の扱いは、ここでは定めない。」の 1 文だけを、次の同じ文に置き換える**
