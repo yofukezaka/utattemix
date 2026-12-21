@@ -35,7 +35,7 @@ CLAUDE.md では `@` インポートを使わず、通常のリンクで参照�
 
 - CI (`.github/workflows/ci.yml`) はフォーマット・lint・テスト・ライセンス検査の 4 つを実行する。 ADR の検査は CI では実行しないため、依存を変えた PR では手元で実行する。
 - 依存ライブラリを追加したら、`docs/adr/README.md` のテンプレートで ADR を書く。
-- コミットメッセージは `<種別>: <要約>` の形で、要約を日本語で書く。 種別は `feat`、`fix`、`docs`、`refactor`、`test`、`ci`、`chore` から選ぶ。
+- コミットメッセージは `<種別>: <要約>` の形で、要約を日本語で書く。 種別は `feat`、`fix`、`style`、`refactor`、`docs`、`perf`、`test`、`build`、`ci`、`chore` から選ぶ。
 
 ## 目的
 
@@ -91,7 +91,7 @@ CLAUDE.md では `@` インポートを使わず、通常のリンクで参照�
 
 1. Issue Driven Development: GitHub Issue に紐づかない実装は行わない。 Issue にないことを実装する際は別 Issue を作る提案をする
 2. 実装ステージでの main への直接コミット禁止。 実装は必ず worktree を作り、 PR レビュー合格後マージする。 設計ステージで作成・修正するドキュメント (design doc / feature doc と `docs/thoughts/` への判断記録文書) は main へ直接コミットしてよい
-3. オーケストレーターは仕様書とコードを直接書かない。 design doc / feature doc の執筆とレビュー、コードの実装とレビューはサブエージェントに委譲する。 ただし、設計ステージと、実装ステージの [workflow-2-implementation-stage.md](docs/rules/workflow-2-implementation-stage.md) の `## 対象 Issue の決定` の未付与経路 (doc 修正専用の worktree) に限り、意味・挙動を変えない機械的な修正であれば、オーケストレーターが design doc / feature doc を直接修正してよい。 機械的な修正は、誤字・脱字の修正、リンク切れの修正、Markdown の書式の修正の 3 つに限る。 コード、規約文書 (`docs/rules/`)、`.claude/`、design doc の `## 合意要件` 節はこの例外の対象外とする。 直接修正した後のレビューの扱いは、`spec-writer` が同じ修正をした場合と同じとする
+3. オーケストレーターは仕様書とコードを直接書かない。 design doc / feature doc の執筆とレビュー、コードの実装とレビューはサブエージェントに委譲する。 例外として、オーケストレーターが直接行ってよい機械的な修正は、design doc / feature doc の意味・挙動を変えないもの (誤字・脱字の修正、リンク切れの修正、Markdown の書式の修正) に限る。 例外を使える経路などの条件は [workflow-1-design-stage.md](docs/rules/workflow-1-design-stage.md) の `## spec-writer への委譲` に従う
 4. 実装手順は superpowers:test-driven-development を厳守する。 Issue の内容からテストを書き、その後に実装する
 5. コードの実装が「完了した」と宣言する前に superpowers:verification-before-completion を必ず実行する
 6. 規約文書 (`docs/rules/`) とエージェント定義・スキル (`.claude/`) の変更も 2 ステージ制の対象とする。 Issue を作成し、worktree と PR で修正する。 main への直接コミットは禁止する。 原則 2 が main への直接コミットを許すのは design doc / feature doc と `docs/thoughts/` の判断記録に限る
