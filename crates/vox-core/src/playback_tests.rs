@@ -3275,21 +3275,27 @@ fn r1_dragging_an_offset_builds_no_resampler_until_release() {
 
 #[test]
 fn r1_dragging_an_offset_from_the_base_builds_no_resampler() {
-    let (mut rig, track) = drag_rig(CompareTarget::None);
-    let baseline = built(&rig);
+    for target in [
+        CompareTarget::None,
+        CompareTarget::Uncorrected,
+        CompareTarget::Original,
+    ] {
+        let (mut rig, track) = drag_rig(target);
+        let baseline = built(&rig);
 
-    assert!(rig.session.begin_transaction());
-    for samples in [441, 882, 1323] {
-        rig.session
-            .update_transaction_from_base(set_offset(track, samples));
-        for _ in 0..3 {
-            frame(&mut rig);
-            assert_eq!(built(&rig), baseline, "{samples}");
+        assert!(rig.session.begin_transaction());
+        for samples in [441, 882, 1323] {
+            rig.session
+                .update_transaction_from_base(set_offset(track, samples));
+            for _ in 0..3 {
+                frame(&mut rig);
+                assert_eq!(built(&rig), baseline, "{target:?} {samples}");
+            }
         }
+        assert!(rig.session.commit_transaction());
+        frames(&mut rig, 3);
+        assert_eq!(built(&rig), baseline, "{target:?} 確定");
     }
-    assert!(rig.session.commit_transaction());
-    frames(&mut rig, 3);
-    assert_eq!(built(&rig), baseline);
 }
 
 #[test]

@@ -3695,7 +3695,8 @@ fn n6_a_pitch_drag_update_builds_keys_only_for_the_changed_phrase() {
             .update_transaction(drag(200.0))),
         1
     );
-    // 同じ値への更新は、仮の版が変わらない (`apply_to` が基と同じ版を返し、置き換えない) ので、計画を作り直さず 0
+    // 同じ値への更新は、`apply_to` がドキュメントを変えない (`None` を返す) ので、`update_transaction` は仮の版を置き換えず、
+    // 再生にも知らせない。 計画を作り直さず 0
     assert_eq!(
         builds_during(&mut rig, |rig| rig
             .loaded

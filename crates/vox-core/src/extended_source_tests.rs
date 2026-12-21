@@ -386,7 +386,7 @@ fn p3_saving_in_place_keeps_the_analysis_files_and_updates_the_source_length() {
 
     // 開いたプロジェクトと同じフォルダに上書きして保存する
     let dir = extended.dir.clone();
-    assert_eq!(extended.reader.save_with(&dir, true), vec![saved(&dir)]);
+    assert_eq!(extended.reader.save(&dir), vec![saved(&dir)]);
 
     assert_eq!(saved_source_frames(&dir), 96_000);
     let names_after = analysis_names(&analysis_dir);

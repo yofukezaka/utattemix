@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime};
 
 use vox_model::{FrameCount, Source, SourceHash};
 
-use crate::cache::PcmMap;
+use crate::cache::{FRAMES_OFFSET, PcmMap};
 use crate::decode::{AudioFormat, DecodeSink, Decoder, DefaultDecoder, ReadSeek};
 use crate::error::{DecodeError, LoadError};
 use crate::fs_ops::{FileOps, FileStamp, RealFileOps};
@@ -1873,13 +1873,44 @@ fn bits_of(values: &[f32]) -> Vec<u32> {
 }
 
 /// `.pcm` のバイト列のうち、ヘッダーより後ろのサンプルのビット列。
+/// ヘッダーより後ろの長さが 4 の倍数でないと (半端なバイトが残ると) 失敗する。
 fn pcm_sample_bits(pcm: &[u8]) -> Vec<u32> {
-    pcm[PCM_HEADER_LEN..]
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|c| u32::from_le_bytes(*c))
-        .collect()
+    let (chunks, remainder) = pcm[PCM_HEADER_LEN..].as_chunks::<4>();
+    assert!(
+        remainder.is_empty(),
+        "ヘッダーより後ろの長さが 4 の倍数でない (余り {} バイト)",
+        remainder.len()
+    );
+    chunks.iter().map(|c| u32::from_le_bytes(*c)).collect()
+}
+
+/// `.pcm` のヘッダーに書かれたフレーム数 (位置 16 の u64)。
+fn pcm_header_frames(pcm: &[u8]) -> u64 {
+    let start = FRAMES_OFFSET as usize;
+    u64::from_le_bytes(pcm[start..start + 8].try_into().unwrap())
+}
+
+#[test]
+fn pcm_sample_bits_fails_on_a_partial_sample() {
+    let with_tail = |tail_len: usize| {
+        let mut pcm = vec![0u8; PCM_HEADER_LEN];
+        pcm.extend_from_slice(&0x3E80_0000u32.to_le_bytes());
+        pcm.extend_from_slice(&0x7F7F_FFFFu32.to_le_bytes());
+        pcm.extend(std::iter::repeat_n(0xAAu8, tail_len));
+        pcm
+    };
+
+    // 4 の倍数なら今と同じビット列を返す
+    assert_eq!(pcm_sample_bits(&with_tail(0)), [0x3E80_0000, 0x7F7F_FFFF]);
+    // 余りが 1〜3 バイトなら失敗する
+    for tail_len in 1..=3 {
+        let pcm = with_tail(tail_len);
+        let result = std::panic::catch_unwind(|| pcm_sample_bits(&pcm));
+        assert!(
+            result.is_err(),
+            "ヘッダーより後ろの余りが {tail_len} バイトなのに失敗しない"
+        );
+    }
 }
 
 #[test]
@@ -1904,6 +1935,7 @@ fn z1_non_finite_float_wav_samples_are_written_as_positive_zero() {
     let hash = loaded.info.hash.to_string();
     let pcm = fx.read_pcm(&hash);
     assert_eq!(pcm.len(), PCM_HEADER_LEN + 7 * 4);
+    assert_eq!(pcm_header_frames(&pcm), expected.len() as u64);
     assert_eq!(pcm_sample_bits(&pcm), expected);
 
     // 同じファイルをもう一度読み込む (デコードしない) ときも、0 になった値を読む
@@ -1931,10 +1963,10 @@ fn z1_stereo_keeps_the_other_channel_when_one_channel_is_non_finite() {
     let loaded = expect_loaded(load(&fx, &path, &real_env()));
 
     let hash = loaded.info.hash.to_string();
-    assert_eq!(
-        pcm_sample_bits(&fx.read_pcm(&hash)),
-        [0, 0x3E80_0000, 0x3E80_0000, 0, 0, 0]
-    );
+    let pcm = fx.read_pcm(&hash);
+    let expected = [0, 0x3E80_0000, 0x3E80_0000, 0, 0, 0];
+    assert_eq!(pcm_header_frames(&pcm), (expected.len() / 2) as u64);
+    assert_eq!(pcm_sample_bits(&pcm), expected);
 }
 
 /// `FnDecoder` で、1 チャンネルの 48000 Hz の形式のあと、`calls` の各列を順に `samples` に渡す。
@@ -1967,6 +1999,7 @@ fn z2_non_finite_samples_from_a_decoder_are_written_as_positive_zero() {
     assert_eq!(bits_of(loaded.pcm.samples()), expected);
     let pcm = fx.read_pcm(&loaded.info.hash.to_string());
     assert_eq!(pcm.len(), PCM_HEADER_LEN + 7 * 4);
+    assert_eq!(pcm_header_frames(&pcm), expected.len() as u64);
     assert_eq!(pcm_sample_bits(&pcm), expected);
 }
 
@@ -3007,7 +3040,8 @@ fn c3_a_rename_failure_with_an_outdated_destination_retries_once_and_then_uses_t
 
 #[test]
 fn c4_other_bad_headers_are_still_broken() {
-    // 古い版でも新しい版でもない印 (VOXPCM00) と、新しい版の印で長さの合わないもの
+    // 古い版でも新しい版でもない印 (VOXPCM00)、古い版の印に 1 バイト足りないもの (VOXPCM0、7 バイト)、
+    // 新しい版の印で長さの合わないもの
     let cases = [
         ("magic 00", broken_pcm()),
         // 古い版の印に 1 バイト足りない (ヘッダーより短い) ものは、古い版ではなく壊れたもの

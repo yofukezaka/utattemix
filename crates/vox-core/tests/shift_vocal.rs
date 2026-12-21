@@ -634,7 +634,8 @@ fn r13_an_output_folder_that_does_not_exist_is_rejected_without_creating_it() {
     assert_run_rejected(&repo, &repo.worktree, &input, &under_a_file, unresolved);
 }
 
-/// `mklink /J` でジャンクション `link` を作って `target` を指す。 作れなければ `false` (テストは飛ばす)。
+/// `mklink /J` でジャンクション `link` を作って `target` を指す。 作れなければ `false` を返す。
+/// 呼び出し側は、作れないときにテストを失敗させる。
 #[cfg(windows)]
 fn make_junction(link: &Path, target: &Path) -> bool {
     std::process::Command::new("cmd")
@@ -651,20 +652,24 @@ fn make_junction(link: &Path, target: &Path) -> bool {
 fn r13_an_output_through_a_junction_into_the_repository_is_rejected() {
     let repo = repo();
     let link = repo.outside.join("junction-to-worktree");
-    if !make_junction(&link, &repo.worktree) {
-        eprintln!("ジャンクションを作れないので、このテストを飛ばす");
-        return;
-    }
+    assert!(
+        make_junction(&link, &repo.worktree),
+        "ジャンクションを作れない: {link:?} -> {:?}",
+        repo.worktree
+    );
     let output = link.join("out.wav");
     assert_rejected(&repo, &repo.worktree, &output, &inside_message(&output));
     assert!(!repo.worktree.join("out.wav").exists());
     // ジャンクションの先 (main) でも同じ
     let main_link = repo.outside.join("junction-to-main");
-    if make_junction(&main_link, &repo.main) {
-        let output = main_link.join("sub").join("out.wav");
-        assert_rejected(&repo, &repo.worktree, &output, &inside_message(&output));
-        let _ = fs::remove_dir(&main_link);
-    }
+    assert!(
+        make_junction(&main_link, &repo.main),
+        "ジャンクションを作れない: {main_link:?} -> {:?}",
+        repo.main
+    );
+    let output = main_link.join("sub").join("out.wav");
+    assert_rejected(&repo, &repo.worktree, &output, &inside_message(&output));
+    let _ = fs::remove_dir(&main_link);
     let _ = fs::remove_dir(&link);
 }
 
