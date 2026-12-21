@@ -650,3 +650,96 @@ fn nan_samples_are_ignored_and_all_nan_blocks_stay_empty() {
     // 段 9: 全部 NaN のブロックは結果に影響しない
     assert_eq!(peaks.block(0, 9, 0), (-0.5, 0.25));
 }
+
+/// f098 の前の実装を凍結した比べる相手 (`select_level`)。 段の最小は 8。
+fn reference_select_level(sample_rate: u32, pixels_per_second: f64, max_level: u32) -> PeakSource {
+    const MIN_LEVEL: u32 = 8;
+    if !(pixels_per_second.is_finite() && pixels_per_second > 0.0) || max_level < MIN_LEVEL {
+        return PeakSource::Samples;
+    }
+    let samples_per_pixel = f64::from(sample_rate) / pixels_per_second;
+    if samples_per_pixel < f64::from(1_u32 << MIN_LEVEL) {
+        return PeakSource::Samples;
+    }
+    let mut level = MIN_LEVEL;
+    while level < max_level && 2_f64.powi(level as i32 + 1) <= samples_per_pixel {
+        level += 1;
+    }
+    PeakSource::Level(level)
+}
+
+/// f098 の前の実装を凍結した比べる相手 (`select_zoomed_source`)。
+fn reference_select_zoomed_source(
+    sample_rate: u32,
+    pixels_per_second: f64,
+    max_level: u32,
+) -> PeakSource {
+    const MIN_LEVEL: u32 = 8;
+    if !(pixels_per_second.is_finite() && pixels_per_second > 0.0) || max_level < MIN_LEVEL {
+        return PeakSource::Samples;
+    }
+    let samples_per_pixel = f64::from(sample_rate) / pixels_per_second;
+    if samples_per_pixel >= f64::from(1_u32 << ZOOMED_LEVEL)
+        && samples_per_pixel < f64::from(1_u32 << MIN_LEVEL)
+    {
+        return PeakSource::Level(ZOOMED_LEVEL);
+    }
+    reference_select_level(sample_rate, pixels_per_second, max_level)
+}
+
+#[test]
+fn d2_selection_matches_the_previous_implementation_for_every_input() {
+    let mut checked = 0_usize;
+    let mut skipped = 0_usize;
+    for sample_rate in [44100_u32, 48000, 1] {
+        let mut zoom_factors = vec![
+            0.0,
+            -1.0,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::MIN_POSITIVE,
+            f64::MAX,
+        ];
+        // 1 px あたりのサンプル数 s が境界とその隣になる拡大率 (1 ulp 上と下を含む)
+        for samples_per_pixel in [
+            31.0,
+            32.0,
+            33.0,
+            255.0,
+            256.0,
+            257.0,
+            512.0,
+            1024.0,
+            1_048_576.0,
+        ] {
+            let exact = f64::from(sample_rate) / samples_per_pixel;
+            zoom_factors.extend([exact.next_down(), exact, exact.next_up()]);
+        }
+        for pixels_per_second in zoom_factors {
+            for max_level in [0_u32, 7, 8, 9, 12, u32::MAX] {
+                // s が無限大で max_level が u32::MAX のときは、今の実装も段を数えるループが
+                // 繰り返し続けて整数があふれ、panic する (f098 は panic の条件を変えない)。 比べない
+                if max_level == u32::MAX
+                    && (f64::from(sample_rate) / pixels_per_second).is_infinite()
+                {
+                    skipped += 1;
+                    continue;
+                }
+                assert_eq!(
+                    select_level(sample_rate, pixels_per_second, max_level),
+                    reference_select_level(sample_rate, pixels_per_second, max_level),
+                    "select_level {sample_rate} {pixels_per_second} {max_level}"
+                );
+                assert_eq!(
+                    select_zoomed_source(sample_rate, pixels_per_second, max_level),
+                    reference_select_zoomed_source(sample_rate, pixels_per_second, max_level),
+                    "select_zoomed_source {sample_rate} {pixels_per_second} {max_level}"
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert_eq!(checked + skipped, 3 * (7 + 9 * 3) * 6);
+    assert!(skipped <= 6, "{skipped}");
+}
