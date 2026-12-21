@@ -73,14 +73,19 @@ impl SegmentSamples for ProbeSegment {
 
 impl Drop for ProbeSegment {
     fn drop(&mut self) {
-        *self
-            .dropped_on
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(thread::current().id());
+        // 名前を記録してから ID を記録する。 ID の置き場を待つテスト (s10) が、ID を見た時点で
+        // 名前の記録が終わっているようにするため (ID が記録されていれば名前の記録は終わっているが、
+        // 逆は言えない)。 名前の置き場がないとき (`probe_track`) は ID だけを記録し、
+        // 名前のないスレッドで解放されたときは名前に `None` を記録する。
+        // 名前のロックは ID のロックを取る前に放す (別の文にして guard を先に drop する)。
         if let Some(name) = &self.dropped_name {
             *name.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
                 thread::current().name().map(str::to_owned);
         }
+        *self
+            .dropped_on
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(thread::current().id());
     }
 }
 
@@ -508,5 +513,101 @@ impl Rig {
 
     pub fn is_playing(&self) -> bool {
         self.handle.is_playing()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 名前付きのスレッドで `value` を解放し、そのスレッドの ID を返す。
+    fn drop_on_named_thread<T: Send + 'static>(value: T) -> ThreadId {
+        let handle = thread::Builder::new()
+            .name("probe-drop".into())
+            .spawn(move || drop(value))
+            .expect("spawn the drop thread");
+        let id = handle.thread().id();
+        handle.join().expect("the drop does not panic");
+        id
+    }
+
+    #[test]
+    fn p1_the_name_is_recorded_before_the_id() {
+        let (segment, dropped_on, dropped_name) = probe_segment(vec![0.0; 4]);
+        // ID の置き場のロックを持ったまま解放させる。 解放が ID を先に書くなら、ここで待って名前を書かない。
+        let id_guard = dropped_on.lock().expect("lock the id slot");
+        let handle = thread::Builder::new()
+            .name("probe-drop".into())
+            .spawn(move || drop(segment))
+            .expect("spawn the drop thread");
+        let drop_thread_id = handle.thread().id();
+        let name_recorded = wait_until(|| {
+            dropped_name
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .as_deref()
+                == Some("probe-drop")
+        });
+        // アサートの前にロックを放してスレッドを終わらせる (失敗してもスレッドを残さない)。
+        drop(id_guard);
+        handle.join().expect("the drop does not panic");
+        assert!(
+            name_recorded,
+            "the name must be recorded while the id is still unrecorded"
+        );
+        assert_eq!(
+            *dropped_on.lock().expect("lock the id slot"),
+            Some(drop_thread_id)
+        );
+    }
+
+    #[test]
+    fn p1_without_a_name_slot_only_the_id_is_recorded() {
+        let (track, dropped_on) = probe_track(1, vec![0.0; 4]);
+        let drop_thread_id = drop_on_named_thread(track);
+        assert_eq!(
+            *dropped_on.lock().expect("lock the id slot"),
+            Some(drop_thread_id)
+        );
+    }
+
+    /// `lock` を別スレッドが持ったまま panic して poisoned にする。
+    fn poison<T: Send + 'static>(lock: &Arc<Mutex<T>>) {
+        let lock = Arc::clone(lock);
+        let result = thread::spawn(move || {
+            let _guard = lock.lock().expect("lock before poisoning");
+            panic!("poison the lock on purpose");
+        })
+        .join();
+        assert!(result.is_err(), "the poisoning thread must panic");
+    }
+
+    #[test]
+    fn p2_poisoned_locks_do_not_stop_the_records() {
+        for (poison_id, poison_name) in [(false, true), (true, false), (true, true)] {
+            let (segment, dropped_on, dropped_name) = probe_segment(vec![0.0; 4]);
+            if poison_id {
+                poison(&dropped_on);
+            }
+            if poison_name {
+                poison(&dropped_name);
+            }
+            let drop_thread_id = drop_on_named_thread(segment);
+            assert_eq!(
+                *dropped_on
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
+                Some(drop_thread_id),
+                "id with poison_id={poison_id} poison_name={poison_name}"
+            );
+            assert_eq!(
+                dropped_name
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .as_deref(),
+                Some("probe-drop"),
+                "name with poison_id={poison_id} poison_name={poison_name}"
+            );
+        }
     }
 }
