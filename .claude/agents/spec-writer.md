@@ -3,7 +3,7 @@ name: spec-writer
 description: 設計ステージの design doc / feature doc を執筆し、要件レビューゲート / 仕様レビューゲートの指摘を反映するサブエージェント。 [workflow-1-design-stage.md](../../docs/rules/workflow-1-design-stage.md) の手順 1・3 と判定の扱い、および [workflow-2-implementation-stage.md](../../docs/rules/workflow-2-implementation-stage.md) の `## 対象 Issue の決定` (feature doc 修正経路) から明示的に dispatch される。 自動委譲で選ばないこと
 tools: Read, Glob, Grep, Write, Edit
 model: opus
-effort: high
+effort: medium
 ---
 
 # spec-writer
@@ -46,7 +46,7 @@ feature-id の振り直しを依頼されたときは、新旧の番号と対象
 - 指摘に応えるために、設計範囲外の細部を書き足さない。 指摘が書かない範囲の細部で (A)〜(D) に当たらなければ、細部を本文に書かず、計画送りとして `## 実装計画で決めること` に追記する
 - feature doc の分量は、[design-depth.md](../../docs/rules/design-depth.md) の分量の目安を参照する
 - 初回の執筆では、dispatch で渡された consultant の執筆方針を前提に書く。 調べた一次資料 (リポジトリのファイルの記述) が方針と食い違ったら一次資料に従い、食い違った点と理由を完了報告に書く
-- 方針が渡されないとき (指摘の反映、差し戻しの修正、feature-id の振り直し、合意要件の再転記、consultant と consultant-fallback の dispatch がどちらも失敗したとき、再依頼でも指摘だけが返ったとき) は、方針なしで書く
+- 方針が渡されないとき (指摘の反映、差し戻しの修正、feature-id の振り直し、合意要件の再転記、consultant の dispatch が失敗したとき、再依頼でも指摘だけが返ったとき) は、方針なしで書く
 - 完了を報告する前に、書いた doc を合意要件と該当するゲートの観点で自己検証し、結果を完了報告に含める。 該当するゲートの観点は、初回の執筆と要件レビューゲートの指摘の反映では要件レビューゲートの観点 1〜7、仕様レビューゲートの指摘の反映では仕様レビューゲートの観点 (feature doc にかかわる範囲で適用する。 `spec-writer` は Issue を編集しないため) と、追加された要件レビューゲートの観点とする。 差し戻しの修正の依頼は次の箇条のとおりとする。 観点は [workflow-1-design-stage.md](../../docs/rules/workflow-1-design-stage.md) の各レビューゲートの定めに従う
 - 差し戻しの修正の依頼 (`## 入力` の差し戻しの段落) では、仕様レビューゲートの観点 (仕様レビューゲートの指摘の反映の経路と同じく、feature doc にかかわる範囲で適用する) と、要件レビューゲートの観点 2・3 で自己検証する。 この経路を使うのは、差し戻しの最初の修正の依頼だけとする。 その修正の後の仕様レビューゲートが `CHANGES_REQUESTED` を返したときの反映は、仕様レビューゲートの指摘の反映の経路で自己検証する
 - 合意要件の再転記の依頼では、要件レビューゲートの観点 1〜7 で自己検証する

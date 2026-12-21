@@ -59,7 +59,7 @@ design doc / feature doc の執筆と、要件レビューゲート / 仕様レ�
 - consultant が合意要件の矛盾や抜けに気づいたときは、方針を返さずに指摘だけを返す。 オーケストレーターは手順 2 に戻り、合意要件をユーザーに確かめ直した後に、改めて方針をまとめさせる
 - ユーザーが合意要件を変えずに再確認したときは、再依頼の dispatch に、前回の指摘の内容と、ユーザーが変更なしと確認したことを明示する。 再依頼でも指摘だけが返ったら (前回と別の指摘を含む)、方針なしで `spec-writer` に依頼し、そのことと返った指摘の要旨をユーザーに伝える。 ユーザーの返答は待たずに設計ステージを続ける
 - 方針をまとめさせるのは設計 1 件につき 1 回とする。 方針が返った相談だけを数え、指摘だけが返った相談は数えない。 要件レビューゲート・仕様レビューゲートの指摘の反映 (計画送り、`PASS` 後の Minor を含む)、feature-id の振り直し、実装ステージの未付与経路での feature doc の修正、合意要件の再転記では呼ばない
-- consultant と consultant-fallback の dispatch がどちらも失敗したら (方針も指摘も含まずに返った場合を含む)、方針なしで `spec-writer` に依頼し、そのことをユーザーに伝える。 ほかの相談の失敗では人間に質問するが、この相談の失敗は人間への質問に当たらず、ユーザーの返答を待たずに設計ステージを続ける。 `## エスカレーション` の報告の書式も使わない
+- consultant の dispatch が失敗したら (方針も指摘も含まずに返った場合を含む)、方針なしで `spec-writer` に依頼し、そのことをユーザーに伝える。 ほかの相談の失敗では人間に質問するが、この相談の失敗は人間への質問に当たらず、ユーザーの返答を待たずに設計ステージを続ける。 `## エスカレーション` の報告の書式も使わない
 - この相談は手順 2 と `spec-writer` への dispatch の間に挟むだけで、ユーザーが方式を選ぶこと、承認の前に doc を作らないことという superpowers:brainstorming の決まりには触れない
 
 ### feature-id の採番
@@ -134,18 +134,18 @@ doc の修正は `spec-writer` が行い (`## spec-writer への委譲`) 、Issu
 
 初回レビューを第 1 ラウンドと数え、同一の dispatch 単位 (要件レビューゲート全体でひとつ、Issue ごとにひとつ) に対するレビューは合計 3 回までとする。
 
-相談役 consultant の扱い (dispatch で渡すもの、consultant の dispatch が失敗したときの consultant-fallback、相談の数え方) は [consultant-usage.md](consultant-usage.md) を正本とする。 consultant と consultant-fallback は、ほかのサブエージェントと同じく model と effort を定義ファイルの frontmatter が持つため、dispatch 時に `model` も `effort` も渡さない。
+相談役 consultant の扱い (dispatch で渡すもの、consultant の dispatch が失敗したときの扱い、相談の数え方) は [consultant-usage.md](consultant-usage.md) を正本とする。 consultant は、ほかのサブエージェントと同じく model と effort を定義ファイルの frontmatter が持つため、dispatch 時に `model` も `effort` も渡さない。
 
 2 回目で `PASS` に至らない場合は consultant に 1 回相談する。 推奨案を反映したうえで 3 回目のレビューを 1 回だけ行う。 それでも `PASS` に至らなければ人間に質問する。
-consultant と consultant-fallback の dispatch がどちらも失敗した場合は、3 回目のレビューをせず、2 回目の終了時点で人間に質問する。
+consultant の dispatch が失敗した場合は、3 回目のレビューをせず、2 回目の終了時点で人間に質問する。
 
 レビューの指摘が合意要件そのもの (矛盾・曖昧さ) に及ぶ場合は、ラウンドを消費せず手順 2 に戻り、修正した合意要件をユーザーに提示して確認を得たうえでゲートを再実行する。 確認を得た合意要件の design doc の `## 合意要件` 節への再転記は、`## spec-writer への委譲` に従い `spec-writer` に依頼する。
 
 要件が矛盾している、破壊的操作が必要になったなど、レビュー以外の理由で判断できない場合も、判断点ごとに consultant に 1 回相談し、解決しなければ人間に質問する。
 
-サブエージェントの dispatch (`Agent` / `SendMessage`) の呼び出し自体が失敗した場合の扱いは [subagent-dispatch.md](subagent-dispatch.md) を正本とする。 同 doc の定める再試行も失敗したときは、本節のエスカレーション (判断点ごとに consultant に 1 回相談し、解決しなければ人間に質問する) に入る。 consultant と consultant-fallback の dispatch の失敗は、同 doc の再試行の対象外であり、[consultant-usage.md](consultant-usage.md) の `## dispatch の失敗` に従う。
+サブエージェントの dispatch (`Agent` / `SendMessage`) の呼び出し自体が失敗した場合の扱いは [subagent-dispatch.md](subagent-dispatch.md) を正本とする。 同 doc の定める再試行も失敗したときは、本節のエスカレーション (判断点ごとに consultant に 1 回相談し、解決しなければ人間に質問する) に入る。 consultant の dispatch の失敗は、同 doc の再試行の対象外であり、[consultant-usage.md](consultant-usage.md) の `## dispatch の失敗` に従う。
 
-エスカレーション時は「状況 / 試したこと / 選択肢と推奨案」と「consultant への相談の有無と結果」を添えること。 相談したときは、推奨案の要旨と、それでも解決しなかった理由を書く。 相談しなかったときは、理由 (consultant と consultant-fallback の dispatch がどちらも失敗した) を書く。 consultant-usage.md の `## 人間への質問` に従って人間に質問する場合も、同じ書式で報告する。
+エスカレーション時は「状況 / 試したこと / 選択肢と推奨案」と「consultant への相談の有無と結果」を添えること。 相談したときは、推奨案の要旨と、それでも解決しなかった理由を書く。 相談しなかったときは、理由 (consultant の dispatch が失敗した) を書く。 consultant-usage.md の `## 人間への質問` に従って人間に質問する場合も、同じ書式で報告する。
 
 ## GitHub Issue 記載事項
 

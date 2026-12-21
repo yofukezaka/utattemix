@@ -45,12 +45,11 @@ Issue 起点で実装を始めた場合も、 Issue の目的から外れるコ�
 | --- | --- | --- | --- |
 | `implementer` | `sonnet` | `high` | 手順 3 の実装タスク、最終ブランチレビュー後の修正 dispatch |
 | `code-reviewer` | `opus` | `high` | 手順 3 の task reviewer / scoped re-review 、手順 5 の code-reviewer / 最終ブランチレビュー |
-| `escalation-implementer` | `fable` | `high` | 手順 3 の修正ループ round 4-5 の fresh implementer |
-| `spec-writer` | `opus` | `high` | `## 対象 Issue の決定` の未付与経路で、doc 修正専用の worktree の feature doc を修正するとき |
-| `consultant` | `fable` | `high` | `## エスカレーション` の相談、手順 3 の `implementer` の行き詰まりと、手順 3・手順 5 の `code-reviewer` の判定不能の相談 ([consultant-usage.md](consultant-usage.md)) |
-| `consultant-fallback` | `opus` | `xhigh` | `consultant` の dispatch が失敗したときの、同じ相談 |
+| `escalation-implementer` | `opus` | `xhigh` | 手順 3 の修正ループ round 4-5 の fresh implementer |
+| `spec-writer` | `opus` | `medium` | `## 対象 Issue の決定` の未付与経路で、doc 修正専用の worktree の feature doc を修正するとき |
+| `consultant` | `opus` | `xhigh` | `## エスカレーション` の相談、手順 3 の `implementer` の行き詰まりと、手順 3・手順 5 の `code-reviewer` の判定不能の相談 ([consultant-usage.md](consultant-usage.md)) |
 
-この 6 つは dispatch 時に `model` も `effort` も渡さない。 model と effort はいずれも定義ファイルの frontmatter が持つ。
+表のサブエージェントはいずれも dispatch 時に `model` も `effort` も渡さない。 model と effort はいずれも定義ファイルの frontmatter が持つ。
 `Agent` ツールは dispatch 時に `effort` を指定できるが、model と effort の管理箇所を frontmatter の 1 つにするため、dispatch 時には渡さない。 dispatch 時に `model` や `effort` を渡すと frontmatter の値を上書きし、管理箇所が 2 つになって値が食い違う。
 
 superpowers のスキルが `general-purpose` を dispatch するよう指示している箇所は、上表の `subagent_type` に読み替える。
@@ -139,7 +138,7 @@ superpowers のスキルが `general-purpose` を dispatch するよう指示し
 
 ## エスカレーション
 
-以下の場合はまず consultant に相談し、それでも解決しない場合は人間に質問する。 相談は判断点ごとに 1 回とする。 consultant の扱い (dispatch で渡すもの、consultant の dispatch が失敗したときの consultant-fallback、相談の数え方) は [consultant-usage.md](consultant-usage.md) を正本とする。
+以下の場合はまず consultant に相談し、それでも解決しない場合は人間に質問する。 相談は判断点ごとに 1 回とする。 consultant の扱い (dispatch で渡すもの、consultant の dispatch が失敗したときの扱い、相談の数え方) は [consultant-usage.md](consultant-usage.md) を正本とする。
 自律実行を中断してよいのは、次の 4 項目と、サブエージェントの dispatch が [subagent-dispatch.md](subagent-dispatch.md) の再試行を含めて失敗してエスカレーションに入る場合と、consultant-usage.md の `## 人間への質問` の場合である。 本規約が個別にユーザーへの確認や報告を定める箇所 (worktree の削除、実行不能の報告など) は、この文の対象外とし、それぞれの定めに従う。
 
 - 要件が design doc / Issue から判断できない、または矛盾している
@@ -147,8 +146,8 @@ superpowers のスキルが `general-purpose` を dispatch するよう指示し
 - CI またはレビューの失敗が同一原因で 3 回連続して解消できない
 - superpowers のスキル (subagent-driven-development のレビュー指摘と plan の矛盾、サーキットブレーカー発動時の BLOCKED 報告など) が人間への確認を要求した場合。 この場合も直接人間に質問せず、まず consultant に相談する
 
-consultant と consultant-fallback の dispatch がどちらも失敗したら、相談を飛ばして人間に質問する。 同じ判断点で相談した後に、同じ判断点でもう一度相談はしない。 `implementer` の行き詰まりや `code-reviewer` の判定不能で consultant に相談して解決しなかった同じ問題がエスカレーションに至ったときは、consultant に再び相談せず、相談の結果を添えて人間に質問する。
+consultant の dispatch が失敗したら、相談を飛ばして人間に質問する。 同じ判断点で相談した後に、同じ判断点でもう一度相談はしない。 `implementer` の行き詰まりや `code-reviewer` の判定不能で consultant に相談して解決しなかった同じ問題がエスカレーションに至ったときは、consultant に再び相談せず、相談の結果を添えて人間に質問する。
 
-サブエージェントの dispatch (`Agent` / `SendMessage`) の呼び出し自体が失敗した場合の扱いは [subagent-dispatch.md](subagent-dispatch.md) を正本とする。 同 doc の定める再試行も失敗したときは、上記の 4 項目と同じく本節のエスカレーションに入る。 consultant と consultant-fallback の dispatch の失敗は、同 doc の再試行の対象外であり、consultant-usage.md の `## dispatch の失敗` に従う。
+サブエージェントの dispatch (`Agent` / `SendMessage`) の呼び出し自体が失敗した場合の扱いは [subagent-dispatch.md](subagent-dispatch.md) を正本とする。 同 doc の定める再試行も失敗したときは、上記の 4 項目と同じく本節のエスカレーションに入る。 consultant の dispatch の失敗は、同 doc の再試行の対象外であり、consultant-usage.md の `## dispatch の失敗` に従う。
 
-エスカレーション時は「状況 / 試したこと / 選択肢と推奨案」と「consultant への相談の有無と結果」を添えること。 相談したときは、推奨案の要旨と、それでも解決しなかった理由を書く。 相談しなかったときは、理由 (consultant と consultant-fallback の dispatch がどちらも失敗した、または同じ問題を `implementer` / `code-reviewer` の相談で相談済みである) を書く。 consultant-usage.md の `## 人間への質問` に従って人間に質問する場合も、同じ書式で報告する。
+エスカレーション時は「状況 / 試したこと / 選択肢と推奨案」と「consultant への相談の有無と結果」を添えること。 相談したときは、推奨案の要旨と、それでも解決しなかった理由を書く。 相談しなかったときは、理由 (consultant の dispatch が失敗した、または同じ問題を `implementer` / `code-reviewer` の相談で相談済みである) を書く。 consultant-usage.md の `## 人間への質問` に従って人間に質問する場合も、同じ書式で報告する。

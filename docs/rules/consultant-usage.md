@@ -7,20 +7,17 @@ description: 相談役 consultant の使い方の正本。 いつ相談するか
 
 本 doc は、規約が定める場面でオーケストレーターが相談役のサブエージェントに相談するときの扱いの正本である。 相談するのは、本 doc が定める場面 (`## 執筆方針の相談`、`## 設計ステージのエスカレーション`、`## 実装ステージのエスカレーション`、`## implementer の行き詰まり`、`## code-reviewer の判定不能`) である。
 
-- 相談役は [consultant](../../.claude/agents/consultant.md) (`fable` / `high`) と [consultant-fallback](../../.claude/agents/consultant-fallback.md) (`opus` / `xhigh`) の 2 つである。 2 つは役割とツール (`Read` / `Glob` / `Grep` だけ) が同じで、`model` と `effort` が異なる
-- consultant-fallback は、consultant の dispatch が失敗したときだけ使う予備の定義である (`## dispatch の失敗`)
+- 相談役は [consultant](../../.claude/agents/consultant.md) (`opus` / `xhigh`) である。 ツールは `Read` / `Glob` / `Grep` だけである
 - 相談役を dispatch するのはオーケストレーターだけである。 `spec-writer`・`implementer`・`code-reviewer` などのサブエージェントは相談役を dispatch しない。 自動委譲でも選ばない
 - 相談役の役割は、渡された材料と根拠のファイルを読み、推奨案と理由 (`## 執筆方針の相談` では執筆方針) を返すことに限る。 判断の結果を自分で実行しない
-- 以降、「consultant に相談する」は、consultant の dispatch が失敗して consultant-fallback に相談した場合を含む。 `## dispatch で渡すものと返すもの` は consultant-fallback にも同じく適用する
 
 ## 相談の数え方
 
-- 相談の回数の上限は、consultant と consultant-fallback の相談を合わせて数える
 - `implementer` と `code-reviewer` の相談の上限 (「1 dispatch あたり」) を数える単位は、`Agent` で起動してから最終の完了報告を返すまでの 1 体のサブエージェントとする。 `SendMessage` による継続はこの単位に含め、相談の結果を `SendMessage` で渡して再開させても、数は元に戻らない
 
 ## model と effort
 
-consultant と consultant-fallback の `model` と `effort` は、ほかのサブエージェントと同じく定義ファイルの frontmatter だけで管理する。 dispatch 時に `model` も `effort` も渡さない。
+consultant の `model` と `effort` は、ほかのサブエージェントと同じく定義ファイルの frontmatter だけで管理する。 dispatch 時に `model` も `effort` も渡さない。
 
 ## dispatch で渡すものと返すもの
 
@@ -32,10 +29,9 @@ consultant と consultant-fallback の `model` と `effort` は、ほかのサ�
 
 ## dispatch の失敗
 
-- consultant の dispatch (`Agent` / `SendMessage`) が失敗したら (使用量の上限による失敗を含む)、同じ判断点で consultant-fallback を dispatch する。 consultant を即時に再試行することはしない
-- consultant-fallback の dispatch も失敗したら、それ以上再試行せず、人間に質問する。 ただし `## 執筆方針の相談` では人間に質問せず、方針なしで進める
-- 呼び出しは返ったが推奨案を含まない dispatch (使用量の上限のメッセージが結果として返った、材料が足りず推奨できないと返した `NO_RECOMMENDATION` など) も失敗として扱う。 consultant がそう返ったら consultant-fallback を dispatch し、consultant-fallback も推奨案を返さなければ人間に質問する (`## 執筆方針の相談` を除く)。 `## 執筆方針の相談` では、執筆方針を推奨案と読み替える。 同節の合意要件の矛盾や抜けの指摘だけの返答 (`REQUIREMENT_ISSUES`) は、失敗として扱わない
-- consultant と consultant-fallback の dispatch の失敗は、[subagent-dispatch.md](subagent-dispatch.md) の再試行の対象外とする。 また、失敗したことを理由に、本 doc の `## 設計ステージのエスカレーション`・`## 実装ステージのエスカレーション` (workflow-1・workflow-2 の `## エスカレーション`) の相談の手順に戻って consultant に相談し直すことはしない (相談の失敗から相談に戻る循環を作らない)。 失敗した後に人間に質問するときの扱いは `## 人間への質問` に従う
+- consultant の dispatch (`Agent` / `SendMessage`) が失敗したら (使用量の上限による失敗を含む)、再試行せず、人間に質問する。 ただし `## 執筆方針の相談` では人間に質問せず、方針なしで進める
+- 呼び出しは返ったが推奨案を含まない dispatch (使用量の上限のメッセージが結果として返った、材料が足りず推奨できないと返した `NO_RECOMMENDATION` など) も失敗として扱う。 `## 執筆方針の相談` では、執筆方針を推奨案と読み替える。 同節の合意要件の矛盾や抜けの指摘だけの返答 (`REQUIREMENT_ISSUES`) は、失敗として扱わない
+- consultant の dispatch の失敗は、[subagent-dispatch.md](subagent-dispatch.md) の再試行の対象外とする。 また、失敗したことを理由に、本 doc の `## 設計ステージのエスカレーション`・`## 実装ステージのエスカレーション` (workflow-1・workflow-2 の `## エスカレーション`) の相談の手順に戻って consultant に相談し直すことはしない (相談の失敗から相談に戻る循環を作らない)。 失敗した後に人間に質問するときの扱いは `## 人間への質問` に従う
 - 失敗した dispatch (推奨案を含まずに返ったものを含む) は相談の回数に数えない。 推奨案が返った dispatch だけを数える
 
 ## 執筆方針の相談
@@ -47,24 +43,24 @@ consultant と consultant-fallback の `model` と `effort` は、ほかのサ�
 - 渡す材料は `spec-writer` への初回の dispatch と同じ (合意要件、却下した代替案と理由、参照すべきファイルパス、書式の参考、design doc のファイル名・feature-id の開始番号・feature 分割の方針) とする。 外部クレートにかかわる設計では、`spec-writer` に渡すのと同じく、クレートのソースの場所 (`cargo metadata` の `manifest_path`) も渡す。 この相談では、`## dispatch で渡すものと返すもの` の 4 つの材料をこれらの材料で渡す。 状況は合意要件と依頼する doc、試したことは却下した代替案、根拠のファイルパスは参照すべきファイルと書式の参考、選択肢は feature 分割の方針と却下した代替案に当たる
 - consultant は推奨案と理由に代えて、doc の構成、feature の分け方、リポジトリで裏取りが必要な点、書き漏らしやすい境界や例外の 4 つからなる執筆方針を返す。 返答の先頭行は `WRITING_POLICY` で、`### doc の構成`、`### feature の分け方`、`### 裏取りが必要な点`、`### 書き漏らしやすい境界や例外` の 4 つの見出しを続ける
 - consultant は合意要件とユーザーが選んだ方式を変えない。 合意要件の矛盾や抜けに気づいたら、方針を返さずに指摘だけ (先頭行は `REQUIREMENT_ISSUES`) を返す。 オーケストレーターは手順 2 に戻り、合意要件をユーザーに確かめ直した後に、改めて方針をまとめさせる
-- ユーザーが合意要件を変えずに再確認したときは、再依頼の dispatch に、前回の指摘の内容と、ユーザーが変更なしと確認したことを明示する。 consultant はその点を再び指摘せずに方針を返す。 再依頼でも指摘だけが返ったら、方針なしで `spec-writer` に依頼し、そのことと返った指摘の要旨をユーザーに伝える (両方の dispatch が失敗したときと同じく、返答を待たずに続ける)。 再依頼で返った指摘が前回と別の指摘でも同じ扱いとする。 指摘の要旨を伝えるのは、ユーザーが方針なしで進めてよいかを判断できるようにするためである
-- [consultant.md](../../.claude/agents/consultant.md) と [consultant-fallback.md](../../.claude/agents/consultant-fallback.md) に、この相談での振る舞い (方針の 4 つの中身を返すこと、合意要件と方式を変えないこと、矛盾や抜けには指摘だけを返すこと、dispatch で確認済みと明示された指摘を繰り返さないこと) を定める。 consultant が自分の定義だけで正しく振る舞えるようにするためである
+- ユーザーが合意要件を変えずに再確認したときは、再依頼の dispatch に、前回の指摘の内容と、ユーザーが変更なしと確認したことを明示する。 consultant はその点を再び指摘せずに方針を返す。 再依頼でも指摘だけが返ったら、方針なしで `spec-writer` に依頼し、そのことと返った指摘の要旨をユーザーに伝える (consultant の dispatch が失敗したときと同じく、返答を待たずに続ける)。 再依頼で返った指摘が前回と別の指摘でも同じ扱いとする。 指摘の要旨を伝えるのは、ユーザーが方針なしで進めてよいかを判断できるようにするためである
+- [consultant.md](../../.claude/agents/consultant.md) に、この相談での振る舞い (方針の 4 つの中身を返すこと、合意要件と方式を変えないこと、矛盾や抜けには指摘だけを返すこと、dispatch で確認済みと明示された指摘を繰り返さないこと) を定める。 consultant が自分の定義だけで正しく振る舞えるようにするためである
 - 方針をまとめさせるのは設計 1 件につき 1 回とする。 方針が返った相談だけを数え、指摘だけが返った相談は数えない
 - 次では呼ばない: 要件レビューゲート・仕様レビューゲートの指摘の反映 (計画送り、`PASS` 後の Minor を含む)、feature-id の振り直し、実装ステージの未付与経路での feature doc の修正、合意要件の再転記
-- consultant と consultant-fallback の dispatch がどちらも失敗したら (方針も指摘も含まずに返った場合を含む)、方針なしで `spec-writer` に依頼し、そのことをユーザーに伝える。 `## dispatch の失敗` の「人間に質問する」の例外であり、ユーザーの返答を待たずに設計ステージを続ける。 `## 人間への質問` には当たらず、`## エスカレーションの報告` の書式は使わない
+- consultant の dispatch が失敗したら (方針も指摘も含まずに返った場合を含む)、方針なしで `spec-writer` に依頼し、そのことをユーザーに伝える。 `## dispatch の失敗` の「人間に質問する」の例外であり、ユーザーの返答を待たずに設計ステージを続ける。 `## 人間への質問` には当たらず、`## エスカレーションの報告` の書式は使わない
 - superpowers:brainstorming との関係: この相談は手順 2 と `spec-writer` への dispatch の間に挟むだけで、ユーザーが方式を選ぶこと、承認の前に doc を作らないことという brainstorming の決まりには触れない
 
 ## 設計ステージのエスカレーション
 
 - レビューゲートの同じ dispatch 単位のレビューは合計 3 回までとする規定を保つ。 2 回目で `PASS` に至らないときに consultant に 1 回相談し、推奨案を反映して 3 回目のレビューを 1 回だけ行う。 3 回目で `PASS` に至らなければ人間に質問する
-- 2 回目の終了時点の相談で、consultant と consultant-fallback の dispatch がどちらも失敗したら、3 回目のレビューをせず、その時点で人間に質問する
+- 2 回目の終了時点の相談で、consultant の dispatch が失敗したら、3 回目のレビューをせず、その時点で人間に質問する
 - レビュー以外の理由で判断できない場合 (要件の矛盾、破壊的操作が必要になったなど) と、サブエージェントの dispatch が [subagent-dispatch.md](subagent-dispatch.md) の再試行を含めて失敗した場合も、判断点ごとに consultant に 1 回相談し、解決しなければ人間に質問する
 - 合意要件そのものに及ぶ指摘の扱い (手順 2 に戻る) は変えない
 
 ## 実装ステージのエスカレーション
 
 - エスカレーションに入る 4 条件 (要件が判断できない・矛盾している、破壊的操作が必要、CI またはレビューの失敗が同一原因で 3 回連続して解消できない、superpowers のスキルが人間への確認を要求した) は変えない
-- 4 条件のどれかに当たったら、人間に質問する前に、判断点ごとに consultant に 1 回相談する。 解決しなければ人間に質問する。 consultant と consultant-fallback の dispatch がどちらも失敗したら、相談を飛ばして人間に質問する
+- 4 条件のどれかに当たったら、人間に質問する前に、判断点ごとに consultant に 1 回相談する。 解決しなければ人間に質問する。 consultant の dispatch が失敗したら、相談を飛ばして人間に質問する
 - `implementer` の行き詰まりや `code-reviewer` の判定不能で consultant に相談して解決しなかった同じ問題がエスカレーションに至ったときは、consultant に再び相談せず、相談の結果を添えて人間に質問する
 
 ## implementer の行き詰まり
@@ -74,7 +70,7 @@ consultant と consultant-fallback の `model` と `effort` は、ほかのサ�
 - 行き詰まった `implementer` は作業を止め、オーケストレーターに行き詰まりの報告を返す。 報告の先頭行は `NEEDS_CONSULT` とする。 superpowers の `DONE` / `DONE_WITH_CONCERNS` / `BLOCKED` / `NEEDS_CONTEXT` とは別の語であり、オーケストレーターが `BLOCKED` の扱いや workflow-2 のエスカレーションと取り違えない。 先頭行に続けて、`状況`、`試したこと`、`根拠のファイルパス`、`選択肢`、`これまでの相談の回数` を書く
 - オーケストレーターは `NEEDS_CONSULT` の報告を受けたら、報告から 4 つの材料 (状況、試したこと、根拠のファイルパス、選択肢) を取り出して consultant に相談し、推奨案と理由を `SendMessage` で同じ `implementer` に返す。 `implementer` は推奨案を踏まえて作業を続ける
 - 相談は `implementer` の 1 dispatch あたり最大 2 回とする (数える単位は `## 相談の数え方` のとおりで、`SendMessage` で再開しても数は元に戻らない)。 推奨案と一次資料の食い違いを解くための相談も 2 回に含める。 推奨案が一次資料と食い違うと分かったら、`implementer` は 3 回の失敗を待たずに、`NEEDS_CONSULT` の報告と同じ書式で報告してよい。 2 回相談した後にまた行き詰まったら、`implementer` は `NEEDS_CONSULT` ではなく `BLOCKED` を報告し、オーケストレーターは superpowers のスキルの手順で扱う
-- consultant と consultant-fallback の dispatch がどちらも失敗したら、オーケストレーターは人間に質問する (`## 人間への質問`)
+- consultant の dispatch が失敗したら、オーケストレーターは人間に質問する (`## 人間への質問`)
 
 ## escalation-implementer
 
@@ -92,7 +88,7 @@ consultant と consultant-fallback の `model` と `effort` は、ほかのサ�
 - 相談の結果を受け取った後は `NEEDS_CONSULT` を返さない。 決められなければ `UNDECIDABLE` を返す。 相談の結果を受け取った後に情報を補い、足りない情報がなくなったうえでなお決められない場合も `UNDECIDABLE` を返す。 補った後もなお情報が足りず判定そのものを返せない場合は、相談の前後を問わず `NEEDS_CONTEXT` を返す。 情報を補って決められたときは、相談の前後を問わず、目印を付けずに判定を返す
 - 推奨案が一次資料と食い違うときは、追加の相談も目印の報告もせず、一次資料に基づいて判定する
 - オーケストレーターは、目印の報告を次のとおり扱う
-  - `NEEDS_CONSULT`: consultant に相談し、推奨案と理由を `SendMessage` で同じ `code-reviewer` に渡す。 `code-reviewer` はそれを踏まえて判定する。 consultant の dispatch が失敗したときは consultant-fallback に回し (`## dispatch の失敗`)、どちらも失敗したときは人間に質問する (`## 人間への質問`)
+  - `NEEDS_CONSULT`: consultant に相談し、推奨案と理由を `SendMessage` で同じ `code-reviewer` に渡す。 `code-reviewer` はそれを踏まえて判定する。 consultant の dispatch が失敗したときは人間に質問する (`## 人間への質問`)
   - `UNDECIDABLE`: 人間に質問する。 `## 人間への質問` の「`code-reviewer` の相談の後も判定を決められない場合」に当たり、報告は `## エスカレーションの報告` の書式に従う
   - `NEEDS_CONTEXT`: consultant に相談せずに、足りない情報を補って `code-reviewer` を dispatch し直す。 相談の回数は `## 相談の数え方` で数え、`NEEDS_CONTEXT` は相談の回数に数えない。 `NEEDS_CONSULT` の相談の後に `NEEDS_CONTEXT` を受けたときは、`SendMessage` で同じ `code-reviewer` に情報を補う。 新しい `Agent` で起動し直すと、相談の数が元に戻るためである。 相談の前に受けたときの dispatch し直す手段は限定しない
 - 先頭行が目印でなく、判定も返していない報告を受けたときは、`SendMessage` で同じ `code-reviewer` に、判定か 3 つの目印のどれかで返し直させる。 これは相談の回数に数えない
@@ -101,7 +97,7 @@ consultant と consultant-fallback の `model` と `effort` は、ほかのサ�
 
 ## 人間への質問
 
-- consultant の相談の結果として、workflow-1・workflow-2 の `## エスカレーション` の外で人間に質問する場合は次の 2 つとする。 consultant と consultant-fallback の dispatch がどちらも失敗した場合 (推奨案を含まずに返った場合を含む。 `## 執筆方針の相談` の失敗を除く)。 `code-reviewer` の相談の後も判定を決められない場合
+- consultant の相談の結果として、workflow-1・workflow-2 の `## エスカレーション` の外で人間に質問する場合は次の 2 つとする。 consultant の dispatch が失敗した場合 (推奨案を含まずに返った場合を含む。 `## 執筆方針の相談` の失敗を除く)。 `code-reviewer` の相談の後も判定を決められない場合
 - 実装ステージでは、この 2 つを、4 条件のエスカレーションと [subagent-dispatch.md](subagent-dispatch.md) の再試行も失敗してエスカレーションに入る場合と並んで、自律実行を中断してよい場合として扱う。 [workflow-2-implementation-stage.md](workflow-2-implementation-stage.md) が個別にユーザーへの確認や報告を定める箇所 (worktree の削除、実行不能の報告など) は、この扱いと別に従う
 - この質問の報告は、設計ステージ・実装ステージのどちらでも `## エスカレーションの報告` の書式に従う
 
@@ -109,4 +105,4 @@ consultant と consultant-fallback の `model` と `effort` は、ほかのサ�
 
 - [workflow-1-design-stage.md](workflow-1-design-stage.md) と [workflow-2-implementation-stage.md](workflow-2-implementation-stage.md) の `## エスカレーション` の報告は、「状況 / 試したこと / 選択肢と推奨案」と「consultant への相談の有無と結果」を書く
 - 相談したときは、推奨案の要旨と、それでも解決しなかった理由を書く
-- 相談しなかったときは、理由を書く。 理由は、consultant と consultant-fallback の dispatch がどちらも失敗した、または同じ問題を `implementer` / `code-reviewer` の相談で相談済みである、のどちらかである
+- 相談しなかったときは、理由を書く。 理由は、consultant の dispatch が失敗した、または同じ問題を `implementer` / `code-reviewer` の相談で相談済みである、のどちらかである

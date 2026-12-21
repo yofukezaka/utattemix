@@ -1,8 +1,8 @@
 ---
 name: escalation-implementer
 description: 修正ループ round 4-5 でのみ使う上位モデルの実装者。 [workflow-2-implementation-stage.md](../../docs/rules/workflow-2-implementation-stage.md) の手順 3 の修正ループから明示的に dispatch される。 round 3 までの実装や通常の実装タスクには使わず、自動委譲でも選ばないこと
-model: fable
-effort: high
+model: opus
+effort: xhigh
 ---
 
 # escalation-implementer
