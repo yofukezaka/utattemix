@@ -3,6 +3,9 @@
 //!
 //! 今の描き方は `reference_waveform_columns` に凍結した写しで残し、比べる相手にする。
 //! 期待値を本番の関数で計算しない。
+//!
+//! 表示の幅が狭いときの読む量と見た目 (N1〜N4) は、f099 の前の実装の凍結した写し
+//! `previous_waveform_columns_counted` と、`reference_waveform_columns` を比べる相手にして確かめる。
 
 use std::path::PathBuf;
 
@@ -10,7 +13,7 @@ use eframe::egui::Color32;
 use vox_core::{Flow, LoadObserver, Stage};
 use vox_core::{
     FrameCount, FrameOffset, PeakSource, Seconds, Source, SourceFrame, SourceHash, TrackTimebase,
-    WaveformPeaks, select_level, visible_range,
+    WaveformPeaks, ZOOMED_LEVEL, select_level, select_zoomed_source, visible_range,
 };
 
 use crate::time_axis::TimeAxis;
@@ -512,6 +515,342 @@ fn v3_columns_from_256_samples_per_pixel_are_exactly_the_reference() {
                         let old = reference_waveform_columns(&vp, &lane, channel);
                         assert!(!old.is_empty());
                         assert_eq!(new, old, "s {samples_per_pixel} offset {offset} {anchor:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// f099 の前の `waveform_columns_counted` (b7bbac4) を凍結した写し。 読んだ数も返す。
+/// 本番の `waveform_columns_counted` を直しても、これは直さない。 N4 で、幅 1 px を超えるとき
+/// と幅 1 px で段 5 でない経路の列が、f099 の前とまったく同じであることを確かめる相手にする。
+/// 中で使う `fill_empty_columns` も、写しの中の `previous_fill_empty_columns` に写す。
+fn previous_waveform_columns_counted(
+    vp: &TimeAxis,
+    lane: &LaneSource<'_>,
+    channel: usize,
+) -> (Vec<Column>, usize) {
+    let source = lane.source;
+    let channels = usize::from(source.channels);
+    let max_level = *lane.peaks.levels().end();
+    let kind = select_zoomed_source(source.sample_rate, vp.pixels_per_second, max_level);
+    let timebase = TrackTimebase::new(source.sample_rate, lane.offset);
+    let frame_time = |frame: u64| timebase.seconds_at_source(SourceFrame(frame));
+    let samples = visible_range(
+        Seconds(vp.start_sec.0 - timebase.offset_seconds().0),
+        vp.width_px,
+        vp.pixels_per_second,
+        source.sample_rate,
+        source.frames,
+        PeakSource::Samples,
+    );
+    let range = match kind {
+        PeakSource::Samples => samples.clone(),
+        PeakSource::Level(_) if samples.is_empty() => samples.start..samples.start,
+        PeakSource::Level(level) => (samples.start >> level)..(((samples.end - 1) >> level) + 1),
+    };
+    let mut columns: Vec<Column> = Vec::new();
+    let mut add = |x: f64, min: f32, max: f32| {
+        let column = x.floor();
+        match columns.last_mut() {
+            Some(last) if last.x == column => {
+                last.min = last.min.min(min);
+                last.max = last.max.max(max);
+            }
+            _ => columns.push(Column {
+                x: column,
+                min,
+                max,
+            }),
+        }
+    };
+    let mut reads = 0_usize;
+    match kind {
+        PeakSource::Samples => {
+            let mut previous: Option<f32> = None;
+            for frame in range {
+                reads += 1;
+                let value = lane.samples[frame as usize * channels + channel];
+                let x = vp.time_to_x(frame_time(frame));
+                if let Some(prev) = previous {
+                    add(x, prev.min(value), prev.max(value));
+                }
+                add(x, value, value);
+                previous = Some(value);
+            }
+        }
+        PeakSource::Level(ZOOMED_LEVEL) => {
+            let last_x = vp.time_to_x(frame_time(samples.end.saturating_sub(1)));
+            let mut last: Option<(f32, f32)> = None;
+            for block in range {
+                let first_frame = block << ZOOMED_LEVEL;
+                let (min, max) = if (block + 1) << ZOOMED_LEVEL > samples.end {
+                    let frames = first_frame.max(samples.start)..samples.end;
+                    reads += frames.clone().count();
+                    frames
+                        .map(|frame| lane.samples[frame as usize * channels + channel])
+                        .fold((f32::INFINITY, f32::NEG_INFINITY), |(min, max), value| {
+                            (min.min(value), max.max(value))
+                        })
+                } else {
+                    reads += 1;
+                    lane.peaks.block(channel as u16, ZOOMED_LEVEL, block)
+                };
+                add(vp.time_to_x(frame_time(first_frame)), min, max);
+                last = Some((min, max));
+            }
+            if let Some((min, max)) = last {
+                add(last_x, min, max);
+            }
+            previous_fill_empty_columns(&mut columns);
+        }
+        PeakSource::Level(level) => {
+            for block in range {
+                reads += 1;
+                let (min, max) = lane.peaks.block(channel as u16, level, block);
+                let x = vp.time_to_x(frame_time(block << level));
+                add(x, min, max);
+            }
+        }
+    }
+    (columns, reads)
+}
+
+/// f099 の前の `fill_empty_columns` (b7bbac4) の凍結した写し。 隣り合う 2 つの列の間が空いているとき、
+/// 空いた列を前の列の値で埋める。
+fn previous_fill_empty_columns(columns: &mut Vec<Column>) {
+    let mut filled: Vec<Column> = Vec::with_capacity(columns.len());
+    for column in columns.iter() {
+        if let Some(previous) = filled.last().copied() {
+            let mut x = previous.x + 1.0;
+            while x < column.x {
+                filled.push(Column { x, ..previous });
+                x += 1.0;
+            }
+        }
+        filled.push(*column);
+    }
+    *columns = filled;
+}
+
+/// 表示の開始を決める位置。 f099 のテストで、表示の幅に合わせて音源の先頭・終わりを置く。
+#[derive(Debug, Clone, Copy)]
+enum Place {
+    /// 音源の途中。
+    Mid,
+    /// 音源の先頭が表示の幅の `fraction` (0〜1) の位置に来る。 表示の開始は音源の先頭より前。
+    SourceStartAt(f64),
+    /// 音源の終わりが表示の幅の `fraction` (0〜1) の位置に来る。
+    SourceEndAt(f64),
+}
+
+/// 表示の開始時刻を `place` で決め、そこから `shift_samples` サンプルだけ後ろにずらした表示。
+/// ずらす量を 1 サンプルずつ変えて、ブロックの境と表示の端の関係をすべて通る。
+fn placed_viewport(
+    place: Place,
+    frames: usize,
+    offset: i64,
+    pixels_per_second: f64,
+    width_px: f64,
+    shift_samples: u32,
+) -> TimeAxis {
+    let start = source_start_sec(offset);
+    let end = source_start_sec(offset + frames as i64);
+    let view_sec = width_px / pixels_per_second;
+    let base = match place {
+        Place::Mid => start + 0.5 * (end - start) + 0.1234,
+        Place::SourceStartAt(fraction) => start - fraction * view_sec,
+        Place::SourceEndAt(fraction) => end - fraction * view_sec,
+    };
+    TimeAxis {
+        start_sec: Seconds(base + f64::from(shift_samples) / f64::from(RATE)),
+        pixels_per_second,
+        width_px,
+    }
+}
+
+/// 1 px の直上の表示の幅 (表示の中の列が 2 つになる最小の幅)。
+fn just_above_one_pixel() -> f64 {
+    f64::from_bits(1.0_f64.to_bits() + 1)
+}
+
+/// 開始位置を 1 サンプルずつ 64 通りずらす。 右のブロックの見えているサンプルは 0〜31 のすべてを通る。
+const SHIFTS: std::ops::Range<u32> = 0..64;
+
+const NARROW_PLACES: [Place; 6] = [
+    Place::Mid,
+    Place::SourceStartAt(0.3),
+    Place::SourceStartAt(0.95),
+    Place::SourceEndAt(0.6),
+    Place::SourceEndAt(0.05),
+    Place::SourceEndAt(0.5),
+];
+
+#[test]
+fn n1_width_one_pixel_reads_at_most_32_per_lane_channel() {
+    let fixture = Fixture::new(LONG_FRAMES, 1);
+    let lane = fixture.lane(0);
+    // 32 ちょうど・32 の直上・256 の直下
+    for samples_per_pixel in [32.0, 32.000_001, 255.9] {
+        for place in NARROW_PLACES {
+            for shift in SHIFTS {
+                let vp = placed_viewport(place, LONG_FRAMES, 0, pps(samples_per_pixel), 1.0, shift);
+                let (_, reads) = waveform_columns_counted(&vp, &lane, 0);
+                assert!(
+                    reads <= 32,
+                    "s {samples_per_pixel} {place:?} shift {shift}: 読んだ数 {reads}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn n1_the_previous_implementation_reads_more_than_32_at_width_one_pixel() {
+    // このテストが意味を持つ証拠: f099 の前の実装は、幅 1 px で 32 を超える開始位置がある
+    let fixture = Fixture::new(LONG_FRAMES, 1);
+    let lane = fixture.lane(0);
+    let max_reads = SHIFTS
+        .map(|shift| {
+            let vp = placed_viewport(Place::Mid, LONG_FRAMES, 0, pps(255.9), 1.0, shift);
+            previous_waveform_columns_counted(&vp, &lane, 0).1
+        })
+        .max()
+        .expect("開始位置がある");
+    assert!(max_reads > 32, "f099 の前の実装: {max_reads}");
+}
+
+#[test]
+fn n2_widths_above_one_pixel_read_at_most_32_per_column() {
+    let fixture = Fixture::new(LONG_FRAMES, 1);
+    let lane = fixture.lane(0);
+    for width in [just_above_one_pixel(), 1.5, 2.0] {
+        // 256 の直下 (段 5) と 32 の直下 (サンプルを直接読む)
+        for samples_per_pixel in [255.9, 31.9] {
+            for place in NARROW_PLACES {
+                for shift in SHIFTS {
+                    let vp = placed_viewport(
+                        place,
+                        LONG_FRAMES,
+                        0,
+                        pps(samples_per_pixel),
+                        width,
+                        shift,
+                    );
+                    let (_, reads) = waveform_columns_counted(&vp, &lane, 0);
+                    let per_column = reads as f64 / width.ceil();
+                    assert!(
+                        per_column <= 32.0,
+                        "width {width} s {samples_per_pixel} {place:?} shift {shift}: 列 1 つあたり {per_column}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn n3_width_one_pixel_stays_within_one_column_of_the_reference() {
+    // 音源の終わりの最後のブロックが 1 サンプルのもの (700_001) と、17 サンプルのもの
+    let mut compared = 0_usize;
+    for frames in [LONG_FRAMES, 700_017] {
+        for channels in [1_u16, 2] {
+            let fixture = Fixture::new(frames, channels);
+            for samples_per_pixel in [255.9, 32.0] {
+                for offset in [1_000_i64, 0, -1_000] {
+                    let lane = fixture.lane(offset);
+                    for place in NARROW_PLACES {
+                        for shift in SHIFTS {
+                            let vp = placed_viewport(
+                                place,
+                                frames,
+                                offset,
+                                pps(samples_per_pixel),
+                                1.0,
+                                shift,
+                            );
+                            let timebase = TrackTimebase::new(RATE, lane.offset);
+                            let visible = visible_range(
+                                Seconds(vp.start_sec.0 - timebase.offset_seconds().0),
+                                vp.width_px,
+                                vp.pixels_per_second,
+                                RATE,
+                                fixture.source.frames,
+                                PeakSource::Samples,
+                            );
+                            for channel in 0..usize::from(channels) {
+                                let label = format!(
+                                    "frames {frames} ch {channel}/{channels} s {samples_per_pixel} offset {offset} {place:?} shift {shift}"
+                                );
+                                let new = waveform_columns(&vp, &lane, channel);
+                                let old = reference_waveform_columns(&vp, &lane, channel);
+                                compared += usize::from(!old.is_empty());
+                                assert_within_one_column(&new, &old, 1.0, &label);
+                                // 表示の外の列 (−1 と 1) の値で、表示の中の列 0 が埋まらない:
+                                // 列 0 の値は、見えているサンプルの最小と最大に収まる
+                                let (visible_min, visible_max) = visible
+                                    .clone()
+                                    .map(|frame| {
+                                        fixture.samples
+                                            [frame as usize * usize::from(channels) + channel]
+                                    })
+                                    .fold(
+                                        (f32::INFINITY, f32::NEG_INFINITY),
+                                        |(min, max), value| (min.min(value), max.max(value)),
+                                    );
+                                for column in new.iter().filter(|c| is_inside(c, 1.0)) {
+                                    assert!(
+                                        visible_min <= column.min && column.max <= visible_max,
+                                        "{label}: 列 0 ({}, {}) が見えているサンプルの範囲 ({visible_min}, {visible_max}) の外",
+                                        column.min,
+                                        column.max
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // 表示の中に見えているサンプルがない開始位置 (音源の終わりの後) は少数で、ほとんどは比べている
+    assert!(compared > 10_000, "比べた組が少ない: {compared}");
+}
+
+#[test]
+fn n4_everything_but_width_one_pixel_on_stage_5_is_exactly_the_previous_implementation() {
+    let fixture = Fixture::new(LONG_FRAMES, 2);
+    // (表示の幅, 1 px あたりのサンプル数)。 幅 1 px の直上・2・777.5・1000 で 32 の前後と 256 の直下、
+    // 幅 1 px で 32 の直下と 256 ちょうど (段 5 でない経路)
+    let mut cases: Vec<(f64, f64)> = Vec::new();
+    for width in [just_above_one_pixel(), 2.0, 777.5, 1000.0] {
+        for samples_per_pixel in [31.9, 32.0, 32.1, 255.9] {
+            cases.push((width, samples_per_pixel));
+        }
+    }
+    cases.push((1.0, 31.9));
+    cases.push((1.0, 256.0));
+    for (width, samples_per_pixel) in cases {
+        for offset in [1_000_i64, 0, -1_000] {
+            let lane = fixture.lane(offset);
+            for place in NARROW_PLACES {
+                for shift in [0_u32, 7, 31] {
+                    let vp = placed_viewport(
+                        place,
+                        LONG_FRAMES,
+                        offset,
+                        pps(samples_per_pixel),
+                        width,
+                        shift,
+                    );
+                    for channel in 0..2 {
+                        let new = waveform_columns_counted(&vp, &lane, channel);
+                        let old = previous_waveform_columns_counted(&vp, &lane, channel);
+                        assert_eq!(
+                            new, old,
+                            "width {width} s {samples_per_pixel} offset {offset} {place:?} shift {shift} ch {channel}"
+                        );
                     }
                 }
             }
