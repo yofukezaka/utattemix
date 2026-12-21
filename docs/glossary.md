@@ -43,7 +43,7 @@
 | 層を持つ値 | `Layered<T>` | 解析値 (`base`)、自動補正値 (`auto: Option<T>`)、手動値 (`manual: Option<T>`) を持つ値。 有効値 (`effective`) は `manual` があれば `manual`、なければ `auto` があれば `auto`、どちらもなければ `base`。 `Note` の `center`・`modulation_scale`・`drift_scale`・`gain_db` が使う |
 | 出力上の範囲 | `OutputSpan` | 出力上の開始位置 (`TrackFrame`) と長さ (`FrameCount`) の組。 音符のタイミングの層が持つ (開始位置は開始位置補正を足す前の時刻) |
 | 表現のタグ | `ExpressionTag` | 音符につける表現の種類。 `Vibrato`、`Scoop`、`Fall` |
-| 解析した音符 | `AnalyzedNote` | 解析が返す音符。 元音源上の範囲、中心音高、信頼度、タグを持つ。 ドキュメントの `Note` に入れるときに層と出力時刻が加わる |
+| 解析した音符 | `AnalyzedNote` | 解析が返す音符。 元音源上の範囲、中心音高、信頼度、タグを持つ。 ドキュメントの `Note` に入れるときに層と出力時刻 (開始位置補正を足す前の出力時刻) が加わる |
 | F0 推定の結果 | `F0Track` | `F0Estimator` の結果。 ホップと、解析のフレームごとの F0 (セント。 無声なら値なし)、有声確率、有声の判定の列 |
 | 解析のフレームの F0 | `F0Frame` | `F0Track` の 1 フレーム分の値。 F0 (`f0`。 セント。 有声のフレームだけが持つ) と有声確率 (`voiced_probability`) の組。 有声の判定は `is_voiced` で、F0 を持つかどうかで決まる |
 | トラックの解析結果の置き換え | `Document::with_track_analysis` | 指定したトラックの解析結果 (`VocalAnalysis`) を置き換えた新しいドキュメントを返す。 解析の結果と解析し直した結果を、1 つの履歴として積むために使う |

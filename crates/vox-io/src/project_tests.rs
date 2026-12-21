@@ -9161,31 +9161,39 @@ fn f096_t13_opening_a_v6_project_and_saving_it_writes_version_7_with_the_convert
     assert_eq!(reopened.history, opened.history);
 }
 
-/// T15: 同じ JSON の中身で版の番号だけが違う 2 つ。 版 6 は読み替え、版 7 は読み替えない。
+/// T15: 同じ JSON の中身で版の番号だけが違うファイル。 音符を持てる版 2〜6 は (各版の移行を通って) 読み替え、版 7 は読み替えない。
+/// 版 1 は音符 (解析結果) を持てない (版 1 → 版 2 の移行がすべてのトラックに `analysis: null` を置く) ので、読み替える音符がない。
 #[test]
-fn f096_t15_version_6_is_converted_and_version_7_is_not() {
+fn f096_t15_versions_2_to_6_are_converted_and_version_7_is_not() {
     let document = document_of_tracks(vec![offset_track(1, 1000, Some(two_phrase_analysis()))], 2);
     let history = single_version_history(&document);
-    let (_tmp6, dir6) =
-        save_at_version("f096-t15-v6", 6, &project_with(document.clone()), &history);
-    let (_tmp7, dir7) = save_at_version("f096-t15-v7", 7, &project_with(document), &history);
-
-    let at_6 = open_ok(&dir6);
-    let at_7 = open_ok(&dir7);
+    for version in [2, 3, 4, 5, 6] {
+        let (_tmp, dir) = save_at_version(
+            "f096-t15-old",
+            version,
+            &project_with(document.clone()),
+            &history,
+        );
+        let opened = open_ok(&dir);
+        assert_eq!(
+            opened.project.document.tracks()[0].analysis,
+            Some(two_phrase_analysis_at(3800, 13400, 13000)),
+            "版 {version} の project.json"
+        );
+        assert_eq!(
+            opened.history.expect("編集履歴を読める").versions[0].tracks()[0].analysis,
+            Some(two_phrase_analysis_at(3800, 13400, 13000)),
+            "版 {version} の history.bin"
+        );
+    }
+    let (_tmp, dir) = save_at_version("f096-t15-v7", 7, &project_with(document), &history);
+    let opened = open_ok(&dir);
     assert_eq!(
-        at_6.project.document.tracks()[0].analysis,
-        Some(two_phrase_analysis_at(3800, 13400, 13000))
-    );
-    assert_eq!(
-        at_7.project.document.tracks()[0].analysis,
+        opened.project.document.tracks()[0].analysis,
         Some(two_phrase_analysis_at(4800, 14400, 14000))
     );
     assert_eq!(
-        at_6.history.expect("版 6 の履歴").versions[0].tracks()[0].analysis,
-        Some(two_phrase_analysis_at(3800, 13400, 13000))
-    );
-    assert_eq!(
-        at_7.history.expect("版 7 の履歴").versions[0].tracks()[0].analysis,
+        opened.history.expect("版 7 の履歴").versions[0].tracks()[0].analysis,
         Some(two_phrase_analysis_at(4800, 14400, 14000))
     );
 }
