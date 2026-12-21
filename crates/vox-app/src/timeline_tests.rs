@@ -857,3 +857,29 @@ fn n4_everything_but_width_one_pixel_on_stage_5_is_exactly_the_previous_implemen
         }
     }
 }
+
+#[test]
+fn n3_a_single_visible_sample_just_after_the_view_start_has_no_column_inside() {
+    // 表示の開始が、音源の最後のサンプルの直後 (1e-6 サンプル未満) にある: `visible_range` はそのサンプルを
+    // 見えている扱いにするが、その x はわずかに負で、今の描き方では表示の外の列 −1 に入る。
+    // 700_001 は最後のブロックが 1 サンプル (32 の倍数の位置)、700_017 は最後のブロックが 17 サンプル
+    for frames in [LONG_FRAMES, 700_017] {
+        let fixture = Fixture::new(frames, 1);
+        let lane = fixture.lane(0);
+        let base = (frames - 1) as f64 / f64::from(RATE);
+        for delta in [0.0, 1e-13, 1e-12, 1e-11] {
+            let vp = TimeAxis {
+                start_sec: Seconds(base + delta),
+                pixels_per_second: pps(32.0),
+                width_px: 1.0,
+            };
+            let label = format!("frames {frames} delta {delta:e}");
+            let new = waveform_columns(&vp, &lane, 0);
+            let old = reference_waveform_columns(&vp, &lane, 0);
+            let previous = previous_waveform_columns_counted(&vp, &lane, 0).0;
+            assert!(!old.is_empty(), "{label}: 比べる列がある");
+            assert_within_one_column(&new, &old, 1.0, &label);
+            assert_within_one_column(&new, &previous, 1.0, &label);
+        }
+    }
+}

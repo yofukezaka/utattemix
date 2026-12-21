@@ -695,7 +695,10 @@ pub(crate) fn waveform_columns_counted(
         }
         PeakSource::Level(ZOOMED_LEVEL) if vp.width_px == 1.0 => {
             // 表示の幅がちょうど 1 px のときだけ、読む数を 32 以下にする別の読み方にする
-            return zoomed_columns_one_pixel(lane, channel, &samples, range);
+            // 見えている最後のサンプルの x。 表示の開始の位置が整数のサンプル位置の直後 (1e-6 未満) のとき、
+            // そのサンプルは見えている扱いだが x がわずかに負で、今の描き方では列 −1 に入る
+            let last_x = vp.time_to_x(frame_time(samples.end.saturating_sub(1)));
+            return zoomed_columns_one_pixel(lane, channel, &samples, range, last_x);
         }
         PeakSource::Level(ZOOMED_LEVEL) => {
             // 32 サンプルのブロックは、先頭の時刻の列にまとめる。 見えている範囲 (サンプル) の外に
@@ -743,6 +746,8 @@ pub(crate) fn waveform_columns_counted(
 /// 表示の中の列は列 0 だけで、`samples` は見えているサンプルの範囲、`blocks` はそれに掛かるブロックの範囲。
 ///
 /// 1 px あたり 32 サンプル以上なので、1 つのブロックは 1 px 未満で、表示の左端と右端の両方にはみ出さない。
+/// `last_x` は見えている最後のサンプルの x (px)。 負の列に入る (列 0 に見えているサンプルがない) ときは、
+/// 列 0 に置く値を列 −1 にまとめ、縦線を描く表示の中の列の集合を今の描き方と同じにする。
 /// 表示に掛かるブロックは次の 3 種で、それぞれ 1 回だけ読む。 見えないサンプルを含む値は、表示の外の列にだけ置く。
 /// - 左のブロック (先頭が表示の左端より前): 列 −1
 /// - 右のブロック (音源の中のサンプルが表示の右端より後にある): 列 1
@@ -757,6 +762,7 @@ fn zoomed_columns_one_pixel(
     channel: usize,
     samples: &Range<u64>,
     blocks: Range<u64>,
+    last_x: f64,
 ) -> (Vec<Column>, usize) {
     let frames = lane.source.frames.0;
     let mut reads = 0_usize;
@@ -774,7 +780,8 @@ fn zoomed_columns_one_pixel(
         let end_frame = ((block + 1) << ZOOMED_LEVEL).min(frames);
         let starts_before = first_frame < samples.start;
         let ends_after = end_frame > samples.end;
-        // 1 px あたり 32 サンプル以上、幅 1 px では見えているサンプルが 31 以上あるので起きない
+        // 表示の両側に音源のサンプルがあるときは、幅 1 px で見えているサンプルが 31 以上ある。 音源の端では、
+        // 端の側にはみ出すブロックがない。 どちらも 1 つのブロックが両端にはみ出さない
         debug_assert!(
             !(starts_before && ends_after),
             "1 つのブロックが表示の両端にはみ出す"
@@ -795,6 +802,11 @@ fn zoomed_columns_one_pixel(
         let value = lane.samples[samples.start as usize * channels + channel];
         reads += 1;
         inside = Some((value, value));
+    }
+    if last_x.floor() < 0.0
+        && let Some(value) = inside.take()
+    {
+        merge(&mut outside_left, value);
     }
     let columns = [(-1.0, outside_left), (0.0, inside), (1.0, outside_right)]
         .into_iter()
