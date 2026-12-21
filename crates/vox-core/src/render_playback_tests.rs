@@ -3885,3 +3885,8 @@ fn n7_dragging_plays_the_same_with_and_without_reusing_keys() {
     assert_bit_identical(&reused.1, &rebuilt.1, "音高のドラッグの後");
     assert_bit_identical(&reused.2, &rebuilt.2, "スライダーのドラッグの後");
 }
+
+// ---- f095: 同じ中身のフレーズを履歴の中で 1 つにまとめる (`Rig` を使うため、この中の子モジュール) ----
+
+#[path = "phrase_sharing_tests.rs"]
+mod phrase_sharing_tests;

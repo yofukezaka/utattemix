@@ -1657,3 +1657,154 @@ fn h2_an_arrow_key_on_a_held_note_drops_the_hold() {
     assert!(undone.pitch_correction_held, "Undo で印が戻る");
     assert_eq!(undone.effective_center(), Cents(6000.0));
 }
+
+// ---- f095 S9: フレーズを共有しても表示が変わらない ----
+
+/// 表示に出ている四角の一覧 (位置と大きさは `f32` のビット、塗りの色)。 音符の四角も選択の枠も含む。
+fn drawn_rect_bits(fixture: &Fixture) -> RectBits {
+    fixture
+        .rect_shapes()
+        .into_iter()
+        .map(|shape| {
+            let rect = shape.rect;
+            (
+                [
+                    rect.min.x.to_bits(),
+                    rect.min.y.to_bits(),
+                    rect.max.x.to_bits(),
+                    rect.max.y.to_bits(),
+                ],
+                shape.fill.to_array(),
+            )
+        })
+        .collect()
+}
+
+/// 先頭のトラックの `index` 番目のフレーズ (確定した版)。
+fn committed_phrase(fixture: &Fixture, index: usize) -> std::sync::Arc<vox_core::Phrase> {
+    let track = &fixture.session().committed_document().tracks()[0];
+    let analysis = track.analysis.as_ref().expect("解析結果がある");
+    std::sync::Arc::clone(&analysis.phrases[index])
+}
+
+type RectBits = Vec<([u32; 4], [u8; 4])>;
+
+thread_local! {
+    /// 直前の比べた時点の四角 (操作で表示が実際に変わったことを前提として確かめる)。
+    static LAST_RECTS: std::cell::RefCell<Option<RectBits>> = const { std::cell::RefCell::new(None) };
+}
+
+/// まとめる場面とまとめない場面で、同じ操作の後の四角・選択・起点が同じであることを確かめる。 `step` は操作の名前。
+#[track_caller]
+fn assert_same_view(shared: &Fixture, unshared: &Fixture, step: &str) {
+    let shared_rects = drawn_rect_bits(shared);
+    assert!(
+        !shared_rects.is_empty(),
+        "{step}: 四角が描かれている (前提)"
+    );
+    LAST_RECTS.with(|last| {
+        let mut last = last.borrow_mut();
+        assert!(
+            last.as_ref().is_none_or(|last| *last != shared_rects),
+            "{step}: 前の操作から四角が変わっている (前提)"
+        );
+        *last = Some(shared_rects.clone());
+    });
+    assert!(
+        shared_rects == drawn_rect_bits(unshared),
+        "{step}: 音符の四角"
+    );
+    assert_eq!(
+        shared.selected_note_ids(),
+        unshared.selected_note_ids(),
+        "{step}: 選択"
+    );
+    assert_eq!(shared.anchor(), unshared.anchor(), "{step}: 起点");
+}
+
+/// 補正 → 取り消し → 音符のドラッグ (確定) → Undo → Redo の各段の後に、まとめる場面とまとめない場面の四角・選択が同じ。
+/// ドラッグで履歴にすでにある値に戻して確定すると、まとめる場面では確定でフレーズが履歴の `Arc` に置き換わる。
+/// その確定の後と、次の操作の後も比べ、置き換わっても選択が外れないことを確かめる。
+#[test]
+fn s9_note_rects_match_with_and_without_phrase_sharing() {
+    let mut off_center_b = note_b();
+    off_center_b.center.base = Cents(6130.0);
+    let notes = vec![note_a(), off_center_b, note_c()];
+    let mut shared = Fixture::vocal_fixture("s9-on");
+    shared.install_analysis(notes.clone(), None);
+    let mut unshared = Fixture::vocal_fixture("s9-off");
+    unshared.install_analysis(notes, None);
+    unshared.session_mut().set_phrase_sharing_for_test(false);
+    assert_same_view(&shared, &unshared, "初期");
+
+    // 補正 → 取り消し (音符 B は 6130 から 6100 に動き、取り消しで戻る)
+    for command in [
+        vox_core::Command::ApplyPitchCorrection { amount: 1.0 },
+        vox_core::Command::ClearPitchCorrection,
+    ] {
+        for fixture in [&mut shared, &mut unshared] {
+            assert!(fixture.session_mut().apply(command.clone()));
+            fixture.harness.run();
+        }
+        assert_same_view(&shared, &unshared, &format!("{command:?}"));
+    }
+
+    // 音符 A のドラッグ (確定): 6000 → 6100 (履歴に残す版) → 5900 → 6100 (履歴の版に戻す)
+    let mut earlier_shared = None;
+    let mut earlier_unshared = None;
+    for (step, up_px) in [("上へ", 19.0), ("下へ", -38.0), ("戻す", 38.0)] {
+        // A の本体の中心。 6000 → y 41.5、6100 → y 22.5、5900 → y 60.5
+        let body_y = match step {
+            "上へ" => 41.5,
+            "下へ" => 22.5,
+            _ => 60.5,
+        };
+        for fixture in [&mut shared, &mut unshared] {
+            fixture.drag_up((150.0, body_y), up_px, NONE);
+        }
+        assert_same_view(&shared, &unshared, step);
+        for fixture in [&shared, &unshared] {
+            assert_eq!(fixture.selected_note_ids(), ids(&[1]), "{step}: 選択");
+            assert_eq!(fixture.anchor(), Some(NoteId(1)), "{step}: 起点");
+        }
+        if step == "上へ" {
+            earlier_shared = Some(committed_phrase(&shared, 0));
+            earlier_unshared = Some(committed_phrase(&unshared, 0));
+        }
+    }
+    // 確定の次の操作 (別の音符 B のドラッグ)、Undo、Redo
+    for fixture in [&mut shared, &mut unshared] {
+        fixture.drag_up(B_BODY, PX_PER_SEMITONE, NONE);
+    }
+    assert_same_view(&shared, &unshared, "確定の次の操作");
+    for fixture in [&shared, &unshared] {
+        assert_eq!(fixture.selected_note_ids(), ids(&[2]), "次の操作の選択");
+    }
+    for undo in [true, true, false] {
+        for fixture in [&mut shared, &mut unshared] {
+            assert!(if undo {
+                fixture.session_mut().undo()
+            } else {
+                fixture.session_mut().redo()
+            });
+            fixture.harness.run();
+        }
+        assert_same_view(&shared, &unshared, if undo { "Undo" } else { "Redo" });
+    }
+
+    // 前提: 戻した確定で、まとめる場面だけが、以前の版のフレーズの `Arc` に置き換わっている
+    assert!(
+        std::sync::Arc::ptr_eq(
+            &committed_phrase(&shared, 0),
+            earlier_shared.as_ref().unwrap()
+        ),
+        "まとめる場面は、履歴にある中身に戻した確定で履歴の Arc を持つ"
+    );
+    assert!(
+        !std::sync::Arc::ptr_eq(
+            &committed_phrase(&unshared, 0),
+            earlier_unshared.as_ref().unwrap()
+        ),
+        "まとめない場面は、別の Arc のまま"
+    );
+}
