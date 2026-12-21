@@ -16,9 +16,9 @@ use crossbeam_channel::{Receiver, Sender};
 use vox_analysis::{AnalysisProgress, F0Estimator, PITCH_MARK_METHOD_VERSION, Pyin};
 use vox_engine::{CompareRoute, PlaybackSegment, SegmentContent};
 use vox_model::{
-    AnalysisFrames, AnalysisHash, Cents, CurveOverride, CurveSpan, FrameClass, FrameCount, Layered,
-    Note, NoteId, OutputSpan, Phrase, PitchMarks, PitchMarksHash, SourceFrame, SourceHash,
-    SourceRange, TimingLayers, TrackFrame, VocalAnalysis,
+    AnalysisFrames, AnalysisHash, Cents, CurveOverride, CurveSpan, FrameClass, FrameCount,
+    FrameOffset, Layered, Note, NoteId, OutputSpan, Phrase, PitchMarks, PitchMarksHash,
+    SourceFrame, SourceHash, SourceRange, TimingLayers, TrackFrame, VocalAnalysis,
 };
 use vox_render::{
     PhraseRenderInput, PsolaRenderer, RenderKey, RenderedSegment, SourceSamples, VoiceRenderer,
@@ -3884,6 +3884,133 @@ fn n7_dragging_plays_the_same_with_and_without_reusing_keys() {
     assert_bit_identical(&reused.0, &rebuilt.0, "ドラッグの前");
     assert_bit_identical(&reused.1, &rebuilt.1, "音高のドラッグの後");
     assert_bit_identical(&reused.2, &rebuilt.2, "スライダーのドラッグの後");
+}
+
+// ---- f096: 開始位置補正は、再生とレンダリングの範囲 (`src`) を動かさない (T6) ----
+
+/// フレーズ B の音符 3 を手で動かし (レンダリングする)、フレーズ C の音符 5・6 は手の値を解析値と同じにした (補正率 0% に
+/// 当たる。 レンダリングしない) 3 つのフレーズ。 フレーズ A は編集がない。
+fn edited_zero_percent_and_untouched() -> Vec<Arc<Phrase>> {
+    phrases_with(|note| {
+        let note = raise(3, 100.0)(note);
+        if matches!(note.id, NoteId(5) | NoteId(6)) {
+            equal_manuals(note)
+        } else {
+            note
+        }
+    })
+}
+
+/// `samples` がすべて 0 (符号は問わない)。
+#[track_caller]
+fn assert_silent(samples: &[f32], what: &str) {
+    assert!(
+        samples
+            .iter()
+            .all(|sample| sample.to_bits() & 0x7FFF_FFFF == 0),
+        "{what}: 0 でないサンプルがある"
+    );
+}
+
+/// 編集のある文書を表示し、レンダリングを待ったトラックの開始位置補正を `offset` フレームにした `Rig`。
+fn offset_rig(tmp: &TempDir, offset: i64) -> Rig {
+    let mut rig = Rig::new(tmp);
+    rig.insert_marks();
+    rig.show(edited_zero_percent_and_untouched());
+    rig.wait_rendered(&[B_RANGE]);
+    if offset != 0 {
+        let track = rig.loaded.track;
+        assert!(rig.loaded.session.apply(Command::SetOffset {
+            track,
+            samples: FrameOffset(offset),
+        }));
+        rig.wait_jobs_finished();
+    }
+    rig
+}
+
+#[test]
+fn t6_an_offset_shifts_the_playback_and_keeps_the_rendered_range_and_samples() {
+    let tmp_zero = TempDir::new("render-playback");
+    let tmp_offset = TempDir::new("render-playback");
+    let mut zero = offset_rig(&tmp_zero, 0);
+    let mut shifted = offset_rig(&tmp_offset, 1_000);
+
+    // 編集した部分の範囲は、補正 0 のトラックと同じ `src` の範囲 (literal)
+    let expected_ranges = [
+        span_of(0, 18_240),
+        span_of(18_240, 29_760),
+        span_of(29_760, 48_000),
+    ];
+    for (rig, what) in [(&zero, "補正 0"), (&shifted, "補正 1000")] {
+        let ranges: Vec<SourceRange> = rig.column().iter().map(|segment| segment.range).collect();
+        assert_eq!(ranges, expected_ranges, "{what} の列の範囲");
+        assert_eq!(
+            rendered_ranges(&rig.column()),
+            vec![B_RANGE],
+            "{what} のレンダリングした範囲"
+        );
+    }
+    // 補正の変更で、レンダリングし直さない
+    assert_eq!(shifted.started(), zero.started(), "出したジョブの数");
+
+    // 編集した部分は、直接描いた結果。 編集していない部分と補正率 0% の部分は、元の音
+    let edited = edited_zero_percent_and_untouched();
+    let direct = zero.direct(&edited[1], B_RANGE);
+    assert_eq!(direct.range, B_RANGE);
+    let corrected = zero.replaced(&[(B_RANGE, &direct.samples)]);
+    assert_ne!(corrected, zero.samples, "前提: 編集した部分は元の音と違う");
+    assert_eq!(corrected[..18_240], zero.samples[..18_240]);
+    assert_eq!(corrected[29_760..], zero.samples[29_760..]);
+
+    for buffer in [100, 4_096] {
+        // 補正後の流れだけ。 先頭の 1000 フレームは無音で、その後は補正 0 のトラックと同じ
+        let reference = zero.loaded.play_from_the_start(buffer, 0);
+        assert_output(&reference, &corrected, "補正 0 の出力");
+        let out = shifted.loaded.play_from_the_start(buffer, 1_000);
+        assert_eq!(out.left.len(), TOTAL + 1_000);
+        assert_silent(&out.left[..1_000], "先頭の無音 (左)");
+        assert_silent(&out.right[..1_000], "先頭の無音 (右)");
+        assert_bit_identical(&out.left[1_000..], &corrected, "補正 1000 の出力 (左)");
+        assert_bit_identical(&out.right[1_000..], &corrected, "補正 1000 の出力 (右)");
+        // 編集していない部分と補正率 0% の部分は、元のサンプルとビット単位で同じ
+        for (from, to) in [(0, 18_240), (29_760, TOTAL)] {
+            assert_bit_identical(
+                &out.left[1_000 + from..1_000 + to],
+                &zero.samples[from..to],
+                "編集していない部分 (左)",
+            );
+        }
+    }
+
+    // 補正前の流れを足した再生 (補正後 + 音源のまま) も、同じだけずれるだけ
+    for rig in [&mut zero, &mut shifted] {
+        rig.loaded
+            .session
+            .set_compare_target(CompareTarget::Uncorrected);
+    }
+    let both: Vec<f32> = corrected
+        .iter()
+        .zip(&zero.samples)
+        .map(|(corrected, source)| corrected + source)
+        .collect();
+    assert_output(
+        &zero.loaded.play_from_the_start(100, 0),
+        &both,
+        "補正 0 の補正後と補正前の和",
+    );
+    let out = shifted.loaded.play_from_the_start(100, 1_000);
+    assert_silent(&out.left[..1_000], "補正前の流れを含む先頭の無音");
+    assert_bit_identical(
+        &out.left[1_000..],
+        &both,
+        "補正 1000 の補正後と補正前の和 (左)",
+    );
+    assert_bit_identical(
+        &out.right[1_000..],
+        &both,
+        "補正 1000 の補正後と補正前の和 (右)",
+    );
 }
 
 // ---- f095: 同じ中身のフレーズを履歴の中で 1 つにまとめる (`Rig` を使うため、この中の子モジュール) ----
