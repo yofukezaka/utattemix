@@ -16,6 +16,8 @@ mod error_window;
 mod file_dialog;
 mod fonts;
 mod guide;
+#[cfg(test)]
+mod icon_assets_tests;
 mod inspector;
 mod interaction;
 mod lane_axis;
