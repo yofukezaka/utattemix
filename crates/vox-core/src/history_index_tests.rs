@@ -8,7 +8,7 @@ use std::sync::{Arc, Weak};
 use vox_model::{
     AnalysisHash, Cents, Document, FrameCount, FrameOffset, Layered, Note, NoteId, OutputSpan,
     Phrase, SourceFrame, SourceHash, SourceRange, TimingLayers, Track, TrackFrame, TrackId,
-    TrackRole, VocalAnalysis,
+    TrackKey, TrackRole, VocalAnalysis,
 };
 
 use super::History;
@@ -76,6 +76,8 @@ fn track_with(id: u64, phrases: Option<Vec<Arc<Phrase>>>) -> Arc<Track> {
         solo: false,
         visible: true,
         offset: FrameOffset(0),
+        offset_by_hand: false,
+        key: TrackKey::default(),
         analysis: phrases.map(|phrases| VocalAnalysis {
             frames: AnalysisHash([0xab; 32]),
             phrases,

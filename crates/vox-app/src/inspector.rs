@@ -659,7 +659,7 @@ pub(crate) fn draw_slider(
 mod tests {
     use std::path::PathBuf;
 
-    use vox_core::{FrameCount, SourceHash, TrackId, TrackRole};
+    use vox_core::{FrameCount, SourceHash, TrackId, TrackKey, TrackRole};
 
     use super::*;
 
@@ -679,6 +679,8 @@ mod tests {
             solo: false,
             visible: true,
             offset: FrameOffset(0),
+            offset_by_hand: false,
+            key: TrackKey::default(),
             analysis: None,
         }
     }

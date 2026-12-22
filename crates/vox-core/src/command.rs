@@ -228,7 +228,10 @@ impl Command {
                 }
                 Some(doc.with_track_added(*role, *source, name.clone()))
             }
-            Command::RemoveTrack { track } => doc.with_track_removed(*track),
+            Command::RemoveTrack { track } => doc.with_track_removed(*track, |removed| {
+                let sample_rate = registry.get(&removed.source)?.sample_rate;
+                Some(TrackTimebase::new(sample_rate, removed.offset).offset_seconds())
+            }),
             Command::SetName { track, name } => {
                 if name.is_empty() {
                     return None;
@@ -655,7 +658,7 @@ fn clamp_fade(samples: i64, frames: FrameCount) -> FrameCount {
 mod tests {
     use super::*;
     use crate::test_support::{TestRegistry, example_analysis, key_of, registry_with};
-    use crate::{AutoPitchRecord, KeyMode};
+    use crate::{AutoPitchRecord, KeyMode, Seconds, TempoOrigin};
 
     fn hash(byte: u8) -> SourceHash {
         SourceHash([byte; 32])
@@ -766,6 +769,23 @@ mod tests {
         let new = applied(&Command::RemoveTrack { track: T1 }, &doc, &reg);
         assert!(new.tracks().is_empty());
         assert_eq!(doc.tracks().len(), 1);
+    }
+
+    #[test]
+    fn m4_removing_the_origin_karaoke_fixes_the_origin_at_its_offset_seconds() {
+        let reg = registry_with("removeorigin", &[(1, 44100, 10)]);
+        let doc = Document::new().with_track_added(TrackRole::Karaoke, hash(1), "k".to_string());
+        let moved = applied(
+            &Command::SetOffset {
+                track: T1,
+                samples: FrameOffset(22050),
+            },
+            &doc,
+            &reg,
+        );
+        let new = applied(&Command::RemoveTrack { track: T1 }, &moved, &reg);
+        // 22050 フレーム / 44100 Hz
+        assert_eq!(new.tempo().origin, TempoOrigin::Fixed(Seconds(0.5)));
     }
 
     #[test]

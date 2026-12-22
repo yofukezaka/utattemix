@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 use vox_model::{
     AnalysisHash, AutoPitchRecord, Cents, CurveOverride, CurveSpan, Document, ExpressionTag,
     FrameCount, FrameOffset, KeyMode, Layered, MusicalKey, Note, NoteId, OutputSpan,
-    PanelVisibility, Phrase, Seconds, Source, SourceFrame, SourceHash, SourceRange, TimingLayers,
-    Track, TrackFrame, TrackId, TrackRole, ViewSettings, VocalAnalysis,
+    PanelVisibility, Phrase, Seconds, SongKey, Source, SourceFrame, SourceHash, SourceRange,
+    TimingLayers, Track, TrackFrame, TrackId, TrackKey, TrackRole, ViewSettings, VocalAnalysis,
 };
 
 use crate::fs_ops::{FileOps, RealFileOps};
@@ -70,6 +70,8 @@ fn track(id: u64, source: u8, name: &str, volume_db: f64) -> Track {
         solo: false,
         visible: true,
         offset: FrameOffset(0),
+        offset_by_hand: false,
+        key: TrackKey::default(),
         analysis: None,
     }
 }
@@ -7820,6 +7822,32 @@ fn v5_round_trips_key_auto_pitch_and_center_auto() {
         written["versions"][4]["auto_pitch"],
         json!({ "key": null, "reanalyzed": true })
     );
+}
+
+/// 版 7 の null のキーは、手で選んだ「キーなし」ではなく未判定として読む。
+#[test]
+fn v7_null_key_reads_as_unestimated() {
+    let history = HistoryData {
+        versions: vec![doc(1.0), doc(2.0)],
+        current: 1,
+    };
+    let data = project_with(doc(2.0));
+    let (_tmp, dir) = save_to_new_dir("v7-null-key", &data, &history);
+    assert_eq!(
+        read_json(&dir, "project.json")["document"]["key"],
+        Value::Null
+    );
+    let opened = open_ok(&dir);
+    let unestimated = SongKey {
+        detected: None,
+        manual: None,
+    };
+    assert_eq!(opened.project.document.song_key(), &unestimated);
+    let read = opened.history.expect("編集履歴を読める");
+    assert_eq!(read.versions.len(), 2);
+    for version in &read.versions {
+        assert_eq!(version.song_key(), &unestimated);
+    }
 }
 
 /// 版 4 以前の形にするため、`project.json` の `document` と `history.bin` の `versions[]` から `key` と `auto_pitch` を除く。

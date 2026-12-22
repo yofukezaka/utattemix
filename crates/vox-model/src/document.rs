@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use crate::{
-    AutoPitchRecord, FrameCount, FrameOffset, MusicalKey, Phrase, SourceHash, Track, TrackId,
+    AutoPitchRecord, Estimated, FrameCount, FrameOffset, KeyChoice, MusicalKey, Phrase, Seconds,
+    SongKey, SongTempo, SourceHash, TempoMap, TempoOrigin, TempoSections, Track, TrackId, TrackKey,
     TrackRole, VocalAnalysis,
 };
 
@@ -18,8 +19,12 @@ thread_local! {
 pub struct Document {
     tracks: Vec<Arc<Track>>,
     next_track_id: TrackId,
-    key: Option<MusicalKey>,
+    song_key: SongKey,
     auto_pitch: Option<AutoPitchRecord>,
+    /// テンポの起点は、カラオケがあれば使うカラオケ、なければ固定の秒。 トラックを増減する関数がこれを保つ。
+    tempo: SongTempo,
+    /// 判定値を得たときに使ったカラオケ。
+    analyzed_karaoke: Option<TrackId>,
 }
 
 impl Document {
@@ -27,20 +32,26 @@ impl Document {
         Self {
             tracks: Vec::new(),
             next_track_id: TrackId(1),
-            key: None,
+            song_key: SongKey::default(),
             auto_pitch: None,
+            tempo: SongTempo::default(),
+            analyzed_karaoke: None,
         }
     }
 
     /// 保存したプロジェクトを読み込むときの組み立て。 トラックの並びと次に振る識別子をそのまま持つ。
     /// 呼び出し側が、識別子が 1 以上で重ならないこと、`next_track_id` が最大の識別子より大きいことを確かめておく。
+    /// テンポの起点は使うカラオケ (なければ固定の 0 秒)、キー・テンポ・判定に使ったカラオケ・補正の記録は既定値にする。
     pub fn from_parts(tracks: Vec<Arc<Track>>, next_track_id: TrackId) -> Document {
-        Document {
+        let mut doc = Document {
             tracks,
             next_track_id,
-            key: None,
-            auto_pitch: None,
+            ..Document::new()
+        };
+        if let Some(id) = doc.used_karaoke().map(|track| track.id) {
+            doc.tempo.origin = TempoOrigin::Track(id);
         }
+        doc
     }
 
     pub fn tracks(&self) -> &[Arc<Track>] {
@@ -51,9 +62,63 @@ impl Document {
         self.next_track_id
     }
 
-    /// 楽曲のキー。 未設定 (キーなし) なら `None`。
+    /// 曲のキーの有効な値。 未判定と、手で選んだ「キーなし」は `None`。
     pub fn key(&self) -> Option<MusicalKey> {
-        self.key
+        self.song_key.effective()
+    }
+
+    /// 曲のキーの判定値と手の値。
+    pub fn song_key(&self) -> &SongKey {
+        &self.song_key
+    }
+
+    /// 曲のキーを `key` に置き換えた新しい版を返す。
+    pub fn with_song_key(&self, key: SongKey) -> Document {
+        Document {
+            song_key: key,
+            ..self.clone()
+        }
+    }
+
+    pub fn tempo(&self) -> &SongTempo {
+        &self.tempo
+    }
+
+    /// テンポを `tempo` に置き換えた新しい版を返す。 起点は呼び出し側が保つ。
+    pub fn with_tempo(&self, tempo: SongTempo) -> Document {
+        Document {
+            tempo,
+            ..self.clone()
+        }
+    }
+
+    /// 有効な区切りの列と起点。 有効な値がなければ `None`。
+    pub fn tempo_map(&self) -> Option<TempoMap> {
+        self.tempo.layers.effective().map(|sections| TempoMap {
+            origin: self.tempo.origin,
+            sections: sections.clone(),
+        })
+    }
+
+    /// 判定値を得たときに使ったカラオケ。
+    pub fn analyzed_karaoke(&self) -> Option<TrackId> {
+        self.analyzed_karaoke
+    }
+
+    /// 判定に使ったカラオケを `id` に置き換えた新しい版を返す。
+    pub fn with_analyzed_karaoke(&self, id: Option<TrackId>) -> Document {
+        Document {
+            analyzed_karaoke: id,
+            ..self.clone()
+        }
+    }
+
+    /// テンポとキーの判定と起点に使うカラオケ。 カラオケのうち `TrackId` が最小のもの。
+    pub fn used_karaoke(&self) -> Option<&Arc<Track>> {
+        self.tracks
+            .iter()
+            .filter(|track| track.role == TrackRole::Karaoke)
+            .min_by_key(|track| track.id)
     }
 
     /// 自動ピッチ補正の記録。 補正していなければ `None`。
@@ -61,12 +126,13 @@ impl Document {
         self.auto_pitch
     }
 
-    /// キーを `key` に置き換えた新しい版を返す。 トラックの `Arc` はすべて共有し、補正の記録は変えない。
+    /// 曲のキーの手の値を `key` (`None` は「キーなし」) にした新しい版を返す。 判定値は残す。
+    /// トラックの `Arc` はすべて共有し、補正の記録は変えない。
     pub fn with_key(&self, key: Option<MusicalKey>) -> Document {
-        Document {
-            key,
-            ..self.clone()
-        }
+        self.with_song_key(SongKey {
+            manual: Some(KeyChoice::from(key)),
+            ..self.song_key
+        })
     }
 
     /// 自動ピッチ補正の記録を `record` に置き換えた新しい版を返す。 トラックの `Arc` はすべて共有し、キーは変えない。
@@ -78,6 +144,7 @@ impl Document {
     }
 
     /// トラックを末尾に加えた新しい版を返す。既存のトラックの `Arc` は共有する。
+    /// ほかにカラオケがない状態でカラオケを加えると、テンポの起点をそのトラックにする (出力上の時刻は変えない)。
     pub fn with_track_added(&self, role: TrackRole, source: SourceHash, name: String) -> Document {
         let track = Track {
             id: self.next_track_id,
@@ -92,30 +159,63 @@ impl Document {
             solo: false,
             visible: true,
             offset: FrameOffset(0),
+            offset_by_hand: false,
+            key: TrackKey::default(),
             analysis: None,
         };
+        let mut tempo = self.tempo.clone();
+        if role == TrackRole::Karaoke
+            && self.used_karaoke().is_none()
+            && let TempoOrigin::Fixed(fixed) = tempo.origin
+        {
+            // 加えるカラオケの開始位置補正は 0 なので、固定の秒がそのまま差になる。
+            tempo.origin = TempoOrigin::Track(track.id);
+            // ずらせないのは、区切りの始まりが丸めで並ぶほど近いときだけ。 その場合は時刻を変えない。
+            if let Some(layers) = shifted_layers(&tempo.layers, fixed) {
+                tempo.layers = layers;
+            }
+        }
         let mut tracks = self.tracks.clone();
         tracks.push(Arc::new(track));
         Document {
             tracks,
             next_track_id: TrackId(self.next_track_id.0 + 1),
-            key: self.key,
-            auto_pitch: self.auto_pitch,
+            tempo,
+            ..self.clone()
         }
     }
 
     /// 識別子 `id` のトラックを取り除いた新しい版を返す。 `next_track_id` は変えない (識別子を再利用しない)。
-    /// そのトラックがなければ `None`。
-    pub fn with_track_removed(&self, id: TrackId) -> Option<Document> {
+    /// テンポの起点のカラオケを取り除くときは、出力上の時刻が変わらないように起点を移す。 別のカラオケが残れば
+    /// 新しい使うカラオケに、残らなければ取り除くカラオケの開始位置補正の秒で固定する。 `offset_seconds` は
+    /// トラックの開始位置補正の秒で、起点のカラオケを取り除くときだけ使う。
+    ///
+    /// そのトラックがないか、必要な秒が求められなければ `None`。
+    pub fn with_track_removed(
+        &self,
+        id: TrackId,
+        offset_seconds: impl Fn(&Track) -> Option<Seconds>,
+    ) -> Option<Document> {
         let position = self.tracks.iter().position(|track| track.id == id)?;
         let mut tracks = self.tracks.clone();
-        tracks.remove(position);
-        Some(Document {
+        let removed = tracks.remove(position);
+        let mut doc = Document {
             tracks,
-            next_track_id: self.next_track_id,
-            key: self.key,
-            auto_pitch: self.auto_pitch,
-        })
+            ..self.clone()
+        };
+        if self.tempo.origin != TempoOrigin::Track(id) {
+            return Some(doc);
+        }
+        let old = offset_seconds(&removed)?;
+        match doc.used_karaoke().map(Arc::clone) {
+            Some(karaoke) => {
+                let new = offset_seconds(&karaoke)?;
+                doc.tempo.layers = shifted_layers(&self.tempo.layers, Seconds(old.0 - new.0))?;
+                doc.tempo.origin = TempoOrigin::Track(karaoke.id);
+            }
+            None => doc.tempo.origin = TempoOrigin::Fixed(old),
+        }
+        Some(doc)
     }
 
     /// `track` と同じ識別子のトラックを `track` に置き換えた新しい版を返す (並びの位置は変えない)。
@@ -126,9 +226,7 @@ impl Document {
         tracks[position] = Arc::new(track);
         Some(Document {
             tracks,
-            next_track_id: self.next_track_id,
-            key: self.key,
-            auto_pitch: self.auto_pitch,
+            ..self.clone()
         })
     }
 
@@ -160,18 +258,37 @@ impl Document {
         let Document {
             tracks,
             next_track_id,
-            key,
+            song_key,
             auto_pitch,
+            tempo,
+            analyzed_karaoke,
         } = self;
         *next_track_id == other.next_track_id
-            && *key == other.key
+            && *song_key == other.song_key
             && *auto_pitch == other.auto_pitch
+            && *tempo == other.tempo
+            && *analyzed_karaoke == other.analyzed_karaoke
             && tracks.len() == other.tracks.len()
             && tracks
                 .iter()
                 .zip(&other.tracks)
                 .all(|(left, right)| Arc::ptr_eq(left, right) || same_track_content(left, right))
     }
+}
+
+/// 2 つの層の区切りを `delta` 秒ずらした版。 ずらした列が区切りの条件を満たさない層があれば `None`。
+fn shifted_layers(
+    layers: &Estimated<TempoSections>,
+    delta: Seconds,
+) -> Option<Estimated<TempoSections>> {
+    let shift = |layer: &Option<TempoSections>| match layer {
+        Some(sections) => sections.shifted(delta).map(Some),
+        None => Some(None),
+    };
+    Some(Estimated {
+        detected: shift(&layers.detected)?,
+        manual: shift(&layers.manual)?,
+    })
 }
 
 /// `left` と `right` のトラックの値が等しいか (`Track` の `==` と同じ結果)。 解析結果の中のフレーズは `Arc` で短絡する。
@@ -190,6 +307,8 @@ fn same_track_content(left: &Track, right: &Track) -> bool {
         solo,
         visible,
         offset,
+        offset_by_hand,
+        key,
         analysis,
     } = left;
     *id == right.id
@@ -204,6 +323,8 @@ fn same_track_content(left: &Track, right: &Track) -> bool {
         && *solo == right.solo
         && *visible == right.visible
         && *offset == right.offset
+        && *offset_by_hand == right.offset_by_hand
+        && *key == right.key
         && match (analysis, &right.analysis) {
             (Some(left), Some(right)) => same_analysis_content(left, right),
             (None, None) => true,
@@ -247,7 +368,10 @@ mod tests {
 
     use super::*;
     use crate::analysis::fixtures;
-    use crate::{AnalysisHash, KeyMode, NoteId, Phrase};
+    use crate::{
+        AnalysisHash, Estimated, KeyChoice, KeyMode, NoteId, Phrase, TempoOrigin, TempoSection,
+        TempoSections, TimeSignature,
+    };
 
     fn hash(byte: u8) -> SourceHash {
         SourceHash([byte; 32])
@@ -307,7 +431,7 @@ mod tests {
     #[test]
     fn remove_track_drops_only_that_track_and_keeps_next_id() {
         let doc = three_tracks();
-        let removed = doc.with_track_removed(TrackId(2));
+        let removed = doc.with_track_removed(TrackId(2), offsets);
         assert!(removed.is_some(), "存在するトラックは取り除ける");
         let removed = removed.unwrap();
         let names: Vec<&str> = removed.tracks().iter().map(|t| t.name.as_str()).collect();
@@ -319,8 +443,16 @@ mod tests {
 
     #[test]
     fn remove_unknown_track_is_none() {
-        assert!(three_tracks().with_track_removed(TrackId(9)).is_none());
-        assert!(Document::new().with_track_removed(TrackId(1)).is_none());
+        assert!(
+            three_tracks()
+                .with_track_removed(TrackId(9), offsets)
+                .is_none()
+        );
+        assert!(
+            Document::new()
+                .with_track_removed(TrackId(1), offsets)
+                .is_none()
+        );
     }
 
     #[test]
@@ -493,15 +625,13 @@ mod tests {
 
     #[test]
     fn track_edits_keep_the_key_and_the_auto_pitch_record() {
-        let base = three_tracks()
-            .with_key(Some(a_minor()))
-            .with_auto_pitch(Some(record()));
+        let base = rich_document();
         let added = base.with_track_added(TrackRole::Karaoke, hash(4), "w".to_string());
         let mut changed = (*base.tracks()[1]).clone();
         changed.name = "w".to_string();
         let replaced = base.with_track_replaced(changed);
         assert!(replaced.is_some());
-        let removed = base.with_track_removed(TrackId(2));
+        let removed = base.with_track_removed(TrackId(3), offsets);
         assert!(removed.is_some());
         let analyzed = base.with_track_analysis(TrackId(1), None);
         assert!(analyzed.is_some());
@@ -511,9 +641,17 @@ mod tests {
             removed.unwrap(),
             analyzed.unwrap(),
         ];
-        for doc in versions {
+        for (index, doc) in versions.iter().enumerate() {
             assert_eq!(doc.key(), Some(a_minor()));
             assert_eq!(doc.auto_pitch(), Some(record()));
+            assert_eq!(top_level(doc), top_level(&base), "{index} 番目");
+            // 置き換えた版 (1 番目) は、2 番目のトラックの名前だけを変えている。
+            assert!(doc.tracks()[1].offset_by_hand, "{index} 番目");
+            assert_eq!(
+                doc.tracks()[1].key,
+                TrackKey::Own(KeyChoice::Key(a_minor())),
+                "{index} 番目"
+            );
         }
     }
 
@@ -545,9 +683,11 @@ mod tests {
                 Arc::new(copy)
             })
             .collect();
-        let mut copy = Document::from_parts(tracks, doc.next_track_id());
-        copy = copy.with_key(doc.key());
-        copy.with_auto_pitch(doc.auto_pitch())
+        Document::from_parts(tracks, doc.next_track_id())
+            .with_song_key(*doc.song_key())
+            .with_tempo(doc.tempo().clone())
+            .with_analyzed_karaoke(doc.analyzed_karaoke())
+            .with_auto_pitch(doc.auto_pitch())
     }
 
     /// 2 番目のトラックを `edit` で変えて新しい `Arc` に置いた版 (ほかのトラックの `Arc` は共有する)。
@@ -652,7 +792,7 @@ mod tests {
         let doc = analyzed_document();
         let more = doc.with_track_added(TrackRole::Karaoke, hash(9), "n".to_string());
         assert_same_content_matches_eq(&doc, &more, false);
-        let fewer = fixtures::expect_some(doc.with_track_removed(TrackId(3)), "取り除く");
+        let fewer = fixtures::expect_some(doc.with_track_removed(TrackId(3), offsets), "取り除く");
         assert_same_content_matches_eq(&doc, &fewer, false);
     }
 
@@ -705,5 +845,339 @@ mod tests {
         reset_phrase_value_comparisons();
         assert!(doc.same_content(&one_copied));
         assert_eq!(phrase_value_comparisons(), 1);
+    }
+
+    // ---- テンポ・キー・手の印 ----
+
+    /// 48000 Hz のトラックの開始位置補正の秒。 トラック 1 は 0.5 秒、トラック 2 は -1.25 秒。
+    fn offsets(track: &Track) -> Option<Seconds> {
+        match track.id.0 {
+            1 => Some(Seconds(0.5)),
+            2 => Some(Seconds(-1.25)),
+            _ => None,
+        }
+    }
+
+    /// 小節の頭が `first_bar` 秒の区切りと、`second_start` 秒から始まる区切りの列。
+    fn two_sections(bpm: f64, first_bar: f64, second_start: f64) -> TempoSections {
+        let first = TempoSection {
+            start: None,
+            bpm,
+            bar_start: Seconds(first_bar),
+            on_detected_beats: true,
+        };
+        let second = TempoSection {
+            start: Some(Seconds(second_start)),
+            bpm,
+            bar_start: Seconds(second_start),
+            on_detected_beats: false,
+        };
+        fixtures::expect_some(TempoSections::new(vec![first, second]), "区切り")
+    }
+
+    /// 判定値 (BPM 120) と手の値 (BPM 90) を持つ 3/4 のテンポ。
+    fn two_layer_tempo(origin: TempoOrigin, first_bar: f64, second_start: f64) -> SongTempo {
+        SongTempo {
+            origin,
+            layers: Estimated {
+                detected: Some(two_sections(120.0, first_bar, second_start)),
+                manual: Some(two_sections(90.0, first_bar, second_start)),
+            },
+            time_signature: TimeSignature::ThreeFour,
+        }
+    }
+
+    fn major(tonic: u8) -> MusicalKey {
+        fixtures::expect_some(MusicalKey::new(tonic, KeyMode::Major), "キー")
+    }
+
+    /// 判定値と、手の値 (A minor) を持つ曲のキー。
+    fn two_layer_key() -> SongKey {
+        SongKey {
+            detected: Some([major(4), major(2), major(11)]),
+            manual: Some(KeyChoice::Key(a_minor())),
+        }
+    }
+
+    /// 役割の順にトラックを足す。 識別子は 1 から順。
+    fn tracks_of(roles: &[TrackRole]) -> Document {
+        roles.iter().fold(Document::new(), |doc, role| {
+            doc.with_track_added(*role, hash(1), "t".to_string())
+        })
+    }
+
+    fn removed(doc: &Document, id: u64) -> Document {
+        fixtures::expect_some(doc.with_track_removed(TrackId(id), offsets), "取り除く")
+    }
+
+    #[test]
+    fn from_parts_puts_the_origin_on_the_used_karaoke() {
+        let source = tracks_of(&[
+            TrackRole::CoverVocal,
+            TrackRole::Karaoke,
+            TrackRole::Karaoke,
+        ]);
+        let reordered: Vec<Arc<Track>> = [0, 2, 1]
+            .map(|index| source.tracks()[index].clone())
+            .to_vec();
+        let doc = Document::from_parts(reordered, TrackId(4));
+        assert_eq!(doc.used_karaoke().map(|track| track.id), Some(TrackId(2)));
+        assert_eq!(doc.tempo().origin, TempoOrigin::Track(TrackId(2)));
+        assert_eq!(doc.tempo().layers, Estimated::default());
+        assert_eq!(doc.tempo().time_signature, TimeSignature::FourFour);
+        assert_eq!(doc.song_key(), &SongKey::default());
+        assert_eq!(doc.analyzed_karaoke(), None);
+
+        let without = Document::from_parts(vec![source.tracks()[0].clone()], TrackId(4));
+        assert!(without.used_karaoke().is_none());
+        assert_eq!(without.tempo().origin, TempoOrigin::Fixed(Seconds(0.0)));
+    }
+
+    #[test]
+    fn m4_adding_the_first_karaoke_moves_the_origin_to_it() {
+        let fixed = TempoOrigin::Fixed(Seconds(2.0));
+        let base = Document::new().with_tempo(two_layer_tempo(fixed, 0.25, 8.0));
+        let added = base.with_track_added(TrackRole::Karaoke, hash(1), "k".to_string());
+        assert_eq!(
+            added.tempo(),
+            &two_layer_tempo(TempoOrigin::Track(TrackId(1)), 2.25, 10.0)
+        );
+        assert_eq!(base.tempo().origin, fixed, "元の版は変わらない");
+    }
+
+    #[test]
+    fn m4_adding_a_second_karaoke_keeps_the_origin_and_the_times() {
+        let tempo = two_layer_tempo(TempoOrigin::Track(TrackId(1)), 0.25, 8.0);
+        let base = tracks_of(&[TrackRole::Karaoke]).with_tempo(tempo.clone());
+        let added = base.with_track_added(TrackRole::Karaoke, hash(2), "k".to_string());
+        assert_eq!(added.tracks().len(), 2);
+        assert_eq!(added.tempo(), &tempo);
+    }
+
+    #[test]
+    fn m4_removing_the_origin_karaoke_moves_the_origin_to_the_remaining_one() {
+        let tempo = two_layer_tempo(TempoOrigin::Track(TrackId(1)), 0.25, 8.0);
+        let base = tracks_of(&[TrackRole::Karaoke, TrackRole::Karaoke]).with_tempo(tempo.clone());
+        // 0.5 - (-1.25) = 1.75 秒だけずれる。
+        assert_eq!(
+            removed(&base, 1).tempo(),
+            &two_layer_tempo(TempoOrigin::Track(TrackId(2)), 2.0, 9.75)
+        );
+        assert_eq!(removed(&base, 2).tempo(), &tempo, "起点でないほうの削除");
+    }
+
+    #[test]
+    fn m4_removing_the_only_karaoke_fixes_the_origin_at_its_offset() {
+        let base = tracks_of(&[TrackRole::Karaoke]).with_tempo(two_layer_tempo(
+            TempoOrigin::Track(TrackId(1)),
+            0.25,
+            8.0,
+        ));
+        assert_eq!(
+            removed(&base, 1).tempo(),
+            &two_layer_tempo(TempoOrigin::Fixed(Seconds(0.5)), 0.25, 8.0)
+        );
+    }
+
+    #[test]
+    fn m4_removing_the_other_karaoke_and_then_the_origin_keeps_the_bar_times() {
+        let base = tracks_of(&[TrackRole::Karaoke, TrackRole::Karaoke])
+            .with_tempo(two_layer_tempo(TempoOrigin::Track(TrackId(1)), 0.25, 8.0));
+        assert_eq!(
+            removed(&removed(&base, 2), 1).tempo(),
+            &two_layer_tempo(TempoOrigin::Fixed(Seconds(0.5)), 0.25, 8.0)
+        );
+    }
+
+    #[test]
+    fn m4_adding_and_removing_a_cover_vocal_keeps_the_tempo() {
+        let tempo = two_layer_tempo(TempoOrigin::Track(TrackId(1)), 0.25, 8.0);
+        let base = tracks_of(&[TrackRole::Karaoke]).with_tempo(tempo.clone());
+        let added = base.with_track_added(TrackRole::CoverVocal, hash(2), "v".to_string());
+        assert_eq!(added.tempo(), &tempo);
+        assert_eq!(removed(&added, 2).tempo(), &tempo);
+
+        // カラオケがない (起点が固定の秒の) ときも、起点は移らない。
+        let fixed = two_layer_tempo(TempoOrigin::Fixed(Seconds(2.0)), 0.25, 8.0);
+        let without = Document::new().with_tempo(fixed.clone());
+        let added = without.with_track_added(TrackRole::CoverVocal, hash(2), "v".to_string());
+        assert_eq!(added.tempo(), &fixed);
+        assert_eq!(removed(&added, 1).tempo(), &fixed);
+    }
+
+    #[test]
+    fn m4_removing_the_origin_karaoke_needs_the_offset_seconds() {
+        let base = tracks_of(&[TrackRole::Karaoke, TrackRole::Karaoke])
+            .with_tempo(two_layer_tempo(TempoOrigin::Track(TrackId(1)), 0.25, 8.0));
+        assert!(base.with_track_removed(TrackId(1), |_| None).is_none());
+        // 新しい起点の秒が求められないときも拒む。
+        let only_old = |track: &Track| (track.id == TrackId(1)).then_some(Seconds(0.5));
+        assert!(base.with_track_removed(TrackId(1), only_old).is_none());
+        // 起点でないトラックの削除には、秒を使わない。
+        assert!(base.with_track_removed(TrackId(2), |_| None).is_some());
+    }
+
+    #[test]
+    fn with_key_writes_the_manual_key_and_keeps_the_detected_one() {
+        let detected = two_layer_key().detected;
+        let base = Document::new().with_song_key(SongKey {
+            detected,
+            manual: None,
+        });
+        assert_eq!(base.key(), Some(major(4)), "判定値の 1 つ目");
+        let chosen = base.with_key(Some(a_minor()));
+        assert_eq!(chosen.key(), Some(a_minor()));
+        assert_eq!(chosen.song_key(), &two_layer_key());
+        let no_key = base.with_key(None);
+        assert_eq!(no_key.key(), None);
+        assert_eq!(
+            no_key.song_key(),
+            &SongKey {
+                detected,
+                manual: Some(KeyChoice::NoKey)
+            }
+        );
+    }
+
+    #[test]
+    fn tempo_map_is_the_effective_sections_and_the_origin() {
+        assert_eq!(Document::new().tempo_map(), None);
+        let origin = TempoOrigin::Fixed(Seconds(2.0));
+        let both = two_layer_tempo(origin, 0.25, 8.0);
+        let manual = Document::new().with_tempo(both.clone()).tempo_map();
+        assert_eq!(
+            manual,
+            Some(TempoMap {
+                origin,
+                sections: two_sections(90.0, 0.25, 8.0)
+            })
+        );
+        let detected_only = SongTempo {
+            layers: Estimated {
+                detected: both.layers.detected.clone(),
+                manual: None,
+            },
+            ..both
+        };
+        assert_eq!(
+            Document::new().with_tempo(detected_only).tempo_map(),
+            Some(TempoMap {
+                origin,
+                sections: two_sections(120.0, 0.25, 8.0)
+            })
+        );
+    }
+
+    /// 新しい項目のすべてに既定値でない値を置いた版。
+    fn rich_document() -> Document {
+        let doc = with_second_track_edited(&analyzed_document(), |track| {
+            track.offset_by_hand = true;
+            track.key = TrackKey::Own(KeyChoice::Key(a_minor()));
+        });
+        doc.with_song_key(two_layer_key())
+            .with_tempo(two_layer_tempo(TempoOrigin::Track(TrackId(1)), 0.25, 8.0))
+            .with_analyzed_karaoke(Some(TrackId(1)))
+    }
+
+    fn top_level(doc: &Document) -> (SongKey, SongTempo, Option<TrackId>, Option<AutoPitchRecord>) {
+        (
+            *doc.song_key(),
+            doc.tempo().clone(),
+            doc.analyzed_karaoke(),
+            doc.auto_pitch(),
+        )
+    }
+
+    #[test]
+    fn each_top_level_edit_keeps_the_other_new_fields() {
+        let base = rich_document();
+        let key = two_layer_key();
+        let tempo = two_layer_tempo(TempoOrigin::Track(TrackId(1)), 0.25, 8.0);
+        let analyzed = Some(TrackId(1));
+        let auto_pitch = Some(record());
+        assert_eq!(top_level(&base), (key, tempo.clone(), analyzed, auto_pitch));
+        let no_key = SongKey {
+            manual: Some(KeyChoice::NoKey),
+            ..key
+        };
+        let cases = [
+            (
+                base.with_key(None),
+                (no_key, tempo.clone(), analyzed, auto_pitch),
+            ),
+            (
+                base.with_song_key(SongKey::default()),
+                (SongKey::default(), tempo.clone(), analyzed, auto_pitch),
+            ),
+            (
+                base.with_tempo(SongTempo::default()),
+                (key, SongTempo::default(), analyzed, auto_pitch),
+            ),
+            (
+                base.with_analyzed_karaoke(None),
+                (key, tempo.clone(), None, auto_pitch),
+            ),
+            (base.with_auto_pitch(None), (key, tempo, analyzed, None)),
+        ];
+        for (doc, expected) in cases {
+            assert_eq!(top_level(&doc), expected);
+            for (old, new) in base.tracks().iter().zip(doc.tracks()) {
+                assert!(Arc::ptr_eq(old, new));
+            }
+        }
+    }
+
+    #[test]
+    fn same_content_is_false_when_a_tempo_key_or_mark_value_differs() {
+        let doc = rich_document();
+        assert_same_content_matches_eq(&doc, &deep_copy(&doc), true);
+        let key = two_layer_key();
+        let other_keys = [
+            SongKey {
+                detected: None,
+                ..key
+            },
+            SongKey {
+                manual: Some(KeyChoice::NoKey),
+                ..key
+            },
+        ];
+        for other in other_keys {
+            assert_same_content_matches_eq(&doc, &doc.with_song_key(other), false);
+        }
+        let tempo = doc.tempo().clone();
+        let other_tempos = [
+            SongTempo {
+                origin: TempoOrigin::Fixed(Seconds(0.0)),
+                ..tempo.clone()
+            },
+            SongTempo {
+                layers: Estimated {
+                    detected: None,
+                    ..tempo.layers.clone()
+                },
+                ..tempo.clone()
+            },
+            SongTempo {
+                layers: Estimated {
+                    manual: Some(two_sections(90.0, 0.5, 8.0)),
+                    ..tempo.layers.clone()
+                },
+                ..tempo.clone()
+            },
+            SongTempo {
+                time_signature: TimeSignature::SixEight,
+                ..tempo
+            },
+        ];
+        for other in other_tempos {
+            assert_same_content_matches_eq(&doc, &doc.with_tempo(other), false);
+        }
+        assert_same_content_matches_eq(&doc, &doc.with_analyzed_karaoke(None), false);
+        let unmarked = with_second_track_edited(&doc, |track| track.offset_by_hand = false);
+        assert_same_content_matches_eq(&doc, &unmarked, false);
+        let other_track_key =
+            with_second_track_edited(&doc, |track| track.key = TrackKey::SameAsSong);
+        assert_same_content_matches_eq(&doc, &other_track_key, false);
     }
 }

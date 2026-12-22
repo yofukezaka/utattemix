@@ -18,8 +18,8 @@ use vox_model::{
     AnalysisHash, AutoPitchRecord, Cents, CurveOverride, CurveSpan, Document, ExpressionTag,
     FrameCount, FrameOffset, KeyMode, Layered, MusicalKey, Note, NoteId, OutputSpan, PAN_MAX,
     PAN_MIN, PanelVisibility, Phrase, PitchMarksHash, Seconds, Source, SourceFrame, SourceHash,
-    SourceRange, TimingLayers, Track, TrackFrame, TrackId, TrackRole, VOLUME_DB_MAX, VOLUME_DB_MIN,
-    ViewSettings, VocalAnalysis,
+    SourceRange, TimingLayers, Track, TrackFrame, TrackId, TrackKey, TrackRole, VOLUME_DB_MAX,
+    VOLUME_DB_MIN, ViewSettings, VocalAnalysis,
 };
 
 use crate::project::{HistoryData, ProjectData};
@@ -793,11 +793,12 @@ fn build_document(
             return None;
         }
     }
-    Some(
-        Document::from_parts(tracks, TrackId(next_track_id))
-            .with_key(key)
-            .with_auto_pitch(auto_pitch),
-    )
+    let document = Document::from_parts(tracks, TrackId(next_track_id)).with_auto_pitch(auto_pitch);
+    // 版 7 の null は、手で選んだ「キーなし」とは区別できないので、未判定のままにする。
+    Some(match key {
+        Some(key) => document.with_key(Some(key)),
+        None => document,
+    })
 }
 
 /// 音符 1 つを読む。 識別子が 1 未満、`src_start` が `src_end` 以上、タイミングの `len` が 1 未満なら `None`。
@@ -1000,6 +1001,8 @@ fn track_from_json<P>(
         solo: json.solo,
         visible: json.visible,
         offset,
+        offset_by_hand: false,
+        key: TrackKey::default(),
         analysis,
     })
 }
