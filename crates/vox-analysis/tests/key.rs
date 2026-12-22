@@ -256,6 +256,52 @@ fn long_silence_around_a_song_does_not_change_the_candidates() {
     assert_eq!(keys(&padded), keys(&pcm));
 }
 
+/// 一定の値だけの 20 秒は、判定できない (12 kHz への変換の丸めの雑音からキーを決めない)。
+fn assert_constant_values_are_undetectable(sample_rate: u32) {
+    for value in [0.001, 0.1] {
+        let pcm = vec![value; 20 * sample_rate as usize];
+        let result = analyze_key(&pcm, sample_rate, &RecordingProgress::new());
+        assert_eq!(result, Some(KeyAnalysis::Undetectable), "一定の値 {value}");
+    }
+}
+
+#[test]
+fn a_constant_value_is_undetectable_at_44_1_khz() {
+    assert_constant_values_are_undetectable(44_100);
+}
+
+#[test]
+fn a_constant_value_is_undetectable_at_48_khz() {
+    assert_constant_values_are_undetectable(48_000);
+}
+
+/// 前後に無音を 30 秒ずつ付け、全体に直流を足しても、3 つのキーが元の曲と同じ。
+fn assert_offset_and_silence_keep_the_candidates(sample_rate: u32) {
+    let pcm = render(&song(sample_rate, 0, KeyMode::Major));
+    let keys = |pcm: &[f32]| candidates(pcm, sample_rate).map(|candidate| candidate.key);
+    let expected = keys(&pcm);
+    assert_eq!(expected[0], key(0, KeyMode::Major));
+    for offset in [0.0003, 0.1] {
+        let mut padded = silence(30 * sample_rate as usize);
+        padded.extend_from_slice(&pcm);
+        padded.extend(silence(30 * sample_rate as usize));
+        for sample in &mut padded {
+            *sample += offset;
+        }
+        assert_eq!(keys(&padded), expected, "直流 {offset}");
+    }
+}
+
+#[test]
+fn an_offset_and_long_silence_keep_the_candidates_at_44_1_khz() {
+    assert_offset_and_silence_keep_the_candidates(44_100);
+}
+
+#[test]
+fn an_offset_and_long_silence_keep_the_candidates_at_48_khz() {
+    assert_offset_and_silence_keep_the_candidates(48_000);
+}
+
 #[test]
 fn progress_increases_to_one() {
     let pcm = render(&song(48_000, 0, KeyMode::Major));

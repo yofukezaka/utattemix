@@ -3,14 +3,17 @@
 //! 12 kHz にした音のフレームごとに、半音ごとのスペクトルの山の最大を 12 の音名に畳み、曲全体で
 //! 平均した値と 24 のキーの型との相関を比べる。
 
+use std::ops::Range;
+
 use rayon::prelude::*;
 use vox_dsp::Stft;
 use vox_model::{KeyMode, MusicalKey};
 
 use crate::karaoke::{KARAOKE_SAMPLE_RATE, resample_karaoke};
 use crate::karaoke_tuning::{
-    KEY_CONTRAST_MIN, KEY_HIGHEST_NOTE, KEY_HOP_SAMPLES, KEY_LEVEL_GATE_RATIO, KEY_LOWEST_NOTE,
-    KEY_MAJOR_PROFILE, KEY_MINOR_PROFILE, KEY_WINDOW_SAMPLES, MIN_SECONDS,
+    KEY_BAND_FLOOR_RATIO, KEY_CONTRAST_MIN, KEY_HIGHEST_NOTE, KEY_HOP_SAMPLES,
+    KEY_LEVEL_GATE_RATIO, KEY_LOWEST_NOTE, KEY_MAJOR_PROFILE, KEY_MINOR_PROFILE,
+    KEY_WINDOW_SAMPLES, MIN_SECONDS,
 };
 use crate::progress::{OverallProgress, StageProgress};
 use crate::{AnalysisProgress, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE};
@@ -89,8 +92,10 @@ pub fn analyze_key(
 /// 1 フレームのスペクトルから取った値。
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct Frame {
-    /// スペクトルの二乗和の平方根。
+    /// フレームの大きさ。 数える音域のビンの二乗和の平方根。
     level: f64,
+    /// 全ビンの二乗和の平方根。
+    full_level: f64,
     /// 音名 (0 = C) ごとの、半音の山の振幅の和。 数える範囲に山がなければ、すべて 0。
     classes: [f64; 12],
 }
@@ -124,20 +129,46 @@ fn frame_block(pcm_12k: &[f32], first: usize, out: &mut [Frame]) {
     let mut magnitudes = vec![0.0_f64; stft.bin_count()];
     for (offset, slot) in out.iter_mut().enumerate() {
         stft.magnitudes(pcm_12k, first + offset, &mut magnitudes);
-        let level = magnitudes.iter().map(|x| x * x).sum::<f64>().sqrt();
-        let mut classes = [0.0; 12];
-        // オクターブの和。 MIDI ノート番号を 12 で割った余りが音名
-        for (note, peak) in (usize::from(KEY_LOWEST_NOTE)..).zip(note_peaks(&magnitudes)) {
-            classes[note % 12] += peak;
-        }
-        *slot = Frame { level, classes };
+        *slot = frame_from_spectrum(&magnitudes);
     }
+}
+
+/// 1 フレームの振幅スペクトルから、フレームの値を求める。
+fn frame_from_spectrum(magnitudes: &[f64]) -> Frame {
+    let root_sum_square = |values: &[f64]| values.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let level = root_sum_square(&magnitudes[band_bins()]);
+    let full_level = root_sum_square(magnitudes);
+    let mut classes = [0.0; 12];
+    // オクターブの和。 MIDI ノート番号を 12 で割った余りが音名
+    for (note, peak) in (usize::from(KEY_LOWEST_NOTE)..).zip(note_peaks(magnitudes)) {
+        classes[note % 12] += peak;
+    }
+    Frame {
+        level,
+        full_level,
+        classes,
+    }
+}
+
+/// 数える音域 (`KEY_LOWEST_NOTE` の半音下の境から、`KEY_HIGHEST_NOTE` の半音上の境の手前まで) の
+/// 周波数を持つビン。
+fn band_bins() -> Range<usize> {
+    // MIDI ノート番号 `note` (69 = 440 Hz) の周波数以上の、最初のビン
+    let first_bin_from =
+        |note: f64| (440.0 * 2f64.powf((note - 69.0) / 12.0) / bin_hertz()).ceil() as usize;
+    first_bin_from(f64::from(KEY_LOWEST_NOTE) - 0.5)
+        ..first_bin_from(f64::from(KEY_HIGHEST_NOTE) + 0.5)
+}
+
+/// ビンの間隔 (Hz)。
+fn bin_hertz() -> f64 {
+    f64::from(KARAOKE_SAMPLE_RATE) / KEY_WINDOW_SAMPLES as f64
 }
 
 /// 振幅スペクトルの山を、最も近い半音に入れ、半音ごとの山の振幅の最大を返す。 添字 0 が
 /// `KEY_LOWEST_NOTE`。 山のない半音は 0。
 fn note_peaks(magnitudes: &[f64]) -> [f64; SEMITONES] {
-    let bin_hertz = f64::from(KARAOKE_SAMPLE_RATE) / KEY_WINDOW_SAMPLES as f64;
+    let bin_hertz = bin_hertz();
     let mut peaks = [0.0_f64; SEMITONES];
     for (index, near) in magnitudes.windows(3).enumerate() {
         let (before, center, after) = (near[0], near[1], near[2]);
@@ -180,7 +211,10 @@ fn mean_classes(frames: &[Frame]) -> Option<[f64; 12]> {
     // 番号の順に 1 スレッドで足す
     for frame in frames {
         let sum: f64 = frame.classes.iter().sum();
-        if frame.level < KEY_LEVEL_GATE_RATIO * loudest || sum == 0.0 {
+        if frame.level < KEY_LEVEL_GATE_RATIO * loudest
+            || frame.level < KEY_BAND_FLOOR_RATIO * frame.full_level
+            || sum == 0.0
+        {
             continue;
         }
         for (slot, value) in total.iter_mut().zip(frame.classes) {
@@ -325,7 +359,11 @@ mod tests {
     fn frame(level: f64, class: usize, value: f64) -> Frame {
         let mut classes = [0.0; 12];
         classes[class] = value;
-        Frame { level, classes }
+        Frame {
+            level,
+            full_level: level,
+            classes,
+        }
     }
 
     #[test]
@@ -355,9 +393,68 @@ mod tests {
     }
 
     #[test]
+    fn the_level_of_a_frame_is_measured_only_in_the_counted_range() {
+        // ノート 39.5 以上 87.5 未満は、ビン 55 (80.6 Hz) 以上 874 (1280.3 Hz) 以下
+        let mut magnitudes = vec![0.0; 4097];
+        magnitudes[0] = 1000.0;
+        magnitudes[54] = 100.0;
+        magnitudes[55] = 3.0;
+        magnitudes[874] = 4.0;
+        magnitudes[875] = 100.0;
+        let found = frame_from_spectrum(&magnitudes);
+        assert_eq!(found.level, 5.0);
+        // 全ビンの二乗和は 1000² + 100² + 3² + 4² + 100²
+        assert!(
+            (found.full_level - 1_020_025.0_f64.sqrt()).abs() < 1e-9,
+            "{}",
+            found.full_level
+        );
+    }
+
+    #[test]
+    fn components_outside_the_range_do_not_raise_the_one_percent_gate() {
+        // 音域の中が 100 の C のフレーム (直流と 80 Hz より低い音が大きい) と、2 の E のフレーム
+        let mut loud = vec![0.0; 4097];
+        loud[0] = 100_000.0;
+        loud[30] = 100_000.0;
+        loud[357] = 100.0;
+        let mut quiet = vec![0.0; 4097];
+        quiet[450] = 2.0;
+        let frames = [frame_from_spectrum(&loud), frame_from_spectrum(&quiet)];
+        let mut expected = [0.0; 12];
+        expected[0] = 0.5;
+        expected[4] = 0.5;
+        assert_eq!(mean_classes(&frames), Some(expected));
+    }
+
+    #[test]
+    fn frames_whose_range_is_only_rounding_noise_are_not_counted() {
+        let mut both = [0.0; 12];
+        both[0] = 0.5;
+        both[4] = 0.5;
+        let mut only_clean = [0.0; 12];
+        only_clean[0] = 1.0;
+        for scale in [1.0, 1e-20] {
+            // 音域の中の大きさは同じで、全ビンの大きさに対する比だけが違う
+            let with_ratio = |ratio: f64| {
+                let level = 2.0 * scale;
+                let clean = frame(level, 0, 1.0);
+                let noisy = Frame {
+                    full_level: level / ratio,
+                    ..frame(level, 4, 1.0)
+                };
+                mean_classes(&[clean, noisy])
+            };
+            assert_eq!(with_ratio(1.01e-5), Some(both), "尺度 {scale}");
+            assert_eq!(with_ratio(0.99e-5), Some(only_clean), "尺度 {scale}");
+        }
+    }
+
+    #[test]
     fn frames_without_a_peak_are_not_counted() {
         let empty = Frame {
             level: 100.0,
+            full_level: 100.0,
             classes: [0.0; 12],
         };
         let mut expected = [0.0; 12];
@@ -371,7 +468,7 @@ mod tests {
         assert_eq!(mean_classes(&[]), None);
     }
 
-    /// 平均 1、標準偏差 `spread` の 12 の値 (1 つおきに `1 + spread` と `1 − spread`)。
+    /// 1 つおきに `high` と `low` の 12 の値。 平均は 2 つの中点、標準偏差は差の半分。
     fn alternating(high: f64, low: f64) -> [f64; 12] {
         std::array::from_fn(|i| if i % 2 == 0 { high } else { low })
     }
