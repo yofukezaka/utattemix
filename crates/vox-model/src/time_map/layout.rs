@@ -196,10 +196,14 @@ fn layout_note(frames: &AnalysisFrames, src: SourceRange, lengths: &Lengths) -> 
     let onset_len = lengths.onset.min(len);
     let onset_end = src.start.0.saturating_add(onset_len);
     let (voiced_parts, unvoiced_len) = voiced_parts(frames, range(onset_end, src.end.0));
+    // 伸ばし部分の出力の長さは、どの部分も 1 以上にする。 残す母音の長さは、部分の数より短くしない。
+    let vowel_keep = lengths
+        .vowel_keep
+        .max(u64::try_from(voiced_parts.len()).unwrap_or(u64::MAX));
     let min_len = len.min(
         onset_len
             .saturating_add(unvoiced_len)
-            .saturating_add(lengths.vowel_keep),
+            .saturating_add(vowel_keep),
     );
     NoteLayout {
         src,
@@ -241,7 +245,10 @@ fn layout_gap(
         gap.end.0.saturating_sub(consonant_len),
     );
     let quiet = quietest_region(frames, material, lengths.quiet_range_db);
-    let removable = quiet.map_or(0, |quiet| len_of(quiet).saturating_sub(lengths.joint));
+    // 最も静かな所は、つなぎの長さ (0 でも 1 フレーム) より短くしない。
+    let removable = quiet.map_or(0, |quiet| {
+        len_of(quiet).saturating_sub(lengths.joint.max(1))
+    });
     GapLayout {
         src: gap,
         after_note,
@@ -401,6 +408,50 @@ mod tests {
         );
         assert!(none.voiced_parts.is_empty());
         assert_eq!(none.min_len, 200);
+    }
+
+    /// 出だしの後ろに「有声でない 1、有声 1」を `parts` 回続け、最後の有声に 100 の有声を足した音符の最短の長さ。
+    fn min_len_with_alternating_parts(parts: u64) -> (usize, u64) {
+        let mut runs = vec![(50, FrameClass::Voiced, -10.0)];
+        for _ in 0..parts {
+            runs.push((1, FrameClass::Unvoiced, -20.0));
+            runs.push((1, FrameClass::Voiced, -10.0));
+        }
+        runs.push((100, FrameClass::Voiced, -10.0));
+        let layout = single_note(50 + 2 * parts + 100, &runs);
+        (layout.voiced_parts.len(), layout.min_len)
+    }
+
+    #[test]
+    fn min_len_keeps_one_frame_for_each_vowel_part() {
+        // 出だし 50、有声でない 150、有声の部分 150 (残す母音 50 より多い) で 350。
+        assert_eq!(min_len_with_alternating_parts(150), (150, 350));
+        // 部分の数が残す母音の長さ 50 以下なら、これまでどおり 50 + 有声でない + 50。
+        assert_eq!(min_len_with_alternating_parts(49), (49, 149));
+        assert_eq!(min_len_with_alternating_parts(50), (50, 150));
+        // 部分の数が 50 を超えると、部分の数に変わる。
+        assert_eq!(min_len_with_alternating_parts(51), (51, 152));
+    }
+
+    #[test]
+    fn joint_zero_still_leaves_one_frame_in_the_quiet_region() {
+        // つなぎの長さ 0 でも、全部 Silence の間 100 は G が 1 以上 (最も静かな所が 0 まで縮まない)。
+        let analysis = standard_frames(&[(100, 200), (300, 400)], 500);
+        let notes = [note(1, 100, 200), note(2, 300, 400)];
+        let refs: Vec<&Note> = notes.iter().collect();
+        let params = TimeMapParams {
+            joint_ms: 0,
+            ..TimeMapParams::default()
+        };
+        let layout = layout_track(&refs, &analysis, 500, &lengths(&params, SAMPLE_RATE));
+        let between = &layout.gaps[1];
+        assert_eq!(between.src, range(200, 300));
+        assert_eq!(between.after_note, None);
+        assert_eq!(between.quiet, Some(range(200, 300)));
+        assert_eq!(between.limit_len, 1);
+        // 曲の頭と終わりの間も 1。
+        assert_eq!(layout.gaps[0].limit_len, 1);
+        assert_eq!(layout.gaps[2].limit_len, 1);
     }
 
     /// A [1000,1300) と、`next_start` から始まる B の間 (A の後ろ) の配置の材料。

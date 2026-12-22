@@ -170,7 +170,8 @@ pub(crate) fn build_segments(
 /// 母音の伸ばし部分 `parts` に、新しい合計 `new_total` を配る。 各部分は `長さ × new_total / 合計` の
 /// 切り捨てで、余りは最後の部分に足す。 出力の長さが 0 の区分を作らないため、0 になった部分には 1 を
 /// 配り、その分を最も長い部分 (同じ長さなら前) から引く。 余りを先に足すので、`new_total` が部分の数以上
-/// なら、どの部分も 1 以上になる。 部分の数より小さい合計は配りきれず、0 の部分が残る (panic しない)。
+/// なら、どの部分も 1 以上になる。 音符の最短の長さが部分の数以上の母音を残すので (`layout.rs`)、解決した
+/// 音符では必ずこの条件になる。 部分の数より小さい合計は配りきれず 0 の部分が残るが、panic しない。
 pub(crate) fn distribute_vowel(parts: &[SourceRange], new_total: u64) -> Vec<u64> {
     let total: u128 = parts.iter().map(|part| u128::from(len_of(*part))).sum();
     let mut lens: Vec<u64> = parts
@@ -634,6 +635,44 @@ mod tests {
             stretch.map(|s| (s.ratio, s.out_of_range)),
             Some((0.5, false))
         );
+    }
+
+    #[test]
+    fn many_vowel_parts_keep_every_segment_non_empty_at_the_min_len() {
+        // A [1000,1500): 出だし 50 の後ろに「有声でない 1、有声 1」が 150 回、最後の有声に 150 を足す。
+        // 有声の部分が 150 あるので最短の長さは 50 + 150 + 150 = 350。 B (くっつく) を 1250 へ動かしても
+        // A は 350 で止まり、B は 1350 に置かれる。
+        let mut runs = vec![
+            (1000, FrameClass::Silence, -60.0),
+            (50, FrameClass::Voiced, -10.0),
+        ];
+        for _ in 0..150 {
+            runs.push((1, FrameClass::Unvoiced, -20.0));
+            runs.push((1, FrameClass::Voiced, -10.0));
+        }
+        runs.push((150, FrameClass::Voiced, -10.0));
+        runs.push((300, FrameClass::Voiced, -10.0));
+        runs.push((1200, FrameClass::Silence, -60.0));
+        let frames = frames(&runs, 1);
+        let map = resolve_default(
+            vec![
+                note(1, 1000, 1500),
+                with_manual(note(2, 1500, 1800), 1250, 300),
+            ],
+            Some(&frames),
+            3000,
+        );
+        assert_eq!(map.notes()[0].span, span(1000, 350));
+        assert_eq!(map.notes()[1].span, span(1350, 300));
+        assert!(map.notes()[1].start_differs);
+        assert_covers(&map, 3000);
+        assert!(
+            map.segments().iter().all(|s| s.output.len.0 >= 1),
+            "{:?}",
+            map.segments()
+        );
+        let stretch = map.notes()[0].stretch.expect("A は伸ばせる");
+        assert_eq!((stretch.ratio, stretch.out_of_range), (0.5, false));
     }
 
     /// T13 の A [1000,1300)・B [1300,1600) (くっつく)。 後ろは終わりの間。
