@@ -221,7 +221,7 @@ impl Fixture {
     }
 
     /// ガイドの ①-3 のキーの選択を開き、項目 `name` を押す。 項目は一覧の見える範囲にある (上の方のキーだけを選ぶ)。
-    fn choose_key_in_guide(&mut self, name: &str) {
+    pub(super) fn choose_key_in_guide(&mut self, name: &str) {
         let node = self.guide_key_node();
         assert!(node.is_some(), "ガイドに「{KEY}」の選択がある");
         if let Some(node) = node {
