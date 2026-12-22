@@ -445,12 +445,12 @@ Phase 3 の 5 回目。 対象は、WAV 書き出し、ループ範囲、最近�
 
 ## 登録 Issue
 
-- f144: 未登録
-- f145: 未登録
-- f146: 未登録
-- f147: 未登録
-- f148: 未登録
-- f149: 未登録
-- f150: 未登録
-- f151: 未登録
-- f152: 未登録
+- f144: [#274](https://github.com/yofukezaka/utattemix/issues/274)
+- f145: [#275](https://github.com/yofukezaka/utattemix/issues/275)
+- f146: [#276](https://github.com/yofukezaka/utattemix/issues/276)
+- f147: [#277](https://github.com/yofukezaka/utattemix/issues/277)
+- f148: [#278](https://github.com/yofukezaka/utattemix/issues/278)
+- f149: [#279](https://github.com/yofukezaka/utattemix/issues/279)
+- f150: [#280](https://github.com/yofukezaka/utattemix/issues/280)
+- f151: [#281](https://github.com/yofukezaka/utattemix/issues/281)
+- f152: [#282](https://github.com/yofukezaka/utattemix/issues/282)
