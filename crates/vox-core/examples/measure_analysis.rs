@@ -9,10 +9,12 @@
 
 use std::process::ExitCode;
 
+use vox_core::dev::measure_analysis::{run, unicode_args};
+
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // `std::env::args` は、Unicode にできない引数で panic して中身を出すので、`args_os` で受ける
     let mut stdout = std::io::stdout().lock();
-    match vox_core::dev::measure_analysis::run(&args, &mut stdout) {
+    match unicode_args(std::env::args_os().skip(1)).and_then(|args| run(&args, &mut stdout)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("{message}");

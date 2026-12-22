@@ -8,6 +8,7 @@
 //! 結果は渡した出力にだけ書き、ファイルは作らず、入力のファイルも変えない。 出力と誤りの文に、ファイル名・
 //! パス・渡された引数の文字列を入れない (測った数値を記録に写すときに、曲名が漏れないため)。
 
+use std::ffi::OsString;
 use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -51,6 +52,21 @@ impl AnalysisProgress for NoProgress {
     fn is_cancelled(&self) -> bool {
         false
     }
+}
+
+/// OS から受け取った引数 (プログラム名を除く) を文字列にする。
+///
+/// # Errors
+///
+/// Unicode の文字列にできない引数があるとき。 文は何番目の引数かだけを示し、中身を入れない。
+pub fn unicode_args(args: impl IntoIterator<Item = OsString>) -> Result<Vec<String>, String> {
+    (1..)
+        .zip(args)
+        .map(|(position, arg)| {
+            arg.into_string()
+                .map_err(|_| format!("{position} 番目の引数: Unicode の文字列にできません"))
+        })
+        .collect()
 }
 
 /// 解析できることを確かめた、モノラルの音声。
@@ -473,7 +489,8 @@ mod tests {
     };
     use vox_model::{KeyMode, MusicalKey, TempoSection, TempoSections};
     use vox_testkit::{
-        AccompanimentSpec, SynthNote, TempDir, accompaniment, note_sequence, silence, wav_f32,
+        AccompanimentSpec, SynthNote, TempDir, accompaniment, noise, note_sequence, silence, sine,
+        wav_f32,
     };
 
     use super::*;
@@ -1027,6 +1044,192 @@ mod tests {
                 no_peak: 31,
                 fits: Vec::new(),
             }
+        );
+    }
+
+    /// `first` 秒から `end` 秒の前まで、`spacing` ± `jitter` 秒の不規則な間隔で並ぶ時刻。
+    fn irregular_times(seed: u64, first: f64, spacing: f64, jitter: f64, end: f64) -> Vec<f64> {
+        noise(seed, jitter, 200)
+            .into_iter()
+            .scan(first, |next, x| {
+                let time = *next;
+                *next += spacing + f64::from(x);
+                Some(time)
+            })
+            .take_while(|&time| time < end)
+            .collect()
+    }
+
+    /// `times` の時刻に、減衰する 1 kHz の短い音を鳴らす。
+    fn clicks(sample_rate: u32, seconds: f64, times: &[f64]) -> Vec<f32> {
+        let rate = f64::from(sample_rate);
+        let mut pcm = silence((seconds * rate) as usize);
+        let click = sine(sample_rate, 1000.0, 0.5, (0.030 * rate) as usize);
+        for time in times {
+            let start = (time * rate).round() as usize;
+            for (index, (slot, value)) in pcm.iter_mut().skip(start).zip(&click).enumerate() {
+                *slot += value * (-(index as f64) / (0.005 * rate)).exp() as f32;
+            }
+        }
+        pcm
+    }
+
+    /// 公開の関数で別に求めた、`froms` 秒から始まる 40 秒の抜粋の集計。 1 回の数え方は `record` を使う。
+    fn expected_excerpts(
+        karaoke: &[f32],
+        sample_rate: u32,
+        froms: &[u32],
+        notes: &[f64],
+        voiced: &[f64],
+    ) -> ExcerptSummary {
+        let mut summary = ExcerptSummary::default();
+        for &from in froms {
+            let first = (from * sample_rate) as usize;
+            let slice = &karaoke[first..first + 40 * sample_rate as usize];
+            let envelope = onset_envelope(slice, sample_rate, &NoProgress);
+            assert!(envelope.is_some());
+            let Some(envelope) = envelope else {
+                return summary;
+            };
+            let from = f64::from(from);
+            summary.excerpts += 1;
+            for step in -15..=15 {
+                let offset = f64::from(step) * 0.020;
+                let shifted = |times: &[f64]| -> Vec<Seconds> {
+                    times
+                        .iter()
+                        .filter(|&&time| time >= from && time < from + 40.0)
+                        .map(|&time| Seconds(time - from + offset))
+                        .collect()
+                };
+                let result = search_alignment(
+                    &envelope,
+                    &shifted(notes),
+                    &shifted(voiced),
+                    ShiftRange::FULL,
+                );
+                summary.record(&result, offset);
+            }
+        }
+        summary.fits.sort_by(f64::total_cmp);
+        summary
+    }
+
+    /// 始まりの間隔が不規則なので、抜粋と違う所の音や、ずれた時刻の始まりは合わない。
+    #[test]
+    fn every_excerpt_is_searched_in_its_own_part_of_the_karaoke() {
+        let beats = irregular_times(7, 0.5, 0.6, 0.2, 59.5);
+        let bars: Vec<f64> = beats.iter().copied().step_by(4).collect();
+        let pcm = clicks(EXCERPT_RATE, 60.0, &beats);
+
+        let summary = excerpts_of(&pcm, &beats, &bars);
+
+        assert_eq!(
+            summary,
+            expected_excerpts(&pcm, EXCERPT_RATE, &[0, 10, 20], &beats, &bars)
+        );
+        assert_eq!((summary.excerpts, summary.searches), (3, 93));
+        // 抜粋ごとの 1 回は、始まりを 300 ms 前へずらした回で、戻る位置が探す範囲の端の外に出る
+        assert_eq!((summary.returned, summary.fit_enough), (90, 90));
+    }
+
+    /// 続けて歌う 4 つの音符の組を不規則な間隔で並べるので、40 秒の抜粋の音符は 20 個以上で、有声の区間は
+    /// 20 個より少ない。 カラオケは 24 kHz で 50 秒 (抜粋は 2 個)、ボーカルは 8 kHz。
+    #[test]
+    fn excerpts_of_a_run_match_the_public_functions() {
+        const RATE: u32 = 8000;
+        let groups = irregular_times(11, 0.3, 2.6, 0.4, 43.0);
+        let notes: Vec<SynthNote> = groups
+            .iter()
+            .flat_map(|&group| {
+                (0..4).map(move |index| {
+                    let start = group + f64::from(index) * 0.3;
+                    SynthNote {
+                        start,
+                        end: group + f64::from(index + 1) * 0.3,
+                        cents: if index % 2 == 0 { 6000.0 } else { 6200.0 },
+                    }
+                })
+            })
+            .collect();
+        // 次の音符の始まりを、前の音符の終わりとビット単位で同じにする (組の中は続けて歌う)
+        let mut notes = notes;
+        for index in 1..notes.len() {
+            if index % 4 != 0 {
+                notes[index].start = notes[index - 1].end;
+            }
+        }
+        let beats: Vec<f64> = notes.iter().map(|note| note.start).collect();
+        let vocal_samples = note_sequence(RATE, 45.0, &notes);
+        let karaoke_samples = clicks(KARAOKE_RATE, 50.0, &beats);
+        let dir = TempDir::new("measure-excerpts");
+        let karaoke = write_wav(&dir.path().join("k.wav"), 1, KARAOKE_RATE, &karaoke_samples);
+        let vocal = write_wav(&dir.path().join("v.wav"), 1, RATE, &vocal_samples);
+
+        let (result, lines) = run_lines(&[&karaoke, &vocal, "excerpts"]);
+
+        assert_eq!(result, Ok(()));
+        let output = analyze_vocal(&vocal_samples, RATE, &Pyin::new(), &NoProgress);
+        assert!(output.is_some());
+        let Some(output) = output else {
+            return;
+        };
+        let starts: Vec<f64> = note_starts(&output.notes, RATE)
+            .iter()
+            .map(|start| start.0)
+            .collect();
+        let voiced: Vec<f64> = voiced_starts(output.frames.f0(), output.frames.hop(), RATE)
+            .iter()
+            .map(|start| start.0)
+            .collect();
+        for from in [0.0, 10.0] {
+            let within = |times: &[f64]| {
+                times
+                    .iter()
+                    .filter(|&&time| time >= from && time < from + 40.0)
+                    .count()
+            };
+            assert!(within(&starts) >= 20, "{}", within(&starts));
+            assert!(within(&voiced) < 20, "{}", within(&voiced));
+        }
+        let expected =
+            expected_excerpts(&karaoke_samples, KARAOKE_RATE, &[0, 10], &starts, &voiced);
+        assert_eq!((expected.excerpts, expected.searches), (2, 62));
+        // 戻らないのは、抜粋ごとに、探す範囲の端にかかる 1 回である
+        assert_eq!((expected.returned, expected.fit_enough), (60, 62));
+        let expected = excerpt_lines(&expected);
+        assert_eq!(
+            lines.get(lines.len().saturating_sub(expected.len())..),
+            Some(expected.as_slice()),
+            "{lines:?}"
+        );
+    }
+
+    /// 単独のサロゲート (Windows 以外では UTF-8 でないバイト) を含み、Unicode の文字列にできない引数。
+    fn not_unicode() -> OsString {
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStringExt;
+            let units: Vec<u16> = "himitsu".encode_utf16().chain([0xD800]).collect();
+            OsString::from_wide(&units)
+        }
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            OsString::from_vec(b"himitsu\xff".to_vec())
+        }
+    }
+
+    #[test]
+    fn an_argument_that_is_not_unicode_fails_with_its_position_only() {
+        let text = |value: &str| OsString::from(value);
+        assert_eq!(
+            unicode_args([text("曲 a.wav"), text("b.wav")]),
+            Ok(vec!["曲 a.wav".to_string(), "b.wav".to_string()])
+        );
+        assert_eq!(
+            unicode_args([text("a.wav"), not_unicode()]),
+            Err("2 番目の引数: Unicode の文字列にできません".to_string())
         );
     }
 
