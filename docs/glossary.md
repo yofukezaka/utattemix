@@ -149,12 +149,21 @@
 | 短時間フーリエ変換 | `Stft` | 窓をずらしながら FFT をかける vox-dsp の部品 |
 | ハン窓 | `hann` | ハン窓の窓関数 (vox-dsp) |
 | YIN の差分関数 | `YinDifference` | YIN の差分関数 d(τ) を FFT で求める vox-dsp の部品。 pYIN が F0 の候補を作るのに使う |
-| 時間伸縮の関数 | `psola_stretch` | 音高と長さを 1 回の PSOLA で同時に変える vox-dsp の関数。 `StretchInput` を受け取り `StretchOutput` を返す。 周期の端数を 1 周期あたり 8 セント以内で吸収する。 製品からはまだ使わない (f113 が使う) |
+| 時間伸縮の関数 | `psola_stretch` | 音高と長さを 1 回の PSOLA で同時に変える vox-dsp の関数。 `StretchInput` を受け取り `StretchOutput` を返す。 周期の端数を 1 周期あたり 8 セント以内で吸収する。 `PsolaTimeRenderer` (f113) が使う。 再生はまだ使わない (f116 が使う) |
 | 時間伸縮の入力 | `StretchInput` | `psola_stretch` の入力。 元の信号 (`signal`)、ピッチマーク (`marks`)、出力のサンプルごとの元の位置 (`source_positions`) と移調の比 (`ratios`)、前の区間から持ち越した位相のずれ (`carry_in`) |
 | 時間伸縮の出力 | `StretchOutput` | `psola_stretch` の出力。 伸縮したサンプル (`samples`)、次の区間へ持ち越す位相のずれ (`carry_out`)、各周期の補正の比 (`cycle_ratios`) |
 | 持ち越す位相のずれ | `carry_in`・`carry_out` (`StretchInput`・`StretchOutput` の値) | 後ろの元のサンプルを何サンプル後ろへずらすと位相が合うか (符号つき、半周期以内)。 `carry_out` は区間の終わりで配りきれなかった周期の端数で、次の区間の `carry_in` に渡す。 後ろの元の信号を `round(carry_out)` だけ後ろへずらして続けると、継ぎ目の位相が合う |
 | 間を削る関数 | `gap_shrink` | 最も静かな所を、頭と尻を残して等パワーのつなぎで重ね、短くする vox-dsp の関数。 出力の両端は元のサンプルのまま |
 | 間を延ばす関数 | `gap_extend` | 最も静かな所の頭と尻の間に、素材から切り出した塊を (SplitMix64 で決めた並びで) 並べて延ばす vox-dsp の関数。 つなぎの長さと繰り返す長さは引数で受け、既定値を持たない |
+| 時間を変える数値 | `TimeRenderParams` | 時間を変えるレンダリングの出力に効く数値 (vox-render)。 つなぎの長さ (`joint_ms`。 既定 5 ms)、間を延ばすときに繰り返す長さの下限・上限 (`repeat_min_ms`・`repeat_max_ms`。 既定 20・50 ms)。 既定値は `Default` の 1 か所に置き、関数は引数で受ける |
+| 時間を変える計画 | `plan_time_segments` | フレーズの列・時間マップ・解析のフレームの値・音源の長さ・サンプルレートから、出力時刻 (開始位置補正を足す前) の `[0, N)` を隙間も重なりもなく覆う `TimePlannedSegment` の列を、出力時刻の順に作る vox-render の関数。 入力は `TimePlanInput`。 時間の編集がないときは `plan_segments` と同じ範囲・同じ中身になる。 再生はまだ使わない (f116 が使う) |
+| 時間を変える計画の要素 | `TimePlannedSegment` | 出力の位置 (`output`、`OutputSpan`)、対応する元音源時刻の範囲 (`source`)、種類 (`kind`、`TimePlannedKind`) を持つ。 種類は、ずれつきの音源の参照 (`Source`)、今の `psola-1` の経路 (`Render { phrase, target }`。 書き出す範囲は `source`、目標のカーブを求める範囲は `target`)、時間を変えるレンダリング (`TimeRender { phrases, targets }`)、間の縮める・延ばす区分 1 つ (`Gap { region, material }`) |
+| 時間を変えるレンダラー | `TimeVoiceRenderer` | 時間マップのとおりに伸縮・移動しながらフレーズの音を作る手法の境界 (vox-render のトレイト)。 `method()` と `render(&TimeRenderInput) -> TimeRenderedSegment`。 出力の長さが元の範囲と違うので、`VoiceRenderer` とは別にする |
+| 時間を変える PSOLA のレンダラー | `PsolaTimeRenderer` | `TimeVoiceRenderer` の実装 (vox-render)。 手法の名前と版は `"psola-time-1"`。 音高の変化量が 0 で伸縮もない部分は元のサンプルをずらして写し、音高を変える所と伸縮する所だけを `psola_stretch` で作り直す。 周期の端数は持ち越して、つなぎの長さの線形のクロスフェードで時間マップの位置へ戻す |
+| 時間を変えるレンダリングの入力と結果 | `TimeRenderInput`、`TimeRenderedSegment` | `TimeVoiceRenderer::render` の入力 (音源、フレーズ、フレーズごとの目標の範囲、時間マップ、出力の位置、解析のフレームの値、ピッチマーク、`TimeRenderParams`) と結果 (出力の位置とインターリーブのサンプル) |
+| 間のレンダリング | `render_gap`、`GapRenderInput`、`GAP_METHOD` | 時間マップの「縮める」「延ばす」の区分の音を、`gap_shrink`・`gap_extend` で作る vox-render の関数と入力。 手法の名前と版は `GAP_METHOD` = `"gap-1"` |
+| 時間を変えるレンダリングのキー | `TimeRenderKey` | `PsolaTimeRenderer` の結果の識別子 (vox-render)。 今の `RenderKey` の内容に、要素の範囲・フレーズごとの目標の範囲・出力の長さ・出力に効く数値と、時間マップのうち要素の出力に効く部分 (区分と音符の位置を範囲の始まりからの相対で表したもの) を加える。 `timing.manual` の有無は入れない |
+| 間のレンダリングのキー | `GapKey` | `render_gap` の結果の識別子 (vox-render)。 音源、区分の元の範囲、広げた後の素材の範囲、出力の長さ、出力に効く数値、サンプルレート、手法の名前と版 |
 
 ## 補正
 
