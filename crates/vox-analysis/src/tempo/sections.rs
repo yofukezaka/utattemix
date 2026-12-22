@@ -97,8 +97,8 @@ fn split(envelope: &OnsetEnvelope, pcm_12k: &[f32], span: &Span) -> Option<(Span
     if !keeps_drifting(&ratios) {
         return None;
     }
-    let boundary = pick_boundary(&windows, span.from, span.to)?;
-    let start = place_start(envelope, pcm_12k, span, boundary)?;
+    let boundaries = pick_boundary(&windows, span.from, span.to)?;
+    let start = place_start(envelope, pcm_12k, span, boundaries)?;
     let (front, back) = fit_sides(envelope, span, start)?;
     // 当てはめ直した後の小節の頭のうち、最も近いものを始まりにする
     let bar_start = find_bar_start(envelope, pcm_12k, back.frames.clone(), &back.fit);
@@ -166,9 +166,9 @@ fn keeps_drifting(ratios: &[Option<f64>]) -> bool {
 }
 
 /// `from` から 1 秒おきの時刻のうち、前後の窓の比をそれぞれの中央値で代表させたときの、差の絶対値の和が
-/// 最小のもの。 同じ和が続くときは、その範囲の中央。 判定できない窓は数えず、前後のどちらかの判定できた窓が
-/// 足りない時刻は除く。 `windows` は時刻の順。
-fn pick_boundary(windows: &[(f64, Option<f64>)], from: f64, to: f64) -> Option<f64> {
+/// 最小になる時刻の範囲 (最初, 最後)。 最小の時刻が離れて何か所かにあるときは、最初のひと続き。 判定できない
+/// 窓は数えず、前後のどちらかの判定できた窓が足りない時刻は除く。 `windows` は時刻の順。
+fn pick_boundary(windows: &[(f64, Option<f64>)], from: f64, to: f64) -> Option<(f64, f64)> {
     let judged: Vec<(f64, f64)> = windows
         .iter()
         .filter_map(|&(center, ratio)| Some((center, ratio?)))
@@ -204,7 +204,7 @@ fn pick_boundary(windows: &[(f64, Option<f64>)], from: f64, to: f64) -> Option<f
         .take_while(is_lowest);
     let first = run.next()?.0;
     let last = run.last().map_or(first, |candidate| candidate.0);
-    Some((first + last) / 2.0)
+    Some((first, last))
 }
 
 /// `time` 以降で最初のフレームの番号。
@@ -232,18 +232,19 @@ fn fit_sides(envelope: &OnsetEnvelope, span: &Span, time: f64) -> Option<(Span, 
     ))
 }
 
-/// 境目の前後にある後ろの区間の小節の頭のうち、そこより前が前の拍に、後ろが後ろの拍に最もそろうもの。
+/// 境目の範囲 `(earliest, latest)` の前後にある後ろの区間の小節の頭のうち、そこより前が前の拍に、後ろが
+/// 後ろの拍に最もそろうもの。 前後の拍は、範囲の中央で分けて当てはめる。
 fn place_start(
     envelope: &OnsetEnvelope,
     pcm_12k: &[f32],
     span: &Span,
-    boundary: f64,
+    (earliest, latest): (f64, f64),
 ) -> Option<f64> {
-    let (front, back) = fit_sides(envelope, span, boundary)?;
+    let (front, back) = fit_sides(envelope, span, (earliest + latest) / 2.0)?;
     let bar_start = find_bar_start(envelope, pcm_12k, back.frames, &back.fit);
     let bar = BEATS_PER_BAR / back.fit.frequency;
-    let low = (boundary - BOUNDARY_SEARCH_SECONDS).max(span.from);
-    let high = (boundary + BOUNDARY_SEARCH_SECONDS).min(span.to);
+    let low = (earliest - BOUNDARY_SEARCH_SECONDS).max(span.from);
+    let high = (latest + BOUNDARY_SEARCH_SECONDS).min(span.to);
     let first = ((low - bar_start) / bar).ceil() as i64;
     let last = ((high - bar_start) / bar).floor() as i64;
     (first..=last)
@@ -338,9 +339,9 @@ mod tests {
 
     #[test]
     fn the_boundary_separates_the_two_speeds() {
-        // 中心が 17.5 秒の窓までが前になる境目は 18、19、20 秒。 和が同じなので、中央の 19 秒
+        // 中心が 17.5 秒の窓までが前になる境目は 18、19、20 秒。 和が同じなので、この範囲を返す
         let found = windows(&[1.0, 1.0, 1.0, 1.0, 1.05, 1.05, 1.05, 1.05]);
-        assert_eq!(pick_boundary(&found, 0.0, 40.0), Some(19.0));
+        assert_eq!(pick_boundary(&found, 0.0, 40.0), Some((18.0, 20.0)));
     }
 
     /// `None` は判定できない窓。
@@ -359,7 +360,7 @@ mod tests {
         let found = windows_with_gaps(&[
             front, front, front, front, None, None, None, None, back, back, back, back,
         ]);
-        assert_eq!(pick_boundary(&found, 0.0, 50.0), Some(24.0));
+        assert_eq!(pick_boundary(&found, 0.0, 50.0), Some((18.0, 30.0)));
     }
 
     #[test]
@@ -373,16 +374,16 @@ mod tests {
 
     #[test]
     fn sums_that_differ_only_by_rounding_are_the_same() {
-        // 1.025 の窓を前にしても後ろにしても、和は 0.025 (丸めの差がある)。 16〜20 秒の中央
+        // 1.025 の窓を前にしても後ろにしても、和は 0.025 (丸めの差がある)。 16〜20 秒が同じ和
         let found = windows(&[1.0, 1.0, 1.0, 1.025, 1.05, 1.05, 1.05]);
-        assert_eq!(pick_boundary(&found, 0.0, 40.0), Some(18.0));
+        assert_eq!(pick_boundary(&found, 0.0, 40.0), Some((16.0, 20.0)));
     }
 
     #[test]
     fn each_side_of_the_boundary_has_three_windows_or_more() {
-        // 速さの境は 2 個目と 3 個目の間だが、前は 3 個要る (中心 15 秒まで)。 境目は 16、17 秒の中央
+        // 速さの境は 2 個目と 3 個目の間だが、前は 3 個要る (中心 15 秒まで)。 境目は 16、17 秒
         let found = windows(&[1.0, 1.0, 1.05, 1.05, 1.05, 1.05, 1.05, 1.05]);
-        assert_eq!(pick_boundary(&found, 0.0, 40.0), Some(16.5));
+        assert_eq!(pick_boundary(&found, 0.0, 40.0), Some((16.0, 17.0)));
         assert_eq!(
             pick_boundary(&windows(&[1.0, 1.0, 1.05, 1.05, 1.05]), 0.0, 40.0),
             None
@@ -530,6 +531,22 @@ mod tests {
             (last.0 - 30.008).abs() < 1e-9 && last.1.is_none(),
             "{last:?}"
         );
+    }
+
+    #[test]
+    fn the_start_is_searched_from_before_the_first_to_after_the_last_of_the_tied_boundaries() {
+        // 120 BPM から 150 BPM。 変わる時刻は 60 秒。 後ろの 1 小節は 1.6 秒
+        let envelope = accented_envelope([125.0, 100.0]);
+        let span = span_of(0..30_000, 135.0, 0.01);
+        let pcm = silence(30_000 * 48);
+        // 範囲の中央は 60 秒から 15 秒より遠く、先頭 (1 つ目) か末尾 (2 つ目) が 60 秒の近くにある
+        for boundaries in [(56.0, 100.0), (20.0, 64.0)] {
+            let start = place_start(&envelope, &pcm, &span, boundaries);
+            assert!(
+                start.is_some_and(|start| (start - 60.0).abs() <= 1.6),
+                "{boundaries:?}: {start:?}"
+            );
+        }
     }
 
     #[test]

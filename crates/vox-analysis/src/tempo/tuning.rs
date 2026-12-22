@@ -89,7 +89,7 @@ pub(crate) const BOUNDARY_STEP_SECONDS: f64 = 1.0;
 pub(crate) const BOUNDARY_TIE_TOLERANCE: f64 = 1e-9;
 /// 境目の前後のそれぞれに要る判定できた窓の数。
 pub(crate) const BOUNDARY_MIN_WINDOWS: usize = 3;
-/// 区切りの始まりを、境目の前後この秒までの小節の頭から選ぶ。
+/// 区切りの始まりを、同じ和の境目の範囲の、先頭のこの秒前から末尾のこの秒後までの小節の頭から選ぶ。
 pub(crate) const BOUNDARY_SEARCH_SECONDS: f64 = 15.0;
 /// 区間の長さの下限 (秒) と、推定の誤差として許す秒。
 pub(crate) const SECTION_MIN_SECONDS: f64 = 30.0;
