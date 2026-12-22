@@ -34,7 +34,8 @@ pub enum TempoAnalysis {
 
 /// モノラルの PCM (カラオケ) から、テンポの区切りの列を求める。 キャンセルなら `None`。
 ///
-/// 有限でないサンプルは 0 として扱う。 区切りの時刻は、`pcm` の先頭を 0 とする秒。
+/// 有限でないサンプルは 0、大きさが 65536 を超えるサンプルは ±65536 として扱う。 区切りの時刻は、
+/// `pcm` の先頭を 0 とする秒。
 /// 同じ入力からは、スレッドの数によらずビット単位で同じ結果を返す。 進捗は 0.0 から 1.0 を報告する。
 ///
 /// # Panics
@@ -83,8 +84,8 @@ pub fn analyze_tempo(
     if overall.is_cancelled() {
         return None;
     }
-    let found = find_sections(&envelope, &pcm_12k, &fit);
-    // 区切りを探すのは数秒かかることがあるので、その間の要求もここで受ける
+    let found = find_sections(&envelope, &pcm_12k, &fit, progress)?;
+    // 区切りを探すのは数秒かかることがあるので、最後に区切りを調べた間の要求もここで受ける
     if overall.is_cancelled() {
         return None;
     }

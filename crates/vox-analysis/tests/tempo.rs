@@ -49,7 +49,7 @@ fn a_frame_is_every_four_milliseconds_from_the_corrected_start() {
 
 #[test]
 fn peaks_are_within_five_milliseconds_of_the_onsets() {
-    for sample_rate in [48_000, 44_100] {
+    for sample_rate in [8000, 44_100, 48_000, 384_000] {
         let envelope = envelope(&bursts(sample_rate, &ONSETS), sample_rate);
         for onset in ONSETS {
             let time = peak_time(&envelope, onset);
@@ -602,7 +602,7 @@ fn a_cancelled_tempo_analysis_returns_none() {
     assert!(analyze_tempo(&[], 48_000, &cancelled).is_none());
 }
 
-/// 区切りを探す直前の確認を過ぎた後に、キャンセルを要求する進捗。
+/// 区切りを探す直前と、区切りを 1 度調べる前の確認を過ぎた後に、キャンセルを要求する進捗。
 #[derive(Default)]
 struct CancelDuringSections {
     beat_fitted: Cell<bool>,
@@ -622,7 +622,7 @@ impl AnalysisProgress for CancelDuringSections {
             return false;
         }
         self.checks.set(self.checks.get() + 1);
-        self.checks.get() > 1
+        self.checks.get() > 2
     }
 }
 

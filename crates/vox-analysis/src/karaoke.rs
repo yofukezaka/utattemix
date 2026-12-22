@@ -9,9 +9,14 @@ use crate::tempo::tuning::{LEVEL_BLOCK_SAMPLES, LEVEL_GATE_RATIO, LEVEL_TARGET_R
 pub(crate) const KARAOKE_SAMPLE_RATE: u32 = 12_000;
 /// 1 回の変換で作る出力のフレーム数。 区切りごとにキャンセルを確かめ、進捗を報告する。
 const RESAMPLE_CHUNK_FRAMES: usize = 4096;
+/// 解析に使うサンプルの大きさの上限。 有限でも極端に大きい値 (1e38 など) は、変換の FFT の和が `f32` の
+/// 範囲を超え、rubato が panic する。 2^16 は、±1 を少し超える音も、16 bit 整数の尺度 (±32768) のまま
+/// 書かれた音も変えず、FFT で足し合わせても `f32` の最大 (約 3.4e38) に遠く届かない。
+const SAMPLE_LIMIT: f32 = 65_536.0;
 
-/// 有限でないサンプルを 0 にして 12 kHz にする。 長さは `ceil(入力の長さ × 12000 / sample_rate)`。
-/// キャンセルなら `None`。 12 kHz の入力は、そのまま写す。 進捗は 0.0 から 1.0 を報告する。
+/// 有限でないサンプルを 0 に、大きさを `SAMPLE_LIMIT` 以下にして、12 kHz にする。 長さは
+/// `ceil(入力の長さ × 12000 / sample_rate)`。 キャンセルなら `None`。 12 kHz の入力は、サンプルレートを
+/// 変換せずに写す。 進捗は 0.0 から 1.0 を報告する。
 pub(crate) fn resample_karaoke(
     pcm: &[f32],
     sample_rate: u32,
@@ -21,9 +26,15 @@ pub(crate) fn resample_karaoke(
     if progress.is_cancelled() {
         return None;
     }
-    let finite = |sample: f32| if sample.is_finite() { sample } else { 0.0 };
+    let bounded = |sample: f32| {
+        if sample.is_finite() {
+            sample.clamp(-SAMPLE_LIMIT, SAMPLE_LIMIT)
+        } else {
+            0.0
+        }
+    };
     if sample_rate == KARAOKE_SAMPLE_RATE {
-        let output = pcm.iter().map(|sample| finite(*sample)).collect();
+        let output = pcm.iter().map(|sample| bounded(*sample)).collect();
         progress.report(1.0);
         return Some(output);
     }
@@ -43,7 +54,7 @@ pub(crate) fn resample_karaoke(
                 slots.len(),
                 |buffer, _| {
                     for slot in buffer {
-                        *slot = input.next().map_or(0.0, |sample| finite(*sample));
+                        *slot = input.next().map_or(0.0, |sample| bounded(*sample));
                     }
                 },
                 |offset, samples| slots[offset..offset + samples.len()].copy_from_slice(samples),
@@ -130,6 +141,44 @@ mod tests {
         ];
         let output = resample(&input, 12_000);
         assert_eq!(output, vec![0.25, 0.0, -0.5, 0.0, 0.0, 0.125]);
+    }
+
+    #[test]
+    fn samples_beyond_the_limit_are_clamped_and_loud_sounds_are_kept() {
+        // ±1 を少し超える音と、±65536 までの値は変えない
+        let input = [
+            1.5,
+            -1.5,
+            65_536.0,
+            -65_536.0,
+            65_537.0,
+            -65_537.0,
+            1e38,
+            f32::MIN,
+        ];
+        let output = resample(&input, 12_000);
+        assert_eq!(
+            output,
+            vec![
+                1.5, -1.5, 65_536.0, -65_536.0, 65_536.0, -65_536.0, 65_536.0, -65_536.0
+            ]
+        );
+    }
+
+    #[test]
+    fn huge_finite_samples_do_not_stop_the_resampling() {
+        let mut input = vec![0.0_f32; 4800];
+        input[1000..1100].fill(1e38);
+        input[2000..2100].fill(f32::MIN);
+        // リサンプラーの中の panic も、下のアサーションの失敗にする
+        let result = std::panic::catch_unwind(|| resample(&input, 48_000));
+        assert!(
+            result.as_ref().is_ok_and(
+                |output| output.len() == 1200 && output.iter().all(|sample| sample.is_finite())
+            ),
+            "変換できる: {}",
+            result.is_ok()
+        );
     }
 
     #[test]

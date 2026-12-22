@@ -19,7 +19,7 @@ use super::tuning::{
     SECTION_LENGTH_TOLERANCE, SECTION_MIN_BPM_DIFFERENCE, SECTION_MIN_SECONDS, SECTION_STEP_FRAMES,
     SECTION_WINDOW_FRAMES, SPLIT_GAIN_MIN,
 };
-use crate::OnsetEnvelope;
+use crate::{AnalysisProgress, OnsetEnvelope};
 
 /// 1 小節の拍の数 (4/4 とみなす)。
 const BEATS_PER_BAR: f64 = 4.0;
@@ -40,12 +40,14 @@ impl Span {
     }
 }
 
-/// 区切りの列。 `whole` は曲線の全体に当てはめた拍。 始まりの時刻の順に並ぶ。
+/// 区切りの列。 `whole` は曲線の全体に当てはめた拍。 始まりの時刻の順に並ぶ。 キャンセルなら `None`
+/// (範囲を区切る前にそのつど確かめる。 進捗は報告しない)。
 pub(crate) fn find_sections(
     envelope: &OnsetEnvelope,
     pcm_12k: &[f32],
     whole: &BeatFit,
-) -> Vec<TempoSection> {
+    progress: &dyn AnalysisProgress,
+) -> Option<Vec<TempoSection>> {
     let values = envelope.values();
     let sounding = |value: &f64| *value != 0.0;
     let first = values.iter().position(sounding).unwrap_or(0);
@@ -60,9 +62,10 @@ pub(crate) fn find_sections(
             to: envelope.time_of(last).0,
             fit: *whole,
         },
+        progress,
         &mut spans,
-    );
-    spans
+    )?;
+    let sections = spans
         .into_iter()
         .enumerate()
         .map(|(i, span)| {
@@ -76,18 +79,29 @@ pub(crate) fn find_sections(
                 on_detected_beats: true,
             }
         })
-        .collect()
+        .collect();
+    Some(sections)
 }
 
-/// `span` を区切れるだけ区切り、区切れない範囲を前から順に `out` に足す。
-fn divide(envelope: &OnsetEnvelope, pcm_12k: &[f32], span: Span, out: &mut Vec<Span>) {
+/// `span` を区切れるだけ区切り、区切れない範囲を前から順に `out` に足す。 キャンセルなら `None`。
+fn divide(
+    envelope: &OnsetEnvelope,
+    pcm_12k: &[f32],
+    span: Span,
+    progress: &dyn AnalysisProgress,
+    out: &mut Vec<Span>,
+) -> Option<()> {
+    if progress.is_cancelled() {
+        return None;
+    }
     match split(envelope, pcm_12k, &span) {
         Some((front, back)) => {
-            divide(envelope, pcm_12k, front, out);
-            divide(envelope, pcm_12k, back, out);
+            divide(envelope, pcm_12k, front, progress, out)?;
+            divide(envelope, pcm_12k, back, progress, out)?;
         }
         None => out.push(span),
     }
+    Some(())
 }
 
 /// `span` の中の 1 か所の区切り。 区切らないなら `None`。
@@ -292,6 +306,7 @@ fn is_worth_splitting(front: (f64, &BeatFit), back: (f64, &BeatFit), coherence: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
     use vox_testkit::silence;
 
     #[test]
@@ -568,7 +583,54 @@ mod tests {
         let whole = fit_beat(&envelope, 0..30_000);
         assert!(whole.is_some(), "全体も判定できる");
         let whole = whole.expect("直前で確かめた");
-        let found = find_sections(&envelope, &silence(30_000 * 48), &whole);
-        assert_eq!(found.len(), 1, "{found:?}");
+        let found = find_sections(
+            &envelope,
+            &silence(30_000 * 48),
+            &whole,
+            &CancelFrom::default(),
+        );
+        assert!(
+            found.as_ref().is_some_and(|found| found.len() == 1),
+            "{found:?}"
+        );
+    }
+
+    /// `from` 回目に聞かれたときから、キャンセルを要求する進捗。 0 なら要求しない。
+    #[derive(Default)]
+    struct CancelFrom {
+        from: u32,
+        checks: Cell<u32>,
+    }
+
+    impl AnalysisProgress for CancelFrom {
+        fn report(&self, _fraction: f64) {}
+
+        fn is_cancelled(&self) -> bool {
+            self.checks.set(self.checks.get() + 1);
+            self.from > 0 && self.checks.get() >= self.from
+        }
+    }
+
+    #[test]
+    fn the_search_stops_at_the_next_range_after_a_cancellation() {
+        // 120 BPM から 150 BPM。 区切りが入り、前後の範囲でも区切りを探す
+        let envelope = accented_envelope([125.0, 100.0]);
+        let pcm = silence(30_000 * 48);
+        let whole = fit_beat(&envelope, 0..30_000);
+        assert!(whole.is_some(), "全体を判定できる");
+        let whole = whole.expect("直前で確かめた");
+        let found = find_sections(&envelope, &pcm, &whole, &CancelFrom::default());
+        assert!(
+            found.as_ref().is_some_and(|found| found.len() == 2),
+            "{found:?}"
+        );
+        // 2 回目 (区切った後の前の範囲) で要求すると、そこで打ち切る
+        let progress = CancelFrom {
+            from: 2,
+            ..CancelFrom::default()
+        };
+        let found = find_sections(&envelope, &pcm, &whole, &progress);
+        assert!(found.is_none(), "{found:?}");
+        assert_eq!(progress.checks.get(), 2);
     }
 }

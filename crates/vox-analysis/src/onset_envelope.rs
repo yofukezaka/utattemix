@@ -55,8 +55,12 @@ impl OnsetEnvelope {
 /// モノラルの PCM の発音の強さの曲線を求める。 キャンセルなら `None`。
 ///
 /// 12 kHz にしてから、音量をそろえ、フレームごとの対数の振幅の増分の和から移動平均を引く。
-/// 有限でないサンプルは 0 として扱う。 曲の音量を一定の比で変えても、曲線は変わらない。
+/// 有限でないサンプルは 0、大きさが 65536 を超えるサンプルは ±65536 として扱う。 この上限に届かない
+/// 範囲で曲の音量を一定の比で変えても、曲線は変わらない。
 /// 同じ入力からは、スレッドの数によらずビット単位で同じ結果を返す。 進捗は 0.0 から 1.0 を報告する。
+///
+/// 先頭のフレーム (8 ms) は、前のフレームがないので 0 になる。 0 秒ちょうどの立ち上がりは、最初の値が
+/// 次のフレーム (12 ms) に出る。
 ///
 /// # Panics
 ///
@@ -112,6 +116,10 @@ pub(crate) fn envelope_of(
             .enumerate()
             .for_each(|(task, out)| flux_block(pcm_12k, gain, start + task * TASK_FRAMES, out));
         progress.report((start + slots.len()) as f64 / frames as f64);
+    }
+    // 最後の区切りの計算の間の要求も受ける
+    if progress.is_cancelled() {
+        return None;
     }
     let values = subtract_moving_average(&flux);
     progress.report(1.0);
@@ -185,7 +193,7 @@ mod tests {
         assert_eq!(compress(0.0, 4.0), 0.0);
     }
 
-    /// 長さ 300 の列の 100 番目が `peak`、`other` 番目が 1000 で、ほかは 0。
+    /// 長さ 300 の、100 番目が 125、`other` 番目が 1000 で、ほかは 0 の列から、移動平均を引いた列。
     fn two_impulses(other: usize) -> Vec<f64> {
         let mut flux = vec![0.0; 300];
         flux[100] = 125.0;
@@ -236,6 +244,30 @@ mod tests {
         for (i, value) in values.iter().enumerate().take(1400).skip(100) {
             assert_eq!(*value, 0.0, "フレーム {i}");
         }
+    }
+
+    #[test]
+    fn an_envelope_cancelled_after_the_last_chunk_returns_none() {
+        // 最後の区切りの進捗 (1.0) の後に、キャンセルを要求する
+        #[derive(Default)]
+        struct CancelAtTheEnd(std::cell::Cell<bool>);
+
+        impl AnalysisProgress for CancelAtTheEnd {
+            fn report(&self, fraction: f64) {
+                if fraction >= 1.0 {
+                    self.0.set(true);
+                }
+            }
+
+            fn is_cancelled(&self) -> bool {
+                self.0.get()
+            }
+        }
+
+        let progress = CancelAtTheEnd::default();
+        let found = envelope_of(&[0.0; 4800], &progress);
+        assert!(progress.0.get(), "最後の区切りまで進んだ");
+        assert_eq!(found, None);
     }
 
     #[test]
