@@ -32,7 +32,7 @@ pub struct GapRenderInput<'a> {
 /// `region` の前後に広げて下限にする。 片側が足りなければ反対側へ寄せ、広げても足りなければある分だけ使う。
 /// `material` が `region` を含まない (前提が破られた) ときは広げない。
 /// 範囲が音源の外にはみ出す部分は読まない (音源の中だけを使う)。 同じ入力からは、ビット単位で同じ結果を返す。
-/// チャンネルごとに同じ処理をかける。 panic しない。 チャンネル数が 0 か、出力が大きすぎて確保できない長さなら空を返す。
+/// チャンネルごとに同じ処理をかける。 panic しない。 チャンネル数が 0 か、`output_len × チャンネル数` が usize に収まらないなら空を返す。
 pub fn render_gap(input: &GapRenderInput<'_>) -> Vec<f32> {
     let channels = usize::from(input.source.channels());
     let output_len = frame_index(input.output_len);
@@ -53,11 +53,7 @@ pub fn render_gap(input: &GapRenderInput<'_>) -> Vec<f32> {
     let frames = frame_index(input.source.frames().0).min(samples.len() / channels);
     let region = clamp_range(input.region, frames);
     let region_len = region.end - region.start;
-    let material = widened_material(
-        region.clone(),
-        input.material.map(|material| clamp_range(material, frames)),
-        repeat.0,
-    );
+    let material = widened_material(input.region, input.material, repeat.0, frames);
 
     let mut out = vec![0.0_f32; total];
     for channel in 0..channels {
@@ -87,13 +83,18 @@ fn clamp_range(range: SourceRange, frames: usize) -> Range<usize> {
     start..end
 }
 
-/// 延ばすときの素材の範囲。 `region` が `repeat_min` 以上なら `region` のまま。 足りなければ `material` の中で、
-/// `region` の前後に半分ずつ広げて `repeat_min` にする。 片側が足りなければ反対側へ寄せる。
-fn widened_material(
-    region: Range<usize>,
-    material: Option<Range<usize>>,
+/// 延ばすときの素材の範囲 (音源のフレーム `frames` の中に切り詰めた、フレームの範囲)。 `region` が `repeat_min`
+/// 以上なら `region` のまま。 足りなければ `material` の中で、`region` の前後に半分ずつ広げて `repeat_min` にする。
+/// 片側が足りなければ反対側へ寄せ、広げても足りなければ `material` の全体。 `material` がない、または `region` を
+/// 含まないときは `region` のまま。 間のレンダリングのキーも、同じ広げ方で素材の範囲を求める。
+pub(crate) fn widened_material(
+    region: SourceRange,
+    material: Option<SourceRange>,
     repeat_min: usize,
+    frames: usize,
 ) -> Range<usize> {
+    let region = clamp_range(region, frames);
+    let material = material.map(|material| clamp_range(material, frames));
     let region_len = region.end - region.start;
     let Some(material) =
         material.filter(|material| material.start <= region.start && region.end <= material.end)
@@ -123,31 +124,8 @@ mod tests {
     };
 
     use super::*;
-    use crate::test_fixture::{RATE, note, painted_frames, range_of};
+    use crate::test_fixture::{RATE, Samples, note, painted_frames, range_of};
     use crate::{TimePlanInput, TimePlannedKind, TimePlannedSegment, plan_time_segments};
-
-    /// 任意のチャンネル数のテスト用の音源。
-    struct Samples {
-        data: Vec<f32>,
-        channels: u16,
-    }
-
-    // SAFETY: `&self` からは `Vec` を変えられず、`interleaved` は毎回同じ `Vec` の中身を返す。
-    // `frames()` は `len / channels` で、テストが渡す長さは `channels` で割り切れる。
-    unsafe impl SourceSamples for Samples {
-        fn interleaved(&self) -> &[f32] {
-            &self.data
-        }
-        fn channels(&self) -> u16 {
-            self.channels
-        }
-        fn sample_rate(&self) -> u32 {
-            RATE
-        }
-        fn frames(&self) -> FrameCount {
-            FrameCount((self.data.len() / usize::from(self.channels)) as u64)
-        }
-    }
 
     fn mono(data: Vec<f32>) -> Samples {
         Samples { data, channels: 1 }
@@ -253,80 +231,78 @@ mod tests {
     }
 
     #[test]
-    fn a_region_of_the_minimum_repeat_length_is_not_widened() {
-        // 領域が 2400 サンプル (50 ms) ならそのまま素材にする。 素材の範囲に 0.5 があっても使わない
-        let mut data = vec![0.5_f32; 8_000];
-        for value in &mut data[2_000..4_400] {
-            *value = 0.0;
+    fn a_region_of_the_minimum_repeat_length_or_more_is_not_widened() {
+        // 領域が 960 サンプル (20 ms、下限ちょうど) か 2400 サンプル (50 ms) なら、そのまま素材にする。
+        // 素材の範囲に 0.5 があっても使わない
+        for region_len in [960_usize, 2_400] {
+            let mut data = vec![0.5_f32; 8_000];
+            for value in &mut data[2_000..2_000 + region_len] {
+                *value = 0.0;
+            }
+            let source = mono(data);
+            let out = render(
+                &source,
+                range_of(2_000, 2_000 + region_len as u64),
+                Some(range_of(0, 8_000)),
+                6_000,
+            );
+            assert_eq!(out.len(), 6_000);
+            assert!(out.iter().all(|x| *x == 0.0), "{region_len}");
         }
-        let source = mono(data);
-        let out = render(
-            &source,
-            range_of(2_000, 4_400),
-            Some(range_of(0, 8_000)),
-            6_000,
-        );
-        assert_eq!(out.len(), 6_000);
-        assert!(out.iter().all(|x| *x == 0.0));
     }
 
-    #[test]
-    fn the_material_is_widened_toward_the_side_that_has_room() {
-        // 素材の範囲が領域の 100 サンプル前から始まるとき、前は 100 サンプルまで、残りは後ろへ広げて 960 にする。
-        // 素材の範囲 [900, 5000) の外 (4.0) には出ない。 広げた範囲は [900, 1860)
-        let source = quiet_region_source(900..5_000);
-        let mut data = source.data.clone();
-        for value in &mut data[1_860..] {
-            *value = 4.0;
-        }
-        let source = mono(data);
-        let out = render(
-            &source,
-            range_of(1_000, 1_480),
-            Some(range_of(900, 5_000)),
-            3_000,
-        );
-        assert_eq!(out.len(), 3_000);
-        assert!(max_abs(&out) > 0.3, "{}", max_abs(&out));
-        assert!(max_abs(&out) < 1.0, "{}", max_abs(&out));
+    /// 音源が十分長い (10000 フレーム) ときの `widened_material`。 範囲は (始まり, 終わり)。 下限は 960。
+    fn widen(region: (u64, u64), material: Option<(u64, u64)>) -> Range<usize> {
+        widened_material(
+            range_of(region.0, region.1),
+            material.map(|(start, end)| range_of(start, end)),
+            960,
+            10_000,
+        )
     }
 
     #[test]
     fn widened_material_follows_the_room_on_each_side() {
         // 領域 [1000, 1480) (480)、下限 960。 足す 480 を前後に半分ずつ
-        assert_eq!(
-            widened_material(1_000..1_480, Some(0..5_000), 960),
-            760..1_720
-        );
+        assert_eq!(widen((1_000, 1_480), Some((0, 5_000))), 760..1_720);
         // 前に 100 しかないときは、残りを後ろへ
-        assert_eq!(
-            widened_material(1_000..1_480, Some(900..5_000), 960),
-            900..1_860
-        );
+        assert_eq!(widen((1_000, 1_480), Some((900, 5_000))), 900..1_860);
         // 後ろに 100 しかないときは、残りを前へ
-        assert_eq!(
-            widened_material(1_000..1_480, Some(0..1_580), 960),
-            620..1_580
-        );
+        assert_eq!(widen((1_000, 1_480), Some((0, 1_580))), 620..1_580);
         // 素材が下限に足りないときは、素材の全体
-        assert_eq!(
-            widened_material(1_000..1_480, Some(900..1_580), 960),
-            900..1_580
-        );
-        // 領域が下限以上なら広げない。 素材が領域を含まないときと、素材がないときも
-        assert_eq!(
-            widened_material(1_000..2_000, Some(0..5_000), 960),
-            1_000..2_000
-        );
-        assert_eq!(
-            widened_material(1_000..1_480, Some(2_000..5_000), 960),
-            1_000..1_480
-        );
-        assert_eq!(widened_material(1_000..1_480, None, 960), 1_000..1_480);
+        assert_eq!(widen((1_000, 1_480), Some((900, 1_580))), 900..1_580);
+        // 素材がないときと、素材が領域を含まないときは、領域のまま
+        assert_eq!(widen((1_000, 1_480), None), 1_000..1_480);
+        assert_eq!(widen((1_000, 1_480), Some((2_000, 5_000))), 1_000..1_480);
         // 余りが奇数なら、後ろを 1 つ多く
+        assert_eq!(widen((1_000, 1_481), Some((0, 5_000))), 761..1_721);
+    }
+
+    #[test]
+    fn widening_starts_below_the_minimum_repeat_length() {
+        // 領域が下限 960 の 1 つ手前 (959) なら 1 サンプル広げ、960 ちょうどと 961 は広げない
+        assert_eq!(widen((1_000, 1_959), Some((0, 5_000))), 1_000..1_960);
+        assert_eq!(widen((1_000, 1_960), Some((0, 5_000))), 1_000..1_960);
+        assert_eq!(widen((1_000, 1_961), Some((0, 5_000))), 1_000..1_961);
+        // 素材が下限ちょうど (960) なら素材の全体、1 つ手前 (959) でも素材の全体
+        assert_eq!(widen((1_000, 1_480), Some((900, 1_860))), 900..1_860);
+        assert_eq!(widen((1_000, 1_480), Some((900, 1_859))), 900..1_859);
+        // 素材が下限の 1 つ先 (961) なら 960 だけ使う (前に 100 しかないので後ろへ寄せる)
+        assert_eq!(widen((1_000, 1_480), Some((900, 1_861))), 900..1_860);
+    }
+
+    #[test]
+    fn widened_material_stays_inside_the_source() {
+        // 音源が 1300 フレームしかないとき、領域 [1000, 1480) は [1000, 1300) に、素材は [0, 1300) に切り詰める。
+        // 足りない 660 サンプルは前へ広げて 340..1300 (960 サンプル)
         assert_eq!(
-            widened_material(1_000..1_481, Some(0..5_000), 960),
-            761..1_721
+            widened_material(range_of(1_000, 1_480), Some(range_of(0, 5_000)), 960, 1_300),
+            340..1_300
+        );
+        // 領域が音源の外なら空の範囲
+        assert_eq!(
+            widened_material(range_of(2_000, 2_400), None, 960, 1_300),
+            1_300..1_300
         );
     }
 

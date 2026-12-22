@@ -39,6 +39,29 @@ unsafe impl SourceSamples for VecSource {
     }
 }
 
+/// 任意のチャンネル数の音源 (インターリーブ)。 長さは `channels` で割り切れること。
+pub(crate) struct Samples {
+    pub(crate) data: Vec<f32>,
+    pub(crate) channels: u16,
+}
+
+// SAFETY: `&self` からは `Vec` を変えられず、`interleaved` は毎回同じ `Vec` の中身を返す。
+// `frames()` は `len / channels` で、テストが渡す長さは `channels` で割り切れるので、長さは `frames() × channels()` になる。
+unsafe impl SourceSamples for Samples {
+    fn interleaved(&self) -> &[f32] {
+        &self.data
+    }
+    fn channels(&self) -> u16 {
+        self.channels
+    }
+    fn sample_rate(&self) -> u32 {
+        RATE
+    }
+    fn frames(&self) -> FrameCount {
+        FrameCount((self.data.len() / usize::from(self.channels)) as u64)
+    }
+}
+
 pub(crate) struct Fixture {
     pub(crate) source: VecSource,
     pub(crate) frames: AnalysisFrames,
