@@ -9,7 +9,10 @@ use crate::random::splitmix_at;
 const DITHER_SEED: u64 = 0x7574_7461_7465_6D78;
 
 /// 左右を交互に並べた列の、フレームごとの左右の平均を `out` の後ろに足す。 左右が同じ値なら、その値のまま。
+///
+/// `stereo` はフレームの単位で渡す (左右の間で切らない)。
 pub fn mix_to_mono(stereo: &[f32], out: &mut Vec<f32>) {
+    debug_assert!(stereo.len().is_multiple_of(2), "フレームの途中で切れている");
     out.extend(
         stereo
             .as_chunks::<2>()
@@ -106,6 +109,7 @@ pub struct Quantizer {
 impl Quantizer {
     /// `channels` は交互に並んだチャンネルの数 (1 か 2)。
     pub fn new(depth: IntDepth, channels: u16, dither: bool) -> Quantizer {
+        debug_assert!(matches!(channels, 1 | 2), "チャンネルは 1 か 2");
         let scale = match depth {
             IntDepth::Bits16 => 32_768.0,
             IntDepth::Bits24 => 8_388_608.0,
@@ -118,10 +122,15 @@ impl Quantizer {
     }
 
     /// `interleaved` を整数にして `out` の後ろに足す。 `first_frame` は、先頭のフレームのファイルの中の番号。
+    /// `interleaved` はフレームの単位で渡す (フレームの途中で切らない)。
     ///
     /// 値の 2^(N−1) 倍を最も近い整数 (真ん中の値は偶数の側) にし、整数の範囲に収める。 ディザがオンなら、
     /// 整数でない値にだけ、丸める前に乱数を足す。 NaN は 0、±∞ は範囲の端になる。
     pub fn quantize(&self, first_frame: u64, interleaved: &[f32], out: &mut Vec<i32>) {
+        debug_assert!(
+            interleaved.len().is_multiple_of(self.channels),
+            "フレームの途中で切れている"
+        );
         out.extend(interleaved.iter().enumerate().map(|(index, &sample)| {
             let mut value = f64::from(sample) * self.scale;
             if self.dither && value != value.round() {
@@ -314,10 +323,19 @@ mod tests {
 
     #[test]
     fn w5_dither_stays_inside_the_integer_range() {
-        for (value, lowest, highest) in [(32766.5, 32766, 32767), (-32767.5, -32768, -32767)] {
+        // 初めの 2 つは、乱数を足しても範囲の端まで。 後の 2 つは、乱数を足すと範囲を超えるので、端に収まる
+        for (value, lowest, highest) in [
+            (32766.5, 32766, 32767),
+            (-32767.5, -32768, -32767),
+            (32767.5, 32767, 32767),
+            (-32767.75, -32768, -32767),
+        ] {
             let out = quantized(IntDepth::Bits16, 1, true, &vec![lsb16(value); 10_000]);
             assert_eq!(out.len(), 10_000);
-            assert!(out.iter().all(|x| (-32768..=32767).contains(x)));
+            assert!(
+                out.iter().all(|x| (-32768..=32767).contains(x)),
+                "value {value}"
+            );
             // 端の近くまで乱数が足されている
             assert_eq!(out.iter().min(), Some(&lowest), "value {value}");
             assert_eq!(out.iter().max(), Some(&highest), "value {value}");
@@ -362,6 +380,20 @@ mod tests {
                 .iter()
                 .any(|[left, right]| left != right)
         );
+    }
+
+    #[test]
+    fn w6_dithered_output_is_fixed() {
+        // 16 フレームのステレオ。 どの値も整数 0 と 1 の真ん中なので、出力は足した乱数の符号で決まる。
+        // 期待値は、実装計画の式 (SplitMix64、番号はフレーム × 4 + チャンネル × 2 + k) を別に計算したもの。
+        // 種か番号の式を変えると、同じ内容と設定から違うファイルになるので、ここで固定する
+        let out = quantized(IntDepth::Bits16, 2, true, &[lsb16(0.5); 32]);
+        #[rustfmt::skip]
+        let expected = vec![
+            1, 0,  0, 1,  1, 1,  0, 0,  0, 0,  1, 0,  0, 1,  0, 0,
+            0, 0,  0, 1,  0, 0,  1, 1,  1, 1,  1, 0,  1, 1,  0, 0,
+        ];
+        assert_eq!(out, expected);
     }
 
     #[test]
