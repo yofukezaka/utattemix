@@ -68,7 +68,8 @@ pub fn gap_shrink(region: &[f32], out_len: usize, joint: usize) -> Vec<f32> {
 /// から切り出した塊を並べて `out_len` サンプルにする。 塊の長さは `repeat` (下限と上限のサンプル数) の範囲、
 /// 開始位置は `material` の中。 長さと開始位置は、入力 (`region.len()`・`material.len()`・`out_len`・塊の番号) から
 /// 作る SplitMix64 の値で決めるので、同じ入力なら同じ結果で、周期が規則的にならない。
-/// 隣り合う塊と頭・尻は、等パワーで重ねる (つなぎは `joint` と、塊の長さの半分の小さい方)。
+/// 隣り合う塊と頭・尻は、等パワーで重ねる。 つなぎは `joint` と、塊の長さの下限 (下の `material` が短いときは
+/// `material` の長さ) の半分、頭と尻の長さ − 1 の最も小さいもの (頭と尻の両端のサンプルを重みなしで残すため)。
 /// 出力の両端は `region[0]` と `region[len − 1]` のまま。
 ///
 /// `material` が `repeat.0` より短ければ、`material` の全体を塊として繰り返す。 `material` が空なら `region` を
@@ -366,6 +367,37 @@ mod tests {
             out,
             vec![0.5, 0.25, 0.75, 0.75, 0.75, 0.75, 0.75, 0.75, 0.125, 0.0625]
         );
+    }
+
+    #[test]
+    fn extend_keeps_the_ends_of_short_regions() {
+        let material = noise(3, 0.01, 4800);
+        // 481 は尻の長さ − 1 (239) がつなぎ (240) を抑える。 482 は抑えない。
+        for len in [2, 3, 240, 481, 482] {
+            let region = noise(5, 0.01, len);
+            for out_len in [len + 1, len + 2, len + 240, 3000, 20000] {
+                let out = gap_extend(&region, &material, out_len, JOINT, REPEAT);
+                assert_eq!(out.len(), out_len, "region {len}, out {out_len}");
+                assert_ends_kept(&out, &region);
+                assert!(out.iter().all(|x| x.is_finite()));
+            }
+        }
+    }
+
+    #[test]
+    fn crossfade_weights_keep_the_power() {
+        for joint in [1, 2, 240, 1200] {
+            for k in 0..joint {
+                let (fade_out, fade_in) = (fade_out(k, joint), fade_in(k, joint));
+                assert!(
+                    (fade_out * fade_out + fade_in * fade_in - 1.0).abs() < 1e-12,
+                    "joint {joint}, k {k}"
+                );
+            }
+        }
+        // 真ん中で両方が 1/sqrt(2) (線形なら 0.5 になる所)。
+        assert!((fade_out(119, 239) - 0.5_f64.sqrt()).abs() < 1e-12);
+        assert!((fade_in(119, 239) - 0.5_f64.sqrt()).abs() < 1e-12);
     }
 
     #[test]
