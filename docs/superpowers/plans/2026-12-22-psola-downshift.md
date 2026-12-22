@@ -224,10 +224,14 @@
 - Modify:
   - `docs/tech-spec.md`: 見出しで探す (「時間伸縮と周期の端数」の「窓の和の正規化」、「既知の問題（下へ移調した部分の音量）」、「音質の回帰テスト」)
   - `docs/tech-spec.md` の `## レンダリングとキャッシュ`: 「時間を変える入口」の「既知の制限」にある、下へ移調した部分の音量の低下を補わないという文を直す。 「フレーズのレンダリング」に、声の区間の終わりの信号の渡し方を加える
-  - `crates/vox-render/src/time_render.rs`・`renderer.rs` の doc コメント (声の区間の終わりの信号の渡し方を書く。 音量の低下を補わないとする記述があれば直す)
+  - `crates/vox-render/src/time_render.rs`・`renderer.rs` の doc コメント (声の区間の終わりの信号の渡し方を書く。 `RunContext.signals` が延ばした分を含むことも書く。 音量の低下を補わないとする記述があれば直す)
 
 - [ ] **Step 1: 失敗するテストを書く**
   - P9 (a) (Task 2 のレビューの Minor): `the_voice_before_the_first_mark_keeps_its_head_and_has_no_step` に、2 階差の最大 ≤ 1.1 × 倍率を掛けた元の声の 2 階差の最大、の判定を足す
+  - Task 3 のレビューの Minor
+    - `time_rendering_quality.rs` の `run_end_ratio`: 有声の区間の終わりと音符の終わりが、比べる窓 (前後 20 ms) の中で一致することを assert する
+    - `run_end_cases`: 端数が残らない長さを、少なくとも 1 つ明示して足す
+    - `psola_quality.rs` の P16 (a) のループ: メッセージの位相の数 (`/8`) を、実際の位相の数に合わせる
   - P5 (c): `downshift_seams_through_the_time_renderer_are_no_worse_than_before`
     - 端数が残り、声が次の音符へ続くものを含める
     - 倍率で割った継ぎ目の比が、Task 1 の記録 × 1.05 以下であること
