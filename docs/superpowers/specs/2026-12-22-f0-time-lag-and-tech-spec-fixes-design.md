@@ -147,4 +147,5 @@ Issue 2: `docs/tech-spec.md` の修正
 
 ## 登録 Issue
 
-Issue の登録後に記録する。
+- f108: [#232](https://github.com/yofukezaka/utattemix/issues/232)
+- f109: [#233](https://github.com/yofukezaka/utattemix/issues/233)
