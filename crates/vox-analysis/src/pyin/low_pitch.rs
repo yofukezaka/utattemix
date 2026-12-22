@@ -124,18 +124,31 @@ mod tests {
         // 8199 Hz、ホップ 40 (約 4.88 ms)。 55 Hz の読む時刻は約 4.92 ms (1.009 フレーム) 前
         let got = correct(&[Some(3400.0), Some(3340.0), Some(3300.0)], 8199, 40);
         assert_cents(got[2].unwrap_or(f64::NAN), 3340.5607954545453);
+    }
 
-        // 補間に使う 2 つ前のフレームが無声
-        let got = correct(&[None, Some(3340.0), Some(3300.0)], 8199, 40);
-        assert_eq!(got[2].map(f64::to_bits), Some(3300.0_f64.to_bits()));
-
-        // 補間に使う 1 つ前のフレームが無声
-        let got = correct(&[Some(3400.0), None, Some(3300.0)], 8199, 40);
-        assert_eq!(got[2].map(f64::to_bits), Some(3300.0_f64.to_bits()));
-
-        // 読む時刻が最初のフレームより前 (前のフレームはあるが、2 つ前がない)
-        let got = correct(&[Some(3340.0), Some(3300.0)], 8199, 40);
-        assert_eq!(got[1].map(f64::to_bits), Some(3300.0_f64.to_bits()));
+    #[test]
+    fn a_read_span_with_an_unvoiced_or_missing_frame_is_unchanged() {
+        // 8199 Hz、ホップ 40。 55 Hz の読む時刻は 1.009 フレーム前なので、最後のフレームは 2 つ前まで使う
+        let cases: [(&str, &[Option<f64>]); 3] = [
+            (
+                "2 つ前のフレームが無声",
+                &[None, Some(3340.0), Some(3300.0)],
+            ),
+            (
+                "1 つ前のフレームだけが無声",
+                &[Some(3400.0), None, Some(3300.0)],
+            ),
+            // 読む時刻が最初のフレームより前 (前のフレームはある)
+            ("2 つ前のフレームがない", &[Some(3340.0), Some(3300.0)]),
+        ];
+        for (name, input) in cases {
+            let got = correct(input, 8199, 40);
+            assert_eq!(
+                got[input.len() - 1].map(f64::to_bits),
+                Some(3300.0_f64.to_bits()),
+                "{name}"
+            );
+        }
     }
 
     #[test]

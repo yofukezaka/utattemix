@@ -23,6 +23,11 @@
 //! 約 0.9 セント)。 そこで、Pyin の F0 と比べる正解と目標は、この区間の中の平均の音高にする
 //! (`expected_pyin_cents`)。
 //!
+//! ただし 120 Hz より低い音では、`Pyin` はビタビの後に、F0 をさらに (T − 1/120 秒) ÷ 2 だけ前の時刻の値に
+//! 置き換える (T はそのフレームの周期。 `crates/vox-analysis/src/pyin/low_pitch.rs`)。 `expected_pyin_cents` は
+//! この補正を含めない。 一定の音高は補正で値が変わらないので、影響するのは、120 Hz より低く音高が動く
+//! `cd6_drawn_span_meets_the_f0_limit` の 100 Hz の場合だけで、その場合も基準の 5 セントに収まる。
+//!
 //! 一方、レンダラーに渡す `AnalysisFrames` の F0 は、`F0Track` の文書と `pitch_shift_curve` の前提どおり、
 //! サンプル `i × hop` の瞬時の音高にする (フレームの時刻が `i × hop` だと仮定した変化量を、同じ時刻の音に
 //! 掛けるため。 `Pyin` の値は区間の平均で、中心の時刻も音高によって少しずれるので、それを渡すと、倍率 0 の
@@ -381,6 +386,10 @@ fn measure_f0(samples: &[f32]) -> Vec<Option<f64>> {
 
 /// 解析のフレーム `frame` の `Pyin` の F0 が表す音高。 `pitch` (時刻 → セント) を、`Pyin` が F0 に使う区間
 /// (幅 W、中心 `i × hop − PYIN_LEAD + (W + τ) / 2`) で平均した値。 モジュールの文書を参照。
+///
+/// 120 Hz より低い音で `Pyin` がさらに (T − 1/120 秒) ÷ 2 だけ前の時刻の値に置き換える補正は含めない。
+/// 影響するのは `cd6_drawn_span_meets_the_f0_limit` の 100 Hz の場合だけで、基準の 5 セントに収まる
+/// (一定の音高は補正で値が変わらない)。
 fn expected_pyin_cents(pitch: &dyn Fn(f64) -> f64, frame: usize) -> f64 {
     let at = (frame * HOP) as f64;
     let period = f64::from(RATE) / hz_of(pitch(at));
