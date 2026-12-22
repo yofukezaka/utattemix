@@ -219,7 +219,7 @@
 
 | 用語 | コード上の名前 | 意味 |
 | --- | --- | --- |
-| セグメント | `Segment` | 再生とレンダリングの単位。 フレーズを単位とし、音源の全体を出力時刻で区切った要素 (`PlaybackSegment`) になる。 コード上の `Segment` は vox-render の型で、音源のサンプルをコピーせずに範囲 (`SourceRange`) だけを参照する (音源をそのまま参照する要素の実体)。 レンダリング結果は `RenderedSegment` |
+| セグメント | `Segment` | 再生とレンダリングの単位。 フレーズを単位とし、出力時刻の `[0, 音源のフレーム数)` を区切った要素 (`PlaybackSegment`) になる。 コード上の `Segment` は vox-render の型で、音源のサンプルをコピーせずに範囲 (`SourceRange`) だけを参照する (音源をそのまま参照する要素の実体)。 レンダリング結果は `RenderedSegment` |
 | レンダリング | `render` | 編集内容から音声を作る処理 |
 | ボーカルのレンダラー | `VoiceRenderer` | 1 つのフレーズのセグメントをレンダリングする手法の境界 (vox-render のトレイト)。 手法の名前と版 (`method()`。 レンダリング結果のキャッシュキーに入る) と、`PhraseRenderInput` から `RenderedSegment` を作る `render` を持つ。 ワーカープールのスレッドから呼べる (`Send + Sync`)。 実装を差し替えられるようにするための境界 |
 | PSOLA のレンダラー | `PsolaRenderer` | `VoiceRenderer` の唯一の実装 (vox-render)。 ピッチマークを基準に、編集値を持つフレーズの有声の区間を PSOLA (vox-dsp の `psola_shift_with_span`) で目標のピッチカーブへ変換し、無声・無音のサンプルと範囲の外は元のサンプルのままにする。 無音化した音符の範囲は 0 にする。 同じ入力からビット単位で同じ結果を返す。 手法の名前と版は `psola-1` ([ADR 0033](adr/0033-psola-behind-voice-renderer.md)) |

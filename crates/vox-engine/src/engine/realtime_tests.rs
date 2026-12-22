@@ -816,7 +816,7 @@ fn shifted_segments_do_not_allocate_in_the_callback() {
                 )
             })
             .collect();
-    // 切り替えの始まりの再生位置を、ずれの違う区間 [300, 700) の中にする (どのトラックも混ぜる経路を通る)。
+    // 切り替えの区間 (10 ms) が要素の境 300 をまたいで、ずれの違う区間 [300, 700) にかかるようにする (どのトラックも混ぜる経路を通る)。
     rig.send(TransportCommand::Seek(250));
     rig.swap(shifted_back);
     assert!(rig.engine.switch.is_some());
