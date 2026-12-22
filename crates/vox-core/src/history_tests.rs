@@ -701,6 +701,26 @@ fn drag_shifts_notes_by_the_net_change_once() {
     assert_eq!(first_note_start(session, T1), 4800);
 }
 
+#[test]
+fn a_karaoke_offset_drag_back_to_zero_leaves_no_hand_mark_and_no_version() {
+    let mut fixture = Fixture::new("karaokedragback");
+    // T1 はカラオケ、T2 と T3 は歌ってみたボーカル
+    fixture.reset_with_karaoke(3);
+    let session = &mut fixture.session;
+    let marks =
+        |session: &Session| [T1, T2, TrackId(3)].map(|id| track(session, id).offset_by_hand);
+
+    assert!(session.begin_transaction());
+    session.update_transaction_from_base(set_offset(T1, 1));
+    assert_eq!(marks(session), [false, true, true]);
+    session.update_transaction_from_base(set_offset(T1, 0));
+    assert!(!session.commit_transaction());
+
+    assert_eq!(track(session, T1).offset, FrameOffset(0));
+    assert_eq!(marks(session), [false, false, false]);
+    assert_eq!(session.history_len(), 0);
+}
+
 /// トラックの解析結果のフレーズの `Arc` の列。
 fn phrase_arcs(document: &Document, id: TrackId) -> Vec<Arc<vox_model::Phrase>> {
     let found = document.tracks().iter().find(|t| t.id == id);

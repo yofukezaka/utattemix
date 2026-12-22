@@ -1564,7 +1564,7 @@ mod tests {
     }
 
     #[test]
-    fn set_offset_changes_only_the_offset_and_keeps_the_notes_and_the_phrase_arcs() {
+    fn set_offset_changes_the_offset_and_the_hand_mark_and_keeps_the_notes_and_the_phrase_arcs() {
         let (reg, doc) = vocal_setup("shift");
         let before = track_phrases(&doc);
         for (samples, expected_offset) in [(1000, 1000), (-500, -500)] {
@@ -1594,7 +1594,7 @@ mod tests {
     }
 
     #[test]
-    fn set_offset_of_a_track_without_analysis_changes_only_the_offset() {
+    fn set_offset_of_a_track_without_analysis_changes_the_offset_and_the_hand_mark() {
         let (reg, doc) = setup("shiftplain", 48000, 48000);
         let new = applied(&set_offset(-500), &doc, &reg);
         assert_eq!(only_track(&new).offset, FrameOffset(-500));

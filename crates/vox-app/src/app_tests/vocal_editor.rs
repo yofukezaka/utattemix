@@ -727,7 +727,7 @@ fn t7_an_offset_input_and_a_drag_are_one_undo_each_and_the_note_follows_the_offs
     for samples in [-4800, -12000, -24000] {
         fixture
             .session_mut()
-            .update_transaction(Command::SetOffset {
+            .update_transaction_from_base(Command::SetOffset {
                 track: id,
                 samples: FrameOffset(samples),
             });

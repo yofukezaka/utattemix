@@ -3233,7 +3233,8 @@ fn drag_offsets(
     let mut out = Vec::new();
     assert!(rig.session.begin_transaction());
     for samples in offsets {
-        rig.session.update_transaction(set_offset(track, *samples));
+        rig.session
+            .update_transaction_from_base(set_offset(track, *samples));
         out.extend(frames(rig, frames_per_update));
     }
     assert!(rig.session.commit_transaction());
@@ -3314,6 +3315,8 @@ fn m10_returning_to_the_base_offset_in_a_drag_from_the_base_builds_no_resampler(
         }
     }
     assert!(rig.session.commit_transaction());
+    frames(&mut rig, 3);
+    assert_eq!(built(&rig), baseline, "確定");
 }
 
 #[test]
