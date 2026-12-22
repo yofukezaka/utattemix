@@ -95,8 +95,12 @@ impl TimeVoiceRenderer for PsolaTimeRenderer {
 ///   除いた長さの小さい方)
 ///
 /// 範囲の終わりに達して戻す所がなければ (間が 0 フレームの端)、端数は捨て、作った声を隣の音へ直接つなぐ。
-/// 作り直した声の、有声の区間の始まりには、本当の始まり (範囲の始まりで切れていない所) にだけ、元のサンプルとの
-/// 5 ms のつなぎを入れる。 終わりのつなぎは、端数が 0 で、有声が範囲の外へ続かない所だけに入れる。
+/// 作り直した部分 (`rebuild` の 1 回の呼び出しの範囲) の両端には、作り直した声から、端のすぐ外に実際に置く音を 1:1 で
+/// 延ばしたものへの 5 ms の線形のつなぎを入れる (範囲が短ければ、範囲の半分まで)。 `psola_stretch` は周期ごとの補正を最初の周期
+/// からかけるので、端で元のサンプルとサンプル単位でずれることがあり、つなぎで継ぎ目を消す。 始まりは前の添字の元の
+/// サンプルを持ち越した端数だけずらして続けた音へ、終わりは後ろの元のサンプルを終わりの端数だけずらして手前へ延ばした音
+/// (続く `Window` の頭とつながる) へつなぐ。 つなぎを入れないのは、作り直しがフレーズの境で分かれて声が続く端と、有声の区間
+/// が範囲の外へ続く端 (範囲の始まりや終わりで切れた所) である。
 ///
 /// まとめた要素 (くっついたフレーズ) の中で、時間の編集がないフレーズのうち、端数が届かない所は `render_psola`
 /// (今の経路) の結果を写す。 端数が届く範囲は、前のフレーズから持ち越した端数が生じた作り直しの終わりから、端数が
@@ -296,8 +300,6 @@ struct RunContext {
     /// 区間の最初と最後の次の出力のサンプルの添字 (部分の中の添字)。
     low: usize,
     high: usize,
-    /// 区間の始まりと終わりのつなぎの長さ。
-    ramp: usize,
     /// 区間の始まりが本当の始まり (範囲の始まりで切れていない) か。
     real_start: bool,
     /// 区間の終わりが範囲の終わりで切れている (有声が範囲の外へ続く) か。
@@ -318,24 +320,25 @@ impl RunContext {
         !(stretch.unit[index] && self.shifts[index - self.low] == 0.0)
     }
 
-    /// 作り直した声の、元のサンプルとのつなぎの重み (1 で作った声)。 始まりは本当の始まりのとき、終わりは
-    /// `apply_end` のときだけ入れる。
-    fn weight(&self, index: usize, apply_end: bool) -> f64 {
-        let edge = |distance: usize| {
-            if self.ramp == 0 {
-                0.0
-            } else {
-                (distance as f64 / self.ramp as f64).min(1.0)
-            }
-        };
-        let mut weight = 1.0_f64;
-        if self.real_start {
-            weight = weight.min(edge(index - self.low));
-        }
-        if apply_end {
-            weight = weight.min(edge(self.high - 1 - index));
-        }
-        weight
+    /// 部分の中の添字 `begin..end` の作り直しの、始まりと終わりにつなぎを入れるか。 つなぎを入れないのは、
+    /// - 前 (後ろ) の添字も作り直す所で、声が続く端 (作り直しがフレーズの境で分かれた所)
+    /// - 有声の区間が範囲の外へ続く端 (範囲の始まりで切れた始まり、範囲の終わりで切れた終わり)
+    ///
+    /// `chain` は作り直しを含むくっついた音符の列。
+    fn joints(
+        &self,
+        stretch: &Stretch,
+        chain: &Chain,
+        (begin, end): (usize, usize),
+    ) -> (bool, bool) {
+        let continues_before = begin > chain.begin && self.is_rebuilt(stretch, begin - 1);
+        let continues_after = end < chain.end && self.is_rebuilt(stretch, end);
+        let cut_before = begin == self.low && !self.real_start;
+        let cut_after = end == self.high && self.cut_end;
+        (
+            !(continues_before || cut_before),
+            !(continues_after || cut_after),
+        )
     }
 }
 
@@ -517,7 +520,6 @@ impl Block<'_> {
         let context = RunContext {
             low,
             high,
-            ramp: self.ramp.min((high - low) / 2),
             // 部分の先頭で、区間が部分より前から続くときは、範囲の始まりで切れている (間の区分の隣は元の素材なので、
             // つなぎを入れる)
             real_start: low > 0 || stretch.first > 0 || positions[0] < (span_start + 1) as f64,
@@ -585,7 +587,8 @@ impl Block<'_> {
             }
             if rebuilt {
                 let delay_in = delay;
-                delay = self.rebuild(context, stretch, (index, end), delay_in, samples);
+                let joints = context.joints(stretch, chain, (index, end));
+                delay = self.rebuild(context, stretch, (index, end), (delay_in, joints), samples);
                 match (delay_in, delay, origin) {
                     // 端数が 0 まで吸収された: 届いた範囲は、吸収した作り直しの終わりまで
                     (_, 0, Some(from)) if delay_in != 0 => {
@@ -675,15 +678,22 @@ impl Block<'_> {
 
     /// 部分の中の添字 `begin..end` を `psola_stretch` で作り直して置き換える。 持ち越した端数 `delay_in` から始め、
     /// 終わりの端数 (四捨五入したサンプル数) を返す。
+    ///
+    /// `joints` が真の端には、作り直した声の側から、端のすぐ外に実際に置く音を 1:1 で延ばしたものへの線形のつなぎを
+    /// 入れる (長さは `ramp` と範囲の長さの半分の小さい方)。 `psola_stretch` が置く位置は、周期ごとの補正が最初の周期から
+    /// かかるので、元のサンプルとサンプル単位でずれることがあり、つなぎなしでは端に継ぎ目ができる。
+    /// - 始まり: 前の添字の元のサンプルを `delay_in` ずらして続けた音 (部分の先頭なら、先頭の位置から続けた音)
+    /// - 終わり: 後ろの添字の元のサンプルを、終わりの端数 `delay_out` ずらして手前へ延ばした音
     fn rebuild(
         &self,
         context: &RunContext,
         stretch: &Stretch,
         (begin, end): (usize, usize),
-        delay_in: i64,
+        (delay_in, (join_start, join_end)): (i64, (bool, bool)),
         samples: &mut [f32],
     ) -> i64 {
-        let source_positions: Vec<f64> = stretch.positions[begin..end]
+        let positions = &stretch.positions;
+        let source_positions: Vec<f64> = positions[begin..end]
             .iter()
             .map(|&position| position - context.span_start as f64)
             .collect();
@@ -691,6 +701,20 @@ impl Block<'_> {
             .iter()
             .map(|shift| (shift / 1200.0).exp2())
             .collect();
+        let ramp = self.ramp.min((end - begin) / 2);
+        let edge = |distance: usize| {
+            if ramp == 0 {
+                0.0
+            } else {
+                (distance as f64 / ramp as f64).min(1.0)
+            }
+        };
+        let before = if begin == 0 {
+            positions[0]
+        } else {
+            positions[begin - 1] + 1.0
+        } - delay_in as f64;
+        let next = positions.get(end).copied().unwrap_or(stretch.next);
         let mut delay_out = 0_i64;
         for (channel, signal) in context.signals.iter().enumerate() {
             let output = psola_stretch(&StretchInput {
@@ -703,12 +727,25 @@ impl Block<'_> {
             if channel == 0 {
                 delay_out = round_delay(output.carry_out);
             }
-            // 終わりのつなぎは、区間の終わりで、端数が残らず、有声が範囲の外へ続かないときだけ入れる
-            let apply_end = end == context.high && delay_out == 0 && !context.cut_end;
+            let len = output.samples.len();
             for (offset, &value) in output.samples.iter().enumerate() {
-                let weight = context.weight(begin + offset, apply_end);
+                let from_start = if join_start { edge(offset) } else { 1.0 };
+                let from_end = if join_end {
+                    edge(len - 1 - offset)
+                } else {
+                    1.0
+                };
                 let slot = (stretch.first + begin + offset) * self.channels + channel;
-                samples[slot] = blend(samples[slot], value, weight);
+                samples[slot] = if from_start >= 1.0 && from_end >= 1.0 {
+                    value
+                } else if from_start <= from_end {
+                    let partner = self.sample_at(before + offset as f64, channel);
+                    blend(partner, value, from_start)
+                } else {
+                    let partner =
+                        self.sample_at(next - (len - offset) as f64 - delay_out as f64, channel);
+                    blend(partner, value, from_end)
+                };
             }
         }
         delay_out
@@ -1323,7 +1360,7 @@ mod tests {
         // B の中へ入るつなぎ 50 ms) は、どのサンプルも作り直した声
         assert!(same(11_040, 12_001, 0));
         assert!(
-            (12_001..28_800).all(|time| !same(time, time + 1, 0)),
+            (12_002..28_800).all(|time| !same(time, time + 1, 0)),
             "A の音高の変化量が入る所は作り直す"
         );
         // 端 28800 の 1 サンプル前は作り直した声。 端と後ろの B は、A から持ち越した端数だけ元のサンプルをずらしたもの
@@ -1795,6 +1832,54 @@ mod tests {
         )
         .expect("元のサンプルをずらしたもの");
         assert!(1 <= delay.abs() && delay.abs() <= 109, "{delay}");
+    }
+
+    #[test]
+    fn the_end_of_a_rebuilt_part_joins_the_carried_voice() {
+        // 1 つ目の音符を縮め、くっついた 2 つ目 (編集なし) へ有声が続く。 1 つ目の作り直した声は出力の 30000 で終わり、
+        // 2 つ目は元のサンプルを端数だけずらして続ける
+        let notes = vec![shrunk_note(), timed_note(2, 36_000, 45_000, None)];
+        let scene = scene(
+            96_000,
+            &[Part::Voiced(9_600, 52_800)],
+            0.0,
+            phrase_of(notes),
+        );
+        let out = scene.render();
+        let delay = find_delay(
+            &out,
+            &scene.samples,
+            30_000,
+            &[0.0; 2_400],
+            -6_000,
+            200,
+            0.0,
+        )
+        .expect("元のサンプルをずらしたもの");
+        // 作り直した声の最後のサンプル (出力の 29999) は、つなぎの重み 0。 2 つ目へ続く、ずらした元のサンプルそのもの
+        assert_eq!(
+            output_at(&out, 29_999).to_bits(),
+            source_at(&scene.samples, 29_999 + 6_000 - delay).to_bits()
+        );
+        // 5 ms 手前 (つなぎの外) は、作り直した声のまま
+        assert_ne!(
+            output_at(&out, 29_700).to_bits(),
+            source_at(&scene.samples, 29_700 + 6_000 - delay).to_bits()
+        );
+    }
+
+    #[test]
+    fn the_start_of_a_stretch_inside_a_voiced_run_continues_the_source() {
+        // 1 つ目の音符 (12000 から 36000) の出だし (2400 サンプル) は元のサンプルで、その後ろ (出力の 14400 から) を 8000 サンプル伸ばす。
+        // 出力の 14400 は、作り直した声の始まりのつなぎの重み 0: 元のサンプルそのもの
+        let scene = scene(
+            96_000,
+            &[Part::Voiced(9_600, 52_800)],
+            0.0,
+            phrase_of(vec![timed_note(1, 12_000, 36_000, Some((12_000, 32_000)))]),
+        );
+        let out = scene.render();
+        assert!(is_shifted_source(&out, &scene.samples, 12_000, 14_401, 0));
     }
 
     #[test]
