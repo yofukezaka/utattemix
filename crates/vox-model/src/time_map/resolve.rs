@@ -674,6 +674,55 @@ mod tests {
         );
     }
 
+    #[test]
+    fn gap_between_manual_notes_extends_and_keeps_when_moved_together() {
+        // 手で決めた A [1000,1300) と B [1400,1700) の間が 100。 B を離すと間が延び、A は変わらない。
+        let scene = |a_manual: (i64, u64), b_manual: (i64, u64)| {
+            vec![
+                manual(1000, 1300, a_manual.0, a_manual.1),
+                manual(1400, 1700, b_manual.0, b_manual.1),
+            ]
+        };
+        assert_eq!(
+            run(&scene((1000, 300), (1500, 300)), 3000),
+            vec![(1000, 300, false, false), (1500, 300, false, false)]
+        );
+        // 同じ量 (+50) 動かすと、間は 100 のまま。
+        assert_eq!(
+            run(&scene((1050, 300), (1450, 300)), 3000),
+            vec![(1050, 300, false, false), (1450, 300, false, false)]
+        );
+    }
+
+    #[test]
+    fn manual_next_is_sent_back_when_the_glued_middle_is_at_its_min() {
+        // 例 1 の B [1000,1300)・C [1300,1600)・D [1600,1900)。 B は (1150,300)。 C は最短 100 で
+        // [1450,1550) になり、D の開始は 1550 (希望が 1550 ならそのまま、1549 なら 1550 へ送られる)。
+        let scene = |d_start: i64| {
+            vec![
+                manual(1000, 1300, 1150, 300),
+                auto(1300, 1600),
+                manual(1600, 1900, d_start, 300),
+            ]
+        };
+        assert_eq!(
+            run(&scene(1550), 3000),
+            vec![
+                (1150, 300, false, false),
+                (1450, 100, false, false),
+                (1550, 300, false, false),
+            ]
+        );
+        assert_eq!(
+            run(&scene(1549), 3000),
+            vec![
+                (1150, 300, false, false),
+                (1450, 100, false, false),
+                (1550, 300, true, false),
+            ]
+        );
+    }
+
     /// 曲の頭の間 [0,1300)、手で決めた B [1300,1600)、くっついた C [1600, 1600 + c_len)。
     fn short_scene(c_len: u64, b_manual: (i64, u64)) -> Vec<Out> {
         run(

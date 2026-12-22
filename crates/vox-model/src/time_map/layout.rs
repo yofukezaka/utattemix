@@ -159,6 +159,12 @@ fn quietest_region(
     range: SourceRange,
     quiet_range_db: f32,
 ) -> Option<SourceRange> {
+    // 負か NaN の幅は 0 とみなす (最小の音量のフレームがなくなり、最も静かな所が消えるのを防ぐ)。
+    let quiet_range_db = if quiet_range_db >= 0.0 {
+        quiet_range_db
+    } else {
+        0.0
+    };
     let min = pieces(frames, range)
         .map(|piece| piece.db)
         .min_by(f32::total_cmp)?;
@@ -434,6 +440,27 @@ mod tests {
     }
 
     #[test]
+    fn invalid_quiet_range_is_treated_as_zero() {
+        // 静かさの幅が負か NaN でも、最も静かな所がなくならない (全部 Silence の間の全体が最も静かな所)。
+        let analysis = standard_frames(&[(100, 200), (300, 400)], 500);
+        let notes = [note(1, 100, 200), note(2, 300, 400)];
+        let refs: Vec<&Note> = notes.iter().collect();
+        for quiet_range_db in [-1.0f32, f32::NAN, f32::NEG_INFINITY] {
+            let params = TimeMapParams {
+                quiet_range_db,
+                ..TimeMapParams::default()
+            };
+            let layout = layout_track(&refs, &analysis, 500, &lengths(&params, SAMPLE_RATE));
+            // 音符の直後の部分 [200,205) の後ろ。
+            assert_eq!(
+                layout.gaps[1].quiet,
+                Some(range(205, 300)),
+                "幅 {quiet_range_db}"
+            );
+        }
+    }
+
+    #[test]
     fn joint_zero_still_leaves_one_frame_in_the_quiet_region() {
         // つなぎの長さ 0 でも、全部 Silence の間 100 は G が 1 以上 (最も静かな所が 0 まで縮まない)。
         let analysis = standard_frames(&[(100, 200), (300, 400)], 500);
@@ -609,6 +636,22 @@ mod tests {
                 (1360, 1400, FrameClass::Silence, -60.0),
             ]),
             Some(range(1360, 1400))
+        );
+        // -50.0 ちょうどと -60 も同じ静かさで、長い方。
+        assert_eq!(
+            base(&[
+                (1310, 1340, FrameClass::Silence, -50.0),
+                (1360, 1400, FrameClass::Silence, -60.0),
+            ]),
+            Some(range(1360, 1400))
+        );
+        // -49.9 は -50 とは違う音量で、最小を含まない側になる (長くても選ばれない)。
+        assert_eq!(
+            base(&[
+                (1310, 1340, FrameClass::Silence, -50.0),
+                (1360, 1400, FrameClass::Silence, -49.9),
+            ]),
+            Some(range(1310, 1340))
         );
         // -70 と -55 はどちらも -50 とみなし、長い方。
         assert_eq!(

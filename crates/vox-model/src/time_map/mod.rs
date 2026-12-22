@@ -183,10 +183,19 @@ fn manual_equals_src(note: &Note) -> bool {
     })
 }
 
+/// 音符が元音源時刻の順で、重ならないか (前の音符の終わりが次の音符の開始以下)。 1 つのフレーズの中は
+/// `Phrase::new` が保証するが、フレーズの間は保証されない。
+fn notes_are_in_order(notes: &[&Note]) -> bool {
+    notes
+        .windows(2)
+        .all(|pair| pair[0].src.end <= pair[1].src.start)
+}
+
 /// 時間マップを求める。
 ///
 /// `manual` がどの音符にもない、`frames` が `None`、すべての `manual` が `src` と同じ、のどれかなら
-/// 解析のフレームの値を読まずに恒等の時間マップを返す。
+/// 解析のフレームの値を読まずに恒等の時間マップを返す。 音符が元音源時刻の順でない、または重なる
+/// (フレーズの間で起こりうる壊れた入力) ときも、音を変えず恒等の時間マップを返す。
 pub fn resolve_time_map(input: &TimeMapInput) -> TimeMap {
     let notes: Vec<&Note> = input
         .phrases
@@ -197,7 +206,7 @@ pub fn resolve_time_map(input: &TimeMapInput) -> TimeMap {
     let Some(frames) = input.frames else {
         return TimeMap::identity(&notes, source_len);
     };
-    if notes.iter().all(|note| manual_equals_src(note)) {
+    if notes.iter().all(|note| manual_equals_src(note)) || !notes_are_in_order(&notes) {
         return TimeMap::identity(&notes, source_len);
     }
     let lengths = params::lengths(input.params, input.sample_rate);
@@ -357,6 +366,37 @@ mod tests {
         assert_eq!(map.notes()[0].span, span(2690, 300));
         assert!(map.notes()[0].start_differs);
         assert!(!map.notes()[0].len_differs);
+    }
+
+    #[test]
+    fn identity_when_notes_across_phrases_overlap() {
+        // 2 つのフレーズで、後ろのフレーズの B [1200,1500) が前のフレーズの A [1000,1300) と重なる
+        // (壊れた入力)。 音を変えず、恒等の時間マップを返す。 印は manual との比較で決まる。
+        let frames = standard_frames(&[(1000, 1500)], 3000);
+        let map = resolve_in_phrases(
+            vec![
+                vec![with_manual(note(1, 1000, 1300), 1100, 300)],
+                vec![with_manual(note(2, 1200, 1500), 1200, 400)],
+            ],
+            Some(&frames),
+            3000,
+        );
+        assert_eq!(map.segments(), &[identity_segment(3000)]);
+        assert!(!map.has_time_edit());
+        assert_eq!(map.notes()[0].span, span(1000, 300));
+        assert_eq!(map.notes()[1].span, span(1200, 300));
+        assert!(map.notes()[0].start_differs && !map.notes()[0].len_differs);
+        assert!(!map.notes()[1].start_differs && map.notes()[1].len_differs);
+        // 前の音符の終わりと次の音符の開始が同じ (くっつく) なら重ならない。 解決を通る。
+        let touching = resolve_in_phrases(
+            vec![
+                vec![note(1, 1000, 1300)],
+                vec![with_manual(note(2, 1300, 1600), 1400, 300)],
+            ],
+            Some(&standard_frames(&[(1000, 1600)], 3000)),
+            3000,
+        );
+        assert!(touching.has_time_edit());
     }
 
     #[test]
