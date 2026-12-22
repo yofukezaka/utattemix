@@ -158,6 +158,9 @@
 | 発音の強さ (カラオケ) | `OnsetEnvelope`、`onset_envelope` | カラオケの打楽器と伴奏の鳴り始めを、4 ms 間隔の 0 以上の連続した値で持つ曲線と、それを求める vox-analysis の関数。 フレーム i の時刻 (`OnsetEnvelope::time_of`) は、入力の先頭を 0 秒とする i × 4 ms + 8 ms。 テンポと拍の判定が使い、歌い出しの探索 (f127) も使う。 歌声用の発音検出 (`onset_strength`) は、音符分割のためのもので、音符分割に渡すときは発音の候補でないフレームが 0 になるので、流用しない |
 | テンポの判定 | `analyze_tempo` | モノラルの PCM (カラオケ)・サンプルレート・`AnalysisProgress` を受け取り、`TempoAnalysis` を返す vox-analysis の関数。 キャンセルされたら結果を返さない |
 | テンポの判定の結果 | `TempoAnalysis` | `Detected(TempoSections)` (判定できた) か `Undetectable` (短すぎる、無音、拍の周期が際立たないなどで判定できない。 誤りではない) |
+| キーの判定 | `analyze_key` | モノラルの PCM (カラオケ)・サンプルレート・`AnalysisProgress` を受け取り、`KeyAnalysis` を返す vox-analysis の関数。 キャンセルされたら結果を返さない |
+| キーの判定の結果 | `KeyAnalysis` | `Detected([KeyCandidate; 3])` (判定できた。 相関の高い順の、違う 3 つのキー) か `Undetectable` (短すぎる、無音、音名の偏りがないで判定できない。 誤りではない) |
+| キーの候補 | `KeyCandidate` | 判定したキーの 1 つ。 キー (`key: MusicalKey`) と、型との相関 (`correlation`。 −1 以上 1 以下) の組 |
 | モジュレーションを求める関数 | `modulation` | 音符のフレームの F0 − 中心音高 − ドリフト (セント) を返す vox-analysis の関数。 ドリフトのないフレームは値なし。 モジュレーションは保存しない (表示とテストだけが使う) |
 | フレーズへのまとめ | `group_phrases` | 元音源時刻の順に並べた音符を、前の音符の終わりから次の音符の始まりまでが 100 ms 以上離れた位置で区切って、フレーズの塊の列に組み立てる関数。 vox-model に置く |
 | 短時間フーリエ変換 | `Stft` | 窓をずらしながら FFT をかける vox-dsp の部品 |
