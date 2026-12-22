@@ -742,7 +742,8 @@ impl Playback {
         self.planner.replace_document(&keep);
         self.selection = None;
         // ループ範囲は、ドキュメントとともに消える (ループ再生のオン・オフは変えない)。 エンジンに範囲が残らないよう、
-        // 消す操作を、再生位置を 0 にする `Reset` の前に送る
+        // 消す操作を、再生位置を 0 にする `Reset` の前に送る。 正本が `None` なら、エンジンにも範囲はない (範囲は正本からしか
+        // 作らない) ので送らない。 差し替えで送るメッセージを `Reset` の 1 件に保つため
         if self.loop_range.is_some() {
             self.set_loop_range(None);
         }

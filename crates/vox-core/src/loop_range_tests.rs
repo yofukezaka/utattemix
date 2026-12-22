@@ -560,6 +560,28 @@ fn l11_a_range_set_during_a_reopen_arrives_after_the_reopen() {
 }
 
 #[test]
+fn l11_looping_the_selection_during_a_reopen_moves_to_its_start_after_the_reopen() {
+    let mut rig = song_rig();
+    seek_to(&mut rig, 0.25);
+    rig.session.set_selection(range(1.0, 2.0));
+
+    rig.fake.block_opens();
+    rig.session.set_sample_rate(RateChoice::Fixed(44_100));
+    rig.fake.wait_until_open_blocked();
+    assert!(rig.session.loop_selection());
+    assert_eq!(rig.session.loop_range(), range(1.0, 2.0));
+    rig.fake.release_opens();
+    rig.session.wait_audio_idle();
+    apply(&rig);
+
+    assert_eq!(rig.session.output_rate(), 44_100);
+    assert!(rig.session.is_looping());
+    assert!(!rig.session.is_playing());
+    // 開き直した後に、新しいレートでの範囲の始めへ移る
+    assert_eq!(playhead(&rig), 44_100);
+}
+
+#[test]
 fn l11_a_range_cleared_during_a_reopen_is_cleared_after_the_reopen() {
     let mut rig = playing_in_a_range(48_000);
 
