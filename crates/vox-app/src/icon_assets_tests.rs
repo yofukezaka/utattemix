@@ -242,3 +242,30 @@ fn the_regeneration_document_has_no_local_paths() {
     assert!(!ASSETS_README.contains("Users"), "README mentions Users");
     assert!(!ASSETS_README.contains("/home/"), "README mentions /home/");
 }
+
+#[test]
+fn the_window_icon_is_icon_png() {
+    let options = crate::native_options();
+    assert!(
+        options.viewport.icon.is_some(),
+        "the viewport has no window icon"
+    );
+    let icon = options.viewport.icon.expect("checked above");
+    let expected = from_png_bytes(ICON_PNG).expect("icon.png is a readable PNG");
+    assert_eq!((icon.width, icon.height), (expected.width, expected.height));
+    assert!(!icon.rgba.is_empty(), "the window icon is empty");
+    assert_eq!(icon.rgba, expected.rgba);
+}
+
+#[test]
+fn the_window_title_and_size_are_unchanged() {
+    let viewport = crate::native_options().viewport;
+    assert_eq!(viewport.title.as_deref(), Some(crate::APP_TITLE));
+    // アイコンのほかは、題だけを設定した既定の値のまま (大きさなども変えない)
+    let mut without_icon = viewport;
+    without_icon.icon = None;
+    assert_eq!(
+        without_icon,
+        eframe::egui::ViewportBuilder::default().with_title(crate::APP_TITLE)
+    );
+}
