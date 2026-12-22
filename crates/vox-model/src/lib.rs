@@ -9,6 +9,7 @@ mod pitch_correction;
 mod pitch_marks;
 mod source;
 mod time;
+mod time_map;
 mod track;
 mod view;
 
@@ -25,6 +26,10 @@ pub use pitch_marks::{PitchMarks, PitchMarksHash};
 pub use source::{Source, SourceHash};
 pub use time::{
     Cents, FrameCount, FrameOffset, Seconds, SourceFrame, SourceRange, TrackFrame, TrackTimebase,
+};
+pub use time_map::{
+    ResolvedNote, SegmentKind, TimeMap, TimeMapInput, TimeMapParams, TimeSegment, VowelStretch,
+    resolve_time_map,
 };
 pub use track::{
     OFFSET_LIMIT_SECONDS, PAN_MAX, PAN_MIN, Track, TrackId, TrackRole, VOLUME_DB_MAX,

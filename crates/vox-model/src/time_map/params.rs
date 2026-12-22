@@ -1,0 +1,89 @@
+//! 時間マップの数値の組と、ミリ秒からフレームへの換算。
+
+/// 時間マップの数値の組 (design doc `### 数値`)。 既定値は `Default` に 1 か所だけ置く。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TimeMapParams {
+    /// 出だしの長さ (ミリ秒)。
+    pub onset_ms: u32,
+    /// 残す母音の長さ (ミリ秒)。
+    pub vowel_keep_ms: u32,
+    /// 直前の子音とみなす部分の上限 (ミリ秒)。
+    pub consonant_max_ms: u32,
+    /// 最も静かな所を決める、静かさの幅 (dB)。
+    pub quiet_range_db: f32,
+    /// つなぎの長さ (ミリ秒)。
+    pub joint_ms: u32,
+    /// 伸縮の判定の下限 (この値ちょうどは範囲の中)。
+    pub stretch_min: f64,
+    /// 伸縮の判定の上限 (この値ちょうどは範囲の中)。
+    pub stretch_max: f64,
+}
+
+impl Default for TimeMapParams {
+    fn default() -> TimeMapParams {
+        TimeMapParams {
+            onset_ms: 50,
+            vowel_keep_ms: 50,
+            consonant_max_ms: 50,
+            quiet_range_db: 6.0,
+            joint_ms: 5,
+            stretch_min: 0.5,
+            stretch_max: 2.0,
+        }
+    }
+}
+
+/// `TimeMapParams` のミリ秒の値を、サンプルレートでフレーム数にした値。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Lengths {
+    pub onset: u64,
+    pub vowel_keep: u64,
+    pub consonant_max: u64,
+    pub joint: u64,
+    pub quiet_range_db: f32,
+}
+
+/// ミリ秒をフレーム数にする (`(ms × sample_rate + 500) / 1000`。 四捨五入)。
+// Task 2 の配置の材料から使う。 それまでは本番のコードから呼ばれない。
+#[allow(dead_code)]
+pub(crate) fn lengths(params: &TimeMapParams, sample_rate: u32) -> Lengths {
+    let to_frames = |ms: u32| (u64::from(ms) * u64::from(sample_rate) + 500) / 1000;
+    Lengths {
+        onset: to_frames(params.onset_ms),
+        vowel_keep: to_frames(params.vowel_keep_ms),
+        consonant_max: to_frames(params.consonant_max_ms),
+        joint: to_frames(params.joint_ms),
+        quiet_range_db: params.quiet_range_db,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lengths_round_ms_to_frames() {
+        let params = TimeMapParams::default();
+        let at_48k = lengths(&params, 48000);
+        assert_eq!(at_48k.onset, 2400);
+        assert_eq!(at_48k.vowel_keep, 2400);
+        assert_eq!(at_48k.consonant_max, 2400);
+        assert_eq!(at_48k.joint, 240);
+        assert_eq!(at_48k.quiet_range_db, 6.0);
+        let at_44k = lengths(&params, 44100);
+        assert_eq!(at_44k.joint, 221);
+        assert_eq!(at_44k.onset, 2205);
+    }
+
+    #[test]
+    fn default_params_follow_the_design_values() {
+        let params = TimeMapParams::default();
+        assert_eq!(params.onset_ms, 50);
+        assert_eq!(params.vowel_keep_ms, 50);
+        assert_eq!(params.consonant_max_ms, 50);
+        assert_eq!(params.quiet_range_db, 6.0);
+        assert_eq!(params.joint_ms, 5);
+        assert_eq!(params.stretch_min, 0.5);
+        assert_eq!(params.stretch_max, 2.0);
+    }
+}
