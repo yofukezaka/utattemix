@@ -12,7 +12,7 @@
 
 ### Windows 対応状況と Rust との互換性
 
-- Windows のための crate である。 `x86_64-pc-windows-msvc` で、Windows SDK の `rc.exe` を探して資源をコンパイルし、`cargo:rustc-link-arg` でリンクする。 `rc.exe` は Visual Studio のビルドツールと一緒に入る。 GitHub の CI のランナーで動くかは、PR の CI で確かめる (手元では動いた)。
+- Windows のための crate である。 `x86_64-pc-windows-msvc` で、Windows SDK の `rc.exe` (Visual Studio のビルドツールの C++ の構成で入る) を探して資源をコンパイルし、`cargo:rustc-link-arg` でリンクする。 GitHub の CI のランナーで動くかは、PR の CI で確かめる (手元では動いた)。
 - `rust-version` の指定はなく、この版で使っている Rust 1.100.1 でビルドできた。
 - `build.rs` では `CARGO_CFG_TARGET_OS` が `windows` のときだけ呼ぶ。 Windows 以外では何もしない。
 - 埋め込める欄を、実際に確かめた。 `winresource::WindowsResource` で、アイコンと次の欄を入れられる。

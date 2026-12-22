@@ -5,7 +5,7 @@
 
     python crates/vox-app/assets/make_icons.py
 
-resvg の CLI が PATH にあること (`cargo install resvg`)。 詳しくは README.md を読む。
+resvg の CLI が PATH にあること (`cargo install resvg --version 0.51.0`)。 詳しくは README.md を読む。
 """
 
 import shutil
@@ -52,7 +52,7 @@ def build_ico(pictures: list[tuple[int, bytes]]) -> bytes:
 def main() -> int:
     resvg = shutil.which("resvg")
     if resvg is None:
-        print("resvg was not found on PATH. Install it with `cargo install resvg`.", file=sys.stderr)
+        print("resvg was not found on PATH. Install it with `cargo install resvg --version 0.51.0`.", file=sys.stderr)
         return 1
     with tempfile.TemporaryDirectory() as temp_dir:
         pictures = [

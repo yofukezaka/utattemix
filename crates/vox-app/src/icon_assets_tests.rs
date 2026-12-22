@@ -103,15 +103,37 @@ fn decode_png(bytes: &[u8]) -> Option<Picture> {
     })
 }
 
+const ORANGE: [u8; 3] = [0xFF, 0x9F, 0x45];
+const TEAL: [u8; 3] = [0x4F, 0xD1, 0xC5];
+
+/// 縁の外端 (線の幅の外側の端)。 256 の座標で、四角の辺は 5〜251、角の半径は 55
+/// (四角は x=8・幅 240・rx=52 で、線の幅 6 の半分の 3 だけ外へ出る)
+const OUTER_MIN: f64 = 5.0;
+const OUTER_MAX: f64 = 251.0;
+const OUTER_RADIUS: f64 = 55.0;
+
+/// 画素 (x, y) の四角が、縁の外端の形 (角丸の四角) の外に完全に出ているか。
+/// 角丸の四角は、内側の四角 (外端を半径だけ縮めたもの) から半径以内の点の集まりなので、
+/// 画素の四角と内側の四角の距離が半径より大きければ、完全に外にある
+fn is_fully_outside_outer_edge(x: usize, y: usize, size: usize) -> bool {
+    let scale = 256.0 / size as f64;
+    let (x0, x1) = (x as f64 * scale, (x + 1) as f64 * scale);
+    let (y0, y1) = (y as f64 * scale, (y + 1) as f64 * scale);
+    let (inner_min, inner_max) = (OUTER_MIN + OUTER_RADIUS, OUTER_MAX - OUTER_RADIUS);
+    let dx = (x0 - inner_max).max(inner_min - x1).max(0.0);
+    let dy = (y0 - inner_max).max(inner_min - y1).max(0.0);
+    dx.hypot(dy) > OUTER_RADIUS
+}
+
 fn close_to(pixel: [u8; 4], color: [u8; 3], tolerance: u8) -> bool {
     pixel[3] == 255 && (0..3).all(|channel| pixel[channel].abs_diff(color[channel]) <= tolerance)
 }
 
 /// 色が「近い」とみなす、各チャンネルの差の上限。
-/// 20 の大きさでは、波形の棒の幅が 1.25 画素で、棒の色の画素が 1 つもできない
-/// (いちばん近い画素でも差が 44)。 そのため 20 だけ 48 とし、ほかは 24 とする
-fn color_tolerance(size: usize) -> u8 {
-    if size == 20 { 48 } else { 24 }
+/// 20 の大きさでは、波形の棒の幅が 1.25 画素で、青緑の画素が 1 つもできない
+/// (いちばん近い画素でも差が 44)。 そのため 20 の青緑だけ 48 とし、ほかは 24 とする
+fn color_tolerance(size: usize, color: [u8; 3]) -> u8 {
+    if size == 20 && color == TEAL { 48 } else { 24 }
 }
 
 /// 四隅のアルファが 0 で、橙と青緑の不透明の画素がそれぞれ 1 つ以上あるかを調べ、問題の文を返す
@@ -133,16 +155,26 @@ fn check_picture(label: &str, picture: &Picture) -> Vec<String> {
             problems.push(format!("{label}: {corner} alpha is {alpha}"));
         }
     }
-    let tolerance = color_tolerance(width);
-    let orange = [0xFF, 0x9F, 0x45];
-    let teal = [0x4F, 0xD1, 0xC5];
+    // 縁の外端より完全に外にある画素は、アルファが 0 (線の幅の外側も透明)
+    for y in 0..height {
+        for x in 0..width {
+            if is_fully_outside_outer_edge(x, y, width) {
+                let alpha = picture.pixel(x, y)[3];
+                if alpha != 0 {
+                    problems.push(format!(
+                        "{label}: pixel ({x}, {y}) outside the edge has alpha {alpha}"
+                    ));
+                }
+            }
+        }
+    }
     let mut has_orange = false;
     let mut has_teal = false;
     for y in 0..height {
         for x in 0..width {
             let pixel = picture.pixel(x, y);
-            has_orange |= close_to(pixel, orange, tolerance);
-            has_teal |= close_to(pixel, teal, tolerance);
+            has_orange |= close_to(pixel, ORANGE, color_tolerance(width, ORANGE));
+            has_teal |= close_to(pixel, TEAL, color_tolerance(width, TEAL));
         }
     }
     if !has_orange {
