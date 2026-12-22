@@ -281,6 +281,9 @@
 | 音の流れ | `StreamLayer` (vox-engine) | トラックが出す音の流れ。 補正後 (`Corrected`。 `TrackPlayback::segments`) と、補正前 (`Uncorrected`。 読み込んだ音源のまま。 `TrackPlayback::uncorrected`)。 流れごとに足し方 (`LayerRoute`) が決まり、リサンプルするトラックでは別のリサンプラーを持つ (`ResamplerBank` は、従来の鍵に流れ (`layer`) を加えて引く)。 補正前の流れは `CompareRoute` が `Off` でないときだけ鳴る (`TrackPlayback::has_layer`) |
 | 足し方 | `LayerRoute` (vox-engine。 `mixer.rs`) | ミキサーが、1 つの流れのリサンプルの後の左右の値を、どのチャンネルへ足すかの規則。 トラックの `compare` と流れ (`StreamLayer`) から `LayerRoute::of` が決める。 `Stereo` は左右をそのまま (`Off`・`Overlay` と、`Split` でないすべて)、`Left` は左右の平均を左だけへ (`Split` の補正前)、`Right` は左右の平均を右だけへ (`Split` の補正後)。 `Stereo` は比較の機能の前と同じ足し算 |
 | 書き出し | `export` | 音声ファイルとして出力すること。プロジェクトの保存（`save`）と区別する |
+| ディザ | `Quantizer` (vox-dsp) の `dither` | 16・24 bit の整数にするとき、丸める前に足す、整数 1 つ分を単位とする ±1 の三角分布の乱数 (TPDF)。 ちょうど表せるサンプルには足さない。 固定の種と、ファイルの中のフレーム番号、チャンネルだけから決まる ([ADR 0048](adr/0048-export-mix-dither-wav.md))。 書き出しのジョブと画面はまだない |
+| 下げる量 | `Attenuation` (vox-dsp)、`tenths_db` | 書き出す範囲の絶対値の最大が 1.0 より大きいときに、全体にかけて音量を下げる量。 0.1 dB 単位で、最大を 1.0 以下にする最も小さいもの。 1.0 以下なら下げない (`Attenuation::for_peak` が `None`)。 32 bit float の書き出しでは下げない |
+| ちょうど表せる | (`Quantizer::quantize` の中の判定) | サンプルの値の 2^(N−1) 倍 (N は書き出しの整数のビット深度) がちょうど整数であること。 そのサンプルにはディザを足さない。 整数の範囲の中なら、読み直すと同じ値になる (+1.0 は範囲に収めるので、整数 1 つ分だけ小さくなる) |
 | トランスポート | `Transport` | 再生・一時停止・停止・ループの操作と再生位置の表示 |
 | オーディオ設定 | `AudioSettings` | 出力デバイス、サンプルレート、バッファサイズの設定 |
 | オーディオ出力 | `AudioOutput` | 出力デバイスを抽象化したトレイト |
