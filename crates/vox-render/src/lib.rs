@@ -11,6 +11,7 @@ mod segment;
 mod target;
 #[cfg(test)]
 mod test_fixture;
+mod time_key;
 mod time_plan;
 mod time_render;
 
@@ -23,6 +24,7 @@ pub use target::{
     FrameWindow, pitch_shift_curve, pitch_shift_curve_in, target_pitch_curve,
     target_pitch_curve_in, target_pitch_curve_window,
 };
+pub use time_key::{GapKey, TimeRenderKey};
 pub use time_plan::{
     TimePlanInput, TimePlannedKind, TimePlannedSegment, TimeRenderParams, plan_time_segments,
 };
