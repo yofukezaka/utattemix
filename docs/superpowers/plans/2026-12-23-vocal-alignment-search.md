@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust、vox-model (`Seconds`)。 新しい依存は加えない。
 
-**Spec:** [f127](../specs/2026-12-22-f127-vocal-alignment-search.md)、[design doc](../specs/2026-12-22-phase3-tempo-key-offset-design.md) (`### 判定と探索の数値`)。 測定の記録は [vocal-alignment-search](../../thoughts/2026-12-23-vocal-alignment-search.md) と [vocal-alignment-threshold](../../thoughts/2026-12-22-vocal-alignment-threshold.md)
+**Spec:** [f127](../specs/2026-12-22-f127-vocal-alignment-calc.md)、[design doc](../specs/2026-12-22-phase3-tempo-key-offset-design.md) (`### 判定と探索の数値`)。 測定の記録は [vocal-alignment-search](../../thoughts/2026-12-23-vocal-alignment-search.md) と [vocal-alignment-threshold](../../thoughts/2026-12-22-vocal-alignment-threshold.md)
 
 ## Global Constraints
 
