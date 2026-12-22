@@ -7,7 +7,7 @@
 
 use std::any::Any;
 use std::cell::Cell;
-use std::panic::{Location, PanicHookInfo};
+use std::panic::Location;
 use std::thread::ThreadId;
 use std::time::Duration;
 
@@ -24,11 +24,7 @@ pub struct PanicRecord {
     pub line: u32,
 }
 
-/// フックに渡される情報から、内容と位置を取り出す。
-pub fn panic_record(info: &PanicHookInfo<'_>) -> PanicRecord {
-    record_of(info.payload(), info.location())
-}
-
+/// フックに渡される内容と位置から、記録を作る。
 pub(crate) fn record_of(
     payload: &(dyn Any + Send),
     location: Option<&Location<'_>>,

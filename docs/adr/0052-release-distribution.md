@@ -16,7 +16,7 @@ Phase 3 の完了 (初期リリース) で、実行ファイルを配る。 配�
 
 ### Windows 対応状況と Rust との互換性
 
-- ビルドは `x86_64-pc-windows-msvc` で、`.cargo/config.toml` の `rustflags = ["-C", "target-feature=+crt-static"]` の 1 か所で指定する。 リンクした実行ファイルは、Visual C++ のランタイムと `api-ms-win-crt-*` を読み込まない。 追加の部品を入れていない Windows でも起動できる (要件 4)。
+- ビルドは `x86_64-pc-windows-msvc` で、`.cargo/config.toml` の `rustflags = ["-C", "target-feature=+crt-static"]` の 1 か所で指定する。 リンクした実行ファイルは、Visual C++ のランタイムと `api-ms-win-crt-*` を読み込まない。 追加の部品を入れていない Windows でも起動できる (要件 4)。 環境変数 `RUSTFLAGS` を設定すると、`.cargo/config.toml` の `rustflags` より優先され、この指定が黙って外れる。 配るものを作るときは `RUSTFLAGS` を設定しない。
 - 設計のときに、同じ指定を環境変数 `RUSTFLAGS` で全体に渡し、全クレートのテストを動かして、成功 4245、失敗 0、無視 23 だった。 リサンプラーのビット単位のハッシュも、期待値を変えずに通った。 設定ファイルに置いた形では、この feature の実装で、テスト用のプロファイルとリリースのプロファイルの両方で `cargo test --workspace` が失敗 0 で通り、期待値は変えていない (手元。 GitHub の CI の確認は PR で行う)。
 
 ### メンテナンス状況
@@ -29,7 +29,7 @@ Phase 3 の完了 (初期リリース) で、実行ファイルを配る。 配�
 
 ### 処理速度と音質
 
-- 動的リンクでも、起動のためのコード (`msvcrt.lib`) は静的に入る。 静的リンクで処理速度は下がらない。
+- 動的リンクでも、起動のためのコード (`msvcrt.lib`) は静的に入る。 静的リンクで処理速度が下がるかは、測っていない。 下がる理由は見当たらない。
 - `vox-dsp`・`vox-render`・`vox-analysis` は `sin` や `exp` などを使い、これらは C ランタイムの実装を通るとみられる (確かめていない)。 普段のビルド、テスト、CI にも同じ設定を効かせるのは、配るものとテストしたものを同じにして、テストしていない数学関数で音を作ることを避けるためである。
 
 ### 既存ライブラリとの競合
@@ -76,7 +76,7 @@ Phase 3 の完了 (初期リリース) で、実行ファイルを配る。 配�
 - Visual Studio 2022 Community: [license-terms/vs2022-ga-community](https://visualstudio.microsoft.com/license-terms/vs2022-ga-community/) の文書 (`Visual-Studio-2022-Community-License-EN-3-1.docx`)
 - Visual Studio 2022 Enterprise / Professional: [license-terms/vs2022-ga-proenterprise](https://visualstudio.microsoft.com/license-terms/vs2022-ga-proenterprise/) の文書 (`Visual-Studio-2022-Enterprise-Professional-License-EN-2-1.docx`)
 - Visual Studio 2026 Community: [license-terms/vs2026-ga-community](https://visualstudio.microsoft.com/license-terms/vs2026-ga-community/) の文書 (`Visual_Studio_2026-License-Community_ENU-2-1.docx`。 Last Updated: October 1, 2025)
-- Visual Studio 2026 Enterprise / Professional: [vs2026-ga-pro-enterprise](https://visualstudio.microsoft.com/vs2026-ga-pro-enterprise/) の文書 (`Visual_Studio_2026-License-Enterprise_Professional_ENU-2-1.docx`。 Last Updated: October 1, 2025)
+- Visual Studio 2026 Enterprise / Professional: [license-terms/vs2026-ga-pro-enterprise](https://visualstudio.microsoft.com/license-terms/vs2026-ga-pro-enterprise/) の文書 (`Visual_Studio_2026-License-Enterprise_Professional_ENU-2-1.docx`。 Last Updated: October 1, 2025)
 
 #### 確かめた版
 
