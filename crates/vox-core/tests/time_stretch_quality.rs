@@ -268,6 +268,60 @@ struct Case {
     pitch_ratio: f64,
 }
 
+/// 判定の種類。
+#[derive(Clone, Copy, PartialEq)]
+enum Judge {
+    /// f112 の基準。 包絡の基準の段は移調後の音高で決め、継ぎ目を測る。
+    Plain,
+    /// f159 の基準 (下げた声。 P5 (a)・(b))。 包絡の基準の段は元の音高で決め、音量の差を測る。 倍率で波形が大きくなるので、
+    /// 継ぎ目 (元の信号の 2 階差との比) は測らない。
+    Downshift,
+}
+
+/// 音量の差の基準 (dB)。
+const VOLUME_LIMIT_DB: f64 = 1.5;
+
+fn rms_of(samples: &[f32]) -> f64 {
+    (samples.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>() / samples.len() as f64).sqrt()
+}
+
+/// 下げた声の音量の差 (dB)。 伸縮した部分の出力全体の RMS を、元の区間全体の RMS と比べる。 どちらも、元の音へつなぐ
+/// 移調の比の移り (両端の `RAMP`) を除き、周期の整数倍の長さで測る。
+fn volume_difference_db(source: &Source, joined: &Joined, pitch_ratio: f64) -> f64 {
+    let out_period = source.pitch.period() / pitch_ratio;
+    let available = joined.out_len - 2 * RAMP;
+    let measured = ((available as f64 / out_period).floor() * out_period).round() as usize;
+    assert!(measured > 0, "測る長さがない");
+    let output = &joined.output.samples[RAMP..RAMP + measured];
+    let period = source.pitch.period();
+    let reference = ((source.region_len as f64 / period).floor() * period).round() as usize;
+    20.0 * (rms_of(output) / rms_of(&source.samples[START..START + reference])).log10()
+}
+
+/// 周期の数 (`cycle_count`) が整数に最も近くなる出力の長さ (`approx` 以上、移調後の 2 周期の範囲)。
+fn matching_out_len(approx: usize, pitch_ratio: f64, period: f64) -> usize {
+    let distance = |out_len: usize| {
+        let cycles = cycle_count(out_len, pitch_ratio, period);
+        (cycles - cycles.round()).abs()
+    };
+    let range = (approx..approx + (2.0 * period / pitch_ratio).ceil() as usize).collect::<Vec<_>>();
+    range
+        .into_iter()
+        .min_by(|&a, &b| distance(a).total_cmp(&distance(b)))
+        .expect("探す範囲は空でない")
+}
+
+/// 周期の数の端数が 0.37 に最も近くなる出力の長さ (`approx` 以上、移調後の 2 周期の範囲)。
+fn fraction_out_len(approx: usize, pitch_ratio: f64, period: f64) -> usize {
+    let distance =
+        |out_len: usize| (cycle_count(out_len, pitch_ratio, period).fract() - 0.37).abs();
+    let range = (approx..approx + (2.0 * period / pitch_ratio).ceil() as usize).collect::<Vec<_>>();
+    range
+        .into_iter()
+        .min_by(|&a, &b| distance(a).total_cmp(&distance(b)))
+        .expect("探す範囲は空でない")
+}
+
 /// 伸縮した部分 (`out_len` サンプル) の目標の音高 (出力の時刻 → セント)。 時刻は前の `CONTEXT` を含む。
 /// 出力の時刻 t の音高は、元の位置 `START + t × (元の長さ / 出力の長さ)` の音高 + 入力に渡した比の形 (`ratio_at`。
 /// 移る区間を含む) の移調量。
@@ -281,8 +335,8 @@ fn target_of(case: &Case) -> impl Fn(f64) -> f64 + use<> {
     }
 }
 
-/// 条件 `case` の F0 (`check_f0` のとき)・包絡・2 つの継ぎ目を測る。
-fn check_case(report: &mut Report, case: &Case, check_f0: bool) {
+/// 条件 `case` の F0 (`check_f0` のとき)・包絡を測る。 `Judge::Plain` は 2 つの継ぎ目も、`Judge::Downshift` は音量の差も測る。
+fn check_case(report: &mut Report, case: &Case, check_f0: bool, judge: Judge) {
     let source = source(case.pitch, case.region_len);
     let joined = stretch_joined(&source, case.out_len, case.pitch_ratio, 0.0);
     let label = &case.label;
@@ -313,9 +367,32 @@ fn check_case(report: &mut Report, case: &Case, check_f0: bool) {
         &format!("[{label}] 包絡"),
         after,
         case.pitch.ideal_envelope_rms(shift),
-        envelope_excess_limit(case.pitch.center_hz() * case.pitch_ratio),
+        envelope_limit(case, judge),
     );
-    check_seams(report, &source, &joined, case);
+    match judge {
+        Judge::Plain => check_seams(report, &source, &joined, case),
+        Judge::Downshift => check_volume(report, &source, &joined, case),
+    }
+}
+
+/// 包絡の差の上乗せの基準。 `Plain` は移調後の音高の段、`Downshift` は元の音高の段。
+fn envelope_limit(case: &Case, judge: Judge) -> f64 {
+    let hz = match judge {
+        Judge::Plain => case.pitch.center_hz() * case.pitch_ratio,
+        Judge::Downshift => case.pitch.center_hz(),
+    };
+    envelope_excess_limit(hz)
+}
+
+/// 下げた声の音量の差が、基準 (1.5 dB) 以内であること。
+fn check_volume(report: &mut Report, source: &Source, joined: &Joined, case: &Case) {
+    let difference = volume_difference_db(source, joined, case.pitch_ratio);
+    report.check(
+        &format!("[{}] 音量の差の大きさ", case.label),
+        difference.abs(),
+        VOLUME_LIMIT_DB,
+        "dB",
+    );
 }
 
 /// 移調の比が 1 のとき、伸縮した部分全体の 2 階差の最大が、元の信号の 1.1 倍以下であること (区間の内側の
@@ -417,7 +494,7 @@ fn stretch_only_meets_the_limits() {
                 out_len: (region_len as f64 * ratio) as usize,
                 pitch_ratio: 1.0,
             };
-            check_case(&mut report, &case, true);
+            check_case(&mut report, &case, true, Judge::Plain);
         }
     }
     for ratio in [0.5, 2.0] {
@@ -428,7 +505,7 @@ fn stretch_only_meets_the_limits() {
             out_len: (48_000.0 * ratio) as usize,
             pitch_ratio: 1.0,
         };
-        check_case(&mut report, &case, true);
+        check_case(&mut report, &case, true, Judge::Plain);
     }
     report.finish();
 }
@@ -455,7 +532,7 @@ fn stretch_with_shift_meets_the_limits() {
                 "[{}] 周期の数 {cycles}",
                 case.label
             );
-            check_case(&mut report, &case, true);
+            check_case(&mut report, &case, true, Judge::Plain);
         }
     }
     report.finish();
@@ -496,12 +573,12 @@ fn fraction_meets_the_limits() {
             out_len,
             pitch_ratio,
         };
-        check_fraction(&mut report, &case, period, out_period);
+        check_fraction(&mut report, &case, period, out_period, Judge::Plain);
     }
     report.finish();
 }
 
-fn check_fraction(report: &mut Report, case: &Case, period: f64, out_period: f64) {
+fn check_fraction(report: &mut Report, case: &Case, period: f64, out_period: f64, judge: Judge) {
     let label = &case.label;
     let Pitch::Steady(hz) = case.pitch else {
         unreachable!("S3 は一定の音高だけ")
@@ -594,16 +671,19 @@ fn check_fraction(report: &mut Report, case: &Case, period: f64, out_period: f64
         after,
         case.pitch
             .ideal_envelope_rms(1200.0 * case.pitch_ratio.log2()),
-        envelope_excess_limit(hz * case.pitch_ratio),
+        envelope_limit(case, judge),
     );
-    check_seams(report, &source, &joined, case);
+    match judge {
+        Judge::Plain => check_seams(report, &source, &joined, case),
+        Judge::Downshift => check_volume(report, &source, &joined, case),
+    }
 }
 
 /// 端数 (0.37 周期) の吸収が実際に働いていること。 吸収を外す (補正を常に 0 にする) と、`carry_out` が端数の
 /// 0.37 周期 (200 Hz は 88.8 サンプル、400 Hz は 44.4 サンプル) 近くに残るので、下の条件を満たさない。
 ///
 /// - 長い区間 (1.0 秒): 吸収しきって `carry_out` が 0
-/// - 短い区間 (100 ms): `|carry_out|` が 0.37 周期より小さい。 吸収しきれない (`carry_out` ≠ 0) ときは、
+/// - 短い区間 (100 ms): `|carry_out|` が元の 0.37 周期より小さい。 吸収しきれない (`carry_out` ≠ 0) ときは、
 ///   補正が上限 (8 セント) まで使われている (7.9 セント以上)
 fn check_absorption(
     report: &mut Report,
@@ -621,7 +701,8 @@ fn check_absorption(
         );
         return;
     }
-    let fraction_samples = if hz == 200.0 { 88.8 } else { 44.4 };
+    // 元の 0.37 周期。 `carry_out` は元のマークの半周期に収められるので、移調後の周期ではなく元の周期で測る
+    let fraction_samples = 0.37 * f64::from(RATE) / hz;
     report.check_below(
         &format!("[{label}] 短い区間の carry_out (0.37 周期 {fraction_samples} サンプル未満)"),
         output.carry_out.abs(),
@@ -638,6 +719,199 @@ fn check_absorption(
             "セント (8 − 補正)",
         );
     }
+}
+
+/// P5 (a): 時間と音高を両方変えた音符 (縮める・同じ長さ・伸ばす × 下げる量) で、周期が合う条件の基準を満たす。
+/// F0 の誤差の中央値 5 セント以下 (P1。 目標が 55 Hz 以上のもの)、包絡の差の上乗せ (P3。 基準の段は元の音高で決める)、
+/// 音量の差 1.5 dB 以内 (P4)。 元の音高 100・200・240・400 Hz (220 Hz の境の前後は 200・240 Hz)、下げる量は
+/// 上乗せが一部だけ掛かる −100 セントと、全量になる −300 セントの前後 (−299・−300・−301)、−700・−1100・−1200 セント。 元の長さ 0.5 秒を、0.5・1・2 倍にする
+/// (出力の長さは、周期の数が整数になる近くの値)。
+#[test]
+fn downshift_with_stretch_meets_the_limits_when_cycles_match() {
+    let mut report = Report::default();
+    for hz in [100.0, 200.0, 240.0, 400.0] {
+        for shift in [-100.0_f64, -299.0, -300.0, -301.0, -700.0, -1100.0, -1200.0] {
+            let pitch_ratio = (shift / 1200.0).exp2();
+            for length_ratio in [0.5, 1.0, 2.0] {
+                let region_len = 24_000;
+                let period = f64::from(RATE) / hz;
+                let out_len = matching_out_len(
+                    (region_len as f64 * length_ratio) as usize,
+                    pitch_ratio,
+                    period,
+                );
+                let cycles = cycle_count(out_len, pitch_ratio, period);
+                let case = Case {
+                    label: format!("P5a {hz} Hz {shift:+} 長さ {length_ratio}"),
+                    pitch: Pitch::Steady(hz),
+                    region_len,
+                    out_len,
+                    pitch_ratio,
+                };
+                assert!(
+                    (cycles - cycles.round()).abs() < 0.01,
+                    "[{}] 周期の数 {cycles}",
+                    case.label
+                );
+                check_case(
+                    &mut report,
+                    &case,
+                    hz * pitch_ratio >= 55.0,
+                    Judge::Downshift,
+                );
+            }
+        }
+    }
+    report.finish();
+}
+
+/// P5 (b): ビブラート (220 Hz を中心とする、元の音高の段の境) の下げた声。 周期の数が整数にならない (端数が残る) ので、
+/// F0 の誤差の中央値の基準は当てない。 端数の吸収が音高を最大 8 セント動かすためである (f112 の `### 品質テスト`
+/// と同じ分け方)。 包絡の差の上乗せ・音量の差・周期ごとのずれ (10 セント未満) を測る。
+#[test]
+fn a_vibrato_downshift_with_stretch_meets_the_limits() {
+    let mut report = Report::default();
+    for shift in [-100.0_f64, -300.0, -700.0, -1200.0] {
+        let pitch_ratio = (shift / 1200.0).exp2();
+        for length_ratio in [0.5, 1.0, 2.0] {
+            let case = Case {
+                label: format!("P5b ビブラート {shift:+} 長さ {length_ratio}"),
+                pitch: Pitch::Vibrato,
+                region_len: 24_000,
+                out_len: (24_000.0 * length_ratio) as usize,
+                pitch_ratio,
+            };
+            check_case(&mut report, &case, false, Judge::Downshift);
+            let joined = stretch_joined(
+                &source(case.pitch, case.region_len),
+                case.out_len,
+                pitch_ratio,
+                0.0,
+            );
+            report.check_below(
+                &format!("[{}] cycle_ratios の各周期のずれの最大", case.label),
+                largest_correction_cents(&joined.output),
+                CYCLE_LIMIT_CENTS,
+                "セント",
+            );
+        }
+    }
+    report.finish();
+}
+
+/// ビブラートの下げた声で、端数の吸収の補正の最大 (セント) が最も小さくなる出力の長さ (`approx` から移調後の
+/// 4 周期の範囲を探す) と、そのときの補正の最大。
+fn least_absorbed_out_len(source: &Source, approx: usize, pitch_ratio: f64) -> (usize, f64) {
+    let range = approx..approx + (4.0 * source.pitch.period() / pitch_ratio).ceil() as usize;
+    range
+        .map(|out_len| {
+            let joined = stretch_joined(source, out_len, pitch_ratio, 0.0);
+            (out_len, largest_correction_cents(&joined.output))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .expect("探す範囲は空でない")
+}
+
+/// P5 (b) のビブラートの裏付け: 端数の吸収の補正の最大をほぼ 0 (1 セント未満) にする長さでは、F0 の誤差の中央値が
+/// 5 セント以下になる。 吸収が、`a_vibrato_downshift_with_stretch_meets_the_limits` で F0 の基準を当てない理由であること
+/// の確かめ。 長さは `24000 × 長さの比` から移調後の周期の 4 つ分の範囲で探す。
+///
+/// 吸収があるとき (長さ `24000 × 長さの比`) の補正の最大 (セント) と F0 の誤差の中央値 (セント)、吸収がないとき
+/// (探した長さ) の F0 の誤差の中央値 (セント):
+///
+/// | 移調 | 長さの比 | 補正の最大 | F0 (吸収あり) | 探した長さ | F0 (吸収なし) |
+/// | --- | --- | --- | --- | --- | --- |
+/// | −300 | 0.5 | 8.000 | 9.636 | 12103 | 3.310 |
+/// | −300 | 1 | 2.149 | 2.162 | 24031 | 1.134 |
+/// | −300 | 2 | 4.280 | 3.934 | 48141 | 0.995 |
+/// | −700 | 0.5 | 8.000 | 6.949 | 12151 | 4.502 |
+/// | −700 | 1 | 5.881 | 6.481 | 24225 | 1.866 |
+/// | −700 | 2 | 2.799 | 2.643 | 48080 | 1.168 |
+/// | −1200 | 0.5 | 7.971 | 9.715 | 12073 | 3.803 |
+/// | −1200 | 1 | 8.000 | 9.050 | 24287 | 3.421 |
+/// | −1200 | 2 | 6.003 | 5.811 | 48275 | 1.406 |
+///
+/// 補正の上限は 8 セントだが、F0 の誤差の中央値が 9.7 セントになるのは、吸収がなくても残る誤差 (上の表で 1〜4.5 セント。
+/// ビブラートを `Pyin` で測る誤差と、整数の位置に置く丸めの揺れ) に、吸収の偏り (最大 8 セント) が重なるため。
+///
+/// 浅い下げ方の −100 セントも、同じ基準で確かめる (上の表の外)。 吸収があるときの補正の最大は長さの比 0.5・1・2 の順に 8.000・5.037・1.964 セント、
+/// 吸収がないときの F0 の誤差の中央値は、探した長さ 12147・24160・48175 で 3.579・1.171・1.288 セント。
+#[test]
+fn a_vibrato_downshift_without_absorption_meets_the_f0_limit() {
+    let mut report = Report::default();
+    for shift in [-100.0_f64, -300.0, -700.0, -1200.0] {
+        let pitch_ratio = (shift / 1200.0).exp2();
+        for length_ratio in [0.5, 1.0, 2.0] {
+            let source = source(Pitch::Vibrato, 24_000);
+            let approx = (24_000.0 * length_ratio) as usize;
+            let (out_len, correction) = least_absorbed_out_len(&source, approx, pitch_ratio);
+            let case = Case {
+                label: format!("P5b ビブラート 吸収なし {shift:+} 長さ {length_ratio}"),
+                pitch: Pitch::Vibrato,
+                region_len: 24_000,
+                out_len,
+                pitch_ratio,
+            };
+            report.check_below(
+                &format!("[{}] 補正の最大 (長さ {out_len})", case.label),
+                correction,
+                1.0,
+                "セント",
+            );
+            let joined = stretch_joined(&source, out_len, pitch_ratio, 0.0);
+            let frames = judged_frames(joined.samples.len(), CONTEXT, CONTEXT + out_len);
+            report.check(
+                &format!("[{}] F0 の誤差の中央値", case.label),
+                f0_error_median(&joined.samples, &target_of(&case), &frames),
+                F0_LIMIT,
+                "セント",
+            );
+        }
+    }
+    report.finish();
+}
+
+/// P5 (b): 時間と音高を両方変えた音符で、端数が残る条件 (周期の数が整数 + 0.37) の基準を満たす。 包絡の差の上乗せ
+/// (基準の段は元の音高で決める) と音量の差 1.5 dB 以内、どの周期の端数の吸収によるずれも 10 セント未満
+/// (`cycle_ratios` と、出力の自己相関の独立の測定)。 F0 の誤差の中央値の基準は当てない。 元の音高 200・240・400 Hz、
+/// 下げる量 −100・−300・−700・−1200 セント、長い区間 1.0 秒 (ほぼ同じ長さと縮める長さ 0.875 倍。 0.5 倍は 200 Hz の −700・−1200 セントと 240 Hz の −1200 セント、0.75 倍は 200 Hz の −1200 セントで、端数を吸収しきれない) と短い区間 100 ms。
+#[test]
+fn downshift_with_stretch_meets_the_limits_when_a_fraction_remains() {
+    let mut report = Report::default();
+    for hz in [200.0, 240.0, 400.0] {
+        for shift in [-100.0_f64, -300.0, -700.0, -1200.0] {
+            let pitch_ratio = (shift / 1200.0).exp2();
+            let period = f64::from(RATE) / hz;
+            // 長い区間 (伸ばす・縮める) と短い区間 (伸ばす)
+            for (region_len, approx) in [
+                (48_000_usize, 48_000_usize),
+                (48_000, 42_000),
+                (4_800, 9_600),
+            ] {
+                let out_len = fraction_out_len(approx, pitch_ratio, period);
+                let fraction = cycle_count(out_len, pitch_ratio, period).fract();
+                assert!(
+                    (fraction - 0.37).abs() < 0.02,
+                    "出力 {out_len} の周期の端数 {fraction}"
+                );
+                let case = Case {
+                    label: format!("P5b {hz} Hz 元 {region_len} 出力 {out_len} {shift:+}"),
+                    pitch: Pitch::Steady(hz),
+                    region_len,
+                    out_len,
+                    pitch_ratio,
+                };
+                check_fraction(
+                    &mut report,
+                    &case,
+                    period,
+                    period / pitch_ratio,
+                    Judge::Downshift,
+                );
+            }
+        }
+    }
+    report.finish();
 }
 
 /// S5: 前の元の信号を `carry_in = 60` サンプル後ろへずらして続けた信号の後ろに、`carry_in = 60` で伸縮した部分を

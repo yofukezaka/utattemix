@@ -270,7 +270,7 @@ impl DecodeSink for Collector {
 }
 
 /// 入力のファイルをデコードして、インターリーブの PCM と形式を返す。
-fn read_input(path: &Path) -> Result<(Vec<f32>, AudioFormat), String> {
+pub(crate) fn read_input(path: &Path) -> Result<(Vec<f32>, AudioFormat), String> {
     let file = File::open(path).map_err(|error| format!("入力を読めません: {error}"))?;
     let len = file
         .metadata()
@@ -295,7 +295,7 @@ fn read_input(path: &Path) -> Result<(Vec<f32>, AudioFormat), String> {
 }
 
 /// 移調量の引数を解く。 -1200 以上 1200 以下の整数だけを受け付ける。
-fn parse_shift(text: &str) -> Result<i32, String> {
+pub(crate) fn parse_shift(text: &str) -> Result<i32, String> {
     let invalid = || format!("移調量は -1200 以上 1200 以下の整数で指定してください: {text}");
     let value: i32 = text.parse().map_err(|_| invalid())?;
     if (-SHIFT_LIMIT_CENTS..=SHIFT_LIMIT_CENTS).contains(&value) {

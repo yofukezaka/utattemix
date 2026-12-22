@@ -11,7 +11,7 @@ use vox_model::{
 use crate::gap_render::{GapRenderInput, render_gap};
 use crate::renderer::{
     PhraseRenderInput, blend, frame_index, frames_in_ms, mute_coefficient, muted_ranges,
-    render_psola, shift_at, voiced_runs,
+    render_psola, run_tail_extension, shift_at, voiced_runs,
 };
 use crate::time_plan::{joint_frames, source_to_output};
 use crate::{SourceSamples, TimeRenderParams, pitch_shift_curve_in};
@@ -82,6 +82,12 @@ impl TimeVoiceRenderer for PsolaTimeRenderer {
 ///   写した音を出力に置いた後、有声の区間 (連続した `Voiced` のフレーム) の中で、音高の変化量が 0 でない所と、
 ///   伸縮する所だけを、`psola_stretch` で作り直して置き換える。 音高の変化量が 0 で伸縮もない部分は、元のサンプルを
 ///   ずらして写したままで、ビット単位で同じになる。
+///
+/// **声の区間の終わりの信号**: `psola_stretch` に渡す元の信号は、有声の区間の中の音だけでなく、区間の終わりから最後のマークの
+/// 間隔 (最後の 2 つのマークの差) の分だけ外まで延ばしたものにする (`run_tail_extension`。 `PsolaRenderer` と同じ長さ。
+/// 音源の終わりより先は 0。 マークが 2 つ未満なら延ばさない。 マークは足さない)。 区間の中の音だけを渡すと、最後のマークの
+/// 切り出しの右半分が区間の終わりで途中で切れて値が跳ぶため。 出力に書く範囲と、作り直した部分の端の 5 ms のつなぎは、
+/// 延ばす前の区間で決める。
 ///
 /// 目標の音高の変化量は、フレーズごとに `pitch_shift_curve_in(フレーズ, フレーム, 目標の範囲)` で求め (今の候補の範囲で
 /// 求めるので、のりしろを止めても変わらない)、出力のサンプルに当たる元音源の位置の値を使う。
@@ -309,7 +315,8 @@ struct RunContext {
     shifts: Vec<f64>,
     /// 区間の中のピッチマーク (区間の始まりからの相対)。
     marks: Vec<usize>,
-    /// チャンネルごとの区間の信号。
+    /// チャンネルごとの区間の信号。 区間の終わりから最後のマークの間隔の分だけ外まで延ばした部分を含む
+    /// (`run_tail_extension`。 長さは `span_start..` から区間の終わり + 延ばす長さまで。 音源の終わりより先は 0)。
     signals: Vec<Vec<f32>>,
     /// 区間の始まりの元音源の位置。
     span_start: usize,
@@ -518,6 +525,13 @@ impl Block<'_> {
         let all_marks = self.input.pitch_marks.marks();
         let mark_low = all_marks.partition_point(|mark| frame_index(mark.0) < span_start);
         let mark_high = all_marks.partition_point(|mark| frame_index(mark.0) < span_end);
+        let marks: Vec<usize> = all_marks[mark_low..mark_high]
+            .iter()
+            .map(|mark| frame_index(mark.0) - span_start)
+            .collect();
+        // PSOLA に渡す元の信号は、区間の終わりから最後のマークの間隔の分だけ外まで延ばす (音源の終わりより先は 0)。
+        // 出力に書く範囲と、作り直した部分の端の 5 ms のつなぎは変わらない。
+        let signal_end = span_end + run_tail_extension(&marks);
         let context = RunContext {
             low,
             high,
@@ -528,14 +542,17 @@ impl Block<'_> {
                 && stretch.first + high == self.out_len
                 && positions[high - 1] + 1.0 < span_end as f64,
             shifts,
-            marks: all_marks[mark_low..mark_high]
-                .iter()
-                .map(|mark| frame_index(mark.0) - span_start)
-                .collect(),
+            marks,
             signals: (0..self.channels)
                 .map(|channel| {
-                    (span_start..span_end)
-                        .map(|frame| self.interleaved[frame * self.channels + channel])
+                    (span_start..signal_end)
+                        .map(|frame| {
+                            if frame < self.source_frames {
+                                self.interleaved[frame * self.channels + channel]
+                            } else {
+                                0.0
+                            }
+                        })
                         .collect()
                 })
                 .collect(),
