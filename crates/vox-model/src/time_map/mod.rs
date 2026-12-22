@@ -9,10 +9,9 @@ use crate::{
     SourceRange, TrackFrame,
 };
 
-// Task 3 の開始位置と長さの解決から使う。 それまでは本番のコードから呼ばれない。
-#[allow(dead_code)]
 mod layout;
 mod params;
+mod resolve;
 
 #[cfg(test)]
 mod fixture;
@@ -111,9 +110,9 @@ impl TimeMap {
         })
     }
 
-    /// 恒等の時間マップ。 `notes` は元音源時刻の範囲を [0, N) で切った位置にそのまま置く。
-    fn identity(notes: &[&Note], source_len: u64) -> TimeMap {
-        let segments = if source_len == 0 {
+    /// 恒等の区分の列 ([0, N) を 1:1 で写す 1 区分。 N が 0 なら空)。
+    fn identity_segments(source_len: u64) -> Vec<TimeSegment> {
+        if source_len == 0 {
             Vec::new()
         } else {
             vec![TimeSegment {
@@ -129,7 +128,12 @@ impl TimeMap {
                     shift: FrameOffset(0),
                 },
             }]
-        };
+        }
+    }
+
+    /// 恒等の時間マップ。 `notes` は元音源時刻の範囲を [0, N) で切った位置にそのまま置く。
+    fn identity(notes: &[&Note], source_len: u64) -> TimeMap {
+        let segments = TimeMap::identity_segments(source_len);
         let notes = notes
             .iter()
             .map(|note| {
@@ -187,13 +191,34 @@ pub fn resolve_time_map(input: &TimeMapInput) -> TimeMap {
         .flat_map(|phrase| phrase.notes().iter())
         .collect();
     let source_len = input.source_len.0;
-    let is_identity = input.frames.is_none() || notes.iter().all(|note| manual_equals_src(note));
-    if is_identity {
+    let Some(frames) = input.frames else {
+        return TimeMap::identity(&notes, source_len);
+    };
+    if notes.iter().all(|note| manual_equals_src(note)) {
         return TimeMap::identity(&notes, source_len);
     }
-    // Task 3・4 で置き換える。 配置の材料 (Task 2)、開始位置と長さの解決 (Task 3)、区分の列 (Task 4) が
-    // できるまでの仮の分岐で、恒等を返す。 完成した実装ではない。
-    TimeMap::identity(&notes, source_len)
+    let lengths = params::lengths(input.params, input.sample_rate);
+    let layout = layout::layout_track(&notes, frames, source_len, &lengths);
+    let placements = resolve::resolve_placements(&notes, &layout, source_len);
+    let resolved = notes
+        .iter()
+        .zip(&placements)
+        .map(|(note, placement)| ResolvedNote {
+            id: note.id,
+            span: OutputSpan {
+                start: TrackFrame(i64::try_from(placement.start).unwrap_or(i64::MAX)),
+                len: FrameCount(placement.len),
+            },
+            start_differs: placement.start_differs(note),
+            len_differs: placement.len_differs(note),
+            stretch: None,
+        })
+        .collect();
+    // 区分の列と伸縮比は Task 4 で求める。 それまでは恒等の区分のままで、完成した実装ではない。
+    TimeMap {
+        segments: TimeMap::identity_segments(source_len),
+        notes: resolved,
+    }
 }
 
 #[cfg(test)]
@@ -284,6 +309,42 @@ mod tests {
                 .iter()
                 .all(|n| !n.start_differs && !n.len_differs)
         );
+    }
+
+    #[test]
+    fn resolved_notes_carry_the_resolved_span_and_flags() {
+        // A・B・C がくっつき、B (手で決めた音符) を後ろへ 100 動かす。
+        let frames = standard_frames(&[(1000, 1300), (1300, 1600), (1600, 1900)], 3000);
+        let map = resolve(
+            vec![
+                note(1, 1000, 1300),
+                with_manual(note(2, 1300, 1600), 1400, 300),
+                note(3, 1600, 1900),
+            ],
+            Some(&frames),
+            3000,
+        );
+        let spans: Vec<OutputSpan> = map.notes().iter().map(|n| n.span).collect();
+        assert_eq!(
+            spans,
+            vec![span(1000, 400), span(1400, 300), span(1700, 200)]
+        );
+        assert!(
+            map.notes()
+                .iter()
+                .all(|n| !n.start_differs && !n.len_differs)
+        );
+        assert_eq!(map.note(NoteId(2)).map(|n| n.span), Some(span(1400, 300)));
+        // 限界で止まると、手で決めた音符の印が真になる。 B を 2691 へ動かすと 2690 で止まる。
+        let frames = standard_frames(&[(1600, 1900)], 3000);
+        let map = resolve(
+            vec![with_manual(note(1, 1600, 1900), 2691, 300)],
+            Some(&frames),
+            3000,
+        );
+        assert_eq!(map.notes()[0].span, span(2690, 300));
+        assert!(map.notes()[0].start_differs);
+        assert!(!map.notes()[0].len_differs);
     }
 
     #[test]

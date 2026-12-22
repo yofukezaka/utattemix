@@ -44,8 +44,6 @@ pub(crate) struct Lengths {
 }
 
 /// ミリ秒をフレーム数にする (`(ms × sample_rate + 500) / 1000`。 四捨五入)。
-// Task 3 の開始位置と長さの解決 (`resolve_time_map`) から使う。 それまでは本番のコードから呼ばれない。
-#[allow(dead_code)]
 pub(crate) fn lengths(params: &TimeMapParams, sample_rate: u32) -> Lengths {
     let to_frames = |ms: u32| (u64::from(ms) * u64::from(sample_rate) + 500) / 1000;
     Lengths {
