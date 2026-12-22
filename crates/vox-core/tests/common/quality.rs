@@ -206,6 +206,9 @@ pub fn envelope_excess_limit(center_hz: f64) -> f64 {
 
 pub const F0_LIMIT: f64 = 5.0;
 
+/// 継ぎ目の指標の基準 (元の信号の 2 階差の最大に対する倍率)。
+pub const SEAM_LIMIT: f64 = 1.1;
+
 /// 失敗を集めておいて最後にまとめて落とす (移調量ごとの実測値を 1 回の実行で見るため)。
 #[derive(Default)]
 pub struct Report {
@@ -259,4 +262,62 @@ pub fn judged_frames(total: usize, start: usize, end: usize) -> Vec<usize> {
     (0..total / HOP)
         .filter(|i| (start + EDGE..=end - EDGE).contains(&(i * HOP)))
         .collect()
+}
+
+/// 値の最大。 NaN が 1 つでもあれば NaN (`f64::max` は NaN を無視するので、判定が黙って通るのを防ぐ)。
+pub fn largest_of(values: impl Iterator<Item = f64>) -> f64 {
+    values.fold(0.0_f64, |largest, value| {
+        if largest.is_nan() || value.is_nan() {
+            f64::NAN
+        } else {
+            largest.max(value)
+        }
+    })
+}
+
+/// 2 階差の絶対値の最大。 NaN があれば NaN。
+pub fn largest_second_difference(samples: &[f32]) -> f32 {
+    largest_of(
+        samples
+            .windows(3)
+            .map(|w| f64::from((w[2] - 2.0 * w[1] + w[0]).abs())),
+    ) as f32
+}
+
+/// 継ぎ目 `seam` の前後 `half_width` サンプルの 2 階差の絶対値の最大が、元の信号の何倍か。
+pub fn seam_ratio(samples: &[f32], seam: usize, half_width: usize, original: f32) -> f64 {
+    let peak = largest_second_difference(&samples[seam - half_width..seam + half_width]);
+    f64::from(peak) / f64::from(original)
+}
+
+/// `samples[start..]` の `nominal` サンプル付近の周期 (サンプル。 小数)。 長さ `window` の窓の正規化自己相関の
+/// ピークを、放物線で補間して求める。
+pub fn measured_period(samples: &[f32], start: usize, nominal: f64, window: usize) -> f64 {
+    let correlation = |lag: usize| -> f64 {
+        let (mut cross, mut left, mut right) = (0.0_f64, 0.0_f64, 0.0_f64);
+        for n in start..start + window {
+            let (a, b) = (f64::from(samples[n]), f64::from(samples[n + lag]));
+            cross += a * b;
+            left += a * a;
+            right += b * b;
+        }
+        cross / (left * right).sqrt().max(1e-12)
+    };
+    let low = (nominal * 0.8).floor() as usize;
+    let high = (nominal * 1.2).ceil() as usize;
+    let best = (low..=high)
+        .max_by(|&a, &b| correlation(a).total_cmp(&correlation(b)))
+        .expect("探す範囲は空でない");
+    let (before, peak, after) = (
+        correlation(best - 1),
+        correlation(best),
+        correlation(best + 1),
+    );
+    let curvature = before - 2.0 * peak + after;
+    let offset = if curvature < 0.0 {
+        0.5 * (before - after) / curvature
+    } else {
+        0.0
+    };
+    best as f64 + offset
 }

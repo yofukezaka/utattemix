@@ -119,9 +119,34 @@ pub fn phrase_render_range(
     }
 }
 
+/// すべてのフレーズの `phrase_render_range` を、順に返す。 `phrase_render_range` を 1 つずつ求めるより速い。
+/// 時間を変える計画が、各フレーズの目標の範囲 (今の候補の範囲) を得るのに使う。
+pub(crate) fn candidate_ranges(
+    phrases: &[Arc<Phrase>],
+    source_frames: FrameCount,
+    sample_rate: u32,
+) -> Vec<SourceRange> {
+    // `render_ranges` と同じく、音を作り直す編集値を持ち範囲が空でないフレーズの終わりだけを引き継ぐ
+    let mut cursor = 0u64;
+    phrases
+        .iter()
+        .enumerate()
+        .map(|(index, phrase)| {
+            let (start, end) = candidate_range(phrases, index, source_frames, sample_rate, cursor);
+            if start >= end {
+                return span(start, start);
+            }
+            if phrase.notes().iter().any(Note::has_render_edit) {
+                cursor = end;
+            }
+            span(start, end)
+        })
+        .collect()
+}
+
 /// `phrases[index]` の範囲 `(start, end)` (のりしろを含む)。 `cursor` はそれまでの計画の終わりで、
 /// 範囲の始まりはこれ以上に保つ。 範囲が空 (`start >= end`) のこともある。
-fn candidate_range(
+pub(crate) fn candidate_range(
     phrases: &[Arc<Phrase>],
     index: usize,
     source_frames: FrameCount,
@@ -727,6 +752,43 @@ mod tests {
                 .collect();
             assert_eq!(ranges, planned, "{phrases:?}");
         }
+    }
+
+    #[test]
+    fn candidate_ranges_match_phrase_render_range_for_every_phrase() {
+        // 編集していないフレーズ、範囲が空のフレーズ、重なったフレーズ (前の範囲の終わりで始まりが保たれる) を含む
+        let cases: Vec<Vec<Arc<Phrase>>> = vec![
+            vec![
+                phrase(vec![edited(100_000, 110_000)]),
+                phrase(vec![note(111_000, 120_000)]),
+                phrase(vec![edited(121_000, 130_000)]),
+                phrase(vec![edited(TOTAL + 1_000, TOTAL + 2_000)]),
+            ],
+            vec![
+                phrase(vec![edited(100_000, 110_000)]),
+                phrase(vec![edited(105_000, 120_000)]),
+            ],
+        ];
+        for phrases in cases {
+            let ranges = candidate_ranges(&phrases, FrameCount(TOTAL), RATE);
+            assert_eq!(ranges.len(), phrases.len());
+            for (index, range) in ranges.iter().enumerate() {
+                assert_eq!(
+                    *range,
+                    phrase_render_range(&phrases, index, FrameCount(TOTAL), RATE),
+                    "phrase {index}"
+                );
+            }
+        }
+        // 重なったフレーズの 2 つ目は、前の範囲の終わり (110_000) から始まる
+        let overlapping = [
+            phrase(vec![edited(100_000, 110_000)]),
+            phrase(vec![edited(105_000, 120_000)]),
+        ];
+        assert_eq!(
+            candidate_ranges(&overlapping, FrameCount(TOTAL), RATE)[1],
+            range(110_000, 120_960)
+        );
     }
 
     #[test]

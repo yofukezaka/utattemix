@@ -22,8 +22,9 @@ use vox_testkit::{formant_voice, harmonic};
 mod common;
 
 use common::quality::{
-    F0_LIMIT, RATE, Report, cents_of, envelope_excess_limit, envelope_rms, f0_error_median, hz_of,
-    ideal_envelope_rms, judged_frames,
+    F0_LIMIT, RATE, Report, SEAM_LIMIT, cents_of, envelope_excess_limit, envelope_rms,
+    f0_error_median, hz_of, ideal_envelope_rms, judged_frames, largest_of,
+    largest_second_difference, measured_period, seam_ratio,
 };
 
 /// 伸縮した部分の前後につなぐ元の信号の長さ (100 ms)。
@@ -35,8 +36,6 @@ const FADE: usize = 240;
 const START: usize = CONTEXT + 960;
 /// 元の区間の後ろの余白。 `carry_out` (半周期以内) だけ後ろへずらした信号を `CONTEXT` 読むために足りる長さ。
 const TAIL_SPARE: usize = 960;
-/// 継ぎ目の指標の基準 (元の信号の 2 階差の最大に対する倍率)。
-const SEAM_LIMIT: f64 = 1.1;
 /// 各周期の端数のずれの基準 (セント。 未満)。
 const CYCLE_LIMIT_CENTS: f64 = 10.0;
 /// 移調の比が 1 から目標へ移る (戻る) 長さ (40 ms。 50 ms 以下で、200 Hz の周期 240 の整数倍)。 製品では、移調した声が移調していない元のサンプルへ直接
@@ -181,26 +180,6 @@ fn crossing_marks(length: usize, pitch_cents: impl Fn(usize) -> f64) -> Vec<usiz
     marks
 }
 
-/// 値の最大。 NaN が 1 つでもあれば NaN (`f64::max` は NaN を無視するので、判定が黙って通るのを防ぐ)。
-fn largest_of(values: impl Iterator<Item = f64>) -> f64 {
-    values.fold(0.0_f64, |largest, value| {
-        if largest.is_nan() || value.is_nan() {
-            f64::NAN
-        } else {
-            largest.max(value)
-        }
-    })
-}
-
-/// 2 階差の絶対値の最大。 NaN があれば NaN。
-fn largest_second_difference(samples: &[f32]) -> f32 {
-    largest_of(
-        samples
-            .windows(3)
-            .map(|w| f64::from((w[2] - 2.0 * w[1] + w[0]).abs())),
-    ) as f32
-}
-
 /// `psola_stretch` の出力のサンプルと `cycle_ratios`、`carry_out` がすべて有限であること。
 fn assert_finite(label: &str, output: &StretchOutput) {
     assert!(
@@ -278,12 +257,6 @@ fn stretch_joined(source: &Source, out_len: usize, target_ratio: f64, carry_in: 
         out_len,
         output,
     }
-}
-
-/// 継ぎ目 `seam` の前後 `half_width` サンプルの 2 階差の絶対値の最大が、元の信号の何倍か。
-fn seam_ratio(samples: &[f32], seam: usize, half_width: usize, original: f32) -> f64 {
-    let peak = largest_second_difference(&samples[seam - half_width..seam + half_width]);
-    f64::from(peak) / f64::from(original)
 }
 
 /// 条件 1 つ。
@@ -427,38 +400,6 @@ fn the_maximum_measurements_propagate_nan() {
     assert_eq!(largest_of([1.0, 3.0, 0.5].into_iter()), 3.0);
     assert!(largest_second_difference(&[0.0, 0.1, f32::NAN, 0.2, 0.3]).is_nan());
     assert!((largest_second_difference(&[0.0, 0.5, 0.0]) - 1.0).abs() < 1e-6);
-}
-
-/// `samples[start..]` の `nominal` サンプル付近の周期 (サンプル。 小数)。 長さ `window` の窓の正規化自己相関の
-/// ピークを、放物線で補間して求める。
-fn measured_period(samples: &[f32], start: usize, nominal: f64, window: usize) -> f64 {
-    let correlation = |lag: usize| -> f64 {
-        let (mut cross, mut left, mut right) = (0.0_f64, 0.0_f64, 0.0_f64);
-        for n in start..start + window {
-            let (a, b) = (f64::from(samples[n]), f64::from(samples[n + lag]));
-            cross += a * b;
-            left += a * a;
-            right += b * b;
-        }
-        cross / (left * right).sqrt().max(1e-12)
-    };
-    let low = (nominal * 0.8).floor() as usize;
-    let high = (nominal * 1.2).ceil() as usize;
-    let best = (low..=high)
-        .max_by(|&a, &b| correlation(a).total_cmp(&correlation(b)))
-        .expect("探す範囲は空でない");
-    let (before, peak, after) = (
-        correlation(best - 1),
-        correlation(best),
-        correlation(best + 1),
-    );
-    let curvature = before - 2.0 * peak + after;
-    let offset = if curvature < 0.0 {
-        0.5 * (before - after) / curvature
-    } else {
-        0.0
-    };
-    best as f64 + offset
 }
 
 /// S1: 一定の音高 (100・200・400 Hz) の 1.0 秒 (周期の整数倍) を比 0.5・1.0・2.0、100 ms を比 2.0 で伸縮し、
