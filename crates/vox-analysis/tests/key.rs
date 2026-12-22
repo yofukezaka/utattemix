@@ -256,13 +256,29 @@ fn long_silence_around_a_song_does_not_change_the_candidates() {
     assert_eq!(keys(&padded), keys(&pcm));
 }
 
-/// 一定の値だけの 20 秒は、判定できない (12 kHz への変換の丸めの雑音からキーを決めない)。
+/// 一定の値だけの音は、長さによらず判定できない (窓の漏れ、12 kHz への変換の丸めの雑音、曲の端の
+/// 直流の段差からキーを決めない)。
 fn assert_constant_values_are_undetectable(sample_rate: u32) {
+    // 12 kHz のサンプル数で 1088 ずつ違う 10〜13 秒の 32 通り (フレームの間隔 2048 で割った余りが
+    // 64 ずつ違う) と、20 秒
+    let lengths: Vec<usize> = (0..32)
+        .map(|step| 120_000 + step * 1088)
+        .chain([240_000])
+        .collect();
+    let mut detected = Vec::new();
     for value in [0.001, 0.1] {
-        let pcm = vec![value; 20 * sample_rate as usize];
-        let result = analyze_key(&pcm, sample_rate, &RecordingProgress::new());
-        assert_eq!(result, Some(KeyAnalysis::Undetectable), "一定の値 {value}");
+        for &length in &lengths {
+            let pcm = vec![value; length * sample_rate as usize / 12_000];
+            let result = analyze_key(&pcm, sample_rate, &RecordingProgress::new());
+            if result != Some(KeyAnalysis::Undetectable) {
+                detected.push((value, length));
+            }
+        }
     }
+    assert!(
+        detected.is_empty(),
+        "判定できた (値、12 kHz の長さ): {detected:?}"
+    );
 }
 
 #[test]

@@ -100,9 +100,23 @@ struct Frame {
     classes: [f64; 12],
 }
 
-/// 12 kHz の PCM の全フレームの値を求める。 キャンセルなら `None`。 進捗は 0.0 から 1.0 を報告する。
+/// 長さ `length` の信号で、窓が信号に収まるフレームの番号。 はみ出すフレームは、0 で埋めた境目の段差
+/// (直流のずれがある音) が山になるので、数えない。
+fn whole_window_frames(length: usize) -> Range<usize> {
+    // フレーム `f` の窓は、中央の `f × KEY_HOP_SAMPLES` から前後 `half` サンプル
+    let half = KEY_WINDOW_SAMPLES / 2;
+    let first = half.div_ceil(KEY_HOP_SAMPLES);
+    let end = length
+        .checked_sub(half)
+        .map_or(0, |last_center| last_center / KEY_HOP_SAMPLES + 1);
+    first..end.max(first)
+}
+
+/// 12 kHz の PCM の、窓が信号に収まる全フレームの値を求める。 キャンセルなら `None`。 進捗は 0.0 から
+/// 1.0 を報告する。
 fn spectrum_frames(pcm_12k: &[f32], progress: &dyn AnalysisProgress) -> Option<Vec<Frame>> {
-    let count = Stft::new(KEY_WINDOW_SAMPLES, KEY_HOP_SAMPLES).frame_count(pcm_12k.len());
+    let numbers = whole_window_frames(pcm_12k.len());
+    let count = numbers.len();
     let mut frames = vec![Frame::default(); count];
     // フレームごとの写像だけを並列にする。
     for (chunk, slots) in frames.chunks_mut(CHUNK_FRAMES).enumerate() {
@@ -113,7 +127,9 @@ fn spectrum_frames(pcm_12k: &[f32], progress: &dyn AnalysisProgress) -> Option<V
         slots
             .par_chunks_mut(TASK_FRAMES)
             .enumerate()
-            .for_each(|(task, out)| frame_block(pcm_12k, start + task * TASK_FRAMES, out));
+            .for_each(|(task, out)| {
+                frame_block(pcm_12k, numbers.start + start + task * TASK_FRAMES, out);
+            });
         progress.report((start + slots.len()) as f64 / count as f64);
     }
     // 最後の区切りの計算の間の要求も受ける
@@ -276,6 +292,7 @@ mod tests {
 
     use super::*;
     use crate::karaoke_tuning::{KEY_HOP_SAMPLES, KEY_WINDOW_SAMPLES};
+    use crate::progress::test_support::NoProgress;
 
     /// 12 kHz の `frequency` の正弦の、途中のフレーム (窓が信号に収まる) の振幅スペクトル。
     fn spectrum(frequency: f64) -> Vec<f64> {
@@ -466,6 +483,46 @@ mod tests {
         assert_eq!(mean_classes(&[empty, empty]), None);
         assert_eq!(mean_classes(&[Frame::default()]), None);
         assert_eq!(mean_classes(&[]), None);
+    }
+
+    /// 長さ `length` の 12 kHz の無音の、`sounding` の範囲だけに 440 Hz の正弦がある音の、数える
+    /// フレームの大きさ。
+    fn counted_levels(length: usize, sounding: std::ops::Range<usize>) -> Vec<f64> {
+        let mut pcm = vec![0.0_f32; length];
+        let tone = vox_testkit::sine(12_000, 440.0, 0.5, sounding.len());
+        pcm[sounding].copy_from_slice(&tone);
+        let frames = spectrum_frames(&pcm, &NoProgress).unwrap_or_default();
+        frames.iter().map(|frame| frame.level).collect()
+    }
+
+    #[test]
+    fn frames_whose_window_starts_before_the_signal_are_not_counted() {
+        // 先頭の 2048 サンプルは、中央が 0・2048・4096 のフレームの窓に入る。 窓が信号に収まるのは
+        // 中央が 4096 のフレームから
+        let levels = counted_levels(120_832, 0..2048);
+        assert_eq!(levels.len(), 56);
+        assert!(levels[0] > 1.0, "{}", levels[0]);
+        assert_eq!(levels[1], 0.0);
+    }
+
+    #[test]
+    fn frames_whose_window_ends_after_the_signal_are_not_counted() {
+        // 120832 = 2048 × 57 + 4096。 中央が 2048 × 57 のフレームは、窓が末尾ちょうどまでで数える
+        let levels = counted_levels(120_832, 118_784..120_832);
+        assert_eq!(levels.len(), 56);
+        assert!(levels[55] > 1.0, "{}", levels[55]);
+        assert_eq!(levels[54], 0.0);
+        // 1 サンプル短いと、そのフレームは窓がはみ出すので数えない
+        let shorter = counted_levels(120_831, 118_784..120_831);
+        assert_eq!(shorter.len(), 55);
+        assert_eq!(shorter[54], 0.0);
+    }
+
+    #[test]
+    fn a_signal_shorter_than_the_window_has_no_frame() {
+        assert_eq!(counted_levels(8192, 0..8192).len(), 1);
+        assert!(counted_levels(8191, 0..8191).is_empty());
+        assert!(counted_levels(0, 0..0).is_empty());
     }
 
     /// 1 つおきに `high` と `low` の 12 の値。 平均は 2 つの中点、標準偏差は差の半分。
