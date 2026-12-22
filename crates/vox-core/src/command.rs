@@ -6,14 +6,16 @@ use std::sync::Arc;
 use vox_analysis::AnalyzedNote;
 use vox_model::{
     AnalysisHash, AutoPitchRecord, Cents, Document, FrameCount, FrameOffset, MusicalKey, Note,
-    NoteId, PAN_MAX, PAN_MIN, Phrase, SourceFrame, SourceHash, Track, TrackId, TrackRole,
-    TrackTimebase, VOLUME_DB_MAX, VOLUME_DB_MIN, VocalAnalysis,
+    NoteId, PAN_MAX, PAN_MIN, Phrase, Seconds, SourceFrame, SourceHash, TempoSections,
+    TimeSignature, Track, TrackId, TrackKey, TrackRole, TrackTimebase, VOLUME_DB_MAX,
+    VOLUME_DB_MIN, VocalAnalysis,
 };
 
 use crate::analysis_result::merge_analysis;
 use crate::note_edit;
 use crate::pitch_correction;
 use crate::registry::SourceRegistry;
+use crate::tempo_edit;
 
 /// 音符の倍率の種類。 `Modulation` は揺れ (`modulation_scale`)、`Drift` はふらつき (`drift_scale`)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -182,11 +184,56 @@ pub enum Command {
         track: TrackId,
         notes: BTreeSet<NoteId>,
     },
+    /// 出力時刻 `at` を含む区切りの BPM を `bpm` にする (テンポがなければ、小節の頭が起点にある区切りを 1 つ作る)。
+    /// `keep_beats` が偽なら BPM の入力で、`bpm` を入力できる範囲の端に収め、値が変わる区切りは「判定のまま」の印を消す。
+    /// 真なら半分・2 倍で、印を残し、テンポがないときと範囲の外のときは何も変えない。
+    /// テンポの操作は、有効な区切りの列を写して変え、手の値に書く。 `at`・`bpm` が有限でなければ何も変えない。
+    SetTempoBpm {
+        at: Seconds,
+        bpm: f64,
+        keep_beats: bool,
+    },
+    /// 出力時刻 `at` を含む区切りの小節の頭を `at` にする。 「判定のまま」の区切りでは、8 分音符の位置に吸い付く。
+    SetBarStart {
+        at: Seconds,
+    },
+    /// 出力時刻 `at` から始まる区切りを、`at` を含む区切りと同じ BPM と印で足す (始まりと小節の頭は同じ時刻)。
+    /// 吸い付きは `SetBarStart` と同じ。 その時刻で既に区切りが始まっていれば何も変えない。
+    AddTempoSection {
+        at: Seconds,
+    },
+    /// 出力時刻 `at` を含む区切りを消し、前の区切りを延ばす。 最初の区切りは消せない。
+    RemoveTempoSection {
+        at: Seconds,
+    },
+    /// テンポの手の値を消し、判定値に戻す。 拍子は変えない。 判定値か手の値がなければ何も変えない。
+    ResetTempo,
+    /// 曲全体の拍子。 区切りは変えない。
+    SetTimeSignature {
+        time_signature: TimeSignature,
+    },
+    /// 曲のキーの手の値を消し、判定値に戻す。 判定値か手の値がなければ何も変えない。
+    ResetKey,
+    /// カラオケの判定の結果を判定値に反映する。 `track` は使うカラオケで、`source` はジョブを始めたときのソース
+    /// (違えば拒む)。 `tempo`・`key` は判定できなければ `None` で、同じカラオケの判定し直しなら前の値を残し、
+    /// 判定に使ったカラオケが替わるなら消す。 替わるときは、手の値の区切りの「判定のまま」の印も消す。
+    ApplyKaraokeAnalysis {
+        track: TrackId,
+        source: SourceHash,
+        tempo: Option<TempoSections>,
+        key: Option<[MusicalKey; 3]>,
+    },
+    /// 歌ってみたボーカルのトラックのキーを `key` にする。
+    SetTrackKey {
+        track: TrackId,
+        key: TrackKey,
+    },
 }
 
 impl Command {
     /// 設定を変えるコマンドの対象のトラック。 トラックの追加と削除、解析の反映、音符の中心音高を元に戻す、
-    /// 音符の分割・結合・無音化、描いたカーブを消す、キーの変更、お手本なしのピッチ補正の 4 つのコマンドは
+    /// 音符の分割・結合・無音化、描いたカーブを消す、キーの変更、お手本なしのピッチ補正の 4 つのコマンド、
+    /// テンポの 5 つのコマンド、拍子の選択、キーを判定値に戻す、判定の反映、トラックのキーの変更は
     /// `None` (トランザクションが受けない)。
     pub(crate) fn setting_target(&self) -> Option<TrackId> {
         match self {
@@ -202,7 +249,16 @@ impl Command {
             | Command::ApplyPitchCorrection { .. }
             | Command::ClearPitchCorrection
             | Command::ApplyPitchCorrectionToNotes { .. }
-            | Command::ClearPitchCorrectionOfNotes { .. } => None,
+            | Command::ClearPitchCorrectionOfNotes { .. }
+            | Command::SetTempoBpm { .. }
+            | Command::SetBarStart { .. }
+            | Command::AddTempoSection { .. }
+            | Command::RemoveTempoSection { .. }
+            | Command::ResetTempo
+            | Command::SetTimeSignature { .. }
+            | Command::ResetKey
+            | Command::ApplyKaraokeAnalysis { .. }
+            | Command::SetTrackKey { .. } => None,
             Command::SetName { track, .. }
             | Command::SetVolume { track, .. }
             | Command::SetPan { track, .. }
@@ -228,9 +284,8 @@ impl Command {
                 }
                 Some(doc.with_track_added(*role, *source, name.clone()))
             }
-            Command::RemoveTrack { track } => doc.with_track_removed(*track, |removed| {
-                let sample_rate = registry.get(&removed.source)?.sample_rate;
-                Some(TrackTimebase::new(sample_rate, removed.offset).offset_seconds())
+            Command::RemoveTrack { track } => doc.with_track_removed(*track, |target| {
+                tempo_edit::track_offset_seconds(target, registry)
             }),
             Command::SetName { track, name } => {
                 if name.is_empty() {
@@ -384,6 +439,34 @@ impl Command {
             } => pitch_correction::apply_to_notes(doc, *track, notes, *amount),
             Command::ClearPitchCorrectionOfNotes { track, notes } => {
                 pitch_correction::clear_notes(doc, *track, notes)
+            }
+            Command::SetTempoBpm {
+                at,
+                bpm,
+                keep_beats,
+            } => tempo_edit::set_tempo_bpm(doc, registry, *at, *bpm, *keep_beats),
+            Command::SetBarStart { at } => tempo_edit::set_bar_start(doc, registry, *at),
+            Command::AddTempoSection { at } => tempo_edit::add_tempo_section(doc, registry, *at),
+            Command::RemoveTempoSection { at } => {
+                tempo_edit::remove_tempo_section(doc, registry, *at)
+            }
+            Command::ResetTempo => tempo_edit::reset_tempo(doc),
+            Command::SetTimeSignature { time_signature } => {
+                tempo_edit::set_time_signature(doc, *time_signature)
+            }
+            Command::ResetKey => tempo_edit::reset_key(doc),
+            Command::ApplyKaraokeAnalysis {
+                track,
+                source,
+                tempo,
+                key,
+            } => tempo_edit::apply_karaoke_analysis(doc, *track, *source, tempo.as_ref(), *key),
+            Command::SetTrackKey { track, key } => {
+                let target = doc.tracks().iter().find(|t| t.id == *track)?;
+                if target.role != TrackRole::CoverVocal {
+                    return None;
+                }
+                change(doc, *track, |t| t.key = *key)
             }
         }
     }

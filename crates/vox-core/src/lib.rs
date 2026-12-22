@@ -88,6 +88,9 @@ mod settings_store;
 mod settings_store_tests;
 mod source_adapter;
 mod source_segments;
+mod tempo_edit;
+#[cfg(test)]
+mod tempo_edit_tests;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod test_estimator;
 #[cfg(test)]
@@ -128,6 +131,7 @@ pub use settings_store::{
     SettingsWriteKind, SettingsWriter, StoredSettings, read_settings, read_stored_settings,
     write_settings,
 };
+pub use tempo_edit::{TEMPO_BPM_MAX, TEMPO_BPM_MIN, tempo_origin_seconds};
 pub use vox_analysis::{AnalysisProgress, AnalyzedNote, F0Estimator, F0Frame, F0Track, Pyin};
 pub use vox_engine::{
     AudioOutput, DeviceInfo, EngineConfig, FakeOutput, OpenError, OpenFailure, OutputStream,
