@@ -77,7 +77,8 @@ pub enum Command {
         track: TrackId,
         visible: bool,
     },
-    /// 開始位置補正 (トラックのソースのサンプルレートでのサンプル数)。
+    /// 開始位置補正 (トラックのソースのサンプルレートでのサンプル数)。 値が変わるときは、手の印を付ける
+    /// (歌ってみたボーカルはそのトラック、使うカラオケはすべての歌ってみたボーカル)。
     SetOffset {
         track: TrackId,
         samples: FrameOffset,
@@ -319,12 +320,7 @@ impl Command {
             Command::SetMute { track, on } => change(doc, *track, |t| t.mute = *on),
             Command::SetSolo { track, on } => change(doc, *track, |t| t.solo = *on),
             Command::SetVisible { track, visible } => change(doc, *track, |t| t.visible = *visible),
-            Command::SetOffset { track, samples } => {
-                let limit = offset_limit(doc, registry, *track)?;
-                let samples = (*samples).clamp(FrameOffset(-limit.0), limit);
-                // 音符の時刻は開始位置補正を足す前の時刻なので、音符 (解析結果) は触らない
-                change(doc, *track, |t| t.offset = samples)
-            }
+            Command::SetOffset { track, samples } => set_offset(doc, registry, *track, *samples),
             Command::ApplyAnalysis {
                 track,
                 source,
@@ -710,6 +706,40 @@ fn change(doc: &Document, id: TrackId, edit: impl FnOnce(&mut Track)) -> Option<
     doc.with_track_replaced(new)
 }
 
+/// 開始位置補正を手で変える。 範囲に収めた後の値が今と同じなら何も変えない (`None`)。
+/// 値が変わるときは、歌ってみたボーカルならそのトラックに、使うカラオケならすべての歌ってみたボーカルに手の印を付ける
+/// (ボーカルとの位置の関係を手で決めたことになる)。
+fn set_offset(
+    doc: &Document,
+    registry: &SourceRegistry,
+    id: TrackId,
+    samples: FrameOffset,
+) -> Option<Document> {
+    let limit = offset_limit(doc, registry, id)?;
+    let samples = samples.clamp(FrameOffset(-limit.0), limit);
+    let target = doc.tracks().iter().find(|track| track.id == id)?;
+    if target.offset == samples {
+        return None;
+    }
+    // 音符の時刻は開始位置補正を足す前の時刻なので、音符 (解析結果) は触らない
+    let mut next = change(doc, id, |t| {
+        t.offset = samples;
+        t.offset_by_hand |= t.role == TrackRole::CoverVocal;
+    })?;
+    if doc.used_karaoke().is_some_and(|karaoke| karaoke.id == id) {
+        let unmarked: Vec<TrackId> = next
+            .tracks()
+            .iter()
+            .filter(|track| track.role == TrackRole::CoverVocal && !track.offset_by_hand)
+            .map(|track| track.id)
+            .collect();
+        for vocal in unmarked {
+            next = change(&next, vocal, |t| t.offset_by_hand = true)?;
+        }
+    }
+    Some(next)
+}
+
 /// トラックのソースのフレーム数。 トラックがない、またはソースが登録簿になければ `None`。
 fn track_frames(doc: &Document, registry: &SourceRegistry, id: TrackId) -> Option<FrameCount> {
     let track = doc.tracks().iter().find(|track| track.id == id)?;
@@ -985,6 +1015,169 @@ mod tests {
         }
     }
 
+    // ---- SetOffset と手の印 (f124 M9) ----
+
+    /// 識別子の順に、歌ってみたボーカル、カラオケ (使うカラオケ)、歌ってみたボーカル、2 つ目のカラオケ、
+    /// オリジナル楽曲、オリジナルボーカル。
+    const MARK_ROLES: [TrackRole; 6] = [
+        TrackRole::CoverVocal,
+        TrackRole::Karaoke,
+        TrackRole::CoverVocal,
+        TrackRole::Karaoke,
+        TrackRole::OriginalMix,
+        TrackRole::OriginalVocal,
+    ];
+    const VOCAL: TrackId = TrackId(1);
+    const USED_KARAOKE: TrackId = TrackId(2);
+    const OTHER_VOCAL: TrackId = TrackId(3);
+
+    /// `MARK_ROLES` のトラックを持つドキュメント (ソースはすべて `source`)。
+    fn mark_document(source: SourceHash) -> Document {
+        MARK_ROLES.iter().fold(Document::new(), |doc, role| {
+            doc.with_track_added(*role, source, "t".to_string())
+        })
+    }
+
+    /// `mark_document` を持つ、履歴が空のセッション。 ソースは 48000 Hz。
+    /// 戻り値は、分けて受けたときにセッション (メモリマップを持つ) が一時フォルダより先に解放される順。
+    fn mark_session(label: &str) -> (crate::test_support::TempDir, crate::Session) {
+        let tmp = crate::test_support::TempDir::new(label);
+        let path = tmp.write(
+            "source.wav",
+            &vox_testkit::wav_pcm16(1, 48000, &[0i16; 1000]),
+        );
+        let mut session = crate::Session::new(crate::test_support::config(tmp.cache_dir()));
+        crate::test_support::load_and_wait(&mut session, TrackRole::CoverVocal, &path);
+        let source = session.document().tracks()[0].source;
+        session.reset_for_test(mark_document(source));
+        (tmp, session)
+    }
+
+    fn offset_of(track: TrackId, samples: i64) -> Command {
+        Command::SetOffset {
+            track,
+            samples: FrameOffset(samples),
+        }
+    }
+
+    /// トラックの順の、手の印。
+    fn marks(doc: &Document) -> Vec<bool> {
+        doc.tracks().iter().map(|t| t.offset_by_hand).collect()
+    }
+
+    /// トラックの順の、開始位置補正。
+    fn offsets(doc: &Document) -> Vec<i64> {
+        doc.tracks().iter().map(|t| t.offset.0).collect()
+    }
+
+    #[test]
+    fn m9_a_vocal_offset_change_marks_only_that_vocal_and_one_undo_takes_both_back() {
+        let (_tmp, mut session) = mark_session("m9-vocal");
+        // 同じ値 (0) は何も変えない
+        assert!(!session.apply(offset_of(VOCAL, 0)));
+        assert_eq!(marks(session.document()), [false; 6]);
+        assert_eq!(session.history_len(), 0);
+
+        assert!(session.apply(offset_of(VOCAL, 1)));
+        assert_eq!(offsets(session.document()), [1, 0, 0, 0, 0, 0]);
+        assert_eq!(
+            marks(session.document()),
+            [true, false, false, false, false, false]
+        );
+        assert_eq!(session.history_len(), 1);
+
+        assert!(session.undo());
+        assert_eq!(offsets(session.document()), [0; 6]);
+        assert_eq!(marks(session.document()), [false; 6]);
+        assert_eq!(session.history_len(), 0);
+    }
+
+    #[test]
+    fn m9_the_used_karaoke_offset_change_marks_every_cover_vocal_in_one_history() {
+        let (_tmp, mut session) = mark_session("m9-karaoke");
+        assert!(session.apply(offset_of(USED_KARAOKE, 1)));
+        assert_eq!(offsets(session.document()), [0, 1, 0, 0, 0, 0]);
+        assert_eq!(
+            marks(session.document()),
+            [true, false, true, false, false, false]
+        );
+        assert_eq!(session.history_len(), 1);
+
+        assert!(session.undo());
+        assert_eq!(offsets(session.document()), [0; 6]);
+        assert_eq!(marks(session.document()), [false; 6]);
+        assert_eq!(session.history_len(), 0);
+    }
+
+    #[test]
+    fn m9_the_used_karaoke_offset_changes_when_some_or_all_vocals_are_already_marked() {
+        let (_tmp, mut session) = mark_session("m9-marked");
+        assert!(session.apply(offset_of(VOCAL, 1)));
+        assert!(session.apply(offset_of(USED_KARAOKE, 1)));
+        assert_eq!(offsets(session.document()), [1, 1, 0, 0, 0, 0]);
+        assert_eq!(
+            marks(session.document()),
+            [true, false, true, false, false, false]
+        );
+
+        assert!(session.apply(offset_of(USED_KARAOKE, 2)));
+        assert_eq!(offsets(session.document()), [1, 2, 0, 0, 0, 0]);
+        assert_eq!(
+            marks(session.document()),
+            [true, false, true, false, false, false]
+        );
+        assert_eq!(session.history_len(), 3);
+    }
+
+    #[test]
+    fn m9_the_other_karaoke_and_the_original_tracks_mark_nothing() {
+        let reg = registry_with("m9-others", &[(1, 48000, 10)]);
+        let doc = mark_document(hash(1));
+        for track in [TrackId(4), TrackId(5), TrackId(6)] {
+            let new = applied(&offset_of(track, 1), &doc, &reg);
+            assert_eq!(marks(&new), [false; 6], "{track:?}");
+        }
+    }
+
+    #[test]
+    fn m9_a_mark_stays_when_the_offset_returns_to_zero() {
+        let reg = registry_with("m9-stays", &[(1, 48000, 10)]);
+        let doc = mark_document(hash(1));
+        let moved = applied(&offset_of(OTHER_VOCAL, 1), &doc, &reg);
+        let back = applied(&offset_of(OTHER_VOCAL, 0), &moved, &reg);
+        assert_eq!(offsets(&back), [0; 6]);
+        assert_eq!(marks(&back), [false, false, true, false, false, false]);
+    }
+
+    #[test]
+    fn m9_an_offset_held_at_the_end_of_the_range_marks_nothing() {
+        let reg = registry_with("m9-limit", &[(1, 48000, 10)]);
+        // 印のないまま、`track` の開始位置補正だけを `samples` にしたドキュメント
+        let unmarked_at = |track: TrackId, samples: i64| {
+            let doc = mark_document(hash(1));
+            let mut moved = (**doc.tracks().iter().find(|t| t.id == track).unwrap()).clone();
+            moved.offset = FrameOffset(samples);
+            doc.with_track_replaced(moved).unwrap()
+        };
+        // 48000 Hz の上限は 3600 秒 = 172800000 サンプル
+        for (track, end, beyond) in [
+            (VOCAL, 172_800_000, 172_800_001),
+            (VOCAL, -172_800_000, -172_800_001),
+            (USED_KARAOKE, 172_800_000, 172_800_001),
+        ] {
+            assert_eq!(
+                offset_of(track, beyond).apply_to(&unmarked_at(track, end), &reg.registry),
+                None,
+                "{track:?} {beyond}"
+            );
+        }
+        // 端の 1 つ手前からは値が変わるので、印が付く
+        let near = unmarked_at(VOCAL, 172_799_999);
+        let at_end = applied(&offset_of(VOCAL, 172_800_001), &near, &reg);
+        assert_eq!(offsets(&at_end)[0], 172_800_000);
+        assert!(marks(&at_end)[0]);
+    }
+
     // ---- 拒む値 (H11、H13) ----
 
     #[test]
@@ -1234,6 +1427,7 @@ mod tests {
                 },
                 Track {
                     offset: FrameOffset(441),
+                    offset_by_hand: true,
                     ..base.clone()
                 },
             ),

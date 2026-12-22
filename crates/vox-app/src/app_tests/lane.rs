@@ -470,6 +470,50 @@ fn o5_the_offset_is_limited_to_3600_seconds_at_the_edge() {
     assert_eq!(fixture.offset_of(0), 158_760_000);
 }
 
+// ---- M10 (f124): ドラッグと手の印 ----
+
+/// 48000 Hz のトラック 1 つ (歌ってみたボーカル) を、拡大率 51200 で表示する。 1 px は 48000 ÷ 51200 = 0.9375 サンプルで、
+/// 丸めて 1 サンプルになる。
+fn fixture_where_one_pixel_is_one_frame(label: &str) -> Fixture {
+    let mut fixture = Fixture::lane_fixture(label, 48000);
+    zoom_to_25600(&mut fixture);
+    fixture.click_button("拡大");
+    assert_eq!(fixture.app().viewport().pixels_per_second, 51200.0);
+    assert_eq!(fixture.track_at(0).role, vox_core::TrackRole::CoverVocal);
+    fixture
+}
+
+#[test]
+fn m10_a_drag_released_at_the_original_position_leaves_no_mark_and_no_history() {
+    let mut fixture = fixture_where_one_pixel_is_one_frame("m10-back");
+    let before = fixture.history();
+    let points = [
+        fixture.lane_pos(100.0, 0),
+        fixture.lane_pos(150.0, 0),
+        fixture.lane_pos(100.0, 0),
+    ];
+    fixture.drag_through(&points);
+    assert_eq!(fixture.offset_of(0), 0);
+    assert!(!fixture.track_at(0).offset_by_hand);
+    assert_eq!(fixture.history(), before);
+    assert!(!fixture.session().in_transaction());
+}
+
+#[test]
+fn m10_a_drag_released_one_frame_away_marks_the_vocal_and_adds_one_history() {
+    let mut fixture = fixture_where_one_pixel_is_one_frame("m10-one");
+    let before = fixture.history();
+    let points = [
+        fixture.lane_pos(100.0, 0),
+        fixture.lane_pos(150.0, 0),
+        fixture.lane_pos(101.0, 0),
+    ];
+    fixture.drag_through(&points);
+    assert_eq!(fixture.offset_of(0), 1);
+    assert!(fixture.track_at(0).offset_by_hand);
+    assert_eq!(fixture.history(), before + 1);
+}
+
 // ---- O6: 波形の位置とプロジェクトの長さ ----
 
 #[test]

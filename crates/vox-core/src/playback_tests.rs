@@ -3299,6 +3299,24 @@ fn r1_dragging_an_offset_from_the_base_builds_no_resampler() {
 }
 
 #[test]
+fn m10_returning_to_the_base_offset_in_a_drag_from_the_base_builds_no_resampler() {
+    let (mut rig, track) = drag_rig(CompareTarget::None);
+    let baseline = built(&rig);
+
+    assert!(rig.session.begin_transaction());
+    // 0 は始めたときの版の値で、仮の版は始めたときの版に戻る
+    for samples in [441, 0, 882] {
+        rig.session
+            .update_transaction_from_base(set_offset(track, samples));
+        for _ in 0..3 {
+            frame(&mut rig);
+            assert_eq!(built(&rig), baseline, "{samples}");
+        }
+    }
+    assert!(rig.session.commit_transaction());
+}
+
+#[test]
 fn r2_offset_changes_build_as_before_for_numeric_input_and_same_rate_tracks() {
     // (a) 出力と同じレートのトラックは、リサンプラーが要らない。 ドラッグでも作らず、何も送らない
     let (mut rig, track) = drag_rig_with(RigOptions::default(), 48000, 48000, CompareTarget::None);

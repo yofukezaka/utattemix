@@ -767,7 +767,7 @@ fn t7_the_same_value_and_a_drag_back_to_zero_push_no_version() {
     assert!(fixture.session_mut().begin_transaction());
     fixture
         .session_mut()
-        .update_transaction(Command::SetOffset {
+        .update_transaction_from_base(Command::SetOffset {
             track: id,
             samples: FrameOffset(4800),
         });
@@ -775,7 +775,7 @@ fn t7_the_same_value_and_a_drag_back_to_zero_push_no_version() {
     assert_eq!(note_x_range(&fixture), (110.0, 210.0));
     fixture
         .session_mut()
-        .update_transaction(Command::SetOffset {
+        .update_transaction_from_base(Command::SetOffset {
             track: id,
             samples: FrameOffset(0),
         });

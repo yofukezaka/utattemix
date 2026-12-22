@@ -510,6 +510,7 @@ impl EditTool for LaneTool {
     }
 
     /// 押した位置からの移動量を、始めたときの開始位置補正に足した値を仮の版にする。 再生位置は変えない。
+    /// 仮の版は始めたときの版から作り直すので、元の位置に戻せば手の印も残らない。
     fn on_drag(
         &mut self,
         session: &mut Session,
@@ -525,7 +526,7 @@ impl EditTool for LaneTool {
             env.timeline.viewport.pixels_per_second,
             begun.sample_rate,
         );
-        session.update_transaction(Command::SetOffset {
+        session.update_transaction_from_base(Command::SetOffset {
             track: begun.track,
             samples: begun.base_offset.saturating_add(delta),
         });
