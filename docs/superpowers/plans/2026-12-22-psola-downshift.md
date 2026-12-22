@@ -209,6 +209,9 @@
   - P13: `ratio_one_half_has_no_spike_at_the_seams`
     - 継ぎ目の両側を、倍率 `downshift_gain(0.5)` で割ってから比べる
     - 上限 1.1 倍のまま
+  - P13 (f159 の差し戻しで加えた。 main f30c1fe): `time_rendering_quality.rs` の `the_edges_of_a_stretch_have_no_seam` と `a_stretch_continues_into_the_attached_note_without_a_seam`
+    - 下げる移調の条件では、基準 (`seam_reference`) に、その移調量の倍率を掛けて比べる。 倍率はテストの側で式から求める (`psola_quality.rs` の `lowering_gain` と同じ)
+    - 上限 1.1 倍、継ぎ目の前後 480 サンプル、条件は変えない
 - [ ] **Step 2: RED → 実装 → GREEN**
   - `Route` の周期ごとに、移調の比 (`input.ratios` の値。 `1 + correction` は含めない) から倍率を求め、`overlap_add` に渡す
   - `cycle_ratios` の意味は変えない
