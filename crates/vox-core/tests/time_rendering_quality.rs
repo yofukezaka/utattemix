@@ -832,7 +832,7 @@ const BEFORE_PERIOD_RATIOS: [(f64, f64, f64); 3] = [
 
 /// 変更の前の、前後 480 サンプルの継ぎ目の比 (`seam_reference` に倍率を掛けない基準で測った値。 変更の後は、基準に倍率を掛けた
 /// 比べ方が、倍率で割った比と同じ)。 移調量ごとに `(始まり (44 通りすべて同じ), 終わり (出力の長さ 55000 だけ), 終わり (ほか 43 通り), 声が次の
-/// 音符へ続く (36 通りすべて同じ))`。 baseline: `.superpowers/sdd/2026-12-22-psola-downshift/baseline.md`
+/// 音符へ続く (36 通りすべて同じ))`。 測ったコミットと条件: `docs/thoughts/2026-12-23-f159-before-values.md` の §1
 const BEFORE_SEAM_RATIOS: [(f64, f64, f64, f64); 3] = [
     (
         1.045_828_656_939_768_1,
@@ -1403,7 +1403,7 @@ fn run_end_measure(scene: &Scene, case: &RunEndCase, far: (usize, usize)) -> f64
 
 /// 延ばす前のレンダラー (main の `fe85ddb`。 信号を有声の区間の中だけ PSOLA に渡す) で測った値。 条件は
 /// `(hz, 伸縮比, 移調量, k, 値)`。 ここに挙げた条件は、上限を超えていた。 延ばした後に収まることを、本体のテストが
-/// 確かめる。 記録: `.superpowers/sdd/2026-12-22-psola-downshift/baseline-run-edges.md`
+/// 確かめる。 測ったコミットと条件: `docs/thoughts/2026-12-23-f159-before-values.md` の §2
 const BEFORE_EXTENSION_LONG: [(f64, f64, f64, u32, f64); 4] = [
     (80.0, 1.2, -100.0, 1, 1.109),
     (80.0, 0.8, -700.0, 2, 1.340),
@@ -1474,7 +1474,7 @@ fn stretched_run_end_second_difference_is_within_1_1() {
 }
 
 /// P17 (b): 元の長さが 0.15 秒の短い音符の、声の区間の終わりの 2 階差の比が 1.5 以下 (位相の違う 2 つの声を 5 ms のつなぎで
-/// 混ぜるので、(a) と上限を分ける)。 端から 20〜60 ms 離れた所を、作り直した声の基準にする。 条件は (a) と同じ。
+/// 混ぜるので、(a) と上限を分ける)。 端から 20〜60 ms 離れた所を、作り直した声の基準にする。 条件は (a) から、端数が残らない 2 条件 (出力の長さが出力の周期の整数倍の条件) を除いたもの。
 /// `BEFORE_EXTENSION_SHORT` の条件は、信号を延ばす前は 1.5 を超えていた。
 #[test]
 fn short_stretched_run_end_second_difference_is_within_1_5() {

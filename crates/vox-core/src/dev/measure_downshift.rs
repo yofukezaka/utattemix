@@ -150,7 +150,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
         .collect::<Result<Vec<i32>, String>>()?;
     let (samples, format) = read_input(Path::new(input_arg))?;
     let results = measure(&samples, format.channels, format.sample_rate, &shifts)
-        .map_err(|reason| format!("入力を読めません: {reason}"))?;
+        .map_err(|reason| format!("測れません: {reason}"))?;
     let mut table = String::new();
     for (shift, measurement) in &results {
         table.push_str(&format_row(*shift, measurement));
@@ -458,5 +458,19 @@ mod tests {
         }
         let missing = dir.path().join("missing.wav").display().to_string();
         assert!(run(&[missing, "-100".to_string()]).is_err());
+    }
+
+    #[test]
+    fn run_separates_read_failures_from_measure_failures() {
+        let dir = TempDir::new("measure-downshift-errors");
+        let missing = dir.path().join("missing.wav").display().to_string();
+        let read_error = run(&[missing, "-100".to_string()]).expect_err("読めない");
+        assert!(read_error.starts_with("入力を読めません: "), "{read_error}");
+        // 読めるが、サンプルレートが解析の範囲の外で測れない入力は、読み込みの失敗に見せない
+        let path = dir.path().join("low-rate.wav");
+        fs::write(&path, wav_f32(1, 4_000, &[0.1; 4_000])).expect("入力を書く");
+        let measure_error =
+            run(&[path.display().to_string(), "-100".to_string()]).expect_err("測れない");
+        assert!(measure_error.starts_with("測れません: "), "{measure_error}");
     }
 }
