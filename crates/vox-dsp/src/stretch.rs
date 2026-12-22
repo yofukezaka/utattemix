@@ -152,7 +152,7 @@ pub fn psola_stretch(input: &StretchInput) -> StretchOutput {
 /// 10 セント未満に収まる余裕を持たせる。
 const MAX_CORRECTION_CENTS: f64 = 8.0;
 /// 補正を探し直す回数。
-const SOLVE_ITERATIONS: usize = 4;
+const SOLVE_ITERATIONS: usize = 12;
 /// これ以下の差 (サンプル) は 0 とみなす (浮動小数点の丸め)。
 const NEGLIGIBLE_OFFSET: f64 = 1e-6;
 
@@ -886,5 +886,24 @@ mod tests {
                 "carry_in {carry_in}: seam {seam} > {base} x 1.1"
             );
         }
+    }
+
+    #[test]
+    fn ramped_ratio_with_whole_cycles_returns_a_phase_difference_of_at_most_one_sample() {
+        // 比が両端で 1、内側で 2 の出力 (両端の 1920 サンプルで周波数の比が直線に移る)。 周期の数は
+        // ((12000 − 3840) × 2 + 1920 × 3) / 240 = 92 で整数なので、周期が合う。 比が移る区間は周期が 1 つごとに
+        // 変わり、補正の探し直しが少ないと数サンプルの差が残る
+        let signal = tone();
+        let marks = tone_marks();
+        let positions = linear_positions(12000, 12000);
+        let ratios: Vec<f64> = (0..12000_usize)
+            .map(|i| 1.0 + (i.min(11999 - i) as f64 / 1920.0).min(1.0))
+            .collect();
+        let output = stretch(&signal, &marks, &positions, &ratios, 0.0);
+        assert!(
+            output.carry_out.abs() <= 1.0,
+            "carry_out {}",
+            output.carry_out
+        );
     }
 }
