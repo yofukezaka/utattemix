@@ -66,6 +66,9 @@ pub(crate) const DOWNBEAT_CHANGE_WEIGHT: f64 = 1.0;
 
 // 自動の区切り。 design doc の「自動の区切り」の規則を、計画の具体値にしたもの。 手元の 4 曲とその抜粋・つなぎで
 // 測ったが、途中でテンポが変わる実際の曲では測っていない。 f128 の測定でも、4 曲に区切りは入らなかった。
+// 境目を探す値 (`BOUNDARY_*`) と区切る条件の値 (`SECTION_MIN_*`、`SECTION_LENGTH_TOLERANCE`、
+// `BPM_DIFFERENCE_TOLERANCE`、`SPLIT_GAIN_MIN`) は、ずれの幅が `DRIFT_MIN_SECONDS` を超えたときだけ使う。
+// f128 の 4 曲で、この値を使う処理まで進んだかは確かめていない。
 
 /// 局所の速さを求める窓の長さ (フレーム。 20 秒)。
 pub(crate) const SECTION_WINDOW_FRAMES: usize = 5000;
@@ -82,11 +85,14 @@ pub(crate) const BOUNDARY_STEP_SECONDS: f64 = 1.0;
 /// ようにする)。
 pub(crate) const BOUNDARY_TIE_TOLERANCE: f64 = 1e-9;
 /// 境目の前後のそれぞれに要る判定できた窓の数。
-/// 計画で決めた値。 手元の 4 曲の測定 (f128) で区切りが入らず問題がなかったが、値を変えた比較はしていない。
+/// 計画で決めた値で、値を変えた比較はしていない。 f128 の 4 曲で、この値を使う処理まで進んだかは確かめて
+/// いない。 #253 の測定では、この値のまま、手元の曲の一部を 2 曲ずつつないだ音 12 通りがすべて区切れた
+/// (`docs/thoughts/2026-12-23-tempo-sections.md`)。
 pub(crate) const BOUNDARY_MIN_WINDOWS: usize = 3;
 /// 区切りの始まりを、同じ和の境目の範囲の、先頭のこの秒前から末尾のこの秒後までの小節の頭から選ぶ。
-/// 15 秒は計画で決めた値。 手元の 4 曲の測定 (f128) で区切りが入らず問題がなかったが、値を変えた比較は
-/// していない。
+/// 15 秒は計画で決めた値で、値を変えた比較はしていない。 f128 の 4 曲で、この値を使う処理まで進んだかは
+/// 確かめていない。 #253 の測定では、この値のまま、手元の曲の一部を 2 曲ずつつないだ音 12 通りの後ろの
+/// 区切りの始まりが、正解の 80 秒に対して 78.79〜80.74 秒だった (`docs/thoughts/2026-12-23-tempo-sections.md`)。
 pub(crate) const BOUNDARY_SEARCH_SECONDS: f64 = 15.0;
 /// 区間の長さの下限 (秒) と、推定の誤差として許す秒。
 pub(crate) const SECTION_MIN_SECONDS: f64 = 30.0;
