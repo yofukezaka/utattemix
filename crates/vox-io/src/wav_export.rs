@@ -1,0 +1,161 @@
+//! 一時ファイルに書いてから置き換える、WAV の安全な書き込み。
+
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::fs_ops::FileOps;
+use crate::wav_write::{WavSpec, WavWriteStopped, WavWriter};
+
+/// 一時ファイルの名前がすでに使われているとき、名前を変えて試す回数 (最初の 1 回を含む)。
+const TMP_ATTEMPTS: u32 = 16;
+
+/// `export_wav` の `body` の失敗。
+#[derive(Debug)]
+pub enum WavBodyError<E> {
+    /// 呼ぶ側がやめた。
+    Stopped(E),
+    /// 書き込みが失敗した。
+    Write(WavWriteStopped),
+}
+
+impl<E> From<WavWriteStopped> for WavBodyError<E> {
+    fn from(stopped: WavWriteStopped) -> Self {
+        WavBodyError::Write(stopped)
+    }
+}
+
+/// `export_wav` の失敗。
+#[derive(Debug)]
+pub enum WavExportError<E> {
+    /// 呼ぶ側がやめた。
+    Stopped(E),
+    /// 一時ファイルの作成・書き込み・同期の失敗。
+    Write(io::Error),
+    /// 置き換え (リネーム) の失敗。
+    Replace(io::Error),
+    /// 渡されたフレームの数が、先に受け取った数と違う。
+    FrameCount { expected: u64, actual: u64 },
+    /// 大きさが上限を超える。
+    TooLarge,
+}
+
+/// `dest` に WAV を書く。 書き出し先と同じフォルダの一時ファイルに書き、同期してから、リネームで置き換える。
+///
+/// 順は、大きさの検査 → 一時ファイルを作る → 見出し → `body` → フレームの数の検査 → 詰め物 → flush → 閉じる
+/// → 同期 → `before_replace` → リネーム。 大きさの検査で断るときは、ファイルを作らない。
+///
+/// - `body` は、`WavWriter::write` にサンプルを順に渡す。 途中でやめるときは `WavBodyError::Stopped` を返す。
+/// - `before_replace` は、書き終えて同期した後、置き換える前に 1 回だけ呼ぶ。 `Err` を返すと置き換えない。
+/// - 失敗、やめたとき、panic では、一時ファイルを消し、`dest` を変えない。 消せなかったときは、一時ファイルの
+///   パスとエラーを `on_leftover` に渡す (このクレートはログを持たないので、f146 が `on_leftover` でログに書く)。
+///
+/// # Errors
+///
+/// `WavExportError` の各項目のとおり。 `body` が成功を返しても、やめても、書き込みに失敗していれば `Write` を返す。
+///
+/// # Panics
+///
+/// 呼ぶ側の誤りのとき。 `spec.channels` が 0、1 フレームや 1 秒のバイト数が見出しの欄に収まらない、
+/// `WavWriter::write` の誤った使い方。 `body` と `before_replace` の panic は、そのまま呼ぶ側に伝わる。
+pub fn export_wav<E>(
+    fs: &dyn FileOps,
+    dest: &Path,
+    spec: &WavSpec,
+    body: impl FnOnce(&mut WavWriter<'_>) -> Result<(), WavBodyError<E>>,
+    before_replace: impl FnOnce() -> Result<(), E>,
+    on_leftover: &dyn Fn(&Path, &io::Error),
+) -> Result<(), WavExportError<E>> {
+    assert!(spec.channels > 0, "チャンネル数は 1 以上");
+    let file_size = spec.file_size().ok_or(WavExportError::TooLarge)?;
+
+    let (path, out) = create_tmp(fs, dest).map_err(WavExportError::Write)?;
+    // ここから、置き換えに成功するまでは、どこで抜けても (panic を含む) 一時ファイルを消す
+    let mut tmp = TmpFile {
+        fs,
+        path,
+        on_leftover,
+        renamed: false,
+    };
+    // 出力は `write_contents` の中で閉じるので、`tmp` が消すときには閉じている
+    write_contents(out, spec, file_size, body)?;
+    fs.sync_all(&tmp.path).map_err(WavExportError::Write)?;
+    before_replace().map_err(WavExportError::Stopped)?;
+    fs.rename(&tmp.path, dest)
+        .map_err(WavExportError::Replace)?;
+    tmp.renamed = true;
+    Ok(())
+}
+
+/// 見出し、`body` のサンプル、詰め物を `out` に書いて、閉じる。
+fn write_contents<E>(
+    mut out: Box<dyn Write + Send>,
+    spec: &WavSpec,
+    file_size: u64,
+    body: impl FnOnce(&mut WavWriter<'_>) -> Result<(), WavBodyError<E>>,
+) -> Result<(), WavExportError<E>> {
+    let mut writer = WavWriter::new(out.as_mut(), spec, file_size);
+    let outcome = body(&mut writer);
+    // `body` の戻り値より、覚えた失敗を優先する (呼ぶ側が失敗を捨てても、置き換えない)
+    if let Some(error) = writer.take_failure() {
+        return Err(WavExportError::Write(error));
+    }
+    match outcome {
+        Ok(()) => {}
+        Err(WavBodyError::Stopped(reason)) => return Err(WavExportError::Stopped(reason)),
+        // この書き込み口は失敗していない (別の書き込みの `WavWriteStopped` を返した)
+        Err(WavBodyError::Write(_)) => {
+            return Err(WavExportError::Write(io::Error::other(
+                "書き込みが失敗した",
+            )));
+        }
+    }
+    if writer.frames() != spec.frames {
+        return Err(WavExportError::FrameCount {
+            expected: spec.frames,
+            actual: writer.frames(),
+        });
+    }
+    writer.finish().map_err(WavExportError::Write)
+}
+
+/// `dest` と同じフォルダに、一時ファイルを新しく作る。 すでにあるファイルは使わず、消しもしない。
+/// 名前は、書き出し先の名前の長さに左右されないように、書き出し先の名前を含めない。
+fn create_tmp(fs: &dyn FileOps, dest: &Path) -> io::Result<(PathBuf, Box<dyn Write + Send>)> {
+    let folder = dest.parent().unwrap_or(dest);
+    let mut attempt = 1;
+    loop {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos());
+        let path = folder.join(format!(
+            "utattemix-export-{}-{nanos}-{attempt}.tmp",
+            std::process::id()
+        ));
+        match fs.create_new(&path) {
+            Ok(out) => return Ok((path, out)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && attempt < TMP_ATTEMPTS => {
+                attempt += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// 作った一時ファイル。 破棄するとき、置き換えていなければ消す。
+struct TmpFile<'a> {
+    fs: &'a dyn FileOps,
+    path: PathBuf,
+    on_leftover: &'a dyn Fn(&Path, &io::Error),
+    renamed: bool,
+}
+
+impl Drop for TmpFile<'_> {
+    fn drop(&mut self) {
+        if !self.renamed
+            && let Err(error) = self.fs.remove_file(&self.path)
+        {
+            (self.on_leftover)(&self.path, &error);
+        }
+    }
+}

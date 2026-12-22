@@ -48,6 +48,12 @@ mod test_support;
 #[cfg(test)]
 mod test_wav;
 mod wav;
+mod wav_export;
+#[cfg(test)]
+mod wav_export_tests;
+mod wav_write;
+#[cfg(test)]
+mod wav_write_tests;
 
 pub use analysis_file::{
     ANALYSIS_DIR, analysis_file_name, analysis_hash, decode_analysis_frames, encode_analysis_frames,
@@ -66,3 +72,7 @@ pub use pitch_marks_file::{
     decode_pitch_marks, encode_pitch_marks, pitch_marks_file_name, pitch_marks_hash,
 };
 pub use progress::{Flow, LoadObserver, Stage, percent, percent_of};
+pub use wav_export::{WavBodyError, WavExportError, export_wav};
+pub use wav_write::{
+    WAV_MAX_FILE_SIZE, WavFormat, WavSamples, WavSpec, WavWriteStopped, WavWriter,
+};
