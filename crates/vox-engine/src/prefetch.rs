@@ -29,10 +29,12 @@ const POLL_INTERVAL: Duration = Duration::from_millis(10);
 pub(crate) struct PrefetchTrigger {
     /// 先読みの起点 (出力のフレーム番号)。
     pub start: u64,
-    /// 再生の終点 (範囲なしはプロジェクトの終端、範囲ありは b)。 ここで切り詰める。
+    /// 再生の終点 (範囲選択は b、ループ範囲の終わりより前は範囲の終わり、それ以外はプロジェクトの終端)。 ここで切り詰める。
     pub limit: u64,
     /// ループの折り返し先。
     pub wrap_to: u64,
+    /// 折り返した後の再生の終点。 折り返し先から続ける分は、`limit` ではなくこれで切り詰める。
+    pub wrap_limit: u64,
     pub looping: bool,
     pub output_rate: u32,
 }
@@ -45,6 +47,7 @@ pub(crate) struct PrefetchState {
     start: AtomicU64,
     limit: AtomicU64,
     wrap_to: AtomicU64,
+    wrap_limit: AtomicU64,
     looping: AtomicBool,
     output_rate: AtomicU32,
 }
@@ -56,6 +59,7 @@ impl PrefetchState {
             start: AtomicU64::new(0),
             limit: AtomicU64::new(0),
             wrap_to: AtomicU64::new(0),
+            wrap_limit: AtomicU64::new(0),
             looping: AtomicBool::new(false),
             output_rate: AtomicU32::new(0),
         }
@@ -69,6 +73,7 @@ impl PrefetchState {
         self.start.store(trigger.start, Ordering::Relaxed);
         self.limit.store(trigger.limit, Ordering::Relaxed);
         self.wrap_to.store(trigger.wrap_to, Ordering::Relaxed);
+        self.wrap_limit.store(trigger.wrap_limit, Ordering::Relaxed);
         self.looping.store(trigger.looping, Ordering::Relaxed);
         self.output_rate
             .store(trigger.output_rate, Ordering::Relaxed);
@@ -90,6 +95,7 @@ impl PrefetchState {
                 start: self.start.load(Ordering::Relaxed),
                 limit: self.limit.load(Ordering::Relaxed),
                 wrap_to: self.wrap_to.load(Ordering::Relaxed),
+                wrap_limit: self.wrap_limit.load(Ordering::Relaxed),
                 looping: self.looping.load(Ordering::Relaxed),
                 output_rate: self.output_rate.load(Ordering::Relaxed),
             };
@@ -103,7 +109,8 @@ impl PrefetchState {
 
 /// きっかけから、先読みする出力のフレーム番号の範囲を求める (最大 2 つ)。
 ///
-/// 起点から 2 秒分を終点で切り詰める。 ループありで終点を越える分は、折り返し先から続ける (折り返しは 1 回まで)。
+/// 起点から 2 秒分を終点 (`limit`) で切り詰める。 ループありで終点を越える分は、折り返し先から続け (折り返しは 1 回まで)、
+/// 折り返した後の終点 (`wrap_limit`) で切り詰める。
 fn output_ranges(trigger: &PrefetchTrigger) -> [Option<Range<u64>>; 2] {
     let length = LOOKAHEAD_SECONDS * u64::from(trigger.output_rate);
     let end = trigger.start.saturating_add(length);
@@ -111,7 +118,11 @@ fn output_ranges(trigger: &PrefetchTrigger) -> [Option<Range<u64>>; 2] {
     let consumed = first.end.saturating_sub(first.start);
     let remaining = length - consumed;
     let second = if trigger.looping && remaining > 0 {
-        trigger.wrap_to..trigger.wrap_to.saturating_add(remaining).min(trigger.limit)
+        trigger.wrap_to
+            ..trigger
+                .wrap_to
+                .saturating_add(remaining)
+                .min(trigger.wrap_limit)
     } else {
         0..0
     };
@@ -272,6 +283,7 @@ mod tests {
 
     use std::ops::Range;
 
+    use super::{PrefetchTrigger, output_ranges};
     use crate::test_support::{Rig, shifted_track};
 
     const FORWARD: [(u64, u64, u64); 3] = [(0, 300, 0), (300, 400, 200), (700, 300, 700)];
@@ -284,6 +296,53 @@ mod tests {
         let mut rig = Rig::new(48000, vec![track]);
         rig.play_range(from, to);
         rig.prefetcher.run_once().expect("a new trigger")
+    }
+
+    fn trigger(start: u64, limit: u64, wrap_to: u64, wrap_limit: u64) -> PrefetchTrigger {
+        PrefetchTrigger {
+            start,
+            limit,
+            wrap_to,
+            wrap_limit,
+            looping: true,
+            // 先読みする長さは 2 秒分 = 2000 フレーム
+            output_rate: 1000,
+        }
+    }
+
+    #[test]
+    fn output_ranges_before_the_loop_range_end_wrap_back_up_to_the_range_end() {
+        // 位置が範囲の終わりより前: 終点も折り返した後の終点も範囲の終わり (400)。
+        assert_eq!(
+            output_ranges(&trigger(300, 400, 200, 400)),
+            [Some(300..400), Some(200..400)]
+        );
+    }
+
+    #[test]
+    fn output_ranges_after_the_loop_range_end_cut_the_second_range_at_the_wrap_limit() {
+        // 位置が範囲の終わり以降: 終点は曲の終わり (1000)、折り返した後の終点は範囲の終わり (400)。
+        assert_eq!(
+            output_ranges(&trigger(600, 1000, 200, 400)),
+            [Some(600..1000), Some(200..400)]
+        );
+    }
+
+    #[test]
+    fn output_ranges_without_a_loop_range_wrap_up_to_the_project_end() {
+        assert_eq!(
+            output_ranges(&trigger(600, 1000, 0, 1000)),
+            [Some(600..1000), Some(0..1000)]
+        );
+    }
+
+    #[test]
+    fn output_ranges_do_not_wrap_without_looping() {
+        let trigger = PrefetchTrigger {
+            looping: false,
+            ..trigger(600, 1000, 200, 400)
+        };
+        assert_eq!(output_ranges(&trigger), [Some(600..1000), None]);
     }
 
     #[test]

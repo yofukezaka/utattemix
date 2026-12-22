@@ -370,6 +370,10 @@ impl Engine {
                 self.prefetch_request = Some(self.transport.position());
             }
             TransportCommand::Seek(target) => self.prefetch_request = Some(target),
+            // 範囲が変わると、終点・折り返し先・折り返した後の終点が変わるので、再生中は先読みのきっかけを置き直す。
+            TransportCommand::SetLoopRange(_) if self.transport.is_playing() => {
+                self.prefetch_request = Some(self.transport.position());
+            }
             _ => {}
         }
         // シーク・停止・一時停止では、再生中の切り替えを終える (再生位置が続かない、または再生しないため)。
@@ -514,6 +518,7 @@ impl Engine {
                 start,
                 limit,
                 wrap_to,
+                wrap_limit: self.transport.wrap_limit(project_end),
                 looping: self.transport.is_looping(),
                 output_rate: self.output_rate,
             });
@@ -786,6 +791,123 @@ mod tests {
         assert_eq!(out[11999], 0.54931640625);
         assert_eq!(out[12000], 0.3662261962890625);
         assert!(rig.is_playing());
+    }
+
+    // ---- ループ範囲 (f147 の L1・L8) ----
+
+    /// 1000 フレームのランプ信号 (フレーム番号がそのまま値) の 1 トラック。 48000 Hz で、出力も 48000 Hz。
+    fn ramp_rig() -> Rig {
+        let samples = (0..1000).map(|frame| frame as f32).collect();
+        Rig::new(48000, vec![mono_track(1, samples)])
+    }
+
+    type LoopRange = Option<(u64, u64)>;
+
+    /// ランプ信号の、フレーム番号の範囲 (半開区間) を並べた期待値。
+    fn ramp(ranges: &[std::ops::Range<u32>]) -> Vec<f32> {
+        ranges
+            .iter()
+            .flat_map(|range| range.clone().map(|frame| frame as f32))
+            .collect()
+    }
+
+    #[test]
+    fn l1_loop_range_wraps_at_its_end_and_returns_to_its_start() {
+        for start in [200, 50] {
+            let mut rig = ramp_rig();
+            rig.send(TransportCommand::SetLoop(true));
+            rig.send(TransportCommand::SetLoopRange(Some((200, 400))));
+            rig.play(start);
+            let out = left(&rig.read(700));
+            // 範囲の始めから始めても、範囲より前から始めても、終わりの 400 で始めに戻り、抜けも重なりもなく繰り返す。
+            let expected = match start {
+                200 => ramp(&[200..400, 200..400, 200..400, 200..300]),
+                _ => ramp(&[50..400, 200..400, 200..350]),
+            };
+            assert_eq!(bits(&out), bits(&expected), "start {start}");
+            assert!(rig.is_playing());
+        }
+    }
+
+    #[test]
+    fn l1_loop_range_wraps_inside_a_callback_without_a_gap() {
+        // 1 回のコールバックが折り返しをまたぐ (終わりちょうどで折り返す場合も含む)。
+        let mut rig = ramp_rig();
+        rig.send(TransportCommand::SetLoop(true));
+        rig.send(TransportCommand::SetLoopRange(Some((200, 400))));
+        rig.play(200);
+        let out = left(&rig.read_one_callback(600));
+        assert_eq!(bits(&out), bits(&ramp(&[200..400, 200..400, 200..400])));
+    }
+
+    #[test]
+    fn l8_changing_the_range_during_play_decides_the_table_again_from_the_position() {
+        // 位置 300 で再生中に範囲を変える。 再生は止めない。
+        let cases: [(LoopRange, Vec<f32>); 4] = [
+            // 位置が範囲の終わり (300) 以降: 曲の終わりまで行って範囲の始めに戻る。
+            (Some((200, 300)), ramp(&[300..1000, 200..300, 200..300])),
+            (Some((200, 299)), ramp(&[300..1000, 200..299, 200..299])),
+            // 位置が範囲の終わりより前: 301 で範囲の始めに戻る。
+            (Some((200, 301)), ramp(&[300..301, 200..301, 200..301])),
+            // 消すと、範囲のないループ (曲の終わりで頭に戻る)。
+            (None, ramp(&[300..1000, 0..300])),
+        ];
+        for (range, expected) in cases {
+            let mut rig = ramp_rig();
+            rig.send(TransportCommand::SetLoop(true));
+            rig.send(TransportCommand::SetLoopRange(Some((100, 500))));
+            rig.play(0);
+            rig.read(300);
+            rig.send(TransportCommand::SetLoopRange(range));
+            assert!(rig.is_playing(), "{range:?}");
+            let out = left(&rig.read(expected.len()));
+            assert_eq!(bits(&out), bits(&expected), "{range:?}");
+            assert!(rig.is_playing(), "{range:?}");
+        }
+    }
+
+    #[test]
+    fn l8_setting_a_range_ahead_of_the_position_enters_it_when_the_position_gets_there() {
+        // 位置 100 で再生中に範囲 [200, 400) にする。 範囲の始めまで進んでから範囲に入り、400 で 200 に戻る。
+        let mut rig = ramp_rig();
+        rig.send(TransportCommand::SetLoop(true));
+        rig.play(0);
+        rig.read(100);
+        rig.send(TransportCommand::SetLoopRange(Some((200, 400))));
+        let out = left(&rig.read(500));
+        assert_eq!(bits(&out), bits(&ramp(&[100..400, 200..400])));
+    }
+
+    #[test]
+    fn a_range_change_while_playing_puts_the_prefetch_trigger_again() {
+        let mut rig = Rig::numbered();
+        rig.send(TransportCommand::SetLoop(true));
+        rig.play(0);
+        rig.read(300);
+        rig.prefetcher.run_once().expect("the trigger from play");
+        // 位置 300 が範囲の終わり (400) より前: 終点は 400、折り返し先は 200、折り返した後の終点も 400。
+        rig.send(TransportCommand::SetLoopRange(Some((200, 400))));
+        assert_eq!(rig.prefetcher.run_once(), Some(vec![300..400, 200..400]));
+        // 消すと、終点は曲の終わり、折り返し先は頭。
+        rig.send(TransportCommand::SetLoopRange(None));
+        assert_eq!(rig.prefetcher.run_once(), Some(vec![300..48000, 0..48000]));
+    }
+
+    #[test]
+    fn a_range_change_while_not_playing_puts_no_prefetch_trigger() {
+        let mut rig = Rig::numbered();
+        rig.send(TransportCommand::SetLoopRange(Some((200, 400))));
+        assert_eq!(rig.prefetcher.run_once(), None);
+    }
+
+    #[test]
+    fn play_after_the_loop_range_end_prefetches_the_wrap_only_up_to_the_range_end() {
+        let mut rig = Rig::numbered();
+        rig.send(TransportCommand::SetLoop(true));
+        rig.send(TransportCommand::SetLoopRange(Some((200, 400))));
+        rig.play(500);
+        // 位置 500 は範囲の終わり以降: 終点は曲の終わり。 折り返した後は範囲の終わり (400) までしか読まない。
+        assert_eq!(rig.prefetcher.run_once(), Some(vec![500..48000, 200..400]));
     }
 
     #[test]
@@ -1299,6 +1421,25 @@ mod tests {
         // 終端 48000 で 0 に折り返す
         assert_eq!(out[255], 0.732421875);
         assert_eq!(out[256], 0.0000152587890625);
+        assert!(rig.is_playing());
+    }
+
+    #[test]
+    fn restore_transport_brings_the_loop_range_back_and_plays_by_it() {
+        let mut rig = ramp_rig();
+        let state = TransportState {
+            playing: true,
+            position: 350,
+            play_start: 0,
+            range: None,
+            looping: true,
+            loop_range: Some((200, 400)),
+        };
+        rig.engine.restore_transport(state);
+        assert_eq!(rig.engine.transport_state(), state);
+        // 先読みのきっかけも、復元したループ範囲の終点・折り返し先で置かれる。
+        let out = left(&rig.read(100));
+        assert_eq!(bits(&out), bits(&ramp(&[350..400, 200..250])));
         assert!(rig.is_playing());
     }
 
