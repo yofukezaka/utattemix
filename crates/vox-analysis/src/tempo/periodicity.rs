@@ -7,7 +7,7 @@ use vox_dsp::{hann, real_magnitudes};
 
 use super::tuning::{
     BEAT_HARMONICS, COARSE_FFT_FACTOR, MAX_BPM, MIN_BPM, ONSET_PEAK_MIN, ONSET_PEAK_RATIO,
-    PHASE_GRID_POINTS, REFINE_POINTS, REFINE_TOLERANCE, SALIENCE_MIN,
+    PHASE_GRID_POINTS, REFINE_POINTS, REFINE_TOLERANCE, SALIENCE_MIN, SECTION_WINDOW_FRAMES,
 };
 use crate::OnsetEnvelope;
 
@@ -28,11 +28,26 @@ pub(crate) struct BeatFit {
 ///
 /// 和はすべてフレームの順に 1 スレッドで足す。
 pub(crate) fn fit_beat(envelope: &OnsetEnvelope, range: Range<usize>) -> Option<BeatFit> {
-    let values = &envelope.values()[range.clone()];
     // 無音と、弱い揺れだけの一定の音は判定できない
-    if !has_clear_onsets(values) {
+    if !has_clear_onsets(&envelope.values()[range.clone()]) {
         return None;
     }
+    fit_periodicity(envelope, range)
+}
+
+/// 区切りの前後の範囲に拍を当てはめる。 `fit_beat` と違い、鳴り始めの割合が範囲全体で足りなくても、範囲の中の
+/// どこか 20 秒で足りれば当てはめる (静かな部分が長い側は、拍がはっきりしていても割合が下がるため)。
+pub(crate) fn fit_side_beat(envelope: &OnsetEnvelope, range: Range<usize>) -> Option<BeatFit> {
+    let values = &envelope.values()[range.clone()];
+    if !has_clear_onsets(values) && !has_strong_stretch(values) {
+        return None;
+    }
+    fit_periodicity(envelope, range)
+}
+
+/// 鳴り始めの条件を満たした範囲に、拍の周期を当てはめる。 周期が際立たなければ `None`。
+fn fit_periodicity(envelope: &OnsetEnvelope, range: Range<usize>) -> Option<BeatFit> {
+    let values = &envelope.values()[range.clone()];
     let sum: f64 = values.iter().sum();
     let mean = sum / values.len() as f64;
     let centered: Vec<f64> = values.iter().map(|value| value - mean).collect();
@@ -83,6 +98,21 @@ fn has_clear_onsets(values: &[f64]) -> bool {
     };
     let strong = values.iter().filter(|&&value| value >= ONSET_PEAK_MIN);
     strong.count() as f64 >= ONSET_PEAK_RATIO * (last - first + 1) as f64
+}
+
+/// 値が `ONSET_PEAK_MIN` 以上のフレームが `ONSET_PEAK_RATIO` × `SECTION_WINDOW_FRAMES` 個以上ある、
+/// `SECTION_WINDOW_FRAMES` フレームの区間があるか。 割合の分母は、区間の中の無音の長さによらない。
+fn has_strong_stretch(values: &[f64]) -> bool {
+    let strong: Vec<usize> = values
+        .iter()
+        .enumerate()
+        .filter(|&(_, &value)| value >= ONSET_PEAK_MIN)
+        .map(|(frame, _)| frame)
+        .collect();
+    let needed = (ONSET_PEAK_RATIO * SECTION_WINDOW_FRAMES as f64).ceil() as usize;
+    strong
+        .windows(needed)
+        .any(|run| run[needed - 1] - run[0] < SECTION_WINDOW_FRAMES)
 }
 
 /// 曲線の周波数の成分から、拍の速さの粗い値を選ぶ。 (速さ (Hz), FFT のビンの幅 (Hz), 際立ち)。
@@ -339,6 +369,48 @@ mod tests {
         values.extend(mostly_weak(64));
         values.extend(vec![0.0; 50_000]);
         let _ = fit(values, 0..110_000);
+    }
+
+    /// 8 分音符の弱い山 (0.5) が続く 20000 フレームの曲線で、`strong` のフレームだけが 10。
+    fn weak_with_strong(strong: impl IntoIterator<Item = usize>) -> OnsetEnvelope {
+        let mut values = pulses(20_000, 0, 60, &[0.5]);
+        for frame in strong {
+            values[frame] = 10.0;
+        }
+        OnsetEnvelope::from_values(values)
+    }
+
+    #[test]
+    fn a_side_of_a_split_is_judged_by_32_strong_frames_within_5000_frames() {
+        // 8 分音符の山 31 個と、`last` フレーム目の 1 個
+        let strong = |last: usize| weak_with_strong((0..31).map(|k| 60 * k).chain([last]));
+        // 最初の強いフレームは 0 なので、4999 は同じ 5000 フレームの区間に入り、5000 は入らない
+        let found = fit_side_beat(&strong(4999), 0..20_000);
+        assert!(
+            found.is_some_and(|fit| (fit.frequency - 125.0 / 60.0).abs() < 1e-4),
+            "{found:?}"
+        );
+        assert_eq!(fit_side_beat(&strong(5000), 0..20_000), None);
+        // 区間が曲線の途中にあっても数える
+        let middle = weak_with_strong((0..32).map(|k| 9000 + 60 * k));
+        assert!(fit_side_beat(&middle, 0..20_000).is_some());
+        // 80 個あっても、240 フレームおきなら 5000 フレームに 21 個
+        let spread = weak_with_strong((0..80).map(|k| 240 * k));
+        assert_eq!(fit_side_beat(&spread, 0..20_000), None);
+        // 曲全体と 20 秒の窓に使う当てはめは、範囲全体に対する割合 (32 / 20000) で退ける
+        assert_eq!(fit_beat(&strong(4999), 0..20_000), None);
+    }
+
+    #[test]
+    fn a_side_of_a_split_with_a_short_onset_after_a_silence_is_not_judged() {
+        // 6000 フレームの 0 の後に、強い 10 フレーム、その後は弱い周期的な揺れ
+        let mut values = pulses(20_000, 0, 60, &[0.5]);
+        values[..6000].fill(0.0);
+        for k in 0..10 {
+            values[6000 + 60 * k] = 10.0;
+        }
+        let envelope = OnsetEnvelope::from_values(values);
+        assert_eq!(fit_side_beat(&envelope, 0..20_000), None);
     }
 
     /// 一様な乱数 (0 以上 2 以下) に、60 フレーム (125 BPM の 8 分音符) ごとの山 `height` を足した

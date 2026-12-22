@@ -45,7 +45,8 @@ pub(crate) const SALIENCE_MIN: f64 = 4.0;
 /// 9.3 以上 (終わりに無音 60 秒を付けたものは 9.9、4 分の刻みの 62 BPM は 10.8 以上)。
 pub(crate) const ONSET_PEAK_MIN: f64 = 0.8;
 /// 曲線が 0 でない最初から最後までのフレーム数に対する、鳴り始めとみなすフレームの割合の下限 (0.64%。
-/// 10 秒で 16 フレーム)。
+/// 10 秒で 16 フレーム)。 区切りの前後の当てはめでは、範囲全体で満たさなくても、中のどこか
+/// `SECTION_WINDOW_FRAMES` フレーム (20 秒) の区間に 32 フレーム以上あれば、満たすとみなす。
 pub(crate) const ONSET_PEAK_RATIO: f64 = 0.0064;
 /// 細かくする格子の点の数。
 pub(crate) const REFINE_POINTS: usize = 21;

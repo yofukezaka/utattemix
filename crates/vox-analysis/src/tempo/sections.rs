@@ -12,7 +12,7 @@ use rayon::prelude::*;
 use vox_model::{Seconds, TempoSection};
 
 use super::downbeat::find_bar_start;
-use super::periodicity::{BeatFit, fit_beat};
+use super::periodicity::{BeatFit, fit_beat, fit_side_beat};
 use super::tuning::{
     BOUNDARY_MIN_WINDOWS, BOUNDARY_SEARCH_SECONDS, BOUNDARY_STEP_SECONDS, BOUNDARY_TIE_TOLERANCE,
     BPM_DIFFERENCE_TOLERANCE, DRIFT_MIN_SECONDS, HARMONIC_RATIOS, HARMONIC_TOLERANCE,
@@ -218,7 +218,7 @@ fn frame_at(envelope: &OnsetEnvelope, time: f64) -> usize {
 fn fit_sides(envelope: &OnsetEnvelope, span: &Span, time: f64) -> Option<(Span, Span)> {
     let middle = frame_at(envelope, time).clamp(span.frames.start, span.frames.end);
     let side = |frames: Range<usize>, from, to| {
-        let fit = fit_beat(envelope, frames.clone())?;
+        let fit = fit_side_beat(envelope, frames.clone())?;
         Some(Span {
             frames,
             from,

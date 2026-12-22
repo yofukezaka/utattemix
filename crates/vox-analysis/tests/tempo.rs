@@ -869,6 +869,30 @@ fn a_change_after_a_long_stretch_that_cannot_be_judged_is_placed_near_the_change
 }
 
 #[test]
+fn a_change_after_a_mostly_quiet_part_is_split() {
+    // 変わる前の 80 秒のうち、40〜46 秒のほかはとても小さい音。 前の区間は拍がはっきりしていても、
+    // 鳴り始めのフレームが区間の長さの 0.64% に満たない
+    let mut pcm = accompaniment(&changing(160.0, 120.0, &[(80.0, 150.0)])).pcm;
+    for x in pcm[..40 * 12_000].iter_mut() {
+        *x *= 0.02;
+    }
+    for x in pcm[46 * 12_000..80 * 12_000].iter_mut() {
+        *x *= 0.02;
+    }
+    let found = sections(&pcm);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert_bpm(&found[0], 120.0, 0.005);
+    assert_bpm(&found[1], 150.0, 0.005);
+    // 後ろの 1 小節は 1.6 秒
+    let start = found[1].start.map(|start| start.0);
+    assert!(
+        start.is_some_and(|start| (start - 80.0).abs() <= 1.6 + 1e-6),
+        "始まり {start:?} (正解 80)"
+    );
+    assert_eq!(found[1].start, Some(found[1].bar_start));
+}
+
+#[test]
 fn a_swaying_beat_with_noise_and_dropouts_is_not_split() {
     let mut spec = AccompanimentSpec::new(12_000, 180.0, 120.0);
     spec.sway = Some((0.04, 40.0));
