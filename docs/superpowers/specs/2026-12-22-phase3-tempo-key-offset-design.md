@@ -401,7 +401,7 @@ Phase 3 の初期リリースには、カラオケ音源のテンポ・拍・キ
 - 手元の 4 曲のどれかで、テンポが正解から 0.2% を超えて外れるか、キーの 1 位が正解でない。 または、区切りが入る
 - 位置の合った 2 曲のどちらかで、曲全体の最良の位置が、元の位置から 30 ms 以上ずれる
 - 2 曲の 40 秒の抜粋で、前後 300 ms から探した正解 (最も高い山が、元の位置から 30 ms 以内) の割合が 80% に届かない
-- 曲全体で、正しい組と違う組の合い具合が重なる。 または、どの基準でも、40 秒の抜粋で正しい組を採る割合 80% 以上と、違う組を採る割合 5% 以下を同時に満たせない
+- 次の 2 つを同時に満たす 1 つの基準がない。 曲全体で、正しい組の合い具合が基準以上、違う組が基準未満になる。 40 秒の抜粋で、正しい組を採る割合が 80% 以上、違う組を採る割合が 5% 以下になる
 
 「採る」は、最も高い山の合い具合が基準以上であることをいう。 正解の割合は、基準に満たないものも含めたすべての回数に対する割合で、山がなければ正解に数えない。 割合は、2 曲 (違う組では 2 組) の回数を合わせて求める。
 
@@ -585,4 +585,15 @@ ADR は次の 3 つを書く。
 
 ## 登録 Issue
 
-まだ登録していない。 仕様レビューゲートの前に登録し、番号をここに記録する。
+- f124: [#252](https://github.com/yofukezaka/utattemix/issues/252)
+- f125: [#253](https://github.com/yofukezaka/utattemix/issues/253)
+- f126: [#254](https://github.com/yofukezaka/utattemix/issues/254)
+- f127: [#255](https://github.com/yofukezaka/utattemix/issues/255)
+- f128: [#256](https://github.com/yofukezaka/utattemix/issues/256)
+- f129: [#257](https://github.com/yofukezaka/utattemix/issues/257)
+- f130: [#258](https://github.com/yofukezaka/utattemix/issues/258)
+- f131: [#259](https://github.com/yofukezaka/utattemix/issues/259)
+- f132: [#260](https://github.com/yofukezaka/utattemix/issues/260)
+- f133: [#261](https://github.com/yofukezaka/utattemix/issues/261)
+- f134: [#262](https://github.com/yofukezaka/utattemix/issues/262)
+- f135: [#263](https://github.com/yofukezaka/utattemix/issues/263)
