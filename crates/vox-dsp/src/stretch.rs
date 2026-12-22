@@ -39,7 +39,9 @@ pub struct StretchOutput {
 ///    近い分析のマーク (同じ距離なら前)。 伸ばすときは同じ切り出しが繰り返し選ばれ、縮めるときは飛ばされる。
 ///    次の位置は `τ_{k+1} = τ_k + D_j / ratio(τ_k) × (1 + c_k)` (`D_j` は `j` の前方の間隔)。
 ///    `c_k` は端数の吸収の補正で、今は 0。 窓の左の端が出力の終わりに届くまで置く。
-/// 3. 窓の和が 1e-6 以下のサンプルは、`source_positions` の位置の元のサンプル (線形補間) を使う。
+/// 3. 窓の和が 1e-6 より大きいサンプルは、`max(窓の和, min(1, そのサンプルの比))` で割る。 比が 1 未満のとき、
+///    窓の和の平均は比に当たるので、重ならない切り出しも窓をかけたまま並び、周期が `1 / 比` 倍になる。
+///    窓の和が 1e-6 以下のサンプルは、`source_positions` の位置の元のサンプル (線形補間) を使う。
 ///
 /// `carry_out` は、出力の終わりを越えた軌道の先読み。 終わりを越えて最初の `τ_k` に、元の位置が続く向き
 /// (`s_end = source_positions[out_len − 1] + 1` から 1 サンプルごとに 1 サンプル進む) で最も近い分析のマークを
@@ -128,7 +130,11 @@ pub fn psola_stretch(input: &StretchInput) -> StretchOutput {
     for (index, slot) in samples.iter_mut().enumerate() {
         let sum = window_sum[pad + index];
         if sum > MIN_WINDOW_SUM {
-            *slot = (accumulated[pad + index] / sum) as f32;
+            // 比が 1 未満のときは、窓の和が比 (窓の和の平均) を下回らないように割る。 窓が重ならない
+            // 切り出しが、窓の和で 1 点ずつ割られて元の 2 周期へ戻り、音高が変わらなくなるのを防ぐ。
+            // 比が 1 以上のときは、窓の和が 1 以上なので割る数は変わらない
+            let floor = clean_ratio(input.ratios.get(index).copied()).min(1.0);
+            *slot = (accumulated[pad + index] / sum.max(floor)) as f32;
         }
     }
     StretchOutput {
@@ -264,24 +270,30 @@ mod tests {
         gaps[gaps.len() / 2]
     }
 
-    /// 正規化自己相関が最大になる遅れ (サンプル)。 中央の 8000 サンプルを遅れ 40〜799 で見る。
-    fn best_lag(samples: &[f32]) -> usize {
+    /// 中央の 8000 サンプルの、遅れ `lag` での正規化自己相関。
+    fn correlation_at(samples: &[f32], lag: usize) -> f64 {
         let middle = &samples[2000..10000];
-        let mut best = (0, f64::MIN);
-        for lag in 40..800 {
-            let (mut cross, mut head, mut tail) = (0.0_f64, 0.0_f64, 0.0_f64);
-            for i in 0..middle.len() - lag {
-                let (a, b) = (f64::from(middle[i]), f64::from(middle[i + lag]));
-                cross += a * b;
-                head += a * a;
-                tail += b * b;
-            }
-            let score = cross / (head * tail).sqrt().max(1e-12);
-            if score > best.1 {
-                best = (lag, score);
-            }
+        let (mut cross, mut head, mut tail) = (0.0_f64, 0.0_f64, 0.0_f64);
+        for i in 0..middle.len() - lag {
+            let (a, b) = (f64::from(middle[i]), f64::from(middle[i + lag]));
+            cross += a * b;
+            head += a * a;
+            tail += b * b;
         }
-        best.0
+        cross / (head * tail).sqrt().max(1e-12)
+    }
+
+    /// 正規化自己相関が最大になる遅れ (サンプル)。 遅れ 40〜799 で見る。
+    fn best_lag(samples: &[f32]) -> usize {
+        (40..800)
+            .map(|lag| (lag, correlation_at(samples, lag)))
+            .fold(
+                (0, f64::MIN),
+                |best, item| {
+                    if item.1 > best.1 { item } else { best }
+                },
+            )
+            .0
     }
 
     fn same_bits(a: &[f32], b: &[f32]) -> bool {
@@ -332,8 +344,8 @@ mod tests {
         let signal = tone();
         let marks = tone_marks();
         let positions: Vec<f64> = (0..12000).map(|i| 2400.0 + i as f64).collect();
-        // 比 0.6 は、窓の和が 0 になる比 0.5 の手前で、周期が 400 になる。 2.0 は周期 120
-        for (ratio, expected) in [(2.0, 120_usize), (0.6, 400)] {
+        // 比 2.0 は周期 120、比 0.5 は 480、境界の内側の 0.6 は 400
+        for (ratio, expected) in [(2.0, 120_usize), (0.5, 480), (0.6, 400)] {
             let output = stretch(&signal, &marks, &positions, &vec![ratio; 12000], 0.0);
             assert_eq!(output.samples.len(), 12000);
             let lag = best_lag(&output.samples);
@@ -346,22 +358,13 @@ mod tests {
         let output = stretch(&signal, &marks, &positions, &vec![2.0; 12000], 0.0);
         let gap = median_crossing_interval(&output.samples);
         assert!((119..=121).contains(&gap), "median interval {gap}");
-    }
-
-    /// 比 0.5 (1 オクターブ下) は、今の窓 (左右とも 1 周期) では、窓の和が 0 になる境で隣の切り出しが接するだけで、
-    /// 出力が元の信号のままになり、音高が下がらない。 実装計画の「比 0.5 → 間隔の中央値 480」は満たせない。
-    #[test]
-    #[ignore = "比 0.5 は今の窓の形では音高が下がらない。 設計ステージの判断待ち"]
-    fn ratio_one_half_lowers_the_pitch_by_an_octave() {
-        let signal = tone();
-        let marks = tone_marks();
-        let positions: Vec<f64> = (0..12000).map(|i| 2400.0 + i as f64).collect();
+        // 比 0.5 は、周期 480 の波形に正のゼロ交差が 2 回ずつ (240 おき) あるので、ゼロ交差の間隔では測れない。
+        // 遅れ 480 の相関が高く、遅れ 240 の相関は明らかに低い (元の 240 の周期のままではない)
         let output = stretch(&signal, &marks, &positions, &vec![0.5; 12000], 0.0);
-        assert_eq!(output.samples.len(), 12000);
-        let lag = best_lag(&output.samples);
-        assert!((479..=481).contains(&lag), "period {lag}");
-        let gap = median_crossing_interval(&output.samples);
-        assert!((479..=481).contains(&gap), "median interval {gap}");
+        let at_period = correlation_at(&output.samples, 480);
+        let at_half = correlation_at(&output.samples, 240);
+        assert!(at_period > 0.99, "correlation at 480: {at_period}");
+        assert!(at_half < 0.9, "correlation at 240: {at_half}");
     }
 
     #[test]
