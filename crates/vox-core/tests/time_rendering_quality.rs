@@ -21,12 +21,12 @@ use vox_testkit::formant_voice;
 use common::quality::{
     F0_LIMIT, RATE, Report, SEAM_LIMIT, cents_of, envelope_excess_limit, envelope_rms,
     f0_error_median, hz_of, ideal_envelope_rms, judged_frames, largest_second_difference,
-    lowering_gain, measured_period,
+    lowering_gain, measured_period, median,
 };
 use common::sung::{Analyzed, FADE_MS, MemorySource, SungPart, SungVoice, analyze, sung_voice};
 use vox_model::{
-    Cents, FrameCount, Note, OutputSpan, Phrase, SegmentKind, SourceRange, TimeMap, TimeMapInput,
-    TimeMapParams, resolve_time_map,
+    Cents, FrameClass, FrameCount, Note, OutputSpan, Phrase, SegmentKind, SourceRange, TimeMap,
+    TimeMapInput, TimeMapParams, resolve_time_map,
 };
 use vox_render::{
     GapRenderInput, PhraseRenderInput, PsolaRenderer, PsolaTimeRenderer, SourceSamples,
@@ -671,6 +671,248 @@ fn a_stretch_continues_into_the_attached_note_without_a_seam() {
     );
 }
 
+/// 出力の RMS を、元の声の RMS と比べた dB。
+fn rms_difference_db(output: &[f32], source: &[f32]) -> f64 {
+    let rms = |samples: &[f32]| {
+        (samples.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>() / samples.len() as f64).sqrt()
+    };
+    20.0 * (rms(output) / rms(source)).log10()
+}
+
+/// P5 (a)・(b) (時間を変えるレンダラーを通した出力): 下げた声を縮める・伸ばす (伸縮比 0.8・1.25) と、倍率が音量を保ち、音色が
+/// 基準に収まる。 移調量は −100・−700・−1200 セントで、出力の長さは、移調後の周期の整数倍 (周期が合う) と、そこへ 0.37 周期足した
+/// 長さ (端数が残る)。 包絡の差の上乗せ (P3。 元の音高 200 Hz の段で 1.5 dB 以内)、音量の差 (P4。 伸縮した部分の出力全体と、元の
+/// 同じ部分を、両端 2400 サンプルを除いて比べる。 1.5 dB 以内)、周期ごとのずれ (自己相関の独立の測定で 10 セント未満) を測る。
+/// F0 の誤差の中央値 (P1) は当てない。 vox-dsp の関数に直接渡す `time_stretch_quality.rs` が確かめる。 レンダラーを通すと、
+/// 移調後の周期が整数にならない −700 セント (周期 359.6 サンプル) で 5.5〜7.7 セントになる条件があり、変更の前の出力と同じ値で、
+/// 本 feature の変更によるものではない (記録: `docs/thoughts/2026-12-23-f159-task5-measures.md`)。
+#[test]
+fn downshift_with_stretch_through_the_renderer_keeps_volume_and_timbre() {
+    let scene = scene(&one_long_note());
+    let note = &scene.analyzed.phrases[0].notes()[0];
+    let src_range =
+        note.src.start.0 as usize + ONSET as usize + 2_400..note.src.end.0 as usize - 2_400;
+    let stretch_len = (note.src.end.0 - note.src.start.0 - ONSET) as f64;
+    let mut report = Report::default();
+    for shift in [-100.0_f64, -700.0, -1_200.0] {
+        let out_period = PERIOD_200 / (shift / 1200.0).exp2();
+        for ratio in [0.8, 1.25] {
+            let cycles = (stretch_len * ratio / out_period).round();
+            for (kind, fraction) in [("周期が合う", 0.0), ("端数 0.37", 0.37)] {
+                let out_len = ((cycles + fraction) * out_period).round() as u64;
+                let label = format!("P5 {shift:+} 比 {ratio} {kind}");
+                let stretch = Stretch {
+                    label: label.clone(),
+                    out_len,
+                    shift,
+                    fits: fraction == 0.0,
+                };
+                let (_, rendered) = stretched(&scene, &stretch, false);
+                let (start, end) = rendered.stretch_span();
+                let out = &rendered.samples;
+                let target_cents = cents_of(200.0) + shift;
+                let pitch = move |_: f64| target_cents;
+                report.check_below(
+                    &format!("[{label}] 自己相関で測った周期のずれの最大"),
+                    largest_cycle_deviation(out, start, end, out_period),
+                    CYCLE_LIMIT_CENTS,
+                    "セント",
+                );
+                report.check_excess(
+                    &format!("[{label}] 包絡"),
+                    envelope_rms(out, &pitch, start, end),
+                    ideal_envelope_rms(200.0, shift),
+                    envelope_excess_limit(200.0),
+                );
+                report.check(
+                    &format!("[{label}] 音量の差の大きさ"),
+                    rms_difference_db(
+                        &out[start + 2_400..end - 2_400],
+                        &scene.voice.left[src_range.clone()],
+                    )
+                    .abs(),
+                    1.5,
+                    "dB",
+                );
+            }
+        }
+    }
+    report.finish();
+}
+
+/// P5 (c) で測る下げる移調量 (セント)。
+const SEAM_SHIFTS: [f64; 3] = [-700.0, -1_100.0, -1_200.0];
+
+/// P5 (c) の伸縮した部分の出力の長さ 44 通り: 縮める (約 0.5 倍)・ほぼ同じ長さで端数が残る・伸ばす (約 1.53 倍) の 3 つと、
+/// 28000 から 55000 まで 661 サンプルずつ (周期の端数が長さごとに違う) の 41 個。
+fn seam_out_lens() -> Vec<u64> {
+    [18_000, 36_089, 55_000]
+        .into_iter()
+        .chain((28_000_u64..55_000).step_by(661))
+        .collect()
+}
+
+/// P5 (c) の、前の音符の延長 (次の音符を後ろへ動かす量) 36 通り。 前の音符の長さは周期の端数が残る長さになる。
+fn seam_extras() -> Vec<u64> {
+    (89_u64..12_000).step_by(331).collect()
+}
+
+/// 継ぎ目の周期ごとの比 (f159 の P5 (c))。 継ぎ目 `seam` の前後 1 周期ずつ (2 周期) の 2 階差の最大を、同じ出力の定常部
+/// `steady` (継ぎ目から十分離れた所) の、1 周期ごとの 2 階差の最大の中央値で割る。 分子と分母は同じ出力から取るので、
+/// 下げた声の倍率で波形全体が大きくなる分は、割り算で消える。 `period` は出力の周期 (サンプル。 丸めた値)。
+fn period_seam_ratio(
+    samples: &[f32],
+    seam: usize,
+    period: usize,
+    steady: std::ops::Range<usize>,
+) -> f64 {
+    let around = largest_second_difference(&samples[seam - period..seam + period]);
+    let peaks: Vec<f64> = (steady.start..steady.end - period)
+        .step_by(period)
+        .map(|from| f64::from(largest_second_difference(&samples[from..from + period])))
+        .collect();
+    assert!(peaks.len() >= 8, "定常部の周期の数 {}", peaks.len());
+    f64::from(around) / median(peaks)
+}
+
+/// 変更の前 (main の `e5570a4`。 割る数が窓の和で、倍率がなく、声の区間の終わりの信号も延ばさない) の、P5 (c) の周期ごとの比
+/// (`period_seam_ratio`) の最大。 移調量ごとに `(始まり (44 通り), 終わり (44 通り), 声が次の音符へ続く (36 通り))`。 始まりと
+/// 続く継ぎ目は、どの条件も 1.0 (継ぎ目を含む 2 周期の 2 階差の最大が、定常部の周期ごとの中央値と同じ) で、終わりは
+/// 条件ごとに違う (伸縮した部分の終わりは静かな間へ入る範囲を含み、1 より小さい)。 記録:
+/// `docs/thoughts/2026-12-23-f159-task5-measures.md`
+const BEFORE_PERIOD_RATIOS: [(f64, f64, f64); 3] = [
+    (1.0, 0.555_703_794_559_682, 1.0),
+    (1.0, 0.599_453_716_929_573_9, 1.0),
+    (1.0, 0.599_453_716_929_573_9, 1.0),
+];
+
+/// 変更の前の、前後 480 サンプルの継ぎ目の比 (`seam_reference` に倍率を掛けない基準で測った値。 変更の後は、基準に倍率を掛けた
+/// 比べ方が、倍率で割った比と同じ)。 移調量ごとに `(始まり (44 通りすべて同じ), 終わり (出力の長さ 55000 だけ), 終わり (ほか 43 通り), 声が次の
+/// 音符へ続く (36 通りすべて同じ))`。 baseline: `.superpowers/sdd/2026-12-22-psola-downshift/baseline.md`
+const BEFORE_SEAM_RATIOS: [(f64, f64, f64, f64); 3] = [
+    (
+        1.045_828_656_939_768_1,
+        0.581_168_065_687_741_6,
+        0.626_922_760_916_781,
+        1.045_828_656_939_768_1,
+    ),
+    (
+        1.052_079_712_512_251,
+        0.584_641_783_730_883_7,
+        0.630_669_960_797_125_1,
+        1.052_079_712_512_251,
+    ),
+    (
+        1.051_400_990_409_327_3,
+        0.584_264_617_156_653_5,
+        0.630_263_100_331_181_2,
+        1.051_400_990_409_327_3,
+    ),
+];
+
+/// P5 (c): 下げた移調と時間を変えた音符を、時間を変えるレンダラーを通した出力の継ぎ目が、変更の前より悪くならない。
+/// 伸縮した部分の始まりと終わり (出力の長さ 44 通り)、声が次の音符へ続く継ぎ目 (前の音符の延長 36 通り。 端数が残る) を、
+/// 移調量 −700・−1100・−1200 セントで測る。 周期ごとの比 (`period_seam_ratio`) が変更の前の値の 1.05 倍以下、前後 480
+/// サンプルの継ぎ目の比 (基準に倍率を掛けたもの) が、変更の前の値の 1.05 倍と `SEAM_LIMIT` 以下。
+#[test]
+fn downshift_seams_through_the_time_renderer_are_no_worse_than_before() {
+    const TOLERANCE: f64 = 1.05;
+    let scene = scene(&one_long_note());
+    let original =
+        largest_second_difference(&scene.voice.left[VOWEL_START + FADE..VOWEL_END - FADE]);
+    let split = split_note(&scene.analyzed.phrases, 30_000);
+    let first_len = split[0].notes()[0].timing.base.len.0;
+    let mut report = Report::default();
+    for (index, &shift) in SEAM_SHIFTS.iter().enumerate() {
+        let (before_start, before_end, before_next) = BEFORE_PERIOD_RATIOS[index];
+        let before_seam = BEFORE_SEAM_RATIOS[index];
+        let reference = seam_reference(original, shift);
+        let period = (PERIOD_200 / (shift / 1200.0).exp2()).round() as usize;
+        let mut check = |label: String, ratio: f64, before: f64, seam: f64, before_seam: f64| {
+            println!("P5C {label} 周期ごとの比 {ratio:?} 前後 480 {seam:?}");
+            report.check(
+                &format!(
+                    "[P5 (c) {label}] 周期ごとの比 (変更の前 {before:.3} の {TOLERANCE} 倍以下)"
+                ),
+                ratio,
+                before * TOLERANCE,
+                "倍",
+            );
+            report.check(
+                &format!("[P5 (c) {label}] 前後 480 サンプルの比 (変更の前 {before_seam:.3} の {TOLERANCE} 倍以下)"),
+                seam,
+                (before_seam * TOLERANCE).min(SEAM_LIMIT),
+                "倍",
+            );
+        };
+        for out_len in seam_out_lens() {
+            let stretch = Stretch {
+                label: format!("移調 {shift} 出力 {out_len}"),
+                out_len,
+                shift,
+                fits: false,
+            };
+            let (_, rendered) = stretched(&scene, &stretch, false);
+            let (start, end) = rendered.stretch_span();
+            let out = &rendered.samples;
+            check(
+                format!("{} 始まり", stretch.label),
+                period_seam_ratio(out, start, period, start + 3_000..start + 9_000),
+                before_start,
+                seam_ratio_around(out, start, reference),
+                before_seam.0,
+            );
+            check(
+                format!("{} 終わり", stretch.label),
+                period_seam_ratio(out, end, period, end - 9_000..end - 3_000),
+                before_end,
+                seam_ratio_around(out, end, reference),
+                if out_len == 55_000 {
+                    before_seam.1
+                } else {
+                    before_seam.2
+                },
+            );
+        }
+        for extra in seam_extras() {
+            let phrases = edited(
+                &split,
+                &[
+                    (
+                        0,
+                        Edit {
+                            len: Some(first_len + extra),
+                            shift,
+                            ..Edit::default()
+                        },
+                    ),
+                    (
+                        1,
+                        Edit {
+                            start: extra as i64,
+                            shift,
+                            ..Edit::default()
+                        },
+                    ),
+                ],
+            );
+            let rendered = render(&scene, false, &phrases);
+            let id = phrases[0].notes()[1].id;
+            let at = usize::try_from(rendered.time_map.note(id).expect("音符がある").span.start.0)
+                .expect("負でない");
+            let out = &rendered.samples;
+            check(
+                format!("移調 {shift} 延長 {extra} 続く"),
+                period_seam_ratio(out, at, period, at + 3_000..at + 9_000),
+                before_next,
+                seam_ratio_around(out, at, reference),
+                before_seam.3,
+            );
+        }
+    }
+    report.finish();
+}
+
 /// V5 の歌声: 3 つのフレーズ (A・B・C)。 間は 150 ms (100 ms 以上なので別のフレーズ)。
 fn three_phrases() -> Vec<SungPart> {
     vec![
@@ -977,6 +1219,18 @@ fn run_end_voice(ms: u32, hz: f64) -> Vec<SungPart> {
     ]
 }
 
+/// 解析の最後の有声の区間の終わり (元音源のサンプル。 最後の `Voiced` のフレームの次のフレームの時刻)。
+fn voiced_run_end(analyzed: &Analyzed) -> usize {
+    let after_last = analyzed
+        .frames
+        .class()
+        .iter()
+        .rposition(|&class| class == FrameClass::Voiced)
+        .expect("有声のフレームがある")
+        + 1;
+    after_last * analyzed.frames.hop() as usize
+}
+
 /// 声の区間の終わり (出力) の 2 階差の比。 音符 0 の、出だし (`ONSET`) より後ろを `out_len` サンプルに伸縮 (と `shift` セント移調)
 /// して、終わり `end` の前後 20 ms (960 サンプル) の出力の 2 階差の最大を、次の 2 つの大きいほうで割る (f159 の `## 検証項目`)。
 /// - `far` (終わりからの距離 `(遠い, 近い)`) の範囲の、作り直した声の 2 階差の最大
@@ -996,6 +1250,12 @@ fn run_end_ratio(scene: &Scene, out_len: u64, shift: f64, far: (usize, usize)) -
     let rendered = render(scene, false, &phrases);
     let note = &phrases[0].notes()[0];
     let source_end = note.src.end.0 as usize;
+    // 有声の区間の終わりは音符の終わりと一致する。 比べる窓の前後 20 ms に収まらないと、区間の終わりを測れない
+    let run_end = voiced_run_end(&scene.analyzed);
+    assert!(
+        run_end.abs_diff(source_end) < 960,
+        "有声の区間の終わり {run_end} が音符の終わり {source_end} から 20 ms 以上離れている"
+    );
     let end = {
         let span = rendered
             .time_map
@@ -1022,9 +1282,13 @@ struct RunEndCase {
     shift: f64,
     /// 出力の長さに足す端数 (周期の `k / 8`)。 声の終わりの周期の中の位置を 8 通りに変える。
     k: u32,
+    /// 真なら、出力の長さを移調後の周期の整数倍にする (端数が残らない。 `k` は 0)。
+    whole_cycles: bool,
 }
 
-/// `hz`・伸縮比 0.8 と 1.2・移調 −100・−700・−1200 セント・端数 8 通りの 96 条件 (f159 の P17 の条件)。
+/// `hz`・伸縮比 0.8 と 1.2・移調 −100・−700・−1200 セント・端数 8 通りの 96 条件 (f159 の P17 の条件) と、端数が残らない 2 条件
+/// (80 Hz・−1200 セント・伸縮比 0.8 と 1.2。 移調後の周期 1200 サンプルの整数倍の長さ)。 移調後の周期が整数になるのは 80 Hz の
+/// −1200 セントだけなので、端数が残らない条件はこれだけ。
 fn run_end_cases() -> Vec<RunEndCase> {
     let mut cases = Vec::new();
     for hz in [80.0, 220.0] {
@@ -1036,22 +1300,38 @@ fn run_end_cases() -> Vec<RunEndCase> {
                         ratio,
                         shift,
                         k,
+                        whole_cycles: false,
                     });
                 }
             }
         }
     }
+    for ratio in [0.8, 1.2] {
+        cases.push(RunEndCase {
+            hz: 80.0,
+            ratio,
+            shift: -1_200.0,
+            k: 0,
+            whole_cycles: true,
+        });
+    }
     cases
 }
 
 /// 声の終わりの 2 階差の比を測る入力: 母音 `ms` ミリ秒の歌声 (`run_end_voice`) の、音符 0 を伸縮する。 出力の長さは、
-/// 出だしより後ろの長さ × 伸縮比に、周期の `k / 8` を足して丸めたもの。
+/// 出だしより後ろの長さ × 伸縮比に、周期の `k / 8` を足して丸めたもの (`whole_cycles` なら、移調後の周期の整数倍)。
 fn run_end_measure(scene: &Scene, case: &RunEndCase, far: (usize, usize)) -> f64 {
     let note = &scene.analyzed.phrases[0].notes()[0];
     let stretch_len = note.src.end.0 - note.src.start.0 - ONSET;
     let period = f64::from(RATE) / case.hz;
-    let out_len =
-        (stretch_len as f64 * case.ratio + period * f64::from(case.k) / 8.0).round() as u64;
+    let out_len = if case.whole_cycles {
+        // 移調後の周期 (元の周期 / 移調の比) の整数倍。 端数が残らない
+        let out_period = period / (case.shift / 1200.0).exp2();
+        assert_eq!(out_period, out_period.round(), "移調後の周期が整数");
+        ((stretch_len as f64 * case.ratio / out_period).round() * out_period) as u64
+    } else {
+        (stretch_len as f64 * case.ratio + period * f64::from(case.k) / 8.0).round() as u64
+    };
     run_end_ratio(scene, out_len, case.shift, far)
 }
 
@@ -1074,7 +1354,11 @@ const BEFORE_EXTENSION_SHORT: [(f64, f64, f64, u32, f64); 4] = [
 /// 条件が `before` の表に載っているか。
 fn is_listed(table: &[(f64, f64, f64, u32, f64)], case: &RunEndCase) -> bool {
     table.iter().any(|&(hz, ratio, shift, k, _)| {
-        hz == case.hz && ratio == case.ratio && shift == case.shift && k == case.k
+        hz == case.hz
+            && ratio == case.ratio
+            && shift == case.shift
+            && k == case.k
+            && !case.whole_cycles
     })
 }
 
@@ -1099,8 +1383,15 @@ fn stretched_run_end_second_difference_is_within_1_1() {
             listed += usize::from(is_listed(&BEFORE_EXTENSION_LONG, case));
             report.check(
                 &format!(
-                    "[P17 (a) {hz} Hz 比 {} {:+} セント k {}] 終わりの 2 階差の比",
-                    case.ratio, case.shift, case.k
+                    "[P17 (a) {hz} Hz 比 {} {:+} セント k {}{}] 終わりの 2 階差の比",
+                    case.ratio,
+                    case.shift,
+                    case.k,
+                    if case.whole_cycles {
+                        " 端数なし"
+                    } else {
+                        ""
+                    }
                 ),
                 run_end_measure(&scene, case, (9_600, 4_800)),
                 LIMIT,
@@ -1136,8 +1427,15 @@ fn short_stretched_run_end_second_difference_is_within_1_5() {
             listed += usize::from(is_listed(&BEFORE_EXTENSION_SHORT, case));
             report.check(
                 &format!(
-                    "[P17 (b) {hz} Hz 比 {} {:+} セント k {}] 終わりの 2 階差の比",
-                    case.ratio, case.shift, case.k
+                    "[P17 (b) {hz} Hz 比 {} {:+} セント k {}{}] 終わりの 2 階差の比",
+                    case.ratio,
+                    case.shift,
+                    case.k,
+                    if case.whole_cycles {
+                        " 端数なし"
+                    } else {
+                        ""
+                    }
                 ),
                 run_end_measure(&scene, case, (2_880, 960)),
                 LIMIT,

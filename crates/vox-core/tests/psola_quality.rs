@@ -1242,9 +1242,144 @@ fn a_source_that_ends_at_the_run_end_renders_finite_values() {
                 );
                 assert!(
                     samples.iter().all(|sample| sample.is_finite()),
-                    "{hz} Hz 位相 {phase_step}/8 {shift:+}: 出力は有限の値"
+                    "{hz} Hz 位相 {phase_step}/4 {shift:+}: 出力は有限の値"
                 );
             }
+        }
+    }
+}
+
+/// 前後の RMS を比べる窓の長さ: 220 Hz の周期 (218.18 サンプル) の 4 倍 (873 サンプル、約 18 ms)。 20 ms (960 サンプル) では周期の
+/// 4.4 倍で、窓に入る周期の端数だけで RMS が 0.8 dB 動く (声のパルスが窓の端にかかるため。 段差がなくても基準 0.5 dB を超える)。
+const CROSSING_WINDOW: usize = 873;
+
+/// 比 1 をまたぐ位置 `at` の、前後 `CROSSING_WINDOW` の RMS の差 (dB。 後ろ − 前) と、2 階差の最大の比 (f159 の P7)。
+/// 2 階差の比は、前後 20 ms の出力の 2 階差の最大を、そのさらに外側 100 ms (`at − 4800..at − 960` と `at + 960..at + 4800`) の
+/// 通常部の 2 階差の最大で割ったもの。
+fn crossing_measure(output: &[f32], at: usize) -> (f64, f64) {
+    let step = 20.0
+        * (rms_of(&output[at..at + CROSSING_WINDOW]) / rms_of(&output[at - CROSSING_WINDOW..at]))
+            .log10();
+    let around = f64::from(largest_second_difference(&output[at - 960..at + 960]));
+    let normal = f64::from(largest_second_difference(&output[at - 4_800..at - 960])).max(
+        f64::from(largest_second_difference(&output[at + 960..at + 4_800])),
+    );
+    (step, around / normal)
+}
+
+/// 描いたカーブが 0 をまたぐ点 (`DRAWN_START` から 0.125 秒ごと。 4 Hz・±100 セントの正弦波を、`HOP` ごとの点で置く)。
+fn crossing_points() -> Vec<(SourceFrame, Cents)> {
+    (DRAWN_START..=DRAWN_END)
+        .step_by(HOP)
+        .map(|time| {
+            let local = (time - DRAWN_START) as f64 / f64::from(RATE);
+            (
+                SourceFrame(time as u64),
+                Cents(100.0 * (2.0 * PI * 4.0 * local).sin()),
+            )
+        })
+        .collect()
+}
+
+/// P7: 移調量が 0 をまたいで連続に変わる所で、音量の段差と波形の突出が出ない。 前後の RMS の差 (周期の 4 倍の窓) が 0.5 dB 以下で、
+/// 2 階差の最大が通常部の 1.1 倍以下 (`crossing_measure`)。 倍率は、比が 1 の前後で連続でなければならない (比が 1 未満で
+/// 上乗せが全量になる倍率だと、0 をまたぐ所で約 1 dB の段差ができる)。 次の 3 つで確かめる。
+/// - 揺れの倍率: ビブラート (220 Hz を中心に ±50 セント、5.5 Hz) を、倍率 0 (揺れを消す) と 0.5 倍にする。 移調量がビブラートの
+///   ゼロ点ごと (半周期おき) に 0 をまたぐ。 倍率が 1 を超えると、出力の音高が ±75 セント以上揺れ、窓に入る周期の端数だけで RMS が
+///   0.9 dB まで動く (倍率を掛けない上げる側でも同じ) ので、この判定には使わない
+/// - 描いたカーブ: 220 Hz の一定の音高に、4 Hz・±100 セントの正弦波を描く。 0.125 秒ごとに 0 をまたぐ
+/// - 音符の境目のつなぎ: 前半 −30 セント・後半 +30 セントの 2 つの音符。 境目で 0 をまたぐ。 (上げる側の音量の低下は
+///   この feature の範囲外なので、0 に近い小さな移調量で見る)
+#[test]
+fn no_step_where_the_shift_crosses_zero() {
+    const STEP_LIMIT_DB: f64 = 0.5;
+    const BEND_LIMIT: f64 = 1.1;
+    let mut report = Report::default();
+    let mut conditions: Vec<(String, Fixture, Phrase, Vec<usize>)> = Vec::new();
+    // 揺れの倍率: ビブラートのゼロ点 (母音の始まりから 48000 × k / 11 サンプル。 k = 2..=9。 両端から離れた所)
+    for scale in [0.0, 0.5] {
+        let fixture = mono_fixture(Kind::Vibrato);
+        let phrase = phrase(vec![scaled(
+            note(fixture.kind, 1, LEAD, VOWEL_END),
+            scale,
+            1.0,
+        )]);
+        let crossings = (2..=9)
+            .map(|k| LEAD + (VOWEL_LEN as f64 * f64::from(k) / 11.0).round() as usize)
+            .collect();
+        conditions.push((format!("揺れの倍率 {scale}"), fixture, phrase, crossings));
+    }
+    // 描いたカーブ
+    {
+        let fixture = mono_fixture(Kind::Steady(220.0));
+        let mut drawn = note(fixture.kind, 1, LEAD, VOWEL_END);
+        let span = CurveSpan::new(crossing_points()).expect("点が 2 つ以上で、時刻が狭義に増える");
+        drawn.curve_override =
+            Some(CurveOverride::new(vec![span], drawn.src).expect("区間が音符の中にある"));
+        let crossings = (1..=3).map(|k| DRAWN_START + 6_000 * k).collect();
+        conditions.push((
+            "描いたカーブ".to_string(),
+            fixture,
+            phrase(vec![drawn]),
+            crossings,
+        ));
+    }
+    // 音符の境目のつなぎ
+    for (before, after) in [(-30.0, 30.0), (-50.0, 50.0)] {
+        let fixture = mono_fixture(Kind::Steady(220.0));
+        let middle = LEAD + VOWEL_LEN / 2;
+        let phrase = phrase(vec![
+            shifted(note(fixture.kind, 1, LEAD, middle), before),
+            shifted(note(fixture.kind, 2, middle, VOWEL_END), after),
+        ]);
+        conditions.push((
+            format!("境目 {before:+} と {after:+}"),
+            fixture,
+            phrase,
+            vec![middle],
+        ));
+    }
+    for (name, fixture, phrase, crossings) in &conditions {
+        let output = render(fixture, phrase);
+        for &at in crossings {
+            let (step, bend) = crossing_measure(&output[0], at);
+            println!("P7 {name} [{at}] RMS の差 {step:+.3} dB, 2 階差の比 {bend:.3}");
+            report.check(
+                &format!("[P7 {name} {at}] 前後の RMS の差の大きさ"),
+                step.abs(),
+                STEP_LIMIT_DB,
+                "dB",
+            );
+            report.check(
+                &format!("[P7 {name} {at}] 前後 20 ms の 2 階差の最大 / 通常部"),
+                bend,
+                BEND_LIMIT,
+                "倍",
+            );
+        }
+    }
+    report.finish();
+}
+
+/// P9 (b) (`PsolaRenderer` を通した出力): 左右で大きさの違うステレオ (右 = 左の 0.3 倍) の下げた声と上げた声で、左右の比が
+/// 保たれる (左右に同じ割る数と倍率を使う)。 音源の外の無声の部分も、左右の比が保たれる。
+#[test]
+fn stereo_channels_keep_their_ratio_when_lowered() {
+    let mono = mono_fixture(Kind::Steady(220.0));
+    let left = mono.channels[0].clone();
+    let right: Vec<f32> = left.iter().map(|x| 0.3 * x).collect();
+    let marks: Vec<usize> = mono.marks.marks().iter().map(|m| m.0 as usize).collect();
+    let fixture = fixture(mono.kind, vec![left, right], &marks);
+    for shift in [-1_200.0, -700.0, -100.0, 200.0] {
+        let output = render(&fixture, &vowel_phrase(fixture.kind, shift));
+        let changed = output[0]
+            .iter()
+            .zip(&fixture.channels[0])
+            .filter(|(out, source)| (*out - *source).abs() > 0.01)
+            .count();
+        assert!(changed > 10_000, "{shift:+}: 声が変わっている ({changed})");
+        for (index, (l, r)) in output[0].iter().zip(&output[1]).enumerate() {
+            assert!((0.3 * l - r).abs() <= 1e-6, "{shift:+} [{index}]: {l} {r}");
         }
     }
 }

@@ -771,7 +771,7 @@ fn downshift_with_stretch_meets_the_limits_when_cycles_match() {
 #[test]
 fn a_vibrato_downshift_with_stretch_meets_the_limits() {
     let mut report = Report::default();
-    for shift in [-300.0_f64, -700.0, -1200.0] {
+    for shift in [-100.0_f64, -300.0, -700.0, -1200.0] {
         let pitch_ratio = (shift / 1200.0).exp2();
         for length_ratio in [0.5, 1.0, 2.0] {
             let case = Case {
@@ -833,10 +833,13 @@ fn least_absorbed_out_len(source: &Source, approx: usize, pitch_ratio: f64) -> (
 ///
 /// 補正の上限は 8 セントだが、F0 の誤差の中央値が 9.7 セントになるのは、吸収がなくても残る誤差 (上の表で 1〜4.5 セント。
 /// ビブラートを `Pyin` で測る誤差と、整数の位置に置く丸めの揺れ) に、吸収の偏り (最大 8 セント) が重なるため。
+///
+/// 浅い下げ方の −100 セントも、同じ基準で確かめる (上の表の外)。 吸収があるときの補正の最大は長さの比 0.5・1・2 の順に 8.000・5.037・1.964 セント、
+/// 吸収がないときの F0 の誤差の中央値は、探した長さ 12147・24160・48175 で 3.579・1.171・1.288 セント。
 #[test]
 fn a_vibrato_downshift_without_absorption_meets_the_f0_limit() {
     let mut report = Report::default();
-    for shift in [-300.0_f64, -700.0, -1200.0] {
+    for shift in [-100.0_f64, -300.0, -700.0, -1200.0] {
         let pitch_ratio = (shift / 1200.0).exp2();
         for length_ratio in [0.5, 1.0, 2.0] {
             let source = source(Pitch::Vibrato, 24_000);
@@ -871,7 +874,7 @@ fn a_vibrato_downshift_without_absorption_meets_the_f0_limit() {
 /// P5 (b): 時間と音高を両方変えた音符で、端数が残る条件 (周期の数が整数 + 0.37) の基準を満たす。 包絡の差の上乗せ
 /// (基準の段は元の音高で決める) と音量の差 1.5 dB 以内、どの周期の端数の吸収によるずれも 10 セント未満
 /// (`cycle_ratios` と、出力の自己相関の独立の測定)。 F0 の誤差の中央値の基準は当てない。 元の音高 200・240・400 Hz、
-/// 下げる量 −100・−300・−700・−1200 セント、長い区間 1.0 秒 (ほぼ同じ長さと縮める長さ 0.875 倍。 0.5 倍と 0.75 倍は 200 Hz の −1200 セントで端数を吸収しきれない) と短い区間 100 ms。
+/// 下げる量 −100・−300・−700・−1200 セント、長い区間 1.0 秒 (ほぼ同じ長さと縮める長さ 0.875 倍。 0.5 倍は 200 Hz の −700・−1200 セントと 240 Hz の −1200 セント、0.75 倍は 200 Hz の −1200 セントで、端数を吸収しきれない) と短い区間 100 ms。
 #[test]
 fn downshift_with_stretch_meets_the_limits_when_a_fraction_remains() {
     let mut report = Report::default();
