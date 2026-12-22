@@ -117,17 +117,23 @@
 
 **Files:**
 - Create: `docs/adr/0052-release-distribution.md` (`docs/adr/README.md` のテンプレート。 対象クレートは「なし」)
+- Modify: `docs/tech-stack.md` (`## ライセンス`)
 - Modify:
   - `docs/adr/0024-core-tracing.md`
   - `docs/tech-spec.md`
   - `crates/vox-core/src/logging.rs` の冒頭のコメント
 
-- [ ] **Step 1: ADR 0052 を書く**
-  - design doc の `### 文書と ADR` の 0052 の行の内容を書く
-  - Microsoft の C ランタイムを静的に入れて配るときの利用条件を、Microsoft の文書で確かめる。 確かめた URL と結論を書く
-  - 配布物に表示が要ると分かったら、書かずに報告して止まる (設計ステージに戻す)
+- [ ] **Step 1: ADR 0052 を書く** (2026-12-22 に設計の結論 (main cd885bf〜cfa71f2) に合わせて改めた)
+  - design doc の `### 文書と ADR` の 0052 の行の内容と、f153 の `### 文書` の C ランタイムの 8 項目を書く
+  - 条件・出典・解釈・却下した案は `docs/thoughts/2026-12-22-ms-c-runtime-notice.md` を根拠にする。 確かめた条項の製品と版 (Visual Studio の製品と年の版、Windows SDK の版)、GitHub の実行環境で使われる版、確かめた日を書く
+    - 手元の版は、インストールされた Visual Studio と Windows SDK から確かめる
+    - GitHub の実行環境の版は、`windows-latest` のイメージの公開の一覧 (actions/runner-images) で確かめ、URL を書く
+  - まだないファイル (`THIRD-PARTY-NOTICES.txt`、ZIP の `LICENSE.txt` など) へはリンクしない
   - f155・f156 が書き足す部分は、見出しだけ置く
   - ADR 0001・0003・0010 の MSI と ZIP の記述は 0052 で改める、と書く
+  - 結論に合わない事実が見つかったら、書かずに報告して止まる (設計ステージに戻す)
+- [ ] **Step 1b: tech-stack に例外の 1 行を足す**
+  - `docs/tech-stack.md` の `## ライセンス` に、Microsoft の C ランタイムは MIT の対象外の例外として、ADR 0052 を根拠に実行ファイルに入れて配ることを 1 行で書く。 ADR 0052 と食い違わないこと (X10)
 - [ ] **Step 2: 例外を書く**
   - オーディオコールバックの panic の例外を、次の 4 か所に、食い違わない同じ内容で書く (X10)
     - ADR 0024
