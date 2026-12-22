@@ -537,15 +537,28 @@ fn stretched_notes_meet_the_f112_limits() {
     report.finish();
 }
 
+/// 下げるときの倍率 (f159 の `### 計算`): `1 / √比 × 10^(x / 20)`、`x = 1 dB × min(下げる量 / 300 セント, 1)`。
+/// 移調量 `shift` (セント) が 0 以上 (比が 1 以上) なら 1。 本番の `downshift_gain` は crate の外から呼べないので、式をここに書く。
+fn lowering_gain(shift: f64) -> f64 {
+    if shift >= 0.0 {
+        return 1.0;
+    }
+    let ratio = (shift / 1200.0).exp2();
+    let extra_db = (-shift / 300.0).min(1.0);
+    10f64.powf(extra_db / 20.0) / ratio.sqrt()
+}
+
 /// 継ぎ目の基準にする、同じ音高の合成した母音の 2 階差の最大。 移調していなければ元の信号の母音の中の値。 移調した信号は
-/// パルスの形が元と違うので、移調後の音高の合成した母音の値を使う。
+/// パルスの形が元と違うので、移調後の音高の合成した母音の値を使う。 下げる移調 (`shift` < 0) の出力は、波形全体が倍率
+/// (`lowering_gain`) の分だけ大きくなるので、基準にも同じ倍率を掛ける。
 fn seam_reference(original: f32, shift: f64) -> f32 {
     if shift == 0.0 {
         return original;
     }
     let target_cents = cents_of(200.0) + shift;
     let shifted = formant_voice(RATE, 38_400, |_| target_cents, |_| 1.0);
-    largest_second_difference(&shifted.samples[FADE..38_400 - FADE])
+    let reference = largest_second_difference(&shifted.samples[FADE..38_400 - FADE]);
+    (f64::from(reference) * lowering_gain(shift)) as f32
 }
 
 /// 位置 `at` の前後 480 サンプルの 2 階差の最大の、`reference` に対する倍率。
@@ -565,6 +578,7 @@ fn the_edges_of_a_stretch_have_no_seam() {
     let mut count = 0;
     for shift in [0.0, 200.0, -700.0, -1_100.0, -1_200.0] {
         let reference = seam_reference(original, shift);
+        let mut largest = 0.0_f64;
         for out_len in (28_000_u64..55_000).step_by(661) {
             let stretch = Stretch {
                 label: format!("移調 {shift} セント 出力 {out_len}"),
@@ -576,12 +590,14 @@ fn the_edges_of_a_stretch_have_no_seam() {
             let (start, end) = rendered.stretch_span();
             for (edge, at) in [("始まり", start), ("終わり", end)] {
                 let ratio = seam_ratio_around(&rendered.samples, at, reference);
+                largest = largest.max(ratio);
                 count += 1;
                 if ratio > SEAM_LIMIT {
                     failures.push(format!("[{}] {edge}: {ratio:.3} 倍", stretch.label));
                 }
             }
         }
+        println!("[移調 {shift} セント] 継ぎ目の比の最大 {largest:.4} 倍");
     }
     assert!(
         failures.is_empty(),
@@ -623,6 +639,7 @@ fn a_stretch_continues_into_the_attached_note_without_a_seam() {
     // (前の音符の移調, 次の音符の移調)。 次の音符も同じだけ移調するとき、2 つの音符は 1 つながりの作り直した声になる
     for (shift, next_shift) in [(0.0, 0.0), (-700.0, -700.0), (-1_200.0, -1_200.0)] {
         let reference = seam_reference(original, shift);
+        let mut largest = 0.0_f64;
         for extra in (89_u64..12_000).step_by(331) {
             let phrases = edited(
                 &split,
@@ -650,11 +667,13 @@ fn a_stretch_continues_into_the_attached_note_without_a_seam() {
             let at = usize::try_from(rendered.time_map.note(id).expect("音符がある").span.start.0)
                 .expect("負でない");
             let ratio = seam_ratio_around(&rendered.samples, at, reference);
+            largest = largest.max(ratio);
             count += 1;
             if ratio > SEAM_LIMIT {
                 failures.push(format!("[移調 {shift} セント 延長 {extra}] {ratio:.3} 倍"));
             }
         }
+        println!("[移調 {shift} セント] 継ぎ目の比の最大 {largest:.4} 倍");
     }
     assert!(
         failures.is_empty(),
