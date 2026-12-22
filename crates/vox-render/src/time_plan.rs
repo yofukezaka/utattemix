@@ -135,6 +135,12 @@ fn plan_without_time_edits(input: &TimePlanInput<'_>) -> Vec<TimePlannedSegment>
         .collect()
 }
 
+/// つなぎの長さ (サンプル数)。 時間マップの `lengths` と同じ換算 (四捨五入) で、計画と時間を変えるレンダリングが
+/// 音符の直後の部分と戻すつなぎの長さをそろえるのに使う。
+pub(crate) fn joint_frames(sample_rate: u32, joint_ms: u32) -> u64 {
+    (u64::from(joint_ms) * u64::from(sample_rate) + 500) / 1000
+}
+
 /// 元音源時刻の範囲と同じ位置・長さの出力の範囲。
 fn identity_span(range: SourceRange) -> OutputSpan {
     OutputSpan {
@@ -203,8 +209,7 @@ struct Planner<'a> {
 impl<'a> Planner<'a> {
     fn new(input: &TimePlanInput<'a>, frames: &'a AnalysisFrames) -> Self {
         let total = input.source_frames.0;
-        // 時間マップと同じ換算 (四捨五入)
-        let joint = (u64::from(input.params.joint_ms) * u64::from(input.sample_rate) + 500) / 1000;
+        let joint = joint_frames(input.sample_rate, input.params.joint_ms);
         let notes = input
             .phrases
             .iter()
