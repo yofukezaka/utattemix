@@ -340,4 +340,26 @@ mod tests {
         values.extend(vec![0.0; 50_000]);
         let _ = fit(values, 0..110_000);
     }
+
+    /// 一様な乱数 (0 以上 2 以下) に、60 フレーム (125 BPM の 8 分音符) ごとの山 `height` を足した
+    /// 20 秒の曲線。
+    fn noisy_pulses(height: f64) -> Vec<f64> {
+        let mut values: Vec<f64> = vox_testkit::noise(1, 1.0, 5000)
+            .into_iter()
+            .map(|x| 2.0 * f64::from(x.abs()))
+            .collect();
+        for frame in (10..values.len()).step_by(60) {
+            values[frame] += height;
+        }
+        values
+    }
+
+    #[test]
+    fn a_curve_is_judged_when_its_salience_reaches_4() {
+        // 際立ちは、山の高さ 2.9 で約 3.91、3.0 で約 4.03
+        let faint = OnsetEnvelope::from_values(noisy_pulses(2.9));
+        assert_eq!(fit_beat(&faint, 0..5000), None);
+        let found = fit(noisy_pulses(3.0), 0..5000);
+        assert!((4.0..4.1).contains(&found.salience), "{}", found.salience);
+    }
 }
