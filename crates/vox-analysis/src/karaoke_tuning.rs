@@ -1,7 +1,7 @@
-//! カラオケの解析で共通の、調整してよい値。 値を変えるときはここだけを直す (f128 が実際の曲で調整する)。
+//! カラオケの解析の、調整してよい値。 値を変えるときはここだけを直す (f128 が実際の曲で調整する)。
+//! 解析で共通の値と、キーの判定の値を置く。 テンポの判定だけの値は `tempo/tuning.rs` にある。
 //!
 //! 初期値は design doc (`2026-12-22-phase3-tempo-key-offset-design.md`) の `### 判定と探索の数値` のとおり。
-//! テンポの判定だけの値は `tempo/tuning.rs` にある。
 
 /// 発音の強さの STFT の窓の長さ (12 kHz のサンプル数。 約 43 ms)。 design doc の初期値 (試作)。
 pub(crate) const ONSET_WINDOW_SAMPLES: usize = 512;
@@ -25,3 +25,27 @@ pub(crate) const LEVEL_GATE_RATIO: f64 = 0.01;
 
 /// 判定できる最短の長さ (秒)。 design doc の初期値 (提案)。
 pub(crate) const MIN_SECONDS: u64 = 10;
+
+// キーの判定。 合成の音と、キーの分かる曲の測定で選んだ (`docs/thoughts/2026-12-23-key-analysis-choices.md`)。
+// design doc が初期値を定める値は、その値をそのまま使う。
+
+/// キーの判定の STFT の窓の長さ (12 kHz のサンプル数。 約 0.68 秒)。 design doc の初期値。
+pub(crate) const KEY_WINDOW_SAMPLES: usize = 8192;
+/// キーの判定のフレームの間隔 (12 kHz のサンプル数。 約 0.17 秒)。 design doc の初期値。
+pub(crate) const KEY_HOP_SAMPLES: usize = 2048;
+/// 数える半音の下端 (MIDI ノート番号。 E2)。 下端を 1 半音上げると、測った曲の一部が外れた。
+pub(crate) const KEY_LOWEST_NOTE: u8 = 40;
+/// 数える半音の上端 (MIDI ノート番号。 Eb6)。 下端と合わせて 4 オクターブちょうどで、どの音名も
+/// 同じ数の半音を持つ。
+pub(crate) const KEY_HIGHEST_NOTE: u8 = 87;
+/// スペクトルの二乗和の平方根が、最も大きいフレームのこの比に満たないフレームは、無音の時間として除く。
+pub(crate) const KEY_LEVEL_GATE_RATIO: f64 = 0.01;
+/// 平均した 12 の音名の値の、標準偏差 ÷ 平均がこれに満たなければ、判定できないとする。
+/// 測った雑音の最大 (0.165) と、測った曲の 10 秒の抜粋の最小 (0.181) の間の値。
+pub(crate) const KEY_CONTRAST_MIN: f64 = 0.17;
+/// 長調の型 (主音から半音ごと)。 design doc の初期値。
+pub(crate) const KEY_MAJOR_PROFILE: [f64; 12] =
+    [3.0, 0.0, 1.0, 0.0, 2.0, 1.0, 0.0, 2.0, 0.0, 1.0, 0.0, 1.0];
+/// 短調の型 (主音から半音ごと)。 design doc の初期値。
+pub(crate) const KEY_MINOR_PROFILE: [f64; 12] =
+    [3.0, 0.0, 1.0, 2.0, 0.0, 1.0, 0.0, 2.0, 1.0, 0.0, 1.0, 0.0];
