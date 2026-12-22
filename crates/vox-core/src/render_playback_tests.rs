@@ -3930,6 +3930,36 @@ fn offset_rig(tmp: &TempDir, offset: i64) -> Rig {
     rig
 }
 
+/// 補正 0 の出力が `corrected` で、補正 1000 の出力が先頭の 1000 フレームの無音の後に同じものになること。
+/// 編集していない部分と補正率 0% の部分は、元のサンプルとビット単位で同じ。
+#[track_caller]
+fn assert_playback_shifts_by_1000(zero: &mut Rig, shifted: &mut Rig, corrected: &[f32]) {
+    for buffer in [100, 4_096] {
+        // 補正後の流れだけ。 先頭の 1000 フレームは無音で、その後は補正 0 のトラックと同じ
+        let reference = zero.loaded.play_from_the_start(buffer, 0);
+        assert_output(&reference, corrected, "補正 0 の出力");
+        let out = shifted.loaded.play_from_the_start(buffer, 1_000);
+        assert_eq!(out.left.len(), TOTAL + 1_000);
+        assert_silent(&out.left[..1_000], "先頭の無音 (左)");
+        assert_silent(&out.right[..1_000], "先頭の無音 (右)");
+        assert_bit_identical(&out.left[1_000..], corrected, "補正 1000 の出力 (左)");
+        assert_bit_identical(&out.right[1_000..], corrected, "補正 1000 の出力 (右)");
+        // 編集していない部分と補正率 0% の部分は、元のサンプルとビット単位で同じ
+        for (from, to) in [(0, 18_240), (29_760, TOTAL)] {
+            assert_bit_identical(
+                &out.left[1_000 + from..1_000 + to],
+                &zero.samples[from..to],
+                "編集していない部分 (左)",
+            );
+            assert_bit_identical(
+                &out.right[1_000 + from..1_000 + to],
+                &zero.samples[from..to],
+                "編集していない部分 (右)",
+            );
+        }
+    }
+}
+
 #[test]
 fn t6_an_offset_shifts_the_playback_and_keeps_the_rendered_range_and_samples() {
     let tmp_zero = TempDir::new("render-playback");
@@ -3964,25 +3994,7 @@ fn t6_an_offset_shifts_the_playback_and_keeps_the_rendered_range_and_samples() {
     assert_eq!(corrected[..18_240], zero.samples[..18_240]);
     assert_eq!(corrected[29_760..], zero.samples[29_760..]);
 
-    for buffer in [100, 4_096] {
-        // 補正後の流れだけ。 先頭の 1000 フレームは無音で、その後は補正 0 のトラックと同じ
-        let reference = zero.loaded.play_from_the_start(buffer, 0);
-        assert_output(&reference, &corrected, "補正 0 の出力");
-        let out = shifted.loaded.play_from_the_start(buffer, 1_000);
-        assert_eq!(out.left.len(), TOTAL + 1_000);
-        assert_silent(&out.left[..1_000], "先頭の無音 (左)");
-        assert_silent(&out.right[..1_000], "先頭の無音 (右)");
-        assert_bit_identical(&out.left[1_000..], &corrected, "補正 1000 の出力 (左)");
-        assert_bit_identical(&out.right[1_000..], &corrected, "補正 1000 の出力 (右)");
-        // 編集していない部分と補正率 0% の部分は、元のサンプルとビット単位で同じ
-        for (from, to) in [(0, 18_240), (29_760, TOTAL)] {
-            assert_bit_identical(
-                &out.left[1_000 + from..1_000 + to],
-                &zero.samples[from..to],
-                "編集していない部分 (左)",
-            );
-        }
-    }
+    assert_playback_shifts_by_1000(&mut zero, &mut shifted, &corrected);
 
     // 補正前の流れを足した再生 (補正後 + 音源のまま) も、同じだけずれるだけ
     for rig in [&mut zero, &mut shifted] {
@@ -4002,6 +4014,7 @@ fn t6_an_offset_shifts_the_playback_and_keeps_the_rendered_range_and_samples() {
     );
     let out = shifted.loaded.play_from_the_start(100, 1_000);
     assert_silent(&out.left[..1_000], "補正前の流れを含む先頭の無音");
+    assert_silent(&out.right[..1_000], "補正前の流れを含む先頭の無音 (右)");
     assert_bit_identical(
         &out.left[1_000..],
         &both,
@@ -4012,6 +4025,65 @@ fn t6_an_offset_shifts_the_playback_and_keeps_the_rendered_range_and_samples() {
         &both,
         "補正 1000 の補正後と補正前の和 (右)",
     );
+}
+
+/// 編集のない文書を表示し、開始位置補正を `offset` フレームにしてから、コマンドで音符を編集してレンダリングを待った `Rig`。
+/// 編集の結果は `edited_zero_percent_and_untouched` と同じ中心音高になる。
+fn offset_then_edit_rig(tmp: &TempDir, offset: i64) -> Rig {
+    let mut rig = Rig::new(tmp);
+    rig.insert_marks();
+    rig.show(phrases_with(|note| note));
+    let track = rig.loaded.track;
+    if offset != 0 {
+        assert!(rig.loaded.session.apply(Command::SetOffset {
+            track,
+            samples: FrameOffset(offset),
+        }));
+    }
+    assert!(rig.loaded.session.apply(Command::SetNoteCenters {
+        track,
+        centers: vec![(NoteId(3), Cents(PITCH + 100.0))],
+    }));
+    // 解析値と同じ手の値 (補正率 0%)
+    assert!(rig.loaded.session.apply(Command::SetNoteCenters {
+        track,
+        centers: vec![(NoteId(5), Cents(PITCH)), (NoteId(6), Cents(PITCH))],
+    }));
+    rig.wait_rendered(&[B_RANGE]);
+    rig.wait_jobs_finished();
+    rig
+}
+
+#[test]
+fn t6_editing_after_an_offset_renders_and_plays_the_same_apart_from_the_offset() {
+    let tmp_zero = TempDir::new("render-playback");
+    let tmp_offset = TempDir::new("render-playback");
+    let mut zero = offset_then_edit_rig(&tmp_zero, 0);
+    let mut shifted = offset_then_edit_rig(&tmp_offset, 1_000);
+    assert_eq!(
+        shifted.loaded.session.document().tracks()[0].offset,
+        FrameOffset(1_000)
+    );
+
+    let expected_ranges = [
+        span_of(0, 18_240),
+        span_of(18_240, 29_760),
+        span_of(29_760, 48_000),
+    ];
+    for (rig, what) in [(&zero, "補正 0"), (&shifted, "補正 1000")] {
+        let ranges: Vec<SourceRange> = rig.column().iter().map(|segment| segment.range).collect();
+        assert_eq!(ranges, expected_ranges, "{what} の列の範囲");
+        assert_eq!(
+            rendered_ranges(&rig.column()),
+            vec![B_RANGE],
+            "{what} のレンダリングした範囲"
+        );
+    }
+
+    let direct = zero.direct(&edited_zero_percent_and_untouched()[1], B_RANGE);
+    let corrected = zero.replaced(&[(B_RANGE, &direct.samples)]);
+    assert_ne!(corrected, zero.samples, "前提: 編集した部分は元の音と違う");
+    assert_playback_shifts_by_1000(&mut zero, &mut shifted, &corrected);
 }
 
 // ---- f095: 同じ中身のフレーズを履歴の中で 1 つにまとめる (`Rig` を使うため、この中の子モジュール) ----

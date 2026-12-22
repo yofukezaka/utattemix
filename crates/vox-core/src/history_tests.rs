@@ -687,7 +687,7 @@ fn a_draft_with_new_arcs_and_the_same_values_as_the_base_pushes_nothing_on_commi
 }
 
 #[test]
-fn a_draft_with_a_changed_note_value_is_pushed_on_commit_and_a_discard_returns_to_the_base() {
+fn a_draft_with_a_changed_offset_is_pushed_on_commit_and_a_discard_returns_to_the_base() {
     let mut fixture = Fixture::new("changed-notes");
     reset_with_analysis(&mut fixture);
     let session = &mut fixture.session;

@@ -13,7 +13,7 @@ use vox_io::autosave_files::RealAutosaveFs;
 
 use super::{
     Command, Phrase, Rig, SourceHash, TempDir, TrackRole, ViewSettings, VocalAnalysis, WAIT_LIMIT,
-    correction_frames, phrases_with, with_correction_base,
+    builds_during, correction_frames, phrases_with, with_correction_base,
 };
 use crate::autosave::AutosaveSession;
 use crate::autosave_tests::{FakeClock, PID};
@@ -315,6 +315,41 @@ fn s1_apply_now_shares_the_phrases_of_an_equal_earlier_version() {
     assert_different(&half, &base, "補正量 0.5 の版と補正の前の版");
 }
 
+/// 再生に知らせる版は、まとめた後の版。 `poll` を挟むと再生が履歴の版で計画を作り直して誤りが隠れるので、
+/// まとめる版を当ててから次の変更までの間に `poll` を挟まない。
+#[test]
+fn apply_now_notifies_playback_of_the_shared_version() {
+    let tmp = TempDir::new("phrase-sharing");
+    let mut rig = rendering_rig(&tmp, true);
+    apply(&mut rig, Command::ApplyPitchCorrection { amount: 1.0 });
+    let corrected = current_phrases(&rig);
+    rig.wait_jobs_finished();
+    apply(&mut rig, Command::ClearPitchCorrection);
+    rig.wait_jobs_finished();
+
+    apply(&mut rig, Command::ApplyPitchCorrection { amount: 1.0 });
+    assert_shared(
+        &current_phrases(&rig),
+        &corrected,
+        "2 回目の補正の版と 1 回目の補正の版",
+    );
+
+    // 再生の計画がまとめた後の版を持っていれば、音量の変更でキーを作らない
+    let volume = Command::SetVolume {
+        track: track(&rig),
+        db: -3.0,
+    };
+    assert_eq!(builds_during(&mut rig, |rig| apply(rig, volume)), 0);
+
+    // 前提: 使い回さない計画なら、音量の変更でも 3 つのフレーズのキーをすべて作る
+    rig.loaded.session.set_key_reuse_for_test(false);
+    let volume = Command::SetVolume {
+        track: track(&rig),
+        db: -6.0,
+    };
+    assert_eq!(builds_during(&mut rig, |rig| apply(rig, volume)), 3);
+}
+
 // ---- S1: commit_transaction の経路 ----
 
 #[test]
@@ -508,6 +543,7 @@ fn s8_rebuilt_history_does_not_share_with_the_previous_history(how: Rebuild) {
     let tmp = TempDir::new("phrase-sharing");
     // 解析結果のない版を保存してから、フレーズのある履歴にする
     let mut rig = Rig::with_frames(&tmp, correction_frames());
+    rig.loaded.session.set_phrase_sharing_for_test(true);
     let saved = save(&mut rig, &tmp, "without-phrases");
     rig.show(phrases_with(with_correction_base));
     let old = current_phrases(&rig);
