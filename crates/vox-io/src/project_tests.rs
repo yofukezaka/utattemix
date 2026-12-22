@@ -8980,14 +8980,17 @@ fn f096_t9_a_v6_project_json_subtracts_the_clamped_offset_from_every_note_start(
 }
 
 /// T9 の境界: 限度ちょうどの `offset` は切り詰めず、限度より 1 大きい `offset` は限度に切り詰めてから引く。
+/// 負の側の限度 (`-172_800_000`) と、それより 1 小さい `offset` も同じ。
 #[test]
 fn f096_t9_the_offset_at_the_limit_and_one_beyond_it_are_subtracted_after_clamping() {
     let document = document_of_tracks(
         vec![
             offset_track(1, 172_800_000, Some(two_phrase_analysis())),
             offset_track(2, 172_800_001, Some(two_phrase_analysis())),
+            offset_track(3, -172_800_000, Some(two_phrase_analysis())),
+            offset_track(4, -172_800_001, Some(two_phrase_analysis())),
         ],
-        3,
+        5,
     );
     let (_tmp, dir) = save_at_version(
         "f096-t9-limit",
@@ -9003,6 +9006,11 @@ fn f096_t9_the_offset_at_the_limit_and_one_beyond_it_are_subtracted_after_clampi
     let expected = two_phrase_analysis_at(-172_795_200, -172_785_600, -172_786_000);
     assert_eq!(tracks[0].analysis.as_ref(), Some(&expected));
     assert_eq!(tracks[1].analysis.as_ref(), Some(&expected));
+    assert_eq!(tracks[2].offset.0, -172_800_000);
+    assert_eq!(tracks[3].offset.0, -172_800_000);
+    let expected_negative = two_phrase_analysis_at(172_804_800, 172_814_400, 172_814_000);
+    assert_eq!(tracks[2].analysis.as_ref(), Some(&expected_negative));
+    assert_eq!(tracks[3].analysis.as_ref(), Some(&expected_negative));
 }
 
 /// T10: 版ごとに `offset` の違う版 6 の `history.bin` は、各版の音符の時刻から、その版のトラックの `offset` を引く。

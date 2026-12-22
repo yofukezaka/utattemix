@@ -516,7 +516,6 @@ impl Rig {
     }
 }
 
-#[cfg(test)]
 mod tests {
     use super::*;
 
