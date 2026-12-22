@@ -211,6 +211,30 @@ fn assert_untouched(label: &str, dir: &TempDir, dest: &Path) {
     );
 }
 
+/// 書き出し先 (`out.wav`) がすでにある (`existed`) か、まだない一時フォルダ。
+fn dir_for(label: &str, existed: bool) -> (TempDir, PathBuf) {
+    if existed {
+        return dir_with_old(label);
+    }
+    let dir = TempDir::new(label);
+    let dest = dir.path().join("out.wav");
+    (dir, dest)
+}
+
+/// 書き出しの前のまま。 元のファイルがあれば変わらず、なければ書き出し先も作られない。 どちらも一時ファイルが残らない。
+fn assert_as_before(label: &str, existed: bool, dir: &TempDir, dest: &Path) {
+    let label = format!("{label} (existed {existed})");
+    if existed {
+        assert_untouched(&label, dir, dest);
+    } else {
+        assert_eq!(
+            names(dir.path()),
+            Vec::<String>::new(),
+            "{label}: 書き出し先か一時ファイルが残る"
+        );
+    }
+}
+
 struct Collect(Vec<f32>);
 
 impl DecodeSink for Collect {
@@ -383,12 +407,16 @@ fn w9_closes_and_syncs_the_temporary_file_before_asking_and_renaming() {
 
 // ---- W10: 失敗、やめる、panic ----
 
-/// 失敗を差し込んで大きいファイルを書き、結果を返す。 元のファイルが変わらず、一時ファイルが残らないことを確かめる。
-fn export_failing(label: &str, fs_ops: &TestFs) -> Result<(), WavExportError<&'static str>> {
-    let (dir, dest) = dir_with_old("wav-w10");
+/// 失敗を差し込んで大きいファイルを書き、結果を返す。 書き出し先が前のままで、一時ファイルが残らないことを確かめる。
+fn export_failing(
+    label: &str,
+    existed: bool,
+    fs_ops: &TestFs,
+) -> Result<(), WavExportError<&'static str>> {
+    let (dir, dest) = dir_for("wav-w10", existed);
     let samples = big_samples();
     let result = export(fs_ops, &dest, &big_spec(), WavSamples::Int(&samples));
-    assert_untouched(label, &dir, &dest);
+    assert_as_before(label, existed, &dir, &dest);
     result
 }
 
@@ -403,181 +431,196 @@ fn w10_failures_before_the_rename_are_write_errors() {
     let last = counting.writes();
     assert!(last >= 2, "最初と最後の書き込みが別になる: {last}");
 
-    let cases = [
-        (
-            "作成",
-            TestFs {
-                create_error: Some(io::ErrorKind::PermissionDenied),
-                ..TestFs::default()
-            },
-            io::ErrorKind::PermissionDenied,
-        ),
-        (
-            "最初の write",
-            TestFs {
-                fail_write_number: Some(1),
-                ..TestFs::default()
-            },
-            io::ErrorKind::StorageFull,
-        ),
-        (
-            "最後の write",
-            TestFs {
-                fail_write_number: Some(last),
-                ..TestFs::default()
-            },
-            io::ErrorKind::StorageFull,
-        ),
-        (
-            "flush",
-            TestFs {
-                flush_error: true,
-                ..TestFs::default()
-            },
-            io::ErrorKind::StorageFull,
-        ),
-        (
-            "同期",
-            TestFs {
-                sync_error: true,
-                ..TestFs::default()
-            },
-            io::ErrorKind::StorageFull,
-        ),
-    ];
-    for (label, fs_ops, kind) in cases {
-        let result = export_failing(label, &fs_ops);
-        assert!(
-            matches!(&result, Err(WavExportError::Write(e)) if e.kind() == kind),
-            "{label}: {result:?}"
-        );
-        assert!(!fs_ops.calls().contains(&"rename"), "{label}: 置き換えない");
+    for existed in [true, false] {
+        let cases = [
+            (
+                "作成",
+                TestFs {
+                    create_error: Some(io::ErrorKind::PermissionDenied),
+                    ..TestFs::default()
+                },
+                io::ErrorKind::PermissionDenied,
+            ),
+            (
+                "最初の write",
+                TestFs {
+                    fail_write_number: Some(1),
+                    ..TestFs::default()
+                },
+                io::ErrorKind::StorageFull,
+            ),
+            (
+                "最後の write",
+                TestFs {
+                    fail_write_number: Some(last),
+                    ..TestFs::default()
+                },
+                io::ErrorKind::StorageFull,
+            ),
+            (
+                "flush",
+                TestFs {
+                    flush_error: true,
+                    ..TestFs::default()
+                },
+                io::ErrorKind::StorageFull,
+            ),
+            (
+                "同期",
+                TestFs {
+                    sync_error: true,
+                    ..TestFs::default()
+                },
+                io::ErrorKind::StorageFull,
+            ),
+        ];
+        for (label, fs_ops, kind) in cases {
+            let result = export_failing(label, existed, &fs_ops);
+            assert!(
+                matches!(&result, Err(WavExportError::Write(e)) if e.kind() == kind),
+                "{label} (existed {existed}): {result:?}"
+            );
+            assert!(
+                !fs_ops.calls().contains(&"rename"),
+                "{label} (existed {existed}): 置き換えない"
+            );
+        }
     }
 }
 
 #[test]
 fn w10_a_failing_rename_is_a_replace_error_whatever_its_kind() {
-    for kind in [io::ErrorKind::PermissionDenied, io::ErrorKind::StorageFull] {
-        let fs_ops = TestFs {
-            rename_error: Some(kind),
-            ..TestFs::default()
-        };
-        let result = export_failing("リネーム", &fs_ops);
-        assert!(
-            matches!(&result, Err(WavExportError::Replace(e)) if e.kind() == kind),
-            "{kind:?}: {result:?}"
-        );
-        assert_eq!(fs_ops.calls().last(), Some(&"remove"), "{kind:?}: 消す");
+    for existed in [true, false] {
+        for kind in [io::ErrorKind::PermissionDenied, io::ErrorKind::StorageFull] {
+            let fs_ops = TestFs {
+                rename_error: Some(kind),
+                ..TestFs::default()
+            };
+            let result = export_failing("リネーム", existed, &fs_ops);
+            assert!(
+                matches!(&result, Err(WavExportError::Replace(e)) if e.kind() == kind),
+                "{kind:?}: {result:?}"
+            );
+            assert_eq!(fs_ops.calls().last(), Some(&"remove"), "{kind:?}: 消す");
+        }
     }
 }
 
 #[test]
 fn w10_stopping_in_the_middle_of_the_body_returns_the_given_value() {
-    let (dir, dest) = dir_with_old("wav-stop-body");
-    let fs_ops = TestFs::default();
-    let samples = big_samples();
-    let asked = Cell::new(false);
-    let result = export_wav(
-        &fs_ops,
-        &dest,
-        &spec(WavFormat::Int16, 1, 80000),
-        |writer| {
-            writer.write(WavSamples::Int(&samples))?;
-            Err(WavBodyError::Stopped("cancelled in body"))
-        },
-        || {
-            asked.set(true);
-            Ok(())
-        },
-        &no_leftover,
-    );
-    assert!(
-        matches!(result, Err(WavExportError::Stopped("cancelled in body"))),
-        "{result:?}"
-    );
-    assert!(!asked.get(), "before_replace は呼ばない");
-    assert!(fs_ops.writes() >= 1, "途中まで書いている");
-    // 開いたファイルを閉じてから消す
-    let calls = fs_ops.calls();
-    assert_eq!(calls[calls.len().saturating_sub(2)..], ["close", "remove"]);
-    assert_untouched("body でやめる", &dir, &dest);
+    for existed in [true, false] {
+        let (dir, dest) = dir_for("wav-stop-body", existed);
+        let fs_ops = TestFs::default();
+        let samples = big_samples();
+        let asked = Cell::new(false);
+        let result = export_wav(
+            &fs_ops,
+            &dest,
+            &spec(WavFormat::Int16, 1, 80000),
+            |writer| {
+                writer.write(WavSamples::Int(&samples))?;
+                Err(WavBodyError::Stopped("cancelled in body"))
+            },
+            || {
+                asked.set(true);
+                Ok(())
+            },
+            &no_leftover,
+        );
+        assert!(
+            matches!(result, Err(WavExportError::Stopped("cancelled in body"))),
+            "{result:?}"
+        );
+        assert!(!asked.get(), "before_replace は呼ばない");
+        assert!(fs_ops.writes() >= 1, "途中まで書いている");
+        // 開いたファイルを閉じてから消す
+        let calls = fs_ops.calls();
+        assert_eq!(calls[calls.len().saturating_sub(2)..], ["close", "remove"]);
+        assert_as_before("body でやめる", existed, &dir, &dest);
+    }
 }
 
 #[test]
 fn w10_stopping_before_the_replace_returns_the_given_value() {
-    let (dir, dest) = dir_with_old("wav-stop-replace");
-    let fs_ops = TestFs::default();
-    let result = export_wav(
-        &fs_ops,
-        &dest,
-        &spec(WavFormat::Int16, 1, 1),
-        |writer| {
-            writer.write(WavSamples::Int(&[5]))?;
-            Ok(())
-        },
-        || Err("cancelled before replace"),
-        &no_leftover,
-    );
-    assert!(
-        matches!(
-            result,
-            Err(WavExportError::Stopped("cancelled before replace"))
-        ),
-        "{result:?}"
-    );
-    let calls = fs_ops.calls();
-    assert_eq!(calls[calls.len().saturating_sub(2)..], ["sync", "remove"]);
-    assert_untouched("before_replace でやめる", &dir, &dest);
-}
-
-#[test]
-fn w10_a_panic_in_the_body_reaches_the_caller_and_leaves_nothing() {
-    let (dir, dest) = dir_with_old("wav-panic-body");
-    let fs_ops = TestFs::default();
-    let samples = big_samples();
-    let outcome = catch_unwind(AssertUnwindSafe(|| {
-        export_wav::<&str>(
+    for existed in [true, false] {
+        let (dir, dest) = dir_for("wav-stop-replace", existed);
+        let fs_ops = TestFs::default();
+        let result = export_wav(
             &fs_ops,
-            &dest,
-            &big_spec(),
-            |writer| {
-                writer.write(WavSamples::Int(&samples))?;
-                panic!("boom in body");
-            },
-            || Ok(()),
-            &no_leftover,
-        )
-    }));
-    assert!(outcome.is_err(), "panic が伝わる: {outcome:?}");
-    if let Err(payload) = outcome {
-        assert_eq!(panic_text(payload.as_ref()), "boom in body");
-    }
-    let calls = fs_ops.calls();
-    assert_eq!(calls[calls.len().saturating_sub(2)..], ["close", "remove"]);
-    assert_untouched("body の panic", &dir, &dest);
-}
-
-#[test]
-fn w10_a_panic_before_the_replace_reaches_the_caller_and_leaves_nothing() {
-    let (dir, dest) = dir_with_old("wav-panic-replace");
-    let outcome = catch_unwind(AssertUnwindSafe(|| {
-        export_wav::<&str>(
-            &RealFileOps,
             &dest,
             &spec(WavFormat::Int16, 1, 1),
             |writer| {
                 writer.write(WavSamples::Int(&[5]))?;
                 Ok(())
             },
-            || panic!("boom before replace"),
+            || Err("cancelled before replace"),
             &no_leftover,
-        )
-    }));
-    assert!(outcome.is_err(), "panic が伝わる: {outcome:?}");
-    if let Err(payload) = outcome {
-        assert_eq!(panic_text(payload.as_ref()), "boom before replace");
+        );
+        assert!(
+            matches!(
+                result,
+                Err(WavExportError::Stopped("cancelled before replace"))
+            ),
+            "{result:?}"
+        );
+        let calls = fs_ops.calls();
+        assert_eq!(calls[calls.len().saturating_sub(2)..], ["sync", "remove"]);
+        assert_as_before("before_replace でやめる", existed, &dir, &dest);
     }
-    assert_untouched("before_replace の panic", &dir, &dest);
+}
+
+#[test]
+fn w10_a_panic_in_the_body_reaches_the_caller_and_leaves_nothing() {
+    for existed in [true, false] {
+        let (dir, dest) = dir_for("wav-panic-body", existed);
+        let fs_ops = TestFs::default();
+        let samples = big_samples();
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            export_wav::<&str>(
+                &fs_ops,
+                &dest,
+                &big_spec(),
+                |writer| {
+                    writer.write(WavSamples::Int(&samples))?;
+                    panic!("boom in body");
+                },
+                || Ok(()),
+                &no_leftover,
+            )
+        }));
+        assert!(outcome.is_err(), "panic が伝わる: {outcome:?}");
+        if let Err(payload) = outcome {
+            assert_eq!(panic_text(payload.as_ref()), "boom in body");
+        }
+        let calls = fs_ops.calls();
+        assert_eq!(calls[calls.len().saturating_sub(2)..], ["close", "remove"]);
+        assert_as_before("body の panic", existed, &dir, &dest);
+    }
+}
+
+#[test]
+fn w10_a_panic_before_the_replace_reaches_the_caller_and_leaves_nothing() {
+    for existed in [true, false] {
+        let (dir, dest) = dir_for("wav-panic-replace", existed);
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            export_wav::<&str>(
+                &RealFileOps,
+                &dest,
+                &spec(WavFormat::Int16, 1, 1),
+                |writer| {
+                    writer.write(WavSamples::Int(&[5]))?;
+                    Ok(())
+                },
+                || panic!("boom before replace"),
+                &no_leftover,
+            )
+        }));
+        assert!(outcome.is_err(), "panic が伝わる: {outcome:?}");
+        if let Err(payload) = outcome {
+            assert_eq!(panic_text(payload.as_ref()), "boom before replace");
+        }
+        assert_as_before("before_replace の panic", existed, &dir, &dest);
+    }
 }
 
 // ---- フレームの数 ----
@@ -788,6 +831,29 @@ fn a_body_that_ignores_a_failed_write_still_gets_a_write_error() {
         assert_eq!(fs_ops.writes(), 1, "{then_stop}: 失敗の後は書かない");
         assert_untouched("失敗を無視", &dir, &dest);
     }
+}
+
+// ---- 書き出し先のフォルダがない ----
+
+#[test]
+fn a_destination_in_a_missing_folder_is_a_write_error_of_not_found() {
+    let dir = TempDir::new("wav-no-folder");
+    let dest = dir.path().join("missing").join("out.wav");
+    let result = export(
+        &RealFileOps,
+        &dest,
+        &spec(WavFormat::Int16, 1, 1),
+        WavSamples::Int(&[7]),
+    );
+    assert!(
+        matches!(&result, Err(WavExportError::Write(e)) if e.kind() == io::ErrorKind::NotFound),
+        "{result:?}"
+    );
+    assert_eq!(
+        names(dir.path()),
+        Vec::<String>::new(),
+        "フォルダもファイルも作らない"
+    );
 }
 
 // ---- 置き換えられない書き出し先 ----
