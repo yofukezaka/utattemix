@@ -47,3 +47,31 @@ impl AnalysisProgress for StageProgress<'_> {
         self.overall.is_cancelled()
     }
 }
+
+/// テストで使う進捗。 報告は捨てる。
+#[cfg(test)]
+pub(crate) mod test_support {
+    use crate::AnalysisProgress;
+
+    /// キャンセルを要求しない進捗。
+    pub(crate) struct NoProgress;
+
+    impl AnalysisProgress for NoProgress {
+        fn report(&self, _fraction: f64) {}
+
+        fn is_cancelled(&self) -> bool {
+            false
+        }
+    }
+
+    /// 最初からキャンセルを要求する進捗。
+    pub(crate) struct Cancelled;
+
+    impl AnalysisProgress for Cancelled {
+        fn report(&self, _fraction: f64) {}
+
+        fn is_cancelled(&self) -> bool {
+            true
+        }
+    }
+}

@@ -104,16 +104,7 @@ pub(crate) fn level_gain(pcm_12k: &[f32]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    struct NoProgress;
-
-    impl AnalysisProgress for NoProgress {
-        fn report(&self, _fraction: f64) {}
-
-        fn is_cancelled(&self) -> bool {
-            false
-        }
-    }
+    use crate::progress::test_support::{Cancelled, NoProgress};
 
     fn resample(pcm: &[f32], sample_rate: u32) -> Vec<f32> {
         resample_karaoke(pcm, sample_rate, &NoProgress).unwrap_or_default()
@@ -226,16 +217,6 @@ mod tests {
 
     #[test]
     fn a_cancelled_resampling_returns_none() {
-        struct Cancelled;
-
-        impl AnalysisProgress for Cancelled {
-            fn report(&self, _fraction: f64) {}
-
-            fn is_cancelled(&self) -> bool {
-                true
-            }
-        }
-
         assert_eq!(resample_karaoke(&[0.0; 100], 48_000, &Cancelled), None);
         assert_eq!(resample_karaoke(&[0.0; 100], 12_000, &Cancelled), None);
     }

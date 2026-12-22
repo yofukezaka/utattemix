@@ -267,6 +267,7 @@ mod tests {
     use super::*;
     use crate::F0Frame;
     use crate::F0Track;
+    use crate::progress::test_support::NoProgress;
     use vox_model::{FrameClass, FrameCount, SourceFrame};
 
     fn note(center: f64) -> AnalyzedNote {
@@ -337,16 +338,6 @@ mod tests {
             _progress: &dyn AnalysisProgress,
         ) -> Option<F0Track> {
             Some(F0Track::new(FrameCount(HOP as u64), self.frames.clone()))
-        }
-    }
-
-    struct NoProgress;
-
-    impl AnalysisProgress for NoProgress {
-        fn report(&self, _fraction: f64) {}
-
-        fn is_cancelled(&self) -> bool {
-            false
         }
     }
 

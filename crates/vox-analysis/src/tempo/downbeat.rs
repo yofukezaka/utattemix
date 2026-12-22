@@ -178,18 +178,8 @@ mod tests {
     use vox_testkit::{AccompanimentSpec, accompaniment, silence, sine};
 
     use super::*;
-    use crate::AnalysisProgress;
     use crate::onset_envelope::envelope_of;
-
-    struct NoProgress;
-
-    impl AnalysisProgress for NoProgress {
-        fn report(&self, _fraction: f64) {}
-
-        fn is_cancelled(&self) -> bool {
-            false
-        }
-    }
+    use crate::progress::test_support::NoProgress;
 
     /// 120 BPM (8 分音符は 0.25 秒) の拍で、0 秒に 8 分音符がある当てはめ。
     const FIT: BeatFit = BeatFit {

@@ -173,16 +173,7 @@ fn subtract_moving_average(flux: &[f64]) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    struct NoProgress;
-
-    impl AnalysisProgress for NoProgress {
-        fn report(&self, _fraction: f64) {}
-
-        fn is_cancelled(&self) -> bool {
-            false
-        }
-    }
+    use crate::progress::test_support::{Cancelled, NoProgress};
 
     #[test]
     fn magnitude_is_divided_by_half_the_window_and_compressed_with_thirty() {
@@ -272,16 +263,6 @@ mod tests {
 
     #[test]
     fn a_cancelled_envelope_returns_none() {
-        struct Cancelled;
-
-        impl AnalysisProgress for Cancelled {
-            fn report(&self, _fraction: f64) {}
-
-            fn is_cancelled(&self) -> bool {
-                true
-            }
-        }
-
         assert_eq!(envelope_of(&[0.0; 100], &Cancelled), None);
     }
 }
