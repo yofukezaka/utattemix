@@ -123,7 +123,7 @@ impl Iterator for Pieces<'_> {
 /// 出だしより後ろの有声の続きと、有声でない部分の長さ。
 fn voiced_parts(frames: &AnalysisFrames, range: SourceRange) -> (Vec<SourceRange>, u64) {
     let mut parts: Vec<SourceRange> = Vec::new();
-    let mut unvoiced_len = 0;
+    let mut unvoiced_len: u64 = 0;
     for piece in pieces(frames, range) {
         if piece.class == FrameClass::Voiced {
             match parts.last_mut() {
@@ -131,7 +131,7 @@ fn voiced_parts(frames: &AnalysisFrames, range: SourceRange) -> (Vec<SourceRange
                 _ => parts.push(self::range(piece.start, piece.end)),
             }
         } else {
-            unvoiced_len += piece.end - piece.start;
+            unvoiced_len = unvoiced_len.saturating_add(piece.end.saturating_sub(piece.start));
         }
     }
     (parts, unvoiced_len)
@@ -143,13 +143,13 @@ fn unvoiced_run_before(frames: &AnalysisFrames, end: u64, cap: u64) -> u64 {
     let lower = end.saturating_sub(cap);
     let mut cursor = end;
     while cursor > lower {
-        let index = (cursor - 1) / hop;
+        let index = cursor.saturating_sub(1) / hop;
         if frame_at(frames, index).0 != FrameClass::Unvoiced {
             break;
         }
         cursor = lower.max(index.saturating_mul(hop));
     }
-    end - cursor
+    end.saturating_sub(cursor)
 }
 
 /// 範囲の中で、音量が最小のフレームを含み、音量が「最小 + 幅」以下の続きのうち最も長いもの
@@ -224,15 +224,22 @@ fn layout_gap(
     } else {
         0
     };
-    let after_note = (after_len > 0).then(|| range(gap.start.0, gap.start.0 + after_len));
+    let after_note =
+        (after_len > 0).then(|| range(gap.start.0, gap.start.0.saturating_add(after_len)));
     let consonant_len = if has_next {
-        let cap = lengths.consonant_max.min((gap_len - after_len) / 2);
+        let cap = lengths
+            .consonant_max
+            .min(gap_len.saturating_sub(after_len) / 2);
         unvoiced_run_before(frames, gap.end.0, cap)
     } else {
         0
     };
-    let consonant = (consonant_len > 0).then(|| range(gap.end.0 - consonant_len, gap.end.0));
-    let material = range(gap.start.0 + after_len, gap.end.0 - consonant_len);
+    let consonant =
+        (consonant_len > 0).then(|| range(gap.end.0.saturating_sub(consonant_len), gap.end.0));
+    let material = range(
+        gap.start.0.saturating_add(after_len),
+        gap.end.0.saturating_sub(consonant_len),
+    );
     let quiet = quietest_region(frames, material, lengths.quiet_range_db);
     let removable = quiet.map_or(0, |quiet| len_of(quiet).saturating_sub(lengths.joint));
     GapLayout {
@@ -512,6 +519,21 @@ mod tests {
             gap_after_a(1500, &flat(-37.9)).quiet,
             Some(range(1401, 1500))
         );
+    }
+
+    #[test]
+    fn quietest_region_must_hold_the_minimum() {
+        // [1305,1420) は閾値 (-46 + 6 = -40) ちょうどで長さ 115 だが、最小のフレームを含まない。
+        // 最小を含む [1440,1500) (長さ 60) を選ぶ。
+        let gap = gap_after_a(
+            1500,
+            &[
+                (1305, 1420, FrameClass::Silence, -40.0),
+                (1420, 1440, FrameClass::Silence, -20.0),
+                (1440, 1500, FrameClass::Silence, -46.0),
+            ],
+        );
+        assert_eq!(gap.quiet, Some(range(1440, 1500)));
     }
 
     #[test]
