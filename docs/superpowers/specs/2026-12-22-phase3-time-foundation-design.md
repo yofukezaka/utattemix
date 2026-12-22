@@ -300,4 +300,10 @@ vox-model に置く純粋な関数で、トラック全体から毎回求める�
 
 ## 登録 Issue
 
-Issue の登録後に、番号をここに記録する。
+- f110: [#236](https://github.com/yofukezaka/utattemix/issues/236)
+- f111: [#237](https://github.com/yofukezaka/utattemix/issues/237)
+- f112: [#238](https://github.com/yofukezaka/utattemix/issues/238)
+- f113: [#239](https://github.com/yofukezaka/utattemix/issues/239)
+- f114: [#240](https://github.com/yofukezaka/utattemix/issues/240)
+- f115: [#241](https://github.com/yofukezaka/utattemix/issues/241)
+- f116: [#242](https://github.com/yofukezaka/utattemix/issues/242)
