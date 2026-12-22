@@ -57,6 +57,7 @@ Windows 10/11（x64）向けに、Rust と egui/eframe で作る。下表の採�
 
 - cargo-deny で許可するライセンスの一覧を設定し、CI で検査する。
 - Cargo.toml の各クレートに `license = "MIT"` を書く。
+- Microsoft の C ランタイム (静的ライブラリ) は MIT の対象外の例外とし、[ADR 0052](adr/0052-release-distribution.md) を根拠に、守る条件を満たして実行ファイルに入れて配る。
 - ASIO 対応は Steinberg ASIO SDK のライセンスがオープンソースでの再配布と合わないため、既定のビルドには含めない。
 - インストーラーと配布ZIPには、依存ライブラリのライセンス表記一覧（THIRD-PARTY-NOTICES など）を同梱する。
 
