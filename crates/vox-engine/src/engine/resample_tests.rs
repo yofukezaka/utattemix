@@ -7,8 +7,8 @@ use crate::queues::EngineMessage;
 use crate::resample::{Resampler, ResamplerDelivery, ResamplerReuse};
 use crate::snapshot::{StreamLayer, TrackPlayback};
 use crate::test_support::{
-    Rig, argmax_abs, impulses, left, mono_track, numbered_samples, numbered_track, right, track,
-    track_v,
+    Rig, argmax_abs, impulses, left, mono_track, numbered_samples, numbered_track, right,
+    shifted_frames, shifted_track, track, track_v,
 };
 use crate::transport::TransportCommand;
 
@@ -948,4 +948,103 @@ fn a_stale_reuse_of_a_removed_track_is_dropped_without_a_failure() {
     assert_eq!(rig.handle.resampler_count(), 0);
     assert_eq!(rig.engine.bank.reuse_count(), 0);
     assert!(rig.handle.take_reuse_failures().is_empty());
+}
+
+// ---- f115 P7: ずれのある音源の参照は、リサンプルとステレオでも 1 つの音源と同じ音になる ----
+
+/// (出力の始まり, 長さ, 元音源の始まり) の列。
+const SHIFTED_LISTS: [&[(u64, u64, u64)]; 4] = [
+    &[(0, 300, 0), (300, 400, 200), (700, 300, 700)],
+    &[(0, 300, 0), (300, 400, 400), (700, 300, 700)],
+    &[(0, 500, 0), (500, 500, 600)],
+    &[(0, 500, 0), (500, 500, 250)],
+];
+
+/// 48 kHz のステレオ 1000 フレーム (フレーム i の左は i ÷ 1000、右はその符号を変えた値) の、インターリーブのサンプル。
+fn stereo_ramp() -> Vec<f32> {
+    (0..1000)
+        .flat_map(|i| [i as f32 / 1000.0, -(i as f32 / 1000.0)])
+        .collect()
+}
+
+/// `samples` を `parts` の列にしたトラックと、そのずれを適用した 1 つの音源のトラックを、同じ出力 (`output_rate`) で
+/// 鳴らし、出力 `frames` フレームがビット単位で同じことを確かめる。 コールバックの大きさを `sizes` の順に変える。
+fn assert_shifted_list_sounds_like_one_source(
+    samples: &[f32],
+    channels: u16,
+    track_rate: u32,
+    output_rate: u32,
+    parts: &[(u64, u64, u64)],
+    frames: usize,
+    sizes: &[usize],
+) {
+    let expected_samples = shifted_frames(samples, usize::from(channels), parts);
+    let mut whole = Rig::new(
+        output_rate,
+        vec![track(1, expected_samples, channels, track_rate)],
+    );
+    whole.play(0);
+    let expected = chunked_read(&mut whole, frames, sizes);
+    let mut listed = Rig::new(
+        output_rate,
+        vec![shifted_track(
+            1,
+            samples.to_vec(),
+            channels,
+            track_rate,
+            parts,
+        )],
+    );
+    listed.play(0);
+    let out = chunked_read(&mut listed, frames, sizes);
+    assert_eq!(
+        bits(&out),
+        bits(&expected),
+        "{parts:?} at {track_rate} Hz to {output_rate} Hz, callbacks {sizes:?}"
+    );
+    // 対照: 何も鳴っていない比較ではない。
+    assert!(!all_zero(&out), "{parts:?}");
+}
+
+#[test]
+fn shifted_segments_resample_like_one_source() {
+    // 44.1 kHz のトラックを 48 kHz で鳴らす。 トラックの終端は 1000 × 48000 ÷ 44100 = 1088 で、その後ろの出力も同じ。
+    let source: Vec<f32> = (0..1000).map(|i| i as f32 / 1000.0).collect();
+    for parts in SHIFTED_LISTS {
+        for sizes in [&[256][..], &[1], &[7, 300, 64], &[1500]] {
+            assert_shifted_list_sounds_like_one_source(
+                &source, 1, 44100, 48000, parts, 1500, sizes,
+            );
+        }
+    }
+    // 出力のレートが下がる向き (48 kHz のトラックを 44.1 kHz で鳴らす)。
+    for parts in SHIFTED_LISTS {
+        assert_shifted_list_sounds_like_one_source(&source, 1, 48000, 44100, parts, 1500, &[256]);
+    }
+}
+
+#[test]
+fn shifted_stereo_segments_play_like_one_source() {
+    let source = stereo_ramp();
+    for parts in SHIFTED_LISTS {
+        for sizes in [&[256][..], &[1], &[7, 300, 64]] {
+            // 出力と同じレート (列の要素を 1 フレームずつ読む)。
+            assert_shifted_list_sounds_like_one_source(
+                &source, 2, 48000, 48000, parts, 1200, sizes,
+            );
+            // リサンプルするステレオのトラック (列の要素を区間ごとに読む)。
+            assert_shifted_list_sounds_like_one_source(
+                &source, 2, 44100, 48000, parts, 1500, sizes,
+            );
+        }
+    }
+    // 左右を取り違えない (出力時刻 300 は、前へのずれの列で元音源 200)。
+    let mut rig = Rig::new(
+        48000,
+        vec![shifted_track(1, source, 2, 48000, SHIFTED_LISTS[0])],
+    );
+    rig.play(0);
+    let out = rig.read(1000);
+    assert_eq!(left(&out)[300], 0.2);
+    assert_eq!(right(&out)[300], -0.2);
 }

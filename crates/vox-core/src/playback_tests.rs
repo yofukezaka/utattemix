@@ -2782,9 +2782,9 @@ fn a2_the_uncorrected_target_overlays_the_whole_source_on_the_cover_vocal_only()
     assert_eq!(vocal.compare, CompareRoute::Overlay);
     let unc = vocal.uncorrected.as_ref().expect("補正前の列");
     assert_eq!(unc.len(), 1);
-    assert_eq!(unc[0].range.start.0, 0);
-    assert_eq!(unc[0].range.end.0, 48000);
-    assert!(matches!(unc[0].content, SegmentContent::Source(_)));
+    assert_eq!(unc[0].output_start(), 0);
+    assert_eq!(unc[0].output_end(), 48000);
+    assert!(matches!(unc[0].content, SegmentContent::Source { .. }));
     let karaoke = &snapshot.tracks[1];
     assert_eq!(karaoke.compare, CompareRoute::Off);
     assert!(karaoke.uncorrected.is_none());

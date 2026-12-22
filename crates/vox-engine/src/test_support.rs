@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
-use vox_model::{FrameCount, SourceFrame, SourceRange, TrackId};
+use vox_model::{FrameCount, OutputSpan, SourceFrame, TrackFrame, TrackId};
 
 use crate::engine::{Engine, EngineConfig, EngineHandle};
 use crate::prefetch::Prefetcher;
@@ -123,9 +123,9 @@ pub fn whole_segments(
 
 /// 列の 1 つの要素の中身 (サンプルはインターリーブ)。
 pub enum Element {
-    /// 音源の全体のサンプル (フレーム番号は元音源時刻そのまま)。 `range` の部分だけが読まれる。
+    /// 音源の全体のサンプル (フレーム番号は元音源時刻)。 `span` の部分が読まれる (`source_start` は `span.start` と同じで、ずれは 0)。
     Source(Vec<f32>),
-    /// レンダリング結果のサンプル (`range` の長さだけ。 先頭が `range.start`)。
+    /// レンダリング結果のサンプル (`span` の長さだけ。 先頭が `span.start`)。
     Rendered(Vec<f32>),
 }
 
@@ -147,12 +147,15 @@ pub fn list_track(
                 })
             };
             PlaybackSegment {
-                range: SourceRange {
-                    start: SourceFrame(start),
-                    end: SourceFrame(end),
+                span: OutputSpan {
+                    start: TrackFrame(start as i64),
+                    len: FrameCount(end - start),
                 },
                 content: match element {
-                    Element::Source(samples) => SegmentContent::Source(make(samples)),
+                    Element::Source(samples) => SegmentContent::Source {
+                        samples: make(samples),
+                        source_start: SourceFrame(start),
+                    },
                     Element::Rendered(samples) => SegmentContent::Rendered(make(samples)),
                 },
             }
@@ -166,6 +169,73 @@ pub fn list_track(
         uncorrected: None,
         compare: CompareRoute::Off,
     }
+}
+
+/// 音源 `samples` の全体を、`parts` の各組 (出力の始まり, 長さ, 元音源の始まり) の `Source` の要素で並べた列。
+/// 出力時刻の順に隙間なく並べる組を渡す (列の前提は呼び出し側が守る)。 元音源の始まりは、出力の始まりと違ってよい。
+pub fn shifted_source_segments(
+    samples: Arc<dyn SegmentSamples>,
+    parts: &[(u64, u64, u64)],
+) -> Arc<[PlaybackSegment]> {
+    let segments: Vec<PlaybackSegment> = parts
+        .iter()
+        .map(|&(output_start, len, source_start)| PlaybackSegment {
+            span: OutputSpan {
+                start: TrackFrame(output_start as i64),
+                len: FrameCount(len),
+            },
+            content: SegmentContent::Source {
+                samples: Arc::clone(&samples),
+                source_start: SourceFrame(source_start),
+            },
+        })
+        .collect();
+    Arc::from(segments)
+}
+
+/// `samples` (インターリーブ、`sample_rate` Hz) を `shifted_source_segments` の列にしたトラック (識別子 `id`)。
+pub fn shifted_track(
+    id: u64,
+    samples: Vec<f32>,
+    channels: u16,
+    sample_rate: u32,
+    parts: &[(u64, u64, u64)],
+) -> TrackPlayback {
+    let samples: Arc<dyn SegmentSamples> = Arc::new(TestSegment {
+        samples,
+        channels,
+        sample_rate,
+    });
+    TrackPlayback {
+        track: TrackId(id),
+        segments: shifted_source_segments(samples, parts),
+        input_version: 0,
+        mix: TrackMix::UNITY,
+        uncorrected: None,
+        compare: CompareRoute::Off,
+    }
+}
+
+/// 期待値の配列。 `parts` (出力の始まり, 長さ, 元音源の始まり) の順に、`interleaved` (`channels` チャンネル) の
+/// 元音源の部分をコピーしてつなぐ。 音源の外は 0.0。 長さは、最後の組の終わりのフレーム数 × `channels`。
+pub fn shifted_frames(interleaved: &[f32], channels: usize, parts: &[(u64, u64, u64)]) -> Vec<f32> {
+    let total = parts
+        .iter()
+        .map(|&(output_start, len, _)| output_start + len)
+        .max()
+        .unwrap_or(0) as usize;
+    let mut out = vec![0.0_f32; total * channels];
+    for &(output_start, len, source_start) in parts {
+        for k in 0..len as usize {
+            for channel in 0..channels {
+                let from = (source_start as usize + k) * channels + channel;
+                if let Some(&value) = interleaved.get(from) {
+                    out[(output_start as usize + k) * channels + channel] = value;
+                }
+            }
+        }
+    }
+    out
 }
 
 /// 解放されたスレッドの ID と名前を記録する、48000 Hz、モノラルのセグメントと、その記録の置き場。

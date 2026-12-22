@@ -15,8 +15,8 @@ use std::sync::Arc;
 
 use vox_engine::{PlaybackSegment, SegmentContent, SegmentSamples, TrackPlayback};
 use vox_model::{
-    FrameCount, Phrase, PitchMarksHash, SourceFrame, SourceHash, SourceRange, Track, TrackId,
-    TrackRole, VocalAnalysis,
+    FrameCount, OutputSpan, Phrase, PitchMarksHash, SourceFrame, SourceHash, SourceRange, Track,
+    TrackFrame, TrackId, TrackRole, VocalAnalysis,
 };
 use vox_render::{
     PlannedSegment, PsolaRenderer, RenderCache, RenderKey, RenderedSegment, SourceSamples,
@@ -216,7 +216,7 @@ impl SegmentPlanner {
             .flat_map(|(_, segments)| segments.iter())
             .filter_map(|segment| match &segment.content {
                 SegmentContent::Rendered(samples) => Some(Arc::as_ptr(samples).cast::<()>()),
-                SegmentContent::Source(_) => None,
+                SegmentContent::Source { .. } => None,
             })
             .collect();
         self.in_use
@@ -455,13 +455,13 @@ impl SegmentPlanner {
     ) -> Vec<ColumnElement> {
         let Some(prior) = prior else {
             return vec![ColumnElement {
-                segment: PlaybackSegment {
-                    range: SourceRange {
+                segment: source_segment(
+                    SourceRange {
                         start: SourceFrame(0),
                         end: SourceFrame(handle.frames.0),
                     },
-                    content: SegmentContent::Source(Arc::clone(&handle.view)),
-                },
+                    Arc::clone(&handle.view),
+                ),
                 version: PLACEHOLDER_VERSION,
                 placeholder: true,
             }];
@@ -494,7 +494,7 @@ impl SegmentPlanner {
         split_sources(elements, plan);
         let playing: Vec<SourceRange> = elements
             .iter()
-            .map(|element| element.segment.range)
+            .map(|element| range_of(&element.segment))
             .collect();
         let planned: Vec<SourceRange> = plan.iter().map(|element| element.range).collect();
         let mut switched = Vec::with_capacity(elements.len());
@@ -503,7 +503,7 @@ impl SegmentPlanner {
             let playing_to = playing_from
                 + elements[playing_from..]
                     .iter()
-                    .take_while(|element| element.segment.range.end <= unit.end)
+                    .take_while(|element| range_of(&element.segment).end <= unit.end)
                     .count();
             let plan_to = plan_from
                 + plan[plan_from..]
@@ -543,10 +543,7 @@ impl SegmentPlanner {
         plan.iter()
             .map(|element| {
                 let source = |placeholder| ColumnElement {
-                    segment: PlaybackSegment {
-                        range: element.range,
-                        content: SegmentContent::Source(Arc::clone(&handle.view)),
-                    },
+                    segment: source_segment(element.range, Arc::clone(&handle.view)),
                     version,
                     placeholder,
                 };
@@ -556,7 +553,7 @@ impl SegmentPlanner {
                     PlanKind::Render { key, .. } => match self.lookup(key, handle) {
                         Lookup::Ready(view) => Some(ColumnElement {
                             segment: PlaybackSegment {
-                                range: element.range,
+                                span: span_of(element.range),
                                 content: SegmentContent::Rendered(view),
                             },
                             version,
@@ -579,7 +576,7 @@ impl SegmentPlanner {
     ) -> Option<Arc<[PlaybackSegment]>> {
         if let Some(prior) = prior
             && prior.len() == 1
-            && matches!(prior[0].content, SegmentContent::Source(_))
+            && matches!(prior[0].content, SegmentContent::Source { .. })
         {
             return Some(Arc::clone(prior));
         }
@@ -615,7 +612,7 @@ impl SegmentPlanner {
 
     /// レンダリングする要素の結果を、使用中の結果、受けたばかりの結果、キャッシュ、失敗の集合の順に引く。
     fn lookup(&mut self, key: &RenderKey, handle: &SourceHandle) -> Lookup {
-        // 使用中の結果は、包み直さずそのまま使う (`same_content` は `Arc` のポインタで判定する)
+        // 使用中の結果は、包み直さずそのまま使う (`same_content` は、`Rendered` どうしなら `Arc` のポインタと出力の始まりで判定する)
         if let Some(view) = self.in_use.get(key) {
             let view = Arc::clone(view);
             // 鳴らし続けている結果は、キャッシュでも最近使ったものにする (外れていれば何も起きない)
@@ -750,15 +747,42 @@ fn new_render_key(
     )
 }
 
+/// 範囲 `range` (元音源時刻。 vox-core の列はずれがないので、出力時刻と同じ値) の出力時刻の範囲。
+fn span_of(range: SourceRange) -> OutputSpan {
+    OutputSpan {
+        start: TrackFrame(range.start.0 as i64),
+        len: FrameCount(range.end.0 - range.start.0),
+    }
+}
+
+/// 要素 `segment` の出力時刻の範囲を、同じ値の `SourceRange` で返す (vox-core の列はずれがないので、元音源時刻と同じ値)。
+pub(crate) fn range_of(segment: &PlaybackSegment) -> SourceRange {
+    SourceRange {
+        start: SourceFrame(segment.output_start()),
+        end: SourceFrame(segment.output_end()),
+    }
+}
+
+/// 音源の全体 `samples` の `range` を、ずれなしで参照する要素。
+fn source_segment(range: SourceRange, samples: Arc<dyn SegmentSamples>) -> PlaybackSegment {
+    PlaybackSegment {
+        span: span_of(range),
+        content: SegmentContent::Source {
+            samples,
+            source_start: range.start,
+        },
+    }
+}
+
 /// `elements` のうち音源を参照する要素を、`plan` の要素の境で分ける (版はそのまま)。
 fn split_sources(elements: &mut Vec<ColumnElement>, plan: &[PlanElement]) {
     let mut split = Vec::with_capacity(elements.len());
     for element in elements.drain(..) {
-        if !matches!(element.segment.content, SegmentContent::Source(_)) {
+        if !matches!(element.segment.content, SegmentContent::Source { .. }) {
             split.push(element);
             continue;
         }
-        let range = element.segment.range;
+        let range = range_of(&element.segment);
         let mut start = range.start;
         for boundary in plan.iter().map(|planned| planned.range.end) {
             if start < boundary && boundary < range.end {
@@ -773,14 +797,47 @@ fn split_sources(elements: &mut Vec<ColumnElement>, plan: &[PlanElement]) {
 
 /// 音源を参照する要素 `element` の、`[start, end)` の部分。
 fn piece_of(element: &ColumnElement, start: SourceFrame, end: SourceFrame) -> ColumnElement {
+    let SegmentContent::Source {
+        samples,
+        source_start,
+    } = &element.segment.content
+    else {
+        debug_assert!(false, "音源を参照する要素だけを渡す");
+        return element.clone();
+    };
+    let head = start.0 - element.segment.output_start();
     ColumnElement {
         segment: PlaybackSegment {
-            range: SourceRange { start, end },
-            content: element.segment.content.clone(),
+            span: span_of(SourceRange { start, end }),
+            content: SegmentContent::Source {
+                samples: Arc::clone(samples),
+                source_start: SourceFrame(source_start.0 + head),
+            },
         },
         version: element.version,
         placeholder: element.placeholder,
     }
+}
+
+/// `next` が `last` の続きか。 両方が音源を参照し、出力時刻 (`last` の終わりが `next` の始まり) と元音源時刻 (`last` の
+/// 元音源の始まりに長さを足した位置が `next` の元音源の始まり) の両方で隙間なく続くときだけ真。 どちらかが飛ぶ・重なるなら、
+/// 1 つの要素にすると読む位置が変わるので偽。
+fn continues(last: &PlaybackSegment, next: &PlaybackSegment) -> bool {
+    let (
+        SegmentContent::Source {
+            source_start: last_source,
+            ..
+        },
+        SegmentContent::Source {
+            source_start: next_source,
+            ..
+        },
+    ) = (&last.content, &next.content)
+    else {
+        return false;
+    };
+    last.output_end() == next.output_start()
+        && last_source.0.checked_add(last.span.len.0) == Some(next_source.0)
 }
 
 /// 隙間なく続く、音源を参照する要素で、版と置き場かどうかが同じものを 1 つにまとめる (分けた要素が増え続けないように)。
@@ -788,13 +845,12 @@ fn coalesce_sources(elements: Vec<ColumnElement>) -> Vec<ColumnElement> {
     let mut merged: Vec<ColumnElement> = Vec::with_capacity(elements.len());
     for element in elements {
         if let Some(last) = merged.last_mut()
-            && matches!(last.segment.content, SegmentContent::Source(_))
-            && matches!(element.segment.content, SegmentContent::Source(_))
             && last.version == element.version
             && last.placeholder == element.placeholder
-            && last.segment.range.end == element.segment.range.start
+            && continues(&last.segment, &element.segment)
         {
-            last.segment.range.end = element.segment.range.end;
+            last.segment.span.len =
+                FrameCount(last.segment.span.len.0 + element.segment.span.len.0);
             continue;
         }
         merged.push(element);
@@ -804,11 +860,10 @@ fn coalesce_sources(elements: Vec<ColumnElement>) -> Vec<ColumnElement> {
 
 /// 直前の要素が音源を参照し、`next` も音源を参照して隙間なく続くなら、1 つにまとめる。 そうでなければ並べる。
 fn push_merging_sources(elements: &mut Vec<PlaybackSegment>, next: PlaybackSegment) {
-    if let (Some(last), SegmentContent::Source(_)) = (elements.last_mut(), &next.content)
-        && matches!(last.content, SegmentContent::Source(_))
-        && last.range.end == next.range.start
+    if let Some(last) = elements.last_mut()
+        && continues(last, &next)
     {
-        last.range.end = next.range.end;
+        last.span.len = FrameCount(last.span.len.0 + next.span.len.0);
         return;
     }
     elements.push(next);
@@ -824,7 +879,7 @@ fn reuse_or_new(
         && prior
             .iter()
             .zip(&elements)
-            .all(|(before, after)| before.range == after.range && before.same_content(after))
+            .all(|(before, after)| before.span == after.span && before.same_content(after))
     {
         return Arc::clone(prior);
     }
@@ -930,5 +985,182 @@ mod tests {
     #[test]
     fn no_elements_make_no_units() {
         assert!(switch_units(&[], &[]).is_empty());
+    }
+
+    /// 中身を持たない音源 (要素の組み立てだけを確かめるテスト用)。
+    struct EmptySamples;
+
+    impl SegmentSamples for EmptySamples {
+        fn interleaved(&self) -> &[f32] {
+            &[]
+        }
+        fn channels(&self) -> u16 {
+            1
+        }
+        fn sample_rate(&self) -> u32 {
+            48_000
+        }
+        fn frames(&self) -> FrameCount {
+            FrameCount(0)
+        }
+    }
+
+    /// 出力時刻 `[output_start, output_start + len)` を、元音源時刻 `source_start` から参照する要素。
+    fn source_part(
+        samples: &Arc<dyn SegmentSamples>,
+        output_start: u64,
+        len: u64,
+        source_start: u64,
+    ) -> PlaybackSegment {
+        PlaybackSegment {
+            span: OutputSpan {
+                start: TrackFrame(output_start as i64),
+                len: FrameCount(len),
+            },
+            content: SegmentContent::Source {
+                samples: Arc::clone(samples),
+                source_start: SourceFrame(source_start),
+            },
+        }
+    }
+
+    fn element_of(segment: PlaybackSegment) -> ColumnElement {
+        ColumnElement {
+            segment,
+            version: 1,
+            placeholder: false,
+        }
+    }
+
+    /// 要素の (出力の始まり, 長さ, 元音源の始まり)。
+    fn parts_of(segments: &[PlaybackSegment]) -> Vec<(u64, u64, u64)> {
+        segments
+            .iter()
+            .map(|segment| {
+                let SegmentContent::Source { source_start, .. } = &segment.content else {
+                    panic!("音源を参照する要素だけを渡す");
+                };
+                (segment.output_start(), segment.span.len.0, source_start.0)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn coalesce_requires_both_times_to_continue() {
+        let samples: Arc<dyn SegmentSamples> = Arc::new(EmptySamples);
+        let coalesced = |parts: &[(u64, u64, u64)]| {
+            let elements = parts
+                .iter()
+                .map(|&(output, len, source)| {
+                    element_of(source_part(&samples, output, len, source))
+                })
+                .collect();
+            let merged: Vec<PlaybackSegment> = coalesce_sources(elements)
+                .into_iter()
+                .map(|element| element.segment)
+                .collect();
+            parts_of(&merged)
+        };
+
+        // 出力時刻も元音源時刻も続く: 1 つにまとめる
+        assert_eq!(
+            coalesced(&[(0, 300, 0), (300, 700, 300)]),
+            vec![(0, 1000, 0)]
+        );
+        // 出力時刻は続くが、元音源時刻が戻る (200)・先へ飛ぶ (301)・1 フレーム重なる (299): まとめない
+        assert_eq!(
+            coalesced(&[(0, 300, 0), (300, 700, 200)]),
+            vec![(0, 300, 0), (300, 700, 200)]
+        );
+        assert_eq!(
+            coalesced(&[(0, 300, 0), (300, 700, 301)]),
+            vec![(0, 300, 0), (300, 700, 301)]
+        );
+        assert_eq!(
+            coalesced(&[(0, 300, 0), (300, 700, 299)]),
+            vec![(0, 300, 0), (300, 700, 299)]
+        );
+        // ずれのある要素どうしでも、両方続けば 1 つにまとめる (出力 300 から元音源 200 のずれ 100)
+        assert_eq!(
+            coalesced(&[(300, 100, 200), (400, 100, 300), (500, 100, 400)]),
+            vec![(300, 300, 200)]
+        );
+        // 出力時刻に隙間があれば、元音源時刻が続いてもまとめない
+        assert_eq!(
+            coalesced(&[(0, 300, 0), (301, 699, 300)]),
+            vec![(0, 300, 0), (301, 699, 300)]
+        );
+    }
+
+    #[test]
+    fn push_merging_requires_both_times_to_continue() {
+        let samples: Arc<dyn SegmentSamples> = Arc::new(EmptySamples);
+        let pushed = |first: (u64, u64, u64), next: (u64, u64, u64)| {
+            let mut elements = vec![source_part(&samples, first.0, first.1, first.2)];
+            push_merging_sources(&mut elements, source_part(&samples, next.0, next.1, next.2));
+            parts_of(&elements)
+        };
+
+        assert_eq!(pushed((0, 300, 0), (300, 700, 300)), vec![(0, 1000, 0)]);
+        assert_eq!(
+            pushed((0, 300, 0), (300, 700, 200)),
+            vec![(0, 300, 0), (300, 700, 200)]
+        );
+        assert_eq!(
+            pushed((0, 300, 0), (300, 700, 301)),
+            vec![(0, 300, 0), (300, 700, 301)]
+        );
+        assert_eq!(
+            pushed((0, 300, 0), (300, 700, 299)),
+            vec![(0, 300, 0), (300, 700, 299)]
+        );
+        assert_eq!(
+            pushed((300, 100, 200), (400, 100, 300)),
+            vec![(300, 200, 200)]
+        );
+        assert_eq!(
+            pushed((0, 300, 0), (301, 699, 300)),
+            vec![(0, 300, 0), (301, 699, 300)]
+        );
+    }
+
+    #[test]
+    fn reuse_keeps_shifted_columns() {
+        let samples: Arc<dyn SegmentSamples> = Arc::new(EmptySamples);
+        let column = |parts: &[(u64, u64, u64)]| -> Vec<PlaybackSegment> {
+            parts
+                .iter()
+                .map(|&(output, len, source)| source_part(&samples, output, len, source))
+                .collect()
+        };
+        let backward = [(0, 300, 0), (300, 400, 400), (700, 300, 700)];
+        let prior = reuse_or_new(None, column(&backward));
+
+        // 同じ列を作り直したら、前の列をそのまま使う
+        let rebuilt = reuse_or_new(Some(&prior), column(&backward));
+        assert!(Arc::ptr_eq(&prior, &rebuilt));
+        // 元音源の始まりだけが違う列 (出力時刻の範囲は同じ) は、使い回さない
+        let other = reuse_or_new(
+            Some(&prior),
+            column(&[(0, 300, 0), (300, 400, 200), (700, 300, 700)]),
+        );
+        assert!(!Arc::ptr_eq(&prior, &other));
+        // 出力時刻の範囲だけが違う列も、使い回さない
+        let resplit = reuse_or_new(
+            Some(&prior),
+            column(&[(0, 300, 0), (300, 399, 400), (699, 301, 699)]),
+        );
+        assert!(!Arc::ptr_eq(&prior, &resplit));
+        // 同じずれのまま分け方を変えた列は、要素の範囲が違うので使い回さない
+        let split = reuse_or_new(
+            Some(&prior),
+            column(&[
+                (0, 300, 0),
+                (300, 200, 400),
+                (500, 200, 600),
+                (700, 300, 700),
+            ]),
+        );
+        assert!(!Arc::ptr_eq(&prior, &split));
     }
 }

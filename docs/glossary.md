@@ -41,7 +41,7 @@
 | ピッチマーク | `PitchMarks` | 声の 1 周期ごとの基準点と、その作り元。 音源のハッシュ (`SourceHash`)、解析のフレームの値のハッシュ (`AnalysisHash`)、サンプルレート、求め方の版、マークの列 (`SourceFrame`。 狭義に増える) を持つ。 マークの列が狭義に増えない値は `PitchMarks::new` が `None` を返す。 ドキュメントの版 (`VocalAnalysis`) には入れず、(音源のハッシュ、解析のフレームの値のハッシュ) の組で引く |
 | ピッチマークのハッシュ | `PitchMarksHash` | ピッチマークのファイルの内容の blake3 ハッシュ (32 バイト)。 `project.json` の `pitch_marks` が参照するときの名前で、ファイルの名前になる |
 | 層を持つ値 | `Layered<T>` | 解析値 (`base`)、自動補正値 (`auto: Option<T>`)、手動値 (`manual: Option<T>`) を持つ値。 有効値 (`effective`) は `manual` があれば `manual`、なければ `auto` があれば `auto`、どちらもなければ `base`。 `Note` の `center`・`modulation_scale`・`drift_scale`・`gain_db` が使う |
-| 出力上の範囲 | `OutputSpan` | 出力上の開始位置 (`TrackFrame`) と長さ (`FrameCount`) の組。 音符のタイミングの層が持つ (開始位置は開始位置補正を足す前の時刻) |
+| 出力上の範囲 | `OutputSpan` | 出力上の開始位置 (`TrackFrame`) と長さ (`FrameCount`) の組。 音符のタイミングの層と、再生の列の要素 (`PlaybackSegment::span`) が持つ (開始位置は開始位置補正を足す前の時刻) |
 | 表現のタグ | `ExpressionTag` | 音符につける表現の種類。 `Vibrato`、`Scoop`、`Fall` |
 | 解析した音符 | `AnalyzedNote` | 解析が返す音符。 元音源上の範囲、中心音高、信頼度、タグを持つ。 ドキュメントの `Note` に入れるときに層と出力時刻 (開始位置補正を足す前の出力時刻) が加わる |
 | F0 推定の結果 | `F0Track` | `F0Estimator` の結果。 ホップと、解析のフレームごとの F0 (セント。 無声なら値なし)、有声確率、有声の判定の列 |
@@ -219,7 +219,7 @@
 
 | 用語 | コード上の名前 | 意味 |
 | --- | --- | --- |
-| セグメント | `Segment` | 再生とレンダリングの単位。 フレーズを単位とし、音源の全体を元音源時刻で区切った要素 (`PlaybackSegment`) になる。 コード上の `Segment` は vox-render の型で、音源のサンプルをコピーせずに範囲 (`SourceRange`) だけを参照する (音源をそのまま参照する要素の実体)。 レンダリング結果は `RenderedSegment` |
+| セグメント | `Segment` | 再生とレンダリングの単位。 フレーズを単位とし、出力時刻の `[0, 音源のフレーム数)` を区切った要素 (`PlaybackSegment`) になる。 コード上の `Segment` は vox-render の型で、音源のサンプルをコピーせずに範囲 (`SourceRange`) だけを参照する (音源をそのまま参照する要素の実体)。 レンダリング結果は `RenderedSegment` |
 | レンダリング | `render` | 編集内容から音声を作る処理 |
 | ボーカルのレンダラー | `VoiceRenderer` | 1 つのフレーズのセグメントをレンダリングする手法の境界 (vox-render のトレイト)。 手法の名前と版 (`method()`。 レンダリング結果のキャッシュキーに入る) と、`PhraseRenderInput` から `RenderedSegment` を作る `render` を持つ。 ワーカープールのスレッドから呼べる (`Send + Sync`)。 実装を差し替えられるようにするための境界 |
 | PSOLA のレンダラー | `PsolaRenderer` | `VoiceRenderer` の唯一の実装 (vox-render)。 ピッチマークを基準に、編集値を持つフレーズの有声の区間を PSOLA (vox-dsp の `psola_shift_with_span`) で目標のピッチカーブへ変換し、無声・無音のサンプルと範囲の外は元のサンプルのままにする。 無音化した音符の範囲は 0 にする。 同じ入力からビット単位で同じ結果を返す。 手法の名前と版は `psola-1` ([ADR 0033](adr/0033-psola-behind-voice-renderer.md)) |
@@ -230,8 +230,8 @@
 | 範囲の長さの目標のカーブ | `target_pitch_curve_window` | レンダリングの範囲のフレームだけの目標のピッチカーブを `FrameWindow<Option<Cents>>` で返す vox-render の関数 (vox-core が再公開する)。 値は `target_pitch_curve_in` の同じフレームとビット単位で同じで、配列の長さは範囲のフレーム数に比例する。 表示が、見えるフレーズだけをこれで計算する |
 | フレームの窓 | `FrameWindow` | 解析のフレーム `first..first + values.len()` の値 (`first` は `values[0]` のフレーム番号、`values` はフレームごとの値)。 `target_pitch_curve_window` の結果の型 |
 | セグメントの計画 | `plan_segments` | フレーズの列・音源の長さ (`FrameCount`)・サンプルレートから、音源の全体 `[0, 音源のフレーム数)` を隙間も重なりもなく覆う `PlannedSegment` の列を作る vox-render の関数。 `PlannedSegment::Source` は音源をそのまま参照する範囲、`PlannedSegment::Render` は `has_render_edit` が真の音符を含むフレーズと、そのフレーズ ± のりしろの範囲。 編集値を持つフレーズがないトラックは、音源の全体を参照する 1 つの範囲になる |
-| 再生用の要素 | `PlaybackSegment` | `TrackPlayback` の列の 1 つの要素 (vox-engine)。 元音源上の範囲 (`range`) と中身 (`content`) を持つ。 列は音源の全体 `[0, 音源のフレーム数)` を元音源時刻の順に隙間も重なりもなく覆う。 「同じ中身」は `same_content` で判定する (どちらも `Source`、または同じレンダリング結果 (`Arc` が同じもの) を指す。 f049 が新旧の比較に使う) |
-| 要素の中身 | `SegmentContent` | `PlaybackSegment` の中身 (vox-engine)。 `Source` は音源の全体を指し (フレーム番号は元音源時刻そのまま)、`range` の部分だけを読む。 `Rendered` はレンダリング結果で、`range` の長さだけのサンプルを持ち、「フレーム番号 − `range.start`」で読む |
+| 再生用の要素 | `PlaybackSegment` | `TrackPlayback` の列の 1 つの要素 (vox-engine)。 開始位置補正を足す前の出力時刻の範囲 (`span`: `OutputSpan`) と中身 (`content`) を持つ。 列は出力時刻の `[0, 音源のフレーム数)` を出力時刻の順に隙間も重なりもなく覆い、元音源時刻は飛んだり重なったりしてよい (空の音源の列だけ、長さ 0 の要素を 1 つ持つ)。 「同じ中身」は `same_content` で判定する (`Source` どうしは `出力の始まり − source_start` が等しいとき、`Rendered` どうしは同じレンダリング結果 (`Arc` が同じもの) で出力の始まりも同じとき。 f049 が新旧の比較に使う) |
+| 要素の中身 | `SegmentContent` | `PlaybackSegment` の中身 (vox-engine)。 `Source { samples, source_start }` は音源の全体を指し (フレーム番号は元音源時刻)、`source_start` は要素の出力の始まりに当たる元音源時刻。 出力時刻 `t` では `t − 出力の始まり + source_start` のフレームを読み、音源の外は無音。 `Rendered` はレンダリング結果で、`span` の長さだけのサンプルを持ち、「出力時刻 − `span.start`」で読む |
 | 音源を参照するセグメントの台帳 | `SourceSegments` | 音源の全体を参照するセグメント (`Segment`) を (音源のハッシュ, 範囲) ごとに 1 つ作って使い回す vox-core の部品。 `RenderCache` とは別で、容量に数えない |
 | レンダリングのジョブ | `RenderJobs` | ワーカープールでレンダリングを動かし、結果をチャンネルで UI スレッドに返す vox-core の部品。 `JobKind` には入れず、ステータス表示に行を出さない。 世代 (`epoch`) を持ち、ドキュメントの差し替えの前のジョブの結果は使わない。 panic は `catch_unwind` で捕まえて失敗の結果にする |
 | セグメントの列の計画 (再生側) | `SegmentPlanner` | `plan_segments` の結果から、トラックごとの列 (`Arc<[PlaybackSegment]>`) を作る vox-core の部品。 使用中の結果、受けたばかりの結果、`RenderCache`、失敗の集合の順に結果を引き、なければジョブを出す。 待ちの要素は、変わったフレーズ (切り替えの単位) ごとに、できた順に新しい版の要素へ替え、できるまでその単位の直前の要素を鳴らし続ける ([ADR 0037](adr/0037-render-wait-per-switch-unit.md))。 `Playback` が持つ |
@@ -253,7 +253,7 @@
 | 再生中の切り替え | `LiveSwitch` (`Engine::switch`) | 再生中に新しいスナップショットを採用したとき、古いスナップショットも持って、新旧を 10 ms だけ混ぜる状態 (vox-engine。 リサンプルするトラックがあると、入力の窓が終わるまで続く)。 中身か係数が変わるものだけを線形に切り替え、同じ中身のフレームは新しいサンプルをそのまま出す。 切り替えの途中に届いたスナップショットは、今の切り替えが終わってから使う |
 | 切り替えの長さ | `crossfade_frames` | 再生中の切り替えの長さ (フレーム数)。 サンプルレート ÷ 100 の切り捨て (10 ms)。 出力のレートと、リサンプルするトラックのレートの入力の窓の長さに使う |
 | 切り替えが要るか | `TrackPlayback::needs_crossfade` | 新しいスナップショットのトラックが、古いスナップショットの組のトラックと比べて、係数が違うか、要素の列に中身の違う区間 (片方だけが覆う区間を含む) があるか。 偽のトラックは切り替えを要しない |
-| フレームの同じ中身 | `TrackInput::same_content_at` | 元音源時刻のフレームを覆う要素が、新旧で同じ中身か (`PlaybackSegment::same_content`)。 両方とも覆わなければ真、片方だけが覆えば偽。 同じなら、切り替えの間も新しいサンプルをそのまま出す |
+| フレームの同じ中身 | `TrackInput::same_content_at` | 出力時刻のフレームを覆う要素が、新旧で同じ中身か (`PlaybackSegment::same_content`)。 両方とも覆わなければ真、片方だけが覆えば偽。 同じなら、切り替えの間も新しいサンプルをそのまま出す |
 | ミキサー | `Mixer` | トラックの出力を足し合わせる処理。 UI のタブの `MixerTab` とは別のもの |
 | レンダリングキャッシュ | `RenderCache` | レンダリング結果 (`RenderedSegment`) をメモリに置く、容量上限つきの LRU (vox-render)。 上限は 256 MiB (`DEFAULT_RENDER_CACHE_BYTES`)。 容量は結果のサンプルのバイト数の合計で数え、上限を超える間、最も長く使われていない結果から外す。 音源を参照する要素は入れない。 ディスクのキャッシュはない ([ADR 0034](adr/0034-render-cache-in-memory-lru.md)) |
 | レンダリングキャッシュのキー | `RenderKey` | レンダリング結果の識別子 (vox-render)。 音源のハッシュ、レンダリングの範囲、フレーズの各音符の元音源上の範囲とレンダリングに使う値 (中心音高の解析値と有効値、揺れの倍率とドリフトの倍率の有効値、無音化)、解析のフレームの値のハッシュ、ピッチマークのハッシュ、サンプルレート、`VoiceRenderer` の手法 (名前と版) を持つ値の構造体。 浮動小数点数は `to_bits()` で持ち、`-0.0` は `0.0` にそろえる。 音量・開始位置と長さ・`manual` の有無は入れない (有効値が同じなら同じキーになる) |

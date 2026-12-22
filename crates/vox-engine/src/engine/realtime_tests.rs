@@ -15,8 +15,8 @@ use crate::queues::{EngineError, EngineMessage};
 use crate::resample::{Resampler, ResamplerDelivery};
 use crate::snapshot::{StreamLayer, TrackPlayback};
 use crate::test_support::{
-    Rig, left, mono_track, numbered_samples, numbered_track, probe_track, snapshot, track, track_v,
-    wait_until,
+    Rig, left, mono_track, numbered_samples, numbered_track, probe_track, shifted_track, snapshot,
+    track, track_v, wait_until,
 };
 use crate::transport::TransportCommand;
 
@@ -755,4 +755,70 @@ fn prefetch_worker_handles_a_trigger_in_the_background() {
     assert_eq!(worker.handled_generation(), 0);
     rig.play(0);
     assert!(wait_until(|| worker.handled_generation() >= 1));
+}
+
+// ---- f115 P7: ずれのある音源の参照でも、コールバックの中で確保・解放をしない ----
+
+/// 1000 フレームの音源を、前へのずれの列 (出力の始まり, 長さ, 元音源の始まり) にしたトラック。
+fn shifted_list_track(id: u64, rate: u32, channels: u16) -> TrackPlayback {
+    let samples: Vec<f32> = (0..1000 * usize::from(channels))
+        .map(|i| i as f32 / 1000.0)
+        .collect();
+    shifted_track(
+        id,
+        samples,
+        channels,
+        rate,
+        &[(0, 300, 0), (300, 400, 200), (700, 300, 700)],
+    )
+}
+
+#[test]
+fn shifted_segments_do_not_allocate_in_the_callback() {
+    // `Rig::callback` が、コールバックの中の確保・解放を検出するとテストを失敗させる。
+    let tracks = || {
+        vec![
+            shifted_list_track(1, 48000, 1),
+            shifted_list_track(2, 44100, 1),
+            shifted_list_track(3, 48000, 2),
+            shifted_list_track(4, 44100, 2),
+        ]
+    };
+    let mut rig = Rig::new(48000, tracks());
+    rig.play(0);
+    rig.read(600);
+    // シークは、ずれのある要素の境の手前と、要素の中。
+    rig.send(TransportCommand::Seek(299));
+    rig.read(10);
+    rig.send(TransportCommand::Seek(500));
+    rig.read(10);
+    // ループの折り返し (終端は出力時刻 1088) を 2 回またぐ。
+    rig.send(TransportCommand::SetLoop(true));
+    rig.send(TransportCommand::Seek(900));
+    rig.read(2200);
+    assert!(rig.is_playing());
+    // 先読みも、確保のない経路ではないが、ずれのある列でも終わる。
+    assert!(rig.prefetcher.run_once().is_some());
+    // 新しいスナップショットへの差し替え (ずれの違う列への切り替えを含む) と、再生の続き。
+    // 4 本とも (44.1 kHz のリサンプルするトラックを含めて) 後ろへのずれの列にする。
+    let shifted_back: Vec<TrackPlayback> =
+        [(1, 48000, 1), (2, 44100, 1), (3, 48000, 2), (4, 44100, 2)]
+            .into_iter()
+            .map(|(id, rate, channels)| {
+                shifted_track(
+                    id,
+                    (0..1000 * usize::from(channels))
+                        .map(|i| i as f32 / 1000.0)
+                        .collect(),
+                    channels,
+                    rate,
+                    &[(0, 300, 0), (300, 400, 400), (700, 300, 700)],
+                )
+            })
+            .collect();
+    // 切り替えの区間 (10 ms) が要素の境 300 をまたいで、ずれの違う区間 [300, 700) にかかるようにする (どのトラックも混ぜる経路を通る)。
+    rig.send(TransportCommand::Seek(250));
+    rig.swap(shifted_back);
+    assert!(rig.engine.switch.is_some());
+    rig.read(1000);
 }

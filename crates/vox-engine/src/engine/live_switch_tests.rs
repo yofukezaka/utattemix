@@ -8,15 +8,15 @@
 
 use std::sync::{Arc, Mutex};
 
-use vox_model::{FrameCount, FrameOffset, SourceFrame, SourceRange, TrackId};
+use vox_model::{FrameCount, FrameOffset, OutputSpan, TrackFrame, TrackId};
 
 use crate::engine::EngineConfig;
 use crate::snapshot::{
     CompareRoute, PlaybackSegment, SegmentContent, SegmentSamples, TrackMix, TrackPlayback,
 };
 use crate::test_support::{
-    Element, Rig, left, list_track, mono_track, probe_segment, right, snapshot, track_v,
-    wait_until, with_mix,
+    Element, Rig, left, list_track, mono_track, probe_segment, right, shifted_frames,
+    shifted_track, snapshot, track_v, wait_until, with_mix,
 };
 use crate::transport::TransportCommand;
 
@@ -452,9 +452,9 @@ fn probe_rendered(
 ) -> (TrackPlayback, Arc<Mutex<Option<String>>>) {
     let (samples, _dropped_on, dropped_name) = probe_segment(vec![value; frames]);
     let segment = PlaybackSegment {
-        range: SourceRange {
-            start: SourceFrame(0),
-            end: SourceFrame(frames as u64),
+        span: OutputSpan {
+            start: TrackFrame(0),
+            len: FrameCount(frames as u64),
         },
         content: SegmentContent::Rendered(samples),
     };
@@ -739,9 +739,9 @@ fn x8_the_old_snapshot_outlives_the_input_window() {
     let old = TrackPlayback {
         track: TrackId(1),
         segments: Arc::from(vec![PlaybackSegment {
-            range: SourceRange {
-                start: SourceFrame(0),
-                end: SourceFrame(44100),
+            span: OutputSpan {
+                start: TrackFrame(0),
+                len: FrameCount(44100),
             },
             content: SegmentContent::Rendered(Arc::new(Probe44100 {
                 samples: sine_44100(0.0),
@@ -861,4 +861,173 @@ fn x9_switching_a_resampled_track_never_allocates() {
         }
         assert!(rig.engine.switch.is_none(), "{callback_frames}");
     }
+}
+
+// ---- f115 P4: ずれのある音源の参照の切り替え ----
+
+/// 48 kHz のモノラル 1000 フレーム (フレーム i の値は i ÷ 1000)。
+fn mono_source() -> Vec<f32> {
+    (0..1000).map(|i| i as f32 / 1000.0).collect()
+}
+
+/// (出力の始まり, 長さ, 元音源の始まり) の列。
+type Parts = [(u64, u64, u64)];
+
+const FORWARD: [(u64, u64, u64); 3] = [(0, 300, 0), (300, 400, 200), (700, 300, 700)];
+const BACKWARD: [(u64, u64, u64); 3] = [(0, 300, 0), (300, 400, 400), (700, 300, 700)];
+
+/// `mono_source` を `parts` の列にしたトラック (識別子 1)。
+fn shifted_mono(parts: &Parts) -> TrackPlayback {
+    shifted_track(1, mono_source(), 1, 48000, parts)
+}
+
+/// `values` のレンダリング結果の置き場 (要素の外に取り出して、複数の列で共有する)。
+fn rendered_samples(values: Vec<f32>) -> Arc<dyn SegmentSamples> {
+    let frames = values.len() as u64;
+    let track = list_track(1, vec![(0, frames, Element::Rendered(values))], 1, 48000);
+    match &track.segments[0].content {
+        SegmentContent::Rendered(samples) => Arc::clone(samples),
+        SegmentContent::Source { .. } => unreachable!("Rendered で作った"),
+    }
+}
+
+/// `mono_source` の `[0, at)` と `[at + 200, 1000)` を `Source`、`[at, at + 200)` を共有の `render` にした列のトラック。
+fn track_with_render(render: &Arc<dyn SegmentSamples>, at: u64) -> TrackPlayback {
+    let base = shifted_mono(&[(0, at, 0), (at + 200, 1000 - at - 200, at + 200)]);
+    let mut segments = base.segments.to_vec();
+    segments.insert(
+        1,
+        PlaybackSegment {
+            span: OutputSpan {
+                start: TrackFrame(at as i64),
+                len: FrameCount(200),
+            },
+            content: SegmentContent::Rendered(Arc::clone(render)),
+        },
+    );
+    TrackPlayback {
+        segments: segments.into(),
+        ..base
+    }
+}
+
+/// 切り替えの経過 `k` フレーム (0 から 480 未満) の、旧 `old` から新 `new` への線形な切り替えの値。
+fn linear_mix(old: f32, new: f32, k: usize) -> f32 {
+    old + (new - old) * (k as f32 / 480.0)
+}
+
+#[test]
+fn switching_shifts_mixes_only_the_changed_part() {
+    // 出力時刻 250 から再生して切り替える。 切り替えは 250 から 730 (480 フレーム) で、ずれが違う区間 [300, 700) は
+    // その中に収まる。
+    let mut rig = Rig::new(48000, vec![shifted_mono(&FORWARD)]);
+    rig.play(250);
+    rig.swap(vec![shifted_mono(&BACKWARD)]);
+    assert!(rig.engine.switch.is_some());
+    let out = left(&rig.read(750));
+    let old = shifted_frames(&mono_source(), 1, &FORWARD);
+    let new = shifted_frames(&mono_source(), 1, &BACKWARD);
+    // 切り替えを始める手前の [250, 300) は、新しい列とビット単位で同じ。
+    for t in 250..300 {
+        assert_eq!(out[t - 250].to_bits(), new[t].to_bits(), "frame {t}");
+    }
+    // ずれが違う [300, 700) は、旧から新へ線形に混ざる (どちらの列の値とも違い、2 つの間にある)。
+    for t in 300..700 {
+        let (old, new, got) = (old[t], new[t], out[t - 250]);
+        assert!(
+            (got - linear_mix(old, new, t - 250)).abs() <= 1e-6,
+            "frame {t}: {got}"
+        );
+        assert!(got > old.min(new) && got < old.max(new), "frame {t}: {got}");
+    }
+    // [700, 1000) は、新しい列とビット単位で同じ (旧と同じ中身の [700, 730) を含む)。
+    for t in 700..1000 {
+        assert_eq!(out[t - 250].to_bits(), new[t].to_bits(), "frame {t}");
+    }
+    // 手で求めた値: 出力 450 (経過 200) は、旧 0.35 (元音源 350) と新 0.55 (元音源 550) の間の 0.35 + 0.2 × 200 ÷ 480。
+    assert!((out[200] - 0.433_333_34).abs() <= 1e-6, "{}", out[200]);
+}
+
+#[test]
+fn switching_from_the_start_ends_inside_a_part_with_another_shift() {
+    // 出力時刻 0 から再生して切り替える。 切り替えは 0 から 480 で、ずれが違う区間 [300, 700) の中で終わる。
+    let mut rig = Rig::new(48000, vec![shifted_mono(&FORWARD)]);
+    rig.play(0);
+    rig.swap(vec![shifted_mono(&BACKWARD)]);
+    assert!(rig.engine.switch.is_some());
+    let out = left(&rig.read(1000));
+    let old = shifted_frames(&mono_source(), 1, &FORWARD);
+    let new = shifted_frames(&mono_source(), 1, &BACKWARD);
+    // [0, 300) は、新しい列とビット単位で同じ。
+    for t in 0..300 {
+        assert_eq!(out[t].to_bits(), new[t].to_bits(), "frame {t}");
+    }
+    // ずれが違う [300, 480) は、旧から新へ線形に混ざる。
+    for t in 300..480 {
+        let (old, new, got) = (old[t], new[t], out[t]);
+        assert!(
+            (got - linear_mix(old, new, t)).abs() <= 1e-6,
+            "frame {t}: {got}"
+        );
+        assert!(got > old.min(new) && got < old.max(new), "frame {t}: {got}");
+    }
+    // 切り替えが終わった [480, 1000) は、ずれが違う [480, 700) を含めて、新しい列とビット単位で同じ。
+    for t in 480..1000 {
+        assert_eq!(out[t].to_bits(), new[t].to_bits(), "frame {t}");
+    }
+    // 手で求めた値: 出力 400 (経過 400) は、旧 0.3 (元音源 300) と新 0.5 (元音源 500) の間の 0.3 + 0.2 × 400 ÷ 480。
+    assert!((out[400] - 0.466_666_66).abs() <= 1e-6, "{}", out[400]);
+}
+
+#[test]
+fn same_render_at_another_place_mixes() {
+    // 同じレンダリング結果 (0.5 + i ÷ 1000) を、出力時刻 300 と 400 に置いた 2 つの列。
+    let render = rendered_samples((0..200).map(|i| 0.5 + i as f32 / 1000.0).collect());
+    let (old_track, new_track) = (
+        track_with_render(&render, 300),
+        track_with_render(&render, 400),
+    );
+    assert!(new_track.needs_crossfade(&old_track));
+    let mut rig = Rig::new(48000, vec![old_track]);
+    rig.play(300);
+    rig.swap(vec![new_track]);
+    assert!(rig.engine.switch.is_some());
+    let out = left(&rig.read(700));
+    // 重なる [400, 500): 旧は結果の 100 番目から、新は 0 番目から。 経過 k = t - 300 の線形な切り替え。
+    for t in 400..500 {
+        let old = 0.5 + (t - 300) as f32 / 1000.0;
+        let new = 0.5 + (t - 400) as f32 / 1000.0;
+        let got = out[t - 300];
+        assert!(
+            (got - linear_mix(old, new, t - 300)).abs() <= 1e-6,
+            "frame {t}: {got}"
+        );
+        assert!(got > new && got < old, "frame {t}: {got}");
+    }
+    // 手で求めた値: 出力 450 (経過 150) は、旧 0.65 から新 0.55 へ 0.65 - 0.1 × 150 ÷ 480。
+    assert!((out[150] - 0.61875).abs() <= 1e-6, "{}", out[150]);
+}
+
+#[test]
+fn resplitting_the_same_shift_does_not_switch() {
+    let resplit = [
+        (0, 300, 0),
+        (300, 200, 200),
+        (500, 200, 400),
+        (700, 300, 700),
+    ];
+    assert!(!shifted_mono(&resplit).needs_crossfade(&shifted_mono(&FORWARD)));
+    assert!(!shifted_mono(&FORWARD).needs_crossfade(&shifted_mono(&resplit)));
+    // 切り替えは始まらず、新しい列の音がすぐに鳴る。
+    let mut rig = Rig::new(48000, vec![shifted_mono(&FORWARD)]);
+    rig.play(250);
+    rig.swap(vec![shifted_mono(&resplit)]);
+    assert!(rig.engine.switch.is_none());
+    let out = left(&rig.read(750));
+    let expected = shifted_frames(&mono_source(), 1, &resplit);
+    for t in 250..1000 {
+        assert_eq!(out[t - 250].to_bits(), expected[t].to_bits(), "frame {t}");
+    }
+    // 対照: ずれの違う列には切り替えが要る。
+    assert!(shifted_mono(&BACKWARD).needs_crossfade(&shifted_mono(&FORWARD)));
 }

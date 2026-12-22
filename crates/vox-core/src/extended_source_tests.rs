@@ -217,7 +217,7 @@ fn p1_a_project_with_a_shorter_saved_source_opens() {
         FrameCount(96_000)
     );
     let segments = &session.playback().snapshot().tracks[0].segments;
-    assert_eq!(segments.last().expect("列がある").range.end.0, 96_000);
+    assert_eq!(segments.last().expect("列がある").output_end(), 96_000);
 }
 
 #[test]
@@ -263,7 +263,7 @@ fn rendered_ranges(segments: &[PlaybackSegment]) -> Vec<(u64, u64)> {
     segments
         .iter()
         .filter(|segment| matches!(segment.content, SegmentContent::Rendered(_)))
-        .map(|segment| (segment.range.start.0, segment.range.end.0))
+        .map(|segment| (segment.output_start(), segment.output_end()))
         .collect()
 }
 

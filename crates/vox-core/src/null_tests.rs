@@ -14,6 +14,7 @@ use std::sync::Arc;
 use vox_engine::{DeviceInfo, FakeOutput, fake_device};
 use vox_testkit::{noise, wav_f32, wav_pcm16, wav_pcm24};
 
+use crate::segment_planner::range_of;
 use crate::test_support::{CountingDecoder, TempDir, config, example_analysis, load_and_wait};
 use crate::{Command, FrameOffset, Seconds, Session, SessionEvent, TrackId, TrackRole};
 
@@ -692,7 +693,7 @@ fn assert_plays_the_source(loaded: &mut Loaded, source: &[f32]) {
     let track = &loaded.session.playback().snapshot().tracks[0];
     assert_eq!(track.segments.len(), 1, "再生の列の要素の数");
     assert_eq!(
-        track.segments[0].range,
+        range_of(&track.segments[0]),
         SourceRange {
             start: SourceFrame(0),
             end: SourceFrame(48000),
@@ -700,7 +701,7 @@ fn assert_plays_the_source(loaded: &mut Loaded, source: &[f32]) {
     );
     assert!(matches!(
         track.segments[0].content,
-        SegmentContent::Source(_)
+        SegmentContent::Source { .. }
     ));
 
     // 再生の出力は元の音源とビット単位で同じ

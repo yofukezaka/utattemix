@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use vox_model::{FrameCount, FrameOffset, SourceFrame, SourceRange, TrackId};
+use vox_model::{FrameCount, FrameOffset, OutputSpan, SourceFrame, TrackFrame, TrackId};
 
 /// エンジンが読むレンダリング済みのサンプル (セグメント)。
 ///
@@ -103,20 +103,25 @@ pub enum StreamLayer {
     Uncorrected,
 }
 
-/// 再生用スナップショットのトラックを元音源時刻で区切った 1 つの要素。
+/// 再生用スナップショットのトラックを、開始位置補正を足す前の出力時刻で区切った 1 つの要素。
 #[derive(Clone)]
 pub struct PlaybackSegment {
-    /// この要素が受け持つ、元音源時刻の範囲 `[start, end)`。
-    pub range: SourceRange,
+    /// この要素が受け持つ、出力時刻の範囲 (開始位置補正を足す前。 `start` は 0 以上)。 長さは、空の音源の
+    /// 列の要素だけ 0。
+    pub span: OutputSpan,
     pub content: SegmentContent,
 }
 
 /// 要素のサンプルの置き場。
 #[derive(Clone)]
 pub enum SegmentContent {
-    /// 音源の全体 (フレーム番号は元音源時刻そのまま)。 `range` の部分だけを読む。
-    Source(Arc<dyn SegmentSamples>),
-    /// レンダリングした結果。 `range` の長さだけのサンプルを持ち、`フレーム番号 - range.start` で読む。
+    /// 音源の全体 (フレーム番号は元音源時刻)。 `source_start` は要素の出力の始まりに当たる元音源時刻で、
+    /// 出力時刻 `t` の音源のフレームは `t - 要素の出力の始まり + source_start`。
+    Source {
+        samples: Arc<dyn SegmentSamples>,
+        source_start: SourceFrame,
+    },
+    /// レンダリングした結果。 `span` の長さだけのサンプルを持ち、`出力時刻 - 要素の出力の始まり` で読む。
     Rendered(Arc<dyn SegmentSamples>),
 }
 
@@ -124,19 +129,64 @@ impl SegmentContent {
     /// 置き場のサンプル。
     pub(crate) fn samples(&self) -> &dyn SegmentSamples {
         match self {
-            SegmentContent::Source(samples) | SegmentContent::Rendered(samples) => &**samples,
+            SegmentContent::Source { samples, .. } | SegmentContent::Rendered(samples) => {
+                &**samples
+            }
         }
     }
 }
 
 impl PlaybackSegment {
-    /// 同じ中身か。 両方 `Source` なら真 (音源は同じトラックの同じものを指す)。 両方 `Rendered` なら、
-    /// サンプルの置き場が同じもの (`Arc` のデータのポインタが等しい) のときだけ真。
+    /// 要素の出力時刻の始まり (負は 0)。
+    pub fn output_start(&self) -> u64 {
+        u64::try_from(self.span.start.0).unwrap_or(0)
+    }
+
+    /// 要素の出力時刻の終わり (含まない)。 飽和加算。
+    pub fn output_end(&self) -> u64 {
+        self.output_start().saturating_add(self.span.len.0)
+    }
+
+    /// `Source` の要素で、出力時刻 `output` の音源のフレーム (元音源時刻)。
+    /// `output - 出力の始まり + source_start` を符号つきで求める。 `Rendered` と、負や `u64` の外は `None`。
+    pub fn source_frame(&self, output: u64) -> Option<u64> {
+        let SegmentContent::Source { source_start, .. } = &self.content else {
+            return None;
+        };
+        let frame =
+            i128::from(output) - i128::from(self.output_start()) + i128::from(source_start.0);
+        u64::try_from(frame).ok()
+    }
+
+    /// 出力時刻 `output` を、要素のサンプルの置き場のフレーム番号にする。 `Source` は音源のフレーム
+    /// (`source_frame`)、`Rendered` は `output - 出力の始まり`。 要素の外の負や `u64` の外は `None`。
+    fn sample_frame(&self, output: u64) -> Option<u64> {
+        match self.content {
+            SegmentContent::Source { .. } => self.source_frame(output),
+            SegmentContent::Rendered(_) => output.checked_sub(self.output_start()),
+        }
+    }
+
+    /// 同じ中身か (同じ出力時刻で同じ音を読むか)。 両方 `Source` なら、`出力の始まり - source_start` (音源の参照の
+    /// ずれ。 符号つき) が等しいときだけ真 (音源は同じトラックの同じものを指す)。 両方 `Rendered` なら、サンプルの
+    /// 置き場が同じもの (`Arc` のデータのポインタが等しい) で、かつ出力の始まりが等しいときだけ真。 種類が違えば偽。
     pub fn same_content(&self, other: &PlaybackSegment) -> bool {
         match (&self.content, &other.content) {
-            (SegmentContent::Source(_), SegmentContent::Source(_)) => true,
+            (
+                SegmentContent::Source {
+                    source_start: left, ..
+                },
+                SegmentContent::Source {
+                    source_start: right,
+                    ..
+                },
+            ) => {
+                i128::from(self.output_start()) - i128::from(left.0)
+                    == i128::from(other.output_start()) - i128::from(right.0)
+            }
             (SegmentContent::Rendered(left), SegmentContent::Rendered(right)) => {
                 std::ptr::addr_eq(Arc::as_ptr(left), Arc::as_ptr(right))
+                    && self.output_start() == other.output_start()
             }
             _ => false,
         }
@@ -147,7 +197,7 @@ impl PlaybackSegment {
 ///
 /// 「出力時刻のフレーム」は、トラックのサンプルレートで数えた出力時刻 (トラックのサンプル + 開始位置補正)。
 /// 補正とフェードはリサンプルの前に当てるため、リサンプラーにはこの値を入れる。 トラックのサンプルの番号は、
-/// 要素の列の全体で数えた元音源時刻のフレーム番号で、要素の境で補正とフェードがずれることはない。
+/// 要素の列の全体で数えた出力時刻 (開始位置補正を足す前) のフレーム番号で、要素の境で補正とフェードがずれることはない。
 /// メモリの確保はしない。
 pub(crate) struct TrackInput<'a> {
     segments: &'a [PlaybackSegment],
@@ -159,12 +209,12 @@ pub(crate) struct TrackInput<'a> {
 }
 
 impl<'a> TrackInput<'a> {
-    /// `segments` (音源の全体を元音源時刻の順に覆う列。 `channels` は 1 か 2) を読む。
+    /// `segments` (出力時刻の順に、隙間も重なりもなく覆う列。 `channels` は 1 か 2) を読む。
     pub(crate) fn new(segments: &'a [PlaybackSegment], channels: usize, mix: TrackMix) -> Self {
         Self {
             segments,
             channels: channels.max(1),
-            length: segments.last().map_or(0, |segment| segment.range.end.0),
+            length: segments.last().map_or(0, PlaybackSegment::output_end),
             mix,
         }
     }
@@ -177,23 +227,13 @@ impl<'a> TrackInput<'a> {
             .then(|| Self::new(&track.segments, channels, track.mix))
     }
 
-    /// 要素のサンプルと、サンプルの先頭にあたる元音源時刻のフレーム番号。 `Source` は音源の全体なので 0、
-    /// `Rendered` は要素の先頭。
-    fn samples_of(segment: &'a PlaybackSegment) -> (&'a [f32], u64) {
-        let base = match segment.content {
-            SegmentContent::Source(_) => 0,
-            SegmentContent::Rendered(_) => segment.range.start.0,
-        };
-        (segment.content.samples().interleaved(), base)
-    }
-
-    /// 元音源時刻のフレーム `frame` を含む (または、その後ろで最初の) 要素の番号。
+    /// 出力時刻のフレーム `frame` (開始位置補正を足す前) を含む (または、その後ろで最初の) 要素の番号。
     fn element_index(&self, frame: u64) -> usize {
         self.segments
-            .partition_point(|segment| segment.range.end.0 <= frame)
+            .partition_point(|segment| segment.output_end() <= frame)
     }
 
-    /// 元音源時刻のフレーム `index` が、新旧で同じ中身か。 フレームを覆う要素を新旧それぞれ二分探索で探し、
+    /// 出力時刻のフレーム `index` (開始位置補正を足す前) が、新旧で同じ中身か。 フレームを覆う要素を新旧それぞれ二分探索で探し、
     /// 両方とも覆う要素がなければ真、片方だけなら偽、両方にあれば `PlaybackSegment::same_content`。
     ///
     /// 再生中の切り替えの間だけ、フレームごとに呼ぶ (メモリの確保はしない)。
@@ -205,11 +245,11 @@ impl<'a> TrackInput<'a> {
         }
     }
 
-    /// 元音源時刻のフレーム `index` を覆う要素。 どの要素にも覆われていなければ `None`。
+    /// 出力時刻のフレーム `index` を覆う要素。 どの要素にも覆われていなければ `None`。
     fn covering(&self, index: u64) -> Option<&'a PlaybackSegment> {
         self.segments
             .get(self.element_index(index))
-            .filter(|segment| segment.range.start.0 <= index)
+            .filter(|segment| segment.output_start() <= index)
     }
 
     /// トラックのサンプル `index` のフェードの係数 (どちらのフェードにも当たらなければ 1.0)。
@@ -236,11 +276,14 @@ impl<'a> TrackInput<'a> {
         let Some(segment) = self.segments.get(self.element_index(index)) else {
             return (0.0, 0.0);
         };
-        if index < segment.range.start.0 {
+        if index < segment.output_start() {
             return (0.0, 0.0);
         }
-        let (samples, base) = Self::samples_of(segment);
-        let base_at = usize::try_from(index - base)
+        let samples = segment.content.samples().interleaved();
+        let Some(sample_frame) = segment.sample_frame(index) else {
+            return (0.0, 0.0);
+        };
+        let base_at = usize::try_from(sample_frame)
             .unwrap_or(usize::MAX)
             .saturating_mul(self.channels);
         let Some(&left) = samples.get(base_at) else {
@@ -294,19 +337,27 @@ impl<'a> TrackInput<'a> {
             let Some(segment) = self.segments.get(element) else {
                 break;
             };
-            let segment_start = segment.range.start.0;
+            let segment_start = segment.output_start();
             if position < segment_start {
                 // どの要素にも覆われていない区間は無音のまま。
                 position = segment_start.min(stop);
                 continue;
             }
-            let (samples, base) = Self::samples_of(segment);
-            // 要素の終わりと、サンプルのある範囲の終わりの小さい方まで。
-            let readable_end = base + (samples.len() / channels) as u64;
-            let end = segment.range.end.0.min(stop).min(readable_end);
-            if position < end {
+            let samples = segment.content.samples().interleaved();
+            // 要素の終わりと、サンプルのある範囲の終わりの小さい方まで。 読めないフレーム (音源の外) は無音のまま。
+            let sample_frame = segment.sample_frame(position);
+            let readable = sample_frame.map_or(0, |frame| {
+                ((samples.len() / channels) as u64).saturating_sub(frame)
+            });
+            let end = segment
+                .output_end()
+                .min(stop)
+                .min(position.saturating_add(readable));
+            if let Some(sample_frame) = sample_frame
+                && position < end
+            {
                 let frames = (end - position) as usize;
-                let source = (position - base) as usize * channels;
+                let source = sample_frame as usize * channels;
                 let target = (skipped + (position - start) as usize) * channels;
                 if self.has_fade() {
                     for k in 0..frames {
@@ -321,7 +372,7 @@ impl<'a> TrackInput<'a> {
                         .copy_from_slice(&samples[source..source + frames * channels]);
                 }
             }
-            position = position.max(segment.range.end.0.min(stop));
+            position = position.max(segment.output_end().min(stop));
             element += 1;
         }
     }
@@ -331,7 +382,7 @@ impl<'a> TrackInput<'a> {
 #[derive(Clone)]
 pub struct TrackPlayback {
     pub track: TrackId,
-    /// 音源の全体を元音源時刻の順に覆うセグメントの列。 列の中身が変わっても `input_version` は変えない。
+    /// 音源の全体を出力時刻 (開始位置補正を足す前) の順に覆うセグメントの列。 列の中身が変わっても `input_version` は変えない。
     pub segments: Arc<[PlaybackSegment]>,
     /// トラックの入力が不連続になったことをエンジンに知らせる番号 (リサンプラーの作り直しの判定に使う)。
     pub input_version: u64,
@@ -359,13 +410,9 @@ impl TrackPlayback {
             .map_or(0, |segment| segment.content.samples().channels())
     }
 
-    /// トラックのフレーム数。 最後の要素の `range.end`。 列が空なら 0。
+    /// トラックのフレーム数。 最後の要素の出力の終わり。 列が空なら 0。
     pub fn frames(&self) -> FrameCount {
-        FrameCount(
-            self.segments
-                .last()
-                .map_or(0, |segment| segment.range.end.0),
-        )
+        FrameCount(self.segments.last().map_or(0, PlaybackSegment::output_end))
     }
 
     /// 流れ `layer` の入力。 補正前の流れは、`has_layer` が真のときだけ。 チャンネル数が 1 か 2 でなければ `None`。
@@ -397,15 +444,19 @@ impl TrackPlayback {
         }
     }
 
-    /// 音源の全体 `[0, segment.frames())` を `Source` の 1 要素で覆う列。 編集値を持つフレーズのないトラックの列。
+    /// 音源の全体を、ずれなしで `Source` の 1 要素 (出力時刻 `[0, segment.frames())`、元音源時刻 0 から) で覆う列。
+    /// 編集値を持つフレーズのないトラックの列。 音源のフレーム数が 0 なら、長さ 0 の要素を 1 つ作る (サンプルレートと
+    /// チャンネル数を先頭の要素から得るため)。
     pub fn whole_source(segment: Arc<dyn SegmentSamples>) -> Arc<[PlaybackSegment]> {
-        let range = SourceRange {
-            start: SourceFrame(0),
-            end: SourceFrame(segment.frames().0),
-        };
         Arc::from([PlaybackSegment {
-            range,
-            content: SegmentContent::Source(segment),
+            span: OutputSpan {
+                start: TrackFrame(0),
+                len: segment.frames(),
+            },
+            content: SegmentContent::Source {
+                samples: segment,
+                source_start: SourceFrame(0),
+            },
         }])
     }
 
@@ -468,7 +519,7 @@ pub(crate) fn crossfade_frames(sample_rate: u32) -> u64 {
     u64::from(sample_rate / 100)
 }
 
-/// 2 つの要素の列に、中身の違う重なりか、片方だけが覆う区間があるか。 2 本の指で、元音源時刻の昇順に
+/// 2 つの要素の列に、中身の違う重なりか、片方だけが覆う区間があるか。 2 本の指で、出力時刻の昇順に
 /// 要素の境から境へ進めて比べる。 メモリの確保はしない。
 fn segments_differ(new: &[PlaybackSegment], old: &[PlaybackSegment]) -> bool {
     let (mut new_at, mut old_at) = (0, 0);
@@ -476,7 +527,7 @@ fn segments_differ(new: &[PlaybackSegment], old: &[PlaybackSegment]) -> bool {
     loop {
         // 終わった要素と、空の要素を飛ばす。
         let finished = |segment: &PlaybackSegment| {
-            segment.range.end.0 <= position || segment.range.end.0 <= segment.range.start.0
+            segment.output_end() <= position || segment.output_end() <= segment.output_start()
         };
         while new.get(new_at).is_some_and(finished) {
             new_at += 1;
@@ -487,18 +538,18 @@ fn segments_differ(new: &[PlaybackSegment], old: &[PlaybackSegment]) -> bool {
         match (new.get(new_at), old.get(old_at)) {
             (None, None) => return false,
             (Some(new_segment), Some(old_segment)) => {
-                let new_covers = new_segment.range.start.0 <= position;
-                let old_covers = old_segment.range.start.0 <= position;
+                let new_covers = new_segment.output_start() <= position;
+                let old_covers = old_segment.output_start() <= position;
                 if new_covers && old_covers {
                     if !new_segment.same_content(old_segment) {
                         return true;
                     }
-                    position = new_segment.range.end.0.min(old_segment.range.end.0);
+                    position = new_segment.output_end().min(old_segment.output_end());
                 } else if new_covers || old_covers {
                     return true;
                 } else {
                     // どちらも覆わない隙間。 次の要素の始まりまで進める。
-                    position = new_segment.range.start.0.min(old_segment.range.start.0);
+                    position = new_segment.output_start().min(old_segment.output_start());
                 }
             }
             // 片方にだけ残る (空でない) 要素は、もう片方が覆わない区間。
@@ -545,7 +596,10 @@ impl PlaybackSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{Element, list_track, track, track_v, whole_segments, with_mix};
+    use crate::test_support::{
+        Element, list_track, shifted_frames, shifted_track, track, track_v, whole_segments,
+        with_mix,
+    };
 
     fn end_of(frames: usize, track_rate: u32, output_rate: u32) -> u64 {
         track(1, vec![0.5; frames], 1, track_rate).end_frame(output_rate)
@@ -1086,5 +1140,293 @@ mod tests {
         assert!(!changed(1, 0, 1, 44100).needs_crossfade(&old));
         // チャンネル数だけが違う。
         assert!(!changed(1, 0, 2, 48000).needs_crossfade(&old));
+    }
+
+    // ---- f115: 要素の範囲は出力時刻。 音源の参照は元の位置からずれた場所を読める ----
+
+    fn segment_at(start: i64, len: u64, source_start: u64) -> PlaybackSegment {
+        let mut track = shifted_track(1, vec![0.0; 4], 1, 48000, &[(0, 4, 0)]);
+        let segments = Arc::get_mut(&mut track.segments).expect("共有していない");
+        segments[0].span = OutputSpan {
+            start: TrackFrame(start),
+            len: FrameCount(len),
+        };
+        if let SegmentContent::Source {
+            source_start: from, ..
+        } = &mut segments[0].content
+        {
+            *from = SourceFrame(source_start);
+        }
+        segments[0].clone()
+    }
+
+    #[test]
+    fn output_start_and_end_are_unsigned_and_saturating() {
+        let segment = segment_at(300, 400, 0);
+        assert_eq!((segment.output_start(), segment.output_end()), (300, 700));
+        // 負の始まりは 0。
+        let negative = segment_at(-5, 3, 0);
+        assert_eq!((negative.output_start(), negative.output_end()), (0, 3));
+        // 終わりは飽和加算 (桁あふれで panic せず、戻らない)。
+        let huge = segment_at(i64::MAX, u64::MAX, 0);
+        assert_eq!(huge.output_start(), i64::MAX as u64);
+        assert_eq!(huge.output_end(), u64::MAX);
+    }
+
+    #[test]
+    fn source_frame_is_the_output_time_shifted_by_the_source_start() {
+        // 出力 300 から 400 フレームが、元音源 200 から (前へのずれ)。
+        let forward = segment_at(300, 400, 200);
+        assert_eq!(forward.source_frame(300), Some(200));
+        assert_eq!(forward.source_frame(301), Some(201));
+        assert_eq!(forward.source_frame(699), Some(599));
+        // 出力 300 から 400 フレームが、元音源 400 から (後ろへのずれ)。
+        let backward = segment_at(300, 400, 400);
+        assert_eq!(backward.source_frame(300), Some(400));
+        assert_eq!(backward.source_frame(699), Some(799));
+        // ずれなし。
+        let plain = segment_at(300, 400, 300);
+        assert_eq!(plain.source_frame(300), Some(300));
+        assert_eq!(plain.source_frame(699), Some(699));
+        // 出力の始まりより前を、符号つきで求める (元音源が先頭より前なら `None`)。
+        assert_eq!(forward.source_frame(299), Some(199));
+        assert_eq!(forward.source_frame(101), Some(1));
+        assert_eq!(forward.source_frame(100), Some(0));
+        assert_eq!(forward.source_frame(99), None);
+        // 桁あふれしない。
+        let edge = segment_at(0, 1, u64::MAX);
+        assert_eq!(edge.source_frame(0), Some(u64::MAX));
+        assert_eq!(edge.source_frame(1), None);
+        assert_eq!(segment_at(i64::MAX, 1, 0).source_frame(0), None);
+    }
+
+    #[test]
+    fn source_frame_of_a_rendered_element_is_none() {
+        let track = with_rendered(vec![30.0, 40.0]);
+        assert_eq!(track.segments[1].source_frame(3), None);
+        assert_eq!(track.segments[0].source_frame(0), Some(0));
+    }
+
+    /// 1000 フレームのモノラル (フレーム i の値は i ÷ 1000) を、`parts` の列にしたトラック。
+    fn shifted_mono(parts: &[(u64, u64, u64)]) -> TrackPlayback {
+        let samples: Vec<f32> = (0..1000).map(|i| i as f32 / 1000.0).collect();
+        shifted_track(1, samples, 1, 48000, parts)
+    }
+
+    const FORWARD: [(u64, u64, u64); 3] = [(0, 300, 0), (300, 400, 200), (700, 300, 700)];
+    const BACKWARD: [(u64, u64, u64); 3] = [(0, 300, 0), (300, 400, 400), (700, 300, 700)];
+    const JUMPING: [(u64, u64, u64); 2] = [(0, 500, 0), (500, 500, 600)];
+    const OVERLAPPING: [(u64, u64, u64); 2] = [(0, 500, 0), (500, 500, 250)];
+
+    #[test]
+    fn fill_reads_the_shifted_sources_for_every_split() {
+        for parts in [&FORWARD[..], &BACKWARD[..], &JUMPING[..], &OVERLAPPING[..]] {
+            let track = shifted_mono(parts);
+            let source: Vec<f32> = (0..1000).map(|i| i as f32 / 1000.0).collect();
+            let mut expected = shifted_frames(&source, 1, parts);
+            expected.resize(1100, 0.0);
+            let input = TrackInput::new(&track.segments, 1, TrackMix::UNITY);
+            for size in [1, 2, 7, 299, 300, 301, 1100] {
+                assert_eq!(
+                    fill_in_pieces(&input, 1100, size),
+                    expected,
+                    "{parts:?}, pieces of {size}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fill_across_a_shifted_boundary_reads_both_sides() {
+        let track = shifted_mono(&FORWARD);
+        let input = TrackInput::new(&track.segments, 1, TrackMix::UNITY);
+        // 出力時刻 299 は元音源 299 (0.299)、300 は元音源 200 (0.2)、699 は 599、700 は 700。
+        let mut dst = [9.0_f32; 2];
+        input.fill(&mut dst, 299, 2);
+        assert_eq!(dst, [0.299, 0.2]);
+        input.fill(&mut dst, 699, 2);
+        assert_eq!(dst, [0.599, 0.7]);
+        let track = shifted_mono(&BACKWARD);
+        let input = TrackInput::new(&track.segments, 1, TrackMix::UNITY);
+        input.fill(&mut dst, 299, 2);
+        assert_eq!(dst, [0.299, 0.4]);
+        input.fill(&mut dst, 699, 2);
+        assert_eq!(dst, [0.799, 0.7]);
+    }
+
+    #[test]
+    fn fill_and_frame_at_read_silence_beyond_the_end_of_the_source() {
+        // 飛ぶ列の出力時刻 [900, 1000) は元音源時刻 [1000, 1100) で、音源の外。
+        let track = shifted_mono(&JUMPING);
+        let input = TrackInput::new(&track.segments, 1, TrackMix::UNITY);
+        let mut dst = [9.0_f32; 4];
+        input.fill(&mut dst, 898, 4);
+        assert_eq!(dst, [0.998, 0.999, 0.0, 0.0]);
+        input.fill(&mut dst, 996, 4);
+        assert_eq!(dst, [0.0; 4]);
+        assert_eq!(input.frame_at(899), (0.999, 0.999));
+        assert_eq!(input.frame_at(900), (0.0, 0.0));
+        assert_eq!(input.frame_at(999), (0.0, 0.0));
+        // 音源の外を読む要素だけの列でも panic しない。
+        let beyond = shifted_mono(&[(0, 10, 5000)]);
+        let input = TrackInput::new(&beyond.segments, 1, TrackMix::UNITY);
+        let mut dst = [9.0_f32; 10];
+        input.fill(&mut dst, 0, 10);
+        assert_eq!(dst, [0.0; 10]);
+        assert_eq!(input.frame_at(3), (0.0, 0.0));
+    }
+
+    #[test]
+    fn frame_at_reads_the_shifted_sources() {
+        let track = shifted_mono(&FORWARD);
+        let input = TrackInput::new(&track.segments, 1, TrackMix::UNITY);
+        assert_eq!(input.frame_at(0), (0.0, 0.0));
+        assert_eq!(input.frame_at(299), (0.299, 0.299));
+        assert_eq!(input.frame_at(300), (0.2, 0.2));
+        assert_eq!(input.frame_at(699), (0.599, 0.599));
+        assert_eq!(input.frame_at(700), (0.7, 0.7));
+        assert_eq!(input.frame_at(999), (0.999, 0.999));
+        assert_eq!(input.frame_at(1000), (0.0, 0.0));
+    }
+
+    #[test]
+    fn an_empty_source_has_one_empty_element_and_keeps_its_format() {
+        let segments = whole_segments(Vec::new(), 2, 44100);
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].span.len, FrameCount(0));
+        let track = TrackPlayback {
+            segments,
+            ..track(1, vec![0.0; 2], 2, 44100)
+        };
+        assert_eq!(track.sample_rate(), 44100);
+        assert_eq!(track.channels(), 2);
+        assert_eq!(track.frames(), FrameCount(0));
+        let input = TrackInput::of(&track).expect("2 チャンネル");
+        let mut dst = [9.0_f32; 4];
+        input.fill(&mut dst, 0, 2);
+        assert_eq!(dst, [0.0; 4]);
+        assert_eq!(input.frame_at(0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn fill_and_frame_at_fade_by_output_time_for_elements_shifted_at_the_fades() {
+        // フェード 50/50 の区間 [0, 50) と [950, 1000) が、ずれのある要素 (元音源 200 から、元音源 0 から) に掛かる。
+        let parts = [(0, 100, 200), (100, 800, 100), (900, 100, 0)];
+        let track = shifted_mono(&parts);
+        let source: Vec<f32> = (0..1000).map(|i| i as f32 / 1000.0).collect();
+        let shifted = shifted_frames(&source, 1, &parts);
+        // 出力時刻 t のフェードの係数 (手で計算した式。 フェードイン 50: t ÷ 50、フェードアウト 50: (999 - t) ÷ 50)。
+        let factor = |t: usize| {
+            let mut factor = 1.0_f32;
+            if t < 50 {
+                factor *= (t as f64 / 50.0) as f32;
+            }
+            if t >= 950 {
+                factor *= ((999 - t) as f64 / 50.0) as f32;
+            }
+            factor
+        };
+        let expected: Vec<f32> = (0..1000).map(|t| shifted[t] * factor(t)).collect();
+        let mix = TrackMix {
+            fade_in: FrameCount(50),
+            fade_out: FrameCount(50),
+            ..TrackMix::UNITY
+        };
+        let input = TrackInput::new(&track.segments, 1, mix);
+        for size in [1, 7, 50, 1000] {
+            assert_eq!(
+                fill_in_pieces(&input, 1000, size),
+                expected,
+                "pieces of {size}"
+            );
+        }
+        for (t, value) in expected.iter().enumerate() {
+            assert_eq!(input.frame_at(t as u64), (*value, *value), "frame {t}");
+        }
+        // 手で計算した値: t = 49 は元音源 249 (0.249) × 0.98、t = 999 は 0.0。
+        assert_eq!(expected[49], 0.249_f32 * 0.98);
+        assert_eq!(expected[999], 0.0);
+    }
+
+    // ---- f115: 同じ中身の判定は、音源の参照のずれを見る ----
+
+    #[test]
+    fn same_content_of_sources_compares_the_shift_between_output_and_source() {
+        // 出力 300 から元音源 200 (ずれは 100)。 出力の始まりと元音源の始まりが違っても、ずれが同じなら同じ中身。
+        let base = segment_at(300, 400, 200);
+        assert!(base.same_content(&base.clone()));
+        assert!(base.same_content(&segment_at(400, 10, 300)));
+        assert!(base.same_content(&segment_at(100, 10, 0)));
+        // ずれが 1 違えば違う中身 (どちらの向きでも)。
+        assert!(!base.same_content(&segment_at(300, 400, 201)));
+        assert!(!base.same_content(&segment_at(300, 400, 199)));
+        assert!(!segment_at(300, 400, 201).same_content(&base));
+        assert!(!segment_at(300, 400, 199).same_content(&base));
+        // 長さは関係しない。
+        assert!(base.same_content(&segment_at(300, 1, 200)));
+        // 出力と元音源が同じ位置 (ずれ 0) と、後ろへのずれは別。
+        assert!(!segment_at(300, 400, 300).same_content(&segment_at(300, 400, 400)));
+    }
+
+    #[test]
+    fn same_content_of_rendered_elements_needs_the_same_samples_at_the_same_output_start() {
+        let track = with_rendered(vec![30.0, 40.0]);
+        let rendered = track.segments[1].clone();
+        assert!(rendered.same_content(&rendered.clone()));
+        // 同じ置き場でも、出力の始まりが 1 違えば違う中身 (どちらの向きでも)。
+        let mut later = rendered.clone();
+        later.span.start = TrackFrame(rendered.span.start.0 + 1);
+        assert!(!rendered.same_content(&later));
+        assert!(!later.same_content(&rendered));
+        let mut earlier = rendered.clone();
+        earlier.span.start = TrackFrame(rendered.span.start.0 - 1);
+        assert!(!rendered.same_content(&earlier));
+        // 長さだけが違うのは、同じ置き場で同じ出力の始まりなので同じ中身。
+        let mut longer = rendered.clone();
+        longer.span.len = FrameCount(rendered.span.len.0 + 1);
+        assert!(rendered.same_content(&longer));
+        // 出力の始まりが同じでも、置き場が違えば違う中身。
+        assert!(!rendered.same_content(&with_rendered(vec![30.0, 40.0]).segments[1]));
+        // 種類が違えば違う中身。
+        assert!(!rendered.same_content(&segment_at(3, 2, 3)));
+        assert!(!segment_at(3, 2, 3).same_content(&rendered));
+    }
+
+    #[test]
+    fn same_content_at_sees_the_shift_of_the_source_elements() {
+        let forward = shifted_mono(&FORWARD);
+        let backward = shifted_mono(&BACKWARD);
+        // 要素の境の前後。 `[300, 700)` はずれが違い、そのほかは同じ。
+        for index in [0_u64, 299] {
+            assert!(same_at(&forward, &backward, index), "frame {index}");
+        }
+        for index in [300_u64, 301, 699] {
+            assert!(!same_at(&forward, &backward, index), "frame {index}");
+        }
+        for index in [700_u64, 999, 1000] {
+            assert!(same_at(&forward, &backward, index), "frame {index}");
+        }
+    }
+
+    #[test]
+    fn needs_crossfade_follows_the_shift_of_the_source_elements() {
+        let forward = shifted_mono(&FORWARD);
+        let backward = shifted_mono(&BACKWARD);
+        assert!(forward.needs_crossfade(&backward));
+        assert!(backward.needs_crossfade(&forward));
+        // 出力と元音源が同じ位置の 1 つの要素と、元音源の始まりが 1 だけずれた要素。
+        let plain = shifted_mono(&[(0, 1000, 0)]);
+        let one_off = shifted_mono(&[(0, 1000, 1)]);
+        assert!(plain.needs_crossfade(&one_off));
+        assert!(!plain.needs_crossfade(&shifted_mono(&[(0, 1000, 0)])));
+        // 同じずれの分け方だけが違う列は、切り替えない。
+        let resplit = shifted_mono(&[
+            (0, 300, 0),
+            (300, 200, 200),
+            (500, 200, 400),
+            (700, 300, 700),
+        ]);
+        assert!(!forward.needs_crossfade(&resplit));
+        assert!(!resplit.needs_crossfade(&forward));
     }
 }

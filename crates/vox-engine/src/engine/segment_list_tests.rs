@@ -4,13 +4,13 @@
 
 use std::thread;
 
-use vox_model::{FrameCount, FrameOffset, SourceFrame, SourceRange, TrackId};
+use vox_model::{FrameCount, FrameOffset, OutputSpan, TrackFrame, TrackId};
 use vox_testkit::sine;
 
 use crate::snapshot::{CompareRoute, PlaybackSegment, SegmentContent, TrackMix, TrackPlayback};
 use crate::test_support::{
-    Element, Rig, left, list_track, mono_track, numbered_track, probe_segment, right, wait_until,
-    whole_segments, with_mix, with_uncorrected,
+    Element, Rig, left, list_track, mono_track, numbered_track, probe_segment, right,
+    shifted_frames, shifted_track, wait_until, whole_segments, with_mix, with_uncorrected,
 };
 use crate::transport::TransportCommand;
 
@@ -65,6 +65,12 @@ fn read_in_callbacks_of(rig: &mut Rig, total: usize, size: usize) -> Vec<f32> {
 
 fn bits(values: &[f32]) -> Vec<u32> {
     values.iter().map(|value| value.to_bits()).collect()
+}
+
+/// 値のビット列。 ただし 0.0 と -0.0 は同じ (補正の前の無音は、足し算の初期値のため -0.0 になる。 値のビットを見たいのは
+/// 音のあるフレーム)。
+fn bits_ignoring_the_sign_of_zero(values: &[f32]) -> Vec<u32> {
+    values.iter().map(|value| (value + 0.0).to_bits()).collect()
 }
 
 fn mix_with(fade_in: u64, fade_out: u64, offset: i64) -> TrackMix {
@@ -269,9 +275,9 @@ fn s10_a_rendered_element_is_freed_on_the_reclaim_thread() {
     segments.insert(
         1,
         PlaybackSegment {
-            range: SourceRange {
-                start: SourceFrame(300),
-                end: SourceFrame(700),
+            span: OutputSpan {
+                start: TrackFrame(300),
+                len: FrameCount(400),
             },
             content: SegmentContent::Rendered(probe),
         },
@@ -432,7 +438,7 @@ fn the_track_reports_the_rate_channels_and_frames_of_its_list() {
     assert_eq!(empty.sample_rate(), 0);
     assert_eq!(empty.channels(), 0);
     assert_eq!(empty.frames(), FrameCount(0));
-    // 同じ中身の判定: `Source` どうしは同じ、`Rendered` は置き場が同じときだけ同じ。
+    // 同じ中身の判定: `Source` どうしはずれが同じなら同じ、`Rendered` は置き場が同じときだけ同じ。
     let plain = mono_track(2, vec![0.5; 4]);
     assert!(plain.segments[0].same_content(&single_element_track().segments[0]));
     let first = mixed_track();
@@ -440,4 +446,221 @@ fn the_track_reports_the_rate_channels_and_frames_of_its_list() {
     assert!(first.segments[1].same_content(&first.segments[1].clone()));
     assert!(!first.segments[1].same_content(&second.segments[1]));
     assert!(!first.segments[0].same_content(&first.segments[1]));
+}
+
+// ---- f115: 要素の範囲は出力時刻。 音源の参照は、元の位置からずれた場所を読める ----
+
+/// 48 kHz のモノラル 1000 フレーム (フレーム i の値は i ÷ 1000)。
+fn mono_source() -> Vec<f32> {
+    (0..1000).map(|i| i as f32 / 1000.0).collect()
+}
+
+/// 48 kHz のステレオ 1000 フレーム (フレーム i の左は i ÷ 1000、右はその符号を変えた値)。
+fn stereo_source() -> Vec<f32> {
+    (0..1000)
+        .flat_map(|i| [i as f32 / 1000.0, -(i as f32 / 1000.0)])
+        .collect()
+}
+
+/// (出力の始まり, 長さ, 元音源の始まり) の列。
+type Parts = [(u64, u64, u64)];
+
+const FORWARD: [(u64, u64, u64); 3] = [(0, 300, 0), (300, 400, 200), (700, 300, 700)];
+const BACKWARD: [(u64, u64, u64); 3] = [(0, 300, 0), (300, 400, 400), (700, 300, 700)];
+const JUMPING: [(u64, u64, u64); 2] = [(0, 500, 0), (500, 500, 600)];
+const OVERLAPPING: [(u64, u64, u64); 2] = [(0, 500, 0), (500, 500, 250)];
+
+/// 列 `parts` のトラックを 48 kHz で鳴らした、`frames` フレームのインターリーブの出力 (左右の 2 チャンネル)。
+fn play_parts(
+    samples: Vec<f32>,
+    channels: u16,
+    parts: &Parts,
+    mix: TrackMix,
+    frames: usize,
+    callback: usize,
+) -> Vec<f32> {
+    let track = with_mix(shifted_track(1, samples, channels, 48000, parts), mix);
+    let mut rig = Rig::new(48000, vec![track]);
+    rig.play(0);
+    read_in_callbacks_of(&mut rig, frames, callback)
+}
+
+#[test]
+fn shifted_sources_play_the_shifted_samples() {
+    for (name, parts) in [
+        ("forward", &FORWARD[..]),
+        ("backward", &BACKWARD[..]),
+        ("jumping", &JUMPING[..]),
+        ("overlapping", &OVERLAPPING[..]),
+    ] {
+        // モノラル。 列の終わりの後ろ (1000 から 1100) は 0.0。
+        let mut expected = shifted_frames(&mono_source(), 1, parts);
+        expected.resize(1100, 0.0);
+        // ステレオ (左右を取り違えない)。
+        let mut expected_stereo = shifted_frames(&stereo_source(), 2, parts);
+        expected_stereo.resize(2200, 0.0);
+        // 1 回のコールバックの大きさを変えても同じ。 299・300・699・700 などの要素の境を、コールバックの境にもする。
+        for callback in [1, 7, 299, 300, 1100] {
+            let out = play_parts(mono_source(), 1, parts, TrackMix::UNITY, 1100, callback);
+            assert_eq!(bits(&left(&out)), bits(&expected), "{name} mono {callback}");
+            assert_eq!(
+                bits(&right(&out)),
+                bits(&expected),
+                "{name} mono {callback}"
+            );
+            let out = play_parts(stereo_source(), 2, parts, TrackMix::UNITY, 1100, callback);
+            let (lefts, rights): (Vec<f32>, Vec<f32>) = expected_stereo
+                .chunks(2)
+                .map(|frame| (frame[0], frame[1]))
+                .unzip();
+            assert_eq!(bits(&left(&out)), bits(&lefts), "{name} stereo {callback}");
+            assert_eq!(
+                bits(&right(&out)),
+                bits(&rights),
+                "{name} stereo {callback}"
+            );
+        }
+    }
+}
+
+#[test]
+fn shifted_sources_differ_from_unshifted_ones() {
+    // 前へのずれと後ろへのずれは、要素 `[300,700)` の音が違う (元音源時刻の 200 と 400 から)。 対照として、
+    // 出力時刻 300 の音が元音源時刻 200 の音 (0.2) と 400 の音 (0.4) になることを、literal で確かめる。
+    let forward = play_parts(mono_source(), 1, &FORWARD, TrackMix::UNITY, 1000, 1000);
+    let backward = play_parts(mono_source(), 1, &BACKWARD, TrackMix::UNITY, 1000, 1000);
+    assert_eq!(left(&forward)[299], 0.299);
+    assert_eq!(left(&forward)[300], 0.2);
+    assert_eq!(left(&forward)[699], 0.599);
+    assert_eq!(left(&forward)[700], 0.7);
+    assert_eq!(left(&backward)[299], 0.299);
+    assert_eq!(left(&backward)[300], 0.4);
+    assert_eq!(left(&backward)[699], 0.799);
+    assert_eq!(left(&backward)[700], 0.7);
+}
+
+#[test]
+fn source_beyond_the_end_reads_silence() {
+    // 飛ぶ列の最後の 100 フレーム (出力時刻 900 から 1000) は、元音源時刻 1000 から 1100 で音源の外。
+    for callback in [1, 100, 1100] {
+        let out = play_parts(mono_source(), 1, &JUMPING, TrackMix::UNITY, 1100, callback);
+        let lefts = left(&out);
+        // 音源の中を読む部分 (出力時刻 500 から 900。 元音源時刻 600 から 1000)。
+        assert_eq!(lefts[500], 0.6, "callback {callback}");
+        assert_eq!(lefts[899], 0.999, "callback {callback}");
+        // 音源の外を読む部分と、列の終わりの後ろは 0.0。
+        assert!(
+            lefts[900..]
+                .iter()
+                .all(|value| value.to_bits() == 0.0_f32.to_bits()),
+            "callback {callback}"
+        );
+    }
+    // ステレオでも、音源の外は左右とも 0.0 で、panic しない。
+    let out = play_parts(stereo_source(), 2, &JUMPING, TrackMix::UNITY, 1100, 300);
+    assert_eq!(left(&out)[899], 0.999);
+    assert_eq!(right(&out)[899], -0.999);
+    assert!(
+        left(&out)[900..]
+            .iter()
+            .all(|value| value.to_bits() == 0.0_f32.to_bits())
+    );
+    assert!(
+        right(&out)[900..]
+            .iter()
+            .all(|value| value.to_bits() == 0.0_f32.to_bits())
+    );
+}
+
+/// 出力時刻 `t` (開始位置補正の前) のフェードの係数。 フェードイン 50・フェードアウト 50 (トラックは 1000 フレーム)。
+fn fade_factor_of(t: usize) -> f32 {
+    let mut factor = 1.0_f32;
+    if t < 50 {
+        factor *= (t as f64 / 50.0) as f32;
+    }
+    if t >= 950 {
+        factor *= ((999 - t) as f64 / 50.0) as f32;
+    }
+    factor
+}
+
+#[test]
+fn the_fade_factor_of_the_expectation_matches_literals() {
+    // 期待値を作る `fade_factor_of` 自体を、手で計算した値で確かめる (フェード 50)。
+    assert_eq!(fade_factor_of(0), 0.0);
+    assert_eq!(fade_factor_of(25), 0.5);
+    assert_eq!(fade_factor_of(49), 0.98);
+    assert_eq!(fade_factor_of(50), 1.0);
+    assert_eq!(fade_factor_of(949), 1.0);
+    assert_eq!(fade_factor_of(950), 0.98);
+    assert_eq!(fade_factor_of(974), 0.5);
+    assert_eq!(fade_factor_of(999), 0.0);
+}
+
+/// 列 `parts` に、フェード 50/50 と開始位置補正 `offset` を合わせた出力が、「ずらしたサンプル t × 出力時刻 t (補正の前) の
+/// フェードの係数」を出力時刻 `offset + t` に置いたものと同じか。
+fn assert_offset_and_fades_apply_to_output_time(parts: &Parts, offset: i64) {
+    let shifted = shifted_frames(&mono_source(), 1, parts);
+    // 補正の前 (出力時刻が負) と、補正の後ろ (t が 1000 以上) は 0.0。
+    let expected: Vec<f32> = (0..1200_i64)
+        .map(|output| {
+            let t = output - offset;
+            if (0..1000).contains(&t) {
+                shifted[t as usize] * fade_factor_of(t as usize)
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let mix = mix_with(50, 50, offset);
+    for callback in [1, 64, 1200] {
+        let out = play_parts(mono_source(), 1, parts, mix, 1200, callback);
+        assert_eq!(
+            bits_ignoring_the_sign_of_zero(&left(&out)),
+            bits_ignoring_the_sign_of_zero(&expected),
+            "{parts:?}, offset {offset}, callback {callback}"
+        );
+    }
+}
+
+#[test]
+fn offset_and_fades_apply_to_output_time() {
+    // t の 0・49・50・949・950・999 はフェードの境で、要素の境 (300、700) と重ならない。
+    for offset in [-100_i64, 100] {
+        assert_offset_and_fades_apply_to_output_time(&FORWARD, offset);
+    }
+}
+
+#[test]
+fn fades_follow_output_time_for_elements_shifted_at_the_fades() {
+    // フェードの区間 [0, 50) と [950, 1000) が、ずれのある要素 (元音源 200 から、元音源 0 から) に掛かる。
+    // フェードを元音源時刻で数えると、係数がずれる。
+    const SHIFTED_AT_THE_FADES: [(u64, u64, u64); 3] =
+        [(0, 100, 200), (100, 800, 100), (900, 100, 0)];
+    for offset in [-100_i64, 100] {
+        assert_offset_and_fades_apply_to_output_time(&SHIFTED_AT_THE_FADES, offset);
+    }
+}
+
+#[test]
+fn empty_source_keeps_its_format() {
+    // フレーム数 0 の音源 (ステレオ、44.1 kHz) の列は、長さ 0 の要素を 1 つ持ち、サンプルレートとチャンネル数を返す。
+    let segments = whole_segments(Vec::new(), 2, 44100);
+    assert_eq!(segments.len(), 1);
+    let track = TrackPlayback {
+        track: TrackId(1),
+        segments,
+        input_version: 0,
+        mix: TrackMix::UNITY,
+        uncorrected: None,
+        compare: CompareRoute::Off,
+    };
+    assert_eq!(track.sample_rate(), 44100);
+    assert_eq!(track.channels(), 2);
+    assert_eq!(track.frames(), FrameCount(0));
+    // 何も鳴らさない (確保も panic もしない)。
+    let mut rig = Rig::new(44100, vec![track]);
+    rig.play(0);
+    let out = rig.read(64);
+    assert!(out.iter().all(|value| value.to_bits() == 0.0_f32.to_bits()));
 }
