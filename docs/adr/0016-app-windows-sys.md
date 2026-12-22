@@ -10,7 +10,7 @@
 
 - windows-sys 0.61.2。 Windows API の生の FFI 宣言 (`windows_link::link!` で `kernel32.dll` などを結ぶ) を持つクレートである。 `rust-version` は 1.71 で、`rust-toolchain.toml` の 1.100.1 から使える (確認したファイル: windows-sys 0.61.2 の `Cargo.toml`。 ソースの場所は `cargo metadata --format-version 1` の `manifest_path` で調べた。 `%CARGO_HOME%\registry\src\index.crates.io-<hash>\windows-sys-0.61.2\Cargo.toml`)。
 - 使った API (確認したファイル: windows-sys 0.61.2 の `src\Windows\Win32\System\Time\mod.rs`): `GetTimeZoneInformation(lptimezoneinformation: *mut TIME_ZONE_INFORMATION) -> u32` と、`TIME_ZONE_INFORMATION` の `Bias: i32`、`StandardBias: i32`、`DaylightBias: i32` (いずれも分)。 戻り値は 0 (夏時間の区別なし・不明)、1 (標準時)、2 (夏時間)。 時差 (秒) は、`-(Bias + 戻り値に応じた StandardBias か DaylightBias) × 60` で求める。
-- feature は `default-features = false` で、`Win32_System_Time` だけを有効にする (`Cargo.toml` の `Win32_System_Time = ["Win32_System"]`)。
+- feature は `default-features = false` で、`Win32_System_Time` だけを有効にする (`Cargo.toml` の `Win32_System_Time = ["Win32_System"]`)。 テスト (dev-dependencies) では ADR 0053 の feature `Win32_Storage_FileSystem` も使うが、本番のビルドの feature は変わらない。
 - `Cargo.lock` に新しい版は加わらない。 windows-sys 0.61.2 は eframe、egui-winit、rfd がすでに使っている。 vox-app の依存の一覧に加わるだけである。
 
 ### メンテナンス状況
