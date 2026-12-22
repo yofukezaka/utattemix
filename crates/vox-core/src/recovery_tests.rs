@@ -653,6 +653,24 @@ fn a8_recovers_the_document_binds_the_project_path_and_force_autosaves() {
     assert_eq!(app.session().pending_leftover(), None);
 }
 
+#[test]
+fn l9_recovery_clears_the_loop_range_and_keeps_the_loop_setting() {
+    let (base, writer, _folder, _song) = a8_setup();
+    let mut app = App::start(base, vec![writer]);
+    let leftover = app.only();
+    assert!(
+        app.session()
+            .set_loop_range(Some((crate::Seconds(1.0), crate::Seconds(2.0))))
+    );
+    app.session().set_loop(true);
+
+    app.recover(&leftover);
+    app.settle();
+
+    assert_eq!(app.session().loop_range(), None);
+    assert!(app.session().is_looping());
+}
+
 /// 版 5 で自動保存したフォルダ `dir` の `project.json` の `document` と `history.bin` の `versions[]` から、版 5 で加わった
 /// `key` と `auto_pitch` のキーを除く。 `schema_version` とヘッダーの版は変えない。
 fn remove_key_and_auto_pitch(dir: &Path) {
