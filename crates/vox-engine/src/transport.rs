@@ -181,8 +181,8 @@ impl Transport {
     /// | 再生位置が範囲の終わりより前 | min(範囲の終わり, `project_end`) | 範囲の始め |
     /// | 再生位置が範囲の終わり以降 | `project_end` | 範囲の始め |
     ///
-    /// 範囲の終わりは `project_end` で切って比べる。 有効なループ範囲は、始めが終わりより前で、
-    /// 始めが `project_end` より前のもの。
+    /// 範囲の終わりは `project_end` で切って比べる。 有効なループ範囲は、ループ再生がオンで、
+    /// 始めが終わりより前で、始めが `project_end` より前のもの。
     pub fn limits(&self, project_end: u64) -> (u64, u64) {
         if let Some((a, b)) = self.range {
             return (b, a);
@@ -522,6 +522,22 @@ mod tests {
     }
 
     #[test]
+    fn l4_a_range_that_ends_exactly_at_the_song_end_wraps_at_the_song_end() {
+        let mut transport = playing_loop(Some((800, 1000)), true, 936);
+        let chunks = run(&mut transport, 4);
+        assert_eq!(
+            chunks,
+            vec![
+                Some((936, 64)),
+                Some((800, 64)),
+                Some((864, 64)),
+                Some((928, 64))
+            ]
+        );
+        assert_eq!(count_wraps(&chunks, 1000, 800), 1);
+    }
+
+    #[test]
     fn l4_a_range_that_starts_at_or_after_the_song_end_is_not_valid() {
         for range in [(1000, 1100), (1200, 1300)] {
             let mut transport = playing_loop(Some(range), true, 936);
@@ -772,6 +788,15 @@ mod tests {
                 range: None,
                 looping: true,
                 loop_range: Some((800, 1200)),
+                position: 900,
+                expected: (1000, 800),
+                wrap_limit: 1000,
+            },
+            // 範囲の終わりが曲の終わりちょうど。
+            Row {
+                range: None,
+                looping: true,
+                loop_range: Some((800, 1000)),
                 position: 900,
                 expected: (1000, 800),
                 wrap_limit: 1000,
