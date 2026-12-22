@@ -3,7 +3,7 @@
 use vox_dsp::{INPUT_BUFFER_FRAMES, StreamResampler};
 
 use crate::AnalysisProgress;
-use crate::tempo::tuning::{LEVEL_BLOCK_SAMPLES, LEVEL_GATE_RATIO, LEVEL_TARGET_RMS};
+use crate::karaoke_tuning::{LEVEL_BLOCK_SAMPLES, LEVEL_GATE_RATIO, LEVEL_TARGET_RMS};
 
 /// カラオケの解析のサンプルレート (Hz)。
 pub(crate) const KARAOKE_SAMPLE_RATE: u32 = 12_000;

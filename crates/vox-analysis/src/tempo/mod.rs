@@ -3,18 +3,18 @@
 use vox_model::TempoSections;
 
 use crate::karaoke::resample_karaoke;
+use crate::karaoke_tuning::MIN_SECONDS;
 use crate::onset_envelope::envelope_of;
 use crate::progress::{OverallProgress, StageProgress};
 use crate::{AnalysisProgress, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE};
 
 use periodicity::fit_beat;
 use sections::find_sections;
-use tuning::MIN_SECONDS;
 
 mod downbeat;
 mod periodicity;
 mod sections;
-pub(crate) mod tuning;
+mod tuning;
 
 /// `analyze_tempo` の進捗の重み: 12 kHz への変換は 0.0 以上 `RESAMPLE_END` 以下、発音の強さは
 /// `ENVELOPE_END` まで、テンポは 1.0 まで。

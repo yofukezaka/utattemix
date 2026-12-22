@@ -3,6 +3,7 @@
 mod expression;
 mod f0;
 mod karaoke;
+mod karaoke_tuning;
 mod loudness;
 mod onset;
 mod onset_envelope;
