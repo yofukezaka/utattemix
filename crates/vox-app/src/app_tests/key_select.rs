@@ -216,7 +216,18 @@ fn k1_key_select_is_enabled_and_shows_no_key() {
     assert_eq!(fixture.key_text().as_deref(), Some(NO_KEY), "起動時");
 
     fixture.load_a();
+    fixture.choose_key("A minor");
+    assert_eq!(
+        fixture.key_text().as_deref(),
+        Some("A minor"),
+        "キーを選んだ後"
+    );
+    assert_eq!(fixture.track_count(), 1, "新規プロジェクトの前");
+
     fixture.file_item("新規プロジェクト");
+    fixture.click_button("保存しない");
+    fixture.wait_reopen();
+    assert_eq!(fixture.track_count(), 0, "新規プロジェクトになった");
     assert!(fixture.key_enabled(), "新規プロジェクトの後: 有効");
     assert_eq!(
         fixture.key_text().as_deref(),
