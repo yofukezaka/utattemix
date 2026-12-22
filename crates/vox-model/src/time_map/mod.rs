@@ -12,9 +12,12 @@ use crate::{
 mod layout;
 mod params;
 mod resolve;
+mod segments;
 
 #[cfg(test)]
 mod fixture;
+#[cfg(test)]
+mod proptests;
 
 pub use params::TimeMapParams;
 
@@ -200,10 +203,13 @@ pub fn resolve_time_map(input: &TimeMapInput) -> TimeMap {
     let lengths = params::lengths(input.params, input.sample_rate);
     let layout = layout::layout_track(&notes, frames, source_len, &lengths);
     let placements = resolve::resolve_placements(&notes, &layout, source_len);
+    debug_assert_eq!(notes.len(), placements.len());
+    debug_assert_eq!(notes.len(), layout.notes.len());
     let resolved = notes
         .iter()
         .zip(&placements)
-        .map(|(note, placement)| ResolvedNote {
+        .zip(&layout.notes)
+        .map(|((note, placement), note_layout)| ResolvedNote {
             id: note.id,
             span: OutputSpan {
                 start: TrackFrame(i64::try_from(placement.start).unwrap_or(i64::MAX)),
@@ -211,12 +217,16 @@ pub fn resolve_time_map(input: &TimeMapInput) -> TimeMap {
             },
             start_differs: placement.start_differs(note),
             len_differs: placement.len_differs(note),
-            stretch: None,
+            stretch: segments::stretch_of(
+                note_layout,
+                placement,
+                input.params.stretch_min,
+                input.params.stretch_max,
+            ),
         })
         .collect();
-    // 区分の列と伸縮比は Task 4 で求める。 それまでは恒等の区分のままで、完成した実装ではない。
     TimeMap {
-        segments: TimeMap::identity_segments(source_len),
+        segments: segments::build_segments(&layout, &placements, source_len),
         notes: resolved,
     }
 }
@@ -309,6 +319,8 @@ mod tests {
                 .iter()
                 .all(|n| !n.start_differs && !n.len_differs)
         );
+        // 恒等の時間マップなので伸縮比は持たない (解決を通ると伸ばせる音符は比 1.0 を持つ)。
+        assert!(map.notes().iter().all(|n| n.stretch.is_none()));
     }
 
     #[test]

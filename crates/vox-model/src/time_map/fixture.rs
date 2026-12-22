@@ -94,3 +94,20 @@ pub(crate) fn phrases(notes: Vec<Note>) -> Vec<Arc<Phrase>> {
         None => Vec::new(),
     }
 }
+
+/// 既定の数値の組とテストのサンプルレートで、`notes` を 1 つのフレーズにして時間マップを求める。
+pub(crate) fn resolve_default(
+    notes: Vec<Note>,
+    frames: Option<&AnalysisFrames>,
+    source_len: u64,
+) -> super::TimeMap {
+    let phrases = phrases(notes);
+    let params = super::TimeMapParams::default();
+    super::resolve_time_map(&super::TimeMapInput {
+        phrases: &phrases,
+        frames,
+        source_len: FrameCount(source_len),
+        sample_rate: SAMPLE_RATE,
+        params: &params,
+    })
+}

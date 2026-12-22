@@ -41,6 +41,8 @@ pub(crate) fn resolve_placements(
     layout: &TrackLayout,
     source_len: u64,
 ) -> Vec<Placement> {
+    // 呼び出し側は、`layout` を `notes` から作る。 件数が違うのは呼び出し側の誤り。
+    debug_assert_eq!(notes.len(), layout.notes.len());
     let count = notes.len().min(layout.notes.len());
     if count == 0 {
         return Vec::new();
@@ -908,6 +910,18 @@ mod tests {
             }
             assert!(cursor <= 3000, "manual ({start}, {len}): {out:?}");
         }
+    }
+
+    #[test]
+    fn extreme_manual_start_after_a_glued_auto_note_stops_at_its_min_len() {
+        // A [1000,1300) (手で決めていない) の後ろにくっついた B [1300,1600) の `manual` が (i64::MIN, 0)。
+        // A の最短の長さは出だし 50 + 残す母音 50 = 100 なので、B の開始は 1000 + 100 = 1100 で止まる。
+        // 長さ 0 は B の最短の長さ 100 に直され、終わりの間は G (10) 以上なので縮まない。
+        // どちらも `manual` と違うので、印は両方真になる。
+        assert_eq!(
+            run(&[auto(1000, 1300), manual(1300, 1600, i64::MIN, 0)], 3000),
+            vec![(1000, 100, false, false), (1100, 100, true, true)]
+        );
     }
 
     #[test]
