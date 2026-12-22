@@ -1,11 +1,15 @@
 //! F1〜F5、F7、F8: pYIN (`Pyin`) の精度、値の範囲の契約、キャンセルと進捗、スレッドの数によらない結果。
+//! G1 (f108): pYIN の F0 の時刻のずれ (lag。 推定(t) = 真値(t − lag)。 正なら推定が遅れている)。
 //!
-//! 判定の対象にするフレームは、信号 (有声と無音をつないだ信号では区間) の始まりから 50 ms 後以降、
-//! 終わりの 50 ms 前以前の元音源時刻 `i × hop` を持つものだけ。 割合は `条件を満たす数 / 判定対象の数`。
+//! F1〜F8 の規則で判定の対象にするフレームは、信号 (有声と無音をつないだ信号では区間) の始まりから
+//! 50 ms 後以降、終わりの 50 ms 前以前の元音源時刻 `i × hop` を持つものだけ。 割合は
+//! `条件を満たす数 / 判定対象の数`。 G1 の判定の対象は、元音源時刻が 0.2 秒以上 1.2 秒以下
+//! (揺れの 5 周期ぶん) のフレーム。
 
 use std::cell::{Cell, RefCell};
+use std::f64::consts::PI;
 use vox_analysis::{AnalysisProgress, F0Estimator, F0Frame, F0Track, Pyin};
-use vox_model::FrameCount;
+use vox_model::{Cents, FrameCount};
 
 /// 進捗を無視し、キャンセルしない進捗。
 struct Quiet;
@@ -364,4 +368,98 @@ fn sample_rate_extremes_meet_f1_target() {
         println!("F8 {sample_rate} Hz {frequency} Hz: {ratio}");
         assert!(ratio >= 0.95, "{sample_rate} Hz {frequency} Hz: {ratio}");
     }
+}
+
+/// G1 の合成音の音高 (セント)。 中心 `frequency` (Hz)、5 Hz・±50 セントのビブラート。 `time` は秒。
+fn lag_truth_cents(frequency: f64, time: f64) -> f64 {
+    cents_of(frequency) + 50.0 * (2.0 * PI * 5.0 * time).sin()
+}
+
+/// 推定 `track` の、正解 `truth` (秒 → セント) に対する lag (ms)。
+///
+/// lag を −12.0〜+12.0 ms で 0.05 ms 刻みに動かし、`推定(t) − 真値(t − lag)` の 2 乗の和が最小になる値を返す。
+/// 判定のフレームは時刻 0.2 秒以上 1.2 秒以下で、すべて有声であること。
+fn measured_lag_ms(track: &F0Track, sample_rate: u32, truth: impl Fn(f64) -> f64) -> f64 {
+    let hop = track.hop().0 as usize;
+    let judged: Vec<(f64, f64)> = track
+        .frames()
+        .iter()
+        .enumerate()
+        .map(|(i, frame)| ((i * hop) as f64 / f64::from(sample_rate), frame))
+        .filter(|(time, _)| (0.2..=1.2).contains(time))
+        .map(|(time, frame)| {
+            let Some(cents) = frame.f0 else {
+                panic!("{time} 秒のフレームが有声でない");
+            };
+            (time, cents.0)
+        })
+        .collect();
+    assert!(!judged.is_empty(), "判定対象のフレームがない");
+    let squared_error = |lag_ms: f64| {
+        judged
+            .iter()
+            .map(|&(time, cents)| (cents - truth(time - lag_ms / 1000.0)).powi(2))
+            .sum::<f64>()
+    };
+    (-240..=240)
+        .map(|step| f64::from(step) * 0.05)
+        .map(|lag_ms| (lag_ms, squared_error(lag_ms)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(lag_ms, _)| lag_ms)
+        .expect("lag の候補がある")
+}
+
+/// G1: `frequencies` (Hz) を中心とするビブラートの合成音で、44100 Hz と 48000 Hz の lag の大きさが 2.5 ms 以内。
+/// 範囲を外れた (サンプルレート, 音高, lag) をすべて集めてから示す。
+fn assert_vibrato_lags(frequencies: &[f64]) {
+    let mut outside = Vec::new();
+    for sample_rate in [44100_u32, 48000] {
+        // 1.4 秒
+        let frames = sample_rate as usize * 7 / 5;
+        for &frequency in frequencies {
+            let pcm = vox_testkit::voice(
+                sample_rate,
+                frames,
+                8,
+                |i| lag_truth_cents(frequency, i as f64 / f64::from(sample_rate)),
+                |_| 0.3,
+            );
+            let track = estimate(&pcm, sample_rate);
+            let lag = measured_lag_ms(&track, sample_rate, |time| lag_truth_cents(frequency, time));
+            println!("G1 {sample_rate} Hz {frequency} Hz: {lag}");
+            if lag.abs() > 2.5 {
+                outside.push((sample_rate, frequency, lag));
+            }
+        }
+    }
+    assert!(outside.is_empty(), "{outside:?}");
+}
+
+#[test]
+fn the_lag_meter_recovers_a_known_lag() {
+    // 48000 Hz、ホップ 240、281 フレーム (0〜1.4 秒) の F0 の列を、ずれを決めて作る
+    for lag_ms in [-6.0, 0.0, 2.5, 6.45] {
+        let frames = (0..281)
+            .map(|i| {
+                let time = f64::from(i) * 0.005;
+                F0Frame {
+                    f0: Some(Cents(lag_truth_cents(220.0, time - lag_ms / 1000.0))),
+                    voiced_probability: 1.0,
+                }
+            })
+            .collect();
+        let track = F0Track::new(FrameCount(240), frames);
+        let measured = measured_lag_ms(&track, 48000, |time| lag_truth_cents(220.0, time));
+        assert!(
+            (measured - lag_ms).abs() <= 0.05,
+            "lag {lag_ms} ms を {measured} ms と測った"
+        );
+    }
+}
+
+#[test]
+fn vibrato_lag_is_within_2_5_ms() {
+    assert_vibrato_lags(&[
+        57.0, 70.0, 82.4, 90.0, 104.0, 115.0, 130.0, 220.0, 440.0, 880.0, 1700.0,
+    ]);
 }
