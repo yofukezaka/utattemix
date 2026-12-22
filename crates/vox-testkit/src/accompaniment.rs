@@ -65,6 +65,7 @@ pub struct AccompanimentSpec {
     pub sample_rate: u32,
     pub seconds: f64,
     /// 最初の要素の `at` は使わない (曲の始まりから)。 2 つ目以降の `at` は、その時刻以降で最初の小節の頭から効く。
+    /// 弱起の拍は最初のテンポで並べ、変化は `first_bar` 以降で効く。
     pub tempo: Vec<TempoSpan>,
     /// 最初の小節の頭の時刻 (秒)。 `lead_in` が偽なら、それより前は無音。
     pub first_bar: f64,
@@ -81,13 +82,15 @@ pub struct AccompanimentSpec {
     pub sway: Option<(f64, f64)>,
     /// 打楽器の音を抜く割合 (0 以上 1 以下) と種。
     pub dropout: Option<(f64, u64)>,
-    /// 雑音の振幅と種。
+    /// 雑音の振幅と種。 振幅の目安は 0.19 以下。 雑音を除く最大の絶対値が 0.71 なので、足しても 0.9 を超えない。
     pub noise: Option<(f64, u64)>,
     /// (始まりの時刻, 曲の終わりでの速さの倍率)。 始まりから終わりまで直線で変える。
+    /// 弱起の拍は最初のテンポで並べ、変化は `first_bar` 以降で効く。
     pub slowdown: Option<(f64, f64)>,
     /// 音を 0 にする範囲 (秒)。 拍は裏で進み続ける。
     pub mute: Option<(f64, f64)>,
-    /// (時刻, ずらす秒)。 その時刻以降で最初の小節の頭から、後ろの拍をすべてずらす。
+    /// (時刻, ずらす秒)。 その時刻以降で最初の小節の頭から、後ろの拍をすべてずらす。 ずらす秒の大きさは、
+    /// 飛ぶ所の拍の間隔より小さくする。
     pub phase_jump: Option<(f64, f64)>,
 }
 
@@ -207,6 +210,15 @@ fn arrange_beats(spec: &AccompanimentSpec) -> Vec<Beat> {
             .iter()
             .position(|beat| beat.position == 0 && beat.time >= at - TIME_TOLERANCE)
     {
+        // 飛ぶ所の拍の間隔 (直前の拍との差。 最初の拍から飛ぶときは、次の拍との差)
+        let interval = beats[from.saturating_sub(1)..]
+            .windows(2)
+            .next()
+            .map(|pair| pair[1].time - pair[0].time);
+        assert!(
+            interval.is_none_or(|interval| shift.abs() < interval),
+            "phase_jump のずらす秒は、拍の間隔より小さくしてください"
+        );
         for beat in &mut beats[from..] {
             beat.time += shift;
         }
@@ -216,6 +228,10 @@ fn arrange_beats(spec: &AccompanimentSpec) -> Vec<Beat> {
             beat.time += range / 2.0 * (2.0 * PI * beat.time / period).sin();
         }
     }
+    assert!(
+        beats.windows(2).all(|pair| pair[0].time < pair[1].time),
+        "拍の時刻が昇順になる指定にしてください"
+    );
     beats
 }
 
@@ -335,7 +351,8 @@ fn add_chords(mix: &mut [f64], spec: &AccompanimentSpec, beats: &[Beat]) {
 ///
 /// # Panics
 ///
-/// `tempo` が空、`beats_per_bar` が 0、BPM が正でない、減速の倍率が正でないとき。
+/// `tempo` が空、`beats_per_bar` が 0、BPM が正でない、減速の倍率が正でないとき。 `phase_jump` のずれが
+/// 拍の間隔以上のとき、揺れなどで拍の時刻が昇順でなくなるとき。
 pub fn accompaniment(spec: &AccompanimentSpec) -> Accompaniment {
     assert!(
         spec.beats_per_bar > 0,
@@ -538,6 +555,51 @@ mod tests {
         assert_times(&accompaniment(&spec).bars, &[0.0, 2.0, 3.9, 5.9, 7.9]);
     }
 
+    /// `spec` の伴奏を作ろうとして止まったときの文。 作れたら `None`。
+    fn rejection(spec: &AccompanimentSpec) -> Option<String> {
+        let payload = std::panic::catch_unwind(|| accompaniment(spec)).err()?;
+        Some(match payload.downcast::<String>() {
+            Ok(message) => *message,
+            Err(payload) => payload
+                .downcast_ref::<&str>()
+                .map_or_else(String::new, |message| (*message).to_string()),
+        })
+    }
+
+    #[test]
+    fn a_phase_jump_must_be_smaller_than_a_beat() {
+        // 120 BPM の拍の間隔は 0.5 秒。 前へも後ろへも、0.5 秒より小さいずれだけを受け付ける
+        let mut spec = AccompanimentSpec::new(RATE, 8.0, 120.0);
+        for shift in [0.499, -0.499] {
+            spec.phase_jump = Some((4.0, shift));
+            assert_eq!(rejection(&spec), None, "{shift}");
+        }
+        for shift in [0.5, -0.5] {
+            spec.phase_jump = Some((4.0, shift));
+            let found = rejection(&spec);
+            assert!(
+                found.as_ref().is_some_and(|m| m.contains("拍の間隔")),
+                "{shift}: {found:?}"
+            );
+        }
+        // 比べるのは、飛ぶ所の拍の間隔。 60 BPM に変わった後は 1 秒
+        spec.tempo.push(TempoSpan { at: 4.0, bpm: 60.0 });
+        spec.phase_jump = Some((8.0, 0.9));
+        assert_eq!(rejection(&spec), None);
+    }
+
+    #[test]
+    fn beats_that_are_not_in_ascending_order_are_rejected() {
+        // 振れ幅 2 秒、周期 2 秒の揺れは、0.5 秒の拍の順を入れ替える
+        let mut spec = AccompanimentSpec::new(RATE, 8.0, 120.0);
+        spec.sway = Some((2.0, 2.0));
+        let found = rejection(&spec);
+        assert!(
+            found.as_ref().is_some_and(|m| m.contains("昇順")),
+            "{found:?}"
+        );
+    }
+
     #[test]
     fn sway_moves_beats_by_half_the_range_at_most() {
         let mut spec = AccompanimentSpec::new(RATE, 8.0, 120.0);
@@ -554,12 +616,12 @@ mod tests {
     #[test]
     fn sway_is_applied_after_the_phase_jump() {
         let mut spec = AccompanimentSpec::new(RATE, 8.0, 120.0);
-        spec.phase_jump = Some((2.0, 1.0));
+        spec.phase_jump = Some((2.0, 0.4));
         spec.sway = Some((0.04, 8.0));
         let result = accompaniment(&spec);
         assert_eq!(result.bars.len(), 4);
-        // 飛びで 3.0 秒になった拍に、3.0 秒の揺れ (0.02·sin(3π/4)) がかかる。
-        assert!((result.bars[1] - 3.014_142_135_623_731).abs() < 1e-9);
+        // 飛びで 2.4 秒になった拍に、2.4 秒の揺れ (0.02·sin(0.6π)) がかかる。
+        assert!((result.bars[1] - 2.419_021_130_325_903).abs() < 1e-9);
     }
 
     #[test]
@@ -657,6 +719,32 @@ mod tests {
         for pair in result.beats.windows(2) {
             starts((pair[0] + pair[1]) / 2.0, 0.1);
         }
+    }
+
+    #[test]
+    fn the_steps_in_the_sound_are_the_returned_beats_at_384_khz() {
+        // 打楽器だけで、刻みは拍の位置だけ。 3 秒以降の小節の頭から、後ろの拍が 0.1 秒早くなる
+        let mut spec = AccompanimentSpec::new(384_000, 8.0, 120.0);
+        spec.chords = Vec::new();
+        spec.hats = HatDivision::Quarters;
+        spec.phase_jump = Some((3.0, -0.1));
+        let result = accompaniment(&spec);
+        // 打楽器の始まりは 0.14 以上の段差で、鳴っている間の隣のサンプルの差は 0.05 に満たない
+        let mut previous = 0.0_f32;
+        let mut starts = Vec::new();
+        for (n, &x) in result.pcm.iter().enumerate() {
+            if (x - previous).abs() > 0.1 {
+                starts.push(n);
+            }
+            previous = x;
+        }
+        let beats: Vec<usize> = result
+            .beats
+            .iter()
+            .map(|&beat| frame(384_000, beat))
+            .collect();
+        assert!(beats.len() > 14, "{beats:?}");
+        assert_eq!(starts, beats);
     }
 
     #[test]
