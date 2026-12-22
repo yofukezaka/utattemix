@@ -1,5 +1,6 @@
-//! vox-analysis: 音声の解析 (ボーカルの F0 推定と音符分割、カラオケの発音の強さ、テンポ、キー)。
+//! vox-analysis: 音声の解析 (ボーカルの F0 推定と音符分割、カラオケの発音の強さ、テンポ、キー、歌い出しの合う位置)。
 
+mod alignment;
 mod expression;
 mod f0;
 mod karaoke;
@@ -17,6 +18,9 @@ mod tempo;
 mod tuning;
 mod vocal;
 
+pub use alignment::{
+    AlignmentPeak, AlignmentSearch, NoAlignment, ShiftRange, is_worth_moving, search_alignment,
+};
 pub use f0::{AnalysisProgress, F0Estimator, F0Frame, F0Track};
 pub use key::{KeyAnalysis, KeyCandidate, analyze_key};
 pub use onset_envelope::{OnsetEnvelope, onset_envelope};
