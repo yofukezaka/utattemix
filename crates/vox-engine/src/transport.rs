@@ -17,6 +17,9 @@ pub enum TransportCommand {
     /// ループ範囲 [a, b) を決める (フレーム番号は出力のサンプルレートでの値)。 `None` で消す。 再生中でも受け付け、
     /// 再生は止めない。 範囲選択の再生・再生位置・ループのオン・オフは変えない。
     SetLoopRange(Option<(u64, u64)>),
+    /// 範囲選択の再生をやめて、今の位置から続ける。 再生中でも受け付け、再生は止めない。 再生位置・再生の開始位置
+    /// (停止で戻る位置)・ループとループ範囲は変えない (`Seek` は再生中だと再生の開始位置を変えるので使えない)。
+    ClearPlayRange,
     /// 1 件で、停止・再生位置 0・再生の開始位置 0・範囲選択なしにする (ループとループ範囲は変えない)。
     /// ドキュメントの差し替えで使う。
     Reset,
@@ -115,6 +118,7 @@ impl Transport {
             }
             TransportCommand::SetLoop(enabled) => self.looping = enabled,
             TransportCommand::SetLoopRange(range) => self.loop_range = range,
+            TransportCommand::ClearPlayRange => self.range = None,
             TransportCommand::Reset => {
                 self.playing = false;
                 self.position = 0;
@@ -838,5 +842,59 @@ mod tests {
         let mut transport = playing_loop(Some((200, 400)), true, 250);
         transport.apply(TransportCommand::Reset);
         assert_eq!(transport.state().loop_range, Some((200, 400)));
+    }
+
+    #[test]
+    fn clearing_the_play_range_while_playing_keeps_the_position_and_the_play_start() {
+        let mut transport = Transport::default();
+        transport.apply(TransportCommand::SetLoop(true));
+        transport.apply(TransportCommand::SetLoopRange(Some((200, 400))));
+        transport.apply(TransportCommand::Play {
+            range: Some((100, 5000)),
+            start: 100,
+        });
+        run(&mut transport, 1);
+        let before = transport.state();
+        assert_eq!(before.position, 164);
+        assert_eq!(before.play_start, 100);
+        transport.apply(TransportCommand::ClearPlayRange);
+        assert_eq!(
+            transport.state(),
+            TransportState {
+                range: None,
+                ..before
+            }
+        );
+        assert!(transport.is_playing());
+    }
+
+    #[test]
+    fn after_clearing_the_play_range_the_loop_range_decides_the_end() {
+        let mut transport = Transport::default();
+        transport.apply(TransportCommand::SetLoop(true));
+        transport.apply(TransportCommand::SetLoopRange(Some((200, 400))));
+        transport.apply(TransportCommand::Play {
+            range: Some((100, 5000)),
+            start: 100,
+        });
+        transport.apply(TransportCommand::ClearPlayRange);
+        // 位置 100 は範囲の終わり (400) より前: 400 で 200 に戻る。
+        let chunks = run(&mut transport, 6);
+        assert_eq!(chunks[0], Some((100, 64)));
+        assert_eq!(count_wraps(&chunks, 400, 200), 1);
+        assert!(transport.is_playing());
+    }
+
+    #[test]
+    fn stopping_after_clearing_the_play_range_returns_to_the_original_play_start() {
+        let mut transport = Transport::default();
+        transport.apply(TransportCommand::Play {
+            range: Some((100, 5000)),
+            start: 100,
+        });
+        run(&mut transport, 1);
+        transport.apply(TransportCommand::ClearPlayRange);
+        transport.apply(TransportCommand::Stop);
+        assert_eq!(transport.position(), 100);
     }
 }

@@ -390,7 +390,7 @@ fn l11_a_loop_range_wrap_swaps_in_the_spare_resampler() {
 #[test]
 fn l11_a_range_set_while_playing_plays_a_resampled_track_exactly_like_a_range_set_before() {
     let tracks = || vec![track(1, sine(44100, 440.0, 0.5, 44100), 1, 44100)];
-    // 範囲を先に決めて再生する (折り返しの前後で、抜けも急な段差もないことの基準)。
+    // 範囲を先に決めて再生する (再生中に決めた場合と、同じ音になることの基準)。
     let mut reference = Rig::new(48000, tracks());
     reference.send(TransportCommand::SetLoop(true));
     reference.send(TransportCommand::SetLoopRange(Some((24000, 24512))));

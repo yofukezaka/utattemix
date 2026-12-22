@@ -371,7 +371,12 @@ impl Engine {
             }
             TransportCommand::Seek(target) => self.prefetch_request = Some(target),
             // 範囲が変わると、終点・折り返し先・折り返した後の終点が変わるので、再生中は先読みのきっかけを置き直す。
-            TransportCommand::SetLoopRange(_) if self.transport.is_playing() => {
+            // 範囲選択をやめるときと、ループ再生のオン・オフも、終点が変わるので同じ。
+            TransportCommand::SetLoopRange(_)
+            | TransportCommand::SetLoop(_)
+            | TransportCommand::ClearPlayRange
+                if self.transport.is_playing() =>
+            {
                 self.prefetch_request = Some(self.transport.position());
             }
             _ => {}
@@ -502,8 +507,8 @@ impl Engine {
         }
     }
 
-    /// 先読みのきっかけを置く。 再生を始めたとき、シークの直後、ループの折り返しの直後 (`prefetch_request`)
-    /// と、再生位置が前回の先読みの起点から 1 秒分以上進んだとき。
+    /// 先読みのきっかけを置く。 再生を始めたとき、シークの直後、ループの折り返しの直後、再生中にループ範囲・ループの
+    /// オン・オフ・範囲選択が変わった直後 (`prefetch_request`) と、再生位置が前回の先読みの起点から 1 秒分以上進んだとき。
     fn update_prefetch(&mut self, project_end: u64) {
         let position = self.transport.position();
         let start = self.prefetch_request.take().or_else(|| {
@@ -891,6 +896,61 @@ mod tests {
         // 消すと、終点は曲の終わり、折り返し先は頭。
         rig.send(TransportCommand::SetLoopRange(None));
         assert_eq!(rig.prefetcher.run_once(), Some(vec![300..48000, 0..48000]));
+        // 位置 300 が範囲の終わり (200) 以降: 終点は曲の終わり、折り返し先は 100、折り返した後の終点は範囲の終わり (200)。
+        // 終点 (`limit`) と折り返した後の終点 (`wrap_limit`) が別の値になるので、取り違えると見分けられる。
+        rig.send(TransportCommand::SetLoopRange(Some((100, 200))));
+        assert_eq!(rig.prefetcher.run_once(), Some(vec![300..48000, 100..200]));
+    }
+
+    #[test]
+    #[allow(clippy::single_range_in_vec_init)]
+    fn a_loop_switch_while_playing_puts_the_prefetch_trigger_again() {
+        let mut rig = Rig::numbered();
+        rig.send(TransportCommand::SetLoopRange(Some((200, 400))));
+        rig.play(0);
+        rig.read(300);
+        rig.prefetcher.run_once().expect("the trigger from play");
+        // ループ再生をオンにすると、範囲が効いて、終点が 400 になる。
+        rig.send(TransportCommand::SetLoop(true));
+        assert_eq!(rig.prefetcher.run_once(), Some(vec![300..400, 200..400]));
+        // オフにすると、範囲が効かなくなり、終点は曲の終わりで、折り返さない。
+        rig.send(TransportCommand::SetLoop(false));
+        assert_eq!(rig.prefetcher.run_once(), Some(vec![300..48000]));
+    }
+
+    #[test]
+    fn clearing_the_play_range_while_playing_continues_by_the_loop_range_from_the_position() {
+        let mut rig = ramp_rig();
+        rig.send(TransportCommand::SetLoop(true));
+        rig.send(TransportCommand::SetLoopRange(Some((200, 400))));
+        rig.play_range(100, 600);
+        rig.read(100);
+        rig.send(TransportCommand::ClearPlayRange);
+        assert!(rig.is_playing());
+        assert_eq!(rig.position(), 200);
+        // 位置が飛ばず、範囲選択の終わり (600) ではなく、ループ範囲の終わり (400) で戻る。
+        let out = left(&rig.read(300));
+        assert_eq!(bits(&out), bits(&ramp(&[200..400, 200..300])));
+        assert!(rig.is_playing());
+    }
+
+    #[test]
+    fn clearing_the_play_range_while_playing_puts_the_prefetch_trigger_again() {
+        let mut rig = Rig::numbered();
+        rig.send(TransportCommand::SetLoop(true));
+        rig.send(TransportCommand::SetLoopRange(Some((200, 400))));
+        rig.play_range(100, 600);
+        rig.read(100);
+        rig.prefetcher.run_once().expect("the trigger from play");
+        rig.send(TransportCommand::ClearPlayRange);
+        assert_eq!(rig.prefetcher.run_once(), Some(vec![200..400, 200..400]));
+    }
+
+    #[test]
+    fn a_loop_switch_while_not_playing_puts_no_prefetch_trigger() {
+        let mut rig = Rig::numbered();
+        rig.send(TransportCommand::SetLoop(true));
+        assert_eq!(rig.prefetcher.run_once(), None);
     }
 
     #[test]
@@ -1438,6 +1498,8 @@ mod tests {
         rig.engine.restore_transport(state);
         assert_eq!(rig.engine.transport_state(), state);
         // 先読みのきっかけも、復元したループ範囲の終点・折り返し先で置かれる。
+        rig.apply_pending();
+        assert_eq!(rig.prefetcher.run_once(), Some(vec![350..400, 200..400]));
         let out = left(&rig.read(100));
         assert_eq!(bits(&out), bits(&ramp(&[350..400, 200..250])));
         assert!(rig.is_playing());
