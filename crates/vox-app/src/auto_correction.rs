@@ -5,7 +5,7 @@
 
 use vox_core::{Document, PitchCorrectionCounts};
 
-/// `キーが変わりました。かけ直してください` (補正の記録のキーが今のキーと違うときの知らせ)。
+/// `キーが変わりました。かけ直してください` (補正の記録のキーが今の有効なキーと違うときの知らせ)。
 pub const KEY_CHANGED_NOTICE: &str = "キーが変わりました。かけ直してください";
 /// `解析し直しました。補正をかけ直してください` (再解析で補正の値が消えたときの知らせ)。
 pub const REANALYZED_NOTICE: &str = "解析し直しました。補正をかけ直してください";
@@ -92,8 +92,14 @@ pub fn notices(doc: &Document) -> Vec<&'static str> {
         return Vec::new();
     };
     let mut found = Vec::new();
-    // 比べる今のキーは曲のキー (トラックのキーは使わない)
-    if record.keys.values().any(|&key| key != doc.key()) {
+    // 比べる今のキーは、トラックごとの有効なキー。 削除したトラックの記録は見ない
+    let key_changed = doc.tracks().iter().any(|track| {
+        record
+            .keys
+            .get(&track.id)
+            .is_some_and(|&recorded| recorded != track.key.effective(doc.key()))
+    });
+    if key_changed {
         found.push(KEY_CHANGED_NOTICE);
     }
     if record.reanalyzed {
@@ -115,7 +121,9 @@ pub fn can_clear(counts: PitchCorrectionCounts, doc: &Document) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vox_core::{AutoPitchRecord, KeyMode, MusicalKey, TrackId};
+    use vox_core::{
+        AutoPitchRecord, KeyChoice, KeyMode, MusicalKey, SourceHash, TrackId, TrackKey, TrackRole,
+    };
 
     fn key(tonic: u8, mode: KeyMode) -> Option<MusicalKey> {
         MusicalKey::new(tonic, mode)
@@ -130,9 +138,46 @@ mod tests {
         }
     }
 
-    /// キーが `doc_key`、補正の記録が `record` のドキュメント。
+    /// キーが `doc_key`、補正の記録が `record` で、歌ってみたボーカル 2 つ (識別子 1 と 2。 曲のキーと同じ) の
+    /// ドキュメント。
     fn document(doc_key: Option<MusicalKey>, record: Option<AutoPitchRecord>) -> Document {
-        Document::new().with_key(doc_key).with_auto_pitch(record)
+        tracks_of(&[TrackKey::SameAsSong, TrackKey::SameAsSong])
+            .with_key(doc_key)
+            .with_auto_pitch(record)
+    }
+
+    /// トラックのキーが `track_keys` の歌ってみたボーカル (識別子は 1 から順) のドキュメント。
+    fn tracks_of(track_keys: &[TrackKey]) -> Document {
+        let mut doc = Document::new();
+        for &key in track_keys {
+            doc = doc.with_track_added(TrackRole::CoverVocal, SourceHash([0; 32]), "t".to_string());
+            let added = doc.tracks().last().map(|track| (**track).clone());
+            assert!(added.is_some(), "足したトラックがある");
+            let mut track = added.unwrap();
+            track.key = key;
+            let replaced = doc.with_track_replaced(track);
+            assert!(replaced.is_some(), "トラックを置き換えられる");
+            doc = replaced.unwrap();
+        }
+        doc
+    }
+
+    fn own(key: Option<MusicalKey>) -> TrackKey {
+        TrackKey::Own(KeyChoice::from(key))
+    }
+
+    /// 曲のキーが `song_key`、トラックのキーが `track_keys`、補正の記録が `keys` (再解析の印なし) のドキュメント。
+    fn recorded(
+        song_key: Option<MusicalKey>,
+        track_keys: &[TrackKey],
+        keys: &[(u64, Option<MusicalKey>)],
+    ) -> Document {
+        tracks_of(track_keys)
+            .with_key(song_key)
+            .with_auto_pitch(Some(AutoPitchRecord {
+                keys: keys.iter().map(|&(id, key)| (TrackId(id), key)).collect(),
+                reanalyzed: false,
+            }))
     }
 
     #[test]
@@ -252,6 +297,63 @@ mod tests {
         );
         // 記録のキーがなければ、知らせはない
         assert_eq!(notices(&document(c, record(&[]))), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn the_key_notice_follows_the_song_key_only_for_tracks_that_follow_it() {
+        let c = key(0, KeyMode::Major);
+        let d = key(2, KeyMode::Major);
+        let tracks = [TrackKey::SameAsSong, own(d)];
+        let none = Vec::<&str>::new();
+        assert_eq!(notices(&recorded(c, &tracks, &[(1, c), (2, d)])), none);
+        // 曲のキーを D に変えると、「曲のキーと同じ」のトラック 1 の記録と違う
+        assert_eq!(
+            notices(&recorded(d, &tracks, &[(1, c), (2, d)])),
+            vec![KEY_CHANGED_NOTICE]
+        );
+        // 自分のキーを持つトラック 2 だけの記録なら、曲のキーを変えても出ない
+        assert_eq!(notices(&recorded(c, &tracks, &[(2, d)])), none);
+        assert_eq!(notices(&recorded(d, &tracks, &[(2, d)])), none);
+    }
+
+    #[test]
+    fn the_key_notice_compares_effective_keys() {
+        let c = key(0, KeyMode::Major);
+        let d = key(2, KeyMode::Major);
+        let records = [(1, c), (2, d)];
+        // 曲のキーと同じキーを自分のキーにしても、有効なキーは変わらない
+        assert_eq!(
+            notices(&recorded(c, &[own(c), own(d)], &records)),
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            notices(&recorded(c, &[own(None), own(d)], &records)),
+            vec![KEY_CHANGED_NOTICE]
+        );
+    }
+
+    #[test]
+    fn the_key_notice_ignores_tracks_without_record() {
+        let c = key(0, KeyMode::Major);
+        let d = key(2, KeyMode::Major);
+        let records = [(1, c), (2, d)];
+        let none = Vec::<&str>::new();
+        let tracks = [TrackKey::SameAsSong, own(d), TrackKey::SameAsSong];
+        assert_eq!(notices(&recorded(c, &tracks, &records)), none);
+        let tracks = [TrackKey::SameAsSong, own(d), own(d)];
+        assert_eq!(notices(&recorded(c, &tracks, &records)), none);
+    }
+
+    #[test]
+    fn the_key_notice_ignores_removed_tracks() {
+        let c = key(0, KeyMode::Major);
+        let d = key(2, KeyMode::Major);
+        // トラック 1 の記録だけが今のキーと違う
+        let doc = recorded(c, &[own(d), own(d)], &[(1, c), (2, d)]);
+        assert_eq!(notices(&doc), vec![KEY_CHANGED_NOTICE]);
+        let removed = doc.with_track_removed(TrackId(1), |_| None);
+        assert!(removed.is_some(), "トラック 1 を削除できる");
+        assert_eq!(notices(&removed.unwrap()), Vec::<&str>::new());
     }
 
     #[test]

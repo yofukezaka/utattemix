@@ -13,7 +13,7 @@ use eframe::egui::{
     vec2,
 };
 
-use vox_core::{CompareTarget, MusicalKey};
+use vox_core::{CompareTarget, KeyChoice, MusicalKey, TrackKey};
 
 use crate::named_button;
 use crate::theme;
@@ -41,6 +41,8 @@ const NO_BPM: &str = "— BPM";
 /// キーがないときの表示と、キーの選択の読み上げの名前。
 const NO_KEY: &str = "キーなし";
 const KEY_NAME: &str = "キー";
+/// トラックのキーが曲のキーに従うときの表示。
+const SAME_AS_SONG: &str = "曲のキーと同じ";
 /// 比較対象の選択肢 (上から)。
 pub(crate) const COMPARE_TARGETS: [CompareTarget; 3] = [
     CompareTarget::None,
@@ -191,43 +193,76 @@ fn compare_select(ui: &mut Ui, current: CompareTarget) -> Option<CompareTarget> 
     chosen
 }
 
-/// キーの表示。 `None` は「キーなし」。
-fn key_text(key: Option<MusicalKey>) -> &'static str {
-    key.map_or(NO_KEY, MusicalKey::name)
+/// キーの項目。 「キーなし」(`None`) と 24 種のキーを、一覧に出す順に並べた値と文言。
+fn key_items() -> impl Iterator<Item = (Option<MusicalKey>, &'static str)> {
+    let keys = MusicalKey::ALL.iter().map(|key| (Some(*key), key.name()));
+    std::iter::once((None, NO_KEY)).chain(keys)
 }
 
 /// キーの選択を描く。 一覧は「キーなし」と 24 種のキーで、選ばれたキー (`None` は「キーなし」) を返す。
-/// すでに選んでいるキーを選んでも返さない。 選択の幅は、一覧の最も長い名前が切れない幅にして、
-/// 選ぶ名前が変わっても後ろの部品が動かないようにする。
+/// すでに選んでいるキーを選んでも返さない。
 pub(crate) fn key_select(ui: &mut Ui, current: Option<MusicalKey>) -> Option<Option<MusicalKey>> {
+    let items: Vec<_> = key_items().collect();
+    let (chosen, response) = list_select(ui, "key_select", current, &items);
+    response.accessible_name(KEY_NAME);
+    chosen
+}
+
+/// トラックのキーの選択を描く。 一覧は「曲のキーと同じ」「キーなし」と 24 種のキーで、選ばれたものを返す。
+/// すでに選んでいるものを選んでも返さない。 `label` は、欄の名前の部品の識別子。
+pub(crate) fn track_key_select(
+    ui: &mut Ui,
+    current: TrackKey,
+    label: egui::Id,
+) -> Option<TrackKey> {
+    let own = key_items().map(|(key, name)| (TrackKey::Own(KeyChoice::from(key)), name));
+    let items: Vec<_> = std::iter::once((TrackKey::SameAsSong, SAME_AS_SONG))
+        .chain(own)
+        .collect();
+    let (chosen, response) = list_select(ui, "track_key_select", current, &items);
+    response.labelled_by(label);
+    chosen
+}
+
+/// 値と文言の組 `items` から 1 つを選ぶ部品を描き、選ばれた値 (選んでいる値を選んだときは `None`) と、
+/// 選択の部品の応答を返す。 選択の幅は、一覧の最も長い文言が切れない幅にして、選ぶ文言が変わっても
+/// 後ろの部品が動かないようにする。
+fn list_select<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    id_salt: &str,
+    current: T,
+    items: &[(T, &'static str)],
+) -> (Option<T>, egui::Response) {
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let widest = std::iter::once(NO_KEY)
-        .chain(MusicalKey::ALL.iter().map(|key| key.name()))
-        .map(|name| {
+    let widest = items
+        .iter()
+        .map(|(_, text)| {
             ui.painter()
-                .layout_no_wrap(name.to_string(), font.clone(), Color32::WHITE)
+                .layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE)
                 .size()
                 .x
         })
         .fold(0.0_f32, f32::max);
     let spacing = ui.spacing();
     let width = widest + spacing.icon_width + spacing.icon_spacing + spacing.button_padding.x * 2.0;
+    let selected = items
+        .iter()
+        .find(|(value, _)| *value == current)
+        .map_or("", |(_, text)| text);
     let mut chosen = None;
-    egui::ComboBox::from_id_salt("key_select")
-        .selected_text(key_text(current))
+    let response = egui::ComboBox::from_id_salt(id_salt)
+        .selected_text(selected)
         .width(width)
         .show_ui(ui, |ui| {
-            let none = std::iter::once(None);
-            for key in none.chain(MusicalKey::ALL.iter().copied().map(Some)) {
-                let is_selected = key == current;
-                if ui.selectable_label(is_selected, key_text(key)).clicked() && !is_selected {
-                    chosen = Some(key);
+            for &(value, text) in items {
+                let is_selected = value == current;
+                if ui.selectable_label(is_selected, text).clicked() && !is_selected {
+                    chosen = Some(value);
                 }
             }
         })
-        .response
-        .accessible_name(KEY_NAME);
-    chosen
+        .response;
+    (chosen, response)
 }
 
 /// 名前が `name` のアイコンのボタンを 28 × 24 px で置き、押されたかを返す。 再生のボタン (再生・一時停止) は、

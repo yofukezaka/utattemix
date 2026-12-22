@@ -10,7 +10,7 @@ use super::*;
 use crate::toolbar::ToolbarCommand;
 
 /// 一覧の項目 (上から)。 先頭は「キーなし」、続けて長調を主音の番号の順、短調を主音の番号の順。
-const NAMES: [&str; 25] = [
+pub(super) const NAMES: [&str; 25] = [
     "キーなし",
     "C major",
     "Db major",
@@ -87,14 +87,26 @@ impl Fixture {
         item.map_or(egui::Rect::NOTHING, |node| node.rect())
     }
 
-    /// 開いている一覧の、見える範囲。 一覧の項目の文字を描くときの切り取りの範囲 (スクロールの領域) で測る。
-    /// (一覧のノード (`Role::ListBox`) は領域を持たないため、ノードからは測れない。) 一覧が開いていなければ失敗する。
+    /// ツールバーの選択の、開いている一覧の見える範囲 (`key_list_viewport_below`)。
     fn key_list_viewport(&self) -> egui::Rect {
         let combo = self.toolbar_key_node().map(|node| node.rect());
         assert!(combo.is_some(), "「{KEY}」の選択が表示されている");
-        let combo_bottom = combo.map_or(0.0, |rect| rect.bottom());
-        // ガイドの ①-3 にも同じ名前のキーの選択がある。 その選択に描いた文字は、一覧の項目に数えない
-        let guide_combo = self.guide_key_node().map(|node| node.rect());
+        self.key_list_viewport_below(combo.unwrap_or(egui::Rect::NOTHING))
+    }
+
+    /// 選択 `combo` から開いている一覧の、見える範囲。 一覧の項目の文字を描くときの切り取りの範囲 (スクロールの領域) で測る。
+    /// (一覧のノード (`Role::ListBox`) は領域を持たないため、ノードからは測れない。) 一覧が開いていなければ失敗する。
+    fn key_list_viewport_below(&self, combo: egui::Rect) -> egui::Rect {
+        let combo_bottom = combo.bottom();
+        // ガイドの ①-3 と「詳細」にも同じ名前のキーの選択がある。 選択に描いた文字は、一覧の項目に数えない
+        let combos: Vec<egui::Rect> = self
+            .harness
+            .root()
+            .children_recursive()
+            .filter(|node| node.accesskit_node().role() == egui::accesskit::Role::ComboBox)
+            .filter(|node| node.accesskit_node().label().as_deref() == Some(KEY))
+            .map(|node| node.rect())
+            .collect();
         let mut viewport: Option<egui::Rect> = None;
         let mut pending: Vec<(&egui::Shape, egui::Rect)> = Vec::new();
         for clipped in &self.harness.output().shapes {
@@ -108,9 +120,9 @@ impl Fixture {
                 egui::Shape::Text(text)
                     if NAMES.contains(&text.galley.text())
                         && text.visual_bounding_rect().top() > combo_bottom
-                        && !guide_combo.is_some_and(|rect| {
-                            rect.contains_rect(text.visual_bounding_rect())
-                        }) =>
+                        && !combos
+                            .iter()
+                            .any(|rect| rect.contains_rect(text.visual_bounding_rect())) =>
                 {
                     viewport = Some(viewport.map_or(clip, |found| found.union(clip)));
                 }
@@ -124,14 +136,18 @@ impl Fixture {
     /// 一覧を開き、項目 `name` が一覧の見える範囲に入るまでホイールで送り、押して選ぶ。
     pub(super) fn choose_key(&mut self, name: &str) {
         self.open_key_list();
-        // 前に開いたときのスクロールが残っていても、先頭までスクロールして始める
         let combo = self.toolbar_key_node().map(|node| node.rect());
         assert!(combo.is_some(), "「{KEY}」の選択が表示されている");
-        let combo = combo.unwrap_or(egui::Rect::NOTHING);
+        self.choose_from_open_key_list(combo.unwrap_or(egui::Rect::NOTHING), name);
+    }
+
+    /// 選択 `combo` から開いている一覧で、項目 `name` が見える範囲に入るまでホイールで送り、押して選ぶ。
+    pub(super) fn choose_from_open_key_list(&mut self, combo: egui::Rect, name: &str) {
+        // 前に開いたときのスクロールが残っていても、先頭までスクロールして始める
         self.harness
             .hover_at(egui::pos2(combo.center().x, combo.bottom() + 30.0));
         self.pixels(-5000.0, Modifiers::NONE);
-        let viewport = self.key_list_viewport();
+        let viewport = self.key_list_viewport_below(combo);
         for _ in 0..20 {
             let rect = self.key_item_rect(name);
             if viewport.contains_rect(rect) {

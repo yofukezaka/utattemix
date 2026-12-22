@@ -1,6 +1,7 @@
 //! ガイドの ①-3 (キー・補正の強さ・補正する・補正を取り消す・結果の行・知らせ) の画面のテスト
 //! (feature doc f062 の `### ①-3 ボーカルを自動補正`・`### ①-3 の知らせと結果の行`・`### 強さとスライダーの値`、検証項目
-//! GC3〜GC8・GC11 の強さの部分と、実装計画の Review Focus 1〜3)。
+//! GC3〜GC8・GC11 の強さの部分と、実装計画の Review Focus 1〜3)。 知らせがトラックのキーに従うことは、f129 の
+//! 検証項目 A7・A8。
 //!
 //! 期待値は feature doc の literal。 補正の値は、キーなしのとき最も近い半音 (100 セントの倍数) になる。 音符の
 //! 中心音高 (基準値) は、種類ごとに 6040 (→6000)、6060 (→6100)、6070 (→6100) セントなど、半音の中間 (6050) を避けて選ぶ。
@@ -10,8 +11,8 @@ use std::sync::Arc;
 use egui::Key;
 use egui::accesskit::{Role, Toggled};
 use vox_core::{
-    AutoPitchRecord, Cents, Command, KeyMode, MusicalKey, Note, NoteId, Pyin, SourceFrame, TrackId,
-    pitch_correction_counts,
+    AutoPitchRecord, Cents, Command, KeyChoice, KeyMode, MusicalKey, Note, NoteId, Pyin,
+    SourceFrame, TrackId, TrackKey, pitch_correction_counts,
 };
 
 use super::guide::{STAGES, must_part, two_note_wav};
@@ -221,7 +222,7 @@ impl Fixture {
     }
 
     /// ガイドの ①-3 のキーの選択を開き、項目 `name` を押す。 項目は一覧の見える範囲にある (上の方のキーだけを選ぶ)。
-    fn choose_key_in_guide(&mut self, name: &str) {
+    pub(super) fn choose_key_in_guide(&mut self, name: &str) {
         let node = self.guide_key_node();
         assert!(node.is_some(), "ガイドに「{KEY}」の選択がある");
         if let Some(node) = node {
@@ -242,6 +243,17 @@ impl Fixture {
     pub(super) fn set_record(&mut self, record: Option<AutoPitchRecord>) {
         let document = self.session().document().with_auto_pitch(record);
         self.session_mut().push_version_for_test(document);
+        self.harness.run();
+    }
+
+    /// トラック `index` のキーを `key` にする (履歴に積む)。
+    fn set_track_key(&mut self, index: usize, key: TrackKey) {
+        let track = self.track_id(index);
+        assert!(
+            self.session_mut()
+                .apply(Command::SetTrackKey { track, key }),
+            "トラックのキーが変わる"
+        );
         self.harness.run();
     }
 
@@ -886,6 +898,67 @@ fn gc7_all_three_sentences_are_listed_in_order() {
     .map(|text| must_part(fixture.guide_part(Role::Label, text)).0.top())
     .collect();
     assert!(tops[0] < tops[1] && tops[1] < tops[2], "{tops:?}");
+}
+
+// ---- f129: トラックごとのキーの知らせ ----
+
+#[test]
+fn f129_the_key_notice_follows_the_track_key_and_the_recorded_tracks() {
+    let mut fixture = Fixture::correction_fixture(
+        "f129-notice",
+        &[plain(&[Kind::Plain]), plain(&[Kind::Plain])],
+    );
+    let row = "2 個の音符を補正しました".to_string();
+    let cleared = "2 個の音符の補正を取り消しました".to_string();
+    let key_notice = KEY_CHANGED_NOTICE.to_string();
+    let own_d = TrackKey::Own(KeyChoice::from(d_major()));
+
+    // 補正の後にトラックのキーを変えると、知らせが出る。 補正の値は変わらない
+    fixture.press_step(APPLY);
+    assert_eq!(fixture.step_sentences(), vec![row.clone()]);
+    let autos = [fixture.autos(0), fixture.autos(1)];
+    fixture.set_track_key(0, own_d);
+    assert_eq!(
+        fixture.step_sentences(),
+        vec![row.clone(), key_notice.clone()]
+    );
+    assert_eq!([fixture.autos(0), fixture.autos(1)], autos);
+
+    // 元のキーに戻すと消える
+    fixture.set_track_key(0, TrackKey::SameAsSong);
+    assert_eq!(fixture.step_sentences(), vec![row.clone()]);
+
+    // 補正する で消える
+    fixture.set_track_key(0, own_d);
+    assert_eq!(
+        fixture.step_sentences(),
+        vec![row.clone(), key_notice.clone()]
+    );
+    fixture.press_step(APPLY);
+    assert_eq!(fixture.step_sentences(), vec![row.clone()]);
+
+    // 補正を取り消す で消える
+    fixture.set_track_key(0, TrackKey::SameAsSong);
+    assert_eq!(
+        fixture.step_sentences(),
+        vec![row.clone(), key_notice.clone()]
+    );
+    fixture.press_step(CLEAR);
+    assert_eq!(fixture.step_sentences(), vec![cleared]);
+
+    // 記録のあるトラックを削除すると消え、Undo で戻る (Undo は結果の行を消す)
+    fixture.press_step(APPLY);
+    fixture.set_track_key(0, own_d);
+    assert_eq!(
+        fixture.step_sentences(),
+        vec![row.clone(), key_notice.clone()]
+    );
+    let track = fixture.track_id(0);
+    assert!(fixture.session_mut().apply(Command::RemoveTrack { track }));
+    fixture.harness.run();
+    assert_eq!(fixture.step_sentences(), vec![row]);
+    fixture.press("元に戻す");
+    assert_eq!(fixture.step_sentences(), vec![key_notice]);
 }
 
 // ---- GC8: 結果の行の寿命と折り返し ----

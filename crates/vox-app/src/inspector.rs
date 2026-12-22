@@ -7,7 +7,7 @@ use eframe::egui::{
     UiBuilder, WidgetInfo, vec2,
 };
 use vox_core::{
-    Command, FrameOffset, PAN_MAX, PAN_MIN, Session, Source, SourceHash, Track, TrackId,
+    Command, FrameOffset, PAN_MAX, PAN_MIN, Session, Source, SourceHash, Track, TrackId, TrackRole,
     VOLUME_DB_MAX, VOLUME_DB_MIN,
 };
 
@@ -18,7 +18,7 @@ use crate::number_input::{
     clamp_to_samples, format_millis, format_pan, format_volume, millis_to_samples_clamped,
     parse_number,
 };
-use crate::theme;
+use crate::{theme, toolbar};
 
 /// 文字列の入力欄。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -525,6 +525,19 @@ impl Panel<'_> {
                 self.apply(Command::SetVisible { track: id, visible });
             }
         });
+
+        // 歌ってみたボーカルには、トラックのキーの選択を出す
+        if self.track.role == TrackRole::CoverVocal {
+            // 選択の識別子は、ツールバー・ガイドの選択と重ならず、トラックごとに分かれる
+            ui.push_id(id.0, |ui| {
+                ui.horizontal(|ui| {
+                    let label = ui.label("キー");
+                    if let Some(key) = toolbar::track_key_select(ui, self.track.key, label.id) {
+                        self.apply(Command::SetTrackKey { track: id, key });
+                    }
+                });
+            });
+        }
 
         let label = ui.label("開始位置");
         ui.horizontal(|ui| {

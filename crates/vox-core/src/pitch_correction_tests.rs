@@ -1,5 +1,7 @@
-//! お手本なしのピッチ補正のコマンドと補正の数のテスト (f061 の PC3〜PC10・PC19 と、実装計画の Review Focus 2・4)。
-//! 期待値は literal。 キーは C 長調 (`C_MAJOR`) かキーなしで、補正率は 0.5 など厳密に表せる値を中心にする。
+//! お手本なしのピッチ補正のコマンドと補正の数のテスト (f061 の PC3〜PC10・PC19 と、実装計画の Review Focus 2・4、f129 の
+//! 検証項目 A3・A4・A9)。
+//! 期待値は literal。 キーは主に C 長調 (`c_major`) かキーなしで、ほかのキーは、キーを変えた後の補正と、トラックごとのキー
+//! (f129) の確認に使う。 補正率は 0.5 など厳密に表せる値を中心にする。
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -8,10 +10,10 @@ use vox_model::{CurveOverride, CurveSpan};
 
 use crate::test_support::{TempDir, config, key_of, load_and_wait, registry_with};
 use crate::{
-    AnalysisHash, AutoPitchRecord, Cents, Command, Document, FrameCount, KeyMode, Layered,
-    MusicalKey, Note, NoteId, NoteScaleKind, OutputSpan, Phrase, PitchCorrectionCounts, Session,
-    SourceFrame, SourceHash, SourceRange, TimingLayers, TrackFrame, TrackId, TrackRole,
-    VocalAnalysis, pitch_correction_counts,
+    AnalysisHash, AutoPitchRecord, Cents, Command, Document, FrameCount, KeyChoice, KeyMode,
+    Layered, MusicalKey, Note, NoteId, NoteScaleKind, OutputSpan, Phrase, PitchCorrectionCounts,
+    Session, SongKey, SourceFrame, SourceHash, SourceRange, TimingLayers, TrackFrame, TrackId,
+    TrackKey, TrackRole, VocalAnalysis, pitch_correction_counts,
 };
 use vox_testkit::wav_pcm16;
 
@@ -2345,4 +2347,153 @@ fn undo_and_redo_of_the_mark_changes_are_the_same_after_saving_and_opening() {
         assert_eq!(marks_of(reader.session.document()), expected_marks[index]);
     }
     assert!(!reader.session.redo());
+}
+
+// ---- f129: トラックごとのキー ----
+
+const T3: TrackId = TrackId(3);
+const T4: TrackId = TrackId(4);
+
+fn db_major() -> MusicalKey {
+    key_of(1, KeyMode::Major)
+}
+
+fn g_major() -> MusicalKey {
+    key_of(7, KeyMode::Major)
+}
+
+fn own(key: MusicalKey) -> TrackKey {
+    TrackKey::Own(KeyChoice::Key(key))
+}
+
+const OWN_NO_KEY: TrackKey = TrackKey::Own(KeyChoice::NoKey);
+
+/// `track` のキーを `key` にしたドキュメント。
+fn with_track_key(doc: &Document, track: TrackId, key: TrackKey) -> Document {
+    applied(&Command::SetTrackKey { track, key }, doc)
+}
+
+/// 解析値 6140・6240・6540 の音符 (識別子 1〜3) を持つ歌ってみたボーカル。
+fn three_note_cover() -> (TrackRole, Option<Vec<Vec<Note>>>) {
+    cover(vec![vec![
+        note(1, 6140.0),
+        note(2, 6240.0),
+        note(3, 6540.0),
+    ]])
+}
+
+/// 曲のキーが G 長調で、歌ってみたボーカル 4 つ (順に C 長調、Db 長調、キーなし、曲のキーと同じ) を持つドキュメント。
+/// どのトラックの音符も `three_note_cover`。
+fn four_key_doc(source: SourceHash) -> Document {
+    let tracks = (0..4).map(|_| three_note_cover()).collect();
+    let doc = build_doc(source, tracks).with_key(Some(g_major()));
+    let doc = with_track_key(&doc, T1, own(c_major()));
+    let doc = with_track_key(&doc, T2, own(db_major()));
+    with_track_key(&doc, T3, OWN_NO_KEY)
+}
+
+#[test]
+fn apply_to_all_pulls_each_track_to_its_effective_key() {
+    let mut fixture = Fixture::new("f129-all");
+    let doc = fixture.install(four_key_doc(fixture.source));
+    let after = fixture.assert_one_step_and_one_undo(apply_all(1.0), &doc);
+    let expected: [(TrackId, [f64; 3]); 4] = [
+        (T1, [6200.0, 6200.0, 6500.0]),
+        (T2, [6100.0, 6300.0, 6500.0]),
+        (T3, [6100.0, 6200.0, 6500.0]),
+        (T4, [6200.0, 6200.0, 6600.0]),
+    ];
+    for (track, autos) in expected {
+        for (id, auto) in (1..).zip(autos) {
+            assert_eq!(
+                auto_of(&after, track, id),
+                Some(auto),
+                "トラック {track:?} の音符 {id}"
+            );
+        }
+    }
+    let keys = [
+        (T1, Some(c_major())),
+        (T2, Some(db_major())),
+        (T3, None),
+        (T4, Some(g_major())),
+    ];
+    assert_eq!(after.auto_pitch(), record(&keys, false).as_ref());
+}
+
+#[test]
+fn a_track_without_key_is_corrected_like_a_document_without_key() {
+    let plain = build_doc(hash(1), vec![three_note_cover()]);
+    let no_key_document = applied(&apply_all(1.0), &plain);
+    let keyed = with_track_key(&plain.with_key(Some(g_major())), T1, OWN_NO_KEY);
+    let no_key_track = applied(&apply_all(1.0), &keyed);
+    assert_eq!(
+        track_notes(&no_key_track, T1),
+        track_notes(&no_key_document, T1)
+    );
+}
+
+#[test]
+fn notes_variant_pulls_the_selected_note_to_the_track_key() {
+    let doc = four_key_doc(hash(1));
+    let new = applied(&apply_notes(T2, &[2], 1.0), &doc);
+    assert_eq!(auto_of(&new, T2, 2), Some(6300.0));
+    // 選んでいない音符とほかのトラックは変わらない
+    for track in [T1, T2, T3, T4] {
+        for id in 1..=3 {
+            if (track, id) == (T2, 2) {
+                continue;
+            }
+            assert_eq!(
+                note_of(&new, track, id),
+                note_of(&doc, track, id),
+                "トラック {track:?} の音符 {id}"
+            );
+        }
+    }
+}
+
+#[test]
+fn notes_variant_records_the_effective_key_only_for_a_track_without_record() {
+    // Db 長調のトラックに記録がなければ、Db 長調の記録を足す
+    let doc = four_key_doc(hash(1)).with_auto_pitch(record(&[(T1, Some(c_major()))], false));
+    let new = applied(&apply_notes(T2, &[1], 1.0), &doc);
+    let keys = [(T1, Some(c_major())), (T2, Some(db_major()))];
+    assert_eq!(new.auto_pitch(), record(&keys, false).as_ref());
+
+    // 記録があれば、キーが違っても値を変えない
+    let keys = [(T1, None), (T2, Some(c_major()))];
+    let doc = four_key_doc(hash(1)).with_auto_pitch(record(&keys, false));
+    let new = applied(&apply_notes(T2, &[1], 1.0), &doc);
+    assert_eq!(auto_of(&new, T2, 1), Some(6100.0));
+    assert_eq!(new.auto_pitch(), record(&keys, false).as_ref());
+}
+
+#[test]
+fn reanalysis_records_the_effective_key_of_the_track() {
+    let doc = build_doc(
+        hash(1),
+        vec![cover(vec![vec![with_auto(note(1, 6040.0), Some(6020.0))]])],
+    )
+    .with_key(Some(g_major()));
+    let doc = with_track_key(&doc, T1, own(db_major()));
+    let new = applied(&reanalyze(T1, hash(1), vec![analyzed_at(0, 4800)]), &doc);
+    assert_eq!(
+        new.auto_pitch(),
+        record(&[(T1, Some(db_major()))], true).as_ref()
+    );
+}
+
+#[test]
+fn a_track_following_the_song_uses_the_first_detected_key() {
+    let doc = build_doc(hash(1), vec![cover(vec![vec![note(1, 6140.0)]])]).with_song_key(SongKey {
+        detected: Some([c_major(), db_major(), g_major()]),
+        manual: None,
+    });
+    let new = applied(&apply_all(1.0), &doc);
+    assert_eq!(auto_of(&new, T1, 1), Some(6200.0));
+    assert_eq!(
+        new.auto_pitch(),
+        record(&[(T1, Some(c_major()))], false).as_ref()
+    );
 }

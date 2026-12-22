@@ -1,5 +1,6 @@
 //! 補正の結果の表示の画面のテスト。 f072 の検証項目 C1 (元の位置の線をやめた) と K1〜K5 (半音に合った音符のチェック)
-//! (feature doc `docs/superpowers/specs/2026-12-15-f072-correction-result-display.md`)。
+//! (feature doc `docs/superpowers/specs/2026-12-15-f072-correction-result-display.md`)。 チェックがトラックのキーに
+//! 従うことは、f129 の検証項目 A5。
 //!
 //! 期待値は feature doc と実装計画の literal。 共通の場面は `app_tests/vocal_editor.rs` と同じ (48000 Hz、拡大率 100 px/秒、
 //! 縦軸 19 px/半音、縦の表示位置 880 px)。 1 px = 480 サンプル。 位置は右の領域の左上から測った px で書く。
@@ -11,8 +12,8 @@
 use egui::epaint::{ColorMode, PathShape, RectShape};
 use egui::{CornerRadius, Rect, Stroke};
 use vox_core::{
-    AutoPitchRecord, Cents, Command, FrameCount, KeyMode, MusicalKey, NoteId, OutputSpan,
-    SourceFrame, TrackId,
+    AutoPitchRecord, Cents, Command, FrameCount, KeyChoice, KeyMode, MusicalKey, NoteId,
+    OutputSpan, SourceFrame, TrackId, TrackKey,
 };
 
 use super::note_selection::{at, ids};
@@ -482,6 +483,48 @@ fn k5_other_vocal_tracks_get_no_check() {
         &fixture.check_note_lefts(),
         &[100.0, 300.0],
         "表示対象のトラックの音符の数だけ",
+    );
+}
+
+// ---- f129: 表示対象のトラックの有効なキー ----
+
+#[test]
+fn f129_the_check_follows_the_effective_key_of_the_target_track() {
+    // 6200 は C 長調だけに、6100 は Db 長調だけに含まれる。 表示対象 (先頭) は x 100 と 200、2 本目は x 300 と 400
+    let mut fixture = two_track_scene(
+        "f129-check",
+        vec![
+            corrected(1, 100, 50, Some(6200.0)),
+            corrected(2, 200, 50, Some(6100.0)),
+        ],
+        vec![
+            corrected(1, 300, 50, Some(6200.0)),
+            corrected(2, 400, 50, Some(6100.0)),
+        ],
+    );
+    for (index, tonic) in [(0, 0), (1, 1)] {
+        let track = fixture.track_id(index);
+        let key = TrackKey::Own(KeyChoice::from(MusicalKey::new(tonic, KeyMode::Major)));
+        assert!(
+            fixture
+                .session_mut()
+                .apply(Command::SetTrackKey { track, key })
+        );
+    }
+    fixture.harness.run();
+    assert_lefts(
+        &fixture.check_note_lefts(),
+        &[100.0],
+        "トラック 0 の C 長調。 重ねた音符には付かない",
+    );
+
+    fixture.click_row(1);
+    fixture.harness.run_steps(3);
+    assert_eq!(fixture.app().selected_track(), Some(fixture.track_id(1)));
+    assert_lefts(
+        &fixture.check_note_lefts(),
+        &[400.0],
+        "トラック 1 の Db 長調。 重ねた音符には付かない",
     );
 }
 

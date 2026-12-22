@@ -185,7 +185,7 @@ impl Fixture {
 
     /// 右ペインの中身から「自動補正」の欄 (f062。 高さは固定) を除いた高さが `target` (px) になるように、ウィンドウの高さを
     /// 合わせる。 「自動補正」の欄を足す前の、「音符」の欄とインスペクターだけの右ペインの中身の高さと同じ。
-    fn fit_side_content_height(&mut self, target: f32) {
+    pub(super) fn fit_side_content_height(&mut self, target: f32) {
         for _ in 0..3 {
             let height = self.side_content_above_auto_section().height();
             self.size.y += target - height;

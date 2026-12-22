@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use vox_model::{
-    AutoPitchRecord, Cents, Document, Note, NoteId, TrackId, TrackRole, VocalAnalysis,
+    AutoPitchRecord, Cents, Document, MusicalKey, Note, NoteId, TrackId, TrackRole, VocalAnalysis,
     corrected_center,
 };
 
@@ -139,14 +139,27 @@ fn with_record(
     Some(base.with_auto_pitch(record))
 }
 
-/// `doc` の補正の記録 (なければ空で、再解析の印なし) に、`track` の記録がなければ今のキーで足したもの。
+/// トラック `track` の有効なキー (`TrackKey::effective`)。 呼び出し元は、ドキュメントにあるトラックだけを渡す
+/// (トラックがなければ曲のキー)。
+fn effective_key(doc: &Document, track: TrackId) -> Option<MusicalKey> {
+    let song_key = doc.key();
+    doc.tracks()
+        .iter()
+        .find(|candidate| candidate.id == track)
+        .map_or(song_key, |found| found.key.effective(song_key))
+}
+
+/// `doc` の補正の記録 (なければ空で、再解析の印なし) に、`track` の記録がなければ今の有効なキーで足したもの。
 /// `track` の記録があれば、そのキーは変えない。
 pub(crate) fn record_including(doc: &Document, track: TrackId) -> AutoPitchRecord {
     let mut record = doc.auto_pitch().cloned().unwrap_or(AutoPitchRecord {
         keys: BTreeMap::new(),
         reanalyzed: false,
     });
-    record.keys.entry(track).or_insert(doc.key());
+    record
+        .keys
+        .entry(track)
+        .or_insert_with(|| effective_key(doc, track));
     record
 }
 
@@ -160,8 +173,8 @@ pub(crate) fn apply_to_all(doc: &Document, amount: f64) -> Option<Document> {
     if !has_notes {
         return None;
     }
-    let key = doc.key();
     let changed = fold_tracks(doc, &tracks, |base, id, analysis| {
+        let key = effective_key(base, id);
         replace_notes(base, id, analysis, NoteTargets::All, |note| {
             let new_auto = corrected_center(note.center.base, key, amount);
             write_correction(note, new_auto);
@@ -171,7 +184,10 @@ pub(crate) fn apply_to_all(doc: &Document, amount: f64) -> Option<Document> {
         doc,
         changed,
         Some(AutoPitchRecord {
-            keys: tracks.iter().map(|&id| (id, key)).collect(),
+            keys: tracks
+                .iter()
+                .map(|&id| (id, effective_key(doc, id)))
+                .collect(),
             reanalyzed: false,
         }),
     )
@@ -209,7 +225,7 @@ pub(crate) fn apply_to_notes(
 ) -> Option<Document> {
     let amount = normalized_amount(amount)?;
     let analysis = selected_analysis(doc, track, notes)?;
-    let key = doc.key();
+    let key = effective_key(doc, track);
     let targets: HashSet<NoteId> = notes.iter().copied().collect();
     let changed = replace_notes(doc, track, analysis, NoteTargets::Only(&targets), |note| {
         if notes.contains(&note.id) {
