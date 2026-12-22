@@ -580,4 +580,11 @@
 
 ## 登録 Issue
 
-まだ登録していない。
+- f136: [#265](https://github.com/yofukezaka/utattemix/issues/265)
+- f137: [#266](https://github.com/yofukezaka/utattemix/issues/266)
+- f138: [#267](https://github.com/yofukezaka/utattemix/issues/267)
+- f139: [#268](https://github.com/yofukezaka/utattemix/issues/268)
+- f140: [#269](https://github.com/yofukezaka/utattemix/issues/269)
+- f141: [#270](https://github.com/yofukezaka/utattemix/issues/270)
+- f142: [#271](https://github.com/yofukezaka/utattemix/issues/271)
+- f143: [#272](https://github.com/yofukezaka/utattemix/issues/272)

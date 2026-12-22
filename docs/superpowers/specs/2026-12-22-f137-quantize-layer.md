@@ -81,6 +81,7 @@ design doc の `### 保存形式の版 9` のとおり、`project.json` と `his
 | f116 の E9、f119 の P14 | 版を直書きしていれば、版 9 に合わせる |
 | `crates/vox-io/src/project_tests.rs` の、`quantize` が `null` でないと誤りになることを確かめるテスト | 誤りになる値を、決めた形と違う値に替える |
 | `TimingLayers` を組み立てる補助 | 新しい項目を足す |
+| f119 の P11、f122 の K10 など、`ResetNotesToAnalysis` を組み立てるテスト | コマンドの形が変わる分だけ、組み立て方を直す。 期待値は変えない |
 
 ### 文書
 
