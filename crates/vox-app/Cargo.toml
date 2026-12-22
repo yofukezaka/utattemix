@@ -29,3 +29,9 @@ egui_kittest = "0.38"
 vox-testkit = { path = "../vox-testkit" }
 # ガイドの ①-4 のテストが、レンダラーに渡る仮の版を記録する `VoiceRenderer` を書く (`app_tests/guide_manual_step.rs`)。 ワークスペースのクレート
 vox-render = { path = "../vox-render" }
+# 実行ファイルの版の情報を読む統合テスト (`tests/exe_properties.rs`) が使う。 本番のコードでは使わないので、feature は dev 側にだけ足す
+windows-sys = { version = "0.61", default-features = false, features = ["Win32_Storage_FileSystem"] }
+
+[build-dependencies]
+# icon.ico と版・著作権を実行ファイルに埋め込む (`build.rs`)。 ビルド用の依存で、実行ファイルには入らない。 docs/adr/0053-winresource.md
+winresource = "0.1.34"
