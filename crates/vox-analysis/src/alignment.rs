@@ -576,6 +576,48 @@ mod tests {
     }
 
     #[test]
+    fn the_score_adds_the_average_at_the_note_starts_and_at_the_voiced_starts() {
+        let envelope = block(1000, 500, 501);
+        // フレーム 500 の時刻
+        let inside = Seconds(2.008);
+        let outside = Seconds(100.0);
+        let search = |note: Seconds, voiced: Seconds| {
+            highest(&search_alignment(
+                &envelope,
+                &[note; 20],
+                &[voiced; 4],
+                ShiftRange::FULL,
+            ))
+        };
+        let both = search(inside, inside);
+        // 片方の種類がすべて曲の外なら、その種類の平均が 0 になり、始まりの数の違いによらず半分になる
+        for (note, voiced) in [(inside, outside), (outside, inside)] {
+            let one = search(note, voiced);
+            assert!(one.shift.0.abs() < 1e-9, "{one:?}");
+            assert!((one.fit / both.fit - 0.5).abs() < 1e-9, "{one:?} {both:?}");
+        }
+    }
+
+    #[test]
+    fn the_fit_is_taken_at_the_refined_position_between_the_grid_points() {
+        let envelope = block(1000, 500, 501);
+        // フレーム 500 と 501 の真ん中。 山の頂点は、4 ms の格子の点の間の −2 ms
+        let starts = Seconds(2.010);
+        let found = highest(&search_alignment(
+            &envelope,
+            &[starts; 20],
+            &[starts; 5],
+            ShiftRange::FULL,
+        ));
+        assert!((found.shift.0 + 0.002).abs() < 1e-9, "{found:?}");
+        // フレーム 500 の標準化した値の 4 倍。 両隣の格子の点 (フレームの間) の値なら 53.24…
+        assert!(
+            (found.fit - 54.733_767_041_379_37).abs() < 1e-9,
+            "{found:?}"
+        );
+    }
+
+    #[test]
     fn a_flat_top_across_the_end_of_a_narrow_range_is_the_same_peak_as_in_the_full_range() {
         // 平らな所はフレーム 482〜518 (2.008 秒の前後 72 ms)
         let envelope = block(1000, 470, 531);
