@@ -161,16 +161,16 @@ pub fn prepare(
     })
 }
 
-/// メモリの上のインターリーブの PCM を `SourceSamples` として渡す。
-struct MemorySource<'a> {
-    samples: &'a [f32],
-    channels: u16,
-    sample_rate: u32,
+/// メモリの上のインターリーブの PCM を `SourceSamples` として渡す。 `shift_timing` も使う。
+pub(crate) struct MemorySource<'a> {
+    pub(crate) samples: &'a [f32],
+    pub(crate) channels: u16,
+    pub(crate) sample_rate: u32,
 }
 
 // SAFETY: `&'a [f32]` を借りていて、借りている間は誰も書き換えられない。 `MemorySource` は `render` だけが
 // 作り、`render` は先頭でチャンネル数が 1 以上で `len` がその倍数であることを確かめる (満たさなければ
-// panic する)。 そのため `frames()` は `len / channels` で割り切れ、長さは `frames() × channels()` になる。
+// panic する)。 `shift_timing::render_track` も作る前に同じことを確かめて `Err` を返す。 そのため `frames()` は `len / channels` で割り切れ、長さは `frames() × channels()` になる。
 unsafe impl SourceSamples for MemorySource<'_> {
     fn interleaved(&self) -> &[f32] {
         self.samples
