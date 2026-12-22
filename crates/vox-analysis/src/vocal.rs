@@ -1,6 +1,5 @@
 //! ボーカルの解析の入口 `analyze_vocal`。
 
-use std::cell::Cell;
 use std::collections::BTreeSet;
 
 use vox_model::{AnalysisFrames, Cents, ExpressionTag, SourceFrame, SourceRange};
@@ -8,17 +7,13 @@ use vox_model::{AnalysisFrames, Cents, ExpressionTag, SourceFrame, SourceRange};
 use crate::expression::decompose;
 use crate::loudness::{classify, frame_loudness_db};
 use crate::onset::onset_strength;
+use crate::progress::{OverallProgress, StageProgress};
 use crate::segment::{FrameRange, segment_notes};
 use crate::tuning::estimate_tuning_offset;
-use crate::{AnalysisProgress, F0Estimator};
+use crate::{AnalysisProgress, F0Estimator, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE};
 
 /// 解析の手法の版。 解析の結果が変わる変更をするたびに 1 増やす。
 pub const METHOD_VERSION: u32 = 1;
-
-/// `analyze_vocal` が受け付けるサンプルレートの下限 (Hz)。 `F0Estimator` と同じ。
-const MIN_SAMPLE_RATE: u32 = 8000;
-/// `analyze_vocal` が受け付けるサンプルレートの上限 (Hz)。 `F0Estimator` と同じ。
-const MAX_SAMPLE_RATE: u32 = 384_000;
 
 /// 進捗の重み: F0 推定は 0.0 以上 `F0_END` 以下。
 const F0_END: f64 = 0.80;
@@ -56,43 +51,6 @@ pub struct VocalAnalysisOutput {
     pub frames: AnalysisFrames,
     /// 音符の列。
     pub notes: Vec<AnalyzedNote>,
-}
-
-/// 進捗を全体の割合に集める口。 報告は 0.0 以上 1.0 以下に収め、減らさない。
-struct OverallProgress<'a> {
-    inner: &'a dyn AnalysisProgress,
-    last: Cell<f64>,
-}
-
-impl OverallProgress<'_> {
-    fn report(&self, fraction: f64) {
-        // NaN は直前の値の報告になる (`max` は NaN を無視するので、`last` は NaN にならない)。
-        let fraction = fraction.clamp(0.0, 1.0).max(self.last.get());
-        self.last.set(fraction);
-        self.inner.report(fraction);
-    }
-
-    fn is_cancelled(&self) -> bool {
-        self.inner.is_cancelled()
-    }
-}
-
-/// 全体の割合の `start` 以上 `end` 以下に、段の中の割合 (0.0 以上 1.0 以下) を写して報告する口。
-struct StageProgress<'a> {
-    overall: &'a OverallProgress<'a>,
-    start: f64,
-    end: f64,
-}
-
-impl AnalysisProgress for StageProgress<'_> {
-    fn report(&self, fraction: f64) {
-        self.overall
-            .report(self.start + (self.end - self.start) * fraction.clamp(0.0, 1.0));
-    }
-
-    fn is_cancelled(&self) -> bool {
-        self.overall.is_cancelled()
-    }
 }
 
 /// モノラルの PCM (32-bit float) を解析して、解析のフレームの値と音符を返す。
@@ -146,10 +104,7 @@ fn analyze_with_tuning(
         (MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&sample_rate),
         "sample_rate は 8000 Hz 以上 384000 Hz 以下にしてください"
     );
-    let overall = OverallProgress {
-        inner: progress,
-        last: Cell::new(0.0),
-    };
+    let overall = OverallProgress::new(progress);
     overall.report(0.0);
     if overall.is_cancelled() {
         return None;
@@ -312,6 +267,7 @@ mod tests {
     use super::*;
     use crate::F0Frame;
     use crate::F0Track;
+    use crate::progress::test_support::NoProgress;
     use vox_model::{FrameClass, FrameCount, SourceFrame};
 
     fn note(center: f64) -> AnalyzedNote {
@@ -382,16 +338,6 @@ mod tests {
             _progress: &dyn AnalysisProgress,
         ) -> Option<F0Track> {
             Some(F0Track::new(FrameCount(HOP as u64), self.frames.clone()))
-        }
-    }
-
-    struct NoProgress;
-
-    impl AnalysisProgress for NoProgress {
-        fn report(&self, _fraction: f64) {}
-
-        fn is_cancelled(&self) -> bool {
-            false
         }
     }
 

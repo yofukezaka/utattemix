@@ -4,17 +4,13 @@ mod candidates;
 mod low_pitch;
 mod viterbi;
 
-use crate::{AnalysisProgress, F0Estimator, F0Frame, F0Track};
+use crate::{AnalysisProgress, F0Estimator, F0Frame, F0Track, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE};
 use rayon::prelude::*;
 use vox_dsp::YinDifference;
 use vox_model::{Cents, FrameCount};
 
 pub(crate) use candidates::{Candidate, cumulative_mean_normalized, frame_candidates};
 
-/// 受け付けるサンプルレートの下限 (Hz)。
-const MIN_SAMPLE_RATE: u32 = 8000;
-/// 受け付けるサンプルレートの上限 (Hz)。
-const MAX_SAMPLE_RATE: u32 = 384_000;
 /// 推定する音高の下限 (Hz)。 最大の遅れ `tau_max` を決める。
 const MIN_FREQUENCY: u32 = 55;
 /// 推定する音高の上限 (Hz)。 最小の遅れ `tau_min` を決める。
