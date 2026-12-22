@@ -12,18 +12,21 @@
 //!
 //! # Pyin の時刻の取り方
 //!
-//! `F0Track` の文書は、フレーム i を元音源時刻 `i × hop` に当たると書く。 しかし `Pyin` の F0 は、
+//! `F0Track` の文書は、フレーム i を元音源時刻 `i × hop` に当たると書く。 `Pyin` の F0 は、
 //! そのフレームが切り出す区間 (`crates/vox-analysis/src/pyin/mod.rs` の `PyinFrameAnalyzer::analyze`) の
-//! 差分関数 `d(τ) = Σ_{j<W} (x[s + j] − x[s + j + τ])²` から求める。 `s = i × hop − フレームの長さ / 2`、
-//! `W = tau_max = ceil(sample_rate / 55)`。 `x[s + j]` と `x[s + j + τ]` の組が周期 τ を支持するので、F0 は
-//! 時刻 `s + j + τ / 2` (j は 0 から W − 1) の音高の平均を表し、その中心は `s + (W + τ) / 2`、幅は W である。
-//! 220 Hz (τ ≈ 218) では中心が `i × hop` より約 6.8 ms 早い。 ビブラートの音を `i × hop` の瞬時の音高と比べると
-//! 中央値で約 8 セントの差が出るのは、この差による。 そこで、Pyin の F0 と比べる正解と目標は、この区間の中の
-//! 平均の音高にする (`expected_pyin_cents`)。
+//! 差分関数 `d(τ) = Σ_{j<W} (x[s + j] − x[s + j + τ])²` から求める。 `s = i × hop − PYIN_LEAD`
+//! (`PYIN_LEAD` は区間の始まりがフレームの時刻より前に出るサンプル数)、`W = tau_max = ceil(sample_rate / 55)`。
+//! `x[s + j]` と `x[s + j + τ]` の組が周期 τ を支持するので、F0 は時刻 `s + j + τ / 2` (j は 0 から W − 1) の
+//! 音高の平均を表し、その中心は `s + (W + τ) / 2`、幅は W である。
+//! 220 Hz (τ ≈ 218) では中心が `i × hop` より約 0.4 ms 早い。 中心のずれは小さいが、F0 は幅 W (約 18 ms) の
+//! 平均になるので、瞬時の音高とは今も差がある (220 Hz のビブラートを `i × hop` の瞬時の音高と比べると、中央値で
+//! 約 0.9 セント)。 そこで、Pyin の F0 と比べる正解と目標は、この区間の中の平均の音高にする
+//! (`expected_pyin_cents`)。
 //!
 //! 一方、レンダラーに渡す `AnalysisFrames` の F0 は、`F0Track` の文書と `pitch_shift_curve` の前提どおり、
 //! サンプル `i × hop` の瞬時の音高にする (フレームの時刻が `i × hop` だと仮定した変化量を、同じ時刻の音に
-//! 掛けるため。 Pyin のずれた時刻の値を渡すと、倍率 0 の揺れの除去に Pyin のずれの分の揺れが残る)。
+//! 掛けるため。 `Pyin` の値は区間の平均で、中心の時刻も音高によって少しずれるので、それを渡すと、倍率 0 の
+//! 揺れの除去にその差の分の揺れが残る)。
 
 use std::collections::BTreeSet;
 use std::f64::consts::PI;
@@ -61,6 +64,8 @@ const ENVELOPE_STEP: usize = 480;
 const ENVELOPE_LIMIT_HZ: f64 = 5_000.0;
 /// `Pyin` の積分の長さ `W = ceil(sample_rate / 55)`。
 const PYIN_WINDOW: f64 = 873.0;
+/// `Pyin` が切り出す区間の始まりが、フレームの時刻 `i × hop` より前に出るサンプル数 (48000 Hz)。
+const PYIN_LEAD: f64 = 563.0;
 const SHIFTS: [f64; 8] = [-400.0, -200.0, -100.0, -50.0, 50.0, 100.0, 200.0, 400.0];
 
 fn cents_of(hz: f64) -> f64 {
@@ -375,11 +380,11 @@ fn measure_f0(samples: &[f32]) -> Vec<Option<f64>> {
 }
 
 /// 解析のフレーム `frame` の `Pyin` の F0 が表す音高。 `pitch` (時刻 → セント) を、`Pyin` が F0 に使う区間
-/// (幅 W、中心 `i × hop − フレームの長さ / 2 + (W + τ) / 2`) で平均した値。 モジュールの文書を参照。
+/// (幅 W、中心 `i × hop − PYIN_LEAD + (W + τ) / 2`) で平均した値。 モジュールの文書を参照。
 fn expected_pyin_cents(pitch: &dyn Fn(f64) -> f64, frame: usize) -> f64 {
     let at = (frame * HOP) as f64;
     let period = f64::from(RATE) / hz_of(pitch(at));
-    let center = at - PYIN_WINDOW + (PYIN_WINDOW + period) / 2.0;
+    let center = at - PYIN_LEAD + (PYIN_WINDOW + period) / 2.0;
     let steps = 36;
     (0..steps)
         .map(|step| pitch(center + PYIN_WINDOW * ((step as f64 + 0.5) / f64::from(steps) - 0.5)))
