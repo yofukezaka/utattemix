@@ -83,7 +83,7 @@ rustflags = ["-C", "target-feature=+crt-static"]
 ### 文書
 
 - ADR 0052 (design doc の `### 文書と ADR`) を、`docs/adr/README.md` のテンプレートに従って書く。 f155 と f156 が決める部分は、それぞれの feature が書き足す。 Microsoft の C ランタイムについて、次を書く
-  - 配布する人への条件と、その出典
+  - 配布する人への条件と、その出典。 確かめた条項の製品と版 (Visual Studio の製品と年の版、Windows SDK の版)、GitHub の実行環境で使われる版、確かめた日を含める
   - 条件の満たし方。 守る条件と MIT の対象外であることは f151 が一覧に載せ、f155 が ZIP に入れる。 自分の著作権の表示は、f154 のプロパティ、f151 の画面、f155 の ZIP の `LICENSE.txt` で示す。 まだないファイルへはリンクしない
   - 同意のボタンを付けず、使う人に補償を求めないこと
   - 公開する人が、Microsoft への補償を負うこと。 補償の条項は、Windows SDK、Visual Studio 2022 の Enterprise / Professional、Visual Studio 2026 にあり、Visual Studio 2022 の Community にはない
