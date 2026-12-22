@@ -6,6 +6,8 @@
 
 use std::f64::consts::FRAC_PI_2;
 
+use crate::random::splitmix;
+
 /// つなぎの前の音を絞る重み。 `k` はつなぎの中の位置 (0 以上 `joint` 未満)。
 fn fade_out(k: usize, joint: usize) -> f64 {
     ((k + 1) as f64 / (joint + 1) as f64 * FRAC_PI_2).cos()
@@ -14,14 +16,6 @@ fn fade_out(k: usize, joint: usize) -> f64 {
 /// つなぎの後ろの音を出す重み。 `fade_out` と二乗の和が 1 になる。
 fn fade_in(k: usize, joint: usize) -> f64 {
     ((k + 1) as f64 / (joint + 1) as f64 * FRAC_PI_2).sin()
-}
-
-/// SplitMix64 の 1 歩。
-fn splitmix(state: u64) -> u64 {
-    let mut z = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
 }
 
 /// 間を削る。
