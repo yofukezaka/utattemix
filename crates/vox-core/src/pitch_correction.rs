@@ -139,7 +139,8 @@ fn with_record(
     Some(base.with_auto_pitch(record))
 }
 
-/// トラック `track` の有効なキー (`TrackKey::effective`)。 トラックがなければ曲のキー。
+/// トラック `track` の有効なキー (`TrackKey::effective`)。 呼び出し元は、ドキュメントにあるトラックだけを渡す
+/// (トラックがなければ曲のキー)。
 fn effective_key(doc: &Document, track: TrackId) -> Option<MusicalKey> {
     let song_key = doc.key();
     doc.tracks()

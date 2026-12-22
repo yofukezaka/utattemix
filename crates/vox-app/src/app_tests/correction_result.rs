@@ -1,5 +1,6 @@
 //! 補正の結果の表示の画面のテスト。 f072 の検証項目 C1 (元の位置の線をやめた) と K1〜K5 (半音に合った音符のチェック)
-//! (feature doc `docs/superpowers/specs/2026-12-15-f072-correction-result-display.md`)。
+//! (feature doc `docs/superpowers/specs/2026-12-15-f072-correction-result-display.md`)。 チェックがトラックのキーに
+//! 従うことは、f129 の検証項目 A5。
 //!
 //! 期待値は feature doc と実装計画の literal。 共通の場面は `app_tests/vocal_editor.rs` と同じ (48000 Hz、拡大率 100 px/秒、
 //! 縦軸 19 px/半音、縦の表示位置 880 px)。 1 px = 480 サンプル。 位置は右の領域の左上から測った px で書く。
