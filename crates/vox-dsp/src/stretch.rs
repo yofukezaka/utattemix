@@ -128,6 +128,7 @@ pub fn psola_stretch(input: &StretchInput) -> StretchOutput {
                 synthesis as usize,
                 &mut accumulated,
                 &mut window_sum,
+                1.0,
             );
         }
     }

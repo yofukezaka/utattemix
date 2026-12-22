@@ -97,6 +97,7 @@ pub fn psola_shift_with_span(
             placed,
             &mut accumulated,
             &mut window_sum,
+            1.0,
         );
     }
     for (index, slot) in out.iter_mut().enumerate() {
@@ -341,7 +342,32 @@ pub(crate) fn window_widths(marks: &[usize], index: usize) -> (usize, usize) {
     }
 }
 
+/// 下げるときの倍率の上乗せ (dB)。 下げる量が `DOWNSHIFT_FULL_CENTS` 以上のときの値。
+const DOWNSHIFT_EXTRA_DB: f64 = 1.0;
+/// 上乗せが全量になる、下げる量 (セント)。 これより浅いときは、下げる量に比例して上乗せを減らす。
+const DOWNSHIFT_FULL_CENTS: f64 = 300.0;
+
+/// 下げるときの倍率。 [`overlap_add`] の `gain` に渡す。
+///
+/// 比 `ratio` が 1 以上なら 1。 1 未満なら `1 / √ratio × 10^(x / 20)`、`x = 1.0 dB × min(下げる量 / 300 セント, 1)`、
+/// 下げる量は `−1200 × log2(ratio)` (セント)。 比は `[0.5, 2.0]` に収めてから使い、有限の正の数でない比は 1 とみなす。
+#[allow(dead_code)] // この関数を呼ぶ側は、後の変更で足す
+pub(crate) fn downshift_gain(ratio: f64) -> f64 {
+    if !ratio.is_finite() || ratio <= 0.0 {
+        return 1.0;
+    }
+    let ratio = ratio.clamp(MIN_RATIO, MAX_RATIO);
+    if ratio >= 1.0 {
+        return 1.0;
+    }
+    let down_cents = -1200.0 * ratio.log2();
+    let extra_db = DOWNSHIFT_EXTRA_DB * (down_cents / DOWNSHIFT_FULL_CENTS).min(1.0);
+    10f64.powf(extra_db / 20.0) / ratio.sqrt()
+}
+
 /// 分析のマーク `index` の切り出しを、中心を `synthesis` に合わせて `accumulated` に足し、窓の値を `window_sum` に足す。
+///
+/// `accumulated` に足す値にだけ `gain` を掛ける。 `window_sum` には掛けない。
 pub(crate) fn overlap_add(
     signal: &[f32],
     marks: &[usize],
@@ -349,6 +375,7 @@ pub(crate) fn overlap_add(
     synthesis: usize,
     accumulated: &mut [f64],
     window_sum: &mut [f64],
+    gain: f64,
 ) {
     let center = marks[index];
     let (left, right) = window_widths(marks, index);
@@ -368,7 +395,7 @@ pub(crate) fn overlap_add(
         if target >= accumulated.len() {
             continue;
         }
-        accumulated[target] += weight * f64::from(sample);
+        accumulated[target] += gain * weight * f64::from(sample);
         window_sum[target] += weight;
     }
 }
@@ -941,6 +968,72 @@ mod tests {
         assert_eq!(plan[0], 0.0);
         for (step, correction) in plan.iter().enumerate().skip(1) {
             assert_eq!(*correction, 5.0, "step {step}: {plan:?}");
+        }
+    }
+
+    #[test]
+    fn downshift_gain_is_one_at_and_above_ratio_one() {
+        for ratio in [1.0, 1.0001, 2.0] {
+            assert_eq!(downshift_gain(ratio), 1.0, "ratio {ratio}");
+        }
+    }
+
+    #[test]
+    fn downshift_gain_matches_the_formula() {
+        // 比 0.5 (−1200 セント): x = 1 dB。 √2 × 10^(1/20)
+        assert!((downshift_gain(0.5) - 1.586_773_715_306_733_4).abs() < 1e-12);
+        // −300 セント: x = 1 dB。 2^(300/2400) × 10^(1/20)
+        let at_300 = downshift_gain(2f64.powf(-300.0 / 1200.0));
+        assert!((at_300 - 1.223_569_800_609_411_1).abs() < 1e-12, "{at_300}");
+        // −150 セント: x = 0.5 dB。 2^(150/2400) × 10^(0.5/20)
+        let at_150 = downshift_gain(2f64.powf(-150.0 / 1200.0));
+        assert!((at_150 - 1.106_150_894_141_215_7).abs() < 1e-12, "{at_150}");
+    }
+
+    #[test]
+    fn downshift_gain_is_continuous_around_one() {
+        let gain = downshift_gain(1.0 - 1e-9);
+        assert!((gain - 1.0).abs() < 1e-6, "{gain}");
+        assert!(gain > 1.0, "{gain}");
+    }
+
+    #[test]
+    fn invalid_ratios_get_no_gain() {
+        for bad in [f64::NAN, 0.0, -1.0, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(downshift_gain(bad), 1.0, "ratio {bad}");
+        }
+    }
+
+    #[test]
+    fn downshift_gain_clamps_the_ratio_to_half() {
+        assert_eq!(downshift_gain(0.1), downshift_gain(0.5));
+        assert!(downshift_gain(0.1) > 1.5, "{}", downshift_gain(0.1));
+    }
+
+    #[test]
+    fn overlap_add_scales_the_signal_but_not_the_window_sum() {
+        let signal = noise(15, 0.5, 2000);
+        let marks = uniform_marks(480, 4);
+        let add = |gain: f64| {
+            let mut accumulated = vec![0.0_f64; 2000];
+            let mut window_sum = vec![0.0_f64; 2000];
+            overlap_add(
+                &signal,
+                &marks,
+                1,
+                600,
+                &mut accumulated,
+                &mut window_sum,
+                gain,
+            );
+            (accumulated, window_sum)
+        };
+        let (plain, plain_sum) = add(1.0);
+        let (scaled, scaled_sum) = add(1.5);
+        assert!(plain.iter().any(|x| x.abs() > 0.01));
+        assert_eq!(plain_sum, scaled_sum);
+        for (index, (a, b)) in plain.iter().zip(&scaled).enumerate() {
+            assert!((b - 1.5 * a).abs() < 1e-15, "[{index}] {b} != 1.5 * {a}");
         }
     }
 
