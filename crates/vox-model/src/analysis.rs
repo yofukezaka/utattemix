@@ -1655,6 +1655,210 @@ mod tests {
         assert_ne!(bits_hash(&one), bits_hash(&two));
     }
 
+    /// 区間ごとの (元音源時刻, 相対値) の列から作るカーブ。 音符 1 の `src` に収める。
+    fn curve_of(spans: &[&[(u64, f64)]]) -> CurveOverride {
+        let spans: Vec<CurveSpan> = spans
+            .iter()
+            .map(|points| {
+                let span = CurveSpan::new(
+                    points
+                        .iter()
+                        .map(|&(frame, cents)| (SourceFrame(frame), Cents(cents)))
+                        .collect(),
+                );
+                assert!(span.is_some());
+                span.unwrap()
+            })
+            .collect();
+        let curve = CurveOverride::new(spans, note1().src);
+        assert!(curve.is_some());
+        curve.unwrap()
+    }
+
+    /// `Option` の項目がすべて `Some` の音符 1。 カーブは 2 区間。
+    fn note_with_every_option() -> Note {
+        Note {
+            center: Layered {
+                base: Cents(6900.0),
+                auto: Some(Cents(6950.0)),
+                manual: Some(Cents(7000.0)),
+            },
+            modulation_scale: Layered {
+                base: 1.0,
+                auto: Some(1.25),
+                manual: Some(1.5),
+            },
+            drift_scale: Layered {
+                base: 1.0,
+                auto: Some(0.75),
+                manual: Some(0.5),
+            },
+            gain_db: Layered {
+                base: 0.0,
+                auto: Some(-1.0),
+                manual: Some(-2.0),
+            },
+            timing: TimingLayers {
+                manual: Some(OutputSpan {
+                    start: TrackFrame(4900),
+                    len: FrameCount(4700),
+                }),
+                ..note1().timing
+            },
+            curve_override: Some(curve_of(&[
+                &[(5000, 0.0), (6000, -40.0)],
+                &[(7000, 10.0), (8000, 20.0)],
+            ])),
+            ..note1()
+        }
+    }
+
+    /// 項目名と、その 1 項目だけを変える関数の組。
+    type FieldChange = (&'static str, fn(&mut Note));
+
+    /// `changes` の関数はそれぞれ `base_note` の 1 項目だけを変える。 どの項目も `same_bits` と `hash_bits` が見ることと、
+    /// 別に作った同じ中身どうしは一致することを確かめる。
+    fn assert_every_change_is_seen(base_note: fn() -> Note, changes: &[FieldChange]) {
+        let base = single_phrase(base_note());
+        let same = single_phrase(base_note());
+        assert!(base.same_bits(&same));
+        assert!(same.same_bits(&base));
+        assert_eq!(bits_hash(&base), bits_hash(&same));
+        for &(field, change) in changes {
+            let mut note = base_note();
+            change(&mut note);
+            let changed = single_phrase(note);
+            assert!(!base.same_bits(&changed), "{field}");
+            assert!(!changed.same_bits(&base), "{field}");
+            assert_ne!(bits_hash(&base), bits_hash(&changed), "{field}");
+        }
+    }
+
+    #[test]
+    fn same_bits_and_hash_bits_see_every_note_field() {
+        // `Option` がすべて `None` の音符 1 を基にする。 `Some` にする値は `base` と同じにして、有無の違いだけにする。
+        let from_none: [FieldChange; 24] = [
+            ("id", |note| note.id = NoteId(2)),
+            ("src.start", |note| note.src.start = SourceFrame(4801)),
+            ("src.end", |note| note.src.end = SourceFrame(9601)),
+            ("confidence", |note| note.confidence = 0.5),
+            ("tags", |note| {
+                note.tags.insert(ExpressionTag::Scoop);
+            }),
+            ("muted", |note| note.muted = true),
+            ("curve_override", |note| {
+                note.curve_override = Some(sample_curve())
+            }),
+            ("boundaries_edited", |note| note.boundaries_edited = true),
+            ("pitch_correction_held", |note| {
+                note.pitch_correction_held = true
+            }),
+            ("center.base", |note| note.center.base = Cents(6901.0)),
+            ("center.auto", |note| {
+                note.center.auto = Some(note.center.base)
+            }),
+            ("center.manual", |note| {
+                note.center.manual = Some(note.center.base)
+            }),
+            ("modulation_scale.base", |note| {
+                note.modulation_scale.base = 2.0
+            }),
+            ("modulation_scale.auto", |note| {
+                note.modulation_scale.auto = Some(note.modulation_scale.base)
+            }),
+            ("modulation_scale.manual", |note| {
+                note.modulation_scale.manual = Some(note.modulation_scale.base)
+            }),
+            ("drift_scale.base", |note| note.drift_scale.base = 2.0),
+            ("drift_scale.auto", |note| {
+                note.drift_scale.auto = Some(note.drift_scale.base)
+            }),
+            ("drift_scale.manual", |note| {
+                note.drift_scale.manual = Some(note.drift_scale.base)
+            }),
+            ("gain_db.base", |note| note.gain_db.base = 1.0),
+            ("gain_db.auto", |note| {
+                note.gain_db.auto = Some(note.gain_db.base)
+            }),
+            ("gain_db.manual", |note| {
+                note.gain_db.manual = Some(note.gain_db.base)
+            }),
+            ("timing.base.start", |note| {
+                note.timing.base.start = TrackFrame(4801)
+            }),
+            ("timing.base.len", |note| {
+                note.timing.base.len = FrameCount(4801)
+            }),
+            ("timing.manual", |note| {
+                note.timing.manual = Some(note.timing.base)
+            }),
+        ];
+        assert_every_change_is_seen(note1, &from_none);
+
+        // `Option` がすべて `Some` の音符を基にする。 `Some` どうしの値の違いを見る。
+        let from_some: [FieldChange; 14] = [
+            ("center.auto", |note| note.center.auto = Some(Cents(6951.0))),
+            ("center.manual", |note| {
+                note.center.manual = Some(Cents(7001.0))
+            }),
+            ("modulation_scale.auto", |note| {
+                note.modulation_scale.auto = Some(1.3)
+            }),
+            ("modulation_scale.manual", |note| {
+                note.modulation_scale.manual = Some(1.6)
+            }),
+            ("drift_scale.auto", |note| note.drift_scale.auto = Some(0.8)),
+            ("drift_scale.manual", |note| {
+                note.drift_scale.manual = Some(0.6)
+            }),
+            ("gain_db.auto", |note| note.gain_db.auto = Some(-1.5)),
+            ("gain_db.manual", |note| note.gain_db.manual = Some(-2.5)),
+            ("timing.manual.start", |note| {
+                note.timing.manual = Some(OutputSpan {
+                    start: TrackFrame(4901),
+                    len: FrameCount(4700),
+                })
+            }),
+            ("timing.manual.len", |note| {
+                note.timing.manual = Some(OutputSpan {
+                    start: TrackFrame(4900),
+                    len: FrameCount(4701),
+                })
+            }),
+            ("curve_override の点の時刻", |note| {
+                note.curve_override = Some(curve_of(&[
+                    &[(5000, 0.0), (6001, -40.0)],
+                    &[(7000, 10.0), (8000, 20.0)],
+                ]))
+            }),
+            ("curve_override の点の相対値", |note| {
+                note.curve_override = Some(curve_of(&[
+                    &[(5000, 0.0), (6000, -41.0)],
+                    &[(7000, 10.0), (8000, 20.0)],
+                ]))
+            }),
+            ("curve_override の区間の点の数", |note| {
+                note.curve_override = Some(curve_of(&[
+                    &[(5000, 0.0), (6000, -40.0), (6500, -20.0)],
+                    &[(7000, 10.0), (8000, 20.0)],
+                ]))
+            }),
+            ("curve_override の区間の数", |note| {
+                note.curve_override = Some(curve_of(&[&[(5000, 0.0), (6000, -40.0)]]))
+            }),
+        ];
+        assert_every_change_is_seen(note_with_every_option, &from_some);
+
+        // 音符の数 (1 と 2)
+        let one = single_phrase(note1());
+        let two = Phrase::new(vec![note1(), note2()]);
+        assert!(two.is_some());
+        let two = two.unwrap();
+        assert!(!one.same_bits(&two));
+        assert!(!two.same_bits(&one));
+        assert_ne!(bits_hash(&one), bits_hash(&two));
+    }
+
     #[test]
     fn same_bits_treats_negative_zero_as_different() {
         let positive = single_phrase(Note {

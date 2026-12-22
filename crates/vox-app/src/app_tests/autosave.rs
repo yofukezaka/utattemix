@@ -1728,9 +1728,9 @@ fn a8_start(label: &str, opts: Opts) -> (AutoFixture, PathBuf) {
     (fixture, folder)
 }
 
+/// f094 T1: 開き直しを止めたまま復旧の終わりを待ち、その後に放す。 補助の関数は開き直しの完了まで戻らない
 #[test]
 fn t1_wait_recovered_and_reopen_waits_for_the_stream_reopen_after_recovering() {
-    // f094 T1: 開き直しを止めたまま復旧の終わりを待ち、その後に放す。 補助の関数は開き直しの完了まで戻らない
     let fake = FakeOutput::new(vec![super::audio::speakers()]);
     let (mut fixture, _folder) = a8_start("a-f094-t1", Opts::new().output(&fake));
     assert!(
@@ -1763,6 +1763,58 @@ fn t1_wait_recovered_and_reopen_waits_for_the_stream_reopen_after_recovering() {
         "待ちから戻った時点で下段の位置が落ち着いている",
     );
     releaser.join().unwrap();
+}
+
+/// f105 M2: f094 の T1 と逆向きの境界。 強制の自動保存の書き込みを止めて、開き直しを先に終わらせる。
+/// 開き直しの完了が復旧の終わりより前になるとき、補助の関数は開き直しを待ち続けずに戻る。
+#[test]
+fn t1_wait_recovered_and_reopen_returns_when_the_reopen_finished_before_recovering() {
+    let fake = FakeOutput::new(vec![super::audio::speakers()]);
+    let fs = AutoFs::new();
+    let (mut fixture, _folder) = a8_start("a-f105-m2", Opts::new().output(&fake).fs(&fs));
+    assert!(
+        fixture.has_label(NO_COVER_VOCAL_NOTICE),
+        "起動直後は知らせが出ている"
+    );
+    let write_stop = fixture.guard(fs.stop(AOp::WriteFile, "history.bin.tmp"));
+    fixture.recover();
+    fixture.step_until("開き直しが終わらない", |f| {
+        !f.has_label(NO_COVER_VOCAL_NOTICE)
+    });
+    write_stop.wait_arrived();
+    // 境界: 開き直しの完了が復旧の終わりより前になる
+    assert!(
+        !fixture.has_label(NO_COVER_VOCAL_NOTICE),
+        "開き直しは終わっている"
+    );
+    assert!(
+        fixture.session().autosave_in_flight(),
+        "復旧は終わっていない"
+    );
+    let open_attempts = fake.open_attempts();
+    write_stop.release();
+    fixture.wait_recovered_and_reopen();
+    assert!(
+        !fixture.session().recovery_in_progress(),
+        "待ちから戻った時点で復旧が終わっている"
+    );
+    assert!(
+        !fixture.session().autosave_in_flight(),
+        "待ちから戻った時点で強制の自動保存が終わっている"
+    );
+    assert!(
+        !fixture.has_label(NO_COVER_VOCAL_NOTICE),
+        "待ちから戻った時点で知らせが消えたまま"
+    );
+    assert_eq!(
+        fake.open_attempts(),
+        open_attempts,
+        "待つ間に開き直しが余分に起きない"
+    );
+    assert_layout_settled(
+        &mut fixture,
+        "待ちから戻った時点で下段の位置が落ち着いている",
+    );
 }
 
 #[test]

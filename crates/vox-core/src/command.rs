@@ -1298,6 +1298,11 @@ mod tests {
         assert_eq!(set_offset(0).apply_to(&doc, &reg.registry), None);
         let at_1000 = applied(&set_offset(1000), &doc, &reg);
         assert_eq!(set_offset(1000).apply_to(&at_1000, &reg.registry), None);
+        let at_minus_500 = applied(&set_offset(-500), &doc, &reg);
+        assert_eq!(
+            set_offset(-500).apply_to(&at_minus_500, &reg.registry),
+            None
+        );
     }
 
     #[test]
@@ -1366,6 +1371,31 @@ mod tests {
         assert_eq!(only_track(&at_1000).offset, FrameOffset(1000));
         assert_eq!(note_ids(&at_1000), note_ids(&at_zero));
         assert_eq!(at_1000.auto_pitch(), at_zero.auto_pitch());
+
+        // 補正の記録を持つ解析結果から始める。 音符 1 は補正の値だけを持ち (手の値はない)、再解析で置き換わる
+        let (reg, doc) = vocal_setup("applyrecord");
+        let mut analysis = example_analysis();
+        let mut notes = analysis.phrases[0].notes().to_vec();
+        notes[0].center.auto = Some(Cents(6800.0));
+        let phrase = Phrase::new(notes);
+        assert!(phrase.is_some());
+        analysis.phrases[0] = Arc::new(phrase.unwrap());
+        let with_record = doc.with_track_analysis(T1, Some(analysis));
+        assert!(with_record.is_some());
+        let doc = with_record.unwrap().with_auto_pitch(Some(AutoPitchRecord {
+            key: Some(key_of(0, KeyMode::Major)),
+            reanalyzed: false,
+        }));
+        let with_offset = applied(&set_offset(1000), &doc, &reg);
+        let command = apply_analysis(T1, hash(1), vec![analyzed(5000, 9000)]);
+        let recorded_at_zero = applied(&command, &doc, &reg);
+        let recorded_at_1000 = applied(&command, &with_offset, &reg);
+        let expected = Some(AutoPitchRecord {
+            key: Some(key_of(0, KeyMode::Major)),
+            reanalyzed: true,
+        });
+        assert_eq!(recorded_at_zero.auto_pitch(), expected);
+        assert_eq!(recorded_at_1000.auto_pitch(), expected);
     }
 
     #[test]

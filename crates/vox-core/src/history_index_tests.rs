@@ -1,6 +1,7 @@
 //! `History::push` が同じ中身のフレーズの `Arc` を共有するテスト (feature doc f095 の S1〜S3、S7、S8 と、
 //! 置き換えの有無でドキュメントを作り直すか)。 期待値は literal で、中身が同じか 1 つだけ違うかの両側を確かめる。
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Weak};
 
@@ -336,6 +337,76 @@ fn sharing_off_pushes_the_version_unchanged() {
     assert!(Arc::ptr_eq(history.current(), &version));
     assert!(!Arc::ptr_eq(&phrase_at(history.current(), 0, 0), &p));
     assert_eq!(history.commit_hashes_for_test(), 0);
+}
+
+#[test]
+fn turning_sharing_on_shares_with_phrases_pushed_while_it_was_off() {
+    let p = phrase(1, 6000.0);
+    let mut history = History::new(one_track_version(vec![Arc::clone(&p)]));
+    history.set_sharing(false);
+    let q = phrase(1, 6001.0);
+    history.push(one_track_version(vec![Arc::clone(&q)]));
+    history.set_sharing(true);
+
+    // 偽の間に積んだフレーズと同じ中身は、共有する
+    history.push(one_track_version(vec![phrase(1, 6001.0)]));
+    assert!(Arc::ptr_eq(&phrase_at(history.current(), 0, 0), &q));
+
+    // 境界: 値が 1 つだけ違うフレーズは共有しない
+    let different = phrase(1, 6002.0);
+    history.push(one_track_version(vec![Arc::clone(&different)]));
+    let current = phrase_at(history.current(), 0, 0);
+    assert!(Arc::ptr_eq(&current, &different));
+    assert!(!Arc::ptr_eq(&current, &q));
+}
+
+#[test]
+fn turning_sharing_off_stops_sharing_for_later_versions() {
+    let p = phrase(1, 6000.0);
+    let mut history = History::new(one_track_version(vec![Arc::clone(&p)]));
+    history.push(one_track_version(vec![phrase(1, 6001.0)]));
+    history.push(one_track_version(vec![phrase(1, 6000.0)]));
+    // 前提: 切り替える前はまとめる
+    assert!(Arc::ptr_eq(&phrase_at(history.current(), 0, 0), &p));
+
+    let hashes_before = history.commit_hashes_for_test();
+    history.set_sharing(false);
+    let version = one_track_version(vec![phrase(1, 6000.0)]);
+    history.push(Arc::clone(&version));
+
+    assert!(Arc::ptr_eq(history.current(), &version));
+    assert!(!Arc::ptr_eq(&phrase_at(history.current(), 0, 0), &p));
+    assert_eq!(history.commit_hashes_for_test(), hashes_before);
+}
+
+thread_local! {
+    /// `counting_hash` が呼ばれた回数 (テストのスレッドごと)。
+    static HASH_CALLS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// 呼ばれた回数を数えるハッシュの関数。
+fn counting_hash(phrase: &Phrase) -> u64 {
+    HASH_CALLS.set(HASH_CALLS.get() + 1);
+    phrase.notes()[0].id.0
+}
+
+#[test]
+fn setting_sharing_on_again_does_not_rebuild_the_index() {
+    let mut history = History::new(one_track_version(vec![
+        phrase(1, 6000.0),
+        phrase(2, 6100.0),
+    ]));
+    history.set_hash_for_test(counting_hash);
+    HASH_CALLS.set(0);
+
+    // 真のままなら作り直さない
+    history.set_sharing(true);
+    assert_eq!(HASH_CALLS.get(), 0);
+
+    // 偽から真にすると作り直し、履歴のフレーズ 2 つのハッシュを求める
+    history.set_sharing(false);
+    history.set_sharing(true);
+    assert_eq!(HASH_CALLS.get(), 2);
 }
 
 #[test]

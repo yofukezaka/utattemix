@@ -1873,15 +1873,22 @@ fn bits_of(values: &[f32]) -> Vec<u32> {
 }
 
 /// `.pcm` のバイト列のうち、ヘッダーより後ろのサンプルのビット列。
-/// ヘッダーより後ろの長さが 4 の倍数でないと (半端なバイトが残ると) 失敗する。
-fn pcm_sample_bits(pcm: &[u8]) -> Vec<u32> {
+/// ヘッダーより後ろの長さが 4 の倍数でない (半端なバイトが残る) と `None`。
+fn try_pcm_sample_bits(pcm: &[u8]) -> Option<Vec<u32>> {
     let (chunks, remainder) = pcm[PCM_HEADER_LEN..].as_chunks::<4>();
-    assert!(
-        remainder.is_empty(),
-        "ヘッダーより後ろの長さが 4 の倍数でない (余り {} バイト)",
-        remainder.len()
-    );
-    chunks.iter().map(|c| u32::from_le_bytes(*c)).collect()
+    remainder
+        .is_empty()
+        .then(|| chunks.iter().map(|c| u32::from_le_bytes(*c)).collect())
+}
+
+/// `try_pcm_sample_bits` が `None` なら失敗する。
+fn pcm_sample_bits(pcm: &[u8]) -> Vec<u32> {
+    try_pcm_sample_bits(pcm).unwrap_or_else(|| {
+        panic!(
+            "ヘッダーより後ろの長さが 4 の倍数でない (ヘッダーより後ろは {} バイト)",
+            pcm.len() - PCM_HEADER_LEN
+        )
+    })
 }
 
 /// `.pcm` のヘッダーに書かれたフレーム数 (位置 16 の u64)。
@@ -1891,7 +1898,7 @@ fn pcm_header_frames(pcm: &[u8]) -> u64 {
 }
 
 #[test]
-fn pcm_sample_bits_fails_on_a_partial_sample() {
+fn try_pcm_sample_bits_is_none_on_a_partial_sample() {
     let with_tail = |tail_len: usize| {
         let mut pcm = vec![0u8; PCM_HEADER_LEN];
         pcm.extend_from_slice(&0x3E80_0000u32.to_le_bytes());
@@ -1900,15 +1907,17 @@ fn pcm_sample_bits_fails_on_a_partial_sample() {
         pcm
     };
 
-    // 4 の倍数なら今と同じビット列を返す
-    assert_eq!(pcm_sample_bits(&with_tail(0)), [0x3E80_0000, 0x7F7F_FFFF]);
-    // 余りが 1〜3 バイトなら失敗する
+    // 4 の倍数ならビット列を返す
+    assert_eq!(
+        try_pcm_sample_bits(&with_tail(0)),
+        Some(vec![0x3E80_0000, 0x7F7F_FFFF])
+    );
+    // 余りが 1〜3 バイトなら `None`
     for tail_len in 1..=3 {
-        let pcm = with_tail(tail_len);
-        let result = std::panic::catch_unwind(|| pcm_sample_bits(&pcm));
-        assert!(
-            result.is_err(),
-            "ヘッダーより後ろの余りが {tail_len} バイトなのに失敗しない"
+        assert_eq!(
+            try_pcm_sample_bits(&with_tail(tail_len)),
+            None,
+            "ヘッダーより後ろの余りが {tail_len} バイト"
         );
     }
 }

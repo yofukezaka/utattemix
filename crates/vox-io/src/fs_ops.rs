@@ -524,6 +524,49 @@ mod tests {
         );
     }
 
+    /// `link` を `target` へのジャンクションにする。 作れなければ `false` を返す。
+    /// `mklink` が成功しても、`link` からフォルダに届かなければ (指す先がないなど) `false`。
+    /// 呼び出し側は、作れないときにテストを失敗させる。
+    #[cfg(windows)]
+    fn make_junction(link: &Path, target: &Path) -> bool {
+        std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .is_ok_and(|output| output.status.success())
+            && link.is_dir()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn make_junction_needs_both_the_command_and_a_reachable_folder() {
+        let tmp = TempDir::new("fsops-make-junction");
+        let target = tmp.path().join("target");
+        std::fs::create_dir(&target).unwrap();
+
+        // 指す先のフォルダがある
+        let link = tmp.path().join("link");
+        assert!(make_junction(&link, &target));
+        std::fs::remove_dir(&link).unwrap();
+
+        // `link` の場所にすでにフォルダがある (`mklink` は失敗し、`link.is_dir()` は真)
+        let occupied = tmp.path().join("occupied");
+        std::fs::create_dir(&occupied).unwrap();
+        assert!(!make_junction(&occupied, &target));
+        assert!(occupied.is_dir());
+
+        // 指す先がない (`mklink` は成功し、`link.is_dir()` は偽)
+        let dangling = tmp.path().join("dangling");
+        assert!(!make_junction(&dangling, &tmp.path().join("missing")));
+        assert!(
+            std::fs::symlink_metadata(&dangling).is_ok(),
+            "ジャンクション自体はできている"
+        );
+        assert!(!dangling.is_dir());
+        std::fs::remove_dir(&dangling).unwrap();
+    }
+
     #[cfg(windows)]
     #[test]
     fn inspect_reports_a_reparse_point_as_reparse() {
@@ -531,14 +574,10 @@ mod tests {
         let target = tmp.path().join("target");
         std::fs::create_dir(&target).unwrap();
         let link = tmp.path().join("link");
-        let made = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(&link)
-            .arg(&target)
-            .output()
-            .map(|output| output.status.success())
-            .unwrap_or(false);
-        assert!(made, "ジャンクションを作れない: {link:?} -> {target:?}");
+        assert!(
+            make_junction(&link, &target),
+            "ジャンクションを作れない: {link:?} -> {target:?}"
+        );
         assert_eq!(RealFileOps.inspect(&link).unwrap().kind, EntryKind::Reparse);
         assert_eq!(RealFileOps.inspect(&target).unwrap().kind, EntryKind::Dir);
         // 後始末: ジャンクションだけを消す (ターゲットの中身には触れない)
