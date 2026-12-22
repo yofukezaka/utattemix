@@ -39,9 +39,10 @@ pub struct StretchOutput {
 ///    近い分析のマーク (同じ距離なら前)。 伸ばすときは同じ切り出しが繰り返し選ばれ、縮めるときは飛ばされる。
 ///    次の位置は `τ_{k+1} = τ_k + D_j / ratio(τ_k) × (1 + c_k)` (`D_j` は `j` の前方の間隔)。
 ///    `c_k` は端数の吸収の補正で、今は 0。 窓の左の端が出力の終わりに届くまで置く。
-/// 3. 窓の和が 1e-6 より大きいサンプルは、`max(窓の和, min(1, そのサンプルの比))` で割る。 比が 1 未満のとき、
-///    窓の和の平均は比に当たるので、重ならない切り出しも窓をかけたまま並び、周期が `1 / 比` 倍になる。
-///    窓の和が 1e-6 以下のサンプルは、`source_positions` の位置の元のサンプル (線形補間) を使う。
+/// 3. 出力のサンプルは、`max(窓の和, min(1, そのサンプルの比))` で割る。 比が 1 未満のとき、窓の和の平均は比に
+///    当たるので、重ならない切り出しも窓をかけたまま並び、周期が `1 / 比` 倍になる。 窓の和が 0 の継ぎ目も、
+///    割る数は比なので 0 のままで、絞った両隣と連続する。 割る数が 1e-6 以下のサンプル (比が 1 以上で、
+///    窓の和が 1e-6 以下) は、`source_positions` の位置の元のサンプル (線形補間) を使う。
 ///
 /// `carry_out` は、出力の終わりを越えた軌道の先読み。 終わりを越えて最初の `τ_k` に、元の位置が続く向き
 /// (`s_end = source_positions[out_len − 1] + 1` から 1 サンプルごとに 1 サンプル進む) で最も近い分析のマークを
@@ -128,13 +129,15 @@ pub fn psola_stretch(input: &StretchInput) -> StretchOutput {
     }
 
     for (index, slot) in samples.iter_mut().enumerate() {
-        let sum = window_sum[pad + index];
-        if sum > MIN_WINDOW_SUM {
-            // 比が 1 未満のときは、窓の和が比 (窓の和の平均) を下回らないように割る。 窓が重ならない
-            // 切り出しが、窓の和で 1 点ずつ割られて元の 2 周期へ戻り、音高が変わらなくなるのを防ぐ。
-            // 比が 1 以上のときは、窓の和が 1 以上なので割る数は変わらない
-            let floor = clean_ratio(input.ratios.get(index).copied()).min(1.0);
-            *slot = (accumulated[pad + index] / sum.max(floor)) as f32;
+        // 比が 1 未満のときは、窓の和が比 (窓の和の平均) を下回らないように割る。 窓が重ならない
+        // 切り出しが、窓の和で 1 点ずつ割られて元の 2 周期へ戻り、音高が変わらなくなるのを防ぐ。
+        // 比が 1 以上のときは、窓の和が 1 以上なので割る数は変わらない
+        let floor = clean_ratio(input.ratios.get(index).copied()).min(1.0);
+        let divisor = window_sum[pad + index].max(floor);
+        // 割る数が 1e-6 以下のサンプルだけ、元のサンプルを使う。 比が 1 未満なら、窓の和が 0 でも割る数は比
+        // なので、元のサンプルへ切り替えず、絞った両隣と連続する 0 になる
+        if divisor > MIN_WINDOW_SUM {
+            *slot = (accumulated[pad + index] / divisor) as f32;
         }
     }
     StretchOutput {
@@ -368,6 +371,65 @@ mod tests {
     }
 
     #[test]
+    fn ratios_are_limited_to_half_and_double() {
+        let signal = tone();
+        let marks = tone_marks();
+        let positions = linear_positions(12000, 18000);
+        for (outside, limit) in [(0.3, 0.5), (3.0, 2.0)] {
+            let at_limit = stretch(&signal, &marks, &positions, &vec![limit; 18000], 0.0);
+            let beyond = stretch(&signal, &marks, &positions, &vec![outside; 18000], 0.0);
+            assert_eq!(at_limit.samples.len(), 18000);
+            assert!(
+                same_bits(&beyond.samples, &at_limit.samples),
+                "ratio {outside}"
+            );
+            // 境界の内側の値は丸められない
+            let inside = limit * if limit < 1.0 { 1.2 } else { 0.9 };
+            let moved = stretch(&signal, &marks, &positions, &vec![inside; 18000], 0.0);
+            assert!(
+                !same_bits(&moved.samples, &at_limit.samples),
+                "ratio {inside}"
+            );
+        }
+    }
+
+    /// 山を中心にした (cos 位相の) 200 Hz、倍音 10 個。 周期 240 のマークが山に当たる。
+    fn peak_tone() -> Vec<f32> {
+        (0..16800)
+            .map(|i| {
+                let phase = 2.0 * std::f64::consts::PI * 200.0 * i as f64 / 48000.0;
+                (1..=10)
+                    .map(|k| 0.3 / k as f64 * (k as f64 * phase).cos())
+                    .sum::<f64>() as f32
+            })
+            .collect()
+    }
+
+    fn largest_second_difference(samples: &[f32]) -> f32 {
+        samples
+            .windows(3)
+            .fold(0.0_f32, |m, w| m.max((w[2] - 2.0 * w[1] + w[0]).abs()))
+    }
+
+    #[test]
+    fn ratio_one_half_has_no_spike_at_the_seams() {
+        // 比 0.5 で間隔が一定のマークは、隣の窓がちょうど接する点で窓の和が 0 になる。
+        // そこで元のサンプルへ切り替えると、絞った両隣の間に 1 点だけ突出する
+        let signal = peak_tone();
+        let marks = tone_marks();
+        let positions: Vec<f64> = (0..12000).map(|i| 2400.0 + i as f64).collect();
+        let output = stretch(&signal, &marks, &positions, &vec![0.5; 12000], 0.0);
+        assert_eq!(output.samples.len(), 12000);
+        let original = largest_second_difference(&signal[2400..14400]);
+        let stretched = largest_second_difference(&output.samples);
+        assert!(original > 0.005, "original {original}");
+        assert!(
+            stretched <= original * 1.1,
+            "second difference {stretched} > {original} x 1.1"
+        );
+    }
+
+    #[test]
     fn invalid_ratios_are_one() {
         let signal = tone();
         let marks = tone_marks();
@@ -391,7 +453,7 @@ mod tests {
         // 値がそのまま位置になる信号: 線形補間の期待値は位置そのもの
         let ramp: Vec<f32> = (0..5000).map(|i| i as f32).collect();
         let positions: Vec<f64> = (0..1000).map(|i| 100.0 + i as f64 * 0.5).collect();
-        let unusable: [&[usize]; 3] = [&[], &[1000], &[500, 500, 600]];
+        let unusable: [&[usize]; 4] = [&[], &[1000], &[500, 500, 600], &[100, 200, 5000]];
         for marks in unusable {
             let output = stretch(&ramp, marks, &positions, &[], 0.0);
             assert_eq!(output.samples.len(), 1000);
@@ -440,6 +502,15 @@ mod tests {
         assert_eq!(first.samples.len(), 17000);
         assert!(same_bits(&first.samples, &second.samples));
         assert_eq!(first.carry_out.to_bits(), second.carry_out.to_bits());
+        assert!(!first.cycle_ratios.is_empty());
+        assert_eq!(first.cycle_ratios.len(), second.cycle_ratios.len());
+        assert!(
+            first
+                .cycle_ratios
+                .iter()
+                .zip(&second.cycle_ratios)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
     }
 
     #[test]
