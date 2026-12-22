@@ -44,7 +44,8 @@ pub struct TimePlanInput<'a> {
     /// 音源のサンプルレート (Hz)。
     pub sample_rate: u32,
     /// 時間を変えるレンダリングの数値。 計画は `joint_ms` だけを読む (音符の直後の部分と短い間の長さ)。
-    /// `repeat_min_ms` と `repeat_max_ms` は、間を作るレンダリングが使う。
+    /// `repeat_min_ms` と `repeat_max_ms` は、間を作るレンダリングが使う。 `joint_ms` が時間マップの
+    /// `TimeMapParams::joint_ms` より大きいときも、要素の終わりは間の伸び縮みする所の始まりで止める。
     pub params: &'a TimeRenderParams,
 }
 
@@ -424,8 +425,10 @@ impl<'a> Planner<'a> {
                 // 後ろの間がなければ音符の終わり。 短い間なら、間の全体
                 next_start
             } else {
-                // 音符の直後の部分は必ず含める
-                stopped_end.max(last.end.saturating_add(self.joint))
+                // 音符の直後の部分は必ず含める。 ただし、時間マップのつなぎより長いときも、間の伸び縮みする所の
+                // 始まりより後ろへは進めない (間の区分の途中で切れないように)
+                let after_note = last.end.saturating_add(self.joint);
+                stopped_end.max(after_note.min(self.gap_resize_start_after(last.end)))
             }
             .min(self.total);
             if start >= end {
@@ -1054,6 +1057,49 @@ mod tests {
             }
             assert_matches_time_map(&plan, &time_map);
         }
+    }
+
+    #[test]
+    fn a_larger_render_joint_does_not_cut_a_resizing_gap_in_the_middle() {
+        // レンダラー側のつなぎ (10 ms = 480) を時間マップのつなぎ (5 ms = 240) より大きくしても、要素の終わりは
+        // 間の伸び縮みする所の始まり (108240) で止まり、間の区分の途中で切れない
+        let phrases = vec![
+            phrase_of(vec![timed_note(
+                1,
+                96_000,
+                108_000,
+                Some((96_000, 9_600)),
+                false,
+            )]),
+            phrase_of(vec![timed_note(2, 114_000, 126_000, None, false)]),
+        ];
+        let frames = voice_frames([400..450, 475..525]);
+        let time_map = resolved(&phrases, Some(&frames), TRACK_LEN);
+        let params = TimeRenderParams {
+            joint_ms: 10,
+            ..TimeRenderParams::default()
+        };
+        let plan = plan_time_segments(&TimePlanInput {
+            phrases: &phrases,
+            time_map: &time_map,
+            frames: Some(&frames),
+            source_frames: FrameCount(TRACK_LEN),
+            sample_rate: RATE,
+            params: &params,
+        });
+        assert_tiles_output(&plan, TRACK_LEN);
+        let render = &plan[1];
+        assert!(
+            matches!(render.kind, TimePlannedKind::TimeRender { .. }),
+            "{plan:?}"
+        );
+        assert_eq!(render.source, range_of(95_040, 108_240), "{plan:?}");
+        assert!(
+            matches!(plan[2].kind, TimePlannedKind::Gap { .. }),
+            "{plan:?}"
+        );
+        assert_eq!(plan[2].source.start.0, 108_240, "{plan:?}");
+        assert_matches_time_map(&plan, &time_map);
     }
 
     #[test]

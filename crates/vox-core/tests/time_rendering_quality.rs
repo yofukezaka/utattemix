@@ -452,7 +452,7 @@ fn largest_cycle_deviation(samples: &[f32], start: usize, end: usize, out_period
 #[test]
 fn stretched_notes_meet_the_f112_limits() {
     let scene = scene(&one_long_note());
-    // 母音の中 (端の 5 ms を除く) の、元の信号の 2 階差の最大
+    // 母音の中 (端の 30 ms (FADE) を除く) の、元の信号の 2 階差の最大
     let original =
         largest_second_difference(&scene.voice.left[VOWEL_START + FADE..VOWEL_END - FADE]);
     let case = |label: &str, out_len, shift, fits| Stretch {

@@ -160,7 +160,7 @@
 | 時間を変える計画の要素 | `TimePlannedSegment` | 出力の位置 (`output`、`OutputSpan`)、対応する元音源時刻の範囲 (`source`)、種類 (`kind`、`TimePlannedKind`) を持つ。 種類は、ずれつきの音源の参照 (`Source`)、今の `psola-1` の経路 (`Render { phrase, target }`。 書き出す範囲は `source`、目標のカーブを求める範囲は `target`)、時間を変えるレンダリング (`TimeRender { phrases, targets }`)、間の縮める・延ばす区分 1 つ (`Gap { region, material }`) |
 | 時間を変えるレンダラー | `TimeVoiceRenderer` | 時間マップのとおりに伸縮・移動しながらフレーズの音を作る手法の境界 (vox-render のトレイト)。 `method()` と `render(&TimeRenderInput) -> TimeRenderedSegment`。 出力の長さが元の範囲と違うので、`VoiceRenderer` とは別にする |
 | 時間を変える PSOLA のレンダラー | `PsolaTimeRenderer` | `TimeVoiceRenderer` の実装 (vox-render)。 手法の名前と版は `"psola-time-1"`。 音高の変化量が 0 で伸縮もない部分は元のサンプルをずらして写し、音高を変える所と伸縮する所だけを `psola_stretch` で作り直す。 周期の端数は持ち越して、つなぎの長さの線形のクロスフェードで時間マップの位置へ戻す |
-| 時間を変えるレンダリングの入力と結果 | `TimeRenderInput`、`TimeRenderedSegment` | `TimeVoiceRenderer::render` の入力 (音源、フレーズ、フレーズごとの目標の範囲、時間マップ、出力の位置、解析のフレームの値、ピッチマーク、`TimeRenderParams`) と結果 (出力の位置とインターリーブのサンプル) |
+| 時間を変えるレンダリングの入力と結果 | `TimeRenderInput`、`TimeRenderedSegment` | `TimeVoiceRenderer::render` の入力 (音源、フレーズ、フレーズごとの目標の範囲、時間マップ、出力の位置、出力に対応する元音源時刻の範囲 `range`、解析のフレームの値、ピッチマーク、`TimeRenderParams`) と結果 (出力の位置とインターリーブのサンプル) |
 | 間のレンダリング | `render_gap`、`GapRenderInput`、`GAP_METHOD` | 時間マップの「縮める」「延ばす」の区分の音を、`gap_shrink`・`gap_extend` で作る vox-render の関数と入力。 手法の名前と版は `GAP_METHOD` = `"gap-1"` |
 | 時間を変えるレンダリングのキー | `TimeRenderKey` | `PsolaTimeRenderer` の結果の識別子 (vox-render)。 今の `RenderKey` の内容に、要素の範囲・フレーズごとの目標の範囲・出力の長さ・出力に効く数値と、時間マップのうち要素の出力に効く部分 (区分と音符の位置を範囲の始まりからの相対で表したもの) を加える。 `timing.manual` の有無は入れない |
 | 間のレンダリングのキー | `GapKey` | `render_gap` の結果の識別子 (vox-render)。 音源、区分の元の範囲、広げた後の素材の範囲、出力の長さ、出力に効く数値、サンプルレート、手法の名前と版 |
@@ -265,7 +265,7 @@
 | フレームの同じ中身 | `TrackInput::same_content_at` | 出力時刻のフレームを覆う要素が、新旧で同じ中身か (`PlaybackSegment::same_content`)。 両方とも覆わなければ真、片方だけが覆えば偽。 同じなら、切り替えの間も新しいサンプルをそのまま出す |
 | ミキサー | `Mixer` | トラックの出力を足し合わせる処理。 UI のタブの `MixerTab` とは別のもの |
 | レンダリングキャッシュ | `RenderCache` | レンダリング結果 (`RenderedSegment`) をメモリに置く、容量上限つきの LRU (vox-render)。 上限は 256 MiB (`DEFAULT_RENDER_CACHE_BYTES`)。 容量は結果のサンプルのバイト数の合計で数え、上限を超える間、最も長く使われていない結果から外す。 音源を参照する要素は入れない。 ディスクのキャッシュはない ([ADR 0034](adr/0034-render-cache-in-memory-lru.md)) |
-| レンダリングキャッシュのキー | `RenderKey` | レンダリング結果の識別子 (vox-render)。 音源のハッシュ、レンダリングの範囲、フレーズの各音符の元音源上の範囲とレンダリングに使う値 (中心音高の解析値と有効値、揺れの倍率とドリフトの倍率の有効値、無音化)、解析のフレームの値のハッシュ、ピッチマークのハッシュ、サンプルレート、`VoiceRenderer` の手法 (名前と版) を持つ値の構造体。 浮動小数点数は `to_bits()` で持ち、`-0.0` は `0.0` にそろえる。 音量・開始位置と長さ・`manual` の有無は入れない (有効値が同じなら同じキーになる) |
+| レンダリングキャッシュのキー | `RenderKey` | レンダリング結果の識別子 (vox-render)。 音源のハッシュ、レンダリングの範囲、フレーズの各音符の元音源上の範囲とレンダリングに使う値 (中心音高の解析値と有効値、揺れの倍率とドリフトの倍率の有効値、無音化)、解析のフレームの値のハッシュ、ピッチマークのハッシュ、サンプルレート、`VoiceRenderer` の手法 (名前と版) を持つ値の構造体。 目標の範囲を分けたキーは `RenderKey::with_target`。 浮動小数点数は `to_bits()` で持ち、`-0.0` は `0.0` にそろえる。 音量・開始位置と長さ・`manual` の有無は入れない (有効値が同じなら同じキーになる) |
 | 再生の開始位置 | `play_start` | 最後に再生を始めた位置 (出力のフレーム番号)。 「停止」で戻る先 |
 | 入力の版番号 | `input_version` | トラックの入力が不連続になったことをエンジンに知らせる番号。 リサンプラーを作り直すかの判定に使う |
 | リサンプラー | `Resampler` | トラックのサンプルレートを出力のサンプルレートに変換する、再生位置を持つ処理 (vox-engine)。 本体は `StreamResampler` |

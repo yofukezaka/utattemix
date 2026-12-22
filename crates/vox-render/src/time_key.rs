@@ -249,14 +249,15 @@ impl SegmentKey {
         if kind == 0 {
             let clipped_start = source_start.max(range.start.0);
             let clipped_end = source_end.min(range.end.0).max(clipped_start);
-            output_start = output_start.saturating_add(to_i64(clipped_start - source_start));
+            output_start =
+                output_start.saturating_add(to_i64(clipped_start.saturating_sub(source_start)));
             output_len = clipped_end - clipped_start;
             source_start = clipped_start;
             source_end = clipped_end;
         }
         SegmentKey {
             source_start: relative(source_start, range.start.0),
-            source_len: source_end - source_start,
+            source_len: source_end.saturating_sub(source_start),
             output_start: output_start.saturating_sub(output.start.0),
             output_len,
             kind,
@@ -301,7 +302,9 @@ fn next_key(
                         .saturating_add(to_i64(segment.output.len.0))
         })
         .and_then(|segment| match segment.kind {
-            SegmentKind::Identity { shift } => u64::try_from(output_start - shift.0).ok(),
+            SegmentKind::Identity { shift } => {
+                u64::try_from(output_start.saturating_sub(shift.0)).ok()
+            }
             _ => None,
         });
     match next_start {
@@ -958,7 +961,8 @@ mod tests {
     #[test]
     fn the_same_key_renders_the_same_samples_in_a_merged_element() {
         // まとめた要素 (時間の編集がない後ろのフレーズを含む)。 同じキーのものは、ビット単位で同じ結果。
-        // ずれ 0 のものは、端数が届かない所を今の経路の結果で置き換えるので、キーも結果も違う
+        // ずれ 0 のものは、端数が届かない所を置き換える (音を作り直す編集があれば今の経路の結果、なければ元のサンプル)
+        // のでキーが違う。 このフレーズには音を作り直す編集がなく、元のサンプルを写すので、結果は同じ (キーは別のまま)
         let total = TRACK_LEN as usize;
         let mut samples = silence(total);
         let mut marks = Vec::new();
@@ -996,7 +1000,7 @@ mod tests {
         assert_eq!(key_1440, key_2880);
         assert_eq!(bits_1440, bits_2880);
         assert_ne!(key_0, key_1440);
-        assert_ne!(bits_0, bits_1440);
+        assert_eq!(bits_0, bits_1440);
     }
 
     fn pattern(len: usize) -> Vec<f32> {

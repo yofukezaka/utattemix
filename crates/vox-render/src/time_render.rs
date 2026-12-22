@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use vox_dsp::{StretchInput, psola_stretch};
 use vox_model::{
-    AnalysisFrames, FrameClass, OutputSpan, Phrase, PitchMarks, SegmentKind, SourceRange, TimeMap,
-    TimeSegment,
+    AnalysisFrames, FrameClass, Note, OutputSpan, Phrase, PitchMarks, SegmentKind, SourceRange,
+    TimeMap, TimeSegment,
 };
 
 use crate::gap_render::{GapRenderInput, render_gap};
@@ -40,7 +40,8 @@ pub struct TimeRenderInput<'a> {
     /// 作る範囲の出力の位置 (開始位置補正を足す前)。 結果の長さはこの長さ。
     pub output: OutputSpan,
     /// `output` に対応する元音源時刻の範囲 (計画の要素の `source`)。 音は `output` と時間マップから作り、
-    /// `range` は `targets` が足りないときの目標の範囲にだけ使う。
+    /// `range` は `targets` が足りないときの目標の範囲と、次の音符が分からないときの次の音符の始まり
+    /// (`next_start`) に使う。
     pub range: SourceRange,
     /// 解析のフレームの値。
     pub frames: &'a AnalysisFrames,
@@ -103,7 +104,7 @@ impl TimeVoiceRenderer for PsolaTimeRenderer {
 /// が範囲の外へ続く端 (範囲の始まりや終わりで切れた所) である。
 ///
 /// まとめた要素 (くっついたフレーズ) の中で、時間の編集がないフレーズのうち、端数が届かない所は `render_psola`
-/// (今の経路) の結果を写す。 端数が届く範囲は、前のフレーズから持ち越した端数が生じた作り直しの終わりから、端数が
+/// (今の経路) の結果を写す (音を作り直す編集がないフレーズは、元のサンプルをそのまま写す)。 端数が届く範囲は、前のフレーズから持ち越した端数が生じた作り直しの終わりから、端数が
 /// 0 まで吸収された作り直しの終わり (吸収されなければ戻しきる位置) まで。 写すフレーズの中で生じた端数は、そのフレーズの
 /// 終わりで捨てる (後ろは時間マップの位置で、戻すつなぎも置かない)。
 ///
@@ -899,7 +900,8 @@ impl Block<'_> {
     }
 
     /// まとめた要素 (フレーズが 2 つ以上) の中の、時間の編集がないフレーズの音符のうち、端数が届かない所は、今の経路
-    /// (`render_psola`。 今の候補の範囲) の結果を写す。 端数が届く所は、前のフレーズから持ち越した声のまま
+    /// (`render_psola`。 今の候補の範囲) の結果を写す (音を作り直す編集がないフレーズは、元のサンプルをそのまま写す)。
+    /// 端数が届く所は、前のフレーズから持ち越した声のまま
     /// (最初の有声でないフレームから戻すつなぎの終わりまで) とする。
     fn copy_unreached(&self, samples: &mut [f32], log: &CarryLog) {
         let out_start = self.input.output.start.0;
@@ -927,6 +929,22 @@ impl Block<'_> {
             let from = phrase_from.max(reach).max(0);
             let to = phrase_to.min(to_i64(self.out_len as u64));
             if from >= to {
+                continue;
+            }
+            if !phrase.notes().iter().any(Note::has_render_edit) {
+                // 音を作り直す編集がないので、端数が届かない所は元のサンプル (ずれ 0) をそのまま写す
+                for output_index in to_index(from)..to_index(to) {
+                    let position = to_index(to_i64(output_index as u64).saturating_add(out_start));
+                    if let (Some(copied), Some(slot)) = (
+                        self.interleaved
+                            .get(position * self.channels..(position + 1) * self.channels),
+                        samples.get_mut(
+                            output_index * self.channels..(output_index + 1) * self.channels,
+                        ),
+                    ) {
+                        slot.copy_from_slice(copied);
+                    }
+                }
                 continue;
             }
             let target = self
@@ -1356,15 +1374,17 @@ mod tests {
             bits(&out.samples[from - 11_040..to - 11_040])
                 == bits(&scene.samples[from - shift..to - shift])
         };
-        // のりしろ (音符の前) と A の最初の 1 サンプル (12000) は元のまま。 12001 から 28799 まで (A の +200 セントと、
-        // B の中へ入るつなぎ 50 ms) は、どのサンプルも作り直した声
+        // のりしろ (音符の前) と、作り直した範囲の先頭までの 12001 サンプルは元のまま (始まりのつなぎは、先頭
+        // (12001) の重みが 0 なので、元のサンプルをそのまま返す)。 作り直した声は 12002 から。 12002 から 28799
+        // まで (A の +200 セントと、B の中へ入るつなぎ 50 ms) は、どのサンプルも作り直した声
         assert!(same(11_040, 12_001, 0));
         assert!(
             (12_002..28_800).all(|time| !same(time, time + 1, 0)),
             "A の音高の変化量が入る所は作り直す"
         );
-        // 端 28800 の 1 サンプル前は作り直した声。 端と後ろの B は、A から持ち越した端数だけ元のサンプルをずらしたもの
-        assert!(!same(28_799, 28_800, 0), "端の 1 サンプル前");
+        // 28799 は、終わりのつなぎの重みが 0 なので、A から持ち越した端数だけずらした元のサンプル (ずれが 0 でない
+        // ので、ずれ 0 の元のサンプルとは違う)。 端と後ろの B も、その端数だけ元のサンプルをずらしたもの
+        assert!(!same(28_799, 28_800, 0), "端数だけずれた元のサンプル");
         let delay = find_delay(&out, &scene.samples, 28_800, &vec![0.0; 9_600], 0, 200, 0.0)
             .expect("B は元のサンプルを持ち越した端数だけずらしたもの");
         assert!(
@@ -2297,6 +2317,45 @@ mod tests {
         );
         // A から持ち越した端数が届く所 (B の始まりから 44000 まで) は、B だけの結果とは違う (端数が 0 に丸まらない)
         assert!((36_000..44_000).any(|time| !same(time)));
+    }
+
+    #[test]
+    fn merged_elements_keep_unreached_notes_without_edits_as_source_samples() {
+        // 上のテストと同じ配置で、フレーズ B (元音源 [36000, 52800)) に音を作り直す編集も時間の編集もない。
+        // A から持ち越した端数が戻しきった後 (44000 + 240) から B の終わりまでは、元のサンプルとビット単位で同じ
+        let mut a = timed_note(1, 12_000, 36_000, Some((14_508, 21_492)));
+        a.center.manual = None;
+        let b1 = timed_note(2, 36_000, 46_800, None);
+        let b2 = timed_note(3, 46_800, 52_800, None);
+        let phrases = vec![
+            Arc::new(Phrase::new(vec![a]).expect("フレーズ A")),
+            Arc::new(Phrase::new(vec![b1, b2]).expect("フレーズ B")),
+        ];
+        let scene = scene(
+            96_000,
+            &[
+                Part::Voiced(9_600, 44_000),
+                Part::Unvoiced(44_000, 45_200),
+                Part::Voiced(45_200, 52_800),
+            ],
+            0.0,
+            phrases,
+        );
+        assert_eq!(scene.block_phrases().len(), 2, "{:?}", scene.plan);
+        let out = scene.render();
+        let origin = scene.block().output.start.0;
+        let differing: Vec<i64> = (44_240..52_800)
+            .filter(|&time| {
+                out.samples[(time - origin) as usize].to_bits()
+                    != scene.samples[time as usize].to_bits()
+            })
+            .collect();
+        assert!(
+            differing.is_empty(),
+            "{} 個違う。 最初は {:?}",
+            differing.len(),
+            differing.first()
+        );
     }
 
     #[test]
