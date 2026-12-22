@@ -173,7 +173,7 @@ struct TimingLayers {
 - `phrases`：トラックの全フレーズ（`&[Arc<Phrase>]`）。フレーズの順に全音符をつなげて使う。音符は元音源時刻の順に並んでいることを前提とする。
 - `frames`：解析のフレームの値（`Option<&AnalysisFrames>`）。区別（有声・無声など）と音量を読む。`None` なら恒等の時間マップを返す。
 - `source_len`（音源の長さ N、`FrameCount`）と `sample_rate`（Hz）。
-- `params`：数値の組（`TimeMapParams`）。出だし・残す母音・直前の子音の上限・つなぎの長さ（いずれもミリ秒）、静かさの幅（dB）、伸縮の判定の下限と上限（0.5 と 2.0）を持つ。既定値は `Default` の 1 か所に置く（値は [design doc の `### 数値`](superpowers/specs/2026-12-22-phase3-time-foundation-design.md)）。
+- `params`：数値の組（`TimeMapParams`）。出だし・残す母音・直前の子音の上限・つなぎの長さ（いずれもミリ秒）、静かさの幅（dB）、伸縮の判定の下限と上限（0.5 と 2.0）を持つ。静かさの幅が負か NaN のときは 0 とみなす。既定値は `Default` の 1 か所に置く（値は [design doc の `### 数値`](superpowers/specs/2026-12-22-phase3-time-foundation-design.md)）。
 - 開始位置補正（`Track::offset`）は受け取らない。出力時刻は開始位置補正を足す前の値である。
 
 **出力（`TimeMap`）**
