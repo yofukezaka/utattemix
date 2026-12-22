@@ -101,7 +101,16 @@ pub(crate) fn resolve_default(
     frames: Option<&AnalysisFrames>,
     source_len: u64,
 ) -> super::TimeMap {
-    let phrases = phrases(notes);
+    resolve_in_phrases(vec![notes], frames, source_len)
+}
+
+/// `resolve_default` と同じで、音符の列を複数のフレーズに分けて渡す。 空のフレーズは作らない。
+pub(crate) fn resolve_in_phrases(
+    groups: Vec<Vec<Note>>,
+    frames: Option<&AnalysisFrames>,
+    source_len: u64,
+) -> super::TimeMap {
+    let phrases: Vec<Arc<Phrase>> = groups.into_iter().flat_map(phrases).collect();
     let params = super::TimeMapParams::default();
     super::resolve_time_map(&super::TimeMapInput {
         phrases: &phrases,

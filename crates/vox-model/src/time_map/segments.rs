@@ -168,7 +168,9 @@ pub(crate) fn build_segments(
 }
 
 /// 母音の伸ばし部分 `parts` に、新しい合計 `new_total` を配る。 各部分は `長さ × new_total / 合計` の
-/// 切り捨てで、余りはすべて最後の部分に足す。
+/// 切り捨てで、余りは最後の部分に足す。 出力の長さが 0 の区分を作らないため、0 になった部分には 1 を
+/// 配り、その分を最も長い部分 (同じ長さなら前) から引く。 余りを先に足すので、`new_total` が部分の数以上
+/// なら、どの部分も 1 以上になる。 部分の数より小さい合計は配りきれず、0 の部分が残る (panic しない)。
 pub(crate) fn distribute_vowel(parts: &[SourceRange], new_total: u64) -> Vec<u64> {
     let total: u128 = parts.iter().map(|part| u128::from(len_of(*part))).sum();
     let mut lens: Vec<u64> = parts
@@ -184,6 +186,24 @@ pub(crate) fn distribute_vowel(parts: &[SourceRange], new_total: u64) -> Vec<u64
     let given: u64 = lens.iter().fold(0u64, |sum, len| sum.saturating_add(*len));
     if let Some(last) = lens.last_mut() {
         *last = last.saturating_add(new_total.saturating_sub(given));
+    }
+    for index in 0..lens.len() {
+        if lens[index] != 0 {
+            continue;
+        }
+        // 2 以上の部分だけが 1 を譲れる。 長さが同じなら前の部分から。
+        let donor = lens
+            .iter()
+            .enumerate()
+            .filter(|&(_, len)| *len > 1)
+            .max_by(|(left_index, left), (right_index, right)| {
+                left.cmp(right).then(right_index.cmp(left_index))
+            })
+            .map(|(donor_index, _)| donor_index);
+        if let Some(donor_index) = donor {
+            lens[donor_index] -= 1;
+            lens[index] = 1;
+        }
     }
     lens
 }
@@ -312,6 +332,23 @@ mod tests {
         assert_eq!(distribute_vowel(&two, 107), vec![64, 43]);
         assert_eq!(distribute_vowel(&two, 50), vec![30, 20]);
         assert_eq!(distribute_vowel(&two, 0), vec![0, 0]);
+    }
+
+    #[test]
+    fn distribute_vowel_gives_at_least_one_to_each_part() {
+        // 1 と 99 を 50 に配ると、切り捨ての 0 と 49 に余り 1 を最後に足して [0, 50]。 0 の部分に 1 を配り、
+        // 最も長い部分から 1 引いて [1, 49]。
+        assert_eq!(distribute_vowel(&parts(&[1, 99]), 50), vec![1, 49]);
+        // 合計が部分の数ちょうどなら、すべて 1。
+        assert_eq!(distribute_vowel(&parts(&[1, 1, 98]), 3), vec![1, 1, 1]);
+        // 0 になる部分が複数あっても、同じ長さの最も長い部分は前のものから引く。
+        assert_eq!(
+            distribute_vowel(&parts(&[40, 1, 1, 40]), 20),
+            vec![9, 1, 1, 9]
+        );
+        // 部分の数より小さい合計は配れない。 panic せず、合計は新しい合計を超えない。
+        let small = distribute_vowel(&parts(&[1, 99]), 1);
+        assert!(small.iter().sum::<u64>() <= 1, "{small:?}");
     }
 
     #[test]
@@ -553,6 +590,50 @@ mod tests {
             ]
         );
         assert_covers(&map, 3000);
+    }
+
+    #[test]
+    fn very_short_vowel_part_keeps_a_non_empty_segment() {
+        // A [1000,1202) の出だしの後ろは、有声 [1050,1051) (長さ 1)、有声でない [1051,1052)、有声
+        // [1052,1151) (長さ 99)、有声でない [1151,1202)。 最短の長さは 50 + 52 + 50 = 152 で、B (くっつく)
+        // を 1152 へ動かすと A は最短まで縮み、伸ばし部分の合計 100 は 50 になる。
+        let frames = frames(
+            &[
+                (1000, FrameClass::Silence, -60.0),
+                (51, FrameClass::Voiced, -10.0),
+                (1, FrameClass::Unvoiced, -10.0),
+                (99, FrameClass::Voiced, -10.0),
+                (51, FrameClass::Unvoiced, -10.0),
+                (300, FrameClass::Voiced, -10.0),
+                (1498, FrameClass::Silence, -60.0),
+            ],
+            1,
+        );
+        let map = resolve_default(
+            vec![
+                note(1, 1000, 1202),
+                with_manual(note(2, 1202, 1502), 1152, 300),
+            ],
+            Some(&frames),
+            3000,
+        );
+        // 長さ 1 の部分は 0 に切り捨てられず 1 になる (もとと同じなので 1:1)。 99 の部分が 49 になる。
+        assert_eq!(
+            map.segments(),
+            &[
+                identity_seg(0, 1052, 0),
+                seg((1052, 1151), (1052, 49), SegmentKind::VowelStretch),
+                identity_seg(1151, 1507, -50),
+                seg((1507, 3000), (1457, 1543), extend((1507, 3000))),
+            ]
+        );
+        assert_covers(&map, 3000);
+        assert!(map.segments().iter().all(|s| s.output.len.0 >= 1));
+        let stretch = map.notes()[0].stretch;
+        assert_eq!(
+            stretch.map(|s| (s.ratio, s.out_of_range)),
+            Some((0.5, false))
+        );
     }
 
     /// T13 の A [1000,1300)・B [1300,1600) (くっつく)。 後ろは終わりの間。

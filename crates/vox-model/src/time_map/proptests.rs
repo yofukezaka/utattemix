@@ -21,6 +21,8 @@ struct Scene {
     runs: Vec<(u64, u8, f32)>,
     /// (元の開始, 元の終わり, `manual` の (開始, 長さ))。
     notes: Vec<NoteSpec>,
+    /// 音符の列を分けるフレーズの境 (その番号の音符から次のフレーズ)。 0 から 2 個で、1〜3 個のフレーズになる。
+    cuts: Vec<usize>,
 }
 
 fn manual_strategy() -> impl Strategy<Value = Option<(i64, u64)>> {
@@ -57,8 +59,9 @@ fn scene_strategy() -> impl Strategy<Value = Scene> {
             ),
             0..=8,
         ),
+        prop::collection::vec(1usize..8, 0..=2),
     )
-        .prop_map(|(hop, source_len, runs, specs)| {
+        .prop_map(|(hop, source_len, runs, specs, cuts)| {
             let mut notes = Vec::new();
             let mut cursor = 0u64;
             for (gap, len, manual) in specs {
@@ -75,6 +78,7 @@ fn scene_strategy() -> impl Strategy<Value = Scene> {
                 source_len,
                 runs,
                 notes,
+                cuts,
             }
         })
 }
@@ -92,6 +96,22 @@ fn build_notes(scene: &Scene) -> Vec<Note> {
             }
         })
         .collect()
+}
+
+/// 音符の列を、`cuts` の番号の音符の手前で区切ったフレーズの列にする。 境でくっついた音符も生じる。
+fn build_groups(scene: &Scene) -> Vec<Vec<Note>> {
+    let notes = build_notes(scene);
+    let mut groups: Vec<Vec<Note>> = vec![Vec::new()];
+    for (index, note) in notes.into_iter().enumerate() {
+        if scene.cuts.contains(&index) {
+            groups.push(Vec::new());
+        }
+        if let Some(group) = groups.last_mut() {
+            group.push(note);
+        }
+    }
+    groups.retain(|group| !group.is_empty());
+    groups
 }
 
 fn build_frames(scene: &Scene) -> AnalysisFrames {
@@ -129,9 +149,9 @@ fn map_point(map: &TimeMap, at: u64, source_len: u64) -> Option<i128> {
 fn check(scene: &Scene) -> Result<(), TestCaseError> {
     let notes = build_notes(scene);
     let analysis = build_frames(scene);
-    let first = resolve_default(notes.clone(), Some(&analysis), scene.source_len);
+    let first = resolve_in_phrases(build_groups(scene), Some(&analysis), scene.source_len);
     // 同じ入力から同じ結果。
-    let second = resolve_default(notes.clone(), Some(&analysis), scene.source_len);
+    let second = resolve_in_phrases(build_groups(scene), Some(&analysis), scene.source_len);
     prop_assert_eq!(&first, &second);
 
     // 区分が元音源時刻と出力時刻の両方の [0, N) を隙間も重なりもなく覆う。
@@ -144,7 +164,9 @@ fn check(scene: &Scene) -> Result<(), TestCaseError> {
             "{:?}",
             first.segments()
         );
+        // 区分の元の長さと出力の長さは 1 以上 (`OutputSpan` の長さは 1 以上)。
         prop_assert!(segment.source.start.0 < segment.source.end.0);
+        prop_assert!(segment.output.len.0 >= 1, "{:?}", first.segments());
         prop_assert_eq!(
             i128::from(segment.output.start.0),
             output_cursor,
