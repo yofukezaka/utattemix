@@ -438,7 +438,7 @@ fn the_track_reports_the_rate_channels_and_frames_of_its_list() {
     assert_eq!(empty.sample_rate(), 0);
     assert_eq!(empty.channels(), 0);
     assert_eq!(empty.frames(), FrameCount(0));
-    // 同じ中身の判定: `Source` どうしは同じ、`Rendered` は置き場が同じときだけ同じ。
+    // 同じ中身の判定: `Source` どうしはずれが同じなら同じ、`Rendered` は置き場が同じときだけ同じ。
     let plain = mono_track(2, vec![0.5; 4]);
     assert!(plain.segments[0].same_content(&single_element_track().segments[0]));
     let first = mixed_track();

@@ -123,9 +123,9 @@ pub fn whole_segments(
 
 /// 列の 1 つの要素の中身 (サンプルはインターリーブ)。
 pub enum Element {
-    /// 音源の全体のサンプル (フレーム番号は元音源時刻そのまま)。 `range` の部分だけが読まれる。
+    /// 音源の全体のサンプル (フレーム番号は元音源時刻)。 `span` の部分が読まれる (`source_start` は `span.start` と同じで、ずれは 0)。
     Source(Vec<f32>),
-    /// レンダリング結果のサンプル (`range` の長さだけ。 先頭が `range.start`)。
+    /// レンダリング結果のサンプル (`span` の長さだけ。 先頭が `span.start`)。
     Rendered(Vec<f32>),
 }
 
