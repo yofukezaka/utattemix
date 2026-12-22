@@ -206,6 +206,18 @@ pub fn envelope_excess_limit(center_hz: f64) -> f64 {
 
 pub const F0_LIMIT: f64 = 5.0;
 
+/// 下げるときの倍率 (f159 の `### 計算`): `1 / √比 × 10^(x / 20)`、`x = 1 dB × min(下げる量 / 300 セント, 1)`。
+/// 移調量 `shift` (セント) が 0 以上 (比が 1 以上) なら 1。 vox-dsp の `downshift_gain` は crate の外から呼べないので、
+/// 式をここに書く。
+pub fn lowering_gain(shift: f64) -> f64 {
+    if shift >= 0.0 {
+        return 1.0;
+    }
+    let ratio = (shift / 1200.0).exp2();
+    let extra_db = (-shift / 300.0).min(1.0);
+    10f64.powf(extra_db / 20.0) / ratio.sqrt()
+}
+
 /// 継ぎ目の指標の基準 (元の信号の 2 階差の最大に対する倍率)。
 pub const SEAM_LIMIT: f64 = 1.1;
 

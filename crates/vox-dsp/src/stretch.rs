@@ -1,6 +1,6 @@
 //! 声の時間伸縮。 音高と長さを 1 回の PSOLA で同時に変える。
 
-use crate::psola::{MAX_RATIO, MIN_RATIO, is_usable, overlap_add, window_widths};
+use crate::psola::{MAX_RATIO, MIN_RATIO, downshift_gain, is_usable, overlap_add, window_widths};
 
 /// [`psola_stretch`] の入力。
 pub struct StretchInput<'a> {
@@ -39,12 +39,16 @@ pub struct StretchOutput {
 ///    近い分析のマーク (同じ距離なら前)。 伸ばすときは同じ切り出しが繰り返し選ばれ、縮めるときは飛ばされる。
 ///    次の位置は `τ_{k+1} = τ_k + D_j / ratio(τ_k) × (1 + c)` (`D_j` は `j` の前方の間隔)。
 ///    窓の左の端が出力の終わりに届くまで置く。
-/// 3. 出力のサンプルは、`max(窓の和, 1)` で割る。 比が 1 未満のとき、窓の和は 1 を下回るので、重ならない切り出しも
+/// 3. 各合成の位置に切り出しを足すとき、切り出しの値に倍率 ([`downshift_gain`]) を掛ける。 倍率の比は、その切り出しから
+///    次の切り出しまでの間隔を決める移調の比 (`ratios` の値) で、周期の端数の吸収の補正 `1 + c` は含めない。
+///    比が 1 以上なら倍率は 1 なので、時間だけを変えた音符には掛からない。 窓の値には倍率を掛けない。
+/// 4. 出力のサンプルは、`max(窓の和, 1)` で割る。 比が 1 未満のとき、窓の和は 1 を下回るので、重ならない切り出しも
 ///    窓をかけたまま並び (素の Hann の切り出しの重ね合わせ)、周期が `1 / 比` 倍になる。 窓の和が 0 の継ぎ目も、
 ///    割る数は 1 なので 0 のままで、絞った両隣と連続する。 合成の経路では元のサンプルへ切り替えない。
 ///    元のサンプルの線形補間を使うのは、マークが使えないときだけ。 比が 1 未満の音量は、窓の和の平均が比に
-///    当たるので、おおむね比に比例して下がる (0.5 で約 −3.5 dB、0.9 で約 −1 dB)。 割る数が比によらないので、
-///    比が移る区間でも割る数と間隔の比が食い違わない。
+///    当たるので、おおむね比に比例して下がる (0.5 で約 −3.5 dB、0.9 で約 −1 dB) が、3 の倍率が補う。
+///    割る数が比によらないので、比が移る区間でも割る数と間隔の比が食い違わない。 下げた声の波形の山は、
+///    比 0.5 で倍率 (約 1.59 倍) の分だけ高くなる。 音量 (RMS) を保つためである。
 ///
 /// 始まりで `τ_0` が 0 より後ろ (`carry_in` が正) のときは、同じ規則 (最も近いマーク、間隔 `D_j / ratio × (1 + c)`。
 /// `j` と `ratio` は前の切り出しのもの) で `τ_0` より前へ、`τ ≤ 0` になるまで切り出しを足す。 出力の頭が最初の窓の左半分だけで覆われて、音量がへこむのを防ぐ。
@@ -128,13 +132,15 @@ pub fn psola_stretch(input: &StretchInput) -> StretchOutput {
                 synthesis as usize,
                 &mut accumulated,
                 &mut window_sum,
+                downshift_gain(route.transposition_ratio(cycle.position)),
             );
         }
     }
 
     // 窓の和が 1 を下回る (比が 1 未満の) ときは、1 で割る。 窓が重ならない切り出しが、窓の和で 1 点ずつ
     // 割られて元の 2 周期へ戻り、音高が変わらなくなるのを防ぐ。 平らな窓の形にもならないので、倍音の漏れが
-    // 素の Hann と同じになる (比 0.5 の包絡の上乗せが 4.08 dB から 0.55 dB)
+    // 素の Hann と同じになる (比 0.5 の包絡の上乗せが 4.08 dB から 0.55 dB)。 下がる音量は、切り出しに
+    // 掛けた倍率が補う (窓の和には倍率を入れない)
     let samples = (0..out_len)
         .map(|index| {
             let divisor = window_sum[pad + index].max(1.0);
@@ -197,6 +203,12 @@ impl Route<'_> {
     /// 位置 `position` に当たる元の位置の添字。
     fn index_at(&self, position: f64) -> usize {
         (position.round().max(0.0) as usize).min(self.positions.len() - 1)
+    }
+
+    /// 位置 `position` に置く切り出しの移調の比。 その切り出しから次の切り出しまでの間隔を決める比で、
+    /// 周期の端数の吸収の補正 `1 + c` は含まない。 倍率 ([`downshift_gain`]) の比に使う。
+    fn transposition_ratio(&self, position: f64) -> f64 {
+        clean_ratio(self.ratios.get(self.index_at(position)).copied())
     }
 
     /// 出力の位置 `position` に切り出しを置いたときの、後ろの元のサンプルとの位相の差。
@@ -613,12 +625,153 @@ mod tests {
         let output = stretch(&signal, &marks, &positions, &vec![0.5; 12000], 0.0);
         assert_eq!(output.samples.len(), 12000);
         let original = largest_second_difference(&signal[2400..14400]);
-        let stretched = largest_second_difference(&output.samples);
+        // 比 0.5 の切り出しには倍率が掛かり、波形全体が倍率の分だけ大きくなる。 倍率で割ってから比べる
+        // 比 0.5 の倍率 `downshift_gain(0.5)`
+        let gain = 1.586_773_715_306_733_4_f64 as f32;
+        let stretched = largest_second_difference(&output.samples) / gain;
         assert!(original > 0.005, "original {original}");
         assert!(
             stretched <= original * 1.1,
             "second difference {stretched} > {original} x 1.1"
         );
+    }
+
+    fn rms(samples: &[f32]) -> f64 {
+        (samples.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>() / samples.len() as f64).sqrt()
+    }
+
+    #[test]
+    fn lowering_keeps_the_volume() {
+        // 下げた声 (合成の母音) の音量 (RMS) が、元の声の同じ範囲と 1.5 dB 以内。
+        // 倍率がないと、比 0.5 で約 −3.5 dB
+        let voice = vox_testkit::formant_voice(
+            48_000,
+            38_400,
+            |_| 6900.0 + 1200.0 * (200.0_f64 / 440.0).log2(),
+            |_| 1.0,
+        );
+        let positions: Vec<f64> = (0..24000).map(|i| 4800.0 + i as f64).collect();
+        let source = rms(&voice.samples[7200..26400]);
+        for shift_cents in [-100.0_f64, -299.0, -300.0, -301.0, -600.0, -1100.0, -1200.0] {
+            let ratio = (shift_cents / 1200.0).exp2();
+            let output = stretch(
+                &voice.samples,
+                &voice.cycle_starts,
+                &positions,
+                &vec![ratio; 24000],
+                0.0,
+            );
+            let difference = 20.0 * (rms(&output.samples[2400..21600]) / source).log10();
+            assert!(
+                difference.abs() <= 1.5,
+                "shift {shift_cents}: volume difference {difference} dB"
+            );
+        }
+    }
+
+    /// サンプルのビット列 (リトルエンディアン) の FNV-1a 64。
+    fn fnv1a(bytes: impl IntoIterator<Item = u8>) -> u64 {
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        for byte in bytes {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        hash
+    }
+
+    #[test]
+    fn time_only_stretch_is_unchanged() {
+        // 移調の比が 1 (足りない比) で長さだけを変えた音符は、倍率が掛からず、倍率を足す前と同じ出力になる。
+        // 値は、倍率を足す前の計算 (HEAD 299c76d) で測った。 端数の吸収の補正 `1 + c` を倍率の比に含めると、
+        // 端数が残る長さ (45089・28889) で変わる
+        let voice = vox_testkit::formant_voice(
+            48_000,
+            38_400,
+            |_| 6900.0 + 1200.0 * (200.0_f64 / 440.0).log2(),
+            |_| 1.0,
+        );
+        assert_eq!(voice.cycle_starts.len(), 160);
+        // (出力の長さ, samples の FNV-1a, samples の RMS, carry_out のビット列, cycle_ratios の個数, cycle_ratios の FNV-1a)
+        let cases: [(usize, u64, f64, u64, usize, u64); 6] = [
+            (
+                19200,
+                0x641b_609c_a954_6f5a,
+                0.113_166_812_572_700_53,
+                0,
+                81,
+                0xe6cd_f3f5_1f18_f2b8,
+            ),
+            (
+                38400,
+                0x416e_6938_2201_26e8,
+                0.113_171_456_773_087_54,
+                0,
+                161,
+                0x3ae2_5d00_0f49_c7b8,
+            ),
+            (
+                76800,
+                0x8170_9d5c_4a5e_0a9d,
+                0.113_071_136_716_716_05,
+                0,
+                321,
+                0x9053_8bde_c04f_f98c,
+            ),
+            (
+                45089,
+                0x4247_17ae_1378_1df8,
+                0.113_179_125_401_125_47,
+                0xbfd2_fd2a_b68a_0000,
+                189,
+                0xbd12_b9c1_383c_0204,
+            ),
+            (
+                28889,
+                0xa7d0_671e_c916_66d0,
+                0.112_856_699_964_138_57,
+                0,
+                121,
+                0xd18e_c084_42a5_5ee0,
+            ),
+            (
+                30000,
+                0x937d_42f3_eb34_a1b9,
+                0.113_171_456_771_655_55,
+                0,
+                126,
+                0xd4bd_cfea_8af3_2c85,
+            ),
+        ];
+        for (out_len, samples_hash, samples_rms, carry_bits, cycle_count, cycles_hash) in cases {
+            let positions: Vec<f64> = (0..out_len)
+                .map(|i| i as f64 * (38_400.0 / out_len as f64))
+                .collect();
+            let output = stretch(&voice.samples, &voice.cycle_starts, &positions, &[], 0.0);
+            let label = format!("out_len {out_len}");
+            assert_eq!(
+                fnv1a(
+                    output
+                        .samples
+                        .iter()
+                        .flat_map(|s| s.to_bits().to_le_bytes())
+                ),
+                samples_hash,
+                "{label}: samples"
+            );
+            assert_eq!(rms(&output.samples), samples_rms, "{label}: rms");
+            assert_eq!(output.carry_out.to_bits(), carry_bits, "{label}: carry_out");
+            assert_eq!(output.cycle_ratios.len(), cycle_count, "{label}: cycles");
+            assert_eq!(
+                fnv1a(
+                    output
+                        .cycle_ratios
+                        .iter()
+                        .flat_map(|r| r.to_bits().to_le_bytes())
+                ),
+                cycles_hash,
+                "{label}: cycle_ratios"
+            );
+        }
     }
 
     #[test]

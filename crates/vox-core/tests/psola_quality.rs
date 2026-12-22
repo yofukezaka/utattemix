@@ -51,7 +51,8 @@ mod common;
 
 use common::quality::{
     EDGE, F0_LIMIT, HOP, RATE, Report, cents_of, envelope_excess_limit, envelope_rms,
-    expected_pyin_cents, f0_error_median, hz_of, ideal_envelope_rms, measure_f0,
+    expected_pyin_cents, f0_error_median, hz_of, ideal_envelope_rms, largest_second_difference,
+    lowering_gain, measure_f0,
 };
 
 /// 母音の前後の無音 (0.1 秒)。
@@ -64,6 +65,8 @@ const VOWEL_END: usize = LEAD + VOWEL_LEN;
 const FADE: usize = 240;
 /// レンダリングの範囲が音符の外へ広がる長さ (のりしろ。 20 ms)。
 const MARGIN: usize = 960;
+/// 有声の区間の端のつなぎの長さ (5 ms)。
+const FRAMES_5_MS: usize = 240;
 const SHIFTS: [f64; 8] = [-400.0, -200.0, -100.0, -50.0, 50.0, 100.0, 200.0, 400.0];
 
 /// 合成する母音の音高の種類。
@@ -197,14 +200,26 @@ struct Fixture {
 }
 
 fn fixture(kind: Kind, channels: Vec<Vec<f32>>, marks: &[usize]) -> Fixture {
-    let mut interleaved = Vec::with_capacity(TOTAL * channels.len());
-    for i in 0..TOTAL {
+    fixture_with_run(kind, channels, marks, LEAD..VOWEL_END)
+}
+
+/// `fixture` の、有声と判定する範囲 `voiced` (音源のサンプル) を指定する版。 音源の長さは `channels` の長さで決まる
+/// (`HOP` で割り切れること)。
+fn fixture_with_run(
+    kind: Kind,
+    channels: Vec<Vec<f32>>,
+    marks: &[usize],
+    voiced: std::ops::Range<usize>,
+) -> Fixture {
+    let total = channels[0].len();
+    let mut interleaved = Vec::with_capacity(total * channels.len());
+    for i in 0..total {
         for channel in &channels {
             interleaved.push(channel[i]);
         }
     }
-    let count = TOTAL / HOP;
-    let is_voiced = |i: usize| (LEAD..VOWEL_END).contains(&(i * HOP));
+    let count = total / HOP;
+    let is_voiced = |i: usize| voiced.contains(&(i * HOP));
     let class: Vec<FrameClass> = (0..count)
         .map(|i| {
             if is_voiced(i) {
@@ -843,4 +858,528 @@ fn cd6_drawn_span_meets_the_f0_limit() {
         );
     }
     report.finish();
+}
+
+/// 下げる量 (セント)。 上乗せが全量になる −300 の前後 (−299・−301) と、−1200 の手前 (−1199) を含む。
+const DOWN_SHIFTS: [f64; 10] = [
+    -100.0, -299.0, -300.0, -301.0, -600.0, -700.0, -1100.0, -1150.0, -1199.0, -1200.0,
+];
+
+/// `samples` の RMS。
+fn rms_of(samples: &[f32]) -> f64 {
+    (samples.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>() / samples.len() as f64).sqrt()
+}
+
+/// 出力の RMS を、元の声の同じ範囲の RMS と比べた dB。
+fn volume_difference_db(output: &[f32], source: &[f32], range: std::ops::Range<usize>) -> f64 {
+    20.0 * (rms_of(&output[range.clone()]) / rms_of(&source[range])).log10()
+}
+
+/// P1: 下げた声の F0 の誤差の中央値が 5 セント以下。 一定の音高 (150・220・300・400 Hz) とビブラートで、
+/// 0 セントより下から −1200 セントちょうどまで (目標が 55 Hz 以上に収まる音高を選ぶ)。
+#[test]
+fn downshift_f0_error_median_is_within_5_cents() {
+    let mut report = Report::default();
+    for (name, kind) in [
+        ("150 Hz", Kind::Steady(150.0)),
+        ("220 Hz", Kind::Steady(220.0)),
+        ("300 Hz", Kind::Steady(300.0)),
+        ("400 Hz", Kind::Steady(400.0)),
+        ("ビブラート", Kind::Vibrato),
+    ] {
+        let fixture = mono_fixture(kind);
+        for shift in DOWN_SHIFTS {
+            let (f0, _) = convert_and_measure(&fixture, shift, 0, false);
+            report.check(
+                &format!("[P1 {name} {shift:+}] F0 の誤差の中央値"),
+                f0,
+                F0_LIMIT,
+                "セント",
+            );
+        }
+    }
+    report.finish();
+}
+
+/// `samples` の中の、`start..end` の範囲の目標の周期 (遅れ) の前後 2% の自己相関の最大と、もとの周期の前後 2% の
+/// 自己相関の最大の差。
+fn period_correlation_gap(
+    samples: &[f32],
+    start: usize,
+    end: usize,
+    target_period: f64,
+    original_period: f64,
+) -> (f64, f64) {
+    let best = |period: f64| {
+        let low = (period * 0.98).floor() as usize;
+        let high = (period * 1.02).ceil() as usize;
+        (low..=high)
+            .map(|lag| {
+                let (mut cross, mut left, mut right) = (0.0_f64, 0.0_f64, 0.0_f64);
+                for n in start..end {
+                    let (a, b) = (f64::from(samples[n]), f64::from(samples[n + lag]));
+                    cross += a * b;
+                    left += a * a;
+                    right += b * b;
+                }
+                cross / (left * right).sqrt().max(1e-12)
+            })
+            .fold(f64::MIN, f64::max)
+    };
+    (best(target_period), best(original_period))
+}
+
+/// P2: F0 を測れないほど低い目標 (55 Hz 未満になる、100 Hz の −1100 セント以下など) でも、変換後の信号の自己相関が、
+/// もとの周期より目標の周期で明らかに高い (差が 0.2 以上)。
+#[test]
+fn very_low_targets_correlate_with_the_target_period() {
+    let mut report = Report::default();
+    for (hz, shift) in [
+        (80.0, -700.0),
+        (80.0, -1200.0),
+        (100.0, -1100.0),
+        (100.0, -1150.0),
+        (100.0, -1199.0),
+        (100.0, -1200.0),
+        (120.0, -1200.0),
+        (150.0, -1200.0),
+    ] {
+        let fixture = mono_fixture(Kind::Steady(hz));
+        let output = render(&fixture, &vowel_phrase(fixture.kind, shift));
+        let target_hz = hz * (shift / 1200.0).exp2();
+        let target_period = f64::from(RATE) / target_hz;
+        let original_period = f64::from(RATE) / hz;
+        // 目標の周期の 1.02 倍まで読めるように、範囲の終わりを手前に取る
+        let (start, end) = (
+            LEAD + EDGE,
+            VOWEL_END - EDGE - (target_period * 1.02).ceil() as usize,
+        );
+        let (at_target, at_original) =
+            period_correlation_gap(&output[0], start, end, target_period, original_period);
+        println!(
+            "[P2 {hz} Hz {shift:+}] 目標 {target_hz:.1} Hz: 目標の周期 {at_target:.3}, もとの周期 {at_original:.3}"
+        );
+        report.check(
+            &format!("[P2 {hz} Hz {shift:+}] もとの周期の自己相関 − 目標の周期の自己相関 (基準は −0.2 以下)"),
+            at_original - at_target,
+            -0.2,
+            "",
+        );
+    }
+    report.finish();
+}
+
+/// P3: 下げた声の包絡の差の上乗せが、220 Hz 以下とビブラートで 1.5 dB 以内、それより上で 5.5 dB 以内。
+/// 元の音高は 100〜400 Hz で、220 Hz の境の前後 (220・230 Hz) を含む。
+#[test]
+fn downshift_envelope_difference_is_within_limits() {
+    let mut report = Report::default();
+    for (name, kind) in [
+        ("100 Hz", Kind::Steady(100.0)),
+        ("150 Hz", Kind::Steady(150.0)),
+        ("220 Hz", Kind::Steady(220.0)),
+        ("230 Hz", Kind::Steady(230.0)),
+        ("300 Hz", Kind::Steady(300.0)),
+        ("400 Hz", Kind::Steady(400.0)),
+        ("ビブラート", Kind::Vibrato),
+    ] {
+        let fixture = mono_fixture(kind);
+        for shift in DOWN_SHIFTS {
+            let phrase = vowel_phrase(kind, shift);
+            let target = target_of(&fixture, &phrase);
+            let output = render(&fixture, &phrase);
+            let envelope = envelope_rms(&output[0], &target, LEAD, VOWEL_END);
+            report.check_excess(
+                &format!("[P3 {name} {shift:+}] 包絡"),
+                envelope,
+                ideal_envelope_rms_of(kind, shift),
+                envelope_excess_limit(kind.center_hz()),
+            );
+        }
+    }
+    report.finish();
+}
+
+/// P4: 下げた声の音量 (RMS を、元の声の同じ範囲と比べた dB) が、小さくなる側も大きくなる側も 1.5 dB 以内。
+/// 元の音高は 80〜720 Hz と、ビブラート (220 Hz)。
+#[test]
+fn downshift_volume_difference_is_within_1_5_db() {
+    let mut report = Report::default();
+    let mut kinds: Vec<(String, Kind)> =
+        [80.0, 100.0, 150.0, 200.0, 220.0, 230.0, 300.0, 400.0, 720.0]
+            .iter()
+            .map(|&hz| (format!("{hz} Hz"), Kind::Steady(hz)))
+            .collect();
+    kinds.push(("ビブラート".to_string(), Kind::Vibrato));
+    for (name, kind) in kinds {
+        let fixture = mono_fixture(kind);
+        for shift in DOWN_SHIFTS {
+            let output = render(&fixture, &vowel_phrase(kind, shift));
+            let difference = volume_difference_db(
+                &output[0],
+                &fixture.channels[0],
+                LEAD + EDGE..VOWEL_END - EDGE,
+            );
+            report.check(
+                &format!("[P4 {name} {shift:+}] 音量の差の大きさ"),
+                difference.abs(),
+                1.5,
+                "dB",
+            );
+        }
+    }
+    report.finish();
+}
+
+/// 有声の区間の外へも声が続く、一定の `hz` の母音 (振幅の上げ下げなし) と、製品のピッチマークの置き方に従うマーク。
+/// 戻り値は (フィクスチャ, 最初のマーク m0, 次のマーク m1)。
+///
+/// `estimate_pitch_marks` は、最初のマークを区間の始まり a から 1 周期 `[a, a + T)` の正の山に置き、次のマーク以降を
+/// 予測の位置 (1 周期後) の前後 T/4 の中で選ぶ。 ここでは、声の位相を `phase` (周期に対する割合) だけずらして m0 の
+/// a からの距離を変え、`m1 − m0` を `gap × T` (0.75〜1) に取る。 m1 より後ろは 1 周期おき。
+/// 最初の切り出しの窓が届き始める位置は `r = 2 m0 − m1`。
+fn product_fixture(hz: f64, phase: f64, gap: f64) -> (Fixture, usize, usize) {
+    let kind = Kind::Steady(hz);
+    let period = f64::from(RATE) / hz;
+    let shift = (phase * period).round() as usize;
+    let voice = formant_voice(RATE, TOTAL + shift, |_| cents_of(hz), |_| 1.0);
+    let samples = voice.samples[shift..].to_vec();
+    let rounded = period.round() as usize;
+    let m0 = (LEAD..LEAD + rounded).fold(LEAD, |best, index| {
+        if samples[index] > samples[best] {
+            index
+        } else {
+            best
+        }
+    });
+    let m1 = m0 + (gap * period).round() as usize;
+    let mut marks = vec![m0, m1];
+    let mut step = 1.0;
+    while (m1 as f64 + step * period) < (TOTAL - 1) as f64 {
+        marks.push(m1 + (step * period).round() as usize);
+        step += 1.0;
+    }
+    (fixture(kind, vec![samples], &marks), m0, m1)
+}
+
+/// 有声の区間の始まり `edge` の 2 階差の比 (f159 の `## 検証項目`)。 端の前後 20 ms (`edge ± 960`) の出力の 2 階差の
+/// 最大を、次の 2 つの大きいほうで割る。
+/// - 端から 100〜200 ms 後ろの、作り直した声の 2 階差の最大
+/// - 端の前後 20 ms の元の声の 2 階差の最大 × `gain` (倍率)
+fn start_step_ratio(output: &[f32], source: &[f32], edge: usize, gain: f64) -> f64 {
+    let around = edge - 960..edge + 960;
+    let numerator = f64::from(largest_second_difference(&output[around.clone()]));
+    let rebuilt = f64::from(largest_second_difference(
+        &output[edge + 4_800..edge + 9_600],
+    ));
+    let original = f64::from(largest_second_difference(&source[around])) * gain;
+    numerator / rebuilt.max(original)
+}
+
+/// P9 (c) (`PsolaRenderer` を通した出力): 下げた声の有声の区間の始まりで、2 階差の比が 1.2 以下 (`start_step_ratio`)。
+/// 終わりは Task 3 (レンダラーが渡す信号を延ばす) の P16・P17 で確かめる。 20 ms の窓の RMS の比較は使わない
+/// (低い声を大きく下げると、窓に 1 周期ほどしか入らず、段差がなくても値が大きく変わる)。
+///
+/// ピッチマークは製品の置き方 (`product_fixture`): 最初のマークは区間の始まりから 1 周期以内の山、次のマークとの間隔は
+/// 周期の 0.75・0.875・1 倍。 元の音高は 220・100・55 Hz、移調量は下げる 5 通り。 声の位相 8 通りで、最初のマークまでの
+/// 距離が、最初の間隔より短い場合と長い場合の両方になる。 合成音は 1 秒あるので、端から 100〜200 ms の範囲は区間の中に
+/// 取れる。
+#[test]
+fn a_lowered_run_has_no_step_at_its_start() {
+    const LIMIT: f64 = 1.2;
+    let mut report = Report::default();
+    let mut nearer = 0;
+    let mut farther = 0;
+    for hz in [220.0, 100.0, 55.0] {
+        for phase_step in 0..8 {
+            for gap in [0.75, 0.875, 1.0] {
+                let (fixture, m0, m1) = product_fixture(hz, f64::from(phase_step) / 8.0, gap);
+                if m0 - LEAD < m1 - m0 {
+                    nearer += 1;
+                } else {
+                    farther += 1;
+                }
+                for shift in [-100.0, -300.0, -700.0, -1100.0, -1200.0] {
+                    let output = render(&fixture, &vowel_phrase(fixture.kind, shift));
+                    let ratio = start_step_ratio(
+                        &output[0],
+                        &fixture.channels[0],
+                        LEAD,
+                        lowering_gain(shift),
+                    );
+                    report.check(
+                        &format!(
+                            "[P9 (c) {hz} Hz 位相 {phase_step}/8 gap {gap} (m0 = a + {}) {shift:+}] 始まりの 2 階差の比",
+                            m0 - LEAD
+                        ),
+                        ratio,
+                        LIMIT,
+                        "倍",
+                    );
+                }
+            }
+        }
+    }
+    assert!(
+        nearer > 0 && farther > 0,
+        "最初のマークまでの距離が最初の間隔より短い場合 ({nearer}) と長い場合 ({farther}) の両方がある"
+    );
+    report.finish();
+}
+
+/// 音源の `range` を `PsolaRenderer` で処理した出力 (`range` と同じ長さ。 チャンネルは 1 つ)。
+fn render_samples(fixture: &Fixture, phrase: &Phrase, range: SourceRange) -> Vec<f32> {
+    let rendered = PsolaRenderer.render(&PhraseRenderInput {
+        source: &fixture.source,
+        phrase,
+        range,
+        frames: &fixture.frames,
+        pitch_marks: &fixture.marks,
+    });
+    assert_eq!(rendered.range, range);
+    rendered.samples
+}
+
+/// P16 (a): 声の区間の終わり (`PsolaRenderer` を通す)。 出力が、「端のない声」に、終わりと同じ 5 ms のつなぎを掛けた音と、
+/// 元の声の山の 0.001 倍以内の差で一致する。
+///
+/// 端のない声は、同じ入力 (音源もマークも同じ) の、有声の区間と音符を後ろへ 50 ms 延ばした (後ろも声と判定させた) レンダラーの
+/// 出力。 つなぎを掛けた音は、元のサンプルとの線形のつなぎ (区間の終わりの 5 ms で、終わりで元のサンプル、5 ms 内側で 1) で
+/// 作る。 入力は、区間の後ろが声でないと判定され、元の信号は同じ声のまま続くもの。 周期がサンプル数で割り切れる音高 (48000 Hz で
+/// 200 Hz と 100 Hz) を使う (割り切れないと、最後の間隔の丸めで 1 サンプルずれる)。 移調量は −1200・−700・+700 セント。
+/// 声の位相 8 通りで、最後のマークから区間の終わりまでの距離を変える。 区間の始まりのつなぎは入らない終わりの 100 ms
+/// (`VOWEL_END − 4800..VOWEL_END`) を比べる。
+#[test]
+fn the_run_end_matches_the_endless_voice() {
+    const LIMIT: f64 = 0.001;
+    const EXTRA: usize = 2_400;
+    const COMPARED: usize = 4_800;
+    let run_len = VOWEL_END - LEAD;
+    let ramp = run_len / 2;
+    let ramp = ramp.min(FRAMES_5_MS);
+    let mut report = Report::default();
+    for hz in [200.0, 100.0] {
+        for phase_step in 0..8 {
+            let phase = f64::from(phase_step) / 8.0;
+            let (finite, ..) = product_fixture(hz, phase, 1.0);
+            let marks: Vec<usize> = finite
+                .marks
+                .marks()
+                .iter()
+                .map(|mark| mark.0 as usize)
+                .collect();
+            let endless = fixture_with_run(
+                finite.kind,
+                finite.channels.clone(),
+                &marks,
+                LEAD..VOWEL_END + EXTRA,
+            );
+            let peak = finite.channels[0][LEAD..VOWEL_END]
+                .iter()
+                .fold(0.0_f64, |largest, sample| {
+                    largest.max(f64::from(sample.abs()))
+                });
+            for shift in [-1_200.0, -700.0, 700.0] {
+                let output = render(&finite, &vowel_phrase(finite.kind, shift));
+                let long_phrase = phrase(vec![shifted(
+                    note(finite.kind, 1, LEAD, VOWEL_END + EXTRA),
+                    shift,
+                )]);
+                let reference = render_samples(
+                    &endless,
+                    &long_phrase,
+                    range(LEAD - MARGIN, VOWEL_END + EXTRA + MARGIN),
+                );
+                let mut largest = 0.0_f64;
+                for frame in VOWEL_END - COMPARED..VOWEL_END {
+                    let position = frame - LEAD;
+                    let edge = position.min(run_len - 1 - position);
+                    let weight = (edge as f64 / ramp as f64).min(1.0);
+                    let source = f64::from(finite.channels[0][frame]);
+                    let processed = f64::from(reference[frame - (LEAD - MARGIN)]);
+                    let expected = source + (processed - source) * weight;
+                    largest = largest.max((f64::from(output[0][frame]) - expected).abs());
+                }
+                report.check(
+                    &format!("[P16 (a) {hz} Hz 位相 {phase_step}/8 {shift:+}] 端のない声との差 (山に対する倍率)"),
+                    largest / peak,
+                    LIMIT,
+                    "倍",
+                );
+            }
+        }
+    }
+    report.finish();
+}
+
+/// P16 (b): 音源がちょうど声の区間の終わりで終わる入力 (有声と判定する範囲も、音源の終わりまで) で、`PsolaRenderer` が panic せず、
+/// 範囲と同じ長さの有限の値を返す。 音源の終わりより先は 0 として扱う。
+#[test]
+fn a_source_that_ends_at_the_run_end_renders_finite_values() {
+    for hz in [200.0, 100.0, 55.0, 220.0] {
+        for phase_step in 0..4 {
+            let (full, ..) = product_fixture(hz, f64::from(phase_step) / 4.0, 1.0);
+            let marks: Vec<usize> = full
+                .marks
+                .marks()
+                .iter()
+                .map(|mark| mark.0 as usize)
+                .filter(|&mark| mark < VOWEL_END)
+                .collect();
+            let cut = fixture_with_run(
+                full.kind,
+                vec![full.channels[0][..VOWEL_END].to_vec()],
+                &marks,
+                LEAD..VOWEL_END,
+            );
+            for shift in [-1_200.0, -700.0, 0.0, 700.0] {
+                let target = range(LEAD - MARGIN, VOWEL_END);
+                let samples = render_samples(&cut, &vowel_phrase(cut.kind, shift), target);
+                assert_eq!(
+                    samples.len(),
+                    VOWEL_END - (LEAD - MARGIN),
+                    "{hz} Hz {shift:+}"
+                );
+                assert!(
+                    samples.iter().all(|sample| sample.is_finite()),
+                    "{hz} Hz 位相 {phase_step}/4 {shift:+}: 出力は有限の値"
+                );
+            }
+        }
+    }
+}
+
+/// 前後の RMS を比べる窓の長さ: 220 Hz の周期 (218.18 サンプル) の 4 倍 (873 サンプル、約 18 ms)。 20 ms (960 サンプル) では周期の
+/// 4.4 倍で、窓に入る周期の端数だけで RMS が 0.8 dB 動く (声のパルスが窓の端にかかるため。 段差がなくても基準 0.5 dB を超える)。
+const CROSSING_WINDOW: usize = 873;
+
+/// 比 1 をまたぐ位置 `at` の、前後 `CROSSING_WINDOW` の RMS の差 (dB。 後ろ − 前) と、2 階差の最大の比 (f159 の P7)。
+/// 2 階差の比は、前後 20 ms の出力の 2 階差の最大を、そのさらに外側 100 ms (`at − 4800..at − 960` と `at + 960..at + 4800`) の
+/// 通常部の 2 階差の最大で割ったもの。
+fn crossing_measure(output: &[f32], at: usize) -> (f64, f64) {
+    let step = 20.0
+        * (rms_of(&output[at..at + CROSSING_WINDOW]) / rms_of(&output[at - CROSSING_WINDOW..at]))
+            .log10();
+    let around = f64::from(largest_second_difference(&output[at - 960..at + 960]));
+    let normal = f64::from(largest_second_difference(&output[at - 4_800..at - 960])).max(
+        f64::from(largest_second_difference(&output[at + 960..at + 4_800])),
+    );
+    (step, around / normal)
+}
+
+/// 描いたカーブが 0 をまたぐ点 (`DRAWN_START` から 0.125 秒ごと。 4 Hz・±100 セントの正弦波を、`HOP` ごとの点で置く)。
+fn crossing_points() -> Vec<(SourceFrame, Cents)> {
+    (DRAWN_START..=DRAWN_END)
+        .step_by(HOP)
+        .map(|time| {
+            let local = (time - DRAWN_START) as f64 / f64::from(RATE);
+            (
+                SourceFrame(time as u64),
+                Cents(100.0 * (2.0 * PI * 4.0 * local).sin()),
+            )
+        })
+        .collect()
+}
+
+/// P7: 移調量が 0 をまたいで連続に変わる所で、音量の段差と波形の突出が出ない。 前後の RMS の差 (周期の 4 倍の窓) が 0.5 dB 以下で、
+/// 2 階差の最大が通常部の 1.1 倍以下 (`crossing_measure`)。 倍率は、比が 1 の前後で連続でなければならない (比が 1 未満で
+/// 上乗せが全量になる倍率だと、0 をまたぐ所で約 1 dB の段差ができる)。 次の 3 つで確かめる。
+/// - 揺れの倍率: ビブラート (220 Hz を中心に ±50 セント、5.5 Hz) を、倍率 0 (揺れを消す) と 0.5 倍にする。 移調量がビブラートの
+///   ゼロ点ごと (半周期おき) に 0 をまたぐ。 倍率が 1 を超えると、出力の音高が ±75 セント以上揺れ、窓に入る周期の端数だけで RMS が
+///   0.9 dB まで動く (倍率を掛けない上げる側でも同じ) ので、この判定には使わない
+/// - 描いたカーブ: 220 Hz の一定の音高に、4 Hz・±100 セントの正弦波を描く。 0.125 秒ごとに 0 をまたぐ
+/// - 音符の境目のつなぎ: 前半 −30 セント・後半 +30 セントの 2 つの音符。 境目で 0 をまたぐ。 (上げる側の音量の低下は
+///   この feature の範囲外なので、0 に近い小さな移調量で見る)
+#[test]
+fn no_step_where_the_shift_crosses_zero() {
+    const STEP_LIMIT_DB: f64 = 0.5;
+    const BEND_LIMIT: f64 = 1.1;
+    let mut report = Report::default();
+    let mut conditions: Vec<(String, Fixture, Phrase, Vec<usize>)> = Vec::new();
+    // 揺れの倍率: ビブラートのゼロ点 (母音の始まりから 48000 × k / 11 サンプル。 k = 2..=9。 両端から離れた所)
+    for scale in [0.0, 0.5] {
+        let fixture = mono_fixture(Kind::Vibrato);
+        let phrase = phrase(vec![scaled(
+            note(fixture.kind, 1, LEAD, VOWEL_END),
+            scale,
+            1.0,
+        )]);
+        let crossings = (2..=9)
+            .map(|k| LEAD + (VOWEL_LEN as f64 * f64::from(k) / 11.0).round() as usize)
+            .collect();
+        conditions.push((format!("揺れの倍率 {scale}"), fixture, phrase, crossings));
+    }
+    // 描いたカーブ
+    {
+        let fixture = mono_fixture(Kind::Steady(220.0));
+        let mut drawn = note(fixture.kind, 1, LEAD, VOWEL_END);
+        let span = CurveSpan::new(crossing_points()).expect("点が 2 つ以上で、時刻が狭義に増える");
+        drawn.curve_override =
+            Some(CurveOverride::new(vec![span], drawn.src).expect("区間が音符の中にある"));
+        let crossings = (1..=3).map(|k| DRAWN_START + 6_000 * k).collect();
+        conditions.push((
+            "描いたカーブ".to_string(),
+            fixture,
+            phrase(vec![drawn]),
+            crossings,
+        ));
+    }
+    // 音符の境目のつなぎ
+    for (before, after) in [(-30.0, 30.0), (-50.0, 50.0)] {
+        let fixture = mono_fixture(Kind::Steady(220.0));
+        let middle = LEAD + VOWEL_LEN / 2;
+        let phrase = phrase(vec![
+            shifted(note(fixture.kind, 1, LEAD, middle), before),
+            shifted(note(fixture.kind, 2, middle, VOWEL_END), after),
+        ]);
+        conditions.push((
+            format!("境目 {before:+} と {after:+}"),
+            fixture,
+            phrase,
+            vec![middle],
+        ));
+    }
+    for (name, fixture, phrase, crossings) in &conditions {
+        let output = render(fixture, phrase);
+        for &at in crossings {
+            let (step, bend) = crossing_measure(&output[0], at);
+            println!("P7 {name} [{at}] RMS の差 {step:+.3} dB, 2 階差の比 {bend:.3}");
+            report.check(
+                &format!("[P7 {name} {at}] 前後の RMS の差の大きさ"),
+                step.abs(),
+                STEP_LIMIT_DB,
+                "dB",
+            );
+            report.check(
+                &format!("[P7 {name} {at}] 前後 20 ms の 2 階差の最大 / 通常部"),
+                bend,
+                BEND_LIMIT,
+                "倍",
+            );
+        }
+    }
+    report.finish();
+}
+
+/// P9 (b) (`PsolaRenderer` を通した出力): 左右で大きさの違うステレオ (右 = 左の 0.3 倍) の下げた声と上げた声で、左右の比が
+/// 保たれる (左右に同じ割る数と倍率を使う)。 音源の外の無声の部分も、左右の比が保たれる。
+#[test]
+fn stereo_channels_keep_their_ratio_when_lowered() {
+    let mono = mono_fixture(Kind::Steady(220.0));
+    let left = mono.channels[0].clone();
+    let right: Vec<f32> = left.iter().map(|x| 0.3 * x).collect();
+    let marks: Vec<usize> = mono.marks.marks().iter().map(|m| m.0 as usize).collect();
+    let fixture = fixture(mono.kind, vec![left, right], &marks);
+    for shift in [-1_200.0, -700.0, -100.0, 200.0] {
+        let output = render(&fixture, &vowel_phrase(fixture.kind, shift));
+        let changed = output[0]
+            .iter()
+            .zip(&fixture.channels[0])
+            .filter(|(out, source)| (*out - *source).abs() > 0.01)
+            .count();
+        assert!(changed > 10_000, "{shift:+}: 声が変わっている ({changed})");
+        for (index, (l, r)) in output[0].iter().zip(&output[1]).enumerate() {
+            assert!((0.3 * l - r).abs() <= 1e-6, "{shift:+} [{index}]: {l} {r}");
+        }
+    }
 }
