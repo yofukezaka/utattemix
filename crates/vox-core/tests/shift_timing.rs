@@ -10,11 +10,13 @@ use std::sync::Arc;
 use vox_analysis::{
     AnalysisProgress, PITCH_MARK_METHOD_VERSION, Pyin, analyze_vocal, estimate_pitch_marks,
 };
-use vox_core::dev::shift_timing::{NoteEdit, analyze, apply_edits, parse_edit, render_track, run};
+use vox_core::dev::shift_timing::{
+    NoteEdit, analyze, apply_edits, parse_edit, parse_params, render_track, run,
+};
 use vox_core::dev::shift_vocal::prepare;
 use vox_model::{
-    AnalysisFrames, AnalysisHash, Cents, FrameCount, OutputSpan, Phrase, PitchMarks, SourceHash,
-    TimeMapInput, TimeMapParams, TrackFrame, resolve_time_map,
+    AnalysisFrames, AnalysisHash, Cents, FrameCount, OutputSpan, Phrase, PitchMarks, SegmentKind,
+    SourceHash, TimeMap, TimeMapInput, TimeMapParams, TrackFrame, resolve_time_map,
 };
 use vox_render::{
     GapRenderInput, PhraseRenderInput, PsolaRenderer, PsolaTimeRenderer, SourceSamples,
@@ -23,7 +25,7 @@ use vox_render::{
 };
 use vox_testkit::{SynthNote, TempDir, note_sequence, wav_f32};
 
-use common::sung::MemorySource;
+use common::sung::{MemorySource, SungPart, sung_voice};
 
 const RATE: u32 = 48000;
 const HEADER: &str = "番号\t開始 (s)\t長さ (ms)\t前の間 (ms)\t後ろの間 (ms)";
@@ -890,4 +892,480 @@ fn l5_a_note_number_that_does_not_exist_is_rejected() {
     );
     assert_no_new_file(&output);
     assert_eq!(fs::read(&input).unwrap(), before, "入力は変わらない");
+}
+
+// ---- 結果の表と数値の引数 (L4) ----
+
+const NOTE_HEADER: &str =
+    "番号\t開始 (s)\t長さ (ms)\t伸縮比\t開始が値と違う\t長さが値と違う\t範囲の外";
+const GAP_HEADER: &str = "元の開始 (s)\t元の長さ (ms)\t出力の開始 (s)\t変わった長さ (ms)";
+
+/// 変更の引数 `<番号>:<移動量 ms>:<長さの変化量 ms>[:...]` から、時間に関わる 3 つの値を取り出す。
+fn time_part(edit: &str) -> (usize, i64, i64) {
+    let fields: Vec<&str> = edit.split(':').collect();
+    (
+        fields[0].parse().unwrap(),
+        fields[1].parse().unwrap(),
+        fields[2].parse().unwrap(),
+    )
+}
+
+/// 比べる相手の時間マップ。 `reference_analysis` の音符に、変更の移動量と長さの変化量 (48000 Hz なので 1 ms は
+/// 48 フレームで丸めは起きない) を `timing.manual` として入れて、`resolve_time_map` で求める。 コマンドのコード
+/// (`analyze`・`apply_edits`・`render_track`) は通さない。
+fn direct_time_map(
+    samples: &[f32],
+    channels: u16,
+    edits: &[&str],
+    params: &TimeMapParams,
+) -> TimeMap {
+    let analyzed = reference_analysis(samples, channels);
+    let parts: Vec<(usize, i64, i64)> = edits.iter().map(|edit| time_part(edit)).collect();
+    let mut number = 0;
+    let phrases: Vec<Arc<Phrase>> = analyzed
+        .phrases
+        .iter()
+        .map(|phrase| {
+            let notes = phrase
+                .notes()
+                .iter()
+                .cloned()
+                .map(|mut note| {
+                    number += 1;
+                    if let Some(&(_, shift, delta)) = parts.iter().find(|part| part.0 == number) {
+                        let base = note.timing.base;
+                        note.timing.manual = Some(OutputSpan {
+                            start: TrackFrame(base.start.0 + shift * FRAMES_PER_MS),
+                            len: FrameCount(
+                                u64::try_from(base.len.0 as i64 + delta * FRAMES_PER_MS)
+                                    .expect("1 フレーム以上"),
+                            ),
+                        });
+                    }
+                    note
+                })
+                .collect();
+            Arc::new(Phrase::new(notes).expect("編集しても音符の順は変わらない"))
+        })
+        .collect();
+    resolve_time_map(&TimeMapInput {
+        phrases: &phrases,
+        frames: Some(&analyzed.frames),
+        source_len: FrameCount((samples.len() / usize::from(channels)) as u64),
+        sample_rate: RATE,
+        params,
+    })
+}
+
+fn yes_no(flag: bool) -> &'static str {
+    if flag { "yes" } else { "no" }
+}
+
+fn signed_ms(frames: i64) -> String {
+    format!("{:.1}", frames as f64 * 1000.0 / f64::from(RATE))
+}
+
+/// 書き出しの後の結果を、時間マップから仕様の書式で作る。 `edits` は変更した音符の番号。
+fn expected_result(map: &TimeMap, edits: &[usize]) -> String {
+    let mut text = format!("{NOTE_HEADER}\n");
+    for (index, note) in map.notes().iter().enumerate() {
+        if !(edits.contains(&(index + 1)) || note.start_differs || note.len_differs) {
+            continue;
+        }
+        let ratio = note
+            .stretch
+            .map_or("-".to_string(), |stretch| format!("{:.3}", stretch.ratio));
+        let out_of_range = note.stretch.is_some_and(|stretch| stretch.out_of_range);
+        text.push_str(&format!(
+            "{}\t{:.3}\t{}\t{ratio}\t{}\t{}\t{}\n",
+            index + 1,
+            note.span.start.0 as f64 / f64::from(RATE),
+            ms(note.span.len.0),
+            yes_no(note.start_differs),
+            yes_no(note.len_differs),
+            yes_no(out_of_range),
+        ));
+    }
+    text.push_str(&format!("\n{GAP_HEADER}\n"));
+    for segment in map.segments() {
+        if !matches!(
+            segment.kind,
+            SegmentKind::GapShrink | SegmentKind::GapExtend { .. }
+        ) {
+            continue;
+        }
+        let source_len = segment.source.end.0 - segment.source.start.0;
+        text.push_str(&format!(
+            "{:.3}\t{}\t{:.3}\t{}\n",
+            segment.source.start.0 as f64 / f64::from(RATE),
+            ms(source_len),
+            segment.output.start.0 as f64 / f64::from(RATE),
+            signed_ms(segment.output.len.0 as i64 - source_len as i64),
+        ));
+    }
+    text
+}
+
+fn edit_numbers(edits: &[&str]) -> Vec<usize> {
+    edits.iter().map(|edit| time_part(edit).0).collect()
+}
+
+/// `args` (変更と数値の引数) で書き出して、標準出力の文と出力の WAV を返す。
+fn render_with(channels: u16, label: &str, args: &[&str]) -> (String, OutputWav) {
+    render_samples(&signal(channels), channels, label, args)
+}
+
+/// `samples` を入力にして、`render_with` と同じに書き出す。
+fn render_samples(
+    samples: &[f32],
+    channels: u16,
+    label: &str,
+    args: &[&str],
+) -> (String, OutputWav) {
+    let dir = TempDir::new(label);
+    let input = write_input(dir.path(), "in.wav", channels, samples);
+    let output = dir.path().join("out.wav");
+    let result = run(&render_args(&input, &output, args), workspace_root());
+    let text = result.unwrap_or_else(|error| panic!("{args:?}: {error}"));
+    (text, read_wav(&output))
+}
+
+fn l4_result_check(channels: u16, label: &str) {
+    let edits = ["2:+30:0", "3:0:+80:-300"];
+    let (text, _wav) = render_with(channels, label, &edits);
+    let map = direct_time_map(
+        &signal(channels),
+        channels,
+        &edits,
+        &TimeMapParams::default(),
+    );
+    assert_eq!(text, expected_result(&map, &edit_numbers(&edits)));
+}
+
+#[test]
+fn l4_mono_result_tables_match_the_resolved_time_map() {
+    l4_result_check(1, "shift-timing-l4-mono");
+}
+
+#[test]
+fn l4_stereo_result_tables_match_the_resolved_time_map() {
+    l4_result_check(2, "shift-timing-l4-stereo");
+}
+
+#[test]
+fn l4_the_note_table_lists_the_edited_notes_and_the_notes_that_moved_by_themselves() {
+    let edits = ["2:+30:0"];
+    let (text, _wav) = render_with(1, "shift-timing-l4-rows", &edits);
+    let map = direct_time_map(&mono_signal(), 1, &edits, &TimeMapParams::default());
+    assert_eq!(text, expected_result(&map, &[2]));
+    let note_rows = text.split("\n\n").next().unwrap().lines().count() - 1;
+    assert!(note_rows >= 1, "変えた音符の行がある: {text}");
+    assert!(text.starts_with(NOTE_HEADER), "{text}");
+    assert!(text.contains(&format!("\n\n{GAP_HEADER}\n")), "{text}");
+}
+
+#[test]
+fn l4_a_gap_that_shrinks_or_extends_is_listed_in_the_gap_table() {
+    for (edit, shrinks, label) in [
+        ("3:-60:0", true, "shift-timing-l4-gap-shrink"),
+        ("3:+60:0", false, "shift-timing-l4-gap-extend"),
+    ] {
+        let (text, _wav) = render_with(1, label, &[edit]);
+        let map = direct_time_map(&mono_signal(), 1, &[edit], &TimeMapParams::default());
+        assert_eq!(text, expected_result(&map, &[3]), "{edit}");
+        let gap_rows: Vec<&str> = text.split("\n\n").nth(1).unwrap().lines().skip(1).collect();
+        assert!(!gap_rows.is_empty(), "{edit}: 間の表に行がある: {text}");
+        let changed: f64 = gap_rows[0].split('\t').nth(3).unwrap().parse().unwrap();
+        assert_eq!(changed < 0.0, shrinks, "{edit}: {gap_rows:?}");
+    }
+}
+
+/// 音符 3 を 200 ms 伸ばした書き出しの、音符 3 の行 (列は `NOTE_HEADER` の順) と、テストの中で求めた伸縮比。
+fn stretched_third_note(stretch_range: Option<String>, label: &str) -> (Vec<String>, f64) {
+    let mut args = vec!["3:0:+200".to_string()];
+    if let Some(range) = stretch_range {
+        args.push("--stretch-range".to_string());
+        args.push(range);
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (text, _wav) = render_with(1, label, &args);
+    let map = direct_time_map(&mono_signal(), 1, &["3:0:+200"], &TimeMapParams::default());
+    let ratio = map.notes()[2].stretch.expect("音符 3 は伸ばせる").ratio;
+    let row = text
+        .lines()
+        .find(|line| line.starts_with("3\t"))
+        .unwrap_or_else(|| panic!("音符 3 の行がある: {text}"))
+        .split('\t')
+        .map(str::to_string)
+        .collect();
+    (row, ratio)
+}
+
+#[test]
+fn l4_the_stretch_range_limit_is_inclusive_and_one_hundredth_below_is_outside() {
+    // 既定の範囲 (0.5-2.0) での伸縮比を求め、その値をそのまま MAX にする
+    let (row, ratio) = stretched_third_note(None, "shift-timing-l4-stretch-default");
+    assert!(ratio > 1.01 && ratio < 2.0, "伸ばして範囲の中: {ratio}");
+    assert_eq!(row[3], format!("{ratio:.3}"));
+    assert_eq!(row[6], "no", "既定の範囲の中");
+
+    let (row, _) = stretched_third_note(
+        Some(format!("0.5-{ratio}")),
+        "shift-timing-l4-stretch-at-max",
+    );
+    assert_eq!(row[6], "no", "伸縮比がちょうど MAX なら範囲の中: {row:?}");
+
+    let (row, _) = stretched_third_note(
+        Some(format!("0.5-{}", ratio - 0.01)),
+        "shift-timing-l4-stretch-below-max",
+    );
+    assert_eq!(row[6], "yes", "MAX を 0.01 下げると範囲の外: {row:?}");
+}
+
+/// 子音のある歌声。 母音 A (400 ms) → 無声子音の雑音 100 ms → 母音 B (400 ms)。 前後に 300 ms の無音を置く。
+fn consonant_voice() -> Vec<f32> {
+    sung_voice(
+        &[
+            SungPart::Silence(300),
+            SungPart::Vowel { ms: 400, hz: 220.0 },
+            SungPart::Consonant(100),
+            SungPart::Vowel { ms: 400, hz: 247.0 },
+            SungPart::Silence(300),
+        ],
+        RATE,
+    )
+    .left
+}
+
+#[test]
+fn l4_consonant_max_ms_changes_the_gap_table() {
+    // `note_sequence` の歌声は、間がすべて無音 (`FrameClass::Silence`) で、直前の子音とみなす部分 (無声のフレームの続き)
+    // がない。 `--consonant-max-ms` は何も変えないので、無声子音の雑音を前に置いた歌声 (`consonant_voice`) で確かめる。
+    // 静かな間を置いて子音を足した歌声では、子音の雑音が静かな所の範囲 (最小 + 6 dB) の外になり、変わらなかった。
+    // 間を雑音だけにすると、子音とみなす部分の長さ (既定は 45 ms、30 に下げると 30 ms) が、静かな所の長さ
+    // (45 ms と 60 ms) を変える。 変更は、間のある音符 (音符 2) を前・後ろへ動かすもの。
+    let samples = consonant_voice();
+    let notes: usize = reference_analysis(&samples, 1)
+        .phrases
+        .iter()
+        .map(|phrase| phrase.notes().len())
+        .sum();
+    assert_eq!(notes, 2, "母音 A と B の 2 つの音符");
+    for edit in ["2:+60:0", "2:-40:0"] {
+        let (default_text, _) =
+            render_samples(&samples, 1, "shift-timing-l4-consonant-default", &[edit]);
+        let (short_text, _) = render_samples(
+            &samples,
+            1,
+            "shift-timing-l4-consonant-30",
+            &[edit, "--consonant-max-ms", "30"],
+        );
+        let map = direct_time_map(
+            &samples,
+            1,
+            &[edit],
+            &TimeMapParams {
+                consonant_max_ms: 30,
+                ..TimeMapParams::default()
+            },
+        );
+        assert_eq!(
+            short_text,
+            expected_result(&map, &[2]),
+            "{edit}: 数値の引数が時間マップに届く"
+        );
+        assert_ne!(short_text, default_text, "{edit}: 間の表が変わる");
+    }
+}
+
+#[test]
+fn l4_numeric_arguments_may_come_before_the_edits() {
+    let edit = "3:-60:0";
+    let (after, _) = render_with(
+        1,
+        "shift-timing-l4-order-after",
+        &[edit, "--quiet-range-db", "3"],
+    );
+    let (before, _) = render_with(
+        1,
+        "shift-timing-l4-order-before",
+        &["--quiet-range-db", "3", edit],
+    );
+    assert_eq!(before, after);
+}
+
+// ---- parse_params ----
+
+fn strings(args: &[&str]) -> Vec<String> {
+    args.iter().map(|arg| (*arg).to_string()).collect()
+}
+
+#[test]
+fn parse_params_without_arguments_returns_the_defaults() {
+    assert_eq!(
+        parse_params(&[]),
+        Ok((TimeMapParams::default(), TimeRenderParams::default()))
+    );
+}
+
+#[test]
+fn parse_params_maps_the_four_arguments_to_their_fields() {
+    let (map, render) = parse_params(&strings(&[
+        "--consonant-max-ms",
+        "30",
+        "--quiet-range-db",
+        "3.5",
+        "--repeat-ms",
+        "10-30",
+        "--stretch-range",
+        "0.4-2.5",
+    ]))
+    .expect("4 つの引数");
+    assert_eq!(
+        map,
+        TimeMapParams {
+            consonant_max_ms: 30,
+            quiet_range_db: 3.5,
+            stretch_min: 0.4,
+            stretch_max: 2.5,
+            ..TimeMapParams::default()
+        }
+    );
+    assert_eq!(
+        render,
+        TimeRenderParams {
+            repeat_min_ms: 10,
+            repeat_max_ms: 30,
+            ..TimeRenderParams::default()
+        }
+    );
+    // つなぎの長さは、どちらも既定値のまま
+    assert_eq!(map.joint_ms, TimeMapParams::default().joint_ms);
+    assert_eq!(render.joint_ms, TimeRenderParams::default().joint_ms);
+}
+
+#[test]
+fn parse_params_accepts_each_argument_alone_and_the_range_limits() {
+    let (map, _) = parse_params(&strings(&["--consonant-max-ms", "80"])).unwrap();
+    assert_eq!(map.consonant_max_ms, 80);
+    assert_eq!(map.quiet_range_db, TimeMapParams::default().quiet_range_db);
+    let (_, render) = parse_params(&strings(&["--repeat-ms", "30-30"])).unwrap();
+    assert_eq!((render.repeat_min_ms, render.repeat_max_ms), (30, 30));
+    let (map, _) = parse_params(&strings(&["--stretch-range", "1-1"])).unwrap();
+    assert_eq!((map.stretch_min, map.stretch_max), (1.0, 1.0));
+}
+
+#[test]
+fn parse_params_rejects_bad_arguments() {
+    let cases: &[&[&str]] = &[
+        // 2 回書く
+        &["--consonant-max-ms", "30", "--consonant-max-ms", "40"],
+        &["--repeat-ms", "10-30", "--repeat-ms", "10-30"],
+        // 知らない引数
+        &["--unknown", "1"],
+        &["--joint-ms", "5"],
+        &["30"],
+        // 値がない・読めない
+        &["--consonant-max-ms"],
+        &["--consonant-max-ms", "abc"],
+        &["--consonant-max-ms", "0"],
+        &["--consonant-max-ms", "-5"],
+        &["--consonant-max-ms", "1.5"],
+        &["--quiet-range-db", "0"],
+        &["--quiet-range-db", "-3"],
+        &["--quiet-range-db", "nan"],
+        &["--quiet-range-db", "inf"],
+        &["--quiet-range-db", "x"],
+        // MIN-MAX の誤り
+        &["--repeat-ms", "30-10"],
+        &["--repeat-ms", "0-10"],
+        &["--repeat-ms", "10-0"],
+        &["--repeat-ms", "10"],
+        &["--repeat-ms", "10-20-30"],
+        &["--repeat-ms", "a-b"],
+        &["--repeat-ms", "-"],
+        &["--repeat-ms", "1.5-30"],
+        &["--stretch-range", "1.2-2"],
+        &["--stretch-range", "0.5-0.9"],
+        &["--stretch-range", "0-2"],
+        &["--stretch-range", "2-1"],
+        &["--stretch-range", "0.5"],
+        &["--stretch-range", "0.5-inf"],
+        &["--stretch-range", "nan-2"],
+    ];
+    for args in cases {
+        let result = parse_params(&strings(args));
+        assert!(
+            matches!(&result, Err(message) if message.starts_with("数値の引数が誤っています: ") && message.contains(args[0])),
+            "{args:?}: {result:?}"
+        );
+    }
+}
+
+// ---- 数値の引数の誤り (L5) ----
+
+/// 数値の引数の誤りの例 (入力を読む前に分かるもの)。
+const BAD_PARAMS: &[&[&str]] = &[
+    &["--consonant-max-ms", "30", "--consonant-max-ms", "40"],
+    &["--unknown", "1"],
+    &["--consonant-max-ms", "abc"],
+    &["--consonant-max-ms"],
+    &["--repeat-ms", "30-10"],
+    &["--stretch-range", "1.2-2"],
+];
+
+#[test]
+fn l5_numeric_argument_errors_write_nothing_and_leave_the_input_unchanged() {
+    let dir = TempDir::new("shift-timing-l5-params");
+    let input = write_input(dir.path(), "in.wav", 1, &mono_signal());
+    let output = dir.path().join("out.wav");
+    let before = fs::read(&input).unwrap();
+    for params in BAD_PARAMS {
+        let mut args = render_args(&input, &output, &["1:0:0"]);
+        args.extend(strings(params));
+        let result = run(&args, workspace_root());
+        assert!(
+            matches!(&result, Err(message) if message.starts_with("数値の引数が誤っています: ")),
+            "{params:?}: {result:?}"
+        );
+        assert_no_new_file(&output);
+        assert_eq!(
+            fs::read(&input).unwrap(),
+            before,
+            "{params:?}: 入力は変わらない"
+        );
+    }
+}
+
+#[test]
+fn l5_numeric_argument_errors_are_returned_before_the_input_is_read() {
+    let dir = TempDir::new("shift-timing-l5-params-order");
+    let missing = dir.path().join("missing.wav");
+    let output = dir.path().join("out.wav");
+    for params in BAD_PARAMS {
+        let mut args = render_args(&missing, &output, &["1:0:0"]);
+        args.extend(strings(params));
+        let result = run(&args, workspace_root());
+        assert!(
+            matches!(&result, Err(message) if message.starts_with("数値の引数が誤っています: ")),
+            "{params:?}: {result:?}"
+        );
+        assert_no_new_file(&output);
+    }
+}
+
+#[test]
+fn l5_only_numeric_arguments_without_an_edit_is_a_usage_error() {
+    let dir = TempDir::new("shift-timing-l5-params-only");
+    let input = write_input(dir.path(), "in.wav", 1, &mono_signal());
+    let output = dir.path().join("out.wav");
+    let result = run(
+        &render_args(&input, &output, &["--consonant-max-ms", "30"]),
+        workspace_root(),
+    );
+    assert!(
+        matches!(&result, Err(message) if message.starts_with("使い方: ")),
+        "{result:?}"
+    );
+    assert_no_new_file(&output);
 }

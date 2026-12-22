@@ -1,5 +1,6 @@
-//! タイミングの試聴のコマンド `shift_timing` の本体。 ボーカルのファイルを解析し、音符の一覧を出す。
-//! `examples/shift_timing.rs` は `run` を呼ぶだけで、処理は `analyze` と `list_table` に分けてテストする。
+//! タイミングの試聴のコマンド `shift_timing` の本体。 ボーカルのファイルを解析し、音符の一覧を出す。 音符を動かした
+//! 音を書き出して、解決した位置と間の伸び縮みの表を出す。 `examples/shift_timing.rs` は `run` を呼ぶだけで、処理は
+//! `analyze`・`list_table`・`result_table`・`parse_params` などに分けてテストする。
 //!
 //! 入力の音声ファイルは変更しない。 出力のファイルを書くときの安全の規則は `safe_output` に従う。
 
@@ -8,8 +9,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use vox_model::{
-    AnalysisFrames, Cents, FrameCount, Note, OutputSpan, Phrase, PitchMarks, TimeMap, TimeMapInput,
-    TimeMapParams, TrackFrame, resolve_time_map,
+    AnalysisFrames, Cents, FrameCount, Note, OutputSpan, Phrase, PitchMarks, SegmentKind, TimeMap,
+    TimeMapInput, TimeMapParams, TrackFrame, resolve_time_map,
 };
 use vox_render::{
     GapRenderInput, PhraseRenderInput, PsolaRenderer, PsolaTimeRenderer, SourceSamples,
@@ -21,10 +22,17 @@ use super::safe_output::{check_paths, read_input, write_new_wav};
 use super::shift_vocal::{MemorySource, analyze_base, parse_shift};
 
 /// 使い方の文。
-const USAGE: &str = "使い方: shift_timing list <ボーカルのファイル>\n        shift_timing render <ボーカルのファイル> <出力のファイル> <変更>...\n変更: <番号>:<移動量 ms>:<長さの変化量 ms>[:<移調量 セント>]";
+const USAGE: &str = "使い方: shift_timing list <ボーカルのファイル>\n        shift_timing render <ボーカルのファイル> <出力のファイル> <変更>... [数値の引数]...\n変更: <番号>:<移動量 ms>:<長さの変化量 ms>[:<移調量 セント>]\n数値の引数: --consonant-max-ms <正の整数> / --quiet-range-db <正の実数> / --repeat-ms <MIN-MAX> / --stretch-range <MIN-MAX>";
 
 /// 一覧の見出しの行 (タブ区切り)。
 const LIST_HEADER: &str = "番号\t開始 (s)\t長さ (ms)\t前の間 (ms)\t後ろの間 (ms)";
+
+/// 結果の音符の表の見出しの行 (タブ区切り)。
+const NOTE_HEADER: &str =
+    "番号\t開始 (s)\t長さ (ms)\t伸縮比\t開始が値と違う\t長さが値と違う\t範囲の外";
+
+/// 結果の間の表の見出しの行 (タブ区切り)。
+const GAP_HEADER: &str = "元の開始 (s)\t元の長さ (ms)\t出力の開始 (s)\t変わった長さ (ms)";
 
 /// 解析した結果 (音符は変えていない)。
 pub struct Analyzed {
@@ -108,7 +116,8 @@ pub fn list_table(analyzed: &Analyzed) -> String {
 /// (`list <ボーカルのファイル>` または `render <ボーカルのファイル> <出力のファイル> <変更>...`)、
 /// `workspace_root` はコマンドを実行したワークスペースのルート。
 ///
-/// `render` は変更を反映した 32-bit float の WAV を書く (入力と同じレート・チャンネル数・フレーム数)。 次の
+/// `render` は変更を反映した 32-bit float の WAV を書き (入力と同じレート・チャンネル数・フレーム数)、解決した
+/// 位置と間の伸び縮みの表 (`result_table`) を返す。 `--` で始まる引数は数値の引数 (`parse_params`)。 次の
 /// ときは何も書かずに `Err` を返す: 引数が誤っている (入力を読む前に返す)、入力を読めない、出力がリポジトリの
 /// 作業ツリーの中・入力と同じ・すでにある・ネットワークのパス・親のフォルダがない、ない音符の番号を指定した。
 /// 入力のファイルは変更しない。
@@ -119,13 +128,30 @@ pub fn list_table(analyzed: &Analyzed) -> String {
 pub fn run(args: &[String], workspace_root: &Path) -> Result<String, String> {
     match args {
         [command, input_arg] if command == "list" => list(input_arg),
-        [command, input_arg, output_arg, edit_args @ ..]
-            if command == "render" && !edit_args.is_empty() =>
-        {
-            render(input_arg, output_arg, edit_args, workspace_root)
+        [command, input_arg, output_arg, rest @ ..] if command == "render" && !rest.is_empty() => {
+            render(input_arg, output_arg, rest, workspace_root)
         }
         _ => Err(USAGE.to_string()),
     }
+}
+
+/// `render` の引数を、変更と数値の引数に分ける。 `--` で始まる引数は数値の引数で、次の引数 (あれば) を値として
+/// 一緒に取る。 それ以外は変更。
+fn split_render_args(rest: &[String]) -> (Vec<&str>, Vec<String>) {
+    let mut edits = Vec::new();
+    let mut params = Vec::new();
+    let mut remaining = rest.iter();
+    while let Some(arg) = remaining.next() {
+        if arg.starts_with("--") {
+            params.push(arg.clone());
+            if let Some(value) = remaining.next() {
+                params.push(value.clone());
+            }
+        } else {
+            edits.push(arg.as_str());
+        }
+    }
+    (edits, params)
 }
 
 /// `list` の本体。
@@ -139,19 +165,24 @@ fn list(input_arg: &str) -> Result<String, String> {
     Ok(list_table(&analyzed))
 }
 
-/// `render` の本体。 手順: 変更を解く → `check_paths` → `read_input` → `analyze` → `apply_edits` →
-/// `render_track` → `write_new_wav`。 返す文は空 (結果の表は後の Task で足す)。
+/// `render` の本体。 手順: 変更と数値の引数を解く → `check_paths` → `read_input` → `analyze` → `apply_edits` →
+/// `render_track` → `write_new_wav` → `result_table`。
 fn render(
     input_arg: &str,
     output_arg: &str,
-    edit_args: &[String],
+    rest: &[String],
     workspace_root: &Path,
 ) -> Result<String, String> {
+    let (edit_args, param_args) = split_render_args(rest);
+    if edit_args.is_empty() {
+        return Err(USAGE.to_string());
+    }
     let edits = edit_args
         .iter()
         .map(|text| parse_edit(text))
         .collect::<Result<Vec<NoteEdit>, String>>()?;
     check_unique_numbers(&edits)?;
+    let (map_params, render_params) = parse_params(&param_args)?;
     let output = Path::new(output_arg);
     let (input_resolved, output_resolved) =
         check_paths(Path::new(input_arg), output, workspace_root)?;
@@ -159,13 +190,8 @@ fn render(
     let analyzed = analyze(&samples, format.channels, format.sample_rate)
         .map_err(|reason| format!("入力を読めません: {reason}"))?;
     let phrases = apply_edits(&analyzed, &edits)?;
-    let (rendered, _time_map) = render_track(
-        &samples,
-        &analyzed,
-        &phrases,
-        &TimeMapParams::default(),
-        &TimeRenderParams::default(),
-    )?;
+    let (rendered, time_map) =
+        render_track(&samples, &analyzed, &phrases, &map_params, &render_params)?;
     write_new_wav(
         &output_resolved,
         output,
@@ -173,7 +199,13 @@ fn render(
         format.sample_rate,
         &rendered,
     )?;
-    Ok(String::new())
+    Ok(result_table(
+        &analyzed,
+        &phrases,
+        &edits,
+        &time_map,
+        format.sample_rate,
+    ))
 }
 
 /// 音符 1 つへの変更。
@@ -221,7 +253,7 @@ fn ms_to_frames(ms: i32, sample_rate: u32) -> i64 {
     if ms < 0 { -magnitude } else { magnitude }
 }
 
-/// 同じ番号の変更が 2 つないことを確かめる。 `render` が入力を読む前に、`apply_edits` が守りとして呼ぶ。
+/// 同じ番号の変更が 2 つないことを確かめる。 `render` が入力を読む前に呼び、`apply_edits` も守りとして呼ぶ。
 fn check_unique_numbers(edits: &[NoteEdit]) -> Result<(), String> {
     for (position, edit) in edits.iter().enumerate() {
         if edits[..position]
@@ -327,6 +359,162 @@ fn edit_note(note: &mut Note, edit: &NoteEdit, sample_rate: u32) -> Result<(), S
         note.center.manual = Some(Cents(note.center.base.0 + f64::from(cents)));
     }
     Ok(())
+}
+
+/// 書き出しの後の結果。 音符の表と間の表を、空行で区切って出す (どちらもタブ区切りの見出しの行と値の行で、
+/// 各行は改行で終わる)。
+///
+/// - 音符の表: 変更した音符 (`edits` の番号) と、解決した位置か長さが値 (`timing.manual`) から変わった音符
+///   (`start_differs` か `len_differs`)。 開始 (s) は小数 3 桁、長さ (ms) は小数 1 桁、伸縮比は小数 3 桁
+///   (伸縮がなければ `-`)。 印は `yes`/`no`。 `edited` は変更を入れたフレーズ、`map` はそれから求めた時間マップ。
+/// - 間の表: 時間マップの区分のうち、間を縮める・延ばす区分。 変わった長さ (ms) は、出力の長さ − 元の長さ。
+pub fn result_table(
+    analyzed: &Analyzed,
+    edited: &[Arc<Phrase>],
+    edits: &[NoteEdit],
+    map: &TimeMap,
+    sample_rate: u32,
+) -> String {
+    debug_assert_eq!(
+        analyzed
+            .phrases
+            .iter()
+            .map(|phrase| phrase.notes().len())
+            .sum::<usize>(),
+        edited
+            .iter()
+            .map(|phrase| phrase.notes().len())
+            .sum::<usize>(),
+        "変更は音符の数を変えない"
+    );
+    debug_assert_eq!(
+        map.notes().len(),
+        edited
+            .iter()
+            .map(|phrase| phrase.notes().len())
+            .sum::<usize>(),
+        "時間マップの音符は、フレーズの音符と同じ並び"
+    );
+    let rate = f64::from(sample_rate);
+    let yes_no = |flag: bool| if flag { "yes" } else { "no" };
+    let mut text = format!("{NOTE_HEADER}\n");
+    for (index, note) in map.notes().iter().enumerate() {
+        if !(edits.iter().any(|edit| edit.number == index + 1)
+            || note.start_differs
+            || note.len_differs)
+        {
+            continue;
+        }
+        let ratio = note
+            .stretch
+            .map_or("-".to_string(), |stretch| format!("{:.3}", stretch.ratio));
+        let out_of_range = note.stretch.is_some_and(|stretch| stretch.out_of_range);
+        // `write!` は `String` への書き込みなので失敗しない
+        let _ = writeln!(
+            text,
+            "{}\t{:.3}\t{}\t{ratio}\t{}\t{}\t{}",
+            index + 1,
+            note.span.start.0 as f64 / rate,
+            frames_to_ms(
+                i64::try_from(note.span.len.0).unwrap_or(i64::MAX),
+                sample_rate
+            ),
+            yes_no(note.start_differs),
+            yes_no(note.len_differs),
+            yes_no(out_of_range),
+        );
+    }
+    let _ = write!(text, "\n{GAP_HEADER}\n");
+    for segment in map.segments() {
+        if !matches!(
+            segment.kind,
+            SegmentKind::GapShrink | SegmentKind::GapExtend { .. }
+        ) {
+            continue;
+        }
+        let source_len = segment.source.end.0.saturating_sub(segment.source.start.0);
+        let change = i128::from(segment.output.len.0) - i128::from(source_len);
+        let _ = writeln!(
+            text,
+            "{:.3}\t{}\t{:.3}\t{}",
+            segment.source.start.0 as f64 / rate,
+            frames_to_ms(i64::try_from(source_len).unwrap_or(i64::MAX), sample_rate),
+            segment.output.start.0 as f64 / rate,
+            frames_to_ms(i64::try_from(change).unwrap_or(i64::MAX), sample_rate),
+        );
+    }
+    text
+}
+
+/// 数値の引数を解く。 `args` は `--consonant-max-ms <正の整数>`・`--quiet-range-db <正の実数>`・
+/// `--repeat-ms <MIN-MAX>` (正の整数、MIN ≤ MAX)・`--stretch-range <MIN-MAX>` (0 < MIN ≤ 1 ≤ MAX の実数) を、
+/// 名前と値の順に並べたもの。 書かなかった値は `TimeMapParams::default()` と `TimeRenderParams::default()`
+/// のまま (つなぎの長さは変えられない)。
+///
+/// # Errors
+///
+/// 同じ引数を 2 回書いた、知らない引数、値がない・読めない・範囲の外のとき
+/// (`数値の引数が誤っています: <引数>`)。
+pub fn parse_params(args: &[String]) -> Result<(TimeMapParams, TimeRenderParams), String> {
+    let mut map_params = TimeMapParams::default();
+    let mut render_params = TimeRenderParams::default();
+    let mut seen: Vec<&str> = Vec::new();
+    let mut remaining = args.iter();
+    while let Some(name) = remaining.next() {
+        let value = remaining.next();
+        let invalid = || {
+            let shown = value.map_or_else(|| name.clone(), |value| format!("{name} {value}"));
+            format!("数値の引数が誤っています: {shown}")
+        };
+        if seen.contains(&name.as_str()) {
+            return Err(format!("数値の引数が誤っています: {name}"));
+        }
+        let value = value.map(String::as_str);
+        match name.as_str() {
+            "--consonant-max-ms" => {
+                map_params.consonant_max_ms = parse_positive_int(value).ok_or_else(invalid)?;
+            }
+            "--quiet-range-db" => {
+                map_params.quiet_range_db = value
+                    .and_then(|text| text.parse::<f32>().ok())
+                    .filter(|db| db.is_finite() && *db > 0.0)
+                    .ok_or_else(invalid)?;
+            }
+            "--repeat-ms" => {
+                let (min, max) = parse_range(value, parse_positive_int)
+                    .filter(|(min, max)| min <= max)
+                    .ok_or_else(invalid)?;
+                render_params.repeat_min_ms = min;
+                render_params.repeat_max_ms = max;
+            }
+            "--stretch-range" => {
+                let (min, max) = parse_range(value, parse_finite_real)
+                    .filter(|(min, max)| 0.0 < *min && *min <= 1.0 && 1.0 <= *max)
+                    .ok_or_else(invalid)?;
+                map_params.stretch_min = min;
+                map_params.stretch_max = max;
+            }
+            _ => return Err(format!("数値の引数が誤っています: {name}")),
+        }
+        seen.push(name);
+    }
+    Ok((map_params, render_params))
+}
+
+/// 正の整数 (符号なし 32 ビットに収まる) を読む。
+fn parse_positive_int(text: Option<&str>) -> Option<u32> {
+    text?.parse::<u32>().ok().filter(|value| *value > 0)
+}
+
+/// 有限の実数を読む。
+fn parse_finite_real(text: Option<&str>) -> Option<f64> {
+    text?.parse::<f64>().ok().filter(|value| value.is_finite())
+}
+
+/// `MIN-MAX` を読む。 `-` は 1 つだけ。
+fn parse_range<T>(text: Option<&str>, parse: impl Fn(Option<&str>) -> Option<T>) -> Option<(T, T)> {
+    let (min, max) = text?.split_once('-')?;
+    Some((parse(Some(min))?, parse(Some(max))?))
 }
 
 /// 時間マップ → 計画 → レンダリングを通して、計画の要素を出力時刻の順につないだ、入力と同じ長さの出力を作る。
