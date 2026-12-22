@@ -11,8 +11,8 @@ const MIN_WINDOW_SUM: f64 = 1e-6;
 
 /// 比の下限と上限。 下限は、窓の和が 0 になる隙間が必ずできる領域 (一定の間隔のマークで 0.5 未満) を避けるためで、
 /// 下限以上なら隙間がないという意味ではない (`psola_shift` の doc を参照)。
-const MIN_RATIO: f64 = 0.5;
-const MAX_RATIO: f64 = 2.0;
+pub(crate) const MIN_RATIO: f64 = 0.5;
+pub(crate) const MAX_RATIO: f64 = 2.0;
 
 /// 位相の合わせ直しで、1 マークあたりに補正できる量 (そのマークの間隔に対する割合)。
 const MAX_CORRECTION: f64 = 0.05;
@@ -318,14 +318,14 @@ fn distribute(needed: f64, steps: &[(f64, f64)]) -> Vec<f64> {
 }
 
 /// マークが 2 つ以上で、狭義に増え、すべて `len` 未満か。
-fn is_usable(marks: &[usize], len: usize) -> bool {
+pub(crate) fn is_usable(marks: &[usize], len: usize) -> bool {
     marks.len() >= 2
         && marks.windows(2).all(|pair| pair[0] < pair[1])
         && marks[marks.len() - 1] < len
 }
 
 /// 分析のマーク `index` の窓の左と右の幅。 端のマークは内側の間隔を両側に使う。
-fn window_widths(marks: &[usize], index: usize) -> (usize, usize) {
+pub(crate) fn window_widths(marks: &[usize], index: usize) -> (usize, usize) {
     if index == 0 {
         (marks[1] - marks[0], marks[1] - marks[0])
     } else if index == marks.len() - 1 {
@@ -342,7 +342,7 @@ fn window_widths(marks: &[usize], index: usize) -> (usize, usize) {
 }
 
 /// 分析のマーク `index` の切り出しを、中心を `synthesis` に合わせて `accumulated` に足し、窓の値を `window_sum` に足す。
-fn overlap_add(
+pub(crate) fn overlap_add(
     signal: &[f32],
     marks: &[usize],
     index: usize,

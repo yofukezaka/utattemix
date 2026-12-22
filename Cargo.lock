@@ -3089,6 +3089,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "vox-analysis",
+ "vox-dsp",
  "vox-engine",
  "vox-io",
  "vox-model",
