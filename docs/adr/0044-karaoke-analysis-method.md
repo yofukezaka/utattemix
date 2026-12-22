@@ -87,7 +87,7 @@
 
 ### 数値
 
-- 調整してよい値は、カラオケの解析で共通の値とキーの値を `crates/vox-analysis/src/karaoke_tuning.rs` に、テンポだけの値を `crates/vox-analysis/src/tempo/tuning.rs` に集める。 判定できないとみなす基準と区切りの基準などの初期値と根拠は、[design doc](../superpowers/specs/2026-12-22-phase3-tempo-key-offset-design.md) の `### 判定と探索の数値` に書く。 f128 が確定させる
+- 調整してよい値は、カラオケの解析で共通の値とキーの値を `crates/vox-analysis/src/karaoke_tuning.rs` に、テンポだけの値を `crates/vox-analysis/src/tempo/tuning.rs` に集める。 判定できないとみなす基準と区切りの基準などの値と根拠は、[design doc](../superpowers/specs/2026-12-22-phase3-tempo-key-offset-design.md) の `### 判定と探索の数値` に書く。 f128 が製品の処理で測り、初期値を変えずに確定した ([測定の記録](../thoughts/2026-12-23-analysis-measurement.md))
 
 ## 理由
 
