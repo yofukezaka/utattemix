@@ -3,9 +3,8 @@
 //! 32-bit float の WAV に書く。 `examples/shift_vocal.rs` は `run` を呼ぶだけで、処理は `prepare` と `render` に
 //! 分けてテストする。
 //!
-//! 入力の音声ファイルは変更しない。 PCM のキャッシュも書かない (デコードした音はメモリに集める)。 出力のファイルは、
-//! リポジトリのどの作業ツリーの中にも書かない (手元の音源から作った音を、誤ってコミットしないため)。 作業ツリーの
-//! 判定は git を起動せず、`.git` のファイルとフォルダを読んで行う。
+//! 入力の音声ファイルは変更しない。 PCM のキャッシュも書かない (デコードした音はメモリに集める)。 出力のファイルの
+//! 安全の規則 (作業ツリーの中・入力と同じ・すでにあるファイルには書かない、など) は `safe_output` に従う。
 
 use std::path::Path;
 use std::sync::Arc;
@@ -56,22 +55,30 @@ impl AnalysisProgress for NoProgress {
     }
 }
 
-/// インターリーブの PCM を、解析してすべての音符の中心音高を `shift_cents` だけ動かす。
+/// 解析の結果 (音符は変えていない)。 `prepare` と `shift_timing::analyze` が共有する。
+pub(crate) struct BaseAnalysis {
+    /// 解析のフレームごとの値。
+    pub(crate) frames: AnalysisFrames,
+    /// ピッチマーク。
+    pub(crate) pitch_marks: PitchMarks,
+    /// 解析の音符から作ったフレーズ (元音源時刻の順)。
+    pub(crate) phrases: Vec<Arc<Phrase>>,
+}
+
+/// インターリーブの PCM を解析して、フレーズとピッチマークを作る。 音符は変えない。
 ///
 /// 手順: モノラルにする → `analyze_vocal` (`Pyin`) → `estimate_pitch_marks` → 解析のジョブと同じ規則で音符と
-/// フレーズを作る (`merge_analysis`) → すべての音符の `center.manual` を `base + shift_cents` にする →
-/// `plan_segments`。 `shift_cents` が 0 なら、`manual` は解析値と同じで、計画は音源の全体を参照する 1 つになる。
+/// フレーズを作る (`merge_analysis`)。
 ///
 /// # Errors
 ///
 /// チャンネル数が 0、サンプル数がチャンネル数の倍数でない、サンプルがない、サンプルレートが解析の範囲
 /// (8000 Hz 以上 384000 Hz 以下) の外のとき。
-pub fn prepare(
+pub(crate) fn analyze_base(
     samples: &[f32],
     channels: u16,
     sample_rate: u32,
-    shift_cents: i32,
-) -> Result<Prepared, String> {
+) -> Result<BaseAnalysis, String> {
     let channel_count = usize::from(channels);
     if channel_count == 0 {
         return Err("チャンネル数が 0 です".to_string());
@@ -102,8 +109,30 @@ pub fn prepare(
     )
     .ok_or_else(|| "ピッチマークが狭義に増えていません".to_string())?;
     let analysis = merge_analysis(None, &output.notes, AnalysisHash([0; 32]), sample_rate).analysis;
+    Ok(BaseAnalysis {
+        frames: output.frames,
+        pitch_marks,
+        phrases: analysis.phrases,
+    })
+}
+
+/// インターリーブの PCM を、解析してすべての音符の中心音高を `shift_cents` だけ動かす。
+///
+/// 手順: `analyze_base` → すべての音符の `center.manual` を `base + shift_cents` にする → `plan_segments`。
+/// `shift_cents` が 0 なら、`manual` は解析値と同じで、計画は音源の全体を参照する 1 つになる。
+///
+/// # Errors
+///
+/// `analyze_base` が返すとき。
+pub fn prepare(
+    samples: &[f32],
+    channels: u16,
+    sample_rate: u32,
+    shift_cents: i32,
+) -> Result<Prepared, String> {
+    let base = analyze_base(samples, channels, sample_rate)?;
     let shift = f64::from(shift_cents);
-    let phrases = analysis
+    let phrases = base
         .phrases
         .iter()
         .map(|phrase| {
@@ -120,13 +149,13 @@ pub fn prepare(
         })
         .collect::<Option<Vec<Arc<Phrase>>>>()
         .ok_or_else(|| "フレーズを作れませんでした".to_string())?;
-    let source_frames = FrameCount((samples.len() / channel_count) as u64);
+    let source_frames = FrameCount((samples.len() / usize::from(channels)) as u64);
     let segments = plan_segments(&phrases, source_frames, sample_rate);
     Ok(Prepared {
         sample_rate,
         channels,
-        frames: output.frames,
-        pitch_marks,
+        frames: base.frames,
+        pitch_marks: base.pitch_marks,
         phrases,
         segments,
     })
