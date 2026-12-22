@@ -87,7 +87,8 @@ pub enum Command {
     /// (今のトラックのソースと違えば拒む)。 `frames` はセッションに加えた解析のフレームの値のハッシュ。
     /// 音符は、今の解析結果の手で直した値を持つフレーズを残して合わせる (解析し直す)。
     /// 残すフレーズでも、描いたカーブを持たない音符の補正の値 (`center.auto`) は消す。 補正の値が 1 つでも消えたら、
-    /// 補正の記録の `reanalyzed` を真にする (記録がなければ今のキーで作る)。
+    /// 補正の記録の `reanalyzed` を真にする。 記録にこのトラックがなければ今の曲のキーで足し (記録がなければ、このトラックだけの
+    /// 記録を作る)、ほかのトラックのキーは変えない。
     ApplyAnalysis {
         track: TrackId,
         source: SourceHash,
@@ -160,7 +161,8 @@ pub enum Command {
     /// ドキュメントのキーと `amount` で求めた値にする。 手で直した音符 (`Note::is_hand_edited`) は、補正の保留の印
     /// (`Note::pitch_correction_held`) か `center.manual` で画面と音を保つ。 `center.manual` も印も持たず `center.auto` を持つ
     /// 手で直した音符 (前の補正の後に手を入れた音符) は、書き換える直前の有効な中心音高を `center.manual` に固定してから書く。
-    /// 補正の記録を {今のキー、`reanalyzed` = 偽} にする。 `amount` は 0.0 以上 1.0 以下に寄せ、有限でなければ何も変えない。
+    /// 補正の記録を、対象のトラック (解析結果を持つ歌ってみたボーカル) のそれぞれに今の曲のキーを持たせ、`reanalyzed` を偽にした
+    /// ものに置き換える。 `amount` は 0.0 以上 1.0 以下に寄せ、有限でなければ何も変えない。
     /// 解析結果を持ち 1 つ以上の音符を持つ歌ってみたボーカルのトラックがなければ、何も変えない。
     ApplyPitchCorrection {
         amount: f64,
@@ -170,7 +172,8 @@ pub enum Command {
     ClearPitchCorrection,
     /// トラック `track` の `notes` の `center.auto` を、ドキュメントのキーと `amount` で求めた値にする (印と `center.manual` の決め方は
     /// `ApplyPitchCorrection` と同じ)。
-    /// 補正の記録が `None` なら {今のキー、偽} にし、あれば変えない。 `amount` は 0.0 以上 1.0 以下に寄せ、有限でなければ何も変えない。
+    /// 補正の記録に `track` がなければ今の曲のキーで足し、あるトラックのキーと `reanalyzed` は変えない (記録が `None` なら、
+    /// `track` だけを持ち `reanalyzed` が偽の記録を作る)。 `amount` は 0.0 以上 1.0 以下に寄せ、有限でなければ何も変えない。
     /// `notes` が空、ドキュメントにない音符を含む、トラックが歌ってみたボーカルでないか解析結果がないときは、何も変えない。
     ApplyPitchCorrectionToNotes {
         track: TrackId,
