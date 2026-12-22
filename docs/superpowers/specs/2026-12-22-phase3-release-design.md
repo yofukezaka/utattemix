@@ -131,12 +131,13 @@ ZIP の中には、ZIP と同じ名前 (`.zip` を除く) のフォルダを 1 �
 - 文書はすべて `.txt` とし、BOM 付きの UTF-8 と CRLF にそろえる。 `.md` は、開くアプリが決まっていないパソコンで開けないためである
 - 照合用の値は、`<ZIP の名前>.sha256` というファイルにする。 中身は `<小文字の 16 進 64 桁>  <ZIP の名前>` の 1 行 (間は半角の空白 2 つ) とし、BOM なし、行末は LF とする
 
-複数の feature が使うスクリプトは次の 3 つとする。 どれも PowerShell 7 で、リポジトリのルートで実行し、失敗したら 0 でない終了コードで終わる。
+配布に使うスクリプトは次の 4 つとする。 どれも PowerShell 7 で、リポジトリのルートで実行し、失敗したら 0 でない終了コードで終わる。
 
 | スクリプト | 作る feature | 引数 | すること |
 | --- | --- | --- | --- |
 | `scripts/build-package.ps1` | f155 | なし | ビルドし、`/dist/` に ZIP と照合用の値を作る |
 | `scripts/check-package.ps1` | f155 | 確かめる ZIP のパス | 要件 10 の確認をする。 ビルドはしない |
+| `scripts/check-release-version.ps1` | f156 | タグ (`v` を付けたまま)。 手での実行では省く | 版の形、すべてのクレートの版、`Cargo.lock` のずれを確かめる。 タグを渡したときは、タグとの一致も確かめる。 合格したら版を出す |
 | `scripts/changelog-entry.ps1` | f156 | 版 (`v` を付けない) | `CHANGELOG.md` から、その版の項目の本文を出す |
 
 ### 検査
@@ -169,7 +170,7 @@ ZIP の中には、ZIP と同じ名前 (`.zip` を除く) のフォルダを 1 �
 
 | ジョブ | 内容 | 権限 |
 | --- | --- | --- |
-| 照合 | 版の照合、`Cargo.lock` のずれ、CHANGELOG の項目。 短い時間で終わるので最初に行う | read |
+| 照合 | 版の照合と `Cargo.lock` のずれ (`check-release-version.ps1`)、CHANGELOG の項目 (`changelog-entry.ps1`)。 短い時間で終わるので最初に行う | read |
 | 検査 | `ci.yml` を呼ぶ | read |
 | ZIP | `build-package.ps1` で作り、`check-package.ps1` で確かめ、成果物として渡す | read |
 | 下書き | 前の 3 つがすべて成功し、かつタグの push のときだけ、下書きを作る | `contents: write` |
@@ -222,6 +223,7 @@ ZIP の中には、ZIP と同じ名前 (`.zip` を除く) のフォルダを 1 �
 | 文書の内容 | 直す feature |
 | --- | --- |
 | `docs/tech-spec.md` の `## エラー処理` (起動の失敗と panic のログ)、静的リンクと黒い窓 | f153 |
+| `docs/tech-spec.md` のスレッドの表の「オーディオコールバック」の行と、`crates/vox-core/src/logging.rs` の冒頭のコメント (panic のログだけは例外) | f153 |
 | `docs/tech-stack.md` の表の winresource の行 | f154 |
 | `.gitignore` の `/dist/` のコメント | f155 |
 | `docs/tech-spec.md` の `## 配布`、`docs/tech-stack.md` の「配布」の行と `## ライセンス` の「インストーラーと配布ZIP」の行 | f157 |
@@ -281,7 +283,7 @@ ZIP の中には、ZIP と同じ名前 (`.zip` を除く) のフォルダを 1 �
 | f153 | [配布する実行ファイルの設定](2026-12-22-f153-release-executable.md) | 版を 1 か所に、静的リンク、黒い窓、起動の失敗と panic のログ | なし |
 | f154 | [アイコンと実行ファイルのプロパティ](2026-12-22-f154-app-icon.md) | SVG・`.ico`・PNG、埋め込み、ウィンドウのアイコン | なし |
 | f155 | [ZIP を作るスクリプトと確認](2026-12-22-f155-release-package.md) | 作る・確かめるスクリプト、パスの置き換え、最初に読む説明の全文 | f151、f153、f154 |
-| f156 | [下書きのリリースを作るワークフロー](2026-12-22-f156-release-workflow.md) | `CHANGELOG.md` の形、項目の取り出し、`release.yml`、`ci.yml` の `workflow_call` | f155 |
+| f156 | [下書きのリリースを作るワークフロー](2026-12-22-f156-release-workflow.md) | `CHANGELOG.md` の形、項目の取り出し、版の照合、`release.yml`、`ci.yml` の `workflow_call` | f155 |
 | f157 | [入手方法と公開の手順書](2026-12-22-f157-release-docs.md) | README (入手方法、Issue と Pull Request の扱い)、`docs/release.md`、`CLAUDE.md`、tech-spec、tech-stack | f156 |
 | f158 | [0.1.0 の公開の準備](2026-12-22-f158-release-0-1-0.md) | 変更点の文、試しの ZIP での実機の確認、説明の文の確定 | Phase 3 のほかのすべての Issue と f153〜f157 |
 
