@@ -6,7 +6,7 @@
 
 ## 背景
 
-[ADR 0017](0017-one-source-per-track-and-time-types.md) は、`TrackFrame` を「出力時刻。 `TrackFrame` = `SourceFrame` + `FrameOffset`」とした。 音符の時刻 (`TimingLayers` の `base` と `manual` の開始位置) も、この関係に合わせて開始位置補正を足した値で持っていた ([docs/tech-spec.md](../tech-spec.md))。 そのため、開始位置補正を変えるコマンド (`Command::SetOffset`) は、トラックの全音符の時刻を同じ量だけずらし、全フレーズを新しい `Arc` で作っていた。 開始位置のドラッグや数値の入力を繰り返すと、版ごとにトラックの全音符が複製され、メモリと `history.bin` が増える ([#185](https://github.com/yofukezaka/utattemix/issues/185) の筋書き (c))。
+[ADR 0017](0017-one-source-per-track-and-time-types.md) は、`TrackFrame` を「出力時刻。 `TrackFrame` = `SourceFrame` + `FrameOffset`」とした。 音符の時刻 (`TimingLayers` の `base` と `manual` の開始位置) も、この関係に合わせて開始位置補正を足した値で持っていた。 そのため、開始位置補正を変えるコマンド (`Command::SetOffset`) は、トラックの全音符の時刻を同じ量だけずらし、全フレーズを新しい `Arc` で作っていた。 開始位置のドラッグや数値の入力を繰り返すと、版ごとにトラックの全音符が複製され、メモリと `history.bin` が増える ([#185](https://github.com/yofukezaka/utattemix/issues/185) の筋書き (c))。
 
 [design doc](../superpowers/specs/2026-12-20-history-memory-reduction-design.md) の `### 音符の時刻の単位` と [feature doc f096](../superpowers/specs/2026-12-20-f096-offset-free-note-timing.md) (Issue #206) は、音符が開始位置補正を足す前の時刻を持つことにし、`SetOffset` がトラックの `offset` だけを変えるようにする。 再生とレンダリングは音符の `src` だけを使い、`timing` を読まないため、出力は変わらない。 保存した音符の時刻の意味が変わるため、保存形式を版 7 に上げ、版 6 以前のファイルは読み替えて開く。
 
