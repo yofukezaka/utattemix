@@ -15,7 +15,8 @@ struct Drum {
 }
 
 // 振幅は、重なりが最も大きい 1 拍目 (キック 0.48 + ハイハット 0.14 + 和音 0.083) でも 0.71 で、
-// 0.9 を超えない (雑音を除く)。
+// 0.9 を超えない (雑音を除く。 和音が `AccompanimentSpec::new` の値のとき)。 和音の指定を大きくした
+// ときの目安は `AccompanimentSpec::chord_gain`。
 const KICK: Drum = Drum {
     partials: &[60.0, 120.0],
     amplitude: 0.16,
@@ -35,9 +36,8 @@ const HI_HAT: Drum = Drum {
 const DOWNBEAT_GAIN: f64 = 1.5;
 /// 打楽器の音を打ち切る振幅の比 (始まりに対して)。
 const DRUM_FLOOR: f64 = 1e-5;
-/// 和音の基音の振幅の合計 (構成音で等分する)。 k 倍音はその 1/k。
+/// `chord_gain` が 1 のときの、和音の基音の振幅の合計 (構成音で等分する)。 k 倍音はその 1/k。
 const CHORD_AMPLITUDE: f64 = 0.045;
-const CHORD_HARMONICS: u32 = 3;
 /// 和音の始まりと終わりのフェードの長さ (秒)。
 const CHORD_FADE_SECONDS: f64 = 0.005;
 /// 「その時刻以降」の比較で、浮動小数の誤差とみなす差 (秒)。
@@ -74,6 +74,11 @@ pub struct AccompanimentSpec {
     pub beats_per_bar: usize,
     /// 小節ごとに順に繰り返す和音 (MIDI ノート番号の列)。 空なら和音を鳴らさない。
     pub chords: Vec<Vec<f64>>,
+    /// 和音の倍音の数 (基音を含む。 1 以上)。 k 倍音の振幅は基音の 1/k。
+    pub chord_harmonics: u32,
+    /// 和音の振幅の倍率。 倍音が 3 以下なら、打楽器があれば 3.0 以下、なければ 6.0 以下を目安とする
+    /// (雑音を除く最大の絶対値が 0.9 を超えない)。 倍音を増やすと和音の振幅の合計も増える。
+    pub chord_gain: f64,
     pub drums: bool,
     pub hats: HatDivision,
     /// 打楽器を鳴らさない範囲 (秒)。
@@ -82,7 +87,8 @@ pub struct AccompanimentSpec {
     pub sway: Option<(f64, f64)>,
     /// 打楽器の音を抜く割合 (0 以上 1 以下) と種。
     pub dropout: Option<(f64, u64)>,
-    /// 雑音の振幅と種。 振幅の目安は 0.19 以下。 雑音を除く最大の絶対値が 0.71 以下なので、足しても 0.9 を超えない。
+    /// 雑音の振幅と種。 和音が `new` の値 (倍音 3、倍率 1.0) なら、雑音を除く最大の絶対値が 0.71 以下なので、
+    /// 振幅 0.19 以下の雑音を足しても 0.9 を超えない。 和音の指定を大きくするときは、その分だけ小さくする。
     pub noise: Option<(f64, u64)>,
     /// (始まりの時刻, 曲の終わりでの速さの倍率)。 始まりから終わりまで直線で変える。
     /// 弱起の拍は最初のテンポで並べ、変化は `first_bar` 以降で効く。
@@ -110,6 +116,8 @@ impl AccompanimentSpec {
                 vec![57.0, 60.0, 64.0],
                 vec![53.0, 57.0, 60.0],
             ],
+            chord_harmonics: 3,
+            chord_gain: 1.0,
             drums: true,
             hats: HatDivision::Eighths,
             drumless: None,
@@ -326,12 +334,13 @@ fn add_chords(mix: &mut [f64], spec: &AccompanimentSpec, beats: &[Beat]) {
         let chord = &spec.chords[bar[0].bar.rem_euclid(spec.chords.len() as i64) as usize];
         for note in chord {
             let fundamental = 440.0 * 2f64.powf((note - 69.0) / 12.0);
-            for k in 1..=CHORD_HARMONICS {
+            for k in 1..=spec.chord_harmonics {
                 let frequency = f64::from(k) * fundamental;
                 if frequency >= nyquist {
                     break;
                 }
-                let amplitude = CHORD_AMPLITUDE / chord.len() as f64 / f64::from(k);
+                let amplitude =
+                    CHORD_AMPLITUDE * spec.chord_gain / chord.len() as f64 / f64::from(k);
                 let wave = oscillate(spec.sample_rate, frequency, amplitude, 1.0);
                 for (offset, (slot, value)) in
                     mix[start..].iter_mut().take(length).zip(wave).enumerate()
@@ -347,16 +356,21 @@ fn add_chords(mix: &mut [f64], spec: &AccompanimentSpec, beats: &[Beat]) {
 /// 打楽器と和音からなる伴奏。
 ///
 /// 返す `beats` と `bars` は、始まりのサンプルが `pcm` の中にある拍の時刻で、抜けや無音の指定では
-/// 変わらない。 `pcm` の最大の絶対値は、雑音を除いて 0.9 以下 (曲ごとの正規化はしない)。
+/// 変わらない。 曲ごとの正規化はしない。 `pcm` の最大の絶対値は、和音の倍音が 3 以下で倍率が
+/// `chord_gain` の目安の範囲なら、雑音を除いて 0.9 以下。
 ///
 /// # Panics
 ///
-/// `tempo` が空、`beats_per_bar` が 0、BPM が正でない、減速の倍率が正でないとき。 `phase_jump` のずれが
-/// 拍の間隔以上のとき、揺れなどで拍の時刻が昇順でなくなるとき。
+/// `tempo` が空、`beats_per_bar` が 0、`chord_harmonics` が 0、BPM が正でない、減速の倍率が正でないとき。
+/// `phase_jump` のずれが拍の間隔以上のとき、揺れなどで拍の時刻が昇順でなくなるとき。
 pub fn accompaniment(spec: &AccompanimentSpec) -> Accompaniment {
     assert!(
         spec.beats_per_bar > 0,
         "beats_per_bar は 1 以上にしてください"
+    );
+    assert!(
+        spec.chord_harmonics > 0,
+        "chord_harmonics は 1 以上にしてください"
     );
     assert!(spec.tempo[0].bpm > 0.0, "bpm は正にしてください");
     assert!(
@@ -462,6 +476,8 @@ mod tests {
                     vec![57.0, 60.0, 64.0],
                     vec![53.0, 57.0, 60.0],
                 ],
+                chord_harmonics: 3,
+                chord_gain: 1.0,
                 drums: true,
                 hats: HatDivision::Eighths,
                 drumless: None,
@@ -820,6 +836,70 @@ mod tests {
         assert!(lead.pcm[..3_000].iter().all(|x| *x == 0.0));
         assert!(magnitude(&lead.pcm, RATE, 880.0, 0.25, 0.5) > 0.01);
         assert!(magnitude(&lead.pcm, RATE, 440.0, 0.25, 0.5) < 0.001);
+    }
+
+    #[test]
+    fn chord_harmonics_set_the_number_of_overtones() {
+        // 440 Hz の 1 音だけ。 0.5 秒からの 1 秒は、どの倍音も整数の周期になる
+        let mut spec = AccompanimentSpec::new(RATE, 2.0, 120.0);
+        spec.drums = false;
+        spec.chords = vec![vec![69.0]];
+        let of = |spec: &AccompanimentSpec, frequency: f64| {
+            magnitude(&accompaniment(spec).pcm, RATE, frequency, 0.5, 1.0)
+        };
+        spec.chord_harmonics = 8;
+        let fundamental = of(&spec, 440.0);
+        assert!(fundamental > 0.01, "{fundamental}");
+        // 8 倍音は基音の 1/8
+        let ratio = of(&spec, 3520.0) / fundamental;
+        assert!((ratio - 0.125).abs() < 0.125 * 0.01, "{ratio}");
+        // 倍音 3 では 4 倍音が入らない
+        spec.chord_harmonics = 3;
+        let fourth = of(&spec, 1760.0);
+        assert!(fourth < 0.001 * of(&spec, 440.0), "{fourth}");
+    }
+
+    #[test]
+    fn zero_chord_harmonics_are_rejected() {
+        let mut spec = AccompanimentSpec::new(RATE, 2.0, 120.0);
+        spec.chord_harmonics = 1;
+        assert_eq!(rejection(&spec), None);
+        spec.chord_harmonics = 0;
+        let found = rejection(&spec);
+        assert!(
+            found
+                .as_ref()
+                .is_some_and(|m| m.contains("chord_harmonics")),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn chord_gain_scales_the_chords() {
+        let mut spec = AccompanimentSpec::new(RATE, 4.0, 120.0);
+        spec.drums = false;
+        spec.chord_gain = 1.0;
+        let single = accompaniment(&spec).pcm;
+        spec.chord_gain = 2.0;
+        let double = accompaniment(&spec).pcm;
+        assert_eq!(single.len(), 48_000);
+        assert_eq!(double.len(), 48_000);
+        assert!(single.iter().any(|x| x.abs() > 0.01), "和音が鳴る");
+        for (i, (one, two)) in single.iter().zip(&double).enumerate() {
+            assert!((two - 2.0 * one).abs() < 1e-6, "{i}: {two} != 2 × {one}");
+        }
+    }
+
+    #[test]
+    fn peak_with_drums_and_triple_chords_is_at_most_0_9() {
+        for (sample_rate, bpm) in [(12_000_u32, 200.0), (44_100, 60.0)] {
+            let mut spec = AccompanimentSpec::new(sample_rate, 8.0, bpm);
+            spec.chord_gain = 3.0;
+            let result = accompaniment(&spec);
+            assert_eq!(result.pcm.len(), 8 * sample_rate as usize);
+            let peak = result.pcm.iter().fold(0.0_f32, |m, x| m.max(x.abs()));
+            assert!(peak > 0.3 && peak <= 0.9, "{peak}");
+        }
     }
 
     #[test]
