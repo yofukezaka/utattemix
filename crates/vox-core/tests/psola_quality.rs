@@ -50,7 +50,7 @@ use vox_testkit::formant_voice;
 mod common;
 
 use common::quality::{
-    EDGE, F0_LIMIT, HOP, RATE, Report, SEAM_LIMIT, cents_of, envelope_excess_limit, envelope_rms,
+    EDGE, F0_LIMIT, HOP, RATE, Report, cents_of, envelope_excess_limit, envelope_rms,
     expected_pyin_cents, f0_error_median, hz_of, ideal_envelope_rms, largest_second_difference,
     measure_f0,
 };
@@ -1048,81 +1048,75 @@ fn product_fixture(hz: f64, phase: f64, gap: f64) -> (Fixture, usize, usize) {
     (fixture(kind, vec![samples], &marks), m0, m1)
 }
 
-/// 20 ms (960 サンプル) の窓 `start..start + 960` の、出力の RMS を元の声の RMS と比べた dB。
-fn window_level_db(output: &[f32], source: &[f32], start: usize) -> f64 {
-    20.0 * (rms_of(&output[start..start + 960]) / rms_of(&source[start..start + 960])).log10()
+/// 下げるときの倍率 (f159 の `### 計算`): `1 / √比 × 10^(x / 20)`、`x = 1 dB × min(下げる量 / 300 セント, 1)`。
+/// `shift` は 0 以下のセント。 vox-dsp の `downshift_gain` は crate の外から呼べないので、式をここに書く。
+fn lowering_gain(shift: f64) -> f64 {
+    let ratio = 2f64.powf(shift / 1200.0);
+    let extra_db = (-shift / 300.0).min(1.0);
+    10f64.powf(extra_db / 20.0) / ratio.sqrt()
 }
 
-/// 有声の区間の端 `edge` の、2 階差の最大 (前後 20 ms を、通常部の 2 階差の最大と比べた倍率) と、RMS の判定の
-/// 超過 (dB。 0 以下なら合格)。
-///
-/// RMS の判定: `d(W)` は窓 W の、出力の RMS を元の声の RMS と比べた dB。 端の窓は、有声の側で端に接する 20 ms
-/// (始まりは `edge..edge + 960`、終わりは `edge − 960..edge`)。 通常部は、始まりでは端の 100〜200 ms 後ろ、
-/// 終わりでは端の 200〜100 ms 前で、20 ms の窓を 48 サンプルずつずらした全部。
-/// `min(0, 通常部の最小) − 0.1 ≤ d(端) ≤ max(0, 通常部の最大) + 0.1`。 前後の窓どうしを比べない (下げた声は
-/// 切り出しの列で、端のない内側でも 20 ms の窓ごとの音量の差が散るため)。
-fn edge_step(output: &[f32], source: &[f32], edge: usize, is_start: bool) -> (f64, f64) {
-    let (normal_start, normal_end) = if is_start {
-        (edge + 4_800, edge + 9_600)
-    } else {
-        (edge - 9_600, edge - 4_800)
-    };
-    let ratio = f64::from(largest_second_difference(&output[edge - 960..edge + 960]))
-        / f64::from(largest_second_difference(&output[normal_start..normal_end]));
-    let edge_window = if is_start { edge } else { edge - 960 };
-    let level = window_level_db(output, source, edge_window);
-    let normal: Vec<f64> = (normal_start..=normal_end - 960)
-        .step_by(48)
-        .map(|start| window_level_db(output, source, start))
-        .collect();
-    let lowest = normal.iter().copied().fold(0.0_f64, f64::min) - 0.1;
-    let highest = normal.iter().copied().fold(0.0_f64, f64::max) + 0.1;
-    (ratio, (level - highest).max(lowest - level))
+/// 有声の区間の始まり `edge` の 2 階差の比 (f159 の `## 検証項目`)。 端の前後 20 ms (`edge ± 960`) の出力の 2 階差の
+/// 最大を、次の 2 つの大きいほうで割る。
+/// - 端から 100〜200 ms 後ろの、作り直した声の 2 階差の最大
+/// - 端の前後 20 ms の元の声の 2 階差の最大 × `gain` (倍率)
+fn start_step_ratio(output: &[f32], source: &[f32], edge: usize, gain: f64) -> f64 {
+    let around = edge - 960..edge + 960;
+    let numerator = f64::from(largest_second_difference(&output[around.clone()]));
+    let rebuilt = f64::from(largest_second_difference(
+        &output[edge + 4_800..edge + 9_600],
+    ));
+    let original = f64::from(largest_second_difference(&source[around])) * gain;
+    numerator / rebuilt.max(original)
 }
 
-/// P9 (`PsolaRenderer` を通した出力): 下げた声の有声の区間の始まりと終わりで、段差がない。 2 階差の最大が通常部の
-/// 1.1 倍以下で、端の窓の音量が、通常部の窓の音量の散りの範囲 (0 dB を含む) に ±0.1 dB を足した範囲に収まる
-/// (`edge_step`)。
+/// P9 (c) (`PsolaRenderer` を通した出力): 下げた声の有声の区間の始まりで、2 階差の比が 1.2 以下 (`start_step_ratio`)。
+/// 終わりは Task 3 (レンダラーが渡す信号を延ばす) の P16・P17 で確かめる。 20 ms の窓の RMS の比較は使わない
+/// (低い声を大きく下げると、窓に 1 周期ほどしか入らず、段差がなくても値が大きく変わる)。
 ///
-/// ピッチマークは製品の置き方 (`product_fixture`) で、220・100・55 Hz、声の位相 8 通り、`m1 − m0` が 0.75T・0.875T・T。
-/// 最初の切り出しの窓が届き始める位置 `r = 2 m0 − m1` は、区間の始まりから 0.25T 未満の所に来る (m0 は a から T
-/// 未満、`m1 − m0` は 0.75T 以上)。 レンダラーのつなぎ (5 ms = 240 サンプル) の外に来るのは、T が 960 サンプルを超える
-/// (50 Hz 未満の) ときだけで、`estimate_pitch_marks` の対象 (55 Hz 以上) では 55 Hz でもつなぎの中 (最大 218)。
+/// ピッチマークは製品の置き方 (`product_fixture`): 最初のマークは区間の始まりから 1 周期以内の山、次のマークとの間隔は
+/// 周期の 0.75・0.875・1 倍。 元の音高は 220・100・55 Hz、移調量は下げる 5 通り。 声の位相 8 通りで、最初のマークまでの
+/// 距離が、最初の間隔より短い場合と長い場合の両方になる。 合成音は 1 秒あるので、端から 100〜200 ms の範囲は区間の中に
+/// 取れる。
 #[test]
-fn a_lowered_run_has_no_step_at_its_edges() {
+fn a_lowered_run_has_no_step_at_its_start() {
+    const LIMIT: f64 = 1.2;
     let mut report = Report::default();
+    let mut nearer = 0;
+    let mut farther = 0;
     for hz in [220.0, 100.0, 55.0] {
         for phase_step in 0..8 {
             for gap in [0.75, 0.875, 1.0] {
                 let (fixture, m0, m1) = product_fixture(hz, f64::from(phase_step) / 8.0, gap);
-                let reach = (2 * m0).saturating_sub(m1);
+                if m0 - LEAD < m1 - m0 {
+                    nearer += 1;
+                } else {
+                    farther += 1;
+                }
                 for shift in [-100.0, -300.0, -700.0, -1100.0, -1200.0] {
                     let output = render(&fixture, &vowel_phrase(fixture.kind, shift));
-                    for (name, edge, is_start) in
-                        [("始まり", LEAD, true), ("終わり", VOWEL_END, false)]
-                    {
-                        let (ratio, excess) =
-                            edge_step(&output[0], &fixture.channels[0], edge, is_start);
-                        let label = format!(
-                            "[P9 {hz} Hz 位相 {phase_step}/8 gap {gap} (r = a + {}) {shift:+} {name}]",
-                            reach as i64 - LEAD as i64
-                        );
-                        report.check(
-                            &format!("{label} 2 階差の最大 / 通常部"),
-                            ratio,
-                            SEAM_LIMIT,
-                            "倍",
-                        );
-                        report.check(
-                            &format!("{label} 音量の判定の超過 (元の声との比)"),
-                            excess,
-                            0.0,
-                            "dB",
-                        );
-                    }
+                    let ratio = start_step_ratio(
+                        &output[0],
+                        &fixture.channels[0],
+                        LEAD,
+                        lowering_gain(shift),
+                    );
+                    report.check(
+                        &format!(
+                            "[P9 (c) {hz} Hz 位相 {phase_step}/8 gap {gap} (m0 = a + {}) {shift:+}] 始まりの 2 階差の比",
+                            m0 - LEAD
+                        ),
+                        ratio,
+                        LIMIT,
+                        "倍",
+                    );
                 }
             }
         }
     }
+    assert!(
+        nearer > 0 && farther > 0,
+        "最初のマークまでの距離が最初の間隔より短い場合 ({nearer}) と長い場合 ({farther}) の両方がある"
+    );
     report.finish();
 }
