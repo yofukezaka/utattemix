@@ -8,6 +8,8 @@ mod reference_curve;
 mod renderer;
 mod segment;
 mod target;
+#[cfg(test)]
+mod test_fixture;
 
 pub use cache::{DEFAULT_RENDER_CACHE_BYTES, RenderCache, RenderKey};
 pub use plan::{PlannedSegment, phrase_render_range, phrase_render_ranges, plan_segments};

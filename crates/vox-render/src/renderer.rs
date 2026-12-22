@@ -366,6 +366,7 @@ pub(crate) fn margin_weight(distance: u64, margin: u64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_fixture::{Fixture, drawn_phrase, fixture, note, raised_phrase, range_of};
 
     fn close(actual: f64, expected: f64) -> bool {
         (actual - expected).abs() < 1e-12
@@ -502,50 +503,11 @@ mod tests {
         assert!(close(shift_at(&[], 0, 0, 240, 0), 0.0));
     }
 
-    fn test_note(start: u64, end: u64) -> vox_model::Note {
-        use vox_model::{
-            Cents, FrameCount, Layered, Note, NoteId, OutputSpan, TimingLayers, TrackFrame,
-        };
-        let layered = |base| Layered {
-            base,
-            auto: None,
-            manual: None,
-        };
-        Note {
-            id: NoteId(1),
-            src: SourceRange {
-                start: SourceFrame(start),
-                end: SourceFrame(end),
-            },
-            center: Layered {
-                base: Cents(6000.0),
-                auto: None,
-                manual: None,
-            },
-            modulation_scale: layered(1.0),
-            drift_scale: layered(1.0),
-            gain_db: layered(0.0),
-            confidence: 1.0,
-            tags: std::collections::BTreeSet::new(),
-            timing: TimingLayers {
-                base: OutputSpan {
-                    start: TrackFrame(start as i64),
-                    len: FrameCount(end - start),
-                },
-                manual: None,
-            },
-            muted: false,
-            curve_override: None,
-            boundaries_edited: false,
-            pitch_correction_held: false,
-        }
-    }
-
     /// 元のサンプルがすべて 0、レンダリング結果がすべて 1 のとき、のりしろの結果はそのまま重みになる。
-    fn crossfaded(range: (usize, usize), note: (u64, u64)) -> Vec<f32> {
+    fn crossfaded(range: (usize, usize), note_range: (u64, u64)) -> Vec<f32> {
         let original = vec![0.0_f32; 3_000];
         let context = Context::new(&original, 1, range, 3_000, 48_000);
-        let phrase = Phrase::new(vec![test_note(note.0, note.1)]).expect("1 音符");
+        let phrase = Phrase::new(vec![note(note_range.0, note_range.1)]).expect("1 音符");
         let mut samples = vec![1.0_f32; range.1 - range.0];
         context.crossfade_margins(&phrase, &mut samples);
         samples
@@ -596,127 +558,6 @@ mod tests {
         assert!(close(margin_weight(480, 960), 0.5));
         assert!(close(margin_weight(959, 960), 959.0 / 960.0));
         assert!(close(margin_weight(0, 0), 1.0));
-    }
-    use vox_model::{AnalysisHash, Cents, FrameCount, SourceHash};
-    use vox_testkit::{formant_voice, silence};
-
-    const RATE: u32 = 48_000;
-    const HOP: usize = 240;
-    /// 母音の音高 (220 Hz)。
-    const PITCH: f64 = 5_700.0;
-    /// 母音は 9600 から 52800 まで (フレーム 40 から 220)。 その前後は無音。
-    const TOTAL: usize = 64_320;
-
-    struct VecSource(Vec<f32>);
-
-    // SAFETY: `&self` からは `Vec` を変えられず、`interleaved` は毎回同じ `Vec` の中身を返す。
-    // チャンネル数 1 で、`frames()` は `Vec` の長さなので、長さは `frames() × channels()` になる。
-    unsafe impl SourceSamples for VecSource {
-        fn interleaved(&self) -> &[f32] {
-            &self.0
-        }
-        fn channels(&self) -> u16 {
-            1
-        }
-        fn sample_rate(&self) -> u32 {
-            RATE
-        }
-        fn frames(&self) -> FrameCount {
-            FrameCount(self.0.len() as u64)
-        }
-    }
-
-    struct Fixture {
-        source: VecSource,
-        frames: AnalysisFrames,
-        marks: PitchMarks,
-    }
-
-    fn fixture() -> Fixture {
-        let vowel = formant_voice(RATE, 43_200, |_| PITCH, |_| 1.0);
-        let mut samples = silence(9_600);
-        samples.extend(&vowel.samples);
-        samples.extend(silence(TOTAL - 52_800));
-        assert_eq!(samples.len(), TOTAL);
-        let class: Vec<FrameClass> = (0..TOTAL / HOP)
-            .map(|frame| {
-                if (40..220).contains(&frame) {
-                    FrameClass::Voiced
-                } else {
-                    FrameClass::Silence
-                }
-            })
-            .collect();
-        let voiced = |class: &FrameClass| *class == FrameClass::Voiced;
-        let f0 = class
-            .iter()
-            .map(|class| voiced(class).then_some(Cents(PITCH)))
-            .collect();
-        let drift = class
-            .iter()
-            .map(|class| voiced(class).then_some(Cents(0.0)))
-            .collect();
-        let len = class.len();
-        let frames = AnalysisFrames::new(
-            RATE,
-            HOP as u32,
-            1,
-            f0,
-            drift,
-            vec![0.5; len],
-            vec![-20.0; len],
-            class,
-        )
-        .expect("解析のフレームの値");
-        let marks = PitchMarks::new(
-            SourceHash([1; 32]),
-            AnalysisHash([2; 32]),
-            RATE,
-            1,
-            vowel
-                .cycle_starts
-                .iter()
-                .map(|start| SourceFrame((start + 9_600) as u64))
-                .collect(),
-        )
-        .expect("狭義に増えるマーク");
-        Fixture {
-            source: VecSource(samples),
-            frames,
-            marks,
-        }
-    }
-
-    /// 200 セント上げた音符 1 つのフレーズ。
-    fn raised_phrase(start: u64, end: u64) -> Phrase {
-        let mut note = test_note(start, end);
-        note.center.base = Cents(PITCH);
-        note.center.manual = Some(Cents(PITCH + 200.0));
-        Phrase::new(vec![note]).expect("1 音符")
-    }
-
-    /// 音符 [10560, 52800) に、10800 から 14400 まで +200 セントの区間を描いたフレーズ。
-    /// 描いた区間の端のつなぎは、レンダリングの範囲の内側のフレームだけに入るので、範囲の始まりが
-    /// 10560 か 9600 かで目標のカーブが変わる。
-    fn drawn_phrase() -> Phrase {
-        use vox_model::{CurveOverride, CurveSpan};
-        let mut note = test_note(10_560, 52_800);
-        note.center.base = Cents(PITCH);
-        let span = CurveSpan::new(vec![
-            (SourceFrame(10_800), Cents(200.0)),
-            (SourceFrame(14_400), Cents(200.0)),
-        ])
-        .expect("2 点以上で増加する区間");
-        note.curve_override =
-            Some(CurveOverride::new(vec![span], range_of(10_560, 52_800)).expect("音符の中"));
-        Phrase::new(vec![note]).expect("1 音符")
-    }
-
-    fn range_of(start: u64, end: u64) -> SourceRange {
-        SourceRange {
-            start: SourceFrame(start),
-            end: SourceFrame(end),
-        }
     }
 
     fn render_with<'a>(

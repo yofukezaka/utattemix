@@ -696,6 +696,7 @@ mod tests {
         assert_ne!(build(1, 9, 48000), base);
         assert_ne!(build(1, 2, 44100), base);
     }
+
     fn with_target_key(range: SourceRange, target: SourceRange) -> RenderKey {
         RenderKey::with_target(
             hash(1),
