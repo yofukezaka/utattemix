@@ -935,13 +935,18 @@ impl Block<'_> {
 
     /// 元音源の `start..end` の区分が、すべて 1:1 でずれ 0 か。
     fn is_unchanged(&self, start: usize, end: usize) -> bool {
-        let segments = self.input.time_map.segments();
-        let first = segments.partition_point(|segment| segment.source.end.0 <= start as u64);
-        segments[first..]
-            .iter()
-            .take_while(|segment| segment.source.start.0 < end as u64)
-            .all(|segment| matches!(segment.kind, SegmentKind::Identity { shift } if shift.0 == 0))
+        is_unchanged_span(self.input.time_map.segments(), start as u64, end as u64)
     }
+}
+
+/// 元音源の `start..end` に重なる区分が、すべて 1:1 でずれ 0 か。 まとめた要素の中で、フレーズを今の経路の結果に
+/// 置き換えるかの判定で、レンダラーとキャッシュキーが共有する。
+pub(crate) fn is_unchanged_span(segments: &[TimeSegment], start: u64, end: u64) -> bool {
+    let first = segments.partition_point(|segment| segment.source.end.0 <= start);
+    segments[first..]
+        .iter()
+        .take_while(|segment| segment.source.start.0 < end)
+        .all(|segment| matches!(segment.kind, SegmentKind::Identity { shift } if shift.0 == 0))
 }
 
 /// 端数 (サンプル数) を、後ろの元のサンプルをずらすサンプル数 (整数) にする。 有限でなければ 0。

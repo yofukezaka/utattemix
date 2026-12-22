@@ -17,6 +17,7 @@ use crate::cache::{NoteKey, note_keys};
 use crate::gap_render::widened_material;
 use crate::renderer::frames_in_ms;
 use crate::time_plan::joint_frames;
+use crate::time_render::is_unchanged_span;
 
 /// 時間を変えるレンダリング (`PsolaTimeRenderer`) の結果のキー。 レンダリングの結果を決める値だけを持つ。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -86,7 +87,7 @@ pub struct GapKey {
 }
 
 impl GapKey {
-    /// `source_frames` は音源のフレーム数。 素材の範囲を、`render_gap` と同じ広げ方 (`widened_material`) で
+    /// `source_frames` は音源のフレーム数 (`source.frames()` と同じ値を渡す)。 素材の範囲を、`render_gap` と同じ広げ方 (`widened_material`) で
     /// 広げた後の範囲にするのに使う。 `material` は延ばす区分が持つ、素材を広げてよい範囲 (縮める区分は `None`)。
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -143,6 +144,11 @@ struct TimeMapPart {
     segments: Vec<SegmentKey>,
     /// 要素に含まれる音符の解決した位置 `(出力の始まりからの相対の開始, 長さ)`。
     notes: Vec<(i64, u64)>,
+    /// フレーズごとに、まとめた要素の中で今の経路の結果に置き換える (端数が届かない所を写す) か。 レンダラーと同じ判定
+    /// (`is_unchanged_span`) で、フレーズが 2 つ以上の要素で、そのフレーズの区分がすべて 1:1 でずれがちょうど 0 のとき。
+    /// 区分の `shift` は相対の位置に含まれるので、ずれ 0 と丸ごとのずれはここで区別する。 フレーズが 1 つの要素では
+    /// 常に偽にして、丸ごとずらしてもキーを変えない。
+    overwritten: Vec<bool>,
     next: NextKey,
 }
 
@@ -197,9 +203,20 @@ impl TimeMapPart {
                 )
             })
             .collect();
+        let overwritten = phrases
+            .iter()
+            .map(|phrase| {
+                let span = phrase.notes().first().zip(phrase.notes().last());
+                phrases.len() >= 2
+                    && span.is_some_and(|(first, last)| {
+                        is_unchanged_span(time_map.segments(), first.src.start.0, last.src.end.0)
+                    })
+            })
+            .collect();
         TimeMapPart {
             segments,
             notes,
+            overwritten,
             next: next_key(
                 time_map,
                 phrases,
@@ -600,6 +617,55 @@ mod tests {
         assert_eq!(identity((1_300, 2_500), 4_000).source_len, 700);
     }
 
+    /// くっついた 3 つのフレーズ P1 [96000, 108000)・P2 [108000, 120000)・P3 [120000, 132000) を、まとめた 1 つの
+    /// 要素にする。 P1 は母音を 14400 に伸ばし、P2 は縮んで吸収する。 P3 の `timing.manual` は、全体を `shift` 動かす
+    /// だけ (長さは変えない)。 `shift` が 0 なら P3 は時間の編集がなく、端数が届かない所は今の経路の結果を写す。
+    fn merged_phrases(shift: i64) -> Vec<Arc<Phrase>> {
+        vec![
+            phrase_of(vec![timed_note(
+                1,
+                96_000,
+                108_000,
+                Some((96_000 + shift, 14_400)),
+                false,
+            )]),
+            phrase_of(vec![timed_note(2, 108_000, 120_000, None, false)]),
+            phrase_of(vec![timed_note(
+                3,
+                120_000,
+                132_000,
+                Some((120_000 + shift, 12_000)),
+                false,
+            )]),
+        ]
+    }
+
+    fn merged_track(shift: i64) -> Track {
+        let frames = frames_of(2_000, std::iter::once(380..560));
+        let track = track(&merged_phrases(shift), &frames, TRACK_LEN);
+        let TimePlannedKind::TimeRender { phrases, .. } = &track.block().kind else {
+            unreachable!()
+        };
+        assert_eq!(phrases.len(), 3, "{:?}", track.plan);
+        assert_eq!(track.block().source, range_of(95_040, 132_960));
+        track
+    }
+
+    #[test]
+    fn a_merged_element_keeps_apart_the_zero_shift_and_a_whole_shift() {
+        // まとめた要素は、時間の編集がないフレーズの、端数が届かない所を今の経路の結果で置き換える。 置き換えるのは
+        // 区分がずれ 0 のときだけなので、ずれ 0 と丸ごと動かしたものは、範囲も出力の長さも同じでも別のキー。
+        // 丸ごと動かす量が違うものは、同じキー
+        let unmoved = merged_track(0);
+        let by_1440 = merged_track(1_440);
+        let by_2880 = merged_track(2_880);
+        assert_eq!(unmoved.block().output.len, by_1440.block().output.len);
+        assert_ne!(unmoved.key(), by_1440.key());
+        assert_ne!(unmoved.key(), by_2880.key());
+        assert_ne!(by_1440.block().output.start, by_2880.block().output.start);
+        assert_eq!(by_1440.key(), by_2880.key());
+    }
+
     #[test]
     fn a_neighbour_edit_that_changes_my_segments_changes_the_key() {
         // 1 つ目の後ろの短い間 (時間を変えるレンダリングの範囲に入る) は、2 つ目のフレーズの位置で長さが変わる
@@ -887,6 +953,50 @@ mod tests {
         assert!(first.iter().any(|&x| x != 0.0));
         let bits = |data: &[f32]| data.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
         assert_eq!(bits(&first), bits(&second));
+    }
+
+    #[test]
+    fn the_same_key_renders_the_same_samples_in_a_merged_element() {
+        // まとめた要素 (時間の編集がない後ろのフレーズを含む)。 同じキーのものは、ビット単位で同じ結果。
+        // ずれ 0 のものは、端数が届かない所を今の経路の結果で置き換えるので、キーも結果も違う
+        let total = TRACK_LEN as usize;
+        let mut samples = silence(total);
+        let mut marks = Vec::new();
+        voice_at(&mut samples, &mut marks, 91_200, 40_800);
+        let source = VecSource(samples);
+        let marks = PitchMarks::new(hash(1), AnalysisHash([2; 32]), RATE, 1, marks).unwrap();
+        let frames = frames_of(total / 240, std::iter::once(380..560));
+        let params = TimeRenderParams::default();
+        let render = |shift: i64| {
+            let phrases = merged_phrases(shift);
+            let track = track(&phrases, &frames, total as u64);
+            let element = track.block();
+            let TimePlannedKind::TimeRender { phrases, targets } = &element.kind else {
+                panic!("{element:?}");
+            };
+            assert_eq!(phrases.len(), 3, "{:?}", track.plan);
+            let rendered = PsolaTimeRenderer.render(&TimeRenderInput {
+                source: &source,
+                phrases,
+                targets,
+                time_map: &track.time_map,
+                output: element.output,
+                range: element.source,
+                frames: &frames,
+                pitch_marks: &marks,
+                params: &params,
+            });
+            let bits: Vec<u32> = rendered.samples.iter().map(|x| x.to_bits()).collect();
+            (track.key(), bits)
+        };
+        let (key_0, bits_0) = render(0);
+        let (key_1440, bits_1440) = render(1_440);
+        let (key_2880, bits_2880) = render(2_880);
+        assert_eq!(bits_0.len(), 37_920);
+        assert_eq!(key_1440, key_2880);
+        assert_eq!(bits_1440, bits_2880);
+        assert_ne!(key_0, key_1440);
+        assert_ne!(bits_0, bits_1440);
     }
 
     fn pattern(len: usize) -> Vec<f32> {
