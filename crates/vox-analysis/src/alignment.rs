@@ -77,6 +77,9 @@ pub enum NoAlignment {
 /// 得点には 0 として数え、始まりの数には含める。 返す位置と合い具合は丸めない。 `range` を狭めても、
 /// その中の山の位置と合い具合は変わらない。
 ///
+/// `range` は、前後 300 ms (`ShiftRange::FULL`) 以内を渡す想定。 それより広い範囲を渡すと、幅に比例して
+/// 時間とメモリを使う。
+///
 /// # Panics
 ///
 /// `range` の端が有限でないか、`earliest` が `latest` より後のとき。
@@ -332,14 +335,14 @@ mod tests {
     #[test]
     fn the_smoothing_at_the_edges_divides_by_the_weights_that_exist() {
         assert_near(&smooth(&[2.0; 30]), &[2.0; 30]);
-        // 先頭の 1 だけの列: 中央の重みを、前後の片側と中央の重みの和で割る
+        // 先頭の 1 だけの列: 中央の重み 1 を、ある分の重み (距離 k = 0〜12 の exp(−k²/18)) の和
+        // 4.259835582759 で割る
         let mut values = vec![0.0; 100];
         values[0] = 1.0;
         let smoothed = smooth(&values);
         assert_eq!(smoothed.len(), 100);
-        let one_side: f64 = (0..=12).map(|k| (-f64::from(k * k) / 18.0).exp()).sum();
         assert!(
-            (smoothed[0] - 1.0 / one_side).abs() < 1e-12,
+            (smoothed[0] - 0.234_750_844_386_431).abs() < 1e-12,
             "{}",
             smoothed[0]
         );

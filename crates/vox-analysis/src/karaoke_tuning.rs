@@ -59,21 +59,24 @@ pub(crate) const KEY_MAJOR_PROFILE: [f64; 12] =
 pub(crate) const KEY_MINOR_PROFILE: [f64; 12] =
     [3.0, 0.0, 1.0, 2.0, 0.0, 1.0, 0.0, 2.0, 1.0, 0.0, 1.0, 0.0];
 
-// 歌い出しの合う位置の計算 (f127)。 位置の合った手元の 2 曲の測定で選んだ値で、確定は f128 が製品の処理で
-// 行う (`docs/thoughts/2026-12-22-vocal-alignment-threshold.md`、
-// `docs/thoughts/2026-12-23-vocal-alignment-search.md`)。
+// 歌い出しの合う位置の計算 (f127)。 ずらす間隔のほかは、design doc の `### 判定と探索の数値` の初期値で、
+// 確定は f128 が製品の処理で行う。 ずらす間隔と合い具合の基準は、位置の合った手元の 2 曲の測定で選んだ
+// (`docs/thoughts/2026-12-23-vocal-alignment-search.md`、
+// `docs/thoughts/2026-12-22-vocal-alignment-threshold.md`)。
 
-/// 曲線の平方根をならすガウス窓の標準偏差 (フレーム。 3 フレームで 12 ms)。 design doc の初期値。
+/// 曲線の平方根をならすガウス窓の標準偏差 (フレーム。 3 フレームで 12 ms)。 design doc の初期値 (試作)。
 pub(crate) const ALIGN_SMOOTHING_FRAMES: f64 = 3.0;
-/// ずらす間隔 (秒)。 曲線のフレームの間隔と同じで、これより細かくしても曲線の情報は増えない。
-/// 1・2 ms では、直線で補った継ぎ目の小さな凹凸が別の山として出ることがある。
+/// ずらす間隔 (秒)。 実装計画で決めた値。 曲線のフレームの間隔と同じで、これより細かくしても曲線の情報は
+/// 増えない。 1・2 ms では、直線で補った継ぎ目の小さな凹凸が別の山として出ることがある。 2 曲の測定で、
+/// 山の位置は 1 ms の間隔と 0.3 ms 以内で合った。
 pub(crate) const ALIGN_STEP_SECONDS: f64 = 0.004;
-/// 合う位置とする合い具合の下限 (ちょうどなら合う)。 design doc の初期値。 40 秒の抜粋で、正しい組の
-/// 85% を採り、違う組は 0.2% だった。
+/// 合う位置とする合い具合の下限 (ちょうどなら合う)。 design doc の初期値。 試作の処理で測った 40 秒の
+/// 抜粋では、正しい組の 85% と違う組の 0.2% が 4.5 以上だった。
 pub(crate) const ALIGN_FIT_MIN: f64 = 4.5;
-/// 探索に要る音符の始まりの数の下限。 design doc の初期値。
+/// 探索に要る音符の始まりの数の下限。 design doc の初期値。 測定で選んだ値ではない (試作は、これより
+/// 少ない場合を測っていない)。
 pub(crate) const ALIGN_MIN_NOTES: usize = 20;
-/// 返すほかの候補の数の上限。 design doc の初期値。
+/// 返すほかの候補の数の上限。 design doc の初期値。 測定で選んだ値ではない (design doc の提案の値)。
 pub(crate) const ALIGN_MAX_OTHERS: usize = 2;
-/// ほかの候補が、最良の位置からも互いからも離れる間隔の下限 (秒)。 design doc の初期値。
+/// ほかの候補が、最良の位置からも互いからも離れる間隔の下限 (秒)。 design doc の初期値 (試作)。
 pub(crate) const ALIGN_MIN_SEPARATION_SECONDS: f64 = 0.060;
