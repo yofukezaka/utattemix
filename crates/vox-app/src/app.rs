@@ -1011,7 +1011,7 @@ impl VoxApp {
                 analysis: analysis_view,
                 selected: self.selection.notes.ids(),
                 band,
-                check_key: applied.then(|| document.key()),
+                check_key: applied.then(|| track.key.effective(document.key())),
                 overlays: &overlays,
                 key_frame,
             },

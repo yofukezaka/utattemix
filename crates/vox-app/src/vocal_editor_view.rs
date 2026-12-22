@@ -181,7 +181,7 @@ pub struct VocalEditorView<'a> {
     pub selected: &'a BTreeSet<NoteId>,
     /// 範囲のドラッグの四角 (画面の座標。 ドラッグの最中だけ `Some`)。 右の領域で切って描く。
     pub band: Option<Rect>,
-    /// 補正の済みなら `Some(ドキュメントの今のキー)`。 半音に合った音符の左端にチェックを描く。 補正の済みでないなら `None`
+    /// 補正の済みなら `Some(表示対象のトラックの有効なキー)`。 半音に合った音符の左端にチェックを描く。 補正の済みでないなら `None`
     /// (チェックを描かない)。
     pub check_key: Option<Option<MusicalKey>>,
     /// 半透明の音符として重ねるトラック。 描く順 (後のものが前面)。 表示対象がないときは空。

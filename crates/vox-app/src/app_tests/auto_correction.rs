@@ -10,8 +10,8 @@ use std::sync::Arc;
 use egui::Key;
 use egui::accesskit::{Role, Toggled};
 use vox_core::{
-    AutoPitchRecord, Cents, Command, KeyMode, MusicalKey, Note, NoteId, Pyin, SourceFrame, TrackId,
-    pitch_correction_counts,
+    AutoPitchRecord, Cents, Command, KeyChoice, KeyMode, MusicalKey, Note, NoteId, Pyin,
+    SourceFrame, TrackId, TrackKey, pitch_correction_counts,
 };
 
 use super::guide::{STAGES, must_part, two_note_wav};
@@ -242,6 +242,17 @@ impl Fixture {
     pub(super) fn set_record(&mut self, record: Option<AutoPitchRecord>) {
         let document = self.session().document().with_auto_pitch(record);
         self.session_mut().push_version_for_test(document);
+        self.harness.run();
+    }
+
+    /// トラック `index` のキーを `key` にする (履歴に積む)。
+    fn set_track_key(&mut self, index: usize, key: TrackKey) {
+        let track = self.track_id(index);
+        assert!(
+            self.session_mut()
+                .apply(Command::SetTrackKey { track, key }),
+            "トラックのキーが変わる"
+        );
         self.harness.run();
     }
 
@@ -886,6 +897,67 @@ fn gc7_all_three_sentences_are_listed_in_order() {
     .map(|text| must_part(fixture.guide_part(Role::Label, text)).0.top())
     .collect();
     assert!(tops[0] < tops[1] && tops[1] < tops[2], "{tops:?}");
+}
+
+// ---- f129: トラックごとのキーの知らせ ----
+
+#[test]
+fn f129_the_key_notice_follows_the_track_key_and_the_recorded_tracks() {
+    let mut fixture = Fixture::correction_fixture(
+        "f129-notice",
+        &[plain(&[Kind::Plain]), plain(&[Kind::Plain])],
+    );
+    let row = "2 個の音符を補正しました".to_string();
+    let cleared = "2 個の音符の補正を取り消しました".to_string();
+    let key_notice = KEY_CHANGED_NOTICE.to_string();
+    let own_d = TrackKey::Own(KeyChoice::from(d_major()));
+
+    // 補正の後にトラックのキーを変えると、知らせが出る。 補正の値は変わらない
+    fixture.press_step(APPLY);
+    assert_eq!(fixture.step_sentences(), vec![row.clone()]);
+    let autos = [fixture.autos(0), fixture.autos(1)];
+    fixture.set_track_key(0, own_d);
+    assert_eq!(
+        fixture.step_sentences(),
+        vec![row.clone(), key_notice.clone()]
+    );
+    assert_eq!([fixture.autos(0), fixture.autos(1)], autos);
+
+    // 元のキーに戻すと消える
+    fixture.set_track_key(0, TrackKey::SameAsSong);
+    assert_eq!(fixture.step_sentences(), vec![row.clone()]);
+
+    // 補正する で消える
+    fixture.set_track_key(0, own_d);
+    assert_eq!(
+        fixture.step_sentences(),
+        vec![row.clone(), key_notice.clone()]
+    );
+    fixture.press_step(APPLY);
+    assert_eq!(fixture.step_sentences(), vec![row.clone()]);
+
+    // 補正を取り消す で消える
+    fixture.set_track_key(0, TrackKey::SameAsSong);
+    assert_eq!(
+        fixture.step_sentences(),
+        vec![row.clone(), key_notice.clone()]
+    );
+    fixture.press_step(CLEAR);
+    assert_eq!(fixture.step_sentences(), vec![cleared]);
+
+    // 記録のあるトラックを削除すると消え、Undo で戻る (Undo は結果の行を消す)
+    fixture.press_step(APPLY);
+    fixture.set_track_key(0, own_d);
+    assert_eq!(
+        fixture.step_sentences(),
+        vec![row.clone(), key_notice.clone()]
+    );
+    let track = fixture.track_id(0);
+    assert!(fixture.session_mut().apply(Command::RemoveTrack { track }));
+    fixture.harness.run();
+    assert_eq!(fixture.step_sentences(), vec![row]);
+    fixture.press("元に戻す");
+    assert_eq!(fixture.step_sentences(), vec![key_notice]);
 }
 
 // ---- GC8: 結果の行の寿命と折り返し ----
