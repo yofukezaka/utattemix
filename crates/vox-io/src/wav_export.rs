@@ -49,6 +49,7 @@ pub enum WavExportError<E> {
 /// - `before_replace` は、書き終えて同期した後、置き換える前に 1 回だけ呼ぶ。 `Err` を返すと置き換えない。
 /// - 失敗、やめたとき、panic では、一時ファイルを消し、`dest` を変えない。 消せなかったときは、一時ファイルの
 ///   パスとエラーを `on_leftover` に渡す (このクレートはログを持たないので、f146 が `on_leftover` でログに書く)。
+///   `on_leftover` は panic しないこと (後始末の途中で呼ぶため)。
 ///
 /// # Errors
 ///

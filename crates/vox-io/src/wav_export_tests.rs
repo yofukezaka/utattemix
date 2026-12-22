@@ -1,8 +1,5 @@
 //! WAV の安全な書き込みのテスト (f145 の W8〜W10 と、呼ぶ側の誤り)。 期待値は literal で書く。
 
-// 24 bit の最大値の値 (0.99999988079071044921875) などをそのまま literal で書く。 f32 で正確に表せる値である
-#![allow(clippy::excessive_precision)]
-
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::fs;
@@ -814,6 +811,74 @@ fn a_folder_as_the_destination_is_a_replace_error() {
     assert_eq!(names(dir.path()), ["out.wav"]);
     assert_eq!(names(&dest), ["keep.txt"]);
     assert_eq!(fs::read(dest.join("keep.txt")).ok().as_deref(), Some(OLD));
+}
+
+#[test]
+fn an_empty_folder_as_the_destination_is_a_replace_error() {
+    let dir = TempDir::new("wav-empty-folder");
+    let dest = dir.path().join("out.wav");
+    fs::create_dir(&dest).expect("作れる");
+    let result = export(
+        &RealFileOps,
+        &dest,
+        &spec(WavFormat::Int16, 1, 1),
+        WavSamples::Int(&[7]),
+    );
+    assert!(
+        matches!(result, Err(WavExportError::Replace(_))),
+        "{result:?}"
+    );
+    assert_eq!(names(dir.path()), ["out.wav"]);
+    assert!(dest.is_dir(), "フォルダのまま");
+    assert_eq!(names(&dest), Vec::<String>::new());
+}
+
+/// 読み取り専用にしたファイル。 `Drop` で元の属性に戻す (テストが失敗しても、一時フォルダを消せるようにする)。
+#[cfg(windows)]
+struct ReadOnly<'a> {
+    path: &'a Path,
+    original: fs::Permissions,
+}
+
+#[cfg(windows)]
+impl<'a> ReadOnly<'a> {
+    fn new(path: &'a Path) -> ReadOnly<'a> {
+        let original = fs::metadata(path).expect("属性を読める").permissions();
+        let mut read_only = original.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(path, read_only).expect("読み取り専用にできる");
+        ReadOnly { path, original }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ReadOnly<'_> {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(self.path, self.original.clone());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_read_only_destination_is_a_replace_error() {
+    let (dir, dest) = dir_with_old("wav-read-only");
+    let held = ReadOnly::new(&dest);
+    let result = export(
+        &RealFileOps,
+        &dest,
+        &spec(WavFormat::Int16, 1, 1),
+        WavSamples::Int(&[7]),
+    );
+    assert!(
+        matches!(result, Err(WavExportError::Replace(_))),
+        "{result:?}"
+    );
+    assert!(
+        fs::metadata(&dest).is_ok_and(|m| m.permissions().readonly()),
+        "読み取り専用のまま"
+    );
+    assert_untouched("読み取り専用の書き出し先", &dir, &dest);
+    drop(held);
 }
 
 #[cfg(windows)]
