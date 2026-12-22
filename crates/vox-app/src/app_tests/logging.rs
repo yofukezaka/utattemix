@@ -289,7 +289,7 @@ fn a_startup_failure_writes_the_error_and_keeps_the_failing_result() {
     );
 }
 
-/// 何もしないフックの入れ替えを、プロセスで 1 回だけ行う (`panic_log::install`)。 待ちの対象のログは持たない。
+/// 本番と同じフック (`panic_log::install`) を、プロセスで 1 回だけ入れる。 待ちの対象には、このテスト用に作ったログの `flusher` を渡す。
 fn install_panic_hook_once() {
     static INSTALL: std::sync::Once = std::sync::Once::new();
     INSTALL.call_once(|| {

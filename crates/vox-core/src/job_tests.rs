@@ -617,13 +617,12 @@ fn a_worker_panic_writes_two_lines_and_the_job_still_fails() {
     session.start_job(job);
 
     driver.send_without_waiting(Cmd::Panic);
-    let events = wait_idle(&mut session);
+    wait_idle(&mut session);
 
     // ジョブの失敗の知らせと、アプリが続く動きは、フックがなかったときと同じ
     assert_eq!(driver.applied(), vec![Output::Panicked]);
     assert_eq!(capture.lines("job failed").len(), 1);
     assert!(session.jobs().is_empty());
-    let _ = events;
     // フックの行 (位置つき) と、ワーカーが捕まえた行の 2 行が、この順に書かれる
     let lines = capture.lines("panic_message=boom in scripted job");
     assert_eq!(lines.len(), 2, "{lines:?}");
