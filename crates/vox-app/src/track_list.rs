@@ -152,7 +152,7 @@ pub fn show(
 
 #[cfg(test)]
 mod tests {
-    use vox_core::{FrameCount, FrameOffset, SourceHash};
+    use vox_core::{FrameCount, FrameOffset, SourceHash, TrackKey};
 
     use super::*;
 
@@ -170,6 +170,8 @@ mod tests {
             solo: false,
             visible: true,
             offset: FrameOffset(0),
+            offset_by_hand: false,
+            key: TrackKey::default(),
             analysis: None,
         })
     }

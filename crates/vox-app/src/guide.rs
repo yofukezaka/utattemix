@@ -776,7 +776,7 @@ mod tests {
     /// キーなしの補正の記録。
     fn record() -> Option<AutoPitchRecord> {
         Some(AutoPitchRecord {
-            key: None,
+            keys: [(TrackId(1), None)].into(),
             reanalyzed: false,
         })
     }

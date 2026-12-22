@@ -15,11 +15,12 @@ use serde::de::{Deserializer, MapAccess, Visitor};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use vox_model::{
-    AnalysisHash, AutoPitchRecord, Cents, CurveOverride, CurveSpan, Document, ExpressionTag,
-    FrameCount, FrameOffset, KeyMode, Layered, MusicalKey, Note, NoteId, OutputSpan, PAN_MAX,
-    PAN_MIN, PanelVisibility, Phrase, PitchMarksHash, Seconds, Source, SourceFrame, SourceHash,
-    SourceRange, TimingLayers, Track, TrackFrame, TrackId, TrackRole, VOLUME_DB_MAX, VOLUME_DB_MIN,
-    ViewSettings, VocalAnalysis,
+    AnalysisHash, AutoPitchRecord, Cents, CurveOverride, CurveSpan, Document, Estimated,
+    ExpressionTag, FrameCount, FrameOffset, KeyChoice, KeyMode, Layered, MusicalKey, Note, NoteId,
+    OutputSpan, PAN_MAX, PAN_MIN, PanelVisibility, Phrase, PitchMarksHash, Seconds, SongKey,
+    SongTempo, Source, SourceFrame, SourceHash, SourceRange, TempoOrigin, TempoSection,
+    TempoSections, TimeSignature, TimingLayers, Track, TrackFrame, TrackId, TrackKey, TrackRole,
+    VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings, VocalAnalysis,
 };
 
 use crate::project::{HistoryData, ProjectData};
@@ -180,6 +181,11 @@ struct TrackJson<P> {
     solo: bool,
     visible: bool,
     offset: i64,
+    /// 開始位置を手で直した印 (版 8)。 キーは必須。
+    offset_by_hand: bool,
+    /// トラックのキー (版 8)。 `null` は曲のキーと同じ。 キーは必須。
+    #[serde(deserialize_with = "required_option_object")]
+    key: Option<KeyChoiceJson>,
     /// 解析結果のない (`null`) トラックでもキーは必須。
     #[serde(deserialize_with = "required_option_object")]
     analysis: Option<AnalysisJson<P>>,
@@ -200,12 +206,76 @@ struct KeyJson {
     mode: KeyModeJson,
 }
 
-/// 自動ピッチ補正の記録 (版 5)。
+/// 手で選んだキー (版 8)。 `key` が `null` なら「キーなし」。
 #[derive(Serialize, Deserialize)]
-struct AutoPitchJson {
+struct KeyChoiceJson {
     #[serde(deserialize_with = "required_option_object")]
     key: Option<KeyJson>,
+}
+
+/// 曲のキー (版 8)。 `detected` は可能性の高い順の 3 つのキー (数の検査は `song_key_from_json`)。
+#[derive(Serialize, Deserialize)]
+struct SongKeyJson {
+    #[serde(deserialize_with = "required_option_objects")]
+    detected: Option<Vec<KeyJson>>,
+    #[serde(deserialize_with = "required_option_object")]
+    manual: Option<KeyChoiceJson>,
+}
+
+/// テンポの起点 (版 8)。 `track` と `seconds` の片方だけが値を持つ。
+#[derive(Serialize, Deserialize)]
+struct TempoOriginJson {
+    #[serde(deserialize_with = "required_option")]
+    track: Option<i64>,
+    #[serde(deserialize_with = "required_option")]
+    seconds: Option<f64>,
+}
+
+/// テンポの区切り (版 8)。 最初の区切りだけ `start` が `null`。
+#[derive(Serialize, Deserialize)]
+struct TempoSectionJson {
+    #[serde(deserialize_with = "required_option")]
+    start: Option<f64>,
+    bpm: f64,
+    bar_start: f64,
+    on_detected_beats: bool,
+}
+
+/// 曲のテンポ (版 8)。
+#[derive(Serialize, Deserialize)]
+struct TempoJson {
+    #[serde(deserialize_with = "object")]
+    origin: TempoOriginJson,
+    #[serde(deserialize_with = "required_option_objects")]
+    detected: Option<Vec<TempoSectionJson>>,
+    #[serde(deserialize_with = "required_option_objects")]
+    manual: Option<Vec<TempoSectionJson>>,
+    time_signature: String,
+}
+
+/// 自動ピッチ補正の記録の 1 トラック分 (版 8)。
+#[derive(Serialize, Deserialize)]
+struct RecordKeyJson {
+    track: i64,
+    #[serde(deserialize_with = "required_option_object")]
+    key: Option<KeyJson>,
+}
+
+/// 自動ピッチ補正の記録。
+#[derive(Serialize, Deserialize)]
+struct AutoPitchJson {
+    #[serde(deserialize_with = "objects")]
+    keys: Vec<RecordKeyJson>,
     reanalyzed: bool,
+}
+
+/// 版の項目のうち、`next_track_id` と `tracks` でないもの。 `project.json` の `document` と `history.bin` の
+/// `versions[]` は同じ 4 つを持つ。
+struct SettingsJson {
+    key: SongKeyJson,
+    tempo: TempoJson,
+    analyzed_karaoke: Option<i64>,
+    auto_pitch: Option<AutoPitchJson>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -213,9 +283,15 @@ struct DocumentJson {
     next_track_id: i64,
     #[serde(deserialize_with = "objects")]
     tracks: Vec<TrackJson<PhraseJson>>,
-    /// 楽曲のキー (版 5)。 キーは必須 (欠けたら誤り)。
-    #[serde(deserialize_with = "required_option_object")]
-    key: Option<KeyJson>,
+    /// 曲のキー (版 5。 判定値と手の値は版 8)。 キーは必須 (欠けたら誤り)。
+    #[serde(deserialize_with = "object")]
+    key: SongKeyJson,
+    /// 曲のテンポ (版 8)。 キーは必須 (欠けたら誤り)。
+    #[serde(deserialize_with = "object")]
+    tempo: TempoJson,
+    /// 判定に使ったカラオケ (版 8)。 キーは必須 (欠けたら誤り)。
+    #[serde(deserialize_with = "required_option")]
+    analyzed_karaoke: Option<i64>,
     /// 自動ピッチ補正の記録 (版 5)。 キーは必須 (欠けたら誤り)。
     #[serde(deserialize_with = "required_option_object")]
     auto_pitch: Option<AutoPitchJson>,
@@ -253,15 +329,23 @@ struct ProjectJson {
     view: ViewJson,
     /// ピッチマークのファイルのハッシュ (64 桁の小文字の 16 進)。 欠けたキーは不正 (`default` を付けない)。
     pitch_marks: Vec<String>,
+    /// 歌い出しを試した結果 (版 8。 f135 が使う。 今は空の列)。 配列であることだけを確かめ、`ProjectData` には持たず、空で書く。
+    vocal_alignments: Vec<Value>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct VersionJson {
     next_track_id: i64,
     tracks: Vec<String>,
-    /// 楽曲のキー (版 5)。 キーは必須 (欠けたら誤り)。
-    #[serde(deserialize_with = "required_option_object")]
-    key: Option<KeyJson>,
+    /// 曲のキー (版 5。 判定値と手の値は版 8)。 キーは必須 (欠けたら誤り)。
+    #[serde(deserialize_with = "object")]
+    key: SongKeyJson,
+    /// 曲のテンポ (版 8)。 キーは必須 (欠けたら誤り)。
+    #[serde(deserialize_with = "object")]
+    tempo: TempoJson,
+    /// 判定に使ったカラオケ (版 8)。 キーは必須 (欠けたら誤り)。
+    #[serde(deserialize_with = "required_option")]
+    analyzed_karaoke: Option<i64>,
     /// 自動ピッチ補正の記録 (版 5)。 キーは必須 (欠けたら誤り)。
     #[serde(deserialize_with = "required_option_object")]
     auto_pitch: Option<AutoPitchJson>,
@@ -322,6 +406,17 @@ where
 {
     let items = Vec::<Object<T>>::deserialize(deserializer)?;
     Ok(items.into_iter().map(|item| item.0).collect())
+}
+
+/// `#[serde(deserialize_with = "required_option_objects")]`: `required_option` で、値があるときは JSON のオブジェクト
+/// だけを要素とする配列を受け付ける。
+fn required_option_objects<'de, D, T>(deserializer: D) -> Result<Option<Vec<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    let items = Option::<Vec<Object<T>>>::deserialize(deserializer)?;
+    Ok(items.map(|items| items.into_iter().map(|item| item.0).collect()))
 }
 
 /// `#[serde(deserialize_with = "required_option")]`: `Option` のフィールドを、キーが欠けたら誤りにして読む。
@@ -403,11 +498,91 @@ fn key_json(key: MusicalKey) -> KeyJson {
     }
 }
 
-fn auto_pitch_json(record: AutoPitchRecord) -> AutoPitchJson {
-    AutoPitchJson {
-        key: record.key.map(key_json),
-        reanalyzed: record.reanalyzed,
+fn key_choice_json(choice: KeyChoice) -> KeyChoiceJson {
+    KeyChoiceJson {
+        key: choice.key().map(key_json),
     }
+}
+
+fn sections_json(sections: &TempoSections) -> Vec<TempoSectionJson> {
+    sections
+        .as_slice()
+        .iter()
+        .map(|section| TempoSectionJson {
+            start: section.start.map(|start| start.0),
+            bpm: section.bpm,
+            bar_start: section.bar_start.0,
+            on_detected_beats: section.on_detected_beats,
+        })
+        .collect()
+}
+
+/// 64 bit 符号付き整数に収まらない識別子は書けない (`None`)。
+fn auto_pitch_json(record: &AutoPitchRecord) -> Option<AutoPitchJson> {
+    let keys = record
+        .keys
+        .iter()
+        .map(|(track, key)| {
+            Some(RecordKeyJson {
+                track: i64::try_from(track.0).ok()?,
+                key: key.map(key_json),
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(AutoPitchJson {
+        keys,
+        reanalyzed: record.reanalyzed,
+    })
+}
+
+/// テンポの起点が版の使うカラオケ (カラオケがなければ固定の秒) か。 違うものは、読む側 (`build_document`) が不正とし、
+/// 書く側 (`settings_json`) は書かない。
+fn origin_matches_used_karaoke(document: &Document) -> bool {
+    match (document.tempo().origin, document.used_karaoke()) {
+        (TempoOrigin::Track(track), Some(karaoke)) => track == karaoke.id,
+        (TempoOrigin::Fixed(_), None) => true,
+        _ => false,
+    }
+}
+
+/// 64 bit 符号付き整数に収まらない識別子と、使うカラオケと違う起点は書けない (`None`)。
+fn settings_json(document: &Document) -> Option<SettingsJson> {
+    // 読む側が不正とするものは書かない。 書けなければ `None` を返し、保存を失敗にする
+    if !origin_matches_used_karaoke(document) {
+        return None;
+    }
+    let song_key = document.song_key();
+    let tempo = document.tempo();
+    let origin = match tempo.origin {
+        TempoOrigin::Track(track) => TempoOriginJson {
+            track: Some(i64::try_from(track.0).ok()?),
+            seconds: None,
+        },
+        TempoOrigin::Fixed(seconds) => TempoOriginJson {
+            track: None,
+            seconds: Some(seconds.0),
+        },
+    };
+    Some(SettingsJson {
+        key: SongKeyJson {
+            detected: song_key.detected.map(|keys| keys.map(key_json).into()),
+            manual: song_key.manual.map(key_choice_json),
+        },
+        tempo: TempoJson {
+            origin,
+            detected: tempo.layers.detected.as_ref().map(sections_json),
+            manual: tempo.layers.manual.as_ref().map(sections_json),
+            time_signature: tempo.time_signature.name().to_string(),
+        },
+        analyzed_karaoke: match document.analyzed_karaoke() {
+            Some(track) => Some(i64::try_from(track.0).ok()?),
+            None => None,
+        },
+        auto_pitch: match document.auto_pitch() {
+            Some(record) => Some(auto_pitch_json(record)?),
+            None => None,
+        },
+    })
 }
 
 /// 64 bit 符号付き整数に収まらない長さは書けない (`None`)。
@@ -557,6 +732,11 @@ fn track_json<P>(
         solo: track.solo,
         visible: track.visible,
         offset: track.offset.0,
+        offset_by_hand: track.offset_by_hand,
+        key: match track.key {
+            TrackKey::SameAsSong => None,
+            TrackKey::Own(choice) => Some(key_choice_json(choice)),
+        },
         analysis: match &track.analysis {
             Some(analysis) => Some(analysis_json(analysis, phrase)?),
             None => None,
@@ -574,6 +754,7 @@ fn track_hash(json: &TrackJson<String>) -> Option<String> {
 }
 
 fn document_json(document: &Document) -> Option<DocumentJson> {
+    let settings = settings_json(document)?;
     Some(DocumentJson {
         next_track_id: i64::try_from(document.next_track_id().0).ok()?,
         tracks: document
@@ -581,8 +762,10 @@ fn document_json(document: &Document) -> Option<DocumentJson> {
             .iter()
             .map(|track| track_json(track, |phrase| phrase_json(phrase)))
             .collect::<Option<Vec<_>>>()?,
-        key: document.key().map(key_json),
-        auto_pitch: document.auto_pitch().map(auto_pitch_json),
+        key: settings.key,
+        tempo: settings.tempo,
+        analyzed_karaoke: settings.analyzed_karaoke,
+        auto_pitch: settings.auto_pitch,
     })
 }
 
@@ -617,6 +800,7 @@ pub(crate) fn encode_project(data: &ProjectData, schema_version: u32) -> Option<
             inspector_width: view.inspector_width,
         },
         pitch_marks: data.pitch_marks.iter().map(ToString::to_string).collect(),
+        vocal_alignments: Vec::new(),
     };
     serde_json::to_vec_pretty(&json).ok()
 }
@@ -646,11 +830,14 @@ pub(crate) fn encode_history(history: &HistoryData, schema_version: u32) -> Opti
             tracks.entry(key.clone()).or_insert(json);
             keys.push(key);
         }
+        let settings = settings_json(document)?;
         versions.push(VersionJson {
             next_track_id: i64::try_from(document.next_track_id().0).ok()?,
             tracks: keys,
-            key: document.key().map(key_json),
-            auto_pitch: document.auto_pitch().map(auto_pitch_json),
+            key: settings.key,
+            tempo: settings.tempo,
+            analyzed_karaoke: settings.analyzed_karaoke,
+            auto_pitch: settings.auto_pitch,
         });
     }
     let json = HistoryJson {
@@ -751,7 +938,9 @@ fn document_from_json(
     build_document(
         json.next_track_id,
         tracks,
-        json.key.as_ref(),
+        &json.key,
+        &json.tempo,
+        json.analyzed_karaoke,
         json.auto_pitch.as_ref(),
     )
 }
@@ -765,25 +954,103 @@ fn key_from_json(json: &KeyJson) -> Option<MusicalKey> {
     MusicalKey::new(json.tonic, mode)
 }
 
-/// 識別子が重ならず、`next_track_id` が 1 以上で最大の識別子より大きく、キーと補正の記録の `tonic` が 11 以下のときだけ作る。
+fn key_choice_from_json(json: &KeyChoiceJson) -> Option<KeyChoice> {
+    match &json.key {
+        Some(key) => key_from_json(key).map(KeyChoice::Key),
+        None => Some(KeyChoice::NoKey),
+    }
+}
+
+/// 曲のキーを読む。 判定値のキーが 3 つでないとき、`tonic` が 11 を超えるキーがあるときは `None`。
+fn song_key_from_json(json: &SongKeyJson) -> Option<SongKey> {
+    let detected = match &json.detected {
+        Some(keys) => {
+            let keys = keys.iter().map(key_from_json).collect::<Option<Vec<_>>>()?;
+            Some(<[MusicalKey; 3]>::try_from(keys).ok()?)
+        }
+        None => None,
+    };
+    let manual = match &json.manual {
+        Some(choice) => Some(key_choice_from_json(choice)?),
+        None => None,
+    };
+    Some(SongKey { detected, manual })
+}
+
+/// 区切りの列を読む。 外側の `Option` は不正 (`TempoSections::new` が拒む列)、内側の `Option` は値がない (`null`)。
+fn sections_from_json(json: Option<&[TempoSectionJson]>) -> Option<Option<TempoSections>> {
+    let Some(sections) = json else {
+        return Some(None);
+    };
+    let sections = sections
+        .iter()
+        .map(|section| TempoSection {
+            start: section.start.map(Seconds),
+            bpm: section.bpm,
+            bar_start: Seconds(section.bar_start),
+            on_detected_beats: section.on_detected_beats,
+        })
+        .collect();
+    TempoSections::new(sections).map(Some)
+}
+
+/// テンポを読む。 起点の `track` と `seconds` が両方値か両方 `null`、区切りの列が不正、知らない拍子のときは `None`。
+/// 起点が版のトラックと合うかは `build_document` が確かめる。
+fn tempo_from_json(json: &TempoJson) -> Option<SongTempo> {
+    let origin = match (json.origin.track, json.origin.seconds) {
+        (Some(track), None) => TempoOrigin::Track(TrackId(u64::try_from(track).ok()?)),
+        (None, Some(seconds)) => TempoOrigin::Fixed(Seconds(seconds)),
+        _ => return None,
+    };
+    Some(SongTempo {
+        origin,
+        layers: Estimated {
+            detected: sections_from_json(json.detected.as_deref())?,
+            manual: sections_from_json(json.manual.as_deref())?,
+        },
+        time_signature: TimeSignature::ALL
+            .into_iter()
+            .find(|signature| signature.name() == json.time_signature)?,
+    })
+}
+
+/// 補正の記録を読む。 同じトラックが 2 回あるときは `None`。 トラックは版になくてもよい。
+fn auto_pitch_from_json(json: &AutoPitchJson) -> Option<AutoPitchRecord> {
+    let mut keys = BTreeMap::new();
+    for entry in &json.keys {
+        let track = TrackId(u64::try_from(entry.track).ok()?);
+        let key = match &entry.key {
+            Some(key) => Some(key_from_json(key)?),
+            None => None,
+        };
+        if keys.insert(track, key).is_some() {
+            return None;
+        }
+    }
+    Some(AutoPitchRecord {
+        keys,
+        reanalyzed: json.reanalyzed,
+    })
+}
+
+/// 識別子が重ならず、`next_track_id` が 1 以上で最大の識別子より大きく、曲のキー・テンポ・補正の記録が正しく、
+/// テンポの起点が版の使うカラオケ (カラオケがなければ固定の秒) のときだけ作る。
 fn build_document(
     next_track_id: i64,
     tracks: Vec<Arc<Track>>,
-    key: Option<&KeyJson>,
+    key: &SongKeyJson,
+    tempo: &TempoJson,
+    analyzed_karaoke: Option<i64>,
     auto_pitch: Option<&AutoPitchJson>,
 ) -> Option<Document> {
-    let key = match key {
-        Some(key) => Some(key_from_json(key)?),
+    let key = song_key_from_json(key)?;
+    let tempo = tempo_from_json(tempo)?;
+    let analyzed_karaoke = match analyzed_karaoke {
+        Some(track) => Some(TrackId(u64::try_from(track).ok()?)),
         None => None,
     };
     let auto_pitch = match auto_pitch {
-        Some(record) => Some(AutoPitchRecord {
-            key: match &record.key {
-                Some(key) => Some(key_from_json(key)?),
-                None => None,
-            },
-            reanalyzed: record.reanalyzed,
-        }),
+        Some(record) => Some(auto_pitch_from_json(record)?),
         None => None,
     };
     let next_track_id = u64::try_from(next_track_id).ok().filter(|id| *id >= 1)?;
@@ -793,11 +1060,12 @@ fn build_document(
             return None;
         }
     }
-    Some(
-        Document::from_parts(tracks, TrackId(next_track_id))
-            .with_key(key)
-            .with_auto_pitch(auto_pitch),
-    )
+    let document = Document::from_parts(tracks, TrackId(next_track_id))
+        .with_song_key(key)
+        .with_tempo(tempo)
+        .with_analyzed_karaoke(analyzed_karaoke)
+        .with_auto_pitch(auto_pitch);
+    origin_matches_used_karaoke(&document).then_some(document)
 }
 
 /// 音符 1 つを読む。 識別子が 1 未満、`src_start` が `src_end` 以上、タイミングの `len` が 1 未満なら `None`。
@@ -987,6 +1255,10 @@ fn track_from_json<P>(
         Some(_) => return None,
         None => None,
     };
+    let key = match &json.key {
+        Some(choice) => TrackKey::Own(key_choice_from_json(choice)?),
+        None => TrackKey::SameAsSong,
+    };
     Some(Track {
         id: TrackId(id),
         role,
@@ -1000,6 +1272,8 @@ fn track_from_json<P>(
         solo: json.solo,
         visible: json.visible,
         offset,
+        offset_by_hand: json.offset_by_hand,
+        key,
         analysis,
     })
 }
@@ -1072,7 +1346,9 @@ pub(crate) fn parse_history(
         versions.push(build_document(
             version.next_track_id,
             tracks,
-            version.key.as_ref(),
+            &version.key,
+            &version.tempo,
+            version.analyzed_karaoke,
             version.auto_pitch.as_ref(),
         )?);
     }

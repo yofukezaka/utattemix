@@ -20,7 +20,8 @@ use vox_io::{
     Stage, load_source,
 };
 use vox_model::{
-    Document, FrameCount, FrameOffset, Source, SourceHash, Track, TrackId, TrackRole, ViewSettings,
+    Document, FrameCount, FrameOffset, Source, SourceHash, Track, TrackId, TrackKey, TrackRole,
+    ViewSettings,
 };
 use vox_testkit::{TempDir, noise, wav_pcm16};
 
@@ -183,6 +184,8 @@ fn project_of(versions: usize, tracks: usize) -> (ProjectData, HistoryData) {
                 solo: false,
                 visible: true,
                 offset: FrameOffset(0),
+                offset_by_hand: false,
+                key: TrackKey::default(),
                 analysis: None,
             })
         })

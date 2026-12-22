@@ -13,8 +13,9 @@ use crate::test_support::{
     load_and_wait, stopping_hook, wait_idle,
 };
 use crate::{
-    Cents, Command, Document, FrameOffset, KeyMode, NoteId, Session, SessionEvent, SourceHash,
-    Track, TrackId, TrackRole,
+    Cents, Command, Document, FrameOffset, KeyChoice, KeyMode, NoteId, Seconds, Session,
+    SessionEvent, SourceHash, TempoSection, TempoSections, TimeSignature, Track, TrackId, TrackKey,
+    TrackRole,
 };
 use vox_testkit::wav_pcm16;
 
@@ -55,6 +56,20 @@ impl Fixture {
         let mut doc = Document::new();
         for name in names {
             doc = doc.with_track_added(TrackRole::CoverVocal, self.source, (*name).to_string());
+        }
+        self.session.reset_for_test(doc);
+    }
+
+    /// `reset` と同じく `count` 個のトラックを持つが、1 つ目はカラオケにする (テンポの起点と判定の反映に使う)。
+    fn reset_with_karaoke(&mut self, count: usize) {
+        let mut doc = Document::new();
+        for n in 1..=count {
+            let role = if n == 1 {
+                TrackRole::Karaoke
+            } else {
+                TrackRole::CoverVocal
+            };
+            doc = doc.with_track_added(role, self.source, format!("t{n}"));
         }
         self.session.reset_for_test(doc);
     }
@@ -403,14 +418,78 @@ pub(crate) fn command_strategy(tracks: u64) -> BoxedStrategy<Command> {
     .boxed()
 }
 
+/// テンポ・キー・判定の反映のコマンド。 H3 と、保存の往復の性質テスト (`project_tests` の S3) が使う。
+/// `source` は判定の反映のコマンドのソース (S3 は適用するときに差し替える)。
+pub(crate) fn tempo_command_strategy(tracks: u64, source: SourceHash) -> BoxedStrategy<Command> {
+    let id = (1..=tracks).prop_map(TrackId);
+    let at = (-1.0f64..=20.0).prop_map(Seconds);
+    let key = (0u8..=11, proptest::bool::ANY).prop_map(|(tonic, minor)| {
+        key_of(
+            tonic,
+            if minor {
+                KeyMode::Minor
+            } else {
+                KeyMode::Major
+            },
+        )
+    });
+    let sections = (20.0f64..=400.0, 0.0f64..=2.0, proptest::bool::ANY).prop_map(
+        |(bpm, bar_start, on_detected_beats)| {
+            let section = TempoSection {
+                start: None,
+                bpm,
+                bar_start: Seconds(bar_start),
+                on_detected_beats,
+            };
+            TempoSections::new(vec![section]).expect("区切りの条件を満たす")
+        },
+    );
+    let track_key = prop_oneof![
+        Just(TrackKey::SameAsSong),
+        proptest::option::of(key.clone()).prop_map(|key| TrackKey::Own(KeyChoice::from(key))),
+    ];
+    prop_oneof![
+        3 => (at.clone(), 10.0f64..=500.0, proptest::bool::ANY)
+            .prop_map(|(at, bpm, keep_beats)| Command::SetTempoBpm { at, bpm, keep_beats })
+            .boxed(),
+        1 => at.clone().prop_map(|at| Command::SetBarStart { at }).boxed(),
+        2 => at.clone().prop_map(|at| Command::AddTempoSection { at }).boxed(),
+        1 => at.prop_map(|at| Command::RemoveTempoSection { at }).boxed(),
+        1 => Just(Command::ResetTempo).boxed(),
+        1 => proptest::sample::select(TimeSignature::ALL.to_vec())
+            .prop_map(|time_signature| Command::SetTimeSignature { time_signature })
+            .boxed(),
+        1 => Just(Command::ResetKey).boxed(),
+        3 => (
+            id.clone(),
+            proptest::option::of(sections),
+            proptest::option::of([key.clone(), key.clone(), key]),
+        )
+            .prop_map(move |(track, tempo, key)| Command::ApplyKaraokeAnalysis {
+                track,
+                source,
+                tempo,
+                key,
+            })
+            .boxed(),
+        2 => (id, track_key)
+            .prop_map(|(track, key)| Command::SetTrackKey { track, key })
+            .boxed(),
+    ]
+    .boxed()
+}
+
 #[test]
 fn h3_undo_all_returns_to_the_first_version_and_redo_all_to_the_last() {
     let fixture = RefCell::new(Fixture::new("h3"));
-    let strategy = (1u64..=4).prop_flat_map(|tracks| {
-        (
-            Just(tracks),
-            proptest::collection::vec(command_strategy(tracks), 0..=50),
-        )
+    let source = fixture.borrow().source;
+    // トラックは 2 つ以上 (1 つ目はカラオケなので、1 つだと歌ってみたボーカルがない)
+    let strategy = (2u64..=4).prop_flat_map(move |tracks| {
+        let command = prop_oneof![
+            2 => command_strategy(tracks),
+            1 => tempo_command_strategy(tracks, source),
+        ];
+        (Just(tracks), proptest::collection::vec(command, 0..=50))
     });
     let mut runner = TestRunner::new(Config {
         // 失敗の記録のファイル (proptest-regressions) をリポジトリに作らない
@@ -420,7 +499,7 @@ fn h3_undo_all_returns_to_the_first_version_and_redo_all_to_the_last() {
 
     let result = runner.run(&strategy, |(tracks, commands)| {
         let mut fixture = fixture.borrow_mut();
-        fixture.reset(tracks as usize);
+        fixture.reset_with_karaoke(tracks as usize);
         let session = &mut fixture.session;
         let first = snapshot(session);
 
@@ -620,6 +699,26 @@ fn drag_shifts_notes_by_the_net_change_once() {
     assert!(session.undo());
     assert_eq!(track(session, T1).offset, FrameOffset(0));
     assert_eq!(first_note_start(session, T1), 4800);
+}
+
+#[test]
+fn a_karaoke_offset_drag_back_to_zero_leaves_no_hand_mark_and_no_version() {
+    let mut fixture = Fixture::new("karaokedragback");
+    // T1 はカラオケ、T2 と T3 は歌ってみたボーカル
+    fixture.reset_with_karaoke(3);
+    let session = &mut fixture.session;
+    let marks =
+        |session: &Session| [T1, T2, TrackId(3)].map(|id| track(session, id).offset_by_hand);
+
+    assert!(session.begin_transaction());
+    session.update_transaction_from_base(set_offset(T1, 1));
+    assert_eq!(marks(session), [false, true, true]);
+    session.update_transaction_from_base(set_offset(T1, 0));
+    assert!(!session.commit_transaction());
+
+    assert_eq!(track(session, T1).offset, FrameOffset(0));
+    assert_eq!(marks(session), [false, false, false]);
+    assert_eq!(session.history_len(), 0);
 }
 
 /// トラックの解析結果のフレーズの `Arc` の列。

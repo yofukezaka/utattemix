@@ -748,8 +748,10 @@ mod tests {
             })
             .collect();
         Document::from_parts(tracks, doc.next_track_id())
-            .with_key(doc.key())
-            .with_auto_pitch(doc.auto_pitch())
+            .with_song_key(*doc.song_key())
+            .with_tempo(doc.tempo().clone())
+            .with_analyzed_karaoke(doc.analyzed_karaoke())
+            .with_auto_pitch(doc.auto_pitch().cloned())
     }
 
     fn counts(doc: &Document, id: TrackId) -> (usize, usize) {

@@ -1951,8 +1951,8 @@ fn s8_the_schema_version_decides_between_open_newer_and_broken() {
     // (版の書き換え, 期待する結果)。 パスは `v<番号>.voxproj`
     type Case = (&'static str, fn(&str) -> String, bool, bool);
     let cases: [Case; 6] = [
-        ("7", |t| format!("{}\n", t.trim_end()), true, false),
-        ("8", |t| set_value(t, "schema_version", "8"), false, true),
+        ("8", |t| format!("{}\n", t.trim_end()), true, false),
+        ("9", |t| set_value(t, "schema_version", "9"), false, true),
         ("0", |t| set_value(t, "schema_version", "0"), false, false),
         (
             "1.5",
@@ -1968,7 +1968,7 @@ fn s8_the_schema_version_decides_between_open_newer_and_broken() {
         ),
         (
             "missing",
-            |t| t.replacen("  \"schema_version\": 7,\n", "", 1),
+            |t| t.replacen("  \"schema_version\": 8,\n", "", 1),
             false,
             false,
         ),
@@ -1997,7 +1997,7 @@ fn s8b_the_history_header_version_decides_between_newer_and_lost_history() {
     let mut newer = Fixture::new("p-s8b-a");
     let a = newer.write_a();
     let dir = make_project(newer.tmp.path(), "h", &[&a], &[]);
-    set_history_header_version(&dir, 8);
+    set_history_header_version(&dir, 9);
     assert_eq!(
         newer.open_outcome(&dir),
         Outcome::Error(newer_version_message(&dir))
@@ -2028,7 +2028,7 @@ fn s21_a_newer_project_leaves_the_document_and_shows_the_message() {
     let (mut fixture, _fs) = p0("p-s21");
     let a = fixture.tmp.path().join("a.wav");
     let dir = make_project(fixture.tmp.path(), "future", &[&a], &[]);
-    edit_project(&dir, |text| set_value(text, "schema_version", "8"));
+    edit_project(&dir, |text| set_value(text, "schema_version", "9"));
     let version = fixture.session().current_version_id();
     fixture.open_dir(&dir);
     assert_eq!(fixture.error_messages(), [newer_version_message(&dir)]);
@@ -2685,7 +2685,7 @@ fn s28b_the_track_settings_are_clamped_at_both_edges_without_the_lost_history_me
         edit_project_lenient(&dir, |text| set_value(text, key, value));
         // history.bin は、書き換えた後のトラックだけを持つ 1 つの版 (`tracks` のキーは書き換える前のまま) にする
         let track = format!(
-            "{{\"id\":1,\"role\":\"CoverVocal\",\"source\":{hash},\"name\":\"n\",\"volume_db\":{},\"pan\":{},\"fade_in\":{},\"fade_out\":{},\"mute\":false,\"solo\":false,\"visible\":true,\"offset\":{},\"analysis\":null}}",
+            "{{\"id\":1,\"role\":\"CoverVocal\",\"source\":{hash},\"name\":\"n\",\"volume_db\":{},\"pan\":{},\"fade_in\":{},\"fade_out\":{},\"mute\":false,\"solo\":false,\"visible\":true,\"offset\":{},\"offset_by_hand\":false,\"key\":null,\"analysis\":null}}",
             if key == "volume_db" { value } else { "0.0" },
             if key == "pan" { value } else { "0.0" },
             if key == "fade_in" { value } else { "0" },
@@ -2694,7 +2694,7 @@ fn s28b_the_track_settings_are_clamped_at_both_edges_without_the_lost_history_me
         );
         edit_history(&dir, |_| {
             format!(
-                "{{\"phrases\":{{}},\"tracks\":{{\"k\":{track}}},\"versions\":[{{\"next_track_id\":2,\"tracks\":[\"k\"],\"key\":null,\"auto_pitch\":null}}],\"current\":0}}"
+                "{{\"phrases\":{{}},\"tracks\":{{\"k\":{track}}},\"versions\":[{{\"next_track_id\":2,\"tracks\":[\"k\"],\"key\":{{\"detected\":null,\"manual\":null}},\"tempo\":{{\"origin\":{{\"track\":null,\"seconds\":0.0}},\"detected\":null,\"manual\":null,\"time_signature\":\"4/4\"}},\"analyzed_karaoke\":null,\"auto_pitch\":null}}],\"current\":0}}"
             )
         });
         assert_eq!(
@@ -2811,8 +2811,8 @@ fn s28c_broken_project_json_cannot_be_opened_and_broken_history_loses_only_the_h
             "(r) 未知のキー",
             project(|t| {
                 let t = t.replacen(
-                    "\"schema_version\": 7,",
-                    "\"schema_version\": 7,\n  \"extra\": 1,",
+                    "\"schema_version\": 8,",
+                    "\"schema_version\": 8,\n  \"extra\": 1,",
                     1,
                 );
                 let t = t.replacen(
@@ -2851,7 +2851,7 @@ fn s28c_j_broken_project_json_wins_over_a_newer_history_header() {
     let a = fixture.write_a();
     let dir = make_project(fixture.tmp.path(), "c", &[&a], &[]);
     edit_project(&dir, |text| set_value(text, "name", "\"\""));
-    set_history_header_version(&dir, 8);
+    set_history_header_version(&dir, 9);
     assert_eq!(
         fixture.open_outcome(&dir),
         Outcome::Error(cannot_open_message(&dir))

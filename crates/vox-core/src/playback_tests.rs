@@ -3233,7 +3233,8 @@ fn drag_offsets(
     let mut out = Vec::new();
     assert!(rig.session.begin_transaction());
     for samples in offsets {
-        rig.session.update_transaction(set_offset(track, *samples));
+        rig.session
+            .update_transaction_from_base(set_offset(track, *samples));
         out.extend(frames(rig, frames_per_update));
     }
     assert!(rig.session.commit_transaction());
@@ -3296,6 +3297,26 @@ fn r1_dragging_an_offset_from_the_base_builds_no_resampler() {
         frames(&mut rig, 3);
         assert_eq!(built(&rig), baseline, "{target:?} 確定");
     }
+}
+
+#[test]
+fn m10_returning_to_the_base_offset_in_a_drag_from_the_base_builds_no_resampler() {
+    let (mut rig, track) = drag_rig(CompareTarget::None);
+    let baseline = built(&rig);
+
+    assert!(rig.session.begin_transaction());
+    // 0 は始めたときの版の値で、仮の版は始めたときの版に戻る
+    for samples in [441, 0, 882] {
+        rig.session
+            .update_transaction_from_base(set_offset(track, samples));
+        for _ in 0..3 {
+            frame(&mut rig);
+            assert_eq!(built(&rig), baseline, "{samples}");
+        }
+    }
+    assert!(rig.session.commit_transaction());
+    frames(&mut rig, 3);
+    assert_eq!(built(&rig), baseline, "確定");
 }
 
 #[test]

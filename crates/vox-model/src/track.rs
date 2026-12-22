@@ -1,6 +1,6 @@
 //! トラックと、その役割。
 
-use crate::{FrameCount, FrameOffset, SourceHash, VocalAnalysis};
+use crate::{FrameCount, FrameOffset, SourceHash, TrackKey, VocalAnalysis};
 
 /// トラックの役割。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -47,6 +47,10 @@ pub struct Track {
     pub visible: bool,
     /// 開始位置補正 (ソースのサンプルレートでのサンプル数)。 正なら後ろへ、負なら前へずらす。
     pub offset: FrameOffset,
+    /// 開始位置を手で決めたか (手の印)。
+    pub offset_by_hand: bool,
+    /// このトラックのキー。
+    pub key: TrackKey,
     /// 歌ってみたボーカルの解析結果。 解析していないトラックと、歌ってみたボーカル以外のトラックは `None`。
     pub analysis: Option<VocalAnalysis>,
 }

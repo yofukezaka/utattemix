@@ -347,7 +347,7 @@ mod tests {
         }
         if record {
             document = document.with_auto_pitch(Some(AutoPitchRecord {
-                key: None,
+                keys: [(TrackId(1), None)].into(),
                 reanalyzed: false,
             }));
         }

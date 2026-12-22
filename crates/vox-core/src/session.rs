@@ -595,7 +595,8 @@ impl Session {
     ///
     /// スライダーのように、1 回のドラッグの間、同じ種類の絶対値のコマンドを何度も当てる操作に使う。 `update_transaction` は
     /// 仮の版に重ねるため、途中の値が補正の保留の印 (`Note::pitch_correction_held`) を外すと、あとで手で直した状態に戻っても
-    /// 印が戻らず、ドラッグの経路で結果が変わる。
+    /// 印が戻らず、ドラッグの経路で結果が変わる。 手の印 (`Track::offset_by_hand`) も同じで、`update_transaction` に
+    /// `SetOffset` を重ねると、開始位置を元の値に戻しても印が残る。
     ///
     /// コマンドが基の版を変えない (適用できない、または基の版と同じ値) ときは、仮の版を基の版に戻す
     /// (`revert_transaction_draft` と同じ)。 最中でないとき、AddTrack・RemoveTrack は何もしない。

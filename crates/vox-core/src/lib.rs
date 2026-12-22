@@ -88,6 +88,9 @@ mod settings_store;
 mod settings_store_tests;
 mod source_adapter;
 mod source_segments;
+mod tempo_edit;
+#[cfg(test)]
+mod tempo_edit_tests;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod test_estimator;
 #[cfg(test)]
@@ -128,6 +131,7 @@ pub use settings_store::{
     SettingsWriteKind, SettingsWriter, StoredSettings, read_settings, read_stored_settings,
     write_settings,
 };
+pub use tempo_edit::{TEMPO_BPM_MAX, TEMPO_BPM_MIN, tempo_origin_seconds};
 pub use vox_analysis::{AnalysisProgress, AnalyzedNote, F0Estimator, F0Frame, F0Track, Pyin};
 pub use vox_engine::{
     AudioOutput, DeviceInfo, EngineConfig, FakeOutput, OpenError, OpenFailure, OutputStream,
@@ -148,11 +152,13 @@ pub use vox_io::autosave_files::{AutosaveFs, LockHandle, RealAutosaveFs};
 pub use vox_io::project::{Migrations, SaveError, ensure_voxproj_suffix, has_voxproj_suffix};
 pub use vox_model::{
     AnalysisFrames, AnalysisHash, AutoPitchRecord, Cents, CurveOverride, CurveSpan, Document,
-    ExpressionTag, FrameClass, FrameCount, FrameOffset, KeyMode, Layered, MusicalKey, Note, NoteId,
-    OFFSET_LIMIT_SECONDS, OutputSpan, PAN_MAX, PAN_MIN, PanelVisibility, Phrase, PitchMarks,
-    PitchMarksHash, Seconds, Source, SourceFrame, SourceHash, SourceRange, TimingLayers, Track,
-    TrackFrame, TrackId, TrackRole, TrackTimebase, VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings,
-    VocalAnalysis, corrected_center, correction_target, track_name_from_file_name,
+    Estimated, ExpressionTag, FrameClass, FrameCount, FrameOffset, KeyChoice, KeyMode, Layered,
+    MusicalKey, Note, NoteId, OFFSET_LIMIT_SECONDS, OutputSpan, PAN_MAX, PAN_MIN, PanelVisibility,
+    Phrase, PitchMarks, PitchMarksHash, Seconds, SongKey, SongTempo, Source, SourceFrame,
+    SourceHash, SourceRange, TempoMap, TempoOrigin, TempoSection, TempoSections, TimeSignature,
+    TimingLayers, Track, TrackFrame, TrackId, TrackKey, TrackRole, TrackTimebase, VOLUME_DB_MAX,
+    VOLUME_DB_MIN, ViewSettings, VocalAnalysis, corrected_center, correction_target,
+    track_name_from_file_name,
 };
 
 // テストでは、確保・解放の検出 (assert_no_alloc) を有効にする。 コールバックの中の確保・解放を数える (RT8、RT11)。

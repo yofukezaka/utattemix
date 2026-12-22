@@ -5,15 +5,16 @@ use std::sync::Arc;
 
 use vox_analysis::AnalyzedNote;
 use vox_model::{
-    AnalysisHash, AutoPitchRecord, Cents, Document, FrameCount, FrameOffset, MusicalKey, Note,
-    NoteId, PAN_MAX, PAN_MIN, Phrase, SourceFrame, SourceHash, Track, TrackId, TrackRole,
-    TrackTimebase, VOLUME_DB_MAX, VOLUME_DB_MIN, VocalAnalysis,
+    AnalysisHash, Cents, Document, FrameCount, FrameOffset, MusicalKey, Note, NoteId, PAN_MAX,
+    PAN_MIN, Phrase, Seconds, SourceFrame, SourceHash, TempoSections, TimeSignature, Track,
+    TrackId, TrackKey, TrackRole, TrackTimebase, VOLUME_DB_MAX, VOLUME_DB_MIN, VocalAnalysis,
 };
 
 use crate::analysis_result::merge_analysis;
 use crate::note_edit;
 use crate::pitch_correction;
 use crate::registry::SourceRegistry;
+use crate::tempo_edit;
 
 /// 音符の倍率の種類。 `Modulation` は揺れ (`modulation_scale`)、`Drift` はふらつき (`drift_scale`)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,7 +77,8 @@ pub enum Command {
         track: TrackId,
         visible: bool,
     },
-    /// 開始位置補正 (トラックのソースのサンプルレートでのサンプル数)。
+    /// 開始位置補正 (トラックのソースのサンプルレートでのサンプル数)。 値が変わるときは、手の印を付ける
+    /// (歌ってみたボーカルはそのトラック、使うカラオケはすべての歌ってみたボーカル)。
     SetOffset {
         track: TrackId,
         samples: FrameOffset,
@@ -85,7 +87,8 @@ pub enum Command {
     /// (今のトラックのソースと違えば拒む)。 `frames` はセッションに加えた解析のフレームの値のハッシュ。
     /// 音符は、今の解析結果の手で直した値を持つフレーズを残して合わせる (解析し直す)。
     /// 残すフレーズでも、描いたカーブを持たない音符の補正の値 (`center.auto`) は消す。 補正の値が 1 つでも消えたら、
-    /// 補正の記録の `reanalyzed` を真にする (記録がなければ今のキーで作る)。
+    /// 補正の記録の `reanalyzed` を真にする。 記録にこのトラックがなければ今の曲のキーで足し (記録がなければ、このトラックだけの
+    /// 記録を作る)、ほかのトラックのキーは変えない。
     ApplyAnalysis {
         track: TrackId,
         source: SourceHash,
@@ -158,7 +161,8 @@ pub enum Command {
     /// ドキュメントのキーと `amount` で求めた値にする。 手で直した音符 (`Note::is_hand_edited`) は、補正の保留の印
     /// (`Note::pitch_correction_held`) か `center.manual` で画面と音を保つ。 `center.manual` も印も持たず `center.auto` を持つ
     /// 手で直した音符 (前の補正の後に手を入れた音符) は、書き換える直前の有効な中心音高を `center.manual` に固定してから書く。
-    /// 補正の記録を {今のキー、`reanalyzed` = 偽} にする。 `amount` は 0.0 以上 1.0 以下に寄せ、有限でなければ何も変えない。
+    /// 補正の記録を、対象のトラック (解析結果を持つ歌ってみたボーカル) のそれぞれに今の曲のキーを持たせ、`reanalyzed` を偽にした
+    /// ものに置き換える。 `amount` は 0.0 以上 1.0 以下に寄せ、有限でなければ何も変えない。
     /// 解析結果を持ち 1 つ以上の音符を持つ歌ってみたボーカルのトラックがなければ、何も変えない。
     ApplyPitchCorrection {
         amount: f64,
@@ -168,7 +172,8 @@ pub enum Command {
     ClearPitchCorrection,
     /// トラック `track` の `notes` の `center.auto` を、ドキュメントのキーと `amount` で求めた値にする (印と `center.manual` の決め方は
     /// `ApplyPitchCorrection` と同じ)。
-    /// 補正の記録が `None` なら {今のキー、偽} にし、あれば変えない。 `amount` は 0.0 以上 1.0 以下に寄せ、有限でなければ何も変えない。
+    /// 補正の記録に `track` がなければ今の曲のキーで足し、あるトラックのキーと `reanalyzed` は変えない (記録が `None` なら、
+    /// `track` だけを持ち `reanalyzed` が偽の記録を作る)。 `amount` は 0.0 以上 1.0 以下に寄せ、有限でなければ何も変えない。
     /// `notes` が空、ドキュメントにない音符を含む、トラックが歌ってみたボーカルでないか解析結果がないときは、何も変えない。
     ApplyPitchCorrectionToNotes {
         track: TrackId,
@@ -182,11 +187,56 @@ pub enum Command {
         track: TrackId,
         notes: BTreeSet<NoteId>,
     },
+    /// 出力時刻 `at` を含む区切りの BPM を `bpm` にする (テンポがなければ、小節の頭が起点にある区切りを 1 つ作る)。
+    /// `keep_beats` が偽なら BPM の入力で、`bpm` を入力できる範囲の端に収め、値が変わる区切りは「判定のまま」の印を消す。
+    /// 真なら半分・2 倍で、印を残し、テンポがないときと範囲の外のときは何も変えない。
+    /// テンポの操作は、有効な区切りの列を写して変え、手の値に書く。 `at`・`bpm` が有限でなければ何も変えない。
+    SetTempoBpm {
+        at: Seconds,
+        bpm: f64,
+        keep_beats: bool,
+    },
+    /// 出力時刻 `at` を含む区切りの小節の頭を `at` にする。 「判定のまま」の区切りでは、8 分音符の位置に吸い付く。
+    SetBarStart {
+        at: Seconds,
+    },
+    /// 出力時刻 `at` から始まる区切りを、`at` を含む区切りと同じ BPM と印で足す (始まりと小節の頭は同じ時刻)。
+    /// 吸い付きは `SetBarStart` と同じ。 その時刻で既に区切りが始まっていれば何も変えない。
+    AddTempoSection {
+        at: Seconds,
+    },
+    /// 出力時刻 `at` を含む区切りを消し、前の区切りを延ばす。 最初の区切りは消せない。
+    RemoveTempoSection {
+        at: Seconds,
+    },
+    /// テンポの手の値を消し、判定値に戻す。 拍子は変えない。 判定値か手の値がなければ何も変えない。
+    ResetTempo,
+    /// 曲全体の拍子。 区切りは変えない。
+    SetTimeSignature {
+        time_signature: TimeSignature,
+    },
+    /// 曲のキーの手の値を消し、判定値に戻す。 判定値か手の値がなければ何も変えない。
+    ResetKey,
+    /// カラオケの判定の結果を判定値に反映する。 `track` は使うカラオケで、`source` はジョブを始めたときのソース
+    /// (違えば拒む)。 `tempo`・`key` は判定できなければ `None` で、同じカラオケの判定し直しなら前の値を残し、
+    /// 判定に使ったカラオケが替わるなら消す。 替わるときは、手の値の区切りの「判定のまま」の印も消す。
+    ApplyKaraokeAnalysis {
+        track: TrackId,
+        source: SourceHash,
+        tempo: Option<TempoSections>,
+        key: Option<[MusicalKey; 3]>,
+    },
+    /// 歌ってみたボーカルのトラックのキーを `key` にする。
+    SetTrackKey {
+        track: TrackId,
+        key: TrackKey,
+    },
 }
 
 impl Command {
     /// 設定を変えるコマンドの対象のトラック。 トラックの追加と削除、解析の反映、音符の中心音高を元に戻す、
-    /// 音符の分割・結合・無音化、描いたカーブを消す、キーの変更、お手本なしのピッチ補正の 4 つのコマンドは
+    /// 音符の分割・結合・無音化、描いたカーブを消す、キーの変更、お手本なしのピッチ補正の 4 つのコマンド、
+    /// テンポの 5 つのコマンド、拍子の選択、キーを判定値に戻す、判定の反映、トラックのキーの変更は
     /// `None` (トランザクションが受けない)。
     pub(crate) fn setting_target(&self) -> Option<TrackId> {
         match self {
@@ -202,7 +252,16 @@ impl Command {
             | Command::ApplyPitchCorrection { .. }
             | Command::ClearPitchCorrection
             | Command::ApplyPitchCorrectionToNotes { .. }
-            | Command::ClearPitchCorrectionOfNotes { .. } => None,
+            | Command::ClearPitchCorrectionOfNotes { .. }
+            | Command::SetTempoBpm { .. }
+            | Command::SetBarStart { .. }
+            | Command::AddTempoSection { .. }
+            | Command::RemoveTempoSection { .. }
+            | Command::ResetTempo
+            | Command::SetTimeSignature { .. }
+            | Command::ResetKey
+            | Command::ApplyKaraokeAnalysis { .. }
+            | Command::SetTrackKey { .. } => None,
             Command::SetName { track, .. }
             | Command::SetVolume { track, .. }
             | Command::SetPan { track, .. }
@@ -228,7 +287,9 @@ impl Command {
                 }
                 Some(doc.with_track_added(*role, *source, name.clone()))
             }
-            Command::RemoveTrack { track } => doc.with_track_removed(*track),
+            Command::RemoveTrack { track } => doc.with_track_removed(*track, |target| {
+                tempo_edit::track_offset_seconds(target, registry)
+            }),
             Command::SetName { track, name } => {
                 if name.is_empty() {
                     return None;
@@ -262,12 +323,7 @@ impl Command {
             Command::SetMute { track, on } => change(doc, *track, |t| t.mute = *on),
             Command::SetSolo { track, on } => change(doc, *track, |t| t.solo = *on),
             Command::SetVisible { track, visible } => change(doc, *track, |t| t.visible = *visible),
-            Command::SetOffset { track, samples } => {
-                let limit = offset_limit(doc, registry, *track)?;
-                let samples = (*samples).clamp(FrameOffset(-limit.0), limit);
-                // 音符の時刻は開始位置補正を足す前の時刻なので、音符 (解析結果) は触らない
-                change(doc, *track, |t| t.offset = samples)
-            }
+            Command::SetOffset { track, samples } => set_offset(doc, registry, *track, *samples),
             Command::ApplyAnalysis {
                 track,
                 source,
@@ -286,17 +342,9 @@ impl Command {
                 if merged.cleared_auto == 0 {
                     return Some(replaced);
                 }
-                // 補正の値が消えたので、記録に再解析の印を付ける (記録がなければ今のキーで作る)
-                let record = match replaced.auto_pitch() {
-                    Some(record) => AutoPitchRecord {
-                        reanalyzed: true,
-                        ..record
-                    },
-                    None => AutoPitchRecord {
-                        key: replaced.key(),
-                        reanalyzed: true,
-                    },
-                };
+                // 補正の値が消えたので、記録に再解析の印を付ける (このトラックの記録がなければ今のキーで足す)
+                let mut record = pitch_correction::record_including(&replaced, *track);
+                record.reanalyzed = true;
                 Some(replaced.with_auto_pitch(Some(record)))
             }
             Command::SetNoteCenters { track, centers } => set_note_centers(doc, *track, centers),
@@ -381,6 +429,34 @@ impl Command {
             } => pitch_correction::apply_to_notes(doc, *track, notes, *amount),
             Command::ClearPitchCorrectionOfNotes { track, notes } => {
                 pitch_correction::clear_notes(doc, *track, notes)
+            }
+            Command::SetTempoBpm {
+                at,
+                bpm,
+                keep_beats,
+            } => tempo_edit::set_tempo_bpm(doc, registry, *at, *bpm, *keep_beats),
+            Command::SetBarStart { at } => tempo_edit::set_bar_start(doc, registry, *at),
+            Command::AddTempoSection { at } => tempo_edit::add_tempo_section(doc, registry, *at),
+            Command::RemoveTempoSection { at } => {
+                tempo_edit::remove_tempo_section(doc, registry, *at)
+            }
+            Command::ResetTempo => tempo_edit::reset_tempo(doc),
+            Command::SetTimeSignature { time_signature } => {
+                tempo_edit::set_time_signature(doc, *time_signature)
+            }
+            Command::ResetKey => tempo_edit::reset_key(doc),
+            Command::ApplyKaraokeAnalysis {
+                track,
+                source,
+                tempo,
+                key,
+            } => tempo_edit::apply_karaoke_analysis(doc, *track, *source, tempo.as_ref(), *key),
+            Command::SetTrackKey { track, key } => {
+                let target = doc.tracks().iter().find(|t| t.id == *track)?;
+                if target.role != TrackRole::CoverVocal {
+                    return None;
+                }
+                change(doc, *track, |t| t.key = *key)
             }
         }
     }
@@ -633,6 +709,40 @@ fn change(doc: &Document, id: TrackId, edit: impl FnOnce(&mut Track)) -> Option<
     doc.with_track_replaced(new)
 }
 
+/// 開始位置補正を手で変える。 範囲に収めた後の値が今と同じなら何も変えない (`None`)。
+/// 値が変わるときは、歌ってみたボーカルならそのトラックに、使うカラオケならすべての歌ってみたボーカルに手の印を付ける
+/// (ボーカルとの位置の関係を手で決めたことになる)。
+fn set_offset(
+    doc: &Document,
+    registry: &SourceRegistry,
+    id: TrackId,
+    samples: FrameOffset,
+) -> Option<Document> {
+    let limit = offset_limit(doc, registry, id)?;
+    let samples = samples.clamp(FrameOffset(-limit.0), limit);
+    let target = doc.tracks().iter().find(|track| track.id == id)?;
+    if target.offset == samples {
+        return None;
+    }
+    // 音符の時刻は開始位置補正を足す前の時刻なので、音符 (解析結果) は触らない
+    let mut next = change(doc, id, |t| {
+        t.offset = samples;
+        t.offset_by_hand |= t.role == TrackRole::CoverVocal;
+    })?;
+    if doc.used_karaoke().is_some_and(|karaoke| karaoke.id == id) {
+        let unmarked: Vec<TrackId> = next
+            .tracks()
+            .iter()
+            .filter(|track| track.role == TrackRole::CoverVocal && !track.offset_by_hand)
+            .map(|track| track.id)
+            .collect();
+        for vocal in unmarked {
+            next = change(&next, vocal, |t| t.offset_by_hand = true)?;
+        }
+    }
+    Some(next)
+}
+
 /// トラックのソースのフレーム数。 トラックがない、またはソースが登録簿になければ `None`。
 fn track_frames(doc: &Document, registry: &SourceRegistry, id: TrackId) -> Option<FrameCount> {
     let track = doc.tracks().iter().find(|track| track.id == id)?;
@@ -655,7 +765,7 @@ fn clamp_fade(samples: i64, frames: FrameCount) -> FrameCount {
 mod tests {
     use super::*;
     use crate::test_support::{TestRegistry, example_analysis, key_of, registry_with};
-    use crate::{AutoPitchRecord, KeyMode};
+    use crate::{AutoPitchRecord, KeyMode, Seconds, TempoOrigin};
 
     fn hash(byte: u8) -> SourceHash {
         SourceHash([byte; 32])
@@ -766,6 +876,23 @@ mod tests {
         let new = applied(&Command::RemoveTrack { track: T1 }, &doc, &reg);
         assert!(new.tracks().is_empty());
         assert_eq!(doc.tracks().len(), 1);
+    }
+
+    #[test]
+    fn m4_removing_the_origin_karaoke_fixes_the_origin_at_its_offset_seconds() {
+        let reg = registry_with("removeorigin", &[(1, 44100, 10)]);
+        let doc = Document::new().with_track_added(TrackRole::Karaoke, hash(1), "k".to_string());
+        let moved = applied(
+            &Command::SetOffset {
+                track: T1,
+                samples: FrameOffset(22050),
+            },
+            &doc,
+            &reg,
+        );
+        let new = applied(&Command::RemoveTrack { track: T1 }, &moved, &reg);
+        // 22050 フレーム / 44100 Hz
+        assert_eq!(new.tempo().origin, TempoOrigin::Fixed(Seconds(0.5)));
     }
 
     #[test]
@@ -889,6 +1016,169 @@ mod tests {
         ] {
             assert_eq!(command.apply_to(&doc, &reg.registry), None, "{command:?}");
         }
+    }
+
+    // ---- SetOffset と手の印 (f124 M9) ----
+
+    /// 識別子の順に、歌ってみたボーカル、カラオケ (使うカラオケ)、歌ってみたボーカル、2 つ目のカラオケ、
+    /// オリジナル楽曲、オリジナルボーカル。
+    const MARK_ROLES: [TrackRole; 6] = [
+        TrackRole::CoverVocal,
+        TrackRole::Karaoke,
+        TrackRole::CoverVocal,
+        TrackRole::Karaoke,
+        TrackRole::OriginalMix,
+        TrackRole::OriginalVocal,
+    ];
+    const VOCAL: TrackId = TrackId(1);
+    const USED_KARAOKE: TrackId = TrackId(2);
+    const OTHER_VOCAL: TrackId = TrackId(3);
+
+    /// `MARK_ROLES` のトラックを持つドキュメント (ソースはすべて `source`)。
+    fn mark_document(source: SourceHash) -> Document {
+        MARK_ROLES.iter().fold(Document::new(), |doc, role| {
+            doc.with_track_added(*role, source, "t".to_string())
+        })
+    }
+
+    /// `mark_document` を持つ、履歴が空のセッション。 ソースは 48000 Hz。
+    /// 戻り値は、分けて受けたときにセッション (メモリマップを持つ) が一時フォルダより先に解放される順。
+    fn mark_session(label: &str) -> (crate::test_support::TempDir, crate::Session) {
+        let tmp = crate::test_support::TempDir::new(label);
+        let path = tmp.write(
+            "source.wav",
+            &vox_testkit::wav_pcm16(1, 48000, &[0i16; 1000]),
+        );
+        let mut session = crate::Session::new(crate::test_support::config(tmp.cache_dir()));
+        crate::test_support::load_and_wait(&mut session, TrackRole::CoverVocal, &path);
+        let source = session.document().tracks()[0].source;
+        session.reset_for_test(mark_document(source));
+        (tmp, session)
+    }
+
+    fn offset_of(track: TrackId, samples: i64) -> Command {
+        Command::SetOffset {
+            track,
+            samples: FrameOffset(samples),
+        }
+    }
+
+    /// トラックの順の、手の印。
+    fn marks(doc: &Document) -> Vec<bool> {
+        doc.tracks().iter().map(|t| t.offset_by_hand).collect()
+    }
+
+    /// トラックの順の、開始位置補正。
+    fn offsets(doc: &Document) -> Vec<i64> {
+        doc.tracks().iter().map(|t| t.offset.0).collect()
+    }
+
+    #[test]
+    fn m9_a_vocal_offset_change_marks_only_that_vocal_and_one_undo_takes_both_back() {
+        let (_tmp, mut session) = mark_session("m9-vocal");
+        // 同じ値 (0) は何も変えない
+        assert!(!session.apply(offset_of(VOCAL, 0)));
+        assert_eq!(marks(session.document()), [false; 6]);
+        assert_eq!(session.history_len(), 0);
+
+        assert!(session.apply(offset_of(VOCAL, 1)));
+        assert_eq!(offsets(session.document()), [1, 0, 0, 0, 0, 0]);
+        assert_eq!(
+            marks(session.document()),
+            [true, false, false, false, false, false]
+        );
+        assert_eq!(session.history_len(), 1);
+
+        assert!(session.undo());
+        assert_eq!(offsets(session.document()), [0; 6]);
+        assert_eq!(marks(session.document()), [false; 6]);
+        assert_eq!(session.history_len(), 0);
+    }
+
+    #[test]
+    fn m9_the_used_karaoke_offset_change_marks_every_cover_vocal_in_one_history() {
+        let (_tmp, mut session) = mark_session("m9-karaoke");
+        assert!(session.apply(offset_of(USED_KARAOKE, 1)));
+        assert_eq!(offsets(session.document()), [0, 1, 0, 0, 0, 0]);
+        assert_eq!(
+            marks(session.document()),
+            [true, false, true, false, false, false]
+        );
+        assert_eq!(session.history_len(), 1);
+
+        assert!(session.undo());
+        assert_eq!(offsets(session.document()), [0; 6]);
+        assert_eq!(marks(session.document()), [false; 6]);
+        assert_eq!(session.history_len(), 0);
+    }
+
+    #[test]
+    fn m9_the_used_karaoke_offset_changes_when_some_or_all_vocals_are_already_marked() {
+        let (_tmp, mut session) = mark_session("m9-marked");
+        assert!(session.apply(offset_of(VOCAL, 1)));
+        assert!(session.apply(offset_of(USED_KARAOKE, 1)));
+        assert_eq!(offsets(session.document()), [1, 1, 0, 0, 0, 0]);
+        assert_eq!(
+            marks(session.document()),
+            [true, false, true, false, false, false]
+        );
+
+        assert!(session.apply(offset_of(USED_KARAOKE, 2)));
+        assert_eq!(offsets(session.document()), [1, 2, 0, 0, 0, 0]);
+        assert_eq!(
+            marks(session.document()),
+            [true, false, true, false, false, false]
+        );
+        assert_eq!(session.history_len(), 3);
+    }
+
+    #[test]
+    fn m9_the_other_karaoke_and_the_original_tracks_mark_nothing() {
+        let reg = registry_with("m9-others", &[(1, 48000, 10)]);
+        let doc = mark_document(hash(1));
+        for track in [TrackId(4), TrackId(5), TrackId(6)] {
+            let new = applied(&offset_of(track, 1), &doc, &reg);
+            assert_eq!(marks(&new), [false; 6], "{track:?}");
+        }
+    }
+
+    #[test]
+    fn m9_a_mark_stays_when_the_offset_returns_to_zero() {
+        let reg = registry_with("m9-stays", &[(1, 48000, 10)]);
+        let doc = mark_document(hash(1));
+        let moved = applied(&offset_of(OTHER_VOCAL, 1), &doc, &reg);
+        let back = applied(&offset_of(OTHER_VOCAL, 0), &moved, &reg);
+        assert_eq!(offsets(&back), [0; 6]);
+        assert_eq!(marks(&back), [false, false, true, false, false, false]);
+    }
+
+    #[test]
+    fn m9_an_offset_held_at_the_end_of_the_range_marks_nothing() {
+        let reg = registry_with("m9-limit", &[(1, 48000, 10)]);
+        // 印のないまま、`track` の開始位置補正だけを `samples` にしたドキュメント
+        let unmarked_at = |track: TrackId, samples: i64| {
+            let doc = mark_document(hash(1));
+            let mut moved = (**doc.tracks().iter().find(|t| t.id == track).unwrap()).clone();
+            moved.offset = FrameOffset(samples);
+            doc.with_track_replaced(moved).unwrap()
+        };
+        // 48000 Hz の上限は 3600 秒 = 172800000 サンプル
+        for (track, end, beyond) in [
+            (VOCAL, 172_800_000, 172_800_001),
+            (VOCAL, -172_800_000, -172_800_001),
+            (USED_KARAOKE, 172_800_000, 172_800_001),
+        ] {
+            assert_eq!(
+                offset_of(track, beyond).apply_to(&unmarked_at(track, end), &reg.registry),
+                None,
+                "{track:?} {beyond}"
+            );
+        }
+        // 端の 1 つ手前からは値が変わるので、印が付く
+        let near = unmarked_at(VOCAL, 172_799_999);
+        let at_end = applied(&offset_of(VOCAL, 172_800_001), &near, &reg);
+        assert_eq!(offsets(&at_end)[0], 172_800_000);
+        assert!(marks(&at_end)[0]);
     }
 
     // ---- 拒む値 (H11、H13) ----
@@ -1140,6 +1430,7 @@ mod tests {
                 },
                 Track {
                     offset: FrameOffset(441),
+                    offset_by_hand: true,
                     ..base.clone()
                 },
             ),
@@ -1276,7 +1567,7 @@ mod tests {
     }
 
     #[test]
-    fn set_offset_changes_only_the_offset_and_keeps_the_notes_and_the_phrase_arcs() {
+    fn set_offset_changes_the_offset_and_the_hand_mark_and_keeps_the_notes_and_the_phrase_arcs() {
         let (reg, doc) = vocal_setup("shift");
         let before = track_phrases(&doc);
         for (samples, expected_offset) in [(1000, 1000), (-500, -500)] {
@@ -1306,7 +1597,7 @@ mod tests {
     }
 
     #[test]
-    fn set_offset_of_a_track_without_analysis_changes_only_the_offset() {
+    fn set_offset_of_a_track_without_analysis_changes_the_offset_and_the_hand_mark() {
         let (reg, doc) = setup("shiftplain", 48000, 48000);
         let new = applied(&set_offset(-500), &doc, &reg);
         assert_eq!(only_track(&new).offset, FrameOffset(-500));
@@ -1383,7 +1674,7 @@ mod tests {
         let with_record = doc.with_track_analysis(T1, Some(analysis));
         assert!(with_record.is_some());
         let doc = with_record.unwrap().with_auto_pitch(Some(AutoPitchRecord {
-            key: Some(key_of(0, KeyMode::Major)),
+            keys: [(T1, Some(key_of(0, KeyMode::Major)))].into(),
             reanalyzed: false,
         }));
         let with_offset = applied(&set_offset(1000), &doc, &reg);
@@ -1391,11 +1682,11 @@ mod tests {
         let recorded_at_zero = applied(&command, &doc, &reg);
         let recorded_at_1000 = applied(&command, &with_offset, &reg);
         let expected = Some(AutoPitchRecord {
-            key: Some(key_of(0, KeyMode::Major)),
+            keys: [(T1, Some(key_of(0, KeyMode::Major)))].into(),
             reanalyzed: true,
         });
-        assert_eq!(recorded_at_zero.auto_pitch(), expected);
-        assert_eq!(recorded_at_1000.auto_pitch(), expected);
+        assert_eq!(recorded_at_zero.auto_pitch(), expected.as_ref());
+        assert_eq!(recorded_at_1000.auto_pitch(), expected.as_ref());
     }
 
     #[test]
@@ -3677,10 +3968,10 @@ mod tests {
     fn set_key_changes_only_the_key() {
         let (reg, doc) = sm_setup("setkey", sm_standard());
         let record = AutoPitchRecord {
-            key: Some(key_of(0, KeyMode::Major)),
+            keys: [(T1, Some(key_of(0, KeyMode::Major)))].into(),
             reanalyzed: true,
         };
-        let doc = doc.with_auto_pitch(Some(record));
+        let doc = doc.with_auto_pitch(Some(record.clone()));
         assert_eq!(doc.key(), None);
 
         let new = applied(
@@ -3692,7 +3983,7 @@ mod tests {
         );
 
         assert_eq!(new.key(), Some(a_minor()));
-        assert_eq!(new.auto_pitch(), Some(record));
+        assert_eq!(new.auto_pitch(), Some(&record));
         assert_eq!(doc.key(), None);
         assert_eq!(new.tracks().len(), 2);
         for (old_track, new_track) in doc.tracks().iter().zip(new.tracks()) {

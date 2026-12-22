@@ -92,7 +92,8 @@ pub fn notices(doc: &Document) -> Vec<&'static str> {
         return Vec::new();
     };
     let mut found = Vec::new();
-    if record.key != doc.key() {
+    // 比べる今のキーは曲のキー (トラックのキーは使わない)
+    if record.keys.values().any(|&key| key != doc.key()) {
         found.push(KEY_CHANGED_NOTICE);
     }
     if record.reanalyzed {
@@ -114,7 +115,7 @@ pub fn can_clear(counts: PitchCorrectionCounts, doc: &Document) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vox_core::{AutoPitchRecord, KeyMode, MusicalKey};
+    use vox_core::{AutoPitchRecord, KeyMode, MusicalKey, TrackId};
 
     fn key(tonic: u8, mode: KeyMode) -> Option<MusicalKey> {
         MusicalKey::new(tonic, mode)
@@ -195,7 +196,12 @@ mod tests {
     fn notices_follow_the_record() {
         let c = key(0, KeyMode::Major);
         let d = key(2, KeyMode::Major);
-        let record = |key, reanalyzed| Some(AutoPitchRecord { key, reanalyzed });
+        let record = |key, reanalyzed| {
+            Some(AutoPitchRecord {
+                keys: [(TrackId(1), key)].into(),
+                reanalyzed,
+            })
+        };
         let cases: [(Option<AutoPitchRecord>, Option<MusicalKey>, Vec<&str>); 8] = [
             (None, None, vec![]),
             (None, d, vec![]),
@@ -220,6 +226,35 @@ mod tests {
     }
 
     #[test]
+    fn the_key_notice_is_shown_when_any_record_differs_from_the_key() {
+        let c = key(0, KeyMode::Major);
+        let d = key(2, KeyMode::Major);
+        let record = |keys: &[(u64, Option<MusicalKey>)]| {
+            Some(AutoPitchRecord {
+                keys: keys.iter().map(|&(id, key)| (TrackId(id), key)).collect(),
+                reanalyzed: false,
+            })
+        };
+        // 2 つ目だけが違う
+        assert_eq!(
+            notices(&document(c, record(&[(1, c), (2, d)]))),
+            vec![KEY_CHANGED_NOTICE]
+        );
+        // 1 つ目だけが違う
+        assert_eq!(
+            notices(&document(c, record(&[(1, d), (2, c)]))),
+            vec![KEY_CHANGED_NOTICE]
+        );
+        // すべて同じ
+        assert_eq!(
+            notices(&document(c, record(&[(1, c), (2, c)]))),
+            Vec::<&str>::new()
+        );
+        // 記録のキーがなければ、知らせはない
+        assert_eq!(notices(&document(c, record(&[]))), Vec::<&str>::new());
+    }
+
+    #[test]
     fn apply_and_clear_conditions() {
         // 全体の補正: 音符が 0 個のとき偽、1 個以上のとき真
         assert!(!can_apply(counts(0, 0, 0)));
@@ -227,7 +262,7 @@ mod tests {
         assert!(can_apply(counts(1, 1, 0)));
         // 全体の取り消し: 消せる値が 0 で記録なしは偽、1 で記録なしは真、0 で記録ありは真
         let record = Some(AutoPitchRecord {
-            key: None,
+            keys: Default::default(),
             reanalyzed: false,
         });
         assert!(!can_clear(counts(3, 0, 0), &document(None, None)));
