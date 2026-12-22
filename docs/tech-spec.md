@@ -453,7 +453,7 @@ struct TimingLayers {
   | 再生位置 < 範囲の終わり | min(範囲の終わり, `project_end`) | 範囲の始め |
   | 再生位置 ≥ 範囲の終わり | `project_end` | 範囲の始め |
 
-  - 範囲の終わりは `project_end` で切って比べる。 有効なループ範囲（`Transport::effective_loop_range`。非公開）は、ループ再生がオンで、範囲選択の再生中でなく、範囲の始めが終わりより前で、始めが `project_end` より前のもの。 範囲を変えたり消したりしても、毎回この表を今の再生位置で決め直すので、状態を持ち回らない。
+  - 範囲の終わりは `project_end` で切って比べる。 有効なループ範囲（`Transport::effective_loop_range`。非公開）は、ループ再生がオンで、始めが `project_end` より前のもの（範囲選択の再生中は `None` を返すが、表の 1 行目が先に決まるので結果は同じ。範囲の始めが終わりより前なのは、`set_loop_range` が受け付けない範囲の守り）。 範囲を変えたり消したりしても、毎回この表を今の再生位置で決め直すので、状態を持ち回らない。
   - `Transport::wrap_limit(project_end)` は、折り返した後の終わりの位置を返す（範囲選択の再生中は選択範囲の終わり、有効なループ範囲があればその終わり、なければ `project_end`）。
   - ループ再生がオフのときの停止（`position_after_stop`）は今のままで、範囲の終わりでは止まらない。
 - **先に用意する音**（vox-engine の `engine.rs` と `prefetch.rs`）：先読みのきっかけ（`PrefetchTrigger`）に、折り返した後の終わりの位置 `wrap_limit` を加えた。 先読みの範囲（`output_ranges`）は、1 つ目を `limit`、折り返した後の 2 つ目を `wrap_limit` で切る（折り返した後は、範囲の終わりが終わりの位置になるため）。 エンジンは、再生中に `SetLoopRange`・`SetLoop`・`ClearPlayRange` を受けたら、今の位置を `prefetch_request` に置き、次のコールバックで、新しい `limit`・`wrap_to`・`wrap_limit` のきっかけを出し直す。
