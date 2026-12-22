@@ -4,4 +4,5 @@
 
 pub mod measure_analysis;
 pub mod measure_downshift;
+mod safe_output;
 pub mod shift_vocal;
