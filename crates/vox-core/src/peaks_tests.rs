@@ -1,6 +1,7 @@
 //! 波形ピークの多段ピラミッドと、段の選択・表示範囲の計算のテスト (feature doc の W1〜W8)。
 
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use vox_io::{Flow, LoadObserver, Stage};
 use vox_model::{FrameCount, Seconds};
@@ -691,7 +692,7 @@ fn reference_select_zoomed_source(
 #[test]
 fn d2_selection_matches_the_previous_implementation_for_every_input() {
     let mut checked = 0_usize;
-    let mut skipped = 0_usize;
+    let mut compared_with_literal = 0_usize;
     for sample_rate in [44100_u32, 48000, 1] {
         let mut zoom_factors = vec![
             0.0,
@@ -718,32 +719,147 @@ fn d2_selection_matches_the_previous_implementation_for_every_input() {
             zoom_factors.extend([exact.next_down(), exact, exact.next_up()]);
         }
         for pixels_per_second in zoom_factors {
-            for max_level in [0_u32, 7, 8, 9, 12, u32::MAX] {
-                // 拡大率が正の有限値で s が無限大 (MIN_POSITIVE) かつ max_level が u32::MAX の 2 組は、
-                // 今の実装も段を数えるループが繰り返し続けて整数があふれ、panic する (f098 は panic の
-                // 条件を変えない)。 この 2 組だけ比べない
-                if max_level == u32::MAX
+            for max_level in [0_u32, 7, 8, 9, 12, 1023, 1024, u32::MAX] {
+                // 拡大率が正の有限値で s が無限大 (MIN_POSITIVE) かつ max_level が 1024 以上の組は、
+                // 比べる相手が段 1023 を超えて数え続ける (max_level が大きいと panic する) ため、
+                // literal と比べる。 sample_rate が 1 のときは拡大率が f64::MIN_POSITIVE でも
+                // s が有限なので、この組に入らない
+                if max_level >= 1024
                     && pixels_per_second.is_finite()
                     && pixels_per_second > 0.0
                     && (f64::from(sample_rate) / pixels_per_second).is_infinite()
                 {
-                    skipped += 1;
-                    continue;
+                    assert_eq!(
+                        select_level(sample_rate, pixels_per_second, max_level),
+                        PeakSource::Level(1023),
+                        "select_level {sample_rate} {pixels_per_second} {max_level}"
+                    );
+                    assert_eq!(
+                        select_zoomed_source(sample_rate, pixels_per_second, max_level),
+                        PeakSource::Level(1023),
+                        "select_zoomed_source {sample_rate} {pixels_per_second} {max_level}"
+                    );
+                    compared_with_literal += 1;
+                } else {
+                    assert_eq!(
+                        select_level(sample_rate, pixels_per_second, max_level),
+                        reference_select_level(sample_rate, pixels_per_second, max_level),
+                        "select_level {sample_rate} {pixels_per_second} {max_level}"
+                    );
+                    assert_eq!(
+                        select_zoomed_source(sample_rate, pixels_per_second, max_level),
+                        reference_select_zoomed_source(sample_rate, pixels_per_second, max_level),
+                        "select_zoomed_source {sample_rate} {pixels_per_second} {max_level}"
+                    );
                 }
-                assert_eq!(
-                    select_level(sample_rate, pixels_per_second, max_level),
-                    reference_select_level(sample_rate, pixels_per_second, max_level),
-                    "select_level {sample_rate} {pixels_per_second} {max_level}"
-                );
-                assert_eq!(
-                    select_zoomed_source(sample_rate, pixels_per_second, max_level),
-                    reference_select_zoomed_source(sample_rate, pixels_per_second, max_level),
-                    "select_zoomed_source {sample_rate} {pixels_per_second} {max_level}"
-                );
                 checked += 1;
             }
         }
     }
-    assert_eq!(checked + skipped, 3 * (7 + 9 * 3) * 6);
-    assert_eq!(skipped, 2);
+    assert_eq!(checked, 3 * (7 + 9 * 3) * 8);
+    // sample_rate が 44100 と 48000 の MIN_POSITIVE で、max_level が 1024 と u32::MAX の組
+    assert_eq!(compared_with_literal, 4);
+}
+
+/// 1 秒以内に返ることを確かめて、`select_level` と `select_zoomed_source` の戻り値を返す。
+fn timed_selections(sample_rate: u32, pixels_per_second: f64, max_level: u32) -> [PeakSource; 2] {
+    [select_level, select_zoomed_source].map(|select| {
+        let started = Instant::now();
+        let source = select(sample_rate, pixels_per_second, max_level);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "{sample_rate} {pixels_per_second} {max_level}: {elapsed:?}"
+        );
+        source
+    })
+}
+
+#[test]
+fn infinite_samples_per_pixel_stops_at_level_1023() {
+    for sample_rate in [44100_u32, 48000] {
+        // s は f64 の最大値を超えて無限大になる
+        assert!((f64::from(sample_rate) / f64::MIN_POSITIVE).is_infinite());
+        for (max_level, expected) in [
+            (0_u32, PeakSource::Samples),
+            (7, PeakSource::Samples),
+            (8, PeakSource::Level(8)),
+            (1022, PeakSource::Level(1022)),
+            (1023, PeakSource::Level(1023)),
+            (1024, PeakSource::Level(1023)),
+            (2_147_483_647, PeakSource::Level(1023)),
+            (2_147_483_648, PeakSource::Level(1023)),
+            (u32::MAX, PeakSource::Level(1023)),
+        ] {
+            assert_eq!(
+                timed_selections(sample_rate, f64::MIN_POSITIVE, max_level),
+                [expected; 2],
+                "{sample_rate} {max_level}"
+            );
+        }
+    }
+}
+
+#[test]
+fn finite_samples_per_pixel_near_the_f64_limit_is_unchanged() {
+    // 拡大率が f64::MIN_POSITIVE でも、sample_rate が 1 なら s は 2^1022 で有限
+    let mut cases = vec![(1_u32, f64::MIN_POSITIVE, 1022_u32)];
+    for sample_rate in [44100_u32, 48000] {
+        // s がちょうど 2^1023 になる拡大率。 割り算は正確
+        let at_1023 = f64::from(sample_rate) / 2_f64.powi(1023);
+        assert_eq!(f64::from(sample_rate) / at_1023, 2_f64.powi(1023));
+        // s が 2^1024 で無限大になる拡大率。 1 ulp 上では s が f64 の最大値になる
+        let overflowing = at_1023 / 2.0;
+        assert!((f64::from(sample_rate) / overflowing).is_infinite());
+        assert_eq!(f64::from(sample_rate) / overflowing.next_up(), f64::MAX);
+        cases.extend([
+            (sample_rate, at_1023.next_up(), 1022),
+            (sample_rate, at_1023, 1023),
+            (sample_rate, at_1023.next_down(), 1023),
+            (sample_rate, overflowing.next_up(), 1023),
+        ]);
+    }
+    for (sample_rate, pixels_per_second, expected_level) in cases {
+        for (max_level, expected) in [
+            (7_u32, PeakSource::Samples),
+            (8, PeakSource::Level(8)),
+            (1021, PeakSource::Level(1021)),
+            (1023, PeakSource::Level(expected_level)),
+            (1024, PeakSource::Level(expected_level)),
+            (u32::MAX, PeakSource::Level(expected_level)),
+        ] {
+            let message = format!("{sample_rate} {pixels_per_second} {max_level}");
+            assert_eq!(
+                select_level(sample_rate, pixels_per_second, max_level),
+                expected,
+                "{message}"
+            );
+            assert_eq!(
+                select_zoomed_source(sample_rate, pixels_per_second, max_level),
+                expected,
+                "{message}"
+            );
+            assert_eq!(
+                reference_select_level(sample_rate, pixels_per_second, max_level),
+                expected,
+                "{message}"
+            );
+            assert_eq!(
+                reference_select_zoomed_source(sample_rate, pixels_per_second, max_level),
+                expected,
+                "{message}"
+            );
+        }
+    }
+}
+
+#[test]
+fn invalid_zoom_reads_samples_even_with_the_largest_max_level() {
+    for pixels_per_second in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(
+            timed_selections(48000, pixels_per_second, u32::MAX),
+            [PeakSource::Samples; 2],
+            "{pixels_per_second}"
+        );
+    }
 }

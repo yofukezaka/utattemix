@@ -12,6 +12,10 @@ use vox_model::{FrameCount, Seconds};
 /// 作る最小の段。 ブロックは 2^8 = 256 サンプル。
 const MIN_LEVEL: u32 = 8;
 
+/// 選ぶ段の最大。 2^1023 は f64 で有限に表せる最大の 2 の累乗なので、
+/// 1 px あたりのサンプル数が有限なら、段はこれを超えない。
+const MAX_FINITE_LEVEL: u32 = 1023;
+
 /// 拡大した波形の描画のために別に持つ段。 ブロックは 2^5 = 32 サンプル。
 /// 段 8 以上とは別に持ち、`levels()` には含めない。
 pub const ZOOMED_LEVEL: u32 = 5;
@@ -169,7 +173,8 @@ pub enum PeakSource {
 /// 拡大率 `pixels_per_second` (px/秒) から、描画で読むものを選ぶ。
 ///
 /// 1 px あたりのサンプル数 s = `sample_rate` ÷ `pixels_per_second` が 256 未満なら `Samples`。
-/// そうでなければ 2^k ≤ s を満たす最大の k の段で、`max_level` を上限とする。
+/// そうでなければ 2^k ≤ s を満たす最大の k の段で、`max_level` と 1023 の小さいほうを上限とする
+/// (s が無限大のときも、その上限の段で打ち切る)。
 /// 拡大率が正の有限値でないとき、`max_level` が 8 未満 (段がない) のときは `Samples`。
 pub fn select_level(sample_rate: u32, pixels_per_second: f64, max_level: u32) -> PeakSource {
     match samples_per_pixel(sample_rate, pixels_per_second, max_level) {
@@ -211,11 +216,12 @@ fn samples_per_pixel(sample_rate: u32, pixels_per_second: f64, max_level: u32) -
 
 /// 1 px あたりのサンプル数 s から、描画で読むものを選ぶ。 `samples_per_pixel` が `Some` を返した
 /// 入力だけを渡す。 s が 256 未満なら `Samples`、そうでなければ 2^k ≤ s を満たす最大の k の段
-/// (`max_level` が上限)。
+/// (`max_level` と 1023 の小さいほうが上限。 s が無限大のときもそこで打ち切る)。
 fn level_for(samples_per_pixel: f64, max_level: u32) -> PeakSource {
     if samples_per_pixel < f64::from(1_u32 << MIN_LEVEL) {
         return PeakSource::Samples;
     }
+    let max_level = max_level.min(MAX_FINITE_LEVEL);
     let mut level = MIN_LEVEL;
     while level < max_level && 2_f64.powi(level as i32 + 1) <= samples_per_pixel {
         level += 1;
