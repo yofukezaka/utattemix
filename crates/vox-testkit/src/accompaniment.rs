@@ -903,6 +903,20 @@ mod tests {
     }
 
     #[test]
+    fn peak_without_drums_and_sixfold_chords_is_at_most_0_9() {
+        for (sample_rate, bpm) in [(12_000_u32, 200.0), (44_100, 60.0)] {
+            let mut spec = AccompanimentSpec::new(sample_rate, 8.0, bpm);
+            spec.drums = false;
+            spec.chord_gain = 6.0;
+            let result = accompaniment(&spec);
+            assert_eq!(result.pcm.len(), 8 * sample_rate as usize);
+            let peak = result.pcm.iter().fold(0.0_f32, |m, x| m.max(x.abs()));
+            // 振幅の和は 0.045 × (1 + 1/2 + 1/3) × 6 ≒ 0.495。 倍率が効かなければ 0.083 以下になる
+            assert!(peak > 0.3 && peak <= 0.9, "{peak}");
+        }
+    }
+
+    #[test]
     fn dropout_removes_some_drum_sounds() {
         let mut spec = drums_only(60.0, 120.0);
         let full = accompaniment(&spec);
