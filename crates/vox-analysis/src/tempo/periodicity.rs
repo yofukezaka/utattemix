@@ -87,7 +87,8 @@ fn fit_periodicity(envelope: &OnsetEnvelope, range: Range<usize>) -> Option<Beat
 }
 
 /// 値が `ONSET_PEAK_MIN` 以上のフレームが、曲線が 0 でない最初から最後までのフレーム数の
-/// `ONSET_PEAK_RATIO` 以上あるか。 前後の無音は数えない。 すべて 0 なら偽。
+/// `ONSET_PEAK_RATIO` 以上あるか。 前後の無音は数えないが、数えないのは値がちょうど 0 の所だけで、ごく小さい
+/// 雑音が残る無音は数える。 すべて 0 なら偽。
 fn has_clear_onsets(values: &[f64]) -> bool {
     let sounding = |value: &f64| *value != 0.0;
     let (Some(first), Some(last)) = (
