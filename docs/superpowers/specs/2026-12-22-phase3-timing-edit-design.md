@@ -294,4 +294,10 @@ M0 は、押した時点の版 (← / → とメニューでは、操作の直�
 
 ## 登録 Issue
 
-未登録。 要件レビューゲートの後に登録し、ここに番号を記録する。
+- f117: [#244](https://github.com/yofukezaka/utattemix/issues/244)
+- f118: [#245](https://github.com/yofukezaka/utattemix/issues/245)
+- f119: [#246](https://github.com/yofukezaka/utattemix/issues/246)
+- f120: [#247](https://github.com/yofukezaka/utattemix/issues/247)
+- f121: [#248](https://github.com/yofukezaka/utattemix/issues/248)
+- f122: [#249](https://github.com/yofukezaka/utattemix/issues/249)
+- f123: [#250](https://github.com/yofukezaka/utattemix/issues/250)
