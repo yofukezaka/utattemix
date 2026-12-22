@@ -802,7 +802,7 @@ fn piece_of(element: &ColumnElement, start: SourceFrame, end: SourceFrame) -> Co
         source_start,
     } = &element.segment.content
     else {
-        // 呼び出し元は音源を参照する要素だけを渡す。
+        debug_assert!(false, "音源を参照する要素だけを渡す");
         return element.clone();
     };
     let head = start.0 - element.segment.output_start();

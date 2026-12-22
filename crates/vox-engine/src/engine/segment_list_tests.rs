@@ -560,8 +560,16 @@ fn source_beyond_the_end_reads_silence() {
     let out = play_parts(stereo_source(), 2, &JUMPING, TrackMix::UNITY, 1100, 300);
     assert_eq!(left(&out)[899], 0.999);
     assert_eq!(right(&out)[899], -0.999);
-    assert!(left(&out)[900..].iter().all(|value| *value == 0.0));
-    assert!(right(&out)[900..].iter().all(|value| *value == 0.0));
+    assert!(
+        left(&out)[900..]
+            .iter()
+            .all(|value| value.to_bits() == 0.0_f32.to_bits())
+    );
+    assert!(
+        right(&out)[900..]
+            .iter()
+            .all(|value| value.to_bits() == 0.0_f32.to_bits())
+    );
 }
 
 /// 出力時刻 `t` (開始位置補正の前) のフェードの係数。 フェードイン 50・フェードアウト 50 (トラックは 1000 フレーム)。
@@ -577,31 +585,60 @@ fn fade_factor_of(t: usize) -> f32 {
 }
 
 #[test]
+fn the_fade_factor_of_the_expectation_matches_literals() {
+    // 期待値を作る `fade_factor_of` 自体を、手で計算した値で確かめる (フェード 50)。
+    assert_eq!(fade_factor_of(0), 0.0);
+    assert_eq!(fade_factor_of(25), 0.5);
+    assert_eq!(fade_factor_of(49), 0.98);
+    assert_eq!(fade_factor_of(50), 1.0);
+    assert_eq!(fade_factor_of(949), 1.0);
+    assert_eq!(fade_factor_of(950), 0.98);
+    assert_eq!(fade_factor_of(974), 0.5);
+    assert_eq!(fade_factor_of(999), 0.0);
+}
+
+/// 列 `parts` に、フェード 50/50 と開始位置補正 `offset` を合わせた出力が、「ずらしたサンプル t × 出力時刻 t (補正の前) の
+/// フェードの係数」を出力時刻 `offset + t` に置いたものと同じか。
+fn assert_offset_and_fades_apply_to_output_time(parts: &Parts, offset: i64) {
+    let shifted = shifted_frames(&mono_source(), 1, parts);
+    // 補正の前 (出力時刻が負) と、補正の後ろ (t が 1000 以上) は 0.0。
+    let expected: Vec<f32> = (0..1200_i64)
+        .map(|output| {
+            let t = output - offset;
+            if (0..1000).contains(&t) {
+                shifted[t as usize] * fade_factor_of(t as usize)
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let mix = mix_with(50, 50, offset);
+    for callback in [1, 64, 1200] {
+        let out = play_parts(mono_source(), 1, parts, mix, 1200, callback);
+        assert_eq!(
+            bits_ignoring_the_sign_of_zero(&left(&out)),
+            bits_ignoring_the_sign_of_zero(&expected),
+            "{parts:?}, offset {offset}, callback {callback}"
+        );
+    }
+}
+
+#[test]
 fn offset_and_fades_apply_to_output_time() {
-    let shifted = shifted_frames(&mono_source(), 1, &FORWARD);
+    // t の 0・49・50・949・950・999 はフェードの境で、要素の境 (300、700) と重ならない。
     for offset in [-100_i64, 100] {
-        // 出力時刻 `offset + t` の音は、ずらしたサンプル t に、出力時刻 t (補正の前) のフェードの係数を掛けた値。
-        // 補正の前 (出力時刻が負) と、補正の後ろ (t が 1000 以上) は 0.0。 t の 0・49・50・949・950・999 は
-        // フェードの境で、要素の境 (300、700) と重ならない。
-        let expected: Vec<f32> = (0..1200_i64)
-            .map(|output| {
-                let t = output - offset;
-                if (0..1000).contains(&t) {
-                    shifted[t as usize] * fade_factor_of(t as usize)
-                } else {
-                    0.0
-                }
-            })
-            .collect();
-        let mix = mix_with(50, 50, offset);
-        for callback in [1, 64, 1200] {
-            let out = play_parts(mono_source(), 1, &FORWARD, mix, 1200, callback);
-            assert_eq!(
-                bits_ignoring_the_sign_of_zero(&left(&out)),
-                bits_ignoring_the_sign_of_zero(&expected),
-                "offset {offset}, callback {callback}"
-            );
-        }
+        assert_offset_and_fades_apply_to_output_time(&FORWARD, offset);
+    }
+}
+
+#[test]
+fn fades_follow_output_time_for_elements_shifted_at_the_fades() {
+    // フェードの区間 [0, 50) と [950, 1000) が、ずれのある要素 (元音源 200 から、元音源 0 から) に掛かる。
+    // フェードを元音源時刻で数えると、係数がずれる。
+    const SHIFTED_AT_THE_FADES: [(u64, u64, u64); 3] =
+        [(0, 100, 200), (100, 800, 100), (900, 100, 0)];
+    for offset in [-100_i64, 100] {
+        assert_offset_and_fades_apply_to_output_time(&SHIFTED_AT_THE_FADES, offset);
     }
 }
 

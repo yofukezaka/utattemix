@@ -1294,4 +1294,44 @@ mod tests {
         assert_eq!(dst, [0.0; 4]);
         assert_eq!(input.frame_at(0), (0.0, 0.0));
     }
+
+    #[test]
+    fn fill_and_frame_at_fade_by_output_time_for_elements_shifted_at_the_fades() {
+        // フェード 50/50 の区間 [0, 50) と [950, 1000) が、ずれのある要素 (元音源 200 から、元音源 0 から) に掛かる。
+        let parts = [(0, 100, 200), (100, 800, 100), (900, 100, 0)];
+        let track = shifted_mono(&parts);
+        let source: Vec<f32> = (0..1000).map(|i| i as f32 / 1000.0).collect();
+        let shifted = shifted_frames(&source, 1, &parts);
+        // 出力時刻 t のフェードの係数 (手で計算した式。 フェードイン 50: t ÷ 50、フェードアウト 50: (999 - t) ÷ 50)。
+        let factor = |t: usize| {
+            let mut factor = 1.0_f32;
+            if t < 50 {
+                factor *= (t as f64 / 50.0) as f32;
+            }
+            if t >= 950 {
+                factor *= ((999 - t) as f64 / 50.0) as f32;
+            }
+            factor
+        };
+        let expected: Vec<f32> = (0..1000).map(|t| shifted[t] * factor(t)).collect();
+        let mix = TrackMix {
+            fade_in: FrameCount(50),
+            fade_out: FrameCount(50),
+            ..TrackMix::UNITY
+        };
+        let input = TrackInput::new(&track.segments, 1, mix);
+        for size in [1, 7, 50, 1000] {
+            assert_eq!(
+                fill_in_pieces(&input, 1000, size),
+                expected,
+                "pieces of {size}"
+            );
+        }
+        for (t, value) in expected.iter().enumerate() {
+            assert_eq!(input.frame_at(t as u64), (*value, *value), "frame {t}");
+        }
+        // 手で計算した値: t = 49 は元音源 249 (0.249) × 0.98、t = 999 は 0.0。
+        assert_eq!(expected[49], 0.249_f32 * 0.98);
+        assert_eq!(expected[999], 0.0);
+    }
 }
