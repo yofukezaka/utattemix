@@ -72,7 +72,7 @@
 | 時間マップ | `TimeMap`、`resolve_time_map` (`TimeMapInput`) | 出力時刻から元音源時刻への対応。 音符の値から毎回求め、保存しない。 開始位置補正 (`Track::offset`) は含まない。 区分の列 (`TimeMap::segments`) と、音符ごとの結果 (`TimeMap::notes`) を持つ |
 | 時間マップの区分 | `TimeSegment` | 元音源時刻の範囲 (`source`) と、開始位置補正を足す前の出力時刻の範囲 (`output`) と、種類 (`SegmentKind`) の組。 区分の列は、[0, N) の両方を隙間も重なりもなく覆う |
 | 区分の種類 | `SegmentKind` (`Identity`、`VowelStretch`、`GapShrink`、`GapExtend`) | `Identity` は 1:1 で写す (ずれ `shift` つき)、`VowelStretch` は母音の伸縮、`GapShrink` は間の最も静かな所を縮める、`GapExtend` は間の最も静かな所を延ばす (素材を広げてよい範囲 `material` つき) |
-| 解決した後の音符 | `ResolvedNote` | 時間マップが求めた音符の出力の範囲 (`span`)、開始位置・長さが `manual` の値のとおりにならなかった印 (`start_differs`、`len_differs`)、母音の伸縮 (`stretch`) |
+| 解決した後の音符 | `ResolvedNote` | 時間マップが求めた音符の識別子 (`id`)、出力の範囲 (`span`)、開始位置・長さが `manual` の値のとおりにならなかった印 (`start_differs`、`len_differs`)、母音の伸縮 (`stretch`) |
 | 母音の伸縮比 | `VowelStretch` (`ratio`、`out_of_range`) | 伸ばし部分の合計の、出力の長さ ÷ もとの長さと、判定の範囲 (0.5〜2.0。 端ちょうどは範囲の中) を外れたか。 伸ばせない音符では持たない (`ResolvedNote::stretch` が `None`) |
 | 時間マップの数値の組 | `TimeMapParams` | 出だし・残す母音・直前の子音の上限・つなぎの長さ (ミリ秒)、静かさの幅 (dB)、伸縮の判定の下限と上限。 既定値は `Default` に 1 か所だけ置く。 ミリ秒は、サンプルレートで四捨五入してフレーム数にする |
 | くっついている | — | 前の音符の `src.end` と次の音符の `src.start` が等しいこと (間が 0 フレーム。 `MergeNotes` と同じ)。 フレーズの境をまたいでもよい |
