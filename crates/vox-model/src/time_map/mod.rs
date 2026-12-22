@@ -9,6 +9,9 @@ use crate::{
     SourceRange, TrackFrame,
 };
 
+// Task 3 の開始位置と長さの解決から使う。 それまでは本番のコードから呼ばれない。
+#[allow(dead_code)]
+mod layout;
 mod params;
 
 #[cfg(test)]
