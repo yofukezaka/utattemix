@@ -17,7 +17,7 @@ Windows 10/11（x64）向けに、Rust と egui/eframe で作る。下表の採�
 | --- | --- | --- |
 | 音声出力 | cpal（WASAPI） | ASIOは cpal の機能で対応できるが、Steinberg ASIO SDK のライセンス確認が必要なためオプション扱い |
 | 音声デコード | symphonia | WAV・FLAC・MP3・OGG Vorbis |
-| WAV書き出し | hound | |
+| WAV書き出し | 自作（vox-io） | 見出しとサンプルを標準ライブラリだけで書き、一時ファイルから置き換える。 hound は使わない（[ADR 0048](adr/0048-export-mix-dither-wav.md)） |
 | サンプルレート変換 | rubato | |
 | FFT | rustfft + realfft | |
 | ニューラルモデル推論 | ort（ONNX Runtime） | ボーカル分離、任意でニューラルピッチ推定。GPUは DirectML を第一候補とする |
