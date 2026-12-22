@@ -1,7 +1,7 @@
 //! プロジェクト (フォルダ形式) の保存と読み込み。 `project.json` と `history.bin` の形式、保存の手順、
 //! 開くときの `.bak` の復元と検査、スキーマバージョンの移行を持つ。 ユーザー向けの文は持たず、種類だけを返す。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -86,11 +86,13 @@ pub enum OpenError {
 /// 版 n の JSON を版 n + 1 の JSON にする関数。
 pub type MigrationFn = fn(Value) -> Value;
 
-/// スキーマバージョンの移行関数の列。 テストから列を与えられる。 `Default` は現在の版 (7) までの移行関数を持つ。
+/// スキーマバージョンの移行関数の列。 テストから列を与えられる。 `Default` は現在の版 (8) までの移行関数を持つ。
 ///
 /// 版 6 → 版 7 の移行関数は恒等である。 版 7 は音符の時刻から開始位置補正を外した版で、その読み替えは JSON の移行ではなく、
 /// モデルへの変換 (`project_format` の `track_from_json`) が、ファイルの版が 7 未満のときに行う。 `history.bin` の JSON は
 /// 音源のサンプルレートを持たず、移行関数は、限度で切り詰めた後の `offset` を求められないため。
+///
+/// 版 7 → 版 8 は、テンポ・曲のキー・手の印・トラックのキー・補正の記録の形を JSON の移行で作る。
 #[derive(Debug, Clone)]
 pub struct Migrations {
     /// `project.json` 用。 `project[n - 1]` が版 n → n + 1。 長さがアプリの現在の版 - 1 になる。
@@ -109,6 +111,7 @@ impl Default for Migrations {
                 migrate_project_v4_to_v5,
                 migrate_project_v5_to_v6,
                 migrate_project_v6_to_v7,
+                migrate_project_v7_to_v8,
             ],
             history: vec![
                 migrate_history_v1_to_v2,
@@ -117,6 +120,7 @@ impl Default for Migrations {
                 migrate_history_v4_to_v5,
                 migrate_history_v5_to_v6,
                 migrate_history_v6_to_v7,
+                migrate_history_v7_to_v8,
             ],
         }
     }
@@ -279,6 +283,132 @@ pub fn migrate_project_v6_to_v7(value: Value) -> Value {
 
 /// `history.bin` の JSON の版 6 → 版 7。 恒等 (音符の時刻の読み替えはモデルへの変換が行う。 `Migrations` の説明を参照)。
 pub fn migrate_history_v6_to_v7(value: Value) -> Value {
+    value
+}
+
+/// 版 7 → 版 8 で、版ごとの起点と補正の記録を決めるのに使うトラックの要点。
+#[derive(Debug, Clone, Copy, Default)]
+struct MigratedTrack {
+    /// 整数でない識別子は `None` (読む側がトラックを不正とする)。
+    id: Option<i64>,
+    karaoke: bool,
+    /// 解析結果を持つ歌ってみたボーカル。
+    analyzed_cover: bool,
+}
+
+/// トラックの JSON に版 8 の手の印とキーを置く。 手の印は、歌ってみたボーカルの開始位置補正が 0 でないときだけ付ける。
+/// キーは曲のキーと同じ (`null`)。 オブジェクト以外は変えない。
+fn migrate_track_v7_to_v8(track: &mut Value) -> MigratedTrack {
+    let Some(track) = track.as_object_mut() else {
+        return MigratedTrack::default();
+    };
+    let role = track.get("role").and_then(Value::as_str);
+    let karaoke = role == Some("Karaoke");
+    let cover = role == Some("CoverVocal");
+    let offset_by_hand = cover
+        && track
+            .get("offset")
+            .and_then(Value::as_i64)
+            .is_some_and(|offset| offset != 0);
+    let migrated = MigratedTrack {
+        id: track.get("id").and_then(Value::as_i64),
+        karaoke,
+        analyzed_cover: cover
+            && track
+                .get("analysis")
+                .is_some_and(|analysis| !analysis.is_null()),
+    };
+    track.insert("offset_by_hand".to_string(), Value::Bool(offset_by_hand));
+    track.insert("key".to_string(), Value::Null);
+    migrated
+}
+
+/// 版の項目 (`project.json` の `document` と `history.bin` の `versions[]`) を版 8 の形にする。 `tracks` はその版の
+/// トラックの要点。 曲のキーは、値を手の値に、`null` を未判定にする。 テンポは未判定で、起点は版の使うカラオケ
+/// (なければ固定の 0 秒)。 補正の記録のキーは、解析結果を持つ歌ってみたボーカルのそれぞれの記録に写す。
+/// オブジェクト以外や型の違うものは変えない (読む側が不正として扱う)。
+fn migrate_version_v7_to_v8(version: &mut Value, tracks: &[MigratedTrack]) {
+    let Some(version) = version.as_object_mut() else {
+        return;
+    };
+    if let Some(key) = version.get_mut("key")
+        && (key.is_null() || key.is_object())
+    {
+        let manual = match key.take() {
+            Value::Null => Value::Null,
+            manual => serde_json::json!({ "key": manual }),
+        };
+        *key = serde_json::json!({ "detected": null, "manual": manual });
+    }
+    let karaoke = tracks
+        .iter()
+        .filter(|track| track.karaoke)
+        .filter_map(|track| track.id)
+        .min();
+    let origin = match karaoke {
+        Some(id) => serde_json::json!({ "track": id, "seconds": null }),
+        None => serde_json::json!({ "track": null, "seconds": 0.0 }),
+    };
+    version.insert(
+        "tempo".to_string(),
+        serde_json::json!({
+            "origin": origin, "detected": null, "manual": null, "time_signature": "4/4"
+        }),
+    );
+    version.insert("analyzed_karaoke".to_string(), Value::Null);
+    if let Some(record) = version.get_mut("auto_pitch").and_then(Value::as_object_mut)
+        && record
+            .get("key")
+            .is_some_and(|key| key.is_null() || key.is_object())
+        && let Some(key) = record.remove("key")
+    {
+        let keys = tracks
+            .iter()
+            .filter(|track| track.analyzed_cover)
+            .filter_map(|track| track.id)
+            .map(|id| serde_json::json!({ "track": id, "key": key }))
+            .collect();
+        record.insert("keys".to_string(), Value::Array(keys));
+    }
+}
+
+/// `project.json` の版 7 → 版 8。 空の `vocal_alignments` を加え、`document` とそのトラックを版 8 の形にする。
+pub fn migrate_project_v7_to_v8(mut value: Value) -> Value {
+    if let Some(project) = value.as_object_mut() {
+        project.insert("vocal_alignments".to_string(), Value::Array(Vec::new()));
+    }
+    if let Some(document) = value.get_mut("document") {
+        let tracks: Vec<MigratedTrack> = document
+            .get_mut("tracks")
+            .and_then(Value::as_array_mut)
+            .map(|tracks| tracks.iter_mut().map(migrate_track_v7_to_v8).collect())
+            .unwrap_or_default();
+        migrate_version_v7_to_v8(document, &tracks);
+    }
+    value
+}
+
+/// `history.bin` の JSON の版 7 → 版 8。 `tracks` の各トラックを版 8 の形にし (版が参照するハッシュは変えないので、
+/// 版どうしの共有は保つ)、`versions[]` の起点と補正の記録を、版ごとのトラックから決める。
+pub fn migrate_history_v7_to_v8(mut value: Value) -> Value {
+    let mut tracks_by_hash: HashMap<String, MigratedTrack> = HashMap::new();
+    if let Some(tracks) = value.get_mut("tracks").and_then(Value::as_object_mut) {
+        for (hash, track) in tracks.iter_mut() {
+            tracks_by_hash.insert(hash.clone(), migrate_track_v7_to_v8(track));
+        }
+    }
+    if let Some(versions) = value.get_mut("versions").and_then(Value::as_array_mut) {
+        for version in versions {
+            let tracks: Vec<MigratedTrack> = version
+                .get("tracks")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|hash| tracks_by_hash.get(hash.as_str()?).copied())
+                .collect();
+            migrate_version_v7_to_v8(version, &tracks);
+        }
+    }
     value
 }
 

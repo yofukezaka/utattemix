@@ -22,8 +22,11 @@ fn c_major() -> MusicalKey {
     key_of(0, KeyMode::Major)
 }
 
-fn record(key: Option<MusicalKey>, reanalyzed: bool) -> Option<AutoPitchRecord> {
-    Some(AutoPitchRecord { key, reanalyzed })
+fn record(keys: &[(TrackId, Option<MusicalKey>)], reanalyzed: bool) -> Option<AutoPitchRecord> {
+    Some(AutoPitchRecord {
+        keys: keys.iter().copied().collect(),
+        reanalyzed,
+    })
 }
 
 /// `Option` の中身。 `None` ならテストを失敗させる。
@@ -365,7 +368,7 @@ fn pc4_doc(source: SourceHash) -> Document {
         ],
     )
     .with_key(Some(c_major()))
-    .with_auto_pitch(record(None, true))
+    .with_auto_pitch(record(&[(T1, None), (T2, None)], true))
 }
 
 #[test]
@@ -414,8 +417,9 @@ fn apply_pitch_correction_writes_every_note() {
     );
     assert!(Arc::ptr_eq(&doc.tracks()[3], &new.tracks()[3]), "カラオケ");
 
-    // 記録は {今のキー、再解析なし}。 キーは変わらない
-    assert_eq!(new.auto_pitch(), record(Some(c_major()), false));
+    // 記録は、解析を持つ歌ってみたボーカルのそれぞれに {今のキー}、再解析なし。 キーは変わらない
+    let both = [(T1, Some(c_major())), (T2, Some(c_major()))];
+    assert_eq!(new.auto_pitch(), record(&both, false).as_ref());
     assert_eq!(new.key(), Some(c_major()));
 
     // 同じ補正率でもう一度適用しても変わらない
@@ -430,7 +434,8 @@ fn apply_pitch_correction_is_one_history_step_and_one_undo_for_two_tracks() {
     // 2 つのトラックの補正と記録が、1 回の適用に入っている
     assert_eq!(auto_of(&after, T1, 1), Some(6020.0));
     assert_eq!(auto_of(&after, T2, 11), Some(6020.0));
-    assert_eq!(after.auto_pitch(), record(Some(c_major()), false));
+    let both = [(T1, Some(c_major())), (T2, Some(c_major()))];
+    assert_eq!(after.auto_pitch(), record(&both, false).as_ref());
 }
 
 #[test]
@@ -442,7 +447,7 @@ fn apply_pitch_correction_with_one_track_is_one_history_step_and_one_undo() {
     ));
     let after = fixture.assert_one_step_and_one_undo(apply_all(1.0), &doc);
     assert_eq!(auto_of(&after, T1, 1), Some(6000.0));
-    assert_eq!(after.auto_pitch(), record(None, false));
+    assert_eq!(after.auto_pitch(), record(&[(T1, None)], false).as_ref());
 }
 
 #[test]
@@ -479,7 +484,7 @@ fn the_record_and_the_value_are_written_when_every_note_is_hand_edited() {
         vec![cover(vec![vec![manual(note(1, 6040.0), 6050.0)]])],
     );
     let new = applied(&apply_all(0.5), &doc);
-    assert_eq!(new.auto_pitch(), record(None, false));
+    assert_eq!(new.auto_pitch(), record(&[(T1, None)], false).as_ref());
     assert_eq!(auto_of(&new, T1, 1), Some(6020.0));
     assert_eq!(note_of(&new, T1, 1).center.manual, Some(Cents(6050.0)));
     assert!(!Arc::ptr_eq(&doc.tracks()[0], &new.tracks()[0]));
@@ -533,7 +538,7 @@ fn pc6_doc(source: SourceHash, tracks: usize) -> Document {
     if tracks == 2 {
         specs.push(cover(vec![six_kinds(11), curved_only_phrase(17)]));
     }
-    build_doc(source, specs).with_auto_pitch(record(Some(c_major()), false))
+    build_doc(source, specs).with_auto_pitch(record(&[(T1, Some(c_major()))], false))
 }
 
 #[test]
@@ -590,7 +595,7 @@ fn clear_pitch_correction_without_clearable_values_or_record_is_none() {
     assert_eq!(auto_of(&new, T1, 1), None);
     rejected(&Command::ClearPitchCorrection, &new);
     // 記録だけがあれば、記録を消す (トラックは変えない)
-    let record_only = one_track_doc(None).with_auto_pitch(record(None, true));
+    let record_only = one_track_doc(None).with_auto_pitch(record(&[(T1, None)], true));
     let new = applied(&Command::ClearPitchCorrection, &record_only);
     assert_eq!(new.auto_pitch(), None);
     assert!(Arc::ptr_eq(&record_only.tracks()[0], &new.tracks()[0]));
@@ -649,14 +654,85 @@ fn notes_variant_writes_the_record_only_when_there_is_none() {
     let doc = one_track_doc(None).with_key(Some(c_major()));
     // 記録がなければ {今のキー、偽}
     let new = applied(&apply_notes(T1, &[1], 1.0), &doc);
-    assert_eq!(new.auto_pitch(), record(Some(c_major()), false));
-    // 記録があれば変えない (キーが違っても、再解析の印があっても)
-    let recorded = doc.with_auto_pitch(record(None, true));
+    assert_eq!(
+        new.auto_pitch(),
+        record(&[(T1, Some(c_major()))], false).as_ref()
+    );
+    // そのトラックの記録があれば変えない (キーが違っても、再解析の印があっても)
+    let recorded = doc.with_auto_pitch(record(&[(T1, None)], true));
     let new = applied(&apply_notes(T1, &[1], 1.0), &recorded);
-    assert_eq!(new.auto_pitch(), record(None, true));
+    assert_eq!(new.auto_pitch(), record(&[(T1, None)], true).as_ref());
     assert_eq!(auto_of(&new, T1, 1), Some(6000.0));
     // 同じ補正率でもう一度は変わらない
     rejected(&apply_notes(T1, &[1], 1.0), &new);
+}
+
+/// 解析結果を持つ歌ってみたボーカル 2 つ (各 1 音符) で、曲のキーが C 長調のドキュメント。
+fn two_cover_doc(source: SourceHash) -> Document {
+    build_doc(
+        source,
+        vec![
+            cover(vec![vec![note(1, 6040.0)]]),
+            cover(vec![vec![note(1, 6040.0)]]),
+        ],
+    )
+    .with_key(Some(c_major()))
+}
+
+#[test]
+fn full_correction_rebuilds_the_records_of_every_target_track() {
+    // 前の記録にだけあるトラック (9) は残らず、対象の 2 つのトラックが今のキーになる
+    let stale = record(&[(T1, None), (TrackId(9), Some(c_major()))], true);
+    let doc = two_cover_doc(hash(1)).with_auto_pitch(stale);
+    let new = applied(&apply_all(0.5), &doc);
+    let both = [(T1, Some(c_major())), (T2, Some(c_major()))];
+    assert_eq!(new.auto_pitch(), record(&both, false).as_ref());
+}
+
+#[test]
+fn notes_variant_adds_the_record_of_a_track_that_has_none() {
+    let doc = two_cover_doc(hash(1)).with_auto_pitch(record(&[(T1, None)], true));
+    let new = applied(&apply_notes(T2, &[1], 1.0), &doc);
+    // 足すのは対象のトラックだけ。 ほかのトラックの記録と再解析の印は変えない
+    assert_eq!(
+        new.auto_pitch(),
+        record(&[(T1, None), (T2, Some(c_major()))], true).as_ref()
+    );
+}
+
+#[test]
+fn notes_variant_keeps_the_record_of_the_track_after_the_key_changes() {
+    let doc = two_cover_doc(hash(1));
+    let first = applied(&apply_notes(T1, &[1], 1.0), &doc);
+    let a_minor = key_of(9, KeyMode::Minor);
+    let changed = first.with_key(Some(a_minor));
+    let again = applied(&apply_notes(T1, &[1], 0.5), &changed);
+    assert_eq!(
+        again.auto_pitch(),
+        record(&[(T1, Some(c_major()))], false).as_ref()
+    );
+}
+
+#[test]
+fn reanalysis_adds_the_record_of_the_reanalyzed_track_when_it_has_none() {
+    let with_auto_note = || cover(vec![vec![with_auto(note(1, 6040.0), Some(6020.0))]]);
+    let doc = build_doc(hash(1), vec![with_auto_note(), with_auto_note()])
+        .with_key(Some(c_major()))
+        .with_auto_pitch(record(&[(T2, None)], false));
+    let new = applied(&reanalyze(T1, hash(1), vec![analyzed_at(0, 4800)]), &doc);
+    assert_eq!(
+        new.auto_pitch(),
+        record(&[(T1, Some(c_major())), (T2, None)], true).as_ref()
+    );
+    // 記録がまったくなければ、解析し直したトラックの記録だけを作る
+    let new = applied(
+        &reanalyze(T1, hash(1), vec![analyzed_at(0, 4800)]),
+        &doc.with_auto_pitch(None),
+    );
+    assert_eq!(
+        new.auto_pitch(),
+        record(&[(T1, Some(c_major()))], true).as_ref()
+    );
 }
 
 #[test]
@@ -666,7 +742,7 @@ fn clear_of_notes_removes_the_selected_notes_including_curved_ones() {
     // 選んでいない音符だけのフレーズ (補正の値を持つが、消す対象ではない)
     let unselected_phrase = vec![with_auto(note(8, 6040.0), Some(6020.0))];
     let doc = build_doc(hash(1), vec![cover(vec![notes, unselected_phrase])])
-        .with_auto_pitch(record(Some(c_major()), true));
+        .with_auto_pitch(record(&[(T1, Some(c_major()))], true));
     let new = applied(&clear_notes(T1, &[1, 2, 3, 4, 5, 6]), &doc);
     assert!(
         Arc::ptr_eq(&phrase_arcs(&doc, T1)[1], &phrase_arcs(&new, T1)[1]),
@@ -687,7 +763,10 @@ fn clear_of_notes_removes_the_selected_notes_including_curved_ones() {
         "選んでいない音符"
     );
     // 記録は変えない
-    assert_eq!(new.auto_pitch(), record(Some(c_major()), true));
+    assert_eq!(
+        new.auto_pitch(),
+        record(&[(T1, Some(c_major()))], true).as_ref()
+    );
     // もう一度は変わらない
     rejected(&clear_notes(T1, &[1, 2, 3, 4, 5, 6]), &new);
 }
@@ -735,15 +814,15 @@ fn notes_variants_reject_unknown_or_wrong_tracks() {
 fn set_key_keeps_auto_and_record() {
     let mut fixture_doc = pc4_doc(hash(1)).with_key(None);
     fixture_doc = applied(&apply_all(0.5), &fixture_doc);
-    let recorded = fixture_doc.auto_pitch();
-    assert_eq!(recorded, record(None, false));
+    let recorded = fixture_doc.auto_pitch().cloned();
+    assert_eq!(recorded, record(&[(T1, None), (T2, None)], false));
     let new = applied(
         &Command::SetKey {
             key: Some(key_of(9, KeyMode::Minor)),
         },
         &fixture_doc,
     );
-    assert_eq!(new.auto_pitch(), recorded);
+    assert_eq!(new.auto_pitch(), recorded.as_ref());
     for track in [T1, T2] {
         assert_eq!(track_notes(&new, track), track_notes(&fixture_doc, track));
     }
@@ -1072,8 +1151,11 @@ fn reanalysis_clears_auto_except_curved_notes() {
         assert_eq!(auto_of(&new, T1, id), None, "音符 {id}");
     }
 
-    // 補正の記録は、{今のキー、再解析の印あり}
-    assert_eq!(new.auto_pitch(), record(Some(c_major()), true));
+    // 補正の記録は、{解析し直したトラックに今のキー、再解析の印あり}
+    assert_eq!(
+        new.auto_pitch(),
+        record(&[(T1, Some(c_major()))], true).as_ref()
+    );
     assert_eq!(new.key(), Some(c_major()));
 }
 
@@ -1081,13 +1163,13 @@ fn reanalysis_clears_auto_except_curved_notes() {
 fn reanalysis_keeps_the_key_of_an_existing_record() {
     let doc = pc11_doc(hash(1))
         .with_key(Some(c_major()))
-        .with_auto_pitch(record(None, false));
+        .with_auto_pitch(record(&[(T1, None)], false));
     let new = applied(&pc11_reanalysis(hash(1)), &doc);
-    assert_eq!(new.auto_pitch(), record(None, true));
+    assert_eq!(new.auto_pitch(), record(&[(T1, None)], true).as_ref());
     // 記録の印が立っていても、立てたままにする
-    let marked = doc.with_auto_pitch(record(None, true));
+    let marked = doc.with_auto_pitch(record(&[(T1, None)], true));
     let new = applied(&pc11_reanalysis(hash(1)), &marked);
-    assert_eq!(new.auto_pitch(), record(None, true));
+    assert_eq!(new.auto_pitch(), record(&[(T1, None)], true).as_ref());
 }
 
 #[test]
@@ -1097,9 +1179,9 @@ fn reanalysis_marks_the_record_when_only_a_replaced_phrase_had_auto() {
         hash(1),
         vec![cover(vec![vec![with_auto(note(1, 6040.0), Some(6020.0))]])],
     )
-    .with_auto_pitch(record(None, false));
+    .with_auto_pitch(record(&[(T1, None)], false));
     let new = applied(&reanalyze(T1, hash(1), vec![analyzed_at(0, 4800)]), &doc);
-    assert_eq!(new.auto_pitch(), record(None, true));
+    assert_eq!(new.auto_pitch(), record(&[(T1, None)], true).as_ref());
     assert_eq!(auto_of(&new, T1, 2), None);
 }
 
@@ -1115,14 +1197,14 @@ fn reanalysis_without_auto_keeps_record_and_arcs() {
             vec![note(3, 6040.0)],
         ])],
     )
-    .with_auto_pitch(record(None, false));
+    .with_auto_pitch(record(&[(T1, None)], false));
     let new = applied(
         &reanalyze(T1, hash(1), vec![analyzed_at(300_000, 304_800)]),
         &doc,
     );
     assert_eq!(
         new.auto_pitch(),
-        record(None, false),
+        record(&[(T1, None)], false).as_ref(),
         "消した数が 0 なら記録は変わらない"
     );
     let old_arcs = phrase_arcs(&doc, T1);
@@ -1145,9 +1227,9 @@ fn reanalysis_without_auto_keeps_record_and_arcs() {
             vec![with_auto(manual(note(2, 6040.0), 6050.0), Some(6020.0))],
         ])],
     )
-    .with_auto_pitch(record(None, false));
+    .with_auto_pitch(record(&[(T1, None)], false));
     let new = applied(&reanalyze(T1, hash(1), Vec::new()), &with_one);
-    assert_eq!(new.auto_pitch(), record(None, true));
+    assert_eq!(new.auto_pitch(), record(&[(T1, None)], true).as_ref());
     let old_arcs = phrase_arcs(&with_one, T1);
     let new_arcs = phrase_arcs(&new, T1);
     assert!(Arc::ptr_eq(&old_arcs[0], &new_arcs[0]));
@@ -1208,7 +1290,10 @@ fn newly_loaded_track_has_no_auto_until_reapplied() {
     )
     .with_key(Some(c_major()));
     let corrected = applied(&apply_all(1.0), &doc);
-    assert_eq!(corrected.auto_pitch(), record(Some(c_major()), false));
+    assert_eq!(
+        corrected.auto_pitch(),
+        record(&[(T1, Some(c_major()))], false).as_ref()
+    );
 
     // 歌ってみたボーカルのトラックを足して、解析を入れる
     let added = applied(
@@ -1235,7 +1320,10 @@ fn newly_loaded_track_has_no_auto_until_reapplied() {
     assert_eq!(auto_of(&with_notes, T2, 2), None);
     // 補正済みのトラックと、記録は変わらない
     assert_eq!(auto_of(&with_notes, T1, 1), Some(6000.0));
-    assert_eq!(with_notes.auto_pitch(), record(Some(c_major()), false));
+    assert_eq!(
+        with_notes.auto_pitch(),
+        record(&[(T1, Some(c_major()))], false).as_ref()
+    );
 
     // 次の補正で、新しいトラックも補正される
     let again = applied(&apply_all(1.0), &with_notes);
@@ -1248,15 +1336,21 @@ fn newly_loaded_track_has_no_auto_until_reapplied() {
 #[test]
 fn undo_after_reanalysis_restores_auto_and_record() {
     let mut fixture = Fixture::new("reanalysis-undo");
-    let doc =
-        fixture.install(pc11_doc(fixture.source).with_auto_pitch(record(Some(c_major()), false)));
+    let doc = fixture
+        .install(pc11_doc(fixture.source).with_auto_pitch(record(&[(T1, Some(c_major()))], false)));
     let after = fixture.assert_one_step_and_one_undo(pc11_reanalysis(fixture.source), &doc);
     assert_eq!(auto_of(&after, T1, 1), None);
-    assert_eq!(after.auto_pitch(), record(Some(c_major()), true));
+    assert_eq!(
+        after.auto_pitch(),
+        record(&[(T1, Some(c_major()))], true).as_ref()
+    );
     // Undo の後は、補正の値と記録が両方とも元のまま
     let undone = fixture.session.document();
     assert_eq!(auto_of(undone, T1, 1), Some(6020.0));
-    assert_eq!(undone.auto_pitch(), record(Some(c_major()), false));
+    assert_eq!(
+        undone.auto_pitch(),
+        record(&[(T1, Some(c_major()))], false).as_ref()
+    );
     assert_eq!(**undone, doc);
 }
 
@@ -1331,7 +1425,10 @@ fn apply_to_all_writes_auto_to_every_note_and_sets_the_hold_by_the_five_rows() {
     let doc = five_rows_doc(hash(1));
     let new = applied(&apply_all(0.5), &doc);
     assert_five_rows_after_half_correction(&doc, &new, 1);
-    assert_eq!(new.auto_pitch(), record(Some(c_major()), false));
+    assert_eq!(
+        new.auto_pitch(),
+        record(&[(T1, Some(c_major()))], false).as_ref()
+    );
 }
 
 #[test]
@@ -1347,7 +1444,10 @@ fn apply_to_notes_writes_auto_to_the_selected_notes_by_the_five_rows() {
         note_of(&doc, T1, 6),
         "選んでいない音符"
     );
-    assert_eq!(new.auto_pitch(), record(Some(c_major()), false));
+    assert_eq!(
+        new.auto_pitch(),
+        record(&[(T1, Some(c_major()))], false).as_ref()
+    );
 }
 
 #[test]
@@ -1605,7 +1705,7 @@ fn clear_all_removes_auto_and_hold_from_every_note_and_keeps_manual() {
     let doc = fixture.install(
         build_doc(fixture.source, vec![cover(vec![notes])])
             .with_key(Some(c_major()))
-            .with_auto_pitch(record(Some(c_major()), false)),
+            .with_auto_pitch(record(&[(T1, Some(c_major()))], false)),
     );
     let after = fixture.assert_one_step_and_one_undo(Command::ClearPitchCorrection, &doc);
     for id in 1..=7 {
@@ -1639,7 +1739,7 @@ fn clear_notes_removes_auto_and_hold_of_the_selected_notes_only() {
     notes.push(held(with_auto(curved(note(6, 6040.0)), Some(6020.0))));
     let doc = build_doc(hash(1), vec![cover(vec![notes])])
         .with_key(Some(c_major()))
-        .with_auto_pitch(record(Some(c_major()), true));
+        .with_auto_pitch(record(&[(T1, Some(c_major()))], true));
     // 2・3・5・6 を選ぶ (1・4 は選ばない。 1 は補正の値なし、4 は印も補正の値もない)
     let new = applied(&clear_notes(T1, &[2, 3, 5, 6]), &doc);
     for id in [2, 3, 5, 6] {
@@ -1655,7 +1755,7 @@ fn clear_notes_removes_auto_and_hold_of_the_selected_notes_only() {
     }
     assert_eq!(
         new.auto_pitch(),
-        record(Some(c_major()), true),
+        record(&[(T1, Some(c_major()))], true).as_ref(),
         "記録は変えない"
     );
 
@@ -1720,7 +1820,10 @@ fn first_correction_of_a_track_with_only_hand_edited_notes_writes_auto_to_all_of
     }
     let counts = pitch_correction_counts(&new);
     assert_eq!((counts.notes, counts.clearable), (4, 4));
-    assert_eq!(new.auto_pitch(), record(Some(c_major()), false));
+    assert_eq!(
+        new.auto_pitch(),
+        record(&[(T1, Some(c_major()))], false).as_ref()
+    );
 }
 
 // ---- f080 Task 3: 編集コマンドでの印の外れ方 (H2・U1・U2・U3・A1・分割・結合・解析し直し) ----

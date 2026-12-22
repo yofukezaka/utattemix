@@ -445,7 +445,7 @@ fn o2_an_overlay_has_no_decorations() {
         Some(frames_with_loudness(|_| -30.0)),
     );
     fixture.set_record(Some(AutoPitchRecord {
-        key: None,
+        keys: [(TrackId(1), None)].into(),
         reanalyzed: false,
     }));
     fixture.scroll_vocal_to(SCROLL_NOTCHES);

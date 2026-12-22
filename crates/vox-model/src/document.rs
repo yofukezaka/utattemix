@@ -122,8 +122,8 @@ impl Document {
     }
 
     /// 自動ピッチ補正の記録。 補正していなければ `None`。
-    pub fn auto_pitch(&self) -> Option<AutoPitchRecord> {
-        self.auto_pitch
+    pub fn auto_pitch(&self) -> Option<&AutoPitchRecord> {
+        self.auto_pitch.as_ref()
     }
 
     /// 曲のキーの手の値を `key` (`None` は「キーなし」) にした新しい版を返す。 判定値は残す。
@@ -580,7 +580,7 @@ mod tests {
 
     fn record() -> AutoPitchRecord {
         AutoPitchRecord {
-            key: Some(a_minor()),
+            keys: [(TrackId(2), Some(a_minor()))].into(),
             reanalyzed: true,
         }
     }
@@ -600,7 +600,7 @@ mod tests {
         let base = three_tracks().with_auto_pitch(Some(record()));
         let keyed = base.with_key(Some(a_minor()));
         assert_eq!(keyed.key(), Some(a_minor()));
-        assert_eq!(keyed.auto_pitch(), Some(record()));
+        assert_eq!(keyed.auto_pitch(), Some(&record()));
         assert_eq!(base.key(), None, "元の版は変わらない");
         assert_eq!(keyed.next_track_id(), base.next_track_id());
         assert_eq!(keyed.tracks().len(), 3);
@@ -614,7 +614,7 @@ mod tests {
     fn with_auto_pitch_shares_tracks_and_keeps_key() {
         let base = three_tracks().with_key(Some(a_minor()));
         let recorded = base.with_auto_pitch(Some(record()));
-        assert_eq!(recorded.auto_pitch(), Some(record()));
+        assert_eq!(recorded.auto_pitch(), Some(&record()));
         assert_eq!(recorded.key(), Some(a_minor()));
         assert_eq!(base.auto_pitch(), None, "元の版は変わらない");
         for (old, new) in base.tracks().iter().zip(recorded.tracks()) {
@@ -643,7 +643,7 @@ mod tests {
         ];
         for (index, doc) in versions.iter().enumerate() {
             assert_eq!(doc.key(), Some(a_minor()));
-            assert_eq!(doc.auto_pitch(), Some(record()));
+            assert_eq!(doc.auto_pitch(), Some(&record()));
             assert_eq!(top_level(doc), top_level(&base), "{index} 番目");
             // 置き換えた版 (1 番目) は、2 番目のトラックの名前だけを変えている。
             assert!(doc.tracks()[1].offset_by_hand, "{index} 番目");
@@ -687,7 +687,7 @@ mod tests {
             .with_song_key(*doc.song_key())
             .with_tempo(doc.tempo().clone())
             .with_analyzed_karaoke(doc.analyzed_karaoke())
-            .with_auto_pitch(doc.auto_pitch())
+            .with_auto_pitch(doc.auto_pitch().cloned())
     }
 
     /// 2 番目のトラックを `edit` で変えて新しい `Arc` に置いた版 (ほかのトラックの `Arc` は共有する)。
@@ -808,7 +808,7 @@ mod tests {
             &doc,
             &same_next_id
                 .with_key(doc.key())
-                .with_auto_pitch(doc.auto_pitch()),
+                .with_auto_pitch(doc.auto_pitch().cloned()),
             true,
         );
     }
@@ -1017,6 +1017,63 @@ mod tests {
         assert!(base.with_track_removed(TrackId(2), |_| None).is_some());
     }
 
+    /// 判定値が 1 区切り、手の値が始まりの差が 1 秒の 3 区切りのテンポ。 1e17 秒ずらすと、丸めで手の値の始まりが
+    /// 並んで、ずらせない。
+    fn tempo_that_cannot_be_shifted(origin: TempoOrigin) -> SongTempo {
+        let section = |start: Option<f64>| TempoSection {
+            start: start.map(Seconds),
+            bpm: 120.0,
+            bar_start: Seconds(0.0),
+            on_detected_beats: false,
+        };
+        let sections = |list| {
+            let sections = TempoSections::new(list);
+            assert!(sections.is_some());
+            sections.unwrap()
+        };
+        SongTempo {
+            origin,
+            layers: Estimated {
+                detected: Some(sections(vec![section(None)])),
+                manual: Some(sections(vec![
+                    section(None),
+                    section(Some(1.0)),
+                    section(Some(2.0)),
+                ])),
+            },
+            time_signature: TimeSignature::FourFour,
+        }
+    }
+
+    #[test]
+    fn m4_adding_the_first_karaoke_keeps_the_sections_that_cannot_be_shifted() {
+        let tempo = tempo_that_cannot_be_shifted(TempoOrigin::Fixed(Seconds(1e17)));
+        let added = Document::new().with_tempo(tempo.clone()).with_track_added(
+            TrackRole::Karaoke,
+            hash(1),
+            "k".to_string(),
+        );
+        assert_eq!(
+            added.tempo(),
+            &SongTempo {
+                origin: TempoOrigin::Track(TrackId(1)),
+                ..tempo
+            }
+        );
+    }
+
+    #[test]
+    fn m4_removing_the_origin_karaoke_is_refused_when_the_sections_cannot_be_shifted() {
+        let base = tracks_of(&[TrackRole::Karaoke, TrackRole::Karaoke])
+            .with_tempo(tempo_that_cannot_be_shifted(TempoOrigin::Track(TrackId(1))));
+        // 2 つのカラオケの開始位置補正の秒の差が 1e17
+        let apart = |track: &Track| Some(Seconds(if track.id == TrackId(1) { 1e17 } else { 0.0 }));
+        assert!(base.with_track_removed(TrackId(1), apart).is_none());
+        // 差がなければ削除できる
+        let together = |_: &Track| Some(Seconds(0.0));
+        assert!(base.with_track_removed(TrackId(1), together).is_some());
+    }
+
     #[test]
     fn with_key_writes_the_manual_key_and_keeps_the_detected_one() {
         let detected = two_layer_key().detected;
@@ -1084,7 +1141,7 @@ mod tests {
             *doc.song_key(),
             doc.tempo().clone(),
             doc.analyzed_karaoke(),
-            doc.auto_pitch(),
+            doc.auto_pitch().cloned(),
         )
     }
 
@@ -1095,7 +1152,10 @@ mod tests {
         let tempo = two_layer_tempo(TempoOrigin::Track(TrackId(1)), 0.25, 8.0);
         let analyzed = Some(TrackId(1));
         let auto_pitch = Some(record());
-        assert_eq!(top_level(&base), (key, tempo.clone(), analyzed, auto_pitch));
+        assert_eq!(
+            top_level(&base),
+            (key, tempo.clone(), analyzed, auto_pitch.clone())
+        );
         let no_key = SongKey {
             manual: Some(KeyChoice::NoKey),
             ..key
@@ -1103,19 +1163,24 @@ mod tests {
         let cases = [
             (
                 base.with_key(None),
-                (no_key, tempo.clone(), analyzed, auto_pitch),
+                (no_key, tempo.clone(), analyzed, auto_pitch.clone()),
             ),
             (
                 base.with_song_key(SongKey::default()),
-                (SongKey::default(), tempo.clone(), analyzed, auto_pitch),
+                (
+                    SongKey::default(),
+                    tempo.clone(),
+                    analyzed,
+                    auto_pitch.clone(),
+                ),
             ),
             (
                 base.with_tempo(SongTempo::default()),
-                (key, SongTempo::default(), analyzed, auto_pitch),
+                (key, SongTempo::default(), analyzed, auto_pitch.clone()),
             ),
             (
                 base.with_analyzed_karaoke(None),
-                (key, tempo.clone(), None, auto_pitch),
+                (key, tempo.clone(), None, auto_pitch.clone()),
             ),
             (base.with_auto_pitch(None), (key, tempo, analyzed, None)),
         ];

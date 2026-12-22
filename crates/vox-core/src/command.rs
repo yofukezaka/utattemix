@@ -5,10 +5,9 @@ use std::sync::Arc;
 
 use vox_analysis::AnalyzedNote;
 use vox_model::{
-    AnalysisHash, AutoPitchRecord, Cents, Document, FrameCount, FrameOffset, MusicalKey, Note,
-    NoteId, PAN_MAX, PAN_MIN, Phrase, Seconds, SourceFrame, SourceHash, TempoSections,
-    TimeSignature, Track, TrackId, TrackKey, TrackRole, TrackTimebase, VOLUME_DB_MAX,
-    VOLUME_DB_MIN, VocalAnalysis,
+    AnalysisHash, Cents, Document, FrameCount, FrameOffset, MusicalKey, Note, NoteId, PAN_MAX,
+    PAN_MIN, Phrase, Seconds, SourceFrame, SourceHash, TempoSections, TimeSignature, Track,
+    TrackId, TrackKey, TrackRole, TrackTimebase, VOLUME_DB_MAX, VOLUME_DB_MIN, VocalAnalysis,
 };
 
 use crate::analysis_result::merge_analysis;
@@ -344,17 +343,9 @@ impl Command {
                 if merged.cleared_auto == 0 {
                     return Some(replaced);
                 }
-                // 補正の値が消えたので、記録に再解析の印を付ける (記録がなければ今のキーで作る)
-                let record = match replaced.auto_pitch() {
-                    Some(record) => AutoPitchRecord {
-                        reanalyzed: true,
-                        ..record
-                    },
-                    None => AutoPitchRecord {
-                        key: replaced.key(),
-                        reanalyzed: true,
-                    },
-                };
+                // 補正の値が消えたので、記録に再解析の印を付ける (このトラックの記録がなければ今のキーで足す)
+                let mut record = pitch_correction::record_including(&replaced, *track);
+                record.reanalyzed = true;
                 Some(replaced.with_auto_pitch(Some(record)))
             }
             Command::SetNoteCenters { track, centers } => set_note_centers(doc, *track, centers),
@@ -1486,7 +1477,7 @@ mod tests {
         let with_record = doc.with_track_analysis(T1, Some(analysis));
         assert!(with_record.is_some());
         let doc = with_record.unwrap().with_auto_pitch(Some(AutoPitchRecord {
-            key: Some(key_of(0, KeyMode::Major)),
+            keys: [(T1, Some(key_of(0, KeyMode::Major)))].into(),
             reanalyzed: false,
         }));
         let with_offset = applied(&set_offset(1000), &doc, &reg);
@@ -1494,11 +1485,11 @@ mod tests {
         let recorded_at_zero = applied(&command, &doc, &reg);
         let recorded_at_1000 = applied(&command, &with_offset, &reg);
         let expected = Some(AutoPitchRecord {
-            key: Some(key_of(0, KeyMode::Major)),
+            keys: [(T1, Some(key_of(0, KeyMode::Major)))].into(),
             reanalyzed: true,
         });
-        assert_eq!(recorded_at_zero.auto_pitch(), expected);
-        assert_eq!(recorded_at_1000.auto_pitch(), expected);
+        assert_eq!(recorded_at_zero.auto_pitch(), expected.as_ref());
+        assert_eq!(recorded_at_1000.auto_pitch(), expected.as_ref());
     }
 
     #[test]
@@ -3780,10 +3771,10 @@ mod tests {
     fn set_key_changes_only_the_key() {
         let (reg, doc) = sm_setup("setkey", sm_standard());
         let record = AutoPitchRecord {
-            key: Some(key_of(0, KeyMode::Major)),
+            keys: [(T1, Some(key_of(0, KeyMode::Major)))].into(),
             reanalyzed: true,
         };
-        let doc = doc.with_auto_pitch(Some(record));
+        let doc = doc.with_auto_pitch(Some(record.clone()));
         assert_eq!(doc.key(), None);
 
         let new = applied(
@@ -3795,7 +3786,7 @@ mod tests {
         );
 
         assert_eq!(new.key(), Some(a_minor()));
-        assert_eq!(new.auto_pitch(), Some(record));
+        assert_eq!(new.auto_pitch(), Some(&record));
         assert_eq!(doc.key(), None);
         assert_eq!(new.tracks().len(), 2);
         for (old_track, new_track) in doc.tracks().iter().zip(new.tracks()) {

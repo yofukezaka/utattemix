@@ -1140,7 +1140,7 @@ fn s21_a_newer_schema_version_fails_the_job_and_changes_nothing() {
     let mut writer = Rig::new();
     let s4 = writer.s4_project();
     rewrite_json(&s4, "project.json", |json| {
-        json["schema_version"] = 8.into()
+        json["schema_version"] = 9.into()
     });
     let mut rig = Rig::new();
     let p0 = rig.p0();
@@ -1930,14 +1930,21 @@ fn same_bits(a: &vox_model::Document, b: &vox_model::Document) -> bool {
 }
 
 /// トラックの数 (0〜4) と、f005 の H3 と同じ生成器 (RemoveTrack、SetName、フェード、SetVisible、開始位置補正を含む)
-/// のコマンド列 (0〜30 個)。
+/// と、テンポ・キー・判定の反映の生成器のコマンド列 (0〜30 個)。 判定の反映の `source` は仮の値で、適用するときに
+/// カラオケのソースに差し替える。
 fn tracks_and_commands() -> impl Strategy<Value = (u64, Vec<Command>)> {
     (0u64..=4).prop_flat_map(|tracks| {
         let commands = if tracks == 0 {
             Just(Vec::new()).boxed()
         } else {
-            proptest::collection::vec(crate::history_tests::command_strategy(tracks), 0..=30)
-                .boxed()
+            let command = prop_oneof![
+                2 => crate::history_tests::command_strategy(tracks),
+                1 => crate::history_tests::tempo_command_strategy(
+                    tracks,
+                    vox_model::SourceHash([0; 32]),
+                ),
+            ];
+            proptest::collection::vec(command, 0..=30).boxed()
         };
         (Just(tracks), commands)
     })
@@ -1962,9 +1969,24 @@ proptest! {
             // 48000 Hz、1000 フレーム (H3 の生成器の値の範囲に合わせる)
             writer.add_track(&vec![0.25 + n as f32 / 8.0; 1000]);
         }
-        let document = (**writer.session.document()).clone();
+        let mut document = (**writer.session.document()).clone();
+        // トラックが 2 つ以上なら、1 つ目をカラオケにする (テンポの起点と判定の反映に使う)
+        if track_count >= 2 {
+            let mut tracks = document.tracks().to_vec();
+            tracks[0] = Arc::new(vox_model::Track {
+                role: TrackRole::Karaoke,
+                ..(*tracks[0]).clone()
+            });
+            document = vox_model::Document::from_parts(tracks, document.next_track_id());
+        }
+        let karaoke_source = document.used_karaoke().map(|track| track.source);
         writer.session.reset_for_test(document);
-        for command in commands {
+        for mut command in commands {
+            if let (Command::ApplyKaraokeAnalysis { source, .. }, Some(karaoke)) =
+                (&mut command, karaoke_source)
+            {
+                *source = karaoke;
+            }
             writer.session.apply(command);
         }
         for _ in 0..undos {
@@ -2115,11 +2137,11 @@ fn identity_migration(value: Value) -> Value {
     value
 }
 
-/// 既定の移行より 1 つ新しい版 (版 8) を持つ移行関数 (`project.json` と `history.bin` に 7 つずつ。 既定の現在の版は 7)。
+/// 既定の移行より 1 つ新しい版 (版 9) を持つ移行関数 (`project.json` と `history.bin` に 8 つずつ。 既定の現在の版は 8)。
 pub(crate) fn newer_than_default_migrations() -> Migrations {
     Migrations {
-        project: vec![identity_migration; 7],
-        history: vec![identity_migration; 7],
+        project: vec![identity_migration; 8],
+        history: vec![identity_migration; 8],
     }
 }
 
@@ -2140,7 +2162,7 @@ fn rewrite_version(dir: &Path, version: u32) {
 }
 
 #[test]
-fn p1_the_default_session_saves_schema_version_7_in_both_files() {
+fn p1_the_default_session_saves_schema_version_8_in_both_files() {
     let mut rig = Rig::new();
     rig.add_file("a.wav", &l1_wav());
 
@@ -2148,15 +2170,15 @@ fn p1_the_default_session_saves_schema_version_7_in_both_files() {
 
     assert_eq!(events, vec![saved(&rig.dir("song.voxproj"))]);
     let dir = rig.dir("song.voxproj");
-    assert_eq!(read_json(&dir, "project.json")["schema_version"], 7);
+    assert_eq!(read_json(&dir, "project.json")["schema_version"], 8);
     assert_eq!(
         history_header(&dir),
-        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 7, 0, 0, 0]
+        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 8, 0, 0, 0]
     );
 }
 
 #[test]
-fn p2_a_session_with_migrations_newer_than_the_default_saves_version_8_and_opens_it_again() {
+fn p2_a_session_with_migrations_newer_than_the_default_saves_version_9_and_opens_it_again() {
     let options = || RigOptions {
         migrations: Some(newer_than_default_migrations()),
         ..RigOptions::default()
@@ -2164,10 +2186,10 @@ fn p2_a_session_with_migrations_newer_than_the_default_saves_version_8_and_opens
     let mut writer = Rig::with(options());
     let s4 = writer.s4_project();
 
-    assert_eq!(read_json(&s4, "project.json")["schema_version"], 8);
+    assert_eq!(read_json(&s4, "project.json")["schema_version"], 9);
     assert_eq!(
         history_header(&s4),
-        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 8, 0, 0, 0]
+        [0x56, 0x4F, 0x58, 0x48, 0x49, 0x53, 0x54, 0x31, 9, 0, 0, 0]
     );
     let mut rig = Rig::with(options());
     let events = rig.open(&s4);
@@ -2179,7 +2201,7 @@ fn p2_a_session_with_migrations_newer_than_the_default_saves_version_8_and_opens
 }
 
 #[test]
-fn p2_version_7_is_migrated_and_version_9_is_newer() {
+fn p2_version_8_is_migrated_and_version_10_is_newer() {
     let options = || RigOptions {
         migrations: Some(newer_than_default_migrations()),
         ..RigOptions::default()
@@ -2187,7 +2209,7 @@ fn p2_version_7_is_migrated_and_version_9_is_newer() {
     let mut writer = Rig::with(options());
     let s4 = writer.s4_project();
 
-    rewrite_version(&s4, 7);
+    rewrite_version(&s4, 8);
     let mut rig = Rig::with(options());
     let events = rig.open(&s4);
     assert_eq!(project_events(&events), vec![opened(&s4)]);
@@ -2195,7 +2217,7 @@ fn p2_version_7_is_migrated_and_version_9_is_newer() {
     assert!(rig.session.undo());
     assert_eq!(rig.volume(), 2.0);
 
-    rewrite_version(&s4, 9);
+    rewrite_version(&s4, 10);
     let mut rig = Rig::with(options());
     let events = rig.open(&s4);
     assert_eq!(
@@ -3477,4 +3499,67 @@ pub(crate) mod f067 {
             }
         }
     }
+}
+
+// ---- f124: 版 7 のプロジェクトを開いた後の Undo・Redo ----
+
+#[test]
+fn m11_a_v7_project_opens_with_hand_marks_and_can_undo_and_redo() {
+    use vox_model::{FrameOffset, KeyChoice, KeyMode, MusicalKey, SongKey, Track};
+    let c_major = MusicalKey::new(0, KeyMode::Major).expect("C major");
+    let mut writer = Rig::new();
+    writer.add_track(&[0.25; 4]);
+    let document = (**writer.session.document()).clone();
+    let with_offset = |offset: i64| {
+        let track = Track {
+            offset: FrameOffset(offset),
+            ..(*document.tracks()[0]).clone()
+        };
+        document
+            .with_track_replaced(track)
+            .expect("トラックがある")
+            .with_key(Some(c_major))
+    };
+    writer.session.reset_for_test(with_offset(0));
+    writer.session.push_version_for_test(with_offset(1));
+    let dir = writer.dir("v7.voxproj");
+    assert_eq!(writer.save(&dir), vec![saved(&dir)]);
+    crate::recovery_tests::reshape_to_v7(&dir);
+    rewrite_version(&dir, 7);
+    // 前提: 版 7 の形で、手の印がない
+    let project = read_json(&dir, "project.json");
+    assert_eq!(project["schema_version"], 7);
+    assert!(
+        project["document"]["tracks"][0]
+            .get("offset_by_hand")
+            .is_none()
+    );
+    let mut reader = Rig::new();
+
+    let events = reader.open(&dir);
+
+    assert_eq!(project_events(&events), vec![opened(&dir)]);
+    assert!(!reader.session.opened_without_history());
+    let state = |rig: &Rig| {
+        let document = rig.session.document();
+        let track = &document.tracks()[0];
+        (
+            track.offset.0,
+            track.offset_by_hand,
+            document.song_key().manual,
+        )
+    };
+    let manual = Some(KeyChoice::Key(c_major));
+    assert_eq!(state(&reader), (1, true, manual));
+    assert_eq!(
+        reader.session.document().song_key(),
+        &SongKey {
+            detected: None,
+            manual
+        }
+    );
+    assert!(reader.session.undo());
+    assert_eq!(state(&reader), (0, false, manual));
+    assert!(reader.session.redo());
+    assert_eq!(state(&reader), (1, true, manual));
 }

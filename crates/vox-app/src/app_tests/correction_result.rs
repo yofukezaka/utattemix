@@ -12,7 +12,7 @@ use egui::epaint::{ColorMode, PathShape, RectShape};
 use egui::{CornerRadius, Rect, Stroke};
 use vox_core::{
     AutoPitchRecord, Cents, Command, FrameCount, KeyMode, MusicalKey, NoteId, OutputSpan,
-    SourceFrame,
+    SourceFrame, TrackId,
 };
 
 use super::note_selection::{at, ids};
@@ -36,7 +36,7 @@ fn corrected(id: u64, left: i64, width: u64, auto: Option<f64>) -> vox_core::Not
 /// 補正の記録 (キーなし)。
 fn record() -> Option<AutoPitchRecord> {
     Some(AutoPitchRecord {
-        key: None,
+        keys: [(TrackId(1), None)].into(),
         reanalyzed: false,
     })
 }

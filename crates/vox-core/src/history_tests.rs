@@ -418,9 +418,9 @@ pub(crate) fn command_strategy(tracks: u64) -> BoxedStrategy<Command> {
     .boxed()
 }
 
-/// テンポ・キー・判定の反映のコマンド。 `command_strategy` は保存の往復の性質テストも使うので、H3 だけに加える。
-/// `source` はトラックのソース。
-fn tempo_command_strategy(tracks: u64, source: SourceHash) -> BoxedStrategy<Command> {
+/// テンポ・キー・判定の反映のコマンド。 H3 と、保存の往復の性質テスト (`project_tests` の S3) が使う。
+/// `source` は判定の反映のコマンドのソース (S3 は適用するときに差し替える)。
+pub(crate) fn tempo_command_strategy(tracks: u64, source: SourceHash) -> BoxedStrategy<Command> {
     let id = (1..=tracks).prop_map(TrackId);
     let at = (-1.0f64..=20.0).prop_map(Seconds);
     let key = (0u8..=11, proptest::bool::ANY).prop_map(|(tonic, minor)| {
@@ -483,7 +483,8 @@ fn tempo_command_strategy(tracks: u64, source: SourceHash) -> BoxedStrategy<Comm
 fn h3_undo_all_returns_to_the_first_version_and_redo_all_to_the_last() {
     let fixture = RefCell::new(Fixture::new("h3"));
     let source = fixture.borrow().source;
-    let strategy = (1u64..=4).prop_flat_map(move |tracks| {
+    // トラックは 2 つ以上 (1 つ目はカラオケなので、1 つだと歌ってみたボーカルがない)
+    let strategy = (2u64..=4).prop_flat_map(move |tracks| {
         let command = prop_oneof![
             2 => command_strategy(tracks),
             1 => tempo_command_strategy(tracks, source),

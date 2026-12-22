@@ -6,7 +6,7 @@
 //! 変わった音符を含むフレーズとトラックの `Arc` だけを作り直し (`replace_notes`)、
 //! 複数のトラックにかけるときは、トラックごとの結果をドキュメントの版に順に重ねる。
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use vox_model::{
     AutoPitchRecord, Cents, Document, Note, NoteId, TrackId, TrackRole, VocalAnalysis,
@@ -133,10 +133,21 @@ fn with_record(
 ) -> Option<Document> {
     let tracks_changed = changed.is_some();
     let base = changed.as_ref().unwrap_or(doc);
-    if !tracks_changed && base.auto_pitch() == record {
+    if !tracks_changed && base.auto_pitch() == record.as_ref() {
         return None;
     }
     Some(base.with_auto_pitch(record))
+}
+
+/// `doc` の補正の記録 (なければ空で、再解析の印なし) に、`track` の記録がなければ今のキーで足したもの。
+/// `track` の記録があれば、そのキーは変えない。
+pub(crate) fn record_including(doc: &Document, track: TrackId) -> AutoPitchRecord {
+    let mut record = doc.auto_pitch().cloned().unwrap_or(AutoPitchRecord {
+        keys: BTreeMap::new(),
+        reanalyzed: false,
+    });
+    record.keys.entry(track).or_insert(doc.key());
+    record
 }
 
 /// `ApplyPitchCorrection`。
@@ -160,7 +171,7 @@ pub(crate) fn apply_to_all(doc: &Document, amount: f64) -> Option<Document> {
         doc,
         changed,
         Some(AutoPitchRecord {
-            key,
+            keys: tracks.iter().map(|&id| (id, key)).collect(),
             reanalyzed: false,
         }),
     )
@@ -206,11 +217,7 @@ pub(crate) fn apply_to_notes(
             write_correction(note, new_auto);
         }
     });
-    let record = doc.auto_pitch().or(Some(AutoPitchRecord {
-        key,
-        reanalyzed: false,
-    }));
-    with_record(doc, changed, record)
+    with_record(doc, changed, Some(record_including(doc, track)))
 }
 
 /// `ClearPitchCorrectionOfNotes`。 補正の記録は変えない。

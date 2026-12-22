@@ -947,7 +947,7 @@ fn set_track_key_is_only_for_the_cover_vocal() {
 
 // ---- 1 つの履歴 (M8) と、トランザクション ----
 
-/// 加えたコマンドと、それがドキュメントを変える状態。
+/// `full_state` のドキュメントを変える、加えたコマンド。
 fn new_commands(source: SourceHash) -> Vec<Command> {
     let other = [section(None, 90.0, 0.0, true)];
     vec![
