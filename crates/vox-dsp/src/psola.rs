@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 use std::f64::consts::PI;
 
 /// 重ね合わせた窓の和がこの値以下のサンプルは、重ね合わせの結果でなく入力を使う。
-pub(crate) const MIN_WINDOW_SUM: f64 = 1e-6;
+const MIN_WINDOW_SUM: f64 = 1e-6;
 
 /// 比の下限と上限。 下限は、窓の和が 0 になる隙間が必ずできる領域 (一定の間隔のマークで 0.5 未満) を避けるためで、
 /// 下限以上なら隙間がないという意味ではない (`psola_shift` の doc を参照)。
