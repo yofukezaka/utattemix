@@ -1,25 +1,26 @@
 //! カラオケのテンポ・拍・小節の頭の判定。
 
-use vox_model::{Seconds, TempoSection, TempoSections};
+use vox_model::TempoSections;
 
 use crate::karaoke::resample_karaoke;
 use crate::onset_envelope::envelope_of;
 use crate::progress::{OverallProgress, StageProgress};
 use crate::{AnalysisProgress, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE};
 
-use downbeat::find_bar_start;
 use periodicity::fit_beat;
+use sections::find_sections;
 use tuning::MIN_SECONDS;
 
 mod downbeat;
 mod periodicity;
+mod sections;
 pub(crate) mod tuning;
 
 /// `analyze_tempo` の進捗の重み: 12 kHz への変換は 0.0 以上 `RESAMPLE_END` 以下、発音の強さは
 /// `ENVELOPE_END` まで、テンポは 1.0 まで。
 const RESAMPLE_END: f64 = 0.35;
 const ENVELOPE_END: f64 = 0.80;
-/// 拍を当てはめた後の進捗 (小節の頭を選ぶ前)。
+/// 拍を当てはめた後の進捗 (区切りを探す前)。
 const BEAT_FIT_END: f64 = 0.90;
 
 /// テンポの判定の結果。
@@ -74,7 +75,7 @@ pub fn analyze_tempo(
         return None;
     }
     let frames = 0..envelope.values().len();
-    let Some(fit) = fit_beat(&envelope, frames.clone()) else {
+    let Some(fit) = fit_beat(&envelope, frames) else {
         overall.report(1.0);
         return Some(TempoAnalysis::Undetectable);
     };
@@ -82,15 +83,13 @@ pub fn analyze_tempo(
     if overall.is_cancelled() {
         return None;
     }
-    let bar_start = find_bar_start(&envelope, &pcm_12k, frames, &fit);
+    let found = find_sections(&envelope, &pcm_12k, &fit);
+    // 区切りを探すのは数秒かかることがあるので、その間の要求もここで受ける
+    if overall.is_cancelled() {
+        return None;
+    }
     overall.report(1.0);
-    let section = TempoSection {
-        start: None,
-        bpm: 60.0 * fit.frequency,
-        bar_start: Seconds(bar_start),
-        on_detected_beats: true,
-    };
-    let sections = TempoSections::new(vec![section])
-        .expect("区切りは 1 つで始まりがなく、BPM は 60〜200、小節の頭は有限");
+    let sections = TempoSections::new(found)
+        .expect("最初の区切りだけ始まりがなく、始まりは増える順で、BPM は 60〜200、時刻は有限");
     Some(TempoAnalysis::Detected(sections))
 }

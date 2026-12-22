@@ -2,10 +2,12 @@
 
 mod common;
 
+use std::cell::Cell;
+
 use common::RecordingProgress;
-use vox_analysis::{OnsetEnvelope, TempoAnalysis, analyze_tempo, onset_envelope};
+use vox_analysis::{AnalysisProgress, OnsetEnvelope, TempoAnalysis, analyze_tempo, onset_envelope};
 use vox_model::TempoSection;
-use vox_testkit::{AccompanimentSpec, accompaniment, noise, silence, sine};
+use vox_testkit::{AccompanimentSpec, HatDivision, TempoSpan, accompaniment, noise, silence, sine};
 
 fn envelope(pcm: &[f32], sample_rate: u32) -> OnsetEnvelope {
     let result = onset_envelope(pcm, sample_rate, &RecordingProgress::new());
@@ -600,6 +602,39 @@ fn a_cancelled_tempo_analysis_returns_none() {
     assert!(analyze_tempo(&[], 48_000, &cancelled).is_none());
 }
 
+/// 区切りを探す直前の確認を過ぎた後に、キャンセルを要求する進捗。
+#[derive(Default)]
+struct CancelDuringSections {
+    beat_fitted: Cell<bool>,
+    checks: Cell<u32>,
+}
+
+impl AnalysisProgress for CancelDuringSections {
+    fn report(&self, fraction: f64) {
+        // 0.9 は、曲全体に拍を当てはめた所
+        if (0.9..1.0).contains(&fraction) {
+            self.beat_fitted.set(true);
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        if !self.beat_fitted.get() {
+            return false;
+        }
+        self.checks.set(self.checks.get() + 1);
+        self.checks.get() > 1
+    }
+}
+
+#[test]
+fn a_tempo_analysis_cancelled_while_searching_the_sections_returns_none() {
+    let pcm = accompaniment(&AccompanimentSpec::new(12_000, 30.0, 120.0)).pcm;
+    let progress = CancelDuringSections::default();
+    let found = analyze_tempo(&pcm, 12_000, &progress);
+    assert!(progress.beat_fitted.get(), "区切りを探す所まで進んだ");
+    assert!(found.is_none(), "{found:?}");
+}
+
 #[test]
 fn the_tempo_does_not_depend_on_the_number_of_threads() {
     let pcm = accompaniment(&AccompanimentSpec::new(48_000, 30.0, 120.0)).pcm;
@@ -626,4 +661,236 @@ fn a_tempo_analysis_below_the_sample_rate_limit_panics() {
 #[should_panic(expected = "sample_rate")]
 fn a_tempo_analysis_above_the_sample_rate_limit_panics() {
     let _ = analyze_tempo(&[0.0; 10], 384_001, &RecordingProgress::new());
+}
+
+// 自動の区切り (T5・T6)
+
+/// 判定できた 12 kHz の伴奏の区切りの列。
+fn sections(pcm: &[f32]) -> Vec<TempoSection> {
+    let result = analyze(pcm, 12_000);
+    assert!(
+        matches!(result, TempoAnalysis::Detected(_)),
+        "判定できる: {result:?}"
+    );
+    let TempoAnalysis::Detected(sections) = result else {
+        unreachable!("直前で確かめた");
+    };
+    sections.as_slice().to_vec()
+}
+
+/// `bpm` で始まり、`changes` の (時刻, BPM) で速さが変わる 12 kHz の伴奏の指定。
+fn changing(seconds: f64, bpm: f64, changes: &[(f64, f64)]) -> AccompanimentSpec {
+    let mut spec = AccompanimentSpec::new(12_000, seconds, bpm);
+    spec.tempo
+        .extend(changes.iter().map(|&(at, bpm)| TempoSpan { at, bpm }));
+    spec
+}
+
+/// 最初の区切りが `bpm` で、`changes` の (小節の頭の時刻, BPM) ごとに区切りが 1 つ入る。 BPM は 0.5%
+/// 以内、始まりは変わる小節の頭から 1 小節 (後ろの速さ) 以内。
+fn assert_split(spec: &AccompanimentSpec, bpm: f64, changes: &[(f64, f64)]) {
+    let song = accompaniment(spec);
+    let found = sections(&song.pcm);
+    println!("{:?}: {found:?}", spec.tempo);
+    assert_eq!(found.len(), changes.len() + 1, "{found:?}");
+    assert_eq!(found[0].start, None);
+    assert_bpm(&found[0], bpm, 0.005);
+    assert!(found[0].on_detected_beats);
+    for (section, &(at, bpm)) in found[1..].iter().zip(changes) {
+        assert!(
+            song.bars.iter().any(|bar| (bar - at).abs() < 1e-6),
+            "{at} 秒は小節の頭"
+        );
+        assert_bpm(section, bpm, 0.005);
+        let start = section.start.map(|start| start.0);
+        assert!(
+            start.is_some_and(|start| (start - at).abs() <= 4.0 * 60.0 / bpm + 1e-6),
+            "始まり {start:?} (正解 {at})"
+        );
+        assert_eq!(section.start, Some(section.bar_start));
+        assert!(section.on_detected_beats);
+    }
+}
+
+/// 区切りが入らず、ただ 1 つの区切りになる。
+fn assert_not_split(spec: &AccompanimentSpec) -> TempoSection {
+    let song = accompaniment(spec);
+    let found = sections(&song.pcm);
+    println!("{:?}: {found:?}", spec.tempo);
+    assert_eq!(found.len(), 1, "区切りは 1 つ: {found:?}");
+    found[0]
+}
+
+#[test]
+fn a_change_from_120_to_126_bpm_is_split() {
+    assert_split(
+        &changing(120.0, 120.0, &[(60.0, 126.0)]),
+        120.0,
+        &[(60.0, 126.0)],
+    );
+}
+
+#[test]
+fn a_change_from_120_to_105_bpm_is_split() {
+    assert_split(
+        &changing(120.0, 120.0, &[(60.0, 105.0)]),
+        120.0,
+        &[(60.0, 105.0)],
+    );
+}
+
+#[test]
+fn a_change_from_150_to_110_bpm_is_split() {
+    // 150 BPM の小節は 1.6 秒で、60 秒以降の最初の小節の頭は 60.8 秒
+    assert_split(
+        &changing(120.0, 150.0, &[(60.0, 110.0)]),
+        150.0,
+        &[(60.8, 110.0)],
+    );
+}
+
+#[test]
+fn a_first_part_of_30_seconds_is_split() {
+    assert_split(
+        &changing(90.0, 120.0, &[(30.0, 126.0)]),
+        120.0,
+        &[(30.0, 126.0)],
+    );
+}
+
+#[test]
+fn a_first_part_of_26_seconds_is_not_split() {
+    let _ = assert_not_split(&changing(86.0, 120.0, &[(26.0, 126.0)]));
+}
+
+#[test]
+fn a_last_part_of_30_seconds_is_split() {
+    assert_split(
+        &changing(90.0, 120.0, &[(60.0, 126.0)]),
+        120.0,
+        &[(60.0, 126.0)],
+    );
+}
+
+#[test]
+fn a_last_part_of_26_seconds_is_not_split() {
+    let _ = assert_not_split(&changing(86.0, 120.0, &[(60.0, 126.0)]));
+}
+
+#[test]
+fn a_last_part_of_30_seconds_of_a_long_song_is_split() {
+    // 短い側は曲の 9 分の 1。 区切った後のそろい方は、区切る前の 1.1 倍ほどにしかならない
+    assert_split(
+        &changing(270.0, 120.0, &[(240.0, 126.0)]),
+        120.0,
+        &[(240.0, 126.0)],
+    );
+}
+
+#[test]
+fn a_change_of_0_9_percent_is_not_split() {
+    let _ = assert_not_split(&changing(180.0, 120.0, &[(90.0, 121.08)]));
+}
+
+#[test]
+fn a_change_of_1_0_percent_is_split() {
+    assert_split(
+        &changing(180.0, 120.0, &[(90.0, 121.2)]),
+        120.0,
+        &[(90.0, 121.2)],
+    );
+}
+
+#[test]
+fn a_change_of_1_1_percent_is_split() {
+    assert_split(
+        &changing(180.0, 120.0, &[(90.0, 121.32)]),
+        120.0,
+        &[(90.0, 121.32)],
+    );
+}
+
+#[test]
+fn two_changes_are_split_twice() {
+    assert_split(
+        &changing(180.0, 120.0, &[(60.0, 128.0), (120.0, 112.0)]),
+        120.0,
+        &[(60.0, 128.0), (120.0, 112.0)],
+    );
+}
+
+#[test]
+fn a_change_is_split_when_some_windows_cannot_be_judged() {
+    // 後ろの区間の途中の 30 秒が無音で、その中の 20 秒の窓は判定できない
+    let mut spec = changing(150.0, 120.0, &[(60.0, 126.0)]);
+    spec.mute = Some((90.0, 120.0));
+    assert_split(&spec, 120.0, &[(60.0, 126.0)]);
+}
+
+#[test]
+fn a_swaying_beat_with_noise_and_dropouts_is_not_split() {
+    let mut spec = AccompanimentSpec::new(12_000, 180.0, 120.0);
+    spec.sway = Some((0.04, 40.0));
+    spec.noise = Some((0.19, 1));
+    spec.dropout = Some((0.2, 1));
+    let section = assert_not_split(&spec);
+    assert_bpm(&section, 120.0, 0.002);
+}
+
+#[test]
+fn a_slowdown_at_the_end_is_not_split() {
+    let mut spec = AccompanimentSpec::new(12_000, 120.0, 120.0);
+    spec.slowdown = Some((105.0, 0.7));
+    let _ = assert_not_split(&spec);
+}
+
+#[test]
+fn a_silence_in_the_middle_is_not_split() {
+    let mut spec = AccompanimentSpec::new(12_000, 120.0, 120.0);
+    spec.mute = Some((50.0, 70.0));
+    let section = assert_not_split(&spec);
+    assert_bpm(&section, 120.0, 0.002);
+}
+
+#[test]
+fn a_jump_of_the_phase_is_not_split() {
+    let mut spec = AccompanimentSpec::new(12_000, 180.0, 120.0);
+    spec.phase_jump = Some((90.0, 0.12));
+    let _ = assert_not_split(&spec);
+}
+
+#[test]
+fn a_change_to_double_the_tempo_of_the_song_is_not_split() {
+    for hats in [HatDivision::Eighths, HatDivision::Quarters] {
+        let mut spec = changing(120.0, 80.0, &[(60.0, 160.0)]);
+        spec.hats = hats;
+        let _ = assert_not_split(&spec);
+    }
+}
+
+#[test]
+fn a_change_to_half_the_tempo_of_the_song_is_not_split() {
+    for hats in [HatDivision::Eighths, HatDivision::Quarters] {
+        let mut spec = changing(120.0, 160.0, &[(60.0, 80.0)]);
+        spec.hats = hats;
+        let _ = assert_not_split(&spec);
+    }
+}
+
+#[test]
+fn a_change_to_one_and_a_half_times_the_tempo_is_not_split() {
+    let _ = assert_not_split(&changing(120.0, 120.0, &[(60.0, 180.0)]));
+}
+
+#[test]
+fn a_change_to_two_thirds_of_the_tempo_is_not_split() {
+    let _ = assert_not_split(&changing(120.0, 180.0, &[(60.0, 120.0)]));
+}
+
+#[test]
+fn a_beginning_without_drums_is_not_split() {
+    let mut spec = AccompanimentSpec::new(12_000, 120.0, 120.0);
+    spec.drumless = Some((0.0, 30.0));
+    let section = assert_not_split(&spec);
+    assert_bpm(&section, 120.0, 0.002);
 }

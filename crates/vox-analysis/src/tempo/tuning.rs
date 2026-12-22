@@ -70,3 +70,32 @@ pub(crate) const CHORD_SILENCE_RATIO: f64 = 1e-3;
 pub(crate) const DOWNBEAT_MEAN_FLOOR: f64 = 0.02;
 /// 発音の強さに対する、和音の変化の重み。
 pub(crate) const DOWNBEAT_CHANGE_WEIGHT: f64 = 1.0;
+
+// 自動の区切り。 design doc の「自動の区切り」の規則を、計画の具体値にしたもの。 実際の曲では測っていない。
+
+/// 局所の速さを求める窓の長さ (フレーム。 20 秒)。
+pub(crate) const SECTION_WINDOW_FRAMES: usize = 5000;
+/// 窓の間隔 (フレーム。 2.5 秒)。
+pub(crate) const SECTION_STEP_FRAMES: usize = 625;
+/// テンポの変化とみなさない速さの比 (2 倍・半分・1.5 倍・3 分の 2 倍) と、その比とみなす幅。
+pub(crate) const HARMONIC_RATIOS: [f64; 4] = [2.0, 0.5, 1.5, 2.0 / 3.0];
+pub(crate) const HARMONIC_TOLERANCE: f64 = 0.01;
+/// 拍の位置のずれを積み上げた値の幅がこの秒以下なら区切らない。 実際の曲で測った動き 40 ms の 2.5 倍。
+pub(crate) const DRIFT_MIN_SECONDS: f64 = 0.1;
+/// 境目の候補を動かす間隔 (秒)。
+pub(crate) const BOUNDARY_STEP_SECONDS: f64 = 1.0;
+/// 境目の前後のそれぞれに要る窓の数。
+pub(crate) const BOUNDARY_MIN_WINDOWS: usize = 3;
+/// 区切りの始まりを、境目の前後この秒までの小節の頭から選ぶ。
+pub(crate) const BOUNDARY_SEARCH_SECONDS: f64 = 15.0;
+/// 区間の長さの下限 (秒) と、推定の誤差として許す秒。
+pub(crate) const SECTION_MIN_SECONDS: f64 = 30.0;
+pub(crate) const SECTION_LENGTH_TOLERANCE: f64 = 0.1;
+/// 前後の BPM の差の下限 (比) と、推定の誤差として許す比。
+pub(crate) const SECTION_MIN_BPM_DIFFERENCE: f64 = 0.01;
+pub(crate) const BPM_DIFFERENCE_TOLERANCE: f64 = 0.0005;
+/// 区切った後のそろい方 (長さで重み付けした平均) が、区切る前のこの倍以上なら区切る。
+/// 比は「1 ÷ 長い側の割合」ほどが上限なので、大きくすると長い曲の短い区間が区切れない。 合成の伴奏で
+/// 測った値は、一定のテンポ (揺れ・雑音・抜け、途中の無音) が 1.01 以下、270 秒のうち 30 秒が変わる曲が
+/// 1.125、90 秒から 180 秒の曲で変わるものが 1.5 以上。
+pub(crate) const SPLIT_GAIN_MIN: f64 = 1.05;
