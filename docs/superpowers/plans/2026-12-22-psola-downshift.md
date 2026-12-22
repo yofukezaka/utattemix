@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+**改訂:** 2026-12-23 に、f159 の再設計 (main d1ad86d。 声の区間の終わりの信号の渡し方、P9 (c)、P16、P17) に合わせて、Task 3 を足し、表と Task 2・Task 5 を改めた。
+
 **Goal:** `psola_shift_with_span` と `psola_stretch` の割り方と、下げるときの倍率をそろえる (Issue #289、f159)。 次の 2 つを直す。
 
 - 1 オクターブ下げても音高が下がらない
@@ -61,17 +63,20 @@
 | | 　変更の前の値は、299c76d (main e48035f と同じ計算) で同じ条件を測り、literal で埋める |
 | | 　理由は、`seam_ratio` (前後 480 サンプルの最大を元の信号と比べる) が、下げる移調では母音の通常の山で決まり、継ぎ目の小さな跳びを検出できないためである (Task 1 のレビュー) |
 | | ・**今までの基準:** `seam_ratio` の基準 (SEAM_LIMIT 1.1) は、倍率で割った後でもそのまま当てる |
-| P7・P9 の段差 | 段差の前後 20 ms の RMS の差 ≤ 0.5 dB。 かつ、2 階差の最大 ≤ 1.1 × 前後の通常部の 2 階差の最大 |
-| P9 (`PsolaRenderer` を通した有声の区間の端) と、P7 の片側を大きく移調する境目 (2026-12-22 に改めた) | 2 階差の最大 ≤ 1.1 × 通常部は、そのまま使う。 RMS の判定は、前後の窓どうしではなく、同じ位置の元の声との比で次のように判定する |
-| | ・`d(W) = 20·log10(RMS(出力[W]) / RMS(元の声[W]))`。 窓 W は 960 サンプル |
-| | ・端の窓は、有声の側で端に接する 20 ms |
-| | ・通常部の窓は、2 階差の通常部と同じ範囲で、20 ms の窓を 48 サンプルずつずらした全部 |
-| | ・判定は `min(0, 通常部の最小) − 0.1 ≤ d(端) ≤ max(0, 通常部の最大) + 0.1` (dB) |
-| | ・段差を検出できることを、変異 (端の 20 ms に +2 dB を掛ける、など) で確かめる |
-| | ・理由: 前後 20 ms の RMS の差は、下げた声の局所の音量の揺れ (端のない内側でも −0.48〜+1.67 dB) を測ってしまい、段差を測れない (Task 2 の相談) |
-| P9 の届き始める位置 | 製品のマークの置き方で試す。 最初のマーク m0 は区間の始まりから 1 周期の正の山、次のマーク m1 は `m1 − m0` が 0.75T〜T とする。 このとき、最初のマークの切り出しが届き始める位置 `r = 2·m0 − m1` が、区間の中 (つなぎの中と外) に来る条件を含める。 低い音高 (100 Hz) も含める |
-| | ・2 階差が 1.1 倍を超えたら、基準を緩めずに止めて、設計ステージに戻す。 f159 の「最初のマークより前は倍率を掛けたまま」を変えることになるためである |
-| P8 の跳び | 隙間の前後 1 サンプルの差の最大 ≤ 1.1 × 通常部の 1 サンプルの差の最大 |
+| P7・P9 (a) の段差 | 段差の前後 20 ms の RMS の差 ≤ 0.5 dB。 かつ、2 階差の最大 ≤ 1.1 × 前後の通常部の 2 階差の最大 (DSP 単体の、前後とも倍率を掛けた声で測る) |
+| P9 (c)・P17 の 2 階差の比 (2026-12-23、f159 の再設計 d1ad86d に合わせて改めた) | f159 の `## 検証項目` の定義をそのまま使う。 端の前後 20 ms の出力の 2 階差の最大を、次の 2 つの大きいほうで割る |
+| | ・作り直した声の 2 階差の最大。 範囲は端から 100〜200 ms 離れた所で、P17 (b) の短い音符では 20〜60 ms |
+| | ・端の前後の元の声の 2 階差の最大。 始まり (P9) では倍率を掛け、終わり (P17) では掛けない |
+| | 上限は P9 (c) 1.2、P17 (a) 1.1、P17 (b) 1.5 |
+| | 20 ms の窓の RMS の比較は使わない。 前の計画で決めた P9 のレンダラーの RMS の判定と、「届き始める位置」の判定は、この行で置き換える (記録: docs/thoughts/2026-12-22-f159-edge-step-measure.md と f159-run-edges.md) |
+| P9 (c) の条件 | 最初のマークは、区間の始まりから 1 周期以内の山に置く。 次のマークとの間隔は、周期の 0.75・0.875・1 倍とする |
+| | 元の音高は 220・100・55 Hz、移調量は下げる 5 通りとする。 最初のマークまでの距離が、最初の間隔より短い場合と長い場合を含める |
+| P16 (a) の「端のない声」 | 次の 2 つを比べる |
+| | ・同じ入力の、区間を後ろへ延ばした (後ろも有声と判定させた) レンダラーの出力に、終わりと同じ 5 ms のつなぎを掛けた音 |
+| | ・区間の後ろが声でない入力の出力 |
+| | 周期は、サンプル数で割り切れる音高 (例: 48000 Hz で 200 Hz と 100 Hz) を使い、移調量は −1200・−700・+700 セントとする。 差の上限は、元の声の山の 0.001 倍 |
+| P17 の条件 | 元の長さは 0.5 秒と 0.15 秒、伸縮比は 0.8・1.2、元の音高は 80・220 Hz、移調量は −100・−700・−1200 セントとする。 端数が残る長さと残らない長さを含める |
+| | 仕様が求める「延ばす前に上限を超え、延ばした後に収まる」条件は、延ばす前の値をテストに literal で残して示す。 例は 80 Hz・0.5 秒・1.2 倍・−100 セントで、声の終わりの位置を 8 通りに変えたうちの 1 つ |
 | P5 (c)・P6・P10 の変更前との比べ方 | Task 1 の Step 1 で、変更の前の main の出力を測り、テストに literal で埋める。 対象は次の 3 つ。 計算の決定性に頼る |
 | | ・P6 と P10 の一定のマーク: 出力の FNV-1a のチェックサム、または RMS |
 | | ・P5 (c): 継ぎ目の比 |
@@ -142,6 +147,8 @@
     - P3: `downshift_envelope_difference_is_within_limits` (220 Hz 以下とビブラートで 1.5 dB、それより上で 5.5 dB)
     - P4: `downshift_volume_difference_is_within_1_5_db` (80〜720 Hz)
     - P10: `upshift_differs_from_before_by_at_most_minus_50_db` (一定と ±2% の揺れ、比 1 のすぐ上と比 2)
+    - P9 (c): `a_lowered_run_has_no_step_at_its_start` (`PsolaRenderer` を通す。 2 階差の比 ≤ 1.2。 条件は計画の表の「P9 (c) の条件」)
+      - 作業途中のコミット (e49a7ec / rebase 後 f8c4958) の `a_lowered_run_has_no_step_at_its_edges` を、始まりだけを P9 (c) の定義で確かめる形に直す。 RMS の判定と終わりの判定は消す (終わりは Task 3 の P16・P17)
 - [ ] **Step 2: RED を確かめる**
 - [ ] **Step 3: 実装する**
   - 切り出しごとに、その切り出しから次の切り出しまでの間隔を決める比 (`clean_ratios` の値) で `downshift_gain` を求め、`overlap_add` に渡す
@@ -151,7 +158,38 @@
   - `cargo test --workspace` (既存のテストの期待値と許容差は変えない。 落ちたら止まる)
 - [ ] **Step 5: コミット**: `fix: 1 オクターブ下げても音高が下がらない psola_shift の割り方を直し、下げた音量を補う`
 
-### Task 3: `psola_stretch` の倍率
+### Task 3: レンダラーが渡す信号を、声の区間の終わりの外まで延ばす
+
+**Files:**
+- Modify:
+  - `crates/vox-render/src/renderer.rs` (`PsolaRenderer` の、PSOLA に渡す信号の範囲)
+  - `crates/vox-render/src/time_render.rs` (時間を変えるレンダラーの、同じ部分)
+  - `crates/vox-render/tests/psola_renderer.rs` (`the_run_edge_ramp_follows_the_sample_rate` の基準を作る信号の長さ)
+- Test: `crates/vox-render/tests/psola_renderer.rs`、`crates/vox-core/tests/psola_quality.rs`、`crates/vox-core/tests/time_rendering_quality.rs`
+
+**Interfaces:**
+- 2 つのレンダラーで、信号を延ばす長さを求める同じ部品を使う (例: `fn run_tail_extension(marks_in_run: &[usize]) -> usize`。 最後の 2 つのマークの差。 マークが 2 つ未満なら 0)
+- vox-dsp の関数の名前と引数は変えない。 マークは足さない
+- 出力に書く範囲、区間の端の 5 ms のつなぎの位置と長さは変えない
+
+- [ ] **Step 1: 延ばす前の値を記録する**
+  - 今のレンダラーで、P17 の条件の終わりの 2 階差の比を測り、`.superpowers/sdd/2026-12-22-psola-downshift/baseline-run-edges.md` に書く
+  - 仕様が求める「延ばす前に上限を超える条件」は、ここから選ぶ
+- [ ] **Step 2: 失敗するテストを書く**
+  - P16 (a): `the_run_end_matches_the_endless_voice` (`PsolaRenderer`。 計画の表の「P16 (a) の「端のない声」」)
+  - P16 (b): `a_source_that_ends_at_the_run_end_renders_finite_values` (`PsolaRenderer`)
+  - P17 (a): `stretched_run_end_second_difference_is_within_1_1` (元の長さ 0.5 秒)
+  - P17 (b): `short_stretched_run_end_second_difference_is_within_1_5` (元の長さ 0.15 秒)
+  - P17 (a)・(b) には、延ばす前の値 (Step 1 の literal) が上限を超えていた条件を、少なくとも 1 つずつ含める
+  - P17 (c): `a_source_that_ends_at_the_run_end_renders_finite_values_when_stretched`
+  - P13: `the_run_edge_ramp_follows_the_sample_rate` の、基準を作る信号を、レンダラーが渡すものと同じ長さにそろえる。 許容差 1e-6 は変えない
+- [ ] **Step 3: RED → 実装 → GREEN**
+  - 延ばす分は、音源の終わりより先を 0 とする
+  - 左右のチャンネルで同じ長さにする
+  - `cargo test --workspace` を通す。 `the_run_edge_ramp_follows_the_sample_rate` のほかに落ちる既存のテストがあれば、期待値を変えずに止まる
+- [ ] **Step 4: コミット**: `fix: 声の区間の終わりで PSOLA の切り出しが切れないよう、渡す信号を延ばす`
+
+### Task 4: `psola_stretch` の倍率
 
 **Files:**
 - Modify: `crates/vox-dsp/src/stretch.rs` (倍率、doc コメント、`ratio_one_half_has_no_spike_at_the_seams` の比べ方)
@@ -176,7 +214,7 @@
   - `cycle_ratios` の意味は変えない
 - [ ] **Step 3: コミット**: `fix: psola_stretch でも下げた声の音量を補う`
 
-### Task 4: レンダラーを通した確かめと文書
+### Task 5: レンダラーを通した確かめと文書
 
 **Files:**
 - Test:
@@ -185,7 +223,8 @@
 - Create: `docs/adr/0054-psola-downshift-normalization.md`
 - Modify:
   - `docs/tech-spec.md`: 見出しで探す (「時間伸縮と周期の端数」の「窓の和の正規化」、「既知の問題（下へ移調した部分の音量）」、「音質の回帰テスト」)
-  - `crates/vox-render/src/time_render.rs`・`renderer.rs` の doc コメント (音量の低下を補わないとする記述があれば)
+  - `docs/tech-spec.md` の `## レンダリングとキャッシュ`: 「時間を変える入口」の「既知の制限」にある、下へ移調した部分の音量の低下を補わないという文を直す。 「フレーズのレンダリング」に、声の区間の終わりの信号の渡し方を加える
+  - `crates/vox-render/src/time_render.rs`・`renderer.rs` の doc コメント (声の区間の終わりの信号の渡し方を書く。 音量の低下を補わないとする記述があれば直す)
 
 - [ ] **Step 1: 失敗するテストを書く**
   - P5 (c): `downshift_seams_through_the_time_renderer_are_no_worse_than_before`
@@ -193,18 +232,17 @@
     - 倍率で割った継ぎ目の比が、Task 1 の記録 × 1.05 以下であること
   - P7: `no_step_where_the_shift_crosses_zero`
     - 揺れの倍率、描いたカーブ、音符の境目のつなぎの 3 つで確かめる
-  - P9: `psola_renderer_has_no_step_where_the_first_mark_starts_to_reach`
-    - 有声の区間の終わりでも確かめる
   - P11: `unedited_phrases_and_copied_parts_are_bitwise_identical`
     - 既存のテストで足りるなら、それを指して足さない
 - [ ] **Step 2: RED → (直すものがあれば直す) → GREEN**
 - [ ] **Step 3: 文書を書く**
-  - ADR 0054 の内容は f159 の `### 文書` のとおり。 対象クレートは「なし」
-  - tech-spec と doc コメントから、古い割り方と、補わない音量の低下を今の動作とする記述を消す (P14)
+  - ADR 0054 の内容は f159 の `### 文書` のとおり。 声の区間の終わりの信号の渡し方と、マークを足す案などを採らなかった理由も書く。 対象クレートは「なし」
+  - tech-spec と doc コメントから、古い割り方と、補わない音量の低下を今の動作とする記述を消す。 ADR、tech-spec、レンダラー 2 つの doc コメントに、声の区間の終わりの信号の渡し方を書く (P14)
+  - 既知の性質 (始まりの「倍率 × 元の声」、最大約 4 dB) を tech-spec に書く
 - [ ] **Step 4: 検査する**: `pwsh scripts/check-adr.ps1`、4 検査
 - [ ] **Step 5: コミット**: `test: 下げた声をレンダラーを通して確かめ、ADR と tech-spec を書く`
 
-### Task 5: 手元の歌声の測定のコマンド (P15)
+### Task 6: 手元の歌声の測定のコマンド (P15)
 
 **Files:**
 - Create:
