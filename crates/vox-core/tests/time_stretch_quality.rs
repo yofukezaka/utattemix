@@ -67,21 +67,6 @@ fn cycle_count(out_len: usize, target: f64, period: f64) -> f64 {
     ratio_profile(out_len, target).iter().sum::<f64>() / period
 }
 
-/// 周期の数が整数 + 0.37 になる出力の長さのうち、`approx_len` に最も近いもの。
-fn fraction_out_len(approx_len: usize, target: f64, period: f64) -> usize {
-    let ramp = RAMP as f64;
-    let whole = ((approx_len as f64 - 2.0 * ramp) * target + ramp * (1.0 + target)) / period;
-    let wanted = whole.floor() + 0.37;
-    let out_len =
-        (2.0 * ramp + (wanted * period - ramp * (1.0 + target)) / target).round() as usize;
-    let fraction = cycle_count(out_len, target, period).fract();
-    assert!(
-        (fraction - 0.37).abs() < 0.02,
-        "出力 {out_len} の周期の端数 {fraction}"
-    );
-    out_len
-}
-
 /// 合成する母音の音高の種類。
 #[derive(Clone, Copy, Debug)]
 enum Pitch {
@@ -196,10 +181,50 @@ fn crossing_marks(length: usize, pitch_cents: impl Fn(usize) -> f64) -> Vec<usiz
     marks
 }
 
+/// 値の最大。 NaN が 1 つでもあれば NaN (`f64::max` は NaN を無視するので、判定が黙って通るのを防ぐ)。
+fn largest_of(values: impl Iterator<Item = f64>) -> f64 {
+    values.fold(0.0_f64, |largest, value| {
+        if largest.is_nan() || value.is_nan() {
+            f64::NAN
+        } else {
+            largest.max(value)
+        }
+    })
+}
+
+/// 2 階差の絶対値の最大。 NaN があれば NaN。
 fn largest_second_difference(samples: &[f32]) -> f32 {
-    samples
-        .windows(3)
-        .fold(0.0_f32, |m, w| m.max((w[2] - 2.0 * w[1] + w[0]).abs()))
+    largest_of(
+        samples
+            .windows(3)
+            .map(|w| f64::from((w[2] - 2.0 * w[1] + w[0]).abs())),
+    ) as f32
+}
+
+/// `psola_stretch` の出力のサンプルと `cycle_ratios`、`carry_out` がすべて有限であること。
+fn assert_finite(label: &str, output: &StretchOutput) {
+    assert!(
+        output.samples.iter().all(|sample| sample.is_finite()),
+        "[{label}] 出力に有限でない値がある"
+    );
+    assert!(
+        output.cycle_ratios.iter().all(|ratio| ratio.is_finite()),
+        "[{label}] cycle_ratios に有限でない値がある"
+    );
+    assert!(
+        output.carry_out.is_finite(),
+        "[{label}] carry_out が有限でない"
+    );
+}
+
+/// 周期ごとの補正の絶対値の最大 (セント)。 NaN があれば NaN。
+fn largest_correction_cents(output: &StretchOutput) -> f64 {
+    largest_of(
+        output
+            .cycle_ratios
+            .iter()
+            .map(|ratio| (1200.0 * ratio.log2()).abs()),
+    )
 }
 
 /// 伸縮した部分に、前後の元の信号をつないだ信号。
@@ -239,6 +264,7 @@ fn stretch_joined(source: &Source, out_len: usize, target_ratio: f64, carry_in: 
         ratios: &ratios,
         carry_in,
     });
+    assert_finite("stretch_joined", &output);
     assert_eq!(output.samples.len(), out_len);
     let delay_in = carry_in.round() as usize;
     let delay_out = output.carry_out.round() as i64;
@@ -319,11 +345,27 @@ fn check_case(report: &mut Report, case: &Case, check_f0: bool) {
     check_seams(report, &source, &joined, case);
 }
 
+/// 移調の比が 1 のとき、伸縮した部分全体の 2 階差の最大が、元の信号の 1.1 倍以下であること (区間の内側の
+/// クリックを捕まえる)。 比 ≠ 1 の出力は、パルスの形が元と違うので当てない。
+fn check_interior(report: &mut Report, source: &Source, joined: &Joined, label: &str) {
+    let ratio = f64::from(largest_second_difference(&joined.output.samples))
+        / f64::from(source.second_difference());
+    report.check(
+        &format!("[{label}] 伸縮した部分全体の 2 階差の最大 (元の信号の倍率)"),
+        ratio,
+        SEAM_LIMIT,
+        "倍",
+    );
+}
+
 /// 前後の継ぎ目の指標を、基準 (1.1 倍) と比べる。
 fn check_seams(report: &mut Report, source: &Source, joined: &Joined, case: &Case) {
     // 継ぎ目の比は 1 なので、前後 2 周期は元の周期
     let half_width = (2.0 * source.pitch.period()).ceil() as usize;
     let original = source.second_difference();
+    if case.pitch_ratio == 1.0 {
+        check_interior(report, source, joined, &case.label);
+    }
     for (name, seam) in [
         ("前の継ぎ目", joined.front_seam()),
         ("後ろの継ぎ目", joined.back_seam()),
@@ -375,6 +417,16 @@ fn the_measurements_recover_the_truth_of_unconverted_signals() {
             "{hz} Hz: 周期 {measured} (正解 {period}) 誤差 {error} セント"
         );
     }
+}
+
+/// 測定の最大値は、NaN を無視せず NaN を返す (NaN の出力が判定を黙って通らない)。
+#[test]
+fn the_maximum_measurements_propagate_nan() {
+    assert!(largest_of([1.0, f64::NAN, 0.5].into_iter()).is_nan());
+    assert!(largest_of([f64::NAN, 1.0].into_iter()).is_nan());
+    assert_eq!(largest_of([1.0, 3.0, 0.5].into_iter()), 3.0);
+    assert!(largest_second_difference(&[0.0, 0.1, f32::NAN, 0.2, 0.3]).is_nan());
+    assert!((largest_second_difference(&[0.0, 0.5, 0.0]) - 1.0).abs() < 1e-6);
 }
 
 /// `samples[start..]` の `nominal` サンプル付近の周期 (サンプル。 小数)。 長さ `window` の窓の正規化自己相関の
@@ -476,23 +528,34 @@ fn stretch_with_shift_meets_the_limits() {
 #[test]
 fn fraction_meets_the_limits() {
     let mut report = Report::default();
-    for hz in [200.0, 400.0] {
+    // 出力の長さ (周期の数が整数 + 0.37 になる長さ。 長い区間は元とほぼ同じ長さ、短い区間は 2 倍の長さで、
+    // 比が一定の部分を確保する)。 周期の数が整数 + 0.37 であることは、下の `assert!` が比の積分で確かめる
+    let lengths = [
+        (200.0, 48_000_usize, 1.0, 48_089_usize),
+        (200.0, 48_000, 1.5, 48_059),
+        (200.0, 4_800, 1.0, 9_689),
+        (200.0, 4_800, 1.5, 9_659),
+        (400.0, 48_000, 1.0, 48_044),
+        (400.0, 48_000, 1.5, 48_030),
+        (400.0, 4_800, 1.0, 9_644),
+        (400.0, 4_800, 1.5, 9_630),
+    ];
+    for (hz, region_len, pitch_ratio, out_len) in lengths {
         let period = f64::from(RATE) / hz;
-        // 長い区間は元とほぼ同じ長さ、短い区間は 2 倍の長さ (比が一定の部分を確保する)
-        for (region_len, approx_len) in [(48_000_usize, 48_000_usize), (4_800, 9_600)] {
-            for pitch_ratio in [1.0, 1.5] {
-                let out_period = period / pitch_ratio;
-                let out_len = fraction_out_len(approx_len, pitch_ratio, period);
-                let case = Case {
-                    label: format!("S3 {hz} Hz 元 {region_len} 出力 {out_len} 移調 {pitch_ratio}"),
-                    pitch: Pitch::Steady(hz),
-                    region_len,
-                    out_len,
-                    pitch_ratio,
-                };
-                check_fraction(&mut report, &case, period, out_period);
-            }
-        }
+        let out_period = period / pitch_ratio;
+        let fraction = cycle_count(out_len, pitch_ratio, period).fract();
+        assert!(
+            (fraction - 0.37).abs() < 0.02,
+            "出力 {out_len} の周期の端数 {fraction}"
+        );
+        let case = Case {
+            label: format!("S3 {hz} Hz 元 {region_len} 出力 {out_len} 移調 {pitch_ratio}"),
+            pitch: Pitch::Steady(hz),
+            region_len,
+            out_len,
+            pitch_ratio,
+        };
+        check_fraction(&mut report, &case, period, out_period);
     }
     report.finish();
 }
@@ -516,11 +579,8 @@ fn check_fraction(report: &mut Report, case: &Case, period: f64, out_period: f64
         ratios: &ratio_profile(case.out_len, case.pitch_ratio),
         carry_in: 0.0,
     });
-    let reported = output
-        .cycle_ratios
-        .iter()
-        .map(|ratio| (1200.0 * ratio.log2()).abs())
-        .fold(0.0_f64, f64::max);
+    assert_finite(label, &output);
+    let reported = largest_correction_cents(&output);
     report.check_below(
         &format!("[{label}] cycle_ratios の各周期のずれの最大"),
         reported,
@@ -560,39 +620,26 @@ fn check_fraction(report: &mut Report, case: &Case, period: f64, out_period: f64
     println!(
         "[{label}] 窓 {window} サンプルで {} 個、参考: 2 周期の窓の最大 {:.3} セント ({} 個)",
         measured.len(),
-        two_periods.iter().copied().fold(0.0_f64, f64::max),
+        largest_of(two_periods.iter().copied()),
         two_periods.len()
     );
     report.check_below(
         &format!("[{label}] 自己相関で測った周期のずれの最大 (窓 {window})"),
-        measured.iter().copied().fold(0.0_f64, f64::max),
+        largest_of(measured.iter().copied()),
         CYCLE_LIMIT_CENTS,
         "セント",
     );
-    // 端数の吸収が実際に働いている: 補正が付くか、残りが返る
-    let largest_correction = output
-        .cycle_ratios
-        .iter()
-        .map(|ratio| (1200.0 * ratio.log2()).abs())
-        .fold(0.0_f64, f64::max);
-    assert!(
-        largest_correction > 0.5 || output.carry_out != 0.0,
-        "[{label}] 吸収が働いていない: 補正 {largest_correction} セント、carry_out {}",
-        output.carry_out
-    );
+    // 端数の吸収が実際に働いている (合成音の出力)
+    check_absorption(report, &format!("{label} harmonic"), case, hz, &output);
     // 母音: `carry_out` を反映して後ろをつないだ信号の包絡と継ぎ目
     let source = source(case.pitch, case.region_len);
     let joined = stretch_joined(&source, case.out_len, case.pitch_ratio, 0.0);
     println!(
         "[{label}] 母音の carry_out {:.3}、周期の補正の最大 {:.3} セント",
         joined.output.carry_out,
-        joined
-            .output
-            .cycle_ratios
-            .iter()
-            .map(|ratio| (1200.0 * ratio.log2()).abs())
-            .fold(0.0_f64, f64::max)
+        largest_correction_cents(&joined.output)
     );
+    check_absorption(report, &format!("{label} 母音"), case, hz, &joined.output);
     report.check(
         &format!("[{label}] 母音の carry_out (半周期以内)"),
         joined.output.carry_out.abs(),
@@ -609,6 +656,47 @@ fn check_fraction(report: &mut Report, case: &Case, period: f64, out_period: f64
         envelope_excess_limit(hz * case.pitch_ratio),
     );
     check_seams(report, &source, &joined, case);
+}
+
+/// 端数 (0.37 周期) の吸収が実際に働いていること。 吸収を外す (補正を常に 0 にする) と、`carry_out` が端数の
+/// 0.37 周期 (200 Hz は 88.8 サンプル、400 Hz は 44.4 サンプル) 近くに残るので、下の条件を満たさない。
+///
+/// - 長い区間 (1.0 秒): 吸収しきって `carry_out` が 0
+/// - 短い区間 (100 ms): `|carry_out|` が 0.37 周期より小さい。 吸収しきれない (`carry_out` ≠ 0) ときは、
+///   補正が上限 (8 セント) まで使われている (7.9 セント以上)
+fn check_absorption(
+    report: &mut Report,
+    label: &str,
+    case: &Case,
+    hz: f64,
+    output: &StretchOutput,
+) {
+    if case.region_len >= 48_000 {
+        report.check(
+            &format!("[{label}] 長い区間の carry_out (0)"),
+            output.carry_out.abs(),
+            0.0,
+            "サンプル",
+        );
+        return;
+    }
+    let fraction_samples = if hz == 200.0 { 88.8 } else { 44.4 };
+    report.check_below(
+        &format!("[{label}] 短い区間の carry_out (0.37 周期 {fraction_samples} サンプル未満)"),
+        output.carry_out.abs(),
+        fraction_samples,
+        "サンプル",
+    );
+    if output.carry_out != 0.0 {
+        let largest = largest_correction_cents(output);
+        report.check(
+            &format!("[{label}] 吸収しきれないときの補正の最大 (8 セント近く)"),
+            // 7.9 セント以上であること: 上限との差が 0.1 セント以下
+            8.0 - largest,
+            0.1,
+            "セント (8 − 補正)",
+        );
+    }
 }
 
 /// S5: 前の元の信号を `carry_in = 60` サンプル後ろへずらして続けた信号の後ろに、`carry_in = 60` で伸縮した部分を
@@ -632,6 +720,7 @@ fn carried_start_meets_the_seam_limit() {
         let out_len = (48_000.0 * length_ratio) as usize;
         let joined = stretch_joined(&source, out_len, 1.0, 60.0);
         let half_width = (2.0 * pitch.period()).ceil() as usize;
+        check_interior(&mut report, &source, &joined, &label);
         report.check(
             &format!("[{label}] 始まりの継ぎ目 (元の信号の 2 階差の最大の倍率)"),
             seam_ratio(
