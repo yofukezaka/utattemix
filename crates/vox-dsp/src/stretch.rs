@@ -1,6 +1,6 @@
 //! 声の時間伸縮。 音高と長さを 1 回の PSOLA で同時に変える。
 
-use crate::psola::{MAX_RATIO, MIN_RATIO, MIN_WINDOW_SUM, is_usable, overlap_add, window_widths};
+use crate::psola::{MAX_RATIO, MIN_RATIO, is_usable, overlap_add, window_widths};
 
 /// [`psola_stretch`] の入力。
 pub struct StretchInput<'a> {
@@ -37,17 +37,20 @@ pub struct StretchOutput {
 ///    `m_a` を使い、`τ_0 = (m_a − s_0) + carry_in` (出力の 0 より前でもよい)。 `carry_in` は半周期に収める
 ///    (NaN は 0)。 `τ_k` に置く切り出しは、元の位置 `s = source_positions[round(τ_k)]` (範囲外は端の値) に最も
 ///    近い分析のマーク (同じ距離なら前)。 伸ばすときは同じ切り出しが繰り返し選ばれ、縮めるときは飛ばされる。
-///    次の位置は `τ_{k+1} = τ_k + D_j / ratio(τ_k) × (1 + c_k)` (`D_j` は `j` の前方の間隔)。
-///    `c_k` は端数の吸収の補正で、今は 0。 窓の左の端が出力の終わりに届くまで置く。
+///    次の位置は `τ_{k+1} = τ_k + D_j / ratio(τ_k) × (1 + c)` (`D_j` は `j` の前方の間隔)。
+///    窓の左の端が出力の終わりに届くまで置く。
 /// 3. 出力のサンプルは、`max(窓の和, min(1, そのサンプルの比))` で割る。 比が 1 未満のとき、窓の和の平均は比に
 ///    当たるので、重ならない切り出しも窓をかけたまま並び、周期が `1 / 比` 倍になる。 窓の和が 0 の継ぎ目も、
-///    割る数は比なので 0 のままで、絞った両隣と連続する。 割る数が 1e-6 以下のサンプル (比が 1 以上で、
-///    窓の和が 1e-6 以下) は、`source_positions` の位置の元のサンプル (線形補間) を使う。
+///    割る数は比なので 0 のままで、絞った両隣と連続する。 割る数は比が `[0.5, 2.0]` に収まるので常に 0.5 以上で、
+///    合成の経路では元のサンプルへ切り替えない。 元のサンプルの線形補間を使うのは、マークが使えないときだけ。
 ///
-/// `carry_out` は、出力の終わりを越えた軌道の先読み。 終わりを越えて最初の `τ_k` に、元の位置が続く向き
-/// (`s_end = source_positions[out_len − 1] + 1` から 1 サンプルごとに 1 サンプル進む) で最も近い分析のマークを
-/// 当てたときの、軌道と分析のマークの位相の差 (後ろの元のサンプルを何サンプル後ろへずらすと位相が合うか。
-/// 符号つき、半周期以内)。 今は吸収をせず、この差をそのまま返す。 `cycle_ratios` はすべて 1。
+/// **周期の端数**: 出力の終わりを越えて最初の `τ_k` に、元の位置が続く向き (`s_end = source_positions[out_len − 1] + 1`
+/// から 1 サンプルごとに 1 サンプル進む) で最も近い分析のマークが当たると、後ろの元のサンプルと位相が合う。
+/// 補正なしの軌道が届く位置とこの位置の差 `d` (半周期以内。 `carry_in` を受けた始まりの差も含む) を、すべての周期へ
+/// 同じ補正 `c` で配って減らす。 1 周期あたりの補正は 9.9 セント (`2^(9.9/1200)`) 以内。 `c` は、補正した軌道を
+/// 数回たどり直して、終わりの差が最も小さくなるものを選ぶ。 配りきれない残りを `carry_out` として返す
+/// (後ろの元のサンプルを何サンプル後ろへずらすと位相が合うか。 符号つき、半周期以内。 周期が合えば 0)。
+/// `cycle_ratios` は各合成の周期の補正の比 `1 + c`。
 ///
 /// 移調の比は `[0.5, 2.0]` に収める。 有限の正の数でない比 (NaN・0・負・無限大) と、足りない比は 1。
 /// 元の位置は `[0, signal.len() − 1]` に収める (有限でない位置は、前の位置)。
@@ -60,14 +63,13 @@ pub fn psola_stretch(input: &StretchInput) -> StretchOutput {
     let marks = input.marks;
     let out_len = input.source_positions.len();
     let positions = clean_positions(input.source_positions, signal.len());
-    // 重ね合わせの結果がないサンプルは、元のサンプルの線形補間を使う
-    let mut samples: Vec<f32> = positions
-        .iter()
-        .map(|&position| interpolate(signal, position))
-        .collect();
     if out_len == 0 || !is_usable(marks, signal.len()) {
+        // マークが使えないときだけ、元のサンプルの線形補間を使う
         return StretchOutput {
-            samples,
+            samples: positions
+                .iter()
+                .map(|&position| interpolate(signal, position))
+                .collect(),
             carry_out: 0.0,
             cycle_ratios: Vec::new(),
         };
@@ -90,60 +92,164 @@ pub fn psola_stretch(input: &StretchInput) -> StretchOutput {
     } else {
         input.carry_in.clamp(-half_period, half_period)
     };
-    let end_source = positions[out_len - 1] + 1.0;
-    let out_len_f = out_len as f64;
+    let route = Route {
+        marks,
+        positions: &positions,
+        ratios: input.ratios,
+        start: (marks[first_mark] as f64 - first_source) + carry_in,
+        end_source: positions[out_len - 1] + 1.0,
+    };
+    let trajectory = route.absorb_fraction();
 
-    let mut position = (marks[first_mark] as f64 - first_source) + carry_in;
-    let mut carry_out = None;
-    let mut cycle_ratios = Vec::new();
-    loop {
-        if carry_out.is_none() && position >= out_len_f {
-            carry_out = Some(trajectory_offset(marks, position - out_len_f + end_source));
-        }
-        let index = (position.round().max(0.0) as usize).min(out_len - 1);
-        let mark = nearest_mark(marks, positions[index]);
-        let placed = position.round() as i64;
-        let (left, right) = window_widths(marks, mark);
-        // 窓の左の端が出力の終わりに届くまで置く
-        if placed - left as i64 >= out_len as i64 {
-            break;
-        }
+    for cycle in &trajectory.cycles {
+        let placed = cycle.position.round() as i64;
         // 窓が出力の 0 より前で終わる切り出しは、出力に入らない
         let synthesis = placed + pad as i64;
-        debug_assert!(right <= pad);
+        debug_assert!(window_widths(marks, cycle.mark).1 <= pad);
         if synthesis >= 0 {
             overlap_add(
                 signal,
                 marks,
-                mark,
+                cycle.mark,
                 synthesis as usize,
                 &mut accumulated,
                 &mut window_sum,
             );
         }
-        // 端数の吸収の補正 c_k。 今は 0
-        let correction = 0.0_f64;
-        let ratio = clean_ratio(input.ratios.get(index).copied());
-        position += forward_interval(marks, mark) / ratio * (1.0 + correction);
-        cycle_ratios.push(1.0 + correction);
     }
 
-    for (index, slot) in samples.iter_mut().enumerate() {
-        // 比が 1 未満のときは、窓の和が比 (窓の和の平均) を下回らないように割る。 窓が重ならない
-        // 切り出しが、窓の和で 1 点ずつ割られて元の 2 周期へ戻り、音高が変わらなくなるのを防ぐ。
-        // 比が 1 以上のときは、窓の和が 1 以上なので割る数は変わらない
-        let floor = clean_ratio(input.ratios.get(index).copied()).min(1.0);
-        let divisor = window_sum[pad + index].max(floor);
-        // 割る数が 1e-6 以下のサンプルだけ、元のサンプルを使う。 比が 1 未満なら、窓の和が 0 でも割る数は比
-        // なので、元のサンプルへ切り替えず、絞った両隣と連続する 0 になる
-        if divisor > MIN_WINDOW_SUM {
-            *slot = (accumulated[pad + index] / divisor) as f32;
-        }
-    }
+    // 比が 1 未満のときは、窓の和が比 (窓の和の平均) を下回らないように割る。 窓が重ならない切り出しが、
+    // 窓の和で 1 点ずつ割られて元の 2 周期へ戻り、音高が変わらなくなるのを防ぐ。 比が 1 以上のときは、
+    // 窓の和が 1 以上なので割る数は変わらない。 割る数は常に 0.5 以上
+    let samples = (0..out_len)
+        .map(|index| {
+            let floor = clean_ratio(input.ratios.get(index).copied()).min(1.0);
+            let divisor = window_sum[pad + index].max(floor);
+            (accumulated[pad + index] / divisor) as f32
+        })
+        .collect();
     StretchOutput {
         samples,
-        carry_out: carry_out.unwrap_or(0.0),
-        cycle_ratios,
+        carry_out: trajectory.carry_out,
+        cycle_ratios: vec![1.0 + trajectory.correction; trajectory.cycles.len()],
+    }
+}
+
+/// 1 周期あたりの補正の上限 (セント)。 テストの 10 セント未満に収まる余裕を持たせる。
+const MAX_CORRECTION_CENTS: f64 = 9.9;
+/// 補正を探し直す回数。
+const SOLVE_ITERATIONS: usize = 4;
+/// これ以下の差 (サンプル) は 0 とみなす (浮動小数点の丸め)。
+const NEGLIGIBLE_OFFSET: f64 = 1e-6;
+
+/// 置く切り出し 1 つ。
+struct Cycle {
+    /// 合成の位置 `τ_k` (出力の中の小数の位置)。
+    position: f64,
+    /// 分析のマークの番号。
+    mark: usize,
+}
+
+/// 補正 `c` でたどった合成の位置の列と、終わりの差。
+struct Trajectory {
+    cycles: Vec<Cycle>,
+    /// 補正の割合 `c` (各周期の長さに `1 + c` をかけた)。
+    correction: f64,
+    /// 差を測る周期の番号 (補正なしで、終わりを越えて最初の `τ_k` の `k`)。
+    arrival_step: usize,
+    /// その周期の軌道と、最も近い分析のマークの位相の差 (半周期以内)。
+    carry_out: f64,
+    /// 始まりから、その周期までの長さ。
+    span: f64,
+}
+
+/// 合成の位置をたどるのに必要な入力。
+struct Route<'a> {
+    marks: &'a [usize],
+    positions: &'a [f64],
+    ratios: &'a [f64],
+    /// `τ_0`。
+    start: f64,
+    /// `source_positions[out_len − 1] + 1`。
+    end_source: f64,
+}
+
+impl Route<'_> {
+    /// 補正 `correction` ですべての周期をたどる。 差を測る周期は `arrival_step` 番目で、`None` なら
+    /// 終わりを越えて最初の周期。 補正で周期の位置が動いても、同じ番号の周期で測る (補正に対して差が連続になる)。
+    fn trace(&self, correction: f64, arrival_step: Option<usize>) -> Trajectory {
+        let out_len = self.positions.len();
+        let out_len_f = out_len as f64;
+        let mut position = self.start;
+        let mut cycles = Vec::new();
+        let mut arrival = None;
+        let mut step = 0;
+        loop {
+            let is_arrival = match arrival_step {
+                Some(target) => step == target,
+                None => position >= out_len_f,
+            };
+            if arrival.is_none() && is_arrival {
+                let source = position - out_len_f + self.end_source;
+                arrival = Some((
+                    step,
+                    trajectory_offset(self.marks, source),
+                    position - self.start,
+                ));
+            }
+            let index = (position.round().max(0.0) as usize).min(out_len - 1);
+            let mark = nearest_mark(self.marks, self.positions[index]);
+            let placed = position.round() as i64;
+            let (left, _) = window_widths(self.marks, mark);
+            // 窓の左の端が出力の終わりに届くまで置く
+            if placed - left as i64 >= out_len as i64 {
+                if arrival.is_some() {
+                    break;
+                }
+            } else {
+                cycles.push(Cycle { position, mark });
+            }
+            let ratio = clean_ratio(self.ratios.get(index).copied());
+            position += forward_interval(self.marks, mark) / ratio * (1.0 + correction);
+            step += 1;
+        }
+        let (arrival_step, carry_out, span) = arrival.unwrap_or((step, 0.0, 0.0));
+        Trajectory {
+            cycles,
+            correction,
+            arrival_step,
+            carry_out,
+            span,
+        }
+    }
+
+    /// 終わりの差が最も小さくなる補正 (1 周期あたり 9.9 セント以内) の軌道を返す。
+    fn absorb_fraction(&self) -> Trajectory {
+        let limit = MAX_CORRECTION_CENTS / 1200.0;
+        let (lowest, highest) = ((-limit).exp2() - 1.0, limit.exp2() - 1.0);
+        let mut best = self.trace(0.0, None);
+        let target = Some(best.arrival_step);
+        let (mut correction, mut offset, mut span) = (0.0_f64, best.carry_out, best.span);
+        for _ in 0..SOLVE_ITERATIONS {
+            if best.carry_out.abs() <= NEGLIGIBLE_OFFSET {
+                break;
+            }
+            // 差を測る周期の位置は、補正に `span / (1 + c)` の割合で比例する
+            let next =
+                (correction - offset * (1.0 + correction) / span.max(1.0)).clamp(lowest, highest);
+            if next == correction {
+                break;
+            }
+            let candidate = self.trace(next, target);
+            (correction, offset, span) = (next, candidate.carry_out, candidate.span);
+            if candidate.carry_out.abs() < best.carry_out.abs() {
+                best = candidate;
+            }
+        }
+        if best.carry_out.abs() <= NEGLIGIBLE_OFFSET {
+            best.carry_out = 0.0;
+        }
+        best
     }
 }
 
@@ -513,44 +619,171 @@ mod tests {
         );
     }
 
-    #[test]
-    fn carry_out_is_the_phase_offset_of_the_trajectory() {
-        let signal = tone();
-        let marks = tone_marks();
-        let positions: Vec<f64> = (0..12000).map(|i| 2400.0 + i as f64).collect();
-        let ratios = vec![1.0; 12000];
-        // 周期が合う: 持ち越しは 0
-        let aligned = stretch(&signal, &marks, &positions, &ratios, 0.0);
-        assert_eq!(aligned.carry_out, 0.0);
-        // 受け取った持ち越しは、そのまま次へ渡る (どちらの向きも、半周期 120 の内側)
-        for carry_in in [90.0, -90.0, 0.0] {
-            let output = stretch(&signal, &marks, &positions, &ratios, carry_in);
-            assert_eq!(output.carry_out, carry_in, "carry_in {carry_in}");
-        }
-        // 端数が残る: 元 [2400, 14400) を 24089 サンプルへ (周期 240 の 100.37 倍)
-        let positions: Vec<f64> = (0..24089).map(|i| 2400.0 + i as f64 * 0.5).collect();
-        let output = stretch(&signal, &marks, &positions, &vec![1.0; 24089], 0.0);
-        assert_eq!(output.samples.len(), 24089);
-        assert!(
-            (output.carry_out + 44.0).abs() < 1e-9,
-            "{}",
-            output.carry_out
-        );
-        assert!(output.carry_out.abs() <= 120.0);
+    /// 周期の比 `ratio` のずれ (セント)。
+    fn cents(ratio: f64) -> f64 {
+        1200.0 * ratio.log2()
+    }
+
+    /// 2 つの信号の差の RMS。
+    fn rms_difference(a: &[f32], b: &[f32]) -> f64 {
+        let sum: f64 = a
+            .iter()
+            .zip(b)
+            .map(|(x, y)| (f64::from(*x) - f64::from(*y)).powi(2))
+            .sum();
+        (sum / a.len() as f64).sqrt()
+    }
+
+    /// 元 `source_len` サンプルを `out_len` サンプルに写した、比 1 の伸縮。
+    fn stretch_region(source_len: usize, out_len: usize, carry_in: f64) -> StretchOutput {
+        let positions = linear_positions(source_len, out_len);
+        stretch(
+            &tone(),
+            &tone_marks(),
+            &positions,
+            &vec![1.0; out_len],
+            carry_in,
+        )
     }
 
     #[test]
-    fn cycle_ratios_are_one_without_absorption() {
-        let signal = tone();
-        let marks = tone_marks();
-        let positions = linear_positions(12000, 24089);
-        let output = stretch(&signal, &marks, &positions, &vec![1.0; 24089], 0.0);
-        // 周期 240 で 24089 サンプル: 周期の数は 100 を超える
-        assert!(
-            output.cycle_ratios.len() > 100,
-            "{}",
-            output.cycle_ratios.len()
-        );
+    fn matching_period_returns_zero_and_leaves_the_cycles_alone() {
+        // 元 50 周期 (12000) をそのまま 50 周期へ: 周期が合う
+        let output = stretch_region(12000, 12000, 0.0);
+        assert_eq!(output.samples.len(), 12000);
+        assert_eq!(output.carry_out, 0.0);
+        assert!(output.cycle_ratios.len() > 50);
         assert!(output.cycle_ratios.iter().all(|&r| r == 1.0));
+        // 元 50 周期を 96 周期へ (比 1.92): 出力の長さも周期の整数倍。 最後のサンプルの元の位置が
+        // 整数でなく、0.48 サンプルの差が出るので、それを吸収する (補正は 0.1 セントより小さい)
+        let output = stretch_region(12000, 23040, 0.0);
+        assert_eq!(output.carry_out, 0.0);
+        assert!(output.cycle_ratios.iter().all(|&r| cents(r).abs() < 0.1));
+    }
+
+    #[test]
+    fn carry_out_is_within_half_period() {
+        // 周期 240 の 100 周期 + 0.37 周期 (24089) と、+ 0.5 周期 (24120)。 半周期ちょうども収まる。
+        // 短い区間 (元 4 周期。 吸収できるのは約 12 サンプル) の 8 周期 + 0.37 周期 (2009) と + 0.5 周期 (2040) も同じ
+        for (source_len, out_len) in [(12000, 24089), (12000, 24120), (960, 2009), (960, 2040)] {
+            let output = stretch_region(source_len, out_len, 0.0);
+            assert_eq!(output.samples.len(), out_len);
+            assert!(
+                output.carry_out.abs() <= 120.0,
+                "out_len {out_len}: carry_out {}",
+                output.carry_out
+            );
+        }
+    }
+
+    #[test]
+    fn long_region_absorbs_to_zero() {
+        // 100 周期 × 0.578% × 240 = 約 138 サンプルまで吸収できる。 差は 0.37 周期 = 88.8 サンプル弱 (88.5)
+        let output = stretch_region(12000, 24089, 0.0);
+        assert_eq!(output.carry_out, 0.0);
+        // 短い区間 (元 4 周期 → 出力 8 周期 + 0.37 周期 = 2009): 吸収できるのは約 12 サンプル。
+        // 差は 88.5 サンプル遅れ側なので、76 サンプル前後が残る
+        let output = stretch_region(960, 2009, 0.0);
+        assert_eq!(output.samples.len(), 2009);
+        assert_ne!(output.carry_out, 0.0);
+        assert!(
+            (-80.0..-72.0).contains(&output.carry_out),
+            "carry_out {}",
+            output.carry_out
+        );
+    }
+
+    #[test]
+    fn cycle_ratios_stay_under_10_cents() {
+        // 長い区間: 補正は 88.5 サンプル / 約 24000 サンプル = 約 0.37% (約 6.4 セント) で、上限には届かない
+        let output = stretch_region(12000, 24089, 0.0);
+        assert!(output.cycle_ratios.len() > 100);
+        let largest = output
+            .cycle_ratios
+            .iter()
+            .fold(0.0_f64, |m, &r| m.max(cents(r).abs()));
+        assert!(
+            (6.0..7.0).contains(&largest),
+            "largest {largest} cents (expected about 6.4)"
+        );
+        // 短い区間: 上限 9.9 セントまで使い、10 セントを超えない
+        let output = stretch_region(960, 2009, 0.0);
+        assert!(output.cycle_ratios.len() > 8);
+        for &ratio in &output.cycle_ratios {
+            let shift = cents(ratio);
+            assert!((9.8..10.0).contains(&shift.abs()), "{shift} cents");
+        }
+        // 受け取った差を減らす向きも、10 セント未満
+        for carry_in in [100.0, -100.0] {
+            let output = stretch_region(12000, 12000, carry_in);
+            for &ratio in &output.cycle_ratios {
+                assert!(cents(ratio).abs() < 10.0, "carry_in {carry_in}: {ratio}");
+            }
+        }
+    }
+
+    #[test]
+    fn carry_in_is_absorbed() {
+        // 100 サンプルの差は、100 周期 (24000) あれば吸収できる (上限 約 138 サンプル)
+        let output = stretch_region(12000, 24000, 100.0);
+        assert_eq!(output.carry_out, 0.0);
+        let output = stretch_region(12000, 24000, -100.0);
+        assert_eq!(output.carry_out, 0.0);
+        // 50 周期 (12000) では約 69 サンプルしか吸収できず、31 サンプル前後が残る (符号は差のまま)
+        let output = stretch_region(12000, 12000, 100.0);
+        assert!(
+            (30.0..33.0).contains(&output.carry_out),
+            "carry_out {}",
+            output.carry_out
+        );
+        // -100 は始まりが 100 サンプル早く、終わりまでに周期が 1 つ増える (12240 サンプル × 0.574% = 70 サンプル)
+        let output = stretch_region(12000, 12000, -100.0);
+        assert!(
+            (-31.0..-28.0).contains(&output.carry_out),
+            "carry_out {}",
+            output.carry_out
+        );
+        // 4 周期 (960) ではほとんど吸収できない
+        let output = stretch_region(960, 960, 100.0);
+        assert_ne!(output.carry_out, 0.0);
+        assert!(output.carry_out.abs() <= 120.0);
+        assert!(
+            (90.0..100.0).contains(&output.carry_out),
+            "carry_out {}",
+            output.carry_out
+        );
+    }
+
+    #[test]
+    fn carry_in_aligns_the_start() {
+        let signal = tone();
+        let output = stretch_region(12000, 12000, 60.0);
+        // 出力の位置 [0, 240) に当たる元の信号は [2400, 2640)。 60 サンプル後ろへずらすと [2340, 2580)
+        let shifted = &signal[2340..2580];
+        let unshifted = &signal[2400..2640];
+        let shifted_error = rms_difference(&output.samples[..240], shifted);
+        let unshifted_error = rms_difference(&output.samples[..240], unshifted);
+        assert!(
+            shifted_error < unshifted_error * 0.5,
+            "shifted {shifted_error}, unshifted {unshifted_error}"
+        );
+    }
+
+    #[test]
+    fn carry_in_is_clamped() {
+        // 半周期 (120) を超える差は 120 に収める。 NaN は 0
+        for (given, clamped) in [(1000.0, 120.0), (-1000.0, -120.0), (f64::NAN, 0.0)] {
+            let output = stretch_region(12000, 12000, given);
+            let reference = stretch_region(12000, 12000, clamped);
+            assert!(
+                same_bits(&output.samples, &reference.samples),
+                "carry_in {given}"
+            );
+            assert_eq!(output.carry_out.to_bits(), reference.carry_out.to_bits());
+        }
+        // 境界の内側の 119 は 120 と違う出力
+        let inside = stretch_region(12000, 12000, 119.0);
+        let edge = stretch_region(12000, 12000, 120.0);
+        assert!(!same_bits(&inside.samples, &edge.samples));
     }
 }
