@@ -245,34 +245,9 @@ impl<'a> Planner<'a> {
             .take_while(move |segment| segment.source.start.0 < end)
     }
 
-    /// 元音源時刻 `position` が写る出力時刻。 区分の境では、後ろの区分の始まり (前の区分の終わりと同じ)。
-    /// 1:1 の区分の中は 1:1 で、それ以外の区分の中は比で写す (計画は区分の境でしか呼ばない)。
+    /// 元音源時刻 `position` が写る出力時刻 (`source_to_output`)。
     fn map(&self, position: u64) -> i64 {
-        let index = self
-            .segments
-            .partition_point(|s| s.source.end.0 <= position);
-        let Some(segment) = self.segments.get(index) else {
-            return self.segments.last().map_or(to_i64(position), |last| {
-                last.output
-                    .start
-                    .0
-                    .saturating_add(to_i64(last.output.len.0))
-            });
-        };
-        if position <= segment.source.start.0 {
-            return segment.output.start.0;
-        }
-        let offset = position - segment.source.start.0;
-        let moved = match segment.kind {
-            SegmentKind::Identity { .. } => offset,
-            _ => {
-                let source_len = segment.source.end.0.saturating_sub(segment.source.start.0);
-                let scaled = u128::from(offset) * u128::from(segment.output.len.0)
-                    / u128::from(source_len.max(1));
-                u64::try_from(scaled).unwrap_or(u64::MAX)
-            }
-        };
-        segment.output.start.0.saturating_add(to_i64(moved))
+        source_to_output(self.segments, position)
     }
 
     /// 元音源時刻の範囲 `[start, end)` が写る出力時刻の範囲。
@@ -520,6 +495,35 @@ impl<'a> Planner<'a> {
             });
         }
     }
+}
+
+/// 元音源時刻 `position` が写る出力時刻。 区分の境では、後ろの区分の始まり (前の区分の終わりと同じ)。
+/// 1:1 の区分の中は 1:1 で、それ以外の区分の中は比で写す (計画は区分の境でしか呼ばない)。
+/// 最後の区分より後ろは、最後の区分の終わり。 区分がなければ `position` のまま。
+pub(crate) fn source_to_output(segments: &[TimeSegment], position: u64) -> i64 {
+    let index = segments.partition_point(|s| s.source.end.0 <= position);
+    let Some(segment) = segments.get(index) else {
+        return segments.last().map_or(to_i64(position), |last| {
+            last.output
+                .start
+                .0
+                .saturating_add(to_i64(last.output.len.0))
+        });
+    };
+    if position <= segment.source.start.0 {
+        return segment.output.start.0;
+    }
+    let offset = position - segment.source.start.0;
+    let moved = match segment.kind {
+        SegmentKind::Identity { .. } => offset,
+        _ => {
+            let source_len = segment.source.end.0.saturating_sub(segment.source.start.0);
+            let scaled = u128::from(offset) * u128::from(segment.output.len.0)
+                / u128::from(source_len.max(1));
+            u64::try_from(scaled).unwrap_or(u64::MAX)
+        }
+    };
+    segment.output.start.0.saturating_add(to_i64(moved))
 }
 
 fn is_gap_resize(segment: &TimeSegment) -> bool {

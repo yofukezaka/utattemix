@@ -12,6 +12,7 @@ mod target;
 #[cfg(test)]
 mod test_fixture;
 mod time_plan;
+mod time_render;
 
 pub use cache::{DEFAULT_RENDER_CACHE_BYTES, RenderCache, RenderKey};
 pub use gap_render::{GAP_METHOD, GapRenderInput, render_gap};
@@ -25,3 +26,4 @@ pub use target::{
 pub use time_plan::{
     TimePlanInput, TimePlannedKind, TimePlannedSegment, TimeRenderParams, plan_time_segments,
 };
+pub use time_render::{PsolaTimeRenderer, TimeRenderInput, TimeRenderedSegment, TimeVoiceRenderer};
