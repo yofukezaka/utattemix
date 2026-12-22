@@ -167,13 +167,26 @@ impl PlaybackSegment {
         }
     }
 
-    /// 同じ中身か。 両方 `Source` なら真 (音源は同じトラックの同じものを指す)。 両方 `Rendered` なら、
-    /// サンプルの置き場が同じもの (`Arc` のデータのポインタが等しい) のときだけ真。
+    /// 同じ中身か (同じ出力時刻で同じ音を読むか)。 両方 `Source` なら、`出力の始まり - source_start` (音源の参照の
+    /// ずれ。 符号つき) が等しいときだけ真 (音源は同じトラックの同じものを指す)。 両方 `Rendered` なら、サンプルの
+    /// 置き場が同じもの (`Arc` のデータのポインタが等しい) で、かつ出力の始まりが等しいときだけ真。 種類が違えば偽。
     pub fn same_content(&self, other: &PlaybackSegment) -> bool {
         match (&self.content, &other.content) {
-            (SegmentContent::Source { .. }, SegmentContent::Source { .. }) => true,
+            (
+                SegmentContent::Source {
+                    source_start: left, ..
+                },
+                SegmentContent::Source {
+                    source_start: right,
+                    ..
+                },
+            ) => {
+                i128::from(self.output_start()) - i128::from(left.0)
+                    == i128::from(other.output_start()) - i128::from(right.0)
+            }
             (SegmentContent::Rendered(left), SegmentContent::Rendered(right)) => {
                 std::ptr::addr_eq(Arc::as_ptr(left), Arc::as_ptr(right))
+                    && self.output_start() == other.output_start()
             }
             _ => false,
         }
@@ -1333,5 +1346,87 @@ mod tests {
         // 手で計算した値: t = 49 は元音源 249 (0.249) × 0.98、t = 999 は 0.0。
         assert_eq!(expected[49], 0.249_f32 * 0.98);
         assert_eq!(expected[999], 0.0);
+    }
+
+    // ---- f115: 同じ中身の判定は、音源の参照のずれを見る ----
+
+    #[test]
+    fn same_content_of_sources_compares_the_shift_between_output_and_source() {
+        // 出力 300 から元音源 200 (ずれは 100)。 出力の始まりと元音源の始まりが違っても、ずれが同じなら同じ中身。
+        let base = segment_at(300, 400, 200);
+        assert!(base.same_content(&base.clone()));
+        assert!(base.same_content(&segment_at(400, 10, 300)));
+        assert!(base.same_content(&segment_at(100, 10, 0)));
+        // ずれが 1 違えば違う中身 (どちらの向きでも)。
+        assert!(!base.same_content(&segment_at(300, 400, 201)));
+        assert!(!base.same_content(&segment_at(300, 400, 199)));
+        assert!(!segment_at(300, 400, 201).same_content(&base));
+        assert!(!segment_at(300, 400, 199).same_content(&base));
+        // 長さは関係しない。
+        assert!(base.same_content(&segment_at(300, 1, 200)));
+        // 出力と元音源が同じ位置 (ずれ 0) と、後ろへのずれは別。
+        assert!(!segment_at(300, 400, 300).same_content(&segment_at(300, 400, 400)));
+    }
+
+    #[test]
+    fn same_content_of_rendered_elements_needs_the_same_samples_at_the_same_output_start() {
+        let track = with_rendered(vec![30.0, 40.0]);
+        let rendered = track.segments[1].clone();
+        assert!(rendered.same_content(&rendered.clone()));
+        // 同じ置き場でも、出力の始まりが 1 違えば違う中身 (どちらの向きでも)。
+        let mut later = rendered.clone();
+        later.span.start = TrackFrame(rendered.span.start.0 + 1);
+        assert!(!rendered.same_content(&later));
+        assert!(!later.same_content(&rendered));
+        let mut earlier = rendered.clone();
+        earlier.span.start = TrackFrame(rendered.span.start.0 - 1);
+        assert!(!rendered.same_content(&earlier));
+        // 長さだけが違うのは、同じ置き場で同じ出力の始まりなので同じ中身。
+        let mut longer = rendered.clone();
+        longer.span.len = FrameCount(rendered.span.len.0 + 1);
+        assert!(rendered.same_content(&longer));
+        // 出力の始まりが同じでも、置き場が違えば違う中身。
+        assert!(!rendered.same_content(&with_rendered(vec![30.0, 40.0]).segments[1]));
+        // 種類が違えば違う中身。
+        assert!(!rendered.same_content(&segment_at(3, 2, 3)));
+        assert!(!segment_at(3, 2, 3).same_content(&rendered));
+    }
+
+    #[test]
+    fn same_content_at_sees_the_shift_of_the_source_elements() {
+        let forward = shifted_mono(&FORWARD);
+        let backward = shifted_mono(&BACKWARD);
+        // 要素の境の前後。 `[300, 700)` はずれが違い、そのほかは同じ。
+        for index in [0_u64, 299] {
+            assert!(same_at(&forward, &backward, index), "frame {index}");
+        }
+        for index in [300_u64, 301, 699] {
+            assert!(!same_at(&forward, &backward, index), "frame {index}");
+        }
+        for index in [700_u64, 999, 1000] {
+            assert!(same_at(&forward, &backward, index), "frame {index}");
+        }
+    }
+
+    #[test]
+    fn needs_crossfade_follows_the_shift_of_the_source_elements() {
+        let forward = shifted_mono(&FORWARD);
+        let backward = shifted_mono(&BACKWARD);
+        assert!(forward.needs_crossfade(&backward));
+        assert!(backward.needs_crossfade(&forward));
+        // 出力と元音源が同じ位置の 1 つの要素と、元音源の始まりが 1 だけずれた要素。
+        let plain = shifted_mono(&[(0, 1000, 0)]);
+        let one_off = shifted_mono(&[(0, 1000, 1)]);
+        assert!(plain.needs_crossfade(&one_off));
+        assert!(!plain.needs_crossfade(&shifted_mono(&[(0, 1000, 0)])));
+        // 同じずれの分け方だけが違う列は、切り替えない。
+        let resplit = shifted_mono(&[
+            (0, 300, 0),
+            (300, 200, 200),
+            (500, 200, 400),
+            (700, 300, 700),
+        ]);
+        assert!(!forward.needs_crossfade(&resplit));
+        assert!(!resplit.needs_crossfade(&forward));
     }
 }

@@ -121,7 +121,7 @@ fn output_ranges(trigger: &PrefetchTrigger) -> [Option<Range<u64>>; 2] {
     ]
 }
 
-/// セグメントの `range` (トラックのフレーム番号) のページを、1 ページにつき 1 回読む。
+/// セグメントの `range` (セグメントのフレーム番号) のページを、1 ページにつき 1 回読む。
 fn touch(segment: &dyn SegmentSamples, range: &Range<u64>) {
     let channels = usize::from(segment.channels()).max(1);
     let samples = segment.interleaved();
@@ -159,7 +159,7 @@ impl Prefetcher {
     }
 
     /// 前回から新しいきっかけがあれば、そのときの再生位置の先 2 秒分 (ループありなら折り返しの先を含む)
-    /// を、すべてのトラックについて先読みして、読んだ範囲 (トラックのフレーム番号。 トラックの順に、
+    /// を、すべてのトラックについて先読みして、読んだ範囲 (音源のフレーム番号 = 元音源時刻。 トラックの順に、
     /// トラックごとに起点から並べる) を返す。 新しいきっかけがなければ `None`。
     pub fn run_once(&self) -> Option<Vec<Range<u64>>> {
         let (generation, trigger) = self.shared.prefetch.read()?;
@@ -192,8 +192,20 @@ impl Prefetcher {
                         let SegmentContent::Source { samples, .. } = &segment.content else {
                             continue;
                         };
-                        let part = converted.start.max(segment.output_start())
+                        // 出力時刻の読む範囲と要素の範囲の重なりを、元音源時刻に写す。 音源のフレーム数で切り、
+                        // 音源の外 (ずれで指す先が音源の終わりを越える分) は読まない。
+                        let overlap = converted.start.max(segment.output_start())
                             ..converted.end.min(segment.output_end());
+                        if overlap.start >= overlap.end {
+                            continue;
+                        }
+                        let Some(source_start) = segment.source_frame(overlap.start) else {
+                            continue;
+                        };
+                        let part = source_start
+                            ..source_start
+                                .saturating_add(overlap.end - overlap.start)
+                                .min(samples.frames().0);
                         if part.start < part.end {
                             touch(&**samples, &part);
                             ranges.push(part);
@@ -250,5 +262,67 @@ impl Drop for PrefetchWorker {
         if let Some(join) = self.join.take() {
             let _ = join.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // 先読みの返す範囲を、1 つだけの範囲の `vec![0..1000]` のまま書く
+    #![allow(clippy::single_range_in_vec_init)]
+
+    use std::ops::Range;
+
+    use crate::test_support::{Rig, shifted_track};
+
+    const FORWARD: [(u64, u64, u64); 3] = [(0, 300, 0), (300, 400, 200), (700, 300, 700)];
+    const JUMPING: [(u64, u64, u64); 2] = [(0, 500, 0), (500, 500, 600)];
+
+    /// 1000 フレームの音源を `parts` (出力の始まり, 長さ, 元音源の始まり) の列にした 48 kHz のトラックで、出力時刻の
+    /// `[from, to)` を範囲として再生を始めたときの、先読みが読んだ範囲 (元音源時刻)。
+    fn prefetched(parts: &[(u64, u64, u64)], from: u64, to: u64) -> Vec<Range<u64>> {
+        let track = shifted_track(1, vec![0.25; 1000], 1, 48000, parts);
+        let mut rig = Rig::new(48000, vec![track]);
+        rig.play_range(from, to);
+        rig.prefetcher.run_once().expect("a new trigger")
+    }
+
+    #[test]
+    fn prefetch_reads_the_shifted_source_range() {
+        // 出力時刻 [250, 350) は、要素 [0, 300) の [250, 300) (元音源 [250, 300)) と、要素 [300, 700) の [300, 350)
+        // (元音源 [200, 250))。
+        assert_eq!(prefetched(&FORWARD, 250, 350), vec![250..300, 200..250]);
+        // 要素の中だけを読む範囲は、元音源の同じ長さ。
+        assert_eq!(prefetched(&FORWARD, 400, 450), vec![300..350]);
+        // 範囲の端が要素の境と同じなら、隣の要素は読まない。
+        assert_eq!(prefetched(&FORWARD, 300, 700), vec![200..600]);
+        assert_eq!(prefetched(&FORWARD, 0, 300), vec![0..300]);
+    }
+
+    #[test]
+    fn prefetch_stops_at_the_source_end() {
+        // 飛ぶ列の出力時刻 [900, 1000) は元音源時刻 [1000, 1100) で、音源の外なので読まない。
+        assert_eq!(prefetched(&JUMPING, 900, 1000), Vec::<Range<u64>>::new());
+        // 音源の端をまたぐ範囲は、音源の中だけ (出力 [880, 1000) は元音源 [980, 1100) → [980, 1000))。
+        assert_eq!(prefetched(&JUMPING, 880, 1000), vec![980..1000]);
+        // 音源の中を読む要素と外を読む要素の両方にかかる範囲。
+        assert_eq!(prefetched(&JUMPING, 450, 950), vec![450..500, 600..1000]);
+        // 音源の全体の外 (元音源の始まりが音源の終わりより後ろ) だけの列は、何も読まない。
+        assert_eq!(
+            prefetched(&[(0, 1000, 5000)], 0, 1000),
+            Vec::<Range<u64>>::new()
+        );
+    }
+
+    #[test]
+    fn prefetch_reads_a_backward_jump_to_the_head_of_the_source() {
+        // 元音源の始まりが出力の始まりより小さい要素 (出力 100 から元音源 0 から) の、出力 [100, 150) は元音源 [0, 50)。
+        assert_eq!(
+            prefetched(&[(0, 100, 0), (100, 900, 0)], 100, 150),
+            vec![0..50]
+        );
+        assert_eq!(
+            prefetched(&[(0, 100, 0), (100, 900, 0)], 90, 110),
+            vec![90..100, 0..10]
+        );
     }
 }
