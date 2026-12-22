@@ -132,7 +132,7 @@
 | 拡大率 | `pixels_per_second` | タイムラインの 1 秒あたりのピクセル数 |
 | 時間ルーラー | `tick_interval`、`tick_label`、`visible_ticks` | タイムラインの上端の、分・秒の目盛り。 型はなく、目盛りの間隔 (`tick_interval`)・ラベル (`tick_label`)・表示する目盛りの一覧 (`visible_ticks`) を vox-app の `ruler.rs` の関数で求め、`timeline.rs` が描く |
 | 再生位置 | `playhead` | 再生を始める位置、または再生中の位置 (出力時刻) |
-| 範囲選択 | `TimeSelection` | タイムライン上で選んだ時間の範囲。 補正の部分適用 (`selection`) とは別のもの |
+| 範囲選択 | `TimeSelection` | タイムライン上で選んだ時間の範囲。 補正の部分適用 (`selection`) と、ループ範囲 (`loop_range`) とは別のもの |
 | 波形ピーク | `WaveformPeaks` | 波形を描くための、ブロックごとの最小値と最大値の多段ピラミッド (段 8 以上)。 拡大した描画のために、32 サンプルのブロックの段 (段 5、`ZOOMED_LEVEL`) を別に持つ |
 
 元音源時刻と出力時刻は混同しやすい。値を受け渡すときは、どちらの時刻かが型か名前で分かるようにする。
@@ -282,6 +282,11 @@
 | 足し方 | `LayerRoute` (vox-engine。 `mixer.rs`) | ミキサーが、1 つの流れのリサンプルの後の左右の値を、どのチャンネルへ足すかの規則。 トラックの `compare` と流れ (`StreamLayer`) から `LayerRoute::of` が決める。 `Stereo` は左右をそのまま (`Off`・`Overlay` と、`Split` でないすべて)、`Left` は左右の平均を左だけへ (`Split` の補正前)、`Right` は左右の平均を右だけへ (`Split` の補正後)。 `Stereo` は比較の機能の前と同じ足し算 |
 | 書き出し | `export` | 音声ファイルとして出力すること。プロジェクトの保存（`save`）と区別する |
 | トランスポート | `Transport` | 再生・一時停止・停止・ループの操作と再生位置の表示 |
+| ループ再生 | `looping` (`Transport::is_looping`)、`TransportCommand::SetLoop`、`Session::set_loop` | ツールバーのループ再生のオン・オフ。 オフの間はループ範囲が効かず、曲の終わりで止まる。 オンで有効なループ範囲がなければ、曲の終わりで曲の頭へ戻る。 UI の状態で、プロジェクトに保存しない |
+| ループ範囲 | `Playback::loop_range` (vox-core。 秒の正本。 `Option<(Seconds, Seconds)>`)、`Session::loop_range`・`set_loop_range`、`TransportState::loop_range`・`TransportCommand::SetLoopRange` (vox-engine。 出力のフレーム番号の [a, b))、`MIN_LOOP_RANGE_SECONDS` (長さの下限 0.1 秒) | 再生で繰り返す時間の範囲。 範囲選択 (`TimeSelection`) とは別の値。 プロジェクト・履歴・アプリの設定に入れず、保存しない。 新規・開く・復旧で消え、「元に戻す」「やり直す」では変わらない。 帯とメニューは f148。 [ADR 0049](adr/0049-loop-range.md) |
+| 有効なループ範囲 | `Transport::effective_loop_range` (vox-engine。 非公開) | ループ再生がオンで、範囲選択の再生中でなく、始めが終わりより前で、始めが曲の終わり (`project_end`) より前にあるループ範囲。 終わりは曲の終わりで切って扱う。 これがないときの再生は今までのループになる。 曲が短くなって有効でなくなっても、範囲の値 (秒) は変わらない |
+| 選択範囲をループ範囲にする | `Session::loop_selection`、`Session::can_loop_selection` | 選択範囲を曲の終わりで切って (0.1 秒より短くなるときはできない)、ループ範囲にし、ループ再生をオンにする。 再生中なら位置を飛ばさず、選択範囲の再生ならやめて今の位置から続け、再生していなければ再生位置を範囲の始めへ移す |
+| 折り返した後の終わりの位置 | `Transport::wrap_limit`、`PrefetchTrigger::wrap_limit` | 折り返し先から再生を続けたときの終わりの位置。 先読みが、折り返した後の範囲を切るのに使う |
 | オーディオ設定 | `AudioSettings` | 出力デバイス、サンプルレート、バッファサイズの設定 |
 | オーディオ出力 | `AudioOutput` | 出力デバイスを抽象化したトレイト |
 | 再生用スナップショット | `PlaybackSnapshot` | エンジンが再生に使う、トラックの一覧。 トラック (`TrackPlayback`) は、セグメントの列 (`Arc<[PlaybackSegment]>`) とミキサーの係数・入力の版番号を持つ |
