@@ -80,6 +80,41 @@ pub(crate) fn voiced_frames(frame_count: usize, voiced: Range<usize>) -> Analysi
     .expect("解析のフレームの値")
 }
 
+/// `frame_count` フレームの解析のフレームの値。 全フレームを `base` (区別, 音量 dB) にして、`paints` の
+/// フレームの範囲を順に上書きする。 有声のフレームの音高は `PITCH`。
+pub(crate) fn painted_frames(
+    frame_count: usize,
+    base: (FrameClass, f32),
+    paints: &[(Range<usize>, FrameClass, f32)],
+) -> AnalysisFrames {
+    let mut cells = vec![base; frame_count];
+    for (frames, class, loudness) in paints {
+        for cell in &mut cells[frames.start.min(frame_count)..frames.end.min(frame_count)] {
+            *cell = (*class, *loudness);
+        }
+    }
+    let class: Vec<FrameClass> = cells.iter().map(|cell| cell.0).collect();
+    let f0 = class
+        .iter()
+        .map(|class| (*class == FrameClass::Voiced).then_some(Cents(PITCH)))
+        .collect();
+    let drift = class
+        .iter()
+        .map(|class| (*class == FrameClass::Voiced).then_some(Cents(0.0)))
+        .collect();
+    AnalysisFrames::new(
+        RATE,
+        HOP as u32,
+        1,
+        f0,
+        drift,
+        vec![0.5; frame_count],
+        cells.iter().map(|cell| cell.1).collect(),
+        class,
+    )
+    .expect("解析のフレームの値")
+}
+
 /// 母音 (220 Hz) を 9600 から 52800 に置いた、長さ `TOTAL` の音源と、その解析のフレームの値とピッチマーク。
 pub(crate) fn fixture() -> Fixture {
     let vowel = formant_voice(RATE, 43_200, |_| PITCH, |_| 1.0);
