@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use vox_core::logging::{self, Logging, RealLogFs};
+use vox_core::logging::{self, LogGuard, Logging, RealLogFs};
 use vox_core::{AutosaveFs, AutosaveSession, Clock, Session, default_autosave_dir};
 
 /// 自動保存のセッションを始めて、`session` に組み込む。 `dir` は自動保存のフォルダ。 自分のセッションのフォルダと
@@ -45,4 +45,21 @@ pub fn log_started(pid: u32) {
 /// ウィンドウを閉じた後のアプリの終了を書く。
 pub fn log_exited(pid: u32) {
     tracing::info!(version = %env!("CARGO_PKG_VERSION"), pid, "app exited");
+}
+
+/// 起動の失敗 (`run_native` がエラーを返した) を ERROR で書く。
+pub fn log_startup_failed(error: &dyn std::fmt::Display) {
+    tracing::error!(error = %error, "app failed to start");
+}
+
+/// `run_native` が終わった後の処理。 失敗なら理由を書き、終了を書き、渡した行を書き終えるのを待ってから
+/// (最大 2 秒)、`result` をそのまま返す (終了コードは変わらない)。
+pub fn finish(result: eframe::Result, pid: u32, guard: LogGuard) -> eframe::Result {
+    if let Err(error) = &result {
+        log_startup_failed(error);
+    }
+    log_exited(pid);
+    // 渡したログの行を書き終えるのを待ってから終わる (最大 2 秒)
+    drop(guard);
+    result
 }

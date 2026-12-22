@@ -449,20 +449,20 @@ fn l5_a_size_that_cannot_be_read_drops_every_line() {
 // ---- L7: 書き込みが止まっていても、行を渡す側は戻る ----
 
 /// 開けるまで書き込みを止める門。
-struct Gate {
+pub(crate) struct Gate {
     open: Mutex<bool>,
     changed: Condvar,
 }
 
 impl Gate {
-    fn new() -> Arc<Gate> {
+    pub(crate) fn new() -> Arc<Gate> {
         Arc::new(Gate {
             open: Mutex::new(false),
             changed: Condvar::new(),
         })
     }
 
-    fn open(&self) {
+    pub(crate) fn open(&self) {
         *self.open.lock().unwrap() = true;
         self.changed.notify_all();
     }
@@ -491,8 +491,8 @@ impl Write for GatedFile {
 }
 
 /// 実ファイルに委ね、ファイルへの書き込みだけを門で止める。
-struct GatedFs {
-    gate: Arc<Gate>,
+pub(crate) struct GatedFs {
+    pub(crate) gate: Arc<Gate>,
 }
 
 impl LogFs for GatedFs {

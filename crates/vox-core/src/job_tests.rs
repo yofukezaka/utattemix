@@ -609,6 +609,32 @@ fn j1_a_panic_delivers_the_defined_result() {
 }
 
 #[test]
+fn a_worker_panic_writes_two_lines_and_the_job_still_fails() {
+    crate::panic_log_tests::install_once_for_tests();
+    let capture = Capture::start();
+    let (mut session, _tmp) = new_session("panic-hook");
+    let (job, driver) = scripted(&[1.0]);
+    session.start_job(job);
+
+    driver.send_without_waiting(Cmd::Panic);
+    let events = wait_idle(&mut session);
+
+    // ジョブの失敗の知らせと、アプリが続く動きは、フックがなかったときと同じ
+    assert_eq!(driver.applied(), vec![Output::Panicked]);
+    assert_eq!(capture.lines("job failed").len(), 1);
+    assert!(session.jobs().is_empty());
+    let _ = events;
+    // フックの行 (位置つき) と、ワーカーが捕まえた行の 2 行が、この順に書かれる
+    let lines = capture.lines("panic_message=boom in scripted job");
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for needle in [" ERROR ", "job_tests.rs", "line=", "thread=load-job-"] {
+        assert!(lines[0].contains(needle), "{needle:?} がない: {}", lines[0]);
+    }
+    assert!(!lines[0].contains("panic caught"), "{}", lines[0]);
+    assert!(lines[1].contains("panic caught"), "{}", lines[1]);
+}
+
+#[test]
 fn j1_a_spawn_failure_delivers_the_defined_result() {
     let capture = Capture::start();
     let (mut session, _tmp) = new_session("spawn-failure");
