@@ -1,6 +1,7 @@
 //! pYIN (確率的 YIN) による F0 推定。
 
 mod candidates;
+mod low_pitch;
 mod viterbi;
 
 use crate::{AnalysisProgress, F0Estimator, F0Frame, F0Track};
@@ -99,6 +100,7 @@ impl PyinFrameAnalyzer {
     /// lead は、最大の遅れ `tau_max` と基準の周期 (100 Hz の周期と 1760 Hz の周期の平均) の平均 (`window_lead`)。
     /// 周期 T の候補が使うのは区間の始まりから W + T サンプルなので、T が基準の周期のとき、その中心が元音源時刻
     /// `frame × hop` に来る。 残るずれ (推定が真値より遅れる向きを正とする) は (基準の周期 − T) ÷ 2 になる。
+    /// 120 Hz より低い音のずれは、`Pyin` の `estimate` がビタビの後に補正する (`low_pitch`)。
     /// 有限でないサンプルは 0 として扱う。
     pub(crate) fn analyze(&mut self, pcm: &[f32], frame: usize) -> Vec<Candidate> {
         let frame_len = self.frame.len();
@@ -158,6 +160,11 @@ impl F0Estimator for Pyin {
     /// 1 つのフレームの計算は 1 つのスレッドの中で閉じ、結果は順番を保って集めるので、
     /// スレッドの数によらずビット単位で同じ結果になる。
     ///
+    /// ビタビで有声・無声と音高の経路を決めた後に、120 Hz より低いフレームの F0 を、フレームの時刻より
+    /// (T − 1/120 秒) ÷ 2 だけ前の時刻の、補正前の F0 の直線補間に置き換える (T はそのフレームの周期)。
+    /// 補間に使うフレームから今のフレームまでに無声のフレームがあるときと、読む時刻が最初のフレームより
+    /// 前のときは、元の値を使う。 有声・無声の判定と有声確率は変えない。
+    ///
     /// # Panics
     ///
     /// `sample_rate` が 8000 Hz 未満、または 384000 Hz を超えるとき。
@@ -199,11 +206,12 @@ impl F0Estimator for Pyin {
         }
 
         let path = viterbi::decode(&candidates, progress)?;
-        let frames = candidates
+        let frames: Vec<F0Frame> = candidates
             .iter()
             .zip(&path)
             .map(|(frame_candidates, bin)| output_frame(frame_candidates, *bin))
             .collect();
+        let frames = low_pitch::correct_low_pitch_timing(&frames, sample_rate, hop);
         progress.report(1.0);
         Some(F0Track::new(hop_frames, frames))
     }

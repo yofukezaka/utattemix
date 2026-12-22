@@ -1,8 +1,10 @@
 //! F1〜F5、F7、F8: pYIN (`Pyin`) の精度、値の範囲の契約、キャンセルと進捗、スレッドの数によらない結果。
 //! G1 (f108): pYIN の F0 の時刻のずれ (lag。 推定(t) = 真値(t − lag)。 正なら推定が遅れている)。
 //!
-//! 判定の対象にするフレームは、信号 (有声と無音をつないだ信号では区間) の始まりから 50 ms 後以降、
-//! 終わりの 50 ms 前以前の元音源時刻 `i × hop` を持つものだけ。 割合は `条件を満たす数 / 判定対象の数`。
+//! F1〜F8 の規則で判定の対象にするフレームは、信号 (有声と無音をつないだ信号では区間) の始まりから
+//! 50 ms 後以降、終わりの 50 ms 前以前の元音源時刻 `i × hop` を持つものだけ。 割合は
+//! `条件を満たす数 / 判定対象の数`。 G1 の判定の対象は、元音源時刻が 0.2 秒以上 1.2 秒以下
+//! (揺れの 5 周期ぶん) のフレーム。
 
 use std::cell::{Cell, RefCell};
 use std::f64::consts::PI;
@@ -386,9 +388,10 @@ fn measured_lag_ms(track: &F0Track, sample_rate: u32, truth: impl Fn(f64) -> f64
         .map(|(i, frame)| ((i * hop) as f64 / f64::from(sample_rate), frame))
         .filter(|(time, _)| (0.2..=1.2).contains(time))
         .map(|(time, frame)| {
-            let f0 = frame.f0;
-            assert!(f0.is_some(), "{time} 秒のフレームが有声でない");
-            (time, f0.map_or(0.0, |cents| cents.0))
+            let Some(cents) = frame.f0 else {
+                panic!("{time} 秒のフレームが有声でない");
+            };
+            (time, cents.0)
         })
         .collect();
     assert!(!judged.is_empty(), "判定対象のフレームがない");
@@ -402,7 +405,8 @@ fn measured_lag_ms(track: &F0Track, sample_rate: u32, truth: impl Fn(f64) -> f64
         .map(|step| f64::from(step) * 0.05)
         .map(|lag_ms| (lag_ms, squared_error(lag_ms)))
         .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map_or(f64::NAN, |(lag_ms, _)| lag_ms)
+        .map(|(lag_ms, _)| lag_ms)
+        .expect("lag の候補がある")
 }
 
 /// G1: `frequencies` (Hz) を中心とするビブラートの合成音で、44100 Hz と 48000 Hz の lag の大きさが 2.5 ms 以内。
@@ -455,5 +459,7 @@ fn the_lag_meter_recovers_a_known_lag() {
 
 #[test]
 fn vibrato_lag_is_within_2_5_ms() {
-    assert_vibrato_lags(&[104.0, 115.0, 130.0, 220.0, 440.0, 880.0, 1700.0]);
+    assert_vibrato_lags(&[
+        57.0, 70.0, 82.4, 90.0, 104.0, 115.0, 130.0, 220.0, 440.0, 880.0, 1700.0,
+    ]);
 }
