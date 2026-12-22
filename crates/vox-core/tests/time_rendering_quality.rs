@@ -430,6 +430,18 @@ fn stretched(scene: &Scene, stretch: &Stretch, stereo: bool) -> (Vec<Arc<Phrase>
 /// 伸縮した部分の周期のずれ (セント) の最大。 比が一定の部分 (両端 50 ms を除く) のすべての周期を、40 ms 以上の窓を
 /// 1 周期ずつ進めて自己相関で測る (f112 の `check_fraction` と同じ)。
 fn largest_cycle_deviation(samples: &[f32], start: usize, end: usize, out_period: f64) -> f64 {
+    largest_cycle_deviation_over(samples, start, end, out_period, 10)
+}
+
+/// `largest_cycle_deviation` と同じ測定を、測る窓が `min_windows` 個より多ければ行う (出力の周期が長く、伸縮した部分が短いと、
+/// 窓が少ししか取れない)。
+fn largest_cycle_deviation_over(
+    samples: &[f32],
+    start: usize,
+    end: usize,
+    out_period: f64,
+    min_windows: usize,
+) -> f64 {
     let step = out_period.round() as usize;
     let high = (out_period * 1.2).ceil() as usize;
     let window = ((MEASURE_WINDOW / out_period).ceil() * out_period).round() as usize;
@@ -442,7 +454,7 @@ fn largest_cycle_deviation(samples: &[f32], start: usize, end: usize, out_period
         count += 1;
         at += step;
     }
-    assert!(count > 10, "自己相関で測った窓が少ない: {count}");
+    assert!(count > min_windows, "自己相関で測った窓が少ない: {count}");
     largest
 }
 
@@ -1305,6 +1317,20 @@ fn run_end_ratio(scene: &Scene, out_len: u64, shift: f64, far: (usize, usize)) -
     around / rebuilt.max(original)
 }
 
+/// 音符 0 の、出だし (`ONSET`) より後ろを `out_len` サンプルに伸縮 (と `shift` セント移調) した出力の、端数の吸収による周期の
+/// ずれ (セント) の最大 (出力の自己相関の独立の測定。 `largest_cycle_deviation`)。 `out_period` は移調後の周期。
+fn run_end_correction(scene: &Scene, out_len: u64, shift: f64, out_period: f64) -> f64 {
+    let stretch = Stretch {
+        label: String::new(),
+        out_len,
+        shift,
+        fits: true,
+    };
+    let (_, rendered) = stretched(scene, &stretch, false);
+    let (start, end) = rendered.stretch_span();
+    largest_cycle_deviation_over(&rendered.samples, start, end, out_period, 4)
+}
+
 /// 声の区間の終わりの 2 階差の比を測る 1 条件 (`run_end_cases` が並べる)。
 struct RunEndCase {
     hz: f64,
@@ -1314,7 +1340,8 @@ struct RunEndCase {
     shift: f64,
     /// 出力の長さに足す端数 (周期の `k / 8`)。 声の終わりの周期の中の位置を 8 通りに変える。
     k: u32,
-    /// 真なら、出力の長さを移調後の周期の整数倍にする (端数が残らない。 `k` は 0)。
+    /// 真なら、出力の長さを移調後の周期の整数倍にする。 端数の吸収の補正が 1 セント未満であることを、`run_end_measure` が
+    /// 出力の自己相関で確かめる (元の音符が 0.5 秒の条件だけ。 短い音符には測る窓が取れない)。 `k` は 0。
     whole_cycles: bool,
 }
 
@@ -1357,10 +1384,17 @@ fn run_end_measure(scene: &Scene, case: &RunEndCase, far: (usize, usize)) -> f64
     let stretch_len = note.src.end.0 - note.src.start.0 - ONSET;
     let period = f64::from(RATE) / case.hz;
     let out_len = if case.whole_cycles {
-        // 移調後の周期 (元の周期 / 移調の比) の整数倍。 端数が残らない
+        // 移調後の周期 (元の周期 / 移調の比) の整数倍。 端数が残らないことは、補正が 1 セント未満で確かめる
         let out_period = period / (case.shift / 1200.0).exp2();
         assert_eq!(out_period, out_period.round(), "移調後の周期が整数");
-        ((stretch_len as f64 * case.ratio / out_period).round() * out_period) as u64
+        let out_len = ((stretch_len as f64 * case.ratio / out_period).round() * out_period) as u64;
+        let correction = run_end_correction(scene, out_len, case.shift, out_period);
+        assert!(
+            correction < 1.0,
+            "[端数が残らない 比 {}] 端数の吸収の補正 {correction} セントが 1 セント以上",
+            case.ratio
+        );
+        out_len
     } else {
         (stretch_len as f64 * case.ratio + period * f64::from(case.k) / 8.0).round() as u64
     };
@@ -1455,7 +1489,11 @@ fn short_stretched_run_end_second_difference_is_within_1_5() {
     let mut listed = 0;
     for hz in [80.0, 220.0] {
         let scene = scene(&run_end_voice(150, hz));
-        for case in run_end_cases().iter().filter(|case| case.hz == hz) {
+        // 端数が残らない条件は、短い音符では伸縮した部分に測る窓が取れず、補正が 1 セント未満であることを確かめられないので外す
+        for case in run_end_cases()
+            .iter()
+            .filter(|case| case.hz == hz && !case.whole_cycles)
+        {
             listed += usize::from(is_listed(&BEFORE_EXTENSION_SHORT, case));
             report.check(
                 &format!(

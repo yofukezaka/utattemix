@@ -1414,10 +1414,10 @@ mod tests {
         let step = 20.0 * (rms(&out[660..690]) / rms(&out[630..660])).log10();
         assert!(step.abs() <= 0.5, "{step} dB");
         // 2 階差の最大 (折れ) が、同じ出力の通常部 (マークから離れた、窓が下がる切り出しの列) の 1.1 倍以下。 マークの前後
-        // 10 サンプルで測る。 比 0.5 の切り出しは窓の山の上でも窓の曲がりが 2 階差に約 12% 加わるので、通常部は
+        // 30 サンプルで測る。 比 0.5 の切り出しは窓の山の上でも窓の曲がりが 2 階差に約 12% 加わるので、通常部は
         // 「倍率を掛けた元の声」ではなく、同じ窓の形の出力そのもので取る (倍率を掛けた元の声では、段差がなくても 1.1 倍を超える)
         let normal_bend = f64::from(largest_second_difference(&out[1_500..4_500]));
-        let bend = f64::from(largest_second_difference(&out[650..=670]));
+        let bend = f64::from(largest_second_difference(&out[630..=690]));
         assert!(
             bend <= 1.1 * normal_bend,
             "second difference {bend}, normal {normal_bend}"
