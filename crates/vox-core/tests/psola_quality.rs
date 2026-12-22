@@ -65,6 +65,8 @@ const VOWEL_END: usize = LEAD + VOWEL_LEN;
 const FADE: usize = 240;
 /// レンダリングの範囲が音符の外へ広がる長さ (のりしろ。 20 ms)。
 const MARGIN: usize = 960;
+/// 有声の区間の端のつなぎの長さ (5 ms)。
+const FRAMES_5_MS: usize = 240;
 const SHIFTS: [f64; 8] = [-400.0, -200.0, -100.0, -50.0, 50.0, 100.0, 200.0, 400.0];
 
 /// 合成する母音の音高の種類。
@@ -198,14 +200,26 @@ struct Fixture {
 }
 
 fn fixture(kind: Kind, channels: Vec<Vec<f32>>, marks: &[usize]) -> Fixture {
-    let mut interleaved = Vec::with_capacity(TOTAL * channels.len());
-    for i in 0..TOTAL {
+    fixture_with_run(kind, channels, marks, LEAD..VOWEL_END)
+}
+
+/// `fixture` の、有声と判定する範囲 `voiced` (音源のサンプル) を指定する版。 音源の長さは `channels` の長さで決まる
+/// (`HOP` で割り切れること)。
+fn fixture_with_run(
+    kind: Kind,
+    channels: Vec<Vec<f32>>,
+    marks: &[usize],
+    voiced: std::ops::Range<usize>,
+) -> Fixture {
+    let total = channels[0].len();
+    let mut interleaved = Vec::with_capacity(total * channels.len());
+    for i in 0..total {
         for channel in &channels {
             interleaved.push(channel[i]);
         }
     }
-    let count = TOTAL / HOP;
-    let is_voiced = |i: usize| (LEAD..VOWEL_END).contains(&(i * HOP));
+    let count = total / HOP;
+    let is_voiced = |i: usize| voiced.contains(&(i * HOP));
     let class: Vec<FrameClass> = (0..count)
         .map(|i| {
             if is_voiced(i) {
@@ -1119,4 +1133,126 @@ fn a_lowered_run_has_no_step_at_its_start() {
         "最初のマークまでの距離が最初の間隔より短い場合 ({nearer}) と長い場合 ({farther}) の両方がある"
     );
     report.finish();
+}
+
+/// 音源の `range` を `PsolaRenderer` で処理した出力 (`range` と同じ長さ。 チャンネルは 1 つ)。
+fn render_samples(fixture: &Fixture, phrase: &Phrase, range: SourceRange) -> Vec<f32> {
+    let rendered = PsolaRenderer.render(&PhraseRenderInput {
+        source: &fixture.source,
+        phrase,
+        range,
+        frames: &fixture.frames,
+        pitch_marks: &fixture.marks,
+    });
+    assert_eq!(rendered.range, range);
+    rendered.samples
+}
+
+/// P16 (a): 声の区間の終わり (`PsolaRenderer` を通す)。 出力が、「端のない声」に、終わりと同じ 5 ms のつなぎを掛けた音と、
+/// 元の声の山の 0.001 倍以内の差で一致する。
+///
+/// 端のない声は、同じ入力 (音源もマークも同じ) の、有声の区間と音符を後ろへ 50 ms 延ばした (後ろも声と判定させた) レンダラーの
+/// 出力。 つなぎを掛けた音は、元のサンプルとの線形のつなぎ (区間の終わりの 5 ms で、終わりで元のサンプル、5 ms 内側で 1) で
+/// 作る。 入力は、区間の後ろが声でないと判定され、元の信号は同じ声のまま続くもの。 周期がサンプル数で割り切れる音高 (48000 Hz で
+/// 200 Hz と 100 Hz) を使う (割り切れないと、最後の間隔の丸めで 1 サンプルずれる)。 移調量は −1200・−700・+700 セント。
+/// 声の位相 8 通りで、最後のマークから区間の終わりまでの距離を変える。 区間の始まりのつなぎは入らない終わりの 100 ms
+/// (`VOWEL_END − 4800..VOWEL_END`) を比べる。
+#[test]
+fn the_run_end_matches_the_endless_voice() {
+    const LIMIT: f64 = 0.001;
+    const EXTRA: usize = 2_400;
+    const COMPARED: usize = 4_800;
+    let run_len = VOWEL_END - LEAD;
+    let ramp = run_len / 2;
+    let ramp = ramp.min(FRAMES_5_MS);
+    let mut report = Report::default();
+    for hz in [200.0, 100.0] {
+        for phase_step in 0..8 {
+            let phase = f64::from(phase_step) / 8.0;
+            let (finite, ..) = product_fixture(hz, phase, 1.0);
+            let marks: Vec<usize> = finite
+                .marks
+                .marks()
+                .iter()
+                .map(|mark| mark.0 as usize)
+                .collect();
+            let endless = fixture_with_run(
+                finite.kind,
+                finite.channels.clone(),
+                &marks,
+                LEAD..VOWEL_END + EXTRA,
+            );
+            let peak = finite.channels[0][LEAD..VOWEL_END]
+                .iter()
+                .fold(0.0_f64, |largest, sample| {
+                    largest.max(f64::from(sample.abs()))
+                });
+            for shift in [-1_200.0, -700.0, 700.0] {
+                let output = render(&finite, &vowel_phrase(finite.kind, shift));
+                let long_phrase = phrase(vec![shifted(
+                    note(finite.kind, 1, LEAD, VOWEL_END + EXTRA),
+                    shift,
+                )]);
+                let reference = render_samples(
+                    &endless,
+                    &long_phrase,
+                    range(LEAD - MARGIN, VOWEL_END + EXTRA + MARGIN),
+                );
+                let mut largest = 0.0_f64;
+                for frame in VOWEL_END - COMPARED..VOWEL_END {
+                    let position = frame - LEAD;
+                    let edge = position.min(run_len - 1 - position);
+                    let weight = (edge as f64 / ramp as f64).min(1.0);
+                    let source = f64::from(finite.channels[0][frame]);
+                    let processed = f64::from(reference[frame - (LEAD - MARGIN)]);
+                    let expected = source + (processed - source) * weight;
+                    largest = largest.max((f64::from(output[0][frame]) - expected).abs());
+                }
+                report.check(
+                    &format!("[P16 (a) {hz} Hz 位相 {phase_step}/8 {shift:+}] 端のない声との差 (山に対する倍率)"),
+                    largest / peak,
+                    LIMIT,
+                    "倍",
+                );
+            }
+        }
+    }
+    report.finish();
+}
+
+/// P16 (b): 音源がちょうど声の区間の終わりで終わる入力 (有声と判定する範囲も、音源の終わりまで) で、`PsolaRenderer` が panic せず、
+/// 範囲と同じ長さの有限の値を返す。 音源の終わりより先は 0 として扱う。
+#[test]
+fn a_source_that_ends_at_the_run_end_renders_finite_values() {
+    for hz in [200.0, 100.0, 55.0, 220.0] {
+        for phase_step in 0..4 {
+            let (full, ..) = product_fixture(hz, f64::from(phase_step) / 4.0, 1.0);
+            let marks: Vec<usize> = full
+                .marks
+                .marks()
+                .iter()
+                .map(|mark| mark.0 as usize)
+                .filter(|&mark| mark < VOWEL_END)
+                .collect();
+            let cut = fixture_with_run(
+                full.kind,
+                vec![full.channels[0][..VOWEL_END].to_vec()],
+                &marks,
+                LEAD..VOWEL_END,
+            );
+            for shift in [-1_200.0, -700.0, 0.0, 700.0] {
+                let target = range(LEAD - MARGIN, VOWEL_END);
+                let samples = render_samples(&cut, &vowel_phrase(cut.kind, shift), target);
+                assert_eq!(
+                    samples.len(),
+                    VOWEL_END - (LEAD - MARGIN),
+                    "{hz} Hz {shift:+}"
+                );
+                assert!(
+                    samples.iter().all(|sample| sample.is_finite()),
+                    "{hz} Hz 位相 {phase_step}/8 {shift:+}: 出力は有限の値"
+                );
+            }
+        }
+    }
 }

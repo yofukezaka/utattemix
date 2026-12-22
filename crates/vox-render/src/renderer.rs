@@ -188,11 +188,19 @@ impl Context<'_> {
             .collect();
         let ramp = self.ramp_max.min(len / 2);
         let written = span_start.max(self.start)..span_end.min(self.end);
-        let mut signal = vec![0.0_f32; len];
-        let mut shifted = vec![0.0_f32; len];
+        // PSOLA に渡す信号は、区間の終わりから最後のマークの間隔の分だけ外まで延ばす (音源の終わりより先は 0)。
+        // 出力に書く範囲 (`written`) とつなぎの位置と長さは、区間の中だけで決まる。
+        let extended = len + run_tail_extension(&marks);
+        let mut signal = vec![0.0_f32; extended];
+        let mut shifted = vec![0.0_f32; extended];
         for channel in 0..self.channels {
             for (position, slot) in signal.iter_mut().enumerate() {
-                *slot = self.interleaved[(span_start + position) * self.channels + channel];
+                let frame = span_start + position;
+                *slot = if frame < self.total {
+                    self.interleaved[frame * self.channels + channel]
+                } else {
+                    0.0
+                };
             }
             psola_shift_with_span(&signal, &marks, &ratios, self.align_span, &mut shifted);
             for frame in written.clone() {
@@ -287,6 +295,19 @@ pub(crate) fn voiced_runs(class: &[FrameClass]) -> Vec<(usize, usize)> {
         runs.push((first, index));
     }
     runs
+}
+
+/// 有声の区間の中のマーク `marks_in_run` (区間の始まりからの位置。 狭義に増える) から、PSOLA に渡す信号を区間の終わりの外へ
+/// 延ばす長さ (サンプル) を求める。 最後のマークの間隔 (最後の 2 つのマークの差) で、マークが 2 つ未満なら 0。
+///
+/// レンダラーは区間の中の音だけを PSOLA に渡すと、最後のマークの切り出しの右半分が区間の終わりで途中で切れ、値が跳ぶ。
+/// 最後の切り出しの右半分は最後の間隔の幅なので、その分だけ外まで渡すと切れない。 延ばす分は、音源にあればその音、なければ 0 とする。
+/// `PsolaRenderer` と時間を変えるレンダラーで同じ長さを使う。 マークは足さない。
+pub(crate) fn run_tail_extension(marks_in_run: &[usize]) -> usize {
+    match marks_in_run {
+        [.., before_last, last] => last - before_last,
+        _ => 0,
+    }
 }
 
 /// 時刻 `time` (音源のフレーム) の変化量 (セント)。 解析のフレーム `first..=last` だけを使って、
@@ -395,6 +416,14 @@ mod tests {
         assert_eq!(frames_in_ms(44_100, 5), 220);
         assert_eq!(frames_in_ms(8_000, 50), 400);
         assert_eq!(frames_in_ms(0, 50), 0);
+    }
+
+    #[test]
+    fn run_tail_extension_is_the_last_interval_of_the_marks() {
+        assert_eq!(run_tail_extension(&[]), 0);
+        assert_eq!(run_tail_extension(&[120]), 0);
+        assert_eq!(run_tail_extension(&[120, 360]), 240);
+        assert_eq!(run_tail_extension(&[10, 250, 500, 718]), 218);
     }
 
     #[test]

@@ -11,7 +11,7 @@ use vox_model::{
 use crate::gap_render::{GapRenderInput, render_gap};
 use crate::renderer::{
     PhraseRenderInput, blend, frame_index, frames_in_ms, mute_coefficient, muted_ranges,
-    render_psola, shift_at, voiced_runs,
+    render_psola, run_tail_extension, shift_at, voiced_runs,
 };
 use crate::time_plan::{joint_frames, source_to_output};
 use crate::{SourceSamples, TimeRenderParams, pitch_shift_curve_in};
@@ -518,6 +518,13 @@ impl Block<'_> {
         let all_marks = self.input.pitch_marks.marks();
         let mark_low = all_marks.partition_point(|mark| frame_index(mark.0) < span_start);
         let mark_high = all_marks.partition_point(|mark| frame_index(mark.0) < span_end);
+        let marks: Vec<usize> = all_marks[mark_low..mark_high]
+            .iter()
+            .map(|mark| frame_index(mark.0) - span_start)
+            .collect();
+        // PSOLA に渡す元の信号は、区間の終わりから最後のマークの間隔の分だけ外まで延ばす (音源の終わりより先は 0)。
+        // 出力に書く範囲と、作り直した部分の端の 5 ms のつなぎは変わらない。
+        let signal_end = span_end + run_tail_extension(&marks);
         let context = RunContext {
             low,
             high,
@@ -528,14 +535,17 @@ impl Block<'_> {
                 && stretch.first + high == self.out_len
                 && positions[high - 1] + 1.0 < span_end as f64,
             shifts,
-            marks: all_marks[mark_low..mark_high]
-                .iter()
-                .map(|mark| frame_index(mark.0) - span_start)
-                .collect(),
+            marks,
             signals: (0..self.channels)
                 .map(|channel| {
-                    (span_start..span_end)
-                        .map(|frame| self.interleaved[frame * self.channels + channel])
+                    (span_start..signal_end)
+                        .map(|frame| {
+                            if frame < self.source_frames {
+                                self.interleaved[frame * self.channels + channel]
+                            } else {
+                                0.0
+                            }
+                        })
                         .collect()
                 })
                 .collect(),

@@ -834,17 +834,23 @@ fn the_run_edge_ramp_follows_the_sample_rate() {
             200.0,
         )]);
         let rendered = render(&fixture, &phrase, span(run.start as u64, run.end as u64));
-        let signal = &fixture.source.samples[run.clone()];
         let marks: Vec<usize> = fixture
             .marks
             .marks()
             .iter()
             .map(|mark| mark.0 as usize - run.start)
+            .filter(|&mark| mark < run.len())
+            .collect();
+        // レンダラーが PSOLA に渡す信号: 区間の終わりから、最後のマークの間隔 (最後の 2 つのマークの差) だけ外まで延ばす
+        // (音源の終わりより先は 0)
+        let extension = marks[marks.len() - 1] - marks[marks.len() - 2];
+        let signal: Vec<f32> = (run.start..run.end + extension)
+            .map(|frame| fixture.source.samples.get(frame).copied().unwrap_or(0.0))
             .collect();
         let ratios = vec![(200.0_f64 / 1200.0).exp2(); marks.len()];
         let mut shifted = vec![0.0_f32; signal.len()];
-        vox_dsp::psola_shift_with_span(signal, &marks, &ratios, 2_400, &mut shifted);
-        let last = signal.len() - 1;
+        vox_dsp::psola_shift_with_span(&signal, &marks, &ratios, 2_400, &mut shifted);
+        let last = run.len() - 1;
         let mut sensitive = 0;
         for (distance, weight) in spots {
             for position in [distance, last - distance] {

@@ -956,3 +956,229 @@ fn both_stereo_channels_meet_the_limits() {
     }
     report.finish();
 }
+
+/// P17 の合成の歌声: 無音 200 ms・子音 40 ms・母音 `ms` ミリ秒 `hz`・静かな間 300 ms・無音 100 ms。 解析の音符は母音の 1 つで、
+/// 音符の終わりが有声の区間の終わり。
+fn run_end_voice(ms: u32, hz: f64) -> Vec<SungPart> {
+    vec![
+        SungPart::Silence(200),
+        SungPart::Consonant(40),
+        SungPart::Vowel { ms, hz },
+        SungPart::QuietGap(300),
+        SungPart::Silence(100),
+    ]
+}
+
+/// 声の区間の終わり (出力) の 2 階差の比。 音符 0 の、出だし (`ONSET`) より後ろを `out_len` サンプルに伸縮 (と `shift` セント移調)
+/// して、終わり `end` の前後 20 ms (960 サンプル) の出力の 2 階差の最大を、次の 2 つの大きいほうで割る (f159 の `## 検証項目`)。
+/// - `far` (終わりからの距離 `(遠い, 近い)`) の範囲の、作り直した声の 2 階差の最大
+/// - 終わりの前後の元の声の 2 階差の最大 (終わりでは倍率を掛けない)
+fn run_end_ratio(scene: &Scene, out_len: u64, shift: f64, far: (usize, usize)) -> f64 {
+    let phrases = edited(
+        &scene.analyzed.phrases,
+        &[(
+            0,
+            Edit {
+                len: Some(ONSET + out_len),
+                shift,
+                ..Edit::default()
+            },
+        )],
+    );
+    let rendered = render(scene, false, &phrases);
+    let note = &phrases[0].notes()[0];
+    let source_end = note.src.end.0 as usize;
+    let end = {
+        let span = rendered
+            .time_map
+            .note(note.id)
+            .expect("時間マップに音符がある")
+            .span;
+        (span.start.0 + i64::try_from(span.len.0).expect("収まる")) as usize
+    };
+    let out = &rendered.samples;
+    let around = f64::from(largest_second_difference(&out[end - 960..end + 960]));
+    let rebuilt = f64::from(largest_second_difference(&out[end - far.0..end - far.1]));
+    let original = f64::from(largest_second_difference(
+        &scene.voice.left[source_end - 960..source_end + 960],
+    ));
+    around / rebuilt.max(original)
+}
+
+/// 声の区間の終わりの 2 階差の比を測る 1 条件 (`run_end_cases` が並べる)。
+struct RunEndCase {
+    hz: f64,
+    /// 伸縮比 (出力 / 入力。 出だしより後ろ)。
+    ratio: f64,
+    /// 移調量 (セント)。
+    shift: f64,
+    /// 出力の長さに足す端数 (周期の `k / 8`)。 声の終わりの周期の中の位置を 8 通りに変える。
+    k: u32,
+}
+
+/// `hz`・伸縮比 0.8 と 1.2・移調 −100・−700・−1200 セント・端数 8 通りの 96 条件 (f159 の P17 の条件)。
+fn run_end_cases() -> Vec<RunEndCase> {
+    let mut cases = Vec::new();
+    for hz in [80.0, 220.0] {
+        for ratio in [0.8, 1.2] {
+            for shift in [-100.0, -700.0, -1_200.0] {
+                for k in 0..8 {
+                    cases.push(RunEndCase {
+                        hz,
+                        ratio,
+                        shift,
+                        k,
+                    });
+                }
+            }
+        }
+    }
+    cases
+}
+
+/// 声の終わりの 2 階差の比を測る入力: 母音 `ms` ミリ秒の歌声 (`run_end_voice`) の、音符 0 を伸縮する。 出力の長さは、
+/// 出だしより後ろの長さ × 伸縮比に、周期の `k / 8` を足して丸めたもの。
+fn run_end_measure(scene: &Scene, case: &RunEndCase, far: (usize, usize)) -> f64 {
+    let note = &scene.analyzed.phrases[0].notes()[0];
+    let stretch_len = note.src.end.0 - note.src.start.0 - ONSET;
+    let period = f64::from(RATE) / case.hz;
+    let out_len =
+        (stretch_len as f64 * case.ratio + period * f64::from(case.k) / 8.0).round() as u64;
+    run_end_ratio(scene, out_len, case.shift, far)
+}
+
+/// 延ばす前のレンダラー (main の `fe85ddb`。 信号を有声の区間の中だけ PSOLA に渡す) で測った値。 条件は
+/// `(hz, 伸縮比, 移調量, k, 値)`。 ここに挙げた条件は、上限を超えていた。 延ばした後に収まることを、本体のテストが
+/// 確かめる。 記録: `.superpowers/sdd/2026-12-22-psola-downshift/baseline-run-edges.md`
+const BEFORE_EXTENSION_LONG: [(f64, f64, f64, u32, f64); 4] = [
+    (80.0, 1.2, -100.0, 1, 1.109),
+    (80.0, 0.8, -700.0, 2, 1.340),
+    (80.0, 1.2, -700.0, 2, 1.558),
+    (80.0, 1.2, -1_200.0, 6, 1.558),
+];
+const BEFORE_EXTENSION_SHORT: [(f64, f64, f64, u32, f64); 4] = [
+    (80.0, 0.8, -1_200.0, 5, 1.516),
+    (80.0, 1.2, -100.0, 7, 1.560),
+    (80.0, 1.2, -700.0, 6, 1.558),
+    (80.0, 1.2, -1_200.0, 2, 1.562),
+];
+
+/// 条件が `before` の表に載っているか。
+fn is_listed(table: &[(f64, f64, f64, u32, f64)], case: &RunEndCase) -> bool {
+    table.iter().any(|&(hz, ratio, shift, k, _)| {
+        hz == case.hz && ratio == case.ratio && shift == case.shift && k == case.k
+    })
+}
+
+/// P17 (a): 長さを変えた、終わりで声が途切れる音符 (元の長さが 0.5 秒) の、声の区間の終わりの 2 階差の比が 1.1 以下。
+/// 端から 100〜200 ms 離れた所を、作り直した声の基準にする。 元の音高は 80・220 Hz (80 Hz は周期が 5 ms のつなぎより長い)、
+/// 伸縮比は 0.8・1.2、移調量は −100・−700・−1200 セント、声の終わりの位置は周期の中で 8 通り。
+/// `BEFORE_EXTENSION_LONG` の条件は、信号を延ばす前は 1.1 を超えていた。
+#[test]
+fn stretched_run_end_second_difference_is_within_1_1() {
+    const LIMIT: f64 = 1.1;
+    for &(.., before) in &BEFORE_EXTENSION_LONG {
+        assert!(
+            before > LIMIT,
+            "延ばす前の値 {before} が上限を超える条件だけを挙げる"
+        );
+    }
+    let mut report = Report::default();
+    let mut listed = 0;
+    for hz in [80.0, 220.0] {
+        let scene = scene(&run_end_voice(500, hz));
+        for case in run_end_cases().iter().filter(|case| case.hz == hz) {
+            listed += usize::from(is_listed(&BEFORE_EXTENSION_LONG, case));
+            report.check(
+                &format!(
+                    "[P17 (a) {hz} Hz 比 {} {:+} セント k {}] 終わりの 2 階差の比",
+                    case.ratio, case.shift, case.k
+                ),
+                run_end_measure(&scene, case, (9_600, 4_800)),
+                LIMIT,
+                "倍",
+            );
+        }
+    }
+    assert_eq!(
+        listed,
+        BEFORE_EXTENSION_LONG.len(),
+        "表の条件がすべて測られる"
+    );
+    report.finish();
+}
+
+/// P17 (b): 元の長さが 0.15 秒の短い音符の、声の区間の終わりの 2 階差の比が 1.5 以下 (位相の違う 2 つの声を 5 ms のつなぎで
+/// 混ぜるので、(a) と上限を分ける)。 端から 20〜60 ms 離れた所を、作り直した声の基準にする。 条件は (a) と同じ。
+/// `BEFORE_EXTENSION_SHORT` の条件は、信号を延ばす前は 1.5 を超えていた。
+#[test]
+fn short_stretched_run_end_second_difference_is_within_1_5() {
+    const LIMIT: f64 = 1.5;
+    for &(.., before) in &BEFORE_EXTENSION_SHORT {
+        assert!(
+            before > LIMIT,
+            "延ばす前の値 {before} が上限を超える条件だけを挙げる"
+        );
+    }
+    let mut report = Report::default();
+    let mut listed = 0;
+    for hz in [80.0, 220.0] {
+        let scene = scene(&run_end_voice(150, hz));
+        for case in run_end_cases().iter().filter(|case| case.hz == hz) {
+            listed += usize::from(is_listed(&BEFORE_EXTENSION_SHORT, case));
+            report.check(
+                &format!(
+                    "[P17 (b) {hz} Hz 比 {} {:+} セント k {}] 終わりの 2 階差の比",
+                    case.ratio, case.shift, case.k
+                ),
+                run_end_measure(&scene, case, (2_880, 960)),
+                LIMIT,
+                "倍",
+            );
+        }
+    }
+    assert_eq!(
+        listed,
+        BEFORE_EXTENSION_SHORT.len(),
+        "表の条件がすべて測られる"
+    );
+    report.finish();
+}
+
+/// P17 (c): 音源がちょうど声の区間の終わりで終わる入力 (解析は元の長さの歌声で行い、音源を音符の終わりで切る) で、長さを変えた
+/// 音符が panic せず、有限の値を返す (`render` が、出力が有限で時間を隙間なく覆うことを確かめる)。 音源の終わりより先は 0。
+#[test]
+fn a_source_that_ends_at_the_run_end_renders_finite_values_when_stretched() {
+    for hz in [80.0, 220.0] {
+        let mut scene = scene(&run_end_voice(500, hz));
+        let note = scene.analyzed.phrases[0].notes()[0].clone();
+        let source_end = note.src.end.0 as usize;
+        scene.voice.left.truncate(source_end);
+        scene.voice.right.truncate(source_end);
+        let stretch_len = note.src.end.0 - note.src.start.0 - ONSET;
+        for ratio in [0.8, 1.0, 1.2] {
+            for shift in [-100.0, -700.0, -1_200.0, 200.0] {
+                let out_len = (stretch_len as f64 * ratio).round() as u64;
+                let phrases = edited(
+                    &scene.analyzed.phrases,
+                    &[(
+                        0,
+                        Edit {
+                            len: Some(ONSET + out_len),
+                            shift,
+                            ..Edit::default()
+                        },
+                    )],
+                );
+                for stereo in [false, true] {
+                    let rendered = render(&scene, stereo, &phrases);
+                    assert_eq!(
+                        rendered.samples.len(),
+                        source_end * rendered.channels,
+                        "{hz} Hz 比 {ratio} {shift:+} セント: 出力の長さ"
+                    );
+                }
+            }
+        }
+    }
+}
