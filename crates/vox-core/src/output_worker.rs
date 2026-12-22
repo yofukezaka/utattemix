@@ -467,6 +467,7 @@ mod tests {
             play_start: 24000,
             range: Some((24000, 36000)),
             looping: true,
+            loop_range: None,
         };
         assert_eq!(
             convert_state(state, 48000, 44100),
@@ -476,6 +477,7 @@ mod tests {
                 play_start: 22050,
                 range: Some((22050, 33075)),
                 looping: true,
+                loop_range: None,
             }
         );
     }

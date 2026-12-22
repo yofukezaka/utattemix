@@ -1254,6 +1254,7 @@ mod tests {
                 play_start: 24000,
                 range: Some((24000, 36000)),
                 looping: true,
+                loop_range: None,
             }
         );
     }
@@ -1267,6 +1268,7 @@ mod tests {
             play_start: 24000,
             range: Some((24000, 36000)),
             looping: false,
+            loop_range: None,
         });
         // UI から読める値にもすぐ反映される
         assert!(rig.is_playing());
@@ -1291,6 +1293,7 @@ mod tests {
             play_start: 0,
             range: None,
             looping: true,
+            loop_range: None,
         });
         let out = left(&rig.read(512));
         // 終端 48000 で 0 に折り返す
@@ -1308,6 +1311,7 @@ mod tests {
             play_start: 500,
             range: None,
             looping: false,
+            loop_range: None,
         });
         assert!(!rig.is_playing());
         assert_eq!(rig.position(), 1000);
