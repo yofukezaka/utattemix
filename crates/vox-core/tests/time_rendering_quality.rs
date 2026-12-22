@@ -679,13 +679,34 @@ fn rms_difference_db(output: &[f32], source: &[f32]) -> f64 {
     20.0 * (rms(output) / rms(source)).log10()
 }
 
+/// P5 (a) の `(移調量 (セント), 伸縮比, 出力の長さ)`。 レンダラーを通した、端数の吸収の補正が 1 セント未満になる長さ (探し方は
+/// `downshift_with_stretch_through_the_renderer_keeps_volume_and_timbre` の doc)。
+const FIT_OUT_LENS: [(f64, f64, u64); 6] = [
+    (-100.0, 0.8, 28_936),
+    (-100.0, 1.25, 45_141),
+    (-700.0, 0.8, 28_992),
+    (-700.0, 1.25, 45_041),
+    (-1_200.0, 0.8, 28_984),
+    (-1_200.0, 1.25, 45_096),
+];
+
 /// P5 (a)・(b) (時間を変えるレンダラーを通した出力): 下げた声を縮める・伸ばす (伸縮比 0.8・1.25) と、倍率が音量を保ち、音色が
-/// 基準に収まる。 移調量は −100・−700・−1200 セントで、出力の長さは、移調後の周期の整数倍 (周期が合う) と、そこへ 0.37 周期足した
-/// 長さ (端数が残る)。 包絡の差の上乗せ (P3。 元の音高 200 Hz の段で 1.5 dB 以内)、音量の差 (P4。 伸縮した部分の出力全体と、元の
-/// 同じ部分を、両端 2400 サンプルを除いて比べる。 1.5 dB 以内)、周期ごとのずれ (自己相関の独立の測定で 10 セント未満) を測る。
-/// F0 の誤差の中央値 (P1) は当てない。 vox-dsp の関数に直接渡す `time_stretch_quality.rs` が確かめる。 レンダラーを通すと、
-/// 移調後の周期が整数にならない −700 セント (周期 359.6 サンプル) で 5.5〜7.7 セントになる条件があり、変更の前の出力と同じ値で、
-/// 本 feature の変更によるものではない (記録: `docs/thoughts/2026-12-23-f159-task5-measures.md`)。
+/// 基準に収まる。 移調量は −100・−700・−1200 セント。
+///
+/// - (a) 周期が合う条件: 端数の吸収の補正 (出力の自己相関で独立に測る周期のずれの最大) が 1 セント未満になる出力の長さ
+///   (`FIT_OUT_LENS`)。 出力の周期が整数でない移調量 (−100・−700 セント) では、出力の長さを周期の整数倍に丸めただけでは、
+///   元の周期との比が整数にならず補正が 7 セントほど残る (たとえば −700 セント・比 0.8・長さ 28767 は 6.888 セント)。 そのため、
+///   長さは、`approx..approx + 出力の周期` を 8 サンプルずつ、続いて最小の前後 8 サンプルを 1 サンプルずつ、レンダラーを通して測り、
+///   補正が最小の長さを選んだ (`least_absorbed_out_len` と同じ考え方)。 P1 (F0 の誤差の中央値 5 セント以下)・P3 (包絡の差の
+///   上乗せ。 元の音高 200 Hz の段で 1.5 dB 以内)・P4 (音量の差。 伸縮した部分の出力全体と、元の同じ部分を、両端 2400 サンプルを
+///   除いて比べる。 1.5 dB 以内) をすべて当てる。 補正が 1 セント未満であることも assert する。
+/// - (b) 端数が残る条件: 出力の長さは、移調後の周期の整数倍 + 0.37 周期。 P3・P4 と、周期ごとのずれ (10 セント未満) を当てる。
+///   F0 の基準は当てない (f112 の `### 品質テスト` と同じ分け方)。
+///
+/// 補正が 1 セント未満の (a) の F0 の誤差の中央値は 0.000〜0.436 セント。 (a) の長さを、周期の整数倍に丸めただけの長さ (28733・
+/// 45006・28767・44949・28800・45120) にすると、−700 セント・比 0.8 の 6.058 セントなど、補正が 7 セントほど残る条件で 5 セントを
+/// 超える。 この値は変更の前 (e5570a4) の出力と同じで、本 feature の変更によるものではない (記録:
+/// `docs/thoughts/2026-12-23-f159-task5-measures.md`)。
 #[test]
 fn downshift_with_stretch_through_the_renderer_keeps_volume_and_timbre() {
     let scene = scene(&one_long_note());
@@ -694,47 +715,58 @@ fn downshift_with_stretch_through_the_renderer_keeps_volume_and_timbre() {
         note.src.start.0 as usize + ONSET as usize + 2_400..note.src.end.0 as usize - 2_400;
     let stretch_len = (note.src.end.0 - note.src.start.0 - ONSET) as f64;
     let mut report = Report::default();
-    for shift in [-100.0_f64, -700.0, -1_200.0] {
+    for (shift, ratio, fit_len) in FIT_OUT_LENS {
         let out_period = PERIOD_200 / (shift / 1200.0).exp2();
-        for ratio in [0.8, 1.25] {
-            let cycles = (stretch_len * ratio / out_period).round();
-            for (kind, fraction) in [("周期が合う", 0.0), ("端数 0.37", 0.37)] {
-                let out_len = ((cycles + fraction) * out_period).round() as u64;
-                let label = format!("P5 {shift:+} 比 {ratio} {kind}");
-                let stretch = Stretch {
-                    label: label.clone(),
-                    out_len,
-                    shift,
-                    fits: fraction == 0.0,
-                };
-                let (_, rendered) = stretched(&scene, &stretch, false);
-                let (start, end) = rendered.stretch_span();
-                let out = &rendered.samples;
-                let target_cents = cents_of(200.0) + shift;
-                let pitch = move |_: f64| target_cents;
-                report.check_below(
-                    &format!("[{label}] 自己相関で測った周期のずれの最大"),
-                    largest_cycle_deviation(out, start, end, out_period),
-                    CYCLE_LIMIT_CENTS,
+        let cycles = (stretch_len * ratio / out_period).round();
+        let fraction_len = ((cycles + 0.37) * out_period).round() as u64;
+        for (kind, out_len, fits) in [
+            ("周期が合う", fit_len, true),
+            ("端数 0.37", fraction_len, false),
+        ] {
+            let label = format!("P5 {shift:+} 比 {ratio} {kind}");
+            let stretch = Stretch {
+                label: label.clone(),
+                out_len,
+                shift,
+                fits,
+            };
+            let (_, rendered) = stretched(&scene, &stretch, false);
+            let (start, end) = rendered.stretch_span();
+            let out = &rendered.samples;
+            let target_cents = cents_of(200.0) + shift;
+            let pitch = move |_: f64| target_cents;
+            let deviation = largest_cycle_deviation(out, start, end, out_period);
+            report.check_below(
+                &format!("[{label}] 自己相関で測った周期のずれの最大"),
+                deviation,
+                if fits { 1.0 } else { CYCLE_LIMIT_CENTS },
+                "セント",
+            );
+            if fits {
+                let frames = judged_frames(out.len(), start, end);
+                report.check(
+                    &format!("[{label}] F0 の誤差の中央値"),
+                    f0_error_median(out, &pitch, &frames),
+                    F0_LIMIT,
                     "セント",
                 );
-                report.check_excess(
-                    &format!("[{label}] 包絡"),
-                    envelope_rms(out, &pitch, start, end),
-                    ideal_envelope_rms(200.0, shift),
-                    envelope_excess_limit(200.0),
-                );
-                report.check(
-                    &format!("[{label}] 音量の差の大きさ"),
-                    rms_difference_db(
-                        &out[start + 2_400..end - 2_400],
-                        &scene.voice.left[src_range.clone()],
-                    )
-                    .abs(),
-                    1.5,
-                    "dB",
-                );
             }
+            report.check_excess(
+                &format!("[{label}] 包絡"),
+                envelope_rms(out, &pitch, start, end),
+                ideal_envelope_rms(200.0, shift),
+                envelope_excess_limit(200.0),
+            );
+            report.check(
+                &format!("[{label}] 音量の差の大きさ"),
+                rms_difference_db(
+                    &out[start + 2_400..end - 2_400],
+                    &scene.voice.left[src_range.clone()],
+                )
+                .abs(),
+                1.5,
+                "dB",
+            );
         }
     }
     report.finish();
