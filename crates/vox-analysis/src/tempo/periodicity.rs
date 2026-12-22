@@ -324,6 +324,40 @@ mod tests {
         );
     }
 
+    /// `bpm` の拍の山 (高さ 4) と 8 分の裏の山 (高さ 1) の 30 秒の曲線。 山は幅 (標準偏差) 60 ms。 鋭い山では
+    /// 倍音の成分が強く、60 BPM の近くでは 2 倍の速さが選ばれる。
+    fn accented(bpm: f64) -> Vec<f64> {
+        // 8 分音符の長さ (フレーム)
+        let eighth = 60.0 / bpm / 2.0 / 0.004;
+        let mut values = vec![0.0_f64; 7500];
+        for k in 0.. {
+            let center = f64::from(k) * eighth;
+            if center >= 7500.0 {
+                break;
+            }
+            let height = if k % 2 == 0 { 4.0 } else { 1.0 };
+            for (frame, value) in values.iter_mut().enumerate() {
+                let distance = (frame as f64 - center) / 15.0;
+                *value += height * (-distance * distance / 2.0).exp();
+            }
+        }
+        values
+    }
+
+    #[test]
+    fn the_frequency_stays_at_60_bpm_or_above() {
+        // 60 の少し上は、そのまま返す
+        let found = fit(accented(60.4), 0..7500);
+        assert!(
+            (found.frequency - 60.4 / 60.0).abs() < 1e-4,
+            "{}",
+            found.frequency
+        );
+        // 60 の少し下は、60 にする
+        let found = fit(accented(59.8), 0..7500);
+        assert!((found.frequency - 1.0).abs() < 1e-6, "{}", found.frequency);
+    }
+
     #[test]
     fn a_curve_without_any_onset_cannot_be_judged() {
         let envelope = OnsetEnvelope::from_values(vec![0.0; 7500]);

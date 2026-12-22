@@ -345,11 +345,8 @@ mod tests {
 
     /// 中心が 10 秒から 2.5 秒おきの窓。
     fn windows(ratios: &[f64]) -> Vec<(f64, Option<f64>)> {
-        ratios
-            .iter()
-            .enumerate()
-            .map(|(i, &ratio)| (10.0 + 2.5 * i as f64, Some(ratio)))
-            .collect()
+        let judged: Vec<Option<f64>> = ratios.iter().copied().map(Some).collect();
+        windows_with_gaps(&judged)
     }
 
     #[test]

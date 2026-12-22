@@ -637,18 +637,36 @@ fn a_tempo_analysis_cancelled_while_searching_the_sections_returns_none() {
 
 #[test]
 fn the_tempo_does_not_depend_on_the_number_of_threads() {
-    let pcm = accompaniment(&AccompanimentSpec::new(48_000, 30.0, 120.0)).pcm;
-    let run = |threads| {
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .build()
-            .expect("スレッドプールを作る");
-        pool.install(|| section(&pcm, 48_000))
-    };
-    let (single, multiple) = (run(1), run(4));
-    assert_eq!(multiple.bpm.to_bits(), single.bpm.to_bits());
-    assert_eq!(multiple.bar_start.0.to_bits(), single.bar_start.0.to_bits());
-    assert_eq!(multiple, single);
+    let steady = accompaniment(&AccompanimentSpec::new(48_000, 30.0, 120.0)).pcm;
+    // 区切りが入る曲
+    let changed = accompaniment(&changing(90.0, 120.0, &[(30.0, 126.0)])).pcm;
+    for (pcm, rate, count) in [(&steady, 48_000, 1), (&changed, 12_000, 2)] {
+        let run = |threads| {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .expect("スレッドプールを作る");
+            pool.install(|| analyze(pcm, rate))
+        };
+        let (single, multiple) = (run(1), run(4));
+        assert_eq!(multiple, single);
+        let bits = |result: &TempoAnalysis| match result {
+            TempoAnalysis::Detected(sections) => sections
+                .as_slice()
+                .iter()
+                .map(|section| {
+                    (
+                        section.start.map(|start| start.0.to_bits()),
+                        section.bpm.to_bits(),
+                        section.bar_start.0.to_bits(),
+                    )
+                })
+                .collect(),
+            TempoAnalysis::Undetectable => Vec::new(),
+        };
+        assert_eq!(bits(&single).len(), count, "{single:?}");
+        assert_eq!(bits(&multiple), bits(&single));
+    }
 }
 
 #[test]
@@ -827,12 +845,14 @@ fn a_change_is_split_when_some_windows_cannot_be_judged() {
     assert_split(&spec, 120.0, &[(60.0, 126.0)]);
 }
 
-#[test]
-fn a_change_after_windows_that_cannot_be_judged_is_placed_near_the_change() {
-    // 変わる前の 50〜80 秒はとても小さい音で、その中の 20 秒の窓は判定できない
+/// 160 秒の、80 秒で 120 BPM から 150 BPM に変わる伴奏で、`quiet` の (始まりの秒, 終わりの秒) をとても小さい
+/// 音にしても、区切りが 1 つ入り、始まりが変わる時刻から 1 小節以内になる。
+fn assert_split_after_quiet_parts(quiet: &[(usize, usize)]) {
     let mut pcm = accompaniment(&changing(160.0, 120.0, &[(80.0, 150.0)])).pcm;
-    for x in &mut pcm[50 * 12_000..80 * 12_000] {
-        *x *= 0.02;
+    for &(from, to) in quiet {
+        for x in &mut pcm[from * 12_000..to * 12_000] {
+            *x *= 0.02;
+        }
     }
     let found = sections(&pcm);
     assert_eq!(found.len(), 2, "{found:?}");
@@ -845,51 +865,26 @@ fn a_change_after_windows_that_cannot_be_judged_is_placed_near_the_change() {
         "始まり {start:?} (正解 80)"
     );
     assert_eq!(found[1].start, Some(found[1].bar_start));
+}
+
+#[test]
+fn a_change_after_windows_that_cannot_be_judged_is_placed_near_the_change() {
+    // 変わる前の 50〜80 秒はとても小さい音で、その中の 20 秒の窓は判定できない
+    assert_split_after_quiet_parts(&[(50, 80)]);
 }
 
 #[test]
 fn a_change_after_a_long_stretch_that_cannot_be_judged_is_placed_near_the_change() {
     // 40〜80 秒がとても小さい音で、判定できる窓がない時刻が 30 秒を超えて続く。 どこを境目にしても
     // 前後の差の和が同じになる範囲が広く、その中央は変わる時刻より 15 秒以上手前になる
-    let mut pcm = accompaniment(&changing(160.0, 120.0, &[(80.0, 150.0)])).pcm;
-    for x in &mut pcm[40 * 12_000..80 * 12_000] {
-        *x *= 0.02;
-    }
-    let found = sections(&pcm);
-    assert_eq!(found.len(), 2, "{found:?}");
-    assert_bpm(&found[0], 120.0, 0.005);
-    assert_bpm(&found[1], 150.0, 0.005);
-    // 後ろの 1 小節は 1.6 秒
-    let start = found[1].start.map(|start| start.0);
-    assert!(
-        start.is_some_and(|start| (start - 80.0).abs() <= 1.6 + 1e-6),
-        "始まり {start:?} (正解 80)"
-    );
-    assert_eq!(found[1].start, Some(found[1].bar_start));
+    assert_split_after_quiet_parts(&[(40, 80)]);
 }
 
 #[test]
 fn a_change_after_a_mostly_quiet_part_is_split() {
     // 変わる前の 80 秒のうち、40〜46 秒のほかはとても小さい音。 前の区間は拍がはっきりしていても、
     // 鳴り始めのフレームが区間の長さの 0.64% に満たない
-    let mut pcm = accompaniment(&changing(160.0, 120.0, &[(80.0, 150.0)])).pcm;
-    for x in pcm[..40 * 12_000].iter_mut() {
-        *x *= 0.02;
-    }
-    for x in pcm[46 * 12_000..80 * 12_000].iter_mut() {
-        *x *= 0.02;
-    }
-    let found = sections(&pcm);
-    assert_eq!(found.len(), 2, "{found:?}");
-    assert_bpm(&found[0], 120.0, 0.005);
-    assert_bpm(&found[1], 150.0, 0.005);
-    // 後ろの 1 小節は 1.6 秒
-    let start = found[1].start.map(|start| start.0);
-    assert!(
-        start.is_some_and(|start| (start - 80.0).abs() <= 1.6 + 1e-6),
-        "始まり {start:?} (正解 80)"
-    );
-    assert_eq!(found[1].start, Some(found[1].bar_start));
+    assert_split_after_quiet_parts(&[(0, 40), (46, 80)]);
 }
 
 #[test]
