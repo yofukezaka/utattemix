@@ -800,14 +800,23 @@ fn shifted_segments_do_not_allocate_in_the_callback() {
     // 先読みも、確保のない経路ではないが、ずれのある列でも終わる。
     assert!(rig.prefetcher.run_once().is_some());
     // 新しいスナップショットへの差し替え (ずれの違う列への切り替えを含む) と、再生の続き。
-    let mut shifted_back = tracks();
-    shifted_back[0] = shifted_track(
-        1,
-        (0..1000).map(|i| i as f32 / 1000.0).collect(),
-        1,
-        48000,
-        &[(0, 300, 0), (300, 400, 400), (700, 300, 700)],
-    );
+    // 4 本とも (44.1 kHz のリサンプルするトラックを含めて) 後ろへのずれの列にする。
+    let shifted_back: Vec<TrackPlayback> =
+        [(1, 48000, 1), (2, 44100, 1), (3, 48000, 2), (4, 44100, 2)]
+            .into_iter()
+            .map(|(id, rate, channels)| {
+                shifted_track(
+                    id,
+                    (0..1000 * usize::from(channels))
+                        .map(|i| i as f32 / 1000.0)
+                        .collect(),
+                    channels,
+                    rate,
+                    &[(0, 300, 0), (300, 400, 400), (700, 300, 700)],
+                )
+            })
+            .collect();
     rig.swap(shifted_back);
+    assert!(rig.engine.switch.is_some());
     rig.read(1000);
 }

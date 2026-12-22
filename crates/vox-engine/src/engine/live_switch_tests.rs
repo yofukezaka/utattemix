@@ -949,6 +949,37 @@ fn switching_shifts_mixes_only_the_changed_part() {
 }
 
 #[test]
+fn switching_from_the_start_ends_inside_a_part_with_another_shift() {
+    // 出力時刻 0 から再生して切り替える。 切り替えは 0 から 480 で、ずれが違う区間 [300, 700) の中で終わる。
+    let mut rig = Rig::new(48000, vec![shifted_mono(&FORWARD)]);
+    rig.play(0);
+    rig.swap(vec![shifted_mono(&BACKWARD)]);
+    assert!(rig.engine.switch.is_some());
+    let out = left(&rig.read(1000));
+    let old = shifted_frames(&mono_source(), 1, &FORWARD);
+    let new = shifted_frames(&mono_source(), 1, &BACKWARD);
+    // [0, 300) は、新しい列とビット単位で同じ。
+    for t in 0..300 {
+        assert_eq!(out[t].to_bits(), new[t].to_bits(), "frame {t}");
+    }
+    // ずれが違う [300, 480) は、旧から新へ線形に混ざる。
+    for t in 300..480 {
+        let (old, new, got) = (old[t], new[t], out[t]);
+        assert!(
+            (got - linear_mix(old, new, t)).abs() <= 1e-6,
+            "frame {t}: {got}"
+        );
+        assert!(got > old.min(new) && got < old.max(new), "frame {t}: {got}");
+    }
+    // 切り替えが終わった [480, 1000) は、ずれが違う [480, 700) を含めて、新しい列とビット単位で同じ。
+    for t in 480..1000 {
+        assert_eq!(out[t].to_bits(), new[t].to_bits(), "frame {t}");
+    }
+    // 手で求めた値: 出力 400 (経過 400) は、旧 0.3 (元音源 300) と新 0.5 (元音源 500) の間の 0.3 + 0.2 × 400 ÷ 480。
+    assert!((out[400] - 0.466_666_66).abs() <= 1e-6, "{}", out[400]);
+}
+
+#[test]
 fn same_render_at_another_place_mixes() {
     // 同じレンダリング結果 (0.5 + i ÷ 1000) を、出力時刻 300 と 400 に置いた 2 つの列。
     let render = rendered_samples((0..200).map(|i| 0.5 + i as f32 / 1000.0).collect());
