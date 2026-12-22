@@ -364,9 +364,11 @@ fn edit_note(note: &mut Note, edit: &NoteEdit, sample_rate: u32) -> Result<(), S
 /// 書き出しの後の結果。 音符の表と間の表を、空行で区切って出す (どちらもタブ区切りの見出しの行と値の行で、
 /// 各行は改行で終わる)。
 ///
-/// - 音符の表: 変更した音符 (`edits` の番号) と、解決した位置か長さが値 (`timing.manual`) から変わった音符
-///   (`start_differs` か `len_differs`)。 開始 (s) は小数 3 桁、長さ (ms) は小数 1 桁、伸縮比は小数 3 桁
-///   (伸縮がなければ `-`)。 印は `yes`/`no`。 `edited` は変更を入れたフレーズ、`map` はそれから求めた時間マップ。
+/// - 音符の表: 変更した音符 (`edits` の番号) と、解決した開始か長さが解析のままの値 (`analyzed` の音符の
+///   `timing.effective()`) から変わった音符。 変えていない隣の音符が、解決の結果で動く場合も含む
+///   (`start_differs` と `len_differs` は手で決めた音符にしか付かないので、行の選び方には使わない)。 開始 (s) は
+///   小数 3 桁、長さ (ms) は小数 1 桁、伸縮比は小数 3 桁 (伸縮がなければ `-`)。 印は `start_differs`・
+///   `len_differs`・範囲の外を `yes`/`no` で出す。 `edited` は変更を入れたフレーズ、`map` はそれから求めた時間マップ。
 /// - 間の表: 時間マップの区分のうち、間を縮める・延ばす区分。 変わった長さ (ms) は、出力の長さ − 元の長さ。
 pub fn result_table(
     analyzed: &Analyzed,
@@ -395,14 +397,20 @@ pub fn result_table(
             .sum::<usize>(),
         "時間マップの音符は、フレーズの音符と同じ並び"
     );
+    // 解析のままの音符の開始と長さ (`analyze` が返す音符は `timing.manual` を持たない)
+    let originals: Vec<OutputSpan> = analyzed
+        .phrases
+        .iter()
+        .flat_map(|phrase| phrase.notes().iter().map(|note| note.timing.effective()))
+        .collect();
     let rate = f64::from(sample_rate);
     let yes_no = |flag: bool| if flag { "yes" } else { "no" };
     let mut text = format!("{NOTE_HEADER}\n");
     for (index, note) in map.notes().iter().enumerate() {
-        if !(edits.iter().any(|edit| edit.number == index + 1)
-            || note.start_differs
-            || note.len_differs)
-        {
+        let moved = originals.get(index).is_none_or(|original| {
+            original.start != note.span.start || original.len != note.span.len
+        });
+        if !(edits.iter().any(|edit| edit.number == index + 1) || moved) {
             continue;
         }
         let ratio = note

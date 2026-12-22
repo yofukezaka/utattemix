@@ -965,11 +965,24 @@ fn signed_ms(frames: i64) -> String {
     format!("{:.1}", frames as f64 * 1000.0 / f64::from(RATE))
 }
 
-/// 書き出しの後の結果を、時間マップから仕様の書式で作る。 `edits` は変更した音符の番号。
-fn expected_result(map: &TimeMap, edits: &[usize]) -> String {
+/// 解析のままの音符の、開始と長さ (`reference_analysis` の `timing.effective()`)。 変更を入れる前の値。
+fn base_spans(samples: &[f32], channels: u16) -> Vec<OutputSpan> {
+    reference_analysis(samples, channels)
+        .phrases
+        .iter()
+        .flat_map(|phrase| phrase.notes().iter().map(|note| note.timing.effective()))
+        .collect()
+}
+
+/// 書き出しの後の結果を、時間マップから仕様の書式で作る。 `edits` は変更した音符の番号、`base` は解析のままの
+/// 音符の開始と長さ。 音符の表の行は、変更した音符と、解決した開始か長さが `base` と違う音符 (手で決めていない隣の
+/// 音符が動く場合を含む。 `start_differs` と `len_differs` は手で決めた音符にしか付かないので、行の選び方には使わない)。
+fn expected_result(map: &TimeMap, edits: &[usize], base: &[OutputSpan]) -> String {
+    assert_eq!(map.notes().len(), base.len());
     let mut text = format!("{NOTE_HEADER}\n");
     for (index, note) in map.notes().iter().enumerate() {
-        if !(edits.contains(&(index + 1)) || note.start_differs || note.len_differs) {
+        let moved = note.span.start != base[index].start || note.span.len != base[index].len;
+        if !(edits.contains(&(index + 1)) || moved) {
             continue;
         }
         let ratio = note
@@ -1039,7 +1052,14 @@ fn l4_result_check(channels: u16, label: &str) {
         &edits,
         &TimeMapParams::default(),
     );
-    assert_eq!(text, expected_result(&map, &edit_numbers(&edits)));
+    assert_eq!(
+        text,
+        expected_result(
+            &map,
+            &edit_numbers(&edits),
+            &base_spans(&signal(channels), channels)
+        )
+    );
 }
 
 #[test]
@@ -1057,9 +1077,32 @@ fn l4_the_note_table_lists_the_edited_notes_and_the_notes_that_moved_by_themselv
     let edits = ["2:+30:0"];
     let (text, _wav) = render_with(1, "shift-timing-l4-rows", &edits);
     let map = direct_time_map(&mono_signal(), 1, &edits, &TimeMapParams::default());
-    assert_eq!(text, expected_result(&map, &[2]));
+    assert_eq!(
+        text,
+        expected_result(&map, &[2], &base_spans(&mono_signal(), 1))
+    );
     let note_rows = text.split("\n\n").next().unwrap().lines().count() - 1;
     assert!(note_rows >= 1, "変えた音符の行がある: {text}");
+    // 音符 2 を 30 ms 遅らせると、くっついた音符 1 は終わりが延びる。 音符 1 は手で決めていないので、
+    // `start_differs`・`len_differs` は `no` のまま、解決した長さだけが解析のままの値から変わる。
+    let base = base_spans(&mono_signal(), 1);
+    let first = &map.notes()[0];
+    assert_eq!(first.span.start, base[0].start, "音符 1 の開始は動かない");
+    assert!(first.span.len.0 > base[0].len.0, "音符 1 の長さが延びる");
+    let ratio = first.stretch.expect("音符 1 は伸ばせる").ratio;
+    let row = text
+        .lines()
+        .find(|line| line.starts_with("1\t"))
+        .unwrap_or_else(|| panic!("手で決めていない音符 1 の行がある: {text}"));
+    assert_eq!(
+        row,
+        format!(
+            "1\t{:.3}\t{}\t{ratio:.3}\tno\tno\tno",
+            first.span.start.0 as f64 / f64::from(RATE),
+            ms(first.span.len.0)
+        )
+    );
+    assert!(ratio > 1.0, "音符 1 の伸縮比は 1 より大きい: {ratio}");
     assert!(text.starts_with(NOTE_HEADER), "{text}");
     assert!(text.contains(&format!("\n\n{GAP_HEADER}\n")), "{text}");
 }
@@ -1072,7 +1115,11 @@ fn l4_a_gap_that_shrinks_or_extends_is_listed_in_the_gap_table() {
     ] {
         let (text, _wav) = render_with(1, label, &[edit]);
         let map = direct_time_map(&mono_signal(), 1, &[edit], &TimeMapParams::default());
-        assert_eq!(text, expected_result(&map, &[3]), "{edit}");
+        assert_eq!(
+            text,
+            expected_result(&map, &[3], &base_spans(&mono_signal(), 1)),
+            "{edit}"
+        );
         let gap_rows: Vec<&str> = text.split("\n\n").nth(1).unwrap().lines().skip(1).collect();
         assert!(!gap_rows.is_empty(), "{edit}: 間の表に行がある: {text}");
         let changed: f64 = gap_rows[0].split('\t').nth(3).unwrap().parse().unwrap();
@@ -1171,11 +1218,116 @@ fn l4_consonant_max_ms_changes_the_gap_table() {
         );
         assert_eq!(
             short_text,
-            expected_result(&map, &[2]),
+            expected_result(&map, &[2], &base_spans(&samples, 1)),
             "{edit}: 数値の引数が時間マップに届く"
         );
         assert_ne!(short_text, default_text, "{edit}: 間の表が変わる");
     }
+}
+
+/// 間の音量が -48 dBFS から -30 dBFS へ直線 (dB) で上がる歌声。 母音 A (400 ms) → 雑音 100 ms → 母音 B (400 ms)。
+/// 前後に 300 ms の無音を置く。 -50 dBFS より小さい音量はすべて -50 dBFS とみなされるので、傾きが残るよう -48 dBFS から
+/// 始める。
+fn ramp_voice() -> Vec<f32> {
+    let mut samples = sung_voice(
+        &[
+            SungPart::Silence(300),
+            SungPart::Vowel { ms: 400, hz: 220.0 },
+        ],
+        RATE,
+    )
+    .left;
+    let length = 100 * RATE as usize / 1000;
+    let mut state: u32 = 12345;
+    for index in 0..length {
+        // 線形合同法の一様乱数 (-1..1)
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let noise = f64::from(state >> 8) / f64::from(1_u32 << 23) - 1.0;
+        let db = -48.0 + 18.0 * index as f64 / length as f64;
+        samples.push((noise * 10_f64.powf(db / 20.0) * 3_f64.sqrt()) as f32);
+    }
+    samples.extend(
+        sung_voice(
+            &[
+                SungPart::Vowel { ms: 400, hz: 247.0 },
+                SungPart::Silence(300),
+            ],
+            RATE,
+        )
+        .left,
+    );
+    samples
+}
+
+#[test]
+fn l4_quiet_range_db_changes_the_gap_table() {
+    // 間の音量が上がり続ける歌声で、最も静かな所 (最小 + 静かさの幅 以下のフレームの続き) の長さが、
+    // 既定の 6 dB と 3 dB で違う。
+    let samples = ramp_voice();
+    let notes: usize = reference_analysis(&samples, 1)
+        .phrases
+        .iter()
+        .map(|phrase| phrase.notes().len())
+        .sum();
+    assert_eq!(notes, 2, "母音 A と B の 2 つの音符");
+    let edit = "2:+60:0";
+    let (default_text, _) = render_samples(&samples, 1, "shift-timing-l4-quiet-default", &[edit]);
+    let (narrow_text, _) = render_samples(
+        &samples,
+        1,
+        "shift-timing-l4-quiet-3",
+        &[edit, "--quiet-range-db", "3"],
+    );
+    let map = direct_time_map(
+        &samples,
+        1,
+        &[edit],
+        &TimeMapParams {
+            quiet_range_db: 3.0,
+            ..TimeMapParams::default()
+        },
+    );
+    assert_eq!(
+        narrow_text,
+        expected_result(&map, &[2], &base_spans(&samples, 1)),
+        "数値の引数が時間マップに届く"
+    );
+    assert_ne!(narrow_text, default_text, "間の表が変わる");
+}
+
+#[test]
+fn l4_repeat_ms_changes_the_samples_of_an_extended_gap() {
+    // 間を延ばす書き出し (音符 2 を +60 ms) は、素材を繰り返して間を埋める。 繰り返す長さの範囲は、間の表には
+    // 出ないので、書き出しのサンプルで確かめる。 `render_track` に同じ値を渡した結果ともビット単位で同じ。
+    let samples = consonant_voice();
+    let edit = "2:+60:0";
+    let (_, default_wav) = render_samples(&samples, 1, "shift-timing-l4-repeat-default", &[edit]);
+    let (_, short_wav) = render_samples(
+        &samples,
+        1,
+        "shift-timing-l4-repeat-10",
+        &[edit, "--repeat-ms", "10-10"],
+    );
+    assert_ne!(
+        bits(&short_wav.samples),
+        bits(&default_wav.samples),
+        "繰り返す長さを変えると、延ばした間のサンプルが変わる"
+    );
+    let analyzed = analyze(&samples, 1, RATE).expect("解析");
+    let phrases = apply_edits(&analyzed, &[parse_edit(edit).unwrap()]).expect("変更");
+    let (expected, _) = render_track(
+        &samples,
+        &analyzed,
+        &phrases,
+        &TimeMapParams::default(),
+        &TimeRenderParams {
+            repeat_min_ms: 10,
+            repeat_max_ms: 10,
+            ..TimeRenderParams::default()
+        },
+    )
+    .expect("書き出し");
+    assert_same_bits(&short_wav.samples, &expected, "渡した値で作った音と同じ");
 }
 
 #[test]
