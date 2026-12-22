@@ -8,11 +8,11 @@ use vox_dsp::Stft;
 use vox_model::Seconds;
 
 use crate::karaoke::{level_gain, resample_karaoke};
-use crate::progress::{OverallProgress, StageProgress};
-use crate::tempo::tuning::{
+use crate::karaoke_tuning::{
     ONSET_AVERAGE_HALF_FRAMES, ONSET_HOP_SAMPLES, ONSET_LOG_GAIN, ONSET_TIME_CORRECTION_SECONDS,
     ONSET_WINDOW_SAMPLES,
 };
+use crate::progress::{OverallProgress, StageProgress};
 use crate::{AnalysisProgress, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE};
 
 /// `onset_envelope` の進捗の重み: 12 kHz への変換は 0.0 以上 `RESAMPLE_END` 以下。 テンポの解析の全体の重み
@@ -30,7 +30,7 @@ pub struct OnsetEnvelope {
 }
 
 impl OnsetEnvelope {
-    /// フレームの間隔 (秒)。
+    /// フレームの間隔 (秒)。 `karaoke_tuning.rs` の `ONSET_HOP_SAMPLES` (12 kHz のサンプル数) と同じ長さ。
     pub const FRAME_SECONDS: f64 = 0.004;
 
     /// 決めた値の曲線。 テンポの判定のテストで、正解の分かる曲線を作る。
