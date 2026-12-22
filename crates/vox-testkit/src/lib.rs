@@ -9,7 +9,7 @@ mod signal;
 mod temp;
 mod wav;
 
-pub use accompaniment::{Accompaniment, AccompanimentSpec, TempoSpan, accompaniment};
+pub use accompaniment::{Accompaniment, AccompanimentSpec, HatDivision, TempoSpan, accompaniment};
 pub use formant::{FormantVoice, formant_envelope_db, formant_voice};
 pub use signal::{
     SynthNote, TwoPeakWave, glide, glide_cents, harmonic, noise, note_sequence, pulse_train,

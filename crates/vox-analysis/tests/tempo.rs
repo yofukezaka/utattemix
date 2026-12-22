@@ -3,8 +3,9 @@
 mod common;
 
 use common::RecordingProgress;
-use vox_analysis::{OnsetEnvelope, onset_envelope};
-use vox_testkit::{AccompanimentSpec, accompaniment, silence, sine};
+use vox_analysis::{OnsetEnvelope, TempoAnalysis, analyze_tempo, onset_envelope};
+use vox_model::TempoSection;
+use vox_testkit::{AccompanimentSpec, accompaniment, noise, silence, sine};
 
 fn envelope(pcm: &[f32], sample_rate: u32) -> OnsetEnvelope {
     let result = onset_envelope(pcm, sample_rate, &RecordingProgress::new());
@@ -222,4 +223,407 @@ fn a_sample_rate_below_the_limit_panics() {
 #[should_panic(expected = "sample_rate")]
 fn a_sample_rate_above_the_limit_panics() {
     let _ = onset_envelope(&[0.0; 10], 384_001, &RecordingProgress::new());
+}
+
+// テンポの判定 (analyze_tempo)
+
+fn analyze(pcm: &[f32], sample_rate: u32) -> TempoAnalysis {
+    let result = analyze_tempo(pcm, sample_rate, &RecordingProgress::new());
+    assert!(result.is_some(), "キャンセルしていないので、結果を返す");
+    result.expect("キャンセルしていないので、結果を返す")
+}
+
+/// 判定できた結果の、ただ 1 つの区切り。
+fn section(pcm: &[f32], sample_rate: u32) -> TempoSection {
+    let result = analyze(pcm, sample_rate);
+    assert!(
+        matches!(result, TempoAnalysis::Detected(_)),
+        "判定できる: {result:?}"
+    );
+    let TempoAnalysis::Detected(sections) = result else {
+        unreachable!("直前で確かめた");
+    };
+    assert_eq!(sections.as_slice().len(), 1, "区切りは 1 つ");
+    let section = sections.as_slice()[0];
+    assert_eq!(section.start, None);
+    assert!(section.on_detected_beats);
+    section
+}
+
+/// `times` のそれぞれと、格子 `origin + k × interval` の最も近い点との差の最大 (秒)。
+fn grid_error(times: &[f64], origin: f64, interval: f64) -> f64 {
+    assert!(!times.is_empty(), "比べる時刻がある");
+    times
+        .iter()
+        .map(|time| {
+            let steps = ((time - origin) / interval).round();
+            (time - origin - steps * interval).abs()
+        })
+        .fold(0.0, f64::max)
+}
+
+fn beat_error(section: &TempoSection, beats: &[f64]) -> f64 {
+    grid_error(beats, section.bar_start.0, 60.0 / section.bpm)
+}
+
+fn bar_error(section: &TempoSection, bars: &[f64]) -> f64 {
+    grid_error(bars, section.bar_start.0, 4.0 * 60.0 / section.bpm)
+}
+
+fn assert_bpm(section: &TempoSection, expected: f64, tolerance: f64) {
+    assert!(
+        (section.bpm - expected).abs() <= expected * tolerance,
+        "BPM {} (正解 {expected})",
+        section.bpm
+    );
+}
+
+/// 一定のテンポの 12 kHz の伴奏で、BPM が 0.2% 以内、拍のずれが曲の終わりまで 20 ms 以内。
+fn assert_steady_tempo(bpm: f64, seconds: f64) {
+    let song = accompaniment(&AccompanimentSpec::new(12_000, seconds, bpm));
+    let section = section(&song.pcm, 12_000);
+    let error = beat_error(&section, &song.beats);
+    let last = beat_error(&section, &song.beats[song.beats.len() - 1..]);
+    println!(
+        "{bpm} BPM, {seconds} 秒: 判定 {} BPM, 拍のずれの最大 {} ms (最後の拍 {} ms)",
+        section.bpm,
+        error * 1000.0,
+        last * 1000.0
+    );
+    assert_bpm(&section, bpm, 0.002);
+    assert!(error <= 0.020, "拍のずれ {} ms", error * 1000.0);
+}
+
+#[test]
+fn a_tempo_of_120_bpm_is_detected_for_five_minutes() {
+    assert_steady_tempo(120.0, 300.0);
+}
+
+#[test]
+fn a_tempo_of_120_bpm_is_detected_for_ten_minutes() {
+    assert_steady_tempo(120.0, 600.0);
+}
+
+#[test]
+fn a_fast_tempo_of_196_bpm_is_detected_for_five_minutes() {
+    assert_steady_tempo(196.0, 300.0);
+}
+
+#[test]
+fn a_tempo_that_is_not_a_round_number_is_detected_for_five_minutes() {
+    assert_steady_tempo(127.3, 300.0);
+}
+
+#[test]
+fn a_tempo_of_101_bpm_is_detected_for_five_minutes() {
+    assert_steady_tempo(101.0, 300.0);
+}
+
+/// 100 BPM 以下の一定のテンポの伴奏で、BPM が正しい速さかその 2 倍の 0.2% 以内になり、選んだ速さの
+/// 格子が曲の終わりまで 20 ms 以内で合う。
+///
+/// 今の式 (拍の速さとその 2 倍・4 倍の成分の和) は、8 分音符が鳴っている曲などで 2 倍の速さを選ぶ。
+/// 100 BPM 以下は 2 倍も判定する範囲に入るための既知の制限で、ユーザーが「半分にする」で直す
+/// (理由は `docs/thoughts/2026-12-23-tempo-octave-error.md`)。
+fn assert_slow_tempo(bpm: f64) {
+    let song = accompaniment(&AccompanimentSpec::new(12_000, 300.0, bpm));
+    let section = section(&song.pcm, 12_000);
+    let within = |expected: f64| (section.bpm - expected).abs() <= expected * 0.002;
+    assert!(
+        within(bpm) || within(2.0 * bpm),
+        "BPM {} (正解 {bpm} か、その 2 倍)",
+        section.bpm
+    );
+    // 2 倍なら、拍とその中間の時刻を合わせた列と比べる
+    let beats = if within(bpm) {
+        song.beats.clone()
+    } else {
+        let mut halves: Vec<f64> = song
+            .beats
+            .windows(2)
+            .flat_map(|pair| [pair[0], (pair[0] + pair[1]) / 2.0])
+            .collect();
+        halves.extend(song.beats.last());
+        halves
+    };
+    let error = beat_error(&section, &beats);
+    let last = beat_error(&section, &beats[beats.len() - 1..]);
+    println!(
+        "{bpm} BPM, 300 秒: 判定 {} BPM, 拍のずれの最大 {} ms (最後の拍 {} ms)",
+        section.bpm,
+        error * 1000.0,
+        last * 1000.0
+    );
+    assert!(error <= 0.020, "拍のずれ {} ms", error * 1000.0);
+}
+
+#[test]
+fn a_slow_tempo_of_62_bpm_is_detected_at_its_speed_or_double() {
+    assert_slow_tempo(62.0);
+}
+
+#[test]
+fn a_slow_tempo_of_99_bpm_is_detected_at_its_speed_or_double() {
+    assert_slow_tempo(99.0);
+}
+
+#[test]
+fn a_slow_tempo_of_100_bpm_is_detected_at_its_speed_or_double() {
+    assert_slow_tempo(100.0);
+}
+
+#[test]
+fn beats_are_on_the_onsets_at_48_khz() {
+    let song = accompaniment(&AccompanimentSpec::new(48_000, 60.0, 120.0));
+    let section = section(&song.pcm, 48_000);
+    let error = beat_error(&section, &song.beats);
+    println!("48 kHz: 拍のずれの最大 {} ms", error * 1000.0);
+    assert!(error <= 0.010, "拍のずれ {} ms", error * 1000.0);
+}
+
+/// 110 BPM の 60 秒で、小節の頭のずれが 20 ms 以内。
+fn assert_bar_starts(first_bar: f64, lead_in: bool) {
+    let mut spec = AccompanimentSpec::new(12_000, 60.0, 110.0);
+    spec.first_bar = first_bar;
+    spec.lead_in = lead_in;
+    let song = accompaniment(&spec);
+    let section = section(&song.pcm, 12_000);
+    let error = bar_error(&section, &song.bars);
+    println!(
+        "first_bar {first_bar}, lead_in {lead_in}: bar_start {} 秒, 小節の頭のずれの最大 {} ms",
+        section.bar_start.0,
+        error * 1000.0
+    );
+    assert!(error <= 0.020, "小節の頭のずれ {} ms", error * 1000.0);
+}
+
+#[test]
+fn the_bar_starts_of_a_song_from_the_beginning_are_found() {
+    assert_bar_starts(0.0, false);
+}
+
+#[test]
+fn the_bar_starts_of_a_song_after_silence_are_found() {
+    assert_bar_starts(3.3, false);
+}
+
+#[test]
+fn the_bar_starts_of_a_song_with_a_lead_in_are_found() {
+    assert_bar_starts(1.75, true);
+}
+
+/// 30 秒の位置に最も近い拍の時刻。
+fn beat_near_thirty_seconds(section: &TempoSection) -> f64 {
+    let interval = 60.0 / section.bpm;
+    let steps = ((30.0 - section.bar_start.0) / interval).round();
+    section.bar_start.0 + steps * interval
+}
+
+#[test]
+fn the_beats_do_not_depend_on_the_sample_rate() {
+    let results: Vec<(u32, TempoSection)> = [44_100_u32, 48_000, 96_000]
+        .into_iter()
+        .map(|rate| {
+            let song = accompaniment(&AccompanimentSpec::new(rate, 30.0, 110.0));
+            (rate, section(&song.pcm, rate))
+        })
+        .collect();
+    for (rate, section) in &results {
+        println!(
+            "{rate} Hz: {} BPM, bar_start {} 秒, 30 秒の拍 {} 秒",
+            section.bpm,
+            section.bar_start.0,
+            beat_near_thirty_seconds(section)
+        );
+        assert_bpm(section, 110.0, 0.005);
+    }
+    for (rate_a, a) in &results {
+        for (rate_b, b) in &results {
+            assert!(
+                (a.bar_start.0 - b.bar_start.0).abs() <= 0.002,
+                "{rate_a} と {rate_b}: bar_start {} と {}",
+                a.bar_start.0,
+                b.bar_start.0
+            );
+            let (beat_a, beat_b) = (beat_near_thirty_seconds(a), beat_near_thirty_seconds(b));
+            assert!(
+                (beat_a - beat_b).abs() <= 0.002,
+                "{rate_a} と {rate_b}: 30 秒の拍 {beat_a} と {beat_b}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_tempo_is_detected_at_the_sample_rate_limits() {
+    for rate in [8000, 384_000] {
+        let song = accompaniment(&AccompanimentSpec::new(rate, 12.0, 110.0));
+        let section = section(&song.pcm, rate);
+        println!("{rate} Hz: {} BPM", section.bpm);
+        assert_bpm(&section, 110.0, 0.005);
+    }
+}
+
+#[test]
+fn the_volume_does_not_change_the_tempo() {
+    let pcm = accompaniment(&AccompanimentSpec::new(48_000, 30.0, 110.0)).pcm;
+    let peak = pcm.iter().fold(0.0_f32, |m, x| m.max(x.abs()));
+    let quiet: Vec<f32> = pcm.iter().map(|x| x * 2.0_f32.powi(-12)).collect();
+    let loud: Vec<f32> = pcm.iter().map(|x| x / peak).collect();
+    assert_eq!(loud.iter().fold(0.0_f32, |m, x| m.max(x.abs())), 1.0);
+    let (quiet, loud) = (section(&quiet, 48_000), section(&loud, 48_000));
+    println!(
+        "音量: BPM の差 {}, bar_start の差 {} 秒",
+        (quiet.bpm - loud.bpm).abs(),
+        (quiet.bar_start.0 - loud.bar_start.0).abs()
+    );
+    assert!(
+        (quiet.bpm - loud.bpm).abs() <= 1e-6,
+        "{} と {}",
+        quiet.bpm,
+        loud.bpm
+    );
+    assert!(
+        (quiet.bar_start.0 - loud.bar_start.0).abs() <= 1e-6,
+        "{} と {}",
+        quiet.bar_start.0,
+        loud.bar_start.0
+    );
+}
+
+#[test]
+fn silence_is_undetectable() {
+    assert_eq!(
+        analyze(&silence(30 * 12_000), 12_000),
+        TempoAnalysis::Undetectable
+    );
+}
+
+#[test]
+fn noise_alone_is_undetectable() {
+    for seed in [1, 2, 3] {
+        assert_eq!(
+            analyze(&noise(seed, 0.5, 30 * 12_000), 12_000),
+            TempoAnalysis::Undetectable,
+            "種 {seed}"
+        );
+    }
+}
+
+#[test]
+fn a_steady_sine_is_undetectable() {
+    for seconds in [10, 300] {
+        assert_eq!(
+            analyze(&sine(12_000, 440.0, 0.5, seconds * 12_000), 12_000),
+            TempoAnalysis::Undetectable,
+            "{seconds} 秒"
+        );
+    }
+}
+
+#[test]
+fn an_empty_sound_is_undetectable() {
+    assert_eq!(analyze(&[], 12_000), TempoAnalysis::Undetectable);
+}
+
+#[test]
+fn a_sound_shorter_than_ten_seconds_is_undetectable() {
+    let pcm = accompaniment(&AccompanimentSpec::new(12_000, 10.0, 120.0)).pcm;
+    assert_eq!(pcm.len(), 120_000);
+    assert!(matches!(analyze(&pcm, 12_000), TempoAnalysis::Detected(_)));
+    assert_eq!(
+        analyze(&pcm[..119_999], 12_000),
+        TempoAnalysis::Undetectable
+    );
+}
+
+#[test]
+fn a_long_silence_at_the_end_does_not_change_the_tempo() {
+    let mut pcm = accompaniment(&AccompanimentSpec::new(12_000, 60.0, 120.0)).pcm;
+    pcm.extend(silence(60 * 12_000));
+    let section = section(&pcm, 12_000);
+    println!("終わりの無音: {} BPM", section.bpm);
+    assert_bpm(&section, 120.0, 0.002);
+}
+
+#[test]
+fn non_finite_samples_and_an_offset_do_not_change_the_tempo() {
+    let mut pcm = accompaniment(&AccompanimentSpec::new(12_000, 60.0, 120.0)).pcm;
+    for x in &mut pcm {
+        *x += 0.1;
+    }
+    for (i, x) in pcm.iter_mut().enumerate().step_by(1000) {
+        *x = if i % 2000 == 0 {
+            f32::NAN
+        } else {
+            f32::INFINITY
+        };
+    }
+    let section = section(&pcm, 12_000);
+    println!("非有限値と直流: {} BPM", section.bpm);
+    assert_bpm(&section, 120.0, 0.002);
+}
+
+#[test]
+fn the_progress_of_the_tempo_analysis_increases_from_zero_to_one() {
+    let pcm = accompaniment(&AccompanimentSpec::new(48_000, 30.0, 120.0)).pcm;
+    for (input, rate) in [(&pcm[..], 48_000), (&[][..], 48_000)] {
+        let progress = RecordingProgress::new();
+        let result = analyze_tempo(input, rate, &progress);
+        assert!(result.is_some());
+        let reports = progress.reports();
+        assert_eq!(reports.first(), Some(&0.0), "{reports:?}");
+        assert_eq!(reports.last(), Some(&1.0), "{reports:?}");
+        assert!(
+            reports.windows(2).all(|pair| pair[0] <= pair[1]),
+            "{reports:?}"
+        );
+    }
+}
+
+#[test]
+fn a_cancelled_tempo_analysis_returns_none() {
+    let pcm = accompaniment(&AccompanimentSpec::new(48_000, 30.0, 120.0)).pcm;
+    for progress in [
+        RecordingProgress::cancelled_from_start(),
+        // 変換の段の途中
+        RecordingProgress::cancel_at_fraction(0.1),
+        // 曲線の段の途中
+        RecordingProgress::cancel_at_fraction(0.5),
+        // テンポの段の途中
+        RecordingProgress::cancel_at_fraction(0.85),
+    ] {
+        assert!(analyze_tempo(&pcm, 48_000, &progress).is_none());
+    }
+    // 短すぎる音でも、始める前のキャンセルは結果を返さない
+    let cancelled = RecordingProgress::cancelled_from_start();
+    assert!(analyze_tempo(&[], 48_000, &cancelled).is_none());
+}
+
+#[test]
+fn the_tempo_does_not_depend_on_the_number_of_threads() {
+    let pcm = accompaniment(&AccompanimentSpec::new(48_000, 30.0, 120.0)).pcm;
+    let run = |threads| {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .expect("スレッドプールを作る");
+        pool.install(|| section(&pcm, 48_000))
+    };
+    let (single, multiple) = (run(1), run(4));
+    assert_eq!(multiple.bpm.to_bits(), single.bpm.to_bits());
+    assert_eq!(multiple.bar_start.0.to_bits(), single.bar_start.0.to_bits());
+    assert_eq!(multiple, single);
+}
+
+#[test]
+#[should_panic(expected = "sample_rate")]
+fn a_tempo_analysis_below_the_sample_rate_limit_panics() {
+    let _ = analyze_tempo(&[0.0; 10], 7999, &RecordingProgress::new());
+}
+
+#[test]
+#[should_panic(expected = "sample_rate")]
+fn a_tempo_analysis_above_the_sample_rate_limit_panics() {
+    let _ = analyze_tempo(&[0.0; 10], 384_001, &RecordingProgress::new());
 }

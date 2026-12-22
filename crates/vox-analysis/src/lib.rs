@@ -1,4 +1,4 @@
-//! vox-analysis: 音声の解析 (ボーカルの F0 推定と音符分割、カラオケの発音の強さ)。
+//! vox-analysis: 音声の解析 (ボーカルの F0 推定と音符分割、カラオケの発音の強さとテンポ)。
 
 mod expression;
 mod f0;
@@ -19,6 +19,7 @@ pub use f0::{AnalysisProgress, F0Estimator, F0Frame, F0Track};
 pub use onset_envelope::{OnsetEnvelope, onset_envelope};
 pub use pitch_marks::{PITCH_MARK_METHOD_VERSION, estimate_pitch_marks};
 pub use pyin::Pyin;
+pub use tempo::{TempoAnalysis, analyze_tempo};
 pub use vocal::{AnalyzedNote, METHOD_VERSION, VocalAnalysisOutput, analyze_vocal, modulation};
 
 /// 解析が受け付けるサンプルレートの下限 (Hz)。

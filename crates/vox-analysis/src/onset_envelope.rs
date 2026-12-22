@@ -33,6 +33,12 @@ impl OnsetEnvelope {
     /// フレームの間隔 (秒)。
     pub const FRAME_SECONDS: f64 = 0.004;
 
+    /// 決めた値の曲線。 テンポの判定のテストで、正解の分かる曲線を作る。
+    #[cfg(test)]
+    pub(crate) fn from_values(values: Vec<f64>) -> Self {
+        Self { values }
+    }
+
     /// フレームごとの発音の強さ。
     #[must_use]
     pub fn values(&self) -> &[f64] {

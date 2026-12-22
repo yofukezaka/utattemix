@@ -21,3 +21,51 @@ pub(crate) const LEVEL_TARGET_RMS: f64 = 0.1;
 pub(crate) const LEVEL_BLOCK_SAMPLES: usize = 1200;
 /// 最大のブロックの RMS に対するこの比以上のブロックだけを、音量の計算に使う (無音を数えない)。
 pub(crate) const LEVEL_GATE_RATIO: f64 = 0.01;
+
+/// 判定する BPM の下限と上限。 design doc の初期値 (試作)。
+pub(crate) const MIN_BPM: f64 = 60.0;
+pub(crate) const MAX_BPM: f64 = 200.0;
+/// 判定できる最短の長さ (秒)。 design doc の初期値 (提案)。
+pub(crate) const MIN_SECONDS: u64 = 10;
+/// 拍の速さを選ぶときに足す (拍の速さの何倍か, 重み)。 2 つ目以降は 8 分音符の位置の当てはめにも使う。
+/// design doc の初期値 (4 倍は半分の重み)。 細かくする段階では、大きさの 2 乗にこの重みの 2 乗を掛ける。
+pub(crate) const BEAT_HARMONICS: [(usize, f64); 3] = [(1, 1.0), (2, 1.0), (4, 0.5)];
+/// 粗い速さを求める FFT の長さは、曲線の長さのこの倍以上の最小の 2 の冪。
+pub(crate) const COARSE_FFT_FACTOR: usize = 4;
+/// 際立ち (拍の速さの候補の最大 ÷ 中央値) がこれより低ければ判定できないとする。
+/// 合成した音で測った値は、雑音だけの音 (種 20 通り、10・60・300 秒) の最大が 2.77、テストの伴奏の最小が
+/// 31.9 (120 BPM、10 秒)。 幾何平均 9.4 に近い切りのよい値にする。
+pub(crate) const SALIENCE_MIN: f64 = 10.0;
+/// 鳴り始めとみなす発音の強さ。 この値以上のフレームが `ONSET_PEAK_RATIO` に満たなければ判定できないとする
+/// (一定の音は、窓の中身の位相で曲線がわずかに周期的に揺れ、際立ちの比だけでは弾けない)。
+/// 曲線を大きい順に並べて `ONSET_PEAK_RATIO` の位置の値を、合成した音で測った。 サイン波 (10〜5000 Hz、
+/// 10・30・60・300 秒、前後に無音のある場合を含む) の最大が 0.64、打楽器のある伴奏の最小が 0.96
+/// (60 BPM、雑音と打楽器の抜けあり、60 秒)。 幾何平均 0.78 に近い切りのよい値にする。 雑音と抜けのない伴奏は
+/// 9.3 以上 (終わりに無音 60 秒を付けたものは 9.9、4 分の刻みの 62 BPM は 10.8 以上)。
+pub(crate) const ONSET_PEAK_MIN: f64 = 0.8;
+/// 曲線が 0 でない最初から最後までのフレーム数に対する、鳴り始めとみなすフレームの割合の下限 (0.64%。
+/// 10 秒で 16 フレーム)。
+pub(crate) const ONSET_PEAK_RATIO: f64 = 0.0064;
+/// 細かくする格子の点の数。
+pub(crate) const REFINE_POINTS: usize = 21;
+/// 細かくするのは、幅が (速さや 8 分音符の長さの) この比を下回るまで。
+pub(crate) const REFINE_TOLERANCE: f64 = 1e-7;
+/// 8 分音符の位置を粗く探す格子の点の数。
+pub(crate) const PHASE_GRID_POINTS: usize = 64;
+
+/// 小節の頭の「発音の強さ」で、8 分音符の時刻の前後に見るフレームの数。
+pub(crate) const DOWNBEAT_ONSET_HALF_FRAMES: i64 = 3;
+/// 和音の変化を測る STFT の長さ (12 kHz のサンプル数。 約 341 ms)。
+pub(crate) const CHORD_WINDOW_SAMPLES: usize = 4096;
+/// 音名の強さに数える周波数の範囲 (Hz)。
+pub(crate) const CHORD_MIN_HZ: f64 = 55.0;
+pub(crate) const CHORD_MAX_HZ: f64 = 2000.0;
+/// 和音の変化を比べる、前後の 8 分音符の数。
+pub(crate) const CHORD_CONTEXT_EIGHTHS: usize = 4;
+/// 曲の中で山の大きさの和が最も大きい 8 分音符に対して、この比以下の 8 分音符は無音とする
+/// (変換の残りかすを、長さ 1 にそろえて和音とみなさないため)。
+pub(crate) const CHORD_SILENCE_RATIO: f64 = 1e-3;
+/// 2 つの手がかりを、位置ごとの平均との相対の差にするときに、分母の平均に足す値。
+pub(crate) const DOWNBEAT_MEAN_FLOOR: f64 = 0.02;
+/// 発音の強さに対する、和音の変化の重み。
+pub(crate) const DOWNBEAT_CHANGE_WEIGHT: f64 = 1.0;

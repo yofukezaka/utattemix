@@ -50,6 +50,15 @@ pub struct TempoSpan {
     pub bpm: f64,
 }
 
+/// ハイハットの刻み。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HatDivision {
+    /// 拍の位置だけ (4 分音符)。
+    Quarters,
+    /// 拍の位置と、拍の真ん中 (8 分音符)。
+    Eighths,
+}
+
 /// `accompaniment` の指定。
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccompanimentSpec {
@@ -65,6 +74,7 @@ pub struct AccompanimentSpec {
     /// 小節ごとに順に繰り返す和音 (MIDI ノート番号の列)。 空なら和音を鳴らさない。
     pub chords: Vec<Vec<f64>>,
     pub drums: bool,
+    pub hats: HatDivision,
     /// 打楽器を鳴らさない範囲 (秒)。
     pub drumless: Option<(f64, f64)>,
     /// 拍の揺れ。 振れ幅 (最大と最小の差。 秒) と周期 (秒) の正弦。
@@ -98,6 +108,7 @@ impl AccompanimentSpec {
                 vec![53.0, 57.0, 60.0],
             ],
             drums: true,
+            hats: HatDivision::Eighths,
             drumless: None,
             sway: None,
             dropout: None,
@@ -226,7 +237,7 @@ fn oscillate(
     })
 }
 
-/// 打楽器を足す。 拍の位置が偶数ならキック、奇数ならスネア、すべての 8 分音符にハイハット。
+/// 打楽器を足す。 拍の位置が偶数ならキック、奇数ならスネア。 ハイハットは `hats` の刻み。
 fn add_drums(mix: &mut [f64], spec: &AccompanimentSpec, beats: &[Beat]) {
     let mut hits: Vec<(f64, &Drum, f64)> = Vec::new();
     for (i, beat) in beats.iter().enumerate() {
@@ -236,7 +247,9 @@ fn add_drums(mix: &mut [f64], spec: &AccompanimentSpec, beats: &[Beat]) {
             _ => hits.push((beat.time, &SNARE, 1.0)),
         }
         hits.push((beat.time, &HI_HAT, 1.0));
-        if let Some(next) = beats.get(i + 1) {
+        if spec.hats == HatDivision::Eighths
+            && let Some(next) = beats.get(i + 1)
+        {
             hits.push(((beat.time + next.time) / 2.0, &HI_HAT, 1.0));
         }
     }
@@ -433,6 +446,7 @@ mod tests {
                     vec![53.0, 57.0, 60.0],
                 ],
                 drums: true,
+                hats: HatDivision::Eighths,
                 drumless: None,
                 sway: None,
                 dropout: None,
@@ -663,6 +677,25 @@ mod tests {
         let hat = result.pcm[6_000];
         let ratio = (result.pcm[0] - hat) / (result.pcm[24_000] - hat);
         assert!((ratio - 1.5).abs() < 0.01, "{ratio}");
+    }
+
+    #[test]
+    fn quarter_hats_leave_out_the_sounds_between_the_beats() {
+        let mut spec = drums_only(8.0, 120.0);
+        let eighths = accompaniment(&spec);
+        spec.hats = HatDivision::Quarters;
+        let quarters = accompaniment(&spec);
+        assert_eq!(quarters.pcm.len(), 96_000);
+        for beat in 0..16 {
+            // 拍の位置の音は変わらない (拍の真ん中は 3000 サンプル後)
+            let on = 6_000 * beat..6_000 * beat + 3_000;
+            assert_eq!(quarters.pcm[on.clone()], eighths.pcm[on], "拍 {beat}");
+            let off = 6_000 * beat + 3_000;
+            assert!(eighths.pcm[off].abs() > 0.1, "拍 {beat} の真ん中");
+            assert!(quarters.pcm[off].abs() < 0.01, "拍 {beat} の真ん中");
+        }
+        assert_eq!(quarters.beats, eighths.beats);
+        assert_eq!(quarters.bars, eighths.bars);
     }
 
     #[test]
