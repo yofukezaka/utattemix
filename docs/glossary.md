@@ -86,9 +86,17 @@
 | 最も静かな所 | — | 間から、音符の直後の部分と、直前の子音とみなす部分を除いた範囲で、音量が最も小さいフレームを含み、音量が「最小 + 静かさの幅 (初期値 6 dB。 f114 の試聴の後に確定する。 3 dB と比べる)」以下のフレームの続き。 -50 dBFS より小さい音量は、すべて -50 dBFS とみなす。 候補が複数あれば最も長いもの、長さも同じなら前のもの。 間で伸び縮みするのはここだけである |
 | 周期の端数 | — | PSOLA で周期を並べたときに、目標の長さに対して余る・足りない 1 周期未満の長さ。 1 周期あたり 10 セント未満で吸収し、残りはくっついた音符へ声が途切れるまで持ち越し、間があればそこで戻す。 時間マップの位置からのずれは半周期以内。 吸収しきれない残りは「持ち越す位相のずれ」(`carry_in`・`carry_out`) |
 | 開始位置補正（トラック） | `track offset` | トラック全体を前後にずらす量。カラオケとボーカルの頭を合わせるのに使う |
+| 手の印 | `Track::offset_by_hand` | ボーカルのトラックの位置を手で決めたことを示す印。 `SetOffset` で、歌ってみたボーカルの開始位置を変えるとそのトラックに、使うカラオケの開始位置を変えるとすべての歌ってみたボーカルに付く |
 | 発音位置 | `onset` | 音が鳴り始める位置 |
 | 拍・小節 | `beat`、`bar` | カラオケから解析したリズムの単位 |
-| テンポマップ | `TempoMap` | 時間とともに変わるテンポの記録 |
+| テンポマップ | `TempoMap` (`Document::tempo_map`) | 時間とともに変わるテンポの記録。 有効な区切りの列 (`TempoSections`) と起点 (`TempoOrigin`) の組で、有効な値がなければ `None` |
+| 曲のテンポ | `SongTempo` (`Document::tempo`) | テンポの起点、区切りの列の 2 つの層 (`Estimated<TempoSections>`)、拍子をまとめた値 (vox-model)。 区切りの列の全体が 1 つの層で、起点は 2 つの層が共有する |
+| テンポの区切り | `TempoSection`、`TempoSections` | 同じ BPM が続く範囲。 1 つの区切りは、始まり (`start`。 最初の区切りは持たない)、BPM (`bpm`)、小節の頭の時刻 (`bar_start`)、判定のままの印を持つ。 時刻は起点を 0 とする秒。 `TempoSections` は 1 つ以上の区切りを始まりの順に持つ列で、`TempoSections::new` が条件を満たさない列を拒む |
+| 判定のままの印 | `TempoSection::on_detected_beats` | 区切りの拍の位置が判定した拍に乗っていることを示す印。 印のある区切りでは、小節の頭を置く操作と区切りを足す操作が 8 分音符の位置に吸い付く |
+| テンポの起点 | `TempoOrigin` (`Track`、`Fixed`)、`tempo_origin_seconds` | 区切りの時刻の 0 に当たる位置。 使うカラオケのトラックか、カラオケがなければ固定の秒。 出力時刻は、起点の秒 (`tempo_origin_seconds`) を足して求める。 オリジナル基準の補正の「起点」(`baseline`) とは別のもの |
+| 拍子 | `TimeSignature` | 2/4、3/4、4/4、5/4、6/8 のどれか。 曲全体で 1 つで、判定せず、最初は 4/4 |
+| BPM の入力の範囲 | `TEMPO_BPM_MIN`、`TEMPO_BPM_MAX` | 手で入力できる BPM の下限 20 と上限 400 (vox-core)。 判定値と、保存された値には当てはめない |
+| 使うカラオケ | `Document::used_karaoke` | 今あるカラオケ音源のトラックのうち `TrackId` が最小のもの (最初に読み込んだもの)。 テンポとキーの判定と、テンポの起点に使う |
 | グリッド | `Grid` | テンポマップから作る拍の分割位置（4分、8分、16分、3連など） |
 | 横軸 | `TimeAxis` | 時刻と x 座標の変換を持つ値。 波形のレーンとボーカル編集が共有する |
 | レーンの縦軸 | `LaneAxis` | 波形のレーンの縦方向の座標変換を持つ値 |
@@ -134,6 +142,9 @@
 | 用語 | コード上の名前 | 意味 |
 | --- | --- | --- |
 | F0 推定器 | `F0Estimator` | F0 推定のトレイト。 モノラルの PCM とサンプルレートと `AnalysisProgress` を受け取り、`F0Track` を返す。 推定器を差し替えられるようにするための境界 |
+| 2 つの層 | `Estimated<D, M>` | 判定値 (`detected`) と手の値 (`manual`) の組。 どちらもない場合がある。 有効な値は、手の値があればそれ、なければ判定値。 曲のテンポと曲のキーが使う。 音符の値の `Layered<T>` とは別のもの |
+| 推定 | `Estimated::is_estimated` | 有効な値が判定したままであること。 判定値があり、手の値がない |
+| 判定に使ったカラオケ | `Document::analyzed_karaoke` | 判定値を得たときに使ったカラオケ音源のトラックの `TrackId`。 そのトラックを削除しても残る |
 | pYIN | `Pyin` | `F0Estimator` を実装する、確率的 YIN と HMM による F0 推定。 推定する音高の範囲は 55 Hz (A1) 以上 1760 Hz (A6) 以下 |
 | 解析の進捗の口 | `AnalysisProgress` | 解析の進捗の報告とキャンセルの確認を受けるトレイト。 vox-analysis は vox-core に依存しないため、vox-core が実装する |
 | ボーカルの解析 | `analyze_vocal` | モノラルの PCM・サンプルレート・推定器・`AnalysisProgress` を受け取り、`VocalAnalysisOutput` を返す関数。 キャンセルされたら結果を返さない |
@@ -174,18 +185,21 @@
 | オリジナル基準の補正 | `original` | ピッチ・タイミングをオリジナルボーカルに寄せる補正 |
 | 起点 | `baseline` | オリジナル基準のタイミング補正の出発点。クオンタイズ後の位置、なければ元の位置 |
 | 解析値・自動補正値・手動値 | `base`、`auto`、`manual` | 1つの値が持つ3つの層。有効値は手動 → 自動 → 解析の順に決まる (中心音高の有効値だけは、補正の保留の印を見る `Note::effective_center` で決める)。 `auto` は `Layered<T>` が持つ (保存形式の版 5 から)。 値を持つのは `Note::center` の `auto` だけで、`modulation_scale`・`drift_scale`・`gain_db` の `auto` は常に `None`。 `Note::has_manual_edit` は `auto` を見ない (補正だけの音符は手で直した音符ではない)。 `auto` を書くのは補正 (f061) で、それまでは常に `None` |
-| キー | `MusicalKey` | 曲全体で 1 つの調。 主音 (`tonic`) と調 (`KeyMode`) の組で、フィールドは非公開。 名前 (`name`) は「主音の名前 + 半角の空白 + `major` か `minor`」(`C major`、`Db major`、`F# minor`)。 24 種の並び (`MusicalKey::ALL`) は、長調を主音の番号の順、続けて短調。 `Document::key` が持つ (vox-model) |
+| キー | `MusicalKey` | 調。 主音 (`tonic`) と調 (`KeyMode`) の組で、フィールドは非公開。 名前 (`name`) は「主音の名前 + 半角の空白 + `major` か `minor`」(`C major`、`Db major`、`F# minor`)。 24 種の並び (`MusicalKey::ALL`) は、長調を主音の番号の順、続けて短調 (vox-model) |
+| 曲のキー | `SongKey` (`Document::song_key`、`Document::key`) | 曲全体のキーの 2 つの層 (`Estimated<[MusicalKey; 3], KeyChoice>`)。 判定値は可能性の高い順の 3 つのキー。 `Document::key` は有効な値 (手の値、なければ判定値の 1 つ目) を返す |
+| 手で選んだキー | `KeyChoice` (`NoKey`、`Key`) | 曲のキーの手の値と、トラックだけのキーの値。 「キーなし」も値として持つ |
+| トラックのキー | `TrackKey` (`SameAsSong`、`Own`)、`Track::key` | トラックごとのキー。 「曲のキーと同じ」(既定) か、手で選んだキー (「キーなし」を含む)。 有効なキーは `TrackKey::effective`。 今の補正・チェック・知らせは曲のキーを使い、この値は使わない (f129 で使う) |
 | 主音 | `tonic` | キーの主音の番号。 0〜11 で、C を 0 とし半音ごとに 1 増やす。 12 以上は作れない (`MusicalKey::new` が `None`)。 黒鍵の名前は、長調が `Db`・`Eb`・`F#`・`Ab`・`Bb`、短調が `C#`・`Eb`・`F#`・`G#`・`Bb` |
 | 調 | `KeyMode` | 長調 (`Major`) か短調 (`Minor`)。 保存形式では `"major"`・`"minor"` |
-| キーなし | `Document::key` が `None` | キーを選んでいない状態。 新規のドキュメントの既定。 ツールバーのキーの選択には `キーなし` と出る (読み上げの名前は `キー`) |
-| 補正の記録 | `AutoPitchRecord` | 自動ピッチ補正を最後に行ったときの記録。 補正に使ったキー (`key: Option<MusicalKey>`) と、再解析で補正の値を消したか (`reanalyzed: bool`)。 `Document::auto_pitch` が持つ (補正をかけていなければ `None`)。 値を作り・改めるのは f061 のコマンドで、ガイドの ①-3 の知らせ (f062) に使う |
+| キーなし | `Document::key` が `None` | 有効なキーがない状態。 未判定と、手で選んだ「キーなし」(`KeyChoice::NoKey`) がある。 新規のドキュメントは未判定。 ツールバーのキーの選択には `キーなし` と出る (読み上げの名前は `キー`) |
+| 補正の記録 | `AutoPitchRecord` | 自動ピッチ補正を行ったときの記録。 補正したトラックごとの、補正したときのキー (`keys: BTreeMap<TrackId, Option<MusicalKey>>`) と、再解析で補正の値を消したか (`reanalyzed: bool`)。 `Document::auto_pitch` が持つ (補正をかけていなければ `None`)。 全体の補正は記録を置き換え、選んだ音符の補正と再解析は、そのトラックの記録がなければ足す。 ガイドの ①-3 の知らせ (f062) に使う |
 | 補正の値を書く範囲 | (判定の関数なし) | お手本なしのピッチ補正が `center.auto` を書く音符。 範囲 (全体、選んだ音符) のすべての音符で、手で直した音符も含む (f080 で、以前の「補正の対象」の判定 `Note::is_pitch_correction_target` をやめた)。 手で直した音符は、補正の保留の印か手で直した音高で、画面と音を保つ |
 | 解析し直しで補正の値を残す音符 | `Note::keeps_pitch_correction_on_reanalysis` | 音符の解析し直し (再解析) で `center.auto` を残す音符。 `curve_override` が値を持てば真 (vox-model)。 補正の取り消し (`ClearPitchCorrection`・`ClearPitchCorrectionOfNotes`) は、描いたカーブの音符も含めて消すので使わない |
 | 目標の音 | `correction_target` | お手本なしのピッチ補正が寄せる先の音高 (`Cents`)。 `center.base` に最も近い、キーの音階 (キーなしは 12 音すべて。 短調は自然短音階) の `100 × m` セントの音。 ちょうど中間は高い方。 `corrected_center(base, key, amount)` が、補正率で `base` から目標の音へ近づけた値 (補正した中心音高) を求める (vox-model) |
 | 補正の強さ | `CorrectionStrength` | ガイドの ①-3 で選ぶ補正率の 3 段階 (f062)。 弱い (`Weak`、0.5)、ふつう (`Normal`、0.8)、強い (`Strong`、1.0)。 アプリの UI 状態で、起動時は `ふつう`。 プロジェクトにもアプリの設定にも保存せず、ドキュメントの差し替えでも変えない。 「詳細」の `自動補正` の欄の補正率 (`correction_percent`、0〜100%、起動時 80%) とは別の値。 `補正する` と、「補正」メニューの「ボーカルを自動補正」>「全体を補正」が使う |
 | 補正の結果の行 | `CorrectionResult` | ガイドの ①-3 の `補正する`・`補正を取り消す` と、「補正」メニューの全体の補正・取り消しを押した後に出す結果の文 (f062)。 補正 (`Applied { notes, hand_edited }`) は `<notes> 個の音符を補正しました。手で直した <hand_edited> 個はそのままです`、取り消し (`Cleared { cleared, kept }`) は `<cleared> 個の音符の補正を取り消しました。手で直した <kept> 個はそのままです`。 補正の N (`notes`) は補正の値を書いた音符の数、M (`hand_edited`) はそのうち補正をかける時点で手で直した音符の数。 取り消しの N (`cleared`) は補正の値を消した音符の数、M (`kept`) はそのうち印か `center.manual` を持っていた音符の数。 M (`hand_edited`・`kept`) が 0 のときは 1 文目だけ。 数は、入力中の欄を確定した後、コマンドを適用する前の、最後に commit した版で数える (`pitch_correction_counts`)。 UI 状態 (`VoxApp::correction_result`) で、押すたびに替わり、Undo・Redo (履歴が実際に動いたとき) とドキュメントの差し替えで消える。 「詳細」の選んだ音符への操作とほかの編集では変えない |
 | 「補正」メニューの全体の補正 | `CorrectionAction::{ApplyAll, ClearAll}` | 「補正」メニューの「ボーカルを自動補正」>「全体を補正」(`ApplyAll`)、「ボーカルを自動補正」>「補正を取り消す」と「補正を取り消す」>「自動補正」(`ClearAll`) (f062)。 ガイドの ①-3 の `補正する`・`補正を取り消す` と同じ操作 (`VoxApp::run_correction`)・同じ有効の条件 (`VoxApp::correction_enabled`)・同じ結果の行で、補正率は ①-3 で選んでいる強さ。 「補正を取り消す」と「ボーカルを自動補正」の親の項目は、いつでも開ける。 閉じる処理の最中は実行しない |
-| 補正の知らせ | `KEY_CHANGED_NOTICE`、`REANALYZED_NOTICE`、`auto_correction::notices` | ガイドの ①-3 の結果の行の下に出す 2 つの文 (f062)。 `キーが変わりました。かけ直してください` (補正の記録があり、`AutoPitchRecord::key` が `Document::key` と違う)、`解析し直しました。補正をかけ直してください` (補正の記録があり、`AutoPitchRecord::reanalyzed` が真)。 状態を持たず、毎フレーム、最後に commit した版の補正の記録から求める。 並びはキーの知らせ、再解析の知らせの順 |
+| 補正の知らせ | `KEY_CHANGED_NOTICE`、`REANALYZED_NOTICE`、`auto_correction::notices` | ガイドの ①-3 の結果の行の下に出す 2 つの文 (f062)。 `キーが変わりました。かけ直してください` (補正の記録があり、`AutoPitchRecord::keys` のどれかのキーが曲のキー (`Document::key`) と違う)、`解析し直しました。補正をかけ直してください` (補正の記録があり、`AutoPitchRecord::reanalyzed` が真)。 状態を持たず、毎フレーム、最後に commit した版の補正の記録から求める。 並びはキーの知らせ、再解析の知らせの順 |
 | 補正の数 | `PitchCorrectionCounts`、`pitch_correction_counts` | すべての歌ってみたボーカルのトラックの音符を数えた結果と、それを求める vox-core の関数。 `notes` (補正で `center.auto` を書く音符 = 範囲のすべての音符。 補正の結果の行の N)、`hand_edited` (そのうち `is_hand_edited` が真の音符。 補正の M)、`clearable` (`center.auto` を持つ音符。 取り消しの N)、`clearable_kept` (そのうち印か `center.manual` を持つ音符。 取り消しの M) の 4 つの数を持つ。 補正率 0.0 で書いた `center.auto` も数える |
 | タイミングの層 | `TimingLayers` | 音符の開始位置 (開始位置補正を足す前の時刻。 `TrackFrame` の値として持つが補正を含まない。 画面に置くときに補正を足す) と長さを、解析値 (`base`)、クオンタイズ (`quantize`)、オリジナル基準 (`original`)、手動値 (`manual`) の層で持つ値。 有効値は手動 → オリジナル基準 → クオンタイズ → 解析の順に決まる。 Phase 2 round 1 は `base` と `manual` だけを持ち、`quantize` と `original` の型は Phase 3 以降で加える (保存形式には `null` の鍵を置く) |
 | 部分適用 | `selection` | 選んだ音符・フレーズだけに補正をかけること |
@@ -310,10 +324,19 @@
 | 音符を結合するコマンド | `Command::MergeNotes` | `{ track, notes: Vec<NoteId> }`。 `notes` の中の、接して並ぶ (前の `src.end` = 次の `src.start`) 音符の列を、1 つずつ 1 つの音符にまとめる。 先頭の音符の識別子と値を持ち、`confidence` は `src` の長さの重みの平均、`tags` は和集合、`boundaries_edited` は真になる。 まとめる列がないとき、知らない識別子を含むとき、ない音符・トラックのとき、歌ってみたボーカルでないか解析結果のないトラックのときは何も変えない。 2 つのフレーズにまたがる列は、1 つのフレーズになる。 `setting_target()` は `None` で、トランザクションで受けない。 組み直しは `note_edit::merge_notes` |
 | 音符を無音化するコマンド | `Command::SetNotesMuted` | `{ track, notes: Vec<NoteId>, muted: bool }`。 `notes` の音符の `muted` を `muted` にする。 無音にする (`muted` = 真) も、無音を解除する (`muted` = 偽) も、このコマンドで行う。 どの音符も変わらないとき、知らない識別子を含むとき、ない音符・トラックのとき、歌ってみたボーカルでないか解析結果のないトラックのときは何も変えない。 `setting_target()` は `None` で、トランザクションで受けない。 組み直しは `note_edit::set_notes_muted` |
 | 音符の揺れ・ふらつきの倍率を設定するコマンド | `Command::SetNoteScale` | `{ track, kind: NoteScaleKind, notes: Vec<NoteId>, scale: f64 }`。 `notes` のすべての音符で、`kind` の倍率の `manual` を `scale` にする。 `scale` は 0.0 以上 2.0 (`NOTE_SCALE_MAX`) 以下に寄せ、`-0.0` は `0.0` にする。 1.0 のときは `manual` を `None` にする。 有限でない値・ない音符・ないトラックを含むとき、歌ってみたボーカルでないか解析結果のないトラックのとき、すべての音符で値が変わらないときは何も変えない。 `setting_target()` が対象のトラックを返し、トランザクションで受ける (スライダーのドラッグ) |
-| キーを変えるコマンド | `Command::SetKey` | `{ key: Option<MusicalKey> }`。 `Document::key` を `key` にした版を作る (`None` は「キーなし」)。 今のキーと同じなら何もしない。 音符・補正の記録・トラックの `Arc` は変えない。 トランザクションでは受けない。 ツールバーのキーの選択が実行する (入力中の欄は先に確定する) |
-| 全体のピッチ補正のコマンド | `Command::ApplyPitchCorrection` | `{ amount: f64 }`。 解析結果を持つすべての歌ってみたボーカルのトラックの、すべての音符の `center.auto` を、`Document::key` と `amount` で求めた値にする (補正率 0.0 でも `base` と同じ値を書く)。 補正の保留の印は、手で直した音符で `center.manual` がなく印がなく `center.auto` がない音符に付け (印のある音符は付けたまま)、手で直した音符でない音符と `center.manual` を持つ音符には付けない。 前の補正の後に手を入れた音符 (手で直した音符で、`center.manual` も印もなく、`center.auto` がある) は、書き換える直前の有効な中心音高を `center.manual` に固定してから新しい値を書く。 補正の記録を {今のキー、`reanalyzed` = 偽} にする。 `amount` は 0.0〜1.0 に寄せ、有限でなければ何もしない。 トランザクションでは受けない |
+| キーを変えるコマンド | `Command::SetKey` | `{ key: Option<MusicalKey> }`。 曲のキーの手の値を `key` にした版を作る (`None` は「キーなし」)。 判定値は残す。 有効なキーと同じなら何もしない。 音符・補正の記録・トラックの `Arc` は変えない。 トランザクションでは受けない。 ツールバーのキーの選択が実行する (入力中の欄は先に確定する) |
+| BPM を変えるコマンド | `Command::SetTempoBpm` | `{ at: Seconds, bpm: f64, keep_beats: bool }`。 出力時刻 `at` を含む区切りの BPM を変え、テンポの手の値に書く。 `keep_beats` が偽なら BPM の入力 (20〜400 に収め、値が変われば判定のままの印を消す。 テンポがなければ区切りを 1 つ作る)、真なら半分・2 倍 (印を残し、テンポがないときと範囲の外では何もしない)。 トランザクションでは受けない |
+| 小節の頭を置くコマンド | `Command::SetBarStart` | `{ at: Seconds }`。 `at` を含む区切りの小節の頭を `at` にする。 判定のままの印がある区切りでは 8 分音符の位置に吸い付く (使うカラオケが未判定の間は吸い付かない)。 トランザクションでは受けない |
+| テンポの区切りを足すコマンド | `Command::AddTempoSection` | `{ at: Seconds }`。 `at` から始まる区切りを、`at` を含む区切りと同じ BPM と印で足す。 吸い付きは `SetBarStart` と同じ。 その時刻で区切りが始まっていれば何もしない。 トランザクションでは受けない |
+| テンポの区切りを消すコマンド | `Command::RemoveTempoSection` | `{ at: Seconds }`。 `at` を含む区切りを消し、前の区切りを延ばす。 最初の区切りは消せない。 トランザクションでは受けない |
+| テンポを判定値に戻すコマンド | `Command::ResetTempo` | テンポの手の値を消す。 拍子は変えない。 判定値か手の値がなければ何もしない。 トランザクションでは受けない |
+| 拍子を変えるコマンド | `Command::SetTimeSignature` | `{ time_signature: TimeSignature }`。 曲全体の拍子を変える。 区切りは変えない。 トランザクションでは受けない |
+| キーを判定値に戻すコマンド | `Command::ResetKey` | 曲のキーの手の値を消す。 判定値か手の値がなければ何もしない。 トランザクションでは受けない |
+| 判定の反映のコマンド | `Command::ApplyKaraokeAnalysis` | `{ track, source, tempo: Option<TempoSections>, key: Option<[MusicalKey; 3]> }`。 使うカラオケの判定の結果を、テンポとキーの判定値に 1 つの版で反映し、判定に使ったカラオケを `track` にする。 判定できなかったほうは、同じカラオケなら残し、カラオケが替わるなら消す。 手の値は変えない (替わるときは、手の値の区切りの判定のままの印を消す)。 使うカラオケでないか音源が違うとき、何も変わらないとき、両方とも判定できず消す判定値もないときは何もしない。 トランザクションでは受けない |
+| トラックのキーを変えるコマンド | `Command::SetTrackKey` | `{ track, key: TrackKey }`。 歌ってみたボーカルのトラックのキーを変える。 ほかの役割のトラックでは何もしない。 トランザクションでは受けない |
+| 全体のピッチ補正のコマンド | `Command::ApplyPitchCorrection` | `{ amount: f64 }`。 解析結果を持つすべての歌ってみたボーカルのトラックの、すべての音符の `center.auto` を、`Document::key` と `amount` で求めた値にする (補正率 0.0 でも `base` と同じ値を書く)。 補正の保留の印は、手で直した音符で `center.manual` がなく印がなく `center.auto` がない音符に付け (印のある音符は付けたまま)、手で直した音符でない音符と `center.manual` を持つ音符には付けない。 前の補正の後に手を入れた音符 (手で直した音符で、`center.manual` も印もなく、`center.auto` がある) は、書き換える直前の有効な中心音高を `center.manual` に固定してから新しい値を書く。 補正の記録を、対象のトラックのそれぞれに今のキーを持たせ、`reanalyzed` を偽にしたものに置き換える。 `amount` は 0.0〜1.0 に寄せ、有限でなければ何もしない。 トランザクションでは受けない |
 | 全体の補正を消すコマンド | `Command::ClearPitchCorrection` | すべての歌ってみたボーカルのトラックの、すべての音符 (描いたカーブを持つ音符を含む) の `center.auto` を `None` にして補正の保留の印を外し、補正の記録を `None` にする。 `center.manual` は残す。 トランザクションでは受けない |
-| 選んだ音符のピッチ補正のコマンド | `Command::ApplyPitchCorrectionToNotes` | `{ track, notes: BTreeSet<NoteId>, amount: f64 }`。 `notes` のすべての音符の `center.auto` を求めた値にする。 補正の保留の印と `center.manual` の決め方は `ApplyPitchCorrection` と同じ。 補正の記録が `None` なら {今のキー、偽} にし、あれば変えない。 `notes` が空、ドキュメントにないトラック・音符を含む、トラックが歌ってみたボーカルでないか解析結果がない、`amount` が有限でないときは何もしない。 トランザクションでは受けない |
+| 選んだ音符のピッチ補正のコマンド | `Command::ApplyPitchCorrectionToNotes` | `{ track, notes: BTreeSet<NoteId>, amount: f64 }`。 `notes` のすべての音符の `center.auto` を求めた値にする。 補正の保留の印と `center.manual` の決め方は `ApplyPitchCorrection` と同じ。 補正の記録に `track` がなければ今のキーで足し、あるトラックのキーは変えない (記録が `None` なら `reanalyzed` を偽で作る)。 `notes` が空、ドキュメントにないトラック・音符を含む、トラックが歌ってみたボーカルでないか解析結果がない、`amount` が有限でないときは何もしない。 トランザクションでは受けない |
 | 選んだ音符の補正を消すコマンド | `Command::ClearPitchCorrectionOfNotes` | `{ track, notes: BTreeSet<NoteId> }`。 `notes` のすべての音符 (描いたカーブを持つ音符を含む) の `center.auto` を `None` にして補正の保留の印を外す。 `center.manual` は残す。 補正の記録は変えない。 `notes` が空、ドキュメントにないトラック・音符を含む、トラックが歌ってみたボーカルでないか解析結果がないときは何もしない。 トランザクションでは受けない |
 | 音符のカーブを描くコマンド | `Command::DrawNoteCurve` | `{ track, note, points: Vec<(SourceFrame, Cents)> }`。 点は音高の絶対値 (セント) で、`center.base` ± 1200 セントに寄せ、有効な中心音高を引いた相対値にして持つ。 `points` に有限でない値が 1 つでもあれば (`src` の外の点も含めて調べる) 何も変えない。 次に音符の `src` の外の点を捨てて元音源時刻の順に並べ (同じ時刻は後の点)、2 点未満のときも、結果が元と変わらないときも何も変えない。 新しい区間を置き、押した音符自身の今の描いたカーブと、接する隣の音符の描いたカーブから、新しい区間の外 30 ms までの点を取り除く。 `setting_target()` が対象のトラックを返し、トランザクションで受ける (ドラッグ)。 組み直しは `note_edit::draw_note_curve` |
 | 音符の描いたカーブを消すコマンド | `Command::ClearNoteCurves` | `{ track, notes: Vec<NoteId> }`。 `notes` の音符の `curve_override` を `None` にする。 どの音符も描いたカーブを持たないとき、知らない識別子・ないトラックを含むとき、歌ってみたボーカルでないか解析結果のないトラックのときは何も変えない。 `setting_target()` は `None` で、トランザクションで受けない (右クリックメニューの「描いたカーブを消す」) |
