@@ -1,0 +1,858 @@
+//! 区分の列と母音の伸縮比。 feature doc `### 区分`。
+//!
+//! 出力時刻は、元音源時刻の順に区分を並べながら数える。 音符の中は、出だしと有声でない部分を 1:1 に、
+//! 有声の伸ばし部分を新しい長さに写す。 間は、最も静かな所だけが長さを変え、その前は前の音符、その後ろは
+//! 次の音符と同じずれの 1:1 になる。 ずれが同じ 1:1 の区分は 1 つにまとめる。
+
+use crate::{FrameCount, FrameOffset, OutputSpan, SourceFrame, SourceRange, TrackFrame};
+
+use super::layout::{GapLayout, NoteLayout, TrackLayout};
+use super::resolve::Placement;
+use super::{SegmentKind, TimeSegment, VowelStretch};
+
+fn range(start: u64, end: u64) -> SourceRange {
+    SourceRange {
+        start: SourceFrame(start),
+        end: SourceFrame(end),
+    }
+}
+
+fn len_of(range: SourceRange) -> u64 {
+    range.end.0.saturating_sub(range.start.0)
+}
+
+/// 長さが変わるときの区分の種類。
+#[derive(Clone, Copy)]
+enum Resize {
+    /// 母音の伸縮。
+    Vowel,
+    /// 間の最も静かな所。 `material` は素材を広げてよい範囲。
+    Gap { material: SourceRange },
+}
+
+/// 区分を元音源時刻の順に積む。 出力時刻は積んだ長さの合計で決まる。
+#[derive(Default)]
+struct Builder {
+    segments: Vec<TimeSegment>,
+    /// 次の区分の元音源時刻の始まり。 これより前から始まる範囲は、重なる部分を落とす。
+    source_cursor: u64,
+    /// 次の区分の出力時刻の始まり。
+    output_cursor: u64,
+}
+
+impl Builder {
+    /// 範囲から、すでに積んだ部分を除く。 空なら `None`。
+    fn clip(&self, range: SourceRange) -> Option<SourceRange> {
+        let start = range.start.0.max(self.source_cursor);
+        (start < range.end.0).then(|| self::range(start, range.end.0))
+    }
+
+    fn push(&mut self, source: SourceRange, output_len: u64, kind: SegmentKind) {
+        self.segments.push(TimeSegment {
+            source,
+            output: OutputSpan {
+                start: TrackFrame(i64::try_from(self.output_cursor).unwrap_or(i64::MAX)),
+                len: FrameCount(output_len),
+            },
+            kind,
+        });
+        self.source_cursor = source.end.0;
+        self.output_cursor = self.output_cursor.saturating_add(output_len);
+    }
+
+    /// 1:1 の区分。 ずれは、積んだ出力の長さと範囲の始まりの差。 ずれが同じ隣の 1:1 の区分とまとめる。
+    fn identity(&mut self, source: SourceRange) {
+        let Some(source) = self.clip(source) else {
+            return;
+        };
+        let shift = i128::from(self.output_cursor) - i128::from(source.start.0);
+        let shift = FrameOffset(i64::try_from(shift).unwrap_or(if shift < 0 {
+            i64::MIN
+        } else {
+            i64::MAX
+        }));
+        let len = len_of(source);
+        if let Some(last) = self.segments.last_mut()
+            && last.kind == (SegmentKind::Identity { shift })
+            && last.source.end == source.start
+        {
+            last.source.end = source.end;
+            last.output.len = FrameCount(last.output.len.0.saturating_add(len));
+            self.source_cursor = source.end.0;
+            self.output_cursor = self.output_cursor.saturating_add(len);
+        } else {
+            self.push(source, len, SegmentKind::Identity { shift });
+        }
+    }
+
+    /// 出力の長さが `new_len` になる区分。 長さが変わらなければ 1:1 の区分にする。
+    fn resized(&mut self, source: SourceRange, new_len: u64, resize: Resize) {
+        let Some(source) = self.clip(source) else {
+            return;
+        };
+        let kind = match (new_len.cmp(&len_of(source)), resize) {
+            (std::cmp::Ordering::Equal, _) => return self.identity(source),
+            (_, Resize::Vowel) => SegmentKind::VowelStretch,
+            (std::cmp::Ordering::Less, Resize::Gap { .. }) => SegmentKind::GapShrink,
+            (std::cmp::Ordering::Greater, Resize::Gap { material }) => {
+                SegmentKind::GapExtend { material }
+            }
+        };
+        self.push(source, new_len, kind);
+    }
+}
+
+/// 母音の伸ばし部分の、もとの合計と、解決した長さのときの新しい合計。
+fn vowel_totals(note: &NoteLayout, placement: &Placement) -> (u64, u64) {
+    let old_total = note
+        .voiced_parts
+        .iter()
+        .fold(0u64, |total, part| total.saturating_add(len_of(*part)));
+    // 伸ばし部分以外 (出だしと有声でない部分) は長さが変わらない。
+    let fixed = len_of(note.src).saturating_sub(old_total);
+    (old_total, placement.len.saturating_sub(fixed))
+}
+
+fn push_note(builder: &mut Builder, note: &NoteLayout, placement: &Placement) {
+    builder.identity(range(note.src.start.0, note.onset_end.0));
+    let (_, new_total) = vowel_totals(note, placement);
+    let new_lens = distribute_vowel(&note.voiced_parts, new_total);
+    let mut cursor = note.onset_end.0;
+    for (part, new_len) in note.voiced_parts.iter().zip(new_lens) {
+        builder.identity(range(cursor, part.start.0));
+        builder.resized(*part, new_len, Resize::Vowel);
+        cursor = part.end.0;
+    }
+    builder.identity(range(cursor, note.src.end.0));
+}
+
+/// 間。 `target_end` は次の音符の出力の開始位置 (最後の間は音源の長さ)。 最も静かな所の長さは、
+/// 積んだ出力が `target_end` に届くように決める。 その前は前の音符、その後ろは次の音符と同じずれになる。
+fn push_gap(builder: &mut Builder, gap: &GapLayout, target_end: u64) {
+    let resize = Resize::Gap {
+        material: gap.material,
+    };
+    let Some(quiet) = gap.quiet else {
+        // 静かな所がない (素材が空) 間は、全体を 1 つの区分にする。
+        let new_len = target_end.saturating_sub(builder.output_cursor);
+        builder.resized(gap.src, new_len, resize);
+        return;
+    };
+    builder.identity(range(gap.src.start.0, quiet.start.0));
+    let after_quiet = len_of(range(quiet.end.0, gap.src.end.0));
+    let new_len = target_end
+        .saturating_sub(builder.output_cursor)
+        .saturating_sub(after_quiet);
+    builder.resized(quiet, new_len, resize);
+    builder.identity(range(quiet.end.0, gap.src.end.0));
+}
+
+/// 区分の列を作る。 `placements` は `layout.notes` と同じ順。
+pub(crate) fn build_segments(
+    layout: &TrackLayout,
+    placements: &[Placement],
+    source_len: u64,
+) -> Vec<TimeSegment> {
+    debug_assert_eq!(layout.notes.len(), placements.len());
+    debug_assert_eq!(layout.gaps.len(), layout.notes.len() + 1);
+    let count = layout.notes.len().min(placements.len());
+    let mut builder = Builder::default();
+    for (index, (note, placement)) in layout.notes.iter().zip(placements).enumerate() {
+        push_gap(&mut builder, &layout.gaps[index], placement.start);
+        push_note(&mut builder, note, placement);
+    }
+    if let Some(last_gap) = layout.gaps.get(count) {
+        push_gap(&mut builder, last_gap, source_len);
+    }
+    builder.segments
+}
+
+/// 母音の伸ばし部分 `parts` に、新しい合計 `new_total` を配る。 各部分は `長さ × new_total / 合計` の
+/// 切り捨てで、余りは最後の部分に足す。 出力の長さが 0 の区分を作らないため、0 になった部分には 1 を
+/// 配り、その分を最も長い部分 (同じ長さなら前) から引く。 余りを先に足すので、`new_total` が部分の数以上
+/// なら、どの部分も 1 以上になる。 音符の最短の長さが部分の数以上の母音を残すので (`layout.rs`)、解決した
+/// 音符では必ずこの条件になる。 部分の数より小さい合計は配りきれず 0 の部分が残るが、panic しない。
+pub(crate) fn distribute_vowel(parts: &[SourceRange], new_total: u64) -> Vec<u64> {
+    let total: u128 = parts.iter().map(|part| u128::from(len_of(*part))).sum();
+    let mut lens: Vec<u64> = parts
+        .iter()
+        .map(|part| {
+            if total == 0 {
+                return 0;
+            }
+            let share = u128::from(len_of(*part)) * u128::from(new_total) / total;
+            u64::try_from(share).unwrap_or(u64::MAX)
+        })
+        .collect();
+    let given: u64 = lens.iter().fold(0u64, |sum, len| sum.saturating_add(*len));
+    if let Some(last) = lens.last_mut() {
+        *last = last.saturating_add(new_total.saturating_sub(given));
+    }
+    for index in 0..lens.len() {
+        if lens[index] != 0 {
+            continue;
+        }
+        // 2 以上の部分だけが 1 を譲れる。 長さが同じなら前の部分から。
+        let donor = lens
+            .iter()
+            .enumerate()
+            .filter(|&(_, len)| *len > 1)
+            .max_by(|(left_index, left), (right_index, right)| {
+                left.cmp(right).then(right_index.cmp(left_index))
+            })
+            .map(|(donor_index, _)| donor_index);
+        if let Some(donor_index) = donor {
+            lens[donor_index] -= 1;
+            lens[index] = 1;
+        }
+    }
+    lens
+}
+
+/// 音符の母音の伸縮比と、判定の範囲を外れたか。 伸ばせない音符は `None`。 `min` と `max` ちょうどは
+/// 範囲の中。
+pub(crate) fn stretch_of(
+    note: &NoteLayout,
+    placement: &Placement,
+    min: f64,
+    max: f64,
+) -> Option<VowelStretch> {
+    let (old_total, new_total) = vowel_totals(note, placement);
+    if old_total == 0 {
+        return None;
+    }
+    let ratio = new_total as f64 / old_total as f64;
+    Some(VowelStretch {
+        ratio,
+        out_of_range: !(min..=max).contains(&ratio),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::fixture::*;
+    use super::super::{SegmentKind, TimeMap};
+    use super::*;
+    use crate::{
+        AnalysisFrames, FrameClass, FrameCount, FrameOffset, NoteId, OutputSpan, SourceFrame,
+        TrackFrame,
+    };
+
+    fn range(start: u64, end: u64) -> SourceRange {
+        SourceRange {
+            start: SourceFrame(start),
+            end: SourceFrame(end),
+        }
+    }
+
+    fn span(start: i64, len: u64) -> OutputSpan {
+        OutputSpan {
+            start: TrackFrame(start),
+            len: FrameCount(len),
+        }
+    }
+
+    /// 元音源時刻 [start, end) を `shift` だけずらして 1:1 で写す区分。
+    fn identity_seg(start: u64, end: u64, shift: i64) -> TimeSegment {
+        TimeSegment {
+            source: range(start, end),
+            output: span(i64::try_from(start).unwrap() + shift, end - start),
+            kind: SegmentKind::Identity {
+                shift: FrameOffset(shift),
+            },
+        }
+    }
+
+    fn seg(
+        (start, end): (u64, u64),
+        (out_start, out_len): (i64, u64),
+        kind: SegmentKind,
+    ) -> TimeSegment {
+        TimeSegment {
+            source: range(start, end),
+            output: span(out_start, out_len),
+            kind,
+        }
+    }
+
+    fn extend(material: (u64, u64)) -> SegmentKind {
+        SegmentKind::GapExtend {
+            material: range(material.0, material.1),
+        }
+    }
+
+    /// 元音源時刻 `at` を含む区分。
+    fn segment_at(map: &TimeMap, at: u64) -> &TimeSegment {
+        map.segments()
+            .iter()
+            .find(|segment| segment.source.start.0 <= at && at < segment.source.end.0)
+            .unwrap_or_else(|| panic!("{at} を含む区分がない: {:?}", map.segments()))
+    }
+
+    /// 区分が元音源時刻と出力時刻の両方の [0, n) を隙間も重なりもなく覆う。
+    fn assert_covers(map: &TimeMap, n: u64) {
+        let mut source_cursor = 0;
+        let mut output_cursor = 0;
+        for segment in map.segments() {
+            assert_eq!(
+                segment.source.start.0,
+                source_cursor,
+                "{:?}",
+                map.segments()
+            );
+            assert_eq!(
+                segment.output.start.0,
+                i64::try_from(output_cursor).unwrap(),
+                "{:?}",
+                map.segments()
+            );
+            source_cursor = segment.source.end.0;
+            output_cursor += segment.output.len.0;
+        }
+        assert_eq!(source_cursor, n);
+        assert_eq!(output_cursor, n);
+    }
+
+    fn parts(lens: &[u64]) -> Vec<SourceRange> {
+        let mut cursor = 0;
+        lens.iter()
+            .map(|len| {
+                let part = range(cursor, cursor + len);
+                cursor += len + 7;
+                part
+            })
+            .collect()
+    }
+
+    #[test]
+    fn distribute_vowel_by_ratio() {
+        let two = parts(&[60, 40]);
+        assert_eq!(distribute_vowel(&two, 100), vec![60, 40]);
+        assert_eq!(distribute_vowel(&two, 150), vec![90, 60]);
+        // 切り捨てた余りは最後の部分に足す。
+        assert_eq!(distribute_vowel(&two, 107), vec![64, 43]);
+        assert_eq!(distribute_vowel(&two, 50), vec![30, 20]);
+        assert_eq!(distribute_vowel(&two, 0), vec![0, 0]);
+    }
+
+    #[test]
+    fn distribute_vowel_gives_at_least_one_to_each_part() {
+        // 1 と 99 を 50 に配ると、切り捨ての 0 と 49 に余り 1 を最後に足して [0, 50]。 0 の部分に 1 を配り、
+        // 最も長い部分から 1 引いて [1, 49]。
+        assert_eq!(distribute_vowel(&parts(&[1, 99]), 50), vec![1, 49]);
+        // 合計が部分の数ちょうどなら、すべて 1。
+        assert_eq!(distribute_vowel(&parts(&[1, 1, 98]), 3), vec![1, 1, 1]);
+        // 0 になる部分が複数あっても、最も長い部分から 1 ずつ引く。 [40,1,1,40] → 20 は、切り捨ての
+        // [9,0,0,9] に余り 2 を足して [9,0,0,11] とし、最も長い最後の部分から 1 を 2 回引く (11 → 9 になって
+        // 前の部分と並ぶ)。
+        assert_eq!(
+            distribute_vowel(&parts(&[40, 1, 1, 40]), 20),
+            vec![9, 1, 1, 9]
+        );
+        // 最も長い部分が同じ長さなら前の部分から引く。 [1,50,50,1] → 10 は、切り捨ての [0,4,4,0] に余り 2 を
+        // 足して [0,4,4,2] とし、先頭の 0 に 1 を配って、同じ長さ 4 の前の部分 (2 番目) から引く。
+        assert_eq!(
+            distribute_vowel(&parts(&[1, 50, 50, 1]), 10),
+            vec![1, 3, 4, 2]
+        );
+        // 部分の数より小さい合計は配れない。 panic せず、切り捨ての [0,0] に余り 1 を足した [0,1] のまま
+        // (引ける部分がない)。
+        assert_eq!(distribute_vowel(&parts(&[1, 99]), 1), vec![0, 1]);
+    }
+
+    #[test]
+    fn distribute_vowel_gives_the_remainder_to_the_last_part() {
+        // 31 を 10・10・10 に配ると、各部分は 31 / 3 = 10.33 の切り捨て 10、余り 1 が最後に付く。
+        assert_eq!(
+            distribute_vowel(&parts(&[10, 10, 10]), 31),
+            vec![10, 10, 11]
+        );
+        // 1 つの部分は新しい合計をすべて受け取る。
+        assert_eq!(distribute_vowel(&parts(&[25]), 77), vec![77]);
+        assert_eq!(distribute_vowel(&[], 77), Vec::<u64>::new());
+        // 巨大な値でも overflow しない。 合計は新しい合計と一致する。
+        let half = u64::MAX / 2;
+        let huge = distribute_vowel(&[range(0, half), range(half, half * 2)], u64::MAX);
+        assert_eq!(
+            huge.iter().map(|&len| u128::from(len)).sum::<u128>(),
+            u128::from(u64::MAX)
+        );
+        assert_eq!(huge[0], u64::MAX / 2);
+    }
+
+    /// T10 の A・B・C・E。 A [1000,1300)、B [1300,1600)、C [1600,1900)、E [2500,2800)。
+    fn glued_scene(b_manual: (i64, u64)) -> (Vec<crate::Note>, AnalysisFrames) {
+        let frames = standard_frames(&[(1000, 1900), (2500, 2800)], 3000);
+        let notes = vec![
+            note(1, 1000, 1300),
+            with_manual(note(2, 1300, 1600), b_manual.0, b_manual.1),
+            note(3, 1600, 1900),
+            note(4, 2500, 2800),
+        ];
+        (notes, frames)
+    }
+
+    #[test]
+    fn onsets_are_identity() {
+        let (notes, frames) = glued_scene((1400, 300));
+        let map = resolve_default(notes, Some(&frames), 3000);
+        assert_eq!(
+            map.segments(),
+            &[
+                identity_seg(0, 1050, 0),
+                seg((1050, 1300), (1050, 350), SegmentKind::VowelStretch),
+                identity_seg(1300, 1650, 100),
+                seg((1650, 1900), (1750, 150), SegmentKind::VowelStretch),
+                identity_seg(1900, 3000, 0),
+            ]
+        );
+        assert_covers(&map, 3000);
+        // 出だしの終わりの前後。 A の出だしは 1049 まで、C の出だしは 1649 まで。
+        assert_eq!(
+            segment_at(&map, 1049).kind,
+            SegmentKind::Identity {
+                shift: FrameOffset(0)
+            }
+        );
+        assert_eq!(segment_at(&map, 1050).kind, SegmentKind::VowelStretch);
+        assert_eq!(
+            segment_at(&map, 1649).kind,
+            SegmentKind::Identity {
+                shift: FrameOffset(100)
+            }
+        );
+        assert_eq!(segment_at(&map, 1650).kind, SegmentKind::VowelStretch);
+    }
+
+    #[test]
+    fn split_notes_keep_their_own_onsets() {
+        // 1 つの音符を分けた後ろの音符 (A [1000,1400) と B [1400,1800)) も、B の出だしは 1:1。
+        let frames = standard_frames(&[(1000, 1800)], 3000);
+        let map = resolve_default(
+            vec![
+                note(1, 1000, 1400),
+                with_manual(note(2, 1400, 1800), 1500, 400),
+            ],
+            Some(&frames),
+            3000,
+        );
+        assert_eq!(
+            map.segments(),
+            &[
+                identity_seg(0, 1050, 0),
+                seg((1050, 1400), (1050, 450), SegmentKind::VowelStretch),
+                identity_seg(1400, 1805, 100),
+                seg((1805, 3000), (1905, 1095), SegmentKind::GapShrink),
+            ]
+        );
+        assert_covers(&map, 3000);
+    }
+
+    #[test]
+    fn multiple_vowel_parts_share_the_new_total_and_unvoiced_stays_identity() {
+        // A [1000,1300) は出だしの後ろに有声 [1050,1150)、有声でない [1150,1200)、有声 [1200,1300)。
+        let frames = frames(
+            &[
+                (1000, FrameClass::Silence, -60.0),
+                (150, FrameClass::Voiced, -10.0),
+                (50, FrameClass::Unvoiced, -10.0),
+                (400, FrameClass::Voiced, -10.0),
+                (1400, FrameClass::Silence, -60.0),
+            ],
+            1,
+        );
+        let map = resolve_default(
+            vec![
+                note(1, 1000, 1300),
+                with_manual(note(2, 1300, 1600), 1400, 300),
+            ],
+            Some(&frames),
+            3000,
+        );
+        assert_eq!(
+            map.segments(),
+            &[
+                identity_seg(0, 1050, 0),
+                seg((1050, 1150), (1050, 150), SegmentKind::VowelStretch),
+                identity_seg(1150, 1200, 50),
+                seg((1200, 1300), (1250, 150), SegmentKind::VowelStretch),
+                identity_seg(1300, 1605, 100),
+                seg((1605, 3000), (1705, 1295), SegmentKind::GapShrink),
+            ]
+        );
+        assert_covers(&map, 3000);
+        // 2 つの部分 (合計 200) が 300 になる。
+        let stretch = map.notes()[0].stretch;
+        assert_eq!(
+            stretch.map(|s| (s.ratio, s.out_of_range)),
+            Some((1.5, false))
+        );
+    }
+
+    #[test]
+    fn consonant_moves_with_the_next_note() {
+        // A [1000,1300)、間 [1300,1500) の最後の 70 が Unvoiced、B [1500,1800)、C [1900,2200)。
+        let frames = frames(
+            &[
+                (1000, FrameClass::Silence, -60.0),
+                (300, FrameClass::Voiced, -10.0),
+                (130, FrameClass::Silence, -60.0),
+                (70, FrameClass::Unvoiced, -60.0),
+                (300, FrameClass::Voiced, -10.0),
+                (100, FrameClass::Silence, -60.0),
+                (300, FrameClass::Voiced, -10.0),
+                (800, FrameClass::Silence, -60.0),
+            ],
+            1,
+        );
+        let map = resolve_default(
+            vec![
+                note(1, 1000, 1300),
+                with_manual(note(2, 1500, 1800), 1550, 300),
+                note(3, 1900, 2200),
+            ],
+            Some(&frames),
+            3000,
+        );
+        // 子音とみなす部分は上限 50 までで [1450,1500)。 B と同じずれ 50 になる。
+        assert_eq!(
+            map.segments(),
+            &[
+                identity_seg(0, 1305, 0),
+                seg((1305, 1450), (1305, 195), extend((1305, 1450))),
+                identity_seg(1450, 1805, 50),
+                seg((1805, 1900), (1855, 45), SegmentKind::GapShrink),
+                identity_seg(1900, 3000, 0),
+            ]
+        );
+        assert_covers(&map, 3000);
+        // 子音の部分と、上限を超えた Unvoiced の始め [1430,1450) の扱い。
+        assert_eq!(
+            segment_at(&map, 1449).kind,
+            SegmentKind::GapExtend {
+                material: range(1305, 1450)
+            }
+        );
+        assert_eq!(
+            segment_at(&map, 1450).kind,
+            SegmentKind::Identity {
+                shift: FrameOffset(50)
+            }
+        );
+    }
+
+    #[test]
+    fn quiet_region_is_the_gap_segment() {
+        // A [1000,1300)、間 [1300,1400)、B [1400,1700)。 間は全部 Silence。
+        let frames = standard_frames(&[(1000, 1300), (1400, 1700)], 3000);
+        let notes = |b_manual: (i64, u64)| {
+            vec![
+                note(1, 1000, 1300),
+                with_manual(note(2, 1400, 1700), b_manual.0, b_manual.1),
+            ]
+        };
+        let map = resolve_default(notes((1350, 300)), Some(&frames), 3000);
+        // 音符の直後の部分 [1300,1305) は A と同じずれ 0、間の残りが縮む。
+        assert_eq!(
+            map.segments(),
+            &[
+                identity_seg(0, 1305, 0),
+                seg((1305, 1400), (1305, 45), SegmentKind::GapShrink),
+                identity_seg(1400, 1705, -50),
+                seg((1705, 3000), (1655, 1345), extend((1705, 3000))),
+            ]
+        );
+        assert_covers(&map, 3000);
+        // 伸ばす向きも、間の全体ではなく最も静かな所だけが延びる。
+        let map = resolve_default(notes((1450, 300)), Some(&frames), 3000);
+        assert_eq!(
+            map.segments(),
+            &[
+                identity_seg(0, 1305, 0),
+                seg((1305, 1400), (1305, 145), extend((1305, 1400))),
+                identity_seg(1400, 1705, 50),
+                seg((1705, 3000), (1755, 1245), SegmentKind::GapShrink),
+            ]
+        );
+        assert_covers(&map, 3000);
+    }
+
+    #[test]
+    fn short_gap_is_extended_as_a_whole() {
+        // 間 5 (つなぎの長さ) は音符の直後の部分を置かず、間の全体が延びる。
+        let frames = standard_frames(&[(1000, 1300), (1305, 1605)], 3000);
+        let map = resolve_default(
+            vec![
+                note(1, 1000, 1300),
+                with_manual(note(2, 1305, 1605), 1405, 300),
+            ],
+            Some(&frames),
+            3000,
+        );
+        assert_eq!(
+            map.segments(),
+            &[
+                identity_seg(0, 1300, 0),
+                seg((1300, 1305), (1300, 105), extend((1300, 1305))),
+                identity_seg(1305, 1610, 100),
+                seg((1610, 3000), (1710, 1290), SegmentKind::GapShrink),
+            ]
+        );
+        assert_covers(&map, 3000);
+    }
+
+    #[test]
+    fn very_short_vowel_part_keeps_a_non_empty_segment() {
+        // A [1000,1202) の出だしの後ろは、有声 [1050,1051) (長さ 1)、有声でない [1051,1052)、有声
+        // [1052,1151) (長さ 99)、有声でない [1151,1202)。 最短の長さは 50 + 52 + 50 = 152 で、B (くっつく)
+        // を 1152 へ動かすと A は最短まで縮み、伸ばし部分の合計 100 は 50 になる。
+        let frames = frames(
+            &[
+                (1000, FrameClass::Silence, -60.0),
+                (51, FrameClass::Voiced, -10.0),
+                (1, FrameClass::Unvoiced, -10.0),
+                (99, FrameClass::Voiced, -10.0),
+                (51, FrameClass::Unvoiced, -10.0),
+                (300, FrameClass::Voiced, -10.0),
+                (1498, FrameClass::Silence, -60.0),
+            ],
+            1,
+        );
+        let map = resolve_default(
+            vec![
+                note(1, 1000, 1202),
+                with_manual(note(2, 1202, 1502), 1152, 300),
+            ],
+            Some(&frames),
+            3000,
+        );
+        // 長さ 1 の部分は 0 に切り捨てられず 1 になる (もとと同じなので 1:1)。 99 の部分が 49 になる。
+        assert_eq!(
+            map.segments(),
+            &[
+                identity_seg(0, 1052, 0),
+                seg((1052, 1151), (1052, 49), SegmentKind::VowelStretch),
+                identity_seg(1151, 1507, -50),
+                seg((1507, 3000), (1457, 1543), extend((1507, 3000))),
+            ]
+        );
+        assert_covers(&map, 3000);
+        assert!(map.segments().iter().all(|s| s.output.len.0 >= 1));
+        let stretch = map.notes()[0].stretch;
+        assert_eq!(
+            stretch.map(|s| (s.ratio, s.out_of_range)),
+            Some((0.5, false))
+        );
+    }
+
+    #[test]
+    fn many_vowel_parts_keep_every_segment_non_empty_at_the_min_len() {
+        // A [1000,1500): 出だし 50 の後ろに「有声でない 1、有声 1」が 150 回、最後の有声に 150 を足す。
+        // 有声の部分が 150 あるので最短の長さは 50 + 150 + 150 = 350。 B (くっつく) を 1250 へ動かしても
+        // A は 350 で止まり、B は 1350 に置かれる。
+        let mut runs = vec![
+            (1000, FrameClass::Silence, -60.0),
+            (50, FrameClass::Voiced, -10.0),
+        ];
+        for _ in 0..150 {
+            runs.push((1, FrameClass::Unvoiced, -20.0));
+            runs.push((1, FrameClass::Voiced, -10.0));
+        }
+        runs.push((150, FrameClass::Voiced, -10.0));
+        runs.push((300, FrameClass::Voiced, -10.0));
+        runs.push((1200, FrameClass::Silence, -60.0));
+        let frames = frames(&runs, 1);
+        let map = resolve_default(
+            vec![
+                note(1, 1000, 1500),
+                with_manual(note(2, 1500, 1800), 1250, 300),
+            ],
+            Some(&frames),
+            3000,
+        );
+        assert_eq!(map.notes()[0].span, span(1000, 350));
+        assert_eq!(map.notes()[1].span, span(1350, 300));
+        assert!(map.notes()[1].start_differs);
+        assert_covers(&map, 3000);
+        assert!(
+            map.segments().iter().all(|s| s.output.len.0 >= 1),
+            "{:?}",
+            map.segments()
+        );
+        let stretch = map.notes()[0].stretch.expect("A は伸ばせる");
+        assert_eq!((stretch.ratio, stretch.out_of_range), (0.5, false));
+    }
+
+    /// T13 の A [1000,1300)・B [1300,1600) (くっつく)。 後ろは終わりの間。
+    fn ratio_of_a(b_manual: (i64, u64)) -> (f64, bool) {
+        let frames = standard_frames(&[(1000, 1600)], 3000);
+        let map = resolve_default(
+            vec![
+                note(1, 1000, 1300),
+                with_manual(note(2, 1300, 1600), b_manual.0, b_manual.1),
+            ],
+            Some(&frames),
+            3000,
+        );
+        assert_covers(&map, 3000);
+        let stretch = map.notes()[0].stretch.expect("A は伸ばせる");
+        (stretch.ratio, stretch.out_of_range)
+    }
+
+    #[test]
+    fn stretch_ratio_and_range() {
+        // 伸ばし部分は A の [1050,1300) の 250。 B が 1550 なら 500、1551 なら 501。
+        assert_eq!(ratio_of_a((1550, 300)), (2.0, false));
+        assert_eq!(ratio_of_a((1551, 300)), (2.004, true));
+        // 縮める側の端。 B が 1175 なら 125、1174 なら 124。
+        assert_eq!(ratio_of_a((1175, 300)), (0.5, false));
+        assert_eq!(ratio_of_a((1174, 300)), (0.496, true));
+    }
+
+    #[test]
+    fn stretch_ratio_is_one_for_unchanged_length_and_none_when_not_stretchable() {
+        // A (1000-1300)・B (1300-1600) がくっつく。 B を動かすと B は長さ不変で伸縮比 1.0。
+        // D [2000,2300) は有声の部分がなく、伸ばせない。
+        let frames = frames(
+            &[
+                (1000, FrameClass::Silence, -60.0),
+                (600, FrameClass::Voiced, -10.0),
+                (400, FrameClass::Silence, -60.0),
+                (300, FrameClass::Unvoiced, -10.0),
+                (700, FrameClass::Silence, -60.0),
+            ],
+            1,
+        );
+        let map = resolve_default(
+            vec![
+                note(1, 1000, 1300),
+                with_manual(note(2, 1300, 1600), 1400, 300),
+                note(3, 2000, 2300),
+            ],
+            Some(&frames),
+            3000,
+        );
+        let ratios: Vec<Option<(f64, bool)>> = map
+            .notes()
+            .iter()
+            .map(|n| n.stretch.map(|s| (s.ratio, s.out_of_range)))
+            .collect();
+        assert_eq!(ratios, vec![Some((1.4, false)), Some((1.0, false)), None]);
+        assert_eq!(map.note(NoteId(3)).and_then(|n| n.stretch), None);
+    }
+
+    #[test]
+    fn identity_map_has_no_stretch() {
+        let frames = standard_frames(&[(1000, 1300)], 3000);
+        let map = resolve_default(vec![note(1, 1000, 1300)], Some(&frames), 3000);
+        assert_eq!(map.notes()[0].stretch, None);
+        let map = resolve_default(
+            vec![with_manual(note(1, 1000, 1300), 1100, 300)],
+            None,
+            3000,
+        );
+        assert_eq!(map.notes()[0].stretch, None);
+    }
+
+    #[test]
+    fn same_move_is_one_identity() {
+        // A・B・C (くっつく) を全部 +100 動かす。
+        let frames = standard_frames(&[(1000, 1900)], 3000);
+        let map = resolve_default(
+            vec![
+                with_manual(note(1, 1000, 1300), 1100, 300),
+                with_manual(note(2, 1300, 1600), 1400, 300),
+                with_manual(note(3, 1600, 1900), 1700, 300),
+            ],
+            Some(&frames),
+            3000,
+        );
+        assert_eq!(
+            map.segments(),
+            &[
+                seg((0, 1000), (0, 1100), extend((0, 1000))),
+                identity_seg(1000, 1905, 100),
+                seg((1905, 3000), (2005, 995), SegmentKind::GapShrink),
+            ]
+        );
+        assert_covers(&map, 3000);
+        assert!(map.has_time_edit());
+        assert!(map.has_time_edit_in(range(1000, 1900)));
+        assert!(map.has_time_edit_in(range(2000, 2500)));
+        assert!(map.has_time_edit_in(range(0, 10)));
+    }
+
+    #[test]
+    fn has_time_edit_in_ignores_identity_ranges() {
+        let (notes, frames) = glued_scene((1400, 300));
+        let map = resolve_default(notes, Some(&frames), 3000);
+        assert!(map.has_time_edit());
+        // 動かない頭と、C の後ろ (E を含む) は編集なし。 母音の伸縮の区分には 1 フレームでも重なれば真。
+        assert!(!map.has_time_edit_in(range(0, 1050)));
+        assert!(map.has_time_edit_in(range(0, 1051)));
+        assert!(map.has_time_edit_in(range(1049, 1051)));
+        assert!(map.has_time_edit_in(range(1300, 1301)));
+        assert!(!map.has_time_edit_in(range(1900, 3000)));
+        assert!(map.has_time_edit_in(range(1899, 3000)));
+    }
+
+    #[test]
+    fn segments_cover_when_note_edges_are_inside_a_frame() {
+        // ホップ 10。 音符 [1005,1305)・[1305,1605) の端はフレーム [1000,1010) と [1300,1310) の途中。
+        let analysis = frames(
+            &[
+                (101, FrameClass::Silence, -60.0),
+                (60, FrameClass::Voiced, -10.0),
+                (139, FrameClass::Silence, -60.0),
+            ],
+            10,
+        );
+        let boundaries = |map: &TimeMap| -> Vec<u64> {
+            map.segments()
+                .iter()
+                .flat_map(|s| [s.source.start.0, s.source.end.0])
+                .collect()
+        };
+        // B だけ +50: A の母音の伸縮が 1305 で終わる。
+        let map = resolve_default(
+            vec![
+                note(1, 1005, 1305),
+                with_manual(note(2, 1305, 1605), 1355, 300),
+            ],
+            Some(&analysis),
+            3000,
+        );
+        assert_covers(&map, 3000);
+        assert!(boundaries(&map).contains(&1305), "{:?}", map.segments());
+        assert_eq!(segment_at(&map, 1304).kind, SegmentKind::VowelStretch);
+        assert_eq!(
+            segment_at(&map, 1305).kind,
+            SegmentKind::Identity {
+                shift: FrameOffset(50)
+            }
+        );
+        // A・B を両方 +50: 頭の間の最も静かな所が音符の端 1005 で終わる。
+        let map = resolve_default(
+            vec![
+                with_manual(note(1, 1005, 1305), 1055, 300),
+                with_manual(note(2, 1305, 1605), 1355, 300),
+            ],
+            Some(&analysis),
+            3000,
+        );
+        assert_covers(&map, 3000);
+        assert!(boundaries(&map).contains(&1005), "{:?}", map.segments());
+        assert_eq!(
+            segment_at(&map, 1004).kind,
+            SegmentKind::GapExtend {
+                material: range(0, 1005)
+            }
+        );
+        assert_eq!(
+            segment_at(&map, 1005).kind,
+            SegmentKind::Identity {
+                shift: FrameOffset(50)
+            }
+        );
+    }
+}
