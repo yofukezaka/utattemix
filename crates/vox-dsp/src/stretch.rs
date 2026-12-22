@@ -46,8 +46,8 @@ pub struct StretchOutput {
 ///    当たるので、おおむね比に比例して下がる (0.5 で約 −3.5 dB、0.9 で約 −1 dB)。 割る数が比によらないので、
 ///    比が移る区間でも割る数と間隔の比が食い違わない。
 ///
-/// 始まりで `τ_0` が 0 より後ろ (`carry_in` が正) のときは、同じ規則 (最も近いマーク、間隔 `D_j / ratio × (1 + c)`)
-/// で `τ_0` より前へ、`τ ≤ 0` になるまで切り出しを足す。 出力の頭が最初の窓の左半分だけで覆われて、音量がへこむのを防ぐ。
+/// 始まりで `τ_0` が 0 より後ろ (`carry_in` が正) のときは、同じ規則 (最も近いマーク、間隔 `D_j / ratio × (1 + c)`。
+/// `j` と `ratio` は前の切り出しのもの) で `τ_0` より前へ、`τ ≤ 0` になるまで切り出しを足す。 出力の頭が最初の窓の左半分だけで覆われて、音量がへこむのを防ぐ。
 ///
 /// **周期の端数**: 終わりの継ぎ目の音を決める切り出し (補正なしの軌道で、後ろの元の位置 `m` が
 /// `s_end` に最も近い切り出し。 `s_end` は元の位置が続く向きの、出力の終わりの次の元の位置で、
@@ -155,6 +155,8 @@ const MAX_CORRECTION_CENTS: f64 = 8.0;
 const SOLVE_ITERATIONS: usize = 12;
 /// これ以下の差 (サンプル) は 0 とみなす (浮動小数点の丸め)。
 const NEGLIGIBLE_OFFSET: f64 = 1e-6;
+/// 前へ足す切り出しの位置を、前の切り出しのマークの間隔で戻り直す最大の回数。
+const PREVIOUS_ITERATIONS: usize = 3;
 
 /// 置く切り出し 1 つ。
 struct Cycle {
@@ -219,6 +221,29 @@ impl Route<'_> {
             .map_or(0, |(step, _)| step)
     }
 
+    /// 位置 `position` の切り出し (マーク `mark`) の 1 つ前の切り出し。 間隔は、前の切り出しのマークの
+    /// 前方の間隔 `D_j / ratio × (1 + c)` (`ratio` は前の切り出しの位置の比)。 前の切り出しのマークは
+    /// 前の位置で決まるので、`mark` の間隔で戻った位置のマークの間隔で戻り直す (最大 `PREVIOUS_ITERATIONS` 回)。
+    /// 返す切り出しのマークは、最後の位置に最も近いマーク。
+    fn previous_cycle(&self, position: f64, mark: usize, correction: f64) -> Cycle {
+        let mut previous = Cycle { position, mark };
+        for _ in 0..PREVIOUS_ITERATIONS {
+            let ratio = clean_ratio(self.ratios.get(self.index_at(previous.position)).copied());
+            let stepped =
+                position - forward_interval(self.marks, previous.mark) / ratio * (1.0 + correction);
+            let found = nearest_mark(self.marks, self.positions[self.index_at(stepped)]);
+            let settled = found == previous.mark;
+            previous = Cycle {
+                position: stepped,
+                mark: found,
+            };
+            if settled {
+                break;
+            }
+        }
+        previous
+    }
+
     /// 補正 `correction` ですべての周期をたどる。 差を測る周期は `anchor` 番目で、`None` なら補正なしの軌道から選ぶ。
     /// 補正で周期の位置が動いても、同じ番号の周期で測る (補正に対して差が連続になる)。
     fn trace(&self, correction: f64, anchor: Option<usize>) -> Trajectory {
@@ -249,10 +274,10 @@ impl Route<'_> {
         let mut position = self.start;
         let mut mark = nearest_mark(self.marks, self.positions[self.index_at(position)]);
         while position > 0.0 {
-            let ratio = clean_ratio(self.ratios.get(self.index_at(position)).copied());
-            position -= forward_interval(self.marks, mark) / ratio * (1.0 + correction);
-            mark = nearest_mark(self.marks, self.positions[self.index_at(position)]);
-            leading.push(Cycle { position, mark });
+            let previous = self.previous_cycle(position, mark, correction);
+            position = previous.position;
+            mark = previous.mark;
+            leading.push(previous);
         }
         leading.reverse();
         leading.append(&mut cycles);
@@ -343,6 +368,15 @@ fn forward_interval(marks: &[usize], index: usize) -> f64 {
     }
 }
 
+/// マーク `index` の後方の間隔 (最初のマークでは前方の間隔)。
+fn backward_interval(marks: &[usize], index: usize) -> f64 {
+    if index > 0 {
+        (marks[index] - marks[index - 1]) as f64
+    } else {
+        forward_interval(marks, index)
+    }
+}
+
 /// `position` 以下で最も近い分析のマーク (なければ最初のマーク)。
 fn nearest_mark_at_or_before(marks: &[usize], position: f64) -> usize {
     marks
@@ -366,9 +400,15 @@ fn nearest_mark(marks: &[usize], position: f64) -> usize {
 
 /// 終わりを越えた軌道の位置に当たる元の位置 `source` と、最も近い分析のマークの位相の差
 /// (`source` − マーク)。 後ろの元のサンプルを何サンプル後ろへずらすと位相が合うか。 半周期以内に収める。
+/// 半周期は、マークの後ろ (`source` がマーク以上) では前方の間隔の半分、マークの手前では後方の間隔の半分。
 fn trajectory_offset(marks: &[usize], source: f64) -> f64 {
     let mark = nearest_mark(marks, source);
-    let half_period = forward_interval(marks, mark) / 2.0;
+    let interval = if source < marks[mark] as f64 {
+        backward_interval(marks, mark)
+    } else {
+        forward_interval(marks, mark)
+    };
+    let half_period = interval / 2.0;
     (source - marks[mark] as f64).clamp(-half_period, half_period)
 }
 
@@ -905,5 +945,51 @@ mod tests {
             "carry_out {}",
             output.carry_out
         );
+    }
+
+    /// 間隔が 216 と 264 で交互になるマーク (0, 216, 480, 696, 960, 1176, 1440, ...)。
+    fn uneven_marks() -> Vec<usize> {
+        let mut marks = vec![0_usize];
+        for i in 0..20 {
+            let last = *marks.last().unwrap();
+            marks.push(last + if i % 2 == 0 { 216 } else { 264 });
+        }
+        marks
+    }
+
+    #[test]
+    fn trajectory_offset_uses_the_backward_interval_before_a_mark() {
+        let marks = uneven_marks();
+        assert_eq!(&marks[..5], &[0, 216, 480, 696, 960]);
+        // マーク 480 (後方の間隔 264、前方の間隔 216) の 130 サンプル手前。 最も近いのは 480 で、
+        // 差 −130 は後方の半周期 132 に収まる (前方の半周期 108 で切ってはいけない)
+        assert_eq!(trajectory_offset(&marks, 350.0), -130.0);
+        // マークの後ろは、前方の半周期 (108) に収まる差のまま
+        assert_eq!(trajectory_offset(&marks, 580.0), 100.0);
+        // 最初のマークの手前は前方の間隔を使い、最後のマークの後ろは前の間隔を使う
+        assert_eq!(trajectory_offset(&marks, -20.0), -20.0);
+        let last = *marks.last().unwrap() as f64;
+        assert_eq!(trajectory_offset(&marks, last + 500.0), 132.0);
+    }
+
+    #[test]
+    fn leading_cycle_steps_back_by_the_previous_mark_interval() {
+        // 元の位置は 490 から 2 サンプルずつ進む。 τ_0 = (480 − 490) + 108 = 98。 そこに置く切り出しは
+        // 元の位置 686 に最も近いマーク 696 (前方の間隔 264)。 1 つ前の切り出しは元の位置の先頭 490 に最も近いマーク
+        // 480 (前方の間隔 216) なので、位置は 98 − 216 = −118 (今のマークの間隔 264 で戻る −166 ではない)
+        let marks = uneven_marks();
+        let positions: Vec<f64> = (0..200).map(|i| 490.0 + 2.0 * i as f64).collect();
+        let route = Route {
+            marks: &marks,
+            positions: &positions,
+            ratios: &[],
+            start: 98.0,
+            end_source: 892.0,
+        };
+        let trajectory = route.trace(0.0, None);
+        let first = &trajectory.cycles[0];
+        let second = &trajectory.cycles[1];
+        assert_eq!((first.position, first.mark), (-118.0, 2));
+        assert_eq!((second.position, second.mark), (98.0, 3));
     }
 }
