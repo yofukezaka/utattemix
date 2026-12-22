@@ -253,12 +253,15 @@ mod tests {
 
     #[test]
     fn shrink_noise() {
-        let region = noise(7, 0.01, 4800);
-        for out_len in [1200, 4799] {
-            let out = gap_shrink(&region, out_len, JOINT);
-            assert_eq!(out.len(), out_len);
-            assert_ends_kept(&out, &region);
-            assert_loudness_matches(&out, &region);
+        // 雑音だけの素材と、小さい声の混じる雑音の素材 (S6)
+        let regions = [noise(7, 0.01, 4800), quiet_voice_in_noise(4800)];
+        for region in &regions {
+            for out_len in [1200, 4799] {
+                let out = gap_shrink(region, out_len, JOINT);
+                assert_eq!(out.len(), out_len);
+                assert_ends_kept(&out, region);
+                assert_loudness_matches(&out, region);
+            }
         }
     }
 
