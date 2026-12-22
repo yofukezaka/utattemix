@@ -1,13 +1,16 @@
 //! 信号処理の部品。 窓関数 (`hann`)、STFT (`Stft`)、FFT による YIN の差分関数 (`YinDifference`)、
 //! ストリーム向けのリサンプラー (`StreamResampler`)、PSOLA の部品 (`psola_shift`)、
-//! 音高と長さを 1 回で変える PSOLA (`psola_stretch`)、間を削る・繰り返す部品 (`gap_shrink`・`gap_extend`)。
+//! 音高と長さを 1 回で変える PSOLA (`psola_stretch`)、間を削る・繰り返す部品 (`gap_shrink`・`gap_extend`)、
+//! 長い実数列の振幅スペクトル (`real_magnitudes`)。
 //!
 //! 依存は rustfft・realfft・rubato だけ。 ワークスペースのほかのクレートには依存しない。
-//! vox-analysis の F0 推定 (pYIN) と、発音検出のスペクトルフラックスと、vox-engine のリサンプラーが使う。
+//! vox-analysis の F0 推定 (pYIN) と、発音検出のスペクトルフラックスと、カラオケのテンポの判定と、
+//! vox-engine のリサンプラーが使う。
 
 mod gap;
 mod psola;
 mod resample;
+mod spectrum;
 mod stft;
 mod stretch;
 mod window;
@@ -16,6 +19,7 @@ mod yin;
 pub use gap::{gap_extend, gap_shrink};
 pub use psola::{psola_shift, psola_shift_with_span};
 pub use resample::{INPUT_BUFFER_FRAMES, ResampleError, StreamResampler};
+pub use spectrum::real_magnitudes;
 pub use stft::Stft;
 pub use stretch::{StretchInput, StretchOutput, psola_stretch};
 pub use window::hann;
