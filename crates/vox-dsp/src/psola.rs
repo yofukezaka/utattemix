@@ -6,11 +6,11 @@
 use std::collections::VecDeque;
 use std::f64::consts::PI;
 
-/// 重ね合わせた窓の和がこの値以下のサンプルは、重ね合わせの結果でなく入力を使う。
+/// 最初の合成のマークより前で、重ね合わせた窓の和がこの値以下のサンプルは、重ね合わせの結果でなく入力を使う。
 const MIN_WINDOW_SUM: f64 = 1e-6;
 
 /// 比の下限と上限。 下限は、窓の和が 0 になる隙間が必ずできる領域 (一定の間隔のマークで 0.5 未満) を避けるためで、
-/// 下限以上なら隙間がないという意味ではない (`psola_shift` の doc を参照)。
+/// 下限以上なら隙間がないという意味ではない (`psola_shift_with_span` の doc を参照)。
 pub(crate) const MIN_RATIO: f64 = 0.5;
 pub(crate) const MAX_RATIO: f64 = 2.0;
 
@@ -56,13 +56,18 @@ pub fn psola_shift(signal: &[f32], marks: &[usize], ratios: &[f64], out: &mut [f
 ///      補正して持ち越す。 上限は同じ 5% だが、持ち越しの始まりは 4 歩かけて上限の 1/4、2/4、3/4、4/4 と上げる。 差が上限以内になったら、`τ` は分析のマークにちょうど重なる。 補正した後の
 ///      間隔も、比 `[0.5, 2.0]` の範囲 (`D/2` 以上 `2D` 以下) に収める。 比の値で進め方を切り替える特例ではなく、
 ///      比が 1.0 のマークの連続を、合わせ終える地点として使う。
-/// 3. 各合成の位置に、`j` の切り出しを中心を合わせて足し、同じ位置に窓の値も足す。
-/// 4. 窓の和が 1e-6 より大きいサンプルは和で割る。 和がそれ以下のサンプルは `signal` の値を使う。
+/// 3. 各合成の位置に、`j` の切り出しを中心を合わせて足し、同じ位置に窓の値も足す。 切り出しには、その切り出しから
+///    次の切り出しまでの間隔を決める比 (位相の合わせ直しの補正を含まない比) で求めた倍率 ([`downshift_gain`]) を
+///    掛ける。 比が 1 以上なら 1。 窓の値には倍率を掛けない。
+/// 4. 最初の合成のマーク (最初の分析のマークの位置) 以降は、`max(窓の和, 1)` で割る。 窓の和が 0 の隙間も、
+///    重ね合わせた値 (0 に近い値) をそのまま使い、`signal` の値へ跳ばない。 比 0.5 付近でも、窓の和で割って窓が
+///    打ち消されることがなく、音高が下がる。 最初のマークより前は、窓の和が 1e-6 より大きいサンプルを和で割る
+///    (下限 1 を当てると声の頭が欠ける。 倍率は掛かる)。 和がそれ以下のサンプルは `signal` の値を使う。
 ///
 /// 比は `[0.5, 2.0]` に収める。 一定の間隔のマークでは、比が 0.5 未満になると隣り合う窓の和が 0 になる隙間が
-/// 必ずできるので、それを避ける下限である。 ただし 0.5 以上なら隙間がないとは限らない: マークの間隔が一定でないと、
-/// 0.5〜0.6 付近でも窓の和が 0 (1e-6 以下) の隙間ができうる。 その隙間のサンプルは `signal` の値になり、
-/// 前後の合成した音とのあいだに不連続ができて雑音になりうる。 −1200 セント (比 0.5) 付近の移調で起きうる。
+/// 必ずできる。 0.5 以上でも、マークの間隔が一定でないと、0.5〜0.6 付近で窓の和が 0 の隙間ができうる。 最初の
+/// マーク以降の隙間は、上のとおり重ね合わせた値になるので、値が跳ばない。
+/// 下げた声の波形の山は、比 0.5 で倍率 (約 1.59 倍) の分だけ高くなる。 音量 (RMS) を保つためである。
 /// 有限の正の数でない比 (NaN・0・負・無限大) と、`ratios` がマークより短いときの足りない比は 1 として扱う。
 ///
 /// マークが 2 つ未満、マークが狭義に増えていない、`signal` の外にある、`signal` と `out` の長さが違うときは、
@@ -97,11 +102,18 @@ pub fn psola_shift_with_span(
             placed,
             &mut accumulated,
             &mut window_sum,
-            1.0,
+            downshift_gain(ratios[nearest]),
         );
     }
+    // 最初の合成のマークは、最初の分析のマークの位置に置く
+    let first_synthesis = marks[0];
     for (index, slot) in out.iter_mut().enumerate() {
-        if window_sum[index] > MIN_WINDOW_SUM {
+        if index >= first_synthesis {
+            // 窓の和が 0 の隙間も、重ね合わせた値 (0 に近い値) をそのまま使い、元のサンプルへ跳ばない。
+            // 窓の和が 1 に満たない所を割って持ち上げることもしない
+            *slot = (accumulated[index] / window_sum[index].max(1.0)) as f32;
+        } else if window_sum[index] > MIN_WINDOW_SUM {
+            // 最初のマークより前は、窓の和で割る (下限 1 を当てると声の頭が欠ける)
             *slot = (accumulated[index] / window_sum[index]) as f32;
         }
     }
@@ -351,7 +363,6 @@ const DOWNSHIFT_FULL_CENTS: f64 = 300.0;
 ///
 /// 比 `ratio` が 1 以上なら 1。 1 未満なら `1 / √ratio × 10^(x / 20)`、`x = 1.0 dB × min(下げる量 / 300 セント, 1)`、
 /// 下げる量は `−1200 × log2(ratio)` (セント)。 比は `[0.5, 2.0]` に収めてから使い、有限の正の数でない比は 1 とみなす。
-#[allow(dead_code)] // この関数を呼ぶ側は、後の変更で足す
 pub(crate) fn downshift_gain(ratio: f64) -> f64 {
     if !ratio.is_finite() || ratio <= 0.0 {
         return 1.0;
@@ -1103,6 +1114,315 @@ mod tests {
                 assert!(
                     largest_checked > limit.min(0.5) - 0.05,
                     "period {period}, {cents} cents: largest {largest_checked}"
+                );
+            }
+        }
+    }
+
+    // ---- 下げるときの割り方と倍率 (f159) ----
+
+    /// 200 Hz (周期 240) の音高 (セント)。
+    fn cents_200() -> f64 {
+        6900.0 + 1200.0 * (200.0_f64 / 440.0).log2()
+    }
+
+    /// 200 Hz の合成の母音。 マークの正解は `cycle_starts` (間隔は 240 で一定)。
+    fn formant_200(len: usize) -> vox_testkit::FormantVoice {
+        vox_testkit::formant_voice(48_000, len, |_| cents_200(), |_| 1.0)
+    }
+
+    /// 周期 240 ± 2% (±4 サンプル) で揺らした 160 個のマーク (乱数の種 11)。
+    fn jittered_marks_2_percent() -> Vec<usize> {
+        let noise = noise(11, 1.0, 159);
+        let mut marks = vec![0_usize];
+        for k in 1..160 {
+            let step = 240 + (f64::from(noise[k - 1]) * 4.8).trunc() as i64;
+            marks.push((marks[k - 1] as i64 + step) as usize);
+        }
+        marks
+    }
+
+    fn rms(samples: &[f32]) -> f64 {
+        (samples.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>() / samples.len() as f64).sqrt()
+    }
+
+    /// サンプルのビット列 (リトルエンディアン) の FNV-1a 64。
+    fn fnv1a(samples: &[f32]) -> u64 {
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        for sample in samples {
+            for byte in sample.to_bits().to_le_bytes() {
+                hash ^= u64::from(byte);
+                hash = hash.wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        hash
+    }
+
+    /// 変更の前の計算: 倍率 1、窓の和で割り、和が `MIN_WINDOW_SUM` 以下なら元のサンプル。
+    /// 上げた声の「変更の前との差」を測る補助。 `psola_shift` と同じ位相の合わせ直しの長さを使う。
+    fn shift_before(signal: &[f32], marks: &[usize], ratios: &[f64]) -> Vec<f32> {
+        let len = signal.len();
+        let ratios = clean_ratios(ratios, marks.len());
+        let mut accumulated = vec![0.0_f64; len];
+        let mut window_sum = vec![0.0_f64; len];
+        for (position, nearest) in synthesis_marks(marks, &ratios, len, DEFAULT_ALIGN_SPAN) {
+            overlap_add(
+                signal,
+                marks,
+                nearest,
+                position.round() as usize,
+                &mut accumulated,
+                &mut window_sum,
+                1.0,
+            );
+        }
+        let mut out = signal.to_vec();
+        for (index, slot) in out.iter_mut().enumerate() {
+            if window_sum[index] > MIN_WINDOW_SUM {
+                *slot = (accumulated[index] / window_sum[index]) as f32;
+            }
+        }
+        out
+    }
+
+    /// 1 サンプルの差の絶対値の最大。
+    fn largest_step(samples: &[f32]) -> f64 {
+        samples
+            .windows(2)
+            .map(|pair| f64::from((pair[1] - pair[0]).abs()))
+            .fold(0.0_f64, f64::max)
+    }
+
+    /// `range` の中の、遅れ `lag` の正規化自己相関。
+    fn autocorrelation(samples: &[f32], range: std::ops::Range<usize>, lag: usize) -> f64 {
+        let (mut cross, mut left, mut right) = (0.0_f64, 0.0_f64, 0.0_f64);
+        for t in range {
+            let (a, b) = (f64::from(samples[t]), f64::from(samples[t + lag]));
+            cross += a * b;
+            left += a * a;
+            right += b * b;
+        }
+        cross / (left * right).sqrt().max(1e-12)
+    }
+
+    /// `lags` の中の最大の正規化自己相関。
+    fn best_autocorrelation(
+        samples: &[f32],
+        range: std::ops::Range<usize>,
+        lags: std::ops::RangeInclusive<usize>,
+    ) -> f64 {
+        lags.map(|lag| autocorrelation(samples, range.clone(), lag))
+            .fold(f64::MIN, f64::max)
+    }
+
+    /// 変更の前の出力 (main e48035f と同じ計算) の記録: (マークが揺れるか, 比, FNV-1a, RMS)。
+    /// 声は `formant_200(38_400)`。 一様なマークは `cycle_starts`、揺れるマークは `jittered_marks_2_percent`。
+    const RECORDED_BEFORE: [(bool, f64, u64, f64); 6] = [
+        (
+            false,
+            1.0001,
+            0x6630_c891_e3c7_f050,
+            0.113_170_133_824_768_66,
+        ),
+        (false, 2.0, 0xdd44_0baf_3252_c08b, 0.100_476_528_825_437_08),
+        (
+            false,
+            1.122_462_048_309_373,
+            0x4255_4713_a407_7666,
+            0.100_550_780_115_438_97,
+        ),
+        (
+            true,
+            1.0001,
+            0x9238_aeb1_1a6d_734d,
+            0.113_169_044_055_331_17,
+        ),
+        (true, 2.0, 0x833a_553c_bab3_756e, 0.100_102_236_454_048_04),
+        (
+            true,
+            1.122_462_048_309_373,
+            0x70d1_c42f_1281_179e,
+            0.086_772_967_408_007_72,
+        ),
+    ];
+
+    #[test]
+    fn the_before_helper_reproduces_the_recorded_outputs() {
+        let voice = formant_200(38_400);
+        assert_eq!(fnv1a(&voice.samples), 0x7d1c_cf40_cd13_ba5b);
+        assert!((rms(&voice.samples) - 0.113_171_456_773_087_54).abs() < 1e-12);
+        let jittered = jittered_marks_2_percent();
+        assert_eq!(jittered[..8], [0, 239, 477, 718, 958, 1195, 1435, 1672]);
+        assert_eq!(jittered[159], 38_217);
+        for (is_jittered, ratio, checksum, expected_rms) in RECORDED_BEFORE {
+            let marks = if is_jittered {
+                &jittered
+            } else {
+                &voice.cycle_starts
+            };
+            let out = shift_before(&voice.samples, marks, &vec![ratio; marks.len()]);
+            assert_eq!(fnv1a(&out), checksum, "jitter {is_jittered}, ratio {ratio}");
+            assert!(
+                (rms(&out) - expected_rms).abs() < 1e-12,
+                "jitter {is_jittered}, ratio {ratio}: {}",
+                rms(&out)
+            );
+        }
+    }
+
+    #[test]
+    fn upshift_differs_from_before_by_at_most_minus_50_db() {
+        let voice = formant_200(38_400);
+        let jittered = jittered_marks_2_percent();
+        let original = rms(&voice.samples);
+        for (is_jittered, ratio, _, _) in RECORDED_BEFORE {
+            let marks = if is_jittered {
+                &jittered
+            } else {
+                &voice.cycle_starts
+            };
+            let ratios = vec![ratio; marks.len()];
+            let now = shift(&voice.samples, marks, &ratios);
+            let before = shift_before(&voice.samples, marks, &ratios);
+            let difference: Vec<f32> = now.iter().zip(&before).map(|(a, b)| a - b).collect();
+            let decibels = 20.0 * (rms(&difference).max(1e-30) / original).log10();
+            assert!(
+                decibels <= -50.0,
+                "jitter {is_jittered}, ratio {ratio}: {decibels} dB"
+            );
+        }
+    }
+
+    #[test]
+    fn ratio_one_half_lowers_the_pitch_with_even_marks() {
+        let voice = formant_200(38_400);
+        let marks = &voice.cycle_starts;
+        let out = shift(&voice.samples, marks, &vec![0.5; marks.len()]);
+        // 出力が入力と違う: 切り出しの中心から 30 サンプルの所 (窓の和は 1 つの窓の値) は、元の声に倍率と窓の値を
+        // 掛けた値になる (中心は母音の位相 0 で値が 0 に近いので、離れた所で見る)。 マークの間隔は 240 前後で、
+        // 合成の位置は分析のマークの 2 倍おきに置かれる
+        let gain = downshift_gain(0.5);
+        let range = 4_800..30_000;
+        let ratios = vec![0.5; marks.len()];
+        let mut largest_difference = 0.0_f64;
+        let mut checked = 0;
+        for (position, nearest) in synthesis_marks(marks, &ratios, 38_400, DEFAULT_ALIGN_SPAN) {
+            let placed = position.round() as usize;
+            if !range.contains(&placed) {
+                continue;
+            }
+            let (_, right) = window_widths(marks, nearest);
+            let window = 0.5 + 0.5 * (PI * 30.0 / right as f64).cos();
+            let expected = gain * window * f64::from(voice.samples[marks[nearest] + 30]);
+            let index = placed + 30;
+            assert!(
+                (f64::from(out[index]) - expected).abs() <= 1e-5,
+                "[{index}] {} != {expected}",
+                out[index]
+            );
+            largest_difference = largest_difference
+                .max((f64::from(out[index]) - f64::from(voice.samples[index])).abs());
+            checked += 1;
+        }
+        assert!(checked > 40, "{checked}");
+        assert!(largest_difference > 0.03, "{largest_difference}");
+        // 目標の周期は 480、もとの周期は 240
+        let at_target = autocorrelation(&out, range.clone(), 480);
+        let at_original = autocorrelation(&out, range, 240);
+        assert!(
+            at_target - at_original >= 0.2,
+            "target {at_target}, original {at_original}"
+        );
+    }
+
+    #[test]
+    fn a_ramp_from_minus_1100_to_minus_1200_never_returns_to_the_original_pitch_or_jumps() {
+        let voice = formant_200(38_400);
+        // 間隔が揺れるマークでは、比 0.5 付近で窓の和が 0 の隙間ができうる
+        let marks = jittered_marks_2_percent();
+        let count = marks.len();
+        let ratios: Vec<f64> = (0..count)
+            .map(|k| (-(1100.0 + 100.0 * k as f64 / (count - 1) as f64) / 1200.0).exp2())
+            .collect();
+        assert_eq!(ratios[count - 1], 0.5);
+        let out = shift(&voice.samples, &marks, &ratios);
+        // 4800 から 2400 サンプルごとの範囲で、目標の周期 (453〜480) の自己相関が、もとの周期 (240) より明らかに高い
+        for start in (4_800..=30_000).step_by(2_400) {
+            let range = start..start + 2_400;
+            let at_target = best_autocorrelation(&out, range.clone(), 400..=520);
+            let at_original = best_autocorrelation(&out, range, 200..=280);
+            assert!(
+                at_target - at_original >= 0.2,
+                "[{start}] target {at_target}, original {at_original}"
+            );
+        }
+        // 切り出しの隙間で値が跳ばない: 1 サンプルの差の最大が、倍率を掛けた元の声の 1.1 倍以下
+        let normal = downshift_gain(0.5) * largest_step(&voice.samples);
+        let largest = largest_step(&out);
+        assert!(
+            largest <= 1.1 * normal,
+            "largest step {largest}, normal {normal}"
+        );
+    }
+
+    #[test]
+    fn ratios_below_one_half_match_one_half() {
+        let voice = formant_200(38_400);
+        let marks = jittered_marks_2_percent();
+        let same = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits());
+        let at_half = shift(&voice.samples, &marks, &vec![0.5; marks.len()]);
+        assert!(at_half.iter().any(|x| x.abs() > 0.1));
+        for below in [0.49, 0.3, 0.1] {
+            let out = shift(&voice.samples, &marks, &vec![below; marks.len()]);
+            assert!(same(&out, &at_half), "ratio {below}");
+        }
+        // 境界の内側は、0.5 と違う
+        let inside = shift(&voice.samples, &marks, &vec![0.51; marks.len()]);
+        assert!(!same(&inside, &at_half));
+    }
+
+    #[test]
+    fn the_voice_before_the_first_mark_keeps_its_head_and_has_no_step() {
+        // 周期 240 の正弦波。 最初のマーク 660 は山 (sin(2π × 660 / 240) = −1)。 最初の切り出しの窓は 420 から
+        let signal = sine(48_000, 200.0, 0.3, 9_600);
+        let marks: Vec<usize> = (0..30).map(|k| 660 + 240 * k).collect();
+        let ratio = 0.5;
+        let gain = downshift_gain(ratio);
+        let out = shift(&signal, &marks, &vec![ratio; marks.len()]);
+        // 窓が届かない所は、元のサンプルのまま
+        assert_eq!(out[..=420], signal[..=420]);
+        // 最初のマークの前の窓が届く所は、窓の和で割るので頭が欠けず、元の声に倍率を掛けたものになる
+        for index in 421..=660 {
+            let expected = gain * f64::from(signal[index]);
+            assert!(
+                (f64::from(out[index]) - expected).abs() <= 1e-5,
+                "[{index}] {} != {expected}",
+                out[index]
+            );
+        }
+        // 最初のマークの位置に段差がない: 前後の 1 サンプルの差の最大が、倍率を掛けた元の声の 1.1 倍以下で、
+        // 前後 30 サンプルの RMS の差が 0.5 dB 以下
+        let normal = gain * largest_step(&signal[420..900]);
+        assert!(largest_step(&out[640..=680]) <= 1.1 * normal);
+        let step = 20.0 * (rms(&out[660..690]) / rms(&out[630..660])).log10();
+        assert!(step.abs() <= 0.5, "{step} dB");
+    }
+
+    #[test]
+    fn stereo_channels_keep_their_ratio() {
+        let voice = formant_200(38_400);
+        let left = voice.samples;
+        let right: Vec<f32> = left.iter().map(|x| 0.3 * x).collect();
+        let marks = jittered_marks_2_percent();
+        for ratio in [1.0, 0.8, 0.5, 1.5] {
+            let ratios = vec![ratio; marks.len()];
+            let out_left = shift(&left, &marks, &ratios);
+            let out_right = shift(&right, &marks, &ratios);
+            assert!(out_left.iter().any(|x| x.abs() > 0.1));
+            for (index, (l, r)) in out_left.iter().zip(&out_right).enumerate() {
+                assert!(
+                    (0.3 * l - r).abs() <= 1e-6,
+                    "ratio {ratio} [{index}]: {l} {r}"
                 );
             }
         }
