@@ -161,16 +161,28 @@ pub fn prepare(
     })
 }
 
-/// メモリの上のインターリーブの PCM を `SourceSamples` として渡す。 `shift_timing` も使う。
+/// メモリの上のインターリーブの PCM を `SourceSamples` として渡す。 `shift_timing` も使う。 作れるのは
+/// `new` だけで、チャンネル数が 1 以上でサンプル数がその倍数であることを確かめる。
 pub(crate) struct MemorySource<'a> {
-    pub(crate) samples: &'a [f32],
-    pub(crate) channels: u16,
-    pub(crate) sample_rate: u32,
+    samples: &'a [f32],
+    channels: u16,
+    sample_rate: u32,
 }
 
-// SAFETY: `&'a [f32]` を借りていて、借りている間は誰も書き換えられない。 `MemorySource` は `render` だけが
-// 作り、`render` は先頭でチャンネル数が 1 以上で `len` がその倍数であることを確かめる (満たさなければ
-// panic する)。 `shift_timing::render_track` も作る前に同じことを確かめて `Err` を返す。 そのため `frames()` は `len / channels` で割り切れ、長さは `frames() × channels()` になる。
+impl<'a> MemorySource<'a> {
+    /// チャンネル数が 0、またはサンプル数がチャンネル数の倍数でないときは `None`。
+    pub(crate) fn new(samples: &'a [f32], channels: u16, sample_rate: u32) -> Option<Self> {
+        (channels > 0 && samples.len().is_multiple_of(usize::from(channels))).then_some(Self {
+            samples,
+            channels,
+            sample_rate,
+        })
+    }
+}
+
+// SAFETY: `&'a [f32]` を借りていて、借りている間は誰も書き換えられない。 `MemorySource` は `new` だけが
+// 作り、`new` はチャンネル数が 1 以上で `samples.len()` がその倍数であることを確かめる (満たさなければ
+// `None`)。 そのため `frames()` は `len / channels` で割り切れ、長さは `frames() × channels()` になる。
 unsafe impl SourceSamples for MemorySource<'_> {
     fn interleaved(&self) -> &[f32] {
         self.samples
@@ -204,11 +216,8 @@ pub fn render(samples: &[f32], prepared: &Prepared) -> Vec<f32> {
     );
     let channels = usize::from(prepared.channels);
     let total_frames = samples.len() / channels;
-    let source = MemorySource {
-        samples,
-        channels: prepared.channels,
-        sample_rate: prepared.sample_rate,
-    };
+    let source = MemorySource::new(samples, prepared.channels, prepared.sample_rate)
+        .expect("チャンネル数とサンプル数は上で確かめた");
     let mut output = Vec::with_capacity(samples.len());
     for segment in &prepared.segments {
         match segment {

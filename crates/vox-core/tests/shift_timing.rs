@@ -7,11 +7,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use vox_analysis::{AnalysisProgress, Pyin, analyze_vocal};
+use vox_analysis::{
+    AnalysisProgress, PITCH_MARK_METHOD_VERSION, Pyin, analyze_vocal, estimate_pitch_marks,
+};
 use vox_core::dev::shift_timing::{NoteEdit, analyze, apply_edits, parse_edit, render_track, run};
+use vox_core::dev::shift_vocal::prepare;
 use vox_model::{
-    Cents, FrameCount, OutputSpan, Phrase, TimeMapInput, TimeMapParams, TrackFrame,
-    resolve_time_map,
+    AnalysisFrames, AnalysisHash, Cents, FrameCount, OutputSpan, Phrase, PitchMarks, SourceHash,
+    TimeMapInput, TimeMapParams, TrackFrame, resolve_time_map,
 };
 use vox_render::{
     GapRenderInput, PhraseRenderInput, PsolaRenderer, PsolaTimeRenderer, SourceSamples,
@@ -305,10 +308,69 @@ fn render_args(input: &Path, output: &Path, edits: &[&str]) -> Vec<String> {
     args
 }
 
+/// 比べる相手の解析。 コマンドの `analyze` を通さず、`analyze_vocal` から組み立てる (L1 と同じ)。
+struct ReferenceAnalysis {
+    frames: AnalysisFrames,
+    pitch_marks: PitchMarks,
+    /// 音符は解析のまま (`center.manual` は `None`)。
+    phrases: Vec<Arc<Phrase>>,
+}
+
+/// 解析のジョブと同じに、2 チャンネルの平均 `(l + r) / 2` をモノラルにして解析する。
+///
+/// 解析のフレームの値は `analyze_vocal`、ピッチマークは `estimate_pitch_marks` で求める。 フレーズは、
+/// `merge_analysis` が `vox-core` の外から呼べないので、同じ手順で作る `shift_vocal::prepare` の結果から、
+/// `center.manual` (移調量 0 を入れたもの) を外して使う。
+fn reference_analysis(samples: &[f32], channels: u16) -> ReferenceAnalysis {
+    let mono: Vec<f32> = if channels == 1 {
+        samples.to_vec()
+    } else {
+        let (frames, rest) = samples.as_chunks::<2>();
+        assert!(rest.is_empty());
+        frames
+            .iter()
+            .map(|frame| (frame[0] + frame[1]) / 2.0)
+            .collect()
+    };
+    let output = analyze_vocal(&mono, RATE, &Pyin::new(), &NoProgress).expect("解析の結果");
+    let marks =
+        estimate_pitch_marks(&mono, RATE, &output.frames, &NoProgress).expect("ピッチマーク");
+    let pitch_marks = PitchMarks::new(
+        SourceHash([0; 32]),
+        AnalysisHash([0; 32]),
+        RATE,
+        PITCH_MARK_METHOD_VERSION,
+        marks,
+    )
+    .expect("ピッチマークが狭義に増える");
+    let phrases = prepare(&mono, 1, RATE, 0)
+        .expect("解析")
+        .phrases
+        .iter()
+        .map(|phrase| {
+            let notes = phrase
+                .notes()
+                .iter()
+                .cloned()
+                .map(|mut note| {
+                    note.center.manual = None;
+                    note
+                })
+                .collect();
+            Arc::new(Phrase::new(notes).expect("音符の順は変わらない"))
+        })
+        .collect();
+    ReferenceAnalysis {
+        frames: output.frames,
+        pitch_marks,
+        phrases,
+    }
+}
+
 /// `time_rendering_quality.rs` の `render` と同じ手順で、変更 `2:+30:0`・`3:0:+80:-300` を直接組み立てた出力。
-/// コマンドのコード (`apply_edits`・`render_track`) は通さない。
+/// コマンドのコード (`analyze`・`apply_edits`・`render_track`) は通さない。
 fn direct_render(samples: &[f32], channels: u16) -> Vec<f32> {
-    let analyzed = analyze(samples, channels, RATE).expect("解析");
+    let analyzed = reference_analysis(samples, channels);
     let mut number = 0;
     let phrases: Vec<Arc<Phrase>> = analyzed
         .phrases
@@ -781,6 +843,22 @@ fn l5_argument_errors_are_returned_before_the_input_is_read() {
         workspace_root(),
     );
     assert_eq!(result, Err("変更の書き方が誤っています: 1:x:0".to_string()));
+}
+
+#[test]
+fn l5_a_duplicated_note_number_is_returned_before_the_input_is_read() {
+    let dir = TempDir::new("shift-timing-l5-duplicate-order");
+    let missing = dir.path().join("missing.wav");
+    let output = dir.path().join("out.wav");
+    let result = run(
+        &render_args(&missing, &output, &["2:0:0", "2:5:0"]),
+        workspace_root(),
+    );
+    assert_eq!(
+        result,
+        Err("同じ音符の番号を 2 回指定しています: 2".to_string())
+    );
+    assert_no_new_file(&output);
 }
 
 #[test]

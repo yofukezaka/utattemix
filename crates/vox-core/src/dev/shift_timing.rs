@@ -151,6 +151,7 @@ fn render(
         .iter()
         .map(|text| parse_edit(text))
         .collect::<Result<Vec<NoteEdit>, String>>()?;
+    check_unique_numbers(&edits)?;
     let output = Path::new(output_arg);
     let (input_resolved, output_resolved) =
         check_paths(Path::new(input_arg), output, workspace_root)?;
@@ -220,6 +221,22 @@ fn ms_to_frames(ms: i32, sample_rate: u32) -> i64 {
     if ms < 0 { -magnitude } else { magnitude }
 }
 
+/// 同じ番号の変更が 2 つないことを確かめる。 `render` が入力を読む前に、`apply_edits` が守りとして呼ぶ。
+fn check_unique_numbers(edits: &[NoteEdit]) -> Result<(), String> {
+    for (position, edit) in edits.iter().enumerate() {
+        if edits[..position]
+            .iter()
+            .any(|earlier| earlier.number == edit.number)
+        {
+            return Err(format!(
+                "同じ音符の番号を 2 回指定しています: {}",
+                edit.number
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// 変更を音符の `timing.manual` と `center.manual` に入れたフレーズを返す。 変えない音符のフレーズは、元の
 /// `Arc` をそのまま返す。
 ///
@@ -236,19 +253,11 @@ pub fn apply_edits(analyzed: &Analyzed, edits: &[NoteEdit]) -> Result<Vec<Arc<Ph
         .iter()
         .map(|phrase| phrase.notes().len())
         .sum();
-    for (position, edit) in edits.iter().enumerate() {
+    check_unique_numbers(edits)?;
+    for edit in edits {
         if edit.number == 0 || edit.number > note_count {
             return Err(format!(
                 "ない音符の番号です: {} (音符は {note_count} 個)",
-                edit.number
-            ));
-        }
-        if edits[..position]
-            .iter()
-            .any(|earlier| earlier.number == edit.number)
-        {
-            return Err(format!(
-                "同じ音符の番号を 2 回指定しています: {}",
                 edit.number
             ));
         }
@@ -334,18 +343,10 @@ pub fn render_track(
     map_params: &TimeMapParams,
     render_params: &TimeRenderParams,
 ) -> Result<(Vec<f32>, TimeMap), String> {
-    let channels = usize::from(analyzed.channels);
-    if channels == 0 {
-        return Err("チャンネル数が 0 です".to_string());
-    }
-    if !samples.len().is_multiple_of(channels) {
-        return Err("サンプル数がチャンネル数の倍数ではありません".to_string());
-    }
-    let source = MemorySource {
-        samples,
-        channels: analyzed.channels,
-        sample_rate: analyzed.sample_rate,
-    };
+    let source =
+        MemorySource::new(samples, analyzed.channels, analyzed.sample_rate).ok_or_else(|| {
+            "チャンネル数が 0 か、サンプル数がチャンネル数の倍数ではありません".to_string()
+        })?;
     let total = source.frames();
     let time_map = resolve_time_map(&TimeMapInput {
         phrases,
@@ -530,11 +531,7 @@ mod tests {
     /// 長さ 10 の音源 (値は添字) に計画をつなぐ。
     fn assemble(plan: &[TimePlannedSegment]) -> Result<Vec<f32>, String> {
         let samples: Vec<f32> = (0..10).map(|index| index as f32).collect();
-        let source = MemorySource {
-            samples: &samples,
-            channels: 1,
-            sample_rate: 48_000,
-        };
+        let source = MemorySource::new(&samples, 1, 48_000).expect("モノラルの音源");
         let analyzed = empty_analyzed();
         let time_map = resolve_time_map(&TimeMapInput {
             phrases: &[],
