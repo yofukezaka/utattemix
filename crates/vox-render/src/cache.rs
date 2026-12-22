@@ -17,6 +17,8 @@ pub struct RenderKey {
     analysis: AnalysisHash,
     pitch_marks: PitchMarksHash,
     range: SourceRange,
+    /// 目標のピッチカーブを求める範囲。 `new` では `range` と同じ。
+    target: SourceRange,
     sample_rate: u32,
     method: &'static str,
     notes: Vec<NoteKey>,
@@ -24,7 +26,7 @@ pub struct RenderKey {
 
 /// 音符のうち、レンダリングの結果を決める値。 浮動小数点数は `to_bits()` で持つ。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct NoteKey {
+pub(crate) struct NoteKey {
     src: SourceRange,
     center_base: u64,
     center_effective: u64,
@@ -45,44 +47,74 @@ impl RenderKey {
         sample_rate: u32,
         method: &'static str,
     ) -> RenderKey {
-        let notes = phrase
-            .notes()
-            .iter()
-            .map(|note| NoteKey {
-                src: note.src,
-                center_base: float_bits(note.center.base.0),
-                center_effective: float_bits(note.effective_center().0),
-                modulation_scale: float_bits(note.modulation_scale.effective()),
-                drift_scale: float_bits(note.drift_scale.effective()),
-                muted: note.muted,
-                curve: note.curve_override.as_ref().map_or_else(Vec::new, |curve| {
-                    curve
-                        .spans()
-                        .iter()
-                        .map(|span| {
-                            span.points()
-                                .iter()
-                                .map(|(frame, relative)| (frame.0, float_bits(relative.0)))
-                                .collect()
-                        })
-                        .collect()
-                }),
-            })
-            .collect();
+        RenderKey::with_target(
+            source,
+            analysis,
+            pitch_marks,
+            phrase,
+            range,
+            range,
+            sample_rate,
+            method,
+        )
+    }
+
+    /// 書き出す範囲 `range` と、目標のピッチカーブを求める範囲 `target` を分けたキー。
+    /// `target` が `range` と同じなら `new` と同じキーになる。
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_target(
+        source: SourceHash,
+        analysis: AnalysisHash,
+        pitch_marks: PitchMarksHash,
+        phrase: &Phrase,
+        range: SourceRange,
+        target: SourceRange,
+        sample_rate: u32,
+        method: &'static str,
+    ) -> RenderKey {
         RenderKey {
             source,
             analysis,
             pitch_marks,
             range,
+            target,
             sample_rate,
             method,
-            notes,
+            notes: note_keys(phrase),
         }
     }
 
     pub fn source(&self) -> SourceHash {
         self.source
     }
+}
+
+/// フレーズの音符ごとの、レンダリングの結果を決める値。
+pub(crate) fn note_keys(phrase: &Phrase) -> Vec<NoteKey> {
+    phrase
+        .notes()
+        .iter()
+        .map(|note| NoteKey {
+            src: note.src,
+            center_base: float_bits(note.center.base.0),
+            center_effective: float_bits(note.effective_center().0),
+            modulation_scale: float_bits(note.modulation_scale.effective()),
+            drift_scale: float_bits(note.drift_scale.effective()),
+            muted: note.muted,
+            curve: note.curve_override.as_ref().map_or_else(Vec::new, |curve| {
+                curve
+                    .spans()
+                    .iter()
+                    .map(|span| {
+                        span.points()
+                            .iter()
+                            .map(|(frame, relative)| (frame.0, float_bits(relative.0)))
+                            .collect()
+                    })
+                    .collect()
+            }),
+        })
+        .collect()
 }
 
 /// `-0.0` を `0.0` にそろえてから `to_bits()` で持つ (`==` で等しい値を同じキーにする)。
@@ -663,5 +695,46 @@ mod tests {
         assert_ne!(build(9, 2, 48000), base);
         assert_ne!(build(1, 9, 48000), base);
         assert_ne!(build(1, 2, 44100), base);
+    }
+    fn with_target_key(range: SourceRange, target: SourceRange) -> RenderKey {
+        RenderKey::with_target(
+            hash(1),
+            AnalysisHash([1; 32]),
+            PitchMarksHash([2; 32]),
+            &phrase_of(note(100, 200)),
+            range,
+            target,
+            48000,
+            "psola-1",
+        )
+    }
+
+    fn hash_of(key: &RenderKey) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        key.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    #[test]
+    fn with_target_equal_to_the_range_matches_new() {
+        let new = key_with(1, span(0, 300), "psola-1");
+        let same = with_target_key(span(0, 300), span(0, 300));
+        assert_eq!(same, new);
+        assert_eq!(hash_of(&same), hash_of(&new));
+        let mut cache = RenderCache::with_capacity(1000);
+        cache.insert(new, rendered(40, 1.0));
+        assert!(cache.get(&same).is_some());
+    }
+
+    #[test]
+    fn a_different_target_changes_the_key() {
+        let plain = with_target_key(span(10, 300), span(0, 300));
+        assert_eq!(plain, with_target_key(span(10, 300), span(0, 300)));
+        assert_ne!(plain, with_target_key(span(10, 300), span(1, 300)));
+        assert_ne!(plain, with_target_key(span(10, 300), span(0, 301)));
+        assert_ne!(plain, with_target_key(span(10, 300), span(10, 300)));
+        // 書き出す範囲だけが違っても別のキー
+        assert_ne!(plain, with_target_key(span(11, 300), span(0, 300)));
     }
 }

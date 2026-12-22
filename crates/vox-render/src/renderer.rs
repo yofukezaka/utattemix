@@ -67,47 +67,55 @@ impl VoiceRenderer for PsolaRenderer {
     }
 
     fn render(&self, input: &PhraseRenderInput<'_>) -> RenderedSegment {
-        let source = input.source;
-        debug_assert_eq!(
-            source.sample_rate(),
-            input.frames.sample_rate(),
-            "PsolaRenderer: 音源と解析のフレームの値のサンプルレートが違う"
-        );
-        debug_assert_eq!(
-            source.sample_rate(),
-            input.pitch_marks.sample_rate(),
-            "PsolaRenderer: 音源とピッチマークのサンプルレートが違う"
-        );
-        debug_assert!(
-            input.range.end.0 <= source.frames().0,
-            "PsolaRenderer: レンダリングの範囲が音源の外にある"
-        );
-        let channels = usize::from(source.channels()).max(1);
-        let interleaved = source.interleaved();
-        let total = frame_index(source.frames().0).min(interleaved.len() / channels);
-        let end = frame_index(input.range.end.0).min(total);
-        let start = frame_index(input.range.start.0).min(end);
-        let context = Context::new(
-            interleaved,
-            channels,
-            (start, end),
-            total,
-            input.frames.sample_rate(),
-        );
-        let mut samples = interleaved[start * channels..end * channels].to_vec();
-        let curve = pitch_shift_curve_in(input.phrase, input.frames, input.range);
-        for (first, after_last) in voiced_runs(input.frames.class()) {
-            context.render_run(input, &curve, first, after_last, &mut samples);
-        }
-        context.mute(input.phrase, &mut samples);
-        context.crossfade_margins(input.phrase, &mut samples);
-        RenderedSegment {
-            range: SourceRange {
-                start: SourceFrame(start as u64),
-                end: SourceFrame(end as u64),
-            },
-            samples,
-        }
+        render_psola(input, input.range)
+    }
+}
+
+/// `PsolaRenderer::render` の本体。 目標のピッチカーブを求める範囲 `target` と、書き出す範囲 `input.range` を分ける。
+/// のりしろを短く止めて書き出すときに、`target` に止める前の範囲を渡すと、音符の中のサンプルは
+/// 止める前の範囲で作った結果と同じになる。 のりしろのクロスフェードは `input.range` の端から最初の音符の始まり
+/// までの長さでかける。 `target` が `input.range` と同じなら、`PsolaRenderer::render` と同じ結果を返す。
+pub(crate) fn render_psola(input: &PhraseRenderInput<'_>, target: SourceRange) -> RenderedSegment {
+    let source = input.source;
+    debug_assert_eq!(
+        source.sample_rate(),
+        input.frames.sample_rate(),
+        "PsolaRenderer: 音源と解析のフレームの値のサンプルレートが違う"
+    );
+    debug_assert_eq!(
+        source.sample_rate(),
+        input.pitch_marks.sample_rate(),
+        "PsolaRenderer: 音源とピッチマークのサンプルレートが違う"
+    );
+    debug_assert!(
+        input.range.end.0 <= source.frames().0,
+        "PsolaRenderer: レンダリングの範囲が音源の外にある"
+    );
+    let channels = usize::from(source.channels()).max(1);
+    let interleaved = source.interleaved();
+    let total = frame_index(source.frames().0).min(interleaved.len() / channels);
+    let end = frame_index(input.range.end.0).min(total);
+    let start = frame_index(input.range.start.0).min(end);
+    let context = Context::new(
+        interleaved,
+        channels,
+        (start, end),
+        total,
+        input.frames.sample_rate(),
+    );
+    let mut samples = interleaved[start * channels..end * channels].to_vec();
+    let curve = pitch_shift_curve_in(input.phrase, input.frames, target);
+    for (first, after_last) in voiced_runs(input.frames.class()) {
+        context.render_run(input, &curve, first, after_last, &mut samples);
+    }
+    context.mute(input.phrase, &mut samples);
+    context.crossfade_margins(input.phrase, &mut samples);
+    RenderedSegment {
+        range: SourceRange {
+            start: SourceFrame(start as u64),
+            end: SourceFrame(end as u64),
+        },
+        samples,
     }
 }
 
@@ -243,7 +251,7 @@ impl Context<'_> {
 
 /// 無音化した音符の範囲 `(始まり, 終わり)` (音源のフレーム)。 前の `src.end` が次の `src.start` に等しい
 /// 無音化した音符の列は、1 つの範囲にまとめる。
-fn muted_ranges(phrase: &Phrase) -> Vec<(usize, usize)> {
+pub(crate) fn muted_ranges(phrase: &Phrase) -> Vec<(usize, usize)> {
     let mut ranges: Vec<(usize, usize)> = Vec::new();
     let mut previous_end: Option<u64> = None;
     for note in phrase.notes() {
@@ -264,7 +272,7 @@ fn muted_ranges(phrase: &Phrase) -> Vec<(usize, usize)> {
 }
 
 /// 連続した `Voiced` のフレームの区間を `(最初のフレーム, 最後のフレームの次)` で返す。
-fn voiced_runs(class: &[FrameClass]) -> Vec<(usize, usize)> {
+pub(crate) fn voiced_runs(class: &[FrameClass]) -> Vec<(usize, usize)> {
     let mut runs = Vec::new();
     let mut index = 0;
     while index < class.len() {
@@ -283,7 +291,7 @@ fn voiced_runs(class: &[FrameClass]) -> Vec<(usize, usize)> {
 
 /// 時刻 `time` (音源のフレーム) の変化量 (セント)。 解析のフレーム `first..=last` だけを使って、
 /// フレームの時刻 `i × hop` の間を線形に補間する。 区間の外は端のフレームの値で延長する。
-fn shift_at(curve: &[f64], first: usize, last: usize, hop: usize, time: usize) -> f64 {
+pub(crate) fn shift_at(curve: &[f64], first: usize, last: usize, hop: usize, time: usize) -> f64 {
     let (Some(&head), Some(&tail)) = (curve.get(first), curve.get(last)) else {
         return 0.0;
     };
@@ -301,7 +309,7 @@ fn shift_at(curve: &[f64], first: usize, last: usize, hop: usize, time: usize) -
 }
 
 /// `original` から `processed` への線形のつなぎ。 重みが 0 なら `original`、1 なら `processed` そのもの。
-fn blend(original: f32, processed: f32, weight: f64) -> f32 {
+pub(crate) fn blend(original: f32, processed: f32, weight: f64) -> f32 {
     if weight <= 0.0 {
         original
     } else if weight >= 1.0 {
@@ -313,18 +321,18 @@ fn blend(original: f32, processed: f32, weight: f64) -> f32 {
 }
 
 /// `milliseconds` ミリ秒のフレーム数 (切り捨て)。
-fn frames_in_ms(sample_rate: u32, milliseconds: u64) -> usize {
+pub(crate) fn frames_in_ms(sample_rate: u32, milliseconds: u64) -> usize {
     frame_index(u64::from(sample_rate) * milliseconds / 1000)
 }
 
-fn frame_index(value: u64) -> usize {
+pub(crate) fn frame_index(value: u64) -> usize {
     usize::try_from(value).unwrap_or(usize::MAX)
 }
 
 /// 有声の区間の端のつなぎで、PSOLA の出力に掛ける重み。 区間の長さ `len`、区間の中の位置 `position`、
 /// つなぎの長さ `ramp` から、端で 0 (元のサンプル)、端から `ramp` 以上内側で 1 の線形の値を返す。
 /// つなぎが 0 なら 0 (元のサンプル)。
-fn run_blend_weight(position: usize, len: usize, ramp: usize) -> f64 {
+pub(crate) fn run_blend_weight(position: usize, len: usize, ramp: usize) -> f64 {
     if ramp == 0 || position >= len {
         return 0.0;
     }
@@ -337,7 +345,7 @@ fn run_blend_weight(position: usize, len: usize, ramp: usize) -> f64 {
 /// 端からの距離 `edge` (端のサンプルが 0) のサンプルは `1 − (edge + 1) / ramp`。 端のサンプルが
 /// `1 − 1/ramp`、端から `ramp − 1` 離れたサンプルが 0 になるので、範囲が 10 ms 以下でも真ん中が 0 になる。
 /// つなぎが 0 (範囲が 1 サンプル以下) なら 0。
-fn mute_coefficient(position: usize, len: usize, ramp_max: usize) -> f64 {
+pub(crate) fn mute_coefficient(position: usize, len: usize, ramp_max: usize) -> f64 {
     let ramp = ramp_max.min(len / 2);
     if ramp == 0 || position >= len {
         return 0.0;
@@ -348,7 +356,7 @@ fn mute_coefficient(position: usize, len: usize, ramp_max: usize) -> f64 {
 
 /// のりしろのクロスフェードで、レンダリング結果に掛ける重み。 範囲の端からの距離 `distance` (端のサンプルが 0)、
 /// のりしろの長さ `margin` から、線形の値を返す。 のりしろが 0 なら 1。
-fn margin_weight(distance: u64, margin: u64) -> f64 {
+pub(crate) fn margin_weight(distance: u64, margin: u64) -> f64 {
     if margin == 0 {
         return 1.0;
     }
@@ -588,5 +596,244 @@ mod tests {
         assert!(close(margin_weight(480, 960), 0.5));
         assert!(close(margin_weight(959, 960), 959.0 / 960.0));
         assert!(close(margin_weight(0, 0), 1.0));
+    }
+    use vox_model::{AnalysisHash, Cents, FrameCount, SourceHash};
+    use vox_testkit::{formant_voice, silence};
+
+    const RATE: u32 = 48_000;
+    const HOP: usize = 240;
+    /// 母音の音高 (220 Hz)。
+    const PITCH: f64 = 5_700.0;
+    /// 母音は 9600 から 52800 まで (フレーム 40 から 220)。 その前後は無音。
+    const TOTAL: usize = 64_320;
+
+    struct VecSource(Vec<f32>);
+
+    // SAFETY: `&self` からは `Vec` を変えられず、`interleaved` は毎回同じ `Vec` の中身を返す。
+    // チャンネル数 1 で、`frames()` は `Vec` の長さなので、長さは `frames() × channels()` になる。
+    unsafe impl SourceSamples for VecSource {
+        fn interleaved(&self) -> &[f32] {
+            &self.0
+        }
+        fn channels(&self) -> u16 {
+            1
+        }
+        fn sample_rate(&self) -> u32 {
+            RATE
+        }
+        fn frames(&self) -> FrameCount {
+            FrameCount(self.0.len() as u64)
+        }
+    }
+
+    struct Fixture {
+        source: VecSource,
+        frames: AnalysisFrames,
+        marks: PitchMarks,
+    }
+
+    fn fixture() -> Fixture {
+        let vowel = formant_voice(RATE, 43_200, |_| PITCH, |_| 1.0);
+        let mut samples = silence(9_600);
+        samples.extend(&vowel.samples);
+        samples.extend(silence(TOTAL - 52_800));
+        assert_eq!(samples.len(), TOTAL);
+        let class: Vec<FrameClass> = (0..TOTAL / HOP)
+            .map(|frame| {
+                if (40..220).contains(&frame) {
+                    FrameClass::Voiced
+                } else {
+                    FrameClass::Silence
+                }
+            })
+            .collect();
+        let voiced = |class: &FrameClass| *class == FrameClass::Voiced;
+        let f0 = class
+            .iter()
+            .map(|class| voiced(class).then_some(Cents(PITCH)))
+            .collect();
+        let drift = class
+            .iter()
+            .map(|class| voiced(class).then_some(Cents(0.0)))
+            .collect();
+        let len = class.len();
+        let frames = AnalysisFrames::new(
+            RATE,
+            HOP as u32,
+            1,
+            f0,
+            drift,
+            vec![0.5; len],
+            vec![-20.0; len],
+            class,
+        )
+        .expect("解析のフレームの値");
+        let marks = PitchMarks::new(
+            SourceHash([1; 32]),
+            AnalysisHash([2; 32]),
+            RATE,
+            1,
+            vowel
+                .cycle_starts
+                .iter()
+                .map(|start| SourceFrame((start + 9_600) as u64))
+                .collect(),
+        )
+        .expect("狭義に増えるマーク");
+        Fixture {
+            source: VecSource(samples),
+            frames,
+            marks,
+        }
+    }
+
+    /// 200 セント上げた音符 1 つのフレーズ。
+    fn raised_phrase(start: u64, end: u64) -> Phrase {
+        let mut note = test_note(start, end);
+        note.center.base = Cents(PITCH);
+        note.center.manual = Some(Cents(PITCH + 200.0));
+        Phrase::new(vec![note]).expect("1 音符")
+    }
+
+    /// 音符 [10560, 52800) に、10800 から 14400 まで +200 セントの区間を描いたフレーズ。
+    /// 描いた区間の端のつなぎは、レンダリングの範囲の内側のフレームだけに入るので、範囲の始まりが
+    /// 10560 か 9600 かで目標のカーブが変わる。
+    fn drawn_phrase() -> Phrase {
+        use vox_model::{CurveOverride, CurveSpan};
+        let mut note = test_note(10_560, 52_800);
+        note.center.base = Cents(PITCH);
+        let span = CurveSpan::new(vec![
+            (SourceFrame(10_800), Cents(200.0)),
+            (SourceFrame(14_400), Cents(200.0)),
+        ])
+        .expect("2 点以上で増加する区間");
+        note.curve_override =
+            Some(CurveOverride::new(vec![span], range_of(10_560, 52_800)).expect("音符の中"));
+        Phrase::new(vec![note]).expect("1 音符")
+    }
+
+    fn range_of(start: u64, end: u64) -> SourceRange {
+        SourceRange {
+            start: SourceFrame(start),
+            end: SourceFrame(end),
+        }
+    }
+
+    fn render_with<'a>(
+        fixture: &'a Fixture,
+        phrase: &'a Phrase,
+        range: SourceRange,
+    ) -> PhraseRenderInput<'a> {
+        PhraseRenderInput {
+            source: &fixture.source,
+            phrase,
+            range,
+            frames: &fixture.frames,
+            pitch_marks: &fixture.marks,
+        }
+    }
+
+    fn bits(samples: &[f32]) -> Vec<u32> {
+        samples.iter().map(|sample| sample.to_bits()).collect()
+    }
+
+    #[test]
+    fn render_psola_with_the_same_target_matches_render() {
+        let fixture = fixture();
+        let phrase = raised_phrase(10_560, 52_800);
+        let range = range_of(9_600, 62_400);
+        let input = render_with(&fixture, &phrase, range);
+        let direct = render_psola(&input, range);
+        let through_trait = PsolaRenderer.render(&input);
+        assert_eq!(direct.range, range);
+        assert_eq!(direct.samples.len(), 52_800);
+        assert!(
+            bits(&direct.samples) == bits(&through_trait.samples),
+            "render_psola(input, input.range) と render がビット単位で同じ"
+        );
+        assert_eq!(direct.range, through_trait.range);
+    }
+
+    #[test]
+    fn render_psola_writes_only_the_range_and_keeps_the_target_curve() {
+        let fixture = fixture();
+        let phrase = drawn_phrase();
+        let target = range_of(9_600, 62_400);
+        // 前ののりしろを 960 から 0 に止めた書き出す範囲
+        let narrow = range_of(10_560, 62_400);
+        let full = render_psola(&render_with(&fixture, &phrase, target), target);
+        let stopped = render_psola(&render_with(&fixture, &phrase, narrow), target);
+        assert_eq!(stopped.range, narrow);
+        assert_eq!(stopped.samples.len(), 51_840);
+        assert!(
+            bits(&stopped.samples[..52_800 - 10_560])
+                == bits(&full.samples[10_560 - 9_600..52_800 - 9_600]),
+            "音符の範囲のサンプルは目標の範囲で作った結果と同じ"
+        );
+        // 目標を書き出す範囲と同じにすると、目標のカーブが変わって音符の中のサンプルも変わる
+        let own = render_psola(&render_with(&fixture, &phrase, narrow), narrow);
+        assert!(
+            bits(&own.samples[..52_800 - 10_560]) != bits(&stopped.samples[..52_800 - 10_560]),
+            "目標の範囲がカーブに効いている"
+        );
+    }
+
+    #[test]
+    fn a_stopped_margin_fades_over_the_shortened_margin() {
+        let fixture = fixture();
+        let phrase = drawn_phrase();
+        let target = range_of(9_600, 62_400);
+        let original = fixture.source.interleaved();
+        // 前ののりしろを 480 に止めた結果 (A)、960 の結果 (B)、0 の結果 (C)。 目標は同じ
+        let a = render_psola(
+            &render_with(&fixture, &phrase, range_of(10_080, 62_400)),
+            target,
+        );
+        let b = render_psola(&render_with(&fixture, &phrase, target), target);
+        let c = render_psola(
+            &render_with(&fixture, &phrase, range_of(10_560, 62_400)),
+            target,
+        );
+        assert_eq!(a.samples[0].to_bits(), original[10_080].to_bits());
+        assert_eq!(a.samples[480].to_bits(), c.samples[0].to_bits());
+        // B の重みは (位置 - 9600) / 960。 そこからレンダリング結果を戻し、A の重み (位置 - 10080) / 480 で作り直す
+        let mut changed = 0;
+        for position in [10_200_usize, 10_320, 10_440, 10_559] {
+            let before = f64::from(original[position]);
+            let blended_960 = f64::from(b.samples[position - 9_600]);
+            let rendered = before + (blended_960 - before) / ((position - 9_600) as f64 / 960.0);
+            let expected = before + (rendered - before) * ((position - 10_080) as f64 / 480.0);
+            let actual = f64::from(a.samples[position - 10_080]);
+            assert!(
+                (actual - expected).abs() < 1e-5,
+                "{position}: {actual} {expected}"
+            );
+            if (rendered - before).abs() > 1e-3 {
+                changed += 1;
+            }
+        }
+        assert!(changed >= 3, "レンダリング結果が元と違う位置で確かめている");
+    }
+
+    /// FNV-1a (64 ビット) で、サンプルのビット列をまとめた値にする。
+    fn checksum(samples: &[f32]) -> u64 {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for sample in samples {
+            for byte in sample.to_bits().to_le_bytes() {
+                hash ^= u64::from(byte);
+                hash = hash.wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        hash
+    }
+
+    #[test]
+    fn the_render_output_matches_the_checksum_recorded_before_the_split() {
+        let fixture = fixture();
+        let phrase = raised_phrase(10_560, 52_800);
+        let range = range_of(9_600, 62_400);
+        let rendered = PsolaRenderer.render(&render_with(&fixture, &phrase, range));
+        // 分け直す前の `PsolaRenderer::render` の出力から求めた値
+        assert_eq!(checksum(&rendered.samples), 730_439_500_922_775_143);
     }
 }
