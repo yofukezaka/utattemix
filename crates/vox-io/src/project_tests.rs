@@ -3141,6 +3141,10 @@ fn p7_removing_any_required_key_of_history_bin_drops_the_history() {
         ("", "current"),
         ("/versions/0", "next_track_id"),
         ("/versions/0", "tracks"),
+        ("/versions/0", "key"),
+        ("/versions/0", "tempo"),
+        ("/versions/0", "analyzed_karaoke"),
+        ("/versions/0", "auto_pitch"),
     ];
     for key in TRACK_KEYS {
         cases.push(("/tracks/<referenced>", key));
@@ -8486,7 +8490,7 @@ fn the_writer_refuses_an_auto_value_the_reader_would_reject() {
     }
 }
 
-// ---- f080: 補正の保留の印 (`pitch_correction_held`)、保存形式の版 8 ----
+// ---- f080: 補正の保留の印 (`pitch_correction_held`) ----
 // 期待値は feature doc (f080) の `### 保存と互換` と P1・P2。
 
 /// 保存形式の版 8 (アプリの今の版) で `write_project` を呼ぶ。
@@ -8620,7 +8624,7 @@ fn p1_the_hold_mark_round_trips_in_project_json_and_history_bin() {
     let data = project_with(with_marks.clone());
     let (_tmp, dir) = save_v8_to_new_dir("p1", &data, &history);
 
-    // 保存したファイルの版が 6
+    // 保存したファイルの版が 8
     assert_eq!(read_json(&dir, "project.json")["schema_version"], json!(8));
     assert_eq!(
         history_header(&dir),
@@ -10038,6 +10042,9 @@ fn m13_broken_tempo_key_and_record_values_cannot_be_opened() {
         ),
         set_case("bpm 0", bpm, json!(0.0), false),
         set_case("bpm -1", bpm, json!(-1.0), false),
+        // 手で入力できる範囲 (20〜400) は、保存された値に当てはめない
+        set_case("bpm 19.5", bpm, json!(19.5), true),
+        set_case("bpm 400.5", bpm, json!(400.5), true),
         set_case("拍子 7/8", signature, json!("7/8"), false),
         set_case("拍子 2/4", signature, json!("2/4"), true),
         set_case(
@@ -10192,15 +10199,6 @@ fn m13_broken_tempo_key_and_record_values_cannot_be_opened() {
     ];
     check_m13(&rich_document_without_karaoke(), &cases);
     // 2 つ目のカラオケを起点にはできない
-    let second_karaoke = {
-        let doc = rich_document();
-        let mut tracks = doc.tracks().to_vec();
-        tracks.push(Arc::new(Track {
-            role: TrackRole::Karaoke,
-            ..track(5, 0xaa, "k2", 0.0)
-        }));
-        Document::from_parts(tracks, TrackId(6)).with_tempo(doc.tempo().clone())
-    };
     let cases = [
         set_case(
             "起点が 1 つ目のカラオケ",
@@ -10215,11 +10213,99 @@ fn m13_broken_tempo_key_and_record_values_cannot_be_opened() {
             false,
         ),
     ];
-    check_m13(&second_karaoke, &cases);
+    check_m13(&document_with_second_karaoke(), &cases);
+}
+
+/// `rich_document` に、2 つ目のカラオケ (識別子 5) を加えたドキュメント。 起点は 1 つ目のカラオケ。
+fn document_with_second_karaoke() -> Document {
+    let doc = rich_document();
+    let mut tracks = doc.tracks().to_vec();
+    tracks.push(Arc::new(Track {
+        role: TrackRole::Karaoke,
+        ..track(5, 0xaa, "k2", 0.0)
+    }));
+    Document::from_parts(tracks, TrackId(6)).with_tempo(doc.tempo().clone())
 }
 
 fn entry_key() -> Value {
     json!({ "tonic": 0, "mode": "major" })
+}
+
+#[test]
+fn the_writer_refuses_a_tempo_origin_the_reader_would_reject() {
+    let with_origin = |document: Document, origin: TempoOrigin| {
+        let tempo = SongTempo {
+            origin,
+            ..document.tempo().clone()
+        };
+        document.with_tempo(tempo)
+    };
+    let cases: [(&str, Document, bool); 6] = [
+        ("起点が使うカラオケ (対照)", rich_document(), true),
+        (
+            "カラオケがなくて固定の秒 (対照)",
+            rich_document_without_karaoke(),
+            true,
+        ),
+        (
+            "カラオケがあるのに固定の秒",
+            with_origin(rich_document(), TempoOrigin::Fixed(Seconds(0.0))),
+            false,
+        ),
+        (
+            "カラオケがないのにトラック",
+            with_origin(
+                rich_document_without_karaoke(),
+                TempoOrigin::Track(TrackId(2)),
+            ),
+            false,
+        ),
+        (
+            "起点が 1 つ目のカラオケ (対照)",
+            document_with_second_karaoke(),
+            true,
+        ),
+        (
+            "起点が 2 つ目のカラオケ",
+            with_origin(
+                document_with_second_karaoke(),
+                TempoOrigin::Track(TrackId(5)),
+            ),
+            false,
+        ),
+    ];
+    for (label, document, writable) in cases {
+        // project.json
+        assert_eq!(
+            crate::project_format::encode_project(&project_with(document.clone()), 8).is_some(),
+            writable,
+            "encode_project: {label}"
+        );
+        // history.bin
+        let history = HistoryData {
+            versions: vec![document.clone()],
+            current: 0,
+        };
+        assert_eq!(
+            crate::project_format::encode_history(&history, 8).is_some(),
+            writable,
+            "encode_history: {label}"
+        );
+        // 保存の全体: 書けないなら保存が失敗し、何も作らない
+        let tmp = TempDir::new("origin-refusal");
+        let dir = tmp.path().join("song.voxproj");
+        let result = write_project_v8(&dir, &project_with(document), &history, &RealFileOps);
+        if writable {
+            assert_eq!(result, Ok(()), "write_project: {label}");
+        } else {
+            assert_eq!(
+                result,
+                Err(SaveError::WriteFailed),
+                "write_project: {label}"
+            );
+            assert!(!dir.exists(), "write_project (何も作らない): {label}");
+        }
+    }
 }
 
 #[test]

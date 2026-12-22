@@ -588,6 +588,26 @@ fn m6_set_bar_start_changes_only_the_section_at_the_position() {
 }
 
 #[test]
+fn m6_set_bar_start_keeps_the_value_that_differs_only_by_the_rounding_of_the_origin() {
+    let reg = registry("m6-bar-rounding");
+    // 起点は 0.25 秒。 0.35 - 0.25 は 0.09999999999999998 になる
+    let layer = [section(None, 120.0, 0.1, false)];
+    let doc = with_layers(&tracks(12000), None, Some(&layer));
+    refused(&bar_start(0.35), &doc, &reg);
+    let moved = manual_of(&applied(&bar_start(0.351), &doc, &reg));
+    assert!(
+        (moved[0].bar_start.0 - 0.101).abs() < 1e-12,
+        "{:?}",
+        moved[0].bar_start
+    );
+
+    // 判定値だけのときは、手の値への写しで版ができる。 小節の頭は判定値のまま
+    let detected = with_layers(&tracks(12000), Some(&layer), None);
+    let copied = applied(&bar_start(0.35), &detected, &reg);
+    assert_eq!(manual_of(&copied), layer);
+}
+
+#[test]
 fn m6_remove_tempo_section_extends_the_previous_one() {
     let reg = registry("m6-remove");
     let doc = two_section_doc();

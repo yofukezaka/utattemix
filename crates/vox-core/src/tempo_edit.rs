@@ -14,7 +14,7 @@ pub const TEMPO_BPM_MIN: f64 = 20.0;
 /// 手で入力できる BPM の上限。
 pub const TEMPO_BPM_MAX: f64 = 400.0;
 
-/// 区切りの始まりと操作の時刻を同じとみなす幅 (秒)。 起点の秒を引くときの丸めを吸収する。
+/// 区切りの始まりや小節の頭と、操作の時刻を同じとみなす幅 (秒)。 起点の秒を引くときの丸めを吸収する。
 const SAME_TIME_SECONDS: f64 = 1e-6;
 
 /// 起点の出力時刻の秒。 起点のトラックかソースがなければ `None`。
@@ -161,7 +161,11 @@ pub(crate) fn set_bar_start(
     at: Seconds,
 ) -> Option<Document> {
     let mut position = locate_beat(doc, registry, at)?;
-    position.sections[position.index].bar_start = Seconds(position.time);
+    let section = &mut position.sections[position.index];
+    // 起点の秒を引く丸めだけが違う時刻は、今の値を保つ
+    if (position.time - section.bar_start.0).abs() > SAME_TIME_SECONDS {
+        section.bar_start = Seconds(position.time);
+    }
     with_manual_sections(doc, position.sections)
 }
 

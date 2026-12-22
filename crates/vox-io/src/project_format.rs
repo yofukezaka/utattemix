@@ -329,7 +329,7 @@ struct ProjectJson {
     view: ViewJson,
     /// ピッチマークのファイルのハッシュ (64 桁の小文字の 16 進)。 欠けたキーは不正 (`default` を付けない)。
     pitch_marks: Vec<String>,
-    /// お手本の対応づけ (版 8)。 今は配列であることだけを確かめ、`ProjectData` には持たず、空で書く。
+    /// 歌い出しを試した結果 (版 8。 f135 が使う。 今は空の列)。 配列であることだけを確かめ、`ProjectData` には持たず、空で書く。
     vocal_alignments: Vec<Value>,
 }
 
@@ -535,8 +535,22 @@ fn auto_pitch_json(record: &AutoPitchRecord) -> Option<AutoPitchJson> {
     })
 }
 
-/// 64 bit 符号付き整数に収まらない識別子は書けない (`None`)。
+/// テンポの起点が版の使うカラオケ (カラオケがなければ固定の秒) か。 違うものは、読む側 (`build_document`) が不正とし、
+/// 書く側 (`settings_json`) は書かない。
+fn origin_matches_used_karaoke(document: &Document) -> bool {
+    match (document.tempo().origin, document.used_karaoke()) {
+        (TempoOrigin::Track(track), Some(karaoke)) => track == karaoke.id,
+        (TempoOrigin::Fixed(_), None) => true,
+        _ => false,
+    }
+}
+
+/// 64 bit 符号付き整数に収まらない識別子と、使うカラオケと違う起点は書けない (`None`)。
 fn settings_json(document: &Document) -> Option<SettingsJson> {
+    // 読む側が不正とするものは書かない。 書けなければ `None` を返し、保存を失敗にする
+    if !origin_matches_used_karaoke(document) {
+        return None;
+    }
     let song_key = document.song_key();
     let tempo = document.tempo();
     let origin = match tempo.origin {
@@ -1051,12 +1065,7 @@ fn build_document(
         .with_tempo(tempo)
         .with_analyzed_karaoke(analyzed_karaoke)
         .with_auto_pitch(auto_pitch);
-    let origin_matches = match (document.tempo().origin, document.used_karaoke()) {
-        (TempoOrigin::Track(track), Some(karaoke)) => track == karaoke.id,
-        (TempoOrigin::Fixed(_), None) => true,
-        _ => false,
-    };
-    origin_matches.then_some(document)
+    origin_matches_used_karaoke(&document).then_some(document)
 }
 
 /// 音符 1 つを読む。 識別子が 1 未満、`src_start` が `src_end` 以上、タイミングの `len` が 1 未満なら `None`。
