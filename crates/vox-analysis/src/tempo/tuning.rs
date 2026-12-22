@@ -84,7 +84,10 @@ pub(crate) const HARMONIC_TOLERANCE: f64 = 0.01;
 pub(crate) const DRIFT_MIN_SECONDS: f64 = 0.1;
 /// 境目の候補を動かす間隔 (秒)。
 pub(crate) const BOUNDARY_STEP_SECONDS: f64 = 1.0;
-/// 境目の前後のそれぞれに要る窓の数。
+/// 境目の候補の、差の絶対値の和の差がこれ以下なら同じとする (足し算の丸めの差で、同じ和が分かれない
+/// ようにする)。
+pub(crate) const BOUNDARY_TIE_TOLERANCE: f64 = 1e-9;
+/// 境目の前後のそれぞれに要る判定できた窓の数。
 pub(crate) const BOUNDARY_MIN_WINDOWS: usize = 3;
 /// 区切りの始まりを、境目の前後この秒までの小節の頭から選ぶ。
 pub(crate) const BOUNDARY_SEARCH_SECONDS: f64 = 15.0;

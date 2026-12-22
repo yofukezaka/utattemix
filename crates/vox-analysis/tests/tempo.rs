@@ -828,6 +828,26 @@ fn a_change_is_split_when_some_windows_cannot_be_judged() {
 }
 
 #[test]
+fn a_change_after_windows_that_cannot_be_judged_is_placed_near_the_change() {
+    // 変わる前の 50〜80 秒はとても小さい音で、その中の 20 秒の窓は判定できない
+    let mut pcm = accompaniment(&changing(160.0, 120.0, &[(80.0, 150.0)])).pcm;
+    for x in &mut pcm[50 * 12_000..80 * 12_000] {
+        *x *= 0.02;
+    }
+    let found = sections(&pcm);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert_bpm(&found[0], 120.0, 0.005);
+    assert_bpm(&found[1], 150.0, 0.005);
+    // 後ろの 1 小節は 1.6 秒
+    let start = found[1].start.map(|start| start.0);
+    assert!(
+        start.is_some_and(|start| (start - 80.0).abs() <= 1.6 + 1e-6),
+        "始まり {start:?} (正解 80)"
+    );
+    assert_eq!(found[1].start, Some(found[1].bar_start));
+}
+
+#[test]
 fn a_swaying_beat_with_noise_and_dropouts_is_not_split() {
     let mut spec = AccompanimentSpec::new(12_000, 180.0, 120.0);
     spec.sway = Some((0.04, 40.0));

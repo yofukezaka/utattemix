@@ -14,10 +14,10 @@ use vox_model::{Seconds, TempoSection};
 use super::downbeat::find_bar_start;
 use super::periodicity::{BeatFit, fit_beat};
 use super::tuning::{
-    BOUNDARY_MIN_WINDOWS, BOUNDARY_SEARCH_SECONDS, BOUNDARY_STEP_SECONDS, BPM_DIFFERENCE_TOLERANCE,
-    DRIFT_MIN_SECONDS, HARMONIC_RATIOS, HARMONIC_TOLERANCE, SECTION_LENGTH_TOLERANCE,
-    SECTION_MIN_BPM_DIFFERENCE, SECTION_MIN_SECONDS, SECTION_STEP_FRAMES, SECTION_WINDOW_FRAMES,
-    SPLIT_GAIN_MIN,
+    BOUNDARY_MIN_WINDOWS, BOUNDARY_SEARCH_SECONDS, BOUNDARY_STEP_SECONDS, BOUNDARY_TIE_TOLERANCE,
+    BPM_DIFFERENCE_TOLERANCE, DRIFT_MIN_SECONDS, HARMONIC_RATIOS, HARMONIC_TOLERANCE,
+    SECTION_LENGTH_TOLERANCE, SECTION_MIN_BPM_DIFFERENCE, SECTION_MIN_SECONDS, SECTION_STEP_FRAMES,
+    SECTION_WINDOW_FRAMES, SPLIT_GAIN_MIN,
 };
 use crate::OnsetEnvelope;
 
@@ -93,7 +93,7 @@ fn divide(envelope: &OnsetEnvelope, pcm_12k: &[f32], span: Span, out: &mut Vec<S
 /// `span` の中の 1 か所の区切り。 区切らないなら `None`。
 fn split(envelope: &OnsetEnvelope, pcm_12k: &[f32], span: &Span) -> Option<(Span, Span)> {
     let windows = local_ratios(envelope, span);
-    let ratios: Vec<f64> = windows.iter().map(|&(_, ratio)| ratio).collect();
+    let ratios: Vec<Option<f64>> = windows.iter().map(|&(_, ratio)| ratio).collect();
     if !keeps_drifting(&ratios) {
         return None;
     }
@@ -116,8 +116,8 @@ fn split(envelope: &OnsetEnvelope, pcm_12k: &[f32], span: &Span) -> Option<(Span
     .then_some((front, back))
 }
 
-/// 窓ごとの (中央の時刻, `span` の速さに対する比)。 2 倍などの比は割り、判定できない窓は 1 とする。
-fn local_ratios(envelope: &OnsetEnvelope, span: &Span) -> Vec<(f64, f64)> {
+/// 窓ごとの (中央の時刻, `span` の速さに対する比)。 2 倍などの比は割る。 判定できない窓の比は `None`。
+fn local_ratios(envelope: &OnsetEnvelope, span: &Span) -> Vec<(f64, Option<f64>)> {
     let starts: Vec<usize> = span
         .frames
         .clone()
@@ -129,7 +129,7 @@ fn local_ratios(envelope: &OnsetEnvelope, span: &Span) -> Vec<(f64, f64)> {
         .into_par_iter()
         .map(|start| {
             let ratio = fit_beat(envelope, start..start + SECTION_WINDOW_FRAMES)
-                .map_or(1.0, |fit| fold_ratio(fit.frequency / span.fit.frequency));
+                .map(|fit| fold_ratio(fit.frequency / span.fit.frequency));
             let center = envelope.time_of(start + SECTION_WINDOW_FRAMES / 2).0;
             (center, ratio)
         })
@@ -148,12 +148,12 @@ fn fold_ratio(ratio: f64) -> f64 {
     ratio / harmonic_of(ratio).unwrap_or(1.0)
 }
 
-/// 窓の間隔ごとの拍の位置のずれ (秒) を積み上げた列の、最大と最小の差。
-fn drift_seconds(ratios: &[f64]) -> f64 {
+/// 窓の間隔ごとの拍の位置のずれ (秒) を積み上げた列の、最大と最小の差。 判定できない窓はずれを足さない。
+fn drift_seconds(ratios: &[Option<f64>]) -> f64 {
     let step = SECTION_STEP_FRAMES as f64 * OnsetEnvelope::FRAME_SECONDS;
     let (mut lag, mut low, mut high) = (0.0_f64, 0.0_f64, 0.0_f64);
     for ratio in ratios {
-        lag += (ratio - 1.0) * step;
+        lag += ratio.map_or(0.0, |ratio| ratio - 1.0) * step;
         low = low.min(lag);
         high = high.max(lag);
     }
@@ -161,13 +161,18 @@ fn drift_seconds(ratios: &[f64]) -> f64 {
 }
 
 /// 速さがずれ続けていて、境目を探すか。
-fn keeps_drifting(ratios: &[f64]) -> bool {
+fn keeps_drifting(ratios: &[Option<f64>]) -> bool {
     drift_seconds(ratios) > DRIFT_MIN_SECONDS
 }
 
 /// `from` から 1 秒おきの時刻のうち、前後の窓の比をそれぞれの中央値で代表させたときの、差の絶対値の和が
-/// 最小のもの (同じなら早いほう)。 前後のどちらかの窓が足りない時刻は除く。 `windows` は時刻の順。
-fn pick_boundary(windows: &[(f64, f64)], from: f64, to: f64) -> Option<f64> {
+/// 最小のもの。 同じ和が続くときは、その範囲の中央。 判定できない窓は数えず、前後のどちらかの判定できた窓が
+/// 足りない時刻は除く。 `windows` は時刻の順。
+fn pick_boundary(windows: &[(f64, Option<f64>)], from: f64, to: f64) -> Option<f64> {
+    let judged: Vec<(f64, f64)> = windows
+        .iter()
+        .filter_map(|&(center, ratio)| Some((center, ratio?)))
+        .collect();
     let spread = |side: &[(f64, f64)]| {
         let mut ratios: Vec<f64> = side.iter().map(|&(_, ratio)| ratio).collect();
         ratios.sort_by(f64::total_cmp);
@@ -177,17 +182,29 @@ fn pick_boundary(windows: &[(f64, f64)], from: f64, to: f64) -> Option<f64> {
             .map(|ratio| (ratio - median).abs())
             .sum::<f64>()
     };
-    (1..)
+    // (時刻, 差の絶対値の和)
+    let candidates: Vec<(f64, f64)> = (1..)
         .map(|k| from + f64::from(k) * BOUNDARY_STEP_SECONDS)
         .take_while(|&time| time < to)
         .filter_map(|time| {
             let (front, back) =
-                windows.split_at(windows.partition_point(|&(center, _)| center < time));
+                judged.split_at(judged.partition_point(|&(center, _)| center < time));
             (front.len() >= BOUNDARY_MIN_WINDOWS && back.len() >= BOUNDARY_MIN_WINDOWS)
                 .then(|| (time, spread(front) + spread(back)))
         })
-        .reduce(|best, item| if item.1 < best.1 { item } else { best })
-        .map(|(time, _)| time)
+        .collect();
+    let lowest = candidates
+        .iter()
+        .map(|&(_, sum)| sum)
+        .min_by(f64::total_cmp)?;
+    let is_lowest = |candidate: &&(f64, f64)| candidate.1 <= lowest + BOUNDARY_TIE_TOLERANCE;
+    let mut run = candidates
+        .iter()
+        .skip_while(|candidate| !is_lowest(candidate))
+        .take_while(is_lowest);
+    let first = run.next()?.0;
+    let last = run.last().map_or(first, |candidate| candidate.0);
+    Some((first + last) / 2.0)
 }
 
 /// `time` 以降で最初のフレームの番号。
@@ -300,15 +317,34 @@ mod tests {
     #[test]
     fn the_drift_is_the_width_of_the_accumulated_lag() {
         // 2.5 秒ごとに (比 − 1) を足す: 0, 0, 0.05, 0.1, 0.05
-        let found = drift_seconds(&[1.0, 1.02, 1.02, 0.98]);
+        let found = drift_seconds(&[1.0, 1.02, 1.02, 0.98].map(Some));
         assert!((found - 0.1).abs() < 1e-9, "{found}");
         // 負の側だけでも幅になる: 0, -0.05, -0.1
-        let found = drift_seconds(&[0.98, 0.98]);
+        let found = drift_seconds(&[0.98, 0.98].map(Some));
+        assert!((found - 0.1).abs() < 1e-9, "{found}");
+        // 判定できない窓は、ずれを足さない
+        let found = drift_seconds(&[Some(1.02), None, Some(1.02)]);
         assert!((found - 0.1).abs() < 1e-9, "{found}");
     }
 
     /// 中心が 10 秒から 2.5 秒おきの窓。
-    fn windows(ratios: &[f64]) -> Vec<(f64, f64)> {
+    fn windows(ratios: &[f64]) -> Vec<(f64, Option<f64>)> {
+        ratios
+            .iter()
+            .enumerate()
+            .map(|(i, &ratio)| (10.0 + 2.5 * i as f64, Some(ratio)))
+            .collect()
+    }
+
+    #[test]
+    fn the_boundary_separates_the_two_speeds() {
+        // 中心が 17.5 秒の窓までが前になる境目は 18、19、20 秒。 和が同じなので、中央の 19 秒
+        let found = windows(&[1.0, 1.0, 1.0, 1.0, 1.05, 1.05, 1.05, 1.05]);
+        assert_eq!(pick_boundary(&found, 0.0, 40.0), Some(19.0));
+    }
+
+    /// `None` は判定できない窓。
+    fn windows_with_gaps(ratios: &[Option<f64>]) -> Vec<(f64, Option<f64>)> {
         ratios
             .iter()
             .enumerate()
@@ -317,17 +353,36 @@ mod tests {
     }
 
     #[test]
-    fn the_boundary_separates_the_two_speeds() {
-        // 中心が 17.5 秒の窓までが前。 境目は 18 秒から
-        let found = windows(&[1.0, 1.0, 1.0, 1.0, 1.05, 1.05, 1.05, 1.05]);
+    fn the_windows_that_cannot_be_judged_are_not_counted_for_the_boundary() {
+        // 中心 20〜27.5 秒は判定できない。 17.5 秒の窓までが前になる境目 18〜30 秒は、和が同じ
+        let (front, back) = (Some(1.0), Some(1.25));
+        let found = windows_with_gaps(&[
+            front, front, front, front, None, None, None, None, back, back, back, back,
+        ]);
+        assert_eq!(pick_boundary(&found, 0.0, 50.0), Some(24.0));
+    }
+
+    #[test]
+    fn a_window_that_cannot_be_judged_is_not_one_of_the_three_of_a_side() {
+        let (front, back) = (Some(1.0), Some(1.25));
+        let found = windows_with_gaps(&[front, front, None, back, back, back]);
+        assert_eq!(pick_boundary(&found, 0.0, 40.0), None);
+        let found = windows_with_gaps(&[front, front, front, back, back, None]);
+        assert_eq!(pick_boundary(&found, 0.0, 40.0), None);
+    }
+
+    #[test]
+    fn sums_that_differ_only_by_rounding_are_the_same() {
+        // 1.025 の窓を前にしても後ろにしても、和は 0.025 (丸めの差がある)。 16〜20 秒の中央
+        let found = windows(&[1.0, 1.0, 1.0, 1.025, 1.05, 1.05, 1.05]);
         assert_eq!(pick_boundary(&found, 0.0, 40.0), Some(18.0));
     }
 
     #[test]
     fn each_side_of_the_boundary_has_three_windows_or_more() {
-        // 速さの境は 2 個目と 3 個目の間だが、前は 3 個要る (中心 15 秒まで)
+        // 速さの境は 2 個目と 3 個目の間だが、前は 3 個要る (中心 15 秒まで)。 境目は 16、17 秒の中央
         let found = windows(&[1.0, 1.0, 1.05, 1.05, 1.05, 1.05, 1.05, 1.05]);
-        assert_eq!(pick_boundary(&found, 0.0, 40.0), Some(16.0));
+        assert_eq!(pick_boundary(&found, 0.0, 40.0), Some(16.5));
         assert_eq!(
             pick_boundary(&windows(&[1.0, 1.0, 1.05, 1.05, 1.05]), 0.0, 40.0),
             None
@@ -432,8 +487,8 @@ mod tests {
     #[test]
     fn the_search_starts_when_the_drift_exceeds_0_1_seconds() {
         // 窓 2 個で 0.1 秒になる比は 1.02
-        assert!(keeps_drifting(&[1.0201, 1.0201]));
-        assert!(!keeps_drifting(&[1.0199, 1.0199]));
+        assert!(keeps_drifting(&[1.0201, 1.0201].map(Some)));
+        assert!(!keeps_drifting(&[1.0199, 1.0199].map(Some)));
     }
 
     #[test]
@@ -456,7 +511,7 @@ mod tests {
     }
 
     #[test]
-    fn a_window_that_cannot_be_judged_has_the_speed_of_the_range() {
+    fn a_window_that_cannot_be_judged_has_no_ratio() {
         // 前半の 20 秒だけに 125 BPM の 8 分音符の山がある。 範囲の速さは 100 BPM とする
         let mut values = vec![0.0; 10_000];
         for frame in (10..5000).step_by(60) {
@@ -468,10 +523,13 @@ mod tests {
         assert_eq!(found.len(), 9);
         let (first, last) = (found[0], found[8]);
         assert!(
-            (first.0 - 10.008).abs() < 1e-9 && (first.1 - 1.25).abs() < 1e-3,
+            (first.0 - 10.008).abs() < 1e-9 && first.1.is_some_and(|r| (r - 1.25).abs() < 1e-3),
             "{first:?}"
         );
-        assert!((last.0 - 30.008).abs() < 1e-9 && last.1 == 1.0, "{last:?}");
+        assert!(
+            (last.0 - 30.008).abs() < 1e-9 && last.1.is_none(),
+            "{last:?}"
+        );
     }
 
     #[test]
