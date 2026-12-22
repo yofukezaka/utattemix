@@ -99,7 +99,9 @@ impl TimeVoiceRenderer for PsolaTimeRenderer {
 /// 5 ms のつなぎを入れる。 終わりのつなぎは、端数が 0 で、有声が範囲の外へ続かない所だけに入れる。
 ///
 /// まとめた要素 (くっついたフレーズ) の中で、時間の編集がないフレーズのうち、端数が届かない所は `render_psola`
-/// (今の経路) の結果を写す。
+/// (今の経路) の結果を写す。 端数が届く範囲は、前のフレーズから持ち越した端数が生じた作り直しの終わりから、端数が
+/// 0 まで吸収された作り直しの終わり (吸収されなければ戻しきる位置) まで。 写すフレーズの中で生じた端数は、そのフレーズの
+/// 終わりで捨てる (後ろは時間マップの位置で、戻すつなぎも置かない)。
 ///
 /// 無音化した音符の範囲は、時間マップで出力の位置に写し、両端の 5 ms で 1 から 0 へ下げて上げる係数を掛ける。
 ///
@@ -147,7 +149,7 @@ fn render_time(input: &TimeRenderInput<'_>) -> TimeRenderedSegment {
         curve: target_curve(input),
         runs: voiced_runs(input.frames.class()),
         chains: chains_of(&notes),
-        phrase_starts: phrase_starts(input.phrases, source_frames),
+        phrase_spans: phrase_spans(input.phrases, source_frames),
         notes,
     };
     block.render(&mut samples);
@@ -172,12 +174,18 @@ fn note_ranges(phrases: &[Arc<Phrase>], source_frames: usize) -> Vec<(usize, usi
         .collect()
 }
 
-/// フレーズごとの最初の音符の始まり (音源の長さで切ったもの。 元音源時刻の順)。
-fn phrase_starts(phrases: &[Arc<Phrase>], source_frames: usize) -> Vec<usize> {
+/// フレーズごとの、最初の音符の始まりと最後の音符の終わり (音源の長さで切ったもの。 元音源時刻の順。
+/// 音符がないフレーズは含めない)。
+fn phrase_spans(phrases: &[Arc<Phrase>], source_frames: usize) -> Vec<(usize, usize)> {
     phrases
         .iter()
-        .filter_map(|phrase| phrase.notes().first())
-        .map(|note| frame_index(note.src.start.0).min(source_frames))
+        .filter_map(|phrase| Some((phrase.notes().first()?, phrase.notes().last()?)))
+        .map(|(first, last)| {
+            (
+                frame_index(first.src.start.0).min(source_frames),
+                frame_index(last.src.end.0).min(source_frames),
+            )
+        })
         .collect()
 }
 
@@ -234,9 +242,9 @@ struct Block<'a> {
     notes: Vec<(usize, usize)>,
     /// くっついた音符の列 (端数を持ち越せる範囲)。
     chains: Vec<(usize, usize)>,
-    /// フレーズごとの最初の音符の始まり (元音源の位置)。 まとめた要素の中で、前のフレーズから端数が届くかを、
-    /// ここで確かめる。
-    phrase_starts: Vec<usize>,
+    /// フレーズごとの最初の音符の始まりと最後の音符の終わり (元音源の位置)。 まとめた要素の中で、前のフレーズから
+    /// 端数が届くかと、今の経路の結果に置き換えるフレーズの中で生じた端数を捨てるかを、ここで確かめる。
+    phrase_spans: Vec<(usize, usize)>,
 }
 
 /// 間でない区分が続く部分。 出力の位置 `first` から、出力のサンプルごとの元音源の位置が並ぶ。
@@ -566,22 +574,28 @@ impl Block<'_> {
         let mut index = chain.begin;
         while index < chain.end {
             let rebuilt = context.is_rebuilt(stretch, index);
-            // 作り直す所と元のサンプルを使う所の切れ目と、フレーズの始まりで区切る (端数が前のフレーズから届くかを
-            // 確かめるため)
+            // 作り直す所と元のサンプルを使う所の切れ目と、フレーズの境で区切る (端数が前のフレーズから届くかと、
+            // 置き換えるフレーズの終わりで端数を捨てるかを確かめるため)
             let mut end = index + 1;
             while end < chain.end
                 && context.is_rebuilt(stretch, end) == rebuilt
-                && !self.starts_phrase(positions, end)
+                && !self.at_phrase_edge(positions, end)
             {
                 end += 1;
             }
             if rebuilt {
-                delay = self.rebuild(context, stretch, (index, end), delay, samples);
-                origin = match (delay, origin) {
-                    (0, _) => None,
-                    (_, None) => Some(stretch.first + end),
-                    (_, kept) => kept,
-                };
+                let delay_in = delay;
+                delay = self.rebuild(context, stretch, (index, end), delay_in, samples);
+                match (delay_in, delay, origin) {
+                    // 端数が 0 まで吸収された: 届いた範囲は、吸収した作り直しの終わりまで
+                    (_, 0, Some(from)) if delay_in != 0 => {
+                        log.reaches.push((from, stretch.first + end));
+                        origin = None;
+                    }
+                    (_, 0, _) => origin = None,
+                    (_, _, None) => origin = Some(stretch.first + end),
+                    _ => {}
+                }
             } else if delay != 0 {
                 for position_index in index..end {
                     let position = positions[position_index] - delay as f64;
@@ -590,6 +604,12 @@ impl Block<'_> {
                             self.sample_at(position, channel);
                     }
                 }
+            }
+            // 今の経路の結果に置き換えるフレーズの中で生じた端数は、そのフレーズの終わりで捨てる (置き換えた後の音と、
+            // 後ろの音をつなぐため)。 後ろは時間マップの位置のまま、戻すつなぎも置かない
+            if delay != 0 && self.ends_overwritten_phrase_with(stretch, end, origin) {
+                delay = 0;
+                origin = None;
             }
             index = end;
         }
@@ -616,15 +636,41 @@ impl Block<'_> {
         log.reaches.push((origin, start + len));
     }
 
-    /// 部分の中の添字 `index` (1 以上) のサンプルが、フレーズの最初の音符の始まりを跨いで (前のサンプルが始まりより前、
-    /// このサンプルが始まり以降)、新しいフレーズに入るか。
-    fn starts_phrase(&self, positions: &[f64], index: usize) -> bool {
-        let at = self
-            .phrase_starts
-            .partition_point(|&start| start as f64 <= positions[index - 1]);
-        self.phrase_starts
-            .get(at)
-            .is_some_and(|&start| start as f64 <= positions[index])
+    /// 部分の中の添字 `index` (1 以上) の手前が、フレーズの境 (最初の音符の始まりか最後の音符の終わり) か。
+    /// 前のサンプルが境より前で、このサンプルが境以降のとき。
+    fn at_phrase_edge(&self, positions: &[f64], index: usize) -> bool {
+        self.phrase_spans.iter().any(|&(start, end)| {
+            [start, end]
+                .into_iter()
+                .any(|edge| positions[index - 1] < edge as f64 && edge as f64 <= positions[index])
+        })
+    }
+
+    /// 部分の中の添字 `end` の手前までで終わるフレーズのうち、今の経路の結果に置き換えるフレーズ (まとめた要素の中の、
+    /// 時間の編集がないフレーズ) があって、持ち越している端数が生じた位置 `origin` (出力の添字) がそのフレーズの中にあるか。
+    fn ends_overwritten_phrase_with(
+        &self,
+        stretch: &Stretch,
+        end: usize,
+        origin: Option<usize>,
+    ) -> bool {
+        let (Some(origin), Some(&last)) = (origin, stretch.positions.get(end.wrapping_sub(1)))
+        else {
+            return false;
+        };
+        let next = stretch.positions.get(end).copied().unwrap_or(stretch.next);
+        self.phrase_spans.iter().any(|&(start, phrase_end)| {
+            let phrase_end_position = phrase_end as f64;
+            if !(last < phrase_end_position && phrase_end_position <= next)
+                || !self.is_overwritten(start, phrase_end)
+            {
+                return false;
+            }
+            let first = stretch
+                .positions
+                .partition_point(|&position| position < start as f64);
+            origin > stretch.first + first
+        })
     }
 
     /// 部分の中の添字 `begin..end` を `psola_stretch` で作り直して置き換える。 持ち越した端数 `delay_in` から始め、
@@ -689,6 +735,8 @@ impl Block<'_> {
     /// 音符の列の終わり `end` に有声のまま達したときの、戻すつなぎの長さ。 後ろの間がつなぎの長さより長ければ、音符の
     /// 直後の部分 (つなぎの長さ)。 つなぎの長さ以下 (短い間) なら、つなぎの長さと、出力での間の長さから直前の子音と
     /// みなす部分を除いた長さの小さい方。 間が 0 フレームなら 0 (端数を捨てる)。
+    /// 直前の子音とみなす部分 (間の半分まで) が時間マップのものと同じになるのは、時間マップの子音の上限
+    /// (`consonant_max_ms`) が `joint_ms / 2` 以上のときだけ (`TimeRenderParams` は上限を持たない)。
     fn tail_window(&self, end: usize) -> usize {
         let (next_start, has_next) = self.next_start(end);
         let gap = next_start.saturating_sub(end);
@@ -754,7 +802,9 @@ impl Block<'_> {
             .map_or(unknown, |start| (start.min(self.source_frames), true))
     }
 
-    /// `end` から前へ続く有声でない (`Unvoiced`) フレームの長さ (`cap` まで)。 時間マップの直前の子音とみなす部分と同じ。
+    /// `end` から前へ続く有声でない (`Unvoiced`) フレームの長さ (`cap` まで)。 時間マップの直前の子音とみなす部分と
+    /// 同じになるのは、`cap` が時間マップの子音の上限 (`consonant_max_ms`) 以下のとき。 呼び出し側の `cap` は
+    /// `gap / 2` (<= `joint_ms / 2`) なので、`consonant_max_ms >= joint_ms / 2` が前提。
     fn unvoiced_run_before(&self, end: usize, cap: usize) -> usize {
         let lower = end.saturating_sub(cap);
         let mut cursor = end;
@@ -815,9 +865,6 @@ impl Block<'_> {
     /// (`render_psola`。 今の候補の範囲) の結果を写す。 端数が届く所は、前のフレーズから持ち越した声のまま
     /// (最初の有声でないフレームから戻すつなぎの終わりまで) とする。
     fn copy_unreached(&self, samples: &mut [f32], log: &CarryLog) {
-        if self.input.phrases.len() < 2 {
-            return;
-        }
         let out_start = self.input.output.start.0;
         for (index, phrase) in self.input.phrases.iter().enumerate() {
             let (Some(first), Some(last)) = (phrase.notes().first(), phrase.notes().last()) else {
@@ -825,7 +872,7 @@ impl Block<'_> {
             };
             let start = frame_index(first.src.start.0).min(self.source_frames);
             let end = frame_index(last.src.end.0).min(self.source_frames);
-            if start >= end || !self.is_unchanged(start, end) {
+            if start >= end || !self.is_overwritten(start, end) {
                 continue;
             }
             // 時間の編集がないので、出力の位置は元音源の位置 − 範囲の始まりの出力の位置
@@ -878,6 +925,12 @@ impl Block<'_> {
                 }
             }
         }
+    }
+
+    /// 元音源の `start..end` のフレーズを、今の経路の結果に置き換える (端数が届かない所だけ) か。 まとめた要素
+    /// (フレーズが 2 つ以上) の中で、区分がすべて 1:1 でずれ 0 のとき。
+    fn is_overwritten(&self, start: usize, end: usize) -> bool {
+        self.input.phrases.len() >= 2 && self.is_unchanged(start, end)
     }
 
     /// 元音源の `start..end` の区分が、すべて 1:1 でずれ 0 か。
@@ -1868,7 +1921,7 @@ mod tests {
         ];
         // (名前, 間, 音源の部分, 2 つ目が動くか, 戻すつなぎの長さ)。 戻すつなぎは、つなぎの長さ 240 と、出力での間の長さから
         // 直前の子音とみなす部分 (間が有声でないフレームなら間の半分の 120) を除いた長さの小さい方
-        let cases: [(&str, u64, &[Part], bool, usize); 4] = [
+        let cases: [(&str, u64, &[Part], bool, usize); 5] = [
             (
                 "240 サンプル・有声・間が変わらない",
                 240,
@@ -1891,23 +1944,39 @@ mod tests {
                 true,
                 120,
             ),
+            ("1 サンプル・有声・間が変わらない", 1, &voiced, true, 1),
         ];
         for (name, gap, parts, moves, len) in cases {
             let scene = short_gap_scene(gap, parts, moves);
             let out = scene.render();
             // 1 つ目の音符の終わりは出力の 30000。 そこから `len` サンプルで、元のサンプルをずらして続けた声から、時間マップの
-            // 位置 (間の素材は無音か、元のサンプルのまま) へ線形に戻す
-            let delay = find_delay(
-                &out,
-                &scene.samples,
-                30_000,
-                &ramp_weights(len),
-                -6_000,
-                200,
-                1e-6,
-            )
-            .unwrap_or_else(|| panic!("{name}: 戻すつなぎ"));
-            assert!(1 <= delay.abs() && delay.abs() <= 109, "{name}: {delay}");
+            // 位置 (間の素材は無音か、元のサンプルのまま) へ線形に戻す。 1 サンプルのつなぎは重みが 1 で端数が見えない
+            // (2 つ目の音符は間を挟むので端数を受けない) ので、音符の終わりの手前が時間マップの位置でない (作り直した声)
+            // ことで、端数を持ち越していることを確かめる
+            if len == 1 {
+                assert!(
+                    (29_900..30_000).any(|time| !is_shifted_source(
+                        &out,
+                        &scene.samples,
+                        time,
+                        time + 1,
+                        -6_000
+                    )),
+                    "{name}"
+                );
+            } else {
+                let delay = find_delay(
+                    &out,
+                    &scene.samples,
+                    30_000,
+                    &ramp_weights(len),
+                    -6_000,
+                    200,
+                    1e-6,
+                )
+                .unwrap_or_else(|| panic!("{name}: 戻すつなぎ"));
+                assert!(1 <= delay.abs() && delay.abs() <= 109, "{name}: {delay}");
+            }
             let last = 30_000 + len as i64 - 1;
             assert!(
                 is_shifted_source(&out, &scene.samples, last, last + 1, -6_000),
@@ -2147,5 +2216,164 @@ mod tests {
         assert_eq!(joint_frames(44_100, 5), 221);
         assert_eq!(joint_frames(22_050, 5), 110);
         assert_eq!(joint_frames(48_000, 0), 0);
+    }
+
+    /// 出力の時刻 `from..to` の隣り合うサンプルの差の絶対値の最大 (段差)。
+    fn max_step(out: &TimeRenderedSegment, from: i64, to: i64) -> f32 {
+        (from..to)
+            .map(|time| (output_at(out, time + 1) - output_at(out, time)).abs())
+            .fold(0.0, f32::max)
+    }
+
+    /// フレーズ A (元音源 [12000, 36000) を [14508, 36000) へ縮める。 終わりの端数が 18) と、くっついたフレーズ B
+    /// (`b_notes`。 元音源 [36000, ...)) を、まとめた要素にする。 声は 9600 から `voiced_end` まで続く。
+    fn merged_scene(b_notes: Vec<Note>, voiced_end: usize) -> Scene {
+        let a = timed_note(1, 12_000, 36_000, Some((14_508, 21_492)));
+        let phrases = vec![
+            Arc::new(Phrase::new(vec![a]).expect("フレーズ A")),
+            Arc::new(Phrase::new(b_notes).expect("フレーズ B")),
+        ];
+        scene(96_000, &[Part::Voiced(9_600, voiced_end)], 0.0, phrases)
+    }
+
+    fn with_shift(mut note: Note, cents: f64) -> Note {
+        note.center.manual = Some(Cents(PITCH + cents));
+        note
+    }
+
+    /// B だけを今の経路で作った音 (出力の時刻 `time` のサンプル)。
+    fn alone_at(scene: &Scene, time: i64) -> f32 {
+        let phrase = scene.block_phrases()[1].clone();
+        let target = scene.block_targets()[1];
+        let alone = PsolaRenderer.render(&PhraseRenderInput {
+            source: &scene.mono(),
+            phrase: &phrase,
+            range: target,
+            frames: &scene.frames,
+            pitch_marks: &scene.marks,
+        });
+        alone.samples[(time - alone.range.start.0 as i64) as usize]
+    }
+
+    #[test]
+    fn a_carry_absorbed_in_the_next_phrase_keeps_its_reach() {
+        // A の端数 (18) が B の頭へ届き、B の最初の音符の音高を変えた作り直し (長い) が 0 まで吸収する。 届いた範囲は
+        // 吸収した作り直しの終わりまで。 B の頭は今の経路の結果でなく (端数が届いている)、A とのつなぎ目に段差がない
+        // (段差は、B の中の普通の所の 1.5 倍以内)
+        for cents in [10.0, 30.0, 50.0, 200.0, -50.0] {
+            let b1 = with_shift(timed_note(2, 36_000, 50_400, None), cents);
+            let b2 = timed_note(3, 50_400, 52_800, None);
+            let scene = merged_scene(vec![b1, b2], 52_800);
+            assert_eq!(scene.block_phrases().len(), 2, "{cents}");
+            let out = scene.render();
+            let typical = max_step(&out, 38_000, 40_000);
+            let edge = max_step(&out, 35_990, 36_010);
+            assert!(edge <= typical * 1.5, "{cents} セント: {edge} {typical}");
+            let differs =
+                (36_000..36_400).any(|time| output_at(&out, time) != alone_at(&scene, time));
+            assert!(
+                differs,
+                "{cents} セント: 端数が届いた B の頭は今の経路と違う"
+            );
+        }
+    }
+
+    #[test]
+    fn a_carry_born_in_an_overwritten_phrase_is_dropped_at_its_end() {
+        // B (時間の編集がない) の中の作り直しで生じた端数は、B の終わりで捨てる。 B の音符は今の経路の結果に置き換わるので、
+        // B の終わりの後ろ (音符の直後の部分) へ端数が流れると、終わりで音が飛ぶ。 段差は、後ろの普通の所の 1.5 倍以内
+        for cents in [30.0, 100.0, -60.0] {
+            let b1 = with_shift(timed_note(2, 36_000, 43_200, None), 10.0);
+            let b2 = timed_note(3, 43_200, 49_200, None);
+            let b3 = with_shift(timed_note(4, 49_200, 52_800, None), cents);
+            let scene = merged_scene(vec![b1, b2, b3], 55_200);
+            assert_eq!(scene.block_phrases().len(), 2, "{cents}");
+            let out = scene.render();
+            let typical = max_step(&out, 53_200, 53_700);
+            let edge = max_step(&out, 52_795, 52_805);
+            assert!(edge <= typical * 1.5, "{cents} セント: {edge} {typical}");
+        }
+    }
+
+    #[test]
+    fn the_carry_returns_in_a_silent_gap_that_starts_right_after_the_note() {
+        // 2 つ目の音符 (元音源 [36000, 45120)。 出力の [30000, 39120)) の終わりから、3 つ目の音符 (元音源の 47520 から) まで
+        // 2400 サンプルの無音が続く (最も静かな所が音符の直後から始まる)。 戻すつなぎは音符の直後の部分 [39120, 39360) で、
+        // その後ろの間は無音 (3 つ目の音符は動かないので、間は延びて 47520 まで)
+        let notes = vec![
+            shrunk_note(),
+            timed_note(2, 36_000, 45_120, Some((30_000, 9_120))),
+            timed_note(3, 47_520, 52_800, None),
+        ];
+        let parts = [Part::Voiced(9_600, 45_120), Part::Voiced(47_520, 52_800)];
+        let scene = scene(96_000, &parts, 0.0, phrase_of(notes));
+        let out = scene.render();
+        let delay = find_delay(
+            &out,
+            &scene.samples,
+            30_000,
+            &[0.0; 9_120],
+            -6_000,
+            200,
+            0.0,
+        )
+        .expect("音符の中は持ち越した端数のまま");
+        assert!(1 <= delay.abs() && delay.abs() <= 109, "{delay}");
+        let window = find_delay(
+            &out,
+            &scene.samples,
+            39_120,
+            &ramp_weights(240),
+            -6_000,
+            200,
+            1e-6,
+        );
+        assert_eq!(window, Some(delay));
+        // 戻しきった後は、無音の間 (出力の 39240 から 41400 の前まで。 3 つ目の音符の始まりの手前) が 0 のまま
+        assert!((39_360..47_520).all(|time| output_at(&out, time) == 0.0));
+    }
+
+    #[test]
+    fn a_pitch_only_note_after_the_voice_stops_does_not_receive_the_carry() {
+        // 縮める 1 つ目の音符の声は 34800 で途切れ、有声でない部分が 2 つ目の音符 (元音源 [36000, 48000)。 音高だけ
+        // 変える) の中の 36720 まで続く。 戻した後の 1 つ目のブロックは時間マップの位置のまま、2 つ目のブロックは端数を
+        // 受けないので、2 つ目の頭の有声でない部分は時間マップの位置のまま
+        let a = shrunk_note();
+        let b = with_shift(timed_note(2, 36_000, 48_000, None), 100.0);
+        let phrases = vec![
+            Arc::new(Phrase::new(vec![a]).expect("フレーズ A")),
+            Arc::new(Phrase::new(vec![b]).expect("フレーズ B")),
+        ];
+        let parts = [
+            Part::Voiced(9_600, 34_800),
+            Part::Unvoiced(34_800, 36_720),
+            Part::Voiced(36_720, 52_800),
+        ];
+        let scene = scene(96_000, &parts, 0.0, phrases);
+        let blocks: Vec<&TimePlannedSegment> = scene
+            .plan
+            .iter()
+            .filter(|element| matches!(element.kind, TimePlannedKind::TimeRender { .. }))
+            .collect();
+        assert_eq!(blocks.len(), 2, "{:?}", scene.plan);
+        for block in &blocks {
+            let TimePlannedKind::TimeRender { phrases, .. } = &block.kind else {
+                unreachable!();
+            };
+            assert_eq!(phrases.len(), 1);
+        }
+        let source = scene.mono();
+        let first = scene.render_block(&source, blocks[0], &scene.marks);
+        // 声が途切れた 34800 (出力の 28800) から 240 サンプルで戻した後、ブロックの終わり (出力の 30000) まで時間マップの位置
+        assert!(
+            (29_040..30_000).all(|time| output_at(&first, time).to_bits()
+                == source_at(&scene.samples, time + 6_000).to_bits())
+        );
+        let second = scene.render_block(&source, blocks[1], &scene.marks);
+        // 2 つ目の頭 (元音源 [36000, 36720)。 出力の [30000, 30720)) は有声でなく、端数を受けない
+        assert!(
+            (30_000..30_720).all(|time| output_at(&second, time).to_bits()
+                == source_at(&scene.samples, time + 6_000).to_bits())
+        );
     }
 }
