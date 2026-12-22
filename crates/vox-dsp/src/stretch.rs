@@ -44,12 +44,18 @@ pub struct StretchOutput {
 ///    割る数は比なので 0 のままで、絞った両隣と連続する。 割る数は比が `[0.5, 2.0]` に収まるので常に 0.5 以上で、
 ///    合成の経路では元のサンプルへ切り替えない。 元のサンプルの線形補間を使うのは、マークが使えないときだけ。
 ///
-/// **周期の端数**: 出力の終わりを越えて最初の `τ_k` に、元の位置が続く向き (`s_end = source_positions[out_len − 1] + 1`
-/// から 1 サンプルごとに 1 サンプル進む) で最も近い分析のマークが当たると、後ろの元のサンプルと位相が合う。
+/// 始まりで `τ_0` が 0 より後ろ (`carry_in` が正) のときは、同じ規則 (最も近いマーク、間隔 `D_j / ratio × (1 + c)`)
+/// で `τ_0` より前へ、`τ ≤ 0` になるまで切り出しを足す。 出力の頭が最初の窓の左半分だけで覆われて、音量がへこむのを防ぐ。
+///
+/// **周期の端数**: 終わりの継ぎ目の音を決める切り出し (補正なしの軌道で、後ろの元の位置 `m` が
+/// `s_end` に最も近い切り出し。 `s_end` は元の位置が続く向きの、出力の終わりの次の元の位置で、
+/// `source_positions[out_len − 1]` に最後の 1 サンプルの進み (1 つだけなら 1) を足したもの) が、丸めた置く位置 `p` で
+/// `s_end + (p − out_len)` と分析のマークが一致すると、後ろの元のサンプルと位相が合う。
 /// 補正なしの軌道が届く位置とこの位置の差 `d` (半周期以内。 `carry_in` を受けた始まりの差も含む) を、すべての周期へ
 /// 同じ補正 `c` で配って減らす。 1 周期あたりの補正は 9.9 セント (`2^(9.9/1200)`) 以内。 `c` は、補正した軌道を
-/// 数回たどり直して、終わりの差が最も小さくなるものを選ぶ。 配りきれない残りを `carry_out` として返す
-/// (後ろの元のサンプルを何サンプル後ろへずらすと位相が合うか。 符号つき、半周期以内。 周期が合えば 0)。
+/// 数回たどり直して、継ぎ目の切り出しの、丸めた置く位置での差が最も小さくなるものを選ぶ。 配りきれない残りを
+/// `carry_out` として返す (後ろの元のサンプルを何サンプル後ろへずらすと位相が合うか。 符号つき、半周期以内。
+/// 周期が合えば 0)。 後ろの元の信号を `round(carry_out)` だけ後ろへずらして続けると、継ぎ目の位相が合う。
 /// `cycle_ratios` は各合成の周期の補正の比 `1 + c`。
 ///
 /// 移調の比は `[0.5, 2.0]` に収める。 有限の正の数でない比 (NaN・0・負・無限大) と、足りない比は 1。
@@ -97,7 +103,13 @@ pub fn psola_stretch(input: &StretchInput) -> StretchOutput {
         positions: &positions,
         ratios: input.ratios,
         start: (marks[first_mark] as f64 - first_source) + carry_in,
-        end_source: positions[out_len - 1] + 1.0,
+        // 元の位置が続く向きの、出力の終わりの次の元の位置 (最後の 1 サンプルの進みで外挿する)
+        end_source: positions[out_len - 1]
+            + if out_len >= 2 {
+                positions[out_len - 1] - positions[out_len - 2]
+            } else {
+                1.0
+            },
     };
     let trajectory = route.absorb_fraction();
 
@@ -152,13 +164,16 @@ struct Cycle {
 
 /// 補正 `c` でたどった合成の位置の列と、終わりの差。
 struct Trajectory {
+    /// 置く切り出し (先頭は、`τ_0 > 0` のときに足した前の切り出し)。
     cycles: Vec<Cycle>,
     /// 補正の割合 `c` (各周期の長さに `1 + c` をかけた)。
     correction: f64,
-    /// 差を測る周期の番号 (補正なしで、終わりを越えて最初の `τ_k` の `k`)。
-    arrival_step: usize,
-    /// その周期の軌道と、最も近い分析のマークの位相の差 (半周期以内)。
+    /// 終わりの継ぎ目の音を決める周期の番号 (`τ_0` を 0 番目とする)。
+    anchor: usize,
+    /// その周期の、丸めた置く位置での軌道と分析のマークの位相の差 (半周期以内)。
     carry_out: f64,
+    /// その周期の、丸める前の位置での差 (補正を探すのに使う)。
+    offset: f64,
     /// 始まりから、その周期までの長さ。
     span: f64,
 }
@@ -170,40 +185,55 @@ struct Route<'a> {
     ratios: &'a [f64],
     /// `τ_0`。
     start: f64,
-    /// `source_positions[out_len − 1] + 1`。
+    /// 出力の終わりの次の元の位置。
     end_source: f64,
 }
 
 impl Route<'_> {
-    /// 補正 `correction` ですべての周期をたどる。 差を測る周期は `arrival_step` 番目で、`None` なら
-    /// 終わりを越えて最初の周期。 補正で周期の位置が動いても、同じ番号の周期で測る (補正に対して差が連続になる)。
-    fn trace(&self, correction: f64, arrival_step: Option<usize>) -> Trajectory {
+    /// 位置 `position` に当たる元の位置の添字。
+    fn index_at(&self, position: f64) -> usize {
+        (position.round().max(0.0) as usize).min(self.positions.len() - 1)
+    }
+
+    /// 出力の位置 `position` に切り出しを置いたときの、後ろの元のサンプルとの位相の差。
+    fn offset_at(&self, position: f64) -> f64 {
+        let out_len = self.positions.len() as f64;
+        trajectory_offset(self.marks, position - out_len + self.end_source)
+    }
+
+    /// 終わりの継ぎ目の音を決める周期。 補正なしの軌道で、後ろの元の位置に合うマークが `end_source` に
+    /// 最も近い周期 (同じ距離なら前)。 その周期を位相の合う位置へ動かすと、出力の終わりに最も近くなる。
+    fn pick_anchor(&self, visited: &[f64]) -> usize {
+        let out_len = self.positions.len() as f64;
+        let distance = |&position: &f64| {
+            let source = position - out_len + self.end_source;
+            (self.marks[nearest_mark(self.marks, source)] as f64 - self.end_source).abs()
+        };
+        visited
+            .iter()
+            .map(distance)
+            .enumerate()
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map_or(0, |(step, _)| step)
+    }
+
+    /// 補正 `correction` ですべての周期をたどる。 差を測る周期は `anchor` 番目で、`None` なら補正なしの軌道から選ぶ。
+    /// 補正で周期の位置が動いても、同じ番号の周期で測る (補正に対して差が連続になる)。
+    fn trace(&self, correction: f64, anchor: Option<usize>) -> Trajectory {
         let out_len = self.positions.len();
-        let out_len_f = out_len as f64;
         let mut position = self.start;
         let mut cycles = Vec::new();
-        let mut arrival = None;
-        let mut step = 0;
+        let mut visited = Vec::new();
         loop {
-            let is_arrival = match arrival_step {
-                Some(target) => step == target,
-                None => position >= out_len_f,
-            };
-            if arrival.is_none() && is_arrival {
-                let source = position - out_len_f + self.end_source;
-                arrival = Some((
-                    step,
-                    trajectory_offset(self.marks, source),
-                    position - self.start,
-                ));
-            }
-            let index = (position.round().max(0.0) as usize).min(out_len - 1);
+            let index = self.index_at(position);
             let mark = nearest_mark(self.marks, self.positions[index]);
             let placed = position.round() as i64;
             let (left, _) = window_widths(self.marks, mark);
-            // 窓の左の端が出力の終わりに届くまで置く
+            let step = visited.len();
+            visited.push(position);
+            // 窓の左の端が出力の終わりに届くまで置く。 差を測る周期までは進める
             if placed - left as i64 >= out_len as i64 {
-                if arrival.is_some() {
+                if anchor.is_none_or(|target| step >= target) {
                     break;
                 }
             } else {
@@ -211,25 +241,39 @@ impl Route<'_> {
             }
             let ratio = clean_ratio(self.ratios.get(index).copied());
             position += forward_interval(self.marks, mark) / ratio * (1.0 + correction);
-            step += 1;
         }
-        let (arrival_step, carry_out, span) = arrival.unwrap_or((step, 0.0, 0.0));
+        // τ_0 が 0 より後ろなら、窓が出力の 0 を覆うまで前へ足す
+        let mut leading = Vec::new();
+        let mut position = self.start;
+        let mut mark = nearest_mark(self.marks, self.positions[self.index_at(position)]);
+        while position > 0.0 {
+            let ratio = clean_ratio(self.ratios.get(self.index_at(position)).copied());
+            position -= forward_interval(self.marks, mark) / ratio * (1.0 + correction);
+            mark = nearest_mark(self.marks, self.positions[self.index_at(position)]);
+            leading.push(Cycle { position, mark });
+        }
+        leading.reverse();
+        leading.append(&mut cycles);
+
+        let anchor = anchor.unwrap_or_else(|| self.pick_anchor(&visited));
+        let anchor_position = visited[anchor.min(visited.len() - 1)];
         Trajectory {
-            cycles,
+            cycles: leading,
             correction,
-            arrival_step,
-            carry_out,
-            span,
+            anchor,
+            carry_out: self.offset_at(anchor_position.round()),
+            offset: self.offset_at(anchor_position),
+            span: anchor_position - self.start,
         }
     }
 
-    /// 終わりの差が最も小さくなる補正 (1 周期あたり 9.9 セント以内) の軌道を返す。
+    /// 継ぎ目の差が最も小さくなる補正 (1 周期あたり 9.9 セント以内) の軌道を返す。
     fn absorb_fraction(&self) -> Trajectory {
         let limit = MAX_CORRECTION_CENTS / 1200.0;
         let (lowest, highest) = ((-limit).exp2() - 1.0, limit.exp2() - 1.0);
         let mut best = self.trace(0.0, None);
-        let target = Some(best.arrival_step);
-        let (mut correction, mut offset, mut span) = (0.0_f64, best.carry_out, best.span);
+        let target = Some(best.anchor);
+        let (mut correction, mut offset, mut span) = (0.0_f64, best.offset, best.span);
         for _ in 0..SOLVE_ITERATIONS {
             if best.carry_out.abs() <= NEGLIGIBLE_OFFSET {
                 break;
@@ -241,7 +285,7 @@ impl Route<'_> {
                 break;
             }
             let candidate = self.trace(next, target);
-            (correction, offset, span) = (next, candidate.carry_out, candidate.span);
+            (correction, offset, span) = (next, candidate.offset, candidate.span);
             if candidate.carry_out.abs() < best.carry_out.abs() {
                 best = candidate;
             }
@@ -785,5 +829,60 @@ mod tests {
         let inside = stretch_region(12000, 12000, 119.0);
         let edge = stretch_region(12000, 12000, 120.0);
         assert!(!same_bits(&inside.samples, &edge.samples));
+    }
+
+    /// 元の信号の 2 階差の絶対値の最大 (母音の中)。
+    fn original_second_difference() -> f32 {
+        largest_second_difference(&tone()[240..16560])
+    }
+
+    #[test]
+    fn end_seam_follows_the_returned_carry() {
+        // 出力の後ろへ、後ろの元の信号を `round(carry_out)` だけ後ろへずらして続ける。 継ぎ目の前後 480 サンプルの
+        // 2 階差の最大が、元の信号の 1.1 倍以下 (位相が 1 サンプルずれると 8 倍近くになる)
+        let signal = tone();
+        let base = original_second_difference();
+        assert!(base > 0.005, "base {base}");
+        let cases = [
+            (12000, 12000, -60.0),
+            (12000, 12000, -30.0),
+            (12000, 12000, -90.0),
+            (12000, 24089, 0.0),
+            (12000, 24000, 0.0),
+            (12000, 24000, -100.0),
+            (12000, 24000, 50.0),
+        ];
+        for (source_len, out_len, carry_in) in cases {
+            let output = stretch_region(source_len, out_len, carry_in);
+            let shift = output.carry_out.round() as i64;
+            let end = 2400 + source_len as i64;
+            let mut joined: Vec<f32> = output.samples[out_len - 480..].to_vec();
+            joined.extend((0..480).map(|p| signal[(end + p - shift) as usize]));
+            let seam = largest_second_difference(&joined);
+            assert!(
+                seam <= base * 1.1,
+                "{source_len} -> {out_len}, carry_in {carry_in}: carry_out {}, seam {seam} > {base} x 1.1",
+                output.carry_out
+            );
+        }
+    }
+
+    #[test]
+    fn start_seam_follows_the_carry_in() {
+        // 前の元の信号を `carry_in` だけ後ろへずらして続けた信号の後ろへ、出力をつなぐ
+        let signal = tone();
+        let base = original_second_difference();
+        for carry_in in [60_i64, 100] {
+            let output = stretch_region(12000, 12000, carry_in as f64);
+            let mut joined: Vec<f32> = (-480..0)
+                .map(|p| signal[(2400 + p - carry_in) as usize])
+                .collect();
+            joined.extend_from_slice(&output.samples[..480]);
+            let seam = largest_second_difference(&joined);
+            assert!(
+                seam <= base * 1.1,
+                "carry_in {carry_in}: seam {seam} > {base} x 1.1"
+            );
+        }
     }
 }
