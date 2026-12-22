@@ -98,8 +98,9 @@ pub struct TimePlannedSegment {
 /// - 間の縮める・延ばす区分 (`TimeRender` に含めた短い間を除く): `Gap`
 /// - 残りの 1:1 の部分: ずれつきの `Source`
 ///
-/// `Render` と `TimeRender` の範囲の両端 (のりしろ) は、今の候補の範囲の内側に収める。 間の縮める・延ばす区分と、
-/// 隣の `TimeRender` に含めた部分の手前で止めるので、のりしろは 0 になりうる。
+/// `Render` の範囲は、今の候補の範囲の内側に収める。 間の縮める・延ばす区分と、隣の `TimeRender` に含めた部分の
+/// 手前で止めるので、のりしろは 0 になりうる。 `TimeRender` の始まりも同じに止めるが、終わりは今の候補の範囲を
+/// 越えて、音符の直後の部分か、後ろが短い間ならその間の全体まで広がりうる。
 ///
 /// 要素の出力の位置は、元音源時刻の範囲の両端を時間マップで写した位置で決める。 要素は元音源時刻の順に作るので、
 /// 出力時刻の [0, N) を隙間も重なりもなく覆う。
@@ -505,6 +506,8 @@ impl<'a> Planner<'a> {
                     region: source_range(start, end),
                     material: Some(material),
                 },
+                // 時間マップは母音の伸縮の区分を間の外にしか作らないので、`VowelStretch` はここへ来ない。 壊れた入力で
+                // 来たときは、出力の長さを保つ代わりの扱いとして、素材のない間にする
                 SegmentKind::GapShrink | SegmentKind::VowelStretch => TimePlannedKind::Gap {
                     region: source_range(start, end),
                     material: None,
@@ -706,7 +709,8 @@ mod tests {
         Arc::new(Phrase::new(notes).unwrap())
     }
 
-    /// 要素の元音源の範囲と出力の位置を、時間マップの区分だけを根拠にして確かめる。
+    /// 要素が元音源の範囲を持つこと (V8・V10。 brief の `segments_keep_their_source_range` の代わり) を、
+    /// 時間マップの区分だけを根拠にして確かめる。 要素の元音源の範囲と出力の位置が、区分と対応する。
     /// `Source` と `Render` は 1 つの 1:1 の区分の中にあり、出力の始まりが範囲の始まり + ずれ。 `Gap` は縮める・
     /// 延ばす区分と範囲も出力も素材も同じ。 `TimeRender` は出力の始まりと終わりが、範囲の両端が写る位置と同じ。
     fn assert_matches_time_map(plan: &[TimePlannedSegment], time_map: &TimeMap) {
@@ -1334,6 +1338,134 @@ mod tests {
             matches!(last.kind, TimePlannedKind::Render { .. }),
             "{plan:?}"
         );
+    }
+
+    #[test]
+    fn a_voiced_gap_between_notes_stops_the_carry_before_a_touching_boundary() {
+        // P1 [96000, 108000) を伸ばし (+2400)、P2 [108000 + 間, 120000 + 間) を同じ量だけ後ろへ動かす (間は変わらない)。
+        // P3 は P2 にくっつき、縮む。 フレームは全部有声。 P2|P3 の境は、伸縮した所 (P1) から境まで有声のフレームが
+        // 続くが、途中の P1 と P2 の間 (間 0 を除く) があるとまとめない。 間 1 は 1 フレーム、240 はつなぎの長さ、
+        // 241 はその 1 フレーム後
+        // (間, 時間を変えるレンダリングの (フレーズの数, 元音源の始まり, 終わり) の列)
+        type GapCase = (u64, Vec<(usize, u64, u64)>);
+        let cases: [GapCase; 4] = [
+            (0, vec![(3, 95_040, 132_960)]),
+            (1, vec![(1, 95_040, 108_001), (1, 120_001, 132_961)]),
+            (240, vec![(1, 95_040, 108_240), (1, 120_240, 133_200)]),
+            (241, vec![(1, 95_040, 108_240), (1, 120_241, 133_201)]),
+        ];
+        for (gap, expected) in cases {
+            let phrases = vec![
+                phrase_of(vec![timed_note(
+                    1,
+                    96_000,
+                    108_000,
+                    Some((96_000, 14_400)),
+                    false,
+                )]),
+                phrase_of(vec![timed_note(
+                    2,
+                    108_000 + gap,
+                    120_000 + gap,
+                    Some((110_400 + gap as i64, 12_000)),
+                    false,
+                )]),
+                phrase_of(vec![timed_note(
+                    3,
+                    120_000 + gap,
+                    132_000 + gap,
+                    None,
+                    false,
+                )]),
+            ];
+            let frames = voice_frames(std::iter::once(400..560));
+            let (plan, time_map) = edited_plan(&phrases, &frames);
+            assert_eq!(time_renders(&plan), expected, "間 {gap}: {plan:?}");
+            assert_matches_time_map(&plan, &time_map);
+        }
+    }
+
+    #[test]
+    fn margins_stop_at_the_stretching_part_when_the_margin_is_half_the_gap() {
+        // 1 つ目の終わりと 2 つ目の始まりの間 `gap` が 1919 (のりしろは間の半分 959) と 1921 (のりしろは 20 ms の 960)。
+        // 間の伸び縮みする所は 108960 から (最初の 4 フレームは静かでない)。 のりしろの終わりがそこの前・同じ・後ろに
+        // なる 4 つの場合を確かめる。 2 つ目は 1440 後ろへ動き、間が 1440 延びる
+        let paints = [
+            (400..450, FrameClass::Voiced, -10.0),
+            (450..454, FrameClass::Silence, -20.0),
+            // 2 つ目の音符を含むフレーム 457 は間にも掛かるので、静かにして、伸び縮みする所を音符の始まりまで続ける
+            (457..507, FrameClass::Voiced, -60.0),
+        ];
+        let frames = painted_frames(2_000, (FrameClass::Silence, -60.0), &paints);
+        // (1 つ目の終わり, 間, 1 つ目ののりしろの終わり = 目標の範囲の終わり, 1 つ目の要素の終わり, 間の要素の出力の長さ)
+        type MarginCase = (u64, u64, u64, u64, u64);
+        let cases: [MarginCase; 4] = [
+            // 間の半分 (959) が、伸び縮みする所の始まりの 1 サンプル手前で終わる。 止めない
+            (108_000, 1_919, 108_959, 108_959, 2_399),
+            // 20 ms (960) が、始まりと同じで終わる
+            (108_000, 1_921, 108_960, 108_960, 2_401),
+            // 間の半分 (959) が、始まりと同じで終わる
+            (108_001, 1_919, 108_960, 108_960, 2_400),
+            // 20 ms (960) が 1 サンプル重なるので、手前で止まる
+            (108_001, 1_921, 108_961, 108_960, 2_402),
+        ];
+        for (first_end, gap, target_end, render_end, gap_len) in cases {
+            let second = first_end + gap;
+            let phrases = vec![
+                phrase_of(vec![timed_note(1, 96_000, first_end, None, true)]),
+                phrase_of(vec![timed_note(
+                    2,
+                    second,
+                    second + 12_000,
+                    Some((second as i64 + 1_440, 12_000)),
+                    true,
+                )]),
+            ];
+            let (plan, time_map) = edited_plan(&phrases, &frames);
+            let mut expected = vec![
+                ("source", 0, 95_040, 0, 95_040),
+                ("render", 95_040, render_end, 95_040, render_end - 95_040),
+            ];
+            if render_end < 108_960 {
+                expected.push((
+                    "source",
+                    render_end,
+                    108_960,
+                    render_end as i64,
+                    108_960 - render_end,
+                ));
+            }
+            expected.push(("gap", 108_960, second, 108_960, gap_len));
+            expected.push((
+                "render",
+                second,
+                second + 12_240,
+                second as i64 + 1_440,
+                12_240,
+            ));
+            let tail_start = second as i64 + 1_440 + 12_240;
+            expected.push((
+                "gap",
+                second + 12_240,
+                480_000,
+                tail_start,
+                480_000 - tail_start as u64,
+            ));
+            assert_eq!(
+                rows(&plan),
+                expected,
+                "終わり {first_end} 間 {gap}: {plan:?}"
+            );
+            let TimePlannedKind::Render { target, .. } = &plan[1].kind else {
+                panic!("{plan:?}")
+            };
+            assert_eq!(
+                *target,
+                range_of(95_040, target_end),
+                "終わり {first_end} 間 {gap}"
+            );
+            assert_matches_time_map(&plan, &time_map);
+        }
     }
 
     #[test]
