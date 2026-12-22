@@ -42,6 +42,8 @@ pub mod logging;
 mod logging_events_tests;
 #[cfg(test)]
 mod logging_tests;
+#[cfg(test)]
+mod loop_range_tests;
 mod note_edit;
 #[cfg(test)]
 mod note_targets_tests;
@@ -121,7 +123,7 @@ pub use peaks::{
     PeakSource, WaveformPeaks, ZOOMED_LEVEL, select_level, select_zoomed_source, visible_range,
 };
 pub use pitch_correction::{PitchCorrectionCounts, pitch_correction_counts};
-pub use playback::Notice;
+pub use playback::{MIN_LOOP_RANGE_SECONDS, Notice};
 pub use project_session::ProjectOpenFailure;
 pub use recovery::LeftoverSession;
 pub use registry::{MissingKind, SourceRegistry};

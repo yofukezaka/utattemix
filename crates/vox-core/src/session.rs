@@ -36,7 +36,7 @@ use crate::logging;
 use crate::peaks::WaveformPeaks;
 use crate::pitch_mark_job::PitchMarkJob;
 use crate::pitch_mark_store::PitchMarkStore;
-use crate::playback::{Notice, Playback, ResamplerPolicy};
+use crate::playback::{Notice, Playback, ResamplerPolicy, is_valid_loop_range};
 use crate::project_session::{
     OpenJob, OpenedBundle, ProjectOpenFailure, SaveJob, SaveOutcome, run_save,
 };
@@ -1177,6 +1177,39 @@ impl Session {
     /// 範囲選択 (秒)。 範囲指定再生に使う。 なければ `None`。
     pub fn set_selection(&mut self, selection: Option<(Seconds, Seconds)>) {
         self.playback.set_selection(selection);
+    }
+
+    /// ループ範囲 (秒)。 なければ `None`。
+    pub fn loop_range(&self) -> Option<(Seconds, Seconds)> {
+        self.playback.loop_range()
+    }
+
+    /// ループ範囲を決める。 `None` で消す。 長さが 0.1 秒 (`MIN_LOOP_RANGE_SECONDS`) より短い、または始めが終わり以降なら、
+    /// 何もせず `false`。 プロジェクト・編集履歴・アプリの設定に入れず、保存しない (未保存の変更の印も付けない)。
+    pub fn set_loop_range(&mut self, range: Option<(Seconds, Seconds)>) -> bool {
+        if let Some((from, to)) = range
+            && !is_valid_loop_range(from, to)
+        {
+            return false;
+        }
+        self.playback.set_loop_range(range);
+        true
+    }
+
+    /// 選択範囲をループ範囲にできるか。 選択範囲があり、曲の終わりで切った後の長さが 0.1 秒以上のとき。
+    pub fn can_loop_selection(&self) -> bool {
+        self.playback.loop_selection_range().is_some()
+    }
+
+    /// 選択範囲を、曲の終わりで切って、ループ範囲にする。 ループ再生をオンにし、選択範囲を再生していればやめて今の位置から
+    /// 続け、再生していなければ (一時停止を含む) 再生位置を範囲の始めへ移す。 できなければ何もせず `false`。
+    /// 範囲選択を外すのは、選択を持つ画面側の仕事。
+    pub fn loop_selection(&mut self) -> bool {
+        let Some(range) = self.playback.loop_selection_range() else {
+            return false;
+        };
+        self.playback.loop_selection(range);
+        true
     }
 
     /// 再生位置 (出力のフレーム番号)。
