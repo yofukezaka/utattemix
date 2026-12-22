@@ -16,6 +16,8 @@ mod error_window;
 mod file_dialog;
 mod fonts;
 mod guide;
+#[cfg(test)]
+mod icon_assets_tests;
 mod inspector;
 mod interaction;
 mod lane_axis;
@@ -61,6 +63,20 @@ const APP_TITLE: &str = "Utattemix";
 #[global_allocator]
 static ALLOCATOR: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
 
+/// ウィンドウの設定。 ウィンドウとタスクバーのアイコンは `assets/icon.png` を使う
+fn native_options() -> eframe::NativeOptions {
+    // 埋め込んだ固定のファイルなので、読めないときは止めてよい (テストで確かめる)
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
+        .expect("assets/icon.png is a readable PNG");
+    eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title(APP_TITLE)
+            .with_icon(icon),
+        renderer: eframe::Renderer::Wgpu,
+        ..Default::default()
+    }
+}
+
 fn main() -> eframe::Result {
     // ログは、ウィンドウを出す前、`Session` を作る前に始める。 全体の購読者の設定はここで 1 回だけ行う
     // (設定できなかったら、ログを書かずに続ける)。 ログのフォルダを作れないなどの失敗も表示しない
@@ -96,14 +112,9 @@ fn main() -> eframe::Result {
         pid,
     );
 
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title(APP_TITLE),
-        renderer: eframe::Renderer::Wgpu,
-        ..Default::default()
-    };
     let result = eframe::run_native(
         APP_TITLE,
-        options,
+        native_options(),
         Box::new(move |cc| {
             cc.egui_ctx.set_fonts(font_definitions);
             Ok(Box::new(app::VoxApp::new(cc, session)))
