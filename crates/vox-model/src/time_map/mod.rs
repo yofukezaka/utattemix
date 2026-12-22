@@ -25,7 +25,9 @@ pub struct TimeMapInput<'a> {
     pub frames: Option<&'a AnalysisFrames>,
     /// 音源の長さ (N)。
     pub source_len: FrameCount,
+    /// 音源のサンプルレート (Hz)。 数値の組のミリ秒をフレーム数にするのに使う。
     pub sample_rate: u32,
+    /// 数値の組。 既定値は `TimeMapParams::default()`。
     pub params: &'a TimeMapParams,
 }
 
@@ -130,15 +132,23 @@ impl TimeMap {
             .map(|note| {
                 let start = note.src.start.0.min(source_len);
                 let end = note.src.end.0.min(source_len);
+                let span = OutputSpan {
+                    // `start` は `source_len` 以下なので `i64` に収まらない場合だけ限界に止める。
+                    start: TrackFrame(i64::try_from(start).unwrap_or(i64::MAX)),
+                    len: FrameCount(end.saturating_sub(start)),
+                };
+                // 印は手で決めた音符だけが持ち、`manual` との比較で決まる (恒等でも同じ)。
                 ResolvedNote {
                     id: note.id,
-                    span: OutputSpan {
-                        // `start` は `source_len` 以下なので `i64` に収まらない場合だけ限界に止める。
-                        start: TrackFrame(i64::try_from(start).unwrap_or(i64::MAX)),
-                        len: FrameCount(end.saturating_sub(start)),
-                    },
-                    start_differs: false,
-                    len_differs: false,
+                    span,
+                    start_differs: note
+                        .timing
+                        .manual
+                        .is_some_and(|manual| manual.start != span.start),
+                    len_differs: note
+                        .timing
+                        .manual
+                        .is_some_and(|manual| manual.len != span.len),
                     stretch: None,
                 }
             })
@@ -285,6 +295,37 @@ mod tests {
         );
         assert_eq!(map.segments(), &[identity_segment(3000)]);
         assert!(!map.has_time_edit());
+        // 印は manual との比較で決まる。 B は manual (1400,300) で、開始が違い、長さは同じ。
+        assert_eq!(map.notes()[0].span, span(1000, 300));
+        assert!(!map.notes()[0].start_differs);
+        assert!(!map.notes()[0].len_differs);
+        assert_eq!(map.notes()[1].span, span(1300, 300));
+        assert!(map.notes()[1].start_differs);
+        assert!(!map.notes()[1].len_differs);
+    }
+
+    #[test]
+    fn identity_flags_compare_the_manual_start_and_len_with_the_resolved_span() {
+        // 長さだけ違う、負の開始位置、巨大な長さ。 panic せず、違う側だけが真になる。
+        let map = resolve(
+            vec![
+                with_manual(note(1, 1000, 1300), 1000, 301),
+                with_manual(note(2, 1300, 1600), -5, 300),
+                with_manual(note(3, 1600, 1900), 1600, u64::MAX),
+                with_manual(note(4, 1900, 2000), i64::MIN, 0),
+            ],
+            None,
+            3000,
+        );
+        let flags: Vec<(bool, bool)> = map
+            .notes()
+            .iter()
+            .map(|n| (n.start_differs, n.len_differs))
+            .collect();
+        assert_eq!(
+            flags,
+            vec![(false, true), (true, false), (false, true), (true, true)]
+        );
     }
 
     #[test]

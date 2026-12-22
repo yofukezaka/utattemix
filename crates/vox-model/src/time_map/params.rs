@@ -73,6 +73,15 @@ mod tests {
         let at_44k = lengths(&params, 44100);
         assert_eq!(at_44k.joint, 221);
         assert_eq!(at_44k.onset, 2205);
+        // 端数が .5 未満なら切り捨て。 22050 Hz の 5 ms = 110.25 → 110、44100 Hz の 1 ms = 44.1 → 44。
+        assert_eq!(lengths(&params, 22050).joint, 110);
+        let one_ms = TimeMapParams {
+            consonant_max_ms: 1,
+            ..params
+        };
+        assert_eq!(lengths(&one_ms, 44100).consonant_max, 44);
+        // ちょうど .5 は切り上げ。 1000 Hz の 0.5 は表せないので、500 Hz の 1 ms = 0.5 → 1。
+        assert_eq!(lengths(&one_ms, 500).consonant_max, 1);
     }
 
     #[test]
