@@ -315,4 +315,9 @@ ZIP の中には、ZIP と同じ名前 (`.zip` を除く) のフォルダを 1 �
 
 ## 登録 Issue
 
-Issue の登録後に記入する。
+- f153: [#283](https://github.com/yofukezaka/utattemix/issues/283)
+- f154: [#284](https://github.com/yofukezaka/utattemix/issues/284)
+- f155: [#285](https://github.com/yofukezaka/utattemix/issues/285)
+- f156: [#286](https://github.com/yofukezaka/utattemix/issues/286)
+- f157: [#287](https://github.com/yofukezaka/utattemix/issues/287)
+- f158: [#288](https://github.com/yofukezaka/utattemix/issues/288)

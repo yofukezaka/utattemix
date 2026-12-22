@@ -162,7 +162,7 @@
 - ADR 0052: ZIP の中身、パスの置き換え方、確認の決まりを書き足す
 - `.gitignore`: `/dist/` のコメントの「cargo-wix などの出力」を、`build-package.ps1` の出力に直す
 
-2 つのスクリプトの使い方は、f157 の `docs/release.md` に書く。
+`scripts/build-package.ps1` と `scripts/check-package.ps1` の使い方は、f157 の `docs/release.md` に書く。
 
 ## 検証項目
 
@@ -192,6 +192,8 @@
 - ZIP を作る方法 (日本語の名前を UTF-8 として記録できるもの)
 - `cargo metadata` の出力の文字コードの扱い (`scripts/check-adr.ps1` と同じ対処)
 - Z8 の「静的リンクなし」の作り方。 worktree はリポジトリの中にあり、cargo は親のフォルダの `.cargo/config.toml` も読むので、worktree の設定を消すだけでは外れないことがある
+- 版を取れないまま失敗したときの `/dist/` の扱いと、環境変数と元の文書の確認より前に、版を取って古いものを消す順序
+- 検査が壊れていないことの確認で、「必ず入っている文字」に何を使うか (UTF-8 と UTF-16 のそれぞれの探し方)
 - 各検証項目を確かめる方法
 
 ## 範囲外
