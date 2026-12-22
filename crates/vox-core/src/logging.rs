@@ -2,7 +2,8 @@
 //!
 //! ログの行は、容量つきのキューで専用のスレッドに渡す。 満杯なら行を捨て、渡す側は待たない。 フォルダの作成・
 //! 古いファイルの削除・ファイルの作成・書き込み・サイズの上限は、すべて専用のスレッドが行う。 どの段階が失敗
-//! しても、以後の行を捨て続け、アプリのほかの処理には影響しない。 オーディオコールバックからは使わない。
+//! しても、以後の行を捨て続け、アプリのほかの処理には影響しない。 オーディオコールバックからは使わない
+//! (ただし、コールバックが panic したときの記録だけは `panic_log` のフックが書く)。
 
 use std::any::Any;
 use std::ffi::OsString;
@@ -31,7 +32,7 @@ pub const MAX_LOG_BYTES: u64 = 10 * 1024 * 1024;
 const QUEUE_CAPACITY: usize = 1024;
 
 /// `LogGuard` が drop されたときに、渡した行を書き終えるのを待つ上限。
-const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
+pub(crate) const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
 
 /// 専用のスレッドの名前。
 const THREAD_NAME: &str = "vox-log";
@@ -206,6 +207,19 @@ pub struct Logging {
     file_name: String,
 }
 
+/// 渡し済みの行を書き終えるのを待つ口。 `Logging` から取り出して、別のスレッドへ渡せる (panic のフックが使う)。
+#[derive(Clone)]
+pub struct LogFlusher {
+    progress: Arc<Progress>,
+}
+
+impl LogFlusher {
+    /// 渡し済みの行を書き終えるまで `timeout` を上限に待つ。 書き終えたら `true`、時間切れなら `false`。
+    pub fn flush(&self, timeout: Duration) -> bool {
+        self.progress.wait_processed(timeout)
+    }
+}
+
 /// drop で、渡し済みの行を書き終えるのを最大 2 秒待つ。 アプリの終了のときに使う。
 pub struct LogGuard {
     progress: Arc<Progress>,
@@ -225,7 +239,14 @@ impl Logging {
 
     /// 渡し済みの行を書き終えるまで `timeout` を上限に待つ。 書き終えたら `true`、時間切れなら `false`。
     pub fn flush(&self, timeout: Duration) -> bool {
-        self.queue.progress.wait_processed(timeout)
+        self.flusher().flush(timeout)
+    }
+
+    /// 書き終えるのを待つ口。 `Logging` を `into_guard` で使い切る前に取り出す。
+    pub fn flusher(&self) -> LogFlusher {
+        LogFlusher {
+            progress: Arc::clone(&self.queue.progress),
+        }
     }
 
     /// 今回のログファイルの名前 (フォルダは含まない)。

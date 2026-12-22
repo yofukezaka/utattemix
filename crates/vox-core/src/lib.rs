@@ -48,6 +48,9 @@ mod note_targets_tests;
 #[cfg(test)]
 mod null_tests;
 mod output_worker;
+pub mod panic_log;
+#[cfg(test)]
+mod panic_log_tests;
 mod peaks;
 #[cfg(test)]
 mod peaks_tests;

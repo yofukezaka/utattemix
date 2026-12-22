@@ -1,3 +1,6 @@
+// リリースのビルドでは、黒い窓 (コンソール) を出さない。 開発用のビルドとテストでは出す (`cargo test --release` の出力を消さない)
+#![cfg_attr(all(not(debug_assertions), not(test)), windows_subsystem = "windows")]
+
 mod app;
 #[cfg(test)]
 mod app_tests;
@@ -68,6 +71,8 @@ fn main() -> eframe::Result {
         pid,
     );
     let _ = tracing::dispatcher::set_global_default(logging.dispatch());
+    // panic のフックは、購読者を設定した後に入れる。 UI スレッド (ここ) の panic は、行を書き終えるのを待つ
+    vox_core::panic_log::install(logging.flusher());
     startup::log_started(pid);
     let log_guard = logging.into_guard();
 
@@ -104,8 +109,6 @@ fn main() -> eframe::Result {
             Ok(Box::new(app::VoxApp::new(cc, session)))
         }),
     );
-    startup::log_exited(pid);
-    // 渡したログの行を書き終えるのを待ってから終わる (最大 2 秒)
-    drop(log_guard);
-    result
+    // 失敗なら理由を書き、終了を書き、渡した行を書き終えるのを待ってから (最大 2 秒) 結果を返す
+    startup::finish(result, pid, log_guard)
 }

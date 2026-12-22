@@ -244,3 +244,69 @@ fn l6_one_session_writes_the_core_events_into_the_same_file() {
         opened[0]
     );
 }
+
+// ---- f153: 起動の失敗と panic のログ ----
+
+/// ログを始めて購読者を設定し、`finish` を呼ぶ。 書かれたすべての行と、`finish` の戻り値を返す。
+fn finish_with(
+    result: eframe::Result,
+    pid: u32,
+    log_started: bool,
+) -> (Vec<String>, eframe::Result) {
+    let dir = TempDir::new("log-f153");
+    let logging = start_in(dir.path(), pid);
+    let file_name = logging.file_name().to_string();
+    keep_interest_dispatch();
+    let guard = tracing::dispatcher::set_default(&logging.dispatch());
+    if log_started {
+        startup::log_started(pid);
+    }
+    let returned = startup::finish(result, pid, logging.into_guard());
+    drop(guard);
+    let text = std::fs::read_to_string(dir.path().join(file_name)).unwrap_or_default();
+    (text.lines().map(str::to_string).collect(), returned)
+}
+
+#[test]
+fn a_startup_failure_writes_the_error_and_keeps_the_failing_result() {
+    let failure = eframe::Error::AppCreation("no window could be made".into());
+
+    let (lines, returned) = finish_with(Err(failure), 4242, true);
+
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert!(lines[0].contains("app started"), "{}", lines[0]);
+    assert!(lines[1].contains(" ERROR "), "{}", lines[1]);
+    assert!(lines[1].contains("app failed to start"), "{}", lines[1]);
+    assert!(
+        lines[1].contains("app creation error: no window could be made"),
+        "{}",
+        lines[1]
+    );
+    assert!(lines[2].contains("app exited"), "{}", lines[2]);
+    assert!(
+        matches!(&returned, Err(eframe::Error::AppCreation(error)) if error.to_string() == "no window could be made"),
+        "{returned:?}"
+    );
+}
+
+/// 本番と同じフック (`panic_log::install`) を、プロセスで 1 回だけ入れる。 待ちの対象には、このテスト用に作ったログの `flusher` を渡す。
+fn install_panic_hook_once() {
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        let dir = TempDir::new("log-f153-hook");
+        let logging = start_in(dir.path(), 1);
+        vox_core::panic_log::install(logging.flusher());
+    });
+}
+
+#[test]
+fn normal_use_writes_no_extra_lines() {
+    install_panic_hook_once();
+
+    let (lines, returned) = finish_with(Ok(()), 4242, true);
+
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].contains("app started"), "{}", lines[0]);
+    assert!(lines[1].contains("app exited"), "{}", lines[1]);
+    assert!(returned.is_ok());
+}
