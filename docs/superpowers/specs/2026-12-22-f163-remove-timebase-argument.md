@@ -24,7 +24,9 @@ Issue の題と本文は、オーケストレーターが合わせる。
 ### 引数
 
 - 時刻の基準の引数をなくす: `base_timing`・`notes_from_output` (`crates/vox-core/src/analysis_result.rs`)、`split_note`・`merge_notes`・`merged_note` (`crates/vox-core/src/note_edit.rs`)
-- `merge_analysis` と `draw_note_curve` は、サンプルレートを使うので、サンプルレートを受け取れる引数を残す。 開始位置補正の値で結果が変わらないことは今と同じである
+- `merge_analysis` と `draw_note_curve` は、サンプルレートを使うので、サンプルレートを受け取れる引数を残す。 どちらも、開始位置補正の値で結果が変わらないようにする
+  - `draw_note_curve` は、今もサンプルレートしか使わない
+  - `merge_analysis` は、今は渡された補正で音符の開始位置が変わるが、製品の呼び出し元は常に 0 を渡している。 本 feature の後は、補正の値で結果が変わらない
 - `base_timing` の doc コメントに、`TrackTimebase` を使わずに変換してよい理由を書く。 ADR 0017 は時刻の変換を `TrackTimebase` に集めると定めているが、音符の時刻は ADR 0040 により補正を含まず、元音源の位置と同じ値になるためである
 
 ### 変えない動作
@@ -35,16 +37,19 @@ Issue の題と本文は、オーケストレーターが合わせる。
 
 ### テスト
 
-0 でない開始位置補正を渡すテストは書けなくなるので、次を消す。
+`### 引数` で時刻の基準をなくす 5 つの関数には、0 でない開始位置補正を渡すテストを書けなくなるので、次を消す。
 
 - `j14_notes_shift_by_a_nonzero_offset` の全体
 - `j14_a_start_that_does_not_fit_in_i64_saturates_to_the_largest_track_frame` の後半 (補正を足してあふれる部分)。 前半の、元音源の位置だけで飽和する部分は残す
 
-ほかの既存のテストは、引数の渡し方だけを直し、期待値を変えない。
+ほかの既存のテストは、引数の渡し方だけを直し、期待値を変えない。 `merge_analysis` に 0 でない補正を渡す `j11_next_note_id_keeps_the_current_value_when_there_are_no_new_notes` も残す。
 
 ### 文書
 
-`docs/tech-spec.md` の `SplitNote`・`MergeNotes` の説明にある、`base_timing` が「開始位置補正を 0 として求める」という記述を、開始位置補正を使わずに `src` だけから求める形に合わせる。
+`docs/tech-spec.md` の次の 2 か所を、開始位置補正を使わずに `src` だけから求める形に合わせる。
+
+- 音符の時刻の説明 (127 行): 再解析・分割・結合が作る音符は「開始位置補正を 0 とした時間の基準で時刻を作る」という記述
+- `SplitNote`・`MergeNotes` の説明 (207 行): `base_timing` が「開始位置補正を 0 として求める」という記述
 
 ## 検証項目
 
@@ -64,6 +69,7 @@ Issue の題と本文は、オーケストレーターが合わせる。
 ## 実装計画で決めること
 
 - `merge_analysis` と `draw_note_curve` が受け取る型 (時刻の基準のままか、サンプルレートか)
+- `merge_analysis` に `TrackTimebase` を残す場合、補正の値を使わないことを doc コメントに書くか、テストで確かめるか
 - 音源が登録簿にあるかを確かめるコードの書き方
 - 一部を消すテストの、残した部分の名前
 - 各検証項目の具体値と、テストの置き場所
