@@ -235,6 +235,9 @@
     - `time_rendering_quality.rs` の `run_end_ratio`: 有声の区間の終わりと音符の終わりが、比べる窓 (前後 20 ms) の中で一致することを assert する
     - `run_end_cases`: 端数が残らない長さを、少なくとも 1 つ明示して足す
     - `psola_quality.rs` の P16 (a) のループ: メッセージの位相の数 (`/8`) を、実際の位相の数に合わせる
+  - Task 4 のレビューの Minor
+    - `time_stretch_quality.rs` の 873 行付近の doc コメント: 吸収しきれない条件を、0.5 倍は 200 Hz の −700・−1200 と 240 Hz の −1200、0.75 倍は 200 Hz の −1200 と正す
+    - ビブラートの P5 (b) (`a_vibrato_downshift_with_stretch_meets_the_limits`) と吸収なしの確かめ (`a_vibrato_downshift_without_absorption_meets_the_f0_limit`) に −100 セントを足す (f159 の「0 セントより下から全体に配る」)
   - P5 (c): `downshift_seams_through_the_time_renderer_are_no_worse_than_before`
     - 端数が残り、声が次の音符へ続くものを含める
     - 倍率で割った継ぎ目の比が、Task 1 の記録 × 1.05 以下であること
