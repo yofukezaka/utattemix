@@ -683,7 +683,7 @@ fn check_fraction(report: &mut Report, case: &Case, period: f64, out_period: f64
 /// 0.37 周期 (200 Hz は 88.8 サンプル、400 Hz は 44.4 サンプル) 近くに残るので、下の条件を満たさない。
 ///
 /// - 長い区間 (1.0 秒): 吸収しきって `carry_out` が 0
-/// - 短い区間 (100 ms): `|carry_out|` が 0.37 周期より小さい。 吸収しきれない (`carry_out` ≠ 0) ときは、
+/// - 短い区間 (100 ms): `|carry_out|` が元の 0.37 周期より小さい。 吸収しきれない (`carry_out` ≠ 0) ときは、
 ///   補正が上限 (8 セント) まで使われている (7.9 セント以上)
 fn check_absorption(
     report: &mut Report,
@@ -701,9 +701,8 @@ fn check_absorption(
         );
         return;
     }
-    // 0.37 周期 (元の周期と移調後の周期の長いほう)
-    let source_period = f64::from(RATE) / hz;
-    let fraction_samples = 0.37 * source_period.max(source_period / case.pitch_ratio);
+    // 元の 0.37 周期。 `carry_out` は元のマークの半周期に収められるので、移調後の周期ではなく元の周期で測る
+    let fraction_samples = 0.37 * f64::from(RATE) / hz;
     report.check_below(
         &format!("[{label}] 短い区間の carry_out (0.37 周期 {fraction_samples} サンプル未満)"),
         output.carry_out.abs(),
@@ -725,13 +724,13 @@ fn check_absorption(
 /// P5 (a): 時間と音高を両方変えた音符 (縮める・同じ長さ・伸ばす × 下げる量) で、周期が合う条件の基準を満たす。
 /// F0 の誤差の中央値 5 セント以下 (P1。 目標が 55 Hz 以上のもの)、包絡の差の上乗せ (P3。 基準の段は元の音高で決める)、
 /// 音量の差 1.5 dB 以内 (P4)。 元の音高 100・200・240・400 Hz (220 Hz の境の前後は 200・240 Hz)、下げる量は
-/// 上乗せが全量になる −300 セントの前後と −700・−1200 セント。 元の長さ 0.5 秒を、0.5・1・2 倍にする
+/// 上乗せが一部だけ掛かる −100 セントと、全量になる −300 セントの前後 (−299・−300・−301)、−700・−1100・−1200 セント。 元の長さ 0.5 秒を、0.5・1・2 倍にする
 /// (出力の長さは、周期の数が整数になる近くの値)。
 #[test]
 fn downshift_with_stretch_meets_the_limits_when_cycles_match() {
     let mut report = Report::default();
     for hz in [100.0, 200.0, 240.0, 400.0] {
-        for shift in [-299.0_f64, -300.0, -301.0, -700.0, -1200.0] {
+        for shift in [-100.0_f64, -299.0, -300.0, -301.0, -700.0, -1100.0, -1200.0] {
             let pitch_ratio = (shift / 1200.0).exp2();
             for length_ratio in [0.5, 1.0, 2.0] {
                 let region_len = 24_000;
@@ -872,15 +871,20 @@ fn a_vibrato_downshift_without_absorption_meets_the_f0_limit() {
 /// P5 (b): 時間と音高を両方変えた音符で、端数が残る条件 (周期の数が整数 + 0.37) の基準を満たす。 包絡の差の上乗せ
 /// (基準の段は元の音高で決める) と音量の差 1.5 dB 以内、どの周期の端数の吸収によるずれも 10 セント未満
 /// (`cycle_ratios` と、出力の自己相関の独立の測定)。 F0 の誤差の中央値の基準は当てない。 元の音高 200・240・400 Hz、
-/// 下げる量 −300・−700・−1200 セント、長い区間 1.0 秒と短い区間 100 ms。
+/// 下げる量 −100・−300・−700・−1200 セント、長い区間 1.0 秒 (ほぼ同じ長さと縮める長さ 0.875 倍。 0.5 倍と 0.75 倍は 200 Hz の −1200 セントで端数を吸収しきれない) と短い区間 100 ms。
 #[test]
 fn downshift_with_stretch_meets_the_limits_when_a_fraction_remains() {
     let mut report = Report::default();
     for hz in [200.0, 240.0, 400.0] {
-        for shift in [-300.0_f64, -700.0, -1200.0] {
+        for shift in [-100.0_f64, -300.0, -700.0, -1200.0] {
             let pitch_ratio = (shift / 1200.0).exp2();
             let period = f64::from(RATE) / hz;
-            for (region_len, approx) in [(48_000_usize, 48_000_usize), (4_800, 9_600)] {
+            // 長い区間 (伸ばす・縮める) と短い区間 (伸ばす)
+            for (region_len, approx) in [
+                (48_000_usize, 48_000_usize),
+                (48_000, 42_000),
+                (4_800, 9_600),
+            ] {
                 let out_len = fraction_out_len(approx, pitch_ratio, period);
                 let fraction = cycle_count(out_len, pitch_ratio, period).fract();
                 assert!(

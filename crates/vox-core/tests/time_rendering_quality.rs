@@ -21,7 +21,7 @@ use vox_testkit::formant_voice;
 use common::quality::{
     F0_LIMIT, RATE, Report, SEAM_LIMIT, cents_of, envelope_excess_limit, envelope_rms,
     f0_error_median, hz_of, ideal_envelope_rms, judged_frames, largest_second_difference,
-    measured_period,
+    lowering_gain, measured_period,
 };
 use common::sung::{Analyzed, FADE_MS, MemorySource, SungPart, SungVoice, analyze, sung_voice};
 use vox_model::{
@@ -535,17 +535,6 @@ fn stretched_notes_meet_the_f112_limits() {
         );
     }
     report.finish();
-}
-
-/// 下げるときの倍率 (f159 の `### 計算`): `1 / √比 × 10^(x / 20)`、`x = 1 dB × min(下げる量 / 300 セント, 1)`。
-/// 移調量 `shift` (セント) が 0 以上 (比が 1 以上) なら 1。 本番の `downshift_gain` は crate の外から呼べないので、式をここに書く。
-fn lowering_gain(shift: f64) -> f64 {
-    if shift >= 0.0 {
-        return 1.0;
-    }
-    let ratio = (shift / 1200.0).exp2();
-    let extra_db = (-shift / 300.0).min(1.0);
-    10f64.powf(extra_db / 20.0) / ratio.sqrt()
 }
 
 /// 継ぎ目の基準にする、同じ音高の合成した母音の 2 階差の最大。 移調していなければ元の信号の母音の中の値。 移調した信号は

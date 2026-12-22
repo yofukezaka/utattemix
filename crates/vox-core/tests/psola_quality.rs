@@ -52,7 +52,7 @@ mod common;
 use common::quality::{
     EDGE, F0_LIMIT, HOP, RATE, Report, cents_of, envelope_excess_limit, envelope_rms,
     expected_pyin_cents, f0_error_median, hz_of, ideal_envelope_rms, largest_second_difference,
-    measure_f0,
+    lowering_gain, measure_f0,
 };
 
 /// 母音の前後の無音 (0.1 秒)。
@@ -1060,14 +1060,6 @@ fn product_fixture(hz: f64, phase: f64, gap: f64) -> (Fixture, usize, usize) {
         step += 1.0;
     }
     (fixture(kind, vec![samples], &marks), m0, m1)
-}
-
-/// 下げるときの倍率 (f159 の `### 計算`): `1 / √比 × 10^(x / 20)`、`x = 1 dB × min(下げる量 / 300 セント, 1)`。
-/// `shift` は 0 以下のセント。 vox-dsp の `downshift_gain` は crate の外から呼べないので、式をここに書く。
-fn lowering_gain(shift: f64) -> f64 {
-    let ratio = 2f64.powf(shift / 1200.0);
-    let extra_db = (-shift / 300.0).min(1.0);
-    10f64.powf(extra_db / 20.0) / ratio.sqrt()
 }
 
 /// 有声の区間の始まり `edge` の 2 階差の比 (f159 の `## 検証項目`)。 端の前後 20 ms (`edge ± 960`) の出力の 2 階差の

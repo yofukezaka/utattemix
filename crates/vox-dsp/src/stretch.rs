@@ -427,7 +427,6 @@ fn trajectory_offset(marks: &[usize], source: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::psola::downshift_gain;
     use vox_testkit::harmonic;
 
     const PERIOD: usize = 240;
@@ -627,7 +626,8 @@ mod tests {
         assert_eq!(output.samples.len(), 12000);
         let original = largest_second_difference(&signal[2400..14400]);
         // 比 0.5 の切り出しには倍率が掛かり、波形全体が倍率の分だけ大きくなる。 倍率で割ってから比べる
-        let gain = downshift_gain(0.5) as f32;
+        // 比 0.5 の倍率 `downshift_gain(0.5)`
+        let gain = 1.586_773_715_306_733_4_f64 as f32;
         let stretched = largest_second_difference(&output.samples) / gain;
         assert!(original > 0.005, "original {original}");
         assert!(
