@@ -84,7 +84,12 @@ pub fn analyze_tempo(
     if overall.is_cancelled() {
         return None;
     }
-    let found = find_sections(&envelope, &pcm_12k, &fit, progress)?;
+    let section_stage = StageProgress {
+        overall: &overall,
+        start: BEAT_FIT_END,
+        end: 1.0,
+    };
+    let found = find_sections(&envelope, &pcm_12k, &fit, &section_stage)?;
     // 区切りを探すのは数秒かかることがあるので、最後に区切りを調べた間の要求もここで受ける
     if overall.is_cancelled() {
         return None;
