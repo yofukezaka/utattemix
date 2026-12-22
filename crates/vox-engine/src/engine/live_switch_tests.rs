@@ -8,7 +8,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use vox_model::{FrameCount, FrameOffset, SourceFrame, SourceRange, TrackId};
+use vox_model::{FrameCount, FrameOffset, OutputSpan, TrackFrame, TrackId};
 
 use crate::engine::EngineConfig;
 use crate::snapshot::{
@@ -452,9 +452,9 @@ fn probe_rendered(
 ) -> (TrackPlayback, Arc<Mutex<Option<String>>>) {
     let (samples, _dropped_on, dropped_name) = probe_segment(vec![value; frames]);
     let segment = PlaybackSegment {
-        range: SourceRange {
-            start: SourceFrame(0),
-            end: SourceFrame(frames as u64),
+        span: OutputSpan {
+            start: TrackFrame(0),
+            len: FrameCount(frames as u64),
         },
         content: SegmentContent::Rendered(samples),
     };
@@ -739,9 +739,9 @@ fn x8_the_old_snapshot_outlives_the_input_window() {
     let old = TrackPlayback {
         track: TrackId(1),
         segments: Arc::from(vec![PlaybackSegment {
-            range: SourceRange {
-                start: SourceFrame(0),
-                end: SourceFrame(44100),
+            span: OutputSpan {
+                start: TrackFrame(0),
+                len: FrameCount(44100),
             },
             content: SegmentContent::Rendered(Arc::new(Probe44100 {
                 samples: sine_44100(0.0),

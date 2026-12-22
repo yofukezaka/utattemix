@@ -30,7 +30,8 @@ impl<T: Copy> Layered<T> {
     }
 }
 
-/// 出力上の範囲。 開始位置 (`TrackFrame`) と長さ (`FrameCount`)。 長さは 1 以上。
+/// 出力上の範囲。 開始位置 (`TrackFrame`) と長さ (`FrameCount`)。 長さは 1 以上 (再生の列 (`PlaybackSegment`) の、
+/// 空の音源の要素だけは 0)。
 ///
 /// 音符の時刻 (`TimingLayers` の中の値) では、開始位置は開始位置補正を 0 としたときの出力時刻で、
 /// トラックの開始位置補正を足していない (`TrackFrame` の値として持つ)。

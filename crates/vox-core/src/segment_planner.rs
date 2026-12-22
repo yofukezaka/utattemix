@@ -15,8 +15,8 @@ use std::sync::Arc;
 
 use vox_engine::{PlaybackSegment, SegmentContent, SegmentSamples, TrackPlayback};
 use vox_model::{
-    FrameCount, Phrase, PitchMarksHash, SourceFrame, SourceHash, SourceRange, Track, TrackId,
-    TrackRole, VocalAnalysis,
+    FrameCount, OutputSpan, Phrase, PitchMarksHash, SourceFrame, SourceHash, SourceRange, Track,
+    TrackFrame, TrackId, TrackRole, VocalAnalysis,
 };
 use vox_render::{
     PlannedSegment, PsolaRenderer, RenderCache, RenderKey, RenderedSegment, SourceSamples,
@@ -216,7 +216,7 @@ impl SegmentPlanner {
             .flat_map(|(_, segments)| segments.iter())
             .filter_map(|segment| match &segment.content {
                 SegmentContent::Rendered(samples) => Some(Arc::as_ptr(samples).cast::<()>()),
-                SegmentContent::Source(_) => None,
+                SegmentContent::Source { .. } => None,
             })
             .collect();
         self.in_use
@@ -455,13 +455,13 @@ impl SegmentPlanner {
     ) -> Vec<ColumnElement> {
         let Some(prior) = prior else {
             return vec![ColumnElement {
-                segment: PlaybackSegment {
-                    range: SourceRange {
+                segment: source_segment(
+                    SourceRange {
                         start: SourceFrame(0),
                         end: SourceFrame(handle.frames.0),
                     },
-                    content: SegmentContent::Source(Arc::clone(&handle.view)),
-                },
+                    Arc::clone(&handle.view),
+                ),
                 version: PLACEHOLDER_VERSION,
                 placeholder: true,
             }];
@@ -494,7 +494,7 @@ impl SegmentPlanner {
         split_sources(elements, plan);
         let playing: Vec<SourceRange> = elements
             .iter()
-            .map(|element| element.segment.range)
+            .map(|element| range_of(&element.segment))
             .collect();
         let planned: Vec<SourceRange> = plan.iter().map(|element| element.range).collect();
         let mut switched = Vec::with_capacity(elements.len());
@@ -503,7 +503,7 @@ impl SegmentPlanner {
             let playing_to = playing_from
                 + elements[playing_from..]
                     .iter()
-                    .take_while(|element| element.segment.range.end <= unit.end)
+                    .take_while(|element| range_of(&element.segment).end <= unit.end)
                     .count();
             let plan_to = plan_from
                 + plan[plan_from..]
@@ -543,10 +543,7 @@ impl SegmentPlanner {
         plan.iter()
             .map(|element| {
                 let source = |placeholder| ColumnElement {
-                    segment: PlaybackSegment {
-                        range: element.range,
-                        content: SegmentContent::Source(Arc::clone(&handle.view)),
-                    },
+                    segment: source_segment(element.range, Arc::clone(&handle.view)),
                     version,
                     placeholder,
                 };
@@ -556,7 +553,7 @@ impl SegmentPlanner {
                     PlanKind::Render { key, .. } => match self.lookup(key, handle) {
                         Lookup::Ready(view) => Some(ColumnElement {
                             segment: PlaybackSegment {
-                                range: element.range,
+                                span: span_of(element.range),
                                 content: SegmentContent::Rendered(view),
                             },
                             version,
@@ -579,7 +576,7 @@ impl SegmentPlanner {
     ) -> Option<Arc<[PlaybackSegment]>> {
         if let Some(prior) = prior
             && prior.len() == 1
-            && matches!(prior[0].content, SegmentContent::Source(_))
+            && matches!(prior[0].content, SegmentContent::Source { .. })
         {
             return Some(Arc::clone(prior));
         }
@@ -750,15 +747,42 @@ fn new_render_key(
     )
 }
 
+/// 範囲 `range` (元音源時刻。 vox-core の列はずれがないので、出力時刻と同じ値) の出力時刻の範囲。
+fn span_of(range: SourceRange) -> OutputSpan {
+    OutputSpan {
+        start: TrackFrame(range.start.0 as i64),
+        len: FrameCount(range.end.0 - range.start.0),
+    }
+}
+
+/// 要素 `segment` の出力時刻の範囲を、同じ値の `SourceRange` で返す (vox-core の列はずれがないので、元音源時刻と同じ値)。
+pub(crate) fn range_of(segment: &PlaybackSegment) -> SourceRange {
+    SourceRange {
+        start: SourceFrame(segment.output_start()),
+        end: SourceFrame(segment.output_end()),
+    }
+}
+
+/// 音源の全体 `samples` の `range` を、ずれなしで参照する要素。
+fn source_segment(range: SourceRange, samples: Arc<dyn SegmentSamples>) -> PlaybackSegment {
+    PlaybackSegment {
+        span: span_of(range),
+        content: SegmentContent::Source {
+            samples,
+            source_start: range.start,
+        },
+    }
+}
+
 /// `elements` のうち音源を参照する要素を、`plan` の要素の境で分ける (版はそのまま)。
 fn split_sources(elements: &mut Vec<ColumnElement>, plan: &[PlanElement]) {
     let mut split = Vec::with_capacity(elements.len());
     for element in elements.drain(..) {
-        if !matches!(element.segment.content, SegmentContent::Source(_)) {
+        if !matches!(element.segment.content, SegmentContent::Source { .. }) {
             split.push(element);
             continue;
         }
-        let range = element.segment.range;
+        let range = range_of(&element.segment);
         let mut start = range.start;
         for boundary in plan.iter().map(|planned| planned.range.end) {
             if start < boundary && boundary < range.end {
@@ -773,10 +797,22 @@ fn split_sources(elements: &mut Vec<ColumnElement>, plan: &[PlanElement]) {
 
 /// 音源を参照する要素 `element` の、`[start, end)` の部分。
 fn piece_of(element: &ColumnElement, start: SourceFrame, end: SourceFrame) -> ColumnElement {
+    let SegmentContent::Source {
+        samples,
+        source_start,
+    } = &element.segment.content
+    else {
+        // 呼び出し元は音源を参照する要素だけを渡す。
+        return element.clone();
+    };
+    let head = start.0 - element.segment.output_start();
     ColumnElement {
         segment: PlaybackSegment {
-            range: SourceRange { start, end },
-            content: element.segment.content.clone(),
+            span: span_of(SourceRange { start, end }),
+            content: SegmentContent::Source {
+                samples: Arc::clone(samples),
+                source_start: SourceFrame(source_start.0 + head),
+            },
         },
         version: element.version,
         placeholder: element.placeholder,
@@ -788,13 +824,14 @@ fn coalesce_sources(elements: Vec<ColumnElement>) -> Vec<ColumnElement> {
     let mut merged: Vec<ColumnElement> = Vec::with_capacity(elements.len());
     for element in elements {
         if let Some(last) = merged.last_mut()
-            && matches!(last.segment.content, SegmentContent::Source(_))
-            && matches!(element.segment.content, SegmentContent::Source(_))
+            && matches!(last.segment.content, SegmentContent::Source { .. })
+            && matches!(element.segment.content, SegmentContent::Source { .. })
             && last.version == element.version
             && last.placeholder == element.placeholder
-            && last.segment.range.end == element.segment.range.start
+            && last.segment.output_end() == element.segment.output_start()
         {
-            last.segment.range.end = element.segment.range.end;
+            last.segment.span.len =
+                FrameCount(last.segment.span.len.0 + element.segment.span.len.0);
             continue;
         }
         merged.push(element);
@@ -804,11 +841,11 @@ fn coalesce_sources(elements: Vec<ColumnElement>) -> Vec<ColumnElement> {
 
 /// 直前の要素が音源を参照し、`next` も音源を参照して隙間なく続くなら、1 つにまとめる。 そうでなければ並べる。
 fn push_merging_sources(elements: &mut Vec<PlaybackSegment>, next: PlaybackSegment) {
-    if let (Some(last), SegmentContent::Source(_)) = (elements.last_mut(), &next.content)
-        && matches!(last.content, SegmentContent::Source(_))
-        && last.range.end == next.range.start
+    if let (Some(last), SegmentContent::Source { .. }) = (elements.last_mut(), &next.content)
+        && matches!(last.content, SegmentContent::Source { .. })
+        && last.output_end() == next.output_start()
     {
-        last.range.end = next.range.end;
+        last.span.len = FrameCount(last.span.len.0 + next.span.len.0);
         return;
     }
     elements.push(next);
@@ -824,7 +861,7 @@ fn reuse_or_new(
         && prior
             .iter()
             .zip(&elements)
-            .all(|(before, after)| before.range == after.range && before.same_content(after))
+            .all(|(before, after)| before.span == after.span && before.same_content(after))
     {
         return Arc::clone(prior);
     }

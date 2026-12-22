@@ -27,6 +27,7 @@ use vox_render::{
 use vox_testkit::{formant_voice, noise, wav_f32};
 
 use crate::null_tests::{Loaded, Output, assert_bit_identical};
+use crate::segment_planner::range_of;
 use crate::test_support::{TempDir, WAIT_LIMIT, load_and_wait};
 use crate::{
     Command, CompareTarget, NoteScaleKind, Session, SessionEvent, TrackRole, ViewSettings,
@@ -480,12 +481,12 @@ fn rendered_ranges(segments: &[PlaybackSegment]) -> Vec<SourceRange> {
     segments
         .iter()
         .filter(|segment| matches!(segment.content, SegmentContent::Rendered(_)))
-        .map(|segment| segment.range)
+        .map(range_of)
         .collect()
 }
 
 fn is_source(segment: &PlaybackSegment) -> bool {
-    matches!(segment.content, SegmentContent::Source(_))
+    matches!(segment.content, SegmentContent::Source { .. })
 }
 
 #[track_caller]
@@ -528,7 +529,7 @@ fn assert_whole_source(session: &Session, index: usize, version: u64) {
     let track = &session.playback().snapshot().tracks[index];
     assert_eq!(track.segments.len(), 1, "トラック {index} の要素の数");
     assert_eq!(
-        track.segments[0].range,
+        range_of(&track.segments[0]),
         span_of(0, TOTAL as u64),
         "トラック {index} の範囲"
     );
@@ -588,11 +589,11 @@ fn s2_only_the_edited_phrase_is_rendered() {
     // 列は、音源 [0, 18240)、レンダリング [18240, 29760)、音源 [29760, 48000)
     let segments = rig.column();
     assert_eq!(segments.len(), 3);
-    assert_eq!(segments[0].range, span_of(0, 18_240));
+    assert_eq!(range_of(&segments[0]), span_of(0, 18_240));
     assert!(is_source(&segments[0]));
-    assert_eq!(segments[1].range, B_RANGE);
+    assert_eq!(range_of(&segments[1]), B_RANGE);
     assert!(matches!(segments[1].content, SegmentContent::Rendered(_)));
-    assert_eq!(segments[2].range, span_of(29_760, 48_000));
+    assert_eq!(range_of(&segments[2]), span_of(29_760, 48_000));
     assert!(is_source(&segments[2]));
     // 列の中身が変わっても、入力の版番号は変わらない
     assert_eq!(
@@ -1144,7 +1145,7 @@ fn assert_differs(a: &[f32], b: &[f32]) {
 fn assert_source_column(rig: &Rig) {
     let segments = rig.column();
     assert_eq!(segments.len(), 1, "要素の数");
-    assert_eq!(segments[0].range, span_of(0, TOTAL as u64));
+    assert_eq!(range_of(&segments[0]), span_of(0, TOTAL as u64));
     assert!(is_source(&segments[0]), "音源を参照する");
 }
 
@@ -1707,9 +1708,9 @@ fn raise_notes(raises: Vec<(u64, f64)>) -> impl Fn(Note) -> Note {
 fn assert_tiles(segments: &[PlaybackSegment]) {
     let mut next = 0;
     for segment in segments {
-        assert_eq!(segment.range.start.0, next, "要素の間に隙間か重なりがある");
-        assert!(segment.range.end.0 > next, "空の要素がある");
-        next = segment.range.end.0;
+        assert_eq!(segment.output_start(), next, "要素の間に隙間か重なりがある");
+        assert!(segment.output_end() > next, "空の要素がある");
+        next = segment.output_end();
     }
     assert_eq!(next, TOTAL as u64, "列が音源の終わりまで覆っていない");
 }
@@ -3430,7 +3431,7 @@ fn f078_the_uncorrected_stream_is_the_whole_source_even_where_notes_are_edited()
     assert_eq!(vocal.input_version, 1, "入力の版番号");
     let uncorrected = vocal.uncorrected.as_ref().expect("補正前の列");
     assert_eq!(uncorrected.len(), 1);
-    assert_eq!(uncorrected[0].range, span_of(0, TOTAL as u64));
+    assert_eq!(range_of(&uncorrected[0]), span_of(0, TOTAL as u64));
     assert!(is_source(&uncorrected[0]));
 
     // 出力は、補正後 + 音源のまま (ビット単位)
@@ -3974,7 +3975,7 @@ fn t6_an_offset_shifts_the_playback_and_keeps_the_rendered_range_and_samples() {
         span_of(29_760, 48_000),
     ];
     for (rig, what) in [(&zero, "補正 0"), (&shifted, "補正 1000")] {
-        let ranges: Vec<SourceRange> = rig.column().iter().map(|segment| segment.range).collect();
+        let ranges: Vec<SourceRange> = rig.column().iter().map(range_of).collect();
         assert_eq!(ranges, expected_ranges, "{what} の列の範囲");
         assert_eq!(
             rendered_ranges(&rig.column()),
@@ -4071,7 +4072,7 @@ fn t6_editing_after_an_offset_renders_and_plays_the_same_apart_from_the_offset()
         span_of(29_760, 48_000),
     ];
     for (rig, what) in [(&zero, "補正 0"), (&shifted, "補正 1000")] {
-        let ranges: Vec<SourceRange> = rig.column().iter().map(|segment| segment.range).collect();
+        let ranges: Vec<SourceRange> = rig.column().iter().map(range_of).collect();
         assert_eq!(ranges, expected_ranges, "{what} の列の範囲");
         assert_eq!(
             rendered_ranges(&rig.column()),

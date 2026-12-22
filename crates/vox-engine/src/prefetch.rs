@@ -189,11 +189,11 @@ impl Prefetcher {
                 );
                 for list in lists {
                     for segment in list.iter() {
-                        let SegmentContent::Source(samples) = &segment.content else {
+                        let SegmentContent::Source { samples, .. } = &segment.content else {
                             continue;
                         };
-                        let part = converted.start.max(segment.range.start.0)
-                            ..converted.end.min(segment.range.end.0);
+                        let part = converted.start.max(segment.output_start())
+                            ..converted.end.min(segment.output_end());
                         if part.start < part.end {
                             touch(&**samples, &part);
                             ranges.push(part);
