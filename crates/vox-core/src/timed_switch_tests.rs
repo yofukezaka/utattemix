@@ -1,12 +1,13 @@
 //! f116 (再生が時間マップを使う) の検証項目 E5〜E10: 開始位置と長さを変えたときの切り替え・待ち・失敗・保存。
 //!
-//! 治具は `render_playback_tests` の `Rig` と `timed_playback_tests` の `expected_timed`・`moved`。 フレーズと間のレンダラーを
+//! 治具は `render_playback_tests` の `Rig` と `timed_playback_tests` の `expected_timed`・`moved`。 3 種のレンダラーを
 //! 門つきのもの (`Gates`) に差し替えて、ジョブが終わる順と成否をテストが決める。 手法の名前は本物と同じなので、
 //! キーと結果は本物のレンダラーのものと同じになる。
 //!
 //! 主な版の計画 (出力時刻。 B を +960 した版):
 //! `[0, 14640)` 音源、`[14640, 17880)` 間、`[17880, 30000)` 音源 (B、元音源 16920 から)、`[30000, 31320)` 間、
-//! `[31320, 48000)` 音源。 B の前後の間と B がひと続きで、ジョブは 2 つの間だけ。
+//! `[31320, 48000)` 音源。 B の前後の間と B がひと続きで、ジョブは 2 つの間だけ。 B の長さも変える版
+//! (`b_stretched`) では、B の元音源 `[18240, 29040)` が時間を変える要素になり、ジョブは 3 種になる。
 
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -14,7 +15,9 @@ use vox_engine::SegmentContent;
 use vox_io::{analysis_hash, encode_analysis_frames};
 use vox_model::{FrameOffset, Note, NoteId, Phrase, Seconds, SourceRange};
 use vox_render::{
-    GapRenderInput, PhraseRenderInput, PsolaRenderer, RenderedSegment, VoiceRenderer, render_gap,
+    GapRenderInput, PhraseRenderInput, PsolaRenderer, PsolaTimeRenderer, RenderedSegment,
+    TimePlannedKind, TimeRenderInput, TimeRenderedSegment, TimeVoiceRenderer, VoiceRenderer,
+    render_gap,
 };
 
 use crate::null_tests::assert_bit_identical;
@@ -35,15 +38,17 @@ use crate::{Command, CompareTarget, ViewSettings};
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Kind {
     Phrase,
+    Time,
     Gap,
 }
 
 /// ジョブの見分け方: (種類, 要素の元音源の始まり)。 同じ範囲のジョブは同時に動かないので、門の前では重ならない。
 type Job = (Kind, u64);
 
-/// B の前の間と後ろの間、A と B のフレーズのジョブ。
+/// B の前の間と後ろの間、B の時間を変える要素、A と B のフレーズのジョブ。
 const FRONT_GAP: Job = (Kind::Gap, 14_640);
 const BACK_GAP: Job = (Kind::Gap, 29_040);
+const TIME_B: Job = (Kind::Time, 18_240);
 const PHRASE_A: Job = (Kind::Phrase, 3_840);
 const PHRASE_B: Job = (Kind::Phrase, 18_240);
 
@@ -129,17 +134,30 @@ impl VoiceRenderer for GatedVoice {
     }
 }
 
-/// 次に出すジョブから、フレーズと間を門つきのレンダラーにする (このファイルの版は、時間を変える要素を作らない)。
+struct GatedTime(Arc<Gates>);
+
+impl TimeVoiceRenderer for GatedTime {
+    fn method(&self) -> &'static str {
+        PsolaTimeRenderer.method()
+    }
+
+    fn render(&self, input: &TimeRenderInput<'_>) -> TimeRenderedSegment {
+        self.0.enter((Kind::Time, input.range.start.0));
+        PsolaTimeRenderer.render(input)
+    }
+}
+
+/// 次に出すジョブから、3 種を門つきのレンダラーにする。
 fn install_gates(rig: &mut Rig) -> Arc<Gates> {
     let gates = Arc::new(Gates::default());
     let gap = Arc::clone(&gates);
     rig.loaded.session.set_renderers_for_test(Renderers {
         voice: Arc::new(GatedVoice(Arc::clone(&gates))),
+        time: Arc::new(GatedTime(Arc::clone(&gates))),
         gap: Arc::new(move |input: &GapRenderInput<'_>| {
             gap.enter((Kind::Gap, input.region.start.0));
             render_gap(input)
         }),
-        ..Renderers::default()
     });
     gates
 }
@@ -474,6 +492,94 @@ fn e5_finished_runs_switch_first() {
     rig.assert_plays(BUFFER, &new, "すべてできた後");
 }
 
+/// B の 2 つの音符の開始を `frames` 後ろへ動かし、後ろの音符を `frames` 延ばす。
+fn b_stretched(frames: i64) -> impl Fn(Note) -> Note {
+    moved(&[(3, frames, 0), (4, frames, frames)])
+}
+
+/// `phrases` の計画がレンダリングする要素を、ジョブの見分け方にしたもの (順に並べる)。
+fn jobs_of(rig: &Rig, phrases: &[Arc<Phrase>]) -> Vec<Job> {
+    let mut jobs: Vec<Job> = direct_plan(rig, phrases)
+        .1
+        .iter()
+        .filter_map(|segment| {
+            let kind = match segment.kind {
+                TimePlannedKind::Source => return None,
+                TimePlannedKind::Render { .. } => Kind::Phrase,
+                TimePlannedKind::TimeRender { .. } => Kind::Time,
+                TimePlannedKind::Gap { .. } => Kind::Gap,
+            };
+            Some((kind, segment.source.start.0))
+        })
+        .collect();
+    jobs.sort_unstable();
+    jobs
+}
+
+#[test]
+fn e5_continuous_changes_of_start_and_length_keep_switching() {
+    let tmp = TempDir::new("timed-switch");
+    let mut rig = switching_rig(&tmp);
+    // 版 0 は編集なし、版 k は B の開始を +120 × k して、後ろの音符を 120 × k 延ばす
+    let mut versions = vec![phrases_with(|note| note)];
+    versions.extend((1..=8).map(|k| phrases_with(b_stretched(120 * k))));
+    let run_jobs = vec![TIME_B, FRONT_GAP, BACK_GAP];
+    for phrases in &versions[1..] {
+        assert_eq!(
+            jobs_of(&rig, phrases),
+            run_jobs,
+            "前提: 時間を変える要素と前後の間の 3 つ"
+        );
+    }
+    let expected: Vec<Vec<f32>> = versions
+        .iter()
+        .map(|phrases| expected_timed(&rig, phrases))
+        .collect();
+    let all: Vec<&[Arc<Phrase>]> = versions.iter().map(Vec::as_slice).collect();
+    show_and_wait(&mut rig, versions[0].clone());
+    let gates = install_gates(&mut rig);
+    let mut heard = rig.start_listening();
+    rig.listen_until(&mut heard, 14_000);
+    let mut switches = vec![(0, 0)];
+    let mut playing = Vec::new();
+
+    for (k, phrases) in versions.iter().enumerate().skip(1) {
+        rig.show(phrases.clone());
+        let waiting = rig.wait_waiting(&gates);
+        if k == 1 {
+            assert_eq!(waiting, run_jobs);
+        }
+        // 後ろの方から通すと、時間を変える要素が版の中で最後になる (間だけがそろった状態ができる)
+        rig.release(&gates, waiting[waiting.len() - 1], Verdict::Pass);
+
+        let column = rig.heard_column();
+        let version = (0..=k)
+            .find(|&version| column == expected[version])
+            .unwrap_or_else(|| panic!("版 {k}: 列がどの版の並びとも違う"));
+        playing.push(version);
+        if version != switches[switches.len() - 1].1 {
+            switches.push((heard.len(), version));
+        }
+        assert_column_boundaries(&rig, &all);
+        rig.listen_until(&mut heard, 14_000 + 2_000 * k);
+    }
+
+    // ひと続きの 3 つのジョブはまとめて出るので、出した版は 3 回の後にそろう
+    assert_eq!(playing, vec![0, 0, 1, 1, 1, 3, 3, 3]);
+    let at = heard.len();
+    gates.open();
+    rig.wait_jobs_finished();
+    assert_bit_identical(&rig.heard_column(), &expected[8], "最後の版の列");
+    assert_column_boundaries(&rig, &all);
+    switches.push((at, 8));
+    rig.listen_until(&mut heard, TOTAL);
+    let switched: Vec<(usize, &[f32])> = switches
+        .iter()
+        .map(|&(at, version)| (at, expected[version].as_slice()))
+        .collect();
+    assert_heard(&heard, &switched);
+}
+
 // ---- E6 ----
 
 #[test]
@@ -579,34 +685,46 @@ fn e7_missing_frames_or_marks_play_the_original_run() {
     rig.assert_plays(BUFFER, &expected, "解析のフレームの値が入った後");
 }
 
-#[test]
-fn e7_a_failed_gap_brings_back_only_its_run() {
+/// B を動かす編集 `change` の版で、B のひと続きのジョブ `run_jobs` のうち `failing` を失敗させると、そのひと続きだけが
+/// 元の位置の元の音になり、版が変わると `failing` だけを出し直すこと。 直前の版は `previous`。
+#[track_caller]
+fn assert_only_the_failed_run_falls_back(
+    previous: Vec<Arc<Phrase>>,
+    change: impl Fn(Note) -> Note,
+    run_jobs: &[Job],
+    failing: Job,
+) {
     let tmp = TempDir::new("timed-switch");
     let mut rig = switching_rig(&tmp);
-    show_and_wait(&mut rig, phrases_with(moved_b(240)));
+    assert!(
+        expected_timed(&rig, &previous) != rig.samples,
+        "前提: 直前の版は元の音と違う"
+    );
+    show_and_wait(&mut rig, previous);
     // A と C の音高は、B のひと続き `[14640, 31320)` の前と後ろ
     let edits = |note| raise(5, 100.0)(raise(1, 100.0)(note));
-    let next = phrases_with(|note| edits(moved_b(960)(note)));
+    let next = phrases_with(|note| edits(change(note)));
     let fallen = expected_timed(&rig, &phrases_with(edits));
     let full = expected_timed(&rig, &next);
     let phrase_c: Job = (Kind::Phrase, 32_640);
+    let mut jobs = vec![PHRASE_A, phrase_c];
+    jobs.extend_from_slice(run_jobs);
+    jobs.sort_unstable();
+    assert_eq!(jobs_of(&rig, &next), jobs, "前提: 出すジョブ");
     let gates = install_gates(&mut rig);
 
     rig.show(next.clone());
-    assert_eq!(
-        rig.wait_waiting(&gates),
-        vec![PHRASE_A, phrase_c, FRONT_GAP, BACK_GAP]
-    );
-    rig.release(&gates, FRONT_GAP, Verdict::Fail);
-    // 同じひと続きの後ろの間がまだ動いていても、すぐ元の位置の元の音になる
+    assert_eq!(rig.wait_waiting(&gates), jobs);
+    rig.release(&gates, failing, Verdict::Fail);
+    // 同じひと続きのほかのジョブがまだ動いていても、すぐ元の位置の元の音になる
     assert_bit_identical(&rig.heard_column(), &rig.samples.clone(), "失敗の直後");
-    rig.release(&gates, BACK_GAP, Verdict::Pass);
-    rig.release(&gates, PHRASE_A, Verdict::Pass);
-    rig.release(&gates, phrase_c, Verdict::Pass);
+    for job in jobs.into_iter().filter(|job| *job != failing) {
+        rig.release(&gates, job, Verdict::Pass);
+    }
 
     // ひと続きの始まりの直前と終わりの直後を含めて、全体を比べる
     assert_bit_identical(&rig.heard_column(), &fallen, "B のひと続きだけが元の音");
-    rig.assert_plays(BUFFER, &fallen, "B の前の間が失敗");
+    rig.assert_plays(BUFFER, &fallen, "失敗した後");
     assert_eq!(rig.loaded.session.render_failures_for_test(), 1);
     let started = rig.started();
     rig.settle();
@@ -614,10 +732,30 @@ fn e7_a_failed_gap_brings_back_only_its_run() {
 
     // 版が変わると、また試す
     rig.show(next);
-    assert_eq!(rig.wait_waiting(&gates), vec![FRONT_GAP]);
-    rig.release(&gates, FRONT_GAP, Verdict::Pass);
+    assert_eq!(rig.wait_waiting(&gates), vec![failing]);
+    rig.release(&gates, failing, Verdict::Pass);
     rig.assert_plays(BUFFER, &full, "出し直した後");
     assert_eq!(rig.started(), started + 1);
+}
+
+#[test]
+fn e7_a_failed_gap_brings_back_only_its_run() {
+    assert_only_the_failed_run_falls_back(
+        phrases_with(moved_b(240)),
+        moved_b(960),
+        &[FRONT_GAP, BACK_GAP],
+        FRONT_GAP,
+    );
+}
+
+#[test]
+fn e7_a_failed_time_element_brings_back_only_its_run() {
+    assert_only_the_failed_run_falls_back(
+        phrases_with(b_stretched(240)),
+        b_stretched(480),
+        &[TIME_B, FRONT_GAP, BACK_GAP],
+        TIME_B,
+    );
 }
 
 /// すべての音符を +960 動かした版。 全体が 1 つのひと続きになる。
