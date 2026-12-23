@@ -14,6 +14,7 @@ use vox_core::SystemClock;
 use vox_core::logging::Logging;
 
 use super::*;
+use crate::log_bridge::EframeStorageLog;
 use crate::startup;
 
 /// 行を書き終えるのを待つ上限。 止まったテストを失敗させるためだけに使う。
@@ -311,4 +312,82 @@ fn normal_use_writes_no_extra_lines() {
     assert!(lines[0].contains("app started"), "{}", lines[0]);
     assert!(lines[1].contains("app exited"), "{}", lines[1]);
     assert!(returned.is_ok());
+}
+
+// ---- f174: eframe の保存の失敗の受け渡し (L1、L3) ----
+
+/// `log` の記録を 1 つ作り、受け手の `log` を直接呼ぶ。 全体の受け手はプロセス全体で 1 つなので、設定しない。
+fn send_record(target: &str, level: log::Level, message: &str) {
+    log::Log::log(
+        &EframeStorageLog,
+        &log::Record::builder()
+            .target(target)
+            .level(level)
+            .args(format_args!("{message}"))
+            .build(),
+    );
+}
+
+#[test]
+fn l1_warnings_and_errors_of_the_eframe_storage_are_written_with_their_level_and_text() {
+    let dir = TempDir::new("log-f174-l1");
+    let logging = start_in(dir.path(), 4242);
+    keep_interest_dispatch();
+    let _guard = tracing::dispatcher::set_default(&logging.dispatch());
+
+    send_record(
+        "eframe::native::file_storage",
+        log::Level::Warn,
+        "Failed to parse RON: 1:1: Expected opening `{`",
+    );
+    send_record(
+        "eframe::native::file_storage",
+        log::Level::Error,
+        "Failed to create file window_layout.ron: access denied",
+    );
+
+    let text = written(&logging, dir.path());
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "{text}");
+    assert!(lines[0].contains(" WARN "), "{}", lines[0]);
+    assert!(
+        lines[0].contains("Failed to parse RON: 1:1: Expected opening `{`"),
+        "{}",
+        lines[0]
+    );
+    assert!(lines[1].contains(" ERROR "), "{}", lines[1]);
+    assert!(
+        lines[1].contains("Failed to create file window_layout.ron: access denied"),
+        "{}",
+        lines[1]
+    );
+}
+
+#[test]
+fn l3_lower_levels_and_other_targets_are_not_written() {
+    let dir = TempDir::new("log-f174-l3");
+    let logging = start_in(dir.path(), 4242);
+    keep_interest_dispatch();
+    let _guard = tracing::dispatcher::set_default(&logging.dispatch());
+
+    for level in [log::Level::Info, log::Level::Debug, log::Level::Trace] {
+        send_record("eframe::native::file_storage", level, "lower level");
+    }
+    for target in [
+        "eframe",
+        "eframe::native",
+        "eframe::native::file_storage::x",
+        "winit",
+        "wgpu_core",
+    ] {
+        for level in [log::Level::Error, log::Level::Warn] {
+            send_record(target, level, "other target");
+        }
+    }
+    tracing::warn!("sentinel");
+
+    let text = written(&logging, dir.path());
+    // ログが書かれていることを確かめたうえで、ほかの行がないことを確かめる
+    assert_eq!(lines_with(&text, "sentinel").len(), 1, "{text}");
+    assert_eq!(text.lines().count(), 1, "{text}");
 }

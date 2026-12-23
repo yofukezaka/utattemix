@@ -24,6 +24,7 @@ mod lane_axis;
 mod layout_memory;
 mod license_window;
 mod local_offset;
+mod log_bridge;
 mod lower_pane;
 mod menu_items;
 mod messages;
@@ -97,6 +98,8 @@ fn main() -> eframe::Result {
     // panic のフックは、購読者を設定した後に入れる。 UI スレッド (ここ) の panic は、行を書き終えるのを待つ
     vox_core::panic_log::install(logging.flusher());
     startup::log_started(pid);
+    // eframe が `log` で知らせる配置の記憶の失敗を、ログに残す。 eframe がファイルを読む前に設定する
+    log_bridge::install();
     let log_guard = logging.into_guard();
 
     // フォントの読み込みはイベントループを始める前 (ウィンドウを出す前) に行う。
@@ -119,9 +122,13 @@ fn main() -> eframe::Result {
         pid,
     );
 
+    let layout_path = layout_memory::file_path(&vox_core::default_settings_dir());
+    // eframe は、ファイルを開けないことを知らせないので、読む前に確かめる
+    layout_memory::warn_if_unreadable(&layout_path);
+
     let result = eframe::run_native(
         APP_TITLE,
-        native_options(layout_memory::file_path(&vox_core::default_settings_dir())),
+        native_options(layout_path),
         Box::new(move |cc| {
             cc.egui_ctx.set_fonts(font_definitions);
             // ウィンドウの記憶を読めたときは、eframe が戻した位置・大きさ・最大化のままにする。 読めないときは、初回の

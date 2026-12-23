@@ -766,3 +766,53 @@ fn l2_missing_keys_write_nothing() {
     assert!(!text.contains("utattemix::layout_memory"), "{text}");
     assert!(!text.contains("saved layout value"), "{text}");
 }
+
+#[test]
+fn l2_a_missing_file_and_a_plain_file_write_nothing() {
+    let dir = TempDir::new("layout-l2-file-quiet");
+    let logging = start_in(dir.path(), 4242);
+    keep_interest_dispatch();
+    let _guard = tracing::dispatcher::set_default(&logging.dispatch());
+    let settings = TempDir::new("layout-l2-file-quiet-settings");
+
+    // ファイルがないパスと、親のフォルダがないパス
+    layout_memory::warn_if_unreadable(&settings.path().join("window_layout.ron"));
+    layout_memory::warn_if_unreadable(&settings.path().join("missing").join("window_layout.ron"));
+    // 普通のファイル
+    layout_memory::warn_if_unreadable(&settings.write("window_layout.ron", b"{}"));
+    tracing::warn!("sentinel");
+
+    let text = written(&logging, dir.path());
+    assert_eq!(lines_with(&text, "sentinel").len(), 1, "{text}");
+    assert_eq!(text.lines().count(), 1, "{text}");
+}
+
+#[test]
+fn l2_a_file_that_cannot_be_opened_writes_one_warning() {
+    let dir = TempDir::new("layout-l2-file-blocked");
+    let logging = start_in(dir.path(), 4242);
+    keep_interest_dispatch();
+    let _guard = tracing::dispatcher::set_default(&logging.dispatch());
+    let settings = TempDir::new("layout-l2-file-blocked-settings");
+    // 同じ名前のフォルダは、あるのに開けない
+    let path = settings.path().join("window_layout.ron");
+    std::fs::create_dir(&path).unwrap();
+
+    layout_memory::warn_if_unreadable(&path);
+
+    let text = written(&logging, dir.path());
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 1, "{text}");
+    assert!(lines[0].contains(" WARN "), "{}", lines[0]);
+    assert!(
+        lines[0].contains("utattemix::layout_memory"),
+        "{}",
+        lines[0]
+    );
+    assert!(
+        lines[0].contains("saved layout file cannot be opened"),
+        "{}",
+        lines[0]
+    );
+    assert!(lines[0].contains("window_layout.ron"), "{}", lines[0]);
+}

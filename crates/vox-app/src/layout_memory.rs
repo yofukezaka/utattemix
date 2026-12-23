@@ -25,6 +25,16 @@ pub fn file_path(settings_dir: &Path) -> PathBuf {
     settings_dir.join(FILE_NAME)
 }
 
+/// 記憶のファイルがあるのに開けないときに、WARN を 1 行書く。 eframe は開けないことを知らせないので、eframe が読む
+/// 前に呼ぶ。 ファイルがないことは失敗としない
+pub fn warn_if_unreadable(path: &Path) {
+    if let Err(error) = std::fs::File::open(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(path = %path.display(), error = %error, "saved layout file cannot be opened");
+    }
+}
+
 /// 覚えるペインの大きさ (px)。 記憶がない値は `None`
 #[derive(Default, PartialEq, Debug, Clone, Copy)]
 pub struct PaneSizes {

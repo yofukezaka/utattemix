@@ -3125,6 +3125,7 @@ dependencies = [
  "eframe",
  "egui-winit",
  "egui_kittest",
+ "log",
  "rfd",
  "tracing",
  "vox-core",
