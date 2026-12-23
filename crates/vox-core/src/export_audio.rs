@@ -96,7 +96,8 @@ pub enum ExportAudioError {
         name: String,
         at: Seconds,
     },
-    /// 音を作れなかった。
+    /// 音を作れなかった。 同時に動かした複数のレンダリングが失敗したときは、先に終わったものを持つ (並びの順の
+    /// 最初とは限らない)。
     RenderFailed {
         track: TrackId,
         name: String,
@@ -348,13 +349,15 @@ impl ExportContent {
         let mut estimated = PitchMarkStore::default();
         let mut done = 0;
         for (index, time_map, at) in unmarked {
+            check_cancel(progress)?;
             let track = &self.tracks[index];
             let (Some(analysis), Some(frames)) = (&track.analysis, &track.frames) else {
                 continue;
             };
             if !estimated.contains(&track.source, &analysis.frames) {
                 let report = |fraction: f64| {
-                    progress.report(MARKS_SHARE * (f64::from(done) + fraction) / pairs as f64);
+                    // 割ってから掛ける。 掛けてから割ると、丸めで最後の報告が `MARKS_SHARE` を超え、次の報告で戻る
+                    progress.report(MARKS_SHARE * ((f64::from(done) + fraction) / pairs as f64));
                 };
                 let Some(pool) = self.pool.get() else {
                     return Err(track.render_failed(at, "worker pool unavailable"));
@@ -433,7 +436,8 @@ impl ExportContent {
     /// 計画 `plans` の要素のうち、結果がないものをプールで作り、`finished` に入れる。 同じキーは 1 回だけ作る。
     ///
     /// 同時に出すのはプールのスレッドの半分までにして、残りを再生のジョブに空けておく。 中止と失敗では、動いている
-    /// ジョブを待たずに戻る (後から届く結果は、受け手がないので捨てられる)。
+    /// ジョブを待たずに戻る (後から届く結果は、受け手がないので捨てられる)。 同時に動いている複数が失敗するときは、
+    /// 先に終わったものの失敗を返す。
     fn render_missing(
         &mut self,
         plans: &[Option<Vec<PlanElement>>],
@@ -524,7 +528,8 @@ enum Marking {
     Done(Result<Option<Vec<SourceFrame>>, String>),
 }
 
-enum MarkingError {
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum MarkingError {
     Cancelled,
     /// 計算が panic した。
     Failed(String),
@@ -554,18 +559,29 @@ fn estimate_in_pool(
     progress: &dyn AnalysisProgress,
     report: impl Fn(f64),
 ) -> Result<Vec<SourceFrame>, MarkingError> {
+    let (pcm, frames) = (Arc::clone(pcm), Arc::clone(frames));
+    run_in_pool(pool, progress, report, move |inner| {
+        let mono = to_mono(pcm.samples(), pcm.channels());
+        estimate_pitch_marks(&mono, pcm.sample_rate(), &frames, inner)
+    })
+}
+
+/// ピッチマークの計算 `compute` をプールの中で動かし、結果を待つ。 待つ間に中止が求められたら、計算の側にも伝えて、
+/// 終わるのを待たずに戻る。 `compute` に渡す口の進み具合は `report` に渡す。 `compute` の `None` は中止。
+pub(crate) fn run_in_pool(
+    pool: &ThreadPool,
+    progress: &dyn AnalysisProgress,
+    report: impl Fn(f64),
+    compute: impl FnOnce(&dyn AnalysisProgress) -> Option<Vec<SourceFrame>> + Send + 'static,
+) -> Result<Vec<SourceFrame>, MarkingError> {
     let (sender, receiver) = crossbeam_channel::unbounded();
     let cancel = Arc::new(AtomicBool::new(false));
     let inner = PoolProgress {
         sender,
         cancel: Arc::clone(&cancel),
     };
-    let (pcm, frames) = (Arc::clone(pcm), Arc::clone(frames));
     pool.spawn(inherit(move || {
-        let outcome = catch_unwind(AssertUnwindSafe(|| {
-            let mono = to_mono(pcm.samples(), pcm.channels());
-            estimate_pitch_marks(&mono, pcm.sample_rate(), &frames, &inner)
-        }));
+        let outcome = catch_unwind(AssertUnwindSafe(|| compute(&inner)));
         let result = outcome.map_err(|payload| {
             log_panic("pitch_marks", payload.as_ref());
             panic_message(payload.as_ref())

@@ -12,18 +12,20 @@ use crossbeam_channel::Receiver;
 use vox_analysis::{AnalysisProgress, estimate_pitch_marks};
 use vox_engine::{CompareRoute, TrackMix};
 use vox_model::{
-    AnalysisFrames, AnalysisHash, Cents, FrameClass, FrameCount, FrameOffset, NoteId, Phrase,
-    PitchMarks, Seconds, TrackId, TrackRole, VocalAnalysis,
+    AnalysisHash, FrameCount, FrameOffset, NoteId, Phrase, PitchMarks, Seconds, TrackId, TrackRole,
+    VocalAnalysis,
 };
 use vox_render::{PhraseRenderInput, PsolaRenderer, RenderedSegment, VoiceRenderer};
 use vox_testkit::{noise, wav_f32, wav_pcm16};
 
-use crate::export_audio::{ExportAudio, ExportAudioError, ExportContent, SilentTrack};
+use crate::export_audio::{
+    ExportAudio, ExportAudioError, ExportContent, MarkingError, SilentTrack, run_in_pool,
+};
 use crate::null_tests::assert_bit_identical;
 use crate::plan_elements::{PlanElement, PlanKind};
 use crate::project_tests;
 use crate::render_playback_tests::{
-    PITCH, PanickingRenderer, RATE, RecordingRenderer, Rig, TOTAL, phrases_with, raise,
+    PanickingRenderer, RATE, RecordingRenderer, Rig, analysis_frames_with, phrases_with, raise,
 };
 use crate::render_work::ElementKey;
 use crate::test_support::{Capture, TempDir, WAIT_LIMIT, l1_wav, load_and_wait};
@@ -69,6 +71,20 @@ impl AnalysisProgress for Recorder {
     fn is_cancelled(&self) -> bool {
         self.0.polls.fetch_add(1, Ordering::SeqCst);
         self.0.cancel.load(Ordering::SeqCst)
+    }
+}
+
+/// 最初の `allowed` 回の確かめの後は、中止を求めている進捗の口。
+struct CancelAfter {
+    allowed: usize,
+    polls: AtomicUsize,
+}
+
+impl AnalysisProgress for CancelAfter {
+    fn report(&self, _fraction: f64) {}
+
+    fn is_cancelled(&self) -> bool {
+        self.polls.fetch_add(1, Ordering::SeqCst) >= self.allowed
     }
 }
 
@@ -497,8 +513,15 @@ fn a_failed_render_stops_the_rest() {
     assert_eq!(renderer.0.load(Ordering::SeqCst), 1, "残りは出さない");
 }
 
+// panic の元は `estimate_pitch_marks` の `debug_assert_eq!` で、release では起きない。 本番のコードを変えずに、
+// ビルドの種類によらず計算を panic させる入力がないので、デバッグビルドでだけ確かめる
+#[cfg(debug_assertions)]
 #[test]
 fn a_panic_while_marking_the_pitch_is_a_render_failure() {
+    use vox_model::{AnalysisFrames, Cents, FrameClass};
+
+    use crate::render_playback_tests::{PITCH, TOTAL};
+
     let tmp = TempDir::new("export-audio");
     let mut rig = Rig::new(&tmp);
     // 音源 (48000 Hz) と違うサンプルレートの解析のフレームの値は、ピッチマークの計算の表明に当たる
@@ -682,6 +705,69 @@ fn m12_a_cancel_before_planning_stops_without_rendering() {
     assert_eq!(calls.counts(), (0, 0, 0));
 }
 
+#[test]
+fn m12_a_cancel_is_checked_before_marking_the_pitch() {
+    let tmp = TempDir::new("export-audio");
+    let mut rig = Rig::new(&tmp);
+    push(&mut rig, phrases_with(raise(3, 100.0)));
+    let mut content = content_of(&rig.loaded.session);
+    // 中止を確かめずにピッチマークを求めに進めば、プールがないので失敗になる
+    content.pool = WorkerPool::unavailable();
+    // 1 回目の計画は、トラックごとに 1 回だけ確かめる
+    let progress = CancelAfter {
+        allowed: 1,
+        polls: AtomicUsize::new(0),
+    };
+
+    let result = content.render(&progress);
+
+    assert_eq!(result.err(), Some(ExportAudioError::Cancelled));
+}
+
+#[test]
+fn m12_a_cancel_stops_the_computation_in_the_pool() {
+    let pool = WorkerPool::with_threads(1).get().expect("プール");
+    let recorder = Recorder::default();
+    let (entered_sender, entered) = crossbeam_channel::unbounded();
+    let (stopped_sender, stopped) = crossbeam_channel::unbounded();
+    let canceller = {
+        let recorder = recorder.clone();
+        std::thread::spawn(move || {
+            let entered = entered.recv_timeout(WAIT_LIMIT);
+            recorder.cancel();
+            entered
+        })
+    };
+
+    // 中止が伝わるまで (上限は 5 秒) 回り、伝わったかを知らせる計算
+    let result = run_in_pool(
+        &pool,
+        &recorder,
+        |_| {},
+        move |inner: &dyn AnalysisProgress| {
+            let _ = entered_sender.send(());
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !inner.is_cancelled() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let _ = stopped_sender.send(inner.is_cancelled());
+            None
+        },
+    );
+
+    assert_eq!(result, Err(MarkingError::Cancelled));
+    assert_eq!(
+        canceller.join().expect("中止する側"),
+        Ok(()),
+        "計算が始まった"
+    );
+    assert_eq!(
+        stopped.recv_timeout(WAIT_LIMIT),
+        Ok(true),
+        "計算の側に中止が伝わる"
+    );
+}
+
 /// 報告が 0.0 以上 1.0 以下で減らず、最後が 1.0。
 #[track_caller]
 fn assert_progress(reports: &[f64]) {
@@ -737,6 +823,52 @@ fn m12_progress_never_goes_back() {
         reports.iter().any(|value| (*value - 0.6).abs() < 1e-9),
         "レンダリングの途中: {reports:?}"
     );
+}
+
+#[test]
+fn m12_progress_never_goes_back_with_three_pitch_mark_pairs() {
+    let tmp = TempDir::new("export-audio");
+    let mut rig = Rig::new(&tmp);
+    rig.loaded.session.set_worker_threads_for_test(1);
+    for _ in 0..2 {
+        load_and_wait(
+            &mut rig.loaded.session,
+            TrackRole::CoverVocal,
+            &tmp.path().join("voice.wav"),
+        );
+    }
+    // 解析の違う 3 本は、(音源, 解析) の組が 3 つになる
+    let analyses = [
+        rig.analysis,
+        rig.loaded
+            .session
+            .insert_analysis_frames(analysis_frames_with(0.6)),
+        rig.loaded
+            .session
+            .insert_analysis_frames(analysis_frames_with(0.7)),
+    ];
+    let session = &mut rig.loaded.session;
+    let mut new = (**session.committed_document()).clone();
+    let tracks: Vec<TrackId> = new.tracks().iter().map(|track| track.id).collect();
+    assert_eq!(tracks.len(), 3, "前提: 3 本");
+    for (track, analysis) in tracks.into_iter().zip(analyses) {
+        new = new
+            .with_track_analysis(
+                track,
+                Some(VocalAnalysis {
+                    frames: analysis,
+                    phrases: phrases_with(raise(3, 100.0)),
+                    next_note_id: NoteId(100),
+                }),
+            )
+            .expect("トラックがある");
+    }
+    session.push_version_for_test(new);
+    let recorder = Recorder::default();
+
+    assert!(content_of(&rig.loaded.session).render(&recorder).is_ok());
+
+    assert_progress(&recorder.reports());
 }
 
 // ---- 写し取り ----
