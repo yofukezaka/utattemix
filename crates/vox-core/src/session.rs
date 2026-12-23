@@ -1785,8 +1785,8 @@ impl Session {
     /// ドキュメント・編集履歴・ソースの登録簿・解析のフレームの値とピッチマークの保持の場所・プロジェクトのパスを、
     /// まとめて差し替える (開く、新規プロジェクト)。 解析のフレームの値とピッチマークを手放すのは、ここだけ。
     ///
-    /// 読み込み・再リンク・解析のジョブはキャンセルし、トランザクションと保留したコマンドは捨てる。 再生は止めて位置を 0 に戻し、
-    /// 全トラックに新しい入力の版番号を振る。 差し替えた直後は未保存の変更なし。
+    /// 読み込み・再リンク・解析のジョブはキャンセルし (書き出しは続ける)、トランザクションと保留したコマンドは捨てる。
+    /// 再生は止めて位置を 0 に戻し、全トラックに新しい入力の版番号を振る。 差し替えた直後は未保存の変更なし。
     #[allow(clippy::too_many_arguments)]
     fn install(
         &mut self,
@@ -1799,10 +1799,10 @@ impl Session {
         project_path: Option<PathBuf>,
     ) {
         // 読み込み・再リンク・解析のジョブはキャンセルする (差し替えた後のドキュメントにトラックを加えたり、パスを変えたり、
-        // 解析結果を入れたりしない)
+        // 解析結果を入れたりしない)。 書き出しは、始めた時点の内容を持つので続ける
         self.host.cancel_matching(|kind| match kind {
             JobKind::Load | JobKind::Relink | JobKind::Analyze | JobKind::PitchMarks => true,
-            JobKind::OpenProject => false,
+            JobKind::OpenProject | JobKind::Export => false,
         });
         self.transaction = None;
         self.pending_commands.clear();

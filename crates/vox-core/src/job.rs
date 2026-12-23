@@ -43,6 +43,8 @@ pub enum JobKind {
     /// ピッチマークだけを求める (f046)。 ステータス表示に行を出さず (`Session::jobs` が除く)、失敗はログだけ。
     /// `file_name` は音源のファイル名。
     PitchMarks,
+    /// WAV の書き出し (f146)。 `file_name` は書き出し先の、拡張子を含むファイル名。 プロジェクトを差し替えても続ける。
+    Export,
 }
 
 /// ステータス表示の 1 行に出すジョブの状態。
@@ -50,7 +52,7 @@ pub enum JobKind {
 pub struct JobStatus {
     pub id: JobId,
     pub kind: JobKind,
-    /// 読み込みなら拡張子を含むファイル名、プロジェクトを開くならフォルダの名前。
+    /// 何の名前かは種類ごとに違う (`JobKind` の各種類の説明)。
     pub file_name: String,
     /// 進捗 (0 以上 100 以下の整数。 減らない)。
     pub percent: u8,
@@ -122,7 +124,13 @@ pub(crate) trait JobDefinition: Send + Sync + 'static {
     fn on_spawn_failed(&self) -> Self::Output;
     /// 結果の見立て (ログ用)。
     fn outcome(&self, output: &Self::Output) -> JobOutcome;
-    /// 結果を反映する (UI スレッドで動く)。 旗を立てたジョブと、`Cancelled` の結果には呼ばない。
+    /// キャンセルの旗が立っていても、この結果を捨てないか。 真の結果は、旗がないときと同じように扱う。
+    /// 取り消せないところまで進んだジョブ (書き出し先を置き換えた後の書き出し) が使う。
+    fn keeps_result_when_cancelled(&self, _output: &Self::Output) -> bool {
+        false
+    }
+    /// 結果を反映する (UI スレッドで動く)。 `Cancelled` の結果と、旗を立てたジョブの結果
+    /// (`keeps_result_when_cancelled` が真のものを除く) には呼ばない。
     fn apply(
         &self,
         id: JobId,
@@ -145,6 +153,7 @@ trait ErasedJob: Send + Sync {
     fn percent(&self, stages: &[StageProgress]) -> u8;
     fn spawn_failed_output(&self) -> Box<dyn Any + Send>;
     fn outcome(&self, output: &(dyn Any + Send)) -> JobOutcome;
+    fn keeps_result_when_cancelled(&self, output: &(dyn Any + Send)) -> bool;
     fn apply(
         &self,
         id: JobId,
@@ -199,6 +208,12 @@ impl<D: JobDefinition> ErasedJob for D {
         }
     }
 
+    fn keeps_result_when_cancelled(&self, output: &(dyn Any + Send)) -> bool {
+        output
+            .downcast_ref::<D::Output>()
+            .is_some_and(|output| JobDefinition::keeps_result_when_cancelled(self, output))
+    }
+
     fn apply(
         &self,
         id: JobId,
@@ -226,6 +241,7 @@ fn kind_name(kind: JobKind) -> &'static str {
         JobKind::Relink => "relink",
         JobKind::Analyze => "analyze",
         JobKind::PitchMarks => "pitch_marks",
+        JobKind::Export => "export",
     }
 }
 
@@ -594,9 +610,9 @@ impl JobHost {
     }
 }
 
-/// 届いた結果を 1 つ処理する (UI スレッドで動く)。 旗が立っていれば、結果によらず「job cancelled」を書いて
-/// `discarded` を呼び、反映しない。 立っていなければ `outcome` に従ってログを書き、`Cancelled` 以外は `apply` を呼ぶ。
-/// どの場合も、ジョブが `.pcm` を作っていれば、最後にキャッシュの掃除を依頼する。
+/// 届いた結果を 1 つ処理する (UI スレッドで動く)。 旗が立っていて、`keeps_result_when_cancelled` が偽の結果なら、
+/// 「job cancelled」を書いて `discarded` を呼び、反映しない。 それ以外は `outcome` に従ってログを書き、`Cancelled`
+/// 以外は `apply` を呼ぶ。 どの場合も、ジョブが `.pcm` を作っていれば、最後にキャッシュの掃除を依頼する。
 pub(crate) fn handle_done(
     done: JobDone,
     mut entry: HostEntry,
@@ -613,7 +629,9 @@ pub(crate) fn handle_done(
     let job_path = entry.definition.log_path().to_path_buf();
     // 結果が持つ `.pcm` の保護 (`PcmMap`) は、掃除を依頼する前に手放す
     let output = done.output;
-    if entry.cancel.load(Ordering::SeqCst) {
+    if entry.cancel.load(Ordering::SeqCst)
+        && !entry.definition.keeps_result_when_cancelled(&*output)
+    {
         tracing::info!(kind = %kind, job, path = %job_path.display(), "job cancelled");
         entry.definition.discarded(id, session);
         drop(output);
