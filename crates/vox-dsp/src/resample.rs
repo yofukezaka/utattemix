@@ -775,4 +775,100 @@ mod tests {
         let mut exact = StreamResampler::new(44100, 48000, 1, 294);
         assert_eq!(exact.render(1, |d, _| d.fill(0.0), |_, _| {}), Ok(()));
     }
+
+    /// `total` フレームの出力を、1 回の `render` で作るフレーム数を `sizes` の順に繰り返して作り (最後は端数)、
+    /// 出力 (ステレオのインターリーブ) をつないで返す。 入力は、左が 440 Hz (振幅 0.5)、右が 1000 Hz (振幅 0.25) の
+    /// 正弦波。
+    fn render_in_calls(
+        resampler: &mut StreamResampler,
+        source_rate: u32,
+        total: usize,
+        sizes: &[usize],
+    ) -> Vec<f32> {
+        let mut next = 0;
+        let mut output = Vec::with_capacity(total * 2);
+        let mut remaining = total;
+        for &size in sizes.iter().cycle() {
+            if remaining == 0 {
+                break;
+            }
+            let frames = size.min(remaining);
+            resampler
+                .render(
+                    frames,
+                    |dst, _| {
+                        for frame in dst.chunks_mut(2) {
+                            let time = next as f64 / f64::from(source_rate);
+                            frame[0] = (0.5 * (std::f64::consts::TAU * 440.0 * time).sin()) as f32;
+                            frame[1] =
+                                (0.25 * (std::f64::consts::TAU * 1000.0 * time).sin()) as f32;
+                            next += 1;
+                        }
+                    },
+                    |_, samples| output.extend_from_slice(samples),
+                )
+                .expect("the input fits the input buffer");
+            remaining -= frames;
+        }
+        output
+    }
+
+    // 書き出しで同じ音を 2 回作ることと、範囲だけの書き出し (曲の頭から作って前を捨てる) は、この性質を前提にする。
+    #[test]
+    fn the_output_does_not_depend_on_the_frames_per_call() {
+        // (入力のレート, 出力のレート, 出力のブロック, 作るフレーム数, `Fft` を使うか)
+        for (source_rate, target_rate, block, total, uses_fft) in [
+            (44100, 48000, 320, 20_000, true),
+            (48000, 44100, 294, 20_000, true),
+            (48000, 96000, 512, 20_000, true),
+            (96000, 48000, 128, 20_000, true),
+            // 最大公約数が 1 で、内部のブロックが大きい。
+            (44101, 48000, 48_000, 100_000, true),
+            // sinc 補間 (`Async`)。
+            (383_999, 8000, 32, 20_000, false),
+        ] {
+            let new_resampler =
+                || StreamResampler::new(source_rate, target_rate, 2, INPUT_BUFFER_FRAMES);
+            let resampler = new_resampler();
+            assert_eq!(
+                (resampler.block_out, resampler.uses_fft()),
+                (block, uses_fft),
+                "{source_rate} -> {target_rate}"
+            );
+            let render =
+                |sizes: &[usize]| render_in_calls(&mut new_resampler(), source_rate, total, sizes);
+            let expected = render(&[4096]);
+            assert_eq!(expected.len(), total * 2, "{source_rate} -> {target_rate}");
+            // 出力がすべて 0.0 だと、比べても何も確かめられない。
+            assert!(
+                expected.iter().any(|sample| *sample != 0.0),
+                "{source_rate} -> {target_rate}"
+            );
+            let size_patterns: [&[usize]; 6] = [
+                &[1],
+                &[block - 1],
+                &[block],
+                &[block + 1],
+                &[16_384],
+                &[1, block, 7, block + 1, 4096],
+            ];
+            for sizes in size_patterns {
+                let actual = render(sizes);
+                assert_eq!(
+                    actual.len(),
+                    total * 2,
+                    "{source_rate} -> {target_rate}, {sizes:?}"
+                );
+                let first_different_frame = expected
+                    .iter()
+                    .zip(&actual)
+                    .position(|(a, b)| a.to_bits() != b.to_bits())
+                    .map(|sample| sample / 2);
+                assert_eq!(
+                    first_different_frame, None,
+                    "{source_rate} -> {target_rate}, {sizes:?}"
+                );
+            }
+        }
+    }
 }
