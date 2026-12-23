@@ -613,7 +613,14 @@ Get-PrivatePaths -Root ((Split-Path -Parent $PSScriptRoot) + '\') | ForEach-Obje
             $lines.Add([string]$_)
             $code = -1
         } finally {
-            foreach ($name in $saved.Keys) { [System.Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+            foreach ($name in $saved.Keys) {
+                # .NET の呼び出しに $null を渡すと "" になり、なかった変数が空で残るので、消して戻す
+                if ($null -eq $saved[$name]) {
+                    Remove-Item -LiteralPath "env:$name" -ErrorAction Ignore
+                } else {
+                    [System.Environment]::SetEnvironmentVariable($name, $saved[$name])
+                }
+            }
         }
         return @{ Code = $code; Lines = $lines.ToArray(); Output = ($lines -join "`n") }
     }
@@ -628,8 +635,10 @@ Get-PrivatePaths -Root ((Split-Path -Parent $PSScriptRoot) + '\') | ForEach-Obje
         if ($expected.Count -eq 0) {
             Assert-True ($Result.Code -eq 0) "合格するはずが終了コード $($Result.Code): $($Result.Output)"
             Assert-Contains $Result.Output "合格: $realName.zip" "合格の行がない: $($Result.Output)"
+            Assert-NotContains $Result.Output 'この ZIP は配らない' "合格なのに配らないと出る: $($Result.Output)"
         } else {
             Assert-True ($Result.Code -eq 1) "失敗するはずが終了コード $($Result.Code): $($Result.Output)"
+            Assert-Contains ([string]$Result.Lines[-1]) 'この ZIP は配らない' "最後の行に、することがない: $($Result.Output)"
         }
     }
 
@@ -718,24 +727,23 @@ Get-PrivatePaths -Root ((Split-Path -Parent $PSScriptRoot) + '\') | ForEach-Obje
         }
     }
 
-    function Get-CheckDirectoryCount {
-        return @([System.IO.Directory]::GetDirectories([System.IO.Path]::GetTempPath(), 'utattemix-check-*')).Count
-    }
-
     # 実物にない場所。 3 つの場所を 1 つずつ確かめるときに使う
     $fakePlaces = @{ USERPROFILE = "Q:\利用者 の 家\Élodie テ'スト"; CARGO_HOME = 'Q:\道具 の 場所\cargo home' }
 
     Invoke-Case 'C1' {
         Assert-True ($build.Code -eq 0) "build-package.ps1 が失敗した: $($build.Output)"
-        $before = Get-CheckDirectoryCount
+        # 展開先の後始末を見るため、一時フォルダをこの件だけのものにする (ほかの実行のフォルダを数えない)
+        $privateTemp = Join-Path $workDirectory 'c1-temp'
+        [void][System.IO.Directory]::CreateDirectory($privateTemp)
+        $temp = @{ TMP = $privateTemp; TEMP = $privateTemp }
         # 使い方のとおりに呼ぶ
-        Assert-Check (Invoke-Script $null $checkScript @{} @($realZip))
+        Assert-Check (Invoke-Script $null $checkScript $temp @($realZip))
         # 今いる場所からの相対のパスでも読める
         Push-Location -LiteralPath ([System.IO.Path]::GetDirectoryName($realZip))
-        try { Assert-Check (Invoke-Check "$realName.zip") } finally { Pop-Location }
+        try { Assert-Check (Invoke-Check "$realName.zip" $temp) } finally { Pop-Location }
         # 同じ中身を作り直した ZIP も合格する (C5 からの ZIP の作り方の確認)
-        Assert-Check (Invoke-Check (New-Package (Copy-Entries)))
-        Assert-True ($before -eq (Get-CheckDirectoryCount)) '展開したフォルダが残っている'
+        Assert-Check (Invoke-Check (New-Package (Copy-Entries)) $temp)
+        Assert-True (@([System.IO.Directory]::GetDirectories($privateTemp, 'utattemix-check-*')).Count -eq 0) '展開したフォルダが残っている'
     }
 
     if ($WithBuild) {
@@ -781,6 +789,7 @@ Get-PrivatePaths -Root ((Split-Path -Parent $PSScriptRoot) + '\') | ForEach-Obje
             $result = Test-Replaced $exeKey $exe
             Assert-Check $result @('追加の部品')
             Assert-True ($result.Output -match 'vcruntime140\.dll') "C ランタイムの DLL の名前がない: $($result.Output)"
+            Assert-Contains $result.Output 'docs/adr/0052-release-distribution.md' "一覧に足す前に読む文書がない: $($result.Output)"
         }
         Invoke-Case 'C3' {
             $exe = Build-Variant 'no-remap' 'release' @('--release') @()
@@ -800,12 +809,15 @@ Get-PrivatePaths -Root ((Split-Path -Parent $PSScriptRoot) + '\') | ForEach-Obje
         $result = Invoke-Check (New-Package $entries)
         Assert-Check $result @('中身')
         Assert-Contains $result.Output 'LICENSE.txt' '足りないファイルの名前がない'
+        Assert-NotContains $result.Output '0052' "DLL で落ちていないのに ADR を指す: $($result.Output)"
         $result = Test-Replaced $noticesKey ([byte[]]@())
         Assert-Check $result @('中身')
         Assert-Contains $result.Output 'THIRD-PARTY-NOTICES.txt' '空のファイルの名前がない'
     }
 
     Invoke-Case 'C6' {
+        # 項目が 0 個の ZIP も、中身の確認で落ちる
+        Assert-Check (Invoke-Check (New-Package ([ordered]@{}))) @('中身')
         foreach ($extra in "$realName/extra.txt", "$realName/sub/extra.txt", 'other/extra.txt', 'extra.txt') {
             $entries = Copy-Entries
             $entries[$extra] = $utf8.GetBytes('x')
@@ -883,29 +895,37 @@ Get-PrivatePaths -Root ((Split-Path -Parent $PSScriptRoot) + '\') | ForEach-Obje
     }
 
     Invoke-Case 'C12' {
-        $license = (Copy-Entries)[$licenseKey]
-        # 実物にない場所を環境変数で指定しても、正しい ZIP は合格する
-        Assert-Check (Invoke-Check (New-Package (Copy-Entries)) $fakePlaces)
-        $user = $fakePlaces.USERPROFILE
-        $cargo = $fakePlaces.CARGO_HOME
-        $cases = @(
-            @{ Place = $user; Written = $user; Label = 'ユーザーのフォルダ'; Environment = $fakePlaces }
-            @{ Place = $user; Written = $user.Replace('\', '/').ToLowerInvariant(); Label = 'ユーザーのフォルダ'; Environment = $fakePlaces }
-            @{ Place = $cargo; Written = $cargo; Label = 'CARGO_HOME'; Environment = $fakePlaces }
-            @{ Place = $cargo; Written = $cargo.Replace('\', '\\').ToUpperInvariant(); Label = 'CARGO_HOME'; Environment = $fakePlaces }
-            @{ Place = $repositoryRoot; Written = $repositoryRoot; Label = 'リポジトリのルート'; Environment = @{} }
-            @{ Place = $env:USERPROFILE; Written = $env:USERPROFILE; Label = 'ユーザーのフォルダ'; Environment = @{} }
-        )
-        foreach ($case in $cases) {
-            $result = Test-Replaced $licenseKey (Add-DocumentLine $license $case.Written) $case.Environment
+        # 呼んだ側になかった環境変数を、流した後に残さない。 この件の間は CARGO_HOME をなくして確かめる
+        $callerCargoHome = $env:CARGO_HOME
+        Remove-Item -LiteralPath env:CARGO_HOME -ErrorAction Ignore
+        try {
+            $license = (Copy-Entries)[$licenseKey]
+            # 実物にない場所を環境変数で指定しても、正しい ZIP は合格する
+            Assert-Check (Invoke-Check (New-Package (Copy-Entries)) $fakePlaces)
+            $user = $fakePlaces.USERPROFILE
+            $cargo = $fakePlaces.CARGO_HOME
+            $cases = @(
+                @{ Place = $user; Written = $user; Label = 'ユーザーのフォルダ'; Environment = $fakePlaces }
+                @{ Place = $user; Written = $user.Replace('\', '/').ToLowerInvariant(); Label = 'ユーザーのフォルダ'; Environment = $fakePlaces }
+                @{ Place = $cargo; Written = $cargo; Label = 'CARGO_HOME'; Environment = $fakePlaces }
+                @{ Place = $cargo; Written = $cargo.Replace('\', '\\').ToUpperInvariant(); Label = 'CARGO_HOME'; Environment = $fakePlaces }
+                @{ Place = $repositoryRoot; Written = $repositoryRoot; Label = 'リポジトリのルート'; Environment = @{} }
+                @{ Place = $env:USERPROFILE; Written = $env:USERPROFILE; Label = 'ユーザーのフォルダ'; Environment = @{} }
+            )
+            foreach ($case in $cases) {
+                $result = Test-Replaced $licenseKey (Add-DocumentLine $license $case.Written) $case.Environment
+                Assert-Check $result @('フォルダの場所')
+                Assert-Contains $result.Output $case.Label "場所の種類がない: $($result.Output)"
+                Assert-NoPlace $result.Output $case.Place
+            }
+            $result = Test-Replaced $exeKey (Add-Tail (Copy-Entries)[$exeKey] $utf16.GetBytes($cargo)) $fakePlaces
             Assert-Check $result @('フォルダの場所')
-            Assert-Contains $result.Output $case.Label "場所の種類がない: $($result.Output)"
-            Assert-NoPlace $result.Output $case.Place
+            Assert-Contains $result.Output 'CARGO_HOME' '場所の種類がない'
+            Assert-NoPlace $result.Output $cargo
+            Assert-True (-not (Test-Path -LiteralPath env:CARGO_HOME)) '呼んだ側になかった CARGO_HOME が残っている'
+        } finally {
+            $env:CARGO_HOME = $callerCargoHome
         }
-        $result = Test-Replaced $exeKey (Add-Tail (Copy-Entries)[$exeKey] $utf16.GetBytes($cargo)) $fakePlaces
-        Assert-Check $result @('フォルダの場所')
-        Assert-Contains $result.Output 'CARGO_HOME' '場所の種類がない'
-        Assert-NoPlace $result.Output $cargo
     }
 
     Invoke-Case 'C13' {
@@ -913,6 +933,7 @@ Get-PrivatePaths -Root ((Split-Path -Parent $PSScriptRoot) + '\') | ForEach-Obje
         $result = Test-Replaced $exeKey (Set-Everywhere $exe $latin1.GetBytes("imm32.dll`0") $latin1.GetBytes("evil3.dll`0"))
         Assert-Check $result @('追加の部品')
         Assert-Contains $result.Output 'evil3.dll' 'DLL の名前がない'
+        Assert-Contains $result.Output 'docs/adr/0052-release-distribution.md' "一覧に足す前に読む文書がない: $($result.Output)"
         # 遅延読み込みの表。 一覧にある名前なら合格し、ない名前なら落ちる
         Assert-Check (Test-Replaced $exeKey (Add-DelayImport $exe 'DXGI.DLL'))
         $result = Test-Replaced $exeKey (Add-DelayImport $exe 'evil.dll')

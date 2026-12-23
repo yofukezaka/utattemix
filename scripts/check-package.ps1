@@ -17,7 +17,7 @@ $executableName = 'utattemix.exe'
 $documentNames = 'はじめにお読みください.txt', 'LICENSE.txt', 'THIRD-PARTY-NOTICES.txt'
 # 許すのは、Windows 10 に最初から入っているものだけ。 VCRUNTIME、MSVCP、api-ms-win-crt-*、ucrtbase は入れない。
 # 足すときは、Windows 10 に入っていることを Microsoft の文書で確かめ、理由をここに書く。
-# 各行は、確かめた文書 (https://learn.microsoft.com/en-us/ の下) と、そこに書かれた最初の版。
+# 下の各行は、「推定」と書いた行を除き、確かめた文書 (https://learn.microsoft.com/en-us/ の下) と、そこに書かれた最初の版。
 #   関数の文書は、Requirements の表の DLL の行を見た
 #   「all devices」は、uwp/win32-and-com/win32-apis (Windows 10 のすべての端末にある API の一覧)
 $allowedDlls = @(
@@ -39,7 +39,12 @@ $allowedDlls = @(
     'bcryptprimitives.dll'  # windows/win32/seccng/processprng (Windows 8)
     # 次の 2 つは API セット。 C ランタイムの api-ms-win-crt-* とは別で、Windows そのものの一部
     'api-ms-win-core-synch-l1-2-0.dll'        # all devices の WaitOnAddress (10.0.10240)
-    'api-ms-win-core-winrt-error-l1-1-0.dll'  # windows/win32/api/roerrorapi/nf-roerrorapi-rooriginateerrorw (Windows 8)
+    # winrt-error の行は推定を含む。 この DLL から読み込むのは RoOriginateErrorW だけ。
+    #   Windows SDK 10.0.26100 の App Certification Kit の SupportedAPIsXML-6.2.0.xml (Windows 8) と
+    #   SupportedAPIsXML-6.3.0.xml (8.1) は、この関数をこの DLL に載せている。 関数の文書の表には DLL の行がない。
+    #   Windows 10 の 1507〜1703 は、前後の版にあることからの推定 (all devices の一覧では、
+    #   10.0.10240 で l1-1-1 に入り、10.0.16299 で l1-1-0 に移った)
+    'api-ms-win-core-winrt-error-l1-1-0.dll'  # 8 と 8.1 の一覧にある。 1507〜1703 は推定
 )
 
 # 検査が壊れて、いつも合格になることを防ぐ。 実行ファイルに必ずあるものを、同じ読み方・探し方で見つけられること
@@ -197,6 +202,7 @@ function Test-Layout([string]$Directory, [string]$FolderName) {
     $top = @(Get-ChildItem -LiteralPath $Directory -Force)
     if ($top.Count -ne 1 -or -not $top[0].PSIsContainer -or $top[0].Name -cne $FolderName) {
         $found = @($top | ForEach-Object { if ($_.PSIsContainer) { "$($_.Name)/" } else { $_.Name } }) -join '、'
+        if (-not $found) { $found = '(何もない)' }
         Add-Failure '中身' "ZIP の中が $FolderName/ のフォルダ 1 つだけでない: $found"
     }
     $folders = @($top | Where-Object PSIsContainer)
@@ -319,6 +325,8 @@ function Test-Package {
     $directory = Join-Path ([System.IO.Path]::GetTempPath()) ('utattemix-check-' + [guid]::NewGuid().ToString('N'))
     try {
         try {
+            # 項目が 0 個の ZIP は展開先を作らないので、先に作る
+            [void][System.IO.Directory]::CreateDirectory($directory)
             [System.IO.Compression.ZipFile]::ExtractToDirectory($path, $directory)
         } catch {
             Add-Failure '中身' "ZIP を展開できない: $(Hide-Paths $_.Exception.Message)"
@@ -358,6 +366,10 @@ try {
 
 if ($failures.Count -gt 0) {
     $failures
+    if ($failures -match '^NG 追加の部品:') {
+        Write-Output '許す DLL の一覧に足す前に、docs/adr/0052-release-distribution.md の「許す DLL の足し方」を読む'
+    }
+    Write-Output 'この ZIP は配らない。 原因を直し、build-package.ps1 で作り直してから、もう一度確かめる'
     exit 1
 }
 Write-Output "合格: $([System.IO.Path]::GetFileName($ZipPath))"
