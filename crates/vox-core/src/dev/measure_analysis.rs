@@ -20,7 +20,7 @@ use vox_analysis::{
 };
 use vox_model::{Cents, Seconds};
 
-use super::shift_vocal::read_input;
+use super::safe_output::read_input;
 use crate::analyze_job::{SAMPLE_RATE_RANGE, to_mono};
 
 /// 使い方の文。
