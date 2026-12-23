@@ -1,8 +1,14 @@
-//! 補正の結果の表示 (f072) の判定。 ホバーの文と、半音に合った音符のチェックを決める、egui の型を持たない純粋な関数。
+//! 補正の結果の表示 (f072) の判定。 ホバーの文と、目標の高さに合った音符のチェックを決める、egui の型を持たない純粋な関数。
+//! チェックの目標の高さは、補正のコマンドと同じ `pitch_target_centers` で求める (f168)。
 //!
 //! 有効な中心音高は `effective_center` だけを通して読む (`Note::effective_center` を呼ぶ)。
 
-use vox_core::{Cents, Document, MusicalKey, Note, TrackId, correction_target};
+use std::collections::HashSet;
+
+use vox_core::{
+    Cents, Document, MusicalKey, Note, NoteId, TrackId, VocalAnalysis, correction_target,
+    pitch_target_centers,
+};
 
 /// 音符が持つ有効な中心音高。 この関数だけが `Note` から読む。
 fn effective_center(note: &Note) -> Cents {
@@ -55,18 +61,30 @@ pub fn hover_text(note: &Note, applied: bool) -> String {
     text
 }
 
-/// 半音に合った音符として、左端にチェックを描くか。 手で直した音符は偽。
-/// 補正の済みの確認は呼ぶ側が行う (`correction_applied`)。
-pub fn shows_check(note: &Note, key: Option<MusicalKey>) -> bool {
-    if note.is_hand_edited() {
-        return false;
-    }
-    let effective = effective_center(note);
-    (effective.0 - correction_target(effective, key).0).abs() <= CHECK_TOLERANCE_CENTS
+/// 目標の高さに合った音符として、左端にチェックを描くか。 `target` はその音符の目標の高さ (`pitch_target_centers`)。
+/// 手で直した音符は偽。 補正の済みの確認は呼ぶ側が行う (`correction_applied`)。
+pub fn shows_check(note: &Note, target: Cents) -> bool {
+    !note.is_hand_edited() && (effective_center(note).0 - target.0).abs() <= CHECK_TOLERANCE_CENTS
 }
 
-/// チェックを出す、目標の音との差の許容 (セント)。 この値ちょうどは出す。
+/// チェックを出す、目標の高さとの差の許容 (セント)。 この値ちょうどは出す。
 const CHECK_TOLERANCE_CENTS: f64 = 5.0;
+
+/// `analysis` (1 つのトラックの解析結果) の音符のうち、チェックを付ける音符の識別子。 目標の高さは、補正のコマンドと
+/// 同じく、全音符から 1 回だけ求める。 `sample_rate` はそのトラックの音源の値、`key` はそのトラックの有効なキー。
+pub fn checked_notes(
+    analysis: &VocalAnalysis,
+    sample_rate: u32,
+    key: Option<MusicalKey>,
+) -> HashSet<NoteId> {
+    let notes = || analysis.phrases.iter().flat_map(|phrase| phrase.notes());
+    let targets = pitch_target_centers(notes(), sample_rate, key);
+    notes()
+        .zip(targets)
+        .filter(|(note, target)| shows_check(note, *target))
+        .map(|(note, _)| note.id)
+        .collect()
+}
 
 /// 表示対象のトラックが補正の済みか。 自動補正の記録があり、そのトラックに `center.auto` を持つ音符が 1 つ以上ある
 /// (手で直した音符も数える)。
@@ -95,8 +113,8 @@ mod tests {
 
     use vox_core::{
         AnalysisHash, AutoPitchRecord, CurveOverride, CurveSpan, ExpressionTag, FrameCount,
-        KeyMode, Layered, NoteId, OutputSpan, Phrase, SourceFrame, SourceHash, SourceRange,
-        TimingLayers, TrackFrame, TrackRole, VocalAnalysis,
+        KeyMode, Layered, OutputSpan, Phrase, SourceFrame, SourceHash, SourceRange, TimingLayers,
+        TrackFrame, TrackRole,
     };
 
     use super::*;
@@ -235,6 +253,43 @@ mod tests {
     }
 
     #[test]
+    fn shows_check_accepts_within_five_cents_of_the_target() {
+        // 目標の高さは半音の上 (6200) とは限らない (隣に従う音符の 5545)
+        let cases: [(f64, f64, bool); 10] = [
+            (6200.0, 6200.0, true),
+            (6200.0, 6205.0, true),
+            (6200.0, 6205.1, false),
+            (6200.0, 6195.0, true),
+            (6200.0, 6194.9, false),
+            (5545.0, 5545.0, true),
+            (5545.0, 5550.0, true),
+            (5545.0, 5550.1, false),
+            (5545.0, 5540.0, true),
+            (5545.0, 5539.9, false),
+        ];
+        for (target, effective, expected) in cases {
+            assert_eq!(
+                shows_check(&note(5000.0, Some(effective)), Cents(target)),
+                expected,
+                "target {target} effective {effective}"
+            );
+        }
+    }
+
+    /// `note` 1 つだけの解析結果 (48000 Hz) で、チェックが付くか。
+    fn is_checked(note: Note, key: Option<MusicalKey>) -> bool {
+        let id = note.id;
+        let phrase = Phrase::new(vec![note]);
+        assert!(phrase.is_some());
+        let analysis = VocalAnalysis {
+            frames: AnalysisHash([0; 32]),
+            phrases: phrase.into_iter().map(Arc::new).collect(),
+            next_note_id: NoteId(2),
+        };
+        checked_notes(&analysis, 48000, key).contains(&id)
+    }
+
+    #[test]
     fn shows_check_without_key_accepts_within_five_cents_of_a_semitone() {
         let cases: [(f64, bool); 5] = [
             (6005.0, true),
@@ -245,7 +300,7 @@ mod tests {
         ];
         for (effective, expected) in cases {
             assert_eq!(
-                shows_check(&note(5000.0, Some(effective)), None),
+                is_checked(note(effective, Some(effective)), None),
                 expected,
                 "effective {effective}"
             );
@@ -256,6 +311,7 @@ mod tests {
     fn shows_check_with_key_requires_a_scale_tone() {
         let c_major = MusicalKey::new(0, KeyMode::Major);
         assert!(c_major.is_some());
+        // 音符は 100 ms (150 ms 未満) なので、キーにない半音は目標にならない
         let cases: [(f64, bool); 4] = [
             (6200.0, true),
             (6100.0, false),
@@ -264,7 +320,7 @@ mod tests {
         ];
         for (effective, expected) in cases {
             assert_eq!(
-                shows_check(&note(5000.0, Some(effective)), c_major),
+                is_checked(note(effective, Some(effective)), c_major),
                 expected,
                 "effective {effective}"
             );
@@ -274,16 +330,17 @@ mod tests {
     #[test]
     fn shows_check_is_false_for_hand_edited_notes_only() {
         let base = note(6000.0, Some(6000.0));
-        assert!(shows_check(&base, None), "手で直していない音符は真");
+        let target = Cents(6000.0);
+        assert!(shows_check(&base, target), "手で直していない音符は真");
         assert!(
-            !shows_check(&with_manual(base.clone(), 6000.0), None),
+            !shows_check(&with_manual(base.clone(), 6000.0), target),
             "center.manual ありは偽"
         );
         let muted = Note {
             muted: true,
             ..base.clone()
         };
-        assert!(!shows_check(&muted, None), "muted は偽");
+        assert!(!shows_check(&muted, target), "muted は偽");
         let span = CurveSpan::new(vec![
             (SourceFrame(5000), Cents(0.0)),
             (SourceFrame(6000), Cents(-40.0)),
@@ -295,14 +352,14 @@ mod tests {
             curve_override: curve,
             ..base.clone()
         };
-        assert!(!shows_check(&with_curve, None), "curve_override ありは偽");
+        assert!(!shows_check(&with_curve, target), "curve_override ありは偽");
         let scaled = |manual: f64| {
             let mut note = base.clone();
             note.modulation_scale.manual = Some(manual);
             note
         };
-        assert!(!shows_check(&scaled(0.5), None), "揺れ 50% は偽");
-        assert!(shows_check(&scaled(1.0), None), "揺れ 100% は真");
+        assert!(!shows_check(&scaled(0.5), target), "揺れ 50% は偽");
+        assert!(shows_check(&scaled(1.0), target), "揺れ 100% は真");
         let timing_only = Note {
             timing: TimingLayers {
                 base: base.timing.base,
@@ -313,15 +370,18 @@ mod tests {
             },
             ..base.clone()
         };
-        assert!(shows_check(&timing_only, None), "timing.manual だけなら真");
+        assert!(
+            shows_check(&timing_only, target),
+            "timing.manual だけなら真"
+        );
         let boundaries_only = Note {
             boundaries_edited: true,
             ..base.clone()
         };
-        assert!(shows_check(&boundaries_only, None), "境界の印だけなら真");
+        assert!(shows_check(&boundaries_only, target), "境界の印だけなら真");
         let mut gain_only = base.clone();
         gain_only.gain_db.manual = Some(-3.0);
-        assert!(shows_check(&gain_only, None), "gain_db.manual だけなら真");
+        assert!(shows_check(&gain_only, target), "gain_db.manual だけなら真");
     }
 
     /// 歌のトラック (識別子 1) と、もう 1 つのトラック (識別子 2) に、それぞれ音符 1 つの解析結果を持たせた版。

@@ -1,6 +1,7 @@
-//! 補正の結果の表示の画面のテスト。 f072 の検証項目 C1 (元の位置の線をやめた) と K1〜K5 (半音に合った音符のチェック)
+//! 補正の結果の表示の画面のテスト。 f072 の検証項目 C1 (元の位置の線をやめた) と K1〜K5 (緑のチェック)
 //! (feature doc `docs/superpowers/specs/2026-12-15-f072-correction-result-display.md`)。 チェックがトラックのキーに
-//! 従うことは、f129 の検証項目 A5。
+//! 従うことは、f129 の検証項目 A5。 チェックを補正と同じ目標の高さで付けることは、f168 の検証項目 P11〜P14
+//! (feature doc `docs/superpowers/specs/2026-12-23-f168-pitch-target.md`)。
 //!
 //! 期待値は feature doc と実装計画の literal。 共通の場面は `app_tests/vocal_editor.rs` と同じ (48000 Hz、拡大率 100 px/秒、
 //! 縦軸 19 px/半音、縦の表示位置 880 px)。 1 px = 480 サンプル。 位置は右の領域の左上から測った px で書く。
@@ -19,6 +20,7 @@ use vox_core::{
 use super::note_selection::{at, ids};
 use super::vocal_editor::{RATE, SCROLL_NOTCHES, frames_with_loudness, near, note};
 use super::*;
+use crate::auto_correction::notices;
 
 /// チェックの色 (`theme::DONE_GREEN`)。
 const CHECK_GREEN: Color32 = Color32::from_rgb(0x5F, 0xD3, 0x8D);
@@ -163,7 +165,7 @@ fn c1_no_original_position_line_is_drawn() {
     assert_eq!(fixture.old_line_count(), 0);
 }
 
-// ---- K1: 半音に合ったチェック ----
+// ---- K1: 目標の高さに合ったチェック ----
 
 #[test]
 fn k1_check_is_drawn_within_5_cents_without_key() {
@@ -208,19 +210,20 @@ fn k1_check_has_the_shape_of_three_points_and_a_two_px_stroke() {
 
 #[test]
 fn k1_with_key_only_scale_notes_get_the_check() {
-    // ドキュメントのキー C major。 識別子 1 (x 100〜150): auto 6200 (D4。 キーの音)。 識別子 2 (x 200〜250): auto 6100 (C#4。 外れる)
+    // ドキュメントのキー C major。 識別子 1 (x 100〜150): base・auto 6200 (D4。 キーの音)。 識別子 2 (x 200〜212): base・auto
+    // 6100 (C#4。 外れる。 120 ms で 150 ms 未満なので、目標はキーの音の 6200)
     let mut fixture = scene(
         "k1-key",
         vec![
-            corrected(1, 100, 50, Some(6200.0)),
-            corrected(2, 200, 50, Some(6100.0)),
+            based(1, 100, 50, 6200.0, Some(6200.0)),
+            based(2, 200, 12, 6100.0, Some(6100.0)),
         ],
         true,
     );
     fixture.set_key(MusicalKey::new(0, KeyMode::Major));
     assert_lefts(&fixture.check_note_lefts(), &[100.0], "C major");
 
-    // キーなしに戻すと、どちらも半音に合う
+    // キーなしに戻すと、どちらも目標の高さに合う
     fixture.set_key(None);
     assert_lefts(&fixture.check_note_lefts(), &[100.0, 200.0], "キーなし");
 }
@@ -240,8 +243,9 @@ fn row_left(id: u64) -> f32 {
 fn k2_unmoved_notes_get_the_check_and_hand_edited_notes_do_not() {
     let mut notes: Vec<vox_core::Note> = (1..=10u64).map(row_note).collect();
     let index = |id: u64| id as usize - 1;
-    // 2: auto なし (base 6000)。 3: auto 6100 (補正済み。 半音の上なので、チェックあり)
+    // 2: auto なし (base 6000)。 3: base・auto 6100 (補正済み。 目標の高さの上なので、チェックあり)
     notes[index(2)].center.auto = None;
+    notes[index(3)].center.base = Cents(6100.0);
     notes[index(3)].center.auto = Some(Cents(6100.0));
     // 4: manual 6000。 5: 無音。 6: 揺れ 50%。 7: 揺れ 100%
     notes[index(4)].center.manual = Some(Cents(6000.0));
@@ -271,7 +275,7 @@ fn k2_an_unanalysed_note_in_a_track_with_auto_notes_gets_the_check_by_its_base()
     // auto を持つ音符 (識別子 2) がトラックにあるので済みは真。 auto のない識別子 1 は base 6000 で判定する (あり)。
     // base 6040 の識別子 3 は auto なしで、5 セントを超えるので、なし
     let none = corrected(1, 100, 50, None);
-    let some = corrected(2, 200, 50, Some(6100.0));
+    let some = based(2, 200, 50, 6100.0, Some(6100.0));
     let mut off = corrected(3, 300, 50, None);
     off.center.base = Cents(6040.0);
     let fixture = scene("k2-base", vec![none, some, off], true);
@@ -490,16 +494,17 @@ fn k5_other_vocal_tracks_get_no_check() {
 
 #[test]
 fn f129_the_check_follows_the_effective_key_of_the_target_track() {
-    // 6200 は C 長調だけに、6100 は Db 長調だけに含まれる。 表示対象 (先頭) は x 100 と 200、2 本目は x 300 と 400
+    // 6200 は C 長調だけに、6100 は Db 長調だけに含まれる。 表示対象 (先頭) は x 100 と 200、2 本目は x 300 と 400。
+    // 解析値は補正の値と同じ。 どの音符も 120 ms (150 ms 未満) なので、キーにない半音は目標にならない
     let mut fixture = two_track_scene(
         "f129-check",
         vec![
-            corrected(1, 100, 50, Some(6200.0)),
-            corrected(2, 200, 50, Some(6100.0)),
+            based(1, 100, 12, 6200.0, Some(6200.0)),
+            based(2, 200, 12, 6100.0, Some(6100.0)),
         ],
         vec![
-            corrected(1, 300, 50, Some(6200.0)),
-            corrected(2, 400, 50, Some(6100.0)),
+            based(1, 300, 12, 6200.0, Some(6200.0)),
+            based(2, 400, 12, 6100.0, Some(6100.0)),
         ],
     );
     for (index, tonic) in [(0, 0), (1, 1)] {
@@ -526,6 +531,200 @@ fn f129_the_check_follows_the_effective_key_of_the_target_track() {
         &[400.0],
         "トラック 1 の Db 長調。 重ねた音符には付かない",
     );
+}
+
+// ---- P11〜P14: 目標の高さでのチェック ----
+
+/// C 長調。
+fn c_major() -> Option<MusicalKey> {
+    MusicalKey::new(0, KeyMode::Major)
+}
+
+impl Fixture {
+    /// `index` 番目のトラックの音符の補正の値 (音符の順)。
+    fn auto_values(&self, index: usize) -> Vec<Option<f64>> {
+        self.track_at(index)
+            .analysis
+            .iter()
+            .flat_map(|analysis| analysis.phrases.iter())
+            .flat_map(|phrase| phrase.notes().iter())
+            .map(|note| note.center.auto.map(|cents| cents.0))
+            .collect()
+    }
+
+    /// 全体の補正を 100% でかける。
+    fn apply_full_correction(&mut self) {
+        assert!(
+            self.session_mut()
+                .apply(Command::ApplyPitchCorrection { amount: 1.0 })
+        );
+        self.harness.run();
+    }
+}
+
+#[test]
+fn p11_every_unedited_note_is_checked_after_a_full_correction() {
+    // C 長調。 1: 6030 → C4 (6000)。 2: 6110 は、キーにない C#4 (6100) に寄せる (差 10)。 3: 5730 → A3 (5700)。
+    // 4: 100 ms の音符で、3 の 20 ms 後に続くので、3 と同じだけ (-30) 動いて 5545 (半音の上にいない)。
+    // 5: 手で直した音符 (手の値は目標の高さと同じ)。 2 本目のトラックは表示対象でない
+    let mut manual = based(5, 340, 40, 6030.0, None);
+    manual.center.manual = Some(Cents(6000.0));
+    let mut fixture = two_track_scene(
+        "p11",
+        vec![
+            based(1, 20, 40, 6030.0, None),
+            based(2, 100, 40, 6110.0, None),
+            based(3, 200, 40, 5730.0, None),
+            based(4, 242, 10, 5575.0, None),
+            manual,
+        ],
+        vec![based(1, 400, 40, 6030.0, None)],
+    );
+    fixture.set_record(None);
+    fixture.set_key(c_major());
+    assert_eq!(fixture.check_count(), 0, "補正の前");
+
+    fixture.apply_full_correction();
+    assert_eq!(
+        fixture.auto_values(0),
+        [6000.0, 6100.0, 5700.0, 5545.0, 6000.0].map(Some)
+    );
+    assert_eq!(fixture.auto_values(1), [Some(6000.0)]);
+    assert_lefts(
+        &fixture.check_note_lefts(),
+        &[20.0, 100.0, 200.0, 242.0],
+        "100% の直後",
+    );
+}
+
+#[test]
+fn p11_the_check_uses_the_sample_rate_of_the_source() {
+    // 2 の音符 (4800 フレーム) は、48000 Hz では 100 ms ちょうどで隣に従い (5545)、44100 Hz では約 108.8 ms で単独で
+    // 決まる (5600)
+    for (rate, follower) in [(44_100, 5600.0), (48_000, 5545.0)] {
+        let mut fixture = Fixture::new(&format!("p11-rate-{rate}"));
+        fixture.load_wav("cover.wav", rate, rate as usize * 10);
+        fixture.calibrate_default(Some(1000.0));
+        fixture.install_analysis(
+            vec![
+                note(1, 9_600, 19_200, 5730.0, 1.0),
+                note(2, 28_800, 4_800, 5575.0, 1.0),
+            ],
+            None,
+        );
+        fixture.scroll_vocal_to(SCROLL_NOTCHES);
+
+        fixture.apply_full_correction();
+        assert_eq!(
+            fixture.auto_values(0),
+            [Some(5700.0), Some(follower)],
+            "{rate} Hz"
+        );
+        assert_eq!(fixture.check_count(), 2, "{rate} Hz");
+    }
+}
+
+#[test]
+fn p12_the_checks_follow_the_current_key() {
+    // 1〜40: 150 ms の音符 (解析値 5345 = F3 + 45)。 歌全体のずれは、C 長調では +45 (目標は F3 の 5300)、D 長調では向きが
+    // 変わって -55 (目標は F#3 の 5400)。 41: 120 ms の音符 (解析値 5745)。 目標は、C 長調では 5700、D 長調では 5900
+    let mut notes: Vec<_> = (1..=40u64)
+        .map(|id| based(id, 20 + 16 * (id as i64 - 1), 15, 5345.0, None))
+        .collect();
+    notes.push(based(41, 660, 12, 5745.0, None));
+    let mut fixture = scene("p12", notes, false);
+    fixture.set_key(c_major());
+    fixture.apply_full_correction();
+    let corrected_values = fixture.auto_values(0);
+    let mut expected_values = vec![Some(5300.0); 40];
+    expected_values.push(Some(5700.0));
+    assert_eq!(corrected_values, expected_values);
+    assert_eq!(fixture.check_count(), 41, "C 長調");
+
+    fixture.set_key(MusicalKey::new(2, KeyMode::Major));
+    assert_eq!(fixture.check_count(), 0, "D 長調");
+    assert_eq!(fixture.auto_values(0), corrected_values, "値は変わらない");
+
+    fixture.set_key(c_major());
+    assert_eq!(fixture.check_count(), 41, "C 長調に戻す");
+}
+
+#[test]
+fn p13_uncorrected_notes_are_checked_by_their_analyzed_center() {
+    // C 長調。 1 だけを補正する。 2〜7 は補正の値がなく、解析値と目標の高さの差で決まる。 目標は、2・3・6・7 が、
+    // キーにない C#4 (6100)、4・5 が B3 (5900)。 差は、2・4・6 が 5 セントちょうど、3・5・7 が 5.1 セント
+    let bases = [6030.0, 6105.0, 6105.1, 5895.0, 5894.9, 6095.0, 6094.9];
+    let notes = bases
+        .iter()
+        .zip(1u64..)
+        .map(|(&base, id)| based(id, 20 + 80 * (id as i64 - 1), 40, base, None))
+        .collect();
+    let mut fixture = scene("p13", notes, false);
+    fixture.set_key(c_major());
+    let track = fixture.track_id(0);
+    assert!(
+        fixture
+            .session_mut()
+            .apply(Command::ApplyPitchCorrectionToNotes {
+                track,
+                notes: ids(&[1]),
+                amount: 1.0,
+            })
+    );
+    fixture.harness.run();
+    assert_eq!(
+        fixture.auto_values(0),
+        [Some(6000.0), None, None, None, None, None, None]
+    );
+    assert_lefts(
+        &fixture.check_note_lefts(),
+        &[20.0, 100.0, 260.0, 420.0],
+        "解析値と目標の高さの差が 5 セント以内の音符",
+    );
+}
+
+#[test]
+fn p14_old_corrections_lose_the_check_without_a_notice() {
+    // 前の規則 (音符ごとに、解析値に最も近いキーの音) で補正した値を持つ版。 2 の目標は、今はキーにない C#4 (6100)、
+    // 4 の目標は、今は 3 に従う 5545
+    let notes = vec![
+        based(1, 20, 40, 6030.0, Some(6000.0)),
+        based(2, 100, 40, 6110.0, Some(6200.0)),
+        based(3, 200, 40, 5730.0, Some(5700.0)),
+        based(4, 242, 10, 5575.0, Some(5500.0)),
+    ];
+    let mut fixture = scene("p14", notes, false);
+    fixture.set_key(c_major());
+    fixture.set_record(Some(AutoPitchRecord {
+        keys: [(TrackId(1), c_major())].into(),
+        reanalyzed: false,
+    }));
+    assert_lefts(&fixture.check_note_lefts(), &[20.0, 200.0], "かけ直しの前");
+    assert_eq!(
+        notices(fixture.session().document()),
+        Vec::<&str>::new(),
+        "知らせは出ない"
+    );
+    assert_eq!(
+        fixture.auto_values(0),
+        [6000.0, 6200.0, 5700.0, 5500.0].map(Some),
+        "開いただけでは値は変わらない"
+    );
+
+    fixture.apply_full_correction();
+    assert_eq!(
+        fixture.auto_values(0),
+        [6000.0, 6100.0, 5700.0, 5545.0].map(Some)
+    );
+    assert_lefts(
+        &fixture.check_note_lefts(),
+        &[20.0, 100.0, 200.0, 242.0],
+        "かけ直しの後",
+    );
+
+    assert!(fixture.session_mut().undo());
+    fixture.harness.run();
+    assert_lefts(&fixture.check_note_lefts(), &[20.0, 200.0], "Undo");
 }
 
 // ---- H: ホバーの文 ----
