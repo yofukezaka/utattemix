@@ -626,12 +626,14 @@ fn w1_random_scenes_map_there_and_back() {
             }
         }
 
-        // 音符の端は、解決した後の端に誤差なく写る。
+        // 音符の端は、解決した後の端に誤差なく写り、解決した後の端は `src` の端に誤差なく写る。
         for (&(start, end, _), resolved) in scene.notes.iter().zip(map.notes()) {
             let out_start = resolved.span.start.0 as f64;
             let out_end = out_start + resolved.span.len.0 as f64;
             assert_eq!(map.output_at(start as f64), out_start, "round {round}");
             assert_eq!(map.output_at(end as f64), out_end, "round {round}");
+            assert_eq!(map.source_at(out_start), start as f64, "round {round}");
+            assert_eq!(map.source_at(out_end), end as f64, "round {round}");
         }
     }
     assert!(with_vowel >= 100, "{with_vowel}");

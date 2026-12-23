@@ -19,9 +19,8 @@ struct TimeMapMemo {
     has_frames: bool,
     source_len: FrameCount,
     sample_rate: u32,
-    /// `notes` を取り出したフレーズ。 持っている間は中身が変わらないので、同じ `Arc` なら音符の値を比べずに済む。
+    /// 時間マップを決めた音符を持つフレーズ。 持っている間は中身が変わらないので、同じ `Arc` なら音符の値を比べずに済む。
     phrases: Vec<Arc<Phrase>>,
-    notes: Vec<NoteTiming>,
     map: Arc<TimeMap>,
 }
 
@@ -72,7 +71,6 @@ impl TimeMapStore {
             source_len,
             sample_rate,
             phrases: analysis.phrases.clone(),
-            notes: note_timings(&analysis.phrases).collect(),
             map: Arc::clone(&map),
         };
         self.memos.borrow_mut().insert(track, memo);
@@ -88,7 +86,7 @@ impl TimeMapStore {
 }
 
 impl TimeMapMemo {
-    /// `phrases` の音符の値が、覚えている値と同じか。 フレーズの `Arc` がすべて同じなら値を比べない。 `Arc` が違って値が
+    /// `phrases` の音符の値が、覚えているフレーズの音符の値と同じか。 フレーズの `Arc` がすべて同じなら値を比べない。 `Arc` が違って値が
     /// 同じなら、次に比べずに済むように `phrases` を覚え直す。
     fn has_notes_of(&mut self, phrases: &[Arc<Phrase>]) -> bool {
         let same_phrases = self.phrases.len() == phrases.len()
@@ -100,7 +98,7 @@ impl TimeMapMemo {
         if same_phrases {
             return true;
         }
-        if !note_timings(phrases).eq(self.notes.iter().copied()) {
+        if !note_timings(phrases).eq(note_timings(&self.phrases)) {
             return false;
         }
         self.phrases = phrases.to_vec();
@@ -399,6 +397,35 @@ mod tests {
             rig.loaded.session.time_map(unknown).is_none(),
             "音源の登録がない"
         );
+    }
+
+    #[test]
+    fn the_store_recomputes_when_the_last_phrase_is_removed() {
+        let store = TimeMapStore::default();
+        let whole = VocalAnalysis {
+            frames: AnalysisHash([2; 32]),
+            phrases: phrases_with(|note| note),
+            next_note_id: NoteId(100),
+        };
+        // 末尾のフレーズを除く。 残りのフレーズは同じ `Arc`
+        let mut shorter = whole.clone();
+        shorter.phrases.pop();
+        let note_count = |analysis: &VocalAnalysis| {
+            store
+                .get(
+                    TrackId(1),
+                    SourceHash([1; 32]),
+                    analysis,
+                    None,
+                    FrameCount(48_000),
+                    48_000,
+                )
+                .notes()
+                .len()
+        };
+
+        assert_eq!(note_count(&whole), 6);
+        assert_eq!(note_count(&shorter), 4);
     }
 
     #[test]

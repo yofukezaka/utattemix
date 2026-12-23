@@ -101,7 +101,7 @@ impl TimeMap {
 
     /// 元音源時刻 → 出力時刻 (どちらも端数つきのフレーム。 開始位置補正を足す前)。
     ///
-    /// 区分の列の外 (0 より前、N 以降、NaN) の時刻は、そのまま返す。
+    /// 区分の列の外 (0 より前、N 以降、NaN。 列が空 (N = 0) ならすべての時刻) の時刻は、そのまま返す。
     pub fn output_at(&self, source: f64) -> f64 {
         map_time(&self.segments, source, source_side, output_side)
     }
@@ -265,6 +265,7 @@ fn map_in_segment(
     };
     let (from_start, from_len) = from(segment);
     let (to_start, to_len) = to(segment);
+    // 長さが同じ区分は、区分を作る側 (`segments.rs` の `Builder::resized`) が必ず 1:1 にするので、長さで見分けてよい。
     if from_len == to_len {
         // 1:1 の区分はずれを足すだけにする。 ずれが 0 なら足さず、渡した値をビット単位で保つ (-0.0 も)。
         let shift = to_start - from_start;
