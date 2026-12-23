@@ -668,7 +668,10 @@ CI (`.github/workflows/ci.yml`) は、フォーマットの検査、clippy、ラ
 
 ## 配布
 
-- Windows 向けインストーラー（MSI）とポータブルZIPで配布する。ツールは `docs/tech-stack.md` を参照。
+- Windows (x64) 向けの ZIP で配布する。 展開して `utattemix.exe` を開けば使える。 MSI インストーラーは後で決める。 判断は [ADR 0052](adr/0052-release-distribution.md)、ツールは `docs/tech-stack.md` を参照。
+- ZIP は GitHub の上で作る。 版のタグを push すると、ワークフロー (`.github/workflows/release.yml`) が検査とビルドを行い、下書きのリリースを作るまでを自動で行う。 公開は人が行う。
+- `scripts/build-package.ps1` は、配布する実行ファイルをビルドして、`dist/` に ZIP と照合用の値 (SHA-256) を作る。 `scripts/check-package.ps1 <ZIP のパス>` は、ビルドをせずに、その ZIP が配ってよい中身か (中身の一覧、追加の部品が要らないこと、フォルダの場所が入っていないこと、黒い窓を出さない設定) を確かめる。 手元と GitHub の上で同じスクリプトを使う。
+- 公開の準備から公開の後までの手順は [release.md](release.md) に書く。
 
 ## フェーズごとの実装の要点
 

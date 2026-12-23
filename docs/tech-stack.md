@@ -33,7 +33,7 @@ Windows 10/11（x64）向けに、Rust と egui/eframe で作る。下表の採�
 | 実行ファイルへのアイコン・版の埋め込み | winresource | ビルド用の依存 (`build.rs`)。 アイコン、製品名、版、著作権を Windows の資源として実行ファイルに入れる。 [ADR 0053](adr/0053-winresource.md) |
 | テスト | cargo test、proptest、criterion、egui_kittest、assert_no_alloc | |
 | ライセンス検査 | cargo-deny | 依存ライブラリのライセンスを CI で検査する |
-| 配布 | cargo-wix による MSI インストーラー、ポータブルZIP | コード署名証明書の入手方法を決める |
+| 配布 | ZIP (自作のスクリプトと GitHub Actions) | MSI インストーラーは後で決める。 コード署名は付けない。 [ADR 0052](adr/0052-release-distribution.md) |
 
 ## ライブラリ選定基準
 
@@ -60,7 +60,7 @@ Windows 10/11（x64）向けに、Rust と egui/eframe で作る。下表の採�
 - Cargo.toml の各クレートに `license = "MIT"` を書く。
 - Microsoft の C ランタイム (静的ライブラリ) は MIT の対象外の例外とし、[ADR 0052](adr/0052-release-distribution.md) を根拠に、守る条件を満たして実行ファイルに入れて配る。
 - ASIO 対応は Steinberg ASIO SDK のライセンスがオープンソースでの再配布と合わないため、既定のビルドには含めない。
-- インストーラーと配布ZIPには、依存ライブラリのライセンス表記一覧（THIRD-PARTY-NOTICES など）を同梱する。
+- 配布ZIPには、依存ライブラリのライセンス表記一覧 (`THIRD-PARTY-NOTICES.txt`) を入れる。 MSI インストーラーを作るときも同じとする。
 
 ### ライセンス表記の一覧
 
