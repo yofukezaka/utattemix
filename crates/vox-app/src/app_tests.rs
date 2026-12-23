@@ -55,6 +55,7 @@ mod panes;
 mod pitch_move;
 mod pointer_and_zoom;
 mod project;
+mod recent;
 mod scale_slider;
 mod scrollbar;
 mod shortcuts;

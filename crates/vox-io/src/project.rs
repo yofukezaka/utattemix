@@ -81,6 +81,9 @@ pub enum OpenError {
     /// アプリより新しい版で保存されている。
     #[error("saved by a newer version")]
     NewerVersion,
+    /// プロジェクトのフォルダそのものがない。
+    #[error("project folder not found")]
+    FolderNotFound,
 }
 
 /// 版 n の JSON を版 n + 1 の JSON にする関数。
@@ -856,7 +859,7 @@ fn read_all(fs: &dyn FileOps, path: &Path) -> io::Result<Vec<u8>> {
 /// `dir` のプロジェクトを開く。
 ///
 /// `.bak` の復元 → `project.json` を読む → `history.bin` を読む の順。 判定の順は、(1) `project.json` がない・JSON として
-/// 読めない・`schema_version` が不正 → `CannotOpen`、(2) `schema_version` が現在の版より大きい → `NewerVersion`、
+/// 読めない・`schema_version` が不正 → `CannotOpen` (フォルダそのものがないときは `FolderNotFound`)、(2) `schema_version` が現在の版より大きい → `NewerVersion`、
 /// (3) そのほかの不正 → `CannotOpen`、(4) `history.bin` のヘッダーの版が現在の版より大きい → `NewerVersion`、
 /// (5) `history.bin` のそのほかの不正 → `history: None`。 範囲の外の値は範囲の端にする。
 pub fn read_project(
@@ -868,7 +871,16 @@ pub fn read_project(
     let current = migrations.current_version();
 
     // (1)
-    let bytes = read_all(fs, &dir.join(PROJECT_FILE)).map_err(|_| OpenError::CannotOpen)?;
+    let bytes = match read_all(fs, &dir.join(PROJECT_FILE)) {
+        Ok(bytes) => bytes,
+        // `project.json` を読めないときだけ、フォルダそのものがあるかを確かめる
+        Err(_) => {
+            return Err(match fs.metadata(dir) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => OpenError::FolderNotFound,
+                _ => OpenError::CannotOpen,
+            });
+        }
+    };
     let value: Value = serde_json::from_slice(&bytes).map_err(|_| OpenError::CannotOpen)?;
     let file_version = value
         .get("schema_version")

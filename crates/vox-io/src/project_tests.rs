@@ -1570,11 +1570,20 @@ fn s9_a_folder_without_project_json_cannot_be_opened() {
     let dir = tmp.path().join("empty.voxproj");
     std::fs::create_dir(&dir).unwrap();
     assert_eq!(open(&dir).err(), Some(OpenError::CannotOpen));
-    // フォルダ自体がない場合も同じ
+    // フォルダ自体がない場合は「見つからない」
     assert_eq!(
         open(&tmp.path().join("missing.voxproj")).err(),
-        Some(OpenError::CannotOpen)
+        Some(OpenError::FolderNotFound)
     );
+}
+
+#[test]
+fn s9_a_folder_that_exists_with_a_broken_project_json_is_cannot_open() {
+    let tmp = TempDir::new("s9-broken");
+    let dir = tmp.path().join("broken.voxproj");
+    std::fs::create_dir(&dir).unwrap();
+    write_bytes(&dir.join("project.json"), b"{");
+    assert_eq!(open(&dir).err(), Some(OpenError::CannotOpen));
 }
 
 #[test]

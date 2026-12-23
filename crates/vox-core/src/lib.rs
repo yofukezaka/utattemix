@@ -71,6 +71,11 @@ mod project_session;
 mod project_test_support;
 #[cfg(test)]
 mod project_tests;
+mod recent_projects;
+#[cfg(test)]
+mod recent_projects_session_tests;
+#[cfg(test)]
+mod recent_projects_tests;
 mod recovery;
 #[cfg(test)]
 mod recovery_tests;
@@ -125,6 +130,10 @@ pub use peaks::{
 pub use pitch_correction::{PitchCorrectionCounts, pitch_correction_counts};
 pub use playback::{MIN_LOOP_RANGE_SECONDS, Notice};
 pub use project_session::ProjectOpenFailure;
+pub use recent_projects::{
+    MAX_RECENT_PROJECTS, RECENT_PROJECTS_FILE, RecentOp, RecentProjects, RecentProjectsWriter,
+    RecentWriteError, RecentWriteResult, encode_recent_projects, read_recent_projects,
+};
 pub use recovery::LeftoverSession;
 pub use registry::{MissingKind, SourceRegistry};
 pub use session::{ObserverHook, Session, SessionConfig, SessionEvent, default_settings_dir};

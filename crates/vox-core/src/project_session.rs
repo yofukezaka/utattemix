@@ -33,6 +33,8 @@ pub enum ProjectOpenFailure {
     CannotOpen,
     /// アプリより新しい版で保存されている。
     NewerVersion,
+    /// プロジェクトのフォルダそのものがない。
+    FolderNotFound,
     /// 復旧するセッションの `project.json` を読めない (自動保存のデータが壊れている)。 復旧の開くジョブだけが返す。
     RecoveryBroken,
 }
@@ -53,7 +55,7 @@ pub(crate) struct OpenedBundle {
 // ---- 同じフォルダの排他 ----
 
 /// 排他の鍵。 絶対パスを、英字の大文字・小文字を区別せずに比べるための文字列にする。
-fn folder_key(dir: &Path) -> String {
+pub(crate) fn folder_key(dir: &Path) -> String {
     let absolute = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
     // 末尾の区切りなどの違いをなくす
     let normalized: PathBuf = absolute.components().collect();
@@ -368,6 +370,9 @@ impl JobDefinition for OpenJob {
             }
             Err(OpenError::NewerVersion) => {
                 return OpenOutput::Failed(ProjectOpenFailure::NewerVersion);
+            }
+            Err(OpenError::FolderNotFound) => {
+                return OpenOutput::Failed(ProjectOpenFailure::FolderNotFound);
             }
         };
         if ctx.is_cancelled() {

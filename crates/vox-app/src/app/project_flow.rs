@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use eframe::egui::{self, ViewportCommand};
-use vox_core::{PanelVisibility, SessionEvent, SourceHash, ViewSettings};
+use vox_core::{PanelVisibility, ProjectOpenFailure, SessionEvent, SourceHash, ViewSettings};
 
 use super::VoxApp;
 use crate::edit_tool::{self, CancelKind};
@@ -21,7 +21,7 @@ use crate::status::ProjectStatus;
 const UNTITLED: &str = "無題";
 
 /// 未保存の変更の確認のあとに続ける、元の操作。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Operation {
     /// ウィンドウを閉じる。
     Close,
@@ -29,6 +29,8 @@ pub(super) enum Operation {
     New,
     /// プロジェクトを開く。
     Open,
+    /// 「最近使ったプロジェクト」の一覧から選んだフォルダを開く (フォルダの選択を通さない)。
+    OpenRecent(PathBuf),
 }
 
 /// 始めた保存の要求。 上書きの確認の後に同じ要求をもう一度出せるよう、保存先と、保存を始めた時点の表示設定を持つ。
@@ -66,6 +68,11 @@ pub(super) struct Flow {
     pub(super) overwrite: Option<PathBuf>,
     /// 実行中 (または上書きの確認の待ち) の保存の要求。
     pub(super) save: Option<SaveRequest>,
+    /// 一覧から開き始めたフォルダ。 開くジョブが「フォルダが見つからない」で終わり、そのフォルダがこれと同じときだけ、
+    /// 一覧から消すかの確認を出す (「開く…」で選んだフォルダでは出さない)。
+    recent_open: Option<PathBuf>,
+    /// 見つからないときの確認 (一覧から消すか) を出している、フォルダ。
+    pub(super) missing_recent: Option<PathBuf>,
     /// 保存の最中にウィンドウを閉じる操作があった (保存が終わってから進める)。
     close_waiting: bool,
     /// 閉じる操作を進めると決め、`Close` を送った (届き直す閉じる要求をそのまま受け入れる)。
@@ -87,10 +94,12 @@ pub(super) struct Env<'a> {
 }
 
 impl VoxApp {
-    /// 確認のダイアログ (未保存の変更、上書き) を出しているか。 出している間は、メニュー、パネル、ショートカット、
-    /// ウィンドウを閉じる操作を受け付けない。
+    /// 確認のダイアログ (未保存の変更、上書き、一覧のプロジェクトが見つからない) を出しているか。 出している間は、
+    /// メニュー、パネル、ショートカット、ウィンドウを閉じる操作を受け付けない。
     fn confirm_open(&self) -> bool {
-        self.flow.confirm.is_some() || self.flow.overwrite.is_some()
+        self.flow.confirm.is_some()
+            || self.flow.overwrite.is_some()
+            || self.flow.missing_recent.is_some()
     }
 
     /// 復旧の提案のダイアログを出しているか。 確認のダイアログが出ている間は、提案を後に回す。
@@ -319,10 +328,19 @@ impl VoxApp {
             }
             SessionEvent::ProjectOpened { view, .. }
             | SessionEvent::ProjectRecovered { view, .. } => {
+                self.flow.recent_open = None;
                 self.reset_for_replacement(env.ctx, view);
             }
             SessionEvent::ProjectOpenFailed { path, failure } => {
-                self.errors.push(open_failure_message(&path, &failure));
+                let from_recent = self.flow.recent_open.take();
+                if matches!(failure, ProjectOpenFailure::FolderNotFound)
+                    && from_recent.as_ref() == Some(&path)
+                {
+                    self.flow.missing_recent = Some(path);
+                    self.sync_hold();
+                } else {
+                    self.errors.push(open_failure_message(&path, &failure));
+                }
             }
             SessionEvent::RelinkHashMismatch { .. } => {
                 self.errors.push(relink_hash_mismatch_message());
@@ -362,7 +380,7 @@ impl VoxApp {
                 .flow
                 .save
                 .as_ref()
-                .is_some_and(|request| request.then == Some(Operation::Close));
+                .is_some_and(|request| matches!(request.then, Some(Operation::Close)));
         self.session.hold_replacement(hold);
     }
 
@@ -403,6 +421,12 @@ impl VoxApp {
                     self.request_operation(Operation::Open, env);
                 }
             }
+            FileAction::OpenRecent(path) => {
+                if !self.session.is_saving() && !self.session.is_opening() {
+                    self.request_operation(Operation::OpenRecent(path), env);
+                }
+            }
+            FileAction::ClearRecent => self.session.clear_recent_projects(),
         }
     }
 
@@ -437,8 +461,16 @@ impl VoxApp {
                     Some(frame) => self.dialog.pick_project_folder_modal(frame),
                     None => self.dialog.pick_project_folder(),
                 };
+                // 前に一覧から開いて取りやめたフォルダを、「開く…」で選んだ失敗が引き継がない
+                self.flow.recent_open = None;
                 if let Some(path) = picked {
                     self.session.open_project(path);
+                }
+            }
+            Operation::OpenRecent(path) => {
+                self.flow.recent_open = None;
+                if self.session.open_project(path.clone()).is_some() {
+                    self.flow.recent_open = Some(path);
                 }
             }
         }

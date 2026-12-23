@@ -33,6 +33,7 @@ mod number_input;
 mod panels;
 mod pitch_move;
 mod project_menu;
+mod recent_menu;
 mod recovery_dialog;
 mod ruler;
 mod scale_slider;

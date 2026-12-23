@@ -555,22 +555,63 @@ fn buffer_only(size: u32) -> AudioSettings {
     )
 }
 
+/// 一時ファイルのパスが `<file_name>.<プロセス ID>.<連番>.tmp` の形のとき、その連番。
+fn tmp_sequence(path: &Path, file_name: &str) -> Option<u64> {
+    let name = path.file_name()?.to_str()?;
+    let prefix = format!("{file_name}.{}.", std::process::id());
+    name.strip_prefix(&prefix)?
+        .strip_suffix(".tmp")?
+        .parse()
+        .ok()
+}
+
 #[test]
-fn write_goes_through_a_temp_file_named_with_the_process_id() {
+fn write_goes_through_a_temp_file_named_with_the_process_id_and_a_sequence_number() {
     let tmp = TempDir::new("settings-tmpname");
     let fs = FakeSettingsFs::new();
     write_settings(tmp.path(), &stored(buffer_only(512)), fs.as_ref()).unwrap();
-    let expected = tmp
-        .path()
-        .join(format!("settings.json.{}.tmp", std::process::id()));
-    assert_eq!(*fs.created.lock().unwrap(), vec![expected]);
+    let created = fs.created.lock().unwrap().clone();
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0].parent().unwrap(), tmp.path());
+    assert!(
+        tmp_sequence(&created[0], "settings.json").is_some(),
+        "一時ファイル名が `settings.json.<pid>.<連番>.tmp` の形でない: {:?}",
+        created[0]
+    );
+}
+
+#[test]
+fn each_write_uses_a_new_temp_file_name() {
+    let tmp = TempDir::new("settings-tmpname-unique");
+    let fs = FakeSettingsFs::new();
+    write_settings(tmp.path(), &stored(buffer_only(512)), fs.as_ref()).unwrap();
+    write_settings(tmp.path(), &stored(buffer_only(256)), fs.as_ref()).unwrap();
+    let created = fs.created.lock().unwrap().clone();
+    assert_eq!(created.len(), 2);
+    assert_ne!(created[0], created[1]);
 }
 
 #[test]
 fn write_replaces_a_stale_temp_file_of_the_same_name() {
+    /// 最初の `create_new` で、同じ名前の古いファイルがすでにあったことにする。
+    struct StaleOnce {
+        armed: std::sync::atomic::AtomicBool,
+    }
+    impl SettingsFs for StaleOnce {
+        fn create_new(&self, path: &Path) -> io::Result<Box<dyn io::Write + Send>> {
+            if self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                std::fs::write(path, b"old")?;
+                return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+            }
+            RealSettingsFs.create_new(path)
+        }
+    }
+
     let tmp = TempDir::new("settings-stale");
-    tmp.write(&format!("settings.json.{}.tmp", std::process::id()), b"old");
-    write_settings(tmp.path(), &stored(buffer_only(512)), &real()).unwrap();
+    let fs = StaleOnce {
+        armed: std::sync::atomic::AtomicBool::new(true),
+    };
+    write_settings(tmp.path(), &stored(buffer_only(512)), &fs).unwrap();
     assert_eq!(read_json(tmp.path())["buffer_size"], json!(512));
     assert_eq!(tmp_files(tmp.path()), Vec::<String>::new());
 }
@@ -674,9 +715,12 @@ fn a_temp_file_that_cannot_be_removed_stays_and_the_write_still_fails() {
     fs.set_fail_remove_file(true);
 
     assert!(write_settings(tmp.path(), &stored(buffer_only(512)), fs.as_ref()).is_err());
-    assert_eq!(
-        tmp_files(tmp.path()),
-        vec![format!("settings.json.{}.tmp", std::process::id())]
+    let left = tmp_files(tmp.path());
+    assert_eq!(left.len(), 1);
+    assert!(
+        tmp_sequence(&tmp.path().join(&left[0]), "settings.json").is_some(),
+        "残った一時ファイル名が `settings.json.<pid>.<連番>.tmp` の形でない: {}",
+        left[0]
     );
     assert!(!tmp.path().join("settings.json").exists());
 }

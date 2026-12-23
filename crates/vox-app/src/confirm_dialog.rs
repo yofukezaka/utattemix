@@ -1,11 +1,13 @@
-//! モーダルの確認のダイアログ: 未保存の変更の確認と、別のプロジェクトへの上書きの確認。
+//! モーダルの確認のダイアログ: 未保存の変更の確認、別のプロジェクトへの上書きの確認、最近使ったプロジェクトが見つからないときの確認。
 //! 題の横に閉じるボタン (×) は置かない。 Esc キーは「キャンセル」と同じ。 背景のクリックでは閉じない。
 
 use std::path::Path;
 
 use eframe::egui::{self, Key, Modifiers};
 
-use crate::messages::{UNSAVED_CHANGES_QUESTION, overwrite_question};
+use crate::messages::{
+    UNSAVED_CHANGES_QUESTION, missing_recent_project_question, overwrite_question,
+};
 use crate::theme;
 
 /// 未保存の変更の確認で選んだもの。
@@ -21,6 +23,15 @@ pub enum UnsavedChoice {
 pub enum OverwriteChoice {
     Overwrite,
     Cancel,
+}
+
+/// 最近使ったプロジェクトが見つからないときの確認で選んだもの。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MissingRecentChoice {
+    /// 一覧から消す。
+    Remove,
+    /// 一覧に残す。
+    Keep,
 }
 
 /// Esc が押されていれば、そのイベントを取り出して `true` を返す。
@@ -73,6 +84,29 @@ pub fn overwrite(ctx: &egui::Context, path: &Path) -> Option<OverwriteChoice> {
     });
     if choice.is_none() && escape_pressed(ctx) {
         choice = Some(OverwriteChoice::Cancel);
+    }
+    choice
+}
+
+/// `「<パス>」が見つかりません。 …一覧から消しますか？` と「一覧から消す」「残す」のダイアログ。 Esc は「残す」と同じ。
+pub fn missing_recent_project(ctx: &egui::Context, path: &Path) -> Option<MissingRecentChoice> {
+    let mut choice = None;
+    egui::Modal::new(egui::Id::unique("missing_recent_project_dialog")).show(ctx, |ui| {
+        ui.label(missing_recent_project_question(path));
+        ui.add_space(8.0);
+        theme::with_roomy_buttons(ui, |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("一覧から消す").clicked() {
+                    choice = Some(MissingRecentChoice::Remove);
+                }
+                if ui.button("残す").clicked() {
+                    choice = Some(MissingRecentChoice::Keep);
+                }
+            });
+        });
+    });
+    if choice.is_none() && escape_pressed(ctx) {
+        choice = Some(MissingRecentChoice::Keep);
     }
     choice
 }
