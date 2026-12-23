@@ -271,7 +271,7 @@ impl VoiceRenderer for RecordingRenderer {
 }
 
 /// 必ず panic するレンダラー。
-struct PanickingRenderer;
+pub(crate) struct PanickingRenderer;
 
 impl VoiceRenderer for PanickingRenderer {
     fn method(&self) -> &'static str {

@@ -21,6 +21,7 @@ use vox_engine::{
     TrackPlayback, Transport, TransportCommand, TransportState,
 };
 use vox_model::{Document, Seconds, SourceHash, Track, TrackId};
+use vox_render::RenderedSegment;
 
 use crate::audible::audible_in;
 use crate::audio_settings::{
@@ -34,7 +35,6 @@ use crate::output_worker::{
     loop_range_frames, needs_resampler,
 };
 use crate::registry::SourceRegistry;
-#[cfg(test)]
 use crate::render_work::{ElementKey, Renderers};
 use crate::segment_planner::{RenderInputs, SegmentPlanner};
 use crate::session::{SessionConfig, SessionEvent};
@@ -400,6 +400,19 @@ impl Playback {
 
     pub(crate) fn render_count(&self) -> u64 {
         self.planner.render_count()
+    }
+
+    /// 音源 `sources` の、すでにあるレンダリングの結果 (書き出しが写し取る)。
+    pub(crate) fn finished_renders(
+        &self,
+        sources: &HashSet<SourceHash>,
+    ) -> HashMap<ElementKey, Arc<RenderedSegment>> {
+        self.planner.finished_renders(sources)
+    }
+
+    /// 今使っているレンダラー (書き出しが同じものを使う)。
+    pub(crate) fn renderers(&self) -> Renderers {
+        self.planner.renderers()
     }
 
     /// 音源を参照するセグメントの台帳にセグメントがあるソースの集合 (テスト用)。

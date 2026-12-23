@@ -211,6 +211,13 @@ impl<K: Clone + Eq + Hash + SourceKeyed> RenderCache<K> {
         }
     }
 
+    /// 持っている結果の一覧 (順序は決めない)。 最近使ったかは変えない。
+    pub fn entries(&self) -> impl Iterator<Item = (&K, &Arc<RenderedSegment>)> {
+        self.entries
+            .iter()
+            .map(|(key, entry)| (key, &entry.rendered))
+    }
+
     pub fn used_bytes(&self) -> usize {
         self.used
     }
@@ -507,6 +514,25 @@ mod tests {
         cache.retain_sources(&HashSet::from([hash(1), hash(3)]));
         assert!(cache.get(&key(1)).is_some());
         assert!(cache.get(&key(2)).is_none());
+    }
+
+    #[test]
+    fn entries_lists_every_result_without_changing_the_order() {
+        let mut cache = RenderCache::with_capacity(100);
+        cache.insert(key(1), rendered(40, 1.0));
+        cache.insert(key(2), rendered(40, 2.0));
+
+        let mut listed: Vec<(u8, f32)> = cache
+            .entries()
+            .map(|(key, result)| (key.source().0[0], result.samples[0]))
+            .collect();
+        listed.sort_by_key(|(source, _)| *source);
+
+        assert_eq!(listed, vec![(1, 1.0), (2, 2.0)]);
+        // 一覧は「最近使った」の順を変えないので、次に入れると、最初に入れたものが外れる
+        cache.insert(key(3), rendered(40, 3.0));
+        assert!(cache.get(&key(1)).is_none());
+        assert!(cache.get(&key(2)).is_some());
     }
 
     fn gap_key(source: u8) -> GapKey {

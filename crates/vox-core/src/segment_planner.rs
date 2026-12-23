@@ -28,7 +28,7 @@ use vox_model::{
 use vox_render::RenderKey;
 #[cfg(any(test, feature = "test-hooks"))]
 use vox_render::VoiceRenderer;
-use vox_render::{PsolaRenderer, RenderCache, RenderedSegment, SourceSamples};
+use vox_render::{PsolaRenderer, RenderCache, RenderedSegment, SourceKeyed, SourceSamples};
 
 use crate::analysis_store::AnalysisStore;
 use crate::pitch_mark_store::PitchMarkStore;
@@ -40,7 +40,6 @@ use crate::render_jobs::{RenderJobs, RenderRequest};
 use crate::render_work::ElementKey;
 #[cfg(test)]
 use crate::render_work::ElementWork;
-#[cfg(any(test, feature = "test-hooks"))]
 use crate::render_work::Renderers;
 use crate::source_adapter::{PcmSource, RenderedView, SegmentView};
 use crate::source_segments::SourceSegments;
@@ -161,6 +160,28 @@ impl SegmentPlanner {
             #[cfg(test)]
             reuse_keys: true,
         }
+    }
+
+    // ---- 書き出しが写し取るもの ----
+
+    /// 音源 `sources` の、すでにあるレンダリングの結果 (キャッシュ、受けたばかり、使用中)。 キャッシュの「最近使った」の
+    /// 順は変えない。
+    pub(crate) fn finished_renders(
+        &self,
+        sources: &HashSet<SourceHash>,
+    ) -> HashMap<ElementKey, Arc<RenderedSegment>> {
+        self.render_cache
+            .entries()
+            .chain(self.received.iter())
+            .chain(self.in_use.iter().map(|(key, view)| (key, view.rendered())))
+            .filter(|(key, _)| sources.contains(&key.source()))
+            .map(|(key, rendered)| (key.clone(), Arc::clone(rendered)))
+            .collect()
+    }
+
+    /// 今使っているレンダラー。
+    pub(crate) fn renderers(&self) -> Renderers {
+        self.jobs.renderers().clone()
     }
 
     // ---- 版の区切り ----

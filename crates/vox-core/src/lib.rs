@@ -27,6 +27,9 @@ mod compare;
 mod compare_tests;
 #[doc(hidden)]
 pub mod dev;
+mod export_audio;
+#[cfg(test)]
+mod export_audio_tests;
 #[cfg(test)]
 mod extended_source_tests;
 mod history;
@@ -131,6 +134,7 @@ pub use cache_limit::{
 pub use clock::{Clock, SystemClock};
 pub use command::{Command, NOTE_SCALE_MAX, NoteScaleKind};
 pub use compare::CompareTarget;
+pub use export_audio::{ExportAudio, ExportAudioError, ExportContent, MissingExportSources};
 pub use history::VersionId;
 pub use job::{JobId, JobKind, JobStatus};
 pub use peaks::{

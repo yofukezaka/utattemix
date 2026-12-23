@@ -107,6 +107,11 @@ impl RenderedView {
             sample_rate,
         }
     }
+
+    /// 包んでいるレンダリング結果。
+    pub(crate) fn rendered(&self) -> &Arc<RenderedSegment> {
+        &self.rendered
+    }
 }
 
 impl SegmentSamples for RenderedView {

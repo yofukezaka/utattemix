@@ -26,6 +26,15 @@ impl WorkerPool {
         WorkerPool::with_threads_inner(threads)
     }
 
+    /// プールを作れないプール (テスト用)。 `get` はいつも `None`。
+    #[cfg(test)]
+    pub(crate) fn unavailable() -> Arc<WorkerPool> {
+        Arc::new(WorkerPool {
+            threads: 1,
+            pool: OnceLock::from(None),
+        })
+    }
+
     fn with_threads_inner(threads: usize) -> Arc<WorkerPool> {
         Arc::new(WorkerPool {
             threads,
