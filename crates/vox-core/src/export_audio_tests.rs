@@ -143,14 +143,14 @@ fn push(rig: &mut Rig, phrases: Vec<Arc<Phrase>>) {
 }
 
 #[track_caller]
-fn content_of(session: &Session) -> ExportContent {
+pub(crate) fn content_of(session: &Session) -> ExportContent {
     let content = session.export_content();
     assert_eq!(content.as_ref().err(), None, "内容を写し取れる");
     content.expect("内容")
 }
 
 #[track_caller]
-fn render(content: ExportContent) -> ExportAudio {
+pub(crate) fn render(content: ExportContent) -> ExportAudio {
     let audio = content.render(&Recorder::default());
     assert_eq!(audio.as_ref().err(), None, "書き出しの列を作れる");
     match audio {

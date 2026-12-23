@@ -1,10 +1,12 @@
 //! 書き出しの音を作る。 UI スレッドで書き出す内容 (`ExportContent`) を写し取り、別のスレッドで足りないレンダリングを
-//! 作って、書き出し専用の列 (`ExportAudio`) にする。
+//! 作って、書き出し専用の列 (`ExportAudio`) にする。 列は、範囲を決めて `ExportMix` で少しずつ混ぜる。 混ぜる式と
+//! リサンプルは、vox-engine の `ExportMixer` が持つ。
 //!
 //! 計画の要素とキーは、再生と同じ `track_plan` で作る。 再生の比較の設定と、待ちの間の置き場 (直前の音と、元の位置の
 //! 音源) は使わない。 作れない要素があれば、元の音で代えずに失敗にする。
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,7 +16,8 @@ use crossbeam_channel::{RecvTimeoutError, Sender};
 use rayon::ThreadPool;
 use vox_analysis::{AnalysisProgress, PITCH_MARK_METHOD_VERSION, estimate_pitch_marks};
 use vox_engine::{
-    CompareRoute, PlaybackSegment, SegmentContent, SegmentSamples, TrackMix, TrackPlayback,
+    CompareRoute, ExportBlock, ExportMixError, ExportMixer, PlaybackSegment, SegmentContent,
+    SegmentSamples, TrackMix, TrackPlayback, track_end_frame,
 };
 use vox_io::PcmMap;
 use vox_model::{
@@ -30,7 +33,7 @@ use crate::audible::audible_in;
 use crate::logging::{inherit, log_panic, panic_message};
 use crate::pitch_mark_store::PitchMarkStore;
 use crate::plan_elements::{PlanElement, PlanKind};
-use crate::playback::Playback;
+use crate::playback::{Playback, seconds_to_frames};
 use crate::registry::SourceRegistry;
 use crate::render_jobs::{RenderRequest, run_render};
 use crate::render_work::{ElementKey, Renderers};
@@ -72,10 +75,6 @@ pub struct ExportContent {
     /// 音が出るトラック (並びの順)。
     tracks: Vec<ContentTrack>,
     /// 音が出ないトラック (参照切れは含まない)。
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "曲の終わりを求める処理 (混ぜる段) が読む")
-    )]
     pub(crate) silent: Vec<SilentTrack>,
     /// すでにあるレンダリングの結果。 計画の後は、計画で使うものと、作ったもの。
     pub(crate) finished: HashMap<ElementKey, Arc<RenderedSegment>>,
@@ -110,10 +109,6 @@ pub enum ExportAudioError {
 #[derive(Clone)]
 pub struct ExportAudio {
     /// 音が出るトラックの列 (並びの順)。
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "列を混ぜる処理 (混ぜる段) が読む")
-    )]
     pub(crate) tracks: Arc<[TrackPlayback]>,
 }
 
@@ -300,6 +295,32 @@ impl ExportContent {
     /// 音が出るトラックの数。
     pub fn audible_tracks(&self) -> usize {
         self.tracks.len()
+    }
+
+    /// 書き出しのレート `rate` での曲の終わり (音が出ないトラックも含む)。
+    pub fn song_end(&self, rate: u32) -> u64 {
+        let audible = self.tracks.iter().map(|track| {
+            let pcm = &track.pcm;
+            track_end_frame(pcm.frames(), track.mix.offset, pcm.sample_rate(), rate)
+        });
+        let silent = self
+            .silent
+            .iter()
+            .map(|track| track_end_frame(track.frames, track.offset, track.sample_rate, rate));
+        audible.chain(silent).max().unwrap_or(0)
+    }
+
+    /// 書き出すフレームの範囲。 `None` は曲全体。 秒は始まりと終わりを別々に四捨五入し、曲の終わりで切る。 空なら `None`。
+    pub fn frame_range(&self, range: Option<(Seconds, Seconds)>, rate: u32) -> Option<Range<u64>> {
+        let end = self.song_end(rate);
+        let (from, to) = match range {
+            Some((from, to)) => (
+                seconds_to_frames(from, rate),
+                seconds_to_frames(to, rate).min(end),
+            ),
+            None => (0, end),
+        };
+        (from < to).then_some(from..to)
     }
 
     /// 音が出るトラックごとの計画の要素 (解析結果のないトラックは `None`)。 返す計画に `Fallback` の要素はない。
@@ -519,6 +540,54 @@ impl ExportContent {
             made += len;
             progress.report(MARKS_SHARE + (1.0 - MARKS_SHARE) * (made as f64 / total as f64));
         }
+    }
+}
+
+impl ExportAudio {
+    /// `frames` (書き出しのレート `rate` のフレーム番号) を混ぜる。 何回でも作れて、同じ音になる。
+    pub fn mix(&self, rate: u32, frames: Range<u64>) -> Result<ExportMix, ExportMixError> {
+        Ok(ExportMix {
+            mixer: ExportMixer::new(Arc::clone(&self.tracks), rate, frames)?,
+            block: Vec::new(),
+            logged: false,
+        })
+    }
+}
+
+/// `ExportMixer` を包み、有限でない値を 0 にしたことを、最初の 1 回だけログに残す。
+pub struct ExportMix {
+    mixer: ExportMixer,
+    /// 返す区切りの中身。 `ExportMixer` の区切りを借りたままでは、0 にした数を読めないので、写して返す。
+    block: Vec<f32>,
+    logged: bool,
+}
+
+impl ExportMix {
+    /// 次の区切り。 範囲の終わりまで作ったら `None`。
+    pub fn next_block(&mut self) -> Result<Option<ExportBlock<'_>>, ExportMixError> {
+        let skipped = match self.mixer.next_block()? {
+            None => return Ok(None),
+            Some(ExportBlock::Skipped) => true,
+            Some(ExportBlock::Audio(audio)) => {
+                self.block.clear();
+                self.block.extend_from_slice(audio);
+                false
+            }
+        };
+        if !self.logged && self.mixer.non_finite_samples() > 0 {
+            self.logged = true;
+            tracing::warn!("export replaced non-finite samples with zero");
+        }
+        Ok(Some(if skipped {
+            ExportBlock::Skipped
+        } else {
+            ExportBlock::Audio(&self.block)
+        }))
+    }
+
+    /// (済んだフレーム数, 全体のフレーム数)。 範囲の前を捨てる分も数える。
+    pub fn progress(&self) -> (u64, u64) {
+        self.mixer.progress()
     }
 }
 
