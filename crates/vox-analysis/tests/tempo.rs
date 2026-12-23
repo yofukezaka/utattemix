@@ -1007,7 +1007,9 @@ fn assert_halved(mut spec: AccompanimentSpec) {
 
 #[test]
 fn a_slow_song_chosen_at_double_speed_is_halved() {
-    assert_halved(AccompanimentSpec::new(12_000, 300.0, 96.0));
+    // 360 秒と下の 60 秒は、半分の速さの確認を入れる前の実装が 192 BPM を選び、半分に直す経路を通る長さ。
+    // この伴奏は 96 と 192 の点数がほぼ同じで、長さによっては (300 秒など) 初めから 96 が選ばれる
+    assert_halved(AccompanimentSpec::new(12_000, 360.0, 96.0));
     let mut spec = AccompanimentSpec::new(12_000, 60.0, 96.0);
     spec.first_bar = 1.75;
     spec.lead_in = true;
