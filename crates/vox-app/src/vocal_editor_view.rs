@@ -1,15 +1,15 @@
 //! ボーカル編集の描画 (音高の目盛り、音高のドラッグ中の鍵盤の枠、段の背景、無声区間、ほかの歌ってみたボーカルの半透明の音符、音符、
-//! 手で直した線、半音に合った音符のチェック、ピッチカーブ、再生位置、範囲のドラッグの四角、下端の声の大きさのグラフの欄) と、
+//! 手で直した線、目標の高さに合った音符のチェック、ピッチカーブ、再生位置、範囲のドラッグの四角、下端の声の大きさのグラフの欄) と、
 //! 音符へのホバーの文。
 //!
 //! 横軸は `TimeAxis` (タイムラインと共有)、縦軸は `PitchAxis`。 表示範囲の外は描かない。
 //! 左の列は、段の塗り・線・音名のあとに鍵盤の枠 (音高のドラッグの間だけ) を描く。
 //! 音符の領域の描く順は、段の背景、無声区間、半透明の音符 (表示対象でない歌ってみたボーカルのトラックごと・音符ごとに、塗り、輪郭)、
-//! (表示対象の音符ごとに) 塗り、手で直した線、輪郭、チェック (補正をかけた後のトラックの、半音に合った音符)、
+//! (表示対象の音符ごとに) 塗り、手で直した線、輪郭、チェック (補正をかけた後のトラックの、目標の高さに合った音符)、
 //! ピッチカーブ、再生位置、範囲のドラッグの四角。 欄は、背景、グラフ、上端の線、
 //! 再生位置の順。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use eframe::egui::epaint::{PathShape, RectShape};
@@ -17,12 +17,11 @@ use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Mesh, Painter, P
 use eframe::egui::{Stroke, StrokeKind};
 use eframe::emath::GuiRounding as _;
 use vox_core::{
-    AnalysisFrames, Cents, FrameClass, FrameCount, FrameWindow, MusicalKey, Note, NoteId, Phrase,
-    Seconds, SourceFrame, SourceRange, TrackFrame, TrackId, TrackTimebase, VocalAnalysis,
+    AnalysisFrames, Cents, FrameClass, FrameCount, FrameWindow, Note, NoteId, Phrase, Seconds,
+    SourceFrame, SourceRange, TrackFrame, TrackId, TrackTimebase, VocalAnalysis,
     phrase_render_ranges, target_pitch_curve_window,
 };
 
-use crate::correction_result::shows_check;
 use crate::theme;
 use crate::time_axis::TimeAxis;
 use crate::vocal_editor::{PitchAxis, thin_curve};
@@ -118,7 +117,7 @@ const LOUDNESS_GRAPH_ALPHA: u8 = 158;
 const MANUAL_LINE_COLOR: Color32 = Color32::from_rgba_unmultiplied_const(0xFF, 0xFF, 0xFF, 153);
 const MANUAL_LINE_HEIGHT: f32 = 2.0;
 
-/// 半音に合った音符の左端のチェック。 色は `theme::DONE_GREEN` の開いた折れ線 3 点で、線の太さ 2 px、幅 9 px・高さ 7 px。
+/// 目標の高さに合った音符の左端のチェック。 色は `theme::DONE_GREEN` の開いた折れ線 3 点で、線の太さ 2 px、幅 9 px・高さ 7 px。
 /// 本体の左端から `CHECK_PADDING_LEFT` の余白をあけ、本体の縦の中央にそろえる。 表示だけで、当たり判定には入れない。
 const CHECK_PADDING_LEFT: f32 = 3.0;
 const CHECK_WIDTH: f32 = 9.0;
@@ -181,9 +180,9 @@ pub struct VocalEditorView<'a> {
     pub selected: &'a BTreeSet<NoteId>,
     /// 範囲のドラッグの四角 (画面の座標。 ドラッグの最中だけ `Some`)。 右の領域で切って描く。
     pub band: Option<Rect>,
-    /// 補正の済みなら `Some(表示対象のトラックの有効なキー)`。 半音に合った音符の左端にチェックを描く。 補正の済みでないなら `None`
-    /// (チェックを描かない)。
-    pub check_key: Option<Option<MusicalKey>>,
+    /// 補正の済みなら `Some(チェックを付ける音符の識別子)` (`correction_result::checked_notes`。 表示対象のトラックのもの)。
+    /// その音符の左端にチェックを描く。 補正の済みでないなら `None` (チェックを描かない)。
+    pub checked: Option<&'a HashSet<NoteId>>,
     /// 半透明の音符として重ねるトラック。 描く順 (後のものが前面)。 表示対象がないときは空。
     pub overlays: &'a [OverlayTrack<'a>],
     /// 音高のドラッグの間、掴んだ音符の今の版の有効な中心音高。 左の列にこの音高を中心とする枠を描く。 ドラッグでないときは `None`。
@@ -586,7 +585,7 @@ fn paint_overlay_notes(painter: &Painter, view: &VocalEditorView<'_>) {
 }
 
 /// 音符: 有効なタイミングの x の範囲、有効な中心音高の y を中心にした高さ 16 px の角の丸い四角。
-/// 音符ごとに、塗り (輪郭なし)、手で直した線 (`paint_manual_line`)、輪郭、半音に合った音符のチェック (`paint_check`) の順に描く。 輪郭は、選んだ音符なら 2 px の選択色の実線
+/// 音符ごとに、塗り (輪郭なし)、手で直した線 (`paint_manual_line`)、輪郭、目標の高さに合った音符のチェック (`paint_check`) の順に描く。 輪郭は、選んだ音符なら 2 px の選択色の実線
 /// (信頼度の低い音符も破線をやめる)、無音の音符なら灰色の 1 px の実線、信頼度の低い音符なら破線、それ以外は 1 px の実線。
 /// 無音の音符は、灰色の塗りと灰色の実線の輪郭で描く。
 fn paint_notes(painter: &Painter, view: &VocalEditorView<'_>, analysis: &AnalysisView<'_>) {
@@ -656,15 +655,16 @@ fn paint_notes(painter: &Painter, view: &VocalEditorView<'_>, analysis: &Analysi
                 painter.extend(Shape::dashed_line(&path, outline, DASH_LENGTH, DASH_GAP));
             }
         }
-        if let Some(key) = view.check_key
-            && shows_check(note, key)
+        if view
+            .checked
+            .is_some_and(|checked| checked.contains(&note.id))
         {
             paint_check(painter, note_body_rect(&view.geometry(), timebase, note));
         }
     }
 }
 
-/// 半音に合った音符の左端に、チェックを描く (`view.check_key` が `Some` で、`shows_check` が真の音符)。 本体 (`note_body_rect`。
+/// 目標の高さに合った音符の左端に、チェックを描く (`view.checked` が `Some` で、識別子を含む音符)。 本体 (`note_body_rect`。
 /// 領域で切らない) の範囲に、`painter` の切る範囲 (音符の領域) との共通部分で切って描く。 切る範囲が空 (幅や高さが 0 以下) なら描かない。
 /// 点は、本体の左端 L・縦の中央 C から `(L+3, C)`、`(L+6.5, C+3.5)`、`(L+12, C−3.5)`。
 fn paint_check(painter: &Painter, body: Rect) {

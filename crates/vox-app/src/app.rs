@@ -22,7 +22,7 @@ use crate::audio_settings_window::AudioSettingsWindow;
 use crate::auto_correction::{self, CorrectionRequest, CorrectionResult, CorrectionStrength};
 use crate::auto_correction_section::{self, AUTO_CORRECTION_SECTION_HEIGHT};
 use crate::cache_settings_window::CacheSettingsWindow;
-use crate::correction_result::{correction_applied, hover_text};
+use crate::correction_result::{checked_notes, correction_applied, hover_text};
 use crate::drop_queue::DropQueue;
 use crate::edit_tool::ToolMachine;
 use crate::error_window::ErrorWindow;
@@ -992,6 +992,18 @@ impl VoxApp {
             .as_ref()
             .map(|view| (view.analysis, view.timebase));
         let overlays = self.overlay_tracks(&document);
+        // チェックを付ける音符。 補正の済みのときだけ、描くフレームごとに 1 回、目標の高さを求めて決める。
+        // サンプルレートとキーは、補正のコマンドと同じく、音源の登録簿の値とトラックの有効なキー
+        let checked = analysis
+            .zip(source)
+            .filter(|_| applied)
+            .map(|(analysis, source)| {
+                checked_notes(
+                    analysis,
+                    source.sample_rate,
+                    track.key.effective(document.key()),
+                )
+            });
         // 音高のドラッグの間だけ、掴んだ音符の今の版の有効な中心音高 (左の列の枠)
         let key_frame = self
             .note_select
@@ -1014,7 +1026,7 @@ impl VoxApp {
                 analysis: analysis_view,
                 selected: self.selection.notes.ids(),
                 band,
-                check_key: applied.then(|| track.key.effective(document.key())),
+                checked: checked.as_ref(),
                 overlays: &overlays,
                 key_frame,
             },
