@@ -212,6 +212,7 @@ Expected: PASS。 性質を確かめるテストなので、本番のコード�
   pub(crate) fn push_merging_sources(elements: &mut Vec<PlaybackSegment>, next: PlaybackSegment);
   pub(crate) fn source_segment(span: OutputSpan, source_start: SourceFrame, samples: Arc<dyn SegmentSamples>) -> PlaybackSegment;
   ```
+- `has_timing_edit` は、vox-model の `manual_equals_src` (非公開) と同じ条件で、両方のコメントが互いを指している。 移した先に合わせて、vox-model の側のコメントも直す (コードは変えない)
 - テスト用の `reuse_keys` と `RENDER_KEY_BUILDS` は、今のテストが変わらずに通る形で残す (使い回しを切るときは空の `previous` を渡す)
 
 - [ ] **Step 1: `audible.rs` のテスト `audible_follows_mute_and_solo` を書く** (M3 の判定)
