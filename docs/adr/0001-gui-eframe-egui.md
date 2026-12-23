@@ -2,6 +2,7 @@
 
 - 日付: 2026-12-10
 - 改訂: 2026-12-12 (「個別に判断」区分のライセンスを例外で許可する形に改めた。 #106)
+- 改訂: 2026-12-24 (eframe の `persistence` feature を有効にした。 #340)
 - 対象クレート: eframe, egui_kittest
 - 状態: 採用
 - 例外で許可するライセンス: OFL-1.1 (epaint_default_fonts)
@@ -41,7 +42,7 @@
 ### 既存ライブラリとの競合
 
 - 現時点のワークスペースに、競合する GUI ライブラリはない。
-- eframe の feature は、使う最小の組にした。 `wgpu` (描画バックエンド) と `default_fonts` (既定のフォント) だけを有効にし、既定で有効な次は無効にしている。
+- eframe の feature は、使う最小の組にした。 `wgpu` (描画バックエンド) と `default_fonts` (既定のフォント) だけを有効にし、既定で有効な次は無効にしている。 (`persistence` は後で有効にした。 下の `## 改訂 (2026-12-24、#340)`)
   - `glow`: OpenGL の描画バックエンド。 wgpu だけを使う。 追加の依存 (glutin など) を避ける。
   - `accesskit`: スクリーンリーダー対応。 Phase 1 の範囲外である。
   - `system_fonts`: eframe がシステムフォントを自動で探す機能。 vox-app は、読み込む候補と順序を feature doc で決めているため、自前で読み込む。
@@ -60,3 +61,13 @@
 - GUI に eframe 0.38 (wgpu、既定のフォント) を使う。 egui は `eframe::egui` の再エクスポート経由で使う。
 - GUI テストに egui_kittest 0.38 を、vox-app の dev-dependencies として使う。
 - 既定のフォントのライセンス `OFL-1.1` と `Ubuntu-font-1.0` を、`deny.toml` の例外で epaint_default_fonts にだけ許可する。
+
+## 改訂 (2026-12-24、#340)
+
+eframe の `persistence` feature を有効にする。 ウィンドウとペインの配置の記憶 (`docs/tech-spec.md` の `## 永続化`) で、ファイルの読み書きと、ウィンドウを前の位置に戻すことを eframe に任せるためである。
+
+- `persistence` は、`egui-winit/serde`、`egui/persistence`、`ron`、`serde` を有効にする (eframe 0.38.0 の `Cargo.toml`)。
+- `Cargo.lock` に新しく増えるクレートは、推移的な依存の `ron` 0.12.3、`typeid` 1.0.3 (`ron` が使う)、`enumn` 0.1.14 の 3 つで、いずれも `MIT OR Apache-2.0` である (各クレートの `Cargo.toml` の `license`)。 `enumn` はビルドのときだけ使う proc-macro で、egui の serde 対応が `accesskit/serde` を経由して引き込む (eframe の `accesskit` feature は無効のままである)。 `deny.toml` は変えない。 `THIRD-PARTY-NOTICES.txt` には `ron` と `typeid` が増える。
+- egui 系の版は 0.38.0 のまま上げない。
+- 比べた案: ウィンドウの位置と大きさを自前で保存する。 却下した。 モニターや表示倍率の処理も自作になり、不具合が出やすい。
+- 撤退するときは、feature を外し、`window_layout.ron` の読み書きとウィンドウの復元を自前で書く。
