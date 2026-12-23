@@ -513,6 +513,55 @@ fn e5_finished_runs_switch_first() {
     rig.assert_plays(BUFFER, &new, "すべてできた後");
 }
 
+/// キャッシュに結果が 1 つも入らない状態で、版 1 (B を +240) の後に版 2 (B を +960) を出す。 版 1 の前後の間のジョブを
+/// `order` の順に通し、そのうち初めの `before_next` 個は版 2 を出す前に通す。 版 1 の 2 つの間がそろったら版 1 に
+/// 替わり、続けて版 2 のジョブが出て版 2 に替わる。
+#[track_caller]
+fn assert_older_run_completes(order: [Job; 2], before_next: usize) {
+    let tmp = TempDir::new("timed-switch");
+    let mut rig = switching_rig(&tmp);
+    // 間の結果 1 つ (数千フレーム) より小さい
+    rig.loaded.session.set_render_cache_capacity_for_test(1_000);
+    let identity = phrases_with(|note| note);
+    let first = phrases_with(moved_b(240));
+    let second = phrases_with(moved_b(960));
+    let (first_audio, second_audio) = (expected_timed(&rig, &first), expected_timed(&rig, &second));
+    show_and_wait(&mut rig, identity);
+    let gates = install_gates(&mut rig);
+
+    rig.show(first);
+    assert_eq!(rig.wait_waiting(&gates), vec![FRONT_GAP, BACK_GAP]);
+    for &job in &order[..before_next] {
+        rig.release(&gates, job, Verdict::Pass);
+    }
+    rig.show(second);
+    for &job in &order[before_next..] {
+        rig.release(&gates, job, Verdict::Pass);
+    }
+
+    assert!(
+        rig.heard_column() == first_audio,
+        "{order:?} のうち {before_next} 個を版 2 の前に通す: 版 1 がそろったら版 1 に替わる"
+    );
+    assert_eq!(rig.wait_waiting(&gates), vec![FRONT_GAP, BACK_GAP]);
+    gates.open();
+    rig.wait_jobs_finished();
+    assert_bit_identical(&rig.heard_column(), &second_audio, "版 2 の列");
+}
+
+#[test]
+fn e5_results_that_arrive_after_the_next_version_are_kept_until_the_run_is_complete() {
+    // 後ろの間が先にできる順 (前の間を待っている間も、後ろの間の結果を持ち続ける) と、その逆
+    assert_older_run_completes([BACK_GAP, FRONT_GAP], 0);
+    assert_older_run_completes([FRONT_GAP, BACK_GAP], 0);
+}
+
+#[test]
+fn e5_a_result_that_arrived_before_the_next_version_is_kept_until_the_run_is_complete() {
+    assert_older_run_completes([FRONT_GAP, BACK_GAP], 1);
+    assert_older_run_completes([BACK_GAP, FRONT_GAP], 1);
+}
+
 /// B の 2 つの音符の開始を `frames` 後ろへ動かし、後ろの音符を `frames` 延ばす。
 fn b_stretched(frames: i64) -> impl Fn(Note) -> Note {
     moved(&[(3, frames, 0), (4, frames, frames)])

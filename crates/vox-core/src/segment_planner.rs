@@ -126,8 +126,8 @@ pub(crate) struct SegmentPlanner {
     jobs: RenderJobs,
     /// 今のドキュメントの版で失敗したジョブのキー。 版が変わったら空にする。
     failed: HashSet<ElementKey>,
-    /// 使用中の結果。 今の列の `Rendered` の要素と、計画に使った結果。 キャッシュから外れた結果も、使っている間は
-    /// ここにあり、出し直さない。
+    /// 使用中の結果。 今の列の `Rendered` の要素と、計画に使った結果と、ジョブが動いている版の計画の結果。 キャッシュから
+    /// 外れた結果も、使っている間はここにあり、出し直さない。
     in_use: HashMap<ElementKey, Arc<RenderedView>>,
     /// 受けたばかりの結果。 次の計画が使い、計画の終わりに捨てる (キャッシュに入らなかった大きい結果を、その計画が使えるように)。
     received: HashMap<ElementKey, Arc<RenderedSegment>>,
@@ -195,9 +195,10 @@ impl SegmentPlanner {
         self.touched.clear();
     }
 
-    /// 計画の終わり。 使用中の結果を、今の列 `columns` (トラックごと) の `Rendered` の要素と、この計画で引き当てた結果
-    /// だけに絞る (列にない古い結果は、キャッシュに残っていれば使える)。 列のないトラックの版つきの要素と、動いている
-    /// ジョブのない版の計画を捨てる。
+    /// 計画の終わり。 列のないトラックの版つきの要素と、動いているジョブのない版の計画を捨てる。 使用中の結果は、今の列
+    /// `columns` (トラックごと) の `Rendered` の要素、残した版の計画の要素、この計画で引き当てた結果だけに絞る (ほかの
+    /// 古い結果は、キャッシュに残っていれば使える)。 版の計画の要素の結果を残すのは、その版の残りのジョブが終わるまで
+    /// (間に版が変わると、古い版の結果は引かれず、キャッシュから外れていれば失われるため)。
     pub(crate) fn finish_plan<'a>(
         &mut self,
         columns: impl IntoIterator<Item = (TrackId, &'a Arc<[PlaybackSegment]>)>,
@@ -211,17 +212,27 @@ impl SegmentPlanner {
                 SegmentContent::Source { .. } => None,
             })
             .collect();
-        self.in_use
-            .retain(|_, view| in_columns.contains(&Arc::as_ptr(view).cast::<()>()));
-        for (key, view) in self.touched.drain() {
-            self.in_use.insert(key, view);
-        }
-        self.received.clear();
         let tracks: HashSet<TrackId> = columns.iter().map(|(track, _)| *track).collect();
         self.columns.retain(|track, _| tracks.contains(track));
         self.version_plans.retain(|(track, version), _| {
             tracks.contains(track) && self.jobs.has_version_in_flight(*version)
         });
+        let awaited: HashSet<&ElementKey> = self
+            .version_plans
+            .values()
+            .flatten()
+            .filter_map(|element| match &element.kind {
+                PlanKind::Render { key, .. } => Some(key.as_ref()),
+                _ => None,
+            })
+            .collect();
+        self.in_use.retain(|key, view| {
+            awaited.contains(key) || in_columns.contains(&Arc::as_ptr(view).cast::<()>())
+        });
+        for (key, view) in self.touched.drain() {
+            self.in_use.insert(key, view);
+        }
+        self.received.clear();
         self.completed.clear();
     }
 
@@ -663,7 +674,9 @@ impl SegmentPlanner {
         *elements = coalesce_sources(switched);
     }
 
-    /// 計画の要素 `plan` を、版 `version` の列の要素にする。 結果を待っている要素があれば `None`。
+    /// 計画の要素 `plan` を、版 `version` の列の要素にする。 結果を待っている要素があれば `None`。 そのときも、すべての
+    /// 要素の結果を引く (引いた結果は使用中の結果になる。 最初の待ちで打ち切ると、先にできた後ろの要素の結果が、
+    /// キャッシュにしか残らない)。
     fn realize_all(
         &mut self,
         plan: &[PlanElement],
@@ -673,7 +686,8 @@ impl SegmentPlanner {
         if plan.is_empty() {
             return None;
         }
-        plan.iter()
+        let realized: Vec<Option<ColumnElement>> = plan
+            .iter()
             .map(|element| {
                 let source = |placeholder| ColumnElement {
                     segment: source_segment(
@@ -704,7 +718,8 @@ impl SegmentPlanner {
                     },
                 }
             })
-            .collect()
+            .collect();
+        realized.into_iter().collect()
     }
 
     /// 音源の全体を参照する 1 要素の列。 直前の列がすでにそうなら、それを使い回す。
