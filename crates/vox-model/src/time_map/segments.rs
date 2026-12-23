@@ -698,7 +698,7 @@ mod tests {
     fn the_short_gap_limit_sets_the_boundary() {
         /// (上限 (ミリ秒), 間, [A, B, C] の結果)。
         type Case = (u32, u64, [(i64, u64, bool, bool); 3]);
-        let cases: [Case; 5] = [
+        let cases: [Case; 7] = [
             (
                 3,
                 3,
@@ -734,6 +734,24 @@ mod tests {
                     (1000, 300, false, false),
                     (1411, 201, false, true),
                     (1622, 300, false, false),
+                ],
+            ),
+            (
+                50,
+                50,
+                [
+                    (1000, 400, false, false),
+                    (1450, 300, false, false),
+                    (1800, 200, false, false),
+                ],
+            ),
+            (
+                50,
+                51,
+                [
+                    (1000, 300, false, false),
+                    (1451, 241, false, true),
+                    (1702, 300, false, false),
                 ],
             ),
             (

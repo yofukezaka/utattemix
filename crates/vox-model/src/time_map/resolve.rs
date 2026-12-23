@@ -1359,12 +1359,16 @@ mod tests {
 
     #[test]
     fn head_and_tail_gaps_up_to_the_limit_still_stretch() {
-        // 曲の頭の間 50 (G 5)。
-        let head = |manual_start: i64| run(&[manual(50, 350, manual_start, 300)], 3000);
+        // 曲の頭の間 10 (上限ちょうど。 G 5)。
+        let head = |manual_start: i64| run(&[manual(10, 310, manual_start, 300)], 3000);
         assert_eq!(head(5), vec![(5, 300, false, false)]);
         assert_eq!(head(4), vec![(5, 300, true, false)]);
         assert_eq!(head(100), vec![(100, 300, false, false)]);
-        // 終わりの間 50 (G 10)。
+        // 終わりの間 10 (上限ちょうど。 G 10 なので縮まない)。 前へ動かすと間が延び、後ろへは動かない。
+        let limit = |manual_start: i64| run(&[manual(1600, 1900, manual_start, 300)], 1910);
+        assert_eq!(limit(1590), vec![(1590, 300, false, false)]);
+        assert_eq!(limit(1601), vec![(1600, 300, true, false)]);
+        // 終わりの間 50 (上限より長い間。 G 10)。
         let tail = |manual_start: i64| run(&[manual(1600, 1900, manual_start, 300)], 1950);
         assert_eq!(tail(1640), vec![(1640, 300, false, false)]);
         assert_eq!(tail(1641), vec![(1640, 300, true, false)]);
@@ -1484,11 +1488,11 @@ mod tests {
                 if !layout.notes[i].stretchable() {
                     assert_eq!(placement.len, spec[i].1 - spec[i].0, "{context}");
                 }
-                // 手で決めていない音符で、手で決めた音符のすぐ後ろに、くっついているか短い間 (50 以下) を
+                // 手で決めていない音符で、手で決めた音符のすぐ後ろに、くっついているか短い間 (10 以下) を
                 // 挟んで続く伸ばせるもの以外は動かない。
                 let follows_manual = i > 0
                     && spec[i - 1].2.is_some()
-                    && spec[i].0 - spec[i - 1].1 <= 50
+                    && spec[i].0 - spec[i - 1].1 <= 10
                     && layout.notes[i].stretchable();
                 if spec[i].2.is_none() && !follows_manual {
                     assert_eq!(placement.start, spec[i].0, "{context}");

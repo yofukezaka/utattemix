@@ -610,9 +610,9 @@ mod tests {
 
     #[test]
     fn head_and_tail_gaps_are_never_short() {
-        // 曲の頭の間 [0,50) と終わりの間 [350,400)。
-        let frames = standard_frames(&[(50, 350)], 400);
-        let layout = layout_of(&[(50, 350)], &frames, 400);
+        // 曲の頭の間 [0,10) と終わりの間 [310,320)。 どちらも長さは上限ちょうど。
+        let frames = standard_frames(&[(10, 310)], 320);
+        let layout = layout_of(&[(10, 310)], &frames, 320);
         assert!(!layout.gaps[0].is_short);
         assert!(!layout.gaps[1].is_short);
     }
