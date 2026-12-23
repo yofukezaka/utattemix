@@ -95,11 +95,7 @@ impl PitchAxis {
 
     /// 表示の高さを設定し、制限をかけ直す。 負の値と有限でない値は 0 として扱う。
     pub fn set_view_height(&mut self, view_height: f64) {
-        self.view_height = if view_height.is_finite() {
-            view_height.max(0.0)
-        } else {
-            0.0
-        };
+        self.view_height = valid_height(view_height);
         self.clamp();
     }
 
@@ -127,17 +123,25 @@ impl PitchAxis {
         }
     }
 
-    /// 音高 `cents` を表示の高さの中央に置く。 その後に制限をかける。
-    pub fn center_on(&mut self, cents: Cents) {
+    /// 音高 `cents` を `centering_height` の高さの中央に置き、その高さで制限してから、表示の高さでも制限する。
+    /// `centering_height` は合わせるときだけの高さで、表示の高さは変えない。 負の値と有限でない値は 0 として扱う。
+    pub fn center_on(&mut self, cents: Cents, centering_height: f64) {
+        let centering_height = valid_height(centering_height);
         self.scroll_px =
-            (PITCH_TOP_CENTS - cents.0) / 100.0 * self.px_per_semitone - self.view_height / 2.0;
+            (PITCH_TOP_CENTS - cents.0) / 100.0 * self.px_per_semitone - centering_height / 2.0;
+        self.clamp_to(centering_height);
         self.clamp();
     }
 
     /// `scroll_px` の不変条件。 0 以上、`max(0, 範囲の高さ − 表示の高さ)` 以下にする。
     fn clamp(&mut self) {
+        self.clamp_to(self.view_height);
+    }
+
+    /// `scroll_px` を、表示の高さが `height` のときに音域の外が見えない範囲にする。
+    fn clamp_to(&mut self, height: f64) {
         let range_height = (PITCH_TOP_CENTS - PITCH_BOTTOM_CENTS) / 100.0 * self.px_per_semitone;
-        let upper = (range_height - self.view_height).max(0.0);
+        let upper = (range_height - height).max(0.0);
         self.scroll_px = self.scroll_px.max(0.0).min(upper);
     }
 }
@@ -145,6 +149,15 @@ impl PitchAxis {
 impl Default for PitchAxis {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// 高さとして使える値。 負の値と有限でない値は 0。
+fn valid_height(height: f64) -> f64 {
+    if height.is_finite() {
+        height.max(0.0)
+    } else {
+        0.0
     }
 }
 
@@ -182,12 +195,15 @@ impl VocalEditorState {
 
     /// 毎フレームの描く前に呼ぶ。 表示の高さを設定して制限をかけ、縦の表示位置を置き直すか判定する。
     /// 置き直すのは、表示対象 `target` が前回と違うとき、`request_recenter` の後、前回は音符が 0 個で今回は
-    /// 1 個以上のとき。 置き直しでは、`centers` (音符の有効な中心音高。 `note_count` 個) の中央値を表示の
-    /// 高さの中央に置く。 音符がなければ 6000 セント。 `centers` は、置き直すときだけ呼ぶ。
+    /// 1 個以上のとき。 置き直しでは、`centers` (音符の有効な中心音高。 `note_count` 個) の中央値を
+    /// `centering_height` の中央に置く (`PitchAxis::center_on`)。 音符がなければ 6000 セント。 `centers` は、
+    /// 置き直すときだけ呼ぶ。 `centering_height` は、ステータス表示がプロジェクトの名前の行だけのときの音符の領域の
+    /// 高さで、置き直すときだけ使う。
     pub fn prepare(
         &mut self,
         target: Option<TrackId>,
         view_height: f64,
+        centering_height: f64,
         note_count: usize,
         centers: impl FnOnce() -> Vec<Cents>,
     ) {
@@ -202,7 +218,8 @@ impl VocalEditorState {
             } else {
                 None
             };
-            self.axis.center_on(center.unwrap_or(DEFAULT_CENTER_CENTS));
+            self.axis
+                .center_on(center.unwrap_or(DEFAULT_CENTER_CENTS), centering_height);
         }
         self.last_target = target;
         self.last_had_notes = has_notes;
@@ -463,7 +480,7 @@ mod tests {
         assert_eq!(axis.scroll_px(), 0.0);
         axis.scroll_by_notches(-3);
         assert_eq!(axis.scroll_px(), 0.0);
-        axis.center_on(Cents(6000.0));
+        axis.center_on(Cents(6000.0), 800.0);
         assert_eq!(axis.scroll_px(), 0.0);
         assert_eq!(axis.cents_to_y(Cents(10850.0)), 0.0);
         // 範囲 704 px より表示の高さが 1 px 小さいとき、動けるのは 1 px 分だけ。
@@ -616,7 +633,7 @@ mod tests {
     #[test]
     fn center_on_places_the_pitch_at_the_middle_of_the_view() {
         let mut axis = axis_19_400();
-        axis.center_on(Cents(6000.0));
+        axis.center_on(Cents(6000.0), 400.0);
         // 48.5 半音 × 19 − 200 = 721.5。
         assert_eq!(axis.scroll_px(), 721.5);
         assert_eq!(axis.cents_to_y(Cents(6000.0)), 200.0);
@@ -626,14 +643,14 @@ mod tests {
     #[test]
     fn center_on_is_limited_at_both_ends() {
         let mut axis = axis_19_400();
-        axis.center_on(Cents(10850.0));
+        axis.center_on(Cents(10850.0), 400.0);
         assert_eq!(axis.scroll_px(), 0.0);
-        axis.center_on(Cents(2050.0));
+        axis.center_on(Cents(2050.0), 400.0);
         assert_eq!(axis.scroll_px(), 1272.0);
         // 上端から表示の中央 (200 px) だけ下の音高は、制限にかからない境界。
-        axis.center_on(Cents(10850.0 - 100.0 * 200.0 / 19.0));
+        axis.center_on(Cents(10850.0 - 100.0 * 200.0 / 19.0), 400.0);
         assert_close(axis.scroll_px(), 0.0);
-        axis.center_on(Cents(10850.0 - 100.0 * 201.0 / 19.0));
+        axis.center_on(Cents(10850.0 - 100.0 * 201.0 / 19.0), 400.0);
         assert_close(axis.scroll_px(), 1.0);
     }
 
@@ -710,7 +727,7 @@ mod tests {
         centers: &[f64],
     ) -> bool {
         let called = std::cell::Cell::new(false);
-        state.prepare(target, view_height, centers.len(), || {
+        state.prepare(target, view_height, view_height, centers.len(), || {
             called.set(true);
             centers.iter().copied().map(Cents).collect()
         });
@@ -883,6 +900,85 @@ mod tests {
         prepare(&mut state, Some(TrackId(1)), 800.0, &[]);
         assert_eq!(state.axis.view_height(), 800.0);
         assert_eq!(state.axis.scroll_px(), 872.0);
+    }
+
+    // ---- #347: 合わせるときの高さ ----
+
+    /// `prepare` を、表示の高さと合わせる高さを別にして呼ぶ。
+    fn prepare_with_centering_height(
+        state: &mut VocalEditorState,
+        view_height: f64,
+        centering_height: f64,
+        centers: &[f64],
+    ) {
+        state.prepare(
+            Some(TrackId(1)),
+            view_height,
+            centering_height,
+            centers.len(),
+            || centers.iter().copied().map(Cents).collect(),
+        );
+    }
+
+    #[test]
+    fn prepare_centers_in_the_centering_height() {
+        let mut state = VocalEditorState::new();
+        prepare_with_centering_height(&mut state, 380.0, 400.0, &[6000.0]);
+        // 48.5 半音 × 19 − 400 ÷ 2 = 721.5 (表示の高さ 380 ではない)
+        assert_eq!(state.axis.scroll_px(), 721.5);
+        assert_eq!(state.axis.view_height(), 380.0);
+        prepare_with_centering_height(&mut state, 400.0, 400.0, &[6000.0]);
+        assert_eq!(state.axis.scroll_px(), 721.5);
+    }
+
+    #[test]
+    fn prepare_limits_with_the_centering_height_first() {
+        // 音符 2050 セントは範囲の下端。 合わせる高さ 400 の上限 1672 − 400 = 1272 で止まり、表示の高さが
+        // 400 になっても動かない
+        let mut state = VocalEditorState::new();
+        prepare_with_centering_height(&mut state, 380.0, 400.0, &[2050.0]);
+        assert_eq!(state.axis.scroll_px(), 1272.0);
+        prepare_with_centering_height(&mut state, 400.0, 400.0, &[2050.0]);
+        assert_eq!(state.axis.scroll_px(), 1272.0);
+        // 対照: 表示の高さのほうが大きいときは、続く表示の高さの制限 (1672 − 420) がかかる
+        let mut state = VocalEditorState::new();
+        prepare_with_centering_height(&mut state, 420.0, 400.0, &[2050.0]);
+        assert_eq!(state.axis.scroll_px(), 1252.0);
+    }
+
+    #[test]
+    fn prepare_ignores_the_centering_height_without_a_trigger() {
+        let mut state = VocalEditorState::new();
+        prepare_with_centering_height(&mut state, 380.0, 400.0, &[6000.0]);
+        let scroll = state.axis.scroll_px();
+        prepare_with_centering_height(&mut state, 380.0, 300.0, &[6000.0]);
+        assert_eq!(state.axis.scroll_px(), scroll);
+    }
+
+    #[test]
+    fn center_on_treats_an_invalid_height_as_zero() {
+        for height in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let mut axis = PitchAxis::new();
+            axis.center_on(Cents(6000.0), height);
+            // 48.5 半音 × 19 = 921.5
+            assert_eq!(axis.scroll_px(), 921.5, "合わせる高さ {height}");
+        }
+    }
+
+    #[test]
+    fn center_on_limits_with_a_range_as_short_as_the_centering_height() {
+        // 8 px: 範囲 704 px。 音域の下端を合わせると、上限 704 − 合わせる高さで止まる
+        for (centering_height, expected) in [(703.0, 1.0), (704.0, 0.0), (705.0, 0.0)] {
+            let mut axis = PitchAxis::new();
+            axis.px_per_semitone = 8.0;
+            axis.set_view_height(380.0);
+            axis.center_on(Cents(2050.0), centering_height);
+            assert_eq!(
+                axis.scroll_px(),
+                expected,
+                "合わせる高さ {centering_height}"
+            );
+        }
     }
 
     // ---- thin_curve ----

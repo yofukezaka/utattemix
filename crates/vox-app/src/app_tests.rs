@@ -54,6 +54,7 @@ mod menu;
 mod note_selection;
 mod other_vocal_overlay;
 mod panes;
+mod pitch_centering;
 mod pitch_move;
 mod pointer_and_zoom;
 mod project;

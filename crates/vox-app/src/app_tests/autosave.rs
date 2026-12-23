@@ -1928,13 +1928,6 @@ fn a8_recovering_keeps_the_pitch_zoom_and_the_curve_visibility_and_recenters_the
     }
     fixture.harness.run();
     assert_eq!(fixture.app().vocal_editor().axis.px_per_semitone(), 29.6875);
-    // 上段の元の高さを列より大きくして下段を 120 px に固定し、ステータス表示の行の増減を上段に受けさせる (置き直す
-    // 高さが、復旧の後と同じになる)
-    fixture
-        .harness
-        .state_mut()
-        .set_preferred_upper_height(5000.0);
-    fixture.harness.run();
     fixture.recover();
     fixture.wait_recovered_and_reopen();
     assert_eq!(fixture.track_count(), 2);

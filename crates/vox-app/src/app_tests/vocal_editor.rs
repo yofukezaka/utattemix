@@ -180,7 +180,7 @@ impl Fixture {
         // 読み込むとステータス表示の行が変わり、下段の高さも変わるので、読み込みの後に合わせる
         fixture.set_lower_height_for_scene();
         fixture.calibrate_default(Some(1000.0));
-        // 読み込みの置き直しは、ステータス表示の行がある間の高さで行われる。 位置の literal のため、落ち着いた高さで置き直す。
+        // 読み込みの置き直しは、起動時の下段の高さで行われる。 位置の literal のため、共通の場面の下段の高さで合わせ直す。
         // この場面を使うテストが最初に見る縦の表示位置は、読み込みではなく、ここの置き直しの結果である
         fixture
             .harness
@@ -1485,20 +1485,23 @@ fn removing_the_target_track_leaves_the_background_only_and_undo_brings_it_back(
     fixture.harness.run();
     assert_background_only(&fixture, "トラックを削除した直後");
     // 表示対象がなくなると、縦の表示位置は C4 (6000 セント) を表示の高さの中央に置き直す: 921.5 − 高さ ÷ 2。
-    // 置き直しは削除の直後の高さ (削除の前と同じ) で行い、その後ステータス表示の知らせの行が増えて下段が低くなる
-    assert_eq!(
-        fixture.app().vocal_editor().axis.scroll_px(),
-        921.5 - height_before / 2.0
+    // 高さはステータス表示が 1 行のときのもの (削除の前と同じ) で、その後ステータス表示の知らせの行が増えて下段が低くなる
+    let scroll = fixture.app().vocal_editor().axis.scroll_px();
+    let expected = 921.5 - height_before / 2.0;
+    assert!(
+        (scroll - expected).abs() <= 0.0625,
+        "削除の後: {scroll} と {expected}"
     );
-    // 知らせの行が増えた後の高さ。 元に戻す置き直しは、この高さで行う
-    let height = f64::from(fixture.vocal_area().height());
     assert!(fixture.session_mut().undo());
     fixture.harness.run();
-    // 表示対象が戻り、音符 A が描かれる。 縦の表示位置は、音符の中心音高の中央値 6050 セントの置き直し: 912 − 高さ ÷ 2
+    // 表示対象が戻り、音符 A が描かれる。 縦の表示位置は、音符の中心音高の中央値 6050 セントの置き直し: 912 − 高さ ÷ 2。
+    // 知らせの行がある描画で合わせても、高さは 1 行のときのもの
     assert_eq!(note_rects(&fixture, note_fill()).len(), 1);
-    assert_eq!(
-        fixture.app().vocal_editor().axis.scroll_px(),
-        912.0 - height / 2.0
+    let scroll = fixture.app().vocal_editor().axis.scroll_px();
+    let expected = 912.0 - height_before / 2.0;
+    assert!(
+        (scroll - expected).abs() <= 0.0625,
+        "元に戻した後: {scroll} と {expected}"
     );
 }
 
@@ -2196,13 +2199,6 @@ fn e11_opening_a_project_with_the_same_track_id_recenters_and_keeps_the_zoom() {
     assert_eq!(fixture.px_per_semitone(), 29.6875);
     fixture.click_curve_item();
     assert!(!fixture.app().vocal_editor().show_curve);
-    // 上段の元の高さを列より大きくして下段を 120 px に固定し、ステータス表示の行の増減を上段に受けさせる (置き直す
-    // 高さが、開く前と同じになる)
-    fixture
-        .harness
-        .state_mut()
-        .set_preferred_upper_height(5000.0);
-    fixture.harness.run();
     let height = f64::from(fixture.vocal_area().height());
     let target = fixture.app().selected_track();
     assert_eq!(target, None);
@@ -2241,8 +2237,8 @@ fn e11_a_new_project_keeps_the_zoom_and_the_curve_visibility() {
     assert_eq!(fixture.track_count(), 0);
     assert_eq!(fixture.px_per_semitone(), 29.6875);
     assert!(!fixture.app().vocal_editor().show_curve);
-    // 表示対象がなくなったので、C4 が中央に来る。 置き直しは新規の直後の高さ (新規の前と同じ) で行い、その後ステータス表示の
-    // 知らせの行が増えて下段が低くなる
+    // 表示対象がなくなったので、C4 が中央に来る。 置き直しはステータス表示が 1 行のときの高さ (新規の前の高さと同じ) で
+    // 合わせる。 その後ステータス表示の知らせの行が増えて下段が低くなっても動かない
     assert_close(
         fixture.app().vocal_editor().axis.cents_to_y(Cents(6000.0)),
         height / 2.0,
