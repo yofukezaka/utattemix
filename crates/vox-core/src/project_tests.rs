@@ -2593,7 +2593,7 @@ pub(crate) mod f030 {
     use super::*;
     use crate::test_support::example_analysis;
     use crate::{AnalysisFrames, AnalysisHash, Cents, Document};
-    use vox_model::{FrameClass, VocalAnalysis};
+    use vox_model::{FrameClass, NoteId, OutputSpan, TrackFrame, VocalAnalysis};
 
     /// 解析結果の違い (サンプルレートと、1 つ目のフレームの F0)。
     pub(crate) type Spec = (u32, f64);
@@ -2729,6 +2729,45 @@ pub(crate) mod f030 {
             "プロジェクトを開ける: {events:?}"
         );
         reader
+    }
+
+    // ---- f119: 開始位置と長さの保存 (P14) ----
+
+    #[test]
+    fn p14_set_note_timings_values_are_the_same_after_save_and_open() {
+        let (mut rig, id) = rig_with_f_and_g(RigOptions::default());
+        let spans = |rig: &Rig| -> Vec<Option<(i64, u64)>> {
+            let analysis = rig.session.document().tracks()[0].analysis.as_ref();
+            analysis
+                .expect("解析結果")
+                .phrases
+                .iter()
+                .flat_map(|phrase| phrase.notes())
+                .map(|note| {
+                    note.timing
+                        .manual
+                        .map(|manual| (manual.start.0, manual.len.0))
+                })
+                .collect()
+        };
+        let span = |start, len| OutputSpan {
+            start: TrackFrame(start),
+            len: FrameCount(len),
+        };
+        // 曲の頭より前の値と、音源 (48000 フレーム) の外の値もそのまま保存する
+        assert!(rig.session.apply(Command::SetNoteTimings {
+            track: id,
+            timings: vec![(NoteId(1), span(-300, 6000)), (NoteId(2), span(90_000, 1))],
+        }));
+        let written = vec![Some((-300, 6000)), Some((90_000, 1))];
+        assert_eq!(spans(&rig), written);
+        let dir = rig.dir("timing.voxproj");
+        assert_eq!(rig.save(&dir), vec![saved(&dir)]);
+
+        assert_eq!(read_json(&dir, "project.json")["schema_version"], 8);
+        assert_eq!(history_header(&dir)[8..], [8, 0, 0, 0]);
+        let reader = opened_in_new_session(&dir);
+        assert_eq!(spans(&reader), written);
     }
 
     // ---- 保持の場所 ----

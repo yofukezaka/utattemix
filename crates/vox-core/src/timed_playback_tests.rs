@@ -20,7 +20,6 @@ use vox_render::{
     render_gap,
 };
 
-use crate::Command;
 use crate::null_tests::assert_bit_identical;
 use crate::render_playback_tests::{
     B_RANGE, RATE, Rig, TOTAL, VecSource, assert_whole_source, builds_during, note, phrases_with,
@@ -28,6 +27,7 @@ use crate::render_playback_tests::{
 };
 use crate::render_work::{ElementKey, Renderers};
 use crate::test_support::TempDir;
+use crate::{Command, CompareTarget};
 
 // ---- 期待値と治具 ----
 
@@ -709,4 +709,140 @@ fn a_pitch_drag_on_a_timed_track_reuses_the_map_and_other_keys() {
         .clone();
     let expected = expected_timed(&rig, &phrases);
     rig.assert_plays(100, &expected, "ドラッグの後");
+}
+
+// ---- f119: 値を消した後の置かれ方 (P10) と、補正前との比較の音 (P15) ----
+
+/// 時間マップが置いた音符 `id` の (開始位置, `manual` の開始位置と違うか)。
+#[track_caller]
+fn placed(rig: &Rig, id: u64) -> (i64, bool) {
+    let time_map = rig.loaded.session.time_map(rig.loaded.track);
+    let time_map = time_map.expect("時間マップ");
+    let note = time_map.note(NoteId(id)).expect("音符");
+    (note.span.start.0, note.start_differs)
+}
+
+/// トラックの音符 `id` の `timing.manual` の開始位置。
+#[track_caller]
+fn manual_start(rig: &Rig, id: u64) -> Option<i64> {
+    rig.loaded.session.document().tracks()[0]
+        .analysis
+        .as_ref()
+        .expect("解析結果")
+        .phrases
+        .iter()
+        .flat_map(|phrase| phrase.notes())
+        .find(|note| note.id == NoteId(id))
+        .expect("音符")
+        .timing
+        .manual
+        .map(|manual| manual.start.0)
+}
+
+/// `notes` の音符の開始位置を `timings` の値にする。 長さは 4800。
+fn set_starts(rig: &mut Rig, timings: &[(u64, i64)]) {
+    let command = Command::SetNoteTimings {
+        track: rig.loaded.track,
+        timings: timings
+            .iter()
+            .map(|&(id, start)| {
+                let span = OutputSpan {
+                    start: TrackFrame(start),
+                    len: FrameCount(4_800),
+                };
+                (NoteId(id), span)
+            })
+            .collect(),
+    };
+    assert!(rig.loaded.session.apply(command));
+}
+
+/// B (音符 3・4) の手の値を消す。 値を持たない音符 6 が混ざる選択。
+fn reset_b(rig: &mut Rig) {
+    assert!(rig.loaded.session.apply(Command::ResetNoteTimings {
+        track: rig.loaded.track,
+        notes: vec![NoteId(3), NoteId(4), NoteId(6)],
+    }));
+}
+
+#[test]
+fn p10_a_manual_note_behind_the_reset_notes_is_pushed_back_until_room_is_made() {
+    let tmp = TempDir::new("timed-playback");
+    let mut rig = marked(&tmp);
+    // B を 1200、音符 5 を 2400 前へ。 B の後ろの間は 3600 で、縮む限界より長い
+    rig.show(phrases_with(moved(&[
+        (3, -1_200, 0),
+        (4, -1_200, 0),
+        (5, -2_400, 0),
+    ])));
+    assert_eq!(placed(&rig, 5), (31_200, false), "前提: 値の位置にある");
+
+    reset_b(&mut rig);
+
+    // B は解析した位置 (終わりが 28800) に戻り、音符 5 との間が限界より短くなる
+    assert_eq!(manual_start(&rig, 3), None);
+    assert_eq!(manual_start(&rig, 5), Some(31_200), "値は残る");
+    let (start, differs) = placed(&rig, 5);
+    assert!(differs && start > 31_200, "後ろへ送られる: {start}");
+    // ぶつかる相手を前へ動かして空けると、値の位置に戻る
+    set_starts(&mut rig, &[(3, 18_000), (4, 22_800)]);
+    assert_eq!(placed(&rig, 5), (31_200, false));
+
+    assert!(rig.loaded.session.undo());
+    assert!(rig.loaded.session.undo());
+    assert_eq!(manual_start(&rig, 3), Some(18_000), "Undo で戻る");
+    assert_eq!(manual_start(&rig, 4), Some(22_800));
+    assert_eq!(placed(&rig, 5), (31_200, false));
+}
+
+#[test]
+fn p10_a_manual_note_before_the_reset_notes_stops_short_until_room_is_made() {
+    let tmp = TempDir::new("timed-playback");
+    let mut rig = marked(&tmp);
+    // A を 2400、B を 1200 後ろへ。 A と B の間は 3600 で、縮む限界より長い
+    rig.show(phrases_with(moved(&[
+        (1, 2_400, 0),
+        (2, 2_400, 0),
+        (3, 1_200, 0),
+        (4, 1_200, 0),
+    ])));
+    assert_eq!(placed(&rig, 2), (12_000, false), "前提: 値の位置にある");
+
+    reset_b(&mut rig);
+
+    // B は解析した位置 (開始が 19200) に戻り、音符 2 との間が限界より短くなる
+    assert_eq!(manual_start(&rig, 3), None);
+    assert_eq!(manual_start(&rig, 2), Some(12_000), "値は残る");
+    let (start, differs) = placed(&rig, 2);
+    assert!(differs && start < 12_000, "手前で止まる: {start}");
+    // ぶつかる相手を後ろへ動かして空けると、値の位置に戻る
+    set_starts(&mut rig, &[(3, 20_400), (4, 25_200)]);
+    assert_eq!(placed(&rig, 2), (12_000, false));
+
+    assert!(rig.loaded.session.undo());
+    assert!(rig.loaded.session.undo());
+    assert_eq!(manual_start(&rig, 3), Some(20_400), "Undo で戻る");
+    assert_eq!(manual_start(&rig, 4), Some(25_200));
+    assert_eq!(placed(&rig, 2), (12_000, false));
+}
+
+#[test]
+fn p15_moving_notes_keeps_the_uncorrected_compare_audio() {
+    let tmp = TempDir::new("timed-playback");
+    let mut rig = marked(&tmp);
+    show_and_wait(&mut rig, phrases_with(|note| note));
+    // 左右で比較すると、左は補正前の音だけ
+    rig.loaded
+        .session
+        .set_compare_target(CompareTarget::Uncorrected);
+    rig.loaded.session.set_split_compare(true);
+    let before = rig.loaded.play_from_the_start(100, 0);
+    assert_bit_identical(&before.left, &rig.samples, "動かす前の比較の音");
+
+    set_starts(&mut rig, &[(3, 20_160), (4, 24_960)]);
+    rig.wait_jobs_finished();
+    let after = rig.loaded.play_from_the_start(100, 0);
+
+    assert!(before.right != after.right, "前提: 補正後の音は動く");
+    assert_bit_identical(&after.left, &before.left, "補正前との比較の音");
 }

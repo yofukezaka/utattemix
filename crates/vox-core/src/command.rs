@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use vox_analysis::AnalyzedNote;
 use vox_model::{
-    AnalysisHash, Cents, Document, FrameCount, FrameOffset, MusicalKey, Note, NoteId, PAN_MAX,
-    PAN_MIN, Phrase, Seconds, SourceFrame, SourceHash, TempoSections, TimeSignature, Track,
-    TrackId, TrackKey, TrackRole, VOLUME_DB_MAX, VOLUME_DB_MIN, VocalAnalysis,
+    AnalysisHash, Cents, Document, FrameCount, FrameOffset, MusicalKey, Note, NoteId, OutputSpan,
+    PAN_MAX, PAN_MIN, Phrase, Seconds, SourceFrame, SourceHash, TempoSections, TimeSignature,
+    Track, TrackId, TrackKey, TrackRole, VOLUME_DB_MAX, VOLUME_DB_MIN, VocalAnalysis,
 };
 
 use crate::analysis_result::merge_analysis;
@@ -152,6 +152,29 @@ pub enum Command {
         track: TrackId,
         notes: Vec<NoteId>,
     },
+    /// `timings` の音符の開始位置と長さの手の値 (`timing.manual`) を、渡した値にする。 同じ音符が複数あれば後ろの値を使う。
+    /// 値は限界に収めずにそのまま書く (収めるのは、書く前は操作の計画、書いた後は時間マップ)。 長さ 0 の値、ない音符の
+    /// 識別子が 1 つでもある、どの音符も変わらないときは、何も変えない。
+    /// 歌ってみたボーカルの、解析結果のあるトラックだけが対象。
+    SetNoteTimings {
+        track: TrackId,
+        timings: Vec<(NoteId, OutputSpan)>,
+    },
+    /// `notes` の音符の開始位置と長さの手の値 (`timing.manual`) を消す。 ほかの値は変えない。
+    /// どの音符も手の値を持たない、またはない音符の識別子が 1 つでもあれば、何も変えない。
+    /// 歌ってみたボーカルの、解析結果のあるトラックだけが対象。
+    ResetNoteTimings {
+        track: TrackId,
+        notes: Vec<NoteId>,
+    },
+    /// `notes` の音符を解析した値に戻す。 中心音高の手動値と補正の値、補正の保留の印、揺れ・ふらつきの倍率、描いたカーブ、
+    /// 無音、開始位置と長さの手の値を消す。 元音源の範囲、境界の印 (`boundaries_edited`)、音量、補正の記録は変えない。
+    /// どの音符も変わらない、またはない音符の識別子が 1 つでもあれば、何も変えない。
+    /// 歌ってみたボーカルの、解析結果のあるトラックだけが対象。
+    ResetNotesToAnalysis {
+        track: TrackId,
+        notes: Vec<NoteId>,
+    },
     /// ドキュメントのキーを `key` にする (`None` はキーなし)。 今のキーと同じなら、何も変えない。
     /// 補正の記録 (`auto_pitch`) と、トラック・音符は変えない。
     SetKey {
@@ -239,8 +262,8 @@ pub enum Command {
 impl Command {
     /// 設定を変えるコマンドの対象のトラック。 トラックの追加と削除、解析の反映、音符の中心音高を元に戻す、
     /// 音符の分割・結合・無音化、描いたカーブを消す、キーの変更、お手本なしのピッチ補正の 4 つのコマンド、
-    /// テンポの 5 つのコマンド、拍子の選択、キーを判定値に戻す、判定の反映、トラックのキーの変更は
-    /// `None` (トランザクションが受けない)。
+    /// テンポの 5 つのコマンド、拍子の選択、キーを判定値に戻す、判定の反映、トラックのキーの変更、
+    /// 開始位置と長さを戻す・音符を解析値に戻すコマンドは `None` (トランザクションが受けない)。
     pub(crate) fn setting_target(&self) -> Option<TrackId> {
         match self {
             Command::AddTrack { .. }
@@ -264,7 +287,9 @@ impl Command {
             | Command::SetTimeSignature { .. }
             | Command::ResetKey
             | Command::ApplyKaraokeAnalysis { .. }
-            | Command::SetTrackKey { .. } => None,
+            | Command::SetTrackKey { .. }
+            | Command::ResetNoteTimings { .. }
+            | Command::ResetNotesToAnalysis { .. } => None,
             Command::SetName { track, .. }
             | Command::SetVolume { track, .. }
             | Command::SetPan { track, .. }
@@ -276,7 +301,8 @@ impl Command {
             | Command::SetOffset { track, .. }
             | Command::SetNoteCenters { track, .. }
             | Command::SetNoteScale { track, .. }
-            | Command::DrawNoteCurve { track, .. } => Some(*track),
+            | Command::DrawNoteCurve { track, .. }
+            | Command::SetNoteTimings { track, .. } => Some(*track),
         }
     }
 
@@ -414,6 +440,13 @@ impl Command {
                         note.curve_override = None;
                     }
                 })
+            }
+            Command::SetNoteTimings { track, timings } => set_note_timings(doc, *track, timings),
+            Command::ResetNoteTimings { track, notes } => {
+                edit_selected_notes(doc, *track, notes, |note| note.timing.manual = None)
+            }
+            Command::ResetNotesToAnalysis { track, notes } => {
+                edit_selected_notes(doc, *track, notes, note_edit::reset_to_analysis)
             }
             Command::SetKey { key } => {
                 if doc.key() == *key {
@@ -582,6 +615,46 @@ fn set_note_scale(
         match kind {
             NoteScaleKind::Modulation => note.modulation_scale.manual = manual,
             NoteScaleKind::Drift => note.drift_scale.manual = manual,
+        }
+    })
+}
+
+/// `SetNoteTimings` の適用。 値と音符の識別子を先に全部検査し、1 つでも不正なら `None`。
+fn set_note_timings(
+    doc: &Document,
+    id: TrackId,
+    timings: &[(NoteId, OutputSpan)],
+) -> Option<Document> {
+    let analysis = cover_vocal_analysis(doc, id)?;
+    if timings.iter().any(|(_, span)| span.len.0 == 0) {
+        return None;
+    }
+    let note_ids: Vec<NoteId> = timings.iter().map(|(note_id, _)| *note_id).collect();
+    let targets = selected_note_set(analysis, &note_ids)?;
+    // 同じ音符が複数あれば、後ろの値を使う
+    let timings: HashMap<NoteId, OutputSpan> = timings.iter().copied().collect();
+    replace_notes(doc, id, analysis, NoteTargets::Only(&targets), |note| {
+        count_note_id_visit();
+        if let Some(span) = timings.get(&note.id) {
+            note.timing.manual = Some(*span);
+        }
+    })
+}
+
+/// `notes` の音符に `edit` を施した新しい版を返す。 トラックが歌ってみたボーカルでないか解析結果がない、ない音符の
+/// 識別子が 1 つでもある、どの音符も変わらないときは `None`。 `edit` は音符の元音源の範囲を変えないこと。
+fn edit_selected_notes(
+    doc: &Document,
+    id: TrackId,
+    notes: &[NoteId],
+    edit: impl Fn(&mut Note),
+) -> Option<Document> {
+    let analysis = cover_vocal_analysis(doc, id)?;
+    let notes = selected_note_set(analysis, notes)?;
+    replace_notes(doc, id, analysis, NoteTargets::Only(&notes), |note| {
+        count_note_id_visit();
+        if notes.contains(&note.id) {
+            edit(note);
         }
     })
 }
@@ -1277,6 +1350,18 @@ mod tests {
                 track: ghost,
                 notes: vec![NoteId(1)],
                 muted: true,
+            },
+            Command::SetNoteTimings {
+                track: ghost,
+                timings: vec![(NoteId(1), timing_span(0, 1))],
+            },
+            Command::ResetNoteTimings {
+                track: ghost,
+                notes: vec![NoteId(1)],
+            },
+            Command::ResetNotesToAnalysis {
+                track: ghost,
+                notes: vec![NoteId(1)],
             },
         ];
         for command in commands {
@@ -2205,6 +2290,15 @@ mod tests {
         let selected: Vec<NoteId> = (1..=1000).map(NoteId).collect();
         let (reg, plain) = sm_setup("bulk6", bulk_analysis(2000, None));
         let (manual_reg, with_manual) = sm_setup("bulk6manual", bulk_analysis(2000, Some(6100.0)));
+        let mut timed = bulk_analysis(2000, None);
+        for phrase in &mut timed.phrases {
+            let mut notes = phrase.notes().to_vec();
+            for note in &mut notes {
+                note.timing.manual = Some(note.timing.base);
+            }
+            *phrase = Arc::new(Phrase::new(notes).unwrap());
+        }
+        let (timed_reg, with_timing) = sm_setup("bulk6timing", timed);
         let cases = [
             (
                 "SetNoteScale",
@@ -2253,6 +2347,36 @@ mod tests {
                 },
                 &plain,
                 &reg,
+            ),
+            (
+                "SetNoteTimings",
+                Command::SetNoteTimings {
+                    track: T1,
+                    timings: selected
+                        .iter()
+                        .map(|id| (*id, timing_span(0, 10)))
+                        .collect(),
+                },
+                &plain,
+                &reg,
+            ),
+            (
+                "ResetNoteTimings",
+                Command::ResetNoteTimings {
+                    track: T1,
+                    notes: selected.clone(),
+                },
+                &with_timing,
+                &timed_reg,
+            ),
+            (
+                "ResetNotesToAnalysis",
+                Command::ResetNotesToAnalysis {
+                    track: T1,
+                    notes: selected.clone(),
+                },
+                &with_manual,
+                &manual_reg,
             ),
         ];
         for (name, command, doc, reg) in cases {
@@ -4067,5 +4191,346 @@ mod tests {
             None
         );
         assert_eq!(Command::SetKey { key: None }.setting_target(), None);
+    }
+
+    // ---- SetNoteTimings・ResetNoteTimings・ResetNotesToAnalysis (f119 P10・P11・P14) ----
+
+    fn set_timings(timings: &[(u64, i64, u64)]) -> Command {
+        Command::SetNoteTimings {
+            track: T1,
+            timings: timings
+                .iter()
+                .map(|&(id, start, len)| (NoteId(id), timing_span(start, len)))
+                .collect(),
+        }
+    }
+
+    fn reset_timings(notes: &[u64]) -> Command {
+        Command::ResetNoteTimings {
+            track: T1,
+            notes: notes.iter().map(|id| NoteId(*id)).collect(),
+        }
+    }
+
+    fn reset_to_analysis(notes: &[u64]) -> Command {
+        Command::ResetNotesToAnalysis {
+            track: T1,
+            notes: notes.iter().map(|id| NoteId(*id)).collect(),
+        }
+    }
+
+    fn timing_span(start: i64, len: u64) -> vox_model::OutputSpan {
+        vox_model::OutputSpan {
+            start: vox_model::TrackFrame(start),
+            len: FrameCount(len),
+        }
+    }
+
+    /// `pm_analysis` の音符 (1・2 がフレーズ 1、3 がフレーズ 2) のそれぞれに `edit` を当てた解析結果。
+    fn timing_analysis(edit: impl Fn(&mut Note)) -> VocalAnalysis {
+        let mut analysis = pm_analysis(&[]);
+        for phrase in &mut analysis.phrases {
+            let mut notes = phrase.notes().to_vec();
+            notes.iter_mut().for_each(&edit);
+            *phrase = Arc::new(Phrase::new(notes).unwrap());
+        }
+        analysis
+    }
+
+    /// トラック 1 を使うコマンドが拒まれる文書の組 (カラオケのトラックに解析結果がある版、解析結果のない版) と、
+    /// ないトラック・カラオケ・解析結果なしで、`on_track` のコマンドがドキュメントを変えないことを確かめる。
+    #[track_caller]
+    fn assert_only_an_analyzed_cover_vocal_is_accepted(
+        doc: &Document,
+        reg: &TestRegistry,
+        on_track: impl Fn(TrackId) -> Command,
+    ) {
+        assert!(on_track(T1).apply_to(doc, &reg.registry).is_some());
+        assert_eq!(on_track(TrackId(9)).apply_to(doc, &reg.registry), None);
+        let karaoke = TrackId(2);
+        let analysis = sm_analysis_of(doc);
+        let with_karaoke = doc.with_track_analysis(karaoke, Some(analysis)).unwrap();
+        assert_eq!(
+            on_track(karaoke).apply_to(&with_karaoke, &reg.registry),
+            None
+        );
+        let without = doc.with_track_analysis(T1, None).unwrap();
+        assert_eq!(on_track(T1).apply_to(&without, &reg.registry), None);
+    }
+
+    #[test]
+    fn p14_set_note_timings_writes_the_values_only_to_the_listed_notes() {
+        let (reg, doc) = sm_setup("p14set", sm_standard());
+        // 2 つの値は重なるが、そのまま書く
+        let new = applied(&set_timings(&[(1, 100, 5000), (2, 200, 4900)]), &doc, &reg);
+
+        for (id, start, len) in [(1, 100, 5000), (2, 200, 4900)] {
+            let mut expected = sm_note_of(&doc, id);
+            expected.timing.manual = Some(timing_span(start, len));
+            assert_eq!(sm_note_of(&new, id), expected, "音符 {id}");
+        }
+        assert_eq!(sm_note_of(&new, 3), sm_note_of(&doc, 3));
+        let (old_phrases, new_phrases) = (phrase_arcs(&doc), phrase_arcs(&new));
+        assert!(!Arc::ptr_eq(&old_phrases[0], &new_phrases[0]));
+        assert!(Arc::ptr_eq(&old_phrases[1], &new_phrases[1]));
+    }
+
+    #[test]
+    fn p14_set_note_timings_writes_values_outside_the_limits_as_given() {
+        let (reg, doc) = sm_setup("p14raw", sm_standard());
+        // 曲の頭より前、長さ 1、音源 (48000 フレーム) の外
+        let new = applied(
+            &set_timings(&[(1, -1_000_000, 1), (3, 10_000_000, 9_000_000)]),
+            &doc,
+            &reg,
+        );
+        assert_eq!(
+            sm_note_of(&new, 1).timing.manual,
+            Some(timing_span(-1_000_000, 1))
+        );
+        assert_eq!(
+            sm_note_of(&new, 3).timing.manual,
+            Some(timing_span(10_000_000, 9_000_000))
+        );
+        // 同じ音符が 2 回あれば、後ろの値
+        let twice = applied(&set_timings(&[(1, 100, 4800), (1, 200, 4900)]), &doc, &reg);
+        assert_eq!(
+            sm_note_of(&twice, 1).timing.manual,
+            Some(timing_span(200, 4900))
+        );
+    }
+
+    #[test]
+    fn p14_set_note_timings_that_is_refused_changes_nothing() {
+        let (reg, doc) = sm_setup("p14none", sm_standard());
+        assert_only_an_analyzed_cover_vocal_is_accepted(&doc, &reg, |track| {
+            Command::SetNoteTimings {
+                track,
+                timings: vec![(NoteId(1), timing_span(100, 4800))],
+            }
+        });
+        let none_of = |command: Command, target: &Document| {
+            assert_eq!(command.apply_to(target, &reg.registry), None, "{command:?}");
+        };
+        // ない音符・長さ 0 が 1 つでも混ざれば、ほかが正しくても何も変えない
+        none_of(set_timings(&[(1, 100, 4800), (99, 100, 4800)]), &doc);
+        none_of(set_timings(&[(1, 100, 4800), (2, 200, 0)]), &doc);
+        // 長さ 0 の値は、同じ音符の後ろの値で打ち消しても受け付けない
+        none_of(set_timings(&[(1, 100, 0), (1, 100, 4800)]), &doc);
+        none_of(set_timings(&[]), &doc);
+        let written = applied(&set_timings(&[(1, 100, 4800)]), &doc, &reg);
+        none_of(set_timings(&[(1, 100, 4800)]), &written);
+    }
+
+    #[test]
+    fn p14_set_note_timings_in_a_transaction_is_one_history() {
+        let tmp = crate::test_support::TempDir::new("p14tx");
+        let mut session = crate::Session::new(crate::test_support::config(tmp.cache_dir()));
+        let doc = Document::new().with_track_added(TrackRole::CoverVocal, hash(1), "a".to_string());
+        let doc = doc.with_track_analysis(T1, Some(sm_standard())).unwrap();
+        session.reset_for_test(doc);
+        let manual =
+            |session: &crate::Session, id: u64| sm_note_of(session.document(), id).timing.manual;
+        assert_eq!(set_timings(&[(1, 100, 4800)]).setting_target(), Some(T1));
+
+        assert!(session.begin_transaction());
+        session.update_transaction(set_timings(&[(1, 100, 4800), (2, 5000, 4800)]));
+        assert_eq!(manual(&session, 1), Some(timing_span(100, 4800)));
+        session.update_transaction(set_timings(&[(1, 300, 4900), (2, 5300, 4700)]));
+        // 戻すコマンドは、トランザクションが受けない
+        for command in [reset_timings(&[1]), reset_to_analysis(&[1])] {
+            assert_eq!(command.setting_target(), None, "{command:?}");
+            session.update_transaction(command);
+        }
+        assert!(session.commit_transaction());
+
+        assert_eq!(session.history_len(), 1);
+        assert_eq!(manual(&session, 1), Some(timing_span(300, 4900)));
+        assert_eq!(manual(&session, 2), Some(timing_span(5300, 4700)));
+        assert!(session.undo());
+        assert_eq!(manual(&session, 1), None);
+        assert_eq!(manual(&session, 2), None);
+    }
+
+    #[test]
+    fn p10_reset_note_timings_clears_only_the_selected_manual_values() {
+        let analysis = timing_analysis(|note| {
+            if note.id != NoteId(2) {
+                note.timing.manual = Some(timing_span(note.src.start.0 as i64 + 10, 4000));
+            }
+            if note.id == NoteId(1) {
+                note.center.manual = Some(Cents(6100.0));
+                note.muted = true;
+            }
+        });
+        let (reg, doc) = sm_setup("p10reset", analysis);
+        // 値を持たない音符 2 が混ざる選択
+        let new = applied(&reset_timings(&[1, 2]), &doc, &reg);
+
+        let mut expected = sm_note_of(&doc, 1);
+        expected.timing.manual = None;
+        assert_eq!(sm_note_of(&new, 1), expected);
+        assert_eq!(sm_note_of(&new, 2), sm_note_of(&doc, 2));
+        assert_eq!(
+            sm_note_of(&new, 3).timing.manual,
+            Some(timing_span(14_410, 4000))
+        );
+        let (old_phrases, new_phrases) = (phrase_arcs(&doc), phrase_arcs(&new));
+        assert!(!Arc::ptr_eq(&old_phrases[0], &new_phrases[0]));
+        assert!(Arc::ptr_eq(&old_phrases[1], &new_phrases[1]));
+    }
+
+    #[test]
+    fn p10_reset_note_timings_that_is_refused_changes_nothing() {
+        let analysis = timing_analysis(|note| {
+            if note.id == NoteId(1) {
+                note.timing.manual = Some(timing_span(100, 4800));
+            }
+        });
+        let (reg, doc) = sm_setup("p10none", analysis);
+        assert_only_an_analyzed_cover_vocal_is_accepted(&doc, &reg, |track| {
+            Command::ResetNoteTimings {
+                track,
+                notes: vec![NoteId(1)],
+            }
+        });
+        for command in [
+            reset_timings(&[1, 99]),
+            reset_timings(&[]),
+            // 手の値を持つ音符がない
+            reset_timings(&[2, 3]),
+        ] {
+            assert_eq!(command.apply_to(&doc, &reg.registry), None, "{command:?}");
+        }
+    }
+
+    /// (値の種類, その値を持たせる編集)。
+    type NamedEdit = (&'static str, fn(&mut Note));
+
+    /// 解析値に戻すコマンドが消す値を 1 種類ずつ持たせる編集。
+    fn analysis_reset_edits() -> [NamedEdit; 7] {
+        [
+            ("center.manual", |note| {
+                note.center.manual = Some(Cents(6100.0))
+            }),
+            ("center.auto", |note| note.center.auto = Some(Cents(6050.0))),
+            ("modulation_scale", |note| {
+                note.modulation_scale.manual = Some(0.5)
+            }),
+            ("drift_scale", |note| note.drift_scale.manual = Some(1.5)),
+            ("curve_override", |note| {
+                note.curve_override = Some(curve_of(&[&[(100, 1.0), (200, 2.0)]], note.src))
+            }),
+            ("muted", |note| note.muted = true),
+            ("timing.manual", |note| {
+                note.timing.manual = Some(timing_span(100, 4000))
+            }),
+        ]
+    }
+
+    #[test]
+    fn p11_reset_to_analysis_clears_a_single_value_of_each_kind() {
+        for (name, edit) in analysis_reset_edits() {
+            let analysis = timing_analysis(|note| {
+                if note.id == NoteId(1) {
+                    edit(note);
+                }
+            });
+            let (reg, doc) = sm_setup("p11one", analysis);
+            let new = applied(&reset_to_analysis(&[1]), &doc, &reg);
+            assert_eq!(sm_note_of(&new, 1), pm_note(1, 0, 4800, 6000.0), "{name}");
+        }
+    }
+
+    #[test]
+    fn p11_reset_to_analysis_clears_every_value_and_keeps_the_rest() {
+        let analysis = timing_analysis(|note| match note.id.0 {
+            // すべての値を持つ音符
+            1 => {
+                for (_, edit) in analysis_reset_edits() {
+                    edit(note);
+                }
+                note.gain_db.manual = Some(-3.0);
+                note.boundaries_edited = true;
+            }
+            // 補正の保留の印を持つ音符
+            2 => {
+                note.center.auto = Some(Cents(6210.0));
+                note.muted = true;
+                note.pitch_correction_held = true;
+            }
+            // 選ばない音符
+            _ => note.muted = true,
+        });
+        let (reg, doc) = sm_setup("p11all", analysis);
+        let record = AutoPitchRecord {
+            keys: [(T1, Some(a_minor()))].into_iter().collect(),
+            reanalyzed: false,
+        };
+        let doc = doc.with_auto_pitch(Some(record.clone()));
+        assert_eq!(crate::pitch_correction_counts(&doc).clearable, 2);
+
+        let new = applied(&reset_to_analysis(&[1, 2]), &doc, &reg);
+
+        let mut first = pm_note(1, 0, 4800, 6000.0);
+        first.gain_db.manual = Some(-3.0);
+        first.boundaries_edited = true;
+        assert_eq!(sm_note_of(&new, 1), first);
+        assert_eq!(sm_note_of(&new, 2), pm_note(2, 4800, 9600, 6200.0));
+        assert_eq!(sm_note_of(&new, 3), sm_note_of(&doc, 3));
+        assert!(Arc::ptr_eq(&phrase_arcs(&doc)[1], &phrase_arcs(&new)[1]));
+        assert_eq!(new.auto_pitch(), Some(&record), "補正の記録は変えない");
+        // 補正の値を持つ音符がなくなる (ガイドの ①-3 の済みの印は、記録があり、かつこの音符があるときに付く)
+        assert_eq!(crate::pitch_correction_counts(&new).clearable, 0);
+    }
+
+    #[test]
+    fn p11_reset_to_analysis_that_is_refused_changes_nothing() {
+        let analysis = timing_analysis(|note| match note.id.0 {
+            1 => note.muted = true,
+            // 戻す値でないものだけを持つ
+            2 => {
+                note.gain_db.manual = Some(-3.0);
+                note.boundaries_edited = true;
+            }
+            _ => {}
+        });
+        let (reg, doc) = sm_setup("p11none", analysis);
+        assert_only_an_analyzed_cover_vocal_is_accepted(&doc, &reg, |track| {
+            Command::ResetNotesToAnalysis {
+                track,
+                notes: vec![NoteId(1)],
+            }
+        });
+        for command in [
+            reset_to_analysis(&[1, 99]),
+            reset_to_analysis(&[]),
+            reset_to_analysis(&[2, 3]),
+        ] {
+            assert_eq!(command.apply_to(&doc, &reg.registry), None, "{command:?}");
+        }
+    }
+
+    #[test]
+    fn p10_p11_the_two_reset_commands_work_without_the_analysis_frames() {
+        let tmp = crate::test_support::TempDir::new("p10frames");
+        let mut session = crate::Session::new(crate::test_support::config(tmp.cache_dir()));
+        let analysis = timing_analysis(|note| {
+            note.timing.manual = Some(timing_span(100, 4800));
+            note.muted = true;
+        });
+        let frames = analysis.frames;
+        let doc = Document::new().with_track_added(TrackRole::CoverVocal, hash(1), "a".to_string());
+        let doc = doc.with_track_analysis(T1, Some(analysis)).unwrap();
+        session.reset_for_test(doc);
+        assert!(session.analysis_frames(&frames).is_none());
+
+        assert!(session.apply(reset_timings(&[1])));
+        assert_eq!(sm_note_of(session.document(), 1).timing.manual, None);
+        assert!(session.apply(reset_to_analysis(&[2])));
+        assert_eq!(
+            sm_note_of(session.document(), 2),
+            pm_note(2, 4800, 9600, 6200.0)
+        );
     }
 }
