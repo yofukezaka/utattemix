@@ -158,7 +158,8 @@ pub enum Command {
         key: Option<MusicalKey>,
     },
     /// お手本なしのピッチ補正。 解析結果を持つすべての歌ってみたボーカルのトラックの、範囲のすべての音符の `center.auto` を、
-    /// そのトラックの有効なキー (`TrackKey::effective`) と `amount` で求めた値にする。 手で直した音符
+    /// 目標の高さ (そのトラックの全音符と有効なキー `TrackKey::effective` から `pitch_target_centers` が求める) と `amount` で
+    /// 求めた値にする。 音源が登録簿にないトラックは音符を変えない (補正の記録の対象には入れる)。 手で直した音符
     /// (`Note::is_hand_edited`) は、補正の保留の印 (`Note::pitch_correction_held`) か `center.manual` で画面と音を保つ。
     /// `center.manual` も印も持たず `center.auto` を持つ手で直した音符 (前の補正の後に手を入れた音符) は、書き換える直前の
     /// 有効な中心音高を `center.manual` に固定してから書く。
@@ -171,11 +172,12 @@ pub enum Command {
     /// すべての歌ってみたボーカルのトラックの、すべての音符 (描いたカーブを持つ音符を含む) の `center.auto` を `None` にし、
     /// 補正の保留の印を外す。 `center.manual` は残す。 補正の記録を `None` にする。
     ClearPitchCorrection,
-    /// トラック `track` の `notes` の `center.auto` を、`track` の有効なキーと `amount` で求めた値にする (印と `center.manual` の
-    /// 決め方は `ApplyPitchCorrection` と同じ)。
+    /// トラック `track` の `notes` の `center.auto` を、`ApplyPitchCorrection` と同じ目標の高さと `amount` で求めた値にする
+    /// (目標の高さは選んでいない音符も見て求める。 印と `center.manual` の決め方も同じ)。
     /// 補正の記録に `track` がなければ今の有効なキーで足し、あるトラックのキーと `reanalyzed` は変えない (記録が `None` なら、
     /// `track` だけを持ち `reanalyzed` が偽の記録を作る)。 `amount` は 0.0 以上 1.0 以下に寄せ、有限でなければ何も変えない。
-    /// `notes` が空、ドキュメントにない音符を含む、トラックが歌ってみたボーカルでないか解析結果がないときは、何も変えない。
+    /// `notes` が空、ドキュメントにない音符を含む、トラックが歌ってみたボーカルでないか解析結果がない、音源が登録簿にないときは、
+    /// 何も変えない。
     ApplyPitchCorrectionToNotes {
         track: TrackId,
         notes: BTreeSet<NoteId>,
@@ -420,14 +422,14 @@ impl Command {
                 Some(doc.with_key(*key))
             }
             Command::ApplyPitchCorrection { amount } => {
-                pitch_correction::apply_to_all(doc, *amount)
+                pitch_correction::apply_to_all(doc, registry, *amount)
             }
             Command::ClearPitchCorrection => pitch_correction::clear_all(doc),
             Command::ApplyPitchCorrectionToNotes {
                 track,
                 notes,
                 amount,
-            } => pitch_correction::apply_to_notes(doc, *track, notes, *amount),
+            } => pitch_correction::apply_to_notes(doc, registry, *track, notes, *amount),
             Command::ClearPitchCorrectionOfNotes { track, notes } => {
                 pitch_correction::clear_notes(doc, *track, notes)
             }
@@ -464,7 +466,11 @@ impl Command {
 }
 
 /// 識別子 `id` のトラックの音源のサンプルレート。 トラックがない、またはソースが登録簿になければ `None`。
-fn track_sample_rate(doc: &Document, registry: &SourceRegistry, id: TrackId) -> Option<u32> {
+pub(crate) fn track_sample_rate(
+    doc: &Document,
+    registry: &SourceRegistry,
+    id: TrackId,
+) -> Option<u32> {
     let track = doc.tracks().iter().find(|track| track.id == id)?;
     Some(registry.get(&track.source)?.sample_rate)
 }

@@ -1,4 +1,5 @@
-//! お手本なしのピッチ補正の計算。 キーと補正率から、音符の中心音高の補正した値を求める純粋な関数。
+//! お手本なしのピッチ補正の計算。 キーに最も近い音と、目標の高さと補正率から中心音高の補正した値を求める純粋な関数。
+//! トラックの音符ごとの目標の高さは `pitch_target` が求める。
 //!
 //! 値はすべて `f64` のセント (MIDI ノート番号 × 100)。 目標の音の候補は、整数 `m` についての `100 × m` のうち、
 //! 音名の番号 `m.rem_euclid(12)` がキーの音階に入るもの。
@@ -53,18 +54,16 @@ pub fn correction_target(base: Cents, key: Option<MusicalKey>) -> Cents {
 }
 
 /// 補正した中心音高。 呼ぶ側が `amount` を 0.0 以上 1.0 以下に寄せてから渡す。
-/// `amount` が 0.0 なら `base`、1.0 なら `correction_target` をそのまま返す (ビット単位で同じ値)。
+/// `amount` が 0.0 なら `base`、1.0 なら `target` をそのまま返す (ビット単位で同じ値)。
 /// それ以外は `base + amount × (target − base)`。 結果が `-0.0` なら `0.0` にする。
-pub fn corrected_center(base: Cents, key: Option<MusicalKey>, amount: f64) -> Cents {
+pub fn corrected_center(base: Cents, target: Cents, amount: f64) -> Cents {
     if amount == 0.0 {
         return base;
     }
-    let target = correction_target(base, key);
     if amount == 1.0 {
         return target;
     }
     let value = base.0 + amount * (target.0 - base.0);
-    // 届かない防御の処理。 `correction_target` は `-0.0` を返さないので、式の結果は `-0.0` にならない。
     // `-0.0` は `0.0` と等しいので、`==` で `-0.0` も `0.0` に置き換わる
     Cents(if value == 0.0 { 0.0 } else { value })
 }
@@ -73,7 +72,6 @@ pub fn corrected_center(base: Cents, key: Option<MusicalKey>, amount: f64) -> Ce
 mod tests {
     use super::*;
     use crate::KeyMode;
-    use proptest::prelude::*;
 
     fn key(tonic: u8, mode: KeyMode) -> Option<MusicalKey> {
         MusicalKey::new(tonic, mode)
@@ -275,47 +273,24 @@ mod tests {
             for base in bases {
                 let target = correction_target(Cents(base), scale_key);
                 assert_eq!(
-                    corrected_center(Cents(base), scale_key, 0.0).0.to_bits(),
+                    corrected_center(Cents(base), target, 0.0).0.to_bits(),
                     base.to_bits()
                 );
                 assert_eq!(
-                    corrected_center(Cents(base), scale_key, 1.0).0.to_bits(),
+                    corrected_center(Cents(base), target, 1.0).0.to_bits(),
                     target.0.to_bits()
                 );
                 let half = base + 0.5 * (target.0 - base);
-                assert_eq!(corrected_center(Cents(base), scale_key, 0.5).0, half);
+                assert_eq!(corrected_center(Cents(base), target, 0.5).0, half);
             }
         }
         // C major の 6150 (C# と D の中間) の目標は 6200。 半分は 6175
         assert_eq!(
-            corrected_center(Cents(6150.0), key(0, KeyMode::Major), 0.5),
+            corrected_center(Cents(6150.0), Cents(6200.0), 0.5),
             Cents(6175.0)
         );
         // 式の結果が -0.0 にならないことを確かめる (base = -0.0 でも 0.0 になる)
-        let zero = corrected_center(Cents(-0.0), None, 0.5);
+        let zero = corrected_center(Cents(-0.0), Cents(0.0), 0.5);
         assert_eq!(zero.0.to_bits(), 0);
-    }
-
-    fn arbitrary_key() -> impl Strategy<Value = Option<MusicalKey>> {
-        (0usize..25).prop_map(|index| MusicalKey::ALL.get(index).copied())
-    }
-
-    proptest! {
-        #![proptest_config(ProptestConfig {
-            // 失敗の記録のファイル (proptest-regressions) をリポジトリに作らない
-            failure_persistence: None,
-            ..ProptestConfig::default()
-        })]
-
-        #[test]
-        fn auto_stays_within_100_cents(
-            base in -12000.0f64..=12000.0,
-            scale_key in arbitrary_key(),
-            amount in 0.0f64..=1.0,
-        ) {
-            let auto = corrected_center(Cents(base), scale_key, amount).0;
-            let limit = if scale_key.is_some() { 100.0 } else { 50.0 };
-            prop_assert!((auto - base).abs() <= limit, "base = {base}, auto = {auto}");
-        }
     }
 }

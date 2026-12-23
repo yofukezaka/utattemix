@@ -169,7 +169,7 @@ pub use vox_model::{
     SourceHash, SourceRange, TempoMap, TempoOrigin, TempoSection, TempoSections, TimeSignature,
     TimingLayers, Track, TrackFrame, TrackId, TrackKey, TrackRole, TrackTimebase, VOLUME_DB_MAX,
     VOLUME_DB_MIN, ViewSettings, VocalAnalysis, corrected_center, correction_target,
-    track_name_from_file_name,
+    pitch_target_centers, track_name_from_file_name,
 };
 
 // テストでは、確保・解放の検出 (assert_no_alloc) を有効にする。 コールバックの中の確保・解放を数える (RT8、RT11)。
