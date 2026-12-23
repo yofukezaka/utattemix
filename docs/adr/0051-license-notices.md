@@ -67,7 +67,8 @@
 載せる基準:
 
 - ソースに許諾の条件の文が書かれていて、その文が一覧に出ていないものは載せる。 著作権者の名前がほかの文 (musl の要約など) に出ていても、条件の文が出ていなければ載せる。 `moxcms`、`pxfm`、`assert_no_alloc` のソースの文は、それぞれの `LICENSE` のファイルの文が一覧にあるので足さない
-- 著作権の 1 行や由来の記述だけで、許諾の条件の文がないものは載せない。 クレートの著作者がクレートのライセンスで配ると表明していて、ソースに載せる文がないためである。 由来の先の許諾文は調べに行かない。 上流のリポジトリに別の許諾文のファイルがあると分かっているもの (accesskit の Chromium 由来の部分) は載せる
+- 第三者の著作権の行があり、ファイルが許諾の名前 (SPDX の行やライセンスの名前) を示すものは、条件の文がなくても、ソースの表示をそのまま置き、その後にそのライセンスの全文を並べて載せる (2 つから選べるものは MIT)。 同じ著作権者の表示と許諾の文が一覧にあるものは足さない
+- 由来の記述だけで、著作権の行がないものは載せない。 クレートの著作者がクレートのライセンスで配ると表明していて、ソースに載せる表示がないためである。 由来の先の許諾文は調べに行かない。 上流のリポジトリに別の許諾文のファイルがあると分かっているもの (accesskit の Chromium 由来の部分) は載せる
 - クレート自身の著作者の行 (`the Kurbo Authors` など) は、別の由来の表示として扱わない
 
 足したもの:
@@ -79,14 +80,17 @@
 | winit 0.30.13 | `src/keyboard.rs` | W3C の表示と許諾文 | W3C-20150513 |
 | libm 0.2.16 | `src/math/` の多くのファイル | Sun Microsystems の表示と許諾の文 (4 とおり) | SunPro |
 | libm 0.2.16 | `src/math/exp2.rs`、`exp2f.rs` | David Schultz の表示と許諾文 | BSD-2-Clause |
+| libm 0.2.16 | `src/math/cbrt.rs` | Alexei Sibidanov の表示 (CORE-MATH に由来する) と、libm の `LICENSE.txt` の MIT の全文 | MIT |
+| image 0.25.10 | `src/lib.rs` | Guillaume Gomez の表示と、由来の doc-comment の上流の `LICENSE` の全文 | MIT |
+| serde_json 1.0.157 | `src/lexical/mod.rs` | Alexander Huszagh の表示と、serde_json の `LICENSE-MIT` の全文 | MIT |
 
-`W3C-20150513` と `SunPro` は、クレートのライセンスの式には出ないので `cargo deny` は見ず、[tech-stack.md](../tech-stack.md) の区分にもない。 どちらも、表示を残せば複製・変更・配布を認める文なので、MIT で配布するアプリに入れられると判断した。
+`W3C-20150513` と `SunPro` は、クレートのライセンスの式には出ないので `cargo deny` は見ない。 どちらも、表示を残せば複製・変更・配布を認める文なので、MIT で配布するアプリに入れられると判断し、ソースの中の表示に限って認めた ([tech-stack.md](../tech-stack.md) の「個別に判断」)。
 
 見つけたが、足さなかったもの:
 
 | もの | クレートと場所 |
 | --- | --- |
-| 著作権の 1 行があり、許諾の条件の文がない | libm の `src/math/cbrt.rs` (`Copyright (c) 2021-2022 Alexei Sibidanov.`、SPDX は MIT)、image の `src/lib.rs` (`Copyright (c) 2018 Guillaume Gomez`、MIT)、serde_json の `src/lexical/mod.rs` (`copyright Alexander Huszagh`、MIT と Apache-2.0)、harfrust の `src/unicode/emoji_table.rs` (`© 2026 Unicode®, Inc.`、データから作った表) |
+| 著作権の行があるが、同じ著作権者の表示と許諾の文が一覧にある | harfrust の `src/unicode/emoji_table.rs` (`© 2026 Unicode®, Inc.`。 `unicode-properties` などの分の表示と Unicode-3.0 の文が載る)、arrayvec の `src/char.rs` などの `The Rust Project Developers` の行 |
 | 由来の記述だけ | skrifa (FreeType)、harfrust (HarfBuzz)、kurbo (fonttools、lyon)、vello_common と vello_cpu (Skia、tiny-skia、kurbo、blurrr)、png (stb、oxipng、公開ドメインの実装)、epaint (lyon_geom、cosmic-text)、emath (AHEasing)、egui-wgpu (シェーダー)、naga (hexf、ndarray-image)、regex-lite (bstr)、serde_json (rust-lexical)、read-fonts (ttf-parser、Skia、fonttools)、hashbrown (SwissTable)、zmij、winit (druid、Chromium、Rust の標準ライブラリ)、tracing-subscriber (hyper の http)、libm (std-detect、hexfloat2)、blake3、smallvec、once_cell、libc、memchr (Rust の標準ライブラリなど) |
 
 ### 標準ライブラリの文
@@ -112,6 +116,7 @@
 | --- | --- |
 | 配布物の文書の「University of Illinois」の例外 | 文書にはファイルの名前がない。 同じコミットの `license-metadata.json` では、コンパイラーの 2 ファイル (`compiler/` の下) の表示で、標準ライブラリではない |
 | `library/std/src/sys/sync/mutex/fuchsia.rs` | Windows 向けのビルドに入らない |
+| compiler-builtins の libm の `cbrt.rs` の表示 (Alexei Sibidanov) | `x86_64-pc-windows-msvc` 向けの `libcompiler_builtins` の `.rlib` に `cbrt` の名前がなく、コンパイルされない |
 | getopts | `test` だけが使う |
 | `proc_macro` と rustc-literal-escaper | 手続きマクロのためのもので、実行ファイルに入らない |
 | `profiler_builtins` | プロファイルを取るビルドだけが使う |

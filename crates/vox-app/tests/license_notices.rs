@@ -288,6 +288,9 @@ fn notices_have_the_statements_written_in_crate_sources() {
             "Developed at SunPro, a Sun Microsystems, Inc. business.",
         ),
         ("libm 0.2.16", "Copyright (c) 2005 David Schultz"),
+        ("libm 0.2.16", "Copyright (c) 2021-2022 Alexei Sibidanov."),
+        ("image 0.25.10", "Copyright (c) 2018 Guillaume Gomez"),
+        ("serde_json 1.0.157", "copyright Alexander Huszagh."),
         (
             "Rust の標準ライブラリ 1.100.1",
             "Copyright 2015 Andrew Gallant, bluss and Nicolas Koch",

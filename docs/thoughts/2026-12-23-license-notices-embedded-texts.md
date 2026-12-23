@@ -21,3 +21,7 @@ libm の Sun Microsystems と David Schultz の許諾の文は、ソースのフ
 ## 標準ライブラリの compiler-builtins の libm
 
 クレートを調べた後、標準ライブラリの `libcompiler_builtins` にも Sun Microsystems の表示を持つ libm のファイルが入っていると分かった。 選択肢は、残る限界に書くだけにするか、`licenses/rust-std.txt` に足すか。 クレートの libm と同じ基準に当たるので、足した。 標準ライブラリのソース全体は調べていない。
+
+## 著作権の 1 行と許諾の名前だけの表示
+
+最初は「著作権の 1 行だけのものは足さない」としたが、第三者の著作権の行と許諾の名前 (SPDX の行など) があるものは、表示と全文を足すことにした (libm の `cbrt.rs`、image、serde_json)。 MIT は著作権の表示と許諾の文の両方を配布物に残すことを求め、その著作権者の表示が一覧のどこにも出ないためである。
