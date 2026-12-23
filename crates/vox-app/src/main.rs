@@ -54,6 +54,7 @@ mod track_list;
 mod vocal_editor;
 mod vocal_editor_view;
 mod wheel;
+mod window_placement;
 
 use eframe::egui;
 
@@ -73,7 +74,8 @@ fn native_options() -> eframe::NativeOptions {
     eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_TITLE)
-            .with_icon(icon),
+            .with_icon(icon)
+            .with_inner_size(window_placement::INITIAL_INNER_SIZE),
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     }
@@ -119,6 +121,10 @@ fn main() -> eframe::Result {
         native_options(),
         Box::new(move |cc| {
             cc.egui_ctx.set_fonts(font_definitions);
+            // 初回の位置と最大化は、ウィンドウが隠れているうちに決める (テストではウィンドウがない)
+            if let Some(window) = cc.winit_window() {
+                window_placement::place_first_window(window);
+            }
             Ok(Box::new(app::VoxApp::new(cc, session)))
         }),
     );

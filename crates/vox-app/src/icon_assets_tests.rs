@@ -290,17 +290,19 @@ fn the_window_icon_is_icon_png() {
 }
 
 #[test]
-fn the_window_title_and_size_are_unchanged() {
+fn the_window_has_the_title_and_the_initial_size() {
     let options = crate::native_options();
     // 描画の方式は、アイコンの追加で変えない
     assert_eq!(options.renderer, eframe::Renderer::Wgpu);
     let viewport = options.viewport;
     assert_eq!(viewport.title.as_deref(), Some(crate::APP_TITLE));
-    // アイコンのほかは、題だけを設定した既定の値のまま (大きさなども変えない)
+    // アイコンのほかは、題と初回の大きさだけを設定する (最大化と位置は、ウィンドウを作った後に決める)
     let mut without_icon = viewport;
     without_icon.icon = None;
     assert_eq!(
         without_icon,
-        eframe::egui::ViewportBuilder::default().with_title(crate::APP_TITLE)
+        eframe::egui::ViewportBuilder::default()
+            .with_title(crate::APP_TITLE)
+            .with_inner_size([1280.0, 720.0])
     );
 }
