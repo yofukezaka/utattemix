@@ -16,7 +16,7 @@
 
 **Tech Stack:** Rust、vox-model (`time_map`)、vox-render (`time_plan`・`time_render`・`gap_render`)、vox-analysis、vox-io。
 
-**Spec:** [f114](../specs/2026-12-22-f114-timing-listening-command.md)。 数値は design doc [Phase 3 の 1 回目](../specs/2026-12-22-phase3-time-foundation-design.md) の `### 数値`、順番と試聴の追加は [Phase 3 の後始末](../specs/2026-12-22-phase3-followups-design.md)。
+**Spec:** [f114](../specs/2026-12-22-f114-timing-listening-command.md)。 試聴のやり直しは [短い間](../specs/2026-12-23-short-gap-design.md) と [有声の子音](../specs/2026-12-23-voiced-consonant-design.md) の design doc。 数値は design doc [Phase 3 の 1 回目](../specs/2026-12-22-phase3-time-foundation-design.md) の `### 数値`、順番と試聴の追加は [Phase 3 の後始末](../specs/2026-12-22-phase3-followups-design.md)。
 
 ## Global Constraints
 
@@ -38,7 +38,7 @@
 - **数値**
   - 既定値は `TimeMapParams::default()` と `TimeRenderParams::default()` の 1 か所に置く。
   - 出だしと残す母音の長さは変えられない (合意要件の値)。
-- **数値の確定** (Task 6)
+- **数値の確定** (Task 8)
   - f112 の `### 品質テスト` の基準は変えない。
   - 規則の見直しが要ると分かったら、本 feature では直さず、設計ステージに戻す。
 - **手元の音源**
@@ -76,6 +76,7 @@
 | `--quiet-range-db` | 正の実数 | `TimeMapParams::quiet_range_db` |
 | `--repeat-ms` | `MIN-MAX` (MIN ≤ MAX、正の整数) | `TimeRenderParams::repeat_min_ms`・`repeat_max_ms` |
 | `--stretch-range` | `MIN-MAX` (0 < MIN ≤ 1 ≤ MAX) | `TimeMapParams::stretch_min`・`stretch_max` |
+| `--short-gap-max-ms` | 0 以上の整数 (0 は短い間なし) | `TimeMapParams::short_gap_max_ms` |
 
 - 同じ引数を 2 回書く、知らない引数を書く、値が読めない、のどれも引数の誤りにする。
 - `TimeMapParams::joint_ms` と `TimeRenderParams::joint_ms` は、どちらも既定値 (5) のままにする。
@@ -342,7 +343,59 @@
   - 一覧の内容 (ファイル名を除く)
 - [ ] **Step 4:** (オーケストレーター) f160 の材料と合わせて、試聴の依頼をエスカレーションの経路で出す。 合否が届くまで待つ。
 
-### Task 6: 数値を確定し、文書と記録を書く
+### Task 6: 短い間の上限の引数を足す
+
+1 回目の試聴の不合格 (短い間を延ばす規則) を受けて足した Task である。 main の f164 (#323) と f169 (#322) は取り込んである。
+
+**Files:**
+- Modify: `crates/vox-core/src/dev/shift_timing.rs` (`USAGE`、`parse_params` とその説明、`#[cfg(test)]`)
+- Modify: `crates/vox-core/examples/shift_timing.rs` (引数の表と例)
+- Modify: `crates/vox-core/tests/shift_timing.rs`
+
+**Interfaces:**
+- Consumes: `TimeMapParams::short_gap_max_ms: u32` (既定 50。 上限ちょうどの間は短い間)
+- Produces: `render` の `--short-gap-max-ms <0 以上の整数>`。 書かなければ既定値。 ほかの数値の引数と同じく、2 回書くと誤り
+
+有声の子音の上限の引数は足さない (f114 に比べる候補がない)。
+
+- [ ] **Step 1: 引数のテストを書く**。 `10`・`50`・`0` が `short_gap_max_ms` に入る。 `-1`・`1.5`・空・値なし・2 回書いたときは「数値の引数が誤っています」で、何も書かない (L5)
+- [ ] **Step 2: 結果のテストを書く** (L4)
+  - 通しのテスト (`run`): 既存の音符の並び (音符 2 と 3 の間が 150 ms の見込み) で、音符 3 を後ろへ 40 ms 動かす。 上限を解析した間の長さちょうどにすると、間の表に行がなく、音符 2 が 40 ms 伸びる。 1 ms 短くすると、間の表に +40 ms の行が出て、音符 2 は変わらない。 どちらも、標準出力が、同じ数値の `resolve_time_map` の結果を同じ書式にしたものと一致する。 間の長さは、テストの中で解析した値を使う
+  - 境界の 1 フレーム: 間が上限のフレーム数ちょうどのときと、1 フレーム長いときで、結果の表が分かれる。 解析の間は 1 ホップ単位なので、`dev/shift_timing.rs` の `#[cfg(test)]` に、手で組んだ音符 (間の長さをフレームで決める) を表の関数に通すテストを置く
+- [ ] **Step 3: 失敗を確かめる** `cargo test -p vox-core shift_timing`
+- [ ] **Step 4: 実装する**。 使い方の文と、example の表にも足す
+- [ ] **Step 5: 通ることを確かめる**。 `cargo test -p vox-core --test shift_timing`、`cargo test -p vox-core --lib dev::`。 L1〜L5 の既存のテストが、main を取り込んだ後もすべて通る。 期待値が main の変更で変わるテストがあれば、直さずに理由を報告する
+- [ ] **Step 6: 検査してコミット** fmt、`cargo clippy --workspace --all-targets -- -D warnings`。 `feat: タイミングの試聴のコマンドで短い間の上限を変えられるようにする (#240)`
+
+### Task 7: 2 回目の試聴の材料を作る (コミットしない)
+
+**Files:** リポジトリの中は変えない。 置き場所は main のチェックアウトの `test-audio/local/f114-2/`。 1 回目の `test-audio/local/f114/` は読むだけにする。
+
+聴くものと観点は f114 の `### 試聴のやり直し` の 2 つの表と箇条が正本である。
+
+- [ ] **Step 1:** release ビルドの `shift_timing` で、1 回目の 40 件を同じ引数で作り直し、サンプルを 1 回目と比べる (WAV のデータ部をビット単位で)。 同じ、違う、違うサンプルの範囲 (秒) と最大の差を表にする
+- [ ] **Step 2:** f114 の「聴くもの」の表の、残りの行の音符を選んで作る。 数の目安は次のとおりで、条件に合う例がなければ近いものを選び、どう違うかを書く
+
+| 区分 | 選び方 | 目安 |
+| --- | --- | --- |
+| 短い間 (10 ms を超え 50 ms 以下) | 間の長さの違う 3 か所。 静かな所のない間を 1 つ以上含める。 後ろの音符を前と後ろへ動かし、`--short-gap-max-ms` 50 と 10 で作る | 3 × 2 × 2 |
+| 動かない例 | 短い間の隣が伸ばせず、動かない音符 | 1 |
+| #322 の 6 か所 | [聴き比べの記録](../../thoughts/2026-12-23-voiced-consonant-listening.md)の後ろの音符を `+40:-40` (終わりは変えない) | 6 |
+| 大きく縮める | 有声の子音のある境とない境のそれぞれで、前の音符の伸縮比が 0.5 の少し上のものと、最短の長さの近くのもの | 4 |
+| 子音の一部だけが 1:1 | 前の音符が短く、P が子音の長さより短いもの。 伸ばす向きと縮める向き | 2 |
+| 子音ではない谷 | しゃくり、フォール、ビブラートの谷が有声の子音とみなされた境で、前の音符を伸び縮みさせたもの | 3 まで。 なければ、探した方法を書く |
+| 5 ms の有声の間で端数を戻す所 | 17 か 15 と同じ編集で兼ねられれば足さない | 0〜1 |
+| 伸び縮みした母音の後の無声の子音 | 1 回目の編集で兼ねられれば足さない | 0〜1 |
+| 比べる候補 | 1 回目の 19〜33 のうち、音が変わったものだけ | Step 1 の結果による |
+
+- [ ] **Step 3:** 聴きやすいように、聴く所だけの短い WAV を作る。 1 件ごとに、元の声と、編集した音を、同じ範囲 (変えた所の 1 秒前から 1 秒後) で切り出す。 50 ms と 10 ms のように比べるものは、同じ番号に並べる。 サンプルが 1 回目と同じもの、ほかの件と同じものは作らず、一覧にそのことを書く
+- [ ] **Step 4:** `list.md` に、番号、歌声、区分、変更、数値の引数、曲の中の時刻、短い WAV の中で変わる所の時刻 (秒)、聴く観点、コマンドが出した結果を書く
+- [ ] **Step 5:** 報告する。 ファイルの数、1 回目と比べた表、選び方の条件との違い、聴く前に気づいた音の異常 (クリック、無音、2 階差の大きい所)
+- [ ] **Step 6:** (オーケストレーター) ユーザーに試聴を依頼し、合否を待つ
+
+### Task 8: 数値を確定し、文書と記録を書く
+
+短い間の上限の扱いは f114 の `### 数値の確定`、2 回目の記録に書くものは L8〜L10 と `### 試聴のやり直し` の「記録」に従う。 1 回目の記録は消さず、同じファイルに 2 回目を書き足す。
 
 **Files:**
 - Modify (確定値が既定値と違う場合):
@@ -352,10 +405,10 @@
   - `docs/superpowers/specs/2026-12-22-phase3-time-foundation-design.md` の `### 数値`
   - `docs/tech-spec.md`、`docs/glossary.md`
   - `docs/adr/0042-time-map-shape-and-voice-stretch.md` (追記だけ)
-- Create: `docs/thoughts/2026-12-23-f114-timing-listening.md`
+- Modify: `docs/thoughts/2026-12-23-f114-timing-listening.md` (1 回目の記録は書いてある)
 
 - [ ] **Step 1:** 合否と確定値を受けて、既定値を直す。
-- [ ] **Step 2:** f111〜f113 のテストを通し直す。 数値の境界を使うテストの具体値だけを、新しい値に合わせて直す。
+- [ ] **Step 2:** f111〜f113、f164、f169 のテストを通し直す。 数値の境界を使うテストの具体値だけを、新しい値に合わせて直す。
 - [ ] **Step 3:** 文書を直す。
   - design doc の表の「初期値」を「確定した値」に改める。
   - tech-spec と glossary の「初期値」「f114 の試聴の後に確定する」「(候補の値) と比べる」を、確定した値に直す。
