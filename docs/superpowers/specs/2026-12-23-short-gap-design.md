@@ -193,5 +193,5 @@ f164 は main の時間マップを変える。 f114 は途中まで作った #2
 
 ## 登録 Issue
 
-- f164: 未登録 (仕様レビューゲートの後に番号を記録する)
-- f114: [#240](https://github.com/yofukezaka/utattemix/issues/240) (登録済み。 本文を合わせる)
+- f164: [#323](https://github.com/yofukezaka/utattemix/issues/323)
+- f114: [#240](https://github.com/yofukezaka/utattemix/issues/240) (登録済み。 本文を合わせた。 #246〜#250、#266、#268 も同じ)
