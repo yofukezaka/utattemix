@@ -3,22 +3,23 @@
 # PowerShell 7 で `pwsh scripts/test-release-workflow.ps1` として実行する。 git と Git Bash が要る。
 # ネットは使わない。 GitHub の上でワークフローは動かさず、本物の gh も呼ばない。
 #
-# Y1〜Y8 は、YAML を読んで構造を確かめる。
+# Y1〜Y9 は、YAML を読んで構造を確かめる。
 # S1〜S7 は、verify と package のジョブの pwsh の段を取り出し、作り物のスクリプトで動かす。
 # D1〜D11 は、draft のジョブの bash の段を取り出し、偽の gh と偽の sleep で動かす。
 #
 # 出力: 1 件ごとに `Y1 ok` か `Y1 NG: 理由`。 1 つでも NG なら終了コード 1。
 
 param(
-    # 確かめるワークフロー。 段を一時的に書き換えた版を確かめるときに変える
-    [string]$WorkflowPath
+    # 確かめるワークフロー。 一時的に書き換えた版を確かめるときに変える
+    [string]$WorkflowPath,
+    [string]$CiPath
 )
 
 $ErrorActionPreference = 'Stop'
 
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
 if (-not $WorkflowPath) { $WorkflowPath = Join-Path $repositoryRoot '.github/workflows/release.yml' }
-$ciPath = Join-Path $repositoryRoot '.github/workflows/ci.yml'
+if (-not $CiPath) { $CiPath = Join-Path $repositoryRoot '.github/workflows/ci.yml' }
 # 自分で作るフォルダ。 最後に消すのはこのフォルダだけ
 $workDirectory = Join-Path ([System.IO.Path]::GetTempPath()) ('utattemix-workflow-test-' + [guid]::NewGuid().ToString('N'))
 $utf8 = [System.Text.UTF8Encoding]::new($false)
@@ -175,6 +176,16 @@ function ConvertTo-KeyValueText($Map) {
     return (@($Map.Keys | Sort-Object | ForEach-Object { "$_=$($Map[$_] -join ',')" }) -join '; ')
 }
 
+# 持っているキーの一覧。 env と with は中のキーも、uses は呼ぶものも並べる
+function Get-Shape($Map) {
+    $parts = foreach ($key in $Map.Keys) {
+        if ($key -cin 'env', 'with') { "$key($(@($Map[$key].Keys | Sort-Object) -join ' '))" }
+        elseif ($key -ceq 'uses') { "uses=$($Map[$key])" }
+        else { $key }
+    }
+    return @($parts | Sort-Object) -join ','
+}
+
 # 段の env の ${{ 名前 }} を、$Context の値に置き換える
 function Resolve-StepEnvironment($Step, [System.Collections.IDictionary]$Context) {
     $resolved = @{}
@@ -237,6 +248,7 @@ $out.Flush()
 
 # GitHub の pwsh の段と同じように、前後に文を足して流す
 function Invoke-PwshStep([string]$Root, $Step, [System.Collections.IDictionary]$Context, [System.Collections.IDictionary]$Environment = @{}) {
+    Assert-Equal 'pwsh' $Step.shell 'pwsh で流す段の shell'
     $script = "`$ErrorActionPreference = 'stop'`n" + $Step.run +
         "`nif ((Test-Path -LiteralPath variable:\LASTEXITCODE)) { exit `$LASTEXITCODE }`n"
     Set-TextFile (Join-Path $Root 'step.ps1') $script
@@ -259,6 +271,8 @@ $fakeGh = @'
 #!/usr/bin/env bash
 set -u
 if [[ ${1-} == --fake-probe ]]; then echo fake-gh; exit 0; fi
+# 本物の gh と同じく、GitHub の上ではトークンがないと何もできない
+if [[ -z ${GH_TOKEN-} ]]; then echo 'gh: GH_TOKEN がない' >&2; exit 4; fi
 state=$(cygpath -u "$FAKE_STATE")
 count() {
   local n=0
@@ -407,7 +421,7 @@ function New-DraftFixture([string]$Name, [string[]]$Releases = @(), [string]$Bod
 function Invoke-Draft($Fixture, [System.Collections.IDictionary]$Environment = @{}) {
     Assert-Equal 'bash' $Fixture.Step.shell 'draft の段の shell'
     Set-TextFile (Join-Path $Fixture.Root 'step.sh') $Fixture.Step.run
-    $context = @{ 'github.token' = ''; 'github.repository' = $repository; 'github.ref_name' = $tag; 'needs.verify.outputs.version' = $version }
+    $context = @{ 'github.token' = 'fake-token-for-test'; 'github.repository' = $repository; 'github.ref_name' = $tag; 'needs.verify.outputs.version' = $version }
     $variables = Resolve-StepEnvironment $Fixture.Step $context
     $variables['FAKE_BIN'] = Join-Path $workDirectory 'fake-bin'
     $variables['FAKE_STATE'] = $Fixture.State
@@ -502,25 +516,24 @@ try {
     }
 
     Invoke-Case 'Y6' {
-        $current = @([System.IO.File]::ReadAllText($ciPath, $utf8).Replace("`r`n", "`n").TrimEnd("`n").Split("`n"))
-        Assert-True (@($current -ceq '  workflow_call:').Count -eq 1) 'ci.yml の on に workflow_call: の行が 1 つない'
-        # main に入った後も同じように確かめられるように、両方から workflow_call: の行を除いて比べる
-        $previousEncoding = [Console]::OutputEncoding
-        [Console]::OutputEncoding = $utf8
-        try {
-            $main = @(git -C $repositoryRoot show main:.github/workflows/ci.yml)
-            Assert-True ($LASTEXITCODE -eq 0) 'main の ci.yml を読めない'
-        } finally {
-            [Console]::OutputEncoding = $previousEncoding
+        $ci = Read-Workflow $CiPath
+        Assert-Equal 'pull_request,push,workflow_call' (@($ci.on.Keys | Sort-Object) -join ',') 'ci.yml のきっかけ'
+        Assert-Equal '' (ConvertTo-KeyValueText $ci.on.workflow_call) 'workflow_call の指定'
+        foreach ($trigger in 'push', 'pull_request') {
+            Assert-Equal 'branches=main; paths-ignore=docs/**,**/*.md,.claude/**' (ConvertTo-KeyValueText $ci.on[$trigger]) "ci.yml の $trigger の条件"
         }
-        Assert-Equal (@($main -cne '  workflow_call:') -join "`n") (@($current -cne '  workflow_call:') -join "`n") 'ci.yml の main との違い'
+        Assert-Equal ('cancel-in-progress=${{ github.event_name == ''pull_request'' }}; ' +
+            'group=${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}') `
+            (ConvertTo-KeyValueText $ci.concurrency) 'ci.yml の concurrency'
+        foreach ($owner in @($ci) + @($ci.jobs.Values)) {
+            $permissions = $owner.permissions
+            $values = if ($permissions -is [System.Collections.IDictionary]) { $permissions.Values } else { $permissions }
+            Assert-True (-not (@($values) -match 'write')) 'ci.yml が書き込みを求めている'
+        }
 
         $release = Read-Workflow $WorkflowPath
-        $ci = Read-Workflow $ciPath
-        Assert-True ($ci.on.Contains('workflow_call')) 'ci.yml の on に workflow_call がない'
         Assert-Equal 'release-tag-${{ github.ref }}' $release.concurrency.group 'release.yml の concurrency の名前'
         Assert-Equal 'false' $release.concurrency['cancel-in-progress'] '動いている実行を止めないこと'
-        Assert-True ($ci.concurrency.group.StartsWith('${{ github.workflow }}-')) 'ci.yml の concurrency の名前の形が変わっている'
         # 呼ばれた ci.yml の github.workflow は、呼び出し側の名前になる。 大小の違いは区別されない
         $ciGroup = "$($release.name)-123456"
         foreach ($ref in 'refs/tags/v0.0.1', 'refs/heads/main') {
@@ -561,6 +574,37 @@ try {
         $paths = @($uploads[1].with.path.TrimEnd("`n").Split("`n"))
         Assert-Equal ('dist/utattemix-${{ needs.verify.outputs.version }}-windows-x64.zip,' +
             'dist/utattemix-${{ needs.verify.outputs.version }}-windows-x64.zip.sha256') ($paths -join ',') '渡すファイル'
+    }
+
+    Invoke-Case 'Y9' {
+        # 決めたもの以外のキー (continue-on-error、if、defaults など) があると、確かめた値があっても検査が効かなくなる
+        $workflow = Read-Workflow $WorkflowPath
+        Assert-Equal 'concurrency,jobs,name,on,permissions' (Get-Shape $workflow) '一番上のキー'
+        Assert-Equal 'cancel-in-progress,group' (Get-Shape $workflow.concurrency) 'concurrency のキー'
+        $jobShapes = [ordered]@{
+            verify  = 'outputs,permissions,runs-on,steps,timeout-minutes'
+            check   = 'needs,permissions,uses=./.github/workflows/ci.yml'
+            package = 'needs,permissions,runs-on,steps,timeout-minutes'
+            draft   = 'if,needs,permissions,runs-on,steps,timeout-minutes'
+        }
+        foreach ($id in $jobShapes.Keys) {
+            Assert-Equal $jobShapes[$id] (Get-Shape (Get-Job $workflow $id)) "$id のキー"
+        }
+        $upload = 'uses=actions/upload-artifact@v7,with(if-no-files-found name overwrite path retention-days)'
+        $download = 'uses=actions/download-artifact@v8,with(name path)'
+        $stepShapes = [ordered]@{
+            verify  = @('uses=actions/checkout@v7', 'run', 'env(EVENT_NAME TAG),id,name,run,shell', 'env(VERSION),if,name,run,shell', "if,$upload")
+            package = @('uses=actions/checkout@v7', 'run', 'name,run,shell', 'env(VERSION),name,run,shell', $upload)
+            draft   = @($download, $download, 'env(GH_REPO GH_TOKEN TAG VERSION),name,run,shell')
+        }
+        foreach ($id in $stepShapes.Keys) {
+            $actual = @((Get-Job $workflow $id).steps | ForEach-Object { Get-Shape $_ })
+            Assert-Equal ($stepShapes[$id] -join ' | ') ($actual -join ' | ') "$id の段とキー"
+        }
+        # この段は S と D で流さないので、中身をここで確かめる
+        foreach ($id in 'verify', 'package') {
+            Assert-Equal 'rustup toolchain install' @((Get-Job $workflow $id).steps)[1].run "$id の 2 番目の段"
+        }
     }
 
     Invoke-Case 'S1' {
@@ -723,11 +767,15 @@ try {
         $result = Invoke-Draft $fixture @{ FAKE_CREATE = 'one-asset' }
         Assert-Failure $result
         Assert-Equal '1000' $result.Deleted 'ファイルが 1 つのとき、消したリリース'
+        Assert-Contains $result.Output "https://example.invalid/releases/1000 (下書き、付いたファイル: $zipName)" 'ファイルが 1 つのとき、何が違ったか'
         $fixture = New-DraftFixture 'D7b'
         $result = Invoke-Draft $fixture @{ FAKE_CREATE = 'published' }
         Assert-Failure $result
         Assert-Equal '' $result.Deleted '公開済みになったとき、消したリリース'
         Assert-Equal '1000' $result.Remaining '公開済みになったとき、残るリリース'
+        Assert-Contains $result.Output "https://example.invalid/releases/1000 (下書きでない、付いたファイル: $zipName $sumName)" '公開済みになったとき、何が違ったか'
+        Assert-Contains $result.Output '下書きでないリリースは消していない: https://example.invalid/releases/1000' '消していないことの知らせ'
+        Assert-True (-not $result.Output.Contains('消す下書きが見つからない')) "見つからないとだけ出る: $($result.Output)"
     }
 
     Invoke-Case 'D8' {

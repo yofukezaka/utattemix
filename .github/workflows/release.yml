@@ -149,6 +149,10 @@ jobs:
           made_by_this_run() {
             with_tag "$1" | awk -F'\t' 'NR == FNR { old[$1] = 1; next } !($1 in old) && $4 == "github-actions[bot]"' <(printf '%s\n' "$before") -
           }
+          # 一覧の行 $1 を、URL、下書きか、付いたファイルの形で出す
+          describe() {
+            awk -F'\t' '{ printf "  %s (%s、付いたファイル: %s)\n", $5, ($3 == "true" ? "下書き" : "下書きでない"), ($6 == "" ? "なし" : $6) }' <<<"$1"
+          }
 
           for file in "package/$zip" "package/$sum" "$notes"; do
             if [[ ! -s $file ]]; then
@@ -176,16 +180,24 @@ jobs:
             trap - EXIT
             set +e
             drafts=''
+            others=''
             for ((i = 1; i <= attempts; i++)); do
               if now=$(list_releases); then
-                drafts=$(made_by_this_run "$now" | awk -F'\t' '$3 == "true"')
+                mine=$(made_by_this_run "$now")
+                drafts=$(awk -F'\t' '$3 == "true"' <<<"$mine")
+                others=$(awk -F'\t' 'NF && $3 != "true"' <<<"$mine")
                 [[ -n $drafts ]] && break
               fi
               ((i < attempts)) && sleep "$interval"
             done
-            if [[ -z $drafts ]]; then
+            if [[ -n $others ]]; then
+              while IFS=$'\t' read -r _ _ _ _ url _; do
+                echo "::error::下書きでないリリースは消していない: $url 中身を確かめる"
+              done <<<"$others"
+            fi
+            if [[ -z $drafts && -z $others ]]; then
               echo "::warning::消す下書きが見つからない。 一覧に遅れて現れることがあるので、https://github.com/$GH_REPO/releases を確かめ、$TAG の下書きが残っていれば手で消す"
-            else
+            elif [[ -n $drafts ]]; then
               while IFS=$'\t' read -r id _ _ _ url _; do
                 if gh api -X DELETE "repos/$GH_REPO/releases/$id"; then
                   echo "この実行で作った下書きを消した: $url"
@@ -202,6 +214,7 @@ jobs:
             "package/$zip" "package/$sum"
 
           # 下書きのままで、2 つのファイルが付いていることを確かめる
+          made=''
           for ((i = 1; ; i++)); do
             if now=$(list_releases); then
               made=$(made_by_this_run "$now")
@@ -212,6 +225,11 @@ jobs:
             fi
             if ((i == attempts)); then
               echo "::error::作ったリリースが、下書きで 2 つのファイルが付いた状態にならない"
+              if [[ -n $made ]]; then
+                describe "$made"
+              else
+                echo "  作ったリリースは、一覧に現れていない"
+              fi
               exit 1
             fi
             sleep "$interval"
