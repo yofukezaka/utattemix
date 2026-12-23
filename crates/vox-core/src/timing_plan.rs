@@ -5,6 +5,9 @@
 //! すべて満たす、0 を含む途切れない δ の範囲。 配置は δ の区分的な 1 次式なので、`PlacementSolver::solve_linear`
 //! が返す「同じ式のまま進める幅」ごとに、条件が破れる最初の δ を式から求める。 二分探索のように途中を飛び越す
 //! ことはなく、1 フレームずつ解くこともない。
+//!
+//! 止まった原因 (design doc の `### 理由の文の一覧`) は、範囲の端から止めた向きへもう 1 フレーム動かした版を解き、
+//! 満たされなかった条件がある選んだ音符のまとまりごとに、隣の音符と間を調べて決める。
 
 use std::collections::HashSet;
 use std::ops::RangeInclusive;
@@ -34,6 +37,9 @@ pub struct TimingPlan {
     /// 動かせる δ の下限 (0 以下) と上限 (0 以上)。
     lo: i64,
     hi: i64,
+    /// 下限と上限で止まった原因。
+    stop_lo: Option<TimingStop>,
+    stop_hi: Option<TimingStop>,
 }
 
 impl TimingPlan {
@@ -53,7 +59,18 @@ impl TimingPlan {
                 .map(|(note, rule)| (*note, rule.span_at(delta)))
                 .collect(),
         });
-        TimingStep { delta, command }
+        let stop = if desired < self.lo {
+            self.stop_lo
+        } else if desired > self.hi {
+            self.stop_hi
+        } else {
+            None
+        };
+        TimingStep {
+            delta,
+            command,
+            stop,
+        }
     }
 }
 
@@ -64,6 +81,70 @@ pub struct TimingStep {
     pub delta: i64,
     /// 書く値を持つコマンド。 δ が 0 ならない。
     pub command: Option<Command>,
+    /// 望む δ が範囲の外のとき、止まった原因。
+    pub stop: Option<TimingStop>,
+}
+
+/// 原因の音符が、選んだ音符の前か後ろか。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoteSide {
+    Before,
+    After,
+}
+
+/// design doc の `### 理由の文の一覧` の行。 並びは優先の順。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimingStop {
+    /// 1: すぐ後ろに続く、手で決めていない音符が、伸ばせない音符。
+    NextNotStretchable,
+    /// 2: すぐ前に続く音符が、伸ばせない音符。
+    PreviousNotStretchable,
+    /// 3: すぐ後ろに続く、手で決めた音符の位置で止まった。
+    NextFixedByHand,
+    /// 4: すぐ後ろに続く音符が、最短の長さになった。
+    NextAtMinimum,
+    /// 5: すぐ前に続く音符が、最短の長さになった。
+    PreviousAtMinimum,
+    /// 6: 後ろの音符との間をこれ以上縮められない (本体、← / →)。
+    GapToNextMove,
+    /// 7: 後ろの音符との間をこれ以上縮められない (右端)。 後ろの音符が、選んだ次の列の先頭の場合を含む。
+    GapToNextRightEdge,
+    /// 8: 前の音符との間をこれ以上縮められない。
+    GapToPrevious,
+    /// 9: 曲の頭との間をこれ以上縮められない。
+    HeadGap,
+    /// 10: 曲の終わりとの間をこれ以上縮められない。
+    TailGap,
+    /// 11: 列の先頭が、伸ばせない音符。
+    SelectedNotStretchable,
+    /// 12: 列の先頭が、最短の長さになった。
+    SelectedAtMinimum,
+    /// 13: 値の位置に置けずにいる手で決めた音符が、動かすと位置を変える (本体、← / →)。
+    DisplacedNoteMove(NoteSide),
+    /// 14: 13 と同じ (右端)。
+    DisplacedNoteRightEdge(NoteSide),
+}
+
+impl TimingStop {
+    /// design doc の表の優先の数。
+    fn priority(self) -> u8 {
+        match self {
+            TimingStop::NextNotStretchable => 1,
+            TimingStop::PreviousNotStretchable => 2,
+            TimingStop::NextFixedByHand => 3,
+            TimingStop::NextAtMinimum => 4,
+            TimingStop::PreviousAtMinimum => 5,
+            TimingStop::GapToNextMove => 6,
+            TimingStop::GapToNextRightEdge => 7,
+            TimingStop::GapToPrevious => 8,
+            TimingStop::HeadGap => 9,
+            TimingStop::TailGap => 10,
+            TimingStop::SelectedNotStretchable => 11,
+            TimingStop::SelectedAtMinimum => 12,
+            TimingStop::DisplacedNoteMove(_) => 13,
+            TimingStop::DisplacedNoteRightEdge(_) => 14,
+        }
+    }
 }
 
 /// `input` のトラックの音符 `notes` を動かす計画を作る。 `m0` は `input` の時間マップ。
@@ -94,13 +175,16 @@ pub(crate) fn plan_timing(
         .map(|note| note.timing.manual)
         .collect();
     let m0 = m0.notes().iter().map(|note| note.span).collect();
-    let operation = Operation::new(solver, edit, selected, manuals, m0);
+    let operation = Operation::new(solver, input.source_len.0, edit, selected, manuals, m0);
 
     // 基準の版 (δ = 0 の値を書いた版) が M0 と違えば、どちらの向きにも動かせない。
-    let (lo, hi) = if operation.base_matches_m0() {
-        (-operation.reach(-1), operation.reach(1))
+    let base = operation.spans_at(0);
+    let (lo, hi, stop_lo, stop_hi) = if base == operation.m0 {
+        let (lo, hi) = (-operation.reach(-1), operation.reach(1));
+        (lo, hi, operation.stop(lo, -1), operation.stop(hi, 1))
     } else {
-        (0, 0)
+        let stop = operation.displaced_stop(&base);
+        (0, 0, stop, stop)
     };
     let writes = operation
         .solver
@@ -114,6 +198,8 @@ pub(crate) fn plan_timing(
         writes,
         lo,
         hi,
+        stop_lo,
+        stop_hi,
     })
 }
 
@@ -232,9 +318,41 @@ impl Conditions {
     }
 }
 
+/// 音符 1 つの条件。
+struct NoteConditions {
+    /// 選んだ音符が、操作のとおりに動く。
+    moves: Conditions,
+    /// 動かない位置が動かない (書き換えない手で決めた音符の開始、列の先頭の開始、書き換える C の終わり)。
+    stays: Conditions,
+}
+
+/// 範囲の端と、そこから止めた向きへもう 1 フレーム動かした版。
+///
+/// どのまとまりが動けなかったかは 1 フレーム先の版の条件で調べ、長さや間が限界にあるかは端の版で調べる。
+/// 1 フレーム先では、終わりが動かない手で決めた音符が元の位置へ跳び (時間マップの手順 4)、最短だった音符が最短で
+/// なくなることがあるためである。
+struct Beyond {
+    /// 止めた向き (1 か -1)。
+    direction: i64,
+    /// 範囲の端の配置。
+    before: Vec<OutputSpan>,
+    /// その 1 フレーム先の配置。
+    spans: Vec<OutputSpan>,
+    /// 操作のとおりに動かなかった音符。
+    stuck: Vec<bool>,
+    /// 動かない位置が動いた音符。
+    pushed: Vec<bool>,
+}
+
+fn end_of(span: OutputSpan) -> i128 {
+    i128::from(span.start.0) + i128::from(span.len.0)
+}
+
 /// 1 つの操作の、押した時点の版と書く値の式。
 struct Operation {
     solver: PlacementSolver,
+    /// 音源の長さ (曲の終わりの位置)。
+    source_len: u64,
     edit: TimingEdit,
     selected: Vec<bool>,
     /// 押した時点の版の `timing.manual`。
@@ -248,6 +366,7 @@ struct Operation {
 impl Operation {
     fn new(
         solver: PlacementSolver,
+        source_len: u64,
         edit: TimingEdit,
         selected: Vec<bool>,
         manuals: Vec<Option<OutputSpan>>,
@@ -257,6 +376,7 @@ impl Operation {
         debug_assert_eq!(solver.notes().len(), m0.len());
         let mut operation = Operation {
             solver,
+            source_len,
             edit,
             selected,
             manuals,
@@ -312,11 +432,12 @@ impl Operation {
         self.writes[i].or_else(|| self.manuals[i].map(Rule::keep))
     }
 
-    fn base_matches_m0(&self) -> bool {
+    /// δ の値を書いた版の配置。
+    fn spans_at(&self, delta: i64) -> Vec<OutputSpan> {
         let values: Vec<Option<OutputSpan>> = (0..self.m0.len())
-            .map(|i| self.rule(i).map(|rule| rule.span_at(0)))
+            .map(|i| self.rule(i).map(|rule| rule.span_at(delta)))
             .collect();
-        self.solver.solve(&values) == self.m0
+        self.solver.solve(&values)
     }
 
     /// `direction` (1 か -1) の向きに、0 から途切れずに条件を満たす δ の大きさ。 基準の版が M0 と同じときに呼ぶ。
@@ -346,54 +467,294 @@ impl Operation {
 
     /// `spans` (δ が `delta + direction * u` のときの配置) が、動かせる範囲の条件を満たさなくなる最初の u。
     fn first_broken(&self, delta: i64, direction: i64, spans: &[LinearSpan]) -> Option<u64> {
-        let mut conditions = Conditions::default();
-        for (i, span) in spans.iter().enumerate() {
-            let start = Moving::from(span.start);
-            let len = Moving::from(span.len);
-            let end = start.plus(len);
-            let m0_start = i128::from(self.m0[i].start.0);
-            let m0_len = i128::from(self.m0[i].len.0);
-            let m0_end = m0_start + m0_len;
-            // M0 の位置 + δ。
-            let moved = |at: i128| Moving {
-                at: at + i128::from(delta),
-                slope: i128::from(direction),
-            };
-            match self.edit {
-                TimingEdit::Move if self.selected[i] => {
-                    conditions.equal(start, moved(m0_start));
-                    if let Some(rule) = self.writes[i]
-                        && self.keeps_len_on_move(i)
-                    {
-                        let longest = m0_len.max(rule.len_at(0));
-                        conditions.at_most(Moving::fixed(m0_len), len);
-                        conditions.at_most(len, Moving::fixed(longest));
-                    }
+        spans
+            .iter()
+            .enumerate()
+            .flat_map(|(i, &span)| {
+                let conditions = self.note_conditions(i, delta, direction, span);
+                [conditions.moves.broken, conditions.stays.broken]
+            })
+            .flatten()
+            .min()
+    }
+
+    /// 音符 `i` の、動かせる範囲の条件。 `span` は δ が `delta + direction * u` のときの位置。
+    fn note_conditions(
+        &self,
+        i: usize,
+        delta: i64,
+        direction: i64,
+        span: LinearSpan,
+    ) -> NoteConditions {
+        let mut moves = Conditions::default();
+        let mut stays = Conditions::default();
+        let start = Moving::from(span.start);
+        let len = Moving::from(span.len);
+        let end = start.plus(len);
+        let m0_start = i128::from(self.m0[i].start.0);
+        let m0_len = i128::from(self.m0[i].len.0);
+        let m0_end = m0_start + m0_len;
+        // M0 の位置 + δ。
+        let moved = |at: i128| Moving {
+            at: at + i128::from(delta),
+            slope: i128::from(direction),
+        };
+        match self.edit {
+            TimingEdit::Move if self.selected[i] => {
+                moves.equal(start, moved(m0_start));
+                if let Some(rule) = self.writes[i]
+                    && self.keeps_len_on_move(i)
+                {
+                    let longest = m0_len.max(rule.len_at(0));
+                    moves.at_most(Moving::fixed(m0_len), len);
+                    moves.at_most(len, Moving::fixed(longest));
                 }
-                TimingEdit::Move => {}
-                TimingEdit::RightEdge if self.selected[i] => {
-                    conditions.equal(end, moved(m0_end));
-                    if !self.follows_selected(i) {
-                        conditions.equal(start, Moving::fixed(m0_start));
-                    }
-                }
-                // 書き換える C。
-                TimingEdit::RightEdge if self.writes[i].is_some() => {
-                    conditions.equal(end, Moving::fixed(m0_end));
-                }
-                TimingEdit::RightEdge => {}
             }
-            // 書き換えない手で決めた音符の開始は、値から遠ざからず、値の位置を通り越さない (M0 の開始と値の
-            // 開始の間、両端を含む)。
-            if self.writes[i].is_none()
-                && let Some(manual) = self.manuals[i]
+            TimingEdit::Move => {}
+            TimingEdit::RightEdge if self.selected[i] => {
+                moves.equal(end, moved(m0_end));
+                if !self.follows_selected(i) {
+                    stays.equal(start, Moving::fixed(m0_start));
+                }
+            }
+            // 書き換える C。
+            TimingEdit::RightEdge if self.writes[i].is_some() => {
+                stays.equal(end, Moving::fixed(m0_end));
+            }
+            TimingEdit::RightEdge => {}
+        }
+        // 書き換えない手で決めた音符の開始は、値から遠ざからず、値の位置を通り越さない (M0 の開始と値の
+        // 開始の間、両端を含む)。
+        if self.writes[i].is_none()
+            && let Some(manual) = self.manuals[i]
+        {
+            let value = i128::from(manual.start.0);
+            stays.at_most(Moving::fixed(m0_start.min(value)), start);
+            stays.at_most(start, Moving::fixed(m0_start.max(value)));
+        }
+        NoteConditions { moves, stays }
+    }
+
+    /// `direction` の向きの端 `edge` で止まった原因。 基準の版が M0 と同じときに呼ぶ。
+    fn stop(&self, edge: i64, direction: i64) -> Option<TimingStop> {
+        let delta = edge.checked_add(direction)?;
+        let beyond = self.beyond(edge, delta, direction);
+        let units = self.units();
+        let mut causes = Vec::new();
+        for (k, unit) in units.iter().enumerate() {
+            let (first, last) = (*unit.start(), *unit.end());
+            let stuck =
+                unit.clone().any(|i| beyond.stuck[i]) || self.head_gave_way(&beyond, k, first);
+            // 動かないはずの音符が動いたときは、その手前か後ろの、最も近いまとまりが押した (引いた) もの。
+            let next_first = units
+                .get(k + 1)
+                .map_or(self.m0.len() - 1, |next| *next.start());
+            let previous_end = k.checked_sub(1).map_or(0, |k| *units[k].end() + 1);
+            if stuck || (last + 1..=next_first).any(|i| beyond.pushed[i]) {
+                causes.extend(self.next_side_stop(&beyond, last, stuck));
+            }
+            if self.edit == TimingEdit::Move
+                && (stuck || (previous_end..first).any(|i| beyond.pushed[i]))
             {
-                let value = i128::from(manual.start.0);
-                conditions.at_most(Moving::fixed(m0_start.min(value)), start);
-                conditions.at_most(start, Moving::fixed(m0_start.max(value)));
+                causes.extend(self.previous_side_stop(&beyond, first, stuck));
+            }
+            if self.edit == TimingEdit::RightEdge && stuck {
+                causes.extend(self.column_head_stop(&beyond, first));
             }
         }
-        conditions.broken
+        causes
+            .into_iter()
+            .min_by_key(|cause| cause.priority())
+            .or_else(|| self.displaced_stop(&beyond.spans))
+    }
+
+    /// 端 `edge` と、その 1 フレーム先の `delta` の版。
+    fn beyond(&self, edge: i64, delta: i64, direction: i64) -> Beyond {
+        let spans = self.spans_at(delta);
+        let mut stuck = Vec::with_capacity(spans.len());
+        let mut pushed = Vec::with_capacity(spans.len());
+        for (i, span) in spans.iter().enumerate() {
+            let fixed = |value: i64| Linear {
+                at: value,
+                slope: 0,
+            };
+            let span = LinearSpan {
+                start: fixed(span.start.0),
+                len: fixed(i64::try_from(span.len.0).unwrap_or(i64::MAX)),
+            };
+            let conditions = self.note_conditions(i, delta, direction, span);
+            stuck.push(conditions.moves.broken == Some(0));
+            pushed.push(conditions.stays.broken == Some(0));
+        }
+        Beyond {
+            direction,
+            before: self.spans_at(edge),
+            spans,
+            stuck,
+            pushed,
+        }
+    }
+
+    /// 一緒に動く、選んだ音符の続き。 右端では列。
+    fn units(&self) -> Vec<RangeInclusive<usize>> {
+        let mut units: Vec<RangeInclusive<usize>> = Vec::new();
+        for i in (0..self.m0.len()).filter(|&i| self.selected[i]) {
+            let joins = match self.edit {
+                TimingEdit::Move => i > 0 && self.selected[i - 1],
+                TimingEdit::RightEdge => self.follows_selected(i),
+            };
+            match units.last_mut() {
+                Some(unit) if joins => *unit = *unit.start()..=i,
+                _ => units.push(i..=i),
+            }
+        }
+        units
+    }
+
+    /// 右端の操作で、`k` 番目の列の先頭 `head` が、伸び縮みできないために開始の位置を譲ったか。 右端は動いた
+    /// 量のとおりでも、この列は動けていない。 右端を延ばすときに後ろの列の先頭が動くのは、手前の列に押された
+    /// ものなので数えない。
+    fn head_gave_way(&self, beyond: &Beyond, k: usize, head: usize) -> bool {
+        let shrinking = beyond.direction < 0;
+        let rigid =
+            !self.solver.notes()[head].stretchable || (shrinking && self.is_at_min(beyond, head));
+        self.edit == TimingEdit::RightEdge && beyond.pushed[head] && rigid && (shrinking || k == 0)
+    }
+
+    fn is_at_min(&self, beyond: &Beyond, i: usize) -> bool {
+        beyond.before[i].len.0 <= self.solver.notes()[i].min_len
+    }
+
+    /// 曲の終わりの手前の音符 `i` が、それ以上縮まないか。 終わりの間が長いとき、手で決めた最後の音符は、
+    /// もとの長さと書いた長さの短い方までしか縮まない。
+    fn is_at_floor_before_end(&self, beyond: &Beyond, i: usize) -> bool {
+        let note = self.solver.notes()[i];
+        let src_len = note.src.end.0.saturating_sub(note.src.start.0);
+        let written = self.writes[i].map_or(src_len, |rule| rule.span_at(0).len.0);
+        !note.stretchable || beyond.before[i].len.0 <= src_len.min(written).max(note.min_len)
+    }
+
+    /// 音符 `i` が、それ以上縮まないか (後ろに音符があるとき)。
+    fn is_at_floor(&self, beyond: &Beyond, i: usize) -> bool {
+        !self.solver.notes()[i].stretchable || self.is_at_min(beyond, i)
+    }
+
+    /// まとまりの最後の音符 `last` の後ろで、動きを妨げているもの。
+    fn next_side_stop(&self, beyond: &Beyond, last: usize, stuck: bool) -> Option<TimingStop> {
+        let forward = beyond.direction > 0;
+        let next = last + 1;
+        let gap = self.solver.gaps()[next];
+        let end = end_of(beyond.before[last]);
+        if next == self.m0.len() {
+            let source_len = i128::from(self.source_len);
+            let used_up = if gap.keeps_len() {
+                stuck
+            } else {
+                forward
+                    && source_len - end <= i128::from(gap.limit_len)
+                    && (self.edit == TimingEdit::RightEdge
+                        || self.is_at_floor_before_end(beyond, last))
+            };
+            return used_up.then_some(TimingStop::TailGap);
+        }
+        // 右端では、`next` が別の列の選んだ音符のことがある (長い間だけで隔てられている)。
+        if !gap.keeps_len() {
+            let used_up = forward
+                && i128::from(beyond.before[next].start.0) - end <= i128::from(gap.limit_len);
+            return match self.edit {
+                TimingEdit::Move => {
+                    (used_up && self.is_at_floor(beyond, last)).then_some(TimingStop::GapToNextMove)
+                }
+                TimingEdit::RightEdge => used_up.then_some(TimingStop::GapToNextRightEdge),
+            };
+        }
+        let hand = self.manuals[next].is_some();
+        let stretchable = self.solver.notes()[next].stretchable;
+        if !hand && !stretchable {
+            return Some(TimingStop::NextNotStretchable);
+        }
+        let at_min = forward && self.is_at_min(beyond, next);
+        match self.edit {
+            TimingEdit::Move if hand => {
+                let unmoved = beyond.spans[next].start == beyond.before[next].start;
+                // まとまりが後ろの音符に当たっている。 伸び縮みできない音符は、どちらの向きでも当たる。
+                let against = !self.solver.notes()[last].stretchable
+                    || (forward && self.is_at_min(beyond, last));
+                if beyond.pushed[next] || (against && unmoved) {
+                    Some(TimingStop::NextFixedByHand)
+                } else {
+                    (at_min && against).then_some(TimingStop::NextAtMinimum)
+                }
+            }
+            TimingEdit::Move => at_min.then_some(TimingStop::NextAtMinimum),
+            TimingEdit::RightEdge => {
+                (at_min || (hand && !stretchable)).then_some(TimingStop::NextAtMinimum)
+            }
+        }
+    }
+
+    /// まとまりの最初の音符 `first` の前で、本体の動きを妨げているもの。
+    fn previous_side_stop(&self, beyond: &Beyond, first: usize, stuck: bool) -> Option<TimingStop> {
+        let backward = beyond.direction < 0;
+        let gap = self.solver.gaps()[first];
+        let start = i128::from(beyond.before[first].start.0);
+        let Some(previous) = first.checked_sub(1) else {
+            let used_up = if gap.keeps_len() {
+                stuck
+            } else {
+                stuck && backward && start <= i128::from(gap.limit_len)
+            };
+            return used_up.then_some(TimingStop::HeadGap);
+        };
+        let stretchable = self.solver.notes()[previous].stretchable;
+        if !gap.keeps_len() {
+            let used_up = backward
+                && start - end_of(beyond.before[previous]) <= i128::from(gap.limit_len)
+                && self.is_at_floor(beyond, previous);
+            return used_up.then_some(TimingStop::GapToPrevious);
+        }
+        if !stretchable {
+            let held = beyond.pushed[previous]
+                || beyond.spans[previous].start == beyond.before[previous].start;
+            return held.then_some(TimingStop::PreviousNotStretchable);
+        }
+        (backward && self.is_at_min(beyond, previous)).then_some(TimingStop::PreviousAtMinimum)
+    }
+
+    /// 右端の操作で、列の先頭 `head` が伸び縮みできないこと。
+    fn column_head_stop(&self, beyond: &Beyond, head: usize) -> Option<TimingStop> {
+        if !self.solver.notes()[head].stretchable {
+            return Some(TimingStop::SelectedNotStretchable);
+        }
+        (beyond.direction < 0 && self.is_at_min(beyond, head))
+            .then_some(TimingStop::SelectedAtMinimum)
+    }
+
+    /// 値の位置に置けずにいる手で決めた音符が、`spans` で位置を変えるときの原因 (13・14)。
+    fn displaced_stop(&self, spans: &[OutputSpan]) -> Option<TimingStop> {
+        let selected: Vec<usize> = (0..self.m0.len()).filter(|&i| self.selected[i]).collect();
+        let causes = (0..self.m0.len()).filter(|&i| {
+            self.writes[i].is_none()
+                && self.manuals[i].is_some_and(|manual| manual.start != self.m0[i].start)
+                && spans[i].start != self.m0[i].start
+        });
+        // (番号の差, 後ろか) の最小。 番号の差は、間に挟まる音符の数より 1 大きい。 同じ近さなら前。
+        let (_, after) = causes
+            .flat_map(|cause| {
+                selected
+                    .iter()
+                    .map(move |&note| (cause.abs_diff(note), cause > note))
+            })
+            .min()?;
+        let side = if after {
+            NoteSide::After
+        } else {
+            NoteSide::Before
+        };
+        Some(match self.edit {
+            TimingEdit::Move => TimingStop::DisplacedNoteMove(side),
+            TimingEdit::RightEdge => TimingStop::DisplacedNoteRightEdge(side),
+        })
     }
 
     /// 本体を動かすときに、解決した長さを M0 の長さより短くしない音符か。 すぐ後ろに、選んでいない、手で決めて
