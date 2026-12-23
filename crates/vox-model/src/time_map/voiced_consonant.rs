@@ -33,7 +33,6 @@ const RECOVERY_RATIO: f64 = 0.25;
 /// くっついた境 (`previous.end == next.start`。 呼ぶ側が保証する) の手前の、有声の子音とみなす部分。
 /// 返す範囲は [始まり, `previous.end`) で、空にならず、`lengths.voiced_consonant_max` より長くない。
 /// 見つからなければ `None`。
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) fn voiced_consonant(
     frames: &AnalysisFrames,
     previous: SourceRange,
