@@ -17,7 +17,8 @@ use egui::emath::GuiRounding as _;
 use egui::epaint::{ColorMode, PathShape, PathStroke};
 use egui::{Rect, Stroke, StrokeKind};
 use vox_core::{
-    Cents, Command, FrameCount, NoteId, NoteScaleKind, OutputSpan, SourceFrame, TrackFrame,
+    Cents, Command, FrameCount, FrameOffset, NoteId, NoteScaleKind, OutputSpan, SourceFrame,
+    TrackFrame,
 };
 
 use super::note_selection::at;
@@ -147,8 +148,9 @@ fn note_at_px(id: u64, start_px: u64, width_px: u64) -> vox_core::Note {
     note(id, (start_px * 480) as i64, width_px * 480, 6000.0, 1.0)
 }
 
-/// 手で直した値の種類ごとの音符を並べた場面 (識別子 1 は手で直していない)。 x は 50 + 90 × (識別子 − 1)、幅 50 px
-/// (識別子 10 だけ長さの手動値で 25 px)。 本体は y 33.5〜49.5。
+/// 手で直した値の種類ごとの音符を並べた場面 (識別子 1 は手で直していない)。 x は 50 + 90 × (識別子 − 1)、幅 50 px。
+/// 本体は y 33.5〜49.5。 解析のフレームの値を持たないので時間マップは恒等で、識別子 9・10 の開始位置・長さの手動値は
+/// 位置に効かない (feature doc f117 の W8)。
 fn each_kind_fixture(label: &str) -> Fixture {
     let mut notes: Vec<vox_core::Note> = (1..=10u64)
         .map(|id| note(id, 24000 + 43200 * (id as i64 - 1), 24000, 6000.0, 1.0))
@@ -249,7 +251,7 @@ fn m1_only_manually_edited_notes_have_the_line() {
         fixture.line_at(50.0, 100.0).is_none(),
         "手で直していない音符に線がない: {lines:?}"
     );
-    // (識別子、左、右)。 識別子 9 は 10 px 右へ、識別子 10 は幅 25 px
+    // (識別子、左、右)。 識別子 9・10 は手で決めた値でなく、解決した後の位置 (元の位置)
     let expected = [
         (2, 140.0, 190.0),
         (3, 230.0, 280.0),
@@ -258,8 +260,8 @@ fn m1_only_manually_edited_notes_have_the_line() {
         (6, 500.0, 550.0),
         (7, 590.0, 640.0),
         (8, 680.0, 730.0),
-        (9, 780.0, 830.0),
-        (10, 860.0, 885.0),
+        (9, 770.0, 820.0),
+        (10, 860.0, 910.0),
     ];
     for (id, left, right) in expected {
         let line = fixture.line_at(left, right);
@@ -603,16 +605,23 @@ fn m5_no_triangle_anywhere() {
 
 #[test]
 fn m6_the_line_is_clipped_to_the_note_area_at_the_left_and_right_edges() {
-    let mut fixture = Fixture::vocal_fixture("m6-edges");
+    // 開始位置補正を −20 px (−9600) にして、音符はその分だけ後ろに置く。 右の音符を置くため、音源は 20 秒にする
+    let mut fixture = Fixture::vocal_fixture_of_seconds("m6-edges", 20);
     let area = fixture.vocal_area();
     let width = area.width().floor();
     // 本体が左端の 20 px 外から 30 px まで (x −20〜30)、右端の 10 px 内側から 100 px 先まで (x W−10〜W+90)
-    let mut left = note(1, -9600, 24000, 6000.0, 1.0);
+    let mut left = note(1, 0, 24000, 6000.0, 1.0);
     left.center.manual = Some(Cents(6000.0));
-    let right_start = (width as i64 - 10) * 480;
+    let right_start = (width as i64 - 10) * 480 + 9600;
     let mut right = note(2, right_start, 48000, 6000.0, 1.0);
     right.center.manual = Some(Cents(6000.0));
     fixture.install_analysis(vec![left, right], None);
+    let track = fixture.track_id(0);
+    assert!(fixture.session_mut().apply(Command::SetOffset {
+        track,
+        samples: FrameOffset(-9600),
+    }));
+    fixture.scroll_vocal_to(super::vocal_editor::SCROLL_NOTCHES);
 
     let shapes = fixture.line_shapes();
     assert_eq!(shapes.len(), 2, "{:?}", fixture.line_rects());

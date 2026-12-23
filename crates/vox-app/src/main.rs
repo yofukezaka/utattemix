@@ -53,6 +53,7 @@ mod timeline;
 mod timeline_tests;
 mod toolbar;
 mod track_list;
+mod track_time;
 mod vocal_editor;
 mod vocal_editor_view;
 mod wheel;

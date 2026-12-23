@@ -8,11 +8,12 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use eframe::egui::{Pos2, Rect};
-use vox_core::{Command, Document, Note, NoteId, SourceFrame, TrackId, TrackTimebase};
+use vox_core::{Command, Document, Note, NoteId, SourceFrame, TrackId};
 
 use super::VoxApp;
 use crate::note_select_tool::DrawableNote;
 use crate::split_point::round_to_hop;
+use crate::track_time::TrackTime;
 use crate::vocal_editor::vocal_editor_target;
 
 /// 選んだ音符に適用する操作。
@@ -29,7 +30,8 @@ enum SelectedOperation {
 /// カーブを描く操作が使う、表示対象のトラックの音符と換算の値。
 pub(super) struct CurveDrawNotes {
     pub notes: Vec<DrawableNote>,
-    pub timebase: TrackTimebase,
+    /// 画面の位置から元音源時刻への換算。
+    pub time: TrackTime,
     /// 解析のフレームのホップ (サンプル)。
     pub hop: u32,
     /// 右の領域 (前のフレームで置いたもの)。
@@ -51,7 +53,7 @@ impl VoxApp {
             .iter()
             .find(|track| Some(track.id) == target)?;
         let analysis = track.analysis.as_ref()?;
-        let source = self.session.registry().get(&track.source)?;
+        let time = self.track_time(track)?;
         let frames = self.session.analysis_frames(&analysis.frames)?;
         let notes = analysis
             .phrases
@@ -68,7 +70,7 @@ impl VoxApp {
             .collect();
         Some(CurveDrawNotes {
             notes,
-            timebase: TrackTimebase::new(source.sample_rate, track.offset),
+            time,
             hop: frames.hop(),
             area,
         })
@@ -93,15 +95,14 @@ impl VoxApp {
         let document = self.session.document();
         let track = document.tracks().iter().find(|track| track.id == target)?;
         let analysis = track.analysis.as_ref()?;
-        let source = self.session.registry().get(&track.source)?;
+        let time = self.track_time(track)?;
         let frames = self.session.analysis_frames(&analysis.frames)?;
-        // 画面の x → 右の領域の左端からの x → 出力秒 → 出力時刻 → 元音源時刻 → ホップの整数倍
-        let timebase = TrackTimebase::new(source.sample_rate, track.offset);
+        // 画面の x → 右の領域の左端からの x → 出力秒 → 出力時刻 → (時間マップ) → 元音源時刻 → ホップの整数倍
         let seconds = self
             .timeline
             .viewport
             .x_to_time(f64::from(pos.x - area.left()));
-        let source_frame = timebase.source_frame(timebase.frame_at(seconds))?;
+        let source_frame = time.source_frame_at(seconds)?;
         let at = round_to_hop(source_frame, frames.hop());
         let note = analysis
             .phrases

@@ -116,7 +116,7 @@ impl Fixture {
     }
 
     /// 右ペインを「詳細」にして (「ガイド」のままでは OFF に戻される)、「カーブを描く」を、画面の操作を通さずに ON にする。
-    fn turn_draw_on(&mut self) {
+    pub(super) fn turn_draw_on(&mut self) {
         self.show_detail();
         self.harness.state_mut().vocal_editor_mut().draw_curve = true;
         self.harness.run();
@@ -141,7 +141,7 @@ impl Fixture {
     }
 
     /// 音符 `id` の描いたカーブの、ただ 1 つの区間の点。 描いたカーブがない・区間が 1 つでないときは失敗し、空の列を返す。
-    fn only_span(&self, id: u64) -> Vec<(SourceFrame, Cents)> {
+    pub(super) fn only_span(&self, id: u64) -> Vec<(SourceFrame, Cents)> {
         let spans = self.curve_of(id);
         assert!(spans.is_some(), "音符 {id} に描いたカーブがある");
         let mut spans = spans.unwrap_or_default();
@@ -154,7 +154,7 @@ impl Fixture {
     }
 
     /// 最初の点で押し、続く点へ 1 フレームずつ動かして、最後の点で離す。 離したあと落ち着くまで描く。
-    fn draw_through(&mut self, points: &[(f32, f32)]) {
+    pub(super) fn draw_through(&mut self, points: &[(f32, f32)]) {
         self.begin_drawing(points);
         let last = points[points.len() - 1];
         let release = at(self, last.0, last.1);

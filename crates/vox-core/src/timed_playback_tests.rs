@@ -681,7 +681,7 @@ fn a_pitch_drag_on_a_timed_track_reuses_the_map_and_other_keys() {
         phrases_with(|note| raise(1, 100.0)(raise(5, 100.0)(moved(&[(4, 0, 480)])(note)))),
     );
     let track = rig.loaded.track;
-    let time_map = |rig: &Rig| rig.loaded.session.playback().planned_time_map(track);
+    let time_map = |rig: &Rig| rig.loaded.session.time_map(track);
     let keys = |rig: &Rig| rig.loaded.session.playback().planned_element_keys(track);
     let map_before = time_map(&rig);
     assert!(map_before.is_some(), "時間マップを持つ");

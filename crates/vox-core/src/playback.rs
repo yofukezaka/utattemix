@@ -425,10 +425,10 @@ impl Playback {
         self.planner.planned_element_keys(track)
     }
 
-    /// トラック `track` の、再生の計画の時間マップ (テスト用)。
+    /// トラック `track` の、再生の計画の時間を変える要素が持つ時間マップ (テスト用)。
     #[cfg(test)]
-    pub(crate) fn planned_time_map(&self, track: vox_model::TrackId) -> Option<Arc<TimeMap>> {
-        self.planner.planned_time_map(track)
+    pub(crate) fn time_element_map(&self, track: vox_model::TrackId) -> Option<Arc<TimeMap>> {
+        self.planner.time_element_map(track)
     }
 
     /// トラック `track` の、鳴らしている列の要素の出力の位置と元音源の範囲 (テスト用)。
@@ -736,6 +736,7 @@ impl Playback {
         self.tracks = kept;
         self.planner
             .finish_plan(ordered.iter().map(|track| (track.track, &track.segments)));
+        inputs.time_maps.retain(new.tracks());
         self.snapshot = Arc::new(PlaybackSnapshot { tracks: ordered });
         self.handle.swap_snapshot(Arc::clone(&self.snapshot));
 

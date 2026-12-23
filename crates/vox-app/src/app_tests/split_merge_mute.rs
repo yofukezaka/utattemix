@@ -58,6 +58,11 @@ impl Fixture {
             .unwrap_or_default()
     }
 
+    /// 表示対象のトラックの音符の数。
+    pub(super) fn track_note_count(&self) -> usize {
+        self.notes().len()
+    }
+
     fn note_ids(&self) -> Vec<u64> {
         self.notes().iter().map(|note| note.id.0).collect()
     }
@@ -70,7 +75,7 @@ impl Fixture {
     }
 
     /// 音符 `id` の元音源の範囲 (開始, 終わり)。
-    fn src_of(&self, id: u64) -> (u64, u64) {
+    pub(super) fn src_of(&self, id: u64) -> (u64, u64) {
         let range = self.note(id).src;
         (range.start.0, range.end.0)
     }
@@ -723,7 +728,7 @@ const UNMUTE_LABEL: &str = "無音を解除";
 
 impl Fixture {
     /// `pos` を右クリックして (押して離す)、落ち着くまで描く。
-    fn open_note_menu_at(&mut self, pos: Pos2) {
+    pub(super) fn open_note_menu_at(&mut self, pos: Pos2) {
         self.frame_with(vec![pointer_moved(pos), secondary_button(pos, true)]);
         self.frame_with(vec![pointer_moved(pos), secondary_button(pos, false)]);
         self.harness.run();
@@ -731,7 +736,7 @@ impl Fixture {
     }
 
     /// 開いている音符のメニューの項目 `label` を押して、落ち着くまで描く。
-    fn press_note_menu_item(&mut self, label: &str) {
+    pub(super) fn press_note_menu_item(&mut self, label: &str) {
         let item = self.menu_item(label);
         assert!(item.is_some(), "「{label}」の項目がある");
         if let Some(item) = item {

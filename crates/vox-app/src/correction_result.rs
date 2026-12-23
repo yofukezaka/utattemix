@@ -45,8 +45,12 @@ fn deviation_text(base: Cents, semitone: i64) -> Option<String> {
     Some(format!("{sign}{}.{}", magnitude / 10, magnitude % 10))
 }
 
+/// `stretch_warning` のときの、ホバーの文の 2 行目。
+const STRETCH_WARNING_TEXT: &str = "伸び縮みが大きいため、不自然に聞こえることがあります。";
+
 /// ホバーの文。 `applied` が偽なら補正の前の形 (`元の高さ ...`)、真なら補正後の音名を `→` でつなぐ。
-pub fn hover_text(note: &Note, applied: bool) -> String {
+/// `stretch_warning` (伸縮比が判定の範囲を外れた) が真なら、次の行に `STRETCH_WARNING_TEXT` を足す。
+pub fn hover_text(note: &Note, applied: bool, stretch_warning: bool) -> String {
     let base = note.center.base;
     let original = nearest_semitone(base);
     let mut text = format!("元の高さ {}", pitch_name(original));
@@ -57,6 +61,10 @@ pub fn hover_text(note: &Note, applied: bool) -> String {
     if applied {
         text.push_str(" → ");
         text.push_str(&pitch_name(nearest_semitone(effective_center(note))));
+    }
+    if stretch_warning {
+        text.push('\n');
+        text.push_str(STRETCH_WARNING_TEXT);
     }
     text
 }
@@ -208,7 +216,7 @@ mod tests {
         ];
         for (base, expected) in cases {
             assert_eq!(
-                hover_text(&note(base, None), false),
+                hover_text(&note(base, None), false, false),
                 expected,
                 "base {base}"
             );
@@ -218,11 +226,15 @@ mod tests {
     #[test]
     fn hover_text_before_correction_ignores_auto_and_manual() {
         assert_eq!(
-            hover_text(&note(5970.0, Some(5900.0)), false),
+            hover_text(&note(5970.0, Some(5900.0)), false, false),
             "元の高さ C4 -0.3"
         );
         assert_eq!(
-            hover_text(&with_manual(note(5970.0, Some(5900.0)), 6200.0), false),
+            hover_text(
+                &with_manual(note(5970.0, Some(5900.0)), 6200.0),
+                false,
+                false
+            ),
             "元の高さ C4 -0.3"
         );
     }
@@ -230,25 +242,44 @@ mod tests {
     #[test]
     fn hover_text_after_correction_adds_the_corrected_name() {
         assert_eq!(
-            hover_text(&note(5970.0, Some(5900.0)), true),
+            hover_text(&note(5970.0, Some(5900.0)), true, false),
             "元の高さ C4 -0.3 → B3"
         );
         assert_eq!(
-            hover_text(&note(6000.0, Some(6000.0)), true),
+            hover_text(&note(6000.0, Some(6000.0)), true, false),
             "元の高さ C4 → C4"
         );
-        assert_eq!(hover_text(&note(6000.0, None), true), "元の高さ C4 → C4");
         assert_eq!(
-            hover_text(&with_manual(note(5970.0, Some(5900.0)), 6200.0), true),
+            hover_text(&note(6000.0, None), true, false),
+            "元の高さ C4 → C4"
+        );
+        assert_eq!(
+            hover_text(
+                &with_manual(note(5970.0, Some(5900.0)), 6200.0),
+                true,
+                false
+            ),
             "元の高さ C4 -0.3 → D4"
         );
         assert_eq!(
-            hover_text(&note(6000.0, Some(6050.0)), true),
+            hover_text(&note(6000.0, Some(6050.0)), true, false),
             "元の高さ C4 → C#4"
         );
         assert_eq!(
-            hover_text(&note(6000.0, Some(6049.9)), true),
+            hover_text(&note(6000.0, Some(6049.9)), true, false),
             "元の高さ C4 → C4"
+        );
+    }
+
+    #[test]
+    fn hover_text_with_a_stretch_warning_adds_the_second_line() {
+        assert_eq!(
+            hover_text(&note(5970.0, None), false, true),
+            "元の高さ C4 -0.3\n伸び縮みが大きいため、不自然に聞こえることがあります。"
+        );
+        assert_eq!(
+            hover_text(&note(5970.0, Some(5900.0)), true, true),
+            "元の高さ C4 -0.3 → B3\n伸び縮みが大きいため、不自然に聞こえることがあります。"
         );
     }
 

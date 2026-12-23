@@ -99,6 +99,44 @@ impl TimeMap {
         self.notes.iter().find(|note| note.id == id)
     }
 
+    /// 元音源時刻 → 出力時刻 (どちらも端数つきのフレーム。 開始位置補正を足す前)。
+    ///
+    /// 区分の列の外 (0 より前、N 以降、NaN。 列が空 (N = 0) ならすべての時刻) の時刻は、そのまま返す。
+    pub fn output_at(&self, source: f64) -> f64 {
+        map_time(&self.segments, source, source_side, output_side)
+    }
+
+    /// 昇順の元音源時刻の列を、区分の位置を進めながら 1 回の走査で出力時刻へ写す。 結果は 1 つずつの `output_at` と
+    /// ビット単位で同じで、手間は値の数と区分の数の和に比例する (二分探索は最初の値の 1 回だけ)。 解析のフレームのように、
+    /// 多くの値をまとめて写すときに使う。
+    ///
+    /// `sources` は、NaN を除いて小さい順 (同じ値の繰り返しを含む) に並んでいること。 戻る値があると、その値は正しく写らないことがある。
+    pub fn outputs_at_ascending(
+        &self,
+        sources: impl Iterator<Item = f64>,
+    ) -> impl Iterator<Item = f64> {
+        let segments = &self.segments;
+        // 直前の値を含むか、その後ろにある最初の区分。 最初の値を写すまで決まらない。
+        let mut cursor = None;
+        sources.map(move |source| {
+            let mut index =
+                cursor.unwrap_or_else(|| first_segment_after(segments, source, source_side));
+            while segments
+                .get(index)
+                .is_some_and(|segment| ends_by(segment, source, source_side))
+            {
+                index += 1;
+            }
+            cursor = Some(index);
+            map_in_segment(segments.get(index), source, source_side, output_side)
+        })
+    }
+
+    /// 出力時刻 (開始位置補正を足す前) → 元音源時刻。 `output_at` の逆で、外の時刻はそのまま返す。
+    pub fn source_at(&self, output: f64) -> f64 {
+        map_time(&self.segments, output, output_side, source_side)
+    }
+
     /// 時間の編集 (1:1 でずれが 0 以外の区分、または伸縮・縮める・延ばす区分) があるか。
     pub fn has_time_edit(&self) -> bool {
         self.segments.iter().any(is_time_edit)
@@ -175,6 +213,66 @@ fn is_time_edit(segment: &TimeSegment) -> bool {
             shift: FrameOffset(0)
         }
     )
+}
+
+/// 区分の元音源時刻の側の (始まり, 長さ)。
+fn source_side(segment: &TimeSegment) -> (f64, f64) {
+    (segment.source.start.0 as f64, segment.source.len().0 as f64)
+}
+
+/// 区分の出力時刻の側の (始まり, 長さ)。
+fn output_side(segment: &TimeSegment) -> (f64, f64) {
+    (segment.output.start.0 as f64, segment.output.len.0 as f64)
+}
+
+/// `time` を、`from` の側の時刻から `to` の側の時刻へ写す。 区分はどちらの側でも順に隙間なく並び、
+/// 長さが 1 以上なので、`time` を含む区分 (始まりを含み終わりを含まない) は多くても 1 つ。
+fn map_time(
+    segments: &[TimeSegment],
+    time: f64,
+    from: fn(&TimeSegment) -> (f64, f64),
+    to: fn(&TimeSegment) -> (f64, f64),
+) -> f64 {
+    let index = first_segment_after(segments, time, from);
+    map_in_segment(segments.get(index), time, from, to)
+}
+
+/// 区分が `from` の側で `time` 以前に終わるか (`time` を含まず、手前にある)。
+fn ends_by(segment: &TimeSegment, time: f64, from: fn(&TimeSegment) -> (f64, f64)) -> bool {
+    let (start, len) = from(segment);
+    start + len <= time
+}
+
+/// `time` 以前に終わらない最初の区分の位置 (二分探索)。
+fn first_segment_after(
+    segments: &[TimeSegment],
+    time: f64,
+    from: fn(&TimeSegment) -> (f64, f64),
+) -> usize {
+    segments.partition_point(|segment| ends_by(segment, time, from))
+}
+
+/// `time` 以前に終わらない最初の区分 `segment` で `time` を写す。 区分が `time` を含まなければ、そのまま返す。
+fn map_in_segment(
+    segment: Option<&TimeSegment>,
+    time: f64,
+    from: fn(&TimeSegment) -> (f64, f64),
+    to: fn(&TimeSegment) -> (f64, f64),
+) -> f64 {
+    // NaN はどの区分にも含まれない (比較がすべて偽)。
+    let Some(segment) = segment.filter(|segment| from(segment).0 <= time) else {
+        return time;
+    };
+    let (from_start, from_len) = from(segment);
+    let (to_start, to_len) = to(segment);
+    // 長さが同じ区分は、区分を作る側 (`segments.rs` の `Builder::resized`) が必ず 1:1 にするので、長さで見分けてよい。
+    if from_len == to_len {
+        // 1:1 の区分はずれを足すだけにする。 ずれが 0 なら足さず、渡した値をビット単位で保つ (-0.0 も)。
+        let shift = to_start - from_start;
+        if shift == 0.0 { time } else { time + shift }
+    } else {
+        to_start + (time - from_start) * to_len / from_len
+    }
 }
 
 /// 手で決めた音符の値が `src` と同じか (開始位置と長さのどちらも)。
@@ -603,5 +701,258 @@ mod tests {
         assert!(!map.has_time_edit_in(source_range(300, 400)));
         // 空の範囲はどの区分とも重ならない。
         assert!(!map.has_time_edit_in(source_range(150, 150)));
+    }
+
+    /// W1 の場面。 N = 3000、A [1000,1300)、B [1300,1600)、C [1600,1900) はくっつき、C と D [2000,2300) の
+    /// 間は 100。 B を (1400, 300)、D を (1950, 300) にする。
+    ///
+    /// 区分の境は規則から手で求めた値。
+    /// - 出だし 50 は 1:1。 B の開始が 1400 なので A の長さは 400 で、母音 [1050,1300) の 250 は 350 に伸びる
+    /// - B は長さがもとのまま、ずれ +100。 C の出だし [1600,1650) も同じずれ
+    /// - C は手で決めていないので終わりは 1900 のまま。 開始が 1700 なので母音 [1650,1900) の 250 は 150 に縮む
+    /// - C と D の間は、直後の部分 (つなぎ 5) が [1900,1905)。 残りの [1905,2000) は全部静かで、D の開始
+    ///   1950 に届くように 95 から 45 に縮む
+    /// - D は長さがもとのまま、ずれ -50。 直後の部分 [2300,2305) も同じずれ
+    /// - 終わりの間の残り [2305,3000) の 695 は、N = 3000 に届くように 745 に延びる
+    fn w1_scene() -> TimeMap {
+        let frames = standard_frames(&[(1000, 1900), (2000, 2300)], 3000);
+        let map = resolve(
+            vec![
+                note(1, 1000, 1300),
+                with_manual(note(2, 1300, 1600), 1400, 300),
+                note(3, 1600, 1900),
+                with_manual(note(4, 2000, 2300), 1950, 300),
+            ],
+            Some(&frames),
+            3000,
+        );
+        let segment = |(start, end): (u64, u64), (out_start, out_len), kind| TimeSegment {
+            source: source_range(start, end),
+            output: span(out_start, out_len),
+            kind,
+        };
+        let identity = |shift| SegmentKind::Identity {
+            shift: FrameOffset(shift),
+        };
+        let extend = SegmentKind::GapExtend {
+            material: source_range(2305, 3000),
+        };
+        assert_eq!(
+            map.segments(),
+            &[
+                segment((0, 1050), (0, 1050), identity(0)),
+                segment((1050, 1300), (1050, 350), SegmentKind::VowelStretch),
+                segment((1300, 1650), (1400, 350), identity(100)),
+                segment((1650, 1900), (1750, 150), SegmentKind::VowelStretch),
+                segment((1900, 1905), (1900, 5), identity(0)),
+                segment((1905, 2000), (1905, 45), SegmentKind::GapShrink),
+                segment((2000, 2305), (1950, 305), identity(-50)),
+                segment((2305, 3000), (2255, 745), extend),
+            ]
+        );
+        map
+    }
+
+    /// 割り切れない値の丸めの差だけを許して比べる。
+    fn assert_near(actual: f64, expected: f64, from: f64) {
+        assert!(
+            (actual - expected).abs() < 1e-9,
+            "{from} は {expected} に写るはずが {actual}"
+        );
+    }
+
+    #[test]
+    fn w1_output_at_maps_every_kind_of_segment_around_its_boundaries() {
+        let map = w1_scene();
+        // (元音源時刻, 出力時刻)。 境の 1 フレーム前、境ちょうど、1 フレーム後と、区分の中の点。
+        let cases = [
+            (500.0, 500.0),
+            // 1:1 (ずれ 0) と、母音を伸ばす (250 → 350) の境。
+            (1049.0, 1049.0),
+            (1050.0, 1050.0),
+            (1051.0, 1051.4),
+            (1175.0, 1225.0),
+            // 母音を伸ばす区分と、1:1 (ずれ +100) の境。
+            (1299.0, 1398.6),
+            (1300.0, 1400.0),
+            (1301.0, 1401.0),
+            (1450.0, 1550.0),
+            // 1:1 (ずれ +100) と、母音を縮める (250 → 150) の境。
+            (1649.0, 1749.0),
+            (1650.0, 1750.0),
+            (1651.0, 1750.6),
+            (1775.0, 1825.0),
+            // 母音を縮める区分と、1:1 (ずれ 0) の境。
+            (1899.0, 1899.4),
+            (1900.0, 1900.0),
+            (1901.0, 1901.0),
+            // 1:1 (ずれ 0) と、間を縮める (95 → 45) の境。
+            (1904.0, 1904.0),
+            (1905.0, 1905.0),
+            (1906.0, 1905.0 + 45.0 / 95.0),
+            (1924.0, 1914.0),
+            // 間を縮める区分と、1:1 (ずれ -50) の境。
+            (1999.0, 1950.0 - 45.0 / 95.0),
+            (2000.0, 1950.0),
+            (2001.0, 1951.0),
+            (2150.0, 2100.0),
+            // 1:1 (ずれ -50) と、間を延ばす (695 → 745) の境。
+            (2304.0, 2254.0),
+            (2305.0, 2255.0),
+            (2306.0, 2255.0 + 745.0 / 695.0),
+            (2444.0, 2404.0),
+            (2999.0, 3000.0 - 745.0 / 695.0),
+        ];
+        for (source, output) in cases {
+            assert_near(map.output_at(source), output, source);
+        }
+    }
+
+    #[test]
+    fn w1_source_at_maps_every_kind_of_segment_around_its_boundaries() {
+        let map = w1_scene();
+        // (出力時刻, 元音源時刻)。 境の 1 フレーム前、境ちょうど、1 フレーム後と、区分の中の点。
+        let cases = [
+            (500.0, 500.0),
+            // 1:1 (ずれ 0) と、母音を伸ばす (250 → 350) の境。
+            (1049.0, 1049.0),
+            (1050.0, 1050.0),
+            (1051.0, 1050.0 + 250.0 / 350.0),
+            (1225.0, 1175.0),
+            // 母音を伸ばす区分と、1:1 (ずれ +100) の境。
+            (1399.0, 1300.0 - 250.0 / 350.0),
+            (1400.0, 1300.0),
+            (1401.0, 1301.0),
+            (1550.0, 1450.0),
+            // 1:1 (ずれ +100) と、母音を縮める (250 → 150) の境。
+            (1749.0, 1649.0),
+            (1750.0, 1650.0),
+            (1751.0, 1650.0 + 250.0 / 150.0),
+            (1825.0, 1775.0),
+            // 母音を縮める区分と、1:1 (ずれ 0) の境。
+            (1899.0, 1900.0 - 250.0 / 150.0),
+            (1900.0, 1900.0),
+            (1901.0, 1901.0),
+            // 1:1 (ずれ 0) と、間を縮める (95 → 45) の境。
+            (1904.0, 1904.0),
+            (1905.0, 1905.0),
+            (1906.0, 1905.0 + 95.0 / 45.0),
+            (1914.0, 1924.0),
+            // 間を縮める区分と、1:1 (ずれ -50) の境。
+            (1949.0, 2000.0 - 95.0 / 45.0),
+            (1950.0, 2000.0),
+            (1951.0, 2001.0),
+            (2100.0, 2150.0),
+            // 1:1 (ずれ -50) と、間を延ばす (695 → 745) の境。
+            (2254.0, 2304.0),
+            (2255.0, 2305.0),
+            (2256.0, 2305.0 + 695.0 / 745.0),
+            (2404.0, 2444.0),
+            (2999.0, 3000.0 - 695.0 / 745.0),
+        ];
+        for (output, source) in cases {
+            assert_near(map.source_at(output), source, output);
+        }
+    }
+
+    /// `outputs_at_ascending` の結果が、1 つずつの `output_at` とビット単位で同じことを確かめる。
+    fn assert_same_as_output_at(map: &TimeMap, sources: &[f64]) {
+        let actual: Vec<u64> = map
+            .outputs_at_ascending(sources.iter().copied())
+            .map(f64::to_bits)
+            .collect();
+        let expected: Vec<u64> = sources
+            .iter()
+            .map(|&source| map.output_at(source).to_bits())
+            .collect();
+        assert_eq!(actual, expected, "{sources:?}");
+    }
+
+    #[test]
+    fn w1_outputs_at_ascending_matches_output_at_around_every_boundary_and_outside() {
+        let map = w1_scene();
+        let boundaries: Vec<f64> = map
+            .segments()
+            .iter()
+            .map(|segment| segment.source.start.0 as f64)
+            .chain([3000.0])
+            .collect();
+        let around: Vec<f64> = boundaries
+            .iter()
+            .flat_map(|&at| [at - 1.0, at - 0.25, at, at + 0.25, at + 1.0])
+            .collect();
+        let mut sources = vec![f64::NEG_INFINITY, -100.0, -0.0, 0.0, 0.0];
+        sources.extend(&around);
+        sources.extend([3100.0, f64::INFINITY]);
+        sources.sort_by(f64::total_cmp);
+        assert_same_as_output_at(&map, &sources);
+        // 最初の値が途中の区分にある (そこから始める) 場面と、1 歩で区分を飛び越す場面
+        for first in &around {
+            assert_same_as_output_at(&map, &[*first, *first, 2150.0_f64.max(*first), 3000.0]);
+        }
+        // 列の外だけ、空の列
+        assert_same_as_output_at(&map, &[-2.0, -1.0]);
+        assert_same_as_output_at(&map, &[3000.0, 4000.0]);
+        assert_same_as_output_at(&map, &[]);
+        // NaN はそのまま返し、後ろの値の写りを変えない
+        assert_same_as_output_at(&map, &[f64::NAN, 1175.0, f64::NAN, 2150.0]);
+    }
+
+    #[test]
+    fn w1_outputs_at_ascending_of_a_map_without_segments_returns_the_values() {
+        let map = resolve(Vec::new(), None, 0);
+        assert!(map.segments().is_empty());
+        assert_same_as_output_at(&map, &[-1.0, -0.0, 0.0, 5.0]);
+    }
+
+    #[test]
+    fn w1_note_ends_map_exactly_to_the_resolved_ends() {
+        let map = w1_scene();
+        // (src の開始と終わり, 解決した後の開始と終わり)。
+        let ends = [
+            ((1000.0, 1300.0), (1000.0, 1400.0)),
+            ((1300.0, 1600.0), (1400.0, 1700.0)),
+            ((1600.0, 1900.0), (1700.0, 1900.0)),
+            ((2000.0, 2300.0), (1950.0, 2250.0)),
+        ];
+        assert_eq!(map.notes().len(), ends.len());
+        for (resolved, ((src_start, src_end), (out_start, out_end))) in map.notes().iter().zip(ends)
+        {
+            assert_eq!(resolved.span.start.0 as f64, out_start);
+            assert_eq!(out_start + resolved.span.len.0 as f64, out_end);
+            assert_eq!(map.output_at(src_start), out_start);
+            assert_eq!(map.output_at(src_end), out_end);
+            assert_eq!(map.source_at(out_start), src_start);
+            assert_eq!(map.source_at(out_end), src_end);
+        }
+    }
+
+    #[test]
+    fn w1_times_outside_the_segments_are_returned_as_they_are() {
+        // N = 3000。 0 より前、N ちょうど、N より後ろは渡した値のまま。 0 は最初の区分の始まりで 0。
+        let map = w1_scene();
+        for time in [-10.5, 0.0, 3000.0, 3010.5, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(map.output_at(time), time);
+            assert_eq!(map.source_at(time), time);
+        }
+        assert!(map.output_at(f64::NAN).is_nan());
+        assert!(map.source_at(f64::NAN).is_nan());
+        // 区分の列が空 (N = 0)。
+        let empty = resolve(Vec::new(), None, 0);
+        for time in [-10.5, 0.0, 10.5] {
+            assert_eq!(empty.output_at(time), time);
+            assert_eq!(empty.source_at(time), time);
+        }
+    }
+
+    #[test]
+    fn w1_identity_map_returns_the_same_bits() {
+        let map = resolve(vec![note(1, 1000, 1300)], None, 3000);
+        assert!(!map.has_time_edit());
+        for time in [-0.0, 0.0, 0.1, 1.0 / 3.0, 1000.7, 2_999.999_999] {
+            let time: f64 = time;
+            assert_eq!(map.output_at(time).to_bits(), time.to_bits(), "{time}");
+            assert_eq!(map.source_at(time).to_bits(), time.to_bits(), "{time}");
+        }
     }
 }
