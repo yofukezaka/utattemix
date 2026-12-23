@@ -242,6 +242,81 @@ proptest! {
     }
 }
 
+/// FNV-1a (64 bit)。 時間マップの結果を 1 つの値にまとめて、記録した値と比べる。
+struct Fnv(u64);
+
+impl Fnv {
+    fn write(&mut self, value: u64) {
+        for byte in value.to_le_bytes() {
+            self.0 ^= u64::from(byte);
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
+    fn write_range(&mut self, range: SourceRange) {
+        self.write(range.start.0);
+        self.write(range.end.0);
+    }
+
+    fn write_span(&mut self, span: OutputSpan) {
+        self.write(span.start.0 as u64);
+        self.write(span.len.0);
+    }
+
+    /// `segments()` と `notes()` の全部の値・種類・印。
+    fn write_map(&mut self, map: &TimeMap) {
+        self.write(map.segments().len() as u64);
+        for segment in map.segments() {
+            self.write_range(segment.source);
+            self.write_span(segment.output);
+            match &segment.kind {
+                SegmentKind::Identity { shift } => {
+                    self.write(0);
+                    self.write(shift.0 as u64);
+                }
+                SegmentKind::VowelStretch => self.write(1),
+                SegmentKind::GapShrink => self.write(2),
+                SegmentKind::GapExtend { material } => {
+                    self.write(3);
+                    self.write_range(*material);
+                }
+            }
+        }
+        self.write(map.notes().len() as u64);
+        for resolved in map.notes() {
+            self.write(resolved.id.0);
+            self.write_span(resolved.span);
+            self.write(u64::from(resolved.start_differs));
+            self.write(u64::from(resolved.len_differs));
+            match resolved.stretch {
+                None => self.write(0),
+                Some(stretch) => {
+                    self.write(1);
+                    self.write(stretch.ratio.to_bits());
+                    self.write(u64::from(stretch.out_of_range));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn limit_zero_matches_the_results_before_short_gaps() {
+    // 短い間の規則を入れる前のコードで記録した値。
+    let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+    let mut hash = Fnv(0xcbf2_9ce4_8422_2325);
+    for _ in 0..400 {
+        let scene = random_scene(&mut rng);
+        let map = resolve_default(
+            scene.build_notes(),
+            Some(&scene.build_frames()),
+            scene.source_len(),
+        );
+        hash.write_map(&map);
+    }
+    assert_eq!(hash.0, 8_419_365_854_405_677_351);
+}
+
 #[test]
 fn extreme_manual_values_do_not_panic() {
     // 開始位置 i64::MIN・i64::MAX と、長さ 0・u64::MAX の組み合わせ。

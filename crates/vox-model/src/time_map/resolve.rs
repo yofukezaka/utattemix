@@ -1026,22 +1026,6 @@ mod tests {
         );
     }
 
-    /// 決まった列を返す小さな乱数 (xorshift)。
-    struct Rng(u64);
-
-    impl Rng {
-        fn next(&mut self) -> u64 {
-            self.0 ^= self.0 << 13;
-            self.0 ^= self.0 >> 7;
-            self.0 ^= self.0 << 17;
-            self.0
-        }
-
-        fn below(&mut self, bound: u64) -> u64 {
-            self.next() % bound
-        }
-    }
-
     fn random_manual(rng: &mut Rng, n: u64) -> Option<(i64, u64)> {
         let start = match rng.below(8) {
             0 => i64::MIN,
