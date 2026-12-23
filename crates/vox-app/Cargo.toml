@@ -19,7 +19,7 @@ log = "0.4.35"
 # `persistence` は、ウィンドウとペインの配置の記憶 (`layout_memory.rs`) が使う
 eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "persistence"] }
 rfd = { version = "0.18.0", default-features = false }
-# 初回のウィンドウを、隠れている間にちらつかせずに最大化し (`window_placement.rs`)、位置と大きさを `WindowGeometry` で返す。 eframe と同じ版にそろえる。 docs/adr/0056-egui-winit.md
+# 初回のウィンドウを、隠れている間にちらつかせずに最大化し (`window_placement.rs`)、位置と大きさを `WindowGeometry` で返す。 配置の記憶は、ウィンドウの写しを `WindowSettings` で取る (`layout_memory.rs`)。 eframe と同じ版にそろえる。 docs/adr/0056-egui-winit.md
 egui-winit = { version = "0.38", default-features = false }
 # デバッグビルドのグローバルアロケーター (`main.rs`)。 vox-engine と同じ設定で、リリースビルドでは何もしない
 assert_no_alloc = { version = "1.1.2", features = ["disable_release"] }
