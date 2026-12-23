@@ -331,6 +331,39 @@ fn limit_zero_matches_the_results_before_short_gaps() {
     assert_eq!(hash.0, 8_419_365_854_405_677_351);
 }
 
+/// `scene` の有声のフレームの F0 を、5 フレームごとに `rng` の 5800〜6200 セントの値にしたもの。
+fn wavy_frames(scene: &RandomScene, rng: &mut super::fixture::Rng) -> AnalysisFrames {
+    let analysis = scene.build_frames();
+    let paints: Vec<_> = (0..analysis.len())
+        .step_by(5)
+        .map(|start| (start..start + 5, 5800.0 + rng.below(401) as f64))
+        .collect();
+    with_f0(&analysis, &paints)
+}
+
+#[test]
+fn voiced_limit_zero_matches_the_results_before_voiced_consonants() {
+    // 有声の子音の規則を入れる前のコードで記録した値。 上限 0 なら、規則を入れた後も同じになる。
+    let params = TimeMapParams {
+        voiced_consonant_max_ms: 0,
+        ..TimeMapParams::default()
+    };
+    let mut rng = Rng(0x6A09_E667_F3BC_C909);
+    let mut pitch_rng = Rng(0xBB67_AE85_84CA_A73B);
+    let mut hash = Fnv(0xcbf2_9ce4_8422_2325);
+    for _ in 0..400 {
+        let scene = random_scene(&mut rng);
+        let map = resolve_with(
+            vec![build_notes(&scene.notes)],
+            Some(&wavy_frames(&scene, &mut pitch_rng)),
+            scene.source_len(),
+            &params,
+        );
+        hash.write_map(&map);
+    }
+    assert_eq!(hash.0, 1_640_510_648_419_634_149);
+}
+
 /// 短い間 (1〜50) をすべて詰めて 0 フレームにし、後ろの音符と `manual` の開始位置も詰めた分だけ前へ
 /// ずらした場面と、音符ごとの、その音符より前に詰めた長さの合計。
 fn close_short_gaps(scene: &RandomScene) -> (RandomScene, Vec<u64>) {
