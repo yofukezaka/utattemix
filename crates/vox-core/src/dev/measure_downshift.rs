@@ -12,7 +12,8 @@ use std::path::Path;
 
 use vox_model::SourceRange;
 
-use super::shift_vocal::{parse_shift, prepare, read_input, render};
+use super::safe_output::read_input;
+use super::shift_vocal::{parse_shift, prepare, render};
 
 /// 使い方の文。
 const USAGE: &str = "使い方: measure_downshift <ボーカルのファイル> <移調量 (セント)>...";
