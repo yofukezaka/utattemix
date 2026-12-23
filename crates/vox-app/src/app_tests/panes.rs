@@ -940,7 +940,7 @@ fn the_track_list_and_lower_borders_do_not_start_together_at_their_corner() {
 
 impl Fixture {
     /// ウィンドウの高さだけを `delta` (px) 変えて描き直す (上段の元の高さは与えない)。
-    fn change_window_height(&mut self, delta: f32) {
+    pub(super) fn change_window_height(&mut self, delta: f32) {
         self.size.y += delta;
         let size = self.size;
         self.harness.set_size(size);

@@ -16,7 +16,7 @@ pub const DEFAULT_PX_PER_SEMITONE: f64 = 19.0;
 pub const MIN_PX_PER_SEMITONE: f64 = 8.0;
 /// 縦の拡大率の上限 (px)。
 pub const MAX_PX_PER_SEMITONE: f64 = 48.0;
-/// 音符がないときに表示の高さの中央に置く音高 (セント)。 C4 (MIDI ノート番号 60)。
+/// 音符がないときに、合わせる高さの中央に置く音高 (セント)。 C4 (MIDI ノート番号 60)。
 pub const DEFAULT_CENTER_CENTS: Cents = Cents(6000.0);
 /// 縦の拡大・縮小の 1 段 (1 ノッチ) の倍率。
 pub const ZOOM_FACTOR: f64 = 1.25;

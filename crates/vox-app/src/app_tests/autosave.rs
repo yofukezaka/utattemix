@@ -14,8 +14,8 @@ use std::os::windows::fs::OpenOptionsExt;
 
 use eframe::egui::{Key, ViewportCommand};
 use vox_core::{
-    AutosaveFs, AutosaveSession, Cents, Clock, Command, JobKind, LockHandle, RealAutosaveFs,
-    TrackId,
+    AnalysisFrames, AutosaveFs, AutosaveSession, Cents, Clock, Command, FrameClass, JobKind,
+    LockHandle, Note, NoteId, Phrase, RealAutosaveFs, TrackId, VocalAnalysis,
 };
 
 use super::audio::NO_COVER_VOCAL_NOTICE;
@@ -240,6 +240,8 @@ struct Spec {
     tracks: usize,
     /// 音量の変更 (トラックの識別子, dB)。
     volumes: Vec<(u32, f64)>,
+    /// トラック 1 の解析結果の音符 (1 個ずつのフレーズ)。 空なら解析結果を持たせない。
+    notes: Vec<Note>,
 }
 
 impl Spec {
@@ -252,6 +254,7 @@ impl Spec {
             project_path: None,
             tracks: 2,
             volumes: vec![(1, -3.0), (2, -6.0)],
+            notes: Vec::new(),
         }
     }
 
@@ -271,8 +274,14 @@ fn json_path(path: &Path) -> String {
 /// 残したセッションのフォルダを返す。
 fn make_leftover(tmp: &TempDir, root: &Path, spec: &Spec) -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    // 解析のフレームはキャッシュに置かれるので、解析結果を持たせるときは、復旧する側と同じキャッシュを使う
+    let cache_dir = if spec.notes.is_empty() {
+        tmp.path().join(format!("leftover-cache-{n}"))
+    } else {
+        tmp.cache_dir()
+    };
     let config = SessionConfig {
-        cache_dir: tmp.path().join(format!("leftover-cache-{n}")),
+        cache_dir,
         output: Arc::new(FakeOutput::new(vec![fake_device("Speakers (Test)", true)])),
         settings_dir: tmp.path().join(format!("leftover-settings-{n}")),
         auto_analyze: false,
@@ -290,6 +299,37 @@ fn make_leftover(tmp: &TempDir, root: &Path, spec: &Spec) -> PathBuf {
         let path = tmp.write(name, &l1_wav());
         session.start_load(TrackRole::CoverVocal, path);
         poll_until(&mut session, |session| !session.has_running_jobs());
+    }
+    if !spec.notes.is_empty() {
+        // 復旧の読み込みは、解析のフレームのサンプルレートが音源 (L1 の 44100 Hz) と違うと解析結果を捨てる
+        let frames = session.insert_analysis_frames(
+            AnalysisFrames::new(
+                44100,
+                220,
+                1,
+                vec![None],
+                vec![None],
+                vec![0.5],
+                vec![-30.0],
+                vec![FrameClass::Silence],
+            )
+            .expect("列の長さがそろっている"),
+        );
+        let phrases = spec
+            .notes
+            .iter()
+            .map(|note| Arc::new(Phrase::new(vec![note.clone()]).expect("音符 1 個のフレーズ")))
+            .collect();
+        let analysis = VocalAnalysis {
+            frames,
+            phrases,
+            next_note_id: NoteId(100),
+        };
+        let document = session
+            .document()
+            .with_track_analysis(TrackId(1), Some(analysis))
+            .expect("トラック 1 がある");
+        session.push_version_for_test(document);
     }
     for &(track, db) in &spec.volumes {
         session.apply(Command::SetVolume {
@@ -411,7 +451,7 @@ impl Opts {
 }
 
 /// 自動保存を組み込んで起動した画面と、偽の時刻・偽のファイル操作。
-struct AutoFixture {
+pub(super) struct AutoFixture {
     fixture: Fixture,
     clock: Arc<FakeClock>,
     /// 自動保存のフォルダ。
@@ -528,7 +568,7 @@ impl AutoFixture {
     }
 
     /// 提案のダイアログが出ているか。
-    fn proposal_shown(&self) -> bool {
+    pub(super) fn proposal_shown(&self) -> bool {
         self.fixture.has_label(QUESTION)
     }
 
@@ -587,13 +627,13 @@ impl AutoFixture {
     }
 
     /// `wait_recovered` の後に、出力ストリームの開き直しの完了まで待つ。 開き直しが起きないとき (復旧に失敗したときなど) は待ち続けずに戻る (Issue #204)。
-    fn wait_recovered_and_reopen(&mut self) {
+    pub(super) fn wait_recovered_and_reopen(&mut self) {
         self.wait_recovered();
         self.fixture.wait_reopen();
     }
 
     /// 「復旧する」を押す。
-    fn recover(&mut self) {
+    pub(super) fn recover(&mut self) {
         self.fixture.click_button("復旧する");
     }
 
@@ -1713,6 +1753,24 @@ fn a22_c_closing_the_window_leaves_the_leftover_undecided() {
 }
 
 // ---- A8、A8b、A12、A16、A17、A23、A32、A36、A37、A39、A43、A46: 復旧 ----
+
+/// 音符 `notes` (空なら解析結果なし) を持つ歌ってみたボーカル 1 本の、残ったセッションで起動する (復旧の提案が出る)。
+pub(super) fn recovery_scene(label: &str, notes: Vec<Note>) -> AutoFixture {
+    let mut fixture = AutoFixture::start(
+        label,
+        Opts::new().before(move |tmp, root| {
+            let spec = Spec {
+                tracks: 1,
+                volumes: Vec::new(),
+                notes,
+                ..song_spec(tmp, 1000)
+            };
+            make_leftover(tmp, root, &spec);
+        }),
+    );
+    fixture.harness.run();
+    fixture
+}
 
 /// A8: `song.voxproj` に結び付いた、トラック 2 つと音量の変更 2 回の残ったセッションで起動する。
 fn a8_start(label: &str, opts: Opts) -> (AutoFixture, PathBuf) {
