@@ -202,4 +202,5 @@ f174 は f173 の後に実装する。 f173 だけをマージした時点でも
 
 ## 登録 Issue
 
-未登録。 登録した後に番号を記録する。
+- f173: [#339](https://github.com/yofukezaka/utattemix/issues/339)
+- f174: [#340](https://github.com/yofukezaka/utattemix/issues/340)
