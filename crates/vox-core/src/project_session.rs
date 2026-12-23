@@ -55,7 +55,7 @@ pub(crate) struct OpenedBundle {
 // ---- 同じフォルダの排他 ----
 
 /// 排他の鍵。 絶対パスを、英字の大文字・小文字を区別せずに比べるための文字列にする。
-fn folder_key(dir: &Path) -> String {
+pub(crate) fn folder_key(dir: &Path) -> String {
     let absolute = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
     // 末尾の区切りなどの違いをなくす
     let normalized: PathBuf = absolute.components().collect();

@@ -1,13 +1,14 @@
 //! `settings.json` の読み書き。
 //!
 //! 読み込みは起動時に 1 回、UI スレッドで行ってよい。 書き込みは `SettingsWriter` のワーカースレッドで
-//! 選んだ順に行い、UI を止めない。 書くときは一時ファイル `settings.json.<プロセス ID>.tmp` に書いてから
-//! リネームして置き換える。
+//! 選んだ順に行い、UI を止めない。 書くときは一時ファイル `settings.json.<プロセス ID>.<連番>.tmp` に
+//! 書いてからリネームして置き換える (`write_file_atomically`)。
 
 use std::fmt;
 use std::io::{self, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -258,8 +259,8 @@ impl SettingsWriteError {
 
 /// `settings.json` を書く (呼んだスレッドで)。
 ///
-/// 設定フォルダ (途中のフォルダを含む) がなければ作る。 一時ファイル `settings.json.<プロセス ID>.tmp` に
-/// 書いてから `settings.json` にリネームして置き換える。 途中で失敗したら一時ファイルを消し (消せなければ
+/// 設定フォルダ (途中のフォルダを含む) がなければ作る。 一時ファイル `settings.json.<プロセス ID>.<連番>.tmp`
+/// に書いてから `settings.json` にリネームして置き換える。 途中で失敗したら一時ファイルを消し (消せなければ
 /// 残す)、`settings.json` は書く前のままにして、`SettingsWriteError` を返す。
 pub fn write_settings(
     dir: &Path,
@@ -268,21 +269,40 @@ pub fn write_settings(
 ) -> Result<(), SettingsWriteError> {
     let error = || SettingsWriteError::for_dir(dir);
     let bytes = encode_settings(values).map_err(|_| error())?;
-    fs.create_dir_all(dir).map_err(|_| error())?;
+    write_file_atomically(fs, dir, SETTINGS_FILE_NAME, &bytes).map_err(|_| error())
+}
 
-    let final_path = dir.join(SETTINGS_FILE_NAME);
-    let tmp_path = dir.join(format!("{SETTINGS_FILE_NAME}.{}.tmp", std::process::id()));
+/// 一時ファイル名に付ける連番。 プロセスの中で重ならないので、同じフォルダに同じプロセスから書く書き手が
+/// 何人いても、一時ファイルが衝突しない。
+static TMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// `dir` の `file_name` を `bytes` で置き換える (呼んだスレッドで)。
+///
+/// `dir` (途中のフォルダを含む) がなければ作る。 一時ファイル `<file_name>.<プロセス ID>.<連番>.tmp` に
+/// 書いてから `file_name` にリネームして置き換える。 途中で失敗したら一時ファイルを消し (消せなければ残す)、
+/// `file_name` は書く前のままにして、失敗の原因を返す。
+pub(crate) fn write_file_atomically(
+    fs: &dyn SettingsFs,
+    dir: &Path,
+    file_name: &str,
+    bytes: &[u8],
+) -> io::Result<()> {
+    fs.create_dir_all(dir)?;
+
+    let final_path = dir.join(file_name);
+    let sequence = TMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = dir.join(format!("{file_name}.{}.{sequence}.tmp", std::process::id()));
     let result =
-        write_tmp_file(fs, &tmp_path, &bytes).and_then(|()| fs.rename(&tmp_path, &final_path));
+        write_tmp_file(fs, &tmp_path, bytes).and_then(|()| fs.rename(&tmp_path, &final_path));
     if result.is_err() {
         // 消せなければ残したまま
         let _ = fs.remove_file(&tmp_path);
-        return Err(error());
     }
-    Ok(())
+    result
 }
 
-/// 一時ファイルを作って書き、閉じる。 同じ名前の一時ファイルが前回の異常終了で残っていれば消して作り直す。
+/// 一時ファイルを作って書き、閉じる。 同じ名前の一時ファイルが前回の異常終了で残っていれば消して作り直す
+/// (プロセス ID が再使われたとき)。
 fn write_tmp_file(fs: &dyn SettingsFs, path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = match fs.create_new(path) {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
@@ -299,18 +319,17 @@ fn write_tmp_file(fs: &dyn SettingsFs, path: &Path, bytes: &[u8]) -> io::Result<
 }
 
 /// 書き込みを待っている件数と、それが 0 になったことの通知。
-type Pending = Arc<(Mutex<usize>, Condvar)>;
+pub(crate) type Pending = Arc<(Mutex<usize>, Condvar)>;
 
 /// `wait_idle` が待つ上限。 止まったテストを失敗させるためだけの値。
-const WAIT_IDLE_LIMIT: Duration = Duration::from_secs(30);
+pub(crate) const WAIT_IDLE_LIMIT: Duration = Duration::from_secs(30);
 
 /// 書き込み 1 件の結果。 依頼の種類を付ける。
 type WriteResult = (SettingsWriteKind, Result<(), SettingsWriteError>);
 
 /// `settings.json` をワーカースレッドで、`write` を呼んだ順に書く。
 ///
-/// 1 つのプロセスが 1 つの設定フォルダに書く `SettingsWriter` は 1 つに限る前提とする (一時ファイル名が
-/// プロセス ID だけで決まるため、同じフォルダに 2 つ作ると一時ファイルが衝突する)。
+/// 一時ファイル名にプロセスの中の連番が入るので、同じフォルダに 2 つ作っても一時ファイルは衝突しない。
 pub struct SettingsWriter {
     requests: Option<Sender<(SettingsWriteKind, StoredSettings)>>,
     results_tx: Sender<WriteResult>,
@@ -410,12 +429,12 @@ impl Drop for SettingsWriter {
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// 書き込み 1 件の終わりを数える。
-fn finish_one(pending: &Pending) {
+pub(crate) fn finish_one(pending: &Pending) {
     let (count, idle) = &**pending;
     let mut guard = lock(count);
     *guard = guard.saturating_sub(1);
