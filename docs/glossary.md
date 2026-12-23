@@ -185,7 +185,7 @@
 | 間を削る関数 | `gap_shrink` | 最も静かな所を、頭と尻を残して等パワーのつなぎで重ね、短くする vox-dsp の関数。 出力の両端は元のサンプルのまま |
 | 間を延ばす関数 | `gap_extend` | 最も静かな所の頭と尻の間に、素材から切り出した塊を (SplitMix64 で決めた並びで) 並べて延ばす vox-dsp の関数。 つなぎの長さと繰り返す長さは引数で受け、既定値を持たない |
 | 時間を変える数値 | `TimeRenderParams` | 時間を変えるレンダリングの出力に効く数値 (vox-render)。 つなぎの長さ (`joint_ms`。 既定 5 ms)、間を延ばすときに繰り返す長さの下限・上限 (`repeat_min_ms`・`repeat_max_ms`。 既定 20・50 ms)。 既定値は `Default` の 1 か所に置き、関数は引数で受ける |
-| 時間を変える計画 | `plan_time_segments` | フレーズの列・時間マップ・解析のフレームの値・音源の長さ・サンプルレートから、出力時刻 (開始位置補正を足す前) の `[0, N)` を隙間も重なりもなく覆う `TimePlannedSegment` の列を、出力時刻の順に作る vox-render の関数。 入力は `TimePlanInput`。 時間の編集がないときは `plan_segments` と同じ範囲・同じ中身になる。 再生の計画 (`SegmentPlanner`) と開発用の `shift_timing` が使う |
+| 時間を変える計画 | `plan_time_segments` | フレーズの列・時間マップ・解析のフレームの値・音源の長さ・サンプルレートから、出力時刻 (開始位置補正を足す前) の `[0, N)` を隙間も重なりもなく覆う `TimePlannedSegment` の列を、出力時刻の順に作る vox-render の関数。 入力は `TimePlanInput`。 時間の編集がないときは `plan_segments` と同じ範囲・同じ中身になる。 再生の計画 (`SegmentPlanner`)、書き出し (`ExportContent::render`)、開発用の `shift_timing` が使う |
 | 時間を変える計画の要素 | `TimePlannedSegment` | 出力の位置 (`output`、`OutputSpan`)、対応する元音源時刻の範囲 (`source`)、種類 (`kind`、`TimePlannedKind`) を持つ。 種類は、ずれつきの音源の参照 (`Source`)、今の `psola-1` の経路 (`Render { phrase, target }`。 書き出す範囲は `source`、目標のカーブを求める範囲は `target`)、時間を変えるレンダリング (`TimeRender { phrases, targets }`)、間の縮める・延ばす区分 1 つ (`Gap { region, material }`) |
 | 時間を変えるレンダラー | `TimeVoiceRenderer` | 時間マップのとおりに伸縮・移動しながらフレーズの音を作る手法の境界 (vox-render のトレイト)。 `method()` と `render(&TimeRenderInput) -> TimeRenderedSegment`。 出力の長さが元の範囲と違うので、`VoiceRenderer` とは別にする |
 | 時間を変える PSOLA のレンダラー | `PsolaTimeRenderer` | `TimeVoiceRenderer` の実装 (vox-render)。 手法の名前と版は `"psola-time-1"`。 音高の変化量が 0 で伸縮もない部分は元のサンプルをずらして写し、音高を変える所と伸縮する所だけを `psola_stretch` で作り直す。 周期の端数は持ち越して、つなぎの長さの、両端で傾きが 0 になる重み (二乗余弦) のクロスフェードで時間マップの位置へ戻す。 つなぎ以下の間で戻すときの長さは、つなぎの長さと「出力での間の長さ − 直前の子音とみなす部分」の小さい方 |
@@ -284,7 +284,7 @@
 | セグメントの列の計画 (再生側) | `SegmentPlanner` | 時間マップ (`resolve_time_map`) と時間を変える計画 (`plan_time_segments`) から、トラックごとの列 (`Arc<[PlaybackSegment]>`) を作る vox-core の部品。 使用中の結果、受けたばかりの結果、`RenderCache`、失敗の集合の順に結果を引き、なければ、ひと続きごとにまとめてジョブを出す。 待ちの要素は、切り替えの単位ごとに、できた順に新しい版の要素へ替え、できるまでその単位の直前の要素を鳴らし続ける ([ADR 0037](adr/0037-render-wait-per-switch-unit.md))。 解析のフレームの値かピッチマークがないときと、レンダリングに失敗したときは、ひと続きを元の位置の音源にする。 `Playback` が持つ |
 | 再生の版番号 | `Playback::playback_version` | 再生側がドキュメントの変化 (`document_changed`) を受けるたびに 1 増える単調な番号。 コマンドの適用、トランザクションの更新と `revert_transaction_draft`、`discard_transaction`、Undo/Redo、ドキュメントの差し替えのすべてで振る。 レンダリング待ちの要素の新しさは、これで比べる (`VersionId` や履歴の位置では比べない)。 入力の版番号 (`input_version`) とは別。 `refresh` は増やさない |
 | 切り替えの単位 | `switch_units` (`plan_elements.rs`) | 鳴らしている列と、ある版の計画の両方で要素の境になり、出力時刻と元音源時刻の対応も一致する位置で区切った範囲。 ふつうは 1 つのフレーズのセグメント (のりしろを含む) が 1 つの単位で、新旧で要素の範囲や対応がずれるとき (開始位置と長さの変更を含む) は、ずれた要素を含む範囲がまとめて 1 つの単位になる。 単位ごとに、できた順に新しい版の要素へ替える |
-| 再生の計画の要素 | `PlanElement`、`PlanKind` (`plan_elements.rs`) | ある版の計画の要素。 出力時刻の範囲 (`output`) と元音源時刻の範囲 (`source`) の両方を持つ。 種類は、音源の参照 (`Source`)、元の位置の音源の置き場 (`Fallback`。 失敗か、解析のフレームの値かピッチマークがない)、レンダリング (`Render`。 キーと作り方を持つ) |
+| 再生の計画の要素 | `PlanElement`、`PlanKind` (`plan_elements.rs`) | ある版の計画の要素。 再生と書き出し (`ExportContent::render`) が使う。 出力時刻の範囲 (`output`) と元音源時刻の範囲 (`source`) の両方を持つ。 種類は、音源の参照 (`Source`)、元の位置の音源の置き場 (`Fallback`。 失敗か、解析のフレームの値かピッチマークがない)、レンダリング (`Render`。 キーと作り方を持つ) |
 | ひと続き | `runs`、`with_fallbacks` (`plan_elements.rs`) | 計画の要素を、対応のずれが 0 の境 (出力時刻 = 前の要素の元音源の終わり = 後ろの要素の元音源の始まり) で区切った 1 つ分。 時間の編集がないトラックでは要素 1 つがひと続き。 レンダリングのジョブはひと続きごとにまとめて出し、結果を出せないとき (`with_fallbacks`) はひと続きの全体を元の位置の音源の 1 要素にする |
 | 再生の要素のキーと作り方 | `ElementKey`、`ElementWork`、`Renderers` (`render_work.rs`) | フレーズ、時間を変えるフレーズ、間の 3 種を、同じジョブとキャッシュで扱うための型。 `ElementKey` は `RenderKey`・`TimeRenderKey`・`GapKey` のどれかで、`ElementWork` は要素を作るのに要る値、`Renderers` は 3 種のレンダラー |
 | 列の版つきの要素 | `ColumnElement` | `SegmentPlanner` が持つ、鳴らしている列の要素に、その要素を作った計画の版 (`version`) と、置き場の印 (`placeholder`) を加えたもの。 受け持つ元音源時刻の範囲 (`source`) も持つ。 置き換えられる条件は `version < V \|\| (version == V && (placeholder \|\| failed))` (`replaceable_by`。 `failed` は、替える先に失敗で元の位置に戻す要素があること) |
@@ -433,7 +433,7 @@
 
 | 用語 | コード上の名前 | 意味 |
 | --- | --- | --- |
-| ヌルテスト | `null test` | 補正率 0%・未編集の区間が、元のサンプルとビット単位で同一に出力されることを確かめるテスト。 ファイルの読み込みからエンジンの出力までを通す (書き出しは、整数化の前のミックスまでを `export_mix_tests.rs` の `m7_unedited_parts_are_the_source` で確かめる。 整数化とファイルまで通すテストは、まだない) |
+| ヌルテスト | `null test` | 補正率 0%・未編集の区間が、元のサンプルとビット単位で同一に出力されることを確かめるテスト。 ファイルの読み込みからエンジンの出力までを通す (書き出しは、整数化の前のミックスまでを `export_mix_tests.rs` の `m7_unedited_parts_are_the_source` で確かめる。 ミックスから整数化とファイルまでを続けて通すテストは、まだない。 整数化からファイルの往復は `tests/wav_export_roundtrip.rs` にある) |
 | 合成信号 | `synthetic signal` | テストとベンチマークのために、コードで生成する音 (正弦波、グライド、ビブラート、パルス列、乱数波形 (`noise`)、無音)。 クレートをまたいで共有する部品は vox-testkit にある |
 | 倍音の音の合成 | `voice` | サンプルごとの音高 (セント) と振幅の関数から、位相を足し合わせて倍音を持つ音を作る vox-testkit の関数。 ビブラートやグライドや立ち上がりの合成に使う |
 | 合成する音符 | `SynthNote` | `note_sequence` に並べる音符 1 つ (始まりと終わり (秒) と音高 (セント))。 vox-testkit にある |
