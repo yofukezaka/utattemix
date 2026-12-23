@@ -7,8 +7,8 @@ use super::*;
 use crate::license_window::LicenseWindow;
 
 const TITLE: &str = "ライセンス表記";
-/// 本文の幅 (px)。
-const BODY_WIDTH: f32 = 640.0;
+/// 行を折り返す幅 (px)。 本文の幅 640 px から、浮いて重なるスクロールバーの分を除いた幅。
+const WRAP_WIDTH: f32 = 628.0;
 
 /// リポジトリに置いた一覧の文書 (改行を LF にそろえたもの)。
 fn notices_document() -> String {
@@ -124,8 +124,8 @@ impl Fixture {
         self.press(TITLE);
     }
 
-    /// 折り返した行が、どれも本文の幅に収まることを確かめる。
-    fn assert_rows_fit_the_body(&self) {
+    /// 折り返した行が、どれも折り返しの幅に収まることを確かめる。
+    fn assert_rows_fit_the_wrap_width(&self) {
         let ctx = &self.harness.ctx;
         let font_id = egui::TextStyle::Body.resolve(&ctx.global_style());
         let rows = self.app().license_window().rows();
@@ -137,10 +137,10 @@ impl Fixture {
                         fonts.layout_no_wrap(row.to_string(), font_id.clone(), Color32::WHITE);
                     (galley.size().x, *row)
                 })
-                .filter(|(width, _)| *width > BODY_WIDTH)
+                .filter(|(width, _)| *width > WRAP_WIDTH)
                 .collect()
         });
-        assert_eq!(too_wide, [], "幅が {BODY_WIDTH} px を超える行");
+        assert_eq!(too_wide, [], "幅が {WRAP_WIDTH} px を超える行");
     }
 }
 
@@ -224,13 +224,13 @@ fn n7_the_rows_join_to_the_embedded_document() {
 fn n7_no_row_is_wider_than_the_body() {
     let mut fixture = Fixture::new("lw-n7-width");
     fixture.choose_license();
-    fixture.assert_rows_fit_the_body();
+    fixture.assert_rows_fit_the_wrap_width();
 
-    // 拡大率を変えると作り直し、そのときの文字の幅で収まる
+    // 拡大率を変えても収まる (行を作り直すことは、ユニットテストが確かめる)
     for pixels_per_point in [1.25, 1.5, 2.0] {
         fixture.harness.set_pixels_per_point(pixels_per_point);
         fixture.harness.run();
-        fixture.assert_rows_fit_the_body();
+        fixture.assert_rows_fit_the_wrap_width();
     }
 }
 

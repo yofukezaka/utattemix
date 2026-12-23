@@ -9,6 +9,8 @@ use eframe::egui::{self, emath::GuiRounding as _};
 const TITLE: &str = "ライセンス表記";
 /// 本文の幅 (px)。
 const BODY_WIDTH: f32 = 640.0;
+/// 行を折り返す幅 (px)。 スクロールバーは本文に浮いて重なる (太くなると 10 px) ので、その分を本文の幅から除く。
+const WRAP_WIDTH: f32 = 628.0;
 /// 本文の高さの上限 (px)。 超える分はスクロールする。
 const BODY_MAX_HEIGHT: f32 = 480.0;
 /// ウィンドウの高さ (題の行と余白を含む) の初めの値。 egui の既定 (420 px) のままだと、本文が `BODY_MAX_HEIGHT` に届かない。
@@ -130,7 +132,7 @@ struct WrappedText {
 }
 
 impl WrappedText {
-    /// `text` の行を、本文の幅で折り返したもの。 計算するのは、最初と `pixels_per_point` が変わったときだけ。
+    /// `text` の行を、折り返しの幅で折り返したもの。 計算するのは、最初と `pixels_per_point` が変わったときだけ。
     /// 改行は LF でも CRLF でもよく、行に `\r` は残らない。
     fn rows(
         &mut self,
@@ -142,7 +144,7 @@ impl WrappedText {
             self.pixels_per_point = Some(pixels_per_point);
             self.rows = text
                 .lines()
-                .flat_map(|line| wrap_line(line, BODY_WIDTH, &mut width))
+                .flat_map(|line| wrap_line(line, WRAP_WIDTH, &mut width))
                 .collect();
         }
         &self.rows
@@ -194,10 +196,20 @@ mod tests {
     fn crlf_and_lf_give_the_same_rows() {
         for text in ["abcdef\n\ngh\n", "abcdef\r\n\r\ngh\r\n"] {
             let mut wrapped = WrappedText::default();
-            // 幅 640 の中に 1 文字 128 で 5 文字入る
-            let rows = wrapped.rows(text, 1.0, |_| 128.0);
+            // 折り返しの幅 628 の中に、1 文字 125 で 5 文字入る
+            let rows = wrapped.rows(text, 1.0, |_| 125.0);
             assert_eq!(rows, ["abcde", "f", "", "gh"], "入力: {text:?}");
         }
+    }
+
+    #[test]
+    fn the_document_is_wrapped_at_628_px() {
+        // 4 文字でちょうど 628 は入る
+        let mut wrapped = WrappedText::default();
+        assert_eq!(wrapped.rows("abcde", 1.0, |_| 157.0), ["abcd", "e"]);
+        // 6 文字で 630 は、本文の幅 640 には収まるが、折り返しの幅には入らない
+        let mut wrapped = WrappedText::default();
+        assert_eq!(wrapped.rows("abcdef", 1.0, |_| 105.0), ["abcde", "f"]);
     }
 
     #[test]
