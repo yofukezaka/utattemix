@@ -1,7 +1,11 @@
 対象: accesskit 0.25.2
 ライセンス: BSD-3-Clause
 確かめた場所: https://github.com/AccessKit/accesskit/blob/f3026222559c7f5f46d8f25cb7404de68eb149f0/LICENSE.chromium
+確かめた場所: https://github.com/AccessKit/accesskit/blob/f3026222559c7f5f46d8f25cb7404de68eb149f0/accesskit/src/lib.rs
 ---
+Derived from Chromium's accessibility abstraction.
+Copyright 2018 The Chromium Authors. All rights reserved.
+
 // Copyright 2015 The Chromium Authors. All rights reserved.
 //
 // Redistribution and use in source and binary forms, with or without

@@ -12,6 +12,7 @@
 - 理由: `LICENSE-MIT` は著作権の行を持たないので、2 では accesskit 自身の著作権の表示が一覧のどこにも出ない。 仕様は著作権の表示を落とさないと定める。 表示は `accesskit/src/lib.rs` と `accesskit/src/geometry.rs` の冒頭 (kurbo に由来する部分の表示を含む) にあり、README は `AUTHORS` を著作権者の一覧と書いている
 - はじめは 2 を選んだ。 実装計画の「`LICENSE-MIT` が `AUTHORS` を指すなら `AUTHORS` も」に当たらないためだったが、レビューの指摘で改めた
 - 由来が分かるように、行の前にファイル名を書いた。 上流の行は書き換えていない
+- 同じ理由で、`accesskit/src/lib.rs` の Chromium に由来する部分の表示 (2018 年。 `LICENSE.chromium` の年は 2015 年) を、BSD の文の前に入れた。 こちらは行の先頭の `// ` を除いた
 - 誤っていた場合: 要らない行が増えるだけ
 
 ## 判断 2: compiler-builtins と libm の文の切り出し

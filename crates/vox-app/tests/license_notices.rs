@@ -212,6 +212,7 @@ fn notices_name_the_chosen_blake3_license_and_chromium_authors() {
 
     assert!(texts.contains("\nblake3 は、選べるライセンスのうち Apache-2.0 を選んだ。\n"));
     assert!(texts.contains("The Chromium Authors"));
+    assert!(texts.contains("Copyright 2018 The Chromium Authors. All rights reserved."));
 }
 
 #[test]

@@ -231,6 +231,9 @@ Rust の標準ライブラリ 1.100.1 | MIT OR Apache-2.0
 --------------------------------------------------------------------------------
 対象: accesskit 0.25.2
 
+Derived from Chromium's accessibility abstraction.
+Copyright 2018 The Chromium Authors. All rights reserved.
+
 // Copyright 2015 The Chromium Authors. All rights reserved.
 //
 // Redistribution and use in source and binary forms, with or without
