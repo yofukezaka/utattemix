@@ -24,7 +24,7 @@ use crate::snapshot::{
 };
 
 /// 1 つのエンジンが持つリサンプラーの置き場 (リサンプルするトラックの流れ) の数の上限。 超える分は鳴らさない。
-const MAX_RESAMPLER_TRACKS: usize = 256;
+pub const MAX_RESAMPLER_TRACKS: usize = 256;
 
 /// まだスナップショットに使われていないリサンプラーを置いておく数の上限。 満杯のときは、エンジンは
 /// 新しい `ResamplerDelivery` を受け取らず、UI からのキューに残す (`ResamplerBank::can_receive`)。
@@ -324,7 +324,7 @@ fn next_serial() -> u64 {
 }
 
 /// トラックがリサンプラーを必要とするか。 サンプルレートが出力と違い、チャンネル数が 1 か 2 のとき。
-fn needs_resampler(track: &TrackPlayback, output_rate: u32) -> bool {
+pub(crate) fn needs_resampler(track: &TrackPlayback, output_rate: u32) -> bool {
     let rate = track.sample_rate();
     rate != 0 && rate != output_rate && (1..=2).contains(&track.channels())
 }
