@@ -2,11 +2,13 @@
 //!
 //! - 編集値を持つフレーズのないトラック (解析結果のないトラック、歌ってみたボーカル以外のトラックを含む) は、音源の全体を
 //!   参照する 1 つの要素の列にする。
-//! - 解析結果を持つ歌ってみたボーカルは `plan_segments` で計画し、レンダリングするフレーズの結果を、使用中の結果・
-//!   LRU のキャッシュの順に引く。 なければ、ワーカープールにレンダリングのジョブを出す。
-//! - レンダリング待ちのフレーズは、変わったフレーズ (切り替えの単位) ごとに、できた順に鳴らす列へ替える。 待ちの間は、その
-//!   単位の直前の要素を鳴らし続ける。 直前の列がなければ、待ちを音源を参照する要素にした列を使う。 列の要素は、
-//!   どの版 (再生の版番号) の計画の要素かを持ち、新しい版の要素を、古い番号の版のジョブの結果で置き換えない。
+//! - 解析結果を持つ歌ってみたボーカルは、時間マップ (`resolve_time_map`) と時間を変える計画 (`plan_time_segments`) で
+//!   計画し、レンダリングする要素 (フレーズ、時間を変えるフレーズ、間) の結果を、使用中の結果・LRU のキャッシュの順に
+//!   引く。 なければ、ワーカープールにレンダリングのジョブを、ひと続きごとにまとめて出す。
+//! - 解析のフレームの値かピッチマークがないときと、レンダリングに失敗したときは、そのひと続きを元の位置の音源にする。
+//! - レンダリング待ちの要素は、切り替えの単位ごとに、できた順に鳴らす列へ替える。 待ちの間は、その単位の直前の要素を
+//!   鳴らし続ける。 直前の列がなければ、待ちを音源を参照する要素にした列を使う。 列の要素は、どの版 (再生の版番号) の
+//!   計画の要素かを持ち、新しい版の要素を、古い番号の版のジョブの結果で置き換えない。
 //!
 //! UI スレッドが行うのは、計画とキャッシュの参照とジョブの発行だけで、レンダリングはしない。
 
@@ -15,18 +17,21 @@ use std::sync::Arc;
 
 use vox_engine::{PlaybackSegment, SegmentContent, SegmentSamples, TrackPlayback};
 use vox_model::{
-    FrameCount, OutputSpan, Phrase, PitchMarksHash, SourceFrame, SourceHash, SourceRange, Track,
-    TrackFrame, TrackId, TrackRole, VocalAnalysis,
+    AnalysisFrames, AnalysisHash, FrameCount, NoteId, OutputSpan, Phrase, PitchMarks,
+    PitchMarksHash, SourceFrame, SourceHash, SourceRange, TimeMap, TimeMapInput, TimeMapParams,
+    TimingLayers, Track, TrackFrame, TrackId, TrackRole, VocalAnalysis, resolve_time_map,
 };
+#[cfg(any(test, feature = "test-hooks"))]
+use vox_render::VoiceRenderer;
 use vox_render::{
-    PlannedSegment, PsolaRenderer, RenderCache, RenderKey, RenderedSegment, SourceSamples,
-    VoiceRenderer, plan_segments,
+    GAP_METHOD, GapKey, PsolaRenderer, RenderCache, RenderKey, RenderedSegment, SourceSamples,
+    TimePlanInput, TimePlannedKind, TimeRenderKey, TimeRenderParams, plan_time_segments,
 };
 
 use crate::analysis_store::AnalysisStore;
 use crate::pitch_mark_store::PitchMarkStore;
 use crate::plan_elements::{
-    Boundary, KeyInputs, PlanElement, PlanKind, span_of, switch_units, with_fallbacks,
+    Boundary, KeyInputs, PlanElement, PlanKind, runs, span_of, switch_units, with_fallbacks,
 };
 use crate::registry::SourceRegistry;
 use crate::render_jobs::{RenderJobs, RenderRequest};
@@ -97,6 +102,16 @@ struct TrackColumn {
     /// この列を作った計画の要素 (最新の版)。 次の計画が、変わっていないフレーズのレンダリングのキーを使い回すために引く。
     /// 要素が `Arc<Phrase>` を持つので、前の計画のフレーズと同じ `Arc` なら、そのフレーズの値は変わっていない。
     plan: Vec<PlanElement>,
+    /// この列を作った計画の時間マップ。 次の計画が使い回すために引く。
+    time_map: Option<TimeMapMemo>,
+}
+
+/// 時間マップと、それを決めた入力。 入力が同じなら、同じ `Arc` を使い回す。
+struct TimeMapMemo {
+    analysis: AnalysisHash,
+    has_frames: bool,
+    notes: Vec<(NoteId, SourceRange, TimingLayers)>,
+    map: Arc<TimeMap>,
 }
 
 /// 列の計画と、レンダリング結果の置き場。
@@ -106,7 +121,6 @@ pub(crate) struct SegmentPlanner {
     /// レンダリング結果の LRU。
     render_cache: RenderCache<ElementKey>,
     jobs: RenderJobs,
-    renderer: Arc<dyn VoiceRenderer>,
     /// 今のドキュメントの版で失敗したジョブのキー。 版が変わったら空にする。
     failed: HashSet<ElementKey>,
     /// 使用中の結果。 今の列の `Rendered` の要素と、計画に使った結果。 キャッシュから外れた結果も、使っている間は
@@ -131,12 +145,10 @@ pub(crate) struct SegmentPlanner {
 
 impl SegmentPlanner {
     pub(crate) fn new(pool: Arc<WorkerPool>) -> SegmentPlanner {
-        let renderer: Arc<dyn VoiceRenderer> = Arc::new(PsolaRenderer);
         SegmentPlanner {
             source_segments: SourceSegments::new(),
             render_cache: RenderCache::new(),
-            jobs: RenderJobs::new(pool, Arc::clone(&renderer)),
-            renderer,
+            jobs: RenderJobs::new(pool, Arc::new(PsolaRenderer)),
             failed: HashSet::new(),
             in_use: HashMap::new(),
             received: HashMap::new(),
@@ -234,17 +246,21 @@ impl SegmentPlanner {
         let frames = inputs.analysis.get(&analysis.frames);
         let marks = inputs.pitch_marks.get(&track.source, &analysis.frames);
         let latest = self.latest_version;
-        let previous = self
-            .columns
-            .get(&track.id)
-            .map_or(&[][..], |column| column.plan.as_slice());
+        let previous = self.columns.get(&track.id);
+        let memo = time_map_memo(
+            previous.and_then(|column| column.time_map.as_ref()),
+            analysis,
+            frames.as_deref(),
+            &handle,
+        );
         let plan = self.plan_elements(
             track.source,
             analysis,
             &handle,
-            frames.is_some() && marks.is_some(),
+            frames.as_deref(),
             marks.as_ref().map(|(_, hash)| *hash),
-            previous,
+            &memo.map,
+            previous.map_or(&[][..], |column| column.plan.as_slice()),
         );
 
         let mut elements = self.playing_elements(track.id, prior, &handle);
@@ -269,23 +285,7 @@ impl SegmentPlanner {
         }
 
         if let (Some(frames), Some((marks, _))) = (&frames, &marks) {
-            for element in &plan {
-                if let PlanKind::Render { key, work, .. } = &element.kind
-                    && matches!(self.lookup(key, &handle), Lookup::Pending)
-                    && !self.jobs.overlaps_in_flight(track.source, &element.source)
-                {
-                    self.jobs.submit(RenderRequest {
-                        key: ElementKey::clone(key),
-                        version: latest,
-                        source: Arc::clone(&handle.data),
-                        work: work.clone(),
-                        range: element.source,
-                        output: element.output,
-                        frames: Arc::clone(frames),
-                        pitch_marks: Arc::clone(marks),
-                    });
-                }
-            }
+            self.submit_jobs(track.source, &plan, latest, &handle, frames, marks);
         }
         let planned_now = plan.clone();
         if plan
@@ -308,104 +308,228 @@ impl SegmentPlanner {
                 published: Arc::clone(&published),
                 elements,
                 plan: planned_now,
+                time_map: Some(memo),
             },
         );
         Some(published)
     }
 
-    /// 最新の版の計画の要素。 レンダリングするフレーズは、解析のフレームの値とピッチマークがそろっているとき
-    /// (`renderable`。 そろっていれば `marks_hash` がある) だけ、結果を引くキーを持つ。
+    /// 版 `version` の計画 `plan` の待ちのジョブを、ひと続きごとにまとめて出す。 元音源の範囲が動いているジョブと重なる
+    /// ひと続きは、1 つも出さない (要素ごとに出すと、版が続けて変わる間に要素ごとに違う版のジョブになり、どの版も
+    /// そろわないことがある)。 失敗したキーを含むひと続きは元の位置の音源を鳴らすので、残りのジョブを出さない。
+    fn submit_jobs(
+        &mut self,
+        source: SourceHash,
+        plan: &[PlanElement],
+        version: u64,
+        handle: &SourceHandle,
+        frames: &Arc<AnalysisFrames>,
+        marks: &Arc<PitchMarks>,
+    ) {
+        for run in runs(plan) {
+            let elements = &plan[run];
+            let failed = elements.iter().any(|element| {
+                matches!(&element.kind, PlanKind::Render { key, .. } if self.failed.contains(key.as_ref()))
+            });
+            if failed {
+                continue;
+            }
+            // すべての要素の結果を引く (引いた結果は、ひと続きがそろうまで使用中として持つ)
+            let mut pending = Vec::new();
+            for element in elements {
+                if let PlanKind::Render { key, work, .. } = &element.kind
+                    && matches!(self.lookup(key, handle), Lookup::Pending)
+                {
+                    pending.push((element, key, work));
+                }
+            }
+            let (Some(first), Some(last)) = (elements.first(), elements.last()) else {
+                continue;
+            };
+            let range = SourceRange {
+                start: first.source.start,
+                end: last.source.end,
+            };
+            if self.jobs.overlaps_in_flight(source, &range) {
+                continue;
+            }
+            for (element, key, work) in pending {
+                self.jobs.submit(RenderRequest {
+                    key: ElementKey::clone(key),
+                    version,
+                    source: Arc::clone(&handle.data),
+                    work: work.clone(),
+                    range: element.source,
+                    output: element.output,
+                    frames: Arc::clone(frames),
+                    pitch_marks: Arc::clone(marks),
+                });
+            }
+        }
+    }
+
+    /// 最新の版の計画の要素。 解析のフレームの値 `frames` とピッチマーク (`marks_hash`) がそろっているときは、
+    /// レンダリングする要素が結果を引くキーを持つ。 そろわないときは、音源をそのまま参照するだけのひと続きのほかを、
+    /// 元の位置の音源にする。 解析のフレームの値がなく、時間の編集がある (`src` と違う `timing.manual` を持つ) ときは、
+    /// ひと続きの境が分からないので、全体を元の位置の音源にする。
     ///
-    /// `previous` はこのトラックの前の計画。 同じ `Arc` のフレーズが、同じ範囲と同じ入力で前の計画にあれば、その
-    /// キーを使い回す (キーは作り直さない)。
+    /// `previous` はこのトラックの前の計画。 同じ入力の要素が前の計画にあれば、そのキーを使い回す (`reusable_key`)。
+    #[allow(clippy::too_many_arguments)]
     fn plan_elements(
         &self,
         source: SourceHash,
         analysis: &VocalAnalysis,
         handle: &SourceHandle,
-        renderable: bool,
+        frames: Option<&AnalysisFrames>,
         marks_hash: Option<PitchMarksHash>,
+        time_map: &Arc<TimeMap>,
         previous: &[PlanElement],
     ) -> Vec<PlanElement> {
-        plan_segments(&analysis.phrases, handle.frames, handle.sample_rate)
-            .into_iter()
-            .map(|planned| match planned {
-                PlannedSegment::Source(range) => PlanElement {
-                    output: span_of(range),
-                    source: range,
-                    kind: PlanKind::Source,
-                },
-                PlannedSegment::Render { phrase, range } => match marks_hash.filter(|_| renderable)
-                {
-                    Some(marks_hash) => {
-                        let inputs = KeyInputs {
-                            source,
-                            analysis: analysis.frames,
-                            pitch_marks: marks_hash,
-                            sample_rate: handle.sample_rate,
-                            method: self.renderer.method(),
-                        };
-                        let key = self
-                            .reusable_key(previous, &phrase, range, inputs)
-                            .unwrap_or_else(|| {
-                                Arc::new(ElementKey::Phrase(new_render_key(
-                                    inputs.source,
-                                    inputs.analysis,
-                                    inputs.pitch_marks,
-                                    &phrase,
-                                    range,
-                                    inputs.sample_rate,
-                                    inputs.method,
-                                )))
-                            });
-                        PlanElement {
-                            output: span_of(range),
-                            source: range,
-                            kind: PlanKind::Render {
-                                key,
-                                work: ElementWork::Phrase {
-                                    phrase,
-                                    target: range,
-                                },
-                                inputs,
-                            },
-                        }
-                    }
-                    None => PlanElement {
-                        output: span_of(range),
-                        source: range,
-                        kind: PlanKind::Fallback { failed: false },
-                    },
-                },
-            })
-            .collect()
+        if frames.is_none() && has_timing_edit(&analysis.phrases) {
+            let whole = source_range_from(SourceFrame(0), handle.frames);
+            return vec![PlanElement {
+                output: span_of(whole),
+                source: whole,
+                kind: PlanKind::Fallback { failed: false },
+            }];
+        }
+        let marks_hash = marks_hash.filter(|_| frames.is_some());
+        let plan: Vec<PlanElement> = plan_time_segments(&TimePlanInput {
+            phrases: &analysis.phrases,
+            time_map,
+            frames,
+            source_frames: handle.frames,
+            sample_rate: handle.sample_rate,
+            params: &TimeRenderParams::default(),
+        })
+        .into_iter()
+        .map(|planned| {
+            let (output, range) = (planned.output, planned.source);
+            let kind = match (work_of(planned.kind, time_map), marks_hash) {
+                (None, _) => PlanKind::Source,
+                (Some(_), None) => PlanKind::Fallback { failed: false },
+                (Some(work), Some(pitch_marks)) => {
+                    let inputs = KeyInputs {
+                        source,
+                        analysis: analysis.frames,
+                        pitch_marks,
+                        sample_rate: handle.sample_rate,
+                        method: self.method_of(&work),
+                    };
+                    let key = self
+                        .reusable_key(previous, range, output.len, inputs, &work)
+                        .unwrap_or_else(|| {
+                            Arc::new(new_element_key(inputs, &work, range, output, handle.frames))
+                        });
+                    PlanKind::Render { key, work, inputs }
+                }
+            };
+            PlanElement {
+                output,
+                source: range,
+                kind,
+            }
+        })
+        .collect();
+        if marks_hash.is_some() {
+            return plan;
+        }
+        with_fallbacks(&plan, |element| {
+            let plain = matches!(element.kind, PlanKind::Source)
+                && element.output == span_of(element.source);
+            (!plain).then_some(false)
+        })
     }
 
-    /// 前の計画 `previous` に、`phrase` と同じ `Arc` のフレーズが、同じ範囲・同じ入力のキーでいれば、そのキー。
+    /// `work` を作るレンダラーの手法の名前。
+    fn method_of(&self, work: &ElementWork) -> &'static str {
+        match work {
+            ElementWork::Phrase { .. } => self.jobs.renderers().voice.method(),
+            ElementWork::Time { .. } => self.jobs.renderers().time.method(),
+            ElementWork::Gap { .. } => GAP_METHOD,
+        }
+    }
+
+    /// 前の計画 `previous` に、元音源の範囲 `range`・入力 `inputs`・`work` が同じ要素があれば、そのキー。 フレーズは同じ
+    /// `Arc` と同じ目標の範囲、時間を変えるフレーズは同じ `Arc` のフレーズと時間マップ、同じ目標の範囲と出力の長さ
+    /// (`output_len`)。 間のキーは安く作れるので、毎回作る。
     fn reusable_key(
         &self,
         previous: &[PlanElement],
-        phrase: &Arc<Phrase>,
         range: SourceRange,
+        output_len: FrameCount,
         inputs: KeyInputs,
+        work: &ElementWork,
     ) -> Option<Arc<ElementKey>> {
         #[cfg(test)]
         if !self.reuse_keys {
             return None;
         }
-        previous.iter().find_map(|element| match &element.kind {
-            PlanKind::Render {
+        previous.iter().find_map(|element| {
+            let PlanKind::Render {
                 key,
-                work: ElementWork::Phrase { phrase: before, .. },
+                work: before,
                 inputs: before_inputs,
-            } if element.source == range
-                && *before_inputs == inputs
-                && Arc::ptr_eq(before, phrase) =>
-            {
-                Some(Arc::clone(key))
-            }
-            _ => None,
+            } = &element.kind
+            else {
+                return None;
+            };
+            let same_work = match (before, work) {
+                (
+                    ElementWork::Phrase {
+                        phrase: before,
+                        target: before_target,
+                    },
+                    ElementWork::Phrase { phrase, target },
+                ) => Arc::ptr_eq(before, phrase) && before_target == target,
+                (
+                    ElementWork::Time {
+                        phrases: before,
+                        targets: before_targets,
+                        time_map: before_map,
+                    },
+                    ElementWork::Time {
+                        phrases,
+                        targets,
+                        time_map,
+                    },
+                ) => {
+                    before.len() == phrases.len()
+                        && before
+                            .iter()
+                            .zip(phrases)
+                            .all(|(before, phrase)| Arc::ptr_eq(before, phrase))
+                        && before_targets == targets
+                        && element.output.len == output_len
+                        && Arc::ptr_eq(before_map, time_map)
+                }
+                _ => false,
+            };
+            (element.source == range && *before_inputs == inputs && same_work)
+                .then(|| Arc::clone(key))
         })
+    }
+
+    /// トラック `track` の、前の計画のすべてのレンダリングの要素のキー (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn planned_element_keys(&self, track: TrackId) -> Vec<ElementKey> {
+        self.columns.get(&track).map_or_else(Vec::new, |column| {
+            column
+                .plan
+                .iter()
+                .filter_map(|element| match &element.kind {
+                    PlanKind::Render { key, .. } => Some(ElementKey::clone(key)),
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+    /// トラック `track` の、前の計画の時間マップ (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn planned_time_map(&self, track: TrackId) -> Option<Arc<TimeMap>> {
+        let memo = self.columns.get(&track)?.time_map.as_ref()?;
+        Some(Arc::clone(&memo.map))
     }
 
     /// 前の計画のレンダリングのキーを使い回すかを切り替える (テスト用)。
@@ -712,7 +836,6 @@ impl SegmentPlanner {
     /// 3 種のレンダラーを差し替える (テスト用)。
     #[cfg(any(test, feature = "test-hooks"))]
     pub(crate) fn set_renderers(&mut self, renderers: Renderers) {
-        self.renderer = Arc::clone(&renderers.voice);
         self.jobs.set_renderers(renderers);
     }
 
@@ -731,31 +854,132 @@ impl SegmentPlanner {
 
 #[cfg(test)]
 thread_local! {
-    /// `RenderKey::new` を呼んだ数 (テストのときだけ。 計画は呼び出したスレッドで動く)。
+    /// フレーズを持つキー (`RenderKey`・`TimeRenderKey`) を作った数 (テストのときだけ。 計画は呼び出したスレッドで動く)。
     pub(crate) static RENDER_KEY_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// 再生の計画のレンダリングのキーを作る。 作った数をテストのときだけ数える。
-fn new_render_key(
-    source: SourceHash,
-    analysis: vox_model::AnalysisHash,
-    pitch_marks: PitchMarksHash,
-    phrase: &Phrase,
+/// 再生の計画の要素 (元音源の範囲 `range`、出力の位置 `output`) のキーを作る。 フレーズを持つキーを作った数を、テストの
+/// ときだけ数える。
+fn new_element_key(
+    inputs: KeyInputs,
+    work: &ElementWork,
     range: SourceRange,
-    sample_rate: u32,
-    method: &'static str,
-) -> RenderKey {
+    output: OutputSpan,
+    source_frames: FrameCount,
+) -> ElementKey {
     #[cfg(test)]
-    RENDER_KEY_BUILDS.with(|builds| builds.set(builds.get() + 1));
-    RenderKey::new(
-        source,
-        analysis,
-        pitch_marks,
-        phrase,
-        range,
-        sample_rate,
-        method,
-    )
+    if !matches!(work, ElementWork::Gap { .. }) {
+        RENDER_KEY_BUILDS.with(|builds| builds.set(builds.get() + 1));
+    }
+    match work {
+        ElementWork::Phrase { phrase, target } => ElementKey::Phrase(RenderKey::with_target(
+            inputs.source,
+            inputs.analysis,
+            inputs.pitch_marks,
+            phrase,
+            range,
+            *target,
+            inputs.sample_rate,
+            inputs.method,
+        )),
+        ElementWork::Time {
+            phrases,
+            targets,
+            time_map,
+        } => ElementKey::Time(TimeRenderKey::new(
+            inputs.source,
+            inputs.analysis,
+            inputs.pitch_marks,
+            phrases,
+            targets,
+            range,
+            output,
+            time_map,
+            &TimeRenderParams::default(),
+            inputs.sample_rate,
+            inputs.method,
+        )),
+        ElementWork::Gap { material } => ElementKey::Gap(GapKey::new(
+            inputs.source,
+            source_frames,
+            range,
+            *material,
+            output.len.0,
+            &TimeRenderParams::default(),
+            inputs.sample_rate,
+            inputs.method,
+        )),
+    }
+}
+
+/// 計画の要素の種類から、レンダリングに要る値。 音源をそのまま参照する要素は `None`。
+fn work_of(kind: TimePlannedKind, time_map: &Arc<TimeMap>) -> Option<ElementWork> {
+    match kind {
+        TimePlannedKind::Source => None,
+        TimePlannedKind::Render { phrase, target } => Some(ElementWork::Phrase { phrase, target }),
+        TimePlannedKind::TimeRender { phrases, targets } => Some(ElementWork::Time {
+            phrases,
+            targets,
+            time_map: Arc::clone(time_map),
+        }),
+        // 間の元音源の範囲は、要素の元音源の範囲と同じなので持たない
+        TimePlannedKind::Gap {
+            region: _,
+            material,
+        } => Some(ElementWork::Gap { material }),
+    }
+}
+
+/// `src` と違う `timing.manual` を持つ音符があるか。
+fn has_timing_edit(phrases: &[Arc<Phrase>]) -> bool {
+    phrases
+        .iter()
+        .flat_map(|phrase| phrase.notes())
+        .any(|note| {
+            note.timing.manual.is_some_and(|manual| {
+                u64::try_from(manual.start.0) != Ok(note.src.start.0)
+                    || manual.len != note.src.len()
+            })
+        })
+}
+
+/// `analysis` の時間マップ。 `previous` と入力が同じなら、その時間マップの `Arc` を使い回す (音高のドラッグで、
+/// 時間マップを求め直さないように)。
+fn time_map_memo(
+    previous: Option<&TimeMapMemo>,
+    analysis: &VocalAnalysis,
+    frames: Option<&AnalysisFrames>,
+    handle: &SourceHandle,
+) -> TimeMapMemo {
+    let notes: Vec<(NoteId, SourceRange, TimingLayers)> = analysis
+        .phrases
+        .iter()
+        .flat_map(|phrase| phrase.notes())
+        .map(|note| (note.id, note.src, note.timing))
+        .collect();
+    let has_frames = frames.is_some();
+    let map = match previous {
+        Some(memo)
+            if memo.analysis == analysis.frames
+                && memo.has_frames == has_frames
+                && memo.notes == notes =>
+        {
+            Arc::clone(&memo.map)
+        }
+        _ => Arc::new(resolve_time_map(&TimeMapInput {
+            phrases: &analysis.phrases,
+            frames,
+            source_len: handle.frames,
+            sample_rate: handle.sample_rate,
+            params: &TimeMapParams::default(),
+        })),
+    };
+    TimeMapMemo {
+        analysis: analysis.frames,
+        has_frames,
+        notes,
+        map,
+    }
 }
 
 /// 要素 `segment` の出力時刻の範囲を、同じ値の `SourceRange` で返す (テスト用。 ずれのない列では、元音源時刻の範囲と同じ)。
@@ -922,6 +1146,7 @@ fn reuse_or_new(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vox_model::{Cents, FrameClass, Layered, Note};
     use vox_render::{GapKey, TimeRenderParams};
 
     fn span(start: u64, end: u64) -> SourceRange {
@@ -1218,7 +1443,7 @@ mod tests {
             .collect()
     }
 
-    /// 版 `version` の、音源の全体を参照する置き場でない要素。
+    /// 版 `version` の、音源の全体を参照する要素。 `placeholder` が真なら置き場。
     fn whole_column(version: u64, placeholder: bool) -> ColumnElement {
         let samples: Arc<dyn SegmentSamples> = Arc::new(EmptySamples);
         ColumnElement {
@@ -1329,14 +1554,13 @@ mod tests {
         };
         planner.failed.insert(ElementKey::clone(key));
         let mut elements = vec![
-            whole_column(2, false),
+            ColumnElement {
+                version: 2,
+                ..element_of(source_part(&handle.view, 0, 10, 0))
+            },
             rendered((10, 25), (10, 20), 2),
             rendered((25, 40), (20, 40), 1),
         ];
-        elements[0] = ColumnElement {
-            version: 2,
-            ..element_of(source_part(&handle.view, 0, 10, 0))
-        };
 
         planner.switch_ready_units(&mut elements, &plan, 2, &handle);
 
@@ -1378,6 +1602,338 @@ mod tests {
             described(&elements),
             vec![(10, 10, Some(span(15, 25)), false, 1, false)]
         );
+    }
+
+    // ---- 時間マップで作る計画の規則 ----
+
+    /// 48000 フレームの音源を扱う計画と、その音源 (中身は読まない)。
+    fn planner_and_long_handle() -> (SegmentPlanner, SourceHandle) {
+        let (planner, mut handle) = planner_and_handle();
+        handle.frames = FrameCount(48_000);
+        (planner, handle)
+    }
+
+    /// `[start, end)` の音符 1 つ (識別子 `id`) のフレーズ。 `shift` だけ後ろへ動かす値を `timing.manual` に持つ。
+    fn timed_phrase(id: u64, start: u64, end: u64, shift: i64) -> Arc<Phrase> {
+        let layered = |base| Layered {
+            base,
+            auto: None,
+            manual: None,
+        };
+        let base = span_of(span(start, end));
+        let note = Note {
+            id: NoteId(id),
+            src: span(start, end),
+            center: Layered {
+                base: Cents(5700.0),
+                auto: None,
+                manual: None,
+            },
+            modulation_scale: layered(1.0),
+            drift_scale: layered(1.0),
+            gain_db: layered(0.0),
+            confidence: 1.0,
+            tags: BTreeSet::new(),
+            timing: TimingLayers {
+                base,
+                manual: Some(OutputSpan {
+                    start: TrackFrame(base.start.0 + shift),
+                    len: base.len,
+                }),
+            },
+            muted: false,
+            curve_override: None,
+            boundaries_edited: false,
+            pitch_correction_held: false,
+        };
+        Arc::new(Phrase::new(vec![note]).expect("1 音符"))
+    }
+
+    /// `voiced` の各範囲が有声の、48000 フレーム分の解析のフレームの値。
+    fn voiced_frames(voiced: &[(u64, u64)]) -> AnalysisFrames {
+        let class: Vec<FrameClass> = (0..200u64)
+            .map(|frame| {
+                if voiced
+                    .iter()
+                    .any(|&(start, end)| (start..end).contains(&(frame * 240)))
+                {
+                    FrameClass::Voiced
+                } else {
+                    FrameClass::Unvoiced
+                }
+            })
+            .collect();
+        let voiced = |value: f64| -> Vec<Option<Cents>> {
+            class
+                .iter()
+                .map(|class| (*class == FrameClass::Voiced).then_some(Cents(value)))
+                .collect()
+        };
+        let (f0, drift) = (voiced(5700.0), voiced(0.0));
+        let len = class.len();
+        AnalysisFrames::new(
+            48_000,
+            240,
+            1,
+            f0,
+            drift,
+            vec![0.5; len],
+            vec![-20.0; len],
+            class,
+        )
+        .expect("解析のフレームの値")
+    }
+
+    fn analysis_of(phrases: Vec<Arc<Phrase>>) -> VocalAnalysis {
+        VocalAnalysis {
+            frames: AnalysisHash([2; 32]),
+            phrases,
+            next_note_id: NoteId(100),
+        }
+    }
+
+    /// `analysis` の計画の要素。
+    fn elements_of(
+        analysis: &VocalAnalysis,
+        frames: Option<&AnalysisFrames>,
+        marks: Option<PitchMarksHash>,
+    ) -> Vec<PlanElement> {
+        let (planner, handle) = planner_and_long_handle();
+        let time_map = Arc::new(resolve_time_map(&TimeMapInput {
+            phrases: &analysis.phrases,
+            frames,
+            source_len: handle.frames,
+            sample_rate: handle.sample_rate,
+            params: &TimeMapParams::default(),
+        }));
+        planner.plan_elements(
+            SourceHash([1; 32]),
+            analysis,
+            &handle,
+            frames,
+            marks,
+            &time_map,
+            &[],
+        )
+    }
+
+    fn kind_names(plan: &[PlanElement]) -> Vec<&'static str> {
+        plan.iter()
+            .map(|element| match element.kind {
+                PlanKind::Source => "source",
+                PlanKind::Fallback { failed: false } => "unavailable",
+                PlanKind::Fallback { failed: true } => "failed",
+                PlanKind::Render { .. } => "render",
+            })
+            .collect()
+    }
+
+    #[test]
+    fn missing_frames_with_a_timing_edit_make_one_fallback_over_the_track() {
+        let marks = Some(PitchMarksHash([3; 32]));
+        for marks in [marks, None] {
+            let moved = analysis_of(vec![timed_phrase(1, 19_200, 28_800, 960)]);
+            let plan = elements_of(&moved, None, marks);
+
+            assert_eq!(kind_names(&plan), vec!["unavailable"]);
+            assert_eq!(plan[0].source, span(0, 48_000));
+            assert_eq!(plan[0].output, span_of(span(0, 48_000)));
+        }
+        // `manual` が `src` と同じなら、時間の編集はない
+        let unmoved = analysis_of(vec![timed_phrase(1, 19_200, 28_800, 0)]);
+        let plan = elements_of(&unmoved, None, marks);
+        assert_eq!(kind_names(&plan), vec!["source"]);
+    }
+
+    #[test]
+    fn without_pitch_marks_every_run_that_is_not_a_plain_source_falls_back() {
+        // 動かすのは真ん中のフレーズだけで、前後のフレーズはそのまま
+        let analysis = analysis_of(vec![
+            timed_phrase(1, 4_800, 9_600, 0),
+            timed_phrase(2, 19_200, 28_800, 960),
+            timed_phrase(3, 38_400, 43_200, 0),
+        ]);
+        let frames = voiced_frames(&[(4_800, 9_600), (19_200, 28_800), (38_400, 43_200)]);
+
+        let ready = elements_of(&analysis, Some(&frames), Some(PitchMarksHash([3; 32])));
+        // 前提: マークがあれば、間のレンダリングと、ずれた参照がある
+        assert_eq!(
+            kind_names(&ready),
+            vec!["source", "render", "source", "render", "source"]
+        );
+        let plan = elements_of(&analysis, Some(&frames), None);
+
+        // 間だけを作るひと続きも、元の位置の 1 要素になる
+        assert_eq!(kind_names(&plan), vec!["source", "unavailable", "source"]);
+        assert_eq!(plan[1].source.start, ready[1].source.start);
+        assert_eq!(plan[1].source.end, ready[3].source.end);
+        assert_eq!(plan[1].output, span_of(plan[1].source));
+    }
+
+    #[test]
+    fn a_key_is_reused_only_for_the_same_inputs() {
+        let (planner, _) = planner_and_handle();
+        let phrase = timed_phrase(1, 10, 20, 0);
+        let other_phrase = Arc::new(Phrase::clone(&phrase));
+        let map_of = || {
+            Arc::new(resolve_time_map(&TimeMapInput {
+                phrases: std::slice::from_ref(&phrase),
+                frames: None,
+                source_len: FrameCount(40),
+                sample_rate: 48_000,
+                params: &TimeMapParams::default(),
+            }))
+        };
+        // 中身が同じで別の `Arc` の時間マップ
+        let (time_map, other_map) = (map_of(), map_of());
+        let inputs = KeyInputs {
+            source: SourceHash([1; 32]),
+            analysis: AnalysisHash([2; 32]),
+            pitch_marks: PitchMarksHash([3; 32]),
+            sample_rate: 48_000,
+            method: "test",
+        };
+        let other_inputs = KeyInputs {
+            method: "other",
+            ..inputs
+        };
+        let (range, other_range) = (span(10, 20), span(10, 21));
+        let previous_with = |work: &ElementWork| {
+            let element = gap_element((10, 25), (10, 20));
+            let PlanKind::Render { key, .. } = element.kind else {
+                unreachable!("gap_element はレンダリングの要素を作る");
+            };
+            [PlanElement {
+                output: element.output,
+                source: range,
+                kind: PlanKind::Render {
+                    key,
+                    work: work.clone(),
+                    inputs,
+                },
+            }]
+        };
+        let reused = |previous: &[PlanElement], range, len, inputs, work: &ElementWork| {
+            planner
+                .reusable_key(previous, range, FrameCount(len), inputs, work)
+                .is_some()
+        };
+
+        let phrase_work = |phrase: &Arc<Phrase>, target| ElementWork::Phrase {
+            phrase: Arc::clone(phrase),
+            target,
+        };
+        let work = phrase_work(&phrase, range);
+        let previous = previous_with(&work);
+        assert!(reused(&previous, range, 15, inputs, &work));
+        assert!(!reused(&previous, other_range, 15, inputs, &work));
+        assert!(!reused(&previous, range, 15, other_inputs, &work));
+        for changed in [
+            phrase_work(&other_phrase, range),
+            phrase_work(&phrase, other_range),
+        ] {
+            assert!(!reused(&previous, range, 15, inputs, &changed));
+        }
+
+        let time_work =
+            |phrases: &[&Arc<Phrase>], target, time_map: &Arc<TimeMap>| ElementWork::Time {
+                phrases: phrases.iter().map(|phrase| Arc::clone(phrase)).collect(),
+                targets: vec![target; phrases.len()],
+                time_map: Arc::clone(time_map),
+            };
+        let work = time_work(&[&phrase], range, &time_map);
+        let previous = previous_with(&work);
+        assert!(reused(&previous, range, 15, inputs, &work));
+        assert!(!reused(&previous, other_range, 15, inputs, &work));
+        assert!(!reused(&previous, range, 16, inputs, &work));
+        assert!(!reused(&previous, range, 15, other_inputs, &work));
+        for changed in [
+            time_work(&[&other_phrase], range, &time_map),
+            time_work(&[&phrase, &phrase], range, &time_map),
+            time_work(&[&phrase], other_range, &time_map),
+            time_work(&[&phrase], range, &other_map),
+            phrase_work(&phrase, range),
+        ] {
+            assert!(!reused(&previous, range, 15, inputs, &changed));
+        }
+
+        // 間のキーは毎回作る
+        let work = ElementWork::Gap { material: None };
+        assert!(!reused(&previous_with(&work), range, 15, inputs, &work));
+    }
+
+    /// 音源そのままの 0..10 の後に、間を含むひと続きが 2 つ (間 2 つの 10..30 と、間 1 つの 30..40) ある計画。
+    fn two_runs() -> [PlanElement; 4] {
+        [
+            plan_element((0, 10), (0, 10), PlanKind::Source),
+            gap_element((10, 25), (10, 20)),
+            gap_element((25, 30), (20, 30)),
+            gap_element((30, 40), (30, 40)),
+        ]
+    }
+
+    /// `two_runs` の待ちのジョブを出し、出したジョブの数を返す。
+    fn submit_two_runs(planner: &mut SegmentPlanner, handle: &SourceHandle) -> u64 {
+        let before = planner.jobs.started();
+        let frames = Arc::new(voiced_frames(&[]));
+        let marks = Arc::new(
+            PitchMarks::new(
+                SourceHash([1; 32]),
+                AnalysisHash([2; 32]),
+                48_000,
+                1,
+                Vec::new(),
+            )
+            .expect("空のマーク"),
+        );
+        planner.submit_jobs(SourceHash([1; 32]), &two_runs(), 2, handle, &frames, &marks);
+        planner.jobs.started() - before
+    }
+
+    #[test]
+    fn a_run_starts_no_job_while_a_job_of_its_range_is_running() {
+        let (mut planner, handle) = planner_and_handle();
+        assert_eq!(submit_two_runs(&mut planner, &handle), 3);
+
+        // 1 つ目のひと続きの、後ろの間とは重ならない範囲のジョブが動いている
+        let (mut planner, handle) = planner_and_handle();
+        let running = gap_element((12, 15), (12, 15));
+        let PlanKind::Render { key, work, .. } = &running.kind else {
+            unreachable!("gap_element はレンダリングの要素を作る");
+        };
+        planner.jobs.submit(RenderRequest {
+            key: ElementKey::clone(key),
+            version: 1,
+            source: Arc::clone(&handle.data),
+            work: work.clone(),
+            range: running.source,
+            output: running.output,
+            frames: Arc::new(voiced_frames(&[])),
+            pitch_marks: Arc::new(
+                PitchMarks::new(
+                    SourceHash([1; 32]),
+                    AnalysisHash([2; 32]),
+                    48_000,
+                    1,
+                    Vec::new(),
+                )
+                .expect("空のマーク"),
+            ),
+        });
+
+        // 2 つ目のひと続きのジョブだけを出す
+        assert_eq!(submit_two_runs(&mut planner, &handle), 1);
+    }
+
+    #[test]
+    fn a_run_with_a_failed_key_starts_no_more_jobs() {
+        let (mut planner, handle) = planner_and_handle();
+        let PlanKind::Render { key, .. } = &two_runs()[1].kind else {
+            unreachable!("gap_element はレンダリングの要素を作る");
+        };
+        planner.failed.insert(ElementKey::clone(key));
+
+        assert_eq!(submit_two_runs(&mut planner, &handle), 1);
     }
 
     #[test]

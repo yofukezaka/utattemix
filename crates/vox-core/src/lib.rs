@@ -104,6 +104,8 @@ mod tempo_edit_tests;
 pub mod test_estimator;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod timed_playback_tests;
 mod worker_pool;
 
 pub use analyze_job::AnalysisFailure;

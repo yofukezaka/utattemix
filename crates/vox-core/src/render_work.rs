@@ -12,11 +12,7 @@ use vox_render::{
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum ElementKey {
     Phrase(RenderKey),
-    // 時間を変えた計画を鳴らす処理 (#242 の Task 3) で使う
-    #[allow(dead_code)]
     Time(TimeRenderKey),
-    // 同上
-    #[allow(dead_code)]
     Gap(GapKey),
 }
 
@@ -39,16 +35,12 @@ pub(crate) enum ElementWork {
         target: SourceRange,
     },
     /// 時間を変えるフレーズ。 `targets` はフレーズごとの目標の範囲。
-    // 時間を変えた計画を鳴らす処理 (#242 の Task 3) で使う
-    #[allow(dead_code)]
     Time {
         phrases: Vec<Arc<Phrase>>,
         targets: Vec<SourceRange>,
         time_map: Arc<TimeMap>,
     },
     /// 間。 間の元音源の範囲 (`GapRenderInput::region`) は、要素の元音源の範囲。
-    // 同上
-    #[allow(dead_code)]
     Gap { material: Option<SourceRange> },
 }
 

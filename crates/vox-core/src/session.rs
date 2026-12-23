@@ -2341,6 +2341,12 @@ impl Session {
         self.playback.set_voice_renderer(renderer);
     }
 
+    /// レンダリングに使う 3 種のレンダラーを差し替える (テスト用。 次のジョブから効く)。
+    #[cfg(test)]
+    pub(crate) fn set_renderers_for_test(&mut self, renderers: crate::render_work::Renderers) {
+        self.playback.set_renderers(renderers);
+    }
+
     /// ソース `hash` の再リンクが完了したときの後始末を行う (テスト用。 参照切れの状態は作らない)。
     #[cfg(test)]
     pub(crate) fn source_relinked_for_test(&mut self, hash: vox_model::SourceHash) {

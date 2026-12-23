@@ -160,8 +160,7 @@ impl RenderJobs {
         self.pool = pool;
     }
 
-    /// 今のレンダラー (テスト用)。
-    #[cfg(any(test, feature = "test-hooks"))]
+    /// 今のレンダラー。
     pub(crate) fn renderers(&self) -> &Renderers {
         &self.renderers
     }

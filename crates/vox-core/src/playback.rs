@@ -33,12 +33,16 @@ use crate::output_worker::{
     loop_range_frames, needs_resampler,
 };
 use crate::registry::SourceRegistry;
+#[cfg(test)]
+use crate::render_work::{ElementKey, Renderers};
 use crate::segment_planner::{RenderInputs, SegmentPlanner};
 use crate::session::{SessionConfig, SessionEvent};
 use crate::settings_store::{
     SettingsLoad, SettingsWriteKind, SettingsWriter, StoredSettings, read_stored_settings,
 };
 use crate::worker_pool::WorkerPool;
+#[cfg(test)]
+use vox_model::TimeMap;
 
 /// ループ範囲の長さの下限 (秒)。 これより短い範囲は受け付けない。
 pub const MIN_LOOP_RANGE_SECONDS: f64 = 0.1;
@@ -413,6 +417,24 @@ impl Playback {
     #[cfg(test)]
     pub(crate) fn planned_keys(&self, track: vox_model::TrackId) -> Vec<vox_render::RenderKey> {
         self.planner.planned_keys(track)
+    }
+
+    /// トラック `track` の、再生の計画のすべてのレンダリングの要素のキー (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn planned_element_keys(&self, track: vox_model::TrackId) -> Vec<ElementKey> {
+        self.planner.planned_element_keys(track)
+    }
+
+    /// トラック `track` の、再生の計画の時間マップ (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn planned_time_map(&self, track: vox_model::TrackId) -> Option<Arc<TimeMap>> {
+        self.planner.planned_time_map(track)
+    }
+
+    /// 3 種のレンダラーを差し替える (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn set_renderers(&mut self, renderers: Renderers) {
+        self.planner.set_renderers(renderers);
     }
 
     /// これまでに出したレンダリングのジョブの数 (テスト用)。

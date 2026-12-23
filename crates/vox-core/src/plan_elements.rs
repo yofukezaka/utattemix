@@ -122,10 +122,17 @@ pub(crate) fn with_fallbacks(
             replaced.extend_from_slice(elements);
             continue;
         };
-        // ひと続きの始まりと終わりはずれが 0 なので、元音源の範囲がそのまま出力の範囲になる
+        // ひと続きの始まりと終わりはずれが 0 なので、元音源の範囲がそのまま出力の範囲になる。 ひと続きの間の境がずれ 0
+        // なのは `runs` の区切り方で、計画の両端のずれが 0 なのは `runs` ではなく時間マップが保証する
+        let (first, last) = (&elements[0], &elements[elements.len() - 1]);
+        debug_assert!(
+            u64::try_from(first.output.start.0) == Ok(first.source.start.0)
+                && u64::try_from(end_of(last.output)) == Ok(last.source.end.0),
+            "ひと続きの両端は、出力時刻と元音源時刻が同じ"
+        );
         let source = SourceRange {
-            start: elements[0].source.start,
-            end: elements[elements.len() - 1].source.end,
+            start: first.source.start,
+            end: last.source.end,
         };
         replaced.push(PlanElement {
             output: span_of(source),
