@@ -805,7 +805,10 @@ mod tests {
                             next += 1;
                         }
                     },
-                    |_, samples| output.extend_from_slice(samples),
+                    |offset, samples| {
+                        assert_eq!(offset, output.len() / 2 - (total - remaining), "offset");
+                        output.extend_from_slice(samples);
+                    },
                 )
                 .expect("the input fits the input buffer");
             remaining -= frames;

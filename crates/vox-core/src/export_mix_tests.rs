@@ -7,13 +7,16 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use vox_model::{Cents, FrameOffset, Note, Seconds, TrackId, TrackRole};
+use vox_model::{FrameOffset, Seconds, TrackId, TrackRole};
 use vox_render::{PhraseRenderInput, RenderedSegment, VoiceRenderer};
 use vox_testkit::{noise, wav_f32};
 
-use crate::export_audio_tests::{content_of, render};
+use crate::export_audio::ExportContent;
+use crate::export_audio_tests::{content_of, push, render};
 use crate::null_tests::{Loaded, Output, assert_bit_identical};
-use crate::render_playback_tests::{RATE, Rig, TOTAL, analysis_frames_with, phrases_with, raise};
+use crate::render_playback_tests::{
+    RATE, Rig, TOTAL, analysis_frames_with, equal_manuals, phrases_with, raise,
+};
 use crate::test_support::{Capture, TempDir, load_and_wait};
 use crate::timed_playback_tests::{expected_timed, marked, moved, moved_b, show_and_wait};
 use crate::{Command, CompareTarget, ExportBlock, ExportMix, Session};
@@ -35,10 +38,9 @@ fn collect(mix: &mut ExportMix) -> Output {
     out
 }
 
-/// 版の曲全体を `rate` で書き出す。
+/// 写し取った内容の曲全体を `rate` で書き出す。
 #[track_caller]
-fn export_at(session: &Session, rate: u32) -> Output {
-    let content = content_of(session);
+fn export_of(content: ExportContent, rate: u32) -> Output {
     let range = content.frame_range(None, rate);
     assert_ne!(range, None, "曲全体の範囲がある");
     let mix = render(content).mix(rate, range.unwrap_or_default());
@@ -46,9 +48,10 @@ fn export_at(session: &Session, rate: u32) -> Output {
     collect(&mut mix.expect("直前で確かめた"))
 }
 
+/// 版の曲全体を書き出す。
 #[track_caller]
 fn export(session: &Session) -> Output {
-    export_at(session, RATE)
+    export_of(content_of(session), RATE)
 }
 
 #[track_caller]
@@ -137,7 +140,15 @@ fn m2_the_export_matches_the_playback() {
         played.left.truncate(length);
         played.right.truncate(length);
         assert_same_output(&exported, &played, what);
-        assert!(exported.left != rig.samples, "{what}: 前提: 元の音と違う");
+        assert!(
+            exported.left.iter().any(|sample| *sample != 0.0),
+            "{what}: 前提: 無音でない"
+        );
+        let common = length.min(rig.samples.len());
+        assert!(
+            exported.left[..common] != rig.samples[..common],
+            "{what}: 前提: 元の音と違う"
+        );
     }
 }
 
@@ -440,6 +451,30 @@ fn m6_the_song_end_counts_silent_tracks() {
     assert_eq!(content.frame_range(None, 48_000), None);
 }
 
+#[test]
+fn m6_a_range_at_another_rate_equals_the_same_part_of_the_whole() {
+    let tmp = TempDir::new("export-mix");
+    let rig = Rig::new(&tmp);
+    let content = content_of(&rig.loaded.session);
+    assert_eq!(content.frame_range(None, 44_100), Some(0..44_100));
+    let audio = render(content);
+    let whole = collect(&mut audio.mix(44_100, 0..44_100).expect("混ぜられる"));
+    assert_eq!(whole.left.len(), 44_100);
+    assert!(
+        whole.left != rig.samples[..44_100],
+        "44100 Hz にリサンプルされる"
+    );
+
+    let mut mix = audio.mix(44_100, 5_000..12_345).expect("混ぜられる");
+    // 範囲の前は、曲の頭から作って捨てる
+    assert!(matches!(mix.next_block(), Ok(Some(ExportBlock::Skipped))));
+    let part = collect(&mut mix);
+
+    assert_eq!(part.left.len(), 7_345);
+    assert_bit_identical(&part.left, &whole.left[5_000..12_345], "左");
+    assert_bit_identical(&part.right, &whole.right[5_000..12_345], "右");
+}
+
 // ---- M7 ----
 
 /// `out` の左右の `range` が、音源 `source` の同じ所とビット単位で同じ。
@@ -456,14 +491,6 @@ fn assert_source_at(out: &Output, source: &[f32], range: Range<usize>, what: &st
         &source[range.clone()],
         &format!("{what} (右 {range:?})"),
     );
-}
-
-/// 中心音高・揺れ・ドリフトの `manual` を、解析値と同じ値で持たせる (補正率 0%)。
-fn equal_manuals(mut note: Note) -> Note {
-    note.center.manual = Some(Cents(note.center.base.0));
-    note.modulation_scale.manual = Some(note.modulation_scale.base);
-    note.drift_scale.manual = Some(note.drift_scale.base);
-    note
 }
 
 #[test]
@@ -561,6 +588,31 @@ fn the_content_is_unchanged_by_later_edits() {
     );
     assert_bit_identical(&out.left, &expected, "左");
     assert_bit_identical(&out.right, &expected, "右");
+}
+
+#[test]
+fn the_content_without_renders_is_unchanged_by_later_edits() {
+    let tmp = TempDir::new("export-mix");
+    let mut rig = Rig::new(&tmp);
+    push(&mut rig, phrases_with(raise(3, 100.0)));
+    let unchanged = content_of(&rig.loaded.session);
+    let content = content_of(&rig.loaded.session);
+    assert!(content.finished.is_empty(), "前提: レンダリングがない");
+    assert!(
+        rig.loaded
+            .session
+            .pitch_marks(&rig.source, &rig.analysis)
+            .is_none(),
+        "前提: ピッチマークがない"
+    );
+    let expected = export_of(unchanged, RATE);
+    assert!(expected.left != rig.samples, "前提: 元の音と違う");
+
+    let track = rig.loaded.track;
+    apply(&mut rig.loaded.session, Command::RemoveTrack { track });
+    assert!(rig.loaded.session.new_project(), "差し替えられる");
+
+    assert_same_output(&export_of(content, RATE), &expected, "差し替えの後");
 }
 
 // ---- M10 (ログ) ----

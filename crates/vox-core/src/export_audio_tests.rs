@@ -138,7 +138,7 @@ fn push_tracks(rig: &mut Rig, analysis: AnalysisHash, per_track: &[Vec<Arc<Phras
 }
 
 /// すべての歌ってみたボーカルの解析結果を `phrases` にした版を、再生に知らせずに履歴に積む。
-fn push(rig: &mut Rig, phrases: Vec<Arc<Phrase>>) {
+pub(crate) fn push(rig: &mut Rig, phrases: Vec<Arc<Phrase>>) {
     push_tracks(rig, rig.analysis, &[phrases]);
 }
 
