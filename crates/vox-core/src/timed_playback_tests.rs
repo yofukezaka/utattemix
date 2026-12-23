@@ -23,7 +23,8 @@ use vox_render::{
 use crate::Command;
 use crate::null_tests::assert_bit_identical;
 use crate::render_playback_tests::{
-    B_RANGE, RATE, Rig, TOTAL, VecSource, assert_whole_source, builds_during, phrases_with, raise,
+    B_RANGE, RATE, Rig, TOTAL, VecSource, assert_whole_source, builds_during, note, phrases_with,
+    raise,
 };
 use crate::render_work::{ElementKey, Renderers};
 use crate::test_support::TempDir;
@@ -136,6 +137,15 @@ fn all_at_source() -> impl Fn(Note) -> Note + use<> {
     moved(&[1, 2, 3, 4, 5, 6].map(|id| (id, 0, 0)))
 }
 
+/// 音符 3 と 4 の境を `at` にする (音源は変えない)。
+fn boundary_at(at: u64) -> impl Fn(Note) -> Note {
+    move |before| match before.id {
+        NoteId(3) => note(3, 19_200, at),
+        NoteId(4) => note(4, at, 28_800),
+        _ => before,
+    }
+}
+
 fn marked(tmp: &TempDir) -> Rig {
     let mut rig = Rig::new(tmp);
     rig.insert_marks();
@@ -233,65 +243,108 @@ fn column_audio(segments: &[PlaybackSegment]) -> Vec<f32> {
 
 // ---- E1 ----
 
+/// (何を変えたか, フレーズ, 解決した後に時間の編集があるか, 元の音と違うか, 確かめる解決した後の音符の (識別子, 開始, 長さ))。
+type E1Case = (
+    &'static str,
+    Vec<Arc<Phrase>>,
+    bool,
+    bool,
+    &'static [(u64, i64, u64)],
+);
+
 #[test]
 fn e1_timed_playback_matches_the_direct_plan() {
-    // (何を変えたか, フレーズ, 解決した後に時間の編集があるか, 元の音と違うか)。 音符 3 と 4 はくっついていて、片方だけの
-    // 手の値で相手を押す変更は解決で採られないので、時間マップは恒等のまま
-    let cases: [(&str, Vec<Arc<Phrase>>, bool, bool); 9] = [
-        ("B を +960", phrases_with(moved_b(960)), true, true),
-        ("B を -960", phrases_with(moved_b(-960)), true, true),
+    // 音符の最短の長さは出だし 50 ms と残す母音 50 ms の 4800 フレームで、テストの音符はちょうど 4800 フレームなので
+    // 縮められない。 そのため、隣の音符を縮めることになる「音符 3 の長さ +480」と「音符 4 の開始 -480」は、時間マップが
+    // 恒等のまま。 縮める余地がある側は、音符 3 と 4 の境をずらした 2 例で確かめる
+    let cases: [E1Case; 11] = [
+        ("B を +960", phrases_with(moved_b(960)), true, true, &[]),
+        ("B を -960", phrases_with(moved_b(-960)), true, true, &[]),
         (
-            "音符 3 の長さを +480",
+            "音符 3 の長さを +480 (最短の長さに当たって恒等)",
             phrases_with(moved(&[(3, 0, 480)])),
             false,
             false,
+            &[],
         ),
         (
-            "音符 4 の開始を -480",
+            "音符 4 の開始を -480 (最短の長さに当たって恒等)",
             phrases_with(moved(&[(4, -480, 0)])),
             false,
             false,
+            &[],
         ),
         (
             "B を +960 と音符 3 の音高 +100 セント",
             phrases_with(|note| raise(3, 100.0)(moved_b(960)(note))),
             true,
             true,
+            &[],
         ),
         (
             "音符 3 の長さ +480 と音符 5 の音高 -200 セント",
             phrases_with(|note| raise(5, -200.0)(moved(&[(3, 0, 480)])(note))),
             false,
             true,
+            &[],
         ),
         (
             "音符 4 の長さを +480",
             phrases_with(moved(&[(4, 0, 480)])),
             true,
             true,
+            &[],
         ),
         (
             "音符 3 と 4 の境を +480",
             phrases_with(moved(&[(3, 0, 480), (4, 480, -480)])),
             true,
             true,
+            &[],
         ),
         (
             "音符 4 の長さ +480 と音符 5 の音高 -200 セント",
             phrases_with(|note| raise(5, -200.0)(moved(&[(4, 0, 480)])(note))),
             true,
             true,
+            &[],
+        ),
+        (
+            "境が 23520 で、音符 3 の長さを +480",
+            phrases_with(|note| moved(&[(3, 0, 480)])(boundary_at(23_520)(note))),
+            true,
+            true,
+            &[(3, 19_200, 4_800), (4, 24_000, 4_800)],
+        ),
+        (
+            "境が 24480 で、音符 4 の開始を -480",
+            phrases_with(|note| moved(&[(4, -480, 0)])(boundary_at(24_480)(note))),
+            true,
+            true,
+            &[(3, 19_200, 4_800), (4, 24_000, 4_320)],
         ),
     ];
-    for (what, phrases, time_edit, differs) in cases {
+    for (what, phrases, time_edit, differs, resolved) in cases {
         let tmp = TempDir::new("timed-playback");
         let mut rig = marked(&tmp);
         let expected = expected_timed(&rig, &phrases);
+        let time_map = direct_plan(&rig, &phrases).0;
         assert_eq!(
-            direct_plan(&rig, &phrases).0.has_time_edit(),
+            time_map.has_time_edit(),
             time_edit,
             "{what}: 前提: 時間の編集"
         );
+        for &(id, start, len) in resolved {
+            let expected_span = OutputSpan {
+                start: TrackFrame(start),
+                len: FrameCount(len),
+            };
+            assert_eq!(
+                time_map.note(NoteId(id)).map(|note| note.span),
+                Some(expected_span),
+                "{what}: 前提: 音符 {id} の解決した位置"
+            );
+        }
         assert_eq!(
             expected != rig.samples,
             differs,
@@ -379,7 +432,7 @@ fn a_shifted_phrase_with_a_pitch_edit_keys_its_target() {
             TimePlannedKind::Render { target, .. } => Some((segment.source, *target)),
             _ => None,
         })
-        .unwrap_or((B_RANGE, B_RANGE));
+        .expect("前提: ずらしたフレーズを書き出す要素がある");
     assert_ne!(range, target, "前提: 書き出す範囲と目標の範囲が違う");
 
     show_and_wait(&mut rig, phrases.clone());

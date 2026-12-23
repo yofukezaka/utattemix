@@ -107,6 +107,9 @@ struct TrackColumn {
 }
 
 /// 時間マップと、それを決めた入力。 入力が同じなら、同じ `Arc` を使い回す。
+///
+/// 入力のうち音源の長さとサンプルレートは持たない。 同じトラックの列が生きている間は、音源が変わらないことが前提
+/// (トラックの音源を差し替える操作はなく、プロジェクトを替えるときは列を捨てる)。
 struct TimeMapMemo {
     analysis: AnalysisHash,
     has_frames: bool,
@@ -931,6 +934,9 @@ fn work_of(kind: TimePlannedKind, time_map: &Arc<TimeMap>) -> Option<ElementWork
 }
 
 /// `src` と違う `timing.manual` を持つ音符があるか。
+///
+/// `vox_model` の時間マップが恒等にするかを決める条件 (非公開の `manual_equals_src`) と同じ。 片方を変えるときは、
+/// もう片方も合わせる。
 fn has_timing_edit(phrases: &[Arc<Phrase>]) -> bool {
     phrases
         .iter()
