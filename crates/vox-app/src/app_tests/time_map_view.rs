@@ -1092,6 +1092,27 @@ fn x5_the_waveform_peak_at_a_note_start_lines_up_with_the_note_body() {
 }
 
 #[test]
+fn x5_the_waveform_peak_lines_up_at_the_default_zoom() {
+    // 100 px/秒 (480 サンプル/px) で、音符の本体の左端は (52800 + 開始位置補正) ÷ 480
+    for (offset, column) in [(-24000_i64, 60.0_f32), (0, 110.0), (24000, 160.0)] {
+        let fixture = peak_scene("x5-default-zoom", offset);
+        assert_close(
+            fixture.app().viewport().pixels_per_second,
+            100.0,
+            "既定の拡大率",
+        );
+        let body = bodies(&fixture, note_fill());
+        assert_eq!(body.len(), 1, "補正 {offset}");
+        assert!(
+            near(body[0].left(), column),
+            "前提: 補正 {offset}、本体の左端 {}",
+            body[0].left()
+        );
+        assert_eq!(peak_xs(&fixture), [column, column], "補正 {offset}");
+    }
+}
+
+#[test]
 fn x6_the_waveform_moves_in_the_same_frame_as_the_time_map() {
     let mut fixture = peak_scene("x6-peak", 0);
     let start = 52800.0 / f64::from(RATE) - 100.25 / 3200.0;

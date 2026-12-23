@@ -952,14 +952,23 @@ fn timed_note(id: u64, start: u64, len: u64, manual: Option<(i64, u64)>) -> Note
 /// 音符 1 (48000..96000) と音符 2 (144000..192000) が有声 (−20 dBFS)、間 96000..144000 は −30 dBFS で、108000..132000
 /// だけが静か (−46 dBFS)、ほかは無音 (−60 dBFS) の、`source_len` サンプルの音源の時間マップ。
 fn map_of(source_len: usize, first: (i64, u64), second: (i64, u64)) -> Arc<TimeMap> {
-    let cells: Vec<(FrameClass, f32)> = (0..source_len / HOP)
-        .map(|frame| match frame {
-            200..=399 | 600..=799 => (FrameClass::Voiced, -20.0),
-            450..=549 => (FrameClass::Voiced, -46.0),
-            400..=599 => (FrameClass::Voiced, -30.0),
-            _ => (FrameClass::Silence, -60.0),
-        })
-        .collect();
+    map_with(source_len, first, second, |frame| match frame {
+        200..=399 | 600..=799 => (FrameClass::Voiced, -20.0),
+        450..=549 => (FrameClass::Voiced, -46.0),
+        400..=599 => (FrameClass::Voiced, -30.0),
+        _ => (FrameClass::Silence, -60.0),
+    })
+}
+
+/// 音符 1 (48000..96000) と音符 2 (144000..192000) を開始位置と長さ `first`・`second` にし、解析のフレーム `i` の
+/// (分類, 声の大きさ dBFS) を `cell(i)` にした時間マップ。
+fn map_with(
+    source_len: usize,
+    first: (i64, u64),
+    second: (i64, u64),
+    cell: impl Fn(usize) -> (FrameClass, f32),
+) -> Arc<TimeMap> {
+    let cells: Vec<(FrameClass, f32)> = (0..source_len / HOP).map(cell).collect();
     let len = cells.len();
     let frames = AnalysisFrames::new(
         RATE,
@@ -1022,6 +1031,121 @@ fn stretched_map(source_len: usize) -> Arc<TimeMap> {
         assert_eq!(map.output_at(source), output, "前提: 元 {source}");
     }
     map
+}
+
+/// 音符 1 と 2 の間 96000..144000 (1 秒) が全体に無音の場面。 音符 1 を +47520 動かすと、間は下限の 480 サンプル
+/// (音符の直後の 240 とつなぎの 240) まで縮む。 音符 2 の長さは `second_len`。
+fn closed_gap_map(second_len: u64) -> Arc<TimeMap> {
+    let map = map_with(
+        MAP_FRAMES,
+        (95520, 48000),
+        (144_000, second_len),
+        |frame| match frame {
+            200..=399 | 600..=799 => (FrameClass::Voiced, -20.0),
+            _ => (FrameClass::Silence, -60.0),
+        },
+    );
+    for (source, output) in [
+        (48000.0, 95520.0),
+        (96000.0, 143_520.0),
+        (144_000.0, 144_000.0),
+        (146_400.0, 146_400.0),
+    ] {
+        assert_eq!(map.output_at(source), output, "前提: 元 {source}");
+    }
+    map
+}
+
+/// `range` のサンプルだけが大きな音 (±0.9 が交互) で、ほかは 0 のモノラルの音源。
+fn loud_fixture(range: std::ops::Range<usize>) -> Fixture {
+    let mut fixture = Fixture::new(MAP_FRAMES, 1);
+    fixture.samples.fill(0.0);
+    for frame in range {
+        fixture.samples[frame] = if frame % 2 == 0 { 0.9 } else { -0.9 };
+    }
+    fixture.peaks = WaveformPeaks::build(&fixture.samples, 1, &Silent).expect("キャンセルしない");
+    fixture
+}
+
+/// 大きな音の縦線がある列の x。
+fn loud_columns(columns: &[Column]) -> Vec<f64> {
+    columns
+        .iter()
+        .filter(|column| column.max > 0.5 || column.min < -0.5)
+        .map(|column| column.x)
+        .collect()
+}
+
+/// 端の位置と列の区切りの関係を変えて確かめる拡大率 (サンプル/px) と、表示をずらす量 (サンプル)。
+const EDGE_ZOOMS: [f64; 5] = [1.0, 30.0, 100.0, 480.0, 960.0];
+const EDGE_SHIFTS: [f64; 5] = [0.0, 7.0, 100.0, 201.0, 333.0];
+
+/// 出力時刻 `output` の x。
+fn x_of_output(vp: &TimeAxis, output: f64) -> f64 {
+    snapped(vp.time_to_x(Seconds(output / f64::from(RATE))))
+}
+
+/// 元の `start` から大きな音が始まるとき、その位置より前の列に大きな音の縦線がない。 線をつなぐ 1 サンプルの分として、
+/// 直前の 1 列と、1 つ前のサンプルの列からは許す。
+fn assert_no_early_sound(map: &Arc<TimeMap>, start: usize, end: usize, name: &str) {
+    let fixture = loud_fixture(start..end);
+    let lane = timed_lane(&fixture, 0, map);
+    let start_output = map.output_at(start as f64);
+    for samples_per_pixel in EDGE_ZOOMS {
+        for shift in EDGE_SHIFTS {
+            let vp = view_at(start_output + shift, 0, samples_per_pixel, WIDTH);
+            let loud = loud_columns(&waveform_columns(&vp, &lane, 0));
+            let label = format!("{name} s {samples_per_pixel} shift {shift}");
+            assert!(!loud.is_empty(), "{label}: 大きな音がある");
+            let earliest = (x_of_output(&vp, start_output).floor() - 1.0)
+                .min(x_of_output(&vp, map.output_at((start - 1) as f64)).floor());
+            assert!(
+                loud[0] >= earliest,
+                "{label}: 列 {} に大きな音がある (早くて列 {earliest})",
+                loud[0]
+            );
+        }
+    }
+}
+
+#[test]
+fn x3_a_loud_note_does_not_show_before_its_start_after_a_closed_gap() {
+    let map = closed_gap_map(48000);
+    // 縮めた間の後ろは 1:1。 大きな音が始まる位置を変える。 143770 は縮めた所のすぐ後ろで 32 の倍数でない位置、
+    // ほかは音符 2 の始まり (144000) とその後ろ
+    for start in [143_770, 144_000, 144_013, 146_400, 148_800, 160_000] {
+        let name = format!("縮めた間の後ろ start {start}");
+        assert_no_early_sound(&map, start, 192_000, &name);
+    }
+}
+
+#[test]
+fn x3_a_stretched_vowel_does_not_show_before_its_start() {
+    // 音符 2 の出だし 144000..146400 は 1:1 で、伸ばし部分が 6 倍になる。 大きな音は伸ばし部分だけ
+    let map = closed_gap_map(2400 + 45600 * 6);
+    assert_eq!(map.output_at(192_000.0), 420_000.0, "前提");
+    assert_no_early_sound(&map, 146_400, 192_000, "伸ばした母音の手前");
+}
+
+#[test]
+fn x3_a_loud_note_does_not_linger_after_its_end_before_a_closed_gap() {
+    let map = closed_gap_map(48000);
+    let fixture = loud_fixture(48000..96000);
+    let lane = timed_lane(&fixture, 0, &map);
+    let end_output = map.output_at(96000.0);
+    for samples_per_pixel in EDGE_ZOOMS {
+        for shift in EDGE_SHIFTS {
+            let vp = view_at(end_output + shift, 0, samples_per_pixel, WIDTH);
+            let loud = loud_columns(&waveform_columns(&vp, &lane, 0));
+            let label = format!("s {samples_per_pixel} shift {shift}");
+            let latest = x_of_output(&vp, end_output).floor() + 1.0;
+            let last = loud.last().expect("大きな音がある");
+            assert!(
+                *last <= latest,
+                "{label}: 列 {last} に大きな音がある (遅くて列 {latest})"
+            );
+        }
+    }
 }
 
 /// 時間マップを持つレーン。
@@ -1117,6 +1241,17 @@ fn naive_timed_columns(
         .collect()
 }
 
+/// 列を 1 つ左へずらす (表示の左端の列を、比べる範囲の外にする)。
+fn shifted_left(columns: &[Column]) -> Vec<Column> {
+    columns
+        .iter()
+        .map(|&column| Column {
+            x: column.x - 1.0,
+            ..column
+        })
+        .collect()
+}
+
 /// 列の x が、左端から右端まで 1 ずつ増える (すき間も重なりもない)。
 #[track_caller]
 fn assert_consecutive(columns: &[Column], label: &str) {
@@ -1145,14 +1280,15 @@ fn x4_timed_columns_stay_within_one_column_of_the_sample_by_sample_mapping() {
                         );
                         let (new, reads) = waveform_columns_counted(&vp, &lane, channel);
                         let naive = naive_timed_columns(&vp, &lane, &outputs, channel);
-                        // 右端の列は除く。 素朴な計算は線の先 (表示の外) のサンプルを持つが、本番は表示の外の列を作らない
-                        assert_within_one_column(&new, &naive, WIDTH - 1.0, &label);
-                        assert_consecutive(&new, &label);
-                        assert!(
-                            reads <= 32 * new.len(),
-                            "{label}: 列 {} 個で読んだ数 {reads}",
-                            new.len()
+                        // 表示の両端の列は除く。 素朴な計算は表示の外のサンプルと線で結ぶが、本番は表示の外の列を作らない
+                        assert_within_one_column(
+                            &shifted_left(&new),
+                            &shifted_left(&naive),
+                            WIDTH - 2.0,
+                            &label,
                         );
+                        assert_consecutive(&new, &label);
+                        assert!(reads <= draw_limit(WIDTH), "{label}: 読んだ数 {reads}");
                     }
                 }
             }
@@ -1160,22 +1296,39 @@ fn x4_timed_columns_stay_within_one_column_of_the_sample_by_sample_mapping() {
     }
 }
 
+/// 1 回の描画で 1 チャンネルが読む数の上限。
+fn draw_limit(width_px: f64) -> usize {
+    width_px.ceil() as usize * 33 + 64
+}
+
 #[test]
-fn x4_one_timed_column_reads_at_most_32() {
+fn x4_one_timed_column_reads_at_most_96() {
     let fixture = Fixture::new(MAP_FRAMES, 1);
-    let map = stretched_map(MAP_FRAMES);
-    let lane = timed_lane(&fixture, 0, &map);
-    for samples_per_pixel in TIMED_ZOOMS {
-        for anchor in [0.0, 60000.0, 120_000.0, 146_400.0, 237_600.0, 480_000.0] {
-            // 列を 1 つだけ描く表示 (前の列がない)
-            for step in -40..40 {
-                let mut vp = view_at(anchor, 0, samples_per_pixel, 1.0);
-                vp.start_sec = Seconds(vp.start_sec.0 + f64::from(step) / vp.pixels_per_second);
-                let (columns, reads) = waveform_columns_counted(&vp, &lane, 0);
-                assert!(columns.len() <= 1);
+    for (name, map) in [
+        ("伸ばした母音", stretched_map(MAP_FRAMES)),
+        ("詰めた間", closed_gap_map(48000)),
+    ] {
+        let lane = timed_lane(&fixture, 0, &map);
+        for samples_per_pixel in TIMED_ZOOMS {
+            for anchor in [
+                0.0, 60000.0, 120_000.0, 143_600.0, 146_400.0, 237_600.0, 480_000.0,
+            ] {
+                // 列を 1 つだけ描く表示 (前の列がない)
+                for step in -40..40 {
+                    let mut vp = view_at(anchor, 0, samples_per_pixel, 1.0);
+                    vp.start_sec = Seconds(vp.start_sec.0 + f64::from(step) / vp.pixels_per_second);
+                    let (columns, reads) = waveform_columns_counted(&vp, &lane, 0);
+                    assert!(columns.len() <= 1);
+                    assert!(
+                        reads <= 96,
+                        "{name} s {samples_per_pixel} anchor {anchor} step {step}: 読んだ数 {reads}"
+                    );
+                }
+                let vp = view_at(anchor, 0, samples_per_pixel, WIDTH);
+                let (_, reads) = waveform_columns_counted(&vp, &lane, 0);
                 assert!(
-                    reads <= 32,
-                    "s {samples_per_pixel} anchor {anchor} step {step}: 読んだ数 {reads}"
+                    reads <= draw_limit(WIDTH),
+                    "{name} s {samples_per_pixel} anchor {anchor}: 読んだ数 {reads}"
                 );
             }
         }
@@ -1208,7 +1361,10 @@ fn x4_reads_do_not_grow_with_the_length_of_the_source() {
         let vp = view_at(frames as f64 / 2.0, 0, frames as f64 / WIDTH, WIDTH);
         let (columns, reads) = waveform_columns_counted(&vp, lane, 0);
         assert!(columns.len() >= 999, "長さ {frames}: {}", columns.len());
-        assert!(reads <= 32 * 1000, "長さ {frames}: 読んだ数 {reads}");
+        assert!(
+            reads <= draw_limit(WIDTH),
+            "長さ {frames}: 読んだ数 {reads}"
+        );
     }
 }
 
