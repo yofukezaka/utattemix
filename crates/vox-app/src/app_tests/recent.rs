@@ -234,7 +234,7 @@ impl Fixture {
     }
 
     /// サブメニューの項目 `label` を選ぶ。
-    fn choose_recent(&mut self, label: &str) {
+    pub(super) fn choose_recent(&mut self, label: &str) {
         self.open_recent_menu();
         let item = self.menu_item(label);
         assert!(item.is_some(), "「{label}」の項目が表示されている");

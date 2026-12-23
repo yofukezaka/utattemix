@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use eframe::egui::emath::GuiRounding as _;
 use eframe::egui::{self, Color32, Pos2, Rect};
 use vox_core::{
     Command, Document, MissingKind, Note, NoteId, Seconds, Session, SessionEvent, SourceFrame,
@@ -500,16 +501,23 @@ impl VoxApp {
         let jobs = self.session.jobs();
         let notices = self.session.status_notices();
         let project = self.project_status();
+        let column_bottom_without_status = ui.available_rect_before_wrap().bottom();
         let response = egui::Panel::bottom("status")
             .show(ui, |ui| status::show(ui, &notices, &jobs, &project));
         self.layout.status = Some(response.response.rect);
-        for id in response.inner {
+        // ステータス表示がプロジェクトの名前の行だけのときの、中央の下端。 ボーカル編集の縦位置はこの高さで合わせる。
+        // このフレームのパネルは前のフレームの高さで置かれるため、今の中央の高さからは求めない。 丸めはパネルの矩形と同じ
+        let status_height_name_only =
+            response.response.rect.height() - response.inner.extra_rows_height;
+        let column_bottom_name_only =
+            (column_bottom_without_status - status_height_name_only).round_ui();
+        for id in response.inner.cancelled {
             self.session.cancel_job(id);
         }
 
         // タイムラインの再生位置の縦線は、セッションの再生位置 (出力のフレーム番号 ÷ 出力のサンプルレート) に従う
         self.timeline.playhead = self.session.playhead_seconds();
-        self.show_central(ui, project_len);
+        self.show_central(ui, project_len, column_bottom_name_only);
 
         // ガイドの手順 1・2 のボタンが押されていれば、メニューで選んだ読み込みがないときに、その役割の読み込みをする
         let guide_role = self.guide_load_requested.take();
@@ -622,8 +630,14 @@ impl VoxApp {
     }
 
     /// 中央の領域を、左の列 (上段と下段) と右ペインに分けて描く。 上段にトラック一覧とタイムライン、
-    /// 下段にタブの見出しと中身を置く。 右ペインは上段の上端から下段の下端まで置く。
-    fn show_central(&mut self, ui: &mut egui::Ui, project_len: Seconds) {
+    /// 下段にタブの見出しと中身を置く。 右ペインは上段の上端から下段の下端まで置く。 `column_bottom_name_only` は、
+    /// ステータス表示がプロジェクトの名前の行だけのときの列の下端 (ボーカル編集の縦位置を合わせる高さに使う)。
+    fn show_central(
+        &mut self,
+        ui: &mut egui::Ui,
+        project_len: Seconds,
+        column_bottom_name_only: f32,
+    ) {
         let track_list_visible = self.track_list_toggle.visible;
         let side_pane_visible = self.side_pane_toggle.visible;
         egui::CentralPanel::default()
@@ -655,6 +669,14 @@ impl VoxApp {
                 let lower_rect = Rect::from_min_max(
                     Pos2::new(rect.left(), split_y),
                     Pos2::new(column_right, rect.bottom()),
+                );
+                // 列の高さを 1 行のときのものに置き換えた下段。 上段の元の高さは、上の `resolve` が決めた値を使う
+                let bottom_name_only = column_bottom_name_only.max(rect.top());
+                let split_y_name_only =
+                    rect.top() + self.upper_height.planned(bottom_name_only - rect.top());
+                let lower_rect_name_only = Rect::from_min_max(
+                    Pos2::new(rect.left(), split_y_name_only),
+                    Pos2::new(column_right, bottom_name_only),
                 );
                 let list_rect =
                     Rect::from_min_max(upper_rect.min, Pos2::new(list_right, upper_rect.bottom()));
@@ -748,7 +770,7 @@ impl VoxApp {
                 self.layout.scrollbar = Some(rects.scrollbar);
                 self.layout.zoom_buttons = Some(rects.zoom_buttons);
 
-                self.show_lower_pane(ui, lower_rect, timeline_rect);
+                self.show_lower_pane(ui, lower_rect, lower_rect_name_only, timeline_rect);
 
                 self.show_side_pane(ui, side_pane_visible.then_some(side_pane_rect));
             });
@@ -921,32 +943,44 @@ impl VoxApp {
 
     /// 下段 (`lower_rect`) に、タブの見出しの行と、中身を描く。 「ボーカル編集」の右の領域は、タイムライン
     /// (`timeline_rect`) と同じ x の範囲にし、左の列 (トラック一覧と同じ幅。 隠していれば幅 0) と合わせて、
-    /// 表示対象があれば目盛り・音符・ピッチカーブなどを描く (`show_vocal_editor`)。
-    fn show_lower_pane(&mut self, ui: &mut egui::Ui, lower_rect: Rect, timeline_rect: Rect) {
-        let rects = LowerRects::new(lower_rect);
+    /// 表示対象があれば目盛り・音符・ピッチカーブなどを描く (`show_vocal_editor`)。 `lower_rect_name_only` は、
+    /// ステータス表示がプロジェクトの名前の行だけのときの下段の領域。
+    fn show_lower_pane(
+        &mut self,
+        ui: &mut egui::Ui,
+        lower_rect: Rect,
+        lower_rect_name_only: Rect,
+        timeline_rect: Rect,
+    ) {
+        // 見出しの行は、欄の高さによらない
+        let tab_rects = LowerRects::new(lower_rect, 0.0);
         let tabs = [LowerTab::VocalEditor, LowerTab::MixerTab].map(|tab| (tab, tab.label()));
         lower_pane::show_tab_row(
             ui,
             "lower_tabs",
-            rects.tabs,
-            rects.tab_buttons,
-            rects.tab_border,
+            tab_rects.tabs,
+            tab_rects.tab_buttons,
+            tab_rects.tab_border,
             &tabs,
             &mut self.lower_tab,
         );
         // 中身 (`rects.content`) の下端から `LOUDNESS_GRAPH_HEIGHT` px を、声の大きさのグラフの欄にする (「ボーカル編集」で、
         // 「表示」>「声の大きさ」が表示のとき)。 中身が欄より低いときは、中身全体が欄で、音符の領域の高さは 0
+        // (`LowerRects::new`)
         let on_vocal_editor = self.lower_tab == LowerTab::VocalEditor;
         let graph_height = if on_vocal_editor && self.vocal_editor.show_loudness {
-            LOUDNESS_GRAPH_HEIGHT.min(rects.content.height().max(0.0))
+            LOUDNESS_GRAPH_HEIGHT
         } else {
             0.0
         };
-        let split_y = rects.content.bottom() - graph_height;
+        let rects = LowerRects::new(lower_rect, graph_height);
+        let centering_height = LowerRects::new(lower_rect_name_only, graph_height)
+            .notes
+            .height();
         let vocal_editor_area = on_vocal_editor.then(|| {
             Rect::from_min_max(
-                Pos2::new(timeline_rect.left(), rects.content.top()),
-                Pos2::new(timeline_rect.right(), split_y),
+                Pos2::new(timeline_rect.left(), rects.notes.top()),
+                Pos2::new(timeline_rect.right(), rects.notes.bottom()),
             )
         });
         let vocal_editor_keys = vocal_editor_area
@@ -958,11 +992,11 @@ impl VoxApp {
             })
             .filter(|keys| keys.width() > 0.0);
         let loudness_graph = vocal_editor_area
-            .filter(|_| graph_height > 0.0)
+            .filter(|_| rects.graph.height() > 0.0)
             .map(|area| {
                 Rect::from_min_max(
-                    Pos2::new(area.left(), area.bottom()),
-                    Pos2::new(area.right(), rects.content.bottom()),
+                    Pos2::new(area.left(), rects.graph.top()),
+                    Pos2::new(area.right(), rects.graph.bottom()),
                 )
             });
         let loudness_graph_keys = loudness_graph
@@ -987,6 +1021,7 @@ impl VoxApp {
                     graph: loudness_graph,
                     graph_keys: loudness_graph_keys,
                 },
+                centering_height,
             );
         }
         self.layout.lower_tabs = Some(rects.tabs);
@@ -997,8 +1032,9 @@ impl VoxApp {
     }
 
     /// 「ボーカル編集」の中身を描く。 表示対象 (`vocal_editor_target`) がなければ、背景だけ (描かない)。
-    /// 描く前に、縦の表示の高さ (音符の領域の高さ) を設定し、縦の表示位置を置き直すか判定する。
-    fn show_vocal_editor(&mut self, ui: &egui::Ui, rects: VocalEditorRects) {
+    /// 描く前に、縦の表示の高さ (音符の領域の高さ) を設定し、縦の表示位置を置き直すか判定する。 置き直すときは
+    /// `centering_height` (ステータス表示がプロジェクトの名前の行だけのときの音符の領域の高さ) で合わせる。
+    fn show_vocal_editor(&mut self, ui: &egui::Ui, rects: VocalEditorRects, centering_height: f32) {
         let VocalEditorRects {
             keys,
             area,
@@ -1015,10 +1051,13 @@ impl VoxApp {
                 .flat_map(|analysis| analysis.phrases.iter())
                 .flat_map(|phrase| phrase.notes())
         };
-        self.vocal_editor
-            .prepare(target, f64::from(area.height()), notes().count(), || {
-                notes().map(Note::effective_center).collect()
-            });
+        self.vocal_editor.prepare(
+            target,
+            f64::from(area.height()),
+            f64::from(centering_height),
+            notes().count(),
+            || notes().map(Note::effective_center).collect(),
+        );
         let Some(track) = track else {
             return;
         };

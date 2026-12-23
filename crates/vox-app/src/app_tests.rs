@@ -54,6 +54,7 @@ mod menu;
 mod note_selection;
 mod other_vocal_overlay;
 mod panes;
+mod pitch_centering;
 mod pitch_move;
 mod pointer_and_zoom;
 mod project;
@@ -415,6 +416,35 @@ impl Fixture {
         customize_app: impl FnOnce(VoxApp) -> VoxApp,
         system_theme: Option<egui::Theme>,
     ) -> Fixture {
+        let mut fixture = Self::launch(
+            label,
+            INITIAL_SIZE,
+            setup,
+            prepare_session,
+            customize_app,
+            system_theme,
+        );
+        // 上段の元の高さは最初の描画の列の高さで決まり、次の描画でステータス表示の行が増えて列が低くなる分は下段が
+        // 受ける。 位置の literal を保つため、下段が `PREPARED_LOWER_HEIGHT` になる元の高さを与える
+        fixture.startup_pane_heights = (
+            must(fixture.app().layout().upper, "upper").height(),
+            must(fixture.app().layout().lower, "lower").height(),
+        );
+        fixture.prepare_lower_height(PREPARED_LOWER_HEIGHT);
+        // 高さを指定しないテストのウィンドウは、表示の高さが 400 px になる大きさにする
+        fixture.calibrate(None, 400.0);
+        fixture
+    }
+
+    /// 大きさ `size` のウィンドウで起動して落ち着くまで描く。 上段の元の高さの差し替えも、大きさの合わせ込みもしない。
+    fn launch(
+        label: &str,
+        size: egui::Vec2,
+        setup: impl FnOnce(&mut SessionConfig, &TempDir),
+        prepare_session: impl FnOnce(&mut Session, &TempDir),
+        customize_app: impl FnOnce(VoxApp) -> VoxApp,
+        system_theme: Option<egui::Theme>,
+    ) -> Fixture {
         let tmp = TempDir::new(label);
         // 偽のデバイスと一時フォルダの設定で動かす (実デバイスと利用者の設定には触れない)
         let mut config = SessionConfig {
@@ -433,7 +463,7 @@ impl Fixture {
         let symbol_font = fonts::read_symbol_font(&fonts::default_font_dir());
         let has_font = font.is_some() && symbol_font.is_some();
         let mut builder = Harness::builder()
-            .with_size(INITIAL_SIZE)
+            .with_size(size)
             .with_max_steps(30)
             .with_context_setup(move |ctx| {
                 let mut definitions = egui::FontDefinitions::default();
@@ -449,24 +479,14 @@ impl Fixture {
         }
         let mut harness = builder.build_ui_state(|ui, app: &mut VoxApp| app.show(ui, None), app);
         harness.run();
-        let mut fixture = Fixture {
+        Fixture {
             harness,
             tmp,
             dialog,
             stops: Arc::new(Mutex::new(Vec::new())),
-            size: INITIAL_SIZE,
+            size,
             startup_pane_heights: (0.0, 0.0),
-        };
-        // 上段の元の高さは最初の描画の列の高さで決まり、次の描画でステータス表示の行が増えて列が低くなる分は下段が
-        // 受ける。 位置の literal を保つため、下段が `PREPARED_LOWER_HEIGHT` になる元の高さを与える
-        fixture.startup_pane_heights = (
-            must(fixture.app().layout().upper, "upper").height(),
-            must(fixture.app().layout().lower, "lower").height(),
-        );
-        fixture.prepare_lower_height(PREPARED_LOWER_HEIGHT);
-        // 高さを指定しないテストのウィンドウは、表示の高さが 400 px になる大きさにする
-        fixture.calibrate(None, 400.0);
-        fixture
+        }
     }
 
     /// 止まる偽の処理を使うセッションで起動する。

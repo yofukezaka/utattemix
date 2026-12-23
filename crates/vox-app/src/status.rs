@@ -36,15 +36,27 @@ pub fn job_row_text(job: &JobStatus) -> String {
     format!("{head}: {} {}%", job.file_name, job.percent)
 }
 
+/// ステータス表示を描いた結果。
+pub struct StatusOutput {
+    /// 押された「キャンセル」のジョブ。
+    pub cancelled: Vec<JobId>,
+    /// プロジェクトの名前の行だけのときより、中身が高くなっている量 (px)。 パネルが使える高さで切り詰められていないとき、
+    /// パネルの高さからこれを引くと、名前の行だけのときのパネルの高さになる。 パネルの最小の高さに満たない分は、数えない。
+    pub extra_rows_height: f32,
+}
+
 /// プロジェクトの行、知らせの行 (vox-core が返す順。 サンプルレートの文が上、バッファサイズの文が下)、
-/// 保存の最中の行 (「キャンセル」はない)、ジョブの行と「キャンセル」ボタンを描く。 押された「キャンセル」のジョブを返す。
+/// 保存の最中の行 (「キャンセル」はない)、ジョブの行と「キャンセル」ボタンを描く。
 pub fn show(
     ui: &mut egui::Ui,
     notices: &[Notice],
     jobs: &[JobStatus],
     project: &ProjectStatus,
-) -> Vec<JobId> {
+) -> StatusOutput {
     ui.label(project_line(&project.name, project.dirty));
+    // 名前の行だけを置いた時点の中身の高さ (パネルの最小の高さの分を含む)。 後から足す行は、種類によらず
+    // `extra_rows_height` に入る
+    let name_only_height = ui.min_rect().height();
     if project.history_lost {
         ui.label(HISTORY_LOST_NOTICE);
     }
@@ -66,7 +78,10 @@ pub fn show(
             }
         });
     }
-    cancelled
+    StatusOutput {
+        cancelled,
+        extra_rows_height: ui.min_rect().height() - name_only_height,
+    }
 }
 
 #[cfg(test)]
