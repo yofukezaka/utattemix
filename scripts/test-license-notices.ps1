@@ -87,12 +87,39 @@ function Add-LicenseText($Fixture, [string]$FileName, [string]$Targets, [string]
     Set-TextFile (Join-Path $Fixture.Root "licenses/$FileName") "対象: $Targets`nライセンス: $License`n確かめた場所: https://example.invalid/$FileName`n---`n$Body`n"
 }
 
+# 対象のスクリプトを子のプロセスで流す。 子の標準出力はコンソールの文字コードで読み書きされ、
+# 同じコンソールのほかのプロセスが文字コードを変えると化けるので、子の中で UTF-8 のファイルに書いて読む
+function Invoke-Script([string[]]$Arguments) {
+    $runner = Join-Path $workDirectory 'run.ps1'
+    Set-TextFile $runner @'
+param([string]$ScriptPath, [string]$OutputPath, [string]$Root, [string]$PackagesFile, [switch]$Check)
+$parameters = @{ Root = $Root }
+if ($PackagesFile) { $parameters.PackagesFile = $PackagesFile }
+if ($Check) { $parameters.Check = $true }
+$lines = [System.Collections.Generic.List[string]]::new()
+try {
+    & $ScriptPath @parameters *>&1 | ForEach-Object { $lines.Add([string]$_) }
+    $code = $LASTEXITCODE
+} catch {
+    $lines.Add([string]$_)
+    $code = 1
+}
+[System.IO.File]::WriteAllLines($OutputPath, $lines, [System.Text.UTF8Encoding]::new($false))
+exit $code
+'@
+    $outputPath = Join-Path $workDirectory ('output-' + [guid]::NewGuid().ToString('N') + '.txt')
+    $console = & pwsh -NoProfile -File $runner -ScriptPath $targetScript -OutputPath $outputPath @Arguments 2>&1
+    $code = $LASTEXITCODE
+    $lines = @(if ([System.IO.File]::Exists($outputPath)) { [System.IO.File]::ReadAllLines($outputPath, $utf8) })
+    $lines += @($console | ForEach-Object { [string]$_ })
+    return @{ Code = $code; Output = $lines -join "`n" }
+}
+
 function Invoke-Notices($Fixture, [switch]$Check) {
     Set-TextFile $Fixture.Json (ConvertTo-Json -InputObject @($Fixture.Packages) -Depth 4)
-    $arguments = @('-NoProfile', '-File', $targetScript, '-Root', $Fixture.Root, '-PackagesFile', $Fixture.Json)
+    $arguments = @('-Root', $Fixture.Root, '-PackagesFile', $Fixture.Json)
     if ($Check) { $arguments += '-Check' }
-    $output = & pwsh @arguments 2>&1
-    return @{ Code = $LASTEXITCODE; Output = (@($output) | ForEach-Object { [string]$_ }) -join "`n" }
+    return Invoke-Script $arguments
 }
 
 function Get-NoticesPath($Fixture) {
@@ -173,8 +200,7 @@ exit 0
     $previousPath = $env:PATH
     $env:PATH = (Resolve-Path -LiteralPath $directory).ProviderPath + [System.IO.Path]::PathSeparator + $env:PATH
     try {
-        $output = & pwsh -NoProfile -File $targetScript -Root $Fixture.Root 2>&1
-        return @{ Code = $LASTEXITCODE; Output = (@($output) | ForEach-Object { [string]$_ }) -join "`n" }
+        return Invoke-Script @('-Root', $Fixture.Root)
     } finally {
         $env:PATH = $previousPath
     }
