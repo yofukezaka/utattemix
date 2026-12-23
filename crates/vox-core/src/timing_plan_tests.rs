@@ -174,17 +174,22 @@ impl Song {
         (*range.start(), *range.end())
     }
 
-    /// `step` のコマンドを当てた曲。
-    fn applied(&self, step: &TimingStep) -> Song {
+    /// 挙げた (識別子, (開始, 長さ)) を `manual` にした曲。
+    fn with_values(&self, values: &[(u64, (i64, u64))]) -> Song {
         let mut song = self.clone();
-        for (id, span) in timings(&step.command) {
+        for &(id, (start, len)) in values {
             let note = song.notes.iter_mut().find(|note| note.id.0 == id);
             note.expect("知っている音符").timing.manual = Some(OutputSpan {
-                start: TrackFrame(span.0),
-                len: FrameCount(span.1),
+                start: TrackFrame(start),
+                len: FrameCount(len),
             });
         }
         song
+    }
+
+    /// `step` のコマンドを当てた曲。
+    fn applied(&self, step: &TimingStep) -> Song {
+        self.with_values(&timings(&step.command))
     }
 }
 
@@ -347,6 +352,90 @@ fn p3_right_edge_does_not_push_the_head_of_a_later_column() {
         vec![(1000, 500), (1500, 300), (1800, 100), (1910, 40)]
     );
     assert_eq!(song.range(&[1, 2, 4], TimingEdit::RightEdge), (0, 0));
+}
+
+#[test]
+fn p4_the_range_does_not_jump_over_a_break_right_next_to_zero() {
+    // 乱数の曲で見つかった、条件が破れた先でまた満たされる配置。 -1〜-5 は破れ、-6〜-40 はまた満たす。
+    let song = Song::new(
+        SMALL_RATE,
+        138,
+        &[
+            (12, 32, None),
+            (32, 92, Some((32, 72))),
+            (92, 106, Some((92, 72))),
+            (108, 138, Some((79, 35))),
+        ],
+    );
+    assert_eq!(song.range(&[2], TimingEdit::RightEdge), (0, 0));
+    let m0 = song.spans();
+    let naive = Naive {
+        song: &song,
+        m0: &m0,
+        selected: &[false, true, false, false],
+        edit: TimingEdit::RightEdge,
+    };
+    let holds = |delta: i64| naive.holds(delta, &naive.song_at(delta).spans());
+    assert!((-5..=-1).all(|delta| !holds(delta)));
+    assert!((-40..=-6).all(holds));
+    assert_eq!(
+        naive.song_at(-20).spans(),
+        vec![(12, 20), (32, 40), (72, 34), (108, 30)]
+    );
+}
+
+#[test]
+fn p4_the_range_ends_at_the_first_break_even_if_a_far_delta_holds() {
+    // B の右端を延ばすと、手で決めた C の終わりが 135 で離れ、200 でだけまた戻る。
+    let song = Song::new(
+        1000,
+        585,
+        &[
+            (60, 160, Some((60, 375))),
+            (160, 460, Some((125, 300))),
+            (475, 585, Some((290, 180))),
+        ],
+    );
+    assert_eq!(song.spans(), vec![(60, 100), (160, 300), (475, 110)]);
+    assert_eq!(song.range(&[1], TimingEdit::RightEdge), (0, 134));
+    // δ で書く値を当てた配置。
+    let at = |delta: u64| {
+        let shifted = 160 + delta as i64;
+        song.with_values(&[(1, (60, 100 + delta)), (2, (shifted, 300 - delta))])
+            .spans()
+    };
+    // 135 では C の終わりが M0 (460) から離れる。
+    assert_eq!(at(135), vec![(60, 235), (295, 100), (405, 180)]);
+    // 200 ではすべての条件をまた満たす。 B の右端は +200 (360)、B の開始と C の終わりは M0 のまま (60 と 460)、
+    // 書かない手で決めた D の開始は値 (290) から遠ざからない (475 から 470)。
+    assert_eq!(at(200), vec![(60, 300), (360, 100), (470, 115)]);
+}
+
+#[test]
+fn p4_the_range_ends_before_a_break_that_doubling_steps_would_skip() {
+    // B の右端は、+18〜+31 で手で決めた C の終わりが離れ、+32 でだけまた戻る。 δ を倍々に進めて端を探すと
+    // 32 を返す。
+    let song = Song::new(
+        SMALL_RATE,
+        169,
+        &[
+            (16, 84, None),
+            (85, 119, Some((67, 6))),
+            (121, 169, Some((94, 62))),
+        ],
+    );
+    assert_eq!(song.spans(), vec![(16, 50), (67, 52), (121, 48)]);
+    assert_eq!(song.range(&[1], TimingEdit::RightEdge), (-30, 17));
+    let at = |delta: u64| {
+        let shifted = 67 + delta as i64;
+        song.with_values(&[(1, (16, 50 + delta)), (2, (shifted, 52 - delta))])
+            .spans()
+    };
+    // 18 では C の終わりが M0 (119) から離れる。
+    assert_eq!(at(18), vec![(16, 68), (85, 20), (107, 62)]);
+    // 32 ではすべての条件をまた満たす。 B の右端は +32 (98)、C の終わりは M0 のまま (119)、書かない手で決めた
+    // 3 番目は M0 のまま。
+    assert_eq!(at(32), vec![(16, 82), (99, 20), (121, 48)]);
 }
 
 #[test]
@@ -589,13 +678,13 @@ const FAMILIES: [Family; 3] = [
     Family {
         notes: 4,
         variants: &[AUTO, SHORT, EARLIER, LATER, LENGTHENED],
-        heads: &[0, 12],
+        heads: &[12],
         gaps: &[0, 2, 12],
         tails: &[0, 12],
     },
     Family {
         notes: 5,
-        variants: &[AUTO, SHORT, EARLIER, LATER],
+        variants: &[AUTO, SHORT, LATER],
         heads: &[12],
         gaps: &[0, 12],
         tails: &[0, 12],
@@ -807,17 +896,6 @@ impl Naive<'_> {
         }
         result
     }
-
-    /// 範囲の外の、条件がまた満たされる δ。
-    fn holds_again(&self, range: &NaiveRange) -> Option<i64> {
-        if range.base != *self.m0 {
-            return None;
-        }
-        let limit = self.song.source_len as i64;
-        (range.hi + 2..=limit)
-            .chain((-limit..=range.lo - 2).rev())
-            .find(|&delta| self.holds(delta, &self.song_at(delta).spans()))
-    }
 }
 
 /// 総当たりの数えたもの。
@@ -828,7 +906,6 @@ struct Tally {
     mismatched: AtomicU64,
     resolved: AtomicU64,
     round_trips: AtomicU64,
-    holds_again: AtomicUsize,
 }
 
 /// 1 つの曲の、選び方と操作によらないもの。
@@ -858,7 +935,7 @@ impl Scene {
 }
 
 /// 1 つの曲の 1 つの選び方と操作を、素朴な計算と比べる。
-fn check_case(scene: &Scene, mask: u32, edit: TimingEdit, scan_beyond: bool, tally: &Tally) {
+fn check_case(scene: &Scene, mask: u32, edit: TimingEdit, tally: &Tally) {
     let Scene {
         song,
         map,
@@ -934,15 +1011,6 @@ fn check_case(scene: &Scene, mask: u32, edit: TimingEdit, scan_beyond: bool, tal
         check_inside(&naive, gaps, *delta, spans, &context);
     }
     check_round_trip(&naive, &plan, &expected, &ids, tally, &context);
-    if scan_beyond && let Some(delta) = naive.holds_again(&expected) {
-        tally.holds_again.fetch_add(1, Ordering::Relaxed);
-        eprintln!(
-            "条件が途切れた先でまた満たされる: 範囲 {}..={}、δ {delta}: {}",
-            expected.lo,
-            expected.hi,
-            context()
-        );
-    }
 }
 
 /// P2: 基準の版が M0 と違う配置には、値の位置に置けずにいて、基準の版で開始が動く、値を書かない手で決めた
@@ -1046,6 +1114,22 @@ fn check_inside(
         let near_selected =
             (i.saturating_sub(1)..=(i + 1).min(count - 1)).any(|j| naive.selected[j]);
         if !near_selected && spans[i] != naive.m0[i] {
+            // 手で決めた音符は、値の開始との差が減るか、開始が同じで長さだけが変わる。 例外は、値の位置に置けずに
+            // いた前の手で決めた音符に引かれて値の開始を通り過ぎ、反対側の同じ差まで行く場合である (範囲の条件は
+            // M0 との差で比べるので、そこまで許す)。
+            if let Some(manual) = song.notes[i].timing.manual {
+                let value = i128::from(manual.start.0);
+                let from_value = i128::from(spans[i].0) - value;
+                let m0_from_value = i128::from(naive.m0[i].0) - value;
+                assert!(
+                    spans[i].0 == naive.m0[i].0
+                        || from_value.abs() < m0_from_value.abs()
+                        || from_value == -m0_from_value,
+                    "δ {delta} で離れた音符 {} が値に近づかずに動く: {}",
+                    i + 1,
+                    context()
+                );
+            }
             let explained = (i.saturating_sub(1)..=(i + 1).min(count - 1)).any(|j| {
                 song.notes[j].timing.manual.is_some_and(|manual| {
                     let src_len = song.notes[j].src.end.0 - song.notes[j].src.start.0;
@@ -1103,11 +1187,14 @@ fn check_round_trip(
     tally.round_trips.fetch_add(1, Ordering::Relaxed);
 }
 
-/// `family` のすべての曲、選び方、操作を調べる。 `scan_beyond` なら、範囲の外の δ も全部調べる。
-fn check_family(family: &Family, scan_beyond: bool) -> Tally {
+/// `scenes` 個の曲を並行で調べる。 `build` は番号から、曲と調べる選び方 (音符の番号のビット) を作る。 両方の操作を調べる。
+fn check_scenes(
+    label: &str,
+    scenes: usize,
+    build: impl Fn(usize) -> (Song, Vec<u32>) + Sync,
+) -> Tally {
     let started = Instant::now();
     let tally = Tally::default();
-    let scenes = family.scene_count();
     let next = AtomicUsize::new(0);
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
     std::thread::scope(|scope| {
@@ -1118,10 +1205,11 @@ fn check_family(family: &Family, scan_beyond: bool) -> Tally {
                     if index >= scenes {
                         break;
                     }
-                    let scene = Scene::new(family.scene(index));
-                    for mask in 1..(1u32 << family.notes) {
+                    let (song, masks) = build(index);
+                    let scene = Scene::new(song);
+                    for mask in masks {
                         for edit in [TimingEdit::Move, TimingEdit::RightEdge] {
-                            check_case(&scene, mask, edit, scan_beyond, &tally);
+                            check_case(&scene, mask, edit, &tally);
                         }
                     }
                 }
@@ -1129,23 +1217,87 @@ fn check_family(family: &Family, scan_beyond: bool) -> Tally {
         }
     });
     eprintln!(
-        "音符 {}: 曲 {scenes}、選び方と操作 {}、動かせる {}、基準の版が M0 と違う {}、範囲の中の δ {}、往復 {}、\
-         また満たされる {}、{threads} スレッド、{:?}",
-        family.notes,
+        "{label}: 曲 {scenes}、選び方と操作 {}、動かせる {}、基準の版が M0 と違う {}、範囲の中の δ {}、往復 {}、\
+         {threads} スレッド、{:?}",
         tally.cases.load(Ordering::Relaxed),
         tally.movable.load(Ordering::Relaxed),
         tally.mismatched.load(Ordering::Relaxed),
         tally.resolved.load(Ordering::Relaxed),
         tally.round_trips.load(Ordering::Relaxed),
-        tally.holds_again.load(Ordering::Relaxed),
         started.elapsed()
     );
     tally
 }
 
+/// `family` のすべての曲と、すべての空でない選び方を調べる。
+fn check_family(family: &Family) -> Tally {
+    let label = format!("音符 {}", family.notes);
+    check_scenes(&label, family.scene_count(), |index| {
+        (family.scene(index), (1..(1u32 << family.notes)).collect())
+    })
+}
+
+/// 決まった列を返す小さな乱数 (xorshift)。
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, bound: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % bound
+    }
+}
+
+/// 乱数の曲の数と、1 曲で調べる選び方の数。
+const RANDOM_SONGS: usize = 6_000;
+const RANDOM_SELECTIONS: usize = 8;
+
+/// `index` 番目の乱数の曲と選び方。 音符は 2〜8 個、間は 0〜25 (半分は短い間の前後の 0〜3)、長さは 1〜90。
+/// 手で決めた音符は半分で、そのうち 3 分の 1 は元の位置、残りは開始のずれ ±60 と長さ 1〜90。 選び方の半分は
+/// 1 つの音符だけ。
+fn random_case(index: usize) -> (Song, Vec<u32>) {
+    let mut rng = Rng((index as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    let count = 2 + rng.below(7);
+    let mut cursor = rng.below(26);
+    let mut specs = Vec::new();
+    for i in 0..count {
+        if i > 0 {
+            cursor += match rng.below(2) {
+                0 => rng.below(4),
+                _ => rng.below(26),
+            };
+        }
+        let len = 1 + rng.below(90);
+        let manual = match rng.below(6) {
+            0..3 => None,
+            3 => Some((cursor as i64, len)),
+            _ => {
+                let start = cursor as i64 + rng.below(121) as i64 - 60;
+                Some((start, 1 + rng.below(90)))
+            }
+        };
+        specs.push((cursor, cursor + len, manual));
+        cursor += len;
+    }
+    let tail = rng.below(26);
+    let song = Song::new(SMALL_RATE, cursor + tail, &specs);
+    let masks = (0..RANDOM_SELECTIONS)
+        .map(|selection| {
+            let mask = if selection % 2 == 0 {
+                1 << rng.below(count)
+            } else {
+                1 + rng.below((1 << count) - 1)
+            };
+            mask as u32
+        })
+        .collect();
+    (song, masks)
+}
+
 #[test]
 fn p4_ranges_match_the_naive_search_for_three_notes() {
-    let tally = check_family(&FAMILIES[0], false);
+    let tally = check_family(&FAMILIES[0]);
     assert!(tally.movable.load(Ordering::Relaxed) > 0);
     assert!(tally.mismatched.load(Ordering::Relaxed) > 0);
     assert!(tally.round_trips.load(Ordering::Relaxed) > 0);
@@ -1153,23 +1305,20 @@ fn p4_ranges_match_the_naive_search_for_three_notes() {
 
 #[test]
 fn p4_ranges_match_the_naive_search_for_four_notes() {
-    let tally = check_family(&FAMILIES[1], false);
+    let tally = check_family(&FAMILIES[1]);
     assert!(tally.movable.load(Ordering::Relaxed) > 0);
 }
 
 #[test]
 fn p4_ranges_match_the_naive_search_for_five_notes() {
-    let tally = check_family(&FAMILIES[2], false);
+    let tally = check_family(&FAMILIES[2]);
     assert!(tally.movable.load(Ordering::Relaxed) > 0);
 }
 
-/// 総当たりの曲には、条件が途切れた先でまた満たされる配置がない。 時間マップの規則を変えてこれが落ちたら、
-/// その配置を代表のテストに加える。
 #[test]
-#[ignore = "範囲の外の δ も全部解くので、数分かかる"]
-fn p4_no_scene_holds_again_beyond_the_range() {
-    for family in &FAMILIES {
-        let tally = check_family(family, true);
-        assert_eq!(tally.holds_again.load(Ordering::Relaxed), 0);
-    }
+fn p4_ranges_match_the_naive_search_for_random_songs() {
+    let tally = check_scenes("乱数", RANDOM_SONGS, random_case);
+    assert!(tally.movable.load(Ordering::Relaxed) > 0);
+    assert!(tally.mismatched.load(Ordering::Relaxed) > 0);
+    assert!(tally.round_trips.load(Ordering::Relaxed) > 0);
 }
