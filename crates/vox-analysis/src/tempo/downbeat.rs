@@ -187,6 +187,7 @@ mod tests {
         eighth_time: 0.0,
         salience: 10.0,
         coherence: 1.0,
+        half_ratio: 0.0,
     };
 
     fn envelope(pcm: &[f32]) -> OnsetEnvelope {

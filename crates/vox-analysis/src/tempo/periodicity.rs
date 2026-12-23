@@ -6,8 +6,9 @@ use std::ops::Range;
 use vox_dsp::{hann, real_magnitudes};
 
 use super::tuning::{
-    BEAT_HARMONICS, COARSE_FFT_FACTOR, MAX_BPM, MIN_BPM, ONSET_PEAK_MIN, ONSET_PEAK_RATIO,
-    PHASE_GRID_POINTS, REFINE_POINTS, REFINE_TOLERANCE, SALIENCE_MIN, SECTION_WINDOW_FRAMES,
+    BEAT_HARMONICS, COARSE_FFT_FACTOR, HALF_RATIO_MIN, HALF_SEARCH_BINS, MAX_BPM, MIN_BPM,
+    ONSET_PEAK_MIN, ONSET_PEAK_RATIO, PHASE_GRID_POINTS, REFINE_POINTS, REFINE_TOLERANCE,
+    SALIENCE_MIN, SECTION_WINDOW_FRAMES,
 };
 use crate::OnsetEnvelope;
 
@@ -22,6 +23,8 @@ pub(crate) struct BeatFit {
     pub(crate) salience: f64,
     /// 8 分音符の位置のそろい方 (0 以上 1 以下)。
     pub(crate) coherence: f64,
+    /// 半分の速さの点数 ÷ 拍の速さに選んだビンの点数。
+    pub(crate) half_ratio: f64,
 }
 
 /// 曲線の `range` (フレームの範囲) に拍を当てはめる。 鳴り始めがないか、周期が際立たなければ `None`。
@@ -47,23 +50,17 @@ pub(crate) fn fit_side_beat(envelope: &OnsetEnvelope, range: Range<usize>) -> Op
 
 /// 鳴り始めの条件を満たした範囲に、拍の周期を当てはめる。 周期が際立たなければ `None`。
 fn fit_periodicity(envelope: &OnsetEnvelope, range: Range<usize>) -> Option<BeatFit> {
-    let values = &envelope.values()[range.clone()];
-    let sum: f64 = values.iter().sum();
-    let mean = sum / values.len() as f64;
-    let centered: Vec<f64> = values.iter().map(|value| value - mean).collect();
-    let (coarse, bin_hz, salience) = coarse_frequency(&centered)?;
+    let curve = CenteredCurve::new(envelope, range);
+    let (coarse, bin_hz, salience, half_ratio) = coarse_frequency(&curve.values)?;
     if salience < SALIENCE_MIN {
         return None;
     }
 
-    // 曲線の時刻は `time_of` が決める (時刻の補正はその中だけで行う)。
-    let start = envelope.time_of(range.start).0;
-    let transform = |frequency: f64| transform(&centered, start, frequency);
     let power = |frequency: f64| {
         BEAT_HARMONICS
             .iter()
             .map(|&(multiple, weight)| {
-                let (re, im) = transform(multiple as f64 * frequency);
+                let (re, im) = curve.transform(multiple as f64 * frequency);
                 weight * weight * (re * re + im * im)
             })
             .sum::<f64>()
@@ -76,14 +73,84 @@ fn fit_periodicity(envelope: &OnsetEnvelope, range: Range<usize>) -> Option<Beat
         REFINE_TOLERANCE * coarse,
     );
 
-    let eighth_time = eighth_phase(&transform, frequency);
-    let (re, im) = transform(2.0 * frequency);
+    let (eighth_time, coherence) = curve.eighth_notes(frequency);
     Some(BeatFit {
         frequency,
         eighth_time,
         salience,
-        coherence: (re.hypot(im) / sum).min(1.0),
+        coherence,
+        half_ratio,
     })
+}
+
+/// 半分の速さのほうが合うとみなせるとき、`fit` を半分の速さに直した当てはめ。 直さないなら `None`。
+/// `range` は `fit` を当てはめた範囲。 際立ちと点数の比は、直す前の値のまま。
+pub(crate) fn halved(
+    envelope: &OnsetEnvelope,
+    range: Range<usize>,
+    fit: &BeatFit,
+) -> Option<BeatFit> {
+    if !supports_half(fit.half_ratio, fit.frequency) {
+        return None;
+    }
+    let frequency = fit.frequency / 2.0;
+    // 8 分音符の間隔が 2 倍になり、元の位置は新しい 8 分音符の裏に当たりうるので、求め直す
+    let (eighth_time, coherence) = CenteredCurve::new(envelope, range).eighth_notes(frequency);
+    Some(BeatFit {
+        frequency,
+        eighth_time,
+        coherence,
+        ..*fit
+    })
+}
+
+/// 点数の比が `half_ratio` の、速さ `frequency` (Hz) の当てはめを半分に直すか。 直した BPM が判定する
+/// 範囲の下限を下回るなら直さない。
+fn supports_half(half_ratio: f64, frequency: f64) -> bool {
+    half_ratio >= HALF_RATIO_MIN && 60.0 * (frequency / 2.0) >= MIN_BPM
+}
+
+/// 平均を引いた、曲線の範囲。
+struct CenteredCurve {
+    values: Vec<f64>,
+    /// 平均を引く前の値の和。
+    sum: f64,
+    /// 最初の値の時刻 (秒)。
+    start: f64,
+}
+
+impl CenteredCurve {
+    fn new(envelope: &OnsetEnvelope, range: Range<usize>) -> Self {
+        // 曲線の時刻は `time_of` が決める (時刻の補正はその中だけで行う)。
+        let start = envelope.time_of(range.start).0;
+        let values = &envelope.values()[range];
+        let sum: f64 = values.iter().sum();
+        let mean = sum / values.len() as f64;
+        Self {
+            values: values.iter().map(|value| value - mean).collect(),
+            sum,
+            start,
+        }
+    }
+
+    /// `Σ e[n]·exp(−2πi·f·t_n)` (窓なし)。 (実部, 虚部)。 `t_n` は `start` から `FRAME_SECONDS` ごと。
+    fn transform(&self, frequency: f64) -> (f64, f64) {
+        self.values
+            .iter()
+            .enumerate()
+            .fold((0.0, 0.0), |(re, im), (n, value)| {
+                let time = self.start + n as f64 * OnsetEnvelope::FRAME_SECONDS;
+                let (sin, cos) = (TAU * frequency * time).sin_cos();
+                (re + value * cos, im - value * sin)
+            })
+    }
+
+    /// 拍の速さ `frequency` の (8 分音符の 1 つの時刻, 8 分音符の位置のそろい方)。
+    fn eighth_notes(&self, frequency: f64) -> (f64, f64) {
+        let eighth_time = eighth_phase(&|harmonic| self.transform(harmonic), frequency);
+        let (re, im) = self.transform(2.0 * frequency);
+        (eighth_time, (re.hypot(im) / self.sum).min(1.0))
+    }
 }
 
 /// 値が `ONSET_PEAK_MIN` 以上のフレームが、曲線が 0 でない最初から最後までのフレーム数の
@@ -116,9 +183,11 @@ fn has_strong_stretch(values: &[f64]) -> bool {
         .any(|run| run[needed - 1] - run[0] < SECTION_WINDOW_FRAMES)
 }
 
-/// 曲線の周波数の成分から、拍の速さの粗い値を選ぶ。 (速さ (Hz), FFT のビンの幅 (Hz), 際立ち)。
+/// 曲線の周波数の成分から、拍の速さの粗い値を選ぶ。 (速さ (Hz), FFT のビンの幅 (Hz), 際立ち, 点数の比)。
+/// 点数の比は、半分の速さの点数 ÷ 選んだ速さの点数。 半分の速さの点数は、そのビンと前後
+/// `HALF_SEARCH_BINS` ビンの点数の最大で、`MIN_BPM` を下回るビンも数える。
 /// 範囲にビンがないか、成分がなければ `None`。 同じ値なら遅いほう。
-fn coarse_frequency(centered: &[f64]) -> Option<(f64, f64, f64)> {
+fn coarse_frequency(centered: &[f64]) -> Option<(f64, f64, f64, f64)> {
     let windowed: Vec<f64> = centered
         .iter()
         .zip(hann(centered.len()))
@@ -129,14 +198,13 @@ fn coarse_frequency(centered: &[f64]) -> Option<(f64, f64, f64)> {
     let bin_hz = 1.0 / (OnsetEnvelope::FRAME_SECONDS * fft_len as f64);
     let first = (MIN_BPM / 60.0 / bin_hz).ceil() as usize;
     let last = (MAX_BPM / 60.0 / bin_hz).floor() as usize;
-    let scores: Vec<f64> = (first..=last)
-        .map(|bin| {
-            BEAT_HARMONICS
-                .iter()
-                .map(|&(multiple, weight)| weight * magnitudes[multiple * bin])
-                .sum()
-        })
-        .collect();
+    let score_of = |bin: usize| {
+        BEAT_HARMONICS
+            .iter()
+            .map(|&(multiple, weight)| weight * magnitudes[multiple * bin])
+            .sum::<f64>()
+    };
+    let scores: Vec<f64> = (first..=last).map(score_of).collect();
     let (best, score) = first_maximum(scores.iter().copied())?;
     if score <= 0.0 {
         return None;
@@ -144,19 +212,17 @@ fn coarse_frequency(centered: &[f64]) -> Option<(f64, f64, f64)> {
     let mut sorted = scores;
     sorted.sort_by(f64::total_cmp);
     let median = sorted[sorted.len() / 2];
-    Some(((first + best) as f64 * bin_hz, bin_hz, score / median))
-}
-
-/// `Σ e[n]·exp(−2πi·f·t_n)` (窓なし)。 (実部, 虚部)。 `t_n` は `start` から `FRAME_SECONDS` ごと。
-fn transform(centered: &[f64], start: f64, frequency: f64) -> (f64, f64) {
-    centered
-        .iter()
-        .enumerate()
-        .fold((0.0, 0.0), |(re, im), (n, value)| {
-            let time = start + n as f64 * OnsetEnvelope::FRAME_SECONDS;
-            let (sin, cos) = (TAU * frequency * time).sin_cos();
-            (re + value * cos, im - value * sin)
-        })
+    let half = (first + best).div_ceil(2);
+    // 短い範囲では、半分のビンが `HALF_SEARCH_BINS` より小さいことがある
+    let half_score = (half.saturating_sub(HALF_SEARCH_BINS)..=half + HALF_SEARCH_BINS)
+        .map(score_of)
+        .fold(0.0, f64::max);
+    Some((
+        (first + best) as f64 * bin_hz,
+        bin_hz,
+        score / median,
+        half_score / score,
+    ))
 }
 
 /// 拍の速さ `frequency` の 8 分音符の 1 つの時刻 (0 以上、8 分音符の長さ未満)。
@@ -357,6 +423,96 @@ mod tests {
         // 60 の少し下は、60 にする
         let found = fit(accented(59.8), 0..7500);
         assert!((found.frequency - 1.0).abs() < 1e-6, "{}", found.frequency);
+    }
+
+    #[test]
+    fn the_half_is_supported_from_a_ratio_of_0_8_and_60_bpm() {
+        let below = |value: f64| f64::from_bits(value.to_bits() - 1);
+        for (ratio, frequency, expected) in [
+            (0.8, 3.0, true),
+            (below(0.8), 3.0, false),
+            (0.9, 2.0, true), // 120 BPM の半分は 60 ちょうど
+            (0.9, below(2.0), false),
+        ] {
+            assert_eq!(
+                supports_half(ratio, frequency),
+                expected,
+                "{ratio}, {frequency}"
+            );
+        }
+    }
+
+    /// 50 フレーム目から `period` フレームごとに、高さが `weights` を繰り返す山がある 30 秒の曲線への
+    /// 当てはめと、それを半分の速さに直した当てはめ。
+    ///
+    /// 山の高さが 1 つおきに `1 : h` のとき、点数の比は `(2.5 + 0.5h) ÷ (2.5 × (1 + h))` になる (山が鋭く、
+    /// 成分の大きさがそろうため)。
+    ///
+    /// 最初の山は、直す前の 8 分音符の長さ (周期 80 なら 40 フレーム) より後に置く。 直す前の 8 分音符の位置を
+    /// 使い続けると、半分に直した後の 8 分音符が山から外れるようにするため。
+    fn fit_and_halve(period: usize, weights: &[f64]) -> (BeatFit, Option<BeatFit>) {
+        let values = pulses(7500, 50, period, weights);
+        let found = fit(values.clone(), 0..7500);
+        let halved = halved(&OnsetEnvelope::from_values(values), 0..7500, &found);
+        (found, halved)
+    }
+
+    #[test]
+    fn a_strong_half_replaces_the_speed() {
+        // 80 フレーム (0.32 秒) ごとの山は 187.5 BPM。 比は理論の値で 0.84。 FFT のビンの位置で、実際の値は
+        // 0.02 近くずれる (0.857)
+        let (found, halved) = fit_and_halve(80, &[4.0, 1.0]);
+        assert!(
+            (found.frequency - 187.5 / 60.0).abs() < 1e-4,
+            "{}",
+            found.frequency
+        );
+        assert!(
+            (found.half_ratio - 0.84).abs() < 0.02,
+            "{}",
+            found.half_ratio
+        );
+        assert!(halved.is_some(), "半分に直す: {found:?}");
+        let halved = halved.expect("直前で確かめた");
+        assert_eq!(
+            halved.frequency.to_bits(),
+            (found.frequency / 2.0).to_bits()
+        );
+        // 山の時刻は、フレーム 50 が 0.208 秒、フレーム 130 が 0.528 秒
+        for time in [0.208, 0.528] {
+            assert!(off_grid(&halved, time) < 0.002, "{}", halved.eighth_time);
+        }
+    }
+
+    #[test]
+    fn a_weak_half_keeps_the_speed() {
+        // 比は理論の値で 0.733。 FFT のビンの位置で、実際の値は 0.02 近くずれる (0.747)
+        let (found, halved) = fit_and_halve(80, &[2.0, 1.0]);
+        assert!(
+            (found.frequency - 187.5 / 60.0).abs() < 1e-4,
+            "{}",
+            found.frequency
+        );
+        assert!(
+            (found.half_ratio - 0.733).abs() < 0.02,
+            "{}",
+            found.half_ratio
+        );
+        assert_eq!(halved, None);
+    }
+
+    #[test]
+    fn a_half_below_60_bpm_is_not_used() {
+        // 124 フレームごとの山は約 120.97 BPM で、半分は約 60.48 BPM
+        let (found, halved) = fit_and_halve(124, &[4.0, 1.0]);
+        assert!(
+            halved.is_some_and(|fit| (60.0 * fit.frequency - 60.48).abs() < 0.05),
+            "{found:?} {halved:?}"
+        );
+        // 126 フレームごとの山は約 119.05 BPM で、半分は 60 に届かない
+        let (found, halved) = fit_and_halve(126, &[4.0, 1.0]);
+        assert!(found.half_ratio >= 0.8, "{}", found.half_ratio);
+        assert_eq!(halved, None);
     }
 
     #[test]
