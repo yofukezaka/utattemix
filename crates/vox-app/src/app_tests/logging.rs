@@ -363,6 +363,16 @@ fn l1_warnings_and_errors_of_the_eframe_storage_are_written_with_their_level_and
     );
 }
 
+/// 受け手は、eframe の非公開のモジュールの名前をターゲットとして待つ。 `storage_dir` はそのモジュールの関数の再公開
+/// なので、eframe の版を上げてモジュールが移ると、ここで分かる。
+#[test]
+fn l1_the_eframe_storage_module_is_where_the_bridge_expects_it() {
+    assert_eq!(
+        std::any::type_name_of_val(&eframe::storage_dir),
+        "eframe::native::file_storage::storage_dir"
+    );
+}
+
 #[test]
 fn l3_lower_levels_and_other_targets_are_not_written() {
     let dir = TempDir::new("log-f174-l3");
