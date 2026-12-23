@@ -86,8 +86,8 @@ impl TimeMapStore {
 }
 
 impl TimeMapMemo {
-    /// `phrases` の音符の値が、覚えているフレーズの音符の値と同じか。 フレーズの `Arc` がすべて同じなら値を比べない。 `Arc` が違って値が
-    /// 同じなら、次に比べずに済むように `phrases` を覚え直す。
+    /// `phrases` の音符の値が、覚えているフレーズの音符の値と同じか。 フレーズの `Arc` がすべて同じなら値を比べない。
+    /// `Arc` が違って値が同じなら、次に比べずに済むように `phrases` を覚え直す。
     fn has_notes_of(&mut self, phrases: &[Arc<Phrase>]) -> bool {
         let same_phrases = self.phrases.len() == phrases.len()
             && self
