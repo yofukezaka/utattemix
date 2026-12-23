@@ -324,9 +324,10 @@ fn a_tempo_of_101_bpm_is_detected_for_five_minutes() {
 /// 100 BPM 以下の一定のテンポの伴奏で、BPM が正しい速さかその 2 倍の 0.2% 以内になり、選んだ速さの
 /// 格子が曲の終わりまで 20 ms 以内で合う。
 ///
-/// 今の式 (拍の速さとその 2 倍・4 倍の成分の和) は、8 分音符が鳴っている曲などで 2 倍の速さを選ぶ。
-/// 100 BPM 以下は 2 倍も判定する範囲に入るための既知の制限で、ユーザーが「半分にする」で直す
-/// (理由は `docs/thoughts/2026-12-23-tempo-octave-error.md`)。
+/// 点数の式 (拍の速さとその 2 倍・4 倍の成分の和) は、8 分音符が鳴っている曲などで 2 倍の速さを選ぶ。
+/// 100 BPM 以下は 2 倍も判定する範囲に入るためである (理由は
+/// `docs/thoughts/2026-12-23-tempo-octave-error.md`)。 選んだ速さの半分の点数が 8 割以上なら半分に直すが、
+/// 8 割に届かない曲では 2 倍が残る。 残る 2 倍は、ユーザーが「半分にする」で直す。
 fn assert_slow_tempo(bpm: f64) {
     let song = accompaniment(&AccompanimentSpec::new(12_000, 300.0, bpm));
     let section = section(&song.pcm, 12_000);
@@ -953,4 +954,90 @@ fn a_beginning_without_drums_is_not_split() {
     spec.drumless = Some((0.0, 30.0));
     let section = assert_not_split(&spec);
     assert_bpm(&section, 120.0, 0.002);
+}
+
+// 半分の速さの確認 (#315)
+
+#[test]
+fn the_sections_of_a_song_with_a_tempo_change_do_not_change_even_if_the_slow_section_is_doubled() {
+    let mut spec = changing(120.0, 96.0, &[(60.0, 120.0)]);
+    spec.hats = HatDivision::Quarters;
+    let found = sections(&accompaniment(&spec).pcm);
+    println!("{found:?}");
+    // 値は、半分の速さの確認を入れる前の実装の結果。 前の区間だけなら半分に直る比 (約 0.99) がある
+    let close = |actual: f64, expected: f64| (actual - expected).abs() <= 1e-6;
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert_eq!(found[0].start, None);
+    assert!(close(found[0].bpm, 192.000_393_447_876), "{found:?}");
+    assert!(
+        close(found[0].bar_start.0, 0.000_452_517_139_104),
+        "{found:?}"
+    );
+    assert!(
+        found[1]
+            .start
+            .is_some_and(|start| close(start.0, 60.000_350_912_769)),
+        "{found:?}"
+    );
+    assert!(close(found[1].bpm, 119.999_594_650_268), "{found:?}");
+    assert!(close(found[1].bar_start.0, 60.000_350_912_769), "{found:?}");
+}
+
+/// 4 分の刻みの 96 BPM の伴奏が 96 BPM になり、拍と小節の頭が曲の終わりまで 20 ms 以内で合う。
+fn assert_halved(mut spec: AccompanimentSpec) {
+    spec.hats = HatDivision::Quarters;
+    let song = accompaniment(&spec);
+    let section = section(&song.pcm, 12_000);
+    let (beats, bars) = (
+        beat_error(&section, &song.beats),
+        bar_error(&section, &song.bars),
+    );
+    println!(
+        "{} 秒, first_bar {}: 判定 {} BPM, 拍のずれの最大 {} ms, 小節の頭のずれの最大 {} ms",
+        spec.seconds,
+        spec.first_bar,
+        section.bpm,
+        beats * 1000.0,
+        bars * 1000.0
+    );
+    assert_bpm(&section, 96.0, 0.002);
+    assert!(beats <= 0.020, "拍のずれ {} ms", beats * 1000.0);
+    assert!(bars <= 0.020, "小節の頭のずれ {} ms", bars * 1000.0);
+}
+
+#[test]
+fn a_slow_song_chosen_at_double_speed_is_halved() {
+    // 360 秒と下の 60 秒は、半分の速さの確認を入れる前の実装が 192 BPM を選び、半分に直す経路を通る長さ。
+    // この伴奏は 96 と 192 の点数がほぼ同じで、長さによっては (300 秒など) 初めから 96 が選ばれる
+    assert_halved(AccompanimentSpec::new(12_000, 360.0, 96.0));
+    let mut spec = AccompanimentSpec::new(12_000, 60.0, 96.0);
+    spec.first_bar = 1.75;
+    spec.lead_in = true;
+    assert_halved(spec);
+}
+
+#[test]
+fn a_song_with_a_short_tempo_change_is_halved_as_one_tempo() {
+    // 後ろの区間が 30 秒に満たないので区切らず、曲全体を 1 つのテンポとして扱う
+    let mut spec = changing(60.0, 96.0, &[(45.0, 120.0)]);
+    spec.hats = HatDivision::Quarters;
+    let section = section(&accompaniment(&spec).pcm, 12_000);
+    assert!((section.bpm - 96.0).abs() <= 0.1, "BPM {}", section.bpm);
+}
+
+#[test]
+fn the_halved_tempo_does_not_depend_on_the_number_of_threads() {
+    let mut spec = AccompanimentSpec::new(12_000, 60.0, 96.0);
+    spec.hats = HatDivision::Quarters;
+    let pcm = accompaniment(&spec).pcm;
+    let run = |threads| {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .expect("スレッドプールを作る");
+        pool.install(|| section(&pcm, 12_000))
+    };
+    let single = run(1);
+    assert_eq!(run(4), single);
+    assert_bpm(&single, 96.0, 0.002);
 }
