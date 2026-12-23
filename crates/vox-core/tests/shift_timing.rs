@@ -240,6 +240,15 @@ fn listing_does_not_change_the_input_file() {
     assert_eq!(fs::read(&input).unwrap(), before);
 }
 
+#[test]
+fn the_usage_names_the_short_gap_argument() {
+    let result = run(&[], workspace_root());
+    assert!(
+        matches!(&result, Err(message) if message.contains("--short-gap-max-ms <0 以上の整数>")),
+        "{result:?}"
+    );
+}
+
 // ---- 書き出し (L2・L3・L5) ----
 
 /// 1 ミリ秒のフレーム数 (48000 Hz)。
@@ -1346,6 +1355,89 @@ fn l4_numeric_arguments_may_come_before_the_edits() {
     assert_eq!(before, after);
 }
 
+/// 音符の表の番号 `number` の行。
+fn note_row(text: &str, number: usize) -> Option<&str> {
+    let prefix = format!("{number}\t");
+    text.split("\n\n")
+        .next()
+        .unwrap()
+        .lines()
+        .find(|line| line.starts_with(&prefix))
+}
+
+/// 間の表の行のうち、元の開始が `[from, to)` (フレーム) の中のもの。 間の表の区分は音符の終わりの少し後から
+/// 始まるので、開始の一致ではなく、間の範囲の中かで選ぶ。
+fn gap_rows_within(text: &str, from: u64, to: u64) -> Vec<&str> {
+    let seconds = |frames: u64| frames as f64 / f64::from(RATE);
+    text.split("\n\n")
+        .nth(1)
+        .unwrap()
+        .lines()
+        .skip(1)
+        .filter(|line| {
+            let start: f64 = line.split('\t').next().unwrap().parse().unwrap();
+            (seconds(from)..seconds(to)).contains(&start)
+        })
+        .collect()
+}
+
+#[test]
+fn l4_the_short_gap_limit_decides_whether_a_gap_keeps_its_length() {
+    let samples = mono_signal();
+    let base = base_spans(&samples, 1);
+    // 音符 2 と 3 の間の長さは、解析した値を使う (解析の間は 1 ホップ単位なので、整数のミリ秒になる)
+    let gap_start = base[1].start.0 as u64 + base[1].len.0;
+    let gap = base[2].start.0 as u64 - gap_start;
+    assert_eq!(gap % FRAMES_PER_MS as u64, 0, "間は整数のミリ秒: {gap}");
+    let gap_ms = u32::try_from(gap / FRAMES_PER_MS as u64).expect("収まる");
+    assert!(gap_ms > 50, "既定の上限より長い間で確かめる: {gap_ms}");
+
+    let edit = "3:+40:0";
+    let moved = 40 * FRAMES_PER_MS as u64;
+    let check = |limit: u32, label: &str| {
+        let (text, _wav) = render_with(1, label, &[edit, "--short-gap-max-ms", &limit.to_string()]);
+        let map = direct_time_map(
+            &samples,
+            1,
+            &[edit],
+            &TimeMapParams {
+                short_gap_max_ms: limit,
+                ..TimeMapParams::default()
+            },
+        );
+        assert_eq!(
+            text,
+            expected_result(&map, &[3], &base),
+            "上限 {limit} ms の時間マップと同じ"
+        );
+        text
+    };
+
+    // 上限が間の長さちょうど: 短い間は長さが変わらず、音符 2 が 40 ms 伸びる
+    let short = check(gap_ms, "shift-timing-l4-short-gap-at-limit");
+    let gap_end = gap_start + gap;
+    assert_eq!(
+        gap_rows_within(&short, gap_start, gap_end),
+        Vec::<&str>::new(),
+        "{short}"
+    );
+    let second = note_row(&short, 2).unwrap_or_else(|| panic!("音符 2 の行がある: {short}"));
+    assert_eq!(
+        second.split('\t').nth(2),
+        Some(ms(base[1].len.0 + moved).as_str()),
+        "{second}"
+    );
+
+    // 上限が 1 ms 短い: 間が 40 ms 延び、音符 2 は変わらない
+    let long = check(gap_ms - 1, "shift-timing-l4-short-gap-above-limit");
+    let changes: Vec<&str> = gap_rows_within(&long, gap_start, gap_end)
+        .iter()
+        .map(|row| row.split('\t').nth(3).unwrap())
+        .collect();
+    assert_eq!(changes, ["40.0"], "{long}");
+    assert_eq!(note_row(&long, 2), None, "{long}");
+}
+
 // ---- parse_params ----
 
 fn strings(args: &[&str]) -> Vec<String> {
@@ -1454,6 +1546,42 @@ fn parse_params_rejects_bad_arguments() {
     }
 }
 
+#[test]
+fn parse_params_reads_the_short_gap_limit() {
+    for (text, expected) in [("10", 10), ("50", 50), ("0", 0)] {
+        let parsed = parse_params(&strings(&["--short-gap-max-ms", text]));
+        assert_eq!(
+            parsed,
+            Ok((
+                TimeMapParams {
+                    short_gap_max_ms: expected,
+                    ..TimeMapParams::default()
+                },
+                TimeRenderParams::default()
+            )),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn parse_params_rejects_a_bad_short_gap_limit() {
+    let cases: &[&[&str]] = &[
+        &["--short-gap-max-ms", "-1"],
+        &["--short-gap-max-ms", "1.5"],
+        &["--short-gap-max-ms", ""],
+        &["--short-gap-max-ms"],
+        &["--short-gap-max-ms", "10", "--short-gap-max-ms", "10"],
+    ];
+    for args in cases {
+        let result = parse_params(&strings(args));
+        assert!(
+            matches!(&result, Err(message) if message.starts_with("数値の引数が誤っています: ") && message.contains(args[0])),
+            "{args:?}: {result:?}"
+        );
+    }
+}
+
 // ---- 数値の引数の誤り (L5) ----
 
 /// 数値の引数の誤りの例 (入力を読む前に分かるもの)。
@@ -1464,6 +1592,11 @@ const BAD_PARAMS: &[&[&str]] = &[
     &["--consonant-max-ms"],
     &["--repeat-ms", "30-10"],
     &["--stretch-range", "1.2-2"],
+    &["--short-gap-max-ms", "-1"],
+    &["--short-gap-max-ms", "1.5"],
+    &["--short-gap-max-ms", ""],
+    &["--short-gap-max-ms"],
+    &["--short-gap-max-ms", "10", "--short-gap-max-ms", "20"],
 ];
 
 #[test]

@@ -22,7 +22,7 @@ use super::safe_output::{check_paths, read_input, write_new_wav};
 use super::shift_vocal::{MemorySource, analyze_base, parse_shift};
 
 /// 使い方の文。
-const USAGE: &str = "使い方: shift_timing list <ボーカルのファイル>\n        shift_timing render <ボーカルのファイル> <出力のファイル> <変更>... [数値の引数]...\n変更: <番号>:<移動量 ms>:<長さの変化量 ms>[:<移調量 セント>]\n数値の引数: --consonant-max-ms <正の整数> / --quiet-range-db <正の実数> / --repeat-ms <MIN-MAX> / --stretch-range <MIN-MAX>";
+const USAGE: &str = "使い方: shift_timing list <ボーカルのファイル>\n        shift_timing render <ボーカルのファイル> <出力のファイル> <変更>... [数値の引数]...\n変更: <番号>:<移動量 ms>:<長さの変化量 ms>[:<移調量 セント>]\n数値の引数: --consonant-max-ms <正の整数> / --quiet-range-db <正の実数> / --repeat-ms <MIN-MAX> / --stretch-range <MIN-MAX> / --short-gap-max-ms <0 以上の整数>";
 
 /// 一覧の見出しの行 (タブ区切り)。
 const LIST_HEADER: &str = "番号\t開始 (s)\t長さ (ms)\t前の間 (ms)\t後ろの間 (ms)";
@@ -455,9 +455,9 @@ pub fn result_table(
 }
 
 /// 数値の引数を解く。 `args` は `--consonant-max-ms <正の整数>`・`--quiet-range-db <正の実数>`・
-/// `--repeat-ms <MIN-MAX>` (正の整数、MIN ≤ MAX)・`--stretch-range <MIN-MAX>` (0 < MIN ≤ 1 ≤ MAX の実数) を、
-/// 名前と値の順に並べたもの。 書かなかった値は `TimeMapParams::default()` と `TimeRenderParams::default()`
-/// のまま (つなぎの長さは変えられない)。
+/// `--repeat-ms <MIN-MAX>` (正の整数、MIN ≤ MAX)・`--stretch-range <MIN-MAX>` (0 < MIN ≤ 1 ≤ MAX の実数)・
+/// `--short-gap-max-ms <0 以上の整数>` (0 は短い間なし) を、名前と値の順に並べたもの。 書かなかった値は
+/// `TimeMapParams::default()` と `TimeRenderParams::default()` のまま (つなぎの長さは変えられない)。
 ///
 /// # Errors
 ///
@@ -501,6 +501,11 @@ pub fn parse_params(args: &[String]) -> Result<(TimeMapParams, TimeRenderParams)
                     .ok_or_else(invalid)?;
                 map_params.stretch_min = min;
                 map_params.stretch_max = max;
+            }
+            "--short-gap-max-ms" => {
+                map_params.short_gap_max_ms = value
+                    .and_then(|text| text.parse::<u32>().ok())
+                    .ok_or_else(invalid)?;
             }
             _ => return Err(format!("数値の引数が誤っています: {name}")),
         }
@@ -656,8 +661,8 @@ fn assemble_plan(
 #[cfg(test)]
 mod tests {
     use vox_model::{
-        AnalysisHash, FrameClass, FrameCount, OutputSpan, SourceFrame, SourceHash, SourceRange,
-        TrackFrame,
+        AnalysisHash, FrameClass, FrameCount, Layered, NoteId, OutputSpan, SourceFrame, SourceHash,
+        SourceRange, TimingLayers, TrackFrame,
     };
     use vox_render::TimePlannedKind;
 
@@ -691,6 +696,150 @@ mod tests {
             pitch_marks,
             phrases: Vec::new(),
         }
+    }
+
+    /// 音源の `[start, end)` の、手で組んだ音符。
+    fn hand_note(id: u64, start: u64, end: u64) -> Note {
+        fn layered<T: Copy>(base: T) -> Layered<T> {
+            Layered {
+                base,
+                auto: None,
+                manual: None,
+            }
+        }
+        Note {
+            id: NoteId(id),
+            src: SourceRange {
+                start: SourceFrame(start),
+                end: SourceFrame(end),
+            },
+            center: layered(Cents(6000.0)),
+            modulation_scale: layered(1.0),
+            drift_scale: layered(1.0),
+            gain_db: layered(0.0),
+            confidence: 1.0,
+            tags: Default::default(),
+            timing: TimingLayers {
+                base: OutputSpan {
+                    start: TrackFrame(i64::try_from(start).expect("収まる")),
+                    len: FrameCount(end - start),
+                },
+                manual: None,
+            },
+            muted: false,
+            curve_override: None,
+            boundaries_edited: false,
+            pitch_correction_held: false,
+        }
+    }
+
+    /// 48000 Hz で 1.2 秒の、手で組んだ解析の結果。 400 ms の音符が 2 つで、間は `gap` フレーム。 音符の中は
+    /// 有声、ほかは無音。
+    fn two_notes_with_a_gap(gap: u64) -> Analyzed {
+        let notes = [(4_800, 24_000), (24_000 + gap, 43_200 + gap)];
+        let voiced: Vec<bool> = (0..241_u64)
+            .map(|index| {
+                notes
+                    .iter()
+                    .any(|&(start, end)| (start..end).contains(&(index * 240)))
+            })
+            .collect();
+        let frames = AnalysisFrames::new(
+            48_000,
+            240,
+            1,
+            voiced
+                .iter()
+                .map(|&voiced| voiced.then_some(Cents(6000.0)))
+                .collect(),
+            vec![None; voiced.len()],
+            voiced
+                .iter()
+                .map(|&voiced| if voiced { 1.0 } else { 0.0 })
+                .collect(),
+            voiced
+                .iter()
+                .map(|&voiced| if voiced { -20.0 } else { -60.0 })
+                .collect(),
+            voiced
+                .iter()
+                .map(|&voiced| {
+                    if voiced {
+                        FrameClass::Voiced
+                    } else {
+                        FrameClass::Silence
+                    }
+                })
+                .collect(),
+        )
+        .expect("解析のフレームの値");
+        let phrase = Phrase::new(
+            notes
+                .iter()
+                .zip(1..)
+                .map(|(&(start, end), id)| hand_note(id, start, end))
+                .collect(),
+        )
+        .expect("音符の順");
+        Analyzed {
+            frames,
+            phrases: vec![Arc::new(phrase)],
+            ..empty_analyzed()
+        }
+    }
+
+    /// 音符 2 を 40 ms 遅らせた結果の表を、`--short-gap-max-ms 10` で作る。 音符の表の行は、番号・開始・長さの列
+    /// だけにする。
+    fn tables_with_a_limit_of_ten_ms(gap: u64) -> (Vec<String>, Vec<String>) {
+        let args = ["--short-gap-max-ms".to_string(), "10".to_string()];
+        let parsed = parse_params(&args);
+        assert!(parsed.is_ok(), "{parsed:?}");
+        let (map_params, _) = parsed.unwrap_or_default();
+        let analyzed = two_notes_with_a_gap(gap);
+        let edits = [NoteEdit {
+            number: 2,
+            shift_ms: 40,
+            len_delta_ms: 0,
+            cents: None,
+        }];
+        let phrases = apply_edits(&analyzed, &edits).expect("変更");
+        let map = resolve_time_map(&TimeMapInput {
+            phrases: &phrases,
+            frames: Some(&analyzed.frames),
+            source_len: FrameCount(57_600),
+            sample_rate: 48_000,
+            params: &map_params,
+        });
+        let text = result_table(&analyzed, &phrases, &edits, &map, 48_000);
+        let (note_table, gap_table) = text.split_once("\n\n").expect("表が 2 つ");
+        let note_rows = note_table
+            .lines()
+            .skip(1)
+            .map(|line| line.split('\t').take(3).collect::<Vec<_>>().join("\t"))
+            .collect();
+        let gap_rows = gap_table.lines().skip(1).map(str::to_string).collect();
+        (note_rows, gap_rows)
+    }
+
+    #[test]
+    fn a_gap_of_exactly_the_short_gap_limit_keeps_its_length() {
+        // 10 ms は 480 フレーム
+        let (note_rows, gap_rows) = tables_with_a_limit_of_ten_ms(480);
+        // 音符 1 が 40 ms 伸びる。 間の表は曲の終わりの間だけ (曲の終わりの間は短い間にならない)。 間の区分は、
+        // 音符の直後のつなぎの長さ (5 ms) の後から始まる
+        assert_eq!(note_rows, ["1\t0.100\t440.0", "2\t0.550\t400.0"]);
+        assert_eq!(gap_rows, ["0.915\t285.0\t0.955\t-40.0"]);
+    }
+
+    #[test]
+    fn a_gap_one_frame_longer_than_the_short_gap_limit_is_stretched() {
+        let (note_rows, gap_rows) = tables_with_a_limit_of_ten_ms(481);
+        // 音符 1 は変わらず、音符の間が 40 ms 延びる
+        assert_eq!(note_rows, ["2\t0.550\t400.0"]);
+        assert_eq!(
+            gap_rows,
+            ["0.505\t5.0\t0.505\t40.0", "0.915\t285.0\t0.955\t-40.0"]
+        );
     }
 
     #[test]

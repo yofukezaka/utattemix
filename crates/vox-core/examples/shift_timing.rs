@@ -32,8 +32,11 @@
 //! | `--quiet-range-db` | 正の実数 | 最も静かな所を決める、静かさの幅 (dB) |
 //! | `--repeat-ms` | `MIN-MAX` (正の整数、MIN ≤ MAX) | 間を延ばすときに繰り返す長さの範囲 (ミリ秒) |
 //! | `--stretch-range` | `MIN-MAX` (0 < MIN ≤ 1 ≤ MAX) | 伸縮の判定の範囲。 範囲の外は `範囲の外` が `yes` |
+//! | `--short-gap-max-ms` | 0 以上の整数 | 短い間の上限 (ミリ秒。 ちょうどを含む)。 音符どうしのこの長さ以下の間は伸び縮みしない。 0 は短い間なし |
 //!
 //! 例: `render in.wav out.wav 12:-30:0 --consonant-max-ms 30 --stretch-range 0.5-2.5`
+//!
+//! 例: `render in.wav out.wav 12:-30:0 --short-gap-max-ms 10`
 //!
 //! 処理の本体は `vox_core::dev::shift_timing::run`。 結果は標準出力に、エラーは標準エラーに出す。
 
