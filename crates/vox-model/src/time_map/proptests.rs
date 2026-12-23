@@ -463,7 +463,9 @@ fn wavy_frames(scene: &RandomScene, rng: &mut super::fixture::Rng) -> AnalysisFr
 #[test]
 fn voiced_limit_zero_matches_the_results_before_voiced_consonants() {
     // 有声の子音の規則を入れる前のコードで記録した値。 上限 0 なら、規則を入れた後も同じになる。
+    // 値を記録したときの短い間の上限は 50 ミリ秒。
     let params = TimeMapParams {
+        short_gap_max_ms: 50,
         voiced_consonant_max_ms: 0,
         ..TimeMapParams::default()
     };
@@ -483,7 +485,7 @@ fn voiced_limit_zero_matches_the_results_before_voiced_consonants() {
     assert_eq!(hash.0, 1_640_510_648_419_634_149);
 }
 
-/// 短い間 (1〜50) をすべて詰めて 0 フレームにし、後ろの音符と `manual` の開始位置も詰めた分だけ前へ
+/// 短い間 (1〜10) をすべて詰めて 0 フレームにし、後ろの音符と `manual` の開始位置も詰めた分だけ前へ
 /// ずらした場面と、音符ごとの、その音符より前に詰めた長さの合計。
 fn close_short_gaps(scene: &RandomScene) -> (RandomScene, Vec<u64>) {
     let mut notes = Vec::new();
@@ -494,7 +496,7 @@ fn close_short_gaps(scene: &RandomScene) -> (RandomScene, Vec<u64>) {
     let mut previous_end = None;
     for &(start, end, manual) in &scene.notes {
         if let Some(previous_end) = previous_end
-            && (1..=50).contains(&(start - previous_end))
+            && (1..=10).contains(&(start - previous_end))
         {
             cells.extend_from_slice(&scene.cells[copied..previous_end as usize]);
             copied = start as usize;
@@ -513,18 +515,18 @@ fn close_short_gaps(scene: &RandomScene) -> (RandomScene, Vec<u64>) {
 #[test]
 fn short_gaps_resolve_like_touching_notes() {
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
-    // 短い間が 1 つ以上ある場面と、50 ちょうどの間がある場面の数。
+    // 短い間が 1 つ以上ある場面と、10 ちょうどの間がある場面の数。
     let mut with_short_gap = 0;
     let mut with_limit_gap = 0;
     for round in 0..400 {
-        let scene = random_scene(&mut rng);
+        let scene = random_scene_around(&mut rng, 10);
         let (closed, removed_before) = close_short_gaps(&scene);
         with_short_gap += usize::from(closed.source_len() < scene.source_len());
         with_limit_gap += usize::from(
             scene
                 .notes
                 .windows(2)
-                .any(|pair| pair[1].0 - pair[0].1 == 50),
+                .any(|pair| pair[1].0 - pair[0].1 == 10),
         );
         let resolve = |scene: &RandomScene| {
             resolve_default(

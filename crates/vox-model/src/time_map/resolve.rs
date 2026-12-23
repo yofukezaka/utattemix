@@ -1020,12 +1020,12 @@ mod tests {
                 ],
             ),
             (
-                50,
-                (1450, 300),
+                10,
+                (1410, 300),
                 [
                     (1000, 400, false, false),
-                    (1450, 300, false, false),
-                    (1800, 200, false, false),
+                    (1410, 300, false, false),
+                    (1720, 200, false, false),
                 ],
             ),
             (
@@ -1038,31 +1038,31 @@ mod tests {
                 ],
             ),
             (
-                50,
-                (1250, 300),
+                10,
+                (1210, 300),
                 [
                     (1000, 200, false, false),
-                    (1250, 300, false, false),
-                    (1600, 400, false, false),
+                    (1210, 300, false, false),
+                    (1520, 400, false, false),
                 ],
             ),
-            // 51 は短い間より長い間。 間が先に縮み (G は 10)、C は動かない。
+            // 11 は短い間より長い間。 間が先に縮み (G は 10)、C は動かない。
             (
-                51,
-                (1451, 300),
+                11,
+                (1411, 300),
                 [
                     (1000, 300, false, false),
-                    (1451, 241, false, true),
-                    (1702, 300, false, false),
+                    (1411, 201, false, true),
+                    (1622, 300, false, false),
                 ],
             ),
             (
-                51,
-                (1251, 300),
+                11,
+                (1211, 300),
                 [
-                    (1000, 241, false, false),
-                    (1251, 300, false, false),
-                    (1702, 300, false, false),
+                    (1000, 201, false, false),
+                    (1211, 300, false, false),
+                    (1622, 300, false, false),
                 ],
             ),
         ];
@@ -1091,8 +1091,8 @@ mod tests {
         };
         let b = (1420, 300, false, false);
         assert_eq!(behind(5), vec![a, b, (1725, 380, false, false)]);
-        assert_eq!(behind(50), vec![a, b, (1770, 380, false, false)]);
-        assert_eq!(behind(51), vec![a, b, (1851, 300, false, false)]);
+        assert_eq!(behind(10), vec![a, b, (1730, 380, false, false)]);
+        assert_eq!(behind(11), vec![a, b, (1811, 300, false, false)]);
         // 前の間 g だけ変え、後ろの間は長い。 B を後ろへ 40 動かす。
         let front = |g: u64, b_start: i64| {
             run(
@@ -1114,40 +1114,40 @@ mod tests {
             ]
         );
         assert_eq!(
-            front(50, 1390),
+            front(10, 1350),
             vec![
                 longer_a,
-                (1390, 300, false, false),
-                (1750, 300, false, false)
+                (1350, 300, false, false),
+                (1710, 300, false, false)
             ]
         );
         assert_eq!(
-            front(51, 1391),
-            vec![a, (1391, 300, false, false), (1751, 300, false, false)]
+            front(11, 1351),
+            vec![a, (1351, 300, false, false), (1711, 300, false, false)]
         );
     }
 
     #[test]
     fn changing_len_moves_the_note_after_a_short_gap() {
         let a = (1000, 300, false, false);
-        // 間 50: B [1350,1650)、C [1700,2000)。
-        let at_50 = |b_manual: (i64, u64)| run(&evenly_gapped(50, b_manual), 3000);
+        // 間 10: B [1310,1610)、C [1620,1920)。
+        let at_10 = |b_manual: (i64, u64)| run(&evenly_gapped(10, b_manual), 3000);
         assert_eq!(
-            at_50((1350, 400)),
-            vec![a, (1350, 400, false, false), (1800, 200, false, false)]
+            at_10((1310, 400)),
+            vec![a, (1310, 400, false, false), (1720, 200, false, false)]
         );
         assert_eq!(
-            at_50((1350, 500)),
-            vec![a, (1350, 500, false, false), (1900, 100, false, false)]
+            at_10((1310, 500)),
+            vec![a, (1310, 500, false, false), (1820, 100, false, false)]
         );
         // C が最短の 100 なので、B は 500 で止まる。
         assert_eq!(
-            at_50((1350, 501)),
-            vec![a, (1350, 500, false, true), (1900, 100, false, false)]
+            at_10((1310, 501)),
+            vec![a, (1310, 500, false, true), (1820, 100, false, false)]
         );
         assert_eq!(
-            at_50((1350, 200)),
-            vec![a, (1350, 200, false, false), (1600, 400, false, false)]
+            at_10((1310, 200)),
+            vec![a, (1310, 200, false, false), (1520, 400, false, false)]
         );
         assert_eq!(
             run(&evenly_gapped(1, (1301, 400)), 3000),
@@ -1157,104 +1157,104 @@ mod tests {
 
     #[test]
     fn manual_neighbors_across_a_short_gap() {
-        // A [1000,1300)・B [1350,1650) は手で決め、C [1700,2000) は手で決めていない。 間はどれも 50。
+        // A [1000,1300)・B [1310,1610) は手で決め、C [1620,1920) は手で決めていない。 間はどれも 10。
         let scene = |b_start: i64| {
             run(
                 &[
                     manual(1000, 1300, 1000, 300),
-                    manual(1350, 1650, b_start, 300),
-                    auto(1700, 2000),
+                    manual(1310, 1610, b_start, 300),
+                    auto(1620, 1920),
                 ],
                 3000,
             )
         };
         assert_eq!(
-            scene(1300),
+            scene(1260),
             vec![
                 (1000, 250, false, true),
-                (1300, 300, false, false),
-                (1650, 350, false, false),
+                (1260, 300, false, false),
+                (1570, 350, false, false),
             ]
         );
         assert_eq!(
-            scene(1400),
+            scene(1360),
             vec![
                 (1000, 350, false, true),
-                (1400, 300, false, false),
-                (1750, 250, false, false),
+                (1360, 300, false, false),
+                (1670, 250, false, false),
             ]
         );
         assert_eq!(
-            scene(1150),
+            scene(1110),
             vec![
                 (1000, 100, false, true),
-                (1150, 300, false, false),
-                (1500, 500, false, false),
+                (1110, 300, false, false),
+                (1420, 500, false, false),
             ]
         );
         // A の最短の長さ 100 より手前へは動かせない。
         assert_eq!(
-            scene(1149),
+            scene(1109),
             vec![
                 (1000, 100, false, true),
-                (1150, 300, true, false),
-                (1500, 500, false, false),
+                (1110, 300, true, false),
+                (1420, 500, false, false),
             ]
         );
     }
 
     #[test]
     fn an_unstretchable_manual_note_moves_together_across_a_short_gap() {
-        // A [1000,1050) は伸ばせない。 B [1100,1400)。
+        // A [1000,1050) は伸ばせない。 B [1060,1360)。
         let scene = |a_start: i64| {
             run(
                 &[
                     manual(1000, 1050, a_start, 50),
-                    manual(1100, 1400, 1150, 300),
+                    manual(1060, 1360, 1110, 300),
                 ],
                 3000,
             )
         };
         assert_eq!(
             scene(1000),
-            vec![(1000, 50, false, false), (1100, 300, true, false)]
+            vec![(1000, 50, false, false), (1060, 300, true, false)]
         );
         assert_eq!(
             scene(1050),
-            vec![(1050, 50, false, false), (1150, 300, false, false)]
+            vec![(1050, 50, false, false), (1110, 300, false, false)]
         );
         // 長さ 51 の A は伸ばせる。
         assert_eq!(
             run(
-                &[manual(1000, 1051, 1000, 51), manual(1101, 1401, 1151, 300),],
+                &[manual(1000, 1051, 1000, 51), manual(1061, 1361, 1111, 300),],
                 3000
             ),
-            vec![(1000, 101, false, true), (1151, 300, false, false)]
+            vec![(1000, 101, false, true), (1111, 300, false, false)]
         );
     }
 
     #[test]
     fn an_unstretchable_auto_note_before_a_short_gap_holds_the_start() {
-        // A [1000,1050) は伸ばせない。 B [1100,1400) の開始は動かない。
+        // A [1000,1050) は伸ばせない。 B [1060,1360) の開始は動かない。
         let a = (1000, 50, false, false);
         let scene = |b_manual: (i64, u64)| {
             run(
-                &[auto(1000, 1050), manual(1100, 1400, b_manual.0, b_manual.1)],
+                &[auto(1000, 1050), manual(1060, 1360, b_manual.0, b_manual.1)],
                 3000,
             )
         };
-        assert_eq!(scene((1150, 300)), vec![a, (1100, 300, true, false)]);
-        assert_eq!(scene((1050, 300)), vec![a, (1100, 300, true, false)]);
-        assert_eq!(scene((1150, 200)), vec![a, (1100, 200, true, false)]);
+        assert_eq!(scene((1110, 300)), vec![a, (1060, 300, true, false)]);
+        assert_eq!(scene((1010, 300)), vec![a, (1060, 300, true, false)]);
+        assert_eq!(scene((1110, 200)), vec![a, (1060, 200, true, false)]);
     }
 
     #[test]
     fn an_unstretchable_auto_note_after_a_short_gap_holds_the_end() {
-        // B [1300,1600)、C [1650,1700) は伸ばせない。
-        let c = (1650, 50, false, false);
+        // B [1300,1600)、C [1610,1660) は伸ばせない。
+        let c = (1610, 50, false, false);
         let scene = |b_manual: (i64, u64)| {
             run(
-                &[manual(1300, 1600, b_manual.0, b_manual.1), auto(1650, 1700)],
+                &[manual(1300, 1600, b_manual.0, b_manual.1), auto(1610, 1660)],
                 3000,
             )
         };
@@ -1266,56 +1266,56 @@ mod tests {
 
     #[test]
     fn a_stretchable_note_after_a_short_gap_shrinks_down_to_its_min_len() {
-        // B [1300,1600)、C [1650, 1650 + 長さ)。
+        // B [1300,1600)、C [1610, 1610 + 長さ)。
         let scene = |c_len: u64, b_start: i64| {
             run(
-                &[manual(1300, 1600, b_start, 300), auto(1650, 1650 + c_len)],
+                &[manual(1300, 1600, b_start, 300), auto(1610, 1610 + c_len)],
                 3000,
             )
         };
         assert_eq!(
             scene(100, 1301),
-            vec![(1300, 300, true, false), (1650, 100, false, false)]
+            vec![(1300, 300, true, false), (1610, 100, false, false)]
         );
         assert_eq!(
             scene(101, 1301),
-            vec![(1301, 300, false, false), (1651, 100, false, false)]
+            vec![(1301, 300, false, false), (1611, 100, false, false)]
         );
         assert_eq!(
             scene(101, 1302),
-            vec![(1301, 300, true, false), (1651, 100, false, false)]
+            vec![(1301, 300, true, false), (1611, 100, false, false)]
         );
     }
 
     #[test]
     fn limits_overlap_in_order_across_short_gaps() {
-        // B [1000,1300)、C [1350,1650) (手で決めていない)、D [1700,2000)。 間はどちらも 50。
+        // B [1000,1300)、C [1310,1610) (手で決めていない)、D [1620,1920)。 間はどちらも 10。
         let scene = |b_manual: (i64, u64), d_manual: Option<(i64, u64)>| {
             run(
                 &[
                     manual(1000, 1300, b_manual.0, b_manual.1),
-                    auto(1350, 1650),
-                    (1700, 2000, d_manual),
+                    auto(1310, 1610),
+                    (1620, 1920, d_manual),
                 ],
                 3000,
             )
         };
         // C が最短になるので D が送られる。
         assert_eq!(
-            scene((1150, 300), Some((1600, 300))),
+            scene((1150, 300), Some((1520, 300))),
             vec![
                 (1150, 300, false, false),
-                (1500, 100, false, false),
-                (1650, 300, true, false),
+                (1460, 100, false, false),
+                (1570, 300, true, false),
             ]
         );
         // B の長さがもとの長さへ戻る。
         assert_eq!(
-            scene((1000, 500), Some((1650, 300))),
+            scene((1000, 500), Some((1570, 300))),
             vec![
                 (1000, 450, false, true),
-                (1500, 100, false, false),
-                (1650, 300, false, false),
+                (1460, 100, false, false),
+                (1570, 300, false, false),
             ]
         );
         // D が手で決めていない: D は動かないので B の開始が止まる。
@@ -1323,8 +1323,8 @@ mod tests {
             scene((1250, 300), None),
             vec![
                 (1200, 300, true, false),
-                (1550, 100, false, false),
-                (1700, 300, false, false),
+                (1510, 100, false, false),
+                (1620, 300, false, false),
             ]
         );
         // C が最短にならなければ D へは伝わらない。
@@ -1332,8 +1332,8 @@ mod tests {
             scene((1100, 300), None),
             vec![
                 (1100, 300, false, false),
-                (1450, 200, false, false),
-                (1700, 300, false, false),
+                (1410, 200, false, false),
+                (1620, 300, false, false),
             ]
         );
     }
@@ -1344,14 +1344,14 @@ mod tests {
             run(
                 &[
                     auto(1000, 1300),
-                    auto(1350, 1650),
+                    auto(1310, 1610),
                     manual(2000, 2300, 2100, 300),
                 ],
                 3000
             ),
             vec![
                 (1000, 300, false, false),
-                (1350, 300, false, false),
+                (1310, 300, false, false),
                 (2100, 300, false, false),
             ]
         );
@@ -1359,12 +1359,16 @@ mod tests {
 
     #[test]
     fn head_and_tail_gaps_up_to_the_limit_still_stretch() {
-        // 曲の頭の間 50 (G 5)。
-        let head = |manual_start: i64| run(&[manual(50, 350, manual_start, 300)], 3000);
+        // 曲の頭の間 10 (上限ちょうど。 G 5)。
+        let head = |manual_start: i64| run(&[manual(10, 310, manual_start, 300)], 3000);
         assert_eq!(head(5), vec![(5, 300, false, false)]);
         assert_eq!(head(4), vec![(5, 300, true, false)]);
         assert_eq!(head(100), vec![(100, 300, false, false)]);
-        // 終わりの間 50 (G 10)。
+        // 終わりの間 10 (上限ちょうど。 G 10 なので縮まない)。 前へ動かすと間が延び、後ろへは動かない。
+        let limit = |manual_start: i64| run(&[manual(1600, 1900, manual_start, 300)], 1910);
+        assert_eq!(limit(1590), vec![(1590, 300, false, false)]);
+        assert_eq!(limit(1601), vec![(1600, 300, true, false)]);
+        // 終わりの間 50 (上限より長い間。 G 10)。
         let tail = |manual_start: i64| run(&[manual(1600, 1900, manual_start, 300)], 1950);
         assert_eq!(tail(1640), vec![(1640, 300, false, false)]);
         assert_eq!(tail(1641), vec![(1640, 300, true, false)]);
@@ -1484,11 +1488,11 @@ mod tests {
                 if !layout.notes[i].stretchable() {
                     assert_eq!(placement.len, spec[i].1 - spec[i].0, "{context}");
                 }
-                // 手で決めていない音符で、手で決めた音符のすぐ後ろに、くっついているか短い間 (50 以下) を
+                // 手で決めていない音符で、手で決めた音符のすぐ後ろに、くっついているか短い間 (10 以下) を
                 // 挟んで続く伸ばせるもの以外は動かない。
                 let follows_manual = i > 0
                     && spec[i - 1].2.is_some()
-                    && spec[i].0 - spec[i - 1].1 <= 50
+                    && spec[i].0 - spec[i - 1].1 <= 10
                     && layout.notes[i].stretchable();
                 if spec[i].2.is_none() && !follows_manual {
                     assert_eq!(placement.start, spec[i].0, "{context}");

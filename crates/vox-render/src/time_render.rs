@@ -2566,7 +2566,7 @@ mod tests {
             timed_note(3, 47_520, 52_800, None),
         ];
         let parts = [Part::Voiced(9_600, 45_120), Part::Voiced(47_520, 52_800)];
-        // 間 2400 は上限ちょうど。 3 つ目が動かないように、短い間なしの時間マップにする
+        // 間 2400 (50 ms)。 3 つ目が動かないように、短い間なしの時間マップにする
         let scene = scene_with(96_000, &parts, 0.0, phrase_of(notes), &without_short_gaps());
         let out = scene.render();
         let delay = find_delay(

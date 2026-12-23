@@ -1497,7 +1497,7 @@ mod tests {
                     true,
                 )]),
             ];
-            // 上限以下の間も延びるように、短い間なしの時間マップにする
+            // 間 (約 40 ms) を短い間の上限の値によらず延ばすために、短い間なしの時間マップにする
             let (plan, time_map) = edited_plan_with(&phrases, &frames, &without_short_gaps());
             let mut expected = vec![
                 ("source", 0, 95_040, 0, 95_040),

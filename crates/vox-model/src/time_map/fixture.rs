@@ -71,6 +71,12 @@ impl RandomScene {
 
 /// 音符 0〜6 個の場面。 音符どうしの間は、0 (くっつく)、1〜50、50 ちょうど、51〜200 を混ぜる。
 pub(crate) fn random_scene(rng: &mut Rng) -> RandomScene {
+    random_scene_around(rng, 50)
+}
+
+/// `random_scene` と同じで、間の長さの区切りを `mid` にした場面。 0 (くっつく)、1〜`mid`、`mid` ちょうど、
+/// `mid` より長い 150 通りを混ぜる。 乱数の使い方は `mid` によらない。
+pub(crate) fn random_scene_around(rng: &mut Rng, mid: u64) -> RandomScene {
     let mut notes = Vec::new();
     // 曲の頭の間。
     let mut cursor = if rng.below(3) == 0 { 0 } else { rng.below(300) };
@@ -79,9 +85,9 @@ pub(crate) fn random_scene(rng: &mut Rng) -> RandomScene {
         if index > 0 {
             cursor += match rng.below(4) {
                 0 => 0,
-                1 => 1 + rng.below(50),
-                2 => 50,
-                _ => 51 + rng.below(150),
+                1 => 1 + rng.below(mid),
+                2 => mid,
+                _ => mid + 1 + rng.below(150),
             };
         }
         let len = 1 + rng.below(400);

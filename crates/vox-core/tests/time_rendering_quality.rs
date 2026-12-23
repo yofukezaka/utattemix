@@ -1573,6 +1573,8 @@ fn a_source_that_ends_at_the_run_end_renders_finite_values_when_stretched() {
 
 /// S8 の短い間の長さ (5 ms。 解析の 1 ホップで、つなぎの長さちょうど)。
 const SHORT_GAP: u64 = 240;
+/// 短い間の上限 (10 ms)。
+const SHORT_GAP_LIMIT: u64 = 480;
 /// S8 で音符 B を動かす量 (サンプル)。 どれも周期 240 の整数倍でなく、伸縮した音符の後ろに周期の端数が残る。
 const SHORT_GAP_DELTAS: [i64; 4] = [89, 120, 1_000, -1_000];
 
@@ -1637,7 +1639,7 @@ fn short_gap_cases() -> Vec<ShortGapCase> {
     let mut cases = Vec::new();
     // 有声の間: つなぎの長さちょうどと、その 1 フレーム先、短い間の上限ちょうど。 A・B・C の始まりは固定し、短い間は
     // 次の音符の始まりの手前に置く。 長い間は 4800
-    for gap in [SHORT_GAP, 241, 2_400] {
+    for gap in [SHORT_GAP, 241, SHORT_GAP_LIMIT] {
         for (name, front, back) in SHORT_GAP_PATTERNS {
             let a_end = if front { 24_000 - gap } else { 19_200 };
             let b_end = if back { 36_000 - gap } else { 31_200 };
@@ -1970,7 +1972,7 @@ fn the_end_of_a_voiced_gap_neighbor_has_no_seam_at_any_carry() {
         .step_by(37)
         .filter(|&delta| delta != 0)
         .collect();
-    let conditions: Vec<(u64, u64)> = [SHORT_GAP, 241, 2_400]
+    let conditions: Vec<(u64, u64)> = [SHORT_GAP, 241, SHORT_GAP_LIMIT]
         .into_iter()
         .flat_map(|gap| (0..8).map(move |position| (gap, position * 30)))
         .collect();
