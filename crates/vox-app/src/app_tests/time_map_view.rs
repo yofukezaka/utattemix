@@ -720,9 +720,13 @@ const OFFSETS: [(i64, f32); 2] = [(0, 0.0), (24000, 50.0)];
 /// 出力時刻は x × 480。 伸ばした母音の中は、前の区分の境から測って半分の速さで進む: x 150 → 98400 + (72000 − 57600) ÷ 2
 /// = 105600、x 260 → 124800 + (124800 − 105600) ÷ 2 = 134400。 1:1 の無声の中は x 215 → 120000 + (103200 − 100800)
 /// = 122400。 x 120・210・220 は区分の境。
-const SPLIT_CASES: [(f32, u64); 6] = [
+///
+/// x 150.25 は、出力時刻 72120 → 元音源時刻 105660 → ホップの倍数 105600。 出力時刻を先にホップの倍数 (72240) に丸めて
+/// から写すと 105720 → 105840 になる (丸めの順番を区別する)。
+const SPLIT_CASES: [(f32, u64); 7] = [
     (120.0, 98400),
     (150.0, 105_600),
+    (150.25, 105_600),
     (210.0, 120_000),
     (215.0, 122_400),
     (220.0, 124_800),
@@ -792,11 +796,14 @@ fn w7_split_here_splits_at_the_source_position_seen_under_the_pointer() {
 
 #[test]
 fn w7_a_drawn_curve_starts_and_ends_at_the_source_positions_seen_under_the_pointer() {
-    // (開始位置補正 0 のときの押す x と離す x, 描いた区間の始まりと終わりの元音源時刻)。 値の求め方は `SPLIT_CASES` と同じ
+    // (開始位置補正 0 のときの押す x と離す x, 描いた区間の始まりと終わりの元音源時刻)。 値の求め方は `SPLIT_CASES` と同じ。
+    // 本体 (x 115〜300) の外まで動かすと、端の点は音符の `src` の端 (始まり 96000、終わりの 1 つ前 143999) に収まる
     let cases = [
         ((150.0, 260.0), (105_600, 134_400)),
         ((120.0, 210.0), (98400, 120_000)),
         ((215.0, 220.0), (122_400, 124_800)),
+        ((260.0, 310.0), (134_400, 143_999)),
+        ((150.0, 100.0), (96000, 105_600)),
     ];
     for (offset, shift) in OFFSETS {
         let mut fixture = placed_scene("w7-draw", offset);
@@ -815,6 +822,27 @@ fn w7_a_drawn_curve_starts_and_ends_at_the_source_positions_seen_under_the_point
             assert!(fixture.session_mut().undo());
             fixture.harness.run();
         }
+    }
+}
+
+#[test]
+fn w7_a_drawn_curve_on_a_moved_note_uses_its_resolved_position() {
+    // 手の値を持つ音符 1 (48000..96000) は (31200, 24000) で x 65〜115。 出だし 48000..50400 は 1:1 で x 65〜70、
+    // 伸ばし部分 50400..96000 (45600) は 21600 に縮んで x 70〜115。
+    // x 67.5 は出力時刻 32400 → 48000 + 1200 = 49200。 x 92.5 は 44400 → 50400 + 10800 × 45600 ÷ 21600 = 73200
+    for (offset, shift) in OFFSETS {
+        let mut fixture = placed_scene("w7-draw-moved", offset);
+        fixture.turn_draw_on();
+        fixture.draw_through(&[(67.5 + shift, 41.5), (92.5 + shift, 22.5)]);
+        let points = fixture.only_span(1);
+        assert_eq!(
+            (
+                points.first().map(|point| point.0.0),
+                points.last().map(|point| point.0.0)
+            ),
+            (Some(49200), Some(73200)),
+            "補正 {offset}"
+        );
     }
 }
 
