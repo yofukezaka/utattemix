@@ -431,6 +431,15 @@ impl Playback {
         self.planner.planned_time_map(track)
     }
 
+    /// トラック `track` の、鳴らしている列の要素の出力の位置と元音源の範囲 (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn playing_sources(
+        &self,
+        track: vox_model::TrackId,
+    ) -> Vec<(vox_model::OutputSpan, Option<vox_model::SourceRange>)> {
+        self.planner.playing_sources(track)
+    }
+
     /// 3 種のレンダラーを差し替える (テスト用)。
     #[cfg(test)]
     pub(crate) fn set_renderers(&mut self, renderers: Renderers) {

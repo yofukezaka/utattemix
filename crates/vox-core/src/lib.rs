@@ -106,6 +106,8 @@ pub mod test_estimator;
 mod test_support;
 #[cfg(test)]
 mod timed_playback_tests;
+#[cfg(test)]
+mod timed_switch_tests;
 mod worker_pool;
 
 pub use analyze_job::AnalysisFailure;

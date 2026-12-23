@@ -1692,7 +1692,7 @@ fn raise_notes(raises: Vec<(u64, f64)>) -> impl Fn(Note) -> Note {
 
 /// 列の要素が、隙間も重なりもなく `[0, TOTAL)` を覆うこと。
 #[track_caller]
-fn assert_tiles(segments: &[PlaybackSegment]) {
+pub(crate) fn assert_tiles(segments: &[PlaybackSegment]) {
     let mut next = 0;
     for segment in segments {
         assert_eq!(segment.output_start(), next, "要素の間に隙間か重なりがある");
@@ -3892,7 +3892,7 @@ fn edited_zero_percent_and_untouched() -> Vec<Arc<Phrase>> {
 
 /// `samples` がすべて 0 (符号は問わない)。
 #[track_caller]
-fn assert_silent(samples: &[f32], what: &str) {
+pub(crate) fn assert_silent(samples: &[f32], what: &str) {
     assert!(
         samples
             .iter()

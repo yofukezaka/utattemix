@@ -535,6 +535,18 @@ impl SegmentPlanner {
         Some(Arc::clone(&memo.map))
     }
 
+    /// トラック `track` の、鳴らしている列の版つきの要素の、出力の位置と元音源の範囲 (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn playing_sources(&self, track: TrackId) -> Vec<(OutputSpan, Option<SourceRange>)> {
+        self.columns.get(&track).map_or_else(Vec::new, |column| {
+            column
+                .elements
+                .iter()
+                .map(|element| (element.segment.span, element.source))
+                .collect()
+        })
+    }
+
     /// 前の計画のレンダリングのキーを使い回すかを切り替える (テスト用)。
     #[cfg(test)]
     pub(crate) fn set_key_reuse(&mut self, reuse: bool) {

@@ -3,7 +3,7 @@
 //! `render_playback_tests` の `Rig` (3 つのフレーズを持つ歌ってみたボーカル) を使う。 期待値は `expected_timed` で、
 //! `SegmentPlanner` を通さずに、時間マップ・計画・レンダラーを直接呼んで組み立てる。
 //!
-//! フレーズ A・B・C の音符 (識別子) は 1・2、3・4、5・6。
+//! フレーズ A・B・C の音符 (識別子) は 1・2、3・4、5・6。 切り替え・待ち・失敗・保存 (E5〜E10) は `timed_switch_tests`。
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -32,7 +32,10 @@ use crate::test_support::TempDir;
 // ---- 期待値と治具 ----
 
 /// `phrases` の時間マップと計画。
-fn direct_plan(rig: &Rig, phrases: &[Arc<Phrase>]) -> (TimeMap, Vec<TimePlannedSegment>) {
+pub(crate) fn direct_plan(
+    rig: &Rig,
+    phrases: &[Arc<Phrase>],
+) -> (TimeMap, Vec<TimePlannedSegment>) {
     let total = FrameCount(TOTAL as u64);
     let time_map = resolve_time_map(&TimeMapInput {
         phrases,
@@ -128,7 +131,7 @@ pub(crate) fn moved(phrase_notes: &[(u64, i64, i64)]) -> impl Fn(Note) -> Note +
 }
 
 /// B を丸ごと `frames` だけ動かす。
-fn moved_b(frames: i64) -> impl Fn(Note) -> Note + use<> {
+pub(crate) fn moved_b(frames: i64) -> impl Fn(Note) -> Note + use<> {
     moved(&[(3, frames, 0), (4, frames, 0)])
 }
 
@@ -146,7 +149,7 @@ fn boundary_at(at: u64) -> impl Fn(Note) -> Note {
     }
 }
 
-fn marked(tmp: &TempDir) -> Rig {
+pub(crate) fn marked(tmp: &TempDir) -> Rig {
     let mut rig = Rig::new(tmp);
     rig.insert_marks();
     rig
@@ -154,7 +157,7 @@ fn marked(tmp: &TempDir) -> Rig {
 
 /// `phrases` の版にして、ジョブがすべて終わるまで待つ。
 #[track_caller]
-fn show_and_wait(rig: &mut Rig, phrases: Vec<Arc<Phrase>>) {
+pub(crate) fn show_and_wait(rig: &mut Rig, phrases: Vec<Arc<Phrase>>) {
     rig.show(phrases);
     rig.wait_jobs_finished();
 }
@@ -222,7 +225,7 @@ fn count_calls(rig: &mut Rig) -> Arc<Calls> {
 }
 
 /// 列の要素を順に並べたサンプル (モノラル)。
-fn column_audio(segments: &[PlaybackSegment]) -> Vec<f32> {
+pub(crate) fn column_audio(segments: &[PlaybackSegment]) -> Vec<f32> {
     let mut audio = vec![0.0; TOTAL];
     for segment in segments {
         let (samples, from) = match &segment.content {
