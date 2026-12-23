@@ -2,7 +2,7 @@
 # scripts/check-release-version.ps1 と scripts/changelog-entry.ps1 を確かめる。
 # PowerShell 7 で `pwsh scripts/test-release-scripts.ps1` として実行する。 引数はない。 ネットは使わない。
 # V1〜V9 は、一時フォルダに作る、外の依存のないワークスペース (クレートは alpha と beta) で版の照合を確かめる。
-# L1〜L9 は、一時フォルダに作る CHANGELOG で、変更点の取り出しを確かめる。 L9 だけは、このリポジトリの CHANGELOG.md を読む。
+# L1〜L10 は、変更点の取り出しを確かめる。 L9 だけはこのリポジトリの CHANGELOG.md を、ほかは一時フォルダに作る CHANGELOG を読む。
 # 対象のスクリプトは、自分のコンソールを持つ子のプロセスで流すので、呼んだ側の文字コードは変わらない。
 #
 # 出力: 1 件ごとに `V1 ok` か `V1 NG: 理由`。 1 つでも NG なら終了コード 1。
@@ -242,7 +242,7 @@ try {
         $index = 0
         foreach ($heading in @(
                 '## 0.1.01 (2027-01-01)', '## 10.1.0 (2027-01-01)', '## 0.1.0-rc1 (2027-01-01)',
-                '## 0x1x0 (2027-01-01)', '## 0.1.0', '### 0.1.0 (2027-01-01)')) {
+                '## 0x1x0 (2027-01-01)', '## 0.1.0', '### 0.1.0 (2027-01-01)', '## 0.1.0 (2027-01-01) ')) {
             $index++
             $path = New-Changelog "l7-$index" @($heading, '', '- 似た版')
             Assert-Failed (Invoke-Entry '0.1.0' $path) '見出しがない'
@@ -258,7 +258,19 @@ try {
     }
 
     Invoke-Case 'L9' {
-        Assert-Failed (Invoke-Entry '0.1.0' (Join-Path $repositoryRoot 'CHANGELOG.md')) '見出しがない'
+        # 版の項目は公開の準備で増えるので、時期に左右されないことだけを見る
+        $path = Join-Path $repositoryRoot 'CHANGELOG.md'
+        $unreleased = @([System.IO.File]::ReadAllLines($path) | Where-Object { $_ -ceq '## 未公開' })
+        Assert-Equal '1' "$($unreleased.Count)" 'CHANGELOG.md の「## 未公開」の数が違う'
+        # 0.0.0 は、公開に使わない版
+        Assert-Failed (Invoke-Entry '0.0.0' $path) '見出しがない'
+    }
+
+    Invoke-Case 'L10' {
+        $path = New-Changelog 'l10' @('## 0.1.0 (2027-01-01)')
+        # 見出しの後に、Shift-JIS の「日本」を足す
+        [System.IO.File]::WriteAllBytes($path, [byte[]]($utf8.GetBytes("## 0.1.0 (2027-01-01)`n`n- ") + @(0x93, 0xFA, 0x96, 0x7B, 0x0A)))
+        Assert-Failed (Invoke-Entry '0.1.0' $path) 'CHANGELOG.md が UTF-8 でない。 UTF-8 で保存し直す'
     }
 } finally {
     if ([System.IO.Directory]::Exists($workDirectory)) {

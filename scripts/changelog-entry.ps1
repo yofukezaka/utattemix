@@ -24,8 +24,13 @@ function Get-Entry {
     if (-not [System.IO.File]::Exists($fullPath)) {
         throw "$Path がない"
     }
+    $fileBytes = [System.IO.File]::ReadAllBytes($fullPath)
     # UTF-8 でないファイルは、化けた文を出さずに失敗にする
-    $text = [System.Text.UTF8Encoding]::new($false, $true).GetString([System.IO.File]::ReadAllBytes($fullPath))
+    try {
+        $text = [System.Text.UTF8Encoding]::new($false, $true).GetString($fileBytes)
+    } catch {
+        throw "$Path が UTF-8 でない。 UTF-8 で保存し直す"
+    }
     if ($text.Length -gt 0 -and $text[0] -eq [char]0xFEFF) { $text = $text.Substring(1) }
 
     # 行は、改行を付けたまま持つ
