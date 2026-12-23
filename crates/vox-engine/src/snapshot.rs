@@ -493,15 +493,31 @@ impl TrackPlayback {
             && segments_differ(&self.segments, &previous.segments)
     }
 
-    /// トラックの終端の出力のフレーム番号。
-    ///
-    /// (トラックのフレーム数 + 開始位置補正) を 0 で下に切り、出力のサンプルレートを掛けて整数で求め、
-    /// トラックのサンプルレートで割った商を四捨五入する (小数部がちょうど 0.5 のときは 0 から遠い方に丸める)。
+    /// トラックの終端の出力のフレーム番号 (`track_end_frame`)。
     pub fn end_frame(&self, output_rate: u32) -> u64 {
-        let end = i128::from(self.frames().0) + i128::from(self.mix.offset.0);
-        let end = u64::try_from(end.max(0)).unwrap_or(u64::MAX);
-        scale_rounded(end, output_rate, self.sample_rate())
+        track_end_frame(
+            self.frames(),
+            self.mix.offset,
+            self.sample_rate(),
+            output_rate,
+        )
     }
+}
+
+/// トラックの終端の出力のフレーム番号 (`TrackPlayback::end_frame` の計算)。
+///
+/// (トラックのフレーム数 `frames` + 開始位置補正 `offset`) を 0 で下に切り、出力のサンプルレートを掛けて整数で求め、
+/// トラックのサンプルレートで割った商を四捨五入する (小数部がちょうど 0.5 のときは 0 から遠い方に丸める)。
+/// `track_rate` が 0 なら 0。
+pub fn track_end_frame(
+    frames: FrameCount,
+    offset: FrameOffset,
+    track_rate: u32,
+    output_rate: u32,
+) -> u64 {
+    let end = i128::from(frames.0) + i128::from(offset.0);
+    let end = u64::try_from(end.max(0)).unwrap_or(u64::MAX);
+    scale_rounded(end, output_rate, track_rate)
 }
 
 /// 補正前の流れが聞こえないか。 新しいトラック `track` (補正前の流れを持つなら `Some`) の係数が 0 (ミュートか、

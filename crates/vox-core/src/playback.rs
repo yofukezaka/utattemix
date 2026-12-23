@@ -21,7 +21,9 @@ use vox_engine::{
     TrackPlayback, Transport, TransportCommand, TransportState,
 };
 use vox_model::{Document, Seconds, SourceHash, Track, TrackId};
+use vox_render::RenderedSegment;
 
+use crate::audible::audible_in;
 use crate::audio_settings::{
     AudioSettings, BufferChoice, DeviceChoice, RateChoice, RateFallback, cover_vocal_rate,
     missing_device_name, resolve_output,
@@ -33,7 +35,6 @@ use crate::output_worker::{
     loop_range_frames, needs_resampler,
 };
 use crate::registry::SourceRegistry;
-#[cfg(test)]
 use crate::render_work::{ElementKey, Renderers};
 use crate::segment_planner::{RenderInputs, SegmentPlanner};
 use crate::session::{SessionConfig, SessionEvent};
@@ -401,6 +402,19 @@ impl Playback {
         self.planner.render_count()
     }
 
+    /// 音源 `sources` の、すでにあるレンダリングの結果 (書き出しが写し取る)。
+    pub(crate) fn finished_renders(
+        &self,
+        sources: &HashSet<SourceHash>,
+    ) -> HashMap<ElementKey, Arc<RenderedSegment>> {
+        self.planner.finished_renders(sources)
+    }
+
+    /// 今使っているレンダラー (書き出しが同じものを使う)。
+    pub(crate) fn renderers(&self) -> Renderers {
+        self.planner.renderers()
+    }
+
     /// 音源を参照するセグメントの台帳にセグメントがあるソースの集合 (テスト用)。
     #[cfg(test)]
     pub(crate) fn cached_render_sources(&self) -> HashSet<SourceHash> {
@@ -639,15 +653,11 @@ impl Playback {
         policy: ResamplerPolicy,
     ) {
         self.planner.begin_plan();
-        let any_solo = new.tracks().iter().any(|track| track.solo);
+        let audible_in_new = audible_in(new.tracks());
         let mut kept = HashMap::with_capacity(new.tracks().len());
         let mut ordered = Vec::with_capacity(new.tracks().len());
         for track in new.tracks() {
-            let audible = if any_solo {
-                track.solo && !track.mute
-            } else {
-                !track.mute
-            };
+            let audible = audible_in_new(track);
             let mix_with_pan = |pan: f64| {
                 TrackMix::new(
                     track.volume_db,

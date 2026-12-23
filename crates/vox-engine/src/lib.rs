@@ -5,6 +5,7 @@
 
 mod cpal_output;
 mod engine;
+mod export;
 mod fake_output;
 mod mixer;
 mod output;
@@ -19,6 +20,7 @@ mod transport;
 
 pub use cpal_output::CpalOutput;
 pub use engine::{Engine, EngineConfig, EngineHandle, MAX_CALLBACK_FRAMES};
+pub use export::{EXPORT_BLOCK_FRAMES, ExportBlock, ExportMixError, ExportMixer};
 pub use fake_output::{FakeOutput, OpenRequest, fake_device};
 pub use mixer::Mixer;
 pub use output::{
@@ -27,10 +29,10 @@ pub use output::{
 };
 pub use prefetch::{PrefetchWorker, Prefetcher};
 pub use queues::{EngineError, EngineMessage};
-pub use resample::{Resampler, ResamplerDelivery, ResamplerReuse};
+pub use resample::{MAX_RESAMPLER_TRACKS, Resampler, ResamplerDelivery, ResamplerReuse};
 pub use snapshot::{
     CompareRoute, PlaybackSegment, PlaybackSnapshot, SegmentContent, SegmentSamples, StreamLayer,
-    TrackMix, TrackPlayback,
+    TrackMix, TrackPlayback, track_end_frame,
 };
 pub use transport::{Transport, TransportCommand, TransportState};
 pub use vox_dsp::INPUT_BUFFER_FRAMES;

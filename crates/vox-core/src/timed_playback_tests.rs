@@ -169,7 +169,7 @@ fn play(rig: &mut Rig) -> Vec<f32> {
 
 /// レンダラーを呼んだ数。
 #[derive(Default)]
-struct Calls {
+pub(crate) struct Calls {
     phrase: AtomicUsize,
     time: AtomicUsize,
     gap: AtomicUsize,
@@ -177,7 +177,7 @@ struct Calls {
 
 impl Calls {
     /// (フレーズ, 時間を変えるフレーズ, 間)。
-    fn counts(&self) -> (u64, u64, u64) {
+    pub(crate) fn counts(&self) -> (u64, u64, u64) {
         let count = |calls: &AtomicUsize| calls.load(Ordering::SeqCst) as u64;
         (count(&self.phrase), count(&self.time), count(&self.gap))
     }
@@ -210,7 +210,7 @@ impl TimeVoiceRenderer for CountingTime {
 }
 
 /// 呼んだ数を数えるレンダラーに差し替える。
-fn count_calls(rig: &mut Rig) -> Arc<Calls> {
+pub(crate) fn count_calls(rig: &mut Rig) -> Arc<Calls> {
     let calls = Arc::new(Calls::default());
     let gap = Arc::clone(&calls);
     rig.loaded.session.set_renderers_for_test(Renderers {

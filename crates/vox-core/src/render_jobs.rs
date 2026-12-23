@@ -96,7 +96,7 @@ impl RenderJobs {
         };
         let renderers = self.renderers.clone();
         pool.spawn(inherit(move || {
-            let done = run(&renderers, request);
+            let done = run_render(&renderers, request);
             // 受け手 (`RenderJobs`) が先に捨てられていたら、結果は要らない
             let _ = sender.send((epoch, done));
         }));
@@ -179,7 +179,7 @@ impl RenderJobs {
 }
 
 /// ワーカーのスレッドで 1 つのジョブを動かす。 panic は捕まえ、ログに残して失敗の結果にする。
-fn run(renderers: &Renderers, request: RenderRequest) -> RenderDone {
+pub(crate) fn run_render(renderers: &Renderers, request: RenderRequest) -> RenderDone {
     let RenderRequest {
         key,
         version,
