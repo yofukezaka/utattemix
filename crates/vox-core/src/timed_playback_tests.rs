@@ -757,6 +757,11 @@ fn set_starts(rig: &mut Rig, timings: &[(u64, i64)]) {
     assert!(rig.loaded.session.apply(command));
 }
 
+/// `Rig` の音符どうしの間 (4800 フレーム) が縮む限界。 時間マップの規則では、音符の直後のつなぎ 240 (5 ms) と
+/// 直前の子音 min(2400, (4800 − 240) / 2) = 2280 を除いた残り 2280 が最も静かな所 (音量が一様) で、そこから
+/// つなぎの 240 を残して 2040 まで取れる。 限界は 4800 − 2040 = 2760。
+const GAP_LIMIT: i64 = 2_760;
+
 /// B (音符 3・4) の手の値を消す。 値を持たない音符 6 が混ざる選択。
 fn reset_b(rig: &mut Rig) {
     assert!(rig.loaded.session.apply(Command::ResetNoteTimings {
@@ -782,15 +787,18 @@ fn p10_a_manual_note_behind_the_reset_notes_is_pushed_back_until_room_is_made() 
     // B は解析した位置 (終わりが 28800) に戻り、音符 5 との間が限界より短くなる
     assert_eq!(manual_start(&rig, 3), None);
     assert_eq!(manual_start(&rig, 5), Some(31_200), "値は残る");
-    let (start, differs) = placed(&rig, 5);
-    assert!(differs && start > 31_200, "後ろへ送られる: {start}");
-    // ぶつかる相手を前へ動かして空けると、値の位置に戻る
-    set_starts(&mut rig, &[(3, 18_000), (4, 22_800)]);
+    // 後ろへ送られる量は必要な分だけ。 B の終わり 28800 + B と音符 5 の間の限界 2760 (`GAP_LIMIT`)
+    assert_eq!(placed(&rig, 5), (28_800 + GAP_LIMIT, true));
+    // ぶつかる相手を、初めとは違う位置へ動かして空けると、値の位置に戻る
+    set_starts(&mut rig, &[(3, 17_700), (4, 22_500)]);
     assert_eq!(placed(&rig, 5), (31_200, false));
 
     assert!(rig.loaded.session.undo());
+    assert_eq!(manual_start(&rig, 3), None, "空ける前に戻る");
+    assert_eq!(manual_start(&rig, 4), None);
+    assert_eq!(placed(&rig, 5), (28_800 + GAP_LIMIT, true));
     assert!(rig.loaded.session.undo());
-    assert_eq!(manual_start(&rig, 3), Some(18_000), "Undo で戻る");
+    assert_eq!(manual_start(&rig, 3), Some(18_000), "消す前に戻る");
     assert_eq!(manual_start(&rig, 4), Some(22_800));
     assert_eq!(placed(&rig, 5), (31_200, false));
 }
@@ -813,15 +821,19 @@ fn p10_a_manual_note_before_the_reset_notes_stops_short_until_room_is_made() {
     // B は解析した位置 (開始が 19200) に戻り、音符 2 との間が限界より短くなる
     assert_eq!(manual_start(&rig, 3), None);
     assert_eq!(manual_start(&rig, 2), Some(12_000), "値は残る");
-    let (start, differs) = placed(&rig, 2);
-    assert!(differs && start < 12_000, "手前で止まる: {start}");
-    // ぶつかる相手を後ろへ動かして空けると、値の位置に戻る
-    set_starts(&mut rig, &[(3, 20_400), (4, 25_200)]);
+    // 手前で止まる量は必要な分だけ。 音符 2 の終わりは B の開始 19200 − 間の限界 2760 (`GAP_LIMIT`)、
+    // 音符 2 の開始はそこから最短の長さ 4800 を引いた位置
+    assert_eq!(placed(&rig, 2), (19_200 - GAP_LIMIT - 4_800, true));
+    // ぶつかる相手を、初めとは違う位置へ動かして空けると、値の位置に戻る
+    set_starts(&mut rig, &[(3, 20_100), (4, 24_900)]);
     assert_eq!(placed(&rig, 2), (12_000, false));
 
     assert!(rig.loaded.session.undo());
+    assert_eq!(manual_start(&rig, 3), None, "空ける前に戻る");
+    assert_eq!(manual_start(&rig, 4), None);
+    assert_eq!(placed(&rig, 2), (19_200 - GAP_LIMIT - 4_800, true));
     assert!(rig.loaded.session.undo());
-    assert_eq!(manual_start(&rig, 3), Some(20_400), "Undo で戻る");
+    assert_eq!(manual_start(&rig, 3), Some(20_400), "消す前に戻る");
     assert_eq!(manual_start(&rig, 4), Some(25_200));
     assert_eq!(placed(&rig, 2), (12_000, false));
 }

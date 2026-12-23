@@ -84,7 +84,8 @@ pub(crate) fn write_correction(note: &mut Note, new_auto: Cents) {
 
 /// `note` の補正の値を消す。 `center.auto` と補正の保留の印を消し、`center.manual` は残す。
 ///
-/// `pub(crate)` なのは、`write_correction` と同じ理由 (`note_targets_tests` の凍結した写しから使う)。
+/// `pub(crate)` なのは、音符を解析値に戻す編集 (`note_edit::reset_to_analysis`) も使うためと、`write_correction` と同じく
+/// `note_targets_tests` の凍結した写しから使うため。
 pub(crate) fn clear_correction(note: &mut Note) {
     note.center.auto = None;
     note.pitch_correction_held = false;
