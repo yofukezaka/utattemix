@@ -7,6 +7,9 @@
 確かめた場所: https://github.com/rust-lang/rust/blob/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/compiler-builtins/libm/LICENSE.txt
 確かめた場所: https://github.com/rust-lang/backtrace-rs/blob/d902726a1dcdc1e1c66f73d1162181b5423c645b/LICENSE-MIT
 確かめた場所: https://github.com/crossbeam-rs/crossbeam/blob/2920c984290229ab4e0ca0452ef09e48a82063f3/LICENSE-MIT
+確かめた場所: https://github.com/rust-lang/rust/blob/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core/src/slice/memchr.rs
+確かめた場所: https://github.com/rust-lang/rust/blob/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/compiler-builtins/libm/src/math/k_cos.rs
+確かめた場所: https://github.com/rust-lang/rust/blob/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/compiler-builtins/libm/src/math/k_cosf.rs
 ---
 【標準ライブラリ本体 (MIT か Apache-2.0 のうち MIT)】
 Copyright: The Rust Project Developers (see https://thanks.rust-lang.org)
@@ -128,6 +131,10 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+【library/core/src/slice/memchr.rs の表示】
+Original implementation taken from rust-memchr.
+Copyright 2015 Andrew Gallant, bluss and Nicolas Koch
 
 【compiler-builtins (MIT と、LLVM の例外が付く Apache-2.0)】
 
@@ -667,6 +674,21 @@ have been licensed under extremely permissive terms.
 ------------------------------------------------------------------------------
 
 Copyright notices are retained in src/* files where relevant.
+
+【compiler-builtins に含まれる libm のソースの中の表示 (Sun Microsystems)】
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+Developed at SunSoft, a Sun Microsystems, Inc. business.
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.
+
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+Developed at SunPro, a Sun Microsystems, Inc. business.
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.
 
 【library/backtrace (MIT)】
 

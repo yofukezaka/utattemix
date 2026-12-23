@@ -17,3 +17,7 @@ libm の Sun Microsystems と David Schultz の許諾の文は、ソースのフ
 2 を選んだ。 musl の要約は名前を挙げるだけで、BSD の 2 条が求める条件の文と免責の文も、Sun の「この表示を残すこと」が指す表示も載らないためである。 足しても一覧が長くなるだけで、外すのは `licenses/` のファイルを消せば済む。
 
 著作権の 1 行や由来の記述だけのものは足さない。 基準と一覧は [ADR 0051](../adr/0051-license-notices.md) に書く。
+
+## 標準ライブラリの compiler-builtins の libm
+
+クレートを調べた後、標準ライブラリの `libcompiler_builtins` にも Sun Microsystems の表示を持つ libm のファイルが入っていると分かった。 選択肢は、残る限界に書くだけにするか、`licenses/rust-std.txt` に足すか。 クレートの libm と同じ基準に当たるので、足した。 標準ライブラリのソース全体は調べていない。

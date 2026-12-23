@@ -288,6 +288,14 @@ fn notices_have_the_statements_written_in_crate_sources() {
             "Developed at SunPro, a Sun Microsystems, Inc. business.",
         ),
         ("libm 0.2.16", "Copyright (c) 2005 David Schultz"),
+        (
+            "Rust の標準ライブラリ 1.100.1",
+            "Copyright 2015 Andrew Gallant, bluss and Nicolas Koch",
+        ),
+        (
+            "Rust の標準ライブラリ 1.100.1",
+            "Developed at SunPro, a Sun Microsystems, Inc. business.",
+        ),
     ] {
         assert!(
             has_notice(texts, target, phrase),

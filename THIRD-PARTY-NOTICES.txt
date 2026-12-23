@@ -5506,6 +5506,10 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+【library/core/src/slice/memchr.rs の表示】
+Original implementation taken from rust-memchr.
+Copyright 2015 Andrew Gallant, bluss and Nicolas Koch
+
 【compiler-builtins (MIT と、LLVM の例外が付く Apache-2.0)】
 
 The compiler-builtins crate is available for use under both the MIT license
@@ -6044,6 +6048,21 @@ have been licensed under extremely permissive terms.
 ------------------------------------------------------------------------------
 
 Copyright notices are retained in src/* files where relevant.
+
+【compiler-builtins に含まれる libm のソースの中の表示 (Sun Microsystems)】
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+Developed at SunSoft, a Sun Microsystems, Inc. business.
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.
+
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+Developed at SunPro, a Sun Microsystems, Inc. business.
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.
 
 【library/backtrace (MIT)】
 

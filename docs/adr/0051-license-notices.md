@@ -103,6 +103,8 @@
 | compiler-builtins と、その中の libm | 実行ファイルに入る。 LLVM の compiler-rt と libm に由来し、`library/compiler-builtins` の `LICENSE.txt` と `libm/LICENSE.txt` が別の著作権の表示を持つ。 配布物の文書は名前を挙げていない |
 | `library/backtrace`、`library/std/src/sync/mpmc` | 配布物の文書が例外として挙げる。 実行ファイルに入りうる |
 | cfg-if 1.0.4、hashbrown 0.17.1、rustc-demangle 0.1.28 | 標準ライブラリが使う外部のクレートで、`.rlib` がある |
+| `library/core/src/slice/memchr.rs` の冒頭の表示 | rust-memchr に由来する (`Copyright 2015 Andrew Gallant, bluss and Nicolas Koch`)。 1 行の著作権の表示だが、`core` の一部なので載せる |
+| compiler-builtins の libm のソースの中の Sun Microsystems の表示 (2 とおり) | `x86_64-pc-windows-msvc` 向けの `libcompiler_builtins` の `.rlib` に、この表示を持つファイル (`k_cos.rs` など 8 本) のパスが入っている。 `LICENSE.txt` の要約には許諾の条件の文がない |
 
 入れなかったもの:
 
@@ -131,5 +133,4 @@
 
 - スクリプトはソースのコメントを調べない。 ソースの中の許諾文は、上の調べ方で一度調べたもので、依存を足したときは検査が気づかない。 版を上げたときは、`licenses/` に文のあるクレートだけが版の違いで失敗する
 - 語句で検索したので、ほかの言い回しの文は見落としうる
-- 標準ライブラリも同じで、配布物の文書と、上の表で調べた `LICENSE` のファイルより細かい、ソースの中の表示は集めていない
-- 見つかっている例は、`library/core/src/slice/memchr.rs` の冒頭の表示 (rust-memchr に由来する。 `Copyright 2015 Andrew Gallant, bluss and Nicolas Koch`) で、一覧には出ない
+- 標準ライブラリのソースは、全体を調べていない。 載せたのは、配布物の文書、上の表で調べた `LICENSE` のファイル、気づいたソースの中の表示である
