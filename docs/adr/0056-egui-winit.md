@@ -45,6 +45,7 @@
 
 - 未成熟ではない。 ただし 0.x で、版ごとに API が変わる。 使うのは `set_maximized`、`WindowGeometry`、`WindowSettings`、再公開の `winit` で、呼び出し元は `crates/vox-app/src/window_placement.rs` と `crates/vox-app/src/layout_memory.rs` (配置の記憶。 #340) の 2 か所である。
 - egui-winit のソースには、隠れたウィンドウの最大化の回避策は winit が直れば消す、という注記がある。 `set_maximized` は公開の関数なので、呼び出し側は変わらない見込みである。
+- egui 系 (eframe・egui-winit・winit) の版を上げるときは、実際のアプリで「動かす → 最大化 → 最小化 → 戻す → 終了 → 起動 → 最大化を解く」を行い、最大化の前の位置と大きさに戻ることを確かめる。 戻す瞬間に winit の最大化の状態が OS より遅れて変わることに依るもので、窓とのつなぎは自動テストが通らないためである (`crates/vox-app/src/layout_memory.rs` の `may_observe`)。
 - 撤退するときは、`winit` を eframe と同じ版で直接の依存にし、隠れたまま最大化する処理を自前で書く (DWM の cloak は `windows-sys` の feature の追加と `unsafe` が要る)。 ちらつきを受け入れるなら、`ViewportCommand::Maximized` に置き換える。
 
 ## 決定
