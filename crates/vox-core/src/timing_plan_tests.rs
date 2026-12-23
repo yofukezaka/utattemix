@@ -407,7 +407,7 @@ fn p4_the_range_ends_at_the_first_break_even_if_a_far_delta_holds() {
     // 135 では C の終わりが M0 (460) から離れる。
     assert_eq!(at(135), vec![(60, 235), (295, 100), (405, 180)]);
     // 200 ではすべての条件をまた満たす。 B の右端は +200 (360)、B の開始と C の終わりは M0 のまま (60 と 460)、
-    // 書かない手で決めた D の開始は値 (290) から遠ざからない (475 から 470)。
+    // 書かない手で決めた D の開始は、M0 (475) と値 (290) の間の 470。
     assert_eq!(at(200), vec![(60, 300), (360, 100), (470, 115)]);
 }
 
@@ -436,6 +436,37 @@ fn p4_the_range_ends_before_a_break_that_doubling_steps_would_skip() {
     // 32 ではすべての条件をまた満たす。 B の右端は +32 (98)、C の終わりは M0 のまま (119)、書かない手で決めた
     // 3 番目は M0 のまま。
     assert_eq!(at(32), vec![(16, 82), (99, 20), (121, 48)]);
+}
+
+#[test]
+fn p4_a_pulled_hand_placed_note_stops_at_its_value() {
+    // 3 番目を前へ動かすと、値の位置に置けずにいた 4 番目が値の方へ戻り、短い間を挟んで続く 5 番目が引かれる。
+    // 5 番目は M0 で 204、値は 192。 -12 で値の位置に着き、その先は通り越すので動かせない。
+    let song = Song::new(
+        SMALL_RATE,
+        318,
+        &[
+            (20, 94, Some((20, 74))),
+            (108, 179, None),
+            (181, 197, None),
+            (198, 203, Some((146, 1))),
+            (204, 256, Some((192, 22))),
+            (262, 312, None),
+        ],
+    );
+    assert_eq!(song.range(&[3], TimingEdit::Move).0, -12);
+    let m0 = song.spans();
+    let naive = Naive {
+        song: &song,
+        m0: &m0,
+        selected: &[false, false, true, false, false, false],
+        edit: TimingEdit::Move,
+    };
+    let start_of_fifth = |delta: i64| naive.song_at(delta).spans()[4].0;
+    assert_eq!(
+        [start_of_fifth(0), start_of_fifth(-12), start_of_fifth(-13)],
+        [204, 192, 191]
+    );
 }
 
 #[test]
@@ -839,12 +870,13 @@ impl Naive<'_> {
                     }
                 }
             }
-            // 書き換えない手で決めた音符の開始が、値から遠ざからない。
+            // 書き換えない手で決めた音符の開始が、値から遠ざからず、値の位置を通り越さない (M0 の開始と値の
+            // 開始の間、両端を含む)。
             if !written.iter().any(|entry| entry.0 == i)
                 && let Some(manual) = self.song.notes[i].timing.manual
             {
-                let value = i128::from(manual.start.0);
-                if (i128::from(start) - value).abs() > (i128::from(start0) - value).abs() {
+                let value = manual.start.0;
+                if !(start0.min(value)..=start0.max(value)).contains(&start) {
                     return false;
                 }
             }
@@ -1114,17 +1146,13 @@ fn check_inside(
         let near_selected =
             (i.saturating_sub(1)..=(i + 1).min(count - 1)).any(|j| naive.selected[j]);
         if !near_selected && spans[i] != naive.m0[i] {
-            // 手で決めた音符は、値の開始との差が減るか、開始が同じで長さだけが変わる。 例外は、値の位置に置けずに
-            // いた前の手で決めた音符に引かれて値の開始を通り過ぎ、反対側の同じ差まで行く場合である (範囲の条件は
-            // M0 との差で比べるので、そこまで許す)。
+            // 手で決めた音符は、値の開始との差が減るか、開始が同じで長さだけが変わる。
             if let Some(manual) = song.notes[i].timing.manual {
                 let value = i128::from(manual.start.0);
                 let from_value = i128::from(spans[i].0) - value;
                 let m0_from_value = i128::from(naive.m0[i].0) - value;
                 assert!(
-                    spans[i].0 == naive.m0[i].0
-                        || from_value.abs() < m0_from_value.abs()
-                        || from_value == -m0_from_value,
+                    spans[i].0 == naive.m0[i].0 || from_value.abs() < m0_from_value.abs(),
                     "δ {delta} で離れた音符 {} が値に近づかずに動く: {}",
                     i + 1,
                     context()

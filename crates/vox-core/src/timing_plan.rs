@@ -383,14 +383,14 @@ impl Operation {
                 }
                 TimingEdit::RightEdge => {}
             }
-            // 書き換えない手で決めた音符の開始は、値から遠ざからない。
+            // 書き換えない手で決めた音符の開始は、値から遠ざからず、値の位置を通り越さない (M0 の開始と値の
+            // 開始の間、両端を含む)。
             if self.writes[i].is_none()
                 && let Some(manual) = self.manuals[i]
             {
                 let value = i128::from(manual.start.0);
-                let distance = (m0_start - value).abs();
-                conditions.at_most(Moving::fixed(value - distance), start);
-                conditions.at_most(start, Moving::fixed(value + distance));
+                conditions.at_most(Moving::fixed(m0_start.min(value)), start);
+                conditions.at_most(start, Moving::fixed(m0_start.max(value)));
             }
         }
         conditions.broken
