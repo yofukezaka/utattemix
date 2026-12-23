@@ -45,6 +45,7 @@ mod inspector;
 mod key_select;
 mod lane;
 mod layout_and_hints;
+mod license_window;
 mod logging;
 mod loudness_graph;
 mod manual_line;

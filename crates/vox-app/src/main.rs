@@ -21,6 +21,7 @@ mod icon_assets_tests;
 mod inspector;
 mod interaction;
 mod lane_axis;
+mod license_window;
 mod local_offset;
 mod lower_pane;
 mod menu_items;
