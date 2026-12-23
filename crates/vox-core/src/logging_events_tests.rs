@@ -786,3 +786,36 @@ fn e7_a_failed_settings_write_logs_settings_not_saved() {
     );
     assert_eq!(capture.lines("panic caught").len(), 0);
 }
+
+// ---- 最近使ったプロジェクトの一覧 (feature doc f171 の U6) ----
+
+#[test]
+fn an_unreadable_recent_list_is_logged() {
+    let capture = Capture::start();
+    let tmp = TempDir::new("log-recent-unreadable");
+    let fs = FakeSettingsFs::new();
+    *fs.read_error.lock().unwrap() = Some(io::ErrorKind::PermissionDenied);
+    let mut cfg = config(tmp.cache_dir());
+    cfg.settings_fs = Arc::clone(&fs) as Arc<dyn SettingsFs>;
+
+    let mut session = Session::new(cfg);
+
+    // 起動時の読み出しの失敗は残さない
+    assert_eq!(
+        capture.lines("cannot read recent_projects.json"),
+        Vec::<String>::new()
+    );
+
+    session.clear_recent_projects();
+    session.wait_recent_writes_for_test();
+
+    let unreadable = capture.lines("cannot read recent_projects.json");
+    assert_eq!(unreadable.len(), 1, "{unreadable:?}");
+    assert_line_has(&unreadable[0], &[" WARN ", "error="]);
+    let folder = tmp.path().display().to_string();
+    assert!(!unreadable[0].contains(&folder), "{}", unreadable[0]);
+    assert_eq!(
+        capture.lines("cannot write recent_projects.json"),
+        Vec::<String>::new()
+    );
+}
