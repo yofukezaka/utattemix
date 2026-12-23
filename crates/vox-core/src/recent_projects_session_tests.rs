@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::autosave_tests::{AutosaveRig, s};
 use crate::project_test_support::{Op, ScriptFs};
@@ -45,18 +46,31 @@ impl Drop for ReleaseOnDrop {
     }
 }
 
-/// 読むときだけ、指定のバイト列を返す設定フォルダのファイル操作。 ほかは実ファイル。
-struct FixedReadFs {
+/// 指定の名前のファイルを読むと、そのファイルへのリネームが成功するまでは指定のバイト列を、その後は実際の
+/// 中身を返す設定フォルダのファイル操作。 ほかは実ファイル。 一覧を書くワーカーは操作ごとにファイルを読み直すので、
+/// 書き直された後も壊れた中身を返すと、先に加えた項目が消える。
+struct BrokenUntilReplacedFs {
     file_name: &'static str,
     bytes: Vec<u8>,
+    replaced: AtomicBool,
 }
 
-impl SettingsFs for FixedReadFs {
+impl SettingsFs for BrokenUntilReplacedFs {
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
-        if path.file_name().is_some_and(|name| name == self.file_name) {
+        if path.file_name().is_some_and(|name| name == self.file_name)
+            && !self.replaced.load(Ordering::SeqCst)
+        {
             return Ok(self.bytes.clone());
         }
         RealSettingsFs.read(path)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        RealSettingsFs.rename(from, to)?;
+        if to.file_name().is_some_and(|name| name == self.file_name) {
+            self.replaced.store(true, Ordering::SeqCst);
+        }
+        Ok(())
     }
 }
 
@@ -264,9 +278,10 @@ fn remove_and_clear_change_the_list_at_once_and_the_file_after_the_write() {
 fn p9_a_broken_file_starts_empty_and_save_and_open_work_as_usual() {
     let mut writer = Rig::new();
     let s4 = writer.s4_project();
-    let fs = Arc::new(FixedReadFs {
+    let fs = Arc::new(BrokenUntilReplacedFs {
         file_name: RECENT_PROJECTS_FILE,
         bytes: b"{ broken".to_vec(),
+        replaced: AtomicBool::new(false),
     });
     let mut rig = Rig::with(RigOptions {
         settings_fs: Some(fs),
@@ -278,6 +293,10 @@ fn p9_a_broken_file_starts_empty_and_save_and_open_work_as_usual() {
     let events = rig.open(&s4);
 
     assert_eq!(project_events(&events), vec![opened(&s4)]);
+    assert_eq!(recent(&rig), vec![s4.clone(), p0.clone()]);
+    // 取り込みの時期によって誤りが隠れないように、書き込みの完了を待って結果を取り込んだ後も確かめる
+    rig.session.wait_recent_writes_for_test();
+    rig.session.poll();
     assert_eq!(recent(&rig), vec![s4, p0]);
 }
 
