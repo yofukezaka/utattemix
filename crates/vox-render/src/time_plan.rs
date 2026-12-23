@@ -43,7 +43,7 @@ pub struct TimePlanInput<'a> {
     pub source_frames: FrameCount,
     /// 音源のサンプルレート (Hz)。
     pub sample_rate: u32,
-    /// 時間を変えるレンダリングの数値。 計画は `joint_ms` だけを読む (音符の直後の部分と短い間の長さ)。
+    /// 時間を変えるレンダリングの数値。 計画は `joint_ms` だけを読む (音符の直後の部分とつなぎ以下の間の長さ)。
     /// `repeat_min_ms` と `repeat_max_ms` は、間を作るレンダリングが使う。 `joint_ms` が時間マップの
     /// `TimeMapParams::joint_ms` より大きいときも、要素の終わりは間の伸び縮みする所の始まりで止める。
     pub params: &'a TimeRenderParams,
@@ -95,13 +95,13 @@ pub struct TimePlannedSegment {
 /// - 範囲の区分が 1:1 で同じずれだけのフレーズ (丸ごとずれる): 編集がなければ、ずれつきの `Source`。 あれば `Render`
 ///   (出力 = 書き出す範囲 + ずれ、`target` = 今の候補の範囲)
 /// - それ以外 (伸縮や、フレーズの中の間の伸縮を含む): `TimeRender`。 範囲は、最後の音符の直後の部分を必ず含む。
-///   後ろが短い間 (つなぎの長さ以下) なら、間の全体を含む。 端数が境を越えうるくっついたフレーズは 1 つにまとめる
-/// - 間の縮める・延ばす区分 (`TimeRender` に含めた短い間を除く): `Gap`
+///   後ろがつなぎ以下の間なら、間の全体を含む。 端数が境を越えうるくっついたフレーズは 1 つにまとめる
+/// - 間の縮める・延ばす区分 (`TimeRender` に含めたつなぎ以下の間を除く): `Gap`
 /// - 残りの 1:1 の部分: ずれつきの `Source`
 ///
 /// `Render` の範囲は、今の候補の範囲の内側に収める。 間の縮める・延ばす区分と、隣の `TimeRender` に含めた部分の
 /// 手前で止めるので、のりしろは 0 になりうる。 `TimeRender` の始まりも同じに止めるが、終わりは今の候補の範囲を
-/// 越えて、音符の直後の部分か、後ろが短い間ならその間の全体まで広がりうる。
+/// 越えて、音符の直後の部分か、後ろがつなぎ以下の間ならその間の全体まで広がりうる。
 ///
 /// 要素の出力の位置は、元音源時刻の範囲の両端を時間マップで写した位置で決める。 要素は元音源時刻の順に作るので、
 /// 出力時刻の [0, N) を隙間も重なりもなく覆う。
@@ -199,7 +199,7 @@ struct Planner<'a> {
     frames: &'a AnalysisFrames,
     sample_rate: u32,
     total: u64,
-    /// つなぎの長さ (サンプル数)。 音符の直後の部分と、短い間の上限。
+    /// つなぎの長さ (サンプル数)。 音符の直後の部分と、つなぎ以下の間の上限。
     joint: u64,
     /// フレーズごとの目標の範囲 (今の候補の範囲)。
     targets: Vec<SourceRange>,
@@ -422,7 +422,7 @@ impl<'a> Planner<'a> {
             let end = if !time_render {
                 stopped_end
             } else if next_start - last.end <= self.joint {
-                // 後ろの間がなければ音符の終わり。 短い間なら、間の全体
+                // 後ろの間がなければ音符の終わり。 つなぎ以下の間なら、間の全体
                 next_start
             } else {
                 // 音符の直後の部分は必ず含める。 ただし、時間マップのつなぎより長いときも、間の伸び縮みする所の
@@ -550,7 +550,9 @@ mod tests {
     };
 
     use super::*;
-    use crate::test_fixture::{RATE, note, painted_frames, range_of, voiced_frames};
+    use crate::test_fixture::{
+        RATE, note, painted_frames, range_of, voiced_frames, without_short_gaps,
+    };
 
     /// トラックの長さ (サンプル数)。 240 サンプルのフレーム 2000 個分。
     const TRACK_LEN: u64 = 480_000;
@@ -588,13 +590,22 @@ mod tests {
         frames: Option<&AnalysisFrames>,
         source_len: u64,
     ) -> TimeMap {
-        let map_params = TimeMapParams::default();
+        resolved_with(phrases, frames, source_len, &TimeMapParams::default())
+    }
+
+    /// `resolved` と同じで、時間マップの数値の組を受ける。
+    fn resolved_with(
+        phrases: &[Arc<Phrase>],
+        frames: Option<&AnalysisFrames>,
+        source_len: u64,
+        map_params: &TimeMapParams,
+    ) -> TimeMap {
         resolve_time_map(&TimeMapInput {
             phrases,
             frames,
             source_len: FrameCount(source_len),
             sample_rate: RATE,
-            params: &map_params,
+            params: map_params,
         })
     }
 
@@ -630,7 +641,16 @@ mod tests {
         phrases: &[Arc<Phrase>],
         frames: &AnalysisFrames,
     ) -> (Vec<TimePlannedSegment>, TimeMap) {
-        let time_map = resolved(phrases, Some(frames), TRACK_LEN);
+        edited_plan_with(phrases, frames, &TimeMapParams::default())
+    }
+
+    /// `edited_plan` と同じで、時間マップの数値の組を受ける。
+    fn edited_plan_with(
+        phrases: &[Arc<Phrase>],
+        frames: &AnalysisFrames,
+        map_params: &TimeMapParams,
+    ) -> (Vec<TimePlannedSegment>, TimeMap) {
+        let time_map = resolved_with(phrases, Some(frames), TRACK_LEN, map_params);
         assert!(time_map.has_time_edit(), "時間の編集がある入力");
         let plan = plan_with_map(phrases, &time_map, Some(frames), TRACK_LEN);
         assert_tiles_output(&plan, TRACK_LEN);
@@ -992,7 +1012,7 @@ mod tests {
     #[test]
     fn a_time_render_includes_the_part_after_the_last_note() {
         // 1 つ目のフレーズ [96000, 108000) を縮める (12000 → 9600)。 2 つ目のフレーズは動かない。 間は 2400 延びる。
-        // 間が 240 以下 (短い間) なら間の全体を含め、241 以上なら音符の直後の部分 (240) までを含む。
+        // 間が 240 以下 (つなぎ以下の間) なら間の全体を含め、241 以上なら音符の直後の部分 (240) までを含む。
         // (間, 時間を変えるレンダリングの範囲の終わり, 間の要素の元音源の範囲)
         type GapCase = (u64, u64, Option<(u64, u64)>);
         let cases: [GapCase; 5] = [
@@ -1016,7 +1036,8 @@ mod tests {
             ];
             let second_frame = usize::try_from(second / 240).unwrap();
             let frames = voice_frames([400..450, second_frame..second_frame + 50]);
-            let (plan, time_map) = edited_plan(&phrases, &frames);
+            // 上限以下の間も延びるように、短い間なしの時間マップにする
+            let (plan, time_map) = edited_plan_with(&phrases, &frames, &without_short_gaps());
             assert!(plan.len() >= 3, "間 {gap}: {plan:?}");
             let render = &plan[1];
             assert!(
@@ -1103,8 +1124,8 @@ mod tests {
     }
 
     #[test]
-    fn a_time_render_at_the_end_of_the_song_includes_the_short_end_gap() {
-        // 最後の音符 [468000, 479900) を縮める。 終わりの間 (100) は短い間なので、音源の終わりまで含める
+    fn a_time_render_at_the_end_of_the_song_includes_the_joint_or_shorter_end_gap() {
+        // 最後の音符 [468000, 479900) を縮める。 終わりの間 (100) はつなぎ以下の間なので、音源の終わりまで含める
         let phrases = vec![phrase_of(vec![timed_note(
             1,
             468_000,
@@ -1203,7 +1224,7 @@ mod tests {
         // 1 つ目は時間を変えるレンダリング (音符の直後の部分 240 を含む) で、2 つ目は編集値を持つ丸ごとのずれ。
         // (間, 2 つ目の `Render` の始まり)
         // 間 300 (> 240): 2 つ目ののりしろ 150 が音符の直後の部分と重なるので、音符の直後の部分の終わりで止まる。
-        // 間 200 (<= 240): 短い間の全体が 1 つ目に含まれるので、のりしろは 0
+        // 間 200 (<= 240): つなぎ以下の間の全体が 1 つ目に含まれるので、のりしろは 0
         let cases: [(u64, u64); 2] = [(300, 108_240), (200, 108_200)];
         for (gap, render_start) in cases {
             let second = 108_000 + gap;
@@ -1476,7 +1497,8 @@ mod tests {
                     true,
                 )]),
             ];
-            let (plan, time_map) = edited_plan(&phrases, &frames);
+            // 上限以下の間も延びるように、短い間なしの時間マップにする
+            let (plan, time_map) = edited_plan_with(&phrases, &frames, &without_short_gaps());
             let mut expected = vec![
                 ("source", 0, 95_040, 0, 95_040),
                 ("render", 95_040, render_end, 95_040, render_end - 95_040),
@@ -1524,9 +1546,9 @@ mod tests {
     }
 
     #[test]
-    fn phrases_with_a_gap_are_not_merged_even_when_the_gap_is_short_and_voiced() {
+    fn phrases_with_a_gap_are_not_merged_even_when_the_gap_is_joint_or_shorter_and_voiced() {
         // P1 [96000, 108000) を縮める。 間 (1・240 サンプル。 有声のフレームを含む) の後ろに、編集値を持つ P2。
-        // 間があるフレーズどうしは短い間でもまとめず、P2 は別の要素 (`Render`)。 P1 の要素は間の全体を含む
+        // 間があるフレーズどうしはつなぎ以下の間でもまとめず、P2 は別の要素 (`Render`)。 P1 の要素は間の全体を含む
         for gap in [1u64, 240] {
             let second = 108_000 + gap;
             let phrases = vec![
@@ -1541,7 +1563,8 @@ mod tests {
             ];
             // 間のフレーム 450 も有声
             let frames = voice_frames(std::iter::once(400..470));
-            let (plan, time_map) = edited_plan(&phrases, &frames);
+            // 2 つ目が動かず、上限以下の間が延びるように、短い間なしの時間マップにする
+            let (plan, time_map) = edited_plan_with(&phrases, &frames, &without_short_gaps());
             assert_eq!(
                 time_renders(&plan),
                 vec![(1, 95_040, second)],

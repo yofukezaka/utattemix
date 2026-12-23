@@ -37,8 +37,10 @@ pub(crate) struct GapLayout {
     pub quiet: Option<SourceRange>,
     /// 間から音符の直後の部分と直前の子音を除いた範囲。
     pub material: SourceRange,
-    /// 間が縮む限界の長さ (G)。
+    /// 間が縮む限界の長さ (G)。 短い間 (`is_short`) では使わない。
     pub limit_len: u64,
+    /// 短い間 (音符どうしの、1 フレーム以上、上限以下の間) か。
+    pub is_short: bool,
 }
 
 /// トラックの配置の材料。 `gaps.len() == notes.len() + 1` で、`gaps[i]` は `notes[i]` の前の間、
@@ -262,6 +264,8 @@ fn layout_gap(
         quiet,
         material,
         limit_len: gap_len.saturating_sub(removable),
+        // 曲の頭と終わりの間は、短くても含まない。
+        is_short: has_prev && has_next && (1..=lengths.short_gap_max).contains(&gap_len),
     }
 }
 
@@ -343,13 +347,22 @@ mod tests {
     }
 
     fn layout_of(notes: &[(u64, u64)], frames: &AnalysisFrames, n: u64) -> TrackLayout {
+        layout_with(notes, frames, n, &TimeMapParams::default())
+    }
+
+    fn layout_with(
+        notes: &[(u64, u64)],
+        frames: &AnalysisFrames,
+        n: u64,
+        params: &TimeMapParams,
+    ) -> TrackLayout {
         let built: Vec<_> = notes
             .iter()
             .enumerate()
             .map(|(i, &(start, end))| note(i as u64 + 1, start, end))
             .collect();
         let refs: Vec<&Note> = built.iter().collect();
-        let lengths = lengths(&TimeMapParams::default(), SAMPLE_RATE);
+        let lengths = lengths(params, SAMPLE_RATE);
         layout_track(&refs, frames, n, &lengths)
     }
 
@@ -520,7 +533,7 @@ mod tests {
 
     #[test]
     fn after_note_part_only_for_long_gaps_after_a_note() {
-        // 間の長さ 5 はつなぎ以下 (短い間)。 音符の直後の部分を置かず、G はもとの長さ。
+        // 間の長さ 5 はつなぎ以下の間。 音符の直後の部分を置かず、G はもとの長さ。
         let five = gap_after_a(1305, &[]);
         assert_eq!(five.src, range(1300, 1305));
         assert_eq!(five.after_note, None);
@@ -539,6 +552,36 @@ mod tests {
         assert_eq!(hundred.quiet, Some(range(1305, 1400)));
         assert_eq!(hundred.material, range(1305, 1400));
         assert_eq!(hundred.limit_len, 10);
+    }
+
+    #[test]
+    fn gaps_between_notes_up_to_the_limit_are_short() {
+        // 上限の既定値は 50 フレーム (1000 Hz)。 0 フレーム (くっつく) は短い間でない。
+        assert!(!gap_after_a(1300, &[]).is_short);
+        assert!(gap_after_a(1301, &[]).is_short);
+        assert!(gap_after_a(1350, &[]).is_short);
+        assert!(!gap_after_a(1351, &[]).is_short);
+    }
+
+    #[test]
+    fn head_and_tail_gaps_are_never_short() {
+        // 曲の頭の間 [0,50) と終わりの間 [350,400)。
+        let frames = standard_frames(&[(50, 350)], 400);
+        let layout = layout_of(&[(50, 350)], &frames, 400);
+        assert!(!layout.gaps[0].is_short);
+        assert!(!layout.gaps[1].is_short);
+    }
+
+    #[test]
+    fn a_zero_limit_makes_no_gap_short() {
+        let params = TimeMapParams {
+            short_gap_max_ms: 0,
+            ..TimeMapParams::default()
+        };
+        let frames = standard_frames(&[(100, 200), (201, 300)], 400);
+        let layout = layout_with(&[(100, 200), (201, 300)], &frames, 400, &params);
+        assert_eq!(layout.gaps[1].src, range(200, 201));
+        assert!(!layout.gaps[1].is_short);
     }
 
     #[test]

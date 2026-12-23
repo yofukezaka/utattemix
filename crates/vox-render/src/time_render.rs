@@ -76,7 +76,7 @@ impl TimeVoiceRenderer for PsolaTimeRenderer {
 ///
 /// 出力 (`input.output`) の位置を、時間マップの区分に沿って次の部分に分ける。
 /// - 間を縮める・延ばす区分: `render_gap` で、区分の出力の長さの音を作る。 フレーズの中の間と、最後の音符の後ろの
-///   短い間はここで作る。
+///   つなぎ以下の間はここで作る。
 /// - それ以外の連続した区分 (1:1 の区分と母音の伸縮の区分): 出力のサンプルごとに、時間マップが指す元音源の
 ///   位置を求める。 1:1 の区分では元のサンプルを整数フレームずらして写し、母音の伸縮の区分では位置が小数になる。
 ///   写した音を出力に置いた後、有声の区間 (連続した `Voiced` のフレーム) の中で、音高の変化量が 0 でない所と、
@@ -95,10 +95,10 @@ impl TimeVoiceRenderer for PsolaTimeRenderer {
 /// **周期の端数**: 作り直した部分の終わりの端数 (`psola_stretch` の `carry_out`) は、四捨五入したサンプル数だけ後ろの
 /// 元のサンプルをずらして続け、次の作り直す部分の `carry_in` に渡す。 持ち越すのは、くっついた音符 (間が 0 フレームで
 /// 続く音符の列。 フレーズをまたぐ) の中の、有声のフレームが続く間だけである。
-/// 戻すのは、持ち越した声から時間マップの位置の音への、線形のクロスフェード (`Window`) で、
+/// 戻すのは、持ち越した声から時間マップの位置の音への、重みが二乗余弦のクロスフェード (`Window`) で、
 /// - 途中で声が途切れたとき: 最初の有声でないフレームから、つなぎの長さで
 /// - 音符の終わりに有声のまま達したとき: 後ろの間がつなぎの長さより長ければ音符の直後の部分 (つなぎの長さ) で、
-///   つなぎの長さ以下 (短い間) なら間の頭で (長さは、つなぎの長さと、出力での間の長さから直前の子音とみなす部分を
+///   つなぎ以下の間なら間の頭で (長さは、つなぎの長さと、出力での間の長さから直前の子音とみなす部分を
 ///   除いた長さの小さい方)
 ///
 /// 範囲の終わりに達して戻す所がなければ (間が 0 フレームの端)、端数は捨て、作った声を隣の音へ直接つなぐ。
@@ -272,7 +272,7 @@ struct Stretch {
 }
 
 /// 端数を戻すつなぎ。 出力の `start` から `len` サンプルで、元のサンプルを `delay` ずらして続けた声から、時間マップの位置の
-/// 音 (すでに出力に置いた音) へ、線形に戻す。
+/// 音 (すでに出力に置いた音) へ、二乗余弦の重みで戻す。
 struct Window {
     /// ブロックの始まりから数えた最初のサンプルの位置。
     start: usize,
@@ -770,10 +770,15 @@ impl Block<'_> {
     }
 
     /// 持ち越した端数を、時間マップの位置の音へ戻すつなぎを、出力に重ねる。 すべての部分を置いた後に行う。
+    ///
+    /// 時間マップの位置の音の重みは `0.5 − 0.5 cos(π (step + 1) / len)`。 声の続く所では 2 つの音の位相が違うので、両端の
+    /// 傾きを 0 にして折れ目を作らない。 2 つの重みの和は常に 1 で、音量は上がらない。 分母を `len` にして、最後の
+    /// サンプルで時間マップの位置に戻しきる (長さ 1 でも)。
     fn apply_windows(&self, windows: &[Window], samples: &mut [f32]) {
         for window in windows {
             for step in 0..window.len {
-                let weight = (step + 1) as f64 / window.len as f64;
+                let phase = std::f64::consts::PI * (step + 1) as f64 / window.len as f64;
+                let weight = 0.5 - 0.5 * phase.cos();
                 let position = window.anchor + step as f64 - window.delay as f64;
                 let base = (window.start + step) * self.channels;
                 for channel in 0..self.channels {
@@ -788,7 +793,7 @@ impl Block<'_> {
     }
 
     /// 音符の列の終わり `end` に有声のまま達したときの、戻すつなぎの長さ。 後ろの間がつなぎの長さより長ければ、音符の
-    /// 直後の部分 (つなぎの長さ)。 つなぎの長さ以下 (短い間) なら、つなぎの長さと、出力での間の長さから直前の子音と
+    /// 直後の部分 (つなぎの長さ)。 つなぎ以下の間なら、つなぎの長さと、出力での間の長さから直前の子音と
     /// みなす部分を除いた長さの小さい方。 間が 0 フレームなら 0 (端数を捨てる)。
     /// 直前の子音とみなす部分 (間の半分まで) が時間マップのものと同じになるのは、時間マップの子音の上限
     /// (`consonant_max_ms`) が `joint_ms / 2` 以上のときだけ (`TimeRenderParams` は上限を持たない)。
@@ -1081,7 +1086,9 @@ mod tests {
     use vox_testkit::{formant_voice, noise, silence};
 
     use super::*;
-    use crate::test_fixture::{HOP, PITCH, RATE, Samples, VecSource, note, range_of};
+    use crate::test_fixture::{
+        HOP, PITCH, RATE, Samples, VecSource, note, range_of, without_short_gaps,
+    };
     use crate::{
         PsolaRenderer, TimePlanInput, TimePlannedKind, TimePlannedSegment, VoiceRenderer,
         plan_time_segments,
@@ -1117,6 +1124,17 @@ mod tests {
     /// `parts` を置いた、長さ `total` の音源と、その解析のフレームの値・ピッチマーク・時間マップ・計画。
     /// 有声のフレームのドリフトは `drift` セント。 部分の始まりと終わりはホップの倍数にする。
     fn scene(total: usize, parts: &[Part], drift: f64, phrases: Vec<Arc<Phrase>>) -> Scene {
+        scene_with(total, parts, drift, phrases, &TimeMapParams::default())
+    }
+
+    /// `scene` と同じで、時間マップの数値の組を受ける。
+    fn scene_with(
+        total: usize,
+        parts: &[Part],
+        drift: f64,
+        phrases: Vec<Arc<Phrase>>,
+        map_params: &TimeMapParams,
+    ) -> Scene {
         let mut samples = silence(total);
         let mut marks = Vec::new();
         let mut class = vec![FrameClass::Silence; total / HOP];
@@ -1179,13 +1197,12 @@ mod tests {
         .expect("解析のフレームの値");
         let marks = PitchMarks::new(SourceHash([1; 32]), AnalysisHash([2; 32]), RATE, 1, marks)
             .expect("狭義に増えるマーク");
-        let map_params = TimeMapParams::default();
         let time_map = resolve_time_map(&TimeMapInput {
             phrases: &phrases,
             frames: Some(&frames),
             source_len: FrameCount(total as u64),
             sample_rate: RATE,
-            params: &map_params,
+            params: map_params,
         });
         let params = TimeRenderParams::default();
         let plan = plan_time_segments(&TimePlanInput {
@@ -1408,12 +1425,12 @@ mod tests {
             1 <= delay.abs() && delay.abs() <= 109,
             "半周期以内: {delay}"
         );
-        // B の終わり (38400) から有声が続くので、直後の部分 (240 サンプル) で時間マップの位置へ線形に戻す。 その後ろは元のまま
+        // B の終わり (38400) から有声が続くので、直後の部分 (240 サンプル) で時間マップの位置へ戻す。 その後ろは元のまま
         let window = find_delay(
             &out,
             &scene.samples,
             38_400,
-            &ramp_weights(240),
+            &return_weights(240),
             0,
             200,
             1e-6,
@@ -1793,11 +1810,24 @@ mod tests {
         out.samples[usize::try_from(time - out.output.start.0).expect("出力の中")]
     }
 
-    /// 戻すつなぎの重み: 長さ `len` で、最初のサンプルが 1 / len、最後のサンプルが 1 になる線形の値。
-    fn ramp_weights(len: usize) -> Vec<f64> {
+    /// 戻すつなぎの重み: 長さ `len` の `step` 番目 (0 から) が `0.5 − 0.5 cos(π (step + 1) / len)`。 両端で傾きが 0 で、
+    /// 最後のサンプルが 1 になる二乗余弦の値。
+    fn return_weights(len: usize) -> Vec<f64> {
         (0..len)
-            .map(|index| (index + 1) as f64 / len as f64)
+            .map(|step| 0.5 - 0.5 * (std::f64::consts::PI * (step + 1) as f64 / len as f64).cos())
             .collect()
+    }
+
+    #[test]
+    fn the_return_weights_are_a_raised_cosine_that_ends_at_one() {
+        let weights = return_weights(4);
+        let expected = [0.146_447, 0.5, 0.853_553, 1.0];
+        assert_eq!(weights.len(), expected.len());
+        for (weight, expected) in weights.iter().zip(expected) {
+            assert!((weight - expected).abs() < 1e-6, "{weights:?}");
+        }
+        assert_eq!(weights[3], 1.0);
+        assert_eq!(return_weights(1), vec![1.0]);
     }
 
     /// 出力の時刻 `from` から `weights.len()` サンプルが、`(1 − w) × 元[t − shift − delay] + w × 元[t − shift]` (誤差
@@ -1938,13 +1968,13 @@ mod tests {
             .expect("有声でない部分の区分");
         assert_eq!(unvoiced.output, span_of(37_636, 1_200));
         let out = scene.render();
-        // 最初の有声でないフレーム (出力の 37636) から、240 サンプルで時間マップの位置へ線形に戻す。 戻す前の声は、
+        // 最初の有声でないフレーム (出力の 37636) から、240 サンプルで時間マップの位置へ戻す。 戻す前の声は、
         // 元のサンプルを端数 (83 サンプル) だけずらして続けたもの
         let delay = find_delay(
             &out,
             &scene.samples,
             37_636,
-            &ramp_weights(240),
+            &return_weights(240),
             -4_364,
             200,
             1e-6,
@@ -1977,11 +2007,13 @@ mod tests {
             timed_note(2, 36_000, 45_000, Some((30_000, 9_000))),
             timed_note(3, 45_000 + gap, 52_800, None),
         ];
-        scene(
+        // 3 つ目が動かず、上限以下の間も延びるように、短い間なしの時間マップにする
+        scene_with(
             96_000,
             &[Part::Voiced(9_600, 52_800)],
             0.0,
             phrase_of(notes),
+            &without_short_gaps(),
         )
     }
 
@@ -2004,12 +2036,12 @@ mod tests {
             )
             .expect("音符の中は持ち越した端数のまま");
             assert!(1 <= delay.abs() && delay.abs() <= 109, "{gap}: {delay}");
-            // 直後の部分で、時間マップの位置へ線形に戻す
+            // 直後の部分で、時間マップの位置へ戻す
             let window = find_delay(
                 &out,
                 &scene.samples,
                 39_000,
-                &ramp_weights(240),
+                &return_weights(240),
                 -6_000,
                 200,
                 1e-6,
@@ -2030,15 +2062,20 @@ mod tests {
 
     /// 1 つ目の音符を縮め (端数を残し)、`gap` サンプル後ろの 2 つ目 (元音源 [36000 + gap, 48000)) へ続く。
     /// `moves` なら、2 つ目を同じ量 (6000) 前へずらして間を変えない。 そうでなければ 2 つ目は動かず、間が延びる。
-    fn short_gap_scene(gap: u64, parts: &[Part], moves: bool) -> Scene {
+    fn joint_gap_scene(gap: u64, parts: &[Part], moves: bool) -> Scene {
         let start = 36_000 + gap;
         let manual = moves.then(|| (start as i64 - 6_000, 48_000 - start));
         let notes = vec![shrunk_note(), timed_note(2, start, 48_000, manual)];
-        scene(96_000, parts, 0.0, phrase_of(notes))
+        if moves {
+            scene(96_000, parts, 0.0, phrase_of(notes))
+        } else {
+            // 2 つ目が動かない場合に間が延びるように、短い間なしの時間マップにする
+            scene_with(96_000, parts, 0.0, phrase_of(notes), &without_short_gaps())
+        }
     }
 
     #[test]
-    fn the_carry_returns_within_a_short_gap() {
+    fn the_carry_returns_within_a_joint_or_shorter_gap() {
         let silent = [Part::Voiced(9_600, 36_000), Part::Voiced(36_240, 52_800)];
         let voiced = [Part::Voiced(9_600, 52_800)];
         let noisy = [
@@ -2074,10 +2111,10 @@ mod tests {
             ("1 サンプル・有声・間が変わらない", 1, &voiced, true, 1),
         ];
         for (name, gap, parts, moves, len) in cases {
-            let scene = short_gap_scene(gap, parts, moves);
+            let scene = joint_gap_scene(gap, parts, moves);
             let out = scene.render();
             // 1 つ目の音符の終わりは出力の 30000。 そこから `len` サンプルで、元のサンプルをずらして続けた声から、時間マップの
-            // 位置 (間の素材は無音か、元のサンプルのまま) へ線形に戻す。 1 サンプルのつなぎは重みが 1 で端数が見えない
+            // 位置 (間の素材は無音か、元のサンプルのまま) へ戻す。 1 サンプルのつなぎは重みが 1 で端数が見えない
             // (2 つ目の音符は間を挟むので端数を受けない) ので、音符の終わりの手前が時間マップの位置でない (作り直した声)
             // ことで、端数を持ち越していることを確かめる
             if len == 1 {
@@ -2096,7 +2133,7 @@ mod tests {
                     &out,
                     &scene.samples,
                     30_000,
-                    &ramp_weights(len),
+                    &return_weights(len),
                     -6_000,
                     200,
                     1e-6,
@@ -2159,7 +2196,7 @@ mod tests {
             &out,
             &scene.samples,
             38_000,
-            &ramp_weights(240),
+            &return_weights(240),
             -7_000,
             300,
             1e-6,
@@ -2253,7 +2290,7 @@ mod tests {
             &out,
             &scene.samples,
             46_800,
-            &ramp_weights(240),
+            &return_weights(240),
             -6_000,
             200,
             1e-6,
@@ -2269,7 +2306,7 @@ mod tests {
             &out,
             &scene.samples,
             46_800,
-            &ramp_weights(100),
+            &return_weights(100),
             -6_000,
             200,
             1e-6,
@@ -2472,7 +2509,8 @@ mod tests {
             timed_note(3, 47_520, 52_800, None),
         ];
         let parts = [Part::Voiced(9_600, 45_120), Part::Voiced(47_520, 52_800)];
-        let scene = scene(96_000, &parts, 0.0, phrase_of(notes));
+        // 間 2400 は上限ちょうど。 3 つ目が動かないように、短い間なしの時間マップにする
+        let scene = scene_with(96_000, &parts, 0.0, phrase_of(notes), &without_short_gaps());
         let out = scene.render();
         let delay = find_delay(
             &out,
@@ -2489,7 +2527,7 @@ mod tests {
             &out,
             &scene.samples,
             39_120,
-            &ramp_weights(240),
+            &return_weights(240),
             -6_000,
             200,
             1e-6,

@@ -12,6 +12,110 @@ use crate::{
 /// テストのサンプルレート。 1 フレーム = 1 ms なので、ミリ秒の値がそのままフレーム数になる。
 pub(crate) const SAMPLE_RATE: u32 = 1000;
 
+/// 決まった列を返す小さな乱数 (xorshift)。
+pub(crate) struct Rng(pub(crate) u64);
+
+impl Rng {
+    pub(crate) fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    pub(crate) fn below(&mut self, bound: u64) -> u64 {
+        self.next() % bound
+    }
+}
+
+/// (元の開始, 元の終わり, `manual` の (開始, 長さ))。
+pub(crate) type NoteSpec = (u64, u64, Option<(i64, u64)>);
+
+/// `specs` の順に、番号 1 からの音符の列を作る。
+pub(crate) fn build_notes(specs: &[NoteSpec]) -> Vec<Note> {
+    specs
+        .iter()
+        .enumerate()
+        .map(|(index, &(start, end, manual))| {
+            let base = note(index as u64 + 1, start, end);
+            match manual {
+                Some((manual_start, manual_len)) => with_manual(base, manual_start, manual_len),
+                None => base,
+            }
+        })
+        .collect()
+}
+
+/// 乱数で作った場面。 解析のフレームはホップ 1 で、`cells` の 1 つが 1 フレーム。 音源の長さは `cells` の数。
+pub(crate) struct RandomScene {
+    pub(crate) notes: Vec<NoteSpec>,
+    /// (区別, 音量 dB)。
+    pub(crate) cells: Vec<(FrameClass, f32)>,
+}
+
+impl RandomScene {
+    pub(crate) fn source_len(&self) -> u64 {
+        self.cells.len() as u64
+    }
+
+    pub(crate) fn build_frames(&self) -> AnalysisFrames {
+        let runs: Vec<(u64, FrameClass, f32)> = self
+            .cells
+            .iter()
+            .map(|&(class, db)| (1, class, db))
+            .collect();
+        frames(&runs, 1)
+    }
+}
+
+/// 音符 0〜6 個の場面。 音符どうしの間は、0 (くっつく)、1〜50、50 ちょうど、51〜200 を混ぜる。
+pub(crate) fn random_scene(rng: &mut Rng) -> RandomScene {
+    let mut notes = Vec::new();
+    // 曲の頭の間。
+    let mut cursor = if rng.below(3) == 0 { 0 } else { rng.below(300) };
+    let count = rng.below(7);
+    for index in 0..count {
+        if index > 0 {
+            cursor += match rng.below(4) {
+                0 => 0,
+                1 => 1 + rng.below(50),
+                2 => 50,
+                _ => 51 + rng.below(150),
+            };
+        }
+        let len = 1 + rng.below(400);
+        let manual = (rng.below(3) != 0).then(|| {
+            let start = match rng.below(10) {
+                0 => i64::MIN,
+                1 => i64::MAX,
+                _ => cursor as i64 + rng.below(401) as i64 - 200,
+            };
+            let manual_len = match rng.below(10) {
+                0 => 0,
+                1 => u64::MAX,
+                _ => rng.below(700),
+            };
+            (start, manual_len)
+        });
+        notes.push((cursor, cursor + len, manual));
+        cursor += len;
+    }
+    let tail = if rng.below(3) == 0 { 0 } else { rng.below(300) };
+    let source_len = (cursor + tail).max(1) as usize;
+    let mut cells = Vec::with_capacity(source_len);
+    while cells.len() < source_len {
+        let len = 1 + rng.below(40) as usize;
+        let class = match rng.below(4) {
+            0 | 1 => FrameClass::Voiced,
+            2 => FrameClass::Unvoiced,
+            _ => FrameClass::Silence,
+        };
+        let db = -5.0 - rng.below(65) as f32;
+        cells.resize((cells.len() + len).min(source_len), (class, db));
+    }
+    RandomScene { notes, cells }
+}
+
 /// (長さ (フレーム数), 区別, 音量 dB) の続きを並べた解析のフレーム。 `Voiced` には F0 `Cents(6000.0)` を入れる。
 pub(crate) fn frames(runs: &[(u64, FrameClass, f32)], hop: u32) -> AnalysisFrames {
     let mut f0 = Vec::new();
@@ -110,13 +214,22 @@ pub(crate) fn resolve_in_phrases(
     frames: Option<&AnalysisFrames>,
     source_len: u64,
 ) -> super::TimeMap {
+    resolve_with(groups, frames, source_len, &super::TimeMapParams::default())
+}
+
+/// `resolve_in_phrases` と同じで、数値の組を受ける。
+pub(crate) fn resolve_with(
+    groups: Vec<Vec<Note>>,
+    frames: Option<&AnalysisFrames>,
+    source_len: u64,
+    params: &super::TimeMapParams,
+) -> super::TimeMap {
     let phrases: Vec<Arc<Phrase>> = groups.into_iter().flat_map(phrases).collect();
-    let params = super::TimeMapParams::default();
     super::resolve_time_map(&super::TimeMapInput {
         phrases: &phrases,
         frames,
         source_len: FrameCount(source_len),
         sample_rate: SAMPLE_RATE,
-        params: &params,
+        params,
     })
 }
