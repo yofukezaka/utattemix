@@ -671,7 +671,7 @@ mod tests {
 
     #[test]
     fn a_neighbour_edit_that_changes_my_segments_changes_the_key() {
-        // 1 つ目の後ろの短い間 (時間を変えるレンダリングの範囲に入る) は、2 つ目のフレーズの位置で長さが変わる
+        // 1 つ目の後ろのつなぎ以下の間 (時間を変えるレンダリングの範囲に入る) は、2 つ目のフレーズの位置で長さが変わる
         let base = three_phrases((96_000, 14_400), (110_520, 12_000), None);
         let later = three_phrases((96_000, 14_400), (110_640, 12_000), None);
         let much_later = three_phrases((96_000, 14_400), (110_760, 12_000), None);
