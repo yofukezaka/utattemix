@@ -62,6 +62,7 @@ mod scrollbar;
 mod shortcuts;
 mod split_merge_mute;
 mod theme;
+mod time_map_view;
 mod time_types;
 mod toolbar;
 mod track_key;

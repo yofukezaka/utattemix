@@ -178,6 +178,9 @@ pub use vox_model::{
     TrackTimebase, VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings, VocalAnalysis, corrected_center,
     correction_target, pitch_target_centers, track_name_from_file_name,
 };
+// vox-app のテストが、セッションなしで時間マップを組み立てるのに使う。 本番のビルドには入らない
+#[cfg(any(test, feature = "test-hooks"))]
+pub use vox_model::{TimeMapInput, TimeMapParams, resolve_time_map};
 
 // テストでは、確保・解放の検出 (assert_no_alloc) を有効にする。 コールバックの中の確保・解放を数える (RT8、RT11)。
 #[cfg(all(test, debug_assertions))]
