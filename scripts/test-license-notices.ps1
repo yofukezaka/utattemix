@@ -35,6 +35,9 @@ function New-Fixture([string]$Name) {
         '    "MIT",'
         '    "Apache-2.0",'
         '    "BSD-3-Clause",'
+        '    "BSD-2-Clause",'
+        '    "ISC",'
+        '    "Zlib",'
         '    "Unicode-3.0",'
         ']'
         ''
@@ -53,6 +56,10 @@ function New-Fixture([string]$Name) {
         '[[licenses.exceptions]]'
         'crate = "assert_no_alloc"'
         'allow = ["BSD-1-Clause"]'
+        ''
+        '[[licenses.exceptions]]'
+        'crate = "zeroed"'
+        'allow = ["CC0-1.0"]'
     )
     Set-TextFile (Join-Path $root 'deny.toml') (($deny -join "`n") + "`n")
     Set-TextFile (Join-Path $root 'rust-toolchain.toml') "[toolchain]`nchannel = `"1.100.1`"`n"
@@ -133,6 +140,46 @@ function Assert-Failure($Fixture, [string[]]$Parts, [switch]$Check) {
     }
 }
 
+# 中身で見分けるための決まった語句
+$mitPhrases = "Permission is hereby granted, free of charge, to any person obtaining a copy`nof this software.`n`nThe above copyright notice and this permission notice shall be included in all`ncopies or substantial portions of the Software."
+$apachePhrases = "Apache License`nVersion 2.0, January 2004`n`nTERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION"
+$bsd3Phrases = "Redistribution and use in source and binary forms, with or without modification,`nare permitted.`nRedistributions in binary form must reproduce the above copyright notice.`nNeither the name of the copyright holder may be used to endorse or promote`nproducts derived from this software."
+
+# 作り物の許諾文。 1 行目の目印で、どのファイルの文かを見分ける
+function Get-Mit([string]$Marker) { "$Marker`n$mitPhrases" }
+function Get-Apache([string]$Marker) { "$Marker`n$apachePhrases" }
+function Get-Bsd3([string]$Marker) { "$Marker`n$bsd3Phrases" }
+function Get-Unicode([string]$Marker) { "$Marker`nUNICODE LICENSE V3" }
+
+# cargo を作り物に差し替えて、-PackagesFile なしで流す。 tree は行をそのまま返し、metadata は作り物のクレートを返す
+function Invoke-WithFakeCargo($Fixture, [string[]]$TreeLines) {
+    $directory = Join-Path $Fixture.Root '../fake-cargo'
+    $packages = @(
+        @{ name = 'vox-app'; version = '0.1.0'; license = 'MIT'; source = $null; manifest_path = (Join-Path $Fixture.Root 'Cargo.toml') }
+        foreach ($package in $Fixture.Packages) {
+            @{ name = $package.name; version = $package.version; license = $package.license; source = 'registry+https://example.invalid'; manifest_path = (Join-Path $package.directory 'Cargo.toml') }
+        }
+    )
+    Set-TextFile (Join-Path $directory 'tree.txt') (($TreeLines -join "`n") + "`n")
+    Set-TextFile (Join-Path $directory 'metadata.json') (ConvertTo-Json -InputObject @{ packages = $packages } -Depth 4)
+    Set-TextFile (Join-Path $directory 'cargo.ps1') @'
+if ($args[0] -eq 'tree') {
+    Get-Content -LiteralPath (Join-Path $PSScriptRoot 'tree.txt') -Encoding utf8
+} else {
+    Get-Content -LiteralPath (Join-Path $PSScriptRoot 'metadata.json') -Raw -Encoding utf8
+}
+exit 0
+'@
+    $previousPath = $env:PATH
+    $env:PATH = (Resolve-Path -LiteralPath $directory).ProviderPath + [System.IO.Path]::PathSeparator + $env:PATH
+    try {
+        $output = & pwsh -NoProfile -File $targetScript -Root $Fixture.Root 2>&1
+        return @{ Code = $LASTEXITCODE; Output = (@($output) | ForEach-Object { [string]$_ }) -join "`n" }
+    } finally {
+        $env:PATH = $previousPath
+    }
+}
+
 function Invoke-Case([string]$Id, [scriptblock]$Body) {
     try {
         & $Body
@@ -143,15 +190,10 @@ function Invoke-Case([string]$Id, [scriptblock]$Body) {
     }
 }
 
-# 中身で見分けるための決まった語句
-$mitPhrases = "Permission is hereby granted, free of charge, to any person obtaining a copy`nof this software.`n`nThe above copyright notice and this permission notice shall be included in all`ncopies or substantial portions of the Software."
-$apachePhrases = "Apache License`nVersion 2.0, January 2004`n`nTERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION"
-$bsd3Phrases = "Redistribution and use in source and binary forms, with or without modification,`nare permitted.`nRedistributions in binary form must reproduce the above copyright notice.`nNeither the name of the copyright holder may be used to endorse or promote`nproducts derived from this software."
-
 try {
     Invoke-Case 'S1' {
         $f = New-Fixture 's1'
-        Add-Crate $f 'alpha' '1.0.0' 'MIT OR Apache-2.0' @{ 'LICENSE-MIT' = 'text-mit'; 'LICENSE-APACHE' = 'text-apache' }
+        Add-Crate $f 'alpha' '1.0.0' 'MIT OR Apache-2.0' @{ 'LICENSE-MIT' = (Get-Mit 'text-mit'); 'LICENSE-APACHE' = (Get-Apache 'text-apache') }
         $doc = Get-Notices $f
         Assert-Contains $doc 'text-mit' 'MIT の文がない'
         Assert-NotContains $doc 'text-apache' 'Apache の文が載った'
@@ -159,7 +201,7 @@ try {
 
     Invoke-Case 'S2' {
         $f = New-Fixture 's2'
-        Add-Crate $f 'alpha' '1.0.0' 'Apache-2.0/MIT' @{ 'license-mit' = 'text-mit'; 'license-apache-2.0' = 'text-apache' }
+        Add-Crate $f 'alpha' '1.0.0' 'Apache-2.0/MIT' @{ 'license-mit' = (Get-Mit 'text-mit'); 'license-apache-2.0' = (Get-Apache 'text-apache') }
         $doc = Get-Notices $f
         Assert-Contains $doc 'text-mit' 'MIT の文がない'
         Assert-NotContains $doc 'text-apache' 'Apache の文が載った'
@@ -168,7 +210,7 @@ try {
 
     Invoke-Case 'S3' {
         $f = New-Fixture 's3'
-        Add-Crate $f 'alpha' '1.0.0' 'BSD-3-Clause OR Apache-2.0' @{ 'LICENSE.md' = "text-bsd`n$bsd3Phrases"; 'LICENSE-APACHE.md' = 'text-apache' }
+        Add-Crate $f 'alpha' '1.0.0' 'BSD-3-Clause OR Apache-2.0' @{ 'LICENSE.md' = (Get-Bsd3 'text-bsd'); 'LICENSE-APACHE.md' = (Get-Apache 'text-apache') }
         $doc = Get-Notices $f
         Assert-Contains $doc 'text-bsd' 'BSD の文がない'
         Assert-Contains $doc 'text-apache' 'Apache の文がない'
@@ -176,7 +218,7 @@ try {
 
     Invoke-Case 'S4' {
         $f = New-Fixture 's4'
-        Add-Crate $f 'alpha' '1.0.0' 'CC0-1.0 OR MIT-0 OR Apache-2.0' @{ 'LICENSE-CC0' = 'text-cc0'; 'LICENSE-MIT0' = 'text-zero'; 'LICENSE-APACHE' = 'text-apache' }
+        Add-Crate $f 'alpha' '1.0.0' 'CC0-1.0 OR MIT-0 OR Apache-2.0' @{ 'LICENSE-CC0' = 'text-cc0'; 'LICENSE-MIT0' = 'text-zero'; 'LICENSE-APACHE' = (Get-Apache 'text-apache') }
         $doc = Get-Notices $f
         Assert-Contains $doc 'text-apache' 'Apache の文がない'
         Assert-NotContains $doc 'text-cc0' 'CC0 の文が載った'
@@ -185,7 +227,7 @@ try {
 
     Invoke-Case 'S5' {
         $f = New-Fixture 's5'
-        Add-Crate $f 'alpha' '1.0.0' '(MIT OR Apache-2.0) AND Unicode-3.0' @{ 'LICENSE-MIT' = 'text-mit'; 'LICENSE-APACHE' = 'text-apache'; 'LICENSE-UNICODE' = 'text-unicode' }
+        Add-Crate $f 'alpha' '1.0.0' '(MIT OR Apache-2.0) AND Unicode-3.0' @{ 'LICENSE-MIT' = (Get-Mit 'text-mit'); 'LICENSE-APACHE' = (Get-Apache 'text-apache'); 'LICENSE-UNICODE' = (Get-Unicode 'text-unicode') }
         $doc = Get-Notices $f
         Assert-Contains $doc 'text-mit' 'MIT の文がない'
         Assert-Contains $doc 'text-unicode' 'Unicode の文がない'
@@ -195,7 +237,7 @@ try {
     Invoke-Case 'S6' {
         $f = New-Fixture 's6'
         Add-Crate $f 'alpha' '1.0.0' 'MIT OR Apache-2.0' @{
-            'LICENSE-MIT'         = 'text-mit'
+            'LICENSE-MIT'         = (Get-Mit 'text-mit')
             'LICENSE.txt'         = "text-guide`nThis crate is dual-licensed under either of:`n- Apache License, Version 2.0 (see LICENSE-APACHE)`n- MIT license (see LICENSE-MIT)"
             'LICENSE-THIRD-PARTY' = "text-third`n$mitPhrases"
         }
@@ -206,7 +248,7 @@ try {
 
         # 名前で決まるファイルがあれば、中身が合っていても印のないファイルは使わない
         $f = New-Fixture 's6b'
-        Add-Crate $f 'alpha' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = 'text-mit'; 'LICENSE' = "text-plain`n$mitPhrases" }
+        Add-Crate $f 'alpha' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = (Get-Mit 'text-mit'); 'LICENSE' = "text-plain`n$mitPhrases" }
         $doc = Get-Notices $f
         Assert-NotContains $doc 'text-plain' '印のないファイルの文が載った'
 
@@ -218,10 +260,10 @@ try {
 
     Invoke-Case 'S7' {
         $f = New-Fixture 's7'
-        Add-Crate $f 'alpha' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = "Copyright (c) 2020 Author`ntext-year`n" }
-        Add-Crate $f 'beta' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = "Copyright (c) 2021 Author`ntext-year`n" }
-        Add-Crate $f 'delta' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = "text-same`r`nsecond`r`n" }
-        Add-Crate $f 'gamma' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = "text-same`nsecond`n" }
+        Add-Crate $f 'alpha' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = "Copyright (c) 2020 Author`ntext-year`n$mitPhrases`n" }
+        Add-Crate $f 'beta' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = "Copyright (c) 2021 Author`ntext-year`n$mitPhrases`n" }
+        Add-Crate $f 'delta' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = ((Get-Mit "text-same`nsecond").Replace("`n", "`r`n") + "`r`n") }
+        Add-Crate $f 'gamma' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = ((Get-Mit "text-same`nsecond") + "`n") }
         $doc = Get-Notices $f
         Assert-True ((Get-Count $doc 'text-year') -eq 2) '著作権の年が違う文が 2 つ載らない'
         Assert-Contains $doc 'Copyright (c) 2020 Author' '2020 年の表示がない'
@@ -232,8 +274,8 @@ try {
 
     Invoke-Case 'S8' {
         $f = New-Fixture 's8'
-        Add-Crate $f 'alpha' '1.0.0' 'Apache-2.0' @{ 'LICENSE-APACHE' = 'text-apache'; 'NOTICE' = 'text-notice-alpha' }
-        Add-Crate $f 'beta' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = 'text-mit'; 'NOTICE' = 'text-notice-beta' }
+        Add-Crate $f 'alpha' '1.0.0' 'Apache-2.0' @{ 'LICENSE-APACHE' = (Get-Apache 'text-apache'); 'NOTICE' = 'text-notice-alpha' }
+        Add-Crate $f 'beta' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = (Get-Mit 'text-mit'); 'NOTICE' = 'text-notice-beta' }
         $doc = Get-Notices $f
         Assert-Contains $doc 'text-notice-alpha' 'Apache のクレートの NOTICE がない'
         Assert-NotContains $doc 'text-notice-beta' 'MIT のクレートの NOTICE が載った'
@@ -243,7 +285,7 @@ try {
         $f = New-Fixture 's9'
         Add-Crate $f 'nolicense' '1.0.0' 'MIT'
         Assert-Failure $f @('nolicense 1.0.0', 'licenses/')
-        Add-LicenseText $f 'nolicense-MIT.txt' 'nolicense 1.0.0' 'MIT' 'text-placed'
+        Add-LicenseText $f 'nolicense-MIT.txt' 'nolicense 1.0.0' 'MIT' (Get-Mit 'text-placed')
         $doc = Get-Notices $f
         Assert-Contains $doc 'text-placed' '置いた文がない'
         Assert-NotContains $doc '確かめた場所' '見出しが文書に写った'
@@ -252,25 +294,25 @@ try {
     Invoke-Case 'S10' {
         $f = New-Fixture 's10'
         Add-Crate $f 'foo' '1.0.1' 'MIT'
-        Add-LicenseText $f 'foo-MIT.txt' 'foo 1.0.0' 'MIT' 'text-placed'
+        Add-LicenseText $f 'foo-MIT.txt' 'foo 1.0.0' 'MIT' (Get-Mit 'text-placed')
         Assert-Failure $f @('foo-MIT.txt', 'foo の対象の版は 1.0.0', '使っている版は 1.0.1')
     }
 
     Invoke-Case 'S11' {
         $f = New-Fixture 's11a'
-        Add-Crate $f 'alpha' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = 'text-mit' }
-        Add-LicenseText $f 'ghost-MIT.txt' 'ghost 1.0.0' 'MIT' 'text-ghost'
+        Add-Crate $f 'alpha' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = (Get-Mit 'text-mit') }
+        Add-LicenseText $f 'ghost-MIT.txt' 'ghost 1.0.0' 'MIT' (Get-Mit 'text-ghost')
         Assert-Failure $f @('ghost-MIT.txt', 'ghost 1.0.0')
 
         $f = New-Fixture 's11b'
-        Add-Crate $f 'alpha' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = 'text-mit' }
-        Add-LicenseText $f 'alpha-MIT.txt' 'alpha 1.0.0' 'MIT' 'text-extra'
+        Add-Crate $f 'alpha' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = (Get-Mit 'text-mit') }
+        Add-LicenseText $f 'alpha-MIT.txt' 'alpha 1.0.0' 'MIT' (Get-Mit 'text-extra')
         Assert-Failure $f @('alpha-MIT.txt', 'alpha 1.0.0')
     }
 
     Invoke-Case 'S12' {
         $f = New-Fixture 's12'
-        Add-Crate $f 'alpha' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = 'text-mit' }
+        Add-Crate $f 'alpha' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = (Get-Mit 'text-mit') }
         $doc = Get-Notices $f
         Assert-Contains $doc 'Rust の標準ライブラリ 1.100.1 | MIT OR Apache-2.0' '標準ライブラリの行がない'
         Assert-Contains $doc '標準ライブラリの文' '標準ライブラリの文がない'
@@ -284,7 +326,7 @@ try {
 
     Invoke-Case 'S13' {
         $f = New-Fixture 's13'
-        Add-Crate $f 'alpha' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = 'text-mit' }
+        Add-Crate $f 'alpha' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = (Get-Mit 'text-mit') }
         $doc = Get-Notices $f
         Assert-Contains $doc 'C ランタイムの説明' 'C ランタイムの文がない'
 
@@ -294,7 +336,7 @@ try {
 
     Invoke-Case 'S14' {
         $f = New-Fixture 's14'
-        Add-Crate $f 'alpha' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = 'text-mit' }
+        Add-Crate $f 'alpha' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = (Get-Mit 'text-mit') }
         $doc = Get-Notices $f
         $path = Get-NoticesPath $f
         foreach ($content in @($doc, $doc.Replace("`n", "`r`n"))) {
@@ -313,8 +355,8 @@ try {
         $newFixture = {
             param($Name)
             $f = New-Fixture $Name
-            Add-Crate $f 'alpha' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = 'text-mit' }
-            Add-Crate $f 'beta' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = 'text-mit' }
+            Add-Crate $f 'alpha' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = (Get-Mit 'text-mit') }
+            Add-Crate $f 'beta' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = (Get-Mit 'text-mit') }
             [void](Get-Notices $f)
             return $f
         }
@@ -325,7 +367,7 @@ try {
         Assert-Failure $f @($command) -Check
 
         $f = & $newFixture 's15b'
-        Add-Crate $f 'gamma' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = 'text-mit' }
+        Add-Crate $f 'gamma' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = (Get-Mit 'text-mit') }
         Assert-Failure $f @($command) -Check
 
         $f = & $newFixture 's15c'
@@ -339,9 +381,9 @@ try {
 
     Invoke-Case 'S16' {
         $f = New-Fixture 's16'
-        Add-Crate $f 'alpha' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = 'text-alpha' }
+        Add-Crate $f 'alpha' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = (Get-Mit 'text-alpha') }
         Add-Crate $f 'beta' '1.0.0' 'Apache-2.0' @{ 'LICENSE' = $apachePhrases }
-        Add-Crate $f 'gamma' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = 'text-alpha' }
+        Add-Crate $f 'gamma' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = (Get-Mit 'text-alpha') }
         $path = Get-NoticesPath $f
         [void](Get-Notices $f)
         $first = [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($path))
@@ -372,16 +414,16 @@ try {
         Assert-Failure $f @('garbled 1.0.0', 'LICENSE-MIT', 'UTF-8')
 
         $f = New-Fixture 's17d'
-        Add-Crate $f 'dangling' '1.0.0' 'MIT OR' @{ 'LICENSE-MIT' = 'text-mit' }
-        Add-Crate $f 'unclosed' '1.0.0' '(MIT OR Apache-2.0' @{ 'LICENSE-MIT' = 'text-mit' }
-        Add-Crate $f 'blank' '1.0.0' '' @{ 'LICENSE-MIT' = 'text-mit' }
+        Add-Crate $f 'dangling' '1.0.0' 'MIT OR' @{ 'LICENSE-MIT' = (Get-Mit 'text-mit') }
+        Add-Crate $f 'unclosed' '1.0.0' '(MIT OR Apache-2.0' @{ 'LICENSE-MIT' = (Get-Mit 'text-mit') }
+        Add-Crate $f 'blank' '1.0.0' '' @{ 'LICENSE-MIT' = (Get-Mit 'text-mit') }
         Assert-Failure $f @('dangling 1.0.0: ライセンスの式を読めない', 'unclosed 1.0.0: ライセンスの式を読めない', 'blank 1.0.0: ライセンスの式を読めない')
     }
 
     Invoke-Case 'S18' {
         $f = New-Fixture 's18'
-        Add-Crate $f 'twin' '0.10.0' 'MIT' @{ 'LICENSE-MIT' = 'text-new' }
-        Add-Crate $f 'twin' '0.8.9' 'MIT' @{ 'LICENSE-MIT' = 'text-old' }
+        Add-Crate $f 'twin' '0.10.0' 'MIT' @{ 'LICENSE-MIT' = (Get-Mit 'text-new') }
+        Add-Crate $f 'twin' '0.8.9' 'MIT' @{ 'LICENSE-MIT' = (Get-Mit 'text-old') }
         $doc = Get-Notices $f
         Assert-Contains $doc "twin 0.8.9 | MIT`ntwin 0.10.0 | MIT`n" '2 行が版の順に並ばない'
         Assert-True ($doc.IndexOf('text-old', [System.StringComparison]::Ordinal) -lt $doc.IndexOf('text-new', [System.StringComparison]::Ordinal)) '文が版の順に並ばない'
@@ -405,7 +447,7 @@ try {
             param($Name)
             $f = New-Fixture $Name
             Add-Crate $f 'epaint_default_fonts' '0.38.0' '(MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0' $fontFiles
-            Add-LicenseText $f 'egui-MIT.txt' 'epaint_default_fonts 0.38.0' 'MIT' 'text-crate'
+            Add-LicenseText $f 'egui-MIT.txt' 'epaint_default_fonts 0.38.0' 'MIT' (Get-Mit 'text-crate')
             return $f
         }
 
@@ -440,7 +482,7 @@ try {
     # blake3 の選んだライセンスと、MPL-2.0 のクレートのソースの入手先
     Invoke-Case 'S20' {
         $f = New-Fixture 's20'
-        Add-Crate $f 'blake3' '1.8.9' 'CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception' @{ 'LICENSE_A2' = 'text-a2'; 'LICENSE_A2LLVM' = 'text-llvm'; 'LICENSE_CC0' = 'text-cc0' }
+        Add-Crate $f 'blake3' '1.8.9' 'CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception' @{ 'LICENSE_A2' = (Get-Apache 'text-a2'); 'LICENSE_A2LLVM' = 'text-llvm'; 'LICENSE_CC0' = 'text-cc0' }
         Add-Crate $f 'symphonia' '0.6.1' 'MPL-2.0' @{ 'LICENSE' = "text-mpl`nMozilla Public License Version 2.0`n`n1. Definitions" }
         Add-Crate $f 'symphonia-core' '0.6.1' 'MPL-2.0' @{ 'LICENSE' = "text-mpl`nMozilla Public License Version 2.0`n`n1. Definitions" }
         $doc = Get-Notices $f
@@ -471,9 +513,9 @@ try {
         $f = New-Fixture 's22'
         Add-Crate $f 'accesskit' '0.25.2' 'MIT OR Apache-2.0'
         Add-Crate $f 'egui' '0.38.0' 'MIT OR Apache-2.0'
-        $body = "対象: accesskit 0.25.2, egui 0.38.0`nライセンス: MIT`n確かめた場所: https://example.invalid/mit`n---`ntext-mit`n"
+        $body = "対象: accesskit 0.25.2, egui 0.38.0`nライセンス: MIT`n確かめた場所: https://example.invalid/mit`n---`n$(Get-Mit 'text-mit')`n"
         Set-TextFile (Join-Path $f.Root 'licenses/egui-MIT.txt') ([byte[]](@(0xEF, 0xBB, 0xBF) + $utf8.GetBytes($body.Replace("`n", "`r`n"))))
-        Add-LicenseText $f 'accesskit-BSD-3-Clause.txt' 'accesskit 0.25.2' 'BSD-3-Clause' 'text-chromium'
+        Add-LicenseText $f 'accesskit-BSD-3-Clause.txt' 'accesskit 0.25.2' 'BSD-3-Clause' (Get-Bsd3 'text-chromium')
         $doc = Get-Notices $f
         Assert-Contains $doc "対象: accesskit 0.25.2`n`ntext-chromium`n" '要らない方の文がない'
         Assert-Contains $doc "対象: accesskit 0.25.2, egui 0.38.0`n`ntext-mit`n" '2 つのクレートの文がない'
@@ -495,7 +537,7 @@ try {
 
         # 式に MIT があれば MIT の文を求め、ほかの文で代えない
         $f = New-Fixture 's23c'
-        Add-Crate $f 'onlyapache' '1.0.0' 'MIT OR Apache-2.0' @{ 'LICENSE-APACHE' = 'text-apache' }
+        Add-Crate $f 'onlyapache' '1.0.0' 'MIT OR Apache-2.0' @{ 'LICENSE-APACHE' = (Get-Apache 'text-apache') }
         Assert-Failure $f @('onlyapache 1.0.0', 'licenses/')
     }
 
@@ -512,7 +554,7 @@ try {
     # 文書の形
     Invoke-Case 'S25' {
         $f = New-Fixture 's25'
-        Add-Crate $f 'alpha' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = "text-alpha`r`n`r`n" }
+        Add-Crate $f 'alpha' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = "text-alpha`r`nPermission is hereby granted, free of charge, to any person obtaining a copy. It shall be included in all copies or substantial portions.`r`n`r`n" }
         $doc = Get-Notices $f
         $line = '=' * 80
         $rule = '-' * 80
@@ -540,6 +582,7 @@ try {
             '対象: alpha 1.0.0'
             ''
             'text-alpha'
+            'Permission is hereby granted, free of charge, to any person obtaining a copy. It shall be included in all copies or substantial portions.'
             ''
             $rule
             '対象: Rust の標準ライブラリ 1.100.1'
@@ -553,8 +596,8 @@ try {
     # 大文字と小文字だけが違う文は、別の文
     Invoke-Case 'S26' {
         $f = New-Fixture 's26'
-        Add-Crate $f 'alpha' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = 'text-case Holder' }
-        Add-Crate $f 'beta' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = 'text-case HOLDER' }
+        Add-Crate $f 'alpha' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = (Get-Mit 'text-case Holder') }
+        Add-Crate $f 'beta' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = (Get-Mit 'text-case HOLDER') }
         $doc = Get-Notices $f
         Assert-Contains $doc 'text-case Holder' '1 つ目の文がない'
         Assert-Contains $doc 'text-case HOLDER' '2 つ目の文がない'
@@ -563,8 +606,176 @@ try {
     # 文書がないときの -Check
     Invoke-Case 'S27' {
         $f = New-Fixture 's27'
-        Add-Crate $f 'alpha' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = 'text-mit' }
+        Add-Crate $f 'alpha' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = (Get-Mit 'text-mit') }
         Assert-Failure $f @('pwsh scripts/update-license-notices.ps1') -Check
+    }
+    # 名前に印があっても、中身が許諾文でなければ失敗する
+    Invoke-Case 'S28' {
+        $f = New-Fixture 's28'
+        Add-Crate $f 'alpha' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = '' }
+        Assert-Failure $f @('alpha 1.0.0', 'LICENSE-MIT', 'MIT の許諾文でない')
+    }
+
+    Invoke-Case 'S29' {
+        $f = New-Fixture 's29'
+        Add-Crate $f 'alpha' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = '../LICENSE-MIT' }
+        Assert-Failure $f @('alpha 1.0.0', 'LICENSE-MIT', 'MIT の許諾文でない')
+    }
+
+    # guillotiere 0.7.0 の LICENSE-APACHE と同じ、案内だけの文
+    Invoke-Case 'S30' {
+        $f = New-Fixture 's30'
+        $guide = @(
+            'Copyright 2019 Nicolas Silva'
+            ''
+            'Licensed under the Apache License, Version 2.0 (the "License");'
+            'you may not use this file except in compliance with the License.'
+            'You may obtain a copy of the License at'
+            ''
+            '    http://www.apache.org/licenses/LICENSE-2.0'
+        ) -join "`n"
+        Add-Crate $f 'alpha' '1.0.0' 'Apache-2.0' @{ 'LICENSE-APACHE' = $guide }
+        Assert-Failure $f @('alpha 1.0.0', 'LICENSE-APACHE', 'Apache-2.0 の許諾文でない')
+    }
+
+    # 中身を確かめる語句のないライセンス
+    Invoke-Case 'S31' {
+        $f = New-Fixture 's31'
+        Add-Crate $f 'zeroed' '1.0.0' 'CC0-1.0' @{ 'LICENSE-CC0' = 'CC0 1.0 Universal' }
+        Assert-Failure $f @('zeroed 1.0.0', 'LICENSE-CC0', 'CC0-1.0 の中身を確かめる語句がない')
+    }
+
+    # licenses/ に置いた文も、見出しのライセンスと中身を照らす
+    Invoke-Case 'S32' {
+        $f = New-Fixture 's32a'
+        Add-Crate $f 'alpha' '1.0.0' 'MIT'
+        Add-LicenseText $f 'alpha-MIT.txt' 'alpha 1.0.0' 'MIT' (Get-Apache 'text-wrong')
+        Assert-Failure $f @('licenses/alpha-MIT.txt', 'alpha 1.0.0', 'MIT の許諾文でない')
+
+        $f = New-Fixture 's32b'
+        Add-Crate $f 'zeroed' '1.0.0' 'CC0-1.0'
+        Add-LicenseText $f 'zeroed-CC0.txt' 'zeroed 1.0.0' 'CC0-1.0' 'CC0 1.0 Universal'
+        Assert-Failure $f @('licenses/zeroed-CC0.txt', 'zeroed 1.0.0', 'CC0-1.0 の中身を確かめる語句がない')
+    }
+
+    # 許諾文でないファイルは、licenses/ に置いた文で代える
+    Invoke-Case 'S33' {
+        $f = New-Fixture 's33a'
+        Add-Crate $f 'alpha' '1.0.0' 'Apache-2.0' @{ 'LICENSE-APACHE' = 'text-guide' }
+        Add-LicenseText $f 'alpha-Apache-2.0.txt' 'alpha 1.0.0' 'Apache-2.0' (Get-Apache 'text-placed')
+        $doc = Get-Notices $f
+        Assert-Contains $doc 'text-placed' '置いた文がない'
+        Assert-NotContains $doc 'text-guide' '許諾文でないファイルが載った'
+
+        # 選べる中の 1 つだけが許諾文でないとき
+        $f = New-Fixture 's33b'
+        Add-Crate $f 'alpha' '1.0.0' 'BSD-3-Clause OR Apache-2.0' @{ 'LICENSE-BSD' = (Get-Bsd3 'text-bsd'); 'LICENSE-APACHE' = 'text-guide' }
+        Add-LicenseText $f 'alpha-Apache-2.0.txt' 'alpha 1.0.0' 'Apache-2.0' (Get-Apache 'text-placed')
+        $doc = Get-Notices $f
+        Assert-Contains $doc 'text-bsd' 'ソースの BSD の文がない'
+        Assert-Contains $doc 'text-placed' '置いた文がない'
+        Assert-NotContains $doc 'text-guide' '許諾文でないファイルが載った'
+
+        # 選ばれないファイルは、中身を問わない
+        $f = New-Fixture 's33c'
+        Add-Crate $f 'alpha' '1.0.0' 'MIT OR Apache-2.0' @{ 'LICENSE-MIT' = (Get-Mit 'text-mit'); 'LICENSE-APACHE' = 'text-guide' }
+        $doc = Get-Notices $f
+        Assert-NotContains $doc 'text-guide' '選ばれないファイルが載った'
+
+        # 両方のファイルが許諾文でないときは、置いた文を両方載せる
+        $f = New-Fixture 's33d'
+        Add-Crate $f 'alpha' '1.0.0' 'MIT OR Apache-2.0' @{ 'LICENSE-MIT' = 'text-guide'; 'LICENSE-APACHE' = 'text-guide' }
+        Add-LicenseText $f 'alpha-MIT.txt' 'alpha 1.0.0' 'MIT' (Get-Mit 'text-mit')
+        Add-LicenseText $f 'alpha-Apache-2.0.txt' 'alpha 1.0.0' 'Apache-2.0' (Get-Apache 'text-apache')
+        $doc = Get-Notices $f
+        Assert-Contains $doc 'text-mit' '置いた MIT の文がない'
+        Assert-Contains $doc 'text-apache' '置いた Apache の文がない'
+    }
+
+    # ソースに文のあるライセンスに、licenses/ の文を重ねない
+    Invoke-Case 'S34' {
+        $newFixture = {
+            param($Name)
+            $f = New-Fixture $Name
+            Add-Crate $f 'alpha' '1.0.0' 'MIT AND Unicode-3.0' @{ 'LICENSE-MIT' = (Get-Mit 'text-mit') }
+            Add-LicenseText $f 'alpha-Unicode-3.0.txt' 'alpha 1.0.0' 'Unicode-3.0' (Get-Unicode 'text-unicode')
+            return $f
+        }
+
+        $f = & $newFixture 's34a'
+        $doc = Get-Notices $f
+        Assert-Contains $doc 'text-mit' 'ソースの MIT の文がない'
+        Assert-Contains $doc 'text-unicode' '置いた Unicode の文がない'
+
+        $f = & $newFixture 's34b'
+        Add-LicenseText $f 'alpha-MIT.txt' 'alpha 1.0.0' 'MIT' (Get-Mit 'text-extra')
+        Assert-Failure $f @('licenses/alpha-MIT.txt', 'alpha 1.0.0', 'この文は使われない')
+
+        # 式の選び方で要らないライセンスでも、ソースに文があれば重ねない
+        $f = New-Fixture 's34c'
+        Add-Crate $f 'alpha' '1.0.0' 'MIT OR Apache-2.0' @{ 'LICENSE-APACHE' = (Get-Apache 'text-apache') }
+        Add-LicenseText $f 'alpha-MIT.txt' 'alpha 1.0.0' 'MIT' (Get-Mit 'text-mit')
+        Add-LicenseText $f 'alpha-Apache-2.0.txt' 'alpha 1.0.0' 'Apache-2.0' (Get-Apache 'text-extra')
+        Assert-Failure $f @('licenses/alpha-Apache-2.0.txt', 'alpha 1.0.0', 'この文は使われない')
+
+        # ソースの文で式を満たせるときは、選ばれないファイルが許諾文でなくても、置いた文は使われない
+        $f = New-Fixture 's34d'
+        Add-Crate $f 'alpha' '1.0.0' 'MIT OR Apache-2.0' @{ 'LICENSE-MIT' = (Get-Mit 'text-mit'); 'LICENSE-APACHE' = 'text-guide' }
+        Add-LicenseText $f 'alpha-Apache-2.0.txt' 'alpha 1.0.0' 'Apache-2.0' (Get-Apache 'text-extra')
+        Assert-Failure $f @('licenses/alpha-Apache-2.0.txt', 'alpha 1.0.0', 'この文は使われない')
+    }
+
+    Invoke-Case 'S35' {
+        $f = New-Fixture 's35'
+        Add-Crate $f 'alpha' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = (Get-Mit 'text-mit') }
+        [void][System.IO.Directory]::CreateDirectory((Join-Path $f.Root 'licenses/nested'))
+        Assert-Failure $f @('licenses/nested')
+    }
+
+    # cargo tree の読めない行
+    Invoke-Case 'S36' {
+        $f = New-Fixture 's36'
+        Add-Crate $f 'alpha' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = (Get-Mit 'text-mit') }
+        $lines = @('vox-app v0.1.0 (C:\work\vox-app)', 'alpha v1.0.0', '', 'alpha v1.0.0 (*)')
+        $result = Invoke-WithFakeCargo $f $lines
+        Assert-True ($result.Code -eq 0) "空行のある出力で失敗した: $($result.Output)"
+        Assert-Contains $result.Output 'クレート 1 個' 'クレートの数が違う'
+
+        Remove-Item -LiteralPath (Get-NoticesPath $f)
+        $result = Invoke-WithFakeCargo $f ($lines + 'beta 2.0.0')
+        Assert-True ($result.Code -eq 1) "読めない行があるのに終了コード $($result.Code): $($result.Output)"
+        Assert-Contains $result.Output 'cargo tree の読めない行がある: beta 2.0.0' '読めない行が出ない'
+        Assert-True (-not (Test-Path -LiteralPath (Get-NoticesPath $f))) '失敗したのに文書ができた'
+    }
+
+    # 大文字と小文字が正式な書き方と違う識別子
+    Invoke-Case 'S37' {
+        $f = New-Fixture 's37'
+        Add-Crate $f 'lower' '1.0.0' 'mit' @{ 'LICENSE-MIT' = (Get-Mit 'text-mit') }
+        Add-Crate $f 'mixed' '1.0.0' 'MIT OR apache-2.0' @{ 'LICENSE-MIT' = (Get-Mit 'text-mit') }
+        Add-Crate $f 'excepted' '1.0.0' 'MIT OR Apache-2.0 WITH llvm-exception' @{ 'LICENSE-MIT' = (Get-Mit 'text-mit') }
+        Assert-Failure $f @('lower 1.0.0: ライセンスの式を読めない', 'mixed 1.0.0: ライセンスの式を読めない', 'excepted 1.0.0: ライセンスの式を読めない')
+    }
+
+    # 中身で見分ける BSD-2-Clause・ISC・Zlib と、BSD の条項の数の境界
+    Invoke-Case 'S38' {
+        $bsd2 = "text-bsd2`nRedistribution and use in source and binary forms, with or without modification,`nare permitted.`nRedistributions in binary form must reproduce the above copyright notice."
+        $isc = "text-isc`nPermission to use, copy, modify, and/or distribute this software for any purpose with or without`nfee is hereby granted, provided that the above copyright notice and this permission notice appear in all copies."
+        $zlib = "text-zlib`nThis software is provided 'as-is', without any express or implied warranty.`nAltered source versions must be plainly marked as such."
+
+        $f = New-Fixture 's38a'
+        Add-Crate $f 'two' '1.0.0' 'BSD-2-Clause' @{ 'LICENSE' = $bsd2 }
+        Add-Crate $f 'isc' '1.0.0' 'ISC' @{ 'LICENSE' = $isc }
+        Add-Crate $f 'zlib' '1.0.0' 'Zlib' @{ 'LICENSE' = $zlib }
+        $doc = Get-Notices $f
+        Assert-Contains $doc "対象: two 1.0.0`n`ntext-bsd2" 'BSD-2-Clause の文がない'
+        Assert-Contains $doc "対象: isc 1.0.0`n`ntext-isc" 'ISC の文がない'
+        Assert-Contains $doc "対象: zlib 1.0.0`n`ntext-zlib" 'Zlib の文がない'
+
+        $f = New-Fixture 's38b'
+        Add-Crate $f 'two' '1.0.0' 'BSD-2-Clause' @{ 'LICENSE' = (Get-Bsd3 'text-bsd3') }
+        Add-Crate $f 'three' '1.0.0' 'BSD-3-Clause' @{ 'LICENSE' = $bsd2 }
+        Assert-Failure $f @('two 1.0.0: 式「BSD-2-Clause」を満たす許諾文がない', 'three 1.0.0: 式「BSD-3-Clause」を満たす許諾文がない')
     }
 } finally {
     if (Test-Path -LiteralPath $workDirectory) {

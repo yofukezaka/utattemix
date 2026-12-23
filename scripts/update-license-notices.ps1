@@ -34,6 +34,10 @@ $fonts = @(
 )
 # epaint_default_fonts の式のうち、フォントの行の文で満たすもの
 $fontLicenses = @('OFL-1.1', 'Ubuntu-font-1.0')
+# 中身を確かめる語句を持つ識別子 (Get-ContentLicense が見分けるもの)
+$phraseLicenses = @('MIT', 'Apache-2.0', 'BSD-1-Clause', 'BSD-2-Clause', 'BSD-3-Clause', 'ISC', 'Zlib', 'Unicode-3.0', 'MPL-2.0')
+# 大文字と小文字を区別して調べる識別子の、正式な書き方
+$canonicalIdentifiers = $phraseLicenses + $fontLicenses + @('MIT-0', '0BSD', 'CC0-1.0', 'Unlicense', 'BSL-1.0', 'GPL-2.0-only', 'GPL-3.0-only', 'LLVM-exception')
 
 $failures = [System.Collections.Generic.List[string]]::new()
 
@@ -99,7 +103,11 @@ function Get-RuntimePackages {
     $packages = [System.Collections.Generic.List[object]]::new()
     $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
     foreach ($line in $tree) {
+        if ([string]::IsNullOrWhiteSpace($line)) {
+            continue
+        }
         if ($line -notmatch '^(\S+) v(\S+)') {
+            Add-Failure "cargo tree の読めない行がある: $line。 出力を確かめて、scripts/update-license-notices.ps1 の読み方を直す"
             continue
         }
         $key = "$($Matches[1]) $($Matches[2])"
@@ -236,6 +244,10 @@ function Read-Identifier {
     }
     $token = $script:tokens[$script:position]
     if ($token -cnotmatch '^[A-Za-z0-9.+\-]+$' -or @('OR', 'AND', 'WITH') -ccontains $token) {
+        return $null
+    }
+    # 大文字と小文字だけが正式な書き方と違う識別子は、読めない
+    if ($canonicalIdentifiers -contains $token -and $canonicalIdentifiers -cnotcontains $token) {
         return $null
     }
     $script:position++
@@ -386,6 +398,28 @@ function Get-ContentLicense([string]$Text) {
     }
 }
 
+# 文が識別子の許諾文でないときの理由と、すること。 許諾文なら $null
+function Get-TextProblem([string]$Text, [string]$License, [string]$Remedy) {
+    if ($phraseLicenses -cnotcontains $License) {
+        return "$License の中身を確かめる語句がない。 scripts/update-license-notices.ps1 の Get-ContentLicense に語句を足す"
+    }
+    if (@(Get-ContentLicense $Text) -cnotcontains $License) {
+        return "$License の許諾文でない。 $Remedy"
+    }
+    return $null
+}
+
+# クレートのファイルに、識別子の許諾文が 1 つでもあるか
+function Test-SourceText($Package, [string[]]$Names, [string]$License) {
+    foreach ($name in $Names) {
+        $text = Read-Utf8Text (Join-Path $Package.directory $name) "$($Package.name) $($Package.version) の $name"
+        if ($null -ne $text -and $null -eq (Get-TextProblem $text $License '')) {
+            return $true
+        }
+    }
+    return $false
+}
+
 # licenses/ の 1 つのファイル。 `---` の行より前が見出し、後が文
 function Read-PlacedText([string]$Path, [string[]]$RequiredKeys) {
     $label = "licenses/$([System.IO.Path]::GetFileName($Path))"
@@ -444,6 +478,14 @@ function Get-Note($Package, [string]$License) {
     return ''
 }
 
+# 使える識別子のうち、deny.toml が許すもの
+function Get-UsableSet([string[]]$Identifiers, [System.Collections.Generic.HashSet[string]]$Allowed) {
+    $set = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    $set.UnionWith($Identifiers)
+    $set.IntersectWith($Allowed)
+    return , $set
+}
+
 # 1 つのクレートの式を満たす文を選んで載せる
 function Add-PackageNotices($Package) {
     $key = "$($Package.name) $($Package.version)"
@@ -486,30 +528,49 @@ function Add-PackageNotices($Package) {
         }
     }
 
-    $usable = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-    $usable.UnionWith([string[]]@($sourceFiles.Keys))
-    if ($Package.name -ceq $fontCrate) {
-        $usable.UnionWith([string[]]$fontLicenses)
-    }
-    $usable.IntersectWith($allowed)
     $placed = @($placedTexts | Where-Object { $_.Targets -ccontains $key })
-    $selected = Resolve-Expression $expression $usable
-    if ($null -ne $selected) {
-        foreach ($item in $placed) {
-            Add-Failure "$($item.Label): $key はソースに文があるので、この文は使われない。 ファイルを消すか、対象を直す"
+    $fontProvided = [string[]]@(if ($Package.name -ceq $fontCrate) { $fontLicenses })
+
+    # ファイルの名前だけで選ぶと載ることになるライセンス。 そのファイルが許諾文でなければ、置いた文で代える
+    $selectedByName = Resolve-Expression $expression (Get-UsableSet (@($sourceFiles.Keys) + $fontProvided) $allowed)
+    $replaced = $false
+    foreach ($item in $placed) {
+        $identifier = $item.License
+        if (-not $sourceFiles.ContainsKey($identifier) -or ($null -ne $selectedByName -and $selectedByName -cnotcontains $identifier)) {
+            continue
         }
+        if (-not (Test-SourceText $Package $sourceFiles[$identifier] $identifier)) {
+            [void]$sourceFiles.Remove($identifier)
+            $replaced = $true
+        }
+    }
+
+    $usable = Get-UsableSet (@($sourceFiles.Keys) + $fontProvided) $allowed
+    $selected = Resolve-Expression $expression $usable
+    $unused = @()
+    if ($null -ne $selected -and -not $replaced) {
+        $unused = $placed
         $placed = @()
     } else {
+        # ソースに文のあるライセンスには、置いた文を重ねない
+        $unused = @($placed | Where-Object {
+                $fontProvided -ccontains $_.License -or
+                ($sourceFiles.ContainsKey($_.License) -and (Test-SourceText $Package $sourceFiles[$_.License] $_.License))
+            })
+        $placed = @($placed | Where-Object { $unused -notcontains $_ })
         foreach ($item in $placed) {
             if ($allowed.Contains($item.License)) {
                 [void]$usable.Add($item.License)
             }
         }
         $selected = Resolve-Expression $expression $usable
-        if ($null -eq $selected) {
-            Add-Failure "$($key): 式「$($Package.license)」を満たす許諾文がない。 この版の上流のリポジトリで文を確かめて、licenses/ に置く"
-            return
-        }
+    }
+    foreach ($item in $unused) {
+        Add-Failure "$($item.Label): $key はソースに文があるので、この文は使われない。 ファイルを消すか、対象を直す"
+    }
+    if ($null -eq $selected) {
+        Add-Failure "$($key): 式「$($Package.license)」を満たす許諾文がない。 この版の上流のリポジトリで文を確かめて、licenses/ に置く"
+        return
     }
 
     $usesApache = $false
@@ -520,6 +581,12 @@ function Add-PackageNotices($Package) {
         foreach ($name in $sourceFiles[$identifier]) {
             $text = Read-Utf8Text (Join-Path $Package.directory $name) "$key の $name"
             if ($null -ne $text) {
+                # 名前に印があっても、中身が許諾文でなければ載せない
+                $problem = Get-TextProblem $text $identifier '中身を確かめ、この版の上流の文を licenses/ に置く'
+                if ($problem) {
+                    Add-Failure "$key の $($name): $problem"
+                    continue
+                }
                 Add-NoticeText $text.TrimEnd("`n") $key (Get-Note $Package $identifier)
                 $usesApache = $usesApache -or $identifier.StartsWith('Apache-2.0', [System.StringComparison]::Ordinal)
             }
@@ -551,6 +618,9 @@ $standardLibraryFile = 'rust-std.txt'
 $runtimeFile = 'ms-c-runtime.txt'
 $placedTexts = [System.Collections.Generic.List[object]]::new()
 if (Test-Path -LiteralPath $licensesDirectory -PathType Container) {
+    foreach ($directory in (Get-ChildItem -LiteralPath $licensesDirectory -Directory -Force)) {
+        Add-Failure "licenses/$($directory.Name): licenses/ の下のフォルダは読まない。 文を licenses/ の直下に置く"
+    }
     foreach ($name in (Get-SortedFileNames $licensesDirectory '.')) {
         if ($name -eq $standardLibraryFile -or $name -eq $runtimeFile) {
             continue
@@ -559,6 +629,10 @@ if (Test-Path -LiteralPath $licensesDirectory -PathType Container) {
         if ($null -ne $item) {
             $item.License = $item.Headers['ライセンス']
             $item.Targets = @($item.Headers['対象'].Split(',') | ForEach-Object { $_.Trim() })
+            $problem = Get-TextProblem $item.Body $item.License '見出しのライセンスと文を確かめて直す'
+            if ($problem) {
+                Add-Failure "$($item.Label) ($($item.Targets -join '、')): $problem"
+            }
             $placedTexts.Add($item)
         }
     }
