@@ -2,7 +2,7 @@
 
 - 日付: 2026-12-23
 - design doc: [2026-12-23-resampler-limit-and-crate-diagram-design.md](2026-12-23-resampler-limit-and-crate-diagram-design.md)
-- 対象クレート: vox-dsp (実装とテスト)、vox-engine (テストだけ)
+- 対象クレート: vox-dsp (実装とテスト)、vox-engine (テストだけ)、vox-analysis (上限の定数を共有する場合の参照とコメントだけ。 処理と結果は変えない)
 - 依存: なし
 - Issue: #316
 

@@ -34,7 +34,7 @@ vox-app（GUI）
        └─ vox-model
 ```
 
-図の読み方として、「→」の右は、そのクレートが `[dependencies]` に持つワークスペースのクレートであることを、1 行で添える。
+図の読み方として、「→」の右は、そのクレートが `[dependencies]` に持つワークスペースのクレートであること、枝の下も、上のクレートが `[dependencies]` に持つクレートであること (未作成の vox-separator を除く) を、1 行で添える。
 
 vox-core の vox-dsp と、vox-app の vox-render は、`[dev-dependencies]` だけの依存なので描かない。 vox-testkit は、今の説明のとおり描かない。
 

@@ -66,7 +66,7 @@ rubato の panic そのものは直らない。 panic する値を渡さない�
 ### 65536 で足りる理由
 
 - **測定**: 上の表の 186 組と 3 つの波形では、振幅 65536 で panic も有限でない値もなかった
-- **見積もり** (ほかの組と波形): `Fft` の 1 ブロックの入力は `INPUT_BUFFER_FRAMES` (790528) フレーム以下なので、絶対値の和は約 5.2e10 以下である。 フィルターは和が 1 になるように正規化され (rubato 5.1.0 の `src/sinc.rs` 29〜48 行)、変換の長さで割ってから使われる (`src/synchro.rs` 111〜113 行)。 `f32` の最大 (約 3.4e38) まで 20 桁以上の差がある。 `Async` は、最大 2048 フレームのフィルターとの積の和なので、さらに小さい
+- **見積もり** (ほかの組と波形): `Fft` の 1 ブロックの入力は `INPUT_BUFFER_FRAMES` (790528) フレーム以下なので、絶対値の和は約 5.2e10 以下である。 フィルターは和が 1 になるように正規化され (rubato 5.1.0 の `src/sinc.rs` 29〜48 行)、変換の長さで割ってから使われる (`src/synchro.rs` 111〜113 行)。 `f32` の最大 (約 3.4e38) まで 20 桁以上の差がある。 `Async` は、最大 2048 フレーム (`crates/vox-dsp/src/resample.rs` の `ASYNC_SINC_LEN` × `ASYNC_MAX_SINC_RATIO`) のフィルターと入力の積の和を、近い 4 点の分だけ重みを付けて足すので (rubato 5.1.0 の `src/asynchro_sinc.rs` 279〜311 行と 390〜457 行、積の和は `src/sinc_interpolator/mod.rs` と、同じフォルダの `sinc_interpolator_avx.rs`・`sinc_interpolator_sse.rs`)、さらに小さい
 
 ### 構成図の描き方
 
