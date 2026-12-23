@@ -1641,13 +1641,18 @@ mod tests {
     }
 
     #[test]
-    fn apply_analysis_makes_the_notes_with_the_offset_zero_timebase_whatever_the_offset() {
-        // 解析結果を持たないトラックでも、補正 1000 の再解析の新しい音符は補正 0 のときと同じ時刻
+    fn apply_analysis_note_timing_ignores_the_track_offset() {
+        // 解析結果を持たないトラックでも、新しい音符の時刻は `src` の始まりと長さで、開始位置補正
+        // (1000、−500) を含まない
         let notes = vec![analyzed(5000, 9000), analyzed(15000, 16000)];
         let (reg, doc) = setup("applyoffset", 48000, 48000);
         let with_offset = applied(&set_offset(1000), &doc, &reg);
         let at_zero = applied(&apply_analysis(T1, hash(1), notes.clone()), &doc, &reg);
-        let at_1000 = applied(&apply_analysis(T1, hash(1), notes), &with_offset, &reg);
+        let at_1000 = applied(
+            &apply_analysis(T1, hash(1), notes.clone()),
+            &with_offset,
+            &reg,
+        );
         let starts = |doc: &Document| -> Vec<(i64, u64)> {
             track_phrases(doc)
                 .iter()
@@ -1660,6 +1665,14 @@ mod tests {
         assert_eq!(only_track(&at_1000).offset, FrameOffset(1000));
         assert_eq!(note_ids(&at_1000), note_ids(&at_zero));
         assert_eq!(at_1000.auto_pitch(), at_zero.auto_pitch());
+        let with_negative_offset = applied(&set_offset(-500), &doc, &reg);
+        let at_minus_500 = applied(
+            &apply_analysis(T1, hash(1), notes),
+            &with_negative_offset,
+            &reg,
+        );
+        assert_eq!(starts(&at_minus_500), [(5000, 4000), (15000, 1000)]);
+        assert_eq!(only_track(&at_minus_500).offset, FrameOffset(-500));
 
         // 補正の記録を持つ解析結果から始める。 音符 1 は補正の値だけを持ち (手の値はない)、再解析で置き換わる
         let (reg, doc) = vocal_setup("applyrecord");
@@ -1688,36 +1701,6 @@ mod tests {
     }
 
     #[test]
-    fn apply_analysis_takes_the_note_timing_from_the_source_range_whatever_the_offset() {
-        let (reg, doc) = setup("applysrctiming", 48000, 48000);
-        let command = apply_analysis(
-            T1,
-            hash(1),
-            vec![analyzed(5000, 9000), analyzed(15000, 16000)],
-        );
-        for samples in [0, 1000, -500] {
-            // 同じ値の設定は版を作らないので、0 はそのままのドキュメントを使う
-            let shifted = if samples == 0 {
-                doc.clone()
-            } else {
-                applied(&set_offset(samples), &doc, &reg)
-            };
-            assert_eq!(only_track(&shifted).offset, FrameOffset(samples));
-            let new = applied(&command, &shifted, &reg);
-            let timings: Vec<(i64, u64)> = track_phrases(&new)
-                .iter()
-                .flat_map(|phrase| phrase.notes().to_vec())
-                .map(|note| (note.timing.base.start.0, note.timing.base.len.0))
-                .collect();
-            assert_eq!(
-                timings,
-                [(5000, 4000), (15000, 1000)],
-                "開始位置補正 {samples}"
-            );
-        }
-    }
-
-    #[test]
     fn apply_analysis_keeps_the_kept_phrase_and_adds_the_new_notes_without_the_offset() {
         let (reg, doc) = vocal_setup("applykept");
         let doc = applied(&set_offset(1000), &doc, &reg);
@@ -1734,7 +1717,7 @@ mod tests {
         let kept = &new_phrases[1].notes()[0];
         assert_eq!(kept.timing.base.start.0, 14400);
         assert_eq!(kept.timing.manual.map(|span| span.start.0), Some(14000));
-        // 新しい音符 (識別子 3) は、補正 0 の時間の基準の時刻
+        // 新しい音符 (識別子 3) の時刻は `src` の始まりと長さで、開始位置補正を含まない
         let added = &new_phrases[0].notes()[0];
         assert_eq!(added.id, NoteId(3));
         assert_eq!(added.timing.base.start.0, 5000);

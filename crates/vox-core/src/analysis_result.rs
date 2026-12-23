@@ -305,7 +305,7 @@ mod tests {
     // ---- notes_from_output (J14) ----
 
     #[test]
-    fn j14_notes_take_base_values_from_the_output_with_offset_zero() {
+    fn j14_notes_take_base_values_from_the_output() {
         let notes = notes_from_output(&[analyzed(48000, 96000, 6000.0)], NoteId(1));
         assert_eq!(notes.len(), 1);
         let note = &notes[0];
