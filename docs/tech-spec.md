@@ -11,13 +11,14 @@
 ```text
 vox-app（GUI）
   └─ vox-core（編集セッション・Undo/Redo・ジョブ管理・GUI向けAPI） ── vox-separator（未作成。別プロセス）
-       ├─ vox-analysis（Phase 2 で作成）
-       ├─ vox-render
-       ├─ vox-engine
-       └─ vox-io
-            ├─ vox-dsp（Phase 2 で作成）
-            └─ vox-model
+       ├─ vox-analysis → vox-dsp、vox-model
+       ├─ vox-render   → vox-dsp、vox-model
+       ├─ vox-engine   → vox-dsp、vox-model
+       ├─ vox-io       → vox-model
+       └─ vox-model
 ```
+
+「→」の右は、そのクレートが `[dependencies]` に持つワークスペースのクレートである。枝の下も、上のクレートが `[dependencies]` に持つクレートである（未作成の vox-separator を除く）。
 
 - Phase 1 で作ったクレートは vox-model、vox-io、vox-render、vox-engine、vox-core、vox-app である。このほかに、テスト専用の vox-testkit がある（上の図には描かない。`## クレート構成`）。vox-dsp と vox-analysis は Phase 2 の round 1 で作る。まだ作っていない vox-separator は Phase 4 で作る（`## フェーズごとの実装の要点`、[ADR 0027](adr/0027-phase2-round1-analysis-model-and-worker-pool.md)）。
 
