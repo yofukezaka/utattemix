@@ -7,7 +7,7 @@ use eframe::egui::emath::GuiRounding as _;
 use eframe::egui::{self, Color32, Pos2, Rect};
 use vox_core::{
     Command, Document, MissingKind, Note, NoteId, Seconds, Session, SessionEvent, SourceFrame,
-    Track, TrackId, TrackRole, TrackTimebase, VocalAnalysis, pitch_correction_counts,
+    TimeMap, Track, TrackId, TrackRole, TrackTimebase, VocalAnalysis, pitch_correction_counts,
 };
 
 mod dialogs;
@@ -171,6 +171,14 @@ struct NoteMenuOpen {
 /// 音符のメニューのポップアップの識別子 (固定。 egui は識別子ごとの状態を捨てないため、開くたびに変えない)。
 fn note_menu_id() -> egui::Id {
     egui::Id::unique("note_menu")
+}
+
+/// レーンの波形を写す時間マップ。 時間の編集がある歌ってみたボーカルだけが持つ。
+pub(crate) fn lane_time_map(session: &Session, track: &Track) -> Option<Arc<TimeMap>> {
+    if track.role != TrackRole::CoverVocal {
+        return None;
+    }
+    session.time_map(track.id).filter(|map| map.has_time_edit())
 }
 
 pub struct VoxApp {
@@ -742,6 +750,7 @@ impl VoxApp {
                             samples: self.session.source_samples(&track.source)?,
                             peaks: self.session.peaks(&track.source)?,
                             color: theme::role_color(track.role),
+                            time_map: lane_time_map(&self.session, track),
                         })
                     })
                     .collect();
