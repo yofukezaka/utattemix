@@ -25,6 +25,9 @@ use vox_render::{
 
 use crate::analysis_store::AnalysisStore;
 use crate::pitch_mark_store::PitchMarkStore;
+use crate::plan_elements::{
+    Boundary, KeyInputs, PlanElement, PlanKind, span_of, switch_units, with_fallbacks,
+};
 use crate::registry::SourceRegistry;
 use crate::render_jobs::{RenderJobs, RenderRequest};
 #[cfg(any(test, feature = "test-hooks"))]
@@ -55,7 +58,7 @@ struct SourceHandle {
 enum Lookup {
     /// 結果がある。
     Ready(Arc<RenderedView>),
-    /// 失敗した (音源を参照する要素にする)。
+    /// 失敗した (ひと続きを元の位置の音源にする)。
     Failed,
     /// レンダリングの結果を待っている。
     Pending,
@@ -69,15 +72,19 @@ const PLACEHOLDER_VERSION: u64 = 0;
 struct ColumnElement {
     segment: PlaybackSegment,
     version: u64,
+    /// この要素が受け持つ元音源時刻の範囲。 `None` は、対応が分からないレンダリング結果 (版つきの要素を持たない直前の
+    /// 列から来たもの)。
+    source: Option<SourceRange>,
     /// 結果を出せない間の置き場 (音源を参照する) か。 置き場の版は、置き場を作った計画の版で、同じ版のジョブの結果
     /// (ピッチマークが後から届いて出したジョブ) には替わるが、古い番号の版のジョブの結果には替わらない。
     placeholder: bool,
 }
 
 impl ColumnElement {
-    /// 版 `version` の計画の要素の結果に替えてよいか。
-    fn replaceable_by(&self, version: u64) -> bool {
-        self.version < version || (self.placeholder && self.version == version)
+    /// 版 `version` の計画の要素の結果に替えてよいか。 `failed` は、替える先に失敗で元の位置に戻す要素があること。 失敗の
+    /// ときは、同じ版ですでに替わった要素も置き換える (ずれた音と元の位置の音はつながらないため)。
+    fn replaceable_by(&self, version: u64, failed: bool) -> bool {
+        self.version < version || (self.version == version && (self.placeholder || failed))
     }
 }
 
@@ -90,39 +97,6 @@ struct TrackColumn {
     /// この列を作った計画の要素 (最新の版)。 次の計画が、変わっていないフレーズのレンダリングのキーを使い回すために引く。
     /// 要素が `Arc<Phrase>` を持つので、前の計画のフレーズと同じ `Arc` なら、そのフレーズの値は変わっていない。
     plan: Vec<PlanElement>,
-}
-
-/// ある版の計画の要素 1 つ。
-#[derive(Clone)]
-struct PlanElement {
-    range: SourceRange,
-    kind: PlanKind,
-}
-
-#[derive(Clone)]
-enum PlanKind {
-    /// 音源をそのまま参照する。
-    Source,
-    /// レンダリングする範囲だが、解析のフレームの値かピッチマークがないので、音源を参照する (置き場)。
-    Unavailable,
-    /// レンダリングする。 `key` は `phrase` と `inputs` と要素の範囲から作った値。 `phrase` の `Arc` を持つので、次の計画が
-    /// 同じ `Arc` のフレーズを見つければ、そのフレーズの値は変わっていない (持っている間は、`Arc` が指す値の持ち主は別の
-    /// 値で置き換えられない)。
-    Render {
-        key: Arc<ElementKey>,
-        phrase: Arc<Phrase>,
-        inputs: KeyInputs,
-    },
-}
-
-/// レンダリングのキーの、フレーズと範囲以外の入力。
-#[derive(Clone, Copy, PartialEq)]
-struct KeyInputs {
-    source: SourceHash,
-    analysis: vox_model::AnalysisHash,
-    pitch_marks: PitchMarksHash,
-    sample_rate: u32,
-    method: &'static str,
 }
 
 /// 列の計画と、レンダリング結果の置き場。
@@ -296,20 +270,17 @@ impl SegmentPlanner {
 
         if let (Some(frames), Some((marks, _))) = (&frames, &marks) {
             for element in &plan {
-                if let PlanKind::Render { key, phrase, .. } = &element.kind
+                if let PlanKind::Render { key, work, .. } = &element.kind
                     && matches!(self.lookup(key, &handle), Lookup::Pending)
-                    && !self.jobs.overlaps_in_flight(track.source, &element.range)
+                    && !self.jobs.overlaps_in_flight(track.source, &element.source)
                 {
                     self.jobs.submit(RenderRequest {
                         key: ElementKey::clone(key),
                         version: latest,
                         source: Arc::clone(&handle.data),
-                        work: ElementWork::Phrase {
-                            phrase: Arc::clone(phrase),
-                            target: element.range,
-                        },
-                        range: element.range,
-                        output: span_of(element.range),
+                        work: work.clone(),
+                        range: element.source,
+                        output: element.output,
                         frames: Arc::clone(frames),
                         pitch_marks: Arc::clone(marks),
                     });
@@ -360,7 +331,8 @@ impl SegmentPlanner {
             .into_iter()
             .map(|planned| match planned {
                 PlannedSegment::Source(range) => PlanElement {
-                    range,
+                    output: span_of(range),
+                    source: range,
                     kind: PlanKind::Source,
                 },
                 PlannedSegment::Render { phrase, range } => match marks_hash.filter(|_| renderable)
@@ -387,17 +359,22 @@ impl SegmentPlanner {
                                 )))
                             });
                         PlanElement {
-                            range,
+                            output: span_of(range),
+                            source: range,
                             kind: PlanKind::Render {
                                 key,
-                                phrase,
+                                work: ElementWork::Phrase {
+                                    phrase,
+                                    target: range,
+                                },
                                 inputs,
                             },
                         }
                     }
                     None => PlanElement {
-                        range,
-                        kind: PlanKind::Unavailable,
+                        output: span_of(range),
+                        source: range,
+                        kind: PlanKind::Fallback { failed: false },
                     },
                 },
             })
@@ -419,9 +396,9 @@ impl SegmentPlanner {
         previous.iter().find_map(|element| match &element.kind {
             PlanKind::Render {
                 key,
-                phrase: before,
+                work: ElementWork::Phrase { phrase: before, .. },
                 inputs: before_inputs,
-            } if element.range == range
+            } if element.source == range
                 && *before_inputs == inputs
                 && Arc::ptr_eq(before, phrase) =>
             {
@@ -466,13 +443,12 @@ impl SegmentPlanner {
         let Some(prior) = prior else {
             return vec![ColumnElement {
                 segment: source_segment(
-                    SourceRange {
-                        start: SourceFrame(0),
-                        end: SourceFrame(handle.frames.0),
-                    },
+                    span_of(source_range_from(SourceFrame(0), handle.frames)),
+                    SourceFrame(0),
                     Arc::clone(&handle.view),
                 ),
                 version: PLACEHOLDER_VERSION,
+                source: Some(source_range_from(SourceFrame(0), handle.frames)),
                 placeholder: true,
             }];
         };
@@ -486,13 +462,20 @@ impl SegmentPlanner {
             .map(|segment| ColumnElement {
                 segment: segment.clone(),
                 version: PLACEHOLDER_VERSION,
+                source: match &segment.content {
+                    SegmentContent::Source { source_start, .. } => {
+                        Some(source_range_from(*source_start, segment.span.len))
+                    }
+                    SegmentContent::Rendered(_) => None,
+                },
                 placeholder: true,
             })
             .collect()
     }
 
     /// 鳴らしている列 `elements` を、版 `version` の計画 `plan` と比べ、計画の要素がすべてそろった単位のうち、単位の中の
-    /// どの要素の版も `version` より古い単位を、計画の要素に替える。
+    /// どの要素の版も `version` より古い単位を、計画の要素に替える。 失敗した要素を含むひと続きは、単位を比べる前に
+    /// 計画のほうを元の位置の音源にし、同じ版の要素も替える。
     fn switch_ready_units(
         &mut self,
         elements: &mut Vec<ColumnElement>,
@@ -500,32 +483,35 @@ impl SegmentPlanner {
         version: u64,
         handle: &SourceHandle,
     ) {
+        let plan = with_fallbacks(plan, |element| match &element.kind {
+            PlanKind::Fallback { failed } => Some(*failed),
+            PlanKind::Render { key, .. } if self.failed.contains(key.as_ref()) => Some(true),
+            _ => None,
+        });
         // 音源を参照する要素は、どこで分けても同じ音なので、計画の要素の境で分けて、その境も単位の境にできるようにする
-        split_sources(elements, plan);
-        let playing: Vec<SourceRange> = elements
+        split_sources(elements, &plan);
+        let playing: Vec<(OutputSpan, Option<SourceRange>)> = elements
             .iter()
-            .map(|element| range_of(&element.segment))
+            .map(|element| (element.segment.span, element.source))
             .collect();
-        let planned: Vec<SourceRange> = plan.iter().map(|element| element.range).collect();
+        let planned: Vec<(OutputSpan, SourceRange)> = plan
+            .iter()
+            .map(|element| (element.output, element.source))
+            .collect();
         let mut switched = Vec::with_capacity(elements.len());
-        let (mut playing_from, mut plan_from) = (0, 0);
-        for unit in switch_units(&playing, &planned) {
-            let playing_to = playing_from
-                + elements[playing_from..]
-                    .iter()
-                    .take_while(|element| range_of(&element.segment).end <= unit.end)
-                    .count();
-            let plan_to = plan_from
-                + plan[plan_from..]
-                    .iter()
-                    .take_while(|element| element.range.end <= unit.end)
-                    .count();
-            let current = &elements[playing_from..playing_to];
+        let mut playing_from = 0;
+        for (playing_unit, plan_unit) in switch_units(&playing, &planned) {
+            playing_from = playing_unit.end;
+            let current = &elements[playing_unit];
+            let unit = &plan[plan_unit];
+            let failed = unit
+                .iter()
+                .any(|element| matches!(element.kind, PlanKind::Fallback { failed: true }));
             let replacement = if current
                 .iter()
-                .all(|element| element.replaceable_by(version))
+                .all(|element| element.replaceable_by(version, failed))
             {
-                self.realize_all(&plan[plan_from..plan_to], version, handle)
+                self.realize_all(unit, version, handle)
             } else {
                 None
             };
@@ -533,8 +519,6 @@ impl SegmentPlanner {
                 Some(replacement) => switched.extend(replacement),
                 None => switched.extend(current.iter().cloned()),
             }
-            playing_from = playing_to;
-            plan_from = plan_to;
         }
         switched.extend(elements[playing_from..].iter().cloned());
         *elements = coalesce_sources(switched);
@@ -553,24 +537,31 @@ impl SegmentPlanner {
         plan.iter()
             .map(|element| {
                 let source = |placeholder| ColumnElement {
-                    segment: source_segment(element.range, Arc::clone(&handle.view)),
+                    segment: source_segment(
+                        element.output,
+                        element.source.start,
+                        Arc::clone(&handle.view),
+                    ),
                     version,
+                    source: Some(element.source),
                     placeholder,
                 };
                 match &element.kind {
                     PlanKind::Source => Some(source(false)),
-                    PlanKind::Unavailable => Some(source(true)),
+                    // 解析の値がないための元の音は置き場で、同じ版のジョブの結果に替わる。 失敗は替えない
+                    PlanKind::Fallback { failed } => Some(source(!failed)),
                     PlanKind::Render { key, .. } => match self.lookup(key, handle) {
                         Lookup::Ready(view) => Some(ColumnElement {
                             segment: PlaybackSegment {
-                                span: span_of(element.range),
+                                span: element.output,
                                 content: SegmentContent::Rendered(view),
                             },
                             version,
+                            source: Some(element.source),
                             placeholder: false,
                         }),
-                        Lookup::Failed => Some(source(false)),
-                        Lookup::Pending => None,
+                        // 失敗した要素は `with_fallbacks` で置き換え済みなので、ここには来ない
+                        Lookup::Failed | Lookup::Pending => None,
                     },
                 }
             })
@@ -767,15 +758,8 @@ fn new_render_key(
     )
 }
 
-/// 範囲 `range` (元音源時刻。 vox-core の列はずれがないので、出力時刻と同じ値) の出力時刻の範囲。
-fn span_of(range: SourceRange) -> OutputSpan {
-    OutputSpan {
-        start: TrackFrame(range.start.0 as i64),
-        len: FrameCount(range.end.0 - range.start.0),
-    }
-}
-
-/// 要素 `segment` の出力時刻の範囲を、同じ値の `SourceRange` で返す (vox-core の列はずれがないので、元音源時刻と同じ値)。
+/// 要素 `segment` の出力時刻の範囲を、同じ値の `SourceRange` で返す (テスト用。 ずれのない列では、元音源時刻の範囲と同じ)。
+#[cfg(test)]
 pub(crate) fn range_of(segment: &PlaybackSegment) -> SourceRange {
     SourceRange {
         start: SourceFrame(segment.output_start()),
@@ -783,40 +767,63 @@ pub(crate) fn range_of(segment: &PlaybackSegment) -> SourceRange {
     }
 }
 
-/// 音源の全体 `samples` の `range` を、ずれなしで参照する要素。
-fn source_segment(range: SourceRange, samples: Arc<dyn SegmentSamples>) -> PlaybackSegment {
+/// 音源の全体 `samples` の `source_start` からを、出力時刻の範囲 `span` で参照する要素。
+fn source_segment(
+    span: OutputSpan,
+    source_start: SourceFrame,
+    samples: Arc<dyn SegmentSamples>,
+) -> PlaybackSegment {
     PlaybackSegment {
-        span: span_of(range),
+        span,
         content: SegmentContent::Source {
             samples,
-            source_start: range.start,
+            source_start,
         },
     }
 }
 
-/// `elements` のうち音源を参照する要素を、`plan` の要素の境で分ける (版はそのまま)。
+/// `start` から `len` の元音源時刻の範囲。
+fn source_range_from(start: SourceFrame, len: FrameCount) -> SourceRange {
+    SourceRange {
+        start,
+        end: SourceFrame(start.0 + len.0),
+    }
+}
+
+/// `elements` のうち音源を参照する要素を、`plan` の要素の境のうち、その要素の対応が境の前後の元音源時刻の両方と一致する
+/// 所で分ける (版はそのまま)。
 fn split_sources(elements: &mut Vec<ColumnElement>, plan: &[PlanElement]) {
+    let boundaries: Vec<Boundary> = plan
+        .windows(2)
+        .map(|pair| Boundary::between(pair[0].output, pair[0].source, pair[1].source))
+        .collect();
     let mut split = Vec::with_capacity(elements.len());
     for element in elements.drain(..) {
-        if !matches!(element.segment.content, SegmentContent::Source { .. }) {
+        let SegmentContent::Source { source_start, .. } = element.segment.content else {
             split.push(element);
             continue;
-        }
-        let range = range_of(&element.segment);
-        let mut start = range.start;
-        for boundary in plan.iter().map(|planned| planned.range.end) {
-            if start < boundary && boundary < range.end {
-                split.push(piece_of(&element, start, boundary));
-                start = boundary;
+        };
+        let (first, end) = (element.segment.output_start(), element.segment.output_end());
+        let mut start = first;
+        for boundary in &boundaries {
+            let Ok(at) = u64::try_from(boundary.output) else {
+                continue;
+            };
+            if start < at && at < end {
+                let mapped = source_start.0 + (at - first);
+                if boundary.source_before == mapped && boundary.source_after == mapped {
+                    split.push(piece_of(&element, start, at));
+                    start = at;
+                }
             }
         }
-        split.push(piece_of(&element, start, range.end));
+        split.push(piece_of(&element, start, end));
     }
     *elements = split;
 }
 
-/// 音源を参照する要素 `element` の、`[start, end)` の部分。
-fn piece_of(element: &ColumnElement, start: SourceFrame, end: SourceFrame) -> ColumnElement {
+/// 音源を参照する要素 `element` の、出力時刻 `[start, end)` の部分。
+fn piece_of(element: &ColumnElement, start: u64, end: u64) -> ColumnElement {
     let SegmentContent::Source {
         samples,
         source_start,
@@ -825,16 +832,19 @@ fn piece_of(element: &ColumnElement, start: SourceFrame, end: SourceFrame) -> Co
         debug_assert!(false, "音源を参照する要素だけを渡す");
         return element.clone();
     };
-    let head = start.0 - element.segment.output_start();
+    let source_start = SourceFrame(source_start.0 + (start - element.segment.output_start()));
+    let len = FrameCount(end - start);
     ColumnElement {
-        segment: PlaybackSegment {
-            span: span_of(SourceRange { start, end }),
-            content: SegmentContent::Source {
-                samples: Arc::clone(samples),
-                source_start: SourceFrame(source_start.0 + head),
+        segment: source_segment(
+            OutputSpan {
+                start: TrackFrame(start as i64),
+                len,
             },
-        },
+            source_start,
+            Arc::clone(samples),
+        ),
         version: element.version,
+        source: Some(source_range_from(source_start, len)),
         placeholder: element.placeholder,
     }
 }
@@ -871,6 +881,9 @@ fn coalesce_sources(elements: Vec<ColumnElement>) -> Vec<ColumnElement> {
         {
             last.segment.span.len =
                 FrameCount(last.segment.span.len.0 + element.segment.span.len.0);
+            last.source = last
+                .source
+                .map(|source| source_range_from(source.start, last.segment.span.len));
             continue;
         }
         merged.push(element);
@@ -906,105 +919,16 @@ fn reuse_or_new(
     Arc::from(elements)
 }
 
-/// 切り替えの単位: 鳴らしている列 `current` の要素の範囲と、ある版の計画 `planned` の要素の範囲の、両方で要素の境になる位置で
-/// 区切った範囲を、順に返す。 どちらも、音源の全体を隙間も重なりもなく順に覆う前提。
-fn switch_units(current: &[SourceRange], planned: &[SourceRange]) -> Vec<SourceRange> {
-    let mut units = Vec::new();
-    let (mut from_current, mut from_planned) = (0, 0);
-    let Some(mut start) = current.first().map(|range| range.start) else {
-        return units;
-    };
-    while from_current < current.len() && from_planned < planned.len() {
-        let (current_end, planned_end) = (current[from_current].end, planned[from_planned].end);
-        match current_end.cmp(&planned_end) {
-            std::cmp::Ordering::Equal => {
-                units.push(SourceRange {
-                    start,
-                    end: current_end,
-                });
-                start = current_end;
-                from_current += 1;
-                from_planned += 1;
-            }
-            std::cmp::Ordering::Less => from_current += 1,
-            std::cmp::Ordering::Greater => from_planned += 1,
-        }
-    }
-    units
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vox_render::{GapKey, TimeRenderParams};
 
     fn span(start: u64, end: u64) -> SourceRange {
         SourceRange {
             start: SourceFrame(start),
             end: SourceFrame(end),
         }
-    }
-
-    fn spans(bounds: &[u64]) -> Vec<SourceRange> {
-        bounds
-            .windows(2)
-            .map(|pair| span(pair[0], pair[1]))
-            .collect()
-    }
-
-    #[test]
-    fn units_are_the_elements_when_both_lists_have_the_same_boundaries() {
-        let units = switch_units(&spans(&[0, 10, 20]), &spans(&[0, 10, 20]));
-
-        assert_eq!(units, vec![span(0, 10), span(10, 20)]);
-    }
-
-    #[test]
-    fn a_boundary_only_one_list_has_does_not_split_a_unit() {
-        // 計画の境 10・20 は、列にはない
-        assert_eq!(
-            switch_units(&spans(&[0, 30]), &spans(&[0, 10, 20, 30])),
-            vec![span(0, 30)]
-        );
-        // 列の境 10・20 は、計画にはない
-        assert_eq!(
-            switch_units(&spans(&[0, 10, 20, 30]), &spans(&[0, 30])),
-            vec![span(0, 30)]
-        );
-    }
-
-    #[test]
-    fn an_element_that_shifted_joins_its_neighbours_into_one_unit() {
-        // 境 10 は両方にあり、境 20・25 は片方にしかない。 20..25 をまたぐ範囲 10..40 が 1 つの単位になる
-        let units = switch_units(&spans(&[0, 10, 20, 30, 40]), &spans(&[0, 10, 25, 40]));
-
-        assert_eq!(units, vec![span(0, 10), span(10, 40)]);
-    }
-
-    #[test]
-    fn units_follow_the_boundaries_both_lists_share() {
-        let current = spans(&[0, 5, 12, 20, 30, 40]);
-        let planned = spans(&[0, 5, 8, 12, 15, 30, 40]);
-
-        let units = switch_units(&current, &planned);
-
-        // 5・12・30・40 が両方にある (20 は列だけ、8・15 は計画だけ)
-        assert_eq!(
-            units,
-            vec![span(0, 5), span(5, 12), span(12, 30), span(30, 40)]
-        );
-    }
-
-    #[test]
-    fn a_single_element_each_is_one_unit() {
-        assert_eq!(
-            switch_units(&spans(&[0, 48_000]), &spans(&[0, 48_000])),
-            vec![span(0, 48_000)]
-        );
-    }
-
-    #[test]
-    fn no_elements_make_no_units() {
-        assert!(switch_units(&[], &[]).is_empty());
     }
 
     /// 中身を持たない音源 (要素の組み立てだけを確かめるテスト用)。
@@ -1045,9 +969,16 @@ mod tests {
     }
 
     fn element_of(segment: PlaybackSegment) -> ColumnElement {
+        let source = match &segment.content {
+            SegmentContent::Source { source_start, .. } => {
+                Some(span(source_start.0, source_start.0 + segment.span.len.0))
+            }
+            SegmentContent::Rendered(_) => None,
+        };
         ColumnElement {
             segment,
             version: 1,
+            source,
             placeholder: false,
         }
     }
@@ -1182,5 +1113,295 @@ mod tests {
             ]),
         );
         assert!(!Arc::ptr_eq(&prior, &split));
+    }
+
+    // SAFETY: 中身のない置き場で、`interleaved` は毎回同じ空のスライスを返し、`frames()` も 0 なので長さが合う。
+    unsafe impl SourceSamples for EmptySamples {
+        fn interleaved(&self) -> &[f32] {
+            &[]
+        }
+        fn channels(&self) -> u16 {
+            1
+        }
+        fn sample_rate(&self) -> u32 {
+            48_000
+        }
+        fn frames(&self) -> FrameCount {
+            FrameCount(0)
+        }
+    }
+
+    /// 出力時刻の範囲と元音源時刻の範囲を決めた、計画の要素。
+    fn plan_element(output: (u64, u64), source: (u64, u64), kind: PlanKind) -> PlanElement {
+        PlanElement {
+            output: span_of(span(output.0, output.1)),
+            source: span(source.0, source.1),
+            kind,
+        }
+    }
+
+    /// 間のレンダリングの要素。
+    fn gap_element(output: (u64, u64), source: (u64, u64)) -> PlanElement {
+        let key = Arc::new(ElementKey::Gap(GapKey::new(
+            SourceHash([1; 32]),
+            FrameCount(40),
+            span(source.0, source.1),
+            None,
+            output.1 - output.0,
+            &TimeRenderParams::default(),
+            48_000,
+            "test",
+        )));
+        let kind = PlanKind::Render {
+            key,
+            work: ElementWork::Gap { material: None },
+            inputs: KeyInputs {
+                source: SourceHash([1; 32]),
+                analysis: vox_model::AnalysisHash([2; 32]),
+                pitch_marks: PitchMarksHash([3; 32]),
+                sample_rate: 48_000,
+                method: "test",
+            },
+        };
+        plan_element(output, source, kind)
+    }
+
+    /// 長さ 40 の音源を扱う計画と、その音源。
+    fn planner_and_handle() -> (SegmentPlanner, SourceHandle) {
+        let handle = SourceHandle {
+            data: Arc::new(EmptySamples),
+            view: Arc::new(EmptySamples),
+            frames: FrameCount(40),
+            sample_rate: 48_000,
+            channels: 1,
+        };
+        (SegmentPlanner::new(WorkerPool::with_threads(1)), handle)
+    }
+
+    /// 版 `version` の、レンダリング結果の要素。
+    fn rendered(output: (u64, u64), source: (u64, u64), version: u64) -> ColumnElement {
+        ColumnElement {
+            segment: PlaybackSegment {
+                span: span_of(span(output.0, output.1)),
+                content: SegmentContent::Rendered(Arc::new(EmptySamples)),
+            },
+            version,
+            source: Some(span(source.0, source.1)),
+            placeholder: false,
+        }
+    }
+
+    /// 列の要素の (出力の始まり, 長さ, 元音源の範囲, レンダリング結果か, 版, 置き場か)。
+    type Described = (u64, u64, Option<SourceRange>, bool, u64, bool);
+
+    fn described(elements: &[ColumnElement]) -> Vec<Described> {
+        elements
+            .iter()
+            .map(|element| {
+                if let SegmentContent::Source { source_start, .. } = &element.segment.content {
+                    // 音源を参照する要素の対応は、読む位置と同じ
+                    assert!(
+                        element
+                            .source
+                            .is_none_or(|source| source.start == *source_start)
+                    );
+                }
+                (
+                    element.segment.output_start(),
+                    element.segment.span.len.0,
+                    element.source,
+                    matches!(element.segment.content, SegmentContent::Rendered(_)),
+                    element.version,
+                    element.placeholder,
+                )
+            })
+            .collect()
+    }
+
+    /// 版 `version` の、音源の全体を参照する置き場でない要素。
+    fn whole_column(version: u64, placeholder: bool) -> ColumnElement {
+        let samples: Arc<dyn SegmentSamples> = Arc::new(EmptySamples);
+        ColumnElement {
+            version,
+            placeholder,
+            ..element_of(source_part(&samples, 0, 40, 0))
+        }
+    }
+
+    #[test]
+    fn split_sources_ignores_a_boundary_with_another_shift() {
+        let samples: Arc<dyn SegmentSamples> = Arc::new(EmptySamples);
+        // 境 10・30 はずれが 0、境 20 は元音源時刻が 25 (ずれ 5)
+        let plan = [
+            plan_element((0, 10), (0, 10), PlanKind::Source),
+            plan_element((10, 20), (10, 25), PlanKind::Source),
+            plan_element((20, 30), (25, 30), PlanKind::Source),
+            plan_element((30, 40), (30, 40), PlanKind::Source),
+        ];
+        let split = |element: ColumnElement| {
+            let mut elements = vec![element];
+            split_sources(&mut elements, &plan);
+            described(&elements)
+        };
+        let part = |start: u64, len: u64, source: u64| {
+            (
+                start,
+                len,
+                Some(span(source, source + len)),
+                false,
+                1,
+                false,
+            )
+        };
+
+        assert_eq!(
+            split(element_of(source_part(&samples, 0, 40, 0))),
+            vec![part(0, 10, 0), part(10, 20, 10), part(30, 10, 30)]
+        );
+        // ずれ 5 の要素は、対応が同じ境 20 (元音源時刻 25) でだけ分ける
+        assert_eq!(
+            split(element_of(source_part(&samples, 0, 40, 5))),
+            vec![part(0, 20, 5), part(20, 20, 25)]
+        );
+        let shifted = [
+            plan_element((0, 20), (0, 25), PlanKind::Source),
+            plan_element((20, 40), (25, 40), PlanKind::Source),
+        ];
+        let mut elements = vec![element_of(source_part(&samples, 10, 20, 15))];
+        split_sources(&mut elements, &shifted);
+        assert_eq!(
+            described(&elements),
+            vec![part(10, 10, 15), part(20, 10, 25)]
+        );
+        // 出力の長さが 0 の要素が除かれて、境の前後の元音源が違う所では分けない
+        let dropped = [
+            plan_element((0, 20), (0, 20), PlanKind::Source),
+            plan_element((20, 40), (25, 40), PlanKind::Source),
+        ];
+        let mut elements = vec![element_of(source_part(&samples, 0, 40, 0))];
+        split_sources(&mut elements, &dropped);
+        assert_eq!(described(&elements), vec![part(0, 40, 0)]);
+    }
+
+    #[test]
+    fn coalesced_elements_keep_the_source_range_of_the_whole() {
+        let samples: Arc<dyn SegmentSamples> = Arc::new(EmptySamples);
+
+        let merged = coalesce_sources(vec![
+            element_of(source_part(&samples, 300, 100, 200)),
+            element_of(source_part(&samples, 400, 100, 300)),
+        ]);
+
+        assert_eq!(
+            described(&merged),
+            vec![(300, 200, Some(span(200, 400)), false, 1, false)]
+        );
+    }
+
+    #[test]
+    fn a_failure_also_replaces_an_element_of_the_same_version() {
+        let samples: Arc<dyn SegmentSamples> = Arc::new(EmptySamples);
+        let element = |placeholder| ColumnElement {
+            version: 2,
+            placeholder,
+            ..element_of(source_part(&samples, 0, 10, 0))
+        };
+
+        assert!(element(false).replaceable_by(2, true));
+        assert!(!element(false).replaceable_by(2, false));
+        assert!(element(true).replaceable_by(2, false));
+        // 失敗でも、新しい版の要素は古い版に戻さない
+        assert!(!element(false).replaceable_by(1, true));
+        assert!(element(false).replaceable_by(3, false));
+    }
+
+    #[test]
+    fn a_late_failure_replaces_the_whole_shifted_run_before_comparing_units() {
+        let (mut planner, handle) = planner_and_handle();
+        // 境 25 (元音源 20) は新旧で同じなので、前の要素だけが版 2 に替わっている
+        let plan = [
+            plan_element((0, 10), (0, 10), PlanKind::Source),
+            gap_element((10, 25), (10, 20)),
+            gap_element((25, 40), (20, 40)),
+        ];
+        let PlanKind::Render { key, .. } = &plan[2].kind else {
+            unreachable!("gap_element はレンダリングの要素を作る");
+        };
+        planner.failed.insert(ElementKey::clone(key));
+        let mut elements = vec![
+            whole_column(2, false),
+            rendered((10, 25), (10, 20), 2),
+            rendered((25, 40), (20, 40), 1),
+        ];
+        elements[0] = ColumnElement {
+            version: 2,
+            ..element_of(source_part(&handle.view, 0, 10, 0))
+        };
+
+        planner.switch_ready_units(&mut elements, &plan, 2, &handle);
+
+        assert_eq!(
+            described(&elements),
+            vec![(0, 40, Some(span(0, 40)), false, 2, false)]
+        );
+    }
+
+    #[test]
+    fn an_unavailable_element_puts_a_placeholder_over_the_whole_run() {
+        let (mut planner, handle) = planner_and_handle();
+        let plan = [
+            plan_element((0, 10), (0, 10), PlanKind::Source),
+            plan_element((10, 25), (10, 20), PlanKind::Fallback { failed: false }),
+            gap_element((25, 40), (20, 40)),
+        ];
+        let mut elements = vec![whole_column(1, true)];
+
+        planner.switch_ready_units(&mut elements, &plan, 2, &handle);
+
+        assert_eq!(
+            described(&elements),
+            vec![
+                (0, 10, Some(span(0, 10)), false, 2, false),
+                (10, 30, Some(span(10, 40)), false, 2, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_shifted_source_element_reads_from_its_source_range() {
+        let (mut planner, handle) = planner_and_handle();
+        let plan = [plan_element((10, 20), (15, 25), PlanKind::Source)];
+
+        let elements = planner.realize_all(&plan, 1, &handle).unwrap_or_default();
+
+        assert_eq!(
+            described(&elements),
+            vec![(10, 10, Some(span(15, 25)), false, 1, false)]
+        );
+    }
+
+    #[test]
+    fn an_untagged_rendered_element_has_an_unknown_source() {
+        let (planner, handle) = planner_and_handle();
+        let samples: Arc<dyn SegmentSamples> = Arc::new(EmptySamples);
+        let prior: Arc<[PlaybackSegment]> = Arc::from(vec![
+            source_part(&samples, 0, 10, 5),
+            rendered((10, 40), (10, 40), 1).segment,
+        ]);
+
+        let elements = planner.playing_elements(TrackId(1), Some(&prior), &handle);
+
+        assert_eq!(
+            described(&elements),
+            vec![
+                (0, 10, Some(span(5, 15)), false, 0, true),
+                (10, 30, None, true, 0, true),
+            ]
+        );
+        let whole = planner.playing_elements(TrackId(1), None, &handle);
+        assert_eq!(
+            described(&whole),
+            vec![(0, 40, Some(span(0, 40)), false, 0, true)]
+        );
     }
 }

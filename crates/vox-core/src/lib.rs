@@ -63,6 +63,7 @@ mod pitch_mark_job;
 mod pitch_mark_store;
 #[cfg(test)]
 mod pitch_marks_tests;
+mod plan_elements;
 mod playback;
 #[cfg(test)]
 mod playback_tests;
