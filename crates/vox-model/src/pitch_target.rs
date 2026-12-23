@@ -216,8 +216,8 @@ fn choose_direction(notes: &[&Note], offset: f64, key: Option<MusicalKey>) -> f6
 mod tests {
     use super::*;
     use crate::{
-        CurveOverride, FrameCount, KeyMode, Layered, NoteId, OutputSpan, SourceFrame, SourceRange,
-        TimingLayers, TrackFrame, correction_target,
+        CurveOverride, CurveSpan, FrameCount, KeyMode, Layered, NoteId, OutputSpan, SourceFrame,
+        SourceRange, TimingLayers, TrackFrame, correction_target,
     };
     use proptest::prelude::*;
     use std::collections::BTreeSet;
@@ -369,11 +369,14 @@ mod tests {
         assert_eq!(quarter_range(1, 42), 10..21);
         assert_eq!(quarter_range(2, 42), 21..31);
         assert_eq!(quarter_range(3, 42), 31..42);
-        // 3 つが 30、最後の 1 つが 0。 全体は約 22.6 で、差が 20 を超えるので使わない
-        let mut bases = [6030.0; 40];
-        bases[30..].fill(6000.0);
-        assert_eq!(probe_after(&bases, 6060.0), Some(Cents(6100.0)));
+        // 3 つが 30、1 つが 0。 全体は約 22.6 で、0 の組との差が 20 を超えるので使わない。 どの組が外れても同じ
+        for start in [0, 10, 20, 30] {
+            let mut bases = [6030.0; 40];
+            bases[start..start + 10].fill(6000.0);
+            assert_eq!(probe_after(&bases, 6060.0), Some(Cents(6100.0)), "{start}");
+        }
         // 最後の 1 つが 15。 全体は約 26.3 で、差が 20 以内なので使う
+        let mut bases = [6030.0; 40];
         bases[30..].fill(6015.0);
         assert_eq!(probe_after(&bases, 6060.0), Some(Cents(6000.0)));
         // 4 等分の 1 つの向きが決まらない (6000 と 6050 が半分ずつ)
@@ -443,7 +446,7 @@ mod tests {
         let equal = apart(&[(6045.0, 7200), (6145.0, 7200)]);
         assert_eq!(direction_of(&equal, 45.0, key), 45.0);
         assert_eq!(direction_of(&equal, -45.0, key), -45.0);
-        // 50 ちょうどで和が同じなら 50 のまま (6050 は両側ともキーに入る)
+        // 50 ちょうどで和が同じなら 50 のまま (6450 は、50 を引いても足してもキーに入る)
         assert_eq!(direction_of(&apart(&[(6450.0, 7200)]), 50.0, key), 50.0);
         // ちょうど中間は高いほう。 6090 - 40 は C# (外)、6090 + 60 は D (中)
         assert_eq!(direction_of(&apart(&[(6090.0, 7200)]), 40.0, key), -60.0);
@@ -473,6 +476,13 @@ mod tests {
         ];
         let specs: Vec<_> = (0..40).map(|i| (scale[i % 8] - 30.0, 7200)).collect();
         let expected: Vec<f64> = (0..40).map(|i| scale[i % 8]).collect();
+        assert_eq!(targets(&apart(&specs), c_major()), cents(&expected));
+        // ずれ 30 の曲に、数えない長さの音符を置く。 6290 - 30 と 6310 - 30 はどちらも D。
+        // ずれを引かないと、6310 は E になる
+        let mut specs = vec![(6030.0, 7200); 40];
+        specs.extend([(6290.0, 5000), (6310.0, 5000)]);
+        let mut expected = vec![6000.0; 40];
+        expected.extend([6200.0, 6200.0]);
         assert_eq!(targets(&apart(&specs), c_major()), cents(&expected));
         // ちょうど中間は高いほう。 6270 + 30 = 6300 は D と E の中間
         assert_eq!(
@@ -570,6 +580,47 @@ mod tests {
     }
 
     #[test]
+    fn p6_a_longer_neighbor_beyond_50_ms_is_not_followed() {
+        // 長いほうの間が 50 ms を超えるので、短いほうに従う
+        let next_far = song(&[
+            (6030.0, 9600, 0),
+            (FOLLOWER, 4800, 0),
+            (6470.0, 20000, 2401),
+        ]);
+        assert_eq!(targets(&next_far, None), cents(&[6000.0, 6210.0, 6500.0]));
+        let previous_far = song(&[
+            (6030.0, 20000, 0),
+            (FOLLOWER, 4800, 2401),
+            (6470.0, 9600, 0),
+        ]);
+        assert_eq!(
+            targets(&previous_far, None),
+            cents(&[6000.0, 6270.0, 6500.0])
+        );
+    }
+
+    #[test]
+    fn p6_the_partner_target_uses_the_out_of_key_rule_the_key_and_the_offset() {
+        let pair = |partner: f64, len: u64| song(&[(partner, len, 0), (FOLLOWER, 4800, 0)]);
+        // 相手は 150 ms 以上なので、キーにない C# に残る。 従う側は -10
+        assert_eq!(
+            targets(&pair(6110.0, 9600), c_major()),
+            cents(&[6100.0, 6230.0])
+        );
+        // 相手は 150 ms 未満なので、キーの D へ寄る。 従う側は +60
+        assert_eq!(
+            targets(&pair(6140.0, 5000), c_major()),
+            cents(&[6200.0, 6300.0])
+        );
+        // ずれ 30 の曲。 相手は 6120 - 30 = 6090 で C (ずれを引かないと D)。 従う側は -120
+        let mut specs = vec![(6030.0, 7200, FAR); 40];
+        specs.extend([(6120.0, 5000, FAR), (6140.0, 4800, 0)]);
+        let mut expected = vec![6000.0; 40];
+        expected.extend([6000.0, 6020.0]);
+        assert_eq!(targets(&song(&specs), c_major()), cents(&expected));
+    }
+
+    #[test]
     fn p6_does_not_search_beyond_a_short_neighbor() {
         let notes = song(&[(PARTNER, 9600, 0), (6140.0, 4800, 0), (FOLLOWER, 4800, 0)]);
         assert_eq!(targets(&notes, None), cents(&[6000.0, 6110.0, 6200.0]));
@@ -627,6 +678,17 @@ mod tests {
 
     // P7
 
+    /// 音符の始まりの 2 点に、描いたカーブを足す。
+    fn add_curve(note: &mut Note) {
+        let start = note.src.start;
+        note.curve_override = CurveSpan::new(vec![
+            (start, Cents(50.0)),
+            (SourceFrame(start.0 + 1), Cents(50.0)),
+        ])
+        .and_then(|span| CurveOverride::new(vec![span], note.src));
+        assert!(note.curve_override.is_some());
+    }
+
     #[test]
     fn p7_state_of_the_neighbor_is_ignored() {
         let plain = song(&[(PARTNER, 9600, 0), (FOLLOWER, 4800, 0)]);
@@ -635,12 +697,95 @@ mod tests {
             |note| note.center.manual = Some(Cents(5000.0)),
             |note| note.muted = true,
             |note| note.confidence = 0.0,
-            |note| note.curve_override = CurveOverride::new(Vec::new(), note.src),
+            add_curve,
         ];
         for (index, change) in changes.iter().enumerate() {
             let mut notes = plain.clone();
             change(&mut notes[0]);
             assert_eq!(targets(&notes, None), cents(&[6000.0, 6210.0]), "{index}");
+        }
+    }
+
+    /// ずれ約 28.4 を使う曲。 150 ms 以上の 44 個、隣に従う音符、キーにない音の規則に当たる音符を含み、
+    /// 期待値と組で返す。
+    fn song_using_every_rule() -> (Vec<Note>, Vec<Cents>) {
+        let mut specs: Vec<(f64, u64, u64)> = (0..20)
+            .flat_map(|_| [(6040.0, 9600, FAR), (6010.0, 7200, FAR)])
+            .collect();
+        let mut expected = vec![6000.0; 40];
+        for (spec, target) in [
+            // キーにない C# に残る
+            ((6128.0, 9600, FAR), 6100.0),
+            // 直前に従う (-28)
+            ((6028.0, 9600, FAR), 6000.0),
+            ((6240.0, 4800, 0), 6212.0),
+            // 両側にあるので長い直前に従う (直後なら -70)
+            ((6028.0, 12000, FAR), 6000.0),
+            ((6240.0, 4800, 0), 6212.0),
+            ((6470.0, 9600, 0), 6400.0),
+            // 間が 100 ms あるので単独で決める
+            ((6240.0, 4800, 4800), 6200.0),
+            // 6120 - 28.4 は C。 ずれが約 20 未満なら D
+            ((6120.0, 5000, FAR), 6000.0),
+        ] {
+            specs.push(spec);
+            expected.push(target);
+        }
+        (song(&specs), cents(&expected))
+    }
+
+    #[test]
+    fn p10_the_timing_edit_does_not_change_the_targets() {
+        let (plain, expected) = song_using_every_rule();
+        assert_eq!(targets(&plain, c_major()), expected);
+        let with_timing = |timing: &dyn Fn(usize, &Note) -> (u64, u64)| {
+            let mut notes = plain.clone();
+            for (index, note) in notes.iter_mut().enumerate() {
+                let (start, len) = timing(index, note);
+                note.timing.manual = Some(OutputSpan {
+                    start: TrackFrame(start as i64),
+                    len: FrameCount(len),
+                });
+            }
+            targets(&notes, c_major())
+        };
+        // すべて同じ位置で 1 フレーム
+        assert_eq!(with_timing(&|_, _| (0, 1)), expected);
+        // 長さはそのままで、互いに遠く離す
+        assert_eq!(
+            with_timing(&|index, note| (index as u64 * 1_000_000, note.src.len().0)),
+            expected
+        );
+        // 長さの大小を入れ替える (6040 と 6010 の組、両側にある相手の組)
+        assert_eq!(
+            with_timing(&|index, note| {
+                let len = match index {
+                    0..40 if index % 2 == 0 => 7200,
+                    0..40 => 96000,
+                    43 => 4801,
+                    45 => 20000,
+                    _ => note.src.len().0,
+                };
+                (note.src.start.0, len)
+            }),
+            expected
+        );
+    }
+
+    #[test]
+    fn p7_the_correction_state_of_any_note_does_not_change_the_targets() {
+        let (plain, expected) = song_using_every_rule();
+        let changes: [fn(&mut Note); 5] = [
+            |note| note.center.auto = Some(Cents(7055.0)),
+            |note| note.center.manual = Some(Cents(5055.0)),
+            |note| note.muted = true,
+            |note| note.confidence = 0.0,
+            add_curve,
+        ];
+        for (index, change) in changes.iter().enumerate() {
+            let mut notes = plain.clone();
+            notes.iter_mut().for_each(change);
+            assert_eq!(targets(&notes, c_major()), expected, "{index}");
         }
     }
 
@@ -666,7 +811,10 @@ mod tests {
     // P10
 
     fn arbitrary_key() -> impl Strategy<Value = Option<MusicalKey>> {
-        (0usize..25).prop_map(|index| MusicalKey::ALL.get(index).copied())
+        prop_oneof![
+            1 => Just(None),
+            3 => (0usize..24).prop_map(|index| Some(MusicalKey::ALL[index])),
+        ]
     }
 
     /// 任意の曲。 半分は中心音高が自由で、半分は全体が同じだけずれた曲 (ずれを使う経路に入る)。
@@ -697,13 +845,19 @@ mod tests {
 
         #[test]
         fn p10_matches_the_previous_rule_when_no_new_rule_applies(
-            specs in prop::collection::vec((-12000.0f64..=12000.0, 4801u64..7200, 0u64..5000), 0..60),
-            short_count in 0usize..40,
+            // 39 個以下なので、ずれは使われない。 すべて 100 ms 超で、隣には従わない。 150 ms 以上の音符は、
+            // 半音から 25 セントより離れた高さにして、キーにない音の規則に当たらないようにする
+            specs in prop::collection::vec(
+                prop_oneof![
+                    (-12000.0f64..=12000.0, 4801u64..7200, 0u64..5000),
+                    (-119i32..=119, 26.0f64..=74.0, 7200u64..20000, 0u64..5000)
+                        .prop_map(|(m, rest, len, gap)| (100.0 * f64::from(m) + rest, len, gap)),
+                ],
+                0..40,
+            ),
             scale_key in arbitrary_key(),
         ) {
-            // 39 個以下の 150 ms 以上の音符を足しても、ずれは使われない。 ここでは、すべて 100 ms 超 150 ms 未満
-            let specs = &specs[..specs.len().min(short_count)];
-            let mut notes = song(specs);
+            let mut notes = song(&specs);
             let previous: Vec<u64> = specs
                 .iter()
                 .map(|&(base, ..)| correction_target(Cents(base), scale_key).0.to_bits())
