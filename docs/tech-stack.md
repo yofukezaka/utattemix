@@ -28,9 +28,11 @@ Windows 10/11（x64）向けに、Rust と egui/eframe で作る。下表の採�
 | シリアライズ | serde + serde_json（編集データ）、独自の単純なバイナリ形式（解析結果のファイル） | 汎用バイナリ形式のクレートを使う場合は保守状況を確認する |
 | ハッシュ | blake3 | 音源の同一性確認、レンダリングキャッシュのキー |
 | エラー処理・ログ | thiserror、tracing、tracing-subscriber | |
+| eframe の保存の失敗のログ | log | eframe が `log` で知らせる、配置の記憶のファイルの失敗を受けて tracing に渡す (`log_bridge.rs`)。 [ADR 0057](adr/0057-log.md) |
+| ウィンドウとペインの配置の保存 | eframe の `persistence` feature | ファイルの読み書きと、ウィンドウの復元を任せる。 [ADR 0001](adr/0001-gui-eframe-egui.md) |
 | ファイル選択ダイアログ | rfd | 音声ファイル、プロジェクトの保存先、開くプロジェクトのフォルダを選ぶ、OS のネイティブのダイアログ |
-| Windows API の呼び出し | windows-sys | ローカル時刻の UTC からの時差の取得 |
-| 初回のウィンドウの位置と最大化 | egui-winit | 隠れているウィンドウを、画面に出さずに最大化する。 eframe がすでに使っている。 版は eframe とそろえる。 [ADR 0056](adr/0056-egui-winit.md) |
+| Windows API の呼び出し | windows-sys | ローカル時刻の UTC からの時差の取得、ウィンドウの最大化の状態の確認 (`IsZoomed`) |
+| ウィンドウの位置と最大化 | egui-winit | 初回に、隠れているウィンドウを画面に出さずに最大化する。 配置の記憶は、ウィンドウの位置・大きさ・最大化の型 (`WindowSettings`) を使う。 eframe がすでに使っている。 版は eframe とそろえる。 [ADR 0056](adr/0056-egui-winit.md) |
 | 実行ファイルへのアイコン・版の埋め込み | winresource | ビルド用の依存 (`build.rs`)。 アイコン、製品名、版、著作権を Windows の資源として実行ファイルに入れる。 [ADR 0053](adr/0053-winresource.md) |
 | テスト | cargo test、proptest、criterion、egui_kittest、assert_no_alloc | |
 | ライセンス検査 | cargo-deny | 依存ライブラリのライセンスを CI で検査する |

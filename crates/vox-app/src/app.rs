@@ -30,6 +30,7 @@ use crate::file_dialog::{FileDialog, RfdFileDialog};
 use crate::guide::{self, GuideStage};
 use crate::inspector::{self, InspectorState, SliderLayout};
 use crate::interaction::{DEFAULT_PANEL_WIDTH, MAX_PANEL_WIDTH, MIN_PANEL_WIDTH};
+use crate::layout_memory::{self, PaneSizes, WindowMemory};
 use crate::license_window::LicenseWindow;
 use crate::local_offset::{LocalOffset, SystemLocalOffset};
 use crate::lower_pane::{self, LowerBorderTool, LowerRects, LowerTab, UpperPaneHeight};
@@ -244,14 +245,48 @@ pub struct VoxApp {
     local_offset: Arc<dyn LocalOffset>,
     /// ダーク基調の配色を egui に設定したか。 最初の `logic_pass` で 1 回だけ設定する。
     theme_applied: bool,
+    /// ウィンドウの位置・大きさ・最大化の写し。 保存のときに、eframe が書いた値をこれで置き換える。
+    window_memory: WindowMemory,
 }
 
 impl VoxApp {
     /// `session` は、ウィンドウを出す前の起動処理 (設定の読み込みと出力のストリームを開く) を済ませたもの。
-    pub fn new(cc: &eframe::CreationContext<'_>, session: Session) -> Self {
+    /// `panes` は読んだペインの大きさ、`window_memory` はウィンドウの最初の写しを取ったもの (`layout_memory`)。
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        session: Session,
+        panes: PaneSizes,
+        window_memory: WindowMemory,
+    ) -> Self {
         // 起動直後の最初のフレームから、ダーク基調にする (`logic_pass` でも 1 回適用する)
         theme::apply(&cc.egui_ctx);
-        Self::with_parts(session, Box::new(RfdFileDialog))
+        let mut app = Self::with_parts(session, Box::new(RfdFileDialog));
+        app.restore_panes(panes);
+        app.window_memory = window_memory;
+        app
+    }
+
+    /// 覚えた値をペインに当てる。 ない値は、今のままにする。 範囲の外の値は、範囲の端に丸める
+    /// (上段の高さは、下限だけを丸め、大きすぎる値は表示のときに縮める)。 最初の描画の前に呼ぶ。
+    pub fn restore_panes(&mut self, panes: PaneSizes) {
+        if let Some(height) = panes.upper_height {
+            self.upper_height.set_preferred(height);
+        }
+        if let Some(width) = panes.track_list_width {
+            self.track_list_width.set_width(width);
+        }
+        if let Some(width) = panes.side_pane_width {
+            self.side_pane_width.set_width(width);
+        }
+    }
+
+    /// 今のペインの大きさ。 隠しているペインの幅も含む。 上段の高さは、画面で縮んでいるときも元の高さ。
+    fn pane_sizes(&self) -> PaneSizes {
+        PaneSizes {
+            upper_height: self.upper_height.preferred(),
+            track_list_width: Some(self.track_list_width.width()),
+            side_pane_width: Some(self.side_pane_width.width()),
+        }
     }
 
     pub fn with_parts(session: Session, dialog: Box<dyn FileDialog>) -> Self {
@@ -305,6 +340,7 @@ impl VoxApp {
             flow: Flow::default(),
             local_offset: Arc::new(SystemLocalOffset),
             theme_applied: false,
+            window_memory: WindowMemory::new(None),
         }
     }
 
@@ -1618,6 +1654,19 @@ impl VoxApp {
         }
     }
 
+    /// 2 つのペインの幅を与える (境界を操作できない、ダイアログの表示中の準備に使う)。
+    #[cfg(test)]
+    pub fn set_pane_widths(&mut self, track_list: f32, side_pane: f32) {
+        self.track_list_width.set_width(track_list);
+        self.side_pane_width.set_width(side_pane);
+    }
+
+    /// テストが、ウィンドウなしでウィンドウの写しを取る。
+    #[cfg(test)]
+    pub fn window_memory_mut(&mut self) -> &mut WindowMemory {
+        &mut self.window_memory
+    }
+
     /// 下段で選んでいるタブ。
     #[cfg(test)]
     pub fn lower_tab(&self) -> LowerTab {
@@ -1653,6 +1702,11 @@ impl eframe::App for VoxApp {
     /// 描画の前に、出来事の処理・自動保存の判定・終了の処理をする。 ウィンドウが最小化されて `ui` が呼ばれない間も、
     /// 次の描画の要求で呼ばれる。
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // 窓を動かしただけでは、描画が起きず、この `logic` も呼ばれない。 停止中も `IDLE_REPAINT_INTERVAL` (250 ms) ごとに
+        // 呼ばれるので、そのときに写しを取る
+        if let Some(window) = frame.winit_window() {
+            self.window_memory.observe_window(window);
+        }
         self.logic_pass(ctx, Some(frame));
     }
 
@@ -1664,6 +1718,22 @@ impl eframe::App for VoxApp {
     /// セッションのフォルダを片付ける (閉じる要求を経ていれば、済んでいる)。
     fn on_exit(&mut self) {
         self.finish_shutdown();
+    }
+
+    /// 配置の記憶を書く。 eframe が `window` を書いた後、ファイルへの書き込みの前に呼ばれる。 終了の途中は、値が
+    /// 前の保存と同じでも書く (アプリを 2 つ開いていたとき、後に終了した方の配置を残す)。
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        layout_memory::save(
+            storage,
+            self.window_memory.latest(),
+            self.pane_sizes(),
+            self.shutting_down(),
+        );
+    }
+
+    /// egui の状態 (浮いたウィンドウの位置、スクロールなど) は覚えない
+    fn persist_egui_memory(&self) -> bool {
+        false
     }
 }
 

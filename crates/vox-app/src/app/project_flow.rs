@@ -154,6 +154,7 @@ impl VoxApp {
     }
 
     /// `view` (範囲の端に収めた後) を、画面に反映する。 表示開始時刻には、プロジェクトの長さと表示幅による制限をかける。
+    /// 2 つのペインの幅は反映しない (幅はプロジェクトに書くが、開くときは画面の幅を保つ)。
     fn apply_view(&mut self, view: ViewSettings) {
         let view = view.clamped();
         self.timeline.viewport.pixels_per_second = view.pixels_per_second;
@@ -163,9 +164,6 @@ impl VoxApp {
         // ツールバー・トランスポート・ステータス表示の値は、どれも読まない (常に表示する)
         self.track_list_toggle.visible = view.panels.track_list;
         self.side_pane_toggle.visible = view.panels.inspector;
-        self.track_list_width
-            .set_width(view.track_list_width as f32);
-        self.side_pane_width.set_width(view.inspector_width as f32);
     }
 
     /// ドキュメントを差し替えたあとの UI 状態の初期化。 同じ `TrackId` が別のトラックを指しうるため、選択、範囲選択、
@@ -182,7 +180,7 @@ impl VoxApp {
         // 補正の結果の行は、差し替える前のドキュメントのもの。 強さと補正率は UI の設定として引き継ぐ
         self.correction_result = None;
         // 押している操作は、確定せずに終える (vox-core は差し替えでトランザクションを捨てている)。
-        // 境界の幅は、次の `apply_view` が表示設定の値にする
+        // パネルの境界のドラッグは、その時点の幅のまま終わる
         self.cancel_tools(CancelKind::Discard);
         self.timeline.lane_axis.vertical_scroll = 0.0;
         // 同じ TrackId が別のトラックを指しうるため、ボーカル編集の縦の表示位置を置き直す (拡大率とカーブの表示は変えない)

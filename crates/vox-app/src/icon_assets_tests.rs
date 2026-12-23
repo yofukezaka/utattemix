@@ -277,7 +277,7 @@ fn the_regeneration_document_has_no_local_paths() {
 
 #[test]
 fn the_window_icon_is_icon_png() {
-    let options = crate::native_options();
+    let options = crate::native_options(std::path::PathBuf::from("window_layout.ron"));
     assert!(
         options.viewport.icon.is_some(),
         "the viewport has no window icon"
@@ -291,7 +291,7 @@ fn the_window_icon_is_icon_png() {
 
 #[test]
 fn the_window_has_the_title_and_the_initial_size() {
-    let options = crate::native_options();
+    let options = crate::native_options(std::path::PathBuf::from("window_layout.ron"));
     // 描画の方式は、アイコンの追加で変えない
     assert_eq!(options.renderer, eframe::Renderer::Wgpu);
     let viewport = options.viewport;
