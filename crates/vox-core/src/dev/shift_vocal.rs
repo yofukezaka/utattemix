@@ -17,8 +17,7 @@ use vox_analysis::{
 };
 use vox_io::{AudioFormat, DecodeError, DecodeSink, Decoder, DefaultDecoder, SinkError};
 use vox_model::{
-    AnalysisFrames, AnalysisHash, Cents, FrameCount, FrameOffset, Phrase, PitchMarks, SourceHash,
-    SourceRange, TrackTimebase,
+    AnalysisFrames, AnalysisHash, Cents, FrameCount, Phrase, PitchMarks, SourceHash, SourceRange,
 };
 use vox_render::{
     PhraseRenderInput, PlannedSegment, PsolaRenderer, SourceSamples, VoiceRenderer, plan_segments,
@@ -103,13 +102,7 @@ pub fn prepare(
         marks,
     )
     .ok_or_else(|| "ピッチマークが狭義に増えていません".to_string())?;
-    let analysis = merge_analysis(
-        None,
-        &output.notes,
-        AnalysisHash([0; 32]),
-        TrackTimebase::new(sample_rate, FrameOffset(0)),
-    )
-    .analysis;
+    let analysis = merge_analysis(None, &output.notes, AnalysisHash([0; 32]), sample_rate).analysis;
     let shift = f64::from(shift_cents);
     let phrases = analysis
         .phrases

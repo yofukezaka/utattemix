@@ -5,17 +5,17 @@ use std::sync::Arc;
 use vox_analysis::AnalyzedNote;
 use vox_model::{
     AnalysisHash, FrameCount, Layered, Note, NoteId, OutputSpan, Phrase, SourceRange, TimingLayers,
-    TrackFrame, TrackTimebase, VocalAnalysis, group_phrases,
+    TrackFrame, VocalAnalysis, group_phrases,
 };
 
-/// 元音源上の範囲 `src` を `timebase` で出力時刻にした、タイミングの `base` (開始位置と長さ)。
-/// 音符の時刻は開始位置補正を足す前の時刻なので、`timebase` の開始位置補正は 0 を渡す。
-pub(crate) fn base_timing(src: SourceRange, timebase: TrackTimebase) -> OutputSpan {
+/// 元音源上の範囲 `src` から求めた、タイミングの `base`。 開始位置は `src` の始まり、長さは `src` の長さ。
+///
+/// 時刻の変換は `TrackTimebase` に集める (ADR 0017) が、ここでは使わない。 音符の時刻は開始位置補正を含まず
+/// (ADR 0040)、元音源の位置と同じ値になるため。
+pub(crate) fn base_timing(src: SourceRange) -> OutputSpan {
     // `i64` に収まらない開始位置は起きない範囲だが、`expect` ではなく端に飽和させる
     OutputSpan {
-        start: timebase
-            .track_frame(src.start)
-            .unwrap_or(TrackFrame(i64::MAX)),
+        start: TrackFrame(i64::try_from(src.start.0).unwrap_or(i64::MAX)),
         len: FrameCount(src.end.0.saturating_sub(src.start.0)),
     }
 }
@@ -23,12 +23,8 @@ pub(crate) fn base_timing(src: SourceRange, timebase: TrackTimebase) -> OutputSp
 /// 解析した音符を、手で直した値のない `Note` に変える。 識別子は `first_id` から 1 ずつ振る。
 ///
 /// 揺れの倍率とドリフトの倍率の `base` は 1.0、音量の `base` は 0.0。 タイミングの `base` は、
-/// 元音源上の範囲の始まりを `timebase` で出力時刻にした開始位置と、範囲の長さ。
-pub(crate) fn notes_from_output(
-    notes: &[AnalyzedNote],
-    first_id: NoteId,
-    timebase: TrackTimebase,
-) -> Vec<Note> {
+/// 元音源上の範囲の始まりを開始位置にして、長さを範囲の長さにする (`base_timing`)。
+pub(crate) fn notes_from_output(notes: &[AnalyzedNote], first_id: NoteId) -> Vec<Note> {
     notes
         .iter()
         .zip(first_id.0..)
@@ -58,7 +54,7 @@ pub(crate) fn notes_from_output(
             confidence: note.confidence,
             tags: note.tags.clone(),
             timing: TimingLayers {
-                base: base_timing(note.src, timebase),
+                base: base_timing(note.src),
                 manual: None,
             },
             muted: false,
@@ -84,11 +80,12 @@ pub(crate) struct MergedAnalysis {
 /// 残すフレーズの元音源上の範囲 (最初の音符の始まりから最後の音符の終わりまで) と重なる新しい音符は捨てる。
 /// 残りの新しい音符は、今の解析結果の次の識別子から時刻順に番号を振り、残すフレーズの境界で区切った
 /// 区間ごとにフレーズへ分ける。 残すフレーズと新しいフレーズは、元音源時刻の順に並べる。
+/// `sample_rate` は音源のサンプルレート (Hz) で、新しいフレーズの区切りに使う。
 pub(crate) fn merge_analysis(
     current: Option<&VocalAnalysis>,
     new_notes: &[AnalyzedNote],
     frames: AnalysisHash,
-    timebase: TrackTimebase,
+    sample_rate: u32,
 ) -> MergedAnalysis {
     // 残すフレーズでは描いたカーブを持たない音符の補正の値を消し、捨てるフレーズでは補正の値の数を数える
     let mut cleared_auto = 0;
@@ -124,7 +121,7 @@ pub(crate) fn merge_analysis(
         .collect();
     // 識別子は元音源時刻の順に振る
     surviving.sort_by_key(|note| note.src.start);
-    let numbered = notes_from_output(&surviving, first_id, timebase);
+    let numbered = notes_from_output(&surviving, first_id);
     // `first_id` は今の解析結果の次の識別子 (なければ 1) なので、これより小さくならない
     let next_note_id = NoteId(first_id.0.saturating_add(numbered.len() as u64));
 
@@ -143,7 +140,7 @@ pub(crate) fn merge_analysis(
         .filter_map(|phrase| source_span(phrase).map(|(start, _)| (start, Arc::clone(phrase))))
         .collect();
     for notes in intervals {
-        for phrase in group_phrases(notes, timebase.sample_rate()) {
+        for phrase in group_phrases(notes, sample_rate) {
             let start = phrase.notes()[0].src.start.0;
             phrases.push((start, phrase));
         }
@@ -202,17 +199,13 @@ mod tests {
     use std::sync::Arc;
 
     use vox_model::{
-        Cents, CurveOverride, CurveSpan, ExpressionTag, FrameCount, FrameOffset, Layered,
-        OutputSpan, Phrase, SourceFrame, SourceRange, TimingLayers, TrackFrame,
+        Cents, CurveOverride, CurveSpan, ExpressionTag, FrameCount, Layered, OutputSpan, Phrase,
+        SourceFrame, SourceRange, TimingLayers, TrackFrame,
     };
 
     use super::*;
 
     const RATE: u32 = 48000;
-
-    fn timebase() -> TrackTimebase {
-        TrackTimebase::new(RATE, FrameOffset(0))
-    }
 
     fn hash(byte: u8) -> AnalysisHash {
         AnalysisHash([byte; 32])
@@ -313,11 +306,7 @@ mod tests {
 
     #[test]
     fn j14_notes_take_base_values_from_the_output_with_offset_zero() {
-        let notes = notes_from_output(
-            &[analyzed(48000, 96000, 6000.0)],
-            NoteId(1),
-            TrackTimebase::new(48000, FrameOffset(0)),
-        );
+        let notes = notes_from_output(&[analyzed(48000, 96000, 6000.0)], NoteId(1));
         assert_eq!(notes.len(), 1);
         let note = &notes[0];
         assert_eq!(note.id, NoteId(1));
@@ -378,7 +367,6 @@ mod tests {
         let notes = notes_from_output(
             &[analyzed(0, 4800, 6000.0), analyzed(9600, 14400, 6200.0)],
             NoteId(1),
-            timebase(),
         );
         assert_eq!(notes.len(), 2);
         for note in &notes {
@@ -389,51 +377,28 @@ mod tests {
     }
 
     #[test]
-    fn j14_notes_shift_by_a_nonzero_offset() {
-        let input = [analyzed(48000, 96000, 6000.0)];
-        let later = notes_from_output(
-            &input,
-            NoteId(1),
-            TrackTimebase::new(48000, FrameOffset(4800)),
-        );
-        assert_eq!(later[0].timing.base.start, TrackFrame(52800));
-        assert_eq!(later[0].timing.base.len, FrameCount(48000));
-        assert_eq!(later[0].src.start, SourceFrame(48000));
-        let earlier = notes_from_output(
-            &input,
-            NoteId(1),
-            TrackTimebase::new(48000, FrameOffset(-4800)),
-        );
-        assert_eq!(earlier[0].timing.base.start, TrackFrame(43200));
-        assert_eq!(earlier[0].timing.base.len, FrameCount(48000));
-    }
-
-    #[test]
     fn j14_a_start_that_does_not_fit_in_i64_saturates_to_the_largest_track_frame() {
-        let notes = notes_from_output(
-            &[analyzed(u64::MAX - 1, u64::MAX, 6000.0)],
-            NoteId(1),
-            timebase(),
-        );
+        let notes = notes_from_output(&[analyzed(u64::MAX - 1, u64::MAX, 6000.0)], NoteId(1));
         assert_eq!(notes[0].timing.base.start, TrackFrame(i64::MAX));
         assert_eq!(notes[0].timing.base.len, FrameCount(1));
         // 収まる範囲の端 (i64::MAX - 1) は、そのまま出力時刻になる
         let fits = notes_from_output(
             &[analyzed(9_223_372_036_854_775_806, u64::MAX, 6000.0)],
             NoteId(1),
-            timebase(),
         );
         assert_eq!(
             fits[0].timing.base.start,
             TrackFrame(9_223_372_036_854_775_806)
         );
-        // 開始位置補正を加えると i64 を超える場合も飽和する
-        let overflow = notes_from_output(
-            &[analyzed(11, 20, 6000.0)],
-            NoteId(1),
-            TrackTimebase::new(48000, FrameOffset(i64::MAX - 10)),
-        );
-        assert_eq!(overflow[0].timing.base.start, TrackFrame(i64::MAX));
+        // i64::MAX ちょうどはそのまま、その 1 つ先は i64::MAX に飽和する
+        for start in [i64::MAX as u64, i64::MAX as u64 + 1] {
+            let edge = notes_from_output(&[analyzed(start, u64::MAX, 6000.0)], NoteId(1));
+            assert_eq!(
+                edge[0].timing.base.start,
+                TrackFrame(i64::MAX),
+                "src.start {start}"
+            );
+        }
     }
 
     #[test]
@@ -443,7 +408,7 @@ mod tests {
             analyzed(200, 300, 6100.0),
             analyzed(400, 500, 6200.0),
         ];
-        let notes = notes_from_output(&input, NoteId(7), timebase());
+        let notes = notes_from_output(&input, NoteId(7));
         let got: Vec<u64> = notes.iter().map(|note| note.id.0).collect();
         assert_eq!(got, [7, 8, 9]);
         assert_eq!(notes[2].center.base, Cents(6200.0));
@@ -457,7 +422,7 @@ mod tests {
             None,
             &[analyzed(0, 4800, 6000.0), analyzed(9600, 14400, 6200.0)],
             hash(0x22),
-            timebase(),
+            RATE,
         )
         .analysis;
         assert_eq!(merged.next_note_id, NoteId(3));
@@ -473,7 +438,7 @@ mod tests {
             None,
             &[analyzed(0, 4800, 6000.0), analyzed(9599, 14400, 6200.0)],
             hash(0x22),
-            timebase(),
+            RATE,
         )
         .analysis;
         assert_eq!(phrase_starts(&merged), [vec![0, 9599]]);
@@ -481,7 +446,7 @@ mod tests {
 
     #[test]
     fn merge_with_zero_new_notes_is_an_empty_analysis() {
-        let merged = merge_analysis(None, &[], hash(0x33), timebase()).analysis;
+        let merged = merge_analysis(None, &[], hash(0x33), RATE).analysis;
         assert!(merged.phrases.is_empty());
         assert_eq!(merged.next_note_id, NoteId(1));
         assert_eq!(merged.frames, hash(0x33));
@@ -502,7 +467,7 @@ mod tests {
             Some(&current),
             &[analyzed(0, 4800, 6000.0), analyzed(9600, 14400, 6200.0)],
             hash(0x44),
-            timebase(),
+            RATE,
         )
         .analysis;
         assert_eq!(ids(&merged), [4, 5]);
@@ -527,7 +492,7 @@ mod tests {
                 analyzed(10000, 20000, 6000.0),
             ],
             hash(0x55),
-            timebase(),
+            RATE,
         )
         .analysis;
         assert_eq!(merged.phrases.len(), 4);
@@ -566,7 +531,7 @@ mod tests {
             Some(&current),
             &[analyzed(10000, 15000, 6000.0)],
             hash(0x55),
-            timebase(),
+            RATE,
         );
         assert_eq!(merged.cleared_auto, 2);
         assert_eq!(merged.analysis.phrases.len(), 2);
@@ -625,7 +590,7 @@ mod tests {
                 analyzed(70000, 71000, 6000.0),
             ],
             hash(0x99),
-            timebase(),
+            RATE,
         )
         .analysis;
         // 2 つのフレーズは同じ `Arc`・識別子・値で残る
@@ -658,7 +623,7 @@ mod tests {
         // 描いたカーブを持つ音符の補正の値だけなら、消す数は 0 で、`Arc` を共有したままになる
         let curved = phrase(vec![with_auto(curved_note(1, 10000, 15000))]);
         let only_curved = analysis(vec![Arc::clone(&curved)], 2);
-        let merged = merge_analysis(Some(&only_curved), &[], hash(0x99), timebase());
+        let merged = merge_analysis(Some(&only_curved), &[], hash(0x99), RATE);
         assert_eq!(merged.cleared_auto, 0);
         assert!(Arc::ptr_eq(&merged.analysis.phrases[0], &curved));
 
@@ -673,7 +638,7 @@ mod tests {
             ],
             4,
         );
-        let merged = merge_analysis(Some(&current), &[], hash(0x99), timebase());
+        let merged = merge_analysis(Some(&current), &[], hash(0x99), RATE);
         assert_eq!(merged.cleared_auto, 2);
         assert_eq!(merged.analysis.phrases.len(), 2);
         assert!(Arc::ptr_eq(&merged.analysis.phrases[0], &curved));
@@ -702,13 +667,12 @@ mod tests {
         for phrase in &before.phrases {
             assert!(phrase.notes().iter().all(|note| !note.has_manual_edit()));
         }
-        let split = split_note(&before, NoteId(1), SourceFrame(15000), timebase());
+        let split = split_note(&before, NoteId(1), SourceFrame(15000));
         assert!(split.is_some());
         let split = split.unwrap();
         let current = merge_notes(
             &split,
             &std::collections::HashSet::from([NoteId(2), NoteId(3)]),
-            timebase(),
         );
         assert!(current.is_some());
         let current = current.unwrap();
@@ -736,7 +700,7 @@ mod tests {
                 analyzed(50000, 51000, 6000.0), // 編集していないフレーズと同じ範囲: 新しい音符が残る
             ],
             hash(0x12),
-            timebase(),
+            RATE,
         )
         .analysis;
 
@@ -765,7 +729,7 @@ mod tests {
             Some(&current),
             &[analyzed(94000, 96000, 6000.0)],
             hash(0x55),
-            timebase(),
+            RATE,
         )
         .analysis;
         assert_eq!(phrase_starts(&touching), [vec![94000], vec![96000]]);
@@ -775,7 +739,7 @@ mod tests {
             Some(&current),
             &[analyzed(94000, 96001, 6000.0)],
             hash(0x55),
-            timebase(),
+            RATE,
         )
         .analysis;
         assert_eq!(phrase_starts(&overlapping), [vec![96000]]);
@@ -794,7 +758,7 @@ mod tests {
                 analyzed(97500, 100000, 6000.0),
             ],
             hash(0x66),
-            timebase(),
+            RATE,
         )
         .analysis;
         // m1 と m2 は 2000 フレームしか離れていない (残すフレーズがなければ同じフレーズ) が、別のフレーズ
@@ -819,7 +783,7 @@ mod tests {
                 analyzed(40000, 41000, 6000.0),
             ],
             hash(0x77),
-            timebase(),
+            RATE,
         )
         .analysis;
         assert_eq!(
@@ -840,13 +804,7 @@ mod tests {
     fn j11_next_note_id_keeps_the_current_value_when_there_are_no_new_notes() {
         let kept = phrase(vec![edited_note(9, 96000, 97000)]);
         let current = analysis(vec![Arc::clone(&kept)], 10);
-        let merged = merge_analysis(
-            Some(&current),
-            &[],
-            hash(0x88),
-            TrackTimebase::new(48000, FrameOffset(100)),
-        )
-        .analysis;
+        let merged = merge_analysis(Some(&current), &[], hash(0x88), 48000).analysis;
         assert_eq!(ids(&merged), [9]);
         assert_eq!(merged.next_note_id, NoteId(10));
     }
@@ -856,7 +814,6 @@ mod tests {
         let notes = notes_from_output(
             &[analyzed(0, 4800, 6000.0), analyzed(9600, 14400, 6200.0)],
             NoteId(1),
-            timebase(),
         );
         assert_eq!(notes.len(), 2);
         for note in &notes {

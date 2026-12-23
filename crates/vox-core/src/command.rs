@@ -7,7 +7,7 @@ use vox_analysis::AnalyzedNote;
 use vox_model::{
     AnalysisHash, Cents, Document, FrameCount, FrameOffset, MusicalKey, Note, NoteId, PAN_MAX,
     PAN_MIN, Phrase, Seconds, SourceFrame, SourceHash, TempoSections, TimeSignature, Track,
-    TrackId, TrackKey, TrackRole, TrackTimebase, VOLUME_DB_MAX, VOLUME_DB_MIN, VocalAnalysis,
+    TrackId, TrackKey, TrackRole, VOLUME_DB_MAX, VOLUME_DB_MIN, VocalAnalysis,
 };
 
 use crate::analysis_result::merge_analysis;
@@ -336,9 +336,7 @@ impl Command {
                     return None;
                 }
                 let sample_rate = registry.get(source)?.sample_rate;
-                // 音符の時刻は開始位置補正を足す前の時刻なので、補正 0 の時間の基準で作る
-                let timebase = TrackTimebase::new(sample_rate, FrameOffset(0));
-                let merged = merge_analysis(target.analysis.as_ref(), notes, *frames, timebase);
+                let merged = merge_analysis(target.analysis.as_ref(), notes, *frames, sample_rate);
                 let replaced = doc.with_track_analysis(*track, Some(merged.analysis))?;
                 if merged.cleared_auto == 0 {
                     return Some(replaced);
@@ -363,15 +361,17 @@ impl Command {
             }
             Command::SplitNote { track, note, at } => {
                 let analysis = cover_vocal_analysis(doc, *track)?;
-                let timebase = track_timebase(doc, registry, *track)?;
-                let edited = note_edit::split_note(analysis, *note, *at, timebase)?;
+                // 値は使わない。 トラックの音源が登録簿になければ、何もしない
+                track_sample_rate(doc, registry, *track)?;
+                let edited = note_edit::split_note(analysis, *note, *at)?;
                 doc.with_track_analysis(*track, Some(edited))
             }
             Command::MergeNotes { track, notes } => {
                 let analysis = cover_vocal_analysis(doc, *track)?;
                 let notes = selected_note_set(analysis, notes)?;
-                let timebase = track_timebase(doc, registry, *track)?;
-                let edited = note_edit::merge_notes(analysis, &notes, timebase)?;
+                // 値は使わない。 トラックの音源が登録簿になければ、何もしない
+                track_sample_rate(doc, registry, *track)?;
+                let edited = note_edit::merge_notes(analysis, &notes)?;
                 doc.with_track_analysis(*track, Some(edited))
             }
             Command::SetNotesMuted {
@@ -399,8 +399,8 @@ impl Command {
                 if !has_note(analysis, *note) {
                     return None;
                 }
-                let timebase = track_timebase(doc, registry, *track)?;
-                let edited = note_edit::draw_note_curve(analysis, *note, points, timebase)?;
+                let sample_rate = track_sample_rate(doc, registry, *track)?;
+                let edited = note_edit::draw_note_curve(analysis, *note, points, sample_rate)?;
                 doc.with_track_analysis(*track, Some(edited))
             }
             Command::ClearNoteCurves { track, notes } => {
@@ -463,13 +463,10 @@ impl Command {
     }
 }
 
-/// 識別子 `id` のトラックの、音符を作るための時間の基準 (ソースのサンプルレートと、補正 0 の開始位置補正)。
-/// 音符の時刻は開始位置補正を足す前の時刻だから、トラックの `offset` は入れない。
-/// トラックがない、またはソースが登録簿になければ `None`。
-fn track_timebase(doc: &Document, registry: &SourceRegistry, id: TrackId) -> Option<TrackTimebase> {
+/// 識別子 `id` のトラックの音源のサンプルレート。 トラックがない、またはソースが登録簿になければ `None`。
+fn track_sample_rate(doc: &Document, registry: &SourceRegistry, id: TrackId) -> Option<u32> {
     let track = doc.tracks().iter().find(|track| track.id == id)?;
-    let sample_rate = registry.get(&track.source)?.sample_rate;
-    Some(TrackTimebase::new(sample_rate, FrameOffset(0)))
+    Some(registry.get(&track.source)?.sample_rate)
 }
 
 /// 音符の中心音高の手動値は、音符の解析値から上下にこの幅 (セント) の範囲に収める。
@@ -1691,6 +1688,36 @@ mod tests {
     }
 
     #[test]
+    fn apply_analysis_takes_the_note_timing_from_the_source_range_whatever_the_offset() {
+        let (reg, doc) = setup("applysrctiming", 48000, 48000);
+        let command = apply_analysis(
+            T1,
+            hash(1),
+            vec![analyzed(5000, 9000), analyzed(15000, 16000)],
+        );
+        for samples in [0, 1000, -500] {
+            // 同じ値の設定は版を作らないので、0 はそのままのドキュメントを使う
+            let shifted = if samples == 0 {
+                doc.clone()
+            } else {
+                applied(&set_offset(samples), &doc, &reg)
+            };
+            assert_eq!(only_track(&shifted).offset, FrameOffset(samples));
+            let new = applied(&command, &shifted, &reg);
+            let timings: Vec<(i64, u64)> = track_phrases(&new)
+                .iter()
+                .flat_map(|phrase| phrase.notes().to_vec())
+                .map(|note| (note.timing.base.start.0, note.timing.base.len.0))
+                .collect();
+            assert_eq!(
+                timings,
+                [(5000, 4000), (15000, 1000)],
+                "開始位置補正 {samples}"
+            );
+        }
+    }
+
+    #[test]
     fn apply_analysis_keeps_the_kept_phrase_and_adds_the_new_notes_without_the_offset() {
         let (reg, doc) = vocal_setup("applykept");
         let doc = applied(&set_offset(1000), &doc, &reg);
@@ -2701,7 +2728,7 @@ mod tests {
     }
 
     #[test]
-    fn sm1_split_and_merge_make_the_timing_with_the_offset_zero_timebase() {
+    fn sm1_split_and_merge_timing_ignores_the_track_offset() {
         let (reg, doc) = sm_setup("sm1offset", sm_standard());
         // 補正 0 のときの結果
         let split_at_zero = applied(&split(2400), &doc, &reg);
@@ -2726,6 +2753,29 @@ mod tests {
         assert_eq!(sm_note_of(&split_doc, 4).timing.base, span_of(2400, 2400));
         let merged = applied(&merge(&[1, 2]), &doc, &reg);
         assert_eq!(sm_note_of(&merged, 1).timing.base, span_of(0, 9600));
+    }
+
+    #[test]
+    fn sm_split_merge_and_draw_curve_of_a_source_missing_from_the_registry_are_none() {
+        let (reg, doc) = sm_setup("smnoreg", sm_standard());
+        // トラックのソース (ハッシュ 1) が登録簿にない
+        let without_source = registry_with("smnoregempty", &[(2, 48000, 48000)]);
+        for command in [
+            split(2400),
+            merge(&[1, 2]),
+            draw(1, &[(1000, 6050.0), (2000, 6100.0)]),
+        ] {
+            assert_eq!(
+                command.apply_to(&doc, &without_source.registry),
+                None,
+                "{command:?}"
+            );
+            // 音源が登録簿にあれば、同じドキュメントで同じ操作が効く
+            assert!(
+                command.apply_to(&doc, &reg.registry).is_some(),
+                "{command:?}"
+            );
+        }
     }
 
     #[test]
