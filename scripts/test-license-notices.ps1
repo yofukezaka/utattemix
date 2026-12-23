@@ -82,9 +82,10 @@ function Add-Crate($Fixture, [string]$Name, [string]$Version, [string]$License, 
     $Fixture.Packages.Add([ordered]@{ name = $Name; version = $Version; license = $License; directory = $directory })
 }
 
-# licenses/ に置くクレートの文
-function Add-LicenseText($Fixture, [string]$FileName, [string]$Targets, [string]$License, [string]$Body) {
-    Set-TextFile (Join-Path $Fixture.Root "licenses/$FileName") "対象: $Targets`nライセンス: $License`n確かめた場所: https://example.invalid/$FileName`n---`n$Body`n"
+# licenses/ に置くクレートの文。 $Extra は、見出しに足す行
+function Add-LicenseText($Fixture, [string]$FileName, [string]$Targets, [string]$License, [string]$Body, [string]$Extra = '') {
+    $line = if ($Extra) { "$Extra`n" } else { '' }
+    Set-TextFile (Join-Path $Fixture.Root "licenses/$FileName") "対象: $Targets`nライセンス: $License`n$($line)確かめた場所: https://example.invalid/$FileName`n---`n$Body`n"
 }
 
 # 対象のスクリプトを子のプロセスで流す。 子の標準出力はコンソールの文字コードで読み書きされ、
@@ -811,6 +812,86 @@ try {
         Add-Crate $f 'two' '1.0.0' 'BSD-2-Clause' @{ 'LICENSE' = (Get-Bsd3 'text-bsd3') }
         Add-Crate $f 'three' '1.0.0' 'BSD-3-Clause' @{ 'LICENSE' = $bsd2 }
         Assert-Failure $f @('two 1.0.0: 式「BSD-2-Clause」を満たす許諾文がない', 'three 1.0.0: 式「BSD-3-Clause」を満たす許諾文がない')
+    }
+    # 種類: 追加の表示の文は、ソースの文に加えて載せる
+    Invoke-Case 'S39' {
+        $f = New-Fixture 's39'
+        Add-Crate $f 'alpha' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = (Get-Mit 'text-source') }
+        Add-LicenseText $f 'alpha-part-MIT.txt' 'alpha 1.0.0' 'MIT' (Get-Mit 'text-part-mit') '種類: 追加の表示'
+        # 式にないライセンスの文も載せる
+        Add-LicenseText $f 'alpha-part-BSD-3-Clause.txt' 'alpha 1.0.0' 'BSD-3-Clause' (Get-Bsd3 'text-part-bsd') '種類: 追加の表示'
+        $doc = Get-Notices $f
+        Assert-Contains $doc "対象: alpha 1.0.0`n`ntext-source" 'ソースの文がない'
+        Assert-Contains $doc "対象: alpha 1.0.0`n`ntext-part-mit" 'MIT の追加の表示がない'
+        Assert-Contains $doc "対象: alpha 1.0.0`n`ntext-part-bsd" 'BSD の追加の表示がない'
+
+        # ソースの文の代わりに置いた文と、並べて置ける
+        $f = New-Fixture 's39b'
+        Add-Crate $f 'bare' '1.0.0' 'MIT'
+        Add-LicenseText $f 'bare-MIT.txt' 'bare 1.0.0' 'MIT' (Get-Mit 'text-substitute')
+        Add-LicenseText $f 'bare-part-BSD-3-Clause.txt' 'bare 1.0.0' 'BSD-3-Clause' (Get-Bsd3 'text-part') '種類: 追加の表示'
+        $doc = Get-Notices $f
+        Assert-Contains $doc 'text-substitute' '代わりに置いた文がない'
+        Assert-Contains $doc 'text-part' '追加の表示がない'
+    }
+
+    # 追加の表示の文は、式を満たす文の代わりにしない
+    Invoke-Case 'S40' {
+        $f = New-Fixture 's40'
+        Add-Crate $f 'bare' '1.0.0' 'MIT'
+        Add-LicenseText $f 'bare-part-MIT.txt' 'bare 1.0.0' 'MIT' (Get-Mit 'text-part') '種類: 追加の表示'
+        Assert-Failure $f @('bare 1.0.0: 式「MIT」を満たす許諾文がない')
+    }
+
+    # 追加の表示の文も、対象のクレートと版は確かめる
+    Invoke-Case 'S41' {
+        $f = New-Fixture 's41a'
+        Add-Crate $f 'alpha' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = (Get-Mit 'text-mit') }
+        Add-LicenseText $f 'ghost-part-MIT.txt' 'ghost 1.0.0' 'MIT' (Get-Mit 'text-part') '種類: 追加の表示'
+        Assert-Failure $f @('ghost-part-MIT.txt', 'ghost 1.0.0 は一覧にないので')
+
+        $f = New-Fixture 's41b'
+        Add-Crate $f 'alpha' '1.0.1' 'MIT' @{ 'LICENSE-MIT' = (Get-Mit 'text-mit') }
+        Add-LicenseText $f 'alpha-part-MIT.txt' 'alpha 1.0.0' 'MIT' (Get-Mit 'text-part') '種類: 追加の表示'
+        Assert-Failure $f @('alpha-part-MIT.txt', 'alpha の対象の版は 1.0.0', '使っている版は 1.0.1')
+    }
+
+    # 追加の表示の文も、見出しのライセンスと中身を照合する。 知らない種類は失敗させる
+    Invoke-Case 'S42' {
+        $f = New-Fixture 's42a'
+        Add-Crate $f 'alpha' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = (Get-Mit 'text-mit') }
+        Add-LicenseText $f 'alpha-part-MIT.txt' 'alpha 1.0.0' 'MIT' (Get-Bsd3 'text-part') '種類: 追加の表示'
+        Assert-Failure $f @('alpha-part-MIT.txt', 'MIT の許諾文でない')
+
+        $f = New-Fixture 's42b'
+        Add-Crate $f 'bare' '1.0.0' 'MIT'
+        Add-LicenseText $f 'bare-MIT.txt' 'bare 1.0.0' 'MIT' (Get-Mit 'text-typo') '種類: 追加表示'
+        Assert-Failure $f @('bare-MIT.txt', '知らない種類', '追加表示')
+
+        $f = New-Fixture 's42c'
+        Add-Crate $f 'bare' '1.0.0' 'MIT'
+        Add-LicenseText $f 'bare-MIT.txt' 'bare 1.0.0' 'MIT' (Get-Mit 'text-empty') '種類:'
+        Assert-Failure $f @('bare-MIT.txt', '知らない種類')
+    }
+
+    # 中身で見分ける W3C と SunPro
+    Invoke-Case 'S43' {
+        $w3c = "text-w3c`nBy obtaining and/or copying this work, you (the licensee) agree.`nPermission to copy, modify, and distribute this work, with or without`nmodification, for any purpose and without fee or royalty is hereby granted."
+        $sun = "text-sun`nPermission to use, copy, modify, and distribute this`nsoftware is freely granted, provided that this notice`nis preserved."
+
+        $f = New-Fixture 's43a'
+        Add-Crate $f 'alpha' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = (Get-Mit 'text-mit') }
+        Add-LicenseText $f 'alpha-W3C-20150513.txt' 'alpha 1.0.0' 'W3C-20150513' $w3c '種類: 追加の表示'
+        Add-LicenseText $f 'alpha-SunPro.txt' 'alpha 1.0.0' 'SunPro' $sun '種類: 追加の表示'
+        $doc = Get-Notices $f
+        Assert-Contains $doc 'text-w3c' 'W3C の文がない'
+        Assert-Contains $doc 'text-sun' 'SunPro の文がない'
+
+        $f = New-Fixture 's43b'
+        Add-Crate $f 'alpha' '1.0.0' 'MIT' @{ 'LICENSE-MIT' = (Get-Mit 'text-mit') }
+        Add-LicenseText $f 'alpha-W3C-20150513.txt' 'alpha 1.0.0' 'W3C-20150513' $sun '種類: 追加の表示'
+        Add-LicenseText $f 'alpha-SunPro.txt' 'alpha 1.0.0' 'SunPro' $w3c '種類: 追加の表示'
+        Assert-Failure $f @('W3C-20150513 の許諾文でない', 'SunPro の許諾文でない')
     }
 } finally {
     if (Test-Path -LiteralPath $workDirectory) {

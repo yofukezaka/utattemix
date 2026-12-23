@@ -51,12 +51,42 @@
 - 許諾文の選び方と失敗の条件は、feature doc の `## 実装範囲` による。 迷った扱いは [判断の記録](../thoughts/2026-12-23-license-notices-selection-edge-cases.md) にある
 - ソースに許諾文がないクレートの文は、`licenses/<対象>-<ライセンス>.txt` に置く。 見出し (`対象:`、`ライセンス:`、`確かめた場所:`)、`---` の行、文の順に書く。 文は上流のリポジトリの、コミットで固定した場所のものをそのまま使う
 - `licenses/` の対象の版が使っている版と違うと失敗する。 依存の版を上げたときに、その版の上流の文を人が確かめるためである
+- ソースのファイルの中に書かれた別の許諾文は、見出しに `種類: 追加の表示` を足して `licenses/` に置く。 印のある文は、ソースに文のあるクレートでも「使われない文」にせず、ソースの文に加えて載せる。 式を満たす文の代わりにはしない。 対象のクレートと版、見出しのライセンスと中身の照合は、ほかの文と同じく確かめる。 知らない `種類:` の値は失敗させる
 
 ### CI の検査
 
 - `.github/workflows/ci.yml` の `cargo deny check licenses` の後に、`pwsh scripts/update-license-notices.ps1 -Check` を流す。 作り直した結果と置いてある文書が違えば失敗する。 改行の種類の違いは無視する
 - CI は `docs/**` と `**/*.md` だけの変更では動かないので、一覧も `licenses/` の文も、`docs/` の外の `.md` でないファイルにする
 - `LICENSE.md` だけを変えたときは CI が動かないので、同じ変更で一覧を作り直す
+
+### ソースのファイルの中の許諾文
+
+2026-12-23 に、一覧の 170 個のクレートの、Windows 向けにコンパイルされるソースを調べた。 `cargo build -p vox-app` の後に rustc が書く `.d` から集めた 3063 本と、blake3 のアセンブリを、許諾の文の書き出し (`Permission is hereby granted`、`Redistribution and use in source and binary forms`、`This software is provided 'as-is'`、`Permission to use, copy, modify` など) と、著作権や由来を示す語 (`Copyright`、`©`、`derived from`、`ported from` など) で検索した。
+
+載せる基準:
+
+- ソースに許諾の条件の文が書かれていて、その文が一覧に出ていないものは載せる。 著作権者の名前がほかの文 (musl の要約など) に出ていても、条件の文が出ていなければ載せる。 `moxcms`、`pxfm`、`assert_no_alloc` のソースの文は、それぞれの `LICENSE` のファイルの文が一覧にあるので足さない
+- 著作権の 1 行や由来の記述だけで、許諾の条件の文がないものは載せない。 クレートの著作者がクレートのライセンスで配ると表明していて、ソースに載せる文がないためである。 由来の先の許諾文は調べに行かない。 上流のリポジトリに別の許諾文のファイルがあると分かっているもの (accesskit の Chromium 由来の部分) は載せる
+- クレート自身の著作者の行 (`the Kurbo Authors` など) は、別の由来の表示として扱わない
+
+足したもの:
+
+| クレート | ソースのファイル | 文 | 見出しの識別子 |
+| --- | --- | --- | --- |
+| tracing-subscriber 0.3.23 | `src/fmt/time/datetime.rs` の冒頭 | musl の著作権の表示と許諾文の全体 ([ADR 0024](0024-core-tracing.md)) | MIT |
+| cursor-icon 1.2.0 | `src/lib.rs` | W3C の表示と許諾文 | W3C-20150513 |
+| winit 0.30.13 | `src/keyboard.rs` | W3C の表示と許諾文 | W3C-20150513 |
+| libm 0.2.16 | `src/math/` の多くのファイル | Sun Microsystems の表示と許諾の文 (4 とおり) | SunPro |
+| libm 0.2.16 | `src/math/exp2.rs`、`exp2f.rs` | David Schultz の表示と許諾文 | BSD-2-Clause |
+
+`W3C-20150513` と `SunPro` は、クレートのライセンスの式には出ないので `cargo deny` は見ず、[tech-stack.md](../tech-stack.md) の区分にもない。 どちらも、表示を残せば複製・変更・配布を認める文なので、MIT で配布するアプリに入れられると判断した。
+
+見つけたが、足さなかったもの:
+
+| もの | クレートと場所 |
+| --- | --- |
+| 著作権の 1 行があり、許諾の条件の文がない | libm の `src/math/cbrt.rs` (`Copyright (c) 2021-2022 Alexei Sibidanov.`、SPDX は MIT)、image の `src/lib.rs` (`Copyright (c) 2018 Guillaume Gomez`、MIT)、serde_json の `src/lexical/mod.rs` (`copyright Alexander Huszagh`、MIT と Apache-2.0)、harfrust の `src/unicode/emoji_table.rs` (`© 2026 Unicode®, Inc.`、データから作った表) |
+| 由来の記述だけ | skrifa (FreeType)、harfrust (HarfBuzz)、kurbo (fonttools、lyon)、vello_common と vello_cpu (Skia、tiny-skia、kurbo、blurrr)、png (stb、oxipng、公開ドメインの実装)、epaint (lyon_geom、cosmic-text)、emath (AHEasing)、egui-wgpu (シェーダー)、naga (hexf、ndarray-image)、regex-lite (bstr)、serde_json (rust-lexical)、read-fonts (ttf-parser、Skia、fonttools)、hashbrown (SwissTable)、zmij、winit (druid、Chromium、Rust の標準ライブラリ)、tracing-subscriber (hyper の http)、libm (std-detect、hexfloat2)、blake3、smallvec、once_cell、libc、memchr (Rust の標準ライブラリなど) |
 
 ### 標準ライブラリの文
 
@@ -98,6 +128,7 @@
 
 ### 残る限界
 
-- スクリプトはソースのコメントを調べない。 コメントだけに別の由来の表示を持つクレートは、気づいたものを `licenses/` に加える (accesskit の Chromium 由来の部分がその例)
+- スクリプトはソースのコメントを調べない。 ソースの中の許諾文は、上の調べ方で一度調べたもので、依存を足したときは検査が気づかない。 版を上げたときは、`licenses/` に文のあるクレートだけが版の違いで失敗する
+- 語句で検索したので、ほかの言い回しの文は見落としうる
 - 標準ライブラリも同じで、配布物の文書と、上の表で調べた `LICENSE` のファイルより細かい、ソースの中の表示は集めていない
 - 見つかっている例は、`library/core/src/slice/memchr.rs` の冒頭の表示 (rust-memchr に由来する。 `Copyright 2015 Andrew Gallant, bluss and Nicolas Koch`) で、一覧には出ない

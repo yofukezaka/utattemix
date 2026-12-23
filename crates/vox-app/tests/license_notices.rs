@@ -95,6 +95,16 @@ fn locked_packages() -> HashSet<(String, String)> {
         .collect()
 }
 
+/// 許諾文の節に、`対象:` の行に `target` があり、本文に `phrase` がある文があるか
+fn has_notice(texts: &str, target: &str, phrase: &str) -> bool {
+    let start = format!("\n{}\n対象: ", "-".repeat(80));
+    format!("\n{texts}").split(&start).any(|block| {
+        block.split_once('\n').is_some_and(|(targets, body)| {
+            targets.split(", ").any(|name| name == target) && body.contains(phrase)
+        })
+    })
+}
+
 /// ドライブ名で始まるパス (`C:\`、`d:/` など) を含むか。 `https://` は数えない
 fn contains_drive_path(text: &str) -> bool {
     let bytes = text.as_bytes();
@@ -221,6 +231,33 @@ fn notices_name_the_accesskit_and_kurbo_authors() {
 
     assert!(texts.contains("The AccessKit Authors"));
     assert!(texts.contains("The kurbo Authors"));
+}
+
+#[test]
+fn notices_have_the_statements_written_in_crate_sources() {
+    let texts = &read_sections()[3];
+
+    for (target, phrase) in [
+        (
+            "tracing-subscriber 0.3.23",
+            "Copyright © 2005-2020 Rich Felker, et al.",
+        ),
+        (
+            "cursor-icon 1.2.0",
+            "Copyright © 2023 World Wide Web Consortium",
+        ),
+        ("winit 0.30.13", "Copyright © 2021 World Wide Web Consortium"),
+        (
+            "libm 0.2.16",
+            "Developed at SunPro, a Sun Microsystems, Inc. business.",
+        ),
+        ("libm 0.2.16", "Copyright (c) 2005 David Schultz"),
+    ] {
+        assert!(
+            has_notice(texts, target, phrase),
+            "{target} の文がない: {phrase}"
+        );
+    }
 }
 
 #[test]

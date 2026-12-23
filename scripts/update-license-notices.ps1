@@ -35,7 +35,9 @@ $fonts = @(
 # epaint_default_fonts の式のうち、フォントの行の文で満たすもの
 $fontLicenses = @('OFL-1.1', 'Ubuntu-font-1.0')
 # 中身を確かめる語句を持つ識別子 (Get-ContentLicense が見分けるもの)
-$phraseLicenses = @('MIT', 'Apache-2.0', 'BSD-1-Clause', 'BSD-2-Clause', 'BSD-3-Clause', 'ISC', 'Zlib', 'Unicode-3.0', 'MPL-2.0')
+$phraseLicenses = @('MIT', 'Apache-2.0', 'BSD-1-Clause', 'BSD-2-Clause', 'BSD-3-Clause', 'ISC', 'Zlib', 'Unicode-3.0', 'MPL-2.0', 'W3C-20150513', 'SunPro')
+# licenses/ の見出しの `種類:` の値。 この印のある文は、ソースの文に加えて載せる
+$additionalKind = '追加の表示'
 # 大文字と小文字を区別して調べる識別子の、正式な書き方
 $canonicalIdentifiers = $phraseLicenses + $fontLicenses + @('MIT-0', '0BSD', 'CC0-1.0', 'Unlicense', 'BSL-1.0', 'GPL-2.0-only', 'GPL-3.0-only', 'LLVM-exception')
 
@@ -396,6 +398,13 @@ function Get-ContentLicense([string]$Text) {
     if ($flat.Contains('mozilla public license version 2.0') -and $flat.Contains('1. definitions')) {
         'MPL-2.0'
     }
+    if ($flat.Contains('by obtaining and/or copying this work') -and
+        $flat.Contains('permission to copy, modify, and distribute this work, with or without modification')) {
+        'W3C-20150513'
+    }
+    if ($flat.Contains('permission to use, copy, modify, and distribute this software is freely granted, provided that this notice is preserved')) {
+        'SunPro'
+    }
 }
 
 # 文が識別子の許諾文でないときの理由と、すること。 許諾文なら $null
@@ -431,11 +440,11 @@ function Read-PlacedText([string]$Path, [string[]]$RequiredKeys) {
     $separator = [array]::IndexOf($lines, '---')
     $headers = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::Ordinal)
     for ($index = 0; $index -lt $separator; $index++) {
-        if ($lines[$index] -match '^([^:]+):\s*(.*\S)\s*$') {
+        if ($lines[$index] -match '^([^:]+):\s*(.*?)\s*$') {
             $headers[$Matches[1]] = $Matches[2]
         }
     }
-    $missing = @($RequiredKeys | Where-Object { -not $headers.ContainsKey($_) })
+    $missing = @($RequiredKeys | Where-Object { -not $headers.ContainsKey($_) -or -not $headers[$_] })
     $body = ''
     if ($separator -ge 0 -and $separator + 1 -lt $lines.Count) {
         $body = ($lines[($separator + 1)..($lines.Count - 1)] -join "`n").TrimEnd("`n")
@@ -528,7 +537,9 @@ function Add-PackageNotices($Package) {
         }
     }
 
-    $placed = @($placedTexts | Where-Object { $_.Targets -ccontains $key })
+    # 追加の表示の文は、式を満たす文の代わりにも、使われない文にもしないで、最後に載せる
+    $additional = @($placedTexts | Where-Object { $_.Additional -and $_.Targets -ccontains $key })
+    $placed = @($placedTexts | Where-Object { -not $_.Additional -and $_.Targets -ccontains $key })
     $fontProvided = [string[]]@(if ($Package.name -ceq $fontCrate) { $fontLicenses })
 
     # ファイルの名前だけで選ぶと載ることになるライセンス。 そのファイルが許諾文でなければ、置いた文で代える
@@ -593,7 +604,7 @@ function Add-PackageNotices($Package) {
         }
     }
     # このクレートに置いた文は、式の選び方で要らないものも載せる
-    foreach ($item in $placed) {
+    foreach ($item in @($placed) + @($additional)) {
         Add-NoticeText $item.Body $key (Get-Note $Package $item.License)
         $usesApache = $usesApache -or $item.License.StartsWith('Apache-2.0', [System.StringComparison]::Ordinal)
     }
@@ -629,6 +640,14 @@ if (Test-Path -LiteralPath $licensesDirectory -PathType Container) {
         if ($null -ne $item) {
             $item.License = $item.Headers['ライセンス']
             $item.Targets = @($item.Headers['対象'].Split(',') | ForEach-Object { $_.Trim() })
+            $item.Additional = $false
+            if ($item.Headers.ContainsKey('種類')) {
+                if ($item.Headers['種類'] -ceq $additionalKind) {
+                    $item.Additional = $true
+                } else {
+                    Add-Failure "$($item.Label): 知らない種類「$($item.Headers['種類'])」。 見出しを「種類: $additionalKind」にするか、行を消す"
+                }
+            }
             $problem = Get-TextProblem $item.Body $item.License '見出しのライセンスと文を確かめて直す'
             if ($problem) {
                 Add-Failure "$($item.Label) ($($item.Targets -join '、')): $problem"
