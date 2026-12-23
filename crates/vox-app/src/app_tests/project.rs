@@ -2461,17 +2461,21 @@ fn s12_the_view_settings_are_saved_and_restored_after_new_project() {
     let handle = must(fixture.app().layout().resize_handle, "resize_handle").center();
     fixture.drag(handle, handle + vec2(100.0, 0.0));
     let song = fixture.save_as("view");
+    assert_eq!(json_field(&song, "track_list_width"), "300.0");
 
     fixture.file_item("新規プロジェクト");
     fixture.wait_reopen();
     assert!(!fixture.has_label(CONFIRM));
     assert_eq!(fixture.track_count(), 0);
+    // 開く前に別の幅にする。 開いても、ファイルの幅 (300) ではなく画面の幅のまま
+    let handle = must(fixture.app().layout().resize_handle, "resize_handle").center();
+    fixture.drag(handle, handle - vec2(50.0, 0.0));
     fixture.open_dir(&song);
     let view = fixture.app().view_settings();
     assert_eq!(view.pixels_per_second, 200.0);
     assert_eq!(view.view_start, Seconds(12.5));
     assert!(!view.panels.inspector);
-    assert_eq!(view.track_list_width, 300.0);
+    assert_eq!(view.track_list_width, 250.0);
 }
 
 #[test]
@@ -2501,12 +2505,54 @@ fn s42_new_project_restores_the_default_view_settings() {
     let view = fixture.app().view_settings();
     assert_eq!(view.pixels_per_second, 100.0);
     assert_eq!(view.view_start, Seconds(0.0));
-    assert_eq!(view.track_list_width, 200.0);
-    assert_eq!(view.inspector_width, 280.0);
+    // 幅は既定に戻らず、変えた幅のまま
+    assert_eq!(view.track_list_width, 300.0);
+    assert_eq!(view.inspector_width, 400.0);
     // f021: ツールバーとトランスポートは常に表示するため、この 2 つの値は確かめない (保存する値は B9 で確かめる)
     assert!(view.panels.track_list);
     assert!(view.panels.inspector);
     assert!(view.panels.status);
+}
+
+// ---- f174 の P3: 幅はプロジェクトに書く ----
+
+#[test]
+fn p3_saving_writes_the_screen_widths_even_for_hidden_panes() {
+    let mut fixture = Fixture::new("p-f174-p3a");
+    fixture.resize_panes();
+    fixture.toggle_panel("トラック一覧");
+    fixture.toggle_panel("右ペイン");
+    let saved = fixture.save_as("p3");
+    assert_eq!(json_field(&saved, "schema_version"), "8");
+    assert_eq!(json_field(&saved, "track_list_width"), "300.0");
+    assert_eq!(json_field(&saved, "inspector_width"), "400.0");
+}
+
+#[test]
+fn p3_saving_writes_the_widths_of_the_time_the_save_started() {
+    let fs = ScriptFs::new();
+    let mut fixture = Fixture::with_fs("p-f174-p3b", Arc::clone(&fs));
+    fixture.resize_panes();
+    let stop = fixture.guard(fs.stop(Op::CreateNew, "project.json.tmp"));
+    let dir = fixture.tmp.path().join("p3");
+    fixture.dialog.push_save(Some(dir));
+    fixture.file_item("名前を付けて保存…");
+    stop.wait_arrived();
+    fixture.harness.run();
+    assert!(fixture.session().is_saving());
+
+    let list = must(fixture.app().layout().resize_handle, "resize_handle").center();
+    fixture.drag(list, list + vec2(20.0, 0.0));
+    let side = must(fixture.app().layout().side_pane_handle, "side_pane_handle").center();
+    fixture.drag(side, side - vec2(20.0, 0.0));
+    assert_close(fixture.app().track_list_width(), 320.0, "保存中に変えた幅");
+    assert_close(fixture.app().side_pane_width(), 420.0, "保存中に変えた幅");
+
+    stop.release();
+    fixture.wait_saved();
+    let saved = fixture.tmp.path().join("p3.voxproj");
+    assert_eq!(json_field(&saved, "track_list_width"), "300.0");
+    assert_eq!(json_field(&saved, "inspector_width"), "400.0");
 }
 
 // ---- ST3、ST4: 表示設定の panels.status ----
@@ -2580,12 +2626,15 @@ fn s28_a_values_outside_the_ranges_are_clamped_and_the_history_is_dropped() {
         let text = set_value(&text, "pixels_per_second", "0.1");
         set_value(&text, "track_list_width", "1000.0")
     });
+    let handle = must(fixture.app().layout().resize_handle, "resize_handle").center();
+    fixture.drag(handle, handle + vec2(100.0, 0.0));
     assert_eq!(fixture.open_outcome(&dir), Outcome::OpenedWithoutHistory);
     assert_eq!(fixture.volume(), 6.0);
     assert_eq!(fixture.track_at(0).pan, -1.0);
     let view = fixture.app().view_settings();
     assert_eq!(view.pixels_per_second, 0.5);
-    assert_eq!(view.track_list_width, 480.0);
+    // ファイルの幅は使わず、画面の幅のまま (端に丸めることは vox-io の s28_a で確かめる)
+    assert_eq!(view.track_list_width, 300.0);
 }
 
 #[test]
@@ -2604,11 +2653,13 @@ fn s28_b_a_number_beyond_f64_cannot_be_opened() {
 fn s28_c_the_view_settings_are_clamped_at_both_edges() {
     // (キー, 書き込む値, 表示設定を読む関数, 期待値)
     type Read = fn(&ViewSettings) -> f64;
+    // 幅の行は、ファイルの幅を使わないので、期待値は画面の幅 (右ペイン 400、トラック一覧 300)。 端に丸めることは
+    // vox-io の s28_c で確かめる
     let cases: Vec<(&str, &str, Read, f64)> = vec![
-        ("inspector_width", "199", |v| v.inspector_width, 200.0),
-        ("inspector_width", "200", |v| v.inspector_width, 200.0),
-        ("inspector_width", "480", |v| v.inspector_width, 480.0),
-        ("inspector_width", "481", |v| v.inspector_width, 480.0),
+        ("inspector_width", "199", |v| v.inspector_width, 400.0),
+        ("inspector_width", "200", |v| v.inspector_width, 400.0),
+        ("inspector_width", "480", |v| v.inspector_width, 400.0),
+        ("inspector_width", "481", |v| v.inspector_width, 400.0),
         ("view_start", "-0.5", |v| v.view_start.0, 0.0),
         ("view_start", "0", |v| v.view_start.0, 0.0),
         (
@@ -2625,17 +2676,23 @@ fn s28_c_the_view_settings_are_clamped_at_both_edges() {
         ),
         ("pixels_per_second", "0.5", |v| v.pixels_per_second, 0.5),
         ("pixels_per_second", "0.49", |v| v.pixels_per_second, 0.5),
-        ("track_list_width", "119", |v| v.track_list_width, 120.0),
-        ("track_list_width", "120", |v| v.track_list_width, 120.0),
-        ("track_list_width", "480", |v| v.track_list_width, 480.0),
-        ("track_list_width", "481", |v| v.track_list_width, 480.0),
+        ("track_list_width", "119", |v| v.track_list_width, 300.0),
+        ("track_list_width", "120", |v| v.track_list_width, 300.0),
+        ("track_list_width", "480", |v| v.track_list_width, 300.0),
+        ("track_list_width", "481", |v| v.track_list_width, 300.0),
     ];
     for (index, (key, value, read, expected)) in cases.into_iter().enumerate() {
         let mut fixture = Fixture::new("p-s28c");
         let a = fixture.write_a();
         let dir = make_project(fixture.tmp.path(), &format!("c{index}"), &[&a], &[]);
         edit_project_lenient(&dir, |text| set_value(text, key, value));
-        fixture.open_dir(&dir);
+        fixture.resize_panes();
+        assert_eq!(
+            fixture.open_outcome(&dir),
+            Outcome::Opened,
+            "{key} = {value}"
+        );
+        assert_eq!(fixture.track_count(), 1, "{key} = {value}");
         assert_eq!(
             read(&fixture.app().view_settings()),
             expected,

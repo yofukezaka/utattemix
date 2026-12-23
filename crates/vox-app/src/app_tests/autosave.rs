@@ -20,6 +20,7 @@ use vox_core::{
 
 use super::audio::NO_COVER_VOCAL_NOTICE;
 use super::calibrate::assert_layout_settled;
+use super::panes::set_switch_view;
 use super::project::{
     CONFIRM, LOST_HISTORY, Op as SrcOp, ScriptFs, StopSignal, UNSAVED, accepts_close, edit_project,
     json_field, make_project, newer_version_message, poll_until, set_value,
@@ -1852,6 +1853,50 @@ fn c2_recovering_keeps_the_preferred_upper_height() {
     assert_eq!(fixture.app().preferred_upper_height(), Some(300.0));
     let upper = must(fixture.app().layout().upper, "upper");
     assert_close(f64::from(upper.height()), 300.0, "復旧のあとの上段");
+}
+
+/// f174 (P1): 復旧しても、2 つの幅と上段の高さは変わらない。 提案のダイアログの表示中は境界を操作できないため、
+/// 幅と高さは直接与える。
+#[test]
+fn p1_recovering_keeps_the_pane_widths_and_the_upper_height() {
+    let (mut fixture, folder) = a8_start("a-f174-p1", Opts::new());
+    set_switch_view(&folder);
+    let app = fixture.harness.state_mut();
+    app.set_pane_widths(300.0, 400.0);
+    app.set_preferred_upper_height(390.0);
+    fixture.harness.run();
+    fixture.recover();
+    fixture.wait_recovered_and_reopen();
+    assert_eq!(fixture.track_count(), 2);
+    assert_eq!(
+        fixture.app().viewport().pixels_per_second,
+        200.0,
+        "表示設定は反映する"
+    );
+    fixture.assert_resized_panes("復旧");
+}
+
+/// f174 (P5): 幅と上段の高さを変えただけでは、未保存の変更にならず、自動保存も始まらない。
+#[test]
+fn p5_resizing_the_panes_is_not_an_unsaved_change_and_starts_no_autosave() {
+    let mut fixture = AutoFixture::new("a-f174-p5");
+    fixture.load_a();
+    fixture.tick_at(s(60));
+    fixture.save_as("f174-p5");
+    fixture.tick_at(s(120));
+    assert_eq!(fixture.count(), 1);
+    assert_eq!(fixture.attempts(), 1);
+    assert!(!fixture.session().is_dirty());
+
+    fixture.resize_panes();
+    fixture.tick_at(s(600));
+    assert!(!fixture.session().is_dirty(), "未保存の変更にならない");
+    assert_eq!(
+        fixture.project_line().as_deref(),
+        Some("プロジェクト: f174-p5.voxproj")
+    );
+    assert_eq!(fixture.count(), 1, "自動保存しない");
+    assert_eq!(fixture.attempts(), 1, "自動保存を始めない");
 }
 
 /// f031 (E10・E11): 復旧しても、ボーカル編集の縦の拡大率とカーブの表示は変わらず、縦の表示位置は置き直す。

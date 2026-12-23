@@ -1598,6 +1598,13 @@ impl VoxApp {
         }
     }
 
+    /// 2 つのペインの幅を与える (境界を操作できない、ダイアログの表示中の準備に使う)。
+    #[cfg(test)]
+    pub fn set_pane_widths(&mut self, track_list: f32, side_pane: f32) {
+        self.track_list_width.set_width(track_list);
+        self.side_pane_width.set_width(side_pane);
+    }
+
     /// 下段で選んでいるタブ。
     #[cfg(test)]
     pub fn lower_tab(&self) -> LowerTab {

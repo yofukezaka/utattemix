@@ -108,6 +108,10 @@ impl ResizableWidth {
     }
 
     /// 幅を `width` (下限と上限の範囲に収める) にし、途中のドラッグをやめる。
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "ウィンドウの配置の記憶 (#340) が復元に使う")
+    )]
     pub fn set_width(&mut self, width: f32) {
         self.width = width.clamp(self.min, self.max);
         self.drag = None;
