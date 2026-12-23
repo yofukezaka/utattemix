@@ -159,6 +159,10 @@ pub fn open_failure_message(path: &Path, failure: &ProjectOpenFailure) -> String
             "「{}」は新しいバージョンの Utattemix で保存されたため開けません。Utattemix を更新してください。",
             path.display()
         ),
+        ProjectOpenFailure::FolderNotFound => format!(
+            "「{}」が見つかりません。 移動または削除されていないか確かめてください。",
+            path.display()
+        ),
         // 復旧するセッションの `project.json` を読めない: f006 の「開けない」の文は出さず、この文だけを出す
         ProjectOpenFailure::RecoveryBroken => {
             "自動保存した作業を復旧できませんでした。自動保存のデータが壊れています。".to_string()
@@ -316,6 +320,17 @@ mod tests {
                 &ProjectOpenFailure::RecoveryBroken
             ),
             "自動保存した作業を復旧できませんでした。自動保存のデータが壊れています。"
+        );
+    }
+
+    #[test]
+    fn a_missing_project_folder_is_reported_as_not_found() {
+        assert_eq!(
+            open_failure_message(
+                Path::new(r"C:\a\b.voxproj"),
+                &ProjectOpenFailure::FolderNotFound
+            ),
+            "「C:\\a\\b.voxproj」が見つかりません。 移動または削除されていないか確かめてください。"
         );
     }
 

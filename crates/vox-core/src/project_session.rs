@@ -33,6 +33,8 @@ pub enum ProjectOpenFailure {
     CannotOpen,
     /// アプリより新しい版で保存されている。
     NewerVersion,
+    /// プロジェクトのフォルダそのものがない。
+    FolderNotFound,
     /// 復旧するセッションの `project.json` を読めない (自動保存のデータが壊れている)。 復旧の開くジョブだけが返す。
     RecoveryBroken,
 }
@@ -368,6 +370,9 @@ impl JobDefinition for OpenJob {
             }
             Err(OpenError::NewerVersion) => {
                 return OpenOutput::Failed(ProjectOpenFailure::NewerVersion);
+            }
+            Err(OpenError::FolderNotFound) => {
+                return OpenOutput::Failed(ProjectOpenFailure::FolderNotFound);
             }
         };
         if ctx.is_cancelled() {
