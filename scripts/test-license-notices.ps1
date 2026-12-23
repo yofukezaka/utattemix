@@ -477,6 +477,15 @@ try {
         $f = & $newFixture 's19c'
         Remove-Item -LiteralPath (Join-Path $f.Packages[0].directory 'fonts/UFL.txt')
         Assert-Failure $f @('Ubuntu Light', 'UFL.txt')
+
+        # フォントの文は中身を照合しないが、空と空白だけのファイルは失敗させる
+        $f = & $newFixture 's19d'
+        Set-TextFile (Join-Path $f.Packages[0].directory 'fonts/Hack-Regular.txt') ''
+        Assert-Failure $f @('Hack: ', 'fonts/Hack-Regular.txt が空')
+
+        $f = & $newFixture 's19e'
+        Set-TextFile (Join-Path $f.Packages[0].directory 'fonts/UFL.txt') " `t`r`n`r`n　`n"
+        Assert-Failure $f @('Ubuntu Light: ', 'fonts/UFL.txt が空')
     }
 
     # blake3 の選んだライセンスと、MPL-2.0 のクレートのソースの入手先

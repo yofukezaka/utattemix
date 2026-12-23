@@ -680,6 +680,11 @@ foreach ($package in @($packageList | Where-Object { $_.name -ceq $fontCrate }))
         }
         $text = Read-Utf8Text $path "$($font.Name) の $($font.TextFile)"
         if ($null -ne $text) {
+            # フォントの文は中身を照合しないので、空だけは確かめる
+            if ([string]::IsNullOrWhiteSpace($text)) {
+                Add-Failure "$($font.Name): $fontCrate の fonts/$($font.TextFile) が空。 この版の文の場所を確かめて、scripts/update-license-notices.ps1 の表を直す"
+                continue
+            }
             Add-NoticeText $text.TrimEnd("`n") $user ''
         }
     }
