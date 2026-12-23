@@ -114,12 +114,15 @@ mod tests {
     fn w1_width_boundary() {
         assert!(maximizes(1295, 2000, 1.0, (1296, 760)));
         assert!(!maximizes(1296, 2000, 1.0, (1296, 760)));
+        // 判定に使うのは実際の窓の幅ではなく定数なので、窓が定数より狭くても変わらない
+        assert!(maximizes(1295, 2000, 1.0, (1294, 760)));
     }
 
     #[test]
     fn w1_height_boundary() {
-        assert!(maximizes(3000, 807, 1.0, (1296, 760)));
-        assert!(!maximizes(3000, 808, 1.0, (1296, 760)));
+        // 窓の高さは実測の 759。 判定は定数の 760 を使うので、807 では最大化する
+        assert!(maximizes(3000, 807, 1.0, (1296, 759)));
+        assert!(!maximizes(3000, 808, 1.0, (1296, 759)));
     }
 
     #[test]

@@ -121,7 +121,7 @@ fn main() -> eframe::Result {
         native_options(),
         Box::new(move |cc| {
             cc.egui_ctx.set_fonts(font_definitions);
-            // 初回の位置と最大化は、ウィンドウが隠れているうちに決める (テストではウィンドウがない)
+            // 初回の位置と最大化は、ウィンドウが隠れているうちに決める (eframe のウィンドウなしの `CreationContext` では `winit_window()` が `None`)
             if let Some(window) = cc.winit_window() {
                 window_placement::place_first_window(window);
             }
