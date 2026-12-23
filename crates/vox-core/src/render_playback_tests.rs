@@ -4091,3 +4091,71 @@ fn t6_editing_after_an_offset_renders_and_plays_the_same_apart_from_the_offset()
 
 #[path = "phrase_sharing_tests.rs"]
 mod phrase_sharing_tests;
+
+// ---- f168: 目標の高さを使う補正の、補正率 0% ----
+
+/// 歌全体のずれと隣に従う音符のある歌 (P9)。 音源の中の 3 つのフレーズは、母音を 140 ms の音符 (解析値 5760) と 60 ms の
+/// 音符 (解析値 5740) に分ける。 音源の終わりより後ろに、解析値が 5730 (+30 セント) の 200 ms の音符を 40 個置き、歌全体の
+/// ずれを使う条件を満たす (音源の外の音符はレンダリングしない)。
+fn offset_and_neighbor_phrases() -> Vec<Arc<Phrase>> {
+    let with_base = |id: u64, start: u64, end: u64, base: f64| {
+        let mut note = note(id, start, end);
+        note.center.base = Cents(base);
+        note
+    };
+    let phrase = |notes: Vec<Note>| Arc::new(Phrase::new(notes).expect("順に並んだ音符"));
+    let mut phrases: Vec<Arc<Phrase>> = [(1, 4_800), (3, 19_200), (5, 33_600)]
+        .into_iter()
+        .map(|(id, start)| {
+            phrase(vec![
+                with_base(id, start, start + 6_720, 5_760.0),
+                with_base(id + 1, start + 6_720, start + 9_600, 5_740.0),
+            ])
+        })
+        .collect();
+    phrases.push(phrase(
+        (0..40)
+            .map(|index| {
+                let start = 96_000 + index * 9_600;
+                with_base(10 + index, start, start + 9_600, 5_730.0)
+            })
+            .collect(),
+    ));
+    phrases
+}
+
+#[test]
+fn p9_amount_0_keeps_the_original_audio() {
+    let tmp = TempDir::new("render-playback");
+    let mut rig = Rig::new(&tmp);
+    rig.insert_marks();
+    rig.show(offset_and_neighbor_phrases());
+
+    assert!(
+        rig.loaded
+            .session
+            .apply(Command::ApplyPitchCorrection { amount: 0.0 })
+    );
+    for note in document_notes(&rig) {
+        assert_eq!(
+            note.center.auto.map(|cents| cents.0.to_bits()),
+            Some(note.center.base.0.to_bits()),
+            "音符 {}",
+            note.id.0
+        );
+    }
+    rig.settle();
+    assert_eq!(rig.started(), 0);
+    rig.assert_plays_the_source("補正率 0.0");
+
+    // 前提: この歌は、歌全体のずれと隣の音符が効く。 ずれがなければ音符 1 は 5800、単独で決めると音符 2 は 5700
+    assert!(
+        rig.loaded
+            .session
+            .apply(Command::ApplyPitchCorrection { amount: 1.0 })
+    );
+    let notes = document_notes(&rig);
+    assert_eq!(notes[0].center.auto, Some(Cents(5_700.0)));
+    assert_eq!(notes[1].center.auto, Some(Cents(5_680.0)));
+    rig.wait_jobs_finished();
+}

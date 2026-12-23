@@ -2497,3 +2497,272 @@ fn a_track_following_the_song_uses_the_first_detected_key() {
         record(&[(T1, Some(c_major()))], false).as_ref()
     );
 }
+
+// ---- f168: 目標の高さ (歌全体のずれ・キーにない音・隣の音符) ----
+
+/// 200 ms (48000 Hz で 9600 フレーム) の音符を 40 個。 識別子 `id` (1〜40) の音符は `id * 10_000` から始まり、解析値は
+/// どれも `base`。 歌全体のずれを使う下限 (40 個) を満たし、4 等分の推定もそろう。
+fn forty_long_notes(base: f64) -> Vec<Note> {
+    (1..=40)
+        .map(|id| note_at(id, id * 10_000, id * 10_000 + 9_600, base))
+        .collect()
+}
+
+/// 全体が +30 セントずれた歌。 1〜40 は 200 ms の音符 (解析値 6030)、41 は 120 ms の音符 (解析値 6310)、42 は 41 に
+/// 0 フレームの間で続く 100 ms の音符 (解析値 6050)。
+fn offset_song() -> Vec<Vec<Note>> {
+    vec![
+        forty_long_notes(6030.0),
+        vec![
+            note_at(41, 410_000, 415_760, 6310.0),
+            note_at(42, 415_760, 420_560, 6050.0),
+        ],
+    ]
+}
+
+/// 補正で大きく動く音符を持つ歌。 1〜40 は 200 ms の音符 (解析値 6142。 C 長調では、歌全体のずれは -58)、41 は 120 ms
+/// の音符 (解析値 6043)、42 は 41 に 0 フレームの間で続く 100 ms の音符 (解析値 6050)、43 は離れた 120 ms の音符
+/// (解析値 6290)。
+fn large_move_song() -> Vec<Vec<Note>> {
+    vec![
+        forty_long_notes(6142.0),
+        vec![
+            note_at(41, 410_000, 415_760, 6043.0),
+            note_at(42, 415_760, 420_560, 6050.0),
+        ],
+        vec![note_at(43, 440_000, 445_760, 6290.0)],
+    ]
+}
+
+/// トラックの全音符の補正の値のビット列を、音符の順に並べたもの。
+fn auto_bits(doc: &Document, track: TrackId) -> Vec<Option<u64>> {
+    track_notes(doc, track)
+        .iter()
+        .map(|note| note.center.auto.map(|cents| cents.0.to_bits()))
+        .collect()
+}
+
+#[track_caller]
+fn assert_autos(doc: &Document, track: TrackId, expected: &[(u64, f64)]) {
+    for &(id, auto) in expected {
+        assert_eq!(
+            auto_of(doc, track, id),
+            Some(auto),
+            "トラック {track:?} の音符 {id}"
+        );
+    }
+}
+
+#[test]
+fn p6_following_crosses_phrase_boundaries() {
+    // 音符 1〜3 は別のフレーズ。 100 ms の音符 1 と 3 は、50 ms ちょうどの間で隣り合う 200 ms の音符 2 に従う
+    let doc = build_doc(
+        hash(1),
+        vec![cover(vec![
+            vec![note_at(1, 0, 4_800, 6010.0)],
+            vec![note_at(2, 7_200, 16_800, 6140.0)],
+            vec![note_at(3, 19_200, 24_000, 5900.0)],
+        ])],
+    )
+    .with_key(Some(c_major()));
+    let new = applied(&apply_all(1.0), &doc);
+    // 音符 2 は 6200 へ +60 動き、1 と 3 も +60 動く
+    assert_autos(&new, T1, &[(1, 6070.0), (2, 6200.0), (3, 5960.0)]);
+}
+
+#[test]
+fn p7_following_a_neighbor_ignores_its_state() {
+    // 音符 1 (200 ms、解析値 6140、目標 6200) に、100 ms の音符 2 (解析値 6010) が 0 フレームの間で続く。 音符 2 は
+    // +60 の半分だけ動く
+    let neighbor = || note_at(1, 0, 9_600, 6140.0);
+    let neighbors = [
+        ("選ばれていない", neighbor()),
+        ("手で直した", manual(neighbor(), 6300.0)),
+        ("無音", muted(neighbor())),
+        ("別の補正率で補正済み", with_auto(neighbor(), Some(6155.0))),
+    ];
+    for (state, neighbor) in neighbors {
+        let notes = vec![neighbor, note_at(2, 9_600, 14_400, 6010.0)];
+        let doc = build_doc(hash(1), vec![cover(vec![notes])]).with_key(Some(c_major()));
+        let new = applied(&apply_notes(T1, &[2], 0.5), &doc);
+        assert_eq!(auto_of(&new, T1, 2), Some(6040.0), "{state}");
+        assert_eq!(
+            note_of(&new, T1, 1),
+            note_of(&doc, T1, 1),
+            "{state}: 相手の音符は変わらない"
+        );
+    }
+}
+
+#[test]
+fn p8_whole_and_selected_corrections_write_the_same_bits() {
+    let doc = build_doc(hash(1), vec![cover(offset_song())]).with_key(Some(c_major()));
+    let whole = applied(&apply_all(0.5), &doc);
+    assert_autos(&whole, T1, &[(1, 6015.0), (41, 6255.0), (42, 5995.0)]);
+
+    // 1 つだけ選ぶ (ずれの推定に入る音符、相手の側、従う側)
+    for id in [1, 41, 42] {
+        let one = applied(&apply_notes(T1, &[id], 0.5), &doc);
+        assert_eq!(
+            auto_of(&one, T1, id).map(f64::to_bits),
+            auto_of(&whole, T1, id).map(f64::to_bits),
+            "音符 {id} だけを選ぶ"
+        );
+    }
+    let every_id: Vec<u64> = (1..=42).collect();
+    let every = applied(&apply_notes(T1, &every_id, 0.5), &doc);
+    assert_eq!(auto_bits(&every, T1), auto_bits(&whole, T1), "すべて選ぶ");
+
+    // 2 回目: 同じ補正率では変わらず、ほかの補正率を挟んでかけ直しても同じ値になる
+    rejected(&apply_all(0.5), &whole);
+    let full = applied(&apply_all(1.0), &whole);
+    let again = applied(&apply_all(0.5), &full);
+    assert_eq!(auto_bits(&again, T1), auto_bits(&whole, T1), "かけ直し");
+}
+
+#[test]
+fn p8_tracks_use_their_own_key_and_offset() {
+    // トラック 1 は +30 セントで C 長調、トラック 2 は -30 セントで D 長調。 120 ms の音符 41・42 の解析値は同じ
+    let track = |long_base: f64| {
+        let mut notes = forty_long_notes(long_base);
+        notes.push(note_at(41, 410_000, 415_760, 6300.0));
+        notes.push(note_at(42, 430_000, 435_760, 6500.0));
+        cover(vec![notes])
+    };
+    let doc = build_doc(hash(1), vec![track(6030.0), track(6170.0)]).with_key(Some(g_major()));
+    let doc = with_track_key(&doc, T1, own(c_major()));
+    let doc = with_track_key(&doc, T2, own(key_of(2, KeyMode::Major)));
+    let new = applied(&apply_all(1.0), &doc);
+    assert_autos(&new, T1, &[(1, 6000.0), (41, 6200.0), (42, 6500.0)]);
+    assert_autos(&new, T2, &[(1, 6200.0), (41, 6400.0), (42, 6600.0)]);
+}
+
+/// 48000 Hz の音源を持つ `Rig` に、`notes` を持つ C 長調のドキュメントを入れたもの。 保存できるように、解析のフレームの
+/// 値も入れる。
+fn saving_rig(phrases: Vec<Vec<Note>>) -> crate::project_tests::Rig {
+    use crate::project_tests::f030::{F, frames_of, hash_of};
+
+    let mut rig = crate::project_tests::Rig::new();
+    let (_, id) = rig.add_file("song.wav", &wav_pcm16(1, 48000, &[0i16; 450_000]));
+    assert_eq!(id, T1);
+    let source = rig.session.document().tracks()[0].source;
+    rig.session.insert_analysis_frames(frames_of(F));
+    let doc = build_doc(source, vec![cover(phrases)]).with_key(Some(c_major()));
+    let analysis = VocalAnalysis {
+        frames: hash_of(F),
+        ..some(doc.tracks()[0].analysis.clone(), "解析結果")
+    };
+    rig.session.reset_for_test(some(
+        doc.with_track_analysis(T1, Some(analysis)),
+        "トラック",
+    ));
+    rig
+}
+
+/// `rig` のドキュメントを保存し、新しいセッションで開いたもの。
+fn saved_and_opened(rig: &mut crate::project_tests::Rig) -> crate::project_tests::Rig {
+    let dir = rig.dir("song.voxproj");
+    assert_eq!(
+        rig.save(&dir),
+        vec![crate::project_tests::saved(&dir)],
+        "保存できる"
+    );
+    let mut reader = crate::project_tests::Rig::new();
+    let events = reader.open(&dir);
+    assert!(
+        events.contains(&crate::project_tests::opened(&dir)),
+        "開ける: {events:?}"
+    );
+    reader
+}
+
+#[test]
+fn p10_large_moves_are_saved_and_opened() {
+    let mut writer = saving_rig(large_move_song());
+    assert!(writer.session.apply(apply_all(1.0)));
+    let corrected = (**writer.session.document()).clone();
+    // 音符 41 は 157 セント、42 は同じだけ、43 は 110 セント動く
+    assert_autos(
+        &corrected,
+        T1,
+        &[(1, 6200.0), (41, 6200.0), (42, 6207.0), (43, 6400.0)],
+    );
+
+    let reader = saved_and_opened(&mut writer);
+    assert_eq!(
+        auto_bits(reader.session.document(), T1),
+        auto_bits(&corrected, T1)
+    );
+    assert_eq!(**reader.session.document(), corrected);
+}
+
+#[test]
+fn p12_changing_the_key_keeps_the_values() {
+    let doc = build_doc(hash(1), vec![cover(large_move_song())]).with_key(Some(c_major()));
+    let corrected = applied(&apply_all(1.0), &doc);
+    let changed = applied(
+        &Command::SetKey {
+            key: Some(db_major()),
+        },
+        &corrected,
+    );
+    assert_eq!(auto_bits(&changed, T1), auto_bits(&corrected, T1));
+    assert_eq!(changed.auto_pitch(), corrected.auto_pitch());
+
+    // 前提: Db 長調では歌全体のずれの向きが変わり、かけ直すと値が変わる
+    let again = applied(&apply_all(1.0), &changed);
+    assert_autos(&again, T1, &[(1, 6100.0)]);
+}
+
+#[test]
+fn p14_reapplying_replaces_old_values_and_undo_restores_them() {
+    // 前の規則 (音符ごとに、解析値に最も近いキーの音) の値を持つ文書。 音符 43 は手でも直してある
+    let mut phrases = large_move_song();
+    for note in phrases.iter_mut().flatten() {
+        let old = match note.id.0 {
+            41 | 42 => 6000.0,
+            _ => 6200.0,
+        };
+        note.center.auto = Some(Cents(old));
+        if note.id.0 == 43 {
+            note.center.manual = Some(Cents(6250.0));
+        }
+    }
+    let mut writer = saving_rig(phrases);
+    let old_doc = (**writer.session.document()).clone();
+
+    let mut reader = saved_and_opened(&mut writer);
+    assert_eq!(**reader.session.document(), old_doc, "開いても値が同じ");
+
+    assert!(reader.session.apply(apply_all(1.0)));
+    assert_autos(
+        reader.session.document(),
+        T1,
+        &[(1, 6200.0), (41, 6200.0), (42, 6207.0), (43, 6400.0)],
+    );
+    assert_eq!(
+        note_of(reader.session.document(), T1, 43).center.manual,
+        Some(Cents(6250.0))
+    );
+
+    assert!(reader.session.undo());
+    assert_eq!(**reader.session.document(), old_doc, "Undo で前の値");
+}
+
+#[test]
+fn a_track_without_a_registered_source_is_left_unchanged() {
+    // 音源の登録簿にあるのは `hash(1)` だけ。 トラック 2 の音源は登録簿になく、長さを測れない
+    let doc = build_doc(hash(1), vec![cover(vec![vec![note(1, 6040.0)]])]).with_track_added(
+        TrackRole::CoverVocal,
+        hash(9),
+        "t2".to_string(),
+    );
+    let doc = some(
+        doc.with_track_analysis(T2, Some(analysis_of(vec![vec![note(1, 6040.0)]]))),
+        "解析結果の設定",
+    );
+    let new = applied(&apply_all(1.0), &doc);
+    assert_eq!(auto_of(&new, T1, 1), Some(6000.0));
+    assert!(Arc::ptr_eq(&doc.tracks()[1], &new.tracks()[1]));
+    rejected(&apply_notes(T2, &[1], 1.0), &doc);
+}

@@ -3,17 +3,21 @@
 //! 補正のコマンドは、範囲のすべての音符の `center.auto` を書き、補正の保留の印と、前の補正の後に手を入れた音符の
 //! `center.manual` の固定も書く (`write_correction`)。 取り消しのコマンドは、範囲のすべての音符の `center.auto` と印を消す。
 //! 一部のコマンドは補正の記録も書く。
+//! 補正のコマンドが寄せる目標の高さは、`pitch_target_centers` でトラックの全音符から 1 回だけ求める。
 //! 変わった音符を含むフレーズとトラックの `Arc` だけを作り直し (`replace_notes`)、
 //! 複数のトラックにかけるときは、トラックごとの結果をドキュメントの版に順に重ねる。
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use vox_model::{
     AutoPitchRecord, Cents, Document, MusicalKey, Note, NoteId, TrackId, TrackRole, VocalAnalysis,
-    corrected_center, correction_target,
+    corrected_center, pitch_target_centers,
 };
 
-use crate::command::{NoteTargets, cover_vocal_analysis, has_note, replace_notes};
+use crate::command::{
+    NoteTargets, cover_vocal_analysis, has_note, replace_notes, track_sample_rate,
+};
+use crate::registry::SourceRegistry;
 
 /// 補正の数。 すべての歌ってみたボーカルのトラックの音符を数える。 補正は範囲のすべての音符に `center.auto` を書くので、
 /// 補正の `notes` は範囲のすべての音符の数 (結果の行の N)、`hand_edited` はそのうち手で直した音符 (`Note::is_hand_edited`) の数 (M) である。
@@ -163,8 +167,25 @@ pub(crate) fn record_including(doc: &Document, track: TrackId) -> AutoPitchRecor
     record
 }
 
-/// `ApplyPitchCorrection`。
-pub(crate) fn apply_to_all(doc: &Document, amount: f64) -> Option<Document> {
+/// トラックの全音符の目標の高さ。 音符の識別子で引く。 目標は、選んだ音符や今の補正の値によらず、全音符の解析値から決まる。
+fn target_centers(
+    analysis: &VocalAnalysis,
+    sample_rate: u32,
+    key: Option<MusicalKey>,
+) -> HashMap<NoteId, Cents> {
+    let notes = || analysis.phrases.iter().flat_map(|phrase| phrase.notes());
+    notes()
+        .map(|note| note.id)
+        .zip(pitch_target_centers(notes(), sample_rate, key))
+        .collect()
+}
+
+/// `ApplyPitchCorrection`。 音源が登録簿にないトラックは、音符の長さを測れないので変えない。
+pub(crate) fn apply_to_all(
+    doc: &Document,
+    registry: &SourceRegistry,
+    amount: f64,
+) -> Option<Document> {
     let amount = normalized_amount(amount)?;
     let tracks = analyzed_cover_tracks(doc);
     let has_notes = tracks.iter().any(|&id| {
@@ -174,10 +195,10 @@ pub(crate) fn apply_to_all(doc: &Document, amount: f64) -> Option<Document> {
         return None;
     }
     let changed = fold_tracks(doc, &tracks, |base, id, analysis| {
-        let key = effective_key(base, id);
+        let sample_rate = track_sample_rate(base, registry, id)?;
+        let centers = target_centers(analysis, sample_rate, effective_key(base, id));
         replace_notes(base, id, analysis, NoteTargets::All, |note| {
-            let base = note.center.base;
-            let new_auto = corrected_center(base, correction_target(base, key), amount);
+            let new_auto = corrected_center(note.center.base, centers[&note.id], amount);
             write_correction(note, new_auto);
         })
     });
@@ -220,18 +241,19 @@ fn selected_analysis<'a>(
 /// `ApplyPitchCorrectionToNotes`。
 pub(crate) fn apply_to_notes(
     doc: &Document,
+    registry: &SourceRegistry,
     track: TrackId,
     notes: &BTreeSet<NoteId>,
     amount: f64,
 ) -> Option<Document> {
     let amount = normalized_amount(amount)?;
     let analysis = selected_analysis(doc, track, notes)?;
-    let key = effective_key(doc, track);
+    let sample_rate = track_sample_rate(doc, registry, track)?;
+    let centers = target_centers(analysis, sample_rate, effective_key(doc, track));
     let targets: HashSet<NoteId> = notes.iter().copied().collect();
     let changed = replace_notes(doc, track, analysis, NoteTargets::Only(&targets), |note| {
         if notes.contains(&note.id) {
-            let base = note.center.base;
-            let new_auto = corrected_center(base, correction_target(base, key), amount);
+            let new_auto = corrected_center(note.center.base, centers[&note.id], amount);
             write_correction(note, new_auto);
         }
     });
