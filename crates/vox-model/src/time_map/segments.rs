@@ -662,10 +662,10 @@ mod tests {
                 identity_seg(1912, 3000, 0),
             ),
             (
-                50,
-                identity_seg(1300, 1750, 100),
-                seg((1750, 2000), (1850, 150), SegmentKind::VowelStretch),
-                identity_seg(2000, 3000, 0),
+                10,
+                identity_seg(1300, 1670, 100),
+                seg((1670, 1920), (1770, 150), SegmentKind::VowelStretch),
+                identity_seg(1920, 3000, 0),
             ),
         ];
         for (g, moved, shrunk, rest) in cases {

@@ -1390,7 +1390,7 @@ fn l4_the_short_gap_limit_decides_whether_a_gap_keeps_its_length() {
     let gap = base[2].start.0 as u64 - gap_start;
     assert_eq!(gap % FRAMES_PER_MS as u64, 0, "間は整数のミリ秒: {gap}");
     let gap_ms = u32::try_from(gap / FRAMES_PER_MS as u64).expect("収まる");
-    assert!(gap_ms > 50, "既定の上限より長い間で確かめる: {gap_ms}");
+    assert!(gap_ms > 10, "既定の上限より長い間で確かめる: {gap_ms}");
 
     let edit = "3:+40:0";
     let moved = 40 * FRAMES_PER_MS as u64;

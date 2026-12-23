@@ -36,7 +36,7 @@
 //!
 //! 例: `render in.wav out.wav 12:-30:0 --consonant-max-ms 30 --stretch-range 0.5-2.5`
 //!
-//! 例: `render in.wav out.wav 12:-30:0 --short-gap-max-ms 10`
+//! 例: `render in.wav out.wav 12:-30:0 --short-gap-max-ms 50`
 //!
 //! 処理の本体は `vox_core::dev::shift_timing::run`。 結果は標準出力に、エラーは標準エラーに出す。
 

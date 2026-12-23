@@ -584,11 +584,11 @@ mod tests {
 
     #[test]
     fn gaps_between_notes_up_to_the_limit_are_short() {
-        // 上限の既定値は 50 フレーム (1000 Hz)。 0 フレーム (くっつく) は短い間でない。
+        // 上限の既定値は 10 フレーム (1000 Hz)。 0 フレーム (くっつく) は短い間でない。
         assert!(!gap_after_a(1300, &[]).is_short);
         assert!(gap_after_a(1301, &[]).is_short);
-        assert!(gap_after_a(1350, &[]).is_short);
-        assert!(!gap_after_a(1351, &[]).is_short);
+        assert!(gap_after_a(1310, &[]).is_short);
+        assert!(!gap_after_a(1311, &[]).is_short);
     }
 
     #[test]

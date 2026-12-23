@@ -34,7 +34,7 @@ impl Default for TimeMapParams {
             consonant_max_ms: 50,
             quiet_range_db: 6.0,
             joint_ms: 5,
-            short_gap_max_ms: 50,
+            short_gap_max_ms: 10,
             voiced_consonant_max_ms: 80,
             stretch_min: 0.5,
             stretch_max: 2.0,
@@ -101,8 +101,8 @@ mod tests {
     #[test]
     fn short_gap_max_is_rounded_to_frames() {
         let params = TimeMapParams::default();
-        assert_eq!(lengths(&params, 1000).short_gap_max, 50);
-        assert_eq!(lengths(&params, 44100).short_gap_max, 2205);
+        assert_eq!(lengths(&params, 1000).short_gap_max, 10);
+        assert_eq!(lengths(&params, 44100).short_gap_max, 441);
         // 22050 Hz の 10 ms = 220.5 は切り上げ。
         let ten_ms = TimeMapParams {
             short_gap_max_ms: 10,
@@ -147,7 +147,7 @@ mod tests {
         assert_eq!(params.consonant_max_ms, 50);
         assert_eq!(params.quiet_range_db, 6.0);
         assert_eq!(params.joint_ms, 5);
-        assert_eq!(params.short_gap_max_ms, 50);
+        assert_eq!(params.short_gap_max_ms, 10);
         assert_eq!(params.voiced_consonant_max_ms, 80);
         assert_eq!(params.stretch_min, 0.5);
         assert_eq!(params.stretch_max, 2.0);
