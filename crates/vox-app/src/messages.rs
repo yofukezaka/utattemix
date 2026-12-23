@@ -130,6 +130,14 @@ pub fn overwrite_question(path: &Path) -> String {
     )
 }
 
+/// 最近使ったプロジェクトの一覧から開こうとしたフォルダが見つからないときの、確認のダイアログの文。
+pub fn missing_recent_project_question(path: &Path) -> String {
+    format!(
+        "「{}」が見つかりません。 移動したか、外付けのドライブを外していないか確かめてください。 一覧から消しますか？",
+        path.display()
+    )
+}
+
 /// 保存の失敗の、「エラー」ウィンドウの文。 `path` はプロジェクトのフォルダのパス。
 pub fn save_error_message(path: &Path, error: &SaveError) -> String {
     match error {
@@ -331,6 +339,14 @@ mod tests {
                 &ProjectOpenFailure::FolderNotFound
             ),
             "「C:\\a\\b.voxproj」が見つかりません。 移動または削除されていないか確かめてください。"
+        );
+    }
+
+    #[test]
+    fn a_missing_recent_project_asks_whether_to_remove_it_from_the_list() {
+        assert_eq!(
+            missing_recent_project_question(Path::new(r"C:\a\b.voxproj")),
+            "「C:\\a\\b.voxproj」が見つかりません。 移動したか、外付けのドライブを外していないか確かめてください。 一覧から消しますか？"
         );
     }
 

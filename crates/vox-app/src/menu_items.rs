@@ -1,5 +1,5 @@
 //! メニューの項目の部品。 メニューごとの組み立て (`app/menu.rs`) が、項目の種類 (押せる項目、無効の項目、
-//! 開けるサブメニュー、無効のサブメニュー、チェック付きの項目、ラジオの項目) ごとに 1 つずつ呼ぶ。 項目の読み上げの名前は、
+//! 開けるサブメニュー、チェック付きの項目、ラジオの項目) ごとに 1 つずつ呼ぶ。 項目の読み上げの名前は、
 //! ショートカットの表記を含めない項目の名前とする。
 
 use eframe::egui;
@@ -28,18 +28,6 @@ pub fn disabled_item(ui: &mut egui::Ui, label: &str) {
     ui.add_enabled(false, egui::Button::new(label));
 }
 
-/// 常に無効のサブメニューを持つ項目 (サブメニューの矢印は egui が描く)。 無効のため、サブメニューは開かない。
-/// `children` は、サブメニューの中の項目の名前 (どれも無効)。
-pub fn disabled_submenu(ui: &mut egui::Ui, label: &str, children: &[&str]) {
-    ui.add_enabled_ui(false, |ui| {
-        ui.menu_button(label, |ui| {
-            for child in children {
-                disabled_item(ui, child);
-            }
-        });
-    });
-}
-
 /// 開けるサブメニューを持つ項目。 `children` は、サブメニューの中の項目の (名前, 有効か) で、上から並べる。
 /// 押された子の項目の番号を返す (押された項目は、メニューを閉じる)。
 pub fn submenu(ui: &mut egui::Ui, label: &str, children: &[(&str, bool)]) -> Option<usize> {
@@ -48,6 +36,39 @@ pub fn submenu(ui: &mut egui::Ui, label: &str, children: &[(&str, bool)]) -> Opt
         for (index, (child, enabled)) in children.iter().enumerate() {
             if item(ui, child, *enabled, None) {
                 chosen = Some(index);
+            }
+        }
+    });
+    chosen
+}
+
+/// サブメニューの中の 1 つの行。
+pub enum SubmenuEntry<'a> {
+    /// 押せる項目。 (名前, 有効か)。
+    Item(&'a str, bool),
+    /// 区切り線。
+    Separator,
+}
+
+/// 開けるサブメニューを持つ項目。 `entries` は、サブメニューの中の項目と区切り線で、上から並べる。
+/// 押された項目の `entries` の中の番号を返す (押された項目は、メニューを閉じる)。
+pub fn submenu_entries(
+    ui: &mut egui::Ui,
+    label: &str,
+    entries: &[SubmenuEntry<'_>],
+) -> Option<usize> {
+    let mut chosen = None;
+    ui.menu_button(label, |ui| {
+        for (index, entry) in entries.iter().enumerate() {
+            match entry {
+                SubmenuEntry::Item(child, enabled) => {
+                    if item(ui, child, *enabled, None) {
+                        chosen = Some(index);
+                    }
+                }
+                SubmenuEntry::Separator => {
+                    ui.separator();
+                }
             }
         }
     });
