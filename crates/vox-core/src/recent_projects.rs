@@ -279,7 +279,8 @@ impl RecentProjectsWriter {
                     let result = catch_unwind(AssertUnwindSafe(|| state.handle(&op)))
                         .unwrap_or_else(|payload| {
                             logging::log_panic("recent_projects_write", payload.as_ref());
-                            // 書けなかった操作として残す
+                            // 書けなかった操作として残し、メモリの一覧にも当てる
+                            op.apply(&mut state.memory);
                             state.unsaved.push(op.clone());
                             Err(RecentWriteError)
                         });

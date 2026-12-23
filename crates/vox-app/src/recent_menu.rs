@@ -45,8 +45,8 @@ fn last_chars(text: &str, count: usize) -> String {
 
 /// 場所 `path` を `max_chars` 文字 (char) 以内にして返す。 収まるときはそのまま。 収まらないときは、先頭の要素
 /// (ドライブ、例 `C:\`) + `…\` + 末尾の要素から、全体が `max_chars` 文字以内に収まるだけを残す。 先頭の要素を付けると
-/// 末尾の 1 要素さえ収まらないときは、末尾の 1 要素だけにする。 その 1 要素だけでも収まらないときは、その要素の末尾
-/// `max_chars - 1` 文字の前に `…` を付ける。
+/// 末尾の 1 要素さえ収まらないときは、先頭の要素を外して `…\` + 末尾の 1 要素にする。 それでも収まらないときは、
+/// その要素の末尾 `max_chars - 1` 文字の前に `…` を付ける。 省いたときは、必ず `…` が付く。
 pub fn elide_location(path: &Path, max_chars: usize) -> String {
     let full = path.to_string_lossy();
     if full.chars().count() <= max_chars {
@@ -68,8 +68,10 @@ pub fn elide_location(path: &Path, max_chars: usize) -> String {
     let prefix_chars = prefix.chars().count();
     let last_chars_count = last.chars().count();
     if prefix_chars + last_chars_count > max_chars {
-        return if last_chars_count <= max_chars {
-            last.clone()
+        // 先頭の要素は付けられない。 省いた印は残す
+        let mark = "…\\";
+        return if last_chars_count + mark.chars().count() <= max_chars {
+            format!("{mark}{last}")
         } else {
             format!("…{}", last_chars(last, max_chars.saturating_sub(1)))
         };

@@ -101,11 +101,23 @@ fn elide_location_cuts_a_single_trailing_element_longer_than_the_limit() {
 }
 
 #[test]
-fn elide_location_drops_the_drive_when_it_does_not_fit_with_the_last_element() {
-    // 末尾の要素だけなら 60 文字に収まるが、`C:\…\` を付けると超える
+fn elide_location_drops_the_drive_but_keeps_the_mark_when_it_does_not_fit_with_the_last_element() {
+    // 末尾の要素だけなら収まるが、`C:\…\` を付けると超える。 省いた印 `…\` は残す
     let name = "a".repeat(58);
     let path = format!(r"C:\x\{name}");
-    assert_eq!(elide_location(Path::new(&path), 60), name);
+    let elided = elide_location(Path::new(&path), 60);
+    assert_eq!(elided, format!(r"…\{name}"));
+    assert_eq!(elided.chars().count(), 60);
+}
+
+#[test]
+fn elide_location_cuts_a_last_element_of_fifty_nine_characters_after_the_mark() {
+    // 末尾の要素が 59 文字だと `…\` を付けると 61 文字になるので、`…` + 末尾 59 文字にする
+    let name = "b".repeat(59);
+    let path = format!(r"C:\x\{name}");
+    let elided = elide_location(Path::new(&path), 60);
+    assert_eq!(elided, format!("…{name}"));
+    assert_eq!(elided.chars().count(), 60);
 }
 
 // ---- 画面の準備 ----

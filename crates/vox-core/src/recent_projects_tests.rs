@@ -448,20 +448,22 @@ fn dropping_the_writer_finishes_the_queued_operations() {
     assert_eq!(stored_entries(tmp.path()), paths(&["b", "a"]));
 }
 
+/// 初めの `create_dir_all` だけパニックするファイル操作。
+struct PanicOnce {
+    armed: AtomicBool,
+}
+
+impl SettingsFs for PanicOnce {
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        if self.armed.swap(false, Ordering::SeqCst) {
+            panic!("偽の操作のパニック (テスト)");
+        }
+        RealSettingsFs.create_dir_all(path)
+    }
+}
+
 #[test]
 fn a_panicking_file_operation_is_reported_as_a_failure_and_the_worker_goes_on() {
-    struct PanicOnce {
-        armed: AtomicBool,
-    }
-    impl SettingsFs for PanicOnce {
-        fn create_dir_all(&self, path: &Path) -> io::Result<()> {
-            if self.armed.swap(false, Ordering::SeqCst) {
-                panic!("偽の操作のパニック (テスト)");
-            }
-            RealSettingsFs.create_dir_all(path)
-        }
-    }
-
     let tmp = TempDir::new("recent-panic");
     let fs = Arc::new(PanicOnce {
         armed: AtomicBool::new(true),
@@ -477,6 +479,30 @@ fn a_panicking_file_operation_is_reported_as_a_failure_and_the_worker_goes_on() 
     // パニックした操作も残り、次の書き込みに含まれる
     let result = next_list(&writer);
     assert_eq!(result.entries(), paths(&["b", "a"]));
+}
+
+#[test]
+fn a_panicking_file_operation_is_applied_to_the_memory_list() {
+    let tmp = TempDir::new("recent-panic-memory");
+    let fs = Arc::new(PanicOnce {
+        armed: AtomicBool::new(true),
+    });
+    let writer = RecentProjectsWriter::new(tmp.path().to_path_buf(), fs, RecentProjects::default());
+
+    writer.submit(RecentOp::Add(path("a")));
+    writer.wait_idle();
+    assert_eq!(writer.try_recv_result(), Some(Err(RecentWriteError)));
+
+    // 新しい版のファイルに切り替えると、書かずにメモリの一覧を返す。 パニックした操作もそこに入っている
+    tmp.write(
+        RECENT_PROJECTS_FILE,
+        br#"{"version":2,"projects":[{"path":"C:\\x.voxproj"}]}"#,
+    );
+    writer.submit(RecentOp::Add(path("b")));
+    writer.wait_idle();
+    let result = next_list(&writer);
+    assert_eq!(result.entries(), paths(&["b", "a"]));
+    assert!(!result.writable());
 }
 
 #[test]

@@ -13,7 +13,8 @@ use crate::project_tests::{
     Rig, RigOptions, open_failed, opened, project_events, rewrite_json, save_failed, saved,
 };
 use crate::recent_projects::{
-    RECENT_PROJECTS_FILE, RecentProjects, RecentWriteError, read_recent_projects,
+    RECENT_PROJECTS_FILE, RecentOp, RecentProjects, RecentProjectsWriter, RecentWriteError,
+    read_recent_projects,
 };
 use crate::settings_store::{RealSettingsFs, SettingsFs};
 use crate::test_support::{FakeSettingsFs, StopHandle, settings_dir_beside};
@@ -300,11 +301,27 @@ fn p9_an_unwritable_settings_folder_keeps_the_list_in_memory_without_errors() {
     assert_eq!(project_events(&events), vec![opened(&s4)]);
     assert_eq!(after, vec![]);
     assert_eq!(recent(&rig), vec![s4.clone(), p0.clone()]);
-    // 書けた後の次の書き込みで、書けなかった分も書く
+    // 書けるように戻す前に、別の書き手が項目 X を加える
+    let x = rig.dir("x.voxproj");
     fs.set_fail_create_dir_all(false);
+    let other_writer = RecentProjectsWriter::new(
+        settings_dir(&rig),
+        Arc::new(RealSettingsFs),
+        RecentProjects::default(),
+    );
+    other_writer.submit(RecentOp::Add(x.clone()));
+    other_writer.wait_idle();
+    drop(other_writer);
+    assert_eq!(
+        read_recent_projects(&settings_dir(&rig), &RealSettingsFs).entries(),
+        std::slice::from_ref(&x)
+    );
+
+    // 書けた後の次の書き込みで、書けなかった分も書く。 その結果を取り込むと、X も一覧に入る
     rig.session
         .remove_recent_project(&rig.dir("nothing.voxproj"));
-    assert_eq!(stored(&mut rig), vec![s4, p0]);
+    assert_eq!(stored(&mut rig), vec![s4.clone(), p0.clone(), x.clone()]);
+    assert_eq!(recent(&rig), vec![s4, p0, x]);
 }
 
 // ---- P11: ほかのファイルを変えない ----
