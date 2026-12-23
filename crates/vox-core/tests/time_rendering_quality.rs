@@ -1864,7 +1864,9 @@ fn check_short_gaps(at_phrase_boundary: bool) {
             }
             for (name, position, src) in seams {
                 // 間が無声の雑音なら、窓の中の元の信号そのものの 2 階差が母音より大きいので、元の信号の同じ位置の窓の値と
-                // 大きい方を基準にする (有声の間では母音の値と同じ)
+                // 大きい方を基準にする (有声の間では母音の値と同じ)。 無声の間の前後の端では、基準が子音の雑音で決まる
+                // (母音の値の約 26 倍) ので、間の前後の母音の側の乱れは、この検査では見えない。 子音の雑音が早く出る性質は
+                // docs/thoughts/2026-12-23-early-consonant-noise-at-stretch-end.md に記録している
                 let around =
                     largest_second_difference(&source[src as usize - 480..src as usize + 480]);
                 report.check(
@@ -1874,7 +1876,8 @@ fn check_short_gaps(at_phrase_boundary: bool) {
                     "倍",
                 );
             }
-            // 無音・無声の間では、声が途切れて端数を戻す所が間の前後の窓から外れうるので、A の母音の終わりの手前も測る
+            // 無音・無声の間では、作り直した母音の終わり近くの乱れを測る (声が途切れた所のつなぎは `time_render.rs` の
+            // 単体テストが確かめる)
             if front && class != FrameClass::Voiced {
                 let gap_start = spans[0].1 as usize;
                 report.check(
@@ -1961,8 +1964,17 @@ fn the_end_of_a_voiced_gap_neighbor_has_no_seam_at_any_carry() {
         .into_iter()
         .flat_map(|gap| (0..8).map(move |position| (gap, position * 30)))
         .collect();
-    // (条件の名前, A の終わりの継ぎ目の比)
-    let ratios: Vec<(String, f64)> = conditions
+    // 1 条件の結果。 rayon のスレッドの中で assert すると、落ちたときの文が出ないことがあるので、前提もここに含める
+    struct Swept {
+        case: String,
+        delta: i64,
+        b_shift: i64,
+        a_end: i64,
+        expected_a_end: i64,
+        /// A の終わりの継ぎ目の比。
+        ratio: f64,
+    }
+    let results: Vec<Swept> = conditions
         .par_iter()
         .flat_map_iter(|&(gap, offset)| {
             let a_end = 24_000 - gap + offset;
@@ -1984,35 +1996,46 @@ fn the_end_of_a_voiced_gap_neighbor_has_no_seam_at_any_carry() {
                     )],
                 );
                 let rendered = render(scene, false, &phrases);
-                let case = format!("間 {gap} 位置 +{offset} 移動 {delta}");
-                assert_eq!(rendered.note_shift(&phrases, 1), delta, "[{case}] B のずれ");
-                // A が B と同じだけ伸び縮みして、短い間の長さは変わらない
                 let a = rendered
                     .time_map
                     .note(phrases[0].notes()[0].id)
                     .expect("音符がある")
                     .span;
                 let end = a_end as i64 + delta;
-                assert_eq!(a.start.0 + a.len.0 as i64, end, "[{case}] A の終わり");
-                let ratio = seam_ratio_around(&rendered.samples, end as usize, reference);
-                (case, ratio)
+                Swept {
+                    case: format!("間 {gap} 位置 +{offset} 移動 {delta}"),
+                    delta,
+                    b_shift: rendered.note_shift(&phrases, 1),
+                    a_end: a.start.0 + a.len.0 as i64,
+                    expected_a_end: end,
+                    ratio: seam_ratio_around(&rendered.samples, end as usize, reference),
+                }
             })
         })
         .collect();
-    let largest = ratios.iter().map(|(_, ratio)| *ratio).fold(0.0, f64::max);
+    for result in &results {
+        let case = &result.case;
+        assert_eq!(result.b_shift, result.delta, "[{case}] B のずれ");
+        // A が B と同じだけ伸び縮みして、短い間の長さは変わらない
+        assert_eq!(result.a_end, result.expected_a_end, "[{case}] A の終わり");
+    }
+    let largest = results
+        .iter()
+        .map(|result| result.ratio)
+        .fold(0.0, f64::max);
     println!(
         "[S8 掃引] A の終わりの継ぎ目の比の最大 {largest:.4} 倍 ({} 条件)",
-        ratios.len()
+        results.len()
     );
-    let failures: Vec<String> = ratios
+    let failures: Vec<String> = results
         .iter()
-        .filter(|(_, ratio)| *ratio > SEAM_LIMIT || ratio.is_nan())
-        .map(|(case, ratio)| format!("[{case}] {ratio:.3} 倍"))
+        .filter(|result| result.ratio > SEAM_LIMIT || result.ratio.is_nan())
+        .map(|result| format!("[{}] {:.3} 倍", result.case, result.ratio))
         .collect();
     assert!(
         failures.is_empty(),
         "A の終わりの継ぎ目が基準 {SEAM_LIMIT} 倍を超えた ({} / {} 条件): {failures:?}",
         failures.len(),
-        ratios.len()
+        results.len()
     );
 }
