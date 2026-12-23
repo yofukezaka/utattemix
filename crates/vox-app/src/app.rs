@@ -30,6 +30,7 @@ use crate::file_dialog::{FileDialog, RfdFileDialog};
 use crate::guide::{self, GuideStage};
 use crate::inspector::{self, InspectorState, SliderLayout};
 use crate::interaction::{DEFAULT_PANEL_WIDTH, MAX_PANEL_WIDTH, MIN_PANEL_WIDTH};
+use crate::license_window::LicenseWindow;
 use crate::local_offset::{LocalOffset, SystemLocalOffset};
 use crate::lower_pane::{self, LowerBorderTool, LowerPaneHeight, LowerRects, LowerTab};
 use crate::messages::{
@@ -226,6 +227,7 @@ pub struct VoxApp {
     errors: ErrorWindow,
     audio_settings: AudioSettingsWindow,
     cache_settings: CacheSettingsWindow,
+    license_window: LicenseWindow,
     layout: Layout,
     repaint_after: Option<Duration>,
     /// 時間ルーラー・レーン・スクロールバーを押す操作。
@@ -293,6 +295,7 @@ impl VoxApp {
             errors: ErrorWindow::default(),
             audio_settings: AudioSettingsWindow::default(),
             cache_settings: CacheSettingsWindow::default(),
+            license_window: LicenseWindow::default(),
             layout: Layout::default(),
             repaint_after: None,
             timeline_tools: TimelineTools::new(),
@@ -1411,6 +1414,11 @@ impl VoxApp {
     #[cfg(test)]
     pub fn session(&self) -> &Session {
         &self.session
+    }
+
+    #[cfg(test)]
+    pub fn license_window(&self) -> &LicenseWindow {
+        &self.license_window
     }
 
     /// テストが、画面の操作を通さずにセッションを操作する (偽のデバイスの待ちなど)。
