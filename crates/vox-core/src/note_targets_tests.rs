@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use vox_model::{CurveOverride, CurveSpan, corrected_center};
+use vox_model::{CurveOverride, CurveSpan, corrected_center, correction_target};
 
 use crate::command::{
     NOTE_ID_VISITS, NOTE_SEQUENCE_CLONES, NoteTargets, cover_vocal_analysis, replace_notes,
@@ -540,7 +540,11 @@ fn frozen_apply_to_notes(doc: &Document) -> Option<Document> {
     let key = doc.key();
     frozen_replace_notes(doc, T1, analysis_in(doc), |note| {
         if targets.contains(&note.id) {
-            write_correction(note, corrected_center(note.center.base, key, 0.5));
+            let base = note.center.base;
+            write_correction(
+                note,
+                corrected_center(base, correction_target(base, key), 0.5),
+            );
         }
     })
 }
@@ -557,7 +561,11 @@ fn frozen_clear_of_notes(doc: &Document) -> Option<Document> {
 fn frozen_apply_all(doc: &Document) -> Option<Document> {
     let key = doc.key();
     frozen_replace_notes(doc, T1, analysis_in(doc), |note| {
-        write_correction(note, corrected_center(note.center.base, key, 0.5));
+        let base = note.center.base;
+        write_correction(
+            note,
+            corrected_center(base, correction_target(base, key), 0.5),
+        );
     })
 }
 

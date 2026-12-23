@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use vox_model::{
     AutoPitchRecord, Cents, Document, MusicalKey, Note, NoteId, TrackId, TrackRole, VocalAnalysis,
-    corrected_center,
+    corrected_center, correction_target,
 };
 
 use crate::command::{NoteTargets, cover_vocal_analysis, has_note, replace_notes};
@@ -176,7 +176,8 @@ pub(crate) fn apply_to_all(doc: &Document, amount: f64) -> Option<Document> {
     let changed = fold_tracks(doc, &tracks, |base, id, analysis| {
         let key = effective_key(base, id);
         replace_notes(base, id, analysis, NoteTargets::All, |note| {
-            let new_auto = corrected_center(note.center.base, key, amount);
+            let base = note.center.base;
+            let new_auto = corrected_center(base, correction_target(base, key), amount);
             write_correction(note, new_auto);
         })
     });
@@ -229,7 +230,8 @@ pub(crate) fn apply_to_notes(
     let targets: HashSet<NoteId> = notes.iter().copied().collect();
     let changed = replace_notes(doc, track, analysis, NoteTargets::Only(&targets), |note| {
         if notes.contains(&note.id) {
-            let new_auto = corrected_center(note.center.base, key, amount);
+            let base = note.center.base;
+            let new_auto = corrected_center(base, correction_target(base, key), amount);
             write_correction(note, new_auto);
         }
     });
