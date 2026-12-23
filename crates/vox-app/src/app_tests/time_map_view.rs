@@ -10,12 +10,13 @@
 //! 場面ごとの求め方は、各テストのコメントに書く。
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use egui::epaint::{ColorMode, RectShape};
 use egui::{Event, Key, Rect, Shape};
 use vox_core::{
     AnalysisFrames, AutoPitchRecord, Cents, Command, FrameClass, FrameCount, FrameOffset, Note,
-    OutputSpan, Seconds, TrackFrame, TrackId,
+    OutputSpan, Phrase, Seconds, TimeMap, TrackFrame, TrackId, TrackRole,
 };
 
 use super::note_selection::{at, ids};
@@ -23,6 +24,7 @@ use super::vocal_editor::{
     RATE, SCROLL_NOTCHES, curve_paths, near, note, note_a, note_fill, note_rects, rect_near,
 };
 use super::*;
+use crate::app::lane_time_map;
 
 const HOP: u32 = 240;
 const BAND_OUTLINE: Color32 = Color32::from_rgb(0x4A, 0x50, 0x62);
@@ -961,4 +963,182 @@ fn w9_the_background_of_the_two_line_text_stays_inside_the_window_at_the_bottom_
         background.contains_rect(text),
         "文 {text:?} は背景 {background:?} の中"
     );
+}
+
+// ---- 上段の波形 (#245。 `docs/superpowers/specs/2026-12-22-f118-timed-waveform.md` の X1・X5・X6) ----
+
+/// `index` 番目のトラックの、レーンの波形を写す時間マップ。
+fn lane_time_map_of(fixture: &Fixture, index: usize) -> Option<Arc<TimeMap>> {
+    lane_time_map(fixture.session(), &fixture.track_at(index))
+}
+
+/// 歌ってみたボーカルのレーン (先頭。 高さ 80 px) の、山の縦線 (長さ 10 px を超えるもの) の x。
+fn peak_xs(fixture: &Fixture) -> Vec<f32> {
+    let left = must(fixture.app().layout().timeline, "timeline").left();
+    let top = fixture.app().layout().lane_tops[0];
+    let color = ROLE_COLORS[0];
+    fixture
+        .shapes()
+        .into_iter()
+        .filter_map(|shape| match shape {
+            Shape::LineSegment { points, stroke }
+                if stroke.color == color
+                    && points[0].x == points[1].x
+                    && (points[1].y - points[0].y).abs() > 10.0
+                    && points
+                        .iter()
+                        .all(|point| point.y >= top && point.y <= top + 80.0) =>
+            {
+                Some(points[0].x - left)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// 無音の中の元 48000 (音符の始まり) にだけ山がある、48000 Hz、10 秒のステレオの歌ってみたボーカルに、音符を +4800 動かした
+/// 解析結果を入れ、開始位置補正を `offset` にした場面。
+fn peak_scene(label: &str, offset: i64) -> Fixture {
+    let mut fixture = Fixture::new(label);
+    let mut samples = vec![0i16; RATE as usize * 10 * 2];
+    samples[48000 * 2] = 30000;
+    samples[48000 * 2 + 1] = -30000;
+    let path = fixture.tmp.write("peak.wav", &wav_pcm16(2, RATE, &samples));
+    fixture.load(&path);
+    fixture.set_lower_height_for_scene();
+    fixture.calibrate_default(Some(1000.0));
+    fixture.install_analysis(
+        vec![moved(note(1, 48000, 48000, 6000.0, 1.0), 52800, 48000)],
+        Some(voiced_at(&[(200, 400)])),
+    );
+    fixture.scroll_vocal_to(SCROLL_NOTCHES);
+    if offset != 0 {
+        let track = fixture.track_id(0);
+        assert!(fixture.session_mut().apply(Command::SetOffset {
+            track,
+            samples: FrameOffset(offset),
+        }));
+        fixture.harness.run();
+    }
+    fixture
+}
+
+#[test]
+fn x1_only_a_cover_vocal_with_a_time_edit_gets_a_lane_time_map() {
+    let mut fixture = scene(
+        "x1-lane-map",
+        vec![note(1, 48000, 48000, 6000.0, 1.0)],
+        Some(voiced_at(&[(200, 400)])),
+    );
+    let path = fixture.tmp.write(
+        "original.wav",
+        &wav_pcm16(1, RATE, &vec![500i16; RATE as usize * 10]),
+    );
+    fixture.start_load("オリジナルボーカル", &path);
+    fixture.wait_jobs_and_reopen();
+    let cover = 0;
+    let original = 1;
+    assert_eq!(fixture.track_at(cover).role, TrackRole::CoverVocal);
+    assert_eq!(fixture.track_at(original).role, TrackRole::OriginalVocal);
+
+    // 時間の編集がない歌ってみたボーカル (解析結果はある)
+    assert!(
+        fixture
+            .session()
+            .time_map(fixture.track_id(cover))
+            .is_some()
+    );
+    assert!(lane_time_map_of(&fixture, cover).is_none(), "編集がない");
+
+    // 手の値を持つ、歌ってみたボーカルでないトラック
+    fixture.install_analysis_on(
+        original,
+        vec![moved(note(2, 48000, 48000, 6000.0, 1.0), 52800, 48000)],
+        Some(voiced_at(&[(200, 400)])),
+    );
+    let map = fixture.session().time_map(fixture.track_id(original));
+    assert!(
+        map.is_some_and(|map| map.has_time_edit()),
+        "前提: 時間マップには編集がある"
+    );
+    assert!(lane_time_map_of(&fixture, original).is_none(), "役割");
+
+    // 手の値を持つ歌ってみたボーカル
+    fixture.install_analysis_on(
+        cover,
+        vec![moved(note(1, 48000, 48000, 6000.0, 1.0), 52800, 48000)],
+        Some(voiced_at(&[(200, 400)])),
+    );
+    assert!(lane_time_map_of(&fixture, cover).is_some_and(|map| map.has_time_edit()));
+}
+
+#[test]
+fn x5_the_waveform_peak_at_a_note_start_lines_up_with_the_note_body() {
+    for offset in [-24000_i64, 0, 24000] {
+        let mut fixture = peak_scene("x5-peak", offset);
+        // 3200 px/秒 (15 サンプル/px) で、音符の本体の左端 (出力 52800 + 開始位置補正) を x = 100.25 にする
+        let start = (52800 + offset) as f64 / f64::from(RATE) - 100.25 / 3200.0;
+        zoom_view(&mut fixture, 20.0, 3200.0, start);
+        let body = bodies(&fixture, note_fill());
+        assert_eq!(body.len(), 1, "補正 {offset}");
+        assert!(
+            near(body[0].left(), 100.25),
+            "前提: 補正 {offset}、本体の左端 {}",
+            body[0].left()
+        );
+        // 左右のチャンネルの山が、本体の左端の列に 1 本ずつ
+        assert_eq!(peak_xs(&fixture), [100.0, 100.0], "補正 {offset}");
+    }
+}
+
+#[test]
+fn x5_the_waveform_peak_lines_up_at_the_default_zoom() {
+    // 100 px/秒 (480 サンプル/px) で、音符の本体の左端は (52800 + 開始位置補正) ÷ 480
+    for (offset, column) in [(-24000_i64, 60.0_f32), (0, 110.0), (24000, 160.0)] {
+        let fixture = peak_scene("x5-default-zoom", offset);
+        assert_close(
+            fixture.app().viewport().pixels_per_second,
+            100.0,
+            "既定の拡大率",
+        );
+        let body = bodies(&fixture, note_fill());
+        assert_eq!(body.len(), 1, "補正 {offset}");
+        assert!(
+            near(body[0].left(), column),
+            "前提: 補正 {offset}、本体の左端 {}",
+            body[0].left()
+        );
+        assert_eq!(peak_xs(&fixture), [column, column], "補正 {offset}");
+    }
+}
+
+#[test]
+fn x6_the_waveform_moves_in_the_same_frame_as_the_time_map() {
+    let mut fixture = peak_scene("x6-peak", 0);
+    let start = 52800.0 / f64::from(RATE) - 100.25 / 3200.0;
+    zoom_view(&mut fixture, 20.0, 3200.0, start);
+    assert_eq!(peak_xs(&fixture), [100.0, 100.0]);
+    // 音符の開始を 52800 → 52950 (150 サンプル = 10 px 後ろ) にする
+    let id = fixture.track_id(0);
+    let mut analysis = fixture
+        .track_at(0)
+        .analysis
+        .clone()
+        .expect("解析結果がある");
+    analysis.phrases = vec![Arc::new(
+        Phrase::new(vec![moved(
+            note(1, 48000, 48000, 6000.0, 1.0),
+            52950,
+            48000,
+        )])
+        .expect("音符 1 つのフレーズ"),
+    )];
+    let document = fixture
+        .session()
+        .document()
+        .with_track_analysis(id, Some(analysis))
+        .expect("トラックがある");
+    fixture.session_mut().push_version_for_test(document);
+    fixture.frame_with(Vec::new());
+    assert_eq!(peak_xs(&fixture), [110.0, 110.0]);
 }

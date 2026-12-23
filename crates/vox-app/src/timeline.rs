@@ -5,10 +5,11 @@
 //! `EditTool` の状態機械 (`TimelineTools`) が動かす。 描画は状態を読むだけにする。
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use eframe::egui::{self, Color32, Pos2, Rect, Shape, Stroke, vec2};
 use vox_core::{
-    Command, FrameOffset, PeakSource, Seconds, Session, Source, SourceFrame, TrackId,
+    Command, FrameOffset, PeakSource, Seconds, Session, Source, SourceFrame, TimeMap, TrackId,
     TrackTimebase, WaveformPeaks, ZOOMED_LEVEL, select_zoomed_source, visible_range,
 };
 
@@ -619,6 +620,8 @@ pub struct LaneSource<'a> {
     pub peaks: &'a WaveformPeaks,
     /// 波形の色 (トラックの役割の色)。
     pub color: Color32,
+    /// 時間の編集がある歌ってみたボーカルの時間マップ。 ほかのレーンは `None`。
+    pub time_map: Option<Arc<TimeMap>>,
 }
 
 /// 波形の縦線 1 本。 `x` は表示幅の左端から数えた px の列 (整数)。 `min`・`max` は振幅。
@@ -640,6 +643,9 @@ pub(crate) fn waveform_columns_counted(
     lane: &LaneSource<'_>,
     channel: usize,
 ) -> (Vec<Column>, usize) {
+    if let Some(map) = &lane.time_map {
+        return timed_waveform_columns_counted(vp, lane, map, channel);
+    }
     let source = lane.source;
     let channels = usize::from(source.channels);
     let max_level = *lane.peaks.levels().end();
@@ -739,6 +745,121 @@ pub(crate) fn waveform_columns_counted(
                 add(x, min, max);
             }
         }
+    }
+    (columns, reads)
+}
+
+/// 整数との差が 1e-6 未満なら、その整数とみなす (`visible_range` と同じ丸め)。
+fn snap_to_frame(position: f64) -> f64 {
+    let nearest = position.round();
+    if (position - nearest).abs() < 1e-6 {
+        nearest
+    } else {
+        position
+    }
+}
+
+/// 時間の編集があるレーンの縦線の列と、読んだ数。
+///
+/// 画面の 1 px の列を先に決め、列の左右の端を時間マップで元音源時刻に写して、その範囲の最小と最大を読む。 時間マップは
+/// 隙間のない単調な写しなので、1 つの列が読むのは元音源のひと続きの範囲になる。
+///
+/// 列は前の列が読み終えた所から読む。 列に入るサンプルが 32 以上なら、終わりを 32 の倍数に切り下げ (音源の終わりは
+/// 切り下げない)、残りは次の列が読む。 32 の倍数でない始まりの端数はサンプルを直接読み、そこから先は範囲に完全に入る
+/// ブロックだけで覆う。 列の終わりを越えて読まないので、後ろの音が早く出ることはなく、どのサンプルもちょうど 1 つの列に
+/// 入って、遅れても次の列までになる (線をつなぐ 1 サンプルを除く)。 読む数は 1 列 96 以下、1 回の描画で表示の幅 × 33 + 64
+/// 以下。
+fn timed_waveform_columns_counted(
+    vp: &TimeAxis,
+    lane: &LaneSource<'_>,
+    map: &TimeMap,
+    channel: usize,
+) -> (Vec<Column>, usize) {
+    let source = lane.source;
+    let frames = source.frames.0;
+    let channels = usize::from(source.channels);
+    let rate = f64::from(source.sample_rate);
+    let (min_level, max_level) = lane.peaks.levels().into_inner();
+    // 列 `column` の左端の出力時刻 (開始位置補正を足す前のフレーム)。 出力は [0, N) なので、外は端に寄せる
+    let output_at = |column: usize| {
+        let seconds = vp.start_sec.0 + column as f64 / vp.pixels_per_second;
+        snap_to_frame(seconds * rate - lane.offset.0 as f64).clamp(0.0, frames as f64)
+    };
+    // 出力時刻を写した元音源時刻以降の、最初のサンプルの番号
+    let source_at = |output: f64| (snap_to_frame(map.source_at(output)).ceil() as u64).min(frames);
+    let mut reads = 0_usize;
+    let mut columns: Vec<Column> = Vec::new();
+    // 列の右端は次の列の左端なので、写すのは 1 列に 1 回
+    let mut left = output_at(0);
+    let mut first = source_at(left);
+    // ここより前のサンプルは、前の列までに読んである。 `first` との差が、前の列から送られた残り (32 未満)
+    let mut covered = first;
+    for column in 0..vp.width_px.ceil() as usize {
+        let right = output_at(column + 1);
+        // [0, N) と重ならない列は作らない
+        if right <= left {
+            continue;
+        }
+        let end = source_at(right);
+        let count = end.saturating_sub(first);
+        let mut range = (f32::INFINITY, f32::NEG_INFINITY);
+        let mut merge = |(min, max): (f32, f32)| {
+            reads += 1;
+            range = (range.0.min(min), range.1.max(max));
+        };
+        let sample = |frame: u64| {
+            let value = lane.samples[frame as usize * channels + channel];
+            (value, value)
+        };
+        if count < 1 << ZOOMED_LEVEL {
+            // 1 つ前のサンプルも入れて、前の列と線をつなげる。 列にサンプルがなければ、前後の 1 つずつを読む
+            let stop = if count == 0 {
+                (first + 1).min(frames)
+            } else {
+                end
+            };
+            for frame in covered.saturating_sub(1)..stop {
+                merge(sample(frame));
+            }
+            covered = end;
+        } else {
+            let stop = if end == frames {
+                end
+            } else {
+                end >> ZOOMED_LEVEL << ZOOMED_LEVEL
+            };
+            let mut position = covered.next_multiple_of(1 << ZOOMED_LEVEL).min(stop);
+            for frame in covered..position {
+                merge(sample(frame));
+            }
+            while position < stop {
+                // 位置がそろい、残りに収まる最大の段。 音源の終わりは、欠けたブロックで残りを覆ってよい
+                let rest = stop - position;
+                let rest_level = if stop == frames {
+                    rest.next_power_of_two().ilog2()
+                } else {
+                    rest.ilog2()
+                };
+                let fit = position.trailing_zeros().min(rest_level);
+                // 段 6・7 は持たないので段 5 にする
+                let level = if fit < min_level {
+                    ZOOMED_LEVEL
+                } else {
+                    fit.min(max_level)
+                };
+                let block = position >> level;
+                merge(lane.peaks.block(channel as u16, level, block));
+                position = (block + 1) << level;
+            }
+            covered = stop;
+        }
+        columns.push(Column {
+            x: column as f64,
+            min: range.0,
+            max: range.1,
+        });
+        left = right;
+        first = end;
     }
     (columns, reads)
 }
