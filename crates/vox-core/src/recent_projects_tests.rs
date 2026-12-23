@@ -593,3 +593,271 @@ fn read_drops_duplicates_and_empty_paths_before_counting_the_limit() {
     assert_eq!(read.len(), 10);
     assert_eq!(read[9], PathBuf::from("C:\\p10.voxproj"));
 }
+
+// ---- 読めないときに上書きしない (feature doc f171。 ID は `## 検証項目`) ----
+
+/// `b`、`a` の順の一覧のファイルを持つ設定フォルダ。
+fn dir_with_b_a(label: &str) -> TempDir {
+    let tmp = TempDir::new(label);
+    tmp.write(
+        RECENT_PROJECTS_FILE,
+        &encode_recent_projects(&list_of(&["a", "b"])),
+    );
+    tmp
+}
+
+/// 以後の読み出しを `kind` で失敗させる。 `None` なら読めるようにする。
+fn set_read_error(fs: &FakeSettingsFs, kind: Option<io::ErrorKind>) {
+    *fs.read_error.lock().unwrap() = kind;
+}
+
+fn file_bytes(dir: &Path) -> Vec<u8> {
+    std::fs::read(dir.join(RECENT_PROJECTS_FILE)).expect("recent_projects.json がある")
+}
+
+/// 操作を 1 件渡し、終わるまで待って結果を取り出す。
+fn run(writer: &RecentProjectsWriter, op: RecentOp) -> Option<RecentWriteResult> {
+    writer.submit(op);
+    writer.wait_idle();
+    writer.try_recv_result()
+}
+
+/// 操作を 1 件渡し、書けた一覧を取り出す。
+fn run_written(writer: &RecentProjectsWriter, op: RecentOp) -> RecentProjects {
+    writer.submit(op);
+    writer.wait_idle();
+    next_list(writer)
+}
+
+#[test]
+fn an_unreadable_file_is_not_overwritten_by_any_operation() {
+    let cases = [
+        ("add", RecentOp::Add(path("c"))),
+        ("remove", RecentOp::Remove(path("a"))),
+        ("clear", RecentOp::Clear),
+    ];
+    for (label, op) in cases {
+        let tmp = dir_with_b_a(&format!("recent-unreadable-{label}"));
+        let original = file_bytes(tmp.path());
+        let fs = FakeSettingsFs::new();
+        set_read_error(&fs, Some(io::ErrorKind::PermissionDenied));
+        let writer = writer_for(tmp.path(), &fs);
+
+        let result = run(&writer, op);
+
+        assert_eq!(result, Some(Err(RecentWriteError)), "{label}");
+        assert_eq!(file_bytes(tmp.path()), original, "{label}");
+        assert_eq!(tmp_files(tmp.path()), Vec::<String>::new(), "{label}");
+        assert_eq!(
+            *fs.created.lock().unwrap(),
+            Vec::<PathBuf>::new(),
+            "{label}"
+        );
+        assert_eq!(fs.renames.load(Ordering::SeqCst), 0, "{label}");
+    }
+}
+
+#[test]
+fn operations_during_an_unreadable_file_are_kept_for_the_next_write() {
+    // (場合, 読めない間に加えるもの, 読めた後の `Add(e)` の一覧, 続く `Remove(c)` の一覧)
+    type Case<'a> = (&'a str, &'a [&'a str], &'a [&'a str], &'a [&'a str]);
+    let cases: [Case; 2] = [
+        ("one", &["c"], &["e", "c", "b", "a"], &["e", "b", "a"]),
+        (
+            "two",
+            &["c", "d"],
+            &["e", "d", "c", "b", "a"],
+            &["e", "d", "b", "a"],
+        ),
+    ];
+    for (label, kept, written, after_remove) in cases {
+        let tmp = dir_with_b_a(&format!("recent-unreadable-kept-{label}"));
+        let fs = FakeSettingsFs::new();
+        let writer = writer_for(tmp.path(), &fs);
+
+        set_read_error(&fs, Some(io::ErrorKind::PermissionDenied));
+        for name in kept {
+            let result = run(&writer, RecentOp::Add(path(name)));
+            assert_eq!(result, Some(Err(RecentWriteError)), "{label}");
+        }
+        set_read_error(&fs, None);
+        let list = run_written(&writer, RecentOp::Add(path("e")));
+
+        assert_eq!(list.entries(), paths(written), "{label}");
+        assert_eq!(stored_entries(tmp.path()), paths(written), "{label}");
+
+        let list = run_written(&writer, RecentOp::Remove(path("c")));
+        assert_eq!(list.entries(), paths(after_remove), "{label}");
+        assert_eq!(stored_entries(tmp.path()), paths(after_remove), "{label}");
+    }
+}
+
+#[test]
+fn a_kept_remove_or_clear_is_applied_at_the_next_write() {
+    // (場合, 読めない間の操作, 読めた後の `Add(e)` の一覧, 続く `Add(f)` の一覧)
+    type Case<'a> = (&'a str, Vec<RecentOp>, &'a [&'a str], &'a [&'a str]);
+    let cases: [Case; 2] = [
+        (
+            "remove",
+            vec![RecentOp::Remove(path("a"))],
+            &["e", "b"],
+            &["f", "e", "b"],
+        ),
+        (
+            "clear",
+            vec![RecentOp::Clear, RecentOp::Add(path("c"))],
+            &["e", "c"],
+            &["f", "e", "c"],
+        ),
+    ];
+    for (label, kept, written, next) in cases {
+        let tmp = dir_with_b_a(&format!("recent-unreadable-{label}-kept"));
+        let fs = FakeSettingsFs::new();
+        let writer = writer_for(tmp.path(), &fs);
+
+        set_read_error(&fs, Some(io::ErrorKind::PermissionDenied));
+        for op in kept {
+            let result = run(&writer, op);
+            assert_eq!(result, Some(Err(RecentWriteError)), "{label}");
+        }
+        set_read_error(&fs, None);
+        let list = run_written(&writer, RecentOp::Add(path("e")));
+
+        assert_eq!(list.entries(), paths(written), "{label}");
+        assert_eq!(stored_entries(tmp.path()), paths(written), "{label}");
+
+        // 残した操作は、二度と当てない
+        let list = run_written(&writer, RecentOp::Add(path("f")));
+        assert_eq!(list.entries(), paths(next), "{label}");
+        assert_eq!(stored_entries(tmp.path()), paths(next), "{label}");
+    }
+}
+
+#[test]
+fn entries_written_by_another_writer_during_an_unreadable_file_are_kept() {
+    let tmp = dir_with_b_a("recent-unreadable-other-writer");
+    let fs = FakeSettingsFs::new();
+    let writer = writer_for(tmp.path(), &fs);
+
+    set_read_error(&fs, Some(io::ErrorKind::PermissionDenied));
+    let result = run(&writer, RecentOp::Add(path("c")));
+    assert_eq!(result, Some(Err(RecentWriteError)));
+    let other = writer_for(tmp.path(), &FakeSettingsFs::new());
+    run_written(&other, RecentOp::Add(path("x")));
+
+    set_read_error(&fs, None);
+    let list = run_written(&writer, RecentOp::Add(path("e")));
+
+    assert_eq!(list.entries(), paths(&["e", "c", "x", "b", "a"]));
+    assert_eq!(
+        stored_entries(tmp.path()),
+        paths(&["e", "c", "x", "b", "a"])
+    );
+}
+
+#[test]
+fn a_missing_or_broken_file_is_rewritten_with_the_kept_operations() {
+    // `None` はファイルを消す
+    let cases: [(&str, Option<&[u8]>); 3] = [
+        ("missing", None),
+        ("broken", Some(b"{")),
+        ("empty", Some(b"")),
+    ];
+    for (label, bytes) in cases {
+        let tmp = dir_with_b_a(&format!("recent-unreadable-then-{label}"));
+        let fs = FakeSettingsFs::new();
+        let writer = writer_for(tmp.path(), &fs);
+
+        set_read_error(&fs, Some(io::ErrorKind::PermissionDenied));
+        let result = run(&writer, RecentOp::Add(path("c")));
+        assert_eq!(result, Some(Err(RecentWriteError)), "{label}");
+        match bytes {
+            Some(bytes) => {
+                tmp.write(RECENT_PROJECTS_FILE, bytes);
+            }
+            None => std::fs::remove_file(tmp.path().join(RECENT_PROJECTS_FILE)).unwrap(),
+        }
+        set_read_error(&fs, None);
+        let list = run_written(&writer, RecentOp::Add(path("e")));
+
+        assert_eq!(list.entries(), paths(&["e", "c"]), "{label}");
+        assert_eq!(stored_entries(tmp.path()), paths(&["e", "c"]), "{label}");
+    }
+}
+
+#[test]
+fn a_not_found_read_is_rewritten_at_once() {
+    let tmp = dir_with_b_a("recent-unreadable-not-found");
+    let fs = FakeSettingsFs::new();
+    set_read_error(&fs, Some(io::ErrorKind::NotFound));
+    let writer = writer_for(tmp.path(), &fs);
+
+    let list = run_written(&writer, RecentOp::Add(path("c")));
+
+    assert_eq!(list.entries(), paths(&["c"]));
+    assert_eq!(stored_entries(tmp.path()), paths(&["c"]));
+}
+
+#[test]
+fn a_newer_version_after_an_unreadable_file_is_not_written() {
+    // (場合, 読めるようになったときのファイル, 書くか, `Add(e)` の結果の一覧)
+    type Case<'a> = (&'a str, &'a [u8], bool, &'a [&'a str]);
+    let cases: [Case; 2] = [
+        (
+            "version-1",
+            br#"{"version":1,"projects":[{"path":"C:\\proj\\x.voxproj"}]}"#,
+            true,
+            &["e", "c", "x"],
+        ),
+        (
+            "version-2",
+            br#"{"version":2,"projects":[{"path":"C:\\proj\\x.voxproj"}]}"#,
+            false,
+            &["e", "c"],
+        ),
+    ];
+    for (label, bytes, writes, expected) in cases {
+        let tmp = dir_with_b_a(&format!("recent-unreadable-{label}"));
+        let fs = FakeSettingsFs::new();
+        let writer = writer_for(tmp.path(), &fs);
+
+        set_read_error(&fs, Some(io::ErrorKind::PermissionDenied));
+        let result = run(&writer, RecentOp::Add(path("c")));
+        assert_eq!(result, Some(Err(RecentWriteError)), "{label}");
+        tmp.write(RECENT_PROJECTS_FILE, bytes);
+        set_read_error(&fs, None);
+        let list = run_written(&writer, RecentOp::Add(path("e")));
+
+        assert_eq!(list.entries(), paths(expected), "{label}");
+        assert_eq!(list.writable(), writes, "{label}");
+        if writes {
+            assert_eq!(stored_entries(tmp.path()), paths(expected), "{label}");
+        } else {
+            assert_eq!(file_bytes(tmp.path()), bytes, "{label}");
+        }
+        assert_eq!(tmp_files(tmp.path()), Vec::<String>::new(), "{label}");
+    }
+}
+
+#[test]
+fn an_unreadable_file_and_a_failed_write_keep_the_order() {
+    let tmp = dir_with_b_a("recent-unreadable-order");
+    let fs = FakeSettingsFs::new();
+    let writer = writer_for(tmp.path(), &fs);
+
+    set_read_error(&fs, Some(io::ErrorKind::PermissionDenied));
+    let result = run(&writer, RecentOp::Add(path("c")));
+    assert_eq!(result, Some(Err(RecentWriteError)));
+    set_read_error(&fs, None);
+    fs.set_fail_rename(true);
+    let result = run(&writer, RecentOp::Add(path("d")));
+    assert_eq!(result, Some(Err(RecentWriteError)));
+    fs.set_fail_rename(false);
+    let list = run_written(&writer, RecentOp::Add(path("e")));
+
+    assert_eq!(list.entries(), paths(&["e", "d", "c", "b", "a"]));
+    assert_eq!(
+        stored_entries(tmp.path()),
+        paths(&["e", "d", "c", "b", "a"])
+    );
+}
