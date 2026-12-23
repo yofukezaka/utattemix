@@ -214,12 +214,9 @@ fn load_waits_for_the_stream_reopen_so_the_no_cover_vocal_notice_is_gone() {
         "読み込みから戻った時点で知らせが消えている"
     );
     // 知らせが消えたあとの配置が、戻った時点で落ち着いている (続けて描画しても動かない)
-    let tabs_top = fixture.app().layout().lower_tabs.map(|rect| rect.top());
-    fixture.harness.run_steps(3);
-    assert_eq!(
-        fixture.app().layout().lower_tabs.map(|rect| rect.top()),
-        tabs_top,
-        "読み込みから戻った時点で下段の位置が落ち着いている"
+    assert_layout_settled(
+        &mut fixture,
+        "読み込みから戻った時点で下段の位置が落ち着いている",
     );
     // 表示の高さが 400 であることは `calibrate_default` が確かめる
     fixture.calibrate_default(Some(1000.0));
@@ -256,15 +253,12 @@ fn release_opens_after_a_second(fake: &FakeOutput) -> std::thread::JoinHandle<()
     })
 }
 
-/// 下段の位置が、続けて 3 回描画しても動かない (戻った時点で配置が落ち着いている)。
+/// 下段の矩形が、続けて 3 回描画しても動かない (戻った時点で配置が落ち着いている)。 ステータス表示の行の増減は下段の
+/// 下端を動かし、上端は動かさないので、矩形全体を比べる。
 pub(super) fn assert_layout_settled(fixture: &mut Fixture, message: &str) {
-    let tabs_top = fixture.app().layout().lower_tabs.map(|rect| rect.top());
+    let lower = fixture.app().layout().lower;
     fixture.harness.run_steps(3);
-    assert_eq!(
-        fixture.app().layout().lower_tabs.map(|rect| rect.top()),
-        tabs_top,
-        "{message}"
-    );
+    assert_eq!(fixture.app().layout().lower, lower, "{message}");
 }
 
 #[test]

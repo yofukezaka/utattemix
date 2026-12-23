@@ -3073,6 +3073,7 @@ version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
  "eframe",
+ "egui-winit",
  "egui_kittest",
  "rfd",
  "tracing",

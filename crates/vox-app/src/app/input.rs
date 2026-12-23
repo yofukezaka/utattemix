@@ -312,7 +312,7 @@ impl VoxApp {
         }
         self.track_list_width
             .show_cursor(ctx, self.layout.resize_handle, pos);
-        self.lower_height
+        self.upper_height
             .show_cursor(ctx, self.layout.lower_handle, pos);
         self.side_pane_width
             .show_cursor(ctx, self.layout.side_pane_handle, pos);
@@ -538,7 +538,7 @@ impl VoxApp {
                 .handle(&mut self.session, &mut env, ToolEvent::Press(pos));
         } else if panels::handle_contains(lower_handle, pos) {
             let mut env = LowerBorderEnv {
-                height: &mut self.lower_height,
+                height: &mut self.upper_height,
                 column_height: column_height(&self.layout),
             };
             self.lower_border
@@ -572,7 +572,7 @@ impl VoxApp {
         self.side_pane_border
             .handle(&mut self.session, &mut env, event);
         let mut env = LowerBorderEnv {
-            height: &mut self.lower_height,
+            height: &mut self.upper_height,
             column_height: column_height(&self.layout),
         };
         self.lower_border.handle(&mut self.session, &mut env, event);
