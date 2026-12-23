@@ -5,6 +5,7 @@
 
 use egui::accesskit::{Role, Toggled};
 
+use super::project::{cannot_open_message, edit_project, json_field, make_project, set_value};
 use super::*;
 use crate::guide::GuideStage;
 use crate::lower_pane::LowerTab;
@@ -859,12 +860,14 @@ fn p9_view_menu_toggles_the_side_pane_and_width_is_saved() {
     // 隠した状態で保存し、新規プロジェクトのあとに開く
     fixture.toggle_view_item("右ペイン");
     let song = fixture.save_as("p9");
+    // 隠した状態でも、ファイルには画面の幅を書く
+    assert_eq!(json_field(&song, "inspector_width"), "300.0");
     fixture.file_item("新規プロジェクト");
     fixture.wait_reopen();
     assert_close(
         fixture.app().side_pane_width(),
-        280.0,
-        "新規プロジェクトの既定の幅",
+        300.0,
+        "新規プロジェクトでも変えた幅のまま",
     );
     assert!(fixture.app().layout().side_pane.is_some());
     fixture.open_dir(&song);
@@ -1139,4 +1142,182 @@ fn p10_ui_states_survive_new_and_open() {
     same_ui(&fixture, "新規プロジェクトのあと");
     fixture.open_dir(&song);
     same_ui(&fixture, "開いたあと");
+}
+
+// ---- プロジェクトの切り替えと配置 (feature doc f174 の P1・P2) ----
+
+/// 切り替える先のプロジェクトの表示設定を、画面とは違う幅 (150 px と 220 px) にする。 拡大率は、表示設定が反映された
+/// ことを確かめるために 200 にする。
+pub(super) fn set_switch_view(dir: &Path) {
+    edit_project(dir, |text| {
+        let text = set_value(text, "pixels_per_second", "200.0");
+        let text = set_value(&text, "track_list_width", "150.0");
+        set_value(&text, "inspector_width", "220.0")
+    });
+}
+
+/// 切り替える先のプロジェクト `p1.voxproj` (`a.wav` のトラック 1 つ、表示設定は `set_switch_view`)。
+fn switch_project(fixture: &Fixture) -> PathBuf {
+    let a = fixture.write_a();
+    let dir = make_project(fixture.tmp.path(), "p1", &[&a], &[1.0]);
+    set_switch_view(&dir);
+    dir
+}
+
+impl Fixture {
+    /// 境界をドラッグして、トラック一覧を 300 px、右ペインを 400 px、上段の高さを 390 px (既定の 440 px より 50 px
+    /// 低い) にする。
+    #[track_caller]
+    pub(super) fn resize_panes(&mut self) {
+        let list = must(self.app().layout().resize_handle, "resize_handle").center();
+        self.drag(list, list + vec2(100.0, 0.0));
+        let side = must(self.app().layout().side_pane_handle, "side_pane_handle").center();
+        self.drag(side, side - vec2(120.0, 0.0));
+        let lower = self.lower_handle_center();
+        self.drag(lower, lower - vec2(0.0, 50.0));
+        self.assert_resized_panes("ドラッグの後");
+    }
+
+    /// 2 つの幅と上段の元の高さが、`resize_panes` の値のままであることを確かめる (ペインは表示していること)。
+    #[track_caller]
+    pub(super) fn assert_resized_panes(&self, what: &str) {
+        assert_close(
+            self.app().track_list_width(),
+            300.0,
+            &format!("{what}: トラック一覧の幅"),
+        );
+        assert_close(
+            self.app().side_pane_width(),
+            400.0,
+            &format!("{what}: 右ペインの幅"),
+        );
+        assert_eq!(
+            self.app().preferred_upper_height(),
+            Some(390.0),
+            "{what}: 上段の高さ"
+        );
+    }
+}
+
+#[test]
+fn p1_opening_a_project_keeps_the_pane_widths_and_the_upper_height() {
+    let mut fixture = Fixture::new("f174-p1-open");
+    let dir = switch_project(&fixture);
+    fixture.resize_panes();
+    fixture.open_dir(&dir);
+    assert_eq!(fixture.track_count(), 1);
+    assert_eq!(
+        fixture.app().viewport().pixels_per_second,
+        200.0,
+        "表示設定は反映する"
+    );
+    fixture.assert_resized_panes("開く");
+}
+
+#[test]
+fn p1_new_project_keeps_the_pane_widths_and_the_upper_height() {
+    let mut fixture = Fixture::new("f174-p1-new");
+    fixture.resize_panes();
+    fixture.file_item("新規プロジェクト");
+    fixture.wait_reopen();
+    assert_eq!(fixture.track_count(), 0);
+    fixture.assert_resized_panes("新規");
+}
+
+#[test]
+fn p1_a_failed_open_keeps_the_pane_widths_and_the_upper_height() {
+    let mut fixture = Fixture::new("f174-p1-failed");
+    let dir = switch_project(&fixture);
+    edit_project(&dir, |text| set_value(text, "volume_db", "1e999"));
+    fixture.resize_panes();
+    fixture.open_dir(&dir);
+    assert_eq!(fixture.error_messages(), vec![cannot_open_message(&dir)]);
+    assert_eq!(fixture.track_count(), 0);
+    fixture.assert_resized_panes("開くのに失敗");
+}
+
+#[test]
+fn p1_hidden_panes_keep_their_widths_across_a_switch() {
+    let mut fixture = Fixture::new("f174-p1-hidden");
+    let dir = switch_project(&fixture);
+    edit_project(&dir, |text| {
+        let text = set_value(text, "track_list", "false");
+        set_value(&text, "inspector", "false")
+    });
+    fixture.resize_panes();
+    fixture.toggle_view_item("トラック一覧");
+    fixture.toggle_view_item("右ペイン");
+
+    // 2 つのペインを隠して保存したプロジェクトを開く: 隠れたままで、出すと元の幅
+    fixture.open_dir(&dir);
+    assert_eq!(fixture.track_count(), 1);
+    assert!(!fixture.app().view_settings().panels.track_list);
+    assert!(!fixture.app().view_settings().panels.inspector);
+    fixture.toggle_view_item("トラック一覧");
+    fixture.toggle_view_item("右ペイン");
+    fixture.assert_resized_panes("開いた後に出した");
+
+    // 2 つのペインを隠したまま新規にする: 表示は既定に戻り、元の幅で出る
+    fixture.toggle_view_item("トラック一覧");
+    fixture.toggle_view_item("右ペイン");
+    fixture.file_item("新規プロジェクト");
+    fixture.wait_reopen();
+    assert!(fixture.app().view_settings().panels.track_list);
+    assert!(fixture.app().view_settings().panels.inspector);
+    fixture.assert_resized_panes("新規");
+}
+
+/// 境界 `from` を押して `moved` だけ動かした最中に差し替えを起こし、その後に同じ向きへ 50 px 動かして離す。
+/// 幅 (`width` で読む) は、差し替えの前から最後まで `expected`。
+#[track_caller]
+fn replace_during_a_border_drag(
+    fixture: &mut Fixture,
+    from: Pos2,
+    moved: egui::Vec2,
+    width: fn(&VoxApp) -> f64,
+    expected: f64,
+) {
+    fixture.write_a();
+    fixture.harness.hover_at(from);
+    fixture.harness.drag_at(from);
+    fixture.harness.run();
+    fixture.hover(from + moved);
+    assert_close(width(fixture.app()), expected, "動かした幅");
+
+    fixture.replace_by_opening_a_project("a.wav");
+    assert_eq!(fixture.track_count(), 1, "差し替わった");
+    assert_close(width(fixture.app()), expected, "差し替えの時点の幅のまま");
+
+    let further = moved + moved.normalized() * 50.0;
+    fixture.hover(from + further);
+    assert_close(width(fixture.app()), expected, "動きは幅を変えない");
+    fixture.harness.drop_at(from + further);
+    fixture.harness.run();
+    assert_close(width(fixture.app()), expected, "離しは幅を変えない");
+}
+
+#[test]
+fn p2_a_replacement_during_a_track_list_border_drag_keeps_the_width() {
+    let mut fixture = Fixture::new("f174-p2-list");
+    let from = must(fixture.app().layout().resize_handle, "resize_handle").center();
+    replace_during_a_border_drag(
+        &mut fixture,
+        from,
+        vec2(30.0, 0.0),
+        VoxApp::track_list_width,
+        230.0,
+    );
+}
+
+#[test]
+fn p2_a_replacement_during_a_side_pane_border_drag_keeps_the_width() {
+    let mut fixture = Fixture::new("f174-p2-side");
+    let from = must(fixture.app().layout().side_pane_handle, "side_pane_handle").center();
+    replace_during_a_border_drag(
+        &mut fixture,
+        from,
+        vec2(-30.0, 0.0),
+        VoxApp::side_pane_width,
+        310.0,
+    );
 }

@@ -21,8 +21,10 @@ mod icon_assets_tests;
 mod inspector;
 mod interaction;
 mod lane_axis;
+mod layout_memory;
 mod license_window;
 mod local_offset;
+mod log_bridge;
 mod lower_pane;
 mod menu_items;
 mod messages;
@@ -66,8 +68,9 @@ const APP_TITLE: &str = "Utattemix";
 #[global_allocator]
 static ALLOCATOR: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
 
-/// ウィンドウの設定。 ウィンドウとタスクバーのアイコンは `assets/icon.png` を使う
-fn native_options() -> eframe::NativeOptions {
+/// ウィンドウの設定。 ウィンドウとタスクバーのアイコンは `assets/icon.png` を使う。 `persistence_path` は、
+/// 配置の記憶のファイル (指定しないと eframe は `%APPDATA%` に置く)
+fn native_options(persistence_path: std::path::PathBuf) -> eframe::NativeOptions {
     // 埋め込んだ固定のファイルなので、読めないときは止めてよい (テストで確かめる)
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
         .expect("assets/icon.png is a readable PNG");
@@ -77,6 +80,7 @@ fn native_options() -> eframe::NativeOptions {
             .with_icon(icon)
             .with_inner_size(window_placement::INITIAL_INNER_SIZE),
         renderer: eframe::Renderer::Wgpu,
+        persistence_path: Some(persistence_path),
         ..Default::default()
     }
 }
@@ -94,6 +98,8 @@ fn main() -> eframe::Result {
     // panic のフックは、購読者を設定した後に入れる。 UI スレッド (ここ) の panic は、行を書き終えるのを待つ
     vox_core::panic_log::install(logging.flusher());
     startup::log_started(pid);
+    // eframe が `log` で知らせる配置の記憶の失敗を、ログに残す。 eframe がファイルを読む前に設定する
+    log_bridge::install();
     let log_guard = logging.into_guard();
 
     // フォントの読み込みはイベントループを始める前 (ウィンドウを出す前) に行う。
@@ -116,16 +122,34 @@ fn main() -> eframe::Result {
         pid,
     );
 
+    let layout_path = layout_memory::file_path(&vox_core::default_settings_dir());
+    // eframe は、ファイルを開けないことを知らせないので、読む前に確かめる
+    layout_memory::warn_if_unreadable(&layout_path);
+
     let result = eframe::run_native(
         APP_TITLE,
-        native_options(),
+        native_options(layout_path),
         Box::new(move |cc| {
             cc.egui_ctx.set_fonts(font_definitions);
-            // 初回の位置と最大化は、ウィンドウが隠れているうちに決める (eframe のウィンドウなしの `CreationContext` では `winit_window()` が `None`)
+            // ウィンドウの記憶を読めたときは、eframe が戻した位置・大きさ・最大化のままにする。 読めないときは、初回の
+            // 位置と最大化を、ウィンドウが隠れているうちに決める (eframe のウィンドウなしの `CreationContext` では
+            // `winit_window()` が `None`)
+            let saved = layout_memory::load(cc.storage);
+            let normal = layout_memory::normal_geometry_or_place(saved.window.as_ref(), || {
+                cc.winit_window()
+                    .map(|window| window_placement::place_first_window(window))
+            });
+            let mut window_memory = layout_memory::WindowMemory::new(normal);
+            // 配置が決まった後の、最初の写し
             if let Some(window) = cc.winit_window() {
-                window_placement::place_first_window(window);
+                window_memory.observe_window(window);
             }
-            Ok(Box::new(app::VoxApp::new(cc, session)))
+            Ok(Box::new(app::VoxApp::new(
+                cc,
+                session,
+                saved.panes,
+                window_memory,
+            )))
         }),
     );
     // 失敗なら理由を書き、終了を書き、渡した行を書き終えるのを待ってから (最大 2 秒) 結果を返す

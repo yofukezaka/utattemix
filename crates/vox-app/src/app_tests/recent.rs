@@ -7,6 +7,7 @@ use eframe::egui::Key;
 use vox_core::{RECENT_PROJECTS_FILE, RecentProjects, encode_recent_projects};
 
 use super::menu::PopupItem;
+use super::panes::set_switch_view;
 use super::project::{CONFIRM, Op, ScriptFs, cannot_open_message, make_project};
 use super::*;
 use crate::recent_menu::{elide_location, recent_labels};
@@ -340,6 +341,27 @@ fn p7_clear_empties_the_list_and_the_file_and_keeps_the_project_folders() {
         ..SessionConfig::default()
     });
     assert_eq!(again.recent_projects().to_vec(), Vec::<PathBuf>::new());
+}
+
+// ---- f174 の P1: 一覧から開いても配置を変えない ----
+
+#[test]
+fn p1_opening_from_the_recent_list_keeps_the_pane_widths_and_the_upper_height() {
+    let (mut fixture, _projects, _fs) = fixture_seeded_by("rc-f174-p1", |tmp, a| {
+        let dir = make_project(tmp.path(), "p1", &[a], &[1.0]);
+        set_switch_view(&dir);
+        vec![dir]
+    });
+    fixture.resize_panes();
+    fixture.choose_recent("p1.voxproj");
+    fixture.wait_jobs_and_reopen();
+    assert_eq!(fixture.track_count(), 1);
+    assert_eq!(
+        fixture.app().viewport().pixels_per_second,
+        200.0,
+        "表示設定は反映する"
+    );
+    fixture.assert_resized_panes("一覧から開く");
 }
 
 // ---- P5: 一覧から開く ----
