@@ -1897,7 +1897,7 @@ mod tests {
         };
         let mut axis = PitchAxis::new();
         axis.set_view_height(400.0);
-        axis.center_on(Cents(6000.0));
+        axis.center_on(Cents(6000.0), 400.0);
         let selected = BTreeSet::new();
         run(&VocalEditorView {
             keys: None,

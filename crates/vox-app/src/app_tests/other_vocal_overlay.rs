@@ -531,7 +531,7 @@ fn o2_an_overlay_has_no_decorations() {
 // ---- P1・P2・O3: 半透明の音符のクリックでトラックを切り替える ----
 
 /// 歌ってみたボーカルが 2 本の場面 (`two_covers`) で、トラック一覧の先頭の行 (A) を選ぶ。 縦の表示位置は `SCROLL_NOTCHES` 段。
-fn two_covers_with_first_selected(label: &str) -> Fixture {
+pub(super) fn two_covers_with_first_selected(label: &str) -> Fixture {
     let mut fixture = two_covers(label);
     fixture.click_row(0);
     fixture.scroll_vocal_to(SCROLL_NOTCHES);
@@ -541,7 +541,7 @@ fn two_covers_with_first_selected(label: &str) -> Fixture {
 
 impl Fixture {
     /// 最初の半透明の音符の本体の中心 (画面の座標)。
-    fn first_overlay_center(&self) -> Pos2 {
+    pub(super) fn first_overlay_center(&self) -> Pos2 {
         let fills = self.overlay_fills();
         assert!(!fills.is_empty(), "半透明の音符がある");
         fills[0].rect.center()
