@@ -47,11 +47,22 @@ pub struct NoteLimits {
 }
 
 /// 間の配置の材料。 `limit_len` は縮む限界 (G)。 `is_short` は短い間。
+///
+/// 長さが変わらない間は、くっついた隣 (`len == 0`) と短い間 (`is_short`) である (`keeps_len`)。 曲の頭と終わりの
+/// 間は `is_short` にならないので、0 フレームのときだけ長さが変わらない。 長さが変わらない間は `len` のまま扱い、
+/// `limit_len` は使わない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GapLimits {
     pub len: u64,
     pub limit_len: u64,
     pub is_short: bool,
+}
+
+impl GapLimits {
+    /// 長さが変わらない間か。
+    pub fn keeps_len(&self) -> bool {
+        self.len == 0 || self.is_short
+    }
 }
 
 /// 解決した後の音符の開始位置と長さ (開始位置補正を足す前の出力時刻)。
@@ -324,6 +335,14 @@ struct Chain<V> {
     /// 変数ごとの範囲。
     base: Vec<Interval<V>>,
     /// `step[n].lo <= x[n] - x[n - 1] <= step[n].hi` (n >= 1)。
+    ///
+    /// 変数の範囲を「手前の条件から決まる範囲」と「後ろの条件から決まる範囲」の重なりとして求められるのは、
+    /// すべての差で `lo <= hi` のときだけである (空の差があると、重なりが空でないのに解がないことがある)。
+    /// 今それが成り立つのは、次のため (N は音源の長さ)。
+    /// - 音符の長さ: 下限はもとの長さ、最短の長さ、もとと希望の小さい方のどれかで、上限は順にもとの長さ、N か
+    ///   希望の長さ、大きい方である。 最短の長さはもとの長さ以下 (もとの長さは N 以下)、希望の長さは最短の長さ以上。
+    /// - 間の長さ: 変わらない間は下限と上限が同じ。 ほかは下限が `limit_len` で、間の長さ (N 以下) を超えず、
+    ///   上限が N。
     step: Vec<Interval<V>>,
 }
 
@@ -420,7 +439,12 @@ impl PlacementSolver {
     }
 
     /// 値が δ に比例して動くときの、δ = 0 の解と、その解が同じ式のまま正しい最大の δ (0 以上)。
-    /// 正しい幅より短いことはあるが、長いことはない。
+    /// 正しい幅より短いことはあるが、長いことはない。 `manuals` は `notes()` と同じ順と件数。
+    ///
+    /// - δ は 0 以上の向きだけである。 負の向きに動かすときは、傾きの符号を逆にして渡す (返る傾きも、逆にした
+    ///   δ に対する値になる)。
+    /// - 途中で `len` が負になる δ は、長さ 0 を渡した `solve` と同じ扱いになる。
+    /// - `u64` の長さが `i64::MAX` を超える値は、`i64::MAX` に収めて渡す。
     pub fn solve_linear(&self, manuals: &[Option<LinearSpan>]) -> (Vec<LinearSpan>, u64) {
         debug_assert_eq!(manuals.len(), self.notes.len());
         let mut arith = Tracked { width: u64::MAX };
@@ -502,7 +526,7 @@ impl PlacementSolver {
     /// ときだけ `Some(0)`。
     fn coupled(&self, i: usize) -> Option<i128> {
         let gap = &self.gaps[i];
-        (gap.len == 0 || gap.is_short).then_some(i128::from(gap.len))
+        gap.keeps_len().then_some(i128::from(gap.len))
     }
 
     /// 次が、くっついているか短い間を挟む、手で決めていない伸ばせない音符か、終わりの間が 0 フレームの
@@ -1978,12 +2002,11 @@ mod tests {
     }
 
     /// `solve_linear` の結果が、返った幅の中の δ で、値を入れ直した `solve` と一致することを確かめる。
-    /// 幅を返す。
     fn assert_linear_holds(
         solver: &PlacementSolver,
         manuals: &[Option<LinearSpan>],
         context: &str,
-    ) -> u64 {
+    ) {
         let (spans, width) = solver.solve_linear(manuals);
         assert_eq!(spans.len(), manuals.len(), "{context}");
         let limit = width.min(1_000_000);
@@ -2000,7 +2023,6 @@ mod tests {
                 "{context}: δ = {t} (幅 {width}) {manuals:?}"
             );
         }
-        width
     }
 
     #[test]
@@ -2087,6 +2109,106 @@ mod tests {
         assert_eq!(
             solver.solve_linear(&[Some(span(moving(2691), fixed(300)))]),
             (vec![span(fixed(2690), fixed(300))], u64::MAX)
+        );
+    }
+
+    #[test]
+    fn a_gap_keeps_its_len_when_touching_or_short() {
+        let gap = |len, is_short| GapLimits {
+            len,
+            limit_len: 1,
+            is_short,
+        };
+        assert!(gap(0, false).keeps_len());
+        assert!(gap(10, true).keeps_len());
+        assert!(!gap(11, false).keeps_len());
+    }
+
+    #[test]
+    fn solve_linear_reports_the_width_across_glued_and_short_gaps() {
+        let params = TimeMapParams::default();
+        let fixed = |at| Linear { at, slope: 0 };
+        let up = |at| Linear { at, slope: 1 };
+        let down = |at| Linear { at, slope: -1 };
+        let span = |start, len| LinearSpan { start, len };
+        let solve = |spec: &[NoteSpec], manuals: &[Option<LinearSpan>]| {
+            let ranges: Vec<(u64, u64)> =
+                spec.iter().map(|&(start, end, _)| (start, end)).collect();
+            let analysis = standard_frames(&ranges, 3000);
+            let phrases = phrases(build_notes(spec));
+            let solver = PlacementSolver::new(&input(&phrases, Some(&analysis), 3000, &params));
+            solver.map(|solver| solver.solve_linear(manuals))
+        };
+        // くっついた A・B・C の B を後ろへ。 C が最短の 100 になる δ = 200 まで同じ式。
+        let glued = [(1000, 1300, None), (1300, 1600, None), (1600, 1900, None)];
+        assert_eq!(
+            solve(&glued, &[None, Some(span(up(1300), fixed(300))), None]),
+            Some((
+                vec![
+                    span(fixed(1000), up(300)),
+                    span(up(1300), fixed(300)),
+                    span(up(1600), down(300)),
+                ],
+                200
+            ))
+        );
+        // 同じ場面で B を前へ。 A が最短の 100 になる δ = 200 まで。
+        assert_eq!(
+            solve(&glued, &[None, Some(span(down(1300), fixed(300))), None]),
+            Some((
+                vec![
+                    span(fixed(1000), down(300)),
+                    span(down(1300), fixed(300)),
+                    span(down(1600), up(300)),
+                ],
+                200
+            ))
+        );
+        // 間 10 (短い間) は長さを保つので、くっついた場面と同じ幅。
+        let short = [(1000, 1300, None), (1310, 1610, None), (1620, 1920, None)];
+        assert_eq!(
+            solve(&short, &[None, Some(span(up(1310), fixed(300))), None]),
+            Some((
+                vec![
+                    span(fixed(1000), up(300)),
+                    span(up(1310), fixed(300)),
+                    span(up(1620), down(300)),
+                ],
+                200
+            ))
+        );
+        // くっついた 2 音符をまとめて後ろへ。 終わりの間が G (10) になる δ = 1390 まで。
+        assert_eq!(
+            solve(
+                &glued[..2],
+                &[
+                    Some(span(up(1000), fixed(300))),
+                    Some(span(up(1300), fixed(300)))
+                ]
+            ),
+            Some((
+                vec![span(up(1000), fixed(300)), span(up(1300), fixed(300))],
+                1390
+            ))
+        );
+        // 短い間を挟む 3 音符をまとめて後ろへ。 δ = 2990 − 1920 = 1070 まで。
+        assert_eq!(
+            solve(
+                &short,
+                &[
+                    Some(span(up(1000), fixed(300))),
+                    Some(span(up(1310), fixed(300))),
+                    Some(span(up(1620), fixed(300)))
+                ]
+            ),
+            Some((
+                vec![
+                    span(up(1000), fixed(300)),
+                    span(up(1310), fixed(300)),
+                    span(up(1620), fixed(300)),
+                ],
+                1070
+            ))
         );
     }
 
