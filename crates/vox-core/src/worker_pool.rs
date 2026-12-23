@@ -1,4 +1,5 @@
-//! ワーカープール (ADR 0030)。 解析 (`AnalyzeJob`・`PitchMarkJob`) とレンダリング (`RenderJobs`) が 1 つのプールを共有する。
+//! ワーカープール (ADR 0030)。 解析 (`AnalyzeJob`・`PitchMarkJob`)、レンダリング (`RenderJobs`)、書き出しの音を作る計算
+//! (`ExportContent::render`。 ピッチマークを求める処理とレンダリング) が 1 つのプールを共有する。
 //!
 //! プールは、最初に要るとき (`get` の最初の呼び出し) に 1 回だけ作る。
 

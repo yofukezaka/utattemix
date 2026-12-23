@@ -453,7 +453,8 @@ mod tests {
 
     #[test]
     fn too_many_resampled_tracks_are_refused() {
-        // 256 本ちょうどのリサンプラーは数 GB 近くなるので、境界は本数の判定だけで確かめる。
+        // 256 本ちょうどのリサンプラーは、入力のバッファだけでモノラルでも約 0.8 GB になるので、境界は本数の判定だけで
+        // 確かめる。
         assert_eq!(check_resampled_count(256), Ok(()));
         assert_eq!(
             check_resampled_count(257),
