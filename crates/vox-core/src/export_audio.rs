@@ -220,6 +220,23 @@ impl ContentTrack {
     }
 }
 
+/// 書き出すフレームの範囲。 `end` は曲の終わりのフレーム番号。 `range` の `None` は曲全体。 秒は始まりと終わりを別々に
+/// 四捨五入し、曲の終わりで切る。 空なら `None`。
+pub(crate) fn frames_in(
+    range: Option<(Seconds, Seconds)>,
+    end: u64,
+    rate: u32,
+) -> Option<Range<u64>> {
+    let (from, to) = match range {
+        Some((from, to)) => (
+            seconds_to_frames(from, rate),
+            seconds_to_frames(to, rate).min(end),
+        ),
+        None => (0, end),
+    };
+    (from < to).then_some(from..to)
+}
+
 /// 中止が求められていれば、`Cancelled`。
 fn check_cancel(progress: &dyn AnalysisProgress) -> Result<(), ExportAudioError> {
     if progress.is_cancelled() {
@@ -310,17 +327,9 @@ impl ExportContent {
         audible.chain(silent).max().unwrap_or(0)
     }
 
-    /// 書き出すフレームの範囲。 `None` は曲全体。 秒は始まりと終わりを別々に四捨五入し、曲の終わりで切る。 空なら `None`。
+    /// 書き出すフレームの範囲。 `frames_in` の、曲の終わりを `song_end` にしたもの。
     pub fn frame_range(&self, range: Option<(Seconds, Seconds)>, rate: u32) -> Option<Range<u64>> {
-        let end = self.song_end(rate);
-        let (from, to) = match range {
-            Some((from, to)) => (
-                seconds_to_frames(from, rate),
-                seconds_to_frames(to, rate).min(end),
-            ),
-            None => (0, end),
-        };
-        (from < to).then_some(from..to)
+        frames_in(range, self.song_end(rate), rate)
     }
 
     /// 音が出るトラックごとの計画の要素 (解析結果のないトラックは `None`)。 返す計画に `Fallback` の要素はない。

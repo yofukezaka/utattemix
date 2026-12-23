@@ -513,6 +513,13 @@ impl JobHost {
         !self.entries.is_empty()
     }
 
+    /// 種類 `kind` のジョブがあるか。 キャンセルを要求したジョブも、結果を受け取るまでは数える。
+    pub(crate) fn has_kind(&self, kind: JobKind) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.definition.kind() == kind)
+    }
+
     /// ジョブ `id` にキャンセルを要求する。
     pub(crate) fn cancel(&self, id: JobId) {
         if let Some(entry) = self.entries.iter().find(|entry| entry.id == id) {

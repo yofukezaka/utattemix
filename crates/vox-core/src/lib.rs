@@ -32,6 +32,9 @@ mod export_audio;
 mod export_audio_tests;
 #[cfg(test)]
 mod export_mix_tests;
+mod export_request;
+#[cfg(test)]
+mod export_request_tests;
 #[cfg(test)]
 mod extended_source_tests;
 mod files_in_use;
@@ -139,6 +142,10 @@ pub use command::{Command, NOTE_SCALE_MAX, NoteScaleKind};
 pub use compare::CompareTarget;
 pub use export_audio::{
     ExportAudio, ExportAudioError, ExportContent, ExportMix, MissingExportSources,
+};
+pub use export_request::{
+    ExportChannels, ExportFormat, ExportMatchRate, ExportRateSource, ExportRefusal, ExportSettings,
+    PreparedExport,
 };
 pub use history::VersionId;
 pub use job::{JobId, JobKind, JobStatus};

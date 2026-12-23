@@ -2218,6 +2218,11 @@ impl Session {
         Some(self.start_job(job))
     }
 
+    /// 書き出しのジョブがあるか。 キャンセルを要求したジョブも、結果を受け取るまでは数える。
+    pub(crate) fn export_running(&self) -> bool {
+        self.host.has_kind(JobKind::Export)
+    }
+
     /// ソース `hash` の再リンクのジョブが実行中か (終わったジョブも、`poll` が結果を受け取るまでは実行中に数える)。
     pub fn relink_running(&self, hash: &SourceHash) -> bool {
         self.host.any_of::<RelinkJob>(|job| job.hash() == *hash)

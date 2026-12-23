@@ -19,6 +19,7 @@ serde_json = "1.0.157"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 vox-analysis = { path = "../vox-analysis" }
+vox-dsp = { path = "../vox-dsp" }
 vox-engine = { path = "../vox-engine" }
 vox-io = { path = "../vox-io" }
 vox-model = { path = "../vox-model" }
@@ -30,9 +31,6 @@ blake3 = "1"
 assert_no_alloc = { version = "1.1.2", features = ["warn_debug"] }
 # 性質テスト (ADR 0013)。 fork・timeout は使わない (別プロセスを起こさない) ため既定の機能を外す。
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
-# 時間伸縮の品質テスト (`tests/time_stretch_quality.rs`) が `psola_stretch` を直接呼び、書き出しの往復のテスト
-# (`tests/wav_export_roundtrip.rs`) が `Quantizer` を使う。 製品のコードは使わない
-vox-dsp = { path = "../vox-dsp" }
 # テスト専用の部品 (合成信号、WAV の組み立て、一時フォルダ)。 [dependencies] には入れない
 vox-testkit = { path = "../vox-testkit" }
 # ベンチマーク (ADR 0025)。 rayon・plotters の feature は外す。 CI では実行しない
