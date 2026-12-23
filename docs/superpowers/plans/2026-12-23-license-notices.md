@@ -34,7 +34,7 @@
 - **フォントの行**: `Hack`、`Noto Emoji`、`Ubuntu Light`、`emoji-icon-font`、`egui-icons`。 版は `epaint_default_fonts` の版。 式は順に `MIT AND Bitstream-Vera`、`OFL-1.1`、`Ubuntu-font-1.0`、`MIT`、`MIT`。 文は `Hack-Regular.txt`、`OFL.txt`、`UFL.txt`、`emoji-icon-font-mit-license.txt`、`egui-icons.txt`。 クレートの `fonts/` に、表にない `.ttf` があるか、文がないときは失敗する。 `epaint_default_fonts` 自身の式の `OFL-1.1` と `Ubuntu-font-1.0` は、フォントの行で満たす
 - **blake3 と symphonia**: 許諾文の `対象:` の行の下に、blake3 は `blake3 は、選べるライセンスのうち Apache-2.0 を選んだ。`、MPL-2.0 のクレートは 1 つごとに `<名前> <版> のソース: https://crates.io/crates/<名前>/<版>` を置く
 - **画面の折り返し**: スクリプトは折り返さない。 画面が、開いたときに 1 度だけ、文字の幅を足して 628 px (本文の幅 640 px から、浮いて重なるスクロールバーの分を除いた幅) に収まるように分ける (空白の後で切り、なければ文字の間で切る)。 結果を持ち続け、`pixels_per_point` が変わったときだけ作り直す
-- **CI の位置**: `cargo deny check licenses` の後。 `pwsh scripts/update-license-notices.ps1 -Check`
+- **CI の位置**: `cargo clippy` の後、`cargo test` の前。 `pwsh scripts/update-license-notices.ps1 -Check` (依存の版を変えると一覧のテストも落ちるので、作り直すコマンドが出るように先に流す)
 - **確かめ方**: スクリプトは、作り物のクレートを渡す `scripts/test-license-notices.ps1` で確かめる (手元で流す。 CI には、仕様どおり 1 段だけを加える)。 できた文書と画面は Rust のテスト。 実物の依存を変える確認は、写しで 1 度行う
 
 | 検証項目 | 確かめるもの |

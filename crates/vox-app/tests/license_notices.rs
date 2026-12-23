@@ -1,6 +1,7 @@
 //! リポジトリに置いた `THIRD-PARTY-NOTICES.txt` (一覧の文書) の中身を確かめる。
 //!
 //! 文書は `scripts/update-license-notices.ps1` が作る。 ここで落ちたときは、直す先は文書ではなく、スクリプトか `licenses/` である。
+//! 依存を変えた後など、一覧が古いだけのときは `pwsh scripts/update-license-notices.ps1` を流して作り直す。
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -26,6 +27,10 @@ Microsoft の条件は、Visual Studio と Windows SDK の使用許諾契約書�
 ・Windows SDK: Windows SDK に付いている「sdk_license.rtf」で読めます。
 
 Microsoft は Utattemix を作っておらず、公認もサポートもしていません。";
+
+/// 文書の中身を確かめる失敗の文に添える、直し方
+const REBUILD_HINT: &str =
+    "一覧が古いときは `pwsh scripts/update-license-notices.ps1` を流して作り直す";
 
 const APP_HEADING: &str = "Utattemix は MIT ライセンスのソフトウェアです。";
 const LIST_HEADING: &str = "Utattemix は、次のソフトウェアとフォントを使っています。";
@@ -55,14 +60,17 @@ fn read_sections() -> Vec<String> {
         .split(&separator)
         .map(str::to_owned)
         .collect();
-    assert_eq!(sections.len(), 4, "文書の区切りの数が違う");
+    assert_eq!(sections.len(), 4, "文書の区切りの数が違う。 {REBUILD_HINT}");
     sections
 }
 
 /// 一覧の行。 1 行は `名前 版 | ライセンスの式`
 fn list_rows(sections: &[String]) -> Vec<String> {
     let rows = sections[2].strip_prefix(&format!("{LIST_HEADING}\n\n"));
-    assert!(rows.is_some(), "一覧が見出しの文で始まらない");
+    assert!(
+        rows.is_some(),
+        "一覧が見出しの文で始まらない。 {REBUILD_HINT}"
+    );
     rows.unwrap_or_default()
         .lines()
         .map(str::to_owned)
@@ -73,7 +81,10 @@ fn name_and_version(row: &str) -> (&str, &str) {
     let parts = row
         .split_once(" | ")
         .and_then(|(package, _)| package.rsplit_once(' '));
-    assert!(parts.is_some(), "一覧の行の形が違う: {row}");
+    assert!(
+        parts.is_some(),
+        "一覧の行の形が違う: {row}。 {REBUILD_HINT}"
+    );
     parts.unwrap_or_default()
 }
 
@@ -130,10 +141,15 @@ fn notices_start_with_app_license_then_runtime_statement_then_list() {
 
     assert_eq!(
         sections[0],
-        format!("{APP_HEADING}\n\n{}", license.trim_end_matches('\n'))
+        format!("{APP_HEADING}\n\n{}", license.trim_end_matches('\n')),
+        "{REBUILD_HINT}"
     );
-    assert_eq!(sections[1], RUNTIME_STATEMENT);
-    assert_eq!(sections[2].lines().next(), Some(LIST_HEADING));
+    assert_eq!(sections[1], RUNTIME_STATEMENT, "{REBUILD_HINT}");
+    assert_eq!(
+        sections[2].lines().next(),
+        Some(LIST_HEADING),
+        "{REBUILD_HINT}"
+    );
 }
 
 #[test]
@@ -155,11 +171,14 @@ fn list_rows_are_unique_and_locked() {
     let mut seen = HashSet::new();
     for row in &rows {
         let (name, version) = name_and_version(row);
-        assert!(seen.insert((name, version)), "行が重なる: {row}");
+        assert!(
+            seen.insert((name, version)),
+            "行が重なる: {row}。 {REBUILD_HINT}"
+        );
         if !ROWS_OUTSIDE_LOCK_FILE.contains(&name) {
             assert!(
                 locked.contains(&(name.to_owned(), version.to_owned())),
-                "Cargo.lock にない: {row}"
+                "Cargo.lock にない: {row}。 {REBUILD_HINT}"
             );
         }
     }
@@ -180,7 +199,7 @@ fn list_has_crates_fonts_and_standard_library() {
     ] {
         assert!(
             rows.iter().any(|row| row == expected),
-            "行がない: {expected}"
+            "行がない: {expected}。 {REBUILD_HINT}"
         );
     }
 }
@@ -192,7 +211,7 @@ fn list_has_no_build_only_or_test_only_crates() {
     for name in ["proc-macro2", "syn", "egui_kittest"] {
         assert!(
             !rows.iter().any(|row| row.starts_with(&format!("{name} "))),
-            "実行ファイルに入らないクレートが載っている: {name}"
+            "実行ファイルに入らないクレートが載っている: {name}。 {REBUILD_HINT}"
         );
     }
 }
@@ -212,7 +231,10 @@ fn symphonia_crates_have_their_source_locations() {
         "symphonia-metadata",
     ] {
         let line = format!("\n{name} 0.6.1 のソース: https://crates.io/crates/{name}/0.6.1\n");
-        assert!(texts.contains(&line), "ソースの入手先がない: {name}");
+        assert!(
+            texts.contains(&line),
+            "ソースの入手先がない: {name}。 {REBUILD_HINT}"
+        );
     }
 }
 
@@ -220,17 +242,28 @@ fn symphonia_crates_have_their_source_locations() {
 fn notices_name_the_chosen_blake3_license_and_chromium_authors() {
     let texts = &read_sections()[3];
 
-    assert!(texts.contains("\nblake3 は、選べるライセンスのうち Apache-2.0 を選んだ。\n"));
-    assert!(texts.contains("The Chromium Authors"));
-    assert!(texts.contains("Copyright 2018 The Chromium Authors. All rights reserved."));
+    for phrase in [
+        "\nblake3 は、選べるライセンスのうち Apache-2.0 を選んだ。\n",
+        "The Chromium Authors",
+        "Copyright 2018 The Chromium Authors. All rights reserved.",
+    ] {
+        assert!(
+            texts.contains(phrase),
+            "文がない: {phrase}。 {REBUILD_HINT}"
+        );
+    }
 }
 
 #[test]
 fn notices_name_the_accesskit_and_kurbo_authors() {
     let texts = &read_sections()[3];
 
-    assert!(texts.contains("The AccessKit Authors"));
-    assert!(texts.contains("The kurbo Authors"));
+    for phrase in ["The AccessKit Authors", "The kurbo Authors"] {
+        assert!(
+            texts.contains(phrase),
+            "文がない: {phrase}。 {REBUILD_HINT}"
+        );
+    }
 }
 
 #[test]
@@ -246,7 +279,10 @@ fn notices_have_the_statements_written_in_crate_sources() {
             "cursor-icon 1.2.0",
             "Copyright © 2023 World Wide Web Consortium",
         ),
-        ("winit 0.30.13", "Copyright © 2021 World Wide Web Consortium"),
+        (
+            "winit 0.30.13",
+            "Copyright © 2021 World Wide Web Consortium",
+        ),
         (
             "libm 0.2.16",
             "Developed at SunPro, a Sun Microsystems, Inc. business.",
@@ -255,7 +291,7 @@ fn notices_have_the_statements_written_in_crate_sources() {
     ] {
         assert!(
             has_notice(texts, target, phrase),
-            "{target} の文がない: {phrase}"
+            "{target} の文がない: {phrase}。 {REBUILD_HINT}"
         );
     }
 }

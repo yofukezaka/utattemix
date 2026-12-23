@@ -30,7 +30,7 @@
 
 ### 処理速度と音質
 
-- 音の処理には関わらない。 CI の段は、依存の取得とテストの後に流すので、追加の取得はない
+- 音の処理には関わらない。 CI の段は、clippy で依存を取得した後に流すので、追加の取得はない
 
 ### 既存ライブラリとの競合
 
@@ -55,7 +55,8 @@
 
 ### CI の検査
 
-- `.github/workflows/ci.yml` の `cargo deny check licenses` の後に、`pwsh scripts/update-license-notices.ps1 -Check` を流す。 作り直した結果と置いてある文書が違えば失敗する。 改行の種類の違いは無視する
+- `.github/workflows/ci.yml` の `cargo clippy` の後、`cargo test` の前に、`pwsh scripts/update-license-notices.ps1 -Check` を流す。 作り直した結果と置いてある文書が違えば失敗する。 改行の種類の違いは無視する
+- テストより先に流すのは、依存の版を変えたり外したりすると一覧の中身のテストも落ち、そこで止まると作り直すコマンドが出ないためである
 - CI は `docs/**` と `**/*.md` だけの変更では動かないので、一覧も `licenses/` の文も、`docs/` の外の `.md` でないファイルにする
 - `LICENSE.md` だけを変えたときは CI が動かないので、同じ変更で一覧を作り直す
 

@@ -664,7 +664,7 @@ struct TimingLayers {
 | GUIテスト | 読み込み→表示→ドラッグ→Undo→保存 | egui_kittest |
 | 性能 | 10分音源の読み込み・波形ピークの作成・プロジェクトの保存の時間（Phase 1 で測る対象）。解析（`analyze_vocal` と `Pyin::estimate`）の時間は、10分の合成ボーカルで測る（vox-analysis の `benches/analyze.rs`。1 スレッドと既定のスレッドの数。数値の目標は決めない）。レンダリングの時間は round 2 以降で対象に足す | criterion のベンチマークを手元で実行し、結果を `docs/thoughts/` に記録する（CI では実行しない。[ADR 0025](adr/0025-criterion-and-testkit.md)） |
 
-CI (`.github/workflows/ci.yml`) は、フォーマットの検査、clippy、テスト、ライセンス検査 (`cargo deny check licenses`)、ライセンス表記の一覧の古さの検査 (`pwsh scripts/update-license-notices.ps1 -Check`。 [ADR 0051](adr/0051-license-notices.md)) の 5 つを実行する。 `docs/**`、`**/*.md`、`.claude/**` だけの変更では動かない。 一覧の中身は `crates/vox-app/tests/license_notices.rs` が確かめる。 一覧を作るスクリプトの確認 (`scripts/test-license-notices.ps1`) は手元で流し、CI では流さない。
+CI (`.github/workflows/ci.yml`) は、フォーマットの検査、clippy、ライセンス表記の一覧の古さの検査 (`pwsh scripts/update-license-notices.ps1 -Check`。 [ADR 0051](adr/0051-license-notices.md))、テスト、ライセンス検査 (`cargo deny check licenses`) の 5 つを実行する。 `docs/**`、`**/*.md`、`.claude/**` だけの変更では動かない。 一覧の中身は `crates/vox-app/tests/license_notices.rs` が確かめる。 一覧を作るスクリプトの確認 (`scripts/test-license-notices.ps1`) は手元で流し、CI では流さない。
 
 ## 配布
 
