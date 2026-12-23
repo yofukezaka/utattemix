@@ -34,6 +34,7 @@ mod export_audio_tests;
 mod export_mix_tests;
 #[cfg(test)]
 mod extended_source_tests;
+mod files_in_use;
 mod history;
 #[cfg(test)]
 mod history_growth;

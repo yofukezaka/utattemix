@@ -16,6 +16,7 @@ use vox_model::{
 };
 
 use crate::analysis_store::AnalysisStore;
+use crate::files_in_use::{FilesInUse, ReadingGuard};
 use crate::job::{
     JobContext, JobDefinition, JobId, JobKind, JobOutcome, StageProgress, file_name_of,
 };
@@ -50,6 +51,8 @@ pub(crate) struct OpenedBundle {
     pub(crate) analysis: AnalysisStore,
     /// 読んだピッチマーク (使えたファイルだけ)。
     pub(crate) pitch_marks: PitchMarkStore,
+    /// 開くプロジェクトの音源を使用中にする印。 `install` が登録の一覧を替えるまで持つ。
+    pub(crate) reading: Vec<ReadingGuard>,
 }
 
 // ---- 同じフォルダの排他 ----
@@ -289,6 +292,7 @@ pub(crate) struct OpenJob {
     cache_dir: PathBuf,
     env: LoadEnv,
     migrations: Migrations,
+    files_in_use: FilesInUse,
 }
 
 impl OpenJob {
@@ -298,6 +302,7 @@ impl OpenJob {
         cache_dir: PathBuf,
         env: LoadEnv,
         migrations: Migrations,
+        files_in_use: &FilesInUse,
     ) -> OpenJob {
         OpenJob {
             dir,
@@ -305,6 +310,7 @@ impl OpenJob {
             cache_dir,
             env,
             migrations,
+            files_in_use: files_in_use.clone(),
         }
     }
 
@@ -381,6 +387,11 @@ impl JobDefinition for OpenJob {
         // ソースの数が決まったので、ソースごとの 3 段階を足してから、読み取りの割合を 1 にする
         // (逆にすると、段階を足す前の整数が 99 になる)
         let sources = &opened.project.sources;
+        // 開くプロジェクトの音源は、まだ読み込んでいないものも含めて、使用中にする
+        let reading: Vec<ReadingGuard> = sources
+            .iter()
+            .map(|source| self.files_in_use.reading(&source.path))
+            .collect();
         // すべての音源の `.pcm` を、`run` が戻るまで掃除から守る (まだ読み込んでいない音源も含む)
         let _held_pins: Vec<PcmPin> = sources.iter().map(|source| self.pin(source.hash)).collect();
         let first_stage = ctx.add_stages(&vec![1.0 / 3.0; sources.len() * 3]);
@@ -467,6 +478,7 @@ impl JobDefinition for OpenJob {
             registry,
             analysis: AnalysisStore::from_load(analysis_load),
             pitch_marks: PitchMarkStore::from_load(pitch_marks_load),
+            reading,
         };
         ctx.finish();
         OpenOutput::Opened(Box::new(bundle))

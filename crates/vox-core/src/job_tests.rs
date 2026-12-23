@@ -11,6 +11,7 @@ use std::time::Duration;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use vox_io::{DefaultDecoder, Flow, LoadEnv, LoadObserver, PcmPins, RealFileOps, Stage};
 
+use crate::files_in_use::FilesInUse;
 use crate::job::{JobContext, JobDefinition, JobKind, JobOutcome, StageProgress, default_percent};
 use crate::load_job::LoadJob;
 use crate::project_session::OpenJob;
@@ -779,15 +780,29 @@ fn the_three_definitions_name_their_threads_with_the_existing_prefixes() {
         decoder: Arc::new(DefaultDecoder),
         pins: Arc::new(PcmPins::new()),
     };
-    let load = LoadJob::new(TrackRole::Karaoke, "a.wav".into(), "cache".into(), env());
+    let files = FilesInUse::default();
+    let load = LoadJob::new(
+        TrackRole::Karaoke,
+        "a.wav".into(),
+        "cache".into(),
+        env(),
+        &files,
+    );
     let open = OpenJob::new(
         "p.voxproj".into(),
         "p.voxproj".to_string(),
         "cache".into(),
         env(),
         Migrations::default(),
+        &files,
     );
-    let relink = RelinkJob::new(SourceHash([1; 32]), "a.wav".into(), "cache".into(), env());
+    let relink = RelinkJob::new(
+        SourceHash([1; 32]),
+        "a.wav".into(),
+        "cache".into(),
+        env(),
+        &files,
+    );
 
     assert_eq!(load.thread_prefix(), "load-job");
     assert_eq!(open.thread_prefix(), "open-job");

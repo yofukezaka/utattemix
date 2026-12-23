@@ -31,6 +31,7 @@ use crate::cache_limit::{BYTES_PER_GB, clamp_cache_limit_gb};
 use crate::command::Command;
 use crate::compare::CompareTarget;
 use crate::export_audio::{ExportContent, MissingExportSources};
+use crate::files_in_use::FilesInUse;
 use crate::history::{History, VersionId};
 use crate::job::{JobDefinition, JobHost, JobId, JobKind, JobStatus, handle_done};
 use crate::load_job::LoadJob;
@@ -237,6 +238,8 @@ pub struct Session {
     /// 保留していた追加を適用した結果の出来事。 次の `poll` が返す。
     deferred_events: Vec<SessionEvent>,
     registry: SourceRegistry,
+    /// 使用中の音源のファイルの一覧。 ジョブと共有する。
+    files_in_use: FilesInUse,
     /// 解析のフレームの値の保持の場所。 ドキュメントの版の外にあり、Undo/Redo で変わらない。 `install` だけが差し替える。
     analysis: AnalysisStore,
     /// ピッチマークの保持の場所。 ドキュメントの版の外にあり、Undo/Redo で変わらない。 加えても版・「未保存の変更あり」・
@@ -382,6 +385,7 @@ impl Session {
             pending_commands: Vec::new(),
             deferred_events: Vec::new(),
             registry: SourceRegistry::new(),
+            files_in_use: FilesInUse::default(),
             analysis: AnalysisStore::default(),
             pitch_marks: PitchMarkStore::default(),
             time_maps: TimeMapStore::default(),
@@ -800,10 +804,22 @@ impl Session {
         self.history.commit_hashes_for_test()
     }
 
+    /// 使用中の音源のファイルの一覧 (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn files_in_use(&self) -> &FilesInUse {
+        &self.files_in_use
+    }
+
     /// 読み込みのジョブを始める。 ハッシュの計算、デコード、ピークの作成はワーカースレッドで動く。
     /// 完了すると、`poll` がトラックを加える。
     pub fn start_load(&mut self, role: TrackRole, path: PathBuf) -> JobId {
-        let job = LoadJob::new(role, path, self.config.cache_dir.clone(), self.load_env());
+        let job = LoadJob::new(
+            role,
+            path,
+            self.config.cache_dir.clone(),
+            self.load_env(),
+            &self.files_in_use,
+        );
         self.start_job(job)
     }
 
@@ -1672,6 +1688,7 @@ impl Session {
             self.config.cache_dir.clone(),
             self.load_env(),
             self.config.migrations.clone(),
+            &self.files_in_use,
         );
         self.start_job(job)
     }
@@ -1741,6 +1758,7 @@ impl Session {
             registry,
             analysis,
             pitch_marks,
+            reading,
         } = *bundle;
         let lost = history.is_none();
         match recovered {
@@ -1773,6 +1791,8 @@ impl Session {
                 events.push(SessionEvent::ProjectOpened { path: dir, view });
             }
         }
+        // `install` が登録の一覧を替えた後なので、読み込みの印を手放せる
+        drop(reading);
         if lost {
             events.push(SessionEvent::ProjectOpenedWithoutHistory);
         }
@@ -1821,6 +1841,7 @@ impl Session {
         };
         self.history.set_sharing(self.phrase_sharing);
         self.registry = registry;
+        self.publish_registered_files();
         self.analysis = analysis;
         self.pitch_marks = pitch_marks;
         // ピッチマークだけを求めるジョブが失敗した組は、開き直した (差し替えた) ら、もう一度求める
@@ -2187,7 +2208,13 @@ impl Session {
         if self.registry.missing(&hash).is_none() || self.relink_running(&hash) {
             return None;
         }
-        let job = RelinkJob::new(hash, path, self.config.cache_dir.clone(), self.load_env());
+        let job = RelinkJob::new(
+            hash,
+            path,
+            self.config.cache_dir.clone(),
+            self.load_env(),
+            &self.files_in_use,
+        );
         Some(self.start_job(job))
     }
 
@@ -2217,6 +2244,17 @@ impl Session {
         self.start_missing_pitch_marks(Some(hash));
     }
 
+    /// 使用中の音源の一覧に、今の登録簿の場所を写す。 登録簿を変えた直後に呼ぶ。
+    fn publish_registered_files(&self) {
+        let paths = self
+            .registry
+            .all_sources()
+            .into_iter()
+            .map(|source| source.path)
+            .collect();
+        self.files_in_use.set_registered(paths);
+    }
+
     // ---- ジョブの結果の反映 (`JobDefinition::apply` が呼ぶ) ----
 
     /// 読み込みの完了を反映する: ソースを登録し、`role` のトラックを加える。 ドラッグの最中は、ソースの登録だけを
@@ -2232,7 +2270,9 @@ impl Session {
     ) {
         let hash = source.hash;
         // 参照切れのソースと同じハッシュなら、再リンクと同じ扱い (パスを変え、共有するトラックを鳴らす)
-        if self.registry.register_or_relink(source, pcm, peaks) {
+        let relinked = self.registry.register_or_relink(source, pcm, peaks);
+        self.publish_registered_files();
+        if relinked {
             self.source_relinked(hash);
         }
         let add = Command::AddTrack {
@@ -2263,6 +2303,7 @@ impl Session {
         let hash = source.hash;
         let path = source.path.clone();
         if self.registry.relink(source, pcm, peaks) {
+            self.publish_registered_files();
             self.source_relinked(hash);
             events.push(SessionEvent::RelinkCompleted { hash, path });
         }
