@@ -69,7 +69,7 @@
 | フレームのずれ | `FrameOffset` | 元音源時刻と出力時刻の差 (`i64`)。 開始位置補正の型。 `TrackFrame` = `SourceFrame` + `FrameOffset` |
 | 秒 | `Seconds` | トラックをまたぐ時刻 (位置と長さ) を秒で表す型 (`f64`) |
 | トラックの時間の基準 | `TrackTimebase` | 音源のサンプルレートと開始位置補正を持ち、トラックの中の時刻と秒の変換を 1 か所に集める値 |
-| 時間マップ | `TimeMap`、`resolve_time_map` (`TimeMapInput`) | 出力時刻から元音源時刻への対応。 音符の値から毎回求め、保存しない。 開始位置補正 (`Track::offset`) は含まない。 区分の列 (`TimeMap::segments`) と、音符ごとの結果 (`TimeMap::notes`) を持つ |
+| 時間マップ | `TimeMap`、`resolve_time_map` (`TimeMapInput`) | 出力時刻から元音源時刻への対応。 音符の値から求め、保存しない (再生の計画は、入力が同じなら前の結果を使い回す)。 開始位置補正 (`Track::offset`) は含まない。 区分の列 (`TimeMap::segments`) と、音符ごとの結果 (`TimeMap::notes`) を持つ |
 | 時間マップの区分 | `TimeSegment` | 元音源時刻の範囲 (`source`) と、開始位置補正を足す前の出力時刻の範囲 (`output`) と、種類 (`SegmentKind`) の組。 区分の列は、[0, N) の両方を隙間も重なりもなく覆う |
 | 区分の種類 | `SegmentKind` (`Identity`、`VowelStretch`、`GapShrink`、`GapExtend`) | `Identity` は 1:1 で写す (ずれ `shift` つき)、`VowelStretch` は母音の伸縮、`GapShrink` は間の最も静かな所を縮める、`GapExtend` は間の最も静かな所を延ばす (素材を広げてよい範囲 `material` つき) |
 | 解決した後の音符 | `ResolvedNote` | 時間マップが求めた音符の識別子 (`id`)、出力の範囲 (`span`)、開始位置・長さが `manual` の値のとおりにならなかった印 (`start_differs`、`len_differs`)、母音の伸縮 (`stretch`) |
@@ -173,14 +173,14 @@
 | 短時間フーリエ変換 | `Stft` | 窓をずらしながら FFT をかける vox-dsp の部品 |
 | ハン窓 | `hann` | ハン窓の窓関数 (vox-dsp) |
 | YIN の差分関数 | `YinDifference` | YIN の差分関数 d(τ) を FFT で求める vox-dsp の部品。 pYIN が F0 の候補を作るのに使う |
-| 時間伸縮の関数 | `psola_stretch` | 音高と長さを 1 回の PSOLA で同時に変える vox-dsp の関数。 `StretchInput` を受け取り `StretchOutput` を返す。 周期の端数を 1 周期あたり 8 セント以内で吸収する。 `PsolaTimeRenderer` (f113) が使う。 再生はまだ使わない (f116 が使う) |
+| 時間伸縮の関数 | `psola_stretch` | 音高と長さを 1 回の PSOLA で同時に変える vox-dsp の関数。 `StretchInput` を受け取り `StretchOutput` を返す。 周期の端数を 1 周期あたり 8 セント以内で吸収する。 `PsolaTimeRenderer` (f113) が使い、再生は時間を変える要素でこのレンダラーを通して使う |
 | 時間伸縮の入力 | `StretchInput` | `psola_stretch` の入力。 元の信号 (`signal`)、ピッチマーク (`marks`)、出力のサンプルごとの元の位置 (`source_positions`) と移調の比 (`ratios`)、前の区間から持ち越した位相のずれ (`carry_in`) |
 | 時間伸縮の出力 | `StretchOutput` | `psola_stretch` の出力。 伸縮したサンプル (`samples`)、次の区間へ持ち越す位相のずれ (`carry_out`)、各周期の補正の比 (`cycle_ratios`) |
 | 持ち越す位相のずれ | `carry_in`・`carry_out` (`StretchInput`・`StretchOutput` の値) | 後ろの元のサンプルを何サンプル後ろへずらすと位相が合うか (符号つき、半周期以内)。 `carry_out` は区間の終わりで配りきれなかった周期の端数で、次の区間の `carry_in` に渡す。 後ろの元の信号を `round(carry_out)` だけ後ろへずらして続けると、継ぎ目の位相が合う |
 | 間を削る関数 | `gap_shrink` | 最も静かな所を、頭と尻を残して等パワーのつなぎで重ね、短くする vox-dsp の関数。 出力の両端は元のサンプルのまま |
 | 間を延ばす関数 | `gap_extend` | 最も静かな所の頭と尻の間に、素材から切り出した塊を (SplitMix64 で決めた並びで) 並べて延ばす vox-dsp の関数。 つなぎの長さと繰り返す長さは引数で受け、既定値を持たない |
 | 時間を変える数値 | `TimeRenderParams` | 時間を変えるレンダリングの出力に効く数値 (vox-render)。 つなぎの長さ (`joint_ms`。 既定 5 ms)、間を延ばすときに繰り返す長さの下限・上限 (`repeat_min_ms`・`repeat_max_ms`。 既定 20・50 ms)。 既定値は `Default` の 1 か所に置き、関数は引数で受ける |
-| 時間を変える計画 | `plan_time_segments` | フレーズの列・時間マップ・解析のフレームの値・音源の長さ・サンプルレートから、出力時刻 (開始位置補正を足す前) の `[0, N)` を隙間も重なりもなく覆う `TimePlannedSegment` の列を、出力時刻の順に作る vox-render の関数。 入力は `TimePlanInput`。 時間の編集がないときは `plan_segments` と同じ範囲・同じ中身になる。 再生はまだ使わない (f116 が使う) |
+| 時間を変える計画 | `plan_time_segments` | フレーズの列・時間マップ・解析のフレームの値・音源の長さ・サンプルレートから、出力時刻 (開始位置補正を足す前) の `[0, N)` を隙間も重なりもなく覆う `TimePlannedSegment` の列を、出力時刻の順に作る vox-render の関数。 入力は `TimePlanInput`。 時間の編集がないときは `plan_segments` と同じ範囲・同じ中身になる。 再生の計画 (`SegmentPlanner`) と開発用の `shift_timing` が使う |
 | 時間を変える計画の要素 | `TimePlannedSegment` | 出力の位置 (`output`、`OutputSpan`)、対応する元音源時刻の範囲 (`source`)、種類 (`kind`、`TimePlannedKind`) を持つ。 種類は、ずれつきの音源の参照 (`Source`)、今の `psola-1` の経路 (`Render { phrase, target }`。 書き出す範囲は `source`、目標のカーブを求める範囲は `target`)、時間を変えるレンダリング (`TimeRender { phrases, targets }`)、間の縮める・延ばす区分 1 つ (`Gap { region, material }`) |
 | 時間を変えるレンダラー | `TimeVoiceRenderer` | 時間マップのとおりに伸縮・移動しながらフレーズの音を作る手法の境界 (vox-render のトレイト)。 `method()` と `render(&TimeRenderInput) -> TimeRenderedSegment`。 出力の長さが元の範囲と違うので、`VoiceRenderer` とは別にする |
 | 時間を変える PSOLA のレンダラー | `PsolaTimeRenderer` | `TimeVoiceRenderer` の実装 (vox-render)。 手法の名前と版は `"psola-time-1"`。 音高の変化量が 0 で伸縮もない部分は元のサンプルをずらして写し、音高を変える所と伸縮する所だけを `psola_stretch` で作り直す。 周期の端数は持ち越して、つなぎの長さの、両端で傾きが 0 になる重み (二乗余弦) のクロスフェードで時間マップの位置へ戻す。 つなぎ以下の間で戻すときの長さは、つなぎの長さと「出力での間の長さ − 直前の子音とみなす部分」の小さい方 |
@@ -261,13 +261,13 @@
 
 | 用語 | コード上の名前 | 意味 |
 | --- | --- | --- |
-| セグメント | `Segment` | 再生とレンダリングの単位。 フレーズを単位とし、出力時刻の `[0, 音源のフレーム数)` を区切った要素 (`PlaybackSegment`) になる。 コード上の `Segment` は vox-render の型で、音源のサンプルをコピーせずに範囲 (`SourceRange`) だけを参照する (音源をそのまま参照する要素の実体)。 レンダリング結果は `RenderedSegment` |
+| セグメント | `Segment` | 再生とレンダリングの単位。 フレーズを単位とし (時間の編集があるトラックでは、伸び縮みする間も 1 つの要素になる)、出力時刻の `[0, 音源のフレーム数)` を区切った要素 (`PlaybackSegment`) になる。 コード上の `Segment` は vox-render の型で、音源のサンプルをコピーせずに範囲 (`SourceRange`) だけを参照する (音源をそのまま参照する要素の実体)。 レンダリング結果は `RenderedSegment` |
 | レンダリング | `render` | 編集内容から音声を作る処理 |
-| ボーカルのレンダラー | `VoiceRenderer` | 1 つのフレーズのセグメントをレンダリングする手法の境界 (vox-render のトレイト)。 手法の名前と版 (`method()`。 レンダリング結果のキャッシュキーに入る) と、`PhraseRenderInput` から `RenderedSegment` を作る `render` を持つ。 ワーカープールのスレッドから呼べる (`Send + Sync`)。 実装を差し替えられるようにするための境界 |
+| ボーカルのレンダラー | `VoiceRenderer` | 1 つのフレーズのセグメントをレンダリングする手法の境界 (vox-render のトレイト)。 手法の名前と版 (`method()`。 レンダリング結果のキャッシュキーに入る) と、`PhraseRenderInput` から `RenderedSegment` を作る `render` を持つ。 ワーカープールのスレッドから呼べる (`Send + Sync`)。 実装を差し替えられるようにするための境界。 `PhraseRenderInput::target` は目標のピッチカーブを求める範囲で、のりしろを止めた要素では書き出す範囲 `range` より広い |
 | PSOLA のレンダラー | `PsolaRenderer` | `VoiceRenderer` の唯一の実装 (vox-render)。 ピッチマークを基準に、編集値を持つフレーズの有声の区間を PSOLA (vox-dsp の `psola_shift_with_span`) で目標のピッチカーブへ変換し、無声・無音のサンプルと範囲の外は元のサンプルのままにする。 無音化した音符の範囲は 0 にする。 同じ入力からビット単位で同じ結果を返す。 手法の名前と版は `psola-1` ([ADR 0033](adr/0033-psola-behind-voice-renderer.md)) |
 | のりしろ | `margin` | レンダリングの範囲を、フレーズの最初の音符の始まりより前と最後の音符の終わりより後ろへ広げた部分。 この部分は、元のサンプルとレンダリング結果を線形にクロスフェードし、範囲の端で元 100% になる。 長さは 20 ms と、隣のフレーズまでの間の半分の小さい方 (隣がなければ 20 ms)。 `plan_segments` が決める |
 | 目標のピッチカーブ | `target_pitch_curve` | 解析のフレームごとの、変換後の音高 (セント)。 有声のフレームは「F0 + 変化量」、ほかは値なし。 変化量 (`pitch_shift_curve`) は、中心音高の有効値 + ドリフト × ドリフトの倍率の有効値 + モジュレーション × 揺れの倍率の有効値から F0 を引いた値で、同じ有声の区間で変化量が変わる境界の前後 50 ms 以内 (短い音符では音符の長さの半分以内) は線形につなぐ。 描いたカーブ (f055) を持つ音符では、描いた区間の目標を「中心音高の有効値 + 相対値」に置き換え、区間の端を 30 ms で区間の外の目標へつなぐ (`target_pitch_curve_in`・`pitch_shift_curve_in` と `drawn.rs`。 下の「描いた区間の目標」)。 `target_pitch_curve` と `pitch_shift_curve` は、範囲を `[0, frames.len() * hop)` にして `*_in` を呼ぶ |
-| 描いた区間の目標 | `drawn.rs`、`target_pitch_curve_in`、`pitch_shift_curve_in`、`phrase_render_range` (vox-render) | 描いた区間を目標に当てる処理 (f055)。 f047 の式で区間の外の目標を求めた後、描いた区間、続く区間の中心の差、近い 2 つの区間の間の線形のつなぎ、区間の端の 30 ms のつなぎの順に当てる。 `target_pitch_curve_in`・`pitch_shift_curve_in` はレンダリングの範囲 (`SourceRange`) を受け、範囲の端の規則に使う。 `phrase_render_range` は、共有の `render_ranges` を使って 1 つずつ求める関数で、計画 (`PsolaRenderer` は `input.range` を渡す) と表示の両方が同じ範囲の規則を使う |
+| 描いた区間の目標 | `drawn.rs`、`target_pitch_curve_in`、`pitch_shift_curve_in`、`phrase_render_range` (vox-render) | 描いた区間を目標に当てる処理 (f055)。 f047 の式で区間の外の目標を求めた後、描いた区間、続く区間の中心の差、近い 2 つの区間の間の線形のつなぎ、区間の端の 30 ms のつなぎの順に当てる。 `target_pitch_curve_in`・`pitch_shift_curve_in` はレンダリングの範囲 (`SourceRange`) を受け、範囲の端の規則に使う。 `phrase_render_range` は、共有の `render_ranges` を使って 1 つずつ求める関数で、計画 (`PsolaRenderer` は `input.target` を渡す。 のりしろを止めないときは `input.range` と同じ) と表示の両方が同じ範囲の規則を使う |
 | レンダリングの範囲の列 | `phrase_render_ranges` | 音を作り直す編集値 (`has_render_edit`) を持つ音符を含み、範囲が空でないすべてのフレーズの (番号, レンダリングの範囲) を元音源時刻の順に返す vox-render の関数 (vox-core が再公開する)。 `plan_segments` が `Render` にするフレーズと範囲の列と同じで、範囲の規則 (`candidate_range` と前のフレーズの終わりを引き継ぐ `cursor`) を `render_ranges` で共有する。 表示 (`curve_cents`) が 1 回の描画で 1 回だけ呼ぶ |
 | 範囲の長さの目標のカーブ | `target_pitch_curve_window` | レンダリングの範囲のフレームだけの目標のピッチカーブを `FrameWindow<Option<Cents>>` で返す vox-render の関数 (vox-core が再公開する)。 値は `target_pitch_curve_in` の同じフレームとビット単位で同じで、配列の長さは範囲のフレーム数に比例する。 表示が、見えるフレーズだけをこれで計算する |
 | フレームの窓 | `FrameWindow` | 解析のフレーム `first..first + values.len()` の値 (`first` は `values[0]` のフレーム番号、`values` はフレームごとの値)。 `target_pitch_curve_window` の結果の型 |
@@ -276,12 +276,15 @@
 | 要素の中身 | `SegmentContent` | `PlaybackSegment` の中身 (vox-engine)。 `Source { samples, source_start }` は音源の全体を指し (フレーム番号は元音源時刻)、`source_start` は要素の出力の始まりに当たる元音源時刻。 出力時刻 `t` では `t − 出力の始まり + source_start` のフレームを読み、音源の外は無音。 `Rendered` はレンダリング結果で、`span` の長さだけのサンプルを持ち、「出力時刻 − `span.start`」で読む |
 | 音源を参照するセグメントの台帳 | `SourceSegments` | 音源の全体を参照するセグメント (`Segment`) を (音源のハッシュ, 範囲) ごとに 1 つ作って使い回す vox-core の部品。 `RenderCache` とは別で、容量に数えない |
 | レンダリングのジョブ | `RenderJobs` | ワーカープールでレンダリングを動かし、結果をチャンネルで UI スレッドに返す vox-core の部品。 `JobKind` には入れず、ステータス表示に行を出さない。 世代 (`epoch`) を持ち、ドキュメントの差し替えの前のジョブの結果は使わない。 panic は `catch_unwind` で捕まえて失敗の結果にする |
-| セグメントの列の計画 (再生側) | `SegmentPlanner` | `plan_segments` の結果から、トラックごとの列 (`Arc<[PlaybackSegment]>`) を作る vox-core の部品。 使用中の結果、受けたばかりの結果、`RenderCache`、失敗の集合の順に結果を引き、なければジョブを出す。 待ちの要素は、変わったフレーズ (切り替えの単位) ごとに、できた順に新しい版の要素へ替え、できるまでその単位の直前の要素を鳴らし続ける ([ADR 0037](adr/0037-render-wait-per-switch-unit.md))。 `Playback` が持つ |
+| セグメントの列の計画 (再生側) | `SegmentPlanner` | 時間マップ (`resolve_time_map`) と時間を変える計画 (`plan_time_segments`) から、トラックごとの列 (`Arc<[PlaybackSegment]>`) を作る vox-core の部品。 使用中の結果、受けたばかりの結果、`RenderCache`、失敗の集合の順に結果を引き、なければ、ひと続きごとにまとめてジョブを出す。 待ちの要素は、切り替えの単位ごとに、できた順に新しい版の要素へ替え、できるまでその単位の直前の要素を鳴らし続ける ([ADR 0037](adr/0037-render-wait-per-switch-unit.md))。 解析のフレームの値かピッチマークがないときと、レンダリングに失敗したときは、ひと続きを元の位置の音源にする。 `Playback` が持つ |
 | 再生の版番号 | `Playback::playback_version` | 再生側がドキュメントの変化 (`document_changed`) を受けるたびに 1 増える単調な番号。 コマンドの適用、トランザクションの更新と `revert_transaction_draft`、`discard_transaction`、Undo/Redo、ドキュメントの差し替えのすべてで振る。 レンダリング待ちの要素の新しさは、これで比べる (`VersionId` や履歴の位置では比べない)。 入力の版番号 (`input_version`) とは別。 `refresh` は増やさない |
-| 切り替えの単位 | `switch_units` (`segment_planner.rs`) | 鳴らしている列と、ある版の計画の両方で要素の境になる位置で区切った範囲。 ふつうは 1 つのフレーズのセグメント (のりしろを含む) が 1 つの単位で、新旧で要素の範囲がずれるときは、ずれた要素を含む範囲がまとめて 1 つの単位になる。 単位ごとに、できた順に新しい版の要素へ替える |
-| 列の版つきの要素 | `ColumnElement` | `SegmentPlanner` が持つ、鳴らしている列の要素に、その要素を作った計画の版 (`version`) と、置き場の印 (`placeholder`) を加えたもの。 置き換えられる条件は `version < V || (placeholder && version == V)` (`replaceable_by`) |
+| 切り替えの単位 | `switch_units` (`plan_elements.rs`) | 鳴らしている列と、ある版の計画の両方で要素の境になり、出力時刻と元音源時刻の対応も一致する位置で区切った範囲。 ふつうは 1 つのフレーズのセグメント (のりしろを含む) が 1 つの単位で、新旧で要素の範囲や対応がずれるとき (開始位置と長さの変更を含む) は、ずれた要素を含む範囲がまとめて 1 つの単位になる。 単位ごとに、できた順に新しい版の要素へ替える |
+| 再生の計画の要素 | `PlanElement`、`PlanKind` (`plan_elements.rs`) | ある版の計画の要素。 出力時刻の範囲 (`output`) と元音源時刻の範囲 (`source`) の両方を持つ。 種類は、音源の参照 (`Source`)、元の位置の音源の置き場 (`Fallback`。 失敗か、解析のフレームの値かピッチマークがない)、レンダリング (`Render`。 キーと作り方を持つ) |
+| ひと続き | `runs`、`with_fallbacks` (`plan_elements.rs`) | 計画の要素を、対応のずれが 0 の境 (出力時刻 = 前の要素の元音源の終わり = 後ろの要素の元音源の始まり) で区切った 1 つ分。 時間の編集がないトラックでは要素 1 つがひと続き。 レンダリングのジョブはひと続きごとにまとめて出し、結果を出せないとき (`with_fallbacks`) はひと続きの全体を元の位置の音源の 1 要素にする |
+| 再生の要素のキーと作り方 | `ElementKey`、`ElementWork`、`Renderers` (`render_work.rs`) | フレーズ、時間を変えるフレーズ、間の 3 種を、同じジョブとキャッシュで扱うための型。 `ElementKey` は `RenderKey`・`TimeRenderKey`・`GapKey` のどれかで、`ElementWork` は要素を作るのに要る値、`Renderers` は 3 種のレンダラー |
+| 列の版つきの要素 | `ColumnElement` | `SegmentPlanner` が持つ、鳴らしている列の要素に、その要素を作った計画の版 (`version`) と、置き場の印 (`placeholder`) を加えたもの。 受け持つ元音源時刻の範囲 (`source`) も持つ。 置き換えられる条件は `version < V \|\| (version == V && (placeholder \|\| failed))` (`replaceable_by`。 `failed` は、替える先に失敗で元の位置に戻す要素があること) |
 | 置き場 | `placeholder` | 結果を出せない間の、音源を参照する要素の印。 置き場を作った計画の版を持ち、同じ版のジョブの結果には替わるが、古い番号の版のジョブの結果には替わらない。 版 0 の置き場は、直前の列のないときの全体の置き場と、列を持たない直前の列から作った要素だけ |
-| 動いているジョブとの重なり | `RenderJobs::overlaps_in_flight` | 同じ音源 (`SourceHash`) の動いているレンダリングのジョブの範囲のどれかが、指定の範囲と重なるか。 端が接するだけは重ならない。 音源が違えば、範囲が同じでも重ならない。 重なるジョブが動いている要素には、ジョブを出さない |
+| 動いているジョブとの重なり | `RenderJobs::overlaps_in_flight` | 同じ音源 (`SourceHash`) の動いているレンダリングのジョブの範囲のどれかが、指定の範囲と重なるか。 端が接するだけは重ならない。 音源が違えば、範囲が同じでも重ならない。 範囲が重なるジョブが動いているひと続きには、ジョブを 1 つも出さない |
 | 比較対象 | `CompareTarget` (vox-core) | 「比較して聴く」で選ぶ、補正後と比べる音。 比較なし (`None`)、補正前 (`Uncorrected`)、オリジナル (`Original`。 Phase 4 まで選べない)。 UI の状態で、`Session::compare_target`・`set_compare_target` が読み書きする。 プロジェクトにもアプリの設定にも保存せず、Undo の履歴に入れない |
 | 左右で比較 | `split_compare` | 左のチャンネルに比較対象、右に補正後を流す比較のオン・オフ。 オフなら重ねて流す。 比較なしのときも切り替えられ、出力には影響しない。 `Session::split_compare`・`set_split_compare` が読み書きする (`CompareTarget` と同じく UI の状態) |
 | 比較の出力の形 | `CompareRoute` (vox-engine) | トラックごとの、比較の音の出し方。 比較なし (`Off`)、補正前を重ねる (`Overlay`)、左に補正前・右に補正後 (`Split`)。 UI の設定 (`CompareTarget`・`split_compare`) とトラックの役割から vox-core が決める。 `Original` は `Off` になる |
@@ -305,7 +308,7 @@
 | 切り替えが要るか | `TrackPlayback::needs_crossfade` | 新しいスナップショットのトラックが、古いスナップショットの組のトラックと比べて、係数が違うか、要素の列に中身の違う区間 (片方だけが覆う区間を含む) があるか。 偽のトラックは切り替えを要しない |
 | フレームの同じ中身 | `TrackInput::same_content_at` | 出力時刻のフレームを覆う要素が、新旧で同じ中身か (`PlaybackSegment::same_content`)。 両方とも覆わなければ真、片方だけが覆えば偽。 同じなら、切り替えの間も新しいサンプルをそのまま出す |
 | ミキサー | `Mixer` | トラックの出力を足し合わせる処理。 UI のタブの `MixerTab` とは別のもの |
-| レンダリングキャッシュ | `RenderCache` | レンダリング結果 (`RenderedSegment`) をメモリに置く、容量上限つきの LRU (vox-render)。 上限は 256 MiB (`DEFAULT_RENDER_CACHE_BYTES`)。 容量は結果のサンプルのバイト数の合計で数え、上限を超える間、最も長く使われていない結果から外す。 音源を参照する要素は入れない。 ディスクのキャッシュはない ([ADR 0034](adr/0034-render-cache-in-memory-lru.md)) |
+| レンダリングキャッシュ | `RenderCache` | レンダリング結果 (`RenderedSegment`) をメモリに置く、容量上限つきの LRU (vox-render)。 上限は 256 MiB (`DEFAULT_RENDER_CACHE_BYTES`)。 容量は結果のサンプルのバイト数の合計で数え、上限を超える間、最も長く使われていない結果から外す。 音源を参照する要素は入れない。 キーの型は総称 (`RenderCache<K>`) で、vox-core は `ElementKey` を使い、3 種の結果を同じキャッシュに入れる。 ディスクのキャッシュはない ([ADR 0034](adr/0034-render-cache-in-memory-lru.md)) |
 | レンダリングキャッシュのキー | `RenderKey` | レンダリング結果の識別子 (vox-render)。 音源のハッシュ、レンダリングの範囲、フレーズの各音符の元音源上の範囲とレンダリングに使う値 (中心音高の解析値と有効値、揺れの倍率とドリフトの倍率の有効値、無音化)、解析のフレームの値のハッシュ、ピッチマークのハッシュ、サンプルレート、`VoiceRenderer` の手法 (名前と版) を持つ値の構造体。 目標の範囲を分けたキーは `RenderKey::with_target`。 浮動小数点数は `to_bits()` で持ち、`-0.0` は `0.0` にそろえる。 音量・開始位置と長さ・`manual` の有無は入れない (有効値が同じなら同じキーになる) |
 | 再生の開始位置 | `play_start` | 最後に再生を始めた位置 (出力のフレーム番号)。 「停止」で戻る先 |
 | 入力の版番号 | `input_version` | トラックの入力が不連続になったことをエンジンに知らせる番号。 リサンプラーを作り直すかの判定に使う |

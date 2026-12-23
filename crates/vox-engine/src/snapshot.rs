@@ -445,8 +445,8 @@ impl TrackPlayback {
     }
 
     /// 音源の全体を、ずれなしで `Source` の 1 要素 (出力時刻 `[0, segment.frames())`、元音源時刻 0 から) で覆う列。
-    /// 編集値を持つフレーズのないトラックの列。 音源のフレーム数が 0 なら、長さ 0 の要素を 1 つ作る (サンプルレートと
-    /// チャンネル数を先頭の要素から得るため)。
+    /// 編集値を持つフレーズも時間の編集もないトラックの列。 音源のフレーム数が 0 なら、長さ 0 の要素を 1 つ作る
+    /// (サンプルレートとチャンネル数を先頭の要素から得るため)。
     pub fn whole_source(segment: Arc<dyn SegmentSamples>) -> Arc<[PlaybackSegment]> {
         Arc::from([PlaybackSegment {
             span: OutputSpan {

@@ -63,6 +63,7 @@ mod pitch_mark_job;
 mod pitch_mark_store;
 #[cfg(test)]
 mod pitch_marks_tests;
+mod plan_elements;
 mod playback;
 #[cfg(test)]
 mod playback_tests;
@@ -86,6 +87,7 @@ mod relink_tests;
 mod render_jobs;
 #[cfg(test)]
 mod render_playback_tests;
+mod render_work;
 mod segment_planner;
 mod session;
 #[cfg(test)]
@@ -102,6 +104,10 @@ mod tempo_edit_tests;
 pub mod test_estimator;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod timed_playback_tests;
+#[cfg(test)]
+mod timed_switch_tests;
 mod worker_pool;
 
 pub use analyze_job::AnalysisFailure;

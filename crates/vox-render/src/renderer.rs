@@ -18,6 +18,8 @@ pub struct PhraseRenderInput<'a> {
     pub source: &'a dyn SourceSamples,
     pub phrase: &'a Phrase,
     pub range: SourceRange,
+    /// 目標のピッチカーブを求める範囲。 のりしろを止めないときは `range` と同じ。
+    pub target: SourceRange,
     pub frames: &'a AnalysisFrames,
     pub pitch_marks: &'a PitchMarks,
 }
@@ -71,15 +73,15 @@ impl VoiceRenderer for PsolaRenderer {
     }
 
     fn render(&self, input: &PhraseRenderInput<'_>) -> RenderedSegment {
-        render_psola(input, input.range)
+        render_psola(input)
     }
 }
 
-/// `PsolaRenderer::render` の本体。 目標のピッチカーブを求める範囲 `target` と、書き出す範囲 `input.range` を分ける。
-/// のりしろを短く止めて書き出すときに、`target` に止める前の範囲を渡すと、音符の中のサンプルは
+/// `PsolaRenderer::render` の本体。 目標のピッチカーブを求める範囲 `input.target` と、書き出す範囲 `input.range` を
+/// 分ける。 のりしろを短く止めて書き出すときに、`target` に止める前の範囲を渡すと、音符の中のサンプルは
 /// 止める前の範囲で作った結果と同じになる。 のりしろのクロスフェードは `input.range` の端から最初の音符の始まり
-/// までの長さでかける。 `target` が `input.range` と同じなら、`PsolaRenderer::render` と同じ結果を返す。
-pub(crate) fn render_psola(input: &PhraseRenderInput<'_>, target: SourceRange) -> RenderedSegment {
+/// までの長さでかける。
+pub(crate) fn render_psola(input: &PhraseRenderInput<'_>) -> RenderedSegment {
     let source = input.source;
     debug_assert_eq!(
         source.sample_rate(),
@@ -108,7 +110,7 @@ pub(crate) fn render_psola(input: &PhraseRenderInput<'_>, target: SourceRange) -
         input.frames.sample_rate(),
     );
     let mut samples = interleaved[start * channels..end * channels].to_vec();
-    let curve = pitch_shift_curve_in(input.phrase, input.frames, target);
+    let curve = pitch_shift_curve_in(input.phrase, input.frames, input.target);
     for (first, after_last) in voiced_runs(input.frames.class()) {
         context.render_run(input, &curve, first, after_last, &mut samples);
     }
@@ -602,6 +604,7 @@ mod tests {
             source: &fixture.source,
             phrase,
             range,
+            target: range,
             frames: &fixture.frames,
             pitch_marks: &fixture.marks,
         }
@@ -612,18 +615,56 @@ mod tests {
     }
 
     #[test]
+    fn render_uses_the_given_target() {
+        let fixture = fixture();
+        let phrase = drawn_phrase();
+        // 音符は [10560, 52800)。 書き出す範囲は、目標の範囲より前後ののりしろが短い
+        let target = range_of(9_600, 62_400);
+        let range = range_of(10_320, 53_280);
+        let mut input = render_with(&fixture, &phrase, range);
+        input.target = target;
+        let stopped = PsolaRenderer.render(&input);
+        let full = PsolaRenderer.render(&render_with(&fixture, &phrase, target));
+        assert_eq!(stopped.range, range);
+        assert_eq!(stopped.samples.len(), 53_280 - 10_320);
+        assert!(
+            bits(&stopped.samples[10_560 - 10_320..52_800 - 10_320])
+                == bits(&full.samples[10_560 - 9_600..52_800 - 9_600]),
+            "音符の中のサンプルは、目標の範囲まで広げて作った結果と同じ"
+        );
+        let original = fixture.source.interleaved();
+        assert_eq!(stopped.samples[0].to_bits(), original[10_320].to_bits());
+        assert_eq!(
+            stopped.samples[53_279 - 10_320].to_bits(),
+            original[53_279].to_bits()
+        );
+    }
+
+    /// `range` を書き出し、目標のカーブは `target` で求める。
+    fn render_toward(
+        fixture: &Fixture,
+        phrase: &Phrase,
+        range: SourceRange,
+        target: SourceRange,
+    ) -> RenderedSegment {
+        let mut input = render_with(fixture, phrase, range);
+        input.target = target;
+        render_psola(&input)
+    }
+
+    #[test]
     fn render_psola_with_the_same_target_matches_render() {
         let fixture = fixture();
         let phrase = raised_phrase(10_560, 52_800);
         let range = range_of(9_600, 62_400);
         let input = render_with(&fixture, &phrase, range);
-        let direct = render_psola(&input, range);
+        let direct = render_psola(&input);
         let through_trait = PsolaRenderer.render(&input);
         assert_eq!(direct.range, range);
         assert_eq!(direct.samples.len(), 52_800);
         assert!(
             bits(&direct.samples) == bits(&through_trait.samples),
-            "render_psola(input, input.range) と render がビット単位で同じ"
+            "render_psola(input) と render がビット単位で同じ"
         );
         assert_eq!(direct.range, through_trait.range);
     }
@@ -635,8 +676,8 @@ mod tests {
         let target = range_of(9_600, 62_400);
         // 前ののりしろを 960 から 0 に止めた書き出す範囲
         let narrow = range_of(10_560, 62_400);
-        let full = render_psola(&render_with(&fixture, &phrase, target), target);
-        let stopped = render_psola(&render_with(&fixture, &phrase, narrow), target);
+        let full = render_toward(&fixture, &phrase, target, target);
+        let stopped = render_toward(&fixture, &phrase, narrow, target);
         assert_eq!(stopped.range, narrow);
         assert_eq!(stopped.samples.len(), 51_840);
         assert!(
@@ -645,7 +686,7 @@ mod tests {
             "音符の範囲のサンプルは目標の範囲で作った結果と同じ"
         );
         // 目標を書き出す範囲と同じにすると、目標のカーブが変わって音符の中のサンプルも変わる
-        let own = render_psola(&render_with(&fixture, &phrase, narrow), narrow);
+        let own = render_toward(&fixture, &phrase, narrow, narrow);
         assert!(
             bits(&own.samples[..52_800 - 10_560]) != bits(&stopped.samples[..52_800 - 10_560]),
             "目標の範囲がカーブに効いている"
@@ -659,15 +700,9 @@ mod tests {
         let target = range_of(9_600, 62_400);
         let original = fixture.source.interleaved();
         // 前ののりしろを 480 に止めた結果 (A)、960 の結果 (B)、0 の結果 (C)。 目標は同じ
-        let a = render_psola(
-            &render_with(&fixture, &phrase, range_of(10_080, 62_400)),
-            target,
-        );
-        let b = render_psola(&render_with(&fixture, &phrase, target), target);
-        let c = render_psola(
-            &render_with(&fixture, &phrase, range_of(10_560, 62_400)),
-            target,
-        );
+        let a = render_toward(&fixture, &phrase, range_of(10_080, 62_400), target);
+        let b = render_toward(&fixture, &phrase, target, target);
+        let c = render_toward(&fixture, &phrase, range_of(10_560, 62_400), target);
         assert_eq!(a.samples[0].to_bits(), original[10_080].to_bits());
         assert_eq!(a.samples[480].to_bits(), c.samples[0].to_bits());
         // B の重みは (位置 - 9600) / 960。 そこからレンダリング結果を戻し、A の重み (位置 - 10080) / 480 で作り直す

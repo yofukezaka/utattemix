@@ -215,17 +215,17 @@ fn render_with(
                 source.interleaved()[from * width..(from + len) * width].to_vec()
             }
             TimePlannedKind::Render { phrase, target } => {
-                // のりしろを止めた要素 (`target` が書き出す範囲より広い) は、`target` の範囲で作って書き出す範囲だけ切り出す。
-                // `render_psola` が非公開なので、のりしろのクロスフェードだけが本番と違う (音符の中のサンプルは同じ)
-                let made = PsolaRenderer.render(&PhraseRenderInput {
-                    source: &source,
-                    phrase,
-                    range: *target,
-                    frames: &analyzed.frames,
-                    pitch_marks: &analyzed.pitch_marks,
-                });
-                let skip = (element.source.start.0 - target.start.0) as usize * width;
-                made.samples[skip..skip + len * width].to_vec()
+                // のりしろを止めた要素は、`target` が書き出す範囲より広い (目標のカーブは止める前の範囲で求める)
+                PsolaRenderer
+                    .render(&PhraseRenderInput {
+                        source: &source,
+                        phrase,
+                        range: element.source,
+                        target: *target,
+                        frames: &analyzed.frames,
+                        pitch_marks: &analyzed.pitch_marks,
+                    })
+                    .samples
             }
             TimePlannedKind::TimeRender { phrases, targets } => {
                 PsolaTimeRenderer
