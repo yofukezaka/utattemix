@@ -13,6 +13,7 @@ mod layout;
 mod params;
 mod resolve;
 mod segments;
+mod voiced_consonant;
 
 #[cfg(test)]
 mod fixture;
@@ -244,6 +245,7 @@ pub fn resolve_time_map(input: &TimeMapInput) -> TimeMap {
 mod tests {
     use super::fixture::*;
     use super::*;
+    use crate::{Cents, CurveOverride, CurveSpan, FrameClass};
 
     fn span(start: i64, len: u64) -> OutputSpan {
         OutputSpan {
@@ -408,6 +410,70 @@ mod tests {
             3000,
         );
         assert!(touching.has_time_edit());
+    }
+
+    #[test]
+    fn the_boundary_at_the_time_is_used() {
+        // 1000 Hz・ホップ 5 の有声 [0,900)、無音 [900,1200)。 [235,300) に谷。
+        let analysis = with_f0(
+            &frames(
+                &[
+                    (180, FrameClass::Voiced, -10.0),
+                    (60, FrameClass::Silence, -60.0),
+                ],
+                5,
+            ),
+            &[(47..60, 5900.0)],
+        );
+        let segments =
+            |notes: Vec<crate::Note>| resolve(notes, Some(&analysis), 1200).segments().to_vec();
+        let stretched = |source_end: u64, out_len: u64| TimeSegment {
+            source: source_range(50, source_end),
+            output: span(50, out_len),
+            kind: SegmentKind::VowelStretch,
+        };
+        // 後ろの音符を +40 した 2 つの音符の、前の音符の母音の区分と、その次の 1:1 の区分の始まり。
+        let pair = |boundary: u64| {
+            vec![
+                note(1, 0, boundary),
+                with_manual(
+                    note(2, boundary, 600),
+                    i64::try_from(boundary).unwrap() + 40,
+                    600 - boundary,
+                ),
+            ]
+        };
+        // 境を谷の中へ直す (280)、谷の所で分割する (270)。 その境で探し直し、[235, 境) が 1:1 になる。
+        for boundary in [270, 280, 300] {
+            let found = segments(pair(boundary));
+            assert_eq!(found[1], stretched(235, 225), "境 {boundary}");
+            assert_eq!(found[2].source.start, SourceFrame(235), "境 {boundary}");
+        }
+        // 境を谷より手前へ直す (200)。 谷がないので、母音の全体が伸びる。
+        assert_eq!(segments(pair(200))[1], stretched(200, 190));
+        // 結合した 1 つの音符では、もとの境は対象でない。 母音の全体が伸びる。
+        let merged = segments(vec![with_manual(note(1, 0, 600), 0, 640)]);
+        assert_eq!(merged[1], stretched(600, 590));
+        // 無音化、中心音高の手での変更、描いたカーブは区分を変えない。
+        let base = segments(pair(300));
+        for (first, second) in [(true, false), (false, true), (true, true)] {
+            let mut notes = pair(300);
+            notes[0].muted = first;
+            notes[1].muted = second;
+            assert_eq!(segments(notes), base, "無音化 {first}、{second}");
+        }
+        let mut notes = pair(300);
+        for note in &mut notes {
+            note.center.manual = Some(Cents(7000.0));
+            let points = vec![
+                (note.src.start, Cents(300.0)),
+                (SourceFrame(note.src.end.0 - 1), Cents(-300.0)),
+            ];
+            note.curve_override =
+                CurveOverride::new(vec![CurveSpan::new(points).unwrap()], note.src);
+            assert!(note.curve_override.is_some());
+        }
+        assert_eq!(segments(notes), base);
     }
 
     #[test]
