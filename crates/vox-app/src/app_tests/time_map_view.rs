@@ -11,11 +11,11 @@
 
 use std::ops::Range;
 
-use egui::epaint::RectShape;
-use egui::{Rect, Shape};
+use egui::epaint::{ColorMode, RectShape};
+use egui::{Key, Rect, Shape};
 use vox_core::{
-    AnalysisFrames, Cents, Command, FrameClass, FrameCount, FrameOffset, Note, OutputSpan, Seconds,
-    TrackFrame,
+    AnalysisFrames, AutoPitchRecord, Cents, Command, FrameClass, FrameCount, FrameOffset, Note,
+    OutputSpan, Seconds, TrackFrame, TrackId,
 };
 
 use super::note_selection::ids;
@@ -28,6 +28,7 @@ const HOP: u32 = 240;
 const BAND_OUTLINE: Color32 = Color32::from_rgb(0x4A, 0x50, 0x62);
 const MANUAL_LINE: Color32 = Color32::from_rgba_unmultiplied_const(0xFF, 0xFF, 0xFF, 153);
 const GRAPH_ORANGE_ALPHA: u8 = 158;
+const CHECK_GREEN: Color32 = Color32::from_rgb(0x5F, 0xD3, 0x8D);
 
 /// 半透明の音符の塗り (`#B4BCCC` の不透明度 56)。
 fn overlay_fill() -> Color32 {
@@ -131,6 +132,14 @@ fn assert_click_selects(fixture: &mut Fixture, x: f32, y: f32, expected: &[u64])
     let pos = fixture.vocal_pos(x, y);
     fixture.click_at(pos);
     assert_eq!(fixture.selected_note_ids(), ids(expected), "({x}, {y})");
+}
+
+/// 右の領域の左上から測った (x, y) を右クリックして (押して離す)、落ち着くまで描く。
+fn right_click(fixture: &mut Fixture, x: f32, y: f32) {
+    let pos = fixture.vocal_pos(x, y);
+    fixture.frame_with(vec![pointer_moved(pos), secondary_button(pos, true)]);
+    fixture.frame_with(vec![pointer_moved(pos), secondary_button(pos, false)]);
+    fixture.harness.run();
 }
 
 /// 右の領域の左上から測った (x, y) へポインターを置いた後のホバーの文。
@@ -296,12 +305,89 @@ fn w3_a_moved_note_and_its_stretched_neighbor_are_drawn_and_hit_at_the_resolved_
     assert_eq!(hover_at(&mut fixture, 110.5, 41.5), ["元の高さ C4"]);
     assert_eq!(hover_at(&mut fixture, 299.5, 41.5), ["元の高さ C4"]);
     assert_eq!(hover_at(&mut fixture, 300.5, 41.5), Vec::<String>::new());
-    // 右クリックも同じ (音符 2 の左端の内側。 もとの位置では音符 2 は 200 から)
-    let pos = fixture.vocal_pos(210.5, 41.5);
-    fixture.frame_with(vec![pointer_moved(pos), secondary_button(pos, true)]);
-    fixture.frame_with(vec![pointer_moved(pos), secondary_button(pos, false)]);
-    fixture.harness.run();
-    assert_eq!(fixture.selected_note_ids(), ids(&[2]));
+    // 右クリックも同じ。 左端 110 と右端 300 の外は、何も選ばず、メニューも開かない
+    for x in [109.5, 300.5] {
+        right_click(&mut fixture, x, 41.5);
+        assert_eq!(fixture.selected_note_ids(), ids(&[]), "{x}");
+        assert!(!egui::Popup::is_any_open(&fixture.harness.ctx), "{x}");
+    }
+    // 205 はもとの位置では音符 2 (200 から) で、今は音符 1。 210.5 は音符 2 の左端の内側
+    for (x, expected) in [(205.0, 1), (210.5, 2)] {
+        right_click(&mut fixture, x, 41.5);
+        assert_eq!(fixture.selected_note_ids(), ids(&[expected]), "{x}");
+        assert!(egui::Popup::is_any_open(&fixture.harness.ctx), "{x}");
+        fixture.press_key_in_one_frame(NONE, Key::Escape);
+        assert!(!egui::Popup::is_any_open(&fixture.harness.ctx), "{x}");
+    }
+}
+
+#[test]
+fn w3_the_check_is_drawn_at_the_left_end_of_the_resolved_body() {
+    // `attached_scene` の音符に自動補正の値を持たせる (時間の手の値だけの音符にも、チェックは付く)。 本体の左端は
+    // 110 と 210 で、もとの位置の 100 と 200 ではない
+    let corrected = |mut note: Note| {
+        note.center.auto = Some(Cents(6000.0));
+        note
+    };
+    let mut fixture = scene(
+        "w3-check",
+        vec![
+            corrected(moved(note(1, 48000, 48000, 6000.0, 1.0), 52800, 48000)),
+            corrected(note(2, 96000, 48000, 6000.0, 1.0)),
+        ],
+        Some(voiced_at(&[(200, 600)])),
+    );
+    fixture.set_record(Some(AutoPitchRecord {
+        keys: [(TrackId(1), None)].into(),
+        reanalyzed: false,
+    }));
+    let origin = fixture.vocal_area().min.to_vec2();
+    let mut checks: Vec<Vec<Pos2>> = fixture
+        .path_shapes()
+        .iter()
+        .filter(|path| {
+            path.stroke.color == ColorMode::Solid(CHECK_GREEN)
+                && !path.closed
+                && path.points.len() == 3
+        })
+        .map(|path| path.points.iter().map(|point| *point - origin).collect())
+        .collect();
+    checks.sort_by(|a, b| a[0].x.total_cmp(&b[0].x));
+    assert_eq!(checks.len(), 2, "{checks:?}");
+    // チェックは、本体の左端から 3 px の位置から始まる 3 点
+    for (points, left) in checks.iter().zip([110.0, 210.0]) {
+        let expected = [(left + 3.0, 41.5), (left + 6.5, 45.0), (left + 12.0, 38.0)];
+        for (point, (x, y)) in points.iter().zip(expected) {
+            assert!(
+                near(point.x, x) && near(point.y, y),
+                "{points:?} は左端 {left} のチェックのはず"
+            );
+        }
+    }
+}
+
+#[test]
+fn w3_the_range_drag_selects_the_notes_at_the_resolved_positions() {
+    let mut fixture = attached_scene("w3-range");
+    // 空いた場所 (本体の下) から右上へ引く。 (四角の x の範囲, 選ばれる音符)
+    for (left, right, expected) in [
+        // もとの位置では音符 1 (100 から)、今は空いた場所
+        (102.0, 108.0, &[][..]),
+        // もとの位置では音符 2 (200 から)、今は音符 1 (210 まで)
+        (202.0, 208.0, &[1][..]),
+        (212.0, 218.0, &[2][..]),
+    ] {
+        let (from, to) = (
+            fixture.vocal_pos(left, 70.0),
+            fixture.vocal_pos(right, 40.0),
+        );
+        fixture.drag(from, to);
+        assert_eq!(
+            fixture.selected_note_ids(),
+            ids(expected),
+            "{left}..{right}"
+        );
+    }
 }
 
 #[test]
