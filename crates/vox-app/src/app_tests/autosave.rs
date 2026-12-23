@@ -1837,6 +1837,23 @@ fn a8_recovering_opens_the_work_and_writes_a_forced_autosave_before_removing_the
     assert_eq!(fixture.track_at(1).volume_db, 0.0);
 }
 
+/// f173 (C2): 復旧しても、上段の元の高さは変わらない。
+#[test]
+fn c2_recovering_keeps_the_preferred_upper_height() {
+    let (mut fixture, _folder) = a8_start("a-a8-f173", Opts::new());
+    fixture
+        .harness
+        .state_mut()
+        .set_preferred_upper_height(300.0);
+    fixture.harness.run();
+    fixture.recover();
+    fixture.wait_recovered_and_reopen();
+    assert_eq!(fixture.track_count(), 2);
+    assert_eq!(fixture.app().preferred_upper_height(), Some(300.0));
+    let upper = must(fixture.app().layout().upper, "upper");
+    assert_close(f64::from(upper.height()), 300.0, "復旧のあとの上段");
+}
+
 /// f031 (E10・E11): 復旧しても、ボーカル編集の縦の拡大率とカーブの表示は変わらず、縦の表示位置は置き直す。
 #[test]
 fn a8_recovering_keeps_the_pitch_zoom_and_the_curve_visibility_and_recenters_the_pitch_axis() {
@@ -1848,6 +1865,13 @@ fn a8_recovering_keeps_the_pitch_zoom_and_the_curve_visibility_and_recenters_the
     }
     fixture.harness.run();
     assert_eq!(fixture.app().vocal_editor().axis.px_per_semitone(), 29.6875);
+    // 上段の元の高さを列より大きくして下段を 120 px に固定し、ステータス表示の行の増減を上段に受けさせる (置き直す
+    // 高さが、復旧の後と同じになる)
+    fixture
+        .harness
+        .state_mut()
+        .set_preferred_upper_height(5000.0);
+    fixture.harness.run();
     fixture.recover();
     fixture.wait_recovered_and_reopen();
     assert_eq!(fixture.track_count(), 2);

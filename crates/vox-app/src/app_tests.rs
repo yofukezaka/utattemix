@@ -372,7 +372,12 @@ struct Fixture {
     dialog: FakeDialog,
     stops: StopHandles,
     size: egui::Vec2,
+    /// 起動して落ち着いた時点の (上段, 下段) の高さ。 準備で上段の元の高さを差し替える前の値。
+    startup_pane_heights: (f32, f32),
 }
+
+/// 位置の literal が前提にする、下段の高さ (px)。 最初の描画の左の列の高さ (705 px) の 0.6 倍。
+const PREPARED_LOWER_HEIGHT: f32 = 423.0;
 
 impl Fixture {
     fn new(label: &str) -> Fixture {
@@ -448,7 +453,15 @@ impl Fixture {
             dialog,
             stops: Arc::new(Mutex::new(Vec::new())),
             size: INITIAL_SIZE,
+            startup_pane_heights: (0.0, 0.0),
         };
+        // 上段の元の高さは最初の描画の列の高さで決まり、次の描画でステータス表示の行が増えて列が低くなる分は下段が
+        // 受ける。 位置の literal を保つため、下段が `PREPARED_LOWER_HEIGHT` になる元の高さを与える
+        fixture.startup_pane_heights = (
+            must(fixture.app().layout().upper, "upper").height(),
+            must(fixture.app().layout().lower, "lower").height(),
+        );
+        fixture.prepare_lower_height(PREPARED_LOWER_HEIGHT);
         // 高さを指定しないテストのウィンドウは、表示の高さが 400 px になる大きさにする
         fixture.calibrate(None, 400.0);
         fixture
@@ -492,8 +505,31 @@ impl Fixture {
         self.harness.query_all_by_label(label).count()
     }
 
+    /// 今のウィンドウの大きさで下段の高さが `height` になるように、上段の元の高さを与えて描き直す。
+    fn prepare_lower_height(&mut self, height: f32) {
+        let upper = must(self.app().layout().upper, "upper").height();
+        let lower = must(self.app().layout().lower, "lower").height();
+        self.harness
+            .state_mut()
+            .set_preferred_upper_height(upper + lower - height);
+        self.harness.run();
+    }
+
+    /// ウィンドウの大きさを `size` にして描き直す。 下段の高さが変わらないように、ウィンドウの高さの差は上段の元の
+    /// 高さに足す (高さを直接変えると、下段だけが伸び縮みする)。
+    fn resize_keeping_lower_height(&mut self, size: egui::Vec2) {
+        let upper = must(self.app().layout().upper, "upper").height();
+        self.harness
+            .state_mut()
+            .set_preferred_upper_height(upper + (size.y - self.size.y));
+        self.size = size;
+        self.harness.set_size(size);
+        self.harness.run();
+    }
+
     /// 表示幅 `width` (指定したとき) と表示の高さ `height` になるようにウィンドウの大きさを合わせる
     /// (feature doc `## テスト`: 1 回描画して読み、差だけ変えてもう 1 回描画し、合ったことを確かめる)。
+    /// 下段の高さは変えない (`resize_keeping_lower_height`)。
     ///
     /// 確かめに失敗したら、目標・ウィンドウの大きさの前後・測った値をメッセージに出す (`calibration_message`)。
     #[track_caller]
@@ -503,10 +539,8 @@ impl Fixture {
         let dw = width.map_or(0.0, |w| w - measured_before.0);
         let dh = height - measured_before.1;
         let size_before = self.size;
-        self.size += vec2(dw as f32, dh as f32);
-        let size = self.size;
-        self.harness.set_size(size);
-        self.harness.run();
+        let size = size_before + vec2(dw as f32, dh as f32);
+        self.resize_keeping_lower_height(size);
         let report = CalibrationReport {
             target_width: width,
             target_height: height,

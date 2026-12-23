@@ -30,6 +30,7 @@ Windows 10/11（x64）向けに、Rust と egui/eframe で作る。下表の採�
 | エラー処理・ログ | thiserror、tracing、tracing-subscriber | |
 | ファイル選択ダイアログ | rfd | 音声ファイル、プロジェクトの保存先、開くプロジェクトのフォルダを選ぶ、OS のネイティブのダイアログ |
 | Windows API の呼び出し | windows-sys | ローカル時刻の UTC からの時差の取得 |
+| 初回のウィンドウの位置と最大化 | egui-winit | 隠れているウィンドウを、画面に出さずに最大化する。 eframe がすでに使っている。 版は eframe とそろえる。 [ADR 0056](adr/0056-egui-winit.md) |
 | 実行ファイルへのアイコン・版の埋め込み | winresource | ビルド用の依存 (`build.rs`)。 アイコン、製品名、版、著作権を Windows の資源として実行ファイルに入れる。 [ADR 0053](adr/0053-winresource.md) |
 | テスト | cargo test、proptest、criterion、egui_kittest、assert_no_alloc | |
 | ライセンス検査 | cargo-deny | 依存ライブラリのライセンスを CI で検査する |
