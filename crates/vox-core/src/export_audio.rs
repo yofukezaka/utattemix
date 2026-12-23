@@ -544,7 +544,8 @@ impl ExportContent {
 }
 
 impl ExportAudio {
-    /// `frames` (書き出しのレート `rate` のフレーム番号) を混ぜる。 何回でも作れて、同じ音になる。
+    /// `frames` (書き出しのレート `rate` のフレーム番号) を混ぜる。 何回でも作れて、同じ音になる。 `frames` を
+    /// `ExportContent::frame_range` で求めるときは、ここと同じ `rate` を渡す。
     pub fn mix(&self, rate: u32, frames: Range<u64>) -> Result<ExportMix, ExportMixError> {
         Ok(ExportMix {
             mixer: ExportMixer::new(Arc::clone(&self.tracks), rate, frames)?,

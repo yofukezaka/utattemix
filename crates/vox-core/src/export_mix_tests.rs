@@ -19,7 +19,7 @@ use crate::render_playback_tests::{
 };
 use crate::test_support::{Capture, TempDir, load_and_wait};
 use crate::timed_playback_tests::{expected_timed, marked, moved, moved_b, show_and_wait};
-use crate::{Command, CompareTarget, ExportBlock, ExportMix, Session};
+use crate::{Command, CompareTarget, ExportBlock, ExportMix, RateChoice, Session};
 
 // ---- 治具 ----
 
@@ -91,6 +91,31 @@ fn constant(tmp: &TempDir, value: f32) -> Loaded {
     Loaded::start(tmp, "a.wav", &wav_f32(1, RATE, &[value; 100]), 100, None)
 }
 
+/// 音量 -3 dB、パン 0.5、フェードイン 2000・フェードアウト 3000 フレーム、開始位置補正 `offset` を当てる。
+#[track_caller]
+fn apply_settings(rig: &mut Rig, offset: i64) {
+    let track = rig.loaded.track;
+    for command in [
+        Command::SetVolume { track, db: -3.0 },
+        Command::SetPan { track, pan: 0.5 },
+        Command::SetFadeIn {
+            track,
+            samples: 2_000,
+        },
+        Command::SetFadeOut {
+            track,
+            samples: 3_000,
+        },
+        Command::SetOffset {
+            track,
+            samples: FrameOffset(offset),
+        },
+    ] {
+        apply(&mut rig.loaded.session, command);
+    }
+    rig.wait_jobs_finished();
+}
+
 // ---- M2 ----
 
 #[test]
@@ -111,26 +136,7 @@ fn m2_the_export_matches_the_playback() {
         let mut rig = marked(&tmp);
         show_and_wait(&mut rig, phrases.clone());
         if let Some(offset) = offset {
-            let track = rig.loaded.track;
-            for command in [
-                Command::SetVolume { track, db: -3.0 },
-                Command::SetPan { track, pan: 0.5 },
-                Command::SetFadeIn {
-                    track,
-                    samples: 2_000,
-                },
-                Command::SetFadeOut {
-                    track,
-                    samples: 3_000,
-                },
-                Command::SetOffset {
-                    track,
-                    samples: FrameOffset(offset),
-                },
-            ] {
-                apply(&mut rig.loaded.session, command);
-            }
-            rig.wait_jobs_finished();
+            apply_settings(&mut rig, offset);
         }
 
         let mut played = rig.loaded.play_from_the_start(100, offset.unwrap_or(0));
@@ -150,6 +156,39 @@ fn m2_the_export_matches_the_playback() {
             "{what}: 前提: 元の音と違う"
         );
     }
+}
+
+#[test]
+fn m2_the_export_matches_the_playback_at_another_rate() {
+    let tmp = TempDir::new("export-mix");
+    let mut rig = marked(&tmp);
+    show_and_wait(
+        &mut rig,
+        phrases_with(|note| raise(1, 100.0)(moved_b(1_200)(note))),
+    );
+    apply_settings(&mut rig, 700);
+    rig.loaded
+        .session
+        .set_sample_rate(RateChoice::Fixed(44_100));
+    rig.loaded.session.wait_audio_idle();
+    assert_eq!(
+        rig.loaded.session.output_rate(),
+        44_100,
+        "前提: 再生のレート"
+    );
+    // (48000 + 700) × 44100 ÷ 48000 = 44743.125
+    rig.loaded.frames = 44_743;
+
+    let played = rig.loaded.play_from_the_start(100, 0);
+    let exported = export_of(content_of(&rig.loaded.session), 44_100);
+
+    assert_eq!(exported.left.len(), 44_743);
+    assert_same_output(&exported, &played, "44100 Hz");
+    assert!(
+        exported.left.iter().any(|sample| *sample != 0.0),
+        "前提: 無音でない"
+    );
+    assert!(exported.left != rig.samples[..44_743], "前提: 元の音と違う");
 }
 
 /// 左右の違うステレオの音源を読み込んだ `Rig`。 左は `Rig` のモノラルの音源と同じで、右は左の半分に雑音を足した値。
