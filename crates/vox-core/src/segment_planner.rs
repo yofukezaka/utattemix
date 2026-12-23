@@ -27,6 +27,9 @@ use crate::analysis_store::AnalysisStore;
 use crate::pitch_mark_store::PitchMarkStore;
 use crate::registry::SourceRegistry;
 use crate::render_jobs::{RenderJobs, RenderRequest};
+#[cfg(any(test, feature = "test-hooks"))]
+use crate::render_work::Renderers;
+use crate::render_work::{ElementKey, ElementWork};
 use crate::source_adapter::{PcmSource, RenderedView, SegmentView};
 use crate::source_segments::SourceSegments;
 use crate::worker_pool::WorkerPool;
@@ -106,7 +109,7 @@ enum PlanKind {
     /// 同じ `Arc` のフレーズを見つければ、そのフレーズの値は変わっていない (持っている間は、`Arc` が指す値の持ち主は別の
     /// 値で置き換えられない)。
     Render {
-        key: Arc<RenderKey>,
+        key: Arc<ElementKey>,
         phrase: Arc<Phrase>,
         inputs: KeyInputs,
     },
@@ -127,18 +130,18 @@ pub(crate) struct SegmentPlanner {
     /// 音源を参照するセグメントの台帳。
     source_segments: SourceSegments,
     /// レンダリング結果の LRU。
-    render_cache: RenderCache,
+    render_cache: RenderCache<ElementKey>,
     jobs: RenderJobs,
     renderer: Arc<dyn VoiceRenderer>,
     /// 今のドキュメントの版で失敗したジョブのキー。 版が変わったら空にする。
-    failed: HashSet<RenderKey>,
+    failed: HashSet<ElementKey>,
     /// 使用中の結果。 今の列の `Rendered` の要素と、計画に使った結果。 キャッシュから外れた結果も、使っている間は
     /// ここにあり、出し直さない。
-    in_use: HashMap<RenderKey, Arc<RenderedView>>,
+    in_use: HashMap<ElementKey, Arc<RenderedView>>,
     /// 受けたばかりの結果。 次の計画が使い、計画の終わりに捨てる (キャッシュに入らなかった大きい結果を、その計画が使えるように)。
-    received: HashMap<RenderKey, Arc<RenderedSegment>>,
+    received: HashMap<ElementKey, Arc<RenderedSegment>>,
     /// 今の計画で引き当てた結果。
-    touched: HashMap<RenderKey, Arc<RenderedView>>,
+    touched: HashMap<ElementKey, Arc<RenderedView>>,
     /// 最新の再生の版番号 (`Playback` が `document_changed` のたびに振る番号)。
     latest_version: u64,
     /// トラックごとの、鳴らしている列の版つきの要素。
@@ -298,11 +301,15 @@ impl SegmentPlanner {
                     && !self.jobs.overlaps_in_flight(track.source, &element.range)
                 {
                     self.jobs.submit(RenderRequest {
-                        key: RenderKey::clone(key),
+                        key: ElementKey::clone(key),
                         version: latest,
                         source: Arc::clone(&handle.data),
-                        phrase: Arc::clone(phrase),
+                        work: ElementWork::Phrase {
+                            phrase: Arc::clone(phrase),
+                            target: element.range,
+                        },
                         range: element.range,
+                        output: span_of(element.range),
                         frames: Arc::clone(frames),
                         pitch_marks: Arc::clone(marks),
                     });
@@ -369,7 +376,7 @@ impl SegmentPlanner {
                         let key = self
                             .reusable_key(previous, &phrase, range, inputs)
                             .unwrap_or_else(|| {
-                                Arc::new(new_render_key(
+                                Arc::new(ElementKey::Phrase(new_render_key(
                                     inputs.source,
                                     inputs.analysis,
                                     inputs.pitch_marks,
@@ -377,7 +384,7 @@ impl SegmentPlanner {
                                     range,
                                     inputs.sample_rate,
                                     inputs.method,
-                                ))
+                                )))
                             });
                         PlanElement {
                             range,
@@ -404,7 +411,7 @@ impl SegmentPlanner {
         phrase: &Arc<Phrase>,
         range: SourceRange,
         inputs: KeyInputs,
-    ) -> Option<Arc<RenderKey>> {
+    ) -> Option<Arc<ElementKey>> {
         #[cfg(test)]
         if !self.reuse_keys {
             return None;
@@ -438,7 +445,10 @@ impl SegmentPlanner {
                 .plan
                 .iter()
                 .filter_map(|element| match &element.kind {
-                    PlanKind::Render { key, .. } => Some(RenderKey::clone(key)),
+                    PlanKind::Render { key, .. } => match key.as_ref() {
+                        ElementKey::Phrase(key) => Some(key.clone()),
+                        _ => None,
+                    },
                     _ => None,
                 })
                 .collect()
@@ -611,7 +621,7 @@ impl SegmentPlanner {
     }
 
     /// レンダリングする要素の結果を、使用中の結果、受けたばかりの結果、キャッシュ、失敗の集合の順に引く。
-    fn lookup(&mut self, key: &RenderKey, handle: &SourceHandle) -> Lookup {
+    fn lookup(&mut self, key: &ElementKey, handle: &SourceHandle) -> Lookup {
         // 使用中の結果は、包み直さずそのまま使う (`same_content` は、`Rendered` どうしなら `Arc` のポインタと出力の始まりで判定する)
         if let Some(view) = self.in_use.get(key) {
             let view = Arc::clone(view);
@@ -698,11 +708,21 @@ impl SegmentPlanner {
         self.failed.len()
     }
 
-    /// レンダリングの手法を差し替える (テスト用)。
+    /// フレーズのレンダリングの手法を差し替える (テスト用)。
     #[cfg(any(test, feature = "test-hooks"))]
     pub(crate) fn set_renderer(&mut self, renderer: Arc<dyn VoiceRenderer>) {
-        self.jobs.set_renderer(Arc::clone(&renderer));
-        self.renderer = renderer;
+        let renderers = Renderers {
+            voice: renderer,
+            ..self.jobs.renderers().clone()
+        };
+        self.set_renderers(renderers);
+    }
+
+    /// 3 種のレンダラーを差し替える (テスト用)。
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub(crate) fn set_renderers(&mut self, renderers: Renderers) {
+        self.renderer = Arc::clone(&renderers.voice);
+        self.jobs.set_renderers(renderers);
     }
 
     /// ジョブを動かすワーカープールを替える (テスト用)。

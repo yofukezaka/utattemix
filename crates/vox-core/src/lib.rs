@@ -86,6 +86,7 @@ mod relink_tests;
 mod render_jobs;
 #[cfg(test)]
 mod render_playback_tests;
+mod render_work;
 mod segment_planner;
 mod session;
 #[cfg(test)]

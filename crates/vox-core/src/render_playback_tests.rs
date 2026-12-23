@@ -436,6 +436,7 @@ impl Rig {
             source: &VecSource(self.samples.clone()),
             phrase,
             range,
+            target: range,
             frames: &self.frames,
             pitch_marks: &self.pitch_marks(),
         })

@@ -12,12 +12,12 @@ use vox_model::{
     SourceRange, TimeMap, TimeSegment,
 };
 
-use crate::TimeRenderParams;
 use crate::cache::{NoteKey, note_keys};
 use crate::gap_render::widened_material;
 use crate::renderer::frames_in_ms;
 use crate::time_plan::joint_frames;
 use crate::time_render::is_unchanged_span;
+use crate::{SourceKeyed, TimeRenderParams};
 
 /// 時間を変えるレンダリング (`PsolaTimeRenderer`) の結果のキー。 レンダリングの結果を決める値だけを持つ。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -73,6 +73,12 @@ impl TimeRenderKey {
     }
 }
 
+impl SourceKeyed for TimeRenderKey {
+    fn source(&self) -> SourceHash {
+        self.source
+    }
+}
+
 /// 間のレンダリング (`render_gap`) の結果のキー。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct GapKey {
@@ -115,6 +121,12 @@ impl GapKey {
             sample_rate,
             method,
         }
+    }
+}
+
+impl SourceKeyed for GapKey {
+    fn source(&self) -> SourceHash {
+        self.source
     }
 }
 
@@ -1357,6 +1369,7 @@ mod tests {
                         source: &source,
                         phrase,
                         range,
+                        target: range,
                         frames: &frames,
                         pitch_marks: &marks,
                     })

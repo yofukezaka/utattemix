@@ -348,6 +348,7 @@ fn render(fixture: &Fixture, phrase: &Phrase) -> Vec<Vec<f32>> {
         source: &fixture.source,
         phrase,
         range,
+        target: range,
         frames: &fixture.frames,
         pitch_marks: &fixture.marks,
     });
@@ -1133,6 +1134,7 @@ fn render_samples(fixture: &Fixture, phrase: &Phrase, range: SourceRange) -> Vec
         source: &fixture.source,
         phrase,
         range,
+        target: range,
         frames: &fixture.frames,
         pitch_marks: &fixture.marks,
     });
