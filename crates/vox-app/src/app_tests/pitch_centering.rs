@@ -795,8 +795,42 @@ fn p8_columns_around_240_px_are_centered_with_and_without_a_decided_upper_height
 }
 
 #[test]
+fn p8_the_upper_height_decided_in_the_centering_frame_is_used() {
+    let (mut fixture, row) = small_scene("pitch-p8-decide", None);
+    fixture.choose_buffer(BufferChoice::Fixed(4096));
+    assert!(fixture.has_label(BUFFER_NOTICE), "知らせがある");
+    fixture.set_column_height(200.0);
+    assert_eq!(fixture.app().preferred_upper_height(), None);
+
+    // 合わせる要求と、ウィンドウの高さ +400 px (実際の列は 600 px) を同じ描画に重ねる
+    fixture.request_recenter();
+    fixture.size.y += 400.0;
+    fixture.harness.set_size(fixture.size);
+    fixture.harness.step();
+    assert_close(fixture.column_height(), 600.0, "合わせた描画の列");
+    assert_eq!(
+        fixture.app().preferred_upper_height(),
+        Some(240.0),
+        "合わせた描画で、実際の列の 4:6 が初めて決まる"
+    );
+    let scroll = fixture.scroll();
+
+    fixture.harness.run();
+    fixture.choose_buffer(BufferChoice::DeviceDefault);
+    assert!(!fixture.has_label(BUFFER_NOTICE), "知らせが消えた");
+    assert_close(fixture.column_height(), 600.0 + row, "名前の行だけの列");
+    fixture.assert_still(scroll, "知らせが消えた後");
+    fixture.assert_centered(C4_CENTS, "知らせが消えた後");
+}
+
+#[test]
 fn p8_a_window_without_room_for_the_note_area_does_not_panic() {
-    for size in [vec2(1400.0, 190.0), vec2(1400.0, 60.0), vec2(120.0, 200.0)] {
+    // (大きさ, 列の高さが 0 になるか)
+    for (size, empty_column) in [
+        (vec2(1400.0, 190.0), false),
+        (vec2(1400.0, 60.0), true),
+        (vec2(120.0, 200.0), false),
+    ] {
         let (mut fixture, _) = small_scene("pitch-p8-tiny", None);
         fixture.choose_buffer(BufferChoice::Fixed(4096));
         fixture.size = size;
@@ -806,6 +840,12 @@ fn p8_a_window_without_room_for_the_note_area_does_not_panic() {
             fixture.note_area_height(),
             0.0,
             "{size:?}: 音符の領域は 0 px"
+        );
+        assert_eq!(
+            fixture.column_height() == 0.0,
+            empty_column,
+            "{size:?}: 列の高さ {}",
+            fixture.column_height()
         );
         fixture.request_recenter();
         fixture.harness.run();
@@ -835,25 +875,66 @@ fn p9_resizing_toggling_the_graph_and_clicking_an_overlay_keep_the_position() {
             "{what}: 下端の制限にかかる位置か"
         );
 
-        for delta in [40.0, -40.0] {
-            let (before, height) = (fixture.scroll(), fixture.note_area_height());
-            fixture.change_window_height(delta);
-            assert_ne!(fixture.note_area_height(), height, "{what}: 高さが変わる");
-            fixture.assert_only_limited(before, &format!("{what}: ウィンドウの高さ {delta}"));
+        // 音符の領域が高くなる操作 (`taller`) の前には合わせ直して、下端の場面を下端に戻す。 下端では、高くなった分だけ
+        // 縦の表示位置が小さくなる
+        let check =
+            |fixture: &mut Fixture, taller: bool, name: &str, operate: &dyn Fn(&mut Fixture)| {
+                if taller {
+                    fixture.recenter();
+                    if at_bottom {
+                        fixture.assert_still(
+                            RANGE_HEIGHT - fixture.note_area_height(),
+                            &format!("{what}: {name} の前は下端"),
+                        );
+                    }
+                }
+                let (before, height) = (fixture.scroll(), fixture.note_area_height());
+                operate(fixture);
+                assert_eq!(
+                    fixture.note_area_height() > height,
+                    taller,
+                    "{what}: {name} の後の高さ"
+                );
+                assert_ne!(fixture.note_area_height(), height, "{what}: 高さが変わる");
+                fixture.assert_only_limited(before, &format!("{what}: {name}"));
+                if at_bottom && taller {
+                    assert!(
+                        fixture.scroll() < before,
+                        "{what}: {name} で端に寄る: {} と {before}",
+                        fixture.scroll()
+                    );
+                }
+            };
+        for (delta, taller) in [(40.0, true), (-40.0, false)] {
+            check(
+                &mut fixture,
+                taller,
+                &format!("ウィンドウの高さ {delta}"),
+                &|fixture| fixture.change_window_height(delta),
+            );
         }
-        for delta in [-30.0, 30.0] {
-            let (before, height) = (fixture.scroll(), fixture.note_area_height());
-            let handle = must(fixture.app().layout().lower_handle, "lower_handle").center();
-            fixture.drag(handle, handle + vec2(0.0, delta));
-            assert_ne!(fixture.note_area_height(), height, "{what}: 高さが変わる");
-            fixture.assert_only_limited(before, &format!("{what}: 境界のドラッグ {delta}"));
+        // 境界を上へ動かすと、下段が高くなる
+        for (delta, taller) in [(-30.0, true), (30.0, false)] {
+            check(
+                &mut fixture,
+                taller,
+                &format!("境界のドラッグ {delta}"),
+                &|fixture| {
+                    let handle = must(fixture.app().layout().lower_handle, "lower_handle").center();
+                    fixture.drag(handle, handle + vec2(0.0, delta));
+                },
+            );
         }
-        for show_loudness in [false, true] {
-            let (before, height) = (fixture.scroll(), fixture.note_area_height());
-            fixture.harness.state_mut().vocal_editor_mut().show_loudness = show_loudness;
-            fixture.harness.run();
-            assert_ne!(fixture.note_area_height(), height, "{what}: 高さが変わる");
-            fixture.assert_only_limited(before, &format!("{what}: 声の大きさ {show_loudness}"));
+        for (show_loudness, taller) in [(false, true), (true, false)] {
+            check(
+                &mut fixture,
+                taller,
+                &format!("声の大きさ {show_loudness}"),
+                &|fixture| {
+                    fixture.harness.state_mut().vocal_editor_mut().show_loudness = show_loudness;
+                    fixture.harness.run();
+                },
+            );
         }
         let before = fixture.scroll();
         let pos = fixture.first_overlay_center();
@@ -871,7 +952,15 @@ fn p9_resizing_toggling_the_graph_and_clicking_an_overlay_keep_the_position() {
 
 #[test]
 fn p10_opening_on_the_mixer_tab_centers_at_the_size_when_returning() {
-    let (mut fixture, project, name_only) = saved_song("pitch-p10-open", vec![single_note()]);
+    // 保存されていた出力デバイスが見つからない知らせが、開く前から出ている画面
+    let mut fixture = Fixture::with_audio(
+        "pitch-p10-open",
+        &fake_speakers(),
+        Some(MISSING_DEVICE_SETTINGS),
+    );
+    fixture.load_wav("cover.wav", RATE, RATE as usize * 10);
+    fixture.install_analysis(vec![single_note()], Some(frames_with_loudness(|_| -30.0)));
+    let project = fixture.save_as("song");
     fixture.file_item("新規プロジェクト");
     fixture.wait_reopen();
     fixture.scroll_away();
@@ -884,8 +973,14 @@ fn p10_opening_on_the_mixer_tab_centers_at_the_size_when_returning() {
     fixture.change_window_height(40.0);
     fixture.assert_still(before, "ミキサーの間に大きさを変えた");
 
+    // 知らせを出したまま戻す
+    assert!(fixture.has_label(MISSING_DEVICE_NOTICE), "知らせがある");
     fixture.click_button("ボーカル編集");
-    fixture.assert_settled_center(SINGLE_NOTE_CENTS, name_only, "戻した後");
+    let scroll = fixture.scroll();
+    fixture.choose_buffer(BufferChoice::DeviceDefault);
+    assert!(!fixture.has_label(MISSING_DEVICE_NOTICE), "知らせが消えた");
+    fixture.assert_still(scroll, "知らせが消えた後");
+    fixture.assert_centered(SINGLE_NOTE_CENTS, "知らせが消えた後");
 }
 
 #[test]
@@ -913,7 +1008,7 @@ fn p10_changing_the_target_and_back_on_the_mixer_tab_keeps_the_position() {
 
 #[test]
 fn p11_new_open_and_recovery_keep_the_zoom() {
-    let zoom_out = |fixture: &mut Fixture| {
+    let zoom_in = |fixture: &mut Fixture| {
         let axis = &mut fixture.harness.state_mut().vocal_editor_mut().axis;
         axis.zoom_by_notches_at(0.0, -2);
         fixture.harness.run();
@@ -928,7 +1023,7 @@ fn p11_new_open_and_recovery_keep_the_zoom() {
     };
 
     let (mut fixture, project, _) = saved_song("pitch-p11-zoom", vec![single_note()]);
-    zoom_out(&mut fixture);
+    zoom_in(&mut fixture);
     fixture.file_item("新規プロジェクト");
     fixture.wait_reopen();
     kept(&fixture, "新規");
@@ -936,7 +1031,7 @@ fn p11_new_open_and_recovery_keep_the_zoom() {
     kept(&fixture, "開く");
 
     let mut recovered = recovery_scene("pitch-p11-recover", Vec::new());
-    zoom_out(&mut recovered);
+    zoom_in(&mut recovered);
     recovered.recover();
     recovered.wait_recovered_and_reopen();
     assert_eq!(recovered.track_count(), 1, "復旧した");
@@ -960,12 +1055,7 @@ fn p11_at_the_smallest_zoom_the_position_is_limited_at_the_name_only_height() {
         fixture.choose_buffer(BufferChoice::Fixed(4096));
         assert!(fixture.has_label(BUFFER_NOTICE), "{what}: 知らせがある");
         assert!(fixture.note_area_height() < height);
-        fixture
-            .harness
-            .state_mut()
-            .vocal_editor_mut()
-            .request_recenter();
-        fixture.harness.run();
+        fixture.recenter();
         fixture.assert_still(expected, &format!("{what}: 知らせがある間に合わせた"));
         fixture.choose_buffer(BufferChoice::DeviceDefault);
         assert_close(fixture.note_area_height(), height, &what);
