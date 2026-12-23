@@ -4,8 +4,10 @@
 use proptest::prelude::*;
 
 use super::fixture::*;
+use super::full_propagation::resolve_placements_full;
 use super::layout::layout_track;
 use super::params::{TimeMapParams, lengths};
+use super::resolve::resolve_placements;
 use super::*;
 use crate::{FrameClass, Note, TrackFrame};
 
@@ -368,6 +370,51 @@ proptest! {
     fn time_map_invariants(scene in scene_strategy()) {
         check(&scene)?;
     }
+
+    #[test]
+    fn solver_matches_the_time_map(scene in scene_strategy()) {
+        check_solver(&scene)?;
+    }
+}
+
+/// 解き直しの結果が、時間マップと古い解き方に一致する。
+fn check_solver(scene: &Scene) -> Result<(), TestCaseError> {
+    let analysis = build_frames(scene);
+    let params = TimeMapParams {
+        short_gap_max_ms: scene.short_gap_max_ms,
+        voiced_consonant_max_ms: scene.voiced_consonant_max_ms,
+        ..TimeMapParams::default()
+    };
+    let notes = build_notes(&scene.notes);
+    let refs: Vec<&Note> = notes.iter().collect();
+    let layout = layout_track(
+        &refs,
+        &analysis,
+        scene.source_len,
+        &lengths(&params, SAMPLE_RATE),
+    );
+    prop_assert_eq!(
+        resolve_placements(&refs, &layout, scene.source_len),
+        resolve_placements_full(&refs, &layout, scene.source_len)
+    );
+    let phrases: Vec<_> = build_groups(scene).into_iter().flat_map(phrases).collect();
+    let input = TimeMapInput {
+        phrases: &phrases,
+        frames: Some(&analysis),
+        source_len: FrameCount(scene.source_len),
+        sample_rate: SAMPLE_RATE,
+        params: &params,
+    };
+    let solver = PlacementSolver::new(&input);
+    prop_assert!(solver.is_some());
+    let manuals: Vec<_> = notes.iter().map(|note| note.timing.manual).collect();
+    let expected: Vec<_> = resolve_time_map(&input)
+        .notes()
+        .iter()
+        .map(|note| note.span)
+        .collect();
+    prop_assert_eq!(solver.map(|solver| solver.solve(&manuals)), Some(expected));
+    Ok(())
 }
 
 /// FNV-1a (64 bit)。 時間マップの結果を 1 つの値にまとめて、記録した値と比べる。

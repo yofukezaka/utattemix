@@ -18,9 +18,12 @@ mod voiced_consonant;
 #[cfg(test)]
 mod fixture;
 #[cfg(test)]
+mod full_propagation;
+#[cfg(test)]
 mod proptests;
 
 pub use params::TimeMapParams;
+pub use resolve::{GapLimits, Linear, LinearSpan, NoteLimits, PlacementSolver};
 
 /// `resolve_time_map` の入力。
 #[derive(Debug, Clone, PartialEq)]
