@@ -341,20 +341,25 @@ fn e5_the_previous_sound_plays_until_the_run_is_complete() {
     }
 }
 
-#[test]
-fn e5_continuous_changes_keep_switching() {
-    let tmp = TempDir::new("timed-switch");
-    let mut rig = switching_rig(&tmp);
-    // 版 0 は編集なし、版 k は B を +240 × k
-    let mut versions = vec![phrases_with(|note| note)];
-    versions.extend((1..=8).map(|k| phrases_with(moved_b(240 * k))));
+/// `versions` の 0 番目を鳴らして再生を始め、版を順に変える。 版が変わるたびに、止まっているジョブのうち `pick`
+/// (版の番号, 門の前で止まっているジョブ) が選ぶ 1 つだけを通し、鳴らしている列がどれかの版の並びで、列の境がどれかの
+/// 版の計画の境であることを確かめる。 版ごとの鳴らしている版の番号は `expected_playing` と同じになる。 最後にすべての
+/// ジョブを通し、列が最後の版の並びになることと、再生の出力が版の切り替わりのとおりであることを確かめる。
+#[track_caller]
+fn assert_keeps_switching(
+    rig: &mut Rig,
+    versions: &[Vec<Arc<Phrase>>],
+    pick: impl Fn(usize, &[Job]) -> Job,
+    expected_playing: &[usize],
+) {
     let expected: Vec<Vec<f32>> = versions
         .iter()
-        .map(|phrases| expected_timed(&rig, phrases))
+        .map(|phrases| expected_timed(rig, phrases))
         .collect();
     let all: Vec<&[Arc<Phrase>]> = versions.iter().map(Vec::as_slice).collect();
-    show_and_wait(&mut rig, versions[0].clone());
-    let gates = install_gates(&mut rig);
+    let last = versions.len() - 1;
+    show_and_wait(rig, versions[0].clone());
+    let gates = install_gates(rig);
     let mut heard = rig.start_listening();
     rig.listen_until(&mut heard, 14_000);
     let mut switches = vec![(0, 0)];
@@ -362,9 +367,8 @@ fn e5_continuous_changes_keep_switching() {
 
     for (k, phrases) in versions.iter().enumerate().skip(1) {
         rig.show(phrases.clone());
-        // 版が変わるたびに、止まっているジョブのうち前の方の 1 つだけを通す
         let waiting = rig.wait_waiting(&gates);
-        rig.release(&gates, waiting[0], Verdict::Pass);
+        rig.release(&gates, pick(k, &waiting), Verdict::Pass);
 
         let column = rig.heard_column();
         let version = (0..=k)
@@ -374,24 +378,41 @@ fn e5_continuous_changes_keep_switching() {
         if version != switches[switches.len() - 1].1 {
             switches.push((heard.len(), version));
         }
-        assert_column_boundaries(&rig, &all);
+        assert_column_boundaries(rig, &all);
         rig.listen_until(&mut heard, 14_000 + 2_000 * k);
     }
 
-    // ひと続きのジョブはまとめて出るので、出した版は 2 回の後にそろう。 版が続けて変わる間も、替わり続ける
-    assert_eq!(playing, vec![0, 1, 1, 2, 2, 4, 4, 6]);
+    assert_eq!(playing, expected_playing);
     let at = heard.len();
     gates.open();
     rig.wait_jobs_finished();
-    assert_bit_identical(&rig.heard_column(), &expected[8], "最後の版の列");
-    assert_column_boundaries(&rig, &all);
-    switches.push((at, 8));
+    assert_bit_identical(&rig.heard_column(), &expected[last], "最後の版の列");
+    assert_column_boundaries(rig, &all);
+    switches.push((at, last));
     rig.listen_until(&mut heard, TOTAL);
     let switched: Vec<(usize, &[f32])> = switches
         .iter()
         .map(|&(at, version)| (at, expected[version].as_slice()))
         .collect();
     assert_heard(&heard, &switched);
+}
+
+#[test]
+fn e5_continuous_changes_keep_switching() {
+    let tmp = TempDir::new("timed-switch");
+    let mut rig = switching_rig(&tmp);
+    // 版 0 は編集なし、版 k は B を +240 × k
+    let mut versions = vec![phrases_with(|note| note)];
+    versions.extend((1..=8).map(|k| phrases_with(moved_b(240 * k))));
+
+    // 版が変わるたびに、止まっているジョブのうち前の方の 1 つだけを通す。 ひと続きのジョブはまとめて出るので、出した版は
+    // 2 回の後にそろう。 版が続けて変わる間も、替わり続ける
+    assert_keeps_switching(
+        &mut rig,
+        &versions,
+        |_, waiting| waiting[0],
+        &[0, 1, 1, 2, 2, 4, 4, 6],
+    );
 }
 
 /// B の始まりの解析値を 19440 にして、1560 フレーム前へ動かした版。 出力時刻 17880 が B の前の間の終わりになるのは
@@ -531,53 +552,20 @@ fn e5_continuous_changes_of_start_and_length_keep_switching() {
             "前提: 時間を変える要素と前後の間の 3 つ"
         );
     }
-    let expected: Vec<Vec<f32>> = versions
-        .iter()
-        .map(|phrases| expected_timed(&rig, phrases))
-        .collect();
-    let all: Vec<&[Arc<Phrase>]> = versions.iter().map(Vec::as_slice).collect();
-    show_and_wait(&mut rig, versions[0].clone());
-    let gates = install_gates(&mut rig);
-    let mut heard = rig.start_listening();
-    rig.listen_until(&mut heard, 14_000);
-    let mut switches = vec![(0, 0)];
-    let mut playing = Vec::new();
-
-    for (k, phrases) in versions.iter().enumerate().skip(1) {
-        rig.show(phrases.clone());
-        let waiting = rig.wait_waiting(&gates);
-        if k == 1 {
-            assert_eq!(waiting, run_jobs);
-        }
-        // 後ろの方から通すと、時間を変える要素が版の中で最後になる (間だけがそろった状態ができる)
-        rig.release(&gates, waiting[waiting.len() - 1], Verdict::Pass);
-
-        let column = rig.heard_column();
-        let version = (0..=k)
-            .find(|&version| column == expected[version])
-            .unwrap_or_else(|| panic!("版 {k}: 列がどの版の並びとも違う"));
-        playing.push(version);
-        if version != switches[switches.len() - 1].1 {
-            switches.push((heard.len(), version));
-        }
-        assert_column_boundaries(&rig, &all);
-        rig.listen_until(&mut heard, 14_000 + 2_000 * k);
-    }
 
     // ひと続きの 3 つのジョブはまとめて出るので、出した版は 3 回の後にそろう
-    assert_eq!(playing, vec![0, 0, 1, 1, 1, 3, 3, 3]);
-    let at = heard.len();
-    gates.open();
-    rig.wait_jobs_finished();
-    assert_bit_identical(&rig.heard_column(), &expected[8], "最後の版の列");
-    assert_column_boundaries(&rig, &all);
-    switches.push((at, 8));
-    rig.listen_until(&mut heard, TOTAL);
-    let switched: Vec<(usize, &[f32])> = switches
-        .iter()
-        .map(|&(at, version)| (at, expected[version].as_slice()))
-        .collect();
-    assert_heard(&heard, &switched);
+    assert_keeps_switching(
+        &mut rig,
+        &versions,
+        |k, waiting| {
+            if k == 1 {
+                assert_eq!(waiting, run_jobs);
+            }
+            // 後ろの方から通すと、時間を変える要素が版の中で最後になる (間だけがそろった状態ができる)
+            waiting[waiting.len() - 1]
+        },
+        &[0, 0, 1, 1, 1, 3, 3, 3],
+    );
 }
 
 // ---- E6 ----
