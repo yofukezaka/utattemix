@@ -167,6 +167,7 @@
   - `e4_a_far_phrase_does_not_change`: B を +960 にしても、A と C の `src` の範囲の出力は元と同じ。 A と C に音高の編集があるときは、時間の編集がないときの出力と同じ
   - `e4_a_neighbour_edit_does_not_reuse_an_old_time_key`: 同じ `Arc` のフレーズ B (音符 4 の長さ +480) を持つまま、C の音符 5 の開始を変えて B の後ろの間を変える。 使い回しあり・なし (`set_key_reuse`) でキーが同じで、出力が `expected_timed` と同じ。 この値で B の解決した位置が変わらないときは、変わる値を選ぶ (変わることをテストの中で確かめる)
   - `two_tracks_of_one_source_keep_their_own_timing`
+  - `a_time_element_passes_its_targets`: `targets` が要素の元音源の範囲と違う `Time` の要素を鳴らし、`expected_timed` と同じ。 `render_jobs.rs` の `run()` が `targets: &[]` を渡すように一時的に変えると落ちることを確かめる
   - `a_pitch_drag_on_a_timed_track_reuses_the_map_and_other_keys`: B の時間の編集と A の音高の編集があり、C の音高だけを変えると、作るキーは C の 1 つだけで、`TimeMap` の `Arc` が同じ
 - [ ] **Step 2: 落ちることを確かめる**
 - [ ] **Step 3: 実装する**
