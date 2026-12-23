@@ -442,13 +442,16 @@ mod tests {
         }
     }
 
-    /// 10 フレーム目から `period` フレームごとに、高さが `weights` を繰り返す山がある 30 秒の曲線への
+    /// 50 フレーム目から `period` フレームごとに、高さが `weights` を繰り返す山がある 30 秒の曲線への
     /// 当てはめと、それを半分の速さに直した当てはめ。
     ///
     /// 山の高さが 1 つおきに `1 : h` のとき、点数の比は `(2.5 + 0.5h) ÷ (2.5 × (1 + h))` になる (山が鋭く、
     /// 成分の大きさがそろうため)。
+    ///
+    /// 最初の山は、直す前の 8 分音符の長さ (周期 80 なら 40 フレーム) より後に置く。 直す前の 8 分音符の位置を
+    /// 使い続けると、半分に直した後の 8 分音符が山から外れるようにするため。
     fn fit_and_halve(period: usize, weights: &[f64]) -> (BeatFit, Option<BeatFit>) {
-        let values = pulses(7500, 10, period, weights);
+        let values = pulses(7500, 50, period, weights);
         let found = fit(values.clone(), 0..7500);
         let halved = halved(&OnsetEnvelope::from_values(values), 0..7500, &found);
         (found, halved)
@@ -456,7 +459,8 @@ mod tests {
 
     #[test]
     fn a_strong_half_replaces_the_speed() {
-        // 80 フレーム (0.32 秒) ごとの山は 187.5 BPM。 比は 0.84
+        // 80 フレーム (0.32 秒) ごとの山は 187.5 BPM。 比は理論の値で 0.84。 FFT のビンの位置で、実際の値は
+        // 0.02 近くずれる (0.857)
         let (found, halved) = fit_and_halve(80, &[4.0, 1.0]);
         assert!(
             (found.frequency - 187.5 / 60.0).abs() < 1e-4,
@@ -474,15 +478,15 @@ mod tests {
             halved.frequency.to_bits(),
             (found.frequency / 2.0).to_bits()
         );
-        // 山の時刻は、フレーム 10 が 0.048 秒、フレーム 90 が 0.368 秒
-        for time in [0.048, 0.368] {
+        // 山の時刻は、フレーム 50 が 0.208 秒、フレーム 130 が 0.528 秒
+        for time in [0.208, 0.528] {
             assert!(off_grid(&halved, time) < 0.002, "{}", halved.eighth_time);
         }
     }
 
     #[test]
     fn a_weak_half_keeps_the_speed() {
-        // 比は 0.733
+        // 比は理論の値で 0.733。 FFT のビンの位置で、実際の値は 0.02 近くずれる (0.747)
         let (found, halved) = fit_and_halve(80, &[2.0, 1.0]);
         assert!(
             (found.frequency - 187.5 / 60.0).abs() < 1e-4,
