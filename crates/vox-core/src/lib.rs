@@ -73,6 +73,8 @@ mod project_test_support;
 mod project_tests;
 mod recent_projects;
 #[cfg(test)]
+mod recent_projects_session_tests;
+#[cfg(test)]
 mod recent_projects_tests;
 mod recovery;
 #[cfg(test)]

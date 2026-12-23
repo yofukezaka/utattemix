@@ -654,6 +654,29 @@ fn a8_recovers_the_document_binds_the_project_path_and_force_autosaves() {
 }
 
 #[test]
+fn p1_a_recovery_does_not_add_to_the_recent_projects_but_a_save_afterwards_does() {
+    let (base, writer, _folder, song) = a8_setup();
+    let mut app = App::start(base, vec![writer]);
+    let leftover = app.only();
+
+    app.recover(&leftover);
+    let events = app.settle();
+
+    assert_eq!(recovery_events(&events), vec![recovered(Some(&song))]);
+    assert_eq!(app.session().recent_projects(), &[] as &[PathBuf]);
+
+    let saved_at = app.rig.rig.dir("after.voxproj");
+    let saved_events = app.rig.rig.save(&app.rig.rig.dir("after"));
+    assert_eq!(
+        saved_events,
+        vec![SessionEvent::ProjectSaved {
+            path: saved_at.clone()
+        }]
+    );
+    assert_eq!(app.session().recent_projects(), [saved_at]);
+}
+
+#[test]
 fn l9_recovery_clears_the_loop_range_and_keeps_the_loop_setting() {
     let (base, writer, _folder, _song) = a8_setup();
     let mut app = App::start(base, vec![writer]);

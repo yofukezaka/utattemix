@@ -40,6 +40,9 @@ use crate::playback::{Notice, Playback, ResamplerPolicy, is_valid_loop_range};
 use crate::project_session::{
     OpenJob, OpenedBundle, ProjectOpenFailure, SaveJob, SaveOutcome, run_save,
 };
+use crate::recent_projects::{
+    RecentOp, RecentProjects, RecentProjectsWriter, RecentWriteResult, read_recent_projects,
+};
 use crate::recovery::LeftoverSession;
 use crate::registry::{MissingKind, SourceRegistry};
 use crate::relink::RelinkJob;
@@ -281,6 +284,12 @@ pub struct Session {
     /// 復旧した後で「最後に保存した版」を持たない状態か。 この間は、どの版でも未保存の変更あり。 次にプロジェクトの
     /// 保存に成功したとき、または開くジョブ (復旧を除く) の完了か新規プロジェクトで差し替えたときに終わる。
     recovered_dirty: bool,
+    /// 最近使ったプロジェクトの一覧 (新しい順)。 操作はすぐに当て、書き込みの結果は `poll` が取り込む。
+    recent_projects: RecentProjects,
+    /// `recent_projects.json` を書くワーカー。
+    recent_writer: RecentProjectsWriter,
+    /// 書き込みのワーカーに渡した操作のうち、結果をまだ受け取っていないものの数。
+    recent_in_flight: usize,
     /// 使用中の `.pcm` の保護 (読み込みの `LoadEnv` と掃除が共有する)。
     pins: Arc<vox_io::PcmPins>,
     /// キャッシュの掃除と使用量の測定のスレッド。
@@ -350,6 +359,14 @@ impl Session {
             Arc::clone(&pins),
             instance_lock.as_ref().map(|lock| lock.path().to_path_buf()),
         );
+        // 一覧は起動時に 1 回だけ読む。 読めなくても (ファイルがない・壊れている) 空の一覧で続ける
+        let recent_projects =
+            read_recent_projects(&config.settings_dir, config.settings_fs.as_ref());
+        let recent_writer = RecentProjectsWriter::new(
+            config.settings_dir.clone(),
+            Arc::clone(&config.settings_fs),
+            recent_projects.clone(),
+        );
         let mut session = Session {
             config,
             playback,
@@ -384,6 +401,9 @@ impl Session {
             autosave_view: ViewSettings::default(),
             recovery: None,
             recovered_dirty: false,
+            recent_projects,
+            recent_writer,
+            recent_in_flight: 0,
             pins,
             cache_cleaner,
             instance_lock,
@@ -1065,6 +1085,7 @@ impl Session {
     pub fn poll(&mut self) -> Vec<SessionEvent> {
         let mut events = std::mem::take(&mut self.deferred_events);
         self.poll_saves(&mut events);
+        self.poll_recent();
         self.cache_cleaner.poll();
         self.pump_autosave();
         // 終わったジョブの結果を、届いた順に、その種類の定義の反映の処理に渡す
@@ -1452,6 +1473,74 @@ impl Session {
         self.project_path.as_deref()
     }
 
+    /// 最近使ったプロジェクト (新しい順、フォルダのパス)。 保存と開くの成功で加わる。 設定フォルダに書けなくても、
+    /// 閉じるまではここに出る。
+    pub fn recent_projects(&self) -> &[PathBuf] {
+        self.recent_projects.entries()
+    }
+
+    /// 最近使ったプロジェクトの一覧から、同じプロジェクトを外す。 なければ何もしない。
+    pub fn remove_recent_project(&mut self, path: &Path) {
+        self.apply_recent(RecentOp::Remove(path.to_path_buf()));
+    }
+
+    /// 最近使ったプロジェクトの一覧をすべて消す。
+    pub fn clear_recent_projects(&mut self) {
+        self.apply_recent(RecentOp::Clear);
+    }
+
+    /// 保存か開くの成功で、プロジェクトを一覧の先頭に加える。
+    fn add_recent_project(&mut self, path: &Path) {
+        self.apply_recent(RecentOp::Add(path.to_path_buf()));
+    }
+
+    /// 操作を、メモリの一覧にすぐ当て、ファイルへの書き込みのワーカーにも渡す。
+    fn apply_recent(&mut self, op: RecentOp) {
+        op.apply(&mut self.recent_projects);
+        self.recent_in_flight += 1;
+        self.recent_writer.submit(op);
+    }
+
+    /// 書き込みのワーカーの結果を取り込む。 待たない。
+    fn poll_recent(&mut self) {
+        while let Some(result) = self.recent_writer.try_recv_result() {
+            self.take_recent_result(result);
+        }
+    }
+
+    /// 書き込みの結果 1 件を取り込む。 結果は操作を渡した順に戻る。
+    ///
+    /// 書けた (`Ok`) ときの一覧は、その操作までを当てた、読み直した内容。 まだ結果が戻っていない操作が
+    /// あるうちに置き換えると、その操作が一覧から一時的に消えるので、最後の結果が戻ったときだけ置き換える
+    /// (途中の結果の分は、最後の結果が含む)。 書けなかった (`Err`) ときは、今の一覧のままにする
+    /// (原因はワーカーがログに残す)。
+    fn take_recent_result(&mut self, result: RecentWriteResult) {
+        self.recent_in_flight = self.recent_in_flight.saturating_sub(1);
+        if let Ok(list) = result
+            && self.recent_in_flight == 0
+        {
+            self.recent_projects = list;
+        }
+    }
+
+    /// 書き込みの結果の取り込みを、結果を受け取る前に渡した操作の数が `in_flight` だったとして行う (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn apply_recent_result_for_test(
+        &mut self,
+        in_flight: usize,
+        result: RecentWriteResult,
+    ) {
+        self.recent_in_flight = in_flight;
+        self.take_recent_result(result);
+    }
+
+    /// 渡した操作の書き込みがすべて終わり、結果を取り込むまで待つ (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn wait_recent_writes_for_test(&mut self) {
+        self.recent_writer.wait_idle();
+        self.poll_recent();
+    }
+
     /// 未保存の変更があるか。 最後に保存した (または開いた) ときの版の識別子と、現在の版の識別子が違えば `true`。
     /// 内容の等価では比べない (値を手で元に戻しただけなら別の版)。 Undo/Redo で保存したときの版そのものに戻れば `false`。
     /// 最後に成功した保存を始めた時点 (開いた後・新規の後は差し替えた時点) より後に再リンクが完了していれば `true`
@@ -1480,6 +1569,7 @@ impl Session {
                     self.history_lost = false;
                     self.recovered_dirty = false;
                     tracing::info!(path = %saving.dir.display(), "project saved");
+                    self.add_recent_project(&saving.dir);
                     events.push(SessionEvent::ProjectSaved { path: saving.dir });
                 }
                 SaveOutcome::Failed(error) => {
@@ -1631,6 +1721,7 @@ impl Session {
                     pitch_marks,
                     Some(dir.clone()),
                 );
+                self.add_recent_project(&dir);
                 events.push(SessionEvent::ProjectOpened { path: dir, view });
             }
         }

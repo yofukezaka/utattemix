@@ -45,6 +45,8 @@ pub(crate) struct RigOptions {
     pub(crate) auto_analyze: bool,
     /// 解析に使う推定器 (`None` は `Pyin`)。
     pub(crate) analysis_estimator: Option<Arc<dyn vox_analysis::F0Estimator + Send + Sync>>,
+    /// 設定フォルダのファイル操作 (`None` は実ファイル)。
+    pub(crate) settings_fs: Option<Arc<dyn crate::settings_store::SettingsFs>>,
 }
 
 /// 偽のデバイス 1 台 (`rates` に対応)。
@@ -110,6 +112,9 @@ impl Rig {
         session_config.analysis_estimator = options.analysis_estimator;
         if let Some(migrations) = options.migrations {
             session_config.migrations = migrations;
+        }
+        if let Some(settings_fs) = options.settings_fs {
+            session_config.settings_fs = settings_fs;
         }
         let mut rig = Rig {
             session: Session::new(session_config),
