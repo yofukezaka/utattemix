@@ -1,6 +1,7 @@
 //! 時間マップのテストの共通の組み立て。 サンプルレート 1000 (1 フレーム = 1 ms) を前提にする。
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 use std::sync::Arc;
 
 use crate::analysis::fixtures::{layered, note1};
@@ -132,6 +133,30 @@ pub(crate) fn frames(runs: &[(u64, FrameClass, f32)], hop: u32) -> AnalysisFrame
     }
     let drift = vec![None; class.len()];
     let built = AnalysisFrames::new(SAMPLE_RATE, hop, 1, f0, drift, probability, loudness, class);
+    assert!(built.is_some(), "fixture の解析のフレームが不正");
+    built.unwrap()
+}
+
+/// `frames` の F0 を、解析のフレームの番号の範囲ごとに順に書き換えたもの。 範囲の中の有声のフレームだけを書き換える。
+pub(crate) fn with_f0(frames: &AnalysisFrames, paints: &[(Range<usize>, f64)]) -> AnalysisFrames {
+    let mut f0 = frames.f0().to_vec();
+    for (range, cents) in paints {
+        for index in range.clone() {
+            if let Some(Some(value)) = f0.get_mut(index) {
+                *value = Cents(*cents);
+            }
+        }
+    }
+    let built = AnalysisFrames::new(
+        frames.sample_rate(),
+        frames.hop(),
+        frames.method_version(),
+        f0,
+        frames.drift().to_vec(),
+        frames.voiced_probability().to_vec(),
+        frames.loudness_db().to_vec(),
+        frames.class().to_vec(),
+    );
     assert!(built.is_some(), "fixture の解析のフレームが不正");
     built.unwrap()
 }

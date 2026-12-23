@@ -13,6 +13,7 @@ mod layout;
 mod params;
 mod resolve;
 mod segments;
+mod voiced_consonant;
 
 #[cfg(test)]
 mod fixture;
