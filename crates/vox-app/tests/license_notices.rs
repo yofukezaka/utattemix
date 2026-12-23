@@ -215,6 +215,14 @@ fn notices_name_the_chosen_blake3_license_and_chromium_authors() {
 }
 
 #[test]
+fn notices_name_the_accesskit_and_kurbo_authors() {
+    let texts = &read_sections()[3];
+
+    assert!(texts.contains("The AccessKit Authors"));
+    assert!(texts.contains("The kurbo Authors"));
+}
+
+#[test]
 fn notices_have_no_local_paths() {
     let document = read_repository_file("THIRD-PARTY-NOTICES.txt");
 

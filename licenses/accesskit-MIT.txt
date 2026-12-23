@@ -1,7 +1,29 @@
 対象: accesskit 0.25.2
 ライセンス: MIT
 確かめた場所: https://github.com/AccessKit/accesskit/blob/f3026222559c7f5f46d8f25cb7404de68eb149f0/LICENSE-MIT
+確かめた場所: https://github.com/AccessKit/accesskit/blob/f3026222559c7f5f46d8f25cb7404de68eb149f0/accesskit/src/lib.rs
+確かめた場所: https://github.com/AccessKit/accesskit/blob/f3026222559c7f5f46d8f25cb7404de68eb149f0/accesskit/src/geometry.rs
+確かめた場所: https://github.com/AccessKit/accesskit/blob/f3026222559c7f5f46d8f25cb7404de68eb149f0/AUTHORS
 ---
+accesskit/src/lib.rs:
+// Copyright 2021 The AccessKit Authors. All rights reserved.
+
+accesskit/src/geometry.rs:
+// Copyright 2023 The AccessKit Authors. All rights reserved.
+// Derived from kurbo.
+// Copyright 2018 The kurbo Authors.
+
+AUTHORS:
+# This is the list of AccessKit authors for copyright purposes.
+#
+# This does not necessarily list everyone who has contributed code, since in
+# some cases, their employer may be the copyright holder.  To see the full list
+# of contributors, see the revision history in source control.
+Matt Campbell
+Arnold Loubriat
+Google LLC
+Leonard de Ruijter
+
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
 documentation files (the "Software"), to deal in the

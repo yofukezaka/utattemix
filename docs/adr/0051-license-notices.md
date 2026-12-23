@@ -68,6 +68,7 @@
 | --- | --- |
 | 標準ライブラリ本体 (MIT) | 実行ファイルに入る |
 | `library/core/src/unicode` の文字の表 (Unicode-3.0) | 配布物の文書が例外として挙げる。 実行ファイルに入りうる |
+| `library/stdarch` と `library/portable-simd` | `library/core/src/lib.rs` が取り込むので、実行ファイルに入りうる。 それぞれの `LICENSE-MIT` が別の著作権の表示を持つ。 配布物の文書は名前を挙げていない |
 | compiler-builtins と、その中の libm | 実行ファイルに入る。 LLVM の compiler-rt と libm に由来し、`library/compiler-builtins` の `LICENSE.txt` と `libm/LICENSE.txt` が別の著作権の表示を持つ。 配布物の文書は名前を挙げていない |
 | `library/backtrace`、`library/std/src/sync/mpmc` | 配布物の文書が例外として挙げる。 実行ファイルに入りうる |
 | cfg-if 1.0.4、hashbrown 0.17.1、rustc-demangle 0.1.28 | 標準ライブラリが使う外部のクレートで、`.rlib` がある |
@@ -81,7 +82,8 @@
 | getopts | `test` だけが使う |
 | `proc_macro` と rustc-literal-escaper | 手続きマクロのためのもので、実行ファイルに入らない |
 | `profiler_builtins` | プロファイルを取るビルドだけが使う |
-| 配布物の文書の windows-link と windows-sys | 標準ライブラリのビルドは、木の中の `library/windows_link` と `library/windows-sys` を使い、本体の表示に含まれる |
+| 配布物の文書の windows-link | 標準ライブラリのビルドは、木の中の代わりのもの (`library/windows_link`) を使い、本体の表示に含まれる |
+| 配布物の文書の windows-sys | 標準ライブラリのビルドが使う `library/windows-sys` は空の代わりのもので、Windows 向けのビルドではコンパイルされない |
 | 配布物の文書が挙げる、ほかの外部のクレート | `x86_64-pc-windows-msvc` 向けの `.rlib` がない |
 
 ### Microsoft の C ランタイムの文
@@ -98,3 +100,4 @@
 
 - スクリプトはソースのコメントを調べない。 コメントだけに別の由来の表示を持つクレートは、気づいたものを `licenses/` に加える (accesskit の Chromium 由来の部分がその例)
 - 標準ライブラリも同じで、配布物の文書と、上の表で調べた `LICENSE` のファイルより細かい、ソースの中の表示は集めていない
+- 見つかっている例は、`library/core/src/slice/memchr.rs` の冒頭の表示 (rust-memchr に由来する。 `Copyright 2015 Andrew Gallant, bluss and Nicolas Koch`) で、一覧には出ない

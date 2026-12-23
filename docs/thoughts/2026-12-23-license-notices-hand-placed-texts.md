@@ -3,15 +3,16 @@
 - 日付: 2026-12-23
 - 対象: f151 (#281) の `licenses/`
 
-## 判断 1: accesskit の `AUTHORS` を載せるか
+## 判断 1: accesskit 自身の著作権の表示
 
 - 選択肢:
-  1. MIT の文のファイルに `AUTHORS` も入れる
+  1. MIT の文のファイルに、ソースの冒頭の表示の行と `AUTHORS` を、上流の `LICENSE-MIT` の前に入れる
   2. 上流の `LICENSE-MIT` だけを置く
-- 選んだもの: 2
-- 理由: 実装計画は「`LICENSE-MIT` が `AUTHORS` を指すなら `AUTHORS` も」と定める。 0.25.2 のコミットの `LICENSE-MIT` は `AUTHORS` を指さず、著作権の行も持たない。 上流の文に無い行を足さない
-- 残る点: `src/lib.rs` の先頭には「The AccessKit Authors」の著作権の行がある。 一覧に出るのは、BSD の文の The Chromium Authors だけである
-- 誤っていた場合: `licenses/accesskit-MIT.txt` に由来の分かる 1 行と `AUTHORS` を足して作り直す
+- 選んだもの: 1
+- 理由: `LICENSE-MIT` は著作権の行を持たないので、2 では accesskit 自身の著作権の表示が一覧のどこにも出ない。 仕様は著作権の表示を落とさないと定める。 表示は `accesskit/src/lib.rs` と `accesskit/src/geometry.rs` の冒頭 (kurbo に由来する部分の表示を含む) にあり、README は `AUTHORS` を著作権者の一覧と書いている
+- はじめは 2 を選んだ。 実装計画の「`LICENSE-MIT` が `AUTHORS` を指すなら `AUTHORS` も」に当たらないためだったが、レビューの指摘で改めた
+- 由来が分かるように、行の前にファイル名を書いた。 上流の行は書き換えていない
+- 誤っていた場合: 要らない行が増えるだけ
 
 ## 判断 2: compiler-builtins と libm の文の切り出し
 
