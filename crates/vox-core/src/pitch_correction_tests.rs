@@ -2637,6 +2637,34 @@ fn p8_tracks_use_their_own_key_and_offset() {
     assert_autos(&new, T2, &[(1, 6200.0), (41, 6400.0), (42, 6600.0)]);
 }
 
+#[test]
+fn p6_note_lengths_use_the_sample_rate_of_each_source() {
+    // 4800 フレームは、48000 Hz では 100 ms ちょうど (隣に従う)、44100 Hz では約 108.8 ms (単独で決まる)。 2 つの
+    // トラックの音符はフレーム数も解析値も同じで、音源のサンプルレートだけが違う
+    let notes = || {
+        vec![vec![
+            note_at(1, 0, 9_600, 6140.0),
+            note_at(2, 9_600, 14_400, 6010.0),
+        ]]
+    };
+    let doc = build_doc(hash(1), vec![cover(notes())])
+        .with_track_added(TrackRole::CoverVocal, hash(2), "t2".to_string())
+        .with_key(Some(c_major()));
+    let doc = some(
+        doc.with_track_analysis(T2, Some(analysis_of(notes()))),
+        "解析結果の設定",
+    );
+    let reg = registry_with("pc-rates", &[(1, 48000, 48000), (2, 44100, 44100)]);
+    let run = |command: Command| some(command.apply_to(&doc, &reg.registry), "変わる");
+
+    let whole = run(apply_all(1.0));
+    assert_autos(&whole, T1, &[(1, 6200.0), (2, 6070.0)]);
+    assert_autos(&whole, T2, &[(1, 6200.0), (2, 6000.0)]);
+
+    assert_autos(&run(apply_notes(T1, &[2], 1.0)), T1, &[(2, 6070.0)]);
+    assert_autos(&run(apply_notes(T2, &[2], 1.0)), T2, &[(2, 6000.0)]);
+}
+
 /// 48000 Hz の音源を持つ `Rig` に、`notes` を持つ C 長調のドキュメントを入れたもの。 保存できるように、解析のフレームの
 /// 値も入れる。
 fn saving_rig(phrases: Vec<Vec<Note>>) -> crate::project_tests::Rig {
@@ -2716,7 +2744,8 @@ fn p12_changing_the_key_keeps_the_values() {
 
 #[test]
 fn p14_reapplying_replaces_old_values_and_undo_restores_them() {
-    // 前の規則 (音符ごとに、解析値に最も近いキーの音) の値を持つ文書。 音符 43 は手でも直してある
+    // 前の規則 (音符ごとに、解析値に最も近いキーの音) の値と、補正の記録を持つ文書。 G 長調で補正した後にキーを C 長調に
+    // 変えてある (どの値も G 長調の音でもある)。 音符 43 は手でも直してある
     let mut phrases = large_move_song();
     for note in phrases.iter_mut().flatten() {
         let old = match note.id.0 {
@@ -2729,10 +2758,16 @@ fn p14_reapplying_replaces_old_values_and_undo_restores_them() {
         }
     }
     let mut writer = saving_rig(phrases);
-    let old_doc = (**writer.session.document()).clone();
+    let old_record = record(&[(T1, Some(g_major()))], false);
+    let old_doc = writer
+        .session
+        .document()
+        .with_auto_pitch(old_record.clone());
+    writer.session.reset_for_test(old_doc.clone());
 
     let mut reader = saved_and_opened(&mut writer);
     assert_eq!(**reader.session.document(), old_doc, "開いても値が同じ");
+    assert_eq!(reader.session.document().auto_pitch(), old_record.as_ref());
 
     assert!(reader.session.apply(apply_all(1.0)));
     assert_autos(
@@ -2744,9 +2779,14 @@ fn p14_reapplying_replaces_old_values_and_undo_restores_them() {
         note_of(reader.session.document(), T1, 43).center.manual,
         Some(Cents(6250.0))
     );
+    assert_eq!(
+        reader.session.document().auto_pitch(),
+        record(&[(T1, Some(c_major()))], false).as_ref()
+    );
 
     assert!(reader.session.undo());
     assert_eq!(**reader.session.document(), old_doc, "Undo で前の値");
+    assert_eq!(reader.session.document().auto_pitch(), old_record.as_ref());
 }
 
 #[test]
@@ -2764,5 +2804,8 @@ fn a_track_without_a_registered_source_is_left_unchanged() {
     let new = applied(&apply_all(1.0), &doc);
     assert_eq!(auto_of(&new, T1, 1), Some(6000.0));
     assert!(Arc::ptr_eq(&doc.tracks()[1], &new.tracks()[1]));
+    // 音符を変えないトラックも、補正の記録には入る
+    let keys = [(T1, None), (T2, None)];
+    assert_eq!(new.auto_pitch(), record(&keys, false).as_ref());
     rejected(&apply_notes(T2, &[1], 1.0), &doc);
 }

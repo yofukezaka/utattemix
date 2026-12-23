@@ -4157,5 +4157,7 @@ fn p9_amount_0_keeps_the_original_audio() {
     let notes = document_notes(&rig);
     assert_eq!(notes[0].center.auto, Some(Cents(5_700.0)));
     assert_eq!(notes[1].center.auto, Some(Cents(5_680.0)));
+    // 値が変わると、音源の中の 3 つのフレーズのジョブが出る (ジョブが出ない経路ではないことを確かめる)
+    assert_eq!(rig.started(), 3);
     rig.wait_jobs_finished();
 }
