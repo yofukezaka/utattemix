@@ -580,3 +580,100 @@ fn extreme_manual_values_do_not_panic() {
         }
     }
 }
+
+#[test]
+fn w1_random_scenes_map_there_and_back() {
+    let mut rng = Rng(0xC2B2_AE3D_27D4_EB4F);
+    let mut fraction_rng = Rng(0x1656_67B1_9E37_79F9);
+    // 母音の伸縮がある場面と、間の伸縮がある場面の数。
+    let mut with_vowel = 0;
+    let mut with_gap = 0;
+    for round in 0..400 {
+        let scene = random_scene(&mut rng);
+        let source_len = scene.source_len();
+        let map = resolve_default(
+            build_notes(&scene.notes),
+            Some(&scene.build_frames()),
+            source_len,
+        );
+        let has = |matches: fn(&SegmentKind) -> bool| {
+            map.segments().iter().any(|segment| matches(&segment.kind))
+        };
+        with_vowel += usize::from(has(|kind| *kind == SegmentKind::VowelStretch));
+        with_gap += usize::from(has(|kind| {
+            matches!(kind, SegmentKind::GapShrink | SegmentKind::GapExtend { .. })
+        }));
+
+        // [0, N] の整数の時刻と、その間の端数の時刻を、小さい順に写す。
+        let mut previous = f64::NEG_INFINITY;
+        for whole in 0..=source_len {
+            let fraction = (1 + fraction_rng.below(999)) as f64 / 1000.0;
+            let times = [whole as f64, whole as f64 + fraction];
+            for time in times.into_iter().filter(|&time| time <= source_len as f64) {
+                let output = map.output_at(time);
+                assert!(output > previous, "round {round}: {time} で増えていない");
+                previous = output;
+                let back = map.source_at(output);
+                assert!(
+                    (back - time).abs() <= 1e-6,
+                    "round {round}: {time} → {output} → {back}"
+                );
+                let there = map.output_at(map.source_at(time));
+                assert!(
+                    (there - time).abs() <= 1e-6,
+                    "round {round}: 逆向きの {time} → {there}"
+                );
+            }
+        }
+
+        // 音符の端は、解決した後の端に誤差なく写り、解決した後の端は `src` の端に誤差なく写る。
+        for (&(start, end, _), resolved) in scene.notes.iter().zip(map.notes()) {
+            let out_start = resolved.span.start.0 as f64;
+            let out_end = out_start + resolved.span.len.0 as f64;
+            assert_eq!(map.output_at(start as f64), out_start, "round {round}");
+            assert_eq!(map.output_at(end as f64), out_end, "round {round}");
+            assert_eq!(map.source_at(out_start), start as f64, "round {round}");
+            assert_eq!(map.source_at(out_end), end as f64, "round {round}");
+        }
+    }
+    assert!(with_vowel >= 100, "{with_vowel}");
+    assert!(with_gap >= 100, "{with_gap}");
+}
+
+#[test]
+fn w1_outputs_at_ascending_matches_output_at_in_random_scenes() {
+    let mut rng = Rng(0x9E6C_63D0_676A_9A99);
+    let mut edited = 0;
+    for round in 0..400 {
+        let scene = random_scene(&mut rng);
+        let source_len = scene.source_len();
+        let map = resolve_default(
+            build_notes(&scene.notes),
+            Some(&scene.build_frames()),
+            source_len,
+        );
+        edited += usize::from(map.has_time_edit());
+        // 0 より前から N より後まで、同じ値の繰り返し、細かい歩み、区分を飛び越す歩みを混ぜる
+        let mut sources = Vec::new();
+        let mut time = -(rng.below(50) as f64);
+        while time <= source_len as f64 + 50.0 {
+            sources.push(time);
+            time += match rng.below(10) {
+                0 => 0.0,
+                1..=6 => rng.below(4000) as f64 / 1000.0,
+                7 | 8 => rng.below(60) as f64,
+                _ => rng.below(800) as f64,
+            };
+        }
+        let actual: Vec<u64> = map
+            .outputs_at_ascending(sources.iter().copied())
+            .map(f64::to_bits)
+            .collect();
+        let expected: Vec<u64> = sources
+            .iter()
+            .map(|&source| map.output_at(source).to_bits())
+            .collect();
+        assert_eq!(actual, expected, "round {round}");
+    }
+    assert!(edited >= 100, "{edited}");
+}

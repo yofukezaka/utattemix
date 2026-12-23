@@ -6,7 +6,7 @@ use std::time::Duration;
 use eframe::egui::{self, Color32, Pos2, Rect};
 use vox_core::{
     Command, Document, MissingKind, Note, NoteId, Seconds, Session, SessionEvent, SourceFrame,
-    TrackId, TrackRole, TrackTimebase, VocalAnalysis, pitch_correction_counts,
+    Track, TrackId, TrackRole, TrackTimebase, VocalAnalysis, pitch_correction_counts,
 };
 
 mod dialogs;
@@ -51,6 +51,7 @@ use crate::time_axis::ZOOM_BUTTONS_WIDTH;
 use crate::timeline::{self, LaneSource, TimelineRects, TimelineState, TimelineTools, ZoomAction};
 use crate::toolbar::{self, ToolbarCommand, ToolbarState};
 use crate::track_list::{self, TrackListView};
+use crate::track_time::TrackTime;
 use crate::vocal_editor::{VocalEditorState, vocal_editor_target};
 use crate::vocal_editor_view::{
     self, AnalysisView, LOUDNESS_GRAPH_HEIGHT, NoteGeometry, OverlayTrack, VocalEditorView,
@@ -1018,15 +1019,19 @@ impl VoxApp {
         // 音符の位置を秒にするには、ソースのサンプルレートがいる。 ソースがなければ、音符もカーブも描かない
         let source = self.session.registry().get(&track.source);
         let frames = analysis.and_then(|analysis| self.session.analysis_frames(&analysis.frames));
-        let analysis_view = analysis.zip(source).map(|(analysis, source)| AnalysisView {
-            timebase: TrackTimebase::new(source.sample_rate, track.offset),
-            source_frames: source.frames,
-            analysis,
-            frames: frames.as_deref(),
-        });
+        let analysis_view =
+            analysis
+                .zip(source)
+                .zip(self.track_time(track))
+                .map(|((analysis, source), time)| AnalysisView {
+                    time,
+                    source_frames: source.frames,
+                    analysis,
+                    frames: frames.as_deref(),
+                });
         let hover = analysis_view
             .as_ref()
-            .map(|view| (view.analysis, view.timebase));
+            .map(|view| (view.analysis, view.time.clone()));
         let overlays = self.overlay_tracks(&document);
         // チェックを付ける音符。 補正の済みのときだけ、描くフレームごとに 1 回、目標の高さを求めて決める。
         // サンプルレートとキーは、補正のコマンドと同じく、音源の登録簿の値とトラックの有効なキー
@@ -1067,9 +1072,20 @@ impl VoxApp {
                 key_frame,
             },
         );
-        if let Some((analysis, timebase)) = hover {
-            self.show_hover_text(ui, area, analysis, timebase, applied);
+        if let Some((analysis, time)) = hover {
+            self.show_hover_text(ui, area, analysis, &time, applied);
         }
+    }
+
+    /// トラックの時刻と画面の秒の対応 (開始位置補正と、今の版の時間マップ)。 音源の登録か解析結果がなければ `None`。
+    /// ボーカル編集の描画と当たり判定は、すべてこれで位置を求める。
+    fn track_time(&self, track: &Track) -> Option<TrackTime> {
+        let source = self.session.registry().get(&track.source)?;
+        let map = self.session.time_map(track.id)?;
+        Some(TrackTime::new(
+            TrackTimebase::new(source.sample_rate, track.offset),
+            map,
+        ))
     }
 
     /// 半透明の音符として重ねるトラックを、描く順 (`track_list::display_order`。 後のトラックが前面) に返す。 対象は、表示対象
@@ -1091,10 +1107,9 @@ impl VoxApp {
                     return None;
                 }
                 let analysis = track.analysis.as_ref()?;
-                let source = self.session.registry().get(&track.source)?;
                 Some(OverlayTrack {
                     id: track.id,
-                    timebase: TrackTimebase::new(source.sample_rate, track.offset),
+                    time: self.track_time(track)?,
                     analysis,
                 })
             })
@@ -1103,13 +1118,14 @@ impl VoxApp {
 
     /// 音符へのホバーの文を出す (描くフレームごとに、描いたあと。 待ち時間なし)。 出す条件は、右の領域 (`area`) の中にポインターが
     /// あり、ほかの層 (音符のメニューなど) に隠れていないこと、どのボタンも押していないこと、このフレームの幾何で求めた
-    /// 音符の本体の四角にポインターが当たること (重なるときは後に描いた音符)。 文は `applied` (補正の済み) で形が決まる。
+    /// 音符の本体の四角にポインターが当たること (重なるときは後に描いた音符)。 文は `applied` (補正の済み) で形が決まり、
+    /// 伸縮比が判定の範囲を外れた音符は 2 行になる。
     fn show_hover_text(
         &self,
         ui: &egui::Ui,
         area: Rect,
         analysis: &VocalAnalysis,
-        timebase: TrackTimebase,
+        time: &TrackTime,
         applied: bool,
     ) {
         let ctx = ui.ctx();
@@ -1130,20 +1146,28 @@ impl VoxApp {
             time: &self.timeline.viewport,
             axis: &self.vocal_editor.axis,
         };
-        let notes = || analysis.phrases.iter().flat_map(|phrase| phrase.notes());
-        let rects: Vec<(NoteId, Rect)> = notes()
-            .map(|note| {
+        let rects: Vec<(NoteId, Rect)> = time
+            .placed_notes(analysis)
+            .map(|(note, resolved)| {
                 (
                     note.id,
-                    vocal_editor_view::note_body_rect(&geometry, &timebase, note),
+                    vocal_editor_view::note_body_rect(&geometry, time, note, resolved.span),
                 )
             })
             .collect();
         let Some(hovered) = vocal_editor_view::hovered_note(&rects, pointer) else {
             return;
         };
-        if let Some(note) = notes().find(|note| note.id == hovered) {
-            vocal_editor_view::paint_hover_text(ctx, pointer, &hover_text(note, applied));
+        if let Some((note, resolved)) = time
+            .placed_notes(analysis)
+            .find(|(note, _)| note.id == hovered)
+        {
+            let stretch_warning = resolved.stretch.is_some_and(|stretch| stretch.out_of_range);
+            vocal_editor_view::paint_hover_text(
+                ctx,
+                pointer,
+                &hover_text(note, applied, stretch_warning),
+            );
         }
     }
 
@@ -1336,14 +1360,17 @@ impl VoxApp {
             .flat_map(|overlay| {
                 let geometry = &geometry;
                 overlay
-                    .analysis
-                    .phrases
-                    .iter()
-                    .flat_map(|phrase| phrase.notes())
-                    .map(move |note| {
+                    .time
+                    .placed_notes(overlay.analysis)
+                    .map(move |(note, resolved)| {
                         (
                             overlay.id,
-                            vocal_editor_view::note_body_rect(geometry, &overlay.timebase, note),
+                            vocal_editor_view::note_body_rect(
+                                geometry,
+                                &overlay.time,
+                                note,
+                                resolved.span,
+                            ),
                         )
                     })
             })
@@ -1382,22 +1409,23 @@ impl VoxApp {
             .find(|track| track.id == target)
             .and_then(|track| {
                 let analysis = track.analysis.as_ref()?;
-                let source = self.session.registry().get(&track.source)?;
-                let timebase = TrackTimebase::new(source.sample_rate, track.offset);
+                let time = self.track_time(track)?;
                 let geometry = NoteGeometry {
                     area,
                     time: &self.timeline.viewport,
                     axis: &self.vocal_editor.axis,
                 };
                 Some(
-                    analysis
-                        .phrases
-                        .iter()
-                        .flat_map(|phrase| phrase.notes())
-                        .map(|note| {
+                    time.placed_notes(analysis)
+                        .map(|(note, resolved)| {
                             (
                                 note.id,
-                                vocal_editor_view::note_body_rect(&geometry, &timebase, note),
+                                vocal_editor_view::note_body_rect(
+                                    &geometry,
+                                    &time,
+                                    note,
+                                    resolved.span,
+                                ),
                             )
                         })
                         .collect(),

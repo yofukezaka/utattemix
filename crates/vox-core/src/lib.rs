@@ -104,6 +104,7 @@ mod tempo_edit_tests;
 pub mod test_estimator;
 #[cfg(test)]
 mod test_support;
+mod time_map_store;
 #[cfg(test)]
 mod timed_playback_tests;
 #[cfg(test)]
@@ -171,12 +172,15 @@ pub use vox_model::{
     AnalysisFrames, AnalysisHash, AutoPitchRecord, Cents, CurveOverride, CurveSpan, Document,
     Estimated, ExpressionTag, FrameClass, FrameCount, FrameOffset, KeyChoice, KeyMode, Layered,
     MusicalKey, Note, NoteId, OFFSET_LIMIT_SECONDS, OutputSpan, PAN_MAX, PAN_MIN, PanelVisibility,
-    Phrase, PitchMarks, PitchMarksHash, Seconds, SongKey, SongTempo, Source, SourceFrame,
-    SourceHash, SourceRange, TempoMap, TempoOrigin, TempoSection, TempoSections, TimeSignature,
-    TimingLayers, Track, TrackFrame, TrackId, TrackKey, TrackRole, TrackTimebase, VOLUME_DB_MAX,
-    VOLUME_DB_MIN, ViewSettings, VocalAnalysis, corrected_center, correction_target,
-    pitch_target_centers, track_name_from_file_name,
+    Phrase, PitchMarks, PitchMarksHash, ResolvedNote, Seconds, SongKey, SongTempo, Source,
+    SourceFrame, SourceHash, SourceRange, TempoMap, TempoOrigin, TempoSection, TempoSections,
+    TimeMap, TimeSignature, TimingLayers, Track, TrackFrame, TrackId, TrackKey, TrackRole,
+    TrackTimebase, VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings, VocalAnalysis, corrected_center,
+    correction_target, pitch_target_centers, track_name_from_file_name,
 };
+// vox-app のテストが、セッションなしで時間マップを組み立てるのに使う。 本番のビルドには入らない
+#[cfg(any(test, feature = "test-hooks"))]
+pub use vox_model::{TimeMapInput, TimeMapParams, resolve_time_map};
 
 // テストでは、確保・解放の検出 (assert_no_alloc) を有効にする。 コールバックの中の確保・解放を数える (RT8、RT11)。
 #[cfg(all(test, debug_assertions))]

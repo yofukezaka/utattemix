@@ -17,13 +17,14 @@ use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Mesh, Painter, P
 use eframe::egui::{Stroke, StrokeKind};
 use eframe::emath::GuiRounding as _;
 use vox_core::{
-    AnalysisFrames, Cents, FrameClass, FrameCount, FrameWindow, Note, NoteId, Phrase, Seconds,
-    SourceFrame, SourceRange, TrackFrame, TrackId, TrackTimebase, VocalAnalysis,
-    phrase_render_ranges, target_pitch_curve_window,
+    AnalysisFrames, Cents, FrameClass, FrameCount, FrameWindow, Note, NoteId, OutputSpan, Phrase,
+    Seconds, SourceFrame, SourceRange, TrackId, VocalAnalysis, phrase_render_ranges,
+    target_pitch_curve_window,
 };
 
 use crate::theme;
 use crate::time_axis::TimeAxis;
+use crate::track_time::TrackTime;
 use crate::vocal_editor::{PitchAxis, thin_curve};
 
 /// 段の範囲 (MIDI ノート番号。 21 = A0 から 108 = C8)。
@@ -142,8 +143,8 @@ const PLAYHEAD_WIDTH: f32 = 1.0;
 
 /// 表示対象のトラックの解析結果と、その時刻の変換。
 pub struct AnalysisView<'a> {
-    /// トラックのサンプルレートと開始位置補正。
-    pub timebase: TrackTimebase,
+    /// トラックの開始位置補正と時間マップ。
+    pub time: TrackTime,
     /// 音源の長さ (フレーム)。 レンダリングの範囲 (`phrase_render_ranges`) を求めるのに使う。
     pub source_frames: FrameCount,
     pub analysis: &'a VocalAnalysis,
@@ -155,8 +156,8 @@ pub struct AnalysisView<'a> {
 pub struct OverlayTrack<'a> {
     /// トラックの識別子 (半透明の音符のクリックの当たり判定が読む)。
     pub id: TrackId,
-    /// そのトラックのサンプルレートと開始位置補正。
-    pub timebase: TrackTimebase,
+    /// そのトラックの開始位置補正と時間マップ。
+    pub time: TrackTime,
     pub analysis: &'a VocalAnalysis,
 }
 
@@ -226,18 +227,21 @@ pub fn paint(ui: &egui::Ui, view: &VocalEditorView<'_>) {
     }
     let painter = ui.painter().with_clip_rect(view.area);
     paint_rows(&painter, view);
-    if let Some(analysis) = &view.analysis
-        && let Some(frames) = analysis.frames
-    {
-        paint_unvoiced_bands(&painter, view, analysis, frames);
+    // 表示に入るフレームの位置は 1 回だけ求め、無声区間の帯、ピッチカーブ、声の大きさのグラフで共有する
+    let visible = view
+        .analysis
+        .as_ref()
+        .and_then(|analysis| VisibleFrames::new(view, analysis));
+    if let Some(visible) = &visible {
+        paint_unvoiced_bands(&painter, view.area, visible);
     }
     paint_overlay_notes(&painter, view);
     if let Some(analysis) = &view.analysis {
         paint_notes(&painter, view, analysis);
         if view.show_curve
-            && let Some(frames) = analysis.frames
+            && let Some(visible) = &visible
         {
-            paint_curve(&painter, view, analysis, frames);
+            paint_curve(&painter, view, analysis, visible);
         }
     }
     paint_playhead(&painter, view, view.area);
@@ -245,7 +249,8 @@ pub fn paint(ui: &egui::Ui, view: &VocalEditorView<'_>) {
         paint_band_rect(&painter, band);
     }
     if let Some(graph) = view.graph {
-        paint_graph_area(&ui.painter().with_clip_rect(graph), view, graph);
+        let painter = ui.painter().with_clip_rect(graph);
+        paint_graph_area(&painter, view, graph, visible.as_ref());
     }
     if let Some(graph_keys) = view.graph_keys {
         paint_graph_keys(&ui.painter().with_clip_rect(graph_keys), graph_keys);
@@ -254,12 +259,17 @@ pub fn paint(ui: &egui::Ui, view: &VocalEditorView<'_>) {
 
 /// 声の大きさのグラフの欄の右の領域の部分: 背景、グラフ (解析のフレームがあるとき)、上端の 1 px の線 (`ROW_LINE_C`)、
 /// 再生位置の順。
-fn paint_graph_area(painter: &Painter, view: &VocalEditorView<'_>, graph: Rect) {
+fn paint_graph_area(
+    painter: &Painter,
+    view: &VocalEditorView<'_>,
+    graph: Rect,
+    visible: Option<&VisibleFrames<'_>>,
+) {
     painter.rect_filled(graph, 0.0, LOUDNESS_GRAPH_BACKGROUND);
     if let Some(analysis) = &view.analysis
-        && let Some(frames) = analysis.frames
+        && let Some(visible) = visible
     {
-        paint_loudness_graph(painter, view, analysis, frames, graph);
+        paint_loudness_graph(painter, analysis, visible, graph);
     }
     paint_graph_top_line(
         painter,
@@ -417,11 +427,6 @@ fn paint_rows(painter: &Painter, view: &VocalEditorView<'_>) {
     }
 }
 
-/// 時刻 `seconds` の画面の x。
-fn screen_x(view: &VocalEditorView<'_>, seconds: Seconds) -> f32 {
-    view.geometry().x(seconds)
-}
-
 /// `left`〜`right` (画面の x) が領域と重なるなら、領域の左右の外 `EDGE_MARGIN` までに収めた範囲を返す。
 fn clamp_x_range(area: Rect, left: f32, right: f32) -> Option<(f32, f32)> {
     (right > area.left() && left < area.right()).then(|| {
@@ -456,7 +461,7 @@ struct GraphColumn {
 }
 
 /// 声の大きさのグラフ: 欄 `graph` の下端から上へ、フレームの声の大きさに応じた高さの矩形を、橙と灰色の `Mesh` 1 つずつに並べる
-/// (矩形のない色の `Mesh` は作らない)。 矩形は、フレームが覆う元音源時刻 [n·hop, (n+1)·hop) の x の整数部が同じ 1 px の列ごとに、
+/// (矩形のない色の `Mesh` は作らない)。 矩形は、フレームが覆う元音源時刻 [n·hop, (n+1)·hop) を写した x の整数部が同じ 1 px の列ごとに、
 /// 連続するフレームをまとめたもの (本番のホップは約 5 ms で、既定の拡大率では 1 フレームが 1 px 未満なので、フレームごとに描くと、
 /// `Mesh` にアンチエイリアスがかからず、拾うフレームが入れ替わってちらつく)。 高さは列のフレームの声の大きさの最大で、
 /// 横は列の最初のフレームの左端から最後のフレームの右端まで (領域の左右の外 `EDGE_MARGIN` で止める)。 高さが 0 の列は矩形を
@@ -465,15 +470,16 @@ struct GraphColumn {
 /// 音符の有無に依らない。 表示だけで、当たり判定には入れない。 `painter` は欄で切ったもの。
 fn paint_loudness_graph(
     painter: &Painter,
-    view: &VocalEditorView<'_>,
     analysis: &AnalysisView<'_>,
-    frames: &AnalysisFrames,
+    visible: &VisibleFrames<'_>,
     graph: Rect,
 ) {
-    let timebase = &analysis.timebase;
-    let Some((first, last)) = visible_frames(view, timebase, frames) else {
-        return;
-    };
+    let VisibleFrames {
+        frames,
+        first,
+        last,
+        ..
+    } = *visible;
     let loudness = frames.loudness_db();
     let muted = muted_frames(analysis, frames, first, last);
     let orange = {
@@ -513,10 +519,10 @@ fn paint_loudness_graph(
             loudness[index]
         };
         let is_muted = muted[index - first];
-        let frame_left = frame_x(view, timebase, frames, index);
-        let frame_right = frame_x(view, timebase, frames, index + 1);
+        let frame_left = visible.x(index);
+        let frame_right = visible.x(index + 1);
         // 列は、領域の左端を足す前の x で決める (左端が小数でも、境のフレームの列が変わらない)
-        let column_index = frame_offset_x(view, timebase, frames, index).floor();
+        let column_index = visible.offset_x(index).floor();
         match &mut column {
             Some(current) if current.index == column_index => {
                 current.right = frame_right;
@@ -553,7 +559,7 @@ fn paint_loudness_graph(
 }
 
 /// 半透明の音符 (`view.overlays`): 描く順に、トラックごと、音符ごとに、塗り (輪郭なし)、1 px の輪郭 (`StrokeKind::Inside`) の順。
-/// 本体の形と位置は表示対象の音符と同じ (`note_rect`。 そのトラック自身の `TrackTimebase` と有効な中心音高)。 無音・信頼度の低さは描き分けず、
+/// 本体の形と位置は表示対象の音符と同じ (`note_rect`。 そのトラック自身の `TrackTime` と有効な中心音高)。 無音・信頼度の低さは描き分けず、
 /// 手で直した線・選択の枠・破線・チェックは描かない。
 fn paint_overlay_notes(painter: &Painter, view: &VocalEditorView<'_>) {
     let [red, green, blue] = OVERLAY_NOTE_RGB;
@@ -564,13 +570,8 @@ fn paint_overlay_notes(painter: &Painter, view: &VocalEditorView<'_>) {
     );
     let radius = CornerRadius::same(NOTE_RADIUS);
     for overlay in view.overlays {
-        for note in overlay
-            .analysis
-            .phrases
-            .iter()
-            .flat_map(|phrase| phrase.notes())
-        {
-            let Some(rect) = note_rect(view, &overlay.timebase, note) else {
+        for (note, resolved) in overlay.time.placed_notes(overlay.analysis) {
+            let Some(rect) = note_rect(view, &overlay.time, note, resolved.span) else {
                 continue;
             };
             painter.add(Shape::Rect(RectShape::filled(rect, radius, fill)));
@@ -584,23 +585,20 @@ fn paint_overlay_notes(painter: &Painter, view: &VocalEditorView<'_>) {
     }
 }
 
-/// 音符: 有効なタイミングの x の範囲、有効な中心音高の y を中心にした高さ 16 px の角の丸い四角。
+/// 音符: 解決した後の開始位置と長さの x の範囲、有効な中心音高の y を中心にした高さ 16 px の角の丸い四角。
 /// 音符ごとに、塗り (輪郭なし)、手で直した線 (`paint_manual_line`)、輪郭、目標の高さに合った音符のチェック (`paint_check`) の順に描く。 輪郭は、選んだ音符なら 2 px の選択色の実線
 /// (信頼度の低い音符も破線をやめる)、無音の音符なら灰色の 1 px の実線、信頼度の低い音符なら破線、それ以外は 1 px の実線。
 /// 無音の音符は、灰色の塗りと灰色の実線の輪郭で描く。
 fn paint_notes(painter: &Painter, view: &VocalEditorView<'_>, analysis: &AnalysisView<'_>) {
-    let timebase = &analysis.timebase;
+    let time = &analysis.time;
     let radius = CornerRadius::same(NOTE_RADIUS);
     let outline = Stroke::new(NOTE_OUTLINE_WIDTH, NOTE_COLOR);
     let muted_outline = Stroke::new(NOTE_OUTLINE_WIDTH, MUTED_NOTE_COLOR);
     let selected_outline = Stroke::new(SELECTED_NOTE_STROKE_WIDTH, SELECTED_NOTE_STROKE);
-    for note in analysis
-        .analysis
-        .phrases
-        .iter()
-        .flat_map(|phrase| phrase.notes())
-    {
-        let Some(rect) = note_rect(view, timebase, note) else {
+    for (note, resolved) in time.placed_notes(analysis.analysis) {
+        // 領域で切らない本体 (手で直した線とチェックの位置を決める)
+        let body = note_body_rect(&view.geometry(), time, note, resolved.span);
+        let Some(rect) = clip_body(view.area, body) else {
             continue;
         };
         let weak = note.confidence < WEAK_CONFIDENCE;
@@ -618,7 +616,7 @@ fn paint_notes(painter: &Painter, view: &VocalEditorView<'_>, analysis: &Analysi
         painter.add(Shape::Rect(RectShape::filled(rect, radius, fill)));
         let selected = view.selected.contains(&note.id);
         if note.has_manual_edit() {
-            paint_manual_line(painter, view, analysis, note, selected);
+            paint_manual_line(painter, view, body, selected);
         }
         if selected {
             painter.add(Shape::Rect(RectShape::stroke(
@@ -659,7 +657,7 @@ fn paint_notes(painter: &Painter, view: &VocalEditorView<'_>, analysis: &Analysi
             .checked
             .is_some_and(|checked| checked.contains(&note.id))
         {
-            paint_check(painter, note_body_rect(&view.geometry(), timebase, note));
+            paint_check(painter, body);
         }
     }
 }
@@ -693,17 +691,10 @@ fn paint_check(painter: &Painter, body: Rect) {
 /// 描かない (本体の下の部分だけが領域の上端にかかるときや、本体が領域の下端にかかり、線が下端の外 = 欄の中になるとき)。
 /// egui は、高さ 2 px の塗りだけの四角を線分として描き、角の丸みを無視するので、4 頂点の凸多角形で描く。
 /// 表示だけで、当たり判定には入れない。
-fn paint_manual_line(
-    painter: &Painter,
-    view: &VocalEditorView<'_>,
-    analysis: &AnalysisView<'_>,
-    note: &Note,
-    selected: bool,
-) {
+fn paint_manual_line(painter: &Painter, view: &VocalEditorView<'_>, body: Rect, selected: bool) {
     // egui は本体の塗りと輪郭を画素の境に丸めて描くが、`PathShape` は丸めないので、線も同じように丸めた本体から求める
     // (丸めないと、線が枠線から離れたり重なったりしてぼける)
-    let body = note_body_rect(&view.geometry(), &analysis.timebase, note)
-        .round_to_pixels(painter.pixels_per_point());
+    let body = body.round_to_pixels(painter.pixels_per_point());
     let points = manual_line_points(body, selected);
     if !overlaps_vertically(view.area, points[0].y, points[2].y) {
         return;
@@ -815,16 +806,19 @@ pub fn paint_hover_text(ctx: &egui::Context, pointer: Pos2, text: &str) {
     painter.galley(origin + HOVER_TEXT_PADDING, galley, visuals.text_color());
 }
 
-/// 音符の本体の四角。 横は有効なタイミングの範囲、縦は有効な中心音高を中心にした 16 px。 領域では切らない
-/// (クリックの当たり判定と範囲の交差が使う)。
+/// 音符の本体の四角。 横は解決した後の開始位置と長さ `span` (`ResolvedNote::span`。 `timing.manual` の値そのものではない)、
+/// 縦は有効な中心音高を中心にした 16 px。 領域では切らない (クリックの当たり判定と範囲の交差が使う)。
 ///
-/// 音符の時刻は開始位置補正を足す前の時刻なので、`timebase` の開始位置補正を足した位置に置く。
-pub fn note_body_rect(geometry: &NoteGeometry<'_>, timebase: &TrackTimebase, note: &Note) -> Rect {
-    let span = note.timing.effective();
-    let start = span.start.0.saturating_add(timebase.offset().0);
-    let end = start.saturating_add(i64::try_from(span.len.0).unwrap_or(i64::MAX));
-    let left = geometry.x(timebase.seconds_at(TrackFrame(start)));
-    let right = geometry.x(timebase.seconds_at(TrackFrame(end)));
+/// `span` は開始位置補正を足す前の時刻なので、`time` の開始位置補正を足した位置に置く。
+pub fn note_body_rect(
+    geometry: &NoteGeometry<'_>,
+    time: &TrackTime,
+    note: &Note,
+    span: OutputSpan,
+) -> Rect {
+    let (start, end) = time.span_seconds(span);
+    let left = geometry.x(start);
+    let right = geometry.x(end);
     let center_y = geometry.area.top() + geometry.axis.cents_to_y(note.effective_center()) as f32;
     Rect::from_min_max(
         Pos2::new(left, center_y - NOTE_HEIGHT / 2.0),
@@ -832,27 +826,41 @@ pub fn note_body_rect(geometry: &NoteGeometry<'_>, timebase: &TrackTimebase, not
     )
 }
 
-/// 音符の四角。 領域の外 (縦・横) なら `None`。 横は領域の左右の外 `EDGE_MARGIN` までに収める。
-fn note_rect(view: &VocalEditorView<'_>, timebase: &TrackTimebase, note: &Note) -> Option<Rect> {
-    let body = note_body_rect(&view.geometry(), timebase, note);
-    let (left, right) = clamp_x_range(view.area, body.left(), body.right())?;
-    overlaps_vertically(view.area, body.top(), body.bottom())
+/// 音符の本体 `body` (`note_body_rect`) の、領域 `area` に描く四角。 領域の外 (縦・横) なら `None`。 横は領域の左右の外
+/// `EDGE_MARGIN` までに収める。
+fn clip_body(area: Rect, body: Rect) -> Option<Rect> {
+    let (left, right) = clamp_x_range(area, body.left(), body.right())?;
+    overlaps_vertically(area, body.top(), body.bottom())
         .then(|| Rect::from_min_max(Pos2::new(left, body.top()), Pos2::new(right, body.bottom())))
+}
+
+/// 音符の四角。 領域の外 (縦・横) なら `None`。 横は領域の左右の外 `EDGE_MARGIN` までに収める。
+fn note_rect(
+    view: &VocalEditorView<'_>,
+    time: &TrackTime,
+    note: &Note,
+    span: OutputSpan,
+) -> Option<Rect> {
+    clip_body(
+        view.area,
+        note_body_rect(&view.geometry(), time, note, span),
+    )
 }
 
 /// 表示範囲に入るフレームの番号の範囲 (前後に 1 つずつ余分に含める。 線が領域の端まで届くようにする)。
 fn visible_frames(
     view: &VocalEditorView<'_>,
-    timebase: &TrackTimebase,
+    time: &TrackTime,
     frames: &AnalysisFrames,
 ) -> Option<(usize, usize)> {
-    frames_in_x_range(view, timebase, frames, 0.0, f64::from(view.area.width()))
+    frames_in_x_range(view, time, frames, 0.0, f64::from(view.area.width()))
 }
 
-/// 右の領域の左端から `left`〜`right` (px) に入るフレームの番号の範囲 (前後に 1 つずつ余分に含める)。
+/// 右の領域の左端から `left`〜`right` (px) に入るフレームの番号の範囲 (前後に 1 つずつ余分に含める)。 両端の x は画面の秒を
+/// 経て元音源時刻に逆に写す。 写しは単調なので、範囲の外のフレームは画面の外にある。
 fn frames_in_x_range(
     view: &VocalEditorView<'_>,
-    timebase: &TrackTimebase,
+    time: &TrackTime,
     frames: &AnalysisFrames,
     left: f64,
     right: f64,
@@ -861,49 +869,67 @@ fn frames_in_x_range(
     if frame_count == 0 {
         return None;
     }
-    let to_frame = |x: f64| {
-        let source_seconds = view.time.x_to_time(x).0 - timebase.offset_seconds().0;
-        source_seconds * f64::from(timebase.sample_rate()) / f64::from(frames.hop())
-    };
+    let to_frame =
+        |x: f64| time.source_position_at(view.time.x_to_time(x)) / f64::from(frames.hop());
     let first = (to_frame(left).floor() - 1.0).max(0.0);
     let last = (to_frame(right).ceil() + 1.0).min(frame_count as f64 - 1.0);
     (first <= last).then_some((first as usize, last as usize))
 }
 
-/// フレーム `index` の元音源時刻の画面の x。
-fn frame_x(
-    view: &VocalEditorView<'_>,
-    timebase: &TrackTimebase,
-    frames: &AnalysisFrames,
-    index: usize,
-) -> f32 {
-    let source_frame = SourceFrame(index as u64 * u64::from(frames.hop()));
-    screen_x(view, timebase.seconds_at_source(source_frame))
+/// 表示に入るフレームと、その画面の位置。 1 回の描画で 1 回だけ求め、無声区間の帯、ピッチカーブ、声の大きさのグラフが
+/// 共有する。
+struct VisibleFrames<'a> {
+    frames: &'a AnalysisFrames,
+    /// 表示に入る最初と最後のフレームの番号 (`visible_frames`)。
+    first: usize,
+    last: usize,
+    /// フレーム `first..=last + 1` (最後のフレームの右端まで) の元音源時刻の、右の領域の左端から測った x。
+    offsets: Vec<f32>,
+    /// 右の領域の左端の画面の x。
+    area_left: f32,
 }
 
-/// フレーム `index` の元音源時刻の、右の領域の左端から測った x (`frame_x` から領域の左端を引く前の値)。
-fn frame_offset_x(
-    view: &VocalEditorView<'_>,
-    timebase: &TrackTimebase,
-    frames: &AnalysisFrames,
-    index: usize,
-) -> f32 {
-    let source_frame = SourceFrame(index as u64 * u64::from(frames.hop()));
-    view.time
-        .time_to_x(timebase.seconds_at_source(source_frame)) as f32
+impl<'a> VisibleFrames<'a> {
+    /// 解析のフレームがないときと、表示に入るフレームがないときは `None`。
+    fn new(view: &VocalEditorView<'_>, analysis: &AnalysisView<'a>) -> Option<Self> {
+        let frames = analysis.frames?;
+        let (first, last) = visible_frames(view, &analysis.time, frames)?;
+        let hop = u64::from(frames.hop());
+        let sources = (first..=last + 1).map(|index| SourceFrame(index as u64 * hop));
+        let offsets = analysis
+            .time
+            .seconds_at_sources(sources)
+            .map(|seconds| view.time.time_to_x(seconds) as f32)
+            .collect();
+        Some(Self {
+            frames,
+            first,
+            last,
+            offsets,
+            area_left: view.area.left(),
+        })
+    }
+
+    /// フレーム `index` (`first..=last + 1`) の、右の領域の左端から測った x。
+    fn offset_x(&self, index: usize) -> f32 {
+        self.offsets[index - self.first]
+    }
+
+    /// フレーム `index` (`first..=last + 1`) の画面の x。
+    fn x(&self, index: usize) -> f32 {
+        self.area_left + self.offset_x(index)
+    }
 }
 
 /// 無声区間: `Unvoiced` のフレームが続く区間ごとに、領域の下端から 4 px 上に斜線の帯を描く。
 /// 区間は、最初のフレームの時刻から、最後のフレームの次のフレームの時刻まで。
-fn paint_unvoiced_bands(
-    painter: &Painter,
-    view: &VocalEditorView<'_>,
-    analysis: &AnalysisView<'_>,
-    frames: &AnalysisFrames,
-) {
-    let Some((first, last)) = visible_frames(view, &analysis.timebase, frames) else {
-        return;
-    };
+fn paint_unvoiced_bands(painter: &Painter, area: Rect, visible: &VisibleFrames<'_>) {
+    let VisibleFrames {
+        frames,
+        first,
+        last,
+        ..
+    } = *visible;
     let classes = frames.class();
     let mut index = first;
     while index <= last {
@@ -916,10 +942,10 @@ fn paint_unvoiced_bands(
             index += 1;
         }
         // `index` は区間の最後のフレームの次。 その時刻が帯の右端
-        let left = frame_x(view, &analysis.timebase, frames, run_start);
-        let right = frame_x(view, &analysis.timebase, frames, index);
-        if let Some((left, right)) = clamp_x_range(view.area, left, right) {
-            paint_band(painter, view.area, left, right);
+        let left = visible.x(run_start);
+        let right = visible.x(index);
+        if let Some((left, right)) = clamp_x_range(area, left, right) {
+            paint_band(painter, area, left, right);
         }
     }
 }
@@ -1023,11 +1049,7 @@ fn curve_cents_with(
     let to_frame =
         |source: SourceFrame| usize::try_from(source.0.div_ceil(hop)).unwrap_or(usize::MAX);
     let phrases = &analysis.analysis.phrases;
-    for (index, range) in ranges(
-        phrases,
-        analysis.source_frames,
-        analysis.timebase.sample_rate(),
-    ) {
+    for (index, range) in ranges(phrases, analysis.source_frames, analysis.time.sample_rate()) {
         let phrase = &phrases[index];
         // 表示に写すフレームの範囲 (`first_frame..end_frame`)。 レンダリングの範囲 (のりしろを含む) と同じ範囲で、
         // フレーズの音符の外ののりしろでも、レンダリングと同じつなぎを表示する
@@ -1082,11 +1104,14 @@ fn paint_curve(
     painter: &Painter,
     view: &VocalEditorView<'_>,
     analysis: &AnalysisView<'_>,
-    frames: &AnalysisFrames,
+    visible: &VisibleFrames<'_>,
 ) {
-    let Some((first, last)) = visible_frames(view, &analysis.timebase, frames) else {
-        return;
-    };
+    let VisibleFrames {
+        frames,
+        first,
+        last,
+        ..
+    } = *visible;
     let area = view.area;
     let [red, green, blue, _] = CURVE_COLOR.to_array();
     let faint_color = Color32::from_rgba_unmultiplied(red, green, blue, MUTED_CURVE_ALPHA);
@@ -1111,7 +1136,7 @@ fn paint_curve(
         match (frames.class()[index], cents[index - first]) {
             (FrameClass::Voiced, Some(pitch)) => {
                 let faint = muted[index - first];
-                let x = f64::from(frame_x(view, &analysis.timebase, frames, index) - area.left());
+                let x = f64::from(visible.x(index) - area.left());
                 let point = (x, view.axis.cents_to_y(pitch));
                 if !run.is_empty() && faint != run_faint {
                     // 色が変わるフレーム: 境の線分は手前のフレームの色なので、この点を今の折れ線に足して閉じ、
@@ -1149,19 +1174,41 @@ mod tests {
 
     use vox_core::{
         AnalysisHash, CurveOverride, CurveSpan, FrameOffset, Layered, OutputSpan, Phrase,
-        SourceRange, TimingLayers, TrackFrame, VocalAnalysis, phrase_render_ranges,
-        target_pitch_curve_window,
+        SourceRange, TimeMapInput, TimeMapParams, TimingLayers, TrackFrame, TrackTimebase,
+        VocalAnalysis, phrase_render_ranges, resolve_time_map, target_pitch_curve_window,
     };
 
     use super::*;
 
-    /// 識別子 1、出力の `start` から `len` フレーム (48000 Hz)、中心 `center` セントの音符。
+    /// 48000 Hz で開始位置補正 `offset` の、時間の編集がないトラックの対応。
+    fn plain_time(offset: i64) -> TrackTime {
+        let map = resolve_time_map(&TimeMapInput {
+            phrases: &[],
+            frames: None,
+            source_len: FrameCount(28_800_000),
+            sample_rate: 48000,
+            params: &TimeMapParams::default(),
+        });
+        TrackTime::new(
+            TrackTimebase::new(48000, FrameOffset(offset)),
+            Arc::new(map),
+        )
+    }
+
+    fn span(start: i64, len: u64) -> OutputSpan {
+        OutputSpan {
+            start: TrackFrame(start),
+            len: FrameCount(len),
+        }
+    }
+
+    /// 識別子 1、出力の `start` から `len` フレーム (48000 Hz。 元音源の範囲も同じ)、中心 `center` セントの音符。
     fn note_at(start: i64, len: u64, center: f64) -> Note {
         Note {
             id: NoteId(1),
             src: SourceRange {
-                start: SourceFrame(0),
-                end: SourceFrame(len),
+                start: SourceFrame(start as u64),
+                end: SourceFrame(start as u64 + len),
             },
             center: Layered {
                 base: Cents(center),
@@ -1204,8 +1251,14 @@ mod tests {
         body_rect_with_offset(note, 0)
     }
 
-    /// `body_rect_of` と同じ領域に、開始位置補正 `offset` (サンプル) のトラックの音符を置いた四角。
+    /// `body_rect_of` と同じ領域に、開始位置補正 `offset` (サンプル) のトラックの音符を置いた四角。 解決した後の範囲は、
+    /// 音符の値のとおり。
     fn body_rect_with_offset(note: &Note, offset: i64) -> Rect {
+        body_rect_at(note, note.timing.effective(), offset)
+    }
+
+    /// `body_rect_of` と同じ領域に、解決した後の範囲が `span` の音符を置いた四角。
+    fn body_rect_at(note: &Note, span: OutputSpan, offset: i64) -> Rect {
         let time = TimeAxis {
             start_sec: Seconds(0.0),
             pixels_per_second: 100.0,
@@ -1217,23 +1270,24 @@ mod tests {
             time: &time,
             axis: &axis,
         };
-        note_body_rect(
-            &geometry,
-            &TrackTimebase::new(48000, FrameOffset(offset)),
-            note,
-        )
+        note_body_rect(&geometry, &plain_time(offset), note, span)
     }
 
     #[test]
-    fn note_body_rect_is_the_effective_timing_by_16_px_around_the_center_pitch() {
+    fn note_body_rect_is_the_resolved_span_by_16_px_around_the_center_pitch() {
         // 1.0〜1.5 秒 = 領域の左端 100 から x 100〜150 (画面の x 200〜250)、中心 6000 セント = y (10850 − 6000) ÷ 100 × 19 = 921.5
-        let rect = body_rect_of(&note_at(48000, 24000, 6000.0));
-        assert_eq!(
-            rect,
+        let note = note_at(48000, 24000, 6000.0);
+        let rect_at = |left: f32, right: f32| {
             Rect::from_min_max(
-                Pos2::new(200.0, 50.0 + 921.5 - 8.0),
-                Pos2::new(250.0, 50.0 + 921.5 + 8.0)
+                Pos2::new(left, 50.0 + 921.5 - 8.0),
+                Pos2::new(right, 50.0 + 921.5 + 8.0),
             )
+        };
+        assert_eq!(body_rect_of(&note), rect_at(200.0, 250.0));
+        // 解決した後の範囲が音符の値と違えば、解決した後の範囲に置く (1.2〜1.4 秒)
+        assert_eq!(
+            body_rect_at(&note, span(57600, 9600), 0),
+            rect_at(220.0, 240.0)
         );
     }
 
@@ -1261,16 +1315,13 @@ mod tests {
     }
 
     #[test]
-    fn note_body_rect_adds_the_track_offset_to_the_manual_timing_too() {
+    fn note_body_rect_adds_the_track_offset_to_the_resolved_span() {
         let mut note = note_at(48000, 24000, 6000.0);
-        note.timing.manual = Some(OutputSpan {
-            start: TrackFrame(52800),
-            len: FrameCount(12000),
-        });
-        // 手で直した位置 1.1〜1.35 秒 (x 210〜235) に、補正 4800 サンプル (10 px) を足す
-        let rect = body_rect_with_offset(&note, 4800);
-        assert_eq!(rect.left(), 220.0);
-        assert_eq!(rect.right(), 245.0);
+        note.timing.manual = Some(span(52800, 12000));
+        // 手の値 1.1〜1.35 秒が限界で 1.05〜1.3 秒 (x 205〜230) に解決した音符に、補正 4800 サンプル (10 px) を足す
+        let rect = body_rect_at(&note, span(50400, 12000), 4800);
+        assert_eq!(rect.left(), 215.0);
+        assert_eq!(rect.right(), 240.0);
     }
 
     #[test]
@@ -1519,7 +1570,7 @@ mod tests {
         let frames = voiced_frames(3200, |_| 6000.0);
         let analysis = analysis_of(phrases);
         let view = AnalysisView {
-            timebase: TrackTimebase::new(48000, FrameOffset(0)),
+            time: plain_time(0),
             source_frames: FrameCount(3200 * 240),
             analysis: &analysis,
             frames: Some(&frames),
@@ -1636,7 +1687,7 @@ mod tests {
                 &analysis.analysis.phrases,
                 index,
                 analysis.source_frames,
-                analysis.timebase.sample_rate(),
+                analysis.time.sample_rate(),
             );
             let (first_frame, end_frame) = (to_frame(range.start), to_frame(range.end));
             if end_frame <= first || first_frame > last {
@@ -1671,7 +1722,7 @@ mod tests {
             phrase_of(vec![edited_note(4, 760_000, 790_000)]),
         ]);
         let view = AnalysisView {
-            timebase: TrackTimebase::new(48000, FrameOffset(0)),
+            time: plain_time(0),
             source_frames: FrameCount(3200 * 240),
             analysis: &analysis,
             frames: Some(&frames),
@@ -1721,7 +1772,7 @@ mod tests {
             .collect();
         let analysis = analysis_of(phrases);
         let view = AnalysisView {
-            timebase: TrackTimebase::new(48000, FrameOffset(0)),
+            time: plain_time(0),
             source_frames: FrameCount(28_800_000),
             analysis: &analysis,
             frames: Some(&frames),
@@ -1749,6 +1800,203 @@ mod tests {
         assert!(
             median <= Duration::from_millis(4),
             "中央値 {median:?} (最大 {max:?}、最小 {min:?}) が 4 ms を超えた"
+        );
+    }
+
+    /// 10 分の曲 (48000 Hz、ホップ 240、120_000 フレーム) に 3000 個の音符を置き、全部に音符ごとに違う手の値を持たせた場面。
+    fn timed_10_minute_song() -> (AnalysisFrames, VocalAnalysis, TrackTime) {
+        // 40 フレーム (9600 サンプル) の繰り返し: 有声 30 (音符)、無声 2、無音 8
+        let class: Vec<FrameClass> = (0..120_000)
+            .map(|index| match index % 40 {
+                0..30 => FrameClass::Voiced,
+                30..32 => FrameClass::Unvoiced,
+                _ => FrameClass::Silence,
+            })
+            .collect();
+        let frames = AnalysisFrames::new(
+            48000,
+            240,
+            1,
+            class
+                .iter()
+                .enumerate()
+                .map(|(index, class)| {
+                    (*class == FrameClass::Voiced)
+                        .then(|| Cents(6000.0 + 30.0 * (index as f64 * 0.05).sin()))
+                })
+                .collect(),
+            vec![Some(Cents(0.0)); 120_000],
+            vec![1.0; 120_000],
+            class
+                .iter()
+                .map(|class| match class {
+                    FrameClass::Voiced => -20.0,
+                    FrameClass::Unvoiced => -35.0,
+                    FrameClass::Silence => -80.0,
+                })
+                .collect(),
+            class.clone(),
+        )
+        .unwrap();
+        let notes: Vec<Note> = (0..3000u64)
+            .map(|k| {
+                let start = 9600 * k;
+                let mut note = note_at(start as i64, 7200, 6000.0);
+                note.id = NoteId(k + 1);
+                note.timing.manual = Some(OutputSpan {
+                    start: TrackFrame(start as i64 + (k * 37 % 1201) as i64 - 600),
+                    len: FrameCount(7200 - k * 11 % 401),
+                });
+                note
+            })
+            .collect();
+        let analysis = analysis_of(
+            notes
+                .chunks(10)
+                .map(|chunk| phrase_of(chunk.to_vec()))
+                .collect(),
+        );
+        let map = resolve_time_map(&TimeMapInput {
+            phrases: &analysis.phrases,
+            frames: Some(&frames),
+            source_len: FrameCount(28_800_000),
+            sample_rate: 48000,
+            params: &TimeMapParams::default(),
+        });
+        let time = TrackTime::new(TrackTimebase::new(48000, FrameOffset(0)), Arc::new(map));
+        (frames, analysis, time)
+    }
+
+    /// `run` を 21 回測った中央値。 1 回目の前に予熱する。
+    fn median_of_21(mut run: impl FnMut() -> Duration) -> Duration {
+        run();
+        let mut times: Vec<Duration> = (0..21).map(|_| run()).collect();
+        times.sort();
+        times[10]
+    }
+
+    /// `timed_10_minute_song` を、左端が `start_sec` 秒、拡大率 `pixels_per_second`、幅 1600 px で表示する場面を `run` に渡す。
+    /// `with_frames` が偽なら、解析のフレームがない (カーブ・グラフ・無声区間の帯を描かない) 場面。
+    fn with_timed_song_view(
+        start_sec: f64,
+        pixels_per_second: f64,
+        with_frames: bool,
+        run: impl FnOnce(&VocalEditorView<'_>),
+    ) {
+        let (frames, analysis, time) = timed_10_minute_song();
+        // 左端を小数にして、領域の左端を足す前と後の x が丸めで違う場面にする
+        let area = Rect::from_min_size(Pos2::new(100.3, 50.0), egui::vec2(1600.0, 400.0));
+        let graph = Rect::from_min_size(
+            Pos2::new(100.3, 450.0),
+            egui::vec2(1600.0, LOUDNESS_GRAPH_HEIGHT),
+        );
+        let axis_time = TimeAxis {
+            start_sec: Seconds(start_sec),
+            pixels_per_second,
+            width_px: 1600.0,
+        };
+        let mut axis = PitchAxis::new();
+        axis.set_view_height(400.0);
+        axis.center_on(Cents(6000.0));
+        let selected = BTreeSet::new();
+        run(&VocalEditorView {
+            keys: None,
+            area,
+            graph: Some(graph),
+            graph_keys: None,
+            axis: &axis,
+            time: &axis_time,
+            playhead: Seconds(0.0),
+            show_curve: true,
+            analysis: Some(AnalysisView {
+                time,
+                source_frames: FrameCount(28_800_000),
+                analysis: &analysis,
+                frames: with_frames.then_some(&frames),
+            }),
+            selected: &selected,
+            band: None,
+            checked: None,
+            overlays: &[],
+            key_frame: None,
+        });
+    }
+
+    #[test]
+    fn visible_frames_keep_the_same_positions_as_the_one_by_one_conversion() {
+        // 途中の拡大した表示、全体の表示 (最後のフレームの次まで持つ)
+        for (start_sec, pixels_per_second) in [(123.45, 100.0), (0.0, 1600.0 / 600.0)] {
+            with_timed_song_view(start_sec, pixels_per_second, true, |view| {
+                let analysis = view.analysis.as_ref().unwrap();
+                let frames = analysis.frames.unwrap();
+                let visible = VisibleFrames::new(view, analysis).unwrap();
+                assert_eq!(
+                    (visible.first, visible.last),
+                    visible_frames(view, &analysis.time, frames).unwrap()
+                );
+                for index in visible.first..=visible.last + 1 {
+                    let source = SourceFrame(index as u64 * u64::from(frames.hop()));
+                    let seconds = analysis.time.seconds_at_source(source);
+                    assert_eq!(
+                        visible.offset_x(index).to_bits(),
+                        (view.time.time_to_x(seconds) as f32).to_bits(),
+                        "フレーム {index}"
+                    );
+                    assert_eq!(
+                        visible.x(index).to_bits(),
+                        view.geometry().x(seconds).to_bits(),
+                        "フレーム {index}"
+                    );
+                }
+            });
+        }
+    }
+
+    /// 全体の表示の `paint` の時間の中央値。
+    fn measure_paint_of_timed_song(with_frames: bool) -> Duration {
+        let mut median = Duration::ZERO;
+        with_timed_song_view(0.0, 1600.0 / 600.0, with_frames, |view| {
+            let ctx = egui::Context::default();
+            median = median_of_21(|| {
+                let mut elapsed = Duration::ZERO;
+                let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let started = Instant::now();
+                    paint(ui, view);
+                    elapsed = started.elapsed();
+                });
+                elapsed
+            });
+        });
+        median
+    }
+
+    /// 計測のテスト (release で実行する): `cargo test -p vox-app --release -- --ignored v5_frame_positions --nocapture`。
+    /// 全音符に手の値がある 10 分の曲の全体を表示しても、フレームの位置は時間マップの 1 回の走査で求まるので、中央値が
+    /// 4 ms 以下になる (フレームごとに区分を二分探索していたときは、描画 1 回の写す計算が約 39 ms)。
+    #[test]
+    #[ignore = "計測のテスト。 release で `-- --ignored` を付けて実行する"]
+    fn v5_frame_positions_of_a_10_minute_song_with_3000_timed_notes() {
+        let mut median = Duration::ZERO;
+        with_timed_song_view(0.0, 1600.0 / 600.0, true, |view| {
+            let analysis = view.analysis.as_ref().unwrap();
+            median = median_of_21(|| {
+                let started = Instant::now();
+                std::hint::black_box(VisibleFrames::new(view, analysis).map(|v| v.offsets));
+                started.elapsed()
+            });
+        });
+        println!("フレームの位置: 中央値 {median:?}");
+        println!(
+            "paint (フレームあり): 中央値 {:?}",
+            measure_paint_of_timed_song(true)
+        );
+        println!(
+            "paint (フレームなし): 中央値 {:?}",
+            measure_paint_of_timed_song(false)
+        );
+        assert!(
+            median <= Duration::from_millis(4),
+            "中央値 {median:?} が 4 ms を超えた"
         );
     }
 }

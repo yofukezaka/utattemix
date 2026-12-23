@@ -10,7 +10,7 @@
 //!   だけで測り、水平の動きはドラッグにしない。 押した時点の選択は仮の変更で、ドラッグにならずに離したら押す前の選択に
 //!   戻して f051 のクリックの規則を当てる。 動かす間は `SetNoteCenters` で仮の版を作り (トランザクション)、離すと確定する。
 //!
-//! - 「カーブを描く」が ON のとき (f055): 押した点の時刻がどれかの音符の有効なタイミングの範囲 (`[start, end)`) にあれば、
+//! - 「カーブを描く」が ON のとき (f055): 押した点の時刻がどれかの音符の解決した後の範囲 (`[start, end)`) にあれば、
 //!   縦の位置を問わず、その音符のカーブを描く操作になる。 距離は縦横の距離で測り、`DRAG_THRESHOLD_PX` 以上でドラッグ
 //!   (未満で離したら、f051 のクリック)。 ドラッグが始まったら、その音符だけを選んで起点にし、押した点と動かすたびの点
 //!   (時刻は音符の範囲に収めてホップの倍数に丸め、音高は縦軸から求める) を、トランザクションの `DrawNoteCurve` で適用し直す。
@@ -65,13 +65,13 @@ pub struct NoteSelectEnv<'a> {
     pub draw: Option<CurveDrawEnv<'a>>,
 }
 
-/// カーブを描く対象になる音符。 画面の x の範囲は有効なタイミングの範囲 (`[left, right)`)。
+/// カーブを描く対象になる音符。 画面の x の範囲は解決した後の範囲 (`[left, right)`)。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DrawableNote {
     pub id: NoteId,
-    /// 有効なタイミングの範囲の左端の x (画面の座標)。 範囲に含む。
+    /// 解決した後の範囲の左端の x (画面の座標)。 範囲に含む。
     pub left: f32,
-    /// 有効なタイミングの範囲の右端の x (画面の座標)。 範囲に含まない。
+    /// 解決した後の範囲の右端の x (画面の座標)。 範囲に含まない。
     pub right: f32,
     /// 音符の元音源の範囲。 点の時刻は `[src.start, src.end − 1]` に収める。
     pub src: SourceRange,
@@ -92,7 +92,7 @@ pub struct CurveDrawEnv<'a> {
 }
 
 impl CurveDrawEnv<'_> {
-    /// 位置 `pos` を、音符 `note` に描く点にする。 時刻は、x を音符の有効なタイミングの範囲に収めて元音源時刻にし、
+    /// 位置 `pos` を、音符 `note` に描く点にする。 時刻は、x を音符の解決した後の範囲に収めて元音源時刻にし、
     /// ホップの倍数に丸めて、`[src.start, src.end − 1]` に収める。 音高は縦軸の音高で、半音には合わせない。
     fn point_at(&self, note: &DrawableNote, pos: Pos2) -> (SourceFrame, Cents) {
         let x = pos.x.max(note.left).min(note.right);
@@ -172,7 +172,7 @@ pub struct NoteSelectTool {
     drag: Option<NoteDrag>,
     /// 押した時点で「カーブを描く」が ON だったか。 ON の間は、音符の本体のドラッグで音高を動かさない。
     draw_mode: bool,
-    /// 押した点の時刻を有効なタイミングの範囲に持つ音符 (ON のときだけ。 縦の位置は問わない)。
+    /// 押した点の時刻を解決した後の範囲に持つ音符 (ON のときだけ。 縦の位置は問わない)。
     draw_target: Option<DrawableNote>,
     /// カーブを描くドラッグ。 始めたときだけ持つ。
     stroke: Option<CurveStroke>,
@@ -344,7 +344,7 @@ impl EditTool for NoteSelectTool {
         self.drag = None;
         self.stroke = None;
         self.modifiers = env.modifiers;
-        // ON のとき、押した点の時刻が音符の有効なタイミングの範囲 `[left, right)` にあれば、その音符を描く対象にする
+        // ON のとき、押した点の時刻が音符の解決した後の範囲 `[left, right)` にあれば、その音符を描く対象にする
         self.draw_mode = env.draw_curve;
         self.edge_body = None;
         self.pressed_overlay = None;

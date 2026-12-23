@@ -175,8 +175,13 @@ fn frames_from(f0: Vec<Option<Cents>>, class: Vec<FrameClass>) -> AnalysisFrames
 impl Fixture {
     /// 48000 Hz、10 秒の歌ってみたボーカルを 1 つ読み込み、表示幅 1000 px にそろえる (解析結果はなし)。
     pub(super) fn vocal_fixture_without_analysis(label: &str) -> Fixture {
+        Fixture::vocal_fixture_of_seconds(label, 10)
+    }
+
+    /// `vocal_fixture_without_analysis` の、音源の長さを `seconds` 秒にしたもの。 10 秒より後ろに音符を置く場面が使う。
+    pub(super) fn vocal_fixture_of_seconds(label: &str, seconds: usize) -> Fixture {
         let mut fixture = Fixture::new(label);
-        fixture.load_wav("cover.wav", RATE, RATE as usize * 10);
+        fixture.load_wav("cover.wav", RATE, RATE as usize * seconds);
         // 読み込むとステータス表示の行が変わり、下段の高さも変わるので、読み込みの後に合わせる
         fixture.set_lower_height_for_scene();
         fixture.calibrate_default(Some(1000.0));
@@ -1506,17 +1511,24 @@ fn removing_the_target_track_leaves_the_background_only_and_undo_brings_it_back(
 
 #[test]
 fn notes_outside_the_view_are_not_painted_and_the_edges_are_cut_at_the_area() {
-    let mut fixture = Fixture::vocal_fixture_without_analysis("vocal-clip");
+    // 開始位置補正を −0.5 秒 (−24000) にして、音符はその分だけ後ろに置く。 音符を置くため、音源は 20 秒にする
+    let mut fixture = Fixture::vocal_fixture_of_seconds("vocal-clip", 20);
     // D: 時刻 −0.5〜0.5 秒 (x −50〜50)。 C: 中心 9000 セントで表示の上の外 (y < 0)。
     // E: 12〜13 秒 (x 1200〜1300) で右の外。 F: 9.5〜10.5 秒 (x 950〜1050) で右の端をまたぐ
     let notes = vec![
-        note(1, -24000, 48000, 6000.0, 1.0),
-        note(2, 48000, 48000, 9000.0, 1.0),
-        note(3, 576_000, 48000, 6000.0, 1.0),
-        note(4, 456_000, 48000, 6000.0, 1.0),
+        note(1, 0, 48000, 6000.0, 1.0),
+        note(2, 72000, 48000, 9000.0, 1.0),
+        note(4, 480_000, 48000, 6000.0, 1.0),
+        note(3, 600_000, 48000, 6000.0, 1.0),
     ];
-    // 音符が時刻順でなくてもフレーズは 1 音符ずつ
+    // 開始位置補正のコマンドは再生の計画を作るので、フレーズは元音源時刻の順に並べる (1 音符ずつ)
     fixture.install_analysis(notes, Some(frames()));
+    let track = fixture.track_id(0);
+    assert!(fixture.session_mut().apply(Command::SetOffset {
+        track,
+        samples: FrameOffset(-24000),
+    }));
+    fixture.harness.run();
     fixture.scroll_vocal_to(SCROLL_NOTCHES);
     let area = fixture.vocal_area();
     let rects = note_rects(&fixture, note_fill());
