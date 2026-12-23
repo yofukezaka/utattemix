@@ -267,12 +267,17 @@ $scenarios = @(
     @{ Id = 'notices'; Delete = 'THIRD-PARTY-NOTICES.txt'; Message = 'THIRD-PARTY-NOTICES.txt' }
     @{ Id = 'build'; State = 'build-exit.txt'; Message = 'cargo build が失敗した' }
     @{ Id = 'metadata'; State = 'metadata-exit.txt'; Message = 'cargo metadata が失敗した'; KeepsPrevious = $true }
+    # 元の文書はあるが、中身がないか、空白だけ (ZIP には BOM が付くので、大きさでは分からない)
+    @{ Id = 'empty-license'; Source = 'LICENSE.md'; Content = [byte[]]@(); Message = 'LICENSE.md が空' }
+    @{ Id = 'blank-readme'; Source = 'packaging/readme.txt'; Content = "`r`n  `t`n"; Message = 'packaging/readme.txt が空' }
+    @{ Id = 'bom-notices'; Source = 'THIRD-PARTY-NOTICES.txt'; Content = [byte[]](0xEF, 0xBB, 0xBF); Message = 'THIRD-PARTY-NOTICES.txt が空' }
 )
 
 function New-ScenarioFixture([string]$Name, $Scenario) {
     $fixture = New-Fixture $Name
     if ($Scenario.Delete) { Remove-Item -LiteralPath (Join-Path $fixture.Root $Scenario.Delete) }
     if ($Scenario.State) { Set-TextFile (Join-Path $fixture.State $Scenario.State) '1' }
+    if ($Scenario.Source) { Set-TextFile (Join-Path $fixture.Root $Scenario.Source) $Scenario.Content }
     return $fixture
 }
 
@@ -294,7 +299,8 @@ function Invoke-Case([string]$Id, [scriptblock]$Body) {
 
 try {
     [void][System.IO.Directory]::CreateDirectory($workDirectory)
-    $segments = $workDirectory.Split('\', [System.StringSplitOptions]::RemoveEmptyEntries)
+    # 8.3 形式の短い名前は下の GetDirectories に当たらないので、Get-ActualPath と同じく、先に GetFullPath を通す
+    $segments = [System.IO.Path]::GetFullPath($workDirectory).Split('\', [System.StringSplitOptions]::RemoveEmptyEntries)
     $actual = $segments[0].ToUpperInvariant() + '\'
     foreach ($segment in $segments | Select-Object -Skip 1) {
         $actual = [System.IO.DirectoryInfo]::new($actual).GetDirectories($segment)[0].FullName
@@ -382,6 +388,14 @@ try {
 
     Invoke-Case 'P7' {
         foreach ($scenario in $scenarios[2..4]) { Assert-Scenario 'p7' $scenario }
+        foreach ($scenario in $scenarios[7..9]) {
+            Assert-Scenario 'p7' $scenario
+            # することが添えられ、ビルドは始めていない
+            $f = New-ScenarioFixture "p7-action-$($scenario.Id)" $scenario
+            $result = Invoke-Build $f
+            Assert-Contains $result.Output 'もう一度実行する' "$($scenario.Id): することがない"
+            Assert-True (-not [System.IO.File]::Exists((Join-Path $f.State 'build-args.txt'))) "$($scenario.Id): ビルドを始めている"
+        }
     }
 
     Invoke-Case 'P8' {
@@ -813,6 +827,13 @@ Get-PrivatePaths -Root ((Split-Path -Parent $PSScriptRoot) + '\') | ForEach-Obje
         $result = Test-Replaced $noticesKey ([byte[]]@())
         Assert-Check $result @('中身')
         Assert-Contains $result.Output 'THIRD-PARTY-NOTICES.txt' '空のファイルの名前がない'
+        Assert-True (@($result.Lines -cmatch 'THIRD-PARTY-NOTICES\.txt が空').Count -eq 1) "0 バイトで同じ文が 1 回でない: $($result.Output)"
+        # BOM を除くと、何もないか空白だけの文書
+        foreach ($body in '', "`r`n`r`n", " `u{3000}`t`r`n") {
+            $result = Test-Replaced $licenseKey ([byte[]](@(0xEF, 0xBB, 0xBF) + $utf8.GetBytes($body)))
+            Assert-Check $result @('中身')
+            Assert-Contains $result.Output 'LICENSE.txt が空' "BOM を除くと空の文書の文がない: $($result.Output)"
+        }
     }
 
     Invoke-Case 'C6' {
@@ -961,6 +982,8 @@ Get-PrivatePaths -Root ((Split-Path -Parent $PSScriptRoot) + '\') | ForEach-Obje
         [System.Array]::Copy($exe, $first, $bytes, $space.End - 20, 20)
         Set-UInt32 $bytes $layout.ImportDirectory ($space.EndRva - 20)
         $broken['終わりの印がない'] = $bytes
+        # 末尾が欠けている。 読み込みの表も版の情報も残るが、最後のセクションがファイルに収まらない
+        $cut = [byte[]]::new($exe.Length - 4097); [System.Array]::Copy($exe, $cut, $cut.Length); $broken['末尾が欠けている'] = $cut
         # 名前がセクションの外を指す
         $bytes = [byte[]]$exe.Clone(); Set-UInt32 $bytes ($first + 12) 0x7FFFFFF0; $broken['名前の RVA'] = $bytes
         $broken['遅延の表の RVA'] = Add-DelayImport $exe 'dxgi.dll'

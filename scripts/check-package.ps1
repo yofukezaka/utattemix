@@ -38,7 +38,7 @@ $allowedDlls = @(
     'mmdevapi.dll'          # windows/win32/api/mmdeviceapi/nf-mmdeviceapi-activateaudiointerfaceasync (Windows 8)
     'bcryptprimitives.dll'  # windows/win32/seccng/processprng (Windows 8)
     # 次の 2 つは API セット。 C ランタイムの api-ms-win-crt-* とは別で、Windows そのものの一部
-    'api-ms-win-core-synch-l1-2-0.dll'        # all devices の WaitOnAddress (10.0.10240)
+    'api-ms-win-core-synch-l1-2-0.dll'        # windows/win32/api/synchapi/nf-synchapi-waitonaddress (Windows 8)
     # winrt-error の行は推定を含む。 この DLL から読み込むのは RoOriginateErrorW だけ。
     #   Windows SDK 10.0.26100 の App Certification Kit の SupportedAPIsXML-6.2.0.xml (Windows 8) と
     #   SupportedAPIsXML-6.3.0.xml (8.1) は、この関数をこの DLL に載せている。 関数の文書の表には DLL の行がない。
@@ -121,11 +121,16 @@ function Read-PeHeader([byte[]]$Bytes) {
         $section = $optional + $optionalSize + 40 * $i
         $virtualSize = Read-UInt32 $Bytes ($section + 8)
         $rawSize = Read-UInt32 $Bytes ($section + 16)
+        $rawPointer = Read-UInt32 $Bytes ($section + 20)
+        # 途中で切れたファイルは、読み込みの表と版の情報が残っていても壊れているので、全セクションを確かめる
+        if ($rawSize -gt 0 -and $rawPointer + $rawSize -gt $Bytes.Length) {
+            throw 'セクションがファイルに収まらない (ファイルが途中で切れている)'
+        }
         [pscustomobject]@{
             Address    = Read-UInt32 $Bytes ($section + 12)
             # ファイルに中身があり、読み込まれる長さ
             Size       = if ($virtualSize -eq 0) { $rawSize } else { [Math]::Min($virtualSize, $rawSize) }
-            RawPointer = Read-UInt32 $Bytes ($section + 20)
+            RawPointer = $rawPointer
         }
     }
     return @{
@@ -225,7 +230,7 @@ function Test-Layout([string]$Directory, [string]$FolderName) {
     return $folder.FullName
 }
 
-# 文書が BOM 付きの UTF-8 と CRLF で、置き換え前の印が残っていないこと
+# 文書が BOM 付きの UTF-8 と CRLF で、本文があり、置き換え前の印が残っていないこと
 function Test-Document([string]$Path, [string]$Name) {
     $bytes = [System.IO.File]::ReadAllBytes($Path)
     if ($bytes.Length -lt 3 -or $bytes[0] -ne 0xEF -or $bytes[1] -ne 0xBB -or $bytes[2] -ne 0xBF) {
@@ -236,6 +241,10 @@ function Test-Document([string]$Path, [string]$Name) {
     } catch {
         Add-Failure '中身' "$Name が UTF-8 でない"
         return
+    }
+    # BOM を除くと空白だけの文書。 0 バイトは Test-Layout が落としている。 U+FEFF は空白に数えられないので除く
+    if ($bytes.Length -gt 0 -and [string]::IsNullOrWhiteSpace($text.TrimStart([char]0xFEFF))) {
+        Add-Failure '中身' "$Name が空"
     }
     if ($text -match '(?<!\r)\n|\r(?!\n)') { Add-Failure '中身' "$Name の改行が CRLF でない" }
     if ($text.Contains('{{VERSION}}')) { Add-Failure '中身' "$Name に {{VERSION}} が残っている" }

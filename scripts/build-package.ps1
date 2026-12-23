@@ -131,8 +131,12 @@ try {
             }
         }
         foreach ($source in $documents.Values) {
-            if (-not [System.IO.File]::Exists((Join-Path $root $source))) {
+            $sourcePath = Join-Path $root $source
+            if (-not [System.IO.File]::Exists($sourcePath)) {
                 throw "元の文書 $source がない。 戻してから、もう一度実行する"
+            }
+            if ([string]::IsNullOrWhiteSpace([System.IO.File]::ReadAllText($sourcePath, [System.Text.Encoding]::UTF8))) {
+                throw "元の文書 $source が空 (空白だけの場合を含む)。 中身を戻してから、もう一度実行する"
             }
         }
 
