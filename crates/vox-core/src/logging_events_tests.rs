@@ -263,7 +263,7 @@ fn e2_open_project_and_relink_log_their_kind_and_path() {
 }
 
 #[test]
-fn e2_a_project_that_cannot_be_opened_logs_job_failed_with_cannot_open() {
+fn e2_a_project_whose_folder_is_missing_logs_job_failed_with_folder_not_found() {
     let capture = Capture::start();
     let mut rig = Rig::new();
     let missing = rig.dir("nothing-here.voxproj");
@@ -278,7 +278,7 @@ fn e2_a_project_that_cannot_be_opened_logs_job_failed_with_cannot_open() {
             " WARN ",
             "kind=open_project",
             &format!("path={}", missing.display()),
-            "error=CannotOpen",
+            "error=FolderNotFound",
         ],
     );
     assert_eq!(capture.lines("job completed").len(), 0);

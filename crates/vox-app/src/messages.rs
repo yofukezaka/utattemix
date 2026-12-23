@@ -130,6 +130,14 @@ pub fn overwrite_question(path: &Path) -> String {
     )
 }
 
+/// 最近使ったプロジェクトの一覧から開こうとしたフォルダが見つからないときの、確認のダイアログの文。
+pub fn missing_recent_project_question(path: &Path) -> String {
+    format!(
+        "「{}」が見つかりません。 移動したか、外付けのドライブを外していないか確かめてください。 一覧から消しますか？",
+        path.display()
+    )
+}
+
 /// 保存の失敗の、「エラー」ウィンドウの文。 `path` はプロジェクトのフォルダのパス。
 pub fn save_error_message(path: &Path, error: &SaveError) -> String {
     match error {
@@ -157,6 +165,10 @@ pub fn open_failure_message(path: &Path, failure: &ProjectOpenFailure) -> String
         ),
         ProjectOpenFailure::NewerVersion => format!(
             "「{}」は新しいバージョンの Utattemix で保存されたため開けません。Utattemix を更新してください。",
+            path.display()
+        ),
+        ProjectOpenFailure::FolderNotFound => format!(
+            "「{}」が見つかりません。 移動または削除されていないか確かめてください。",
             path.display()
         ),
         // 復旧するセッションの `project.json` を読めない: f006 の「開けない」の文は出さず、この文だけを出す
@@ -316,6 +328,25 @@ mod tests {
                 &ProjectOpenFailure::RecoveryBroken
             ),
             "自動保存した作業を復旧できませんでした。自動保存のデータが壊れています。"
+        );
+    }
+
+    #[test]
+    fn a_missing_project_folder_is_reported_as_not_found() {
+        assert_eq!(
+            open_failure_message(
+                Path::new(r"C:\a\b.voxproj"),
+                &ProjectOpenFailure::FolderNotFound
+            ),
+            "「C:\\a\\b.voxproj」が見つかりません。 移動または削除されていないか確かめてください。"
+        );
+    }
+
+    #[test]
+    fn a_missing_recent_project_asks_whether_to_remove_it_from_the_list() {
+        assert_eq!(
+            missing_recent_project_question(Path::new(r"C:\a\b.voxproj")),
+            "「C:\\a\\b.voxproj」が見つかりません。 移動したか、外付けのドライブを外していないか確かめてください。 一覧から消しますか？"
         );
     }
 

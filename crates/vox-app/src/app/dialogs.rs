@@ -8,7 +8,7 @@ use vox_core::TrackRole;
 
 use super::VoxApp;
 use super::project_flow::Env;
-use crate::confirm_dialog::{self, OverwriteChoice, UnsavedChoice};
+use crate::confirm_dialog::{self, MissingRecentChoice, OverwriteChoice, UnsavedChoice};
 use crate::recovery_dialog::{self, RecoveryChoice};
 
 impl VoxApp {
@@ -44,7 +44,7 @@ impl VoxApp {
 
     /// 開いている確認のダイアログを描き、選ばれた操作を実行する。
     fn show_modals(&mut self, env: Env<'_>) {
-        if let Some(operation) = self.flow.confirm {
+        if let Some(operation) = self.flow.confirm.clone() {
             let Some(choice) = confirm_dialog::unsaved_changes(env.ctx) else {
                 return;
             };
@@ -77,6 +77,15 @@ impl VoxApp {
                 }
                 // 「キャンセル」は保存をやめる (元の操作もやめる)
                 _ => self.flow.save = None,
+            }
+            self.sync_hold();
+        } else if let Some(path) = self.flow.missing_recent.clone() {
+            let Some(choice) = confirm_dialog::missing_recent_project(env.ctx, &path) else {
+                return;
+            };
+            self.flow.missing_recent = None;
+            if choice == MissingRecentChoice::Remove {
+                self.session.remove_recent_project(&path);
             }
             self.sync_hold();
         } else if !self.shutting_down()

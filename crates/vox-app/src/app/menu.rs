@@ -9,9 +9,10 @@ use super::VoxApp;
 use super::project_flow::Env;
 use crate::auto_correction::CorrectionRequest;
 use crate::lower_pane::LowerTab;
-use crate::menu_items;
+use crate::menu_items::{self, SubmenuEntry};
 use crate::panels;
 use crate::project_menu::{FileAction, MenuState};
+use crate::recent_menu::recent_labels;
 use crate::shortcut_table::{ShortcutAction, ShortcutTable};
 use crate::side_pane::SidePaneMode;
 use crate::timeline::ZoomAction;
@@ -153,7 +154,7 @@ impl VoxApp {
         if outcome.track_action == Some(TrackAction::Delete) {
             self.delete_selected_track();
         }
-        if let Some(action) = outcome.file_action.filter(|_| !closing) {
+        if let Some(action) = outcome.file_action.clone().filter(|_| !closing) {
             self.run_file_action(action, env);
         }
         match outcome.correction_action.filter(|_| !closing) {
@@ -209,7 +210,8 @@ impl VoxApp {
     }
 
     /// 「ファイル」メニューの項目を並べ、選ばれた項目を返す。 保存の最中は 4 つとも、開くジョブの最中は
-    /// 「新規プロジェクト」と「開く…」を無効にする。 「保存」にだけショートカットの表記を出す。
+    /// 「新規プロジェクト」と「開く…」と、「最近使ったプロジェクト」の一覧の項目を無効にする (「一覧をすべて消す」は無効にしない)。
+    /// 「保存」にだけショートカットの表記を出す。
     fn file_menu(&self, ui: &mut egui::Ui, state: MenuState) -> Option<FileAction> {
         let replaceable = !state.saving && !state.opening;
         let mut action = None;
@@ -219,7 +221,9 @@ impl VoxApp {
         if menu_items::item(ui, "開く…", replaceable, None) {
             action = Some(FileAction::Open);
         }
-        menu_items::disabled_submenu(ui, "最近使ったプロジェクト", &[]);
+        if let Some(recent_action) = self.recent_submenu(ui, replaceable) {
+            action = Some(recent_action);
+        }
         ui.separator();
         let save_shortcut = Some(ShortcutTable::menu_text(ShortcutAction::SaveProject));
         if menu_items::item(ui, "保存", !state.saving, save_shortcut) {
@@ -235,6 +239,34 @@ impl VoxApp {
             action = Some(FileAction::Quit);
         }
         action
+    }
+
+    /// 「最近使ったプロジェクト」のサブメニューを並べ、選ばれた項目を返す。 一覧が空のときは、選べない
+    /// 「最近使ったプロジェクトはありません」、区切り線、選べない「一覧をすべて消す」。 空でないときは、一覧の項目
+    /// (`replaceable` が偽なら無効)、区切り線、「一覧をすべて消す」(いつでも有効)。
+    fn recent_submenu(&self, ui: &mut egui::Ui, replaceable: bool) -> Option<FileAction> {
+        let recent = self.session.recent_projects();
+        let labels = recent_labels(recent);
+        let mut entries: Vec<SubmenuEntry<'_>> = Vec::new();
+        if labels.is_empty() {
+            entries.push(SubmenuEntry::Item(
+                "最近使ったプロジェクトはありません",
+                false,
+            ));
+        } else {
+            entries.extend(
+                labels
+                    .iter()
+                    .map(|label| SubmenuEntry::Item(label, replaceable)),
+            );
+        }
+        entries.push(SubmenuEntry::Separator);
+        entries.push(SubmenuEntry::Item("一覧をすべて消す", !labels.is_empty()));
+        let chosen = menu_items::submenu_entries(ui, "最近使ったプロジェクト", &entries)?;
+        match recent.get(chosen) {
+            Some(path) => Some(FileAction::OpenRecent(path.clone())),
+            None => Some(FileAction::ClearRecent),
+        }
     }
 
     /// 「編集」メニューの項目を並べ、選ばれた項目を返す。 履歴がないときは「元に戻す」「やり直す」を無効にする。

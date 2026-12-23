@@ -404,6 +404,10 @@
 | 自動保存 | `autosave` | 変更があれば一定間隔で、作業をアプリ全体の自動保存のフォルダに書くこと |
 | 自動保存のセッション | `autosave_session` | アプリを起動してから終了するまでの 1 回の実行。 自動保存のフォルダの下に、自動保存のセッションごとにフォルダを作る。 vox-core の編集セッション (ソースの登録簿を持つもの) とは別のもの |
 | 復旧 | `recovery` | 異常終了で残った自動保存から作業を開き直すこと |
+| 最近使ったプロジェクト | `Session::recent_projects`・`remove_recent_project`・`clear_recent_projects`、`RecentProjects`・`RecentOp`・`RecentProjectsWriter`・`read_recent_projects`・`MAX_RECENT_PROJECTS`・`RECENT_PROJECTS_FILE` (vox-core の `recent_projects.rs`)、`FileAction::OpenRecent`・`ClearRecent`、`Operation::OpenRecent`、`recent_labels`・`elide_location` (vox-app の `recent_menu.rs`) | 「ファイル」メニューの「最近使ったプロジェクト」の一覧。 保存 (名前を付けて保存を含む) と開く (編集履歴なしを含む) の成功で先頭に加わる、新しい順 10 件のフォルダのパス。 同じプロジェクトは `folder_key` の規則で 1 件にまとめる。 設定フォルダの `recent_projects.json` に、ワーカーが「読み直す → 操作を当てる → 一時ファイル → リネーム」で書く。 自動保存・復旧では加えない ([ADR 0050](adr/0050-recent-projects.md)) |
+| 最近使ったプロジェクトの項目の名前 | `recent_labels` (vox-app) | 一覧の項目の名前。 `<フォルダの名前>`。 同じ名前 (大文字と小文字を区別しない) が 2 つ以上あるときは、それらのすべてを `<フォルダの名前>（<場所>）` にする。 場所はフォルダの親のパスで、60 文字 (`MAX_LOCATION_CHARS`) を超えるときは `elide_location` が一部を `…` で省く |
+| フォルダが見つからない | `OpenError::FolderNotFound` (vox-io)、`ProjectOpenFailure::FolderNotFound` (vox-core) | プロジェクトのフォルダそのものがない、開くジョブの失敗の種類。 `project.json` を読めず、フォルダの metadata が `NotFound` のときだけ。 フォルダはあるが `project.json` がない・壊れているときは `CannotOpen`。 復旧のジョブでは使わず、`RecoveryBroken` で知らせる |
+| 見つからないときの確認 | `confirm_dialog::missing_recent_project`、`MissingRecentChoice` (`Remove`・`Keep`)、`Flow::missing_recent` (vox-app) | 一覧から開こうとしたフォルダが見つからないときに出す、`一覧から消す`・`残す` の確認。 Esc は `残す`。 モーダルで、「開く…」で選んだフォルダでは出さない |
 | ログ | `logging` | アプリの動作の記録。 アプリ全体のログのフォルダ (`%LOCALAPPDATA%\Utattemix\logs\`) にファイルで残す。 ログの専用のスレッドが書き、上限は今回を含めて 10 個・1 ファイル 10 MiB |
 
 ## テスト

@@ -45,6 +45,8 @@ pub(crate) struct RigOptions {
     pub(crate) auto_analyze: bool,
     /// 解析に使う推定器 (`None` は `Pyin`)。
     pub(crate) analysis_estimator: Option<Arc<dyn vox_analysis::F0Estimator + Send + Sync>>,
+    /// 設定フォルダのファイル操作 (`None` は実ファイル)。
+    pub(crate) settings_fs: Option<Arc<dyn crate::settings_store::SettingsFs>>,
 }
 
 /// 偽のデバイス 1 台 (`rates` に対応)。
@@ -110,6 +112,9 @@ impl Rig {
         session_config.analysis_estimator = options.analysis_estimator;
         if let Some(migrations) = options.migrations {
             session_config.migrations = migrations;
+        }
+        if let Some(settings_fs) = options.settings_fs {
+            session_config.settings_fs = settings_fs;
         }
         let mut rig = Rig {
             session: Session::new(session_config),
@@ -999,6 +1004,26 @@ fn s4b_a_track_undone_before_saving_is_still_loaded_so_redo_plays_it() {
     let source = rig.session.document().tracks()[0].source;
     assert_eq!(rig.session.registry().missing(&source), None);
     assert_eq!(left, vec![0.0, 0.5]);
+}
+
+#[test]
+fn s9_a_folder_that_does_not_exist_is_reported_as_not_found_and_changes_nothing() {
+    let mut rig = Rig::new();
+    let p0 = rig.p0();
+    let before = rig.session.current_version_id();
+    let missing = rig.dir("missing.voxproj");
+    assert!(!missing.exists());
+
+    let events = rig.open(&missing);
+
+    assert_eq!(
+        project_events(&events),
+        vec![open_failed(&missing, ProjectOpenFailure::FolderNotFound)]
+    );
+    assert_eq!(rig.track_count(), 1);
+    assert_eq!(rig.session.current_version_id(), before);
+    assert_eq!(rig.session.project_path(), Some(p0.as_path()));
+    assert!(rig.session.jobs().is_empty());
 }
 
 #[test]

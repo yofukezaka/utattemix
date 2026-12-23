@@ -27,7 +27,7 @@ pub(super) const LOST_HISTORY: &str = "編集履歴を読み込めなかった�
 pub(super) const CONFIRM: &str = "変更を保存しますか?";
 pub(super) const UNSAVED: &str = " (未保存の変更あり)";
 
-fn cannot_open_message(path: &Path) -> String {
+pub(super) fn cannot_open_message(path: &Path) -> String {
     format!(
         "「{}」はプロジェクトとして開けません。project.json が見つからないか、壊れています。",
         path.display()
@@ -1199,8 +1199,12 @@ fn u10_no_label_of_out_of_scope_features_in_the_file_menu() {
         "復旧",
         "最近",
     ] {
+        // 「ファイル」>「最近使ったプロジェクト」の項目 (Phase 3 の機能) そのものは許す。 ほかのラベルには出ない
         assert!(
-            !scanned.iter().any(|l| l.contains(word)),
+            !scanned
+                .iter()
+                .filter(|l| !l.contains("最近使ったプロジェクト"))
+                .any(|l| l.contains(word)),
             "{word} を含むラベルがある: {scanned:?}"
         );
     }

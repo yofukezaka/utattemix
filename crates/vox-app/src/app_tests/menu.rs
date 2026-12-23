@@ -17,10 +17,10 @@ use crate::lower_pane::LowerTab;
 use crate::side_pane::SidePaneMode;
 
 /// 開いているメニューの項目 1 つ。
-struct PopupItem {
-    label: String,
-    rect: egui::Rect,
-    disabled: bool,
+pub(super) struct PopupItem {
+    pub(super) label: String,
+    pub(super) rect: egui::Rect,
+    pub(super) disabled: bool,
 }
 
 impl Fixture {
@@ -151,7 +151,7 @@ impl Fixture {
     }
 
     /// 開いているメニューの項目 (上から)。 メニューバーのボタンは含めない。
-    fn popup_items(&self) -> Vec<PopupItem> {
+    pub(super) fn popup_items(&self) -> Vec<PopupItem> {
         let toolbar_top = must(self.app().layout().toolbar, "toolbar").top();
         let mut items: Vec<PopupItem> = self
             .harness
@@ -281,18 +281,15 @@ fn m2_file_menu_items() {
             ("MIX 音源を書き出す…", "終了"),
         ])
     );
-    assert_eq!(
-        fixture.popup_disabled_labels(),
-        ["最近使ったプロジェクト", "MIX 音源を書き出す…"]
-    );
-    // 無効の親の項目は、押してもサブメニューを開かない (開いたメニューの数が増えない)
+    assert_eq!(fixture.popup_disabled_labels(), ["MIX 音源を書き出す…"]);
+    // 「最近使ったプロジェクト」は、押すとサブメニューが開く (開いたメニューの数が増える)
     let menus = fixture.menu_count();
     fixture
         .menu_item("最近使ったプロジェクト")
         .expect("項目が表示されている")
         .click();
     fixture.harness.run();
-    assert!(fixture.menu_count() <= menus, "{}", fixture.menu_count());
+    assert!(fixture.menu_count() > menus, "{}", fixture.menu_count());
 }
 
 #[test]
@@ -1116,8 +1113,7 @@ impl Fixture {
 }
 
 /// 表の「無効」の項目 (メニュー, 項目)。 条件で無効になる項目 (「元に戻す」など) は含めない。
-const DISABLED_ITEMS: [(&str, &str); 12] = [
-    ("ファイル", "最近使ったプロジェクト"),
+const DISABLED_ITEMS: [(&str, &str); 11] = [
     ("ファイル", "MIX 音源を書き出す…"),
     ("編集", "音符を分割"),
     ("編集", "音符を解析値に戻す"),
