@@ -111,6 +111,8 @@ fn e1_started_and_exited_lines_carry_the_version_and_pid() {
     startup::log_started(4242);
     startup::log_exited(4242);
 
+    // 版は literal の例外。 版を上げるたびに落ちないよう、`tests/exe_properties.rs` と同じくパッケージの版と比べる
+    let version_field = concat!("version=", env!("CARGO_PKG_VERSION"));
     let text = written(&logging, &log_dir);
     assert!(log_dir.is_dir(), "ログのフォルダが作られる");
     let files: Vec<String> = std::fs::read_dir(&log_dir)
@@ -122,13 +124,13 @@ fn e1_started_and_exited_lines_carry_the_version_and_pid() {
     let started = lines_with(&text, "app started");
     assert_eq!(started.len(), 1, "起動の行は 1 行: {text}");
     assert!(started[0].contains(" INFO "), "{}", started[0]);
-    assert!(started[0].contains("version=0.1.0"), "{}", started[0]);
+    assert!(started[0].contains(version_field), "{}", started[0]);
     assert!(started[0].contains("pid=4242"), "{}", started[0]);
     assert!(started[0].contains("utattemix::startup"), "{}", started[0]);
     let exited = lines_with(&text, "app exited");
     assert_eq!(exited.len(), 1, "終了の行は 1 行: {text}");
     assert!(exited[0].contains(" INFO "), "{}", exited[0]);
-    assert!(exited[0].contains("version=0.1.0"), "{}", exited[0]);
+    assert!(exited[0].contains(version_field), "{}", exited[0]);
     assert!(exited[0].contains("pid=4242"), "{}", exited[0]);
 }
 
