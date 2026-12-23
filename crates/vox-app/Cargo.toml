@@ -22,7 +22,8 @@ egui-winit = { version = "0.38", default-features = false }
 # デバッグビルドのグローバルアロケーター (`main.rs`)。 vox-engine と同じ設定で、リリースビルドでは何もしない
 assert_no_alloc = { version = "1.1.2", features = ["disable_release"] }
 # ローカル時刻の UTC からの時差を OS から得る (`local_offset.rs`)。 docs/adr/0016-app-windows-sys.md
-windows-sys = { version = "0.61", default-features = false, features = ["Win32_System_Time"] }
+# `Win32_UI_WindowsAndMessaging` は、ウィンドウの最大化の状態を OS に尋ねる (`IsZoomed`。 `layout_memory.rs`)
+windows-sys = { version = "0.61", default-features = false, features = ["Win32_System_Time", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 # テストが解析結果の違う版を履歴に積む口 (`Session::push_version_for_test`) を使う。 本番のビルドには入らない

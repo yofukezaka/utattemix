@@ -1682,7 +1682,8 @@ impl eframe::App for VoxApp {
     /// 描画の前に、出来事の処理・自動保存の判定・終了の処理をする。 ウィンドウが最小化されて `ui` が呼ばれない間も、
     /// 次の描画の要求で呼ばれる。
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        // 窓を動かしただけでは描画が起きないので、描画に頼らずここで写しを取る
+        // 窓を動かしただけでは、描画が起きず、この `logic` も呼ばれない。 停止中も `IDLE_REPAINT_INTERVAL` (250 ms) ごとに
+        // 呼ばれるので、そのときに写しを取る
         if let Some(window) = frame.winit_window() {
             self.window_memory.observe_window(window);
         }

@@ -249,7 +249,7 @@ fn f1_a_save_writes_only_the_four_keys() {
     let mut launched = launch("layout-f1", 800.0, PaneSizes::default());
     let app = launched.harness.state_mut();
     app.window_memory_mut()
-        .observe(false, snapshot(GEOMETRY_A, false));
+        .observe(true, snapshot(GEOMETRY_A, false));
     let mut storage = FakeStorage::default();
     eframe_save(app, &mut storage, WINDOW_B);
     assert_eq!(
@@ -270,7 +270,7 @@ fn m1_the_observed_window_replaces_the_value_eframe_wrote() {
     let tmp = TempDir::new("layout-m1");
     let mut app = fake_app(&tmp);
     app.window_memory_mut()
-        .observe(false, snapshot(GEOMETRY_A, false));
+        .observe(true, snapshot(GEOMETRY_A, false));
     let mut storage = FakeStorage::default();
     eframe_save(&mut app, &mut storage, WINDOW_B);
     assert_eq!(storage.value("window"), Some(WINDOW_A));
@@ -279,9 +279,9 @@ fn m1_the_observed_window_replaces_the_value_eframe_wrote() {
 #[test]
 fn m1_the_latest_observation_wins() {
     let mut memory = WindowMemory::new(None);
-    memory.observe(false, snapshot(GEOMETRY_A, false));
+    memory.observe(true, snapshot(GEOMETRY_A, false));
     assert_eq!(latest_text(&memory).as_deref(), Some(WINDOW_A));
-    memory.observe(false, snapshot(GEOMETRY_B, false));
+    memory.observe(true, snapshot(GEOMETRY_B, false));
     assert_eq!(latest_text(&memory).as_deref(), Some(WINDOW_B));
 }
 
@@ -290,17 +290,26 @@ fn m1_the_latest_observation_wins() {
 #[test]
 fn m2_a_maximized_window_keeps_the_position_and_size_before_it() {
     let mut memory = WindowMemory::new(None);
-    memory.observe(false, snapshot(GEOMETRY_A, false));
-    memory.observe(false, snapshot(GEOMETRY_FULL, true));
+    memory.observe(true, snapshot(GEOMETRY_A, false));
+    memory.observe(true, snapshot(GEOMETRY_FULL, true));
+    assert_eq!(latest_text(&memory).as_deref(), Some(WINDOW_A_MAXIMIZED));
+}
+
+#[test]
+fn m2_the_position_and_size_before_maximizing_follow_every_observation() {
+    let mut memory = WindowMemory::new(Some(geometry(GEOMETRY_B)));
+    memory.observe(true, snapshot(GEOMETRY_B, false));
+    memory.observe(true, snapshot(GEOMETRY_A, false));
+    memory.observe(true, snapshot(GEOMETRY_FULL, true));
     assert_eq!(latest_text(&memory).as_deref(), Some(WINDOW_A_MAXIMIZED));
 }
 
 #[test]
 fn m7_minimizing_a_maximized_window_changes_nothing() {
     let mut memory = WindowMemory::new(None);
-    memory.observe(false, snapshot(GEOMETRY_A, false));
-    memory.observe(false, snapshot(GEOMETRY_FULL, true));
-    memory.observe(true, snapshot(GEOMETRY_B, false));
+    memory.observe(true, snapshot(GEOMETRY_A, false));
+    memory.observe(true, snapshot(GEOMETRY_FULL, true));
+    memory.observe(false, snapshot(GEOMETRY_B, false));
     let mut storage = FakeStorage::default();
     layout_memory::save(&mut storage, memory.latest(), PaneSizes::default(), false);
     assert_eq!(storage.value("window"), Some(WINDOW_A_MAXIMIZED));
@@ -312,7 +321,7 @@ fn m2_a_window_that_starts_maximized_keeps_the_given_normal_geometry_over_restar
     let mut normal = Some(geometry(GEOMETRY_A));
     for start in 1..=3 {
         let mut memory = WindowMemory::new(normal);
-        memory.observe(false, snapshot(GEOMETRY_FULL, true));
+        memory.observe(true, snapshot(GEOMETRY_FULL, true));
         let mut storage = FakeStorage::default();
         layout_memory::save(&mut storage, memory.latest(), PaneSizes::default(), false);
         assert_eq!(
@@ -449,13 +458,13 @@ fn m6_a_minimized_window_is_not_observed_and_the_last_value_is_saved() {
     let tmp = TempDir::new("layout-m6");
     let mut app = fake_app(&tmp);
     app.window_memory_mut()
-        .observe(false, snapshot(GEOMETRY_A, false));
+        .observe(true, snapshot(GEOMETRY_A, false));
     let mut taken = false;
-    app.window_memory_mut().observe(true, |last| {
+    app.window_memory_mut().observe(false, |last| {
         taken = true;
         snapshot(GEOMETRY_B, false)(last)
     });
-    assert!(!taken, "最小化の間は写しを取らない");
+    assert!(!taken, "取ってよくない間は写しを取らない");
     let mut storage = FakeStorage::default();
     // 最小化の間に eframe が書く値は壊れている
     eframe_save(
@@ -558,17 +567,21 @@ fn r2_the_first_run_placement_runs_only_without_a_readable_window() {
 
 #[test]
 fn r3_the_upper_height_is_raised_to_120_and_a_tall_one_is_kept() {
-    for (stored, preferred) in [("119.0", 120.0), ("120.0", 120.0), ("5000.0", 5000.0)] {
+    // (保存した値, 元の高さ, 左の列が 600 px のときの画面の上段)。 大きすぎる値は、下段が 120 px 残る高さで表示する
+    for (stored, preferred, shown) in [
+        ("119.0", 120.0, 120.0),
+        ("120.0", 120.0, 120.0),
+        ("5000.0", 5000.0, 480.0),
+    ] {
         let saved = layout_memory::load(Some(&FakeStorage::with(&[("upper_pane_height", stored)])));
-        let mut launched = launch("layout-r3-upper", 800.0, saved.panes);
-        launched.harness.run();
+        let mut height = 800.0;
+        let mut launched = launch("layout-r3-upper", height, saved.panes);
+        launched.set_column(&mut height, 600.0);
         assert_eq!(
             launched.app().preferred_upper_height(),
             Some(preferred),
             "{stored}"
         );
-        // 大きすぎる値は、下段が 120 px 残る高さで表示する
-        let shown = f64::from(preferred).min(launched.column() - 120.0);
         assert_close(launched.upper(), shown, stored);
     }
 }
@@ -631,7 +644,7 @@ fn r4_a_save_rewrites_unreadable_values() {
     let mut launched = launch("layout-r4", 800.0, saved.panes);
     let app = launched.harness.state_mut();
     app.window_memory_mut()
-        .observe(false, snapshot(GEOMETRY_A, false));
+        .observe(true, snapshot(GEOMETRY_A, false));
     eframe::App::save(app, &mut storage);
 
     let again = layout_memory::load(Some(&storage));

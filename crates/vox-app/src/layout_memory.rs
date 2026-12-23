@@ -1,11 +1,15 @@
 //! ウィンドウとペインの配置の記憶 (#340)。 設定フォルダの `window_layout.ron` に、eframe の保存の形 (キーと、RON で
 //! 書いた値の文字列の組) で 4 つの値を置く。 ファイルの読み書きと、ウィンドウを前の位置に戻すことは eframe が行う。
-//! ここは、値の読み出し・検査・書き込みと、最小化していない間のウィンドウの写しを受け持つ。
+//! ここは、値の読み出し・検査・書き込みと、最小化していない間のウィンドウの写しを受け持つ。 最大化の状態が winit と
+//! OS で食い違う間も、写しを取らない。
 
 use std::path::{Path, PathBuf};
 
+use egui_winit::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use egui_winit::winit::window::Window;
 use egui_winit::{WindowGeometry, WindowSettings};
+use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::UI::WindowsAndMessaging::IsZoomed;
 
 /// 記憶のファイルの名前
 const FILE_NAME: &str = "window_layout.ron";
@@ -107,14 +111,14 @@ impl WindowMemory {
         }
     }
 
-    /// 写しを 1 つ取る。 `take` は、最大化していないときの前の位置と大きさを受け取る。 最小化している間は `take` を
-    /// 呼ばず、前の写しを保つ。
+    /// 写しを 1 つ取る。 `take` は、最大化していないときの前の位置と大きさを受け取る。 `ready` が偽 (写しを取っては
+    /// いけない状態。 `may_observe`) の間は `take` を呼ばず、前の写しを保つ。
     pub fn observe(
         &mut self,
-        minimized: bool,
+        ready: bool,
         take: impl FnOnce(Option<WindowGeometry>) -> WindowSettings,
     ) {
-        if minimized {
+        if !ready {
             return;
         }
         let settings = take(self.normal);
@@ -124,7 +128,12 @@ impl WindowMemory {
 
     /// ウィンドウから写しを取る。 拡大 (Ctrl と +/-) は次の起動に残らないので、拡大は 1.0 とする
     pub fn observe_window(&mut self, window: &Window) {
-        self.observe(window.is_minimized() == Some(true), |normal| {
+        let ready = may_observe(
+            window.is_minimized() == Some(true),
+            window.is_maximized(),
+            is_zoomed(window),
+        );
+        self.observe(ready, |normal| {
             WindowSettings::from_window(1.0, window, normal)
         });
     }
@@ -162,5 +171,59 @@ pub fn save(
     }
     if let Some(width) = panes.side_pane_width {
         eframe::set_value(storage, SIDE_PANE_WIDTH_KEY, &width);
+    }
+}
+
+/// ウィンドウの写しを取ってよいか。 `maximized` は winit の `is_maximized`、`zoomed` は OS の答え (分からなければ
+/// `None`)。 最大化のまま最小化したウィンドウを戻す瞬間は、大きさが最大化のものになっているのに、winit はまだ最大化と
+/// 答えない (winit は WM_WINDOWPOSCHANGED で `Moved` を送った後、WM_SIZE で最大化の印を立てる)。 この瞬間の写しは、
+/// 最大化の前の位置と大きさを最大化の大きさで上書きするので、OS の答えと食い違う間は取らない。
+fn may_observe(minimized: bool, maximized: bool, zoomed: Option<bool>) -> bool {
+    !minimized && zoomed.is_none_or(|zoomed| zoomed == maximized)
+}
+
+/// OS がウィンドウを最大化していると見るか (Win32 の `IsZoomed`)。 ウィンドウのハンドルを得られなければ `None`
+fn is_zoomed(window: &Window) -> Option<bool> {
+    let RawWindowHandle::Win32(handle) = window.window_handle().ok()?.as_raw() else {
+        return None;
+    };
+    let hwnd = handle.hwnd.get() as HWND;
+    // SAFETY: `hwnd` は、借りている `window` が生きている間は有効なウィンドウのハンドルである。 `IsZoomed` は状態を
+    // 読むだけで、ポインタを受け取らない。
+    Some(unsafe { IsZoomed(hwnd) } != 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn m7_a_window_is_observed_only_when_not_minimized_and_maximize_agrees() {
+        // (最小化, winit の最大化, OS の最大化, 写しを取ってよいか)
+        for (minimized, maximized, zoomed, expected) in [
+            (false, false, false, true),
+            (false, true, true, true),
+            // 最大化のまま最小化から戻す瞬間は、OS だけが最大化と答える
+            (false, false, true, false),
+            (false, true, false, false),
+            (true, false, false, false),
+            (true, true, true, false),
+            (true, false, true, false),
+            (true, true, false, false),
+        ] {
+            assert_eq!(
+                may_observe(minimized, maximized, Some(zoomed)),
+                expected,
+                "最小化 {minimized}、winit {maximized}、OS {zoomed}"
+            );
+        }
+    }
+
+    #[test]
+    fn m7_without_an_answer_from_the_os_only_minimizing_stops_the_observation() {
+        assert!(may_observe(false, false, None));
+        assert!(may_observe(false, true, None));
+        assert!(!may_observe(true, false, None));
+        assert!(!may_observe(true, true, None));
     }
 }
