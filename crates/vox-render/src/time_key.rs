@@ -334,12 +334,14 @@ mod tests {
 
     use vox_model::{
         AnalysisFrames, Cents, FrameClass, Note, NoteId, PitchMarks, SourceFrame, TimeMapInput,
-        TimeMapParams, TrackFrame, resolve_time_map,
+        TrackFrame, resolve_time_map,
     };
     use vox_testkit::{formant_voice, silence};
 
     use super::*;
-    use crate::test_fixture::{PITCH, RATE, VecSource, note, painted_frames, range_of};
+    use crate::test_fixture::{
+        PITCH, RATE, VecSource, note, painted_frames, range_of, without_short_gaps,
+    };
     use crate::{
         GapRenderInput, PhraseRenderInput, PlannedSegment, PsolaRenderer, PsolaTimeRenderer,
         RenderKey, TimePlanInput, TimePlannedKind, TimePlannedSegment, TimeRenderInput,
@@ -388,8 +390,10 @@ mod tests {
         painted_frames(frame_count, (FrameClass::Silence, -60.0), &paints)
     }
 
+    /// 時間マップ。 1 つ目と 2 つ目のフレーズの間 (120) が 2 つ目の位置に合わせて延びる場面を使うので、短い間なしにする
+    /// (既定の上限では短い間になり、間の長さが変わらず 1 つ目の母音が伸び縮みする)。
     fn resolved(phrases: &[Arc<Phrase>], frames: &AnalysisFrames, total: u64) -> TimeMap {
-        let map_params = TimeMapParams::default();
+        let map_params = without_short_gaps();
         resolve_time_map(&TimeMapInput {
             phrases,
             frames: Some(frames),
@@ -457,6 +461,12 @@ mod tests {
         fn key(&self) -> TimeRenderKey {
             time_render_key_with(self.block(), &self.time_map, &TimeRenderParams::default())
         }
+
+        /// 1 つ目の音符の終わりから 2 つ目の音符の始まりまでの、出力の間の長さ。
+        fn first_gap(&self) -> i64 {
+            let notes = self.time_map.notes();
+            notes[1].span.start.0 - (notes[0].span.start.0 + to_i64(notes[0].span.len.0))
+        }
     }
 
     /// 1 つ目のフレーズ [96000, 108000) は `p1_manual` で母音を伸ばす。 2 つ目のフレーズ [108120, 120120) は `p2_manual`
@@ -518,6 +528,11 @@ mod tests {
         // 要素の範囲も、出力の長さも同じで、区分だけが違う
         let plain = track_with_unvoiced(None);
         let broken = track_with_unvoiced(Some(449..450));
+        assert_eq!(
+            [plain.first_gap(), broken.first_gap()],
+            [240, 240],
+            "間は 120 から 240 へ延びる"
+        );
         assert_ne!(plain.time_map.segments(), broken.time_map.segments());
         let spans = |track: &Track| {
             track
@@ -675,6 +690,11 @@ mod tests {
         let base = three_phrases((96_000, 14_400), (110_520, 12_000), None);
         let later = three_phrases((96_000, 14_400), (110_640, 12_000), None);
         let much_later = three_phrases((96_000, 14_400), (110_760, 12_000), None);
+        assert_eq!(
+            [base.first_gap(), later.first_gap(), much_later.first_gap()],
+            [120, 240, 360],
+            "間の長さは 2 つ目の位置で変わる"
+        );
         assert_ne!(base.key(), later.key());
         assert_ne!(base.key(), much_later.key());
         assert_ne!(later.key(), much_later.key());

@@ -1877,7 +1877,7 @@ fn check_short_gaps(at_phrase_boundary: bool) {
                 );
             }
             // 無音・無声の間では、作り直した母音の終わり近くの乱れを測る (声が途切れた所のつなぎは `time_render.rs` の
-            // 単体テストが確かめる)
+            // 単体テストが確かめる)。 測るのは間の始まりの 1200〜300 サンプル前で、直前の 300 サンプルは含めない
             if front && class != FrameClass::Voiced {
                 let gap_start = spans[0].1 as usize;
                 report.check(

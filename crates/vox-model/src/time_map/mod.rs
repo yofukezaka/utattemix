@@ -286,50 +286,61 @@ mod tests {
         })
     }
 
+    /// 恒等を確かめる 2 つ目の音符の始まり。 1 つ目の終わり (1300) とくっつく境と、短い間 (50。 上限ちょうど) を
+    /// 挟む境。
+    const SECOND_STARTS: [u64; 2] = [1300, 1350];
+
     #[test]
     fn identity_when_no_manual() {
-        let frames = standard_frames(&[(1000, 1300), (1300, 1600)], 3000);
-        let map = resolve(
-            vec![note(1, 1000, 1300), note(2, 1300, 1600)],
-            Some(&frames),
-            3000,
-        );
-        assert_eq!(map.segments(), &[identity_segment(3000)]);
-        assert!(!map.has_time_edit());
-        assert_eq!(map.notes().len(), 2);
-        assert_eq!(map.notes()[0].span, span(1000, 300));
-        assert_eq!(map.notes()[1].span, span(1300, 300));
-        for resolved in map.notes() {
-            assert!(!resolved.start_differs);
-            assert!(!resolved.len_differs);
-            assert_eq!(resolved.stretch, None);
+        for start in SECOND_STARTS {
+            let frames = standard_frames(&[(1000, 1300), (start, 1600)], 3000);
+            let map = resolve(
+                vec![note(1, 1000, 1300), note(2, start, 1600)],
+                Some(&frames),
+                3000,
+            );
+            let second = span(start as i64, 1600 - start);
+            assert_eq!(map.segments(), &[identity_segment(3000)], "{start}");
+            assert!(!map.has_time_edit(), "{start}");
+            assert_eq!(map.notes().len(), 2);
+            assert_eq!(map.notes()[0].span, span(1000, 300), "{start}");
+            assert_eq!(map.notes()[1].span, second, "{start}");
+            for resolved in map.notes() {
+                assert!(!resolved.start_differs, "{start}");
+                assert!(!resolved.len_differs, "{start}");
+                assert_eq!(resolved.stretch, None, "{start}");
+            }
+            assert_eq!(map.note(NoteId(2)).map(|n| n.span), Some(second));
+            assert_eq!(map.note(NoteId(9)), None);
         }
-        assert_eq!(map.note(NoteId(2)).map(|n| n.span), Some(span(1300, 300)));
-        assert_eq!(map.note(NoteId(9)), None);
     }
 
     #[test]
     fn identity_when_manual_equals_src() {
-        let frames = standard_frames(&[(1000, 1300), (1300, 1600)], 3000);
-        let map = resolve(
-            vec![
-                with_manual(note(1, 1000, 1300), 1000, 300),
-                with_manual(note(2, 1300, 1600), 1300, 300),
-            ],
-            Some(&frames),
-            3000,
-        );
-        assert_eq!(map.segments(), &[identity_segment(3000)]);
-        assert!(!map.has_time_edit());
-        assert_eq!(map.notes()[0].span, span(1000, 300));
-        assert_eq!(map.notes()[1].span, span(1300, 300));
-        assert!(
-            map.notes()
-                .iter()
-                .all(|n| !n.start_differs && !n.len_differs)
-        );
-        // 恒等の時間マップなので伸縮比は持たない (解決を通ると伸ばせる音符は比 1.0 を持つ)。
-        assert!(map.notes().iter().all(|n| n.stretch.is_none()));
+        for start in SECOND_STARTS {
+            let frames = standard_frames(&[(1000, 1300), (start, 1600)], 3000);
+            let map = resolve(
+                vec![
+                    with_manual(note(1, 1000, 1300), 1000, 300),
+                    with_manual(note(2, start, 1600), start as i64, 1600 - start),
+                ],
+                Some(&frames),
+                3000,
+            );
+            assert_eq!(map.segments(), &[identity_segment(3000)], "{start}");
+            assert!(!map.has_time_edit(), "{start}");
+            assert_eq!(map.notes()[0].span, span(1000, 300), "{start}");
+            let second = span(start as i64, 1600 - start);
+            assert_eq!(map.notes()[1].span, second, "{start}");
+            assert!(
+                map.notes()
+                    .iter()
+                    .all(|n| !n.start_differs && !n.len_differs),
+                "{start}"
+            );
+            // 恒等の時間マップなので伸縮比は持たない (解決を通ると伸ばせる音符は比 1.0 を持つ)。
+            assert!(map.notes().iter().all(|n| n.stretch.is_none()), "{start}");
+        }
     }
 
     #[test]
