@@ -550,7 +550,9 @@ mod tests {
     };
 
     use super::*;
-    use crate::test_fixture::{RATE, note, painted_frames, range_of, voiced_frames};
+    use crate::test_fixture::{
+        RATE, note, painted_frames, range_of, voiced_frames, without_short_gaps,
+    };
 
     /// トラックの長さ (サンプル数)。 240 サンプルのフレーム 2000 個分。
     const TRACK_LEN: u64 = 480_000;
@@ -588,13 +590,22 @@ mod tests {
         frames: Option<&AnalysisFrames>,
         source_len: u64,
     ) -> TimeMap {
-        let map_params = TimeMapParams::default();
+        resolved_with(phrases, frames, source_len, &TimeMapParams::default())
+    }
+
+    /// `resolved` と同じで、時間マップの数値の組を受ける。
+    fn resolved_with(
+        phrases: &[Arc<Phrase>],
+        frames: Option<&AnalysisFrames>,
+        source_len: u64,
+        map_params: &TimeMapParams,
+    ) -> TimeMap {
         resolve_time_map(&TimeMapInput {
             phrases,
             frames,
             source_len: FrameCount(source_len),
             sample_rate: RATE,
-            params: &map_params,
+            params: map_params,
         })
     }
 
@@ -630,7 +641,16 @@ mod tests {
         phrases: &[Arc<Phrase>],
         frames: &AnalysisFrames,
     ) -> (Vec<TimePlannedSegment>, TimeMap) {
-        let time_map = resolved(phrases, Some(frames), TRACK_LEN);
+        edited_plan_with(phrases, frames, &TimeMapParams::default())
+    }
+
+    /// `edited_plan` と同じで、時間マップの数値の組を受ける。
+    fn edited_plan_with(
+        phrases: &[Arc<Phrase>],
+        frames: &AnalysisFrames,
+        map_params: &TimeMapParams,
+    ) -> (Vec<TimePlannedSegment>, TimeMap) {
+        let time_map = resolved_with(phrases, Some(frames), TRACK_LEN, map_params);
         assert!(time_map.has_time_edit(), "時間の編集がある入力");
         let plan = plan_with_map(phrases, &time_map, Some(frames), TRACK_LEN);
         assert_tiles_output(&plan, TRACK_LEN);
@@ -1016,7 +1036,8 @@ mod tests {
             ];
             let second_frame = usize::try_from(second / 240).unwrap();
             let frames = voice_frames([400..450, second_frame..second_frame + 50]);
-            let (plan, time_map) = edited_plan(&phrases, &frames);
+            // 上限以下の間も延びるように、短い間なしの時間マップにする
+            let (plan, time_map) = edited_plan_with(&phrases, &frames, &without_short_gaps());
             assert!(plan.len() >= 3, "間 {gap}: {plan:?}");
             let render = &plan[1];
             assert!(
@@ -1476,7 +1497,8 @@ mod tests {
                     true,
                 )]),
             ];
-            let (plan, time_map) = edited_plan(&phrases, &frames);
+            // 上限以下の間も延びるように、短い間なしの時間マップにする
+            let (plan, time_map) = edited_plan_with(&phrases, &frames, &without_short_gaps());
             let mut expected = vec![
                 ("source", 0, 95_040, 0, 95_040),
                 ("render", 95_040, render_end, 95_040, render_end - 95_040),
@@ -1541,7 +1563,8 @@ mod tests {
             ];
             // 間のフレーム 450 も有声
             let frames = voice_frames(std::iter::once(400..470));
-            let (plan, time_map) = edited_plan(&phrases, &frames);
+            // 2 つ目が動かず、上限以下の間が延びるように、短い間なしの時間マップにする
+            let (plan, time_map) = edited_plan_with(&phrases, &frames, &without_short_gaps());
             assert_eq!(
                 time_renders(&plan),
                 vec![(1, 95_040, second)],

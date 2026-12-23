@@ -1081,7 +1081,9 @@ mod tests {
     use vox_testkit::{formant_voice, noise, silence};
 
     use super::*;
-    use crate::test_fixture::{HOP, PITCH, RATE, Samples, VecSource, note, range_of};
+    use crate::test_fixture::{
+        HOP, PITCH, RATE, Samples, VecSource, note, range_of, without_short_gaps,
+    };
     use crate::{
         PsolaRenderer, TimePlanInput, TimePlannedKind, TimePlannedSegment, VoiceRenderer,
         plan_time_segments,
@@ -1117,6 +1119,17 @@ mod tests {
     /// `parts` を置いた、長さ `total` の音源と、その解析のフレームの値・ピッチマーク・時間マップ・計画。
     /// 有声のフレームのドリフトは `drift` セント。 部分の始まりと終わりはホップの倍数にする。
     fn scene(total: usize, parts: &[Part], drift: f64, phrases: Vec<Arc<Phrase>>) -> Scene {
+        scene_with(total, parts, drift, phrases, &TimeMapParams::default())
+    }
+
+    /// `scene` と同じで、時間マップの数値の組を受ける。
+    fn scene_with(
+        total: usize,
+        parts: &[Part],
+        drift: f64,
+        phrases: Vec<Arc<Phrase>>,
+        map_params: &TimeMapParams,
+    ) -> Scene {
         let mut samples = silence(total);
         let mut marks = Vec::new();
         let mut class = vec![FrameClass::Silence; total / HOP];
@@ -1179,13 +1192,12 @@ mod tests {
         .expect("解析のフレームの値");
         let marks = PitchMarks::new(SourceHash([1; 32]), AnalysisHash([2; 32]), RATE, 1, marks)
             .expect("狭義に増えるマーク");
-        let map_params = TimeMapParams::default();
         let time_map = resolve_time_map(&TimeMapInput {
             phrases: &phrases,
             frames: Some(&frames),
             source_len: FrameCount(total as u64),
             sample_rate: RATE,
-            params: &map_params,
+            params: map_params,
         });
         let params = TimeRenderParams::default();
         let plan = plan_time_segments(&TimePlanInput {
@@ -1977,11 +1989,13 @@ mod tests {
             timed_note(2, 36_000, 45_000, Some((30_000, 9_000))),
             timed_note(3, 45_000 + gap, 52_800, None),
         ];
-        scene(
+        // 3 つ目が動かず、上限以下の間も延びるように、短い間なしの時間マップにする
+        scene_with(
             96_000,
             &[Part::Voiced(9_600, 52_800)],
             0.0,
             phrase_of(notes),
+            &without_short_gaps(),
         )
     }
 
@@ -2034,7 +2048,8 @@ mod tests {
         let start = 36_000 + gap;
         let manual = moves.then(|| (start as i64 - 6_000, 48_000 - start));
         let notes = vec![shrunk_note(), timed_note(2, start, 48_000, manual)];
-        scene(96_000, parts, 0.0, phrase_of(notes))
+        // 2 つ目が動かない場合に間が延びるように、短い間なしの時間マップにする
+        scene_with(96_000, parts, 0.0, phrase_of(notes), &without_short_gaps())
     }
 
     #[test]
@@ -2472,7 +2487,8 @@ mod tests {
             timed_note(3, 47_520, 52_800, None),
         ];
         let parts = [Part::Voiced(9_600, 45_120), Part::Voiced(47_520, 52_800)];
-        let scene = scene(96_000, &parts, 0.0, phrase_of(notes));
+        // 間 2400 は上限ちょうど。 3 つ目が動かないように、短い間なしの時間マップにする
+        let scene = scene_with(96_000, &parts, 0.0, phrase_of(notes), &without_short_gaps());
         let out = scene.render();
         let delay = find_delay(
             &out,

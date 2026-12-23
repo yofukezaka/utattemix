@@ -6,7 +6,7 @@ use std::ops::Range;
 use vox_model::{
     AnalysisFrames, AnalysisHash, Cents, CurveOverride, CurveSpan, FrameClass, FrameCount, Layered,
     Note, NoteId, OutputSpan, Phrase, PitchMarks, SourceFrame, SourceHash, SourceRange,
-    TimingLayers, TrackFrame,
+    TimeMapParams, TimingLayers, TrackFrame,
 };
 use vox_testkit::{formant_voice, silence};
 
@@ -18,6 +18,14 @@ pub(crate) const HOP: usize = 240;
 pub(crate) const PITCH: f64 = 5_700.0;
 /// 母音は 9600 から 52800 まで (フレーム 40 から 220)。 その前後は無音。
 pub(crate) const TOTAL: usize = 64_320;
+
+/// 短い間なし (上限 0) の時間マップの数値の組。 上限以下の間も、短い間より長い間の規則で伸び縮みする。
+pub(crate) fn without_short_gaps() -> TimeMapParams {
+    TimeMapParams {
+        short_gap_max_ms: 0,
+        ..TimeMapParams::default()
+    }
+}
 
 /// モノラルの音源。
 pub(crate) struct VecSource(pub(crate) Vec<f32>);

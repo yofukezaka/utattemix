@@ -28,10 +28,12 @@ impl Rng {
     }
 }
 
+/// (元の開始, 元の終わり, `manual` の (開始, 長さ))。
+pub(crate) type NoteSpec = (u64, u64, Option<(i64, u64)>);
+
 /// 乱数で作った場面。 解析のフレームはホップ 1 で、`cells` の 1 つが 1 フレーム。 音源の長さは `cells` の数。
 pub(crate) struct RandomScene {
-    /// (元の開始, 元の終わり, `manual` の (開始, 長さ))。
-    pub(crate) notes: Vec<(u64, u64, Option<(i64, u64)>)>,
+    pub(crate) notes: Vec<NoteSpec>,
     /// (区別, 音量 dB)。
     pub(crate) cells: Vec<(FrameClass, f32)>,
 }
@@ -211,13 +213,22 @@ pub(crate) fn resolve_in_phrases(
     frames: Option<&AnalysisFrames>,
     source_len: u64,
 ) -> super::TimeMap {
+    resolve_with(groups, frames, source_len, &super::TimeMapParams::default())
+}
+
+/// `resolve_in_phrases` と同じで、数値の組を受ける。
+pub(crate) fn resolve_with(
+    groups: Vec<Vec<Note>>,
+    frames: Option<&AnalysisFrames>,
+    source_len: u64,
+    params: &super::TimeMapParams,
+) -> super::TimeMap {
     let phrases: Vec<Arc<Phrase>> = groups.into_iter().flat_map(phrases).collect();
-    let params = super::TimeMapParams::default();
     super::resolve_time_map(&super::TimeMapInput {
         phrases: &phrases,
         frames,
         source_len: FrameCount(source_len),
         sample_rate: SAMPLE_RATE,
-        params: &params,
+        params,
     })
 }

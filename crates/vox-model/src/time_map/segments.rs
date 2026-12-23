@@ -231,7 +231,7 @@ pub(crate) fn stretch_of(
 #[cfg(test)]
 mod tests {
     use super::super::fixture::*;
-    use super::super::{SegmentKind, TimeMap};
+    use super::super::{SegmentKind, TimeMap, TimeMapInput, TimeMapParams, resolve_time_map};
     use super::*;
     use crate::{
         AnalysisFrames, FrameClass, FrameCount, FrameOffset, NoteId, OutputSpan, SourceFrame,
@@ -578,16 +578,21 @@ mod tests {
     }
 
     #[test]
-    fn short_gap_is_extended_as_a_whole() {
-        // 間 5 (つなぎの長さ) は音符の直後の部分を置かず、間の全体が延びる。
+    fn joint_or_shorter_gap_is_extended_as_a_whole() {
+        // 間 5 (つなぎの長さ) は音符の直後の部分を置かず、間の全体が延びる。 上限 0 (短い間なし) にする。
+        let params = TimeMapParams {
+            short_gap_max_ms: 0,
+            ..TimeMapParams::default()
+        };
         let frames = standard_frames(&[(1000, 1300), (1305, 1605)], 3000);
-        let map = resolve_default(
-            vec![
+        let map = resolve_with(
+            vec![vec![
                 note(1, 1000, 1300),
                 with_manual(note(2, 1305, 1605), 1405, 300),
-            ],
+            ]],
             Some(&frames),
             3000,
+            &params,
         );
         assert_eq!(
             map.segments(),
@@ -599,6 +604,172 @@ mod tests {
             ]
         );
         assert_covers(&map, 3000);
+    }
+
+    /// A [1000,1300)、B [1300+g,1600+g)、C [1600+2g,1900+2g) (間はどちらも g)。 B を (1400+g, 300) にする。
+    fn evenly_gapped_scene(g: u64) -> (Vec<crate::Note>, AnalysisFrames) {
+        let frames = standard_frames(
+            &[
+                (1000, 1300),
+                (1300 + g, 1600 + g),
+                (1600 + 2 * g, 1900 + 2 * g),
+            ],
+            3000,
+        );
+        let notes = vec![
+            note(1, 1000, 1300),
+            with_manual(
+                note(2, 1300 + g, 1600 + g),
+                1400 + i64::try_from(g).unwrap(),
+                300,
+            ),
+            note(3, 1600 + 2 * g, 1900 + 2 * g),
+        ];
+        (notes, frames)
+    }
+
+    #[test]
+    fn short_gaps_stay_identity() {
+        // (間, 後ろの 3 つの区分)。 前の 2 つは間の長さによらない。
+        let cases = [
+            (
+                5,
+                identity_seg(1300, 1660, 100),
+                seg((1660, 1910), (1760, 150), SegmentKind::VowelStretch),
+                identity_seg(1910, 3000, 0),
+            ),
+            (
+                6,
+                identity_seg(1300, 1662, 100),
+                seg((1662, 1912), (1762, 150), SegmentKind::VowelStretch),
+                identity_seg(1912, 3000, 0),
+            ),
+            (
+                50,
+                identity_seg(1300, 1750, 100),
+                seg((1750, 2000), (1850, 150), SegmentKind::VowelStretch),
+                identity_seg(2000, 3000, 0),
+            ),
+        ];
+        for (g, moved, shrunk, rest) in cases {
+            let (notes, frames) = evenly_gapped_scene(g);
+            let map = resolve_default(notes, Some(&frames), 3000);
+            assert_eq!(
+                map.segments(),
+                &[
+                    identity_seg(0, 1050, 0),
+                    seg((1050, 1300), (1050, 350), SegmentKind::VowelStretch),
+                    moved,
+                    shrunk,
+                    rest,
+                ],
+                "間 {g}"
+            );
+            assert_covers(&map, 3000);
+        }
+    }
+
+    /// (開始位置, 長さ, 開始位置の印, 長さの印)。
+    fn outs(map: &TimeMap) -> Vec<(i64, u64, bool, bool)> {
+        map.notes()
+            .iter()
+            .map(|n| (n.span.start.0, n.span.len.0, n.start_differs, n.len_differs))
+            .collect()
+    }
+
+    #[test]
+    fn the_short_gap_limit_sets_the_boundary() {
+        /// (上限 (ミリ秒), 間, [A, B, C] の結果)。
+        type Case = (u32, u64, [(i64, u64, bool, bool); 3]);
+        let cases: [Case; 5] = [
+            (
+                3,
+                3,
+                [
+                    (1000, 400, false, false),
+                    (1403, 300, false, false),
+                    (1706, 200, false, false),
+                ],
+            ),
+            // つなぎの長さ 5 より小さい上限。 4 は短い間より長い。
+            (
+                3,
+                4,
+                [
+                    (1000, 300, false, false),
+                    (1404, 200, false, true),
+                    (1608, 300, false, false),
+                ],
+            ),
+            (
+                10,
+                10,
+                [
+                    (1000, 400, false, false),
+                    (1410, 300, false, false),
+                    (1720, 200, false, false),
+                ],
+            ),
+            (
+                10,
+                11,
+                [
+                    (1000, 300, false, false),
+                    (1411, 201, false, true),
+                    (1622, 300, false, false),
+                ],
+            ),
+            (
+                0,
+                1,
+                [
+                    (1000, 300, false, false),
+                    (1401, 200, false, true),
+                    (1602, 300, false, false),
+                ],
+            ),
+        ];
+        for (limit, g, expected) in cases {
+            let (notes, frames) = evenly_gapped_scene(g);
+            let params = TimeMapParams {
+                short_gap_max_ms: limit,
+                ..TimeMapParams::default()
+            };
+            let map = resolve_with(vec![notes], Some(&frames), 3000, &params);
+            assert_eq!(outs(&map), expected.to_vec(), "上限 {limit}、間 {g}");
+            assert_covers(&map, 3000);
+        }
+    }
+
+    #[test]
+    fn the_short_gap_limit_is_converted_with_the_sample_rate() {
+        // 22050 Hz の 10 ms は 221 フレーム。
+        let a_span = |g: u64| {
+            let frames = standard_frames(&[(10000, 20000), (20000 + g, 30000 + g)], 60000);
+            let phrases = phrases(vec![
+                note(1, 10000, 20000),
+                with_manual(
+                    note(2, 20000 + g, 30000 + g),
+                    22000 + i64::try_from(g).unwrap(),
+                    10000,
+                ),
+            ]);
+            let params = TimeMapParams {
+                short_gap_max_ms: 10,
+                ..TimeMapParams::default()
+            };
+            let map = resolve_time_map(&TimeMapInput {
+                phrases: &phrases,
+                frames: Some(&frames),
+                source_len: FrameCount(60000),
+                sample_rate: 22050,
+                params: &params,
+            });
+            assert_covers(&map, 60000);
+            map.notes()[0].span
+        };
+        assert_eq!(a_span(221), span(10000, 12000));
+        assert_eq!(a_span(222), span(10000, 10000));
     }
 
     #[test]
