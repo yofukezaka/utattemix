@@ -50,7 +50,9 @@ fn l2_a_dragged_height_survives_new_and_open_and_is_not_saved() {
     assert_close(upper_height(&fixture), 390.0, "ドラッグのあと");
     let song = fixture.save_as("f076-l2");
     let json = std::fs::read_to_string(song.join("project.json")).unwrap();
-    assert!(!json.contains("lower_height"), "高さは保存しない");
+    for key in ["lower_height", "upper_height"] {
+        assert!(!json.contains(key), "高さは保存しない: {key}");
+    }
     fixture.file_item("新規プロジェクト");
     fixture.wait_reopen();
     assert_close(upper_height(&fixture), 390.0, "新規のあと");

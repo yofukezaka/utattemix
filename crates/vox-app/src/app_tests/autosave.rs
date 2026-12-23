@@ -1865,20 +1865,25 @@ fn a8_recovering_keeps_the_pitch_zoom_and_the_curve_visibility_and_recenters_the
     }
     fixture.harness.run();
     assert_eq!(fixture.app().vocal_editor().axis.px_per_semitone(), 29.6875);
+    // 上段の元の高さを列より大きくして下段を 120 px に固定し、ステータス表示の行の増減を上段に受けさせる (置き直す
+    // 高さが、復旧の後と同じになる)
+    fixture
+        .harness
+        .state_mut()
+        .set_preferred_upper_height(5000.0);
+    fixture.harness.run();
     fixture.recover();
     fixture.wait_recovered_and_reopen();
     assert_eq!(fixture.track_count(), 2);
     let vocal_editor = fixture.app().vocal_editor();
     assert_eq!(vocal_editor.axis.px_per_semitone(), 29.6875);
     assert!(!vocal_editor.show_curve);
-    // 復旧したトラックには音符がないので、C4 (6000 セント) が表示の高さの中央に来る。 置き直しは復旧の途中の、
-    // ステータス表示の行が多い (下段が低い) 高さで行われるため、中央から行の分の半分 (22 px 以内) ずれる
+    // 復旧したトラックには音符がないので、C4 (6000 セント) が表示の高さの中央に来る
     let height = f64::from(must(fixture.app().layout().vocal_editor_area, "area").height());
-    let y = vocal_editor.axis.cents_to_y(Cents(6000.0));
-    assert!(
-        (y - height / 2.0).abs() <= 22.0,
-        "復旧のあとの C4: {y} は {} の近くのはず",
-        height / 2.0
+    assert_close(
+        vocal_editor.axis.cents_to_y(Cents(6000.0)),
+        height / 2.0,
+        "復旧のあとの C4",
     );
 }
 

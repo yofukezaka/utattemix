@@ -18,8 +18,8 @@ const NO_TRACK: &str = "トラックを選んでください";
 /// 高さ 400 px + 横スクロールバー 16 px。 行の高さ (ルーラー 24 px、スクロールバー 16 px) は固定の値で、フォントに
 /// 依存しない。
 const DEFAULT_UPPER_HEIGHT: f64 = 440.0;
-/// `Fixture` の既定の大きさでの、下段の高さ (px。 タブの見出しを含む)。 最初の描画の左の列の高さ (705 px) の 0.6 倍で
-/// 決まり、そのあとウィンドウの大きさを合わせても保たれる。 最初の描画の左の列の高さは、ツールバー・ステータス表示の
+/// `Fixture` の既定の大きさでの、下段の高さ (px。 タブの見出しを含む)。 `Fixture` の準備が上段の元の高さを与えて作る値で、
+/// 最初の描画の左の列の高さ (705 px) の 0.6 倍である。 最初の描画の左の列の高さは、ツールバー・ステータス表示の
 /// 行の高さで決まり、その行の高さは egui に組み込みのフォントの metrics で決まる。 システムフォントの選び方には依存しない。
 const DEFAULT_LOWER_HEIGHT: f64 = 423.0;
 /// `Fixture` の既定の大きさでの、左の列と右ペインの高さ (px)。 上段 + 下段。 `DEFAULT_LOWER_HEIGHT` と同じく、
@@ -986,6 +986,23 @@ fn h5_a_drag_in_a_small_column_keeps_the_preferred_upper_height() {
 }
 
 #[test]
+fn h5_a_press_in_a_small_column_does_not_drag_after_the_column_grows() {
+    let mut fixture = Fixture::new("f173-h5b");
+    // 列 203 px で境界を押したまま、列を 863 px に広げてから動かす
+    fixture.change_window_height(-660.0);
+    let from = fixture.lower_handle_center();
+    fixture.harness.hover_at(from);
+    fixture.harness.drag_at(from);
+    fixture.harness.run();
+    fixture.change_window_height(660.0);
+    fixture.hover(from - vec2(0.0, 10.0));
+    fixture.harness.drop_at(from - vec2(0.0, 10.0));
+    fixture.harness.run();
+    assert_eq!(fixture.app().preferred_upper_height(), Some(440.0));
+    fixture.assert_pane_heights(440.0, 423.0, "離した後");
+}
+
+#[test]
 fn h6_dragging_a_shrunk_upper_pane_sets_the_new_preferred_height() {
     let mut fixture = Fixture::new("f173-h6");
     fixture.change_window_height(-400.0);
@@ -1097,7 +1114,13 @@ fn p10_ui_states_survive_new_and_open() {
 
     // 保存した project.json に、UI 状態のキーがない
     let json = std::fs::read_to_string(song.join("project.json")).unwrap();
-    for key in ["lower_tab", "side_pane", "guide", "lower_height"] {
+    for key in [
+        "lower_tab",
+        "side_pane",
+        "guide",
+        "lower_height",
+        "upper_height",
+    ] {
         assert!(!json.contains(key), "project.json に「{key}」がある");
     }
 

@@ -180,7 +180,8 @@ impl Fixture {
         // 読み込むとステータス表示の行が変わり、下段の高さも変わるので、読み込みの後に合わせる
         fixture.set_lower_height_for_scene();
         fixture.calibrate_default(Some(1000.0));
-        // 読み込みの置き直しは、ステータス表示の行がある間の高さで行われる。 位置の literal のため、落ち着いた高さで置き直す
+        // 読み込みの置き直しは、ステータス表示の行がある間の高さで行われる。 位置の literal のため、落ち着いた高さで置き直す。
+        // この場面を使うテストが最初に見る縦の表示位置は、読み込みではなく、ここの置き直しの結果である
         fixture
             .harness
             .state_mut()
@@ -2195,6 +2196,13 @@ fn e11_opening_a_project_with_the_same_track_id_recenters_and_keeps_the_zoom() {
     assert_eq!(fixture.px_per_semitone(), 29.6875);
     fixture.click_curve_item();
     assert!(!fixture.app().vocal_editor().show_curve);
+    // 上段の元の高さを列より大きくして下段を 120 px に固定し、ステータス表示の行の増減を上段に受けさせる (置き直す
+    // 高さが、開く前と同じになる)
+    fixture
+        .harness
+        .state_mut()
+        .set_preferred_upper_height(5000.0);
+    fixture.harness.run();
     let height = f64::from(fixture.vocal_area().height());
     let target = fixture.app().selected_track();
     assert_eq!(target, None);
@@ -2209,13 +2217,11 @@ fn e11_opening_a_project_with_the_same_track_id_recenters_and_keeps_the_zoom() {
         .as_ref()
         .map(|analysis| analysis.phrases.len());
     assert_eq!(phrases, Some(3), "解析結果を開いた");
-    // 中央値 7200 セントが表示の高さの中央。 拡大率とカーブの表示は変わらない。 置き直しは開く途中の、ステータス表示の
-    // 行が多い (下段が低い) 高さで行われるため、中央から行の分の半分 (22 px 以内) ずれる
-    let y = fixture.app().vocal_editor().axis.cents_to_y(Cents(7200.0));
-    assert!(
-        (y - height / 2.0).abs() <= 22.0,
-        "開いたプロジェクトの中央値: {y} は {} の近くのはず",
-        height / 2.0
+    // 中央値 7200 セントが表示の高さの中央。 拡大率とカーブの表示は変わらない
+    assert_close(
+        fixture.app().vocal_editor().axis.cents_to_y(Cents(7200.0)),
+        height / 2.0,
+        "開いたプロジェクトの中央値",
     );
     assert_eq!(fixture.px_per_semitone(), 29.6875);
     assert!(!fixture.app().vocal_editor().show_curve);

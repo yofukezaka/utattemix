@@ -164,8 +164,12 @@ impl EditTool for LowerBorderTool {
     }
 
     fn on_press(&mut self, _session: &mut Session, env: &mut LowerBorderEnv<'_>, _press: Pos2) {
-        // 画面に出ている高さを起点にする。 押しただけでは元の高さを変えない
-        self.start_height = env.height.shown(env.column_height);
+        // 画面に出ている高さを起点にする。 押しただけでは元の高さを変えない。 列が小さい間に押した操作は起点を
+        // 持たず、押したまま列が広がっても元の高さを変えない
+        self.start_height = env
+            .height
+            .shown(env.column_height)
+            .filter(|_| env.column_height >= MIN_PANE_HEIGHT * 2.0);
         env.height.pressing = true;
     }
 
@@ -432,6 +436,9 @@ mod tests {
         assert_eq!(height.preferred(), Some(300.0));
         assert_eq!(height.resolve(240.0), 120.0);
         assert_eq!(height.resolve(800.0), 300.0);
+        // 240 px の列ではドラッグできる
+        height.set_dragged(50.0, 240.0);
+        assert_eq!(height.preferred(), Some(120.0));
     }
 
     // ---- H6: 境界のドラッグの切り詰め ----
