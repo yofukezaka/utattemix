@@ -14,7 +14,8 @@ path = "src/main.rs"
 vox-core = { path = "../vox-core" }
 # ログの出来事を書く (`startup.rs`、`error_window.rs`)。 購読者は vox-core の `logging` が作る。 docs/adr/0024-core-tracing.md
 tracing = "0.1"
-eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts"] }
+# `persistence` は、ウィンドウとペインの配置の記憶 (`layout_memory.rs`) が使う
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "persistence"] }
 rfd = { version = "0.18.0", default-features = false }
 # 初回のウィンドウを、隠れている間にちらつかせずに最大化し (`window_placement.rs`)、位置と大きさを `WindowGeometry` で返す。 eframe と同じ版にそろえる。 docs/adr/0056-egui-winit.md
 egui-winit = { version = "0.38", default-features = false }

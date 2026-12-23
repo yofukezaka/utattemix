@@ -95,20 +95,12 @@ impl UpperPaneHeight {
     }
 
     /// 上段の元の高さ。 画面で縮んでいるときも元の値を返す。 まだ決まっていなければ `None`。
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "ウィンドウの配置の記憶 (#340) が保存に使う")
-    )]
     pub fn preferred(&self) -> Option<f32> {
         self.preferred
     }
 
     /// 上段の元の高さを与える。 与えた後は 4:6 で決めない。 `MIN_PANE_HEIGHT` 未満はその値にする。 上限は切り詰めず、
     /// 表示のときに縮める。
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "ウィンドウの配置の記憶 (#340) が復元に使う")
-    )]
     pub fn set_preferred(&mut self, height: f32) {
         self.preferred = Some(height.max(MIN_PANE_HEIGHT));
     }

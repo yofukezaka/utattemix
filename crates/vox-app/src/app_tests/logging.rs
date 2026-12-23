@@ -20,18 +20,18 @@ use crate::startup;
 const FLUSH_LIMIT: Duration = Duration::from_secs(10);
 
 /// 一時フォルダ `dir` をログのフォルダにしてログを始める。
-fn start_in(dir: &Path, pid: u32) -> Logging {
+pub(super) fn start_in(dir: &Path, pid: u32) -> Logging {
     startup::start_logging(dir.to_path_buf(), &SystemClock::new(), pid)
 }
 
 /// 行を書き終えるのを待ち、今回のログファイルの中身を返す。 ファイルがなければ空の文字列。
-fn written(logging: &Logging, dir: &Path) -> String {
+pub(super) fn written(logging: &Logging, dir: &Path) -> String {
     assert!(logging.flush(FLUSH_LIMIT), "行を書き終える");
     std::fs::read_to_string(dir.join(logging.file_name())).unwrap_or_default()
 }
 
 /// 本文に `message` を含む行。
-fn lines_with<'a>(text: &'a str, message: &str) -> Vec<&'a str> {
+pub(super) fn lines_with<'a>(text: &'a str, message: &str) -> Vec<&'a str> {
     text.lines().filter(|line| line.contains(message)).collect()
 }
 
@@ -51,7 +51,7 @@ static KEEP_INTEREST_CREATED: AtomicUsize = AtomicUsize::new(0);
 /// 前に呼ぶ。 テストの購読者の `Dispatch` が生きている間は、生きている `Dispatch` が 2 つ以上になり、tracing-core の
 /// callsite の interest は全 `Dispatch` を合わせて決まる (never と always の `and` は sometimes)。 購読者のない別の
 /// スレッドが先に出力箇所を通っても、interest が never にキャッシュされず、行を取りこぼさない (f026)。
-fn keep_interest_dispatch() -> &'static tracing::Dispatch {
+pub(super) fn keep_interest_dispatch() -> &'static tracing::Dispatch {
     KEEP_INTEREST_DISPATCH.get_or_init(|| {
         KEEP_INTEREST_CREATED.fetch_add(1, Ordering::SeqCst);
         tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new())

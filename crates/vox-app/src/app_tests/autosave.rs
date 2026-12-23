@@ -1899,6 +1899,24 @@ fn p5_resizing_the_panes_is_not_an_unsaved_change_and_starts_no_autosave() {
     assert_eq!(fixture.attempts(), 1, "自動保存を始めない");
 }
 
+/// f174 (P3): 自動保存の `project.json` にも、画面の幅が隠しているペインの分も書かれる。
+#[test]
+fn p3_an_autosave_writes_the_screen_widths_of_both_panes() {
+    let mut fixture = AutoFixture::new("a-f174-p3");
+    fixture.load_a();
+    fixture.harness.state_mut().set_pane_widths(300.0, 400.0);
+    fixture.harness.run();
+    fixture.toggle_panel("右ペイン");
+    fixture.at(s(10));
+    fixture.set_volume(-6.0);
+    fixture.tick_at(s(60));
+    assert_eq!(fixture.count(), 1);
+
+    let folder = fixture.folder();
+    assert_eq!(json_field(&folder, "track_list_width"), "300.0");
+    assert_eq!(json_field(&folder, "inspector_width"), "400.0");
+}
+
 /// f031 (E10・E11): 復旧しても、ボーカル編集の縦の拡大率とカーブの表示は変わらず、縦の表示位置は置き直す。
 #[test]
 fn a8_recovering_keeps_the_pitch_zoom_and_the_curve_visibility_and_recenters_the_pitch_axis() {
