@@ -1035,8 +1035,15 @@ fn join_weights(
         }
     };
     let from_start = if join_start { linear(offset) } else { 1.0 };
+    let raised_cosine = |x: f64| {
+        if x >= 1.0 {
+            1.0
+        } else {
+            0.5 - 0.5 * (std::f64::consts::PI * x).cos()
+        }
+    };
     let from_end = if join_end {
-        0.5 - 0.5 * (std::f64::consts::PI * linear(len - 1 - offset)).cos()
+        raised_cosine(linear(len - 1 - offset))
     } else {
         1.0
     };

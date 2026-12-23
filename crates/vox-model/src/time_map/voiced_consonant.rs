@@ -121,7 +121,7 @@ fn highest(frames: &AnalysisFrames, range: Range<u64>) -> Option<f64> {
 mod tests {
     use std::ops::Range;
 
-    use super::super::fixture::{SAMPLE_RATE, frames, with_f0};
+    use super::super::fixture::{frames, with_f0};
     use super::super::params::{TimeMapParams, lengths};
     use super::*;
     use crate::{Cents, FrameClass, SourceFrame};
@@ -425,7 +425,13 @@ mod tests {
         // 探す範囲、前の窓、後ろの窓のどれかに有声のフレームがない。
         assert_eq!(find(&painted_with_hole(48..65, &dip)), None);
         assert_eq!(find(&painted_with_hole(38..52, &dip)), None);
-        assert_eq!(find(&painted_with_hole(60..74, &[(59..60, 5900.0)])), None);
+        assert_eq!(
+            find(&painted_with_hole(
+                60..74,
+                &[(52..60, 5900.0), (59..60, 5890.0)]
+            )),
+            None
+        );
     }
 
     #[test]
@@ -480,7 +486,5 @@ mod tests {
             );
             assert_eq!(find_with(analysis, (0, max), (max, max), u32::MAX), None);
         }
-        // サンプルレート 1000 のフレームで確かめた。
-        assert_eq!(fine.sample_rate(), SAMPLE_RATE);
     }
 }

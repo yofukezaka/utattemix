@@ -2271,8 +2271,8 @@ fn check_dips(name: &str, results: &[Dip]) {
 }
 
 /// 移調なしで B を `delta` 動かした条件を測る。 `consonant` は有声の子音とみなす部分の長さ (子音のない終わりは 0)。
-/// 継ぎ目は、伸縮の終わり (子音の始まり) と B の始まり。 位置は、子音と
-/// B の出だし (50 ms) の全体が、元のサンプルを 1 つのずれで写したものとビット単位で同じになる、そのずれで測る。
+/// 継ぎ目は、伸縮の終わり (子音の始まり) と B の始まり。 位置は、子音と B の出だし (50 ms) の全体が、元のサンプルを
+/// 1 つのずれで写したものとビット単位で同じになる、そのずれで測る。
 fn measure_moved(
     scene: &Scene,
     split: &[Arc<Phrase>],
@@ -2486,8 +2486,10 @@ fn shifted_conditions() -> Vec<((f64, f64), i64)> {
     DIP_SHIFTS
         .into_iter()
         .flat_map(|shifts| {
+            // -16319 は、A の最短の長さ (移動量 -16320) になる手前
             dip_deltas(993, &[4, 40])
                 .into_iter()
+                .chain([-16_319])
                 .map(move |delta| (shifts, delta))
         })
         .collect()

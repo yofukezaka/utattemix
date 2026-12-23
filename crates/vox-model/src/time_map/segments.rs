@@ -121,6 +121,10 @@ fn push_note(builder: &mut Builder, note: &NoteLayout, placement: &Placement) {
     let kept = note
         .voiced_consonant_len
         .min(old_total.min(new_total).saturating_sub(note.vowel_keep));
+    // 有声の子音は最後の伸ばし部分に収まる (`NoteLayout::voiced_consonant_len`) ので、P は最後の部分だけから除ける。
+    debug_assert!(
+        note.voiced_consonant_len <= note.voiced_parts.last().map_or(0, |last| len_of(*last))
+    );
     // 最後の伸ばし部分の終わりの側を P だけ除く。 除いた所は、下の 1:1 の区分に含まれる。
     let mut parts = note.voiced_parts.clone();
     if let Some(last) = parts.last_mut() {

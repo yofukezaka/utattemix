@@ -30,18 +30,30 @@ struct Scene {
     voiced_consonant_max_ms: u32,
 }
 
-fn manual_strategy() -> impl Strategy<Value = Option<(i64, u64)>> {
+/// `manual` の開始か長さの作り方。
+#[derive(Debug, Clone, Copy)]
+enum ManualValue<T> {
+    /// 音符の `src` の開始か長さからの差。
+    Near(i64),
+    /// その値そのもの。
+    Exact(T),
+}
+
+/// 約 7 割は音符の `src` の近く (開始と長さがもとに近いと、有声の子音が 1:1 になる場面を通る)。 残りは広い範囲と両端。
+fn manual_strategy() -> impl Strategy<Value = Option<(ManualValue<i64>, ManualValue<u64>)>> {
     let start = prop_oneof![
-        8 => -3000i64..8000,
-        1 => Just(i64::MIN),
-        1 => Just(i64::MAX),
-        1 => any::<i64>(),
+        26 => (-200i64..=200).prop_map(ManualValue::Near),
+        8 => (-3000i64..8000).prop_map(ManualValue::Exact),
+        1 => Just(ManualValue::Exact(i64::MIN)),
+        1 => Just(ManualValue::Exact(i64::MAX)),
+        1 => any::<i64>().prop_map(ManualValue::Exact),
     ];
     let len = prop_oneof![
-        8 => 0u64..2500,
-        1 => Just(0u64),
-        1 => Just(u64::MAX),
-        1 => any::<u64>(),
+        26 => (-200i64..=200).prop_map(ManualValue::Near),
+        8 => (0u64..2500).prop_map(ManualValue::Exact),
+        1 => Just(ManualValue::Exact(0u64)),
+        1 => Just(ManualValue::Exact(u64::MAX)),
+        1 => any::<u64>().prop_map(ManualValue::Exact),
     ];
     prop_oneof![
         2 => Just(None),
@@ -98,6 +110,19 @@ fn scene_strategy() -> impl Strategy<Value = Scene> {
                         break;
                     }
                     let end = (start + len).min(source_len);
+                    let manual = manual.map(|(manual_start, manual_len)| {
+                        let manual_start = match manual_start {
+                            ManualValue::Near(offset) => start as i64 + offset,
+                            ManualValue::Exact(value) => value,
+                        };
+                        let manual_len = match manual_len {
+                            ManualValue::Near(offset) => {
+                                (end - start).saturating_add_signed(offset)
+                            }
+                            ManualValue::Exact(value) => value,
+                        };
+                        (manual_start, manual_len)
+                    });
                     notes.push((start, end, manual));
                     cursor = end;
                 }
@@ -227,7 +252,10 @@ fn check(scene: &Scene) -> Result<(), TestCaseError> {
     );
     prop_assert_eq!(first.notes(), without.notes());
     // 手で決めた音符がなければ区分も同じ。 長さがもとのままの音符の範囲の区分も同じ。
-    if scene.notes.iter().all(|&(_, _, manual)| manual.is_none()) {
+    // 上限が長さの下限 (15 ms) より短ければ、有声の子音はないので、区分は常に同じ。
+    if scene.notes.iter().all(|&(_, _, manual)| manual.is_none())
+        || scene.voiced_consonant_max_ms < 15
+    {
         prop_assert_eq!(first.segments(), without.segments());
     }
     for (&(start, end, _), resolved) in scene.notes.iter().zip(first.notes()) {
