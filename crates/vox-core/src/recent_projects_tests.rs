@@ -659,18 +659,31 @@ fn an_unreadable_file_is_not_overwritten_by_any_operation() {
 
 #[test]
 fn operations_during_an_unreadable_file_are_kept_for_the_next_write() {
-    // (場合, 読めない間に加えるもの, 読めた後の `Add(e)` の一覧, 続く `Remove(c)` の一覧)
-    type Case<'a> = (&'a str, &'a [&'a str], &'a [&'a str], &'a [&'a str]);
+    // (場合, 読めない間に加えるもの, 読めた後の `Add(e)` の一覧, 続く操作, その後の一覧)
+    type Case<'a> = (
+        &'a str,
+        &'a [&'a str],
+        &'a [&'a str],
+        RecentOp,
+        &'a [&'a str],
+    );
     let cases: [Case; 2] = [
-        ("one", &["c"], &["e", "c", "b", "a"], &["e", "b", "a"]),
+        (
+            "one",
+            &["c"],
+            &["e", "c", "b", "a"],
+            RecentOp::Add(path("f")),
+            &["f", "e", "c", "b", "a"],
+        ),
         (
             "two",
             &["c", "d"],
             &["e", "d", "c", "b", "a"],
+            RecentOp::Remove(path("c")),
             &["e", "d", "b", "a"],
         ),
     ];
-    for (label, kept, written, after_remove) in cases {
+    for (label, kept, written, next_op, next) in cases {
         let tmp = dir_with_b_a(&format!("recent-unreadable-kept-{label}"));
         let fs = FakeSettingsFs::new();
         let writer = writer_for(tmp.path(), &fs);
@@ -686,31 +699,41 @@ fn operations_during_an_unreadable_file_are_kept_for_the_next_write() {
         assert_eq!(list.entries(), paths(written), "{label}");
         assert_eq!(stored_entries(tmp.path()), paths(written), "{label}");
 
-        let list = run_written(&writer, RecentOp::Remove(path("c")));
-        assert_eq!(list.entries(), paths(after_remove), "{label}");
-        assert_eq!(stored_entries(tmp.path()), paths(after_remove), "{label}");
+        // 残した操作は、二度と当てない
+        let list = run_written(&writer, next_op);
+        assert_eq!(list.entries(), paths(next), "{label}");
+        assert_eq!(stored_entries(tmp.path()), paths(next), "{label}");
     }
 }
 
 #[test]
 fn a_kept_remove_or_clear_is_applied_at_the_next_write() {
-    // (場合, 読めない間の操作, 読めた後の `Add(e)` の一覧, 続く `Add(f)` の一覧)
-    type Case<'a> = (&'a str, Vec<RecentOp>, &'a [&'a str], &'a [&'a str]);
+    // (場合, 読めない間の操作, 読めた後の `Add(e)` の一覧, 続く操作, その後の一覧)
+    type Case<'a> = (
+        &'a str,
+        Vec<RecentOp>,
+        &'a [&'a str],
+        Vec<RecentOp>,
+        &'a [&'a str],
+    );
     let cases: [Case; 2] = [
         (
             "remove",
             vec![RecentOp::Remove(path("a"))],
             &["e", "b"],
-            &["f", "e", "b"],
+            // 消した `a` をもう一度加える。 残した「消す」を二度当てると `a` が消える
+            vec![RecentOp::Add(path("a")), RecentOp::Add(path("f"))],
+            &["f", "a", "e", "b"],
         ),
         (
             "clear",
             vec![RecentOp::Clear, RecentOp::Add(path("c"))],
             &["e", "c"],
+            vec![RecentOp::Add(path("f"))],
             &["f", "e", "c"],
         ),
     ];
-    for (label, kept, written, next) in cases {
+    for (label, kept, written, next_ops, next) in cases {
         let tmp = dir_with_b_a(&format!("recent-unreadable-{label}-kept"));
         let fs = FakeSettingsFs::new();
         let writer = writer_for(tmp.path(), &fs);
@@ -727,7 +750,10 @@ fn a_kept_remove_or_clear_is_applied_at_the_next_write() {
         assert_eq!(stored_entries(tmp.path()), paths(written), "{label}");
 
         // 残した操作は、二度と当てない
-        let list = run_written(&writer, RecentOp::Add(path("f")));
+        let mut list = list;
+        for op in next_ops {
+            list = run_written(&writer, op);
+        }
         assert_eq!(list.entries(), paths(next), "{label}");
         assert_eq!(stored_entries(tmp.path()), paths(next), "{label}");
     }
