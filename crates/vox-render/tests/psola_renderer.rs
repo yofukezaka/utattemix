@@ -221,6 +221,7 @@ fn render(fixture: &Fixture, phrase: &Phrase, range: SourceRange) -> RenderedSeg
         source: &fixture.source,
         phrase,
         range,
+        target: range,
         frames: &fixture.frames,
         pitch_marks: &fixture.marks,
     })
@@ -279,6 +280,7 @@ fn render_through(
         source: &fixture.source,
         phrase,
         range: WIDE,
+        target: WIDE,
         frames: &fixture.frames,
         pitch_marks: &fixture.marks,
     };

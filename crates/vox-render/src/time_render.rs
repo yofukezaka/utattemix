@@ -964,16 +964,14 @@ impl Block<'_> {
                 .get(index)
                 .copied()
                 .unwrap_or(self.input.range);
-            let rendered = render_psola(
-                &PhraseRenderInput {
-                    source: self.input.source,
-                    phrase,
-                    range: target,
-                    frames: self.input.frames,
-                    pitch_marks: self.input.pitch_marks,
-                },
+            let rendered = render_psola(&PhraseRenderInput {
+                source: self.input.source,
+                phrase,
+                range: target,
                 target,
-            );
+                frames: self.input.frames,
+                pitch_marks: self.input.pitch_marks,
+            });
             let rendered_start = frame_index(rendered.range.start.0);
             for output_index in to_index(from)..to_index(to) {
                 let position = to_index(to_i64(output_index as u64).saturating_add(out_start));
@@ -2409,6 +2407,7 @@ mod tests {
             source: &source,
             phrase: &phrase_b,
             range: target,
+            target,
             frames: &scene.frames,
             pitch_marks: &scene.marks,
         });
@@ -2509,6 +2508,7 @@ mod tests {
             source: &scene.mono(),
             phrase: &phrase,
             range: target,
+            target,
             frames: &scene.frames,
             pitch_marks: &scene.marks,
         });

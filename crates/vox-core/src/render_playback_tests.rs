@@ -33,29 +33,29 @@ use crate::{
     Command, CompareTarget, NoteScaleKind, Session, SessionEvent, TrackRole, ViewSettings,
 };
 
-const RATE: u32 = 48_000;
+pub(crate) const RATE: u32 = 48_000;
 const HOP: usize = 240;
-const TOTAL: usize = 48_000;
+pub(crate) const TOTAL: usize = 48_000;
 /// 母音の音高 (220 Hz)。
-const PITCH: f64 = 5_700.0;
+pub(crate) const PITCH: f64 = 5_700.0;
 /// 3 つの母音の `[start, end)`。 どれも `HOP` の倍数。
 const VOWELS: [(usize, usize); 3] = [(4_800, 14_400), (19_200, 28_800), (33_600, 43_200)];
 /// 各フレーズの音符 (識別子, 始まり, 終わり)。 母音を 2 つの音符に分ける。
-const PHRASE_NOTES: [[(u64, u64, u64); 2]; 3] = [
+pub(crate) const PHRASE_NOTES: [[(u64, u64, u64); 2]; 3] = [
     [(1, 4_800, 9_600), (2, 9_600, 14_400)],
     [(3, 19_200, 24_000), (4, 24_000, 28_800)],
     [(5, 33_600, 38_400), (6, 38_400, 43_200)],
 ];
 /// フレーズ A のレンダリングの範囲 (前に隣がなく既定ののりしろ 960、後ろは隣まで 4800 の半分と 960 の小さい方で 960)。
-const A_RANGE: SourceRange = span_of(3_840, 15_360);
+pub(crate) const A_RANGE: SourceRange = span_of(3_840, 15_360);
 /// フレーズ B のレンダリングの範囲 (前後とも隣まで 4800、のりしろは 960)。
-const B_RANGE: SourceRange = span_of(18_240, 29_760);
+pub(crate) const B_RANGE: SourceRange = span_of(18_240, 29_760);
 /// フレーズ C のレンダリングの範囲 (前は隣まで 4800 でのりしろ 960、後ろは隣がなく既定の 960)。
-const C_RANGE: SourceRange = span_of(32_640, 44_160);
+pub(crate) const C_RANGE: SourceRange = span_of(32_640, 44_160);
 /// レンダリング結果 1 つのバイト数 (A も B も C も 11520 フレーム、モノラルで 4 バイト)。
 const RESULT_BYTES: usize = 46_080;
 
-const fn span_of(start: u64, end: u64) -> SourceRange {
+pub(crate) const fn span_of(start: u64, end: u64) -> SourceRange {
     SourceRange {
         start: SourceFrame(start),
         end: SourceFrame(end),
@@ -87,7 +87,7 @@ fn analysis_frames() -> AnalysisFrames {
 }
 
 /// `analysis_frames` と、信頼度だけが違う解析のフレームの値 (別の解析結果として扱われる)。
-fn analysis_frames_with(confidence: f32) -> AnalysisFrames {
+pub(crate) fn analysis_frames_with(confidence: f32) -> AnalysisFrames {
     analysis_frames_with_f0(confidence, |_| PITCH)
 }
 
@@ -138,7 +138,7 @@ fn analysis_frames_with_f0_and_drift(
     .expect("解析のフレームの値")
 }
 
-fn note(id: u64, start: u64, end: u64) -> Note {
+pub(crate) fn note(id: u64, start: u64, end: u64) -> Note {
     Note {
         id: NoteId(id),
         src: span_of(start, end),
@@ -179,7 +179,7 @@ fn note(id: u64, start: u64, end: u64) -> Note {
 }
 
 /// 3 つのフレーズ。 すべての音符に `modify` を当てる。
-fn phrases_with(modify: impl Fn(Note) -> Note) -> Vec<Arc<Phrase>> {
+pub(crate) fn phrases_with(modify: impl Fn(Note) -> Note) -> Vec<Arc<Phrase>> {
     PHRASE_NOTES
         .iter()
         .map(|notes| {
@@ -193,7 +193,7 @@ fn phrases_with(modify: impl Fn(Note) -> Note) -> Vec<Arc<Phrase>> {
 }
 
 /// 音符 `id` の中心音高の `manual` を、解析値より `cents` 高くする。
-fn raise(id: u64, cents: f64) -> impl Fn(Note) -> Note {
+pub(crate) fn raise(id: u64, cents: f64) -> impl Fn(Note) -> Note {
     move |mut note| {
         if note.id == NoteId(id) {
             note.center.manual = Some(Cents(PITCH + cents));
@@ -213,7 +213,7 @@ fn equal_manuals(mut note: Note) -> Note {
 // ---- 治具 ----
 
 /// `PsolaRenderer` を直接呼ぶための、メモリ上の音源。
-struct VecSource(Vec<f32>);
+pub(crate) struct VecSource(pub(crate) Vec<f32>);
 
 // SAFETY: `&self` からは `Vec` を変えられず (内部可変性を持たない)、`interleaved` は毎回同じ `Vec` の中身を返す。
 // チャンネル数が 1 で、`frames()` が `Vec` の長さなので、長さは `frames() × channels()` になる。
@@ -233,13 +233,13 @@ unsafe impl SourceSamples for VecSource {
 }
 
 /// 呼ばれたスレッドの名前を記録し、`gate` があれば受け取るまで待ってから、`PsolaRenderer` で描く。
-struct RecordingRenderer {
+pub(crate) struct RecordingRenderer {
     names: Mutex<Vec<Option<String>>>,
     gate: Option<Receiver<()>>,
 }
 
 impl RecordingRenderer {
-    fn gated() -> (Arc<RecordingRenderer>, Sender<()>) {
+    pub(crate) fn gated() -> (Arc<RecordingRenderer>, Sender<()>) {
         let (sender, receiver) = crossbeam_channel::unbounded();
         let renderer = Arc::new(RecordingRenderer {
             names: Mutex::new(Vec::new()),
@@ -248,7 +248,7 @@ impl RecordingRenderer {
         (renderer, sender)
     }
 
-    fn names(&self) -> Vec<Option<String>> {
+    pub(crate) fn names(&self) -> Vec<Option<String>> {
         self.names.lock().expect("ロック").clone()
     }
 }
@@ -285,20 +285,20 @@ impl VoiceRenderer for PanickingRenderer {
 
 /// 3 つの母音を持つ歌ってみたボーカルを読み込んだセッション。 解析のフレームの値は入れてあり、ピッチマークと解析結果の
 /// 版は、テストが入れる。
-struct Rig {
-    loaded: Loaded,
-    source: SourceHash,
-    analysis: AnalysisHash,
-    samples: Vec<f32>,
-    marks: Vec<u64>,
+pub(crate) struct Rig {
+    pub(crate) loaded: Loaded,
+    pub(crate) source: SourceHash,
+    pub(crate) analysis: AnalysisHash,
+    pub(crate) samples: Vec<f32>,
+    pub(crate) marks: Vec<u64>,
     /// セッションに入れた解析のフレームの値。
-    frames: AnalysisFrames,
+    pub(crate) frames: AnalysisFrames,
     /// `poll` が返した出来事 (読み込みの後のもの)。
-    events: Vec<SessionEvent>,
+    pub(crate) events: Vec<SessionEvent>,
 }
 
 impl Rig {
-    fn new(tmp: &TempDir) -> Rig {
+    pub(crate) fn new(tmp: &TempDir) -> Rig {
         Rig::with_frames(tmp, analysis_frames())
     }
 
@@ -320,7 +320,7 @@ impl Rig {
         }
     }
 
-    fn pitch_marks(&self) -> PitchMarks {
+    pub(crate) fn pitch_marks(&self) -> PitchMarks {
         PitchMarks::new(
             self.source,
             self.analysis,
@@ -332,13 +332,13 @@ impl Rig {
     }
 
     /// ピッチマークをセッションの保持の場所に入れる (再生には知らせない)。
-    fn insert_marks(&mut self) {
+    pub(crate) fn insert_marks(&mut self) {
         let marks = self.pitch_marks();
         self.loaded.session.insert_pitch_marks(marks);
     }
 
     /// ピッチマークだけを求めるジョブの完了と同じ経路でピッチマークを加える (再生に知らせる)。
-    fn complete_marks(&mut self) {
+    pub(crate) fn complete_marks(&mut self) {
         let marks = self.marks.iter().map(|mark| SourceFrame(*mark)).collect();
         self.loaded
             .session
@@ -346,12 +346,12 @@ impl Rig {
     }
 
     /// トラックの解析結果を `phrases` にした新しい版を履歴に積み、再生に知らせる。
-    fn show(&mut self, phrases: Vec<Arc<Phrase>>) {
+    pub(crate) fn show(&mut self, phrases: Vec<Arc<Phrase>>) {
         self.show_analysis(self.analysis, phrases);
     }
 
     /// トラックの解析結果を、解析のフレームの値 `analysis` と `phrases` にした新しい版を履歴に積み、再生に知らせる。
-    fn show_analysis(&mut self, analysis: AnalysisHash, phrases: Vec<Arc<Phrase>>) {
+    pub(crate) fn show_analysis(&mut self, analysis: AnalysisHash, phrases: Vec<Arc<Phrase>>) {
         let session = &mut self.loaded.session;
         let old = Arc::clone(session.document());
         // 歌ってみたボーカルのすべてのトラックに、同じ解析結果を持たせる
@@ -376,13 +376,13 @@ impl Rig {
         session.notify_playback_for_test(&old, &new);
     }
 
-    fn poll(&mut self) {
+    pub(crate) fn poll(&mut self) {
         let events = self.loaded.session.poll();
         self.events.extend(events);
     }
 
     /// `poll` を重ねて、少し待つ (起きてはならないことが、起きていないことを確かめる前に使う)。
-    fn settle(&mut self) {
+    pub(crate) fn settle(&mut self) {
         for _ in 0..10 {
             self.poll();
             std::thread::sleep(Duration::from_millis(1));
@@ -402,7 +402,7 @@ impl Rig {
 
     /// `done` が真になるまで `poll` を重ねる。
     #[track_caller]
-    fn wait_until(&mut self, what: &str, done: impl Fn(&Session) -> bool) {
+    pub(crate) fn wait_until(&mut self, what: &str, done: impl Fn(&Session) -> bool) {
         let deadline = Instant::now() + WAIT_LIMIT;
         loop {
             self.poll();
@@ -422,20 +422,21 @@ impl Rig {
         });
     }
 
-    fn column(&self) -> Arc<[PlaybackSegment]> {
+    pub(crate) fn column(&self) -> Arc<[PlaybackSegment]> {
         column(&self.loaded.session)
     }
 
-    fn started(&self) -> u64 {
+    pub(crate) fn started(&self) -> u64 {
         self.loaded.session.render_jobs_started_for_test()
     }
 
     /// `PsolaRenderer` を直接呼んだ結果。
-    fn direct(&self, phrase: &Phrase, range: SourceRange) -> RenderedSegment {
+    pub(crate) fn direct(&self, phrase: &Phrase, range: SourceRange) -> RenderedSegment {
         PsolaRenderer.render(&PhraseRenderInput {
             source: &VecSource(self.samples.clone()),
             phrase,
             range,
+            target: range,
             frames: &self.frames,
             pitch_marks: &self.pitch_marks(),
         })
@@ -460,7 +461,7 @@ impl Rig {
 
     /// 先頭から `buffer` フレームずつ再生した出力を、`expected` と左右ともビット単位で比べる。
     #[track_caller]
-    fn assert_plays(&mut self, buffer: usize, expected: &[f32], what: &str) {
+    pub(crate) fn assert_plays(&mut self, buffer: usize, expected: &[f32], what: &str) {
         let out = self.loaded.play_from_the_start(buffer, 0);
         assert_output(&out, expected, what);
     }
@@ -473,7 +474,7 @@ impl Rig {
     }
 }
 
-fn column(session: &Session) -> Arc<[PlaybackSegment]> {
+pub(crate) fn column(session: &Session) -> Arc<[PlaybackSegment]> {
     Arc::clone(&session.playback().snapshot().tracks[0].segments)
 }
 
@@ -485,7 +486,7 @@ fn rendered_ranges(segments: &[PlaybackSegment]) -> Vec<SourceRange> {
         .collect()
 }
 
-fn is_source(segment: &PlaybackSegment) -> bool {
+pub(crate) fn is_source(segment: &PlaybackSegment) -> bool {
     matches!(segment.content, SegmentContent::Source { .. })
 }
 
@@ -525,7 +526,7 @@ fn files_under(root: &Path) -> Vec<String> {
 
 /// 列が `[0, TOTAL)` を覆う `Source` の 1 要素で、入力の版番号が `version` であること。
 #[track_caller]
-fn assert_whole_source(session: &Session, index: usize, version: u64) {
+pub(crate) fn assert_whole_source(session: &Session, index: usize, version: u64) {
     let track = &session.playback().snapshot().tracks[index];
     assert_eq!(track.segments.len(), 1, "トラック {index} の要素の数");
     assert_eq!(
@@ -614,36 +615,22 @@ fn s2_only_the_edited_phrase_is_rendered() {
 
 // ---- S3 ----
 
-/// 音符を 1 つ書き換える関数。
-type NoteEdit = fn(Note) -> Note;
-
 fn gain_manual(mut note: Note) -> Note {
     note.gain_db.manual = Some(-6.0);
     note
 }
 
-fn timing_manual(mut note: Note) -> Note {
-    note.timing.manual = Some(OutputSpan {
-        start: TrackFrame(note.timing.base.start.0 + 100),
-        len: note.timing.base.len,
-    });
-    note
-}
-
 #[test]
-fn s3_gain_or_timing_only_does_not_render() {
+fn s3_gain_only_does_not_render() {
     let tmp = TempDir::new("render-playback");
     let mut rig = Rig::new(&tmp);
     rig.insert_marks();
-    let cases: [(&str, NoteEdit); 2] = [("音量", gain_manual), ("開始位置と長さ", timing_manual)];
-    for (what, modify) in cases {
-        rig.show(phrases_with(modify));
-        rig.settle();
+    rig.show(phrases_with(gain_manual));
+    rig.settle();
 
-        assert_eq!(rig.started(), 0, "{what}");
-        assert_whole_source(&rig.loaded.session, 0, 1);
-        rig.assert_plays_the_source(what);
-    }
+    assert_eq!(rig.started(), 0);
+    assert_whole_source(&rig.loaded.session, 0, 1);
+    rig.assert_plays_the_source("音量");
 }
 
 // ---- S4 ----
@@ -1705,7 +1692,7 @@ fn raise_notes(raises: Vec<(u64, f64)>) -> impl Fn(Note) -> Note {
 
 /// 列の要素が、隙間も重なりもなく `[0, TOTAL)` を覆うこと。
 #[track_caller]
-fn assert_tiles(segments: &[PlaybackSegment]) {
+pub(crate) fn assert_tiles(segments: &[PlaybackSegment]) {
     let mut next = 0;
     for segment in segments {
         assert_eq!(segment.output_start(), next, "要素の間に隙間か重なりがある");
@@ -2390,7 +2377,7 @@ impl Rig {
     /// 出したジョブがすべて結果を届けるまで待つ。 動いているジョブがあると、範囲の重なる新しいジョブは出ないので、
     /// ジョブの数を確かめる前に使う。 出したジョブの数は、待つたびに読み直す。
     #[track_caller]
-    fn wait_jobs_finished(&mut self) {
+    pub(crate) fn wait_jobs_finished(&mut self) {
         self.wait_until("ジョブの結果", |session| {
             session.render_results_received_for_test() >= session.render_jobs_started_for_test()
         });
@@ -3463,7 +3450,7 @@ fn phrase_of(notes: Vec<Note>) -> Arc<Phrase> {
 }
 
 /// 呼び出したスレッドで `RenderKey::new` を再生の計画が呼んだ数。
-fn key_builds() -> usize {
+pub(crate) fn key_builds() -> usize {
     crate::segment_planner::RENDER_KEY_BUILDS.with(std::cell::Cell::get)
 }
 
@@ -3508,7 +3495,7 @@ impl Rig {
         assert_eq!(planned, fresh, "{what}");
     }
 
-    fn set_center(&mut self, note: u64, raise: f64) -> bool {
+    pub(crate) fn set_center(&mut self, note: u64, raise: f64) -> bool {
         let track = self.loaded.track;
         self.loaded.session.apply(Command::SetNoteCenters {
             track,
@@ -3664,7 +3651,7 @@ fn n5_reused_keys_equal_fresh_keys_when_the_analysis_is_replaced() {
 }
 
 /// 1 回の更新で再生の計画が `RenderKey::new` を呼んだ数。
-fn builds_during(rig: &mut Rig, update: impl FnOnce(&mut Rig)) -> usize {
+pub(crate) fn builds_during(rig: &mut Rig, update: impl FnOnce(&mut Rig)) -> usize {
     let before = key_builds();
     update(rig);
     key_builds() - before
@@ -3905,7 +3892,7 @@ fn edited_zero_percent_and_untouched() -> Vec<Arc<Phrase>> {
 
 /// `samples` がすべて 0 (符号は問わない)。
 #[track_caller]
-fn assert_silent(samples: &[f32], what: &str) {
+pub(crate) fn assert_silent(samples: &[f32], what: &str) {
     assert!(
         samples
             .iter()

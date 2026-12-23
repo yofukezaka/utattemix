@@ -95,6 +95,7 @@ fn direct_output(samples: &[f32], channels: u16, prepared: &Prepared) -> Vec<f32
                     source: &source,
                     phrase,
                     range: *range,
+                    target: *range,
                     frames: &prepared.frames,
                     pitch_marks: &prepared.pitch_marks,
                 });

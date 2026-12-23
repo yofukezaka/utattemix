@@ -1,6 +1,7 @@
 //! レンダリング結果のキャッシュ (容量上限つきの LRU) とそのキー。
 
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 use std::sync::Arc;
 
 use vox_model::{AnalysisHash, Phrase, PitchMarksHash, SourceHash, SourceRange};
@@ -9,6 +10,18 @@ use crate::renderer::RenderedSegment;
 
 /// キャッシュの容量の既定値 (バイト)。
 pub const DEFAULT_RENDER_CACHE_BYTES: usize = 256 * 1024 * 1024;
+
+/// どの音源から作った結果かが分かるキー。 `RenderCache` が、使わなくなった音源の結果を取り除くのに使う。
+pub trait SourceKeyed {
+    /// 結果を作った音源。
+    fn source(&self) -> SourceHash;
+}
+
+impl SourceKeyed for RenderKey {
+    fn source(&self) -> SourceHash {
+        self.source
+    }
+}
 
 /// レンダリング結果のキャッシュキー。 レンダリングの結果を決める値だけを持つ。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -133,20 +146,20 @@ struct Entry {
 }
 
 /// レンダリング結果のキャッシュ。 容量の合計が上限を超える間、最も長く使われていないものを外す。
-pub struct RenderCache {
-    entries: HashMap<RenderKey, Entry>,
+pub struct RenderCache<K = RenderKey> {
+    entries: HashMap<K, Entry>,
     capacity: usize,
     used: usize,
     /// 使用の通し番号のカウンター。
     tick: u64,
 }
 
-impl RenderCache {
-    pub fn new() -> RenderCache {
+impl<K: Clone + Eq + Hash + SourceKeyed> RenderCache<K> {
+    pub fn new() -> RenderCache<K> {
         RenderCache::with_capacity(DEFAULT_RENDER_CACHE_BYTES)
     }
 
-    pub fn with_capacity(bytes: usize) -> RenderCache {
+    pub fn with_capacity(bytes: usize) -> RenderCache<K> {
         RenderCache {
             entries: HashMap::new(),
             capacity: bytes,
@@ -156,7 +169,7 @@ impl RenderCache {
     }
 
     /// 当たれば最近使ったことにする。
-    pub fn get(&mut self, key: &RenderKey) -> Option<Arc<RenderedSegment>> {
+    pub fn get(&mut self, key: &K) -> Option<Arc<RenderedSegment>> {
         self.tick += 1;
         let entry = self.entries.get_mut(key)?;
         entry.last_used = self.tick;
@@ -165,7 +178,7 @@ impl RenderCache {
 
     /// 容量は `samples.len() * 4` バイト。 合計が上限を超える間、最も長く使われていないものを外す。
     /// 入れたもの自身が上限を超えるなら保持しない。
-    pub fn insert(&mut self, key: RenderKey, rendered: Arc<RenderedSegment>) {
+    pub fn insert(&mut self, key: K, rendered: Arc<RenderedSegment>) {
         if let Some(old) = self.entries.remove(&key) {
             self.used -= old.bytes;
         }
@@ -212,12 +225,12 @@ impl RenderCache {
 
     /// `keep` に含まれないソースの結果をすべて取り除く。
     pub fn retain_sources(&mut self, keep: &HashSet<SourceHash>) {
-        self.entries.retain(|key, _| keep.contains(&key.source));
+        self.entries.retain(|key, _| keep.contains(&key.source()));
         self.used = self.entries.values().map(|entry| entry.bytes).sum();
     }
 }
 
-impl Default for RenderCache {
+impl<K: Clone + Eq + Hash + SourceKeyed> Default for RenderCache<K> {
     fn default() -> Self {
         RenderCache::new()
     }
@@ -233,6 +246,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::{GapKey, TimeRenderParams};
 
     fn span(start: u64, end: u64) -> SourceRange {
         SourceRange {
@@ -493,6 +507,39 @@ mod tests {
         cache.retain_sources(&HashSet::from([hash(1), hash(3)]));
         assert!(cache.get(&key(1)).is_some());
         assert!(cache.get(&key(2)).is_none());
+    }
+
+    fn gap_key(source: u8) -> GapKey {
+        GapKey::new(
+            hash(source),
+            FrameCount(1_000),
+            span(0, 100),
+            None,
+            10,
+            &TimeRenderParams::default(),
+            48_000,
+            "gap-1",
+        )
+    }
+
+    #[test]
+    fn a_cache_of_another_key_type_evicts_and_retains_the_same_way() {
+        let mut cache: RenderCache<GapKey> = RenderCache::with_capacity(100);
+        cache.insert(gap_key(1), rendered(40, 1.0));
+        cache.insert(gap_key(2), rendered(40, 2.0));
+        assert!(cache.get(&gap_key(1)).is_some());
+
+        // 120 バイトは上限の外。 最も長く使われていない gap_key(2) が外れる
+        cache.insert(gap_key(3), rendered(40, 3.0));
+        assert_eq!(cache.used_bytes(), 80);
+        assert_eq!(cache.len(), 2);
+        assert!(cache.get(&gap_key(2)).is_none());
+
+        cache.retain_sources(&HashSet::from([hash(3)]));
+        assert_eq!(cache.used_bytes(), 40);
+        assert_eq!(cache.len(), 1);
+        assert!(cache.get(&gap_key(3)).is_some());
+        assert!(cache.get(&gap_key(1)).is_none());
     }
 
     #[test]

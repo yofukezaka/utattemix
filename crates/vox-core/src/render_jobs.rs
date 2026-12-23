@@ -1,4 +1,4 @@
-//! レンダリングのジョブ。 ワーカープールで `VoiceRenderer` を動かし、結果をチャンネルで UI スレッドに返す。
+//! レンダリングのジョブ。 ワーカープールでレンダラー (`Renderers`) を動かし、結果をチャンネルで UI スレッドに返す。
 //!
 //! レンダリングはジョブの一覧 (`JobKind`) に入れず、ステータス表示に行を出さない。 失敗 (panic を含む) は結果の `Err` で
 //! 返し、ログに残す。
@@ -8,27 +8,34 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use crossbeam_channel::{Receiver, Sender};
-use vox_model::{AnalysisFrames, Phrase, PitchMarks, SourceHash, SourceRange};
-use vox_render::{PhraseRenderInput, RenderKey, RenderedSegment, SourceSamples, VoiceRenderer};
+use vox_model::{AnalysisFrames, FrameCount, OutputSpan, PitchMarks, SourceHash, SourceRange};
+use vox_render::{
+    GapRenderInput, PhraseRenderInput, RenderedSegment, SourceKeyed, SourceSamples,
+    TimeRenderInput, TimeRenderParams, VoiceRenderer,
+};
 
 use crate::logging::{inherit, log_panic, panic_message};
+use crate::render_work::{ElementKey, ElementWork, Renderers};
 use crate::worker_pool::WorkerPool;
 
 /// レンダリングのジョブ 1 つの入力。
 pub(crate) struct RenderRequest {
-    pub key: RenderKey,
+    pub key: ElementKey,
     /// このジョブを出したときの再生の版番号。 結果と一緒に返る。
     pub version: u64,
     pub source: Arc<dyn SourceSamples>,
-    pub phrase: Arc<Phrase>,
+    pub work: ElementWork,
+    /// 要素の元音源の範囲。
     pub range: SourceRange,
+    /// 要素の出力の位置。 結果のサンプルは `output.len × チャンネル数`。
+    pub output: OutputSpan,
     pub frames: Arc<AnalysisFrames>,
     pub pitch_marks: Arc<PitchMarks>,
 }
 
 /// レンダリングのジョブ 1 つの結果。
 pub(crate) struct RenderDone {
-    pub key: RenderKey,
+    pub key: ElementKey,
     /// このジョブを出したときの再生の版番号。
     pub version: u64,
     pub result: Result<Arc<RenderedSegment>, String>,
@@ -37,12 +44,12 @@ pub(crate) struct RenderDone {
 /// レンダリングのジョブの発行と、結果の受け取り。 UI スレッドが持つ。
 pub(crate) struct RenderJobs {
     pool: Arc<WorkerPool>,
-    renderer: Arc<dyn VoiceRenderer>,
+    renderers: Renderers,
     sender: Sender<(u64, RenderDone)>,
     receiver: Receiver<(u64, RenderDone)>,
     epoch: u64,
     /// 動いているジョブ。 キーごとに、レンダリングの範囲と、出したときの再生の版番号を持つ。
-    in_flight: HashMap<RenderKey, (SourceRange, u64)>,
+    in_flight: HashMap<ElementKey, (SourceRange, u64)>,
     started: u64,
     /// 今の世代の結果を `try_recv` で受けた回数 (テスト用)。
     received: u64,
@@ -53,7 +60,10 @@ impl RenderJobs {
         let (sender, receiver) = crossbeam_channel::unbounded();
         RenderJobs {
             pool,
-            renderer,
+            renderers: Renderers {
+                voice: renderer,
+                ..Renderers::default()
+            },
             sender,
             receiver,
             epoch: 0,
@@ -84,16 +94,16 @@ impl RenderJobs {
             let _ = sender.send((epoch, done));
             return;
         };
-        let renderer = Arc::clone(&self.renderer);
+        let renderers = self.renderers.clone();
         pool.spawn(inherit(move || {
-            let done = run(renderer.as_ref(), request);
+            let done = run(&renderers, request);
             // 受け手 (`RenderJobs`) が先に捨てられていたら、結果は要らない
             let _ = sender.send((epoch, done));
         }));
     }
 
     #[cfg(test)]
-    pub(crate) fn is_in_flight(&self, key: &RenderKey) -> bool {
+    pub(crate) fn is_in_flight(&self, key: &ElementKey) -> bool {
         self.in_flight.contains_key(key)
     }
 
@@ -150,37 +160,83 @@ impl RenderJobs {
         self.pool = pool;
     }
 
-    /// レンダリングの手法を差し替える (テスト用)。
+    /// 今のレンダラー。
+    pub(crate) fn renderers(&self) -> &Renderers {
+        &self.renderers
+    }
+
+    /// 3 種のレンダラーを差し替える (テスト用)。
     #[cfg(any(test, feature = "test-hooks"))]
+    pub(crate) fn set_renderers(&mut self, renderers: Renderers) {
+        self.renderers = renderers;
+    }
+
+    /// フレーズのレンダリングの手法を差し替える (テスト用)。
+    #[cfg(test)]
     pub(crate) fn set_renderer(&mut self, renderer: Arc<dyn VoiceRenderer>) {
-        self.renderer = renderer;
+        self.renderers.voice = renderer;
     }
 }
 
 /// ワーカーのスレッドで 1 つのジョブを動かす。 panic は捕まえ、ログに残して失敗の結果にする。
-fn run(renderer: &dyn VoiceRenderer, request: RenderRequest) -> RenderDone {
+fn run(renderers: &Renderers, request: RenderRequest) -> RenderDone {
     let RenderRequest {
         key,
         version,
         source,
-        phrase,
+        work,
         range,
+        output,
         frames,
         pitch_marks,
     } = request;
     let channels = usize::from(source.channels());
-    let outcome = catch_unwind(AssertUnwindSafe(|| {
-        renderer.render(&PhraseRenderInput {
+    let outcome = catch_unwind(AssertUnwindSafe(|| match &work {
+        ElementWork::Phrase { phrase, target } => renderers.voice.render(&PhraseRenderInput {
             source: source.as_ref(),
-            phrase: &phrase,
+            phrase,
             range,
+            target: *target,
             frames: &frames,
             pitch_marks: &pitch_marks,
-        })
+        }),
+        ElementWork::Time {
+            phrases,
+            targets,
+            time_map,
+        } => {
+            let made = renderers.time.render(&TimeRenderInput {
+                source: source.as_ref(),
+                phrases,
+                targets,
+                time_map,
+                output,
+                range,
+                frames: &frames,
+                pitch_marks: &pitch_marks,
+                params: &TimeRenderParams::default(),
+            });
+            RenderedSegment {
+                range,
+                samples: made.samples,
+            }
+        }
+        ElementWork::Gap { material } => RenderedSegment {
+            range,
+            samples: (renderers.gap)(&GapRenderInput {
+                source: source.as_ref(),
+                region: range,
+                material: *material,
+                output_len: output.len.0,
+                params: &TimeRenderParams::default(),
+            }),
+        },
     }));
     let result = match outcome {
         // 失敗の結果は、受けた側 (`SegmentPlanner::poll_renders`) がログに残す
-        Ok(rendered) => check_rendered(&rendered, range, channels).map(|()| Arc::new(rendered)),
+        Ok(rendered) => {
+            check_rendered(&rendered, range, output.len, channels).map(|()| Arc::new(rendered))
+        }
         Err(payload) => {
             log_panic("render", payload.as_ref());
             Err(panic_message(payload.as_ref())
@@ -195,11 +251,12 @@ fn run(renderer: &dyn VoiceRenderer, request: RenderRequest) -> RenderDone {
     }
 }
 
-/// 結果の範囲が要求した範囲で、サンプルの数が `範囲のフレーム数 × チャンネル数` と等しいか。 合わなければ、読む側
+/// 結果の範囲が要求した範囲で、サンプルの数が `出力のフレーム数 × チャンネル数` と等しいか。 合わなければ、読む側
 /// (`fill`・`frame_at`) が足りない部分を無音にしてしまうので、結果として使わない。
 fn check_rendered(
     rendered: &RenderedSegment,
     range: SourceRange,
+    output_len: FrameCount,
     channels: usize,
 ) -> Result<(), String> {
     if rendered.range != range {
@@ -208,7 +265,7 @@ fn check_rendered(
             rendered.range
         ));
     }
-    let frames = usize::try_from(range.end.0.saturating_sub(range.start.0)).unwrap_or(usize::MAX);
+    let frames = usize::try_from(output_len.0).unwrap_or(usize::MAX);
     let expected = frames.saturating_mul(channels);
     if rendered.samples.len() != expected {
         return Err(format!(
@@ -226,10 +283,15 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use vox_model::{
-        AnalysisHash, Cents, FrameClass, FrameCount, Layered, Note, NoteId, OutputSpan,
-        PitchMarksHash, SourceFrame, SourceHash, TimingLayers, TrackFrame,
+        AnalysisHash, Cents, CurveOverride, CurveSpan, FrameClass, FrameCount, Layered, Note,
+        NoteId, OutputSpan, Phrase, PitchMarksHash, SourceFrame, SourceHash, TimeMap, TimeMapInput,
+        TimeMapParams, TimingLayers, TrackFrame, resolve_time_map,
     };
-    use vox_render::{PhraseRenderInput, PsolaRenderer};
+    use vox_render::{
+        GapKey, GapRenderInput, PhraseRenderInput, PsolaRenderer, PsolaTimeRenderer, RenderKey,
+        TimeRenderInput, TimeRenderKey, TimeRenderParams, TimeRenderedSegment, TimeVoiceRenderer,
+        render_gap,
+    };
     use vox_testkit::formant_voice;
 
     use super::*;
@@ -346,11 +408,15 @@ mod tests {
     fn request_with(samples: Vec<f32>, range: SourceRange) -> RenderRequest {
         let phrase = phrase(note(range.start.0, range.end.0));
         RenderRequest {
-            key: make_key(&phrase, range, "probe-1"),
+            key: ElementKey::Phrase(make_key(&phrase, range, "probe-1")),
             version: 1,
             source: Arc::new(VecSource { samples }),
-            phrase,
+            work: ElementWork::Phrase {
+                phrase,
+                target: range,
+            },
             range,
+            output: output_at(range.start.0, range.end.0 - range.start.0),
             frames: tiny_frames(48_000),
             pitch_marks: empty_marks(),
         }
@@ -671,13 +737,17 @@ mod tests {
         let phrase = phrase(raised);
         let range = span(0, TOTAL as u64);
         RenderRequest {
-            key: make_key(&phrase, range, "psola-1"),
+            key: ElementKey::Phrase(make_key(&phrase, range, "psola-1")),
             version: 1,
             source: Arc::new(VecSource {
                 samples: vowel.samples,
             }),
-            phrase,
+            work: ElementWork::Phrase {
+                phrase,
+                target: range,
+            },
             range,
+            output: output_at(0, TOTAL as u64),
             frames: Arc::new(frames),
             pitch_marks: Arc::new(marks),
         }
@@ -725,5 +795,309 @@ mod tests {
             .filter(|(source, rendered)| source.to_bits() != rendered.to_bits())
             .count();
         assert!(differing > 1_000, "{differing}");
+    }
+
+    // ---- 3 種の要素 ----
+
+    fn output_at(start: u64, len: u64) -> OutputSpan {
+        OutputSpan {
+            start: TrackFrame(start as i64),
+            len: FrameCount(len),
+        }
+    }
+
+    /// `phrases` のとおりの、長さ `source_len` の音源の時間マップ。
+    fn time_map_of(phrases: &[Arc<Phrase>], frames: &AnalysisFrames, source_len: u64) -> TimeMap {
+        resolve_time_map(&TimeMapInput {
+            phrases,
+            frames: Some(frames),
+            source_len: FrameCount(source_len),
+            sample_rate: RATE,
+            params: &TimeMapParams::default(),
+        })
+    }
+
+    /// `request` を時間を変えるフレーズの要素にする (`range` と `output` は要素の範囲)。
+    fn into_time_request(
+        mut request: RenderRequest,
+        phrases: Vec<Arc<Phrase>>,
+        range: SourceRange,
+        output: OutputSpan,
+    ) -> RenderRequest {
+        let source_len = request.source.frames().0;
+        let time_map = Arc::new(time_map_of(&phrases, &request.frames, source_len));
+        let targets = vec![range; phrases.len()];
+        request.key = ElementKey::Time(TimeRenderKey::new(
+            SourceHash([1; 32]),
+            AnalysisHash([2; 32]),
+            PitchMarksHash([3; 32]),
+            &phrases,
+            &targets,
+            range,
+            output,
+            &time_map,
+            &TimeRenderParams::default(),
+            RATE,
+            "time-probe-1",
+        ));
+        request.work = ElementWork::Time {
+            phrases,
+            targets,
+            time_map,
+        };
+        request.range = range;
+        request.output = output;
+        request
+    }
+
+    /// `request` を間の要素にする (`range` は間の元音源の範囲)。
+    fn into_gap_request(
+        mut request: RenderRequest,
+        range: SourceRange,
+        material: Option<SourceRange>,
+        output: OutputSpan,
+    ) -> RenderRequest {
+        request.key = ElementKey::Gap(GapKey::new(
+            SourceHash([1; 32]),
+            request.source.frames(),
+            range,
+            material,
+            output.len.0,
+            &TimeRenderParams::default(),
+            RATE,
+            "gap-probe-1",
+        ));
+        request.work = ElementWork::Gap { material };
+        request.range = range;
+        request.output = output;
+        request
+    }
+
+    /// 決まった数のサンプルを返す、時間を変えるレンダラー。
+    struct FixedLength(usize);
+
+    impl TimeVoiceRenderer for FixedLength {
+        fn method(&self) -> &'static str {
+            "fixed-1"
+        }
+
+        fn render(&self, input: &TimeRenderInput<'_>) -> TimeRenderedSegment {
+            TimeRenderedSegment {
+                output: input.output,
+                samples: vec![0.25; self.0],
+            }
+        }
+    }
+
+    /// 時間と間のレンダラーが、どちらも `samples` 個のサンプルを返すレンダラーの組。
+    fn fixed_renderers(samples: usize) -> Renderers {
+        Renderers {
+            time: Arc::new(FixedLength(samples)),
+            gap: Arc::new(move |_: &GapRenderInput<'_>| vec![0.25; samples]),
+            ..Renderers::default()
+        }
+    }
+
+    fn submit_and_wait(jobs: &mut RenderJobs, request: RenderRequest) -> RenderDone {
+        jobs.submit(request);
+        let done = wait_done(jobs);
+        assert!(done.is_some(), "結果が返らない");
+        done.expect("結果")
+    }
+
+    /// `request` を出し、同じ音源の範囲と重なるジョブとして数えられることを確かめてから、成功した結果を返す。
+    fn result_of(jobs: &mut RenderJobs, request: RenderRequest) -> Arc<RenderedSegment> {
+        let range = request.range;
+        jobs.submit(request);
+        assert!(jobs.overlaps_in_flight(SourceHash([1; 32]), &range));
+        assert!(!jobs.overlaps_in_flight(SourceHash([9; 32]), &range));
+        let done = wait_done(jobs);
+        assert!(done.is_some(), "結果が返らない");
+        let result = done.expect("結果").result;
+        assert_eq!(result.as_ref().err(), None, "成功する");
+        result.expect("成功")
+    }
+
+    fn sample_bits(samples: &[f32]) -> Vec<u32> {
+        samples.iter().map(|sample| sample.to_bits()).collect()
+    }
+
+    #[test]
+    fn each_kind_of_work_matches_a_direct_call() {
+        let mut jobs = RenderJobs::new(WorkerPool::with_threads(1), Arc::new(PsolaRenderer));
+
+        // フレーズ: 書き出す範囲と、目標のカーブを求める範囲を分ける。 描いた区間の端のつなぎは範囲の内側の
+        // フレームだけに入るので、目標の範囲が違うと音が変わる
+        let mut request = psola_request();
+        let mut drawn = note(2_400, 7_200);
+        let points = CurveSpan::new(vec![
+            (SourceFrame(2_640), Cents(200.0)),
+            (SourceFrame(4_800), Cents(200.0)),
+        ])
+        .expect("2 点の区間");
+        drawn.curve_override =
+            Some(CurveOverride::new(vec![points], span(2_400, 7_200)).expect("音符の中"));
+        let drawn = phrase(drawn);
+        let (range, target) = (span(2_400, 7_440), span(0, TOTAL as u64));
+        let direct_toward = |target| {
+            PsolaRenderer.render(&PhraseRenderInput {
+                source: request.source.as_ref(),
+                phrase: &drawn,
+                range,
+                target,
+                frames: &request.frames,
+                pitch_marks: &request.pitch_marks,
+            })
+        };
+        let (direct, own) = (direct_toward(target), direct_toward(range));
+        assert!(sample_bits(&direct.samples) != sample_bits(&own.samples));
+        request.key = ElementKey::Phrase(make_key(&drawn, range, "psola-1"));
+        request.work = ElementWork::Phrase {
+            phrase: Arc::clone(&drawn),
+            target,
+        };
+        request.range = range;
+        request.output = output_at(2_400, 5_040);
+        let made = result_of(&mut jobs, request);
+        assert_eq!(made.range, range);
+        assert!(sample_bits(&made.samples) == sample_bits(&direct.samples));
+
+        // 時間を変えるフレーズ: 後ろへ動かして短くした音符
+        let mut moved = note(2_400, 7_200);
+        moved.center.manual = Some(Cents(5_900.0));
+        moved.timing.manual = Some(output_at(2_880, 4_320));
+        let phrases = vec![phrase(moved)];
+        let (range, output) = (span(1_200, 8_400), output_at(1_440, 7_200 - 480));
+        let request = into_time_request(psola_request(), phrases.clone(), range, output);
+        let time_map = time_map_of(&phrases, &request.frames, TOTAL as u64);
+        let direct = PsolaTimeRenderer.render(&TimeRenderInput {
+            source: request.source.as_ref(),
+            phrases: &phrases,
+            targets: &[range],
+            time_map: &time_map,
+            output,
+            range,
+            frames: &request.frames,
+            pitch_marks: &request.pitch_marks,
+            params: &TimeRenderParams::default(),
+        });
+        let made = result_of(&mut jobs, request);
+        assert_eq!(made.range, range);
+        assert_eq!(made.samples.len(), 6_720);
+        assert!(sample_bits(&made.samples) == sample_bits(&direct.samples));
+
+        // 間: 延ばす。 素材の範囲も渡る
+        let (region, material) = (span(7_200, 7_680), Some(span(4_800, 8_400)));
+        let request = into_gap_request(psola_request(), region, material, output_at(7_200, 4_800));
+        let direct = render_gap(&GapRenderInput {
+            source: request.source.as_ref(),
+            region,
+            material,
+            output_len: 4_800,
+            params: &TimeRenderParams::default(),
+        });
+        let made = result_of(&mut jobs, request);
+        assert_eq!(made.range, region);
+        assert_eq!(made.samples.len(), 4_800);
+        assert!(sample_bits(&made.samples) == sample_bits(&direct));
+    }
+
+    #[test]
+    fn a_time_or_gap_result_of_the_wrong_length_is_a_failure() {
+        let mut jobs = RenderJobs::new(WorkerPool::with_threads(1), ProbeRenderer::doubling());
+        // モノラルで、出力は 6 フレーム
+        let (range, output) = (span(0, 4), output_at(0, 6));
+        for samples in [6, 5, 7] {
+            jobs.set_renderers(fixed_renderers(samples));
+            let phrases = vec![phrase(note(0, 4))];
+            let time = into_time_request(request(&[0.0; 4]), phrases, range, output);
+            let gap = into_gap_request(request(&[0.0; 4]), range, None, output);
+            for made in [time, gap] {
+                let result = submit_and_wait(&mut jobs, made).result;
+                if samples == 6 {
+                    assert_eq!(result.as_ref().err(), None, "出力の長さと同じ結果は成功");
+                    let rendered = result.expect("成功");
+                    assert_eq!(rendered.samples, vec![0.25; 6]);
+                    assert_eq!(rendered.range, range);
+                } else {
+                    assert_eq!(
+                        result.err(),
+                        Some(format!(
+                            "レンダリング結果のサンプル数 {samples} が要求した 6 と違います"
+                        ))
+                    );
+                }
+            }
+        }
+    }
+
+    /// 2 チャンネルの音源。
+    struct StereoSource {
+        samples: Vec<f32>,
+    }
+
+    // SAFETY: `&self` からは `Vec` を変えられず、`interleaved` は毎回同じ `Vec` の中身を返す。
+    // チャンネル数が 2 で、テストが渡す長さは偶数なので、長さは `frames() × channels()` になる。
+    unsafe impl SourceSamples for StereoSource {
+        fn interleaved(&self) -> &[f32] {
+            &self.samples
+        }
+        fn channels(&self) -> u16 {
+            2
+        }
+        fn sample_rate(&self) -> u32 {
+            48_000
+        }
+        fn frames(&self) -> FrameCount {
+            FrameCount(self.samples.len() as u64 / 2)
+        }
+    }
+
+    #[test]
+    fn a_stereo_time_result_is_checked_by_output_length() {
+        let mut jobs = RenderJobs::new(WorkerPool::with_threads(1), ProbeRenderer::doubling());
+        // 元音源は 100 フレーム、出力は 150 フレーム
+        let (range, output) = (span(0, 100), output_at(0, 150));
+        // 300: 出力の長さ × 2。 200: 元音源の長さ × 2。 150: チャンネル数を掛け忘れた数
+        for samples in [300, 200, 150] {
+            jobs.set_renderers(fixed_renderers(samples));
+            let mut stereo = request(&[0.0; 4]);
+            stereo.source = Arc::new(StereoSource {
+                samples: vec![0.0; 200],
+            });
+            let phrases = vec![phrase(note(0, 100))];
+            let made = into_time_request(stereo, phrases, range, output);
+            let result = submit_and_wait(&mut jobs, made).result;
+            if samples == 300 {
+                assert_eq!(result.as_ref().err(), None, "出力の長さ × 2 は成功");
+                assert_eq!(result.expect("成功").samples.len(), 300);
+            } else {
+                assert_eq!(
+                    result.err(),
+                    Some(format!(
+                        "レンダリング結果のサンプル数 {samples} が要求した 300 と違います"
+                    ))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_panicking_gap_is_a_failure() {
+        let mut jobs = RenderJobs::new(WorkerPool::with_threads(1), ProbeRenderer::doubling());
+        jobs.set_renderers(Renderers {
+            gap: Arc::new(|_: &GapRenderInput<'_>| panic!("間の panic (テスト)")),
+            ..Renderers::default()
+        });
+        let (range, output) = (span(0, 4), output_at(0, 4));
+
+        let made = into_gap_request(request(&[0.0; 4]), range, None, output);
+        let done = submit_and_wait(&mut jobs, made);
+
+        assert_eq!(done.result.err().as_deref(), Some("間の panic (テスト)"));
+        // プールは動き続ける
+        jobs.set_renderers(fixed_renderers(4));
+        let made = into_gap_request(request(&[0.0; 4]), range, None, output);
+        assert!(submit_and_wait(&mut jobs, made).result.is_ok());
     }
 }

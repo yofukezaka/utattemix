@@ -602,20 +602,17 @@ fn assemble_plan(
                 source.interleaved()[from * width..(from + len) * width].to_vec()
             }
             TimePlannedKind::Render { phrase, target } => {
-                // のりしろを止めた要素 (`target` が書き出す範囲より広い) は、`target` の範囲で作って書き出す範囲だけ切り出す
-                let made = PsolaRenderer.render(&PhraseRenderInput {
-                    source,
-                    phrase,
-                    range: *target,
-                    frames: &analyzed.frames,
-                    pitch_marks: &analyzed.pitch_marks,
-                });
-                let skip = usize::try_from(element.source.start.0.saturating_sub(target.start.0))
-                    .unwrap_or(usize::MAX);
-                made.samples
-                    .get(skip.saturating_mul(width)..skip.saturating_add(len).saturating_mul(width))
-                    .ok_or_else(|| "要素の出力の長さが合いません".to_string())?
-                    .to_vec()
+                // のりしろを止めた要素は、`target` が書き出す範囲より広い (目標のカーブは止める前の範囲で求める)
+                PsolaRenderer
+                    .render(&PhraseRenderInput {
+                        source,
+                        phrase,
+                        range: element.source,
+                        target: *target,
+                        frames: &analyzed.frames,
+                        pitch_marks: &analyzed.pitch_marks,
+                    })
+                    .samples
             }
             TimePlannedKind::TimeRender { phrases, targets } => {
                 PsolaTimeRenderer
@@ -892,6 +889,93 @@ mod tests {
             plan,
             &TimeRenderParams::default(),
         )
+    }
+
+    #[test]
+    fn a_stopped_margin_is_rendered_over_the_written_range_like_playback() {
+        // 全体が有声の母音。 音符 [2400, 7200) を 200 セント上げる。 目標の範囲ののりしろは 960 フレーム、
+        // 書き出す範囲ののりしろは 480 フレームに止めてある
+        let vowel = vox_testkit::formant_voice(48_000, 9_600, |_| 5_700.0, |_| 1.0);
+        let class = vec![FrameClass::Voiced; 40];
+        let frames = AnalysisFrames::new(
+            48_000,
+            240,
+            1,
+            vec![Some(Cents(5_700.0)); 40],
+            vec![Some(Cents(0.0)); 40],
+            vec![1.0; 40],
+            vec![-20.0; 40],
+            class,
+        )
+        .expect("解析のフレームの値");
+        let marks = vowel
+            .cycle_starts
+            .iter()
+            .map(|start| SourceFrame(*start as u64))
+            .collect();
+        let pitch_marks =
+            PitchMarks::new(SourceHash([1; 32]), AnalysisHash([2; 32]), 48_000, 1, marks)
+                .expect("狭義に増えるマーク");
+        let analyzed = Analyzed {
+            frames,
+            pitch_marks,
+            ..empty_analyzed()
+        };
+        let mut raised = hand_note(1, 2_400, 7_200);
+        raised.center = Layered {
+            base: Cents(5_700.0),
+            auto: None,
+            manual: Some(Cents(5_900.0)),
+        };
+        let phrase = Arc::new(Phrase::new(vec![raised]).expect("1 音符"));
+        let range = |start, end| SourceRange {
+            start: SourceFrame(start),
+            end: SourceFrame(end),
+        };
+        let (written, target) = (range(1_920, 7_680), range(1_440, 8_160));
+        let plan = [
+            source_element(0, 1_920, 0),
+            TimePlannedSegment {
+                output: OutputSpan {
+                    start: TrackFrame(1_920),
+                    len: FrameCount(5_760),
+                },
+                source: written,
+                kind: TimePlannedKind::Render {
+                    phrase: Arc::clone(&phrase),
+                    target,
+                },
+            },
+            source_element(7_680, 1_920, 7_680),
+        ];
+        let source = MemorySource::new(&vowel.samples, 1, 48_000).expect("モノラルの音源");
+        let time_map = resolve_time_map(&TimeMapInput {
+            phrases: std::slice::from_ref(&phrase),
+            frames: Some(&analyzed.frames),
+            source_len: FrameCount(9_600),
+            sample_rate: 48_000,
+            params: &TimeMapParams::default(),
+        });
+        let output = assemble_plan(
+            &source,
+            &analyzed,
+            &time_map,
+            &plan,
+            &TimeRenderParams::default(),
+        )
+        .expect("つなげる");
+
+        let playback = PsolaRenderer.render(&PhraseRenderInput {
+            source: &source,
+            phrase: &phrase,
+            range: written,
+            target,
+            frames: &analyzed.frames,
+            pitch_marks: &analyzed.pitch_marks,
+        });
+        let bits = |samples: &[f32]| samples.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(output.len(), 9_600);
+        assert!(bits(&output[1_920..7_680]) == bits(&playback.samples));
     }
 
     #[test]

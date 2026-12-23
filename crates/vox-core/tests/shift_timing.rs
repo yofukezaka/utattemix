@@ -452,15 +452,16 @@ fn direct_render(samples: &[f32], channels: u16) -> Vec<f32> {
                 source.interleaved()[from * width..(from + len) * width].to_vec()
             }
             TimePlannedKind::Render { phrase, target } => {
-                let made = PsolaRenderer.render(&PhraseRenderInput {
-                    source: &source,
-                    phrase,
-                    range: *target,
-                    frames: &analyzed.frames,
-                    pitch_marks: &analyzed.pitch_marks,
-                });
-                let skip = (element.source.start.0 - target.start.0) as usize * width;
-                made.samples[skip..skip + len * width].to_vec()
+                PsolaRenderer
+                    .render(&PhraseRenderInput {
+                        source: &source,
+                        phrase,
+                        range: element.source,
+                        target: *target,
+                        frames: &analyzed.frames,
+                        pitch_marks: &analyzed.pitch_marks,
+                    })
+                    .samples
             }
             TimePlannedKind::TimeRender { phrases, targets } => {
                 PsolaTimeRenderer
