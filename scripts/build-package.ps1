@@ -14,8 +14,9 @@ $PSNativeCommandArgumentPassing = 'Standard'
 
 . (Join-Path $PSScriptRoot 'package-paths.ps1')
 
-# 今いるフォルダでなく、このスクリプトの場所から決める
-$root = [System.IO.Path]::GetDirectoryName($PSScriptRoot)
+# 今いるフォルダでなく、このスクリプトの場所から決める。 呼んだときの大小の表記が cargo に渡ると、
+# パスの置き換えが合わなくなるので、ファイルシステム上の表記にそろえる
+$root = Get-ActualPath ([System.IO.Path]::GetDirectoryName($PSScriptRoot))
 $target = 'x86_64-pc-windows-msvc'
 $distDirectory = Join-Path $root 'dist'
 # 普段の target/release と作り直し合わないように分ける
@@ -86,9 +87,17 @@ function Invoke-ReleaseBuild {
     }
     # --config の配列は .cargo/config.toml の配列とつながるので、静的リンクの設定も残る
     $config = "target.$target.rustflags=[$($flags -join ', ')]"
-    cargo build --release -p vox-app --locked --target $target --target-dir $targetDirectory --config $config
-    if ($LASTEXITCODE -ne 0) {
-        throw "cargo build が失敗した (exit $LASTEXITCODE)。 上の cargo の出力を直してから、もう一度実行する"
+    # 依存のソースは CARGO_HOME の指定の表記のままコンパイルされるので、cargo が見る値も置き換える表記にする
+    $previousCargoHome = $env:CARGO_HOME
+    $env:CARGO_HOME = $places[1].Path
+    try {
+        cargo build --release -p vox-app --locked --target $target --target-dir $targetDirectory --config $config
+        $exitCode = $LASTEXITCODE
+    } finally {
+        $env:CARGO_HOME = $previousCargoHome
+    }
+    if ($exitCode -ne 0) {
+        throw "cargo build が失敗した (exit $exitCode)。 上の cargo の出力を直してから、もう一度実行する"
     }
 }
 
@@ -134,32 +143,32 @@ try {
             throw "ビルドの後に utattemix.exe がない。 target/package を消してから、もう一度実行する"
         }
 
-        [void][System.IO.Directory]::CreateDirectory($distDirectory)
-        $zipStream = [System.IO.File]::Open($zipPartial, [System.IO.FileMode]::CreateNew)
         try {
-            # 日本語の名前を UTF-8 として記録する
-            $archive = [System.IO.Compression.ZipArchive]::new($zipStream, [System.IO.Compression.ZipArchiveMode]::Create, $false, [System.Text.Encoding]::UTF8)
+            [void][System.IO.Directory]::CreateDirectory($distDirectory)
+            $zipStream = [System.IO.File]::Open($zipPartial, [System.IO.FileMode]::CreateNew)
             try {
-                Add-ZipEntry $archive "$name/utattemix.exe" ([System.IO.File]::ReadAllBytes($exePath))
-                foreach ($entryName in $documents.Keys) {
-                    $text = [System.IO.File]::ReadAllText((Join-Path $root $documents[$entryName]), [System.Text.Encoding]::UTF8)
-                    if ($documents[$entryName] -eq 'packaging/readme.txt') { $text = $text.Replace('{{VERSION}}', $version) }
-                    Add-ZipEntry $archive "$name/$entryName" (ConvertTo-PackagedText $text)
+                # 日本語の名前を UTF-8 として記録する
+                $archive = [System.IO.Compression.ZipArchive]::new($zipStream, [System.IO.Compression.ZipArchiveMode]::Create, $false, [System.Text.Encoding]::UTF8)
+                try {
+                    Add-ZipEntry $archive "$name/utattemix.exe" ([System.IO.File]::ReadAllBytes($exePath))
+                    foreach ($entryName in $documents.Keys) {
+                        $text = [System.IO.File]::ReadAllText((Join-Path $root $documents[$entryName]), [System.Text.Encoding]::UTF8)
+                        if ($documents[$entryName] -eq 'packaging/readme.txt') { $text = $text.Replace('{{VERSION}}', $version) }
+                        Add-ZipEntry $archive "$name/$entryName" (ConvertTo-PackagedText $text)
+                    }
+                } finally {
+                    $archive.Dispose()
                 }
             } finally {
-                $archive.Dispose()
+                $zipStream.Dispose()
             }
-        } finally {
-            $zipStream.Dispose()
-        }
 
-        $hash = (Get-FileHash -LiteralPath $zipPartial -Algorithm SHA256).Hash.ToLowerInvariant()
-        [System.IO.File]::WriteAllText($sumPartial, "$hash  $name.zip`n", [System.Text.UTF8Encoding]::new($false))
-        try {
+            $hash = (Get-FileHash -LiteralPath $zipPartial -Algorithm SHA256).Hash.ToLowerInvariant()
+            [System.IO.File]::WriteAllText($sumPartial, "$hash  $name.zip`n", [System.Text.UTF8Encoding]::new($false))
             [System.IO.File]::Move($zipPartial, $zipPath)
             [System.IO.File]::Move($sumPartial, $sumPath)
         } catch {
-            throw "$name.zip と $name.zip.sha256 を dist/ に置けない: $($_.Exception.Message) dist/ の同じ名前のものを消してから、もう一度実行する"
+            throw "dist/ に ZIP を作れない ($name.zip と $name.zip.sha256): $($_.Exception.Message) dist がファイルでないこと、空きがあること、書き込めることを確かめ、dist/ の同じ名前のものを消してから、もう一度実行する"
         }
         $succeeded = $true
     } finally {
