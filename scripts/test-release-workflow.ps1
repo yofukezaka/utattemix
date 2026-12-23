@@ -570,6 +570,7 @@ try {
         foreach ($step in (Get-RunStep $workflow 'verify' 'changelog-entry.ps1'), $uploads[0]) {
             Assert-Equal "github.event_name == 'push'" $step.if '変更点の段の条件'
         }
+        Assert-Equal 'version' (Get-RunStep $workflow 'verify' 'check-release-version.ps1').id '版を照合する段の id'
         Assert-Equal '${{ steps.version.outputs.version }}' (Get-Job $workflow 'verify').outputs.version 'verify の出力'
         $paths = @($uploads[1].with.path.TrimEnd("`n").Split("`n"))
         Assert-Equal ('dist/utattemix-${{ needs.verify.outputs.version }}-windows-x64.zip,' +
@@ -829,6 +830,7 @@ try {
         $sleeps = @([System.IO.File]::ReadAllLines((Join-Path $fixture.State 'sleeps')))
         Assert-Equal '5,5,5,5,5,5,5,5,5,5' ($sleeps -join ',') '待つ秒数'
         Assert-Contains $result.Output "https://github.com/$repository/releases" '確かめる場所'
+        Assert-Contains $result.Output '作ったリリースを、一覧で見つけられていない (現れていないか、一覧を取れていない)' '打ち切るときの知らせ'
     }
 } finally {
     if ([System.IO.Directory]::Exists($workDirectory)) {

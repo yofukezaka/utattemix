@@ -228,7 +228,7 @@ jobs:
               if [[ -n $made ]]; then
                 describe "$made"
               else
-                echo "  作ったリリースは、一覧に現れていない"
+                echo "  作ったリリースを、一覧で見つけられていない (現れていないか、一覧を取れていない)"
               fi
               exit 1
             fi
