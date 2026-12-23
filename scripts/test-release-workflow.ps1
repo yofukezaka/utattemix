@@ -378,6 +378,8 @@ echo "$1" >> "$(cygpath -u "$FAKE_STATE")/sleeps"
 # 本物の gh に届かないように、偽の gh が先に見つかることを確かめてから段を流す
 $launcher = @'
 set -u
+# PowerShell から起動すると、/usr/bin が PATH になく cygpath が見つからないことがある
+export PATH="/usr/bin:$PATH"
 fake=$(cygpath -u "$FAKE_BIN")
 export PATH="$fake:/usr/bin:$PATH"
 if [[ $(command -v gh) != "$fake/gh" || $(command -v sleep) != "$fake/sleep" || $(gh --fake-probe) != fake-gh ]]; then
