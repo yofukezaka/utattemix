@@ -369,6 +369,48 @@ fn a_loop_wrap_swaps_in_the_spare_resampler() {
 }
 
 #[test]
+fn l11_a_loop_range_wrap_swaps_in_the_spare_resampler() {
+    // ループ範囲の折り返しも、今のループの折り返しと同じ経路を通り、予備のリサンプラーに入れ替わる。
+    let mut rig = Rig::new(48000, vec![track(1, vec![0.5; 44100], 1, 44100)]);
+    let first = rig.active_serial(1).unwrap();
+    assert_eq!(rig.handle.spare_count(), 1);
+    rig.send(TransportCommand::SetLoop(true));
+    rig.send(TransportCommand::SetLoopRange(Some((24000, 24512))));
+    rig.play(24000);
+    rig.read(256);
+    assert_eq!(rig.active_serial(1), Some(first));
+    // 512 フレームで折り返す。 折り返しは続きの位置ではないので、予備に入れ替わる。
+    rig.read(512);
+    assert_ne!(rig.active_serial(1), Some(first));
+    assert_eq!(rig.handle.spare_count(), 0);
+    assert_eq!(rig.handle.try_recv_error(), None);
+    assert!(rig.is_playing());
+}
+
+#[test]
+fn l11_a_range_set_while_playing_plays_a_resampled_track_exactly_like_a_range_set_before() {
+    let tracks = || vec![track(1, sine(44100, 440.0, 0.5, 44100), 1, 44100)];
+    // 範囲を先に決めて再生する (再生中に決めた場合と、同じ音になることの基準)。
+    let mut reference = Rig::new(48000, tracks());
+    reference.send(TransportCommand::SetLoop(true));
+    reference.send(TransportCommand::SetLoopRange(Some((24000, 24512))));
+    reference.play(24000);
+    let expected = reference.read(2048);
+    // 再生を始めてから範囲を決める。 続きの位置なので、リサンプラーは入れ替わらない。
+    let mut rig = Rig::new(48000, tracks());
+    rig.send(TransportCommand::SetLoop(true));
+    rig.play(24000);
+    let mut actual = rig.read(256);
+    let first = rig.active_serial(1).unwrap();
+    rig.send(TransportCommand::SetLoopRange(Some((24000, 24512))));
+    assert_eq!(rig.active_serial(1), Some(first));
+    actual.extend(rig.read(2048 - 256));
+    assert_eq!(rig.handle.try_recv_error(), None);
+    assert!(rig.is_playing());
+    assert_eq!(bits(&actual), bits(&expected));
+}
+
+#[test]
 fn a_resampler_delivered_after_a_rate_change_is_used_without_a_new_snapshot() {
     let a = track(1, vec![0.5; 44100], 1, 44100);
     let mut rig = Rig::new(48000, vec![a.clone()]);

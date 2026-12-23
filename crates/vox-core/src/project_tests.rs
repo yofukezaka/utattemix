@@ -79,6 +79,13 @@ pub(crate) struct Rig {
     pub(crate) tmp: TempDir,
 }
 
+impl Drop for Rig {
+    /// 止めたままの開く操作があっても、セッションを捨てるときにワーカーが戻れるようにする。
+    fn drop(&mut self) {
+        self.fake.release_opens();
+    }
+}
+
 impl Rig {
     pub(crate) fn new() -> Rig {
         Rig::with(RigOptions::default())

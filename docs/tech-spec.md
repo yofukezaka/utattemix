@@ -437,6 +437,37 @@ struct TimingLayers {
 - 再生・停止・シークなどの操作は rtrb の SPSC キューで送る。再生位置は原子変数で、メーター値はリングバッファで UI に返す。
 - デバッグビルドでは assert_no_alloc でコールバック内のメモリ確保を検出する。
 
+### ループ範囲の再生（f147）
+
+再生の決まり（`docs/spec.md` の「トラックと再生」）を実装する形。 判断は [ADR 0049](adr/0049-loop-range.md)。
+
+- **トランスポートの状態とコマンド**（vox-engine の `transport.rs`）：`Transport` は、範囲選択の再生の範囲（`range`）とは別に、フレームのループ範囲（`loop_range: Option<(u64, u64)>`。出力のフレーム番号の [a, b)）を持つ。 `TransportState::loop_range` が同じ値で、`state` と `restore` で出し入れする。 コマンドは次の 2 つを加えた。
+  - `TransportCommand::SetLoopRange(Option<(u64, u64)>)`：ループ範囲を決める（`None` で消す）。 再生中でも受け付け、再生は止めない。 再生位置・範囲選択の再生・ループのオン・オフは変えない。
+  - `TransportCommand::ClearPlayRange`：範囲選択の再生だけをやめ、今の位置から続ける。 再生位置と再生の開始位置（`play_start`。停止で戻る位置）、ループ、ループ範囲は変えない（`Seek` は再生中だと再生の開始位置も変えるので使えない）。
+  - `Reset`（ドキュメントの差し替え）は、停止・再生位置 0・再生の開始位置 0・範囲選択なしにするだけで、ループとループ範囲は変えない。
+- **終わりの位置と戻り先**：`Transport::limits(project_end) -> (終わりの位置, 戻り先)` が、同じ署名のまま、再生位置も見て、次の表の上から最初に当てはまるもので決める。 `next_chunk` は、毎回これを呼んで区間を切り、終わりに達したら、同じ呼び出しの中で（次の呼び出しを待たずに）折り返すか止める（`resolve_end`）。 折り返しは、今のループと同じく、フレーム単位で途切れない。
+
+  | 状態 | 終わりの位置 | 戻り先 |
+  | --- | --- | --- |
+  | 範囲選択の再生中（`range` あり） | 選択範囲の終わり | 範囲の始め |
+  | ループ再生がオフ | `project_end` | なし（止まる） |
+  | 有効なループ範囲がない | `project_end` | 0 |
+  | 再生位置 < 範囲の終わり | min(範囲の終わり, `project_end`) | 範囲の始め |
+  | 再生位置 ≥ 範囲の終わり | `project_end` | 範囲の始め |
+
+  - 範囲の終わりは `project_end` で切って比べる。 有効なループ範囲（`Transport::effective_loop_range`。非公開）は、ループ再生がオンで、始めが `project_end` より前のもの（範囲選択の再生中は `None` を返すが、表の 1 行目が先に決まるので結果は同じ。範囲の始めが終わりより前なのは、`Session::set_loop_range` が受け付けず、`loop_range_frames` も送らない範囲 (a ≥ b) の守り）。 範囲を変えたり消したりしても、毎回この表を今の再生位置で決め直すので、状態を持ち回らない。
+  - `Transport::wrap_limit(project_end)` は、折り返した後の終わりの位置を返す（範囲選択の再生中は選択範囲の終わり、有効なループ範囲があればその終わり、なければ `project_end`）。
+  - ループ再生がオフのときの停止（`position_after_stop`）は今のままで、範囲の終わりでは止まらない。
+- **先に用意する音**（vox-engine の `engine.rs` と `prefetch.rs`）：先読みのきっかけ（`PrefetchTrigger`）に、折り返した後の終わりの位置 `wrap_limit` を加えた。 先読みの範囲（`output_ranges`）は、1 つ目を `limit`、折り返した後の 2 つ目を `wrap_limit` で切る（折り返した後は、範囲の終わりが終わりの位置になるため）。 エンジンは、再生中に `SetLoopRange`・`SetLoop`・`ClearPlayRange` を受けたら、今の位置を `prefetch_request` に置き、次のコールバックで、新しい `limit`・`wrap_to`・`wrap_limit` のきっかけを出し直す。
+  - リサンプルするトラックの折り返しは、今のループ・シークと同じ経路を通る（`next_chunk` が位置を飛ばし、`take_wrap` が先読みを置き、続かない位置では切り替えを終える。「レンダリングとキャッシュ」の 8 の「終える場面」）。 置き直しが間に合わないときの扱いも、今の折り返しと同じで、新しい仕組みは足さない。
+- **秒の正本**（vox-core の `playback.rs`）：`Playback` が、ループ範囲を秒（`Option<(Seconds, Seconds)>`）で持つ。 `Playback::set_loop_range` は、正本をすぐ変え、エンジンへは `HeldOp::SetLoopRange` で、出力のレートの `seconds_to_frames`（四捨五入）でフレームにして `SetLoopRange` を送る。 丸めた後に a ≥ b になったときは `SetLoopRange(None)` を送り、秒の正本は変えない（`output_worker.rs` の `loop_range_frames`）。 ループ範囲の長さの下限は `MIN_LOOP_RANGE_SECONDS`（0.1 秒）で、判定は `end - start >= MIN_LOOP_RANGE_SECONDS - 1e-9`（ちょうど 0.1 秒を、浮動小数点数の誤差で落とさない。`is_valid_loop_range`）。
+- **`Session` の口**：`loop_range() -> Option<(Seconds, Seconds)>`（正本を読む）、`set_loop_range(Option<(Seconds, Seconds)>) -> bool`（長さが下限より短い、または始め ≥ 終わりなら何もせず `false`）、`can_loop_selection() -> bool`、`loop_selection() -> bool`（できなければ何もせず `false`）。 `can_loop_selection` と `loop_selection` は、選択範囲の終わりを曲の終わり（`project_end(出力のレート) / 出力のレート`）で切り、同じ長さの判定をする。 `loop_selection` は、ループ範囲にする → ループ再生をオンにする → 選択範囲の再生中なら `ClearPlayRange` で続け、そうでなければ（一時停止を含む）再生位置を範囲の始めへ移す（`HeldOp::FollowLoopSelection`）、の 3 つを 1 回で行う。 範囲選択を外すのは、選択を持つ vox-app（f148）。
+- **曲の終わりから再生したとき**：`Playback::do_play` は、再生位置が曲の終わり以降なら、ループ再生がオンで有効なループ範囲（`loop_range_frames` の始めが曲の終わりより前）があるときは範囲の始めから、そうでなければ曲の頭から始める。 再生を始めた位置（`play_start`）も同じ値にする。
+- **出力のレートの変更と開き直し**：ループ範囲のフレーム番号は、位置などのように換算（`convert_state`）せず、そのレートで、秒の正本から作り直す。 `OutputController` の開き直し（`ReopenRequest::loop_range` に秒の正本を渡し、開いた後に `restore_transport` する `TransportState::loop_range` を `loop_range_frames` で作る。開けなかったときも同じ）と、`Playback::set_frame_rate`（影の状態 `shadow` の `loop_range`）の 2 か所である。 古いレートのフレームの値は使わない。 開き直しの間に範囲を変えたり、選択範囲をループ範囲にしたりしたときは、`HeldOp` に溜め、開き直しの後に新しいレートで送る（秒の正本はすぐ変わる）。
+- **ドキュメントの差し替え**：`Playback::document_replaced`（新規・開く・復旧が通る `Session::install` から呼ぶ）が、秒の正本を `None` にし、`SetLoopRange(None)` を `Reset` の前に送る（正本が `None` のときは送らず、差し替えのメッセージを `Reset` の 1 件に保つ）。 ループ再生のオン・オフは変えない。
+- **持たない場所**：ループ範囲は `Playback` が持つ UI の状態で、`Document`・履歴・プロジェクトのファイル・`settings.json` に入れない。 保存していない変更の印にならず、保存形式の版は上がらない。 トラックの削除などで曲が短くなっても秒の値は変えない（有効かどうかは、再生のたびに `project_end` で決まる）。
+- **テスト**：トランスポートの表は `transport.rs` の単体テスト（L1〜L5、L8）、エンジンを通した折り返しと先読みは `engine.rs` と `prefetch.rs` のテスト（ランプ信号。リサンプルするトラックは `engine/resample_tests.rs`。L11）、秒の正本・開き直し・`Session` の口は vox-core の `loop_range_tests.rs`（L4、L6、L7、L9〜L11）が確かめる。
+
 ## GUI の実装
 
 - 座標変換は、すべてのレーンで共有する横軸 `TimeAxis`（時刻⇔x）と、領域ごとの縦軸（波形のレーンの `LaneAxis`、ボーカル編集の音高の `PitchAxis`（セント⇔y））に分ける。波形・音符・グリッドは同じ `TimeAxis` を使う。拡大しても位置がずれないことはこれで保証する。

@@ -30,7 +30,7 @@ use crate::compare::{CompareTarget, compare_route};
 use crate::output_worker::{
     DeliveryKey, FALLBACK_CLOSED_RATE, OpenFailed, Opened, Outcome, OutputController,
     ReopenRequest, Request, TrackToResample, build_resampler, closed_rate_of, convert_state,
-    needs_resampler,
+    loop_range_frames, needs_resampler,
 };
 use crate::registry::SourceRegistry;
 use crate::segment_planner::{RenderInputs, SegmentPlanner};
@@ -39,6 +39,9 @@ use crate::settings_store::{
     SettingsLoad, SettingsWriteKind, SettingsWriter, StoredSettings, read_stored_settings,
 };
 use crate::worker_pool::WorkerPool;
+
+/// ループ範囲の長さの下限 (秒)。 これより短い範囲は受け付けない。
+pub const MIN_LOOP_RANGE_SECONDS: f64 = 0.1;
 
 /// 待ちの上限。 止まったテストを失敗させるためだけの値。
 const WAIT_LIMIT: Duration = Duration::from_secs(30);
@@ -69,6 +72,13 @@ enum HeldOp {
     Stop,
     Seek(Seconds),
     SetLoop(bool),
+    /// ループ範囲を決める (秒。 `None` で消す)。 秒の正本は受けた時点で変えてあり、これはエンジンへ送る分。
+    SetLoopRange(Option<(Seconds, Seconds)>),
+    /// 「選択範囲をループ範囲にする」の最後の段。 再生中なら、選択範囲の再生をやめて今の位置から続け、
+    /// そうでなければ、再生位置を `start` (範囲の始め) へ移す。
+    FollowLoopSelection {
+        start: Seconds,
+    },
     /// 停止して、再生位置と再生の開始位置を 0 にし、範囲をなくす (ループは変えない)。 ドキュメントの差し替え。
     ResetToStart,
 }
@@ -94,13 +104,19 @@ pub(crate) enum ResamplerPolicy {
 }
 
 /// 秒をフレーム番号にする (出力のサンプルレートを掛けて四捨五入。 0.5 は 0 から遠い方)。
-fn seconds_to_frames(seconds: Seconds, rate: u32) -> u64 {
+pub(crate) fn seconds_to_frames(seconds: Seconds, rate: u32) -> u64 {
     let frames = seconds.0 * f64::from(rate);
     if frames.is_nan() || frames <= 0.0 {
         0
     } else {
         frames.round() as u64
     }
+}
+
+/// ループ範囲 [`from`, `to`) の長さが下限 ([`MIN_LOOP_RANGE_SECONDS`]) 以上か。 ちょうど下限の長さを、浮動小数点数の
+/// 誤差で落とさないよう、1e-9 秒の余裕を見る (始めが終わり以降の範囲も、長さが 0 以下なので落ちる)。
+pub(crate) fn is_valid_loop_range(from: Seconds, to: Seconds) -> bool {
+    to.0 - from.0 >= MIN_LOOP_RANGE_SECONDS - 1e-9
 }
 
 pub(crate) struct Playback {
@@ -154,6 +170,9 @@ pub(crate) struct Playback {
     /// 送った操作はすべて反映済み。 リサンプラーの受け渡しは数えない。
     last_transport_pushed: u64,
     selection: Option<(Seconds, Seconds)>,
+    /// ループ範囲 (秒)。 正本。 フレーム番号は、出力のサンプルレートごとにここから作る。 プロジェクト・履歴・
+    /// アプリの設定に入れず、保存しない。
+    loop_range: Option<(Seconds, Seconds)>,
     /// 「比較して聴く」の比較対象。 UI の状態で、保存せず、Undo の履歴に入れない (ループと同じ置き方)。
     compare_target: CompareTarget,
     /// 「左右で比較」のオン・オフ。 `compare_target` が比較なしのときも切り替えられる。
@@ -218,6 +237,7 @@ impl Playback {
             settings: settings.clone(),
             cover_rate: None,
             state: TransportState::default(),
+            loop_range: None,
             frame_rate: FALLBACK_CLOSED_RATE,
             pending_transport: Vec::new(),
             chained: false,
@@ -282,6 +302,7 @@ impl Playback {
             rebuilds_sent: 0,
             last_transport_pushed: 0,
             selection: None,
+            loop_range: None,
             compare_target: CompareTarget::default(),
             split_compare: false,
             rate_check_pending: false,
@@ -720,6 +741,12 @@ impl Playback {
         let keep: HashSet<SourceHash> = new.tracks().iter().map(|track| track.source).collect();
         self.planner.replace_document(&keep);
         self.selection = None;
+        // ループ範囲は、ドキュメントとともに消える (ループ再生のオン・オフは変えない)。 エンジンに範囲が残らないよう、
+        // 消す操作を、再生位置を 0 にする `Reset` の前に送る。 正本が `None` なら、エンジンにも範囲はない (範囲は正本からしか
+        // 作らない) ので送らない。 差し替えで送るメッセージを `Reset` の 1 件に保つため
+        if self.loop_range.is_some() {
+            self.set_loop_range(None);
+        }
         self.operate(HeldOp::ResetToStart);
         self.tracks.clear();
         self.track_sources.clear();
@@ -772,6 +799,8 @@ impl Playback {
     fn set_frame_rate(&mut self, rate: u32) {
         if rate != self.rate {
             self.shadow = convert_state(self.shadow, self.rate, rate);
+            // ループ範囲のフレーム番号は、古いレートの値を換算せず、秒の正本から作り直す
+            self.shadow.loop_range = loop_range_frames(self.loop_range, rate);
             self.rate = rate;
         }
     }
@@ -1017,6 +1046,35 @@ impl Playback {
         self.selection = selection;
     }
 
+    pub(crate) fn loop_range(&self) -> Option<(Seconds, Seconds)> {
+        self.loop_range
+    }
+
+    /// ループ範囲 (秒) を決める。 `None` で消す。 長さの確かめは呼び出し側が行う。 秒の正本はすぐ変え、エンジンへは、
+    /// 出力のレートでフレームにして送る (開き直しの間は、結果を反映した後に送る)。
+    pub(crate) fn set_loop_range(&mut self, range: Option<(Seconds, Seconds)>) {
+        self.loop_range = range;
+        self.operate(HeldOp::SetLoopRange(range));
+    }
+
+    /// 選択範囲を曲の終わりで切った、ループ範囲にできる範囲。 選択範囲がない、切った後が下限より短い、
+    /// トラックがないときは `None`。 曲の終わりの秒は、出力のレートでの曲の終わりのフレームから求める。
+    pub(crate) fn loop_selection_range(&self) -> Option<(Seconds, Seconds)> {
+        let (from, to) = self.selection?;
+        let rate = self.rate;
+        let end = self.snapshot.project_end(rate) as f64 / f64::from(rate);
+        let to = Seconds(to.0.min(end));
+        is_valid_loop_range(from, to).then_some((from, to))
+    }
+
+    /// 選択範囲から決めた `range` (`loop_selection_range` の値) をループ範囲にして、ループ再生をオンにし、再生中なら
+    /// 選択範囲の再生をやめて今の位置から続け、そうでなければ範囲の始めへ移る。 すべて 1 回の呼び出しで行う。
+    pub(crate) fn loop_selection(&mut self, range: (Seconds, Seconds)) {
+        self.set_loop_range(Some(range));
+        self.set_loop(true);
+        self.operate(HeldOp::FollowLoopSelection { start: range.0 });
+    }
+
     /// 開き直しの最中なら受けた順に取っておき、そうでなければすぐ処理する。
     fn operate(&mut self, op: HeldOp) {
         if self.reopen_in_flight > 0 {
@@ -1029,6 +1087,8 @@ impl Playback {
             HeldOp::Stop => self.do_stop(),
             HeldOp::Seek(seconds) => self.do_seek(seconds),
             HeldOp::SetLoop(looping) => self.do_set_loop(looping),
+            HeldOp::SetLoopRange(range) => self.do_set_loop_range(range),
+            HeldOp::FollowLoopSelection { start } => self.do_follow_loop_selection(start),
             HeldOp::ResetToStart => self.do_reset_to_start(),
         }
     }
@@ -1066,7 +1126,16 @@ impl Playback {
             }
             None => {
                 let position = self.shadow.position;
-                (None, if position >= end { 0 } else { position })
+                if position < end {
+                    (None, position)
+                } else {
+                    // 曲の終わりから。 ループ再生がオンで有効なループ範囲があれば範囲の始めから、なければ曲の頭から
+                    // (再生を始めた位置も同じ)
+                    let start = loop_range_frames(self.loop_range, rate)
+                        .filter(|&(from, _)| self.shadow.looping && from < end)
+                        .map_or(0, |(from, _)| from);
+                    (None, start)
+                }
             }
         };
         if self.stream_open {
@@ -1116,6 +1185,25 @@ impl Playback {
     fn do_set_loop(&mut self, looping: bool) {
         self.refresh_shadow();
         self.issue(TransportCommand::SetLoop(looping));
+    }
+
+    /// 秒のループ範囲を、今の出力のレートのフレームにして送る。 丸めた後に始めが終わり以降になれば、範囲なしとして送る
+    /// (秒の正本は変えない)。
+    fn do_set_loop_range(&mut self, range: Option<(Seconds, Seconds)>) {
+        self.refresh_shadow();
+        let frames = loop_range_frames(range, self.rate);
+        self.issue(TransportCommand::SetLoopRange(frames));
+    }
+
+    /// 再生中なら、範囲選択の再生だけをやめる (再生位置と再生の開始位置は変えない)。 そうでなければ、再生位置を
+    /// `start` (秒) へ移す。
+    fn do_follow_loop_selection(&mut self, start: Seconds) {
+        self.refresh_shadow();
+        if !self.shadow.playing {
+            self.do_seek(start);
+        } else if self.shadow.range.is_some() {
+            self.issue(TransportCommand::ClearPlayRange);
+        }
     }
 
     // ---- オーディオ設定 ----
@@ -1182,6 +1270,7 @@ impl Playback {
             settings: self.settings.clone(),
             cover_rate: self.cover_rate,
             state: self.shadow,
+            loop_range: self.loop_range,
             frame_rate: self.rate,
             pending_transport,
             chained: self.reopen_in_flight > 0,

@@ -20,11 +20,12 @@ use vox_engine::{
     OpenFailure, OutputStream, Resampler, ResamplerDelivery, StreamLayer, Transport,
     TransportCommand, TransportState,
 };
-use vox_model::TrackId;
+use vox_model::{Seconds, TrackId};
 
 use crate::audio_settings::{
     AudioSettings, BufferChoice, DeviceChoice, RateChoice, ResolvedOutput, resolve_output,
 };
+use crate::playback::seconds_to_frames;
 
 /// ストリームを開いていない間の出力のサンプルレートのうち、出力デバイスが 1 つもない場合と、決めたレートが
 /// 範囲の外の場合の値。
@@ -70,7 +71,20 @@ pub(crate) fn convert_frames(frame: u64, from: u32, to: u32) -> u64 {
     u64::try_from(rounded).unwrap_or(u64::MAX)
 }
 
+/// 秒のループ範囲を、出力のレート `rate` のフレーム番号にする。 範囲なし、または丸めた後に始めが終わり以降になった
+/// (空になった) ときは `None`。
+pub(crate) fn loop_range_frames(
+    range: Option<(Seconds, Seconds)>,
+    rate: u32,
+) -> Option<(u64, u64)> {
+    let (from, to) = range?;
+    let (from, to) = (seconds_to_frames(from, rate), seconds_to_frames(to, rate));
+    (from < to).then_some((from, to))
+}
+
 /// トランスポートの状態のフレーム番号 (再生位置・再生の開始位置・再生の範囲) を、レート `from` から `to` に変換する。
+/// ループ範囲 (`loop_range`) は変換せず、古いレートの値のまま残る。 呼び出し側が、秒の正本から新しいレートで作り直す
+/// (`loop_range_frames`)。
 pub(crate) fn convert_state(state: TransportState, from: u32, to: u32) -> TransportState {
     TransportState {
         position: convert_frames(state.position, from, to),
@@ -108,6 +122,8 @@ pub(crate) struct ReopenRequest {
     /// ストリームを開いていないときに、エンジンに戻すトランスポートの状態 (`frame_rate` でのフレーム番号)。
     /// ストリームが開いているときは、エンジンから取り出した状態を使う。
     pub(crate) state: TransportState,
+    /// ループ範囲 (秒。 正本)。 `state` のループ範囲は使わず、ここから、開き直したレートで作り直してエンジンに戻す。
+    pub(crate) loop_range: Option<(Seconds, Seconds)>,
     pub(crate) frame_rate: u32,
     /// UI が送れずに手元に残していた操作 (今のストリームのレートでのフレーム番号)。 ストリームが開いて
     /// いるとき、閉じた後のエンジンに、送った操作の後に続けて取り込ませる。
@@ -242,6 +258,7 @@ impl OutputController {
             settings,
             cover_rate,
             state,
+            loop_range,
             frame_rate,
             pending_transport,
             chained,
@@ -295,7 +312,10 @@ impl OutputController {
             Ok(resolved) => resolved,
             Err(error) => {
                 self.engine = Some(engine);
-                let state = stopped(convert_state(state, state_rate, closed_rate));
+                let state = stopped(TransportState {
+                    loop_range: loop_range_frames(loop_range, closed_rate),
+                    ..convert_state(state, state_rate, closed_rate)
+                });
                 self.failed_state = Some((state, closed_rate));
                 return Outcome::OpenFailed(OpenFailed {
                     error,
@@ -309,7 +329,10 @@ impl OutputController {
         };
 
         let rate = resolved.rate;
-        let state = convert_state(state, state_rate, rate);
+        let state = TransportState {
+            loop_range: loop_range_frames(loop_range, rate),
+            ..convert_state(state, state_rate, rate)
+        };
         if self.engine_rate != rate {
             engine.set_output_rate(rate);
             self.engine_rate = rate;
@@ -467,6 +490,7 @@ mod tests {
             play_start: 24000,
             range: Some((24000, 36000)),
             looping: true,
+            loop_range: None,
         };
         assert_eq!(
             convert_state(state, 48000, 44100),
@@ -476,6 +500,7 @@ mod tests {
                 play_start: 22050,
                 range: Some((22050, 33075)),
                 looping: true,
+                loop_range: None,
             }
         );
     }
