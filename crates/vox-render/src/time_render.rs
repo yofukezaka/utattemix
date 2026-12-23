@@ -103,11 +103,11 @@ impl TimeVoiceRenderer for PsolaTimeRenderer {
 ///
 /// 範囲の終わりに達して戻す所がなければ (間が 0 フレームの端)、端数は捨て、作った声を隣の音へ直接つなぐ。
 /// 作り直した部分 (`rebuild` の 1 回の呼び出しの範囲) の両端には、作り直した声から、端のすぐ外に実際に置く音を 1:1 で
-/// 延ばしたものへの 5 ms の線形のつなぎを入れる (範囲が短ければ、範囲の半分まで)。 `psola_stretch` は周期ごとの補正を最初の周期
+/// 延ばしたものへの 5 ms のつなぎを入れる (範囲が短ければ、範囲の半分まで)。 `psola_stretch` は周期ごとの補正を最初の周期
 /// からかけるので、端で元のサンプルとサンプル単位でずれることがあり、つなぎで継ぎ目を消す。 始まりは前の添字の元の
-/// サンプルを持ち越した端数だけずらして続けた音へ、終わりは後ろの元のサンプルを終わりの端数だけずらして手前へ延ばした音
-/// (続く `Window` の頭とつながる) へつなぐ。 つなぎを入れないのは、作り直しがフレーズの境で分かれて声が続く端と、有声の区間
-/// が範囲の外へ続く端 (範囲の始まりや終わりで切れた所) である。
+/// サンプルを持ち越した端数だけずらして続けた音へ線形で、終わりは後ろの元のサンプルを終わりの端数だけずらして手前へ
+/// 延ばした音 (続く `Window` の頭とつながる) へ二乗余弦でつなぐ。 つなぎを入れないのは、作り直しがフレーズの境で分かれて
+/// 声が続く端と、有声の区間が範囲の外へ続く端 (範囲の始まりや終わりで切れた所) である。
 ///
 /// まとめた要素 (くっついたフレーズ) の中で、時間の編集がないフレーズのうち、端数が届かない所は `render_psola`
 /// (今の経路) の結果を写す (音を作り直す編集がないフレーズは、元のサンプルをそのまま写す)。 端数が届く範囲は、前のフレーズから持ち越した端数が生じた作り直しの終わりから、端数が
@@ -697,9 +697,9 @@ impl Block<'_> {
     /// 部分の中の添字 `begin..end` を `psola_stretch` で作り直して置き換える。 持ち越した端数 `delay_in` から始め、
     /// 終わりの端数 (四捨五入したサンプル数) を返す。
     ///
-    /// `joints` が真の端には、作り直した声の側から、端のすぐ外に実際に置く音を 1:1 で延ばしたものへの線形のつなぎを
-    /// 入れる (長さは `ramp` と範囲の長さの半分の小さい方)。 `psola_stretch` が置く位置は、周期ごとの補正が最初の周期から
-    /// かかるので、元のサンプルとサンプル単位でずれることがあり、つなぎなしでは端に継ぎ目ができる。
+    /// `joints` が真の端には、作り直した声の側から、端のすぐ外に実際に置く音を 1:1 で延ばしたものへのつなぎを入れる
+    /// (長さは `ramp` と範囲の長さの半分の小さい方。 重みの形は `join_weights`)。 `psola_stretch` が置く位置は、周期ごとの
+    /// 補正が最初の周期からかかるので、元のサンプルとサンプル単位でずれることがあり、つなぎなしでは端に継ぎ目ができる。
     /// - 始まり: 前の添字の元のサンプルを `delay_in` ずらして続けた音 (部分の先頭なら、先頭の位置から続けた音)
     /// - 終わり: 後ろの添字の元のサンプルを、終わりの端数 `delay_out` ずらして手前へ延ばした音
     fn rebuild(
@@ -720,13 +720,6 @@ impl Block<'_> {
             .map(|shift| (shift / 1200.0).exp2())
             .collect();
         let ramp = self.ramp.min((end - begin) / 2);
-        let edge = |distance: usize| {
-            if ramp == 0 {
-                0.0
-            } else {
-                (distance as f64 / ramp as f64).min(1.0)
-            }
-        };
         let before = if begin == 0 {
             positions[0]
         } else {
@@ -747,12 +740,8 @@ impl Block<'_> {
             }
             let len = output.samples.len();
             for (offset, &value) in output.samples.iter().enumerate() {
-                let from_start = if join_start { edge(offset) } else { 1.0 };
-                let from_end = if join_end {
-                    edge(len - 1 - offset)
-                } else {
-                    1.0
-                };
+                let (from_start, from_end) =
+                    join_weights(offset, len, ramp, (join_start, join_end));
                 let slot = (stretch.first + begin + offset) * self.channels + channel;
                 samples[slot] = if from_start >= 1.0 && from_end >= 1.0 {
                     value
@@ -1024,6 +1013,41 @@ pub(crate) fn is_unchanged_span(segments: &[TimeSegment], start: u64, end: u64) 
         .iter()
         .take_while(|segment| segment.source.start.0 < end)
         .all(|segment| matches!(segment.kind, SegmentKind::Identity { shift } if shift.0 == 0))
+}
+
+/// 作り直した部分の添字 `offset` (部分の長さは `len`) の、両端のつなぎでの作り直した声の重み (始まり, 終わり)。 `ramp` は
+/// つなぎの長さ。 つなぎの外と、つなぎを入れない端は 1。
+///
+/// 端からの距離を `ramp` で割った値を x として、始まりは x (線形)、終わりは `0.5 − 0.5 cos(π x)` (二乗余弦)。 終わりは、
+/// 母音を大きく縮めたり音高が動いていたりすると、作り直した声と相手の音が大きく違うので、両端の傾きを 0 にして折れ目を
+/// 作らない。 相手の側の重みは 1 からの残りで、2 つの重みの和は常に 1。
+fn join_weights(
+    offset: usize,
+    len: usize,
+    ramp: usize,
+    (join_start, join_end): (bool, bool),
+) -> (f64, f64) {
+    let linear = |distance: usize| {
+        if ramp == 0 {
+            0.0
+        } else {
+            (distance as f64 / ramp as f64).min(1.0)
+        }
+    };
+    let from_start = if join_start { linear(offset) } else { 1.0 };
+    let raised_cosine = |x: f64| {
+        if x >= 1.0 {
+            1.0
+        } else {
+            0.5 - 0.5 * (std::f64::consts::PI * x).cos()
+        }
+    };
+    let from_end = if join_end {
+        raised_cosine(linear(len - 1 - offset))
+    } else {
+        1.0
+    };
+    (from_start, from_end)
 }
 
 /// 端数 (サンプル数) を、後ろの元のサンプルをずらすサンプル数 (整数) にする。 有限でなければ 0。
@@ -1933,6 +1957,39 @@ mod tests {
             output_at(&out, 29_700).to_bits(),
             source_at(&scene.samples, 29_700 + 6_000 - delay).to_bits()
         );
+    }
+
+    #[test]
+    fn the_end_of_a_rebuilt_voice_joins_with_a_smooth_ramp() {
+        // 長さ 1000 の作り直した部分の、両端の 240 サンプルのつなぎ
+        let weights = |offset| join_weights(offset, 1_000, 240, (true, true));
+        // 始まりの側は線形
+        for (distance, expected) in [(0, 0.0), (60, 0.25), (120, 0.5), (180, 0.75), (240, 1.0)] {
+            assert_eq!(weights(distance), (expected, 1.0), "始まりから {distance}");
+        }
+        // 終わりの側は二乗余弦 `0.5 − 0.5 cos(π x)` (x は端からの距離 / 240)
+        for (distance, expected) in [
+            (0, 0.0),
+            (60, 0.146_446_6),
+            (120, 0.5),
+            (180, 0.853_553_4),
+            (240, 1.0),
+        ] {
+            let (from_start, from_end) = weights(999 - distance);
+            assert_eq!(from_start, 1.0, "終わりから {distance}");
+            assert!(
+                (from_end - expected).abs() < 1e-6,
+                "終わりから {distance}: {from_end} (期待 {expected})"
+            );
+        }
+        // 両端の値はちょうど 0 と 1 (1 は作り直した声、0 は相手の音をビット単位で写す)
+        assert_eq!(weights(999), (1.0, 0.0));
+        assert_eq!(weights(999 - 240), (1.0, 1.0));
+        // つなぎを入れない端は 1
+        assert_eq!(join_weights(0, 1_000, 240, (false, false)), (1.0, 1.0));
+        assert_eq!(join_weights(999, 1_000, 240, (false, false)), (1.0, 1.0));
+        // つなぎの長さが 0 なら、つなぎを入れる端は 0
+        assert_eq!(join_weights(0, 1, 0, (true, true)), (0.0, 0.0));
     }
 
     #[test]

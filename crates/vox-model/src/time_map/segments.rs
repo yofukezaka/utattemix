@@ -1,8 +1,9 @@
 //! 区分の列と母音の伸縮比。 feature doc `### 区分`。
 //!
 //! 出力時刻は、元音源時刻の順に区分を並べながら数える。 音符の中は、出だしと有声でない部分を 1:1 に、
-//! 有声の伸ばし部分を新しい長さに写す。 間は、最も静かな所だけが長さを変え、その前は前の音符、その後ろは
-//! 次の音符と同じずれの 1:1 になる。 ずれが同じ 1:1 の区分は 1 つにまとめる。
+//! 有声の伸ばし部分を新しい長さに写す。 ただし、後ろの境の有声の子音は、伸ばし部分でも 1:1 に写す。
+//! 間は、最も静かな所だけが長さを変え、その前は前の音符、その後ろは次の音符と同じずれの 1:1 になる。
+//! ずれが同じ 1:1 の区分は 1 つにまとめる。
 
 use crate::{FrameCount, FrameOffset, OutputSpan, SourceFrame, SourceRange, TrackFrame};
 
@@ -115,10 +116,24 @@ fn vowel_totals(note: &NoteLayout, placement: &Placement) -> (u64, u64) {
 
 fn push_note(builder: &mut Builder, note: &NoteLayout, placement: &Placement) {
     builder.identity(range(note.src.start.0, note.onset_end.0));
-    let (_, new_total) = vowel_totals(note, placement);
-    let new_lens = distribute_vowel(&note.voiced_parts, new_total);
+    let (old_total, new_total) = vowel_totals(note, placement);
+    // 1:1 で写す長さ (P)。 子音の全体を 1:1 にすることより、母音を K 残すことを優先する。
+    let kept = note
+        .voiced_consonant_len
+        .min(old_total.min(new_total).saturating_sub(note.vowel_keep));
+    // 有声の子音は最後の伸ばし部分に収まる (`NoteLayout::voiced_consonant_len`) ので、P は最後の部分だけから除ける。
+    debug_assert!(
+        note.voiced_consonant_len <= note.voiced_parts.last().map_or(0, |last| len_of(*last))
+    );
+    // 最後の伸ばし部分の終わりの側を P だけ除く。 除いた所は、下の 1:1 の区分に含まれる。
+    let mut parts = note.voiced_parts.clone();
+    if let Some(last) = parts.last_mut() {
+        last.end = SourceFrame(last.end.0.saturating_sub(kept));
+    }
+    parts.pop_if(|last| len_of(*last) == 0);
+    let new_lens = distribute_vowel(&parts, new_total.saturating_sub(kept));
     let mut cursor = note.onset_end.0;
-    for (part, new_len) in note.voiced_parts.iter().zip(new_lens) {
+    for (part, new_len) in parts.iter().zip(new_lens) {
         builder.identity(range(cursor, part.start.0));
         builder.resized(*part, new_len, Resize::Vowel);
         cursor = part.end.0;
@@ -230,6 +245,8 @@ pub(crate) fn stretch_of(
 
 #[cfg(test)]
 mod tests {
+    use std::ops::Range;
+
     use super::super::fixture::*;
     use super::super::{SegmentKind, TimeMap, TimeMapInput, TimeMapParams, resolve_time_map};
     use super::*;
@@ -910,6 +927,389 @@ mod tests {
             .collect();
         assert_eq!(ratios, vec![Some((1.4, false)), Some((1.0, false)), None]);
         assert_eq!(map.note(NoteId(3)).and_then(|n| n.stretch), None);
+    }
+
+    /// 有声の子音の基準の場面のフレーム。 1000 Hz・ホップ 5、有声 (F0 6000) [0, 900)・無音 [900, 1200)。
+    /// `dips` のフレームを 5900 にする。
+    fn dipped_frames(dips: &[Range<usize>]) -> AnalysisFrames {
+        let base = frames(
+            &[
+                (180, FrameClass::Voiced, -10.0),
+                (60, FrameClass::Silence, -60.0),
+            ],
+            5,
+        );
+        let paints: Vec<_> = dips.iter().map(|dip| (dip.clone(), 5900.0)).collect();
+        with_f0(&base, &paints)
+    }
+
+    /// A と B の境の手前の谷。 [235, 300) (65 ms)。
+    const DIP_BEFORE_B: Range<usize> = 47..60;
+
+    /// B と C の境の手前の谷。 [535, 600)。
+    const DIP_BEFORE_C: Range<usize> = 107..120;
+
+    /// A [0,300)・B [300,600)・C [600,900) (くっつく)。 B は手で決めた音符。
+    fn abc(b_manual: (i64, u64)) -> Vec<crate::Note> {
+        vec![
+            note(1, 0, 300),
+            with_manual(note(2, 300, 600), b_manual.0, b_manual.1),
+            note(3, 600, 900),
+        ]
+    }
+
+    fn stretch(source: (u64, u64), output: (i64, u64)) -> TimeSegment {
+        seg(source, output, SegmentKind::VowelStretch)
+    }
+
+    #[test]
+    fn voiced_consonant_moves_with_the_next_note() {
+        let analysis = dipped_frames(&[DIP_BEFORE_B]);
+        // B を +40。 A の母音の残り [50,235) だけが伸び、子音 [235,300) から B の出だしまで一続き。
+        let later = [
+            identity_seg(0, 50, 0),
+            stretch((50, 235), (50, 225)),
+            identity_seg(235, 650, 40),
+            stretch((650, 900), (690, 210)),
+            identity_seg(900, 1200, 0),
+        ];
+        let map = resolve_default(abc((340, 300)), Some(&analysis), 1200);
+        assert_eq!(map.segments(), &later);
+        assert_covers(&map, 1200);
+        // B を −40。
+        let map = resolve_default(abc((260, 300)), Some(&analysis), 1200);
+        assert_eq!(
+            map.segments(),
+            &[
+                identity_seg(0, 50, 0),
+                stretch((50, 235), (50, 145)),
+                identity_seg(235, 650, -40),
+                stretch((650, 900), (610, 290)),
+                identity_seg(900, 1200, 0),
+            ]
+        );
+        assert_covers(&map, 1200);
+        // B の長さだけを +30 して、B–C の境に谷を置く。 B の母音の残りだけが伸び、子音は C と同じずれ。
+        let map = resolve_default(abc((300, 330)), Some(&dipped_frames(&[DIP_BEFORE_C])), 1200);
+        assert_eq!(
+            map.segments(),
+            &[
+                identity_seg(0, 350, 0),
+                stretch((350, 535), (350, 215)),
+                identity_seg(535, 650, 30),
+                stretch((650, 900), (680, 220)),
+                identity_seg(900, 1200, 0),
+            ]
+        );
+        assert_covers(&map, 1200);
+        // A と B の両方が手で決めた音符の組。
+        let mut both = abc((340, 300));
+        both[0] = with_manual(both[0].clone(), 0, 300);
+        let map = resolve_default(both, Some(&analysis), 1200);
+        assert_eq!(map.segments(), &later);
+        // フレーズの境をまたぐくっついた境。
+        let mut notes = abc((340, 300));
+        let rest = notes.split_off(1);
+        let map = resolve_in_phrases(vec![notes, rest], Some(&analysis), 1200);
+        assert_eq!(map.segments(), &later);
+    }
+
+    #[test]
+    fn the_segment_boundary_is_the_consonant_start() {
+        let map = resolve_default(abc((340, 300)), Some(&dipped_frames(&[DIP_BEFORE_B])), 1200);
+        assert_eq!(segment_at(&map, 234).kind, SegmentKind::VowelStretch);
+        assert_eq!(
+            segment_at(&map, 235).kind,
+            SegmentKind::Identity {
+                shift: FrameOffset(40)
+            }
+        );
+        // 子音 [40,120) の始まりが A [0,120) の出だし [0,50) の中にある。 数えるのは出だしの後ろの 70 だけ。
+        let analysis = with_f0(
+            &frames(
+                &[
+                    (84, FrameClass::Voiced, -10.0),
+                    (36, FrameClass::Silence, -60.0),
+                ],
+                5,
+            ),
+            &[(8..24, 5900.0)],
+        );
+        let notes = vec![note(1, 0, 120), with_manual(note(2, 120, 420), 160, 300)];
+        let params = TimeMapParams::default();
+        let layout = super::super::layout::layout_track(
+            &notes.iter().collect::<Vec<_>>(),
+            &analysis,
+            600,
+            &super::super::params::lengths(&params, SAMPLE_RATE),
+        );
+        assert_eq!(layout.notes[0].voiced_consonant_len, 70);
+        // S = 70、T = 110。 母音を 50 残すので、1:1 は [100,120) の 20。
+        let map = resolve_default(notes, Some(&analysis), 600);
+        assert_eq!(map.segments()[1], stretch((50, 100), (50, 90)));
+        assert_eq!(segment_at(&map, 99).kind, SegmentKind::VowelStretch);
+        assert_eq!(
+            segment_at(&map, 100).kind,
+            SegmentKind::Identity {
+                shift: FrameOffset(40)
+            }
+        );
+    }
+
+    /// 出だし [0, 50)・伸ばし部分 `parts`・有声の子音の長さ `c`・残す母音 50 の音符 [0, `src_end`) を、
+    /// 開始 0・長さ `new_len` に置いたときの区分。
+    fn note_segments(parts: &[(u64, u64)], src_end: u64, c: u64, new_len: u64) -> Vec<TimeSegment> {
+        let note = NoteLayout {
+            src: range(0, src_end),
+            onset_end: SourceFrame(50),
+            voiced_parts: parts
+                .iter()
+                .map(|&(start, end)| range(start, end))
+                .collect(),
+            min_len: 100,
+            vowel_keep: 50,
+            voiced_consonant_len: c,
+        };
+        let mut builder = Builder::default();
+        push_note(
+            &mut builder,
+            &note,
+            &Placement {
+                start: 0,
+                len: new_len,
+            },
+        );
+        builder.segments
+    }
+
+    #[test]
+    fn short_notes_keep_the_vowel_first() {
+        // design doc の `### 1:1 で写す長さ` の表。 S = 200、C = 65、T = 240 は P = 65。
+        assert_eq!(
+            note_segments(&[(50, 250)], 250, 65, 290),
+            vec![
+                identity_seg(0, 50, 0),
+                stretch((50, 185), (50, 175)),
+                identity_seg(185, 250, 40),
+            ]
+        );
+        // S = 100、C = 65、T = 140 は P = 50。
+        assert_eq!(
+            note_segments(&[(50, 150)], 150, 65, 190),
+            vec![
+                identity_seg(0, 50, 0),
+                stretch((50, 100), (50, 90)),
+                identity_seg(100, 150, 40),
+            ]
+        );
+        // S = 100、C = 65、T = 70 は P = 20。
+        assert_eq!(
+            note_segments(&[(50, 150)], 150, 65, 120),
+            vec![
+                identity_seg(0, 50, 0),
+                stretch((50, 130), (50, 50)),
+                identity_seg(130, 150, -30),
+            ]
+        );
+        // S = 50 (長さ 100 の音符) は、C と T がどれでも P = 0。
+        for c in [0, 30, 50] {
+            for t in [30, 80] {
+                assert_eq!(
+                    note_segments(&[(50, 100)], 100, c, 50 + t),
+                    vec![identity_seg(0, 50, 0), stretch((50, 100), (50, t))],
+                    "C {c}、T {t}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn one_to_one_length_boundaries() {
+        // S = 200、C = 65。 (T, P)。 min(S, T) − 50 が −1・0・1、C の 1 つ手前・ちょうど・1 つ先。
+        for (t, p) in [(49, 0), (50, 0), (51, 1), (114, 64), (115, 65), (116, 65)] {
+            let shift = i64::try_from(t).unwrap() - 200;
+            let expected = if p == 0 {
+                vec![identity_seg(0, 50, 0), stretch((50, 250), (50, t))]
+            } else {
+                vec![
+                    identity_seg(0, 50, 0),
+                    stretch((50, 250 - p), (50, t - p)),
+                    identity_seg(250 - p, 250, shift),
+                ]
+            };
+            assert_eq!(
+                note_segments(&[(50, 250)], 250, 65, 50 + t),
+                expected,
+                "T {t}"
+            );
+        }
+        // S が残す母音の長さ 50 の前後 (C = 40、T = S + 100)。
+        assert_eq!(
+            note_segments(&[(50, 99)], 99, 40, 199),
+            vec![identity_seg(0, 50, 0), stretch((50, 99), (50, 149))]
+        );
+        assert_eq!(
+            note_segments(&[(50, 100)], 100, 40, 200),
+            vec![identity_seg(0, 50, 0), stretch((50, 100), (50, 150))]
+        );
+        assert_eq!(
+            note_segments(&[(50, 101)], 101, 40, 201),
+            vec![
+                identity_seg(0, 50, 0),
+                stretch((50, 100), (50, 150)),
+                identity_seg(100, 101, 100),
+            ]
+        );
+        // T を最短の 50 から S + 100 まで 1 ずつ変える。
+        for (s, c) in [(200u64, 65u64), (100, 65), (120, 80), (51, 30)] {
+            let mut previous = None;
+            let mut longest = 0;
+            for t in (50..=s + 100).filter(|&t| t != s) {
+                let segments = note_segments(&[(50, 50 + s)], 50 + s, c, 50 + t);
+                let last = segments.last().unwrap();
+                let tail =
+                    matches!(last.kind, SegmentKind::Identity { .. }) && last.source.start.0 >= 50;
+                let p = if tail { len_of(last.source) } else { 0 };
+                if let Some(previous) = previous {
+                    assert!(
+                        p.abs_diff(previous) <= 1,
+                        "S {s}、C {c}、T {t}: {previous} → {p}"
+                    );
+                }
+                if p > 0 {
+                    let rest = &segments[1];
+                    assert!(
+                        len_of(rest.source) >= 50 && rest.output.len.0 >= 50,
+                        "S {s}、C {c}、T {t}: {segments:?}"
+                    );
+                }
+                previous = Some(p);
+                longest = longest.max(p);
+            }
+            // P は C か S − 50 まで伸びる。
+            assert_eq!(longest, c.min(s - 50), "S {s}、C {c}");
+        }
+    }
+
+    #[test]
+    fn the_tail_of_the_last_vowel_part_is_one_to_one() {
+        // 伸ばし部分 [50,150)・[160,200) (間の [150,160) は無声)。 S = 140。
+        // P が最後の部分の全体 (C = 40、T = 180)。 残りの部分は 1 つになる。
+        assert_eq!(
+            note_segments(&[(50, 150), (160, 200)], 200, 40, 240),
+            vec![
+                identity_seg(0, 50, 0),
+                stretch((50, 150), (50, 140)),
+                identity_seg(150, 200, 40),
+            ]
+        );
+        // 縮める向き (C = 40、T = 90 で P = 40)。
+        assert_eq!(
+            note_segments(&[(50, 150), (160, 200)], 200, 40, 150),
+            vec![
+                identity_seg(0, 50, 0),
+                stretch((50, 150), (50, 50)),
+                identity_seg(150, 200, -50),
+            ]
+        );
+        // P が最後の部分の一部 (C = 20、T = 260)。 残りの [100, 20] は同じ比 2 で伸びる。
+        assert_eq!(
+            note_segments(&[(50, 150), (160, 200)], 200, 20, 320),
+            vec![
+                identity_seg(0, 50, 0),
+                stretch((50, 150), (50, 200)),
+                identity_seg(150, 160, 100),
+                stretch((160, 180), (260, 40)),
+                identity_seg(180, 200, 120),
+            ]
+        );
+        // 母音を残す分で P が 20 に切られる (C = 40、T = 70)。
+        assert_eq!(
+            note_segments(&[(50, 150), (160, 200)], 200, 40, 130),
+            vec![
+                identity_seg(0, 50, 0),
+                stretch((50, 150), (50, 41)),
+                identity_seg(150, 160, -59),
+                stretch((160, 180), (101, 9)),
+                identity_seg(180, 200, -70),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_boundary_inside_a_frame_keeps_one_segment() {
+        // A [0,302)・B [302,602)。 境目はフレーム 60 ([300,305)) の途中。
+        let notes = || vec![note(1, 0, 302), with_manual(note(2, 302, 602), 342, 300)];
+        // フレーム 60 が有声。
+        let voiced = dipped_frames(&[DIP_BEFORE_B]);
+        // フレーム 60 が無声。
+        let unvoiced = with_f0(
+            &frames(
+                &[
+                    (60, FrameClass::Voiced, -10.0),
+                    (1, FrameClass::Unvoiced, -20.0),
+                    (119, FrameClass::Voiced, -10.0),
+                    (60, FrameClass::Silence, -60.0),
+                ],
+                5,
+            ),
+            &[(DIP_BEFORE_B, 5900.0)],
+        );
+        for analysis in [voiced, unvoiced] {
+            let map = resolve_default(notes(), Some(&analysis), 1200);
+            assert_eq!(map.segments()[1], stretch((50, 235), (50, 225)));
+            let tail = &map.segments()[2];
+            assert_eq!(tail.source.start, SourceFrame(235));
+            assert_eq!(
+                tail.kind,
+                SegmentKind::Identity {
+                    shift: FrameOffset(40)
+                }
+            );
+            // B の出だし [302,352) の終わりまで一続き。
+            assert!(tail.source.end.0 >= 352, "{:?}", map.segments());
+            assert_covers(&map, 1200);
+        }
+    }
+
+    #[test]
+    fn moving_both_notes_keeps_the_segments() {
+        // 曲の頭の間 [0,100) の後ろの A [100,400)・B [400,700)。 谷は A の終わりの手前の [335,400)。
+        let analysis = with_f0(
+            &frames(
+                &[
+                    (20, FrameClass::Silence, -60.0),
+                    (120, FrameClass::Voiced, -10.0),
+                    (100, FrameClass::Silence, -60.0),
+                ],
+                5,
+            ),
+            &[(67..80, 5900.0)],
+        );
+        let both = || {
+            vec![
+                with_manual(note(1, 100, 400), 140, 300),
+                with_manual(note(2, 400, 700), 440, 300),
+            ]
+        };
+        let only_b = || vec![note(1, 100, 400), with_manual(note(2, 400, 700), 440, 300)];
+        let limit_zero = TimeMapParams {
+            voiced_consonant_max_ms: 0,
+            ..TimeMapParams::default()
+        };
+        let resolve = |notes: Vec<crate::Note>, params: &TimeMapParams| {
+            resolve_with(vec![notes], Some(&analysis), 1200, params)
+        };
+        // B だけを動かすと子音が 1:1 になる (この場面には子音がある)。
+        assert_ne!(
+            resolve(only_b(), &TimeMapParams::default()).segments(),
+            resolve(only_b(), &limit_zero).segments()
+        );
+        // A と B を同じ量だけ動かすと、上限 0 と同じ区分になる。
+        let map = resolve(both(), &TimeMapParams::default());
+        assert_eq!(map.note(NoteId(1)).map(|n| n.span), Some(span(140, 300)));
+        assert_eq!(map.note(NoteId(2)).map(|n| n.span), Some(span(440, 300)));
+        assert_eq!(map.segments(), resolve(both(), &limit_zero).segments());
     }
 
     #[test]

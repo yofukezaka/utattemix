@@ -3,6 +3,7 @@
 use crate::{AnalysisFrames, FrameClass, Note, SourceFrame, SourceRange};
 
 use super::params::Lengths;
+use super::voiced_consonant::voiced_consonant;
 
 /// 音符の配置の材料。
 #[derive(Debug, Clone, PartialEq)]
@@ -15,6 +16,11 @@ pub(crate) struct NoteLayout {
     pub voiced_parts: Vec<SourceRange>,
     /// 最短の長さ。
     pub min_len: u64,
+    /// 残す母音の長さ (K)。 最短の長さを求めるときと同じ値で、伸ばし部分の数より短くしない。
+    pub vowel_keep: u64,
+    /// 後ろの境の有声の子音とみなす部分のうち、母音の伸ばし部分にある長さ (C)。 見つからなければ 0。
+    /// 有声の子音は声の途切れをまたがないので、最後の伸ばし部分に収まる (C は最後の伸ばし部分の長さ以下)。
+    pub voiced_consonant_len: u64,
 }
 
 impl NoteLayout {
@@ -63,6 +69,14 @@ fn range(start: u64, end: u64) -> SourceRange {
 
 fn len_of(range: SourceRange) -> u64 {
     range.end.0.saturating_sub(range.start.0)
+}
+
+/// 2 つの範囲が重なる長さ。
+fn overlap_len(left: SourceRange, right: SourceRange) -> u64 {
+    len_of(range(
+        left.start.0.max(right.start.0),
+        left.end.0.min(right.end.0),
+    ))
 }
 
 /// フレーム `index` の区別と音量。 解析のフレームの列より後ろは `Silence`・-50 dB。
@@ -218,6 +232,8 @@ fn layout_note(frames: &AnalysisFrames, src: SourceRange, lengths: &Lengths) -> 
         onset_end: SourceFrame(onset_end),
         voiced_parts,
         min_len,
+        vowel_keep,
+        voiced_consonant_len: 0,
     }
 }
 
@@ -284,10 +300,22 @@ pub(crate) fn layout_track(
             range(start, note.src.end.0.min(source_len).max(start))
         })
         .collect();
-    let note_layouts = sources
+    let mut note_layouts: Vec<NoteLayout> = sources
         .iter()
         .map(|&src| layout_note(frames, src, lengths))
         .collect();
+    // くっついた境だけで有声の子音を探し、前の音符の伸ばし部分にある長さを持たせる。
+    for (previous, &next) in note_layouts.iter_mut().zip(sources.iter().skip(1)) {
+        if previous.src.end == next.start
+            && let Some(consonant) = voiced_consonant(frames, previous.src, next, lengths)
+        {
+            previous.voiced_consonant_len = previous
+                .voiced_parts
+                .iter()
+                .map(|&part| overlap_len(part, consonant))
+                .sum();
+        }
+    }
     let gaps = (0..=sources.len())
         .map(|index| {
             let start = index
@@ -561,6 +589,23 @@ mod tests {
         assert!(gap_after_a(1301, &[]).is_short);
         assert!(gap_after_a(1350, &[]).is_short);
         assert!(!gap_after_a(1351, &[]).is_short);
+    }
+
+    #[test]
+    fn no_voiced_consonant_across_a_gap() {
+        // ホップ 5 の有声 [0,900)。 A [0,300) の終わりの手前の [235,300) に谷。
+        let analysis = with_f0(
+            &frames(&[(180, FrameClass::Voiced, -10.0)], 5),
+            &[(47..60, 5900.0)],
+        );
+        // くっつく境では、A の伸ばし部分 [50,300) にある 65 を持つ。
+        let touching = layout_of(&[(0, 300), (300, 600)], &analysis, 900);
+        assert_eq!(touching.notes[0].voiced_consonant_len, 65);
+        assert_eq!(touching.notes[0].vowel_keep, 50);
+        assert_eq!(touching.notes[1].voiced_consonant_len, 0);
+        // 1 フレームでも間があれば探さない。
+        let gapped = layout_of(&[(0, 300), (301, 600)], &analysis, 900);
+        assert_eq!(gapped.notes[0].voiced_consonant_len, 0);
     }
 
     #[test]
