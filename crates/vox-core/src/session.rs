@@ -18,7 +18,8 @@ use vox_io::project::{
 use vox_io::{Decoder, DefaultDecoder, FileOps, LoadEnv, LoadError, LoadObserver, RealFileOps};
 use vox_model::{
     AnalysisFrames, AnalysisHash, Document, PitchMarks, PitchMarksHash, Seconds, SourceFrame,
-    SourceHash, Track, TrackId, TrackRole, TrackTimebase, ViewSettings, track_name_from_file_name,
+    SourceHash, TimeMap, Track, TrackId, TrackRole, TrackTimebase, ViewSettings,
+    track_name_from_file_name,
 };
 
 use crate::analysis_store::AnalysisStore;
@@ -48,6 +49,7 @@ use crate::registry::{MissingKind, SourceRegistry};
 use crate::relink::RelinkJob;
 use crate::segment_planner::RenderInputs;
 use crate::settings_store::{RealSettingsFs, SettingsFs};
+use crate::time_map_store::TimeMapStore;
 use crate::worker_pool::WorkerPool;
 
 /// `poll` が UI スレッドに返す出来事。
@@ -239,6 +241,9 @@ pub struct Session {
     /// ピッチマークの保持の場所。 ドキュメントの版の外にあり、Undo/Redo で変わらない。 加えても版・「未保存の変更あり」・
     /// 自動保存の契機は変わらない。 `install` だけが差し替える。
     pitch_marks: PitchMarkStore,
+    /// トラックごとの時間マップの置き場。 再生の計画と `time_map` が共有する。 入力と比べて使い回すので、差し替えでは
+    /// 空にしない (再生の列を作り直すときに、ないトラックの分を捨てる)。
+    time_maps: TimeMapStore,
     /// ピッチマークだけを求めるジョブが失敗した組。 `install` で空にし、`source_relinked` でその音源の組を除く。
     /// ここにある組は、自動では求め直さない。
     pitch_marks_failed: HashSet<(SourceHash, AnalysisHash)>,
@@ -378,6 +383,7 @@ impl Session {
             registry: SourceRegistry::new(),
             analysis: AnalysisStore::default(),
             pitch_marks: PitchMarkStore::default(),
+            time_maps: TimeMapStore::default(),
             pitch_marks_failed: HashSet::new(),
             host: JobHost::new(),
             pool,
@@ -448,6 +454,27 @@ impl Session {
         &self.registry
     }
 
+    /// 今の版 (`document`。 トランザクションの間は仮の版) のトラック `track` の時間マップ。 トラック、解析結果、音源の登録の
+    /// どれかがなければ `None`。 解析のフレームの値がなければ恒等の時間マップ。
+    pub fn time_map(&self, track: TrackId) -> Option<Arc<TimeMap>> {
+        let track = self
+            .document()
+            .tracks()
+            .iter()
+            .find(|candidate| candidate.id == track)?;
+        let analysis = track.analysis.as_ref()?;
+        let source = self.registry.get(&track.source)?;
+        let frames = self.analysis.get(&analysis.frames);
+        Some(self.time_maps.get(
+            track.id,
+            track.source,
+            analysis,
+            frames.as_deref(),
+            source.frames,
+            source.sample_rate,
+        ))
+    }
+
     /// `hash` の解析のフレームの値。 保持していなければ `None`。
     pub fn analysis_frames(&self, hash: &AnalysisHash) -> Option<Arc<AnalysisFrames>> {
         self.analysis.get(hash)
@@ -508,6 +535,7 @@ impl Session {
         let inputs = RenderInputs {
             analysis: &self.analysis,
             pitch_marks: &self.pitch_marks,
+            time_maps: &self.time_maps,
         };
         self.playback
             .document_changed(&old, &new, &self.registry, &inputs);
@@ -547,6 +575,7 @@ impl Session {
         let inputs = RenderInputs {
             analysis: &self.analysis,
             pitch_marks: &self.pitch_marks,
+            time_maps: &self.time_maps,
         };
         self.playback
             .document_changed(&old, &new, &self.registry, &inputs);
@@ -598,6 +627,7 @@ impl Session {
             let inputs = RenderInputs {
                 analysis: &self.analysis,
                 pitch_marks: &self.pitch_marks,
+                time_maps: &self.time_maps,
             };
             self.playback.document_changed_with(
                 &old,
@@ -659,6 +689,7 @@ impl Session {
         let inputs = RenderInputs {
             analysis: &self.analysis,
             pitch_marks: &self.pitch_marks,
+            time_maps: &self.time_maps,
         };
         self.playback.document_changed_with(
             &old,
@@ -705,6 +736,7 @@ impl Session {
             let inputs = RenderInputs {
                 analysis: &self.analysis,
                 pitch_marks: &self.pitch_marks,
+                time_maps: &self.time_maps,
             };
             self.playback
                 .document_changed(&transaction.draft, &current, &self.registry, &inputs);
@@ -1009,6 +1041,7 @@ impl Session {
                 let inputs = RenderInputs {
                     analysis: &self.analysis,
                     pitch_marks: &self.pitch_marks,
+                    time_maps: &self.time_maps,
                 };
                 self.playback.refresh(&document, &self.registry, &inputs);
             }
@@ -1105,6 +1138,7 @@ impl Session {
             let inputs = RenderInputs {
                 analysis: &self.analysis,
                 pitch_marks: &self.pitch_marks,
+                time_maps: &self.time_maps,
             };
             self.playback.refresh(&document, &self.registry, &inputs);
         }
@@ -1272,6 +1306,7 @@ impl Session {
         let inputs = RenderInputs {
             analysis: &self.analysis,
             pitch_marks: &self.pitch_marks,
+            time_maps: &self.time_maps,
         };
         self.playback.refresh(&document, &self.registry, &inputs);
     }
@@ -1785,6 +1820,7 @@ impl Session {
         let inputs = RenderInputs {
             analysis: &self.analysis,
             pitch_marks: &self.pitch_marks,
+            time_maps: &self.time_maps,
         };
         self.playback
             .document_replaced(&current, &self.registry, &inputs);
@@ -2157,6 +2193,7 @@ impl Session {
         let inputs = RenderInputs {
             analysis: &self.analysis,
             pitch_marks: &self.pitch_marks,
+            time_maps: &self.time_maps,
         };
         self.playback.refresh(&document, &self.registry, &inputs);
         // そのソースを使う、解析結果のない歌ってみたボーカルを自動で解析する
@@ -2296,6 +2333,12 @@ impl Session {
         self.playback.engine_handle()
     }
 
+    /// トランザクションの仮の版を `draft` にして、再生に知らせる (テスト用。 仮の版を直接作る)。
+    #[cfg(test)]
+    pub(crate) fn set_transaction_draft_for_test(&mut self, draft: Document) {
+        self.replace_transaction_draft(Arc::new(draft), ResamplerPolicy::Build);
+    }
+
     /// 編集履歴のすべての版 (古い順) と、現在の版の位置 (テスト用)。
     #[cfg(test)]
     pub(crate) fn history_parts(&self) -> (Vec<Arc<Document>>, usize) {
@@ -2391,6 +2434,7 @@ impl Session {
         let inputs = RenderInputs {
             analysis: &self.analysis,
             pitch_marks: &self.pitch_marks,
+            time_maps: &self.time_maps,
         };
         self.playback
             .document_changed(old, new, &self.registry, &inputs);

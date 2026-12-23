@@ -67,11 +67,17 @@ impl UpperPaneHeight {
     /// 2 倍以上なら、先に下段を列の 6/10、上段をその残り (`MIN_PANE_HEIGHT` 以上) として決める。 決まっている値は書き換えない。
     pub fn resolve(&mut self, column_height: f32) -> f32 {
         if self.preferred.is_none() && column_height >= MIN_PANE_HEIGHT * 2.0 {
-            let lower = column_height * LOWER_PANE_DEFAULT_TENTHS / 10.0;
-            self.preferred = Some((column_height - lower).max(MIN_PANE_HEIGHT));
+            self.preferred = Some(default_upper_height(column_height));
         }
         // 上の処理の後は、どの列の高さでも値がある
         self.shown(column_height).unwrap_or_default()
+    }
+
+    /// 左の列の高さが `column_height` のときに画面に出る上段の高さ。 `resolve` と違い、何も書き換えない。 元の高さが
+    /// まだなければ、その列で描くときに決まるはずの値 (4:6。 列が `MIN_PANE_HEIGHT` の 2 倍に満たなければ半分) を返す。
+    pub fn planned(&self, column_height: f32) -> f32 {
+        self.shown(column_height)
+            .unwrap_or_else(|| default_upper_height(column_height))
     }
 
     /// 左の列の高さが `column_height` のときの画面の上段の高さ。 何も書き換えない。 列が `MIN_PANE_HEIGHT` の 2 倍に
@@ -112,6 +118,12 @@ impl UpperPaneHeight {
             ctx.set_cursor_icon(egui::CursorIcon::ResizeVertical);
         }
     }
+}
+
+/// 元の高さを 4:6 で決めるときの上段の高さ。 下段を列の 6/10、上段をその残り (`MIN_PANE_HEIGHT` 以上) とする。
+fn default_upper_height(column_height: f32) -> f32 {
+    let lower = column_height * LOWER_PANE_DEFAULT_TENTHS / 10.0;
+    (column_height - lower).max(MIN_PANE_HEIGHT)
 }
 
 /// 下段の上端の、境界をつかむ場所。
@@ -216,13 +228,21 @@ pub struct LowerRects {
     /// 見出しの行のうち、境界をつかむ場所 (上端の `HANDLE_HEIGHT`)。
     pub tab_border: Rect,
     pub content: Rect,
+    /// 中身のうち、欄 (`graph`) より上。 「ボーカル編集」では音符の領域の縦の範囲。
+    pub notes: Rect,
+    /// 中身の下端の、声の大きさのグラフの欄の縦の範囲。
+    pub graph: Rect,
 }
 
 impl LowerRects {
-    pub fn new(lower: Rect) -> Self {
+    /// 下段の領域 `lower` を分ける。 `graph_height` は声の大きさのグラフの欄の高さ (出さなければ 0)。 中身が欄より
+    /// 低いときは、中身全体が欄で、`notes` の高さは 0。 `notes` と `graph` の幅は `content` と同じ。
+    pub fn new(lower: Rect, graph_height: f32) -> Self {
         let tabs_bottom = (lower.top() + TAB_ROW_HEIGHT).min(lower.bottom());
         let tabs = Rect::from_min_max(lower.min, Pos2::new(lower.right(), tabs_bottom));
         let buttons_top = handle_rect(lower).bottom().min(tabs_bottom);
+        let content = Rect::from_min_max(Pos2::new(lower.left(), tabs_bottom), lower.max);
+        let split_y = content.bottom() - graph_height.min(content.height().max(0.0));
         Self {
             tabs,
             tab_buttons: Rect::from_min_max(
@@ -230,7 +250,9 @@ impl LowerRects {
                 tabs.right_bottom(),
             ),
             tab_border: Rect::from_min_max(tabs.min, Pos2::new(tabs.right(), buttons_top)),
-            content: Rect::from_min_max(Pos2::new(lower.left(), tabs_bottom), lower.max),
+            content,
+            notes: Rect::from_min_max(content.min, Pos2::new(content.right(), split_y)),
+            graph: Rect::from_min_max(Pos2::new(content.left(), split_y), content.max),
         }
     }
 }
@@ -455,6 +477,58 @@ mod tests {
                 Some(expected),
                 "{dragged} px にドラッグ"
             );
+        }
+    }
+
+    // ---- #347: 1 行のときの列の高さでの上段と、下段の分け方 ----
+
+    #[test]
+    fn planned_uses_the_undecided_default_without_deciding() {
+        let height = UpperPaneHeight::new();
+        for (column, expected) in [(1000.0, 400.0), (240.0, 120.0), (239.0, 119.5), (0.0, 0.0)] {
+            assert_eq!(height.planned(column), expected, "列 {column} px");
+            assert_eq!(height.preferred(), None, "列 {column} px");
+        }
+    }
+
+    #[test]
+    fn planned_follows_the_given_height() {
+        let height = given(300.0);
+        for (column, expected) in [
+            (421.0, 300.0),
+            (420.0, 300.0),
+            (419.0, 299.0),
+            (240.0, 120.0),
+            (239.0, 119.5),
+        ] {
+            assert_eq!(height.planned(column), expected, "列 {column} px");
+            assert_eq!(height.preferred(), Some(300.0), "列 {column} px");
+        }
+    }
+
+    #[test]
+    fn lower_rects_split_the_content_into_notes_and_graph() {
+        let lower =
+            |height: f32| Rect::from_min_size(Pos2::new(10.0, 100.0), egui::vec2(500.0, height));
+        // (下段の高さ, 欄の高さ, 音符の領域の高さ, 欄の高さ)。 中身は下段から見出しの 28 px を除いた高さ
+        for (height, graph_height, notes, graph) in [
+            (352.5, 57.0, 267.5, 57.0),
+            (352.5, 0.0, 324.5, 0.0),
+            (85.0, 57.0, 0.0, 57.0),
+            (86.0, 57.0, 1.0, 57.0),
+            (84.0, 57.0, 0.0, 56.0),
+            (0.0, 57.0, 0.0, 0.0),
+            (20.0, 57.0, 0.0, 0.0),
+        ] {
+            let rects = LowerRects::new(lower(height), graph_height);
+            let what = format!("下段 {height} px、欄 {graph_height} px");
+            assert_eq!(rects.notes.height(), notes, "{what}: 音符の領域");
+            assert_eq!(rects.graph.height(), graph, "{what}: 欄");
+            assert_eq!(rects.notes.top(), rects.content.top(), "{what}");
+            assert_eq!(rects.notes.bottom(), rects.graph.top(), "{what}");
+            assert_eq!(rects.graph.bottom(), rects.content.bottom(), "{what}");
+            assert_eq!(rects.notes.x_range(), rects.content.x_range(), "{what}");
+            assert_eq!(rects.graph.x_range(), rects.content.x_range(), "{what}");
         }
     }
 

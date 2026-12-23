@@ -17,9 +17,8 @@ use std::sync::Arc;
 
 use vox_engine::{PlaybackSegment, SegmentContent, SegmentSamples, TrackPlayback};
 use vox_model::{
-    AnalysisFrames, AnalysisHash, FrameCount, NoteId, OutputSpan, Phrase, PitchMarks,
-    PitchMarksHash, SourceFrame, SourceHash, SourceRange, TimeMap, TimeMapInput, TimeMapParams,
-    TimingLayers, Track, TrackFrame, TrackId, TrackRole, VocalAnalysis, resolve_time_map,
+    AnalysisFrames, FrameCount, OutputSpan, Phrase, PitchMarks, PitchMarksHash, SourceFrame,
+    SourceHash, SourceRange, TimeMap, Track, TrackFrame, TrackId, TrackRole, VocalAnalysis,
 };
 #[cfg(any(test, feature = "test-hooks"))]
 use vox_render::VoiceRenderer;
@@ -40,12 +39,14 @@ use crate::render_work::Renderers;
 use crate::render_work::{ElementKey, ElementWork};
 use crate::source_adapter::{PcmSource, RenderedView, SegmentView};
 use crate::source_segments::SourceSegments;
+use crate::time_map_store::TimeMapStore;
 use crate::worker_pool::WorkerPool;
 
 /// 計画に使う、セッションの保持の場所 (ドキュメントの版の外にある)。 `Session` が自分のフィールドへの参照から作る。
 pub(crate) struct RenderInputs<'a> {
     pub analysis: &'a AnalysisStore,
     pub pitch_marks: &'a PitchMarkStore,
+    pub time_maps: &'a TimeMapStore,
 }
 
 /// ソースを 1 つ読むのに要るものをまとめたもの。
@@ -102,19 +103,6 @@ struct TrackColumn {
     /// この列を作った計画の要素 (最新の版)。 次の計画が、変わっていないフレーズのレンダリングのキーを使い回すために引く。
     /// 要素が `Arc<Phrase>` を持つので、前の計画のフレーズと同じ `Arc` なら、そのフレーズの値は変わっていない。
     plan: Vec<PlanElement>,
-    /// この列を作った計画の時間マップ。 次の計画が使い回すために引く。
-    time_map: Option<TimeMapMemo>,
-}
-
-/// 時間マップと、それを決めた入力。 入力が同じなら、同じ `Arc` を使い回す。
-///
-/// 入力のうち音源の長さとサンプルレートは持たない。 同じトラックの列が生きている間は、音源が変わらないことが前提
-/// (トラックの音源を差し替える操作はなく、プロジェクトを替えるときは列を捨てる)。
-struct TimeMapMemo {
-    analysis: AnalysisHash,
-    has_frames: bool,
-    notes: Vec<(NoteId, SourceRange, TimingLayers)>,
-    map: Arc<TimeMap>,
 }
 
 /// 列の計画と、レンダリング結果の置き場。
@@ -261,11 +249,13 @@ impl SegmentPlanner {
         let marks = inputs.pitch_marks.get(&track.source, &analysis.frames);
         let latest = self.latest_version;
         let previous = self.columns.get(&track.id);
-        let memo = time_map_memo(
-            previous.and_then(|column| column.time_map.as_ref()),
+        let time_map = inputs.time_maps.get(
+            track.id,
+            track.source,
             analysis,
             frames.as_deref(),
-            &handle,
+            handle.frames,
+            handle.sample_rate,
         );
         let plan = self.plan_elements(
             track.source,
@@ -273,7 +263,7 @@ impl SegmentPlanner {
             &handle,
             frames.as_deref(),
             marks.as_ref().map(|(_, hash)| *hash),
-            &memo.map,
+            &time_map,
             previous.map_or(&[][..], |column| column.plan.as_slice()),
         );
 
@@ -322,7 +312,6 @@ impl SegmentPlanner {
                 published: Arc::clone(&published),
                 elements,
                 plan: planned_now,
-                time_map: Some(memo),
             },
         );
         Some(published)
@@ -539,11 +528,17 @@ impl SegmentPlanner {
         })
     }
 
-    /// トラック `track` の、前の計画の時間マップ (テスト用)。
+    /// トラック `track` の、前の計画の時間を変える要素が持つ時間マップ (テスト用)。
     #[cfg(test)]
-    pub(crate) fn planned_time_map(&self, track: TrackId) -> Option<Arc<TimeMap>> {
-        let memo = self.columns.get(&track)?.time_map.as_ref()?;
-        Some(Arc::clone(&memo.map))
+    pub(crate) fn time_element_map(&self, track: TrackId) -> Option<Arc<TimeMap>> {
+        let plan = &self.columns.get(&track)?.plan;
+        plan.iter().find_map(|element| match &element.kind {
+            PlanKind::Render {
+                work: ElementWork::Time { time_map, .. },
+                ..
+            } => Some(Arc::clone(time_map)),
+            _ => None,
+        })
     }
 
     /// トラック `track` の、鳴らしている列の版つきの要素の、出力の位置と元音源の範囲 (テスト用)。
@@ -976,45 +971,6 @@ fn has_timing_edit(phrases: &[Arc<Phrase>]) -> bool {
         })
 }
 
-/// `analysis` の時間マップ。 `previous` と入力が同じなら、その時間マップの `Arc` を使い回す (音高のドラッグで、
-/// 時間マップを求め直さないように)。
-fn time_map_memo(
-    previous: Option<&TimeMapMemo>,
-    analysis: &VocalAnalysis,
-    frames: Option<&AnalysisFrames>,
-    handle: &SourceHandle,
-) -> TimeMapMemo {
-    let notes: Vec<(NoteId, SourceRange, TimingLayers)> = analysis
-        .phrases
-        .iter()
-        .flat_map(|phrase| phrase.notes())
-        .map(|note| (note.id, note.src, note.timing))
-        .collect();
-    let has_frames = frames.is_some();
-    let map = match previous {
-        Some(memo)
-            if memo.analysis == analysis.frames
-                && memo.has_frames == has_frames
-                && memo.notes == notes =>
-        {
-            Arc::clone(&memo.map)
-        }
-        _ => Arc::new(resolve_time_map(&TimeMapInput {
-            phrases: &analysis.phrases,
-            frames,
-            source_len: handle.frames,
-            sample_rate: handle.sample_rate,
-            params: &TimeMapParams::default(),
-        })),
-    };
-    TimeMapMemo {
-        analysis: analysis.frames,
-        has_frames,
-        notes,
-        map,
-    }
-}
-
 /// 要素 `segment` の出力時刻の範囲を、同じ値の `SourceRange` で返す (テスト用。 ずれのない列では、元音源時刻の範囲と同じ)。
 #[cfg(test)]
 pub(crate) fn range_of(segment: &PlaybackSegment) -> SourceRange {
@@ -1179,7 +1135,10 @@ fn reuse_or_new(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vox_model::{Cents, FrameClass, Layered, Note};
+    use vox_model::{
+        AnalysisHash, Cents, FrameClass, Layered, Note, NoteId, TimeMapInput, TimeMapParams,
+        TimingLayers, resolve_time_map,
+    };
     use vox_render::{GapKey, TimeRenderParams};
 
     fn span(start: u64, end: u64) -> SourceRange {

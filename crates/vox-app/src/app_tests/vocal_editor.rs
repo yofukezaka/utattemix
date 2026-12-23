@@ -175,12 +175,17 @@ fn frames_from(f0: Vec<Option<Cents>>, class: Vec<FrameClass>) -> AnalysisFrames
 impl Fixture {
     /// 48000 Hz、10 秒の歌ってみたボーカルを 1 つ読み込み、表示幅 1000 px にそろえる (解析結果はなし)。
     pub(super) fn vocal_fixture_without_analysis(label: &str) -> Fixture {
+        Fixture::vocal_fixture_of_seconds(label, 10)
+    }
+
+    /// `vocal_fixture_without_analysis` の、音源の長さを `seconds` 秒にしたもの。 10 秒より後ろに音符を置く場面が使う。
+    pub(super) fn vocal_fixture_of_seconds(label: &str, seconds: usize) -> Fixture {
         let mut fixture = Fixture::new(label);
-        fixture.load_wav("cover.wav", RATE, RATE as usize * 10);
+        fixture.load_wav("cover.wav", RATE, RATE as usize * seconds);
         // 読み込むとステータス表示の行が変わり、下段の高さも変わるので、読み込みの後に合わせる
         fixture.set_lower_height_for_scene();
         fixture.calibrate_default(Some(1000.0));
-        // 読み込みの置き直しは、ステータス表示の行がある間の高さで行われる。 位置の literal のため、落ち着いた高さで置き直す。
+        // 読み込みの置き直しは、起動時の下段の高さで行われる。 位置の literal のため、共通の場面の下段の高さで合わせ直す。
         // この場面を使うテストが最初に見る縦の表示位置は、読み込みではなく、ここの置き直しの結果である
         fixture
             .harness
@@ -1485,20 +1490,23 @@ fn removing_the_target_track_leaves_the_background_only_and_undo_brings_it_back(
     fixture.harness.run();
     assert_background_only(&fixture, "トラックを削除した直後");
     // 表示対象がなくなると、縦の表示位置は C4 (6000 セント) を表示の高さの中央に置き直す: 921.5 − 高さ ÷ 2。
-    // 置き直しは削除の直後の高さ (削除の前と同じ) で行い、その後ステータス表示の知らせの行が増えて下段が低くなる
-    assert_eq!(
-        fixture.app().vocal_editor().axis.scroll_px(),
-        921.5 - height_before / 2.0
+    // 高さはステータス表示が 1 行のときのもの (削除の前と同じ) で、その後ステータス表示の知らせの行が増えて下段が低くなる
+    let scroll = fixture.app().vocal_editor().axis.scroll_px();
+    let expected = 921.5 - height_before / 2.0;
+    assert!(
+        (scroll - expected).abs() <= 0.0625,
+        "削除の後: {scroll} と {expected}"
     );
-    // 知らせの行が増えた後の高さ。 元に戻す置き直しは、この高さで行う
-    let height = f64::from(fixture.vocal_area().height());
     assert!(fixture.session_mut().undo());
     fixture.harness.run();
-    // 表示対象が戻り、音符 A が描かれる。 縦の表示位置は、音符の中心音高の中央値 6050 セントの置き直し: 912 − 高さ ÷ 2
+    // 表示対象が戻り、音符 A が描かれる。 縦の表示位置は、音符の中心音高の中央値 6050 セントの置き直し: 912 − 高さ ÷ 2。
+    // 知らせの行がある描画で合わせても、高さは 1 行のときのもの
     assert_eq!(note_rects(&fixture, note_fill()).len(), 1);
-    assert_eq!(
-        fixture.app().vocal_editor().axis.scroll_px(),
-        912.0 - height / 2.0
+    let scroll = fixture.app().vocal_editor().axis.scroll_px();
+    let expected = 912.0 - height_before / 2.0;
+    assert!(
+        (scroll - expected).abs() <= 0.0625,
+        "元に戻した後: {scroll} と {expected}"
     );
 }
 
@@ -1506,17 +1514,24 @@ fn removing_the_target_track_leaves_the_background_only_and_undo_brings_it_back(
 
 #[test]
 fn notes_outside_the_view_are_not_painted_and_the_edges_are_cut_at_the_area() {
-    let mut fixture = Fixture::vocal_fixture_without_analysis("vocal-clip");
+    // 開始位置補正を −0.5 秒 (−24000) にして、音符はその分だけ後ろに置く。 音符を置くため、音源は 20 秒にする
+    let mut fixture = Fixture::vocal_fixture_of_seconds("vocal-clip", 20);
     // D: 時刻 −0.5〜0.5 秒 (x −50〜50)。 C: 中心 9000 セントで表示の上の外 (y < 0)。
     // E: 12〜13 秒 (x 1200〜1300) で右の外。 F: 9.5〜10.5 秒 (x 950〜1050) で右の端をまたぐ
     let notes = vec![
-        note(1, -24000, 48000, 6000.0, 1.0),
-        note(2, 48000, 48000, 9000.0, 1.0),
-        note(3, 576_000, 48000, 6000.0, 1.0),
-        note(4, 456_000, 48000, 6000.0, 1.0),
+        note(1, 0, 48000, 6000.0, 1.0),
+        note(2, 72000, 48000, 9000.0, 1.0),
+        note(4, 480_000, 48000, 6000.0, 1.0),
+        note(3, 600_000, 48000, 6000.0, 1.0),
     ];
-    // 音符が時刻順でなくてもフレーズは 1 音符ずつ
+    // 開始位置補正のコマンドは再生の計画を作るので、フレーズは元音源時刻の順に並べる (1 音符ずつ)
     fixture.install_analysis(notes, Some(frames()));
+    let track = fixture.track_id(0);
+    assert!(fixture.session_mut().apply(Command::SetOffset {
+        track,
+        samples: FrameOffset(-24000),
+    }));
+    fixture.harness.run();
     fixture.scroll_vocal_to(SCROLL_NOTCHES);
     let area = fixture.vocal_area();
     let rects = note_rects(&fixture, note_fill());
@@ -2196,13 +2211,6 @@ fn e11_opening_a_project_with_the_same_track_id_recenters_and_keeps_the_zoom() {
     assert_eq!(fixture.px_per_semitone(), 29.6875);
     fixture.click_curve_item();
     assert!(!fixture.app().vocal_editor().show_curve);
-    // 上段の元の高さを列より大きくして下段を 120 px に固定し、ステータス表示の行の増減を上段に受けさせる (置き直す
-    // 高さが、開く前と同じになる)
-    fixture
-        .harness
-        .state_mut()
-        .set_preferred_upper_height(5000.0);
-    fixture.harness.run();
     let height = f64::from(fixture.vocal_area().height());
     let target = fixture.app().selected_track();
     assert_eq!(target, None);
@@ -2241,8 +2249,8 @@ fn e11_a_new_project_keeps_the_zoom_and_the_curve_visibility() {
     assert_eq!(fixture.track_count(), 0);
     assert_eq!(fixture.px_per_semitone(), 29.6875);
     assert!(!fixture.app().vocal_editor().show_curve);
-    // 表示対象がなくなったので、C4 が中央に来る。 置き直しは新規の直後の高さ (新規の前と同じ) で行い、その後ステータス表示の
-    // 知らせの行が増えて下段が低くなる
+    // 表示対象がなくなったので、C4 が中央に来る。 置き直しはステータス表示が 1 行のときの高さ (新規の前の高さと同じ) で
+    // 合わせる。 その後ステータス表示の知らせの行が増えて下段が低くなっても動かない
     assert_close(
         fixture.app().vocal_editor().axis.cents_to_y(Cents(6000.0)),
         height / 2.0,

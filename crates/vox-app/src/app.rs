@@ -3,10 +3,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use eframe::egui::emath::GuiRounding as _;
 use eframe::egui::{self, Color32, Pos2, Rect};
 use vox_core::{
     Command, Document, MissingKind, Note, NoteId, Seconds, Session, SessionEvent, SourceFrame,
-    TrackId, TrackRole, TrackTimebase, VocalAnalysis, pitch_correction_counts,
+    TimeMap, Track, TrackId, TrackRole, TrackTimebase, VocalAnalysis, pitch_correction_counts,
 };
 
 mod dialogs;
@@ -51,6 +52,7 @@ use crate::time_axis::ZOOM_BUTTONS_WIDTH;
 use crate::timeline::{self, LaneSource, TimelineRects, TimelineState, TimelineTools, ZoomAction};
 use crate::toolbar::{self, ToolbarCommand, ToolbarState};
 use crate::track_list::{self, TrackListView};
+use crate::track_time::TrackTime;
 use crate::vocal_editor::{VocalEditorState, vocal_editor_target};
 use crate::vocal_editor_view::{
     self, AnalysisView, LOUDNESS_GRAPH_HEIGHT, NoteGeometry, OverlayTrack, VocalEditorView,
@@ -169,6 +171,14 @@ struct NoteMenuOpen {
 /// 音符のメニューのポップアップの識別子 (固定。 egui は識別子ごとの状態を捨てないため、開くたびに変えない)。
 fn note_menu_id() -> egui::Id {
     egui::Id::unique("note_menu")
+}
+
+/// レーンの波形を写す時間マップ。 時間の編集がある歌ってみたボーカルだけが持つ。
+pub(crate) fn lane_time_map(session: &Session, track: &Track) -> Option<Arc<TimeMap>> {
+    if track.role != TrackRole::CoverVocal {
+        return None;
+    }
+    session.time_map(track.id).filter(|map| map.has_time_edit())
 }
 
 pub struct VoxApp {
@@ -491,16 +501,23 @@ impl VoxApp {
         let jobs = self.session.jobs();
         let notices = self.session.status_notices();
         let project = self.project_status();
+        let column_bottom_without_status = ui.available_rect_before_wrap().bottom();
         let response = egui::Panel::bottom("status")
             .show(ui, |ui| status::show(ui, &notices, &jobs, &project));
         self.layout.status = Some(response.response.rect);
-        for id in response.inner {
+        // ステータス表示がプロジェクトの名前の行だけのときの、中央の下端。 ボーカル編集の縦位置はこの高さで合わせる。
+        // このフレームのパネルは前のフレームの高さで置かれるため、今の中央の高さからは求めない。 丸めはパネルの矩形と同じ
+        let status_height_name_only =
+            response.response.rect.height() - response.inner.extra_rows_height;
+        let column_bottom_name_only =
+            (column_bottom_without_status - status_height_name_only).round_ui();
+        for id in response.inner.cancelled {
             self.session.cancel_job(id);
         }
 
         // タイムラインの再生位置の縦線は、セッションの再生位置 (出力のフレーム番号 ÷ 出力のサンプルレート) に従う
         self.timeline.playhead = self.session.playhead_seconds();
-        self.show_central(ui, project_len);
+        self.show_central(ui, project_len, column_bottom_name_only);
 
         // ガイドの手順 1・2 のボタンが押されていれば、メニューで選んだ読み込みがないときに、その役割の読み込みをする
         let guide_role = self.guide_load_requested.take();
@@ -613,8 +630,14 @@ impl VoxApp {
     }
 
     /// 中央の領域を、左の列 (上段と下段) と右ペインに分けて描く。 上段にトラック一覧とタイムライン、
-    /// 下段にタブの見出しと中身を置く。 右ペインは上段の上端から下段の下端まで置く。
-    fn show_central(&mut self, ui: &mut egui::Ui, project_len: Seconds) {
+    /// 下段にタブの見出しと中身を置く。 右ペインは上段の上端から下段の下端まで置く。 `column_bottom_name_only` は、
+    /// ステータス表示がプロジェクトの名前の行だけのときの列の下端 (ボーカル編集の縦位置を合わせる高さに使う)。
+    fn show_central(
+        &mut self,
+        ui: &mut egui::Ui,
+        project_len: Seconds,
+        column_bottom_name_only: f32,
+    ) {
         let track_list_visible = self.track_list_toggle.visible;
         let side_pane_visible = self.side_pane_toggle.visible;
         egui::CentralPanel::default()
@@ -646,6 +669,14 @@ impl VoxApp {
                 let lower_rect = Rect::from_min_max(
                     Pos2::new(rect.left(), split_y),
                     Pos2::new(column_right, rect.bottom()),
+                );
+                // 列の高さを 1 行のときのものに置き換えた下段。 上段の元の高さは、上の `resolve` が決めた値を使う
+                let bottom_name_only = column_bottom_name_only.max(rect.top());
+                let split_y_name_only =
+                    rect.top() + self.upper_height.planned(bottom_name_only - rect.top());
+                let lower_rect_name_only = Rect::from_min_max(
+                    Pos2::new(rect.left(), split_y_name_only),
+                    Pos2::new(column_right, bottom_name_only),
                 );
                 let list_rect =
                     Rect::from_min_max(upper_rect.min, Pos2::new(list_right, upper_rect.bottom()));
@@ -719,6 +750,7 @@ impl VoxApp {
                             samples: self.session.source_samples(&track.source)?,
                             peaks: self.session.peaks(&track.source)?,
                             color: theme::role_color(track.role),
+                            time_map: lane_time_map(&self.session, track),
                         })
                     })
                     .collect();
@@ -738,7 +770,7 @@ impl VoxApp {
                 self.layout.scrollbar = Some(rects.scrollbar);
                 self.layout.zoom_buttons = Some(rects.zoom_buttons);
 
-                self.show_lower_pane(ui, lower_rect, timeline_rect);
+                self.show_lower_pane(ui, lower_rect, lower_rect_name_only, timeline_rect);
 
                 self.show_side_pane(ui, side_pane_visible.then_some(side_pane_rect));
             });
@@ -911,32 +943,44 @@ impl VoxApp {
 
     /// 下段 (`lower_rect`) に、タブの見出しの行と、中身を描く。 「ボーカル編集」の右の領域は、タイムライン
     /// (`timeline_rect`) と同じ x の範囲にし、左の列 (トラック一覧と同じ幅。 隠していれば幅 0) と合わせて、
-    /// 表示対象があれば目盛り・音符・ピッチカーブなどを描く (`show_vocal_editor`)。
-    fn show_lower_pane(&mut self, ui: &mut egui::Ui, lower_rect: Rect, timeline_rect: Rect) {
-        let rects = LowerRects::new(lower_rect);
+    /// 表示対象があれば目盛り・音符・ピッチカーブなどを描く (`show_vocal_editor`)。 `lower_rect_name_only` は、
+    /// ステータス表示がプロジェクトの名前の行だけのときの下段の領域。
+    fn show_lower_pane(
+        &mut self,
+        ui: &mut egui::Ui,
+        lower_rect: Rect,
+        lower_rect_name_only: Rect,
+        timeline_rect: Rect,
+    ) {
+        // 見出しの行は、欄の高さによらない
+        let tab_rects = LowerRects::new(lower_rect, 0.0);
         let tabs = [LowerTab::VocalEditor, LowerTab::MixerTab].map(|tab| (tab, tab.label()));
         lower_pane::show_tab_row(
             ui,
             "lower_tabs",
-            rects.tabs,
-            rects.tab_buttons,
-            rects.tab_border,
+            tab_rects.tabs,
+            tab_rects.tab_buttons,
+            tab_rects.tab_border,
             &tabs,
             &mut self.lower_tab,
         );
         // 中身 (`rects.content`) の下端から `LOUDNESS_GRAPH_HEIGHT` px を、声の大きさのグラフの欄にする (「ボーカル編集」で、
         // 「表示」>「声の大きさ」が表示のとき)。 中身が欄より低いときは、中身全体が欄で、音符の領域の高さは 0
+        // (`LowerRects::new`)
         let on_vocal_editor = self.lower_tab == LowerTab::VocalEditor;
         let graph_height = if on_vocal_editor && self.vocal_editor.show_loudness {
-            LOUDNESS_GRAPH_HEIGHT.min(rects.content.height().max(0.0))
+            LOUDNESS_GRAPH_HEIGHT
         } else {
             0.0
         };
-        let split_y = rects.content.bottom() - graph_height;
+        let rects = LowerRects::new(lower_rect, graph_height);
+        let centering_height = LowerRects::new(lower_rect_name_only, graph_height)
+            .notes
+            .height();
         let vocal_editor_area = on_vocal_editor.then(|| {
             Rect::from_min_max(
-                Pos2::new(timeline_rect.left(), rects.content.top()),
-                Pos2::new(timeline_rect.right(), split_y),
+                Pos2::new(timeline_rect.left(), rects.notes.top()),
+                Pos2::new(timeline_rect.right(), rects.notes.bottom()),
             )
         });
         let vocal_editor_keys = vocal_editor_area
@@ -948,11 +992,11 @@ impl VoxApp {
             })
             .filter(|keys| keys.width() > 0.0);
         let loudness_graph = vocal_editor_area
-            .filter(|_| graph_height > 0.0)
+            .filter(|_| rects.graph.height() > 0.0)
             .map(|area| {
                 Rect::from_min_max(
-                    Pos2::new(area.left(), area.bottom()),
-                    Pos2::new(area.right(), rects.content.bottom()),
+                    Pos2::new(area.left(), rects.graph.top()),
+                    Pos2::new(area.right(), rects.graph.bottom()),
                 )
             });
         let loudness_graph_keys = loudness_graph
@@ -977,6 +1021,7 @@ impl VoxApp {
                     graph: loudness_graph,
                     graph_keys: loudness_graph_keys,
                 },
+                centering_height,
             );
         }
         self.layout.lower_tabs = Some(rects.tabs);
@@ -987,8 +1032,9 @@ impl VoxApp {
     }
 
     /// 「ボーカル編集」の中身を描く。 表示対象 (`vocal_editor_target`) がなければ、背景だけ (描かない)。
-    /// 描く前に、縦の表示の高さ (音符の領域の高さ) を設定し、縦の表示位置を置き直すか判定する。
-    fn show_vocal_editor(&mut self, ui: &egui::Ui, rects: VocalEditorRects) {
+    /// 描く前に、縦の表示の高さ (音符の領域の高さ) を設定し、縦の表示位置を置き直すか判定する。 置き直すときは
+    /// `centering_height` (ステータス表示がプロジェクトの名前の行だけのときの音符の領域の高さ) で合わせる。
+    fn show_vocal_editor(&mut self, ui: &egui::Ui, rects: VocalEditorRects, centering_height: f32) {
         let VocalEditorRects {
             keys,
             area,
@@ -1005,10 +1051,13 @@ impl VoxApp {
                 .flat_map(|analysis| analysis.phrases.iter())
                 .flat_map(|phrase| phrase.notes())
         };
-        self.vocal_editor
-            .prepare(target, f64::from(area.height()), notes().count(), || {
-                notes().map(Note::effective_center).collect()
-            });
+        self.vocal_editor.prepare(
+            target,
+            f64::from(area.height()),
+            f64::from(centering_height),
+            notes().count(),
+            || notes().map(Note::effective_center).collect(),
+        );
         let Some(track) = track else {
             return;
         };
@@ -1018,15 +1067,19 @@ impl VoxApp {
         // 音符の位置を秒にするには、ソースのサンプルレートがいる。 ソースがなければ、音符もカーブも描かない
         let source = self.session.registry().get(&track.source);
         let frames = analysis.and_then(|analysis| self.session.analysis_frames(&analysis.frames));
-        let analysis_view = analysis.zip(source).map(|(analysis, source)| AnalysisView {
-            timebase: TrackTimebase::new(source.sample_rate, track.offset),
-            source_frames: source.frames,
-            analysis,
-            frames: frames.as_deref(),
-        });
+        let analysis_view =
+            analysis
+                .zip(source)
+                .zip(self.track_time(track))
+                .map(|((analysis, source), time)| AnalysisView {
+                    time,
+                    source_frames: source.frames,
+                    analysis,
+                    frames: frames.as_deref(),
+                });
         let hover = analysis_view
             .as_ref()
-            .map(|view| (view.analysis, view.timebase));
+            .map(|view| (view.analysis, view.time.clone()));
         let overlays = self.overlay_tracks(&document);
         // チェックを付ける音符。 補正の済みのときだけ、描くフレームごとに 1 回、目標の高さを求めて決める。
         // サンプルレートとキーは、補正のコマンドと同じく、音源の登録簿の値とトラックの有効なキー
@@ -1067,9 +1120,20 @@ impl VoxApp {
                 key_frame,
             },
         );
-        if let Some((analysis, timebase)) = hover {
-            self.show_hover_text(ui, area, analysis, timebase, applied);
+        if let Some((analysis, time)) = hover {
+            self.show_hover_text(ui, area, analysis, &time, applied);
         }
+    }
+
+    /// トラックの時刻と画面の秒の対応 (開始位置補正と、今の版の時間マップ)。 音源の登録か解析結果がなければ `None`。
+    /// ボーカル編集の描画と当たり判定は、すべてこれで位置を求める。
+    fn track_time(&self, track: &Track) -> Option<TrackTime> {
+        let source = self.session.registry().get(&track.source)?;
+        let map = self.session.time_map(track.id)?;
+        Some(TrackTime::new(
+            TrackTimebase::new(source.sample_rate, track.offset),
+            map,
+        ))
     }
 
     /// 半透明の音符として重ねるトラックを、描く順 (`track_list::display_order`。 後のトラックが前面) に返す。 対象は、表示対象
@@ -1091,10 +1155,9 @@ impl VoxApp {
                     return None;
                 }
                 let analysis = track.analysis.as_ref()?;
-                let source = self.session.registry().get(&track.source)?;
                 Some(OverlayTrack {
                     id: track.id,
-                    timebase: TrackTimebase::new(source.sample_rate, track.offset),
+                    time: self.track_time(track)?,
                     analysis,
                 })
             })
@@ -1103,13 +1166,14 @@ impl VoxApp {
 
     /// 音符へのホバーの文を出す (描くフレームごとに、描いたあと。 待ち時間なし)。 出す条件は、右の領域 (`area`) の中にポインターが
     /// あり、ほかの層 (音符のメニューなど) に隠れていないこと、どのボタンも押していないこと、このフレームの幾何で求めた
-    /// 音符の本体の四角にポインターが当たること (重なるときは後に描いた音符)。 文は `applied` (補正の済み) で形が決まる。
+    /// 音符の本体の四角にポインターが当たること (重なるときは後に描いた音符)。 文は `applied` (補正の済み) で形が決まり、
+    /// 伸縮比が判定の範囲を外れた音符は 2 行になる。
     fn show_hover_text(
         &self,
         ui: &egui::Ui,
         area: Rect,
         analysis: &VocalAnalysis,
-        timebase: TrackTimebase,
+        time: &TrackTime,
         applied: bool,
     ) {
         let ctx = ui.ctx();
@@ -1130,20 +1194,28 @@ impl VoxApp {
             time: &self.timeline.viewport,
             axis: &self.vocal_editor.axis,
         };
-        let notes = || analysis.phrases.iter().flat_map(|phrase| phrase.notes());
-        let rects: Vec<(NoteId, Rect)> = notes()
-            .map(|note| {
+        let rects: Vec<(NoteId, Rect)> = time
+            .placed_notes(analysis)
+            .map(|(note, resolved)| {
                 (
                     note.id,
-                    vocal_editor_view::note_body_rect(&geometry, &timebase, note),
+                    vocal_editor_view::note_body_rect(&geometry, time, note, resolved.span),
                 )
             })
             .collect();
         let Some(hovered) = vocal_editor_view::hovered_note(&rects, pointer) else {
             return;
         };
-        if let Some(note) = notes().find(|note| note.id == hovered) {
-            vocal_editor_view::paint_hover_text(ctx, pointer, &hover_text(note, applied));
+        if let Some((note, resolved)) = time
+            .placed_notes(analysis)
+            .find(|(note, _)| note.id == hovered)
+        {
+            let stretch_warning = resolved.stretch.is_some_and(|stretch| stretch.out_of_range);
+            vocal_editor_view::paint_hover_text(
+                ctx,
+                pointer,
+                &hover_text(note, applied, stretch_warning),
+            );
         }
     }
 
@@ -1336,14 +1408,17 @@ impl VoxApp {
             .flat_map(|overlay| {
                 let geometry = &geometry;
                 overlay
-                    .analysis
-                    .phrases
-                    .iter()
-                    .flat_map(|phrase| phrase.notes())
-                    .map(move |note| {
+                    .time
+                    .placed_notes(overlay.analysis)
+                    .map(move |(note, resolved)| {
                         (
                             overlay.id,
-                            vocal_editor_view::note_body_rect(geometry, &overlay.timebase, note),
+                            vocal_editor_view::note_body_rect(
+                                geometry,
+                                &overlay.time,
+                                note,
+                                resolved.span,
+                            ),
                         )
                     })
             })
@@ -1382,22 +1457,23 @@ impl VoxApp {
             .find(|track| track.id == target)
             .and_then(|track| {
                 let analysis = track.analysis.as_ref()?;
-                let source = self.session.registry().get(&track.source)?;
-                let timebase = TrackTimebase::new(source.sample_rate, track.offset);
+                let time = self.track_time(track)?;
                 let geometry = NoteGeometry {
                     area,
                     time: &self.timeline.viewport,
                     axis: &self.vocal_editor.axis,
                 };
                 Some(
-                    analysis
-                        .phrases
-                        .iter()
-                        .flat_map(|phrase| phrase.notes())
-                        .map(|note| {
+                    time.placed_notes(analysis)
+                        .map(|(note, resolved)| {
                             (
                                 note.id,
-                                vocal_editor_view::note_body_rect(&geometry, &timebase, note),
+                                vocal_editor_view::note_body_rect(
+                                    &geometry,
+                                    &time,
+                                    note,
+                                    resolved.span,
+                                ),
                             )
                         })
                         .collect(),
