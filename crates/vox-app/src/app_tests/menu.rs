@@ -546,7 +546,10 @@ fn m2_help_menu_items() {
         fixture.popup_separators(),
         pairs(&[("ショートカット一覧", "ライセンス表記")])
     );
-    assert_eq!(fixture.popup_disabled_labels(), labels);
+    assert_eq!(
+        fixture.popup_disabled_labels(),
+        ["使い方", "ショートカット一覧", "バージョン情報"]
+    );
 }
 
 // ---- M3: 「トラック」の読み込みと削除 ----
@@ -1110,7 +1113,7 @@ impl Fixture {
 }
 
 /// 表の「無効」の項目 (メニュー, 項目)。 条件で無効になる項目 (「元に戻す」など) は含めない。
-const DISABLED_ITEMS: [(&str, &str); 12] = [
+const DISABLED_ITEMS: [(&str, &str); 11] = [
     ("ファイル", "MIX 音源を書き出す…"),
     ("編集", "音符を分割"),
     ("編集", "音符を解析値に戻す"),
@@ -1121,7 +1124,6 @@ const DISABLED_ITEMS: [(&str, &str); 12] = [
     ("表示", "お手本のピッチ"),
     ("ヘルプ", "使い方"),
     ("ヘルプ", "ショートカット一覧"),
-    ("ヘルプ", "ライセンス表記"),
     ("ヘルプ", "バージョン情報"),
 ];
 

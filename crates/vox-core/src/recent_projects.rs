@@ -2,9 +2,10 @@
 //!
 //! ファイルは `{"version": 1, "projects": [{"path": "<フォルダの絶対パス>"}, ...]}` (新しい順)。
 //! 書き込みは `RecentProjectsWriter` のワーカースレッドで、操作ごとに「ファイルを読み直す → 操作を当てる →
-//! 一時ファイルに書く → リネーム」を行う。 UI を止めない。
+//! 一時ファイルに書く → リネーム」を行う。 UI を止めない。 ファイルはあるのに読めないときは、上書きしない。
 
 use std::fmt;
+use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
@@ -104,10 +105,22 @@ impl RecentOp {
 /// 壊れている・`version` か `projects` がないか形が違う (`version` が 1 以上の整数でない場合を含む) ときは
 /// 空の一覧にする。 `version` が 1 より大きいときは空の一覧で、`writable()` が false。
 pub fn read_recent_projects(dir: &Path, fs: &dyn SettingsFs) -> RecentProjects {
-    let Ok(bytes) = fs.read(&dir.join(RECENT_PROJECTS_FILE)) else {
-        return RecentProjects::default();
-    };
-    let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+    load_recent_projects(dir, fs).unwrap_or_default()
+}
+
+/// `read_recent_projects` と同じだが、ファイルはあるのに読めないとき (`NotFound` 以外の読み出しの失敗) は
+/// `Err` を返す。 中身を知らないファイルを上書きしないために、書くときはこちらを使う。
+fn load_recent_projects(dir: &Path, fs: &dyn SettingsFs) -> io::Result<RecentProjects> {
+    match fs.read(&dir.join(RECENT_PROJECTS_FILE)) {
+        Ok(bytes) => Ok(decode_recent_projects(&bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(RecentProjects::default()),
+        Err(error) => Err(error),
+    }
+}
+
+/// 読んだバイト列から一覧を作る。
+fn decode_recent_projects(bytes: &[u8]) -> RecentProjects {
+    let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
         return RecentProjects::default();
     };
     let Some(version) = value.get("version").and_then(Value::as_u64) else {
@@ -180,7 +193,7 @@ pub fn encode_recent_projects(list: &RecentProjects) -> Vec<u8> {
     bytes
 }
 
-/// 一覧を書けなかったこと。 原因はログに残す。
+/// 一覧をファイルに書けなかったこと。 ファイルを読めず、上書きを避けて書かなかった場合を含む。 原因はログに残す。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecentWriteError;
 
@@ -208,7 +221,13 @@ struct WorkerState {
 
 impl WorkerState {
     fn handle(&mut self, op: &RecentOp) -> RecentWriteResult {
-        let mut list = read_recent_projects(&self.dir, self.fs.as_ref());
+        let mut list = match load_recent_projects(&self.dir, self.fs.as_ref()) {
+            Ok(list) => list,
+            Err(error) => {
+                tracing::warn!(error = %error, "cannot read recent_projects.json");
+                return Err(self.keep_unsaved(op));
+            }
+        };
         if !list.writable() {
             // 新しい版のファイルは壊さない。 メモリの一覧だけで続ける
             op.apply(&mut self.memory);
@@ -229,12 +248,16 @@ impl WorkerState {
             }
             Err(error) => {
                 tracing::warn!(error = %error, "cannot write recent_projects.json");
-                // 書けなかった操作は、次に書くときまで残す
-                op.apply(&mut self.memory);
-                self.unsaved.push(op.clone());
-                Err(RecentWriteError)
+                Err(self.keep_unsaved(op))
             }
         }
+    }
+
+    /// 書けなかった操作を、メモリの一覧に当てて、次に書くときまで残す。
+    fn keep_unsaved(&mut self, op: &RecentOp) -> RecentWriteError {
+        op.apply(&mut self.memory);
+        self.unsaved.push(op.clone());
+        RecentWriteError
     }
 }
 
@@ -279,10 +302,7 @@ impl RecentProjectsWriter {
                     let result = catch_unwind(AssertUnwindSafe(|| state.handle(&op)))
                         .unwrap_or_else(|payload| {
                             logging::log_panic("recent_projects_write", payload.as_ref());
-                            // 書けなかった操作として残し、メモリの一覧にも当てる
-                            op.apply(&mut state.memory);
-                            state.unsaved.push(op.clone());
-                            Err(RecentWriteError)
+                            Err(state.keep_unsaved(&op))
                         });
                     let _ = worker_results.send(result);
                     finish_one(&worker_pending);

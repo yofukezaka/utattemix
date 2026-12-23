@@ -1,6 +1,6 @@
 //! カラオケの解析の前処理。 12 kHz への変換と、音量のそろえ方。
 
-use vox_dsp::{INPUT_BUFFER_FRAMES, StreamResampler};
+use vox_dsp::{INPUT_BUFFER_FRAMES, RESAMPLER_INPUT_LIMIT, StreamResampler};
 
 use crate::AnalysisProgress;
 use crate::karaoke_tuning::{LEVEL_BLOCK_SAMPLES, LEVEL_GATE_RATIO, LEVEL_TARGET_RMS};
@@ -9,12 +9,8 @@ use crate::karaoke_tuning::{LEVEL_BLOCK_SAMPLES, LEVEL_GATE_RATIO, LEVEL_TARGET_
 pub(crate) const KARAOKE_SAMPLE_RATE: u32 = 12_000;
 /// 1 回の変換で作る出力のフレーム数。 区切りごとにキャンセルを確かめ、進捗を報告する。
 const RESAMPLE_CHUNK_FRAMES: usize = 4096;
-/// 解析に使うサンプルの大きさの上限。 有限でも極端に大きい値 (1e38 など) は、変換の FFT の和が `f32` の
-/// 範囲を超え、rubato が panic する。 2^16 は、±1 を少し超える音も、16 bit 整数の尺度 (±32768) のまま
-/// 書かれた音も変えず、FFT で足し合わせても `f32` の最大 (約 3.4e38) に遠く届かない。
-const SAMPLE_LIMIT: f32 = 65_536.0;
 
-/// 有限でないサンプルを 0 に、大きさを `SAMPLE_LIMIT` 以下にして、12 kHz にする。 長さは
+/// 有限でないサンプルを 0 に、大きさを `RESAMPLER_INPUT_LIMIT` 以下にして、12 kHz にする。 長さは
 /// `ceil(入力の長さ × 12000 / sample_rate)`。 キャンセルなら `None`。 12 kHz の入力は、サンプルレートを
 /// 変換せずに写す。 進捗は 0.0 から 1.0 を報告する。
 pub(crate) fn resample_karaoke(
@@ -26,9 +22,10 @@ pub(crate) fn resample_karaoke(
     if progress.is_cancelled() {
         return None;
     }
+    // 12 kHz の入力は変換を通らないので、`StreamResampler` に任せず、ここで値を収める。
     let bounded = |sample: f32| {
         if sample.is_finite() {
-            sample.clamp(-SAMPLE_LIMIT, SAMPLE_LIMIT)
+            sample.clamp(-RESAMPLER_INPUT_LIMIT, RESAMPLER_INPUT_LIMIT)
         } else {
             0.0
         }

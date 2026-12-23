@@ -1,0 +1,24 @@
+対象: Microsoft の C ランタイム
+確かめた場所: https://visualstudio.microsoft.com/license-terms/ の各契約書と、Windows SDK の sdk_license.rtf (出典の一覧は docs/adr/0052-release-distribution.md の「条件と出典」)
+確かめた日: 2026-12-22
+---
+Microsoft の C ランタイムについて
+
+Utattemix の実行ファイルには、Microsoft の C ランタイムという部品の一部が入っています。 この部分は、Utattemix の MIT ライセンスの対象外です。
+
+Utattemix を使う人と配る人は、この Microsoft の部分について、次のことをしないでください。
+
+・部品の著作権などの表示を変えること
+・Microsoft の製品である、または Microsoft が公認していると誤解させること
+・Windows 以外で動かすために配ること
+・悪意のある、または違法なプログラムに入れること
+
+このほかは、Microsoft の定める条件に従います。
+これらの条件は、Microsoft の部分だけに当てはまります。 ほかの部分の MIT ライセンスは変わりません。
+
+Microsoft の条件は、Visual Studio と Windows SDK の使用許諾契約書にあります。
+・Visual Studio: 製品と版ごとの契約書を、次の場所で読めます。
+  https://visualstudio.microsoft.com/license-terms/
+・Windows SDK: Windows SDK に付いている「sdk_license.rtf」で読めます。
+
+Microsoft は Utattemix を作っておらず、公認もサポートもしていません。

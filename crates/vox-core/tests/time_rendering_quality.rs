@@ -1,4 +1,4 @@
-//! 時間を変えるレンダリング (f113 の検証項目 V1・V3・V5・V6) の品質テスト。
+//! 時間を変えるレンダリング (f113 の検証項目 V1・V3・V5・V6、f164 の S8、f169 の C6・C7) の品質テスト。
 //!
 //! 合成した歌声 (`common::sung`。 母音・無声子音・静かな間・無音を並べたもの) を `vox_core::dev::shift_vocal::prepare` と
 //! 同じ手順で解析し、音符の `timing.manual` と `center.manual` を変えて、時間マップ (`resolve_time_map`) → 計画
@@ -14,8 +14,10 @@
 
 mod common;
 
-use std::sync::Arc;
+use std::ops::Range;
+use std::sync::{Arc, OnceLock};
 
+use rayon::prelude::*;
 use vox_testkit::formant_voice;
 
 use common::quality::{
@@ -161,6 +163,16 @@ impl Rendered {
 
 /// 時間マップ → 計画 → レンダリングを通して、計画の要素を出力時刻の順につなぐ。
 fn render(scene: &Scene, stereo: bool, phrases: &[Arc<Phrase>]) -> Rendered {
+    render_with(scene, stereo, phrases, &TimeMapParams::default())
+}
+
+/// `render` と同じで、時間マップの数値の組を指定する。
+fn render_with(
+    scene: &Scene,
+    stereo: bool,
+    phrases: &[Arc<Phrase>],
+    map_params: &TimeMapParams,
+) -> Rendered {
     let (samples, channels) = if stereo {
         (scene.voice.stereo(), 2_u16)
     } else {
@@ -178,7 +190,7 @@ fn render(scene: &Scene, stereo: bool, phrases: &[Arc<Phrase>]) -> Rendered {
         frames: Some(&analyzed.frames),
         source_len: total,
         sample_rate: RATE,
-        params: &TimeMapParams::default(),
+        params: map_params,
     });
     let params = TimeRenderParams::default();
     let plan = plan_time_segments(&TimePlanInput {
@@ -1078,7 +1090,7 @@ fn broken_voice(between: &[SungPart]) -> Vec<SungPart> {
     spec
 }
 
-/// V6: 端数が残る伸縮 (A を周期の端数だけ長くし、B を同じ量だけ後ろへ動かす) の後、声が途切れた後と、間 (短い間を含む) の後の
+/// V6: 端数が残る伸縮 (A を周期の端数だけ長くし、B を同じ量だけ後ろへ動かす) の後、声が途切れた後と、間 (つなぎ以下の間を含む) の後の
 /// 音符 B は、時間マップの位置に戻る。 B の直前の子音と B の範囲が、元のサンプルを時間マップのずれで写したものとビット単位で
 /// 同じ (戻すつなぎが直前の子音の中にない)。 A の終わりの継ぎ目が基準 (1.1 倍) を満たす。
 #[test]
@@ -1556,5 +1568,1075 @@ fn a_source_that_ends_at_the_run_end_renders_finite_values_when_stretched() {
                 }
             }
         }
+    }
+}
+
+/// S8 の短い間の長さ (5 ms。 解析の 1 ホップで、つなぎの長さちょうど)。
+const SHORT_GAP: u64 = 240;
+/// S8 で音符 B を動かす量 (サンプル)。 どれも周期 240 の整数倍でなく、伸縮した音符の後ろに周期の端数が残る。
+const SHORT_GAP_DELTAS: [i64; 4] = [89, 120, 1_000, -1_000];
+
+/// S8 の歌声の母音 (200 Hz、300 ms)。
+const SHORT_GAP_VOWEL: SungPart = SungPart::Vowel { ms: 300, hz: 200.0 };
+
+/// 母音 A・B・C を 2 つの間で区切った歌声。
+fn three_vowels(first: SungPart, second: SungPart) -> Vec<SungPart> {
+    vec![
+        SungPart::Silence(200),
+        SungPart::Consonant(40),
+        SHORT_GAP_VOWEL,
+        first,
+        SHORT_GAP_VOWEL,
+        second,
+        SHORT_GAP_VOWEL,
+        SungPart::Silence(300),
+    ]
+}
+
+/// S8 の 1 つの音の範囲。 音符 A・B・C の元音源の範囲と、どの間が短い間か。
+struct ShortGapCase {
+    label: String,
+    scene: &'static Scene,
+    notes: [Range<u64>; 3],
+    /// 短い間の長さ。
+    gap: u64,
+    /// 短い間の区別。
+    class: FrameClass,
+    /// A と B の間が短い (偽なら長い)。
+    front: bool,
+    /// B と C の間が短い (偽なら長い)。
+    back: bool,
+}
+
+/// 配置の名前と、A–B・B–C の間が短いか。 「前だけ」は試聴の 17 の形、「後ろだけ」は 15 の形。
+const SHORT_GAP_PATTERNS: [(&str, bool, bool); 3] = [
+    ("前だけ", true, false),
+    ("後ろだけ", false, true),
+    ("両方", true, true),
+];
+
+/// S8 の音の範囲。 解析は歌声ごとに 1 回で、2 つのテストが使い回す。
+fn short_gap_cases() -> Vec<ShortGapCase> {
+    static SCENES: OnceLock<Vec<Scene>> = OnceLock::new();
+    let scenes = SCENES.get_or_init(|| {
+        // 0 番は有声の間 (長い母音の途中を間にする)。 1〜3 番は無音の間、4〜6 番は無声の間 (前だけ・後ろだけ・両方)
+        let mut scenes = vec![scene(&one_long_note())];
+        // 無音は、音量を求める窓 (4 ホップ) がすべて静かになる 1 ホップが要るので、20 ms の静かな区間の 3 番目の
+        // ホップを間にする
+        for short in [SungPart::QuietGap(20), SungPart::Consonant(5)] {
+            let long = SungPart::QuietGap(120);
+            for (_, front, back) in SHORT_GAP_PATTERNS {
+                scenes.push(scene(&three_vowels(
+                    if front { short } else { long },
+                    if back { short } else { long },
+                )));
+            }
+        }
+        scenes
+    });
+    let mut cases = Vec::new();
+    // 有声の間: つなぎの長さちょうどと、その 1 フレーム先、短い間の上限ちょうど。 A・B・C の始まりは固定し、短い間は
+    // 次の音符の始まりの手前に置く。 長い間は 4800
+    for gap in [SHORT_GAP, 241, 2_400] {
+        for (name, front, back) in SHORT_GAP_PATTERNS {
+            let a_end = if front { 24_000 - gap } else { 19_200 };
+            let b_end = if back { 36_000 - gap } else { 31_200 };
+            cases.push(ShortGapCase {
+                label: format!("有声 {gap} {name}"),
+                scene: &scenes[0],
+                notes: [11_520..a_end, 24_000..b_end, 36_000..49_920],
+                gap,
+                class: FrameClass::Voiced,
+                front,
+                back,
+            });
+        }
+    }
+    // 無音・無声の間: 音符は歌声の母音の部品。 無音の短い間は、静かな区間の中の 1 ホップで、区間の残りは両隣の音符に含める
+    let kinds = [
+        ("無音", FrameClass::Silence),
+        ("無声", FrameClass::Unvoiced),
+    ];
+    for (kind, (kind_name, class)) in kinds.into_iter().enumerate() {
+        for (pattern, (name, front, back)) in SHORT_GAP_PATTERNS.into_iter().enumerate() {
+            let scene = &scenes[1 + kind * 3 + pattern];
+            let part = |index: usize| {
+                let range = &scene.voice.parts[index];
+                range.start as u64..range.end as u64
+            };
+            let mut notes = [part(2), part(4), part(6)];
+            if class == FrameClass::Silence {
+                for (short, index) in [(front, 3), (back, 5)] {
+                    if short {
+                        let start = part(index).start + 2 * SHORT_GAP;
+                        notes[(index - 3) / 2].end = start;
+                        notes[(index - 1) / 2].start = start + SHORT_GAP;
+                    }
+                }
+            }
+            cases.push(ShortGapCase {
+                label: format!("{kind_name} {SHORT_GAP} {name}"),
+                scene,
+                notes,
+                gap: SHORT_GAP,
+                class,
+                front,
+                back,
+            });
+        }
+    }
+    cases
+}
+
+/// `phrases` の最初の音符を複製して、元音源の範囲が `ranges` の音符の列を作る (`split_note` と同じく `src` と
+/// `timing.base` を書く)。 `phrase_cuts` の番号の音符の手前でフレーズを分ける。
+fn with_notes(
+    phrases: &[Arc<Phrase>],
+    ranges: &[Range<u64>],
+    phrase_cuts: &[usize],
+) -> Vec<Arc<Phrase>> {
+    let template = phrases[0].notes()[0].clone();
+    let mut groups: Vec<Vec<Note>> = vec![Vec::new()];
+    for (index, range) in ranges.iter().enumerate() {
+        if phrase_cuts.contains(&index) {
+            groups.push(Vec::new());
+        }
+        let mut note = template.clone();
+        note.id = vox_model::NoteId(template.id.0 + 1000 * index as u64);
+        note.src = SourceRange {
+            start: vox_model::SourceFrame(range.start),
+            end: vox_model::SourceFrame(range.end),
+        };
+        note.timing.base = OutputSpan {
+            start: vox_model::TrackFrame(i64::try_from(range.start).expect("収まる")),
+            len: FrameCount(range.end - range.start),
+        };
+        groups.last_mut().expect("空でない").push(note);
+    }
+    groups
+        .into_iter()
+        .map(|notes| Arc::new(Phrase::new(notes).expect("順に並ぶ音符")))
+        .collect()
+}
+
+/// `out` の `lag` だけ後ろの位置と `source[from..to]` で、ビットが違うサンプルの数。
+fn mismatched_samples(out: &[f32], source: &[f32], from: usize, to: usize, lag: i64) -> usize {
+    let start = usize::try_from(from as i64 + lag).expect("範囲の中");
+    out[start..start + (to - from)]
+        .iter()
+        .zip(&source[from..to])
+        .filter(|(a, b)| a.to_bits() != b.to_bits())
+        .count()
+}
+
+/// S8: 短い間を挟んで続く A・B・C の B を動かして、前後の母音を伸び縮みさせた音を確かめる。 `at_phrase_boundary` なら、
+/// 短い間でフレーズを分ける。
+///
+/// 1. B と C の出だしの位置が、時間マップの位置から半周期 (200 Hz の 120 サンプル) 以内
+/// 2. 短い間の前後の端と、C の伸縮の始まりの継ぎ目が、母音の中の値 (無声の間では、元の信号の同じ位置の値と大きい方) の
+///    `SEAM_LIMIT` 倍以下。 無音・無声の間では、A の母音の終わりの手前も同じ
+/// 3. B の全体と C の出だしが、元のサンプルを時間マップのずれで写したものとビット単位で同じ (端数が持ち越されない)
+/// 4. 短い間の出力の長さがもとと同じ
+/// 5. 短い間の、端数を戻すつなぎの最後のサンプルと、それより後ろが、時間マップの位置の元のサンプルとビット単位で同じ
+fn check_short_gaps(at_phrase_boundary: bool) {
+    let mut report = Report::default();
+    for case in short_gap_cases() {
+        let ShortGapCase {
+            ref label,
+            scene,
+            ref notes,
+            gap,
+            class,
+            front,
+            back,
+        } = case;
+        let [a, b, c] = notes;
+        // 短い間のフレームの区別が意図どおり
+        let hop = u64::from(scene.analyzed.frames.hop());
+        for (short, from, to) in [(front, a.end, b.start), (back, b.end, c.start)] {
+            if !short {
+                continue;
+            }
+            assert_eq!(to - from, gap, "[{label}] 短い間の長さ");
+            for frame in from / hop..to.div_ceil(hop) {
+                assert_eq!(
+                    scene.analyzed.frames.class()[frame as usize],
+                    class,
+                    "[{label}] 間のフレーム {frame}"
+                );
+            }
+        }
+        let cuts: Vec<usize> = [(front, 1), (back, 2)]
+            .into_iter()
+            .filter_map(|(short, index)| (short && at_phrase_boundary).then_some(index))
+            .collect();
+        let split = with_notes(&scene.analyzed.phrases, notes, &cuts);
+        assert_eq!(split.len(), cuts.len() + 1, "[{label}] フレーズの数");
+        // 継ぎ目の基準にする、母音の中の 2 階差の最大。 母音 A の上げ下げを除いた範囲 (有声の場合は長い母音の中)
+        let (vowel_start, vowel_end) = if class == FrameClass::Voiced {
+            (VOWEL_START, VOWEL_END)
+        } else {
+            let part = &scene.voice.parts[2];
+            (part.start, part.end)
+        };
+        let reference =
+            largest_second_difference(&scene.voice.left[vowel_start + FADE..vowel_end - FADE]);
+        for delta in SHORT_GAP_DELTAS {
+            let case = format!("{label} 移動 {delta}");
+            let phrases = edited(
+                &split,
+                &[(
+                    1,
+                    Edit {
+                        start: delta,
+                        ..Edit::default()
+                    },
+                )],
+            );
+            let rendered = render(scene, false, &phrases);
+            // 出力の音符の範囲 (開始, 終わり)
+            let spans: Vec<(i64, i64)> = phrases
+                .iter()
+                .flat_map(|phrase| phrase.notes())
+                .map(|note| {
+                    let span = rendered.time_map.note(note.id).expect("音符がある").span;
+                    let start = span.start.0;
+                    (start, start + i64::try_from(span.len.0).expect("収まる"))
+                })
+                .collect();
+            // 4. 短い間の出力の長さ
+            let gap_len = i64::try_from(gap).expect("収まる");
+            if front {
+                assert_eq!(spans[1].0 - spans[0].1, gap_len, "[{case}] A の後ろの間");
+            }
+            if back {
+                assert_eq!(spans[2].0 - spans[1].1, gap_len, "[{case}] B の後ろの間");
+            }
+            // 短い間の側の音符が伸び縮みし、長い間の側は間が吸収する
+            let at = |position: u64| i64::try_from(position).expect("収まる");
+            let a_delta = if front { delta } else { 0 };
+            let c_delta = if back { delta } else { 0 };
+            assert_eq!(
+                spans,
+                vec![
+                    (at(a.start), at(a.end) + a_delta),
+                    (at(b.start) + delta, at(b.end) + delta),
+                    (at(c.start) + c_delta, at(c.end)),
+                ],
+                "[{case}] 時間マップの音符の範囲"
+            );
+            let out = &rendered.samples;
+            let source = &scene.voice.left;
+            // 1. 出だしの位置。 測る窓は音符の出だし (1:1 で写る部分) だけにする (直前は、前の音符の作り直した声の末尾と、
+            // 端数を戻すつなぎで、別の編集の音。 B の位置そのものは、3 の B 全体のビット単位の一致が保証する)。 母音が続く
+            // 場合は周期の整数倍のずれを区別できないので、探す範囲は 1 周期 (240) 未満にする
+            for (name, src, shift) in [("B", b, delta), ("C", c, c_delta)] {
+                let (measured, score) = measured_shift(
+                    out,
+                    source,
+                    src.start as usize,
+                    ONSET_LEN,
+                    shift,
+                    PERIOD_200 as i64 - 1,
+                );
+                assert!(score > 0.9, "[{case}] {name} の相関 {score}");
+                report.check(
+                    &format!("[S8 {case}] {name} の出だしの位置と時間マップの差の絶対値"),
+                    (measured - shift).abs() as f64,
+                    half_period(200.0) as f64,
+                    "サンプル",
+                );
+            }
+            // 2. 継ぎ目。 (名前, 出力の位置, その位置に写る元音源の位置)
+            let mut seams = Vec::new();
+            if front {
+                seams.push(("A の後ろの間の頭", spans[0].1, a.end));
+                seams.push(("A の後ろの間の終わり", spans[1].0, b.start));
+            }
+            if back {
+                seams.push(("B の後ろの間の頭", spans[1].1, b.end));
+                seams.push(("B の後ろの間の終わり", spans[2].0, c.start));
+                let stretch = rendered
+                    .time_map
+                    .segments()
+                    .iter()
+                    .find(|segment| {
+                        segment.kind == SegmentKind::VowelStretch
+                            && segment.source.start.0 >= c.start
+                    })
+                    .expect("C が伸縮する");
+                assert_eq!(
+                    stretch.output.start.0,
+                    spans[2].0 + ONSET as i64,
+                    "[{case}] C の伸縮の始まり"
+                );
+                seams.push(("C の伸縮の始まり", stretch.output.start.0, c.start + ONSET));
+            }
+            for (name, position, src) in seams {
+                // 間が無声の雑音なら、窓の中の元の信号そのものの 2 階差が母音より大きいので、元の信号の同じ位置の窓の値と
+                // 大きい方を基準にする (有声の間では母音の値と同じ)。 無声の間の前後の端では、基準が子音の雑音で決まる
+                // (母音の値の約 26 倍) ので、間の前後の母音の側の乱れは、この検査では見えない。 子音の雑音が早く出る性質は
+                // docs/thoughts/2026-12-23-early-consonant-noise-at-stretch-end.md に記録している
+                let around =
+                    largest_second_difference(&source[src as usize - 480..src as usize + 480]);
+                report.check(
+                    &format!("[S8 {case}] {name} の 2 階差の最大 (元の信号の倍率)"),
+                    seam_ratio_around(out, position as usize, reference.max(around)),
+                    SEAM_LIMIT,
+                    "倍",
+                );
+            }
+            // 無音・無声の間では、作り直した母音の終わり近くの乱れを測る (声が途切れた所のつなぎは `time_render.rs` の
+            // 単体テストが確かめる)。 測るのは間の始まりの 1200〜300 サンプル前で、直前の 300 サンプルは含めない
+            if front && class != FrameClass::Voiced {
+                let gap_start = spans[0].1 as usize;
+                report.check(
+                    &format!("[S8 {case}] A の母音の終わりの手前の 2 階差の最大 (母音の倍率)"),
+                    f64::from(largest_second_difference(
+                        &out[gap_start - 1_200..gap_start - 300],
+                    )) / f64::from(reference),
+                    SEAM_LIMIT,
+                    "倍",
+                );
+            }
+            // 短い間の、端数を戻すつなぎの最後のサンプルと、それより後ろは、時間マップの位置の元のサンプル。 つなぎは
+            // 240 サンプル。 無声の間は、直前の子音とみなす間の半分を除いた 120 サンプル
+            let window = if class == FrameClass::Unvoiced {
+                120
+            } else {
+                240
+            };
+            for (short, name, gap_start, shift) in [
+                (front, "A の後ろの間", a.end, delta),
+                (back, "B の後ろの間", b.end, delta),
+            ] {
+                if !short {
+                    continue;
+                }
+                report.check(
+                    &format!("[S8 {case}] {name} のつなぎの後ろの元のサンプルと違うサンプル"),
+                    mismatched_samples(
+                        out,
+                        source,
+                        gap_start as usize + window - 1,
+                        (gap_start + gap) as usize,
+                        shift,
+                    ) as f64,
+                    0.0,
+                    "個",
+                );
+            }
+            // 3. 伸び縮みしない部分は元のサンプルをずらしたもの
+            let c_onset = (c.start as usize, c.start as usize + ONSET as usize);
+            for (name, (from, to), shift) in [
+                ("B の全体", (b.start as usize, b.end as usize), delta),
+                ("C の出だし", c_onset, c_delta),
+            ] {
+                report.check(
+                    &format!("[S8 {case}] {name} の元のサンプルと違うサンプル"),
+                    mismatched_samples(out, source, from, to, shift) as f64,
+                    0.0,
+                    "個",
+                );
+            }
+        }
+    }
+    report.finish();
+}
+
+/// S8: 短い間がフレーズの中にある場合。
+#[test]
+fn notes_around_a_short_gap_stretch_without_a_seam_or_a_carry() {
+    check_short_gaps(false);
+}
+
+/// S8: 短い間がフレーズの境にある場合も、同じ基準を満たす (計画の要素が違ってよいので、出力どうしは比べない)。
+#[test]
+fn a_short_gap_between_phrases_sounds_the_same_as_inside_a_phrase() {
+    check_short_gaps(true);
+}
+
+/// S8 の掃引: 移動量 (周期 240 と互いに素な刻み) と、A の終わりの周期の中の位置 (30 サンプルおきの 8 通り) を振って、端数が
+/// 0 の近くから半周期の近くまでのどの値でも、声の続く短い間の前の音符の終わりの継ぎ目が `SEAM_LIMIT` 以下。 配置は
+/// 「前だけ」(B を動かして A を伸び縮みさせる)。
+#[test]
+fn the_end_of_a_voiced_gap_neighbor_has_no_seam_at_any_carry() {
+    let cases = short_gap_cases();
+    let scene = cases[0].scene;
+    let reference =
+        largest_second_difference(&scene.voice.left[VOWEL_START + FADE..VOWEL_END - FADE]);
+    // 移動量 0 は A が伸び縮みしないので除く
+    let deltas: Vec<i64> = (-2_000_i64..=2_000)
+        .step_by(37)
+        .filter(|&delta| delta != 0)
+        .collect();
+    let conditions: Vec<(u64, u64)> = [SHORT_GAP, 241, 2_400]
+        .into_iter()
+        .flat_map(|gap| (0..8).map(move |position| (gap, position * 30)))
+        .collect();
+    // 1 条件の結果。 rayon のスレッドの中で assert すると、落ちたときの文が出ないことがあるので、前提もここに含める
+    struct Swept {
+        case: String,
+        delta: i64,
+        b_shift: i64,
+        a_end: i64,
+        expected_a_end: i64,
+        /// A の終わりの継ぎ目の比。
+        ratio: f64,
+    }
+    let results: Vec<Swept> = conditions
+        .par_iter()
+        .flat_map_iter(|&(gap, offset)| {
+            let a_end = 24_000 - gap + offset;
+            let b_start = 24_000 + offset;
+            let split = with_notes(
+                &scene.analyzed.phrases,
+                &[11_520..a_end, b_start..31_200, 36_000..49_920],
+                &[],
+            );
+            deltas.iter().map(move |&delta| {
+                let phrases = edited(
+                    &split,
+                    &[(
+                        1,
+                        Edit {
+                            start: delta,
+                            ..Edit::default()
+                        },
+                    )],
+                );
+                let rendered = render(scene, false, &phrases);
+                let a = rendered
+                    .time_map
+                    .note(phrases[0].notes()[0].id)
+                    .expect("音符がある")
+                    .span;
+                let end = a_end as i64 + delta;
+                Swept {
+                    case: format!("間 {gap} 位置 +{offset} 移動 {delta}"),
+                    delta,
+                    b_shift: rendered.note_shift(&phrases, 1),
+                    a_end: a.start.0 + a.len.0 as i64,
+                    expected_a_end: end,
+                    ratio: seam_ratio_around(&rendered.samples, end as usize, reference),
+                }
+            })
+        })
+        .collect();
+    for result in &results {
+        let case = &result.case;
+        assert_eq!(result.b_shift, result.delta, "[{case}] B のずれ");
+        // A が B と同じだけ伸び縮みして、短い間の長さは変わらない
+        assert_eq!(result.a_end, result.expected_a_end, "[{case}] A の終わり");
+    }
+    let largest = results
+        .iter()
+        .map(|result| result.ratio)
+        .fold(0.0, f64::max);
+    println!(
+        "[S8 掃引] A の終わりの継ぎ目の比の最大 {largest:.4} 倍 ({} 条件)",
+        results.len()
+    );
+    let failures: Vec<String> = results
+        .iter()
+        .filter(|result| result.ratio > SEAM_LIMIT || result.ratio.is_nan())
+        .map(|result| format!("[{}] {:.3} 倍", result.case, result.ratio))
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "A の終わりの継ぎ目が基準 {SEAM_LIMIT} 倍を超えた ({} / {} 条件): {failures:?}",
+        failures.len(),
+        results.len()
+    );
+}
+
+/// f169 の歌声: 無音 200 ms・子音 40 ms・母音 400 ms 200 Hz・40 ms 180 Hz (音高の谷)・400 ms 200 Hz・無音 300 ms。
+/// 母音は 1 つの息で歌い、11520 から 51840 まで。 谷の部品は [30720, 32640)。
+fn dipped_vowel() -> Vec<SungPart> {
+    vec![
+        SungPart::Silence(200),
+        SungPart::Consonant(40),
+        SungPart::Vowel { ms: 400, hz: 200.0 },
+        SungPart::Vowel { ms: 40, hz: 180.0 },
+        SungPart::Vowel { ms: 400, hz: 200.0 },
+        SungPart::Silence(300),
+    ]
+}
+
+/// `dipped_vowel` の解析。 1 回だけ行い、f169 のテストが使い回す。
+fn dipped_scene() -> &'static Scene {
+    static SCENE: OnceLock<Scene> = OnceLock::new();
+    SCENE.get_or_init(|| scene(&dipped_vowel()))
+}
+
+/// くっついた境 (谷の部品の終わり)。
+const DIP_BOUNDARY: u64 = 32_640;
+/// 谷の手前の音符 A と、後ろの音符 B の元音源の範囲。
+const DIP_A: Range<u64> = 11_520..DIP_BOUNDARY;
+const DIP_B: Range<u64> = DIP_BOUNDARY..51_840;
+/// A の伸ばし部分の始まり (A の始まりから出だし 50 ms の後)。
+const DIP_STRETCH_START: u64 = 13_920;
+/// A の伸ばし部分のもとの長さ。
+const DIP_VOWEL_LEN: i64 = 18_720;
+/// 残す母音の長さ (50 ms)。
+const DIP_VOWEL_KEEP: i64 = 2_400;
+/// 音高の変化量のつなぎの長さ (境の前後 50 ms)。
+const DIP_BLEND: u64 = 2_400;
+/// (A の移調, B の移調)。 A だけ・B だけ・両方を、上げる向きと下げる向きで。
+const DIP_SHIFTS: [(f64, f64); 6] = [
+    (200.0, 0.0),
+    (0.0, 200.0),
+    (200.0, 200.0),
+    (-700.0, 0.0),
+    (0.0, -700.0),
+    (-700.0, -700.0),
+];
+
+/// 有声の子音を探さない時間マップの数値の組。
+fn without_consonant() -> TimeMapParams {
+    TimeMapParams {
+        voiced_consonant_max_ms: 0,
+        ..TimeMapParams::default()
+    }
+}
+
+/// B を動かす量。 端数が半周期の近く (周期 240 の倍数 + 119・120・121) のものを、`periods` の倍数について、
+/// 伸ばす向きと縮める向きで加える。 `step` 刻みの掃引は、伸ばす側が 89 から 12000 まで、縮める側が A の最短の長さ
+/// (4800。 移動量 −16320) に達する手前まで。
+fn dip_deltas(step: usize, periods: &[i64]) -> Vec<i64> {
+    let mut deltas: Vec<i64> = (89_i64..=12_000).step_by(step).collect();
+    deltas.extend((89_i64..16_320).step_by(step).map(|delta| -delta));
+    for period in periods {
+        for rest in [119, 120, 121] {
+            let delta = 240 * period + rest;
+            deltas.extend([delta, -delta]);
+        }
+    }
+    deltas
+}
+
+/// 母音の伸縮の区分 (1 つだけ) の元音源の範囲。
+fn stretched_source(rendered: &Rendered) -> Range<u64> {
+    let stretches: Vec<Range<u64>> = rendered
+        .time_map
+        .segments()
+        .iter()
+        .filter(|segment| segment.kind == SegmentKind::VowelStretch)
+        .map(|segment| segment.source.start.0..segment.source.end.0)
+        .collect();
+    assert_eq!(stretches.len(), 1, "母音の伸縮の区分は A の 1 つ");
+    stretches[0].clone()
+}
+
+/// 有声の子音とみなす部分の長さを、B を後ろへ動かした時間マップの区分から読む。 子音が見つからないままテストが
+/// 通らないように、長さが 720 (15 ms) から 3840 (80 ms) にあり、上限 0 の区分と違うことを確かめる。
+fn found_consonant(scene: &Scene, split: &[Arc<Phrase>]) -> u64 {
+    let phrases = edited(
+        split,
+        &[(
+            1,
+            Edit {
+                start: 4_000,
+                ..Edit::default()
+            },
+        )],
+    );
+    let found = render(scene, false, &phrases);
+    let without = render_with(scene, false, &phrases, &without_consonant());
+    assert_ne!(
+        found.time_map.segments(),
+        without.time_map.segments(),
+        "上限 0 と区分が違う"
+    );
+    assert_eq!(
+        stretched_source(&without),
+        DIP_STRETCH_START..DIP_BOUNDARY,
+        "上限 0 では A の伸ばし部分の全体が伸縮する"
+    );
+    let len = DIP_BOUNDARY - stretched_source(&found).end;
+    println!("有声の子音とみなす部分の長さ: {len}");
+    assert!((720..=3_840).contains(&len), "子音の長さ {len}");
+    len
+}
+
+/// B を `delta` 動かしたときに 1:1 で写る長さ。 母音を `DIP_VOWEL_KEEP` 残すことを、子音の全体を 1:1 にすることより
+/// 優先する。
+fn kept_consonant(consonant: u64, delta: i64) -> u64 {
+    let room = DIP_VOWEL_LEN.min(DIP_VOWEL_LEN + delta) - DIP_VOWEL_KEEP;
+    consonant.min(u64::try_from(room).unwrap_or(0))
+}
+
+/// 元音源の位置 `position` が写る出力の位置。 時間マップの区分の中は直線。
+fn output_of(time_map: &TimeMap, position: u64) -> usize {
+    let segment = time_map
+        .segments()
+        .iter()
+        .find(|segment| (segment.source.start.0..segment.source.end.0).contains(&position))
+        .expect("区分が覆う");
+    let into = (position - segment.source.start.0) * segment.output.len.0
+        / (segment.source.end.0 - segment.source.start.0);
+    usize::try_from(segment.output.start.0).expect("負でない") + into as usize
+}
+
+/// 出力の `span` が、元のサンプルを 1 つのずれで写したものとビット単位で同じになるずれ。 `center` に近い順に
+/// `center ± radius` を調べる。
+fn exact_lag(
+    out: &[f32],
+    source: &[f32],
+    span: Range<usize>,
+    center: i64,
+    radius: i64,
+) -> Option<i64> {
+    (0..=radius)
+        .flat_map(|distance| [center + distance, center - distance])
+        .find(|&lag| {
+            let from = usize::try_from(span.start as i64 - lag).expect("範囲の中");
+            out[span.clone()]
+                .iter()
+                .zip(&source[from..from + span.len()])
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        })
+}
+
+/// f169 の 1 条件の測定の結果。 rayon のスレッドの中で assert すると、落ちたときの文が出ないことがあるので、
+/// 測るだけにして `check_dips` でまとめて判定する。
+struct Dip {
+    label: String,
+    /// 母音の伸縮の区分の元音源の範囲と、期待する範囲。
+    stretch: Range<u64>,
+    expected_stretch: Range<u64>,
+    /// 母音の伸縮の区分の出力の終わり (子音の始まりは、時間マップで `delta` だけ後ろに写る)。
+    stretch_end: usize,
+    /// 時間マップが B に与えたずれと、指定した移動量。
+    b_shift: i64,
+    delta: i64,
+    /// 継ぎ目の名前と、基準の値に対する 2 階差の最大の倍率。
+    seams: Vec<(&'static str, f64)>,
+    /// B の始まりの実際の位置と時間マップの位置の差。 測れなければ `None`。
+    off: Option<i64>,
+    /// 位置の基準 (B の出力の音高の半周期)。
+    half: i64,
+}
+
+/// 測定の結果をまとめて判定する。 区分と B のずれはすぐに確かめ、継ぎ目と位置は超えた条件をすべて挙げる。
+fn check_dips(name: &str, results: &[Dip]) {
+    let mut failures = Vec::new();
+    let mut largest: Vec<(&str, f64)> = Vec::new();
+    for result in results {
+        let label = &result.label;
+        assert_eq!(result.b_shift, result.delta, "[{label}] B のずれ");
+        assert_eq!(
+            result.stretch, result.expected_stretch,
+            "[{label}] 母音の伸縮の区分"
+        );
+        assert_eq!(
+            result.stretch_end as i64,
+            result.expected_stretch.end as i64 + result.delta,
+            "[{label}] 母音の伸縮の区分の出力の終わり"
+        );
+        for &(seam, ratio) in &result.seams {
+            match largest.iter_mut().find(|(known, _)| *known == seam) {
+                Some(entry) => entry.1 = entry.1.max(ratio),
+                None => largest.push((seam, ratio)),
+            }
+            if ratio > SEAM_LIMIT || ratio.is_nan() {
+                failures.push(format!("[{label}] {seam}: {ratio:.3} 倍"));
+            }
+        }
+        match result.off {
+            Some(off) if off.abs() <= result.half => {}
+            Some(off) => failures.push(format!(
+                "[{label}] B の始まりの位置の差 {off} (基準 {})",
+                result.half
+            )),
+            None => failures.push(format!(
+                "[{label}] 子音と B の出だしが、どのずれでも元のサンプルと一致しない"
+            )),
+        }
+    }
+    let off = results
+        .iter()
+        .filter_map(|result| result.off.map(i64::abs))
+        .max();
+    println!(
+        "[{name}] {} 条件、継ぎ目の比の最大 {largest:.4?}、B の始まりの位置の差の最大 {off:?}",
+        results.len()
+    );
+    assert!(
+        failures.is_empty(),
+        "[{name}] 基準を満たさない ({} 件 / {} 条件): {failures:?}",
+        failures.len(),
+        results.len()
+    );
+}
+
+/// 移調なしで B を `delta` 動かした条件を測る。 `consonant` は有声の子音とみなす部分の長さ (子音のない終わりは 0)。
+/// 継ぎ目は、伸縮の終わり (子音の始まり) と B の始まり。 位置は、子音と B の出だし (50 ms) の全体が、元のサンプルを
+/// 1 つのずれで写したものとビット単位で同じになる、そのずれで測る。
+fn measure_moved(
+    scene: &Scene,
+    split: &[Arc<Phrase>],
+    consonant: u64,
+    delta: i64,
+    map_params: &TimeMapParams,
+    label: &str,
+) -> Dip {
+    let phrases = edited(
+        split,
+        &[(
+            1,
+            Edit {
+                start: delta,
+                ..Edit::default()
+            },
+        )],
+    );
+    let rendered = render_with(scene, false, &phrases, map_params);
+    let consonant_start = DIP_BOUNDARY - kept_consonant(consonant, delta);
+    // 元の声の母音の中 (上げ下げを除く。 谷を含む) の 2 階差の最大
+    let reference = largest_second_difference(
+        &scene.voice.left[DIP_A.start as usize + FADE..DIP_B.end as usize - FADE],
+    );
+    let out_of = |position: u64| usize::try_from(position as i64 + delta).expect("範囲の中");
+    let span = out_of(consonant_start)..out_of(DIP_BOUNDARY + ONSET);
+    let lag = exact_lag(
+        &rendered.samples,
+        &scene.voice.left,
+        span,
+        delta,
+        PERIOD_200 as i64 - 1,
+    );
+    Dip {
+        label: format!("{label} 移動 {delta}"),
+        stretch: stretched_source(&rendered),
+        expected_stretch: DIP_STRETCH_START..consonant_start,
+        stretch_end: rendered.stretch_span().1,
+        b_shift: rendered.note_shift(&phrases, 1),
+        delta,
+        seams: if consonant_start == DIP_BOUNDARY {
+            vec![("伸縮の終わり", DIP_BOUNDARY)]
+        } else {
+            vec![
+                ("子音の始まり", consonant_start),
+                ("B の始まり", DIP_BOUNDARY),
+            ]
+        }
+        .into_iter()
+        .map(|(seam, position)| {
+            (
+                seam,
+                seam_ratio_around(&rendered.samples, out_of(position), reference),
+            )
+        })
+        .collect(),
+        off: lag.map(|lag| lag - delta),
+        half: half_period(200.0),
+    }
+}
+
+/// 長さ `period` の窓の RMS を 1 サンプルずつずらして並べた包絡の、`range` の位置の値。 窓の中央が位置に当たる。
+fn envelope(samples: &[f32], range: Range<usize>, period: usize) -> Vec<f64> {
+    range
+        .map(|at| {
+            let from = at - period / 2;
+            let energy: f64 = samples[from..from + period]
+                .iter()
+                .map(|x| f64::from(*x).powi(2))
+                .sum();
+            (energy / period as f64).sqrt()
+        })
+        .collect()
+}
+
+/// `source` の音の終わり `end` の下げ (`FADE`) の包絡に、`out` の包絡が最も合うずれ。 `center` の前後 2 周期を探す。
+/// 移調して作り直した声は、波形では周期の整数倍のずれを区別できないので、位置は周期に依らない下げの形で測る。
+/// 移調で音量が変わるので、包絡の大きさの違いは除いて (正規化した内積で) 比べる。
+fn fade_out_shift(out: &[f32], source: &[f32], end: usize, center: i64, period: usize) -> i64 {
+    let range = end - FADE - period..end + period;
+    let reference = envelope(source, range.clone(), period);
+    let radius = 2 * period;
+    let low = usize::try_from(range.start as i64 + center).expect("範囲の中") - radius;
+    let found = envelope(out, low..low + range.len() + 2 * radius, period);
+    let energy: f64 = reference.iter().map(|x| x * x).sum();
+    let similarity = |offset: usize| -> f64 {
+        let part = &found[offset..offset + range.len()];
+        let cross: f64 = part.iter().zip(&reference).map(|(a, b)| a * b).sum();
+        let power: f64 = part.iter().map(|x| x * x).sum();
+        cross / (power * energy).sqrt().max(1e-12)
+    };
+    let best = (0..=2 * radius)
+        .max_by(|&a, &b| similarity(a).total_cmp(&similarity(b)))
+        .expect("候補がある");
+    center - radius as i64 + best as i64
+}
+
+/// B を `delta` 動かし、A と B を `(a_shift, b_shift)` 移調した条件を測る。 継ぎ目は、子音の始まり・B の始まり・音高の
+/// 変化量のつなぎの両端。 位置は、B の終わりの下げの包絡が元の声の下げと合うずれで測る (B は長さが変わらないので、
+/// B 全体が同じだけ動く)。
+fn measure_shifted(
+    scene: &Scene,
+    split: &[Arc<Phrase>],
+    consonant: u64,
+    delta: i64,
+    (a_shift, b_shift): (f64, f64),
+    label: &str,
+) -> Dip {
+    let phrases = edited(
+        split,
+        &[
+            (
+                0,
+                Edit {
+                    shift: a_shift,
+                    ..Edit::default()
+                },
+            ),
+            (
+                1,
+                Edit {
+                    start: delta,
+                    shift: b_shift,
+                    ..Edit::default()
+                },
+            ),
+        ],
+    );
+    let rendered = render(scene, false, &phrases);
+    let consonant_start = DIP_BOUNDARY - kept_consonant(consonant, delta);
+    let original = largest_second_difference(
+        &scene.voice.left[DIP_A.start as usize + FADE..DIP_B.end as usize - FADE],
+    );
+    let reference = seam_reference(original, a_shift)
+        .max(seam_reference(original, b_shift))
+        .max(original);
+    let out_hz = 200.0 * (b_shift / 1200.0).exp2();
+    let lag = fade_out_shift(
+        &rendered.samples,
+        &scene.voice.left,
+        DIP_B.end as usize,
+        delta,
+        (f64::from(RATE) / out_hz).round() as usize,
+    );
+    Dip {
+        label: format!("{label} 移調 {a_shift}/{b_shift} 移動 {delta}"),
+        stretch: stretched_source(&rendered),
+        expected_stretch: DIP_STRETCH_START..consonant_start,
+        stretch_end: rendered.stretch_span().1,
+        b_shift: rendered.note_shift(&phrases, 1),
+        delta,
+        seams: [
+            ("子音の始まり", consonant_start),
+            ("B の始まり", DIP_BOUNDARY),
+            ("つなぎの始まり", DIP_BOUNDARY - DIP_BLEND),
+            ("つなぎの終わり", DIP_BOUNDARY + DIP_BLEND),
+        ]
+        .into_iter()
+        .map(|(seam, position)| {
+            let at = output_of(&rendered.time_map, position);
+            (seam, seam_ratio_around(&rendered.samples, at, reference))
+        })
+        .collect(),
+        off: Some(lag - delta),
+        half: half_period(out_hz),
+    }
+}
+
+/// C7: 谷のある境で B を動かして A を伸び縮みさせる。 子音の始まりと B の始まりに継ぎ目がなく、B の始まりが時間
+/// マップの位置から半周期以内で、子音と B の出だしが 1 つのずれで写した元のサンプルとビット単位で同じ。
+#[test]
+fn a_voiced_consonant_moves_with_the_next_note_without_a_seam() {
+    let scene = dipped_scene();
+    let split = with_notes(&scene.analyzed.phrases, &[DIP_A, DIP_B], &[]);
+    let consonant = found_consonant(scene, &split);
+    let mut deltas = dip_deltas(331, &[0, 4, 20, 40]);
+    // 縮める側は、浅い縮め方の不合格を通り抜けないよう 100 刻みにする。 -5459 と -10779 は 100 刻みで当たらないので
+    // 足す。 -16319 は、A の最短の長さ (移動量 -16320) に達する手前
+    deltas.extend((89_i64..16_320).step_by(100).map(|delta| -delta));
+    deltas.extend([-5_459, -10_779, -16_319]);
+    deltas.sort_unstable();
+    deltas.dedup();
+    let params = TimeMapParams::default();
+    let results: Vec<Dip> = deltas
+        .par_iter()
+        .map(|&delta| measure_moved(scene, &split, consonant, delta, &params, "移調なし"))
+        .collect();
+    check_dips("C7 移調なし", &results);
+}
+
+/// C7: 有声の子音のない終わり (上限 0) でも、母音を大きく縮めた伸縮の終わりに継ぎ目がない。
+#[test]
+fn the_end_of_a_strongly_shortened_vowel_has_no_seam() {
+    let scene = dipped_scene();
+    let split = with_notes(&scene.analyzed.phrases, &[DIP_A, DIP_B], &[]);
+    let mut deltas: Vec<i64> = (10_000_i64..16_320)
+        .step_by(100)
+        .map(|delta| -delta)
+        .collect();
+    deltas.extend([-10_059, -13_449, -16_319]);
+    let params = without_consonant();
+    let results: Vec<Dip> = deltas
+        .par_iter()
+        .map(|&delta| measure_moved(scene, &split, 0, delta, &params, "上限 0"))
+        .collect();
+    check_dips("C7 上限 0 の終わり", &results);
+}
+
+/// 移調を合わせる条件の `((A の移調, B の移調), B を動かす量)`。
+fn shifted_conditions() -> Vec<((f64, f64), i64)> {
+    DIP_SHIFTS
+        .into_iter()
+        .flat_map(|shifts| {
+            // -16319 は、A の最短の長さ (移動量 -16320) になる手前
+            dip_deltas(993, &[4, 40])
+                .into_iter()
+                .chain([-16_319])
+                .map(move |delta| (shifts, delta))
+        })
+        .collect()
+}
+
+/// C7: 音高の補正を合わせても、継ぎ目と位置の基準を満たす。
+#[test]
+fn a_voiced_consonant_with_pitch_correction_has_no_seam() {
+    let scene = dipped_scene();
+    let split = with_notes(&scene.analyzed.phrases, &[DIP_A, DIP_B], &[]);
+    let consonant = found_consonant(scene, &split);
+    let results: Vec<Dip> = shifted_conditions()
+        .par_iter()
+        .map(|&(shifts, delta)| {
+            measure_shifted(scene, &split, consonant, delta, shifts, "移調あり")
+        })
+        .collect();
+    check_dips("C7 移調あり", &results);
+}
+
+/// C7: 境がフレーズの境でも、同じフレーズの中の音とビット単位で同じか、同じでなければ同じ継ぎ目と位置の基準を満たす。
+#[test]
+fn a_voiced_consonant_across_a_phrase_boundary_sounds_the_same() {
+    let scene = dipped_scene();
+    let inside = with_notes(&scene.analyzed.phrases, &[DIP_A, DIP_B], &[]);
+    let across = with_notes(&scene.analyzed.phrases, &[DIP_A, DIP_B], &[1]);
+    assert_eq!(across.len(), 2, "フレーズの数");
+    let consonant = found_consonant(scene, &across);
+    let conditions: Vec<((f64, f64), i64)> = dip_deltas(331, &[0, 4, 20, 40])
+        .into_iter()
+        .map(|delta| ((0.0, 0.0), delta))
+        .chain(shifted_conditions())
+        .collect();
+    let results: Vec<Option<Dip>> = conditions
+        .par_iter()
+        .map(|&(shifts, delta)| {
+            let edit = |phrases: &[Arc<Phrase>]| {
+                edited(
+                    phrases,
+                    &[
+                        (
+                            0,
+                            Edit {
+                                shift: shifts.0,
+                                ..Edit::default()
+                            },
+                        ),
+                        (
+                            1,
+                            Edit {
+                                start: delta,
+                                shift: shifts.1,
+                                ..Edit::default()
+                            },
+                        ),
+                    ],
+                )
+            };
+            let one = render(scene, false, &edit(&inside));
+            let two = render(scene, false, &edit(&across));
+            if bits(&one.samples) == bits(&two.samples) {
+                return None;
+            }
+            Some(if shifts == (0.0, 0.0) {
+                measure_moved(
+                    scene,
+                    &across,
+                    consonant,
+                    delta,
+                    &TimeMapParams::default(),
+                    "フレーズの境",
+                )
+            } else {
+                measure_shifted(scene, &across, consonant, delta, shifts, "フレーズの境")
+            })
+        })
+        .collect();
+    let different: Vec<Dip> = results.into_iter().flatten().collect();
+    println!(
+        "[C7 フレーズの境] {} 条件のうち、同じフレーズの音と違うもの {}",
+        conditions.len(),
+        different.len()
+    );
+    check_dips("C7 フレーズの境", &different);
+}
+
+/// C6: 時間の編集がない、全音符を同じ量だけ動かした、短い間を挟む、のどれでも、区分も音も上限 0 とビット単位で同じ。
+#[test]
+fn the_limit_does_not_change_unaffected_audio() {
+    let scene = dipped_scene();
+    let touching = with_notes(&scene.analyzed.phrases, &[DIP_A, DIP_B], &[]);
+    // この歌声のくっついた境では子音が見つかる (見つからなければ、下の比較は何も確かめない)
+    found_consonant(scene, &touching);
+    // 間は 1 ホップ (5 ms)。 谷はくっついた境の場合と同じ所にある
+    let gapped = with_notes(
+        &scene.analyzed.phrases,
+        &[DIP_A.start..DIP_BOUNDARY - SHORT_GAP, DIP_B],
+        &[],
+    );
+    let moved = |start, shift| Edit {
+        start,
+        shift,
+        ..Edit::default()
+    };
+    let mut conditions: Vec<(String, Vec<Arc<Phrase>>)> = vec![
+        ("時間の編集がない".to_string(), touching.clone()),
+        (
+            "時間の編集がなく移調だけ".to_string(),
+            edited(&touching, &[(0, moved(0, 200.0))]),
+        ),
+    ];
+    for delta in [89_i64, 1_000, 4_000, -1_000, -4_000] {
+        conditions.push((
+            format!("全音符を {delta} 動かす"),
+            edited(&touching, &[(0, moved(delta, 0.0)), (1, moved(delta, 0.0))]),
+        ));
+        conditions.push((
+            format!("全音符を {delta} 動かして移調"),
+            edited(
+                &touching,
+                &[(0, moved(delta, 200.0)), (1, moved(delta, 0.0))],
+            ),
+        ));
+        conditions.push((
+            format!("短い間を挟んで B を {delta} 動かす"),
+            edited(&gapped, &[(1, moved(delta, 0.0))]),
+        ));
+    }
+    for (label, phrases) in &conditions {
+        let default = render(scene, false, phrases);
+        let without = render_with(scene, false, phrases, &without_consonant());
+        if label.starts_with("短い間") {
+            assert_eq!(
+                stretched_source(&default),
+                DIP_STRETCH_START..DIP_BOUNDARY - SHORT_GAP,
+                "[{label}] A が伸縮する"
+            );
+        }
+        assert_eq!(
+            default.time_map.segments(),
+            without.time_map.segments(),
+            "[{label}] 区分"
+        );
+        assert_eq!(
+            bits(&default.samples),
+            bits(&without.samples),
+            "[{label}] 音"
+        );
     }
 }

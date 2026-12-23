@@ -3,7 +3,7 @@
 **/*.rs.bk
 *.pdb
 
-# 配布物の作業領域 (cargo-wix などの出力)
+# 配布する ZIP と照合用の値 (scripts/build-package.ps1 の出力)
 /dist/
 
 # Claude Code のローカル設定と worktree

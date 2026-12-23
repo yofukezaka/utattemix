@@ -13,7 +13,7 @@ use rayon::prelude::*;
 use vox_model::{Seconds, TempoSection};
 
 use super::downbeat::find_bar_start;
-use super::periodicity::{BeatFit, fit_beat, fit_side_beat};
+use super::periodicity::{BeatFit, fit_beat, fit_side_beat, halved};
 use super::tuning::{
     BOUNDARY_MIN_WINDOWS, BOUNDARY_SEARCH_SECONDS, BOUNDARY_STEP_SECONDS, BOUNDARY_TIE_TOLERANCE,
     BPM_DIFFERENCE_TOLERANCE, DRIFT_MIN_SECONDS, HARMONIC_RATIOS, HARMONIC_TOLERANCE,
@@ -44,6 +44,10 @@ impl Span {
 /// 区切りの列。 `whole` は曲線の全体に当てはめた拍。 始まりの時刻の順に並ぶ。 キャンセルなら `None`
 /// (範囲を区切る前にそのつど確かめる。 進捗は報告しない)。
 ///
+/// 区切りが 1 つのときだけ、半分の速さのほうが合うかを調べて、合えば直す (`halved`)。 区切りを探し終えた
+/// 後に直すのは、探すときの当てはめを変えると、区切るかどうかと区切りの位置が変わるため。 小節の頭は、直した
+/// 速さで探す。
+///
 /// 区間の長さの条件は、区切るときの値 (最後に小節の頭へ合わせる前の値) で見る。 後ろの範囲がさらに区切れると
 /// 当てはめが変わり、区切りの始まりが最大で半小節ほど動くので、合わせた後の区間が 30 秒を少し下回ることがある。
 pub(crate) fn find_sections(
@@ -69,6 +73,11 @@ pub(crate) fn find_sections(
         progress,
         &mut spans,
     )?;
+    if let [span] = spans.as_mut_slice()
+        && let Some(fit) = halved(envelope, span.frames.clone(), &span.fit)
+    {
+        span.fit = fit;
+    }
     let sections = spans
         .into_iter()
         .enumerate()
@@ -412,6 +421,7 @@ mod tests {
             eighth_time: 0.0,
             salience: 10.0,
             coherence,
+            half_ratio: 0.0,
         }
     }
 

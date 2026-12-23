@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::autosave_tests::{AutosaveRig, s};
 use crate::project_test_support::{Op, ScriptFs};
@@ -45,18 +46,31 @@ impl Drop for ReleaseOnDrop {
     }
 }
 
-/// 読むときだけ、指定のバイト列を返す設定フォルダのファイル操作。 ほかは実ファイル。
-struct FixedReadFs {
+/// 指定の名前のファイルを読むと、そのファイルへのリネームが成功するまでは指定のバイト列を、その後は実際の
+/// 中身を返す設定フォルダのファイル操作。 ほかは実ファイル。 一覧を書くワーカーは操作ごとにファイルを読み直すので、
+/// 書き直された後も壊れた中身を返すと、先に加えた項目が消える。
+struct BrokenUntilReplacedFs {
     file_name: &'static str,
     bytes: Vec<u8>,
+    replaced: AtomicBool,
 }
 
-impl SettingsFs for FixedReadFs {
+impl SettingsFs for BrokenUntilReplacedFs {
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
-        if path.file_name().is_some_and(|name| name == self.file_name) {
+        if path.file_name().is_some_and(|name| name == self.file_name)
+            && !self.replaced.load(Ordering::SeqCst)
+        {
             return Ok(self.bytes.clone());
         }
         RealSettingsFs.read(path)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        RealSettingsFs.rename(from, to)?;
+        if to.file_name().is_some_and(|name| name == self.file_name) {
+            self.replaced.store(true, Ordering::SeqCst);
+        }
+        Ok(())
     }
 }
 
@@ -264,9 +278,10 @@ fn remove_and_clear_change_the_list_at_once_and_the_file_after_the_write() {
 fn p9_a_broken_file_starts_empty_and_save_and_open_work_as_usual() {
     let mut writer = Rig::new();
     let s4 = writer.s4_project();
-    let fs = Arc::new(FixedReadFs {
+    let fs = Arc::new(BrokenUntilReplacedFs {
         file_name: RECENT_PROJECTS_FILE,
         bytes: b"{ broken".to_vec(),
+        replaced: AtomicBool::new(false),
     });
     let mut rig = Rig::with(RigOptions {
         settings_fs: Some(fs),
@@ -278,6 +293,10 @@ fn p9_a_broken_file_starts_empty_and_save_and_open_work_as_usual() {
     let events = rig.open(&s4);
 
     assert_eq!(project_events(&events), vec![opened(&s4)]);
+    assert_eq!(recent(&rig), vec![s4.clone(), p0.clone()]);
+    // 取り込みの時期によって誤りが隠れないように、書き込みの完了を待って結果を取り込んだ後も確かめる
+    rig.session.wait_recent_writes_for_test();
+    rig.session.poll();
     assert_eq!(recent(&rig), vec![s4, p0]);
 }
 
@@ -434,4 +453,173 @@ fn a_failed_write_keeps_the_current_list() {
         .apply_recent_result_for_test(1, Err(RecentWriteError));
 
     assert_eq!(recent(&rig), vec![p0]);
+}
+
+// ---- 読めないときに上書きしない (feature doc f171。 ID は `## 検証項目`) ----
+
+/// 切り替えのある間、`recent_projects.json` の読み出しだけを `error` で失敗させる設定フォルダのファイル操作。
+/// ほかは実ファイル。
+struct UnreadableListFs {
+    unreadable: AtomicBool,
+    error: fn() -> io::Error,
+}
+
+impl UnreadableListFs {
+    fn new(error: fn() -> io::Error) -> Arc<UnreadableListFs> {
+        Arc::new(UnreadableListFs {
+            unreadable: AtomicBool::new(false),
+            error,
+        })
+    }
+
+    fn set_unreadable(&self, value: bool) {
+        self.unreadable.store(value, Ordering::SeqCst);
+    }
+}
+
+impl SettingsFs for UnreadableListFs {
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        if path
+            .file_name()
+            .is_some_and(|name| name == RECENT_PROJECTS_FILE)
+            && self.unreadable.load(Ordering::SeqCst)
+        {
+            return Err((self.error)());
+        }
+        RealSettingsFs.read(path)
+    }
+}
+
+/// Windows の共有違反 (OS エラー 32)。
+fn sharing_violation() -> io::Error {
+    io::Error::from_raw_os_error(32)
+}
+
+fn permission_denied() -> io::Error {
+    io::Error::from(io::ErrorKind::PermissionDenied)
+}
+
+fn rig_with_settings_fs(fs: &Arc<UnreadableListFs>) -> Rig {
+    Rig::with(RigOptions {
+        settings_fs: Some(Arc::clone(fs) as Arc<dyn SettingsFs>),
+        ..RigOptions::default()
+    })
+}
+
+/// 同じ設定フォルダのまま、`fs` を使う新しいセッションに差し替える (起動し直し)。
+fn restart(rig: &mut Rig, fs: &Arc<UnreadableListFs>) {
+    let mut config = crate::test_support::config(rig.tmp.cache_dir());
+    config.output = Arc::new(rig.fake.clone());
+    config.settings_fs = Arc::clone(fs) as Arc<dyn SettingsFs>;
+    rig.session = Session::new(config);
+    rig.session.wait_audio_idle();
+}
+
+#[test]
+fn an_unreadable_list_keeps_the_previous_entries_on_screen_and_in_the_file() {
+    let fs = UnreadableListFs::new(sharing_violation);
+    let mut rig = rig_with_settings_fs(&fs);
+    let p0 = rig.p0();
+    assert_eq!(stored(&mut rig), vec![p0.clone()]);
+
+    fs.set_unreadable(true);
+    let other = rig.dir("other.voxproj");
+    let events = rig.save(&rig.dir("other"));
+
+    assert_eq!(events, vec![saved(&other)]);
+    assert_eq!(recent(&rig), vec![other.clone(), p0.clone()]);
+    rig.session.wait_recent_writes_for_test();
+    assert_eq!(rig.session.poll(), vec![]);
+    assert_eq!(recent(&rig), vec![other.clone(), p0.clone()]);
+    assert_eq!(stored(&mut rig), vec![p0.clone()]);
+
+    fs.set_unreadable(false);
+    let third = rig.dir("third.voxproj");
+    assert_eq!(rig.save(&rig.dir("third")), vec![saved(&third)]);
+
+    assert_eq!(
+        stored(&mut rig),
+        vec![third.clone(), other.clone(), p0.clone()]
+    );
+    assert_eq!(recent(&rig), vec![third, other, p0]);
+}
+
+#[test]
+fn remove_and_clear_during_an_unreadable_list_stay_on_screen_and_are_written_later() {
+    for clear in [false, true] {
+        let fs = UnreadableListFs::new(permission_denied);
+        let mut rig = rig_with_settings_fs(&fs);
+        let p0 = rig.p0();
+        let other = rig.dir("other.voxproj");
+        rig.save(&rig.dir("other"));
+        assert_eq!(
+            stored(&mut rig),
+            vec![other.clone(), p0.clone()],
+            "clear={clear}"
+        );
+
+        fs.set_unreadable(true);
+        if clear {
+            rig.session.clear_recent_projects();
+        } else {
+            rig.session.remove_recent_project(&other);
+        }
+        let shown = if clear { vec![] } else { vec![p0.clone()] };
+        assert_eq!(recent(&rig), shown, "clear={clear}");
+        rig.session.wait_recent_writes_for_test();
+        assert_eq!(rig.session.poll(), vec![], "clear={clear}");
+        assert_eq!(recent(&rig), shown, "clear={clear}");
+        assert_eq!(
+            stored(&mut rig),
+            vec![other.clone(), p0.clone()],
+            "clear={clear}"
+        );
+
+        fs.set_unreadable(false);
+        let third = rig.dir("third.voxproj");
+        rig.save(&rig.dir("third"));
+
+        let expected = if clear { vec![third] } else { vec![third, p0] };
+        assert_eq!(stored(&mut rig), expected, "clear={clear}");
+        assert_eq!(recent(&rig), expected, "clear={clear}");
+    }
+}
+
+#[test]
+fn a_list_unreadable_at_startup_comes_back_with_the_next_operation() {
+    let mut writer = Rig::new();
+    let s4 = writer.s4_project();
+    // 読めない間に何もしない場合と、プロジェクトを開く場合
+    for open_while_unreadable in [false, true] {
+        let case = format!("open_while_unreadable={open_while_unreadable}");
+        let mut rig = Rig::new();
+        let p0 = rig.p0();
+        assert_eq!(stored(&mut rig), vec![p0.clone()], "{case}");
+        let fs = UnreadableListFs::new(permission_denied);
+        fs.set_unreadable(true);
+
+        restart(&mut rig, &fs);
+
+        assert_eq!(recent(&rig), Vec::<PathBuf>::new(), "{case}");
+        if open_while_unreadable {
+            let events = rig.open(&s4);
+            assert_eq!(project_events(&events), vec![opened(&s4)], "{case}");
+            rig.session.wait_recent_writes_for_test();
+            assert_eq!(rig.session.poll(), vec![], "{case}");
+            assert_eq!(recent(&rig), vec![s4.clone()], "{case}");
+            assert_eq!(stored(&mut rig), vec![p0.clone()], "{case}");
+        }
+
+        fs.set_unreadable(false);
+        let other = rig.dir("other.voxproj");
+        assert_eq!(rig.save(&rig.dir("other")), vec![saved(&other)], "{case}");
+
+        let expected = if open_while_unreadable {
+            vec![other, s4.clone(), p0]
+        } else {
+            vec![other, p0]
+        };
+        assert_eq!(stored(&mut rig), expected, "{case}");
+        assert_eq!(recent(&rig), expected, "{case}");
+    }
 }

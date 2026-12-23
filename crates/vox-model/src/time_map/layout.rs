@@ -3,6 +3,7 @@
 use crate::{AnalysisFrames, FrameClass, Note, SourceFrame, SourceRange};
 
 use super::params::Lengths;
+use super::voiced_consonant::voiced_consonant;
 
 /// 音符の配置の材料。
 #[derive(Debug, Clone, PartialEq)]
@@ -15,6 +16,11 @@ pub(crate) struct NoteLayout {
     pub voiced_parts: Vec<SourceRange>,
     /// 最短の長さ。
     pub min_len: u64,
+    /// 残す母音の長さ (K)。 最短の長さを求めるときと同じ値で、伸ばし部分の数より短くしない。
+    pub vowel_keep: u64,
+    /// 後ろの境の有声の子音とみなす部分のうち、母音の伸ばし部分にある長さ (C)。 見つからなければ 0。
+    /// 有声の子音は声の途切れをまたがないので、最後の伸ばし部分に収まる (C は最後の伸ばし部分の長さ以下)。
+    pub voiced_consonant_len: u64,
 }
 
 impl NoteLayout {
@@ -37,8 +43,10 @@ pub(crate) struct GapLayout {
     pub quiet: Option<SourceRange>,
     /// 間から音符の直後の部分と直前の子音を除いた範囲。
     pub material: SourceRange,
-    /// 間が縮む限界の長さ (G)。
+    /// 間が縮む限界の長さ (G)。 短い間 (`is_short`) では使わない。
     pub limit_len: u64,
+    /// 短い間 (音符どうしの、1 フレーム以上、上限以下の間) か。
+    pub is_short: bool,
 }
 
 /// トラックの配置の材料。 `gaps.len() == notes.len() + 1` で、`gaps[i]` は `notes[i]` の前の間、
@@ -61,6 +69,14 @@ fn range(start: u64, end: u64) -> SourceRange {
 
 fn len_of(range: SourceRange) -> u64 {
     range.end.0.saturating_sub(range.start.0)
+}
+
+/// 2 つの範囲が重なる長さ。
+fn overlap_len(left: SourceRange, right: SourceRange) -> u64 {
+    len_of(range(
+        left.start.0.max(right.start.0),
+        left.end.0.min(right.end.0),
+    ))
 }
 
 /// フレーム `index` の区別と音量。 解析のフレームの列より後ろは `Silence`・-50 dB。
@@ -216,6 +232,8 @@ fn layout_note(frames: &AnalysisFrames, src: SourceRange, lengths: &Lengths) -> 
         onset_end: SourceFrame(onset_end),
         voiced_parts,
         min_len,
+        vowel_keep,
+        voiced_consonant_len: 0,
     }
 }
 
@@ -262,6 +280,8 @@ fn layout_gap(
         quiet,
         material,
         limit_len: gap_len.saturating_sub(removable),
+        // 曲の頭と終わりの間は、短くても含まない。
+        is_short: has_prev && has_next && (1..=lengths.short_gap_max).contains(&gap_len),
     }
 }
 
@@ -280,10 +300,22 @@ pub(crate) fn layout_track(
             range(start, note.src.end.0.min(source_len).max(start))
         })
         .collect();
-    let note_layouts = sources
+    let mut note_layouts: Vec<NoteLayout> = sources
         .iter()
         .map(|&src| layout_note(frames, src, lengths))
         .collect();
+    // くっついた境だけで有声の子音を探し、前の音符の伸ばし部分にある長さを持たせる。
+    for (previous, &next) in note_layouts.iter_mut().zip(sources.iter().skip(1)) {
+        if previous.src.end == next.start
+            && let Some(consonant) = voiced_consonant(frames, previous.src, next, lengths)
+        {
+            previous.voiced_consonant_len = previous
+                .voiced_parts
+                .iter()
+                .map(|&part| overlap_len(part, consonant))
+                .sum();
+        }
+    }
     let gaps = (0..=sources.len())
         .map(|index| {
             let start = index
@@ -343,13 +375,22 @@ mod tests {
     }
 
     fn layout_of(notes: &[(u64, u64)], frames: &AnalysisFrames, n: u64) -> TrackLayout {
+        layout_with(notes, frames, n, &TimeMapParams::default())
+    }
+
+    fn layout_with(
+        notes: &[(u64, u64)],
+        frames: &AnalysisFrames,
+        n: u64,
+        params: &TimeMapParams,
+    ) -> TrackLayout {
         let built: Vec<_> = notes
             .iter()
             .enumerate()
             .map(|(i, &(start, end))| note(i as u64 + 1, start, end))
             .collect();
         let refs: Vec<&Note> = built.iter().collect();
-        let lengths = lengths(&TimeMapParams::default(), SAMPLE_RATE);
+        let lengths = lengths(params, SAMPLE_RATE);
         layout_track(&refs, frames, n, &lengths)
     }
 
@@ -520,7 +561,7 @@ mod tests {
 
     #[test]
     fn after_note_part_only_for_long_gaps_after_a_note() {
-        // 間の長さ 5 はつなぎ以下 (短い間)。 音符の直後の部分を置かず、G はもとの長さ。
+        // 間の長さ 5 はつなぎ以下の間。 音符の直後の部分を置かず、G はもとの長さ。
         let five = gap_after_a(1305, &[]);
         assert_eq!(five.src, range(1300, 1305));
         assert_eq!(five.after_note, None);
@@ -539,6 +580,53 @@ mod tests {
         assert_eq!(hundred.quiet, Some(range(1305, 1400)));
         assert_eq!(hundred.material, range(1305, 1400));
         assert_eq!(hundred.limit_len, 10);
+    }
+
+    #[test]
+    fn gaps_between_notes_up_to_the_limit_are_short() {
+        // 上限の既定値は 50 フレーム (1000 Hz)。 0 フレーム (くっつく) は短い間でない。
+        assert!(!gap_after_a(1300, &[]).is_short);
+        assert!(gap_after_a(1301, &[]).is_short);
+        assert!(gap_after_a(1350, &[]).is_short);
+        assert!(!gap_after_a(1351, &[]).is_short);
+    }
+
+    #[test]
+    fn no_voiced_consonant_across_a_gap() {
+        // ホップ 5 の有声 [0,900)。 A [0,300) の終わりの手前の [235,300) に谷。
+        let analysis = with_f0(
+            &frames(&[(180, FrameClass::Voiced, -10.0)], 5),
+            &[(47..60, 5900.0)],
+        );
+        // くっつく境では、A の伸ばし部分 [50,300) にある 65 を持つ。
+        let touching = layout_of(&[(0, 300), (300, 600)], &analysis, 900);
+        assert_eq!(touching.notes[0].voiced_consonant_len, 65);
+        assert_eq!(touching.notes[0].vowel_keep, 50);
+        assert_eq!(touching.notes[1].voiced_consonant_len, 0);
+        // 1 フレームでも間があれば探さない。
+        let gapped = layout_of(&[(0, 300), (301, 600)], &analysis, 900);
+        assert_eq!(gapped.notes[0].voiced_consonant_len, 0);
+    }
+
+    #[test]
+    fn head_and_tail_gaps_are_never_short() {
+        // 曲の頭の間 [0,50) と終わりの間 [350,400)。
+        let frames = standard_frames(&[(50, 350)], 400);
+        let layout = layout_of(&[(50, 350)], &frames, 400);
+        assert!(!layout.gaps[0].is_short);
+        assert!(!layout.gaps[1].is_short);
+    }
+
+    #[test]
+    fn a_zero_limit_makes_no_gap_short() {
+        let params = TimeMapParams {
+            short_gap_max_ms: 0,
+            ..TimeMapParams::default()
+        };
+        let frames = standard_frames(&[(100, 200), (201, 300)], 400);
+        let layout = layout_with(&[(100, 200), (201, 300)], &frames, 400, &params);
+        assert_eq!(layout.gaps[1].src, range(200, 201));
+        assert!(!layout.gaps[1].is_short);
     }
 
     #[test]

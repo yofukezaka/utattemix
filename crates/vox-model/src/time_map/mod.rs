@@ -13,6 +13,7 @@ mod layout;
 mod params;
 mod resolve;
 mod segments;
+mod voiced_consonant;
 
 #[cfg(test)]
 mod fixture;
@@ -244,6 +245,7 @@ pub fn resolve_time_map(input: &TimeMapInput) -> TimeMap {
 mod tests {
     use super::fixture::*;
     use super::*;
+    use crate::{Cents, CurveOverride, CurveSpan, FrameClass};
 
     fn span(start: i64, len: u64) -> OutputSpan {
         OutputSpan {
@@ -286,50 +288,61 @@ mod tests {
         })
     }
 
+    /// 恒等を確かめる 2 つ目の音符の始まり。 1 つ目の終わり (1300) とくっつく境と、短い間 (50。 上限ちょうど) を
+    /// 挟む境。
+    const SECOND_STARTS: [u64; 2] = [1300, 1350];
+
     #[test]
     fn identity_when_no_manual() {
-        let frames = standard_frames(&[(1000, 1300), (1300, 1600)], 3000);
-        let map = resolve(
-            vec![note(1, 1000, 1300), note(2, 1300, 1600)],
-            Some(&frames),
-            3000,
-        );
-        assert_eq!(map.segments(), &[identity_segment(3000)]);
-        assert!(!map.has_time_edit());
-        assert_eq!(map.notes().len(), 2);
-        assert_eq!(map.notes()[0].span, span(1000, 300));
-        assert_eq!(map.notes()[1].span, span(1300, 300));
-        for resolved in map.notes() {
-            assert!(!resolved.start_differs);
-            assert!(!resolved.len_differs);
-            assert_eq!(resolved.stretch, None);
+        for start in SECOND_STARTS {
+            let frames = standard_frames(&[(1000, 1300), (start, 1600)], 3000);
+            let map = resolve(
+                vec![note(1, 1000, 1300), note(2, start, 1600)],
+                Some(&frames),
+                3000,
+            );
+            let second = span(start as i64, 1600 - start);
+            assert_eq!(map.segments(), &[identity_segment(3000)], "{start}");
+            assert!(!map.has_time_edit(), "{start}");
+            assert_eq!(map.notes().len(), 2);
+            assert_eq!(map.notes()[0].span, span(1000, 300), "{start}");
+            assert_eq!(map.notes()[1].span, second, "{start}");
+            for resolved in map.notes() {
+                assert!(!resolved.start_differs, "{start}");
+                assert!(!resolved.len_differs, "{start}");
+                assert_eq!(resolved.stretch, None, "{start}");
+            }
+            assert_eq!(map.note(NoteId(2)).map(|n| n.span), Some(second));
+            assert_eq!(map.note(NoteId(9)), None);
         }
-        assert_eq!(map.note(NoteId(2)).map(|n| n.span), Some(span(1300, 300)));
-        assert_eq!(map.note(NoteId(9)), None);
     }
 
     #[test]
     fn identity_when_manual_equals_src() {
-        let frames = standard_frames(&[(1000, 1300), (1300, 1600)], 3000);
-        let map = resolve(
-            vec![
-                with_manual(note(1, 1000, 1300), 1000, 300),
-                with_manual(note(2, 1300, 1600), 1300, 300),
-            ],
-            Some(&frames),
-            3000,
-        );
-        assert_eq!(map.segments(), &[identity_segment(3000)]);
-        assert!(!map.has_time_edit());
-        assert_eq!(map.notes()[0].span, span(1000, 300));
-        assert_eq!(map.notes()[1].span, span(1300, 300));
-        assert!(
-            map.notes()
-                .iter()
-                .all(|n| !n.start_differs && !n.len_differs)
-        );
-        // 恒等の時間マップなので伸縮比は持たない (解決を通ると伸ばせる音符は比 1.0 を持つ)。
-        assert!(map.notes().iter().all(|n| n.stretch.is_none()));
+        for start in SECOND_STARTS {
+            let frames = standard_frames(&[(1000, 1300), (start, 1600)], 3000);
+            let map = resolve(
+                vec![
+                    with_manual(note(1, 1000, 1300), 1000, 300),
+                    with_manual(note(2, start, 1600), start as i64, 1600 - start),
+                ],
+                Some(&frames),
+                3000,
+            );
+            assert_eq!(map.segments(), &[identity_segment(3000)], "{start}");
+            assert!(!map.has_time_edit(), "{start}");
+            assert_eq!(map.notes()[0].span, span(1000, 300), "{start}");
+            let second = span(start as i64, 1600 - start);
+            assert_eq!(map.notes()[1].span, second, "{start}");
+            assert!(
+                map.notes()
+                    .iter()
+                    .all(|n| !n.start_differs && !n.len_differs),
+                "{start}"
+            );
+            // 恒等の時間マップなので伸縮比は持たない (解決を通ると伸ばせる音符は比 1.0 を持つ)。
+            assert!(map.notes().iter().all(|n| n.stretch.is_none()), "{start}");
+        }
     }
 
     #[test]
@@ -397,6 +410,70 @@ mod tests {
             3000,
         );
         assert!(touching.has_time_edit());
+    }
+
+    #[test]
+    fn the_boundary_at_the_time_is_used() {
+        // 1000 Hz・ホップ 5 の有声 [0,900)、無音 [900,1200)。 [235,300) に谷。
+        let analysis = with_f0(
+            &frames(
+                &[
+                    (180, FrameClass::Voiced, -10.0),
+                    (60, FrameClass::Silence, -60.0),
+                ],
+                5,
+            ),
+            &[(47..60, 5900.0)],
+        );
+        let segments =
+            |notes: Vec<crate::Note>| resolve(notes, Some(&analysis), 1200).segments().to_vec();
+        let stretched = |source_end: u64, out_len: u64| TimeSegment {
+            source: source_range(50, source_end),
+            output: span(50, out_len),
+            kind: SegmentKind::VowelStretch,
+        };
+        // 後ろの音符を +40 した 2 つの音符の、前の音符の母音の区分と、その次の 1:1 の区分の始まり。
+        let pair = |boundary: u64| {
+            vec![
+                note(1, 0, boundary),
+                with_manual(
+                    note(2, boundary, 600),
+                    i64::try_from(boundary).unwrap() + 40,
+                    600 - boundary,
+                ),
+            ]
+        };
+        // 境を谷の中へ直す (280)、谷の所で分割する (270)。 その境で探し直し、[235, 境) が 1:1 になる。
+        for boundary in [270, 280, 300] {
+            let found = segments(pair(boundary));
+            assert_eq!(found[1], stretched(235, 225), "境 {boundary}");
+            assert_eq!(found[2].source.start, SourceFrame(235), "境 {boundary}");
+        }
+        // 境を谷より手前へ直す (200)。 谷がないので、母音の全体が伸びる。
+        assert_eq!(segments(pair(200))[1], stretched(200, 190));
+        // 結合した 1 つの音符では、もとの境は対象でない。 母音の全体が伸びる。
+        let merged = segments(vec![with_manual(note(1, 0, 600), 0, 640)]);
+        assert_eq!(merged[1], stretched(600, 590));
+        // 無音化、中心音高の手での変更、描いたカーブは区分を変えない。
+        let base = segments(pair(300));
+        for (first, second) in [(true, false), (false, true), (true, true)] {
+            let mut notes = pair(300);
+            notes[0].muted = first;
+            notes[1].muted = second;
+            assert_eq!(segments(notes), base, "無音化 {first}、{second}");
+        }
+        let mut notes = pair(300);
+        for note in &mut notes {
+            note.center.manual = Some(Cents(7000.0));
+            let points = vec![
+                (note.src.start, Cents(300.0)),
+                (SourceFrame(note.src.end.0 - 1), Cents(-300.0)),
+            ];
+            note.curve_override =
+                CurveOverride::new(vec![CurveSpan::new(points).unwrap()], note.src);
+            assert!(note.curve_override.is_some());
+        }
+        assert_eq!(segments(notes), base);
     }
 
     #[test]

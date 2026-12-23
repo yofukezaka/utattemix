@@ -9,9 +9,6 @@ use super::params::{TimeMapParams, lengths};
 use super::*;
 use crate::{FrameClass, Note, TrackFrame};
 
-/// (元の開始, 元の終わり, `manual` の (開始, 長さ))。
-type NoteSpec = (u64, u64, Option<(i64, u64)>);
-
 /// 音源の長さと、音符の元の範囲 (重ならない) と、各音符の `manual`。
 #[derive(Debug, Clone)]
 struct Scene {
@@ -23,20 +20,40 @@ struct Scene {
     notes: Vec<NoteSpec>,
     /// 音符の列を分けるフレーズの境 (その番号の音符から次のフレーズ)。 0 から 2 個で、1〜3 個のフレーズになる。
     cuts: Vec<usize>,
+    /// 短い間の上限 (ミリ秒)。 テストのサンプルレートではフレーム数と同じ。
+    short_gap_max_ms: u32,
+    /// フレームごとの F0 の下がりを置く基準の高さ (セント)。
+    base_cents: f64,
+    /// (前の下がりからのフレーム数, 下がりのフレーム数, 下がりの高さ (セント))。
+    dips: Vec<(usize, usize, f64)>,
+    /// 有声の子音の上限 (ミリ秒)。
+    voiced_consonant_max_ms: u32,
 }
 
-fn manual_strategy() -> impl Strategy<Value = Option<(i64, u64)>> {
+/// `manual` の開始か長さの作り方。
+#[derive(Debug, Clone, Copy)]
+enum ManualValue<T> {
+    /// 音符の `src` の開始か長さからの差。
+    Near(i64),
+    /// その値そのもの。
+    Exact(T),
+}
+
+/// 約 7 割は音符の `src` の近く (開始と長さがもとに近いと、有声の子音が 1:1 になる場面を通る)。 残りは広い範囲と両端。
+fn manual_strategy() -> impl Strategy<Value = Option<(ManualValue<i64>, ManualValue<u64>)>> {
     let start = prop_oneof![
-        8 => -3000i64..8000,
-        1 => Just(i64::MIN),
-        1 => Just(i64::MAX),
-        1 => any::<i64>(),
+        26 => (-200i64..=200).prop_map(ManualValue::Near),
+        8 => (-3000i64..8000).prop_map(ManualValue::Exact),
+        1 => Just(ManualValue::Exact(i64::MIN)),
+        1 => Just(ManualValue::Exact(i64::MAX)),
+        1 => any::<i64>().prop_map(ManualValue::Exact),
     ];
     let len = prop_oneof![
-        8 => 0u64..2500,
-        1 => Just(0u64),
-        1 => Just(u64::MAX),
-        1 => any::<u64>(),
+        26 => (-200i64..=200).prop_map(ManualValue::Near),
+        8 => (0u64..2500).prop_map(ManualValue::Exact),
+        1 => Just(ManualValue::Exact(0u64)),
+        1 => Just(ManualValue::Exact(u64::MAX)),
+        1 => any::<u64>().prop_map(ManualValue::Exact),
     ];
     prop_oneof![
         2 => Just(None),
@@ -49,58 +66,84 @@ fn scene_strategy() -> impl Strategy<Value = Scene> {
         1u32..=20,
         1u64..=4000,
         // 解析のフレームは音源より短いことも長いこともある。
-        prop::collection::vec((1u64..=60, 0u8..3, -70.0f32..-5.0), 0..=200),
-        // 音符の (前の間, 長さ, manual)。 前の間は 0 (くっつく) を多くする。
+        // 有声の子音は有声の続きの中でしか見つからないので、有声 (0) を多くする。
         prop::collection::vec(
             (
-                prop_oneof![3 => Just(0u64), 5 => 0u64..400],
+                1u64..=60,
+                prop_oneof![6 => Just(0u8), 1 => Just(1u8), 1 => Just(2u8)],
+                -70.0f32..-5.0,
+            ),
+            0..=200,
+        ),
+        // 音符の (前の間, 長さ, manual)。 前の間は 0 (くっつく) と短いものを多くする。
+        prop::collection::vec(
+            (
+                prop_oneof![3 => Just(0u64), 3 => 1u64..=60, 5 => 0u64..400],
                 1u64..800,
                 manual_strategy(),
             ),
             0..=8,
         ),
         prop::collection::vec(1usize..8, 0..=2),
+        prop_oneof![Just(0u32), 1u32..=400, Just(u32::MAX)],
+        // 一定の高さに、3〜16 フレームの下がりを混ぜた F0。
+        (
+            6000.0f64..6500.0,
+            prop::collection::vec((0usize..30, 3usize..=16, 5500.0f64..6000.0), 0..=300),
+        ),
+        prop_oneof![
+            1 => Just(0u32),
+            1 => Just(14),
+            1 => Just(15),
+            4 => 1u32..=400,
+            2 => Just(u32::MAX),
+        ],
     )
-        .prop_map(|(hop, source_len, runs, specs, cuts)| {
-            let mut notes = Vec::new();
-            let mut cursor = 0u64;
-            for (gap, len, manual) in specs {
-                let start = cursor + gap;
-                if start >= source_len {
-                    break;
+        .prop_map(
+            |(hop, source_len, runs, specs, cuts, short_gap_max_ms, pitch, limit)| {
+                let (base_cents, dips) = pitch;
+                let mut notes = Vec::new();
+                let mut cursor = 0u64;
+                for (gap, len, manual) in specs {
+                    let start = cursor + gap;
+                    if start >= source_len {
+                        break;
+                    }
+                    let end = (start + len).min(source_len);
+                    let manual = manual.map(|(manual_start, manual_len)| {
+                        let manual_start = match manual_start {
+                            ManualValue::Near(offset) => start as i64 + offset,
+                            ManualValue::Exact(value) => value,
+                        };
+                        let manual_len = match manual_len {
+                            ManualValue::Near(offset) => {
+                                (end - start).saturating_add_signed(offset)
+                            }
+                            ManualValue::Exact(value) => value,
+                        };
+                        (manual_start, manual_len)
+                    });
+                    notes.push((start, end, manual));
+                    cursor = end;
                 }
-                let end = (start + len).min(source_len);
-                notes.push((start, end, manual));
-                cursor = end;
-            }
-            Scene {
-                hop,
-                source_len,
-                runs,
-                notes,
-                cuts,
-            }
-        })
-}
-
-fn build_notes(scene: &Scene) -> Vec<Note> {
-    scene
-        .notes
-        .iter()
-        .enumerate()
-        .map(|(index, &(start, end, manual))| {
-            let base = note(index as u64 + 1, start, end);
-            match manual {
-                Some((manual_start, manual_len)) => with_manual(base, manual_start, manual_len),
-                None => base,
-            }
-        })
-        .collect()
+                Scene {
+                    hop,
+                    source_len,
+                    runs,
+                    notes,
+                    cuts,
+                    short_gap_max_ms,
+                    base_cents,
+                    dips,
+                    voiced_consonant_max_ms: limit,
+                }
+            },
+        )
 }
 
 /// 音符の列を、`cuts` の番号の音符の手前で区切ったフレーズの列にする。 境でくっついた音符も生じる。
 fn build_groups(scene: &Scene) -> Vec<Vec<Note>> {
-    let notes = build_notes(scene);
+    let notes = build_notes(&scene.notes);
     let mut groups: Vec<Vec<Note>> = vec![Vec::new()];
     for (index, note) in notes.into_iter().enumerate() {
         if scene.cuts.contains(&index) {
@@ -127,7 +170,36 @@ fn build_frames(scene: &Scene) -> AnalysisFrames {
             (len, class, db)
         })
         .collect();
-    frames(&runs, scene.hop)
+    let analysis = frames(&runs, scene.hop);
+    let mut paints = vec![(0..analysis.len(), scene.base_cents)];
+    let mut cursor = 0;
+    for &(gap, len, cents) in &scene.dips {
+        let start = cursor + gap;
+        cursor = start + len;
+        paints.push((start..cursor, cents));
+    }
+    with_f0(&analysis, &paints)
+}
+
+/// 区分の列のうち、元音源時刻の [start, end) にある部分。 端をまたぐ 1:1 の区分は端で切る。
+fn segments_in(map: &TimeMap, start: u64, end: u64) -> Vec<TimeSegment> {
+    map.segments()
+        .iter()
+        .filter(|segment| segment.source.start.0 < end && start < segment.source.end.0)
+        .map(|segment| {
+            let mut part = segment.clone();
+            if matches!(part.kind, SegmentKind::Identity { .. }) {
+                let from = part.source.start.0.max(start);
+                let to = part.source.end.0.min(end);
+                let skipped = i64::try_from(from - part.source.start.0).unwrap_or(i64::MAX);
+                part.output.start.0 += skipped;
+                part.output.len.0 = to - from;
+                part.source.start.0 = from;
+                part.source.end.0 = to;
+            }
+            part
+        })
+        .collect()
 }
 
 /// 区分の写像で元音源時刻 `at` が写る出力時刻。 区分の中は端を結ぶ直線。
@@ -147,12 +219,56 @@ fn map_point(map: &TimeMap, at: u64, source_len: u64) -> Option<i128> {
 }
 
 fn check(scene: &Scene) -> Result<(), TestCaseError> {
-    let notes = build_notes(scene);
+    let notes = build_notes(&scene.notes);
     let analysis = build_frames(scene);
-    let first = resolve_in_phrases(build_groups(scene), Some(&analysis), scene.source_len);
+    let params = TimeMapParams {
+        short_gap_max_ms: scene.short_gap_max_ms,
+        voiced_consonant_max_ms: scene.voiced_consonant_max_ms,
+        ..TimeMapParams::default()
+    };
+    let resolve = || {
+        resolve_with(
+            build_groups(scene),
+            Some(&analysis),
+            scene.source_len,
+            &params,
+        )
+    };
+    let first = resolve();
     // 同じ入力から同じ結果。
-    let second = resolve_in_phrases(build_groups(scene), Some(&analysis), scene.source_len);
+    let second = resolve();
     prop_assert_eq!(&first, &second);
+
+    // 有声の子音の上限は、音符の位置・長さ・印・伸縮比を変えない。
+    let limit_zero = TimeMapParams {
+        voiced_consonant_max_ms: 0,
+        ..params
+    };
+    let without = resolve_with(
+        build_groups(scene),
+        Some(&analysis),
+        scene.source_len,
+        &limit_zero,
+    );
+    prop_assert_eq!(first.notes(), without.notes());
+    // 手で決めた音符がなければ区分も同じ。 長さがもとのままの音符の範囲の区分も同じ。
+    // 上限が長さの下限 (15 ms) より短ければ、有声の子音はないので、区分は常に同じ。
+    if scene.notes.iter().all(|&(_, _, manual)| manual.is_none())
+        || scene.voiced_consonant_max_ms < 15
+    {
+        prop_assert_eq!(first.segments(), without.segments());
+    }
+    for (&(start, end, _), resolved) in scene.notes.iter().zip(first.notes()) {
+        if resolved.span.len.0 == end - start {
+            prop_assert_eq!(
+                segments_in(&first, start, end),
+                segments_in(&without, start, end),
+                "音符 [{}, {})",
+                start,
+                end
+            );
+        }
+    }
 
     // 区分が元音源時刻と出力時刻の両方の [0, N) を隙間も重なりもなく覆う。
     let mut source_cursor = 0u64;
@@ -184,7 +300,7 @@ fn check(scene: &Scene) -> Result<(), TestCaseError> {
         &notes.iter().collect::<Vec<_>>(),
         &analysis,
         scene.source_len,
-        &lengths(&TimeMapParams::default(), SAMPLE_RATE),
+        &lengths(&params, SAMPLE_RATE),
     );
     prop_assert_eq!(first.notes().len(), scene.notes.len());
     let mut previous_end = 0i128;
@@ -217,10 +333,21 @@ fn check(scene: &Scene) -> Result<(), TestCaseError> {
                 prop_assert!(!resolved.start_differs && !resolved.len_differs);
             }
         }
-        // 手で決めていない音符のうち、手で決めた音符にくっついた後ろの音符でないものは動かない。
-        let follows_manual = index > 0
-            && scene.notes[index - 1].2.is_some()
-            && scene.notes[index - 1].1 == src_start;
+        // テストのサンプルレートではミリ秒がそのままフレーム数。
+        let limit = u64::from(scene.short_gap_max_ms);
+        let previous_gap = index
+            .checked_sub(1)
+            .map(|previous| src_start - scene.notes[previous].1);
+        // 短い間は、長さが変わらない。
+        if let Some(gap) = previous_gap.filter(|gap| (1..=limit).contains(gap)) {
+            let before = first.notes()[index - 1].span;
+            let before_end = i128::from(before.start.0) + i128::from(before.len.0);
+            prop_assert_eq!(out_start - before_end, i128::from(gap), "短い間の長さ");
+        }
+        // 手で決めていない音符のうち、手で決めた音符にくっついているか短い間を挟んで続くものでなければ
+        // 動かない。
+        let follows_manual =
+            previous_gap.is_some_and(|gap| gap <= limit && scene.notes[index - 1].2.is_some());
         if manual.is_none() && !follows_manual {
             prop_assert_eq!(span.start, TrackFrame(i64::try_from(src_start).unwrap()));
         }
@@ -230,7 +357,8 @@ fn check(scene: &Scene) -> Result<(), TestCaseError> {
 
 proptest! {
     #![proptest_config(ProptestConfig {
-        cases: 256,
+        // 有声の子音を通る場面は 3% ほどなので、件数を多くする。
+        cases: 1024,
         // 失敗の記録のファイル (proptest-regressions) をリポジトリに作らない
         failure_persistence: None,
         ..ProptestConfig::default()
@@ -242,10 +370,194 @@ proptest! {
     }
 }
 
+/// FNV-1a (64 bit)。 時間マップの結果を 1 つの値にまとめて、記録した値と比べる。
+struct Fnv(u64);
+
+impl Fnv {
+    fn write(&mut self, value: u64) {
+        for byte in value.to_le_bytes() {
+            self.0 ^= u64::from(byte);
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
+    fn write_range(&mut self, range: SourceRange) {
+        self.write(range.start.0);
+        self.write(range.end.0);
+    }
+
+    fn write_span(&mut self, span: OutputSpan) {
+        self.write(span.start.0 as u64);
+        self.write(span.len.0);
+    }
+
+    /// `segments()` と `notes()` の全部の値・種類・印。
+    fn write_map(&mut self, map: &TimeMap) {
+        self.write(map.segments().len() as u64);
+        for segment in map.segments() {
+            self.write_range(segment.source);
+            self.write_span(segment.output);
+            match &segment.kind {
+                SegmentKind::Identity { shift } => {
+                    self.write(0);
+                    self.write(shift.0 as u64);
+                }
+                SegmentKind::VowelStretch => self.write(1),
+                SegmentKind::GapShrink => self.write(2),
+                SegmentKind::GapExtend { material } => {
+                    self.write(3);
+                    self.write_range(*material);
+                }
+            }
+        }
+        self.write(map.notes().len() as u64);
+        for resolved in map.notes() {
+            self.write(resolved.id.0);
+            self.write_span(resolved.span);
+            self.write(u64::from(resolved.start_differs));
+            self.write(u64::from(resolved.len_differs));
+            match resolved.stretch {
+                None => self.write(0),
+                Some(stretch) => {
+                    self.write(1);
+                    self.write(stretch.ratio.to_bits());
+                    self.write(u64::from(stretch.out_of_range));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn limit_zero_matches_the_results_before_short_gaps() {
+    // 短い間の規則を入れる前のコードで記録した値。 上限 0 なら、規則を入れた後も同じになる。
+    let params = TimeMapParams {
+        short_gap_max_ms: 0,
+        ..TimeMapParams::default()
+    };
+    let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+    let mut hash = Fnv(0xcbf2_9ce4_8422_2325);
+    for _ in 0..400 {
+        let scene = random_scene(&mut rng);
+        let map = resolve_with(
+            vec![build_notes(&scene.notes)],
+            Some(&scene.build_frames()),
+            scene.source_len(),
+            &params,
+        );
+        hash.write_map(&map);
+    }
+    assert_eq!(hash.0, 8_419_365_854_405_677_351);
+}
+
+/// `scene` の有声のフレームの F0 を、5 フレームごとに `rng` の 5800〜6200 セントの値にしたもの。
+fn wavy_frames(scene: &RandomScene, rng: &mut super::fixture::Rng) -> AnalysisFrames {
+    let analysis = scene.build_frames();
+    let paints: Vec<_> = (0..analysis.len())
+        .step_by(5)
+        .map(|start| (start..start + 5, 5800.0 + rng.below(401) as f64))
+        .collect();
+    with_f0(&analysis, &paints)
+}
+
+#[test]
+fn voiced_limit_zero_matches_the_results_before_voiced_consonants() {
+    // 有声の子音の規則を入れる前のコードで記録した値。 上限 0 なら、規則を入れた後も同じになる。
+    let params = TimeMapParams {
+        voiced_consonant_max_ms: 0,
+        ..TimeMapParams::default()
+    };
+    let mut rng = Rng(0x6A09_E667_F3BC_C909);
+    let mut pitch_rng = Rng(0xBB67_AE85_84CA_A73B);
+    let mut hash = Fnv(0xcbf2_9ce4_8422_2325);
+    for _ in 0..400 {
+        let scene = random_scene(&mut rng);
+        let map = resolve_with(
+            vec![build_notes(&scene.notes)],
+            Some(&wavy_frames(&scene, &mut pitch_rng)),
+            scene.source_len(),
+            &params,
+        );
+        hash.write_map(&map);
+    }
+    assert_eq!(hash.0, 1_640_510_648_419_634_149);
+}
+
+/// 短い間 (1〜50) をすべて詰めて 0 フレームにし、後ろの音符と `manual` の開始位置も詰めた分だけ前へ
+/// ずらした場面と、音符ごとの、その音符より前に詰めた長さの合計。
+fn close_short_gaps(scene: &RandomScene) -> (RandomScene, Vec<u64>) {
+    let mut notes = Vec::new();
+    let mut removed_before = Vec::new();
+    let mut cells = Vec::new();
+    let mut copied = 0usize;
+    let mut removed = 0u64;
+    let mut previous_end = None;
+    for &(start, end, manual) in &scene.notes {
+        if let Some(previous_end) = previous_end
+            && (1..=50).contains(&(start - previous_end))
+        {
+            cells.extend_from_slice(&scene.cells[copied..previous_end as usize]);
+            copied = start as usize;
+            removed += start - previous_end;
+        }
+        previous_end = Some(end);
+        removed_before.push(removed);
+        let manual =
+            manual.map(|(manual_start, len)| (manual_start.saturating_sub_unsigned(removed), len));
+        notes.push((start - removed, end - removed, manual));
+    }
+    cells.extend_from_slice(&scene.cells[copied..]);
+    (RandomScene { notes, cells }, removed_before)
+}
+
+#[test]
+fn short_gaps_resolve_like_touching_notes() {
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    // 短い間が 1 つ以上ある場面と、50 ちょうどの間がある場面の数。
+    let mut with_short_gap = 0;
+    let mut with_limit_gap = 0;
+    for round in 0..400 {
+        let scene = random_scene(&mut rng);
+        let (closed, removed_before) = close_short_gaps(&scene);
+        with_short_gap += usize::from(closed.source_len() < scene.source_len());
+        with_limit_gap += usize::from(
+            scene
+                .notes
+                .windows(2)
+                .any(|pair| pair[1].0 - pair[0].1 == 50),
+        );
+        let resolve = |scene: &RandomScene| {
+            resolve_default(
+                build_notes(&scene.notes),
+                Some(&scene.build_frames()),
+                scene.source_len(),
+            )
+        };
+        let original = resolve(&scene);
+        let touching = resolve(&closed);
+        let expected: Vec<(i64, u64)> = touching
+            .notes()
+            .iter()
+            .zip(&removed_before)
+            .map(|(n, &removed)| (n.span.start.0 + removed as i64, n.span.len.0))
+            .collect();
+        let actual: Vec<(i64, u64)> = original
+            .notes()
+            .iter()
+            .map(|n| (n.span.start.0, n.span.len.0))
+            .collect();
+        assert_eq!(actual, expected, "round {round}: {:?}", scene.notes);
+    }
+    assert!(with_short_gap >= 100, "{with_short_gap}");
+    assert!(with_limit_gap >= 1, "{with_limit_gap}");
+}
+
 #[test]
 fn extreme_manual_values_do_not_panic() {
     // 開始位置 i64::MIN・i64::MAX と、長さ 0・u64::MAX の組み合わせ。
     let frames = standard_frames(&[(1000, 1300), (1300, 1600), (1700, 2000)], 3000);
+    // くっついた境 1300 の手前に谷のある解析。
+    let dipped = with_f0(&frames, &[(1290..1300, 5900.0)]);
     let starts = [i64::MIN, -1, 0, 1500, i64::MAX];
     let lens = [0u64, 1, 300, u64::MAX];
     for &start in &starts {
@@ -255,11 +567,14 @@ fn extreme_manual_values_do_not_panic() {
                 with_manual(note(2, 1300, 1600), start, len),
                 note(3, 1700, 2000),
             ];
-            let map = resolve_default(notes, Some(&frames), 3000);
-            let total: u64 = map.segments().iter().map(|s| s.output.len.0).sum();
-            assert_eq!(total, 3000, "start {start} len {len}");
-            assert_eq!(map.notes().len(), 3);
-            assert!(map.notes().iter().all(|n| n.span.len.0 <= 3000));
+            for analysis in [&frames, &dipped] {
+                let map = resolve_default(notes.clone(), Some(analysis), 3000);
+                let total: u64 = map.segments().iter().map(|s| s.output.len.0).sum();
+                assert_eq!(total, 3000, "start {start} len {len}");
+                assert_eq!(map.notes().len(), 3);
+                assert!(map.notes().iter().all(|n| n.span.len.0 <= 3000));
+                assert!(map.segments().iter().all(|s| s.output.len.0 >= 1));
+            }
         }
     }
 }

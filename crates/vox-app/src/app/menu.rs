@@ -66,6 +66,7 @@ const LOAD_ITEMS: [(TrackRole, bool); 4] = [
 pub(super) struct MenuOutcome {
     open_audio_settings: bool,
     open_cache_settings: bool,
+    open_license_window: bool,
     edit_action: Option<EditAction>,
     track_action: Option<TrackAction>,
     file_action: Option<FileAction>,
@@ -126,21 +127,26 @@ impl VoxApp {
                 ui.menu_button("設定", |ui| {
                     Self::settings_menu(ui, &mut outcome);
                 });
-                ui.menu_button("ヘルプ", Self::help_menu);
+                ui.menu_button("ヘルプ", |ui| {
+                    Self::help_menu(ui, &mut outcome);
+                });
             });
         });
         outcome
     }
 
-    /// 選ばれた項目のうち、メニューバーの直後に実行するもの (オーディオ設定とキャッシュ設定を開く、編集、トラックの削除、
-    /// ファイル、補正、再生、表示) を、この順で実行する。 閉じる途中 (`closing`) のフレームでは、ファイルの操作と補正の操作を
-    /// 実行しない。
+    /// 選ばれた項目のうち、メニューバーの直後に実行するもの (オーディオ設定、キャッシュ設定、ライセンス表記を開く、編集、
+    /// トラックの削除、ファイル、補正、再生、表示) を、この順で実行する。 閉じる途中 (`closing`) のフレームでは、ファイルの操作と
+    /// 補正の操作を実行しない。
     pub(super) fn run_menu_outcome(&mut self, outcome: &MenuOutcome, closing: bool, env: Env<'_>) {
         if outcome.open_audio_settings {
             self.audio_settings.open(&mut self.session);
         }
         if outcome.open_cache_settings {
             self.cache_settings.open(&mut self.session);
+        }
+        if outcome.open_license_window {
+            self.license_window.open();
         }
         if let Some(action) = outcome.edit_action {
             self.run_edit_action(action);
@@ -471,15 +477,15 @@ impl VoxApp {
         outcome.open_cache_settings = menu_items::item(ui, "キャッシュ設定…", true, None);
     }
 
-    /// 「ヘルプ」メニューの項目を並べる。 機能の設計がまだないため、4 つとも常に無効で、押しても何も起きない。
-    fn help_menu(ui: &mut egui::Ui) {
+    /// 「ヘルプ」メニューの項目を並べ、選ばれた項目 (「ライセンス表記」) を `outcome` に入れる。 ほかの 3 つは、
+    /// 機能がまだないため常に無効で、押しても何も起きない。
+    fn help_menu(ui: &mut egui::Ui, outcome: &mut MenuOutcome) {
         for label in ["使い方", "ショートカット一覧"] {
             menu_items::disabled_item(ui, label);
         }
         ui.separator();
-        for label in ["ライセンス表記", "バージョン情報"] {
-            menu_items::disabled_item(ui, label);
-        }
+        outcome.open_license_window = menu_items::item(ui, "ライセンス表記", true, None);
+        menu_items::disabled_item(ui, "バージョン情報");
     }
 
     /// 再生中なら一時停止し、そうでなければ再生する。
