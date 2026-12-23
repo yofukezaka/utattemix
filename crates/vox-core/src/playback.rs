@@ -22,6 +22,7 @@ use vox_engine::{
 };
 use vox_model::{Document, Seconds, SourceHash, Track, TrackId};
 
+use crate::audible::audible_in;
 use crate::audio_settings::{
     AudioSettings, BufferChoice, DeviceChoice, RateChoice, RateFallback, cover_vocal_rate,
     missing_device_name, resolve_output,
@@ -639,15 +640,11 @@ impl Playback {
         policy: ResamplerPolicy,
     ) {
         self.planner.begin_plan();
-        let any_solo = new.tracks().iter().any(|track| track.solo);
+        let audible_in_new = audible_in(new.tracks());
         let mut kept = HashMap::with_capacity(new.tracks().len());
         let mut ordered = Vec::with_capacity(new.tracks().len());
         for track in new.tracks() {
-            let audible = if any_solo {
-                track.solo && !track.mute
-            } else {
-                !track.mute
-            };
+            let audible = audible_in_new(track);
             let mix_with_pan = |pan: f64| {
                 TrackMix::new(
                     track.volume_db,

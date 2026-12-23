@@ -277,7 +277,8 @@ fn map_in_segment(
 
 /// 手で決めた音符の値が `src` と同じか (開始位置と長さのどちらも)。
 ///
-/// `vox_core` の再生の計画の `has_timing_edit` が同じ条件を持つ。 片方を変えるときは、もう片方も合わせる。
+/// `vox_core` の `track_plan` の `has_timing_edit` (再生と書き出しの計画) が同じ条件を持つ。 片方を変えるときは、
+/// もう片方も合わせる。
 fn manual_equals_src(note: &Note) -> bool {
     note.timing.manual.is_none_or(|manual| {
         u64::try_from(manual.start.0) == Ok(note.src.start.0) && manual.len == note.src.len()

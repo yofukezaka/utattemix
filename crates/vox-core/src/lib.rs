@@ -5,6 +5,7 @@ mod analysis_job_tests;
 mod analysis_result;
 mod analysis_store;
 mod analyze_job;
+mod audible;
 mod audio_settings;
 #[cfg(test)]
 mod audio_settings_tests;
@@ -109,6 +110,7 @@ mod time_map_store;
 mod timed_playback_tests;
 #[cfg(test)]
 mod timed_switch_tests;
+mod track_plan;
 mod worker_pool;
 
 pub use analyze_job::AnalysisFailure;
