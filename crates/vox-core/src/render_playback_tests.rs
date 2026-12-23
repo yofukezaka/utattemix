@@ -203,7 +203,7 @@ pub(crate) fn raise(id: u64, cents: f64) -> impl Fn(Note) -> Note {
 }
 
 /// すべての音符の中心音高・揺れ・ドリフトの `manual` を、解析値と同じ値で持たせる。
-fn equal_manuals(mut note: Note) -> Note {
+pub(crate) fn equal_manuals(mut note: Note) -> Note {
     note.center.manual = Some(note.center.base);
     note.modulation_scale.manual = Some(note.modulation_scale.base);
     note.drift_scale.manual = Some(note.drift_scale.base);
@@ -271,7 +271,7 @@ impl VoiceRenderer for RecordingRenderer {
 }
 
 /// 必ず panic するレンダラー。
-struct PanickingRenderer;
+pub(crate) struct PanickingRenderer;
 
 impl VoiceRenderer for PanickingRenderer {
     fn method(&self) -> &'static str {

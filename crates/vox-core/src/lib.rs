@@ -5,6 +5,7 @@ mod analysis_job_tests;
 mod analysis_result;
 mod analysis_store;
 mod analyze_job;
+mod audible;
 mod audio_settings;
 #[cfg(test)]
 mod audio_settings_tests;
@@ -26,6 +27,11 @@ mod compare;
 mod compare_tests;
 #[doc(hidden)]
 pub mod dev;
+mod export_audio;
+#[cfg(test)]
+mod export_audio_tests;
+#[cfg(test)]
+mod export_mix_tests;
 #[cfg(test)]
 mod extended_source_tests;
 mod history;
@@ -109,6 +115,7 @@ mod time_map_store;
 mod timed_playback_tests;
 #[cfg(test)]
 mod timed_switch_tests;
+mod track_plan;
 mod worker_pool;
 
 pub use analyze_job::AnalysisFailure;
@@ -129,6 +136,9 @@ pub use cache_limit::{
 pub use clock::{Clock, SystemClock};
 pub use command::{Command, NOTE_SCALE_MAX, NoteScaleKind};
 pub use compare::CompareTarget;
+pub use export_audio::{
+    ExportAudio, ExportAudioError, ExportContent, ExportMix, MissingExportSources,
+};
 pub use history::VersionId;
 pub use job::{JobId, JobKind, JobStatus};
 pub use peaks::{
@@ -152,8 +162,8 @@ pub use settings_store::{
 pub use tempo_edit::{TEMPO_BPM_MAX, TEMPO_BPM_MIN, tempo_origin_seconds};
 pub use vox_analysis::{AnalysisProgress, AnalyzedNote, F0Estimator, F0Frame, F0Track, Pyin};
 pub use vox_engine::{
-    AudioOutput, DeviceInfo, EngineConfig, FakeOutput, OpenError, OpenFailure, OutputStream,
-    fake_device,
+    AudioOutput, DeviceInfo, EngineConfig, ExportBlock, ExportMixError, FakeOutput, OpenError,
+    OpenFailure, OutputStream, fake_device,
 };
 pub use vox_io::LoadError;
 pub use vox_render::{

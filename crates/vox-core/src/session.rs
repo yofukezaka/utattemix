@@ -30,6 +30,7 @@ use crate::cache_cleaner::{CacheCleaner, CacheUsage};
 use crate::cache_limit::{BYTES_PER_GB, clamp_cache_limit_gb};
 use crate::command::Command;
 use crate::compare::CompareTarget;
+use crate::export_audio::{ExportContent, MissingExportSources};
 use crate::history::{History, VersionId};
 use crate::job::{JobDefinition, JobHost, JobId, JobKind, JobStatus, handle_done};
 use crate::load_job::LoadJob;
@@ -425,6 +426,18 @@ impl Session {
             Some(transaction) => &transaction.draft,
             None => self.history.current(),
         }
+    }
+
+    /// 書き出す内容を、最後に確定した版から写し取る。 状態は変えない。 UI スレッドで呼び、レンダリングはしない。
+    pub fn export_content(&self) -> Result<ExportContent, MissingExportSources> {
+        ExportContent::capture(
+            self.committed_document(),
+            &self.registry,
+            &self.analysis,
+            &self.pitch_marks,
+            &self.playback,
+            Arc::clone(&self.pool),
+        )
     }
 
     /// プロジェクトの長さ (秒)。 表示と再生に使う版 (`document`) の各トラックの終端の出力時刻
