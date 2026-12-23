@@ -6,8 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use vox_model::{
-    Cents, CurveOverride, CurveSpan, Note, NoteId, Phrase, SourceFrame, SourceRange, TrackTimebase,
-    VocalAnalysis,
+    Cents, CurveOverride, CurveSpan, Note, NoteId, Phrase, SourceFrame, SourceRange, VocalAnalysis,
 };
 
 use crate::analysis_result::base_timing;
@@ -21,7 +20,6 @@ pub(crate) fn split_note(
     analysis: &VocalAnalysis,
     note: NoteId,
     at: SourceFrame,
-    timebase: TrackTimebase,
 ) -> Option<VocalAnalysis> {
     let (phrase_index, note_index) = find_note(analysis, note)?;
     let phrase = &analysis.phrases[phrase_index];
@@ -41,7 +39,7 @@ pub(crate) fn split_note(
     };
     let mut front = original.clone();
     front.src = front_src;
-    front.timing.base = base_timing(front_src, timebase);
+    front.timing.base = base_timing(front_src);
     front.curve_override = rebuild_curve(front_curve, front_src)?;
     front.boundaries_edited = true;
     // どちらも元の音符の印を引き継ぐ。 引き継いだ後に不変条件を満たさなければ外れる (カーブを持たない側など)
@@ -49,7 +47,7 @@ pub(crate) fn split_note(
     let mut back = original.clone();
     back.id = analysis.next_note_id;
     back.src = back_src;
-    back.timing.base = base_timing(back_src, timebase);
+    back.timing.base = base_timing(back_src);
     back.curve_override = rebuild_curve(back_curve, back_src)?;
     back.boundaries_edited = true;
     back.settle_correction_hold();
@@ -75,12 +73,12 @@ const CURVE_BLEND_MILLIS: u64 = 30;
 /// 音符と、接する前後の音符の描いたカーブから、その範囲の点を取り除く (範囲をまたぐ区間は切る)。
 ///
 /// ない音符、有限でない値を含む列、`src` の中の点が 2 つ未満、結果が元と変わらないときは `None`。
-/// 変わらないフレーズは `Arc` を共有する。
+/// 変わらないフレーズは `Arc` を共有する。 `sample_rate` は音源のサンプルレート (Hz)。
 pub(crate) fn draw_note_curve(
     analysis: &VocalAnalysis,
     note: NoteId,
     points: &[(SourceFrame, Cents)],
-    timebase: TrackTimebase,
+    sample_rate: u32,
 ) -> Option<VocalAnalysis> {
     if points.iter().any(|(_, cents)| !cents.0.is_finite()) {
         return None;
@@ -112,7 +110,7 @@ pub(crate) fn draw_note_curve(
     let new_span = CurveSpan::new(new_span)?;
 
     // 取り除く範囲 [first − 30 ms, last + 30 ms]
-    let blend = u64::from(timebase.sample_rate()) * CURVE_BLEND_MILLIS / 1000;
+    let blend = u64::from(sample_rate) * CURVE_BLEND_MILLIS / 1000;
     let removed_start = SourceFrame(first.0.saturating_sub(blend));
     let removed_end = SourceFrame(last.0.saturating_add(blend));
     let after_removed = SourceFrame(removed_end.0.checked_add(1)?);
@@ -262,7 +260,6 @@ fn rebuild_curve(spans: Vec<CurvePoints>, src: SourceRange) -> Option<Option<Cur
 pub(crate) fn merge_notes(
     analysis: &VocalAnalysis,
     notes: &HashSet<NoteId>,
-    timebase: TrackTimebase,
 ) -> Option<VocalAnalysis> {
     // フレーズの番号付きで、全音符を元音源時刻の順に並べる
     let flat: Vec<(usize, &Note)> = analysis
@@ -313,7 +310,7 @@ pub(crate) fn merge_notes(
             && run_start == index
         {
             let members: Vec<&Note> = flat[run_start..run_end].iter().map(|(_, n)| *n).collect();
-            new_notes[phrase_index].push(merged_note(&members, timebase));
+            new_notes[phrase_index].push(merged_note(&members));
             let last_phrase = flat[run_end - 1].0;
             for phrase in phrase_index..=last_phrase {
                 changed[phrase] = true;
@@ -354,7 +351,7 @@ pub(crate) fn merge_notes(
 }
 
 /// 接して並ぶ音符の列 (2 つ以上) を 1 つにまとめた音符。 先頭の音符の識別子と値を持つ。
-fn merged_note(members: &[&Note], timebase: TrackTimebase) -> Note {
+fn merged_note(members: &[&Note]) -> Note {
     let head = members[0];
     let src = SourceRange {
         start: head.src.start,
@@ -371,7 +368,7 @@ fn merged_note(members: &[&Note], timebase: TrackTimebase) -> Note {
         .collect();
     let mut merged = head.clone();
     merged.src = src;
-    merged.timing.base = base_timing(src, timebase);
+    merged.timing.base = base_timing(src);
     merged.confidence = weighted / total_len;
     merged.tags = tags;
     merged.boundaries_edited = true;
@@ -426,9 +423,7 @@ pub(crate) fn set_notes_muted(
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
-    use vox_model::{
-        AnalysisHash, FrameCount, FrameOffset, Layered, OutputSpan, TimingLayers, TrackFrame,
-    };
+    use vox_model::{AnalysisHash, FrameCount, Layered, OutputSpan, TimingLayers, TrackFrame};
 
     fn note(id: u64, start: u64, end: u64) -> Note {
         Note {
@@ -483,10 +478,6 @@ mod tests {
         }
     }
 
-    fn timebase() -> TrackTimebase {
-        TrackTimebase::new(48000, FrameOffset(0))
-    }
-
     #[test]
     fn sm1_split_at_an_existing_curve_point_does_not_duplicate_it() {
         let mut target = note(1, 0, 4800);
@@ -499,7 +490,7 @@ mod tests {
         target.curve_override = CurveOverride::new(vec![span.unwrap()], target.src);
         assert!(target.curve_override.is_some());
         let analysis = analysis_of(vec![target], 2);
-        let split = split_note(&analysis, NoteId(1), SourceFrame(2000), timebase());
+        let split = split_note(&analysis, NoteId(1), SourceFrame(2000));
         assert!(split.is_some());
         let notes = split.unwrap().phrases[0].notes().to_vec();
         assert_eq!(notes.len(), 2);
@@ -528,11 +519,7 @@ mod tests {
         let mut second = note(2, 1000, 4000);
         second.confidence = 0.6;
         let analysis = analysis_of(vec![first, second], 3);
-        let merged = merge_notes(
-            &analysis,
-            &HashSet::from([NoteId(1), NoteId(2)]),
-            timebase(),
-        );
+        let merged = merge_notes(&analysis, &HashSet::from([NoteId(1), NoteId(2)]));
         assert!(merged.is_some());
         let notes = merged.unwrap().phrases[0].notes().to_vec();
         assert_eq!(notes.len(), 1);
@@ -573,7 +560,7 @@ mod tests {
             (SourceFrame(1000), Cents(6050.0)),
             (SourceFrame(2000), Cents(6100.0)),
         ];
-        let drawn = draw_note_curve(&analysis, NoteId(1), &points, timebase());
+        let drawn = draw_note_curve(&analysis, NoteId(1), &points, 48000);
         assert!(drawn.is_some());
         let drawn = drawn.unwrap();
         let note = &drawn.phrases[0].notes()[0];
