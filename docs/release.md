@@ -111,7 +111,7 @@ $LASTEXITCODE
 
 ### 配布のスクリプトやワークフローを変えたとき
 
-次の 3 つは CI で流れません。 対象のスクリプトやワークフローを変えた PR では、手元で流します。 `test-package.ps1` は、`dist/` の ZIP を作り直します。 `test-release-workflow.ps1` は、Git Bash を開いて実行します (PowerShell から直接実行すると、`D1` から `D11` が `NG` になることがあります)。
+次の 3 つは CI で流れません。 対象のスクリプトやワークフローを変えた PR では、手元で流します。 `test-package.ps1` は、`dist/` の ZIP を作り直します。
 
 ```powershell
 pwsh scripts/test-package.ps1
