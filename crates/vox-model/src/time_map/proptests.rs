@@ -84,24 +84,9 @@ fn scene_strategy() -> impl Strategy<Value = Scene> {
         })
 }
 
-fn build_notes(scene: &Scene) -> Vec<Note> {
-    scene
-        .notes
-        .iter()
-        .enumerate()
-        .map(|(index, &(start, end, manual))| {
-            let base = note(index as u64 + 1, start, end);
-            match manual {
-                Some((manual_start, manual_len)) => with_manual(base, manual_start, manual_len),
-                None => base,
-            }
-        })
-        .collect()
-}
-
 /// 音符の列を、`cuts` の番号の音符の手前で区切ったフレーズの列にする。 境でくっついた音符も生じる。
 fn build_groups(scene: &Scene) -> Vec<Vec<Note>> {
-    let notes = build_notes(scene);
+    let notes = build_notes(&scene.notes);
     let mut groups: Vec<Vec<Note>> = vec![Vec::new()];
     for (index, note) in notes.into_iter().enumerate() {
         if scene.cuts.contains(&index) {
@@ -148,7 +133,7 @@ fn map_point(map: &TimeMap, at: u64, source_len: u64) -> Option<i128> {
 }
 
 fn check(scene: &Scene) -> Result<(), TestCaseError> {
-    let notes = build_notes(scene);
+    let notes = build_notes(&scene.notes);
     let analysis = build_frames(scene);
     let params = TimeMapParams {
         short_gap_max_ms: scene.short_gap_max_ms,
@@ -336,7 +321,7 @@ fn limit_zero_matches_the_results_before_short_gaps() {
     for _ in 0..400 {
         let scene = random_scene(&mut rng);
         let map = resolve_with(
-            vec![scene.build_notes()],
+            vec![build_notes(&scene.notes)],
             Some(&scene.build_frames()),
             scene.source_len(),
             &params,
@@ -391,7 +376,7 @@ fn short_gaps_resolve_like_touching_notes() {
         );
         let resolve = |scene: &RandomScene| {
             resolve_default(
-                scene.build_notes(),
+                build_notes(&scene.notes),
                 Some(&scene.build_frames()),
                 scene.source_len(),
             )

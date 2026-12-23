@@ -37,7 +37,7 @@ pub(crate) struct GapLayout {
     pub quiet: Option<SourceRange>,
     /// 間から音符の直後の部分と直前の子音を除いた範囲。
     pub material: SourceRange,
-    /// 間が縮む限界の長さ (G)。
+    /// 間が縮む限界の長さ (G)。 短い間 (`is_short`) では使わない。
     pub limit_len: u64,
     /// 短い間 (音符どうしの、1 フレーム以上、上限以下の間) か。
     pub is_short: bool,

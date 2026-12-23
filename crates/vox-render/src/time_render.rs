@@ -2048,8 +2048,12 @@ mod tests {
         let start = 36_000 + gap;
         let manual = moves.then(|| (start as i64 - 6_000, 48_000 - start));
         let notes = vec![shrunk_note(), timed_note(2, start, 48_000, manual)];
-        // 2 つ目が動かない場合に間が延びるように、短い間なしの時間マップにする
-        scene_with(96_000, parts, 0.0, phrase_of(notes), &without_short_gaps())
+        if moves {
+            scene(96_000, parts, 0.0, phrase_of(notes))
+        } else {
+            // 2 つ目が動かない場合に間が延びるように、短い間なしの時間マップにする
+            scene_with(96_000, parts, 0.0, phrase_of(notes), &without_short_gaps())
+        }
     }
 
     #[test]

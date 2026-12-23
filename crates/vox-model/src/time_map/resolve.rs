@@ -430,22 +430,6 @@ mod tests {
     /// (開始位置, 長さ, 開始位置の印, 長さの印)。
     type Out = (u64, u64, bool, bool);
 
-    /// (元の開始, 元の終わり, `manual` の (開始, 長さ))。
-    type Spec = (u64, u64, Option<(i64, u64)>);
-
-    fn build(spec: &[Spec]) -> Vec<Note> {
-        spec.iter()
-            .enumerate()
-            .map(|(index, &(start, end, manual))| {
-                let base = note(index as u64 + 1, start, end);
-                match manual {
-                    Some((manual_start, manual_len)) => with_manual(base, manual_start, manual_len),
-                    None => base,
-                }
-            })
-            .collect()
-    }
-
     fn run_with(frames: &AnalysisFrames, notes: &[Note], n: u64) -> Vec<Out> {
         solve_with(frames, notes, n, &TimeMapParams::default())
     }
@@ -474,28 +458,28 @@ mod tests {
     }
 
     /// 音符の中が `Voiced`、間が `Silence` の標準のフレームで解決する。
-    fn run(spec: &[Spec], n: u64) -> Vec<Out> {
+    fn run(spec: &[NoteSpec], n: u64) -> Vec<Out> {
         run_params(spec, n, &TimeMapParams::default())
     }
 
     /// `run` と同じで、数値の組を受ける。
-    fn run_params(spec: &[Spec], n: u64, params: &TimeMapParams) -> Vec<Out> {
+    fn run_params(spec: &[NoteSpec], n: u64, params: &TimeMapParams) -> Vec<Out> {
         let ranges: Vec<(u64, u64)> = spec.iter().map(|&(start, end, _)| (start, end)).collect();
-        solve_with(&standard_frames(&ranges, n), &build(spec), n, params)
+        solve_with(&standard_frames(&ranges, n), &build_notes(spec), n, params)
     }
 
     /// 手で決めていない音符 (開始, 終わり)。
-    fn auto(start: u64, end: u64) -> Spec {
+    fn auto(start: u64, end: u64) -> NoteSpec {
         (start, end, None)
     }
 
     /// 手で決めた音符 (開始, 終わり, manual の開始, manual の長さ)。
-    fn manual(start: u64, end: u64, manual_start: i64, manual_len: u64) -> Spec {
+    fn manual(start: u64, end: u64, manual_start: i64, manual_len: u64) -> NoteSpec {
         (start, end, Some((manual_start, manual_len)))
     }
 
     /// T1 の A・B・C・E。 B の `manual` だけ変える。
-    fn glued_scene(b_manual: (i64, u64)) -> Vec<Spec> {
+    fn glued_scene(b_manual: (i64, u64)) -> Vec<NoteSpec> {
         vec![
             auto(1000, 1300),
             manual(1300, 1600, b_manual.0, b_manual.1),
@@ -560,7 +544,7 @@ mod tests {
     }
 
     /// T2・T3 の A [1000,1300)、B [1400,1700)、C [1800,2100) (間 100、G 10)。
-    fn gap_scene(b_manual: (i64, u64)) -> Vec<Spec> {
+    fn gap_scene(b_manual: (i64, u64)) -> Vec<NoteSpec> {
         vec![
             auto(1000, 1300),
             manual(1400, 1700, b_manual.0, b_manual.1),
@@ -842,7 +826,7 @@ mod tests {
         b_manual: (i64, u64),
         d_manual: Option<(i64, u64)>,
         d_range: (u64, u64),
-    ) -> Vec<Spec> {
+    ) -> Vec<NoteSpec> {
         vec![
             manual(1000, 1300, b_manual.0, b_manual.1),
             auto(1300, 1600),
@@ -932,7 +916,7 @@ mod tests {
             ],
             1,
         );
-        let notes = build(&overlap_scene((990, 305), None, (1600, 1900)));
+        let notes = build_notes(&overlap_scene((990, 305), None, (1600, 1900)));
         assert_eq!(
             run_with(&frames, &notes, 3000),
             vec![
@@ -1013,7 +997,7 @@ mod tests {
     }
 
     /// A [1000,1300)、B [1300+g,1600+g)、C [1600+2g,1900+2g) (間はどちらも g)。 B だけ手で決める。
-    fn evenly_gapped(g: u64, b_manual: (i64, u64)) -> Vec<Spec> {
+    fn evenly_gapped(g: u64, b_manual: (i64, u64)) -> Vec<NoteSpec> {
         vec![
             auto(1000, 1300),
             manual(1300 + g, 1600 + g, b_manual.0, b_manual.1),
@@ -1428,7 +1412,7 @@ mod tests {
             ],
             1,
         );
-        let notes = build(&[manual(1000, 1300, 1400, 100)]);
+        let notes = build_notes(&[manual(1000, 1300, 1400, 100)]);
         assert_eq!(
             run_with(&frames, &notes, 3000),
             vec![(1400, 300, false, true)]
@@ -1456,7 +1440,7 @@ mod tests {
         for round in 0..400 {
             let n = 50 + rng.below(3000);
             // 重ならない音符 (間が 0 のものを含む)。
-            let mut spec: Vec<Spec> = Vec::new();
+            let mut spec: Vec<NoteSpec> = Vec::new();
             let mut cursor = if rng.below(3) == 0 { 0 } else { rng.below(300) };
             for _ in 0..rng.below(7) {
                 let len = 1 + rng.below(400);
@@ -1479,7 +1463,7 @@ mod tests {
                 total += len;
             }
             let analysis = frames(&runs, 1);
-            let notes = build(&spec);
+            let notes = build_notes(&spec);
             let refs: Vec<&Note> = notes.iter().collect();
             let lengths = lengths(&TimeMapParams::default(), SAMPLE_RATE);
             let layout = layout_track(&refs, &analysis, n, &lengths);

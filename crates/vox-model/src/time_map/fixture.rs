@@ -31,6 +31,21 @@ impl Rng {
 /// (元の開始, 元の終わり, `manual` の (開始, 長さ))。
 pub(crate) type NoteSpec = (u64, u64, Option<(i64, u64)>);
 
+/// `specs` の順に、番号 1 からの音符の列を作る。
+pub(crate) fn build_notes(specs: &[NoteSpec]) -> Vec<Note> {
+    specs
+        .iter()
+        .enumerate()
+        .map(|(index, &(start, end, manual))| {
+            let base = note(index as u64 + 1, start, end);
+            match manual {
+                Some((manual_start, manual_len)) => with_manual(base, manual_start, manual_len),
+                None => base,
+            }
+        })
+        .collect()
+}
+
 /// 乱数で作った場面。 解析のフレームはホップ 1 で、`cells` の 1 つが 1 フレーム。 音源の長さは `cells` の数。
 pub(crate) struct RandomScene {
     pub(crate) notes: Vec<NoteSpec>,
@@ -41,20 +56,6 @@ pub(crate) struct RandomScene {
 impl RandomScene {
     pub(crate) fn source_len(&self) -> u64 {
         self.cells.len() as u64
-    }
-
-    pub(crate) fn build_notes(&self) -> Vec<Note> {
-        self.notes
-            .iter()
-            .enumerate()
-            .map(|(index, &(start, end, manual))| {
-                let base = note(index as u64 + 1, start, end);
-                match manual {
-                    Some((manual_start, manual_len)) => with_manual(base, manual_start, manual_len),
-                    None => base,
-                }
-            })
-            .collect()
     }
 
     pub(crate) fn build_frames(&self) -> AnalysisFrames {
