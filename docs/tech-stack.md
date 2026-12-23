@@ -62,6 +62,16 @@ Windows 10/11（x64）向けに、Rust と egui/eframe で作る。下表の採�
 - ASIO 対応は Steinberg ASIO SDK のライセンスがオープンソースでの再配布と合わないため、既定のビルドには含めない。
 - インストーラーと配布ZIPには、依存ライブラリのライセンス表記一覧（THIRD-PARTY-NOTICES など）を同梱する。
 
+### ライセンス表記の一覧
+
+アプリの「ライセンス表記」に出す文は、リポジトリ直下の `THIRD-PARTY-NOTICES.txt` に置き、実行ファイルに埋め込む。 作り方と判断は [ADR 0051](adr/0051-license-notices.md) に書く。
+
+- `pwsh scripts/update-license-notices.ps1` で作る。 手では直さない。 `-Check` を付けると、書かずに、置いてある文書が古くないかを調べる。 CI はこれを流す。
+- 依存ライブラリを足す・外す・版を変えるときは、同じ変更で作り直す。 ソースに許諾文がないクレートは、その版の上流のリポジトリで確かめた文を `licenses/` に置く。 `licenses/` の文の対象の版が `Cargo.lock` と違うと失敗するので、その版の文を確かめてから、版を直す。
+- `rust-toolchain.toml` の版を変えるときは、その版の配布物の文書 (`share/doc/rust/COPYRIGHT-library.html`) と上流の文を確かめて `licenses/rust-std.txt` を直し、作り直す。 直すまで検査は失敗する。
+- `LICENSE.md` を変えるときは、同じ変更で作り直す。 `LICENSE.md` だけの変更では CI が動かないためである。
+- Microsoft の C ランタイムの文は `licenses/ms-c-runtime.txt` に置く。 この文は版を持たず、条件を確かめた場所と日付を残す。
+
 ## 学習済みモデルの扱い
 
 - ボーカル分離などのモデルは、コードのライセンスと重みのライセンスを別々に確認する。学習データ由来で非商用に限られる重みがあり、MIT で配布するアプリには同梱できないため。

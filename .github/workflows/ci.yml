@@ -36,3 +36,4 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo deny check licenses
+      - run: pwsh scripts/update-license-notices.ps1 -Check

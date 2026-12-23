@@ -31,9 +31,10 @@ CLAUDE.md では `@` インポートを使わず、通常のリンクで参照�
 | lint | `cargo clippy --workspace --all-targets -- -D warnings` |
 | テスト | `cargo test --workspace` |
 | ライセンス検査 | `cargo deny check licenses` |
+| ライセンス表記の一覧を作り直す | `pwsh scripts/update-license-notices.ps1` (検査は `pwsh scripts/update-license-notices.ps1 -Check`) |
 | ADR の検査 | `pwsh scripts/check-adr.ps1` |
 
-- CI (`.github/workflows/ci.yml`) はフォーマット・lint・テスト・ライセンス検査の 4 つを実行する。 ADR の検査は CI では実行しないため、依存を変えた PR では手元で実行する。
+- CI (`.github/workflows/ci.yml`) はフォーマット・lint・テスト・ライセンス検査・ライセンス表記の一覧の検査の 5 つを実行する。 ADR の検査は CI では実行しないため、依存を変えた PR では手元で実行する。
 - 依存ライブラリを追加したら、`docs/adr/README.md` のテンプレートで ADR を書く。
 - コミットメッセージは `<種別>: <要約>` の形で、要約を日本語で書く。 種別は `feat`、`fix`、`style`、`refactor`、`docs`、`perf`、`test`、`build`、`ci`、`chore` から選ぶ。
 
