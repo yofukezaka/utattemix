@@ -165,7 +165,7 @@ fn c1_no_original_position_line_is_drawn() {
     assert_eq!(fixture.old_line_count(), 0);
 }
 
-// ---- K1: 半音に合ったチェック ----
+// ---- K1: 目標の高さに合ったチェック ----
 
 #[test]
 fn k1_check_is_drawn_within_5_cents_without_key() {
@@ -223,7 +223,7 @@ fn k1_with_key_only_scale_notes_get_the_check() {
     fixture.set_key(MusicalKey::new(0, KeyMode::Major));
     assert_lefts(&fixture.check_note_lefts(), &[100.0], "C major");
 
-    // キーなしに戻すと、どちらも半音に合う
+    // キーなしに戻すと、どちらも目標の高さに合う
     fixture.set_key(None);
     assert_lefts(&fixture.check_note_lefts(), &[100.0, 200.0], "キーなし");
 }

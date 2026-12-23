@@ -428,11 +428,11 @@ fn o2_overlays_follow_the_display_order() {
 #[test]
 fn o2_an_overlay_has_no_decorations() {
     let mut fixture = load_covers("o2-bare", 2);
-    // A (表示対象): 補正の済み (`center.auto` を持つ) で半音に合った音符 1 つ (x 100〜200)。 チェックが出る
+    // A (表示対象): 補正の済み (`center.auto` を持つ) で目標の高さに合った音符 1 つ (x 100〜200)。 チェックが出る
     let mut target = note(1, 48000, 48000, 6000.0, 1.0);
     target.center.auto = Some(Cents(6000.0));
     fixture.install_analysis_on(0, vec![target], None);
-    // B: 手で直した値・信頼度の低さ・無音を持つ音符と、半音に合った音符 (x 500〜600)
+    // B: 手で直した値・信頼度の低さ・無音を持つ音符と、目標の高さに合った音符 (x 500〜600)
     let mut manual = note(1, 48000, 48000, 6000.0, 0.3);
     manual.center.manual = Some(Cents(6000.0));
     let mut muted = note(2, 144_000, 24000, 6000.0, 1.0);
@@ -505,7 +505,7 @@ fn o2_an_overlay_has_no_decorations() {
             .all(|shape| shape.stroke != Stroke::new(1.0, MUTED_GRAY)),
         "無音の灰色の輪郭"
     );
-    // チェック: A の音符の左端 (x 100) の 1 つだけ。 B の音符 (x 500〜600、半音に合う) にはない
+    // チェック: A の音符の左端 (x 100) の 1 つだけ。 B の音符 (x 500〜600、目標の高さに合う) にはない
     let origin = fixture.vocal_area().left();
     let checks: Vec<f32> = fixture
         .path_shapes()
