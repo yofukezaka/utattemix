@@ -129,5 +129,5 @@ vox-core の `p9_a_broken_file_starts_empty_and_save_and_open_work_as_usual` は
 ## 登録 Issue
 
 - f170: [#329](https://github.com/yofukezaka/utattemix/issues/329) (登録済み)
-- f171: 登録した後に、番号をここに記録する
+- f171: [#334](https://github.com/yofukezaka/utattemix/issues/334)
 - f172: [#327](https://github.com/yofukezaka/utattemix/issues/327) (登録済み)
