@@ -22,7 +22,7 @@ mod yin;
 pub use export::{Attenuation, IntDepth, PeakMeter, Quantizer, mix_to_mono};
 pub use gap::{gap_extend, gap_shrink};
 pub use psola::{psola_shift, psola_shift_with_span};
-pub use resample::{INPUT_BUFFER_FRAMES, ResampleError, StreamResampler};
+pub use resample::{INPUT_BUFFER_FRAMES, RESAMPLER_INPUT_LIMIT, ResampleError, StreamResampler};
 pub use spectrum::real_magnitudes;
 pub use stft::Stft;
 pub use stretch::{StretchInput, StretchOutput, psola_stretch};

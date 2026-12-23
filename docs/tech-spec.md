@@ -11,13 +11,14 @@
 ```text
 vox-app（GUI）
   └─ vox-core（編集セッション・Undo/Redo・ジョブ管理・GUI向けAPI） ── vox-separator（未作成。別プロセス）
-       ├─ vox-analysis（Phase 2 で作成）
-       ├─ vox-render
-       ├─ vox-engine
-       └─ vox-io
-            ├─ vox-dsp（Phase 2 で作成）
-            └─ vox-model
+       ├─ vox-analysis → vox-dsp、vox-model
+       ├─ vox-render   → vox-dsp、vox-model
+       ├─ vox-engine   → vox-dsp、vox-model
+       ├─ vox-io       → vox-model
+       └─ vox-model
 ```
+
+「→」の右は、そのクレートが `[dependencies]` に持つワークスペースのクレートである。枝の下も、上のクレートが `[dependencies]` に持つクレートである（未作成の vox-separator を除く）。
 
 - Phase 1 で作ったクレートは vox-model、vox-io、vox-render、vox-engine、vox-core、vox-app である。このほかに、テスト専用の vox-testkit がある（上の図には描かない。`## クレート構成`）。vox-dsp と vox-analysis は Phase 2 の round 1 で作る。まだ作っていない vox-separator は Phase 4 で作る（`## フェーズごとの実装の要点`、[ADR 0027](adr/0027-phase2-round1-analysis-model-and-worker-pool.md)）。
 
@@ -40,7 +41,7 @@ vox-app（GUI）
 - vox-testkit はテストとベンチマークだけが使う。どのクレートの `[dependencies]` にも入れず、`[dev-dependencies]` にだけ入れる。製品のバイナリには入らない。`publish = false` とする（[ADR 0025](adr/0025-criterion-and-testkit.md)）。
 - vox-core より下のクレートは、GUI なしでテスト・再利用できる。将来プラグインや別GUIから使う場合は vox-core を入口にする。
 - vox-analysis は vox-io・vox-core に依存しない。解析のジョブの進捗とキャンセルは、vox-analysis が `AnalysisProgress` のトレイトで受け、vox-core が実装する（[ADR 0027](adr/0027-phase2-round1-analysis-model-and-worker-pool.md)）。
-- リサンプラーの本体（`StreamResampler`。rubato の方式の選択、遅延、入力のバッファと出力のブロック、ブロックの処理）は vox-dsp（`crates/vox-dsp/src/resample.rs`）に置く。vox-engine の `Resampler`（`crates/vox-engine/src/resample.rs`）は、再生位置との対応、トラックの入力の読み出し（開始位置補正とフェード）、左右の係数を掛けて出力に足す処理と、受け渡し（`ResamplerDelivery`・`ResamplerBank`）を受け持つ（[ADR 0009](adr/0009-resampler-location.md)）。`INPUT_BUFFER_FRAMES` と `ResampleError` は vox-dsp で定義し、`INPUT_BUFFER_FRAMES` は vox-engine から同じ名前で再公開する。
+- リサンプラーの本体（`StreamResampler`。rubato の方式の選択、遅延、入力のバッファと出力のブロック、ブロックの処理）は vox-dsp（`crates/vox-dsp/src/resample.rs`）に置く。vox-engine の `Resampler`（`crates/vox-engine/src/resample.rs`）は、再生位置との対応、トラックの入力の読み出し（開始位置補正とフェード）、左右の係数を掛けて出力に足す処理と、受け渡し（`ResamplerDelivery`・`ResamplerBank`）を受け持つ（[ADR 0009](adr/0009-resampler-location.md)）。`INPUT_BUFFER_FRAMES` と `ResampleError` は vox-dsp で定義し、`INPUT_BUFFER_FRAMES` は vox-engine から同じ名前で再公開する。`StreamResampler::render` は、呼び出し側が入力を書いた後、rubato に渡す前に、全チャンネルのサンプルを直す。有限で ±65536（`RESAMPLER_INPUT_LIMIT`）以内（ちょうどを含む）の値はそのまま（ビット単位で同じ）、65536 より大きい値は 65536、−65536 より小さい値は −65536、NaN と ±∞ は 0 にする。極端に大きい値を渡すと rubato が panic するためである（[ADR 0008](adr/0008-engine-rubato.md) の追記）。変換を通らないトラックには当たらない。
 
 ## データモデル
 
