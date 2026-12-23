@@ -1837,6 +1837,23 @@ fn a8_recovering_opens_the_work_and_writes_a_forced_autosave_before_removing_the
     assert_eq!(fixture.track_at(1).volume_db, 0.0);
 }
 
+/// f173 (C2): 復旧しても、上段の元の高さは変わらない。
+#[test]
+fn c2_recovering_keeps_the_preferred_upper_height() {
+    let (mut fixture, _folder) = a8_start("a-a8-f173", Opts::new());
+    fixture
+        .harness
+        .state_mut()
+        .set_preferred_upper_height(300.0);
+    fixture.harness.run();
+    fixture.recover();
+    fixture.wait_recovered_and_reopen();
+    assert_eq!(fixture.track_count(), 2);
+    assert_eq!(fixture.app().preferred_upper_height(), Some(300.0));
+    let upper = must(fixture.app().layout().upper, "upper");
+    assert_close(f64::from(upper.height()), 300.0, "復旧のあとの上段");
+}
+
 /// f031 (E10・E11): 復旧しても、ボーカル編集の縦の拡大率とカーブの表示は変わらず、縦の表示位置は置き直す。
 #[test]
 fn a8_recovering_keeps_the_pitch_zoom_and_the_curve_visibility_and_recenters_the_pitch_axis() {
@@ -1854,12 +1871,14 @@ fn a8_recovering_keeps_the_pitch_zoom_and_the_curve_visibility_and_recenters_the
     let vocal_editor = fixture.app().vocal_editor();
     assert_eq!(vocal_editor.axis.px_per_semitone(), 29.6875);
     assert!(!vocal_editor.show_curve);
-    // 復旧したトラックには音符がないので、C4 (6000 セント) が表示の高さの中央に来る
+    // 復旧したトラックには音符がないので、C4 (6000 セント) が表示の高さの中央に来る。 置き直しは復旧の途中の、
+    // ステータス表示の行が多い (下段が低い) 高さで行われるため、中央から行の分の半分 (22 px 以内) ずれる
     let height = f64::from(must(fixture.app().layout().vocal_editor_area, "area").height());
-    assert_close(
-        vocal_editor.axis.cents_to_y(Cents(6000.0)),
-        height / 2.0,
-        "復旧のあとの C4",
+    let y = vocal_editor.axis.cents_to_y(Cents(6000.0));
+    assert!(
+        (y - height / 2.0).abs() <= 22.0,
+        "復旧のあとの C4: {y} は {} の近くのはず",
+        height / 2.0
     );
 }
 

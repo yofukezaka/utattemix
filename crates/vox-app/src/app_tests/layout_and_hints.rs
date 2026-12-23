@@ -5,9 +5,9 @@
 use super::guide::must_part;
 use super::*;
 
-/// 起動直後に決まる、下段の高さ (px。 タブの見出しを含む)。 最初の描画の左の列の高さ (705 px。 800 px の
+/// `Fixture` の準備が与える下段の高さ (px。 タブの見出しを含む)。 最初の描画の左の列の高さ (705 px。 800 px の
 /// ウィンドウからメニュー・ツールバー・ステータス表示の行を除いたもの) の 0.6 倍。
-const STARTUP_LOWER_HEIGHT: f64 = 423.0;
+const PREPARED_LOWER: f64 = 423.0;
 /// 表示の高さ 400 px の上段の高さ (px)。 時間ルーラー 24 px + 表示の高さ 400 px + 横スクロールバー 16 px。
 const STARTUP_UPPER_HEIGHT: f64 = 440.0;
 
@@ -16,17 +16,16 @@ const STARTUP_UPPER_HEIGHT: f64 = 440.0;
 #[test]
 fn l1_the_lower_pane_starts_at_six_tenths_of_the_column() {
     let fixture = Fixture::new("f076-l1");
+    // 上段の元の高さは、最初の描画の列 (705 px) の 4 割の 282 px。 次の描画でステータス表示の行が増えて列が 691 px に
+    // なっても決め直さず、下段が 409 px になる
+    assert_eq!(fixture.startup_pane_heights, (282.0, 409.0));
     let lower = must(fixture.app().layout().lower, "lower");
     let upper = must(fixture.app().layout().upper, "upper");
     let area = must(
         fixture.app().layout().vocal_editor_area,
         "vocal_editor_area",
     );
-    assert_close(
-        f64::from(lower.height()),
-        STARTUP_LOWER_HEIGHT,
-        "下段の高さ",
-    );
+    assert_close(f64::from(lower.height()), PREPARED_LOWER, "下段の高さ");
     assert_close(
         f64::from(upper.height()),
         STARTUP_UPPER_HEIGHT,
@@ -40,22 +39,23 @@ fn l1_the_lower_pane_starts_at_six_tenths_of_the_column() {
 
 #[test]
 fn l2_a_dragged_height_survives_new_and_open_and_is_not_saved() {
+    // 保つのは上段の元の高さ。 下段は、左の列の高さ (ステータス表示の行数で変わる) から上段を引いた残り
     let mut fixture = Fixture::new("f076-l2");
     fixture.load_wav("a.wav", 44100, 100);
     let handle = must(fixture.app().layout().lower_handle, "lower_handle").center();
     fixture.drag(handle, handle - vec2(0.0, 50.0));
-    // 起動時の 423 px から、上へ 50 px
-    let lower_height =
-        |fixture: &Fixture| f64::from(must(fixture.app().layout().lower, "lower").height());
-    assert_close(lower_height(&fixture), 473.0, "ドラッグのあと");
+    // 起動時の上段 440 px から、上へ 50 px
+    let upper_height =
+        |fixture: &Fixture| f64::from(must(fixture.app().layout().upper, "upper").height());
+    assert_close(upper_height(&fixture), 390.0, "ドラッグのあと");
     let song = fixture.save_as("f076-l2");
     let json = std::fs::read_to_string(song.join("project.json")).unwrap();
     assert!(!json.contains("lower_height"), "高さは保存しない");
     fixture.file_item("新規プロジェクト");
     fixture.wait_reopen();
-    assert_close(lower_height(&fixture), 473.0, "新規のあと");
+    assert_close(upper_height(&fixture), 390.0, "新規のあと");
     fixture.open_dir(&song);
-    assert_close(lower_height(&fixture), 473.0, "開いたあと");
+    assert_close(upper_height(&fixture), 390.0, "開いたあと");
 }
 
 // ---- B1・B2: ボタンの余白 ----

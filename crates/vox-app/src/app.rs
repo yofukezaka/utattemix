@@ -32,7 +32,7 @@ use crate::inspector::{self, InspectorState, SliderLayout};
 use crate::interaction::{DEFAULT_PANEL_WIDTH, MAX_PANEL_WIDTH, MIN_PANEL_WIDTH};
 use crate::license_window::LicenseWindow;
 use crate::local_offset::{LocalOffset, SystemLocalOffset};
-use crate::lower_pane::{self, LowerBorderTool, LowerPaneHeight, LowerRects, LowerTab};
+use crate::lower_pane::{self, LowerBorderTool, LowerRects, LowerTab, UpperPaneHeight};
 use crate::messages::{
     load_error_message, missing_lane_text, no_output_device_message, output_unusable_message,
 };
@@ -203,11 +203,11 @@ pub struct VoxApp {
     correction_result: Option<CorrectionResult>,
     /// 下段で選んでいるタブ。 UI 状態で、保存しない。
     lower_tab: LowerTab,
-    /// 下段の高さ (タブの見出しを含む)。 UI 状態で、履歴にもプロジェクトにも入れない。
-    lower_height: LowerPaneHeight,
+    /// 上段の元の高さ。 下段の高さは、左の列の高さから画面の上段を引いた残り。 UI 状態で、履歴にもプロジェクトにも入れない。
+    upper_height: UpperPaneHeight,
     /// ボーカル編集の縦軸とピッチカーブの表示。 UI 状態で、保存しない。
     vocal_editor: VocalEditorState,
-    /// 上段と下段の境界を押して下段の高さを変える操作。
+    /// 上段と下段の境界を押して上段と下段の高さを変える操作。
     lower_border: ToolMachine<LowerBorderTool>,
     /// ボーカル編集の右の領域で音符を選ぶ操作 (クリック、範囲のドラッグ)。
     note_select: ToolMachine<NoteSelectTool>,
@@ -282,7 +282,7 @@ impl VoxApp {
             correction_percent: auto_correction::default_percent(),
             correction_result: None,
             lower_tab: LowerTab::default(),
-            lower_height: LowerPaneHeight::new(),
+            upper_height: UpperPaneHeight::new(),
             vocal_editor: VocalEditorState::new(),
             lower_border: ToolMachine::new(LowerBorderTool::default()),
             note_select: ToolMachine::new(NoteSelectTool::default()),
@@ -604,8 +604,8 @@ impl VoxApp {
                 } else {
                     rect.right()
                 };
-                let lower_height = self.lower_height.resolve(rect.height());
-                let split_y = rect.bottom() - lower_height;
+                let upper_height = self.upper_height.resolve(rect.height());
+                let split_y = rect.top() + upper_height;
                 let upper_rect = Rect::from_min_max(rect.min, Pos2::new(column_right, split_y));
                 let lower_rect = Rect::from_min_max(
                     Pos2::new(rect.left(), split_y),
@@ -1608,6 +1608,18 @@ impl VoxApp {
     #[cfg(test)]
     pub fn lower_height(&self) -> f32 {
         self.layout.lower.map_or(0.0, |lower| lower.height())
+    }
+
+    /// 上段の元の高さ。 まだ決まっていなければ `None`。
+    #[cfg(test)]
+    pub fn preferred_upper_height(&self) -> Option<f32> {
+        self.upper_height.preferred()
+    }
+
+    /// 上段の元の高さを与える。
+    #[cfg(test)]
+    pub fn set_preferred_upper_height(&mut self, height: f32) {
+        self.upper_height.set_preferred(height);
     }
 
     /// 横スクロールバーのつまみの (左端の x, 長さ)。
