@@ -20,6 +20,16 @@ use rubato::{
 /// 786432 フレームに、遅延のために余分に要る入力の余裕 4096 フレームを足したもの。
 pub const INPUT_BUFFER_FRAMES: usize = 790_528;
 
+/// 変換の入力のサンプルの大きさの上限。 有限でも極端に大きい値 (1e38 など) は、`Fft` の和が `f32` の範囲を
+/// 超えて ∞ になり、rubato 5.1.0 が逆変換の結果の `unwrap` (`src/synchro.rs` 179〜185 行) で panic する。
+/// `Async` も、`f32::MAX` では有限でない値を出す。 rubato の側は直らないので、そういう値を渡さない。
+///
+/// 2^16 は、±1 を少し超える音も、16 bit 整数の尺度 (±32768) のまま書かれた音も変えない。 `Fft` の 1 ブロックの
+/// 入力は `INPUT_BUFFER_FRAMES` フレーム以下なので、絶対値の和は約 5.2e10 以下で、フィルターは和が 1 になる
+/// ように正規化され、変換の長さで割ってから使われるため、`f32` の最大 (約 3.4e38) まで 20 桁以上の差がある。
+/// `Async` は最大 2048 フレームの積の和なので、さらに小さい。
+pub const RESAMPLER_INPUT_LIMIT: f32 = 65_536.0;
+
 /// 入力のブロック (最小の単位の整数倍) の大きさの目安。 rubato の既定の「サブチャンクの大きさ 256 フレーム
 /// 前後」に合わせる。 小さいほど遅延と、使い始めに捨てる分の処理が小さい。
 const TARGET_INPUT_BLOCK_FRAMES: usize = 256;
@@ -52,6 +62,16 @@ const ASYNC_OVERSAMPLING: usize = 128;
 /// rubato が処理を断った場合 (起こらない) がある。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResampleError;
+
+/// 有限でないサンプル (NaN と ±∞) は 0 にし、有限のサンプルは大きさを `RESAMPLER_INPUT_LIMIT` 以下にする。
+/// 範囲内の値 (上限ちょうどを含む) は、ビット単位でそのまま返す。
+fn bound_sample(sample: f32) -> f32 {
+    if sample.is_finite() {
+        sample.clamp(-RESAMPLER_INPUT_LIMIT, RESAMPLER_INPUT_LIMIT)
+    } else {
+        0.0
+    }
+}
 
 /// 入力のレートから出力のレートへの、ストリーム向けのリサンプラー。
 pub struct StreamResampler {
@@ -234,6 +254,10 @@ impl StreamResampler {
     /// `emit(offset, samples)` で渡す。 `offset` はこの呼び出しの中の出力のフレーム番号、`samples` は
     /// インターリーブの `taken × channels` サンプルである。
     ///
+    /// `fill` が書いた値は、rubato に渡す前に直す。 有限で ±`RESAMPLER_INPUT_LIMIT` 以内 (ちょうどを含む) の
+    /// 値はそのまま、それを超える値は ±`RESAMPLER_INPUT_LIMIT` に、NaN と ±∞ は 0 にする。 全チャンネルに当て、
+    /// 直したことは通知しない。
+    ///
     /// 入力は、この呼び出しの中で、入力のバッファの先頭からブロックごとに並べる。 必要な入力が入力のバッファに
     /// 収まらなければ `Err` を返す (そのとき内部の状態は続きから使えない。 呼び出し側が `reset` するまで使わない)。
     /// メモリの確保・解放をしない。
@@ -256,10 +280,11 @@ impl StreamResampler {
                 if used + needed > self.input_capacity {
                     return Err(ResampleError);
                 }
-                fill(
-                    &mut self.input[used * channels..(used + needed) * channels],
-                    needed,
-                );
+                let block = &mut self.input[used * channels..(used + needed) * channels];
+                fill(block, needed);
+                for sample in block {
+                    *sample = bound_sample(*sample);
+                }
 
                 let input = InterleavedSlice::new(&self.input[..], channels, self.input_capacity)
                     .map_err(|_| ResampleError)?;
@@ -303,6 +328,264 @@ mod tests {
         8000, 11025, 16000, 22050, 24000, 32000, 44100, 48000, 88200, 96000, 176400, 192000,
         352800, 384000,
     ];
+
+    /// `resampler` から 4096 フレームを `calls` 回取り出し、出力 (インターリーブ) をつないで返す。
+    /// 入力は、先頭からのフレーム番号が `n` のフレームを `input(n, frame)` で書く。
+    fn render_chunks(
+        resampler: &mut StreamResampler,
+        calls: usize,
+        mut input: impl FnMut(usize, &mut [f32]),
+    ) -> Vec<f32> {
+        let channels = resampler.channels();
+        let mut next = 0;
+        let mut output = Vec::new();
+        for _ in 0..calls {
+            resampler
+                .render(
+                    4096,
+                    |dst, _| {
+                        for frame in dst.chunks_mut(channels) {
+                            input(next, frame);
+                            next += 1;
+                        }
+                    },
+                    |_, samples| output.extend_from_slice(samples),
+                )
+                .expect("the input fits the input buffer");
+        }
+        output
+    }
+
+    /// 出力の `to_bits()` の little-endian のバイトに FNV-1a 64 を順に当てる。
+    fn fnv1a(samples: &[f32]) -> u64 {
+        samples
+            .iter()
+            .flat_map(|sample| sample.to_bits().to_le_bytes())
+            .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+            })
+    }
+
+    // ハッシュは rubato・rustfft の版と、CPU の SIMD の経路に依存する (vox-engine の
+    // `resample_golden_tests.rs` と同じ)。 値は、入力の値を収める処理を入れる前の実装で取った。
+    #[test]
+    fn audio_within_the_limit_is_bit_identical_to_the_recorded_output() {
+        let left = [
+            0.25_f32,
+            -1.0,
+            1.5,
+            -32_768.0,
+            65_536.0,
+            -65_536.0,
+            -0.0,
+            f32::from_bits(1),
+        ];
+        let hashes = [
+            (44100, 48000),
+            (48000, 44100),
+            (44101, 48000),
+            (383_999, 8000),
+        ]
+        .map(|(source_rate, target_rate)| {
+            let mut resampler =
+                StreamResampler::new(source_rate, target_rate, 2, INPUT_BUFFER_FRAMES);
+            let output = render_chunks(&mut resampler, 2, |n, frame| {
+                let time = n as f64 / f64::from(source_rate);
+                frame[0] = left[n % 8];
+                frame[1] = (1000.0 * (std::f64::consts::TAU * 440.0 * time).sin()) as f32;
+            });
+            // 出力がすべて 0.0 だと、ハッシュがリサンプラーの処理を確かめない。
+            assert!(
+                output.iter().any(|sample| *sample != 0.0),
+                "{source_rate} -> {target_rate}"
+            );
+            fnv1a(&output)
+        });
+        assert_eq!(
+            hashes,
+            [
+                0x81cd_7df0_bdaa_ef34,
+                0xc8da_881a_509a_6343,
+                0xf104_cb09_dff2_54db,
+                0x131f_ad50_5db9_8394,
+            ],
+            "{hashes:#018x?}"
+        );
+    }
+
+    #[test]
+    fn bound_sample_keeps_values_within_the_limit_and_bounds_the_rest() {
+        let above = f32::from_bits(65_536.0_f32.to_bits() + 1); // 65536 の次の f32
+        for (input, expected) in [
+            (0.0_f32, 0.0_f32),
+            (-0.0, -0.0),
+            (f32::from_bits(1), f32::from_bits(1)),
+            (1.5, 1.5),
+            (-32_768.0, -32_768.0),
+            (65_536.0, 65_536.0),
+            (-65_536.0, -65_536.0),
+            (above, 65_536.0),
+            (-above, -65_536.0),
+            (f32::MAX, 65_536.0),
+            (f32::MIN, -65_536.0),
+            (f32::NAN, 0.0),
+            (f32::INFINITY, 0.0),
+            (f32::NEG_INFINITY, 0.0),
+        ] {
+            assert_eq!(bound_sample(input).to_bits(), expected.to_bits(), "{input}");
+        }
+    }
+
+    /// 50 サンプルごとに符号の変わる、振幅 `amplitude` の矩形波の `n` 番目のサンプル。
+    fn square_sample(n: usize, amplitude: f32) -> f32 {
+        if (n / 50).is_multiple_of(2) {
+            amplitude
+        } else {
+            -amplitude
+        }
+    }
+
+    #[test]
+    fn extreme_samples_never_panic_and_the_output_is_finite() {
+        for (source_rate, target_rate, uses_fft) in [
+            (44100, 48000, true),
+            (48000, 44100, true),
+            (44101, 48000, true),
+            (383_999, 8000, false),
+        ] {
+            let inputs: [(&str, f32, bool); 7] = [
+                ("square 65536", 65_536.0, true),
+                ("square 1e37", 1e37, true),
+                ("square 1e38", 1e38, true),
+                ("square f32::MAX", f32::MAX, true),
+                ("constant NaN", f32::NAN, false),
+                ("constant +inf", f32::INFINITY, false),
+                ("constant -inf", f32::NEG_INFINITY, false),
+            ];
+            for (name, value, is_square) in inputs {
+                let mut resampler =
+                    StreamResampler::new(source_rate, target_rate, 1, INPUT_BUFFER_FRAMES);
+                assert_eq!(
+                    resampler.uses_fft(),
+                    uses_fft,
+                    "{source_rate} -> {target_rate}"
+                );
+                // 直す前は rubato が panic するので、panic もアサーションの失敗にする。
+                let output = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    render_chunks(&mut resampler, 8, |n, frame| {
+                        frame[0] = if is_square {
+                            square_sample(n, value)
+                        } else {
+                            value
+                        };
+                    })
+                }));
+                assert!(
+                    output.is_ok(),
+                    "panicked: {source_rate} -> {target_rate}, {name}"
+                );
+                let output = output.unwrap_or_default();
+                assert_eq!(
+                    output.len(),
+                    32_768,
+                    "{source_rate} -> {target_rate}, {name}"
+                );
+                assert!(
+                    output.iter().all(|sample| sample.is_finite()),
+                    "not finite: {source_rate} -> {target_rate}, {name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn loud_samples_do_not_poison_the_following_audio() {
+        for (source_rate, target_rate) in [(44100, 48000), (383_999, 8000)] {
+            let mut resampler =
+                StreamResampler::new(source_rate, target_rate, 1, INPUT_BUFFER_FRAMES);
+            let output = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                render_chunks(&mut resampler, 8, |n, frame| {
+                    frame[0] = if n < 4096 {
+                        square_sample(n, 1e38)
+                    } else {
+                        0.5
+                    };
+                })
+            }));
+            assert!(output.is_ok(), "panicked: {source_rate} -> {target_rate}");
+            let output = output.unwrap_or_default();
+            assert_eq!(output.len(), 32_768, "{source_rate} -> {target_rate}");
+            assert!(
+                output.iter().all(|sample| sample.is_finite()),
+                "not finite: {source_rate} -> {target_rate}"
+            );
+            let tail = &output[output.len() - 1000..];
+            assert!(
+                tail.iter().all(|sample| (0.49..=0.51).contains(sample)),
+                "{source_rate} -> {target_rate}: {:?}",
+                &tail[..8]
+            );
+        }
+    }
+
+    #[test]
+    fn out_of_range_samples_sound_like_the_bounded_samples() {
+        let above = f32::from_bits(65_536.0_f32.to_bits() + 1); // 65536 の次の f32
+        let raw = [
+            0.5_f32,
+            above,
+            -above,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            1e38,
+            -65_536.0,
+        ];
+        let bounded = [
+            0.5_f32, 65_536.0, -65_536.0, 0.0, 0.0, 0.0, 65_536.0, -65_536.0,
+        ];
+        let bits = |samples: &[f32]| samples.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        for (source_rate, target_rate) in [(44100, 48000), (383_999, 8000)] {
+            // `periodic` を `periodic_channel` に、440 Hz、振幅 0.5 の正弦波をもう一方に置いて、
+            // 4096 フレームを変換する。
+            let convert = |periodic: [f32; 8], periodic_channel: usize| {
+                let mut resampler =
+                    StreamResampler::new(source_rate, target_rate, 2, INPUT_BUFFER_FRAMES);
+                render_chunks(&mut resampler, 1, |n, frame| {
+                    let time = n as f64 / f64::from(source_rate);
+                    frame[periodic_channel] = periodic[n % 8];
+                    frame[1 - periodic_channel] =
+                        (0.5 * (std::f64::consts::TAU * 440.0 * time).sin()) as f32;
+                })
+            };
+            for periodic_channel in [0, 1] {
+                let out_of_range = std::panic::catch_unwind(|| convert(raw, periodic_channel));
+                assert!(
+                    out_of_range.is_ok(),
+                    "panicked: {source_rate} -> {target_rate}, channel {periodic_channel}"
+                );
+                assert_eq!(
+                    bits(&out_of_range.unwrap_or_default()),
+                    bits(&convert(bounded, periodic_channel)),
+                    "{source_rate} -> {target_rate}, channel {periodic_channel}"
+                );
+            }
+            // 左の値は、右の出力に影響しない。
+            let right = |samples: Vec<f32>| {
+                samples
+                    .iter()
+                    .skip(1)
+                    .step_by(2)
+                    .map(|x| x.to_bits())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                right(convert(raw, 0)),
+                right(convert([0.0; 8], 0)),
+                "{source_rate} -> {target_rate}"
+            );
+        }
+    }
 
     #[test]
     fn input_buffer_constant_is_790528_frames_per_channel() {

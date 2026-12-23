@@ -58,3 +58,33 @@
 ## 追記 (2026-12-12、f045)
 
 Phase 2 round 2 の f045 ([feature doc](../superpowers/specs/2026-12-12-f045-resampler-to-dsp.md)) で、rubato を包む部分を vox-dsp の `StreamResampler` (`crates/vox-dsp/src/resample.rs`) へ移した ([ADR 0009](0009-resampler-location.md))。 rubato を直接の依存に持つクレートは、vox-engine から vox-dsp に変わった (vox-engine の `[dependencies]` から rubato を外し、vox-dsp の `[dependencies]` に加えた)。 版は 5.1.0 のまま、使う API (`Fft::new_custom`、`Async::new_sinc`、`Resampler::process_into_buffer`・`input_frames_next`・`output_frames_next`・`output_delay`・`reset`) と呼び出しの順は変えていない。 上の「確認した項目」の `crates/vox-engine/src/resample.rs` の記述は、`crates/vox-dsp/src/resample.rs` と読み替える。 確認した項目のテストは vox-dsp の `resample::tests` へ移ったが、`async_resampler_fits_16384_output_frames_at_the_largest_ratio_in_the_input_buffer` と `async_resampler_delay_matches_the_position_of_a_step` の 2 つは vox-engine に残っている。 `Resampler::new` は vox-dsp の `StreamResampler::new` が受け持つ。 撤退する場合に置き換える範囲も、`StreamResampler` の内部になる。
+
+## 追記 (2026-12-23、f165)
+
+rubato 5.1.0 は、極端に大きい値を入力すると panic する (#316)。 依存の版と使う API は変えず、`StreamResampler::render` が rubato に渡す前に入力の値を直して避ける ([feature doc](../superpowers/specs/2026-12-23-f165-resampler-input-limit.md)、[design doc](../superpowers/specs/2026-12-23-resampler-limit-and-crate-diagram-design.md))。 rubato の panic そのものは直らない。
+
+### panic の場所
+
+`src/synchro.rs` 179〜185 行で、`Fft` が逆変換の結果を `unwrap` している。 逆変換 (realfft 3.5.1 の `src/lib.rs` 671〜682 行、752〜754 行) は、先頭か末尾の虚部が 0 でないと `Err` を返し、順変換はこの虚部を 0 にする (同 435〜447 行)。 ここからの推論では、和が `f32` の範囲を超えて ∞ になると、フィルターを掛ける計算 (`src/synchro.rs` 166〜171 行) で ∞ と 0 の積が NaN になり、この検査に当たる。
+
+### 上限
+
+有限で ±65536 以内 (ちょうどを含む) の値はそのまま渡し、65536 より大きい値は 65536、−65536 より小さい値は −65536、NaN と ±∞ は 0 にする。 ±1 を超える音も、±32768 の尺度で書かれた音も変わらない。 定数は vox-dsp の `RESAMPLER_INPUT_LIMIT` で、カラオケの解析の前処理 (vox-analysis の `resample_karaoke`) も同じ定数を使う。
+
+### 測った範囲
+
+`StreamResampler` を、モノラルで 4096 フレームを 8 回、186 組 (よく使う 14 のレートの違うものどうし 182 組と、44101→48000、383999→8000、383999→44100、383997→48000) で測った。 `Async` を使うのは 1 組 (383999→8000)、ほかは `Fft` である。 数は、50 サンプルごとに符号の変わる矩形波 / 1 サンプルごとに符号の変わる波 / 一定の値の順に示す。
+
+| 振幅 | panic した組 | 有限でない値が出た組 |
+| --- | --- | --- |
+| 65536 | 0 / 0 / 0 | 0 / 0 / 0 (出力の最大は入力の振幅の 2.02 倍) |
+| 1e30 | 0 / 0 / 0 | 0 / 0 / 0 |
+| 1e37 | 111 / 185 / 185 | 74 / 0 / 0 |
+| 1e38 | 185 / 185 / 185 | 0 / 0 / 0 |
+| `f32::MAX` | 185 / 185 / 185 | 1 / 0 / 1 (`Async` の組) |
+
+`Async` の組は panic しなかったが、`f32::MAX` では有限でない値が出た。
+
+### 見積もり (測っていない組と波形)
+
+`Fft` の 1 ブロックの入力は `INPUT_BUFFER_FRAMES` (790528) フレーム以下なので、絶対値の和は約 5.2e10 以下である。 フィルターは和が 1 になるように正規化され (`src/sinc.rs` 29〜48 行)、変換の長さで割ってから使われる (`src/synchro.rs` 111〜113 行)。 `f32` の最大 (約 3.4e38) まで 20 桁以上の差がある。 `Async` は、最大 2048 フレーム (`ASYNC_SINC_LEN` × `ASYNC_MAX_SINC_RATIO`) のフィルターと入力の積の和を、近い 4 点の分だけ重みを付けて足すので (`src/asynchro_sinc.rs` 279〜311 行と 390〜457 行、積の和は `src/sinc_interpolator/mod.rs` と、同じフォルダの `sinc_interpolator_avx.rs`・`sinc_interpolator_sse.rs`)、さらに小さい。

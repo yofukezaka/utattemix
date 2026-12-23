@@ -1090,3 +1090,25 @@ fn shifted_stereo_segments_play_like_one_source() {
     assert_eq!(left(&out)[300], 0.2);
     assert_eq!(right(&out)[300], -0.2);
 }
+
+#[test]
+fn extreme_samples_in_a_resampled_track_never_panic_the_callback() {
+    // 50 サンプルごとに符号の変わる、振幅 1e38 の矩形波 (44100 Hz のモノラル)。
+    let samples: Vec<f32> = (0..44100)
+        .map(|n| if (n / 50) % 2 == 0 { 1e38 } else { -1e38 })
+        .collect();
+    let mut rig = Rig::new(48000, vec![track(1, samples, 1, 44100)]);
+    rig.play(0);
+    // 直す前は rubato が panic するので、panic もアサーションの失敗にする。 コールバックの中の確保と解放は
+    // `Rig::callback` が数えて失敗させる。
+    let output = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        (0..8)
+            .flat_map(|_| rig.read_one_callback(4096))
+            .collect::<Vec<f32>>()
+    }));
+    assert!(output.is_ok(), "the callback panicked");
+    let output = output.unwrap_or_default();
+    assert_eq!(output.len(), 65_536);
+    assert!(output.iter().all(|sample| sample.is_finite()));
+    assert!(!all_zero(&output));
+}
