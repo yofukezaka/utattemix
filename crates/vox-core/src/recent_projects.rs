@@ -125,12 +125,25 @@ pub fn read_recent_projects(dir: &Path, fs: &dyn SettingsFs) -> RecentProjects {
     let Some(projects) = value.get("projects").and_then(Value::as_array) else {
         return RecentProjects::default();
     };
-    let entries = projects
+    // `add` と同じ規則で、同じプロジェクトは先に出たもの (新しいもの) だけを残す。 空のパスは形の違う要素。
+    // 上限は、除いた後に数える
+    let mut entries: Vec<PathBuf> = Vec::new();
+    let mut keys: Vec<String> = Vec::new();
+    for path in projects
         .iter()
         .filter_map(|element| element.get("path")?.as_str())
+        .filter(|path| !path.is_empty())
         .map(PathBuf::from)
-        .take(MAX_RECENT_PROJECTS)
-        .collect();
+    {
+        if entries.len() == MAX_RECENT_PROJECTS {
+            break;
+        }
+        let key = folder_key(&path);
+        if !keys.contains(&key) {
+            keys.push(key);
+            entries.push(path);
+        }
+    }
     RecentProjects {
         entries,
         writable: true,
@@ -187,8 +200,10 @@ pub type RecentWriteResult = Result<RecentProjects, RecentWriteError>;
 struct WorkerState {
     dir: PathBuf,
     fs: Arc<dyn SettingsFs>,
-    /// ワーカーが画面に返した一覧。 ファイルに書けないときに、操作を当てて返す元にする。
+    /// ワーカーが持つ一覧 (初めは起動時に読んだ一覧)。 ファイルに書けないときに、操作を当てて持っておく。
     memory: RecentProjects,
+    /// 書けなかった操作 (古い順)。 次に書くときに、読み直した一覧へ今回の操作より先に当てる。 書けたら空にする。
+    unsaved: Vec<RecentOp>,
 }
 
 impl WorkerState {
@@ -201,22 +216,22 @@ impl WorkerState {
             return Ok(self.memory.clone());
         }
 
-        let read_was_empty = list.entries.is_empty();
+        for unsaved in &self.unsaved {
+            unsaved.apply(&mut list);
+        }
         op.apply(&mut list);
         let bytes = encode_recent_projects(&list);
         match write_file_atomically(self.fs.as_ref(), &self.dir, RECENT_PROJECTS_FILE, &bytes) {
             Ok(()) => {
                 self.memory = list.clone();
+                self.unsaved.clear();
                 Ok(list)
             }
             Err(error) => {
                 tracing::warn!(error = %error, "cannot write recent_projects.json");
-                // 読み直しが空なら、ワーカーの一覧に操作を当てる (書けなかった分を失わない)
-                if read_was_empty {
-                    op.apply(&mut self.memory);
-                } else {
-                    self.memory = list;
-                }
+                // 書けなかった操作は、次に書くときまで残す
+                op.apply(&mut self.memory);
+                self.unsaved.push(op.clone());
                 Err(RecentWriteError)
             }
         }
@@ -237,8 +252,13 @@ pub struct RecentProjectsWriter {
 }
 
 impl RecentProjectsWriter {
-    /// `dir` を設定フォルダとして、書き込みのワーカースレッドを始める。
-    pub fn new(dir: PathBuf, fs: Arc<dyn SettingsFs>) -> RecentProjectsWriter {
+    /// `dir` を設定フォルダとして、書き込みのワーカースレッドを始める。 `initial` は起動時に読んだ一覧で、
+    /// ワーカーが持つ一覧の初めの値になる。
+    pub fn new(
+        dir: PathBuf,
+        fs: Arc<dyn SettingsFs>,
+        initial: RecentProjects,
+    ) -> RecentProjectsWriter {
         let (requests_tx, requests_rx) = crossbeam_channel::unbounded::<RecentOp>();
         let (results_tx, results) = crossbeam_channel::unbounded();
         let pending: Pending = Arc::new((Mutex::new(0), Condvar::new()));
@@ -248,7 +268,8 @@ impl RecentProjectsWriter {
         let mut state = WorkerState {
             dir,
             fs,
-            memory: RecentProjects::default(),
+            memory: initial,
+            unsaved: Vec::new(),
         };
         let worker = std::thread::Builder::new()
             .name("recent-projects-writer".to_string())
@@ -258,6 +279,8 @@ impl RecentProjectsWriter {
                     let result = catch_unwind(AssertUnwindSafe(|| state.handle(&op)))
                         .unwrap_or_else(|payload| {
                             logging::log_panic("recent_projects_write", payload.as_ref());
+                            // 書けなかった操作として残す
+                            state.unsaved.push(op.clone());
                             Err(RecentWriteError)
                         });
                     let _ = worker_results.send(result);

@@ -55,7 +55,11 @@ fn tmp_files(dir: &Path) -> Vec<String> {
 }
 
 fn writer_for(dir: &Path, fs: &Arc<FakeSettingsFs>) -> RecentProjectsWriter {
-    RecentProjectsWriter::new(dir.to_path_buf(), Arc::clone(fs) as Arc<dyn SettingsFs>)
+    RecentProjectsWriter::new(
+        dir.to_path_buf(),
+        Arc::clone(fs) as Arc<dyn SettingsFs>,
+        RecentProjects::default(),
+    )
 }
 
 /// 次の結果を、書けた一覧として取り出す。
@@ -389,9 +393,10 @@ fn a_write_failure_returns_err_and_leaves_no_tmp_file() {
     fs.set_fail_create_dir_all(false);
     writer.submit(RecentOp::Add(path("c")));
     writer.wait_idle();
+    // 書けなかった操作は、書けるようになった次の書き込みに含まれる
     let result = next_list(&writer);
-    assert_eq!(result.entries(), paths(&["c"]));
-    assert_eq!(stored_entries(tmp.path()), paths(&["c"]));
+    assert_eq!(result.entries(), paths(&["c", "b", "a"]));
+    assert_eq!(stored_entries(tmp.path()), paths(&["c", "b", "a"]));
 }
 
 #[test]
@@ -461,7 +466,7 @@ fn a_panicking_file_operation_is_reported_as_a_failure_and_the_worker_goes_on() 
     let fs = Arc::new(PanicOnce {
         armed: AtomicBool::new(true),
     });
-    let writer = RecentProjectsWriter::new(tmp.path().to_path_buf(), fs);
+    let writer = RecentProjectsWriter::new(tmp.path().to_path_buf(), fs, RecentProjects::default());
 
     writer.submit(RecentOp::Add(path("a")));
     writer.wait_idle();
@@ -469,6 +474,96 @@ fn a_panicking_file_operation_is_reported_as_a_failure_and_the_worker_goes_on() 
 
     writer.submit(RecentOp::Add(path("b")));
     writer.wait_idle();
+    // パニックした操作も残り、次の書き込みに含まれる
     let result = next_list(&writer);
-    assert_eq!(result.entries(), paths(&["b"]));
+    assert_eq!(result.entries(), paths(&["b", "a"]));
+}
+
+#[test]
+fn operations_that_could_not_be_written_are_kept_for_the_next_write() {
+    let tmp = TempDir::new("recent-unsaved");
+    tmp.write(
+        RECENT_PROJECTS_FILE,
+        &encode_recent_projects(&list_of(&["b", "a"])),
+    );
+    let fs = FakeSettingsFs::new();
+    let writer = writer_for(tmp.path(), &fs);
+
+    fs.set_fail_rename(true);
+    writer.submit(RecentOp::Add(path("c")));
+    writer.submit(RecentOp::Add(path("d")));
+    writer.wait_idle();
+    assert_eq!(writer.try_recv_result(), Some(Err(RecentWriteError)));
+    assert_eq!(writer.try_recv_result(), Some(Err(RecentWriteError)));
+    assert_eq!(stored_entries(tmp.path()), paths(&["a", "b"]));
+
+    fs.set_fail_rename(false);
+    writer.submit(RecentOp::Add(path("e")));
+    writer.wait_idle();
+    let result = next_list(&writer);
+    assert_eq!(result.entries(), paths(&["e", "d", "c", "a", "b"]));
+    assert_eq!(
+        stored_entries(tmp.path()),
+        paths(&["e", "d", "c", "a", "b"])
+    );
+
+    // 書けた後は、残していた操作を二度と当てない
+    writer.submit(RecentOp::Remove(path("d")));
+    writer.wait_idle();
+    assert_eq!(next_list(&writer).entries(), paths(&["e", "c", "a", "b"]));
+}
+
+#[test]
+fn the_worker_starts_from_the_list_it_is_given() {
+    let tmp = TempDir::new("recent-initial");
+    tmp.write(
+        RECENT_PROJECTS_FILE,
+        br#"{"version":2,"projects":[{"path":"C:\\x.voxproj"}]}"#,
+    );
+    let writer = RecentProjectsWriter::new(
+        tmp.path().to_path_buf(),
+        FakeSettingsFs::new(),
+        list_of(&["a"]),
+    );
+
+    writer.submit(RecentOp::Add(path("b")));
+    writer.wait_idle();
+
+    assert_eq!(next_list(&writer).entries(), paths(&["b", "a"]));
+}
+
+#[test]
+fn read_drops_duplicates_and_empty_paths_before_counting_the_limit() {
+    let tmp = TempDir::new("recent-dedupe");
+    tmp.write(
+        RECENT_PROJECTS_FILE,
+        br#"{"version":1,"projects":[
+            {"path":"C:\\X\\Song.voxproj"},
+            {"path":""},
+            {"path":"c:\\x\\song.voxproj"},
+            {"path":"C:\\y.voxproj"}
+        ]}"#,
+    );
+    assert_eq!(
+        stored_entries(tmp.path()),
+        [
+            PathBuf::from("C:\\X\\Song.voxproj"),
+            PathBuf::from("C:\\y.voxproj")
+        ]
+    );
+
+    // 重複を除いた後で 10 件を数える
+    let mut elements: Vec<serde_json::Value> = vec![json!({"path": "C:\\p1.voxproj"})];
+    elements.push(json!({"path": "c:\\P1.voxproj"}));
+    elements.extend((2..=11).map(|n| json!({"path": format!("C:\\p{n}.voxproj")})));
+    let tmp = TempDir::new("recent-dedupe-limit");
+    tmp.write(
+        RECENT_PROJECTS_FILE,
+        json!({"version": 1, "projects": elements})
+            .to_string()
+            .as_bytes(),
+    );
+    let read = stored_entries(tmp.path());
+    assert_eq!(read.len(), 10);
+    assert_eq!(read[9], PathBuf::from("C:\\p10.voxproj"));
 }
