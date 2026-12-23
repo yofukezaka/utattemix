@@ -7,14 +7,18 @@
 //! 表示の幅が狭いときの読む量と見た目 (N1〜N4) は、f099 の前の実装の凍結した写し
 //! `previous_waveform_columns_counted` と、`reference_waveform_columns` を比べる相手にして確かめる。
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use eframe::egui::Color32;
-use vox_core::{Flow, LoadObserver, Stage};
 use vox_core::{
-    FrameCount, FrameOffset, PeakSource, Seconds, Source, SourceFrame, SourceHash, TrackTimebase,
-    WaveformPeaks, ZOOMED_LEVEL, select_level, select_zoomed_source, visible_range,
+    AnalysisFrames, Cents, FrameClass, FrameCount, FrameOffset, Layered, Note, NoteId, OutputSpan,
+    PeakSource, Phrase, Seconds, Source, SourceFrame, SourceHash, SourceRange, TimeMap,
+    TimeMapInput, TimeMapParams, TimingLayers, TrackFrame, TrackTimebase, WaveformPeaks,
+    ZOOMED_LEVEL, resolve_time_map, select_level, select_zoomed_source, visible_range,
 };
+use vox_core::{Flow, LoadObserver, Stage};
 
 use crate::time_axis::TimeAxis;
 use crate::timeline::{Column, LaneSource, waveform_columns, waveform_columns_counted};
@@ -97,6 +101,7 @@ impl Fixture {
             samples: &self.samples,
             peaks: &self.peaks,
             color: Color32::WHITE,
+            time_map: None,
         }
     }
 }
@@ -399,6 +404,7 @@ fn v1_the_two_channels_of_stereo_do_not_mix() {
         samples: &mono_samples,
         peaks: &mono_peaks,
         color: Color32::WHITE,
+        time_map: None,
     };
     assert_eq!(right, waveform_columns(&vp, &mono_lane, 0));
 }
@@ -450,6 +456,7 @@ fn v1_the_last_block_shorter_than_32_covers_the_last_sample() {
         samples: &samples,
         peaks: &peaks,
         color: Color32::WHITE,
+        time_map: None,
     };
     // 1 px あたり 100 サンプル。 音源の全体が表示に入る
     let vp = TimeAxis {
@@ -880,6 +887,556 @@ fn n3_a_single_visible_sample_just_after_the_view_start_has_no_column_inside() {
             assert!(!old.is_empty(), "{label}: 比べる列がある");
             assert_within_one_column(&new, &old, 1.0, &label);
             assert_within_one_column(&new, &previous, 1.0, &label);
+        }
+    }
+}
+
+// ---- 時間の編集があるレーンの波形 (#245。 検証項目 X2〜X4) ----
+//
+// 時間マップは `resolve_time_map` で作る。 区分の境は、`docs/tech-spec.md` の `### 時間マップ（TimeMap）` の規則から手で
+// 求めた値を、テストの前提として確かめる。 比べる相手は、サンプルを 1 つずつ写して列にまとめる素朴な計算
+// (`naive_timed_columns`) と、凍結した今の描き方である。
+
+/// 時間の編集の場面の音源のフレーム数 (48000 Hz で 10 秒)。
+const MAP_FRAMES: usize = 480_000;
+/// 解析のフレームのホップ。
+const HOP: usize = 240;
+/// 1 px あたりのサンプル数。 直接読む段 (32 未満)、段 5 (32 以上 256 未満)、段 8 以上の境と、その中ほど。
+const TIMED_ZOOMS: [f64; 8] = [0.75, 1.0, 31.9, 32.0, 255.9, 256.0, 4096.0, 96000.0];
+
+/// 音符 (開始位置と長さの元の値は `src` と同じ)。 `manual` は手で決めた (開始, 長さ)。
+fn timed_note(id: u64, start: u64, len: u64, manual: Option<(i64, u64)>) -> Note {
+    let span = |start: i64, len: u64| OutputSpan {
+        start: TrackFrame(start),
+        len: FrameCount(len),
+    };
+    Note {
+        id: NoteId(id),
+        src: SourceRange {
+            start: SourceFrame(start),
+            end: SourceFrame(start + len),
+        },
+        center: Layered {
+            base: Cents(6000.0),
+            auto: None,
+            manual: None,
+        },
+        modulation_scale: Layered {
+            base: 1.0,
+            auto: None,
+            manual: None,
+        },
+        drift_scale: Layered {
+            base: 1.0,
+            auto: None,
+            manual: None,
+        },
+        gain_db: Layered {
+            base: 0.0,
+            auto: None,
+            manual: None,
+        },
+        confidence: 1.0,
+        tags: BTreeSet::new(),
+        timing: TimingLayers {
+            base: span(start as i64, len),
+            manual: manual.map(|(start, len)| span(start, len)),
+        },
+        muted: false,
+        boundaries_edited: false,
+        curve_override: None,
+        pitch_correction_held: false,
+    }
+}
+
+/// 音符 1 (48000..96000) と音符 2 (144000..192000) が有声 (−20 dBFS)、間 96000..144000 は −30 dBFS で、108000..132000
+/// だけが静か (−46 dBFS)、ほかは無音 (−60 dBFS) の、`source_len` サンプルの音源の時間マップ。
+fn map_of(source_len: usize, first: (i64, u64), second: (i64, u64)) -> Arc<TimeMap> {
+    let cells: Vec<(FrameClass, f32)> = (0..source_len / HOP)
+        .map(|frame| match frame {
+            200..=399 | 600..=799 => (FrameClass::Voiced, -20.0),
+            450..=549 => (FrameClass::Voiced, -46.0),
+            400..=599 => (FrameClass::Voiced, -30.0),
+            _ => (FrameClass::Silence, -60.0),
+        })
+        .collect();
+    let len = cells.len();
+    let frames = AnalysisFrames::new(
+        RATE,
+        HOP as u32,
+        1,
+        cells
+            .iter()
+            .map(|&(class, _)| (class == FrameClass::Voiced).then_some(Cents(6000.0)))
+            .collect(),
+        vec![None; len],
+        vec![0.5; len],
+        cells.iter().map(|&(_, db)| db).collect(),
+        cells.iter().map(|&(class, _)| class).collect(),
+    )
+    .expect("列の長さがそろっている");
+    let phrases: Vec<Arc<Phrase>> = [
+        timed_note(1, 48000, 48000, Some(first)),
+        timed_note(2, 144_000, 48000, Some(second)),
+    ]
+    .into_iter()
+    .map(|note| Arc::new(Phrase::new(vec![note]).expect("音符 1 つのフレーズ")))
+    .collect();
+    Arc::new(resolve_time_map(&TimeMapInput {
+        phrases: &phrases,
+        frames: Some(&frames),
+        source_len: FrameCount(source_len as u64),
+        sample_rate: RATE,
+        params: &TimeMapParams::default(),
+    }))
+}
+
+/// 音符 1 を +12000 動かした場面。 区分の境 (元 → 出力): 48000 → 60000、96000 → 108000、108000 → 120000、
+/// 132000 → 132000 (間の静かな所が半分に縮む)。 音符 2 (144000..192000) は動かない。
+fn moved_map(source_len: usize) -> Arc<TimeMap> {
+    let map = map_of(source_len, (60000, 48000), (144_000, 48000));
+    for (source, output) in [
+        (48000.0, 60000.0),
+        (96000.0, 108_000.0),
+        (108_000.0, 120_000.0),
+        (132_000.0, 132_000.0),
+        (144_000.0, 144_000.0),
+        (192_000.0, 192_000.0),
+    ] {
+        assert_eq!(map.output_at(source), output, "前提: 元 {source}");
+    }
+    map
+}
+
+/// `moved_map` に加え、音符 2 の長さを 93600 にした場面。 出だし 144000..146400 は 1:1 で、伸ばし部分
+/// 146400..192000 が 146400..237600 (2 倍) になる。
+fn stretched_map(source_len: usize) -> Arc<TimeMap> {
+    let map = map_of(source_len, (60000, 48000), (144_000, 93600));
+    for (source, output) in [
+        (96000.0, 108_000.0),
+        (108_000.0, 120_000.0),
+        (132_000.0, 132_000.0),
+        (146_400.0, 146_400.0),
+        (192_000.0, 237_600.0),
+    ] {
+        assert_eq!(map.output_at(source), output, "前提: 元 {source}");
+    }
+    map
+}
+
+/// 時間マップを持つレーン。
+fn timed_lane<'a>(fixture: &'a Fixture, offset: i64, map: &Arc<TimeMap>) -> LaneSource<'a> {
+    LaneSource {
+        time_map: Some(Arc::clone(map)),
+        ..fixture.lane(offset)
+    }
+}
+
+/// 出力時刻 `output` (開始位置補正を足す前のフレーム) が、表示幅の中央の少し右に来る表示。
+fn view_at(output: f64, offset: i64, samples_per_pixel: f64, width_px: f64) -> TimeAxis {
+    let pixels_per_second = pps(samples_per_pixel);
+    TimeAxis {
+        start_sec: Seconds(
+            (output + offset as f64) / f64::from(RATE)
+                - (width_px / 2.0 + 0.37) / pixels_per_second,
+        ),
+        pixels_per_second,
+        width_px,
+    }
+}
+
+/// 整数との差が 1e-6 未満なら、その整数とみなす。
+fn snapped(value: f64) -> f64 {
+    if (value - value.round()).abs() < 1e-6 {
+        value.round()
+    } else {
+        value
+    }
+}
+
+/// 音源の 0 から N までのサンプル位置を、1 つずつ時間マップで写した出力時刻。
+fn mapped_outputs(map: &TimeMap, frames: u64) -> Vec<f64> {
+    (0..=frames)
+        .map(|source| map.output_at(source as f64))
+        .collect()
+}
+
+/// サンプルを 1 つずつ時間マップで写して (`outputs` は `mapped_outputs`) 列にまとめる素朴な計算。 サンプルを線で結んだ形にする: サンプル k と k + 1 の値を、
+/// k を写した位置の列から k + 1 を写した位置の列までのすべてに持たせる。 最後のサンプルの値は、音源の終わり (N) を写した
+/// 位置の手前の列まで持たせる。
+fn naive_timed_columns(
+    vp: &TimeAxis,
+    lane: &LaneSource<'_>,
+    outputs: &[f64],
+    channel: usize,
+) -> Vec<Column> {
+    let channels = usize::from(lane.source.channels);
+    let frames = lane.source.frames.0;
+    let x_at = |output: f64| {
+        let seconds = (output + lane.offset.0 as f64) / f64::from(RATE);
+        snapped(vp.time_to_x(Seconds(seconds)))
+    };
+    let x_of = |source: u64| x_at(outputs[source as usize]);
+    let value_of = |frame: u64| lane.samples[frame as usize * channels + channel];
+    let mut columns: BTreeMap<i64, (f32, f32)> = BTreeMap::new();
+    let mut add = |x: i64, value: f32| {
+        let entry = columns.entry(x).or_insert((value, value));
+        *entry = (entry.0.min(value), entry.1.max(value));
+    };
+    // 表示の中と、そのすぐ外の列だけを作る
+    let limit = vp.width_px.ceil() as i64 + 3;
+    // 表示より前のサンプルは飛ばす
+    let begin = (outputs.partition_point(|&output| x_at(output) < -4.0) as u64).saturating_sub(1);
+    let mut x0 = x_of(begin);
+    for frame in begin..frames {
+        if x0 > limit as f64 {
+            break;
+        }
+        let x1 = x_of(frame + 1);
+        let next = (frame + 1 < frames).then(|| value_of(frame + 1));
+        let first = x0.floor() as i64;
+        let last = match next {
+            Some(_) => x1.floor() as i64,
+            None => (x1.ceil() as i64 - 1).max(first),
+        };
+        for x in first.max(-3)..=last.min(limit) {
+            add(x, value_of(frame));
+            if let Some(next) = next {
+                add(x, next);
+            }
+        }
+        x0 = x1;
+    }
+    columns
+        .into_iter()
+        .map(|(x, (min, max))| Column {
+            x: x as f64,
+            min,
+            max,
+        })
+        .collect()
+}
+
+/// 列の x が、左端から右端まで 1 ずつ増える (すき間も重なりもない)。
+#[track_caller]
+fn assert_consecutive(columns: &[Column], label: &str) {
+    for pair in columns.windows(2) {
+        assert_eq!(pair[1].x, pair[0].x + 1.0, "{label}: 列が 1 つずつ並ぶ");
+    }
+}
+
+#[test]
+fn x4_timed_columns_stay_within_one_column_of_the_sample_by_sample_mapping() {
+    for channels in [1_u16, 2] {
+        let fixture = Fixture::new(MAP_FRAMES, channels);
+        let map = stretched_map(MAP_FRAMES);
+        let outputs = mapped_outputs(&map, MAP_FRAMES as u64);
+        for samples_per_pixel in TIMED_ZOOMS {
+            // 曲の頭と終わり、区分の境
+            for anchor in [
+                0.0, 60000.0, 108_000.0, 120_000.0, 132_000.0, 146_400.0, 237_600.0, 480_000.0,
+            ] {
+                for offset in [-24000_i64, 0, 24000] {
+                    let lane = timed_lane(&fixture, offset, &map);
+                    let vp = view_at(anchor, offset, samples_per_pixel, WIDTH);
+                    for channel in 0..usize::from(channels) {
+                        let label = format!(
+                            "ch {channel}/{channels} s {samples_per_pixel} anchor {anchor} offset {offset}"
+                        );
+                        let (new, reads) = waveform_columns_counted(&vp, &lane, channel);
+                        let naive = naive_timed_columns(&vp, &lane, &outputs, channel);
+                        // 右端の列は除く。 素朴な計算は線の先 (表示の外) のサンプルを持つが、本番は表示の外の列を作らない
+                        assert_within_one_column(&new, &naive, WIDTH - 1.0, &label);
+                        assert_consecutive(&new, &label);
+                        assert!(
+                            reads <= 32 * new.len(),
+                            "{label}: 列 {} 個で読んだ数 {reads}",
+                            new.len()
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn x4_one_timed_column_reads_at_most_32() {
+    let fixture = Fixture::new(MAP_FRAMES, 1);
+    let map = stretched_map(MAP_FRAMES);
+    let lane = timed_lane(&fixture, 0, &map);
+    for samples_per_pixel in TIMED_ZOOMS {
+        for anchor in [0.0, 60000.0, 120_000.0, 146_400.0, 237_600.0, 480_000.0] {
+            // 列を 1 つだけ描く表示 (前の列がない)
+            for step in -40..40 {
+                let mut vp = view_at(anchor, 0, samples_per_pixel, 1.0);
+                vp.start_sec = Seconds(vp.start_sec.0 + f64::from(step) / vp.pixels_per_second);
+                let (columns, reads) = waveform_columns_counted(&vp, &lane, 0);
+                assert!(columns.len() <= 1);
+                assert!(
+                    reads <= 32,
+                    "s {samples_per_pixel} anchor {anchor} step {step}: 読んだ数 {reads}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn x4_reads_do_not_grow_with_the_length_of_the_source() {
+    let short = Fixture::new(MAP_FRAMES, 1);
+    let long = Fixture::new(MAP_FRAMES * 10, 1);
+    let short_map = stretched_map(MAP_FRAMES);
+    let long_map = stretched_map(MAP_FRAMES * 10);
+    let short_lane = timed_lane(&short, 0, &short_map);
+    let long_lane = timed_lane(&long, 0, &long_map);
+    // 幅 100 px の表示がどちらの音源でも同じ区分の中に収まる拡大率と位置
+    for samples_per_pixel in [0.75, 1.0, 31.9, 32.0, 255.9] {
+        for anchor in [60000.0, 108_000.0, 120_000.0, 146_400.0] {
+            let vp = view_at(anchor, 0, samples_per_pixel, 100.0);
+            let (short_columns, short_reads) = waveform_columns_counted(&vp, &short_lane, 0);
+            let (long_columns, long_reads) = waveform_columns_counted(&vp, &long_lane, 0);
+            assert_eq!(
+                (long_columns, long_reads),
+                (short_columns, short_reads),
+                "s {samples_per_pixel} anchor {anchor}"
+            );
+        }
+    }
+    // 全体を表示の幅に収める拡大率でも、読む数は表示の幅で抑えられる
+    for (lane, frames) in [(&short_lane, MAP_FRAMES), (&long_lane, MAP_FRAMES * 10)] {
+        let vp = view_at(frames as f64 / 2.0, 0, frames as f64 / WIDTH, WIDTH);
+        let (columns, reads) = waveform_columns_counted(&vp, lane, 0);
+        assert!(columns.len() >= 999, "長さ {frames}: {}", columns.len());
+        assert!(reads <= 32 * 1000, "長さ {frames}: 読んだ数 {reads}");
+    }
+}
+
+/// 無音の中に、`peaks` の (サンプル番号, 値) の 1 サンプルの山だけがあるモノラルの音源。
+fn peaked_fixture(peaks: &[(usize, f32)]) -> Fixture {
+    let mut fixture = Fixture::new(MAP_FRAMES, 1);
+    fixture.samples.fill(0.0);
+    for &(frame, value) in peaks {
+        fixture.samples[frame] = value;
+    }
+    fixture.peaks = WaveformPeaks::build(&fixture.samples, 1, &Silent).expect("キャンセルしない");
+    fixture
+}
+
+/// 値が `value` の山を含む列の x。
+fn columns_with(columns: &[Column], value: f32) -> Vec<f64> {
+    columns
+        .iter()
+        .filter(|column| {
+            if value > 0.0 {
+                column.max == value
+            } else {
+                column.min == value
+            }
+        })
+        .map(|column| column.x)
+        .collect()
+}
+
+#[test]
+fn x3_a_single_sample_in_a_shrunk_gap_and_a_stretched_vowel_is_drawn_in_the_expected_column() {
+    // 元 114000 は縮む間の中 (出力 120000 + 6000 ÷ 2 = 123000)、元 170000 は伸ばした母音の中
+    // (出力 146400 + 23600 × 2 = 193600)
+    let fixture = peaked_fixture(&[(114_000, 0.5), (170_000, -0.75)]);
+    let map = stretched_map(MAP_FRAMES);
+    let lane = timed_lane(&fixture, 0, &map);
+    // サンプルを直接読む拡大率 (16 サンプル/px)。 山の出力時刻が x = 100.5 に来る表示
+    for (output, value) in [(123_000.0, 0.5), (193_600.0, -0.75)] {
+        let vp = TimeAxis {
+            start_sec: Seconds((output - 16.0 * 100.5) / f64::from(RATE)),
+            pixels_per_second: pps(16.0),
+            width_px: 400.0,
+        };
+        let columns = waveform_columns(&vp, &lane, 0);
+        assert_eq!(columns_with(&columns, value), [100.0], "出力 {output}");
+        assert_eq!(columns.len(), 400, "出力 {output}");
+        assert_eq!(columns[0].x, 0.0);
+        assert_consecutive(&columns, "s 16");
+    }
+    // 700 サンプル/px。 区分の境 (出力 120000 → x 171.43、132000 → 188.57、146400 → 209.14) が列の途中に来る。
+    // 縮む間は 1 px が元の 1400 サンプルなので 1024 の段で、114000 のブロックの先頭 113664 は出力 122832 → x 175.47。
+    // 伸ばした母音は 350 サンプルなので 256 の段で、170000 のブロックの先頭 169984 は出力 193568 → x 276.53
+    let vp = TimeAxis {
+        start_sec: Seconds(0.0),
+        pixels_per_second: pps(700.0),
+        width_px: 400.0,
+    };
+    let columns = waveform_columns(&vp, &lane, 0);
+    assert_eq!(columns_with(&columns, 0.5), [175.0]);
+    assert_eq!(columns_with(&columns, -0.75), [276.0]);
+    assert_eq!(columns.len(), 400);
+    assert_eq!(columns[0].x, 0.0);
+    assert_consecutive(&columns, "s 700");
+}
+
+#[test]
+fn x4_no_single_sample_is_lost_between_columns_read_at_different_levels() {
+    let map = stretched_map(MAP_FRAMES);
+    for samples_per_pixel in [31.9, 32.0, 32.1, 255.9, 256.0, 300.0, 1100.0, 4096.0] {
+        // 1 サンプルの山を、隣の列の範囲 (縮む間では 1 列が 2 倍のサンプル) に 2 つ入らない間隔で置く。 値は山ごとに違うので、
+        // 隣の別の山の値で通ることがない (値は後ろの山ほど大きく、後ろの山は 3 列より離れている)
+        let spacing = (7.0 * samples_per_pixel) as usize + 1009;
+        for phase in [500, 500 + spacing / 3, 500 + 2 * spacing / 3] {
+            let peaks: Vec<(usize, f32)> = (0..(MAP_FRAMES - phase).div_ceil(spacing))
+                .map(|index| (index * spacing + phase, 0.25 + index as f32 / 1024.0))
+                .collect();
+            let fixture = peaked_fixture(&peaks);
+            let lane = timed_lane(&fixture, 0, &map);
+            for anchor in [60000.0, 120_000.0, 132_000.0, 146_400.0, 237_600.0] {
+                for shift in [0.0, 7.0, 100.0, 201.0] {
+                    let vp = view_at(anchor + shift, 0, samples_per_pixel, WIDTH);
+                    let columns = waveform_columns(&vp, &lane, 0);
+                    for &(frame, value) in &peaks {
+                        let seconds = map.output_at(frame as f64) / f64::from(RATE);
+                        let x = vp.time_to_x(Seconds(seconds)).floor();
+                        if !(1.0..WIDTH - 1.0).contains(&x) {
+                            continue;
+                        }
+                        assert!(
+                            columns.iter().any(|column| {
+                                (column.x - x).abs() <= 1.0 && column.max >= value
+                            }),
+                            "s {samples_per_pixel} phase {phase} anchor {anchor} shift {shift}: 元 {frame} の山が列 {x} の前後にない"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn x2_one_to_one_sections_move_by_the_shift_of_the_time_map() {
+    let fixture = Fixture::new(MAP_FRAMES, 1);
+    let map = moved_map(MAP_FRAMES);
+    // (出力の範囲, 時間マップのずれ)。 1 つ目は動いた音符 1、2 つ目は離れた音符 2 (ずれ 0)
+    let sections = [(60000.0, 120_000.0, 12000_i64), (132_000.0, 192_000.0, 0)];
+    let mut compared = 0_usize;
+    for samples_per_pixel in TIMED_ZOOMS {
+        for base in [-24000_i64, 0, 24000] {
+            for (start, end, shift) in sections {
+                let lane = timed_lane(&fixture, base, &map);
+                let shifted = fixture.lane(base + shift);
+                for anchor in [start, f64::midpoint(start, end), end] {
+                    let vp = view_at(anchor, base, samples_per_pixel, WIDTH);
+                    let x_of = |output: f64| {
+                        vp.time_to_x(Seconds((output + base as f64) / f64::from(RATE)))
+                    };
+                    // 区分の中の列。 両隣の列も区分の中。 表示の両端の列は、今の描き方が表示の外のサンプルと結ばないので除く
+                    let range = (x_of(start).ceil() + 1.0).max(1.0)
+                        ..(x_of(end).floor() - 1.0).min(WIDTH - 1.0);
+                    let inside =
+                        |column: &&Column| range.contains(&column.x) && is_inside(column, WIDTH);
+                    let new = waveform_columns(&vp, &lane, 0);
+                    let old = reference_waveform_columns(&vp, &shifted, 0);
+                    let label =
+                        format!("s {samples_per_pixel} base {base} shift {shift} anchor {anchor}");
+                    let new_xs: Vec<f64> = new.iter().filter(inside).map(|c| c.x).collect();
+                    let old_xs: Vec<f64> = old.iter().filter(inside).map(|c| c.x).collect();
+                    if samples_per_pixel >= 1.0 {
+                        assert_eq!(new_xs, old_xs, "{label}: 縦線を描く列の集合");
+                    } else {
+                        // 1 px に 1 サンプルが入らないと、今の描き方にはサンプルのない列がある
+                        assert!(
+                            old_xs.iter().all(|x| new_xs.contains(x)),
+                            "{label}: 今の描き方の列がすべてある"
+                        );
+                    }
+                    for (mine, theirs, side) in [(&new, &old, "新"), (&old, &new, "今")] {
+                        for column in mine.iter().filter(inside) {
+                            let (lo, hi) =
+                                neighborhood(theirs, column.x).expect("隣までの列がある");
+                            assert!(
+                                lo <= column.min && column.max <= hi,
+                                "{label}: {side}の列 {} ({}, {}) が相手の ±1 列 ({lo}, {hi}) に収まらない",
+                                column.x,
+                                column.min,
+                                column.max
+                            );
+                        }
+                    }
+                    compared += new_xs.len();
+                }
+            }
+        }
+    }
+    assert!(compared > 50_000, "比べた列が少ない: {compared}");
+}
+
+// ---- 端の場合 (Review Focus) ----
+
+#[test]
+fn a_timed_lane_has_no_column_outside_the_source() {
+    let fixture = Fixture::new(MAP_FRAMES, 1);
+    let map = stretched_map(MAP_FRAMES);
+    // 100 サンプル/px (480 px/秒)。 表示の開始は 0 秒
+    let vp = TimeAxis {
+        start_sec: Seconds(0.0),
+        pixels_per_second: pps(100.0),
+        width_px: WIDTH,
+    };
+    // 曲の頭が表示の左端より前 (開始位置補正が負): 左端の列から並ぶ
+    let columns = waveform_columns(&vp, &timed_lane(&fixture, -24000, &map), 0);
+    assert_eq!(columns.first().map(|c| c.x), Some(0.0));
+    assert_eq!(columns.len(), 1000);
+    assert_consecutive(&columns, "負の補正");
+    // 曲の頭が表示の途中 (開始位置補正が正): 頭の列 240 より前に列がない
+    let columns = waveform_columns(&vp, &timed_lane(&fixture, 24000, &map), 0);
+    assert_eq!(columns.first().map(|c| c.x), Some(240.0));
+    assert_eq!(columns.len(), 760);
+    // 音源の終わりが表示の途中: 開始位置補正 −430000 で、終わりの出力時刻 480000 は x = 500
+    let columns = waveform_columns(&vp, &timed_lane(&fixture, -430_000, &map), 0);
+    assert_eq!(columns.last().map(|c| c.x), Some(499.0));
+    assert_eq!(columns.len(), 500);
+    // 音源の終わりより後ろだけの表示
+    let columns = waveform_columns(&vp, &timed_lane(&fixture, -600_000, &map), 0);
+    assert!(columns.is_empty());
+}
+
+#[test]
+fn a_zoomed_in_stretched_vowel_has_no_gap() {
+    let fixture = Fixture::new(MAP_FRAMES, 1);
+    let map = stretched_map(MAP_FRAMES);
+    let lane = timed_lane(&fixture, 0, &map);
+    // 0.75 サンプル/px (サンプルは伸びた母音で 2.67 px おき)
+    let vp = view_at(170_000.0, 0, 0.75, WIDTH);
+    let columns = waveform_columns(&vp, &lane, 0);
+    assert_eq!(columns.len(), 1000);
+    assert_eq!(columns[0].x, 0.0);
+    assert_consecutive(&columns, "s 0.75");
+    // 隣り合う列の範囲は重なる (線がつながる)
+    for pair in columns.windows(2) {
+        assert!(
+            pair[0].min <= pair[1].max && pair[1].min <= pair[0].max,
+            "列 {} と {} がつながらない",
+            pair[0].x,
+            pair[1].x
+        );
+    }
+}
+
+#[test]
+fn a_timed_lane_with_a_tiny_or_empty_source_draws_without_panic() {
+    // 時間マップは長い音源のもの。 読む位置は音源の長さに収める
+    let map = stretched_map(MAP_FRAMES);
+    for frames in [0_usize, 1, 2, 10, 31, 32, 100] {
+        let fixture = Fixture::new(frames, 2);
+        let lane = timed_lane(&fixture, 0, &map);
+        for samples_per_pixel in TIMED_ZOOMS {
+            let vp = view_at(0.0, 0, samples_per_pixel, WIDTH);
+            for channel in 0..2 {
+                let columns = waveform_columns(&vp, &lane, channel);
+                assert_eq!(
+                    columns.is_empty(),
+                    frames == 0,
+                    "frames {frames} s {samples_per_pixel}"
+                );
+            }
         }
     }
 }
