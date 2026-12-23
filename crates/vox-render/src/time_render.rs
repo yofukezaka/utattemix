@@ -95,7 +95,7 @@ impl TimeVoiceRenderer for PsolaTimeRenderer {
 /// **周期の端数**: 作り直した部分の終わりの端数 (`psola_stretch` の `carry_out`) は、四捨五入したサンプル数だけ後ろの
 /// 元のサンプルをずらして続け、次の作り直す部分の `carry_in` に渡す。 持ち越すのは、くっついた音符 (間が 0 フレームで
 /// 続く音符の列。 フレーズをまたぐ) の中の、有声のフレームが続く間だけである。
-/// 戻すのは、持ち越した声から時間マップの位置の音への、線形のクロスフェード (`Window`) で、
+/// 戻すのは、持ち越した声から時間マップの位置の音への、重みが二乗余弦のクロスフェード (`Window`) で、
 /// - 途中で声が途切れたとき: 最初の有声でないフレームから、つなぎの長さで
 /// - 音符の終わりに有声のまま達したとき: 後ろの間がつなぎの長さより長ければ音符の直後の部分 (つなぎの長さ) で、
 ///   つなぎ以下の間なら間の頭で (長さは、つなぎの長さと、出力での間の長さから直前の子音とみなす部分を
@@ -272,7 +272,7 @@ struct Stretch {
 }
 
 /// 端数を戻すつなぎ。 出力の `start` から `len` サンプルで、元のサンプルを `delay` ずらして続けた声から、時間マップの位置の
-/// 音 (すでに出力に置いた音) へ、線形に戻す。
+/// 音 (すでに出力に置いた音) へ、二乗余弦の重みで戻す。
 struct Window {
     /// ブロックの始まりから数えた最初のサンプルの位置。
     start: usize,
@@ -770,10 +770,15 @@ impl Block<'_> {
     }
 
     /// 持ち越した端数を、時間マップの位置の音へ戻すつなぎを、出力に重ねる。 すべての部分を置いた後に行う。
+    ///
+    /// 時間マップの位置の音の重みは `0.5 − 0.5 cos(π (step + 1) / len)`。 声の続く所では 2 つの音の位相が違うので、両端の
+    /// 傾きを 0 にして折れ目を作らない。 2 つの重みの和は常に 1 で、音量は上がらない。 分母を `len` にして、最後の
+    /// サンプルで時間マップの位置に戻しきる (長さ 1 でも)。
     fn apply_windows(&self, windows: &[Window], samples: &mut [f32]) {
         for window in windows {
             for step in 0..window.len {
-                let weight = (step + 1) as f64 / window.len as f64;
+                let phase = std::f64::consts::PI * (step + 1) as f64 / window.len as f64;
+                let weight = 0.5 - 0.5 * phase.cos();
                 let position = window.anchor + step as f64 - window.delay as f64;
                 let base = (window.start + step) * self.channels;
                 for channel in 0..self.channels {
@@ -1420,12 +1425,12 @@ mod tests {
             1 <= delay.abs() && delay.abs() <= 109,
             "半周期以内: {delay}"
         );
-        // B の終わり (38400) から有声が続くので、直後の部分 (240 サンプル) で時間マップの位置へ線形に戻す。 その後ろは元のまま
+        // B の終わり (38400) から有声が続くので、直後の部分 (240 サンプル) で時間マップの位置へ戻す。 その後ろは元のまま
         let window = find_delay(
             &out,
             &scene.samples,
             38_400,
-            &ramp_weights(240),
+            &return_weights(240),
             0,
             200,
             1e-6,
@@ -1805,11 +1810,24 @@ mod tests {
         out.samples[usize::try_from(time - out.output.start.0).expect("出力の中")]
     }
 
-    /// 戻すつなぎの重み: 長さ `len` で、最初のサンプルが 1 / len、最後のサンプルが 1 になる線形の値。
-    fn ramp_weights(len: usize) -> Vec<f64> {
+    /// 戻すつなぎの重み: 長さ `len` の `step` 番目 (0 から) が `0.5 − 0.5 cos(π (step + 1) / len)`。 両端で傾きが 0 で、
+    /// 最後のサンプルが 1 になる二乗余弦の値。
+    fn return_weights(len: usize) -> Vec<f64> {
         (0..len)
-            .map(|index| (index + 1) as f64 / len as f64)
+            .map(|step| 0.5 - 0.5 * (std::f64::consts::PI * (step + 1) as f64 / len as f64).cos())
             .collect()
+    }
+
+    #[test]
+    fn the_return_weights_are_a_raised_cosine_that_ends_at_one() {
+        let weights = return_weights(4);
+        let expected = [0.146_447, 0.5, 0.853_553, 1.0];
+        assert_eq!(weights.len(), expected.len());
+        for (weight, expected) in weights.iter().zip(expected) {
+            assert!((weight - expected).abs() < 1e-6, "{weights:?}");
+        }
+        assert_eq!(weights[3], 1.0);
+        assert_eq!(return_weights(1), vec![1.0]);
     }
 
     /// 出力の時刻 `from` から `weights.len()` サンプルが、`(1 − w) × 元[t − shift − delay] + w × 元[t − shift]` (誤差
@@ -1950,13 +1968,13 @@ mod tests {
             .expect("有声でない部分の区分");
         assert_eq!(unvoiced.output, span_of(37_636, 1_200));
         let out = scene.render();
-        // 最初の有声でないフレーム (出力の 37636) から、240 サンプルで時間マップの位置へ線形に戻す。 戻す前の声は、
+        // 最初の有声でないフレーム (出力の 37636) から、240 サンプルで時間マップの位置へ戻す。 戻す前の声は、
         // 元のサンプルを端数 (83 サンプル) だけずらして続けたもの
         let delay = find_delay(
             &out,
             &scene.samples,
             37_636,
-            &ramp_weights(240),
+            &return_weights(240),
             -4_364,
             200,
             1e-6,
@@ -2018,12 +2036,12 @@ mod tests {
             )
             .expect("音符の中は持ち越した端数のまま");
             assert!(1 <= delay.abs() && delay.abs() <= 109, "{gap}: {delay}");
-            // 直後の部分で、時間マップの位置へ線形に戻す
+            // 直後の部分で、時間マップの位置へ戻す
             let window = find_delay(
                 &out,
                 &scene.samples,
                 39_000,
-                &ramp_weights(240),
+                &return_weights(240),
                 -6_000,
                 200,
                 1e-6,
@@ -2096,7 +2114,7 @@ mod tests {
             let scene = joint_gap_scene(gap, parts, moves);
             let out = scene.render();
             // 1 つ目の音符の終わりは出力の 30000。 そこから `len` サンプルで、元のサンプルをずらして続けた声から、時間マップの
-            // 位置 (間の素材は無音か、元のサンプルのまま) へ線形に戻す。 1 サンプルのつなぎは重みが 1 で端数が見えない
+            // 位置 (間の素材は無音か、元のサンプルのまま) へ戻す。 1 サンプルのつなぎは重みが 1 で端数が見えない
             // (2 つ目の音符は間を挟むので端数を受けない) ので、音符の終わりの手前が時間マップの位置でない (作り直した声)
             // ことで、端数を持ち越していることを確かめる
             if len == 1 {
@@ -2115,7 +2133,7 @@ mod tests {
                     &out,
                     &scene.samples,
                     30_000,
-                    &ramp_weights(len),
+                    &return_weights(len),
                     -6_000,
                     200,
                     1e-6,
@@ -2178,7 +2196,7 @@ mod tests {
             &out,
             &scene.samples,
             38_000,
-            &ramp_weights(240),
+            &return_weights(240),
             -7_000,
             300,
             1e-6,
@@ -2272,7 +2290,7 @@ mod tests {
             &out,
             &scene.samples,
             46_800,
-            &ramp_weights(240),
+            &return_weights(240),
             -6_000,
             200,
             1e-6,
@@ -2288,7 +2306,7 @@ mod tests {
             &out,
             &scene.samples,
             46_800,
-            &ramp_weights(100),
+            &return_weights(100),
             -6_000,
             200,
             1e-6,
@@ -2509,7 +2527,7 @@ mod tests {
             &out,
             &scene.samples,
             39_120,
-            &ramp_weights(240),
+            &return_weights(240),
             -6_000,
             200,
             1e-6,
