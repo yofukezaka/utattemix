@@ -637,3 +637,41 @@ fn w1_random_scenes_map_there_and_back() {
     assert!(with_vowel >= 100, "{with_vowel}");
     assert!(with_gap >= 100, "{with_gap}");
 }
+
+#[test]
+fn w1_outputs_at_ascending_matches_output_at_in_random_scenes() {
+    let mut rng = Rng(0x9E6C_63D0_676A_9A99);
+    let mut edited = 0;
+    for round in 0..400 {
+        let scene = random_scene(&mut rng);
+        let source_len = scene.source_len();
+        let map = resolve_default(
+            build_notes(&scene.notes),
+            Some(&scene.build_frames()),
+            source_len,
+        );
+        edited += usize::from(map.has_time_edit());
+        // 0 より前から N より後まで、同じ値の繰り返し、細かい歩み、区分を飛び越す歩みを混ぜる
+        let mut sources = Vec::new();
+        let mut time = -(rng.below(50) as f64);
+        while time <= source_len as f64 + 50.0 {
+            sources.push(time);
+            time += match rng.below(10) {
+                0 => 0.0,
+                1..=6 => rng.below(4000) as f64 / 1000.0,
+                7 | 8 => rng.below(60) as f64,
+                _ => rng.below(800) as f64,
+            };
+        }
+        let actual: Vec<u64> = map
+            .outputs_at_ascending(sources.iter().copied())
+            .map(f64::to_bits)
+            .collect();
+        let expected: Vec<u64> = sources
+            .iter()
+            .map(|&source| map.output_at(source).to_bits())
+            .collect();
+        assert_eq!(actual, expected, "round {round}");
+    }
+    assert!(edited >= 100, "{edited}");
+}

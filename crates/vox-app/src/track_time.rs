@@ -29,9 +29,27 @@ impl TrackTime {
     ///
     /// 時間の編集がないトラックでは、`TrackTimebase::seconds_at_source` とビット単位で同じ値になる
     /// (時間マップは渡した値をそのまま返し、整数の和は `f64` で正確に表せる)。
+    ///
+    /// 描画は `seconds_at_sources` でまとめて求めるので、1 点の値はテストが読む。
+    #[cfg(test)]
     pub fn seconds_at_source(&self, frame: SourceFrame) -> Seconds {
-        let output = self.map.output_at(frame.0 as f64);
+        self.seconds_at_output(self.map.output_at(frame.0 as f64))
+    }
+
+    /// 出力時刻 (開始位置補正を足す前) の、画面の秒。
+    fn seconds_at_output(&self, output: f64) -> Seconds {
         Seconds((output + self.timebase.offset().0 as f64) / f64::from(self.sample_rate()))
+    }
+
+    /// 小さい順の元音源時刻の列の、画面の秒。 値は `seconds_at_source` とビット単位で同じで、時間マップを 1 回の走査で
+    /// 写す (`TimeMap::outputs_at_ascending`)。 解析のフレームのように、多くの位置をまとめて求めるときに使う。
+    pub fn seconds_at_sources(
+        &self,
+        frames: impl Iterator<Item = SourceFrame>,
+    ) -> impl Iterator<Item = Seconds> {
+        self.map
+            .outputs_at_ascending(frames.map(|frame| frame.0 as f64))
+            .map(|output| self.seconds_at_output(output))
     }
 
     /// 解決した後の範囲の、画面の秒の始まりと終わり。
@@ -228,6 +246,28 @@ mod tests {
                 (position - source as f64).abs() < 1e-6,
                 "{position} は {source} のはず"
             );
+        }
+    }
+
+    #[test]
+    fn w4_seconds_at_sources_is_bit_identical_to_the_one_by_one_conversion() {
+        let analysis = analysis_of(vec![note(1, 48000, 72000, Some((52800, 24000)))]);
+        for (offset, frames) in [
+            (24000, Some(voiced_frames())),
+            (-24000, Some(voiced_frames())),
+            (12345, None),
+        ] {
+            let time = track_time(offset, &analysis, frames.as_ref());
+            // ホップ 240 の列。 時間の編集の前後と、音源の長さより後ろを含む
+            let sources = || (0..700u64).map(|index| SourceFrame(index * 240 + index % 3));
+            let actual: Vec<u64> = time
+                .seconds_at_sources(sources())
+                .map(|seconds| seconds.0.to_bits())
+                .collect();
+            let expected: Vec<u64> = sources()
+                .map(|source| time.seconds_at_source(source).0.to_bits())
+                .collect();
+            assert_eq!(actual, expected, "{offset}");
         }
     }
 

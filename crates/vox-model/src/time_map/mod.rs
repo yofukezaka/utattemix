@@ -106,6 +106,32 @@ impl TimeMap {
         map_time(&self.segments, source, source_side, output_side)
     }
 
+    /// 昇順の元音源時刻の列を、区分の位置を進めながら 1 回の走査で出力時刻へ写す。 結果は 1 つずつの `output_at` と
+    /// ビット単位で同じで、手間は値の数と区分の数の和に比例する (二分探索は最初の値の 1 回だけ)。 解析のフレームのように、
+    /// 多くの値をまとめて写すときに使う。
+    ///
+    /// `sources` は、NaN を除いて小さい順 (同じ値の繰り返しを含む) に並んでいること。 戻る値があると、その値は正しく写らないことがある。
+    pub fn outputs_at_ascending(
+        &self,
+        sources: impl Iterator<Item = f64>,
+    ) -> impl Iterator<Item = f64> {
+        let segments = &self.segments;
+        // 直前の値を含むか、その後ろにある最初の区分。 最初の値を写すまで決まらない。
+        let mut cursor = None;
+        sources.map(move |source| {
+            let mut index =
+                cursor.unwrap_or_else(|| first_segment_after(segments, source, source_side));
+            while segments
+                .get(index)
+                .is_some_and(|segment| ends_by(segment, source, source_side))
+            {
+                index += 1;
+            }
+            cursor = Some(index);
+            map_in_segment(segments.get(index), source, source_side, output_side)
+        })
+    }
+
     /// 出力時刻 (開始位置補正を足す前) → 元音源時刻。 `output_at` の逆で、外の時刻はそのまま返す。
     pub fn source_at(&self, output: f64) -> f64 {
         map_time(&self.segments, output, output_side, source_side)
@@ -207,15 +233,34 @@ fn map_time(
     from: fn(&TimeSegment) -> (f64, f64),
     to: fn(&TimeSegment) -> (f64, f64),
 ) -> f64 {
-    let index = segments.partition_point(|segment| {
-        let (start, len) = from(segment);
-        start + len <= time
-    });
+    let index = first_segment_after(segments, time, from);
+    map_in_segment(segments.get(index), time, from, to)
+}
+
+/// 区分が `from` の側で `time` 以前に終わるか (`time` を含まず、手前にある)。
+fn ends_by(segment: &TimeSegment, time: f64, from: fn(&TimeSegment) -> (f64, f64)) -> bool {
+    let (start, len) = from(segment);
+    start + len <= time
+}
+
+/// `time` 以前に終わらない最初の区分の位置 (二分探索)。
+fn first_segment_after(
+    segments: &[TimeSegment],
+    time: f64,
+    from: fn(&TimeSegment) -> (f64, f64),
+) -> usize {
+    segments.partition_point(|segment| ends_by(segment, time, from))
+}
+
+/// `time` 以前に終わらない最初の区分 `segment` で `time` を写す。 区分が `time` を含まなければ、そのまま返す。
+fn map_in_segment(
+    segment: Option<&TimeSegment>,
+    time: f64,
+    from: fn(&TimeSegment) -> (f64, f64),
+    to: fn(&TimeSegment) -> (f64, f64),
+) -> f64 {
     // NaN はどの区分にも含まれない (比較がすべて偽)。
-    let Some(segment) = segments
-        .get(index)
-        .filter(|segment| from(segment).0 <= time)
-    else {
+    let Some(segment) = segment.filter(|segment| from(segment).0 <= time) else {
         return time;
     };
     let (from_start, from_len) = from(segment);
@@ -807,6 +852,56 @@ mod tests {
         for (output, source) in cases {
             assert_near(map.source_at(output), source, output);
         }
+    }
+
+    /// `outputs_at_ascending` の結果が、1 つずつの `output_at` とビット単位で同じことを確かめる。
+    fn assert_same_as_output_at(map: &TimeMap, sources: &[f64]) {
+        let actual: Vec<u64> = map
+            .outputs_at_ascending(sources.iter().copied())
+            .map(f64::to_bits)
+            .collect();
+        let expected: Vec<u64> = sources
+            .iter()
+            .map(|&source| map.output_at(source).to_bits())
+            .collect();
+        assert_eq!(actual, expected, "{sources:?}");
+    }
+
+    #[test]
+    fn w1_outputs_at_ascending_matches_output_at_around_every_boundary_and_outside() {
+        let map = w1_scene();
+        let boundaries: Vec<f64> = map
+            .segments()
+            .iter()
+            .map(|segment| segment.source.start.0 as f64)
+            .chain([3000.0])
+            .collect();
+        let around: Vec<f64> = boundaries
+            .iter()
+            .flat_map(|&at| [at - 1.0, at - 0.25, at, at + 0.25, at + 1.0])
+            .collect();
+        let mut sources = vec![f64::NEG_INFINITY, -100.0, -0.0, 0.0, 0.0];
+        sources.extend(&around);
+        sources.extend([3100.0, f64::INFINITY]);
+        sources.sort_by(f64::total_cmp);
+        assert_same_as_output_at(&map, &sources);
+        // 最初の値が途中の区分にある (そこから始める) 場面と、1 歩で区分を飛び越す場面
+        for first in &around {
+            assert_same_as_output_at(&map, &[*first, *first, 2150.0_f64.max(*first), 3000.0]);
+        }
+        // 列の外だけ、空の列
+        assert_same_as_output_at(&map, &[-2.0, -1.0]);
+        assert_same_as_output_at(&map, &[3000.0, 4000.0]);
+        assert_same_as_output_at(&map, &[]);
+        // NaN はそのまま返し、後ろの値の写りを変えない
+        assert_same_as_output_at(&map, &[f64::NAN, 1175.0, f64::NAN, 2150.0]);
+    }
+
+    #[test]
+    fn w1_outputs_at_ascending_of_a_map_without_segments_returns_the_values() {
+        let map = resolve(Vec::new(), None, 0);
+        assert!(map.segments().is_empty());
+        assert_same_as_output_at(&map, &[-1.0, -0.0, 0.0, 5.0]);
     }
 
     #[test]
