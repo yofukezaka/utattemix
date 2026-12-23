@@ -1,5 +1,5 @@
 //! 時間の編集があるトラックの表示と当たり判定のテスト (feature doc
-//! `docs/superpowers/specs/2026-12-22-f117-time-map-view.md` の検証項目 W3〜W6・W8)。
+//! `docs/superpowers/specs/2026-12-22-f117-time-map-view.md` の検証項目 W3〜W9)。
 //!
 //! 共通の場面は `app_tests/vocal_editor.rs` と同じ (48000 Hz、音源 10 秒、拡大率 100 px/秒、縦軸 19 px/半音、縦の表示位置
 //! 880 px)。 1 px = 480 サンプル。 解析のフレームはホップ 240 (1 フレーム = 0.5 px) で 2000 フレーム (10 秒)。 位置は右の領域の
@@ -12,13 +12,13 @@
 use std::ops::Range;
 
 use egui::epaint::{ColorMode, RectShape};
-use egui::{Key, Rect, Shape};
+use egui::{Event, Key, Rect, Shape};
 use vox_core::{
     AnalysisFrames, AutoPitchRecord, Cents, Command, FrameClass, FrameCount, FrameOffset, Note,
     OutputSpan, Seconds, TrackFrame, TrackId,
 };
 
-use super::note_selection::ids;
+use super::note_selection::{at, ids};
 use super::vocal_editor::{
     RATE, SCROLL_NOTCHES, curve_paths, near, note, note_a, note_fill, note_rects, rect_near,
 };
@@ -675,5 +675,262 @@ fn w8_a_transaction_keeps_the_resolved_positions() {
         &fixture,
         note_fill(),
         &[(120.0, 220.0, 33.5), (220.0, 310.0, 14.5)],
+    );
+}
+
+// ---- W7: 画面の位置から写す操作 (S、「ここで分割」、「カーブを描く」) ----
+
+/// 音符 2 を分割・描画できる場面 (音符 2 は手で決めていない。 `timing.manual` を持つ音符は分割できないため)。
+///
+/// 音符 1 (48000..96000) を (31200, 24000) にする。 くっついた音符 2 (96000..144000、中の 120000..124800 = フレーム
+/// 500..520 は無声) は、開始が 55200 になり、終わりはもとの 144000 のまま (長さ 88800)。 出だし 96000..98400 と無声の
+/// 4800 は 1:1、伸ばし部分 98400..120000 と 124800..144000 の合計 40800 は 81600 (2 倍)。 区分の境 (元 → 出力 → x):
+/// 96000→55200→115、98400→57600→120、120000→100800→210、124800→105600→220、144000→144000→300。
+/// 開始位置補正 `offset` (48000 Hz。 480 で 1 px) は、x を右へずらす。
+fn placed_scene(label: &str, offset: i64) -> Fixture {
+    let frames = frames_of(|i| match i {
+        500..=519 => (FrameClass::Unvoiced, -40.0, 0.0),
+        200..=599 => (FrameClass::Voiced, -20.0, 6000.0),
+        _ => (FrameClass::Silence, -60.0, 0.0),
+    });
+    let mut fixture = scene(
+        label,
+        vec![
+            moved(note(1, 48000, 48000, 6000.0, 1.0), 31200, 24000),
+            note(2, 96000, 48000, 6000.0, 1.0),
+        ],
+        Some(frames),
+    );
+    if offset != 0 {
+        let track = fixture.track_id(0);
+        assert!(fixture.session_mut().apply(Command::SetOffset {
+            track,
+            samples: FrameOffset(offset),
+        }));
+        fixture.harness.run();
+    }
+    fixture
+}
+
+/// (開始位置補正, 補正で画面の右へずれる px)。
+const OFFSETS: [(i64, f32); 2] = [(0, 0.0), (24000, 50.0)];
+
+/// (開始位置補正 0 のときの x, 分割する元音源時刻)。 元音源時刻はホップ 240 の倍数。
+///
+/// 出力時刻は x × 480。 伸ばした母音の中は、前の区分の境から測って半分の速さで進む: x 150 → 98400 + (72000 − 57600) ÷ 2
+/// = 105600、x 260 → 124800 + (124800 − 105600) ÷ 2 = 134400。 1:1 の無声の中は x 215 → 120000 + (103200 − 100800)
+/// = 122400。 x 120・210・220 は区分の境。
+const SPLIT_CASES: [(f32, u64); 6] = [
+    (120.0, 98400),
+    (150.0, 105_600),
+    (210.0, 120_000),
+    (215.0, 122_400),
+    (220.0, 124_800),
+    (260.0, 134_400),
+];
+
+#[test]
+fn w7_the_split_scene_places_the_second_note_where_the_comment_says() {
+    let fixture = placed_scene("w7-scene", 0);
+    assert_bodies(
+        &fixture,
+        note_fill(),
+        &[(65.0, 115.0, 33.5), (115.0, 300.0, 33.5)],
+    );
+}
+
+#[test]
+fn w7_s_splits_at_the_source_position_seen_under_the_pointer() {
+    for (offset, shift) in OFFSETS {
+        let mut fixture = placed_scene("w7-split-key", offset);
+        for (x, source) in SPLIT_CASES {
+            let pos = at(&fixture, x + shift, 41.5);
+            fixture.hover(pos);
+            fixture.press_key_in_one_frame(NONE, Key::S);
+            // 離さないと、次の押下がキーの繰り返しになる
+            fixture.frame_with(vec![Event::Key {
+                key: Key::S,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: NONE,
+            }]);
+            assert_eq!(
+                (fixture.src_of(2), fixture.track_note_count()),
+                ((96000, source), 3),
+                "補正 {offset}、x {x}"
+            );
+            assert_eq!(
+                fixture.src_of(100),
+                (source, 144_000),
+                "補正 {offset}、x {x}"
+            );
+            assert!(fixture.session_mut().undo());
+            fixture.harness.run();
+        }
+    }
+}
+
+#[test]
+fn w7_split_here_splits_at_the_source_position_seen_under_the_pointer() {
+    for (offset, shift) in OFFSETS {
+        let mut fixture = placed_scene("w7-split-menu", offset);
+        for (x, source) in SPLIT_CASES {
+            let pos = at(&fixture, x + shift, 41.5);
+            fixture.open_note_menu_at(pos);
+            fixture.press_note_menu_item("ここで分割");
+            assert_eq!(
+                (fixture.src_of(2), fixture.track_note_count()),
+                ((96000, source), 3),
+                "補正 {offset}、x {x}"
+            );
+            assert!(fixture.session_mut().undo());
+            fixture.harness.run();
+        }
+    }
+}
+
+#[test]
+fn w7_a_drawn_curve_starts_and_ends_at_the_source_positions_seen_under_the_pointer() {
+    // (開始位置補正 0 のときの押す x と離す x, 描いた区間の始まりと終わりの元音源時刻)。 値の求め方は `SPLIT_CASES` と同じ
+    let cases = [
+        ((150.0, 260.0), (105_600, 134_400)),
+        ((120.0, 210.0), (98400, 120_000)),
+        ((215.0, 220.0), (122_400, 124_800)),
+    ];
+    for (offset, shift) in OFFSETS {
+        let mut fixture = placed_scene("w7-draw", offset);
+        fixture.turn_draw_on();
+        for ((from, to), (first, last)) in cases {
+            fixture.draw_through(&[(from + shift, 41.5), (to + shift, 22.5)]);
+            let points = fixture.only_span(2);
+            assert_eq!(
+                (
+                    points.first().map(|point| point.0.0),
+                    points.last().map(|point| point.0.0)
+                ),
+                (Some(first), Some(last)),
+                "補正 {offset}、x {from}..{to}"
+            );
+            assert!(fixture.session_mut().undo());
+            fixture.harness.run();
+        }
+    }
+}
+
+// ---- W9: ホバーの文の 2 行目 ----
+
+/// 2 行目が出るホバーの文。
+const WARNED_TEXT: &str = "元の高さ C4\n伸び縮みが大きいため、不自然に聞こえることがあります。";
+
+/// 音符 48000..96000 (有声) の長さを手で `len` にした場面。 伸ばし部分は出だし 2400 を除いた 45600。
+fn lengthened_scene(label: &str, len: u64) -> Fixture {
+    scene(
+        label,
+        vec![moved(note(1, 48000, 48000, 6000.0, 1.0), 48000, len)],
+        Some(voiced_at(&[(200, 400)])),
+    )
+}
+
+#[test]
+fn w9_the_second_line_appears_only_outside_the_ratio_limits() {
+    // (長さ, 出る文)。 伸縮比 = (長さ − 2400) ÷ 45600。 93600 は上限の 2.0 ちょうど、25200 は下限の 0.5 ちょうど
+    for (len, expected) in [
+        (93600, "元の高さ C4"),
+        (93601, WARNED_TEXT),
+        (25200, "元の高さ C4"),
+        (25199, WARNED_TEXT),
+    ] {
+        let mut fixture = lengthened_scene("w9-limits", len);
+        assert_eq!(hover_at(&mut fixture, 110.0, 41.5), [expected], "{len}");
+    }
+}
+
+#[test]
+fn w9_a_note_that_cannot_stretch_has_no_second_line() {
+    // 全体が無音の音符は伸ばし部分がないので、手の長さ 93601 にならず、もとの長さのまま (開始だけ 52800 へ動く)
+    let mut fixture = scene(
+        "w9-unstretchable",
+        vec![moved(note(1, 48000, 48000, 6000.0, 1.0), 52800, 93601)],
+        Some(voiced_at(&[])),
+    );
+    assert_bodies(&fixture, note_fill(), &[(110.0, 210.0, 33.5)]);
+    assert_eq!(hover_at(&mut fixture, 150.0, 41.5), ["元の高さ C4"]);
+}
+
+#[test]
+fn w9_a_neighbor_shrunk_by_a_moved_note_gets_the_second_line() {
+    // 音符 1 の長さを手で決めると、くっついた音符 2 (手の値なし。 終わりは 144000 のまま) が、その後ろに縮む。
+    // 70800 なら音符 2 の長さは 25200 (伸縮比 0.5 ちょうど)、70801 なら 25199 (範囲の外)。 音符 1 は 1.5 倍で範囲の中
+    for (len, expected) in [(70800, "元の高さ C4"), (70801, WARNED_TEXT)] {
+        let mut fixture = scene(
+            "w9-neighbor",
+            vec![
+                moved(note(1, 48000, 48000, 6000.0, 1.0), 48000, len),
+                note(2, 96000, 48000, 6000.0, 1.0),
+            ],
+            Some(voiced_at(&[(200, 600)])),
+        );
+        assert_eq!(hover_at(&mut fixture, 270.0, 41.5), [expected], "{len}");
+        assert_eq!(
+            hover_at(&mut fixture, 150.0, 41.5),
+            ["元の高さ C4"],
+            "{len}"
+        );
+    }
+}
+
+#[test]
+fn w9_no_text_while_a_button_is_held() {
+    let mut fixture = lengthened_scene("w9-held", 93601);
+    let pos = fixture.vocal_pos(110.0, 41.5);
+    fixture.hover(pos);
+    fixture.press_with(pos, NONE);
+    fixture.harness.run();
+    assert!(
+        !fixture
+            .painted_texts()
+            .iter()
+            .any(|text| text.starts_with("元の高さ"))
+    );
+    fixture.release_with(pos, NONE);
+    fixture.harness.run();
+    assert_eq!(hover_at(&mut fixture, 110.0, 41.5), [WARNED_TEXT]);
+}
+
+#[test]
+fn w9_the_background_of_the_two_line_text_stays_inside_the_window_at_the_bottom_right() {
+    let bounds = Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 800.0));
+    let ctx = egui::Context::default();
+    let input = egui::RawInput {
+        screen_rect: Some(bounds),
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(input, |ui| {
+        crate::vocal_editor_view::paint_hover_text(ui.ctx(), Pos2::new(999.0, 799.0), WARNED_TEXT);
+    });
+    // 描画の器がないので、フォントのテクスチャの差分は使わずに捨てる
+    output.textures_delta.clear();
+    let mut background = None;
+    let mut text = None;
+    for clipped in &output.shapes {
+        match &clipped.shape {
+            Shape::Rect(shape) => background = Some(shape.rect),
+            Shape::Text(shape) if shape.galley.text() == WARNED_TEXT => {
+                text = Some((shape.galley.rows.len(), shape.visual_bounding_rect()));
+            }
+            _ => {}
+        }
+    }
+    let background = background.expect("背景がある");
+    let (rows, text) = text.expect("文がある");
+    assert_eq!(rows, 2, "改行で 2 行に分かれる");
+    assert!(
+        bounds.contains_rect(background),
+        "背景 {background:?} はウィンドウ {bounds:?} の中"
+    );
+    assert!(
+        background.contains_rect(text),
+        "文 {text:?} は背景 {background:?} の中"
     );
 }

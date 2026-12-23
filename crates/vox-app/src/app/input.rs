@@ -447,11 +447,9 @@ impl VoxApp {
             .flatten();
         let viewport = &self.timeline.viewport;
         let source_frame_at = |x: f32| {
-            let (timebase, area_left) = curve_notes
-                .as_ref()
-                .map(|data| (data.timebase, data.area.left()))?;
-            let seconds = viewport.x_to_time(f64::from(x - area_left));
-            timebase.source_frame(timebase.frame_at(seconds))
+            let data = curve_notes.as_ref()?;
+            let seconds = viewport.x_to_time(f64::from(x - data.area.left()));
+            data.time.source_frame_at(seconds)
         };
         // 縦軸の 1 px あたりのセント (上へ動かす向きが正)
         let axis = &self.vocal_editor.axis;

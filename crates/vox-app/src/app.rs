@@ -1118,7 +1118,8 @@ impl VoxApp {
 
     /// 音符へのホバーの文を出す (描くフレームごとに、描いたあと。 待ち時間なし)。 出す条件は、右の領域 (`area`) の中にポインターが
     /// あり、ほかの層 (音符のメニューなど) に隠れていないこと、どのボタンも押していないこと、このフレームの幾何で求めた
-    /// 音符の本体の四角にポインターが当たること (重なるときは後に描いた音符)。 文は `applied` (補正の済み) で形が決まる。
+    /// 音符の本体の四角にポインターが当たること (重なるときは後に描いた音符)。 文は `applied` (補正の済み) で形が決まり、
+    /// 伸縮比が判定の範囲を外れた音符は 2 行になる。
     fn show_hover_text(
         &self,
         ui: &egui::Ui,
@@ -1145,7 +1146,6 @@ impl VoxApp {
             time: &self.timeline.viewport,
             axis: &self.vocal_editor.axis,
         };
-        let notes = || analysis.phrases.iter().flat_map(|phrase| phrase.notes());
         let rects: Vec<(NoteId, Rect)> = time
             .placed_notes(analysis)
             .map(|(note, resolved)| {
@@ -1158,8 +1158,16 @@ impl VoxApp {
         let Some(hovered) = vocal_editor_view::hovered_note(&rects, pointer) else {
             return;
         };
-        if let Some(note) = notes().find(|note| note.id == hovered) {
-            vocal_editor_view::paint_hover_text(ctx, pointer, &hover_text(note, applied));
+        if let Some((note, resolved)) = time
+            .placed_notes(analysis)
+            .find(|(note, _)| note.id == hovered)
+        {
+            let stretch_warning = resolved.stretch.is_some_and(|stretch| stretch.out_of_range);
+            vocal_editor_view::paint_hover_text(
+                ctx,
+                pointer,
+                &hover_text(note, applied, stretch_warning),
+            );
         }
     }
 

@@ -68,6 +68,21 @@ impl TrackTime {
         self.map.source_at(output)
     }
 
+    /// 画面の秒の元音源時刻の、整数のフレーム。 分割の位置と、描くカーブの点に使う。 画面の秒を出力時刻の整数の
+    /// フレームに丸めて開始位置補正を引き、時間マップで写して、最も近い整数に丸める。 音源の始まりより前は `None`。
+    ///
+    /// 時間の編集がないトラックでは、`TrackTimebase::source_frame(frame_at(seconds))` と同じ値になる。 端数のまま
+    /// 写してから丸めると、この値と一致しないことがある (`docs/thoughts/2026-12-24-f117-time-map-view-rulings.md` の 3)。
+    pub fn source_frame_at(&self, seconds: Seconds) -> Option<SourceFrame> {
+        let output = self
+            .timebase
+            .frame_at(seconds)
+            .0
+            .checked_sub(self.timebase.offset().0)?;
+        let source = self.map.source_at(output as f64).round();
+        (source >= 0.0).then_some(SourceFrame(source as u64))
+    }
+
     /// `analysis` の音符と、解決した結果の組 (音符の順)。
     ///
     /// 時間マップは同じ版の同じ音符から求めるので、解決した結果は音符と同じ順に同じ数だけある。 画面は描くたびに
@@ -247,6 +262,54 @@ mod tests {
                 "{position} は {source} のはず"
             );
         }
+    }
+
+    #[test]
+    fn w7_source_frame_at_without_a_time_edit_is_the_timebase_value() {
+        let analysis = analysis_of(vec![note(1, 48000, 72000, None)]);
+        // (開始位置補正, 秒, 元音源時刻)。 出力時刻の整数のフレームに丸めて (ちょうど中間は後ろ) から補正を引く
+        for (offset, seconds, frame) in [
+            (0, 1.0, Some(48000)),
+            (0, 48000.6 / 48000.0, Some(48001)),
+            (0, 48000.4 / 48000.0, Some(48000)),
+            // 1/256 秒はちょうど 187.5 フレーム
+            (0, 1.0 / 256.0, Some(188)),
+            (24000, 1.0, Some(24000)),
+            (24000, 0.5, Some(0)),
+            // 音源の始まりより前
+            (24000, 23999.0 / 48000.0, None),
+            (-24000, 0.0, Some(24000)),
+        ] {
+            let time = track_time(offset, &analysis, Some(&voiced_frames()));
+            assert_eq!(
+                time.source_frame_at(Seconds(seconds)),
+                frame.map(SourceFrame),
+                "補正 {offset}、{seconds} 秒"
+            );
+        }
+    }
+
+    #[test]
+    fn w7_source_frame_at_rounds_the_output_frame_before_mapping_it() {
+        // 音符 4800..28800 の長さを 45600 にする: 出だし 2400 は 1:1、伸ばし部分 7200..28800 が 7200..50400 (2 倍)
+        let analysis = analysis_of(vec![note(1, 4800, 28800, Some((4800, 45600)))]);
+        let time = track_time(0, &analysis, Some(&voiced_frames()));
+        for (output, source) in [
+            (7200.0, 7200),
+            (24000.0, 15600),
+            // 出力は 7201 に丸め、その写し 7200.5 は 7201 に丸める。 端数のまま写すと 7200.3 で、7200 になる
+            (7200.6, 7201),
+            (50400.0, 28800),
+        ] {
+            assert_eq!(
+                time.source_frame_at(Seconds(output / 48000.0)),
+                Some(SourceFrame(source)),
+                "出力 {output}"
+            );
+        }
+        // 開始位置補正があるとき、写す前に引く
+        let time = track_time(24000, &analysis, Some(&voiced_frames()));
+        assert_eq!(time.source_frame_at(Seconds(1.0)), Some(SourceFrame(15600)));
     }
 
     #[test]
