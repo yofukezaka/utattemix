@@ -1,0 +1,240 @@
+name: Release
+
+# 版のタグ (v0.1.0 の形) を push すると、照合、CI と同じ検査、ZIP の作成と確認を行い、すべて通ったら下書きのリリースを作る。
+# 公開は人が行う。 手での実行では、同じ ZIP を成果物として作るだけで、リリースは作らない。
+# 確かめ方は scripts/test-release-workflow.ps1。
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 呼ばれた ci.yml の concurrency は、このワークフローの名前を使う。 互いに待たないように、違う形の名前にする
+concurrency:
+  group: release-tag-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - name: 版を照合する
+        id: version
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          # 手での実行では、タグとの一致だけを省く
+          if ($env:EVENT_NAME -eq 'push') {
+            $version = pwsh scripts/check-release-version.ps1 -Tag $env:TAG
+          } else {
+            $version = pwsh scripts/check-release-version.ps1
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - name: 変更点を取り出す
+        if: github.event_name == 'push'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          # 外部のコマンドの出力の > は、バイトのまま書く。 変数に受けると、文字コードと改行が変わる
+          # Windows はファイル名の大小を区別しないので、直下の changelog.md に書くと CHANGELOG.md を壊す
+          New-Item -ItemType Directory -Force notes | Out-Null
+          pwsh scripts/changelog-entry.ps1 $env:VERSION > notes/changelog.md
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'push'
+        with:
+          name: changelog
+          path: notes/changelog.md
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: error
+
+  check:
+    needs: verify
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  package:
+    needs: verify
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      # ほかの実行が残したものを配布物に混ぜないように、キャッシュは使わない
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - name: ZIP を作る
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          pwsh scripts/build-package.ps1
+      - name: ZIP を確かめる
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          pwsh scripts/check-package.ps1 "dist/utattemix-$env:VERSION-windows-x64.zip"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package
+          path: |
+            dist/utattemix-${{ needs.verify.outputs.version }}-windows-x64.zip
+            dist/utattemix-${{ needs.verify.outputs.version }}-windows-x64.zip.sha256
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: error
+
+  draft:
+    needs: [verify, check, package]
+    # 参照がタグかではなく、出来事で決める。 手での実行でタグを選んでも作らない
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # 書き込みの権限を持つのはこのジョブだけ。 リポジトリを取り出さず、第三者のアクションも使わない
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: changelog
+          path: changelog
+      - uses: actions/download-artifact@v8
+        with:
+          name: package
+          path: package
+      - name: 下書きを作る
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          zip="utattemix-$VERSION-windows-x64.zip"
+          sum="$zip.sha256"
+          notes=changelog/changelog.md
+          # 一覧の 1 行は、タブ区切りの id、タグ、下書きか、作った人、URL、付け終えたファイル
+          filter='.[] | [.id, .tag_name, .draft, .author.login, .html_url, ([.assets[] | select(.state == "uploaded") | .name] | sort | join(" "))] | @tsv'
+          # 作った直後の一覧には、まだ現れないことがある。 確かめ直す回数と間隔 (秒) の上限
+          attempts=6
+          interval=5
+
+          # 下書きを含むすべてのリリース。 1 ページでも取れなければ失敗する
+          list_releases() {
+            gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq "$filter"
+          }
+          # 一覧 $1 のうち、タグが同じもの
+          with_tag() {
+            awk -F'\t' -v tag="$TAG" '$2 == tag' <<<"$1"
+          }
+          # 一覧 $1 のうち、この実行で作ったもの。 作る前になく、タグが同じで、このワークフローが作ったもの
+          made_by_this_run() {
+            with_tag "$1" | awk -F'\t' 'NR == FNR { old[$1] = 1; next } !($1 in old) && $4 == "github-actions[bot]"' <(printf '%s\n' "$before") -
+          }
+          # 一覧の行 $1 を、URL、下書きか、付いたファイルの形で出す
+          describe() {
+            awk -F'\t' '{ printf "  %s (%s、付いたファイル: %s)\n", $5, ($3 == "true" ? "下書き" : "下書きでない"), ($6 == "" ? "なし" : $6) }' <<<"$1"
+          }
+
+          for file in "package/$zip" "package/$sum" "$notes"; do
+            if [[ ! -s $file ]]; then
+              echo "::error::$file がない、または空である"
+              exit 1
+            fi
+          done
+          hash=$(sha256sum "package/$zip")
+          if [[ "$(cat "package/$sum")" != "${hash%% *}  $zip" ]]; then
+            echo "::error::$sum が $zip と合わない"
+            exit 1
+          fi
+
+          before=$(list_releases)
+          existing=$(with_tag "$before")
+          if [[ -n $existing ]]; then
+            echo "::error::タグ $TAG のリリースがすでにある。 何も変えていない。 作り直すときは、次を手で消す"
+            awk -F'\t' '{ print $5 }' <<<"$existing"
+            exit 1
+          fi
+
+          # 作り始めてから失敗したら、この実行で作った下書きだけを消す。 タグと公開済みのリリースには触れない
+          cleanup() {
+            status=$?
+            trap - EXIT
+            set +e
+            drafts=''
+            others=''
+            for ((i = 1; i <= attempts; i++)); do
+              if now=$(list_releases); then
+                mine=$(made_by_this_run "$now")
+                drafts=$(awk -F'\t' '$3 == "true"' <<<"$mine")
+                others=$(awk -F'\t' 'NF && $3 != "true"' <<<"$mine")
+                [[ -n $drafts ]] && break
+              fi
+              ((i < attempts)) && sleep "$interval"
+            done
+            if [[ -n $others ]]; then
+              while IFS=$'\t' read -r _ _ _ _ url _; do
+                echo "::error::下書きでないリリースは消していない: $url 中身を確かめる"
+              done <<<"$others"
+            fi
+            if [[ -z $drafts && -z $others ]]; then
+              echo "::warning::消す下書きが見つからない。 一覧に遅れて現れることがあるので、https://github.com/$GH_REPO/releases を確かめ、$TAG の下書きが残っていれば手で消す"
+            elif [[ -n $drafts ]]; then
+              while IFS=$'\t' read -r id _ _ _ url _; do
+                if gh api -X DELETE "repos/$GH_REPO/releases/$id"; then
+                  echo "この実行で作った下書きを消した: $url"
+                else
+                  echo "::error::下書きを消せない。 残った下書き $url を手で消す (タグは消さない)"
+                fi
+              done <<<"$drafts"
+            fi
+            exit "$((status == 0 ? 1 : status))"
+          }
+          trap cleanup EXIT
+
+          gh release create "$TAG" --draft --verify-tag --title "Utattemix $VERSION" --notes-file "$notes" \
+            "package/$zip" "package/$sum"
+
+          # 下書きのままで、2 つのファイルが付いていることを確かめる
+          made=''
+          for ((i = 1; ; i++)); do
+            if now=$(list_releases); then
+              made=$(made_by_this_run "$now")
+              if [[ -n $made ]]; then
+                wrong=$(awk -F'\t' -v files="$zip $sum" '$3 != "true" || $6 != files' <<<"$made")
+                [[ -z $wrong ]] && break
+              fi
+            fi
+            if ((i == attempts)); then
+              echo "::error::作ったリリースが、下書きで 2 つのファイルが付いた状態にならない"
+              if [[ -n $made ]]; then
+                describe "$made"
+              else
+                echo "  作ったリリースを、一覧で見つけられていない (現れていないか、一覧を取れていない)"
+              fi
+              exit 1
+            fi
+            sleep "$interval"
+          done
+
+          trap - EXIT
+          echo "下書きを作った:"
+          awk -F'\t' '{ print $5 }' <<<"$made"
