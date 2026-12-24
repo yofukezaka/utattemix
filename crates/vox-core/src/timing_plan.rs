@@ -6,8 +6,14 @@
 //! が返す「同じ式のまま進める幅」ごとに、条件が破れる最初の δ を式から求める。 二分探索のように途中を飛び越す
 //! ことはなく、1 フレームずつ解くこともない。
 //!
+//! どの音符も跳ばないことも条件である。 跳ぶとは、隣り合う δ の配置で、どれかの音符の開始か終わりが 1 フレーム
+//! より大きく動くことをいい、範囲は跳ぶ手前で終わる。 ほかの条件を満たす間は、式が同じ幅の中の開始と終わりの
+//! 傾きは -1〜1 なので跳ばない。 このため、幅の境目で、手前の幅の最後の配置と次の幅の最初の配置を比べるだけで
+//! よい。
+//!
 //! 止まった原因 (design doc の `### 理由の文の一覧`) は、範囲の端から止めた向きへもう 1 フレーム動かした版を解き、
-//! 満たされなかった条件がある選んだ音符のまとまりごとに、隣の音符と間を調べて決める。
+//! 満たされなかった条件がある選んだ音符のまとまりごとに、隣の音符と間を調べて決める。 右端では、列の先頭が
+//! 伸び縮みできないことを、ほかの原因より先に返す。
 
 use std::collections::HashSet;
 use std::ops::RangeInclusive;
@@ -92,7 +98,7 @@ pub enum NoteSide {
     After,
 }
 
-/// design doc の `### 理由の文の一覧` の行。 並びは優先の順。
+/// design doc の `### 理由の文の一覧` の行。 並びは優先の数の順。 右端では 11・12 を先に当てる。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimingStop {
     /// 1: すぐ後ろに続く、手で決めていない音符が、伸ばせない音符。
@@ -183,8 +189,14 @@ pub(crate) fn plan_timing(
         let (lo, hi) = (-operation.reach(-1), operation.reach(1));
         (lo, hi, operation.stop(lo, -1), operation.stop(hi, 1))
     } else {
-        let stop = operation.displaced_stop(&base);
-        (0, 0, stop, stop)
+        let displaced = operation.displaced_stop(&base, &operation.m0);
+        // 右端の 11・12 は、ここでも 14 より先。 長さは M0 で見る。
+        let stop = |direction| {
+            operation
+                .column_heads_stop(&operation.m0, direction)
+                .or(displaced)
+        };
+        (0, 0, stop(-1), stop(1))
     };
     let writes = operation
         .solver
@@ -348,6 +360,30 @@ fn end_of(span: OutputSpan) -> i128 {
     i128::from(span.start.0) + i128::from(span.len.0)
 }
 
+/// 隣り合う δ の配置 `before` と `after` の間で、どれかの音符の開始か終わりが 1 フレームより大きく動くか。
+pub(crate) fn jumps(before: &[OutputSpan], after: &[OutputSpan]) -> bool {
+    before.iter().zip(after).any(|(&before, &after)| {
+        before.start.0.abs_diff(after.start.0) > 1 || end_of(before).abs_diff(end_of(after)) > 1
+    })
+}
+
+/// `solve_linear` の結果の、u (返った幅以下) のときの配置。
+fn spans_after(spans: &[LinearSpan], u: u64) -> Vec<OutputSpan> {
+    let value = |linear: Linear| {
+        let moving = Moving::from(linear);
+        moving
+            .at
+            .saturating_add(moving.slope.saturating_mul(i128::from(u)))
+    };
+    spans
+        .iter()
+        .map(|span| OutputSpan {
+            start: TrackFrame(saturate(value(span.start))),
+            len: FrameCount(u64::try_from(value(span.len).max(0)).unwrap_or(u64::MAX)),
+        })
+        .collect()
+}
+
 /// 1 つの操作の、押した時点の版と書く値の式。
 struct Operation {
     solver: PlacementSolver,
@@ -443,12 +479,18 @@ impl Operation {
     /// `direction` (1 か -1) の向きに、0 から途切れずに条件を満たす δ の大きさ。 基準の版が M0 と同じときに呼ぶ。
     fn reach(&self, direction: i64) -> i64 {
         let mut distance: i64 = 0;
+        // 手前の幅の、最後の δ の配置。
+        let mut previous: Option<Vec<OutputSpan>> = None;
         loop {
             let delta = distance * direction;
             let values: Vec<Option<LinearSpan>> = (0..self.m0.len())
                 .map(|i| self.rule(i).map(|rule| rule.linear_at(delta, direction)))
                 .collect();
             let (spans, width) = self.solver.solve_linear(&values);
+            // この幅の最初で跳ぶなら、手前の幅の最後の δ で止まる。
+            if previous.is_some_and(|previous| jumps(&previous, &spans_after(&spans, 0))) {
+                return distance - 1;
+            }
             let broken = self.first_broken(delta, direction, &spans);
             if let Some(broken) = broken.filter(|&broken| broken <= width) {
                 let broken = i64::try_from(broken).unwrap_or(i64::MAX);
@@ -461,6 +503,7 @@ impl Operation {
             else {
                 return i64::MAX;
             };
+            previous = Some(spans_after(&spans, width));
             distance = next;
         }
     }
@@ -539,13 +582,16 @@ impl Operation {
     fn stop(&self, edge: i64, direction: i64) -> Option<TimingStop> {
         let delta = edge.checked_add(direction)?;
         let beyond = self.beyond(edge, delta, direction);
+        if let Some(cause) = self.column_heads_stop(&beyond.before, direction) {
+            return Some(cause);
+        }
         let units = self.units();
         let mut causes = Vec::new();
         // 隣の音符が付いて来られる向きの原因。 ほかの原因がないときだけ使う。
         let mut weak_causes = Vec::new();
         for (k, unit) in units.iter().enumerate() {
             let (first, last) = (*unit.start(), *unit.end());
-            let stuck = unit.clone().any(|i| beyond.stuck[i]) || self.head_gave_way(&beyond, first);
+            let stuck = unit.clone().any(|i| beyond.stuck[i]);
             // 動かないはずの音符が動いたときは、その手前か後ろの、最も近いまとまりが押した (引いた) もの。
             let next_first = units
                 .get(k + 1)
@@ -569,9 +615,6 @@ impl Operation {
                     first.checked_sub(1),
                 );
             }
-            if self.edit == TimingEdit::RightEdge && stuck {
-                causes.extend(self.column_head_stop(&beyond, first));
-            }
         }
         // 付いて来られる隣どうしでは、前へ動かす向きの後ろの手で決めた音符は付いて来る側で、止めているのは前の
         // 側である。
@@ -584,7 +627,7 @@ impl Operation {
                     .into_iter()
                     .min_by_key(|cause| (follows(cause), cause.priority()))
             })
-            .or_else(|| self.displaced_stop(&beyond.spans))
+            .or_else(|| self.displaced_stop(&beyond.spans, &beyond.before))
     }
 
     /// 音符 `i` が、動かす向きの曲の端の間が縮む限界にあって、もう動けないか。 前へは先頭の音符が、後ろへは最後の
@@ -656,14 +699,6 @@ impl Operation {
             }
         }
         units
-    }
-
-    /// 右端の操作で、列の先頭 `head` が、伸び縮みできないために開始の位置を譲ったか。 右端は動いた量のとおり
-    /// でも、この列は動けていない。 手前の列に押された場合も、伸び縮みできないことに変わりはない。
-    fn head_gave_way(&self, beyond: &Beyond, head: usize) -> bool {
-        let rigid = !self.solver.notes()[head].stretchable
-            || (beyond.direction < 0 && self.is_at_min(beyond, head));
-        self.edit == TimingEdit::RightEdge && beyond.pushed[head] && rigid
     }
 
     fn is_at_min(&self, beyond: &Beyond, i: usize) -> bool {
@@ -778,22 +813,34 @@ impl Operation {
         (backward && self.is_at_min(beyond, previous)).then_some(TimingStop::PreviousAtMinimum)
     }
 
-    /// 右端の操作で、列の先頭 `head` が伸び縮みできないこと。
-    fn column_head_stop(&self, beyond: &Beyond, head: usize) -> Option<TimingStop> {
-        if !self.solver.notes()[head].stretchable {
+    /// 右端の操作で、どれかの列の先頭が伸び縮みできないこと (11・12)。 ほかのどの原因より先に返す。 `spans` は、
+    /// 長さを見る版 (基準の版が M0 と違うときは M0、同じときは範囲の端の版)。 本体の操作では `None`。
+    fn column_heads_stop(&self, spans: &[OutputSpan], direction: i64) -> Option<TimingStop> {
+        if self.edit != TimingEdit::RightEdge {
+            return None;
+        }
+        let heads: Vec<usize> = self.units().iter().map(|unit| *unit.start()).collect();
+        let notes = self.solver.notes();
+        if heads.iter().any(|&head| !notes[head].stretchable) {
             return Some(TimingStop::SelectedNotStretchable);
         }
-        (beyond.direction < 0 && self.is_at_min(beyond, head))
-            .then_some(TimingStop::SelectedAtMinimum)
+        // 縮める向きだけ。
+        (direction < 0
+            && heads
+                .iter()
+                .any(|&head| spans[head].len.0 <= notes[head].min_len))
+        .then_some(TimingStop::SelectedAtMinimum)
     }
 
-    /// 値の位置に置けずにいる手で決めた音符が、`spans` で位置を変えるときの原因 (13・14)。
-    fn displaced_stop(&self, spans: &[OutputSpan]) -> Option<TimingStop> {
+    /// 値の位置に置けずにいる手で決めた音符が、`spans` で位置を変えるときの原因 (13・14)。 開始が M0 か `edge` の
+    /// どちらかから変わる音符を原因にする。 `edge` は、基準の版が M0 と違うときは M0、同じときは範囲の端の版。
+    /// 端の版とも比べるのは、値の側へ動いていた音符が、1 フレーム先で M0 の位置へ跳んで戻ることがあるためである。
+    fn displaced_stop(&self, spans: &[OutputSpan], edge: &[OutputSpan]) -> Option<TimingStop> {
         let selected: Vec<usize> = (0..self.m0.len()).filter(|&i| self.selected[i]).collect();
         let causes = (0..self.m0.len()).filter(|&i| {
             self.writes[i].is_none()
                 && self.manuals[i].is_some_and(|manual| manual.start != self.m0[i].start)
-                && spans[i].start != self.m0[i].start
+                && (spans[i].start != self.m0[i].start || spans[i].start != edge[i].start)
         });
         // (番号の差, 後ろか) の最小。 番号の差は、間に挟まる音符の数より 1 大きい。 同じ近さなら前。
         let (_, after) = causes
