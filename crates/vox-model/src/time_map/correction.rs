@@ -62,11 +62,14 @@ pub fn plan_quantizes(input: &TimeMapInput, clusters: &[QuantizeCluster]) -> Opt
         .iter()
         .enumerate()
         .map(|(i, note)| {
+            let start = TrackFrame(saturate(i128::from(note.src.start.0) + offsets[i]));
             if problem.held[i] {
-                problem.quantizes[i]
+                // 値の開始が P1 とずれていると、隣が動いて空いた場所へ今のままの音符が跳ぶので、1 段目を解く前に
+                // 今の置かれた位置に合わせる。 長さの希望は変えない。
+                problem.quantizes[i].map(|value| OutputSpan { start, ..value })
             } else {
                 (offsets[i] != 0).then(|| OutputSpan {
-                    start: TrackFrame(saturate(i128::from(note.src.start.0) + offsets[i])),
+                    start,
                     len: FrameCount(note.src.len().0),
                 })
             }
@@ -559,17 +562,6 @@ mod tests {
         })
     }
 
-    /// `notes` に計画の値を書いた版。
-    fn applied(notes: &[Note], plan: &QuantizePlan) -> Vec<Note> {
-        let mut notes = notes.to_vec();
-        for &(id, value) in &plan.quantizes {
-            for note in notes.iter_mut().filter(|x| x.id == id) {
-                note.timing.quantize = value;
-            }
-        }
-        notes
-    }
-
     /// 自動の値を消した版。
     fn cleared(notes: &[Note]) -> Vec<Note> {
         let mut notes = notes.to_vec();
@@ -883,6 +875,16 @@ mod tests {
         assert_eq!(coupled(400, -100), Some(-25));
         // 1200 + 550 − 1600 = 150。
         assert_eq!(coupled(200, 200), Some(150));
+        // 並びの最後と D の間が短い間 (10): D の開始は、聞こえる開始 + 10 + 下限と上限の間。
+        let short = |hand_len: u64, aim: i64| {
+            let mut notes = song(&[(1000, 1300), (1300, 1600), (1610, 1910)]);
+            placed_by_hand(&mut notes, 0, 1000, hand_len);
+            offsets(&plan(&notes, 3000, &each(&[0, 0, aim]))).map(|x| x[2])
+        };
+        // 1400 + 10 + 175 − 1610 = −25。
+        assert_eq!(short(400, -100), Some(-25));
+        // 1200 + 10 + 550 − 1610 = 150。
+        assert_eq!(short(200, 200), Some(150));
     }
 
     #[test]
@@ -910,6 +912,24 @@ mod tests {
         assert_eq!(offsets(&result), Some(vec![290, 0]));
         assert_eq!(held(&result), Some(vec![true, false]));
         assert_eq!(written(&result), Some(vec![(1, Some((1290, 300)))]));
+    }
+
+    #[test]
+    fn a_held_note_stays_put_when_its_neighbor_moves() {
+        // 上と同じ版で B を 40 動かすと A の後ろが空く。 A は今のままなので、値の開始 1350 の方へは動かない。
+        let notes = vec![valued(note(1, 1000, 1300), 1350, 300), note(2, 1400, 1700)];
+        let clusters = [unaimed(0..1), cluster(1..2, 40)];
+        let result = plan(&notes, 3000, &clusters);
+        assert_eq!(offsets(&result), Some(vec![290, 40]));
+        assert_eq!(held(&result), Some(vec![true, false]));
+        assert_eq!(
+            written(&result),
+            Some(vec![(1, Some((1290, 300))), (2, Some((1440, 300)))])
+        );
+        assert_eq!(
+            placed(&notes, 3000, &clusters),
+            vec![(1290, 140), (1440, 300)]
+        );
     }
 
     #[test]

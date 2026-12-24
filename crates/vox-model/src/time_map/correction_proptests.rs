@@ -77,7 +77,8 @@ struct Heard {
     n: i64,
 }
 
-/// `notes` (音符の中はすべて有声) の今の版。 長さの下限と上限は、ここで式を書き直す。
+/// `notes` (音符の中はすべて有声) の今の版。 長さの下限と上限は、ここで式を書き直す。 P1、M0、間の G は参照の実装で
+/// 求め直さず、本番の `PlacementSolver` から入力として取る (参照の実装が比べるのは、その上の動く量の決め方だけ)。
 fn heard_of(notes: &[Note], n: u64) -> Heard {
     let ranges: Vec<(u64, u64)> = notes.iter().map(|x| (x.src.start.0, x.src.end.0)).collect();
     let frames = standard_frames(&ranges, n);
@@ -462,21 +463,24 @@ fn small_songs_of_two_notes_match_the_reference() {
     assert!(again > 0);
 }
 
-/// 音符 3 個の総当たりのうち、1 つめと 2 つめの間が `first_gap` のもの。 狙いは -3〜3 の全部の組。
-/// 手の値と前の自動の値は有無の全部の組で、値は組ごとに順に変える。
-fn compare_three_notes(first_gap: u64) -> usize {
+/// 音符 3 個の小さい曲のうち、1 つめと 2 つめの間が `first_gap` のものを順に `visit` に渡す。 手の値を持つ音符の
+/// 組は `edited_sets`、前の自動の値を持つ音符の組は `valued_sets` (ビットが音符) で、値は組ごとに順に変える。
+fn each_three_note_song(
+    first_gap: u64,
+    edited_sets: &[usize],
+    valued_sets: &[usize],
+    mut visit: impl FnMut(&[Note], u64),
+) {
     const LENS: [u64; 2] = [2, 8];
     const GAPS: [u64; 4] = [0, 2, 3, 9];
     const EDITS: [Edit; 4] = [Some((-3, 0)), Some((3, 0)), Some((0, 3)), Some((0, -3))];
     const PRIORS: [i64; 4] = [3, -3, 1, -2];
-    let aims: Vec<i64> = (-3..=3).collect();
-    let mut compared = 0;
     let mut round = 0;
     for len in every(LENS.len(), 3) {
         for between in GAPS {
             for (head, tail) in [(0, 0), (4, 4)] {
-                for edited in 0..8usize {
-                    for valued in 0..8usize {
+                for &edited in edited_sets {
+                    for &valued in valued_sets {
                         round += 1;
                         let lens: Vec<u64> = len.iter().map(|&i| LENS[i]).collect();
                         let edits: Vec<Edit> = (0..3)
@@ -491,13 +495,53 @@ fn compare_three_notes(first_gap: u64) -> usize {
                             .collect();
                         let gaps = [head, first_gap, between, tail];
                         let (notes, n) = small_song(&lens, &gaps, &edits, &priors);
-                        compared += compare_song(&notes, n, &[0..1, 1..2, 2..3], 0, &aims).0;
+                        visit(&notes, n);
                     }
                 }
             }
         }
     }
+}
+
+/// 音符 3 個の総当たりのうち、1 つめと 2 つめの間が `first_gap` のもの。 まとまりは 1 音符ずつで、狙いは -3〜3 の
+/// 全部の組。 手の値と前の自動の値は有無の全部の組。
+fn compare_three_notes(first_gap: u64) -> usize {
+    let aims: Vec<i64> = (-3..=3).collect();
+    let all: Vec<usize> = (0..8).collect();
+    let mut compared = 0;
+    each_three_note_song(first_gap, &all, &all, |notes, n| {
+        compared += compare_song(notes, n, &[0..1, 1..2, 2..3], 0, &aims).0;
+    });
     compared
+}
+
+/// 音符 3 個で、まとまりが 2 音符以上のものと、狙いのないまとまりを持つ総当たり。 狙いは -3・0・3 で、手の値を持つ
+/// 音符は 1 つまでに絞る。
+#[test]
+fn small_songs_of_three_notes_in_clusters_match_the_reference() {
+    let aims = [-3, 0, 3];
+    // (まとまり, 狙いを持たないまとまりのビット)。 1 音符ずつで全部に狙いがある組は、上の総当たりが調べる。
+    let shapes: [(&[Range<usize>], Range<usize>); 4] = [
+        (&[0..2, 2..3], 0..4),
+        (&[0..1, 1..3], 0..4),
+        (std::slice::from_ref(&(0..3)), 0..2),
+        (&[0..1, 1..2, 2..3], 1..8),
+    ];
+    let (mut compared, mut again) = (0, 0);
+    for first_gap in [0, 2, 3, 9] {
+        let all: Vec<usize> = (0..8).collect();
+        each_three_note_song(first_gap, &[0, 1, 2, 4], &all, |notes, n| {
+            for (clusters, silent_sets) in &shapes {
+                for silent in silent_sets.clone() {
+                    let counts = compare_song(notes, n, clusters, silent, &aims);
+                    compared += counts.0;
+                    again += counts.1;
+                }
+            }
+        });
+    }
+    assert_eq!(compared, 598_016);
+    assert!(again > 0);
 }
 
 #[test]
@@ -579,17 +623,6 @@ impl Case {
         }
         clusters
     }
-}
-
-/// `notes` に計画の値を書いた版。
-fn applied(notes: &[Note], plan: &QuantizePlan) -> Vec<Note> {
-    let mut notes = notes.to_vec();
-    for &(id, value) in &plan.quantizes {
-        for note in notes.iter_mut().filter(|x| x.id == id) {
-            note.timing.quantize = value;
-        }
-    }
-    notes
 }
 
 fn without_manuals(notes: &[Note]) -> Vec<Note> {
@@ -675,9 +708,8 @@ fn check(case: &Case, seen: &mut Seen) -> Result<(), (&'static str, String)> {
     let fail =
         |name: &'static str, detail: String| Err((name, format!("{detail}\n{case:?}\n{plan:?}")));
 
-    if let settled = settle_quantizes(&new_input)
-        && !settled.is_empty()
-    {
+    let settled = settle_quantizes(&new_input);
+    if !settled.is_empty() {
         return fail("値と P1 の不一致", format!("{settled:?}"));
     }
 
@@ -756,7 +788,14 @@ fn check(case: &Case, seen: &mut Seen) -> Result<(), (&'static str, String)> {
         }
         let (shortest, longest) = len_range(case, note);
         let (old, new) = (old_home[i].1, new_home[i].1);
-        if new < shortest.min(old) || new > longest.max(old) {
+        // 今のままの音符は長さの希望を変えないので、上限を超える希望 (P1 とずれた版の値) があれば、隣が離れて
+        // 空いた所へ希望まで伸びる。
+        let wished = before[i]
+            .timing
+            .quantize
+            .filter(|_| plan.notes[i].held)
+            .map_or(0, |value| value.len.0);
+        if new < shortest.min(old) || new > longest.max(old).max(wished) {
             return fail(
                 "母音の伸縮比",
                 format!("{i}: {old} → {new} ({shortest}..={longest})"),
@@ -1010,12 +1049,7 @@ fn regrouped_case(rng: &mut Rng) -> Case {
     }
     let n = cursor + rng.below(2) * rng.below(100);
     let analysis = standard_frames(&ranges, n);
-    let cells = analysis
-        .class()
-        .iter()
-        .copied()
-        .zip(analysis.loudness_db().iter().copied())
-        .collect();
+    let cells = cells_of(&analysis);
     let silent = |rng: &mut Rng| -> Vec<bool> { (0..count).map(|_| rng.below(3) == 0).collect() };
     let aims = |rng: &mut Rng| -> Vec<i64> {
         let all = rng.below(121) as i64 - 60;
@@ -1064,6 +1098,44 @@ fn regrouped_scenes_always_have_a_plan() {
     assert_eq!(seen.planned, 3000, "{seen:?}");
     assert!(seen.uneven >= 100, "{seen:?}");
     assert!(solved_again >= 10, "{solved_again} {seen:?}");
+}
+
+/// `random_case` の前の自動の値を、P1 とずれた値に置き換えた場面 (壊れたファイルや、限界の数値を変えた版)。
+fn shifted_case(rng: &mut Rng) -> Case {
+    let mut case = random_case(rng);
+    for note in &mut case.notes {
+        if rng.below(2) == 0 {
+            continue;
+        }
+        let start = match rng.below(10) {
+            0 => i64::MIN,
+            1 => i64::MAX,
+            _ => note.src.start.0 as i64 + rng.below(801) as i64 - 400,
+        };
+        let len = match rng.below(10) {
+            0 => 0,
+            1 => u64::MAX,
+            _ => rng.below(700),
+        };
+        note.timing.quantize = Some(span(start, len));
+    }
+    case
+}
+
+/// 前の自動の値が P1 とずれた版でも、書いた値と `offset` は P1 と一致し、手で決めた音符は動かない。
+#[test]
+fn scenes_with_values_off_p1_keep_every_condition() {
+    let mut rng = Rng(0x1F83_D9AB_FB41_BD6B);
+    let mut seen = Seen::default();
+    for round in 0..3000 {
+        let case = shifted_case(&mut rng);
+        let failure = check(&case, &mut seen).err();
+        assert!(failure.is_none(), "round {round}: {failure:?}");
+    }
+    assert_eq!(seen.planned, 3000, "{seen:?}");
+    assert!(seen.held >= 1000, "{seen:?}");
+    assert!(seen.moved >= 1000, "{seen:?}");
+    assert!(seen.hand_unmet >= 100, "{seen:?}");
 }
 
 /// (前の間, 長さ, 手の値の (開始の差, 長さの差), 無音, 狙い, 別の狙い, 前の計画の狙い, 選んでいない)。
@@ -1115,12 +1187,7 @@ fn built_case(head: u64, plans: &[NotePlan], tail: u64) -> Case {
     }
     let n = (cursor + tail).max(1);
     let analysis = standard_frames(&ranges, n);
-    let cells = analysis
-        .class()
-        .iter()
-        .copied()
-        .zip(analysis.loudness_db().iter().copied())
-        .collect();
+    let cells = cells_of(&analysis);
     let mut case = Case {
         notes,
         cells,

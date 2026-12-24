@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::Arc;
 
+use super::correction::QuantizePlan;
 use crate::analysis::fixtures::{layered, note1};
 use crate::{
     AnalysisFrames, Cents, FrameClass, FrameCount, Layered, Note, NoteId, OutputSpan, Phrase,
@@ -221,6 +222,27 @@ pub(crate) fn standard_frames(notes: &[(u64, u64)], n: u64) -> AnalysisFrames {
         runs.push((n - cursor, FrameClass::Silence, -60.0));
     }
     frames(&runs, 1)
+}
+
+/// 解析のフレームを、`RandomScene::cells` と同じ 1 フレームごとの (区別, 音量 dB) にする。 ホップ 1 のフレーム用。
+pub(crate) fn cells_of(frames: &AnalysisFrames) -> Vec<(FrameClass, f32)> {
+    frames
+        .class()
+        .iter()
+        .copied()
+        .zip(frames.loudness_db().iter().copied())
+        .collect()
+}
+
+/// `notes` にタイミングの補正の計画の値を書いた版。
+pub(crate) fn applied(notes: &[Note], plan: &QuantizePlan) -> Vec<Note> {
+    let mut notes = notes.to_vec();
+    for &(id, value) in &plan.quantizes {
+        for note in notes.iter_mut().filter(|x| x.id == id) {
+            note.timing.quantize = value;
+        }
+    }
+    notes
 }
 
 /// 音符の列を 1 つのフレーズにして、`TimeMapInput::phrases` に渡せる形にする。 音符が空なら空の列。
