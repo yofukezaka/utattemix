@@ -726,3 +726,16 @@ fn the_committed_document_is_checked() {
         Some(48000)
     );
 }
+
+#[test]
+fn the_prepared_export_holds_a_loaded_file_with_the_same_content() {
+    let mut rig = Rig::new();
+    let (first, _) = rig.add_file("a.wav", &wav_f32(1, 48000, &[0.5; 100]));
+    let (second, _) = rig.add_file("same.wav", &wav_f32(1, 48000, &[0.5; 100]));
+
+    let settings = settings(RateChoice::Fixed(48000));
+    let mut sources = prepared(&rig.session, &settings, None).sources;
+
+    sources.sort();
+    assert_eq!(sources, vec![first, second]);
+}

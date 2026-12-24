@@ -240,6 +240,9 @@ pub struct Session {
     registry: SourceRegistry,
     /// 使用中の音源のファイルの一覧。 ジョブと共有する。
     files_in_use: FilesInUse,
+    /// 今のプロジェクトで、読み込みと再リンクに成功したファイルの場所。 登録簿は、同じ中身なら最初の場所だけを
+    /// 残すので、使用中の音源を調べるために別に持つ。 `install` で空にする。
+    loaded_paths: Vec<PathBuf>,
     /// 解析のフレームの値の保持の場所。 ドキュメントの版の外にあり、Undo/Redo で変わらない。 `install` だけが差し替える。
     analysis: AnalysisStore,
     /// ピッチマークの保持の場所。 ドキュメントの版の外にあり、Undo/Redo で変わらない。 加えても版・「未保存の変更あり」・
@@ -386,6 +389,7 @@ impl Session {
             deferred_events: Vec::new(),
             registry: SourceRegistry::new(),
             files_in_use: FilesInUse::default(),
+            loaded_paths: Vec::new(),
             analysis: AnalysisStore::default(),
             pitch_marks: PitchMarkStore::default(),
             time_maps: TimeMapStore::default(),
@@ -1841,7 +1845,8 @@ impl Session {
         };
         self.history.set_sharing(self.phrase_sharing);
         self.registry = registry;
-        self.publish_registered_files();
+        self.loaded_paths.clear();
+        self.publish_source_places();
         self.analysis = analysis;
         self.pitch_marks = pitch_marks;
         // ピッチマークだけを求めるジョブが失敗した組は、開き直した (差し替えた) ら、もう一度求める
@@ -2249,15 +2254,33 @@ impl Session {
         self.start_missing_pitch_marks(Some(hash));
     }
 
-    /// 使用中の音源の一覧に、今の登録簿の場所を写す。 登録簿を変えた直後に呼ぶ。
-    fn publish_registered_files(&self) {
-        let paths = self
+    /// 使用中とする音源の場所: 登録簿のすべての音源の場所と、読み込み・再リンクに成功したファイルの場所。
+    pub(crate) fn source_places(&self) -> Vec<PathBuf> {
+        let mut places: Vec<PathBuf> = self
             .registry
             .all_sources()
             .into_iter()
             .map(|source| source.path)
             .collect();
-        self.files_in_use.set_registered(paths);
+        for path in &self.loaded_paths {
+            if !places.contains(path) {
+                places.push(path.clone());
+            }
+        }
+        places
+    }
+
+    /// 使用中の音源の一覧に、今の場所を写す。 登録簿か `loaded_paths` を変えた直後に呼ぶ。
+    fn publish_source_places(&self) {
+        self.files_in_use.set_registered(self.source_places());
+    }
+
+    /// 読み込みか再リンクに成功したファイルの場所を覚えて、一覧に写す。
+    fn keep_loaded_path(&mut self, path: PathBuf) {
+        if !self.loaded_paths.contains(&path) {
+            self.loaded_paths.push(path);
+        }
+        self.publish_source_places();
     }
 
     // ---- ジョブの結果の反映 (`JobDefinition::apply` が呼ぶ) ----
@@ -2275,8 +2298,9 @@ impl Session {
     ) {
         let hash = source.hash;
         // 参照切れのソースと同じハッシュなら、再リンクと同じ扱い (パスを変え、共有するトラックを鳴らす)
+        let path = source.path.clone();
         let relinked = self.registry.register_or_relink(source, pcm, peaks);
-        self.publish_registered_files();
+        self.keep_loaded_path(path);
         if relinked {
             self.source_relinked(hash);
         }
@@ -2307,8 +2331,10 @@ impl Session {
     ) {
         let hash = source.hash;
         let path = source.path.clone();
-        if self.registry.relink(source, pcm, peaks) {
-            self.publish_registered_files();
+        let relinked = self.registry.relink(source, pcm, peaks);
+        // 参照切れが先に解けていてパスを変えなくても、読んだファイルは使用中にする
+        self.keep_loaded_path(path.clone());
+        if relinked {
             self.source_relinked(hash);
             events.push(SessionEvent::RelinkCompleted { hash, path });
         }

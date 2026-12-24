@@ -362,14 +362,21 @@ impl JobDefinition for OpenJob {
         let read = {
             let _guard = lock_folder(&self.dir);
             read_project(&self.dir, self.env.fs.as_ref(), &self.migrations).map(|mut opened| {
+                // 開くプロジェクトの音源は、まだ読み込んでいないものも含めて、ここから使用中にする
+                let reading: Vec<ReadingGuard> = opened
+                    .project
+                    .sources
+                    .iter()
+                    .map(|source| self.files_in_use.reading(&source.path))
+                    .collect();
                 let load = read_project_analysis(&self.dir, &mut opened, self.env.fs.as_ref());
                 // 解析結果のファイルの後に、ピッチマークのファイルを読む (捨てても `opened` は変えない)
                 let pitch_marks =
                     read_project_pitch_marks(&self.dir, &opened, self.env.fs.as_ref());
-                (opened, load, pitch_marks)
+                (opened, load, pitch_marks, reading)
             })
         };
-        let (opened, analysis_load, pitch_marks_load) = match read {
+        let (opened, analysis_load, pitch_marks_load, reading) = match read {
             Ok(read) => read,
             Err(OpenError::CannotOpen) => {
                 return OpenOutput::Failed(ProjectOpenFailure::CannotOpen);
@@ -387,11 +394,6 @@ impl JobDefinition for OpenJob {
         // ソースの数が決まったので、ソースごとの 3 段階を足してから、読み取りの割合を 1 にする
         // (逆にすると、段階を足す前の整数が 99 になる)
         let sources = &opened.project.sources;
-        // 開くプロジェクトの音源は、まだ読み込んでいないものも含めて、使用中にする
-        let reading: Vec<ReadingGuard> = sources
-            .iter()
-            .map(|source| self.files_in_use.reading(&source.path))
-            .collect();
         // すべての音源の `.pcm` を、`run` が戻るまで掃除から守る (まだ読み込んでいない音源も含む)
         let _held_pins: Vec<PcmPin> = sources.iter().map(|source| self.pin(source.hash)).collect();
         let first_stage = ctx.add_stages(&vec![1.0 / 3.0; sources.len() * 3]);

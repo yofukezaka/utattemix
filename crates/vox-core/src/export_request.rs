@@ -113,7 +113,7 @@ pub struct PreparedExport {
     /// 書き出す範囲の始まり (`spec.sample_rate` のフレーム番号)。
     pub(crate) start: u64,
     pub(crate) format: ExportFormat,
-    /// 内容を決めた時点で登録されていた、すべての音源の場所 (参照切れを含む)。
+    /// 内容を決めた時点で使用中だった音源の場所 (登録していたすべての音源と、読み込み・再リンクしたファイル)。
     pub(crate) sources: Vec<PathBuf>,
 }
 
@@ -182,12 +182,7 @@ impl Session {
         let content = self
             .export_content()
             .map_err(|MissingExportSources(tracks)| ExportRefusal::MissingSources(tracks))?;
-        let sources = self
-            .registry()
-            .all_sources()
-            .into_iter()
-            .map(|source| source.path)
-            .collect();
+        let sources = self.source_places();
         Ok(PreparedExport {
             content,
             spec,
