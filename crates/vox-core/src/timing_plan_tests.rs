@@ -1833,6 +1833,52 @@ fn c12_following_the_gap_message_can_end_at_the_song_end() {
 }
 
 #[test]
+fn c12_following_the_gap_message_on_the_way_can_end_at_the_song_end() {
+    // #2 の値の長さ 80 は、#4 を 141 に置くために 65 まで。 #4 は値の開始 200 に置けず、曲の終わりの 207 で終わる。
+    let song = Song::new(
+        SMALL_RATE,
+        207,
+        &[
+            (4, 7, None),
+            (7, 61, Some((52, 80))),
+            (63, 122, None),
+            (141, 207, Some((200, 21))),
+        ],
+    );
+    assert_eq!(song.spans(), [(49, 3), (52, 65), (119, 20), (141, 66)]);
+    // 後ろの #2 は値の開始 52 にあり、動かない。
+    assert_eq!(
+        song.stops(&[1], TimingEdit::Move),
+        stopped(
+            (0, 0),
+            TimingStop::NextFixedByHand,
+            TimingStop::NextFixedByHand
+        )
+    );
+    // 後ろへは #2 が 65 より縮むので動かず、前へは #1 の開始が 1 になる -48 まで。
+    assert_eq!(
+        song.stops(&[1, 2], TimingEdit::Move),
+        stopped((-48, 0), TimingStop::HeadGap, TimingStop::GapToNextMove)
+    );
+    // #3 も選ぶと、#4 を押して、#4 が値の長さ 21 になる +45 まで動く。
+    assert_eq!(
+        song.stops(&[1, 2, 3], TimingEdit::Move),
+        stopped((-48, 45), TimingStop::HeadGap, TimingStop::GapToNextMove)
+    );
+    // #4 も選ぶと、長さ 66 の #4 は、どちらへも動かせない。
+    assert_eq!(
+        song.stops(&[1, 2, 3, 4], TimingEdit::Move),
+        stopped((0, 0), TimingStop::TailGap, TimingStop::TailGap)
+    );
+    // #1 の文は 3、#2 を足した先が 6 で、6 の文は #3 と #4 を指すので、4 つを選んで 10 になる。
+    let excused = Exceptions {
+        tail_after_gap: 1,
+        ..Exceptions::default()
+    };
+    assert_eq!(check_move_advice(&song, 0b0001), excused);
+}
+
+#[test]
 fn c12_a_right_edge_at_minimum_length_reports_a_reason_only_toward_shorter() {
     // #4 に値を書くと、#1 が短くなって #2 と #3 が前へ動く。 値を書かない手で決めた音符に原因はない。 #4 は 15 が
     // 最短なので、縮める向きには 12 が出て、伸ばす向きには理由が出ない。
@@ -2670,7 +2716,7 @@ struct Tally {
     excused: AtomicU64,
     /// 文に従った先が理由の出ない配置で、文に従う照合から除いた行き止まりの数。
     excused_silent: AtomicU64,
-    /// 理由 6 の文に従った先が 10 で、文に従う照合から除いた行き止まりの数。
+    /// 途中で理由 6 を通る案内の先が 10 で、文に従う照合から除いた行き止まりの数。
     excused_tail_after_gap: AtomicU64,
     /// 原因の音符を足した先が理由の出ない配置だった数。
     mismatch_silent: AtomicU64,
@@ -2945,7 +2991,7 @@ struct Exceptions {
     fixed_end: u64,
     /// 理由の出ない配置。
     silent: u64,
-    /// 理由 6 の文に従った先の 10。
+    /// 途中で理由 6 を通る案内の先の 10。
     tail_after_gap: u64,
 }
 
@@ -2978,7 +3024,8 @@ fn check_move_advice(song: &Song, mask: u32) -> Exceptions {
 ///
 /// - 前へ動かして、文に従った先の理由が手順 4 による 10 になる
 /// - 文に従った先が、理由の出ない配置 (`Naive::is_silent`) になる
-/// - 曲の終わりとの間が 0 フレームで、後ろへ動かして理由 6 の文に従った先の理由が 10 になる
+/// - 曲の終わりとの間が 0 フレームで、後ろへ動かして、始まりか文に従う途中の理由が 6 になり、文に従った先の理由が
+///   10 になる
 ///
 /// 値がすべて置けている曲では、どれも受け入れない。
 ///
@@ -3038,6 +3085,8 @@ fn check_advice(
         let mut reached_fixed_end = false;
         // 文に従った先が、理由の出ない配置になった。
         let mut reached_silent = false;
+        // 後ろへ動かすとき、始まりか文に従う途中の理由が 6 になった。
+        let mut reached_gap = false;
         // 後ろへ動かすとき、文に従った先の理由が 10 になった。
         let mut reached_tail = false;
         while let Some((chosen, current)) = open.pop() {
@@ -3084,6 +3133,7 @@ fn check_advice(
                 };
                 reached_silent |= naive.is_silent(&naive.song_at(0).spans(), direction);
             }
+            reached_gap |= direction > 0 && stop_of(&current) == Some(TimingStop::GapToNextMove);
             reached_tail |= direction > 0 && stop_of(&current) == Some(TimingStop::TailGap);
             let Some(advice) = stop_of(&current).filter(advises) else {
                 continue;
@@ -3121,7 +3171,7 @@ fn check_advice(
                     excused.silent += 1;
                     continue;
                 }
-                if ends_at_the_song_end && first == TimingStop::GapToNextMove && reached_tail {
+                if ends_at_the_song_end && reached_gap && reached_tail {
                     excused.tail_after_gap += 1;
                     continue;
                 }
