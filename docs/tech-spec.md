@@ -782,7 +782,7 @@ struct TimingLayers {
     - `analyzed_karaoke`：トラックの識別子の整数か `null`。
     - `auto_pitch`：`null` か `{"keys": [{"track": 整数, "key": null かキー}], "reanalyzed": 真偽値}`。
   - トラックの JSON に、`offset_by_hand`（真偽値）と `key`（`null` は曲のキーと同じ、`{"key": null}` は「キーなし」、`{"key": キー}` はそのキー）を加える。
-  - `project.json` の最上位に `vocal_alignments`（配列）を加える。歌い出しの試した結果を置く場所で、中身は f135 で決める。今は配列であることだけを確かめ、空の配列を書く。
+  - `project.json` の最上位に `vocal_alignments`（配列）を加える。歌い出しを試した結果（f135）で、ドキュメントの版には入れない（[ADR 0045](adr/0045-vocal-alignment-outside-document.md)）。要素は `{"track": 整数, "source": 64 桁の小文字の 16 進, "karaoke": 整数, "karaoke_source": 64 桁の小文字の 16 進, "original": 秒, "found": null か {"best": 秒, "others": [秒]}}`。`found` の `null` は合う位置がなかった結果で、`others` は 2 つまで。秒はカラオケの開始位置に対する相対の値。識別子が 1 未満、秒が有限でない、同じ（`track`、`source`）の組が 2 つあるなどの不正な値は、`project.json` のほかの不正と同じく「開けない」にする。保存と自動保存は、編集履歴のどれかの版にある組の結果だけを、`track`、`source` の順に書く。
   - 版8の読み込みで不正とするもの（`project.json` は「開けない」、`history.bin` は「編集履歴を読み込めなかった」）：鍵が欠けているか型が違う、`TempoSections::new` が拒む区切りの列（区切りがない、始まりが増える順でない、BPM が有限の正の数でない、など）、知らない拍子、`origin` の `track` と `seconds` が両方値か両方 `null`、起点がその版の使うカラオケと違う（カラオケがあるのに固定の秒、カラオケがないのにトラック、版にないトラックを含む）、判定値のキーが 3 つでない、`tonic` が 11 を超える、`auto_pitch` の `keys` に同じトラックが 2 回ある、識別子が負。`analyzed_karaoke` と `keys` のトラックは、版になくてもよい。手で入力できる BPM の範囲（20〜400）は当てはめない。
   - 起点の検査は、読む側と書く側の両方が行う。起点がその版の使うカラオケと違うドキュメントは、`encode_project` と `encode_history` が書かず、保存は `WriteFailed` になる。
   - 移行：版7の `project.json` と `history.bin` を、`migrate_project_v7_to_v8`・`migrate_history_v7_to_v8`（どちらも `crates/vox-io/src/project.rs` に置き、`Migrations::default()` の2つの列の末尾に足す）で次のとおり版8にする。`history.bin` は、`tracks` の各トラックを版8の形にし（鍵は変えないので、版どうしの共有は保つ）、`versions[]` の起点と補正の記録を版ごとのトラックから決める。版1〜6は版7を経て版8にする。自動保存と復旧も同じ形式と移行を使う。

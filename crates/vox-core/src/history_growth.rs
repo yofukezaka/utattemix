@@ -613,6 +613,8 @@ fn measure(run: &GrowthRun, sample_process: bool) -> Measurement {
             position,
             &sources,
             &referenced_pitch_marks,
+            // 試した結果はトラックごとに 1 つで、版の数に比例する時間は変わらないので渡さない
+            &[],
             ViewSettings::default(),
             Path::new("."),
         );

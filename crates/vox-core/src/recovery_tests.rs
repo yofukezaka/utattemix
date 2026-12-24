@@ -3142,3 +3142,43 @@ fn m12_recovery_restores_every_tempo_key_and_hand_mark_value() {
     assert!(app.session().undo());
     assert_eq!(*app.session().document(), Arc::new(document));
 }
+
+// ---- f135: 歌い出しを試した結果 (R13) ----
+
+#[test]
+fn vocal_alignment_results_survive_autosave_and_recovery() {
+    let base = TempDir::new("alignment-recovery");
+    let mut rig = AutosaveRig::new();
+    let (_, id) = rig.rig.add_file("vocal.wav", &l1_wav());
+    let result = crate::VocalAlignment {
+        track: id,
+        source: rig.session().document().tracks()[0].source,
+        karaoke: TrackId(9),
+        karaoke_source: crate::SourceHash([9; 32]),
+        original: crate::Seconds(0.5),
+        outcome: crate::AlignmentOutcome::Found {
+            best: crate::Seconds(-0.25),
+            others: vec![crate::Seconds(0.1)],
+        },
+    };
+    rig.session().set_vocal_alignment(result.clone());
+    rig.tick_at(s(60));
+    assert_eq!(rig.count(), 1);
+    let mut writer = Writer { rig };
+    writer.leftover(&base.path().join("autosave"), "1000-42", 1000, None);
+    let mut app = App::start(base, vec![writer]);
+    let leftover = app.only();
+
+    app.recover(&leftover);
+    app.settle();
+
+    assert_eq!(
+        app.session().stored_vocal_alignment(id, result.source),
+        Some(&result)
+    );
+    // 復旧した後の強制の自動保存にも残る
+    assert_eq!(
+        app.rig.read_project().project.vocal_alignments,
+        vec![result]
+    );
+}

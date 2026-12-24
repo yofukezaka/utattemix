@@ -92,6 +92,7 @@ fn project_with(document: Document) -> ProjectData {
         document,
         view: ViewSettings::default(),
         pitch_marks: Vec::new(),
+        vocal_alignments: Vec::new(),
     }
 }
 
@@ -700,6 +701,7 @@ fn roundtrip_restores_the_document_every_version_the_current_position_and_the_vi
         document: version(1.5),
         view,
         pitch_marks: Vec::new(),
+        vocal_alignments: Vec::new(),
     };
     assert_eq!(
         write_project_v1(&dir, &project, &history, &RealFileOps),
@@ -795,6 +797,7 @@ fn roundtrip_restores_every_64_bit_float_bit_for_bit() {
             document: document.clone(),
             view,
             pitch_marks: Vec::new(),
+            vocal_alignments: Vec::new(),
         };
         let history = HistoryData {
             versions: vec![document.clone()],
@@ -2015,6 +2018,7 @@ fn saved_empty(label: &str) -> (TempDir, PathBuf) {
         document: Document::new(),
         view: ViewSettings::default(),
         pitch_marks: Vec::new(),
+        vocal_alignments: Vec::new(),
     };
     let history = HistoryData {
         versions: vec![Document::new()],
@@ -2317,6 +2321,7 @@ fn the_source_values_of_project_json_are_returned_as_written() {
         document: doc(0.0),
         view: ViewSettings::default(),
         pitch_marks: Vec::new(),
+        vocal_alignments: Vec::new(),
     };
     assert_eq!(
         write_project_v1(&dir, &project, &history_of(&[0.0], 0), &RealFileOps),
@@ -2343,6 +2348,7 @@ fn a_source_not_used_by_the_current_document_is_kept() {
         document: doc(0.0),
         view: ViewSettings::default(),
         pitch_marks: Vec::new(),
+        vocal_alignments: Vec::new(),
     };
     assert_eq!(
         write_project_v1(&dir, &project, &history, &RealFileOps),
@@ -2464,6 +2470,7 @@ fn golden_project(sources: Vec<Source>, document: Document) -> (ProjectData, His
             document,
             view: ViewSettings::default(),
             pitch_marks: Vec::new(),
+            vocal_alignments: Vec::new(),
         },
         history,
     )
@@ -2494,6 +2501,7 @@ fn golden_versions_sharing_a_track() -> (ProjectData, HistoryData) {
         document: versions[1].clone(),
         view: ViewSettings::default(),
         pitch_marks: Vec::new(),
+        vocal_alignments: Vec::new(),
     };
     (
         project,
@@ -5140,6 +5148,7 @@ mod f030 {
                 document: doc(0.0),
                 view: ViewSettings::default(),
                 pitch_marks: Vec::new(),
+                vocal_alignments: Vec::new(),
             };
             assert_eq!(
                 write_project(&dir, &plain, &history_of(&[0.0], 0), &RealFileOps, 2),
@@ -5297,6 +5306,7 @@ mod f030 {
             document: doc(0.0),
             view: ViewSettings::default(),
             pitch_marks: Vec::new(),
+            vocal_alignments: Vec::new(),
         };
         assert_eq!(
             write_project_with_analysis(
@@ -5497,6 +5507,7 @@ mod f030 {
             document: document.clone(),
             view: ViewSettings::default(),
             pitch_marks: Vec::new(),
+            vocal_alignments: Vec::new(),
         };
         let history = HistoryData {
             versions: vec![document],
@@ -10156,10 +10167,11 @@ fn m13_broken_tempo_key_and_record_values_cannot_be_opened() {
             false,
         ),
         set_case(
-            "vocal_alignments が空でない配列",
+            // f135 で要素に型が付いた (それまでは配列であることだけを確かめていた)
+            "vocal_alignments の要素が数",
             "/vocal_alignments",
             json!([1]),
-            true,
+            false,
         ),
         // 新しいオブジェクトは、値を位置で並べた配列では読まない
         set_case("key が配列", "/document/key", json!([null, null]), false),
@@ -10422,6 +10434,247 @@ fn m11_files_before_version_7_get_the_time_shift_the_hand_mark_and_the_origin() 
             assert_eq!(
                 read.tempo().origin,
                 TempoOrigin::Track(TrackId(2)),
+                "{label}"
+            );
+        }
+    }
+}
+
+// ---- f135: 歌い出しを試した結果 (`vocal_alignments`) ----
+
+mod vocal_alignment {
+    use vox_model::{AlignmentOutcome, VocalAlignment};
+
+    use super::*;
+
+    /// 版 8 で、`vocal_alignments` だけを `results` にしたプロジェクトを `dir` に保存する。
+    fn write_results(dir: &Path, results: Vec<VocalAlignment>) -> Result<(), SaveError> {
+        let data = ProjectData {
+            vocal_alignments: results,
+            ..project_with(doc(0.0))
+        };
+        write_project(dir, &data, &history_of(&[0.0], 0), &RealFileOps, 8)
+    }
+
+    fn result(track: u64, outcome: AlignmentOutcome) -> VocalAlignment {
+        VocalAlignment {
+            track: TrackId(track),
+            source: SourceHash([0xaa; 32]),
+            karaoke: TrackId(9),
+            karaoke_source: SourceHash([0xbb; 32]),
+            original: Seconds(0.5),
+            outcome,
+        }
+    }
+
+    fn found(best: f64, others: &[f64]) -> AlignmentOutcome {
+        AlignmentOutcome::Found {
+            best: Seconds(best),
+            others: others.iter().copied().map(Seconds).collect(),
+        }
+    }
+
+    /// 手で書いた JSON の 1 件。
+    fn entry() -> Value {
+        json!({
+            "track": 1,
+            "source": HASH_AA,
+            "karaoke": 2,
+            "karaoke_source": HASH_BB,
+            "original": 0.5,
+            "found": { "best": -0.25, "others": [0.1] }
+        })
+    }
+
+    /// 保存済みのプロジェクトの `vocal_alignments` を `value` に書き換えて開く。
+    fn open_with(value: Value) -> Result<OpenedProject, OpenError> {
+        let (_tmp, dir) = saved("alignment-edit", &[0.0], 0);
+        edit_json(&dir, "project.json", |project| {
+            project["schema_version"] = json!(8);
+            project["vocal_alignments"] = value;
+        });
+        open(&dir)
+    }
+
+    fn assert_rejected(label: &str, value: Value) {
+        assert_eq!(
+            open_with(value).err(),
+            Some(OpenError::CannotOpen),
+            "{label}"
+        );
+    }
+
+    #[test]
+    fn results_of_every_shape_are_the_same_after_writing_and_reading() {
+        let tmp = TempDir::new("alignment-roundtrip");
+        let dir = tmp.path().join("a.voxproj");
+        let results = vec![
+            result(1, AlignmentOutcome::NotFound),
+            result(2, found(-0.25, &[])),
+            result(3, found(0.125, &[-0.1])),
+            result(4, found(0.0, &[0.2, -0.3])),
+        ];
+
+        assert_eq!(write_results(&dir, results.clone()), Ok(()));
+
+        assert_eq!(open_ok(&dir).project.vocal_alignments, results);
+    }
+
+    #[test]
+    fn project_json_writes_each_result_with_the_documented_keys() {
+        let tmp = TempDir::new("alignment-shape");
+        let dir = tmp.path().join("a.voxproj");
+        let results = vec![
+            result(1, AlignmentOutcome::NotFound),
+            result(2, found(-0.25, &[0.1, 0.2])),
+        ];
+
+        assert_eq!(write_results(&dir, results), Ok(()));
+
+        assert_eq!(
+            read_json(&dir, "project.json")["vocal_alignments"],
+            json!([
+                {
+                    "track": 1,
+                    "source": HASH_AA,
+                    "karaoke": 9,
+                    "karaoke_source": HASH_BB,
+                    "original": 0.5,
+                    "found": null
+                },
+                {
+                    "track": 2,
+                    "source": HASH_AA,
+                    "karaoke": 9,
+                    "karaoke_source": HASH_BB,
+                    "original": 0.5,
+                    "found": { "best": -0.25, "others": [0.1, 0.2] }
+                }
+            ])
+        );
+    }
+
+    #[test]
+    fn seconds_of_a_result_are_restored_bit_for_bit() {
+        let tmp = TempDir::new("alignment-bits");
+        let dir = tmp.path().join("a.voxproj");
+        let mut written = result(1, found(1.0 / 3.0, &[5e-324, -1e-300]));
+        written.original = Seconds(0.1 + 0.2);
+
+        assert_eq!(write_results(&dir, vec![written]), Ok(()));
+
+        let read = open_ok(&dir).project.vocal_alignments;
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].original.0.to_bits(), (0.1_f64 + 0.2).to_bits());
+        let AlignmentOutcome::Found { best, others } = &read[0].outcome else {
+            panic!("合う位置がある: {:?}", read[0].outcome);
+        };
+        assert_eq!(best.0.to_bits(), (1.0_f64 / 3.0).to_bits());
+        let others: Vec<u64> = others.iter().map(|seconds| seconds.0.to_bits()).collect();
+        assert_eq!(others, vec![5e-324_f64.to_bits(), (-1e-300_f64).to_bits()]);
+    }
+
+    #[test]
+    fn an_empty_array_reads_as_no_results() {
+        let results = open_with(json!([])).map(|opened| opened.project.vocal_alignments);
+        assert_eq!(results, Ok(Vec::new()));
+    }
+
+    #[test]
+    fn the_same_track_with_another_source_is_a_different_pair() {
+        let mut second = entry();
+        second["source"] = json!(HASH_BB);
+        let count =
+            open_with(json!([entry(), second])).map(|opened| opened.project.vocal_alignments.len());
+        assert_eq!(count, Ok(2));
+    }
+
+    #[test]
+    fn a_result_with_a_missing_key_cannot_be_opened() {
+        for key in [
+            "track",
+            "source",
+            "karaoke",
+            "karaoke_source",
+            "original",
+            "found",
+        ] {
+            let mut value = entry();
+            assert!(value.as_object_mut().unwrap().remove(key).is_some());
+            assert_rejected(key, json!([value]));
+        }
+        for key in ["best", "others"] {
+            let mut value = entry();
+            assert!(
+                value["found"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(key)
+                    .is_some()
+            );
+            assert_rejected(key, json!([value]));
+        }
+    }
+
+    #[test]
+    fn an_invalid_result_cannot_be_opened() {
+        let edited = |key: &str, to: Value| {
+            let mut value = entry();
+            value[key] = to;
+            json!([value])
+        };
+        assert_rejected("配列でない", json!({}));
+        assert_rejected("要素が数", json!([1]));
+        assert_rejected(
+            "要素が位置で並べた配列",
+            json!([[1, HASH_AA, 2, HASH_BB, 0.5, null]]),
+        );
+        assert_rejected(
+            "found が位置で並べた配列",
+            edited("found", json!([-0.25, []])),
+        );
+        assert_rejected("track が 0", edited("track", json!(0)));
+        assert_rejected("karaoke が 0", edited("karaoke", json!(0)));
+        assert_rejected("track が負", edited("track", json!(-1)));
+        assert_rejected("track が小数", edited("track", json!(1.0)));
+        // 有限でない秒は、JSON では `null` としてしか書けない
+        assert_rejected("original が null", edited("original", Value::Null));
+        assert_rejected(
+            "best が null",
+            edited("found", json!({ "best": null, "others": [] })),
+        );
+        assert_rejected(
+            "others の要素が null",
+            edited("found", json!({ "best": 0.0, "others": [null] })),
+        );
+        assert_rejected(
+            "others が 3 つ",
+            edited("found", json!({ "best": 0.0, "others": [0.1, 0.2, 0.3] })),
+        );
+        for key in ["source", "karaoke_source"] {
+            assert_rejected("ハッシュが 63 桁", edited(key, json!("a".repeat(63))));
+            assert_rejected("ハッシュが大文字", edited(key, json!("A".repeat(64))));
+        }
+        assert_rejected("同じ組が 2 つ", json!([entry(), entry()]));
+    }
+
+    /// 読めないプロジェクトになる値は、書かずに保存の失敗にする。
+    #[test]
+    fn a_result_that_could_not_be_read_back_is_not_saved() {
+        let mut not_finite = result(1, AlignmentOutcome::NotFound);
+        not_finite.original = Seconds(f64::NAN);
+        let cases = [
+            ("original が非有限", not_finite),
+            ("best が非有限", result(1, found(f64::INFINITY, &[]))),
+            ("others が非有限", result(1, found(0.0, &[f64::NAN]))),
+            ("others が 3 つ", result(1, found(0.0, &[0.1, 0.2, 0.3]))),
+        ];
+        for (label, invalid) in cases {
+            let tmp = TempDir::new("alignment-unwritable");
+            let dir = tmp.path().join("a.voxproj");
+            assert_eq!(
+                write_results(&dir, vec![invalid]),
+                Err(SaveError::WriteFailed),
                 "{label}"
             );
         }

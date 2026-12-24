@@ -137,6 +137,9 @@ mod timing_plan_playback_tests;
 #[cfg(test)]
 mod timing_plan_tests;
 mod track_plan;
+mod vocal_alignment_store;
+#[cfg(test)]
+mod vocal_alignment_tests;
 mod worker_pool;
 
 pub use analyze_job::AnalysisFailure;
@@ -209,14 +212,15 @@ pub use vox_io::{
 pub use vox_io::autosave_files::{AutosaveFs, LockHandle, RealAutosaveFs};
 pub use vox_io::project::{Migrations, SaveError, ensure_voxproj_suffix, has_voxproj_suffix};
 pub use vox_model::{
-    AnalysisFrames, AnalysisHash, AutoPitchRecord, Cents, CurveOverride, CurveSpan, Document,
-    Estimated, ExpressionTag, FrameClass, FrameCount, FrameOffset, Grid, GridBeat, GridPosition,
-    KeyChoice, KeyMode, Layered, MusicalKey, Note, NoteId, OFFSET_LIMIT_SECONDS, OutputSpan,
-    PAN_MAX, PAN_MIN, PanelVisibility, Phrase, PitchMarks, PitchMarksHash, ResolvedNote, Seconds,
-    SongKey, SongTempo, Source, SourceFrame, SourceHash, SourceRange, TempoMap, TempoOrigin,
-    TempoSection, TempoSections, TimeMap, TimeSignature, TimingLayers, Track, TrackFrame, TrackId,
-    TrackKey, TrackRole, TrackTimebase, VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings, VocalAnalysis,
-    corrected_center, correction_target, pitch_target_centers, track_name_from_file_name,
+    AlignmentOutcome, AnalysisFrames, AnalysisHash, AutoPitchRecord, Cents, CurveOverride,
+    CurveSpan, Document, Estimated, ExpressionTag, FrameClass, FrameCount, FrameOffset, Grid,
+    GridBeat, GridPosition, KeyChoice, KeyMode, Layered, MusicalKey, Note, NoteId,
+    OFFSET_LIMIT_SECONDS, OutputSpan, PAN_MAX, PAN_MIN, PanelVisibility, Phrase, PitchMarks,
+    PitchMarksHash, ResolvedNote, Seconds, SongKey, SongTempo, Source, SourceFrame, SourceHash,
+    SourceRange, TempoMap, TempoOrigin, TempoSection, TempoSections, TimeMap, TimeSignature,
+    TimingLayers, Track, TrackFrame, TrackId, TrackKey, TrackRole, TrackTimebase, VOLUME_DB_MAX,
+    VOLUME_DB_MIN, ViewSettings, VocalAlignment, VocalAnalysis, corrected_center,
+    correction_target, pitch_target_centers, track_name_from_file_name,
 };
 // vox-app のテストが、セッションなしで時間マップを組み立てるのに使う。 本番のビルドには入らない
 #[cfg(any(test, feature = "test-hooks"))]

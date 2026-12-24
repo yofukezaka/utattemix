@@ -21,7 +21,7 @@ use vox_io::{Decoder, DefaultDecoder, FileOps, LoadEnv, LoadError, LoadObserver,
 use vox_model::{
     AnalysisFrames, AnalysisHash, Document, Grid, NoteId, PitchMarks, PitchMarksHash, Seconds,
     SourceFrame, SourceHash, TimeMap, TimeMapInput, TimeMapParams, Track, TrackId, TrackRole,
-    TrackTimebase, ViewSettings, VocalAnalysis, track_name_from_file_name,
+    TrackTimebase, ViewSettings, VocalAlignment, VocalAnalysis, track_name_from_file_name,
 };
 
 use crate::analysis_store::AnalysisStore;
@@ -61,6 +61,7 @@ use crate::split_merge_plan::{MergeDecision, plan_merge, plan_split};
 use crate::tempo_edit::tempo_origin_seconds;
 use crate::time_map_store::TimeMapStore;
 use crate::timing_plan::{TimingEdit, TimingPlan, plan_timing};
+use crate::vocal_alignment_store::VocalAlignmentStore;
 use crate::worker_pool::WorkerPool;
 
 /// `poll` が UI スレッドに返す出来事。
@@ -209,6 +210,7 @@ fn autosave_snapshot(
     registry: &SourceRegistry,
     analysis: &AnalysisStore,
     pitch_marks: &PitchMarkStore,
+    vocal_alignments: &VocalAlignmentStore,
     view: ViewSettings,
     project_path: Option<&Path>,
     relink_count: u64,
@@ -222,6 +224,7 @@ fn autosave_snapshot(
         position: history.position(),
         analysis: analysis.referenced_by(history.versions()),
         pitch_marks: pitch_marks.referenced_by(history.versions()),
+        vocal_alignments: vocal_alignments.referenced_by(history.versions()),
         registry_sources: registry.all_sources(),
         view,
         project_path: project_path
@@ -278,6 +281,10 @@ pub struct Session {
     /// ピッチマークの保持の場所。 ドキュメントの版の外にあり、Undo/Redo で変わらない。 加えても版・「未保存の変更あり」・
     /// 自動保存の契機は変わらない。 `install` だけが差し替える。
     pitch_marks: PitchMarkStore,
+    /// 歌い出しを試した結果の保持の場所。 ドキュメントの版の外にあり、Undo/Redo で変わらない。 持っても版・
+    /// 「未保存の変更あり」・自動保存の契機は変わらない。 `install` が差し替え、歌ってみたボーカルの追加が
+    /// 同じ識別子の結果を消す。
+    vocal_alignments: VocalAlignmentStore,
     /// トラックごとの時間マップの置き場。 再生の計画と `time_map` が共有する。 入力と比べて使い回すので、差し替えでは
     /// 空にしない (再生の列を作り直すときに、ないトラックの分を捨てる)。
     time_maps: TimeMapStore,
@@ -428,6 +435,7 @@ impl Session {
             loaded_paths: Vec::new(),
             analysis: AnalysisStore::default(),
             pitch_marks: PitchMarkStore::default(),
+            vocal_alignments: VocalAlignmentStore::default(),
             time_maps: TimeMapStore::default(),
             pitch_marks_failed: HashSet::new(),
             karaoke_runs: HashMap::new(),
@@ -653,6 +661,23 @@ impl Session {
         self.pitch_marks.insert(marks)
     }
 
+    /// 歌い出しを試した結果を持つ。 同じ組 (トラック、音源) の結果は置き換える。 ドキュメントの版ではないので、
+    /// 版は増えず、Undo の段も「未保存の変更あり」も変わらない。
+    #[cfg_attr(not(test), expect(dead_code, reason = "探索のジョブが使う (#263)"))]
+    pub(crate) fn set_vocal_alignment(&mut self, result: VocalAlignment) {
+        self.vocal_alignments.set(result);
+    }
+
+    /// 組 (`track`, `source`) の歌い出しを試した結果。
+    #[cfg_attr(not(test), expect(dead_code, reason = "探索のジョブが使う (#263)"))]
+    pub(crate) fn stored_vocal_alignment(
+        &self,
+        track: TrackId,
+        source: SourceHash,
+    ) -> Option<&VocalAlignment> {
+        self.vocal_alignments.get(track, source)
+    }
+
     /// コマンドを適用して、新しい版を履歴に積む。 ドキュメントが変わらなければ (拒んだ場合と、同じ値の設定)
     /// 版を変えず `false` を返す。 新しいコマンドを積むと、Redo の履歴は捨てる。
     ///
@@ -693,6 +718,8 @@ impl Session {
             self.deferred_events.push(SessionEvent::TrackAdded(added));
             // 歌ってみたボーカルを加えたら、そのトラックを自動で解析する
             if *role == TrackRole::CoverVocal {
+                // 追加を元に戻した後は同じ識別子が使われるので、前のトラックの試した結果を消す
+                self.vocal_alignments.remove_track(added);
                 self.auto_analyze_tracks(|track| track.id == added);
             }
             // カラオケがないところに加えたら、テンポとキーを自動で判定する
@@ -1799,6 +1826,7 @@ impl Session {
             registry_sources: self.registry.all_sources(),
             analysis: self.analysis.referenced_by(self.history.versions()),
             pitch_marks: self.pitch_marks.referenced_by(self.history.versions()),
+            vocal_alignments: self.vocal_alignments.referenced_by(self.history.versions()),
             view,
             base_dir,
             fs: Arc::clone(&self.config.fs),
@@ -2027,6 +2055,7 @@ impl Session {
             SourceRegistry::new(),
             AnalysisStore::default(),
             PitchMarkStore::default(),
+            VocalAlignmentStore::default(),
             None,
         );
         true
@@ -2069,6 +2098,7 @@ impl Session {
             registry,
             analysis,
             pitch_marks,
+            vocal_alignments,
             reading,
         } = *bundle;
         let lost = history.is_none();
@@ -2082,6 +2112,7 @@ impl Session {
                     registry,
                     analysis,
                     pitch_marks,
+                    vocal_alignments,
                     project_path.clone(),
                 );
                 self.recovered_dirty = true;
@@ -2096,6 +2127,7 @@ impl Session {
                     registry,
                     analysis,
                     pitch_marks,
+                    vocal_alignments,
                     Some(dir.clone()),
                 );
                 self.add_recent_project(&dir);
@@ -2113,8 +2145,9 @@ impl Session {
         self.start_missing_pitch_marks(None);
     }
 
-    /// ドキュメント・編集履歴・ソースの登録簿・解析のフレームの値とピッチマークの保持の場所・プロジェクトのパスを、
-    /// まとめて差し替える (開く、新規プロジェクト)。 解析のフレームの値とピッチマークを手放すのは、ここだけ。
+    /// ドキュメント・編集履歴・ソースの登録簿・解析のフレームの値とピッチマークと試した結果の保持の場所・
+    /// プロジェクトのパスを、まとめて差し替える (開く、新規プロジェクト)。 解析のフレームの値とピッチマークを
+    /// 手放すのは、ここだけ。
     ///
     /// 読み込み・再リンク・解析・判定のジョブはキャンセルし (書き出しは続ける)、トランザクションと保留したコマンドは捨てる。
     /// 再生は止めて位置を 0 に戻し、全トラックに新しい入力の版番号を振る。 差し替えた直後は未保存の変更なし。
@@ -2127,6 +2160,7 @@ impl Session {
         registry: SourceRegistry,
         analysis: AnalysisStore,
         pitch_marks: PitchMarkStore,
+        vocal_alignments: VocalAlignmentStore,
         project_path: Option<PathBuf>,
     ) {
         // 読み込み・再リンク・解析・判定のジョブはキャンセルする (差し替えた後のドキュメントにトラックを加えたり、パスを変えたり、
@@ -2160,6 +2194,7 @@ impl Session {
         self.publish_source_places();
         self.analysis = analysis;
         self.pitch_marks = pitch_marks;
+        self.vocal_alignments = vocal_alignments;
         // ピッチマークだけを求めるジョブが失敗した組は、開き直した (差し替えた) ら、もう一度求める
         self.pitch_marks_failed.clear();
         // 判定が最後まで動いたことは、開き直したら忘れる
@@ -2202,6 +2237,7 @@ impl Session {
             registry,
             analysis,
             pitch_marks,
+            vocal_alignments,
             project_path,
             autosave_view,
             relink_count,
@@ -2218,6 +2254,7 @@ impl Session {
                 registry,
                 analysis,
                 pitch_marks,
+                vocal_alignments,
                 *autosave_view,
                 project_path.as_deref(),
                 relinks,
@@ -2468,6 +2505,7 @@ impl Session {
             registry,
             analysis,
             pitch_marks,
+            vocal_alignments,
             project_path,
             autosave_view,
             relink_count,
@@ -2485,6 +2523,7 @@ impl Session {
                 registry,
                 analysis,
                 pitch_marks,
+                vocal_alignments,
                 *autosave_view,
                 project_path.as_deref(),
                 *relink_count,

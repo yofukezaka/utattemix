@@ -9,7 +9,7 @@ use std::sync::Arc;
 use serde_json::Value;
 use vox_model::{
     AnalysisFrames, AnalysisHash, Document, PitchMarks, PitchMarksHash, Source, SourceHash,
-    ViewSettings,
+    ViewSettings, VocalAlignment,
 };
 
 use crate::analysis_file::{
@@ -42,6 +42,9 @@ pub struct ProjectData {
     /// `analysis\` に書いたピッチマークのファイルのハッシュ (`project.json` の最上位の `pitch_marks`)。
     /// ドキュメントの版には入れない。
     pub pitch_marks: Vec<PitchMarksHash>,
+    /// 歌い出しを試した結果 (`project.json` の最上位の `vocal_alignments`)。 ドキュメントの版には入れない。
+    /// (`track`、`source`) の組ごとに 1 つ。
+    pub vocal_alignments: Vec<VocalAlignment>,
 }
 
 /// `history.bin` の内容。
