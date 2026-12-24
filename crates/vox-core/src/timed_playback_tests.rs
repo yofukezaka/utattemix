@@ -258,21 +258,21 @@ type E1Case = (
 #[test]
 fn e1_timed_playback_matches_the_direct_plan() {
     // 音符の最短の長さは出だし 50 ms と残す母音 50 ms の 4800 フレームで、テストの音符はちょうど 4800 フレームなので
-    // 縮められない。 そのため、隣の音符を縮めることになる「音符 3 の長さ +480」と「音符 4 の開始 -480」は、時間マップが
-    // 恒等のまま。 縮める余地がある側は、音符 3 と 4 の境をずらした 2 例で確かめる
+    // 縮められない。 そのため、隣の音符を手で決めて元の位置に置くと、隣を縮めることになる「音符 3 の長さ +480」と
+    // 「音符 4 の開始 -480」は、時間マップが恒等のまま。 縮める余地がある側は、音符 3 と 4 の境をずらした 2 例で確かめる
     let cases: [E1Case; 11] = [
         ("B を +960", phrases_with(moved_b(960)), true, true, &[]),
         ("B を -960", phrases_with(moved_b(-960)), true, true, &[]),
         (
             "音符 3 の長さを +480 (最短の長さに当たって恒等)",
-            phrases_with(moved(&[(3, 0, 480)])),
+            phrases_with(moved(&[(3, 0, 480), (4, 0, 0)])),
             false,
             false,
             &[],
         ),
         (
             "音符 4 の開始を -480 (最短の長さに当たって恒等)",
-            phrases_with(moved(&[(4, -480, 0)])),
+            phrases_with(moved(&[(3, 0, 0), (4, -480, 0)])),
             false,
             false,
             &[],
@@ -286,7 +286,7 @@ fn e1_timed_playback_matches_the_direct_plan() {
         ),
         (
             "音符 3 の長さ +480 と音符 5 の音高 -200 セント",
-            phrases_with(|note| raise(5, -200.0)(moved(&[(3, 0, 480)])(note))),
+            phrases_with(|note| raise(5, -200.0)(moved(&[(3, 0, 480), (4, 0, 0)])(note))),
             false,
             true,
             &[],

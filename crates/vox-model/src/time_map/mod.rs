@@ -20,6 +20,8 @@ mod fixture;
 #[cfg(test)]
 mod full_propagation;
 #[cfg(test)]
+mod previous_rules;
+#[cfg(test)]
 mod proptests;
 
 pub use params::TimeMapParams;

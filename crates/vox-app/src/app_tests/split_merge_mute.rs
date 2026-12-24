@@ -14,7 +14,7 @@ use vox_testkit::wav_pcm16;
 
 use super::note_selection::{at, ids};
 use super::time_map_view::{bodies, moved, scene, voiced_at};
-use super::timing_drag::{R2, R3, timed, voiced};
+use super::timing_drag::{R2, R3, hand, timed, voiced};
 use super::timing_nudge::rows_below_name;
 use super::vocal_editor::{RATE, SCROLL_NOTCHES, note, note_fill};
 use super::*;
@@ -1752,14 +1752,18 @@ fn k12_a_mergeable_selection_shows_nothing() {
     }
 }
 
-/// 識別子 1 (1000〜1040 ms) は伸ばせず、2 (1040〜1340 ms) が続く。 3 は 2 の終わりから 1 フレーム空けて始まる。
-/// 2 を含む選択は、← / → で動かせず、理由 2 が出る。
+/// 識別子 1 (1000〜1040 ms) は手で決めた伸ばせない音符で、2 (1040〜1340 ms) が続く。 3 は 2 の終わりから
+/// 1 フレーム空けて始まる。 2 を含む選択は、← / → で動かせず、理由 2 が出る。
 fn after_unstretchable_with_gap(label: &str) -> Fixture {
     let mut third = timed(3, 1340, 1640);
     third.src.start.0 += 1;
     scene(
         label,
-        vec![timed(1, 1000, 1040), timed(2, 1040, 1340), third],
+        vec![
+            hand(timed(1, 1000, 1040), 1000, 40),
+            timed(2, 1040, 1340),
+            third,
+        ],
         Some(voiced(&[(1000, 1640)])),
     )
 }
@@ -1833,40 +1837,95 @@ fn k12_resetting_the_timing_of_the_leaving_note_allows_the_merge() {
     }
 }
 
-/// `split_merge_plan_tests.rs` の `two_hindered_runs` (1000 Hz、曲の長さ 1070) を 48 倍にした場面。 遠ざかる音符は、
-/// 列 (1・2) には 3 つ目、列 (5・6) には 7 つ目で、置かれる位置は順に (430 ms, 100 ms) と (970 ms, 100 ms)。
-fn two_hindered_scene(label: &str) -> Fixture {
+/// 仕様の「結合できない配置」の 2 つ目の例 (1000 Hz、曲の長さ 340) を 48 倍にした場面。 音符は 1 (100〜200 ms)、
+/// 2 (200〜300、手の値 (50, 100))、3 (300〜340、手の値 (300, 40)) で、曲の終わりとの間は 0。 聞こえる位置は順に
+/// x 0.5〜10.5、10.5〜30、30〜34。
+fn held_at_song_end_scene(label: &str) -> Fixture {
     let notes = vec![
-        note(1, 12480, 4800, 6000.0, 1.0),
-        moved(note(2, 17280, 1920, 6000.0, 1.0), 36480, 1920),
-        moved(note(3, 19200, 6240, 6000.0, 1.0), 23040, 4800),
-        note(4, 25440, 1920, 6000.0, 1.0),
-        note(5, 38400, 4800, 6000.0, 1.0),
-        moved(note(6, 43200, 1920, 6000.0, 1.0), 62400, 1920),
-        moved(note(7, 45120, 6240, 6000.0, 1.0), 48960, 4800),
+        note(1, 4800, 4800, 6000.0, 1.0),
+        moved(note(2, 9600, 4800, 6000.0, 1.0), 2400, 4800),
+        moved(note(3, 14400, 1920, 6000.0, 1.0), 14400, 1920),
     ];
-    short_scene(label, 51360, notes)
+    short_scene(label, 16320, notes)
 }
 
 #[test]
-fn k12_each_leaving_note_is_reset_in_turn_until_the_merge_is_possible() {
-    let mut fixture = two_hindered_scene("k12-two");
-    fixture.select(&[1, 2, 5, 6]);
+fn k12_a_merged_note_held_at_the_song_end_is_refused_until_its_values_are_reset() {
+    // 2 と 3 をまとめた音符は曲の終わりで終わるので終わりが動けず、書く値の開始 105 ms に置けない
+    for name in MERGE_OPERATIONS {
+        let mut fixture = held_at_song_end_scene("k12-held-refused");
+        assert_eq!(
+            fixture.placed(),
+            [(240, 4800), (5040, 9360), (14400, 1920)],
+            "前提"
+        );
+        fixture.select(&[2, 3]);
+        fixture.assert_merge_is_not_offered(name, 20.0, name);
+    }
+    for name in MERGE_ITEMS {
+        let mut fixture = held_at_song_end_scene("k12-held-hover");
+        fixture.select(&[2, 3]);
+        assert_eq!(fixture.refusals_around_hover(name, 20.0), (0, 1), "{name}");
+    }
+
+    let mut fixture = held_at_song_end_scene("k12-held-reset");
+    fixture.select(&[2, 3]);
+    fixture.press_j();
+    assert_eq!(rows_below_name(&fixture), [REFUSED]);
+
+    fixture.open_note_menu_at(at(&fixture, 20.0, BODY_Y));
+    fixture.press_note_menu_item(RESET_TIMING_LABEL);
+    assert_eq!(
+        [2, 3].map(|id| fixture.manual_timing_of(id)),
+        [None, None],
+        "値が消える"
+    );
+    fixture.press_j();
+    assert_eq!(fixture.note_ids(), [1, 2]);
+    assert_eq!(fixture.manual_timing_of(2), None);
+    assert_eq!(fixture.placed(), [(4800, 4800), (9600, 6720)]);
+    assert_eq!(rows_below_name(&fixture), [""; 0]);
+}
+
+/// 離れた 2 つの列の場面 (48000 Hz、曲の長さ 930 ms)。 前の列は、手で決めた音符のない 1 (50〜150 ms) と 2 (150〜250)。
+/// 後ろの列は `unmergeable_scene` の配置を 400 ms 後ろへ置いたもので、3 (660〜760) と 4 (760〜800、手の値の開始 1160)
+/// をまとめると、後ろの 5 (800〜930、手の値 (880, 100)) が値の位置から遠ざかる。
+fn one_hindered_run_of_two(label: &str) -> Fixture {
+    let notes = vec![
+        note(1, 2400, 4800, 6000.0, 1.0),
+        note(2, 7200, 4800, 6000.0, 1.0),
+        note(3, 31680, 4800, 6000.0, 1.0),
+        moved(note(4, 36480, 1920, 6000.0, 1.0), 55680, 1920),
+        moved(note(5, 38400, 6240, 6000.0, 1.0), 42240, 4800),
+    ];
+    short_scene(label, 44640, notes)
+}
+
+#[test]
+fn k12_resetting_the_one_leaving_note_allows_the_merge_of_both_runs() {
+    for name in MERGE_OPERATIONS {
+        let mut fixture = one_hindered_run_of_two("k12-two-refused");
+        fixture.select(&[1, 2, 3, 4]);
+        fixture.assert_merge_is_not_offered(name, 70.0, name);
+    }
+
+    let mut fixture = one_hindered_run_of_two("k12-two-reset");
+    fixture.select(&[1, 2, 3, 4]);
     fixture.press_j();
     assert_eq!(rows_below_name(&fixture), [REFUSED], "前提");
 
-    fixture.reset_timing_by_menu(3, 48.0);
-    fixture.select(&[1, 2, 5, 6]);
+    // 5 は (830 ms, 100 ms) に置かれる (x 83〜93)
+    fixture.reset_timing_by_menu(5, 88.0);
+    fixture.select(&[1, 2, 3, 4]);
     fixture.press_j();
-    assert_eq!(rows_below_name(&fixture), [REFUSED], "1 つ戻しても同じ文");
-    assert_eq!(fixture.note_ids(), [1, 2, 3, 4, 5, 6, 7]);
-
-    fixture.reset_timing_by_menu(7, 102.0);
-    fixture.select(&[1, 2, 5, 6]);
-    fixture.press_j();
-    assert_eq!(fixture.note_ids(), [1, 3, 4, 5, 7]);
-    assert_eq!(fixture.manual_timing_of(1), Some((12480, 8160)));
-    assert_eq!(fixture.manual_timing_of(5), Some((38400, 8160)));
+    assert_eq!(fixture.note_ids(), [1, 3, 5]);
+    // 前の列は値を書かずに結合し、後ろの列は聞こえる位置の 660〜830 ms を値に持つ
+    assert_eq!(fixture.manual_timing_of(1), None);
+    assert_eq!(fixture.manual_timing_of(3), Some((31680, 8160)));
+    assert_eq!(
+        fixture.placed(),
+        [(2400, 9600), (31680, 8160), (39840, 4800)]
+    );
     assert_eq!(rows_below_name(&fixture), [""; 0]);
 }
 

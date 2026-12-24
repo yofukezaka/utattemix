@@ -16,7 +16,7 @@ use crate::note_edit::merge_notes;
 use crate::project_tests;
 use crate::render_playback_tests::{Rig, note, phrases_with};
 use crate::split_merge_plan::{MergeDecision, plan_merge, plan_split};
-use crate::test_support::{TempDir, wait_idle};
+use crate::test_support::{TempDir, WAIT_LIMIT, wait_idle};
 use crate::timing_plan::TimingEdit;
 use crate::{
     AnalysisFrames, AnalysisHash, Cents, Command, FrameCount, Note, NoteId, OutputSpan, Phrase,
@@ -466,16 +466,16 @@ fn m2_every_boundary_matches_the_direct_check() {
 
 #[test]
 fn m2_a_split_that_would_move_a_displaced_note_is_refused() {
-    // 手で決めた C は、B が最短でも値の 600 に置けず 650 にいる。 B を分けると最短の合計が増えて C が動く。
+    // 手で決めた C は、A と B が最短でも値の 600 に置けず 650 にいる。 B を分けると最短の合計が増えて C が動く。
     let song = Song::new(
         1400,
         &[
-            (100, 400, Some((250, 300))),
+            (100, 400, Some((450, 300))),
             (400, 700, None),
             (700, 1000, Some((600, 300))),
         ],
     );
-    assert_eq!(song.spans(), vec![(250, 300), (550, 100), (650, 300)]);
+    assert_eq!(song.spans(), vec![(450, 100), (550, 100), (650, 300)]);
     assert_eq!(song.splittable(2), Vec::new());
     // 直接続く手の音符 B が値の 150 に置けず 200 にいるときは、A を分けられない。
     let song = Song::new(
@@ -522,20 +522,45 @@ fn m2_a_boundary_that_rounds_onto_an_edge_is_refused() {
 fn m3_split_a_note_stretched_by_a_neighbor_writes_both_values() {
     // (A の長さ, B の分け方)。 A を 1 フレーム伸び縮みさせると、B が逆に 1 フレーム縮み、伸びる。
     for (a_len, values) in [
-        (301, [(1301, 100), (1401, 199)]),
-        (299, [(1299, 100), (1399, 201)]),
+        (301, [(1301, 150), (1451, 149)]),
+        (299, [(1299, 150), (1449, 151)]),
     ] {
         let song = Song::new(
             3000,
             &[(1000, 1300, Some((1000, a_len))), (1300, 1600, None)],
         );
-        assert_eq!(song.plan(2, 1400), Some(Some(values)), "A の長さ {a_len}");
+        assert_eq!(song.plan(2, 1450), Some(Some(values)), "A の長さ {a_len}");
         assert_eq!(
-            song.split(2, 1400, Some(values)).spans(),
+            song.split(2, 1450, Some(values)).spans(),
             vec![(1000, a_len), values[0], values[1]],
             "A の長さ {a_len}"
         );
     }
+}
+
+#[test]
+fn m3_split_a_note_only_shifted_by_a_neighbor_writes_both_values() {
+    // B は、前の A が長くなり、後ろの D も後ろにあるので、長さを変えずに 50 ずれている。 値を書かずに分けると、
+    // 前の音符は最短の 100 になり、境が 1500 から 1450 へずれる。
+    let song = Song::new(
+        3000,
+        &[
+            (1000, 1300, Some((1000, 350))),
+            (1300, 1600, None),
+            (1600, 1900, Some((1650, 300))),
+        ],
+    );
+    assert_eq!(song.spans(), vec![(1000, 350), (1350, 300), (1650, 300)]);
+    assert_eq!(
+        song.split(2, 1450, None).spans(),
+        vec![(1000, 350), (1350, 100), (1450, 200), (1650, 300)]
+    );
+    let values = [(1350, 150), (1500, 150)];
+    assert_eq!(song.plan(2, 1450), Some(Some(values)));
+    assert_eq!(
+        song.split(2, 1450, Some(values)).spans(),
+        vec![(1000, 350), values[0], values[1], (1650, 300)]
+    );
 }
 
 #[test]
@@ -679,6 +704,13 @@ fn m8_split_and_merged_values_survive_saving_and_reopening() {
     );
     assert!(started, "保存を始められる");
     wait_idle(session);
+    // `wait_idle` はジョブだけを待つので、保存が終わるまで別に待つ
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while session.is_saving() {
+        session.poll();
+        assert!(Instant::now() < deadline, "保存が終わらない");
+        std::thread::yield_now();
+    }
     writer.open(&writer.dir("saved.voxproj"));
     let reopened = &mut writer.session;
 
@@ -888,7 +920,7 @@ fn back_glued() -> Song {
     Song::new(
         3000,
         &[
-            (1000, 1300, Some((1150, 300))),
+            (1000, 1300, Some((1350, 300))),
             (1300, 1600, None),
             (1600, 1900, Some((1500, 300))),
         ],
@@ -900,7 +932,7 @@ fn back_apart(gap: u64, start: i64) -> Song {
     Song::new(
         3000,
         &[
-            (1000, 1300, Some((1150, 300))),
+            (1000, 1300, Some((1350, 300))),
             (1300, 1600, None),
             (1600 + gap, 1900 + gap, Some((start, 300))),
         ],
@@ -925,7 +957,7 @@ fn back_two_displaced() -> Song {
     Song::new(
         3000,
         &[
-            (1000, 1300, Some((1150, 300))),
+            (1000, 1300, Some((1350, 300))),
             (1300, 1600, None),
             (1600, 1900, Some((1500, 300))),
             (1900, 2200, Some((1620, 300))),
@@ -933,26 +965,27 @@ fn back_two_displaced() -> Song {
     )
 }
 
-/// A (手の値 1250)・B・C がくっつく。 A と B の間は `gap`。
+/// A (手の値 1450)・B・C がくっつく。 A と B の間は `gap`。
 fn front_auto_run(gap: u64) -> Song {
     Song::new(
         1900 + gap * 2,
         &[
-            (1000, 1300, Some((1250, 300))),
+            (1000, 1300, Some((1450, 300))),
             (1300 + gap, 1600 + gap, None),
             (1600 + gap, 1900 + gap, None),
         ],
     )
 }
 
-/// A (手の値 1650)・B (手の値)・C がくっつく。 A と B の間は `gap`。 曲の終わりの間は 100。
+/// A (手の値 1750)・B (手の値)・C がくっつく。 A と B の間は `gap`。 C の後ろは、長い間を挟んで D。
 fn front_hand_run(gap: u64) -> Song {
     Song::new(
-        2000 + gap,
+        3000,
         &[
-            (1000, 1300, Some((1650, 300))),
+            (1000, 1300, Some((1750, 300))),
             (1300 + gap, 1600 + gap, Some((1500, 100))),
             (1600 + gap, 1900 + gap, None),
+            (2000 + gap, 2300 + gap, None),
         ],
     )
 }
@@ -969,24 +1002,25 @@ fn front_long_auto_run(start: i64) -> Song {
     )
 }
 
-/// A (手の値 1750) と、長い間の後ろの B (手の値)・C。 曲の終わりの間は 100。
+/// A (手の値 1750) と、長い間の後ろの B (手の値)・C。 C の後ろは、長い間を挟んで D。
 fn front_long_hand_run() -> Song {
     Song::new(
-        2100,
+        3000,
         &[
             (1000, 1300, Some((1750, 300))),
             (1400, 1700, Some((1500, 100))),
             (1700, 2000, None),
+            (2050, 2350, None),
         ],
     )
 }
 
-/// A (手の値 1250)・E・B・C がくっつく。
+/// A (手の値 1650)・E・B・C がくっつく。 曲の終わりの間は 0。
 fn front_one_between_auto_run() -> Song {
     Song::new(
-        3000,
+        2200,
         &[
-            (1000, 1300, Some((1250, 300))),
+            (1000, 1300, Some((1650, 300))),
             (1300, 1600, None),
             (1600, 1900, None),
             (1900, 2200, None),
@@ -994,15 +1028,16 @@ fn front_one_between_auto_run() -> Song {
     )
 }
 
-/// A (手の値 1850)・E・B (手の値)・C がくっつく。 曲の終わりの間は 100。
+/// A (手の値 1850)・E・B (手の値)・C がくっつく。 C の後ろは、長い間を挟んで D。
 fn front_one_between_hand_run() -> Song {
     Song::new(
-        2300,
+        3000,
         &[
             (1000, 1300, Some((1850, 300))),
             (1300, 1600, None),
             (1600, 1900, Some((1600, 300))),
             (1900, 2200, None),
+            (2300, 2600, None),
         ],
     )
 }
@@ -1038,7 +1073,7 @@ fn two_runs(last: Option<(i64, u64)>) -> Song {
     Song::new(
         3000,
         &[
-            (1000, 1300, Some((1150, 300))),
+            (1000, 1300, Some((1350, 300))),
             (1300, 1600, None),
             (1600, 1900, Some((1500, 300))),
             (1900, 2200, None),
@@ -1059,15 +1094,11 @@ fn hand_in_the_middle() -> Song {
     )
 }
 
-/// 長さ 40 (伸ばせない) の B と C に、手の値を持つ D がくっつく。
+/// 曲の頭の長さ 40 (伸ばせない) の B と C に、手の値を持つ D がくっつく。
 fn unstretchable_before_hand_placed() -> Song {
     Song::new(
         3000,
-        &[
-            (1000, 1040, None),
-            (1040, 1340, None),
-            (1340, 1640, Some((1100, 300))),
-        ],
+        &[(0, 40, None), (40, 340, None), (340, 640, Some((100, 300)))],
     )
 }
 
@@ -1089,10 +1120,10 @@ fn before_the_end(len: u64, middle: i64, last: u64) -> Song {
     )
 }
 
-/// `before_the_end` の 3 つ目の後ろに、手の値のない伸ばせない音符がくっつく。
+/// `before_the_end` の 3 つ目の後ろに、手の値のない伸ばせない音符がくっつき、曲の終わりに届く。
 fn before_an_unstretchable_note() -> Song {
     Song::new(
-        1000,
+        570,
         &[
             (260, 360, None),
             (360, 400, Some((760, 40))),
@@ -1114,18 +1145,16 @@ fn hand_less_run_before_the_end() -> Song {
     )
 }
 
-/// 2 つの列のそれぞれの後ろに、別々の R (3 つ目と 7 つ目) がある曲。
-fn two_hindered_runs() -> Song {
+/// くっつく 2 つと、長い間の後ろの `hand_less_run_before_the_end`。 R (5 つ目) が当たるのは、後ろの列だけ。
+fn two_runs_one_hindered() -> Song {
     Song::new(
-        1070,
+        711,
         &[
-            (260, 360, None),
-            (360, 400, Some((760, 40))),
-            (400, 530, Some((480, 100))),
-            (530, 570, None),
-            (800, 900, None),
-            (900, 940, Some((1300, 40))),
-            (940, 1070, Some((1020, 100))),
+            (0, 100, None),
+            (100, 200, None),
+            (310, 510, None),
+            (510, 550, None),
+            (610, 711, Some((410, 151))),
         ],
     )
 }
@@ -1143,13 +1172,25 @@ fn hindering_note_heads_another_run() -> Song {
     )
 }
 
+/// A と、手の値を持つ B・C。 B と C をまとめた音符は、終わりの間が 0 の最後の音符になる。
+fn merged_note_held_at_song_end() -> Song {
+    Song::new(
+        340,
+        &[
+            (100, 200, None),
+            (200, 300, Some((50, 100))),
+            (300, 340, Some((300, 40))),
+        ],
+    )
+}
+
 /// 上の、結合の曲のすべて。
 pub(crate) fn merge_songs() -> Vec<Song> {
     vec![
         back_glued(),
         back_apart(10, 1510),
         back_apart(100, 1550),
-        back_one_between((900, 300)),
+        back_one_between((1400, 300)),
         back_one_between((1150, 300)),
         back_two_displaced(),
         front_auto_run(0),
@@ -1161,8 +1202,8 @@ pub(crate) fn merge_songs() -> Vec<Song> {
         front_one_between_auto_run(),
         front_one_between_hand_run(),
         both_sides(),
-        between_hand_placed((1150, 300), 1650),
-        between_hand_placed((1000, 500), 1550),
+        between_hand_placed((1400, 100), 1650),
+        between_hand_placed((1400, 300), 1650),
         two_runs(None),
         two_runs(Some((2200, 300))),
         hand_in_the_middle(),
@@ -1171,7 +1212,7 @@ pub(crate) fn merge_songs() -> Vec<Song> {
         before_the_end(530, 760, 100),
         before_an_unstretchable_note(),
         hand_less_run_before_the_end(),
-        two_hindered_runs(),
+        two_runs_one_hindered(),
         hindering_note_heads_another_run(),
     ]
 }
@@ -1227,10 +1268,10 @@ fn m5_a_run_with_notes_that_cannot_stretch() {
     // 列の最短の長さの合計が 140 から 100 になり、D が値の 1100 へ戻る。 値は書かない
     assert_merge(
         &unstretchable_before_hand_placed(),
-        &[(1, (1000, 40)), (2, (1040, 100)), (3, (1140, 300))],
+        &[(1, (0, 40)), (2, (40, 100)), (3, (140, 300))],
         &[1, 2],
         &[],
-        &[(1, (1000, 100)), (3, (1100, 300))],
+        &[(1, (0, 100)), (3, (100, 300))],
     );
     assert_merge(
         &unstretchable_hand_placed(),
@@ -1246,56 +1287,43 @@ fn m5_the_hand_placed_note_behind_returns() {
     // つながる: D が値の 1500 へ戻り、まとめた音符の終わりも一緒に動く
     assert_merge(
         &back_glued(),
-        &[(1, (1150, 300)), (2, (1450, 100)), (3, (1550, 300))],
+        &[(1, (1350, 100)), (2, (1450, 100)), (3, (1550, 300))],
         &[1, 2],
-        &[(1, (1150, 400))],
-        &[(1, (1150, 350)), (3, (1500, 300))],
+        &[(1, (1350, 200))],
+        &[(1, (1350, 150)), (3, (1500, 300))],
     );
     // 短い間: 終わりは D の新しい開始 - 10
     assert_merge(
         &back_apart(10, 1510),
-        &[(1, (1150, 300)), (2, (1450, 100)), (3, (1560, 300))],
+        &[(1, (1350, 100)), (2, (1450, 100)), (3, (1560, 300))],
         &[1, 2],
-        &[(1, (1150, 400))],
-        &[(1, (1150, 350)), (3, (1510, 300))],
+        &[(1, (1350, 200))],
+        &[(1, (1350, 150)), (3, (1510, 300))],
     );
-    // 長い間: 間は G (10) のままで、終わりが D と同じ 10 だけ動く
+    // 長い間: 間は G (10) のままで、終わりが D と同じ 210 だけ動く
     assert_merge(
         &back_apart(100, 1550),
-        &[(1, (1150, 300)), (2, (1450, 100)), (3, (1560, 300))],
+        &[(1, (1350, 300)), (2, (1650, 100)), (3, (1760, 300))],
         &[1, 2],
-        &[(1, (1150, 400))],
-        &[(1, (1150, 390)), (3, (1550, 300))],
+        &[(1, (1350, 400))],
+        &[(1, (1350, 190)), (3, (1550, 300))],
     );
     // 手で決めていない音符を 1 つ挟む: 挟まれた音符は最短のままで、終わりが D と同じ 50 だけ動く
     assert_merge(
-        &back_one_between((900, 300)),
+        &back_one_between((1400, 300)),
         &[
-            (1, (900, 300)),
-            (2, (1200, 400)),
+            (1, (1400, 100)),
+            (2, (1500, 100)),
             (3, (1600, 100)),
             (4, (1700, 300)),
         ],
         &[1, 2],
-        &[(1, (900, 700))],
-        &[(1, (900, 650)), (3, (1550, 100)), (4, (1650, 300))],
+        &[(1, (1400, 200))],
+        &[(1, (1400, 150)), (3, (1550, 100)), (4, (1650, 300))],
     );
-    // 同じ形で、まとめた音符がもとの長さ以下なら縮まないので、D も終わりも動かない
+    // 同じ形で、D が値の位置にいれば、まとめても D と終わりは動かない
     assert_merge(
         &back_one_between((1150, 300)),
-        &[
-            (1, (1150, 300)),
-            (2, (1450, 150)),
-            (3, (1600, 100)),
-            (4, (1700, 300)),
-        ],
-        &[1, 2],
-        &[(1, (1150, 450))],
-        &[(1, (1150, 450)), (3, (1600, 100)), (4, (1700, 300))],
-    );
-    // その後ろにも送られた音符がある: 最も前の D と一緒に、F も値の 1620 へ戻る
-    assert_merge(
-        &back_two_displaced(),
         &[
             (1, (1150, 300)),
             (2, (1450, 100)),
@@ -1304,27 +1332,40 @@ fn m5_the_hand_placed_note_behind_returns() {
         ],
         &[1, 2],
         &[(1, (1150, 400))],
-        &[(1, (1150, 350)), (3, (1500, 120)), (4, (1620, 300))],
+        &[(1, (1150, 400)), (3, (1550, 100)), (4, (1650, 300))],
+    );
+    // その後ろにも送られた音符がある: 最も前の D と一緒に、F も値の 1620 へ戻る
+    assert_merge(
+        &back_two_displaced(),
+        &[
+            (1, (1350, 100)),
+            (2, (1450, 100)),
+            (3, (1550, 100)),
+            (4, (1650, 300)),
+        ],
+        &[1, 2],
+        &[(1, (1350, 200))],
+        &[(1, (1350, 150)), (3, (1500, 120)), (4, (1620, 300))],
     );
 }
 
 #[test]
 fn m5_the_front_note_returns_to_a_run_without_hand_placed_notes() {
-    // つながる: B が最短で 1200 に止まっていた A が、値の 1250 へ戻る。 値は書かない
+    // つながる: B と C が最短で 1400 に止まっていた A が、値の 1450 へ戻る。 値は書かない
     assert_merge(
         &front_auto_run(0),
-        &[(1, (1200, 300)), (2, (1500, 100)), (3, (1600, 300))],
+        &[(1, (1400, 300)), (2, (1700, 100)), (3, (1800, 100))],
         &[2, 3],
         &[],
-        &[(1, (1250, 300)), (2, (1550, 350))],
+        &[(1, (1450, 300)), (2, (1750, 150))],
     );
     // 短い間
     assert_merge(
         &front_auto_run(10),
-        &[(1, (1200, 300)), (2, (1510, 100)), (3, (1610, 300))],
+        &[(1, (1400, 300)), (2, (1710, 100)), (3, (1810, 100))],
         &[2, 3],
         &[],
-        &[(1, (1250, 300)), (2, (1560, 350))],
+        &[(1, (1450, 300)), (2, (1760, 150))],
     );
     // 長い間: 手で決めていない B の開始は動かないので、結合しても A は戻らない
     assert_merge(
@@ -1334,59 +1375,80 @@ fn m5_the_front_note_returns_to_a_run_without_hand_placed_notes() {
         &[],
         &[(1, (1290, 100)), (2, (1400, 600))],
     );
-    // 手で決めていない音符を 1 つ挟む: E の終わりは動かないので、A は戻らない
+    // 手で決めていない音符を 1 つ挟む: 挟まれた E は最短のまま後ろへずれて、A が値の 1650 へ戻る
     assert_merge(
         &front_one_between_auto_run(),
         &[
-            (1, (1200, 300)),
-            (2, (1500, 100)),
-            (3, (1600, 300)),
-            (4, (1900, 300)),
+            (1, (1600, 300)),
+            (2, (1900, 100)),
+            (3, (2000, 100)),
+            (4, (2100, 100)),
         ],
         &[3, 4],
         &[],
-        &[(1, (1200, 300)), (2, (1500, 100)), (3, (1600, 600))],
+        &[(1, (1650, 300)), (2, (1950, 100)), (3, (2050, 150))],
     );
 }
 
 #[test]
 fn m5_the_front_note_returns_to_a_run_with_a_hand_placed_note() {
-    // つながる: A が値の 1650 へ戻り、A が最短でも足りない分、まとめた音符の始まりが後ろへ送られる
+    // つながる: A が値の 1750 へ戻り、A が最短でも足りない分、まとめた音符の始まりが後ろへ送られる
     assert_merge(
         &front_hand_run(0),
-        &[(1, (1600, 100)), (2, (1700, 100)), (3, (1800, 100))],
+        &[
+            (1, (1690, 100)),
+            (2, (1790, 100)),
+            (3, (1890, 100)),
+            (4, (2000, 300)),
+        ],
         &[2, 3],
-        &[(2, (1700, 200))],
-        &[(1, (1650, 100)), (2, (1750, 200))],
+        &[(2, (1790, 200))],
+        &[(1, (1750, 100)), (2, (1850, 140)), (4, (2000, 300))],
     );
     // 短い間
     assert_merge(
         &front_hand_run(10),
-        &[(1, (1600, 100)), (2, (1710, 100)), (3, (1810, 100))],
+        &[
+            (1, (1690, 100)),
+            (2, (1800, 100)),
+            (3, (1900, 100)),
+            (4, (2010, 300)),
+        ],
         &[2, 3],
-        &[(2, (1710, 200))],
-        &[(1, (1650, 100)), (2, (1760, 200))],
+        &[(2, (1800, 200))],
+        &[(1, (1750, 100)), (2, (1860, 140)), (4, (2010, 300))],
     );
     // 長い間
     assert_merge(
         &front_long_hand_run(),
-        &[(1, (1690, 100)), (2, (1800, 100)), (3, (1900, 100))],
+        &[
+            (1, (1730, 100)),
+            (2, (1840, 100)),
+            (3, (1940, 100)),
+            (4, (2050, 300)),
+        ],
         &[2, 3],
-        &[(2, (1800, 200))],
-        &[(1, (1750, 100)), (2, (1860, 200))],
+        &[(2, (1840, 200))],
+        &[(1, (1750, 100)), (2, (1860, 180)), (4, (2050, 300))],
     );
     // 手で決めていない音符を 1 つ挟む。 手で決めた B の後ろが手で決めていない C なので、B の長さは 300 のまま
     assert_merge(
         &front_one_between_hand_run(),
         &[
-            (1, (1400, 300)),
-            (2, (1700, 100)),
-            (3, (1800, 300)),
-            (4, (2100, 100)),
+            (1, (1690, 100)),
+            (2, (1790, 100)),
+            (3, (1890, 300)),
+            (4, (2190, 100)),
+            (5, (2300, 300)),
         ],
         &[3, 4],
-        &[(3, (1800, 400))],
-        &[(1, (1490, 300)), (2, (1790, 100)), (3, (1890, 400))],
+        &[(3, (1890, 400))],
+        &[
+            (1, (1850, 100)),
+            (2, (1950, 100)),
+            (3, (2050, 240)),
+            (5, (2300, 300)),
+        ],
     );
 }
 
@@ -1396,13 +1458,13 @@ fn m5_hand_placed_notes_off_their_values_on_both_sides() {
     assert_merge(
         &both_sides(),
         &[
-            (1, (1490, 100)),
-            (2, (1590, 300)),
+            (1, (1690, 100)),
+            (2, (1790, 100)),
             (3, (1890, 100)),
             (4, (1990, 300)),
         ],
         &[2, 3],
-        &[(2, (1590, 400))],
+        &[(2, (1790, 200))],
         &[(1, (1790, 100)), (2, (1890, 100)), (4, (1990, 300))],
     );
 }
@@ -1411,29 +1473,29 @@ fn m5_hand_placed_notes_off_their_values_on_both_sides() {
 fn m5_a_run_between_hand_placed_notes() {
     // 後ろの D だけが値の 1650 へ戻るので、値は書かない
     assert_merge(
-        &between_hand_placed((1150, 300), 1650),
+        &between_hand_placed((1400, 100), 1650),
         &[
-            (1, (1150, 300)),
-            (2, (1450, 150)),
+            (1, (1400, 100)),
+            (2, (1500, 100)),
             (3, (1600, 100)),
             (4, (1700, 300)),
         ],
         &[2, 3],
         &[],
-        &[(1, (1150, 300)), (2, (1450, 200)), (4, (1650, 300))],
+        &[(1, (1400, 100)), (2, (1500, 150)), (4, (1650, 300))],
     );
-    // 値を書かないと、D を値の位置に置くために前の A が縮む。 値を書くと A は変わらず、D だけが戻る
+    // 値を書かないと、空いた所へ前の A が値の長さの方へ伸びる。 値を書くと A は変わらず、D だけが戻る
     assert_merge(
-        &between_hand_placed((1000, 500), 1550),
+        &between_hand_placed((1400, 300), 1650),
         &[
-            (1, (1000, 500)),
+            (1, (1400, 100)),
             (2, (1500, 100)),
             (3, (1600, 100)),
             (4, (1700, 300)),
         ],
         &[2, 3],
         &[(2, (1500, 200))],
-        &[(1, (1000, 500)), (2, (1500, 100)), (4, (1600, 300))],
+        &[(1, (1400, 100)), (2, (1500, 150)), (4, (1650, 300))],
     );
 }
 
@@ -1444,29 +1506,29 @@ fn m5_two_runs_are_judged_one_after_the_other() {
     assert_merge(
         &two_runs(Some((2200, 300))),
         &[
-            (1, (1150, 300)),
+            (1, (1350, 100)),
             (2, (1450, 100)),
             (3, (1550, 300)),
             (4, (1850, 350)),
             (5, (2200, 300)),
         ],
         &[1, 2, 4, 5],
-        &[(1, (1150, 400)), (4, (1800, 700))],
-        &[(1, (1150, 350)), (3, (1500, 300)), (4, (1800, 700))],
+        &[(1, (1350, 200)), (4, (1800, 700))],
+        &[(1, (1350, 150)), (3, (1500, 300)), (4, (1800, 700))],
     );
     // 2 つ目の列に手で決めた音符がなければ、動いた後の位置と比べて、値を書かない
     assert_merge(
         &two_runs(None),
         &[
-            (1, (1150, 300)),
+            (1, (1350, 100)),
             (2, (1450, 100)),
             (3, (1550, 300)),
             (4, (1850, 350)),
             (5, (2200, 300)),
         ],
         &[1, 2, 4, 5],
-        &[(1, (1150, 400))],
-        &[(1, (1150, 350)), (3, (1500, 300)), (4, (1800, 700))],
+        &[(1, (1350, 200))],
+        &[(1, (1350, 150)), (3, (1500, 300)), (4, (1800, 700))],
     );
 }
 
@@ -1595,45 +1657,26 @@ fn m5_a_run_without_hand_placed_notes_can_be_refused_too() {
 }
 
 #[test]
-fn m5_two_runs_can_be_hindered_by_different_notes() {
-    let selected = [1, 2, 5, 6];
-    let cleared = |ids: &[u64]| {
-        let mut song = two_hindered_runs();
-        for &id in ids {
-            let index = song.index(id);
-            song.notes[index].timing.manual = None;
-        }
-        song
-    };
+fn m5_a_hindered_run_refuses_the_whole_selection() {
+    let selected = [1, 2, 3, 4];
+    let song = two_runs_one_hindered();
     assert_eq!(
-        two_hindered_runs().placed(),
+        song.placed(),
         vec![
-            (1, (260, 130)),
-            (2, (390, 40)),
-            (3, (430, 100)),
-            (4, (530, 40)),
-            (5, (800, 130)),
-            (6, (930, 40)),
-            (7, (970, 100))
+            (1, (0, 100)),
+            (2, (100, 100)),
+            (3, (310, 200)),
+            (4, (510, 40)),
+            (5, (560, 151))
         ]
     );
-    assert_eq!(
-        two_hindered_runs().merge_plan(&selected),
-        MOVES_HAND_PLACED_NOTE
-    );
-    // 片方の R の値を消しても、もう片方の列が結合できないので、全体ができない。 3 を消すと当たるのは後ろの列だけ、
-    // 7 を消すと前の列だけ
-    for (id, free, hindered) in [(3, [1, 2], [5, 6]), (7, [5, 6], [1, 2])] {
-        let song = cleared(&[id]);
-        let plan = song.merge_plan(&free);
-        assert!(matches!(plan, Some(MergePlan::Merge(..))), "{id}: {plan:?}");
-        assert_eq!(song.merge_plan(&hindered), MOVES_HAND_PLACED_NOTE, "{id}");
-        assert_eq!(song.merge_plan(&selected), MOVES_HAND_PLACED_NOTE, "{id}");
-    }
-    assert_eq!(
-        cleared(&[3, 7]).merge_plan(&selected),
-        merge_of(&selected, &[(1, (260, 170)), (5, (800, 170))])
-    );
+    let plan = song.merge_plan(&[1, 2]);
+    assert!(matches!(plan, Some(MergePlan::Merge(..))), "{plan:?}");
+    assert_eq!(song.merge_plan(&[3, 4]), MOVES_HAND_PLACED_NOTE);
+    assert_eq!(song.merge_plan(&selected), MOVES_HAND_PLACED_NOTE);
+    let mut song = two_runs_one_hindered();
+    song.notes[4].timing.manual = None;
+    assert_eq!(song.merge_plan(&selected), merge_of(&selected, &[]));
 }
 
 #[test]
@@ -1663,6 +1706,21 @@ fn m5_a_note_in_another_run_can_hinder_the_merge() {
     let mut song = hindering_note_heads_another_run();
     song.notes[2].timing.manual = None;
     assert_eq!(song.merge_plan(&[1, 2, 3, 4]), merge_of(&[1, 2, 3, 4], &[]));
+}
+
+#[test]
+fn m5_a_merged_note_held_behind_at_a_fixed_song_end_is_refused() {
+    let song = merged_note_held_at_song_end();
+    assert_eq!(
+        song.placed(),
+        vec![(1, (5, 100)), (2, (105, 195)), (3, (300, 40))]
+    );
+    // まとめた値の開始は 105 だが、曲の終わりに固定された音符は、前の A のもとの終わり 200 より前に置けない
+    assert_eq!(
+        song.joined(1, 2, Some((105, 235))).placed(),
+        vec![(1, (100, 100)), (2, (200, 140))]
+    );
+    assert_eq!(song.merge_plan(&[2, 3]), MOVES_HAND_PLACED_NOTE);
 }
 
 /// 結合の総当たりの、乱数の曲 (3〜5 音符)。
@@ -1763,11 +1821,8 @@ struct Refused {
     count: usize,
 }
 
-/// 断る配置の「結合の例外」の R (開始が動いた最も前の手で決めた音符) を調べる。 R が、まとめた音符より後ろの、
-/// 終わりが動けない音符 (終わりの間が 0 の最後の音符か、次が、つながるか短い間を挟む、手で決めていない伸ばせない
-/// 音符) で、もとの開始位置へ近づき値から遠ざかる、という形でなければ落ちる。 返り値は (R の識別子, 種類)。
-#[track_caller]
-fn refused_note(refused: &Refused, context: &str) -> (u64, &'static str) {
+/// まとめる前の版 `before` の、列の端を書いたまとめた音符の版と、その値。
+fn joined_with_ends(refused: &Refused) -> (Song, Span) {
     let Refused {
         before,
         head,
@@ -1778,9 +1833,98 @@ fn refused_note(refused: &Refused, context: &str) -> (u64, &'static str) {
     let start = old[index].1.0;
     let (last_start, last_len) = old[index + count - 1].1;
     let value = (start, (last_start + last_len as i64 - start) as u64);
-    let merged = before.joined(index, *count, Some(value));
+    (before.joined(index, *count, Some(value)), value)
+}
+
+/// 音符 `index` の出だしより後ろに、有声のフレームがない (伸ばせない)。
+fn has_no_voiced_part(song: &Song, index: usize) -> bool {
+    let src = song.notes[index].src;
+    let hop = u64::from(song.frames.hop());
+    (src.start.0 + 50..src.end.0)
+        .all(|at| song.frames.class()[(at / hop) as usize] != FrameClass::Voiced)
+}
+
+/// 音符 `index` より前の音符を、もとの位置から左へは動かさず、最短以下の長さで詰めたときの、`index` の開始の
+/// 下限。 長い間を 0 とし、長さも短めに見積もるので、design doc の「開始の下限」を超えない。
+fn start_floor(song: &Song, index: usize) -> i64 {
+    let (mut end, mut previous_src_end, mut hand_before) = (0, 0, false);
+    for (position, note) in song.notes[..=index].iter().enumerate() {
+        let gap = note.src.start.0 - previous_src_end;
+        let continues = position > 0 && gap <= 10;
+        hand_before &= continues;
+        let floor = end + if continues { gap as i64 } else { 0 };
+        if position == index {
+            return floor;
+        }
+        let manual = note.timing.manual.is_some();
+        let start = if manual || hand_before {
+            floor
+        } else {
+            floor.max(note.src.start.0 as i64)
+        };
+        let len = note.src.end.0 - note.src.start.0;
+        let shortest = if has_no_voiced_part(song, position) {
+            len
+        } else {
+            len.min(100)
+        };
+        end = start + shortest as i64;
+        previous_src_end = note.src.end.0;
+        hand_before |= manual;
+    }
+    unreachable!("知っている音符")
+}
+
+/// 断る配置が 2 つ目の種類かを調べる。 まとめた音符から 0 フレームの曲の終わりまで、手で決めていない伸ばせない
+/// 音符だけが続き (0 個を含む)、書く開始位置が開始の下限より前で置けない。
+fn merged_note_is_held_behind(refused: &Refused) -> bool {
+    let index = refused.before.index(refused.head);
+    let (merged, value) = joined_with_ends(refused);
+    let ends_at_song_end = merged
+        .notes
+        .last()
+        .is_some_and(|last| last.src.end.0 == merged.source_len);
+    let only_rigid_autos_follow = (index + 1..merged.notes.len()).all(|next| {
+        merged.notes[next].src.start.0 - merged.notes[next - 1].src.end.0 <= 10
+            && merged.notes[next].timing.manual.is_none()
+            && has_no_voiced_part(&merged, next)
+    });
+    ends_at_song_end
+        && only_rigid_autos_follow
+        && value.0 < start_floor(&merged, index)
+        && value.0 < merged.placed()[index].1.0
+}
+
+/// まとめる列の音符の手の値を消した版で結合できるか。 計画が返すかは、テスト側の判定と一致する。
+#[track_caller]
+fn mergeable_without_member_values(song: &Song, selected: &[u64], context: &str) -> bool {
+    let mut song = song.clone();
+    for (head, count) in runs_of(&song, selected) {
+        let index = song.index(head);
+        for note in &mut song.notes[index..index + count] {
+            note.timing.manual = None;
+        }
+    }
+    let mergeable = judge_merge(&song, selected).is_ok();
+    let plan = song.merge_plan(selected);
+    assert_eq!(
+        matches!(plan, Some(MergePlan::Merge(..))),
+        mergeable,
+        "{context}"
+    );
+    mergeable
+}
+
+/// 断る配置の「結合の例外」の R (開始が動いた最も前の手で決めた音符) を調べる。 R が、まとめた音符より後ろの、
+/// 終わりが動けない音符 (その音符から終わりの間が 0 の曲の終わりまで、つながるか短い間を挟む、手で決めていない
+/// 伸ばせない音符だけが続く。 0 個を含む) で、もとの開始位置へ近づき値から遠ざかる、という形でなければ落ちる。 返り値は (R の識別子, 種類)。
+#[track_caller]
+fn refused_note(refused: &Refused, context: &str) -> (u64, &'static str) {
+    let Refused { before, head, .. } = refused;
+    let index = before.index(*head);
+    let (merged, _) = joined_with_ends(refused);
     let new = merged.placed();
-    let old: HashMap<u64, Span> = old.into_iter().collect();
+    let old: HashMap<u64, Span> = before.placed().into_iter().collect();
     let position = (0..merged.notes.len())
         .find(|&position| {
             let (id, (start, _)) = new[position];
@@ -1789,21 +1933,22 @@ fn refused_note(refused: &Refused, context: &str) -> (u64, &'static str) {
         .unwrap_or_else(|| panic!("R がない: {context}"));
     assert!(position > index, "R がまとめた音符より前: {context}");
     let note = &merged.notes[position];
-    let kind = match merged.notes.get(position + 1) {
-        None => {
-            assert_eq!(merged.source_len, note.src.end.0, "終わりの間: {context}");
-            "結合できない (曲の終わり)"
-        }
-        Some(next) => {
-            let solver = merged.with_input(PlacementSolver::new).expect("解ける曲");
-            assert!(
-                next.src.start.0 - note.src.end.0 <= 10
-                    && next.timing.manual.is_none()
-                    && !solver.notes()[position + 1].stretchable,
-                "R の終わりが動ける: {context}"
-            );
-            "結合できない (伸ばせない音符の前)"
-        }
+    let last = merged.notes.last().expect("音符");
+    assert_eq!(merged.source_len, last.src.end.0, "終わりの間: {context}");
+    let solver = merged.with_input(PlacementSolver::new).expect("解ける曲");
+    for next in position + 1..merged.notes.len() {
+        let after = &merged.notes[next];
+        assert!(
+            after.src.start.0 - merged.notes[next - 1].src.end.0 <= 10
+                && after.timing.manual.is_none()
+                && !solver.notes()[next].stretchable,
+            "R の終わりが動ける: {context}"
+        );
+    }
+    let kind = if position + 1 == merged.notes.len() {
+        "結合できない (曲の終わり)"
+    } else {
+        "結合できない (伸ばせない音符の前)"
     };
     let (from, to) = (old[&note.id.0].0, new[position].1.0);
     let original = note.src.start.0 as i64;
@@ -2023,12 +2168,14 @@ fn m5_exhaustive() {
             "列の音符に無声の部分がある",
             "結合できない (曲の終わり)",
             "結合できない (伸ばせない音符の前)",
+            "結合できない (まとめた音符が曲の終わりに固定)",
             "結合できない (手で決めた音符がない列)",
-            "結合できない (R を順に消す)",
         ])
         .map(|&kind| (kind, 0))
         .collect();
     let mut count = |kind: &'static str| *counts.get_mut(kind).expect("知っている種類") += 1;
+    // 2 つ目の種類のうち、列の手の値を消すと結合できるもの・できないもの
+    let mut cleared_members = (0, 0);
 
     for (number, song) in songs.iter().enumerate() {
         let m0 = song.time_map();
@@ -2045,17 +2192,28 @@ fn m5_exhaustive() {
                 Ok(judged) => judged,
                 Err(refused) => {
                     assert_eq!(plan, MOVES_HAND_PLACED_NOTE, "{}", context());
-                    let (_, kind) = refused_note(&refused, &context());
-                    count(kind);
                     let index = refused.before.index(refused.head);
                     let members = &refused.before.notes[index..index + refused.count];
                     if members.iter().all(|note| note.timing.manual.is_none()) {
                         count("結合できない (手で決めた音符がない列)");
                     }
-                    let cleared = clear_until_mergeable(song, &selected, &context());
-                    assert!(cleared <= runs_of(song, &selected).len(), "{}", context());
-                    if cleared >= 2 {
-                        count("結合できない (R を順に消す)");
+                    if merged_note_is_held_behind(&refused) {
+                        count("結合できない (まとめた音符が曲の終わりに固定)");
+                        if mergeable_without_member_values(song, &selected, &context()) {
+                            cleared_members.0 += 1;
+                        } else {
+                            cleared_members.1 += 1;
+                        }
+                    } else {
+                        let (_, kind) = refused_note(&refused, &context());
+                        count(kind);
+                        // 曲の終わりに届く R は 1 つだけなので、1 つ消せば結合できる
+                        assert_eq!(
+                            clear_until_mergeable(song, &selected, &context()),
+                            1,
+                            "{}",
+                            context()
+                        );
                     }
                     continue;
                 }
@@ -2099,6 +2257,22 @@ fn m5_exhaustive() {
         }
     }
     eprintln!("曲 {}、内訳 {counts:#?}", songs.len());
+    eprintln!("曲の終わりに固定で、列の手の値を消すと (できる, できない) = {cleared_members:?}");
+    let refusals = [
+        "結合できない (曲の終わり)",
+        "結合できない (伸ばせない音符の前)",
+        "結合できない (まとめた音符が曲の終わりに固定)",
+        "結合できない (手で決めた音符がない列)",
+    ]
+    .map(|kind| counts[kind]);
+    assert!(
+        refusals.iter().all(|&count| count > 0),
+        "出なかった結合できない種類: {refusals:?}"
+    );
+    assert_eq!(
+        cleared_members.1, 0,
+        "まとめた手で決めた音符の値をすべて消しても結合できない"
+    );
     let missing: Vec<_> = counts.iter().filter(|(_, count)| **count == 0).collect();
     assert!(missing.is_empty(), "出なかった種類: {missing:?}");
 }

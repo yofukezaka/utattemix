@@ -13,8 +13,9 @@ use vox_testkit::wav_pcm16;
 use super::note_selection::{at, ids};
 use super::time_map_view::{moved, scene};
 use super::timing_drag::{
-    BODY_Y, R1, R2, R3, R4, R5, R6, R8, R9, R10, R13_AFTER, R13_BEFORE, frames_of_ms, gapped, hand,
-    hand_third, lone, note_of, resolved, span, timed, timing_of, voiced,
+    BODY_Y, R2, R3, R5, R6, R8, R9, R10, R13_AFTER, R13_BEFORE, after_rigid_hand, between_hands,
+    displaced_in_front, frames_of_ms, gapped, hand, hand_third, lone, note_of, resolved,
+    short_before_hand, short_between, span, timed, timing_of, voiced,
 };
 use super::vocal_editor::{RATE, note};
 use super::*;
@@ -372,6 +373,45 @@ fn k3_a_track_without_analysis_frames_does_not_change() {
     assert_eq!(rows_below_name(&fixture), [""; 0]);
 }
 
+// ---- C14: 伸び縮みできない短い隣 ----
+
+#[test]
+fn c14_the_arrows_pass_a_short_neighbor() {
+    let mut fixture = selected(short_between("c14-arrow"), &[1]);
+    let history = fixture.history();
+    fixture.tap(NONE, RIGHT);
+    assert_eq!(timing_of(&fixture, 1), span(1010, 400));
+    assert_eq!(resolved(&fixture, 2), span(1410, 40), "c がずれる");
+    assert_eq!(resolved(&fixture, 3), span(1450, 390), "B が縮む");
+    assert_eq!(timing_of(&fixture, 2), None);
+    assert_eq!(fixture.history(), history + 1);
+    assert_eq!(rows_below_name(&fixture), [""; 0]);
+
+    // 続けて押すと、同じだけ続けて動く
+    fixture.tap(NONE, RIGHT);
+    assert_eq!(timing_of(&fixture, 1), span(1020, 400));
+    assert_eq!(resolved(&fixture, 2), span(1420, 40), "c がずれる");
+    assert_eq!(resolved(&fixture, 3), span(1460, 380), "B が縮む");
+    assert_eq!(timing_of(&fixture, 2), None);
+    assert_eq!(timing_of(&fixture, 3), None);
+    assert_eq!(fixture.history(), history + 2);
+    assert_eq!(rows_below_name(&fixture), [""; 0]);
+}
+
+#[test]
+fn c14_the_left_arrow_passes_a_short_neighbor_in_front() {
+    let mut fixture = selected(short_between("c14-arrow-front"), &[3]);
+    let history = fixture.history();
+    fixture.tap(NONE, LEFT);
+    assert_eq!(timing_of(&fixture, 3), span(1430, 400));
+    assert_eq!(resolved(&fixture, 2), span(1390, 40), "c がずれる");
+    assert_eq!(resolved(&fixture, 1), span(1000, 390), "A が縮む");
+    assert_eq!(timing_of(&fixture, 1), None);
+    assert_eq!(timing_of(&fixture, 2), None);
+    assert_eq!(fixture.history(), history + 1);
+    assert_eq!(rows_below_name(&fixture), [""; 0]);
+}
+
 // ---- K4・K5: 限界と理由 ----
 
 #[test]
@@ -416,7 +456,7 @@ fn k4_a_remainder_one_frame_short_moves_the_rest_and_reports_the_reason() {
 
 #[test]
 fn k5_the_earlier_limit_reports_the_previous_note() {
-    let mut fixture = selected(hand_third("k5-earlier"), &[2]);
+    let mut fixture = selected(between_hands("k5-earlier"), &[2]);
     let history = fixture.history();
     fixture.tap_silently(LEFT, 20);
     assert_eq!(
@@ -432,7 +472,7 @@ fn k5_the_earlier_limit_reports_the_previous_note() {
 
 #[test]
 fn k5_holding_a_key_against_the_limit_stops_the_history_and_keeps_one_row() {
-    let mut fixture = selected(hand_third("k5-held"), &[2]);
+    let mut fixture = selected(between_hands("k5-held"), &[2]);
     let history = fixture.history();
     fixture.tap(NONE, LEFT);
     for _ in 0..24 {
@@ -446,17 +486,7 @@ fn k5_holding_a_key_against_the_limit_stops_the_history_and_keeps_one_row() {
 #[test]
 fn k5_a_displaced_note_before_the_selection_stops_both_keys() {
     for (label, key) in [("k5-13-before-r", RIGHT), ("k5-13-before-l", LEFT)] {
-        let fixture = scene(
-            label,
-            vec![
-                hand(timed(1, 1000, 1300), 1300, 300),
-                timed(2, 1300, 1600),
-                timed(3, 1600, 1900),
-            ],
-            Some(voiced(&[(1000, 1900)])),
-        );
-        assert_eq!(resolved(&fixture, 2), span(1500, 100), "前提");
-        let mut fixture = selected(fixture, &[2]);
+        let mut fixture = selected(displaced_in_front(label), &[2]);
         let history = fixture.history();
         fixture.tap(NONE, key);
         assert_eq!(fixture.history(), history, "{label}");
@@ -464,8 +494,8 @@ fn k5_a_displaced_note_before_the_selection_stops_both_keys() {
     }
 }
 
-/// `timing_plan_tests.rs` の `jump_back_to_m0` (200 Hz) で 2 を -3 動かして止めた版の、各時刻に 1758 を足し、
-/// 240 を掛けた配置。 前へは後ろの手で決めた音符が跳ぶので動かせず、後ろへは間が足りないので動かせない。
+/// 2 (9530〜9630 ms に置かれる) の後ろに、手の値の位置 (9635) に置けずに 9640 にいる 3 がある場面。 2 は 100 ms で、
+/// 3 との間は 10 ms。 2 を選ぶ。
 fn displaced_behind(label: &str) -> Fixture {
     let fixture = scene(
         label,
@@ -487,19 +517,40 @@ fn displaced_behind(label: &str) -> Fixture {
     selected(fixture, &[2])
 }
 
+/// 1 (9755〜9855 ms) に、手の値 (開始 9650、長さ 105) の 2 (9855〜9955) が続き、5 ms の間の先の伸ばせない 3
+/// (9960〜10000) が曲の終わりまで続く場面。 2 の終わりは動けないので、2 はもとの位置にいる。 1 を前へ動かすと 2 も
+/// 前へ出るが、長さが 105 ms を超える (5 ms より先) と、もとの位置へ跳んで戻る。 後ろへは動かせない。 1 を選ぶ。
+fn jumping_behind(label: &str) -> Fixture {
+    let fixture = scene(
+        label,
+        vec![
+            timed(1, 9755, 9855),
+            hand(timed(2, 9855, 9955), 9650, 105),
+            timed(3, 9960, 10000),
+        ],
+        Some(voiced(&[(9755, 9955), (9960, 10000)])),
+    );
+    assert_eq!(resolved(&fixture, 2), span(9855, 100), "前提");
+    selected(fixture, &[1])
+}
+
 #[test]
 fn k5_a_displaced_note_behind_the_selection_stops_the_keys() {
-    // ← は理由 13 (後ろ)。 → は、後ろの音符との間が足りないほうが先に当たるので、理由 13 ではなく理由 6 になる
-    for (label, key, reason) in [
-        ("k5-13-after-l", LEFT, R13_AFTER),
-        ("k5-6-not-13-after-r", RIGHT, R6),
-    ] {
-        let mut fixture = displaced_behind(label);
-        let history = fixture.history();
-        fixture.tap(NONE, key);
-        assert_eq!(fixture.history(), history, "{label}");
-        assert_eq!(rows_below_name(&fixture), [reason], "{label}");
-    }
+    // ← は、後ろの音符が跳ぶ手前の 5 ms だけ動いて、理由 13 (後ろ)
+    let mut jumping = jumping_behind("k5-13-after-l");
+    let history = jumping.history();
+    jumping.tap(NONE, LEFT);
+    assert_eq!(timing_of(&jumping, 1), span(9750, 100));
+    assert_eq!(resolved(&jumping, 2), span(9850, 105));
+    assert_eq!(jumping.history(), history + 1);
+    assert_eq!(rows_below_name(&jumping), [R13_AFTER]);
+
+    // → は、後ろの音符との間が足りないほうが先に当たるので、理由 13 ではなく理由 6 になる
+    let mut gap = displaced_behind("k5-6-not-13-after-r");
+    let history = gap.history();
+    gap.tap(NONE, RIGHT);
+    assert_eq!(gap.history(), history);
+    assert_eq!(rows_below_name(&gap), [R6]);
 }
 
 #[test]
@@ -530,38 +581,28 @@ fn k5_the_move_stops_short_of_the_point_where_a_note_behind_jumps() {
     assert_eq!(rows_below_name(&fixture), [R13_AFTER]);
 }
 
-/// 1 (1000〜1040 ms) は伸ばせず、2 (1040〜1340 ms) が続く場面。 2 を選ぶと、← も → も動かせない。
+/// 手で決めた伸ばせない 1 (1000〜1040 ms) に、2 (1040〜1340 ms) が続く場面。 2 を選ぶと、← も → も動かせない。
 fn after_unstretchable(label: &str) -> Fixture {
-    let fixture = scene(
-        label,
-        vec![timed(1, 1000, 1040), timed(2, 1040, 1340)],
-        Some(voiced(&[(1000, 1340)])),
-    );
-    selected(fixture, &[2])
+    selected(after_rigid_hand(label), &[2])
 }
 
+/// 1・11・12・14 は右端のドラッグの理由で、キーでは出ない。 4 はキーでも起きるが、値の位置に置けずにいる最短の音符が
+/// 要る。 ここでは確かめず、計画の照合 (vox-core) に任せる。
 #[test]
 fn k5_each_reason_is_reported_by_the_key_that_hits_it() {
     // (名前, 場面, キー, 理由が出る前に押す回数, 理由が出る回までに増える履歴の数, 理由)
     let cases: Vec<(&str, Fixture, Key, usize, usize, &str)> = vec![
-        (
-            "1",
-            selected(
-                scene(
-                    "k5-1",
-                    vec![timed(1, 1300, 1600), timed(2, 1600, 1640)],
-                    Some(voiced(&[(1300, 1640)])),
-                ),
-                &[1],
-            ),
-            RIGHT,
-            0,
-            0,
-            R1,
-        ),
         ("2-right", after_unstretchable("k5-2r"), RIGHT, 0, 0, R2),
         ("2-left", after_unstretchable("k5-2l"), LEFT, 0, 0, R2),
-        ("4", selected(hand_third("k5-4"), &[1]), RIGHT, 20, 20, R4),
+        // 短い 2 の先の 3 は手で決めてあるので、1 が 100 ms まで縮む 300 ms で止まる
+        (
+            "3",
+            selected(short_before_hand("k5-3"), &[1]),
+            RIGHT,
+            30,
+            30,
+            R3,
+        ),
         ("6", selected(gapped("k5-6"), &[2]), RIGHT, 29, 29, R6),
         (
             "8",
@@ -627,9 +668,9 @@ fn k6_a_move_in_the_other_direction_removes_the_reason() {
 
 #[test]
 fn k6_the_next_key_replaces_the_reason() {
-    let mut fixture = displaced_behind("k6-replace");
+    let mut fixture = jumping_behind("k6-replace");
     fixture.tap(NONE, RIGHT);
-    assert_eq!(rows_below_name(&fixture), [R6]);
+    assert_eq!(rows_below_name(&fixture), [R3]);
     fixture.tap(NONE, LEFT);
     assert_eq!(rows_below_name(&fixture), [R13_AFTER]);
 }
@@ -696,21 +737,21 @@ fn k6_a_change_of_the_anchor_alone_keeps_the_reason() {
     let fixture = scene(
         "k6-anchor",
         vec![
-            timed(1, 1000, 1300),
-            timed(2, 1300, 1600),
-            timed(3, 1600, 1640),
+            hand(timed(1, 1000, 1040), 1000, 40),
+            timed(2, 1040, 1340),
+            timed(3, 1340, 1640),
         ],
         Some(voiced(&[(1000, 1640)])),
     );
-    let mut fixture = selected(fixture, &[1, 2]);
+    let mut fixture = selected(fixture, &[2, 3]);
     fixture.tap(NONE, RIGHT);
-    assert_eq!(rows_below_name(&fixture), [R1], "前提");
+    assert_eq!(rows_below_name(&fixture), [R2], "前提");
     let track = fixture.track_id(0);
     fixture.set_note_selection(|selection| {
-        selection.select_notes(track, [NoteId(1), NoteId(2)], NoteId(2));
+        selection.select_notes(track, [NoteId(2), NoteId(3)], NoteId(3));
     });
-    assert_eq!(fixture.anchor(), Some(NoteId(2)), "前提");
-    assert_eq!(rows_below_name(&fixture), [R1]);
+    assert_eq!(fixture.anchor(), Some(NoteId(3)), "前提");
+    assert_eq!(rows_below_name(&fixture), [R2]);
 }
 
 // ---- K6: 行の位置 ----
@@ -729,7 +770,7 @@ fn k6_the_reason_row_is_right_below_the_project_name_and_the_cancel_button_stays
     fixture.stop(0).release();
     fixture.wait_jobs_and_reopen();
     fixture.install_analysis(
-        vec![timed(1, 1000, 1040), timed(2, 1040, 1340)],
+        vec![hand(timed(1, 1000, 1040), 1000, 40), timed(2, 1040, 1340)],
         Some(voiced(&[(1000, 1340)])),
     );
     fixture.select_notes_of(0, &[2]);

@@ -2,14 +2,16 @@
 //!
 //! 音符の開始と終わりを 1 本の鎖 (開始 0、終わり 0、開始 1、終わり 1、…) の変数とみなし、
 //! 隣どうしの差の範囲 (音符の長さ、くっついているか短い間を挟む隣は差がもとの間の長さ、短い間より長い間は
-//! G 以上) と、動かない値 (手で決めていない音符の開始、曲の頭と終わり) の条件を、区間の伝播で解く。
-//! 鎖は木なので、前向きと後ろ向きの 2 回の伝播で、各変数が取りうる範囲が過不足なく求まる (手順 1 の範囲)。
-//! 手で決めた音符を前から順に、`manual` の開始位置に最も近い値に決める (手順 2)。 長さは、決めた開始位置の
-//! 範囲の中で、希望の長さに最も近い値にする (手順 3)。
+//! G 以上) と、端ごとの範囲 (手で決めていない音符の端は、動けない向きではもとの位置が限界。 曲の頭と終わりは
+//! 動かない) の条件を、区間の伝播で解く。 鎖は木なので、前向きと後ろ向きの 2 回の伝播で、各変数が取りうる
+//! 範囲が過不足なく求まる (手順 1 の範囲)。 手で決めた音符を前から順に、`manual` の開始位置に最も近い値に
+//! 決める (手順 2)。 長さは、決めた開始位置の範囲の中で、希望の長さに最も近い値にする (手順 3)。 最後に、
+//! 手で決めていない音符の端を、もとの位置に最も近い値にする (手順 5)。
 //!
 //! 値を決めるたびに鎖の全体を伝播し直すことはしない。 変数 n の範囲は、手前の条件から決まる範囲と、後ろの
 //! 条件から決まる範囲の重なりである。 値は前から順に決めるので、後ろの条件は最初に 1 回求めたもののままで、
-//! 手前の条件は決めながら 1 つずつ先へ伝える。 このため、1 回の解きは音符の数に比例する。
+//! 手前の条件は決めながら 1 つずつ先へ伝える。 端が動ける向きも、前からと後ろからの 1 回ずつの走査で求める。
+//! このため、1 回の解きは音符の数に比例する。
 //!
 //! 解き方は数の型 (`Arith`) だけを差し替えて 2 通りに使う。 値そのもの (`Exact`) と、δ に比例して動く値
 //! (`Tracked`) である。 `Tracked` は、比較のたびに、その結果が変わらない δ の幅を狭めていく。
@@ -385,6 +387,59 @@ struct Wish<V> {
     desired_len: V,
 }
 
+/// ある音符から見て、同じ続く列の片側にある、最も近い手で決めた音符。
+#[derive(Debug, Clone, Copy)]
+struct NearestManual {
+    note: usize,
+    /// 開始の端とその手で決めた音符の間の音符が、すべて伸ばせない。
+    rigid_from_start: bool,
+    /// 終わりの端とその手で決めた音符の間の音符が、すべて伸ばせない。
+    rigid_from_end: bool,
+}
+
+/// 同じ続く列で、音符の前と後ろにある手で決めた音符。
+#[derive(Debug, Clone, Copy, Default)]
+struct Neighbors {
+    prev: Option<NearestManual>,
+    next: Option<NearestManual>,
+}
+
+/// 開始の下限を、曲の最初の音符から順に求める (design doc の「開始の下限」)。
+struct StartFloor<'a, V> {
+    chain: &'a Chain<V>,
+    /// 直前の音符の仮の終わり。 最初の音符では `None`。
+    previous_end: Option<V>,
+}
+
+impl<'a, V: Copy> StartFloor<'a, V> {
+    fn new(chain: &'a Chain<V>) -> StartFloor<'a, V> {
+        StartFloor {
+            chain,
+            previous_end: None,
+        }
+    }
+
+    /// 音符 `i` の開始の下限。 `i` より前の音符はすべて `advance` してあること。
+    fn of<A: Arith<Value = V>>(&self, arith: &mut A, i: usize) -> V {
+        let start = start_var(i);
+        // この音符の開始の限界。 開始の端の下限 (動ける向きと量の限り。 最初の音符では曲の頭との間も)。
+        let own = self.chain.base[start].lo;
+        match self.previous_end {
+            Some(previous_end) => {
+                let after_gap = A::add(previous_end, self.chain.step[start].lo);
+                arith.max(after_gap, own)
+            }
+            None => own,
+        }
+    }
+
+    /// 音符 `i` の仮の開始から、仮の終わりを進める。
+    fn advance<A: Arith<Value = V>>(&mut self, i: usize, tentative_start: V) {
+        let len_floor = self.chain.step[end_var(i)].lo;
+        self.previous_end = Some(A::add(tentative_start, len_floor));
+    }
+}
+
 /// 音符の値 (`timing.manual`) だけを差し替えて、開始位置と長さを何度も解く。 配置の材料は 1 回だけ求める。
 #[derive(Debug, Clone)]
 pub struct PlacementSolver {
@@ -628,6 +683,10 @@ impl PlacementSolver {
         i128::from(self.notes[i].src.start.0)
     }
 
+    fn src_end(&self, i: usize) -> i128 {
+        i128::from(self.notes[i].src.end.0)
+    }
+
     fn src_len(&self, i: usize) -> i128 {
         let src = self.notes[i].src;
         i128::from(src.end.0.saturating_sub(src.start.0))
@@ -641,17 +700,122 @@ impl PlacementSolver {
         gap.keeps_len().then_some(i128::from(gap.len))
     }
 
-    /// 次が、くっついているか短い間を挟む、手で決めていない伸ばせない音符か、終わりの間が 0 フレームの
-    /// 最後の音符か。 終わりが動かない音符で、手順 4 の例外を当てる。
-    fn has_fixed_end<V>(&self, i: usize, wishes: &[Option<Wish<V>>]) -> bool {
+    /// 終わりが動けない手で決めた音符 (手順 4 の例外を当てる)。 そこから 0 フレームの曲の終わりまで、
+    /// くっついているか短い間だけを挟んで、手で決めていない伸ばせない音符だけが続くもの (0 個を含む)。
+    /// 当てはまるのは、あっても最後の手で決めた音符 1 つである。
+    fn note_with_fixed_end<V>(&self, wishes: &[Option<Wish<V>>]) -> Option<usize> {
         let count = self.notes.len();
-        if i + 1 == count {
-            self.coupled(count).is_some()
-        } else {
-            self.coupled(i + 1).is_some()
-                && wishes[i + 1].is_none()
-                && !self.notes[i + 1].stretchable
+        self.coupled(count)?;
+        for i in (0..count).rev() {
+            if wishes[i].is_some() {
+                return Some(i);
+            }
+            if self.notes[i].stretchable || self.coupled(i).is_none() {
+                return None;
+            }
         }
+        None
+    }
+
+    /// 音符ごとの、同じ続く列の前と後ろの手で決めた音符。 前からと後ろからの 1 回ずつの走査で求める。
+    fn neighbors<V>(&self, wishes: &[Option<Wish<V>>]) -> Vec<Neighbors> {
+        let count = self.notes.len();
+        let mut neighbors = vec![Neighbors::default(); count];
+        // (手で決めた音符, そこから今の音符の手前までがすべて伸ばせないか)。
+        let mut prev: Option<(usize, bool)> = None;
+        for i in 0..count {
+            if i > 0 && self.coupled(i).is_none() {
+                prev = None;
+            }
+            let rigid = !self.notes[i].stretchable;
+            neighbors[i].prev = prev.map(|(note, between)| NearestManual {
+                note,
+                rigid_from_start: between,
+                rigid_from_end: between && rigid,
+            });
+            prev = match wishes[i] {
+                Some(_) => Some((i, true)),
+                None => prev.map(|(note, between)| (note, between && rigid)),
+            };
+        }
+        let mut next: Option<(usize, bool)> = None;
+        for i in (0..count).rev() {
+            if i + 1 < count && self.coupled(i + 1).is_none() {
+                next = None;
+            }
+            let rigid = !self.notes[i].stretchable;
+            neighbors[i].next = next.map(|(note, between)| NearestManual {
+                note,
+                rigid_from_start: between && rigid,
+                rigid_from_end: between,
+            });
+            next = match wishes[i] {
+                Some(_) => Some((i, true)),
+                None => next.map(|(note, between)| (note, between && rigid)),
+            };
+        }
+        neighbors
+    }
+
+    /// 手で決めていない音符 `i` の、開始の端と終わりの端の範囲。 端は同じ続く列の手で決めた音符のためにだけ
+    /// 動き、動けない向きではもとの位置を限界とする (design doc の「端が動ける向き」と「動く量の限り」)。
+    fn auto_edges<A: Arith>(
+        &self,
+        arith: &mut A,
+        i: usize,
+        wishes: &[Option<Wish<A::Value>>],
+        Neighbors { prev, next }: Neighbors,
+    ) -> [Interval<A::Value>; 2] {
+        let zero = A::constant(0);
+        let total = A::constant(i128::from(self.source_len));
+        let src_start = A::constant(self.src_start(i));
+        let src_end = A::constant(self.src_end(i));
+        let ends_its_column = i + 1 == self.notes.len() || self.coupled(i + 1).is_none();
+        // 片側にだけ手で決めた音符があるときの、その希望が求める分まで動いた位置。
+        let pushed = |arith: &mut A, from: A::Value, d: NearestManual| {
+            wishes[d.note].map_or(from, |wish| {
+                let by = A::sub(wish.start, A::constant(self.src_start(d.note)));
+                A::add(from, arith.max(by, zero))
+            })
+        };
+        let pulled = |arith: &mut A, from: A::Value, a: NearestManual| {
+            wishes[a.note].map_or(from, |wish| {
+                let hoped_end = A::add(wish.start, wish.desired_len);
+                let by = A::sub(A::constant(self.src_end(a.note)), hoped_end);
+                A::sub(from, arith.max(by, zero))
+            })
+        };
+
+        // 開始の端。 手で決めた音符に面する端 (A の直後の音符の開始) には、量の限りを当てない。
+        let start = Interval {
+            lo: match (next, prev) {
+                (Some(_), _) => zero,
+                (None, Some(a)) if a.rigid_from_start && a.note + 1 == i => zero,
+                (None, Some(a)) if a.rigid_from_start => pulled(arith, src_start, a),
+                _ => src_start,
+            },
+            hi: match (prev, next) {
+                (Some(_), _) => total,
+                (None, Some(d)) if d.rigid_from_start => pushed(arith, src_start, d),
+                _ => src_start,
+            },
+        };
+        // 終わりの端。 面する端 (D の直前の音符の終わり) と、列の最後の音符の終わりには当てない。
+        let end = Interval {
+            lo: match (next, prev) {
+                (Some(_), _) => zero,
+                _ if ends_its_column => zero,
+                (None, Some(a)) if a.rigid_from_end => pulled(arith, src_end, a),
+                _ => src_end,
+            },
+            hi: match (prev, next) {
+                (Some(_), _) => total,
+                (None, Some(d)) if d.rigid_from_end && d.note == i + 1 => total,
+                (None, Some(d)) if d.rigid_from_end => pushed(arith, src_end, d),
+                _ => src_end,
+            },
+        };
+        [start, end]
     }
 
     /// 音符ごとの (開始位置, 長さ)。 条件を満たす解がなければ、もとの配置。
@@ -674,6 +838,7 @@ impl PlacementSolver {
         &self,
         arith: &mut A,
         wishes: &[Option<Wish<A::Value>>],
+        neighbors: &[Neighbors],
     ) -> Chain<A::Value> {
         let count = self.notes.len();
         let total = A::constant(i128::from(self.source_len));
@@ -694,8 +859,6 @@ impl PlacementSolver {
         for (i, note) in self.notes.iter().enumerate() {
             let src_len = A::constant(self.src_len(i));
             let min_len = A::constant(i128::from(note.min_len));
-            let next_coupled_manual =
-                i + 1 < count && self.coupled(i + 1).is_some() && wishes[i + 1].is_some();
             // 音符の長さの範囲。
             chain.step[end_var(i)] = match wishes[i] {
                 _ if !note.stretchable => Interval::fixed(src_len),
@@ -703,7 +866,8 @@ impl PlacementSolver {
                     lo: min_len,
                     hi: big,
                 },
-                Some(_) if next_coupled_manual => Interval {
+                // 同じ続く列の後ろに手で決めた音符がある。
+                Some(_) if neighbors[i].next.is_some() => Interval {
                     lo: min_len,
                     hi: big,
                 },
@@ -728,17 +892,11 @@ impl PlacementSolver {
                     },
                 };
             }
-            // 動かない開始位置: 手で決めていない音符は、手で決めた音符のすぐ後ろに、くっついているか
-            // 短い間を挟んで続く伸ばせるものだけが動く。
-            let follows_manual = i > 0 && self.coupled(i).is_some() && wishes[i - 1].is_some();
-            if wishes[i].is_none() && !(follows_manual && note.stretchable) {
-                chain.base[start_var(i)] = Interval::fixed(A::constant(self.src_start(i)));
-            }
-            // 手で決めていない音符の終わりは、もとの位置より後ろへ動かない (次が、くっついているか
-            // 短い間を挟む手で決めた音符のときを除く)。
-            if wishes[i].is_none() && !next_coupled_manual {
-                let cap = A::constant(i128::from(note.src.end.0));
-                chain.base[end_var(i)].hi = arith.min(chain.base[end_var(i)].hi, cap);
+            // 手で決めていない音符の端の範囲。
+            if wishes[i].is_none() {
+                let [start, end] = self.auto_edges(arith, i, wishes, neighbors[i]);
+                chain.base[start_var(i)] = intersect(arith, chain.base[start_var(i)], start);
+                chain.base[end_var(i)] = intersect(arith, chain.base[end_var(i)], end);
             }
         }
         // 曲の頭と終わり。
@@ -756,14 +914,16 @@ impl PlacementSolver {
         chain
     }
 
-    /// 手順 1〜4。 音符は 1 つ以上。 条件を満たす解がなければ `None`。
+    /// 手順 1〜5。 音符は 1 つ以上。 条件を満たす解がなければ `None`。
     fn try_place<A: Arith>(
         &self,
         arith: &mut A,
         wishes: &[Option<Wish<A::Value>>],
     ) -> Option<Vec<(A::Value, A::Value)>> {
         let count = self.notes.len();
-        let chain = self.build_chain(arith, wishes);
+        let neighbors = self.neighbors(wishes);
+        let chain = self.build_chain(arith, wishes, &neighbors);
+        let fixed = self.note_with_fixed_end(wishes);
         let vars = 2 * count;
         // 変数とその後ろの条件だけから決まる範囲。 値は前から順に決めるので、まだ決めていない変数では
         // 変わらない。
@@ -771,8 +931,10 @@ impl PlacementSolver {
         for n in (1..vars).rev() {
             suffix[n - 1] = before(arith, suffix[n - 1], suffix[n], chain.step[n]);
         }
-        // 手順 1 の範囲の中の、`manual` の開始位置に最も近い値。 D の希望の位置。
+        // 手順 1 の範囲の中の、`manual` の開始位置に最も近い値。 D の希望の位置。 終わりが動けない音符では、
+        // 手順 4 と同じに決めた位置。
         let mut hoped: Vec<Option<A::Value>> = vec![None; count];
+        let mut floors = StartFloor::new(&chain);
         let mut range = suffix[0];
         for n in 0..vars {
             if n > 0 {
@@ -781,14 +943,29 @@ impl PlacementSolver {
             if is_empty(arith, range) {
                 return None;
             }
-            if n == start_var(n / 2)
-                && let Some(wish) = wishes[n / 2]
-            {
-                hoped[n / 2] = Some(arith.clamp(wish.start, range.lo, range.hi));
+            let i = n / 2;
+            if n != start_var(i) {
+                continue;
+            }
+            // 開始の下限は、終わりが動けない音符があるときだけ、そこまで求める。
+            let floor = fixed
+                .is_some_and(|last| i <= last)
+                .then(|| floors.of(arith, i));
+            hoped[i] = wishes[i].map(|wish| match floor {
+                Some(floor) if fixed == Some(i) => {
+                    let fixed_end = suffix[end_var(i)].lo;
+                    self.start_for_fixed_end(arith, i, wish, floor, range, fixed_end)
+                }
+                _ => arith.clamp(wish.start, range.lo, range.hi),
+            });
+            if let Some(floor) = floor {
+                let start = self.tentative_start(arith, i, hoped[i], neighbors[i], floor);
+                floors.advance::<A>(i, start);
             }
         }
         // 変数とその手前の条件だけから決まる範囲 (決めた値を含む)。 前から順に求める。
         let mut prefix = chain.base.clone();
+        let mut floors = StartFloor::new(&chain);
         for i in 0..count {
             let (start_var, end_var) = (start_var(i), end_var(i));
             if start_var > 0 {
@@ -801,18 +978,28 @@ impl PlacementSolver {
             }
             let open_start = prefix[start_var];
             let open_end = after(arith, chain.base[end_var], open_start, chain.step[end_var]);
+            let floor = fixed
+                .is_some_and(|last| i <= last)
+                .then(|| floors.of(arith, i));
             let Some(wish) = wishes[i] else {
                 prefix[end_var] = open_end;
+                if let Some(floor) = floor {
+                    let start = self.tentative_start(arith, i, None, neighbors[i], floor);
+                    floors.advance::<A>(i, start);
+                }
                 continue;
             };
             let start_range = intersect(arith, open_start, suffix[start_var]);
-            let fixed_end = self.has_fixed_end(i, wishes);
-            let start = if fixed_end {
-                let end_range = intersect(arith, open_end, suffix[end_var]);
-                self.start_for_fixed_end(arith, i, wish, open_start.lo, start_range, end_range.lo)
-            } else {
-                arith.clamp(wish.start, start_range.lo, start_range.hi)
+            let start = match floor {
+                Some(floor) if fixed == Some(i) => {
+                    let end_range = intersect(arith, open_end, suffix[end_var]);
+                    self.start_for_fixed_end(arith, i, wish, floor, start_range, end_range.lo)
+                }
+                _ => arith.clamp(wish.start, start_range.lo, start_range.hi),
             };
+            if floor.is_some() {
+                floors.advance::<A>(i, start);
+            }
             prefix[start_var] = Interval::fixed(start);
             prefix[end_var] = after(
                 arith,
@@ -823,13 +1010,13 @@ impl PlacementSolver {
             // 次が、くっついているか短い間を挟む手で決めていない音符 (C) なら、長さをここで決める。
             let next_coupled_auto =
                 i + 1 < count && self.coupled(i + 1).is_some() && wishes[i + 1].is_none();
-            if next_coupled_auto && !fixed_end {
+            if next_coupled_auto && fixed != Some(i) {
                 // 終わりの範囲。
                 let own = intersect(arith, prefix[end_var], suffix[end_var]);
                 // 次の手で決めた音符 D と、その希望の位置。
                 let next_manual = (i + 1..count).find_map(|j| hoped[j].map(|at| (j, at)));
                 let desired_end = A::add(start, wish.desired_len);
-                // 希望の長さから始め、D が希望の位置に置けないなら、もとの長さへ近づける (手順 3)。
+                // 希望の長さから始め、D が希望の位置に置ける範囲へ縮める (手順 3)。
                 let end = match next_manual {
                     None => arith.clamp(desired_end, own.lo, own.hi),
                     Some((j, at)) => {
@@ -843,7 +1030,7 @@ impl PlacementSolver {
                         ) {
                             // D が希望の位置に置ける範囲で、希望の長さに最も近く。
                             Some(range) => arith.clamp(desired_end, range.lo, range.hi),
-                            // D が希望の位置に置けない: もとの長さまで戻し、D は後ろへ送られる。
+                            // D が希望の位置に置けない: 取りうる最も短い長さとし、D は後ろへ送られる。
                             None => own.lo,
                         }
                     }
@@ -861,12 +1048,38 @@ impl PlacementSolver {
         let total = A::constant(i128::from(self.source_len));
         let mut placements = Vec::with_capacity(count);
         let mut cursor = A::constant(0);
+        // 手で決めた音符の残りの長さと、手順 5。 前から順に、範囲の中で決める。 伝播した範囲なので、前の値との
+        // 差の条件を満たす値が必ずある。
         for (i, wish) in wishes.iter().enumerate().take(count) {
-            let start = prefix[start_var(i)].lo;
-            let range = prefix[end_var(i)];
+            let start = match wish {
+                Some(_) => prefix[start_var(i)].lo,
+                None => {
+                    let range = match i {
+                        0 => prefix[start_var(i)],
+                        _ => after(
+                            arith,
+                            prefix[start_var(i)],
+                            Interval::fixed(cursor),
+                            chain.step[start_var(i)],
+                        ),
+                    };
+                    arith.clamp(A::constant(self.src_start(i)), range.lo, range.hi)
+                }
+            };
             let end = match wish {
-                Some(wish) => arith.clamp(A::add(start, wish.desired_len), range.lo, range.hi),
-                None => range.hi,
+                Some(wish) => {
+                    let range = prefix[end_var(i)];
+                    arith.clamp(A::add(start, wish.desired_len), range.lo, range.hi)
+                }
+                None => {
+                    let range = after(
+                        arith,
+                        prefix[end_var(i)],
+                        Interval::fixed(start),
+                        chain.step[end_var(i)],
+                    );
+                    arith.clamp(A::constant(self.src_end(i)), range.lo, range.hi)
+                }
             };
             if arith.lt(start, cursor) || arith.lt(end, start) || arith.lt(total, end) {
                 return None;
@@ -877,18 +1090,34 @@ impl PlacementSolver {
         Some(placements)
     }
 
-    /// 終わりが動かない音符の開始位置 (手順 4)。 `forward_lo` は前の音符との条件だけを含む下限。
+    /// 開始の下限を求めるときの、音符 `i` の仮の開始。 `decided` は手で決めた音符の開始。
+    fn tentative_start<A: Arith>(
+        &self,
+        arith: &mut A,
+        i: usize,
+        decided: Option<A::Value>,
+        neighbors: Neighbors,
+        floor: A::Value,
+    ) -> A::Value {
+        match decided {
+            Some(start) => start,
+            None if neighbors.prev.is_some() => floor,
+            None => arith.max(A::constant(self.src_start(i)), floor),
+        }
+    }
+
+    /// 終わりが動けない音符の開始位置 (手順 4)。 `floor` は開始の下限。
     fn start_for_fixed_end<A: Arith>(
         &self,
         arith: &mut A,
         i: usize,
         wish: Wish<A::Value>,
-        forward_lo: A::Value,
+        floor: A::Value,
         start_range: Interval<A::Value>,
         fixed_end: A::Value,
     ) -> A::Value {
-        // `manual` の開始位置を、前の音符との条件だけに収めた位置。
-        let candidate = arith.max(wish.start, forward_lo);
+        // `manual` の開始位置と開始の下限の、後ろの方。
+        let candidate = arith.max(wish.start, floor);
         let len = A::sub(fixed_end, candidate);
         let src_len = A::constant(self.src_len(i));
         let between_min = arith.min(src_len, wish.desired_len);
@@ -1129,9 +1358,19 @@ mod tests {
             run(&glued_scene((1300, 500)), 3000),
             vec![a, (1300, 500, false, false), (1800, 100, false, false), e]
         );
+        // C は最短の 100 のままずれる。
         assert_eq!(
             run(&glued_scene((1300, 501)), 3000),
-            vec![a, (1300, 500, false, true), (1800, 100, false, false), e]
+            vec![a, (1300, 501, false, false), (1801, 100, false, false), e]
+        );
+        // C は E との間が G (10) になる所まで。
+        assert_eq!(
+            run(&glued_scene((1300, 1090)), 3000),
+            vec![a, (1300, 1090, false, false), (2390, 100, false, false), e]
+        );
+        assert_eq!(
+            run(&glued_scene((1300, 1091)), 3000),
+            vec![a, (1300, 1090, false, true), (2390, 100, false, false), e]
         );
         assert_eq!(
             run(&glued_scene((1300, 200)), 3000),
@@ -1233,8 +1472,8 @@ mod tests {
 
     #[test]
     fn manual_next_is_sent_back_when_the_glued_middle_is_at_its_min() {
-        // 例 1 の B [1000,1300)・C [1300,1600)・D [1600,1900)。 B は (1150,300)。 C は最短 100 で
-        // [1450,1550) になり、D の開始は 1550 (希望が 1550 ならそのまま、1549 なら 1550 へ送られる)。
+        // 例 1 の B [1000,1300)・C [1300,1600)・D [1600,1900)。 B は (1150,300)。 D の開始を優先し、C が
+        // 最短の 100 になった後は B が縮む。 B も最短の 100 になった後で、D が 1350 へ送られる。
         let scene = |d_start: i64| {
             vec![
                 manual(1000, 1300, 1150, 300),
@@ -1253,9 +1492,25 @@ mod tests {
         assert_eq!(
             run(&scene(1549), 3000),
             vec![
-                (1150, 300, false, false),
-                (1450, 100, false, false),
-                (1550, 300, true, false),
+                (1150, 299, false, true),
+                (1449, 100, false, false),
+                (1549, 300, false, false),
+            ]
+        );
+        assert_eq!(
+            run(&scene(1350), 3000),
+            vec![
+                (1150, 100, false, true),
+                (1250, 100, false, false),
+                (1350, 300, false, false),
+            ]
+        );
+        assert_eq!(
+            run(&scene(1349), 3000),
+            vec![
+                (1150, 100, false, true),
+                (1250, 100, false, false),
+                (1350, 300, true, false),
             ]
         );
     }
@@ -1273,37 +1528,46 @@ mod tests {
 
     #[test]
     fn short_neighbors() {
-        // C が 50 以下 (出だしだけ) なら伸ばせず、B は動かない。
+        // C が 50 以下 (出だしだけ) なら伸ばせず、同じ長さのままずれる。
         assert_eq!(
             short_scene(50, (1299, 300)),
-            vec![(1300, 300, true, false), (1600, 50, false, false)]
+            vec![(1299, 300, false, false), (1599, 50, false, false)]
         );
         assert_eq!(
             short_scene(50, (1301, 300)),
-            vec![(1300, 300, true, false), (1600, 50, false, false)]
+            vec![(1301, 300, false, false), (1601, 50, false, false)]
+        );
+        // ずれた C は、終わりの間が G (10) になる所まで。
+        assert_eq!(
+            short_scene(50, (2640, 300)),
+            vec![(2640, 300, false, false), (2940, 50, false, false)]
+        );
+        assert_eq!(
+            short_scene(50, (2641, 300)),
+            vec![(2640, 300, true, false), (2940, 50, false, false)]
         );
         // 51: 伸ばし部分が 1 フレームできるが、最短の長さがもとの長さと同じなので縮められない。
         assert_eq!(
             short_scene(51, (1301, 300)),
-            vec![(1300, 300, true, false), (1600, 51, false, false)]
+            vec![(1301, 300, false, false), (1601, 51, false, false)]
         );
         assert_eq!(
             short_scene(51, (1299, 300)),
             vec![(1299, 300, false, false), (1599, 52, false, false)]
         );
-        // 101: 最短の長さが 100 なので、1 フレームだけ縮められる。
+        // 101: 最短の長さが 100 なので、1 フレームだけ縮み、その先は同じ長さのままずれる。
         assert_eq!(
             short_scene(101, (1301, 300)),
             vec![(1301, 300, false, false), (1601, 100, false, false)]
         );
         assert_eq!(
             short_scene(101, (1302, 300)),
-            vec![(1301, 300, true, false), (1601, 100, false, false)]
+            vec![(1302, 300, false, false), (1602, 100, false, false)]
         );
         for c_len in [99, 100] {
             assert_eq!(
                 short_scene(c_len, (1301, 300)),
-                vec![(1300, 300, true, false), (1600, c_len, false, false)],
+                vec![(1301, 300, false, false), (1601, c_len, false, false)],
                 "C の長さ {c_len}"
             );
         }
@@ -1358,28 +1622,28 @@ mod tests {
 
     #[test]
     fn limits_overlap_in_order() {
-        // 例 1: C が最短になるので D が送られる。
+        // 例 1: D の開始を優先し、C が最短になった後は B が縮む。
         assert_eq!(
             run(
                 &overlap_scene((1150, 300), Some((1500, 300)), (1600, 1900)),
                 3000
             ),
             vec![
-                (1150, 300, false, false),
-                (1450, 100, false, false),
-                (1550, 300, true, false),
+                (1150, 250, false, true),
+                (1400, 100, false, false),
+                (1500, 300, false, false),
             ]
         );
-        // 例 1 の B を長くしても、もとの長さまで戻した上で D が送られる (B が縮む分は D の希望に足りない)。
+        // 例 1 の B を長くしても、D の開始が優先で、同じ配置になる。
         assert_eq!(
             run(
                 &overlap_scene((1150, 500), Some((1500, 300)), (1600, 1900)),
                 3000
             ),
             vec![
-                (1150, 300, false, true),
-                (1450, 100, false, false),
-                (1550, 300, true, false),
+                (1150, 250, false, true),
+                (1400, 100, false, false),
+                (1500, 300, false, false),
             ]
         );
         // 例 2: B の長さがもとの長さへ戻る。
@@ -1394,21 +1658,21 @@ mod tests {
                 (1550, 300, false, false),
             ]
         );
-        // D が手で決めていない: D は動かないので B の開始が止まる。
+        // D が手で決めていない: C が最短になった後は、D がずれて吸収する。
         assert_eq!(
             run(&overlap_scene((1250, 300), None, (1600, 1900)), 3000),
             vec![
-                (1200, 300, true, false),
-                (1500, 100, false, false),
-                (1600, 300, false, false),
+                (1250, 300, false, false),
+                (1550, 100, false, false),
+                (1650, 250, false, false),
             ]
         );
         assert_eq!(
             run(&overlap_scene((1000, 600), None, (1600, 1900)), 3000),
             vec![
-                (1000, 500, false, true),
-                (1500, 100, false, false),
-                (1600, 300, false, false),
+                (1000, 600, false, false),
+                (1600, 100, false, false),
+                (1700, 200, false, false),
             ]
         );
         // C と D の間が 100 (D [1700,2000))。 間が G (10) まで縮み、D が送られる。
@@ -1442,10 +1706,491 @@ mod tests {
         assert_eq!(
             run_with(&frames, &notes, 3000),
             vec![
-                (1000, 300, true, true),
-                (1300, 300, false, false),
-                (1600, 300, false, false),
+                (990, 305, false, false),
+                (1295, 300, false, false),
+                (1595, 305, false, false),
             ]
+        );
+    }
+
+    /// くっついた境と、短い間の 1 フレームと上限ちょうど。
+    const SHORT_GAPS: [u64; 3] = [0, 1, 10];
+
+    /// A [1000,1400)、伸ばせない c (長さ 40)、B (長さ 400)。 c の前後の間はどちらも `g`。
+    fn carry_scene(
+        g: u64,
+        a_manual: Option<(i64, u64)>,
+        b_manual: Option<(i64, u64)>,
+    ) -> Vec<NoteSpec> {
+        vec![
+            (1000, 1400, a_manual),
+            auto(1400 + g, 1440 + g),
+            (1440 + 2 * g, 1840 + 2 * g, b_manual),
+        ]
+    }
+
+    #[test]
+    fn short_neighbors_are_carried() {
+        for g in SHORT_GAPS {
+            let at = |a_manual, b_manual| run(&carry_scene(g, a_manual, b_manual), 3000);
+            let b_start = |base: u64| (base + 2 * g) as i64;
+            // 後ろへ押す。 c は同じ長さのままずれ、B が吸収する。
+            assert_eq!(
+                at(Some((1100, 400)), None),
+                vec![
+                    (1100, 400, false, false),
+                    (1500 + g, 40, false, false),
+                    (1540 + 2 * g, 300, false, false),
+                ],
+                "後ろへ押す。 間 {g}"
+            );
+            // 右端を延ばす。
+            assert_eq!(
+                at(Some((1000, 500)), None),
+                vec![
+                    (1000, 500, false, false),
+                    (1500 + g, 40, false, false),
+                    (1540 + 2 * g, 300, false, false),
+                ],
+                "右端を延ばす。 間 {g}"
+            );
+            // 前から引く。
+            assert_eq!(
+                at(None, Some((b_start(1540), 400))),
+                vec![
+                    (1000, 500, false, false),
+                    (1500 + g, 40, false, false),
+                    (1540 + 2 * g, 400, false, false),
+                ],
+                "前から引く。 間 {g}"
+            );
+            // 先が手で決めた音符。 B はとどまり、A が縮む。
+            assert_eq!(
+                at(Some((1100, 400)), Some((b_start(1440), 400))),
+                vec![
+                    (1100, 300, false, true),
+                    (1400 + g, 40, false, false),
+                    (1440 + 2 * g, 400, false, false),
+                ],
+                "先が手で決めた音符。 間 {g}"
+            );
+            // 先が長い間。 c の後ろの間が G (10) になる所で止まる。
+            let long = |a_start: u64| {
+                run(
+                    &[
+                        manual(1000, 1400, a_start as i64, 400),
+                        auto(1400 + g, 1440 + g),
+                        auto(1600, 2000),
+                    ],
+                    3000,
+                )
+            };
+            let carried = |differs: bool| {
+                vec![
+                    (1150 - g, 400, differs, false),
+                    (1550, 40, false, false),
+                    (1600, 400, false, false),
+                ]
+            };
+            assert_eq!(long(1150 - g), carried(false), "先が長い間。 間 {g}");
+            assert_eq!(
+                long(1151 - g),
+                carried(true),
+                "先が長い間の 1 フレーム先。 間 {g}"
+            );
+        }
+    }
+
+    #[test]
+    fn one_frame_past_the_short_gap_max_is_not_carried() {
+        // 間 11 は短い間より長い。 G は 10 なので、間は 1 フレームだけ吸収する。 c は別の続く列で動かない。
+        let at = |a_manual, b_manual| run(&carry_scene(11, a_manual, b_manual), 3000);
+        assert_eq!(
+            at(Some((1100, 400)), None),
+            vec![
+                (1100, 301, false, true),
+                (1411, 40, false, false),
+                (1462, 400, false, false),
+            ]
+        );
+        assert_eq!(
+            at(None, Some((1562, 400))),
+            vec![
+                (1000, 400, false, false),
+                (1411, 40, false, false),
+                (1562, 400, false, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn chains_of_short_notes_are_carried() {
+        // A [1000,1400)、伸ばせない長さ 40 の音符が `count` 個、B (長さ 400)。 全部くっつく。
+        for count in 0..=2u64 {
+            let shorts = || (0..count).map(|j| auto(1400 + 40 * j, 1440 + 40 * j));
+            let b = (1400 + 40 * count, 1800 + 40 * count);
+            let scene = |a_manual: Option<(i64, u64)>, b_manual: Option<(i64, u64)>| {
+                let mut spec = vec![(1000, 1400, a_manual)];
+                spec.extend(shorts());
+                spec.push((b.0, b.1, b_manual));
+                run(&spec, 3000)
+            };
+            let expected = |a: Out, first_short: u64, b: Out| {
+                let mut out = vec![a];
+                out.extend((0..count).map(|j| (first_short + 40 * j, 40, false, false)));
+                out.push(b);
+                out
+            };
+            // 後ろ向きに押す。
+            assert_eq!(
+                scene(Some((1100, 400)), None),
+                expected(
+                    (1100, 400, false, false),
+                    1500,
+                    (1500 + 40 * count, 300, false, false)
+                ),
+                "後ろへ押す。 {count} 個"
+            );
+            // 後ろ向きに引く。
+            assert_eq!(
+                scene(Some((900, 400)), None),
+                expected(
+                    (900, 400, false, false),
+                    1300,
+                    (1300 + 40 * count, 500, false, false)
+                ),
+                "前へ引く。 {count} 個"
+            );
+            // 前向きに引く。
+            assert_eq!(
+                scene(None, Some(((1500 + 40 * count) as i64, 400))),
+                expected(
+                    (1000, 500, false, false),
+                    1500,
+                    (1500 + 40 * count, 400, false, false)
+                ),
+                "B を後ろへ。 {count} 個"
+            );
+            // 前向きに押す。
+            assert_eq!(
+                scene(None, Some(((1300 + 40 * count) as i64, 400))),
+                expected(
+                    (1000, 300, false, false),
+                    1300,
+                    (1300 + 40 * count, 400, false, false)
+                ),
+                "B を前へ。 {count} 個"
+            );
+        }
+    }
+
+    #[test]
+    fn the_neighbor_absorbs_until_its_min_then_is_carried() {
+        // A [1000,1400)、伸ばせる C [1400,1700)、B [1700,2100)。
+        let at = |a_start: i64| {
+            run(
+                &[
+                    manual(1000, 1400, a_start, 400),
+                    auto(1400, 1700),
+                    auto(1700, 2100),
+                ],
+                3000,
+            )
+        };
+        assert_eq!(
+            at(1200),
+            vec![
+                (1200, 400, false, false),
+                (1600, 100, false, false),
+                (1700, 400, false, false),
+            ]
+        );
+        assert_eq!(
+            at(1201),
+            vec![
+                (1201, 400, false, false),
+                (1601, 100, false, false),
+                (1701, 399, false, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn len_50_and_100_ms_boundaries() {
+        // A [1000,1400)、長さ `len` の隣、B (長さ 400)。 A を `by` だけ後ろへ動かす。
+        let at = |len: u64, by: u64| {
+            run(
+                &[
+                    manual(1000, 1400, 1000 + by as i64, 400),
+                    auto(1400, 1400 + len),
+                    auto(1400 + len, 1800 + len),
+                ],
+                3000,
+            )
+        };
+        // 100 以下の隣は縮まないので、同じ長さのままずれて、B が吸収する。
+        for len in [49, 50, 51, 99, 100] {
+            for by in [1, 2] {
+                assert_eq!(
+                    at(len, by),
+                    vec![
+                        (1000 + by, 400, false, false),
+                        (1400 + by, len, false, false),
+                        (1400 + by + len, 400 - by, false, false),
+                    ],
+                    "隣の長さ {len}、{by} 動かす"
+                );
+            }
+        }
+        // 101 の隣は 1 フレームだけ縮み、その先がずれる。
+        assert_eq!(
+            at(101, 1),
+            vec![
+                (1001, 400, false, false),
+                (1401, 100, false, false),
+                (1501, 400, false, false),
+            ]
+        );
+        assert_eq!(
+            at(101, 2),
+            vec![
+                (1002, 400, false, false),
+                (1402, 100, false, false),
+                (1502, 399, false, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_later_hand_placed_note_is_sent_back_only_after_the_earlier_one_is_at_its_min() {
+        // B [1000,1400)、伸ばせない長さ 40 の音符が `count` 個、D (長さ 400、値はもとの位置)。
+        for count in 0..=2u64 {
+            let d = 1400 + 40 * count;
+            let at = |b_start: i64| {
+                let mut spec = vec![manual(1000, 1400, b_start, 400)];
+                spec.extend((0..count).map(|j| auto(1400 + 40 * j, 1440 + 40 * j)));
+                spec.push(manual(d, d + 400, d as i64, 400));
+                run(&spec, 3000)
+            };
+            let expected = |b_start: u64, sent: u64| {
+                let mut out = vec![(b_start, 100, false, true)];
+                out.extend((0..count).map(|j| (1400 + sent + 40 * j, 40, false, false)));
+                out.push((d + sent, 400, sent != 0, false));
+                out
+            };
+            assert_eq!(at(1300), expected(1300, 0), "B が最短ちょうど。 {count} 個");
+            assert_eq!(
+                at(1301),
+                expected(1301, 1),
+                "その 1 フレーム先。 {count} 個"
+            );
+        }
+    }
+
+    #[test]
+    fn a_carried_edge_stops_at_what_the_hand_placed_note_asks() {
+        // B [100,500)、長い間、伸ばせない c [600,640)、D [640,1040)。 曲 2000。
+        let at = |b_start: i64, d_start: i64| {
+            run(
+                &[
+                    manual(100, 500, b_start, 400),
+                    auto(600, 640),
+                    manual(640, 1040, d_start, 400),
+                ],
+                2000,
+            )
+        };
+        let stopped = vec![
+            (490, 100, true, true),
+            (600, 40, false, false),
+            (640, 400, false, false),
+        ];
+        // D は値の位置にいるので、c は押されない。
+        assert_eq!(at(600, 640), stopped);
+        // D の値が 1 フレーム後ろなら、c はその 1 フレームだけ押される。
+        assert_eq!(
+            at(600, 641),
+            vec![
+                (491, 100, true, true),
+                (601, 40, false, false),
+                (641, 400, false, false),
+            ]
+        );
+        // D の値が 1 フレーム前でも、c は前へ動かず、D が値に置けない。
+        assert_eq!(
+            at(600, 639),
+            vec![
+                (490, 100, true, true),
+                (600, 40, false, false),
+                (640, 400, true, false),
+            ]
+        );
+        // B の値がもとの位置と 1 フレーム違うだけなら、何も押されない。
+        assert_eq!(
+            at(101, 640),
+            vec![
+                (101, 400, false, false),
+                (600, 40, false, false),
+                (640, 400, false, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_carried_edge_is_not_pulled_past_what_the_hand_placed_note_asks() {
+        // B [1000,1400)、伸ばせない c1 [1400,1440)・c2 [1440,1480)、長い間、R [1600,2000)。 曲 2000 で
+        // 終わりの間は 0。 B の希望の終わり (1500) はもとの終わりより後ろなので、B に面していない端
+        // (c1 の終わりと c2 の開始) はもとの位置より前へ動かない。
+        assert_eq!(
+            run(
+                &[
+                    manual(1000, 1400, 900, 600),
+                    auto(1400, 1440),
+                    auto(1440, 1480),
+                    manual(1600, 2000, 1300, 700),
+                ],
+                2000
+            ),
+            vec![
+                (900, 500, false, true),
+                (1400, 40, false, false),
+                (1440, 40, false, false),
+                (1490, 510, true, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_end_facing_a_hand_placed_note_has_no_limit() {
+        // A [100,500)、手で決めた伸ばせない B [500,540)、手で決めた C [540,940)、伸ばせない c [940,980)、
+        // 手で決めた D [980,1280)。 終わりの間は 0。 B に面する A の終わりに量の限りがないので、手順 1 の
+        // C の希望の位置は B の値に縛られず 850 になり、D の開始の下限と希望の位置は 990 になる。 C は D が
+        // 990 に置ける所まで延びる。
+        assert_eq!(
+            run(
+                &[
+                    auto(100, 500),
+                    manual(500, 540, 500, 40),
+                    manual(540, 940, 900, 100),
+                    auto(940, 980),
+                    manual(980, 1280, 900, 290),
+                ],
+                1280
+            ),
+            vec![
+                (100, 400, false, false),
+                (500, 40, false, false),
+                (540, 410, true, true),
+                (950, 40, false, false),
+                (990, 290, true, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn fixed_end_uses_the_floor_of_the_start() {
+        // 前に手で決めた音符がない A は、もとの開始にあるとみなして B の下限を求める。 B の最短は 73。
+        assert_eq!(
+            run(&[auto(193, 352), manual(352, 425, 160, 210)], 425),
+            vec![(193, 100, false, false), (293, 132, true, true)]
+        );
+        // 長い間の向こうに、終わりが動けない手で決めた音符がある。
+        assert_eq!(
+            run(
+                &[
+                    manual(1000, 1400, 900, 600),
+                    auto(1400, 1440),
+                    manual(1600, 2000, 1300, 700),
+                ],
+                2000
+            ),
+            vec![
+                (900, 400, false, true),
+                (1300, 40, false, false),
+                (1350, 650, true, true),
+            ]
+        );
+        // R の値の位置では終わりまでが希望より長いので、R はもとの位置に置く。 手順 1 の希望の位置もそこに
+        // するので、B は R の手前まで延びる。
+        assert_eq!(
+            run(
+                &[
+                    manual(1000, 1400, 1000, 600),
+                    auto(1400, 1440),
+                    manual(1600, 2000, 1500, 450),
+                ],
+                2000
+            ),
+            vec![
+                (1000, 550, false, true),
+                (1550, 40, false, false),
+                (1600, 400, true, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn only_unstretchable_notes_to_the_end_fix_the_end() {
+        // B [1000,1300)、伸ばせない c [1300,1340)、伸ばせる d [1340,1640)。 終わりの間は 0。
+        // 直後が伸ばせなくても、その先が吸収するので B は動く。
+        assert_eq!(
+            run(
+                &[
+                    manual(1000, 1300, 1050, 300),
+                    auto(1300, 1340),
+                    auto(1340, 1640),
+                ],
+                1640
+            ),
+            vec![
+                (1050, 300, false, false),
+                (1350, 40, false, false),
+                (1390, 250, false, false),
+            ]
+        );
+        // 終わりまで伸ばせない音符だけなら、B の終わりは動けない。
+        assert_eq!(
+            run(
+                &[
+                    manual(1000, 1300, 1050, 250),
+                    auto(1300, 1340),
+                    auto(1340, 1380),
+                ],
+                1380
+            ),
+            vec![
+                (1050, 250, false, false),
+                (1300, 40, false, false),
+                (1340, 40, false, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_column_without_hand_placed_notes_keeps_its_starts() {
+        // B [1000,1300)、長い間、c [1400,1700)・d [1700,2000)、長い間、E [2100,2400)。 G は 10。
+        let at = |b_start: i64, e_start: i64| {
+            run(
+                &[
+                    manual(1000, 1300, b_start, 300),
+                    auto(1400, 1700),
+                    auto(1700, 2000),
+                    manual(2100, 2400, e_start, 300),
+                ],
+                3000,
+            )
+        };
+        let c = (1400, 300, false, false);
+        let d = (1700, 300, false, false);
+        let e = (2100, 300, false, false);
+        assert_eq!(at(1090, 2100), vec![(1090, 300, false, false), c, d, e]);
+        assert_eq!(at(1091, 2100), vec![(1091, 299, false, true), c, d, e]);
+        // 後ろから押すと、列の最後の音符の終わりだけが縮む。
+        let b = (1000, 300, false, false);
+        assert_eq!(at(1000, 2010), vec![b, c, d, (2010, 300, false, false)]);
+        assert_eq!(
+            at(1000, 2009),
+            vec![b, c, (1700, 299, false, false), (2009, 300, false, false)]
         );
     }
 
@@ -1501,12 +2246,12 @@ mod tests {
     #[test]
     fn extreme_manual_start_after_a_glued_auto_note_stops_at_its_min_len() {
         // A [1000,1300) (手で決めていない) の後ろにくっついた B [1300,1600) の `manual` が (i64::MIN, 0)。
-        // A の最短の長さは出だし 50 + 残す母音 50 = 100 なので、B の開始は 1000 + 100 = 1100 で止まる。
-        // 長さ 0 は B の最短の長さ 100 に直され、終わりの間は G (10) 以上なので縮まない。
+        // A の最短の長さは出だし 50 + 残す母音 50 = 100 で、A は B のために前へも動けるので、B の開始は
+        // 曲の頭の G (5) + 100 = 105 で止まる。 長さ 0 は B の最短の長さ 100 に直される。
         // どちらも `manual` と違うので、印は両方真になる。
         assert_eq!(
             run(&[auto(1000, 1300), manual(1300, 1600, i64::MIN, 0)], 3000),
-            vec![(1000, 100, false, false), (1100, 100, true, true)]
+            vec![(5, 100, false, false), (105, 100, true, true)]
         );
     }
 
@@ -1662,10 +2407,18 @@ mod tests {
             at_10((1310, 500)),
             vec![a, (1310, 500, false, false), (1820, 100, false, false)]
         );
-        // C が最短の 100 なので、B は 500 で止まる。
+        // C は最短の 100 のままずれる。 終わりの間が G (10) になる所まで。
         assert_eq!(
             at_10((1310, 501)),
-            vec![a, (1310, 500, false, true), (1820, 100, false, false)]
+            vec![a, (1310, 501, false, false), (1821, 100, false, false)]
+        );
+        assert_eq!(
+            at_10((1310, 1570)),
+            vec![a, (1310, 1570, false, false), (2890, 100, false, false)]
+        );
+        assert_eq!(
+            at_10((1310, 1571)),
+            vec![a, (1310, 1570, false, true), (2890, 100, false, false)]
         );
         assert_eq!(
             at_10((1310, 200)),
@@ -1756,38 +2509,44 @@ mod tests {
     }
 
     #[test]
-    fn an_unstretchable_auto_note_before_a_short_gap_holds_the_start() {
-        // A [1000,1050) は伸ばせない。 B [1060,1360) の開始は動かない。
-        let a = (1000, 50, false, false);
+    fn an_unstretchable_auto_note_before_a_short_gap_is_carried() {
+        // A [1000,1050) は伸ばせない。 B [1060,1360)。
         let scene = |b_manual: (i64, u64)| {
             run(
                 &[auto(1000, 1050), manual(1060, 1360, b_manual.0, b_manual.1)],
                 3000,
             )
         };
-        assert_eq!(scene((1110, 300)), vec![a, (1060, 300, true, false)]);
-        assert_eq!(scene((1010, 300)), vec![a, (1060, 300, true, false)]);
-        assert_eq!(scene((1110, 200)), vec![a, (1060, 200, true, false)]);
+        let a = |start: u64| (start, 50, false, false);
+        assert_eq!(scene((1110, 300)), vec![a(1050), (1110, 300, false, false)]);
+        assert_eq!(scene((1010, 300)), vec![a(950), (1010, 300, false, false)]);
+        assert_eq!(scene((1110, 200)), vec![a(1050), (1110, 200, false, false)]);
+        // ずれた A は、曲の頭の G (5) まで。
+        assert_eq!(scene((65, 300)), vec![a(5), (65, 300, false, false)]);
+        assert_eq!(scene((64, 300)), vec![a(5), (65, 300, true, false)]);
     }
 
     #[test]
-    fn an_unstretchable_auto_note_after_a_short_gap_holds_the_end() {
+    fn an_unstretchable_auto_note_after_a_short_gap_is_carried() {
         // B [1300,1600)、C [1610,1660) は伸ばせない。
-        let c = (1610, 50, false, false);
+        let c = |start: u64| (start, 50, false, false);
         let scene = |b_manual: (i64, u64)| {
             run(
                 &[manual(1300, 1600, b_manual.0, b_manual.1), auto(1610, 1660)],
                 3000,
             )
         };
-        assert_eq!(scene((1299, 300)), vec![(1300, 300, true, false), c]);
-        assert_eq!(scene((1301, 300)), vec![(1300, 300, true, false), c]);
-        assert_eq!(scene((1310, 290)), vec![(1310, 290, false, false), c]);
-        assert_eq!(scene((1310, 291)), vec![(1300, 300, true, true), c]);
+        assert_eq!(scene((1299, 300)), vec![(1299, 300, false, false), c(1609)]);
+        assert_eq!(scene((1301, 300)), vec![(1301, 300, false, false), c(1611)]);
+        assert_eq!(scene((1310, 290)), vec![(1310, 290, false, false), c(1610)]);
+        assert_eq!(scene((1310, 291)), vec![(1310, 291, false, false), c(1611)]);
+        // ずれた C は、終わりの間が G (10) になる所まで。
+        assert_eq!(scene((2630, 300)), vec![(2630, 300, false, false), c(2940)]);
+        assert_eq!(scene((2631, 300)), vec![(2630, 300, true, false), c(2940)]);
     }
 
     #[test]
-    fn a_stretchable_note_after_a_short_gap_shrinks_down_to_its_min_len() {
+    fn a_stretchable_note_after_a_short_gap_shrinks_down_to_its_min_len_then_is_carried() {
         // B [1300,1600)、C [1610, 1610 + 長さ)。
         let scene = |c_len: u64, b_start: i64| {
             run(
@@ -1797,7 +2556,7 @@ mod tests {
         };
         assert_eq!(
             scene(100, 1301),
-            vec![(1300, 300, true, false), (1610, 100, false, false)]
+            vec![(1301, 300, false, false), (1611, 100, false, false)]
         );
         assert_eq!(
             scene(101, 1301),
@@ -1805,7 +2564,7 @@ mod tests {
         );
         assert_eq!(
             scene(101, 1302),
-            vec![(1301, 300, true, false), (1611, 100, false, false)]
+            vec![(1302, 300, false, false), (1612, 100, false, false)]
         );
     }
 
@@ -1822,13 +2581,29 @@ mod tests {
                 3000,
             )
         };
-        // C が最短になるので D が送られる。
+        // D の開始を優先し、C が最短になった後は B が縮む。 B も最短になった後で D が送られる。
         assert_eq!(
             scene((1150, 300), Some((1520, 300))),
             vec![
-                (1150, 300, false, false),
-                (1460, 100, false, false),
-                (1570, 300, true, false),
+                (1150, 250, false, true),
+                (1410, 100, false, false),
+                (1520, 300, false, false),
+            ]
+        );
+        assert_eq!(
+            scene((1150, 300), Some((1370, 300))),
+            vec![
+                (1150, 100, false, true),
+                (1260, 100, false, false),
+                (1370, 300, false, false),
+            ]
+        );
+        assert_eq!(
+            scene((1150, 300), Some((1369, 300))),
+            vec![
+                (1150, 100, false, true),
+                (1260, 100, false, false),
+                (1370, 300, true, false),
             ]
         );
         // B の長さがもとの長さへ戻る。
@@ -1840,13 +2615,13 @@ mod tests {
                 (1570, 300, false, false),
             ]
         );
-        // D が手で決めていない: D は動かないので B の開始が止まる。
+        // D が手で決めていない: C が最短になった後は、D がずれて吸収する。
         assert_eq!(
             scene((1250, 300), None),
             vec![
-                (1200, 300, true, false),
-                (1510, 100, false, false),
-                (1620, 300, false, false),
+                (1250, 300, false, false),
+                (1560, 100, false, false),
+                (1670, 250, false, false),
             ]
         );
         // C が最短にならなければ D へは伝わらない。
@@ -2202,6 +2977,84 @@ mod tests {
             let expected: Vec<OutputSpan> = expected.iter().map(span_of).collect();
             assert_eq!(solved, Some(expected), "{context}");
         }
+    }
+
+    /// 音符の長さと間の長さと手の値を総当たりした小さい曲で、遅い解き方と一致することを確かめる。
+    /// `moves` は手の値の、もとの配置との差 (開始, 長さ)。 `None` は手で決めない。 比べた曲の数を返す。
+    fn compare_every_small_song(count: usize, gaps: &[u64], moves: &[Option<(i64, i64)>]) -> usize {
+        /// 伸ばせない長さと、伸ばせる長さ。
+        const LENS: [u64; 2] = [40, 300];
+        let params = TimeMapParams::default();
+        let lengths = lengths(&params, SAMPLE_RATE);
+        // `digits` 桁の `radix` 進数の、すべての並び。
+        let every = |radix: usize, digits: usize| {
+            (0..radix.pow(digits as u32)).map(move |code| {
+                (0..digits)
+                    .map(|d| code / radix.pow(d as u32) % radix)
+                    .collect::<Vec<usize>>()
+            })
+        };
+        let mut compared = 0;
+        for len_code in every(LENS.len(), count) {
+            for gap_code in every(gaps.len(), count - 1) {
+                for tail in [0u64, 100] {
+                    let mut ranges = Vec::with_capacity(count);
+                    let mut cursor = 100;
+                    for i in 0..count {
+                        if i > 0 {
+                            cursor += gaps[gap_code[i - 1]];
+                        }
+                        ranges.push((cursor, cursor + LENS[len_code[i]]));
+                        cursor += LENS[len_code[i]];
+                    }
+                    let n = cursor + tail;
+                    let analysis = standard_frames(&ranges, n);
+                    for move_code in every(moves.len(), count) {
+                        let spec: Vec<NoteSpec> = ranges
+                            .iter()
+                            .zip(&move_code)
+                            .map(|(&(start, end), &code)| {
+                                let manual = moves[code].map(|(by, len_by)| {
+                                    let len = (end - start).saturating_add_signed(len_by);
+                                    (start as i64 + by, len)
+                                });
+                                (start, end, manual)
+                            })
+                            .collect();
+                        let notes = build_notes(&spec);
+                        let refs: Vec<&Note> = notes.iter().collect();
+                        let layout = layout_track(&refs, &analysis, n, &lengths);
+                        assert_eq!(
+                            resolve_placements(&refs, &layout, n),
+                            resolve_placements_full(&refs, &layout, n),
+                            "{spec:?} n {n}"
+                        );
+                        compared += 1;
+                    }
+                }
+            }
+        }
+        compared
+    }
+
+    #[test]
+    fn solve_matches_the_full_propagation_on_every_song_of_three_notes() {
+        let moves = [
+            None,
+            Some((-150, 0)),
+            Some((1, 0)),
+            Some((150, 0)),
+            Some((0, -150)),
+            Some((0, 150)),
+            Some((-1, 1)),
+        ];
+        assert_eq!(compare_every_small_song(3, &[0, 10, 11], &moves), 49_392);
+    }
+
+    #[test]
+    fn solve_matches_the_full_propagation_on_every_song_of_four_notes() {
+        let moves = [None, Some((-150, 0)), Some((150, 0)), Some((0, 150))];
+        assert_eq!(compare_every_small_song(4, &[0, 11], &moves), 65_536);
     }
 
     fn saturate(value: i128) -> i64 {
@@ -2655,21 +3508,33 @@ mod tests {
                 if !layout.notes[i].stretchable() {
                     assert_eq!(placement.len, spec[i].1 - spec[i].0, "{context}");
                 }
-                // 手で決めていない音符で、手で決めた音符のすぐ後ろに、くっついているか短い間 (10 以下) を
-                // 挟んで続く伸ばせるもの以外は動かない。
-                let follows_manual = i > 0
-                    && spec[i - 1].2.is_some()
-                    && spec[i].0 - spec[i - 1].1 <= 10
-                    && layout.notes[i].stretchable();
-                if spec[i].2.is_none() && !follows_manual {
-                    assert_eq!(placement.start, spec[i].0, "{context}");
+                // くっついた境と短い間 (10 以下) の長さは変わらない。
+                if i > 0 && spec[i].0 - spec[i - 1].1 <= 10 {
+                    let previous_end = placements[i - 1].start + placements[i - 1].len;
+                    assert_eq!(
+                        placement.start - previous_end,
+                        spec[i].0 - spec[i - 1].1,
+                        "{context}"
+                    );
                 }
-                if spec[i].2.is_none() && i + 1 < spec.len() && spec[i + 1].2.is_none() {
-                    // 手で決めていない音符どうしの境は動かない。
-                    if spec[i].1 == spec[i + 1].0 {
-                        assert_eq!(placement.start + placement.len, spec[i + 1].0, "{context}");
+            }
+            // 手で決めた音符のない続く列では、開始は動かず、列の最後の音符の終わりだけが手前へ動く。
+            let mut head = 0;
+            for i in 0..spec.len() {
+                let ends_its_column = i + 1 == spec.len() || spec[i + 1].0 - spec[i].1 > 10;
+                if !ends_its_column {
+                    continue;
+                }
+                if spec[head..=i].iter().all(|note| note.2.is_none()) {
+                    for k in head..=i {
+                        let context = format!("round {round}: {spec:?} n {n} -> {placements:?}");
+                        assert_eq!(placements[k].start, spec[k].0, "{context}");
+                        let end = placements[k].start + placements[k].len;
+                        assert!(end <= spec[k].1, "{context}");
+                        assert!(k == i || end == spec[k].1, "{context}");
                     }
                 }
+                head = i + 1;
             }
             if let (Some(first), Some(last)) = (spec.first(), spec.last()) {
                 if first.0 == 0 {

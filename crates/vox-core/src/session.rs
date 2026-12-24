@@ -553,9 +553,10 @@ impl Session {
     }
 
     /// 今の版の歌ってみたボーカルのトラック `track` の音符 `notes` のうち、接して並ぶ列を 1 つずつにまとめる計画。
-    /// まとめる列はあるが、後ろの手で決めた音符が値の位置から遠ざかるため結合できないときは
-    /// `MergeDecision::MovesHandPlacedNote`。 まとめる列がないとき、手で決めた音符があるのに
-    /// 解析のフレームの値がないときなど、ほかの原因でできないときは `None`。
+    /// まとめる列はあるが、後ろの手で決めた音符が値の位置から遠ざかるか、曲の終わりとの間が 0 フレームで、
+    /// まとめた音符自身を書く位置に置けないため結合できないときは `MergeDecision::MovesHandPlacedNote`。
+    /// まとめる列がないとき、手で決めた音符があるのに解析のフレームの値がないときなど、ほかの原因でできないときは
+    /// `None`。
     pub fn plan_merge(&self, track: TrackId, notes: &[NoteId]) -> Option<MergeDecision> {
         self.with_plan_materials(track, |analysis, materials| {
             plan_merge(track, analysis, materials, notes)

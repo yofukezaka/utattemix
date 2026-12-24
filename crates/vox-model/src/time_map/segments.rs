@@ -854,8 +854,8 @@ mod tests {
     #[test]
     fn many_vowel_parts_keep_every_segment_non_empty_at_the_min_len() {
         // A [1000,1500): 出だし 50 の後ろに「有声でない 1、有声 1」が 150 回、最後の有声に 150 を足す。
-        // 有声の部分が 150 あるので最短の長さは 50 + 150 + 150 = 350。 B (くっつく) を 1250 へ動かしても
-        // A は 350 で止まり、B は 1350 に置かれる。
+        // 有声の部分が 150 あるので最短の長さは 50 + 150 + 150 = 350。 B (くっつく) を 1250 へ動かすと
+        // A は 350 まで縮み、その長さのまま開始が 900 へ動く。
         let mut runs = vec![
             (1000, FrameClass::Silence, -60.0),
             (50, FrameClass::Voiced, -10.0),
@@ -876,9 +876,9 @@ mod tests {
             Some(&frames),
             3000,
         );
-        assert_eq!(map.notes()[0].span, span(1000, 350));
-        assert_eq!(map.notes()[1].span, span(1350, 300));
-        assert!(map.notes()[1].start_differs);
+        assert_eq!(map.notes()[0].span, span(900, 350));
+        assert_eq!(map.notes()[1].span, span(1250, 300));
+        assert!(!map.notes()[1].start_differs);
         assert_covers(&map, 3000);
         assert!(
             map.segments().iter().all(|s| s.output.len.0 >= 1),

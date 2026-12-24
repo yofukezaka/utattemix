@@ -1473,8 +1473,9 @@ mod tests {
     /// (F0 より) 上げ、揺れの倍率 0.5・ふらつきの倍率 0 にし、24000 から 30000 に +100 セントを描く。
     /// 目標は、描いた区間の外で 5700 + (5900 − 5600) + 60 × (0 − 1) + (5700 − 5600 − 60) × (0.5 − 1) = 5920 セント、
     /// 描いた区間の中で 5900 + 100 = 6000 セント。
+    /// 値の長さ 28200 は、接して続く音符がちょうど最短の長さになり、ずれない長さ。
     fn edited_first_note() -> Note {
-        let mut note = timed_note(1, 12_000, 36_000, Some((12_000, 30_000)));
+        let mut note = timed_note(1, 12_000, 36_000, Some((12_000, 28_200)));
         note.center.base = Cents(PITCH - 100.0);
         note.center.manual = Some(Cents(PITCH + 200.0));
         note.modulation_scale.manual = Some(0.5);
