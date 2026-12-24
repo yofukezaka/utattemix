@@ -11,6 +11,7 @@ use std::time::Duration;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use vox_io::{DefaultDecoder, Flow, LoadEnv, LoadObserver, PcmPins, RealFileOps, Stage};
 
+use crate::files_in_use::FilesInUse;
 use crate::job::{JobContext, JobDefinition, JobKind, JobOutcome, StageProgress, default_percent};
 use crate::load_job::LoadJob;
 use crate::project_session::OpenJob;
@@ -75,6 +76,8 @@ struct ScriptedJob<M = ()> {
     discarded: Arc<AtomicUsize>,
     finished: Arc<AtomicBool>,
     return_delay: Duration,
+    /// 真なら、キャンセルの旗が立っていても、`Output::Done` の結果は残す。
+    keeps_done_result: bool,
     _marker: PhantomData<fn() -> M>,
 }
 
@@ -107,6 +110,7 @@ fn scripted_with<M>(
         discarded: Arc::clone(&discarded),
         finished: Arc::clone(&finished),
         return_delay,
+        keeps_done_result: false,
         _marker: PhantomData,
     };
     let driver = Driver {
@@ -227,6 +231,10 @@ impl<M: Send + Sync + 'static> JobDefinition for ScriptedJob<M> {
                 JobOutcome::Failed(format!("{output:?}"))
             }
         }
+    }
+
+    fn keeps_result_when_cancelled(&self, output: &Output) -> bool {
+        self.keeps_done_result && *output == Output::Done
     }
 
     fn apply(
@@ -511,6 +519,68 @@ fn j1_a_flagged_job_that_fails_is_not_applied_either() {
 }
 
 #[test]
+fn a_kept_result_is_applied_after_a_cancel() {
+    let capture = Capture::start();
+    let (mut session, _tmp) = new_session("kept-after-cancel");
+    let (mut job, driver) = scripted_kind(JobKind::Export);
+    job.keeps_done_result = true;
+    let id = session.start_job(job);
+
+    session.cancel_job(id);
+
+    assert!(driver.send(Cmd::Probe).cancelled);
+    driver.send(Cmd::Return(Output::Done));
+    wait_idle(&mut session);
+    assert_eq!(driver.applied(), vec![Output::Done]);
+    assert_eq!(driver.discarded(), 0);
+    let completed = capture.lines("job completed");
+    assert_eq!(completed.len(), 1, "{completed:?}");
+    assert!(completed[0].contains("kind=export"), "{}", completed[0]);
+    assert_eq!(capture.lines("job cancelled").len(), 0);
+}
+
+#[test]
+fn other_results_are_discarded_after_a_cancel() {
+    // 完了の結果だけを残すジョブでも、失敗とキャンセルの結果は捨てる
+    for output in [Output::Failed, Output::Cancelled] {
+        let capture = Capture::start();
+        let (mut session, _tmp) = new_session("discarded-after-cancel");
+        let (mut job, driver) = scripted_kind(JobKind::Export);
+        job.keeps_done_result = true;
+        let id = session.start_job(job);
+        session.cancel_job(id);
+
+        driver.send(Cmd::Return(output));
+        wait_idle(&mut session);
+
+        assert_eq!(driver.applied(), Vec::<Output>::new(), "{output:?}");
+        assert_eq!(driver.discarded(), 1, "{output:?}");
+        assert_eq!(capture.lines("job cancelled").len(), 1, "{output:?}");
+        assert_eq!(capture.lines("job failed").len(), 0, "{output:?}");
+        assert_eq!(capture.lines("job completed").len(), 0, "{output:?}");
+    }
+}
+
+#[test]
+fn replacing_the_project_keeps_the_export_running() {
+    let (mut session, _tmp) = new_session("replace-keeps-export");
+    let (export, export_driver) = scripted_kind(JobKind::Export);
+    let (load, load_driver) = scripted_kind(JobKind::Load);
+    session.start_job(export);
+    session.start_job(load);
+
+    assert!(session.new_project());
+
+    assert!(!export_driver.send(Cmd::Probe).cancelled);
+    // 差し替えは行われていて、読み込みはキャンセルされる
+    assert!(load_driver.send(Cmd::Probe).cancelled);
+    export_driver.send(Cmd::Return(Output::Done));
+    load_driver.send(Cmd::Return(Output::Done));
+    wait_idle(&mut session);
+    assert_eq!(export_driver.applied(), vec![Output::Done]);
+}
+
+#[test]
 fn a_completed_job_is_applied_and_logged() {
     let capture = Capture::start();
     let (mut session, _tmp) = new_session("completed");
@@ -710,15 +780,29 @@ fn the_three_definitions_name_their_threads_with_the_existing_prefixes() {
         decoder: Arc::new(DefaultDecoder),
         pins: Arc::new(PcmPins::new()),
     };
-    let load = LoadJob::new(TrackRole::Karaoke, "a.wav".into(), "cache".into(), env());
+    let files = FilesInUse::default();
+    let load = LoadJob::new(
+        TrackRole::Karaoke,
+        "a.wav".into(),
+        "cache".into(),
+        env(),
+        &files,
+    );
     let open = OpenJob::new(
         "p.voxproj".into(),
         "p.voxproj".to_string(),
         "cache".into(),
         env(),
         Migrations::default(),
+        &files,
     );
-    let relink = RelinkJob::new(SourceHash([1; 32]), "a.wav".into(), "cache".into(), env());
+    let relink = RelinkJob::new(
+        SourceHash([1; 32]),
+        "a.wav".into(),
+        "cache".into(),
+        env(),
+        &files,
+    );
 
     assert_eq!(load.thread_prefix(), "load-job");
     assert_eq!(open.thread_prefix(), "open-job");

@@ -7,11 +7,12 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use vox_engine::ExportBlock;
 use vox_model::{FrameOffset, Seconds, TrackId, TrackRole};
 use vox_render::{PhraseRenderInput, RenderedSegment, VoiceRenderer};
 use vox_testkit::{noise, wav_f32};
 
-use crate::export_audio::ExportContent;
+use crate::export_audio::{ExportContent, ExportMix, frames_in, song_end};
 use crate::export_audio_tests::{content_of, push, render};
 use crate::null_tests::{Loaded, Output, assert_bit_identical};
 use crate::render_playback_tests::{
@@ -19,7 +20,7 @@ use crate::render_playback_tests::{
 };
 use crate::test_support::{Capture, TempDir, load_and_wait};
 use crate::timed_playback_tests::{expected_timed, marked, moved, moved_b, show_and_wait};
-use crate::{Command, CompareTarget, ExportBlock, ExportMix, RateChoice, Session};
+use crate::{Command, CompareTarget, RateChoice, Session};
 
 // ---- 治具 ----
 
@@ -38,12 +39,28 @@ fn collect(mix: &mut ExportMix) -> Output {
     out
 }
 
-/// 写し取った内容の曲全体を `rate` で書き出す。
+/// 版の曲の終わり。
+fn end_of(session: &Session, rate: u32) -> u64 {
+    song_end(session.committed_document(), session.registry(), rate)
+}
+
+/// 版の、秒の範囲 (`None` は曲全体) のフレームの範囲。
+fn range_of(session: &Session, range: Option<(Seconds, Seconds)>, rate: u32) -> Option<Range<u64>> {
+    frames_in(range, end_of(session, rate), rate)
+}
+
+/// 版の曲全体のフレームの範囲。
 #[track_caller]
-fn export_of(content: ExportContent, rate: u32) -> Output {
-    let range = content.frame_range(None, rate);
+fn whole_range(session: &Session, rate: u32) -> Range<u64> {
+    let range = range_of(session, None, rate);
     assert_ne!(range, None, "曲全体の範囲がある");
-    let mix = render(content).mix(rate, range.unwrap_or_default());
+    range.unwrap_or_default()
+}
+
+/// 写し取った内容の `range` を `rate` で書き出す。
+#[track_caller]
+fn export_of(content: ExportContent, rate: u32, range: Range<u64>) -> Output {
+    let mix = render(content).mix(rate, range);
     assert_eq!(mix.as_ref().err(), None, "混ぜる口を作れる");
     collect(&mut mix.expect("直前で確かめた"))
 }
@@ -51,7 +68,7 @@ fn export_of(content: ExportContent, rate: u32) -> Output {
 /// 版の曲全体を書き出す。
 #[track_caller]
 fn export(session: &Session) -> Output {
-    export_of(content_of(session), RATE)
+    export_of(content_of(session), RATE, whole_range(session, RATE))
 }
 
 #[track_caller]
@@ -180,7 +197,8 @@ fn m2_the_export_matches_the_playback_at_another_rate() {
     rig.loaded.frames = 44_743;
 
     let played = rig.loaded.play_from_the_start(100, 0);
-    let exported = export_of(content_of(&rig.loaded.session), 44_100);
+    let range = whole_range(&rig.loaded.session, 44_100);
+    let exported = export_of(content_of(&rig.loaded.session), 44_100, range);
 
     assert_eq!(exported.left.len(), 44_743);
     assert_same_output(&exported, &played, "44100 Hz");
@@ -426,7 +444,6 @@ type RangeCase = (Option<(f64, f64)>, Option<Range<u64>>);
 fn m6_seconds_are_rounded_separately_and_cut_at_the_end() {
     let tmp = TempDir::new("export-mix");
     let rig = Rig::new(&tmp);
-    let content = content_of(&rig.loaded.session);
     let cases: [RangeCase; 10] = [
         (None, Some(0..48_000)),
         // 187.5 フレームは 188
@@ -443,7 +460,11 @@ fn m6_seconds_are_rounded_separately_and_cut_at_the_end() {
     ];
     for (seconds, expected) in cases {
         let range = seconds.map(|(from, to)| (Seconds(from), Seconds(to)));
-        assert_eq!(content.frame_range(range, 48_000), expected, "{seconds:?}");
+        assert_eq!(
+            range_of(&rig.loaded.session, range, 48_000),
+            expected,
+            "{seconds:?}"
+        );
     }
 }
 
@@ -466,10 +487,13 @@ fn m6_the_song_end_counts_silent_tracks() {
         apply(&mut loaded.session, command);
     }
 
-    let content = content_of(&loaded.session);
-    assert_eq!(content.song_end(48_000), 1_500);
-    assert_eq!(content.song_end(96_000), 3_000, "書き出しのレートで数える");
-    assert_eq!(content.frame_range(None, 48_000), Some(0..1_500));
+    assert_eq!(end_of(&loaded.session, 48_000), 1_500);
+    assert_eq!(
+        end_of(&loaded.session, 96_000),
+        3_000,
+        "書き出しのレートで数える"
+    );
+    assert_eq!(range_of(&loaded.session, None, 48_000), Some(0..1_500));
     let exported = export(&loaded.session);
     let expected: Vec<f32> = [vec![0.5; 100], vec![0.0; 1_400]].concat();
     assert_eq!(exported.left, expected);
@@ -485,9 +509,8 @@ fn m6_the_song_end_counts_silent_tracks() {
             },
         );
     }
-    let content = content_of(&loaded.session);
-    assert_eq!(content.song_end(48_000), 0);
-    assert_eq!(content.frame_range(None, 48_000), None);
+    assert_eq!(end_of(&loaded.session, 48_000), 0);
+    assert_eq!(range_of(&loaded.session, None, 48_000), None);
 }
 
 #[test]
@@ -495,7 +518,7 @@ fn m6_a_range_at_another_rate_equals_the_same_part_of_the_whole() {
     let tmp = TempDir::new("export-mix");
     let rig = Rig::new(&tmp);
     let content = content_of(&rig.loaded.session);
-    assert_eq!(content.frame_range(None, 44_100), Some(0..44_100));
+    assert_eq!(range_of(&rig.loaded.session, None, 44_100), Some(0..44_100));
     let audio = render(content);
     let whole = collect(&mut audio.mix(44_100, 0..44_100).expect("混ぜられる"));
     assert_eq!(whole.left.len(), 44_100);
@@ -611,20 +634,16 @@ fn the_content_is_unchanged_by_later_edits() {
     assert!(expected != rig.samples, "前提: 元の音と違う");
     show_and_wait(&mut rig, phrases);
     let content = content_of(&rig.loaded.session);
+    let range = whole_range(&rig.loaded.session, 48_000);
+    assert_eq!(range, 0..48_000);
 
     show_and_wait(&mut rig, phrases_with(raise(5, 200.0)));
     let track = rig.loaded.track;
     apply(&mut rig.loaded.session, Command::RemoveTrack { track });
     assert!(rig.loaded.session.new_project(), "差し替えられる");
 
-    let range = content.frame_range(None, 48_000);
-    assert_eq!(range, Some(0..48_000));
     let audio = render(content);
-    let out = collect(
-        &mut audio
-            .mix(48_000, range.unwrap_or_default())
-            .expect("混ぜられる"),
-    );
+    let out = collect(&mut audio.mix(48_000, range).expect("混ぜられる"));
     assert_bit_identical(&out.left, &expected, "左");
     assert_bit_identical(&out.right, &expected, "右");
 }
@@ -644,14 +663,15 @@ fn the_content_without_renders_is_unchanged_by_later_edits() {
             .is_none(),
         "前提: ピッチマークがない"
     );
-    let expected = export_of(unchanged, RATE);
+    let range = whole_range(&rig.loaded.session, RATE);
+    let expected = export_of(unchanged, RATE, range.clone());
     assert!(expected.left != rig.samples, "前提: 元の音と違う");
 
     let track = rig.loaded.track;
     apply(&mut rig.loaded.session, Command::RemoveTrack { track });
     assert!(rig.loaded.session.new_project(), "差し替えられる");
 
-    assert_same_output(&export_of(content, RATE), &expected, "差し替えの後");
+    assert_same_output(&export_of(content, RATE, range), &expected, "差し替えの後");
 }
 
 // ---- M10 (ログ) ----

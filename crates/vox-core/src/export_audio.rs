@@ -21,9 +21,9 @@ use vox_engine::{
 };
 use vox_io::PcmMap;
 use vox_model::{
-    AnalysisFrames, Document, FrameCount, FrameOffset, PitchMarks, PitchMarksHash, Seconds,
-    SourceFrame, SourceHash, SourceRange, TimeMap, TimeMapInput, TimeMapParams, TrackFrame,
-    TrackId, VocalAnalysis, resolve_time_map,
+    AnalysisFrames, Document, PitchMarks, PitchMarksHash, Seconds, SourceFrame, SourceHash,
+    SourceRange, TimeMap, TimeMapInput, TimeMapParams, TrackFrame, TrackId, VocalAnalysis,
+    resolve_time_map,
 };
 use vox_render::{RenderedSegment, Segment, SourceSamples};
 
@@ -62,20 +62,10 @@ pub(crate) struct ContentTrack {
     mix: TrackMix,
 }
 
-/// 音が出ないトラックの、曲の終わりを求めるための値。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct SilentTrack {
-    pub frames: FrameCount,
-    pub offset: FrameOffset,
-    pub sample_rate: u32,
-}
-
 /// 書き出す内容。 写し取った後の編集・解析の反映・トラックの削除・プロジェクトの差し替えで変わらない。
-pub struct ExportContent {
+pub(crate) struct ExportContent {
     /// 音が出るトラック (並びの順)。
     tracks: Vec<ContentTrack>,
-    /// 音が出ないトラック (参照切れは含まない)。
-    pub(crate) silent: Vec<SilentTrack>,
     /// すでにあるレンダリングの結果。 計画の後は、計画で使うものと、作ったもの。
     pub(crate) finished: HashMap<ElementKey, Arc<RenderedSegment>>,
     renderers: Renderers,
@@ -84,11 +74,11 @@ pub struct ExportContent {
 
 /// 音が出るトラックのうち、参照切れのもの (並びの順)。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MissingExportSources(pub Vec<TrackId>);
+pub(crate) struct MissingExportSources(pub Vec<TrackId>);
 
 /// 書き出し専用の列を作れない理由。 `at` は曲の頭からの時刻。
 #[derive(Debug, Clone, PartialEq)]
-pub enum ExportAudioError {
+pub(crate) enum ExportAudioError {
     /// 編集があるのに、解析のフレームの値がない。
     MissingAnalysis {
         track: TrackId,
@@ -107,7 +97,7 @@ pub enum ExportAudioError {
 
 /// 書き出し専用の列。 音がすべてそろっている。
 #[derive(Clone)]
-pub struct ExportAudio {
+pub(crate) struct ExportAudio {
     /// 音が出るトラックの列 (並びの順)。
     pub(crate) tracks: Arc<[TrackPlayback]>,
 }
@@ -220,6 +210,42 @@ impl ContentTrack {
     }
 }
 
+/// 書き出しのレート `rate` での曲の終わりのフレーム番号。 音が出ないトラックも数える。 参照切れのトラックは、
+/// 再生と同じく数えない。
+pub(crate) fn song_end(document: &Document, registry: &SourceRegistry, rate: u32) -> u64 {
+    document
+        .tracks()
+        .iter()
+        .filter_map(|track| {
+            let pcm = registry.pcm(&track.source)?;
+            Some(track_end_frame(
+                pcm.frames(),
+                track.offset,
+                pcm.sample_rate(),
+                rate,
+            ))
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// 書き出すフレームの範囲。 `end` は曲の終わりのフレーム番号 (`song_end`)。 `range` の `None` は曲全体。 秒は始まりと終わりを別々に
+/// 四捨五入し、曲の終わりで切る。 空なら `None`。
+pub(crate) fn frames_in(
+    range: Option<(Seconds, Seconds)>,
+    end: u64,
+    rate: u32,
+) -> Option<Range<u64>> {
+    let (from, to) = match range {
+        Some((from, to)) => (
+            seconds_to_frames(from, rate),
+            seconds_to_frames(to, rate).min(end),
+        ),
+        None => (0, end),
+    };
+    (from < to).then_some(from..to)
+}
+
 /// 中止が求められていれば、`Cancelled`。
 fn check_cancel(progress: &dyn AnalysisProgress) -> Result<(), ExportAudioError> {
     if progress.is_cancelled() {
@@ -241,22 +267,12 @@ impl ExportContent {
     ) -> Result<ExportContent, MissingExportSources> {
         let audible = audible_in(document.tracks());
         let mut tracks = Vec::new();
-        let mut silent = Vec::new();
         let mut missing = Vec::new();
         for track in document.tracks() {
-            let pcm = registry.pcm(&track.source);
             if !audible(track) {
-                // 参照切れのトラックは、再生と同じく曲の終わりに数えない
-                if let Some(pcm) = pcm {
-                    silent.push(SilentTrack {
-                        frames: pcm.frames(),
-                        offset: track.offset,
-                        sample_rate: pcm.sample_rate(),
-                    });
-                }
                 continue;
             }
-            let Some(pcm) = pcm else {
+            let Some(pcm) = registry.pcm(&track.source) else {
                 missing.push(track.id);
                 continue;
             };
@@ -285,7 +301,6 @@ impl ExportContent {
         let sources: HashSet<SourceHash> = tracks.iter().map(|track| track.source).collect();
         Ok(ExportContent {
             tracks,
-            silent,
             finished: playback.finished_renders(&sources),
             renderers: playback.renderers(),
             pool,
@@ -293,34 +308,9 @@ impl ExportContent {
     }
 
     /// 音が出るトラックの数。
+    #[cfg(test)]
     pub fn audible_tracks(&self) -> usize {
         self.tracks.len()
-    }
-
-    /// 書き出しのレート `rate` での曲の終わり (音が出ないトラックも含む)。
-    pub fn song_end(&self, rate: u32) -> u64 {
-        let audible = self.tracks.iter().map(|track| {
-            let pcm = &track.pcm;
-            track_end_frame(pcm.frames(), track.mix.offset, pcm.sample_rate(), rate)
-        });
-        let silent = self
-            .silent
-            .iter()
-            .map(|track| track_end_frame(track.frames, track.offset, track.sample_rate, rate));
-        audible.chain(silent).max().unwrap_or(0)
-    }
-
-    /// 書き出すフレームの範囲。 `None` は曲全体。 秒は始まりと終わりを別々に四捨五入し、曲の終わりで切る。 空なら `None`。
-    pub fn frame_range(&self, range: Option<(Seconds, Seconds)>, rate: u32) -> Option<Range<u64>> {
-        let end = self.song_end(rate);
-        let (from, to) = match range {
-            Some((from, to)) => (
-                seconds_to_frames(from, rate),
-                seconds_to_frames(to, rate).min(end),
-            ),
-            None => (0, end),
-        };
-        (from < to).then_some(from..to)
     }
 
     /// 音が出るトラックごとの計画の要素 (解析結果のないトラックは `None`)。 返す計画に `Fallback` の要素はない。
@@ -545,7 +535,7 @@ impl ExportContent {
 
 impl ExportAudio {
     /// `frames` (書き出しのレート `rate` のフレーム番号) を混ぜる。 何回でも作れて、同じ音になる。 `frames` を
-    /// `ExportContent::frame_range` で求めるときは、ここと同じ `rate` を渡す。
+    /// `frames_in` で求めるときは、ここと同じ `rate` を渡す。
     pub fn mix(&self, rate: u32, frames: Range<u64>) -> Result<ExportMix, ExportMixError> {
         Ok(ExportMix {
             mixer: ExportMixer::new(Arc::clone(&self.tracks), rate, frames)?,
@@ -556,7 +546,7 @@ impl ExportAudio {
 }
 
 /// `ExportMixer` を包み、有限でない値を 0 にしたことを、最初の 1 回だけログに残す。
-pub struct ExportMix {
+pub(crate) struct ExportMix {
     mixer: ExportMixer,
     /// 返す区切りの中身。 `ExportMixer` の区切りを借りたままでは、0 にした数を読めないので、写して返す。
     block: Vec<f32>,

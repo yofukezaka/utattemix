@@ -9,6 +9,7 @@ use vox_io::{
 };
 use vox_model::{Source, TrackRole};
 
+use crate::files_in_use::{FilesInUse, ReadingGuard};
 use crate::job::{JobContext, JobDefinition, JobId, JobKind, JobOutcome, file_name_of};
 use crate::peaks::WaveformPeaks;
 use crate::session::{Session, SessionEvent};
@@ -34,17 +35,27 @@ pub(crate) struct LoadJob {
     cache_dir: PathBuf,
     env: LoadEnv,
     file_name: String,
+    /// 読むファイルを使用中にする印。 定義が持つので、結果の反映が済むまで残る。
+    _reading: ReadingGuard,
 }
 
 impl LoadJob {
-    pub(crate) fn new(role: TrackRole, path: PathBuf, cache_dir: PathBuf, env: LoadEnv) -> LoadJob {
+    pub(crate) fn new(
+        role: TrackRole,
+        path: PathBuf,
+        cache_dir: PathBuf,
+        env: LoadEnv,
+        files_in_use: &FilesInUse,
+    ) -> LoadJob {
         let file_name = file_name_of(&path);
+        let reading = files_in_use.reading(&path);
         LoadJob {
             role,
             path,
             cache_dir,
             env,
             file_name,
+            _reading: reading,
         }
     }
 

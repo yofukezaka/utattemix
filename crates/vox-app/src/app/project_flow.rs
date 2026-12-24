@@ -358,7 +358,10 @@ impl VoxApp {
             SessionEvent::TrackAdded(_)
             | SessionEvent::LoadFailed(_)
             | SessionEvent::NoOutputDevice
-            | SessionEvent::OutputUnusable { .. } => {}
+            | SessionEvent::OutputUnusable { .. }
+            // 結果の知らせは、書き出しの画面で作る
+            | SessionEvent::ExportCompleted { .. }
+            | SessionEvent::ExportFailed { .. } => {}
         }
     }
 
