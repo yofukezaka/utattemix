@@ -1,6 +1,7 @@
 //! タイミングの自動補正で、音符ごとの動く量を限界の中で決める (design doc `### 補正の計画` の手順 1・2)。
-//! 狙いは呼び出し側がまとまりごとに決めて渡す。 手順 3〜5 は `decide_offsets` が行う。 版は変えず、書く自動の値を
-//! 返す。 計算量は音符の数に比例する (配置の材料を解析のフレームから求める分を除く)。
+//! 狙いは呼び出し側がまとまりごとに決めて渡す。 手順 3〜5 は `decide_offsets` が行う。 解がなければ、今の動く量が
+//! そろっていないまとまりを今のままにして、手順 2 からやり直す。 版は変えず、書く自動の値を返す。 計算量は音符の数に
+//! 比例する (配置の材料を解析のフレームから求める分を除く)。
 
 use std::ops::Range;
 
@@ -47,8 +48,14 @@ pub struct QuantizePlan {
 /// 解析のフレームの値がない、音符が元音源時刻の順でない、`clusters` が全音符を順に過不足なく分けていない、
 /// 条件を満たす配置がないときは `None`。
 pub fn plan_quantizes(input: &TimeMapInput, clusters: &[QuantizeCluster]) -> Option<QuantizePlan> {
-    let problem = build_problem(input, clusters)?;
-    let offsets = decide_offsets(&problem.own, &problem.steps, &problem.targets)?;
+    let mut problem = build_problem(input, clusters)?;
+    let offsets = match problem.decide(clusters) {
+        Some(offsets) => offsets,
+        None => {
+            problem.hold_uneven(clusters);
+            problem.decide(clusters)?
+        }
+    };
     let notes = problem.solver.notes();
     let values: Vec<Option<OutputSpan>> = notes
         .iter()
@@ -93,7 +100,7 @@ fn saturate(value: i128) -> i64 {
     value.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
 }
 
-/// `decide_offsets` に渡す条件と、値を書くのに使うもの。
+/// 手順 2 の限界を組むのに使うものと、値を書くのに使うもの。
 struct Problem {
     /// 配置の材料と P1。
     solver: PlacementSolver,
@@ -101,16 +108,77 @@ struct Problem {
     quantizes: Vec<Option<OutputSpan>>,
     /// 今のままにする音符。
     held: Vec<bool>,
+    track: Track,
+    /// 今の動く量。
+    current: Vec<i128>,
+}
+
+/// `decide_offsets` に渡す条件。
+struct Limits {
     own: Vec<OffsetRange>,
     steps: Vec<OffsetRange>,
     targets: Vec<i128>,
 }
 
+impl Problem {
+    /// 今のままにする音符を固定して、手順 2 の限界を並べる。 どの限界も、今の値を含むまで広げる。
+    fn limits(&self, clusters: &[QuantizeCluster]) -> Limits {
+        let (track, held, current) = (&self.track, &self.held, &self.current);
+        let mut own = own_limits(track, held);
+        for ((range, &current), &held) in own.iter_mut().zip(current).zip(held) {
+            *range = if held {
+                OffsetRange {
+                    lo: current,
+                    hi: current,
+                }
+            } else {
+                widened(*range, current)
+            };
+        }
+        let mut steps: Vec<OffsetRange> = (1..current.len())
+            .map(|next| widened(step_limit(track, next), current[next] - current[next - 1]))
+            .collect();
+        let mut targets = current.clone();
+        for cluster in clusters {
+            // まとまりは全部が今のままか、どれも今のままでないかのどちらか。
+            let Some(aim) = cluster.aim.filter(|_| !held[cluster.notes.start]) else {
+                continue;
+            };
+            targets[cluster.notes.clone()].fill(i128::from(aim));
+            for step in &mut steps[cluster.notes.start..cluster.notes.end - 1] {
+                *step = OffsetRange { lo: 0, hi: 0 };
+            }
+        }
+        Limits {
+            own,
+            steps,
+            targets,
+        }
+    }
+
+    /// 手順 3〜5。 条件を満たす配置がなければ `None`。
+    fn decide(&self, clusters: &[QuantizeCluster]) -> Option<Vec<i128>> {
+        let limits = self.limits(clusters);
+        decide_offsets(&limits.own, &limits.steps, &limits.targets)
+    }
+
+    /// 今の動く量がそろっていないまとまりを今のままにする。 そろっていないと、まとまりの中の「動く量が同じ」を
+    /// 今の配置が満たさないので、解がないことがある。 この後は、今の配置がすべての条件を満たす。
+    fn hold_uneven(&mut self, clusters: &[QuantizeCluster]) {
+        for cluster in clusters {
+            let members = &self.current[cluster.notes.clone()];
+            if members.windows(2).any(|pair| pair[0] != pair[1]) {
+                self.held[cluster.notes.clone()].fill(true);
+            }
+        }
+    }
+}
+
 /// 配置の材料と、今の版の 2 つの配置。 どの列も元音源時刻の順の音符ごと。
-struct Track<'a> {
-    notes: &'a [NoteLimits],
+struct Track {
+    notes: Vec<NoteLimits>,
     /// `gaps[i]` は `notes[i]` の前の間、最後は終わりの間。
-    gaps: &'a [GapLimits],
+    gaps: Vec<GapLimits>,
     source_len: u64,
     /// 長さの下限と上限。
     bounds: Vec<(i128, i128)>,
@@ -120,7 +188,7 @@ struct Track<'a> {
     heard: Vec<OutputSpan>,
 }
 
-impl Track<'_> {
+impl Track {
     fn src_start(&self, i: usize) -> i128 {
         i128::from(self.notes[i].src.start.0)
     }
@@ -148,8 +216,8 @@ fn build_problem(input: &TimeMapInput, clusters: &[QuantizeCluster]) -> Option<P
     let manuals: Vec<Option<OutputSpan>> = notes.iter().map(|note| note.timing.manual).collect();
     let heard = solver.solve(&manuals);
     let track = Track {
-        notes: solver.notes(),
-        gaps: solver.gaps(),
+        notes: solver.notes().to_vec(),
+        gaps: solver.gaps().to_vec(),
         source_len,
         bounds: solver
             .notes()
@@ -168,40 +236,13 @@ fn build_problem(input: &TimeMapInput, clusters: &[QuantizeCluster]) -> Option<P
         .map(|(i, home)| i128::from(home.start.0) - track.src_start(i))
         .collect();
     let held = held_notes(&track, &manuals, solver.home(), clusters);
-
-    let mut own = own_limits(&track, &held);
-    for ((range, &current), &held) in own.iter_mut().zip(&current).zip(&held) {
-        *range = if held {
-            OffsetRange {
-                lo: current,
-                hi: current,
-            }
-        } else {
-            widened(*range, current)
-        };
-    }
-    let mut steps: Vec<OffsetRange> = (1..notes.len())
-        .map(|next| widened(step_limit(&track, next), current[next] - current[next - 1]))
-        .collect();
-    let mut targets = current;
-    for cluster in clusters {
-        // まとまりは全部が今のままか、どれも今のままでないかのどちらか。
-        let Some(aim) = cluster.aim.filter(|_| !held[cluster.notes.start]) else {
-            continue;
-        };
-        targets[cluster.notes.clone()].fill(i128::from(aim));
-        for step in &mut steps[cluster.notes.start..cluster.notes.end - 1] {
-            *step = OffsetRange { lo: 0, hi: 0 };
-        }
-    }
     let quantizes = notes.iter().map(|note| note.timing.quantize).collect();
     Some(Problem {
         solver,
         quantizes,
         held,
-        own,
-        steps,
-        targets,
+        track,
+        current,
     })
 }
 
@@ -857,17 +898,64 @@ mod tests {
     }
 
     #[test]
-    fn contradicting_fixed_notes_have_no_plan() {
+    fn an_uneven_cluster_against_a_hand_placed_note_is_held() {
         // 1・2 つめは一緒に動く。 1 つめは曲の頭 (0 フレーム) で動けない。 2 つめは 299 にあり、
         // 後ろの手で決めた音符が聞こえる位置 y との間に下限 175 と G 10 を残すには y − 485 以下。
+        // y が 484 だと動く量をそろえられないので、そろっていないまとまりを今のままにする。
         let scene = |hand: i64| {
             let mut notes = song(&[(0, 300), (300, 600), (700, 1000)]);
             notes[1] = valued(notes[1].clone(), 299, 300);
             placed_by_hand(&mut notes, 2, hand, 300);
             plan(&notes, 3000, &[cluster(0..2, 0), cluster(2..3, 0)])
         };
-        assert_eq!(scene(484), None);
+        assert_eq!(offsets(&scene(484)), Some(vec![0, -1, 0]));
+        assert_eq!(held(&scene(484)), Some(vec![true, true, false]));
+        assert_eq!(written(&scene(484)), Some(Vec::new()));
+        // そろえられるときは今のままにしない。
         assert_eq!(offsets(&scene(485)), Some(vec![0, 0, 0]));
+        assert_eq!(held(&scene(485)), Some(vec![false, false, false]));
+        assert_eq!(written(&scene(485)), Some(vec![(2, None)]));
+    }
+
+    /// 狙いを持たないまとまり。
+    fn unaimed(notes: Range<usize>) -> QuantizeCluster {
+        QuantizeCluster { notes, aim: None }
+    }
+
+    #[test]
+    fn uneven_clusters_are_held_when_there_is_no_solution() {
+        // 1 つめは曲の頭 (0 フレーム)、2 つめは伸ばせない短い音符。 2・3 つめは前の補正で 20 動いている。
+        let notes = vec![
+            note(1, 0, 300),
+            valued(note(2, 300, 340), 320, 40),
+            valued(note(3, 340, 640), 360, 300),
+        ];
+        let result = plan(&notes, 3000, &[cluster(0..2, 20), unaimed(2..3)]);
+        assert_eq!(offsets(&result), Some(vec![0, 20, 20]));
+        assert_eq!(held(&result), Some(vec![true, true, true]));
+        assert_eq!(written(&result), Some(Vec::new()));
+    }
+
+    #[test]
+    fn clusters_that_stay_even_move_while_uneven_ones_are_held() {
+        // 1・3 つめは伸ばせない短い音符。 3・4 つめは前の補正で 20 動いている。 5 つめは離れている。
+        let notes = vec![
+            note(1, 960, 1000),
+            note(2, 1000, 1300),
+            valued(note(3, 1300, 1340), 1320, 40),
+            valued(note(4, 1340, 1640), 1360, 300),
+            note(5, 2000, 2300),
+        ];
+        let clusters = [
+            unaimed(0..1),
+            cluster(1..3, 0),
+            unaimed(3..4),
+            cluster(4..5, 40),
+        ];
+        let result = plan(&notes, 3000, &clusters);
+        assert_eq!(offsets(&result), Some(vec![0, 0, 20, 20, 40]));
+        assert_eq!(held(&result), Some(vec![true, true, true, true, false]));
+        assert_eq!(written(&result), Some(vec![(5, Some((2040, 300)))]));
     }
 
     #[test]
@@ -963,12 +1051,9 @@ mod tests {
             assert!(problem.is_some(), "round {round}");
             let Some(problem) = problem else { continue };
             built += 1;
-            assert_eq!(
-                problem.steps.len(),
-                count.saturating_sub(1),
-                "round {round}"
-            );
-            for step in &problem.steps {
+            let steps = problem.limits(&clusters).steps;
+            assert_eq!(steps.len(), count.saturating_sub(1), "round {round}");
+            for step in &steps {
                 assert!(step.lo <= 0 && 0 <= step.hi, "round {round}: {step:?}");
                 checked += 1;
             }

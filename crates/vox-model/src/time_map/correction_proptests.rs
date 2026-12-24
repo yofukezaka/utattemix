@@ -294,16 +294,50 @@ fn choose(solutions: &[[i64; 3]], targets: [i64; 3]) -> Option<[i64; 3]> {
         .copied()
 }
 
-/// 1 つの版とまとまりについて、`aim_options` の狙いの全部の組で参照の実装と一致するか調べる。 調べた数を返す。
-/// `silent` のビットが立つまとまりは狙いを持たない。
+/// 参照の実装の、解がないときに今のままとする音符。 今の動く量がそろっていないまとまりを足す。
+fn reference_held_again(heard: &Heard, clusters: &[QuantizeCluster], held: &[bool]) -> Vec<bool> {
+    let now = |i: usize| heard.p[i] - heard.src[i].0;
+    let mut held = held.to_vec();
+    for cluster in clusters {
+        if cluster
+            .notes
+            .clone()
+            .any(|i| now(i) != now(cluster.notes.start))
+        {
+            cluster.notes.clone().for_each(|i| held[i] = true);
+        }
+    }
+    held
+}
+
+/// 参照の実装の答え。 今のままの音符の狙いは、今の動く量にする。
+fn reference_choice(
+    heard: &Heard,
+    held: &[bool],
+    given: &[QuantizeCluster],
+    solutions: &[[i64; 3]],
+) -> Option<(Vec<i64>, Vec<bool>)> {
+    let mut targets = [0; 3];
+    for cluster in given {
+        for i in cluster.notes.clone() {
+            targets[i] = match cluster.aim {
+                Some(aim) if !held[i] => aim,
+                _ => heard.p[i] - heard.src[i].0,
+            };
+        }
+    }
+    choose(solutions, targets).map(|x| (x[..heard.src.len()].to_vec(), held.to_vec()))
+}
+
+/// 1 つの版とまとまりについて、`aim_options` の狙いの全部の組で参照の実装と一致するか調べる。 調べた数と、
+/// そろっていないまとまりを今のままにして解き直した数を返す。 `silent` のビットが立つまとまりは狙いを持たない。
 fn compare_song(
     notes: &[Note],
     n: u64,
     clusters: &[Range<usize>],
     silent: usize,
     aim_options: &[i64],
-) -> usize {
-    let count = notes.len();
+) -> (usize, usize) {
     let ranges: Vec<(u64, u64)> = notes.iter().map(|x| (x.src.start.0, x.src.end.0)).collect();
     let frames = standard_frames(&ranges, n);
     let phrases = phrases(notes.to_vec());
@@ -317,6 +351,9 @@ fn compare_song(
     let given = each(&aims, clusters);
     let held = reference_held(&heard, &given);
     let solutions = all_solutions(&heard, &held, &given);
+    let held_again = reference_held_again(&heard, &given, &held);
+    let solutions_again = all_solutions(&heard, &held_again, &given);
+    let mut again = 0;
     let combinations = aim_options.len().pow(loud.len() as u32);
     for code in 0..combinations {
         let mut rest = code;
@@ -325,16 +362,10 @@ fn compare_song(
             rest /= aim_options.len();
         }
         let given = each(&aims, clusters);
-        let mut targets = [0; 3];
-        for cluster in &given {
-            for i in cluster.notes.clone() {
-                targets[i] = match cluster.aim {
-                    Some(aim) if !held[i] => aim,
-                    _ => heard.p[i] - heard.src[i].0,
-                };
-            }
-        }
-        let expected = choose(&solutions, targets).map(|x| (x[..count].to_vec(), held.clone()));
+        let expected = reference_choice(&heard, &held, &given, &solutions).or_else(|| {
+            again += 1;
+            reference_choice(&heard, &held_again, &given, &solutions_again)
+        });
         let actual = plan_quantizes(&input(&phrases, &frames, n, &SMALL), &given).map(|plan| {
             (
                 plan.notes.iter().map(|x| x.offset).collect::<Vec<_>>(),
@@ -348,7 +379,7 @@ fn compare_song(
             notes.iter().map(|x| x.timing).collect::<Vec<_>>()
         );
     }
-    combinations
+    (combinations, again)
 }
 
 /// 手の値 (`src` の開始と長さからの差)。 `None` は手で決めていない。
@@ -403,7 +434,11 @@ fn small_songs_of_two_notes_match_the_reference() {
     const EDITS: [Edit; 4] = [None, Some((-3, 0)), Some((3, 0)), Some((0, 3))];
     const PRIORS: [Option<i64>; 3] = [None, Some(-3), Some(3)];
     let aims: Vec<i64> = (-3..=3).collect();
-    let mut compared = 0;
+    let (mut compared, mut again) = (0, 0);
+    let mut add = |counts: (usize, usize)| {
+        compared += counts.0;
+        again += counts.1;
+    };
     for len in every(LENS.len(), 2) {
         for between in GAPS {
             for (head, tail) in [(0, 0), (0, 4), (4, 0), (4, 4), (1, 1)] {
@@ -414,16 +449,17 @@ fn small_songs_of_two_notes_match_the_reference() {
                         let priors: Vec<Option<i64>> = prior.iter().map(|&i| PRIORS[i]).collect();
                         let (notes, n) = small_song(&lens, &[head, between, tail], &edits, &priors);
                         for silent in 0..4 {
-                            compared += compare_song(&notes, n, &[0..1, 1..2], silent, &aims);
+                            add(compare_song(&notes, n, &[0..1, 1..2], silent, &aims));
                         }
                         let merged = std::iter::once(0..2).collect::<Vec<_>>();
-                        compared += compare_song(&notes, n, &merged, 0, &aims);
+                        add(compare_song(&notes, n, &merged, 0, &aims));
                     }
                 }
             }
         }
     }
     assert_eq!(compared, 1_840_320);
+    assert!(again > 0);
 }
 
 /// 音符 3 個の総当たりのうち、1 つめと 2 つめの間が `first_gap` のもの。 狙いは -3〜3 の全部の組。
@@ -455,7 +491,7 @@ fn compare_three_notes(first_gap: u64) -> usize {
                             .collect();
                         let gaps = [head, first_gap, between, tail];
                         let (notes, n) = small_song(&lens, &gaps, &edits, &priors);
-                        compared += compare_song(&notes, n, &[0..1, 1..2, 2..3], 0, &aims);
+                        compared += compare_song(&notes, n, &[0..1, 1..2, 2..3], 0, &aims).0;
                     }
                 }
             }
