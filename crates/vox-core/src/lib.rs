@@ -138,6 +138,8 @@ mod timing_plan_playback_tests;
 mod timing_plan_tests;
 mod track_plan;
 mod vocal_alignment;
+#[cfg(test)]
+mod vocal_alignment_flow_tests;
 mod vocal_alignment_job;
 #[cfg(test)]
 mod vocal_alignment_job_tests;

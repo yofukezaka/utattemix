@@ -85,6 +85,8 @@ pub(crate) struct KaraokeAnalysisJob {
     pool: Option<Arc<ThreadPool>>,
     /// 差し込んだ計算。 `None` なら本物の計算。
     analyzer: Option<Arc<dyn KaraokeAnalyzer + Send + Sync>>,
+    /// カラオケの読み込みで自動で始めた判定か。
+    by_load: bool,
 }
 
 impl KaraokeAnalysisJob {
@@ -110,7 +112,14 @@ impl KaraokeAnalysisJob {
             pcm,
             pool,
             analyzer,
+            by_load: false,
         }
+    }
+
+    /// カラオケの読み込みで自動で始めた判定にする。 最後まで動いたら、手の印のあるボーカルの結果の行を出す。
+    pub(crate) fn by_load(mut self, by_load: bool) -> KaraokeAnalysisJob {
+        self.by_load = by_load;
+        self
     }
 
     /// 判定するカラオケのトラックと音源の組。 同じカラオケかどうかは、この組で決める。
@@ -210,7 +219,13 @@ impl JobDefinition for KaraokeAnalysisJob {
     ) {
         match output {
             KaraokeOutput::Analyzed { tempo, key } => {
-                session.complete_karaoke_analysis(self.track, self.source, tempo, key);
+                session.complete_karaoke_analysis(
+                    self.track,
+                    self.source,
+                    tempo,
+                    key,
+                    self.by_load,
+                );
             }
             KaraokeOutput::Failed(failure) => {
                 session.karaoke_analysis_failed(

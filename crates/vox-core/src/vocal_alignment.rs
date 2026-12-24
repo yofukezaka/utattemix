@@ -114,6 +114,82 @@ impl AlignmentStart {
     }
 }
 
+// 自動の探索の待ち。 番号は、design doc の「待ちでいられる条件」と「探索が自動で始まる条件」の番号。
+// 待ち 1 (同じ識別子と音源のトラックが今の版にある) は、`VocalState` を作れること。 開始 1 は、待ちの集合にあること。
+
+/// 待ちと開始の判断に使う、ボーカル 1 つの今の状態。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct VocalState {
+    pub(crate) offset_by_hand: bool,
+    /// 試した結果があるか (前のカラオケでの結果を含む)。
+    pub(crate) tried: bool,
+    pub(crate) analyzed: bool,
+    pub(crate) analyzing: bool,
+    pub(crate) searching: bool,
+}
+
+/// 待ちと開始の判断に使う、使うカラオケの今の状態。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct KaraokeState {
+    pub(crate) readable: bool,
+    /// 判定済みか (判定に使ったカラオケが、使うカラオケである)。
+    pub(crate) judged: bool,
+    pub(crate) judging: bool,
+    /// この起動で判定が最後まで動いたか。
+    pub(crate) ran: bool,
+}
+
+/// 待ち 2: 手の印がなく、試した結果もない。
+fn is_unmarked_and_untried(vocal: VocalState) -> bool {
+    !vocal.offset_by_hand && !vocal.tried
+}
+
+/// 待ち 3: ボーカルが解析済みか、解析が動いている。
+fn has_or_gets_analysis(vocal: VocalState) -> bool {
+    vocal.analyzed || vocal.analyzing
+}
+
+/// 待ち 4: 使うカラオケがない。 または、音源を読め、判定済み・判定中・最後まで動いた、のどれかである。
+fn karaoke_allows_waiting(karaoke: Option<KaraokeState>) -> bool {
+    karaoke.is_none_or(|karaoke| {
+        karaoke.readable && (karaoke.judged || karaoke.judging || karaoke.ran)
+    })
+}
+
+/// 開始 2: ボーカルの解析が済んでいて、解析し直しも動いていない。
+fn is_analysis_over(vocal: VocalState) -> bool {
+    vocal.analyzed && !vocal.analyzing
+}
+
+/// 開始 3: 使うカラオケの音源を読める。
+fn is_karaoke_readable(karaoke: Option<KaraokeState>) -> bool {
+    karaoke.is_some_and(|karaoke| karaoke.readable)
+}
+
+/// 開始 4: 判定が動いておらず、判定済みか、この起動で最後まで動いた。
+fn is_judgement_over(karaoke: Option<KaraokeState>) -> bool {
+    karaoke.is_some_and(|karaoke| !karaoke.judging && (karaoke.judged || karaoke.ran))
+}
+
+/// 開始 5: そのトラックの探索が動いていない。
+fn is_not_searching(vocal: VocalState) -> bool {
+    !vocal.searching
+}
+
+/// 待ちでいられるか (待ち 1〜4)。 `vocal` は、待ちのトラックが今の版になければ `None`。
+pub(crate) fn may_wait(vocal: Option<VocalState>, karaoke: Option<KaraokeState>) -> bool {
+    vocal.is_some_and(|vocal| is_unmarked_and_untried(vocal) && has_or_gets_analysis(vocal))
+        && karaoke_allows_waiting(karaoke)
+}
+
+/// 待ちのトラックの探索を始めるか (開始 2〜5)。
+pub(crate) fn may_start(vocal: VocalState, karaoke: Option<KaraokeState>) -> bool {
+    is_analysis_over(vocal)
+        && is_karaoke_readable(karaoke)
+        && is_judgement_over(karaoke)
+        && is_not_searching(vocal)
+}
+
 /// 突き合わせに使う始まりの時刻 (カラオケの元音源の秒) と、ボーカルを動かせる範囲。
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct AlignmentInput {
