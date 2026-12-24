@@ -1665,8 +1665,11 @@ fn u10_no_label_of_out_of_scope_features_in_the_edit_menu_and_the_inspector() {
         "左右",
         "ピッチ",
     ] {
+        // 「拍に合わせる」(f142) は、「音符」の欄に置くチェックボックス
         assert!(
-            !scanned.iter().any(|l| l.contains(word)),
+            !scanned
+                .iter()
+                .any(|l| l.contains(word) && l != "拍に合わせる"),
             "{word} を含むラベルがある: {scanned:?}"
         );
     }

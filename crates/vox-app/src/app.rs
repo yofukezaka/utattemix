@@ -912,6 +912,7 @@ impl VoxApp {
                     ui,
                     section_rect,
                     &mut self.vocal_editor.snap_to_semitone,
+                    &mut self.vocal_editor.snap_to_beat,
                     &mut self.vocal_editor.draw_curve,
                     draw_curve_enabled,
                     &mut self.vocal_editor.edit_onsets,
@@ -974,6 +975,7 @@ impl VoxApp {
                         correction_done,
                         load_enabled,
                         snap_to_semitone: &mut self.vocal_editor.snap_to_semitone,
+                        snap_to_beat: &mut self.vocal_editor.snap_to_beat,
                         scale: &scales,
                         correction: guide::CorrectionView {
                             key: *self.session.document().song_key(),

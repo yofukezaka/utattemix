@@ -303,7 +303,7 @@ fn p8_only_the_open_stage_steps_are_shown_disabled() {
             STAGES[index].0
         );
         // 押せる部品は 4 つの見出しだけ。 ただし ① を開いたときは、手順 1 と手順 2 の `読み込む…` が ① の見出しの下に、手順 3 の
-        // `キー`・`弱い`・`ふつう`・`強い`・`補正する`・`補正を取り消す` がその下に、手順 4 の `半音に合わせる` と `揺れ` が
+        // `キー`・`弱い`・`ふつう`・`強い`・`補正する`・`補正を取り消す` がその下に、手順 4 の `半音に合わせる`・`拍に合わせる`・`揺れ` が
         // ② の見出しの上に加わる
         let mut expected_pressables: Vec<String> = (0..4).map(|i| heading(i, i == index)).collect();
         if index == 0 {
@@ -317,6 +317,7 @@ fn p8_only_the_open_stage_steps_are_shown_disabled() {
                 "補正する",
                 "補正を取り消す",
                 "半音に合わせる",
+                "拍に合わせる",
                 "揺れ",
             ]
             .into_iter()
@@ -1135,6 +1136,7 @@ fn j12_show_disables_the_button_when_load_is_not_enabled() {
         let seen_karaoke = std::rc::Rc::clone(&karaoke_pressed);
         let mut stage = GuideStage::Basic;
         let mut snap = true;
+        let mut beat = true;
         let mut strength = crate::auto_correction::CorrectionStrength::default();
         let scale = crate::note_section::ScaleView {
             enabled: false,
@@ -1157,6 +1159,7 @@ fn j12_show_disables_the_button_when_load_is_not_enabled() {
                         correction_done: false,
                         load_enabled,
                         snap_to_semitone: &mut snap,
+                        snap_to_beat: &mut beat,
                         scale: &scale,
                         correction: crate::guide::CorrectionView {
                             key: vox_core::SongKey::default(),
@@ -1381,6 +1384,7 @@ fn gc1_show_writes_the_percent_of_analyzing_as_given() {
     ] {
         let mut stage = GuideStage::Basic;
         let mut snap = true;
+        let mut beat = true;
         let mut strength = crate::auto_correction::CorrectionStrength::default();
         let scale = crate::note_section::ScaleView {
             enabled: false,
@@ -1403,6 +1407,7 @@ fn gc1_show_writes_the_percent_of_analyzing_as_given() {
                         correction_done: false,
                         load_enabled: true,
                         snap_to_semitone: &mut snap,
+                        snap_to_beat: &mut beat,
                         scale: &scale,
                         correction: crate::guide::CorrectionView {
                             key: vox_core::SongKey::default(),

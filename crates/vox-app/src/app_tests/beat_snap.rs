@@ -1,15 +1,17 @@
 //! 音符の横のドラッグの、拍の線への吸い付きの画面のテスト (feature doc
-//! `docs/superpowers/specs/2026-12-22-f142-beat-snap.md` の検証項目 I1〜I4・I6・I8・I9)。
+//! `docs/superpowers/specs/2026-12-22-f142-beat-snap.md` の検証項目 I1〜I4・I6〜I9)。
 //!
 //! 場面は `app_tests/timing_drag.rs` の場面に、120 BPM (起点 0 秒) を置いたもの。 100 px/秒では 8 分の線が 25 px (0.25 秒)
 //! おきで、x = 100, 125, 150, …。 1 px = 10 ms = 480 フレーム。 位置は右の領域の左上から測った px で書く。
 
 use std::sync::Arc;
 
+use egui::accesskit::{Role, Toggled};
 use egui::{Color32, Key};
 use vox_core::{Cents, Command, FrameOffset, Seconds, SourceFrame};
 
 use super::note_selection::{at, ids};
+use super::pitch_move::{RecordingStorage, contains_ignore_case, files_under};
 use super::time_map_view::{assert_bodies, scene};
 use super::timing_drag::{
     BODY_Y, R3, R10, drag_texts, hand_third, lines, lone, note_of, resolved, span, timed,
@@ -21,6 +23,8 @@ use super::*;
 /// 吸い付いた線の色 (黄 `#FFE14D`)。
 const SNAP_COLOR: Color32 = Color32::from_rgb(0xFF, 0xE1, 0x4D);
 const GRID_LABEL: &str = "小節と拍の線";
+const BEAT_LABEL: &str = "拍に合わせる";
+const SEMITONE_LABEL: &str = "半音に合わせる";
 
 /// 120 BPM を置く。
 fn on_beat(mut fixture: Fixture) -> Fixture {
@@ -75,6 +79,63 @@ impl Fixture {
         let pos = at(self, x, BODY_Y);
         self.release_with(pos, NONE);
         self.harness.run();
+    }
+}
+
+impl Fixture {
+    /// 右ペインの「拍に合わせる」のチェックボックスの状態。 表示されていなければ `None`。
+    fn beat_checkbox(&self) -> Option<Toggled> {
+        self.harness
+            .query_by_role_and_label(Role::CheckBox, BEAT_LABEL)
+            .and_then(|node| node.accesskit_node().toggled())
+    }
+
+    /// 右ペインの「拍に合わせる」のチェックボックスを押す。
+    #[track_caller]
+    fn click_beat_checkbox(&mut self) {
+        let node = self
+            .harness
+            .query_by_role_and_label(Role::CheckBox, BEAT_LABEL);
+        assert!(
+            node.is_some(),
+            "「{BEAT_LABEL}」のチェックボックスが表示されている"
+        );
+        if let Some(node) = node {
+            node.click();
+        }
+        self.harness.run();
+    }
+
+    fn snap_to_beat(&self) -> bool {
+        self.app().vocal_editor().snap_to_beat
+    }
+
+    /// 「拍に合わせる」のチェックボックスが「半音に合わせる」のすぐ下 (間 6 px) にあり、その下に「揺れ」のスライダーがある。
+    #[track_caller]
+    fn assert_beat_checkbox_below_semitone(&self, what: &str) {
+        let rect = |role, label| {
+            self.harness
+                .query_by_role_and_label(role, label)
+                .map(|node| node.rect())
+        };
+        let semitone = rect(Role::CheckBox, SEMITONE_LABEL);
+        let beat = rect(Role::CheckBox, BEAT_LABEL);
+        let slider = rect(Role::Slider, "揺れ");
+        assert!(
+            semitone.is_some() && beat.is_some() && slider.is_some(),
+            "{what}: {semitone:?} {beat:?} {slider:?}"
+        );
+        let (Some(semitone), Some(beat), Some(slider)) = (semitone, beat, slider) else {
+            return;
+        };
+        assert!(
+            near(beat.top() - semitone.bottom(), 6.0) && near(beat.left(), semitone.left()),
+            "{what}: 「半音に合わせる」のすぐ下 {semitone:?} {beat:?}"
+        );
+        assert!(
+            slider.top() >= beat.bottom(),
+            "{what}: 「揺れ」の上 {beat:?} {slider:?}"
+        );
     }
 }
 
@@ -337,6 +398,119 @@ fn i6_the_line_is_drawn_with_the_grid_lines_hidden() {
     fixture.assert_snap_lines(&[125.0], "格子の線を消していても出る");
 }
 
+// ---- I7: 「拍に合わせる」のチェック ----
+
+#[test]
+fn i7_the_checkbox_is_right_below_the_semitone_checkbox_in_the_guide_and_the_detail() {
+    let mut fixture = lone("bs-i7-place");
+    fixture.assert_beat_checkbox_below_semitone("ガイドの ①-4");
+    fixture.show_detail();
+    fixture.assert_beat_checkbox_below_semitone("「詳細」");
+}
+
+#[test]
+fn i7_it_starts_on_and_the_two_checkboxes_share_the_setting() {
+    let mut fixture = lone("bs-i7-share");
+    assert!(fixture.snap_to_beat(), "起動直後は ON");
+    assert_eq!(fixture.beat_checkbox(), Some(Toggled::True), "ガイド");
+
+    fixture.click_beat_checkbox();
+    assert!(!fixture.snap_to_beat());
+    assert_eq!(fixture.beat_checkbox(), Some(Toggled::False), "ガイド");
+    fixture.show_detail();
+    assert_eq!(fixture.beat_checkbox(), Some(Toggled::False), "「詳細」");
+
+    fixture.click_beat_checkbox();
+    assert!(fixture.snap_to_beat());
+    assert_eq!(fixture.beat_checkbox(), Some(Toggled::True), "「詳細」");
+    fixture.show_guide();
+    assert_eq!(fixture.beat_checkbox(), Some(Toggled::True), "ガイド");
+}
+
+#[test]
+fn i7_off_does_not_snap() {
+    for detail in [false, true] {
+        let mut fixture = on_beat(lone("bs-i7-off"));
+        if detail {
+            fixture.show_detail();
+        }
+        fixture.click_beat_checkbox();
+        fixture.press_x(115.0);
+        fixture.move_to_x(132.0);
+        assert_eq!(timing_of(&fixture, 1), Some((56_160, 14_400)), "{detail}");
+        fixture.assert_snap_lines(&[], "OFF");
+    }
+}
+
+#[test]
+fn i7_it_can_be_toggled_without_a_tempo_or_a_selection() {
+    let mut fixture = Fixture::new("bs-i7-empty");
+    fixture.click_beat_checkbox();
+    assert!(!fixture.snap_to_beat(), "ガイド");
+    fixture.show_detail();
+    fixture.click_beat_checkbox();
+    assert!(fixture.snap_to_beat(), "「詳細」");
+}
+
+#[test]
+fn i7_new_and_open_keep_the_setting() {
+    let mut fixture = Fixture::vocal_fixture("bs-i7-reopen");
+    let saved = fixture.save_as("bs-i7-reopen");
+    fixture.click_beat_checkbox();
+    assert!(!fixture.snap_to_beat());
+
+    fixture.file_item("新規プロジェクト");
+    fixture.wait_reopen();
+    assert_eq!(fixture.track_count(), 0, "新規で空のドキュメントになる");
+    assert!(!fixture.snap_to_beat(), "新規の後も OFF");
+
+    fixture.open_dir(&saved);
+    assert_eq!(fixture.track_count(), 1, "開いた");
+    assert!(!fixture.snap_to_beat(), "開いた後も OFF");
+    assert_eq!(fixture.beat_checkbox(), Some(Toggled::False));
+}
+
+#[test]
+fn i7_the_setting_is_not_saved_and_a_restart_turns_it_on() {
+    let mut fixture = Fixture::vocal_fixture("bs-i7-save");
+    fixture.click_beat_checkbox();
+    assert!(!fixture.snap_to_beat());
+    let saved = fixture.save_as("bs-i7-save");
+
+    let project_files = files_under(&saved);
+    assert!(
+        project_files.iter().any(|(name, _)| name == "project.json"),
+        "保存で project.json が書かれている"
+    );
+    let settings_dir = fixture.tmp.path().join("settings");
+    let mut storage = RecordingStorage::default();
+    eframe::App::save(fixture.harness.state_mut(), &mut storage);
+    let written = project_files
+        .into_iter()
+        .chain(files_under(&settings_dir))
+        .chain(
+            storage
+                .writes
+                .into_iter()
+                .map(|(key, value)| (key, value.into_bytes())),
+        );
+    for (name, bytes) in written {
+        for needle in ["snap_to_beat", BEAT_LABEL] {
+            assert!(
+                !contains_ignore_case(name.as_bytes(), needle)
+                    && !contains_ignore_case(&bytes, needle),
+                "{name} に {needle} がない"
+            );
+        }
+    }
+
+    let restarted = Fixture::with_config("bs-i7-restart", move |config, _| {
+        config.settings_dir = settings_dir;
+    });
+    assert!(restarted.snap_to_beat(), "起動し直すと ON");
+    assert_eq!(restarted.beat_checkbox(), Some(Toggled::True));
+}
+
 // ---- I8: Alt ----
 
 #[test]
@@ -352,6 +526,11 @@ fn i8_alt_turns_the_snap_off_without_moving_the_pointer() {
         "Alt を押した"
     );
     fixture.assert_snap_lines(&[], "Alt を押した");
+    assert_eq!(
+        fixture.beat_checkbox(),
+        Some(Toggled::True),
+        "表示は変わらない"
+    );
     fixture.hold(NONE);
     assert_eq!(timing_of(&fixture, 1), span(1250, 300), "Alt を離した");
     fixture.assert_snap_lines(&[125.0], "Alt を離した");
@@ -364,8 +543,7 @@ fn i8_alt_turns_the_snap_off_without_moving_the_pointer() {
 #[test]
 fn i8_alt_turns_the_snap_on_while_the_setting_is_off() {
     let mut fixture = on_beat(lone("bs-i8-off"));
-    fixture.harness.state_mut().vocal_editor_mut().snap_to_beat = false;
-    fixture.harness.run();
+    fixture.click_beat_checkbox();
     fixture.press_x(115.0);
     fixture.move_to_x(132.0);
     assert_eq!(timing_of(&fixture, 1), Some((56_160, 14_400)));
@@ -373,6 +551,11 @@ fn i8_alt_turns_the_snap_on_while_the_setting_is_off() {
     fixture.hold(ALT);
     assert_eq!(timing_of(&fixture, 1), span(1250, 300), "Alt を押した");
     fixture.assert_snap_lines(&[125.0], "Alt を押した");
+    assert_eq!(
+        fixture.beat_checkbox(),
+        Some(Toggled::False),
+        "表示は変わらない"
+    );
     fixture.hold(NONE);
     assert_eq!(
         timing_of(&fixture, 1),
