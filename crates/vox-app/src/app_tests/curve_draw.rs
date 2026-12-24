@@ -195,7 +195,7 @@ impl Fixture {
         self.harness.run();
     }
 
-    fn cursor_icon(&self) -> egui::CursorIcon {
+    pub(super) fn cursor_icon(&self) -> egui::CursorIcon {
         self.harness.output().platform_output.cursor_icon
     }
 }

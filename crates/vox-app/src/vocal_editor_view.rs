@@ -763,12 +763,13 @@ const HOVER_TEXT_FONT_SIZE: f32 = 13.0;
 const HOVER_TEXT_OFFSET: egui::Vec2 = egui::vec2(14.0, 18.0);
 
 /// ホバーの文の背景の左上。 ポインター + (14, 18) px。 `bounds` (ウィンドウの内容の四角) の右端・下端からはみ出すときは、
-/// 背景 (大きさ `size`) が収まるよう左・上へずらす。
+/// 背景 (大きさ `size`) が収まるよう左・上へずらし、左端・上端の外 (ドラッグ中はポインターがウィンドウの外へ出る) には
+/// 出さない。 背景が `bounds` より大きいときは、左端・上端に合わせる。
 pub fn hover_text_origin(pointer: Pos2, size: egui::Vec2, bounds: Rect) -> Pos2 {
     let origin = pointer + HOVER_TEXT_OFFSET;
     Pos2::new(
-        origin.x.min(bounds.right() - size.x),
-        origin.y.min(bounds.bottom() - size.y),
+        origin.x.min(bounds.right() - size.x).max(bounds.left()),
+        origin.y.min(bounds.bottom() - size.y).max(bounds.top()),
     )
 }
 
@@ -781,18 +782,35 @@ pub fn hovered_note(rects: &[(NoteId, Rect)], pos: Pos2) -> Option<NoteId> {
         .map(|(id, _)| *id)
 }
 
+/// ドラッグの文を折り返す、文字の幅の上限 (px)。
+const DRAG_TEXT_MAX_WIDTH: f32 = 420.0;
+
 /// ホバーの文を、ポインター `pointer` の近くに描く。 層は Tooltip の順位で、待ち時間はない。 背景は `window_fill` と
 /// `window_stroke` (角の丸み 4 px、内側の余白 横 6 px 縦 4 px)、文字は `FontId::proportional(13.0)` と `text_color()`。
+/// 改行のほかでは折り返さない。
 pub fn paint_hover_text(ctx: &egui::Context, pointer: Pos2, text: &str) {
+    paint_pointer_text(ctx, pointer, text, f32::INFINITY);
+}
+
+/// 左右と右端のドラッグの文を描く。 見た目と位置は `paint_hover_text` と同じで、文字の幅が `DRAG_TEXT_MAX_WIDTH`
+/// (ウィンドウの内容の幅から左右の余白を引いた方が小さければそれ) を超える行は折り返す。
+pub fn paint_wrapped_hover_text(ctx: &egui::Context, pointer: Pos2, text: &str) {
+    let room = ctx.content_rect().width() - HOVER_TEXT_PADDING.x * 2.0;
+    paint_pointer_text(ctx, pointer, text, DRAG_TEXT_MAX_WIDTH.min(room));
+}
+
+/// ポインターの近くの文を、幅 `wrap_width` で折り返して描く。
+fn paint_pointer_text(ctx: &egui::Context, pointer: Pos2, text: &str, wrap_width: f32) {
     let painter = ctx.layer_painter(egui::LayerId::new(
         egui::Order::Tooltip,
         egui::Id::unique("vocal_editor_hover_text"),
     ));
     let visuals = ctx.global_style().visuals.clone();
-    let galley = painter.layout_no_wrap(
+    let galley = painter.layout(
         text.to_owned(),
         FontId::proportional(HOVER_TEXT_FONT_SIZE),
         visuals.text_color(),
+        wrap_width,
     );
     let size = galley.size() + HOVER_TEXT_PADDING * 2.0;
     let origin = hover_text_origin(pointer, size, ctx.content_rect());
@@ -1485,6 +1503,103 @@ mod tests {
             hover_text_origin(Pos2::new(540.0, 450.0), size, moved),
             Pos2::new(450.0, 439.0)
         );
+    }
+
+    #[test]
+    fn hover_text_origin_does_not_leave_the_bounds_on_the_left_or_top() {
+        let bounds = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1000.0, 800.0));
+        let size = egui::vec2(100.0, 21.0);
+        // 左端・上端にちょうど収まる (-14 + 14 = 0、-18 + 18 = 0)
+        assert_eq!(
+            hover_text_origin(Pos2::new(-14.0, -18.0), size, bounds),
+            Pos2::new(0.0, 0.0)
+        );
+        assert_eq!(
+            hover_text_origin(Pos2::new(-15.0, 300.0), size, bounds),
+            Pos2::new(0.0, 318.0)
+        );
+        assert_eq!(
+            hover_text_origin(Pos2::new(200.0, -19.0), size, bounds),
+            Pos2::new(214.0, 0.0)
+        );
+        // 内容の四角が原点でないとき
+        let moved = Rect::from_min_max(Pos2::new(50.0, 60.0), Pos2::new(550.0, 460.0));
+        assert_eq!(
+            hover_text_origin(Pos2::new(-500.0, -500.0), size, moved),
+            Pos2::new(50.0, 60.0)
+        );
+    }
+
+    /// 大きさ `screen` のウィンドウに `text` のドラッグの文を描き、(背景の四角, 文字の図形) を返す。
+    fn wrapped_hover_shapes(
+        screen: egui::Vec2,
+        text: &str,
+    ) -> Option<(Rect, egui::epaint::TextShape)> {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            paint_wrapped_hover_text(ui.ctx(), Pos2::new(10.0, 10.0), text);
+        });
+        // 描画の器がないので、フォントのテクスチャの差分は使わずに捨てる
+        output.textures_delta.clear();
+        let shapes = std::mem::take(&mut output.shapes);
+        let drawn = shapes.iter().find_map(|clipped| match &clipped.shape {
+            Shape::Text(shape) if shape.galley.text() == text => Some(shape.clone()),
+            _ => None,
+        })?;
+        let background = shapes.iter().find_map(|clipped| match &clipped.shape {
+            Shape::Rect(shape) if shape.rect.contains(drawn.pos) => Some(shape.rect),
+            _ => None,
+        })?;
+        Some((background, drawn))
+    }
+
+    /// 理由 9 の文 (長い 1 行)。
+    const LONG_REASON: &str = "曲の頭との間が足りないため、これ以上動かせません。トラック全体をずらすときは、「詳細」の「開始位置」を変えてください。";
+
+    #[test]
+    fn a_long_drag_text_wraps_at_420_px_and_stays_whole() {
+        // ここの egui には日本語の字形がなく、代わりの字形は細い。 420 px を必ず超えるように 3 回つなぐ
+        let text = LONG_REASON.repeat(3);
+        let found = wrapped_hover_shapes(egui::vec2(1400.0, 800.0), &text);
+        assert!(found.is_some(), "文と背景を描く");
+        let Some((background, drawn)) = found else {
+            return;
+        };
+        let width = drawn.galley.size().x;
+        // 折り返した行は 420 px の近くまで詰まる
+        assert!((380.0..=420.0).contains(&width), "幅 {width}");
+        assert!(drawn.galley.rows.len() >= 2, "折り返す");
+        assert!(!drawn.galley.elided, "省略しない");
+        let joined: String = drawn.galley.rows.iter().map(|row| row.text()).collect();
+        assert_eq!(joined, text, "全文が出る");
+        // 背景は文字の外側に 横 6 px・縦 4 px
+        assert_eq!(
+            background.size(),
+            drawn.galley.size() + egui::vec2(12.0, 8.0)
+        );
+    }
+
+    #[test]
+    fn a_long_drag_text_fits_a_narrow_window() {
+        let screen = egui::vec2(200.0, 400.0);
+        let found = wrapped_hover_shapes(screen, LONG_REASON);
+        assert!(found.is_some(), "文と背景を描く");
+        let Some((background, drawn)) = found else {
+            return;
+        };
+        // ウィンドウの内容の幅 200 から左右の余白 12 を引いた 188 px で折り返す
+        let width = drawn.galley.size().x;
+        assert!((150.0..=188.0).contains(&width), "幅 {width}");
+        assert!(
+            background.left() >= 0.0 && background.right() <= screen.x,
+            "背景 {background:?} はウィンドウの中"
+        );
+        let joined: String = drawn.galley.rows.iter().map(|row| row.text()).collect();
+        assert_eq!(joined, LONG_REASON, "全文が出る");
     }
 
     #[test]

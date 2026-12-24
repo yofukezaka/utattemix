@@ -11,7 +11,8 @@
 //!   - 縦: 選んだ音符の中心音高を上下に動かす (f052)。 `SetNoteCenters` を使う。
 //!   - 横: 選んだ音符の開始位置を動かす。 右端 (`right_edge_at`) を押したときは長さを変える。 限界と書く値は、最初の
 //!     動きで 1 回だけ作る `TimingPlan` から得て、動きのたびに押した時点の版に当て直す (`update_transaction_from_base`)。
-//!     解析のフレームの値がないトラックでは、何も変えない。
+//!     解析のフレームの値がないトラックでは、何も変えない。 動かす間の量、止まった理由、ポインターの位置は `TimingDrag` に
+//!     覚え、画面が `timing_drag` で読んでポインターの近くに出す。
 //!
 //! - 「カーブを描く」が ON のとき (f055): 押した点の時刻がどれかの音符の解決した後の範囲 (`[start, end)`) にあれば、
 //!   縦の位置を問わず、その音符のカーブを描く操作になる。 距離は縦横の距離で測り、`DRAG_THRESHOLD_PX` 以上でドラッグ
@@ -229,6 +230,14 @@ impl NoteSelectTool {
         }
     }
 
+    /// 左右と右端のドラッグの最中で、計画があるときの、そのドラッグの値。 それ以外は `None`。
+    pub fn timing_drag(&self) -> Option<&TimingDrag> {
+        match &self.drag {
+            Some(BodyDrag::Timing(drag)) => Some(drag),
+            _ => None,
+        }
+    }
+
     fn finish(&mut self) {
         self.band = None;
         self.before = None;
@@ -253,7 +262,17 @@ impl NoteSelectTool {
         };
         let notes: Vec<NoteId> = pitch.items.iter().map(|(id, _)| *id).collect();
         let plan = session.plan_timing(pitch.track, &notes, edit)?;
-        Some(TimingDrag { plan })
+        Some(TimingDrag {
+            track: pitch.track,
+            edit,
+            plan,
+            base_map: session.time_map(pitch.track)?,
+            selected: notes,
+            // 続けて呼ぶ `timing_step` が、今の値にする
+            pointer: Pos2::ZERO,
+            delta: 0,
+            stop: None,
+        })
     }
 
     /// カーブを描くドラッグの 1 歩。 最初の 1 歩では、描く音符だけを選んで起点にし、押した点を軌跡に入れる。
@@ -336,14 +355,16 @@ fn pitch_step(
 }
 
 /// 左右のドラッグの 1 歩。 押した点と今の点の x の差をフレーム数にし、計画が範囲に収めた値を、押した時点の版に当てる。
-/// 量が 0 なら、仮の版を押した時点の版に戻す。 拡大率は、動きのたびに今の値を使う。
+/// 量が 0 なら、仮の版を押した時点の版に戻す。 拡大率は、動きのたびに今の値を使う。 文に出すポインターの位置、
+/// 収めた量、止まった原因を覚える。
 fn timing_step(
     session: &mut Session,
     env: &NoteSelectEnv<'_>,
-    drag: &TimingDrag,
+    drag: &mut TimingDrag,
     press: Pos2,
     now: Pos2,
 ) {
+    drag.pointer = now;
     let Some(timing) = env.timing else {
         return;
     };
@@ -352,7 +373,10 @@ fn timing_step(
         timing.pixels_per_second,
         timing.sample_rate,
     );
-    match drag.plan.step(desired.0).command {
+    let step = drag.plan.step(desired.0);
+    drag.delta = step.delta;
+    drag.stop = step.stop;
+    match step.command {
         Some(command) => session.update_transaction_from_base(command),
         None => session.revert_transaction_draft(),
     }
@@ -569,7 +593,7 @@ impl EditTool for NoteSelectTool {
             self.band = Some(Rect::from_two_pos(press, now));
             return;
         }
-        let drag = match self.drag.take() {
+        let mut drag = match self.drag.take() {
             Some(BodyDrag::Undecided(pitch)) => {
                 let dx = f64::from(now.x) - f64::from(press.x);
                 let dy = f64::from(now.y) - f64::from(press.y);
@@ -582,7 +606,7 @@ impl EditTool for NoteSelectTool {
             }
             decided => decided,
         };
-        match &drag {
+        match &mut drag {
             Some(BodyDrag::Pitch(pitch)) => pitch_step(session, env, pitch, press, now),
             Some(BodyDrag::Timing(timing)) => timing_step(session, env, timing, press, now),
             Some(BodyDrag::Undecided(_)) | None => {}

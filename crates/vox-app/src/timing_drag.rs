@@ -1,9 +1,15 @@
 //! 音符の本体と右端の左右のドラッグ (開始位置と長さの変更。 feature doc
 //! `docs/superpowers/specs/2026-12-22-f121-timing-drag.md`) の、右端の当たり判定と、ドラッグの間に持つ値。
+//! ポインターの近くの文 (量、止まった理由、警告) もここで組み立てる。
 //! 出来事の処理は `note_select_tool.rs` が行う。 動かせる量と書く値は `TimingPlan` だけから得て、ここでは計算しない。
 
+use std::sync::Arc;
+
 use eframe::egui::{Pos2, Rect};
-use vox_core::{NoteId, TimingPlan};
+use vox_core::{NoteId, TimeMap, TimingEdit, TimingPlan, TimingStop, TrackId};
+
+use crate::correction_result::STRETCH_WARNING_TEXT;
+use crate::messages::timing_stop_message;
 
 /// 右端を押したことにする範囲の幅の上限 (本体の右端の線から内側へ px)。
 pub const RIGHT_EDGE_WIDTH_PX: f32 = 6.0;
@@ -27,8 +33,56 @@ pub fn right_edge_at(notes: &[(NoteId, Rect)], pos: Pos2) -> Option<NoteId> {
 
 /// 左右のドラッグの間に持つ値。
 pub struct TimingDrag {
+    /// 動かしているトラック。
+    pub track: TrackId,
+    /// 本体 (開始位置) か右端 (長さ) か。
+    pub edit: TimingEdit,
+    /// 選んでいる音符。
+    pub selected: Vec<NoteId>,
     /// 押した時点の版から 1 回作り、ドラッグが終わるまで使う計画。
     pub plan: TimingPlan,
+    /// 押した時点の版の時間マップ。
+    pub base_map: Arc<TimeMap>,
+    /// 最後の出来事のポインターの位置。
+    pub pointer: Pos2,
+    /// 範囲に収めた後の量 (音源のレートのフレーム数)。
+    pub delta: i64,
+    /// 動かそうとした量が範囲の外のとき、止まった原因。
+    pub stop: Option<TimingStop>,
+}
+
+/// 量の文。 整数のミリ秒に四捨五入して `+35 ms`・`-35 ms`・`0 ms` の形にする。
+pub fn amount_text(delta: i64, sample_rate: u32) -> String {
+    let ms = (delta as f64 * 1000.0 / f64::from(sample_rate)).round() as i64;
+    let sign = if ms > 0 { "+" } else { "" };
+    format!("{sign}{ms} ms")
+}
+
+/// 伸び縮みの警告を出すか。 今の時間マップ `now` で伸縮比が判定の範囲を外れた音符が、選んだ音符か、押した時点から
+/// 位置か長さが変わった音符の中にあれば真。 動かしていない離れた音符が前から外れていても偽。
+pub fn has_stretch_warning(drag: &TimingDrag, now: &TimeMap) -> bool {
+    now.notes()
+        .iter()
+        .filter(|note| note.stretch.is_some_and(|stretch| stretch.out_of_range))
+        .any(|note| {
+            drag.selected.contains(&note.id)
+                || drag
+                    .base_map
+                    .note(note.id)
+                    .is_none_or(|before| before.span != note.span)
+        })
+}
+
+/// ポインターの近くの文。 量、止まった理由、警告の順に、あるものだけを改行でつなぐ。
+pub fn drag_text(drag: &TimingDrag, now: &TimeMap, sample_rate: u32) -> String {
+    let mut text = amount_text(drag.delta, sample_rate);
+    let reason = drag.stop.map(timing_stop_message);
+    let warning = has_stretch_warning(drag, now).then_some(STRETCH_WARNING_TEXT);
+    for line in [reason, warning].into_iter().flatten() {
+        text.push('\n');
+        text.push_str(line);
+    }
+    text
 }
 
 #[cfg(test)]
@@ -40,6 +94,25 @@ mod tests {
             NoteId(id),
             Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, top + 16.0)),
         )
+    }
+
+    #[test]
+    fn d11_the_amount_is_signed_whole_milliseconds_rounded_to_nearest() {
+        // 48000 Hz の 1 ms は 48 フレーム。 23 フレームは 0.48 ms、24 フレームは 0.5 ms
+        for (delta, expected) in [
+            (1680, "+35 ms"),
+            (-1680, "-35 ms"),
+            (0, "0 ms"),
+            (23, "0 ms"),
+            (24, "+1 ms"),
+            (-23, "0 ms"),
+            (-24, "-1 ms"),
+        ] {
+            assert_eq!(amount_text(delta, 48_000), expected, "{delta}");
+        }
+        // 44100 Hz の 22 フレームは 0.499 ms、23 フレームは 0.522 ms
+        assert_eq!(amount_text(22, 44_100), "0 ms");
+        assert_eq!(amount_text(23, 44_100), "+1 ms");
     }
 
     #[test]

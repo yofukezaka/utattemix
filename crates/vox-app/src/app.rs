@@ -51,6 +51,7 @@ use crate::status;
 use crate::theme;
 use crate::time_axis::ZOOM_BUTTONS_WIDTH;
 use crate::timeline::{self, LaneSource, TimelineRects, TimelineState, TimelineTools, ZoomAction};
+use crate::timing_drag::drag_text;
 use crate::toolbar::{self, ToolbarCommand, ToolbarState};
 use crate::track_list::{self, TrackListView};
 use crate::track_time::TrackTime;
@@ -1129,6 +1130,32 @@ impl VoxApp {
         if let Some((analysis, time)) = hover {
             self.show_hover_text(ui, area, analysis, &time, applied);
         }
+        self.show_drag_text(ui.ctx());
+    }
+
+    /// 左右と右端のドラッグの間、量、止まった理由、警告をポインターの近くに出す (`timing_drag::drag_text`)。
+    /// ポインターが右の領域やウィンドウの外へ出ても出し続ける。
+    fn show_drag_text(&self, ctx: &egui::Context) {
+        let Some(drag) = self.note_select.tool().timing_drag() else {
+            return;
+        };
+        let sample_rate = self
+            .session
+            .document()
+            .tracks()
+            .iter()
+            .find(|track| track.id == drag.track)
+            .and_then(|track| self.session.registry().get(&track.source))
+            .map(|source| source.sample_rate);
+        let (Some(sample_rate), Some(now)) = (sample_rate, self.session.time_map(drag.track))
+        else {
+            return;
+        };
+        vocal_editor_view::paint_wrapped_hover_text(
+            ctx,
+            drag.pointer,
+            &drag_text(drag, &now, sample_rate),
+        );
     }
 
     /// トラックの時刻と画面の秒の対応 (開始位置補正と、今の版の時間マップ)。 音源の登録か解析結果がなければ `None`。

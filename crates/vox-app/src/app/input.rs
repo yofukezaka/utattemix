@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use eframe::egui::{self, Event, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect};
-use vox_core::{Cents, Command, NoteId, NoteScaleKind, Seconds, TrackId};
+use vox_core::{Cents, Command, NoteId, NoteScaleKind, Seconds, TimingEdit, TrackId};
 
 use super::menu::EditAction;
 use super::{Layout, VoxApp};
@@ -26,6 +26,7 @@ use crate::pitch_move::{clamped_step, move_range, next_semitone_amount};
 use crate::scale_slider::NoteScaleEnv;
 use crate::shortcut_table::{ShortcutAction, ShortcutTable};
 use crate::timeline::{self, TimelineEnv, TimelineRects, TimelineRegion};
+use crate::timing_drag::right_edge_at;
 use crate::track_list;
 use crate::vocal_editor::vocal_editor_target;
 use crate::wheel::{WheelDelta, WheelModifiers};
@@ -300,6 +301,13 @@ impl VoxApp {
                 }
             }
         }
+        // 右端の範囲の上は左右の矢印のポインター (境界のカーソルは、これより後に設定して勝たせる)
+        if let Some(pos) = pos
+            && !ctx.input(|i| i.pointer.any_down())
+            && self.over_right_edge(ctx, pos)
+        {
+            ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
         // 境界が重なる点では、最後に設定したカーソルが勝つ。 押したときに押し始める境界 (`press_borders`。
         // 右ペイン、下段、トラック一覧の順) と同じ境界のカーソルになるように、優先の低い方から設定する
         // 「カーブを描く」が ON の間、ボーカル編集の音符の領域の上 (欄の上を除く) は十字のポインター (境界のカーソルは、これより後に設定して勝たせる)
@@ -318,8 +326,30 @@ impl VoxApp {
             .show_cursor(ctx, self.layout.lower_handle, pos);
         self.side_pane_width
             .show_cursor(ctx, self.layout.side_pane_handle, pos);
+        // 右端を横にドラッグしている間は、ポインターの位置によらず左右の矢印 (境界の上へ動いても変えないので、後に設定する)
+        if self
+            .note_select
+            .tool()
+            .timing_drag()
+            .is_some_and(|drag| drag.edit == TimingEdit::RightEdge)
+        {
+            ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
         // ドラッグで開始位置補正が変わると、プロジェクトの長さが変わる
         self.timeline.clamp(tracks, self.project_len_sec());
+    }
+
+    /// `pos` が、右端のドラッグを始められる音符の右端の上か。 音符の領域の上で、ほかの層 (音符のメニューなど) に
+    /// 隠れておらず、「カーブを描く」が OFF で、表示対象に解析のフレームの値があるときだけ真になる。
+    fn over_right_edge(&self, ctx: &egui::Context, pos: Pos2) -> bool {
+        if self.vocal_editor.draw_curve
+            || !self.layout.over_note_area(pos)
+            || !panels::is_base_layer_at(ctx, pos)
+        {
+            return false;
+        }
+        let (target, notes) = self.note_body_rects();
+        self.timing_drag_env(target).is_some() && right_edge_at(&notes, pos).is_some()
     }
 
     /// `pos` のホイールを受ける領域。 トラック一覧、タイムライン、「ボーカル編集」の中身の上 (声の大きさの欄と
