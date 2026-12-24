@@ -1,10 +1,10 @@
 //! ステータス表示。 プロジェクトの名前、操作が望んだ量だけできなかった理由、オーディオ設定の知らせ
-//! (フォールバックなど)、保存の最中の行、実行中のジョブを、それぞれ 1 行ずつ出す。
+//! (フォールバックなど)、保存の最中の行、歌い出しの探索の結果、実行中のジョブを、それぞれ 1 行ずつ出す。
 
 use eframe::egui;
-use vox_core::{JobId, JobKind, JobStatus, Notice};
+use vox_core::{AlignmentReport, JobId, JobKind, JobStatus, Notice};
 
-use crate::messages::{HISTORY_LOST_NOTICE, notice_message, project_line};
+use crate::messages::{HISTORY_LOST_NOTICE, alignment_report_text, notice_message, project_line};
 
 /// ステータス表示に出すプロジェクトの状態。
 pub struct ProjectStatus {
@@ -50,13 +50,14 @@ pub struct StatusOutput {
 }
 
 /// プロジェクトの行、操作の理由の行 (`operation_notice` があるとき)、知らせの行 (vox-core が返す順。 サンプルレートの文が上、バッファサイズの文が下)、
-/// 保存の最中の行 (「キャンセル」はない)、ジョブの行と「キャンセル」ボタンを描く。
+/// 保存の最中の行 (「キャンセル」はない)、歌い出しの探索の結果の行 (`reports` の順)、ジョブの行と「キャンセル」ボタンを描く。
 pub fn show(
     ui: &mut egui::Ui,
     notices: &[Notice],
     jobs: &[JobStatus],
     project: &ProjectStatus,
     operation_notice: Option<&str>,
+    reports: &[AlignmentReport],
 ) -> StatusOutput {
     ui.label(project_line(&project.name, project.dirty));
     // 名前の行だけを置いた時点の中身の高さ (パネルの最小の高さの分を含む)。 後から足す行は、種類によらず
@@ -77,6 +78,9 @@ pub fn show(
     }
     if let Some(message) = &project.autosave {
         ui.label(message);
+    }
+    for report in reports {
+        ui.label(alignment_report_text(report));
     }
     let mut cancelled = Vec::new();
     for job in jobs {

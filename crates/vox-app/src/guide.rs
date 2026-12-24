@@ -3,9 +3,9 @@
 //! 常に 1 つの段階だけを開く。 使える手順は ① の手順 1 「カラオケ音源を読み込む」、手順 2 「歌ってみたボーカルを読み込む」、
 //! 手順 3 「ボーカルを自動補正」、手順 4 「気になるところを手で直す」だけである。 手順 1 は題の下に読み込みのボタンと、
 //! テンポとキーの判定の進み具合か結果 (カラオケ音源がなければ、次の手順へ進めることの案内の文。 未判定なら `判定する` も) を、手順 2 は題の下に読み込みのボタンと、音符に分けた結果 (解析中は
-//! 進み具合) を、手順 3 は題の下にキーの選択・補正の強さ・`補正する`・`補正を取り消す` と、結果の行・知らせを、手順 4 は
+//! 進み具合) と、歌い出しの自動補正の行 (進み具合、結果と候補、`歌い出しを合わせる`・`もう一度試す`) を、手順 3 は題の下にキーの選択・補正の強さ・`補正する`・`補正を取り消す` と、結果の行・知らせを、手順 4 は
 //! 題の下に操作の説明と「半音に合わせる」と「揺れ」のスライダーを出す。
-//! 手順 1〜3 は、済みのとき番号の代わりに済みの印を同じ位置に出す (手順 1 は、判定が動いている間は番号)。 ほかの手順は無効の表示 (番号と題だけ) にし、
+//! 手順 1〜3 は、済みのとき番号の代わりに済みの印を同じ位置に出す (手順 1 は、判定が動いている間は番号。 手順 2 は、歌い出しの探索が動いている間は番号)。 ほかの手順は無効の表示 (番号と題だけ) にし、
 //! 説明文・ボタン・スライダー・選択・結果の表示は置かない。 開いている段階は UI 状態で、保存しない。
 
 use eframe::egui::{
@@ -13,10 +13,12 @@ use eframe::egui::{
 };
 
 use vox_core::{
-    Document, KaraokeAnalysisRun, MusicalKey, NoteScaleKind, Session, SongKey, TrackId, TrackRole,
+    AlignmentOutcome, Document, FrameOffset, KaraokeAnalysisRun, MusicalKey, NoteScaleKind,
+    Session, SongKey, TrackId, TrackRole, VocalPosition, VocalPositionKind,
 };
 
 use crate::auto_correction::{CorrectionRequest, CorrectionStrength};
+use crate::messages::{alignment_moved_text, shift_text};
 use crate::note_section::{ScaleView, visible_part};
 use crate::panels::HANDLE_WIDTH;
 use crate::scale_slider::{ScaleSliderLayout, show_scale_slider};
@@ -53,6 +55,17 @@ const TEMPO_UNDETECTABLE: &str =
 const KEY_UNDETECTABLE: &str = "キーを判定できませんでした。キーの一覧から選んでください";
 /// ① の手順 1 の、判定値の後ろに付ける印。 手の値には付けない。
 const ESTIMATED_MARK: &str = "（推定）";
+/// ① の手順 2 の歌い出しの行の文 (design doc `2026-12-22-phase3-tempo-key-offset-design.md` の `### 文言` の ①-2 の表)。
+const ALIGNMENT_NO_KARAOKE: &str = "カラオケ音源を読み込むと、歌い出しを自動で合わせます";
+const ALIGNMENT_NO_VOCAL: &str = "歌ってみたボーカルを読み込むと、歌い出しを自動で合わせます";
+const ALIGNMENT_WAITING: &str = "歌い出しは、解析が終わってから合わせます";
+const ALIGNMENT_NOT_FOUND: &str =
+    "自動で合わせられませんでした。ボーカルを大まかな位置へ動かしてから、もう一度試してください";
+const ALIGNMENT_IN_PLACE: &str = "位置は合っています";
+const ALIGNMENT_BACK_TO_ORIGINAL: &str = "歌い出しは、元の位置に戻してあります";
+const ALIGNMENT_KEPT_BY_HAND: &str = "ボーカルの位置を手で決めているため、自動では動かしていません";
+const ALIGNMENT_NOT_YET: &str = "歌い出しは、まだ合わせていません";
+const ALIGNMENT_UNREADABLE: &str = "カラオケ音源を読み込めないため、歌い出しを合わせられません";
 /// 結果の行の、文とボタンの間 (px)。
 const RESULT_GAP: f32 = 8.0;
 
@@ -332,6 +345,131 @@ fn estimated_mark(estimated: bool) -> &'static str {
     if estimated { ESTIMATED_MARK } else { "" }
 }
 
+/// ①-2 の歌い出しの行のボタンの操作。 どちらも、表示対象のボーカルの歌い出しの探索を始める。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlignmentAction {
+    /// `歌い出しを合わせる`。
+    Align,
+    /// `もう一度試す`。
+    Retry,
+}
+
+impl AlignmentAction {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Align => "歌い出しを合わせる",
+            Self::Retry => "もう一度試す",
+        }
+    }
+}
+
+/// ①-2 の歌い出しの行のボタン。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AlignmentButton {
+    pub action: AlignmentAction,
+    /// 押せるか。
+    pub enabled: bool,
+}
+
+/// ①-2 の歌い出しの行。
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlignmentRow {
+    pub text: String,
+    pub button: Option<AlignmentButton>,
+    /// 候補のボタンに出す位置 (元の位置、最良、ほかの順)。
+    pub positions: Vec<VocalPosition>,
+}
+
+impl AlignmentRow {
+    /// ボタンも候補もない、文だけの行。
+    fn sentence(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            button: None,
+            positions: Vec::new(),
+        }
+    }
+}
+
+/// ①-2 の歌い出しの行を、表示対象 (`vocal_editor_target`) と今の版から、上の行から順に決める (design doc の
+/// `### 文言` の ①-2 の表)。 `None` は行を出さない。 文は、試した結果と今の位置から毎回決め、覚えない。
+pub fn alignment_row(session: &Session, selected: Option<TrackId>) -> Option<AlignmentRow> {
+    // 候補の位置 (`Session::vocal_positions`) と同じ版を読む (ドラッグの最中は仮の版)
+    let document = session.document();
+    let Some(karaoke) = document.used_karaoke() else {
+        return Some(AlignmentRow::sentence(ALIGNMENT_NO_KARAOKE));
+    };
+    let Some(target) = vocal_editor_target(selected, document) else {
+        return Some(AlignmentRow::sentence(ALIGNMENT_NO_VOCAL));
+    };
+    let vocal = document.tracks().iter().find(|track| track.id == target)?;
+    let analyzing = session.analysis_running(target);
+    if vocal.analysis.is_none() && !analyzing {
+        return None;
+    }
+    if let Some(percent) = session.vocal_alignment_percent(target) {
+        return Some(AlignmentRow::sentence(format!(
+            "歌い出しの位置を探しています… {percent}%"
+        )));
+    }
+    if session.vocal_alignment_waiting(target) {
+        return Some(AlignmentRow::sentence(ALIGNMENT_WAITING));
+    }
+    if analyzing {
+        return None;
+    }
+    let button = |action| {
+        Some(AlignmentButton {
+            action,
+            enabled: session.can_start_vocal_alignment(target),
+        })
+    };
+    let not_moved = if vocal.offset_by_hand {
+        ALIGNMENT_KEPT_BY_HAND
+    } else {
+        ALIGNMENT_NOT_YET
+    };
+    let Some(result) = session.vocal_alignment(target) else {
+        if session.missing_source(&karaoke.source).is_some() {
+            return Some(AlignmentRow::sentence(ALIGNMENT_UNREADABLE));
+        }
+        return Some(AlignmentRow {
+            text: not_moved.to_string(),
+            button: button(AlignmentAction::Align),
+            positions: Vec::new(),
+        });
+    };
+    if result.outcome == AlignmentOutcome::NotFound {
+        return Some(AlignmentRow {
+            text: ALIGNMENT_NOT_FOUND.to_string(),
+            button: button(AlignmentAction::Retry),
+            positions: Vec::new(),
+        });
+    }
+    let positions = session.vocal_positions(target);
+    // 元の位置から 30 ms 未満の最良の位置は、並ばない
+    let best_is_listed = positions
+        .iter()
+        .any(|position| position.kind == VocalPositionKind::Best);
+    let (text, button) = match positions.iter().find(|position| position.current) {
+        Some(position) if position.kind == VocalPositionKind::Original => {
+            let text = if best_is_listed {
+                ALIGNMENT_BACK_TO_ORIGINAL
+            } else {
+                ALIGNMENT_IN_PLACE
+            };
+            (text.to_string(), None)
+        }
+        Some(position) => (alignment_moved_text(position.shift), None),
+        None => (not_moved.to_string(), button(AlignmentAction::Align)),
+    };
+    Some(AlignmentRow {
+        text,
+        button,
+        positions,
+    })
+}
+
 /// `show` が返す、描いたガイドの結果。
 #[derive(Debug, Default, Clone, Copy)]
 pub struct GuideOutput {
@@ -341,6 +479,10 @@ pub struct GuideOutput {
     pub karaoke_load_requested: bool,
     /// ① の手順 1 の `判定する` が押された。
     pub karaoke_analysis_requested: bool,
+    /// ① の手順 2 の `歌い出しを合わせる` か `もう一度試す` が押された。
+    pub alignment_requested: bool,
+    /// ① の手順 2 の候補で押された、今の位置でない位置。
+    pub position_choice: Option<FrameOffset>,
     /// ① の手順 4 の「揺れ」スライダーの当たり判定。
     pub modulation_slider: Option<ScaleSliderLayout>,
     /// ① の手順 3 のキーの選択で選ばれたもの。
@@ -355,6 +497,10 @@ pub struct GuideView<'a> {
     pub cover: CoverVocalStep,
     /// ① の手順 1 の状態。
     pub karaoke: KaraokeStep,
+    /// ① の手順 2 の歌い出しの行。
+    pub alignment: Option<AlignmentRow>,
+    /// 表示対象の歌い出しの探索が動いているか。
+    pub alignment_searching: bool,
     /// ① の手順 3 が済みか (`correction_step_done`)。
     pub correction_done: bool,
     /// 読み込みのボタン (① の手順 1 と手順 2) を押せるか。 `false` なら無効にする。
@@ -388,7 +534,9 @@ pub struct CorrectionView<'a> {
 /// スクロールの領域も部品も置かない。 ① の手順 1 は、題の下に `読み込む…` を置き、押されたら `karaoke_load_requested` が
 /// 真になる (`view.load_enabled` が `false` のときは押せない)。 その下に `view.karaoke` の状態の文を出し、`判定する` が
 /// 押されたら `karaoke_analysis_requested` が真になる。 ① の手順 2 は `view.cover` の状態で描く。 `読み込む…` か
-/// `＋ 追加` が押されたら `load_requested` が真になる (有効の条件は手順 1 と同じ)。 ① の手順 1・3 は、
+/// `＋ 追加` が押されたら `load_requested` が真になる (有効の条件は手順 1 と同じ)。 その下に `view.alignment` の行を描き、
+/// その行のボタンが押されたら `alignment_requested` が真、今の位置でない候補が押されたら `position_choice` がその位置になる。
+/// `view.alignment_searching` が真の間は、手順 2 に済みの印を出さない。 ① の手順 1・3 は、
 /// `view.karaoke` がカラオケ音源があって判定が動いていない状態、`view.correction_done` が真なら、番号の代わりに済みの印を
 /// 同じ位置に描く (手順 3 は題の下の部品を変えない)。
 /// ① の手順 4 は、
@@ -405,6 +553,8 @@ pub fn show(
     let GuideView {
         cover,
         karaoke,
+        alignment,
+        alignment_searching,
         correction_done,
         load_enabled,
         snap_to_semitone,
@@ -417,6 +567,8 @@ pub fn show(
     let mut karaoke_pressed = false;
     let mut analyze_pressed = false;
     let mut load_pressed = false;
+    let mut align_pressed = false;
+    let mut position_choice = None;
     let mut slider = None;
     ui.painter().rect_filled(rect, 0.0, theme::PANEL_BACKGROUND);
     let scroll_rect = Rect::from_min_max(
@@ -451,8 +603,17 @@ pub fn show(
                                 analyze_pressed |= analyze;
                             }
                             GuideStepKind::LoadCoverVocal => {
-                                load_pressed |=
-                                    show_cover_vocal_step(ui, step, cover, load_enabled);
+                                let (load, align, choice) = show_cover_vocal_step(
+                                    ui,
+                                    step,
+                                    cover,
+                                    alignment.as_ref(),
+                                    alignment_searching,
+                                    load_enabled,
+                                );
+                                load_pressed |= load;
+                                align_pressed |= align;
+                                position_choice = position_choice.or(choice);
                             }
                             GuideStepKind::Correct => match correction.take() {
                                 Some(view) => {
@@ -474,6 +635,8 @@ pub fn show(
         load_requested: load_pressed,
         karaoke_load_requested: karaoke_pressed,
         karaoke_analysis_requested: analyze_pressed,
+        alignment_requested: align_pressed,
+        position_choice,
         // 隠れた部分を押しても動かさず、右ペインの外にも出さない
         modulation_slider: slider
             .and_then(|slider| visible_part(slider, scroll.inner_rect.intersect(scroll_rect))),
@@ -570,24 +733,24 @@ fn title_left(center: Pos2) -> f32 {
     center.x + NUMBER_CIRCLE_RADIUS + CIRCLE_TITLE_GAP
 }
 
-/// ① の手順 2 の行と、その下の結果の行を描く。 手順 2 の題は有効の表示で、番号は有効の色の丸で囲む。 解析結果を持つ
-/// (`Analyzed`) ときは、番号の代わりに済みの印 (緑の塗りの丸と白の 2 本線のチェック) を同じ中心に描く。
+/// ① の手順 2 の行と、その下の結果の行と、歌い出しの行を描く。 手順 2 の題は有効の表示で、番号は有効の色の丸で囲む。 解析結果を持つ
+/// (`Analyzed`) ときは、番号の代わりに済みの印 (緑の塗りの丸と白の 2 本線のチェック) を同じ中心に描く。 ただし、
+/// 歌い出しの探索が動いている (`searching`) 間は番号にする。
 /// 結果の行は高さ 28 px で、題と同じ左端から、文 → 間 8 px → ボタンを左から並べる。 `NoVocal` のときは文を置かず、
-/// ボタンは `読み込む…`、それ以外は `＋ 追加`。 ボタンを押したら `true`。 `load_enabled` が `false` なら、ボタンは無効。
+/// ボタンは `読み込む…`、それ以外は `＋ 追加`。 `load_enabled` が `false` なら、このボタンは無効。 その下に `alignment` の行
+/// (`show_alignment_row`) を出す。 (読み込みのボタンが押されたか, 歌い出しの行のボタンが押されたか, 押された候補の位置) を返す。
 fn show_cover_vocal_step(
     ui: &mut egui::Ui,
     step: &GuideStep,
     cover: CoverVocalStep,
+    alignment: Option<&AlignmentRow>,
+    searching: bool,
     load_enabled: bool,
-) -> bool {
+) -> (bool, bool, Option<FrameOffset>) {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), STEP_HEIGHT), Sense::hover());
     let center = step_center(row);
-    paint_step_marker(
-        ui,
-        center,
-        step.number,
-        matches!(cover, CoverVocalStep::Analyzed { .. }),
-    );
+    let done = matches!(cover, CoverVocalStep::Analyzed { .. }) && !searching;
+    paint_step_marker(ui, center, step.number, done);
     let mut title_ui = title_ui(ui, row, center);
     title_ui.add(
         egui::Label::new(RichText::new(step.title).color(theme::TEXT))
@@ -621,10 +784,14 @@ fn show_cover_vocal_step(
             ui.add(egui::Label::new(sentence).selectable(false).truncate());
         });
     }
-    theme::with_roomy_buttons(&mut result_ui, |ui| {
+    let load = theme::with_roomy_buttons(&mut result_ui, |ui| {
         ui.add_enabled(load_enabled, egui::Button::new(button))
             .clicked()
-    })
+    });
+    let (align, choice) = alignment.map_or((false, None), |alignment| {
+        show_alignment_row(ui, row, center, alignment)
+    });
+    (load, align, choice)
 }
 
 /// ① の手順 1 の行と、その下のボタンの行と、判定の状態を描く。 題は有効の表示で、番号は有効の色の丸で囲む。 カラオケ音源が
@@ -676,24 +843,9 @@ fn show_karaoke_status(ui: &mut egui::Ui, row: Rect, center: Pos2, karaoke: &Kar
         KaraokeStep::Result { lines } => (lines.clone(), None),
     };
     let top = ui.cursor().top();
-    let left = title_left(center).min(row.right());
-    let right = (row.right() - SIDE_PADDING).max(left);
-    let mut body = ui.new_child(
-        UiBuilder::new()
-            .id_salt("guide_karaoke_status")
-            .max_rect(Rect::from_min_max(
-                Pos2::new(left, top),
-                Pos2::new(right, f32::INFINITY),
-            ))
-            .layout(Layout::top_down(Align::Min)),
-    );
-    body.spacing_mut().item_spacing = vec2(MANUAL_ITEM_GAP, MANUAL_ITEM_GAP);
+    let mut body = status_body_ui(ui, row, center, "guide_karaoke_status");
     for sentence in sentences {
-        body.add(
-            egui::Label::new(RichText::new(sentence).color(theme::TEXT))
-                .selectable(false)
-                .wrap(),
-        );
+        add_wrapped_sentence(&mut body, &sentence);
     }
     let pressed = can_start.is_some_and(|can_start| {
         theme::with_roomy_buttons(&mut body, |ui| {
@@ -701,13 +853,92 @@ fn show_karaoke_status(ui: &mut egui::Ui, row: Rect, center: Pos2, karaoke: &Kar
                 .clicked()
         })
     });
-    // 中身の高さと、下の余白を、スクロールの領域の高さに入れる
+    allocate_status_body(ui, row, top, &body);
+    pressed
+}
+
+/// ① の手順 2 の歌い出しの行を、結果の行の下に描く。 題の左端から、右は `SIDE_PADDING` 内側までの幅で、上から文
+/// (折り返す。 選択できない)、ボタン (あれば)、候補のボタン (幅に入らなければ折り返す) を並べ、下に
+/// `MANUAL_BOTTOM_PADDING` を空ける。 今の位置の候補は選択の見た目にし、開始位置補正の限度を超える候補は無効にする。
+/// (ボタンが押されたか, 押された今の位置でない候補の位置) を返す。
+fn show_alignment_row(
+    ui: &mut egui::Ui,
+    row: Rect,
+    center: Pos2,
+    alignment: &AlignmentRow,
+) -> (bool, Option<FrameOffset>) {
+    let top = ui.cursor().top();
+    let mut body = status_body_ui(ui, row, center, "guide_alignment_row");
+    add_wrapped_sentence(&mut body, &alignment.text);
+    let pressed = alignment.button.is_some_and(|button| {
+        theme::with_roomy_buttons(&mut body, |ui| {
+            ui.add_enabled(button.enabled, egui::Button::new(button.action.label()))
+                .clicked()
+        })
+    });
+    let mut choice = None;
+    if !alignment.positions.is_empty() {
+        theme::with_roomy_buttons(&mut body, |body| {
+            body.horizontal_wrapped(|ui| {
+                for position in &alignment.positions {
+                    let label = if position.kind == VocalPositionKind::Original {
+                        "元の位置".to_string()
+                    } else {
+                        shift_text(position.shift)
+                    };
+                    let button = egui::Button::selectable(position.current, label);
+                    // 今の位置のボタンを押しても何も変えない
+                    if ui.add_enabled(position.selectable, button).clicked() && !position.current {
+                        choice = Some(position.offset);
+                    }
+                }
+            });
+        });
+    }
+    allocate_status_body(ui, row, top, &body);
+    (pressed, choice)
+}
+
+/// 手順の行の下の文とボタンを置く子の `Ui`。 題の左端から、右は `SIDE_PADDING` 内側までの幅で、今のカーソルの高さから
+/// 上に詰めて並べる。
+fn status_body_ui(
+    ui: &mut egui::Ui,
+    row: Rect,
+    center: Pos2,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+) -> egui::Ui {
+    let top = ui.cursor().top();
+    let left = title_left(center).min(row.right());
+    let right = (row.right() - SIDE_PADDING).max(left);
+    let mut body = ui.new_child(
+        UiBuilder::new()
+            .id_salt(salt)
+            .max_rect(Rect::from_min_max(
+                Pos2::new(left, top),
+                Pos2::new(right, f32::INFINITY),
+            ))
+            .layout(Layout::top_down(Align::Min)),
+    );
+    body.spacing_mut().item_spacing = vec2(MANUAL_ITEM_GAP, MANUAL_ITEM_GAP);
+    body
+}
+
+/// 折り返して全文を出す、選択できない文を置く。
+fn add_wrapped_sentence(ui: &mut egui::Ui, sentence: &str) {
+    ui.add(
+        egui::Label::new(RichText::new(sentence).color(theme::TEXT))
+            .selectable(false)
+            .wrap(),
+    );
+}
+
+/// `status_body_ui` の中身の高さと、下の余白を、スクロールの領域の高さに入れる。 `top` は中身の上端。
+fn allocate_status_body(ui: &mut egui::Ui, row: Rect, top: f32, body: &egui::Ui) {
     let bottom = body.min_rect().bottom() + MANUAL_BOTTOM_PADDING;
     ui.allocate_rect(
         Rect::from_min_max(Pos2::new(row.left(), top), Pos2::new(row.right(), bottom)),
         Sense::hover(),
     );
-    pressed
 }
 
 /// 結果の行 (高さ 28 px) を確保し、題と同じ左端から左に詰めて並べる子の `Ui` を返す。 項目の間は `RESULT_GAP`。

@@ -52,6 +52,22 @@ const KARAOKE_OPTIONAL_SHIFT: f32 = 38.0;
 const NOT_ANALYZED_EXTRA: f32 = 18.0;
 /// 右ペインが最小の幅のときの同じ量 (px)。 未判定の文が 2 行になる。
 const NARROW_NOT_ANALYZED_EXTRA: f32 = 33.0;
+/// カラオケ音源がないときの ①-2 の歌い出しの文で、①-3 から下の行が下がる量 (px)。 2 行の文の高さ 30 px と、下の余白 8 px の和。
+const ALIGNMENT_NO_KARAOKE_SHIFT: f32 = 38.0;
+/// 解析済みのボーカルにカラオケを読み込むと、歌い出しの文が `歌い出しは、まだ合わせていません` と `歌い出しを合わせる` に
+/// 替わり、①-3 から下の行がさらに下がる量 (px)。 文 1 行 15 px、間 6 px、ボタン 27 px、下の余白 8 px の和 (56 px) から、
+/// 上の 38 px を引く。
+const ALIGNMENT_NOT_YET_EXTRA: f32 = 18.0;
+/// ①-2 の歌い出しの行の文か (design doc の `### 文言` の ①-2 の表)。 行の中身は `vocal_alignment` のテストが確かめる。
+fn is_alignment_text(text: &str) -> bool {
+    [
+        "カラオケ音源を読み込むと、歌い出しを自動で合わせます",
+        "歌ってみたボーカルを読み込むと、歌い出しを自動で合わせます",
+        "歌い出しは、まだ合わせていません",
+        "ボーカルの位置を手で決めているため、自動では動かしていません",
+    ]
+    .contains(&text)
+}
 /// ①-1 の未判定の文と、ボタン。
 const NOT_ANALYZED: &str = "テンポとキーは、まだ判定していません";
 const ANALYZE: &str = "判定する";
@@ -111,6 +127,7 @@ impl Fixture {
                 *role == Role::Label
                     && text != "任意"
                     && text != KARAOKE_OPTIONAL
+                    && !is_alignment_text(text)
                     && !is_manual_step_text(text)
                     && !step_3_body.is_some_and(|(top, bottom)| {
                         rect.center().y > top && rect.center().y < bottom
@@ -350,11 +367,11 @@ fn p8_step_rows_are_28_px_high_with_the_circle_left_of_the_title() {
     assert_eq!(circles.len(), 4);
     for (index, pair) in circles.windows(2).enumerate() {
         // 手順 1 と手順 2 の下には、高さ 28 px の行が 1 つずつある (J12、f062)。 手順 1 の下には、さらに案内の文と余白がある
-        // (カラオケ音源がないとき。 f130)
+        // (カラオケ音源がないとき。 f130)。 手順 2 の下にも、歌い出しの文と余白がある (f135)
         // 手順 3 の下には、キー・補正の強さ・ボタンの行と 8 px の余白がある (f062)。 ボタンの余白を広げた (f076) ので、その高さは 122 px
         let expected = match index {
             0 => f64::from(56.0 + KARAOKE_OPTIONAL_SHIFT),
-            1 => 56.0,
+            1 => f64::from(56.0 + ALIGNMENT_NO_KARAOKE_SHIFT),
             2 => 122.0,
             _ => 28.0,
         };
@@ -566,6 +583,7 @@ impl Fixture {
                     && rect.center().y < step_3_top
                     && text != "任意"
                     && !STAGES[0].1.contains(&text.as_str())
+                    && !is_alignment_text(text)
                     && !is_manual_step_text(text)
             })
             .map(|(_, text, _, _)| text)
@@ -751,11 +769,11 @@ fn j12_no_vocal_shows_the_number_and_load_button() {
         f64::from(title.left()),
         "ボタンの左端は題の左端",
     );
-    // 手順 3 の行は結果の行の下 (手順 2 の行 28 px + 結果の行 28 px)
+    // 手順 3 の行は結果の行と歌い出しの文の下 (手順 2 の行 28 px + 結果の行 28 px + 歌い出しの文と余白 38 px)
     assert_close(
         f64::from(circles[2].y - circles[1].y),
-        56.0,
-        "手順 3 の丸は手順 2 の丸の 56 px 下",
+        f64::from(56.0 + ALIGNMENT_NO_KARAOKE_SHIFT),
+        "手順 3 の丸は手順 2 の丸の 94 px 下",
     );
 }
 
@@ -1135,6 +1153,8 @@ fn j12_show_disables_the_button_when_load_is_not_enabled() {
                     crate::guide::GuideView {
                         cover: crate::guide::CoverVocalStep::NoVocal,
                         karaoke: crate::guide::KaraokeStep::NoKaraoke,
+                        alignment: None,
+                        alignment_searching: false,
                         correction_done: false,
                         load_enabled,
                         snap_to_semitone: &mut snap,
@@ -1346,6 +1366,8 @@ fn gc1_show_writes_the_percent_of_analyzing_as_given() {
                     crate::guide::GuideView {
                         cover: crate::guide::CoverVocalStep::Analyzing { percent },
                         karaoke: crate::guide::KaraokeStep::NoKaraoke,
+                        alignment: None,
+                        alignment_searching: false,
                         correction_done: false,
                         load_enabled: true,
                         snap_to_semitone: &mut snap,
@@ -1888,12 +1910,14 @@ fn g3_marks_have_the_same_shape_and_keep_the_parts() {
             NOT_ANALYZED_EXTRA
         };
         let down = egui::vec2(0.0, extra);
+        // ①-3 は、①-2 の歌い出しの行が替わった分も下がる
+        let down_3 = down + egui::vec2(0.0, ALIGNMENT_NOT_YET_EXTRA);
         let title_rects = titles(&fixture);
         let step_1 = karaoke_parts(&fixture);
         let step_3: Vec<(Role, String, bool, egui::Rect)> = fixture
             .parts_without_result(2)
             .into_iter()
-            .map(|(role, text, disabled, rect)| (role, text, disabled, rect.translate(down)))
+            .map(|(role, text, disabled, rect)| (role, text, disabled, rect.translate(down_3)))
             .collect();
         assert_eq!(fixture.done_marks().len(), 1);
         assert_eq!(fixture.white_check_segments().len(), 2);
@@ -1904,7 +1928,8 @@ fn g3_marks_have_the_same_shape_and_keep_the_parts() {
         fixture.wait_jobs_and_reopen();
         fixture.press_step(APPLY);
         assert_eq!(fixture.step_done_flags(), vec![true, true, true, false]);
-        let centers: Vec<egui::Pos2> = vec![numbers[0].0, numbers[1].0 + down, numbers[2].0 + down];
+        let centers: Vec<egui::Pos2> =
+            vec![numbers[0].0, numbers[1].0 + down, numbers[2].0 + down_3];
         assert_eq!(fixture.done_marks(), centers, "番号の丸と同じ中心");
         assert_eq!(
             fixture.white_check_segments().len(),
@@ -1914,11 +1939,11 @@ fn g3_marks_have_the_same_shape_and_keep_the_parts() {
         // 印の丸は半径 9・色 #5FD38D (`done_marks` の条件)、番号の丸は ①-4 だけ
         assert_eq!(fixture.guide_circles().len(), 1);
 
-        // 題と題の下の部品の位置と有効・無効は、印がなくても同じ (①-3 は ①-1 の中身が替わった分だけ下がる)。 題の左端も同じ
+        // 題と題の下の部品の位置と有効・無効は、印がなくても同じ (①-3 は ①-1 と ①-2 の中身が替わった分だけ下がる)。 題の左端も同じ
         // (省略記号で切れる位置が変わらない)
         assert_eq!(
             titles(&fixture),
-            vec![title_rects[0], title_rects[1].translate(down)],
+            vec![title_rects[0], title_rects[1].translate(down_3)],
             "narrow = {narrow}"
         );
         assert_eq!(karaoke_parts(&fixture), step_1, "narrow = {narrow}");
@@ -2133,14 +2158,22 @@ fn f130_g4_everything_from_step_2_works_without_karaoke() {
     fixture.wait_entered(&estimator, 1);
     assert_eq!(
         fixture.step_labels(1),
-        vec!["歌ってみたボーカルを読み込む", "音符に分けています… 0%"],
+        vec![
+            "歌ってみたボーカルを読み込む",
+            "音符に分けています… 0%",
+            "カラオケ音源を読み込むと、歌い出しを自動で合わせます"
+        ],
         "「解析し直す」>「音符」の進み具合"
     );
     estimator.hold.store(false, Ordering::SeqCst);
     fixture.wait_jobs();
     assert_eq!(
         fixture.step_labels(1),
-        vec!["歌ってみたボーカルを読み込む", "音符に分けました（2 個）"],
+        vec![
+            "歌ってみたボーカルを読み込む",
+            "音符に分けました（2 個）",
+            "カラオケ音源を読み込むと、歌い出しを自動で合わせます"
+        ],
         "結果"
     );
 
@@ -2159,7 +2192,11 @@ fn f130_g4_everything_from_step_2_works_without_karaoke() {
     fixture.wait_entered(&estimator, 2);
     assert_eq!(
         fixture.step_labels(1),
-        vec!["歌ってみたボーカルを読み込む", "音符に分けています… 0%"]
+        vec![
+            "歌ってみたボーカルを読み込む",
+            "音符に分けています… 0%",
+            "カラオケ音源を読み込むと、歌い出しを自動で合わせます"
+        ]
     );
     estimator.hold.store(false, Ordering::SeqCst);
     fixture.wait_jobs();
