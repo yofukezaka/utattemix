@@ -80,6 +80,14 @@
 | 解決した後の音符 | `ResolvedNote` | 時間マップが求めた音符の識別子 (`id`)、出力の範囲 (`span`)、開始位置・長さが `manual` の値のとおりにならなかった印 (`start_differs`、`len_differs`)、母音の伸縮 (`stretch`) |
 | 母音の伸縮比 | `VowelStretch` (`ratio`、`out_of_range`) | 伸ばし部分の合計の、出力の長さ ÷ もとの長さと、判定の範囲 (0.5〜2.0。 端ちょうどは範囲の中) を外れたか。 伸ばせない音符では持たない (`ResolvedNote::stretch` が `None`) |
 | 時間マップの数値の組 | `TimeMapParams` | 出だし・残す母音・直前の子音の上限・つなぎの長さ・短い間の上限 (`short_gap_max_ms`)・有声の子音とみなす部分の上限 (`voiced_consonant_max_ms`。 0 なら探さない) (ミリ秒)、静かさの幅 (dB)、伸縮の判定の下限と上限。 既定値は `Default` に 1 か所だけ置く。 ミリ秒は、サンプルレートで四捨五入してフレーム数にする |
+| 位置を解く口 | `PlacementSolver` (`new`、`solve`、`solve_linear`) | 配置の材料を 1 回だけ求め、音符の `manual` の値だけを差し替えて開始位置と長さを何度も解く vox-model の型。 `resolve_time_map` と同じ解き方を通る |
+| 配置の材料 | `NoteLimits`、`GapLimits` (`PlacementSolver::notes`、`PlacementSolver::gaps`) | 音符ごとの識別子・元音源の範囲・最短の長さ・伸ばせるかと、間ごとの長さ・縮む限界 (G)・短い間か。 長さが変わらない間 (くっついている、短い間) かは `GapLimits::keeps_len` |
+| δ に比例して動く値 | `Linear`、`LinearSpan` | δ が t のとき `at + slope × t` の値と、その開始位置と長さの組。 `PlacementSolver::solve_linear` の入出力 |
+| 動かす量 | `delta` (文書では δ) | 音符の開始位置か右端を動かす量。 音源のレートのフレーム数 |
+| 操作の計画 | `TimingPlan`、`Session::plan_timing`、`plan_timing` (`timing_plan.rs`) | 押した時点の版から 1 回作り、動かせる δ の範囲 (`range`)、望む δ に対する書くコマンドと止まった原因 (`step`) を返す vox-core の値 |
+| 操作の種類 | `TimingEdit` (`Move`、`RightEdge`) | 開始位置と長さを変える操作の区別。 `Move` は本体のドラッグと ← / →、`RightEdge` は右端のドラッグ |
+| 望む量に対する結果 | `TimingStep` | 範囲に収めた δ、書くコマンド、止まった原因の組 |
+| 止まった原因 | `TimingStop`、`NoteSide` | 限界で止まった理由の区別 (design doc の `### 理由の文の一覧` の行)。 `NoteSide` は 13・14 の原因の音符が選んだ音符の前 (`Before`) か後ろ (`After`) か。 文は vox-app が持つ |
 | くっついている | — | 前の音符の `src.end` と次の音符の `src.start` が等しいこと (間が 0 フレーム。 `MergeNotes` と同じ)。 フレーズの境をまたいでもよい |
 | 間 | — | 続く 2 つの音符の間の、1 フレーム以上の部分。 曲の頭から最初の音符までと、最後の音符から曲の終わりまでも間とする |
 | 短い間 | `GapLayout::is_short`、`TimeMapParams::short_gap_max_ms` | 続く 2 つの音符の間のうち、`src` での長さが 1 フレーム以上、短い間の上限以下 (ちょうどを含む) のもの。 曲の頭と終わりの間は、短くても含まない。 動かした後の長さでは決めない。 長さを変えず、前後の音符の母音が伸び縮みして吸収する。 上限は 10 ms (f114 の試聴で 50 ms と聴き比べて確定した)。 0 なら短い間はない |
@@ -364,6 +372,9 @@
 | 音符を結合するコマンド | `Command::MergeNotes` | `{ track, notes: Vec<NoteId> }`。 `notes` の中の、接して並ぶ (前の `src.end` = 次の `src.start`) 音符の列を、1 つずつ 1 つの音符にまとめる。 先頭の音符の識別子と値を持ち、`confidence` は `src` の長さの重みの平均、`tags` は和集合、`boundaries_edited` は真になる。 まとめる列がないとき、知らない識別子を含むとき、ない音符・トラックのとき、歌ってみたボーカルでないか解析結果のないトラックのときは何も変えない。 2 つのフレーズにまたがる列は、1 つのフレーズになる。 `setting_target()` は `None` で、トランザクションで受けない。 組み直しは `note_edit::merge_notes` |
 | 音符を無音化するコマンド | `Command::SetNotesMuted` | `{ track, notes: Vec<NoteId>, muted: bool }`。 `notes` の音符の `muted` を `muted` にする。 無音にする (`muted` = 真) も、無音を解除する (`muted` = 偽) も、このコマンドで行う。 どの音符も変わらないとき、知らない識別子を含むとき、ない音符・トラックのとき、歌ってみたボーカルでないか解析結果のないトラックのときは何も変えない。 `setting_target()` は `None` で、トランザクションで受けない。 組み直しは `note_edit::set_notes_muted` |
 | 音符の揺れ・ふらつきの倍率を設定するコマンド | `Command::SetNoteScale` | `{ track, kind: NoteScaleKind, notes: Vec<NoteId>, scale: f64 }`。 `notes` のすべての音符で、`kind` の倍率の `manual` を `scale` にする。 `scale` は 0.0 以上 2.0 (`NOTE_SCALE_MAX`) 以下に寄せ、`-0.0` は `0.0` にする。 1.0 のときは `manual` を `None` にする。 有限でない値・ない音符・ないトラックを含むとき、歌ってみたボーカルでないか解析結果のないトラックのとき、すべての音符で値が変わらないときは何も変えない。 `setting_target()` が対象のトラックを返し、トランザクションで受ける (スライダーのドラッグ) |
+| 音符の開始位置と長さを書くコマンド | `Command::SetNoteTimings` | `{ track, timings: Vec<(NoteId, OutputSpan)> }`。 挙げた音符の `timing.manual` を渡した値にする (同じ音符が複数あれば後ろの値)。 限界の判定はしない。 長さ 0 の値・ない音符・ないトラックを含むとき、歌ってみたボーカルでないか解析結果のないトラックのとき、どの音符も変わらないときは何も変えない。 `setting_target()` が対象のトラックを返し、トランザクションで受ける (ドラッグ) |
+| 音符のタイミングを元に戻すコマンド | `Command::ResetNoteTimings` | `{ track, notes: Vec<NoteId> }`。 音符の `timing.manual` を消し、ほかの値は変えない。 どの音符も手の値を持たないとき、ない音符・ないトラックを含むとき、歌ってみたボーカルでないか解析結果のないトラックのときは何も変えない。 `setting_target()` は `None` で、トランザクションで受けない。 画面の「タイミングを元に戻す」が使う (f122 で加える) |
+| 音符を解析値に戻すコマンド | `Command::ResetNotesToAnalysis` | `{ track, notes: Vec<NoteId> }`。 音高 (`center` の `manual` と `auto`)、補正の保留の印、揺れ・ふらつきの倍率、描いたカーブ、無音、`timing.manual` を消し、解析した値に戻す。 元音源の範囲、境界の印、音量、補正の記録は変えない。 どの音符も変わらないとき、ない音符・ないトラックを含むとき、歌ってみたボーカルでないか解析結果のないトラックのときは何も変えない。 `setting_target()` は `None` で、トランザクションで受けない。 画面の「音符を解析値に戻す」が使う (f122 で加える) |
 | キーを変えるコマンド | `Command::SetKey` | `{ key: Option<MusicalKey> }`。 曲のキーの手の値を `key` にした版を作る (`None` は「キーなし」)。 判定値は残す。 曲のキーの有効な値と同じなら何もしない。 音符・補正の記録・トラックの `Arc` は変えない。 トランザクションでは受けない。 ツールバーとガイドの ①-3 のキーの選択が実行する (入力中の欄は先に確定する) |
 | BPM を変えるコマンド | `Command::SetTempoBpm` | `{ at: Seconds, bpm: f64, keep_beats: bool }`。 出力時刻 `at` を含む区切りの BPM を変え、テンポの手の値に書く。 `keep_beats` が偽なら BPM の入力 (20〜400 に収め、値が変われば判定のままの印を消す。 テンポがなければ区切りを 1 つ作る)、真なら半分・2 倍 (印を残し、テンポがないときと範囲の外では何もしない)。 トランザクションでは受けない |
 | 小節の頭を置くコマンド | `Command::SetBarStart` | `{ at: Seconds }`。 `at` を含む区切りの小節の頭を `at` にする。 判定のままの印がある区切りでは 8 分音符の位置に吸い付く (使うカラオケが未判定の間は吸い付かない)。 トランザクションでは受けない |
