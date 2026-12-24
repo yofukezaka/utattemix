@@ -49,7 +49,7 @@ pub enum CorrectionResult {
     /// 補正した。 `notes` は `center.auto` を書いた音符の数 (N。 範囲のすべての音符)、`hand_edited` はそのうち補正を
     /// かける時点で手で直した音符の数 (M。 画面と音を保った音符)。
     Applied { notes: usize, hand_edited: usize },
-    /// 取り消した。 `cleared` は `center.auto` を消した音符の数 (N)、`kept` はそのうち適用する前の版で補正の保留の印か
+    /// 取り消した。 `cleared` は `center.auto` か `timing.quantize` を消した音符の数 (N)、`kept` はそのうち適用する前の版で補正の保留の印か
     /// `center.manual` を持っていた音符の数 (M。 取り消しで画面と音が変わらない音符)。
     Cleared { cleared: usize, kept: usize },
 }
@@ -116,7 +116,7 @@ pub fn can_apply(counts: PitchCorrectionCounts) -> bool {
 
 /// 全体の取り消しを押せるか。 消せる補正の値が 1 個以上あるか、補正の記録があるとき。
 pub fn can_clear(counts: PitchCorrectionCounts, doc: &Document) -> bool {
-    counts.clearable >= 1 || doc.auto_pitch().is_some()
+    counts.can_clear(doc)
 }
 
 #[cfg(test)]

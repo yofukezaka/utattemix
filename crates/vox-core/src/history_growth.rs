@@ -477,7 +477,10 @@ impl GrowthRun {
         let apply = self.counts.correction.is_multiple_of(2);
         self.counts.correction += 1;
         self.push(if apply {
-            Command::ApplyPitchCorrection { amount: 1.0 }
+            Command::ApplyPitchCorrection {
+                amount: 1.0,
+                timings: Vec::new(),
+            }
         } else {
             Command::ClearPitchCorrection
         });

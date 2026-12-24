@@ -7,7 +7,7 @@ use vox_analysis::AnalyzedNote;
 use vox_model::{
     AnalysisHash, Cents, Document, FrameCount, FrameOffset, KeyChoice, MusicalKey, Note, NoteId,
     OutputSpan, PAN_MAX, PAN_MIN, Phrase, Seconds, SourceFrame, SourceHash, TempoSections,
-    TimeSignature, Track, TrackId, TrackKey, TrackRole, VOLUME_DB_MAX, VOLUME_DB_MIN,
+    TimeSignature, TimingRecord, Track, TrackId, TrackKey, TrackRole, VOLUME_DB_MAX, VOLUME_DB_MIN,
     VocalAnalysis,
 };
 
@@ -26,6 +26,23 @@ pub enum NoteScaleKind {
 
 /// 音符の揺れ・ふらつきの倍率の上限 (200%)。 下限は 0.0。
 pub const NOTE_SCALE_MAX: f64 = 2.0;
+
+/// 補正のコマンドが書くタイミングの記録。
+#[derive(Debug, Clone, PartialEq)]
+pub enum TimingRecordChange {
+    /// 変えない。
+    Keep,
+    /// 置き換える (`None` は「なし」にする)。
+    Set(Option<TimingRecord>),
+}
+
+/// 1 つのトラックに書く、タイミングの補正の値。
+#[derive(Debug, Clone, PartialEq)]
+pub struct TimingCorrection {
+    /// 書く自動の値 (`None` は消す)。 ここにない音符の値は変えない。
+    pub quantizes: Vec<(NoteId, Option<OutputSpan>)>,
+    pub record: TimingRecordChange,
+}
 
 /// ドキュメントを変更する操作の単位 (Undo/Redo の単位でもある)。
 ///
@@ -246,11 +263,17 @@ pub enum Command {
     /// 補正の記録を、対象のトラック (解析結果を持つ歌ってみたボーカル) のそれぞれに今の有効なキーを持たせ、`reanalyzed` を偽にした
     /// ものに置き換える。 `amount` は 0.0 以上 1.0 以下に寄せ、有限でなければ何も変えない。
     /// 解析結果を持ち 1 つ以上の音符を持つ歌ってみたボーカルのトラックがなければ、何も変えない。
+    ///
+    /// `timings` は、トラックごとに書くタイミングの自動の値 (`timing.quantize`) と記録 (`TimingCorrection`)。 値は限界の判定を
+    /// せずにそのまま書く (`SetNoteTimings` と同じく、値を求めるのは呼び出し元)。 渡さないトラックと音符の自動の値は変えず、
+    /// タイミングの記録は `Keep` と渡さないトラックでは前のものを引き継ぐ。 長さ 0 の値、ドキュメントにない音符、対象でない
+    /// トラック、トラックか音符の重複が 1 つでもあれば、何も変えない。
     ApplyPitchCorrection {
         amount: f64,
+        timings: Vec<(TrackId, TimingCorrection)>,
     },
-    /// すべての歌ってみたボーカルのトラックの、すべての音符 (描いたカーブを持つ音符を含む) の `center.auto` を `None` にし、
-    /// 補正の保留の印を外す。 `center.manual` は残す。 補正の記録を `None` にする。
+    /// すべての歌ってみたボーカルのトラックの、すべての音符 (描いたカーブを持つ音符を含む) の `center.auto` と `timing.quantize` を
+    /// `None` にし、補正の保留の印を外す。 `center.manual` と `timing.manual` は残す。 補正の記録を `None` にする。
     ClearPitchCorrection,
     /// トラック `track` の `notes` の `center.auto` を、`ApplyPitchCorrection` と同じ目標の高さと `amount` で求めた値にする
     /// (目標の高さは選んでいない音符も見て求める。 印と `center.manual` の決め方も同じ)。
@@ -258,17 +281,24 @@ pub enum Command {
     /// `track` だけを持ち `reanalyzed` が偽の記録を作る)。 `amount` は 0.0 以上 1.0 以下に寄せ、有限でなければ何も変えない。
     /// `notes` が空、ドキュメントにない音符を含む、トラックが歌ってみたボーカルでないか解析結果がない、音源が登録簿にないときは、
     /// 何も変えない。
+    ///
+    /// `timing` は、書くタイミングの自動の値と記録。 値は `notes` にない音符のものも書く。 `None` は自動の値もタイミングの記録も
+    /// 変えない。 長さ 0 の値、ドキュメントにない音符、音符の重複が 1 つでもあれば、何も変えない。
     ApplyPitchCorrectionToNotes {
         track: TrackId,
         notes: BTreeSet<NoteId>,
         amount: f64,
+        timing: Option<TimingCorrection>,
     },
     /// トラック `track` の `notes` の `center.auto` を `None` にし、補正の保留の印を外す (描いたカーブを持つ音符を含む。
     /// `center.manual` は残す)。 補正の記録は変えない。
-    /// `notes` が空、ドキュメントにない音符を含む、トラックが歌ってみたボーカルでないか解析結果がないときは、何も変えない。
+    /// タイミングの自動の値は、`quantizes` に渡した音符だけを書き換える (`notes` にない音符も書く。 消す値は呼び出し元が決める)。
+    /// `notes` が空、ドキュメントにない音符を含む、トラックが歌ってみたボーカルでないか解析結果がないとき、`quantizes` に長さ 0 の
+    /// 値、ドキュメントにない音符、音符の重複があるときは、何も変えない。
     ClearPitchCorrectionOfNotes {
         track: TrackId,
         notes: BTreeSet<NoteId>,
+        quantizes: Vec<(NoteId, Option<OutputSpan>)>,
     },
     /// 出力時刻 `at` を含む区切りの BPM を `bpm` にする (テンポがなければ、小節の頭が起点にある区切りを 1 つ作る)。
     /// `keep_beats` が偽なら BPM の入力で、`bpm` を入力できる範囲の端に収め、値が変わる区切りは「判定のまま」の印を消す。
@@ -605,18 +635,28 @@ impl Command {
                 }
                 Some(doc.with_key(*key))
             }
-            Command::ApplyPitchCorrection { amount } => {
-                pitch_correction::apply_to_all(doc, registry, *amount)
+            Command::ApplyPitchCorrection { amount, timings } => {
+                pitch_correction::apply_to_all(doc, registry, *amount, timings)
             }
             Command::ClearPitchCorrection => pitch_correction::clear_all(doc),
             Command::ApplyPitchCorrectionToNotes {
                 track,
                 notes,
                 amount,
-            } => pitch_correction::apply_to_notes(doc, registry, *track, notes, *amount),
-            Command::ClearPitchCorrectionOfNotes { track, notes } => {
-                pitch_correction::clear_notes(doc, *track, notes)
-            }
+                timing,
+            } => pitch_correction::apply_to_notes(
+                doc,
+                registry,
+                *track,
+                notes,
+                *amount,
+                timing.as_ref(),
+            ),
+            Command::ClearPitchCorrectionOfNotes {
+                track,
+                notes,
+                quantizes,
+            } => pitch_correction::clear_notes(doc, *track, notes, quantizes),
             Command::SetTempoBpm {
                 at,
                 bpm,

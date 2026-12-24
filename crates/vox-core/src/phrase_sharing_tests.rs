@@ -296,7 +296,13 @@ fn s1_apply_now_shares_the_phrases_of_an_equal_earlier_version() {
     let base = current_phrases(&rig);
 
     // 補正をかけてから取り消すと、取り消しの版のフレーズが補正の前の版のフレーズと共有される
-    apply(&mut rig, Command::ApplyPitchCorrection { amount: 1.0 });
+    apply(
+        &mut rig,
+        Command::ApplyPitchCorrection {
+            amount: 1.0,
+            timings: Vec::new(),
+        },
+    );
     let corrected = current_phrases(&rig);
     assert_different(&corrected, &base, "補正の版と補正の前の版");
     apply(&mut rig, Command::ClearPitchCorrection);
@@ -304,12 +310,24 @@ fn s1_apply_now_shares_the_phrases_of_an_equal_earlier_version() {
     assert_shared(&cleared, &base, "取り消しの版と補正の前の版");
 
     // もう一度同じ補正量でかけると、1 回目の補正の版のフレーズと共有される
-    apply(&mut rig, Command::ApplyPitchCorrection { amount: 1.0 });
+    apply(
+        &mut rig,
+        Command::ApplyPitchCorrection {
+            amount: 1.0,
+            timings: Vec::new(),
+        },
+    );
     let again = current_phrases(&rig);
     assert_shared(&again, &corrected, "2 回目の補正の版と 1 回目の補正の版");
 
     // 補正量を変えると値が違うので、どの版とも共有しない
-    apply(&mut rig, Command::ApplyPitchCorrection { amount: 0.5 });
+    apply(
+        &mut rig,
+        Command::ApplyPitchCorrection {
+            amount: 0.5,
+            timings: Vec::new(),
+        },
+    );
     let half = current_phrases(&rig);
     assert_different(&half, &corrected, "補正量 0.5 の版と補正量 1.0 の版");
     assert_different(&half, &base, "補正量 0.5 の版と補正の前の版");
@@ -321,13 +339,25 @@ fn s1_apply_now_shares_the_phrases_of_an_equal_earlier_version() {
 fn apply_now_notifies_playback_of_the_shared_version() {
     let tmp = TempDir::new("phrase-sharing");
     let mut rig = rendering_rig(&tmp, true);
-    apply(&mut rig, Command::ApplyPitchCorrection { amount: 1.0 });
+    apply(
+        &mut rig,
+        Command::ApplyPitchCorrection {
+            amount: 1.0,
+            timings: Vec::new(),
+        },
+    );
     let corrected = current_phrases(&rig);
     rig.wait_jobs_finished();
     apply(&mut rig, Command::ClearPitchCorrection);
     rig.wait_jobs_finished();
 
-    apply(&mut rig, Command::ApplyPitchCorrection { amount: 1.0 });
+    apply(
+        &mut rig,
+        Command::ApplyPitchCorrection {
+            amount: 1.0,
+            timings: Vec::new(),
+        },
+    );
     assert_shared(
         &current_phrases(&rig),
         &corrected,
@@ -402,7 +432,13 @@ fn s2_apply_now_hashes_only_the_phrases_it_created() {
 
     // 3 つのフレーズがすべて変わる: 3 つ
     let before = hashes(&rig);
-    apply(&mut rig, Command::ApplyPitchCorrection { amount: 1.0 });
+    apply(
+        &mut rig,
+        Command::ApplyPitchCorrection {
+            amount: 1.0,
+            timings: Vec::new(),
+        },
+    );
     assert_eq!(hashes(&rig) - before, 3, "3 フレーズを変えた");
 }
 
@@ -455,7 +491,13 @@ fn s5_drafts_are_not_shared_until_commit() {
 fn s6_shares_with_the_phrases_of_the_reopened_history(how: Rebuild) {
     let tmp = TempDir::new("phrase-sharing");
     let mut rig = plain_rig(&tmp, true);
-    apply(&mut rig, Command::ApplyPitchCorrection { amount: 1.0 });
+    apply(
+        &mut rig,
+        Command::ApplyPitchCorrection {
+            amount: 1.0,
+            timings: Vec::new(),
+        },
+    );
     let corrected_before_saving = current_phrases(&rig);
     apply(&mut rig, Command::ClearPitchCorrection);
     // 履歴の版は、空 (0)・トラックの追加 (1)・解析結果 (2)・補正 (3)・取り消し (4)
@@ -473,7 +515,13 @@ fn s6_shares_with_the_phrases_of_the_reopened_history(how: Rebuild) {
     );
 
     // 開いた履歴にある中身 (補正量 1.0) に戻す編集は、開いた履歴のフレーズと共有する
-    apply(&mut rig, Command::ApplyPitchCorrection { amount: 1.0 });
+    apply(
+        &mut rig,
+        Command::ApplyPitchCorrection {
+            amount: 1.0,
+            timings: Vec::new(),
+        },
+    );
     assert_shared(&current_phrases(&rig), &opened_corrected, "補正量 1.0");
     assert!(!Arc::ptr_eq(
         &current_phrases(&rig)[0],
@@ -481,7 +529,13 @@ fn s6_shares_with_the_phrases_of_the_reopened_history(how: Rebuild) {
     ));
 
     // 開いた履歴にない中身 (補正量 0.5) は共有しない
-    apply(&mut rig, Command::ApplyPitchCorrection { amount: 0.5 });
+    apply(
+        &mut rig,
+        Command::ApplyPitchCorrection {
+            amount: 0.5,
+            timings: Vec::new(),
+        },
+    );
     assert_different(
         &current_phrases(&rig),
         &opened_corrected,
@@ -570,7 +624,13 @@ fn switching_sharing_off_keeps_every_phrase_apart_even_after_the_history_is_rebu
     let tmp = TempDir::new("phrase-sharing");
     let mut rig = plain_rig(&tmp, false);
     let base = current_phrases(&rig);
-    apply(&mut rig, Command::ApplyPitchCorrection { amount: 1.0 });
+    apply(
+        &mut rig,
+        Command::ApplyPitchCorrection {
+            amount: 1.0,
+            timings: Vec::new(),
+        },
+    );
     apply(&mut rig, Command::ClearPitchCorrection);
     assert_equal_but_not_shared(&current_phrases(&rig), &base, "切り替えた後の取り消し");
     assert_eq!(hashes(&rig), 0, "まとめない場合はハッシュを求めない");
@@ -690,13 +750,25 @@ fn run_sequence(rig: &mut Rig, sharing: bool) -> Vec<Step> {
     let mut steps = Vec::new();
     let drag_track = track(rig);
     // 補正をかける・取り消す・もう一度かける
-    apply(rig, Command::ApplyPitchCorrection { amount: 1.0 });
+    apply(
+        rig,
+        Command::ApplyPitchCorrection {
+            amount: 1.0,
+            timings: Vec::new(),
+        },
+    );
     rig.wait_jobs_finished();
     record(rig, &mut steps);
     apply(rig, Command::ClearPitchCorrection);
     rig.wait_jobs_finished();
     record(rig, &mut steps);
-    apply(rig, Command::ApplyPitchCorrection { amount: 1.0 });
+    apply(
+        rig,
+        Command::ApplyPitchCorrection {
+            amount: 1.0,
+            timings: Vec::new(),
+        },
+    );
     rig.wait_jobs_finished();
     record(rig, &mut steps);
 

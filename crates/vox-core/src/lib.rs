@@ -139,6 +139,8 @@ mod time_map_store;
 mod timed_playback_tests;
 #[cfg(test)]
 mod timed_switch_tests;
+#[cfg(test)]
+mod timing_correction_command_tests;
 mod timing_plan;
 #[cfg(test)]
 mod timing_plan_playback_tests;
@@ -176,7 +178,7 @@ pub use cache_limit::{
     clamp_cache_limit_gb,
 };
 pub use clock::{Clock, SystemClock};
-pub use command::{Command, NOTE_SCALE_MAX, NoteScaleKind};
+pub use command::{Command, NOTE_SCALE_MAX, NoteScaleKind, TimingCorrection, TimingRecordChange};
 pub use compare::CompareTarget;
 pub use export_job::{ExportFailure, StartExportError};
 pub use export_request::{

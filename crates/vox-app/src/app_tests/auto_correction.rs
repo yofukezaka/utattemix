@@ -623,9 +623,10 @@ fn gc6_clear_enabled_conditions_and_text() {
     for (name, specs, clearable, with_record, expected) in cases {
         let mut fixture = Fixture::correction_fixture("gc6-cond", &[specs]);
         if with_record {
-            let applied = fixture
-                .session_mut()
-                .apply(Command::ApplyPitchCorrection { amount: 1.0 });
+            let applied = fixture.session_mut().apply(Command::ApplyPitchCorrection {
+                amount: 1.0,
+                timings: Vec::new(),
+            });
             assert!(applied, "{name}: 補正の記録を置く");
             // 補正はすべての音符に値を書くので、音符の補正を消して、値が 0 個で記録だけが残る状態にする
             let track = fixture.track_id(0);
@@ -634,6 +635,7 @@ fn gc6_clear_enabled_conditions_and_text() {
                 .apply(Command::ClearPitchCorrectionOfNotes {
                     track,
                     notes: [NoteId(1)].into_iter().collect(),
+                    quantizes: Vec::new(),
                 });
             assert!(cleared, "{name}: 音符の補正の値を消す");
             fixture.harness.run();
@@ -709,11 +711,10 @@ fn gc6_clear_counts_only_the_notes_that_keep_their_pitch_as_kept() {
 fn gc6_clear_with_only_a_record_removes_it_and_says_zero() {
     // 補正の記録だけを持ち、補正の値を持つ音符が 0 個の状態 (補正した後に、全音符の補正の値を音符ごとの取り消しで消す)
     let mut fixture = Fixture::correction_fixture("gc6-record", &[plain(&[Kind::Muted])]);
-    assert!(
-        fixture
-            .session_mut()
-            .apply(Command::ApplyPitchCorrection { amount: 1.0 })
-    );
+    assert!(fixture.session_mut().apply(Command::ApplyPitchCorrection {
+        amount: 1.0,
+        timings: Vec::new()
+    }));
     let track = fixture.track_id(0);
     assert!(
         fixture
@@ -721,6 +722,7 @@ fn gc6_clear_with_only_a_record_removes_it_and_says_zero() {
             .apply(Command::ClearPitchCorrectionOfNotes {
                 track,
                 notes: [NoteId(1)].into_iter().collect(),
+                quantizes: Vec::new()
             })
     );
     fixture.harness.run();

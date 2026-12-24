@@ -591,7 +591,10 @@ fn frozen_apply_all(doc: &Document) -> Option<Document> {
 }
 
 fn frozen_clear_all(doc: &Document) -> Option<Document> {
-    frozen_replace_notes(doc, T1, analysis_in(doc), clear_correction)
+    frozen_replace_notes(doc, T1, analysis_in(doc), |note| {
+        clear_correction(note);
+        note.timing.quantize = None;
+    })
 }
 
 fn frozen_set_timings(doc: &Document) -> Option<Document> {
@@ -677,6 +680,7 @@ fn cases() -> Vec<Case> {
                 track: T1,
                 notes: [NoteId(1), NoteId(3)].into_iter().collect(),
                 amount: 0.5,
+                timing: None,
             },
             frozen: frozen_apply_to_notes,
             all: false,
@@ -686,13 +690,17 @@ fn cases() -> Vec<Case> {
             command: Command::ClearPitchCorrectionOfNotes {
                 track: T1,
                 notes: [NoteId(2), NoteId(3)].into_iter().collect(),
+                quantizes: Vec::new(),
             },
             frozen: frozen_clear_of_notes,
             all: false,
         },
         Case {
             name: "ApplyPitchCorrection",
-            command: Command::ApplyPitchCorrection { amount: 0.5 },
+            command: Command::ApplyPitchCorrection {
+                amount: 0.5,
+                timings: Vec::new(),
+            },
             frozen: frozen_apply_all,
             all: true,
         },
@@ -820,8 +828,8 @@ fn eleven_commands_change_only_the_phrases_with_targets() {
         // 3 は補正の値がなく、5 は対象でない
         ("ClearPitchCorrectionOfNotes", [false, true, true]),
         ("ApplyPitchCorrection", [false, false, false]),
-        // 補正の値を持つのは 2 と 5
-        ("ClearPitchCorrection", [false, true, false]),
+        // 補正の値を持つのは 2 と 5、タイミングの自動の値を持つのは 3
+        ("ClearPitchCorrection", [false, false, false]),
         // 3 と 5 だけが対象
         ("SetNoteTimings", [true, false, false]),
         // 5 は手の値がなく変わらない

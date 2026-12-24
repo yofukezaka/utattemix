@@ -3,6 +3,8 @@
 //! 補正のコマンドは、範囲のすべての音符の `center.auto` を書き、補正の保留の印と、前の補正の後に手を入れた音符の
 //! `center.manual` の固定も書く (`write_correction`)。 取り消しのコマンドは、範囲のすべての音符の `center.auto` と印を消す。
 //! 一部のコマンドは補正の記録も書く。
+//! タイミングの自動の値 (`timing.quantize`) と記録は、呼び出し元が渡した値を音高と同じ 1 回の書き換えで書くだけで、
+//! 限界の判定はしない。 全体の取り消しだけは、値を受け取らずにすべて消す。
 //! 補正のコマンドが寄せる目標の高さは、`pitch_target_centers` でトラックの全音符から 1 回だけ求める。
 //! 変わった音符を含むフレーズとトラックの `Arc` だけを作り直し (`replace_notes`)、
 //! 複数のトラックにかけるときは、トラックごとの結果をドキュメントの版に順に重ねる。
@@ -10,28 +12,37 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use vox_model::{
-    AutoPitchRecord, Cents, Document, MusicalKey, Note, NoteId, TrackCorrection, TrackId,
-    TrackRole, VocalAnalysis, corrected_center, pitch_target_centers,
+    AutoPitchRecord, Cents, Document, MusicalKey, Note, NoteId, OutputSpan, TimingRecord,
+    TrackCorrection, TrackId, TrackRole, VocalAnalysis, corrected_center, pitch_target_centers,
 };
 
 use crate::command::{
-    NoteTargets, cover_vocal_analysis, has_note, replace_notes, track_sample_rate,
+    NoteTargets, TimingCorrection, TimingRecordChange, cover_vocal_analysis, has_note,
+    replace_notes, selected_note_set, track_sample_rate,
 };
 use crate::registry::SourceRegistry;
 
 /// 補正の数。 すべての歌ってみたボーカルのトラックの音符を数える。 補正は範囲のすべての音符に `center.auto` を書くので、
 /// 補正の `notes` は範囲のすべての音符の数 (結果の行の N)、`hand_edited` はそのうち手で直した音符 (`Note::is_hand_edited`) の数 (M) である。
-/// 取り消しの `clearable` は `center.auto` を持つ音符の数 (N)、`clearable_kept` はそのうち補正の保留の印か `center.manual` を持つ音符の数 (M) である。
+/// 取り消しの `clearable` は `center.auto` か `timing.quantize` を持つ音符の数 (N)、`clearable_kept` は `center.auto` を持つ音符のうち
+/// 補正の保留の印か `center.manual` を持つ音符の数 (M。 高さがそのまま残る音符の数) である。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PitchCorrectionCounts {
     /// 範囲のすべての音符の数。
     pub notes: usize,
     /// `notes` のうち、手で直した音符 (`Note::is_hand_edited` が真) の数。
     pub hand_edited: usize,
-    /// `center.auto` を持つ音符の数。
+    /// `center.auto` か `timing.quantize` を持つ音符の数。
     pub clearable: usize,
-    /// `clearable` のうち、補正の保留の印か `center.manual` を持つ音符の数。
+    /// `center.auto` を持つ音符のうち、補正の保留の印か `center.manual` を持つ音符の数。
     pub clearable_kept: usize,
+}
+
+impl PitchCorrectionCounts {
+    /// 取り消しを押せるか。 消せる補正の値か、補正の記録があるとき。
+    pub fn can_clear(&self, doc: &Document) -> bool {
+        self.clearable >= 1 || doc.auto_pitch().is_some()
+    }
 }
 
 /// ドキュメントの補正の数。 解析結果を持つすべての歌ってみたボーカルのトラックを数える。
@@ -50,11 +61,13 @@ pub fn pitch_correction_counts(doc: &Document) -> PitchCorrectionCounts {
             if note.is_hand_edited() {
                 counts.hand_edited += 1;
             }
-            if note.center.auto.is_some() {
+            if note.center.auto.is_some() || note.timing.quantize.is_some() {
                 counts.clearable += 1;
-                if note.pitch_correction_held || note.center.manual.is_some() {
-                    counts.clearable_kept += 1;
-                }
+            }
+            if note.center.auto.is_some()
+                && (note.pitch_correction_held || note.center.manual.is_some())
+            {
+                counts.clearable_kept += 1;
             }
         }
     }
@@ -184,11 +197,84 @@ fn target_centers(
         .collect()
 }
 
-/// `ApplyPitchCorrection`。 音源が登録簿にないトラックは、音符の長さを測れないので変えない。
+/// 書く自動の値を、音符で引く形にする。
+type Quantizes = HashMap<NoteId, Option<OutputSpan>>;
+
+/// `values` を検査して `Quantizes` にする。 長さ 0 の値、トラックにない音符、音符の重複が 1 つでもあれば `None`。
+fn checked_quantizes(
+    analysis: &VocalAnalysis,
+    values: &[(NoteId, Option<OutputSpan>)],
+) -> Option<Quantizes> {
+    if values.is_empty() {
+        return Some(Quantizes::new());
+    }
+    if values
+        .iter()
+        .any(|(_, value)| value.is_some_and(|span| span.len.0 == 0))
+    {
+        return None;
+    }
+    let listed: Vec<NoteId> = values.iter().map(|(id, _)| *id).collect();
+    if selected_note_set(analysis, &listed)?.len() != listed.len() {
+        return None;
+    }
+    Some(values.iter().copied().collect())
+}
+
+/// `quantizes` に `note` の値があれば、自動の値にする。
+fn write_quantize(note: &mut Note, quantizes: &Quantizes) {
+    if let Some(value) = quantizes.get(&note.id) {
+        note.timing.quantize = *value;
+    }
+}
+
+/// `change` を施した後のタイミングの記録。 `current` は今の記録。
+fn changed_timing(
+    change: &TimingRecordChange,
+    current: Option<TimingRecord>,
+) -> Option<TimingRecord> {
+    match change {
+        TimingRecordChange::Keep => current,
+        TimingRecordChange::Set(record) => record.clone(),
+    }
+}
+
+/// `ApplyPitchCorrection` の 1 つのトラックの、検査の済んだタイミングの値。
+struct TrackTiming<'a> {
+    quantizes: Quantizes,
+    record: &'a TimingRecordChange,
+}
+
+/// `timings` を検査してトラックで引く形にする。 対象 (`targets`) でないトラック、トラックの重複、不正な値
+/// (`checked_quantizes`) が 1 つでもあれば `None`。
+fn checked_timings<'a>(
+    doc: &Document,
+    targets: &[TrackId],
+    timings: &'a [(TrackId, TimingCorrection)],
+) -> Option<HashMap<TrackId, TrackTiming<'a>>> {
+    let mut checked = HashMap::new();
+    for (id, timing) in timings {
+        if !targets.contains(id) {
+            return None;
+        }
+        let track_timing = TrackTiming {
+            quantizes: checked_quantizes(cover_vocal_analysis(doc, *id)?, &timing.quantizes)?,
+            record: &timing.record,
+        };
+        if checked.insert(*id, track_timing).is_some() {
+            return None;
+        }
+    }
+    Some(checked)
+}
+
+/// `ApplyPitchCorrection`。 音源が登録簿にないトラックは、音符の長さを測れないので音高を変えない
+/// (渡されたタイミングの値は書く)。
 pub(crate) fn apply_to_all(
     doc: &Document,
     registry: &SourceRegistry,
     amount: f64,
+    timings: &[(TrackId, TimingCorrection)],
 ) -> Option<Document> {
     let amount = normalized_amount(amount)?;
     let tracks = analyzed_cover_tracks(doc);
@@ -198,14 +284,29 @@ pub(crate) fn apply_to_all(
     if !has_notes {
         return None;
     }
+    let timings = checked_timings(doc, &tracks, timings)?;
     let changed = fold_tracks(doc, &tracks, |base, id, analysis| {
-        let sample_rate = track_sample_rate(base, registry, id)?;
-        let centers = target_centers(analysis, sample_rate, effective_key(base, id));
+        let centers = track_sample_rate(base, registry, id)
+            .map(|sample_rate| target_centers(analysis, sample_rate, effective_key(base, id)));
+        let quantizes = timings.get(&id).map(|timing| &timing.quantizes);
+        if centers.is_none() && quantizes.is_none_or(HashMap::is_empty) {
+            return None;
+        }
         replace_notes(base, id, analysis, NoteTargets::All, |note| {
-            let new_auto = corrected_center(note.center.base, centers[&note.id], amount);
-            write_correction(note, new_auto);
+            if let Some(centers) = &centers {
+                let new_auto = corrected_center(note.center.base, centers[&note.id], amount);
+                write_correction(note, new_auto);
+            }
+            if let Some(quantizes) = quantizes {
+                write_quantize(note, quantizes);
+            }
         })
     });
+    let previous_timing = |id: TrackId| {
+        doc.auto_pitch()
+            .and_then(|record| record.tracks.get(&id))
+            .and_then(|correction| correction.timing.clone())
+    };
     with_record(
         doc,
         changed,
@@ -213,9 +314,13 @@ pub(crate) fn apply_to_all(
             tracks: tracks
                 .iter()
                 .map(|&id| {
+                    let timing = match timings.get(&id) {
+                        Some(timing) => changed_timing(timing.record, previous_timing(id)),
+                        None => previous_timing(id),
+                    };
                     let correction = TrackCorrection {
                         key: effective_key(doc, id),
-                        timing: None,
+                        timing,
                     };
                     (id, correction)
                 })
@@ -229,7 +334,10 @@ pub(crate) fn apply_to_all(
 pub(crate) fn clear_all(doc: &Document) -> Option<Document> {
     let tracks = analyzed_cover_tracks(doc);
     let changed = fold_tracks(doc, &tracks, |base, id, analysis| {
-        replace_notes(base, id, analysis, NoteTargets::All, clear_correction)
+        replace_notes(base, id, analysis, NoteTargets::All, |note| {
+            clear_correction(note);
+            note.timing.quantize = None;
+        })
     });
     with_record(doc, changed, None)
 }
@@ -255,19 +363,31 @@ pub(crate) fn apply_to_notes(
     track: TrackId,
     notes: &BTreeSet<NoteId>,
     amount: f64,
+    timing: Option<&TimingCorrection>,
 ) -> Option<Document> {
     let amount = normalized_amount(amount)?;
     let analysis = selected_analysis(doc, track, notes)?;
     let sample_rate = track_sample_rate(doc, registry, track)?;
+    let quantizes = match timing {
+        Some(timing) => checked_quantizes(analysis, &timing.quantizes)?,
+        None => Quantizes::new(),
+    };
     let centers = target_centers(analysis, sample_rate, effective_key(doc, track));
-    let targets: HashSet<NoteId> = notes.iter().copied().collect();
+    let targets: HashSet<NoteId> = notes.iter().chain(quantizes.keys()).copied().collect();
     let changed = replace_notes(doc, track, analysis, NoteTargets::Only(&targets), |note| {
         if notes.contains(&note.id) {
             let new_auto = corrected_center(note.center.base, centers[&note.id], amount);
             write_correction(note, new_auto);
         }
+        write_quantize(note, &quantizes);
     });
-    with_record(doc, changed, Some(record_including(doc, track)))
+    let mut record = record_including(doc, track);
+    if let Some(timing) = timing
+        && let Some(correction) = record.tracks.get_mut(&track)
+    {
+        correction.timing = changed_timing(&timing.record, correction.timing.take());
+    }
+    with_record(doc, changed, Some(record))
 }
 
 /// `ClearPitchCorrectionOfNotes`。 補正の記録は変えない。
@@ -275,12 +395,15 @@ pub(crate) fn clear_notes(
     doc: &Document,
     track: TrackId,
     notes: &BTreeSet<NoteId>,
+    quantizes: &[(NoteId, Option<OutputSpan>)],
 ) -> Option<Document> {
     let analysis = selected_analysis(doc, track, notes)?;
-    let targets: HashSet<NoteId> = notes.iter().copied().collect();
+    let quantizes = checked_quantizes(analysis, quantizes)?;
+    let targets: HashSet<NoteId> = notes.iter().chain(quantizes.keys()).copied().collect();
     replace_notes(doc, track, analysis, NoteTargets::Only(&targets), |note| {
         if notes.contains(&note.id) {
             clear_correction(note);
         }
+        write_quantize(note, &quantizes);
     })
 }
