@@ -12,10 +12,11 @@ use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
 use std::os::windows::fs::OpenOptionsExt;
 
+use eframe::egui::accesskit::Role;
 use eframe::egui::{Key, ViewportCommand};
 use vox_core::{
     AnalysisFrames, AutosaveFs, AutosaveSession, Cents, Clock, Command, FrameClass, JobKind,
-    LockHandle, Note, NoteId, Phrase, RealAutosaveFs, TrackId, VocalAnalysis,
+    LockHandle, Note, NoteId, Phrase, RealAutosaveFs, TimeSignature, TrackId, VocalAnalysis,
 };
 
 use super::audio::NO_COVER_VOCAL_NOTICE;
@@ -2819,6 +2820,112 @@ fn m9_menu_is_disabled_while_shutting_down() {
     assert!(
         !fixture.commands_over(2).contains(&ViewportCommand::Close),
         "書き込みが終わるまで閉じない"
+    );
+    stop.release();
+}
+
+/// f132: 終了の待ちの間は、「テンポと拍子」の画面の部品も操作できない (ウィンドウは別の層で、画面全体を無効にする
+/// `ui.disable()` が効かない)。
+#[test]
+fn the_tempo_window_is_disabled_while_shutting_down() {
+    let fs = AutoFs::new();
+    let mut fixture = AutoFixture::start("a-tempo-wait", Opts::new().fs(&fs));
+    fixture.load_a();
+    fixture.set_bpm(0.0, 120.0);
+    fixture.save_as("p0");
+    fixture.press("120 BPM");
+    let stop = fixture.guard(fs.stop(AOp::WriteFile, "history.bin.tmp"));
+    fixture.at(s(60));
+    stop.wait_arrived();
+    let history = fixture.history();
+    fixture.push_close();
+    fixture.harness.step();
+    assert!(
+        fixture
+            .last_commands()
+            .contains(&ViewportCommand::CancelClose)
+    );
+    fixture.harness.run_steps(2);
+
+    let parts = [
+        (Role::TextInput, "BPM"),
+        (Role::ComboBox, "拍子"),
+        (Role::Button, "半分にする"),
+        (Role::Button, "2 倍にする"),
+        (Role::Button, "再生位置を小節の頭にする"),
+        (Role::Button, "再生位置からテンポを変える"),
+    ];
+    for (role, name) in parts {
+        assert!(
+            fixture.part(role, name).accesskit_node().is_disabled(),
+            "{name}"
+        );
+    }
+    // 押しても打っても何も変わらない
+    fixture.part(Role::Button, "半分にする").click();
+    fixture.harness.run_steps(2);
+    fixture.part(Role::TextInput, "BPM").click();
+    fixture.harness.run_steps(2);
+    fixture.harness.key_press_modifiers(CTRL, Key::A);
+    fixture.harness.event(egui::Event::Text("100".to_string()));
+    fixture.harness.key_press(Key::Enter);
+    fixture.harness.run_steps(4);
+    assert_eq!(fixture.history(), history);
+    assert!(!fixture.session().is_dirty());
+    assert!(
+        fixture.session().autosave_in_flight(),
+        "操作したあとも、止めた書き込みを待つ終了の待ちにある"
+    );
+    stop.release();
+}
+
+/// f132: 拍子の一覧を開いたまま終了の待ちに入ると、一覧の項目を押しても拍子は変わらない (一覧はウィンドウとは別の
+/// 層で、ウィンドウを無効にしても押せる)。
+#[test]
+fn the_open_time_signature_list_changes_nothing_while_shutting_down() {
+    let fs = AutoFs::new();
+    let mut fixture = AutoFixture::start("a-tempo-list", Opts::new().fs(&fs));
+    fixture.load_a();
+    fixture.set_bpm(0.0, 120.0);
+    fixture.save_as("p0");
+    fixture.press("120 BPM");
+    let stop = fixture.guard(fs.stop(AOp::WriteFile, "history.bin.tmp"));
+    fixture.at(s(60));
+    stop.wait_arrived();
+    let combo = fixture.combo_node("拍子");
+    assert!(combo.is_some(), "拍子の選択がある");
+    if let Some(combo) = combo {
+        combo.click();
+    }
+    fixture.harness.run_steps(3);
+    let history = fixture.history();
+
+    fixture.push_close();
+    fixture.harness.step();
+    assert!(
+        fixture
+            .last_commands()
+            .contains(&ViewportCommand::CancelClose)
+    );
+    fixture.harness.run_steps(2);
+    let choice = fixture
+        .popup_choices()
+        .into_iter()
+        .find(|node| node.accesskit_node().label().as_deref() == Some("3/4"));
+    assert!(choice.is_some(), "終了の待ちの間も、一覧は残る");
+    if let Some(choice) = choice {
+        choice.click();
+    }
+    fixture.harness.run_steps(3);
+
+    assert_eq!(fixture.history(), history);
+    assert_eq!(
+        fixture.session().document().tempo().time_signature,
+        TimeSignature::FourFour
+    );
+    assert!(
+        fixture.session().autosave_in_flight(),
+        "押したあとも、止めた書き込みを待つ終了の待ちにある"
     );
     stop.release();
 }

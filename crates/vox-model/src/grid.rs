@@ -124,8 +124,30 @@ impl Grid {
 
     /// 出力時刻 `at` の区切りの BPM (収める前の値)。
     pub fn bpm_at(&self, at: Seconds) -> f64 {
-        let index = self.sections.index_at(Seconds(at.0 - self.origin));
-        self.sections.as_slice()[index].bpm
+        self.sections.as_slice()[self.section_at(at)].bpm
+    }
+
+    /// 出力時刻 `at` の区切りの番号。 始まりの 1 µs 前から含む。
+    pub fn section_at(&self, at: Seconds) -> usize {
+        self.sections.index_at(Seconds(at.0 - self.origin))
+    }
+
+    /// 画面に出す、区切り `section` の最初の小節の番号。 最初の区切りは 1。 区切りに小節の頭がなければ、区切りの
+    /// 始まりの位置の番号。 番号がなければ 1。 `section` は `section_count()` 未満。
+    pub fn section_first_bar(&self, section: usize) -> u32 {
+        // 始まりを持たないのは最初の区切りだけ
+        let Some(start) = self.sections.as_slice()[section].start else {
+            return 1;
+        };
+        let beats = &self.beats[section];
+        let head = bar_at_or_after(beats.first, self.beats_per_bar);
+        let bar = if head < bar_at_or_after(beats.end, self.beats_per_bar) {
+            // `end` より前の小節の頭は、区切りの拍の範囲の中にある
+            self.beat(beats, head * self.beats_per_bar).bar
+        } else {
+            self.position_at(Seconds(self.origin + start.0)).bar
+        };
+        bar.unwrap_or(1)
     }
 
     /// 区切りの数。 `section` を受け取る関数には、この数より小さい値を渡す。
@@ -847,6 +869,85 @@ mod tests {
                 (10.0, Some(6), 2),
             ],
         );
+    }
+
+    #[test]
+    fn w2_the_first_section_is_labelled_bar_1() {
+        // 起点より後ろの小節の頭 4.0 秒は小節 3 だが、最初の区切りの番号は 1
+        let grid = grid(&[section(None, 120.0, 4.0)]);
+        assert_eq!(grid.section_first_bar(0), 1);
+    }
+
+    #[test]
+    fn w2_a_section_is_labelled_with_its_first_bar() {
+        let grid = grid(&[section(None, 120.0, 0.0), section(Some(8.0), 60.0, 8.0)]);
+        assert_eq!(grid.section_at(Seconds(8.0)), 1);
+        assert_eq!(grid.section_at(Seconds(8.0 - FRAME)), 0);
+        // 1 小節 2 秒で 0 秒が小節 1 なので、8 秒は 1 + 8 / 2 = 小節 5
+        assert_eq!(grid.section_first_bar(1), 5);
+    }
+
+    #[test]
+    fn w2_a_section_is_labelled_with_its_first_bar_in_three_four() {
+        let list = [section(None, 120.0, 0.0), section(Some(9.0), 60.0, 0.0)];
+        let grid = grid_with(&list, 0.0, TimeSignature::ThreeFour);
+        // 3/4 の 1 小節は 120 BPM で 1.5 秒なので、9 秒の小節の頭は 1 + 9 / 1.5 = 小節 7
+        assert_eq!(grid.section_first_bar(1), 7);
+    }
+
+    #[test]
+    fn w2_a_section_starting_inside_a_bar_uses_the_next_bar_head() {
+        let grid = grid(&[section(None, 120.0, 0.0), section(Some(8.0), 60.0, 10.0)]);
+        // 前の区切りの小節の頭は 0, 2, 4, 6 秒の小節 1〜4 なので、次の区切りの最初の小節の頭 10 秒は小節 5
+        assert_beats(
+            &grid.section_beats_in(1, range(10.0, 10.5)),
+            &[(10.0, Some(5), 1)],
+        );
+        assert_eq!(grid.section_first_bar(1), 5);
+    }
+
+    #[test]
+    fn w2_a_section_without_a_bar_head_uses_the_bar_at_its_start() {
+        let list = [
+            section(None, 120.0, 0.0),
+            section(Some(9.0), 120.0, 8.5),
+            section(Some(9.5), 120.0, 9.5),
+        ];
+        let at_zero = grid(&list);
+        assert_beats(&at_zero.section_bars_in(1, range(0.0, 20.0), 1), &[]);
+        // 1 小節 2 秒で 0 秒が小節 1 なので、小節 5 の頭は 8 秒で、9.0 秒はその小節の中
+        assert_eq!(at_zero.section_first_bar(1), 5);
+        // 番号は起点から数えるので、起点を 10 秒にしても同じ
+        let moved = grid_with(&list, 10.0, TimeSignature::FourFour);
+        assert_eq!(moved.section_first_bar(1), 5);
+    }
+
+    #[test]
+    fn w2_a_section_without_any_number_is_labelled_bar_1() {
+        let grid = grid(&[
+            section(None, 120.0, -20.0),
+            section(Some(-10.0), 120.0, -9.0),
+            section(Some(-9.5), 120.0, 0.0),
+        ]);
+        assert_beats(&grid.section_bars_in(1, range(-20.0, 0.0), 1), &[]);
+        assert_eq!(grid.position_at(Seconds(-10.0)).bar, None);
+        // 始まりの位置が小節 1 より前で番号がないので、1
+        assert_eq!(grid.section_first_bar(1), 1);
+    }
+
+    #[test]
+    fn w2_a_section_whose_first_bar_head_has_no_number_is_labelled_bar_1() {
+        let grid = grid(&[
+            section(None, 120.0, -20.0),
+            section(Some(-10.0), 120.0, -10.0),
+            section(Some(-9.5), 120.0, 0.0),
+        ]);
+        // 0 秒が小節 1 なので、-10 秒の小節の頭は小節 1 より前で番号がない
+        assert_beats(
+            &grid.section_bars_in(1, range(-20.0, 0.0), 1),
+            &[(-10.0, None, 1)],
+        );
+        assert_eq!(grid.section_first_bar(1), 1);
     }
 
     #[test]

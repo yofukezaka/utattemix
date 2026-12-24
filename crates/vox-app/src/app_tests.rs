@@ -65,6 +65,7 @@ mod scale_slider;
 mod scrollbar;
 mod shortcuts;
 mod split_merge_mute;
+mod tempo_window;
 mod theme;
 mod time_map_view;
 mod time_types;

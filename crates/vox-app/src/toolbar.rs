@@ -2,7 +2,8 @@
 //! 表示 (再生位置・小節・BPM・拍子)、キーの選択、右端に比較の部品を並べる。
 //!
 //! ボタンはアイコンだけで、名前の文字は描かない。 名前は読み上げの名前とツールチップで出す (`named_button`)。
-//! アイコンはフォントの記号に頼らず、図形で描く。 小節・BPM・拍子は、再生位置のものを読み取り専用の欄に出す。
+//! アイコンはフォントの記号に頼らず、図形で描く。 小節・BPM・拍子は、再生位置のものを出す。 小節は読み取り専用の
+//! 欄で、BPM と拍子は「テンポと拍子」の画面を開閉するボタンである。
 //! キーの選択は有効で、選んだキーを `SetKey` として返す。 比較の部品 (比較対象の選択と「左右で比較」) も有効で、
 //! 選んだ値を `SetCompareTarget`・`SetSplitCompare` として返す (「オリジナル」は Phase 4 まで選べない無効の項目)。
 //! 押されたボタンは `ToolbarCommand` として返し、
@@ -34,6 +35,11 @@ const WIDEST_BAR_BEAT: GridPosition = GridPosition {
 };
 /// 表示の部品の枠の角丸 (px)。
 const READOUT_CORNER_RADIUS: u8 = 4;
+/// BPM と拍子のボタンの余白 (px)。 読み取り専用の欄の内側の余白 (8, 3) と枠線 1 px を合わせて、同じ幅にする
+/// (高さは、ほかのボタンと同じ `BUTTON_HEIGHT`)。
+const TEMPO_BUTTON_PADDING: egui::Vec2 = vec2(9.0, 4.0);
+/// BPM と拍子のボタンのツールチップ。
+const TEMPO_BUTTON_HINT: &str = "テンポと拍子";
 /// 再生のボタンの角丸 (px)。
 const PLAY_BUTTON_CORNER_RADIUS: u8 = 4;
 /// 再生のボタンの背景の色。 通常は強調の色、ホバーは明るく、押している間は暗くする。
@@ -86,6 +92,8 @@ pub struct ToolbarState {
     pub bpm: String,
     /// 拍子の表示。
     pub time_signature: &'static str,
+    /// 「テンポと拍子」の画面が開いているか。
+    pub tempo_window_open: bool,
     /// ドキュメントのキー。 `None` は「キーなし」。
     pub key: Option<MusicalKey>,
     /// 比較対象 (「比較して聴く」)。
@@ -110,6 +118,17 @@ pub enum ToolbarCommand {
     SetCompareTarget(CompareTarget),
     /// 「左右で比較」を、指定した状態にする。
     SetSplitCompare(bool),
+    /// 「テンポと拍子」の画面を開閉する (BPM か拍子のボタン)。
+    ToggleTempoWindow,
+}
+
+/// ツールバーを描いた結果。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ToolbarOutput {
+    /// 押されたボタン。
+    pub command: Option<ToolbarCommand>,
+    /// BPM のボタンの左端の x。 「テンポと拍子」の画面を開く位置に使う。
+    pub bpm_left: f32,
 }
 
 /// ボタンのアイコン。
@@ -124,9 +143,10 @@ enum Icon {
     Loop,
 }
 
-/// ツールバーの中身を描き、押されたボタンを返す。
-pub fn show(ui: &mut Ui, state: &ToolbarState) -> Option<ToolbarCommand> {
+/// ツールバーの中身を描き、押されたボタンと BPM のボタンの位置を返す。
+pub fn show(ui: &mut Ui, state: &ToolbarState) -> ToolbarOutput {
     let mut command = None;
+    let mut bpm_left = 0.0;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = BUTTON_GAP;
         // 履歴
@@ -166,8 +186,12 @@ pub fn show(ui: &mut Ui, state: &ToolbarState) -> Option<ToolbarCommand> {
             egui::TextStyle::Body,
         );
         readout(ui, &state.bar_beat, bar_beat_width);
-        readout(ui, &state.bpm, 0.0);
-        readout(ui, state.time_signature, 0.0);
+        let bpm = tempo_button(ui, &state.bpm, state.tempo_window_open);
+        bpm_left = bpm.rect.left();
+        let time_signature = tempo_button(ui, state.time_signature, state.tempo_window_open);
+        if bpm.clicked() || time_signature.clicked() {
+            command = Some(ToolbarCommand::ToggleTempoWindow);
+        }
         if let Some(key) = key_select(ui, state.key) {
             command = Some(ToolbarCommand::SetKey(key));
         }
@@ -184,7 +208,20 @@ pub fn show(ui: &mut Ui, state: &ToolbarState) -> Option<ToolbarCommand> {
             ui.label("比較して聴く");
         });
     });
-    command
+    ToolbarOutput { command, bpm_left }
+}
+
+/// 文字が `text` の、「テンポと拍子」の画面を開閉するボタン。 画面が開いている間は選択の見た目にする。
+fn tempo_button(ui: &mut Ui, text: &str, open: bool) -> egui::Response {
+    let padding = ui.spacing().button_padding;
+    ui.spacing_mut().button_padding = TEMPO_BUTTON_PADDING;
+    let button = egui::Button::new(text)
+        .selected(open)
+        .min_size(vec2(0.0, BUTTON_HEIGHT))
+        .corner_radius(CornerRadius::same(READOUT_CORNER_RADIUS));
+    let response = ui.add(button);
+    ui.spacing_mut().button_padding = padding;
+    response.on_hover_text(TEMPO_BUTTON_HINT)
 }
 
 /// 比較対象の選択を描く。 一覧は「比較なし」「補正前」「オリジナル」で、選ばれたものを返す。
@@ -432,16 +469,22 @@ pub fn format_bar_beat(position: Option<GridPosition>) -> String {
     }
 }
 
-/// BPM の表示 `114 BPM`。 四捨五入で小数第 2 位までにし、末尾の 0 は省く。 `estimated` なら `推定` を付ける。
+/// BPM の数字の表示。 四捨五入で小数第 2 位までにし、末尾の 0 は省く。
+pub(crate) fn format_bpm_value(bpm: f64) -> String {
+    // `{:.2}` は端数がちょうど半分のとき偶数に丸めるので、先に四捨五入する。 `{}` は末尾の 0 を出さない
+    let rounded = (bpm * 100.0).round() / 100.0;
+    format!("{rounded}")
+}
+
+/// BPM の表示 `114 BPM` (数字は `format_bpm_value`)。 `estimated` なら `推定` を付ける。
 /// テンポがない (`None`) ときは `— BPM`。
 pub fn format_bpm(bpm: Option<f64>, estimated: bool) -> String {
     let Some(bpm) = bpm else {
         return NO_BPM.to_string();
     };
-    // `{:.2}` は端数がちょうど半分のとき偶数に丸めるので、先に四捨五入する。 `{}` は末尾の 0 を出さない
-    let rounded = (bpm * 100.0).round() / 100.0;
+    let value = format_bpm_value(bpm);
     let mark = if estimated { " 推定" } else { "" };
-    format!("{rounded} BPM{mark}")
+    format!("{value} BPM{mark}")
 }
 
 /// 再生位置の表示 `m:ss.mmm`。 フレーム番号 ÷ 出力のサンプルレートの秒を、ミリ秒に四捨五入した整数から作る。

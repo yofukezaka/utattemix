@@ -213,7 +213,7 @@ impl Fixture {
     }
 
     /// コンボボックスを開き、選択肢の文言を上から順に返す。 開いたまま (選ぶか、別の操作で閉じる)。
-    fn combo_choices(&mut self, label: &str) -> Vec<String> {
+    pub(super) fn combo_choices(&mut self, label: &str) -> Vec<String> {
         // 別の (または同じ) コンボボックスのポップアップが開いたままなら、先に閉じる
         if !self.popup_choices().is_empty() {
             self.harness.key_press(egui::Key::Escape);

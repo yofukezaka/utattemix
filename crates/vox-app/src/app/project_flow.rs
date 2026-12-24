@@ -173,6 +173,7 @@ impl VoxApp {
         self.drop_queue.clear();
         self.selection.track = None;
         self.inspector.discard_edit();
+        self.tempo_window.close_and_discard();
         self.selection.time = None;
         // 同じ識別子の音符が差し替えの後にもありうるため、選んでいる音符は版の比べに任せず空にする
         self.selection.notes = NoteSelection::default();
