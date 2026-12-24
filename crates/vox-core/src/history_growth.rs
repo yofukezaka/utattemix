@@ -23,7 +23,11 @@ use crate::pitch_mark_store::PitchMarkStore;
 use crate::project_session::build_project_data;
 use crate::registry::SourceRegistry;
 use crate::test_support::{TestRegistry, key_of, registry_with};
-use crate::{Command, Document, KeyMode, Migrations, NoteScaleKind};
+use crate::vocal_alignment_store::VocalAlignmentStore;
+use crate::{
+    AlignmentOutcome, Command, Document, KeyMode, Migrations, NoteScaleKind, Seconds,
+    VocalAlignment,
+};
 
 // ---- 筋書きの文書 ----
 
@@ -320,6 +324,7 @@ pub(crate) struct GrowthRun {
     history: History,
     registry: TestRegistry,
     pitch_marks: PitchMarkStore,
+    vocal_alignments: VocalAlignmentStore,
     rng: u64,
     pushed: usize,
     counts: OperationCounts,
@@ -339,6 +344,7 @@ impl GrowthRun {
         GrowthRun {
             scenario,
             pitch_marks: growth_pitch_mark_store(&document),
+            vocal_alignments: growth_vocal_alignment_store(&document),
             history: History::new(Arc::new(document)),
             registry,
             rng: SEED,
@@ -514,18 +520,22 @@ pub(crate) struct UiSnapshot {
     pub(crate) analysis: Vec<Arc<AnalysisFrames>>,
     pub(crate) pitch_marks: Vec<(Arc<PitchMarks>, PitchMarksHash)>,
     pub(crate) sources: Vec<Source>,
+    pub(crate) vocal_alignments: Vec<VocalAlignment>,
 }
 
 /// 本番と同じ呼び出しで写しを作る (`history.versions().to_vec()`、`AnalysisStore::referenced_by`、
-/// `PitchMarkStore::referenced_by`、`registry.all_sources()`)。
+/// `PitchMarkStore::referenced_by`、`VocalAlignmentStore::referenced_by`、`registry.all_sources()`)。
 /// `PitchMarkStore::referenced_by` は版 × 解析を持つトラックのたびに `get` (64 バイトの鍵のハッシュ、探索、ヒットしたときの
 /// `Arc` の複製) を呼ぶので、組を持つストア (`growth_pitch_mark_store`) を渡して、版ごとのコストを本番と同じにする。
 /// `AnalysisStore` は空にする: `referenced_by` の走査 (`referenced_hashes`) は版 × トラックの数で決まり、ストアの中身は
 /// 重複を除いた後のハッシュ (筋書きでは 2 つ) の `get` と `Arc` の複製にしか効かないので、版の数に比例する時間は変わらない。
+/// `VocalAlignmentStore::referenced_by` は持っている結果ごとに版のトラックを走査するので、結果を持つストア
+/// (`growth_vocal_alignment_store`) を渡す。
 pub(crate) fn ui_snapshot(
     history: &History,
     registry: &SourceRegistry,
     pitch_marks: &PitchMarkStore,
+    vocal_alignments: &VocalAlignmentStore,
 ) -> UiSnapshot {
     let versions = history.versions();
     UiSnapshot {
@@ -533,7 +543,27 @@ pub(crate) fn ui_snapshot(
         analysis: AnalysisStore::default().referenced_by(versions),
         pitch_marks: pitch_marks.referenced_by(versions),
         sources: registry.all_sources(),
+        vocal_alignments: vocal_alignments.referenced_by(versions),
     }
+}
+
+/// 歌ってみたボーカルのトラックごとの、歌い出しを試した結果を持つ保持の場所。 値は写しの作成の手間に効かない。
+pub(crate) fn growth_vocal_alignment_store(doc: &Document) -> VocalAlignmentStore {
+    let mut store = VocalAlignmentStore::default();
+    for track in doc.tracks() {
+        if track.role != TrackRole::CoverVocal {
+            continue;
+        }
+        store.set(VocalAlignment {
+            track: track.id,
+            source: track.source,
+            karaoke: TrackId(1),
+            karaoke_source: track.source,
+            original: Seconds(0.0),
+            outcome: AlignmentOutcome::NotFound,
+        });
+    }
+    store
 }
 
 /// 解析を持つトラックごとの組 (トラックのソースと解析のフレームの値のハッシュ) のピッチマークを持つ保持の場所。
@@ -597,6 +627,7 @@ fn measure(run: &GrowthRun, sample_process: bool) -> Measurement {
     let memory = history_memory(versions);
     let sources = run.registry.registry.all_sources();
     let referenced_pitch_marks = run.pitch_marks.referenced_by(versions);
+    let referenced_vocal_alignments = run.vocal_alignments.referenced_by(versions);
     let schema_version = Migrations::default().current_version();
     let mut ui_snapshot_times = Vec::with_capacity(TIMING_RUNS);
     let mut build_times = Vec::with_capacity(TIMING_RUNS);
@@ -604,7 +635,12 @@ fn measure(run: &GrowthRun, sample_process: bool) -> Measurement {
     let mut history_bin_bytes = 0;
     for _ in 0..TIMING_RUNS {
         let start = Instant::now();
-        let snapshot = ui_snapshot(&run.history, &run.registry.registry, &run.pitch_marks);
+        let snapshot = ui_snapshot(
+            &run.history,
+            &run.registry.registry,
+            &run.pitch_marks,
+            &run.vocal_alignments,
+        );
         ui_snapshot_times.push(start.elapsed());
         drop(std::hint::black_box(snapshot));
         let start = Instant::now();
@@ -613,8 +649,7 @@ fn measure(run: &GrowthRun, sample_process: bool) -> Measurement {
             position,
             &sources,
             &referenced_pitch_marks,
-            // 試した結果はトラックごとに 1 つで、版の数に比例する時間は変わらないので渡さない
-            &[],
+            &referenced_vocal_alignments,
             ViewSettings::default(),
             Path::new("."),
         );
@@ -919,7 +954,12 @@ mod tests {
     fn ui_snapshot_copies_every_version_and_the_registry_sources() {
         let mut run = GrowthRun::new(GrowthScenario::Offset);
         run.grow_to(5);
-        let snapshot = ui_snapshot(run.history(), &run.registry.registry, &run.pitch_marks);
+        let snapshot = ui_snapshot(
+            run.history(),
+            &run.registry.registry,
+            &run.pitch_marks,
+            &run.vocal_alignments,
+        );
         assert_eq!(snapshot.versions.len(), 6);
         for (copy, original) in snapshot.versions.iter().zip(run.history().versions()) {
             assert!(Arc::ptr_eq(copy, original));
@@ -928,6 +968,8 @@ mod tests {
         // 解析を持つ 2 つのトラック (メインとハモリ) の組のピッチマークを含む。 解析のフレームの値のストアは空
         assert_eq!(snapshot.pitch_marks.len(), 2);
         assert!(snapshot.analysis.is_empty());
+        // 歌ってみたボーカルの 2 つのトラックの、試した結果を含む
+        assert_eq!(snapshot.vocal_alignments.len(), 2);
     }
 
     #[test]

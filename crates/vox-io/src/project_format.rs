@@ -797,7 +797,9 @@ fn finite_seconds(seconds: f64) -> Option<f64> {
     seconds.is_finite().then_some(seconds)
 }
 
-/// 読む側 (`vocal_alignments_from_json`) が不正とする結果は書けない (`None`)。
+/// ほかの候補が 2 つを超える、秒が有限でない、識別子が `i64` に収まらない結果は書けない (`None`)。 読む側
+/// (`vocal_alignments_from_json`) が不正とする残りの 2 つ (1 未満の識別子、組の重複) はここでは確かめない
+/// (識別子はドキュメントのトラックのもので、組の重複は保持の場所が許さない)。
 fn vocal_alignment_json(result: &VocalAlignment) -> Option<VocalAlignmentJson> {
     let found = match &result.outcome {
         AlignmentOutcome::NotFound => None,
