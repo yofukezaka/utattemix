@@ -6,6 +6,10 @@
 //! が返す「同じ式のまま進める幅」ごとに、条件が破れる最初の δ を式から求める。 二分探索のように途中を飛び越す
 //! ことはなく、1 フレームずつ解くこともない。
 //!
+//! どの音符も跳ばないことも条件である。 跳ぶとは、隣り合う δ の配置で、どれかの音符の開始か終わりが 1 フレーム
+//! より大きく動くことをいい、範囲は跳ぶ手前で終わる。 式が同じ幅の中では位置の傾きが -1〜1 なので跳ばない。
+//! このため、幅の境目で、手前の幅の最後の配置と次の幅の最初の配置を比べるだけでよい。
+//!
 //! 止まった原因 (design doc の `### 理由の文の一覧`) は、範囲の端から止めた向きへもう 1 フレーム動かした版を解き、
 //! 満たされなかった条件がある選んだ音符のまとまりごとに、隣の音符と間を調べて決める。
 
@@ -183,7 +187,7 @@ pub(crate) fn plan_timing(
         let (lo, hi) = (-operation.reach(-1), operation.reach(1));
         (lo, hi, operation.stop(lo, -1), operation.stop(hi, 1))
     } else {
-        let stop = operation.displaced_stop(&base);
+        let stop = operation.displaced_stop(&base, &operation.m0);
         (0, 0, stop, stop)
     };
     let writes = operation
@@ -348,6 +352,30 @@ fn end_of(span: OutputSpan) -> i128 {
     i128::from(span.start.0) + i128::from(span.len.0)
 }
 
+/// 隣り合う δ の配置 `before` と `after` の間で、どれかの音符の開始か終わりが 1 フレームより大きく動くか。
+pub(crate) fn jumps(before: &[OutputSpan], after: &[OutputSpan]) -> bool {
+    before.iter().zip(after).any(|(&before, &after)| {
+        before.start.0.abs_diff(after.start.0) > 1 || end_of(before).abs_diff(end_of(after)) > 1
+    })
+}
+
+/// `solve_linear` の結果の、u (返った幅以下) のときの配置。
+fn spans_after(spans: &[LinearSpan], u: u64) -> Vec<OutputSpan> {
+    let value = |linear: Linear| {
+        let moving = Moving::from(linear);
+        moving
+            .at
+            .saturating_add(moving.slope.saturating_mul(i128::from(u)))
+    };
+    spans
+        .iter()
+        .map(|span| OutputSpan {
+            start: TrackFrame(saturate(value(span.start))),
+            len: FrameCount(u64::try_from(value(span.len).max(0)).unwrap_or(u64::MAX)),
+        })
+        .collect()
+}
+
 /// 1 つの操作の、押した時点の版と書く値の式。
 struct Operation {
     solver: PlacementSolver,
@@ -443,12 +471,18 @@ impl Operation {
     /// `direction` (1 か -1) の向きに、0 から途切れずに条件を満たす δ の大きさ。 基準の版が M0 と同じときに呼ぶ。
     fn reach(&self, direction: i64) -> i64 {
         let mut distance: i64 = 0;
+        // 手前の幅の、最後の δ の配置。
+        let mut previous: Option<Vec<OutputSpan>> = None;
         loop {
             let delta = distance * direction;
             let values: Vec<Option<LinearSpan>> = (0..self.m0.len())
                 .map(|i| self.rule(i).map(|rule| rule.linear_at(delta, direction)))
                 .collect();
             let (spans, width) = self.solver.solve_linear(&values);
+            // この幅の最初で跳ぶなら、手前の幅の最後の δ で止まる。
+            if previous.is_some_and(|previous| jumps(&previous, &spans_after(&spans, 0))) {
+                return distance - 1;
+            }
             let broken = self.first_broken(delta, direction, &spans);
             if let Some(broken) = broken.filter(|&broken| broken <= width) {
                 let broken = i64::try_from(broken).unwrap_or(i64::MAX);
@@ -461,6 +495,7 @@ impl Operation {
             else {
                 return i64::MAX;
             };
+            previous = Some(spans_after(&spans, width));
             distance = next;
         }
     }
@@ -584,7 +619,7 @@ impl Operation {
                     .into_iter()
                     .min_by_key(|cause| (follows(cause), cause.priority()))
             })
-            .or_else(|| self.displaced_stop(&beyond.spans))
+            .or_else(|| self.displaced_stop(&beyond.spans, &beyond.before))
     }
 
     /// 音符 `i` が、動かす向きの曲の端の間が縮む限界にあって、もう動けないか。 前へは先頭の音符が、後ろへは最後の
@@ -787,13 +822,15 @@ impl Operation {
             .then_some(TimingStop::SelectedAtMinimum)
     }
 
-    /// 値の位置に置けずにいる手で決めた音符が、`spans` で位置を変えるときの原因 (13・14)。
-    fn displaced_stop(&self, spans: &[OutputSpan]) -> Option<TimingStop> {
+    /// 値の位置に置けずにいる手で決めた音符が、`spans` で位置を変えるときの原因 (13・14)。 開始が M0 か `edge` の
+    /// どちらかから変わる音符を原因にする。 `edge` は、基準の版が M0 と違うときは M0、同じときは範囲の端の版。
+    /// 端の版とも比べるのは、値の側へ動いていた音符が、1 フレーム先で M0 の位置へ跳んで戻ることがあるためである。
+    fn displaced_stop(&self, spans: &[OutputSpan], edge: &[OutputSpan]) -> Option<TimingStop> {
         let selected: Vec<usize> = (0..self.m0.len()).filter(|&i| self.selected[i]).collect();
         let causes = (0..self.m0.len()).filter(|&i| {
             self.writes[i].is_none()
                 && self.manuals[i].is_some_and(|manual| manual.start != self.m0[i].start)
-                && spans[i].start != self.m0[i].start
+                && (spans[i].start != self.m0[i].start || spans[i].start != edge[i].start)
         });
         // (番号の差, 後ろか) の最小。 番号の差は、間に挟まる音符の数より 1 大きい。 同じ近さなら前。
         let (_, after) = causes
