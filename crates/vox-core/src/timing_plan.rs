@@ -11,7 +11,8 @@
 //! このため、幅の境目で、手前の幅の最後の配置と次の幅の最初の配置を比べるだけでよい。
 //!
 //! 止まった原因 (design doc の `### 理由の文の一覧`) は、範囲の端から止めた向きへもう 1 フレーム動かした版を解き、
-//! 満たされなかった条件がある選んだ音符のまとまりごとに、隣の音符と間を調べて決める。
+//! 満たされなかった条件がある選んだ音符のまとまりごとに、隣の音符と間を調べて決める。 右端では、列の先頭が
+//! 伸び縮みできないことを、ほかの原因より先に返す。
 
 use std::collections::HashSet;
 use std::ops::RangeInclusive;
@@ -96,7 +97,7 @@ pub enum NoteSide {
     After,
 }
 
-/// design doc の `### 理由の文の一覧` の行。 並びは優先の順。
+/// design doc の `### 理由の文の一覧` の行。 並びは優先の数の順。 右端では 11・12 を先に当てる。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimingStop {
     /// 1: すぐ後ろに続く、手で決めていない音符が、伸ばせない音符。
@@ -187,8 +188,14 @@ pub(crate) fn plan_timing(
         let (lo, hi) = (-operation.reach(-1), operation.reach(1));
         (lo, hi, operation.stop(lo, -1), operation.stop(hi, 1))
     } else {
-        let stop = operation.displaced_stop(&base, &operation.m0);
-        (0, 0, stop, stop)
+        let displaced = operation.displaced_stop(&base, &operation.m0);
+        // 右端の 11・12 は、ここでも 14 より先。 長さは M0 で見る。
+        let stop = |direction| {
+            operation
+                .column_heads_stop(&operation.m0, direction)
+                .or(displaced)
+        };
+        (0, 0, stop(-1), stop(1))
     };
     let writes = operation
         .solver
@@ -574,13 +581,16 @@ impl Operation {
     fn stop(&self, edge: i64, direction: i64) -> Option<TimingStop> {
         let delta = edge.checked_add(direction)?;
         let beyond = self.beyond(edge, delta, direction);
+        if let Some(cause) = self.column_heads_stop(&beyond.before, direction) {
+            return Some(cause);
+        }
         let units = self.units();
         let mut causes = Vec::new();
         // 隣の音符が付いて来られる向きの原因。 ほかの原因がないときだけ使う。
         let mut weak_causes = Vec::new();
         for (k, unit) in units.iter().enumerate() {
             let (first, last) = (*unit.start(), *unit.end());
-            let stuck = unit.clone().any(|i| beyond.stuck[i]) || self.head_gave_way(&beyond, first);
+            let stuck = unit.clone().any(|i| beyond.stuck[i]);
             // 動かないはずの音符が動いたときは、その手前か後ろの、最も近いまとまりが押した (引いた) もの。
             let next_first = units
                 .get(k + 1)
@@ -603,9 +613,6 @@ impl Operation {
                     self.previous_side_stop(&beyond, first, stuck),
                     first.checked_sub(1),
                 );
-            }
-            if self.edit == TimingEdit::RightEdge && stuck {
-                causes.extend(self.column_head_stop(&beyond, first));
             }
         }
         // 付いて来られる隣どうしでは、前へ動かす向きの後ろの手で決めた音符は付いて来る側で、止めているのは前の
@@ -691,14 +698,6 @@ impl Operation {
             }
         }
         units
-    }
-
-    /// 右端の操作で、列の先頭 `head` が、伸び縮みできないために開始の位置を譲ったか。 右端は動いた量のとおり
-    /// でも、この列は動けていない。 手前の列に押された場合も、伸び縮みできないことに変わりはない。
-    fn head_gave_way(&self, beyond: &Beyond, head: usize) -> bool {
-        let rigid = !self.solver.notes()[head].stretchable
-            || (beyond.direction < 0 && self.is_at_min(beyond, head));
-        self.edit == TimingEdit::RightEdge && beyond.pushed[head] && rigid
     }
 
     fn is_at_min(&self, beyond: &Beyond, i: usize) -> bool {
@@ -813,13 +812,23 @@ impl Operation {
         (backward && self.is_at_min(beyond, previous)).then_some(TimingStop::PreviousAtMinimum)
     }
 
-    /// 右端の操作で、列の先頭 `head` が伸び縮みできないこと。
-    fn column_head_stop(&self, beyond: &Beyond, head: usize) -> Option<TimingStop> {
-        if !self.solver.notes()[head].stretchable {
+    /// 右端の操作で、どれかの列の先頭が伸び縮みできないこと (11・12)。 ほかのどの原因より先に返す。 `spans` は、
+    /// 長さを見る版 (基準の版が M0 と違うときは M0、同じときは範囲の端の版)。 本体の操作では `None`。
+    fn column_heads_stop(&self, spans: &[OutputSpan], direction: i64) -> Option<TimingStop> {
+        if self.edit != TimingEdit::RightEdge {
+            return None;
+        }
+        let heads: Vec<usize> = self.units().iter().map(|unit| *unit.start()).collect();
+        let notes = self.solver.notes();
+        if heads.iter().any(|&head| !notes[head].stretchable) {
             return Some(TimingStop::SelectedNotStretchable);
         }
-        (beyond.direction < 0 && self.is_at_min(beyond, head))
-            .then_some(TimingStop::SelectedAtMinimum)
+        // 縮める向きだけ。
+        (direction < 0
+            && heads
+                .iter()
+                .any(|&head| spans[head].len.0 <= notes[head].min_len))
+        .then_some(TimingStop::SelectedAtMinimum)
     }
 
     /// 値の位置に置けずにいる手で決めた音符が、`spans` で位置を変えるときの原因 (13・14)。 開始が M0 か `edge` の
