@@ -29,7 +29,7 @@
 | 1 段目と計算を共有する形 | `decide_offsets` (`time_map/offsets.rs`) を使う。 限界の列だけを `plan_quantizes` が組む |
 | 総当たりの大きさ | 音符 2 個と 3 個。 長さ・間・狙い・区別を小さい候補から全部組む (Task 1) |
 | 解析のフレームの値がないトラック | 計画を解く必要があるときだけ、前の自動の値と記録を残す (`NoFrames`)。 強さ 0%、テンポなし、推定できないときは、解かずに消せるので消す |
-| 状態の優先 | 強さ 0% → テンポなし → 推定できない → フレームの値なし → 解けない → 補正した |
+| 状態の優先 | 強さ 0% → テンポなし → 推定できない → フレームの値なし → 計画を求められない → 補正した |
 | 狙いの丸め | design doc の手順 1 のとおり、`強さ × (狙う線 − 補正前の位置)` の秒を `TrackTimebase::frame_at` でフレームにする (ちょうど半分は 0 から遠い方) |
 | 線がずれたかの比べ方 | 記録と今の線を、どちらもボーカルの元音源時刻の秒で比べる。 1 ms の判定は、秒の丸めを `SAME_TIME_SECONDS` (1 µs) だけ許す |
 | V16 | 履歴は `history_growth.rs` に筋書きを足す。 計画の時間は `#[ignore]` のテストで測る。 記録は `docs/thoughts/2026-12-25-f139-measurements.md` |
@@ -78,7 +78,7 @@ pub struct QuantizePlan {
     pub notes: Vec<PlannedNote>,
 }
 /// 解析のフレームの値がない、音符が元音源時刻の順でない、`clusters` が全音符を順に過不足なく分けていない、
-/// 条件を満たす配置がないときは `None`。
+/// 解き直しても条件を満たす配置がないとき (守り) は `None`。
 pub fn plan_quantizes(input: &TimeMapInput, clusters: &[QuantizeCluster]) -> Option<QuantizePlan>;
 ```
 
@@ -90,7 +90,7 @@ pub fn plan_quantizes(input: &TimeMapInput, clusters: &[QuantizeCluster]) -> Opt
    - 音符の長さの下限 = max(最短の長さ, 長さ − 母音 + ⌈stretch_min × 母音⌉)、上限 = 長さ − 母音 + ⌊stretch_max × 母音⌋。 母音は `voiced_parts` の長さの合計で、**有声の子音を引かない**。 伸ばせない音符は、どちらももとの長さ
    - `steps` (隣どうしの差): まとまりの中は、今のままでなければ {0, 0}。 ほかは下限・上限・間の下限から決め (間の長さが変わるときは上の限界なし)、今の差 (P1) を含むまで広げる。 **組んだ `steps` は、どれも 0 を含む**
    - `own` (1 つの音符の範囲): 曲の頭、曲の終わり、手で決めた音符を含む B の並びの端 (A・D)。 今の動く量を含むまで広げる。 B の並びの端の限界は `steps` でなく `own` に入れる。 今のままの音符は今の動く量に固定する
-4. `decide_offsets` で決める。 狙いは、今のままの音符では今の動く量、ほかは `aim`
+4. `decide_offsets` で決める。 狙いは、今のままの音符では今の動く量、ほかは `aim`。 解がないときは、今の動く量がそろっていない (まだ今のままでない) まとまりをすべて今のままに加え、3 から 1 回だけやり直す (設計の差し戻しで 2026-12-25 に決めた)
 5. 今のままでない音符の値は、動く量が 0 なら `None`、ほかは {`src` の開始 + 動く量, `src` の長さ} とする。 今のままの音符の値は変えない。 書いた版に `settle_quantizes` を当て、直しを重ねてから、もとの値と違うものだけを返す
 
 - [ ] **Step 1: スタブと、単体の失敗するテストを書く** (サンプルレート 1000、`standard_frames`、既定の `TimeMapParams`)
@@ -109,7 +109,7 @@ pub fn plan_quantizes(input: &TimeMapInput, clusters: &[QuantizeCluster]) -> Opt
   - `an_unmet_hand_placed_note_holds_up_to_the_first_free_column` (前と後ろ。 開始だけが置けない、長さだけが置けない)
   - `neighbors_keep_their_distance_from_heard_hand_placed_notes`: A (並びの前) と D (並びの後ろ) が、聞こえる端に対する限界のちょうどで止まる。 つながる、短い間、長い間
   - `values_that_disagree_with_p1_are_settled` (今のままの音符のずれた値が直る)
-  - `contradicting_fixed_notes_have_no_plan` (矛盾が 1 フレーム → `None`。 矛盾が 0 フレーム → `Some`)
+  - `an_uneven_cluster_against_a_hand_placed_note_is_held` (そろえられない差が 1 フレーム → そろっていないまとまりが今のまま。 0 フレーム → そろう)
   - `no_frames_or_bad_clusters_have_no_plan`、`an_empty_track_has_an_empty_plan`
   - `steps_always_contain_zero`: 有声の子音を持つフレーム (`voiced_consonant.rs` のテストの作り方) を含む乱数の場面で、組んだ `steps` がどれも 0 を含む
 
@@ -123,19 +123,20 @@ pub fn plan_quantizes(input: &TimeMapInput, clusters: &[QuantizeCluster]) -> Opt
   2. 残った組から音符ごとの最小と最大を取り H_i とする。 z_i と c_i の間に絞る
   3. 絞った組の中から、前の音符から順に、狙いとの差が最も小さいものを選ぶ
 
-  残った組がなければ `None` と一致し、あれば `offset` の列が一致すること。 実行した組の数が 0 でないことも確かめる。 debug のビルドで 10 秒以内に収まる大きさにする。
+  残った組がなければ、参照の側でも、そろっていないまとまりを固定して 1 からやり直す。 `offset` の列が一致すること。 実行した組の数が 0 でないことも確かめる。 debug のビルドで 10 秒以内に収まる大きさにする。
 
 - [ ] **Step 5: 性質テストを書く** (proptest と、`random_scene` を使う乱数の場面)
 
   短い音符、伸ばせない音符、短い間、長い間、無音 (`aim: None`)、手で決めた音符、前の自動の値 (前の計画で作った、P1 と一致する値) を混ぜる。 計画を書いた版を `resolve_time_map`・`resolve_quantized_time_map` で置き、次を確かめる。
 
   - 書いた値の開始が P1 の開始と一致する (`settle_quantizes` が空になる)
-  - 今のままでない音符の動く量が、狙いを越えない。 今のままの音符の動く量が変わらない
+  - 今のままでない音符の動く量が、0・狙い・全音符の今の動く量の間にある。 今のままの音符の動く量が変わらない
   - まとまりの中の、今のままでない音符の動く量が同じ
   - P1 での母音の伸縮比が 0.5〜2 倍に収まる。 もとの P1 で外れていた音符は、もとより外へ進まない
   - **手で決めた音符の、仕上がりの開始と長さが、計画の前と 1 フレームも違わない**
   - 手の値をすべて消した版の仕上がりが、P1 と一致する
-  - 今のままの音符がなければ、別の狙いで 1 度かけた版からの計画が、はじめからの計画と同じ版になる (V2)
+  - 別の狙いで 1 度かけた版からの計画が、はじめからの計画と同じ版になる (V2)。 比べるのは、design doc の「前の補正との関係」の 2 種類の音符が、どちらの計算にも 1 つもない場面
+  - 音符の順が正しい場面では、計画が必ず求まる (V15)
   - 手の値と自動の値に `i64::MIN`・`i64::MAX`、長さ 0・`u64::MAX`、P1 とずれた値を入れても panic しない
 
   乱数の場面は、開発中に release で 100 万場面以上を 1 回走らせ、結果を報告に書く。 コミットするテストは debug で 10 秒以内にする。 反例が出たら Global Constraints のとおり BLOCKED で報告する。
@@ -259,14 +260,14 @@ pub struct TimingSettings {
     pub resolution: BeatResolution,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TimingStatus { Corrected, ZeroStrength, NoTempo, CannotEstimate, NoFrames, Unsolvable }
+pub enum TimingStatus { Corrected, ZeroStrength, NoTempo, CannotEstimate, NoFrames, NoPlan }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TrackTimingResult {
     pub track: TrackId,
     pub status: TimingStatus,
     /// 動かした音符の数 (K)。
     pub moved: usize,
-    /// 対象のうち手で決めた音符の数 (T)。 `NoFrames` と `Unsolvable` では 0。
+    /// 対象のうち手で決めた音符の数 (T)。 `NoFrames` と `NoPlan` では 0。
     pub hand_placed: usize,
 }
 #[derive(Debug, Clone, PartialEq)]
@@ -287,7 +288,7 @@ pub fn plan_clear_correction_of_notes(&self, track: TrackId, notes: &BTreeSet<No
 - タイミングの対象は design doc の「タイミングの対象」の表のとおり、まとまりで決める。 対象でないまとまりと無音のまとまりは `aim: None`
 - `BeatTarget::Line` のまとまりの狙いは、上の「狙いの丸め」のとおり。 `Stay` は 0
 - 強さ 0%・テンポなし・推定できないときは、対象の自動の値を消し、残りの音符は、消した版の `settle_quantizes` の直しを書く。 計画は解かない
-- 記録: 全体は、`Corrected` なら `Set(Some(今の記録))`、消したときは `Set(None)`、`NoFrames`・`Unsolvable` は `Keep`。 選んだ音符は、`Corrected` なら `record_after_selected`、ほかは `Keep`
+- 記録: 全体は、`Corrected` なら `Set(Some(今の記録))`、消したときは `Set(None)`、`NoFrames`・`NoPlan` は `Keep`。 選んだ音符は、`Corrected` なら `record_after_selected`、ほかは `Keep`
 - 選んだ音符の補正を消すコマンドは、選んだ音符と、先頭を選んだまとまりの残りの音符の値を消し、ほかは `settle_quantizes` の直しを書く
 - `EstimateSettings` は `Default` を使う
 
@@ -300,7 +301,7 @@ pub fn plan_clear_correction_of_notes(&self, track: TrackId, notes: &BTreeSet<No
   - V10: `自動` で、選んだ音符だけの補正の動く量が全体の補正と同じ。 先頭だけ、後ろの短い音符だけを選ぶ場合の、0%・1%・補正を消す操作の 6 通り。 選んでいないまとまりの値は変わらない。 消した後に、残りの値と P1 が一致する。 音高は選んだ音符だけが変わる
   - V11: K が 0 と 1、T が 0 と 1。 手で決めた音符のすぐ後ろの音符と、ずれている音符は、前の値を持っていても K に入らない。 推定できるトラックとできないトラックが混ざる。 フレームの値がないトラックは音高だけが変わり、K と T が 0。 音源が登録簿にないトラック
   - V14: 選んだ音符だけの補正を続けたときの記録の表。 対象の外に残る前の線の音符が 0 個と 1 個。 全体をかけ直すと「ずれた」が消える。 2 つの細かさで補正した後に、共通する線が動かない変更ではずれたと判定しない
-  - V15: 固定した位置が 1 フレームだけ矛盾するトラックと、補正できるトラックが混ざる。 矛盾するトラックの自動の値と記録は同じで、音高は変わる
+  - V15: 音符を無音にしてかけ、無音を戻し、別の音符を無音にしてかけ直して解がなくなるトラックで、そろっていないまとまりだけが今のままになり K に入らず、ほかの音符とほかのトラックは補正される。 音符が時間の順に並んでいないトラックは `NoPlan` になり、自動の値と記録は同じで、音高は変わる
   - `Session`: 計画を求めても版と履歴が変わらない。 `apply` すると 1 つの履歴になり、`undo` で音高とタイミングが戻る。 トランザクションの最中は `None`。 起点のカラオケの音源が外れていると `NoTempo`
 - [ ] **Step 2: RED を確かめる**
 - [ ] **Step 3: 実装する**
