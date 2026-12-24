@@ -310,6 +310,12 @@ impl JobContext {
         first
     }
 
+    /// 今の進捗の整数 (テスト用)。
+    #[cfg(test)]
+    pub(crate) fn percent_now(&self) -> u8 {
+        self.percent.load(Ordering::SeqCst)
+    }
+
     /// 進捗の整数を 100 にする (最後の処理が終わった)。
     pub(crate) fn finish(&self) {
         self.percent.store(100, Ordering::SeqCst);

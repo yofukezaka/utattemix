@@ -44,10 +44,6 @@ impl Drop for ReadingGuard {
 ///
 /// これを持つスレッドで、`ReadingGuard` を捨てたり、`reading`・`set_registered`・`lock_unless_used` を
 /// 呼んだりすると、自分のロックを待って止まる。
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "書き出しのジョブ (Task 4) が置き換えの間持つ")
-)]
 pub(crate) struct FilesInUseLock<'a> {
     _list: MutexGuard<'a, List>,
 }
@@ -87,24 +83,9 @@ impl FilesInUse {
     }
 
     /// `dest` が、使用中のファイルと同じか。
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "書き出しの開始 (Task 4) が調べる")
-    )]
-    pub(crate) fn contains(&self, dest: &Path) -> bool {
-        self.lock_unless_used(dest, &[], &|| false).is_err()
-    }
-
     /// `dest` が、使用中のファイルとも `also` のどれとも違えば、一覧のロックを返す。 場所の正規化はロックの外で
     /// 行い、その間に一覧が変わったら調べ直す。 ネットワークの場所は応答が遅いことがあるので、`cancelled` を
     /// ファイル 1 つを調べるごとに見て、真ならやめる。
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "書き出しのジョブ (Task 4) が置き換えの直前に調べる"
-        )
-    )]
     pub(crate) fn lock_unless_used(
         &self,
         dest: &Path,
@@ -149,15 +130,6 @@ impl FilesInUse {
             }
         }
     }
-}
-
-/// 2 つの場所が同じファイルか。 大文字と小文字の違いや、別の書き方のパスも同じとみなす。
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "使い手は書き出しのジョブ (Task 4) で決める")
-)]
-pub(crate) fn is_same_file(a: &Path, b: &Path) -> bool {
-    share_a_key(&file_keys(a), &file_keys(b))
 }
 
 /// 場所を比べるための鍵の組。 どれか 1 つでも同じなら、同じファイルとする。
@@ -222,8 +194,18 @@ mod tests {
         files.lock_unless_used(dest, also, &|| false).err()
     }
 
+    /// `path` が使用中のファイルか。
+    fn contains(files: &FilesInUse, path: &Path) -> bool {
+        refusal(files, path, &[]).is_some()
+    }
+
     fn in_use(rig: &Rig, path: &Path) -> bool {
-        rig.session.files_in_use().contains(path)
+        contains(rig.session.files_in_use(), path)
+    }
+
+    /// 2 つの場所が、同じファイルとして比べられるか。
+    fn is_same_file(a: &Path, b: &Path) -> bool {
+        share_a_key(&file_keys(a), &file_keys(b))
     }
 
     /// `a.wav` と中身の違う WAV。
@@ -318,8 +300,8 @@ mod tests {
         assert_eq!(refusal(&files, &free, &also), None);
         // 一覧を替えると、前の場所は外れる
         files.set_registered(vec![free.clone()]);
-        assert!(!files.contains(&registered));
-        assert!(files.contains(&free));
+        assert!(!contains(&files, &registered));
+        assert!(contains(&files, &free));
     }
 
     #[test]
@@ -328,8 +310,8 @@ mod tests {
         let files = FilesInUse::default();
         files.set_registered(vec![PathBuf::new(), PathBuf::from("rel\\missing.wav")]);
 
-        assert!(!files.contains(&tmp.path().join("out.wav")));
-        assert!(files.contains(Path::new("rel\\missing.wav")));
+        assert!(!contains(&files, &tmp.path().join("out.wav")));
+        assert!(contains(&files, Path::new("rel\\missing.wav")));
     }
 
     #[test]
@@ -339,12 +321,12 @@ mod tests {
         let files = FilesInUse::default();
         let first = files.reading(&path);
         let second = files.reading(&path);
-        assert!(files.contains(&path), "読み込みの途中");
+        assert!(contains(&files, &path), "読み込みの途中");
 
         drop(first);
-        assert!(files.contains(&path), "もう 1 つが読み込みの途中");
+        assert!(contains(&files, &path), "もう 1 つが読み込みの途中");
         drop(second);
-        assert!(!files.contains(&path), "どちらも終わった");
+        assert!(!contains(&files, &path), "どちらも終わった");
     }
 
     #[test]
@@ -453,7 +435,7 @@ mod tests {
         let files = FilesInUse::default();
         files.set_registered(vec![target]);
 
-        assert!(files.contains(&link), "リンクの指す先が使用中");
+        assert!(contains(&files, &link), "リンクの指す先が使用中");
     }
 
     #[test]
@@ -468,12 +450,12 @@ mod tests {
         // `a.wav` はない (参照切れの音源の元の場所)
         files.set_registered(vec![real.join("a.wav")]);
         assert!(
-            files.contains(&link.join("A.WAV")),
+            contains(&files, &link.join("A.WAV")),
             "ジャンクションを通る場所"
         );
-        assert!(!files.contains(&link.join("b.wav")), "別の名前");
+        assert!(!contains(&files, &link.join("b.wav")), "別の名前");
         files.set_registered(vec![link.join("a.wav")]);
-        assert!(files.contains(&real.join("a.wav")), "実体の場所");
+        assert!(contains(&files, &real.join("a.wav")), "実体の場所");
     }
 
     #[test]

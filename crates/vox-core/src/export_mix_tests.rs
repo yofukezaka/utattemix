@@ -7,11 +7,12 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use vox_engine::ExportBlock;
 use vox_model::{FrameOffset, Seconds, TrackId, TrackRole};
 use vox_render::{PhraseRenderInput, RenderedSegment, VoiceRenderer};
 use vox_testkit::{noise, wav_f32};
 
-use crate::export_audio::{ExportContent, frames_in, song_end};
+use crate::export_audio::{ExportContent, ExportMix, frames_in, song_end};
 use crate::export_audio_tests::{content_of, push, render};
 use crate::null_tests::{Loaded, Output, assert_bit_identical};
 use crate::render_playback_tests::{
@@ -19,7 +20,7 @@ use crate::render_playback_tests::{
 };
 use crate::test_support::{Capture, TempDir, load_and_wait};
 use crate::timed_playback_tests::{expected_timed, marked, moved, moved_b, show_and_wait};
-use crate::{Command, CompareTarget, ExportBlock, ExportMix, RateChoice, Session};
+use crate::{Command, CompareTarget, RateChoice, Session};
 
 // ---- 治具 ----
 

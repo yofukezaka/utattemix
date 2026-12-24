@@ -31,6 +31,8 @@ use crate::cache_limit::{BYTES_PER_GB, clamp_cache_limit_gb};
 use crate::command::Command;
 use crate::compare::CompareTarget;
 use crate::export_audio::{ExportContent, MissingExportSources};
+use crate::export_job::{ExportFailure, ExportJob, StartExportError};
+use crate::export_request::PreparedExport;
 use crate::files_in_use::FilesInUse;
 use crate::history::{History, VersionId};
 use crate::job::{JobDefinition, JobHost, JobId, JobKind, JobStatus, handle_done};
@@ -100,6 +102,17 @@ pub enum SessionEvent {
     AnalysisFailed {
         track_name: String,
         failure: AnalysisFailure,
+    },
+    /// 書き出し先 `path` への書き出しが終わった。 `attenuation_tenths_db` は、音が上限を超えるので下げた量
+    /// (0.1 dB 単位)。 下げなければ `None`。
+    ExportCompleted {
+        path: PathBuf,
+        attenuation_tenths_db: Option<u32>,
+    },
+    /// 書き出し先 `path` への書き出しが失敗した。 書き出し先のファイルは変わっていない。 キャンセルでは出ない。
+    ExportFailed {
+        path: PathBuf,
+        failure: ExportFailure,
     },
 }
 
@@ -268,6 +281,9 @@ pub struct Session {
     /// ピッチマークだけを求めるジョブに、PCM を読めない状態を差し込むか (テスト用)。
     #[cfg(test)]
     pitch_mark_pcm_unreadable: bool,
+    /// 書き出しのジョブの段の区切りごとに呼ぶ処理 (テストが、その時点で止める・記録するために差し込む)。
+    #[cfg(test)]
+    export_step_hook: Option<crate::export_job::ExportStepHook>,
     /// プロジェクトのパス。 一度も保存していない (開いてもいない) なら `None` (無題)。
     project_path: Option<PathBuf>,
     /// 最後に保存した (または開いた) ときの版の識別子。 現在の版の識別子と違えば未保存の変更あり。
@@ -402,6 +418,8 @@ impl Session {
             pitch_mark_job_hook: None,
             #[cfg(test)]
             pitch_mark_pcm_unreadable: false,
+            #[cfg(test)]
+            export_step_hook: None,
             project_path: None,
             last_saved,
             saving: None,
@@ -437,7 +455,7 @@ impl Session {
     }
 
     /// 書き出す内容を、最後に確定した版から写し取る。 状態は変えない。 UI スレッドで呼び、レンダリングはしない。
-    pub fn export_content(&self) -> Result<ExportContent, MissingExportSources> {
+    pub(crate) fn export_content(&self) -> Result<ExportContent, MissingExportSources> {
         ExportContent::capture(
             self.committed_document(),
             &self.registry,
@@ -1208,6 +1226,45 @@ impl Session {
     /// ジョブが 1 つ以上実行中か (終わったジョブも、`poll` が結果を受け取るまでは実行中に数える)。
     pub fn has_running_jobs(&self) -> bool {
         self.host.has_running()
+    }
+
+    /// 決めた内容 `prepared` を `dest` に書き出すジョブを始める。 結果は、`poll` が `ExportCompleted`・`ExportFailed`
+    /// で返す (キャンセルではどちらも返さない)。 書き出しが動いている間と、`dest` が使用中の音源のファイルのときは、
+    /// 始めない。 使用中かは、登録している音源、読み込みの途中のファイル、内容を決めた時点の音源で調べる。
+    pub fn start_export(
+        &mut self,
+        prepared: PreparedExport,
+        dest: PathBuf,
+    ) -> Result<JobId, StartExportError> {
+        if self.export_running() {
+            return Err(StartExportError::AlreadyRunning);
+        }
+        // 返るロックは、この文の終わりで手放す
+        let in_use = self
+            .files_in_use
+            .lock_unless_used(&dest, &prepared.sources, &|| false)
+            .is_err();
+        if in_use {
+            return Err(StartExportError::SourceInUse);
+        }
+        let job = ExportJob::new(
+            prepared,
+            dest,
+            Arc::clone(&self.config.fs),
+            self.files_in_use.clone(),
+        );
+        #[cfg(test)]
+        let job = job.with_step_hook(self.export_step_hook.clone());
+        Ok(self.start_job(job))
+    }
+
+    /// 書き出しのジョブの段の区切りごとに `hook` を呼ぶ (テスト用。 次の書き出しから効く)。
+    #[cfg(test)]
+    pub(crate) fn set_export_step_hook_for_test(
+        &mut self,
+        hook: Option<crate::export_job::ExportStepHook>,
+    ) {
+        self.export_step_hook = hook;
     }
 
     /// ジョブのキャンセルを要求する。 ジョブは次の通知の区切りで止まり、何も反映しない (書き出し先を置き換えた後の

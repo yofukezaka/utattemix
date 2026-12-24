@@ -19,7 +19,8 @@ use vox_render::{PhraseRenderInput, PsolaRenderer, RenderedSegment, VoiceRendere
 use vox_testkit::{noise, wav_f32, wav_pcm16};
 
 use crate::export_audio::{
-    ExportAudio, ExportAudioError, ExportContent, MarkingError, run_in_pool, song_end,
+    ExportAudio, ExportAudioError, ExportContent, MarkingError, MissingExportSources, run_in_pool,
+    song_end,
 };
 use crate::null_tests::assert_bit_identical;
 use crate::plan_elements::{PlanElement, PlanKind};
@@ -33,7 +34,7 @@ use crate::timed_playback_tests::{
     column_audio, count_calls, expected_timed, marked, moved_b, show_and_wait,
 };
 use crate::worker_pool::WorkerPool;
-use crate::{Command, MissingExportSources, Session};
+use crate::{Command, Session};
 
 // ---- 治具 ----
 
@@ -114,7 +115,7 @@ fn wait_for(what: &str, limit: Duration, done: impl Fn() -> bool) {
 }
 
 /// トラックごとの解析結果を `analysis` と `phrases_of(番号)` にした版を、再生に知らせずに履歴に積む。
-fn push_tracks(rig: &mut Rig, analysis: AnalysisHash, per_track: &[Vec<Arc<Phrase>>]) {
+pub(crate) fn push_tracks(rig: &mut Rig, analysis: AnalysisHash, per_track: &[Vec<Arc<Phrase>>]) {
     let session = &mut rig.loaded.session;
     let old = Arc::clone(session.committed_document());
     let mut new = (*old).clone();
@@ -382,7 +383,7 @@ fn unused_finished_results_are_released_after_planning() {
 // ---- M9 ----
 
 /// 保持していない解析のフレームの値のハッシュ。
-const UNKNOWN_ANALYSIS: AnalysisHash = AnalysisHash([9; 32]);
+pub(crate) const UNKNOWN_ANALYSIS: AnalysisHash = AnalysisHash([9; 32]);
 
 #[test]
 fn m9_an_edit_without_analysis_frames_fails() {

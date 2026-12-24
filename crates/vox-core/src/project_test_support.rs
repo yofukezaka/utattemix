@@ -26,9 +26,14 @@ pub(crate) enum Op {
     RemoveFile,
 }
 
-/// 照合するパス。 区切り文字を含まなければファイル名の一致、含めばパスの末尾の一致。
+/// 照合するパス。 区切り文字を含まなければファイル名の一致、含めばパスの末尾の一致。 `*` を 1 つ含めば、
+/// ファイル名の前と後ろの一致 (名前が決まらない一時ファイル用)。
 fn path_matches(path: &Path, pattern: &str) -> bool {
-    if pattern.contains(['\\', '/']) {
+    if let Some((head, tail)) = pattern.split_once('*') {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with(head) && name.ends_with(tail))
+    } else if pattern.contains(['\\', '/']) {
         path.to_string_lossy().ends_with(pattern)
     } else {
         path.file_name().is_some_and(|name| name == pattern)

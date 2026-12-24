@@ -540,6 +540,22 @@ fn the_first_reason_wins() {
         "257 本 と 空の範囲",
     );
 
+    // 書き出し中 と 音が出ない と 空の範囲
+    let mut rig = Rig::new();
+    let track = add(&mut rig, TrackRole::CoverVocal, 48000, 0.1, 100);
+    mute(&mut rig.session, track, true);
+    let (release, held) = unbounded::<()>();
+    rig.session.start_job(HeldExport { release: held });
+    assert_refusal(
+        &rig.session,
+        &settings(RateChoice::Fixed(48000)),
+        seconds(1.0, 1.0),
+        Some(ExportRefusal::AlreadyRunning),
+        "書き出し中 と 音が出ない",
+    );
+    drop(release);
+    wait_idle(&mut rig.session);
+
     // 空の範囲 と 大きさ
     let mut rig = Rig::new();
     add(&mut rig, TrackRole::CoverVocal, 48000, 0.1, 100);

@@ -302,10 +302,36 @@ impl Rig {
         Rig::with_frames(tmp, analysis_frames())
     }
 
+    /// `new` と同じで、音源のファイルが 16 bit の `Rig`。 `samples` は、そのファイルを読み込んだ値。
+    pub(crate) fn pcm16(tmp: &TempDir) -> Rig {
+        let (samples, marks) = source_samples();
+        let ints: Vec<i16> = samples
+            .iter()
+            .map(|sample| (sample * 32_768.0).round().clamp(-32_768.0, 32_767.0) as i16)
+            .collect();
+        let samples = ints
+            .iter()
+            .map(|value| f32::from(*value) / 32_768.0)
+            .collect();
+        let wav = vox_testkit::wav_pcm16(1, RATE, &ints);
+        Rig::with_source(tmp, analysis_frames(), samples, marks, &wav)
+    }
+
     /// 解析のフレームの値が `frames` の `Rig`。
     fn with_frames(tmp: &TempDir, frames: AnalysisFrames) -> Rig {
         let (samples, marks) = source_samples();
-        let path = tmp.write("voice.wav", &wav_f32(1, RATE, &samples));
+        let wav = wav_f32(1, RATE, &samples);
+        Rig::with_source(tmp, frames, samples, marks, &wav)
+    }
+
+    fn with_source(
+        tmp: &TempDir,
+        frames: AnalysisFrames,
+        samples: Vec<f32>,
+        marks: Vec<u64>,
+        wav: &[u8],
+    ) -> Rig {
+        let path = tmp.write("voice.wav", wav);
         let mut loaded = Loaded::load_with(tmp, &path, TOTAL, None, false);
         let source = loaded.session.document().tracks()[0].source;
         let analysis = loaded.session.insert_analysis_frames(frames.clone());

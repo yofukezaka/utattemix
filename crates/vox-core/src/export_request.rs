@@ -31,10 +31,6 @@ impl ExportFormat {
     }
 
     /// 整数の形式なら、ビット深度と、ディザを使うか。
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "書き出しのジョブ (Task 4) が整数化に使う")
-    )]
     pub(crate) fn int_depth(self) -> Option<(IntDepth, bool)> {
         match self {
             ExportFormat::Int16 { dither } => Some((IntDepth::Bits16, dither)),
@@ -102,10 +98,6 @@ pub struct ExportMatchRate {
 }
 
 /// 決めた内容。 `Clone` にしない。
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "書き出しのジョブ (Task 4) が中身を読む")
-)]
 pub struct PreparedExport {
     pub(crate) content: ExportContent,
     /// 書き出すファイルの内容。 レートと、フレームの数を持つ。
@@ -119,10 +111,6 @@ pub struct PreparedExport {
 
 impl PreparedExport {
     /// `ExportAudio::mix` に渡す、レートと、そのレートでのフレームの範囲。
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "書き出しのジョブ (Task 4) が混ぜる口を作る")
-    )]
     pub(crate) fn span(&self) -> (u32, Range<u64>) {
         (
             self.spec.sample_rate,

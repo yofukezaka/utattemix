@@ -63,7 +63,7 @@ pub(crate) struct ContentTrack {
 }
 
 /// 書き出す内容。 写し取った後の編集・解析の反映・トラックの削除・プロジェクトの差し替えで変わらない。
-pub struct ExportContent {
+pub(crate) struct ExportContent {
     /// 音が出るトラック (並びの順)。
     tracks: Vec<ContentTrack>,
     /// すでにあるレンダリングの結果。 計画の後は、計画で使うものと、作ったもの。
@@ -74,11 +74,11 @@ pub struct ExportContent {
 
 /// 音が出るトラックのうち、参照切れのもの (並びの順)。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MissingExportSources(pub Vec<TrackId>);
+pub(crate) struct MissingExportSources(pub Vec<TrackId>);
 
 /// 書き出し専用の列を作れない理由。 `at` は曲の頭からの時刻。
 #[derive(Debug, Clone, PartialEq)]
-pub enum ExportAudioError {
+pub(crate) enum ExportAudioError {
     /// 編集があるのに、解析のフレームの値がない。
     MissingAnalysis {
         track: TrackId,
@@ -97,7 +97,7 @@ pub enum ExportAudioError {
 
 /// 書き出し専用の列。 音がすべてそろっている。
 #[derive(Clone)]
-pub struct ExportAudio {
+pub(crate) struct ExportAudio {
     /// 音が出るトラックの列 (並びの順)。
     pub(crate) tracks: Arc<[TrackPlayback]>,
 }
@@ -308,6 +308,7 @@ impl ExportContent {
     }
 
     /// 音が出るトラックの数。
+    #[cfg(test)]
     pub fn audible_tracks(&self) -> usize {
         self.tracks.len()
     }
@@ -545,7 +546,7 @@ impl ExportAudio {
 }
 
 /// `ExportMixer` を包み、有限でない値を 0 にしたことを、最初の 1 回だけログに残す。
-pub struct ExportMix {
+pub(crate) struct ExportMix {
     mixer: ExportMixer,
     /// 返す区切りの中身。 `ExportMixer` の区切りを借りたままでは、0 にした数を読めないので、写して返す。
     block: Vec<f32>,
