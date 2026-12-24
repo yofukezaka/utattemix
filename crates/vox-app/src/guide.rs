@@ -1,10 +1,11 @@
 //! 右ペインの「ガイド」。 4 段階 (① 基本補正、② もっと補正、③ MIX、④ 書き出し) の見出しと、開いている段階の手順。
 //!
-//! 常に 1 つの段階だけを開く。 使える手順は ① の手順 1 「歌ってみたボーカルを読み込む」、手順 2 「カラオケ音源を読み込む」、
-//! 手順 3 「ボーカルを自動補正」、手順 4 「気になるところを手で直す」だけである。 手順 1 は題の下に読み込みのボタンと、
-//! 音符に分けた結果 (解析中は進み具合) を、手順 2 は題の下に読み込みのボタンだけを、手順 3 は題の下にキーの選択・補正の強さ・
-//! `補正する`・`補正を取り消す` と、結果の行・知らせを、手順 4 は題の下に操作の説明と「半音に合わせる」と「揺れ」のスライダーを
-//! 出す。 手順 1〜3 は、済みのとき番号の代わりに済みの印を同じ位置に出す。 ほかの手順は無効の表示 (番号と題だけ) にし、
+//! 常に 1 つの段階だけを開く。 使える手順は ① の手順 1 「カラオケ音源を読み込む」、手順 2 「歌ってみたボーカルを読み込む」、
+//! 手順 3 「ボーカルを自動補正」、手順 4 「気になるところを手で直す」だけである。 手順 1 は題の下に読み込みのボタン (カラオケ
+//! 音源がなければ、次の手順へ進めることの案内の文も) を、手順 2 は題の下に読み込みのボタンと、音符に分けた結果 (解析中は
+//! 進み具合) を、手順 3 は題の下にキーの選択・補正の強さ・`補正する`・`補正を取り消す` と、結果の行・知らせを、手順 4 は
+//! 題の下に操作の説明と「半音に合わせる」と「揺れ」のスライダーを出す。
+//! 手順 1〜3 は、済みのとき番号の代わりに済みの印を同じ位置に出す。 ほかの手順は無効の表示 (番号と題だけ) にし、
 //! 説明文・ボタン・スライダー・選択・結果の表示は置かない。 開いている段階は UI 状態で、保存しない。
 
 use eframe::egui::{
@@ -35,10 +36,12 @@ const SIDE_PADDING: f32 = 8.0;
 const CIRCLE_TITLE_GAP: f32 = 8.0;
 /// ① の手順 4 の、項目の間 (px)。 「詳細」の「音符」の欄と同じ。
 const MANUAL_ITEM_GAP: f32 = 6.0;
-/// ① の手順 4 の、スライダーの下の余白 (px)。
+/// ① の手順 4 のスライダーと、手順 3 の中身と、手順 1 の案内の文の、下の余白 (px)。
 const MANUAL_BOTTOM_PADDING: f32 = 8.0;
 /// ① の手順 4 の説明の文。
 const MANUAL_DESCRIPTION: &str = "音符を上下にドラッグすると音の高さが、左右にドラッグすると開始位置が変わります。右端を左右にドラッグすると長さが変わります。右クリックで分割・結合・無音にできます。";
+/// ① の手順 1 の、カラオケ音源のトラックがないときの案内の文。
+const KARAOKE_OPTIONAL: &str = "カラオケ音源がなくても、次の手順へ進めます";
 /// 結果の行の、文とボタンの間 (px)。
 const RESULT_GAP: f32 = 8.0;
 
@@ -67,29 +70,49 @@ impl GuideStage {
     }
 }
 
+/// ガイドの手順の種類。 描き方はこれで決める (番号では決めない)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuideStepKind {
+    /// カラオケ音源の読み込み。
+    LoadKaraoke,
+    /// 歌ってみたボーカルの読み込み。
+    LoadCoverVocal,
+    /// ボーカルの自動補正。
+    Correct,
+    /// 気になるところを手で直す。
+    EditByHand,
+    /// まだ使えない手順 (番号と題だけを無効の表示にする)。
+    Unavailable,
+}
+
 /// ガイドの手順 1 つ。 `number` は段階の中の番号 (1 から)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GuideStep {
     pub number: u8,
     pub title: &'static str,
+    pub kind: GuideStepKind,
 }
 
 const BASIC_STEPS: [GuideStep; 4] = [
     GuideStep {
         number: 1,
-        title: "歌ってみたボーカルを読み込む",
+        title: "カラオケ音源を読み込む",
+        kind: GuideStepKind::LoadKaraoke,
     },
     GuideStep {
         number: 2,
-        title: "カラオケ音源を読み込む",
+        title: "歌ってみたボーカルを読み込む",
+        kind: GuideStepKind::LoadCoverVocal,
     },
     GuideStep {
         number: 3,
         title: "ボーカルを自動補正",
+        kind: GuideStepKind::Correct,
     },
     GuideStep {
         number: 4,
         title: "気になるところを手で直す",
+        kind: GuideStepKind::EditByHand,
     },
 ];
 
@@ -97,10 +120,12 @@ const MORE_STEPS: [GuideStep; 2] = [
     GuideStep {
         number: 1,
         title: "オリジナル音源を読み込む",
+        kind: GuideStepKind::Unavailable,
     },
     GuideStep {
         number: 2,
         title: "オリジナル基準で補正",
+        kind: GuideStepKind::Unavailable,
     },
 ];
 
@@ -108,24 +133,29 @@ const MIX_STEPS: [GuideStep; 4] = [
     GuideStep {
         number: 1,
         title: "声の大きさをそろえる",
+        kind: GuideStepKind::Unavailable,
     },
     GuideStep {
         number: 2,
         title: "気になるところの音量を手で直す",
+        kind: GuideStepKind::Unavailable,
     },
     GuideStep {
         number: 3,
         title: "エフェクトをかける",
+        kind: GuideStepKind::Unavailable,
     },
     GuideStep {
         number: 4,
         title: "バランスと音圧を整える",
+        kind: GuideStepKind::Unavailable,
     },
 ];
 
 const EXPORT_STEPS: [GuideStep; 1] = [GuideStep {
     number: 1,
     title: "MIX 音源を書き出す",
+    kind: GuideStepKind::Unavailable,
 }];
 
 /// `stage` の手順 (上から順)。
@@ -138,14 +168,14 @@ pub fn steps(stage: GuideStage) -> &'static [GuideStep] {
     }
 }
 
-/// ① の手順 1 「歌ってみたボーカルを読み込む」の状態。 表示対象 (`vocal_editor_target` が求めるトラック) から決める。
+/// ① の手順 2 「歌ってみたボーカルを読み込む」の状態。 表示対象 (`vocal_editor_target` が求めるトラック) から決める。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CoverVocalStep {
     /// 歌ってみたボーカルのトラックがない。
     NoVocal,
     /// 表示対象の解析のジョブが動いている (解析結果を持っていても、こちらを使う)。 `percent` はそのジョブの進捗
     /// (0〜100。 ステータス表示の行と同じ `entry.percent`)。 ただし、同じフレームでも 1 段ずれることがある。 ステータス表示の行は
-    /// `jobs()` のスナップショットを読み、①-1 は描くときに読み直す (`cover_vocal_step`) ため。
+    /// `jobs()` のスナップショットを読み、①-2 は描くときに読み直す (`cover_vocal_step`) ため。
     Analyzing { percent: u8 },
     /// 表示対象が解析結果を持つ。 `notes` は表示対象の音符の数。
     Analyzed { notes: usize },
@@ -153,7 +183,7 @@ pub enum CoverVocalStep {
     NotAnalyzed,
 }
 
-/// 手順 1 の状態を、最後に commit した版のドキュメントとジョブの一覧から決める。 上の行から順に判定し、最初に
+/// 手順 2 の状態を、最後に commit した版のドキュメントとジョブの一覧から決める。 上の行から順に判定し、最初に
 /// 当てはまるものを返す。
 pub fn cover_vocal_step(session: &Session, selected: Option<TrackId>) -> CoverVocalStep {
     let document = session.committed_document();
@@ -180,7 +210,7 @@ pub fn cover_vocal_step(session: &Session, selected: Option<TrackId>) -> CoverVo
     }
 }
 
-/// ① の手順 2 「カラオケ音源を読み込む」が済みか。 役割がカラオケ音源のトラックが 1 つ以上あれば真。 ドキュメントのトラックだけを
+/// ① の手順 1 「カラオケ音源を読み込む」が済みか。 役割がカラオケ音源のトラックが 1 つ以上あれば真。 ドキュメントのトラックだけを
 /// 見る (参照切れ・非表示・ミュートは見ない。 読み込みの途中で、まだトラックがないときは偽)。
 pub fn karaoke_step_done(document: &Document) -> bool {
     document
@@ -206,9 +236,9 @@ pub fn correction_step_done(document: &Document) -> bool {
 /// `show` が返す、描いたガイドの結果。
 #[derive(Debug, Default, Clone, Copy)]
 pub struct GuideOutput {
-    /// ① の手順 1 の `読み込む…` か `＋ 追加` が押された (役割は歌ってみたボーカル)。
+    /// ① の手順 2 の `読み込む…` か `＋ 追加` が押された (役割は歌ってみたボーカル)。
     pub load_requested: bool,
-    /// ① の手順 2 の `読み込む…` が押された (役割はカラオケ音源)。
+    /// ① の手順 1 の `読み込む…` が押された (役割はカラオケ音源)。
     pub karaoke_load_requested: bool,
     /// ① の手順 4 の「揺れ」スライダーの当たり判定。
     pub modulation_slider: Option<ScaleSliderLayout>,
@@ -220,9 +250,9 @@ pub struct GuideOutput {
 
 /// `show` が読む、ガイドに出す値。
 pub struct GuideView<'a> {
-    /// ① の手順 1 の状態。
+    /// ① の手順 2 の状態。
     pub cover: CoverVocalStep,
-    /// ① の手順 2 が済みか (`karaoke_step_done`)。
+    /// ① の手順 1 が済みか (`karaoke_step_done`)。
     pub karaoke_done: bool,
     /// ① の手順 3 が済みか (`correction_step_done`)。
     pub correction_done: bool,
@@ -254,10 +284,11 @@ pub struct CorrectionView<'a> {
 
 /// `rect` にガイドを描く。 閉じている段階の見出しを押したら、その段階を `open` にする。
 /// 右ペインの高さが足りないときは縦にスクロールする。 右ペインの境界をつかむ場所 (左端の `HANDLE_WIDTH`) には、
-/// スクロールの領域も部品も置かない。 ① の手順 1 は `view.cover` の状態で描く。 `読み込む…` か `＋ 追加` が押されたら
-/// `load_requested` が真になる (`view.load_enabled` が `false` のときは押せない)。 ① の手順 2 は、題の下に
-/// `読み込む…` だけを置き、押されたら `karaoke_load_requested` が真になる (有効の条件は手順 1 と同じ)。 ① の手順 2・3 は、
-/// `view.karaoke_done`・`view.correction_done` が真なら、番号の代わりに済みの印を同じ位置に描く (題の下の部品は変えない)。
+/// スクロールの領域も部品も置かない。 ① の手順 1 は、題の下に `読み込む…` を置き、押されたら `karaoke_load_requested` が
+/// 真になる (`view.load_enabled` が `false` のときは押せない)。 ① の手順 2 は `view.cover` の状態で描く。 `読み込む…` か
+/// `＋ 追加` が押されたら `load_requested` が真になる (有効の条件は手順 1 と同じ)。 ① の手順 1・3 は、
+/// `view.karaoke_done`・`view.correction_done` が真なら、番号の代わりに済みの印を同じ位置に描く (手順 1 は、済みでないときだけ
+/// 案内の文を足す。 手順 3 は題の下の部品を変えない)。
 /// ① の手順 4 は、
 /// 「半音に合わせる」を `view.snap_to_semitone` に読み書きし、「揺れ」のスライダーに `view.scale` の値を出す。 そのスライダーの
 /// 当たり判定は、スクロールの領域の見えている部分に切って `modulation_slider` に返す (見えなければ、また ① を開いていなければ
@@ -309,21 +340,26 @@ pub fn show(
                 }
                 if is_open {
                     for step in steps(stage) {
-                        if stage == GuideStage::Basic && step.number == 1 {
-                            load_pressed |= show_cover_vocal_step(ui, step, cover, load_enabled);
-                        } else if stage == GuideStage::Basic && step.number == 2 {
-                            karaoke_pressed |=
-                                show_karaoke_step(ui, step, karaoke_done, load_enabled);
-                        } else if stage == GuideStage::Basic
-                            && step.number == 3
-                            && let Some(view) = correction.take()
-                        {
-                            (key_choice, correction_request) =
-                                show_correction_step(ui, step, correction_done, view);
-                        } else if stage == GuideStage::Basic && step.number == 4 {
-                            slider = Some(show_manual_step(ui, step, snap_to_semitone, scale));
-                        } else {
-                            show_step(ui, step);
+                        match step.kind {
+                            GuideStepKind::LoadKaraoke => {
+                                karaoke_pressed |=
+                                    show_karaoke_step(ui, step, karaoke_done, load_enabled);
+                            }
+                            GuideStepKind::LoadCoverVocal => {
+                                load_pressed |=
+                                    show_cover_vocal_step(ui, step, cover, load_enabled);
+                            }
+                            GuideStepKind::Correct => match correction.take() {
+                                Some(view) => {
+                                    (key_choice, correction_request) =
+                                        show_correction_step(ui, step, correction_done, view);
+                                }
+                                None => show_step(ui, step),
+                            },
+                            GuideStepKind::EditByHand => {
+                                slider = Some(show_manual_step(ui, step, snap_to_semitone, scale));
+                            }
+                            GuideStepKind::Unavailable => show_step(ui, step),
                         }
                     }
                 }
@@ -428,7 +464,7 @@ fn title_left(center: Pos2) -> f32 {
     center.x + NUMBER_CIRCLE_RADIUS + CIRCLE_TITLE_GAP
 }
 
-/// ① の手順 1 の行と、その下の結果の行を描く。 手順 1 の題は有効の表示で、番号は有効の色の丸で囲む。 解析結果を持つ
+/// ① の手順 2 の行と、その下の結果の行を描く。 手順 2 の題は有効の表示で、番号は有効の色の丸で囲む。 解析結果を持つ
 /// (`Analyzed`) ときは、番号の代わりに済みの印 (緑の塗りの丸と白の 2 本線のチェック) を同じ中心に描く。
 /// 結果の行は高さ 28 px で、題と同じ左端から、文 → 間 8 px → ボタンを左から並べる。 `NoVocal` のときは文を置かず、
 /// ボタンは `読み込む…`、それ以外は `＋ 追加`。 ボタンを押したら `true`。 `load_enabled` が `false` なら、ボタンは無効。
@@ -485,9 +521,10 @@ fn show_cover_vocal_step(
     })
 }
 
-/// ① の手順 2 の行と、その下のボタンの行を描く。 題は有効の表示で、番号は有効の色の丸で囲む。 `done` (カラオケ音源の
-/// トラックがある) ときは、番号の代わりに済みの印を同じ中心に描く。 ボタンの行は高さ 28 px で、題と同じ左端に `読み込む…` だけを
-/// 置く (文は置かない。 済みでも同じ)。 ボタンを押したら `true`。 `load_enabled` が `false` なら、ボタンは無効。
+/// ① の手順 1 の行と、その下のボタンの行を描く。 題は有効の表示で、番号は有効の色の丸で囲む。 `done` (カラオケ音源の
+/// トラックがある) ときは、番号の代わりに済みの印を同じ中心に描く。 ボタンの行は高さ 28 px で、題と同じ左端に `読み込む…` を
+/// 置く。 `done` でないときは、その下に題と同じ左端から `KARAOKE_OPTIONAL` を折り返して出し (選択できない)、
+/// `MANUAL_BOTTOM_PADDING` を空ける。 ボタンを押したら `true`。 `load_enabled` が `false` なら、ボタンは無効。
 fn show_karaoke_step(ui: &mut egui::Ui, step: &GuideStep, done: bool, load_enabled: bool) -> bool {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), STEP_HEIGHT), Sense::hover());
     let center = step_center(row);
@@ -500,10 +537,42 @@ fn show_karaoke_step(ui: &mut egui::Ui, step: &GuideStep, done: bool, load_enabl
     );
 
     let mut result_ui = result_row_ui(ui, center);
-    theme::with_roomy_buttons(&mut result_ui, |ui| {
+    let pressed = theme::with_roomy_buttons(&mut result_ui, |ui| {
         ui.add_enabled(load_enabled, egui::Button::new("読み込む…"))
             .clicked()
-    })
+    });
+    if !done {
+        show_karaoke_optional(ui, row, center);
+    }
+    pressed
+}
+
+/// ① の手順 1 の案内の文を、ボタンの行の下に描く。 題の左端から、右は `SIDE_PADDING` 内側までの幅で折り返し、下に
+/// `MANUAL_BOTTOM_PADDING` を空ける。 `row` と `center` は、手順の行とその番号の丸の中心。
+fn show_karaoke_optional(ui: &mut egui::Ui, row: Rect, center: Pos2) {
+    let top = ui.cursor().top();
+    let left = title_left(center).min(row.right());
+    let right = (row.right() - SIDE_PADDING).max(left);
+    let mut body = ui.new_child(
+        UiBuilder::new()
+            .id_salt("guide_karaoke_optional")
+            .max_rect(Rect::from_min_max(
+                Pos2::new(left, top),
+                Pos2::new(right, f32::INFINITY),
+            ))
+            .layout(Layout::top_down(Align::Min)),
+    );
+    body.add(
+        egui::Label::new(RichText::new(KARAOKE_OPTIONAL).color(theme::TEXT))
+            .selectable(false)
+            .wrap(),
+    );
+    // 文の高さと、下の余白を、スクロールの領域の高さに入れる
+    let bottom = body.min_rect().bottom() + MANUAL_BOTTOM_PADDING;
+    ui.allocate_rect(
+        Rect::from_min_max(Pos2::new(row.left(), top), Pos2::new(row.right(), bottom)),
+        Sense::hover(),
+    );
 }
 
 /// 結果の行 (高さ 28 px) を確保し、題と同じ左端から左に詰めて並べる子の `Ui` を返す。 項目の間は `RESULT_GAP`。

@@ -197,7 +197,7 @@ fn dg5_opening_basic_shows_step_4_contents_in_order() {
     assert_eq!(circles[1].1, theme::TEXT);
     assert_eq!(circles[2].1, theme::TEXT);
     let titles = fixture.guide_step_titles();
-    assert_eq!(titles[1], ("カラオケ音源を読み込む".to_string(), false));
+    assert_eq!(titles[0], ("カラオケ音源を読み込む".to_string(), false));
     assert_eq!(titles[2], ("ボーカルを自動補正".to_string(), false));
 
     // 題の下に、説明の文・チェックボックス・スライダーが、この順に上から並ぶ
