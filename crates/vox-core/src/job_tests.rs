@@ -1159,6 +1159,32 @@ fn cancel_matching_flags_only_the_matching_kinds() {
 }
 
 #[test]
+fn cancel_of_flags_only_the_matching_jobs_of_the_type() {
+    let (mut session, _tmp) = new_session("cancel-of");
+    let (matching, matching_driver) = scripted_kind(JobKind::Relink);
+    let (unmatched, unmatched_driver) = scripted_kind(JobKind::Load);
+    let (other_type, other_driver) =
+        scripted_with::<Marker>(JobKind::Relink, &[1.0], Duration::ZERO);
+    session.start_job(matching);
+    session.start_job(unmatched);
+    session.start_job(other_type);
+
+    session
+        .job_host()
+        .cancel_of::<ScriptedJob>(|job| job.kind == JobKind::Relink);
+
+    assert!(matching_driver.send(Cmd::Probe).cancelled);
+    // 条件に合わない
+    assert!(!unmatched_driver.send(Cmd::Probe).cancelled);
+    // 型が違う
+    assert!(!other_driver.send(Cmd::Probe).cancelled);
+    for driver in [&matching_driver, &unmatched_driver, &other_driver] {
+        driver.send(Cmd::Return(Output::Done));
+    }
+    wait_idle(&mut session);
+}
+
+#[test]
 fn any_of_finds_a_definition_by_its_type_and_a_condition() {
     let (mut session, _tmp) = new_session("any-of");
     let (relink, relink_driver) = scripted_kind(JobKind::Relink);

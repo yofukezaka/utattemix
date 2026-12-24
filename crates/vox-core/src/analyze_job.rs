@@ -133,9 +133,9 @@ impl AnalyzeJob {
         self
     }
 
-    /// 解析するトラックの識別子。
-    pub(crate) fn track(&self) -> TrackId {
-        self.track
+    /// 解析するトラックと音源の組。
+    pub(crate) fn pair(&self) -> (TrackId, SourceHash) {
+        (self.track, self.source)
     }
 }
 
@@ -245,7 +245,7 @@ impl JobDefinition for AnalyzeJob {
                 session.complete_analysis(self.track, self.source, output, marks);
             }
             AnalyzeOutput::Failed(failure) => {
-                session.analysis_failed(self.track, &self.track_name, failure, events);
+                session.analysis_failed(self.track, self.source, &self.track_name, failure, events);
             }
             AnalyzeOutput::Cancelled => {}
         }

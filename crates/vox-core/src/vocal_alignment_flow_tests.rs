@@ -57,14 +57,14 @@ fn detected_keys() -> KeyAnalysis {
 
 // ---- 治具 ----
 
-/// 音源の大きさ (最初のサンプル) ごとに、止める・失敗させる F0 推定器。 止まっている間も、キャンセルには応える。
-/// ほかは `Pyin` に任せる。
+/// 音源の大きさ (最初のサンプル) ごとに、止める・失敗させる F0 推定器。 止まっている間も、キャンセルには応える
+/// (`ignore_cancel` した大きさを除く)。 ほかは `Pyin` に任せる。
 ///
 /// 解析は判定や探索と同じワーカープールで動く。 プールで待っているジョブは、別のジョブの並列の計算がスレッドを借りて
 /// 始めることがあり、止まるジョブを借りると借りた側も進めなくなる。 そのため、治具は止めるジョブが中に入るのを待ってから
 /// 次のジョブを始める。
 #[derive(Default)]
-struct LevelEstimator {
+pub(crate) struct LevelEstimator {
     gate: Mutex<LevelGate>,
     changed: Condvar,
 }
@@ -73,20 +73,26 @@ struct LevelEstimator {
 struct LevelGate {
     held: HashSet<i16>,
     failing: HashSet<i16>,
+    ignoring_cancel: HashSet<i16>,
     entered: HashMap<i16, usize>,
 }
 
 impl LevelEstimator {
-    fn hold(&self, level: i16) {
+    pub(crate) fn hold(&self, level: i16) {
         self.gate.lock().unwrap().held.insert(level);
     }
 
-    fn release(&self, level: i16) {
+    pub(crate) fn release(&self, level: i16) {
         self.gate.lock().unwrap().held.remove(&level);
         self.changed.notify_all();
     }
 
-    fn fail(&self, level: i16) {
+    /// 大きさ `level` の音源は、止まっている間、キャンセルされても `release` まで返らない。
+    pub(crate) fn ignore_cancel(&self, level: i16) {
+        self.gate.lock().unwrap().ignoring_cancel.insert(level);
+    }
+
+    pub(crate) fn fail(&self, level: i16) {
         self.gate.lock().unwrap().failing.insert(level);
     }
 
@@ -95,7 +101,7 @@ impl LevelEstimator {
     }
 
     /// 大きさ `level` の音源の推定に入った回数。
-    fn entered(&self, level: i16) -> usize {
+    pub(crate) fn entered(&self, level: i16) -> usize {
         let gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
         gate.entered.get(&level).copied().unwrap_or(0)
     }
@@ -113,7 +119,7 @@ impl F0Estimator for LevelEstimator {
         let mut gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
         *gate.entered.entry(level).or_default() += 1;
         while gate.held.contains(&level) {
-            if progress.is_cancelled() {
+            if progress.is_cancelled() && !gate.ignoring_cancel.contains(&level) {
                 return None;
             }
             assert!(Instant::now() < deadline, "止めた解析が放されない");
@@ -180,22 +186,22 @@ impl VocalAligner for FailForSevenNotes {
 /// 自動の解析を有効にし、判定と探索を止め、解析は音源ごとに止められるセッション。 探索の結果は 0.12 秒後ろ。
 ///
 /// フィールドは、セッション (メモリマップを持つ) が一時フォルダより先に捨てられる順に並べる。
-struct Flow {
-    session: Session,
+pub(crate) struct Flow {
+    pub(crate) session: Session,
     judge: Arc<GatedKaraokeAnalyzer>,
     judge_fails: Arc<AtomicBool>,
     aligner: Arc<GatedVocalAligner>,
-    estimator: Arc<LevelEstimator>,
-    events: Vec<SessionEvent>,
-    tmp: TempDir,
+    pub(crate) estimator: Arc<LevelEstimator>,
+    pub(crate) events: Vec<SessionEvent>,
+    pub(crate) tmp: TempDir,
 }
 
 impl Flow {
-    fn new() -> Flow {
+    pub(crate) fn new() -> Flow {
         Flow::with(|_| {})
     }
 
-    fn with(edit: impl FnOnce(&mut SessionConfig)) -> Flow {
+    pub(crate) fn with(edit: impl FnOnce(&mut SessionConfig)) -> Flow {
         Flow::in_dir(TempDir::new("vocal-alignment-flow"), edit)
     }
 
@@ -226,13 +232,13 @@ impl Flow {
         }
     }
 
-    fn poll(&mut self) {
+    pub(crate) fn poll(&mut self) {
         let events = self.session.poll();
         self.events.extend(events);
     }
 
     /// `done` が真になるまで `poll` する。
-    fn wait_until(&mut self, what: &str, done: impl Fn(&Session) -> bool) {
+    pub(crate) fn wait_until(&mut self, what: &str, done: impl Fn(&Session) -> bool) {
         let deadline = Instant::now() + WAIT_LIMIT;
         self.poll();
         while !done(&self.session) {
@@ -243,7 +249,7 @@ impl Flow {
     }
 
     /// 種類 `kind` のジョブがなくなるまで `poll` する。
-    fn wait_gone(&mut self, kind: JobKind) {
+    pub(crate) fn wait_gone(&mut self, kind: JobKind) {
         self.wait_until(&format!("{kind:?} が終わらない"), |session| {
             session.jobs().iter().all(|job| job.kind != kind)
         });
@@ -251,7 +257,7 @@ impl Flow {
 
     /// `bytes` を `name` で書いて読み込み、読み込みのジョブが終わるまで待つ。 返すのは、加わったトラック
     /// (トランザクションの最中なら `None`)。
-    fn load(&mut self, role: TrackRole, name: &str, bytes: &[u8]) -> Option<TrackId> {
+    pub(crate) fn load(&mut self, role: TrackRole, name: &str, bytes: &[u8]) -> Option<TrackId> {
         let path = self.tmp.write(name, bytes);
         self.load_path(role, &path)
     }
@@ -267,7 +273,7 @@ impl Flow {
     }
 
     /// 48000 Hz のカラオケ (0.1 秒)。 `level` が違えば、音源が違う。
-    fn karaoke(&mut self, level: i16) -> TrackId {
+    pub(crate) fn karaoke(&mut self, level: i16) -> TrackId {
         let name = format!("karaoke{level}.wav");
         let id = self
             .load(
@@ -281,7 +287,7 @@ impl Flow {
     }
 
     /// 始めた判定が、すべて中に入るのを待つ。
-    fn sync_judge(&self) {
+    pub(crate) fn sync_judge(&self) {
         let started = self
             .session
             .started_job_count_for_test(JobKind::AnalyzeKaraoke);
@@ -295,7 +301,7 @@ impl Flow {
     }
 
     /// 48000 Hz の 0.5 秒のボーカル。 解析を待たない。
-    fn vocal(&mut self, level: i16) -> TrackId {
+    pub(crate) fn vocal(&mut self, level: i16) -> TrackId {
         let name = format!("v{level}.wav");
         self.load(
             TrackRole::CoverVocal,
@@ -313,7 +319,7 @@ impl Flow {
     }
 
     /// 解析を止めたボーカルを読み込む。
-    fn held_vocal(&mut self, level: i16) -> TrackId {
+    pub(crate) fn held_vocal(&mut self, level: i16) -> TrackId {
         self.estimator.hold(level);
         let before = self.estimator.entered(level);
         let id = self.vocal(level);
@@ -322,7 +328,7 @@ impl Flow {
     }
 
     /// 大きさ `level` の音源の解析が、`count` 回目に入るのを待つ。
-    fn sync_analysis(&mut self, level: i16, count: usize) {
+    pub(crate) fn sync_analysis(&mut self, level: i16, count: usize) {
         let deadline = Instant::now() + WAIT_LIMIT;
         while self.estimator.entered(level) < count {
             assert!(Instant::now() < deadline, "解析に入らない");
@@ -338,20 +344,20 @@ impl Flow {
         self.sync_analysis(level, before + 1);
     }
 
-    fn wait_analyzed(&mut self, id: TrackId) {
+    pub(crate) fn wait_analyzed(&mut self, id: TrackId) {
         self.wait_until("解析が終わらない", |session| {
             !session.analysis_running(id)
         });
     }
 
     /// 解析を止めたボーカルの解析を放して、済むまで待つ。
-    fn release_analysis(&mut self, level: i16, id: TrackId) {
+    pub(crate) fn release_analysis(&mut self, level: i16, id: TrackId) {
         self.estimator.release(level);
         self.wait_analyzed(id);
     }
 
     /// 止めた判定を放して、ジョブが終わるまで待つ。 次の判定は、また止める。
-    fn finish_judgement(&mut self) {
+    pub(crate) fn finish_judgement(&mut self) {
         self.judge.release();
         self.wait_gone(JobKind::AnalyzeKaraoke);
         self.judge.hold();
@@ -375,11 +381,11 @@ impl Flow {
     }
 
     /// これまでに始めた探索の数。
-    fn searches(&self) -> usize {
+    pub(crate) fn searches(&self) -> usize {
         self.session.started_job_count_for_test(JobKind::AlignVocal)
     }
 
-    fn waiting(&self, id: TrackId) -> bool {
+    pub(crate) fn waiting(&self, id: TrackId) -> bool {
         self.session.vocal_alignment_waiting(id)
     }
 
@@ -387,7 +393,7 @@ impl Flow {
         assert!(self.session.apply(cmd.clone()), "適用できる: {cmd:?}");
     }
 
-    fn remove(&mut self, id: TrackId) {
+    pub(crate) fn remove(&mut self, id: TrackId) {
         self.apply(Command::RemoveTrack { track: id });
     }
 
@@ -412,7 +418,7 @@ impl Flow {
             .collect()
     }
 
-    fn judged(&self) -> bool {
+    pub(crate) fn judged(&self) -> bool {
         let document = self.session.committed_document();
         document
             .used_karaoke()
@@ -511,7 +517,7 @@ fn judged_karaoke() -> (Flow, TrackId) {
 }
 
 /// 探索が 1 回だけ始まり、結果がボーカルに反映される。
-fn assert_searched_once(fx: &mut Flow, vocal: TrackId) {
+pub(crate) fn assert_searched_once(fx: &mut Flow, vocal: TrackId) {
     assert_eq!(fx.searches(), 1);
     assert!(!fx.waiting(vocal));
     fx.finish_searches();

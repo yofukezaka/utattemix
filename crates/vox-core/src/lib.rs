@@ -109,6 +109,8 @@ mod registry;
 mod relink;
 #[cfg(test)]
 mod relink_tests;
+#[cfg(test)]
+mod reload_during_analysis_tests;
 mod render_jobs;
 #[cfg(test)]
 mod render_playback_tests;

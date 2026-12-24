@@ -769,6 +769,7 @@ impl Session {
     /// トラックの追加は、読み込みの完了・保留した追加の適用・`apply` の直接の呼び出しのどれでも、同じに
     /// 再生へ知らせ、`TrackAdded` を次の `poll` が返す出来事に積む。 歌ってみたボーカルのトラックの追加を適用したとき、
     /// 自動で解析する設定 (`auto_analyze`) が有効なら、そのトラックの自動の解析 (`auto_analyze_tracks`) も始める。
+    /// 新しく始めたら、編集履歴のどの版にも相手のない解析をキャンセルする (`cancel_unreachable_analyses`)。
     /// カラオケがない版にカラオケを加えたときは、同じ設定が有効なら、テンポとキーの判定 (`start_karaoke_analysis`) も始める。
     /// 同じ設定が有効なら、加えた歌ってみたボーカルと、判定を始めたときの歌ってみたボーカルのすべてを、歌い出しの
     /// 探索の待ちに入れる。 待ちの確認は呼び出し元がする。
@@ -797,7 +798,11 @@ impl Session {
             if *role == TrackRole::CoverVocal {
                 // 追加を元に戻した後は同じ識別子が使われるので、前のトラックの試した結果を消す
                 self.vocal_alignments.remove_track(added);
-                self.auto_analyze_tracks(|track| track.id == added);
+                // 加えた版を積んだ後 (Redo の側が消えた後) なので、どの版にもないボーカルの解析がすべて対象になる。
+                // 動いている解析を使うとき (始めないとき) は、キャンセルしない
+                if self.auto_analyze_tracks(|track| track.id == added) {
+                    self.cancel_unreachable_analyses();
+                }
                 // 解析を始めた後に待ちに入れる (待ち 3)
                 if self.config.auto_analyze {
                     self.waiting_alignments.insert((added, *source));
@@ -1093,7 +1098,7 @@ impl Session {
     }
 
     /// トラック `track` の解析のジョブを始める。 最後に commit した版にトラックがない、歌ってみたボーカルでない、
-    /// ソースが参照切れ、そのトラックの解析のジョブが動いている (キャンセルを要求したものは数えない) ときは、始めず
+    /// ソースが参照切れ、そのトラックを相手とする解析のジョブが動いている (`analysis_running`) ときは、始めず
     /// `None`。 完了すると、`poll` が解析結果を 1 つの履歴として積む (トランザクションの最中なら commit の後)。
     /// 失敗すると `AnalysisFailed` を返し、キャンセルでは何も返さない。
     pub fn start_analysis(&mut self, track: TrackId) -> Option<JobId> {
@@ -1614,17 +1619,55 @@ impl Session {
         self.pitch_mark_stage_hook = hook;
     }
 
-    /// トラック `track` の解析のジョブが動いているか。 キャンセルを要求したジョブは、結果を受け取る前でも数えない。
-    pub fn analysis_running(&self, track: TrackId) -> bool {
-        self.host
-            .any_active_of::<AnalyzeJob>(|job| job.track() == track)
+    /// 解析のジョブのうち、キャンセルを要求していないものの識別子 (始めた順。 テスト用)。
+    #[cfg(test)]
+    pub(crate) fn active_analyses_for_test(&self) -> Vec<JobId> {
+        self.host.active_ids_of::<AnalyzeJob>()
     }
 
-    /// トラック `track` の解析のジョブの進捗 (0〜100)。 ステータス表示の行と同じ値。 動いていない (キャンセルを
-    /// 要求したジョブを含む) ときは `None`。
-    pub fn analysis_percent(&self, track: TrackId) -> Option<u8> {
+    /// 最後に commit した版の、歌ってみたボーカル `track` の組。 トラックがないか、別の役割なら `None`。 解析のジョブの
+    /// 相手は、ジョブと組が同じ、歌ってみたボーカルのトラックだけとする。 追加を元に戻すと同じ識別子が別の音源や別の
+    /// 役割のトラックに使われるので、識別子だけでは照合しない。
+    fn cover_vocal_pair(&self, track: TrackId) -> Option<(TrackId, SourceHash)> {
+        self.history
+            .current()
+            .tracks()
+            .iter()
+            .find(|found| found.id == track && found.role == TrackRole::CoverVocal)
+            .map(|found| (found.id, found.source))
+    }
+
+    /// 編集履歴のどの版 (Redo の側を含む) にも、組が同じ歌ってみたボーカルのトラックがない解析のジョブをキャンセル
+    /// する (待たない)。 そのボーカルには戻る方法がなく、結果が使われることはない。
+    fn cancel_unreachable_analyses(&self) {
+        let reachable: HashSet<(TrackId, SourceHash)> = self
+            .history
+            .versions()
+            .iter()
+            .flat_map(|version| version.tracks())
+            .filter(|track| track.role == TrackRole::CoverVocal)
+            .map(|track| (track.id, track.source))
+            .collect();
         self.host
-            .active_percent_of::<AnalyzeJob>(|job| job.track() == track)
+            .cancel_of::<AnalyzeJob>(|job| !reachable.contains(&job.pair()));
+    }
+
+    /// トラック `track` を相手とする解析のジョブが動いているか。 相手は、最後に commit した版の歌ってみたボーカルで、
+    /// 組が同じもの (`cover_vocal_pair`)。 キャンセルを要求したジョブは、結果を受け取る前でも数えない。
+    pub fn analysis_running(&self, track: TrackId) -> bool {
+        let Some(pair) = self.cover_vocal_pair(track) else {
+            return false;
+        };
+        self.host
+            .any_active_of::<AnalyzeJob>(|job| job.pair() == pair)
+    }
+
+    /// トラック `track` を相手とする解析のジョブ (`analysis_running` と同じ照合) の進捗 (0〜100)。 ステータス表示の行と
+    /// 同じ値。 動いていない (キャンセルを要求したジョブを含む) ときは `None`。
+    pub fn analysis_percent(&self, track: TrackId) -> Option<u8> {
+        let pair = self.cover_vocal_pair(track)?;
+        self.host
+            .active_percent_of::<AnalyzeJob>(|job| job.pair() == pair)
     }
 
     /// `start_analysis` がジョブを始める条件を満たすか。
@@ -1658,10 +1701,11 @@ impl Session {
     }
 
     /// 自動の解析: 設定が有効なら、最後に commit した版の、解析結果のない歌ってみたボーカルのうち `wanted` を
-    /// 満たすトラックごとに、解析のジョブを始める (参照切れのソースと、解析のジョブが動いているトラックは始めない)。
-    pub(crate) fn auto_analyze_tracks(&mut self, wanted: impl Fn(&Track) -> bool) {
+    /// 満たすトラックごとに、解析のジョブを始める (参照切れのソースと、そのトラックを相手とする解析のジョブが動いている
+    /// トラックは始めない)。 返り値は、1 つ以上の解析を始めたか。
+    pub(crate) fn auto_analyze_tracks(&mut self, wanted: impl Fn(&Track) -> bool) -> bool {
         if !self.config.auto_analyze {
-            return;
+            return false;
         }
         let tracks: Vec<TrackId> = self
             .history
@@ -1673,14 +1717,16 @@ impl Session {
             })
             .map(|track| track.id)
             .collect();
+        let mut started = false;
         for track in tracks {
             // 動いているトラックと参照切れのソースのトラックは、`launch_analysis` が始めない
-            self.launch_analysis(track);
+            started |= self.launch_analysis(track).is_some();
         }
+        started
     }
 
-    /// 解析の完了を反映する: 最後に commit した版にそのトラック (同じ識別子で同じソース) がなければ捨てる。
-    /// あれば、解析のフレームの値とそのピッチマーク `marks` を保持の場所に加え (この順)、`ApplyAnalysis` を
+    /// 解析の完了を反映する: 最後に commit した版にそのトラック (同じ識別子で同じソースの歌ってみたボーカル) がなければ
+    /// 捨てる。 あれば、解析のフレームの値とそのピッチマーク `marks` を保持の場所に加え (この順)、`ApplyAnalysis` を
     /// 適用する (トランザクションの最中は保留して、commit の後に適用する)。 ピッチマークはドキュメントの版ではない。
     /// `marks` が狭義に増えない列 (起きないはずの入力) のときは、ピッチマークだけを加えずに警告をログに書き、解析は
     /// 反映する (ピッチマークのない組は、あとで別の手順で求められる)。
@@ -1691,13 +1737,7 @@ impl Session {
         output: VocalAnalysisOutput,
         marks: Vec<SourceFrame>,
     ) {
-        let present = self
-            .history
-            .current()
-            .tracks()
-            .iter()
-            .any(|candidate| candidate.id == track && candidate.source == source);
-        if !present {
+        if self.cover_vocal_pair(track) != Some((track, source)) {
             return;
         }
         let VocalAnalysisOutput { frames, notes } = output;
@@ -1723,21 +1763,17 @@ impl Session {
         });
     }
 
-    /// 解析の失敗を反映する: 最後に commit した版にそのトラックがあるときだけ、`AnalysisFailed` を知らせる。
+    /// 解析の失敗を反映する: 最後に commit した版にそのトラック (同じ識別子で同じソースの歌ってみたボーカル) があるとき
+    /// だけ、`AnalysisFailed` を知らせる。
     pub(crate) fn analysis_failed(
         &mut self,
         track: TrackId,
+        source: SourceHash,
         track_name: &str,
         failure: AnalysisFailure,
         events: &mut Vec<SessionEvent>,
     ) {
-        let present = self
-            .history
-            .current()
-            .tracks()
-            .iter()
-            .any(|candidate| candidate.id == track);
-        if present {
+        if self.cover_vocal_pair(track) == Some((track, source)) {
             events.push(SessionEvent::AnalysisFailed {
                 track_name: track_name.to_string(),
                 failure,
