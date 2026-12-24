@@ -8,7 +8,7 @@
 
 use egui::accesskit::{Role, Toggled};
 use egui::{Color32, Shape};
-use vox_core::{Command, TempoSection, TempoSections, TimeSignature};
+use vox_core::{Command, KeyMode, MusicalKey, TempoSection, TempoSections, TimeSignature};
 
 use super::audio::{read_left, speakers};
 use super::project::{edit_project, make_project, set_value};
@@ -808,6 +808,13 @@ fn the_longest_readouts_do_not_reach_the_compare_parts_at_1280_px() {
     let mut fixture = Fixture::new("tb-grid-1280");
     fixture.load_silent_karaoke(200);
     fixture.detect_tempo(&[(None, 120.25)]);
+    // キーも最も長い表示 (`F# major 推定`) にする
+    let key_of = |tonic, mode| MusicalKey::new(tonic, mode).expect("主音の番号は 0 以上 11 以下");
+    fixture.detect_keys([
+        key_of(6, KeyMode::Major),
+        key_of(3, KeyMode::Minor),
+        key_of(11, KeyMode::Major),
+    ]);
     fixture.apply_tempo(Command::SetTimeSignature {
         time_signature: TimeSignature::SixEight,
     });
@@ -817,7 +824,9 @@ fn the_longest_readouts_do_not_reach_the_compare_parts_at_1280_px() {
     fixture.assert_readouts(["100 小節 6 拍", "120.25 BPM 推定", "6/8"], "最も長い表示");
     let toolbar = must(fixture.app().layout().toolbar, "toolbar");
     assert!(toolbar.width() <= 1280.0, "{toolbar:?}");
-    let key = fixture.combo_with_value("キーなし").map(|node| node.rect());
+    let key = fixture
+        .combo_with_value("F# major 推定")
+        .map(|node| node.rect());
     let key = must(key, "キーの選択");
     let compare = fixture.label_rect("比較して聴く");
     assert!(key.right() < compare.left(), "{key:?} {compare:?}");

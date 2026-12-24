@@ -5,9 +5,10 @@ use std::sync::Arc;
 
 use vox_analysis::AnalyzedNote;
 use vox_model::{
-    AnalysisHash, Cents, Document, FrameCount, FrameOffset, MusicalKey, Note, NoteId, OutputSpan,
-    PAN_MAX, PAN_MIN, Phrase, Seconds, SourceFrame, SourceHash, TempoSections, TimeSignature,
-    Track, TrackId, TrackKey, TrackRole, VOLUME_DB_MAX, VOLUME_DB_MIN, VocalAnalysis,
+    AnalysisHash, Cents, Document, FrameCount, FrameOffset, KeyChoice, MusicalKey, Note, NoteId,
+    OutputSpan, PAN_MAX, PAN_MIN, Phrase, Seconds, SourceFrame, SourceHash, TempoSections,
+    TimeSignature, Track, TrackId, TrackKey, TrackRole, VOLUME_DB_MAX, VOLUME_DB_MIN,
+    VocalAnalysis,
 };
 
 use crate::analysis_result::merge_analysis;
@@ -197,8 +198,9 @@ pub enum Command {
         track: TrackId,
         notes: Vec<NoteId>,
     },
-    /// ドキュメントのキーを `key` にする (`None` はキーなし)。 今のキーと同じなら、何も変えない。
-    /// 補正の記録 (`auto_pitch`) と、トラック・音符は変えない。
+    /// ドキュメントのキーの手の値を `key` にする (`None` は手で選んだ「キーなし」)。 手の値と同じなら、何も変えない。
+    /// 有効なキーと同じでも、手の値がなければ手の値にする (「推定」が消える)。
+    /// 判定値と、補正の記録 (`auto_pitch`)、トラック・音符は変えない。
     SetKey {
         key: Option<MusicalKey>,
     },
@@ -493,7 +495,7 @@ impl Command {
                 edit_selected_notes(doc, *track, notes, note_edit::reset_to_analysis)
             }
             Command::SetKey { key } => {
-                if doc.key() == *key {
+                if doc.song_key().manual == Some(KeyChoice::from(*key)) {
                     return None;
                 }
                 Some(doc.with_key(*key))
@@ -4418,8 +4420,11 @@ mod tests {
     #[test]
     fn set_key_to_the_same_key_is_none() {
         let (reg, doc) = sm_setup("setkeysame", sm_standard());
+        // 未判定の「キーなし」は、手で選んだ値になる。 手の値と同じ「キーなし」は何も変えない
         let none = Command::SetKey { key: None };
-        assert_eq!(none.apply_to(&doc, &reg.registry), None);
+        let chosen_none = applied(&none, &doc, &reg);
+        assert_eq!(chosen_none.song_key().manual, Some(KeyChoice::NoKey));
+        assert_eq!(none.apply_to(&chosen_none, &reg.registry), None);
 
         let set = Command::SetKey {
             key: Some(a_minor()),

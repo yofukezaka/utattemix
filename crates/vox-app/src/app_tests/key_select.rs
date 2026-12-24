@@ -3,7 +3,7 @@
 //! 期待値は feature doc の literal。 キーの名前は `### キーの型` の表の 24 個と「キーなし」。
 
 use eframe::egui::Modifiers;
-use vox_core::{Command, KeyMode, MusicalKey, TrackId};
+use vox_core::{Command, KeyChoice, KeyMode, MusicalKey, TimeSignature, TrackId};
 
 use super::project::LOST_HISTORY;
 use super::*;
@@ -481,4 +481,494 @@ fn k8_last_item_is_reachable() {
         fixture.session().document().key(),
         Some(key(11, KeyMode::Minor))
     );
+}
+
+// ---- f133: 候補と「推定」 (検証項目 C1〜C6、実装計画の Review Focus 1〜5) ----
+
+/// 判定値を使っているときの、判定の 1 位の表示。
+const E_ESTIMATED: &str = "E major 推定";
+/// 見出し。
+const ESTIMATED_HEADING: &str = "推定";
+const ALL_KEYS_HEADING: &str = "すべてのキー";
+/// 手の値を消す項目。
+const RESET: &str = "自動判定の値に戻す";
+/// 判定値の 3 つの候補の、読み上げの名前 (可能性の高い順)。
+const CANDIDATES: [&str; 3] = ["推定 E major", "推定 C# minor", "推定 A major"];
+
+/// 判定値。 1 位 E major、2 位 C# minor、3 位 A major。
+fn detected_keys() -> [MusicalKey; 3] {
+    [
+        key(4, KeyMode::Major),
+        key(1, KeyMode::Minor),
+        key(9, KeyMode::Major),
+    ]
+}
+
+impl Fixture {
+    /// 読み込み済みのカラオケ (トラック 0) に、キーの判定値を入れる。
+    #[track_caller]
+    pub(super) fn detect_keys(&mut self, keys: [MusicalKey; 3]) {
+        let track = self.track_id(0);
+        let source = self.track_at(0).source;
+        self.apply_tempo(Command::ApplyKaraokeAnalysis {
+            track,
+            source,
+            tempo: None,
+            key: Some(keys),
+        });
+    }
+
+    /// 無音のカラオケを読み込み、`detected_keys` を判定値にした画面。
+    fn with_detected_keys(label: &str) -> Fixture {
+        let mut fixture = Fixture::new(label);
+        fixture.load_silent_karaoke(2);
+        fixture.detect_keys(detected_keys());
+        fixture
+    }
+
+    fn manual_key(&self) -> Option<KeyChoice> {
+        self.session().document().song_key().manual
+    }
+
+    /// ツールバーとガイドの、キーの欄の文字。
+    fn key_texts(&self) -> [Option<String>; 2] {
+        let guide = self
+            .guide_key_node()
+            .and_then(|node| node.accesskit_node().value());
+        [self.key_text(), guide]
+    }
+
+    #[track_caller]
+    fn assert_key_texts(&self, expected: &str, what: &str) {
+        let expected = Some(expected.to_string());
+        assert_eq!(
+            self.key_texts(),
+            [expected.clone(), expected],
+            "{what}: [ツールバー, ガイド]"
+        );
+    }
+
+    /// 開いている一覧の、見出しと項目の読み上げを上から順に (見出しはラベルの値、項目はボタンの名前)。
+    fn popup_entries(&self) -> Vec<String> {
+        let popup = self
+            .harness
+            .root()
+            .children_recursive()
+            .find(|node| node.accesskit_node().role() == egui::accesskit::Role::ListBox);
+        assert!(popup.is_some(), "一覧が開いている");
+        popup
+            .map(|popup| {
+                popup
+                    .children_recursive()
+                    .filter_map(|node| {
+                        let access = node.accesskit_node();
+                        match access.role() {
+                            egui::accesskit::Role::Label => access.value(),
+                            egui::accesskit::Role::Button => access.label(),
+                            _ => None,
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// 開いている一覧の、選択の見た目の項目の読み上げの名前 (上から順)。
+    fn selected_items(&self) -> Vec<String> {
+        self.popup_choices()
+            .iter()
+            .filter(|node| node.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True))
+            .filter_map(|node| node.accesskit_node().label())
+            .collect()
+    }
+
+    /// ツールバーの開いている一覧の見える範囲に描かれた文字を、上から順に。
+    fn painted_list_texts(&self) -> Vec<String> {
+        // 一覧の文字の切り取りの範囲は、一覧の見える範囲そのもの (後ろの部品の文字は、切り取りの範囲が違う)
+        let viewport = self.key_list_viewport();
+        let mut texts: Vec<(f32, String)> = Vec::new();
+        let mut pending: Vec<(&egui::Shape, egui::Rect)> = Vec::new();
+        for clipped in &self.harness.output().shapes {
+            pending.push((&clipped.shape, clipped.clip_rect));
+        }
+        while let Some((shape, clip)) = pending.pop() {
+            match shape {
+                egui::Shape::Vec(shapes) => {
+                    pending.extend(shapes.iter().map(|inner| (inner, clip)))
+                }
+                egui::Shape::Text(text)
+                    if clip == viewport && viewport.contains_rect(text.visual_bounding_rect()) =>
+                {
+                    texts.push((
+                        text.visual_bounding_rect().center().y,
+                        text.galley.text().to_string(),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        texts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        texts.into_iter().map(|(_, text)| text).collect()
+    }
+
+    fn close_key_list(&mut self) {
+        self.harness.key_press(egui::Key::Escape);
+        self.harness.run_steps(3);
+        assert!(self.popup_choices().is_empty(), "一覧が閉じた");
+    }
+}
+
+#[test]
+fn c1_only_a_detected_key_in_use_is_marked_as_estimated() {
+    let mut fixture = Fixture::new("ks-c1-none");
+    fixture.harness.run_steps(3);
+    fixture.assert_key_texts(NO_KEY, "未判定");
+    fixture.set_key(None);
+    fixture.assert_key_texts(NO_KEY, "判定値なしで、手の「キーなし」");
+
+    let mut fixture = Fixture::with_detected_keys("ks-c1");
+    fixture.assert_key_texts(E_ESTIMATED, "判定値だけ");
+    fixture.set_key(Some(key(9, KeyMode::Minor)));
+    fixture.assert_key_texts("A minor", "手の値");
+    fixture.set_key(None);
+    fixture.assert_key_texts(NO_KEY, "手の「キーなし」");
+    fixture.set_key(Some(key(4, KeyMode::Major)));
+    fixture.assert_key_texts("E major", "判定の 1 位と同じ手の値");
+}
+
+#[test]
+fn c2_the_candidates_come_first_and_the_selected_key_is_marked_on_both_sides() {
+    let mut fixture = Fixture::with_detected_keys("ks-c2");
+    fixture.open_key_list();
+    let expected: Vec<String> = [ESTIMATED_HEADING]
+        .into_iter()
+        .chain(CANDIDATES)
+        .chain([ALL_KEYS_HEADING])
+        .chain(NAMES)
+        .map(String::from)
+        .collect();
+    assert_eq!(fixture.popup_entries(), expected, "判定値だけ");
+    assert_eq!(fixture.selected_items(), ["推定 E major", "E major"]);
+    // 画面の文字は、候補にも「推定」を付けず、キーの名前だけ
+    let painted = fixture.painted_list_texts();
+    assert_eq!(
+        painted.iter().take(7).collect::<Vec<_>>(),
+        [
+            "推定",
+            "E major",
+            "C# minor",
+            "A major",
+            "すべてのキー",
+            "キーなし",
+            "C major"
+        ],
+        "{painted:?}"
+    );
+    fixture.close_key_list();
+
+    // 2 位と同じ手の値
+    fixture.set_key(Some(key(1, KeyMode::Minor)));
+    fixture.open_key_list();
+    assert_eq!(fixture.selected_items(), ["推定 C# minor", "C# minor"]);
+    fixture.close_key_list();
+
+    // 手で選んだ「キーなし」では、候補はどれも選択の見た目にならない
+    fixture.set_key(None);
+    fixture.open_key_list();
+    assert_eq!(fixture.selected_items(), [NO_KEY]);
+}
+
+#[test]
+fn c2_without_a_detected_key_the_list_has_no_heading() {
+    let mut fixture = Fixture::new("ks-c2-none");
+    fixture.load_silent_karaoke(2);
+    fixture.set_key(Some(key(9, KeyMode::Minor)));
+    fixture.open_key_list();
+    assert_eq!(fixture.popup_entries(), NAMES.map(String::from).to_vec());
+    assert_eq!(fixture.selected_items(), ["A minor"]);
+}
+
+#[test]
+fn c3_choosing_the_detected_key_again_makes_it_manual() {
+    let mut fixture = Fixture::with_detected_keys("ks-c3");
+    for item in ["推定 E major", "E major"] {
+        let history = fixture.history();
+        assert_eq!(fixture.manual_key(), None, "{item}: 選ぶ前");
+
+        fixture.choose_key(item);
+        assert_eq!(
+            fixture.session().document().key(),
+            Some(key(4, KeyMode::Major)),
+            "{item}"
+        );
+        assert_eq!(
+            fixture.manual_key(),
+            Some(KeyChoice::Key(key(4, KeyMode::Major))),
+            "{item}"
+        );
+        fixture.assert_key_texts("E major", item);
+        assert_eq!(fixture.history(), history + 1, "{item}");
+
+        fixture.press("元に戻す");
+        assert_eq!(fixture.manual_key(), None, "{item}: 元に戻す");
+        fixture.assert_key_texts(E_ESTIMATED, item);
+    }
+}
+
+#[test]
+fn c4_choosing_the_manual_value_again_adds_no_history() {
+    let mut fixture = Fixture::with_detected_keys("ks-c4");
+    for (manual, item) in [
+        (Some(key(9, KeyMode::Minor)), "A minor"),
+        (Some(key(1, KeyMode::Minor)), "推定 C# minor"),
+        (Some(key(1, KeyMode::Minor)), "C# minor"),
+        (None, NO_KEY),
+    ] {
+        fixture.set_key(manual);
+        let history = fixture.history();
+        fixture.choose_key(item);
+        assert_eq!(fixture.history(), history, "{item}");
+        assert_eq!(
+            fixture.manual_key(),
+            Some(KeyChoice::from(manual)),
+            "{item}"
+        );
+    }
+}
+
+#[test]
+fn c4_no_key_chosen_before_the_detection_stays_after_it() {
+    let mut fixture = Fixture::new("ks-c4-none");
+    fixture.load_silent_karaoke(2);
+    let history = fixture.history();
+
+    fixture.choose_key(NO_KEY);
+    assert_eq!(fixture.manual_key(), Some(KeyChoice::NoKey));
+    assert_eq!(fixture.history(), history + 1);
+
+    fixture.detect_keys(detected_keys());
+    assert_eq!(fixture.session().document().key(), None, "判定値を入れた後");
+    fixture.assert_key_texts(NO_KEY, "判定値を入れた後");
+}
+
+#[test]
+fn c5_reset_is_listed_only_with_both_a_detected_and_a_manual_key() {
+    let mut fixture = Fixture::new("ks-c5-list");
+    fixture.load_silent_karaoke(2);
+    let listed = |fixture: &mut Fixture| {
+        fixture.open_key_list();
+        let listed = fixture.popup_entries().iter().any(|entry| entry == RESET);
+        fixture.close_key_list();
+        listed
+    };
+    assert!(!listed(&mut fixture), "どちらもなし");
+    fixture.set_key(Some(key(9, KeyMode::Minor)));
+    assert!(!listed(&mut fixture), "手の値だけ");
+    fixture.detect_keys(detected_keys());
+    assert!(listed(&mut fixture), "両方");
+
+    // 候補の後、「すべてのキー」の前に置く
+    fixture.open_key_list();
+    let expected: Vec<String> = [ESTIMATED_HEADING]
+        .into_iter()
+        .chain(CANDIDATES)
+        .chain([RESET, ALL_KEYS_HEADING])
+        .chain(NAMES)
+        .map(String::from)
+        .collect();
+    assert_eq!(fixture.popup_entries(), expected);
+    fixture.close_key_list();
+
+    fixture.set_key(None);
+    assert!(listed(&mut fixture), "手の「キーなし」と判定値");
+
+    let mut fixture = Fixture::with_detected_keys("ks-c5-detected");
+    assert!(!listed(&mut fixture), "判定値だけ");
+}
+
+#[test]
+fn c5_reset_restores_the_first_candidate_and_leaves_the_tempo() {
+    let mut fixture = Fixture::with_detected_keys("ks-c5");
+    fixture.set_bpm(0.0, 100.0);
+    fixture.apply_tempo(Command::SetTimeSignature {
+        time_signature: TimeSignature::SixEight,
+    });
+    let tempo = fixture.session().document().tempo().clone();
+    fixture.set_key(Some(key(9, KeyMode::Minor)));
+
+    let in_toolbar: fn(&mut Fixture) = |fixture| fixture.choose_key(RESET);
+    let in_guide: fn(&mut Fixture) = |fixture| fixture.choose_key_in_guide(RESET);
+    for (choose, place) in [(in_toolbar, "ツールバー"), (in_guide, "ガイド")] {
+        let history = fixture.history();
+        choose(&mut fixture);
+        assert_eq!(fixture.manual_key(), None, "{place}");
+        assert_eq!(
+            fixture.session().document().key(),
+            Some(key(4, KeyMode::Major)),
+            "{place}"
+        );
+        fixture.assert_key_texts(E_ESTIMATED, place);
+        assert_eq!(fixture.history(), history + 1, "{place}");
+        assert_eq!(fixture.session().document().tempo(), &tempo, "{place}");
+
+        fixture.press("元に戻す");
+        assert_eq!(
+            fixture.manual_key(),
+            Some(KeyChoice::Key(key(9, KeyMode::Minor))),
+            "{place}: 元に戻す"
+        );
+        fixture.assert_key_texts("A minor", place);
+    }
+
+    // 判定の 1 位と同じ名前の手の値からも戻せる (キーの名前は変わらず、「推定」が付く)
+    fixture.set_key(Some(key(4, KeyMode::Major)));
+    fixture.assert_key_texts("E major", "戻す前");
+    fixture.choose_key(RESET);
+    fixture.assert_key_texts(E_ESTIMATED, "戻した後");
+}
+
+#[test]
+fn c6_the_second_and_third_candidates_become_the_manual_key() {
+    let mut fixture = Fixture::with_detected_keys("ks-c6");
+    let history = fixture.history();
+
+    fixture.choose_key("推定 C# minor");
+    assert_eq!(
+        fixture.manual_key(),
+        Some(KeyChoice::Key(key(1, KeyMode::Minor)))
+    );
+    fixture.assert_key_texts("C# minor", "2 位");
+    assert_eq!(fixture.history(), history + 1);
+
+    fixture.choose_key_in_guide("推定 A major");
+    assert_eq!(
+        fixture.manual_key(),
+        Some(KeyChoice::Key(key(9, KeyMode::Major)))
+    );
+    fixture.assert_key_texts("A major", "3 位 (ガイド)");
+    assert_eq!(fixture.history(), history + 2);
+
+    // 同じ名前の項目は、読み上げの名前で区別できる
+    fixture.open_key_list();
+    let entries = fixture.popup_entries();
+    for name in ["E major", "C# minor", "A major"] {
+        for label in [name.to_string(), format!("推定 {name}")] {
+            let count = entries.iter().filter(|entry| **entry == label).count();
+            assert_eq!(count, 1, "「{label}」: {entries:?}");
+        }
+    }
+}
+
+/// 一覧が画面に入らなくても、判定値がある一覧の最後の項目までスクロールで届く。
+#[test]
+fn the_last_item_of_the_list_with_candidates_is_reachable() {
+    let mut fixture = Fixture::with_detected_keys("ks-f133-last");
+    fixture.set_key(Some(key(9, KeyMode::Minor)));
+    fixture.choose_key("B minor");
+    fixture.assert_key_texts("B minor", "最後の項目");
+}
+
+#[test]
+fn the_key_select_width_does_not_depend_on_the_value() {
+    let mut fixture = Fixture::new("ks-f133-width");
+    fixture.load_silent_karaoke(2);
+    let spacing = fixture.harness.ctx.global_style().spacing.clone();
+    let chrome = spacing.icon_width + spacing.icon_spacing + 2.0 * spacing.button_padding.x;
+    let longest = NAMES
+        .iter()
+        .map(|name| fixture.text_width(&format!("{name} 推定")))
+        .fold(0.0_f32, f32::max);
+    let width = |fixture: &Fixture| {
+        fixture
+            .toolbar_key_node()
+            .map(|node| node.rect().width())
+            .unwrap_or_default()
+    };
+    let undetected = width(&fixture);
+    assert!(
+        undetected >= longest + chrome,
+        "判定値がなくても「推定」の付いた最も長い表示の幅: {undetected}、{longest} + {chrome}"
+    );
+
+    let mut keys = detected_keys();
+    keys[0] = key(6, KeyMode::Major);
+    fixture.detect_keys(keys);
+    for (manual, text) in [
+        (None, "F# major 推定"),
+        (Some(KeyChoice::NoKey), NO_KEY),
+        (Some(KeyChoice::Key(key(4, KeyMode::Major))), "E major"),
+    ] {
+        if let Some(choice) = manual {
+            fixture.set_key(choice.key());
+        }
+        assert_eq!(fixture.key_text().as_deref(), Some(text));
+        assert_eq!(
+            fixture.key_name_painted(text),
+            Some(false),
+            "{text} の全文が描かれ、省略されない"
+        );
+        assert_close(f64::from(width(&fixture)), f64::from(undetected), text);
+    }
+}
+
+#[test]
+fn the_longest_key_text_fits_in_the_narrowest_guide() {
+    let mut fixture = Fixture::new("ks-f133-guide");
+    fixture.load_silent_karaoke(2);
+    let mut keys = detected_keys();
+    keys[0] = key(6, KeyMode::Major);
+    fixture.detect_keys(keys);
+    fixture.narrow_side_pane();
+
+    let area = must(fixture.app().layout().guide, "guide");
+    let node = fixture.guide_key_node();
+    assert_eq!(
+        node.as_ref().and_then(|node| node.accesskit_node().value()),
+        Some("F# major 推定".to_string())
+    );
+    let combo = node.map_or(egui::Rect::NOTHING, |node| node.rect());
+    assert!(area.contains_rect(combo), "{combo:?} {area:?}");
+    let elided = fixture.shapes().into_iter().find_map(|shape| match shape {
+        egui::Shape::Text(text)
+            if text.galley.text() == "F# major 推定"
+                && combo.contains_rect(text.visual_bounding_rect()) =>
+        {
+            Some(text.galley.elided)
+        }
+        _ => None,
+    });
+    assert_eq!(elided, Some(false), "全文が描かれ、省略されない");
+}
+
+/// 入力中の欄の値が先に、別の履歴で確定してから、キーが判定値に戻る。
+#[test]
+fn reset_key_command_commits_the_typed_text_first() {
+    let mut fixture = Fixture::with_detected_keys("ks-f133-pending");
+    fixture.set_key(Some(key(9, KeyMode::Minor)));
+    fixture.show_detail();
+    fixture.click_row(0);
+    let name = fixture.track_at(0).name.clone();
+    let history = fixture.history();
+
+    fixture.replace_text("名前", "bc");
+    assert_eq!(fixture.track_at(0).name, name, "確定前");
+    fixture
+        .harness
+        .state_mut()
+        .run_toolbar_command(ToolbarCommand::ResetKey);
+    fixture.harness.run();
+
+    assert_eq!(fixture.track_at(0).name, "bc", "欄の値が先に確定する");
+    assert_eq!(fixture.manual_key(), None);
+    assert_eq!(fixture.history(), history + 2);
+
+    fixture.press("元に戻す");
+    assert_eq!(
+        fixture.manual_key(),
+        Some(KeyChoice::Key(key(9, KeyMode::Minor))),
+        "1 回目はキー"
+    );
+    assert_eq!(fixture.track_at(0).name, "bc");
+    fixture.press("元に戻す");
+    assert_eq!(fixture.track_at(0).name, name, "2 回目は欄の値");
 }

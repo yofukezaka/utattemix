@@ -191,10 +191,10 @@ fn b2_other_widgets_keep_the_default_padding() {
     );
     assert_close(f64::from(rect.height()), 32.0, "見出しの高さ");
 
-    // (b) ツールバーのキーの選択の幅 = 最も長い名前の幅 + 矢印 (`icon_width`) + 矢印との間 (`icon_spacing`) + 2 × 8 (既定の余白の横)
+    // (b) ツールバーのキーの選択の幅 = `推定` を付けた最も長い名前の幅 + 矢印 (`icon_width`) + 矢印との間 (`icon_spacing`) + 2 × 8 (既定の余白の横)
     let widest = std::iter::once("キーなし")
         .chain(vox_core::MusicalKey::ALL.iter().map(|key| key.name()))
-        .map(|name| f64::from(button_text_size(&ctx, name).x))
+        .map(|name| f64::from(button_text_size(&ctx, &format!("{name} 推定")).x))
         .fold(0.0_f64, f64::max);
     let spacing = ctx.global_style().spacing.clone();
     let toolbar_key = fixture
