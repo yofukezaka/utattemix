@@ -306,7 +306,7 @@ fn k10_the_item_works_without_the_analysis_frames() {
 // ---- タイミングの自動の値 (`docs/superpowers/specs/2026-12-22-f137-quantize-layer.md` の N7・N8) ----
 
 /// `made` に、開始位置と長さの自動の値 (`timing.quantize`) を持たせた音符。
-fn auto(mut made: Note, start_ms: i64, len_ms: i64) -> Note {
+pub(super) fn auto(mut made: Note, start_ms: i64, len_ms: i64) -> Note {
     made.timing.quantize = Some(OutputSpan {
         start: TrackFrame(frames_of_ms(start_ms)),
         len: FrameCount(frames_of_ms(len_ms) as u64),
@@ -314,7 +314,7 @@ fn auto(mut made: Note, start_ms: i64, len_ms: i64) -> Note {
     made
 }
 
-fn quantize_of(fixture: &Fixture, id: u64) -> Option<(i64, u64)> {
+pub(super) fn quantize_of(fixture: &Fixture, id: u64) -> Option<(i64, u64)> {
     note_of(fixture, id)
         .timing
         .quantize

@@ -25,6 +25,7 @@ use super::time_map_view::{attached_scene, manual_line_ranges, moved, scene, voi
 use super::timing_drag::{
     BODY_Y, displaced_in_front, frames_of_ms, gapped, lone, note_of, timed, timing_of, voiced,
 };
+use super::timing_menu::{auto, quantize_of};
 use super::vocal_editor::{SCROLL_NOTCHES, curve_paths, near, note, note_a, note_b};
 use super::*;
 
@@ -793,6 +794,36 @@ fn o8_a_heard_position_that_cannot_be_kept() {
         assert_eq!(fixture.reason_texts(), expected, "x {x}");
         assert_eq!(src_of(&fixture, 2), src_ms(9400, 9700), "x {x}");
     }
+}
+
+// ---- f138: 補正のために止まった理由 ----
+
+const CORRECTED_POSITION: &str = "この音符か近くの音符のタイミングを補正してあるため、これ以上動かせません。先にその音符を選び、「詳細」の「選択中の音符の補正を消す」を使うと動かせます。音の高さの補正も一緒に消えます。";
+
+#[test]
+fn f138_a_corrected_position_that_cannot_be_kept() {
+    // 1 は自動の値で 9300〜9400 の最短 (100 ms) に縮んでいる。 2 の線 (x 940) を前へ動かすと 1 が最短を割る
+    let mut fixture = scene(
+        "f138-reason",
+        vec![auto(timed(1, 9100, 9400), 9300, 100), timed(2, 9400, 9700)],
+        Some(voiced(&[(9100, 9700)])),
+    );
+    assert_eq!(quantize_of(&fixture, 2), None, "前提");
+    fixture.turn_onsets_on();
+    let history = fixture.history();
+
+    fixture.press_and_move((940.0, BODY_Y), (950.0, BODY_Y));
+    assert_eq!(fixture.reason_texts(), [""; 0], "後ろへは動く");
+    for (x, expected) in [(940.0, &[][..]), (939.5, &[CORRECTED_POSITION][..])] {
+        let to = at(&fixture, x, BODY_Y);
+        fixture.move_to(to);
+        assert_eq!(fixture.reason_texts(), expected, "x {x}");
+        assert_eq!(src_of(&fixture, 2), src_ms(9400, 9700), "x {x}");
+    }
+    let to = at(&fixture, 939.5, BODY_Y);
+    fixture.release_with(to, NONE);
+    fixture.harness.run();
+    assert_eq!(fixture.history(), history, "動いていないので積まない");
 }
 
 // ---- O13: 白い線 ----

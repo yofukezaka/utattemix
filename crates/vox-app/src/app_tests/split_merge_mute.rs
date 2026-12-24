@@ -13,8 +13,9 @@ use vox_core::{AnalysisFrames, Cents, Command, FrameClass, Note, NoteId, VocalAn
 use vox_testkit::wav_pcm16;
 
 use super::note_selection::{at, ids};
-use super::time_map_view::{bodies, moved, scene, voiced_at};
+use super::time_map_view::{bodies, moved, quantized, scene, voiced_at};
 use super::timing_drag::{R2, R3, hand, timed, voiced};
+use super::timing_menu::quantize_of;
 use super::timing_nudge::rows_below_name;
 use super::vocal_editor::{RATE, SCROLL_NOTCHES, note, note_fill};
 use super::*;
@@ -1937,4 +1938,85 @@ fn a_refused_merge_plan_is_kept_too() {
     fixture.harness.run_steps(5);
     assert!(fixture.item_disabled(MERGE_LABEL), "前提");
     assert_eq!(fixture.app().plan_builds().1, 1);
+}
+
+// ---- f138: 自動の値 (`timing.quantize`) を持つ音符の分割と結合 ----
+//
+// 場面は f120 のものと同じ解析のフレームを使う。 識別子 1 は、自動の値で +4800 (10 px) の x 110 から置く。
+// 分割と結合の白い線は境界の印で出るので、時間の手の値 (`timing.manual`) がないことを確かめる。
+
+fn quantized_n1() -> Note {
+    quantized(n1(), 52800, 24000)
+}
+
+#[test]
+fn f138_s_splits_a_quantized_note_in_one_step_without_manual_timings() {
+    let mut fixture = timed_scene("f138-split", vec![vec![quantized_n1()], vec![n3()]]);
+    assert_eq!(fixture.body_spans(), [(110, 160), (300, 350)]);
+    let history = fixture.history();
+
+    // x 135 = 出力時刻 64800 = 識別子 1 の中の元音源時刻 60000
+    fixture.hover(at(&fixture, 135.0, BODY_Y));
+    fixture.press_key_in_one_frame(NONE, Key::S);
+
+    assert_eq!(fixture.note_ids(), [1, 100, 3]);
+    assert_eq!(fixture.src_of(1), (48000, 60000));
+    assert_eq!(fixture.history(), history + 1);
+    assert_eq!(quantize_of(&fixture, 1), Some((52800, 12000)));
+    assert_eq!(quantize_of(&fixture, 100), Some((64800, 12000)));
+    for id in [1, 100, 3] {
+        assert_eq!(fixture.manual_timing_of(id), None, "音符 {id}");
+    }
+    assert_eq!(
+        fixture.placed(),
+        [(52800, 12000), (64800, 12000), (144_000, 24000)]
+    );
+}
+
+#[test]
+fn f138_j_and_both_menus_merge_quantized_notes_in_one_step_without_manual_timings() {
+    for name in MERGE_OPERATIONS {
+        // 識別子 2 は自動の値を持たず、始まりは 72000 のまま。 識別子 1 はそこまでに縮む
+        let mut fixture = timed_scene("f138-merge", vec![vec![quantized_n1(), n2()], vec![n3()]]);
+        assert_eq!(
+            fixture.placed(),
+            [(52800, 19200), (72000, 24000), (144_000, 24000)],
+            "{name}"
+        );
+        fixture.select(&[1, 2]);
+        let history = fixture.history();
+
+        fixture.merge_by(name, 135.0);
+
+        assert_eq!(fixture.note_ids(), [1, 3], "{name}");
+        assert_eq!(fixture.history(), history + 1, "{name}");
+        assert_eq!(quantize_of(&fixture, 1), Some((52800, 43200)), "{name}");
+        assert_eq!(fixture.manual_timing_of(1), None, "{name}");
+        assert_eq!(
+            fixture.placed(),
+            [(52800, 43200), (144_000, 24000)],
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn f138_quantized_notes_cannot_be_split_or_merged_without_the_analysis_frames() {
+    // 解析のフレームを得られないとき (セッションが持たないハッシュ) は、S も J も何もせず、項目は選べない
+    let mut fixture = Fixture::vocal_fixture("f138-no-frames");
+    fixture.install_analysis(vec![quantized_n1(), n2(), n3()], None);
+    fixture.select(&[1, 2]);
+    let before = Arc::clone(fixture.session().document());
+    let history = fixture.history();
+
+    fixture.hover(at(&fixture, 125.0, BODY_Y));
+    fixture.press_key_in_one_frame(NONE, Key::S);
+    fixture.press_key_in_one_frame(NONE, Key::J);
+    assert!(fixture.edit_item_is_disabled("音符を結合"));
+    fixture.open_note_menu_at(at(&fixture, 125.0, BODY_Y));
+    assert!(fixture.item_disabled(SPLIT_LABEL));
+    assert!(fixture.item_disabled(MERGE_LABEL));
+
+    assert!(**fixture.session().document() == *before);
+    assert_eq!(fixture.history(), history);
 }

@@ -1388,6 +1388,8 @@ fn u6_every_movement_matches_the_direct_check_with_quantizes() {
     // 書く値の数。 [手の値あり, 自動の値あり, 触らない音符の直しあり]
     let mut writes = [0, 0, 0];
     let mut beyond = 0;
+    // コマンドを当てた版を調べた位置の数
+    let mut applied = 0;
     for (number, song) in quantized_brute_songs().iter().enumerate() {
         let m0 = song.time_map();
         for note in &song.notes {
@@ -1414,13 +1416,20 @@ fn u6_every_movement_matches_the_direct_check_with_quantizes() {
             }
             let (from, len) = spans_of(&m0)[song.index(id)];
             let mut plan = plan_of(song, id);
+            // 値を書く位置は、1 回ずつコマンドを当てて、自動の値と置かれた位置の一致も確かめる
+            let mut checked = HashSet::new();
             for delta in outward(from + 30, len as i64 + 30) {
+                let got = full(plan.step(delta), id);
                 assert_eq!(
-                    full(plan.step(delta), id),
+                    got,
                     expected(song, &m0, id, delta, &walks),
                     "曲 {number} {:?}、音符 {id}、移動量 {delta}",
                     song.contents()
                 );
+                if got.1.is_some() && checked.insert(got.0) {
+                    assert_starts_settled(&applied_full(song, id, &got));
+                    applied += 1;
+                }
             }
             for delta in [-100_000, 100_000] {
                 assert_eq!(
@@ -1432,6 +1441,7 @@ fn u6_every_movement_matches_the_direct_check_with_quantizes() {
             }
         }
     }
+    assert!(applied > 1000, "当てた版が少ない: {applied}");
     assert!(
         counts.0 > 20 && counts.1 > 20 && counts.2 > 20,
         "総当たりが偏っている: {counts:?}"
