@@ -1053,16 +1053,7 @@ impl Session {
             return None;
         }
         let karaoke = self.history.current().used_karaoke()?;
-        let pcm = self.registry.pcm(&karaoke.source)?;
-        let source = self.registry.get(&karaoke.source)?.clone();
-        Some((
-            karaoke.id,
-            AnalysisTarget {
-                name: karaoke.name.clone(),
-                source,
-                pcm,
-            },
-        ))
+        Some((karaoke.id, self.target_of(karaoke)?))
     }
 
     /// 判定の完了を反映する: 最後に commit した版の使うカラオケが、ジョブを始めたときと同じ組でなければ捨てる。
@@ -1161,10 +1152,15 @@ impl Session {
         if found.role != TrackRole::CoverVocal {
             return None;
         }
-        let pcm = self.registry.pcm(&found.source)?;
-        let source = self.registry.get(&found.source)?.clone();
+        self.target_of(found)
+    }
+
+    /// トラック `track` を解析・判定するジョブの入力。 ソースのサンプルを読めなければ (参照切れ) `None`。
+    fn target_of(&self, track: &Track) -> Option<AnalysisTarget> {
+        let pcm = self.registry.pcm(&track.source)?;
+        let source = self.registry.get(&track.source)?.clone();
         Some(AnalysisTarget {
-            name: found.name.clone(),
+            name: track.name.clone(),
             source,
             pcm,
         })

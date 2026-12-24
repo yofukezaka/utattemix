@@ -209,9 +209,20 @@ fn j1_loading_a_karaoke_runs_one_real_analysis_and_reflects_it() {
 #[test]
 fn j1_cancelling_the_real_analysis_leaves_the_document_and_history_unchanged() {
     let mut fx = real_fixture();
-    fx.load(TrackRole::Karaoke, "karaoke.wav", &accompaniment_wav(20.0));
+    fx.load(TrackRole::Karaoke, "karaoke.wav", &accompaniment_wav(60.0));
     let jobs = fx.session.jobs();
     assert_eq!(rows(&fx.session), vec![karaoke_row("karaoke")]);
+    // 計算が進み始めるまで待つ (`poll` しないので、結果は反映されない)
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while fx.session.karaoke_analysis_percent() == Some(0) {
+        assert!(Instant::now() < deadline, "判定の計算が進まない");
+        std::thread::yield_now();
+    }
+    let percent = fx.session.karaoke_analysis_percent();
+    assert!(
+        percent.is_some_and(|percent| (1..=99).contains(&percent)),
+        "計算の途中でキャンセルする: {percent:?}"
+    );
     let before = Arc::clone(fx.session.committed_document());
     let history_len = fx.session.history_len();
 
@@ -263,20 +274,17 @@ fn j2_percent_is_0_before_any_report_matches_the_row_and_stays_below_100() {
     assert_eq!(fx.session.karaoke_analysis_percent(), Some(0));
     assert_eq!(fx.session.jobs()[0].percent, 0);
 
+    // テンポの段の半分 (重み 0.85 の半分を切り捨てる)
     fx.gate.report(0.5, 0.0);
-    let halfway = fx.session.karaoke_analysis_percent();
-    assert_eq!(halfway, Some(fx.session.jobs()[0].percent));
-    assert!(
-        halfway.is_some_and(|percent| (1..=99).contains(&percent)),
-        "テンポの段の半分: {halfway:?}"
-    );
+    assert_eq!(fx.session.karaoke_analysis_percent(), Some(42));
+    assert_eq!(fx.session.jobs()[0].percent, 42);
 
     // 両方の段が終わる直前まで 99 以下
     fx.gate.report(1.0, 0.999);
     let late = fx.session.karaoke_analysis_percent();
     assert_eq!(late, Some(fx.session.jobs()[0].percent));
     assert!(
-        late.is_some_and(|percent| percent > halfway.unwrap_or(0) && percent <= 99),
+        late.is_some_and(|percent| percent > 42 && percent <= 99),
         "終わる直前: {late:?}"
     );
 
@@ -697,6 +705,8 @@ fn j12_a_result_for_an_undone_load_is_dropped() {
     assert!(fx.session.redo(), "読み込みをやり直す");
     assert_eq!(fx.detected_tempo(), None);
     assert_eq!(fx.session.karaoke_analysis_run(), None);
+    // やり直しでは判定を始めない
+    assert_eq!(started(&fx.session), 1);
 }
 
 #[test]
@@ -729,6 +739,32 @@ fn j12_another_file_with_the_same_track_id_cancels_the_old_job_and_only_its_resu
     assert_eq!(fx.detected_keys(), Some(candidates(2)));
     // 読み込みと反映
     assert_eq!(fx.session.history_len(), 2);
+}
+
+#[test]
+fn j12_a_result_for_another_source_with_the_same_track_id_is_dropped_on_completion() {
+    // 自動で始めないので、前のジョブはキャンセルされない。 結果を捨てるのは、完了のときの音源の照合だけになる
+    let mut fx = Fixture::with(|session_config| session_config.auto_analyze = false);
+    fx.load(TrackRole::Karaoke, "karaoke.wav", &karaoke_wav(100));
+    assert!(fx.session.start_karaoke_analysis().is_some());
+    fx.gate.wait_entered(1);
+    assert!(fx.session.undo());
+    let id = fx.load(TrackRole::Karaoke, "second.wav", &karaoke_wav(200));
+    assert_eq!(id, TrackId(1));
+    let history_len = fx.session.history_len();
+
+    fx.release_and_wait();
+
+    assert_eq!(fx.gate.cancelled(), 0);
+    assert_eq!(fx.session.history_len(), history_len);
+    assert_eq!(fx.detected_tempo(), None);
+    assert_eq!(fx.detected_keys(), None);
+    assert_eq!(fx.session.karaoke_analysis_run(), None);
+    // 前のカラオケの組にも、覚えは付いていない
+    assert!(fx.session.undo());
+    let id = fx.load(TrackRole::Karaoke, "karaoke.wav", &karaoke_wav(100));
+    assert_eq!(id, TrackId(1));
+    assert_eq!(fx.session.karaoke_analysis_run(), None);
 }
 
 #[test]
