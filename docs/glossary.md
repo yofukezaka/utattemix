@@ -47,7 +47,7 @@
 | F0 推定の結果 | `F0Track` | `F0Estimator` の結果。 ホップと、解析のフレームごとの F0 (セント。 無声なら値なし)、有声確率、有声の判定の列 |
 | 解析のフレームの F0 | `F0Frame` | `F0Track` の 1 フレーム分の値。 F0 (`f0`。 セント。 有声のフレームだけが持つ) と有声確率 (`voiced_probability`) の組。 有声の判定は `is_voiced` で、F0 を持つかどうかで決まる |
 | トラックの解析結果の置き換え | `Document::with_track_analysis` | 指定したトラックの解析結果 (`VocalAnalysis`) を置き換えた新しいドキュメントを返す。 解析の結果と解析し直した結果を、1 つの履歴として積むために使う |
-| 手で直した値を持つか | `Note::has_manual_edit` | `Layered` のどれかの `manual`、または `TimingLayers` の `manual` が値を持つか、無音化 (`muted`) されているか、描いたカーブ (`curve_override`) が値を持つか、境界の印 (`boundaries_edited`) が真の音符か。 解析し直しで、この音符を含むフレーズは分け直さない |
+| 手で直した値を持つか | `Note::has_manual_edit` | `Layered` のどれかの `manual`、または `TimingLayers` の `manual` が値を持つか、無音化 (`muted`) されているか、描いたカーブ (`curve_override`) が値を持つか、境界の印 (`boundaries_edited`) が真の音符か。 自動の値 (`Layered` の `auto` と `TimingLayers` の `quantize`) は見ない。 解析し直しで、この音符を含むフレーズは分け直さない |
 | 描いたカーブ | `CurveOverride`、`Note::curve_override` | 音符の一部分を描き直した区間 (`CurveSpan`) の列。 `Note::curve_override` は `Option<CurveOverride>` で、`None` は描いていない。 点は元音源時刻 (`SourceFrame`) と、有効な中心音高からの相対値 (`Cents`) の組。 フィールドは非公開で、検査つきの `CurveOverride::new(spans, src)` で作る。 保存形式の版 4 から ([ADR 0036](adr/0036-curve-override-boundary-mark-and-schema-v4.md)) |
 | 描いた区間 | `CurveSpan` | 描いたカーブの 1 区間。 2 点以上で、元音源時刻が狭義に増える。 フィールドは非公開で、検査つきの `CurveSpan::new(points)` で作る。 読み出しは `points()` |
 | カーブを描く | `VocalEditorState::draw_curve`、`NoteSelectTool` の描くモード、「詳細」の「音符」の欄のチェックボックス「カーブを描く」 | ON にして音符の中 (時刻が音符の解決した後の範囲 `[start, end)` にある点。 縦の位置は問わない) をなぞると、なぞった区間の目標のピッチカーブがマウスの軌跡に置き換わる操作 (f055)。 描いた区間は描いた形のまま鳴り、両端は前後のカーブへ 30 ms でつながる。 描ける音高は `center.base` ± 1200 セント。 `draw_curve` の既定は false で、保存せず、右ペインを「ガイド」にしたら OFF にする。 ON の間は、音符の本体と右端のドラッグで音高・開始位置・長さを変えず、右の領域のうち音符の領域 (声の大きさのグラフの欄を除く) の上のポインターを十字 (`CursorIcon::Crosshair`) にする。 表示対象がない、または音符が 0 個のときはチェックボックスを無効にする。 「発音位置を直す」と同時には ON にならない (片方を ON にすると、もう片方を OFF にする) |
@@ -69,7 +69,8 @@
 | フレームのずれ | `FrameOffset` | 元音源時刻と出力時刻の差 (`i64`)。 開始位置補正の型。 `TrackFrame` = `SourceFrame` + `FrameOffset` |
 | 秒 | `Seconds` | トラックをまたぐ時刻 (位置と長さ) を秒で表す型 (`f64`) |
 | トラックの時間の基準 | `TrackTimebase` | 音源のサンプルレートと開始位置補正を持ち、トラックの中の時刻と秒の変換を 1 か所に集める値 |
-| 時間マップ | `TimeMap`、`resolve_time_map` (`TimeMapInput`) | 出力時刻から元音源時刻への対応。 音符の値から求め、保存しない (`TimeMapStore` が、入力が同じなら前の結果を使い回す)。 開始位置補正 (`Track::offset`) は含まない。 区分の列 (`TimeMap::segments`) と、音符ごとの結果 (`TimeMap::notes`) を持つ |
+| 時間マップ | `TimeMap`、`resolve_time_map` (`TimeMapInput`) | 出力時刻から元音源時刻への対応。 音符の値から求め、保存しない (`TimeMapStore` が、入力が同じなら前の結果を使い回す)。 開始位置補正 (`Track::offset`) は含まない。 自動の値だけで補正だけの配置を決める 1 段目と、手の値を入れる 2 段目で求める。 区分の列 (`TimeMap::segments`) と、音符ごとの結果 (`TimeMap::notes`) を持つ |
+| 補正だけの配置 (P1) | `PlacementSolver::home`、`resolve_quantized_time_map`、`settle_quantizes` | 手の値を除き、タイミングの自動の値 (`timing.quantize`) だけで決めた音符の配置。 自動の値がなければ `src` の位置と長さ。 保存せず毎回求める。 時間マップの 2 段目はこれを「もとの位置」「もとの長さ」にする。 `resolve_quantized_time_map` は手の値をないものとした時間マップ、`settle_quantizes` は保存した自動の値の開始をこの配置の開始に直す一覧を返す (vox-model) |
 | 時間マップの写し | `TimeMap::output_at`、`TimeMap::source_at`、`TimeMap::outputs_at_ascending` | 元音源時刻を出力時刻へ (`output_at`)、出力時刻を元音源時刻へ (`source_at`) 写す。 どちらも端数つきのフレームで、開始位置補正を含まず、区分の列の外の時刻はそのまま返す。 `outputs_at_ascending` は、小さい順の元音源時刻の列を 1 回の走査で写し、結果は `output_at` とビット単位で同じ |
 | 時間マップの置き場 | `TimeMapStore` (vox-core) | トラックごとに最後の時間マップを 1 つ持ち、入力が同じなら同じ `Arc` を返す置き場。 再生の計画と `Session::time_map` が共有する |
 | 時間マップを引く口 | `Session::time_map` | 今の版 (トランザクションの間は仮の版) のトラックの時間マップを返す。 トラック、解析結果、音源の登録のどれかがなければ `None` |
@@ -80,7 +81,7 @@
 | 解決した後の音符 | `ResolvedNote` | 時間マップが求めた音符の識別子 (`id`)、出力の範囲 (`span`)、開始位置・長さが `manual` の値のとおりにならなかった印 (`start_differs`、`len_differs`)、母音の伸縮 (`stretch`) |
 | 母音の伸縮比 | `VowelStretch` (`ratio`、`out_of_range`) | 伸ばし部分の合計の、出力の長さ ÷ もとの長さと、判定の範囲 (0.5〜2.0。 端ちょうどは範囲の中) を外れたか。 伸ばせない音符では持たない (`ResolvedNote::stretch` が `None`) |
 | 時間マップの数値の組 | `TimeMapParams` | 出だし・残す母音・直前の子音の上限・つなぎの長さ・短い間の上限 (`short_gap_max_ms`)・有声の子音とみなす部分の上限 (`voiced_consonant_max_ms`。 0 なら探さない) (ミリ秒)、静かさの幅 (dB)、伸縮の判定の下限と上限。 既定値は `Default` に 1 か所だけ置く。 ミリ秒は、サンプルレートで四捨五入してフレーム数にする |
-| 位置を解く口 | `PlacementSolver` (`new`、`solve`、`solve_linear`、`join_notes`、`move_note_start`) | 配置の材料を 1 回だけ求め、音符の `manual` の値だけを差し替えて開始位置と長さを何度も解く vox-model の型。 `resolve_time_map` と同じ解き方を通る。 `join_notes` は、くっついて続く音符を 1 つにまとめた版の口を、まとめた音符の材料だけを求め直して作る。 `move_note_start` は、音符の始まり (つながった前の音符は終わりも) を元音源時刻で動かした版の口を、触る音符と前の間の材料だけを求め直して作る |
+| 位置を解く口 | `PlacementSolver` (`new`、`solve`、`solve_linear`、`home`、`join_notes`、`move_note_start`) | 配置の材料を 1 回だけ求め、音符の `manual` の値だけを差し替えて開始位置と長さを何度も解く vox-model の型。 `resolve_time_map` と同じ解き方を通る。 `join_notes` は、くっついて続く音符を 1 つにまとめた版の口を、まとめた音符の材料だけを求め直して作る。 `move_note_start` は、音符の始まり (つながった前の音符は終わりも) を元音源時刻で動かした版の口を、触る音符と前の間の材料だけを求め直して作る |
 | 配置の材料 | `NoteLimits`、`GapLimits` (`PlacementSolver::notes`、`PlacementSolver::gaps`) | 音符ごとの識別子・元音源の範囲・最短の長さ・伸ばせるかと、間ごとの長さ・縮む限界 (G)・短い間か。 長さが変わらない間 (くっついている、短い間) かは `GapLimits::keeps_len` |
 | δ に比例して動く値 | `Linear`、`LinearSpan` | δ が t のとき `at + slope × t` の値と、その開始位置と長さの組。 `PlacementSolver::solve_linear` の入出力 |
 | 動かす量 | `delta` (文書では δ) | 音符の開始位置か右端を動かす量。 音源のレートのフレーム数 |
@@ -231,9 +232,9 @@
 | 用語 | コード上の名前 | 意味 |
 | --- | --- | --- |
 | 補正率 | `amount` | 補正の強さ。内部は 0.0〜1.0、UI では 0〜100% と表示する |
-| 拍へのクオンタイズ | `quantize` | 発音位置をカラオケのグリッドに寄せる補正 |
+| 拍へのクオンタイズ | `quantize` (`TimingLayers::quantize`) | 発音位置をカラオケのグリッドに寄せる補正。 補正の値 (自動の値) は `timing.quantize` に置き、開始位置は限界に収めた後の位置、長さは希望の長さである (保存形式の版 9 から)。 値を書く補正はまだない |
 | オリジナル基準の補正 | `original` | ピッチ・タイミングをオリジナルボーカルに寄せる補正 |
-| 起点 | `baseline` | オリジナル基準のタイミング補正の出発点。クオンタイズ後の位置、なければ元の位置 |
+| 起点 | `baseline` | オリジナル基準のタイミング補正の出発点。 クオンタイズの自動の値 (`timing.quantize`) があればその位置、なければ解析値 (`base`) の位置。 オリジナル基準の補正はまだない |
 | 解析値・自動補正値・手動値 | `base`、`auto`、`manual` | 1つの値が持つ3つの層。有効値は手動 → 自動 → 解析の順に決まる (中心音高の有効値だけは、補正の保留の印を見る `Note::effective_center` で決める)。 `auto` は `Layered<T>` が持つ (保存形式の版 5 から)。 値を持つのは `Note::center` の `auto` だけで、`modulation_scale`・`drift_scale`・`gain_db` の `auto` は常に `None`。 `Note::has_manual_edit` は `auto` を見ない (補正だけの音符は手で直した音符ではない)。 `auto` を書くのは補正 (f061) で、それまでは常に `None` |
 | キー | `MusicalKey` | 調。 主音 (`tonic`) と調 (`KeyMode`) の組で、フィールドは非公開。 名前 (`name`) は「主音の名前 + 半角の空白 + `major` か `minor`」(`C major`、`Db major`、`F# minor`)。 24 種の並び (`MusicalKey::ALL`) は、長調を主音の番号の順、続けて短調 (vox-model) |
 | 曲のキー | `SongKey` (`Document::song_key`、`Document::key`) | 曲全体のキーの 2 つの層 (`Estimated<[MusicalKey; 3], KeyChoice>`)。 判定値は可能性の高い順の 3 つのキー。 `Document::key` は有効な値 (手の値、なければ判定値の 1 つ目) を返す。 ツールバーとガイドで選ぶ。 「曲のキーと同じ」のトラックがこのキーを使う |
@@ -243,7 +244,7 @@
 | 主音 | `tonic` | キーの主音の番号。 0〜11 で、C を 0 とし半音ごとに 1 増やす。 12 以上は作れない (`MusicalKey::new` が `None`)。 黒鍵の名前は、長調が `Db`・`Eb`・`F#`・`Ab`・`Bb`、短調が `C#`・`Eb`・`F#`・`G#`・`Bb` |
 | 調 | `KeyMode` | 長調 (`Major`) か短調 (`Minor`)。 保存形式では `"major"`・`"minor"` |
 | キーなし | 有効なキーが `None` | 使うキーがない状態。 曲のキー (`Document::key`) では、未判定と手で選んだ「キーなし」(`KeyChoice::NoKey`) がある。 トラックのキーでも選べる (`Own(KeyChoice::NoKey)`)。 新規のドキュメントは未判定。 ツールバーのキーの選択には `キーなし` と出る (読み上げの名前は `キー`)。 未判定で一覧の `キーなし` を選ぶと、手で選んだ「キーなし」になる |
-| 補正の記録 | `AutoPitchRecord` | 自動ピッチ補正を行ったときの記録。 補正したトラックごとの、補正したときの有効なキー (`keys: BTreeMap<TrackId, Option<MusicalKey>>`) と、再解析で補正の値を消したか (`reanalyzed: bool`)。 `Document::auto_pitch` が持つ (補正をかけていなければ `None`)。 全体の補正は記録を置き換え、選んだ音符の補正と再解析は、そのトラックの記録がなければ足す。 ガイドの ①-3 の知らせ (f062) に使う |
+| 補正の記録 | `AutoPitchRecord` (`TrackCorrection`、`TimingRecord`) | 自動補正を行ったときの記録。 補正したトラックごとの項目 (`tracks: BTreeMap<TrackId, TrackCorrection>`) と、再解析で自動の値 (`center.auto` か `timing.quantize`) を消したか (`reanalyzed: bool`)。 項目は、補正したときの有効なキー (`key`) と、タイミングの記録 (`timing: Option<TimingRecord>`。 合わせたときのテンポの区切りと細かさ。 `自動` は 16 分) を持つ。 `timing` に値を書く処理はまだなく、全体の音高の補正は `None` にする。 `Document::auto_pitch` が持つ (補正をかけていなければ `None`)。 全体の補正は記録を置き換え、選んだ音符の補正と再解析は、そのトラックの記録がなければ足す。 ガイドの ①-3 の知らせ (f062) はキーと `reanalyzed` を使う |
 | 補正の値を書く範囲 | (判定の関数なし) | お手本なしのピッチ補正が `center.auto` を書く音符。 範囲 (全体、選んだ音符) のすべての音符で、手で直した音符も含む (f080 で、以前の「補正の対象」の判定 `Note::is_pitch_correction_target` をやめた)。 手で直した音符は、補正の保留の印か手で直した音高で、画面と音を保つ |
 | 解析し直しで補正の値を残す音符 | `Note::keeps_pitch_correction_on_reanalysis` | 音符の解析し直し (再解析) で `center.auto` を残す音符。 `curve_override` が値を持てば真 (vox-model)。 補正の取り消し (`ClearPitchCorrection`・`ClearPitchCorrectionOfNotes`) は、描いたカーブの音符も含めて消すので使わない |
 | 目標の音 | `pitch_target_centers` (単独の音選びは `correction_target`) | お手本なしのピッチ補正が寄せる先の半音 (`100 × m` セント。 いつも標準の音高)。 単独で決める音符では、`center.base` から歌全体のずれを引いた高さに最も近い、キーの音階 (キーなしは 12 音すべて。 短調は自然短音階) の音で、ちょうど中間は高い方。 150 ms 以上の音符は、その高さに最も近い半音がキーになく差が 25 セント以内なら、その半音。 隣に従う音符には目標の音はなく、目標の高さ (次の行) だけがある。 `correction_target(base, key)` は、渡した高さに最も近いキーの音を返す関数で、ホバーの音名にも使う (vox-model) |
@@ -254,7 +255,7 @@
 | 「補正」メニューの全体の補正 | `CorrectionAction::{ApplyAll, ClearAll}` | 「補正」メニューの「ボーカルを自動補正」>「全体を補正」(`ApplyAll`)、「ボーカルを自動補正」>「補正を取り消す」と「補正を取り消す」>「自動補正」(`ClearAll`) (f062)。 ガイドの ①-3 の `補正する`・`補正を取り消す` と同じ操作 (`VoxApp::run_correction`)・同じ有効の条件 (`VoxApp::correction_enabled`)・同じ結果の行で、補正率は ①-3 で選んでいる強さ。 「補正を取り消す」と「ボーカルを自動補正」の親の項目は、いつでも開ける。 閉じる処理の最中は実行しない |
 | 補正の知らせ | `KEY_CHANGED_NOTICE`、`REANALYZED_NOTICE`、`auto_correction::notices` | ガイドの ①-3 の結果の行の下に出す 2 つの文 (f062)。 `キーが変わりました。かけ直してください` (補正の記録があり、ドキュメントのトラックのうち、`AutoPitchRecord::keys` に持つキーが今の有効なキーと違うものがある。 削除したトラックの記録は見ない)、`解析し直しました。補正をかけ直してください` (補正の記録があり、`AutoPitchRecord::reanalyzed` が真)。 状態を持たず、毎フレーム、最後に commit した版の補正の記録から求める。 並びはキーの知らせ、再解析の知らせの順 |
 | 補正の数 | `PitchCorrectionCounts`、`pitch_correction_counts` | すべての歌ってみたボーカルのトラックの音符を数えた結果と、それを求める vox-core の関数。 `notes` (補正で `center.auto` を書く音符 = 範囲のすべての音符。 補正の結果の行の N)、`hand_edited` (そのうち `is_hand_edited` が真の音符。 補正の M)、`clearable` (`center.auto` を持つ音符。 取り消しの N)、`clearable_kept` (そのうち印か `center.manual` を持つ音符。 取り消しの M) の 4 つの数を持つ。 補正率 0.0 で書いた `center.auto` も数える |
-| タイミングの層 | `TimingLayers` | 音符の開始位置 (開始位置補正を足す前の時刻。 `TrackFrame` の値として持つが補正を含まない。 画面に置くときは、時間マップが解決した後の開始位置と長さに補正を足す) と長さを、解析値 (`base`)、クオンタイズ (`quantize`)、オリジナル基準 (`original`)、手動値 (`manual`) の層で持つ値。 有効値は手動 → オリジナル基準 → クオンタイズ → 解析の順に決まる。 Phase 2 round 1 は `base` と `manual` だけを持ち、`quantize` と `original` の型は Phase 3 以降で加える (保存形式には `null` の鍵を置く) |
+| タイミングの層 | `TimingLayers` | 音符の開始位置 (開始位置補正を足す前の時刻。 `TrackFrame` の値として持つが補正を含まない。 画面に置くときは、時間マップが解決した後の開始位置と長さに補正を足す) と長さを、解析値 (`base`)、クオンタイズ (`quantize`)、手動値 (`manual`) の層で持つ値。 有効値 (`TimingLayers::effective`) は手動 → クオンタイズ → 解析の順に決まる。 オリジナル基準 (`original`) の型は、その補正を設計するときに加える (手動とクオンタイズの間。 保存形式には `null` の鍵を置く) |
 | 部分適用 | `selection` | 選んだ音符・フレーズだけに補正をかけること |
 
 ## オリジナルとの比較
@@ -399,7 +400,7 @@
 | 自動保存で解析結果のファイルを書く | `SessionDir::write_with_analysis` | 自動保存のセッションのフォルダの `analysis\` に解析結果のファイルを書いてから `history.bin`・`session.json`・`project.json` を書き、どの版も参照しないファイルを消す vox-io の操作。 `AutosaveSnapshot::analysis` (vox-core の内部) がワーカーに渡す解析結果を持つ |
 | 解析のジョブ | `JobKind::Analyze` | 1 つの歌ってみたボーカルのトラックを解析するジョブの種類。 定義は `AnalyzeJob`、本体のスレッド名の接頭辞は `analysis-job`、ログの種類の名前は `analyze`。 1 トラックにつき 1 つで、結果は 1 つの履歴として積む |
 | 解析の開始・動作中・開始できるか | `Session::start_analysis`、`Session::analysis_running`、`Session::can_start_analysis` | セッションの、トラックの解析のジョブを始める・動いているか (キャンセルを要求したジョブは数えない)・始める条件を満たすかを返す操作。 「解析し直す」>「音符」と自動の解析が `start_analysis` を使う |
-| 解析結果を入れるコマンド | `Command::ApplyAnalysis` | 解析のジョブの結果 (解析のフレームの値のハッシュと音符) をトラックに入れるコマンド。 手で直した値を持つフレーズは残して合わせ、残すフレーズの描いたカーブを持たない音符の `center.auto` を消す (`merge_analysis`。 消したら補正の記録の `reanalyzed` を真にする。 ADR 0039)。 設定の変更ではない (`setting_target()` は `None`) |
+| 解析結果を入れるコマンド | `Command::ApplyAnalysis` | 解析のジョブの結果 (解析のフレームの値のハッシュと音符) をトラックに入れるコマンド。 手で直した値を持つフレーズは残して合わせ、残すフレーズの描いたカーブを持たない音符の `center.auto` と、すべての音符の `timing.quantize` を消す (`merge_analysis`。 消したら補正の記録の `reanalyzed` を真にする。 ADR 0039)。 設定の変更ではない (`setting_target()` は `None`) |
 | 音符の中心音高を設定するコマンド | `Command::SetNoteCenters` | `{ track, centers: Vec<(NoteId, Cents)> }`。 音符ごとに `center.manual` を値にする。 値は `center.base` から上下 1200 セントに寄せる。 有限でない値・ない音符・ないトラックを含むとき、歌ってみたボーカルでないか解析結果のないトラックのとき、すべての音符で値が変わらないときは何も変えない。 `setting_target()` が対象のトラックを返し、トランザクションで受ける (ドラッグ) |
 | 音符の中心音高を元に戻すコマンド | `Command::ResetNoteCenters` | `{ track, notes: Vec<NoteId> }`。 音符の `center.manual` を `None` にする。 手動値のない音符は飛ばす。 `setting_target()` は `None` で、トランザクションで受けない (右クリックメニューの「音高を元に戻す」) |
 | 音符を分割するコマンド | `Command::SplitNote` | `{ track, note, at: SourceFrame, timings: Option<[OutputSpan; 2]> }`。 音符を元音源時刻 `at` で 2 つに分ける。 前の音符は元の識別子、後ろの音符は `next_note_id` の識別子を持つ。 2 つとも元の音符の値を引き継ぎ、`boundaries_edited` が真になる。 `timings` は 2 つの `timing.manual` に書く値 (前、後ろの順)。 `src.start` < `at` < `src.end` でないとき、長さ 0 の値があるとき、値を渡さずに `timing.manual` を持つ音符を分けようとしたとき、ない音符・トラック、歌ってみたボーカルでないか解析結果のないトラックのときは何も変えない。 `setting_target()` は `None` で、トランザクションで受けない。 組み直しは `note_edit::split_note` |
@@ -409,7 +410,7 @@
 | 音符の揺れ・ふらつきの倍率を設定するコマンド | `Command::SetNoteScale` | `{ track, kind: NoteScaleKind, notes: Vec<NoteId>, scale: f64 }`。 `notes` のすべての音符で、`kind` の倍率の `manual` を `scale` にする。 `scale` は 0.0 以上 2.0 (`NOTE_SCALE_MAX`) 以下に寄せ、`-0.0` は `0.0` にする。 1.0 のときは `manual` を `None` にする。 有限でない値・ない音符・ないトラックを含むとき、歌ってみたボーカルでないか解析結果のないトラックのとき、すべての音符で値が変わらないときは何も変えない。 `setting_target()` が対象のトラックを返し、トランザクションで受ける (スライダーのドラッグ) |
 | 音符の開始位置と長さを書くコマンド | `Command::SetNoteTimings` | `{ track, timings: Vec<(NoteId, OutputSpan)> }`。 挙げた音符の `timing.manual` を渡した値にする (同じ音符が複数あれば後ろの値)。 限界の判定はしない。 長さ 0 の値・ない音符・ないトラックを含むとき、歌ってみたボーカルでないか解析結果のないトラックのとき、どの音符も変わらないときは何も変えない。 `setting_target()` が対象のトラックを返し、トランザクションで受ける (左右と右端のドラッグ)。 ← / → はトランザクションを使わず、1 回の押下ごとに適用する |
 | 音符のタイミングを元に戻すコマンド | `Command::ResetNoteTimings` | `{ track, notes: Vec<NoteId> }`。 音符の `timing.manual` を消し、ほかの値は変えない。 どの音符も手の値を持たないとき、ない音符・ないトラックを含むとき、歌ってみたボーカルでないか解析結果のないトラックのときは何も変えない。 `setting_target()` は `None` で、トランザクションで受けない。 音符のメニューの「タイミングを元に戻す」が使う |
-| 音符を解析値に戻すコマンド | `Command::ResetNotesToAnalysis` | `{ track, notes: Vec<NoteId> }`。 音高 (`center` の `manual` と `auto`)、補正の保留の印、揺れ・ふらつきの倍率、描いたカーブ、無音、`timing.manual` を消し、解析した値に戻す。 元音源の範囲、境界の印、音量、補正の記録は変えない。 どの音符も変わらないとき、ない音符・ないトラックを含むとき、歌ってみたボーカルでないか解析結果のないトラックのときは何も変えない。 `setting_target()` は `None` で、トランザクションで受けない。 「編集」メニューの「音符を解析値に戻す」が使う |
+| 音符を解析値に戻すコマンド | `Command::ResetNotesToAnalysis` | `{ track, notes: Vec<NoteId>, quantizes: Vec<(NoteId, Option<OutputSpan>)> }`。 音高 (`center` の `manual` と `auto`)、補正の保留の印、揺れ・ふらつきの倍率、描いたカーブ、無音、`timing.manual`、`timing.quantize` を消し、解析した値に戻す。 `quantizes` は、ほかの音符に書く収め直した自動の値 (`None` は消す) で、`Session::plan_reset_to_analysis` が求める。 元音源の範囲、境界の印、音量、補正の記録は変えない。 どの音符も変わらないとき、ない音符・ないトラックを含むとき、歌ってみたボーカルでないか解析結果のないトラックのときは何も変えない。 `setting_target()` は `None` で、トランザクションで受けない。 「編集」メニューの「音符を解析値に戻す」が使う |
 | キーを変えるコマンド | `Command::SetKey` | `{ key: Option<MusicalKey> }`。 曲のキーの手の値を `key` にした版を作る (`None` は「キーなし」)。 判定値は残す。 手の値と同じなら何もしない (有効な値と同じでも、手の値がなければ手の値を書く)。 音符・補正の記録・トラックの `Arc` は変えない。 トランザクションでは受けない。 ツールバーとガイドの ①-3 のキーの選択が実行する (入力中の欄は先に確定する) |
 | BPM を変えるコマンド | `Command::SetTempoBpm` | `{ at: Seconds, bpm: f64, keep_beats: bool }`。 出力時刻 `at` を含む区切りの BPM を変え、テンポの手の値に書く。 `keep_beats` が偽なら BPM の入力 (20〜400 に収め、値が変われば判定のままの印を消す。 テンポがなければ区切りを 1 つ作る)、真なら半分・2 倍 (印を残し、テンポがないときと範囲の外では何もしない)。 トランザクションでは受けない |
 | 小節の頭を置くコマンド | `Command::SetBarStart` | `{ at: Seconds }`。 `at` を含む区切りの小節の頭を `at` にする。 判定のままの印がある区切りでは 8 分音符の位置に吸い付く (使うカラオケが未判定の間は吸い付かない)。 トランザクションでは受けない |
@@ -435,7 +436,7 @@
 | 無音の解除 | `SetNotesMuted` (`muted` = 偽)、`NoteMenuAction::Unmute` | 無音にした音符を、元に戻すこと。 音符のメニューの「無音を解除」で行う |
 | 後ろのつながった音符も選ぶ | `NoteMenuAction::SelectConnected`、`NoteSelection::connected_after`・`extend_connected` | 選んだ音符のそれぞれから、間が 1 フレーム以上ある所の手前まで、後ろにくっついている音符を選択に加える音符のメニューの項目 (f122)。 フレーズの境をまたぎ、起点は変えない。 加える音符がなければ無効。 ドキュメントを変えず、履歴を積まない |
 | タイミングを元に戻す | `NoteMenuAction::ResetTiming`、`ResetNoteTimings` | 選んだ音符の開始位置と長さの手の値を消す音符のメニューの項目 (f122)。 どれかが手の値を持つときだけ有効で、Undo の 1 段になる |
-| 音符を解析値に戻す | `EditAction::ResetNotesToAnalysis`、`ResetNotesToAnalysis` | 選んだ音符の値を解析した値に戻す「編集」メニューの項目 (f122)。 どれかが変わるときだけ有効で、Undo の 1 段になる。 キーはない |
+| 音符を解析値に戻す | `EditAction::ResetNotesToAnalysis`、`ResetNotesToAnalysis` | 選んだ音符の値 (タイミングの自動の値を含む) を解析した値に戻す「編集」メニューの項目 (f122)。 どれかが変わるときだけ有効で、Undo の 1 段になる。 キーはない |
 | 無音の音符の表示 | `MUTED_NOTE_COLOR`、`MUTED_NOTE_FILL_ALPHA`、`MUTED_CURVE_ALPHA` (`vocal_editor_view.rs`) | 無音の音符を薄く描く表示。 本体は灰色 `#8A8A8A` の alpha 89 の塗りと 1 px の灰色の実線の輪郭 (選んだときは 2 px の `SELECTED_NOTE_STROKE`)。 範囲のピッチカーブは `CURVE_COLOR` の alpha 77。 信頼度の低い音符でもあるときは、無音の表示を優先する |
 | 目標のピッチカーブの塊 | `blocks`、`same_target_values` (`crates/vox-render/src/target.rs`) | 同じフレーズの中で接していて、`center.base`・`center.effective()`・`modulation_scale.effective()`・`drift_scale.effective()` がすべて等しい音符の列。 塊の中の音符の境界では変化量のつなぎをかけず、つなぎの幅・外側の有声の判定・基準の時刻は塊の端で決める。 分割しても目標が変わらないための仕組み |
 | 無音の範囲 | `muted_ranges` (`crates/vox-render/src/renderer.rs`) | 接して並ぶ無音化した音符の列を 1 つにまとめた範囲。 外側の両端にだけ、フェード (`min(5 ms, 範囲の長さ / 2)`) を入れ、音符の境界にはフェードを入れない |
