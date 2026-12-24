@@ -12,6 +12,9 @@ mod audio_settings_tests;
 mod autosave;
 #[cfg(test)]
 mod autosave_tests;
+mod beat_target;
+#[cfg(test)]
+mod beat_target_tests;
 mod cache_cleaner;
 #[cfg(test)]
 mod cache_cleaner_tests;
@@ -145,6 +148,9 @@ pub use audio_settings::{
 };
 pub use autosave::{
     AUTOSAVE_INTERVAL_NS, AutosaveSession, AutosaveStatus, default_autosave_dir, format_saved_at,
+};
+pub use beat_target::{
+    BeatTarget, BeatTargets, ClusterTarget, NoteCluster, TargetStatus, beat_targets, note_clusters,
 };
 pub use cache_cleaner::CacheUsage;
 pub use cache_limit::{

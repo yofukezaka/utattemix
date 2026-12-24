@@ -392,7 +392,7 @@ fn section_beats(sections: &TempoSections, length: impl Fn(f64) -> f64) -> Vec<S
 }
 
 /// 区切りごとに、格子に入る拍の範囲を決める。 後ろの区切りから順に、区切りの範囲の拍のうち、後ろに残っている
-/// 最初の拍まで半拍未満のものを除く。
+/// 最初の拍まで半拍未満のものを除く。 細かさの線では、拍を線と読み替え、線の間隔の半分未満のものを除く。
 fn choose_beats(beats: &mut [SectionBeats], sections: &TempoSections) {
     let mut next_start = None;
     let mut next_first_time = None;
