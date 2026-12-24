@@ -891,12 +891,12 @@ impl Operation {
     }
 
     /// 曲の終わりの手前の音符 `i` が、それ以上縮まないか。 手で決めた最後の音符は、もとの長さと値の長さ (この
-    /// 操作で書く音符は、書いた長さ) の短い方までしか縮まない。
+    /// 操作で書く音符は、書いた長さ) の短い方までしか縮まない。 もとの長さは P1 (自動の値だけで決まる配置) の長さ。
     fn is_at_floor_before_end(&self, beyond: &Beyond, i: usize) -> bool {
         let note = self.solver.notes()[i];
-        let src_len = note.src.end.0.saturating_sub(note.src.start.0);
-        let written = self.rule(i).map_or(src_len, |rule| rule.span_at(0).len.0);
-        !note.stretchable || beyond.before[i].len.0 <= src_len.min(written).max(note.min_len)
+        let home_len = self.solver.home()[i].len.0;
+        let written = self.rule(i).map_or(home_len, |rule| rule.span_at(0).len.0);
+        !note.stretchable || beyond.before[i].len.0 <= home_len.min(written).max(note.min_len)
     }
 
     /// 音符 `i` が、それ以上縮まないか (後ろに音符があるとき)。

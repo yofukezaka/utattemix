@@ -39,8 +39,8 @@ pub(crate) fn planned_analysis(track: &Track) -> Option<&VocalAnalysis> {
 
 /// 版のトラックの計画の要素。 解析のフレームの値 `frames` とピッチマーク (`marks_hash`) がそろっているときは、
 /// レンダリングする要素が結果を引くキーを持つ。 そろわないときは、音源をそのまま参照するだけのひと続きのほかを、
-/// 元の位置の音源にする。 解析のフレームの値がなく、時間の編集がある (`src` と違う `timing.manual` を持つ) ときは、
-/// ひと続きの境が分からないので、全体を元の位置の音源にする。
+/// 元の位置の音源にする。 解析のフレームの値がなく、時間の編集がある (`src` と違う `timing.manual` か、自動の値を持つ)
+/// ときは、ひと続きの境が分からないので、全体を元の位置の音源にする。
 ///
 /// 同じ入力の要素が前の計画 (`previous`) にあれば、そのキーを使い回す (`reusable_key`)。
 pub(crate) fn plan_track_elements(input: &TrackPlanInput<'_>) -> Vec<PlanElement> {
@@ -254,19 +254,21 @@ fn work_of(kind: TimePlannedKind, time_map: &Arc<TimeMap>) -> Option<ElementWork
     }
 }
 
-/// `src` と違う `timing.manual` を持つ音符があるか。
+/// 自動の値 (`timing.quantize`) か、`src` と違う `timing.manual` を持つ音符があるか。
 ///
-/// `vox_model` の時間マップが恒等にするかを決める条件 (非公開の `manual_equals_src`) と同じ。 片方を変えるときは、
-/// もう片方も合わせる。
+/// `timing.manual` の条件は、`vox_model` の時間マップが恒等にするかを決める条件 (非公開の `manual_equals_src`) と同じ。
+/// 片方を変えるときは、もう片方も合わせる。 自動の値は、解析のフレームの値がないと置かれる位置 (P1) が分からないので、
+/// 値があれば時間の編集とみなす。
 fn has_timing_edit(phrases: &[Arc<Phrase>]) -> bool {
     phrases
         .iter()
         .flat_map(|phrase| phrase.notes())
         .any(|note| {
-            note.timing.manual.is_some_and(|manual| {
-                u64::try_from(manual.start.0) != Ok(note.src.start.0)
-                    || manual.len != note.src.len()
-            })
+            note.timing.quantize.is_some()
+                || note.timing.manual.is_some_and(|manual| {
+                    u64::try_from(manual.start.0) != Ok(note.src.start.0)
+                        || manual.len != note.src.len()
+                })
         })
 }
 

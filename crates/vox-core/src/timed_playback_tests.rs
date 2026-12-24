@@ -130,6 +130,16 @@ pub(crate) fn moved(phrase_notes: &[(u64, i64, i64)]) -> impl Fn(Note) -> Note +
     }
 }
 
+/// `moved` と同じ値を、手の値ではなく自動の値 (`timing.quantize`) に入れる。
+pub(crate) fn quantized(phrase_notes: &[(u64, i64, i64)]) -> impl Fn(Note) -> Note + use<> {
+    let by_hand = moved(phrase_notes);
+    move |note| {
+        let mut note = by_hand(note);
+        note.timing.quantize = note.timing.manual.take();
+        note
+    }
+}
+
 /// B を丸ごと `frames` だけ動かす。
 pub(crate) fn moved_b(frames: i64) -> impl Fn(Note) -> Note + use<> {
     moved(&[(3, frames, 0), (4, frames, 0)])
@@ -375,6 +385,34 @@ fn e2_a_shifted_phrase_is_the_same_samples_and_only_gaps_render() {
     assert!(rig.started() > 0, "間のジョブを出す");
     // 出したジョブはすべて間で、フレーズのレンダラーは呼ばれない
     assert_eq!(calls.counts(), (0, 0, rig.started()));
+}
+
+// ---- 自動の値 (f137 の N10) ----
+
+#[test]
+fn n10_changing_a_quantize_moves_the_sound() {
+    let tmp = TempDir::new("timed-playback");
+    let mut rig = marked(&tmp);
+    let track = rig.loaded.track;
+    let source = rig.samples.clone();
+    show_and_wait(&mut rig, phrases_with(|note| note));
+    rig.assert_plays(100, &source, "値がない");
+
+    for shift in [960, -960] {
+        let phrases = phrases_with(quantized(&[(3, shift, 0), (4, shift, 0)]));
+        let expected = expected_timed(&rig, &phrases);
+
+        show_and_wait(&mut rig, phrases);
+
+        let out = play(&mut rig);
+        assert_bit_identical(&out, &expected, "値を入れた版");
+        // B は元の音のまま、`shift` だけ動いた位置で鳴る
+        let start = (19_200 + shift) as usize;
+        assert_bit_identical(&out[start..start + 9_600], &source[19_200..28_800], "B");
+        let map = rig.loaded.session.time_map(track).expect("時間マップ");
+        let note = map.note(NoteId(3)).expect("音符 3");
+        assert_eq!(note.span.start.0, 19_200 + shift, "{shift}");
+    }
 }
 
 // ---- E3 ----

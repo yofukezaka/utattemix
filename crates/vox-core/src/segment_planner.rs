@@ -1542,6 +1542,23 @@ mod tests {
     }
 
     #[test]
+    fn missing_frames_with_a_quantize_make_one_fallback_over_the_track() {
+        let marks = Some(PitchMarksHash([3; 32]));
+        // 解析のフレームの値がなければ P1 が分からないので、自動の値があれば (`src` と同じ値でも) 時間の編集とみなす
+        for (marks, shift) in [(marks, 960), (None, 960), (marks, 0)] {
+            let mut note = timed_phrase(1, 19_200, 28_800, shift).notes()[0].clone();
+            note.timing.quantize = note.timing.manual.take();
+            let phrase = Arc::new(Phrase::new(vec![note]).expect("音符 1 つ"));
+
+            let plan = elements_of(&analysis_of(vec![phrase]), None, marks);
+
+            assert_eq!(kind_names(&plan), vec!["unavailable"], "{shift}");
+            assert_eq!(plan[0].source, span(0, 48_000));
+            assert_eq!(plan[0].output, span_of(span(0, 48_000)));
+        }
+    }
+
+    #[test]
     fn without_pitch_marks_every_run_that_is_not_a_plain_source_falls_back() {
         // 動かすのは真ん中のフレーズだけで、前後のフレーズはそのまま
         let analysis = analysis_of(vec![
