@@ -205,6 +205,25 @@ P12 の M0 は #0 [100,550)、#1 [550,650) である。 P12 の #1 は長さ 100
 - [ ] **Step 4: 検査**: `pwsh scripts/check-adr.ps1`
 - [ ] **Step 5: コミット**: `docs: 短い隣の音符を一緒にずらす規則を文書に反映し、測定を記録する (#361)`
 
+### Task 5: 発音位置の計画 (f123) を新しい規則で確かめる
+
+Task 2 の後、Task 3 の前に行う。
+
+**Files:**
+- Modify: `crates/vox-core/src/onset_plan_tests.rs`。 テストが実装の誤りを示したときだけ `onset_plan.rs`
+
+**Interfaces:**
+- Consumes: Task 1 の `PlacementSolver`、f123 の `OnsetPlan`
+- Produces: なし (公開の形は変わらない)
+
+- [ ] **Step 1: 落ちる 2 件を直す**: `o7_a_displaced_note_behind_blocks_both_directions` と `o7_a_displaced_note_in_front`。 手で決めた音符が値の位置に置けずにいる配置を、新しい規則で起きるものに替える (例: 手で決めた 2 つの音符の間が最短まで縮んでも足りない配置)。 期待値は規則から手で計算する
+- [ ] **Step 2: 隣と一緒にずれただけの音符のテストを足す**
+  - `o7_a_carried_note`: A [1000,1400) 手 (1000,500)、c [1400,1440)、B [1440,1840) のように c がずれている配置で、c と B の線を前後へ動かした範囲が、境を 1 つずつ調べた結果と一致する
+  - `o11_a_carried_note_keeps_its_ends_and_the_others`: 同じ配置で線を動かしても、外側の端、動かした境、ほかの音符の端が、押した時点の位置のままである。 c が出だしの終わりより短い場合と長い場合
+- [ ] **Step 3: 総当たりの配置 (`brute_songs`) に、伸ばせない短い音符を挟んで一緒にずれている曲を加える** (`o7_every_movement_matches_the_direct_check`)
+- [ ] **Step 4: 変異で確かめる** (元の実装で初めから通るテストは、`kept_timings` の比較を一時的に緩めて落ちることを確かめ、元に戻す)
+- [ ] **Step 5: `cargo test -p vox-core`、fmt、clippy を通してコミット**: `test: 一緒にずれた音符の発音位置を動かすテストを加える (#361)`
+
 ## 検証項目とタスクの対応
 
 | 検証項目 | タスク |
@@ -212,7 +231,5 @@ P12 の M0 は #0 [100,550)、#1 [550,650) である。 P12 の #1 は長さ 100
 | C1〜C8 | Task 1 |
 | C9〜C12 | Task 2 |
 | C13〜C15 | Task 3 |
-| C16 | f111・f164 は Task 1、f119・f120・f176 は Task 2、f121・f122 は Task 3 |
+| C16 | f111・f164 は Task 1、f119・f120・f176 は Task 2、f121・f122 は Task 3、f123 (O7・O11) は Task 5 |
 | C17、C18 | Task 4 |
-
-f123 (#250) が先に main に入ったら、main を取り込み、f123 の O7・O11 の「隣と一緒にずれただけの音符」のテストを足すタスクを加える。
