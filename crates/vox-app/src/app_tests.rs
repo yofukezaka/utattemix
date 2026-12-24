@@ -43,6 +43,7 @@ mod extended_source;
 mod guide;
 mod guide_manual_step;
 mod inspector;
+mod karaoke_analysis;
 mod key_select;
 mod lane;
 mod layout_and_hints;

@@ -289,6 +289,23 @@ pub fn analysis_failed_message(track_name: &str, failure: AnalysisFailure) -> St
     }
 }
 
+/// 判定のジョブが失敗したときの、「エラー」ウィンドウの文。 `track_name` はジョブを始めた時点のカラオケのトラックの名前で、
+/// 文は原因 `failure` で選ぶ。
+pub fn karaoke_analysis_failed_message(track_name: &str, failure: AnalysisFailure) -> String {
+    match failure {
+        AnalysisFailure::SourceUnreadable => format!(
+            "「{track_name}」のテンポとキーを判定できませんでした。音源のデータを読み込めません。音源のファイルが元の場所にあるかを確かめてから、「補正」→「解析し直す」→「テンポとキー」でやり直してください。"
+        ),
+        // やり直しても同じ結果になるため、やり直しを案内しない
+        AnalysisFailure::UnsupportedSampleRate { sample_rate } => format!(
+            "「{track_name}」のテンポとキーを判定できませんでした。この音源のサンプルレート（{sample_rate} Hz）には対応していません。"
+        ),
+        AnalysisFailure::Internal => format!(
+            "「{track_name}」のテンポとキーの判定に失敗しました。メモリが足りないか、内部でエラーが起きました。ほかのアプリを閉じてから、「補正」→「解析し直す」→「テンポとキー」でやり直してください。"
+        ),
+    }
+}
+
 /// 参照切れのソースを使うトラックのレーンに出す文。
 pub fn missing_lane_text(missing: &MissingKind) -> String {
     match missing {
