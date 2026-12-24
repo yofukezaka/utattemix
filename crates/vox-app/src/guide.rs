@@ -38,8 +38,7 @@ const MANUAL_ITEM_GAP: f32 = 6.0;
 /// ① の手順 4 の、スライダーの下の余白 (px)。
 const MANUAL_BOTTOM_PADDING: f32 = 8.0;
 /// ① の手順 4 の説明の文。
-const MANUAL_DESCRIPTION: &str =
-    "音符を上下にドラッグすると音の高さが変わります。右クリックで分割・結合・無音にできます。";
+const MANUAL_DESCRIPTION: &str = "音符を上下にドラッグすると音の高さが、左右にドラッグすると開始位置が変わります。右端を左右にドラッグすると長さが変わります。右クリックで分割・結合・無音にできます。";
 /// 結果の行の、文とボタンの間 (px)。
 const RESULT_GAP: f32 = 8.0;
 

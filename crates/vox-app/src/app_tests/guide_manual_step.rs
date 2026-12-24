@@ -16,8 +16,7 @@ use super::*;
 use crate::inspector::SliderLayout;
 use crate::theme;
 
-const DESCRIPTION: &str =
-    "音符を上下にドラッグすると音の高さが変わります。右クリックで分割・結合・無音にできます。";
+const DESCRIPTION: &str = "音符を上下にドラッグすると音の高さが、左右にドラッグすると開始位置が変わります。右端を左右にドラッグすると長さが変わります。右クリックで分割・結合・無音にできます。";
 const STEP_4_TITLE: &str = "気になるところを手で直す";
 const SNAP: &str = "半音に合わせる";
 const MODULATION: &str = "揺れ";
