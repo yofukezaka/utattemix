@@ -556,6 +556,32 @@ impl JobHost {
         }
     }
 
+    /// 定義の型が `D` で、条件に合うジョブにキャンセルを要求する (待たない)。
+    pub(crate) fn cancel_of<D: JobDefinition>(&self, matches: impl Fn(&D) -> bool) {
+        for entry in &self.entries {
+            if entry
+                .definition
+                .as_any()
+                .downcast_ref::<D>()
+                .is_some_and(&matches)
+            {
+                entry.cancel.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// 型が `D` で、キャンセルを要求していないジョブの識別子 (始めた順。 テスト用)。
+    #[cfg(test)]
+    pub(crate) fn active_ids_of<D: JobDefinition>(&self) -> Vec<JobId> {
+        self.entries
+            .iter()
+            .filter(|entry| {
+                !entry.cancel.load(Ordering::SeqCst) && entry.definition.as_any().is::<D>()
+            })
+            .map(|entry| entry.id)
+            .collect()
+    }
+
     /// 定義の型が `D` で、条件に合うジョブがあるか。
     pub(crate) fn any_of<D: JobDefinition>(&self, matches: impl Fn(&D) -> bool) -> bool {
         self.entries.iter().any(|entry| {
