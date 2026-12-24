@@ -573,6 +573,9 @@ enum Layout {
     LongGaps,
     /// 音符の長さは 150〜500 ms で、すべての音符がくっついている (値の変化が列の端まで伝わる)。
     Glued,
+    /// すべての音符が `len` フレームで、くっついて 1 つの続く列になる。 短いほど、音符が 1 つずつ最短になって
+    /// 式の変わり目が増える。
+    Column { len: u64 },
 }
 
 impl LongSong {
@@ -585,6 +588,7 @@ impl LongSong {
             let len = random.within(match layout {
                 Layout::Mixed | Layout::Glued => 7_200..24_001,
                 Layout::LongGaps => 12_000..36_001,
+                Layout::Column { len } => len..len + 1,
             });
             spans.push((at, at + len));
             at += len;
@@ -594,7 +598,7 @@ impl LongSong {
                 (Layout::Mixed, 65..85) => random.within(481..4_800),
                 (Layout::Mixed, _) => random.within(4_800..48_001),
                 (Layout::LongGaps, _) => random.within(4_800..24_001),
-                (Layout::Glued, _) => 0,
+                (Layout::Glued | Layout::Column { .. }, _) => 0,
             };
         }
         let source_len = at + 96_000;
@@ -846,6 +850,14 @@ fn measure_timing_plan_with_3000_notes() {
             "間が長い・すべて手の値",
             LongSong::new(Layout::LongGaps, 1).with_manual_values(2),
         ),
+        (
+            "1 列 200 ms・手の値なし",
+            LongSong::new(Layout::Column { len: 9_600 }, 1),
+        ),
+        (
+            "1 列 110 ms・手の値なし",
+            LongSong::new(Layout::Column { len: 5_280 }, 1),
+        ),
     ];
     eprintln!("時間は「最小 / 中央値」(7 回)、単位は ms");
     // 時間マップの最悪の場合: すべての音符が手の値を持ち、値と置いた所が違う音符もある。
@@ -853,6 +865,8 @@ fn measure_timing_plan_with_3000_notes() {
         ("すべてくっつく", Layout::Glued),
         ("混在", Layout::Mixed),
         ("間が長い", Layout::LongGaps),
+        ("1 列 200 ms", Layout::Column { len: 9_600 }),
+        ("1 列 110 ms", Layout::Column { len: 5_280 }),
     ] {
         let song = LongSong::new(layout, 1).with_jittered_values(2);
         let input = song.input(&params);
@@ -874,7 +888,13 @@ fn measure_timing_plan_with_3000_notes() {
             shown(map_time),
             shown(solver_time),
         );
-        for (name, indices) in &selections {
+        // 1 列の曲は計画に時間がかかるので、1 個を選ぶときだけ測る。
+        let measured = if values.starts_with("1 列") {
+            1
+        } else {
+            selections.len()
+        };
+        for (name, indices) in &selections[..measured] {
             let ids: Vec<NoteId> = indices.iter().map(|&i| NoteId(i as u64)).collect();
             let mut selected = vec![false; MEASURED_NOTES];
             for &i in indices {
