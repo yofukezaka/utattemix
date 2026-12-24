@@ -213,7 +213,11 @@ fn quietest_region(
     best
 }
 
-fn layout_note(frames: &AnalysisFrames, src: SourceRange, lengths: &Lengths) -> NoteLayout {
+pub(super) fn layout_note(
+    frames: &AnalysisFrames,
+    src: SourceRange,
+    lengths: &Lengths,
+) -> NoteLayout {
     let len = len_of(src);
     let onset_len = lengths.onset.min(len);
     let onset_end = src.start.0.saturating_add(onset_len);
