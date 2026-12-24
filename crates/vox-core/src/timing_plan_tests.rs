@@ -1787,6 +1787,85 @@ fn j5_right_edge_reports_a_column_head_that_cannot_change_first() {
     }
 }
 
+/// 例 E: 跳ぶことだけで止まり、理由が前の音符を指す。 跳ぶのは後ろの 7 番目で、原因の音符には、選んだ 2 番目と
+/// 4 番目の間で動く 3 番目も当たる。 どちらも選んだ音符の隣なので、「前の」になる。
+fn jump_blamed_on_a_note_before() -> Song {
+    Song::new(
+        SMALL_RATE,
+        355,
+        &[
+            (13, 92, Some((7, 82))),
+            (114, 123, None),
+            (124, 168, Some((62, 3))),
+            (193, 218, Some((147, 76))),
+            (218, 284, None),
+            (285, 293, Some((293, 1))),
+            (302, 355, Some((201, 72))),
+        ],
+    )
+}
+
+#[test]
+fn j3_a_jump_stop_can_blame_a_note_before_the_selection() {
+    let before = TimingStop::DisplacedNoteMove(NoteSide::Before);
+    let e = jump_blamed_on_a_note_before();
+    let ids = [2, 4, 5, 6];
+    assert_eq!(
+        e.stops(&ids, TimingEdit::Move),
+        stopped((-19, 0), before, TimingStop::NextFixedByHand)
+    );
+    // 端の隣で、7 番目が M0 の 302 へ跳んで戻り、3 番目は 1 フレームだけ動く。
+    let at = |delta: i64| {
+        e.with_values(&[
+            (2, (114 + delta, 9)),
+            (4, (147 + delta, 76)),
+            (5, (223 + delta, 68)),
+            (6, (292 + delta, 1)),
+        ])
+        .spans()
+    };
+    assert_eq!(
+        at(-19),
+        vec![
+            (7, 82),
+            (95, 9),
+            (105, 20),
+            (128, 76),
+            (204, 68),
+            (273, 8),
+            (283, 72)
+        ]
+    );
+    assert_eq!(
+        at(-20),
+        vec![
+            (7, 82),
+            (94, 9),
+            (104, 20),
+            (127, 76),
+            (203, 68),
+            (272, 8),
+            (302, 53)
+        ]
+    );
+
+    // 止まった所で離し、同じ向きにもう一度動かしても進まず、同じ理由が返る (J4)。
+    let stopped_e = e.applied(&e.plan(&ids, TimingEdit::Move).step(-19));
+    assert_eq!(
+        stopped_e.stops(&ids, TimingEdit::Move),
+        stopped((0, 0), before, TimingStop::NextFixedByHand)
+    );
+
+    // 素朴な計算と比べる。
+    check_case(
+        &Scene::new(e),
+        0b11_1010,
+        TimingEdit::Move,
+        &mut HashMap::new(),
+        &Tally::default(),
+    );
+}
+
 // ---- 総当たり ----
 
 /// 総当たりの曲のサンプルレート。 出だし 10、最短 20、残す母音 10、短い間の上限 2 フレーム。
