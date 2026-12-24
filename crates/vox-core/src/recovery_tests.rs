@@ -43,12 +43,12 @@ use vox_testkit::wav_f32;
 
 /// 「A8 と同じ内容」を自動保存した書き手。 トラック 2 つ (`sine`、`sine2`) と音量の変更 2 回 (-3.0、-6.0)。
 /// 音源の WAV は書き手の一時フォルダにあるため、復旧するテストが終わるまで残す。
-struct Writer {
+pub(crate) struct Writer {
     rig: AutosaveRig,
 }
 
 impl Writer {
-    fn new() -> Writer {
+    pub(crate) fn new() -> Writer {
         let mut rig = AutosaveRig::new();
         rig.rig.add_file("sine.wav", &l1_wav());
         rig.rig.add_file("sine2.wav", &l1_wav());
@@ -172,8 +172,8 @@ fn snapshot(folder: &Path) -> BTreeMap<String, Vec<u8>> {
 
 /// 残ったセッションがある自動保存のフォルダで起動したアプリ。 フィールドは、セッション (ロックを持つ) が
 /// 一時フォルダより先に捨てられる順に並べる。
-struct App {
-    rig: AutosaveRig,
+pub(crate) struct App {
+    pub(crate) rig: AutosaveRig,
     /// 起動時に調べた、提案する順の残ったセッション。
     leftovers: Vec<LeftoverSession>,
     _writers: Vec<Writer>,
@@ -225,7 +225,7 @@ impl App {
     }
 
     /// 残ったセッションがちょうど 1 つあるとして、それを返す。
-    fn only(&self) -> LeftoverSession {
+    pub(crate) fn only(&self) -> LeftoverSession {
         assert_eq!(
             self.leftovers.len(),
             1,
@@ -247,7 +247,7 @@ impl App {
     }
 
     /// 復旧を始める。
-    fn recover(&mut self, leftover: &LeftoverSession) -> JobId {
+    pub(crate) fn recover(&mut self, leftover: &LeftoverSession) -> JobId {
         let job = self.session().recover(leftover);
         assert!(job.is_some(), "復旧の開くジョブを始められる");
         job.unwrap()
@@ -272,7 +272,7 @@ impl App {
     }
 
     /// 開くジョブと復旧 (強制の自動保存と、元のフォルダの扱い) と、フォルダを消すワーカーが終わるまで待つ。
-    fn settle(&mut self) -> Vec<SessionEvent> {
+    pub(crate) fn settle(&mut self) -> Vec<SessionEvent> {
         self.poll_until("復旧が終わらない", |session| {
             !(session.is_opening()
                 || session.recovery_in_progress()
@@ -293,6 +293,14 @@ impl App {
             .map(|track| track.volume_db)
             .collect()
     }
+}
+
+/// 「A8 と同じ内容」の残ったセッションが 1 つある状態で起動したアプリ。
+pub(crate) fn app_with_leftover() -> App {
+    let base = TempDir::new("recovery");
+    let mut writer = Writer::new();
+    writer.leftover(&base.path().join("autosave"), "1000-42", 1000, None);
+    App::start(base, vec![writer])
 }
 
 /// 復旧に関する出来事だけ。

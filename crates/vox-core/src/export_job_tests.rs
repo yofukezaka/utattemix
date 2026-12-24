@@ -20,6 +20,7 @@ use crate::export_audio_tests::{UNKNOWN_ANALYSIS, push_tracks};
 use crate::export_job::{ExportJob, ExportStep};
 use crate::project_test_support::{Op, ScriptFs, StopSignal};
 use crate::project_tests::{Rig, RigOptions, file_names, read_bytes};
+use crate::recovery_tests::app_with_leftover;
 use crate::render_playback_tests::{
     PanickingRenderer, Rig as EditRig, equal_manuals, phrases_with, raise,
 };
@@ -27,7 +28,8 @@ use crate::test_support::{Capture, FakeFs, TempDir, WAIT_LIMIT, wait_events, wai
 use crate::timed_playback_tests::{marked, moved_b, show_and_wait};
 use crate::{
     CacheUsage, Command, ExportChannels, ExportFailure, ExportFormat, ExportRefusal,
-    ExportSettings, JobId, PreparedExport, RateChoice, Session, SessionEvent, StartExportError,
+    ExportSettings, JobId, JobKind, PreparedExport, RateChoice, Session, SessionEvent,
+    StartExportError,
 };
 
 // ---- 治具 ----
@@ -487,6 +489,30 @@ fn x3_a_loud_mix_is_lowered() {
 
 // ---- X4: 決めた後の変更 ----
 
+/// トラック 1 の解析を始め、結果が版に反映されるまで待つ。
+fn reflect_analysis(session: &mut Session) {
+    let before = session.current_version_id();
+    assert!(
+        session.start_analysis(TrackId(1)).is_some(),
+        "解析を始められる"
+    );
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while session
+        .jobs()
+        .iter()
+        .any(|job| job.kind == JobKind::Analyze)
+    {
+        session.poll();
+        assert!(Instant::now() < deadline, "解析が終わらない");
+        std::thread::yield_now();
+    }
+    assert_ne!(session.current_version_id(), before, "前提: 版が変わった");
+    assert!(
+        session.committed_document().tracks()[0].analysis.is_some(),
+        "前提: 解析の結果が入った"
+    );
+}
+
 /// 長さの違う雑音の 2 本を読み込む。
 fn noise_tracks(rig: &mut Rig) {
     rig.add_track(&noise(1, 0.3, 5_000));
@@ -496,7 +522,8 @@ fn noise_tracks(rig: &mut Rig) {
 #[test]
 fn x4_later_changes_do_not_reach_the_file() {
     let settings = settings(ExportFormat::Int16 { dither: true }, ExportChannels::Stereo);
-    let changes: [(&str, Change); 3] = [
+    let changes: [(&str, Change); 4] = [
+        ("解析の結果の反映", reflect_analysis),
         ("音量", |session| {
             apply(
                 session,
@@ -560,6 +587,84 @@ fn x4_later_changes_do_not_reach_the_file() {
             );
         }
     }
+}
+
+/// `rig` の書き出しを書く段で止め、`swap` で差し替える。 書き出しは続いて完了し、書いたファイルが、差し替えなかった
+/// ときと同じになる。
+#[track_caller]
+fn assert_the_export_survives<T>(
+    app: &mut T,
+    session: fn(&mut T) -> &mut Session,
+    folder: &Path,
+    swap: impl FnOnce(&mut T),
+) {
+    let reference_dest = folder.join("reference.wav");
+    let reference = written(session(app), &float(), None, &reference_dest);
+    let dest = folder.join("out.wav");
+    let stop = stop_at(session(app), ExportStep::Write);
+    let content = prepared(session(app), &float(), None);
+    start(session(app), content, &dest);
+    stop.wait_arrived();
+
+    swap(app);
+
+    stop.release();
+    assert_eq!(wait_idle(session(app)), vec![completed(&dest, None)]);
+    assert!(std::fs::read(&dest).unwrap() == reference, "書いたファイル");
+}
+
+#[test]
+fn opening_a_project_does_not_stop_the_export() {
+    let mut other = Rig::new();
+    other.add_track(&[0.5; 100]);
+    other.save(&other.dir("other"));
+    let project = other.dir("other.voxproj");
+    let mut rig = Rig::new();
+    noise_tracks(&mut rig);
+    let folder = rig.tmp.path().to_path_buf();
+
+    assert_the_export_survives(
+        &mut rig,
+        |rig| &mut rig.session,
+        &folder,
+        |rig| {
+            rig.open(&project);
+            assert_eq!(
+                rig.session.project_path(),
+                Some(project.as_path()),
+                "前提: 差し替えた"
+            );
+            assert_eq!(rig.track_count(), 1, "前提: 差し替えた");
+        },
+    );
+}
+
+#[test]
+fn recovering_does_not_stop_the_export() {
+    let mut app = app_with_leftover();
+    noise_tracks(&mut app.rig.rig);
+    let folder = app.rig.rig.tmp.path().to_path_buf();
+    let leftover = app.only();
+
+    assert_the_export_survives(
+        &mut app,
+        |app| &mut app.rig.rig.session,
+        &folder,
+        |app| {
+            app.recover(&leftover);
+            app.settle();
+            let volumes: Vec<f64> = app
+                .rig
+                .rig
+                .session
+                .document()
+                .tracks()
+                .iter()
+                .map(|track| track.volume_db)
+                .collect();
+            assert_eq!(volumes, vec![-3.0, -6.0], "前提: 復旧した内容に差し替えた");
+        },
+    );
 }
 
 // ---- X5: バックグラウンド、進み具合 ----
