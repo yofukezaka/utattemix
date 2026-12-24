@@ -732,14 +732,7 @@ impl Session {
             return false;
         };
         self.history.push(Arc::new(next));
-        // ユーザーの操作で版が変わったら、結果の行を消す。 読み込みと、解析・判定・探索の反映では残す
-        if !matches!(
-            cmd,
-            Command::AddTrack { .. }
-                | Command::ApplyAnalysis { .. }
-                | Command::ApplyKaraokeAnalysis { .. }
-                | Command::AlignVocalOffset { .. }
-        ) {
+        if cmd.clears_alignment_reports() {
             self.alignment_reports.clear();
         }
         // 再生に知らせる版は、積んだ版 (同じ中身のフレーズをまとめた後の版)

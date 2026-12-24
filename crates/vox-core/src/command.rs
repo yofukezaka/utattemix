@@ -295,7 +295,8 @@ impl Command {
     /// 設定を変えるコマンドの対象のトラック。 トラックの追加と削除、解析の反映、音符の中心音高を元に戻す、
     /// 音符の分割・結合・無音化、描いたカーブを消す、キーの変更、お手本なしのピッチ補正の 4 つのコマンド、
     /// テンポの 5 つのコマンド、拍子の選択、キーを判定値に戻す、判定の反映、トラックのキーの変更、
-    /// 開始位置と長さを戻す・音符を解析値に戻すコマンドは `None` (トランザクションが受けない)。
+    /// 開始位置と長さを戻す・音符を解析値に戻すコマンドと、歌い出しの自動の移動 (`AlignVocalOffset`) は
+    /// `None` (トランザクションが受けない)。
     pub(crate) fn setting_target(&self) -> Option<TrackId> {
         match self {
             Command::AddTrack { .. }
@@ -337,6 +338,52 @@ impl Command {
             | Command::DrawNoteCurve { track, .. }
             | Command::MoveNoteOnset { track, .. }
             | Command::SetNoteTimings { track, .. } => Some(*track),
+        }
+    }
+
+    /// このコマンドで版が変わったときに、ステータス表示の歌い出しの結果の行を消すか。 ユーザーの操作は消し、
+    /// 読み込みと、解析・判定・探索の反映では残す。 種類を足したら、どちらかをここで決める (すべての種類を並べる)。
+    pub(crate) fn clears_alignment_reports(&self) -> bool {
+        match self {
+            Command::AddTrack { .. }
+            | Command::ApplyAnalysis { .. }
+            | Command::ApplyKaraokeAnalysis { .. }
+            | Command::AlignVocalOffset { .. } => false,
+            Command::RemoveTrack { .. }
+            | Command::SetName { .. }
+            | Command::SetVolume { .. }
+            | Command::SetPan { .. }
+            | Command::SetFadeIn { .. }
+            | Command::SetFadeOut { .. }
+            | Command::SetMute { .. }
+            | Command::SetSolo { .. }
+            | Command::SetVisible { .. }
+            | Command::SetOffset { .. }
+            | Command::SetNoteCenters { .. }
+            | Command::ResetNoteCenters { .. }
+            | Command::SplitNote { .. }
+            | Command::MoveNoteOnset { .. }
+            | Command::MergeNotes { .. }
+            | Command::SetNotesMuted { .. }
+            | Command::SetNoteScale { .. }
+            | Command::DrawNoteCurve { .. }
+            | Command::ClearNoteCurves { .. }
+            | Command::SetNoteTimings { .. }
+            | Command::ResetNoteTimings { .. }
+            | Command::ResetNotesToAnalysis { .. }
+            | Command::SetKey { .. }
+            | Command::ApplyPitchCorrection { .. }
+            | Command::ClearPitchCorrection
+            | Command::ApplyPitchCorrectionToNotes { .. }
+            | Command::ClearPitchCorrectionOfNotes { .. }
+            | Command::SetTempoBpm { .. }
+            | Command::SetBarStart { .. }
+            | Command::AddTempoSection { .. }
+            | Command::RemoveTempoSection { .. }
+            | Command::ResetTempo
+            | Command::SetTimeSignature { .. }
+            | Command::ResetKey
+            | Command::SetTrackKey { .. } => true,
         }
     }
 

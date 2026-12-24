@@ -517,6 +517,30 @@ fn the_result_keeps_the_karaoke_and_the_positions_relative_to_it() {
     assert_seconds(&others, &[0.1, 0.55]);
 }
 
+#[test]
+fn a_44100_hz_vocal_and_a_48000_hz_karaoke_with_an_offset_use_each_rate() {
+    let mut fx = Fixture::new();
+    let karaoke = fx.karaoke(100);
+    let vocal = fx.unanalyzed_vocal("v", 1, 44100);
+    fx.analyze(vocal, &NOTES, &NOTES);
+    // カラオケは 0.2 秒前 (48000 Hz)、ボーカルは 0.1 秒後ろ (44100 Hz)
+    fx.set_offset(karaoke, -9600);
+    fx.set_offset(vocal, 4410);
+    fx.gate.set_result(found(0.12, &[-0.09]));
+
+    fx.search(vocal);
+
+    let calls = fx.gate.calls();
+    assert_eq!(calls[0].sample_rate, 48000);
+    // 出力時刻 + 0.1 (ボーカル) + 0.2 (カラオケ)
+    assert_seconds(&calls[0].note_starts, &[1.3, 2.3, 3.3]);
+    assert_seconds(&calls[0].voiced_starts, &[1.3, 2.3, 3.3]);
+    // 元の位置は 0.3 秒、最良は 0.42 秒。 開始位置は (−0.2 + 0.42) × 44100
+    assert_eq!(fx.offset(vocal), 9702);
+    let offsets: Vec<i64> = fx.positions(vocal).iter().map(|p| p.offset.0).collect();
+    assert_eq!(offsets, vec![4410, 9702, 441]);
+}
+
 // ---- R7: 合う位置がない ----
 
 #[test]
