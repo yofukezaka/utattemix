@@ -362,6 +362,20 @@ fn h9_fewer_than_20_clusters_cannot_be_estimated() {
 }
 
 #[test]
+fn h9_a_muted_note_in_the_middle_does_not_shift_the_lines_after_it() {
+    // 5 音目 (5.03 秒) と 6 音目 (6.03 秒) の間の 5.5 秒に、無音の音符を置く
+    let mut notes = late(20);
+    notes.insert(5, muted(long_note(264_000)));
+    let result = auto(&notes);
+    assert_eq!(result.status, TargetStatus::Found);
+    assert_targets(
+        &targets(&result)[4..7],
+        &[line(5.0), BeatTarget::NoAim, line(6.0)],
+    );
+    assert_eq!(result.clusters[5].confidence, None);
+}
+
+#[test]
 fn h9_clusters_are_counted_instead_of_notes() {
     // 19 まとまりで、最初のまとまりの後ろに短い音符が 2 つ続く (21 音)
     let mut notes = late(19);
