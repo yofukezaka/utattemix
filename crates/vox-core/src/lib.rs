@@ -62,6 +62,9 @@ mod note_edit;
 mod note_targets_tests;
 #[cfg(test)]
 mod null_tests;
+mod onset_plan;
+#[cfg(test)]
+mod onset_plan_tests;
 mod output_worker;
 pub mod panic_log;
 #[cfg(test)]
@@ -158,6 +161,7 @@ pub use export_request::{
 };
 pub use history::VersionId;
 pub use job::{JobId, JobKind, JobStatus};
+pub use onset_plan::{OnsetPlan, OnsetStep, OnsetStop};
 pub use peaks::{
     PeakSource, WaveformPeaks, ZOOMED_LEVEL, select_level, select_zoomed_source, visible_range,
 };
