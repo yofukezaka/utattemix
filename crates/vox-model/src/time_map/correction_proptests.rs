@@ -294,7 +294,7 @@ fn choose(solutions: &[[i64; 3]], targets: [i64; 3]) -> Option<[i64; 3]> {
         .copied()
 }
 
-/// 参照の実装の、解がないときに今のままとする音符。 今の動く量がそろっていないまとまりを足す。
+/// 参照の実装の、解がないときに今のままとする音符 (手順 1 の 6)。 今の動く量がそろっていないまとまりを足す。
 fn reference_held_again(heard: &Heard, clusters: &[QuantizeCluster], held: &[bool]) -> Vec<bool> {
     let now = |i: usize| heard.p[i] - heard.src[i].0;
     let mut held = held.to_vec();
@@ -532,6 +532,8 @@ struct Case {
     notes: Vec<Note>,
     cells: Vec<(FrameClass, f32)>,
     silent: Vec<bool>,
+    /// 音符が 2 個以上のまとまりで、先頭のものが真なら、選んでいないまとまり (狙いがない) にする。
+    unselected: Vec<bool>,
     /// 音符ごとの狙い。 まとまりの先頭のものを使う。
     aims: Vec<i64>,
     /// 1 度かけるときの別の狙い。
@@ -568,6 +570,11 @@ impl Case {
                     notes: i..i + 1,
                     aim: (!self.silent[i]).then(|| aims[i]),
                 }),
+            }
+        }
+        for cluster in &mut clusters {
+            if cluster.notes.len() > 1 && self.unselected[cluster.notes.start] {
+                cluster.aim = None;
             }
         }
         clusters
@@ -616,11 +623,37 @@ fn spans(map: &TimeMap) -> Vec<(i64, u64)> {
 #[derive(Debug, Default)]
 struct Seen {
     planned: usize,
-    no_plan: usize,
     held: usize,
     moved: usize,
     hand_unmet: usize,
+    /// 狙いのない、音符が 2 個以上のまとまりがある場面。
+    unaimed_multi: usize,
+    /// 今の動く量がそろっていないまとまりがある場面。
+    uneven: usize,
+    /// かけ直しを比べた回数 (値を消した版に 1 度かけた版から)。
     rerun: usize,
+    /// かけ直しを比べた回数 (場面の版から。 前の値を作った後に手の値や無音が変わったものを含む)。
+    rerun_from_case: usize,
+    /// かけ直しを比べた場面のうち、手で決めた音符のあるもの。
+    rerun_with_hand: usize,
+}
+
+/// 手順 2 の長さの下限と上限。 有声の長さをここで数えて、式を書き直す。 伸ばせない音符はもとの長さ。
+fn len_range(case: &Case, note: &NoteLimits) -> (u64, u64) {
+    let (start, end) = (note.src.start.0, note.src.end.0);
+    if !note.stretchable {
+        return (end - start, end - start);
+    }
+    let onset_end = end.min(start + 50);
+    let vowel = case.cells[onset_end as usize..end as usize]
+        .iter()
+        .filter(|c| c.0 == FrameClass::Voiced)
+        .count() as u64;
+    let fixed = (end - start) - vowel;
+    (
+        (fixed + vowel.div_ceil(2)).max(note.min_len),
+        fixed + 2 * vowel,
+    )
 }
 
 /// 計画を書いた版が、守るべきことをすべて満たすか。 破った性質の名前と内容を返す。
@@ -630,8 +663,8 @@ fn check(case: &Case, seen: &mut Seen) -> Result<(), (&'static str, String)> {
     let n = case.n();
     let before = &case.notes;
     let Some(plan) = plan_case(case, before, &frames, &case.aims) else {
-        seen.no_plan += 1;
-        return Ok(());
+        // 場面の音符は順に並んでいるので、計画は必ず求まる。
+        return Err(("計画が求まらない", format!("{case:?}")));
     };
     seen.planned += 1;
     let after = applied(before, &plan);
@@ -659,6 +692,19 @@ fn check(case: &Case, seen: &mut Seen) -> Result<(), (&'static str, String)> {
         .collect();
     let new_home = spans(&resolve_quantized_time_map(&new_input));
     let clusters = case.clusters(&case.aims);
+    seen.unaimed_multi += usize::from(
+        clusters
+            .iter()
+            .any(|c| c.aim.is_none() && c.notes.len() > 1),
+    );
+    seen.uneven += usize::from(clusters.iter().any(|c| {
+        let offsets: Vec<i64> = c
+            .notes
+            .clone()
+            .map(|i| old_home[i].0 - limits[i].src.start.0 as i64)
+            .collect();
+        offsets.windows(2).any(|p| p[0] != p[1])
+    }));
     for (i, planned) in plan.notes.iter().enumerate() {
         let src = limits[i].src.start.0 as i64;
         let (current, offset) = (old_home[i].0 - src, planned.offset);
@@ -674,7 +720,7 @@ fn check(case: &Case, seen: &mut Seen) -> Result<(), (&'static str, String)> {
         }
         seen.moved += usize::from(offset != 0);
         // 0・狙い・全音符の今の値の間にある (前の値がなければ、0 と狙いの間)。 前の値があると、今のままの
-        // 音符につながる限界が、隣のまとまりを通して伝わる。
+        // 音符や手で決めた音符の並びの限界が 0 を許さないことがあり、隣のまとまりを通して伝わる。
         let aim = clusters
             .iter()
             .find(|c| c.notes.contains(&i))
@@ -703,20 +749,12 @@ fn check(case: &Case, seen: &mut Seen) -> Result<(), (&'static str, String)> {
         }
     }
 
-    // 母音の伸縮比。 有声の長さは、ここで数える。
+    // 母音の伸縮比。
     for (i, note) in limits.iter().enumerate() {
         if !note.stretchable {
             continue;
         }
-        let (start, end) = (note.src.start.0, note.src.end.0);
-        let onset_end = end.min(start + 50);
-        let vowel = case.cells[onset_end as usize..end as usize]
-            .iter()
-            .filter(|c| c.0 == FrameClass::Voiced)
-            .count() as u64;
-        let fixed = (end - start) - vowel;
-        let shortest = (fixed + vowel.div_ceil(2)).max(note.min_len);
-        let longest = fixed + 2 * vowel;
+        let (shortest, longest) = len_range(case, note);
         let (old, new) = (old_home[i].1, new_home[i].1);
         if new < shortest.min(old) || new > longest.max(old) {
             return fail(
@@ -753,40 +791,125 @@ fn check(case: &Case, seen: &mut Seen) -> Result<(), (&'static str, String)> {
     Ok(())
 }
 
-/// 今のままの音符がなければ、別の狙いで 1 度かけた版からの計画が、はじめからの計画と同じ版になる。
-fn check_rerun(case: &Case, seen: &mut Seen) -> Result<(), (&'static str, String)> {
+/// design doc の「前の補正との関係」の 2 種類の音符が、`notes` からの計画 `plan` にあるか。 今のままとする音符か、
+/// かけ直す前の配置で長さが下限か上限の外にある音符 (手で決めていない音符は聞こえる長さと補正だけの配置の長さ、
+/// 手で決めた音符は補正だけの配置の長さ)。
+fn has_exempt_notes(
+    case: &Case,
+    notes: &[Note],
+    frames: &AnalysisFrames,
+    plan: &QuantizePlan,
+) -> bool {
+    if plan.notes.iter().any(|x| x.held) {
+        return true;
+    }
+    let params = TimeMapParams::default();
+    let phrases = phrases(notes.to_vec());
+    let input = input(&phrases, frames, case.n(), &params);
+    let Some(solver) = PlacementSolver::new(&input) else {
+        return true;
+    };
+    let heard = spans(&resolve_time_map(&input));
+    let home = spans(&resolve_quantized_time_map(&input));
+    solver.notes().iter().enumerate().any(|(i, limits)| {
+        let (shortest, longest) = len_range(case, limits);
+        let outside = |len: u64| len < shortest || len > longest;
+        outside(home[i].1) || (notes[i].timing.manual.is_none() && outside(heard[i].1))
+    })
+}
+
+/// 自動の値を消した版に直接かけた版と、`before` (自動の値を持つ版) にかけ直した版が同じになる。 違ってよいのは
+/// 2 種類の音符とその限界の影響を受ける音符だけなので、どちらかの計算に 2 種類の音符がある場面は比べない。 比べたら
+/// 真。
+fn check_rerun(case: &Case, before: &[Note]) -> Result<bool, (&'static str, String)> {
     let frames = case.frames();
     let mut fresh = case.notes.clone();
     fresh.iter_mut().for_each(|x| x.timing.quantize = None);
-    let free = |notes: &[Note], aims: &[i64]| {
-        plan_case(case, notes, &frames, aims).filter(|p| p.notes.iter().all(|x| !x.held))
+    let (Some(direct), Some(again)) = (
+        plan_case(case, &fresh, &frames, &case.aims),
+        plan_case(case, before, &frames, &case.aims),
+    ) else {
+        return Err(("計画が求まらない", format!("{case:?}")));
     };
-    let (Some(first), Some(direct)) = (free(&fresh, &case.other_aims), free(&fresh, &case.aims))
-    else {
-        return Ok(());
-    };
-    seen.rerun += 1;
-    let once = applied(&fresh, &first);
+    if has_exempt_notes(case, &fresh, &frames, &direct)
+        || has_exempt_notes(case, before, &frames, &again)
+    {
+        return Ok(false);
+    }
     let values = |notes: &[Note]| -> Vec<Option<OutputSpan>> {
         notes.iter().map(|x| x.timing.quantize).collect()
     };
-    let again = plan_case(case, &once, &frames, &case.aims).map(|p| values(&applied(&once, &p)));
-    let direct = Some(values(&applied(&fresh, &direct)));
+    let direct = values(&applied(&fresh, &direct));
+    let again = values(&applied(before, &again));
     if again == direct {
-        return Ok(());
+        return Ok(true);
     }
     Err((
         "かけ直しが前の補正による",
         format!(
-            "once {:?}\nagain {again:?}\ndirect {direct:?}\n{case:?}",
-            values(&once)
+            "before {:?}\nagain {again:?}\ndirect {direct:?}\n{case:?}",
+            values(before)
         ),
     ))
 }
 
-/// `random_scene` から作る場面。 短い間、手で決めた音符、無音、前の自動の値を混ぜる。
+/// かけ直しを 2 通りで確かめる。 値を消した版に別の狙いで 1 度かけた版からと、場面の版から。
+fn check_reruns(case: &Case, seen: &mut Seen) -> Result<(), (&'static str, String)> {
+    let frames = case.frames();
+    let mut fresh = case.notes.clone();
+    fresh.iter_mut().for_each(|x| x.timing.quantize = None);
+    let Some(first) = plan_case(case, &fresh, &frames, &case.other_aims) else {
+        return Err(("計画が求まらない", format!("{case:?}")));
+    };
+    let from_once = check_rerun(case, &applied(&fresh, &first))?;
+    let from_case = check_rerun(case, &case.notes)?;
+    seen.rerun += usize::from(from_once);
+    seen.rerun_from_case += usize::from(from_case);
+    if case.notes.iter().any(|x| x.timing.manual.is_some()) {
+        seen.rerun_with_hand += usize::from(from_once) + usize::from(from_case);
+    }
+    Ok(())
+}
+
+/// 短い音符 (100 ms 未満) と、くっついた境が多い場面。 音符の中はすべて有声。
+fn short_scene(rng: &mut Rng) -> RandomScene {
+    let mut notes = Vec::new();
+    let mut cursor = if rng.below(3) == 0 { 0 } else { rng.below(300) };
+    for index in 0..2 + rng.below(6) {
+        if index > 0 {
+            cursor += match rng.below(8) {
+                0..=4 => 0,
+                5 => 1 + rng.below(10),
+                6 => 11,
+                _ => 12 + rng.below(150),
+            };
+        }
+        let len = match rng.below(4) {
+            0 => 1 + rng.below(50),
+            1 | 2 => 51 + rng.below(49),
+            _ => 100 + rng.below(300),
+        };
+        let manual = (rng.below(3) != 0).then(|| {
+            let start = cursor as i64 + rng.below(401) as i64 - 200;
+            (start, rng.below(700))
+        });
+        notes.push((cursor, cursor + len, manual));
+        cursor += len;
+    }
+    let tail = if rng.below(3) == 0 { 0 } else { rng.below(300) };
+    let source_len = (cursor + tail).max(1) as usize;
+    let cells = vec![(FrameClass::Voiced, -10.0); source_len];
+    RandomScene { notes, cells }
+}
+
+/// `random_scene` か `short_scene` から作る場面。 短い間、手で決めた音符、無音、選んでいないまとまり、前の自動の値を
+/// 混ぜる。
 fn random_case(rng: &mut Rng) -> Case {
-    let scene = random_scene_around(rng, 10);
+    let scene = if rng.below(2) == 0 {
+        random_scene_around(rng, 10)
+    } else {
+        short_scene(rng)
+    };
     let mut notes = build_notes(&scene.notes);
     let mut cells = scene.cells.clone();
     // 半分の場面は、音符の中をすべて有声にする (長い母音を作る)。
@@ -805,6 +928,8 @@ fn random_case(rng: &mut Rng) -> Case {
     }
     let count = notes.len();
     let silent: Vec<bool> = (0..count).map(|_| rng.below(8) == 0).collect();
+    let unselected =
+        |rng: &mut Rng| -> Vec<bool> { (0..count).map(|_| rng.below(2) == 0).collect() };
     let aims = |rng: &mut Rng| -> Vec<i64> {
         (0..count)
             .map(|_| match rng.below(8) {
@@ -815,17 +940,20 @@ fn random_case(rng: &mut Rng) -> Case {
             .collect()
     };
     let mut case = Case {
+        unselected: unselected(rng),
         silent: silent.clone(),
         aims: aims(rng),
         other_aims: aims(rng),
         notes,
         cells,
     };
-    // 前の自動の値は、前の計画の結果にする (P1 と一致する)。 前の計画は、手の値と無音が今と違うこともある。
+    // 前の自動の値は、前の計画の結果にする (P1 と一致する)。 前の計画は、手の値と無音と選んだまとまりが今と違う
+    // こともある。 まとまりの組み方が変わると、今の動く量がそろわないまとまりができる。
     let frames = case.frames();
     for _ in 0..rng.below(3) {
         let previous_aims = aims(rng);
         let mut previous = case.clone();
+        previous.unselected = unselected(rng);
         if rng.below(2) == 0 {
             previous.silent = (0..count).map(|_| rng.below(8) == 0).collect();
         }
@@ -848,28 +976,107 @@ fn random_scenes_keep_every_condition() {
     let mut seen = Seen::default();
     for round in 0..3000 {
         let case = random_case(&mut rng);
-        // かけ直しは、手で決めた音符のない場面だけで確かめる。 手で決めた音符の手前の限界が `src` の位置を
-        // 含まないと、結果が前の値によるためである (#268。 扱いは設計で決める)。
-        let hand = case.notes.iter().any(|x| x.timing.manual.is_some());
-        let result = check(&case, &mut seen).and_then(|()| {
-            if hand {
-                Ok(())
-            } else {
-                check_rerun(&case, &mut seen)
-            }
-        });
+        let result = check(&case, &mut seen).and_then(|()| check_reruns(&case, &mut seen));
         let failure = result.err();
         assert!(failure.is_none(), "round {round}: {failure:?}");
     }
-    assert!(seen.planned >= 2900, "{seen:?}");
+    assert_eq!(seen.planned, 3000, "{seen:?}");
     assert!(seen.held >= 1000, "{seen:?}");
     assert!(seen.moved >= 1000, "{seen:?}");
     assert!(seen.hand_unmet >= 100, "{seen:?}");
+    assert!(seen.unaimed_multi >= 100, "{seen:?}");
+    assert!(seen.uneven >= 20, "{seen:?}");
     assert!(seen.rerun >= 100, "{seen:?}");
+    assert!(seen.rerun_from_case >= 100, "{seen:?}");
+    assert!(seen.rerun_with_hand >= 1, "{seen:?}");
 }
 
-/// (前の間, 長さ, 手の値の (開始の差, 長さの差), 無音, 狙い, 別の狙い, 前の計画の狙い)。
-type NotePlan = (u64, u64, Option<(i64, i64)>, bool, i64, i64, Option<i64>);
+/// 伸ばせる音符と伸ばせない短い音符がくっついて並び、手で決めた音符がない場面。 前の計画と今とで無音が違うので、
+/// まとまりが組み替わり、今の動く量がそろわないまとまりができる。
+fn regrouped_case(rng: &mut Rng) -> Case {
+    let mut cursor = if rng.below(2) == 0 { 0 } else { rng.below(100) };
+    let mut notes = Vec::new();
+    let mut ranges = Vec::new();
+    let count = 3 + rng.below(4);
+    for i in 0..count {
+        let len = if i > 0 && rng.below(2) == 0 {
+            20 + rng.below(31)
+        } else {
+            100 + rng.below(200)
+        };
+        notes.push(note(i + 1, cursor, cursor + len));
+        ranges.push((cursor, cursor + len));
+        cursor += len;
+    }
+    let n = cursor + rng.below(2) * rng.below(100);
+    let analysis = standard_frames(&ranges, n);
+    let cells = analysis
+        .class()
+        .iter()
+        .copied()
+        .zip(analysis.loudness_db().iter().copied())
+        .collect();
+    let silent = |rng: &mut Rng| -> Vec<bool> { (0..count).map(|_| rng.below(3) == 0).collect() };
+    let aims = |rng: &mut Rng| -> Vec<i64> {
+        let all = rng.below(121) as i64 - 60;
+        (0..count).map(|_| all).collect()
+    };
+    let mut case = Case {
+        silent: silent(rng),
+        unselected: vec![false; notes.len()],
+        aims: aims(rng),
+        other_aims: aims(rng),
+        notes,
+        cells,
+    };
+    let mut previous = case.clone();
+    previous.silent = silent(rng);
+    let previous_aims = aims(rng);
+    if let Some(plan) = plan_case(&previous, &case.notes, &analysis, &previous_aims) {
+        case.notes = applied(&case.notes, &plan);
+    }
+    case
+}
+
+/// まとまりが組み替わって解き直す場面でも、計画は求まり、守るべきことを満たす。
+#[test]
+fn regrouped_scenes_always_have_a_plan() {
+    let mut rng = Rng(0x9B05_688C_2B3E_6C1F);
+    let mut seen = Seen::default();
+    // 解がなく、そろっていないまとまりを今のままにして解き直した場面。 手で決めた音符がないので、狙いのある
+    // まとまりが今のままになるのは、解き直したときだけである。
+    let mut solved_again = 0;
+    for round in 0..3000 {
+        let case = regrouped_case(&mut rng);
+        let result = check(&case, &mut seen).and_then(|()| check_reruns(&case, &mut seen));
+        let failure = result.err();
+        assert!(failure.is_none(), "round {round}: {failure:?}");
+        let frames = case.frames();
+        let plan = plan_case(&case, &case.notes, &frames, &case.aims);
+        assert!(plan.is_some(), "round {round}");
+        let Some(plan) = plan else { continue };
+        solved_again += usize::from(
+            case.clusters(&case.aims)
+                .iter()
+                .any(|c| c.aim.is_some() && plan.notes[c.notes.start].held),
+        );
+    }
+    assert_eq!(seen.planned, 3000, "{seen:?}");
+    assert!(seen.uneven >= 100, "{seen:?}");
+    assert!(solved_again >= 10, "{solved_again} {seen:?}");
+}
+
+/// (前の間, 長さ, 手の値の (開始の差, 長さの差), 無音, 狙い, 別の狙い, 前の計画の狙い, 選んでいない)。
+type NotePlan = (
+    u64,
+    u64,
+    Option<(i64, i64)>,
+    bool,
+    i64,
+    i64,
+    Option<i64>,
+    bool,
+);
 
 fn note_plan() -> impl Strategy<Value = NotePlan> {
     let aim = || prop_oneof![1 => Just(0i64), 6 => -200i64..=200, 1 => -3000i64..=3000];
@@ -881,6 +1088,7 @@ fn note_plan() -> impl Strategy<Value = NotePlan> {
         aim(),
         aim(),
         prop::option::weighted(0.5, aim()),
+        prop::bool::weighted(0.3),
     )
 }
 
@@ -916,11 +1124,13 @@ fn built_case(head: u64, plans: &[NotePlan], tail: u64) -> Case {
     let mut case = Case {
         notes,
         cells,
+        unselected: plans.iter().map(|p| p.7).collect(),
         silent: plans.iter().map(|p| p.3).collect(),
         aims: plans.iter().map(|p| p.4).collect(),
         other_aims: plans.iter().map(|p| p.5).collect(),
     };
     let mut previous = case.clone();
+    previous.unselected = vec![false; plans.len()];
     previous.silent = plans.iter().map(|p| p.6.is_none()).collect();
     let previous_aims: Vec<i64> = plans.iter().map(|p| p.6.unwrap_or(0)).collect();
     if let Some(plan) = plan_case(&previous, &case.notes, &analysis, &previous_aims) {
@@ -945,13 +1155,7 @@ proptest! {
     ) {
         let case = built_case(head, &plans, tail);
         let mut seen = Seen::default();
-        let checked = check(&case, &mut seen).and_then(|()| {
-            if case.notes.iter().any(|x| x.timing.manual.is_some()) {
-                Ok(())
-            } else {
-                check_rerun(&case, &mut seen)
-            }
-        });
+        let checked = check(&case, &mut seen).and_then(|()| check_reruns(&case, &mut seen));
         prop_assert!(checked.is_ok(), "{:?}", checked);
     }
 }
@@ -973,6 +1177,7 @@ fn extreme_values_are_settled_without_panic() {
     let analysis = standard_frames(&ranges, 3000);
     let params = TimeMapParams::default();
     let mut planned = 0;
+    // 音符は順に並んでいるので、値がどれでも計画は求まる。
     for value in ends {
         for hand in ends {
             for aim in [None, Some(i64::MIN), Some(0), Some(i64::MAX)] {
@@ -1004,5 +1209,5 @@ fn extreme_values_are_settled_without_panic() {
             }
         }
     }
-    assert!(planned >= 700, "{planned}");
+    assert_eq!(planned, 784);
 }

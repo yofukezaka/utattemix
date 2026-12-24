@@ -1,7 +1,7 @@
 //! タイミングの自動補正で、音符ごとの動く量を限界の中で決める (design doc `### 補正の計画` の手順 1・2)。
-//! 狙いは呼び出し側がまとまりごとに決めて渡す。 手順 3〜5 は `decide_offsets` が行う。 解がなければ、今の動く量が
-//! そろっていないまとまりを今のままにして、手順 2 からやり直す。 版は変えず、書く自動の値を返す。 計算量は音符の数に
-//! 比例する (配置の材料を解析のフレームから求める分を除く)。
+//! 狙いは呼び出し側がまとまりごとに決めて渡す。 手順 3〜5 は `decide_offsets` が行う。 解がないときは、今の動く量が
+//! そろっていないまとまりを今のままに加え (手順 1 の 6)、手順 2 から 1 回だけやり直す。 版は変えず、書く自動の値を
+//! 返す。 計算量は音符の数に比例する (配置の材料を解析のフレームから求める分を除く)。
 
 use std::ops::Range;
 
@@ -19,7 +19,7 @@ use super::{TimeMapInput, notes_are_in_order, notes_of, settled_value};
 pub struct QuantizeCluster {
     /// トラックの全音符の列の中の位置。
     pub notes: Range<usize>,
-    /// 動く量の狙い (フレーム)。 `None` は今のまま (無音の音符、対象でない音符)。
+    /// 動く量の狙い (フレーム)。 `None` は今のまま (無音の音符、対象でない音符。 手順 1 の 1・2)。
     pub aim: Option<i64>,
 }
 
@@ -45,8 +45,9 @@ pub struct QuantizePlan {
 /// まとまりごとの狙いから、書く自動の値を決める。 `input` の `manual` は読むだけで、手で決めた音符の聞こえる
 /// 位置を保つ限界に使う。
 ///
-/// 解析のフレームの値がない、音符が元音源時刻の順でない、`clusters` が全音符を順に過不足なく分けていない、
-/// 条件を満たす配置がないときは `None`。
+/// 解析のフレームの値がない、音符が元音源時刻の順でない、`clusters` が全音符を順に過不足なく分けていないときは
+/// `None` (計画を求められない)。 解き直しても条件を満たす配置がないときも `None` にする (守り。 順に並んだ音符では
+/// 起きない)。
 pub fn plan_quantizes(input: &TimeMapInput, clusters: &[QuantizeCluster]) -> Option<QuantizePlan> {
     let mut problem = build_problem(input, clusters)?;
     let offsets = match problem.decide(clusters) {
@@ -156,14 +157,14 @@ impl Problem {
         }
     }
 
-    /// 手順 3〜5。 条件を満たす配置がなければ `None`。
+    /// 手順 3〜5。 取りうる範囲が空になる音符があれば `None` (解がない)。
     fn decide(&self, clusters: &[QuantizeCluster]) -> Option<Vec<i128>> {
         let limits = self.limits(clusters);
         decide_offsets(&limits.own, &limits.steps, &limits.targets)
     }
 
-    /// 今の動く量がそろっていないまとまりを今のままにする。 そろっていないと、まとまりの中の「動く量が同じ」を
-    /// 今の配置が満たさないので、解がないことがある。 この後は、今の配置がすべての条件を満たす。
+    /// 解がないときだけ使う (手順 1 の 6)。 今の動く量がそろっていないまとまりを今のままにする。 解がなくなるのは
+    /// このようなまとまりがあるときだけで、そろっていれば今の配置がすべての条件を満たす。
     fn hold_uneven(&mut self, clusters: &[QuantizeCluster]) {
         for cluster in clusters {
             let members = &self.current[cluster.notes.clone()];
@@ -271,7 +272,8 @@ fn len_bounds(note: &NoteLimits, vowel: u64, params: &TimeMapParams) -> (i128, i
     (shortest.max(i128::from(note.min_len)), longest)
 }
 
-/// 今のままにする音符 (手順 1 の 1〜5)。 まとまりの 1 つでも今のままなら全部を今のままにする。
+/// 今のままにする音符 (手順 1 の 1〜5。 6 は解がないときに `Problem::hold_uneven` が足す)。 まとまりの 1 つでも
+/// 今のままなら全部を今のままにする。
 fn held_notes(
     track: &Track,
     manuals: &[Option<OutputSpan>],
@@ -557,17 +559,30 @@ mod tests {
         })
     }
 
+    /// `notes` に計画の値を書いた版。
+    fn applied(notes: &[Note], plan: &QuantizePlan) -> Vec<Note> {
+        let mut notes = notes.to_vec();
+        for &(id, value) in &plan.quantizes {
+            for note in notes.iter_mut().filter(|x| x.id == id) {
+                note.timing.quantize = value;
+            }
+        }
+        notes
+    }
+
+    /// 自動の値を消した版。
+    fn cleared(notes: &[Note]) -> Vec<Note> {
+        let mut notes = notes.to_vec();
+        notes.iter_mut().for_each(|x| x.timing.quantize = None);
+        notes
+    }
+
     /// 計画を書いた版の P1 の (開始, 長さ)。
     fn placed(notes: &[Note], n: u64, clusters: &[QuantizeCluster]) -> Vec<(i64, u64)> {
         let Some(plan) = plan(notes, n, clusters) else {
             return Vec::new();
         };
-        let mut notes = notes.to_vec();
-        for (id, value) in plan.quantizes {
-            for note in notes.iter_mut().filter(|x| x.id == id) {
-                note.timing.quantize = value;
-            }
-        }
+        let notes = applied(notes, &plan);
         let frames = frames_of(&notes, n);
         let phrases = phrases(notes);
         let params = TimeMapParams::default();
@@ -956,6 +971,120 @@ mod tests {
         assert_eq!(offsets(&result), Some(vec![0, 0, 20, 20, 40]));
         assert_eq!(held(&result), Some(vec![true, true, true, true, false]));
         assert_eq!(written(&result), Some(vec![(5, Some((2040, 300)))]));
+    }
+
+    #[test]
+    fn the_limit_beside_a_fixed_note_allows_zero_to_the_frame() {
+        // A の下限は 175、長い間の G は 10。 手で決めた B の聞こえる開始が y なら、A の限界は y − 1185。
+        let hand = |y: i64, valued_before: bool| {
+            let mut notes = song(&[(1000, 1300), (1400, 1700)]);
+            if valued_before {
+                notes[0] = valued(notes[0].clone(), 900, 300);
+            }
+            placed_by_hand(&mut notes, 1, y, 300);
+            offsets(&plan(&notes, 3000, &each(&[0, 0]))).map(|x| x[0])
+        };
+        // 前の補正で -100 の A を狙い 0 に戻す。 限界が 0 を許せば戻り、1 フレームの差で許さなければ残る。
+        assert_eq!(hand(1185, true), Some(0));
+        assert_eq!(hand(1184, true), Some(-1));
+        // 今の動く量が 0 なら、限界を 0 まで広げる。
+        assert_eq!(hand(1184, false), Some(0));
+        // 今のままの B (無音) が P1 の開始 b にあれば、A の限界は b − 1185。
+        let kept = |b: i64| {
+            let notes = vec![
+                valued(note(1, 1000, 1300), 900, 300),
+                valued(note(2, 1400, 1700), b, 300),
+            ];
+            offsets(&plan(&notes, 3000, &[cluster(0..1, 0), unaimed(1..2)])).map(|x| x[0])
+        };
+        assert_eq!(kept(1185), Some(0));
+        assert_eq!(kept(1184), Some(-1));
+    }
+
+    #[test]
+    fn a_rerun_beside_a_hand_placed_note_can_stay_at_the_limit() {
+        // design doc の例。 B の聞こえる開始 1150 は、A の下限と G を残せない。
+        let mut notes = song(&[(1000, 1300), (1400, 1700)]);
+        placed_by_hand(&mut notes, 1, 1150, 300);
+        let direct = plan(&notes, 3000, &each(&[0, 0]));
+        assert_eq!(offsets(&direct), Some(vec![0, 0]));
+        assert_eq!(written(&direct), Some(Vec::new()));
+        let first = plan(&notes, 3000, &each(&[-100, 0]));
+        assert_eq!(written(&first), Some(vec![(1, Some((900, 300)))]));
+        let once = applied(&notes, &first.expect("解がある"));
+        let again = plan(&once, 3000, &each(&[0, 0]));
+        assert_eq!(offsets(&again), Some(vec![-35, 0]));
+        assert_eq!(held(&again), Some(vec![false, false]));
+        assert_eq!(written(&again), Some(vec![(1, Some((965, 300)))]));
+    }
+
+    #[test]
+    fn a_rerun_after_a_hand_move_keeps_the_note_beyond_the_limit() {
+        // A を 20 動かした後で、B を手で 1185 に置く。 A の聞こえる長さは 155 になり、下限の 175 の外である。
+        let fresh = song(&[(1000, 1300), (1400, 1700)]);
+        let first = plan(&fresh, 3000, &each(&[20, 0]));
+        assert_eq!(written(&first), Some(vec![(1, Some((1020, 300)))]));
+        let mut once = applied(&fresh, &first.expect("解がある"));
+        placed_by_hand(&mut once, 1, 1185, 300);
+        let again = plan(&once, 3000, &each(&[100, 0]));
+        assert_eq!(offsets(&again), Some(vec![20, 0]));
+        assert_eq!(held(&again), Some(vec![false, false]));
+        // 値を消してからだと、下限の長さになる 0 までしか行けない。
+        let direct = plan(&cleared(&once), 3000, &each(&[100, 0]));
+        assert_eq!(offsets(&direct), Some(vec![0, 0]));
+    }
+
+    #[test]
+    fn a_rerun_after_a_split_keeps_the_short_piece() {
+        // A [1000,1600) と C に 0・-275 をかけると、A の長さは下限の 325 になる。
+        let whole = song(&[(1000, 1600), (1600, 1900)]);
+        let first = plan(&whole, 3000, &each(&[0, -275]));
+        assert_eq!(offsets(&first), Some(vec![0, -275]));
+        assert_eq!(written(&first), Some(vec![(2, Some((1325, 300)))]));
+        // A を 1300 で分けた後の版 (分割の計画が書く値)。 後ろの片の長さ 150 は、下限の 175 の外である。
+        let split = vec![
+            valued(note(1, 1000, 1300), 1000, 175),
+            valued(note(2, 1300, 1600), 1175, 150),
+            valued(note(3, 1600, 1900), 1325, 300),
+        ];
+        let rerun = |notes: &[Note]| offsets(&plan(notes, 3000, &each(&[0, 0, -275])));
+        assert_eq!(rerun(&split), Some(vec![0, 0, -150]));
+        assert_eq!(rerun(&cleared(&split)), Some(vec![0, 0, -125]));
+        // C を手で 1500 に置いても同じで、C の聞こえる位置は変わらない。
+        let mut moved = split.clone();
+        placed_by_hand(&mut moved, 2, 1500, 300);
+        assert_eq!(rerun(&moved), Some(vec![0, 0, -150]));
+        assert_eq!(rerun(&cleared(&moved)), Some(vec![0, 0, -125]));
+    }
+
+    #[test]
+    fn a_rerun_can_move_a_note_that_a_fresh_plan_holds() {
+        // A の出だしの後は有声でないので、A は伸ばせない。
+        let frames = frames(
+            &[
+                (1000, FrameClass::Silence, -60.0),
+                (50, FrameClass::Voiced, -10.0),
+                (30, FrameClass::Unvoiced, -20.0),
+                (420, FrameClass::Voiced, -10.0),
+                (1500, FrameClass::Silence, -60.0),
+            ],
+            1,
+        );
+        let fresh = song(&[(1000, 1080), (1080, 1500)]);
+        let first = plan_with(&fresh, &frames, 3000, &each(&[-50, -50]));
+        assert_eq!(
+            written(&first),
+            Some(vec![(1, Some((950, 80))), (2, Some((1030, 420)))])
+        );
+        let mut once = applied(&fresh, &first.expect("解がある"));
+        placed_by_hand(&mut once, 1, 1030, 420);
+        let again = plan_with(&once, &frames, 3000, &each(&[0, 0]));
+        assert_eq!(offsets(&again), Some(vec![-50, -50]));
+        assert_eq!(held(&again), Some(vec![false, false]));
+        // 値を消した版では、A は手で決めた B に引かれてずれているので今のままになる。
+        let direct = plan_with(&cleared(&once), &frames, 3000, &each(&[0, 0]));
+        assert_eq!(offsets(&direct), Some(vec![0, 0]));
+        assert_eq!(held(&direct), Some(vec![true, false]));
     }
 
     #[test]
