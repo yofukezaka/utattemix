@@ -62,6 +62,23 @@ impl Fixture {
         self.press_arrow(mods, key, false);
     }
 
+    /// `presses` の押下を、順にまとめて 1 フレームに入れて処理させる (処理に時間がかかって、押下がたまった場合)。
+    fn tap_in_one_frame(&mut self, presses: &[(Modifiers, Key)]) {
+        self.frame_with(
+            presses
+                .iter()
+                .map(|&(modifiers, key)| egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                })
+                .collect(),
+        );
+        self.harness.run();
+    }
+
     /// `key` を `times` 回、1 回ごとに理由の行が出ていないことを確かめながら押す。
     #[track_caller]
     fn tap_silently(&mut self, key: Key, times: usize) {
@@ -260,6 +277,53 @@ fn k3_a_focused_rate_slider_moves_without_a_selection() {
     let before = snapshot(&fixture);
     fixture.press_key_on_rate_slider(RIGHT, 1);
     assert_eq!(fixture.rate_slider_value(), Some(81.0));
+    assert_unchanged(&fixture, &before, "選択なし");
+}
+
+#[test]
+fn k3_arrows_piled_up_in_one_frame_move_once_and_never_reach_the_rate_slider() {
+    for (label, presses, expected) in [
+        (
+            "k3-pile-same",
+            &[(NONE, RIGHT), (NONE, RIGHT)][..],
+            span(1010, 300),
+        ),
+        (
+            "k3-pile-three",
+            &[(NONE, RIGHT), (NONE, RIGHT), (NONE, RIGHT)][..],
+            span(1010, 300),
+        ),
+        (
+            "k3-pile-shift",
+            &[(NONE, RIGHT), (SHIFT, RIGHT)][..],
+            span(1010, 300),
+        ),
+        // 表で先にある ← の行を行う
+        (
+            "k3-pile-opposite",
+            &[(NONE, RIGHT), (NONE, LEFT)][..],
+            span(990, 300),
+        ),
+    ] {
+        let mut fixture = selected(lone(label), &[1]);
+        fixture.show_detail();
+        fixture.press_key_on_rate_slider(RIGHT, 0);
+        let history = fixture.history();
+        fixture.tap_in_one_frame(presses);
+        assert_eq!(fixture.rate_slider_value(), Some(80.0), "{label}");
+        assert_eq!(timing_of(&fixture, 1), expected, "{label}");
+        assert_eq!(fixture.history(), history + 1, "{label}");
+    }
+}
+
+#[test]
+fn k3_arrows_piled_up_in_one_frame_reach_the_rate_slider_without_a_selection() {
+    let mut fixture = lone("k3-pile-none");
+    fixture.show_detail();
+    fixture.press_key_on_rate_slider(RIGHT, 0);
+    let before = snapshot(&fixture);
+    fixture.tap_in_one_frame(&[(NONE, RIGHT), (NONE, RIGHT)]);
+    assert_eq!(fixture.rate_slider_value(), Some(82.0));
     assert_unchanged(&fixture, &before, "選択なし");
 }
 

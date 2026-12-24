@@ -70,6 +70,17 @@ impl ShortcutAction {
         ShortcutAction::MuteSelectedNotes,
     ];
 
+    /// 音符の開始位置を動かす操作 (← / → とその Shift つき) か。
+    fn moves_note_starts(self) -> bool {
+        matches!(
+            self,
+            ShortcutAction::MoveNotesEarlier
+                | ShortcutAction::MoveNotesLater
+                | ShortcutAction::MoveNotesEarlierFine
+                | ShortcutAction::MoveNotesLaterFine
+        )
+    }
+
     /// 1 つ以上の音符を選んでいるときだけ効く操作か。
     pub fn needs_note_selection(self) -> bool {
         matches!(
@@ -363,6 +374,8 @@ impl ShortcutTable {
     /// が届くと、表の順で最初に当たった 1 つだけを行い、残りは消費せずに入力に残す。 残ったキーは、そのフレームの
     /// 部品 (フォーカスのあるボタンなど) に届き、次のフレームには持ち越されない。 人の操作では、1 フレーム (16 ms ほど)
     /// に 2 つのキーが押されることは、ほとんどない。
+    /// ただし、時間のかかる処理の後は、押し続けたキーの押下が 1 フレームにたまる。 音符の開始位置を動かす行に当たったときは、
+    /// 残りの ← / → (Shift つきを含む) もすべて消費する (`consume_vocal_editor`。 残すとフォーカスのあるスライダーが動く)。
     pub fn consume(
         input: &mut egui::InputState,
         text_edit_focused: bool,
@@ -414,6 +427,15 @@ impl ShortcutTable {
             .find_map(|row| Some((row, consume_exact(input, row.modifiers, row.key)?)))?;
         if repeated && !matched.repeat {
             return None;
+        }
+        // 同じフレームに残る ← / → は、フォーカスのあるスライダーに届かないように、すべて取り除く (動かすのは 1 回分)
+        if matched.action.moves_note_starts() {
+            for arrow in Self::ROWS
+                .iter()
+                .filter(|row| row.action.moves_note_starts())
+            {
+                while consume_exact(input, arrow.modifiers, arrow.key).is_some() {}
+            }
         }
         if matched.action == ShortcutAction::Undo {
             for redo in Self::ROWS
@@ -667,6 +689,29 @@ mod tests {
         );
         assert_eq!(input.events.len(), 1);
         assert!(matches!(input.events[0], Event::Key { key: Key::Z, .. }));
+    }
+
+    #[test]
+    fn a_note_start_move_drops_every_left_and_right_press_and_nothing_else() {
+        let mut input = input_with(vec![
+            key_press(Key::ArrowRight, Modifiers::NONE),
+            key_press(Key::ArrowUp, Modifiers::NONE),
+            key_press(Key::ArrowRight, SHIFT),
+            key_press(Key::ArrowRight, CTRL),
+            key_press(Key::ArrowLeft, SHIFT),
+            key_press(Key::ArrowRight, Modifiers::NONE),
+        ]);
+        // ↑ の行は表で ← / → より前にあるので、先に ↑ を取り出す
+        assert_eq!(
+            ShortcutTable::consume_vocal_editor(&mut input, false, false, true),
+            Some(ShortcutAction::RaisePitch)
+        );
+        assert_eq!(input.events.len(), 5, "↑ の操作では ← / → を残す");
+        assert_eq!(
+            ShortcutTable::consume_vocal_editor(&mut input, false, false, true),
+            Some(ShortcutAction::MoveNotesLater)
+        );
+        assert_eq!(input.events, vec![key_press(Key::ArrowRight, CTRL)]);
     }
 
     #[test]
