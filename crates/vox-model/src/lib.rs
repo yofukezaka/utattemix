@@ -27,7 +27,7 @@ pub use auto_pitch::AutoPitchRecord;
 pub use curve::{CurveOverride, CurveSpan};
 pub use document::Document;
 pub use estimated::Estimated;
-pub use grid::{Grid, GridBeat, GridPosition};
+pub use grid::{BeatResolution, Grid, GridBeat, GridPosition, ResolutionLine, ResolutionLines};
 pub use key::{KeyMode, MusicalKey};
 pub use pitch_correction::{corrected_center, correction_target};
 pub use pitch_marks::{PitchMarks, PitchMarksHash};
