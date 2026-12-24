@@ -146,6 +146,9 @@ mod timing_plan;
 mod timing_plan_playback_tests;
 #[cfg(test)]
 mod timing_plan_tests;
+mod timing_record;
+#[cfg(test)]
+mod timing_record_tests;
 mod track_plan;
 mod vocal_alignment;
 #[cfg(test)]
@@ -210,6 +213,7 @@ pub use settings_store::{
 pub use split_merge_plan::MergeDecision;
 pub use tempo_edit::{TEMPO_BPM_MAX, TEMPO_BPM_MIN, tempo_origin_seconds};
 pub use timing_plan::{NoteSide, TimingEdit, TimingPlan, TimingStep, TimingStop};
+pub use timing_record::has_timing_off_the_lines;
 pub use vocal_alignment::{AlignmentReport, ReportOutcome, VocalPosition, VocalPositionKind};
 pub use vocal_alignment_job::VocalAligner;
 pub use vox_analysis::{

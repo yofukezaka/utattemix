@@ -3,7 +3,7 @@
 //! テンポの操作は、有効な区切りの列を写して変え、手の値に書く。 どの関数も、ドキュメントが変わらなければ `None`。
 
 use vox_model::{
-    Document, MusicalKey, SAME_TIME_SECONDS, Seconds, SongKey, SourceHash, TempoOrigin,
+    Document, Grid, MusicalKey, SAME_TIME_SECONDS, Seconds, SongKey, SourceHash, TempoOrigin,
     TempoSection, TempoSections, TimeSignature, Track, TrackId, TrackTimebase,
 };
 
@@ -23,6 +23,14 @@ pub fn tempo_origin_seconds(doc: &Document, registry: &SourceRegistry) -> Option
             track_offset_seconds(track, registry)
         }
     }
+}
+
+/// `doc` の小節と拍の格子。 テンポがないか、起点の秒が求められなければ `None`。
+pub(crate) fn grid_of(doc: &Document, registry: &SourceRegistry) -> Option<Grid> {
+    let tempo = doc.tempo();
+    let sections = tempo.layers.effective()?;
+    let origin = tempo_origin_seconds(doc, registry)?;
+    Some(Grid::new(sections, origin, tempo.time_signature))
 }
 
 /// トラックの開始位置補正の秒。 ソースが登録簿になければ `None`。

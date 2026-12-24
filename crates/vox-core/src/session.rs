@@ -61,9 +61,10 @@ use crate::relink::RelinkJob;
 use crate::segment_planner::RenderInputs;
 use crate::settings_store::{RealSettingsFs, SettingsFs};
 use crate::split_merge_plan::{MergeDecision, plan_merge, plan_split};
-use crate::tempo_edit::tempo_origin_seconds;
+use crate::tempo_edit::grid_of;
 use crate::time_map_store::TimeMapStore;
 use crate::timing_plan::{TimingEdit, TimingPlan, plan_timing};
+use crate::timing_record::has_timing_off_the_lines;
 use crate::vocal_alignment::{
     AlignmentReport, AlignmentStart, KaraokeState, ReportOutcome, VocalPosition, VocalState,
     alignment_input, difference, may_start, may_wait, offset_seconds, outcome_of, positions_of,
@@ -558,13 +559,15 @@ impl Session {
         &self.registry
     }
 
+    /// 最後に確定した版に、線とずれたトラックがあるか (`has_timing_off_the_lines`)。 ドラッグの途中の仮の版は見ない。
+    /// 描画のたびには呼ばず、結果を版が変わるまで使い回す。
+    pub fn timing_is_off_the_lines(&self) -> bool {
+        has_timing_off_the_lines(self.committed_document(), &self.registry)
+    }
+
     /// 今の版 (`document`) の小節と拍の格子。 テンポがないか、起点の秒が求められなければ `None`。
     pub fn grid(&self) -> Option<Grid> {
-        let doc = self.document();
-        let tempo = doc.tempo();
-        let sections = tempo.layers.effective()?;
-        let origin = tempo_origin_seconds(doc, &self.registry)?;
-        Some(Grid::new(sections, origin, tempo.time_signature))
+        grid_of(self.document(), &self.registry)
     }
 
     /// 今の版 (`document`。 トランザクションの間は仮の版) のトラック `track` の時間マップ。 トラック、解析結果、音源の登録の
