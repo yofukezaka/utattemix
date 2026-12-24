@@ -380,6 +380,38 @@ fn n8_without_the_analysis_frames_only_the_selected_quantize_is_cleared() {
 }
 
 #[test]
+fn n8_the_reset_plan_is_kept_while_the_edit_menu_is_open() {
+    let mut fixture = limited_scene("n8-plan-kept", true);
+    fixture.select_notes_of(0, &[1]);
+    assert_eq!(fixture.app().reset_plan_builds(), 0, "前提");
+    fixture.click_menu("編集");
+    fixture.harness.run_steps(5);
+    assert_eq!(
+        fixture.app().reset_plan_builds(),
+        1,
+        "開いている間は作り直さない"
+    );
+
+    fixture.select_notes_of(0, &[2]);
+    fixture.harness.run_steps(5);
+    assert_eq!(
+        fixture.app().reset_plan_builds(),
+        2,
+        "選択が変わると作り直す"
+    );
+
+    let track = fixture.track_id(0);
+    assert!(fixture.session_mut().apply(Command::SetNotesMuted {
+        track,
+        notes: vec![NoteId(1)],
+        muted: true,
+    }));
+    fixture.harness.run_steps(5);
+    assert_eq!(fixture.app().reset_plan_builds(), 3, "版が変わると作り直す");
+    assert!(!fixture.item_disabled(RESET_TO_ANALYSIS));
+}
+
+#[test]
 fn n7_resetting_the_timing_keeps_the_quantize_and_goes_back_to_p1() {
     let mut fixture = scene(
         "n7-reset",

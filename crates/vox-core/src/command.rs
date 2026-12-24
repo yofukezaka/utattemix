@@ -400,7 +400,8 @@ impl Command {
                 if merged.cleared_auto == 0 {
                     return Some(replaced);
                 }
-                // 自動の値 (音高の補正の値、タイミングの自動の値) が消えたので、記録に再解析の印を付ける (このトラックの記録がなければ今の有効なキーで足す)
+                // 自動の値 (音高の補正の値、タイミングの自動の値) が消えたので、記録に再解析の印を付ける
+                // (このトラックの項目がなければ、今の有効なキーで足す)
                 let mut record = pitch_correction::record_including(&replaced, *track);
                 record.reanalyzed = true;
                 Some(replaced.with_auto_pitch(Some(record)))

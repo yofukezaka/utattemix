@@ -2,7 +2,7 @@
 //!
 //! 操作が有効かどうかは、規則をここに書き直さず、分割と結合は計画 (`Session::plan_split`・`plan_merge`) がコマンドを返すか、
 //! ほかの操作は、コマンドを今の版に試しに適用できるか (`Command::apply_to`) で決める (解析値に戻すコマンドは
-//! `Session::plan_reset_to_analysis` で作る)。 分割と結合の計画は、
+//! `Session::plan_reset_to_analysis` で作る)。 分割と結合の計画と、解析値に戻すコマンドは、
 //! 最後に作ったものを覚えて使い回す (`PlanMemo`)。
 //! どの操作も、トランザクションの最中 (ドラッグ中など) は何もしない (`Session::apply` に溜めると、離した後に
 //! 予期しない段が積まれる)。 操作を適用したら、そのまま選択を決める (消えた識別子は、あとの `refresh_note_selection` が外す)。
@@ -38,9 +38,9 @@ enum SelectedOperation {
     ResetToAnalysis,
 }
 
-/// 分割か結合の計画のうち、最後に作ったもの 1 つ。 計画は音符が多いと数 ms から 0.1 秒ほどかかるので、メニューを
-/// 開いている間に毎フレーム求め直さない。 分割できない・結合できないという結果も覚える。 `R` は、何を分けるか・
-/// まとめるか。 `P` は計画の結果。
+/// 分割か結合の計画、または解析値に戻すコマンドのうち、最後に作ったもの 1 つ。 計画は音符が多いと数 ms から 0.1 秒ほど
+/// かかるので、メニューを開いている間に毎フレーム求め直さない。 分割できない・結合できない・戻せないという結果も覚える。
+/// `R` は、何を分けるか・まとめるか・戻すか。 `P` は計画の結果。
 pub(super) struct PlanMemo<R, P> {
     last: RefCell<Option<(PlanBasis<R>, P)>>,
     /// 計画を作った回数。
@@ -165,6 +165,12 @@ impl VoxApp {
     #[cfg(test)]
     pub(crate) fn plan_builds(&self) -> (usize, usize) {
         (self.split_plan.builds.get(), self.merge_plan.builds.get())
+    }
+
+    /// テストが、解析値に戻すコマンドを作った回数を読む。
+    #[cfg(test)]
+    pub(crate) fn reset_plan_builds(&self) -> usize {
+        self.reset_plan.builds.get()
     }
 
     /// `target` の音符 `note` を元音源時刻 `at` で分ける計画 (`Session::plan_split`)。
@@ -471,8 +477,16 @@ impl VoxApp {
             },
             SelectedOperation::ClearCurves => Command::ClearNoteCurves { track, notes },
             SelectedOperation::ResetTimings => Command::ResetNoteTimings { track, notes },
+            // 作るのに収め直しの計算が要るので、今の版に適用できるかの確かめまでを覚える
             SelectedOperation::ResetToAnalysis => {
-                self.session.plan_reset_to_analysis(track, &notes)?
+                let selected = self.selection.notes.ids().clone();
+                let command = self.reset_plan.get(&self.session, track, selected, |_| {
+                    let command = self.session.plan_reset_to_analysis(track, &notes)?;
+                    command
+                        .apply_to(document, self.session.registry())
+                        .map(|_| command)
+                })?;
+                return Some((track, command));
             }
         };
         command
