@@ -1789,6 +1789,92 @@ fn c12_following_the_message_can_reach_a_selection_without_a_reason() {
         song.stops(&[1, 2, 3], TimingEdit::Move),
         stopped((-24, 91), TimingStop::HeadGap, TimingStop::TailGap)
     );
+    // 照合は、#1 の両方向の行き止まりを理由の出ない配置として除く。
+    let excused = Exceptions {
+        silent: 2,
+        ..Exceptions::default()
+    };
+    assert_eq!(check_move_advice(&song, 0b0001), excused);
+}
+
+#[test]
+fn c12_following_the_gap_message_can_end_at_the_song_end() {
+    // #3 は値の開始 157 に置けず、曲の終わりの 157 で終わる。 #1 の長さは M0 の 81 より縮まず、#3 は後ろへ
+    // 押されないので、#1 の本体は、#2 が 20 まで縮んで #3 との間が 2 になる +9 まで。
+    let song = Song::new(
+        SMALL_RATE,
+        157,
+        &[
+            (5, 17, Some((-4, 81))),
+            (18, 104, None),
+            (114, 157, Some((157, 37))),
+        ],
+    );
+    assert_eq!(song.spans(), [(1, 81), (83, 21), (114, 43)]);
+    assert_eq!(
+        song.stops(&[1], TimingEdit::Move),
+        stopped((0, 9), TimingStop::HeadGap, TimingStop::GapToNextMove)
+    );
+    // 文に従って #2 と #3 も選ぶと、#3 の終わりが動かないので、後ろへは動かせない。
+    assert_eq!(
+        song.stops(&[1, 2, 3], TimingEdit::Move),
+        stopped((0, 0), TimingStop::HeadGap, TimingStop::TailGap)
+    );
+    // #2 だけを足すと、#2 が #3 を値の開始の方へ押せるので、#3 が 37 になる +15 まで広がる。
+    assert_eq!(
+        song.stops(&[1, 2], TimingEdit::Move),
+        stopped((0, 15), TimingStop::HeadGap, TimingStop::GapToNextMove)
+    );
+    let excused = Exceptions {
+        tail_after_gap: 1,
+        ..Exceptions::default()
+    };
+    assert_eq!(check_move_advice(&song, 0b001), excused);
+}
+
+#[test]
+fn c12_a_right_edge_at_minimum_length_reports_a_reason_only_toward_shorter() {
+    // #4 に値を書くと、#1 が短くなって #2 と #3 が前へ動く。 値を書かない手で決めた音符に原因はない。 #4 は 15 が
+    // 最短なので、縮める向きには 12 が出て、伸ばす向きには理由が出ない。
+    let song = Song::new(
+        SMALL_RATE,
+        236,
+        &[
+            (0, 37, Some((2, 36))),
+            (38, 40, None),
+            (42, 126, None),
+            (127, 142, None),
+            (155, 160, None),
+            (163, 196, Some((163, 33))),
+            (196, 205, None),
+            (212, 231, None),
+        ],
+    );
+    assert_eq!(
+        song.spans(),
+        [
+            (0, 37),
+            (38, 2),
+            (42, 84),
+            (127, 15),
+            (155, 5),
+            (163, 33),
+            (196, 9),
+            (212, 19)
+        ]
+    );
+    assert_eq!(
+        song.stops(&[4], TimingEdit::RightEdge),
+        ((0, 0), Some(TimingStop::SelectedAtMinimum), None)
+    );
+    // 照合も、理由のない向きを受け入れる。
+    check_case(
+        &Scene::new(song),
+        0b1000,
+        TimingEdit::RightEdge,
+        &mut HashMap::new(),
+        &Tally::default(),
+    );
 }
 
 #[test]
@@ -2584,6 +2670,8 @@ struct Tally {
     excused: AtomicU64,
     /// 文に従った先が理由の出ない配置で、文に従う照合から除いた行き止まりの数。
     excused_silent: AtomicU64,
+    /// 理由 6 の文に従った先が 10 で、文に従う照合から除いた行き止まりの数。
+    excused_tail_after_gap: AtomicU64,
     /// 原因の音符を足した先が理由の出ない配置だった数。
     mismatch_silent: AtomicU64,
     /// 範囲の端の 1 フレーム先で返った原因の数。 添字は優先の数 - 1。
@@ -2610,6 +2698,9 @@ struct Scene {
     notes: Vec<NoteLimits>,
     /// 間の配置の材料 (時間マップの G)。
     gaps: Vec<GapLimits>,
+    /// M0 で、手で決めた音符がすべて値の開始と長さのとおりに置けている。 こういう曲では、理由が出ない配置も、
+    /// 文に従った行き止まりも受け入れない。
+    every_value_placed: bool,
 }
 
 impl Scene {
@@ -2620,12 +2711,18 @@ impl Scene {
             let solver = PlacementSolver::new(input).expect("順に並んだ音符");
             (solver.notes().to_vec(), solver.gaps().to_vec())
         });
+        let every_value_placed = song.notes.iter().zip(&m0).all(|(note, &span)| {
+            note.timing
+                .manual
+                .is_none_or(|value| span == (value.start.0, value.len.0))
+        });
         Scene {
             song,
             map,
             m0,
             notes,
             gaps,
+            every_value_placed,
         }
     }
 }
@@ -2644,6 +2741,7 @@ fn check_case(
         m0,
         notes,
         gaps,
+        every_value_placed,
     } = scene;
     let count = song.notes.len();
     let selected: Vec<bool> = (0..count).map(|i| mask & (1 << i) != 0).collect();
@@ -2690,10 +2788,17 @@ fn check_case(
     // P5
     assert_eq!(plan.step(i64::MAX).delta, expected.hi, "{}", context());
     assert_eq!(plan.step(i64::MIN).delta, expected.lo, "{}", context());
-    check_stops(&naive, &plan, &expected, &ids, gaps, tally, &context);
-    let (fixed_end, silent) = check_advice(scene, mask, edit, &plan, plans, &context);
-    tally.excused.fetch_add(fixed_end, Ordering::Relaxed);
-    tally.excused_silent.fetch_add(silent, Ordering::Relaxed);
+    check_stops(&naive, &plan, &expected, &ids, scene, tally, &context);
+    let excused = check_advice(scene, mask, edit, &plan, plans, &context);
+    tally
+        .excused
+        .fetch_add(excused.fixed_end, Ordering::Relaxed);
+    tally
+        .excused_silent
+        .fetch_add(excused.silent, Ordering::Relaxed);
+    tally
+        .excused_tail_after_gap
+        .fetch_add(excused.tail_after_gap, Ordering::Relaxed);
     plans.insert(mask, plan.clone());
     // P2: δ = 0 はコマンドなし。 書く値は、端と 0 の隣で確かめる。
     assert_eq!(plan.step(0).command, None, "{}", context());
@@ -2714,7 +2819,7 @@ fn check_case(
     }
     if expected.base != *m0 {
         tally.mismatched.fetch_add(1, Ordering::Relaxed);
-        if check_mismatch(&naive, &expected.base, &context) {
+        if check_mismatch(&naive, &expected.base, *every_value_placed, &context) {
             tally.mismatch_silent.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -2738,7 +2843,7 @@ fn check_stops(
     plan: &TimingPlan,
     expected: &NaiveRange,
     ids: &[u64],
-    gaps: &[GapLimits],
+    scene: &Scene,
     tally: &Tally,
     context: &dyn Fn() -> String,
 ) {
@@ -2746,16 +2851,25 @@ fn check_stops(
         assert_eq!(plan.step(delta).stop, None, "δ {delta}: {}", context());
     }
     // 基準の版が M0 と違うのに、値を書かない手で決めた音符が原因でないことがある。 選んだ音符の値を書くだけで、後ろの
-    // 音符の動く量の限りが変わるときで、13・14 の指す音符がないので、理由は出さない。
-    if naive.is_silent(&expected.base) {
-        assert_eq!((expected.lo, expected.hi), (0, 0), "{}", context());
-        for desired in [-1, 1, i64::MIN, i64::MAX] {
-            assert_eq!(plan.step(desired).stop, None, "{}", context());
-        }
+    // 音符の動く量の限りが変わるときで、13・14 の指す音符がないので、列の先頭の理由がない向きには理由を出さない。
+    let silent = [-1, 1].map(|direction| naive.is_silent(&expected.base, direction));
+    assert!(
+        !scene.every_value_placed || silent == [false, false],
+        "値がすべて置けている曲で理由が出ない: {}",
+        context()
+    );
+    if silent == [true, true] {
         tally.silent.fetch_add(1, Ordering::Relaxed);
-        return;
     }
     for (edge, direction) in [(expected.lo, -1), (expected.hi, 1)] {
+        if silent[side_of(direction)] {
+            assert_eq!((expected.lo, expected.hi), (0, 0), "{}", context());
+            let far = if direction > 0 { i64::MAX } else { i64::MIN };
+            for desired in [direction, far] {
+                assert_eq!(plan.step(desired).stop, None, "{}", context());
+            }
+            continue;
+        }
         let found = plan.step(edge + direction).stop;
         // 端より遠い望みでも同じ原因になる。
         let far = if direction > 0 { i64::MAX } else { i64::MIN };
@@ -2788,7 +2902,7 @@ fn check_stops(
                         context()
                     );
                 }
-                cause_fact(naive, gaps, (&at_edge, &beyond), direction, stop)
+                cause_fact(naive, &scene.gaps, (&at_edge, &beyond), direction, stop)
             } else {
                 displaced_fact(naive, &expected.base, naive.m0, stop)
             };
@@ -2824,13 +2938,49 @@ fn check_stops(
     }
 }
 
+/// 文に従うと行き止まるのを受け入れて除いた数。
+#[derive(Debug, Default, PartialEq)]
+struct Exceptions {
+    /// 手順 4 による 10。
+    fixed_end: u64,
+    /// 理由の出ない配置。
+    silent: u64,
+    /// 理由 6 の文に従った先の 10。
+    tail_after_gap: u64,
+}
+
+/// `song` の `mask` の音符の本体の操作を `check_advice` で調べる。
+fn check_move_advice(song: &Song, mask: u32) -> Exceptions {
+    let scene = Scene::new(song.clone());
+    let ids: Vec<u64> = (0..song.notes.len() as u64)
+        .filter(|i| mask & (1 << i) != 0)
+        .map(|i| i + 1)
+        .collect();
+    let plan = scene.song.plan(&ids, TimingEdit::Move);
+    let context = || format!("選択 {ids:?}");
+    check_advice(
+        &scene,
+        mask,
+        TimingEdit::Move,
+        &plan,
+        &mut HashMap::new(),
+        &context,
+    )
+}
+
 /// P9・J6: 「一緒に選ぶと動かせます」の行 (1〜6・8・13) では、文の指す音符を選択に足すことを繰り返して確かめる。
 /// 文の指す音符が 1 つもないことはない。
 ///
 /// 本体の操作では、止まった向きの範囲が広がる。 選んだまとまりが複数あると文は複数の音符を指せるので、1 つずつ
 /// 足して、どれかの足し方で広がればよい。 どの足し方でも広がらないのは、どの音符を足しても広がらない場合だけである。
-/// ただし、前へ動かして、文に従った先の理由が手順 4 による 10 になる配置と、文に従った先が `Naive::is_silent` の
-/// 配置になるものは、行き止まってよい。 返すのは、そうして除いた数 (手順 4 による 10、理由の出ない配置)。
+/// ただし、値の位置に置けずにいる手で決めた音符がある曲では、次の配置は行き止まってよい。 返すのは、そうして
+/// 除いた数。
+///
+/// - 前へ動かして、文に従った先の理由が手順 4 による 10 になる
+/// - 文に従った先が、理由の出ない配置 (`Naive::is_silent`) になる
+/// - 曲の終わりとの間が 0 フレームで、後ろへ動かして理由 6 の文に従った先の理由が 10 になる
+///
+/// 値がすべて置けている曲では、どれも受け入れない。
 ///
 /// 右端の操作では、足していった先のどれも、範囲が広がらないまま 11・12 で終わらない。 11・12 はほかの理由より先に
 /// 返るので、1・4 を返すのは列の先頭が伸び縮みできるときだけで、後ろの音符を足しても列の先頭は増えない。 足しても
@@ -2842,11 +2992,14 @@ fn check_advice(
     plan: &TimingPlan,
     plans: &mut HashMap<u32, TimingPlan>,
     context: &dyn Fn() -> String,
-) -> (u64, u64) {
+) -> Exceptions {
     let count = scene.song.notes.len();
-    // 除いた行き止まりの数。
-    let mut excused_fixed_end = 0;
-    let mut excused_silent = 0;
+    let ends_at_the_song_end = scene
+        .song
+        .notes
+        .last()
+        .is_some_and(|note| note.src.end.0 == scene.song.source_len);
+    let mut excused = Exceptions::default();
     // `plans` は、この曲と操作で作った計画。 同じ選び方の計画は作り直さない。
     let mut plan_for = |chosen: u32| {
         if let Some(cached) = plans.get(&chosen) {
@@ -2885,6 +3038,8 @@ fn check_advice(
         let mut reached_fixed_end = false;
         // 文に従った先が、理由の出ない配置になった。
         let mut reached_silent = false;
+        // 後ろへ動かすとき、文に従った先の理由が 10 になった。
+        let mut reached_tail = false;
         while let Some((chosen, current)) = open.pop() {
             if limit(&current) > limit(plan) {
                 widened = true;
@@ -2927,8 +3082,9 @@ fn check_advice(
                     selected: &selected,
                     edit,
                 };
-                reached_silent |= naive.is_silent(&naive.song_at(0).spans());
+                reached_silent |= naive.is_silent(&naive.song_at(0).spans(), direction);
             }
+            reached_tail |= direction > 0 && stop_of(&current) == Some(TimingStop::TailGap);
             let Some(advice) = stop_of(&current).filter(advises) else {
                 continue;
             };
@@ -2952,17 +3108,23 @@ fn check_advice(
             }
         }
         if !widened && edit == TimingEdit::Move {
-            // 行き止まり。 どう足しても広がらないのでなければ、手順 4 による 10 か、理由の出ない配置に限る。
+            // 行き止まり。 どう足しても広がらないのでなければ、受け入れる配置に限る。
             let widening = (0..(1u32 << count))
                 .filter(|&more| more & mask == mask)
                 .find(|&more| limit(&plan_for(more)) > limit(plan));
-            if widening.is_some() && reached_fixed_end {
-                excused_fixed_end += 1;
-                continue;
-            }
-            if widening.is_some() && reached_silent {
-                excused_silent += 1;
-                continue;
+            if widening.is_some() && !scene.every_value_placed {
+                if reached_fixed_end {
+                    excused.fixed_end += 1;
+                    continue;
+                }
+                if reached_silent {
+                    excused.silent += 1;
+                    continue;
+                }
+                if ends_at_the_song_end && first == TimingStop::GapToNextMove && reached_tail {
+                    excused.tail_after_gap += 1;
+                    continue;
+                }
             }
             assert!(
                 widening.is_none(),
@@ -2971,7 +3133,7 @@ fn check_advice(
             );
         }
     }
-    (excused_fixed_end, excused_silent)
+    excused
 }
 
 /// 止まった原因 `stop` の文に従って、1 回で足す音符の候補。 `limit` は止まった向きの範囲の大きさ。
@@ -3191,12 +3353,11 @@ impl Naive<'_> {
         !held.is_empty() && !held.iter().any(|&b| self.is_fully_grown(at_edge, b))
     }
 
-    /// 基準の版 `base` が M0 と違うのに、値を書かない手で決めた音符にも、列の先頭にも原因がない。 範囲は 0 だけで、
-    /// 理由は出ない。
-    fn is_silent(&self, base: &Spans) -> bool {
+    /// 基準の版 `base` が M0 と違うのに、値を書かない手で決めた音符にも、`direction` の向きの列の先頭にも原因がない。
+    /// 範囲は 0 だけで、その向きには理由が出ない。
+    fn is_silent(&self, base: &Spans, direction: i64) -> bool {
         base != self.m0
-            && self.column_head_reason(self.m0, -1).is_none()
-            && self.column_head_reason(self.m0, 1).is_none()
+            && self.column_head_reason(self.m0, direction).is_none()
             && displaced_and_moved(self, base).is_empty()
     }
 
@@ -3451,8 +3612,13 @@ fn displaced_and_moved(naive: &Naive, base: &Spans) -> Vec<usize> {
 
 /// P2: 基準の版が M0 と違う配置には、値の位置に置けずにいて、基準の版で開始が動く、値を書かない手で決めた
 /// 音符がある。 本体の操作では、それを選択に加えていくと、基準の版が M0 と同じになるか、`Naive::is_silent` の
-/// 配置になる。 後者なら true を返す。
-fn check_mismatch(naive: &Naive, base: &Spans, context: &dyn Fn() -> String) -> bool {
+/// 配置になる。 後者は、値がすべて置けている曲 (`every_value_placed`) では受け入れない。 後者なら true を返す。
+fn check_mismatch(
+    naive: &Naive,
+    base: &Spans,
+    every_value_placed: bool,
+    context: &dyn Fn() -> String,
+) -> bool {
     // 選んだ音符の値を書くだけで基準の版が変わるとき (`check_stops` で調べる) は、足す音符がない。
     if displaced_and_moved(naive, base).is_empty() {
         return false;
@@ -3468,7 +3634,7 @@ fn check_mismatch(naive: &Naive, base: &Spans, context: &dyn Fn() -> String) -> 
             edit: naive.edit,
         };
         let causes = displaced_and_moved(&current, &base);
-        if current.is_silent(&base) {
+        if !every_value_placed && current.is_silent(&base, -1) && current.is_silent(&base, 1) {
             return true;
         }
         assert!(!causes.is_empty(), "原因の音符がない: {}", context());
@@ -3723,7 +3889,7 @@ fn check_scenes(
     eprintln!(
         "{label}: 曲 {scenes}、選び方と操作 {}、動かせる {}、基準の版が M0 と違う {}、範囲の中の δ {}、往復 {}、\
          戻れずに除いた往復 {}、手順 4 の 10 で除いた行き止まり {}、\
-         理由の出ない配置で除いた行き止まり {}、原因の音符を足して理由の出ない配置 {}、原因 (優先 1〜14) {:?}、跳びで止まった {}、\
+         理由の出ない配置で除いた行き止まり {}、理由 6 の先の 10 で除いた行き止まり {}、原因の音符を足して理由の出ない配置 {}、原因 (優先 1〜14) {:?}、跳びで止まった {}、\
          理由なし {}、{threads} スレッド、{:?}",
         tally.cases.load(Ordering::Relaxed),
         tally.movable.load(Ordering::Relaxed),
@@ -3733,6 +3899,7 @@ fn check_scenes(
         tally.round_trips_blocked.load(Ordering::Relaxed),
         tally.excused.load(Ordering::Relaxed),
         tally.excused_silent.load(Ordering::Relaxed),
+        tally.excused_tail_after_gap.load(Ordering::Relaxed),
         tally.mismatch_silent.load(Ordering::Relaxed),
         tally.stop_counts(),
         tally.jumped.load(Ordering::Relaxed),
@@ -3810,6 +3977,63 @@ fn random_case(index: usize) -> (Song, Vec<u32>) {
         })
         .collect();
     (song, masks)
+}
+
+/// 値がすべて置けている曲の数。
+const PLACED_RANDOM_SONGS: usize = 3_000;
+
+/// `random_case` の曲の手で決めた値を、置ける開始と長さ (M0) に書き直した曲と選び方。 偶数番目は、曲の終わりとの
+/// 間も 0 フレームにする。
+fn placed_random_case(index: usize) -> (Song, Vec<u32>) {
+    let (song, masks) = random_case(index);
+    let last_end = song.notes.last().expect("音符").src.end.0;
+    let source_len = if index.is_multiple_of(2) {
+        last_end
+    } else {
+        song.source_len
+    };
+    let mut specs: Vec<Spec> = song
+        .notes
+        .iter()
+        .map(|note| {
+            let value = note.timing.manual.map(|value| (value.start.0, value.len.0));
+            (note.src.start.0, note.src.end.0, value)
+        })
+        .collect();
+    // 書き直すと M0 が変わることがあるので、変わらなくなるまで繰り返す。
+    for _ in 0..8 {
+        let song = Song::new(SMALL_RATE, source_len, &specs);
+        let mut rewritten = false;
+        for (spec, span) in specs.iter_mut().zip(song.spans()) {
+            if spec.2.is_some_and(|value| value != span) {
+                spec.2 = Some(span);
+                rewritten = true;
+            }
+        }
+        if !rewritten {
+            return (song, masks);
+        }
+    }
+    panic!("値の書き直しが終わらない: {index}");
+}
+
+#[test]
+fn p9_songs_with_every_value_placed_need_no_exception() {
+    let tally = check_scenes(
+        "値がすべて置けている乱数",
+        PLACED_RANDOM_SONGS,
+        placed_random_case,
+    );
+    assert!(tally.movable.load(Ordering::Relaxed) > 0);
+    let exceptions = [
+        &tally.excused,
+        &tally.excused_silent,
+        &tally.excused_tail_after_gap,
+        &tally.mismatch_silent,
+        &tally.silent,
+    ]
+    .map(|count| count.load(Ordering::Relaxed));
+    assert_eq!(exceptions, [0; 5]);
 }
 
 #[test]
