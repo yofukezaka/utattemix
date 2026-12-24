@@ -548,7 +548,7 @@ impl Fixture {
         })
     }
 
-    /// ガイドの手順 2 の結果の文 (手順の題と `任意` と ①-1 の案内の文のほかのラベル。 ① の手順 3 の題の行より下は数えない)。 なければ
+    /// ガイドの手順 2 の結果の文 (手順 2 の題の行から手順 3 の題の行の手前までの、手順の題と `任意` のほかのラベル)。 なければ
     /// `None`。 2 つ以上あれば失敗する。
     fn guide_result_text(&self) -> Option<String> {
         let step_2_top = self
@@ -565,7 +565,6 @@ impl Fixture {
                     && rect.center().y >= step_2_top
                     && rect.center().y < step_3_top
                     && text != "任意"
-                    && text != KARAOKE_OPTIONAL
                     && !STAGES[0].1.contains(&text.as_str())
                     && !is_manual_step_text(text)
             })

@@ -362,6 +362,68 @@ fn j5_the_analyze_button_starts_the_analysis_again() {
     fixture.assert_step(&[RESULT], None, "やり直しの後");
 }
 
+// ---- J4・J5: 使うカラオケが替わるとき ----
+
+#[test]
+fn j4_the_remaining_karaoke_shows_the_analyze_button_after_the_analyzed_one_is_removed() {
+    let (mut fixture, gate) = Fixture::with_karaoke_gate("ka-j4", true);
+    fixture.add_analyzed_karaoke(&gate, "karaoke.wav", 100);
+    fixture.add_karaoke("second.wav", 200);
+    fixture.assert_step(&[RESULT], None, "2 つ目は判定しない");
+
+    fixture.remove_track(TrackId(1));
+
+    fixture.assert_step(&[NOT_ANALYZED], Some(true), "判定した方を消した");
+    assert_eq!(gate.entered(), 1);
+    gate.set_result(bpm(90.0), e_major());
+    fixture.click_button(ANALYZE);
+    fixture.wait_jobs();
+    fixture.assert_step(
+        &["テンポ 90 BPM（推定）、キー E major（推定）"],
+        None,
+        "残ったカラオケを判定した",
+    );
+    assert_eq!(gate.entered(), 2);
+}
+
+#[test]
+fn j5_reloading_the_same_file_after_removing_the_karaoke_shows_the_result_again() {
+    let (mut fixture, gate) = Fixture::with_karaoke_gate("ka-j5-reload", true);
+    fixture.add_analyzed_karaoke(&gate, "karaoke.wav", 100);
+    fixture.remove_track(TrackId(1));
+    fixture.assert_step(&[OPTIONAL], None, "消した");
+
+    fixture.add_analyzed_karaoke(&gate, "karaoke.wav", 100);
+
+    assert_eq!(gate.entered(), 2);
+    fixture.assert_step(&[RESULT], None, "同じファイルを読み込み直した");
+}
+
+#[test]
+fn an_unanalyzed_karaoke_with_only_manual_values_still_shows_not_analyzed() {
+    let (mut fixture, gate) = Fixture::with_karaoke_gate("ka-manual-unanalyzed", false);
+    fixture.add_karaoke("karaoke.wav", 100);
+
+    fixture.apply_and_draw(Command::SetTempoBpm {
+        at: Seconds(0.0),
+        bpm: 120.0,
+        keep_beats: false,
+    });
+    fixture.apply_and_draw(Command::SetKey {
+        key: Some(key(4, KeyMode::Major)),
+    });
+
+    fixture.assert_step(&[NOT_ANALYZED], Some(true), "手の値だけ");
+    let toolbar = fixture.painted_in_toolbar();
+    for text in ["120 BPM", "E major"] {
+        assert!(
+            toolbar.iter().any(|found| found == text),
+            "ツールバーに「{text}」: {toolbar:?}"
+        );
+    }
+    assert_eq!(gate.entered(), 0);
+}
+
 // ---- J7: 知らせ ----
 
 /// 補正済みの歌ってみたボーカル (キーなしで補正) があるところに、E major と判定するカラオケを読み込む前の場面。
