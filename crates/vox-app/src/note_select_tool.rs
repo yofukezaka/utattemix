@@ -1,39 +1,47 @@
 //! ボーカル編集の右の領域で音符を選ぶ操作 (`NoteSelectTool`)。 クリックとドラッグを `ToolMachine` が分け、
-//! 閾値は `DRAG_THRESHOLD_PX` (押した位置からの距離。 空いた場所を押したときは縦横の両方で測り、音符の本体を押した
-//! ときは垂直だけで測る)。
+//! 閾値は `DRAG_THRESHOLD_PX` (押した位置からの距離。 どこを押しても縦横の両方で測る)。
 //!
 //! - クリック: 音符の本体の上なら、Ctrl は加える・外す、Shift は起点からの範囲、修飾キーなしはその音符だけを選ぶ。
 //!   空いた場所では、修飾キーなしのクリックだけが選択を解除する (Ctrl・Shift などつきでは何も変えない)。
 //! - 空いた場所からのドラッグ: 押した点と今の点を対角にする四角を描き、離したときに、本体が四角にかかった音符
 //!   (辺が接するだけも含む) を選ぶ。 Ctrl を含む修飾キーなら今の選択に加え、そうでなければ置き換える。
-//! - 音符の本体からのドラッグ: 選んだ音符の中心音高を上下に動かす (f052)。 クリックとドラッグの分かれ目は垂直の距離
-//!   だけで測り、水平の動きはドラッグにしない。 押した時点の選択は仮の変更で、ドラッグにならずに離したら押す前の選択に
-//!   戻して f051 のクリックの規則を当てる。 動かす間は `SetNoteCenters` で仮の版を作り (トランザクション)、離すと確定する。
+//! - 音符の本体からのドラッグ: ドラッグになった最初の動きで、横の差が縦の差より大きければ横、そうでなければ縦に決め、
+//!   離すまで変えない。 押した時点の選択は仮の変更で、ドラッグにならずに離したら押す前の選択に戻して f051 のクリックの
+//!   規則を当てる。 どちらの向きも、動かす間はトランザクションの仮の版を作り、離すと確定する。
+//!   - 縦: 選んだ音符の中心音高を上下に動かす (f052)。 `SetNoteCenters` を使う。
+//!   - 横: 選んだ音符の開始位置を動かす。 右端 (`right_edge_at`) を押したときは長さを変える。 限界と書く値は、最初の
+//!     動きで 1 回だけ作る `TimingPlan` から得て、動きのたびに押した時点の版に当て直す (`update_transaction_from_base`)。
+//!     解析のフレームの値がないトラックでは、何も変えない。 動かす間の量、止まった理由、ポインターの位置は `TimingDrag` に
+//!     覚え、画面が `timing_drag` で読んでポインターの近くに出す。
 //!
 //! - 「カーブを描く」が ON のとき (f055): 押した点の時刻がどれかの音符の解決した後の範囲 (`[start, end)`) にあれば、
 //!   縦の位置を問わず、その音符のカーブを描く操作になる。 距離は縦横の距離で測り、`DRAG_THRESHOLD_PX` 以上でドラッグ
 //!   (未満で離したら、f051 のクリック)。 ドラッグが始まったら、その音符だけを選んで起点にし、押した点と動かすたびの点
 //!   (時刻は音符の範囲に収めてホップの倍数に丸め、音高は縦軸から求める) を、トランザクションの `DrawNoteCurve` で適用し直す。
-//!   本体のドラッグで音高は変えない。 範囲の外の点を押したときは、今のとおり範囲の選択になる。
+//!   本体のドラッグで音高も開始位置も長さも変えない (右端も働かない)。 範囲の外の点を押したときは、今のとおり範囲の
+//!   選択になる。
 //!
 //! - 半透明の音符 (`NoteSelectEnv::overlays`。 f075): 表示対象の音符の本体 (と、「カーブを描く」の範囲の外の右端) に当たらない
 //!   押下が半透明の音符の上なら、ドラッグにならずに離したとき、選択を変えずにそのトラックを `take_clicked_track` で渡す
 //!   (修飾キーに依らない)。 重なるときは前面 (描く順で後) のトラック。 ドラッグになったときは、空いた場所からのドラッグと同じ。
 //!
 //! 選択の規則に使う修飾キー (Ctrl・Shift) は押した時点の状態で見る (`on_press` で `NoteSelectEnv::modifiers` を覚える)。
-//! 音符を動かすときのスナップの反転 (Alt) は押した時点でなく、動きのたびに今の状態を見る (`NoteSelectEnv::alt_held`)。
-//! 選ぶだけの操作はドキュメントを変えず、履歴を積まない。 音符を動かす操作だけがトランザクションを使う。
+//! 音高を動かすときのスナップの反転 (Alt) は押した時点でなく、動きのたびに今の状態を見る (`NoteSelectEnv::alt_held`)。
+//! 選ぶだけの操作はドキュメントを変えず、履歴を積まない。 音符を動かす操作とカーブを描く操作がトランザクションを使う。
 
 use std::collections::BTreeMap;
 
 use eframe::egui::{Modifiers, Pos2, Rect};
-use vox_core::{Cents, Command, Document, NoteId, Session, SourceFrame, SourceRange, TrackId};
+use vox_core::{
+    Cents, Command, Document, NoteId, Session, SourceFrame, SourceRange, TimingEdit, TrackId,
+};
 
 use crate::edit_tool::{CancelKind, EditTool, ToolState};
-use crate::interaction::DRAG_THRESHOLD_PX;
+use crate::interaction::{DRAG_THRESHOLD_PX, offset_delta_samples};
 use crate::pitch_move::{MoveRange, free_amount, move_range, snapped_drag_amount};
 use crate::selection::NoteSelection;
 use crate::split_point::round_to_hop;
+use crate::timing_drag::{TimingDrag, right_edge_at};
 use crate::vocal_editor::PitchAxis;
 
 /// 半音のセント数 (半音の位置は 100 セントの整数倍)。
@@ -61,8 +69,19 @@ pub struct NoteSelectEnv<'a> {
     /// 「カーブを描く」が ON か (`VocalEditorState::draw_curve`)。 押す出来事を届けるときだけ読まれる。
     pub draw_curve: bool,
     /// カーブを描くための換算。 ON のときだけ作る。 ON でも作れなければ (解析のフレームがないなど) `None` で、
-    /// 音符の本体のドラッグは何もしない (音高は動かさない)。
+    /// 音符の本体のドラッグは何もしない (何も動かさない)。
     pub draw: Option<CurveDrawEnv<'a>>,
+    /// 左右と右端のドラッグのための換算。 表示対象のトラックに解析のフレームの値があるときだけ `Some`。
+    pub timing: Option<TimingDragEnv>,
+}
+
+/// 左右のドラッグの、画面の x の差からフレーム数への換算。
+#[derive(Debug, Clone, Copy)]
+pub struct TimingDragEnv {
+    /// 横の拡大率 (px/秒)。
+    pub pixels_per_second: f64,
+    /// 表示対象のトラックの音源のサンプルレート。
+    pub sample_rate: u32,
 }
 
 /// カーブを描く対象になる音符。 画面の x の範囲は解決した後の範囲 (`[left, right)`)。
@@ -136,8 +155,8 @@ impl PressKind {
     }
 }
 
-/// 音符を動かすドラッグの、始めたときに決まる値。
-struct NoteDrag {
+/// 音符の音高を動かすドラッグの、始めたときに決まる値。
+struct PitchDrag {
     track: TrackId,
     /// 掴んだ音符 (押した音符)。
     grabbed: NoteId,
@@ -147,6 +166,16 @@ struct NoteDrag {
     items: Vec<(NoteId, f64)>,
     /// 動かせる量の範囲。
     range: MoveRange,
+}
+
+/// 音符の本体を押したドラッグ。
+enum BodyDrag {
+    /// 始めたが、まだ向きを決めていない (ドラッグになった最初の動きで決める)。
+    Undecided(PitchDrag),
+    /// 縦: 音高を動かす。
+    Pitch(PitchDrag),
+    /// 横: 開始位置か長さを変える。
+    Timing(TimingDrag),
 }
 
 /// 音符を選ぶ操作。
@@ -168,9 +197,12 @@ pub struct NoteSelectTool {
     band: Option<Rect>,
     /// 音符の本体を押す前の選択と起点 (ドラッグにならずに離したとき・取り消したときに戻す)。
     before: Option<NoteSelection>,
-    /// 音符を動かすドラッグ。 始めたときだけ持つ。
-    drag: Option<NoteDrag>,
-    /// 押した時点で「カーブを描く」が ON だったか。 ON の間は、音符の本体のドラッグで音高を動かさない。
+    /// 右端を押したか (`pressed_on` の右端)。
+    pressed_edge: bool,
+    /// 音符を動かすドラッグ。 始めたときだけ持つ。 横に決まっても動かせるものがないとき (解析のフレームの値がない、
+    /// 計画が作れない) は `None` で、離すまで何もしない。
+    drag: Option<BodyDrag>,
+    /// 押した時点で「カーブを描く」が ON だったか。 ON の間は、音符の本体のドラッグで音符を動かさない。
     draw_mode: bool,
     /// 押した点の時刻を解決した後の範囲に持つ音符 (ON のときだけ。 縦の位置は問わない)。
     draw_target: Option<DrawableNote>,
@@ -190,9 +222,20 @@ impl NoteSelectTool {
     }
 
     /// 音符の音高を動かすドラッグの間、掴んだ音符 (押した音符) のトラックと識別子。 ドラッグを始める前 (押しただけ・4 px 未満)、
-    /// 範囲のドラッグ、カーブを描くドラッグ、ドラッグを終えた・取り消したあとは `None`。
+    /// 左右と右端のドラッグ、範囲のドラッグ、カーブを描くドラッグ、ドラッグを終えた・取り消したあとは `None`。
     pub fn grabbed_note(&self) -> Option<(TrackId, NoteId)> {
-        self.drag.as_ref().map(|drag| (drag.track, drag.grabbed))
+        match &self.drag {
+            Some(BodyDrag::Pitch(drag)) => Some((drag.track, drag.grabbed)),
+            _ => None,
+        }
+    }
+
+    /// 左右と右端のドラッグの最中で、計画があるときの、そのドラッグの値。 それ以外は `None`。
+    pub fn timing_drag(&self) -> Option<&TimingDrag> {
+        match &self.drag {
+            Some(BodyDrag::Timing(drag)) => Some(drag),
+            _ => None,
+        }
     }
 
     fn finish(&mut self) {
@@ -201,6 +244,35 @@ impl NoteSelectTool {
         self.drag = None;
         self.draw_target = None;
         self.stroke = None;
+    }
+
+    /// 左右のドラッグを始める。 解析のフレームの値がないか、計画が作れなければ `None`。 仮の版を作る前に呼ぶ
+    /// (計画は押した時点の版から作る)。
+    fn start_timing(
+        &self,
+        session: &Session,
+        env: &NoteSelectEnv<'_>,
+        pitch: &PitchDrag,
+    ) -> Option<TimingDrag> {
+        env.timing?;
+        let edit = if self.pressed_edge {
+            TimingEdit::RightEdge
+        } else {
+            TimingEdit::Move
+        };
+        let notes: Vec<NoteId> = pitch.items.iter().map(|(id, _)| *id).collect();
+        let plan = session.plan_timing(pitch.track, &notes, edit)?;
+        Some(TimingDrag {
+            track: pitch.track,
+            edit,
+            plan,
+            base_map: session.time_map(pitch.track)?,
+            selected: notes,
+            // 続けて呼ぶ `timing_step` が、今の値にする
+            pointer: Pos2::ZERO,
+            delta: 0,
+            stop: None,
+        })
     }
 
     /// カーブを描くドラッグの 1 歩。 最初の 1 歩では、描く音符だけを選んで起点にし、押した点を軌跡に入れる。
@@ -238,6 +310,75 @@ fn apply_press(kind: PressKind, env: &mut NoteSelectEnv<'_>, target: TrackId, id
         PressKind::Ctrl if !selected => env.selection.toggle(target, id),
         PressKind::Shift => env.selection.select_range(target, env.document, id),
         PressKind::Plain | PressKind::Ctrl => {}
+    }
+}
+
+/// 音高のドラッグの 1 歩。 マウスの縦の差を中心音高の差 (上が正) にして、選んだ音符を動かす。
+fn pitch_step(
+    session: &mut Session,
+    env: &NoteSelectEnv<'_>,
+    drag: &PitchDrag,
+    press: Pos2,
+    now: Pos2,
+) {
+    let mouse_diff = (f64::from(press.y) - f64::from(now.y)) * env.cents_per_px;
+    let snapped = env.snap_to_semitone != env.alt_held;
+    let amount = if snapped {
+        // 範囲に入る半音の位置がなければ動かさない
+        snapped_drag_amount(drag.grabbed_start, mouse_diff, drag.range).unwrap_or(0.0)
+    } else {
+        free_amount(mouse_diff, drag.range)
+    };
+    // 動かさない量 (押した位置に戻った) では、仮の版を押した時点の版に戻す。 手動値を持たなかった音符も、
+    // 手動値のない状態に戻り、離しても履歴を積まない
+    if amount == 0.0 {
+        session.revert_transaction_draft();
+        return;
+    }
+    let centers = drag
+        .items
+        .iter()
+        .map(|(id, start)| {
+            let value = if snapped && *id == drag.grabbed {
+                // 半音の位置そのもの (足し引きの誤差を持たせない)
+                ((start + amount) / SEMITONE_CENTS).round() * SEMITONE_CENTS
+            } else {
+                start + amount
+            };
+            (*id, Cents(value))
+        })
+        .collect();
+    session.update_transaction(Command::SetNoteCenters {
+        track: drag.track,
+        centers,
+    });
+}
+
+/// 左右のドラッグの 1 歩。 押した点と今の点の x の差をフレーム数にし、計画が範囲に収めた値を、押した時点の版に当てる。
+/// 量が 0 なら、仮の版を押した時点の版に戻す。 拡大率は、動きのたびに今の値を使う。 文に出すポインターの位置、
+/// 収めた量、止まった原因を覚える。
+fn timing_step(
+    session: &mut Session,
+    env: &NoteSelectEnv<'_>,
+    drag: &mut TimingDrag,
+    press: Pos2,
+    now: Pos2,
+) {
+    drag.pointer = now;
+    let Some(timing) = env.timing else {
+        return;
+    };
+    let desired = offset_delta_samples(
+        f64::from(now.x) - f64::from(press.x),
+        timing.pixels_per_second,
+        timing.sample_rate,
+    );
+    let step = drag.plan.step(desired.0);
+    drag.delta = step.delta;
+    drag.stop = step.stop;
+    match step.command {
+        Some(command) => session.update_transaction_from_base(command),
+        None => session.revert_transaction_draft(),
     }
 }
 
@@ -321,16 +462,11 @@ impl EditTool for NoteSelectTool {
         DRAG_THRESHOLD_PX
     }
 
-    /// 押した位置からの距離。 音符の本体を押したときは垂直の距離だけ (水平の動きはドラッグにしない)、空いた場所を
-    /// 押したときと、「カーブを描く」が ON のときは縦横の両方で測る。 2 つの差は `f64` にしてから求める。
+    /// 押した位置からの距離 (縦横の両方で測る)。 2 つの差は `f64` にしてから求める。
     fn distance(&self, press: Pos2, now: Pos2) -> f64 {
         let dx = f64::from(now.x) - f64::from(press.x);
         let dy = f64::from(now.y) - f64::from(press.y);
-        if self.pressed_on.is_some() && !self.draw_mode {
-            dy.abs()
-        } else {
-            dx.hypot(dy)
-        }
+        dx.hypot(dy)
     }
 
     /// 音符の本体を押したドラッグと、カーブを描くドラッグだけが、トランザクションを使う。
@@ -359,12 +495,19 @@ impl EditTool for NoteSelectTool {
                     .find(|note| note.left <= press.x && press.x < note.right)
             })
             .copied();
-        self.pressed_on = env
-            .notes
-            .iter()
-            .rev()
-            .find(|(_, rect)| rect.contains(press))
-            .map(|(id, _)| *id);
+        // 右端が働くのは、「カーブを描く」が OFF で、解析のフレームの値があるときだけ。 つながった境目の線の上は、
+        // 前面の音符でなく前の音符の右端になる
+        let edge = (!env.draw_curve && env.timing.is_some())
+            .then(|| right_edge_at(env.notes, press))
+            .flatten();
+        self.pressed_edge = edge.is_some();
+        self.pressed_on = edge.or_else(|| {
+            env.notes
+                .iter()
+                .rev()
+                .find(|(_, rect)| rect.contains(press))
+                .map(|(id, _)| *id)
+        });
         // 描ける (換算がある) のに押した点の時刻が音符の範囲の外 (本体の右端ちょうどなど) なら、本体の上でも空いた場所と同じ
         // 扱い (範囲の選択) にする。 描けないとき (換算がない) は、今のまま
         if self.draw_mode && env.draw.is_some() && self.draw_target.is_none() {
@@ -391,7 +534,7 @@ impl EditTool for NoteSelectTool {
     fn can_begin(&mut self, _session: &Session, env: &NoteSelectEnv<'_>) -> bool {
         if self.draw_mode {
             // カーブを描くドラッグ。 描く音符を持つなら始める。 持たないときは、空いた場所 (範囲の外。 描けるときは本体の上を含む)
-            // の押下だけが範囲の選択になり、音符の本体の押下 (描けないとき) は何もしない (音高を動かさない)
+            // の押下だけが範囲の選択になり、音符の本体の押下 (描けないとき) は何もしない (音符を動かさない)
             let Some(note) = self.draw_target else {
                 return self.pressed_on.is_none();
             };
@@ -423,18 +566,18 @@ impl EditTool for NoteSelectTool {
             .iter()
             .map(|note| (note.base, note.effective))
             .collect();
-        self.drag = Some(NoteDrag {
+        self.drag = Some(BodyDrag::Undecided(PitchDrag {
             track: target,
             grabbed,
             grabbed_start,
             items: notes.iter().map(|note| (note.id, note.effective)).collect(),
             range: move_range(&bases_and_starts),
-        });
+        }));
         true
     }
 
-    /// 空いた場所からのドラッグの間は、押した点と今の点を対角にする四角を覚える。 音符の本体からのドラッグの間は、
-    /// マウスの縦の差を中心音高の差 (上が正) にして、選んだ音符を動かす。
+    /// 空いた場所からのドラッグの間は、押した点と今の点を対角にする四角を覚える。 音符の本体からのドラッグは、最初の
+    /// 動きで向きを決め、縦なら中心音高を、横なら開始位置か長さを動かす。
     fn on_drag(
         &mut self,
         session: &mut Session,
@@ -450,40 +593,25 @@ impl EditTool for NoteSelectTool {
             self.band = Some(Rect::from_two_pos(press, now));
             return;
         }
-        let Some(drag) = &mut self.drag else {
-            return;
-        };
-        let mouse_diff = (f64::from(press.y) - f64::from(now.y)) * env.cents_per_px;
-        let snapped = env.snap_to_semitone != env.alt_held;
-        let amount = if snapped {
-            // 範囲に入る半音の位置がなければ動かさない
-            snapped_drag_amount(drag.grabbed_start, mouse_diff, drag.range).unwrap_or(0.0)
-        } else {
-            free_amount(mouse_diff, drag.range)
-        };
-        // 動かさない量 (押した位置に戻った) では、仮の版を押した時点の版に戻す。 手動値を持たなかった音符も、
-        // 手動値のない状態に戻り、離しても履歴を積まない
-        if amount == 0.0 {
-            session.revert_transaction_draft();
-            return;
-        }
-        let centers = drag
-            .items
-            .iter()
-            .map(|(id, start)| {
-                let value = if snapped && *id == drag.grabbed {
-                    // 半音の位置そのもの (足し引きの誤差を持たせない)
-                    ((start + amount) / SEMITONE_CENTS).round() * SEMITONE_CENTS
+        let mut drag = match self.drag.take() {
+            Some(BodyDrag::Undecided(pitch)) => {
+                let dx = f64::from(now.x) - f64::from(press.x);
+                let dy = f64::from(now.y) - f64::from(press.y);
+                if dx.abs() > dy.abs() {
+                    self.start_timing(session, env, &pitch)
+                        .map(BodyDrag::Timing)
                 } else {
-                    start + amount
-                };
-                (*id, Cents(value))
-            })
-            .collect();
-        session.update_transaction(Command::SetNoteCenters {
-            track: drag.track,
-            centers,
-        });
+                    Some(BodyDrag::Pitch(pitch))
+                }
+            }
+            decided => decided,
+        };
+        match &mut drag {
+            Some(BodyDrag::Pitch(pitch)) => pitch_step(session, env, pitch, press, now),
+            Some(BodyDrag::Timing(timing)) => timing_step(session, env, timing, press, now),
+            Some(BodyDrag::Undecided(_)) | None => {}
+        }
+        self.drag = drag;
     }
 
     /// ドラッグにならずに離した。 音符の本体を押していたら、押す前の選択に戻してから、f051 のクリックの規則を当てる。
@@ -644,6 +772,7 @@ mod tests {
                 cents_per_px: 100.0 / 19.0,
                 draw_curve: false,
                 draw: None,
+                timing: None,
             };
             machine.handle(&mut session, &mut env, event);
         };
@@ -768,6 +897,7 @@ mod tests {
                 cents_per_px: 100.0 / 19.0,
                 draw_curve: false,
                 draw: None,
+                timing: None,
             };
             machine.handle(&mut session, &mut env, *event);
         }
@@ -958,6 +1088,7 @@ mod tests {
                     cents_per_px: 100.0 / 19.0,
                     draw_curve: false,
                     draw: None,
+                    timing: None,
                 };
                 machine.handle(&mut session, &mut env, event);
             }
@@ -1029,6 +1160,7 @@ mod tests {
                     hop: 240,
                     source_frame_at: &source_frame_at,
                 }),
+                timing: None,
             };
             machine.handle(&mut session, &mut env, event);
         }
@@ -1054,6 +1186,7 @@ mod tests {
                     hop: 240,
                     source_frame_at: &source_frame_at,
                 }),
+                timing: None,
             };
             machine.handle(&mut session, &mut env, event);
         }

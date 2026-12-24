@@ -45,8 +45,9 @@ fn deviation_text(base: Cents, semitone: i64) -> Option<String> {
     Some(format!("{sign}{}.{}", magnitude / 10, magnitude % 10))
 }
 
-/// `stretch_warning` のときの、ホバーの文の 2 行目。
-const STRETCH_WARNING_TEXT: &str = "伸び縮みが大きいため、不自然に聞こえることがあります。";
+/// `stretch_warning` のときの、ホバーの文の 2 行目。 左右と右端のドラッグの文の警告の行にも使う。
+pub(crate) const STRETCH_WARNING_TEXT: &str =
+    "伸び縮みが大きいため、不自然に聞こえることがあります。";
 
 /// ホバーの文。 `applied` が偽なら補正の前の形 (`元の高さ ...`)、真なら補正後の音名を `→` でつなぐ。
 /// `stretch_warning` (伸縮比が判定の範囲を外れた) が真なら、次の行に `STRETCH_WARNING_TEXT` を足す。

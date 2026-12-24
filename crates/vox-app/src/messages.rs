@@ -4,9 +4,65 @@ use std::path::Path;
 
 use vox_core::{
     AnalysisFailure, AutosaveStatus, BufferChoice, BufferOption, DeviceChoice, DeviceOption,
-    LoadError, MissingKind, Notice, ProjectOpenFailure, RateChoice, RateFallback, RateOption,
-    SaveError, format_saved_at,
+    LoadError, MissingKind, NoteSide, Notice, ProjectOpenFailure, RateChoice, RateFallback,
+    RateOption, SaveError, TimingStop, format_saved_at,
 };
+
+/// 開始位置と長さの変更が止まった理由の文 (design doc `2026-12-22-phase3-timing-edit-design.md` の
+/// `### 理由の文の一覧`)。 左右と右端のドラッグのポインターの近くに出す。 これから加える ← / → (f122、#249) の
+/// ステータス表示も、同じ文を使う。
+pub fn timing_stop_message(stop: TimingStop) -> &'static str {
+    match stop {
+        TimingStop::NextNotStretchable => {
+            "後ろの音符が短すぎて伸び縮みできないため、これ以上動かせません。後ろの音符も一緒に選ぶと動かせます。"
+        }
+        TimingStop::PreviousNotStretchable => {
+            "前の音符が短すぎて伸び縮みできないため、これ以上動かせません。前の音符も一緒に選ぶと動かせます。"
+        }
+        TimingStop::NextFixedByHand => {
+            "後ろの音符を手で動かしてあるため、これ以上動かせません。後ろの音符も一緒に選ぶと動かせます。"
+        }
+        TimingStop::NextAtMinimum => {
+            "後ろの音符が短いため、これ以上動かせません。後ろの音符も一緒に選ぶと動かせます。"
+        }
+        TimingStop::PreviousAtMinimum => {
+            "前の音符が短いため、これ以上動かせません。前の音符も一緒に選ぶと動かせます。"
+        }
+        TimingStop::GapToNextMove => {
+            "後ろの音符との間が足りないため、これ以上動かせません。後ろの音符も一緒に選ぶと動かせます。"
+        }
+        TimingStop::GapToNextRightEdge => {
+            "後ろの音符との間が足りないため、これ以上動かせません。先に後ろの音符だけを選んで右へ動かすと動かせます。"
+        }
+        TimingStop::GapToPrevious => {
+            "前の音符との間が足りないため、これ以上動かせません。前の音符も一緒に選ぶと動かせます。"
+        }
+        TimingStop::HeadGap => {
+            "曲の頭との間が足りないため、これ以上動かせません。トラック全体をずらすときは、「詳細」の「開始位置」を変えてください。"
+        }
+        TimingStop::TailGap => {
+            "曲の終わりとの間が足りないため、これ以上動かせません。トラック全体をずらすときは、「詳細」の「開始位置」を変えてください。"
+        }
+        TimingStop::SelectedNotStretchable => {
+            "選んだ音符が短すぎて伸び縮みできないため、長さを変えられません。つながった音符と結合すると変えられます。"
+        }
+        TimingStop::SelectedAtMinimum => {
+            "選んだ音符が短いため、これ以上縮められません。終わりを早めるときは、音符を左へ動かしてください。"
+        }
+        TimingStop::DisplacedNoteMove(NoteSide::Before) => {
+            "前の手で動かした音符が、動かした位置に置けていないため、動かせません。その音符も一緒に選ぶと動かせます。"
+        }
+        TimingStop::DisplacedNoteMove(NoteSide::After) => {
+            "後ろの手で動かした音符が、動かした位置に置けていないため、動かせません。その音符も一緒に選ぶと動かせます。"
+        }
+        TimingStop::DisplacedNoteRightEdge(NoteSide::Before) => {
+            "前の手で動かした音符が、動かした位置に置けていないため、長さを変えられません。先にその音符の「タイミングを元に戻す」を使うと変えられます。"
+        }
+        TimingStop::DisplacedNoteRightEdge(NoteSide::After) => {
+            "後ろの手で動かした音符が、動かした位置に置けていないため、長さを変えられません。先にその音符の「タイミングを元に戻す」を使うと変えられます。"
+        }
+    }
+}
 
 /// トラックを選んでいないときの、インスペクターの文。
 pub const NO_TRACK_SELECTED: &str = "トラックを選んでください";
@@ -275,6 +331,79 @@ mod tests {
 
     fn message_for(err: LoadError) -> String {
         load_error_message(&err)
+    }
+
+    #[test]
+    fn d12_each_timing_stop_has_the_sentence_of_the_design_doc() {
+        use NoteSide::{After, Before};
+        for (stop, expected) in [
+            (
+                TimingStop::NextNotStretchable,
+                "後ろの音符が短すぎて伸び縮みできないため、これ以上動かせません。後ろの音符も一緒に選ぶと動かせます。",
+            ),
+            (
+                TimingStop::PreviousNotStretchable,
+                "前の音符が短すぎて伸び縮みできないため、これ以上動かせません。前の音符も一緒に選ぶと動かせます。",
+            ),
+            (
+                TimingStop::NextFixedByHand,
+                "後ろの音符を手で動かしてあるため、これ以上動かせません。後ろの音符も一緒に選ぶと動かせます。",
+            ),
+            (
+                TimingStop::NextAtMinimum,
+                "後ろの音符が短いため、これ以上動かせません。後ろの音符も一緒に選ぶと動かせます。",
+            ),
+            (
+                TimingStop::PreviousAtMinimum,
+                "前の音符が短いため、これ以上動かせません。前の音符も一緒に選ぶと動かせます。",
+            ),
+            (
+                TimingStop::GapToNextMove,
+                "後ろの音符との間が足りないため、これ以上動かせません。後ろの音符も一緒に選ぶと動かせます。",
+            ),
+            (
+                TimingStop::GapToNextRightEdge,
+                "後ろの音符との間が足りないため、これ以上動かせません。先に後ろの音符だけを選んで右へ動かすと動かせます。",
+            ),
+            (
+                TimingStop::GapToPrevious,
+                "前の音符との間が足りないため、これ以上動かせません。前の音符も一緒に選ぶと動かせます。",
+            ),
+            (
+                TimingStop::HeadGap,
+                "曲の頭との間が足りないため、これ以上動かせません。トラック全体をずらすときは、「詳細」の「開始位置」を変えてください。",
+            ),
+            (
+                TimingStop::TailGap,
+                "曲の終わりとの間が足りないため、これ以上動かせません。トラック全体をずらすときは、「詳細」の「開始位置」を変えてください。",
+            ),
+            (
+                TimingStop::SelectedNotStretchable,
+                "選んだ音符が短すぎて伸び縮みできないため、長さを変えられません。つながった音符と結合すると変えられます。",
+            ),
+            (
+                TimingStop::SelectedAtMinimum,
+                "選んだ音符が短いため、これ以上縮められません。終わりを早めるときは、音符を左へ動かしてください。",
+            ),
+            (
+                TimingStop::DisplacedNoteMove(Before),
+                "前の手で動かした音符が、動かした位置に置けていないため、動かせません。その音符も一緒に選ぶと動かせます。",
+            ),
+            (
+                TimingStop::DisplacedNoteRightEdge(Before),
+                "前の手で動かした音符が、動かした位置に置けていないため、長さを変えられません。先にその音符の「タイミングを元に戻す」を使うと変えられます。",
+            ),
+            (
+                TimingStop::DisplacedNoteMove(After),
+                "後ろの手で動かした音符が、動かした位置に置けていないため、動かせません。その音符も一緒に選ぶと動かせます。",
+            ),
+            (
+                TimingStop::DisplacedNoteRightEdge(After),
+                "後ろの手で動かした音符が、動かした位置に置けていないため、長さを変えられません。先にその音符の「タイミングを元に戻す」を使うと変えられます。",
+            ),
+        ] {
+            assert_eq!(timing_stop_message(stop), expected, "{stop:?}");
+        }
     }
 
     #[test]

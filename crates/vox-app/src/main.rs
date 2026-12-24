@@ -51,6 +51,7 @@ mod time_axis;
 mod timeline;
 #[cfg(test)]
 mod timeline_tests;
+mod timing_drag;
 mod toolbar;
 mod track_list;
 mod track_time;

@@ -48,7 +48,7 @@ fn is_manual_step_text(text: &str) -> bool {
             && digits.chars().all(|c| c.is_ascii_digit())
             && digits.parse::<u32>().is_ok_and(|value| value <= 200)
     });
-    text == "音符を上下にドラッグすると音の高さが変わります。右クリックで分割・結合・無音にできます。"
+    text == "音符を上下にドラッグすると音の高さが、左右にドラッグすると開始位置が変わります。右端を左右にドラッグすると長さが変わります。右クリックで分割・結合・無音にできます。"
         || text == "揺れ"
         || is_percent
 }

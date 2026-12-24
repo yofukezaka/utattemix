@@ -1023,7 +1023,7 @@ impl Fixture {
     }
 
     /// 鍵盤の枠 (左の列の幅いっぱいで、塗りがなく、枠の線を持つ四角) を、描いた順に返す。
-    fn key_frames(&self) -> Vec<RectShape> {
+    pub(super) fn key_frames(&self) -> Vec<RectShape> {
         let keys = self.keys_rect();
         self.rect_shapes()
             .into_iter()

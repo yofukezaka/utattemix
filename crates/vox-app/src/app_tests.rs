@@ -66,6 +66,7 @@ mod split_merge_mute;
 mod theme;
 mod time_map_view;
 mod time_types;
+mod timing_drag;
 mod toolbar;
 mod track_key;
 mod vocal_editor;

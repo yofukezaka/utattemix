@@ -120,8 +120,9 @@ fn p5_the_vocal_editor_handles_the_unanalysed_tail() {
         fixture.hover(at(&fixture, x, 100.0));
     }
     fixture.click_at(at(&fixture, 600.0, 3.5));
-    // 解析のフレームが覆う範囲の内側から外側へ、押したまま動かす (音符のドラッグ)
-    fixture.drag(at(&fixture, 200.0, 3.5), at(&fixture, 800.0, 3.5));
+    // 解析のフレームが覆う範囲の内側から外側へ、押したまま動かす (音符の音高のドラッグ。 縦の差が横の差より大きい動き。
+    // 横の差が大きいと開始位置のドラッグになり、音符とカーブが一緒に動く)
+    fixture.drag(at(&fixture, 200.0, 3.5), at(&fixture, 320.0, 130.0));
 
     // 「カーブを描く」を ON にして、音符の中から延びた部分へ描く
     fixture.show_detail();
