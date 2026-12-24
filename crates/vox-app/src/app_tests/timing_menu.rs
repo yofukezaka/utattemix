@@ -1,6 +1,6 @@
 //! 音符のメニューの「後ろのつながった音符も選ぶ」「タイミングを元に戻す」と、「編集」メニューの「音符を解析値に戻す」の
 //! 画面のテスト (feature doc `docs/superpowers/specs/2026-12-22-f122-timing-keys-and-menu.md` の検証項目 K8〜K10)。
-//! K7 の選択の計算は `selection.rs`、K9 の結合できない配置との組み合わせは `app_tests/split_merge_mute.rs`。
+//! K7 の選択の計算は `selection.rs`、K12 の結合できない配置との組み合わせは `app_tests/split_merge_mute.rs`。
 //!
 //! 場面は `app_tests/timing_drag.rs` と同じ (48000 Hz、音源 10 秒、100 px/秒)。 時刻は ms で書き、48 を掛けて
 //! フレームにする。 1 px = 10 ms。
@@ -8,31 +8,18 @@
 use std::sync::Arc;
 
 use egui::Key;
-use vox_core::{Cents, Command, Note, NoteId, SourceFrame};
+use vox_core::{Cents, Command, NoteId, SourceFrame};
 
 use super::note_selection::{at, ids};
 use super::time_map_view::{manual_line_ranges, scene};
-use super::timing_drag::{BODY_Y, frames_of_ms, hand, lone, span, timed, timing_of, voiced};
+use super::timing_drag::{
+    BODY_Y, frames_of_ms, hand, lone, note_of, span, timed, timing_of, voiced,
+};
 use super::*;
 
 const SELECT_CONNECTED: &str = "後ろのつながった音符も選ぶ";
 const RESET_TIMING: &str = "タイミングを元に戻す";
 const RESET_TO_ANALYSIS: &str = "音符を解析値に戻す";
-
-/// 先頭のトラックの音符 `id`。
-#[track_caller]
-fn note_of(fixture: &Fixture, id: u64) -> Note {
-    let found = fixture.track_at(0).analysis.as_ref().and_then(|analysis| {
-        analysis
-            .phrases
-            .iter()
-            .flat_map(|phrase| phrase.notes())
-            .find(|note| note.id == NoteId(id))
-            .cloned()
-    });
-    assert!(found.is_some(), "音符 {id} がある");
-    found.expect("音符")
-}
 
 impl Fixture {
     /// 右の領域の x (本体の高さ) で音符のメニューを開き、`label` が無効かを読んで、Esc で閉じる。
@@ -186,16 +173,6 @@ fn k9_the_item_works_without_the_analysis_frames() {
 
 // ---- K10: 音符を解析値に戻す ----
 
-impl Fixture {
-    /// 「編集」メニューを開いて、「音符を解析値に戻す」が無効かを読み、閉じる。
-    fn reset_to_analysis_disabled(&mut self) -> bool {
-        self.click_menu("編集");
-        let disabled = self.item_disabled(RESET_TO_ANALYSIS);
-        self.click_menu("編集");
-        disabled
-    }
-}
-
 /// 1 (1000〜1300 ms) は、音高 (手と補正)・揺れ・ふらつき・カーブ・無音・タイミングをすべて変えた音符。 2 (2000〜2300 ms) は
 /// 補正の値だけを持つ音符。 3 (3000〜3300 ms) は何も変えていない音符。
 fn edited_scene(label: &str) -> Fixture {
@@ -248,7 +225,7 @@ fn k10_every_changed_value_goes_back_to_the_analyzed_value_in_one_step() {
 fn k10_a_note_with_only_a_correction_value_can_be_reset() {
     let mut fixture = edited_scene("k10-auto-only");
     fixture.select_notes_of(0, &[2]);
-    assert!(!fixture.reset_to_analysis_disabled());
+    assert!(!fixture.edit_item_disabled(RESET_TO_ANALYSIS));
     fixture.edit_menu(RESET_TO_ANALYSIS);
     assert_eq!(note_of(&fixture, 2), timed(2, 2000, 2300));
     // 選んでいない音符は変わらない
@@ -321,7 +298,7 @@ fn k10_the_item_works_without_the_analysis_frames() {
     muted.muted = true;
     let mut fixture = scene("k10-no-frames", vec![muted], None);
     fixture.select_notes_of(0, &[1]);
-    assert!(!fixture.reset_to_analysis_disabled());
+    assert!(!fixture.edit_item_disabled(RESET_TO_ANALYSIS));
     fixture.edit_menu(RESET_TO_ANALYSIS);
     assert_eq!(note_of(&fixture, 1), timed(1, 1000, 1300));
 }

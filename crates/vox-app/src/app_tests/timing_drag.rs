@@ -71,7 +71,7 @@ pub(super) fn lone(label: &str) -> Fixture {
 
 /// 音符 `id` (今の版。 ドラッグの間は仮の版)。
 #[track_caller]
-fn note_of(fixture: &Fixture, id: u64) -> Note {
+pub(super) fn note_of(fixture: &Fixture, id: u64) -> Note {
     let track = &fixture.session().document().tracks()[0];
     let found = track.analysis.as_ref().and_then(|analysis| {
         analysis

@@ -724,8 +724,8 @@ fn sm_a_muted_note_can_be_split_merged_and_moved() {
 // ---- SM3・SM6・SM7・SM8: 音符のメニューの項目 ----
 //
 // 右クリックは、押して離す 2 つのフレームで送り、メニューの寸法を測るフレームを `run` で落ち着かせる (pitch_move.rs の PM8 と
-// 同じ)。 右クリックした音符が選ばれていなければ、選択がその音符だけになる。 項目の並びは feature doc f052 の
-// `### 右クリックメニュー` のとおり。
+// 同じ)。 右クリックした音符が選ばれていなければ、選択がその音符だけになる。 項目の並びは feature doc
+// `2026-12-22-f122-timing-keys-and-menu.md` の `### 音符のメニュー` のとおり。
 
 const SPLIT_LABEL: &str = "ここで分割";
 const MERGE_LABEL: &str = "結合";

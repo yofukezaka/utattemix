@@ -191,7 +191,7 @@ impl Fixture {
     }
 
     /// 「編集」メニューを開いて、項目が無効かを読み、閉じる。
-    fn edit_item_disabled(&mut self, item: &str) -> bool {
+    pub(super) fn edit_item_disabled(&mut self, item: &str) -> bool {
         self.click_menu("編集");
         let disabled = self.item_disabled(item);
         self.click_menu("編集");
