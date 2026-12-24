@@ -11,7 +11,7 @@ use vox_testkit::{SynthNote, note_sequence, wav_f32};
 
 use super::auto_correction::{APPLY, CLEAR, CLEAR_PARENT, CLEAR_SELECTED, Kind, plain, with_auto};
 use super::*;
-use crate::guide::GuideStage;
+use crate::guide::{CoverVocalStep, GuideStage, cover_vocal_step};
 use crate::theme;
 
 /// 4 つの段階の見出しの文字 (印を除く) と、その段階の手順の題 (feature doc の表のとおり)。
@@ -1271,6 +1271,40 @@ fn j12_the_buttons_stay_inside_the_narrowest_side_pane() {
     assert_eq!(fixture.dialog.answers.lock().unwrap().len(), 0);
     fixture.wait_jobs_and_reopen();
     assert_eq!(fixture.track_count(), 2);
+}
+
+/// A の解析中に A の読み込みを元に戻して別のボーカル B を読み込むと、A の解析は ①-2 に出ない (f178)。
+#[test]
+fn f178_the_guide_does_not_show_the_analysis_of_an_undone_vocal() {
+    let estimator = HoldingEstimator::new();
+    let mut fixture = Fixture::with_estimator("f178-guide", estimator.clone());
+    let a = fixture.tmp.write("a.wav", &two_note_wav());
+    fixture.load(&a);
+    estimator.hold.store(true, Ordering::SeqCst);
+    fixture.choose_notes();
+    fixture.wait_entered(&estimator, 1);
+    assert_eq!(
+        cover_vocal_step(fixture.session(), None),
+        CoverVocalStep::Analyzing { percent: 0 }
+    );
+
+    assert!(fixture.session_mut().undo());
+    fixture.harness.run_steps(3);
+    let b = fixture.tmp.write("b.wav", &one_note_wav());
+    fixture.start_load("歌ってみたボーカル", &b);
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while fixture.track_count() == 0 {
+        fixture.harness.step();
+        assert!(Instant::now() < deadline, "B が加わらない");
+        std::thread::yield_now();
+    }
+
+    assert_eq!(
+        cover_vocal_step(fixture.session(), None),
+        CoverVocalStep::NotAnalyzed
+    );
+    estimator.hold.store(false, Ordering::SeqCst);
+    fixture.wait_jobs();
 }
 
 // ---- GC1・GC2 (f062): ①-2 の進み具合と、①-1 の読み込みのボタン ----
