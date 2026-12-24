@@ -23,27 +23,27 @@ use crate::{
     Session, SourceFrame, TrackFrame, TrackId, TrackRole, ViewSettings, VocalAnalysis,
 };
 
-const T1: TrackId = TrackId(1);
+pub(crate) const T1: TrackId = TrackId(1);
 /// 曲のレート (1 フレーム = 1 ms。 出だし 50、最短 100、短い間の上限 10)。
-const RATE: u32 = 1000;
+pub(crate) const RATE: u32 = 1000;
 /// 分けてできる後ろの音符の識別子。
 const NEW: u64 = 100;
 
 /// 音符の (元の開始, 元の終わり, `manual` の (開始, 長さ))。
-type Spec = (u64, u64, Option<(i64, u64)>);
+pub(crate) type Spec = (u64, u64, Option<(i64, u64)>);
 /// (開始, 長さ)。
-type Span = (i64, u64);
+pub(crate) type Span = (i64, u64);
 /// 分割できるなら `Some`。 中身は前後の 2 つに書く値 (書かなければ `None`)。
 type Outcome = Option<Option<[Span; 2]>>;
 
-fn output_span((start, len): Span) -> OutputSpan {
+pub(crate) fn output_span((start, len): Span) -> OutputSpan {
     OutputSpan {
         start: TrackFrame(start),
         len: FrameCount(len),
     }
 }
 
-fn spans_of(map: &TimeMap) -> Vec<Span> {
+pub(crate) fn spans_of(map: &TimeMap) -> Vec<Span> {
     map.notes()
         .iter()
         .map(|note| (note.span.start.0, note.span.len.0))
@@ -52,18 +52,18 @@ fn spans_of(map: &TimeMap) -> Vec<Span> {
 
 /// 音符の中が有声 (`unvoiced` の範囲は無声)、間が無音の曲。 音符の識別子は、順に 1 から。
 #[derive(Clone)]
-struct Song {
-    source_len: u64,
-    notes: Vec<Note>,
+pub(crate) struct Song {
+    pub(crate) source_len: u64,
+    pub(crate) notes: Vec<Note>,
     /// 新しいフレーズを始める音符の識別子。 空なら、全体が 1 つのフレーズ。
     breaks: Vec<u64>,
     /// 音符の中の、無声の範囲 (元音源時刻)。
-    unvoiced: Vec<(u64, u64)>,
-    frames: Arc<AnalysisFrames>,
+    pub(crate) unvoiced: Vec<(u64, u64)>,
+    pub(crate) frames: Arc<AnalysisFrames>,
 }
 
 /// 解析のフレームの値。 フレームは `hop` サンプルごとで、区別はその始まりの位置のもの。
-fn frames_of(
+pub(crate) fn frames_of(
     source_len: u64,
     notes: &[(u64, u64)],
     unvoiced: &[(u64, u64)],
@@ -107,7 +107,7 @@ fn frames_of(
 }
 
 impl Song {
-    fn new(source_len: u64, specs: &[Spec]) -> Song {
+    pub(crate) fn new(source_len: u64, specs: &[Spec]) -> Song {
         let ranges: Vec<(u64, u64)> = specs.iter().map(|&(start, end, _)| (start, end)).collect();
         let notes = specs
             .iter()
@@ -153,7 +153,7 @@ impl Song {
         self
     }
 
-    fn analysis(&self) -> VocalAnalysis {
+    pub(crate) fn analysis(&self) -> VocalAnalysis {
         let phrases = self
             .notes
             .chunk_by(|_, next| !self.breaks.contains(&next.id.0))
@@ -166,7 +166,7 @@ impl Song {
         }
     }
 
-    fn with_input<T>(&self, read: impl FnOnce(&TimeMapInput) -> T) -> T {
+    pub(crate) fn with_input<T>(&self, read: impl FnOnce(&TimeMapInput) -> T) -> T {
         let analysis = self.analysis();
         let params = TimeMapParams::default();
         read(&TimeMapInput {
@@ -178,15 +178,15 @@ impl Song {
         })
     }
 
-    fn time_map(&self) -> TimeMap {
+    pub(crate) fn time_map(&self) -> TimeMap {
         self.with_input(resolve_time_map)
     }
 
-    fn spans(&self) -> Vec<Span> {
+    pub(crate) fn spans(&self) -> Vec<Span> {
         spans_of(&self.time_map())
     }
 
-    fn index(&self, id: u64) -> usize {
+    pub(crate) fn index(&self, id: u64) -> usize {
         let index = self.notes.iter().position(|note| note.id.0 == id);
         index.expect("知っている音符")
     }
@@ -350,7 +350,7 @@ fn m1_split_a_shortened_note_keeps_every_end() {
 // ---- M2 ----
 
 /// 総当たりの、手で組んだ曲。
-fn fixed_songs() -> Vec<Song> {
+pub(crate) fn fixed_songs() -> Vec<Song> {
     let song = |len: u64, specs: &[Spec]| Song::new(len, specs);
     let mut songs = vec![
         // 長さが最短ちょうどと、その 1 つ外
@@ -402,10 +402,10 @@ fn fixed_songs() -> Vec<Song> {
 }
 
 /// 固定の種の乱数 (xorshift)。
-struct Random(u64);
+pub(crate) struct Random(pub(crate) u64);
 
 impl Random {
-    fn pick<T: Copy>(&mut self, values: &[T]) -> T {
+    pub(crate) fn pick<T: Copy>(&mut self, values: &[T]) -> T {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -413,7 +413,7 @@ impl Random {
     }
 }
 
-fn random_song(random: &mut Random) -> Song {
+pub(crate) fn random_song(random: &mut Random) -> Song {
     let count = random.pick(&[2, 3, 4]);
     let mut cursor: u64 = random.pick(&[0, 5, 80]);
     let mut specs: Vec<Spec> = Vec::new();
@@ -1144,7 +1144,7 @@ fn hindering_note_heads_another_run() -> Song {
 }
 
 /// 上の、結合の曲のすべて。
-fn merge_songs() -> Vec<Song> {
+pub(crate) fn merge_songs() -> Vec<Song> {
     vec![
         back_glued(),
         back_apart(10, 1510),

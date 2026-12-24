@@ -174,6 +174,8 @@ pub struct VocalEditorState {
     /// 「カーブを描く」(右ペインの「詳細」の「音符」の欄)。 起動時は OFF。 保存しない。 右ペインを「ガイド」にすると OFF に戻る。
     /// ドキュメントの差し替えでは変えない。
     pub draw_curve: bool,
+    /// 「発音位置を直す」(右ペインの「詳細」の「音符」の欄)。 扱いは `draw_curve` と同じで、2 つは同時に ON にならない。
+    pub edit_onsets: bool,
     last_target: Option<TrackId>,
     last_had_notes: bool,
     recenter_pending: bool,
@@ -187,6 +189,7 @@ impl VocalEditorState {
             show_loudness: true,
             snap_to_semitone: true,
             draw_curve: false,
+            edit_onsets: false,
             last_target: None,
             last_had_notes: false,
             recenter_pending: false,

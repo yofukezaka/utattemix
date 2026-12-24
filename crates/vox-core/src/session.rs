@@ -38,6 +38,7 @@ use crate::history::{History, VersionId};
 use crate::job::{JobDefinition, JobHost, JobId, JobKind, JobStatus, handle_done};
 use crate::load_job::LoadJob;
 use crate::logging;
+use crate::onset_plan::{OnsetPlan, plan_onset};
 use crate::peaks::WaveformPeaks;
 use crate::pitch_mark_job::PitchMarkJob;
 use crate::pitch_mark_store::PitchMarkStore;
@@ -548,6 +549,18 @@ impl Session {
     pub fn plan_merge(&self, track: TrackId, notes: &[NoteId]) -> Option<MergeDecision> {
         self.with_plan_materials(track, |analysis, materials| {
             plan_merge(track, analysis, materials, notes)
+        })
+    }
+
+    /// 今の版の歌ってみたボーカルのトラック `track` の音符 `note` の始まりを動かす計画を作る。 解析のフレームの
+    /// 値がない、知らない音符、解析結果のある歌ってみたボーカルでないときは `None`。
+    ///
+    /// ドラッグでは、仮の版を作る前に 1 回だけ呼び、終わるまで同じ計画を使う (`plan_timing` と同じ)。
+    pub fn plan_onset(&self, track: TrackId, note: NoteId) -> Option<OnsetPlan> {
+        self.with_plan_materials(track, |analysis, materials| {
+            let (input, m0) = materials?;
+            let frames = self.analysis.get(&analysis.frames)?;
+            plan_onset(track, analysis, frames, input, m0, note)
         })
     }
 

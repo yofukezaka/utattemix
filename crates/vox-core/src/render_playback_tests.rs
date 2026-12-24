@@ -2341,7 +2341,7 @@ impl AnalysisProgress for Quiet {
 }
 
 /// `samples` を `Pyin` で測った、解析のフレーム (ホップ 240) ごとの F0 (セント)。 有声でないフレームは `None`。
-fn measure_f0(samples: &[f32]) -> Vec<Option<f64>> {
+pub(crate) fn measure_f0(samples: &[f32]) -> Vec<Option<f64>> {
     let track = Pyin::new()
         .estimate(samples, RATE, &Quiet)
         .expect("キャンセルしない");
@@ -2385,7 +2385,7 @@ fn assert_no_f0_step(measured: &[Option<f64>], center: usize, what: &str) {
 
 /// 測定した F0 `measured` の、時刻が `from..=to` の有声のフレームの中央値 (セント)。 有声のフレームが 5 つ未満なら panic する。
 #[track_caller]
-fn median_f0(measured: &[Option<f64>], from: usize, to: usize) -> f64 {
+pub(crate) fn median_f0(measured: &[Option<f64>], from: usize, to: usize) -> f64 {
     let mut values: Vec<f64> = (0..measured.len())
         .filter(|frame| (from..=to).contains(&(frame * HOP)))
         .filter_map(|frame| measured[frame])

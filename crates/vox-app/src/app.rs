@@ -39,7 +39,8 @@ use crate::license_window::LicenseWindow;
 use crate::local_offset::{LocalOffset, SystemLocalOffset};
 use crate::lower_pane::{self, LowerBorderTool, LowerRects, LowerTab, UpperPaneHeight};
 use crate::messages::{
-    load_error_message, missing_lane_text, no_output_device_message, output_unusable_message,
+    load_error_message, missing_lane_text, no_output_device_message, onset_stop_message,
+    output_unusable_message,
 };
 use crate::named_button;
 use crate::note_menu::{self, NoteMenuAction, NoteMenuState};
@@ -818,7 +819,7 @@ impl VoxApp {
             SidePaneMode::Detail => {
                 self.clear_stale_selection();
                 // 下から「自動補正」の欄、「音符」の欄を置き、残りにインスペクターを描く (どれも全体に背景を塗る)。
-                // 2 つの欄の高さの和は、中身の高さまでに抑える
+                // 2 つの欄の高さの和は、中身の高さまでに抑える。 残りに入らないインスペクターは、縦にスクロールする
                 let auto_height = AUTO_CORRECTION_SECTION_HEIGHT.min(rects.content.height());
                 let section_height = NOTE_SECTION_HEIGHT.min(rects.content.height() - auto_height);
                 let inspector_rect = Rect::from_min_max(
@@ -845,12 +846,15 @@ impl VoxApp {
                 );
                 let scales = self.scale_view();
                 let draw_curve_enabled = self.target_has_notes();
+                let edit_onsets_enabled = self.onset_edit_available();
                 let scale_sliders = note_section::show(
                     ui,
                     section_rect,
                     &mut self.vocal_editor.snap_to_semitone,
                     &mut self.vocal_editor.draw_curve,
                     draw_curve_enabled,
+                    &mut self.vocal_editor.edit_onsets,
+                    edit_onsets_enabled,
                     &scales,
                 );
                 let can_apply = self.can_apply_correction_to_selected_notes() && !self.flow.closing;
@@ -881,9 +885,10 @@ impl VoxApp {
             SidePaneMode::Guide => {
                 // 「詳細」から「ガイド」に切り替えたら、入力中の欄は確定する
                 self.inspector.commit_pending(&mut self.session);
-                // 見えない「カーブを描く」を残さない。 右ペインの「ガイド」への切り替え (見出しと「表示」メニュー。 どちらも右ペインを
-                // 出す) は、すべてこの腕を通る
+                // 見えない「カーブを描く」「発音位置を直す」を残さない。 右ペインの「ガイド」への切り替え (見出しと「表示」メニュー。
+                // どちらも右ペインを出す) は、すべてこの腕を通る
                 self.vocal_editor.draw_curve = false;
+                self.vocal_editor.edit_onsets = false;
                 let cover = guide::cover_vocal_step(&self.session, self.selection.track);
                 // ①-2・①-3 の済みも、①-1 と同じく最後に commit した版から求める
                 let karaoke_done = guide::karaoke_step_done(self.session.committed_document());
@@ -1134,6 +1139,7 @@ impl VoxApp {
                 checked: checked.as_ref(),
                 overlays: &overlays,
                 key_frame,
+                onset_lines: self.onset_edit_active(),
             },
         );
         if let Some((analysis, time)) = hover {
@@ -1143,8 +1149,19 @@ impl VoxApp {
     }
 
     /// 左右と右端のドラッグの間、量、止まった理由、警告をポインターの近くに出す (`timing_drag::drag_text`)。
-    /// ポインターが右の領域やウィンドウの外へ出ても出し続ける。
+    /// 始まりの線のドラッグの間は、止まった理由があるときだけ、その文を出す (量は出さない)。
+    /// どちらも、ポインターが右の領域やウィンドウの外へ出ても出し続ける。
     fn show_drag_text(&self, ctx: &egui::Context) {
+        if let Some(drag) = self.note_select.tool().onset_drag() {
+            if let Some(stop) = drag.stop {
+                vocal_editor_view::paint_wrapped_hover_text(
+                    ctx,
+                    drag.pointer,
+                    onset_stop_message(stop),
+                );
+            }
+            return;
+        }
         let Some(drag) = self.note_select.tool().timing_drag() else {
             return;
         };
@@ -1548,16 +1565,34 @@ impl VoxApp {
     /// 表示対象のトラックが、音符を 1 つ以上持つか (今の版 = トランザクションの最中は仮の版で見る)。
     /// 「すべての音符を選択」を有効にする条件。 実行する `select_all_notes` と Ctrl+A の判定も同じ版を読む。
     pub(crate) fn target_has_notes(&self) -> bool {
+        self.target_analysis().is_some_and(|analysis| {
+            analysis
+                .phrases
+                .iter()
+                .any(|phrase| !phrase.notes().is_empty())
+        })
+    }
+
+    /// 表示対象のトラックの解析結果 (今の版)。 表示対象がないか、解析結果がなければ `None`。
+    fn target_analysis(&self) -> Option<&VocalAnalysis> {
         let document = self.session.document();
         vocal_editor_target(self.selection.track, document)
             .and_then(|target| document.tracks().iter().find(|track| track.id == target))
             .and_then(|track| track.analysis.as_ref())
-            .is_some_and(|analysis| {
-                analysis
-                    .phrases
-                    .iter()
-                    .any(|phrase| !phrase.notes().is_empty())
-            })
+    }
+
+    /// 「発音位置を直す」を選べるか。 表示対象に音符が 1 つ以上あり、解析のフレームの値があるとき真 (今の版で見る)。
+    fn onset_edit_available(&self) -> bool {
+        self.target_has_notes()
+            && self
+                .target_analysis()
+                .is_some_and(|analysis| self.session.analysis_frames(&analysis.frames).is_some())
+    }
+
+    /// 「発音位置を直す」が効いているか。 ON で、かつ選べるとき真。 選べない間も `edit_onsets` の値は変えない。
+    /// 縦線の表示と、ポインターと操作は、すべてこれで決める。
+    fn onset_edit_active(&self) -> bool {
+        self.vocal_editor.edit_onsets && self.onset_edit_available()
     }
 
     /// 表示対象のトラックの音符をすべて (無音化したものを含めて) 選ぶ。 起点は変えない。 表示対象がなければ何もしない。
@@ -1670,6 +1705,12 @@ impl VoxApp {
     #[cfg(test)]
     pub fn selected_track(&self) -> Option<TrackId> {
         self.selection.track
+    }
+
+    /// テストが、ポインターを使わずに (左ボタンを押したまま) 選んでいるトラックを替える。
+    #[cfg(test)]
+    pub fn select_track_for_test(&mut self, id: TrackId) {
+        self.selection.track = Some(id);
     }
 
     /// 選んでいるトラック、時間の範囲、選んでいる音符。
