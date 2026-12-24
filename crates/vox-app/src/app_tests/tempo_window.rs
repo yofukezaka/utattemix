@@ -502,6 +502,44 @@ fn w7_the_buttons_use_the_playhead_of_the_frame_they_were_pressed() {
     }
 }
 
+#[test]
+fn w7_a_press_before_a_section_boundary_changes_only_the_pressed_section() {
+    // 再生位置の 1.0 秒 (2 つ目の区切り) で押し、2.0 秒 (3 つ目の区切り) で離す
+    let cases: [(&str, &[f64]); 3] = [
+        (HALF, &[120.0, 45.0, 60.0]),
+        (DOUBLE, &[120.0, 180.0, 60.0]),
+        (REMOVE_SECTION, &[120.0, 60.0]),
+    ];
+    for (label, expected) in cases {
+        let fake = FakeOutput::new(vec![speakers()]);
+        let mut fixture = Fixture::with_audio("tw-w7d", &fake, None);
+        fixture.load_silent_karaoke(20);
+        fixture.set_bpm(0.0, 120.0);
+        for (at, bpm) in [(0.5, 90.0), (1.5, 60.0)] {
+            fixture.apply_tempo(Command::AddTempoSection { at: Seconds(at) });
+            fixture.set_bpm(at, bpm);
+        }
+        fixture.open_tempo_window("120 BPM");
+        fixture.press("再生");
+        fixture.settle();
+        assert_eq!(read_left(&fake, 48_000).len(), 48_000);
+        fixture.harness.run_steps(2);
+
+        let center = fixture.part(Role::Button, label).rect().center();
+        fixture.harness.hover_at(center);
+        fixture.harness.run_steps(2);
+        fixture.harness.drag_at(center);
+        fixture.harness.step();
+        assert_eq!(read_left(&fake, 48_000).len(), 48_000);
+        fixture.harness.run_steps(2);
+        fixture.harness.drop_at(center);
+        fixture.harness.run_steps(3);
+
+        assert_eq!(fixture.session().playhead_seconds(), Seconds(2.0));
+        assert_eq!(fixture.bpms(), expected, "{label}");
+    }
+}
+
 // ---- W8: 区切りを足す ----
 
 #[test]
@@ -751,6 +789,34 @@ fn a_replaced_document_drops_the_typed_value() {
 }
 
 #[test]
+fn the_window_cannot_edit_while_a_confirmation_is_open() {
+    let mut fixture = Fixture::new("tw-modal");
+    fixture.set_bpm(0.0, 120.0);
+    fixture.open_tempo_window("120 BPM");
+    fixture.request_close();
+    assert!(fixture.has_label(CONFIRM));
+    // 押す所がダイアログに隠れていないこと (隠れていると、下の部品を守れているかを確かめられない)
+    let dialog = fixture
+        .part(Role::Button, "保存する")
+        .rect()
+        .union(fixture.part(Role::Button, "キャンセル").rect())
+        .expand(16.0);
+    for (role, name) in [(Role::Button, HALF), (Role::TextInput, "BPM")] {
+        assert!(
+            !dialog.intersects(fixture.part(role, name).rect()),
+            "{name}"
+        );
+    }
+    let history = fixture.history();
+
+    fixture.press(HALF);
+    fixture.enter_tempo("100");
+    assert_eq!(fixture.history(), history);
+    assert_eq!(fixture.bpms(), [120.0]);
+    assert!(fixture.has_label(CONFIRM));
+}
+
+#[test]
 fn closing_the_app_commits_the_typed_value_before_deciding() {
     let mut fixture = Fixture::new("tw-quit");
     fixture.set_bpm(0.0, 120.0);
@@ -769,6 +835,20 @@ fn closing_the_app_commits_the_typed_value_before_deciding() {
 }
 
 // ---- 画面の位置 ----
+
+#[test]
+fn the_window_is_as_wide_as_its_contents() {
+    let mut fixture = Fixture::new("tw-width");
+    fixture.open_tempo_window("— BPM");
+    let window = fixture.tempo_window_rect();
+    let button = fixture.part(Role::Button, BAR_START).rect();
+    let left = button.left() - window.left();
+    let right = window.right() - button.right();
+    assert!(
+        (left - right).abs() <= 1.0,
+        "左の余白 {left} と右の余白 {right}: {window:?} {button:?}"
+    );
+}
 
 #[test]
 fn adding_a_section_does_not_move_the_add_button() {

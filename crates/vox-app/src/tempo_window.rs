@@ -84,6 +84,8 @@ impl TempoWindow {
             .enabled(enabled)
             .collapsible(false)
             .resizable(false)
+            // 指定しないと egui の既定の幅が残り、中身の右に余白ができる
+            .default_width(CONTENT_WIDTH)
             .default_pos(default_pos)
             .show(ctx, |ui| {
                 ui.set_width(CONTENT_WIDTH);
@@ -120,16 +122,17 @@ impl TempoWindow {
 
         ui.horizontal(|ui| {
             let width = (CONTENT_WIDTH - ui.spacing().item_spacing.x) / 2.0;
-            let bpm = grid.as_ref().map(|grid| grid.bpm_at(now));
             for (label, factor) in [("半分にする", 0.5), ("2 倍にする", 2.0)] {
-                let command = bpm.map(|bpm| Command::SetTempoBpm {
-                    at: now,
-                    bpm: bpm * factor,
-                    keep_beats: true,
-                });
-                let enabled = command.as_ref().is_some_and(changes);
-                if wide_button(ui, label, width, enabled).clicked() {
-                    chosen = command;
+                let command = |at| {
+                    grid.as_ref().map(|grid| Command::SetTempoBpm {
+                        at,
+                        bpm: grid.bpm_at(at) * factor,
+                        keep_beats: true,
+                    })
+                };
+                if let Some(command) = self.position_button(ui, label, width, now, command, changes)
+                {
+                    chosen = Some(command);
                 }
             }
         });
@@ -142,8 +145,9 @@ impl TempoWindow {
         if let Some(command) = self.position_button(
             ui,
             BAR_START,
+            CONTENT_WIDTH,
             now,
-            |at| Command::SetBarStart { at },
+            |at| Some(Command::SetBarStart { at }),
             |_| has_tempo,
         ) {
             chosen = Some(command);
@@ -151,22 +155,27 @@ impl TempoWindow {
         if let Some(command) = self.position_button(
             ui,
             ADD_SECTION,
+            CONTENT_WIDTH,
             now,
-            |at| Command::AddTempoSection { at },
+            |at| Some(Command::AddTempoSection { at }),
             changes,
         ) {
             chosen = Some(command);
         }
-        for (label, command) in [
-            (
-                "この区切りを削除する",
-                Command::RemoveTempoSection { at: now },
-            ),
-            ("自動判定の値に戻す", Command::ResetTempo),
-        ] {
-            if wide_button(ui, label, CONTENT_WIDTH, changes(&command)).clicked() {
-                chosen = Some(command);
-            }
+        if let Some(command) = self.position_button(
+            ui,
+            "この区切りを削除する",
+            CONTENT_WIDTH,
+            now,
+            |at| Some(Command::RemoveTempoSection { at }),
+            changes,
+        ) {
+            chosen = Some(command);
+        }
+        let reset = Command::ResetTempo;
+        if wide_button(ui, "自動判定の値に戻す", CONTENT_WIDTH, changes(&reset)).clicked()
+        {
+            chosen = Some(reset);
         }
 
         // 離したフレームのクリックは上で受けた。 外へ出て離したときもここで忘れる
@@ -176,14 +185,16 @@ impl TempoWindow {
         chosen
     }
 
-    /// 再生位置を使うボタン。 ポインターで押したときは、押したフレームの再生位置のコマンドを返す (再生中は、離すまでに
-    /// 再生位置が進む)。 選べるかも、押している間は同じ位置で決める。
+    /// 再生位置の区切りか再生位置そのものを使う、幅が `width` のボタン。 ポインターで押したときは、押したフレームの
+    /// 再生位置のコマンドを返す (再生中は、離すまでに再生位置が進み、区切りが変わりうる)。 選べるかも、押している間は
+    /// 同じ位置で決める。 `command` が `None` なら選べない。
     fn position_button(
         &mut self,
         ui: &mut egui::Ui,
         label: &'static str,
+        width: f32,
         now: Seconds,
-        command: impl Fn(Seconds) -> Command,
+        command: impl Fn(Seconds) -> Option<Command>,
         enabled: impl Fn(&Command) -> bool,
     ) -> Option<Command> {
         let pressed = self
@@ -191,14 +202,14 @@ impl TempoWindow {
             .filter(|(pressed, _)| *pressed == label)
             .map(|(_, at)| at);
         let command = command(pressed.unwrap_or(now));
-        let response = wide_button(ui, label, CONTENT_WIDTH, enabled(&command));
+        let response = wide_button(ui, label, width, command.as_ref().is_some_and(enabled));
         if response.enabled()
             && response.is_pointer_button_down_on()
             && ui.input(|input| input.pointer.primary_pressed())
         {
             self.pressed_at = Some((label, now));
         }
-        response.clicked().then_some(command)
+        command.filter(|_| response.clicked())
     }
 
     /// `BPM` の行。 フォーカスがない間は再生位置の区切りの値を出す。 Enter かほかをクリックして外れたら確定し、
@@ -322,7 +333,7 @@ fn bpm_command(
     at: Seconds,
     current: Option<f64>,
 ) -> Option<Command> {
-    let bpm = if text == shown {
+    let bpm = if text.trim() == shown {
         match commit {
             Commit::Enter => current?,
             Commit::Blur => return None,
@@ -377,6 +388,10 @@ mod tests {
     fn w4_blur_without_a_change_does_nothing() {
         assert_eq!(
             command("113.25", "113.25", Commit::Blur, Some(113.254)),
+            None
+        );
+        assert_eq!(
+            command("113.25", " 113.25 ", Commit::Blur, Some(113.254)),
             None
         );
     }

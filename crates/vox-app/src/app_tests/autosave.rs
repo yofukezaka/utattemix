@@ -16,7 +16,7 @@ use eframe::egui::accesskit::Role;
 use eframe::egui::{Key, ViewportCommand};
 use vox_core::{
     AnalysisFrames, AutosaveFs, AutosaveSession, Cents, Clock, Command, FrameClass, JobKind,
-    LockHandle, Note, NoteId, Phrase, RealAutosaveFs, TrackId, VocalAnalysis,
+    LockHandle, Note, NoteId, Phrase, RealAutosaveFs, TimeSignature, TrackId, VocalAnalysis,
 };
 
 use super::audio::NO_COVER_VOCAL_NOTICE;
@@ -2875,6 +2875,57 @@ fn the_tempo_window_is_disabled_while_shutting_down() {
     assert!(
         fixture.session().autosave_in_flight(),
         "操作したあとも、止めた書き込みを待つ終了の待ちにある"
+    );
+    stop.release();
+}
+
+/// f132: 拍子の一覧を開いたまま終了の待ちに入ると、一覧の項目を押しても拍子は変わらない (一覧はウィンドウとは別の
+/// 層で、ウィンドウを無効にしても押せる)。
+#[test]
+fn the_open_time_signature_list_changes_nothing_while_shutting_down() {
+    let fs = AutoFs::new();
+    let mut fixture = AutoFixture::start("a-tempo-list", Opts::new().fs(&fs));
+    fixture.load_a();
+    fixture.set_bpm(0.0, 120.0);
+    fixture.save_as("p0");
+    fixture.press("120 BPM");
+    let stop = fixture.guard(fs.stop(AOp::WriteFile, "history.bin.tmp"));
+    fixture.at(s(60));
+    stop.wait_arrived();
+    let combo = fixture.combo_node("拍子");
+    assert!(combo.is_some(), "拍子の選択がある");
+    if let Some(combo) = combo {
+        combo.click();
+    }
+    fixture.harness.run_steps(3);
+    let history = fixture.history();
+
+    fixture.push_close();
+    fixture.harness.step();
+    assert!(
+        fixture
+            .last_commands()
+            .contains(&ViewportCommand::CancelClose)
+    );
+    fixture.harness.run_steps(2);
+    let choice = fixture
+        .popup_choices()
+        .into_iter()
+        .find(|node| node.accesskit_node().label().as_deref() == Some("3/4"));
+    assert!(choice.is_some(), "終了の待ちの間も、一覧は残る");
+    if let Some(choice) = choice {
+        choice.click();
+    }
+    fixture.harness.run_steps(3);
+
+    assert_eq!(fixture.history(), history);
+    assert_eq!(
+        fixture.session().document().tempo().time_signature,
+        TimeSignature::FourFour
+    );
+    assert!(
+        fixture.session().autosave_in_flight(),
+        "押したあとも、止めた書き込みを待つ終了の待ちにある"
     );
     stop.release();
 }
