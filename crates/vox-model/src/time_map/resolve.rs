@@ -441,6 +441,10 @@ impl PlacementSolver {
     /// `input` はこの口を作ったものを渡す (`frames`・`params`・`sample_rate` を読み、`phrases` は読まない)。
     /// 解析のフレームの値がないとき、`range` が空か音符の外、内側の間が 0 フレームでないときは `None`。
     pub fn join_notes(&self, range: Range<usize>, input: &TimeMapInput) -> Option<PlacementSolver> {
+        debug_assert_eq!(
+            self.source_len, input.source_len.0,
+            "口を作ったのと違う入力"
+        );
         let frames = input.frames?;
         let members = self.notes.get(range.clone())?;
         let (head, tail) = (members.first()?, members.last()?);
@@ -2098,6 +2102,18 @@ mod tests {
         }
         let no_frames = input(&track, None, 3000, &params);
         assert!(solver.join_notes(0..2, &no_frames).is_none());
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "口を作ったのと違う入力")]
+    fn join_notes_notices_another_input() {
+        let params = TimeMapParams::default();
+        let analysis = standard_frames(&[(1000, 1300), (1300, 1600)], 3000);
+        let track = phrases(build_notes(&[(1000, 1300, None), (1300, 1600, None)]));
+        let solver = PlacementSolver::new(&input(&track, Some(&analysis), 3000, &params))
+            .expect("順に並んだ音符");
+        solver.join_notes(0..2, &input(&track, Some(&analysis), 2999, &params));
     }
 
     #[test]

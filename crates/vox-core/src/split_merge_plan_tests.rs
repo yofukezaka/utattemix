@@ -1046,6 +1046,35 @@ fn hand_less_run_before_the_end() -> Song {
     )
 }
 
+/// 2 つの列のそれぞれの後ろに、別々の R (3 つ目と 7 つ目) がある曲。
+fn two_hindered_runs() -> Song {
+    Song::new(
+        1070,
+        &[
+            (260, 360, None),
+            (360, 400, Some((760, 40))),
+            (400, 530, Some((480, 100))),
+            (530, 570, None),
+            (800, 900, None),
+            (900, 940, Some((1300, 40))),
+            (940, 1070, Some((1020, 100))),
+        ],
+    )
+}
+
+/// `hand_less_run_before_the_end` の R (3 つ目) に伸ばせない音符がくっつき、2 つ目の列の先頭にもなれる曲。
+fn hindering_note_heads_another_run() -> Song {
+    Song::new(
+        751,
+        &[
+            (310, 510, None),
+            (510, 550, None),
+            (610, 711, Some((410, 151))),
+            (711, 751, None),
+        ],
+    )
+}
+
 /// 上の、結合の曲のすべて。
 fn merge_songs() -> Vec<Song> {
     vec![
@@ -1074,6 +1103,8 @@ fn merge_songs() -> Vec<Song> {
         before_the_end(530, 760, 100),
         before_an_unstretchable_note(),
         hand_less_run_before_the_end(),
+        two_hindered_runs(),
+        hindering_note_heads_another_run(),
     ]
 }
 
@@ -1489,6 +1520,71 @@ fn m5_a_run_without_hand_placed_notes_can_be_refused_too() {
     assert_eq!(song.merge_plan(&[1, 2]), Some((vec![1, 2], vec![])));
 }
 
+#[test]
+fn m5_two_runs_can_be_hindered_by_different_notes() {
+    let selected = [1, 2, 5, 6];
+    let cleared = |ids: &[u64]| {
+        let mut song = two_hindered_runs();
+        for &id in ids {
+            let index = song.index(id);
+            song.notes[index].timing.manual = None;
+        }
+        song
+    };
+    assert_eq!(
+        two_hindered_runs().placed(),
+        vec![
+            (1, (260, 130)),
+            (2, (390, 40)),
+            (3, (430, 100)),
+            (4, (530, 40)),
+            (5, (800, 130)),
+            (6, (930, 40)),
+            (7, (970, 100))
+        ]
+    );
+    // 片方の R の値を消しても、もう片方の列が結合できないので、全体ができない
+    for ids in [&[][..], &[3], &[7]] {
+        assert_eq!(cleared(ids).merge_plan(&selected), None, "{ids:?}");
+    }
+    assert_eq!(
+        cleared(&[3, 7]).merge_plan(&selected),
+        Some((selected.to_vec(), vec![(1, (260, 170)), (5, (800, 170))]))
+    );
+}
+
+#[test]
+fn m5_a_selected_note_outside_the_runs_can_hinder_the_merge() {
+    // R (3 つ目) は選ばれているが、前と間があるので、どの列にも入らない
+    let song = hand_less_run_before_the_end();
+    assert_eq!(song.merge_plan(&[1, 2, 3]), None);
+    let mut song = hand_less_run_before_the_end();
+    song.notes[2].timing.manual = None;
+    assert_eq!(song.merge_plan(&[1, 2, 3]), Some((vec![1, 2, 3], vec![])));
+}
+
+#[test]
+fn m5_a_note_in_another_run_can_hinder_the_merge() {
+    // R (3 つ目) は、後ろの 4 つ目との列の先頭でもある
+    let song = hindering_note_heads_another_run();
+    assert_eq!(
+        song.placed(),
+        vec![
+            (1, (310, 200)),
+            (2, (510, 40)),
+            (3, (560, 151)),
+            (4, (711, 40))
+        ]
+    );
+    assert_eq!(song.merge_plan(&[1, 2, 3, 4]), None);
+    let mut song = hindering_note_heads_another_run();
+    song.notes[2].timing.manual = None;
+    assert_eq!(
+        song.merge_plan(&[1, 2, 3, 4]),
+        Some((vec![1, 2, 3, 4], vec![]))
+    );
+}
+
 /// 結合の総当たりの、乱数の曲 (3〜5 音符)。
 fn random_merge_song(random: &mut Random) -> Song {
     let count = random.pick(&[3, 4, 5]);
@@ -1641,6 +1737,31 @@ fn refused_note(refused: &Refused, context: &str) -> (u64, &'static str) {
         "値から遠ざからない: {context}"
     );
     (note.id.0, kind)
+}
+
+/// 断る配置の R の値を、結合できるようになるまで順に消す。 返り値は消した数。 R は手の値を持つ音符なので、
+/// 消すたびに手の値を持つ音符が 1 つ減り、必ず終わる。
+#[track_caller]
+fn clear_until_mergeable(song: &Song, selected: &[u64], context: &str) -> usize {
+    let mut song = song.clone();
+    let mut cleared = 0;
+    while let Err(refused) = judge_merge(&song, selected) {
+        assert_eq!(
+            song.merge_plan(selected),
+            None,
+            "{context}、消した数 {cleared}"
+        );
+        let (id, _) = refused_note(&refused, context);
+        let index = song.index(id);
+        let value = song.notes[index].timing.manual.take();
+        assert!(value.is_some(), "R に値がない: {context}");
+        cleared += 1;
+    }
+    assert!(
+        song.merge_plan(selected).is_some(),
+        "R の値を消しても結合できない: {context}、消した数 {cleared}"
+    );
+    cleared
 }
 
 /// design doc の規則 1〜4 と「結合の例外」を、列を前から 1 つずつ当てる。 列がなければ `Ok(None)`。
@@ -1823,13 +1944,12 @@ fn m5_exhaustive() {
             "結合できない (曲の終わり)",
             "結合できない (伸ばせない音符の前)",
             "結合できない (手で決めた音符がない列)",
+            "結合できない (R を順に消す)",
         ])
         .map(|&kind| (kind, 0))
         .collect();
     let mut count = |kind: &'static str| *counts.get_mut(kind).expect("知っている種類") += 1;
 
-    // R の値を消しても結合できない、断る配置
-    let mut still_refused = Vec::new();
     for (number, song) in songs.iter().enumerate() {
         let m0 = song.time_map();
         let ids: Vec<u64> = song.notes.iter().map(|note| note.id.0).collect();
@@ -1845,17 +1965,17 @@ fn m5_exhaustive() {
                 Ok(judged) => judged,
                 Err(refused) => {
                     assert_eq!(plan, None, "{}", context());
-                    let (id, kind) = refused_note(&refused, &context());
+                    let (_, kind) = refused_note(&refused, &context());
                     count(kind);
                     let index = refused.before.index(refused.head);
                     let members = &refused.before.notes[index..index + refused.count];
                     if members.iter().all(|note| note.timing.manual.is_none()) {
                         count("結合できない (手で決めた音符がない列)");
                     }
-                    let mut cleared = song.clone();
-                    cleared.notes[song.index(id)].timing.manual = None;
-                    if cleared.merge_plan(&selected).is_none() {
-                        still_refused.push(format!("{}、R {id}", context()));
+                    let cleared = clear_until_mergeable(song, &selected, &context());
+                    assert!(cleared <= runs_of(song, &selected).len(), "{}", context());
+                    if cleared >= 2 {
+                        count("結合できない (R を順に消す)");
                     }
                     continue;
                 }
@@ -1904,12 +2024,6 @@ fn m5_exhaustive() {
         }
     }
     eprintln!("曲 {}、内訳 {counts:#?}", songs.len());
-    assert!(
-        still_refused.is_empty(),
-        "R の値を消しても結合できない {} 件: {:#?}",
-        still_refused.len(),
-        &still_refused[..still_refused.len().min(5)]
-    );
     let missing: Vec<_> = counts.iter().filter(|(_, count)| **count == 0).collect();
     assert!(missing.is_empty(), "出なかった種類: {missing:?}");
 }
