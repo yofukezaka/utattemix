@@ -16,7 +16,7 @@ use crate::note_edit::merge_notes;
 use crate::project_tests;
 use crate::render_playback_tests::{Rig, note, phrases_with};
 use crate::split_merge_plan::{MergeDecision, plan_merge, plan_split};
-use crate::test_support::{TempDir, wait_idle};
+use crate::test_support::{TempDir, WAIT_LIMIT, wait_idle};
 use crate::timing_plan::TimingEdit;
 use crate::{
     AnalysisFrames, AnalysisHash, Cents, Command, FrameCount, Note, NoteId, OutputSpan, Phrase,
@@ -704,6 +704,13 @@ fn m8_split_and_merged_values_survive_saving_and_reopening() {
     );
     assert!(started, "保存を始められる");
     wait_idle(session);
+    // `wait_idle` はジョブだけを待つので、保存が終わるまで別に待つ
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while session.is_saving() {
+        session.poll();
+        assert!(Instant::now() < deadline, "保存が終わらない");
+        std::thread::yield_now();
+    }
     writer.open(&writer.dir("saved.voxproj"));
     let reopened = &mut writer.session;
 
