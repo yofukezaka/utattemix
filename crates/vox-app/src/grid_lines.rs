@@ -60,10 +60,14 @@ pub fn visible_grid_lines(grid: &Grid, axis: &TimeAxis) -> Vec<GridLine> {
 
 /// 表示の中の小節番号の (x, 番号)。 x は番号の付く小節の頭の位置で、表示幅未満。 文字の一部が見えるように、
 /// 表示の左の外の番号も返す。
+///
+/// 番号を省くかどうかは、後ろの区切りに残る番号で決まる。 近い番号の連なりは、区切りを 1 つ進むたびに 48 px
+/// 未満ずつ右へ伸びる (区切り 1 つにつき 1 回まで) ので、右は表示の外の 48 px × 区切りの数まで調べる。 区切りの
+/// 中の番号は 48 px 以上あくので、調べる番号の数は、表示幅と区切りの数に比例する範囲に収まる。
 pub fn visible_bar_numbers(grid: &Grid, axis: &TimeAxis) -> Vec<(f64, u32)> {
-    // 省くかどうかは後ろの区切りの番号で決まるので、右も表示の外まで求める
-    let range = axis.x_to_time(-MIN_NUMBER_INTERVAL_PX)
-        ..axis.x_to_time(axis.width_px + MIN_NUMBER_INTERVAL_PX);
+    let right_margin_px = MIN_NUMBER_INTERVAL_PX * grid.section_count() as f64;
+    let range =
+        axis.x_to_time(-MIN_NUMBER_INTERVAL_PX)..axis.x_to_time(axis.width_px + right_margin_px);
     let mut numbers = Vec::new();
     // 後ろの区切りに残した番号のうち、いちばん前の出力時刻の秒
     let mut next_at = f64::INFINITY;
@@ -353,6 +357,20 @@ mod tests {
                 (192.0, 5),
                 (240.0, 7),
             ],
+        );
+    }
+
+    #[test]
+    fn b7_a_chain_of_close_numbers_is_followed_beyond_48_px_right_of_the_view() {
+        // 番号は 95・140・180 px。 2 つ目は 3 つ目に 40 px で近いので省き、1 つ目は残った 180 px まで 48 px 以上ある
+        let grid = grid(&[
+            section(None, 120.0, 0.95),
+            section(Some(1.4), 120.0, 1.4),
+            section(Some(1.8), 120.0, 1.8),
+        ]);
+        assert_numbers(
+            &visible_bar_numbers(&grid, &axis(0.0, 100.0, 100.0)),
+            &[(95.0, 1)],
         );
     }
 
