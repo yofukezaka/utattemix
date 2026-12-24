@@ -8,7 +8,7 @@ use super::full_propagation::resolve_placements_full;
 use super::layout::{TrackLayout, layout_track};
 use super::params::{TimeMapParams, lengths};
 use super::previous_rules::resolve_placements_previous;
-use super::resolve::resolve_placements;
+use super::resolve::{Placement, resolve_placements};
 use super::*;
 use crate::{FrameClass, Note};
 
@@ -562,25 +562,26 @@ fn with_small_moves(mut scene: RandomScene, rng: &mut super::fixture::Rng) -> Ra
     scene
 }
 
-/// これまでの規則で、手で決めた音符がすべて値のとおりの位置と長さに置けているか。
-fn every_value_is_met(
+/// これまでの規則の配置。 手で決めた音符に、値のとおりの位置と長さに置けないものがあれば `None`。
+fn previous_placements_if_met(
     notes: &[Note],
     frames: &AnalysisFrames,
     source_len: u64,
     params: &TimeMapParams,
-) -> bool {
+) -> Option<Vec<Placement>> {
     let refs: Vec<&Note> = notes.iter().collect();
     let layout = layout_track(&refs, frames, source_len, &lengths(params, SAMPLE_RATE));
     let placements = resolve_placements_previous(&refs, &layout, source_len);
     refs.iter()
         .zip(&placements)
         .all(|(note, placement)| !placement.start_differs(note) && !placement.len_differs(note))
+        .then_some(placements)
 }
 
 #[test]
 fn limit_zero_matches_the_results_before_short_gaps() {
-    // 短い間の規則を入れる前から、上限 0 の結果は変えていない。 手で決めた音符がすべて値のとおりに置けている
-    // 場面の結果は、隣を一緒にずらす規則を入れる前後でも同じになる。 値はその規則を入れる前のコードで記録した。
+    // 短い間の上限が 0 のときの時間マップを、記録した値と比べる。 比べるのは、これまでの規則で手で決めた音符が
+    // すべて値のとおりに置ける場面である。
     let params = TimeMapParams {
         short_gap_max_ms: 0,
         ..TimeMapParams::default()
@@ -597,7 +598,7 @@ fn limit_zero_matches_the_results_before_short_gaps() {
         };
         let notes = build_notes(&scene.notes);
         let analysis = scene.build_frames();
-        if !every_value_is_met(&notes, &analysis, scene.source_len(), &params) {
+        if previous_placements_if_met(&notes, &analysis, scene.source_len(), &params).is_none() {
             continue;
         }
         let map = resolve_with(vec![notes], Some(&analysis), scene.source_len(), &params);
@@ -623,9 +624,8 @@ fn wavy_frames(scene: &RandomScene, rng: &mut super::fixture::Rng) -> AnalysisFr
 
 #[test]
 fn voiced_limit_zero_matches_the_results_before_voiced_consonants() {
-    // 有声の子音の規則を入れる前から、上限 0 の結果は変えていない。 手で決めた音符がすべて値のとおりに
-    // 置けている場面の結果は、隣を一緒にずらす規則を入れる前後でも同じになる。 値はその規則を入れる前のコードで
-    // 記録した。 短い間の上限は 50 ミリ秒で記録した。
+    // 有声の子音の上限が 0 のときの時間マップを、記録した値と比べる。 比べるのは、これまでの規則で手で決めた
+    // 音符がすべて値のとおりに置ける場面である。 短い間の上限は 50 ミリ秒とする。
     let params = TimeMapParams {
         short_gap_max_ms: 50,
         voiced_consonant_max_ms: 0,
@@ -644,7 +644,7 @@ fn voiced_limit_zero_matches_the_results_before_voiced_consonants() {
         };
         let notes = build_notes(&scene.notes);
         let analysis = wavy_frames(&scene, &mut pitch_rng);
-        if !every_value_is_met(&notes, &analysis, scene.source_len(), &params) {
+        if previous_placements_if_met(&notes, &analysis, scene.source_len(), &params).is_none() {
             continue;
         }
         let map = resolve_with(vec![notes], Some(&analysis), scene.source_len(), &params);
@@ -738,16 +738,13 @@ fn placements_match_the_previous_rules_when_every_value_is_met() {
     for round in 0..8000 {
         let scene = with_small_moves(random_scene(&mut rng), &mut value_rng);
         let notes = build_notes(&scene.notes);
-        let refs: Vec<&Note> = notes.iter().collect();
         let n = scene.source_len();
-        let layout = layout_track(&refs, &scene.build_frames(), n, &lengths);
-        let previous = resolve_placements_previous(&refs, &layout, n);
-        let met = refs.iter().zip(&previous).all(|(note, placement)| {
-            !placement.start_differs(note) && !placement.len_differs(note)
-        });
-        if !met {
+        let analysis = scene.build_frames();
+        let Some(previous) = previous_placements_if_met(&notes, &analysis, n, &params) else {
             continue;
-        }
+        };
+        let refs: Vec<&Note> = notes.iter().collect();
+        let layout = layout_track(&refs, &analysis, n, &lengths);
         assert_eq!(
             resolve_placements(&refs, &layout, n),
             previous,

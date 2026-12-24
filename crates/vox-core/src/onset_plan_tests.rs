@@ -392,7 +392,7 @@ fn o7_notes_at_the_minimum_length_stop_the_lines() {
 
 #[test]
 fn o7_a_touched_value_is_rewritten_from_the_current_position() {
-    // B と C は最短の 100 で、曲の終わりの間は 0。 止まるのは最短を割るか、C の端が動くため。 手で決めた A を
+    // B と C は最短の 100 で、曲の終わりの間は 0。 止まるのは、B か C が最短を割るため。 手で決めた A を
     // 触ると、値の 600 でなく、今の位置の 500 を書く
     let song = hop5(
         1000,

@@ -1016,7 +1016,7 @@ impl PlacementSolver {
                 // 次の手で決めた音符 D と、その希望の位置。
                 let next_manual = (i + 1..count).find_map(|j| hoped[j].map(|at| (j, at)));
                 let desired_end = A::add(start, wish.desired_len);
-                // 希望の長さから始め、D が希望の位置に置けないなら、もとの長さへ近づける (手順 3)。
+                // 希望の長さから始め、D が希望の位置に置ける範囲へ縮める (手順 3)。
                 let end = match next_manual {
                     None => arith.clamp(desired_end, own.lo, own.hi),
                     Some((j, at)) => {
@@ -1030,7 +1030,7 @@ impl PlacementSolver {
                         ) {
                             // D が希望の位置に置ける範囲で、希望の長さに最も近く。
                             Some(range) => arith.clamp(desired_end, range.lo, range.hi),
-                            // D が希望の位置に置けない: もとの長さまで戻し、D は後ろへ送られる。
+                            // D が希望の位置に置けない: 取りうる最も短い長さとし、D は後ろへ送られる。
                             None => own.lo,
                         }
                     }
