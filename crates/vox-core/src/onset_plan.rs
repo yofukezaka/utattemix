@@ -207,7 +207,7 @@ impl OnsetPlan {
             OnsetStop::MovesHeardPosition
         });
         let command = (at != start)
-            .then(|| self.timings(at))
+            .then(|| self.kept_timings(at))
             .flatten()
             .map(|timings| Command::MoveNoteOnset {
                 track: self.track,
@@ -260,7 +260,7 @@ impl OnsetPlan {
             } else {
                 (reach.reached.saturating_sub(1) / self.hop * self.hop).max(goal)
             };
-            let keeps = self.timings(next).is_some();
+            let keeps = self.kept_timings(next).is_some();
             let reach = if later {
                 &mut self.later
             } else {
@@ -275,9 +275,9 @@ impl OnsetPlan {
     }
 
     /// 始まりを `at` にするときに書く値。 端を保てなければ `None`。
-    fn timings(&self, at: u64) -> Option<Vec<(NoteId, OutputSpan)>> {
+    fn kept_timings(&self, at: u64) -> Option<Vec<(NoteId, OutputSpan)>> {
         match &self.check {
-            Some(check) => check.timings(&self.m0, SourceFrame(at)),
+            Some(check) => check.kept_timings(&self.m0, SourceFrame(at)),
             None => Some(Vec::new()),
         }
     }
@@ -285,7 +285,7 @@ impl OnsetPlan {
 
 impl Check {
     /// 始まりを `at` にした版を解いて、触る音符の端と、ほかの音符の端が保てるなら、書く値を返す。
-    fn timings(&self, m0: &TimeMap, at: SourceFrame) -> Option<Vec<(NoteId, OutputSpan)>> {
+    fn kept_timings(&self, m0: &TimeMap, at: SourceFrame) -> Option<Vec<(NoteId, OutputSpan)>> {
         let (first, index) = (self.first, self.index);
         // 触る音符の端は [M0 の始まり, 境] と [境, M0 の終わり] (間のある前の音符は触らない)
         let boundary = TrackFrame(m0.output_at(at.0 as f64).round() as i64);

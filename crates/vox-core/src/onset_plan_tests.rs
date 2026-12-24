@@ -11,9 +11,10 @@ use std::time::Instant;
 use vox_model::{PlacementSolver, SourceRange, TimeMap};
 
 use crate::note_edit::move_note_start;
+use crate::null_tests::assert_bit_identical;
 use crate::onset_plan::{OnsetPlan, OnsetStep, OnsetStop, plan_onset};
 use crate::render_playback_tests::{
-    PHRASE_NOTES, Rig, column, is_source, note, phrases_with, span_of,
+    PHRASE_NOTES, PITCH, Rig, column, is_source, measure_f0, median_f0, note, phrases_with, span_of,
 };
 use crate::segment_planner::range_of;
 use crate::split_merge_plan_tests::{
@@ -892,6 +893,99 @@ fn o10_the_range_of_an_edit_follows_the_new_start() {
     );
     assert!(notes[1].muted);
     assert_eq!(notes[1].src, span_of(new as u64, 14_400));
+}
+
+// 無音にしない音符の、音高と揺れの編集。 音符 2 だけを編集するので、境のつなぎ (前後 50 ms まで) の外で比べる。
+
+/// 音符 2 の中心音高を 100 セント上げる。
+fn raised_second(mut note: Note) -> Note {
+    if note.id == NoteId(2) {
+        note.center.manual = Some(Cents(PITCH + 100.0));
+    }
+    note
+}
+
+/// 音符 2 の揺れの倍率を 0 にする。 解析の中心音高を音源より 100 セント低くしておくので、揺れを 0 にすると
+/// 100 セント下がる。
+fn flattened_second(mut note: Note) -> Note {
+    if note.id == NoteId(2) {
+        note.center.base = Cents(PITCH - 100.0);
+        note.modulation_scale.manual = Some(0.0);
+    }
+    note
+}
+
+/// `modify` の版をレンダリングし、音符 2 の始まりを `delta` 動かした前と後の出力を返す。
+fn play_around_a_move(modify: fn(Note) -> Note, delta: i64) -> (Rig, Vec<f32>, Vec<f32>) {
+    let tmp = TempDir::new("onset-plan");
+    let mut rig = Rig::new(&tmp);
+    rig.insert_marks();
+    rig.show(phrases_with(modify));
+    rig.wait_jobs_finished();
+    let before = rig.loaded.play_from_the_start(100, 0).left;
+    drag_onset(&mut rig, 2, delta);
+    rig.wait_jobs_finished();
+    let after = rig.loaded.play_from_the_start(100, 0).left;
+    (rig, before, after)
+}
+
+/// `range` の F0 の中央値が、音源の音高から何セント離れているか。
+#[track_caller]
+fn shift_in(samples: &[f32], range: (usize, usize)) -> f64 {
+    median_f0(&measure_f0(samples), range.0, range.1) - PITCH
+}
+
+/// 音符 2 の始まりを 9600 から 12480 へ。 [9600, 11040] は音符 1 に移るので、音源のままに戻る。 `cents` は編集で
+/// 音高が変わる量。
+#[track_caller]
+fn assert_a_later_start_restores_the_source(modify: fn(Note) -> Note, cents: f64) {
+    let (rig, before, after) = play_around_a_move(modify, 2_880);
+    assert!(
+        shift_in(&before, (9_600, 11_040)) * cents.signum() > 40.0,
+        "動かす前から編集が効いていない"
+    );
+    assert_bit_identical(
+        &after[9_600..11_040],
+        &rig.samples[9_600..11_040],
+        "音符 2 から外れた区間",
+    );
+    // 新しい範囲には、編集が効いたまま
+    let kept = shift_in(&after, (13_200, 14_160));
+    assert!((kept - cents).abs() < 25.0, "新しい範囲の音高: {kept}");
+}
+
+/// 音符 2 の始まりを 9600 から 7200 へ。 [8400, 9600] は音符 2 に移るので、編集が効く。
+#[track_caller]
+fn assert_an_earlier_start_extends_the_edit(modify: fn(Note) -> Note, cents: f64) {
+    let (rig, before, after) = play_around_a_move(modify, -2_400);
+    let was = shift_in(&before, (8_400, 9_600));
+    assert!(was * cents.signum() < 60.0, "動かす前の音高: {was}");
+    assert!(
+        after[8_400..9_600] != rig.samples[8_400..9_600],
+        "加わった区間が音源のまま"
+    );
+    let now = shift_in(&after, (8_400, 9_600));
+    assert!((now - cents).abs() < 15.0, "加わった区間の音高: {now}");
+}
+
+#[test]
+fn o10_a_later_start_takes_the_pitch_edit_off_the_range_it_leaves() {
+    assert_a_later_start_restores_the_source(raised_second, 100.0);
+}
+
+#[test]
+fn o10_an_earlier_start_puts_the_pitch_edit_on_the_range_it_gains() {
+    assert_an_earlier_start_extends_the_edit(raised_second, 100.0);
+}
+
+#[test]
+fn o10_a_later_start_takes_the_modulation_edit_off_the_range_it_leaves() {
+    assert_a_later_start_restores_the_source(flattened_second, -100.0);
+}
+
+#[test]
+fn o10_an_earlier_start_puts_the_modulation_edit_on_the_range_it_gains() {
+    assert_an_earlier_start_extends_the_edit(flattened_second, -100.0);
 }
 
 // ---- 速さ ----
