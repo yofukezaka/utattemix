@@ -85,8 +85,8 @@
 | δ に比例して動く値 | `Linear`、`LinearSpan` | δ が t のとき `at + slope × t` の値と、その開始位置と長さの組。 `PlacementSolver::solve_linear` の入出力 |
 | 動かす量 | `delta` (文書では δ) | 音符の開始位置か右端を動かす量。 音源のレートのフレーム数 |
 | 操作の計画 | `TimingPlan`、`Session::plan_timing`、`plan_timing` (`timing_plan.rs`) | 押した時点の版から 1 回作り、動かせる δ の範囲 (`range`)、望む δ に対する書くコマンドと止まった原因 (`step`) を返す vox-core の値 |
-| 分割・結合の計画 | `Session::plan_split`、`Session::plan_merge`、`plan_split`・`plan_merge` (`split_merge_plan.rs`)、`PlanMemo` | 今の版とその時間マップから、分割・結合で適用するコマンドと `timing.manual` に書く値を作る vox-core の口。 分割は `Option<Command>`、結合は `Option<MergeDecision>` を返し、できないときは `None` (結合のうち、後ろの手で決めた音符が値の位置から遠ざかるときは `MergeDecision::MovesHandPlacedNote`)。 vox-app は最後の計画を `PlanMemo` に覚える |
-| 結合の計画の結果 | `MergeDecision` (`Merge`、`MovesHandPlacedNote`) | `Session::plan_merge` の結果。 `Merge(Command)` は結合できて適用するコマンド、`MovesHandPlacedNote` は、まとめられる列はあるが、後ろの手で決めた音符が値の位置から遠ざかるため結合できないこと。 まとめる列がないなど、ほかの原因は `None` |
+| 分割・結合の計画 | `Session::plan_split`、`Session::plan_merge`、`plan_split`・`plan_merge` (`split_merge_plan.rs`)、`PlanMemo` | 今の版とその時間マップから、分割・結合で適用するコマンドと `timing.manual` に書く値を作る vox-core の口。 分割は `Option<Command>`、結合は `Option<MergeDecision>` を返し、できないときは `None` (結合のうち、後ろの手で決めた音符が値の位置から遠ざかるときと、曲の終わりとの間が 0 フレームで、まとめた音符自身を書く位置に置けないときは `MergeDecision::MovesHandPlacedNote`)。 vox-app は最後の計画を `PlanMemo` に覚える |
+| 結合の計画の結果 | `MergeDecision` (`Merge`、`MovesHandPlacedNote`) | `Session::plan_merge` の結果。 `Merge(Command)` は結合できて適用するコマンド、`MovesHandPlacedNote` は、まとめられる列はあるが、後ろの手で決めた音符が値の位置から遠ざかるか、曲の終わりとの間が 0 フレームで、まとめた音符自身を書く位置に置けないため結合できないこと。 まとめる列がないなど、ほかの原因は `None` |
 | 操作の種類 | `TimingEdit` (`Move`、`RightEdge`) | 開始位置と長さを変える操作の区別。 `Move` は本体のドラッグと ← / →、`RightEdge` は右端のドラッグ |
 | 望む量に対する結果 | `TimingStep` | 範囲に収めた δ、書くコマンド、止まった原因の組 |
 | 止まった原因 | `TimingStop`、`NoteSide` | 限界で止まった理由の区別 (design doc の `### 理由の文の一覧` の行)。 `NoteSide` は 13・14 の原因の音符が選んだ音符の前 (`Before`) か後ろ (`After`) か。 文は vox-app が持つ |
@@ -105,7 +105,7 @@
 | くっついている | — | 前の音符の `src.end` と次の音符の `src.start` が等しいこと (間が 0 フレーム。 `MergeNotes` と同じ)。 フレーズの境をまたいでもよい |
 | 間 | — | 続く 2 つの音符の間の、1 フレーム以上の部分。 曲の頭から最初の音符までと、最後の音符から曲の終わりまでも間とする |
 | 短い間 | `GapLayout::is_short`、`TimeMapParams::short_gap_max_ms` | 続く 2 つの音符の間のうち、`src` での長さが 1 フレーム以上、短い間の上限以下 (ちょうどを含む) のもの。 曲の頭と終わりの間は、短くても含まない。 動かした後の長さでは決めない。 長さを変えず、前後の音符の母音が伸び縮みして吸収する (伸び縮みできない音符は、長さを変えずにずれ、その先の音符か間が吸収する)。 上限は 10 ms (f114 の試聴で 50 ms と聴き比べて確定した)。 0 なら短い間はない |
-| 続く列 | `GapLimits::keeps_len` (`timing_plan.rs` の `OtherColumn`) | くっついている (間が 0 フレーム) か短い間だけを挟んでつながる音符の、最大の並び。 手で決めた音符かどうかを問わない。 1 つだけの音符も続く列とする。 手で決めていない音符の端は、同じ続く列にある手で決めた音符のためにだけ動く。 右端のドラッグで値を書く「列」(選んだ音符だけで作る) と、結合でまとめる列 (間が 0 フレームの音符だけ) とは違う |
+| 続く列 | `GapLimits::keeps_len` (`timing_plan.rs` の `OtherColumn`) | くっついている (間が 0 フレーム) か短い間だけを挟んでつながる音符の、最大の並び。 手で決めた音符かどうかを問わない。 1 つだけの音符も続く列とする。 手で決めていない音符の端は、同じ続く列にある手で決めた音符のためにだけ動く。 例外として、続く列の最後の音符の終わりは、手で決めた音符がどちらの側にもない続く列でも、後ろの長い間が足りないときに縮む。 右端のドラッグで値を書く「列」(選んだ音符だけで作る) と、結合でまとめる列 (間が 0 フレームの音符だけ) とは違う |
 | つなぎ以下の間 | — | 前に音符がある間のうち、長さが「つなぎの長さ」(5 ms) 以下のもの (曲の終わりの間も含む)。 残すと伸び縮みする所がなくなるため、音符の直後の部分は置かない。 端数は間の中で戻す。 曲の頭の間は含まない |
 | 出だし | — | 音符の `src` の最初の部分。 長さは 50 ms と音符の長さの小さい方。 分割でできた後ろの音符にも同じに当てる。 伸び縮みさせず、音符と一緒に動く。 50 ms は合意要件の値で、変えるときは設計ステージに戻す |
 | 母音の伸ばし部分 | `SegmentKind::VowelStretch` (区分の種類) | 音符の `src` のうち、出だしより後ろの、有声のフレーム (`FrameClass::Voiced`) の部分。 伸び縮みするのはここだけである。 ただし、有声の子音とみなす部分のうち 1:1 で写す長さは、伸び縮みしない。 有声でないフレームが音符に入ることがあり (解析し直した後に残ったフレーズ)、その部分は 1:1 で写す。 1 つの音符に伸ばし部分が複数あれば、同じ比で伸縮する |
@@ -419,7 +419,7 @@
 | 音符の組み直し | `note_edit` (`note_edit.rs`) | vox-core の、`SplitNote`・`MergeNotes`・`MoveNoteOnset`・`SetNotesMuted`・`DrawNoteCurve` が音符とフレーズを組み直す純粋な関数 (`split_note`・`merge_notes`・`move_note_start`・`set_notes_muted`・`draw_note_curve`) を置くモジュール。 変わらないフレーズは `Arc` を共有する |
 | 分割 | `SplitNote`、`ShortcutAction::SplitNoteAtPointer`、`NoteMenuAction::SplitHere` | 1 つの音符を、元音源時刻の 1 点で 2 つにすること。 S (ポインターの位置) か、音符のメニューの「ここで分割」 (開いた位置) で行う。 位置は最も近い解析のフレームの境 (ホップの整数倍。 ちょうど中間は後ろ) に丸める (`round_to_hop`。 `split_point.rs`)。 適用するコマンドは分割の計画が返し、音符の端の聞こえる位置を保てない位置では分割できない。 分割しても音は変わらない (開始位置や長さを変えた音符と、伸び縮みしている音符は、中の伸び縮みが変わることがある) |
 | 分割の位置の丸め | `round_to_hop` (`split_point.rs`) | `SourceFrame` を、ホップの整数倍のうち最も近いものに丸める vox-app の関数。 ちょうど中間のときは後ろ (大きいほう) へ丸める |
-| 結合 | `MergeNotes`、`ShortcutAction::MergeSelectedNotes`、`NoteMenuAction::Merge` | 接して並ぶ (間が 0 フレームの) 音符の列を 1 つの音符にまとめること。 J、音符のメニューの「結合」、「編集」メニューの「音符を結合」で行う。 適用するコマンドは結合の計画が返し、まとめられる列がないときと、結合すると後ろの手で決めた音符が値の位置から遠ざかるとき (その音符を選んでいるかどうかによらない) など、計画がコマンドを返さないときは、3 つとも無効。 後ろの手で決めた音符が遠ざかるときだけ、理由の文を出す (結合できない理由の文) |
+| 結合 | `MergeNotes`、`ShortcutAction::MergeSelectedNotes`、`NoteMenuAction::Merge` | 接して並ぶ (間が 0 フレームの) 音符の列を 1 つの音符にまとめること。 J、音符のメニューの「結合」、「編集」メニューの「音符を結合」で行う。 適用するコマンドは結合の計画が返し、まとめられる列がないとき、結合すると後ろの手で決めた音符が値の位置から遠ざかるとき (その音符を選んでいるかどうかによらない)、曲の終わりとの間が 0 フレームで、まとめた音符自身を書く位置に置けないときなど、計画がコマンドを返さないときは、3 つとも無効。 後ろの 2 つのときは、理由の文を出す (結合できない理由の文) |
 | 無音化 | `muted`、`SetNotesMuted`、`ShortcutAction::MuteSelectedNotes`、`NoteMenuAction::Mute` | 音符を無音にすること (音符を消さず、`muted` を真にする)。 Delete、音符のメニューの「無音にする」、「編集」メニューの「音符を無音化」で行う。 無音にするのは音符の範囲 (有声のフレーム) だけで、直前の子音は残す |
 | 無音の解除 | `SetNotesMuted` (`muted` = 偽)、`NoteMenuAction::Unmute` | 無音にした音符を、元に戻すこと。 音符のメニューの「無音を解除」で行う |
 | 後ろのつながった音符も選ぶ | `NoteMenuAction::SelectConnected`、`NoteSelection::connected_after`・`extend_connected` | 選んだ音符のそれぞれから、間が 1 フレーム以上ある所の手前まで、後ろにくっついている音符を選択に加える音符のメニューの項目 (f122)。 フレーズの境をまたぎ、起点は変えない。 加える音符がなければ無効。 ドキュメントを変えず、履歴を積まない |
