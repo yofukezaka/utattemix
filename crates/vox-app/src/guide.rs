@@ -1,25 +1,27 @@
 //! 右ペインの「ガイド」。 4 段階 (① 基本補正、② もっと補正、③ MIX、④ 書き出し) の見出しと、開いている段階の手順。
 //!
 //! 常に 1 つの段階だけを開く。 使える手順は ① の手順 1 「カラオケ音源を読み込む」、手順 2 「歌ってみたボーカルを読み込む」、
-//! 手順 3 「ボーカルを自動補正」、手順 4 「気になるところを手で直す」だけである。 手順 1 は題の下に読み込みのボタン (カラオケ
-//! 音源がなければ、次の手順へ進めることの案内の文も) を、手順 2 は題の下に読み込みのボタンと、音符に分けた結果 (解析中は
+//! 手順 3 「ボーカルを自動補正」、手順 4 「気になるところを手で直す」だけである。 手順 1 は題の下に読み込みのボタンと、
+//! テンポとキーの判定の進み具合か結果 (カラオケ音源がなければ、次の手順へ進めることの案内の文。 未判定なら `判定する` も) を、手順 2 は題の下に読み込みのボタンと、音符に分けた結果 (解析中は
 //! 進み具合) を、手順 3 は題の下にキーの選択・補正の強さ・`補正する`・`補正を取り消す` と、結果の行・知らせを、手順 4 は
 //! 題の下に操作の説明と「半音に合わせる」と「揺れ」のスライダーを出す。
-//! 手順 1〜3 は、済みのとき番号の代わりに済みの印を同じ位置に出す。 ほかの手順は無効の表示 (番号と題だけ) にし、
+//! 手順 1〜3 は、済みのとき番号の代わりに済みの印を同じ位置に出す (手順 1 は、判定が動いている間は番号)。 ほかの手順は無効の表示 (番号と題だけ) にし、
 //! 説明文・ボタン・スライダー・選択・結果の表示は置かない。 開いている段階は UI 状態で、保存しない。
 
 use eframe::egui::{
     self, Align, Align2, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, UiBuilder, vec2,
 };
 
-use vox_core::{Document, NoteScaleKind, Session, SongKey, TrackId, TrackRole};
+use vox_core::{
+    Document, KaraokeAnalysisRun, MusicalKey, NoteScaleKind, Session, SongKey, TrackId, TrackRole,
+};
 
 use crate::auto_correction::{CorrectionRequest, CorrectionStrength};
 use crate::note_section::{ScaleView, visible_part};
 use crate::panels::HANDLE_WIDTH;
 use crate::scale_slider::{ScaleSliderLayout, show_scale_slider};
 use crate::theme;
-use crate::toolbar::{self, SongKeyChoice};
+use crate::toolbar::{self, NO_KEY, SongKeyChoice, format_bpm_value};
 use crate::vocal_editor::vocal_editor_target;
 
 /// 段階の見出しの行の高さ (px)。
@@ -36,12 +38,21 @@ const SIDE_PADDING: f32 = 8.0;
 const CIRCLE_TITLE_GAP: f32 = 8.0;
 /// ① の手順 4 の、項目の間 (px)。 「詳細」の「音符」の欄と同じ。
 const MANUAL_ITEM_GAP: f32 = 6.0;
-/// ① の手順 4 のスライダーと、手順 3 の中身と、手順 1 の案内の文の、下の余白 (px)。
+/// ① の手順 4 のスライダーと、手順 3 の中身と、手順 1 の文とボタンの、下の余白 (px)。
 const MANUAL_BOTTOM_PADDING: f32 = 8.0;
 /// ① の手順 4 の説明の文。
 const MANUAL_DESCRIPTION: &str = "音符を上下にドラッグすると音の高さが、左右にドラッグすると開始位置が変わります。右端を左右にドラッグすると長さが変わります。右クリックで分割・結合・無音にできます。";
 /// ① の手順 1 の、カラオケ音源のトラックがないときの案内の文。
 const KARAOKE_OPTIONAL: &str = "カラオケ音源がなくても、次の手順へ進めます";
+/// ① の手順 1 の、使うカラオケが未判定のときの文。
+const NOT_ANALYZED: &str = "テンポとキーは、まだ判定していません";
+/// ① の手順 1 の、テンポに有効な値がないときの文。
+const TEMPO_UNDETECTABLE: &str =
+    "テンポを判定できませんでした。ツールバーの BPM を押して入力してください";
+/// ① の手順 1 の、キーに有効な値がないときの文。
+const KEY_UNDETECTABLE: &str = "キーを判定できませんでした。キーの一覧から選んでください";
+/// ① の手順 1 の、判定値の後ろに付ける印。 手の値には付けない。
+const ESTIMATED_MARK: &str = "（推定）";
 /// 結果の行の、文とボタンの間 (px)。
 const RESULT_GAP: f32 = 8.0;
 
@@ -210,8 +221,9 @@ pub fn cover_vocal_step(session: &Session, selected: Option<TrackId>) -> CoverVo
     }
 }
 
-/// ① の手順 1 「カラオケ音源を読み込む」が済みか。 役割がカラオケ音源のトラックが 1 つ以上あれば真。 ドキュメントのトラックだけを
-/// 見る (参照切れ・非表示・ミュートは見ない。 読み込みの途中で、まだトラックがないときは偽)。
+/// ① の手順 1 「カラオケ音源を読み込む」の読み込みが済んでいるか。 役割がカラオケ音源のトラックが 1 つ以上あれば真。
+/// ドキュメントのトラックだけを見る (参照切れ・非表示・ミュートは見ない。 読み込みの途中で、まだトラックがないときは偽)。
+/// 済みの印は、これが真で、かつ判定が動いていないときに出す (`KaraokeStep::Analyzing` の間は番号)。
 pub fn karaoke_step_done(document: &Document) -> bool {
     document
         .tracks()
@@ -233,6 +245,93 @@ pub fn correction_step_done(document: &Document) -> bool {
             .any(|note| note.center.auto.is_some())
 }
 
+/// ① の手順 1 の状態。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KaraokeStep {
+    /// カラオケ音源のトラックがない。
+    NoKaraoke,
+    /// 使うカラオケの判定が動いている。 `percent` はそのジョブの進捗 (0〜100)。
+    Analyzing { percent: u8 },
+    /// 使うカラオケが未判定。 「まだ判定していません」と `判定する` を出す。 `can_start` は `判定する` を押せるか。
+    NotAnalyzed { can_start: bool },
+    /// 判定の結果。 文を上から並べる (テンポとキーの両方に有効な値があれば 1 行、なければ 2 行)。
+    Result { lines: Vec<String> },
+}
+
+/// 手順 1 の状態を、最後に commit した版のドキュメントと判定のジョブから、上の行から順に決める (design doc
+/// `2026-12-22-phase3-tempo-key-offset-design.md` の `### 文言` の ①-1 の表)。
+///
+/// 使うカラオケが未判定とは、判定に使ったカラオケが使うカラオケでないことをいう。 ただし、この起動で両方とも判定できず、
+/// 判定値がどちらもないときは、結果の行にする (ドキュメントに残る印がないため)。
+pub fn karaoke_step(session: &Session) -> KaraokeStep {
+    let document = session.committed_document();
+    if !karaoke_step_done(document) {
+        return KaraokeStep::NoKaraoke;
+    }
+    if let Some(percent) = session.karaoke_analysis_percent() {
+        return KaraokeStep::Analyzing { percent };
+    }
+    let analyzed = document.used_karaoke().map(|track| track.id) == document.analyzed_karaoke();
+    let nothing_detected = session.karaoke_analysis_run() == Some(KaraokeAnalysisRun::Undetectable)
+        && document.tempo().layers.detected.is_none()
+        && document.song_key().detected.is_none();
+    if !analyzed && !nothing_detected {
+        return KaraokeStep::NotAnalyzed {
+            can_start: session.can_start_karaoke_analysis(),
+        };
+    }
+    KaraokeStep::Result {
+        lines: result_lines(document),
+    }
+}
+
+/// 判定の結果の文。 テンポとキーの両方に有効な値があれば 1 行、なければテンポの行とキーの行。
+fn result_lines(document: &Document) -> Vec<String> {
+    match (tempo_value(document), key_value(document)) {
+        (Some(tempo), Some(key)) => vec![format!("{tempo}、{key}")],
+        (tempo, key) => vec![
+            tempo.unwrap_or_else(|| TEMPO_UNDETECTABLE.to_string()),
+            key.unwrap_or_else(|| KEY_UNDETECTABLE.to_string()),
+        ],
+    }
+}
+
+/// 有効なテンポの表示 `テンポ 114 BPM（推定）`。 区切りの BPM の表示が 1 通りでなければ、最小と最大を `〜` でつなぐ。
+/// 有効な値がなければ `None`。
+fn tempo_value(document: &Document) -> Option<String> {
+    let layers = &document.tempo().layers;
+    let bpms = layers
+        .effective()?
+        .as_slice()
+        .iter()
+        .map(|section| section.bpm);
+    let lowest = format_bpm_value(bpms.clone().fold(f64::INFINITY, f64::min));
+    let highest = format_bpm_value(bpms.fold(f64::NEG_INFINITY, f64::max));
+    let range = if lowest == highest {
+        lowest
+    } else {
+        format!("{lowest}〜{highest}")
+    };
+    let mark = estimated_mark(layers.is_estimated());
+    Some(format!("テンポ {range} BPM{mark}"))
+}
+
+/// 有効なキーの表示 `キー E major（推定）`。 手で選んだ「キーなし」は有効な値として `キー キーなし`。 判定値も手の値も
+/// なければ `None`。
+fn key_value(document: &Document) -> Option<String> {
+    let key = document.song_key();
+    if key.detected.is_none() && key.manual.is_none() {
+        return None;
+    }
+    let name = key.effective().map_or(NO_KEY, MusicalKey::name);
+    let mark = estimated_mark(key.is_estimated());
+    Some(format!("キー {name}{mark}"))
+}
+
+fn estimated_mark(estimated: bool) -> &'static str {
+    if estimated { ESTIMATED_MARK } else { "" }
+}
+
 /// `show` が返す、描いたガイドの結果。
 #[derive(Debug, Default, Clone, Copy)]
 pub struct GuideOutput {
@@ -240,6 +339,8 @@ pub struct GuideOutput {
     pub load_requested: bool,
     /// ① の手順 1 の `読み込む…` が押された (役割はカラオケ音源)。
     pub karaoke_load_requested: bool,
+    /// ① の手順 1 の `判定する` が押された。
+    pub karaoke_analysis_requested: bool,
     /// ① の手順 4 の「揺れ」スライダーの当たり判定。
     pub modulation_slider: Option<ScaleSliderLayout>,
     /// ① の手順 3 のキーの選択で選ばれたもの。
@@ -252,8 +353,8 @@ pub struct GuideOutput {
 pub struct GuideView<'a> {
     /// ① の手順 2 の状態。
     pub cover: CoverVocalStep,
-    /// ① の手順 1 が済みか (`karaoke_step_done`)。
-    pub karaoke_done: bool,
+    /// ① の手順 1 の状態。
+    pub karaoke: KaraokeStep,
     /// ① の手順 3 が済みか (`correction_step_done`)。
     pub correction_done: bool,
     /// 読み込みのボタン (① の手順 1 と手順 2) を押せるか。 `false` なら無効にする。
@@ -285,10 +386,11 @@ pub struct CorrectionView<'a> {
 /// `rect` にガイドを描く。 閉じている段階の見出しを押したら、その段階を `open` にする。
 /// 右ペインの高さが足りないときは縦にスクロールする。 右ペインの境界をつかむ場所 (左端の `HANDLE_WIDTH`) には、
 /// スクロールの領域も部品も置かない。 ① の手順 1 は、題の下に `読み込む…` を置き、押されたら `karaoke_load_requested` が
-/// 真になる (`view.load_enabled` が `false` のときは押せない)。 ① の手順 2 は `view.cover` の状態で描く。 `読み込む…` か
+/// 真になる (`view.load_enabled` が `false` のときは押せない)。 その下に `view.karaoke` の状態の文を出し、`判定する` が
+/// 押されたら `karaoke_analysis_requested` が真になる。 ① の手順 2 は `view.cover` の状態で描く。 `読み込む…` か
 /// `＋ 追加` が押されたら `load_requested` が真になる (有効の条件は手順 1 と同じ)。 ① の手順 1・3 は、
-/// `view.karaoke_done`・`view.correction_done` が真なら、番号の代わりに済みの印を同じ位置に描く (手順 1 は、済みでないときだけ
-/// 案内の文を足す。 手順 3 は題の下の部品を変えない)。
+/// `view.karaoke` がカラオケ音源があって判定が動いていない状態、`view.correction_done` が真なら、番号の代わりに済みの印を
+/// 同じ位置に描く (手順 3 は題の下の部品を変えない)。
 /// ① の手順 4 は、
 /// 「半音に合わせる」を `view.snap_to_semitone` に読み書きし、「揺れ」のスライダーに `view.scale` の値を出す。 そのスライダーの
 /// 当たり判定は、スクロールの領域の見えている部分に切って `modulation_slider` に返す (見えなければ、また ① を開いていなければ
@@ -302,7 +404,7 @@ pub fn show(
 ) -> GuideOutput {
     let GuideView {
         cover,
-        karaoke_done,
+        karaoke,
         correction_done,
         load_enabled,
         snap_to_semitone,
@@ -313,6 +415,7 @@ pub fn show(
     let mut key_choice = None;
     let mut correction_request = None;
     let mut karaoke_pressed = false;
+    let mut analyze_pressed = false;
     let mut load_pressed = false;
     let mut slider = None;
     ui.painter().rect_filled(rect, 0.0, theme::PANEL_BACKGROUND);
@@ -342,8 +445,10 @@ pub fn show(
                     for step in steps(stage) {
                         match step.kind {
                             GuideStepKind::LoadKaraoke => {
-                                karaoke_pressed |=
-                                    show_karaoke_step(ui, step, karaoke_done, load_enabled);
+                                let (load, analyze) =
+                                    show_karaoke_step(ui, step, &karaoke, load_enabled);
+                                karaoke_pressed |= load;
+                                analyze_pressed |= analyze;
                             }
                             GuideStepKind::LoadCoverVocal => {
                                 load_pressed |=
@@ -368,6 +473,7 @@ pub fn show(
     GuideOutput {
         load_requested: load_pressed,
         karaoke_load_requested: karaoke_pressed,
+        karaoke_analysis_requested: analyze_pressed,
         // 隠れた部分を押しても動かさず、右ペインの外にも出さない
         modulation_slider: slider
             .and_then(|slider| visible_part(slider, scroll.inner_rect.intersect(scroll_rect))),
@@ -521,13 +627,22 @@ fn show_cover_vocal_step(
     })
 }
 
-/// ① の手順 1 の行と、その下のボタンの行を描く。 題は有効の表示で、番号は有効の色の丸で囲む。 `done` (カラオケ音源の
-/// トラックがある) ときは、番号の代わりに済みの印を同じ中心に描く。 ボタンの行は高さ 28 px で、題と同じ左端に `読み込む…` を
-/// 置く。 `done` でないときは、その下に題と同じ左端から `KARAOKE_OPTIONAL` を折り返して出し (選択できない)、
-/// `MANUAL_BOTTOM_PADDING` を空ける。 ボタンを押したら `true`。 `load_enabled` が `false` なら、ボタンは無効。
-fn show_karaoke_step(ui: &mut egui::Ui, step: &GuideStep, done: bool, load_enabled: bool) -> bool {
+/// ① の手順 1 の行と、その下のボタンの行と、判定の状態を描く。 題は有効の表示で、番号は有効の色の丸で囲む。 カラオケ音源が
+/// あって判定が動いていないときは、番号の代わりに済みの印を同じ中心に描く。 ボタンの行は高さ 28 px で、題と同じ左端に
+/// `読み込む…` を置く。 その下に `karaoke` の状態の文とボタン (`show_karaoke_status`) を出す。 押された (`読み込む…`,
+/// `判定する`) の組を返す。 `load_enabled` が `false` なら、`読み込む…` は無効。
+fn show_karaoke_step(
+    ui: &mut egui::Ui,
+    step: &GuideStep,
+    karaoke: &KaraokeStep,
+    load_enabled: bool,
+) -> (bool, bool) {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), STEP_HEIGHT), Sense::hover());
     let center = step_center(row);
+    let done = !matches!(
+        karaoke,
+        KaraokeStep::NoKaraoke | KaraokeStep::Analyzing { .. }
+    );
     paint_step_marker(ui, center, step.number, done);
     let mut title_ui = title_ui(ui, row, center);
     title_ui.add(
@@ -541,38 +656,58 @@ fn show_karaoke_step(ui: &mut egui::Ui, step: &GuideStep, done: bool, load_enabl
         ui.add_enabled(load_enabled, egui::Button::new("読み込む…"))
             .clicked()
     });
-    if !done {
-        show_karaoke_optional(ui, row, center);
-    }
-    pressed
+    let analyze_pressed = show_karaoke_status(ui, row, center, karaoke);
+    (pressed, analyze_pressed)
 }
 
-/// ① の手順 1 の案内の文を、ボタンの行の下に描く。 題の左端から、右は `SIDE_PADDING` 内側までの幅で折り返し、下に
-/// `MANUAL_BOTTOM_PADDING` を空ける。 `row` と `center` は、手順の行とその番号の丸の中心。
-fn show_karaoke_optional(ui: &mut egui::Ui, row: Rect, center: Pos2) {
+/// ① の手順 1 の文を、ボタンの行の下に描く。 題の左端から、右は `SIDE_PADDING` 内側までの幅で折り返し (選択できない)、
+/// 未判定なら文の下の独立した行に `判定する` を置き、下に `MANUAL_BOTTOM_PADDING` を空ける。 `判定する` が押されたら `true`。
+/// `row` と `center` は、手順の行とその番号の丸の中心。
+fn show_karaoke_status(ui: &mut egui::Ui, row: Rect, center: Pos2, karaoke: &KaraokeStep) -> bool {
+    let (sentences, can_start) = match karaoke {
+        KaraokeStep::NoKaraoke => (vec![KARAOKE_OPTIONAL.to_string()], None),
+        KaraokeStep::Analyzing { percent } => (
+            vec![format!("テンポとキーを判定しています… {percent}%")],
+            None,
+        ),
+        KaraokeStep::NotAnalyzed { can_start } => {
+            (vec![NOT_ANALYZED.to_string()], Some(*can_start))
+        }
+        KaraokeStep::Result { lines } => (lines.clone(), None),
+    };
     let top = ui.cursor().top();
     let left = title_left(center).min(row.right());
     let right = (row.right() - SIDE_PADDING).max(left);
     let mut body = ui.new_child(
         UiBuilder::new()
-            .id_salt("guide_karaoke_optional")
+            .id_salt("guide_karaoke_status")
             .max_rect(Rect::from_min_max(
                 Pos2::new(left, top),
                 Pos2::new(right, f32::INFINITY),
             ))
             .layout(Layout::top_down(Align::Min)),
     );
-    body.add(
-        egui::Label::new(RichText::new(KARAOKE_OPTIONAL).color(theme::TEXT))
-            .selectable(false)
-            .wrap(),
-    );
-    // 文の高さと、下の余白を、スクロールの領域の高さに入れる
+    body.spacing_mut().item_spacing = vec2(MANUAL_ITEM_GAP, MANUAL_ITEM_GAP);
+    for sentence in sentences {
+        body.add(
+            egui::Label::new(RichText::new(sentence).color(theme::TEXT))
+                .selectable(false)
+                .wrap(),
+        );
+    }
+    let pressed = can_start.is_some_and(|can_start| {
+        theme::with_roomy_buttons(&mut body, |ui| {
+            ui.add_enabled(can_start, egui::Button::new("判定する"))
+                .clicked()
+        })
+    });
+    // 中身の高さと、下の余白を、スクロールの領域の高さに入れる
     let bottom = body.min_rect().bottom() + MANUAL_BOTTOM_PADDING;
     ui.allocate_rect(
         Rect::from_min_max(Pos2::new(row.left(), top), Pos2::new(row.right(), bottom)),
         Sense::hover(),
     );
+    pressed
 }
 
 /// 結果の行 (高さ 28 px) を確保し、題と同じ左端から左に詰めて並べる子の `Ui` を返す。 項目の間は `RESULT_GAP`。

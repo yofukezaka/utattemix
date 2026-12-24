@@ -835,6 +835,13 @@ fn rows(session: &Session) -> Vec<(JobKind, String)> {
         .collect()
 }
 
+/// ボーカルの解析の行だけ。 カラオケの読み込みは、テンポとキーの判定のジョブを別に始める。
+fn analysis_rows(session: &Session) -> Vec<(JobKind, String)> {
+    let mut rows = rows(session);
+    rows.retain(|(kind, _)| *kind == JobKind::Analyze);
+    rows
+}
+
 fn wait_started(gate: &GatedEstimator) {
     let deadline = Instant::now() + WAIT_LIMIT;
     while !gate.started() {
@@ -958,7 +965,7 @@ fn j1_a_karaoke_load_starts_no_analysis() {
         TrackId(1)
     );
 
-    assert!(fx.session.jobs().is_empty());
+    assert!(analysis_rows(&fx.session).is_empty());
     assert!(!fx.gate.started());
     assert_eq!(fx.session.history_len(), 1);
 
@@ -968,7 +975,7 @@ fn j1_a_karaoke_load_starts_no_analysis() {
         TrackId(2)
     );
     assert_eq!(
-        rows(&fx.session),
+        analysis_rows(&fx.session),
         vec![(JobKind::Analyze, "vocal".to_string())]
     );
     assert!(!fx.session.analysis_running(TrackId(1)));

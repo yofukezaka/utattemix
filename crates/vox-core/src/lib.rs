@@ -49,6 +49,9 @@ mod history_tests;
 mod job;
 #[cfg(test)]
 mod job_tests;
+mod karaoke_analysis_job;
+#[cfg(test)]
+mod karaoke_analysis_tests;
 mod load_job;
 pub mod logging;
 #[cfg(test)]
@@ -161,6 +164,7 @@ pub use export_request::{
 };
 pub use history::VersionId;
 pub use job::{JobId, JobKind, JobStatus};
+pub use karaoke_analysis_job::{KaraokeAnalysisRun, KaraokeAnalyzer};
 pub use onset_plan::{OnsetPlan, OnsetStep, OnsetStop};
 pub use peaks::{
     PeakSource, WaveformPeaks, ZOOMED_LEVEL, select_level, select_zoomed_source, visible_range,
@@ -183,7 +187,10 @@ pub use settings_store::{
 pub use split_merge_plan::MergeDecision;
 pub use tempo_edit::{TEMPO_BPM_MAX, TEMPO_BPM_MIN, tempo_origin_seconds};
 pub use timing_plan::{NoteSide, TimingEdit, TimingPlan, TimingStep, TimingStop};
-pub use vox_analysis::{AnalysisProgress, AnalyzedNote, F0Estimator, F0Frame, F0Track, Pyin};
+pub use vox_analysis::{
+    AnalysisProgress, AnalyzedNote, F0Estimator, F0Frame, F0Track, KeyAnalysis, KeyCandidate, Pyin,
+    TempoAnalysis,
+};
 pub use vox_engine::{
     AudioOutput, DeviceInfo, EngineConfig, FakeOutput, OpenError, OpenFailure, OutputStream,
     fake_device,

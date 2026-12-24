@@ -22,7 +22,8 @@ pub struct ProjectStatus {
 
 /// ジョブの行の文。 読み込みは `読み込み中: <ファイル名> <進捗>%`、プロジェクトを開くジョブは
 /// `プロジェクトを開いています: <名前> <進捗>%`、再リンクは `再リンクしています: <ファイル名> <進捗>%`、
-/// 解析は `解析しています: <名前> <進捗>%`、書き出しは `書き出しています: <ファイル名> <進捗>%`。
+/// 解析は `解析しています: <名前> <進捗>%`、カラオケの判定は `テンポとキーを判定しています: <トラック名> <進捗>%`、
+/// 書き出しは `書き出しています: <ファイル名> <進捗>%`。
 /// ピッチマークだけを求めるジョブは行を出さない (`Session::jobs` が除くため到達しない。 到達しても空の文)。
 pub fn job_row_text(job: &JobStatus) -> String {
     let head = match job.kind {
@@ -30,6 +31,7 @@ pub fn job_row_text(job: &JobStatus) -> String {
         JobKind::OpenProject => "プロジェクトを開いています",
         JobKind::Relink => "再リンクしています",
         JobKind::Analyze => "解析しています",
+        JobKind::AnalyzeKaraoke => "テンポとキーを判定しています",
         // ステータス表示に出さないジョブ (`Session::jobs` が除く)。 到達しない
         JobKind::PitchMarks => return String::new(),
         JobKind::Export => "書き出しています",
@@ -108,6 +110,14 @@ mod tests {
         assert_eq!(
             job_row_text(&job(JobKind::Analyze, "vocal", 42)),
             "解析しています: vocal 42%"
+        );
+    }
+
+    #[test]
+    fn the_karaoke_analysis_job_row_names_the_track_and_the_percent() {
+        assert_eq!(
+            job_row_text(&job(JobKind::AnalyzeKaraoke, "karaoke", 42)),
+            "テンポとキーを判定しています: karaoke 42%"
         );
     }
 
