@@ -45,6 +45,89 @@ fn hop5(source_len: u64, specs: &[Spec]) -> Song {
     with_hop(Song::new(source_len, specs), 5)
 }
 
+/// A を 100 伸ばしたので、伸ばせない短い c (40。 全体が出だし) が、長さを変えずに後ろへずれている曲。
+/// 時間マップは A (1000, 500)、c (1500, 40)、B (1540, 300)。
+fn short_carried_song() -> Song {
+    hop5(
+        3000,
+        &[
+            (1000, 1400, Some((1000, 500))),
+            (1400, 1440, None),
+            (1440, 1840, None),
+        ],
+    )
+}
+
+/// `short_carried_song` の c を、出だしより長い 80 にした曲。 出だしより後ろの [1450, 1480) が無声なので、
+/// c は伸ばせない。 時間マップは A (1000, 500)、c (1500, 80)、B (1580, 300)。
+fn long_carried_song() -> Song {
+    let mut song = Song::new(
+        3000,
+        &[
+            (1000, 1400, Some((1000, 500))),
+            (1400, 1480, None),
+            (1480, 1880, None),
+        ],
+    );
+    song.unvoiced = vec![(1450, 1480)];
+    with_hop(song, 5)
+}
+
+/// 時間マップが `spans` になる (短い音符が一緒にずれている) ことを確かめた曲。
+#[track_caller]
+fn carried(song: Song, spans: &[Span]) -> Song {
+    assert_eq!(with_hop(song.clone(), 5).spans(), spans);
+    song
+}
+
+/// 伸ばせない短い音符を挟んで、一緒にずれている曲。
+fn carried_songs() -> Vec<Song> {
+    vec![
+        carried(
+            short_carried_song(),
+            &[(1000, 500), (1500, 40), (1540, 300)],
+        ),
+        carried(long_carried_song(), &[(1000, 500), (1500, 80), (1580, 300)]),
+        // 短い音符が 2 つ続く
+        carried(
+            Song::new(
+                1100,
+                &[
+                    (100, 400, Some((100, 350))),
+                    (400, 440, None),
+                    (440, 480, None),
+                    (480, 780, None),
+                ],
+            ),
+            &[(100, 350), (450, 40), (490, 40), (530, 250)],
+        ),
+        // 後ろの手で決めた音符に引かれる
+        carried(
+            Song::new(
+                1100,
+                &[
+                    (100, 400, None),
+                    (400, 440, None),
+                    (440, 740, Some((490, 300))),
+                ],
+            ),
+            &[(100, 350), (450, 40), (490, 300)],
+        ),
+        // 前の音符と短い間を挟む
+        carried(
+            Song::new(
+                1100,
+                &[
+                    (100, 400, Some((100, 350))),
+                    (410, 450, None),
+                    (450, 750, None),
+                ],
+            ),
+            &[(100, 350), (460, 40), (500, 250)],
+        ),
+    ]
+}
+
 fn try_plan(song: &Song, id: u64) -> Option<OnsetPlan> {
     let analysis = song.analysis();
     let m0 = song.time_map();
@@ -280,18 +363,18 @@ fn o6_no_values_are_written_when_the_move_keeps_every_end_without_them() {
 
 #[test]
 fn o7_a_displaced_note_behind_blocks_both_directions() {
-    // 手で決めた C は、B が最短でも値の 600 に置けず 650 にいる。
+    // 手で決めた C は、A と B が最短でも値の 500 に置けず 550 にいる。
     let song = hop5(
         1400,
         &[
-            (100, 400, Some((250, 300))),
+            (100, 400, Some((350, 300))),
             (400, 700, None),
-            (700, 1000, Some((600, 300))),
+            (700, 1000, Some((500, 300))),
         ],
     );
-    assert_eq!(song.spans(), vec![(250, 300), (550, 100), (650, 300)]);
+    assert_eq!(song.spans(), vec![(350, 100), (450, 100), (550, 300)]);
     let blocked = Some(OnsetStop::MovesHeardPosition);
-    // B の線。 後ろへは B が最短より短くなり、前へは B が長くなって C が値の側へ動く
+    // B の線。 後ろへは B が、前へは A が最短より短くなる
     assert_eq!(one_step(&song, 2, 50), (400, None, blocked));
     assert_eq!(one_step(&song, 2, -50), (400, None, blocked));
     // C の線。 前へは B が最短より短くなる。 後ろへは B が伸びるだけで、C の位置が手の値として書かれる
@@ -300,7 +383,7 @@ fn o7_a_displaced_note_behind_blocks_both_directions() {
         one_step(&song, 3, 500),
         (
             995,
-            Some(vec![(2, (550, 395)), (3, (945, 5))]),
+            Some(vec![(2, (450, 395)), (3, (845, 5))]),
             Some(OnsetStop::NoteTooShort)
         )
     );
@@ -308,16 +391,16 @@ fn o7_a_displaced_note_behind_blocks_both_directions() {
 
 #[test]
 fn o7_a_displaced_note_in_front() {
-    // 手で決めた A は、値の 400 に置けず 300 にいる。
+    // 手で決めた A は、B と C が最短でも値の 600 に置けず 500 にいる。 曲の終わりの間は 0。
     let song = hop5(
-        1200,
+        1000,
         &[
-            (100, 400, Some((400, 300))),
+            (100, 400, Some((600, 300))),
             (400, 700, None),
             (700, 1000, None),
         ],
     );
-    assert_eq!(song.spans(), vec![(300, 300), (600, 100), (700, 300)]);
+    assert_eq!(song.spans(), vec![(500, 300), (800, 100), (900, 100)]);
     let blocked = Some(OnsetStop::MovesHeardPosition);
     // B の線。 前へは A の値を書き直すので動かせる。 後ろへは B が最短より短くなる
     assert_eq!(one_step(&song, 2, 50), (400, None, blocked));
@@ -325,7 +408,7 @@ fn o7_a_displaced_note_in_front() {
         one_step(&song, 2, -500),
         (
             105,
-            Some(vec![(1, (300, 5)), (2, (305, 395))]),
+            Some(vec![(1, (500, 5)), (2, (505, 395))]),
             Some(OnsetStop::PreviousNoteTooShort)
         )
     );
@@ -552,12 +635,79 @@ fn outward(before: i64, after: i64) -> impl Iterator<Item = i64> {
     }))
 }
 
+/// 境を 1 つずつ調べて、前と後ろの向きで端を保てた最後の位置。
+fn reached(song: &Song, id: u64) -> (u64, u64) {
+    let m0 = song.time_map();
+    let at = |later| walk(song, &m0, id, later).reached;
+    (at(false), at(true))
+}
+
+#[test]
+fn o7_a_carried_note() {
+    let blocked = Some(OnsetStop::MovesHeardPosition);
+    let previous_short = Some(OnsetStop::PreviousNoteTooShort);
+    let short = Some(OnsetStop::NoteTooShort);
+
+    let song = short_carried_song();
+    // c の線。 前へは、c が値と違う長さになるのですぐに止まる。 後ろへは c が 1 フレームになるまで
+    assert_eq!(reached(&song, 2), (1400, 1435));
+    assert_eq!(one_step(&song, 2, -500), (1400, None, blocked));
+    assert_eq!(
+        one_step(&song, 2, 500),
+        (1435, Some(vec![(1, (1000, 535)), (2, (1535, 5))]), short)
+    );
+    // B の線。 前へは c が 1 フレームになるまで。 後ろへは c が伸びられる長さになる 1495 の手前まで
+    assert_eq!(reached(&song, 3), (1405, 1490));
+    assert_eq!(
+        one_step(&song, 3, -500),
+        (1405, unwritten(), previous_short)
+    );
+    assert_eq!(one_step(&song, 3, 500), (1490, unwritten(), blocked));
+    // どちらの線も、途切れた先にまた保てる所があるが、含まない
+    let m0 = song.time_map();
+    for (id, lost, again) in [(2, 1395, 1345), (3, 1495, 1540)] {
+        assert!(kept(&song, &m0, id, lost).is_none(), "音符 {id}");
+        assert!(kept(&song, &m0, id, again).is_some(), "音符 {id}");
+    }
+
+    let song = long_carried_song();
+    // c の線。 前の向きでは c が伸びられるようになるので、A が 1 フレームになるまで
+    assert_eq!(reached(&song, 2), (1005, 1475));
+    assert_eq!(
+        one_step(&song, 2, -500),
+        (
+            1005,
+            Some(vec![(1, (1000, 5)), (2, (1005, 575))]),
+            previous_short
+        )
+    );
+    assert_eq!(
+        one_step(&song, 2, 500),
+        (1475, Some(vec![(1, (1000, 575)), (2, (1575, 5))]), short)
+    );
+    // B の線。 後ろへは B が最短になるまで
+    assert_eq!(reached(&song, 3), (1405, 1740));
+    assert_eq!(
+        one_step(&song, 3, -500),
+        (1405, unwritten(), previous_short)
+    );
+    assert_eq!(
+        one_step(&song, 3, 500),
+        (
+            1740,
+            Some(vec![(2, (1500, 280)), (3, (1780, 100))]),
+            blocked
+        )
+    );
+}
+
 /// 総当たりの曲。 どれも、解析のフレームの間隔は 5。
 fn brute_songs() -> Vec<Song> {
     let mut random = Random(0x0123_4567_89AB_CDEF);
     let mut songs = fixed_songs();
     songs.extend(merge_songs());
     songs.extend((0..60).map(|_| random_song(&mut random)));
+    songs.extend(carried_songs());
     songs.into_iter().map(|song| with_hop(song, 5)).collect()
 }
 
@@ -688,6 +838,75 @@ fn o11_a_note_shrunk_by_its_neighbor_writes_both_values() {
             vec![front, back, (2000, 300)],
             "移動量 {delta}"
         );
+    }
+}
+
+#[test]
+fn o11_a_carried_note_keeps_its_ends_and_the_others() {
+    // (音符, 移動量, 境, 書く値, 適用した版の端)。 B の出だしの終わりは、c が短い曲で 1490、長い曲で 1530
+    type Case = (u64, i64, u64, Vec<(u64, Span)>, [Span; 3]);
+    let short: Vec<Case> = vec![
+        (
+            2,
+            5,
+            1405,
+            vec![(1, (1000, 505)), (2, (1505, 35))],
+            [(1000, 505), (1505, 35), (1540, 300)],
+        ),
+        (
+            2,
+            35,
+            1435,
+            vec![(1, (1000, 535)), (2, (1535, 5))],
+            [(1000, 535), (1535, 5), (1540, 300)],
+        ),
+        (3, -35, 1405, vec![], [(1000, 500), (1500, 5), (1505, 335)]),
+        (3, 5, 1445, vec![], [(1000, 500), (1500, 45), (1545, 295)]),
+        (3, 50, 1490, vec![], [(1000, 500), (1500, 90), (1590, 250)]),
+    ];
+    let long: Vec<Case> = vec![
+        (
+            2,
+            -6,
+            1395,
+            vec![(1, (1000, 494)), (2, (1494, 86))],
+            [(1000, 494), (1494, 86), (1580, 300)],
+        ),
+        (
+            2,
+            45,
+            1445,
+            vec![(1, (1000, 545)), (2, (1545, 35))],
+            [(1000, 545), (1545, 35), (1580, 300)],
+        ),
+        (
+            2,
+            55,
+            1455,
+            vec![(1, (1000, 555)), (2, (1555, 25))],
+            [(1000, 555), (1555, 25), (1580, 300)],
+        ),
+        (3, -75, 1405, vec![], [(1000, 500), (1500, 5), (1505, 375)]),
+        (3, 45, 1525, vec![], [(1000, 500), (1500, 125), (1625, 255)]),
+        (3, 50, 1530, vec![], [(1000, 500), (1500, 130), (1630, 250)]),
+        (
+            3,
+            54,
+            1535,
+            vec![(2, (1500, 134)), (3, (1634, 246))],
+            [(1000, 500), (1500, 134), (1634, 246)],
+        ),
+    ];
+    for (song, cases) in [(short_carried_song(), short), (long_carried_song(), long)] {
+        for (id, delta, at, written, spans) in cases {
+            let got = one_step(&song, id, delta);
+            assert_eq!(got, (at, Some(written), None), "音符 {id}、移動量 {delta}");
+            assert_eq!(
+                applied(&song, id, &got).spans(),
+                spans.to_vec(),
+                "音符 {id}、移動量 {delta}"
+            );
+        }
     }
 }
 
