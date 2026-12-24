@@ -9,9 +9,9 @@ use crate::test_support::{
     TempDir, TestRegistry, config, key_of, l1_wav, load_and_wait, registry_with,
 };
 use crate::{
-    Command, Document, FrameOffset, KeyChoice, KeyMode, MusicalKey, Seconds, Session, SourceHash,
-    TempoOrigin, TempoSection, TempoSections, TimeSignature, TrackId, TrackKey, TrackRole,
-    tempo_origin_seconds,
+    BeatResolution, Command, Document, FrameOffset, KeyChoice, KeyMode, MusicalKey, Seconds,
+    Session, SourceHash, TempoOrigin, TempoSection, TempoSections, TimeSignature, TrackId,
+    TrackKey, TrackRole, tempo_origin_seconds,
 };
 
 /// カラオケ (48000 Hz) の識別子。 `tracks` が最初に加える。
@@ -1114,5 +1114,69 @@ fn grid_is_some_while_the_source_of_the_origin_karaoke_is_missing() {
     assert_eq!(
         grid_beats(&rig.session)[..3],
         [(-1.0, None, 3), (-0.5, None, 4), (0.0, Some(1), 1)]
+    );
+}
+
+// ---- 細かさの線 (#265) ----
+
+/// 範囲 [0, 1.9) の 4 分の線の出力時刻の秒。 テンポがなければアサーションで落とす。
+#[track_caller]
+fn quarter_lines(session: &Session) -> Vec<f64> {
+    let grid = session.grid();
+    assert!(grid.is_some(), "テンポがあれば格子がある");
+    grid.unwrap()
+        .lines_in(Seconds(0.0)..Seconds(1.9), BeatResolution::Quarter)
+        .iter()
+        .map(|line| line.at.0)
+        .collect()
+}
+
+#[track_caller]
+fn assert_times(actual: &[f64], expected: &[f64]) {
+    let same = actual.len() == expected.len()
+        && actual
+            .iter()
+            .zip(expected)
+            .all(|(a, e)| (a - e).abs() < 1e-9);
+    assert!(same, "actual   {actual:?}\nexpected {expected:?}");
+}
+
+#[test]
+fn h3_the_lines_follow_the_manual_tempo_and_then_the_detected_one() {
+    let mut fixture = Fixture::new("h3-layers");
+    let detected = [section(None, 120.0, 0.0, false)];
+    let manual = [section(None, 90.0, 0.0, false)];
+
+    fixture.reset(0, |doc| with_layers(doc, Some(&detected), Some(&manual)));
+    assert_times(
+        &quarter_lines(&fixture.session),
+        &[0.0, 2.0 / 3.0, 4.0 / 3.0],
+    );
+
+    fixture.reset(0, |doc| with_layers(doc, Some(&detected), None));
+    assert_times(&quarter_lines(&fixture.session), &[0.0, 0.5, 1.0, 1.5]);
+
+    fixture.reset(0, |doc| doc.clone());
+    assert!(fixture.session.grid().is_none());
+}
+
+#[test]
+fn h3_the_lines_move_with_the_karaoke_offset() {
+    let mut fixture = Fixture::new("h3-offset");
+    let manual = [section(None, 90.0, 0.0, false)];
+    fixture.reset(0, |doc| with_layers(doc, None, Some(&manual)));
+    assert_times(
+        &quarter_lines(&fixture.session),
+        &[0.0, 2.0 / 3.0, 4.0 / 3.0],
+    );
+
+    // 24000 フレーム = 0.5 秒
+    assert!(fixture.session.apply(Command::SetOffset {
+        track: KARAOKE,
+        samples: FrameOffset(24000),
+    }));
+    assert_times(
+        &quarter_lines(&fixture.session),
+        &[0.5, 0.5 + 2.0 / 3.0, 0.5 + 4.0 / 3.0],
     );
 }
