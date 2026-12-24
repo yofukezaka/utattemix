@@ -71,7 +71,7 @@ impl Fixture {
     }
 
     /// 右ペインを「詳細」にして、「発音位置を直す」を押して ON にする。
-    fn turn_onsets_on(&mut self) {
+    pub(super) fn turn_onsets_on(&mut self) {
         self.show_detail();
         self.click_check(ONSET_LABEL);
         assert!(self.edit_onsets(), "ON にできた");

@@ -59,7 +59,7 @@ fn is_grid_line(shape: &Shape) -> bool {
 
 impl Fixture {
     /// 120 BPM の区切りを 1 つ置く (小節の頭は起点)。
-    fn set_tempo_120(&mut self) {
+    pub(super) fn set_tempo_120(&mut self) {
         assert!(self.session_mut().apply(Command::SetTempoBpm {
             at: Seconds(0.0),
             bpm: 120.0,

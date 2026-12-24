@@ -33,6 +33,7 @@ mod audio;
 mod auto_correction;
 mod autosave;
 mod bar_lines;
+mod beat_snap;
 mod cache_settings;
 mod calibrate;
 mod compare;

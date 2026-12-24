@@ -142,6 +142,10 @@ const HATCH_WIDTH: f32 = 2.0;
 const HATCH_PERIOD: f32 = 5.0;
 const BAND_OUTLINE_COLOR: Color32 = Color32::from_rgb(0x4A, 0x50, 0x62);
 
+/// 横のドラッグが吸い付いている線の色 (黄) と太さ (px)。
+const SNAP_LINE_COLOR: Color32 = Color32::from_rgb(0xFF, 0xE1, 0x4D);
+const SNAP_LINE_WIDTH_PX: f32 = 2.0;
+
 /// 再生位置。
 const PLAYHEAD_COLOR: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
 const PLAYHEAD_WIDTH: f32 = 1.0;
@@ -197,6 +201,8 @@ pub struct VocalEditorView<'a> {
     pub key_frame: Option<Cents>,
     /// 表示対象の音符の始まりに縦線 (`onset_line`) を描くか。 「発音位置を直す」が効いている間だけ真。
     pub onset_lines: bool,
+    /// 横のドラッグが吸い付いている線の出力時刻。 表示対象を動かして吸い付いている間だけ `Some`。
+    pub snap_line: Option<Seconds>,
 }
 
 impl<'a> VocalEditorView<'a> {
@@ -256,6 +262,9 @@ pub fn paint(ui: &egui::Ui, view: &VocalEditorView<'_>) {
         if view.onset_lines {
             paint_onset_lines(&painter, view, analysis);
         }
+    }
+    if let Some(line) = view.snap_line {
+        paint_snap_line(&painter, view, line);
     }
     paint_playhead(&painter, view, view.area);
     if let Some(band) = view.band {
@@ -685,6 +694,18 @@ fn paint_onset_lines(painter: &Painter, view: &VocalEditorView<'_>, analysis: &A
         let (x, y) = onset_line(body);
         painter.line_segment([Pos2::new(x, y.min), Pos2::new(x, y.max)], stroke);
     }
+}
+
+/// 吸い付いている線を、音符の領域の上端から下端まで、音符とピッチカーブの上に重ねて描く。 「小節と拍の線」の表示に依らない。
+fn paint_snap_line(painter: &Painter, view: &VocalEditorView<'_>, line: Seconds) {
+    let x = view.geometry().x(line);
+    painter.line_segment(
+        [
+            Pos2::new(x, view.area.top()),
+            Pos2::new(x, view.area.bottom()),
+        ],
+        Stroke::new(SNAP_LINE_WIDTH_PX, SNAP_LINE_COLOR),
+    );
 }
 
 /// 目標の高さに合った音符の左端に、チェックを描く (`view.checked` が `Some` で、識別子を含む音符)。 本体 (`note_body_rect`。
@@ -2062,6 +2083,7 @@ mod tests {
             overlays: &[],
             key_frame: None,
             onset_lines: false,
+            snap_line: None,
         });
     }
 

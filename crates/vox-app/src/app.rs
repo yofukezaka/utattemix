@@ -1229,6 +1229,12 @@ impl VoxApp {
                 overlays: &overlays,
                 key_frame,
                 onset_lines: self.onset_edit_active(),
+                snap_line: self
+                    .note_select
+                    .tool()
+                    .timing_drag()
+                    .filter(|drag| drag.track == track.id)
+                    .and_then(|drag| drag.snap_line),
             },
         );
         if let Some((analysis, time)) = hover {

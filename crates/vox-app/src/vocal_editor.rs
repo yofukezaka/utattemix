@@ -2,7 +2,7 @@
 //!
 //! egui の型を持たない純粋なロジック。 描画 (`vocal_editor_view`) とマウスホイール・置き直し (`app`) がこれを使う。
 
-use vox_core::{Cents, Document, TrackId, TrackRole};
+use vox_core::{BeatResolution, Cents, Document, TrackId, TrackRole};
 
 use crate::track_list::display_order;
 
@@ -172,6 +172,11 @@ pub struct VocalEditorState {
     pub show_loudness: bool,
     /// 「半音に合わせる」(右ペインの「詳細」の「音符」の欄)。 アプリを起動するたびに ON。 ドキュメントの差し替えでは変えない。
     pub snap_to_semitone: bool,
+    /// 「拍に合わせる」(右ペインの「詳細」の「音符」の欄とガイドの ①-4)。 アプリを起動するたびに ON。 保存しない。 ドキュメントの
+    /// 差し替えでは変えない。
+    pub snap_to_beat: bool,
+    /// 拍に合わせる線の細かさ。 起動時は `自動`。 保存しない。
+    pub beat_resolution: BeatResolution,
     /// 「カーブを描く」(右ペインの「詳細」の「音符」の欄)。 起動時は OFF。 保存しない。 右ペインを「ガイド」にすると OFF に戻る。
     /// ドキュメントの差し替えでは変えない。
     pub draw_curve: bool,
@@ -189,6 +194,8 @@ impl VocalEditorState {
             show_curve: true,
             show_loudness: true,
             snap_to_semitone: true,
+            snap_to_beat: true,
+            beat_resolution: BeatResolution::default(),
             draw_curve: false,
             edit_onsets: false,
             last_target: None,

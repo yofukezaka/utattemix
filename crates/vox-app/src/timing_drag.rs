@@ -6,8 +6,9 @@
 use std::sync::Arc;
 
 use eframe::egui::{Pos2, Rect};
-use vox_core::{NoteId, TimeMap, TimingEdit, TimingPlan, TimingStop, TrackId};
+use vox_core::{Grid, NoteId, Seconds, TimeMap, TimingEdit, TimingPlan, TimingStop, TrackId};
 
+use crate::beat_snap::SnapEdge;
 use crate::correction_result::STRETCH_WARNING_TEXT;
 use crate::messages::timing_stop_message;
 
@@ -43,12 +44,20 @@ pub struct TimingDrag {
     pub plan: TimingPlan,
     /// 押した時点の版の時間マップ。
     pub base_map: Arc<TimeMap>,
+    /// 押した時点の小節と拍の格子。 テンポがなければ `None` (吸い付かない)。
+    pub grid: Option<Grid>,
+    /// つかんだ端 (本体は開始、右端は終わり) の、押した時点の聞こえる位置。
+    pub edge: SnapEdge,
     /// 最後の出来事のポインターの位置。
     pub pointer: Pos2,
-    /// 範囲に収めた後の量 (音源のレートのフレーム数)。
+    /// 範囲に収めた後の量 (音源のレートのフレーム数)。 線に吸い付いたときは、その線に合わせる量。
     pub delta: i64,
-    /// 動かそうとした量が範囲の外のとき、止まった原因。
+    /// 動かそうとした量 (吸い付く前) が範囲の外のとき、止まった原因。
     pub stop: Option<TimingStop>,
+    /// 最後に当てた「吸い付くか」(「拍に合わせる」の設定と、Alt で逆にしたもの)。
+    pub snapping: bool,
+    /// 吸い付いている線の出力時刻。 吸い付いていなければ `None`。
+    pub snap_line: Option<Seconds>,
 }
 
 /// 量の文。 整数のミリ秒に四捨五入して `+35 ms`・`-35 ms`・`0 ms` の形にする。

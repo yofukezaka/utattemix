@@ -330,7 +330,7 @@ impl Fixture {
     }
 
     /// 押している修飾キーを、`mods` にする (次のフレーム以降も続く)。
-    fn hold(&mut self, mods: Modifiers) {
+    pub(super) fn hold(&mut self, mods: Modifiers) {
         self.frame_with(vec![Event::ModifiersChanged(mods)]);
     }
 
