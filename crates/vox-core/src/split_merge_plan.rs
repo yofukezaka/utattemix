@@ -121,7 +121,7 @@ fn split_quantizes(
 
 /// 触らない音符の、P1 とずれた自動の値の直し (`settle_quantizes`)。 操作の前の版で求め、触る音符 `touched` を除く。
 /// 自動の値の段を通る操作は触らない音符の P1 を変えないので、前の版の値でよい。 自動の値がなければ空。
-fn settled_untouched(
+pub(crate) fn settled_untouched(
     input: &TimeMapInput,
     touched: &HashSet<NoteId>,
 ) -> Vec<(NoteId, Option<OutputSpan>)> {

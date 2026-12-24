@@ -56,7 +56,7 @@ enum Stage {
 }
 
 /// 聞こえる位置 (開始, 長さ) を自動の値にしたもの。 元の範囲 [`src_start`, `src_end`) と同じなら、自動の値はない。
-fn quantize_value((start, len): Span, src_start: u64, src_end: u64) -> Option<Span> {
+pub(crate) fn quantize_value((start, len): Span, src_start: u64, src_end: u64) -> Option<Span> {
     (start != src_start as i64 || len != src_end - src_start).then_some((start, len))
 }
 
@@ -226,7 +226,7 @@ impl Song {
     }
 
     /// 音符 `index` の元の範囲 (音源の長さで切ったもの)。
-    fn src(&self, index: usize) -> (u64, u64) {
+    pub(crate) fn src(&self, index: usize) -> (u64, u64) {
         let src = self.notes[index].src;
         (
             src.start.0.min(self.source_len),
@@ -270,12 +270,12 @@ impl Song {
         song
     }
 
-    fn has_quantize(&self) -> bool {
+    pub(crate) fn has_quantize(&self) -> bool {
         self.notes.iter().any(|note| note.timing.quantize.is_some())
     }
 
     /// 自動の値だけで決まる配置 (P1)。
-    fn quantized_spans(&self) -> Vec<Span> {
+    pub(crate) fn quantized_spans(&self) -> Vec<Span> {
         spans_of(&self.with_input(resolve_quantized_time_map))
     }
 
@@ -372,7 +372,7 @@ impl Song {
 
 /// design doc の `### 保存する値` をテスト側で当てる。 触らない (`touched` にない) 音符の自動の値のうち、P1 の
 /// 開始とずれたものを、開始を P1 の開始にした値にする。 `src` と同じになれば消す。
-fn judge_settled(song: &Song, touched: &[u64]) -> Vec<(u64, Option<Span>)> {
+pub(crate) fn judge_settled(song: &Song, touched: &[u64]) -> Vec<(u64, Option<Span>)> {
     let p1 = song.quantized_spans();
     let mut settled = Vec::new();
     for (index, note) in song.notes.iter().enumerate() {
@@ -393,7 +393,7 @@ fn judge_settled(song: &Song, touched: &[u64]) -> Vec<(u64, Option<Span>)> {
 
 /// すべての音符で、自動の値の開始が P1 の開始と一致することを確かめる。
 #[track_caller]
-fn assert_starts_settled(song: &Song) {
+pub(crate) fn assert_starts_settled(song: &Song) {
     for (note, (start, _)) in song.notes.iter().zip(song.quantized_spans()) {
         if let Some(value) = note.timing.quantize {
             assert_eq!(value.start.0, start, "音符 {}", note.id.0);
@@ -1017,7 +1017,7 @@ fn merge_of_settled(
 }
 
 /// 音符の (識別子, 元の開始, 元の終わり, `manual`, 自動の値)。
-type Content = (u64, u64, u64, Option<Span>, Option<Span>);
+pub(crate) type Content = (u64, u64, u64, Option<Span>, Option<Span>);
 
 impl Song {
     /// フレーズごとの音符の識別子。
@@ -1035,7 +1035,7 @@ impl Song {
         ids.zip(self.spans()).collect()
     }
 
-    fn contents(&self) -> Vec<Content> {
+    pub(crate) fn contents(&self) -> Vec<Content> {
         self.notes
             .iter()
             .map(|note| {
@@ -2900,7 +2900,7 @@ fn u3_a_note_stretched_by_a_quantized_neighbor_gets_a_quantize() {
 
 impl Song {
     /// すべての音符の手の値を消した曲 (「タイミングを元に戻す」)。
-    fn without_manuals(mut self) -> Song {
+    pub(crate) fn without_manuals(mut self) -> Song {
         for note in &mut self.notes {
             note.timing.manual = None;
         }
@@ -2909,7 +2909,7 @@ impl Song {
 }
 
 /// くっつく B・C・D。 B と D は手の値を持ち、D は値の 1500 に置けず 1550 にいる。 B は自動の値も持つ。
-fn both_layers() -> Song {
+pub(crate) fn both_layers() -> Song {
     back_glued().quantized(&[(1, Some((1020, 300)))])
 }
 
@@ -2975,7 +2975,7 @@ fn u4_both_layers_are_kept_and_resetting_the_timing_returns_to_p1() {
 }
 
 /// 自動の値を、長さも含めて乱数で足した曲。
-fn with_random_quantizes(mut song: Song, random: &mut Random) -> Song {
+pub(crate) fn with_random_quantizes(mut song: Song, random: &mut Random) -> Song {
     for note in &mut song.notes {
         if random.pick(&[false, true]) {
             let len = note.src.end.0 - note.src.start.0;
@@ -2989,7 +2989,7 @@ fn with_random_quantizes(mut song: Song, random: &mut Random) -> Song {
 }
 
 /// 自動の値を P1 の位置に書き直した曲 (補正が値を書いた版の状態)。
-fn settled(mut song: Song) -> Song {
+pub(crate) fn settled(mut song: Song) -> Song {
     for (id, value) in song.with_input(settle_quantizes) {
         let index = song.index(id.0);
         song.notes[index].timing.quantize = value;
@@ -3224,11 +3224,11 @@ fn u7_split_and_merge_need_frames_when_any_note_has_a_quantize() {
 }
 
 /// 音符の (識別子, 自動の値, `manual`, P1, 解決した端)。
-type Layers = (u64, Option<Span>, Option<Span>, Span, Span);
+pub(crate) type Layers = (u64, Option<Span>, Option<Span>, Span, Span);
 
 /// 音符ごとの `Layers`。 自動の値が置かれた位置 (P1) と一致することも確かめる。
 #[track_caller]
-fn layers(session: &Session, track: TrackId) -> Vec<Layers> {
+pub(crate) fn layers(session: &Session, track: TrackId) -> Vec<Layers> {
     let document = session.document();
     let track = document.tracks().iter().find(|t| t.id == track);
     let track = track.expect("トラック");
@@ -3430,7 +3430,7 @@ fn an_unsettled_quantize_is_rewritten_to_its_heard_position() {
 
 /// 触らない音符の自動の値が P1 の開始とずれた曲。 音符 1 は曲の頭で動けず、値の開始が 50 なのに 0 にいる (直すと
 /// `src` と同じになる)。 音符 5 は、4 が最短になっても値の開始 0 に置けず 1110 にいる。 音符 6 の値はずれていない。
-fn unsettled_around() -> Song {
+pub(crate) fn unsettled_around() -> Song {
     Song::new(
         3000,
         &[
@@ -3450,11 +3450,11 @@ fn unsettled_around() -> Song {
 }
 
 /// `unsettled_around` の触らない音符の、直した自動の値。
-const SETTLED_AROUND: [(u64, Option<Span>); 2] = [(1, None), (5, Some((1110, 300)))];
+pub(crate) const SETTLED_AROUND: [(u64, Option<Span>); 2] = [(1, None), (5, Some((1110, 300)))];
 
 /// `unsettled_around` の自動の値を、操作の後に確かめる。
 #[track_caller]
-fn assert_around_is_settled(song: &Song) {
+pub(crate) fn assert_around_is_settled(song: &Song) {
     let values: Vec<(u64, Option<Span>)> = [1, 5, 6]
         .map(|id| {
             let value = song.notes[song.index(id)].timing.quantize;
