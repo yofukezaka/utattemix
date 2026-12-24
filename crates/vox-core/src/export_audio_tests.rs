@@ -19,7 +19,7 @@ use vox_render::{PhraseRenderInput, PsolaRenderer, RenderedSegment, VoiceRendere
 use vox_testkit::{noise, wav_f32, wav_pcm16};
 
 use crate::export_audio::{
-    ExportAudio, ExportAudioError, ExportContent, MarkingError, SilentTrack, run_in_pool,
+    ExportAudio, ExportAudioError, ExportContent, MarkingError, run_in_pool, song_end,
 };
 use crate::null_tests::assert_bit_identical;
 use crate::plan_elements::{PlanElement, PlanKind};
@@ -903,11 +903,17 @@ fn missing_sources_are_returned() {
     }
     let content = content_of(&rig.session);
     assert_eq!(content.audible_tracks(), 1);
-    assert!(content.silent.is_empty());
+    // 残る 4 本目は 1 フレーム。 参照切れ (4 フレームと 2 フレーム) を数えれば、これより後ろになる
+    let end = song_end(
+        rig.session.committed_document(),
+        rig.session.registry(),
+        48_000,
+    );
+    assert_eq!(end, 1);
 }
 
 #[test]
-fn silent_tracks_keep_only_their_timeline() {
+fn silent_tracks_are_not_rendered_but_count_toward_the_song_end() {
     let tmp = TempDir::new("export-audio");
     let mut rig = Rig::new(&tmp);
     let path = tmp.write("karaoke.wav", &wav_f32(1, RATE, &noise(7, 0.3, 1_000)));
@@ -925,13 +931,16 @@ fn silent_tracks_keep_only_their_timeline() {
     let content = content_of(&rig.loaded.session);
 
     assert_eq!(content.audible_tracks(), 1);
+    // 音が出るトラックを、音が出ないトラックより前で終わらせる。 曲の終わりは、1000 フレーム − 700
+    let voice = rig.loaded.track;
+    assert!(rig.loaded.session.apply(Command::SetOffset {
+        track: voice,
+        samples: FrameOffset(-47_900),
+    }));
+    let session = &rig.loaded.session;
     assert_eq!(
-        content.silent,
-        vec![SilentTrack {
-            frames: FrameCount(1_000),
-            offset: FrameOffset(-700),
-            sample_rate: RATE,
-        }]
+        song_end(session.committed_document(), session.registry(), RATE),
+        300
     );
 }
 

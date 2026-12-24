@@ -126,6 +126,7 @@ pub(crate) trait JobDefinition: Send + Sync + 'static {
     fn outcome(&self, output: &Self::Output) -> JobOutcome;
     /// キャンセルの旗が立っていても、この結果を捨てないか。 真の結果は、旗がないときと同じように扱う。
     /// 取り消せないところまで進んだジョブ (書き出し先を置き換えた後の書き出し) が使う。
+    /// アプリの終了 (`cancel_all_and_wait`) では、この口によらず、結果を捨てる。
     fn keeps_result_when_cancelled(&self, _output: &Self::Output) -> bool {
         false
     }

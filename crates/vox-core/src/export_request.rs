@@ -4,13 +4,13 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 use vox_dsp::IntDepth;
-use vox_engine::{MAX_RESAMPLER_TRACKS, track_end_frame};
+use vox_engine::MAX_RESAMPLER_TRACKS;
 use vox_io::{WavFormat, WavSpec};
 use vox_model::{Seconds, Track, TrackId};
 
 use crate::audible::audible_in;
 use crate::audio_settings::{RateChoice, cover_vocal_rate};
-use crate::export_audio::{ExportContent, MissingExportSources, frames_in};
+use crate::export_audio::{ExportContent, MissingExportSources, frames_in, song_end};
 use crate::session::Session;
 
 /// 書き出すファイルのサンプルの形式。 32 bit float ではディザを使わないので、持たない。
@@ -241,20 +241,7 @@ impl Session {
                     .rate
             }
         };
-        // 曲の終わりは、`ExportContent::song_end` と同じく、参照切れを除くすべてのトラックから求める
-        let end = tracks
-            .iter()
-            .filter_map(|track| {
-                let pcm = registry.pcm(&track.source)?;
-                Some(track_end_frame(
-                    pcm.frames(),
-                    track.offset,
-                    pcm.sample_rate(),
-                    rate,
-                ))
-            })
-            .max()
-            .unwrap_or(0);
+        let end = song_end(self.committed_document(), registry, rate);
         let frames = frames_in(range, end, rate).ok_or(ExportRefusal::EmptyRange)?;
         let spec = WavSpec {
             sample_rate: rate,

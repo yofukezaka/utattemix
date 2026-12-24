@@ -1147,7 +1147,8 @@ impl Session {
     ///
     /// 結果の反映は、ジョブの種類ごとの定義 (`JobDefinition::apply`) が行う。 読み込みの完了はソースを登録し、
     /// トラックの追加のコマンドを適用する (`TrackAdded`)。 失敗は `LoadFailed`。 キャンセルを要求したジョブは、
-    /// 何も反映せず、出来事にもしない。 終わったジョブの行は消える。
+    /// 何も反映せず、出来事にもしない (書き出し先を置き換えた後の書き出しは除く。 置き換えは取り消せないので、
+    /// 完了を返す)。 終わったジョブの行は消える。
     pub fn poll(&mut self) -> Vec<SessionEvent> {
         let mut events = std::mem::take(&mut self.deferred_events);
         self.poll_saves(&mut events);
@@ -1209,7 +1210,8 @@ impl Session {
         self.host.has_running()
     }
 
-    /// ジョブのキャンセルを要求する。 ジョブは次の通知の区切りで止まり、トラックを加えない。
+    /// ジョブのキャンセルを要求する。 ジョブは次の通知の区切りで止まり、何も反映しない (書き出し先を置き換えた後の
+    /// 書き出しは除く。 完了を返す)。
     pub fn cancel_job(&mut self, id: JobId) {
         self.host.cancel(id);
     }

@@ -728,6 +728,50 @@ fn the_committed_document_is_checked() {
 }
 
 #[test]
+fn the_match_rate_ignores_a_mute_in_the_draft() {
+    let mut rig = Rig::new();
+    let first = add(&mut rig, TrackRole::Karaoke, 44100, 0.1, 100);
+    add(&mut rig, TrackRole::Karaoke, 48000, 0.2, 100);
+    assert!(rig.session.begin_transaction());
+    rig.session.update_transaction(Command::SetMute {
+        track: first,
+        on: true,
+    });
+    assert!(
+        rig.session.document().tracks()[0].mute,
+        "前提: 仮の版はミュート"
+    );
+
+    assert_eq!(
+        rig.session.export_match_rate(),
+        Some(ExportMatchRate {
+            rate: 44100,
+            source: ExportRateSource::FirstAudible,
+        })
+    );
+}
+
+#[test]
+fn the_analyzing_tracks_ignore_a_mute_in_the_draft() {
+    let mut fx = Fixture::new();
+    assert!(fx.session.start_analysis(fx.track).is_some());
+    assert!(fx.session.begin_transaction());
+    fx.session.update_transaction(Command::SetMute {
+        track: fx.track,
+        on: true,
+    });
+    assert!(
+        fx.session.document().tracks()[0].mute,
+        "前提: 仮の版はミュート"
+    );
+
+    assert_eq!(fx.session.analyzing_export_tracks(), vec![fx.track]);
+
+    fx.session.discard_transaction();
+    fx.release_and_wait();
+}
+
+#[test]
 fn the_prepared_export_holds_a_loaded_file_with_the_same_content() {
     let mut rig = Rig::new();
     let (first, _) = rig.add_file("a.wav", &wav_f32(1, 48000, &[0.5; 100]));
