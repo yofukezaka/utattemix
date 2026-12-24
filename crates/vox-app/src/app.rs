@@ -202,7 +202,7 @@ pub struct VoxApp {
     side_pane_mode: SidePaneMode,
     /// ガイドで開いている段階。 UI 状態で、保存しない。
     guide_stage: GuideStage,
-    /// ガイドの手順 1 の `読み込む…`・`＋ 追加` (役割は歌ってみたボーカル) か、手順 2 の `読み込む…` (役割はカラオケ音源) が
+    /// ガイドの手順 1 の `読み込む…` (役割はカラオケ音源) か、手順 2 の `読み込む…`・`＋ 追加` (役割は歌ってみたボーカル) が
     /// 押されたときの役割。 そのフレームの最後に、メニューの項目と同じ経路 (`show_dialogs`) で読み込みを始め、`None` に戻す。
     /// UI 状態で、保存しない。
     guide_load_requested: Option<TrackRole>,
@@ -890,7 +890,7 @@ impl VoxApp {
                 self.vocal_editor.draw_curve = false;
                 self.vocal_editor.edit_onsets = false;
                 let cover = guide::cover_vocal_step(&self.session, self.selection.track);
-                // ①-2・①-3 の済みも、①-1 と同じく最後に commit した版から求める
+                // ①-1・①-3 の済みも、①-2 と同じく最後に commit した版から求める
                 let karaoke_done = guide::karaoke_step_done(self.session.committed_document());
                 let correction_done =
                     guide::correction_step_done(self.session.committed_document());
@@ -928,11 +928,11 @@ impl VoxApp {
                     self.run_correction(request);
                 }
                 // ファイル選択は、メニューの項目と同じ `show_dialogs` の経路で、このフレームの最後に開く。 手順 1 と手順 2 の
-                // ボタンが同じフレームに押されたら、手順 1 を優先する
-                if output.load_requested {
-                    self.guide_load_requested = Some(TrackRole::CoverVocal);
-                } else if output.karaoke_load_requested {
+                // ボタンが同じフレームに押されたら、手順 1 (カラオケ音源) を優先する
+                if output.karaoke_load_requested {
                     self.guide_load_requested = Some(TrackRole::Karaoke);
+                } else if output.load_requested {
+                    self.guide_load_requested = Some(TrackRole::CoverVocal);
                 }
                 self.layout.modulation_slider = output.modulation_slider;
                 self.layout.guide = Some(rects.content);
