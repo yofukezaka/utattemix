@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, bounded};
+use vox_dsp::{IntDepth, Quantizer};
 use vox_io::{AudioFormat, DecodeSink, Decoder, DefaultDecoder, FileOps, RealFileOps, SinkError};
 use vox_model::{Seconds, TrackId, TrackRole};
 use vox_render::PsolaRenderer;
@@ -533,21 +534,31 @@ fn x4_later_changes_do_not_reach_the_file() {
             "{what}: 始める前"
         );
 
-        // ジョブを始めた後
-        let (mut rig, script) = script_rig();
-        noise_tracks(&mut rig);
-        let dest = rig.tmp.path().join("out.wav");
-        let stop = script.stop(Op::CreateNew, TEMP_PATTERN);
-        let content = prepared(&rig.session, &settings, None);
-        start(&mut rig.session, content, &dest);
-        stop.wait_arrived();
-        change(&mut rig.session);
-        stop.release();
-        assert_eq!(wait_idle(&mut rig.session), vec![completed(&dest, None)]);
-        assert!(
-            std::fs::read(&dest).unwrap() == reference,
-            "{what}: 始めた後"
-        );
+        // ジョブを始めた後。 音を作る段と、一時ファイルを作るときで止める
+        for stage in ["音を作る段", "一時ファイルを作るとき"] {
+            let (mut rig, script) = script_rig();
+            noise_tracks(&mut rig);
+            let dest = rig.tmp.path().join("out.wav");
+            let stop = if stage == "音を作る段" {
+                stop_at(&mut rig.session, ExportStep::Render)
+            } else {
+                script.stop(Op::CreateNew, TEMP_PATTERN)
+            };
+            let content = prepared(&rig.session, &settings, None);
+            start(&mut rig.session, content, &dest);
+            stop.wait_arrived();
+            change(&mut rig.session);
+            stop.release();
+            assert_eq!(
+                wait_idle(&mut rig.session),
+                vec![completed(&dest, None)],
+                "{what}: {stage}"
+            );
+            assert!(
+                std::fs::read(&dest).unwrap() == reference,
+                "{what}: {stage}"
+            );
+        }
     }
 }
 
@@ -1178,33 +1189,50 @@ fn settle(session: &mut Session) {
 
 #[test]
 fn x12_the_cache_cleanup_does_not_affect_the_export() {
-    let (mut rig, script) = script_rig();
-    rig.add_track(&noise(3, 0.3, 48_000));
-    let reference_dest = rig.tmp.path().join("reference.wav");
-    let reference = written(&mut rig.session, &float(), None, &reference_dest);
-    let before = rig.tmp.pcm_files();
-    assert_eq!(before.len(), 1, "前提: {before:?}");
-    let dest = rig.tmp.path().join("out.wav");
-    let stop = script.stop(Op::CreateNew, TEMP_PATTERN);
-    let content = prepared(&rig.session, &float(), None);
-    start(&mut rig.session, content, &dest);
-    stop.wait_arrived();
+    for stage in ["音を作る段", "一時ファイルを作るとき"] {
+        let (mut rig, script) = script_rig();
+        rig.add_track(&noise(3, 0.3, 48_000));
+        let reference_dest = rig.tmp.path().join("reference.wav");
+        let reference = written(&mut rig.session, &float(), None, &reference_dest);
+        let before = rig.tmp.pcm_files();
+        assert_eq!(before.len(), 1, "前提: {before:?}");
+        let dest = rig.tmp.path().join("out.wav");
+        let stop = if stage == "音を作る段" {
+            stop_at(&mut rig.session, ExportStep::Render)
+        } else {
+            script.stop(Op::CreateNew, TEMP_PATTERN)
+        };
+        let content = prepared(&rig.session, &float(), None);
+        start(&mut rig.session, content, &dest);
+        stop.wait_arrived();
 
-    assert!(rig.session.new_project());
-    rig.session.poll();
-    rig.session.wait_audio_idle();
-    rig.session.set_cache_limit_bytes_for_test(1);
-    settle(&mut rig.session);
+        assert!(rig.session.new_project());
+        rig.session.poll();
+        rig.session.wait_audio_idle();
+        rig.session.set_cache_limit_bytes_for_test(1);
+        settle(&mut rig.session);
 
-    assert_eq!(rig.tmp.pcm_files(), before, "音源のデータが消えない");
-    stop.release();
-    assert_eq!(wait_idle(&mut rig.session), vec![completed(&dest, None)]);
-    assert!(std::fs::read(&dest).unwrap() == reference, "書いたファイル");
+        assert_eq!(
+            rig.tmp.pcm_files(),
+            before,
+            "{stage}: 音源のデータが消えない"
+        );
+        stop.release();
+        assert_eq!(
+            wait_idle(&mut rig.session),
+            vec![completed(&dest, None)],
+            "{stage}"
+        );
+        assert!(
+            std::fs::read(&dest).unwrap() == reference,
+            "{stage}: 書いたファイル"
+        );
 
-    // 書き出しが手放した後は消える (残っていたのは、書き出しが使っていたため)
-    rig.session.set_cache_limit_bytes_for_test(1);
-    settle(&mut rig.session);
-    assert_eq!(rig.tmp.pcm_files(), Vec::<String>::new());
+        // 書き出しが手放した後は消える (残っていたのは、書き出しが使っていたため)
+        rig.session.set_cache_limit_bytes_for_test(1);
+        settle(&mut rig.session);
+        assert_eq!(rig.tmp.pcm_files(), Vec::<String>::new(), "{stage}");
+    }
 }
 
 #[test]
@@ -1292,6 +1320,94 @@ fn the_dither_follows_the_frame_in_the_file() {
     // 乱数は、曲ではなくファイルの中のフレームの番号で決まる
     assert_eq!(part.len(), 9_600, "4800 フレーム");
     assert_eq!(bits(&part), bits(&whole[..9_600]));
+}
+
+#[test]
+fn the_dither_follows_the_frame_across_skipped_blocks() {
+    let mut rig = Rig::new();
+    rig.add_track(&noise(5, 0.3, 48_000));
+    // 音源と違うレートで途中から書くので、範囲の前を捨てる区切りがある
+    let settings_of = |format| ExportSettings {
+        rate: RateChoice::Fixed(44100),
+        format,
+        channels: ExportChannels::Stereo,
+    };
+    let range = Some((Seconds(0.5), Seconds(0.75)));
+    let float_dest = rig.tmp.path().join("float.wav");
+    let int_dest = rig.tmp.path().join("int.wav");
+
+    let floats = written(
+        &mut rig.session,
+        &settings_of(ExportFormat::Float32),
+        range,
+        &float_dest,
+    );
+    let ints = written(
+        &mut rig.session,
+        &settings_of(ExportFormat::Int16 { dither: true }),
+        range,
+        &int_dest,
+    );
+
+    // 同じ範囲を、番号 0 から 1 回で整数にする
+    let floats = decode(&floats).1;
+    assert_eq!(floats.len(), 22_050, "11025 フレーム (3 区切り)");
+    let mut quantized = Vec::new();
+    Quantizer::new(IntDepth::Bits16, 2, true).quantize(0, &floats, &mut quantized);
+    let expected: Vec<f32> = quantized.iter().map(|&v| v as f32 / 32_768.0).collect();
+    assert!(
+        bits(&decode(&ints).1) == bits(&expected),
+        "ディザの番号が違う"
+    );
+}
+
+// ---- 測る範囲と、書き込みの失敗 ----
+
+#[test]
+fn a_loud_part_before_the_range_is_not_measured() {
+    let mut rig = Rig::new();
+    // 初めの 0.1 秒だけ、2 本の和が 1.5
+    let mut samples = vec![0.75_f32; 4_800];
+    samples.resize(9_600, 0.25);
+    rig.add_track(&samples);
+    rig.add_track(&samples);
+    let whole_dest = rig.tmp.path().join("whole.wav");
+    let part_dest = rig.tmp.path().join("part.wav");
+    assert_eq!(
+        export(&mut rig.session, &int24(), None, &whole_dest),
+        vec![completed(&whole_dest, Some(36))],
+        "前提: 全体では下げる"
+    );
+
+    let range = Some((Seconds(0.1), Seconds(0.2)));
+    let part = written(&mut rig.session, &int24(), range, &part_dest);
+
+    assert_eq!(decode(&part).1, vec![0.5; 9_600]);
+}
+
+#[test]
+fn a_failure_in_the_middle_of_writing_is_reported() {
+    let (mut rig, script) = script_rig();
+    rig.add_track(&noise(3, 0.3, 48_000));
+    let dest = existing_dest(&rig.tmp);
+    let steps = record_steps(&mut rig.session);
+    // 1 区切りは 32,768 バイト。 64 KiB ごとに出力に渡すので、2 回目 (4 区切り目) で失敗する
+    script.fail_write_after(TEMP_PATTERN, 100_000, io::ErrorKind::StorageFull);
+
+    assert_eq!(
+        export(&mut rig.session, &float(), None, &dest),
+        vec![failed(&dest, ExportFailure::Write)]
+    );
+
+    let writes = steps
+        .lock()
+        .expect("ロック")
+        .iter()
+        .filter(|(at, _)| *at == ExportStep::Write)
+        .count();
+    assert_eq!(writes, 4, "書いている途中で失敗する");
+    assert_untouched(&dest);
+    written(&mut rig.session, &float(), None, &dest);
 }
 
 // ---- 置き換えの間のロックと、後始末 ----

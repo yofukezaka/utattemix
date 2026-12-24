@@ -90,11 +90,19 @@ struct ReadStop {
     signal: Arc<StopSignal>,
 }
 
+/// 書き込みの途中 (書いたバイト数が `after_bytes` を超える時点) で失敗する規則。
+struct WriteFailure {
+    pattern: String,
+    after_bytes: u64,
+    kind: io::ErrorKind,
+}
+
 /// 規則に従って、止まる・失敗する偽のファイル操作。 規則のない操作は実ファイルに委ねる。
 /// 相対パスは `base` の下のパスとして読む (登録簿に相対パスのソースを作るため)。
 pub(crate) struct ScriptFs {
     rules: Mutex<Vec<Rule>>,
     read_stops: Mutex<Vec<Arc<ReadStop>>>,
+    write_failures: Mutex<Vec<WriteFailure>>,
     calls: Mutex<Vec<(Op, PathBuf)>>,
     base: Option<PathBuf>,
 }
@@ -104,6 +112,7 @@ impl ScriptFs {
         Arc::new(ScriptFs {
             rules: Mutex::new(Vec::new()),
             read_stops: Mutex::new(Vec::new()),
+            write_failures: Mutex::new(Vec::new()),
             calls: Mutex::new(Vec::new()),
             base: None,
         })
@@ -114,6 +123,7 @@ impl ScriptFs {
         Arc::new(ScriptFs {
             rules: Mutex::new(Vec::new()),
             read_stops: Mutex::new(Vec::new()),
+            write_failures: Mutex::new(Vec::new()),
             calls: Mutex::new(Vec::new()),
             base: Some(base),
         })
@@ -150,6 +160,15 @@ impl ScriptFs {
             signal,
         }));
         handle
+    }
+
+    /// `pattern` に合うパスに次に作るファイルの書き込みを、`bytes` バイトを超える時点で `kind` のエラーで失敗させる。
+    pub(crate) fn fail_write_after(&self, pattern: &str, bytes: u64, kind: io::ErrorKind) {
+        self.write_failures.lock().unwrap().push(WriteFailure {
+            pattern: pattern.to_string(),
+            after_bytes: bytes,
+            kind,
+        });
     }
 
     /// `op` で `pattern` に合うパスの操作が呼ばれた回数 (規則で失敗・停止したものを含む)。
@@ -236,6 +255,29 @@ impl Seek for StoppingReader {
     }
 }
 
+/// 書いたバイト数が指定の値を超える書き込みが失敗する出力。
+struct FailingWriter {
+    inner: Box<dyn io::Write + Send>,
+    written: u64,
+    after_bytes: u64,
+    kind: io::ErrorKind,
+}
+
+impl io::Write for FailingWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.written + buf.len() as u64 > self.after_bytes {
+            return Err(io::Error::new(self.kind, "偽の書き込みの失敗 (テスト)"));
+        }
+        let written = self.inner.write(buf)?;
+        self.written += written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
 impl FileOps for ScriptFs {
     fn open_read(&self, path: &Path) -> io::Result<Box<dyn ReadSeek + Send>> {
         self.apply(Op::OpenRead, path)?;
@@ -263,7 +305,20 @@ impl FileOps for ScriptFs {
 
     fn create_new(&self, path: &Path) -> io::Result<Box<dyn io::Write + Send>> {
         self.apply(Op::CreateNew, path)?;
-        RealFileOps.create_new(path)
+        let real = RealFileOps.create_new(path)?;
+        let mut failures = self.write_failures.lock().unwrap();
+        let found = failures
+            .iter()
+            .position(|failure| path_matches(path, &failure.pattern));
+        match found.map(|index| failures.remove(index)) {
+            Some(failure) => Ok(Box::new(FailingWriter {
+                inner: real,
+                written: 0,
+                after_bytes: failure.after_bytes,
+                kind: failure.kind,
+            })),
+            None => Ok(real),
+        }
     }
 
     fn sync_all(&self, path: &Path) -> io::Result<()> {
