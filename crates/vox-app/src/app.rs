@@ -39,7 +39,8 @@ use crate::license_window::LicenseWindow;
 use crate::local_offset::{LocalOffset, SystemLocalOffset};
 use crate::lower_pane::{self, LowerBorderTool, LowerRects, LowerTab, UpperPaneHeight};
 use crate::messages::{
-    load_error_message, missing_lane_text, no_output_device_message, output_unusable_message,
+    load_error_message, missing_lane_text, no_output_device_message, onset_stop_message,
+    output_unusable_message,
 };
 use crate::named_button;
 use crate::note_menu::{self, NoteMenuAction, NoteMenuState};
@@ -1148,8 +1149,19 @@ impl VoxApp {
     }
 
     /// 左右と右端のドラッグの間、量、止まった理由、警告をポインターの近くに出す (`timing_drag::drag_text`)。
-    /// ポインターが右の領域やウィンドウの外へ出ても出し続ける。
+    /// 始まりの線のドラッグの間は、止まった理由があるときだけ、その文を出す (量は出さない)。
+    /// どちらも、ポインターが右の領域やウィンドウの外へ出ても出し続ける。
     fn show_drag_text(&self, ctx: &egui::Context) {
+        if let Some(drag) = self.note_select.tool().onset_drag() {
+            if let Some(stop) = drag.stop {
+                vocal_editor_view::paint_wrapped_hover_text(
+                    ctx,
+                    drag.pointer,
+                    onset_stop_message(stop),
+                );
+            }
+            return;
+        }
         let Some(drag) = self.note_select.tool().timing_drag() else {
             return;
         };
@@ -1553,25 +1565,27 @@ impl VoxApp {
     /// 表示対象のトラックが、音符を 1 つ以上持つか (今の版 = トランザクションの最中は仮の版で見る)。
     /// 「すべての音符を選択」を有効にする条件。 実行する `select_all_notes` と Ctrl+A の判定も同じ版を読む。
     pub(crate) fn target_has_notes(&self) -> bool {
+        self.target_analysis().is_some_and(|analysis| {
+            analysis
+                .phrases
+                .iter()
+                .any(|phrase| !phrase.notes().is_empty())
+        })
+    }
+
+    /// 表示対象のトラックの解析結果 (今の版)。 表示対象がないか、解析結果がなければ `None`。
+    fn target_analysis(&self) -> Option<&VocalAnalysis> {
         let document = self.session.document();
         vocal_editor_target(self.selection.track, document)
             .and_then(|target| document.tracks().iter().find(|track| track.id == target))
             .and_then(|track| track.analysis.as_ref())
-            .is_some_and(|analysis| {
-                analysis
-                    .phrases
-                    .iter()
-                    .any(|phrase| !phrase.notes().is_empty())
-            })
     }
 
     /// 「発音位置を直す」を選べるか。 表示対象に音符が 1 つ以上あり、解析のフレームの値があるとき真 (今の版で見る)。
     fn onset_edit_available(&self) -> bool {
-        let document = self.session.document();
         self.target_has_notes()
-            && vocal_editor_target(self.selection.track, document)
-                .and_then(|target| document.tracks().iter().find(|track| track.id == target))
-                .and_then(|track| track.analysis.as_ref())
+            && self
+                .target_analysis()
                 .is_some_and(|analysis| self.session.analysis_frames(&analysis.frames).is_some())
     }
 

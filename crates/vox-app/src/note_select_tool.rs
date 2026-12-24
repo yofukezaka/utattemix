@@ -21,13 +21,20 @@
 //!   本体のドラッグで音高も開始位置も長さも変えない (右端も働かない)。 範囲の外の点を押したときは、今のとおり範囲の
 //!   選択になる。
 //!
+//! - 「発音位置を直す」が効いているとき (`NoteSelectEnv::edit_onsets`。 f123): 押した時点の値を覚え、離すまで変えない。
+//!   右端は探さず、押した時点の仮の選択もしない。 縦線 (`onset_line_at`) を押してドラッグにすると、その音符の始まりを
+//!   動かす。 距離は横だけで測る。 計画 (`OnsetPlan`) はドラッグになった最初の動きで 1 回だけ作り、動きのたびに押した
+//!   時点の版に当て直す。 選択は変えない。 ドラッグにならずに離したら、その位置の今のクリックの規則を当てる。
+//!   線でない音符の本体からのドラッグは何もしない。 空いた場所と半透明の音符からは、範囲の選択になる。
+//!
 //! - 半透明の音符 (`NoteSelectEnv::overlays`。 f075): 表示対象の音符の本体 (と、「カーブを描く」の範囲の外の右端) に当たらない
 //!   押下が半透明の音符の上なら、ドラッグにならずに離したとき、選択を変えずにそのトラックを `take_clicked_track` で渡す
 //!   (修飾キーに依らない)。 重なるときは前面 (描く順で後) のトラック。 ドラッグになったときは、空いた場所からのドラッグと同じ。
 //!
 //! 選択の規則に使う修飾キー (Ctrl・Shift) は押した時点の状態で見る (`on_press` で `NoteSelectEnv::modifiers` を覚える)。
 //! 音高を動かすときのスナップの反転 (Alt) は押した時点でなく、動きのたびに今の状態を見る (`NoteSelectEnv::alt_held`)。
-//! 選ぶだけの操作はドキュメントを変えず、履歴を積まない。 音符を動かす操作とカーブを描く操作がトランザクションを使う。
+//! 選ぶだけの操作はドキュメントを変えず、履歴を積まない。 音符を動かす操作、始まりの線を動かす操作、カーブを描く操作が
+//! トランザクションを使う。
 
 use std::collections::BTreeMap;
 
@@ -38,6 +45,7 @@ use vox_core::{
 
 use crate::edit_tool::{CancelKind, EditTool, ToolState};
 use crate::interaction::{DRAG_THRESHOLD_PX, offset_delta_samples};
+use crate::onset_line::{OnsetDrag, onset_line_at};
 use crate::pitch_move::{MoveRange, free_amount, move_range, snapped_drag_amount};
 use crate::selection::NoteSelection;
 use crate::split_point::round_to_hop;
@@ -71,7 +79,10 @@ pub struct NoteSelectEnv<'a> {
     /// カーブを描くための換算。 ON のときだけ作る。 ON でも作れなければ (解析のフレームがないなど) `None` で、
     /// 音符の本体のドラッグは何もしない (何も動かさない)。
     pub draw: Option<CurveDrawEnv<'a>>,
-    /// 左右と右端のドラッグのための換算。 表示対象のトラックに解析のフレームの値があるときだけ `Some`。
+    /// 「発音位置を直す」が効いているか (`VoxApp::onset_edit_active`)。 押す出来事を届けるときだけ読まれる。
+    pub edit_onsets: bool,
+    /// 左右と右端のドラッグ、始まりの線のドラッグのための換算。 表示対象のトラックに解析のフレームの値があるときだけ
+    /// `Some`。
     pub timing: Option<TimingDragEnv>,
 }
 
@@ -168,7 +179,7 @@ struct PitchDrag {
     range: MoveRange,
 }
 
-/// 音符の本体を押したドラッグ。
+/// 音符の本体か始まりの線を押したドラッグ。
 enum BodyDrag {
     /// 始めたが、まだ向きを決めていない (ドラッグになった最初の動きで決める)。
     Undecided(PitchDrag),
@@ -176,6 +187,8 @@ enum BodyDrag {
     Pitch(PitchDrag),
     /// 横: 開始位置か長さを変える。
     Timing(TimingDrag),
+    /// 始まりの線: 発音位置を動かす。 計画がほかより大きいので、箱に入れる。
+    Onset(Box<OnsetDrag>),
 }
 
 /// 音符を選ぶ操作。
@@ -199,8 +212,12 @@ pub struct NoteSelectTool {
     before: Option<NoteSelection>,
     /// 右端を押したか (`pressed_on` の右端)。
     pressed_edge: bool,
-    /// 音符を動かすドラッグ。 始めたときだけ持つ。 横に決まっても動かせるものがないとき (解析のフレームの値がない、
-    /// 計画が作れない) は `None` で、離すまで何もしない。
+    /// 押した時点で「発音位置を直す」が効いていたか。
+    onset_mode: bool,
+    /// 押した位置にあった始まりの線の音符 (`onset_mode` のときだけ)。 本体の外の線もあるので、`pressed_on` と別に持つ。
+    pressed_line: Option<NoteId>,
+    /// 音符を動かすドラッグと、始まりの線のドラッグ。 始めたときだけ持つ。 横に決まっても動かせるものがないとき
+    /// (解析のフレームの値がない、計画が作れない) は `None` で、離すまで何もしない。
     drag: Option<BodyDrag>,
     /// 押した時点で「カーブを描く」が ON だったか。 ON の間は、音符の本体のドラッグで音符を動かさない。
     draw_mode: bool,
@@ -222,7 +239,8 @@ impl NoteSelectTool {
     }
 
     /// 音符の音高を動かすドラッグの間、掴んだ音符 (押した音符) のトラックと識別子。 ドラッグを始める前 (押しただけ・4 px 未満)、
-    /// 左右と右端のドラッグ、範囲のドラッグ、カーブを描くドラッグ、ドラッグを終えた・取り消したあとは `None`。
+    /// 左右と右端のドラッグ、始まりの線のドラッグ、範囲のドラッグ、カーブを描くドラッグ、ドラッグを終えた・取り消した
+    /// あとは `None`。
     pub fn grabbed_note(&self) -> Option<(TrackId, NoteId)> {
         match &self.drag {
             Some(BodyDrag::Pitch(drag)) => Some((drag.track, drag.grabbed)),
@@ -234,6 +252,14 @@ impl NoteSelectTool {
     pub fn timing_drag(&self) -> Option<&TimingDrag> {
         match &self.drag {
             Some(BodyDrag::Timing(drag)) => Some(drag),
+            _ => None,
+        }
+    }
+
+    /// 始まりの線のドラッグの最中の、そのドラッグの値。 それ以外は `None`。
+    pub fn onset_drag(&self) -> Option<&OnsetDrag> {
+        match &self.drag {
+            Some(BodyDrag::Onset(drag)) => Some(drag),
             _ => None,
         }
     }
@@ -382,6 +408,32 @@ fn timing_step(
     }
 }
 
+/// 始まりの線のドラッグの 1 歩。 押した点と今の点の x の差をフレーム数にし、計画が許す範囲に収めた位置を、押した
+/// 時点の版に当てる。 もとの位置なら、仮の版を押した時点の版に戻す。 選択は変えない。
+fn onset_step(
+    session: &mut Session,
+    env: &NoteSelectEnv<'_>,
+    drag: &mut OnsetDrag,
+    press: Pos2,
+    now: Pos2,
+) {
+    drag.pointer = now;
+    let Some(timing) = env.timing else {
+        return;
+    };
+    let desired = offset_delta_samples(
+        f64::from(now.x) - f64::from(press.x),
+        timing.pixels_per_second,
+        timing.sample_rate,
+    );
+    let step = drag.plan.step(desired.0);
+    drag.stop = step.stop;
+    match step.command {
+        Some(command) => session.update_transaction_from_base(command),
+        None => session.revert_transaction_draft(),
+    }
+}
+
 /// 選んだ音符の、動かす量の計算に使う値。
 pub(crate) struct SelectedNote {
     pub id: NoteId,
@@ -462,16 +514,19 @@ impl EditTool for NoteSelectTool {
         DRAG_THRESHOLD_PX
     }
 
-    /// 押した位置からの距離 (縦横の両方で測る)。 2 つの差は `f64` にしてから求める。
+    /// 押した位置からの距離 (縦横の両方で測る。 始まりの線を押したときは横だけ)。 2 つの差は `f64` にしてから求める。
     fn distance(&self, press: Pos2, now: Pos2) -> f64 {
         let dx = f64::from(now.x) - f64::from(press.x);
+        if self.pressed_line.is_some() {
+            return dx.abs();
+        }
         let dy = f64::from(now.y) - f64::from(press.y);
         dx.hypot(dy)
     }
 
-    /// 音符の本体を押したドラッグと、カーブを描くドラッグだけが、トランザクションを使う。
+    /// 音符の本体を押したドラッグ、始まりの線のドラッグ、カーブを描くドラッグだけが、トランザクションを使う。
     fn uses_transaction(&self) -> bool {
-        self.pressed_on.is_some() || self.draw_target.is_some()
+        self.pressed_on.is_some() || self.pressed_line.is_some() || self.draw_target.is_some()
     }
 
     fn on_press(&mut self, _session: &mut Session, env: &mut NoteSelectEnv<'_>, press: Pos2) {
@@ -495,9 +550,14 @@ impl EditTool for NoteSelectTool {
                     .find(|note| note.left <= press.x && press.x < note.right)
             })
             .copied();
-        // 右端が働くのは、「カーブを描く」が OFF で、解析のフレームの値があるときだけ。 つながった境目の線の上は、
-        // 前面の音符でなく前の音符の右端になる
-        let edge = (!env.draw_curve && env.timing.is_some())
+        self.onset_mode = env.edit_onsets;
+        self.pressed_line = self
+            .onset_mode
+            .then(|| onset_line_at(env.notes, press))
+            .flatten();
+        // 右端が働くのは、「カーブを描く」と「発音位置を直す」が OFF で、解析のフレームの値があるときだけ。 つながった
+        // 境目の線の上は、前面の音符でなく前の音符の右端になる
+        let edge = (!env.draw_curve && !self.onset_mode && env.timing.is_some())
             .then(|| right_edge_at(env.notes, press))
             .flatten();
         self.pressed_edge = edge.is_some();
@@ -523,7 +583,10 @@ impl EditTool for NoteSelectTool {
                 .find(|(_, rect)| rect.contains(press))
                 .map(|(track, _)| *track);
         }
-        if let (Some(id), Some(target)) = (self.pressed_on, env.target) {
+        // 「発音位置を直す」の間は、本体も線もドラッグで選択を変えないので、仮の選択をしない
+        if !self.onset_mode
+            && let (Some(id), Some(target)) = (self.pressed_on, env.target)
+        {
             self.before = Some(env.selection.clone());
             apply_press(PressKind::of(self.modifiers), env, target, id);
         }
@@ -531,7 +594,27 @@ impl EditTool for NoteSelectTool {
 
     /// 音符の本体を押したドラッグを始める値 (動かす音符の押した時点の有効値と、動かせる量の範囲) を取る。
     /// 動かす音符が見つからなければ始めない。 空いた場所からのドラッグは、いつでも始められる。
-    fn can_begin(&mut self, _session: &Session, env: &NoteSelectEnv<'_>) -> bool {
+    fn can_begin(&mut self, session: &Session, env: &NoteSelectEnv<'_>) -> bool {
+        if self.onset_mode {
+            // 線は、仮の版を作る前に計画を作る。 線でない本体からは何もしない。 空いた場所からは範囲の選択
+            let Some(note) = self.pressed_line else {
+                return self.pressed_on.is_none();
+            };
+            let Some(track) = env.target.filter(|_| env.timing.is_some()) else {
+                return false;
+            };
+            let Some(plan) = session.plan_onset(track, note) else {
+                return false;
+            };
+            self.drag = Some(BodyDrag::Onset(Box::new(OnsetDrag {
+                track,
+                plan,
+                // 続けて呼ぶ `onset_step` が、今の値にする
+                pointer: Pos2::ZERO,
+                stop: None,
+            })));
+            return true;
+        }
         if self.draw_mode {
             // カーブを描くドラッグ。 描く音符を持つなら始める。 持たないときは、空いた場所 (範囲の外。 描けるときは本体の上を含む)
             // の押下だけが範囲の選択になり、音符の本体の押下 (描けないとき) は何もしない (音符を動かさない)
@@ -589,6 +672,10 @@ impl EditTool for NoteSelectTool {
             self.draw_step(session, env, press, now);
             return;
         }
+        if let Some(BodyDrag::Onset(drag)) = &mut self.drag {
+            onset_step(session, env, drag, press, now);
+            return;
+        }
         if self.pressed_on.is_none() {
             self.band = Some(Rect::from_two_pos(press, now));
             return;
@@ -609,7 +696,7 @@ impl EditTool for NoteSelectTool {
         match &mut drag {
             Some(BodyDrag::Pitch(pitch)) => pitch_step(session, env, pitch, press, now),
             Some(BodyDrag::Timing(timing)) => timing_step(session, env, timing, press, now),
-            Some(BodyDrag::Undecided(_)) | None => {}
+            Some(BodyDrag::Undecided(_) | BodyDrag::Onset(_)) | None => {}
         }
         self.drag = drag;
     }
@@ -646,7 +733,8 @@ impl EditTool for NoteSelectTool {
         press: Pos2,
         release: Pos2,
     ) {
-        let was_from_empty = self.pressed_on.is_none() && self.stroke.is_none();
+        let was_from_empty =
+            self.pressed_on.is_none() && self.pressed_line.is_none() && self.stroke.is_none();
         self.finish();
         let Some(target) = env.target.filter(|_| was_from_empty) else {
             return;
@@ -772,6 +860,7 @@ mod tests {
                 cents_per_px: 100.0 / 19.0,
                 draw_curve: false,
                 draw: None,
+                edit_onsets: false,
                 timing: None,
             };
             machine.handle(&mut session, &mut env, event);
@@ -897,6 +986,7 @@ mod tests {
                 cents_per_px: 100.0 / 19.0,
                 draw_curve: false,
                 draw: None,
+                edit_onsets: false,
                 timing: None,
             };
             machine.handle(&mut session, &mut env, *event);
@@ -1088,6 +1178,7 @@ mod tests {
                     cents_per_px: 100.0 / 19.0,
                     draw_curve: false,
                     draw: None,
+                    edit_onsets: false,
                     timing: None,
                 };
                 machine.handle(&mut session, &mut env, event);
@@ -1160,6 +1251,7 @@ mod tests {
                     hop: 240,
                     source_frame_at: &source_frame_at,
                 }),
+                edit_onsets: false,
                 timing: None,
             };
             machine.handle(&mut session, &mut env, event);
@@ -1186,6 +1278,7 @@ mod tests {
                     hop: 240,
                     source_frame_at: &source_frame_at,
                 }),
+                edit_onsets: false,
                 timing: None,
             };
             machine.handle(&mut session, &mut env, event);

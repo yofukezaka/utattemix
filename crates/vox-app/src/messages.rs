@@ -4,8 +4,8 @@ use std::path::Path;
 
 use vox_core::{
     AnalysisFailure, AutosaveStatus, BufferChoice, BufferOption, DeviceChoice, DeviceOption,
-    LoadError, MissingKind, NoteSide, Notice, ProjectOpenFailure, RateChoice, RateFallback,
-    RateOption, SaveError, TimingStop, format_saved_at,
+    LoadError, MissingKind, NoteSide, Notice, OnsetStop, ProjectOpenFailure, RateChoice,
+    RateFallback, RateOption, SaveError, TimingStop, format_saved_at,
 };
 
 /// 後ろの手で決めた音符が値の位置から遠ざかるため結合できないときの文。 J ではステータス表示に、選べない結合の
@@ -63,6 +63,27 @@ pub fn timing_stop_message(stop: TimingStop) -> &'static str {
         }
         TimingStop::DisplacedNoteRightEdge(NoteSide::After) => {
             "後ろの手で動かした音符が、動かした位置に置けていないため、長さを変えられません。先にその音符の「タイミングを元に戻す」を使うと変えられます。"
+        }
+    }
+}
+
+/// 発音位置の線のドラッグが止まった理由の文 (design doc の `### 理由の文の一覧` の発音位置の表)。 ポインターの近くに出す。
+pub fn onset_stop_message(stop: OnsetStop) -> &'static str {
+    match stop {
+        OnsetStop::PreviousNoteTooShort => {
+            "前の音符がなくなるため、これ以上動かせません。1 つの音符にするときは、前の音符と結合してください。"
+        }
+        OnsetStop::NoteTooShort => {
+            "音符がなくなるため、これ以上動かせません。音符を消すときは、無音にしてください。"
+        }
+        OnsetStop::PreviousNoteEnd => {
+            "前の音符の終わりに届いたため、これ以上動かせません。離してからもう一度ドラッグすると、前の音符の終わりも一緒に動かせます。"
+        }
+        OnsetStop::SongStart => {
+            "曲の頭に届いたため、これ以上動かせません。トラック全体をずらすときは、「詳細」の「開始位置」を変えてください。"
+        }
+        OnsetStop::MovesHeardPosition => {
+            "この音符か近くの音符のタイミングを変えてあるため、これ以上動かせません。先にその音符の「タイミングを元に戻す」を使うと動かせます。"
         }
     }
 }
@@ -334,6 +355,34 @@ mod tests {
 
     fn message_for(err: LoadError) -> String {
         load_error_message(&err)
+    }
+
+    #[test]
+    fn o8_each_onset_stop_has_the_sentence_of_the_design_doc() {
+        for (stop, expected) in [
+            (
+                OnsetStop::PreviousNoteTooShort,
+                "前の音符がなくなるため、これ以上動かせません。1 つの音符にするときは、前の音符と結合してください。",
+            ),
+            (
+                OnsetStop::NoteTooShort,
+                "音符がなくなるため、これ以上動かせません。音符を消すときは、無音にしてください。",
+            ),
+            (
+                OnsetStop::PreviousNoteEnd,
+                "前の音符の終わりに届いたため、これ以上動かせません。離してからもう一度ドラッグすると、前の音符の終わりも一緒に動かせます。",
+            ),
+            (
+                OnsetStop::SongStart,
+                "曲の頭に届いたため、これ以上動かせません。トラック全体をずらすときは、「詳細」の「開始位置」を変えてください。",
+            ),
+            (
+                OnsetStop::MovesHeardPosition,
+                "この音符か近くの音符のタイミングを変えてあるため、これ以上動かせません。先にその音符の「タイミングを元に戻す」を使うと動かせます。",
+            ),
+        ] {
+            assert_eq!(onset_stop_message(stop), expected, "{stop:?}");
+        }
     }
 
     #[test]
