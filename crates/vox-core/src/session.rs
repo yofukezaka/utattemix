@@ -771,8 +771,8 @@ impl Session {
             if *role == TrackRole::CoverVocal {
                 // 追加を元に戻した後は同じ識別子が使われるので、前のトラックの試した結果を消す
                 self.vocal_alignments.remove_track(added);
-                // 加えた版を積んだ後なので、追加で消えた Redo の側にしかないボーカルの解析が対象になる。 動いている
-                // 解析を使うとき (始めないとき) は、キャンセルしない
+                // 加えた版を積んだ後 (Redo の側が消えた後) なので、どの版にもないボーカルの解析がすべて対象になる。
+                // 動いている解析を使うとき (始めないとき) は、キャンセルしない
                 if self.auto_analyze_tracks(|track| track.id == added) {
                     self.cancel_unreachable_analyses();
                 }

@@ -4,7 +4,7 @@
 
 use vox_testkit::{SynthNote, note_sequence, wav_pcm16};
 
-use crate::vocal_alignment_flow_tests::{Flow, assert_searched_once, judged_karaoke};
+use crate::vocal_alignment_flow_tests::{Flow, assert_searched_once};
 use crate::{JobId, JobKind, SessionEvent, TrackId, TrackRole};
 
 // ---- 治具 ----
@@ -533,8 +533,10 @@ fn r7_the_failure_of_a_present_vocal_is_reported() {
 
 #[test]
 fn r8_the_new_vocal_is_searched_once_after_its_analysis() {
-    let (fx, _) = judged_karaoke();
-    let mut fx = with_threads(fx);
+    let mut fx = flow();
+    fx.karaoke(100);
+    fx.finish_judgement();
+    assert!(fx.judged());
     fx.held_vocal(1);
     let job_a = only_active(&fx);
     assert!(fx.session.undo());
@@ -542,7 +544,7 @@ fn r8_the_new_vocal_is_searched_once_after_its_analysis() {
     fx.estimator.hold(2);
     let b = fx.vocal(2);
 
-    assert_ne!(active(&fx), vec![job_a]);
+    assert_ne!(only_active(&fx), job_a);
     fx.sync_analysis(2, 1);
     assert!(fx.waiting(b));
     assert_eq!(fx.searches(), 0);

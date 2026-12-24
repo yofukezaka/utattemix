@@ -357,7 +357,7 @@ impl Flow {
     }
 
     /// 止めた判定を放して、ジョブが終わるまで待つ。 次の判定は、また止める。
-    fn finish_judgement(&mut self) {
+    pub(crate) fn finish_judgement(&mut self) {
         self.judge.release();
         self.wait_gone(JobKind::AnalyzeKaraoke);
         self.judge.hold();
@@ -418,7 +418,7 @@ impl Flow {
             .collect()
     }
 
-    fn judged(&self) -> bool {
+    pub(crate) fn judged(&self) -> bool {
         let document = self.session.committed_document();
         document
             .used_karaoke()
@@ -508,7 +508,7 @@ fn searching() -> (Flow, TrackId, TrackId) {
 }
 
 /// 判定の済んだカラオケだけ。
-pub(crate) fn judged_karaoke() -> (Flow, TrackId) {
+fn judged_karaoke() -> (Flow, TrackId) {
     let mut fx = Flow::new();
     let karaoke = fx.karaoke(100);
     fx.finish_judgement();
