@@ -121,11 +121,11 @@ fn b1_guide_buttons_use_the_roomy_padding() {
             &format!("①-{} の {label}", step + 1),
         );
     }
-    // 歌ってみたボーカルがある: ①-1 の `＋ 追加`
+    // 歌ってみたボーカルがある: ①-2 の `＋ 追加`
     let path = fixture.tmp.write("vocal.wav", &guide::two_note_wav());
     fixture.load(&path);
-    let rect = must_part(fixture.guide_step_part(0, Role::Button, "＋ 追加")).0;
-    assert_roomy(rect, button_text_size(&ctx, "＋ 追加"), "①-1 の ＋ 追加");
+    let rect = must_part(fixture.guide_step_part(1, Role::Button, "＋ 追加")).0;
+    assert_roomy(rect, button_text_size(&ctx, "＋ 追加"), "①-2 の ＋ 追加");
 }
 
 #[test]
