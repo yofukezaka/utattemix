@@ -541,31 +541,68 @@ impl Operation {
         let beyond = self.beyond(edge, delta, direction);
         let units = self.units();
         let mut causes = Vec::new();
+        // 隣の音符が付いて来られる向きの原因。 ほかの原因がないときだけ使う。
+        let mut weak_causes = Vec::new();
         for (k, unit) in units.iter().enumerate() {
             let (first, last) = (*unit.start(), *unit.end());
-            let stuck =
-                unit.clone().any(|i| beyond.stuck[i]) || self.head_gave_way(&beyond, k, first);
+            let stuck = unit.clone().any(|i| beyond.stuck[i]) || self.head_gave_way(&beyond, first);
             // 動かないはずの音符が動いたときは、その手前か後ろの、最も近いまとまりが押した (引いた) もの。
             let next_first = units
                 .get(k + 1)
                 .map_or(self.m0.len() - 1, |next| *next.start());
             let previous_end = k.checked_sub(1).map_or(0, |k| *units[k].end() + 1);
+            let mut add = |cause: Option<TimingStop>, neighbor: Option<usize>| {
+                if neighbor.is_some_and(|i| self.may_follow(&beyond, i)) {
+                    weak_causes.extend(cause);
+                } else {
+                    causes.extend(cause);
+                }
+            };
             if stuck || (last + 1..=next_first).any(|i| beyond.pushed[i]) {
-                causes.extend(self.next_side_stop(&beyond, last, stuck));
+                add(self.next_side_stop(&beyond, last, stuck), Some(last + 1));
             }
             if self.edit == TimingEdit::Move
                 && (stuck || (previous_end..first).any(|i| beyond.pushed[i]))
             {
-                causes.extend(self.previous_side_stop(&beyond, first, stuck));
+                add(
+                    self.previous_side_stop(&beyond, first, stuck),
+                    first.checked_sub(1),
+                );
             }
             if self.edit == TimingEdit::RightEdge && stuck {
                 causes.extend(self.column_head_stop(&beyond, first));
             }
         }
-        causes
-            .into_iter()
-            .min_by_key(|cause| cause.priority())
+        let first_by_priority =
+            |causes: Vec<TimingStop>| causes.into_iter().min_by_key(|cause| cause.priority());
+        first_by_priority(causes)
+            .or_else(|| first_by_priority(weak_causes))
             .or_else(|| self.displaced_stop(&beyond.spans))
+    }
+
+    /// 音符 `i` が、動かす向きの曲の端にあって、もう動けないか。 前へは開始が 0 なら動けない。 後ろへは、終わりが
+    /// 曲の終わりにあっても縮んで開始を譲れるので、伸び縮みできないか最短の長さのときに限る。
+    fn is_at_song_edge(&self, beyond: &Beyond, i: usize) -> bool {
+        let span = beyond.before[i];
+        if beyond.direction < 0 {
+            return span.start.0 == 0;
+        }
+        i128::from(span.start.0) + i128::from(span.len.0) >= i128::from(self.source_len)
+            && (!self.solver.notes()[i].stretchable || self.is_at_min(beyond, i))
+    }
+
+    /// 本体を動かすとき、音符 `i` が、止めた向きへまだ付いて来られる手で決めた音符か。 値の位置が止めた向きの
+    /// 先にあり、値の位置を越えてもいないもの。 動いていないのは、ほかで止まっているためのことがある。
+    fn may_follow(&self, beyond: &Beyond, i: usize) -> bool {
+        if self.edit != TimingEdit::Move || i >= self.m0.len() || self.writes[i].is_some() {
+            return false;
+        }
+        self.manuals[i].is_some_and(|manual| {
+            let ahead = i128::from(manual.start.0) - i128::from(beyond.before[i].start.0);
+            !self.is_at_song_edge(beyond, i)
+                && !beyond.pushed[i]
+                && ahead.signum() == i128::from(beyond.direction)
+        })
     }
 
     /// 端 `edge` と、その 1 フレーム先の `delta` の版。
@@ -611,14 +648,12 @@ impl Operation {
         units
     }
 
-    /// 右端の操作で、`k` 番目の列の先頭 `head` が、伸び縮みできないために開始の位置を譲ったか。 右端は動いた
-    /// 量のとおりでも、この列は動けていない。 右端を延ばすときに後ろの列の先頭が動くのは、手前の列に押された
-    /// ものなので数えない。
-    fn head_gave_way(&self, beyond: &Beyond, k: usize, head: usize) -> bool {
-        let shrinking = beyond.direction < 0;
-        let rigid =
-            !self.solver.notes()[head].stretchable || (shrinking && self.is_at_min(beyond, head));
-        self.edit == TimingEdit::RightEdge && beyond.pushed[head] && rigid && (shrinking || k == 0)
+    /// 右端の操作で、列の先頭 `head` が、伸び縮みできないために開始の位置を譲ったか。 右端は動いた量のとおり
+    /// でも、この列は動けていない。 手前の列に押された場合も、伸び縮みできないことに変わりはない。
+    fn head_gave_way(&self, beyond: &Beyond, head: usize) -> bool {
+        let rigid = !self.solver.notes()[head].stretchable
+            || (beyond.direction < 0 && self.is_at_min(beyond, head));
+        self.edit == TimingEdit::RightEdge && beyond.pushed[head] && rigid
     }
 
     fn is_at_min(&self, beyond: &Beyond, i: usize) -> bool {
@@ -639,6 +674,17 @@ impl Operation {
         !self.solver.notes()[i].stretchable || self.is_at_min(beyond, i)
     }
 
+    /// 本体を前へ動かすとき、まとまりの最後の音符 `last` が、後ろへまだ伸びられるか。 書いた長さより短く置かれて
+    /// いる音符は、後ろが固定されていても、M0 の長さと書く長さの長い方まで伸びながら前へ動ける。
+    fn has_room_to_grow(&self, beyond: &Beyond, last: usize) -> bool {
+        self.edit == TimingEdit::Move
+            && beyond.direction < 0
+            && self.solver.notes()[last].stretchable
+            && self.writes[last].is_some_and(|rule| {
+                beyond.before[last].len.0 < self.m0[last].len.0.max(rule.span_at(0).len.0)
+            })
+    }
+
     /// まとまりの最後の音符 `last` の後ろで、動きを妨げているもの。
     fn next_side_stop(&self, beyond: &Beyond, last: usize, stuck: bool) -> Option<TimingStop> {
         let forward = beyond.direction > 0;
@@ -648,7 +694,7 @@ impl Operation {
         if next == self.m0.len() {
             let source_len = i128::from(self.source_len);
             let used_up = if gap.keeps_len() {
-                stuck
+                stuck && !self.has_room_to_grow(beyond, last)
             } else {
                 forward
                     && source_len - end <= i128::from(gap.limit_len)
@@ -671,7 +717,8 @@ impl Operation {
         let hand = self.manuals[next].is_some();
         let stretchable = self.solver.notes()[next].stretchable;
         if !hand && !stretchable {
-            return Some(TimingStop::NextNotStretchable);
+            return (!self.has_room_to_grow(beyond, last))
+                .then_some(TimingStop::NextNotStretchable);
         }
         let at_min = forward && self.is_at_min(beyond, next);
         match self.edit {
