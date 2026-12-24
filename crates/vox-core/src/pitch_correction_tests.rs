@@ -963,6 +963,8 @@ fn split_and_merge_carry_auto() {
             note: NoteId(1),
             at: SourceFrame(4800),
             timings: None,
+            quantizes: None,
+            settled: Vec::new(),
         },
         &doc,
     );
@@ -977,6 +979,8 @@ fn split_and_merge_carry_auto() {
             note: NoteId(6),
             at: SourceFrame(34_800),
             timings: None,
+            quantizes: None,
+            settled: Vec::new(),
         },
         &split,
     );
@@ -993,6 +997,8 @@ fn split_and_merge_carry_auto() {
             track: T1,
             notes: vec![NoteId(2), NoteId(3), NoteId(4), NoteId(5)],
             timings: Vec::new(),
+            quantizes: Vec::new(),
+            settled: Vec::new(),
         },
         &split_without_auto,
     );
@@ -2097,6 +2103,8 @@ fn split_gives_both_notes_the_hold() {
             note: NoteId(1),
             at: SourceFrame(12_400),
             timings: None,
+            quantizes: None,
+            settled: Vec::new(),
         },
         &doc,
     );
@@ -2117,6 +2125,8 @@ fn split_drops_the_hold_of_a_side_that_is_no_longer_hand_edited() {
             note: NoteId(1),
             at: SourceFrame(12_400),
             timings: None,
+            quantizes: None,
+            settled: Vec::new(),
         },
         &doc,
     );
@@ -2144,6 +2154,8 @@ fn merge_takes_the_hold_of_the_head_note() {
             track: T1,
             notes: vec![NoteId(1), NoteId(2)],
             timings: Vec::new(),
+            quantizes: Vec::new(),
+            settled: Vec::new(),
         },
         &doc_of(vec![head_held.clone(), tail.clone()]),
     );
@@ -2163,6 +2175,8 @@ fn merge_takes_the_hold_of_the_head_note() {
             track: T1,
             notes: vec![NoteId(1), NoteId(2)],
             timings: Vec::new(),
+            quantizes: Vec::new(),
+            settled: Vec::new(),
         },
         &doc_of(vec![head, tail_held]),
     );
@@ -2304,6 +2318,8 @@ fn undo_and_redo_of_the_mark_changes_are_the_same_after_saving_and_opening() {
             note: NoteId(1),
             at: SourceFrame(12_400),
             timings: None,
+            quantizes: None,
+            settled: Vec::new(),
         },
         Command::DrawNoteCurve {
             track: T1,
@@ -2317,6 +2333,8 @@ fn undo_and_redo_of_the_mark_changes_are_the_same_after_saving_and_opening() {
             track: T1,
             notes: vec![NoteId(4), NoteId(5)],
             timings: Vec::new(),
+            quantizes: Vec::new(),
+            settled: Vec::new(),
         },
         Command::ApplyAnalysis {
             track: T1,

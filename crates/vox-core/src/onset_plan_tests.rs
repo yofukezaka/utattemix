@@ -1,14 +1,14 @@
-//! 発音位置の計画のテスト (f123 の O5〜O7・O9〜O11)。
+//! 発音位置の計画のテスト (f123 の O5〜O7・O9〜O11 と、f138 の U3〜U6・U8・U10)。
 //!
-//! 期待値は literal か、テスト側で始まりを動かした版 (`moved`) を `resolve_time_map` で直接解いて作る。 期待値を
-//! 作るのに、`onset_plan.rs` と `note_edit.rs` の関数は使わない。 `note_edit::move_note_start` は、計画が返した
-//! コマンドを版に当てる側 (`applied`) だけで使う。
+//! 期待値は literal か、テスト側で始まりを動かした版 (`moved`) を `resolve_time_map` と `resolve_quantized_time_map` で
+//! 直接解いて作る。 期待値を作るのに、`onset_plan.rs` と `note_edit.rs` の関数は使わない。
+//! `note_edit::move_note_start` は、計画が返したコマンドを版に当てる側 (`applied`・`applied_full`) だけで使う。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
-use vox_model::{PlacementSolver, SourceRange, TimeMap};
+use vox_model::{PlacementSolver, SourceRange, TimeMap, resolve_quantized_time_map};
 
 use crate::note_edit::move_note_start;
 use crate::null_tests::assert_bit_identical;
@@ -18,10 +18,13 @@ use crate::render_playback_tests::{
 };
 use crate::segment_planner::range_of;
 use crate::split_merge_plan_tests::{
-    Random, Song, Span, Spec, T1, fixed_songs, frames_of, merge_songs, output_span, random_song,
-    spans_of,
+    Layers, Random, SETTLED_AROUND, Song, Span, Spec, T1, assert_around_is_settled,
+    assert_starts_settled, both_layers, fixed_songs, frames_of, judge_settled, layers, merge_songs,
+    output_span, quantize_value, random_song, settled, spans_of, unsettled_around,
+    with_random_quantizes,
 };
 use crate::test_support::TempDir;
+use crate::timing_plan::TimingEdit;
 use crate::{
     AnalysisHash, Cents, Command, FrameCount, Note, NoteId, OutputSpan, SourceFrame, TrackId,
     TrackRole,
@@ -150,12 +153,25 @@ fn plan_of(song: &Song, id: u64) -> OnsetPlan {
     plan.expect("計画")
 }
 
+/// 計画が書く値。
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Written {
+    /// 手の値。
+    timings: Vec<(u64, Span)>,
+    /// 触る音符の自動の値 (自動の値のないトラックでは空。 内側の `None` は自動の値なし)。
+    quantizes: Vec<(u64, Option<Span>)>,
+    /// 触らない音符の直す自動の値。
+    settled: Vec<(u64, Option<Span>)>,
+}
+
 /// (`at`, 書く値 (コマンドがなければ `None`), 止まった理由)。
+type Full = (u64, Option<Written>, Option<OnsetStop>);
+/// 自動の値のない曲の `Full`。 書く値は手の値だけ。
 type Got = (u64, Option<Vec<(u64, Span)>>, Option<OnsetStop>);
 
 /// `step` の結果。 コマンドの中身が `step` と一致することも確かめる。
 #[track_caller]
-fn observed(step: OnsetStep, id: u64) -> Got {
+fn full(step: OnsetStep, id: u64) -> Full {
     let at = step.at;
     let written = step.command.map(|command| match command {
         Command::MoveNoteOnset {
@@ -163,16 +179,43 @@ fn observed(step: OnsetStep, id: u64) -> Got {
             note,
             at: moved_to,
             timings,
+            quantizes,
+            settled,
         } => {
             assert_eq!((track, note, moved_to), (T1, NoteId(id), at));
-            timings
-                .iter()
-                .map(|(id, span)| (id.0, (span.start.0, span.len.0)))
-                .collect()
+            let span = |span: OutputSpan| (span.start.0, span.len.0);
+            let values = |values: Vec<(NoteId, Option<OutputSpan>)>| {
+                values
+                    .into_iter()
+                    .map(|(id, value)| (id.0, value.map(span)))
+                    .collect()
+            };
+            Written {
+                timings: timings
+                    .into_iter()
+                    .map(|(id, value)| (id.0, span(value)))
+                    .collect(),
+                quantizes: values(quantizes),
+                settled: values(settled),
+            }
         }
         other => panic!("違うコマンド: {other:?}"),
     });
     (at.0, written, step.stop)
+}
+
+/// 自動の値のない曲の `step` の結果。 自動の値を書かないことも確かめる。
+#[track_caller]
+fn observed(step: OnsetStep, id: u64) -> Got {
+    let (at, written, stop) = full(step, id);
+    let written = written.map(|written| {
+        assert_eq!(
+            (written.quantizes, written.settled),
+            (Vec::new(), Vec::new())
+        );
+        written.timings
+    });
+    (at, written, stop)
 }
 
 /// 作りたての計画に `delta` を 1 回渡した結果。
@@ -181,17 +224,48 @@ fn one_step(song: &Song, id: u64, delta: i64) -> Got {
     observed(plan_of(song, id).step(delta), id)
 }
 
+/// 作りたての計画に `delta` を 1 回渡した結果 (自動の値もある曲)。
+#[track_caller]
+fn one_full(song: &Song, id: u64, delta: i64) -> Full {
+    full(plan_of(song, id).step(delta), id)
+}
+
 /// 計画が返したコマンドを、`Command::apply_to` が使う `move_note_start` で当てた曲。
 #[track_caller]
 fn applied(song: &Song, id: u64, got: &Got) -> Song {
+    let (at, written, stop) = got.clone();
+    let written = written.map(|timings| Written {
+        timings,
+        ..Written::default()
+    });
+    applied_full(song, id, &(at, written, stop))
+}
+
+/// `applied` の、自動の値も当てるもの。
+#[track_caller]
+fn applied_full(song: &Song, id: u64, got: &Full) -> Song {
     let (at, written, _) = got;
     assert!(written.is_some(), "コマンドがない: {got:?}");
     let written = written.as_ref().expect("コマンド");
     let timings: Vec<(NoteId, OutputSpan)> = written
+        .timings
         .iter()
         .map(|&(id, span)| (NoteId(id), output_span(span)))
         .collect();
-    let edited = move_note_start(&song.analysis(), NoteId(id), SourceFrame(*at), &timings);
+    let values = |values: &[(u64, Option<Span>)]| -> Vec<(NoteId, Option<OutputSpan>)> {
+        values
+            .iter()
+            .map(|&(id, value)| (NoteId(id), value.map(output_span)))
+            .collect()
+    };
+    let edited = move_note_start(
+        &song.analysis(),
+        NoteId(id),
+        SourceFrame(*at),
+        &timings,
+        &values(&written.quantizes),
+        &values(&written.settled),
+    );
     let edited = edited.expect("適用できるコマンド");
     let mut song = song.clone();
     song.notes = edited
@@ -534,42 +608,106 @@ fn moved(song: &Song, id: u64, at: u64, values: &[(u64, Span)]) -> Song {
     song
 }
 
-/// 規則 1〜4 を当て、テスト側で動かした版を直接解いて調べる。 保てるなら、書く値を返す。
-fn kept(song: &Song, m0: &TimeMap, id: u64, at: u64) -> Option<Vec<(u64, Span)>> {
-    if song.notes.iter().all(|note| note.timing.manual.is_none()) {
-        return Some(Vec::new());
-    }
-    let index = song.index(id);
-    let joined = index > 0 && song.notes[index - 1].src.end == song.notes[index].src.start;
-    let spans = spans_of(m0);
-    let boundary = m0.output_at(at as f64).round() as i64;
+/// `spans` の番号 `first..=index` (つながった前の音符と、押した音符) の外側の端はそのままに、押した音符の始まりを
+/// `boundary` にした端。 長さが 0 以下の端ができるなら `None`。
+fn with_boundary(spans: &[Span], first: usize, index: usize, boundary: i64) -> Option<Vec<Span>> {
+    let mut expected = spans.to_vec();
     let (start, len) = spans[index];
     let end = start + len as i64;
-    let mut expected = spans.clone();
-    let mut touched: Vec<usize> = vec![index];
     if boundary >= end {
         return None;
     }
     expected[index] = (boundary, (end - boundary) as u64);
-    if joined {
-        let previous_start = spans[index - 1].0;
+    if first < index {
+        let previous_start = spans[first].0;
         if boundary <= previous_start {
             return None;
         }
-        expected[index - 1] = (previous_start, (boundary - previous_start) as u64);
-        touched.insert(0, index - 1);
+        expected[first] = (previous_start, (boundary - previous_start) as u64);
     }
-    let hand = touched
-        .iter()
-        .any(|&at| song.notes[at].timing.manual.is_some());
-    if !hand && moved(song, id, at, &[]).spans() == expected {
-        return Some(Vec::new());
+    Some(expected)
+}
+
+/// design doc の自動の値の段と規則 1〜4 を発音位置に当て、テスト側で動かした版を直接解いて調べる。 保てるなら書く
+/// 値を、保てないなら止まった段の理由を返す。
+fn direct(song: &Song, m0: &TimeMap, id: u64, at: u64) -> Result<Written, OnsetStop> {
+    let hand_placed = song.notes.iter().any(|note| note.timing.manual.is_some());
+    if !hand_placed && !song.has_quantize() {
+        return Ok(Written::default());
     }
-    let values: Vec<(u64, Span)> = touched
+    let index = song.index(id);
+    let joined = index > 0 && song.notes[index - 1].src.end == song.notes[index].src.start;
+    let first = if joined { index - 1 } else { index };
+    let touched: Vec<u64> = song.notes[first..=index]
         .iter()
-        .map(|&at| (song.notes[at].id.0, expected[at]))
+        .map(|note| note.id.0)
         .collect();
-    (moved(song, id, at, &values).spans() == expected).then_some(values)
+
+    // 自動の値の段
+    let mut quantizes = Vec::new();
+    if song.has_quantize() {
+        let stopped = OnsetStop::MovesCorrectedPosition;
+        let q0 = song.with_input(resolve_quantized_time_map);
+        let boundary = q0.output_at(at as f64).round() as i64;
+        let expected = with_boundary(&spans_of(&q0), first, index, boundary).ok_or(stopped)?;
+        let src_end = song.src(index).1;
+        if at >= src_end {
+            return Err(stopped);
+        }
+        for touched in first..=index {
+            let (start, end) = if touched == index {
+                (at, src_end)
+            } else {
+                (song.src(touched).0, at)
+            };
+            let value = quantize_value(expected[touched], start, end);
+            quantizes.push((song.notes[touched].id.0, value));
+        }
+        let version = moved(song, id, at, &[]).quantized(&quantizes);
+        if version.quantized_spans() != expected {
+            return Err(stopped);
+        }
+    }
+    // 触らない音符の値は、操作の前の版で P1 に合わせる
+    let settled = judge_settled(song, &touched);
+    let written = |timings| Written {
+        timings,
+        quantizes: quantizes.clone(),
+        settled: settled.clone(),
+    };
+
+    // 手の値の段
+    if !hand_placed {
+        return Ok(written(Vec::new()));
+    }
+    let stopped = OnsetStop::MovesHeardPosition;
+    let boundary = m0.output_at(at as f64).round() as i64;
+    let expected = with_boundary(&spans_of(m0), first, index, boundary).ok_or(stopped)?;
+    let spans = |values: &[(u64, Span)]| {
+        moved(song, id, at, values)
+            .quantized(&quantizes)
+            .quantized(&settled)
+            .spans()
+    };
+    let hand = song.notes[first..=index]
+        .iter()
+        .any(|note| note.timing.manual.is_some());
+    if !hand && spans(&[]) == expected {
+        return Ok(written(Vec::new()));
+    }
+    let values: Vec<(u64, Span)> = (first..=index)
+        .map(|touched| (song.notes[touched].id.0, expected[touched]))
+        .collect();
+    if spans(&values) == expected {
+        Ok(written(values))
+    } else {
+        Err(stopped)
+    }
+}
+
+/// `direct` の、保てるかと書く手の値だけ。
+fn kept(song: &Song, m0: &TimeMap, id: u64, at: u64) -> Option<Vec<(u64, Span)>> {
+    direct(song, m0, id, at).ok().map(|written| written.timings)
 }
 
 const HOP: u64 = 5;
@@ -593,8 +731,12 @@ struct Walk {
     reason: OnsetStop,
     /// 今の位置から限界へ、保てる境が続く最後。
     reached: u64,
+    /// `reached` の次の境で保てなかった理由。
+    blocked: Option<OnsetStop>,
     /// 途切れた先で、また保てる境の数。
     beyond: usize,
+    /// `reached` までの位置で書く値。
+    written: HashMap<u64, Written>,
 }
 
 fn walk(song: &Song, m0: &TimeMap, id: u64, later: bool) -> Walk {
@@ -639,27 +781,32 @@ fn walk(song: &Song, m0: &TimeMap, id: u64, later: bool) -> Walk {
         positions.reverse();
     }
     let mut reached = start;
-    let mut blocked = false;
+    let mut blocked = None;
     let mut beyond = 0;
+    let mut written = HashMap::new();
     for position in positions {
-        let keeps = kept(song, m0, id, position).is_some();
-        match (blocked, keeps) {
-            (false, true) => reached = position,
-            (false, false) => blocked = true,
-            (true, true) => beyond += 1,
-            (true, false) => {}
+        match (blocked, direct(song, m0, id, position)) {
+            (None, Ok(values)) => {
+                reached = position;
+                written.insert(position, values);
+            }
+            (None, Err(stop)) => blocked = Some(stop),
+            (Some(_), Ok(_)) => beyond += 1,
+            (Some(_), Err(_)) => {}
         }
     }
     Walk {
         limit,
         reason,
         reached,
+        blocked,
         beyond,
+        written,
     }
 }
 
 /// 移動量 `delta` の、テスト側の結果。
-fn expected(song: &Song, m0: &TimeMap, id: u64, delta: i64, walks: &[Walk; 2]) -> Got {
+fn expected(song: &Song, m0: &TimeMap, id: u64, delta: i64, walks: &[Walk; 2]) -> Full {
     let index = song.index(id);
     let start = song.notes[index].src.start.0;
     if delta == 0 {
@@ -687,9 +834,9 @@ fn expected(song: &Song, m0: &TimeMap, id: u64, delta: i64, walks: &[Walk; 2]) -
     } else if at == goal {
         Some(walk.reason)
     } else {
-        Some(OnsetStop::MovesHeardPosition)
+        Some(walk.blocked.expect("保てなかった境"))
     };
-    let written = (at != start).then(|| kept(song, m0, id, at).expect("保てる位置"));
+    let written = (at != start).then(|| walk.written[&at].clone());
     (at, written, stop)
 }
 
@@ -805,14 +952,14 @@ fn o7_every_movement_matches_the_direct_check() {
             let mut plan = plan_of(song, id);
             for delta in outward(from + 30, len as i64 + 30) {
                 assert_eq!(
-                    observed(plan.step(delta), id),
+                    full(plan.step(delta), id),
                     expected(song, &m0, id, delta, &walks),
                     "曲 {number}、音符 {id}、移動量 {delta}"
                 );
             }
             for delta in [-100_000, 100_000] {
                 assert_eq!(
-                    one_step(song, id, delta),
+                    one_full(song, id, delta),
                     expected(song, &m0, id, delta, &walks),
                     "曲 {number}、音符 {id}、移動量 {delta} を 1 回で"
                 );
@@ -978,11 +1125,408 @@ fn o11_a_carried_note_keeps_its_ends_and_the_others() {
     }
 }
 
+// ---- f138: 自動の値を持つ音符 ----
+
+/// 値を `quantizes` の自動の値だけにした `Written`。
+fn corrected(quantizes: &[(u64, Option<Span>)]) -> Option<Written> {
+    Some(Written {
+        quantizes: quantizes.to_vec(),
+        ..Written::default()
+    })
+}
+
+/// 手の値と自動の値を書く `Written`。
+fn layered(timings: &[(u64, Span)], quantizes: &[(u64, Option<Span>)]) -> Option<Written> {
+    Some(Written {
+        timings: timings.to_vec(),
+        quantizes: quantizes.to_vec(),
+        settled: Vec::new(),
+    })
+}
+
+/// 版 `song` に手の値がなく、自動の値の開始がすべて P1 と一致し、聞こえる端が `spans` であることを確かめる。
+#[track_caller]
+fn assert_corrected_spans(song: &Song, spans: &[Span]) {
+    assert!(song.notes.iter().all(|note| note.timing.manual.is_none()));
+    assert_starts_settled(song);
+    assert_eq!(song.quantized_spans(), spans);
+    assert_eq!(song.spans(), spans);
+}
+
+#[test]
+fn u5_moving_the_line_of_a_quantized_note_keeps_every_end() {
+    // B の自動の値は 500 を 600 にする。 B の出だしの終わりは、元音源の 550
+    let song = hop5(
+        1600,
+        &[(100, 400, None), (500, 800, None), (1200, 1400, None)],
+    )
+    .quantized(&[(2, Some((600, 300)))]);
+    assert_eq!(song.spans(), vec![(100, 300), (600, 300), (1200, 200)]);
+    for (delta, at, value) in [
+        (45, 545, (645, 255)),
+        (50, 550, (650, 250)),
+        (55, 555, (655, 245)),
+        // A との間は出力で 2 倍に伸びているので、10 動かすと元音源では 5
+        (-10, 495, (590, 310)),
+    ] {
+        let got = one_full(&song, 2, delta);
+        assert_eq!(
+            got,
+            (at, corrected(&[(2, Some(value))]), None),
+            "移動量 {delta}"
+        );
+        let moved = applied_full(&song, 2, &got);
+        assert_eq!(src_of(&moved, 2), (at, 800), "移動量 {delta}");
+        assert_corrected_spans(&moved, &[(100, 300), value, (1200, 200)]);
+    }
+}
+
+#[test]
+fn u3_u5_a_joined_front_note_and_a_stretched_neighbor_get_quantizes() {
+    // B の自動の値は 1300 を 1350 にする。 値のない A は 50 伸びる
+    let song = Song::new(
+        3000,
+        &[(1000, 1300, None), (1300, 1600, None), (2000, 2300, None)],
+    )
+    .quantized(&[(2, Some((1350, 300)))]);
+    assert_eq!(song.spans(), vec![(1000, 350), (1350, 300), (2000, 300)]);
+    // B の線。 つながった前の A にも値を書く
+    for (delta, at, front, back) in [
+        (10, 1310, (1000, 360), (1360, 290)),
+        (-12, 1290, (1000, 338), (1338, 312)),
+    ] {
+        let got = one_full(&song, 2, delta);
+        let written = corrected(&[(1, Some(front)), (2, Some(back))]);
+        assert_eq!(got, (at, written, None), "移動量 {delta}");
+        let moved = applied_full(&song, 2, &got);
+        assert_corrected_spans(&moved, &[front, back, (2000, 300)]);
+    }
+    // A の線。 押した音符が、隣の補正のために伸びている
+    for (delta, at, value) in [(10, 1010, (1010, 340)), (-10, 990, (990, 360))] {
+        let got = one_full(&song, 1, delta);
+        assert_eq!(
+            got,
+            (at, corrected(&[(1, Some(value))]), None),
+            "移動量 {delta}"
+        );
+        let moved = applied_full(&song, 1, &got);
+        assert_corrected_spans(&moved, &[value, (1350, 300), (2000, 300)]);
+    }
+    // 伸び縮みが 0 フレーム。 C は元の位置にあるので、値は要らない
+    let got = one_full(&song, 3, 5);
+    assert_eq!(got, (2005, corrected(&[(3, None)]), None));
+
+    // 伸び縮みが 1 フレーム
+    let song = Song::new(3000, &[(1000, 1300, None), (1300, 1600, None)])
+        .quantized(&[(2, Some((1301, 300)))]);
+    assert_eq!(song.spans(), vec![(1000, 301), (1301, 300)]);
+    let got = one_full(&song, 2, 5);
+    let written = corrected(&[(1, Some((1000, 306))), (2, Some((1306, 295)))]);
+    assert_eq!(got, (1305, written, None));
+}
+
+#[test]
+fn u3_u5_a_note_past_the_source_end_is_compared_with_the_clipped_src() {
+    // B の元の範囲 [400, 1100) は、音源の長さ 1000 を超える
+    let song = |quantizes: &[(u64, Option<Span>)]| {
+        Song::new(1000, &[(100, 300, None), (400, 1100, None)]).quantized(quantizes)
+    };
+    // 値のない B を動かすと、聞こえる端は切った後の範囲 [410, 1000) と同じなので、値を書かない
+    let plain = song(&[(1, Some((120, 200)))]);
+    assert_eq!(plain.spans(), vec![(120, 200), (400, 600)]);
+    let got = one_full(&plain, 2, 10);
+    assert_eq!(got, (410, corrected(&[(2, None)]), None));
+    assert_corrected_spans(&applied_full(&plain, 2, &got), &[(120, 200), (410, 590)]);
+    // 値を持つ B は、動かした後の聞こえる端を書く
+    let early = song(&[(2, Some((380, 600)))]);
+    assert_eq!(early.spans(), vec![(100, 200), (380, 620)]);
+    let got = one_full(&early, 2, 40);
+    assert_eq!(got, (440, corrected(&[(2, Some((420, 580)))]), None));
+    assert_corrected_spans(&applied_full(&early, 2, &got), &[(100, 200), (420, 580)]);
+}
+
+#[test]
+fn moving_a_line_rewrites_the_unsettled_quantizes_of_untouched_notes() {
+    let song = unsettled_around();
+    let got = one_full(&song, 3, 5);
+    let written = Some(Written {
+        quantizes: vec![(2, None), (3, None)],
+        settled: SETTLED_AROUND.to_vec(),
+        ..Written::default()
+    });
+    assert_eq!(got, (555, written, None));
+    let moved = applied_full(&song, 3, &got);
+    assert_around_is_settled(&moved);
+    assert_eq!(
+        moved.spans(),
+        vec![
+            (0, 300),
+            (400, 155),
+            (555, 145),
+            (1000, 100),
+            (1110, 300),
+            (2020, 300)
+        ]
+    );
+}
+
+#[test]
+fn u4_moving_the_line_with_both_layers_returns_to_p1_after_a_reset() {
+    // A は両方の値を持つ。 B は A の手の値のために縮んでいる
+    let stretched = Song::new(3000, &[(1000, 1300, Some((1050, 300))), (1300, 1600, None)])
+        .quantized(&[(1, Some((1020, 300)))]);
+    assert_eq!(stretched.quantized_spans(), vec![(1020, 280), (1300, 300)]);
+    assert_eq!(stretched.spans(), vec![(1050, 300), (1350, 250)]);
+    let got = one_full(&stretched, 2, 10);
+    let written = layered(
+        &[(1, (1050, 310)), (2, (1360, 240))],
+        &[(1, Some((1020, 290))), (2, None)],
+    );
+    assert_eq!(got, (1310, written, None));
+    let moved = applied_full(&stretched, 2, &got);
+    assert_eq!(moved.spans(), vec![(1050, 310), (1360, 240)]);
+    // 「タイミングを元に戻す」と同じく手の値を消すと、操作の前の補正だけの配置を、新しい境で分けた位置になる
+    assert_eq!(
+        moved.without_manuals().spans(),
+        vec![(1020, 290), (1310, 290)]
+    );
+
+    // D は値の 1500 に置けず 1550 にいる。 その線を動かす
+    let displaced = both_layers();
+    assert_eq!(
+        displaced.quantized_spans(),
+        vec![(1020, 280), (1300, 300), (1600, 300)]
+    );
+    assert_eq!(
+        displaced.spans(),
+        vec![(1350, 100), (1450, 100), (1550, 300)]
+    );
+    let got = one_full(&displaced, 3, 20);
+    let written = layered(
+        &[(2, (1450, 120)), (3, (1570, 280))],
+        &[(2, None), (3, None)],
+    );
+    assert_eq!(got, (1620, written, None));
+    let moved = applied_full(&displaced, 3, &got);
+    assert_eq!(moved.spans(), vec![(1350, 100), (1450, 120), (1570, 280)]);
+    assert_eq!(
+        moved.without_manuals().spans(),
+        vec![(1020, 280), (1300, 320), (1620, 280)]
+    );
+}
+
+#[test]
+fn u10_the_stop_tells_which_stage_blocked_the_line() {
+    let corrected_stop = Some(OnsetStop::MovesCorrectedPosition);
+    let heard_stop = Some(OnsetStop::MovesHeardPosition);
+    // B の線を前へ動かすと、縮んでいる A が最短の 100 になる位置で止まる
+    let song = |manual, quantize: Option<Span>| {
+        Song::new(3000, &[(1000, 1300, None), (1300, 1600, manual)]).quantized(&[(2, quantize)])
+    };
+    // 自動の値だけ
+    let quantized = song(None, Some((1200, 300)));
+    assert_eq!(quantized.spans(), vec![(1000, 200), (1200, 300)]);
+    let written = corrected(&[(1, Some((1000, 100))), (2, Some((1100, 400)))]);
+    assert_eq!(one_full(&quantized, 2, -100), (1133, written.clone(), None));
+    assert_eq!(
+        one_full(&quantized, 2, -101),
+        (1133, written, corrected_stop)
+    );
+    // 手の値だけ。 配置は同じ
+    let manual = song(Some((1200, 300)), None);
+    assert_eq!(manual.spans(), vec![(1000, 200), (1200, 300)]);
+    let written = layered(&[(1, (1000, 100)), (2, (1100, 400))], &[]);
+    assert_eq!(one_full(&manual, 2, -100), (1133, written.clone(), None));
+    assert_eq!(one_full(&manual, 2, -101), (1133, written, heard_stop));
+    // 両方で、どちらの段も同じ位置で止まる。 先に調べる自動の値の段の理由になる
+    let both = song(Some((1200, 300)), Some((1200, 300)));
+    let written = layered(
+        &[(1, (1000, 100)), (2, (1100, 400))],
+        &[(1, Some((1000, 100))), (2, Some((1100, 400)))],
+    );
+    assert_eq!(one_full(&both, 2, -100), (1133, written.clone(), None));
+    assert_eq!(one_full(&both, 2, -101), (1133, written, corrected_stop));
+    // 両方で、手の値の段が先の位置 (1133) で、自動の値の段がその向こう (1112) で止まる。 線が止まるのは手の値の段。
+    // 自動の値の段でも保てない位置まで動かしても、止まった境の理由のまま
+    let tight = song(Some((1200, 300)), Some((1250, 300)));
+    let written = layered(
+        &[(1, (1000, 100)), (2, (1100, 400))],
+        &[(1, Some((1000, 116))), (2, Some((1116, 434)))],
+    );
+    assert_eq!(one_full(&tight, 2, -100), (1133, written.clone(), None));
+    assert_eq!(
+        one_full(&tight, 2, -101),
+        (1133, written.clone(), heard_stop)
+    );
+    assert_eq!(one_full(&tight, 2, -300), (1133, written, heard_stop));
+    let without_manual = song(None, Some((1250, 300)));
+    let (at, _, stop) = one_full(&without_manual, 2, -300);
+    assert_eq!((at, stop), (1112, corrected_stop));
+}
+
+/// `brute_songs` に乱数の自動の値を足した曲。 補正が値を書いた版の状態に直したものと、直していないもの。
+fn quantized_brute_songs() -> Vec<Song> {
+    let mut random = Random(0x2468_ACE0_1357_9BDF);
+    let mut songs = Vec::new();
+    for song in brute_songs() {
+        let song = with_random_quantizes(song, &mut random);
+        if !song.has_quantize() {
+            continue;
+        }
+        songs.push(settled(song.clone()));
+        songs.push(song);
+    }
+    songs
+}
+
+#[test]
+fn u6_every_movement_matches_the_direct_check_with_quantizes() {
+    // (まったく動けない、途中で止まる、限界まで動ける) の数。 音符と向きごと
+    let mut counts = (0, 0, 0);
+    // 止まった段の数。 [自動の値の段, 手の値の段]
+    let mut stops = [0, 0];
+    // 書く値の数。 [手の値あり, 自動の値あり, 触らない音符の直しあり]
+    let mut writes = [0, 0, 0];
+    let mut beyond = 0;
+    // コマンドを当てた版を調べた位置の数
+    let mut applied = 0;
+    for (number, song) in quantized_brute_songs().iter().enumerate() {
+        let m0 = song.time_map();
+        for note in &song.notes {
+            let id = note.id.0;
+            let walks = [walk(song, &m0, id, false), walk(song, &m0, id, true)];
+            let start = note.src.start.0;
+            for walk in walks.iter().filter(|walk| walk.limit != start) {
+                beyond += walk.beyond;
+                if walk.reached == start {
+                    counts.0 += 1;
+                } else if walk.reached != walk.limit {
+                    counts.1 += 1;
+                } else {
+                    counts.2 += 1;
+                }
+                stops[0] += usize::from(walk.blocked == Some(OnsetStop::MovesCorrectedPosition));
+                stops[1] += usize::from(walk.blocked == Some(OnsetStop::MovesHeardPosition));
+                for written in walk.written.values() {
+                    writes[0] += usize::from(!written.timings.is_empty());
+                    writes[1] +=
+                        usize::from(written.quantizes.iter().any(|(_, value)| value.is_some()));
+                    writes[2] += usize::from(!written.settled.is_empty());
+                }
+            }
+            let (from, len) = spans_of(&m0)[song.index(id)];
+            let mut plan = plan_of(song, id);
+            // 値を書く位置は、1 回ずつコマンドを当てて、自動の値と置かれた位置の一致も確かめる
+            let mut checked = HashSet::new();
+            for delta in outward(from + 30, len as i64 + 30) {
+                let got = full(plan.step(delta), id);
+                assert_eq!(
+                    got,
+                    expected(song, &m0, id, delta, &walks),
+                    "曲 {number} {:?}、音符 {id}、移動量 {delta}",
+                    song.contents()
+                );
+                if got.1.is_some() && checked.insert(got.0) {
+                    assert_starts_settled(&applied_full(song, id, &got));
+                    applied += 1;
+                }
+            }
+            for delta in [-100_000, 100_000] {
+                assert_eq!(
+                    one_full(song, id, delta),
+                    expected(song, &m0, id, delta, &walks),
+                    "曲 {number} {:?}、音符 {id}、移動量 {delta} を 1 回で",
+                    song.contents()
+                );
+            }
+        }
+    }
+    assert!(applied > 1000, "当てた版が少ない: {applied}");
+    assert!(
+        counts.0 > 20 && counts.1 > 20 && counts.2 > 20,
+        "総当たりが偏っている: {counts:?}"
+    );
+    assert!(
+        stops.iter().all(|&count| count > 20),
+        "止まる段が偏っている: {stops:?}"
+    );
+    assert!(
+        writes.iter().all(|&count| count > 20),
+        "書く値が偏っている: {writes:?}"
+    );
+    assert!(beyond > 0, "途切れた先でまた保てる場面がない");
+}
+
+#[test]
+fn u8_undo_and_redo_restore_both_layers_after_moving_a_line() {
+    let tmp = TempDir::new("onset-plan-quantized");
+    let mut rig = Rig::new(&tmp);
+    // 音符 2 ([9600, 14400)) は、自動の値で 480 後ろにいる
+    rig.show(phrases_with(|mut note| {
+        if note.id == NoteId(2) {
+            note.timing.quantize = Some(output_span((10_080, 4_800)));
+        }
+        note
+    }));
+    let track = rig.loaded.track;
+    // さらに 480 後ろへ手で動かし、両方の値を持たせる
+    let plan = rig
+        .loaded
+        .session
+        .plan_timing(track, &[NoteId(2)], TimingEdit::Move);
+    let step = plan.expect("計画").step(480);
+    assert!(rig.loaded.session.apply(step.command.expect("コマンド")));
+    let before = layers(&rig.loaded.session, track);
+    let row = |id, quantize, manual, p1, m0| -> Layers { (id, quantize, manual, p1, m0) };
+    assert_eq!(
+        before[..2],
+        [
+            row(1, None, None, (4_800, 5_280), (4_800, 5_760)),
+            row(
+                2,
+                Some((10_080, 4_800)),
+                Some((10_560, 4_800)),
+                (10_080, 4_800),
+                (10_560, 4_800)
+            ),
+        ]
+    );
+
+    drag_onset(&mut rig, 2, 480);
+    let moved = layers(&rig.loaded.session, track);
+    assert_eq!(
+        moved[..2],
+        [
+            row(
+                1,
+                Some((4_800, 5_760)),
+                Some((4_800, 6_240)),
+                (4_800, 5_760),
+                (4_800, 6_240)
+            ),
+            row(
+                2,
+                Some((10_560, 4_320)),
+                Some((11_040, 4_320)),
+                (10_560, 4_320),
+                (11_040, 4_320)
+            ),
+        ]
+    );
+    assert_eq!(moved[2..], before[2..]);
+    assert!(rig.loaded.session.undo());
+    assert_eq!(layers(&rig.loaded.session, track), before);
+    assert!(rig.loaded.session.redo());
+    assert_eq!(layers(&rig.loaded.session, track), moved);
+}
+
 // ---- `PlacementSolver::move_note_start` ----
 
 #[test]
 fn moved_solver_has_the_material_of_the_moved_version() {
     let mut random = Random(0x1111_2222_3333_4444);
+    // 口に渡す自動の値は別の乱数で作る (曲の作り方を変えない)
+    let mut value_random = Random(0x5555_6666_7777_8888);
     let mut songs = fixed_songs();
     songs.extend(merge_songs());
     songs.extend((0..80).map(|_| random_song(&mut random)));
@@ -1000,6 +1544,8 @@ fn moved_solver_has_the_material_of_the_moved_version() {
     let mut gaps = (0, 0, 0);
     // 自動の値で配置が `src` と違った位置の数
     let mut moved_homes = 0;
+    // 渡した自動の値で押した音符の配置が `src` と違った位置の数と、間のある前の音符の値を渡した位置の数
+    let (mut given_homes, mut given_apart) = (0, 0);
     for (number, song) in songs.iter().enumerate() {
         let solver = song.with_input(PlacementSolver::new).expect("順に並ぶ");
         for (index, note) in song.notes.iter().enumerate() {
@@ -1026,9 +1572,22 @@ fn moved_solver_has_the_material_of_the_moved_version() {
                 .filter(|&p| lowest <= p && p < end)
                 .collect();
             for at in positions {
-                let got =
-                    song.with_input(|input| solver.move_note_start(index, SourceFrame(at), input));
-                let expected = moved(song, note.id.0, at, &[])
+                // 渡す自動の値は、動かした後の `src` から始まりをずらすか、なし
+                let mut given = |start: u64, end: u64| {
+                    let offset = value_random.pick(&[None, Some(-60i64), Some(60)]);
+                    offset.map(|offset| output_span((start as i64 + offset, end - start)))
+                };
+                let front = previous.and_then(|src| given(src.start.0, at));
+                let pressed = given(at, end);
+                let got = song.with_input(|input| {
+                    solver.move_note_start(index, SourceFrame(at), input, [front, pressed])
+                });
+                let mut expected_song = moved(song, note.id.0, at, &[]);
+                expected_song.notes[index].timing.quantize = pressed;
+                if joined {
+                    expected_song.notes[index - 1].timing.quantize = front;
+                }
+                let expected = expected_song
                     .with_input(PlacementSolver::new)
                     .expect("順に並ぶ");
                 assert!(got.is_some(), "曲 {number}、番号 {index}、位置 {at}");
@@ -1039,6 +1598,12 @@ fn moved_solver_has_the_material_of_the_moved_version() {
                     "曲 {number}、番号 {index}、位置 {at}"
                 );
                 assert_eq!(got.home().len(), got.notes().len());
+                given_homes += usize::from(
+                    pressed.is_some()
+                        && u64::try_from(got.home()[index].start.0)
+                            != Ok(got.notes()[index].src.start.0),
+                );
+                given_apart += usize::from(!joined && front.is_some());
                 moved_homes += usize::from(
                     got.home()
                         .iter()
@@ -1060,6 +1625,10 @@ fn moved_solver_has_the_material_of_the_moved_version() {
         "間の長さが偏っている: {gaps:?}"
     );
     assert!(moved_homes > 100, "自動の値で動く曲が少ない: {moved_homes}");
+    assert!(
+        given_homes > 100 && given_apart > 100,
+        "渡した自動の値が偏っている: {given_homes} {given_apart}"
+    );
 }
 
 #[test]
@@ -1070,7 +1639,7 @@ fn moved_solver_refuses_positions_outside_the_two_notes() {
     );
     let solver = song.with_input(PlacementSolver::new).expect("順に並ぶ");
     let accepts = |index: usize, at: u64| {
-        song.with_input(|input| solver.move_note_start(index, SourceFrame(at), input))
+        song.with_input(|input| solver.move_note_start(index, SourceFrame(at), input, [None, None]))
             .is_some()
     };
     // つながった前の音符の始まりより後ろ、自分の終わりより前
@@ -1090,7 +1659,7 @@ fn moved_solver_refuses_positions_outside_the_two_notes() {
             frames: None,
             ..input.clone()
         };
-        solver.move_note_start(1, SourceFrame(300), &input)
+        solver.move_note_start(1, SourceFrame(300), &input, [None, None])
     });
     assert!(without_frames.is_none());
 }
@@ -1317,18 +1886,38 @@ fn long_song(count: u64, len_of: impl Fn(u64) -> u64) -> Song {
 #[ignore = "速さの計測。 --release で実行する"]
 fn measure_onset_plan_with_3000_notes() {
     // 動かすのは中ほどの組の後ろの音符。 この組だけ長くして、200 境 (1000 フレーム) を動かせるようにする
-    let song = long_song(3000, |index| {
+    let manual = long_song(3000, |index| {
         if index == 1500 || index == 1501 {
             1500
         } else {
             300
         }
     });
+    // すべての音符が、手の値と同じ位置の自動の値も持つ曲と、自動の値だけを持つ曲
+    let mut both = manual.clone();
+    for note in &mut both.notes {
+        note.timing.quantize = note.timing.manual;
+    }
+    let mut quantized = both.clone();
+    for note in &mut quantized.notes {
+        note.timing.manual = None;
+    }
+    for (label, song) in [
+        ("手の値", &manual),
+        ("両方の値", &both),
+        ("自動の値", &quantized),
+    ] {
+        measure_onset_plan(label, song);
+    }
+}
+
+fn measure_onset_plan(label: &str, song: &Song) {
     let id = 1502;
     let start = song.notes[song.index(id)].src.start.0;
     let analysis = song.analysis();
     let m0 = song.time_map();
     let mut created = Vec::new();
+    let mut first = Vec::new();
     let mut stepped = Vec::new();
     let mut again = Vec::new();
     for _ in 0..10 {
@@ -1345,22 +1934,27 @@ fn measure_onset_plan_with_3000_notes() {
         });
         created.push(began.elapsed());
         let mut plan = plan.expect("計画");
+        // 1 境だけ
+        let began = Instant::now();
+        let step = plan.step(5);
+        first.push(began.elapsed());
+        assert_eq!((step.at.0, step.stop), (start + 5, None), "{label}");
         let began = Instant::now();
         let step = plan.step(1000);
         stepped.push(began.elapsed());
-        assert_eq!((step.at.0, step.stop), (start + 1000, None));
+        assert_eq!((step.at.0, step.stop), (start + 1000, None), "{label}");
         assert!(step.command.is_some());
         // 調べ済みの位置へ戻る
         let began = Instant::now();
         let step = plan.step(500);
         again.push(began.elapsed());
-        assert_eq!((step.at.0, step.stop), (start + 500, None));
+        assert_eq!((step.at.0, step.stop), (start + 500, None), "{label}");
     }
-    created.sort();
-    stepped.sort();
-    again.sort();
+    for times in [&mut created, &mut first, &mut stepped, &mut again] {
+        times.sort();
+    }
     eprintln!(
-        "3000 音符: 計画を作る 中央値 {:?}、200 境を 1 回で 中央値 {:?}・最大 {:?}、調べ済みへ戻る 中央値 {:?}",
-        created[5], stepped[5], stepped[9], again[5]
+        "3000 音符 ({label}): 計画を作る 中央値 {:?}、1 境を進む step 中央値 {:?}、残り 199 境を 1 回で 中央値 {:?}・最大 {:?}、調べ済みへ戻る 中央値 {:?}",
+        created[5], first[5], stepped[5], stepped[9], again[5]
     );
 }

@@ -83,6 +83,9 @@ pub fn onset_stop_message(stop: OnsetStop) -> &'static str {
         OnsetStop::SongStart => {
             "曲の頭に届いたため、これ以上動かせません。トラック全体をずらすときは、「詳細」の「開始位置」を変えてください。"
         }
+        OnsetStop::MovesCorrectedPosition => {
+            "この音符か近くの音符のタイミングを補正してあるため、これ以上動かせません。先にその音符を選び、「詳細」の「選択中の音符の補正を消す」を使うと動かせます。音の高さの補正も一緒に消えます。"
+        }
         OnsetStop::MovesHeardPosition => {
             "この音符か近くの音符のタイミングを変えてあるため、これ以上動かせません。先にその音符の「タイミングを元に戻す」を使うと動かせます。"
         }
@@ -442,6 +445,10 @@ mod tests {
             (
                 OnsetStop::SongStart,
                 "曲の頭に届いたため、これ以上動かせません。トラック全体をずらすときは、「詳細」の「開始位置」を変えてください。",
+            ),
+            (
+                OnsetStop::MovesCorrectedPosition,
+                "この音符か近くの音符のタイミングを補正してあるため、これ以上動かせません。先にその音符を選び、「詳細」の「選択中の音符の補正を消す」を使うと動かせます。音の高さの補正も一緒に消えます。",
             ),
             (
                 OnsetStop::MovesHeardPosition,

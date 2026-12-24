@@ -1,18 +1,20 @@
-//! 分割と結合の計画のテスト (f120 の M1〜M5・M8・M9)。
+//! 分割と結合の計画のテスト (f120 の M1〜M5・M8・M9 と、f138 の U1〜U4・U6〜U8)。
 //!
-//! 期待値は literal か、テスト側で分けた版 (`Song::split`)・まとめた版 (`Song::joined`) を `resolve_time_map` で
-//! 直接解いて作る。 期待値を作るのに、`split_merge_plan.rs` と `note_edit.rs` の関数は使わない。
-//! `note_edit::merge_notes` は、計画が返したコマンドを版に当てる側 (`Song::applied`) だけで使う。
+//! 期待値は literal か、テスト側で分けた版 (`Song::split`)・まとめた版 (`Song::joined`) を `resolve_time_map` と
+//! `resolve_quantized_time_map` で直接解いて作る。 期待値を作るのに、`split_merge_plan.rs` と `note_edit.rs` の関数は使わない。
+//! `note_edit::split_note`・`merge_notes` は、計画が返したコマンドを版に当てる側 (`Song::applied_split`・`applied`)
+//! だけで使う。
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
 use vox_model::{
-    FrameClass, PlacementSolver, TimeMap, TimeMapInput, TimeMapParams, resolve_time_map,
+    FrameClass, PlacementSolver, TimeMap, TimeMapInput, TimeMapParams, resolve_quantized_time_map,
+    resolve_time_map, settle_quantizes,
 };
 
-use crate::note_edit::merge_notes;
+use crate::note_edit::{merge_notes, split_note};
 use crate::project_tests;
 use crate::render_playback_tests::{Rig, note, phrases_with};
 use crate::split_merge_plan::{MergeDecision, plan_merge, plan_split};
@@ -35,6 +37,28 @@ pub(crate) type Spec = (u64, u64, Option<(i64, u64)>);
 pub(crate) type Span = (i64, u64);
 /// 分割できるなら `Some`。 中身は前後の 2 つに書く値 (書かなければ `None`)。
 type Outcome = Option<Option<[Span; 2]>>;
+
+/// 分割の計画が書く、前後の 2 つの手の値 (書かなければ `None`) と自動の値 (自動の値のないトラックでは `None`。
+/// 内側の `None` は自動の値なし) と、触らない音符の直す自動の値。
+#[derive(Debug, Clone, PartialEq)]
+struct SplitPlan {
+    timings: Option<[Span; 2]>,
+    quantizes: Option<[Option<Span>; 2]>,
+    settled: Vec<(u64, Option<Span>)>,
+}
+
+/// 分割できない理由。 端の外の位置か、自動の値の段か、手の値の段。
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Stage {
+    Range,
+    Quantize,
+    Manual,
+}
+
+/// 聞こえる位置 (開始, 長さ) を自動の値にしたもの。 元の範囲 [`src_start`, `src_end`) と同じなら、自動の値はない。
+pub(crate) fn quantize_value((start, len): Span, src_start: u64, src_end: u64) -> Option<Span> {
+    (start != src_start as i64 || len != src_end - src_start).then_some((start, len))
+}
 
 pub(crate) fn output_span((start, len): Span) -> OutputSpan {
     OutputSpan {
@@ -72,7 +96,8 @@ pub(crate) fn frames_of(
     let len = usize::try_from(source_len).expect("曲の長さ");
     let mut samples = vec![FrameClass::Silence; len];
     for &(start, end) in notes {
-        samples[start as usize..end as usize].fill(FrameClass::Voiced);
+        // 音源の長さを超える音符は、音源の終わりまで
+        samples[start as usize..len.min(end as usize)].fill(FrameClass::Voiced);
     }
     for &(start, end) in unvoiced {
         samples[start as usize..end as usize].fill(FrameClass::Unvoiced);
@@ -191,7 +216,71 @@ impl Song {
         index.expect("知っている音符")
     }
 
-    /// テスト側の分割。 音符 `id` を `at` で分け、前後の `manual` を `values` にした曲。
+    /// 音符の自動の値を `values` (識別子, 値) にした曲。
+    pub(crate) fn quantized(mut self, values: &[(u64, Option<Span>)]) -> Song {
+        for &(id, value) in values {
+            let index = self.index(id);
+            self.notes[index].timing.quantize = value.map(output_span);
+        }
+        self
+    }
+
+    /// 音符 `index` の元の範囲 (音源の長さで切ったもの)。
+    pub(crate) fn src(&self, index: usize) -> (u64, u64) {
+        let src = self.notes[index].src;
+        (
+            src.start.0.min(self.source_len),
+            src.end.0.min(self.source_len),
+        )
+    }
+
+    /// 計画どおりに、`note_edit::split_note` で音符 `id` を `at` で分けた曲。
+    #[track_caller]
+    fn applied_split(&self, id: u64, at: u64, plan: &SplitPlan) -> Song {
+        let settled: Vec<(NoteId, Option<OutputSpan>)> = plan
+            .settled
+            .iter()
+            .map(|&(id, value)| (NoteId(id), value.map(output_span)))
+            .collect();
+        let edited = split_note(
+            &self.analysis(),
+            NoteId(id),
+            SourceFrame(at),
+            plan.timings.map(|spans| spans.map(output_span)),
+            plan.quantizes
+                .map(|values| values.map(|value| value.map(output_span))),
+            &settled,
+        );
+        self.with_analysis(&edited.expect("適用できるコマンド"))
+    }
+
+    /// 解析結果を `edited` にした曲。
+    fn with_analysis(&self, edited: &VocalAnalysis) -> Song {
+        let mut song = self.clone();
+        song.breaks = edited
+            .phrases
+            .iter()
+            .filter_map(|phrase| phrase.notes().first().map(|note| note.id.0))
+            .collect();
+        song.notes = edited
+            .phrases
+            .iter()
+            .flat_map(|phrase| phrase.notes().iter().cloned())
+            .collect();
+        song
+    }
+
+    pub(crate) fn has_quantize(&self) -> bool {
+        self.notes.iter().any(|note| note.timing.quantize.is_some())
+    }
+
+    /// 自動の値だけで決まる配置 (P1)。
+    pub(crate) fn quantized_spans(&self) -> Vec<Span> {
+        spans_of(&self.with_input(resolve_quantized_time_map))
+    }
+
+    /// テスト側の分割。 音符 `id` を `at` で分け、前後の `manual` を `values` にした曲。 分けた 2 つの自動の値は
+    /// ないので、`quantized` で足す。
     fn split(&self, id: u64, at: u64, values: Option<[Span; 2]>) -> Song {
         let index = self.index(id);
         let original = &self.notes[index];
@@ -210,7 +299,7 @@ impl Song {
 
     /// 音符 `id` を `at` で分ける計画。 `m0` はこの曲の時間マップ。
     #[track_caller]
-    fn plan_from(&self, m0: &TimeMap, id: u64, at: u64) -> Outcome {
+    fn split_plan_from(&self, m0: &TimeMap, id: u64, at: u64) -> Option<SplitPlan> {
         let analysis = self.analysis();
         let command = self.with_input(|input| {
             plan_split(
@@ -227,12 +316,35 @@ impl Song {
                 note,
                 at: planned,
                 timings,
+                quantizes,
+                settled,
             } => {
                 assert_eq!((track, note, planned), (T1, NoteId(id), SourceFrame(at)));
-                Some(timings.map(|spans| spans.map(|span| (span.start.0, span.len.0))))
+                let span = |span: OutputSpan| (span.start.0, span.len.0);
+                Some(SplitPlan {
+                    timings: timings.map(|spans| spans.map(span)),
+                    quantizes: quantizes.map(|values| values.map(|value| value.map(span))),
+                    settled: settled
+                        .iter()
+                        .map(|&(id, value)| (id.0, value.map(span)))
+                        .collect(),
+                })
             }
             other => panic!("違うコマンド: {other:?}"),
         }
+    }
+
+    #[track_caller]
+    fn split_plan(&self, id: u64, at: u64) -> Option<SplitPlan> {
+        self.split_plan_from(&self.time_map(), id, at)
+    }
+
+    /// 自動の値のない曲の `split_plan_from`。 自動の値を渡さないことも確かめる。
+    #[track_caller]
+    fn plan_from(&self, m0: &TimeMap, id: u64, at: u64) -> Outcome {
+        let plan = self.split_plan_from(m0, id, at)?;
+        assert_eq!((plan.quantizes, plan.settled), (None, Vec::new()));
+        Some(plan.timings)
     }
 
     #[track_caller]
@@ -246,7 +358,7 @@ impl Song {
         let src = self.notes[self.index(id)].src;
         let mut ranges: Vec<(u64, u64)> = Vec::new();
         for at in src.start.0..=src.end.0 {
-            if self.plan_from(&m0, id, at).is_none() {
+            if self.split_plan_from(&m0, id, at).is_none() {
                 continue;
             }
             match ranges.last_mut() {
@@ -258,33 +370,116 @@ impl Song {
     }
 }
 
-/// design doc の規則 1〜4 を分割に当て、テスト側で分けた版を直接解いて調べる。
-fn direct(song: &Song, m0: &TimeMap, id: u64, at: u64) -> Outcome {
+/// design doc の `### 保存する値` をテスト側で当てる。 触らない (`touched` にない) 音符の自動の値のうち、P1 の
+/// 開始とずれたものを、開始を P1 の開始にした値にする。 `src` と同じになれば消す。
+pub(crate) fn judge_settled(song: &Song, touched: &[u64]) -> Vec<(u64, Option<Span>)> {
+    let p1 = song.quantized_spans();
+    let mut settled = Vec::new();
+    for (index, note) in song.notes.iter().enumerate() {
+        let Some(value) = note.timing.quantize else {
+            continue;
+        };
+        if touched.contains(&note.id.0) {
+            continue;
+        }
+        let (src_start, src_end) = song.src(index);
+        let heard = quantize_value((p1[index].0, value.len.0), src_start, src_end);
+        if heard != Some((value.start.0, value.len.0)) {
+            settled.push((note.id.0, heard));
+        }
+    }
+    settled
+}
+
+/// すべての音符で、自動の値の開始が P1 の開始と一致することを確かめる。
+#[track_caller]
+pub(crate) fn assert_starts_settled(song: &Song) {
+    for (note, (start, _)) in song.notes.iter().zip(song.quantized_spans()) {
+        if let Some(value) = note.timing.quantize {
+            assert_eq!(value.start.0, start, "音符 {}", note.id.0);
+        }
+    }
+}
+
+/// design doc の自動の値の段を分割に当て、テスト側で分けた版の P1 を直接解いて調べる。 返り値は、分けた 2 つに
+/// 書く自動の値。
+fn direct_quantizes(song: &Song, id: u64, at: u64) -> Result<[(u64, Option<Span>); 2], Stage> {
     let index = song.index(id);
-    let src = song.notes[index].src;
-    if at <= src.start.0 || src.end.0 <= at {
-        return None;
-    }
-    if song.notes.iter().all(|note| note.timing.manual.is_none()) {
-        return Some(None);
-    }
-    let mut expected = spans_of(m0);
+    let (src_start, src_end) = song.src(index);
+    let q0 = song.with_input(resolve_quantized_time_map);
+    let mut expected = spans_of(&q0);
     let (start, len) = expected[index];
     let end = start + len as i64;
-    let boundary = m0.output_at(at as f64).round() as i64;
+    let boundary = q0.output_at(at as f64).round() as i64;
     if boundary <= start || end <= boundary {
-        return None;
+        return Err(Stage::Quantize);
     }
     let ends = [
         (start, (boundary - start) as u64),
         (boundary, (end - boundary) as u64),
     ];
     expected.splice(index..=index, ends);
-    let original = &song.notes[index];
-    if original.timing.manual.is_none() && song.split(id, at, None).spans() == expected {
-        return Some(None);
+    let values = [
+        (id, quantize_value(ends[0], src_start, at)),
+        (NEW, quantize_value(ends[1], at, src_end)),
+    ];
+    let version = song.split(id, at, None).quantized(&values);
+    if version.quantized_spans() != expected {
+        return Err(Stage::Quantize);
     }
-    (song.split(id, at, Some(ends)).spans() == expected).then_some(Some(ends))
+    Ok(values)
+}
+
+/// design doc の自動の値の段と規則 1〜4 を分割に当て、テスト側で分けた版を直接解いて調べる。
+fn direct(song: &Song, m0: &TimeMap, id: u64, at: u64) -> Result<SplitPlan, Stage> {
+    let index = song.index(id);
+    let src = song.notes[index].src;
+    if at <= src.start.0 || src.end.0 <= at {
+        return Err(Stage::Range);
+    }
+    let values = if song.has_quantize() {
+        Some(direct_quantizes(song, id, at)?)
+    } else {
+        None
+    };
+    // 触らない音符の値は、操作の前の版で P1 に合わせる
+    let settled = judge_settled(song, &[id]);
+    let plan = |timings| SplitPlan {
+        timings,
+        quantizes: values.map(|values| values.map(|(_, value)| value)),
+        settled: settled.clone(),
+    };
+    if song.notes.iter().all(|note| note.timing.manual.is_none()) {
+        return Ok(plan(None));
+    }
+    let mut expected = spans_of(m0);
+    let (start, len) = expected[index];
+    let end = start + len as i64;
+    let boundary = m0.output_at(at as f64).round() as i64;
+    if boundary <= start || end <= boundary {
+        return Err(Stage::Manual);
+    }
+    let ends = [
+        (start, (boundary - start) as u64),
+        (boundary, (end - boundary) as u64),
+    ];
+    expected.splice(index..=index, ends);
+    let spans = |timings| {
+        let split = song.split(id, at, timings);
+        split
+            .quantized(values.as_ref().map_or(&[], |v| &v[..]))
+            .quantized(&settled)
+            .spans()
+    };
+    let original = &song.notes[index];
+    if original.timing.manual.is_none() && spans(None) == expected {
+        return Ok(plan(None));
+    }
+    if spans(Some(ends)) == expected {
+        Ok(plan(Some(ends)))
+    } else {
+        Err(Stage::Manual)
+    }
 }
 
 /// 間が 100 の A・B・C の B に `manual` を持たせた曲。
@@ -443,7 +638,9 @@ fn m2_every_boundary_matches_the_direct_check() {
         for note in &song.notes {
             // 両端 (分けられない) も含める
             for at in note.src.start.0..=note.src.end.0 {
-                let expected = direct(song, &m0, note.id.0, at);
+                let expected = direct(song, &m0, note.id.0, at)
+                    .ok()
+                    .map(|plan| plan.timings);
                 assert_eq!(
                     song.plan_from(&m0, note.id.0, at),
                     expected,
@@ -591,6 +788,8 @@ fn m4_split_without_hand_placed_notes_writes_nothing() {
             note: NoteId(1),
             at: SourceFrame(1150),
             timings: None,
+            quantizes: None,
+            settled: Vec::new(),
         })
     );
     assert_eq!(
@@ -733,6 +932,8 @@ fn m9_split_needs_frames_only_with_hand_placed_notes() {
         note: NoteId(4),
         at,
         timings: None,
+        quantizes: None,
+        settled: Vec::new(),
     };
     // 音符 1 だけ、`src` と同じ値を持つ
     let hand_placed = || {
@@ -771,8 +972,14 @@ fn m9_split_needs_frames_only_with_hand_placed_notes() {
 /// 結合の計画の結果。 計画がない (`None`) ことと区別するので、`Option` に包んで使う。
 #[derive(Debug, PartialEq)]
 enum MergePlan {
-    /// 結合できる。 中身は、コマンドの音符と (列の先頭の識別子, 書く値)。
-    Merge(Vec<u64>, Vec<(u64, Span)>),
+    /// 結合できる。 中身は、コマンドの音符と、(列の先頭の識別子, 書く手の値) と、(列の先頭の識別子, 書く自動の値) と、
+    /// (触らない音符の識別子, 直す自動の値)。
+    Merge(
+        Vec<u64>,
+        Vec<(u64, Span)>,
+        Vec<(u64, Option<Span>)>,
+        Vec<(u64, Option<Span>)>,
+    ),
     /// 後ろの手で決めた音符が動くため、結合できない。
     MovesHandPlacedNote,
 }
@@ -780,13 +987,37 @@ enum MergePlan {
 /// 後ろの手で決めた音符が動くため、結合できないという計画。
 const MOVES_HAND_PLACED_NOTE: Option<MergePlan> = Some(MergePlan::MovesHandPlacedNote);
 
-/// 音符 `notes` を結合でき、`timings` を書くという計画。
+/// 音符 `notes` を結合でき、`timings` を書くという計画。 自動の値は渡さない。
 fn merge_of(notes: &[u64], timings: &[(u64, Span)]) -> Option<MergePlan> {
-    Some(MergePlan::Merge(notes.to_vec(), timings.to_vec()))
+    merge_of_quantized(notes, timings, &[])
 }
 
-/// 音符の (識別子, 元の開始, 元の終わり, `manual`)。
-type Content = (u64, u64, u64, Option<Span>);
+/// 音符 `notes` を結合でき、手の値 `timings` と自動の値 `quantizes` を書くという計画。 触らない音符の値は直さない。
+fn merge_of_quantized(
+    notes: &[u64],
+    timings: &[(u64, Span)],
+    quantizes: &[(u64, Option<Span>)],
+) -> Option<MergePlan> {
+    merge_of_settled(notes, timings, quantizes, &[])
+}
+
+/// `merge_of_quantized` と同じで、触らない音符の自動の値を `settled` に直す。
+fn merge_of_settled(
+    notes: &[u64],
+    timings: &[(u64, Span)],
+    quantizes: &[(u64, Option<Span>)],
+    settled: &[(u64, Option<Span>)],
+) -> Option<MergePlan> {
+    Some(MergePlan::Merge(
+        notes.to_vec(),
+        timings.to_vec(),
+        quantizes.to_vec(),
+        settled.to_vec(),
+    ))
+}
+
+/// 音符の (識別子, 元の開始, 元の終わり, `manual`, 自動の値)。
+pub(crate) type Content = (u64, u64, u64, Option<Span>, Option<Span>);
 
 impl Song {
     /// フレーズごとの音符の識別子。
@@ -804,12 +1035,20 @@ impl Song {
         ids.zip(self.spans()).collect()
     }
 
-    fn contents(&self) -> Vec<Content> {
+    pub(crate) fn contents(&self) -> Vec<Content> {
         self.notes
             .iter()
             .map(|note| {
-                let manual = note.timing.manual.map(|span| (span.start.0, span.len.0));
-                (note.id.0, note.src.start.0, note.src.end.0, manual)
+                let span = |span: OutputSpan| (span.start.0, span.len.0);
+                let (manual, quantize) = (note.timing.manual, note.timing.quantize);
+                let src = note.src;
+                (
+                    note.id.0,
+                    src.start.0,
+                    src.end.0,
+                    manual.map(span),
+                    quantize.map(span),
+                )
             })
             .collect()
     }
@@ -841,14 +1080,23 @@ impl Song {
                 track,
                 notes,
                 timings,
+                quantizes,
+                settled,
             } => {
                 assert_eq!(track, T1);
-                let timings = timings
-                    .iter()
-                    .map(|(id, span)| (id.0, (span.start.0, span.len.0)));
+                let span = |span: OutputSpan| (span.start.0, span.len.0);
+                let timings = timings.iter().map(|&(id, value)| (id.0, span(value)));
+                let layer = |values: &[(NoteId, Option<OutputSpan>)]| {
+                    values
+                        .iter()
+                        .map(|&(id, value)| (id.0, value.map(span)))
+                        .collect()
+                };
                 Some(MergePlan::Merge(
                     notes.iter().map(|id| id.0).collect(),
                     timings.collect(),
+                    layer(&quantizes),
+                    layer(&settled),
                 ))
             }
             other => panic!("違うコマンド: {other:?}"),
@@ -863,25 +1111,48 @@ impl Song {
     /// 計画が返したコマンドを、`Command::apply_to` が使う `merge_notes` で当てた曲。
     #[track_caller]
     fn applied(&self, selected: &[u64], timings: &[(u64, Span)]) -> Song {
+        self.applied_quantized(selected, timings, &[])
+    }
+
+    /// `applied` と同じで、自動の値も渡す。
+    #[track_caller]
+    fn applied_quantized(
+        &self,
+        selected: &[u64],
+        timings: &[(u64, Span)],
+        quantizes: &[(u64, Option<Span>)],
+    ) -> Song {
+        self.applied_settled(selected, timings, quantizes, &[])
+    }
+
+    /// `applied_quantized` と同じで、触らない音符の直す自動の値も渡す。
+    #[track_caller]
+    fn applied_settled(
+        &self,
+        selected: &[u64],
+        timings: &[(u64, Span)],
+        quantizes: &[(u64, Option<Span>)],
+        settled: &[(u64, Option<Span>)],
+    ) -> Song {
         let selected: HashSet<NoteId> = selected.iter().map(|&id| NoteId(id)).collect();
         let timings: Vec<(NoteId, OutputSpan)> = timings
             .iter()
             .map(|&(id, span)| (NoteId(id), output_span(span)))
             .collect();
-        let edited = merge_notes(&self.analysis(), &selected, &timings);
-        let edited = edited.expect("適用できるコマンド");
-        let mut song = self.clone();
-        song.breaks = edited
-            .phrases
-            .iter()
-            .filter_map(|phrase| phrase.notes().first().map(|note| note.id.0))
-            .collect();
-        song.notes = edited
-            .phrases
-            .iter()
-            .flat_map(|phrase| phrase.notes().iter().cloned())
-            .collect();
-        song
+        let layer = |values: &[(u64, Option<Span>)]| -> Vec<(NoteId, Option<OutputSpan>)> {
+            values
+                .iter()
+                .map(|&(id, value)| (NoteId(id), value.map(output_span)))
+                .collect()
+        };
+        let edited = merge_notes(
+            &self.analysis(),
+            &selected,
+            &timings,
+            &layer(quantizes),
+            &layer(settled),
+        );
+        self.with_analysis(&edited.expect("適用できるコマンド"))
     }
 }
 
@@ -1809,6 +2080,8 @@ struct JudgedRun {
 /// テスト側の、結合の判定の結果。
 struct Judgement {
     timings: Vec<(u64, Span)>,
+    quantizes: Vec<(u64, Option<Span>)>,
+    settled: Vec<(u64, Option<Span>)>,
     runs: Vec<JudgedRun>,
     song: Song,
 }
@@ -1819,6 +2092,14 @@ struct Refused {
     before: Song,
     head: u64,
     count: usize,
+}
+
+/// テスト側の判定で、結合できない段。
+enum Refusal {
+    /// 自動の値の段。
+    Quantize,
+    /// 手の値の段。
+    Manual(Box<Refused>),
 }
 
 /// まとめる前の版 `before` の、列の端を書いたまとめた音符の版と、その値。
@@ -1970,7 +2251,7 @@ fn refused_note(refused: &Refused, context: &str) -> (u64, &'static str) {
 fn clear_until_mergeable(song: &Song, selected: &[u64], context: &str) -> usize {
     let mut song = song.clone();
     let mut cleared = 0;
-    while let Err(refused) = judge_merge(&song, selected) {
+    while let Err(Refusal::Manual(refused)) = judge_merge(&song, selected) {
         assert_eq!(
             song.merge_plan(selected),
             MOVES_HAND_PLACED_NOTE,
@@ -1989,25 +2270,77 @@ fn clear_until_mergeable(song: &Song, selected: &[u64], context: &str) -> usize 
     cleared
 }
 
-/// design doc の規則 1〜4 と「結合の例外」を、列を前から 1 つずつ当てる。 列がなければ `Ok(None)`。
-/// 結合できない列があれば、`Err` で返す。
-fn judge_merge(song: &Song, selected: &[u64]) -> Result<Option<Judgement>, Box<Refused>> {
+/// design doc の自動の値の段を、列を前から 1 つずつ当てる。 返り値は (列の先頭の識別子, 書く自動の値) で、
+/// 自動の値がどの音符にもなければ空。 端を保てない列があれば `None`。
+fn judge_quantizes(song: &Song, selected: &[u64]) -> Option<Vec<(u64, Option<Span>)>> {
+    let mut quantizes = Vec::new();
+    if !song.has_quantize() {
+        return Some(quantizes);
+    }
+    let mut current = song.clone();
+    for (head, count) in runs_of(song, selected) {
+        let index = current.index(head);
+        let mut expected = current.quantized_spans();
+        let start = expected[index].0;
+        let (last_start, last_len) = expected[index + count - 1];
+        let union = (start, (last_start + last_len as i64 - start) as u64);
+        let value = quantize_value(
+            union,
+            current.src(index).0,
+            current.src(index + count - 1).1,
+        );
+        let merged = current
+            .joined(index, count, None)
+            .quantized(&[(head, value)]);
+        expected.splice(index..index + count, [union]);
+        if merged.quantized_spans() != expected {
+            return None;
+        }
+        quantizes.push((head, value));
+        current = merged;
+    }
+    Some(quantizes)
+}
+
+/// design doc の自動の値の段をすべての列に当ててから、規則 1〜4 と「結合の例外」を、列を前から 1 つずつ当てる。
+/// 列がなければ `Ok(None)`。 結合できなければ `Err` で返す。
+fn judge_merge(song: &Song, selected: &[u64]) -> Result<Option<Judgement>, Refusal> {
     let runs = runs_of(song, selected);
     if runs.is_empty() {
         return Ok(None);
     }
+    let quantizes = judge_quantizes(song, selected).ok_or(Refusal::Quantize)?;
+    let joined = |current: &Song, head: u64, count: usize, manual: Option<Span>| {
+        let quantize = quantizes.iter().find(|&&(id, _)| id == head);
+        current
+            .joined(current.index(head), count, manual)
+            .quantized(&[(head, quantize.and_then(|&(_, value)| value))])
+    };
     let hand = |note: &Note| note.timing.manual.is_some();
     let any_hand_placed = song.notes.iter().any(hand);
+    // 列の音符のほかの値は、操作の前の版で P1 に合わせる
+    let members: Vec<u64> = runs
+        .iter()
+        .flat_map(|&(head, count)| {
+            let index = song.index(head);
+            song.notes[index..index + count]
+                .iter()
+                .map(|note| note.id.0)
+        })
+        .collect();
+    let settled = judge_settled(song, &members);
     let mut judgement = Judgement {
         timings: Vec::new(),
+        quantizes: quantizes.clone(),
         runs: Vec::new(),
-        song: song.clone(),
+        song: song.clone().quantized(&settled),
+        settled,
     };
     for (head, count) in runs {
         let current = judgement.song.clone();
         let index = current.index(head);
         if !any_hand_placed {
-            judgement.song = current.joined(index, count, None);
+            judgement.song = joined(&current, head, count, None);
             continue;
         }
         let placed = current.placed();
@@ -2015,20 +2348,20 @@ fn judge_merge(song: &Song, selected: &[u64]) -> Result<Option<Judgement>, Box<R
         let (last_start, last_len) = placed[index + count - 1].1;
         let value = (start, (last_start + last_len as i64 - start) as u64);
         let hand_placed = current.notes[index..index + count].iter().any(hand);
-        let plain = (!hand_placed).then(|| current.joined(index, count, None));
+        let plain = (!hand_placed).then(|| joined(&current, head, count, None));
         let unwritten = plain.and_then(|plain| {
             accepted(&current, &plain, head, value).map(|side| (None, side, plain))
         });
         let (value, side, merged) = match unwritten {
             Some(result) => result,
             None => {
-                let merged = current.joined(index, count, Some(value));
+                let merged = joined(&current, head, count, Some(value));
                 let Some(side) = accepted(&current, &merged, head, value) else {
-                    return Err(Box::new(Refused {
+                    return Err(Refusal::Manual(Box::new(Refused {
                         before: current,
                         head,
                         count,
-                    }));
+                    })));
                 };
                 (Some(value), side, merged)
             }
@@ -2190,7 +2523,8 @@ fn m5_exhaustive() {
             let plan = song.merge_plan_from(&m0, &selected);
             let judged = match judge_merge(song, &selected) {
                 Ok(judged) => judged,
-                Err(refused) => {
+                Err(Refusal::Quantize) => unreachable!("自動の値のない曲"),
+                Err(Refusal::Manual(refused)) => {
                     assert_eq!(plan, MOVES_HAND_PLACED_NOTE, "{}", context());
                     let index = refused.before.index(refused.head);
                     let members = &refused.before.notes[index..index + refused.count];
@@ -2289,6 +2623,8 @@ fn m4_merge_without_hand_placed_notes_writes_nothing() {
         track: T1,
         notes: vec![NoteId(1), NoteId(2)],
         timings: Vec::new(),
+        quantizes: Vec::new(),
+        settled: Vec::new(),
     };
     assert_eq!(
         plan_merge(T1, &analysis, None, &[NoteId(1), NoteId(2)]),
@@ -2369,6 +2705,8 @@ fn m9_merge_needs_frames_only_with_hand_placed_notes() {
             .iter()
             .map(|&(id, span)| (NoteId(id), output_span(span)))
             .collect(),
+        quantizes: Vec::new(),
+        settled: Vec::new(),
     };
     // 音符 1 だけ、`src` と同じ値を持つ
     let hand_placed = || {
@@ -2404,6 +2742,858 @@ fn m9_merge_needs_frames_only_with_hand_placed_notes() {
     }));
     let karaoke = session.document().tracks()[1].id;
     assert_eq!(session.plan_merge(karaoke, &notes), None);
+}
+
+// ---- f138: 自動の値を持つ音符の分割と結合 ----
+
+/// 間が 100 の A・B・C の B に、自動の値 (開始 1420、長さ 300) を持たせた曲。
+fn quantized_b() -> Song {
+    Song::new(
+        3000,
+        &[(1000, 1300, None), (1400, 1700, None), (1800, 2100, None)],
+    )
+    .quantized(&[(2, Some((1420, 300)))])
+}
+
+/// 手の値のない曲。
+#[track_caller]
+fn assert_no_manual(song: &Song) {
+    let manual = song.notes.iter().find(|note| note.timing.manual.is_some());
+    assert!(manual.is_none(), "手の値が付いた: {manual:?}");
+}
+
+#[test]
+fn u1_splitting_a_quantized_note_keeps_every_end_and_writes_no_manual() {
+    let song = quantized_b();
+    assert_eq!(
+        song.quantized_spans(),
+        vec![(1000, 300), (1420, 300), (1800, 300)]
+    );
+    assert_eq!(song.splittable(2), vec![(1401, 1699)]);
+    // (分ける位置, 境)。 中ほどと、分割できる範囲の両端
+    for (at, boundary) in [(1550, 1570), (1401, 1421), (1699, 1719)] {
+        assert_eq!(
+            song.time_map().output_at(at as f64).round(),
+            boundary as f64
+        );
+        let front = (1420, (boundary - 1420) as u64);
+        let back = (boundary, (1720 - boundary) as u64);
+        assert_eq!(
+            song.split_plan(2, at),
+            Some(SplitPlan {
+                timings: None,
+                quantizes: Some([Some(front), Some(back)]),
+                settled: Vec::new(),
+            }),
+            "位置 {at}"
+        );
+        let split = song
+            .split(2, at, None)
+            .quantized(&[(2, Some(front)), (NEW, Some(back))]);
+        assert_eq!(
+            split.spans(),
+            vec![(1000, 300), front, back, (1800, 300)],
+            "位置 {at}"
+        );
+    }
+}
+
+/// 自動の値だけの曲の音符 1・2 を結合し、書く自動の値と、適用した版の端を確かめる。
+#[track_caller]
+fn assert_quantized_merge(song: &Song, before: &[(u64, Span)], value: Span, after: &[(u64, Span)]) {
+    assert_eq!(song.placed(), before, "前の配置");
+    let quantizes = [(1, Some(value))];
+    assert_eq!(
+        song.merge_plan(&[1, 2]),
+        merge_of_quantized(&[1, 2], &[], &quantizes),
+        "計画"
+    );
+    let applied = song.applied_quantized(&[1, 2], &[], &quantizes);
+    assert_eq!(applied.placed(), after, "適用した版");
+    assert_no_manual(&applied);
+}
+
+/// くっつく A・B と、長い間の後ろの C。
+fn glued_pair() -> Song {
+    Song::new(
+        3000,
+        &[(1000, 1300, None), (1300, 1600, None), (1800, 2100, None)],
+    )
+}
+
+#[test]
+fn u2_merging_quantized_and_plain_notes_keeps_the_outer_ends() {
+    // 先頭だけが自動の値を持つ。 A は後ろへ送られて 250 になる
+    assert_quantized_merge(
+        &glued_pair().quantized(&[(1, Some((1050, 300)))]),
+        &[(1, (1050, 250)), (2, (1300, 300)), (3, (1800, 300))],
+        (1050, 550),
+        &[(1, (1050, 550)), (3, (1800, 300))],
+    );
+    // 末尾だけが自動の値を持つ。 A は 340 に伸びる
+    let tail = glued_pair().quantized(&[(2, Some((1340, 300)))]);
+    let before = [(1, (1000, 340)), (2, (1340, 300)), (3, (1800, 300))];
+    let after = [(1, (1000, 640)), (3, (1800, 300))];
+    assert_quantized_merge(&tail, &before, (1000, 640), &after);
+    // 2 つのフレーズにまたがる列
+    let mut across = tail;
+    across.breaks = vec![2];
+    assert_eq!(across.analysis().phrases.len(), 2);
+    assert_quantized_merge(&across, &before, (1000, 640), &after);
+    let applied = across.applied_quantized(&[1, 2], &[], &[(1, Some((1000, 640)))]);
+    assert_eq!(applied.analysis().phrases.len(), 1);
+}
+
+#[test]
+fn u3_a_note_stretched_by_a_quantized_neighbor_gets_a_quantize() {
+    // A と B は自動の値を持たず、後ろの C の自動の値の開始が B の長さを決める
+    let song = |start: i64| {
+        Song::new(
+            3000,
+            &[(1000, 1300, None), (1300, 1600, None), (1600, 1900, None)],
+        )
+        .quantized(&[(3, Some((start, 299)))])
+    };
+    // (C の開始, B を 1450 で分けた後ろの値, A と B をまとめた値)。 伸び縮みが 0 と 1 フレーム
+    for (start, back, merged) in [
+        (1600, None, None),
+        (1601, Some((1450, 151)), Some((1000, 601))),
+    ] {
+        let song = song(start);
+        let len = (start - 1300) as u64;
+        assert_eq!(
+            song.spans(),
+            vec![(1000, 300), (1300, len), (start, 299)],
+            "C の開始 {start}"
+        );
+        let values = [None, back];
+        assert_eq!(
+            song.split_plan(2, 1450),
+            Some(SplitPlan {
+                timings: None,
+                quantizes: Some(values),
+                settled: Vec::new(),
+            }),
+            "C の開始 {start}"
+        );
+        let split = song
+            .split(2, 1450, None)
+            .quantized(&[(2, values[0]), (NEW, values[1])]);
+        assert_eq!(
+            split.spans(),
+            vec![(1000, 300), (1300, 150), (1450, len - 150), (start, 299)],
+            "C の開始 {start}"
+        );
+        let quantizes = [(1, merged)];
+        assert_eq!(
+            song.merge_plan(&[1, 2]),
+            merge_of_quantized(&[1, 2], &[], &quantizes),
+            "C の開始 {start}"
+        );
+        assert_eq!(
+            song.applied_quantized(&[1, 2], &[], &quantizes).spans(),
+            vec![(1000, (start - 1000) as u64), (start, 299)],
+            "C の開始 {start}"
+        );
+    }
+}
+
+impl Song {
+    /// すべての音符の手の値を消した曲 (「タイミングを元に戻す」)。
+    pub(crate) fn without_manuals(mut self) -> Song {
+        for note in &mut self.notes {
+            note.timing.manual = None;
+        }
+        self
+    }
+}
+
+/// くっつく B・C・D。 B と D は手の値を持ち、D は値の 1500 に置けず 1550 にいる。 B は自動の値も持つ。
+pub(crate) fn both_layers() -> Song {
+    back_glued().quantized(&[(1, Some((1020, 300)))])
+}
+
+#[test]
+fn u4_both_layers_are_kept_and_resetting_the_timing_returns_to_p1() {
+    let song = both_layers();
+    assert_eq!(
+        song.quantized_spans(),
+        vec![(1020, 280), (1300, 300), (1600, 300)]
+    );
+    assert_eq!(
+        song.placed(),
+        vec![(1, (1350, 100)), (2, (1450, 100)), (3, (1550, 300))]
+    );
+
+    // 結合: 手の値は f120 の決まり (まとめた音符の端) で、自動の値は P1 の端
+    let timings = [(1, (1350, 200))];
+    let quantizes = [(1, Some((1020, 580)))];
+    assert_eq!(
+        song.merge_plan(&[1, 2]),
+        merge_of_quantized(&[1, 2], &timings, &quantizes)
+    );
+    let merged = song.applied_quantized(&[1, 2], &timings, &quantizes);
+    assert_eq!(merged.placed(), vec![(1, (1350, 150)), (3, (1500, 300))]);
+    assert_eq!(
+        merged.without_manuals().spans(),
+        vec![(1020, 580), (1600, 300)]
+    );
+
+    // 分割: 値の位置に置けずにいる D 自身と、両方の値を持つ A と、A の手の値のために縮んだ B
+    let stretched = Song::new(3000, &[(1000, 1300, Some((1050, 300))), (1300, 1600, None)])
+        .quantized(&[(1, Some((1020, 300)))]);
+    assert_eq!(stretched.quantized_spans(), vec![(1020, 280), (1300, 300)]);
+    assert_eq!(stretched.spans(), vec![(1050, 300), (1350, 250)]);
+    for (song, id, at) in [
+        (&song, 3, 1750),
+        (&stretched, 1, 1150),
+        (&stretched, 2, 1450),
+    ] {
+        let m0 = song.time_map();
+        let plan = direct(song, &m0, id, at).expect("分けられる位置");
+        let values = plan.quantizes.expect("自動の値");
+        let timings = plan.timings.expect("手の値を書く");
+        assert_eq!(song.split_plan(id, at), Some(plan.clone()), "音符 {id}");
+
+        let split = song
+            .split(id, at, Some(timings))
+            .quantized(&[(id, values[0]), (NEW, values[1])]);
+        let q0 = song.with_input(resolve_quantized_time_map);
+        let mut expected = spans_of(&q0);
+        let index = song.index(id);
+        let (start, len) = expected[index];
+        let boundary = q0.output_at(at as f64).round() as i64;
+        expected.splice(
+            index..=index,
+            [
+                (start, (boundary - start) as u64),
+                (boundary, (start + len as i64 - boundary) as u64),
+            ],
+        );
+        assert_eq!(split.without_manuals().spans(), expected, "音符 {id}");
+    }
+}
+
+/// 自動の値を、長さも含めて乱数で足した曲。
+pub(crate) fn with_random_quantizes(mut song: Song, random: &mut Random) -> Song {
+    for note in &mut song.notes {
+        if random.pick(&[false, true]) {
+            let len = note.src.end.0 - note.src.start.0;
+            let shift = random.pick(&[-80, -20, -1, 0, 1, 20, 80]);
+            let value = random.pick(&[len, len, len, len - 30, len + 1, len + 50]);
+            let start = note.src.start.0 as i64 + shift;
+            note.timing.quantize = Some(output_span((start, value)));
+        }
+    }
+    song
+}
+
+/// 自動の値を P1 の位置に書き直した曲 (補正が値を書いた版の状態)。
+pub(crate) fn settled(mut song: Song) -> Song {
+    for (id, value) in song.with_input(settle_quantizes) {
+        let index = song.index(id.0);
+        song.notes[index].timing.quantize = value;
+    }
+    song
+}
+
+#[test]
+fn u6_every_boundary_and_run_matches_the_direct_check_with_quantizes() {
+    let mut random = Random(0x1357_9BDF_0246_8ACE);
+    // (曲, 分割も調べるか)
+    let mut songs = fixed_songs();
+    songs.extend(merge_songs());
+    songs.extend((0..30).map(|_| random_song(&mut random)));
+    songs.extend((0..150).map(|_| random_merge_song(&mut random)));
+    let mut songs: Vec<(Song, bool)> = songs.into_iter().map(|song| (song, true)).collect();
+    // 手で組んだ結合の曲は手の値の段で失敗する配置が多いので、自動の値を変えて、結合だけをもう何回か調べる
+    for _ in 0..5 {
+        songs.extend(merge_songs().into_iter().map(|song| (song, false)));
+    }
+    // 添字は [収め直していない, 収め直した]
+    let mut variants = Vec::new();
+    for (song, splits_too) in songs {
+        let song = with_random_quantizes(song, &mut random);
+        if !song.has_quantize() {
+            continue;
+        }
+        variants.push((1, splits_too, settled(song.clone())));
+        variants.push((0, splits_too, song));
+    }
+
+    // 分割の (できる, 自動の値の段で失敗, 手の値の段で失敗)
+    let mut splits = [0, 0, 0];
+    // 結合の (できる, 自動の値の段で失敗, 手の値の段で失敗)。 [収め直していない, 収め直した]
+    let mut merges = [[0, 0, 0], [0, 0, 0]];
+    for (number, (is_settled, splits_too, song)) in variants.iter().enumerate() {
+        let m0 = song.time_map();
+        for note in song.notes.iter().filter(|_| *splits_too) {
+            for at in note.src.start.0..=note.src.end.0 {
+                let expected = direct(song, &m0, note.id.0, at);
+                assert_eq!(
+                    song.split_plan_from(&m0, note.id.0, at),
+                    expected.clone().ok(),
+                    "版 {number} {:?}、音符 {}、位置 {at}",
+                    song.contents(),
+                    note.id.0
+                );
+                match expected {
+                    Ok(plan) => {
+                        assert_starts_settled(&song.applied_split(note.id.0, at, &plan));
+                        splits[0] += 1;
+                    }
+                    Err(Stage::Quantize) => splits[1] += 1,
+                    Err(Stage::Manual) => splits[2] += 1,
+                    Err(Stage::Range) => {}
+                }
+            }
+        }
+
+        let ids: Vec<u64> = song.notes.iter().map(|note| note.id.0).collect();
+        for mask in 1u32..1 << ids.len() {
+            let selected: Vec<u64> = (0..ids.len())
+                .filter(|bit| mask >> bit & 1 == 1)
+                .map(|bit| ids[bit])
+                .collect();
+            let context = || format!("版 {number} {:?}、選択 {selected:?}", song.contents());
+            let plan = song.merge_plan_from(&m0, &selected);
+            match judge_merge(song, &selected) {
+                Ok(None) => assert_eq!(plan, None, "{}", context()),
+                Ok(Some(judged)) => {
+                    let expected = merge_of_settled(
+                        &selected,
+                        &judged.timings,
+                        &judged.quantizes,
+                        &judged.settled,
+                    );
+                    assert_eq!(plan, expected, "{}", context());
+                    let applied = song.applied_settled(
+                        &selected,
+                        &judged.timings,
+                        &judged.quantizes,
+                        &judged.settled,
+                    );
+                    assert_starts_settled(&applied);
+                    assert_eq!(applied.contents(), judged.song.contents(), "{}", context());
+                    assert_eq!(applied.placed(), judged.song.placed(), "{}", context());
+                    merges[*is_settled][0] += 1;
+                }
+                Err(Refusal::Quantize) => {
+                    assert_eq!(plan, None, "{}", context());
+                    merges[*is_settled][1] += 1;
+                }
+                Err(Refusal::Manual(_)) => {
+                    assert_eq!(plan, MOVES_HAND_PLACED_NOTE, "{}", context());
+                    merges[*is_settled][2] += 1;
+                }
+            }
+        }
+    }
+    eprintln!(
+        "版 {}、分割 {splits:?}、結合 (収め直していない, 収め直した) {merges:?}",
+        variants.len()
+    );
+    assert!(
+        splits.iter().all(|&count| count > 500),
+        "分割の総当たりが偏っている: {splits:?}"
+    );
+    let total = |kind: usize| merges[0][kind] + merges[1][kind];
+    assert!(
+        total(0) > 500 && total(1) > 50 && total(2) > 100,
+        "結合の総当たりが偏っている: {merges:?}"
+    );
+}
+
+#[test]
+fn u6_merging_into_a_last_note_that_cannot_keep_its_start_is_refused() {
+    // くっつく A・B の後ろの B がトラックの最後の音符で、A の自動の値は開始を `shift` 遅らせる。 まとめた音符は
+    // 最後の音符になり、長さがもとより `shift` 短い。 最後の音符は後ろへ動かすために縮めないので、曲の終わりとの間が
+    // G (10) より `shift` だけ広くないと、P1 の開始を保てない。 間が 0 フレームなら終わりが固定で、保てる
+    for (source_len, shift, merged) in [
+        (700, 1, true),
+        (701, 1, false),
+        (710, 1, false),
+        (711, 1, true),
+        (720, 10, true),
+        (720, 11, false),
+    ] {
+        let start = 100 + shift;
+        let len = (600 - shift) as u64;
+        let song = Song::new(source_len, &[(100, 400, None), (400, 700, None)])
+            .quantized(&[(1, Some((start, 300)))]);
+        let context = format!("音源の長さ {source_len}、ずれ {shift}");
+        assert_eq!(
+            song.quantized_spans(),
+            vec![(start, (300 - shift) as u64), (400, 300)],
+            "{context}"
+        );
+        let expected = merged
+            .then(|| merge_of_quantized(&[1, 2], &[], &[(1, Some((start, len)))]))
+            .flatten();
+        assert_eq!(song.merge_plan(&[1, 2]), expected, "{context}");
+    }
+}
+
+#[test]
+fn u6_a_later_run_failing_the_quantize_stage_wins_over_the_hand_placed_refusal() {
+    // 列 [1, 2] は手の値の段で、後ろの列 [3, 4] は自動の値の段で断られる。 両方を選ぶと、手の値の理由の文は出さない
+    let song = Song::new(
+        401,
+        &[
+            (0, 60, None),
+            (60, 100, Some((460, 151))),
+            (111, 151, None),
+            (151, 191, None),
+            (201, 401, Some((601, 151))),
+        ],
+    )
+    .quantized(&[
+        (1, Some((80, 60))),
+        (3, Some((311, 40))),
+        (5, Some((281, 200))),
+    ]);
+    assert!(judge_quantizes(&song, &[1, 2]).is_some());
+    assert!(judge_quantizes(&song, &[1, 2, 3, 4]).is_none());
+    assert_eq!(song.merge_plan(&[1, 2]), MOVES_HAND_PLACED_NOTE);
+    assert_eq!(song.merge_plan(&[1, 2, 3, 4]), None);
+}
+
+#[test]
+fn u7_split_and_merge_need_frames_when_any_note_has_a_quantize() {
+    let tmp = TempDir::new("quantized-plan-frames");
+    let mut rig = Rig::new(&tmp);
+    let track = rig.loaded.track;
+    let at = SourceFrame(26_400);
+    let notes = [3, 4].map(NoteId);
+    let split = |quantizes, settled| Command::SplitNote {
+        track,
+        note: NoteId(4),
+        at,
+        timings: None,
+        quantizes,
+        settled,
+    };
+    let merge = |quantizes: Vec<(NoteId, Option<OutputSpan>)>, settled| {
+        Some(MergeDecision::Merge(Command::MergeNotes {
+            track,
+            notes: notes.to_vec(),
+            timings: Vec::new(),
+            quantizes,
+            settled,
+        }))
+    };
+    // 音符 1 だけ、`src` と同じ自動の値を持つ
+    let quantized = || {
+        phrases_with(|mut note| {
+            if note.id == NoteId(1) {
+                note.timing.quantize = Some(note.timing.base);
+            }
+            note
+        })
+    };
+    let missing = AnalysisHash([9; 32]);
+
+    // 自動の値を持つ音符が 0 個なら、解析のフレームの値がなくても使える
+    rig.show_analysis(missing, phrases_with(|note| note));
+    let session = &rig.loaded.session;
+    assert_eq!(
+        session.plan_split(track, NoteId(4), at),
+        Some(split(None, Vec::new()))
+    );
+    assert_eq!(
+        session.plan_merge(track, &notes),
+        merge(Vec::new(), Vec::new())
+    );
+    // 1 個あれば、触らない音符でもできない
+    rig.show_analysis(missing, quantized());
+    let session = &rig.loaded.session;
+    assert_eq!(session.plan_split(track, NoteId(4), at), None);
+    assert_eq!(session.plan_merge(track, &notes), None);
+    // フレームの値があればできる。 触った音符の値がないことも、項目で渡す。 触らない音符 1 の `src` と同じ値は消す
+    rig.show(quantized());
+    let session = &rig.loaded.session;
+    let settled = vec![(NoteId(1), None)];
+    assert_eq!(
+        session.plan_split(track, NoteId(4), at),
+        Some(split(Some([None, None]), settled.clone()))
+    );
+    assert_eq!(
+        session.plan_merge(track, &notes),
+        merge(vec![(NoteId(3), None)], settled)
+    );
+}
+
+/// 音符の (識別子, 自動の値, `manual`, P1, 解決した端)。
+pub(crate) type Layers = (u64, Option<Span>, Option<Span>, Span, Span);
+
+/// 音符ごとの `Layers`。 自動の値が置かれた位置 (P1) と一致することも確かめる。
+#[track_caller]
+pub(crate) fn layers(session: &Session, track: TrackId) -> Vec<Layers> {
+    let document = session.document();
+    let track = document.tracks().iter().find(|t| t.id == track);
+    let track = track.expect("トラック");
+    let analysis = track.analysis.as_ref().expect("解析結果");
+    let frames = session.analysis_frames(&analysis.frames);
+    let source = session.registry().get(&track.source).expect("音源");
+    let params = TimeMapParams::default();
+    let p1 = resolve_quantized_time_map(&TimeMapInput {
+        phrases: &analysis.phrases,
+        frames: frames.as_deref(),
+        source_len: source.frames,
+        sample_rate: source.sample_rate,
+        params: &params,
+    });
+    let m0 = session.time_map(track.id).expect("時間マップ");
+    let span = |span: OutputSpan| (span.start.0, span.len.0);
+    analysis
+        .phrases
+        .iter()
+        .flat_map(|phrase| phrase.notes())
+        .zip(spans_of(&p1).into_iter().zip(spans_of(&m0)))
+        .map(|(note, (p1, m0))| {
+            let quantize = note.timing.quantize.map(span);
+            if let Some(value) = quantize {
+                assert_eq!(value, p1, "音符 {}", note.id.0);
+            }
+            (note.id.0, quantize, note.timing.manual.map(span), p1, m0)
+        })
+        .collect()
+}
+
+#[test]
+fn u8_quantizes_match_the_placed_positions_and_undo_restores_both_layers() {
+    let tmp = TempDir::new("quantized-plan-undo");
+    let mut rig = Rig::new(&tmp);
+    // 音符 4 ([24000, 28800)) は、自動の値で 480 後ろにいる
+    rig.show(phrases_with(|mut note| {
+        if note.id == NoteId(4) {
+            note.timing.quantize = Some(output_span((24_480, 4_800)));
+        }
+        note
+    }));
+    let track = rig.loaded.track;
+    let session = &mut rig.loaded.session;
+    // さらに 480 後ろへ手で動かし、両方の値を持たせる
+    let plan = session.plan_timing(track, &[NoteId(4)], TimingEdit::Move);
+    let step = plan.expect("計画").step(480);
+    assert!(session.apply(step.command.expect("コマンド")));
+    let moved = layers(session, track);
+    let row = |id, quantize, manual, p1, m0| -> Layers { (id, quantize, manual, p1, m0) };
+    assert_eq!(
+        moved[2..4],
+        [
+            row(3, None, None, (19_200, 5_280), (19_200, 5_760)),
+            row(
+                4,
+                Some((24_480, 4_800)),
+                Some((24_960, 4_800)),
+                (24_480, 4_800),
+                (24_960, 4_800)
+            ),
+        ]
+    );
+
+    let command = session.plan_split(track, NoteId(4), SourceFrame(26_400));
+    assert!(command.is_some(), "分割できない");
+    assert!(session.apply(command.expect("コマンド")));
+    let split = layers(session, track);
+    assert_eq!(
+        split[3..5],
+        [
+            row(
+                4,
+                Some((24_480, 2_400)),
+                Some((24_960, 2_400)),
+                (24_480, 2_400),
+                (24_960, 2_400)
+            ),
+            row(
+                NEW,
+                Some((26_880, 2_400)),
+                Some((27_360, 2_400)),
+                (26_880, 2_400),
+                (27_360, 2_400)
+            ),
+        ]
+    );
+    assert_eq!(split[..3], moved[..3]);
+
+    let decision = session.plan_merge(track, &[NoteId(3), NoteId(4)]);
+    let Some(MergeDecision::Merge(command)) = decision else {
+        panic!("結合できない: {decision:?}");
+    };
+    assert!(session.apply(command));
+    let merged = layers(session, track);
+    assert_eq!(
+        merged[2],
+        row(
+            3,
+            Some((19_200, 7_680)),
+            Some((19_200, 8_160)),
+            (19_200, 7_680),
+            (19_200, 8_160)
+        )
+    );
+    assert_eq!(merged[3], split[4]);
+    let analysis = session.document().tracks()[0].analysis.clone();
+
+    assert!(session.undo());
+    assert_eq!(layers(session, track), split);
+    assert!(session.undo());
+    assert_eq!(layers(session, track), moved);
+    assert!(session.redo());
+    assert_eq!(layers(session, track), split);
+    assert!(session.redo());
+    assert_eq!(layers(session, track), merged);
+
+    let mut writer = project_tests::Rig::new();
+    let dir = writer.dir("saved");
+    let started = session.save_project(
+        dir,
+        ViewSettings::default(),
+        tmp.path().to_path_buf(),
+        false,
+    );
+    assert!(started, "保存を始められる");
+    wait_idle(session);
+    let deadline = Instant::now() + WAIT_LIMIT;
+    while session.is_saving() {
+        session.poll();
+        assert!(Instant::now() < deadline, "保存が終わらない");
+        std::thread::yield_now();
+    }
+    writer.open(&writer.dir("saved.voxproj"));
+    let reopened = &mut writer.session;
+    assert_eq!(reopened.document().tracks()[0].analysis, analysis);
+    assert_eq!(layers(reopened, track), merged);
+    assert!(reopened.undo());
+    assert_eq!(layers(reopened, track), split);
+}
+
+#[test]
+fn splitting_and_merging_back_restores_the_quantized_note() {
+    let song = quantized_b();
+    let values = [Some((1420, 150)), Some((1570, 150))];
+    assert_eq!(
+        song.split_plan(2, 1550),
+        Some(SplitPlan {
+            timings: None,
+            quantizes: Some(values),
+            settled: Vec::new(),
+        })
+    );
+    let split = song
+        .split(2, 1550, None)
+        .quantized(&[(2, values[0]), (NEW, values[1])]);
+
+    let quantizes = [(2, Some((1420, 300)))];
+    assert_eq!(
+        split.merge_plan(&[2, NEW]),
+        merge_of_quantized(&[2, NEW], &[], &quantizes)
+    );
+    let merged = split.applied_quantized(&[2, NEW], &[], &quantizes);
+    assert_eq!(merged.contents(), song.contents());
+    assert_eq!(merged.placed(), song.placed());
+}
+
+#[test]
+fn an_unsettled_quantize_is_rewritten_to_its_heard_position() {
+    // B の値の開始 0 は、A が最短の 100 になっても置けず、1110 にいる
+    let song = Song::new(3000, &[(1000, 1300, None), (1400, 1700, None)])
+        .quantized(&[(2, Some((0, 300)))]);
+    assert_eq!(song.spans(), vec![(1000, 100), (1110, 300)]);
+    let values = [Some((1110, 150)), Some((1260, 150))];
+    assert_eq!(
+        song.split_plan(2, 1550),
+        Some(SplitPlan {
+            timings: None,
+            quantizes: Some(values),
+            settled: Vec::new(),
+        })
+    );
+    let split = song
+        .split(2, 1550, None)
+        .quantized(&[(2, values[0]), (NEW, values[1])]);
+    assert_eq!(split.spans(), vec![(1000, 100), (1110, 150), (1260, 150)]);
+
+    // くっつく B の値の開始 0 は、1100 にいる。 まとめた値は、聞こえる端になる
+    let song = Song::new(3000, &[(1000, 1300, None), (1300, 1600, None)])
+        .quantized(&[(2, Some((0, 300)))]);
+    assert_eq!(song.spans(), vec![(1000, 100), (1100, 300)]);
+    assert_quantized_merge(
+        &song,
+        &[(1, (1000, 100)), (2, (1100, 300))],
+        (1000, 400),
+        &[(1, (1000, 400))],
+    );
+}
+
+/// 触らない音符の自動の値が P1 の開始とずれた曲。 音符 1 は曲の頭で動けず、値の開始が 50 なのに 0 にいる (直すと
+/// `src` と同じになる)。 音符 5 は、4 が最短になっても値の開始 0 に置けず 1110 にいる。 音符 6 の値はずれていない。
+pub(crate) fn unsettled_around() -> Song {
+    Song::new(
+        3000,
+        &[
+            (0, 300, None),
+            (400, 550, None),
+            (550, 700, None),
+            (1000, 1300, None),
+            (1400, 1700, None),
+            (2000, 2300, None),
+        ],
+    )
+    .quantized(&[
+        (1, Some((50, 300))),
+        (5, Some((0, 300))),
+        (6, Some((2020, 300))),
+    ])
+}
+
+/// `unsettled_around` の触らない音符の、直した自動の値。
+pub(crate) const SETTLED_AROUND: [(u64, Option<Span>); 2] = [(1, None), (5, Some((1110, 300)))];
+
+/// `unsettled_around` の自動の値を、操作の後に確かめる。
+#[track_caller]
+pub(crate) fn assert_around_is_settled(song: &Song) {
+    let values: Vec<(u64, Option<Span>)> = [1, 5, 6]
+        .map(|id| {
+            let value = song.notes[song.index(id)].timing.quantize;
+            (id, value.map(|span| (span.start.0, span.len.0)))
+        })
+        .to_vec();
+    assert_eq!(
+        values,
+        vec![(1, None), (5, Some((1110, 300))), (6, Some((2020, 300)))]
+    );
+    assert_starts_settled(song);
+}
+
+#[test]
+fn splitting_rewrites_the_unsettled_quantizes_of_untouched_notes() {
+    let song = unsettled_around();
+    assert_eq!(
+        song.quantized_spans(),
+        vec![
+            (0, 300),
+            (400, 150),
+            (550, 150),
+            (1000, 100),
+            (1110, 300),
+            (2020, 300)
+        ]
+    );
+    let plan = SplitPlan {
+        timings: None,
+        quantizes: Some([None, None]),
+        settled: SETTLED_AROUND.to_vec(),
+    };
+    assert_eq!(song.split_plan(2, 475), Some(plan.clone()));
+    let split = song.applied_split(2, 475, &plan);
+    assert_around_is_settled(&split);
+    assert_eq!(
+        split.spans(),
+        vec![
+            (0, 300),
+            (400, 75),
+            (475, 75),
+            (550, 150),
+            (1000, 100),
+            (1110, 300),
+            (2020, 300)
+        ]
+    );
+}
+
+#[test]
+fn merging_rewrites_the_unsettled_quantizes_of_untouched_notes() {
+    let song = unsettled_around();
+    let quantizes = [(2, None)];
+    assert_eq!(
+        song.merge_plan(&[2, 3]),
+        merge_of_settled(&[2, 3], &[], &quantizes, &SETTLED_AROUND)
+    );
+    let merged = song.applied_settled(&[2, 3], &[], &quantizes, &SETTLED_AROUND);
+    assert_around_is_settled(&merged);
+    assert_eq!(
+        merged.spans(),
+        vec![(0, 300), (400, 300), (1000, 100), (1110, 300), (2020, 300)]
+    );
+}
+
+#[test]
+fn m1_two_runs_write_a_quantize_each() {
+    let song = two_runs(None).quantized(&[(1, Some((1020, 300))), (4, Some((1930, 300)))]);
+    assert_eq!(
+        song.quantized_spans(),
+        vec![
+            (1020, 280),
+            (1300, 300),
+            (1600, 330),
+            (1930, 270),
+            (2200, 300)
+        ]
+    );
+    let selected = [1, 2, 4, 5];
+    let timings = [(1, (1350, 200))];
+    let quantizes = [(1, Some((1020, 580))), (4, Some((1930, 570)))];
+    assert_eq!(
+        song.merge_plan(&selected),
+        merge_of_quantized(&selected, &timings, &quantizes)
+    );
+    let merged = song.applied_quantized(&selected, &timings, &quantizes);
+    assert_eq!(
+        merged.placed(),
+        vec![(1, (1350, 150)), (3, (1500, 300)), (4, (1800, 700))]
+    );
+    assert_eq!(
+        merged.without_manuals().spans(),
+        vec![(1020, 580), (1600, 330), (1930, 570)]
+    );
+}
+
+#[test]
+fn a_note_past_the_source_end_is_compared_with_the_clipped_src() {
+    // 最後の C の元の範囲 [700, 1100) は、音源の長さ 1000 を超える。 C の値 (700, 300) は、切った後の範囲と同じ
+    let song = Song::new(
+        1000,
+        &[(100, 400, None), (400, 700, None), (700, 1100, None)],
+    )
+    .quantized(&[(1, Some((120, 300)))]);
+    assert_eq!(
+        song.quantized_spans(),
+        vec![(120, 280), (400, 300), (700, 300)]
+    );
+
+    // C を分けた 2 つは、切った後の範囲のままなので、値を持たない
+    let plan = SplitPlan {
+        timings: None,
+        quantizes: Some([None, None]),
+        settled: Vec::new(),
+    };
+    assert_eq!(song.split_plan(3, 850), Some(plan.clone()));
+    assert_eq!(
+        song.applied_split(3, 850, &plan).spans(),
+        vec![(120, 280), (400, 300), (700, 150), (850, 150)]
+    );
+    // B と C をまとめた音符も同じ
+    let quantizes = [(2, None)];
+    assert_eq!(
+        song.merge_plan(&[2, 3]),
+        merge_of_quantized(&[2, 3], &[], &quantizes)
+    );
+    assert_eq!(
+        song.applied_quantized(&[2, 3], &[], &quantizes).spans(),
+        vec![(120, 280), (400, 600)]
+    );
+    // 触らない C の、切った後の範囲と同じ値は消す
+    let song = song.quantized(&[(3, Some((700, 300)))]);
+    assert_eq!(
+        song.split_plan(2, 550),
+        Some(SplitPlan {
+            settled: vec![(3, None)],
+            ..plan
+        })
+    );
 }
 
 // ---- 計測 ----

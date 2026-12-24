@@ -352,6 +352,8 @@ mod tests {
             note: NoteId(3),
             at: SourceFrame(21_600),
             timings: None,
+            quantizes: None,
+            settled: Vec::new(),
         }));
 
         assert_eq!(

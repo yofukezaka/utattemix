@@ -78,7 +78,7 @@ pub(super) fn moved(mut made: Note, start: i64, len: u64) -> Note {
 }
 
 /// 開始位置と長さの自動の値 (`timing.quantize`) を持つ音符。
-fn quantized(mut made: Note, start: i64, len: u64) -> Note {
+pub(super) fn quantized(mut made: Note, start: i64, len: u64) -> Note {
     made.timing.quantize = Some(OutputSpan {
         start: TrackFrame(start),
         len: FrameCount(len),
