@@ -17,7 +17,9 @@ use vox_model::{
 
 use crate::render_playback_tests::{Rig, phrases_with};
 use crate::test_support::TempDir;
-use crate::timing_plan::{NoteSide, TimingEdit, TimingPlan, TimingStep, TimingStop, plan_timing};
+use crate::timing_plan::{
+    NoteSide, TimingEdit, TimingPlan, TimingStep, TimingStop, jumps, plan_timing,
+};
 use crate::{
     AnalysisHash, Cents, Command, FrameCount, Layered, Note, NoteId, OutputSpan, Phrase,
     SourceFrame, SourceRange, TimingLayers, TrackFrame, TrackId, TrackRole,
@@ -420,7 +422,7 @@ fn p4_the_range_ends_at_the_first_break_even_if_a_far_delta_holds() {
     };
     // 135 では C の終わりが M0 (460) から離れる。
     assert_eq!(at(135), vec![(60, 235), (295, 100), (405, 180)]);
-    // 200 ではすべての条件をまた満たす。 B の右端は +200 (360)、B の開始と C の終わりは M0 のまま (60 と 460)、
+    // 200 では跳ばないことのほかの条件をまた満たす。 B の右端は +200 (360)、B の開始と C の終わりは M0 のまま (60 と 460)、
     // 書かない手で決めた D の開始は、M0 (475) と値 (290) の間の 470。
     assert_eq!(at(200), vec![(60, 300), (360, 100), (470, 115)]);
 }
@@ -447,7 +449,7 @@ fn p4_the_range_ends_before_a_break_that_doubling_steps_would_skip() {
     };
     // 18 では C の終わりが M0 (119) から離れる。
     assert_eq!(at(18), vec![(16, 68), (85, 20), (107, 62)]);
-    // 32 ではすべての条件をまた満たす。 B の右端は +32 (98)、C の終わりは M0 のまま (119)、書かない手で決めた
+    // 32 では跳ばないことのほかの条件をまた満たす。 B の右端は +32 (98)、C の終わりは M0 のまま (119)、書かない手で決めた
     // 3 番目は M0 のまま。
     assert_eq!(at(32), vec![(16, 82), (99, 20), (121, 48)]);
 }
@@ -894,7 +896,7 @@ fn p9_a_column_head_that_would_have_to_move_its_start() {
         stopped(
             (0, 0),
             TimingStop::SelectedNotStretchable,
-            TimingStop::NextAtMinimum
+            TimingStop::SelectedNotStretchable
         )
     );
     // 最短 (20) の先頭も、縮めるときは同じ。
@@ -1065,10 +1067,11 @@ fn p9_a_displaced_note_before_the_selection() {
         song.stops(&[2], TimingEdit::Move),
         stopped((0, 0), moved, moved)
     );
+    // 右端の縮める向きは、列の先頭が最短であることが先に返る。
     let edged = TimingStop::DisplacedNoteRightEdge(NoteSide::Before);
     assert_eq!(
         song.stops(&[2], TimingEdit::RightEdge),
-        stopped((0, 0), edged, edged)
+        stopped((0, 0), TimingStop::SelectedAtMinimum, edged)
     );
 }
 
@@ -1144,8 +1147,9 @@ fn p9_shrinking_the_right_edge_beside_a_note_held_short_of_its_value() {
 }
 
 #[test]
-fn p9_a_base_that_differs_comes_before_every_other_reason() {
-    // 後ろの音符は伸ばせないが、基準の版が M0 と違うので 13・14。
+fn p9_a_base_that_differs_comes_before_every_other_reason_in_a_move() {
+    // 後ろの音符は伸ばせないが、基準の版が M0 と違うので 13・14。 本体ではどの理由より先。 右端では、列の
+    // 先頭の 11・12 だけが先に返る (この配置では縮める向きの 12)。
     let song = song(&[
         (1000, 1300, Some((1300, 300))),
         (1300, 1600, None),
@@ -1159,7 +1163,7 @@ fn p9_a_base_that_differs_comes_before_every_other_reason() {
     let edged = TimingStop::DisplacedNoteRightEdge(NoteSide::Before);
     assert_eq!(
         song.stops(&[2], TimingEdit::RightEdge),
-        stopped((0, 0), edged, edged)
+        stopped((0, 0), TimingStop::SelectedAtMinimum, edged)
     );
 }
 
@@ -1455,6 +1459,413 @@ fn p9_a_last_hand_note_cannot_follow_below_the_shorter_of_its_lengths() {
     }
 }
 
+// ---- 跳ぶ手前で止める ----
+
+#[test]
+fn j1_a_move_of_one_frame_is_not_a_jump() {
+    let at = |start: i64, len: u64| OutputSpan {
+        start: TrackFrame(start),
+        len: FrameCount(len),
+    };
+    let before = [at(100, 50), at(200, 50)];
+    // 開始も終わりも 1 フレームまで。
+    assert!(!jumps(&before, &[at(101, 50), at(200, 50)]));
+    assert!(!jumps(&before, &[at(99, 52), at(200, 50)]));
+    // 開始が 2 フレーム (終わりは 1 フレーム)。
+    assert!(jumps(&before, &[at(100, 50), at(202, 49)]));
+    assert!(jumps(&before, &[at(98, 51), at(200, 50)]));
+    // 終わりだけが 2 フレーム。
+    assert!(jumps(&before, &[at(100, 52), at(200, 50)]));
+    assert!(jumps(&before, &[at(100, 48), at(200, 50)]));
+}
+
+/// 例 A: 値の側へ跳ぶ。
+fn jump_to_value() -> Song {
+    Song::new(
+        SMALL_RATE,
+        189,
+        &[
+            (23, 73, Some((23, 50))),
+            (74, 117, Some((74, 43))),
+            (140, 189, Some((91, 79))),
+        ],
+    )
+}
+
+/// 例 B: M0 の位置へ跳んで戻る。
+fn jump_back_to_m0() -> Song {
+    Song::new(
+        SMALL_RATE,
+        242,
+        &[
+            (4, 89, Some((4, 85))),
+            (108, 161, Some((168, 57))),
+            (173, 217, Some((169, 47))),
+            (219, 225, None),
+        ],
+    )
+}
+
+/// 例 C: 0 から 1 フレームで跳ぶ。
+fn jump_right_next_to_zero() -> Song {
+    Song::new(
+        SMALL_RATE,
+        254,
+        &[
+            (5, 73, None),
+            (75, 116, Some((25, 88))),
+            (117, 126, None),
+            (143, 172, None),
+            (174, 244, Some((174, 70))),
+        ],
+    )
+}
+
+/// 例 D: 右端。
+fn jump_at_the_right_edge() -> Song {
+    Song::new(
+        SMALL_RATE,
+        260,
+        &[
+            (24, 103, Some((77, 88))),
+            (105, 142, None),
+            (142, 184, Some((119, 64))),
+            (186, 195, None),
+            (201, 253, Some((204, 34))),
+        ],
+    )
+}
+
+#[test]
+fn j1_the_range_ends_before_a_note_jumps() {
+    let after = TimingStop::DisplacedNoteMove(NoteSide::After);
+
+    let a = jump_to_value();
+    assert_eq!(
+        a.stops(&[2], TimingEdit::Move),
+        stopped((-30, 13), TimingStop::PreviousAtMinimum, after)
+    );
+    // 端の隣で、選んでいない 3 番目が値の側へ跳ぶ。
+    let at = |delta: i64| a.with_values(&[(2, (74 + delta, 43))]).spans();
+    assert_eq!(at(13), vec![(23, 63), (87, 43), (140, 49)]);
+    assert_eq!(at(14), vec![(23, 64), (88, 20), (110, 79)]);
+
+    let b = jump_back_to_m0();
+    assert_eq!(
+        b.stops(&[2], TimingEdit::Move),
+        stopped((-3, 0), after, TimingStop::GapToNextMove)
+    );
+    // 端の隣で、3 番目が M0 の 173 へ戻る。
+    let at = |delta: i64| b.with_values(&[(2, (151 + delta, 57))]).spans();
+    assert_eq!(at(-3), vec![(4, 85), (148, 20), (170, 47), (219, 6)]);
+    assert_eq!(at(-4), vec![(4, 85), (147, 24), (173, 44), (219, 6)]);
+
+    let c = jump_right_next_to_zero();
+    assert_eq!(
+        c.stops(&[1], TimingEdit::Move),
+        stopped((-4, 0), TimingStop::HeadGap, after)
+    );
+
+    let d = jump_at_the_right_edge();
+    assert_eq!(
+        d.stops(&[1], TimingEdit::RightEdge),
+        stopped(
+            (-22, 0),
+            TimingStop::DisplacedNoteRightEdge(NoteSide::After),
+            TimingStop::NextAtMinimum
+        )
+    );
+    // 端の隣で、3 番目が M0 の 142 へ戻る。
+    let at = |delta: u64| {
+        let shorter = 79 - delta;
+        d.with_values(&[(1, (41, shorter))]).spans()
+    };
+    assert_eq!(
+        at(22),
+        vec![(41, 57), (100, 20), (120, 64), (186, 9), (204, 34)]
+    );
+    assert_eq!(
+        at(23),
+        vec![(41, 56), (99, 43), (142, 42), (186, 9), (204, 34)]
+    );
+
+    // 代表の例も、素朴な計算と比べる。
+    for (song, mask, edit) in [
+        (a, 0b10, TimingEdit::Move),
+        (b, 0b10, TimingEdit::Move),
+        (c, 0b1, TimingEdit::Move),
+        (d, 0b1, TimingEdit::RightEdge),
+    ] {
+        check_case(
+            &Scene::new(song),
+            mask,
+            edit,
+            &mut HashMap::new(),
+            &Tally::default(),
+        );
+    }
+}
+
+#[test]
+fn j4_dragging_again_from_the_stop_goes_no_further() {
+    let after = TimingStop::DisplacedNoteMove(NoteSide::After);
+    let a = jump_to_value();
+    let stopped_a = a.applied(&a.plan(&[2], TimingEdit::Move).step(13));
+    assert_eq!(
+        stopped_a.stops(&[2], TimingEdit::Move),
+        stopped((-43, 0), TimingStop::PreviousAtMinimum, after)
+    );
+    let b = jump_back_to_m0();
+    let stopped_b = b.applied(&b.plan(&[2], TimingEdit::Move).step(-3));
+    assert_eq!(
+        stopped_b.stops(&[2], TimingEdit::Move),
+        stopped((0, 0), after, TimingStop::GapToNextMove)
+    );
+}
+
+#[test]
+fn j5_right_edge_reports_a_column_head_that_cannot_change_first() {
+    use TimingStop::{
+        DisplacedNoteRightEdge, NextAtMinimum, NextNotStretchable, SelectedAtMinimum,
+        SelectedNotStretchable, TailGap,
+    };
+    let displaced = DisplacedNoteRightEdge(NoteSide::Before);
+    // (同時に当たる理由, 曲の長さ, 音符, 選択, 縮める向き, 延ばす向き)
+    type Row = (
+        &'static str,
+        u64,
+        &'static [Spec],
+        &'static [u64],
+        TimingStop,
+        TimingStop,
+    );
+    let rows: [Row; 16] = [
+        (
+            "11 と 1",
+            3000,
+            &[(1000, 1040, None), (1040, 1080, None)],
+            &[1],
+            SelectedNotStretchable,
+            SelectedNotStretchable,
+        ),
+        (
+            "11 と 4",
+            3000,
+            &[(1000, 1040, None), (1040, 1140, None)],
+            &[1],
+            SelectedNotStretchable,
+            SelectedNotStretchable,
+        ),
+        (
+            "11 と 7",
+            3000,
+            &[(1000, 1040, None), (1100, 1400, Some((1050, 300)))],
+            &[1],
+            SelectedNotStretchable,
+            SelectedNotStretchable,
+        ),
+        (
+            "11 と 10",
+            1040,
+            &[(1000, 1040, None)],
+            &[1],
+            SelectedNotStretchable,
+            SelectedNotStretchable,
+        ),
+        (
+            "11 と 14",
+            3000,
+            &[
+                (1000, 1300, Some((1300, 300))),
+                (1300, 1340, None),
+                (1340, 1640, None),
+            ],
+            &[2],
+            SelectedNotStretchable,
+            SelectedNotStretchable,
+        ),
+        (
+            "12 と 1",
+            3000,
+            &[(1000, 1100, None), (1100, 1140, None)],
+            &[1],
+            SelectedAtMinimum,
+            NextNotStretchable,
+        ),
+        (
+            "最短の 1 フレーム上 (1)",
+            3000,
+            &[(1000, 1101, None), (1101, 1141, None)],
+            &[1],
+            NextNotStretchable,
+            NextNotStretchable,
+        ),
+        (
+            "12 と 4",
+            3000,
+            &[(1000, 1100, None), (1100, 1140, Some((1100, 40)))],
+            &[1],
+            SelectedAtMinimum,
+            NextAtMinimum,
+        ),
+        (
+            "最短の 1 フレーム上 (4)",
+            3000,
+            &[(1000, 1101, None), (1101, 1141, Some((1101, 40)))],
+            &[1],
+            NextAtMinimum,
+            NextAtMinimum,
+        ),
+        (
+            "12 と 10",
+            1100,
+            &[(1000, 1100, None)],
+            &[1],
+            SelectedAtMinimum,
+            TailGap,
+        ),
+        (
+            "最短の 1 フレーム上 (10)",
+            1101,
+            &[(1000, 1101, None)],
+            &[1],
+            TailGap,
+            TailGap,
+        ),
+        (
+            "12 と 14",
+            3000,
+            &[
+                (1000, 1300, Some((1300, 300))),
+                (1300, 1600, None),
+                (1600, 1900, None),
+            ],
+            &[2],
+            SelectedAtMinimum,
+            displaced,
+        ),
+        (
+            "後ろの列の先頭だけが伸ばせない",
+            3000,
+            &[(1000, 1300, None), (1300, 1340, None), (1500, 1540, None)],
+            &[1, 3],
+            SelectedNotStretchable,
+            SelectedNotStretchable,
+        ),
+        (
+            "後ろの列の先頭だけが最短",
+            3000,
+            &[(1000, 1300, None), (1300, 1340, None), (1500, 1600, None)],
+            &[1, 3],
+            SelectedAtMinimum,
+            NextNotStretchable,
+        ),
+        (
+            "11 と 12 が別の列",
+            3000,
+            &[(1000, 1100, None), (1400, 1440, None)],
+            &[1, 2],
+            SelectedNotStretchable,
+            SelectedNotStretchable,
+        ),
+        (
+            "11 と 12 が別の列 (逆の並び)",
+            3000,
+            &[(1000, 1040, None), (1400, 1500, None)],
+            &[1, 2],
+            SelectedNotStretchable,
+            SelectedNotStretchable,
+        ),
+    ];
+    for (label, source_len, specs, ids, shrink, extend) in rows {
+        let song = Song::new(1000, source_len, specs);
+        assert_eq!(
+            song.stops(ids, TimingEdit::RightEdge),
+            stopped((0, 0), shrink, extend),
+            "{label}"
+        );
+    }
+}
+
+/// 例 E: 跳ぶことだけで止まり、理由が前の音符を指す。 跳ぶのは後ろの 7 番目で、原因の音符には、選んだ 2 番目と
+/// 4 番目の間で動く 3 番目も当たる。 どちらも選んだ音符の隣なので、「前の」になる。
+fn jump_blamed_on_a_note_before() -> Song {
+    Song::new(
+        SMALL_RATE,
+        355,
+        &[
+            (13, 92, Some((7, 82))),
+            (114, 123, None),
+            (124, 168, Some((62, 3))),
+            (193, 218, Some((147, 76))),
+            (218, 284, None),
+            (285, 293, Some((293, 1))),
+            (302, 355, Some((201, 72))),
+        ],
+    )
+}
+
+#[test]
+fn j3_a_jump_stop_can_blame_a_note_before_the_selection() {
+    let before = TimingStop::DisplacedNoteMove(NoteSide::Before);
+    let e = jump_blamed_on_a_note_before();
+    let ids = [2, 4, 5, 6];
+    assert_eq!(
+        e.stops(&ids, TimingEdit::Move),
+        stopped((-19, 0), before, TimingStop::NextFixedByHand)
+    );
+    // 端の隣で、7 番目が M0 の 302 へ跳んで戻り、3 番目は 1 フレームだけ動く。
+    let at = |delta: i64| {
+        e.with_values(&[
+            (2, (114 + delta, 9)),
+            (4, (147 + delta, 76)),
+            (5, (223 + delta, 68)),
+            (6, (292 + delta, 1)),
+        ])
+        .spans()
+    };
+    assert_eq!(
+        at(-19),
+        vec![
+            (7, 82),
+            (95, 9),
+            (105, 20),
+            (128, 76),
+            (204, 68),
+            (273, 8),
+            (283, 72)
+        ]
+    );
+    assert_eq!(
+        at(-20),
+        vec![
+            (7, 82),
+            (94, 9),
+            (104, 20),
+            (127, 76),
+            (203, 68),
+            (272, 8),
+            (302, 53)
+        ]
+    );
+
+    // 止まった所で離し、同じ向きにもう一度動かしても進まず、同じ理由が返る (J4)。
+    let stopped_e = e.applied(&e.plan(&ids, TimingEdit::Move).step(-19));
+    assert_eq!(
+        stopped_e.stops(&ids, TimingEdit::Move),
+        stopped((0, 0), before, TimingStop::NextFixedByHand)
+    );
+
+    // 素朴な計算と比べる。
+    check_case(
+        &Scene::new(e),
+        0b11_1010,
+        TimingEdit::Move,
+        &mut HashMap::new(),
+        &Tally::default(),
+    );
+}
+
 // ---- 総当たり ----
 
 /// 総当たりの曲のサンプルレート。 出だし 10、最短 20、残す母音 10、短い間の上限 2 フレーム。
@@ -1600,6 +2011,28 @@ impl Naive<'_> {
             && self.selected[i - 1]
     }
 
+    /// 右端の操作で、ほかの理由より先に返る、列の先頭の理由 (11・12)。 `spans` は、12 の長さを見る版。
+    fn column_head_reason(
+        &self,
+        notes: &[NoteLimits],
+        spans: &Spans,
+        direction: i64,
+    ) -> Option<TimingStop> {
+        if self.edit != TimingEdit::RightEdge {
+            return None;
+        }
+        let heads: Vec<usize> = (0..self.song.notes.len())
+            .filter(|&i| self.is_column_head(i))
+            .collect();
+        if heads.iter().any(|&h| !notes[h].stretchable) {
+            Some(TimingStop::SelectedNotStretchable)
+        } else if direction < 0 && heads.iter().any(|&h| spans[h].1 == notes[h].min_len) {
+            Some(TimingStop::SelectedAtMinimum)
+        } else {
+            None
+        }
+    }
+
     /// δ で書く値 (番号, (開始, 長さ))。
     fn written(&self, delta: i64) -> Vec<(usize, (i64, u64))> {
         let len = |value: i128| u64::try_from(value.max(0)).expect("長さ");
@@ -1704,6 +2137,13 @@ struct NaiveRange {
     hi: i64,
     /// 範囲の中の δ と配置。
     inside: Vec<(i64, Spans)>,
+    /// 下 (添字 0) と上 (添字 1) の向きが、跳ぶことだけで止まったか。
+    jumped: [bool; 2],
+}
+
+/// 下の向きと上の向きの、`NaiveRange::jumped` の添字。
+fn side_of(direction: i64) -> usize {
+    usize::from(direction > 0)
 }
 
 impl Naive<'_> {
@@ -1714,6 +2154,7 @@ impl Naive<'_> {
             lo: 0,
             hi: 0,
             inside: Vec::new(),
+            jumped: [false; 2],
         };
         if result.base != *self.m0 {
             return result;
@@ -1722,11 +2163,28 @@ impl Naive<'_> {
         result.inside.push((0, result.base.clone()));
         for direction in [1i64, -1] {
             let mut delta = direction;
+            // 1 つ手前の δ の配置。
+            let mut previous = result.base.clone();
             loop {
                 let spans = self.song_at(delta).spans();
                 if !self.holds(delta, &spans) {
                     break;
                 }
+                // どの音符も跳ばない (隣り合う δ で、開始も終わりも 1 フレームより大きく動かない)。
+                let jumps_here =
+                    previous
+                        .iter()
+                        .zip(&spans)
+                        .any(|(&(start0, len0), &(start, len))| {
+                            let end0 = i128::from(start0) + i128::from(len0);
+                            let end = i128::from(start) + i128::from(len);
+                            start0.abs_diff(start) > 1 || end0.abs_diff(end) > 1
+                        });
+                if jumps_here {
+                    result.jumped[side_of(direction)] = true;
+                    break;
+                }
+                previous.clone_from(&spans);
                 assert!(delta.unsigned_abs() <= self.song.source_len);
                 if direction > 0 {
                     result.hi = delta;
@@ -1751,6 +2209,8 @@ struct Tally {
     round_trips: AtomicU64,
     /// 範囲の端の 1 フレーム先で返った原因の数。 添字は優先の数 - 1。
     stops: [AtomicU64; 14],
+    /// 跳ぶことだけで止まった向きの数。
+    jumped: AtomicU64,
 }
 
 impl Tally {
@@ -1848,7 +2308,15 @@ fn check_case(
     // P5
     assert_eq!(plan.step(i64::MAX).delta, expected.hi, "{}", context());
     assert_eq!(plan.step(i64::MIN).delta, expected.lo, "{}", context());
-    check_stops(&naive, &plan, &expected, (notes, gaps), tally, &context);
+    check_stops(
+        &naive,
+        &plan,
+        &expected,
+        &ids,
+        (notes, gaps),
+        tally,
+        &context,
+    );
     check_advice(scene, mask, edit, &plan, plans, &context);
     plans.insert(mask, plan.clone());
     // P2: δ = 0 はコマンドなし。 書く値は、端と 0 の隣で確かめる。
@@ -1872,8 +2340,15 @@ fn check_case(
         tally.mismatched.fetch_add(1, Ordering::Relaxed);
         check_mismatch(&naive, &expected.base, &context);
     }
+    let placements: HashMap<i64, &Spans> = expected
+        .inside
+        .iter()
+        .map(|(delta, spans)| (*delta, spans))
+        .collect();
     for (delta, spans) in &expected.inside {
-        check_inside(&naive, gaps, *delta, spans, &context);
+        // 0 の側の隣の δ (δ = 0 では自分)。
+        let previous = placements[&(delta - delta.signum())];
+        check_inside(&naive, gaps, *delta, previous, spans, &context);
     }
     check_round_trip(&naive, &plan, &expected, &ids, tally, &context);
 }
@@ -1884,6 +2359,7 @@ fn check_stops(
     naive: &Naive,
     plan: &TimingPlan,
     expected: &NaiveRange,
+    ids: &[u64],
     limits: (&[NoteLimits], &[GapLimits]),
     tally: &Tally,
     context: &dyn Fn() -> String,
@@ -1898,35 +2374,68 @@ fn check_stops(
         assert_eq!(plan.step(far).stop, found, "{}", context());
         assert!(found.is_some(), "原因がない ({direction}): {}", context());
         let stop = found.expect("原因");
-        let holds = if expected.base != *naive.m0 {
-            displaced_fact(naive, &expected.base, stop)
+        // 12 の長さを見る版。 基準の版が M0 と違えば M0、同じなら範囲の端の版。
+        let same_base = expected.base == *naive.m0;
+        let at_edge = if same_base {
+            naive.song_at(edge).spans()
         } else {
-            let at_edge = naive.song_at(edge).spans();
-            let beyond = naive.song_at(edge + direction).spans();
-            cause_fact(naive, limits, (&at_edge, &beyond), direction, stop)
+            naive.m0.clone()
         };
-        assert!(
-            holds,
-            "原因 {stop:?} ({direction}) の事実がない: {}",
-            context()
-        );
+        if let Some(head) = naive.column_head_reason(limits.0, &at_edge, direction) {
+            assert_eq!(stop, head, "({direction}): {}", context());
+        } else {
+            assert!(
+                !matches!(row(stop), 11 | 12),
+                "列の先頭は伸び縮みできる {stop:?} ({direction}): {}",
+                context()
+            );
+            let holds = if same_base {
+                let beyond = naive.song_at(edge + direction).spans();
+                cause_fact(naive, limits, (&at_edge, &beyond), direction, stop)
+            } else {
+                displaced_fact(naive, &expected.base, naive.m0, stop)
+            };
+            assert!(
+                holds,
+                "原因 {stop:?} ({direction}) の事実がない: {}",
+                context()
+            );
+        }
         tally.stops[row(stop) - 1].fetch_add(1, Ordering::Relaxed);
+        if expected.jumped[side_of(direction)] {
+            // J3: 跳ぶことだけで止まった向きの原因は、13 か 14。
+            let displaced = match naive.edit {
+                TimingEdit::Move => 13,
+                TimingEdit::RightEdge => 14,
+            };
+            assert_eq!(row(stop), displaced, "{}", context());
+            // J4: 端の値を書いた版からは、同じ向きに動かせず、原因が返る。
+            let again = naive.song.applied(&plan.step(edge)).plan(ids, naive.edit);
+            let limit = if direction > 0 {
+                *again.range().end()
+            } else {
+                *again.range().start()
+            };
+            assert_eq!(limit, 0, "同じ向きに進む: {}", context());
+            assert!(
+                again.step(direction).stop.is_some(),
+                "原因がない ({direction}): {}",
+                context()
+            );
+            tally.jumped.fetch_add(1, Ordering::Relaxed);
+        }
     }
 }
 
-/// P9: 「一緒に選ぶと動かせます」の行 (1〜6・8・13) では、文の指す音符を選択に足すことを繰り返すと、止まった
-/// 向きの範囲が広がる。 選んだまとまりが複数あると文は複数の音符を指せるので、1 つずつ足して、どれかの足し方で
-/// 広がればよい。 どの足し方でも広がらないのは、どの音符を足しても広がらない場合だけである。 文の指す音符が 1 つも
-/// ないことはない。
+/// P9・J6: 「一緒に選ぶと動かせます」の行 (1〜6・8・13) では、文の指す音符を選択に足すことを繰り返して確かめる。
+/// 文の指す音符が 1 つもないことはない。
 ///
-/// 右端の操作では、行き止まりを誤りとするのは、音符を 1 つ足すだけで広がる場合に限る。 優先 1・4 は 11・12 より
-/// 先なので、後ろの音符を足した後に「選んだ音符は伸び縮みできない」で文が終わり、文の指さない手前の音符まで足すと
-/// 広がる配置がある。
+/// 本体の操作では、止まった向きの範囲が広がる。 選んだまとまりが複数あると文は複数の音符を指せるので、1 つずつ
+/// 足して、どれかの足し方で広がればよい。 どの足し方でも広がらないのは、どの音符を足しても広がらない場合だけである。
 ///
-/// ただし、右端で「1 つ足すだけで広がるのに行き止まれば誤り」は、いつも成り立つ性質ではない。 別の種の乱数の 120 万件
-/// では 5 件破れた (文の指さない手前の音符を足すと広がる、上と同じ種類の配置)。 この総当たりの曲では破れないだけ
-/// なので、曲の数や乱数の種を変えると落ちることがある。 右端の文か優先の順を設計で見直すと (判断の記録の 9)、この
-/// 照合の条件も変わる。
+/// 右端の操作では、足していった先のどれも、範囲が広がらないまま 11・12 で終わらない。 11・12 はほかの理由より先に
+/// 返るので、1・4 を返すのは列の先頭が伸び縮みできるときだけで、後ろの音符を足しても列の先頭は増えない。 足しても
+/// 広がらずに 7・10・14 で終わる配置は残る (design doc の「次の性質は受け入れる」) ので、広がることは求めない。
 fn check_advice(
     scene: &Scene,
     mask: u32,
@@ -1973,7 +2482,18 @@ fn check_advice(
         while let Some((chosen, current)) = open.pop() {
             if limit(&current) > limit(plan) {
                 widened = true;
-                break;
+                // 右端では、ほかの足し方の先も調べる。
+                if edit == TimingEdit::Move {
+                    break;
+                }
+                continue;
+            }
+            if edit == TimingEdit::RightEdge {
+                assert!(
+                    !matches!(stop_of(&current).map(row), Some(11 | 12)),
+                    "文に従うと選んだ音符が短くて終わる {first:?} ({direction})、選択 {chosen:b}: {}",
+                    context()
+                );
             }
             let Some(advice) = stop_of(&current).filter(advises) else {
                 continue;
@@ -1992,11 +2512,10 @@ fn check_advice(
                 }
             }
         }
-        if !widened {
+        if !widened && edit == TimingEdit::Move {
             // 行き止まり。 どう足しても広がらないのでなければ誤り。
             let widening = (0..(1u32 << count))
                 .filter(|&more| more & mask == mask)
-                .filter(|&more| edit == TimingEdit::Move || (more & !mask).count_ones() == 1)
                 .find(|&more| limit(&plan_for(more)) > limit(plan));
             assert!(
                 widening.is_none(),
@@ -2008,6 +2527,10 @@ fn check_advice(
 }
 
 /// 止まった原因 `stop` の文が指す、選んでいない音符。 `limit` は止まった向きの範囲の大きさ。
+///
+/// 右端の 1・4 の文が指すのは、選んだ音符のすぐ後ろに、つながるか短い間を挟んで続く音符だけである。 長い間の後ろの
+/// 音符は別の列の先頭になるので、足すことは文に従うことではない。
+/// 本体の 1・3・4 を絞らないのは、本体の照合が「どれかの足し方で範囲が広がればよい」もので、広く足しても誤って落ちないためである。
 fn named_notes(
     scene: &Scene,
     selected: &[bool],
@@ -2019,28 +2542,37 @@ fn named_notes(
     let count = selected.len();
     let ahead = |i: usize| i > 0 && selected[i - 1];
     let behind = |i: usize| i + 1 < count && selected[i + 1];
+    let naive = Naive {
+        song: &scene.song,
+        m0: &scene.m0,
+        selected,
+        edit,
+    };
     match row(stop) {
-        1 | 3 | 4 | 6 => (0..count).filter(|&i| !selected[i] && ahead(i)).collect(),
+        1 | 3 | 4 | 6 => (0..count)
+            .filter(|&i| {
+                !selected[i] && ahead(i) && (edit == TimingEdit::Move || naive.continues(i))
+            })
+            .collect(),
         2 | 5 | 8 => (0..count).filter(|&i| !selected[i] && behind(i)).collect(),
         _ => {
             // 13: 動かした位置に置けていない、手で動かした音符。
-            let naive = Naive {
-                song: &scene.song,
-                m0: &scene.m0,
-                selected,
-                edit,
-            };
             let base = naive.song_at(0).spans();
-            let version = if base == scene.m0 {
-                naive.song_at(direction * (limit + 1)).spans()
+            // 判定する版と、基準の版が M0 と同じときは範囲の端の版 (違うときは M0)。
+            let (version, edge) = if base == scene.m0 {
+                (
+                    naive.song_at(direction * (limit + 1)).spans(),
+                    naive.song_at(direction * limit).spans(),
+                )
             } else {
-                base
+                (base, scene.m0.clone())
             };
             (0..count)
                 .filter(|&i| {
                     !selected[i]
                         && naive.song.notes[i].timing.manual.is_some_and(|manual| {
-                            manual.start.0 != scene.m0[i].0 && version[i].0 != scene.m0[i].0
+                            manual.start.0 != scene.m0[i].0
+                                && (version[i].0 != scene.m0[i].0 || version[i].0 != edge[i].0)
                         })
                 })
                 .collect()
@@ -2068,9 +2600,10 @@ fn row(stop: TimingStop) -> usize {
     }
 }
 
-/// 13・14 の事実。 値を書かない手で決めた音符で、M0 の開始が値と違い、`version` で開始が M0 から変わるものの
-/// うち、選んだ音符に最も近いもの (同じ近さなら前) が、`stop` の側にある。
-fn displaced_fact(naive: &Naive, version: &Spans, stop: TimingStop) -> bool {
+/// 13・14 の事実。 値を書かない手で決めた音符で、M0 の開始が値と違い、`version` で開始が M0 か `edge` の
+/// どちらかから変わるもののうち、選んだ音符に最も近いもの (同じ近さなら前) が、`stop` の側にある。 `edge` は、
+/// 基準の版が M0 と同じときは範囲の端の版、違うときは M0。
+fn displaced_fact(naive: &Naive, version: &Spans, edge: &Spans, stop: TimingStop) -> bool {
     let (side, edit) = match stop {
         TimingStop::DisplacedNoteMove(side) => (side, TimingEdit::Move),
         TimingStop::DisplacedNoteRightEdge(side) => (side, TimingEdit::RightEdge),
@@ -2079,10 +2612,10 @@ fn displaced_fact(naive: &Naive, version: &Spans, stop: TimingStop) -> bool {
     let written: Vec<usize> = naive.written(0).iter().map(|entry| entry.0).collect();
     let mut nearest: Option<(usize, NoteSide)> = None;
     for (i, note) in naive.song.notes.iter().enumerate() {
-        let displaced = note
-            .timing
-            .manual
-            .is_some_and(|manual| manual.start.0 != naive.m0[i].0 && version[i].0 != naive.m0[i].0);
+        let displaced = note.timing.manual.is_some_and(|manual| {
+            manual.start.0 != naive.m0[i].0
+                && (version[i].0 != naive.m0[i].0 || version[i].0 != edge[i].0)
+        });
         if written.contains(&i) || !displaced {
             continue;
         }
@@ -2215,8 +2748,6 @@ fn cause_fact(
                 && (naive.selected[b + 1] || fair(b, b + 1))
         })
     };
-    let head =
-        |test: &dyn Fn(usize) -> bool| selected.iter().any(|&h| naive.is_column_head(h) && test(h));
     match stop {
         TimingStop::NextNotStretchable => selected.iter().any(|&b| {
             free(b + 1) && naive.continues(b + 1) && !naive.hand(b + 1) && rigid(b + 1) && grown(b)
@@ -2264,10 +2795,10 @@ fn cause_fact(
                 && ((gaps[count].len == 0 && grown(last))
                     || (later && source_len - end(last) == gaps[count].limit_len as i64))
         }
-        TimingStop::SelectedNotStretchable => !moving && head(&rigid),
-        TimingStop::SelectedAtMinimum => !moving && earlier && head(&at_min),
+        // 11・12 は、先に `Naive::column_head_reason` で調べる。
+        TimingStop::SelectedNotStretchable | TimingStop::SelectedAtMinimum => false,
         TimingStop::DisplacedNoteMove(_) | TimingStop::DisplacedNoteRightEdge(_) => {
-            displaced_fact(naive, beyond, stop)
+            displaced_fact(naive, beyond, at_edge, stop)
         }
     }
 }
@@ -2314,16 +2845,29 @@ fn check_mismatch(naive: &Naive, base: &Spans, context: &dyn Fn() -> String) {
     }
 }
 
-/// P1・P3: 範囲の中の δ の配置。
+/// P1・P3・J2: 範囲の中の δ の配置。 `previous` は 0 の側の隣の δ の配置。
 fn check_inside(
     naive: &Naive,
     limits: &[GapLimits],
     delta: i64,
+    previous: &Spans,
     spans: &Spans,
     context: &dyn Fn() -> String,
 ) {
     let song = naive.song;
     let count = song.notes.len();
+    for i in 0..count {
+        let (start0, len0) = previous[i];
+        let (start, len) = spans[i];
+        let end0 = i128::from(start0) + i128::from(len0);
+        let end = i128::from(start) + i128::from(len);
+        assert!(
+            start0.abs_diff(start) <= 1 && end0.abs_diff(end) <= 1,
+            "δ {delta} で音符 {} が跳ぶ: {}",
+            i + 1,
+            context()
+        );
+    }
     for i in 0..count {
         let (start, len) = spans[i];
         let (start0, len0) = naive.m0[i];
@@ -2475,13 +3019,14 @@ fn check_scenes(
     });
     eprintln!(
         "{label}: 曲 {scenes}、選び方と操作 {}、動かせる {}、基準の版が M0 と違う {}、範囲の中の δ {}、往復 {}、\
-         原因 (優先 1〜14) {:?}、{threads} スレッド、{:?}",
+         原因 (優先 1〜14) {:?}、跳びで止まった {}、{threads} スレッド、{:?}",
         tally.cases.load(Ordering::Relaxed),
         tally.movable.load(Ordering::Relaxed),
         tally.mismatched.load(Ordering::Relaxed),
         tally.resolved.load(Ordering::Relaxed),
         tally.round_trips.load(Ordering::Relaxed),
         tally.stop_counts(),
+        tally.jumped.load(Ordering::Relaxed),
         started.elapsed()
     );
     tally
@@ -2584,6 +3129,7 @@ fn p4_ranges_match_the_naive_search_behind_short_column_heads() {
 fn p4_ranges_match_the_naive_search_for_random_songs() {
     let tally = check_scenes("乱数", RANDOM_SONGS, random_case);
     assert!(tally.movable.load(Ordering::Relaxed) > 0);
+    assert!(tally.jumped.load(Ordering::Relaxed) > 0);
     assert!(tally.mismatched.load(Ordering::Relaxed) > 0);
     assert!(tally.round_trips.load(Ordering::Relaxed) > 0);
 }
