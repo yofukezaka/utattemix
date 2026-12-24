@@ -10,9 +10,12 @@
 
 use egui::{Event, Key};
 use vox_core::{AnalysisFrames, Cents, Command, FrameClass, Note, NoteId, VocalAnalysis};
+use vox_testkit::wav_pcm16;
 
 use super::note_selection::{at, ids};
-use super::time_map_view::{bodies, moved, voiced_at};
+use super::time_map_view::{bodies, moved, scene, voiced_at};
+use super::timing_drag::{R2, R3, timed, voiced};
+use super::timing_nudge::rows_below_name;
 use super::vocal_editor::{RATE, SCROLL_NOTCHES, note, note_fill};
 use super::*;
 
@@ -721,12 +724,14 @@ fn sm_a_muted_note_can_be_split_merged_and_moved() {
 // ---- SM3・SM6・SM7・SM8: 音符のメニューの項目 ----
 //
 // 右クリックは、押して離す 2 つのフレームで送り、メニューの寸法を測るフレームを `run` で落ち着かせる (pitch_move.rs の PM8 と
-// 同じ)。 右クリックした音符が選ばれていなければ、選択がその音符だけになる。 項目の並びは feature doc f052 の
-// `### 右クリックメニュー` のとおり。
+// 同じ)。 右クリックした音符が選ばれていなければ、選択がその音符だけになる。 項目の並びは feature doc
+// `2026-12-22-f122-timing-keys-and-menu.md` の `### 音符のメニュー` のとおり。
 
 const SPLIT_LABEL: &str = "ここで分割";
 const MERGE_LABEL: &str = "結合";
+const SELECT_CONNECTED_LABEL: &str = "後ろのつながった音符も選ぶ";
 const RESET_LABEL: &str = "音高を元に戻す";
+const RESET_TIMING_LABEL: &str = "タイミングを元に戻す";
 const CLEAR_CURVES_LABEL: &str = "描いたカーブを消す";
 const MUTE_LABEL: &str = "無音にする";
 const UNMUTE_LABEL: &str = "無音を解除";
@@ -761,7 +766,9 @@ fn sm_note_menu_lists_the_f053_items_in_the_documented_order() {
         [
             SPLIT_LABEL,
             MERGE_LABEL,
+            SELECT_CONNECTED_LABEL,
             RESET_LABEL,
+            RESET_TIMING_LABEL,
             CLEAR_CURVES_LABEL,
             MUTE_LABEL,
             UNMUTE_LABEL
@@ -770,7 +777,8 @@ fn sm_note_menu_lists_the_f053_items_in_the_documented_order() {
     assert_eq!(
         fixture.popup_separators(),
         [
-            (MERGE_LABEL.to_string(), RESET_LABEL.to_string()),
+            (MERGE_LABEL.to_string(), SELECT_CONNECTED_LABEL.to_string()),
+            (SELECT_CONNECTED_LABEL.to_string(), RESET_LABEL.to_string()),
             (CLEAR_CURVES_LABEL.to_string(), MUTE_LABEL.to_string()),
         ]
     );
@@ -1425,17 +1433,19 @@ fn m8_undo_and_redo_restore_the_values_of_a_split_and_a_merge() {
     }
 }
 
+/// 解析のフレームの値を持たないハッシュを指すトラックの場面。 音符は識別子 1・2 と `third`。
+fn frameless_scene(label: &str, third: Note) -> Fixture {
+    let mut fixture = Fixture::vocal_fixture_without_analysis(label);
+    fixture.install_analysis(vec![n1(), n2(), third.clone()], None);
+    fixture.install_phrases(vec![vec![n1(), n2()], vec![third]]);
+    fixture.scroll_vocal_to(SCROLL_NOTCHES);
+    fixture
+}
+
 #[test]
 fn m9_without_the_analysis_frames_a_track_with_a_moved_note_cannot_split_or_merge() {
-    // 解析のフレームの値を持たないハッシュを指すトラック。 識別子 1・2 は接し、手で決めた値を持つのは識別子 3 だけ
-    let scene = |label: &str, third: Note| {
-        let mut fixture = Fixture::vocal_fixture_without_analysis(label);
-        fixture.install_analysis(vec![n1(), n2(), third.clone()], None);
-        fixture.install_phrases(vec![vec![n1(), n2()], vec![third]]);
-        fixture.scroll_vocal_to(SCROLL_NOTCHES);
-        fixture
-    };
-    let mut fixture = scene("m9-moved", moved(n3(), 148_800, 24000));
+    // 識別子 1・2 は接し、手で決めた値を持つのは識別子 3 だけ
+    let mut fixture = frameless_scene("m9-moved", moved(n3(), 148_800, 24000));
     fixture.select(&[1, 2]);
     let before = Arc::clone(fixture.session().document());
     let history = fixture.history();
@@ -1450,7 +1460,7 @@ fn m9_without_the_analysis_frames_a_track_with_a_moved_note_cannot_split_or_merg
     assert_eq!(fixture.history(), history);
 
     // 手で決めた音符がなければ、結合は解析のフレームの値がなくても使え、値を書かない
-    let mut fixture = scene("m9-plain", n3());
+    let mut fixture = frameless_scene("m9-plain", n3());
     fixture.select(&[1, 2]);
     fixture.press_key_in_one_frame(NONE, Key::J);
     assert_eq!(fixture.note_ids(), [1, 3]);
@@ -1562,4 +1572,310 @@ fn a_plan_kept_for_one_track_is_not_used_for_another() {
     fixture.press_key_in_one_frame(NONE, Key::J);
     assert_eq!(note_ids_on(&fixture, 1), [1]);
     assert_eq!(note_ids_on(&fixture, 0), [1, 2]);
+}
+
+// ---- f122 (K12): 結合できない理由の文 ----
+//
+// J はステータス表示の、プロジェクトの名前の行のすぐ下に出し、選べない結合の項目はポインターを重ねたときに出す。
+// 場面は、上の `unmergeable_scene` (遠ざかる音符は、選んでいない 3 つ目) と `apart_scene`。
+
+/// 結合できない理由の文 (feature doc `2026-12-22-f122-timing-keys-and-menu.md` の `### 結合できない理由の文`)。
+const REFUSED: &str = "後ろの手で動かした音符の位置が変わってしまうため、結合できません。先にその音符の「タイミングを元に戻す」を使うと結合できます。";
+
+/// 結合の項目を持つ 2 つのメニュー。 項目の名前で区別する。
+const MERGE_ITEMS: [&str; 2] = ["音符を結合", "結合"];
+
+impl Fixture {
+    /// J を 1 回押して離し、落ち着くまで描く。
+    fn press_j(&mut self) {
+        self.press_key_in_one_frame(NONE, Key::J);
+        self.release_plain(Key::J);
+    }
+
+    /// 描いた文のうち、結合できない理由の文の数。
+    fn refusals_painted(&self) -> usize {
+        self.painted_texts()
+            .iter()
+            .filter(|text| *text == REFUSED)
+            .count()
+    }
+
+    /// 結合の項目 `name` (`MERGE_ITEMS` の 1 つ) のあるメニューを開き、(項目に重ねる前, 重ねて待った後) の理由の文の数を
+    /// 返す。 メニューは開いたままにする。 音符のメニューは `x` を右クリックして開く。
+    #[track_caller]
+    fn refusals_around_hover(&mut self, name: &str, x: f32) -> (usize, usize) {
+        if name == "音符を結合" {
+            self.click_menu("編集");
+        } else {
+            self.open_note_menu_at(at(self, x, BODY_Y));
+        }
+        for _ in 0..30 {
+            self.harness.step();
+        }
+        let before = self.refusals_painted();
+        let pos = self.menu_item(name).map(|item| item.rect().center());
+        assert!(pos.is_some(), "「{name}」の項目がある");
+        self.hover_and_wait(pos.unwrap_or_default());
+        (before, self.refusals_painted())
+    }
+}
+
+#[test]
+fn k12_j_reports_why_the_run_cannot_be_merged() {
+    // 3 つ目が値の位置から遠ざかる量が、大きいときと 1 フレームのとき
+    for middle in [36480, 17281] {
+        let mut fixture = unmergeable_scene("k12-j", middle);
+        fixture.select(&[1, 2]);
+        let before = Arc::clone(fixture.session().document());
+        let history = fixture.history();
+        fixture.press_j();
+        assert_eq!(rows_below_name(&fixture), [REFUSED], "{middle}");
+        assert!(
+            Arc::ptr_eq(&before, fixture.session().document()),
+            "{middle}: 版が変わらない"
+        );
+        assert_eq!(fixture.history(), history, "{middle}");
+    }
+    // 遠ざかる量が 0 なら結合でき、文は出ない
+    let mut fixture = unmergeable_scene("k12-j-0", 17280);
+    fixture.select(&[1, 2]);
+    fixture.press_j();
+    assert_eq!(fixture.note_ids(), [1, 3]);
+    assert_eq!(rows_below_name(&fixture), [""; 0]);
+}
+
+#[test]
+fn k12_j_replaces_the_arrow_reason_and_the_arrows_replace_it() {
+    // この選択では、← / → はどちらも動かせず、理由 3 を出す
+    let mut fixture = unmergeable_scene("k12-replace", 36480);
+    fixture.select(&[1, 2]);
+    let history = fixture.history();
+    fixture.press_arrow(NONE, Key::ArrowRight, false);
+    assert_eq!(rows_below_name(&fixture), [R3], "前提");
+    fixture.press_j();
+    assert_eq!(rows_below_name(&fixture), [REFUSED], "J で置き換わる");
+    fixture.press_arrow(NONE, Key::ArrowLeft, false);
+    assert_eq!(rows_below_name(&fixture), [R3], "← で置き換わる");
+    assert_eq!(fixture.history(), history);
+}
+
+#[test]
+fn k12_the_reason_of_j_goes_away_with_undo_and_a_selection_change() {
+    let mut undo = unmergeable_scene("k12-undo", 36480);
+    undo.mute_directly(&[3]);
+    undo.select(&[1, 2]);
+    undo.press_j();
+    assert_eq!(rows_below_name(&undo), [REFUSED], "前提");
+    undo.ctrl_z();
+    assert_eq!(rows_below_name(&undo), [""; 0], "元に戻す");
+
+    let mut selection = unmergeable_scene("k12-selection", 36480);
+    selection.select(&[1, 2]);
+    selection.press_j();
+    assert_eq!(rows_below_name(&selection), [REFUSED], "前提");
+    selection.select(&[1]);
+    assert_eq!(rows_below_name(&selection), [""; 0], "選択の変更");
+}
+
+#[test]
+fn k12_the_reason_of_j_goes_away_when_another_track_is_selected() {
+    let mut fixture = unmergeable_scene("k12-track", 36480);
+    let path = fixture
+        .tmp
+        .write("cover2.wav", &wav_pcm16(1, RATE, &[1000; 4800]));
+    fixture.load(&path);
+    fixture.click_row(0);
+    fixture.select(&[1, 2]);
+    fixture.press_j();
+    assert_eq!(rows_below_name(&fixture), [REFUSED], "前提");
+    fixture.click_row(1);
+    assert_eq!(rows_below_name(&fixture), [""; 0]);
+}
+
+#[test]
+fn k12_the_disabled_merge_items_show_the_reason_on_hover() {
+    for middle in [36480, 17281] {
+        for name in MERGE_ITEMS {
+            let mut fixture = unmergeable_scene("k12-hover", middle);
+            fixture.select(&[1, 2]);
+            let before = Arc::clone(fixture.session().document());
+            let history = fixture.history();
+            let context = format!("{middle} {name}");
+            assert_eq!(
+                fixture.refusals_around_hover(name, 30.0),
+                (0, 1),
+                "{context}"
+            );
+            assert!(fixture.item_disabled(name), "{context}");
+            // メニューはステータス表示に出さない
+            assert_eq!(rows_below_name(&fixture), [""; 0], "{context}");
+            assert!(
+                Arc::ptr_eq(&before, fixture.session().document()),
+                "{context}"
+            );
+            assert_eq!(fixture.history(), history, "{context}");
+        }
+    }
+}
+
+#[test]
+fn k12_the_reason_is_shown_with_the_leaving_note_selected_or_no_hand_note_in_the_run() {
+    // (R にくっつく音符があるか, 選ぶ音符)。 前の 2 つは遠ざかる R も選ぶ (どの列にも入らない場合と、別の列の先頭の場合)。
+    // 3 つ目は R を選ばない。 どれも、まとめる列 (1・2) に手で決めた音符はない
+    let cases: [(bool, &[u64]); 3] = [(false, &[1, 2, 3]), (true, &[1, 2, 3, 4]), (false, &[1, 2])];
+    for (attached, selected) in cases {
+        let context = format!("{selected:?}");
+        let mut fixture = apart_scene("k12-apart-j", true, attached);
+        fixture.select(selected);
+        fixture.press_j();
+        assert_eq!(rows_below_name(&fixture), [REFUSED], "{context}");
+
+        for name in MERGE_ITEMS {
+            let mut fixture = apart_scene("k12-apart-hover", true, attached);
+            fixture.select(selected);
+            assert_eq!(
+                fixture.refusals_around_hover(name, 40.0),
+                (0, 1),
+                "{context} {name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn k12_a_mergeable_selection_shows_nothing() {
+    for name in MERGE_ITEMS {
+        let mut fixture = unmergeable_scene("k12-mergeable", 17280);
+        fixture.select(&[1, 2]);
+        assert_eq!(fixture.refusals_around_hover(name, 30.0), (0, 0), "{name}");
+        assert!(!fixture.item_disabled(name), "{name}: 前提");
+    }
+}
+
+/// 識別子 1 (1000〜1040 ms) は伸ばせず、2 (1040〜1340 ms) が続く。 3 は 2 の終わりから 1 フレーム空けて始まる。
+/// 2 を含む選択は、← / → で動かせず、理由 2 が出る。
+fn after_unstretchable_with_gap(label: &str) -> Fixture {
+    let mut third = timed(3, 1340, 1640);
+    third.src.start.0 += 1;
+    scene(
+        label,
+        vec![timed(1, 1000, 1040), timed(2, 1040, 1340), third],
+        Some(voiced(&[(1000, 1640)])),
+    )
+}
+
+#[test]
+fn k12_without_a_run_nothing_is_shown_and_the_arrow_reason_stays() {
+    // 1 つだけの選択と、間が 1 フレームの 2 つの選択
+    let selections: [&[u64]; 2] = [&[2], &[2, 3]];
+    for selected in selections {
+        let context = format!("{selected:?}");
+        let mut fixture = after_unstretchable_with_gap("k12-no-run-j");
+        fixture.select_notes_of(0, selected);
+        fixture.press_arrow(NONE, Key::ArrowRight, false);
+        assert_eq!(rows_below_name(&fixture), [R2], "前提 {context}");
+        fixture.press_j();
+        assert_eq!(rows_below_name(&fixture), [R2], "J は変えない {context}");
+
+        for name in MERGE_ITEMS {
+            let mut fixture = after_unstretchable_with_gap("k12-no-run-hover");
+            fixture.select_notes_of(0, selected);
+            assert_eq!(
+                fixture.refusals_around_hover(name, 120.0),
+                (0, 0),
+                "{context} {name}"
+            );
+            assert!(fixture.item_disabled(name), "{context} {name}: 前提");
+        }
+    }
+}
+
+#[test]
+fn k12_without_the_analysis_frames_nothing_is_shown() {
+    let third = || moved(n3(), 148_800, 24000);
+    let mut fixture = frameless_scene("k12-no-frames-j", third());
+    fixture.select(&[1, 2]);
+    fixture.press_j();
+    assert_eq!(rows_below_name(&fixture), [""; 0]);
+
+    for name in MERGE_ITEMS {
+        let mut fixture = frameless_scene("k12-no-frames-hover", third());
+        fixture.select(&[1, 2]);
+        assert_eq!(fixture.refusals_around_hover(name, 125.0), (0, 0), "{name}");
+        assert!(fixture.item_disabled(name), "{name}: 前提");
+    }
+}
+
+impl Fixture {
+    /// 音符 `id` だけを選び、右の領域の x `x` (その音符の本体の上) の音符のメニューで「タイミングを元に戻す」を使う。
+    fn reset_timing_by_menu(&mut self, id: u64, x: f32) {
+        self.select(&[id]);
+        self.open_note_menu_at(at(self, x, BODY_Y));
+        assert_eq!(self.selected_note_ids(), ids(&[id]), "前提: {id} の上");
+        self.press_note_menu_item(RESET_TIMING_LABEL);
+        assert_eq!(self.manual_timing_of(id), None, "{id} の値が消える");
+    }
+}
+
+#[test]
+fn k12_resetting_the_timing_of_the_leaving_note_allows_the_merge() {
+    for middle in [36480, 17281] {
+        let mut fixture = unmergeable_scene("k12-reset", middle);
+        fixture.select(&[1, 2]);
+        fixture.press_j();
+        assert_eq!(rows_below_name(&fixture), [REFUSED], "{middle}: 前提");
+        // 3 は (430 ms, 100 ms) に置かれる (x 43〜53)
+        fixture.reset_timing_by_menu(3, 48.0);
+        fixture.select(&[1, 2]);
+        fixture.press_j();
+        assert_eq!(fixture.note_ids(), [1, 3], "{middle}");
+        assert_eq!(rows_below_name(&fixture), [""; 0], "{middle}");
+    }
+}
+
+/// `split_merge_plan_tests.rs` の `two_hindered_runs` (1000 Hz、曲の長さ 1070) を 48 倍にした場面。 遠ざかる音符は、
+/// 列 (1・2) には 3 つ目、列 (5・6) には 7 つ目で、置かれる位置は順に (430 ms, 100 ms) と (970 ms, 100 ms)。
+fn two_hindered_scene(label: &str) -> Fixture {
+    let notes = vec![
+        note(1, 12480, 4800, 6000.0, 1.0),
+        moved(note(2, 17280, 1920, 6000.0, 1.0), 36480, 1920),
+        moved(note(3, 19200, 6240, 6000.0, 1.0), 23040, 4800),
+        note(4, 25440, 1920, 6000.0, 1.0),
+        note(5, 38400, 4800, 6000.0, 1.0),
+        moved(note(6, 43200, 1920, 6000.0, 1.0), 62400, 1920),
+        moved(note(7, 45120, 6240, 6000.0, 1.0), 48960, 4800),
+    ];
+    short_scene(label, 51360, notes)
+}
+
+#[test]
+fn k12_each_leaving_note_is_reset_in_turn_until_the_merge_is_possible() {
+    let mut fixture = two_hindered_scene("k12-two");
+    fixture.select(&[1, 2, 5, 6]);
+    fixture.press_j();
+    assert_eq!(rows_below_name(&fixture), [REFUSED], "前提");
+
+    fixture.reset_timing_by_menu(3, 48.0);
+    fixture.select(&[1, 2, 5, 6]);
+    fixture.press_j();
+    assert_eq!(rows_below_name(&fixture), [REFUSED], "1 つ戻しても同じ文");
+    assert_eq!(fixture.note_ids(), [1, 2, 3, 4, 5, 6, 7]);
+
+    fixture.reset_timing_by_menu(7, 102.0);
+    fixture.select(&[1, 2, 5, 6]);
+    fixture.press_j();
+    assert_eq!(fixture.note_ids(), [1, 3, 4, 5, 7]);
+    assert_eq!(fixture.manual_timing_of(1), Some((12480, 8160)));
+    assert_eq!(fixture.manual_timing_of(5), Some((38400, 8160)));
+    assert_eq!(rows_below_name(&fixture), [""; 0]);
+}
+
+#[test]
+fn a_refused_merge_plan_is_kept_too() {
+    let mut fixture = unmergeable_scene("plan-kept-refused", 36480);
+    fixture.select(&[1, 2]);
+    fixture.open_note_menu_at(at(&fixture, 30.0, BODY_Y));
+    fixture.harness.run_steps(5);
+    assert!(fixture.item_disabled(MERGE_LABEL), "前提");
+    assert_eq!(fixture.app().plan_builds().1, 1);
 }

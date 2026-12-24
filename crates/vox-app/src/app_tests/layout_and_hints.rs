@@ -288,7 +288,7 @@ const DRIFT_HINT: &str =
 
 impl Fixture {
     /// ポインターを `pos` に置き、ツールチップの遅れ (egui の既定 0.5 秒) より十分長く描画を進める。
-    fn hover_and_wait(&mut self, pos: Pos2) {
+    pub(super) fn hover_and_wait(&mut self, pos: Pos2) {
         self.harness.hover_at(pos);
         for _ in 0..30 {
             self.harness.step();

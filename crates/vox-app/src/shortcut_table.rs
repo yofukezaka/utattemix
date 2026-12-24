@@ -29,6 +29,14 @@ pub enum ShortcutAction {
     RaisePitchFine,
     /// ボーカル編集 (Shift+↓): スナップによらず 10 セント下へ動かす。
     LowerPitchFine,
+    /// ボーカル編集 (←): 選んだ音符の開始位置を 10 ms 前へ動かす。
+    MoveNotesEarlier,
+    /// ボーカル編集 (→): 選んだ音符の開始位置を 10 ms 後ろへ動かす。
+    MoveNotesLater,
+    /// ボーカル編集 (Shift+←): 選んだ音符の開始位置を 1 ms 前へ動かす。
+    MoveNotesEarlierFine,
+    /// ボーカル編集 (Shift+→): 選んだ音符の開始位置を 1 ms 後ろへ動かす。
+    MoveNotesLaterFine,
     /// ボーカル編集 (S): ポインターの下の音符を、ポインターの位置で分割する。
     SplitNoteAtPointer,
     /// ボーカル編集 (J): 選んだ音符のうち、接して並ぶものを 1 つにまとめる。
@@ -40,7 +48,7 @@ pub enum ShortcutAction {
 impl ShortcutAction {
     /// すべての操作。 操作を足したら、ここに加える (単体テストが、表の行が 1 つずつあることを確かめる)。
     #[cfg(test)]
-    pub const ALL: [ShortcutAction; 15] = [
+    pub const ALL: [ShortcutAction; 19] = [
         ShortcutAction::Undo,
         ShortcutAction::Redo,
         ShortcutAction::SaveProject,
@@ -53,10 +61,25 @@ impl ShortcutAction {
         ShortcutAction::LowerPitchInverted,
         ShortcutAction::RaisePitchFine,
         ShortcutAction::LowerPitchFine,
+        ShortcutAction::MoveNotesEarlier,
+        ShortcutAction::MoveNotesLater,
+        ShortcutAction::MoveNotesEarlierFine,
+        ShortcutAction::MoveNotesLaterFine,
         ShortcutAction::SplitNoteAtPointer,
         ShortcutAction::MergeSelectedNotes,
         ShortcutAction::MuteSelectedNotes,
     ];
+
+    /// 音符の開始位置を動かす操作 (← / → とその Shift つき) か。
+    fn moves_note_starts(self) -> bool {
+        matches!(
+            self,
+            ShortcutAction::MoveNotesEarlier
+                | ShortcutAction::MoveNotesLater
+                | ShortcutAction::MoveNotesEarlierFine
+                | ShortcutAction::MoveNotesLaterFine
+        )
+    }
 
     /// 1 つ以上の音符を選んでいるときだけ効く操作か。
     pub fn needs_note_selection(self) -> bool {
@@ -68,6 +91,10 @@ impl ShortcutAction {
                 | ShortcutAction::LowerPitchInverted
                 | ShortcutAction::RaisePitchFine
                 | ShortcutAction::LowerPitchFine
+                | ShortcutAction::MoveNotesEarlier
+                | ShortcutAction::MoveNotesLater
+                | ShortcutAction::MoveNotesEarlierFine
+                | ShortcutAction::MoveNotesLaterFine
                 | ShortcutAction::MergeSelectedNotes
                 | ShortcutAction::MuteSelectedNotes
         )
@@ -109,8 +136,8 @@ pub struct ShortcutTable;
 
 impl ShortcutTable {
     /// 評価する順に並べた表 (保存、元に戻す、やり直す (Ctrl+Y)、やり直す (Ctrl+Shift+Z)、再生 / 一時停止、すべての音符を選択、音符の選択を解除、
-    /// 音高を動かす矢印キー 6 行、音符の分割 (S)・結合 (J)・無音化 (Delete))。
-    pub const ROWS: [Shortcut; 16] = [
+    /// 音高を動かす矢印キー 6 行、開始位置を動かす矢印キー 4 行、音符の分割 (S)・結合 (J)・無音化 (Delete))。
+    pub const ROWS: [Shortcut; 20] = [
         Shortcut {
             action: ShortcutAction::SaveProject,
             modifiers: egui::Modifiers::COMMAND,
@@ -247,6 +274,47 @@ impl ShortcutTable {
             repeat: true,
             yields_to_popup: true,
         },
+        // ← / →: 選んだ音符の開始位置を動かす (Shift つきは細かい刻み)。 効く条件は ↑ / ↓ と同じ
+        Shortcut {
+            action: ShortcutAction::MoveNotesEarlier,
+            modifiers: egui::Modifiers::NONE,
+            key: egui::Key::ArrowLeft,
+            scope: ShortcutScope::VocalEditor,
+            in_text_edit: false,
+            in_menu: true,
+            repeat: true,
+            yields_to_popup: true,
+        },
+        Shortcut {
+            action: ShortcutAction::MoveNotesLater,
+            modifiers: egui::Modifiers::NONE,
+            key: egui::Key::ArrowRight,
+            scope: ShortcutScope::VocalEditor,
+            in_text_edit: false,
+            in_menu: true,
+            repeat: true,
+            yields_to_popup: true,
+        },
+        Shortcut {
+            action: ShortcutAction::MoveNotesEarlierFine,
+            modifiers: egui::Modifiers::SHIFT,
+            key: egui::Key::ArrowLeft,
+            scope: ShortcutScope::VocalEditor,
+            in_text_edit: false,
+            in_menu: true,
+            repeat: true,
+            yields_to_popup: true,
+        },
+        Shortcut {
+            action: ShortcutAction::MoveNotesLaterFine,
+            modifiers: egui::Modifiers::SHIFT,
+            key: egui::Key::ArrowRight,
+            scope: ShortcutScope::VocalEditor,
+            in_text_edit: false,
+            in_menu: true,
+            repeat: true,
+            yields_to_popup: true,
+        },
         // 音符の分割・結合・無音化 (f053)。 押し続けたときの繰り返しの押下では何もしない (1 回の押下が履歴の 1 段)。
         // S は選択によらず、ポインターの下の音符を分割する。 J と Delete は、1 つ以上の音符を選んでいるときだけ効く
         // (`needs_note_selection`)。 開いているメニューが使うキーとして、3 つともポップアップに譲る。
@@ -306,6 +374,8 @@ impl ShortcutTable {
     /// が届くと、表の順で最初に当たった 1 つだけを行い、残りは消費せずに入力に残す。 残ったキーは、そのフレームの
     /// 部品 (フォーカスのあるボタンなど) に届き、次のフレームには持ち越されない。 人の操作では、1 フレーム (16 ms ほど)
     /// に 2 つのキーが押されることは、ほとんどない。
+    /// ただし、音符の開始位置を動かす行が効く場面の ← / → (Shift つきを含む) は、呼ぶ側が `discard_note_start_presses` で
+    /// 取り除くので、入力に残らない。
     pub fn consume(
         input: &mut egui::InputState,
         text_edit_focused: bool,
@@ -322,8 +392,9 @@ impl ShortcutTable {
     /// `consume` のボーカル編集の行 (`ShortcutScope::VocalEditor`) の版。 呼ぶ側が、ボーカル編集のキーが効く条件
     /// (下段がボーカル編集のタブで、表示対象があり、文字の入力欄にフォーカスがない) を満たすと判定したときだけ呼ぶ。
     /// 呼ばなければ、その行のキーは消費されずに入力に残る。 `popup_open` が真のときは、`yields_to_popup` の行
-    /// (Esc、矢印キー、S・J・Delete) を見ない (開いているメニューなどを閉じる・選ぶキーとして残す)。 `notes_selected` が偽のときは、
-    /// 音符を選んでいるときだけ効く行 (`ShortcutAction::needs_note_selection`。 矢印キー、J、Delete) を見ない (キーを入力に残す)。
+    /// (Esc、矢印キー (↑ / ↓ / ← / →)、S・J・Delete) を見ない (開いているメニューなどを閉じる・選ぶキーとして残す)。
+    /// `notes_selected` が偽のときは、音符を選んでいるときだけ効く行 (`ShortcutAction::needs_note_selection`。
+    /// 矢印キー、J、Delete) を見ない (キーを入力に残す)。
     pub fn consume_vocal_editor(
         input: &mut egui::InputState,
         text_edit_focused: bool,
@@ -337,6 +408,26 @@ impl ShortcutTable {
             notes_selected,
             ShortcutScope::VocalEditor,
         )
+    }
+
+    /// このフレームの入力に残る、音符の開始位置を動かす行の押下 (← / → とその Shift つき) を、すべて取り除く。
+    /// 残すと、フォーカスのある補正率などのスライダーが動くため (時間のかかる処理の後は、押し続けたキーの押下が
+    /// 1 フレームにたまる。 ほかの操作のキーと同じフレームに届くこともある)。 取り除いた押下では何もしない。
+    /// 呼ぶ側は、ボーカル編集のキーが効くときに、そのフレームの操作を `consume`・`consume_vocal_editor` で
+    /// 取り出した後で呼ぶ。 `popup_open` か `notes_selected` のために行が効かない場面では、何も取り除かない。
+    pub fn discard_note_start_presses(
+        input: &mut egui::InputState,
+        popup_open: bool,
+        notes_selected: bool,
+    ) {
+        for row in Self::ROWS
+            .iter()
+            .filter(|row| row.action.moves_note_starts())
+            .filter(|row| !(row.yields_to_popup && popup_open))
+            .filter(|row| notes_selected || !row.action.needs_note_selection())
+        {
+            while consume_exact(input, row.modifiers, row.key).is_some() {}
+        }
     }
 
     /// `scope` の行だけを見て、`consume` と同じ規則で取り出す。
@@ -527,10 +618,19 @@ mod tests {
             ShortcutAction::SplitNoteAtPointer => 12,
             ShortcutAction::MergeSelectedNotes => 13,
             ShortcutAction::MuteSelectedNotes => 14,
+            ShortcutAction::MoveNotesEarlier => 15,
+            ShortcutAction::MoveNotesLater => 16,
+            ShortcutAction::MoveNotesEarlierFine => 17,
+            ShortcutAction::MoveNotesLaterFine => 18,
         };
         let mut numbers = ShortcutAction::ALL.map(number);
         numbers.sort_unstable();
-        assert_eq!(numbers, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+        assert_eq!(
+            numbers,
+            [
+                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18
+            ]
+        );
     }
 
     /// メニューの表記に使う行 (`in_menu`) が、操作ごとにちょうど 1 つあること (やり直すは 2 行のうち 1 行だけ)。
@@ -600,6 +700,34 @@ mod tests {
         );
         assert_eq!(input.events.len(), 1);
         assert!(matches!(input.events[0], Event::Key { key: Key::Z, .. }));
+    }
+
+    #[test]
+    fn discarding_note_start_presses_drops_left_and_right_only_where_the_rows_work() {
+        let events = vec![
+            key_press(Key::ArrowRight, Modifiers::NONE),
+            key_press(Key::ArrowUp, Modifiers::NONE),
+            key_press(Key::ArrowRight, SHIFT),
+            key_press(Key::ArrowRight, CTRL),
+            key_press(Key::ArrowLeft, SHIFT),
+            key_press(Key::ArrowLeft, Modifiers::NONE),
+            key_press(Key::ArrowRight, Modifiers::NONE),
+        ];
+        // ポップアップが開いている、音符を選んでいない: 部品に残す
+        for (popup_open, notes_selected) in [(true, true), (false, false)] {
+            let mut input = input_with(events.clone());
+            ShortcutTable::discard_note_start_presses(&mut input, popup_open, notes_selected);
+            assert_eq!(input.events, events, "{popup_open} {notes_selected}");
+        }
+        let mut input = input_with(events);
+        ShortcutTable::discard_note_start_presses(&mut input, false, true);
+        assert_eq!(
+            input.events,
+            vec![
+                key_press(Key::ArrowUp, Modifiers::NONE),
+                key_press(Key::ArrowRight, CTRL),
+            ]
+        );
     }
 
     #[test]
@@ -776,6 +904,10 @@ mod tests {
                 ShortcutAction::LowerPitchInverted,
                 ShortcutAction::RaisePitchFine,
                 ShortcutAction::LowerPitchFine,
+                ShortcutAction::MoveNotesEarlier,
+                ShortcutAction::MoveNotesLater,
+                ShortcutAction::MoveNotesEarlierFine,
+                ShortcutAction::MoveNotesLaterFine,
                 ShortcutAction::SplitNoteAtPointer,
                 ShortcutAction::MergeSelectedNotes,
                 ShortcutAction::MuteSelectedNotes,
@@ -821,14 +953,69 @@ mod tests {
             (Key::ArrowDown, alt_shift),
             (Key::ArrowUp, CTRL),
             (Key::ArrowDown, CTRL_SHIFT),
-            (Key::ArrowLeft, Modifiers::NONE),
-            (Key::ArrowRight, SHIFT),
         ] {
             assert_eq!(
                 consume_arrow(key, modifiers, false, true),
                 (None, 1),
                 "{key:?} {modifiers:?}"
             );
+        }
+    }
+
+    #[test]
+    fn k3_the_left_and_right_arrows_map_to_the_nudge_actions_by_exact_modifiers() {
+        let cases = [
+            (
+                Key::ArrowLeft,
+                Modifiers::NONE,
+                ShortcutAction::MoveNotesEarlier,
+            ),
+            (
+                Key::ArrowRight,
+                Modifiers::NONE,
+                ShortcutAction::MoveNotesLater,
+            ),
+            (Key::ArrowLeft, SHIFT, ShortcutAction::MoveNotesEarlierFine),
+            (Key::ArrowRight, SHIFT, ShortcutAction::MoveNotesLaterFine),
+        ];
+        for (key, modifiers, expected) in cases {
+            assert_eq!(
+                consume_arrow(key, modifiers, false, true),
+                (Some(expected), 0),
+                "{key:?} {modifiers:?}"
+            );
+        }
+        for key in [Key::ArrowLeft, Key::ArrowRight] {
+            for modifiers in [ALT, CTRL, CTRL_SHIFT, ALT.plus(SHIFT)] {
+                assert_eq!(
+                    consume_arrow(key, modifiers, false, true),
+                    (None, 1),
+                    "{key:?} {modifiers:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn k3_the_nudge_rows_work_under_the_same_conditions_as_the_pitch_rows() {
+        for action in [
+            ShortcutAction::MoveNotesEarlier,
+            ShortcutAction::MoveNotesLater,
+            ShortcutAction::MoveNotesEarlierFine,
+            ShortcutAction::MoveNotesLaterFine,
+        ] {
+            let rows: Vec<_> = ShortcutTable::ROWS
+                .iter()
+                .filter(|row| row.action == action)
+                .collect();
+            assert_eq!(rows.len(), 1, "{action:?}");
+            let row = rows[0];
+            assert_eq!(row.scope, ShortcutScope::VocalEditor, "{action:?}");
+            assert!(!row.in_text_edit, "{action:?}");
+            assert!(row.in_menu, "{action:?}");
+            assert!(row.repeat, "{action:?}");
+            assert!(row.yields_to_popup, "{action:?}");
+            assert!(action.needs_note_selection(), "{action:?}");
         }
     }
 

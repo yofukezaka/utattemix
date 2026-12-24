@@ -15,7 +15,7 @@ use vox_model::{
 use crate::note_edit::merge_notes;
 use crate::project_tests;
 use crate::render_playback_tests::{Rig, note, phrases_with};
-use crate::split_merge_plan::{plan_merge, plan_split};
+use crate::split_merge_plan::{MergeDecision, plan_merge, plan_split};
 use crate::test_support::{TempDir, wait_idle};
 use crate::timing_plan::TimingEdit;
 use crate::{
@@ -659,8 +659,11 @@ fn m8_split_and_merged_values_survive_saving_and_reopening() {
     let command = session.plan_split(track, NoteId(4), SourceFrame(26_400));
     assert!(session.apply(command.expect("分割できる")));
     let split = snapshot(session, track);
-    let command = session.plan_merge(track, &[NoteId(3), NoteId(4)]);
-    assert!(session.apply(command.expect("結合できる")));
+    let decision = session.plan_merge(track, &[NoteId(3), NoteId(4)]);
+    let Some(MergeDecision::Merge(command)) = decision else {
+        panic!("結合できない: {decision:?}");
+    };
+    assert!(session.apply(command));
     let merged = snapshot(session, track);
     assert_eq!(merged[2], (3, Some((19_200, 7_680)), (19_200, 7_680)));
     assert_eq!(merged[3], (NEW, Some((26_880, 2_400)), (26_880, 2_400)));
@@ -733,8 +736,22 @@ fn m9_split_needs_frames_only_with_hand_placed_notes() {
 
 // ---- 結合 ----
 
-/// 結合の計画。 中身は (コマンドの音符, (列の先頭の識別子, 書く値))。
-type MergePlan = Option<(Vec<u64>, Vec<(u64, Span)>)>;
+/// 結合の計画の結果。 計画がない (`None`) ことと区別するので、`Option` に包んで使う。
+#[derive(Debug, PartialEq)]
+enum MergePlan {
+    /// 結合できる。 中身は、コマンドの音符と (列の先頭の識別子, 書く値)。
+    Merge(Vec<u64>, Vec<(u64, Span)>),
+    /// 後ろの手で決めた音符が動くため、結合できない。
+    MovesHandPlacedNote,
+}
+
+/// 後ろの手で決めた音符が動くため、結合できないという計画。
+const MOVES_HAND_PLACED_NOTE: Option<MergePlan> = Some(MergePlan::MovesHandPlacedNote);
+
+/// 音符 `notes` を結合でき、`timings` を書くという計画。
+fn merge_of(notes: &[u64], timings: &[(u64, Span)]) -> Option<MergePlan> {
+    Some(MergePlan::Merge(notes.to_vec(), timings.to_vec()))
+}
 
 /// 音符の (識別子, 元の開始, 元の終わり, `manual`)。
 type Content = (u64, u64, u64, Option<Span>);
@@ -778,11 +795,15 @@ impl Song {
 
     /// 音符 `selected` を結合する計画。 `m0` はこの曲の時間マップ。
     #[track_caller]
-    fn merge_plan_from(&self, m0: &TimeMap, selected: &[u64]) -> MergePlan {
+    fn merge_plan_from(&self, m0: &TimeMap, selected: &[u64]) -> Option<MergePlan> {
         let analysis = self.analysis();
         let ids: Vec<NoteId> = selected.iter().map(|&id| NoteId(id)).collect();
-        let command =
+        let decision =
             self.with_input(|input| plan_merge(T1, &analysis, Some((input, m0)), &ids))?;
+        let command = match decision {
+            MergeDecision::Merge(command) => command,
+            MergeDecision::MovesHandPlacedNote => return MOVES_HAND_PLACED_NOTE,
+        };
         match command {
             Command::MergeNotes {
                 track,
@@ -793,14 +814,17 @@ impl Song {
                 let timings = timings
                     .iter()
                     .map(|(id, span)| (id.0, (span.start.0, span.len.0)));
-                Some((notes.iter().map(|id| id.0).collect(), timings.collect()))
+                Some(MergePlan::Merge(
+                    notes.iter().map(|id| id.0).collect(),
+                    timings.collect(),
+                ))
             }
             other => panic!("違うコマンド: {other:?}"),
         }
     }
 
     #[track_caller]
-    fn merge_plan(&self, selected: &[u64]) -> MergePlan {
+    fn merge_plan(&self, selected: &[u64]) -> Option<MergePlan> {
         self.merge_plan_from(&self.time_map(), selected)
     }
 
@@ -841,7 +865,7 @@ fn assert_merge(
     assert_eq!(song.placed(), before, "前の配置");
     assert_eq!(
         song.merge_plan(selected),
-        Some((selected.to_vec(), timings.to_vec())),
+        merge_of(selected, timings),
         "計画"
     );
     let applied = song.applied(selected, timings);
@@ -1452,7 +1476,7 @@ fn m5_a_partly_selected_run_and_unknown_ids() {
     let song = hand_in_the_middle();
     assert_eq!(
         song.merge_plan(&[2, 1, 99]),
-        Some((vec![2, 1], vec![(1, (1000, 620))]))
+        merge_of(&[2, 1], &[(1, (1000, 620))])
     );
     assert_eq!(
         song.applied(&[2, 1], &[(1, (1000, 620))]).placed(),
@@ -1460,7 +1484,7 @@ fn m5_a_partly_selected_run_and_unknown_ids() {
     );
     assert_eq!(
         song.merge_plan(&[99, 3, 2]),
-        Some((vec![3, 2], vec![(2, (1320, 580))]))
+        merge_of(&[3, 2], &[(2, (1320, 580))])
     );
     assert_eq!(
         song.applied(&[3, 2], &[(2, (1320, 580))]).placed(),
@@ -1472,8 +1496,13 @@ fn m5_a_partly_selected_run_and_unknown_ids() {
     }
     // 手で決めた音符がないトラックでも、同じ
     let plain = Song::new(3000, &[(1000, 1300, None), (1300, 1600, None)]);
-    assert_eq!(plain.merge_plan(&[1, 99, 2]), Some((vec![1, 2], vec![])));
+    assert_eq!(plain.merge_plan(&[1, 99, 2]), merge_of(&[1, 2], &[]));
     assert_eq!(plain.merge_plan(&[1, 99]), None);
+    // 間が 1 フレームあれば、くっついていないので列がない
+    for manual in [None, Some((1100, 300))] {
+        let apart = Song::new(3000, &[(1000, 1300, manual), (1301, 1601, None)]);
+        assert_eq!(apart.merge_plan(&[1, 2]), None, "{manual:?}");
+    }
 }
 
 #[test]
@@ -1489,7 +1518,7 @@ fn m5_a_run_is_refused_when_a_note_behind_would_leave_its_value() {
         song.joined(0, 2, Some((260, 170))).placed(),
         vec![(1, (260, 140)), (3, (400, 130))]
     );
-    assert_eq!(song.merge_plan(&[1, 2]), None);
+    assert_eq!(song.merge_plan(&[1, 2]), MOVES_HAND_PLACED_NOTE);
     let song = before_an_unstretchable_note();
     assert_eq!(
         song.placed(),
@@ -1504,7 +1533,7 @@ fn m5_a_run_is_refused_when_a_note_behind_would_leave_its_value() {
         song.joined(0, 2, Some((260, 170))).placed(),
         vec![(1, (260, 140)), (3, (400, 130)), (4, (530, 40))]
     );
-    assert_eq!(song.merge_plan(&[1, 2]), None);
+    assert_eq!(song.merge_plan(&[1, 2]), MOVES_HAND_PLACED_NOTE);
 
     // 境界: 2 つ目の値の開始が 360 なら 3 つ目は 400 のままで結合でき、361 なら 1 フレーム動くので断る
     assert_merge(
@@ -1519,7 +1548,7 @@ fn m5_a_run_is_refused_when_a_note_behind_would_leave_its_value() {
         song.placed(),
         vec![(1, (260, 101)), (2, (361, 40)), (3, (401, 129))]
     );
-    assert_eq!(song.merge_plan(&[1, 2]), None);
+    assert_eq!(song.merge_plan(&[1, 2]), MOVES_HAND_PLACED_NOTE);
     // 終わりの間が 100 なら、3 つ目は値の位置にいる
     assert_merge(
         &before_the_end(630, 760, 100),
@@ -1539,7 +1568,8 @@ fn m5_a_run_is_refused_when_a_note_behind_would_leave_its_value() {
     // 3 つ目の値を消せば結合できる
     let mut song = before_the_end(530, 760, 100);
     song.notes[2].timing.manual = None;
-    assert!(song.merge_plan(&[1, 2]).is_some());
+    let plan = song.merge_plan(&[1, 2]);
+    assert!(matches!(plan, Some(MergePlan::Merge(..))), "{plan:?}");
 }
 
 #[test]
@@ -1558,10 +1588,10 @@ fn m5_a_run_without_hand_placed_notes_can_be_refused_too() {
             "{value:?}"
         );
     }
-    assert_eq!(song.merge_plan(&[1, 2]), None);
+    assert_eq!(song.merge_plan(&[1, 2]), MOVES_HAND_PLACED_NOTE);
     let mut song = hand_less_run_before_the_end();
     song.notes[2].timing.manual = None;
-    assert_eq!(song.merge_plan(&[1, 2]), Some((vec![1, 2], vec![])));
+    assert_eq!(song.merge_plan(&[1, 2]), merge_of(&[1, 2], &[]));
 }
 
 #[test]
@@ -1587,13 +1617,22 @@ fn m5_two_runs_can_be_hindered_by_different_notes() {
             (7, (970, 100))
         ]
     );
-    // 片方の R の値を消しても、もう片方の列が結合できないので、全体ができない
-    for ids in [&[][..], &[3], &[7]] {
-        assert_eq!(cleared(ids).merge_plan(&selected), None, "{ids:?}");
+    assert_eq!(
+        two_hindered_runs().merge_plan(&selected),
+        MOVES_HAND_PLACED_NOTE
+    );
+    // 片方の R の値を消しても、もう片方の列が結合できないので、全体ができない。 3 を消すと当たるのは後ろの列だけ、
+    // 7 を消すと前の列だけ
+    for (id, free, hindered) in [(3, [1, 2], [5, 6]), (7, [5, 6], [1, 2])] {
+        let song = cleared(&[id]);
+        let plan = song.merge_plan(&free);
+        assert!(matches!(plan, Some(MergePlan::Merge(..))), "{id}: {plan:?}");
+        assert_eq!(song.merge_plan(&hindered), MOVES_HAND_PLACED_NOTE, "{id}");
+        assert_eq!(song.merge_plan(&selected), MOVES_HAND_PLACED_NOTE, "{id}");
     }
     assert_eq!(
         cleared(&[3, 7]).merge_plan(&selected),
-        Some((selected.to_vec(), vec![(1, (260, 170)), (5, (800, 170))]))
+        merge_of(&selected, &[(1, (260, 170)), (5, (800, 170))])
     );
 }
 
@@ -1601,10 +1640,10 @@ fn m5_two_runs_can_be_hindered_by_different_notes() {
 fn m5_a_selected_note_outside_the_runs_can_hinder_the_merge() {
     // R (3 つ目) は選ばれているが、前と間があるので、どの列にも入らない
     let song = hand_less_run_before_the_end();
-    assert_eq!(song.merge_plan(&[1, 2, 3]), None);
+    assert_eq!(song.merge_plan(&[1, 2, 3]), MOVES_HAND_PLACED_NOTE);
     let mut song = hand_less_run_before_the_end();
     song.notes[2].timing.manual = None;
-    assert_eq!(song.merge_plan(&[1, 2, 3]), Some((vec![1, 2, 3], vec![])));
+    assert_eq!(song.merge_plan(&[1, 2, 3]), merge_of(&[1, 2, 3], &[]));
 }
 
 #[test]
@@ -1620,13 +1659,10 @@ fn m5_a_note_in_another_run_can_hinder_the_merge() {
             (4, (711, 40))
         ]
     );
-    assert_eq!(song.merge_plan(&[1, 2, 3, 4]), None);
+    assert_eq!(song.merge_plan(&[1, 2, 3, 4]), MOVES_HAND_PLACED_NOTE);
     let mut song = hindering_note_heads_another_run();
     song.notes[2].timing.manual = None;
-    assert_eq!(
-        song.merge_plan(&[1, 2, 3, 4]),
-        Some((vec![1, 2, 3, 4], vec![]))
-    );
+    assert_eq!(song.merge_plan(&[1, 2, 3, 4]), merge_of(&[1, 2, 3, 4], &[]));
 }
 
 /// 結合の総当たりの、乱数の曲 (3〜5 音符)。
@@ -1792,7 +1828,7 @@ fn clear_until_mergeable(song: &Song, selected: &[u64], context: &str) -> usize 
     while let Err(refused) = judge_merge(&song, selected) {
         assert_eq!(
             song.merge_plan(selected),
-            None,
+            MOVES_HAND_PLACED_NOTE,
             "{context}、消した数 {cleared}"
         );
         let (id, _) = refused_note(&refused, context);
@@ -1802,7 +1838,7 @@ fn clear_until_mergeable(song: &Song, selected: &[u64], context: &str) -> usize 
         cleared += 1;
     }
     assert!(
-        song.merge_plan(selected).is_some(),
+        matches!(song.merge_plan(selected), Some(MergePlan::Merge(..))),
         "R の値を消しても結合できない: {context}、消した数 {cleared}"
     );
     cleared
@@ -2008,7 +2044,7 @@ fn m5_exhaustive() {
             let judged = match judge_merge(song, &selected) {
                 Ok(judged) => judged,
                 Err(refused) => {
-                    assert_eq!(plan, None, "{}", context());
+                    assert_eq!(plan, MOVES_HAND_PLACED_NOTE, "{}", context());
                     let (_, kind) = refused_note(&refused, &context());
                     count(kind);
                     let index = refused.before.index(refused.head);
@@ -2029,12 +2065,7 @@ fn m5_exhaustive() {
                 count("列がない");
                 continue;
             };
-            assert_eq!(
-                plan,
-                Some((selected.clone(), judged.timings.clone())),
-                "{}",
-                context()
-            );
+            assert_eq!(plan, merge_of(&selected, &judged.timings), "{}", context());
             let applied = song.applied(&selected, &judged.timings);
             assert_eq!(applied.contents(), judged.song.contents(), "{}", context());
             assert_eq!(applied.placed(), judged.song.placed(), "{}", context());
@@ -2077,7 +2108,7 @@ fn m5_exhaustive() {
 #[test]
 fn m4_merge_without_hand_placed_notes_writes_nothing() {
     let song = Song::new(3000, &[(1000, 1300, None), (1300, 1600, None)]);
-    assert_eq!(song.merge_plan(&[1, 2]), Some((vec![1, 2], vec![])));
+    assert_eq!(song.merge_plan(&[1, 2]), merge_of(&[1, 2], &[]));
     // 解析のフレームの値がなくても使える
     let analysis = song.analysis();
     let plain = Command::MergeNotes {
@@ -2087,7 +2118,7 @@ fn m4_merge_without_hand_placed_notes_writes_nothing() {
     };
     assert_eq!(
         plan_merge(T1, &analysis, None, &[NoteId(1), NoteId(2)]),
-        Some(plain)
+        Some(MergeDecision::Merge(plain))
     );
     assert_eq!(plan_merge(T1, &analysis, None, &[NoteId(1)]), None);
 }
@@ -2129,9 +2160,11 @@ fn m8_undo_and_redo_restore_a_merge() {
     assert_eq!(before[3], (4, Some((24_480, 4_800)), (24_480, 4_800)));
 
     let selected = [1, 2, 3, 4].map(NoteId);
-    let command = session.plan_merge(track, &selected);
-    assert!(command.is_some(), "結合できない");
-    assert!(session.apply(command.expect("コマンド")));
+    let decision = session.plan_merge(track, &selected);
+    let Some(MergeDecision::Merge(command)) = decision else {
+        panic!("結合できない: {decision:?}");
+    };
+    assert!(session.apply(command));
     let after = snapshot(session, track);
     assert_eq!(
         after,
@@ -2176,14 +2209,15 @@ fn m9_merge_needs_frames_only_with_hand_placed_notes() {
 
     rig.show_analysis(missing, phrases_with(|note| note));
     let merged = rig.loaded.session.plan_merge(track, &notes);
-    assert_eq!(merged, Some(merge([3, 4], &[])));
+    assert_eq!(merged, Some(MergeDecision::Merge(merge([3, 4], &[]))));
     rig.show_analysis(missing, hand_placed());
     assert_eq!(rig.loaded.session.plan_merge(track, &notes), None);
     rig.show(hand_placed());
     let merged = rig.loaded.session.plan_merge(track, &notes);
-    assert_eq!(merged, Some(merge([3, 4], &[])));
+    assert_eq!(merged, Some(MergeDecision::Merge(merge([3, 4], &[]))));
     let merged = rig.loaded.session.plan_merge(track, &[1, 2].map(NoteId));
-    assert_eq!(merged, Some(merge([1, 2], &[(1, (4_800, 9_600))])));
+    let expected = merge([1, 2], &[(1, (4_800, 9_600))]);
+    assert_eq!(merged, Some(MergeDecision::Merge(expected)));
 
     // 列がない選択、知らないトラック、歌ってみたボーカルでないトラック
     let session = &mut rig.loaded.session;
@@ -2221,11 +2255,15 @@ fn measure_split_and_merge_plans_with_3000_notes() {
         .collect();
     song.with_input(|input| {
         let materials = Some((input, &m0));
-        let measure = |label: &str, run: &dyn Fn() -> Option<Command>| {
+        let merges = |notes: &[NoteId]| {
+            let decision = plan_merge(T1, &analysis, materials, notes);
+            matches!(decision, Some(MergeDecision::Merge(_)))
+        };
+        let measure = |label: &str, run: &dyn Fn() -> bool| {
             let start = Instant::now();
-            let command = run();
+            let planned = run();
             let elapsed = start.elapsed();
-            assert!(command.is_some(), "{label}");
+            assert!(planned, "{label}");
             eprintln!("{label}: {elapsed:?}");
         };
         measure("分割 (1 音符)", &|| {
@@ -2236,15 +2274,10 @@ fn measure_split_and_merge_plans_with_3000_notes() {
                 NoteId(1601),
                 SourceFrame(1000 + 1600 * 300 + 150),
             )
+            .is_some()
         });
-        measure("結合 (1 列・2 音符)", &|| {
-            plan_merge(T1, &analysis, materials, &one_run)
-        });
-        measure("結合 (1 列・300 音符)", &|| {
-            plan_merge(T1, &analysis, materials, &long_run)
-        });
-        measure("結合 (300 列・各 2 音符)", &|| {
-            plan_merge(T1, &analysis, materials, &many_runs)
-        });
+        measure("結合 (1 列・2 音符)", &|| merges(&one_run));
+        measure("結合 (1 列・300 音符)", &|| merges(&long_run));
+        measure("結合 (300 列・各 2 音符)", &|| merges(&many_runs));
     });
 }

@@ -108,7 +108,7 @@ impl Fixture {
         fixture
     }
 
-    fn scroll(&self) -> f64 {
+    pub(super) fn scroll(&self) -> f64 {
         self.app().vocal_editor().axis.scroll_px()
     }
 
@@ -125,7 +125,7 @@ impl Fixture {
         f64::from(must(self.app().layout().lower, "lower").height())
     }
 
-    fn status_height(&self) -> f64 {
+    pub(super) fn status_height(&self) -> f64 {
         f64::from(must(self.app().layout().status, "status").height())
     }
 
@@ -160,7 +160,7 @@ impl Fixture {
     }
 
     /// 合わせ直して、落ち着くまで描く。 縦の表示位置を返す。
-    fn recenter(&mut self) -> f64 {
+    pub(super) fn recenter(&mut self) -> f64 {
         self.request_recenter();
         self.harness.run();
         self.scroll()

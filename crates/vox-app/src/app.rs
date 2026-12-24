@@ -7,8 +7,9 @@ use std::time::Duration;
 use eframe::egui::emath::GuiRounding as _;
 use eframe::egui::{self, Color32, Pos2, Rect};
 use vox_core::{
-    Command, Document, MissingKind, Note, NoteId, Seconds, Session, SessionEvent, SourceFrame,
-    TimeMap, Track, TrackId, TrackRole, TrackTimebase, VocalAnalysis, pitch_correction_counts,
+    Command, Document, MergeDecision, MissingKind, Note, NoteId, Seconds, Session, SessionEvent,
+    SourceFrame, TimeMap, Track, TrackId, TrackRole, TrackTimebase, VocalAnalysis,
+    pitch_correction_counts,
 };
 
 mod dialogs;
@@ -16,6 +17,7 @@ mod input;
 mod menu;
 mod note_ops;
 mod project_flow;
+mod timing_nudge;
 
 use menu::EditAction;
 use project_flow::{Env, Flow};
@@ -227,8 +229,10 @@ pub struct VoxApp {
     /// 開いている音符の右クリックのメニュー。 UI 状態で、保存しない。 閉じていれば `None`。
     note_menu: Option<NoteMenuOpen>,
     /// 最後に作った分割の計画と結合の計画。 メニューを開いている間、毎フレーム作り直さないために覚える。
-    split_plan: note_ops::PlanMemo<(NoteId, SourceFrame)>,
-    merge_plan: note_ops::PlanMemo<BTreeSet<NoteId>>,
+    split_plan: note_ops::PlanMemo<(NoteId, SourceFrame), Option<Command>>,
+    merge_plan: note_ops::PlanMemo<BTreeSet<NoteId>, Option<MergeDecision>>,
+    /// ステータス表示に出す、直前の操作の理由の文。 UI 状態で、保存しない。 出していなければ `None`。
+    operation_notice: Option<timing_nudge::OperationNotice>,
     /// 選んでいるトラック、時間の範囲、選んでいる音符。 UI 状態で、ドキュメントにも履歴にも入れず、保存しない。
     selection: SelectionState,
     /// 選んでいる音符を最後に改めたときの版 (トランザクションの仮の版を含む)。 版が変わったかを `Arc::ptr_eq` で比べる。
@@ -339,6 +343,7 @@ impl VoxApp {
             note_menu: None,
             split_plan: Default::default(),
             merge_plan: Default::default(),
+            operation_notice: None,
             selection: SelectionState::default(),
             note_selection_document: None,
             text_edit_was_focused: false,
@@ -509,8 +514,12 @@ impl VoxApp {
         let notices = self.session.status_notices();
         let project = self.project_status();
         let column_bottom_without_status = ui.available_rect_before_wrap().bottom();
-        let response = egui::Panel::bottom("status")
-            .show(ui, |ui| status::show(ui, &notices, &jobs, &project));
+        // メニューとツールバーの操作の後に比べて、古くなった理由の文は出さずに捨てる
+        self.drop_stale_operation_notice();
+        let operation_notice = self.operation_notice.as_ref().map(|notice| notice.text);
+        let response = egui::Panel::bottom("status").show(ui, |ui| {
+            status::show(ui, &notices, &jobs, &project, operation_notice)
+        });
         self.layout.status = Some(response.response.rect);
         // ステータス表示がプロジェクトの名前の行だけのときの、中央の下端。 ボーカル編集の縦位置はこの高さで合わせる。
         // このフレームのパネルは前のフレームの高さで置かれるため、今の中央の高さからは求めない。 丸めはパネルの矩形と同じ
@@ -1139,16 +1148,10 @@ impl VoxApp {
         let Some(drag) = self.note_select.tool().timing_drag() else {
             return;
         };
-        let sample_rate = self
-            .session
-            .document()
-            .tracks()
-            .iter()
-            .find(|track| track.id == drag.track)
-            .and_then(|track| self.session.registry().get(&track.source))
-            .map(|source| source.sample_rate);
-        let (Some(sample_rate), Some(now)) = (sample_rate, self.session.time_map(drag.track))
-        else {
+        let (Some(sample_rate), Some(now)) = (
+            self.sample_rate_of(drag.track),
+            self.session.time_map(drag.track),
+        ) else {
             return;
         };
         vocal_editor_view::paint_wrapped_hover_text(
@@ -1290,6 +1293,8 @@ impl VoxApp {
             return;
         }
         let state = NoteMenuState {
+            can_select_connected: !self.selection.notes.connected_after(&document).is_empty(),
+            can_reset_timing: self.can_reset_selected_timings(),
             can_reset_pitch: notes.iter().any(|note| note.has_manual),
             can_clear_curves: self.can_clear_selected_curves(),
             // 「ここで分割」は、開いたときに決めた分割の計画が、今の版でコマンドを返すときだけ有効 (表示が動いても変わらない。
@@ -1298,6 +1303,7 @@ impl VoxApp {
                 .split
                 .is_some_and(|(track, note, at)| self.can_split_note(track, note, at)),
             can_merge: self.can_merge_selected_notes(),
+            merge_refusal: self.merge_refusal(),
             can_mute: self.can_set_selected_notes_muted(true),
             can_unmute: self.can_set_selected_notes_muted(false),
         };
@@ -1317,6 +1323,12 @@ impl VoxApp {
             return;
         };
         match action {
+            NoteMenuAction::SelectConnected => {
+                self.selection.notes.extend_connected(&document);
+            }
+            NoteMenuAction::ResetTiming => {
+                self.reset_selected_timings();
+            }
             NoteMenuAction::ResetPitch => {
                 if let Some(target) = target {
                     self.session.apply(Command::ResetNoteCenters {

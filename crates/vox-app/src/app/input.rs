@@ -693,7 +693,13 @@ impl VoxApp {
     /// キーボードのショートカット (キーの割り当ては `ShortcutTable`)。 保存は、入力欄にフォーカスがあるときも
     /// 効く (確定してから保存するのは、実行する側が行う)。 文字列や数値の入力欄にフォーカスがあるときの
     /// 「元に戻す」「やり直す」は、その入力欄の中の取り消し・やり直しに任せ、ドキュメントの Undo/Redo はしない。
-    /// トランザクションの最中は vox-core が何もしない。
+    /// トランザクションの最中は vox-core が何もしない。 矢印キーの操作 (↑ / ↓ の音高、← / → の開始位置) は、
+    /// トランザクションの最中は実行する側で何もしない。
+    ///
+    /// 部品を描く前に動くので、消費したキーはフォーカスのある部品に届かない (音符を選んでいる間の ← / → は、
+    /// 補正率などのスライダーを動かさない)。 ← / → の行が効く場面 (ボーカル編集のキーが効き、音符を選んでいて、
+    /// ポップアップが開いていない) では、そのフレームにどの操作が当たっても、残りの ← / → をすべて取り除く。
+    /// 場面は、操作を行う前の状態で決める。
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         // 確認のダイアログの表示中は、ショートカットを受け付けない
         if self.modal_open() {
@@ -707,7 +713,7 @@ impl VoxApp {
         // 矢印キーは、音符を選んでいるときだけ消費する (f051 のキーと同じく、効かないキーは消費しない)
         let notes_selected = !self.selection.notes.ids().is_empty();
         let action = ctx.input_mut(|input| {
-            ShortcutTable::consume(input, text_edit_focused).or_else(|| {
+            let action = ShortcutTable::consume(input, text_edit_focused).or_else(|| {
                 // 条件を満たさないときは呼ばない (ボーカル編集のキーを消費せずに残す)
                 vocal_editor_keys
                     .then(|| {
@@ -719,7 +725,12 @@ impl VoxApp {
                         )
                     })
                     .flatten()
-            })
+            });
+            // 選択がなくなる操作 (Esc など) が当たったフレームでも、残りの ← / → は部品に届かせない
+            if vocal_editor_keys {
+                ShortcutTable::discard_note_start_presses(input, popup_open, notes_selected);
+            }
+            action
         });
         match action {
             Some(ShortcutAction::SaveProject) => {
@@ -743,6 +754,12 @@ impl VoxApp {
                 | ShortcutAction::RaisePitchFine
                 | ShortcutAction::LowerPitchFine),
             ) => self.move_selected_notes(action),
+            Some(
+                action @ (ShortcutAction::MoveNotesEarlier
+                | ShortcutAction::MoveNotesLater
+                | ShortcutAction::MoveNotesEarlierFine
+                | ShortcutAction::MoveNotesLaterFine),
+            ) => self.nudge_selected_notes(action),
             Some(ShortcutAction::SplitNoteAtPointer) => {
                 // ポインターが画面の外にあるとき、浮いたウィンドウ・メニューの上にあるとき (下の音符は隠れている)、
                 // パネルの境界の上にあるときは、何もしない (この判定は `split_target_at` に入れない。

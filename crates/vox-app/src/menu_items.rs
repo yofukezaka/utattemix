@@ -7,14 +7,29 @@ use eframe::egui;
 /// 押せる項目。 押されたら、メニューを閉じて `true` を返す。 `enabled` が偽なら押せない。
 /// `shortcut` があれば、右端にその表記を出す (読み上げの名前には含めない)。
 pub fn item(ui: &mut egui::Ui, label: &str, enabled: bool, shortcut: Option<String>) -> bool {
+    item_with_hint(ui, label, enabled, shortcut, None)
+}
+
+/// `item` と同じ項目に、選べない理由のホバーの文を足したもの。 `disabled_hint` は、項目が無効で、ポインターを
+/// 重ねたときだけ出る。
+pub fn item_with_hint(
+    ui: &mut egui::Ui,
+    label: &str,
+    enabled: bool,
+    shortcut: Option<String>,
+    disabled_hint: Option<&str>,
+) -> bool {
     let mut button = egui::Button::new(label);
     if let Some(shortcut) = shortcut {
         button = button.shortcut_text(shortcut);
     }
-    let response = ui.add_enabled(enabled, button);
+    let mut response = ui.add_enabled(enabled, button);
     // ショートカットの文字を含めず、項目の名前だけを読み上げの名前にする
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, enabled, label));
+    if let Some(hint) = disabled_hint {
+        response = response.on_disabled_hover_text(hint);
+    }
     if response.clicked() {
         ui.close();
         true

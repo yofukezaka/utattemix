@@ -1396,7 +1396,7 @@ impl Fixture {
     }
 
     /// 補正率のスライダーにフォーカスして、キー `key` を `times` 回押す。
-    fn press_key_on_rate_slider(&mut self, key: Key, times: usize) {
+    pub(super) fn press_key_on_rate_slider(&mut self, key: Key, times: usize) {
         let node = self.side_node(Role::Slider, RATE_LABEL);
         assert!(node.is_some(), "補正率のスライダーがある");
         if let Some(node) = node {
@@ -1410,7 +1410,7 @@ impl Fixture {
     }
 
     /// 補正率のスライダーの読み上げの値。
-    fn rate_slider_value(&self) -> Option<f64> {
+    pub(super) fn rate_slider_value(&self) -> Option<f64> {
         self.side_node(Role::Slider, RATE_LABEL)
             .and_then(|node| node.accesskit_node().numeric_value())
     }

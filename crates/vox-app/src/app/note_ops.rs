@@ -1,9 +1,9 @@
-//! 音符の分割・結合・無音化 (f053) の操作。 S・J・Delete、「編集」メニュー、音符のメニューが呼ぶ。
+//! 音符の分割・結合・無音化 (f053) と、値を元に戻す操作。 S・J・Delete、「編集」メニュー、音符のメニューが呼ぶ。
 //!
 //! 操作が有効かどうかは、規則をここに書き直さず、分割と結合は計画 (`Session::plan_split`・`plan_merge`) がコマンドを返すか、
-//! 無音化とカーブを消す操作は、コマンドを今の版に試しに適用できるか (`Command::apply_to`) で決める。 分割と結合の計画は、
+//! ほかの操作は、コマンドを今の版に試しに適用できるか (`Command::apply_to`) で決める。 分割と結合の計画は、
 //! 最後に作ったものを覚えて使い回す (`PlanMemo`)。
-//! 3 つの操作は、トランザクションの最中 (ドラッグ中など) は何もしない (`Session::apply` に溜めると、離した後に
+//! どの操作も、トランザクションの最中 (ドラッグ中など) は何もしない (`Session::apply` に溜めると、離した後に
 //! 予期しない段が積まれる)。 操作を適用したら、そのまま選択を決める (消えた識別子は、あとの `refresh_note_selection` が外す)。
 
 #[cfg(test)]
@@ -13,9 +13,12 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use eframe::egui::{Pos2, Rect};
-use vox_core::{Command, Document, FrameCount, Note, NoteId, Session, SourceFrame, TrackId};
+use vox_core::{
+    Command, Document, FrameCount, MergeDecision, Note, NoteId, Session, SourceFrame, TrackId,
+};
 
 use super::VoxApp;
+use crate::messages::MERGE_REFUSED_MESSAGE;
 use crate::note_select_tool::DrawableNote;
 use crate::split_point::round_to_hop;
 use crate::track_time::TrackTime;
@@ -28,13 +31,17 @@ enum SelectedOperation {
     SetMuted(bool),
     /// 描いたカーブを消す (`Command::ClearNoteCurves`)。
     ClearCurves,
+    /// 開始位置と長さの手の値を消す (`Command::ResetNoteTimings`)。
+    ResetTimings,
+    /// 解析した値に戻す (`Command::ResetNotesToAnalysis`)。
+    ResetToAnalysis,
 }
 
 /// 分割か結合の計画のうち、最後に作ったもの 1 つ。 計画は音符が多いと数 ms から 0.1 秒ほどかかるので、メニューを
-/// 開いている間に毎フレーム求め直さない。 分割できない・結合できない (`None`) という結果も覚える。 `R` は、
-/// 何を分けるか・まとめるか。
-pub(super) struct PlanMemo<R> {
-    last: RefCell<Option<(PlanBasis<R>, Option<Command>)>>,
+/// 開いている間に毎フレーム求め直さない。 分割できない・結合できないという結果も覚える。 `R` は、何を分けるか・
+/// まとめるか。 `P` は計画の結果。
+pub(super) struct PlanMemo<R, P> {
+    last: RefCell<Option<(PlanBasis<R>, P)>>,
     /// 計画を作った回数。
     #[cfg(test)]
     builds: Cell<usize>,
@@ -53,7 +60,7 @@ struct PlanBasis<R> {
     request: R,
 }
 
-impl<R> Default for PlanMemo<R> {
+impl<R, P> Default for PlanMemo<R, P> {
     fn default() -> Self {
         PlanMemo {
             last: RefCell::new(None),
@@ -63,15 +70,9 @@ impl<R> Default for PlanMemo<R> {
     }
 }
 
-impl<R: PartialEq> PlanMemo<R> {
+impl<R: PartialEq, P: Clone> PlanMemo<R, P> {
     /// `session` の今の版のトラック `track` への `request` の計画 (`get_for`)。
-    fn get(
-        &self,
-        session: &Session,
-        track: TrackId,
-        request: R,
-        plan: impl FnOnce(&R) -> Option<Command>,
-    ) -> Option<Command> {
+    fn get(&self, session: &Session, track: TrackId, request: R, plan: impl FnOnce(&R) -> P) -> P {
         let document = session.document();
         let found = document.tracks().iter().find(|found| found.id == track);
         let source = found
@@ -92,25 +93,21 @@ impl<R: PartialEq> PlanMemo<R> {
 
     /// `basis` の計画。 版 (`Arc` の同一性)、音源の値、解析のフレームの値の有無、トラック、`request` が前と同じなら、
     /// 覚えた結果を返す。 違えば `plan` で作って覚える。
-    fn get_for(
-        &self,
-        basis: PlanBasis<R>,
-        plan: impl FnOnce(&R) -> Option<Command>,
-    ) -> Option<Command> {
-        if let Some((last, command)) = self.last.borrow().as_ref()
+    fn get_for(&self, basis: PlanBasis<R>, plan: impl FnOnce(&R) -> P) -> P {
+        if let Some((last, planned)) = self.last.borrow().as_ref()
             && Arc::ptr_eq(&last.document, &basis.document)
             && last.source == basis.source
             && last.has_frames == basis.has_frames
             && last.track == basis.track
             && last.request == basis.request
         {
-            return command.clone();
+            return planned.clone();
         }
-        let command = plan(&basis.request);
+        let planned = plan(&basis.request);
         #[cfg(test)]
         self.builds.set(self.builds.get() + 1);
-        *self.last.borrow_mut() = Some((basis, command.clone()));
-        command
+        *self.last.borrow_mut() = Some((basis, planned.clone()));
+        planned
     }
 }
 
@@ -178,14 +175,24 @@ impl VoxApp {
     }
 
     /// 選んだ音符を結合する計画 (`Session::plan_merge`) と、対象のトラック。 表示対象の音符を選んでいないときと、
-    /// 結合できないときは `None`。
-    fn planned_merge(&self) -> Option<(TrackId, Command)> {
+    /// まとめる列がないなど、計画が何も返さないときは `None`。
+    fn planned_merge(&self) -> Option<(TrackId, MergeDecision)> {
         let (target, notes) = self.selected_notes_of_target()?;
-        let command = self.merge_plan.get(&self.session, target, notes, |notes| {
+        let decision = self.merge_plan.get(&self.session, target, notes, |notes| {
             let notes: Vec<NoteId> = notes.iter().copied().collect();
             self.session.plan_merge(target, &notes)
         })?;
-        Some((target, command))
+        Some((target, decision))
+    }
+
+    /// 選んだ音符を結合できない理由の文。 まとめる列はあるが、後ろの手で決めた音符が値の位置から遠ざかるとき
+    /// だけ `Some`。 選べない「結合」「音符を結合」のホバーの文にする。
+    pub(crate) fn merge_refusal(&self) -> Option<&'static str> {
+        matches!(
+            self.planned_merge(),
+            Some((_, MergeDecision::MovesHandPlacedNote))
+        )
+        .then_some(MERGE_REFUSED_MESSAGE)
     }
 
     /// 画面の位置 `pos` の下の音符と、そこで分割する位置 (元音源時刻) を返す。 `pos` が音符の領域の中 (欄の上を除く) で、音符の本体の上にあり
@@ -275,14 +282,20 @@ impl VoxApp {
 
     /// 選んだ音符のうち、接して並ぶ列を 1 つにまとめる (結合の計画の `Command::MergeNotes`)。 まとめた音符を選んだままにし
     /// (消えた識別子は外れる)、起点が消えたら、それを含んでいたまとめた音符を起点にする。 適用して履歴を積んだら真。
-    /// トランザクションの最中と、結合できない (まとめられる列がない、端の位置の変化が許される範囲に収まらない) ときは
-    /// 何もせず偽。
+    /// トランザクションの最中と、結合できないときは適用せず偽。 後ろの手で決めた音符が値の位置から遠ざかるために
+    /// 結合できないときは、ステータス表示に理由の文を出す。 ほかの原因では、出ている文も変えない。
     pub(crate) fn merge_selected_notes(&mut self) -> bool {
         if self.session.in_transaction() {
             return false;
         }
-        let Some((target, command)) = self.planned_merge() else {
-            return false;
+        let (target, command) = match self.planned_merge() {
+            Some((target, MergeDecision::Merge(command))) => (target, command),
+            // 来るのは J だけ (メニューの結合の項目は、このとき選べない)
+            Some((_, MergeDecision::MovesHandPlacedNote)) => {
+                self.set_operation_notice(Some(MERGE_REFUSED_MESSAGE));
+                return false;
+            }
+            None => return false,
         };
         let before = Arc::clone(self.session.document());
         let selected: Vec<NoteId> = self.selection.notes.ids().iter().copied().collect();
@@ -319,18 +332,12 @@ impl VoxApp {
     /// 選んだ音符の無音を `muted` にする (`Command::SetNotesMuted`)。 選択は変えない。 適用して履歴を積んだら真。
     /// トランザクションの最中と、どの音符も変わらないときは何もせず偽。
     pub(crate) fn set_selected_notes_muted(&mut self, muted: bool) -> bool {
-        if self.session.in_transaction() {
-            return false;
-        }
-        match self.selected_notes_command(SelectedOperation::SetMuted(muted)) {
-            Some((_, command)) => self.session.apply(command),
-            None => false,
-        }
+        self.apply_to_selected_notes(SelectedOperation::SetMuted(muted))
     }
 
     /// 選んだ音符を結合できるか (「編集」メニューの「音符を結合」と、音符のメニューの「結合」の有効)。
     pub(crate) fn can_merge_selected_notes(&self) -> bool {
-        self.planned_merge().is_some()
+        matches!(self.planned_merge(), Some((_, MergeDecision::Merge(_))))
     }
 
     /// 選んだ音符の無音を `muted` にできるか。 `true` は「音符を無音化」「無音にする」(どれかが無音でない)、`false` は
@@ -343,18 +350,36 @@ impl VoxApp {
     /// 選んだ音符の描いたカーブを消す (`Command::ClearNoteCurves`)。 選択は変えない。 適用して履歴を積んだら真。
     /// トランザクションの最中と、選んだ音符のどれも描いたカーブを持たないときは何もせず偽。
     pub(crate) fn clear_selected_curves(&mut self) -> bool {
-        if self.session.in_transaction() {
-            return false;
-        }
-        match self.selected_notes_command(SelectedOperation::ClearCurves) {
-            Some((_, command)) => self.session.apply(command),
-            None => false,
-        }
+        self.apply_to_selected_notes(SelectedOperation::ClearCurves)
     }
 
     /// 選んだ音符のどれかが描いたカーブを持つか (音符のメニューの「描いたカーブを消す」の有効)。
     pub(crate) fn can_clear_selected_curves(&self) -> bool {
         self.selected_notes_command(SelectedOperation::ClearCurves)
+            .is_some()
+    }
+
+    /// 選んだ音符の開始位置と長さの手の値を消す (`Command::ResetNoteTimings`)。 選択は変えない。 適用して履歴を積んだら真。
+    /// トランザクションの最中と、選んだ音符のどれも手の値を持たないときは何もせず偽。
+    pub(crate) fn reset_selected_timings(&mut self) -> bool {
+        self.apply_to_selected_notes(SelectedOperation::ResetTimings)
+    }
+
+    /// 選んだ音符のどれかが開始位置と長さの手の値を持つか (音符のメニューの「タイミングを元に戻す」の有効)。
+    pub(crate) fn can_reset_selected_timings(&self) -> bool {
+        self.selected_notes_command(SelectedOperation::ResetTimings)
+            .is_some()
+    }
+
+    /// 選んだ音符を解析した値に戻す (`Command::ResetNotesToAnalysis`)。 選択は変えない。 適用して履歴を積んだら真。
+    /// トランザクションの最中と、どの音符も変わらないときは何もせず偽。
+    pub(crate) fn reset_selected_notes_to_analysis(&mut self) -> bool {
+        self.apply_to_selected_notes(SelectedOperation::ResetToAnalysis)
+    }
+
+    /// 解析した値に戻すと変わる音符を選んでいるか (「編集」メニューの「音符を解析値に戻す」の有効)。
+    pub(crate) fn can_reset_selected_notes_to_analysis(&self) -> bool {
+        self.selected_notes_command(SelectedOperation::ResetToAnalysis)
             .is_some()
     }
 
@@ -409,11 +434,23 @@ impl VoxApp {
 
     /// 表示対象のトラックと、そのトラックの音符として選んでいる音符の識別子。 選んでいる音符が表示対象のトラックのものでない、
     /// または 1 つもないときは `None`。
-    fn selected_notes_of_target(&self) -> Option<(TrackId, BTreeSet<NoteId>)> {
+    pub(super) fn selected_notes_of_target(&self) -> Option<(TrackId, BTreeSet<NoteId>)> {
         let track = vocal_editor_target(self.selection.track, self.session.document())?;
         let notes = self.selection.notes.ids();
         (self.selection.notes.target() == Some(track) && !notes.is_empty())
             .then(|| (track, notes.clone()))
+    }
+
+    /// 選んだ音符に `operation` を適用する。 適用して履歴を積んだら真。 トランザクションの最中と、どの音符も変わらない
+    /// ときは何もせず偽。
+    fn apply_to_selected_notes(&mut self, operation: SelectedOperation) -> bool {
+        if self.session.in_transaction() {
+            return false;
+        }
+        match self.selected_notes_command(operation) {
+            Some((_, command)) => self.session.apply(command),
+            None => false,
+        }
     }
 
     /// 選んだ音符への `operation` のコマンドを、今の版に適用できるときだけ返す (対象のトラックも)。
@@ -431,6 +468,8 @@ impl VoxApp {
                 muted,
             },
             SelectedOperation::ClearCurves => Command::ClearNoteCurves { track, notes },
+            SelectedOperation::ResetTimings => Command::ResetNoteTimings { track, notes },
+            SelectedOperation::ResetToAnalysis => Command::ResetNotesToAnalysis { track, notes },
         };
         command
             .apply_to(document, self.session.registry())
@@ -463,7 +502,7 @@ mod tests {
     /// 直接渡して確かめる。
     #[test]
     fn the_plan_is_made_again_when_only_the_source_values_change() {
-        let memo = PlanMemo::<u8>::default();
+        let memo = PlanMemo::<u8, Option<Command>>::default();
         let document = Arc::new(Document::default());
         let builds_after = |source| {
             let basis = PlanBasis {

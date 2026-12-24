@@ -851,7 +851,7 @@ const DOWN: Key = Key::ArrowDown;
 impl Fixture {
     /// 修飾キー `mods` つきの `key` の押下を 1 フレームに入れて処理させる (`repeat` は繰り返しの押下か)。
     /// そのフレームの処理のあとにも、その押下が入力に残っているか (アプリも部品も消費しなかったか) を返す。
-    fn press_arrow(&mut self, mods: Modifiers, key: Key, repeat: bool) -> bool {
+    pub(super) fn press_arrow(&mut self, mods: Modifiers, key: Key, repeat: bool) -> bool {
         self.frame_with(vec![Event::Key {
             key,
             physical_key: None,
@@ -1223,11 +1223,13 @@ fn select_all_menu_and_ctrl_a_read_the_same_version() {
 
 const RESET_LABEL: &str = "音高を元に戻す";
 /// 音符のメニューの項目の名前 (上から。 f053 が「ここで分割」「結合」「無音にする」「無音を解除」を、
-/// f055 が「描いたカーブを消す」を足した)。
-const NOTE_MENU_LABELS: [&str; 6] = [
+/// f055 が「描いたカーブを消す」を、f122 が「後ろのつながった音符も選ぶ」「タイミングを元に戻す」を足した)。
+const NOTE_MENU_LABELS: [&str; 8] = [
     "ここで分割",
     "結合",
+    "後ろのつながった音符も選ぶ",
     "音高を元に戻す",
+    "タイミングを元に戻す",
     "描いたカーブを消す",
     "無音にする",
     "無音を解除",

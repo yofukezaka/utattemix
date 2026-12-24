@@ -53,7 +53,7 @@ use crate::registry::{MissingKind, SourceRegistry};
 use crate::relink::RelinkJob;
 use crate::segment_planner::RenderInputs;
 use crate::settings_store::{RealSettingsFs, SettingsFs};
-use crate::split_merge_plan::{plan_merge, plan_split};
+use crate::split_merge_plan::{MergeDecision, plan_merge, plan_split};
 use crate::time_map_store::TimeMapStore;
 use crate::timing_plan::{TimingEdit, TimingPlan, plan_timing};
 use crate::worker_pool::WorkerPool;
@@ -541,10 +541,11 @@ impl Session {
         })
     }
 
-    /// 今の版の歌ってみたボーカルのトラック `track` の音符 `notes` のうち、接して並ぶ列を 1 つずつにまとめるコマンド。
-    /// まとめる列がないとき、音符の端の聞こえる位置の変化が許される範囲に収まらないとき、手で決めた音符があるのに
-    /// 解析のフレームの値がないときは `None`。
-    pub fn plan_merge(&self, track: TrackId, notes: &[NoteId]) -> Option<Command> {
+    /// 今の版の歌ってみたボーカルのトラック `track` の音符 `notes` のうち、接して並ぶ列を 1 つずつにまとめる計画。
+    /// まとめる列はあるが、後ろの手で決めた音符が値の位置から遠ざかるため結合できないときは
+    /// `MergeDecision::MovesHandPlacedNote`。 まとめる列がないとき、手で決めた音符があるのに
+    /// 解析のフレームの値がないときなど、ほかの原因でできないときは `None`。
+    pub fn plan_merge(&self, track: TrackId, notes: &[NoteId]) -> Option<MergeDecision> {
         self.with_plan_materials(track, |analysis, materials| {
             plan_merge(track, analysis, materials, notes)
         })

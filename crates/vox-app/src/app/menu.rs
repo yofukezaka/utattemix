@@ -31,6 +31,8 @@ pub(super) enum EditAction {
     MergeNotes,
     /// 選んだ音符を無音にする (Delete と同じ)。
     MuteNotes,
+    /// 選んだ音符を解析した値に戻す。
+    ResetNotesToAnalysis,
 }
 
 /// 「トラック」メニューの項目。
@@ -272,8 +274,9 @@ impl VoxApp {
     /// 「編集」メニューの項目を並べ、選ばれた項目を返す。 履歴がないときは「元に戻す」「やり直す」を無効にする。
     /// 「すべての音符を選択」は、表示対象のトラックが 1 つ以上の音符を持つときだけ有効にする。
     /// 「音符を結合」は、選んだ音符を結合できる (結合の計画がコマンドを返す) ときだけ、「音符を無音化」は、選んだ音符の
-    /// どれかが無音でない (コマンドを今の版に試しに適用できる) ときだけ有効にする。 「音符を分割」と「音符を解析値に戻す」は
-    /// 常に無効で、押しても何も起きない。
+    /// どれかが無音でない (コマンドを今の版に試しに適用できる) ときだけ有効にする。 後ろの手で決めた音符が遠ざかるために
+    /// 「音符を結合」を選べないときは、ホバーの文で理由を出す。 「音符を解析値に戻す」は、選んだ音符のどれかが
+    /// 変わるときだけ有効にする。 「音符を分割」は常に無効で、押しても何も起きない。
     fn edit_menu(&self, ui: &mut egui::Ui) -> Option<EditAction> {
         let mut action = None;
         let undo_shortcut = Some(ShortcutTable::menu_text(ShortcutAction::Undo));
@@ -297,11 +300,12 @@ impl VoxApp {
         // 「音符を分割」は、ポインターの位置が要るため常に無効 (S と音符のメニューの「ここで分割」で分割する)
         menu_items::disabled_item(ui, "音符を分割");
         let merge_shortcut = Some(ShortcutTable::menu_text(ShortcutAction::MergeSelectedNotes));
-        if menu_items::item(
+        if menu_items::item_with_hint(
             ui,
             "音符を結合",
             self.can_merge_selected_notes(),
             merge_shortcut,
+            self.merge_refusal(),
         ) {
             action = Some(EditAction::MergeNotes);
         }
@@ -315,7 +319,14 @@ impl VoxApp {
             action = Some(EditAction::MuteNotes);
         }
         ui.separator();
-        menu_items::disabled_item(ui, "音符を解析値に戻す");
+        if menu_items::item(
+            ui,
+            "音符を解析値に戻す",
+            self.can_reset_selected_notes_to_analysis(),
+            None,
+        ) {
+            action = Some(EditAction::ResetNotesToAnalysis);
+        }
         action
     }
 
@@ -520,6 +531,9 @@ impl VoxApp {
             }
             EditAction::MuteNotes => {
                 self.set_selected_notes_muted(true);
+            }
+            EditAction::ResetNotesToAnalysis => {
+                self.reset_selected_notes_to_analysis();
             }
         }
         self.clear_stale_selection();

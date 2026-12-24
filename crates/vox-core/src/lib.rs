@@ -176,6 +176,7 @@ pub use settings_store::{
     SettingsWriteKind, SettingsWriter, StoredSettings, read_settings, read_stored_settings,
     write_settings,
 };
+pub use split_merge_plan::MergeDecision;
 pub use tempo_edit::{TEMPO_BPM_MAX, TEMPO_BPM_MIN, tempo_origin_seconds};
 pub use timing_plan::{NoteSide, TimingEdit, TimingPlan, TimingStep, TimingStop};
 pub use vox_analysis::{AnalysisProgress, AnalyzedNote, F0Estimator, F0Frame, F0Track, Pyin};
