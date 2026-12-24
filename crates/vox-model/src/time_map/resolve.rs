@@ -557,12 +557,17 @@ impl PlacementSolver {
     }
 
     /// `notes()` の `range` の、くっついて続く音符を 1 つにまとめた版の口。 まとめた版から `new` で作ったものと
-    /// 同じ材料になる。 まとめた音符は先頭の識別子を持ち、自動の値を持たない。 まとめた音符の材料だけを求め直し、
+    /// 同じ材料になる。 まとめた音符は先頭の識別子を持ち、自動の値は `quantize` になる。 まとめた音符の材料だけを求め直し、
     /// 内側の間 (どれも 0 フレーム) を除いて、ほかはこの口のものを使う。 P1 は求め直す。
     ///
     /// `input` はこの口を作ったものを渡す (`frames`・`params`・`sample_rate` を読み、`phrases` は読まない)。
     /// 解析のフレームの値がないとき、`range` が空か音符の外、内側の間が 0 フレームでないときは `None`。
-    pub fn join_notes(&self, range: Range<usize>, input: &TimeMapInput) -> Option<PlacementSolver> {
+    pub fn join_notes(
+        &self,
+        range: Range<usize>,
+        input: &TimeMapInput,
+        quantize: Option<OutputSpan>,
+    ) -> Option<PlacementSolver> {
         debug_assert_eq!(
             self.source_len, input.source_len.0,
             "口を作ったのと違う入力"
@@ -584,14 +589,14 @@ impl PlacementSolver {
         let mut joined = self.clone();
         joined.notes.splice(range.clone(), [merged]);
         joined.gaps.drain(inner);
-        // 版を作る側 (`vox_core` の結合) と同じで、まとめた音符の自動の値は引き継がない。 引き継ぎは f138
-        joined.quantizes.splice(range, [None]);
+        joined.quantizes.splice(range, [quantize]);
         joined.refresh_home();
         Some(joined)
     }
 
     /// 音符 `index` の始まりを元音源時刻 `at` に動かした版の口。 つながった前の音符 (間が 0 フレーム) は終わりも
-    /// `at` にする。 動かした版から `new` で作ったものと同じ材料になる。 触る音符は自動の値を持たない。 触る音符と
+    /// `at` にする。 動かした版から `new` で作ったものと同じ材料になる。 触る音符の自動の値は `quantizes`
+    /// (`[つながった前の音符, 押した音符]`) になる。 前の音符がつながっていなければ、1 つ目は使わない。 触る音符と
     /// 前の間の材料だけを求め直し、ほかはこの口のものを使う。 P1 は求め直す。
     ///
     /// `input` はこの口を作ったものを渡す (`frames`・`params`・`sample_rate` を読み、`phrases` は読まない)。
@@ -602,6 +607,7 @@ impl PlacementSolver {
         index: usize,
         at: crate::SourceFrame,
         input: &TimeMapInput,
+        quantizes: [Option<OutputSpan>; 2],
     ) -> Option<PlacementSolver> {
         debug_assert_eq!(
             self.source_len, input.source_len.0,
@@ -650,10 +656,10 @@ impl PlacementSolver {
             limit_len: gap.limit_len,
             is_short: gap.is_short,
         };
-        // 版を作る側 (`vox_core` の発音位置の修正) と同じで、触る音符の自動の値は引き継がない。 引き継ぎは f138
-        moved.quantizes[index] = None;
+        let [front, pressed] = quantizes;
+        moved.quantizes[index] = pressed;
         if joined.is_some() {
-            moved.quantizes[index - 1] = None;
+            moved.quantizes[index - 1] = front;
         }
         moved.refresh_home();
         Some(moved)
@@ -2976,7 +2982,7 @@ mod tests {
             let solver = PlacementSolver::new(&source).expect("順に並んだ音符");
             for start in 0..notes.len() {
                 for end in start + 2..=notes.len() {
-                    let joined = solver.join_notes(start..end, &source);
+                    let joined = solver.join_notes(start..end, &source, None);
                     let touching =
                         (start + 1..end).all(|i| scene.notes[i - 1].1 == scene.notes[i].0);
                     // 音源の外に出た音符どうしは、切った後で接することがある。
@@ -2991,7 +2997,7 @@ mod tests {
                     }
                     let mut merged = notes.clone();
                     merged[start].src.end = merged[end - 1].src.end;
-                    // まとめた音符の自動の値は引き継がない (`note_edit` と同じ)。
+                    // 口に `None` を渡すので、版の側もまとめた音符の自動の値をなくす。
                     merged[start].timing.quantize = None;
                     merged.drain(start + 1..end);
                     let track = phrases(merged);
@@ -3026,40 +3032,135 @@ mod tests {
         }
     }
 
-    #[test]
-    fn joined_and_moved_notes_lose_their_quantizes() {
-        let params = TimeMapParams::default();
-        let analysis = standard_frames(&[(1000, 1300), (1300, 1600), (1700, 2000)], 3000);
-        let mut notes = build_notes(&[(1000, 1300, None), (1300, 1600, None), (1700, 2000, None)]);
-        for (note, start) in notes.iter_mut().zip([1050, 1350, 1750]) {
-            note.timing.quantize = Some(output_span(start, 300));
+    /// 自動の値を持つ 4 音符の曲。 1 つ目と 2 つ目はくっつき、3 つ目と 4 つ目の前には間がある。
+    fn quantized_notes() -> Vec<Note> {
+        let mut notes = build_notes(&[
+            (1000, 1300, None),
+            (1300, 1600, None),
+            (1700, 2000, None),
+            (2200, 2500, None),
+        ]);
+        for note in &mut notes {
+            let start = note.src.start.0 as i64 + 50;
+            note.timing.quantize = Some(output_span(start, note.src.len().0));
         }
+        notes
+    }
+
+    fn quantized_analysis() -> AnalysisFrames {
+        standard_frames(
+            &[(1000, 1300), (1300, 1600), (1700, 2000), (2200, 2500)],
+            3000,
+        )
+    }
+
+    /// `got` の口と、`notes` から作った口の、材料・P1・解が一致する。 解は、手の値なしと、1 音符ずつの手の値で比べる。
+    fn assert_matches_the_solver_of(
+        got: &PlacementSolver,
+        notes: Vec<Note>,
+        input_of: &TimeMapInput,
+        context: &str,
+    ) {
         let track = phrases(notes);
+        let expected = PlacementSolver::new(&TimeMapInput {
+            phrases: &track,
+            ..input_of.clone()
+        })
+        .expect("順に並んだ音符");
+        assert_eq!(got.notes(), expected.notes(), "{context}");
+        assert_eq!(got.gaps(), expected.gaps(), "{context}");
+        assert_eq!(got.home(), expected.home(), "{context}");
+        let count = expected.notes().len();
+        let none = vec![None; count];
+        assert_eq!(got.solve(&none), expected.solve(&none), "{context}");
+        for index in 0..count {
+            let mut manuals = none.clone();
+            let src = expected.notes()[index].src;
+            manuals[index] = Some(output_span(src.start.0 as i64 - 30, src.len().0));
+            assert_eq!(
+                got.solve(&manuals),
+                expected.solve(&manuals),
+                "{context}、手の値 {index}"
+            );
+        }
+    }
+
+    #[test]
+    fn joined_solver_takes_the_quantize_of_the_merged_note() {
+        let params = TimeMapParams::default();
+        let analysis = quantized_analysis();
+        let notes = quantized_notes();
+        let track = phrases(notes.clone());
         let source = input(&track, Some(&analysis), 3000, &params);
         let solver = PlacementSolver::new(&source).expect("順に並んだ音符");
-        let home = |spans: &[(i64, u64)]| -> Vec<OutputSpan> {
-            spans
-                .iter()
-                .map(|&(start, len)| output_span(start, len))
-                .collect()
-        };
-        assert_eq!(
-            solver.home(),
-            home(&[(1050, 300), (1350, 300), (1750, 300)])
-        );
-        // まとめた音符だけが値を失う。
-        let joined = solver.join_notes(0..2, &source).expect("くっついた 2 つ");
-        assert_eq!(joined.home(), home(&[(1000, 600), (1750, 300)]));
-        // 始まりを動かすと、その音符と、つながった前の音符が値を失う。
-        let moved = solver
-            .move_note_start(1, crate::SourceFrame(1400), &source)
-            .expect("動かせる位置");
-        assert_eq!(moved.home(), home(&[(1000, 400), (1400, 200), (1750, 300)]));
-        // 間のある前の音符は値を持ったまま。
-        let moved = solver
-            .move_note_start(2, crate::SourceFrame(1750), &source)
-            .expect("動かせる位置");
-        assert_eq!(moved.home(), home(&[(1050, 300), (1350, 300), (1750, 250)]));
+        for value in [Some(output_span(960, 560)), None] {
+            let joined = solver
+                .join_notes(0..2, &source, value)
+                .expect("くっついた 2 つ");
+            let mut merged = notes.clone();
+            merged[0].src.end = merged[1].src.end;
+            merged[0].timing.quantize = value;
+            merged.remove(1);
+            assert_matches_the_solver_of(&joined, merged, &source, &format!("{value:?}"));
+        }
+    }
+
+    #[test]
+    fn moved_solver_takes_the_quantizes_of_the_touched_notes() {
+        let params = TimeMapParams::default();
+        let analysis = quantized_analysis();
+        let notes = quantized_notes();
+        let track = phrases(notes.clone());
+        let source = input(&track, Some(&analysis), 3000, &params);
+        let solver = PlacementSolver::new(&source).expect("順に並んだ音符");
+        // (押した音符, 動かす先, つながった前の音符がある)。 最初の音符、つながった音符、間のある音符
+        for (index, at, joined) in [(0, 1020, false), (1, 1350, true), (2, 1750, false)] {
+            let front = Some(output_span(970, 320));
+            let pressed = Some(output_span(at as i64 - 40, 200));
+            for quantizes in [
+                [front, pressed],
+                [front, None],
+                [None, pressed],
+                [None, None],
+            ] {
+                let got = solver
+                    .move_note_start(index, crate::SourceFrame(at), &source, quantizes)
+                    .expect("動かせる位置");
+                let mut moved = notes.clone();
+                moved[index].src.start = crate::SourceFrame(at);
+                moved[index].timing.quantize = quantizes[1];
+                if joined {
+                    moved[index - 1].src.end = crate::SourceFrame(at);
+                    moved[index - 1].timing.quantize = quantizes[0];
+                }
+                let context = format!("番号 {index}、{quantizes:?}");
+                assert_matches_the_solver_of(&got, moved, &source, &context);
+            }
+        }
+    }
+
+    #[test]
+    fn moved_solver_ignores_the_front_quantize_when_the_notes_are_apart() {
+        let params = TimeMapParams::default();
+        let analysis = quantized_analysis();
+        let notes = quantized_notes();
+        let track = phrases(notes.clone());
+        let source = input(&track, Some(&analysis), 3000, &params);
+        let solver = PlacementSolver::new(&source).expect("順に並んだ音符");
+        // 間のある前の音符と、前の音符がない最初の音符。 1 つ目の値はどの音符にも入らない
+        for (index, at) in [(0, 1020), (2, 1750), (3, 2150)] {
+            let pressed = Some(output_span(at as i64 - 40, 200));
+            for front in [Some(output_span(970, 320)), None] {
+                let got = solver
+                    .move_note_start(index, crate::SourceFrame(at), &source, [front, pressed])
+                    .expect("動かせる位置");
+                let mut moved = notes.clone();
+                moved[index].src.start = crate::SourceFrame(at);
+                moved[index].timing.quantize = pressed;
+                let context = format!("番号 {index}、{front:?}");
+                assert_matches_the_solver_of(&got, moved, &source, &context);
+            }
+        }
     }
 
     #[test]
@@ -3073,7 +3174,7 @@ mod tests {
         ]));
         let source = input(&track, Some(&analysis), 3000, &params);
         let solver = PlacementSolver::new(&source).expect("順に並んだ音符");
-        let joined = solver.join_notes(0..2, &source);
+        let joined = solver.join_notes(0..2, &source, None);
         assert!(joined.is_some(), "くっついた 2 つ");
         let Some(joined) = joined else { return };
         let ids: Vec<NoteId> = joined.notes().iter().map(|note| note.id).collect();
@@ -3082,12 +3183,12 @@ mod tests {
         // 間のある音符、空の範囲、音符の外。
         for range in [1..3, 1..1, 2..4] {
             assert!(
-                solver.join_notes(range.clone(), &source).is_none(),
+                solver.join_notes(range.clone(), &source, None).is_none(),
                 "{range:?}"
             );
         }
         let no_frames = input(&track, None, 3000, &params);
-        assert!(solver.join_notes(0..2, &no_frames).is_none());
+        assert!(solver.join_notes(0..2, &no_frames, None).is_none());
     }
 
     #[cfg(debug_assertions)]
@@ -3099,7 +3200,7 @@ mod tests {
         let track = phrases(build_notes(&[(1000, 1300, None), (1300, 1600, None)]));
         let solver = PlacementSolver::new(&input(&track, Some(&analysis), 3000, &params))
             .expect("順に並んだ音符");
-        solver.join_notes(0..2, &input(&track, Some(&analysis), 2999, &params));
+        solver.join_notes(0..2, &input(&track, Some(&analysis), 2999, &params), None);
     }
 
     #[test]

@@ -315,7 +315,9 @@ impl Check {
             sample_rate: self.sample_rate,
             params: &self.params,
         };
-        let solver = self.solver.move_note_start(index, at, &input)?;
+        let solver = self
+            .solver
+            .move_note_start(index, at, &input, [None, None])?;
         let mut manuals = self.manuals.clone();
         // 手で決めた音符を触るなら値を書く。 ほかは、書かずに済めば書かない
         let hand = manuals[first..=index].iter().any(Option::is_some);

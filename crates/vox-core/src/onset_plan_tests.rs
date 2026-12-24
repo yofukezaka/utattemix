@@ -1026,8 +1026,9 @@ fn moved_solver_has_the_material_of_the_moved_version() {
                 .filter(|&p| lowest <= p && p < end)
                 .collect();
             for at in positions {
-                let got =
-                    song.with_input(|input| solver.move_note_start(index, SourceFrame(at), input));
+                let got = song.with_input(|input| {
+                    solver.move_note_start(index, SourceFrame(at), input, [None, None])
+                });
                 let expected = moved(song, note.id.0, at, &[])
                     .with_input(PlacementSolver::new)
                     .expect("順に並ぶ");
@@ -1070,7 +1071,7 @@ fn moved_solver_refuses_positions_outside_the_two_notes() {
     );
     let solver = song.with_input(PlacementSolver::new).expect("順に並ぶ");
     let accepts = |index: usize, at: u64| {
-        song.with_input(|input| solver.move_note_start(index, SourceFrame(at), input))
+        song.with_input(|input| solver.move_note_start(index, SourceFrame(at), input, [None, None]))
             .is_some()
     };
     // つながった前の音符の始まりより後ろ、自分の終わりより前
@@ -1090,7 +1091,7 @@ fn moved_solver_refuses_positions_outside_the_two_notes() {
             frames: None,
             ..input.clone()
         };
-        solver.move_note_start(1, SourceFrame(300), &input)
+        solver.move_note_start(1, SourceFrame(300), &input, [None, None])
     });
     assert!(without_frames.is_none());
 }

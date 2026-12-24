@@ -157,7 +157,7 @@ fn merge_run(
     };
     let mut expected = current.spans.clone();
     expected.splice(range.clone(), [value]);
-    let solver = current.solver.join_notes(range.clone(), input)?;
+    let solver = current.solver.join_notes(range.clone(), input, None)?;
     let mut manuals = current.manuals.clone();
     manuals.splice(range, [None]);
 
