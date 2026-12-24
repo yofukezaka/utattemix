@@ -1,6 +1,6 @@
 //! 音符のコマンドの対象を絞る変更のテスト (f086 の N1〜N3)。
 //! `ClearNoteCurves` の検索の回数 (N1)、`replace_notes` が対象を含まないフレーズを複製しないこと (N2)、
-//! 8 つのコマンドの結果が、対象を取らない今までの `replace_notes` (凍結した写し) と同じこと (N3)。
+//! 11 のコマンドの結果が、対象を取らない今までの `replace_notes` (凍結した写し) と同じこと (N3)。
 
 use std::collections::{BTreeSet, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -129,8 +129,22 @@ fn with_manual(mut note: Note, value: f64) -> Note {
     note
 }
 
+/// 開始位置と長さの手の値 (`timing.manual`) を持つ音符。
+fn with_timing(mut note: Note) -> Note {
+    note.timing.manual = Some(timing_of(note.id.0));
+    note
+}
+
+/// 音符 `id` に書く開始位置と長さ。
+fn timing_of(id: u64) -> OutputSpan {
+    OutputSpan {
+        start: TrackFrame((id * 10_000) as i64 + 100),
+        len: FrameCount(4000),
+    }
+}
+
 /// フレーズ 3 つ: [1, 2]・[3, 4]・[5]。 音符 1 は描いたカーブと手動の中心音高付き、音符 2 と 5 は保留の印付き (手で直した)、
-/// 音符 3 は描いたカーブ付き、音符 4 は手動の中心音高付き。
+/// 音符 3 は描いたカーブ付き、音符 4 は手動の中心音高と手の開始位置・長さ付き。
 fn standard_doc() -> Document {
     doc_with(vec![
         vec![
@@ -139,7 +153,7 @@ fn standard_doc() -> Document {
         ],
         vec![
             curved(note(3, 6290.0)),
-            with_manual(note(4, 6410.0), 6400.0),
+            with_timing(with_manual(note(4, 6410.0), 6400.0)),
         ],
         vec![held_muted(note(5, 6570.0))],
     ])
@@ -485,7 +499,7 @@ fn frozen_replace_notes(
     )
 }
 
-/// 8 つのコマンドと、同じ編集を凍結した写しで施した結果。 `all` は対象が全音符のコマンド (補正の記録だけが変わることがある)。
+/// 11 のコマンドと、同じ編集を凍結した写しで施した結果。 `all` は対象が全音符のコマンド (補正の記録だけが変わることがある)。
 struct Case {
     name: &'static str,
     command: Command,
@@ -573,6 +587,37 @@ fn frozen_clear_all(doc: &Document) -> Option<Document> {
     frozen_replace_notes(doc, T1, analysis_in(doc), clear_correction)
 }
 
+fn frozen_set_timings(doc: &Document) -> Option<Document> {
+    frozen_replace_notes(doc, T1, analysis_in(doc), |note| {
+        if [3, 5].contains(&note.id.0) {
+            note.timing.manual = Some(timing_of(note.id.0));
+        }
+    })
+}
+
+fn frozen_reset_timings(doc: &Document) -> Option<Document> {
+    frozen_replace_notes(doc, T1, analysis_in(doc), |note| {
+        if [4, 5].contains(&note.id.0) {
+            note.timing.manual = None;
+        }
+    })
+}
+
+fn frozen_reset_to_analysis(doc: &Document) -> Option<Document> {
+    frozen_replace_notes(doc, T1, analysis_in(doc), |note| {
+        if [2, 3].contains(&note.id.0) {
+            note.center.manual = None;
+            note.center.auto = None;
+            note.pitch_correction_held = false;
+            note.modulation_scale.manual = None;
+            note.drift_scale.manual = None;
+            note.curve_override = None;
+            note.muted = false;
+            note.timing.manual = None;
+        }
+    })
+}
+
 fn note_ids(ids: &[u64]) -> Vec<NoteId> {
     ids.iter().map(|id| NoteId(*id)).collect()
 }
@@ -649,6 +694,33 @@ fn cases() -> Vec<Case> {
             frozen: frozen_clear_all,
             all: true,
         },
+        Case {
+            name: "SetNoteTimings",
+            command: Command::SetNoteTimings {
+                track: T1,
+                timings: vec![(NoteId(3), timing_of(3)), (NoteId(5), timing_of(5))],
+            },
+            frozen: frozen_set_timings,
+            all: false,
+        },
+        Case {
+            name: "ResetNoteTimings",
+            command: Command::ResetNoteTimings {
+                track: T1,
+                notes: note_ids(&[4, 5]),
+            },
+            frozen: frozen_reset_timings,
+            all: false,
+        },
+        Case {
+            name: "ResetNotesToAnalysis",
+            command: Command::ResetNotesToAnalysis {
+                track: T1,
+                notes: note_ids(&[2, 3]),
+            },
+            frozen: frozen_reset_to_analysis,
+            all: false,
+        },
     ]
 }
 
@@ -693,7 +765,7 @@ fn assert_same_as_frozen(case: &Case, doc: &Document, scenario: &str) {
 }
 
 #[test]
-fn eight_commands_match_the_frozen_replace_notes_when_values_change() {
+fn eleven_commands_match_the_frozen_replace_notes_when_values_change() {
     let doc = standard_doc();
     for case in cases() {
         assert_same_as_frozen(&case, &doc, "値が変わる");
@@ -701,7 +773,7 @@ fn eight_commands_match_the_frozen_replace_notes_when_values_change() {
 }
 
 #[test]
-fn eight_commands_match_the_frozen_replace_notes_when_values_do_not_change() {
+fn eleven_commands_match_the_frozen_replace_notes_when_values_do_not_change() {
     let reg = registry();
     for case in cases() {
         // 1 回適用した版に、もう一度同じコマンドを適用する (どのコマンドも 2 回目は音符を変えない)
@@ -720,12 +792,12 @@ fn eight_commands_match_the_frozen_replace_notes_when_values_do_not_change() {
 }
 
 #[test]
-fn eight_commands_change_only_the_phrases_with_targets() {
+fn eleven_commands_change_only_the_phrases_with_targets() {
     // 凍結した写しと同じ形なので、対象を含まないフレーズ (や、対象の音符が変わらないフレーズ) の `Arc` が残ることを、
-    // 8 つのコマンドすべてで literal でも確かめる。 `standard_doc` のフレーズは [1, 2]・[3, 4]・[5]。
+    // 11 のコマンドすべてで literal でも確かめる。 `standard_doc` のフレーズは [1, 2]・[3, 4]・[5]。
     let doc = standard_doc();
     let reg = registry();
-    let expected: [(&str, [bool; 3]); 8] = [
+    let expected: [(&str, [bool; 3]); 11] = [
         // 1・4・5 の値がどれも変わる
         ("SetNoteCenters", [false, false, false]),
         // 5 は手動値がなく変わらない
@@ -741,6 +813,12 @@ fn eight_commands_change_only_the_phrases_with_targets() {
         ("ApplyPitchCorrection", [false, false, false]),
         // 補正の値を持つのは 2 と 5
         ("ClearPitchCorrection", [false, true, false]),
+        // 3 と 5 だけが対象
+        ("SetNoteTimings", [true, false, false]),
+        // 5 は手の値がなく変わらない
+        ("ResetNoteTimings", [true, false, true]),
+        // 2 と 3 だけが対象
+        ("ResetNotesToAnalysis", [false, false, true]),
     ];
     let cases = cases();
     assert_eq!(cases.len(), expected.len());

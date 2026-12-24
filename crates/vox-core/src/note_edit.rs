@@ -1,6 +1,8 @@
-//! 音符の分割・結合・無音化と、描いたカーブの置き換え。 音符とフレーズを組み直す純粋な関数だけを置く。
+//! 音符の分割・結合・無音化・解析値に戻す編集と、描いたカーブの置き換え。 音符とフレーズを編集する関数だけを置く。
 //!
-//! どの関数も、変わらないフレーズは `Arc` を共有したまま返す。 結果が元と変わらないときは `None`。
+//! 分割・結合・無音化とカーブの置き換えは、音符とフレーズを組み直して新しい解析結果を返す。 変わらないフレーズは `Arc` を
+//! 共有し、結果が元と変わらないときは `None`。 `reset_to_analysis` は 1 つの音符をその場で変えるだけで、変わったかどうかの
+//! 判定 (と `Arc` の共有) は呼び出し元の `replace_notes` が行う。
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
@@ -11,6 +13,7 @@ use vox_model::{
 
 use crate::analysis_result::base_timing;
 use crate::command::{NOTE_CENTER_RANGE_CENTS, count_note_id_visit};
+use crate::pitch_correction::clear_correction;
 
 /// 音符 `note` を元音源時刻 `at` で 2 つに分けた解析結果。
 ///
@@ -172,6 +175,18 @@ pub(crate) fn draw_note_curve(
         phrases,
         ..analysis.clone()
     })
+}
+
+/// `note` を解析した値に戻す。 中心音高の手動値と補正の値・保留の印、揺れ・ふらつきの倍率、描いたカーブ、無音、
+/// 開始位置と長さの手の値を消す。 元音源の範囲、境界の印、音量は変えない。
+pub(crate) fn reset_to_analysis(note: &mut Note) {
+    clear_correction(note);
+    note.center.manual = None;
+    note.modulation_scale.manual = None;
+    note.drift_scale.manual = None;
+    note.curve_override = None;
+    note.muted = false;
+    note.timing.manual = None;
 }
 
 /// `note` を含むフレーズの番号と、フレーズの中での音符の番号。

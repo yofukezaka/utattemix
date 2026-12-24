@@ -4,12 +4,75 @@
 //! 隣どうしの差の範囲 (音符の長さ、くっついているか短い間を挟む隣は差がもとの間の長さ、短い間より長い間は
 //! G 以上) と、動かない値 (手で決めていない音符の開始、曲の頭と終わり) の条件を、区間の伝播で解く。
 //! 鎖は木なので、前向きと後ろ向きの 2 回の伝播で、各変数が取りうる範囲が過不足なく求まる (手順 1 の範囲)。
-//! 手で決めた音符を前から順に、`manual` の開始位置に最も近い値に決め、決めるたびに範囲を求め直す
-//! (手順 2)。 長さは、決めた開始位置の範囲の中で、希望の長さに最も近い値にする (手順 3)。
+//! 手で決めた音符を前から順に、`manual` の開始位置に最も近い値に決める (手順 2)。 長さは、決めた開始位置の
+//! 範囲の中で、希望の長さに最も近い値にする (手順 3)。
+//!
+//! 値を決めるたびに鎖の全体を伝播し直すことはしない。 変数 n の範囲は、手前の条件から決まる範囲と、後ろの
+//! 条件から決まる範囲の重なりである。 値は前から順に決めるので、後ろの条件は最初に 1 回求めたもののままで、
+//! 手前の条件は決めながら 1 つずつ先へ伝える。 このため、1 回の解きは音符の数に比例する。
+//!
+//! 解き方は数の型 (`Arith`) だけを差し替えて 2 通りに使う。 値そのもの (`Exact`) と、δ に比例して動く値
+//! (`Tracked`) である。 `Tracked` は、比較のたびに、その結果が変わらない δ の幅を狭めていく。
 
-use crate::Note;
+use crate::{FrameCount, Note, NoteId, OutputSpan, SourceRange, TrackFrame};
 
-use super::layout::TrackLayout;
+use super::layout::{TrackLayout, layout_track};
+use super::params::lengths;
+use super::{TimeMapInput, notes_are_in_order};
+
+/// δ に比例して動く値。 δ が t のとき `at + slope * t`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Linear {
+    pub at: i64,
+    pub slope: i64,
+}
+
+/// δ に比例して動く開始位置と長さ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LinearSpan {
+    pub start: Linear,
+    pub len: Linear,
+}
+
+/// 音符の配置の材料。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoteLimits {
+    pub id: NoteId,
+    /// 元音源時刻の範囲 (音源の長さで切ったもの)。
+    pub src: SourceRange,
+    /// 最短の長さ。
+    pub min_len: u64,
+    /// 母音の伸ばし部分があるか。
+    pub stretchable: bool,
+}
+
+/// 間の配置の材料。 `limit_len` は縮む限界 (G)。 `is_short` は短い間。
+///
+/// 長さが変わらない間は、くっついた隣 (`len == 0`) と短い間 (`is_short`) である (`keeps_len`)。 曲の頭と終わりの
+/// 間は `is_short` にならないので、0 フレームのときだけ長さが変わらない。 長さが変わらない間は `len` のまま扱い、
+/// `limit_len` は使わない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GapLimits {
+    pub len: u64,
+    pub limit_len: u64,
+    pub is_short: bool,
+}
+
+impl GapLimits {
+    /// 長さが変わらない間か。
+    pub fn keeps_len(&self) -> bool {
+        self.len == 0 || self.is_short
+    }
+
+    /// 解決した後の間が、これより短くならない長さ。 長さが変わらない間は `len`、ほかは `limit_len`。
+    pub fn shortest_len(&self) -> u64 {
+        if self.keeps_len() {
+            self.len
+        } else {
+            self.limit_len
+        }
+    }
+}
 
 /// 解決した後の音符の開始位置と長さ (開始位置補正を足す前の出力時刻)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,64 +106,253 @@ pub(crate) fn resolve_placements(
 ) -> Vec<Placement> {
     // 呼び出し側は、`layout` を `notes` から作る。 件数が違うのは呼び出し側の誤り。
     debug_assert_eq!(notes.len(), layout.notes.len());
-    let count = notes.len().min(layout.notes.len());
-    if count == 0 {
-        return Vec::new();
+    let solver = PlacementSolver::from_layout(notes, layout, source_len);
+    let manuals: Vec<Option<OutputSpan>> = notes.iter().map(|note| note.timing.manual).collect();
+    solver.solve_exact(&manuals)
+}
+
+/// 解き方が使う数。 解き方のコードは 1 つで、比較と足し引きはすべてここを通す。
+trait Arith {
+    type Value: Copy;
+
+    /// δ によらない値。
+    fn constant(value: i128) -> Self::Value;
+    fn add(left: Self::Value, right: Self::Value) -> Self::Value;
+    fn sub(left: Self::Value, right: Self::Value) -> Self::Value;
+    fn max(&mut self, left: Self::Value, right: Self::Value) -> Self::Value;
+    fn min(&mut self, left: Self::Value, right: Self::Value) -> Self::Value;
+    /// `left <= right`。
+    fn le(&mut self, left: Self::Value, right: Self::Value) -> bool;
+    /// `left < right`。
+    fn lt(&mut self, left: Self::Value, right: Self::Value) -> bool;
+
+    fn clamp(&mut self, value: Self::Value, lo: Self::Value, hi: Self::Value) -> Self::Value {
+        let raised = self.max(value, lo);
+        self.min(raised, hi)
     }
-    let problem = Problem::new(&notes[..count], layout, source_len);
-    problem
-        .solve()
-        .unwrap_or_else(|| problem.identity_placements())
 }
 
-/// 鎖の無限大の代わり。 どの位置も [0, N] に収まるので、N 以上の差は制約にならない。
-fn unbounded(source_len: u64) -> i128 {
-    i128::from(source_len)
+/// 値そのもの。
+struct Exact;
+
+impl Arith for Exact {
+    type Value = i128;
+
+    fn constant(value: i128) -> i128 {
+        value
+    }
+
+    fn add(left: i128, right: i128) -> i128 {
+        left.saturating_add(right)
+    }
+
+    fn sub(left: i128, right: i128) -> i128 {
+        left.saturating_sub(right)
+    }
+
+    fn max(&mut self, left: i128, right: i128) -> i128 {
+        left.max(right)
+    }
+
+    fn min(&mut self, left: i128, right: i128) -> i128 {
+        left.min(right)
+    }
+
+    fn le(&mut self, left: i128, right: i128) -> bool {
+        left <= right
+    }
+
+    fn lt(&mut self, left: i128, right: i128) -> bool {
+        left < right
+    }
 }
 
-/// 鎖の変数の範囲。 変数 `2 * i` は音符 `i` の開始、`2 * i + 1` は終わり。
-#[derive(Debug, Clone)]
-struct Chain {
-    lo: Vec<i128>,
-    hi: Vec<i128>,
-    /// `step_min[n] <= x[n] - x[n - 1] <= step_max[n]` (n >= 1)。
-    step_min: Vec<i128>,
-    step_max: Vec<i128>,
+/// δ が t (整数、0 以上) のとき `at + slope * t` の値。
+#[derive(Debug, Clone, Copy)]
+struct Moving {
+    at: i128,
+    slope: i128,
 }
 
-/// 伝播した後の範囲。 `forward_lo` は前向きの伝播だけの下限 (前の音符との条件だけを含む)。
-#[derive(Debug, Clone)]
-struct Bounds {
-    forward_lo: Vec<i128>,
-    lo: Vec<i128>,
-    hi: Vec<i128>,
+/// δ に比例して動く値で解く。 分岐は δ = 0 のものを取る。
+struct Tracked {
+    /// ここまでの比較の結果が、0 からこの値までのどの δ でも δ = 0 と同じになる。
+    width: u64,
 }
 
-impl Chain {
-    /// 範囲を伝播する。 空になった変数があれば `None`。
-    fn bounds(&self) -> Option<Bounds> {
-        let mut lo = self.lo.clone();
-        let mut hi = self.hi.clone();
-        for n in 1..lo.len() {
-            lo[n] = lo[n].max(lo[n - 1].saturating_add(self.step_min[n]));
-            hi[n] = hi[n].min(hi[n - 1].saturating_add(self.step_max[n]));
+impl Tracked {
+    /// 比較の結果が `last` (0 以上) の δ までしか保たれないことを記録する。
+    fn holds_until(&mut self, last: i128) {
+        self.width = self.width.min(u64::try_from(last).unwrap_or(u64::MAX));
+    }
+
+    /// `left - right`。
+    fn difference(left: Moving, right: Moving) -> (i128, i128) {
+        let difference = Self::sub(left, right);
+        (difference.at, difference.slope)
+    }
+}
+
+impl Arith for Tracked {
+    type Value = Moving;
+
+    fn constant(value: i128) -> Moving {
+        Moving {
+            at: value,
+            slope: 0,
         }
-        let forward_lo = lo.clone();
-        for n in (1..lo.len()).rev() {
-            lo[n - 1] = lo[n - 1].max(lo[n].saturating_sub(self.step_max[n]));
-            hi[n - 1] = hi[n - 1].min(hi[n].saturating_sub(self.step_min[n]));
-        }
-        lo.iter()
-            .zip(&hi)
-            .all(|(low, high)| low <= high)
-            .then_some(Bounds { forward_lo, lo, hi })
     }
 
-    /// 変数 `index` を `value` に決める。
-    fn fix(&mut self, index: usize, value: i128) {
-        self.lo[index] = value;
-        self.hi[index] = value;
+    fn add(left: Moving, right: Moving) -> Moving {
+        Moving {
+            at: left.at.saturating_add(right.at),
+            slope: left.slope.saturating_add(right.slope),
+        }
     }
+
+    fn sub(left: Moving, right: Moving) -> Moving {
+        Moving {
+            at: left.at.saturating_sub(right.at),
+            slope: left.slope.saturating_sub(right.slope),
+        }
+    }
+
+    // `max` と `min` は、差が 0 になる δ では、どちらを選んでも値が同じなので、その δ まで含める。
+    // δ = 0 で差が 0 なら、δ が増えたときに選ぶべき方を傾きで選ぶので、幅は狭まらない。
+    fn max(&mut self, left: Moving, right: Moving) -> Moving {
+        let (at, slope) = Self::difference(left, right);
+        if at > 0 {
+            if slope < 0 {
+                self.holds_until(at / -slope);
+            }
+            left
+        } else if at < 0 {
+            if slope > 0 {
+                self.holds_until(-at / slope);
+            }
+            right
+        } else if slope >= 0 {
+            left
+        } else {
+            right
+        }
+    }
+
+    fn min(&mut self, left: Moving, right: Moving) -> Moving {
+        let (at, slope) = Self::difference(left, right);
+        if at < 0 {
+            if slope > 0 {
+                self.holds_until(-at / slope);
+            }
+            left
+        } else if at > 0 {
+            if slope < 0 {
+                self.holds_until(at / -slope);
+            }
+            right
+        } else if slope <= 0 {
+            left
+        } else {
+            right
+        }
+    }
+
+    fn le(&mut self, left: Moving, right: Moving) -> bool {
+        let (at, slope) = Self::difference(left, right);
+        let holds = at <= 0;
+        if holds && slope > 0 {
+            self.holds_until(-at / slope);
+        } else if !holds && slope < 0 {
+            self.holds_until((at - 1) / -slope);
+        }
+        holds
+    }
+
+    fn lt(&mut self, left: Moving, right: Moving) -> bool {
+        let (at, slope) = Self::difference(left, right);
+        let holds = at < 0;
+        if holds && slope > 0 {
+            self.holds_until((-at - 1) / slope);
+        } else if !holds && slope < 0 {
+            self.holds_until(at / -slope);
+        }
+        holds
+    }
+}
+
+/// 両端を含む範囲。
+#[derive(Debug, Clone, Copy)]
+struct Interval<V> {
+    lo: V,
+    hi: V,
+}
+
+impl<V: Copy> Interval<V> {
+    fn fixed(value: V) -> Interval<V> {
+        Interval {
+            lo: value,
+            hi: value,
+        }
+    }
+}
+
+fn intersect<A: Arith>(
+    arith: &mut A,
+    left: Interval<A::Value>,
+    right: Interval<A::Value>,
+) -> Interval<A::Value> {
+    Interval {
+        lo: arith.max(left.lo, right.lo),
+        hi: arith.min(left.hi, right.hi),
+    }
+}
+
+/// `own` のうち、前の変数の範囲 `previous` と差の範囲 `step` を満たす部分。
+fn after<A: Arith>(
+    arith: &mut A,
+    own: Interval<A::Value>,
+    previous: Interval<A::Value>,
+    step: Interval<A::Value>,
+) -> Interval<A::Value> {
+    let reach = Interval {
+        lo: A::add(previous.lo, step.lo),
+        hi: A::add(previous.hi, step.hi),
+    };
+    intersect(arith, own, reach)
+}
+
+/// `own` のうち、後ろの変数の範囲 `next` と差の範囲 `step` (後ろの変数との差) を満たす部分。
+fn before<A: Arith>(
+    arith: &mut A,
+    own: Interval<A::Value>,
+    next: Interval<A::Value>,
+    step: Interval<A::Value>,
+) -> Interval<A::Value> {
+    let reach = Interval {
+        lo: A::sub(next.lo, step.hi),
+        hi: A::sub(next.hi, step.lo),
+    };
+    intersect(arith, own, reach)
+}
+
+fn is_empty<A: Arith>(arith: &mut A, range: Interval<A::Value>) -> bool {
+    !arith.le(range.lo, range.hi)
+}
+
+/// 鎖の変数の条件。 変数 `2 * i` は音符 `i` の開始、`2 * i + 1` は終わり。
+struct Chain<V> {
+    /// 変数ごとの範囲。
+    base: Vec<Interval<V>>,
+    /// `step[n].lo <= x[n] - x[n - 1] <= step[n].hi` (n >= 1)。
+    ///
+    /// 変数の範囲を「手前の条件から決まる範囲」と「後ろの条件から決まる範囲」の重なりとして求められるのは、
+    /// すべての差で `lo <= hi` のときだけである (空の差があると、重なりが空でないのに解がないことがある)。
+    /// 今それが成り立つのは、次のため (N は音源の長さ)。
+    /// - 音符の長さ: 下限はもとの長さ、最短の長さ、もとと希望の小さい方のどれかで、上限は順にもとの長さ、N か
+    ///   希望の長さ、大きい方である。 最短の長さはもとの長さ以下 (もとの長さは N 以下)、希望の長さは最短の長さ以上。
+    /// - 間の長さ: 変わらない間は下限と上限が同じ。 ほかは下限が `limit_len` で、間の長さ (N 以下) を超えず、
+    ///   上限が N。
+    step: Vec<Interval<V>>,
 }
 
 fn start_var(note: usize) -> usize {
@@ -111,308 +363,473 @@ fn end_var(note: usize) -> usize {
     2 * note + 1
 }
 
-/// 音符 1 つ分の入力。
-struct NoteInfo {
-    /// もとの開始位置、終わり、長さ。
-    src_start: i128,
-    src_end: i128,
-    src_len: i128,
-    min_len: i128,
-    stretchable: bool,
-    /// 手で決めた音符の `manual` の開始位置と、希望の長さ。 手で決めていなければ `None`。
-    manual: Option<ManualWish>,
-}
-
-#[derive(Clone, Copy)]
-struct ManualWish {
-    start: i128,
+/// 手で決めた音符の希望。
+#[derive(Debug, Clone, Copy)]
+struct Wish<V> {
+    start: V,
     /// 希望の長さ。 最短の長さより短ければ最短の長さ、伸ばせない音符ならもとの長さ。
-    desired_len: i128,
+    desired_len: V,
 }
 
-impl NoteInfo {
-    fn is_manual(&self) -> bool {
-        self.manual.is_some()
-    }
-}
-
-struct Problem {
-    infos: Vec<NoteInfo>,
-    /// `coupled[i]`: 音符 `i` の前の間が長さを変えないとき、その長さ (`i == infos.len()` は終わりの間)。
-    /// くっついていれば `Some(0)`、短い間ならもとの長さ、ほかは `None`。 曲の頭と終わりは、0 フレームの
-    /// ときだけ `Some(0)`。
-    coupled: Vec<Option<i128>>,
-    chain: Chain,
+/// 音符の値 (`timing.manual`) だけを差し替えて、開始位置と長さを何度も解く。 配置の材料は 1 回だけ求める。
+#[derive(Debug, Clone)]
+pub struct PlacementSolver {
+    notes: Vec<NoteLimits>,
+    /// 件数は音符 + 1。
+    gaps: Vec<GapLimits>,
     source_len: u64,
 }
 
-impl Problem {
-    fn new(notes: &[&Note], layout: &TrackLayout, source_len: u64) -> Problem {
-        let count = notes.len();
-        let infos: Vec<NoteInfo> = (0..count)
-            .map(|i| {
-                let note_layout = &layout.notes[i];
-                let src_len = i128::from(
-                    note_layout
-                        .src
-                        .end
-                        .0
-                        .saturating_sub(note_layout.src.start.0),
-                );
-                let min_len = i128::from(note_layout.min_len);
-                let stretchable = note_layout.stretchable();
-                let manual = notes[i].timing.manual.map(|manual| ManualWish {
-                    start: i128::from(manual.start.0),
-                    desired_len: if stretchable {
-                        i128::from(manual.len.0).max(min_len)
-                    } else {
-                        src_len
-                    },
-                });
-                NoteInfo {
-                    src_start: i128::from(note_layout.src.start.0),
-                    src_end: i128::from(note_layout.src.end.0),
-                    src_len,
-                    min_len,
-                    stretchable,
-                    manual,
-                }
+impl PlacementSolver {
+    /// 解析のフレームの値がないとき、音符が元音源時刻の順でないか重なるときは `None`。
+    pub fn new(input: &TimeMapInput) -> Option<PlacementSolver> {
+        let notes: Vec<&Note> = input
+            .phrases
+            .iter()
+            .flat_map(|phrase| phrase.notes().iter())
+            .collect();
+        let frames = input.frames?;
+        if !notes_are_in_order(&notes) {
+            return None;
+        }
+        let lengths = lengths(input.params, input.sample_rate);
+        let source_len = input.source_len.0;
+        let layout = layout_track(&notes, frames, source_len, &lengths);
+        Some(PlacementSolver::from_layout(&notes, &layout, source_len))
+    }
+
+    fn from_layout(notes: &[&Note], layout: &TrackLayout, source_len: u64) -> PlacementSolver {
+        let notes: Vec<NoteLimits> = notes
+            .iter()
+            .zip(&layout.notes)
+            .map(|(note, note_layout)| NoteLimits {
+                id: note.id,
+                src: note_layout.src,
+                min_len: note_layout.min_len,
+                stretchable: note_layout.stretchable(),
             })
             .collect();
-        let coupled: Vec<Option<i128>> = (0..=count)
-            .map(|i| {
-                let gap = &layout.gaps[i];
-                let len = gap.src.end.0.saturating_sub(gap.src.start.0);
-                (len == 0 || gap.is_short).then_some(i128::from(len))
+        let gaps = layout
+            .gaps
+            .iter()
+            .take(notes.len() + 1)
+            .map(|gap| GapLimits {
+                len: gap.src.end.0.saturating_sub(gap.src.start.0),
+                limit_len: gap.limit_len,
+                is_short: gap.is_short,
             })
             .collect();
-        let chain = Self::build_chain(&infos, &coupled, layout, source_len);
-        Problem {
-            infos,
-            coupled,
-            chain,
+        PlacementSolver {
+            notes,
+            gaps,
             source_len,
         }
     }
 
-    fn build_chain(
-        infos: &[NoteInfo],
-        coupled: &[Option<i128>],
-        layout: &TrackLayout,
-        source_len: u64,
-    ) -> Chain {
-        let count = infos.len();
-        let big = unbounded(source_len);
-        let total = i128::from(source_len);
-        let vars = 2 * count;
-        let mut chain = Chain {
-            lo: vec![0; vars],
-            hi: vec![total; vars],
-            step_min: vec![0; vars],
-            step_max: vec![big; vars],
-        };
-        for (i, info) in infos.iter().enumerate() {
-            let next_coupled_manual =
-                i + 1 < count && coupled[i + 1].is_some() && infos[i + 1].is_manual();
-            // 音符の長さの範囲。
-            let (len_min, len_max) = match info.manual {
-                _ if !info.stretchable => (info.src_len, info.src_len),
-                None => (info.min_len, big),
-                Some(_) if next_coupled_manual => (info.min_len, big),
-                Some(wish) if i + 1 < count && coupled[i + 1].is_none() => {
-                    (info.min_len, wish.desired_len)
-                }
-                Some(wish) => {
-                    // 次がくっついているか短い間を挟む手で決めていない音符、または曲の終わり:
-                    // もとと希望の間。
-                    (
-                        info.src_len.min(wish.desired_len),
-                        info.src_len.max(wish.desired_len),
-                    )
-                }
-            };
-            chain.step_min[end_var(i)] = len_min;
-            chain.step_max[end_var(i)] = len_max;
-            // 前の間。
-            if i > 0 {
-                let gap = match coupled[i] {
-                    Some(len) => (len, len),
-                    None => (i128::from(layout.gaps[i].limit_len), big),
-                };
-                chain.step_min[start_var(i)] = gap.0;
-                chain.step_max[start_var(i)] = gap.1;
-            }
-            // 動かない開始位置: 手で決めていない音符は、手で決めた音符のすぐ後ろに、くっついているか
-            // 短い間を挟んで続く伸ばせるものだけが動く。
-            let follows_manual = i > 0 && coupled[i].is_some() && infos[i - 1].is_manual();
-            if !info.is_manual() && !(follows_manual && info.stretchable) {
-                chain.fix(start_var(i), info.src_start);
-            }
-            // 手で決めていない音符の終わりは、もとの位置より後ろへ動かない (次が、くっついているか
-            // 短い間を挟む手で決めた音符のときを除く)。
-            if !info.is_manual() && !next_coupled_manual {
-                let cap = info.src_end;
-                chain.hi[end_var(i)] = chain.hi[end_var(i)].min(cap);
-            }
-        }
-        if count == 0 {
-            return chain;
-        }
-        // 曲の頭と終わり。
-        let head_limit = i128::from(layout.gaps[0].limit_len);
-        chain.lo[0] = chain.lo[0].max(head_limit);
-        if coupled[0].is_some() {
-            chain.hi[0] = 0;
-        }
-        let last = end_var(count - 1);
-        chain.hi[last] =
-            chain.hi[last].min(total.saturating_sub(i128::from(layout.gaps[count].limit_len)));
-        if coupled[count].is_some() {
-            chain.lo[last] = total;
-        }
-        chain
+    /// 元音源時刻の順の音符。
+    pub fn notes(&self) -> &[NoteLimits] {
+        &self.notes
     }
 
-    /// もとの配置 (音源の長さで切ったもの)。
-    fn identity_placements(&self) -> Vec<Placement> {
-        self.infos
-            .iter()
-            .map(|info| Placement {
-                start: to_u64(info.src_start),
-                len: to_u64(info.src_len),
+    /// `gaps()[i]` は `notes()[i]` の前の間、最後は終わりの間 (件数は音符 + 1)。
+    pub fn gaps(&self) -> &[GapLimits] {
+        &self.gaps
+    }
+
+    /// `manuals` は `notes()` と同じ順と件数。
+    pub fn solve(&self, manuals: &[Option<OutputSpan>]) -> Vec<OutputSpan> {
+        self.solve_exact(manuals)
+            .into_iter()
+            .map(|placement| OutputSpan {
+                start: TrackFrame(i64::try_from(placement.start).unwrap_or(i64::MAX)),
+                len: FrameCount(placement.len),
             })
             .collect()
     }
 
-    /// 次が、くっついているか短い間を挟む、手で決めていない伸ばせない音符か、終わりの間が 0 フレームの
-    /// 最後の音符か。 終わりが動かない音符で、手順 4 の例外を当てる。
-    fn has_fixed_end(&self, i: usize) -> bool {
-        let count = self.infos.len();
-        if i + 1 == count {
-            self.coupled[count].is_some()
-        } else {
-            self.coupled[i + 1].is_some()
-                && !self.infos[i + 1].is_manual()
-                && !self.infos[i + 1].stretchable
-        }
-    }
-
-    fn solve(&self) -> Option<Vec<Placement>> {
-        let count = self.infos.len();
-        let mut chain = self.chain.clone();
-        let initial = chain.bounds()?;
-        // 手順 1 の範囲の中の、`manual` の開始位置に最も近い値。 D の希望の位置。
-        let hoped: Vec<Option<i128>> = self
-            .infos
-            .iter()
-            .enumerate()
-            .map(|(i, info)| {
-                info.manual.map(|wish| {
-                    clamp(
-                        wish.start,
-                        initial.lo[start_var(i)],
-                        initial.hi[start_var(i)],
-                    )
+    /// 値が δ に比例して動くときの、δ = 0 の解と、その解が同じ式のまま正しい最大の δ (0 以上)。
+    /// 正しい幅より短いことはあるが、長いことはない。 `manuals` は `notes()` と同じ順と件数。
+    ///
+    /// - δ は 0 以上の向きだけである。 負の向きに動かすときは、傾きの符号を逆にして渡す (返る傾きも、逆にした
+    ///   δ に対する値になる)。
+    /// - 途中で `len` が負になる δ は、長さ 0 を渡した `solve` と同じ扱いになる。
+    /// - `u64` の長さが `i64::MAX` を超える値は、`i64::MAX` に収めて渡す。
+    pub fn solve_linear(&self, manuals: &[Option<LinearSpan>]) -> (Vec<LinearSpan>, u64) {
+        debug_assert_eq!(manuals.len(), self.notes.len());
+        let mut arith = Tracked { width: u64::MAX };
+        let moving = |linear: Linear| Moving {
+            at: i128::from(linear.at),
+            slope: i128::from(linear.slope),
+        };
+        let wishes: Vec<Option<Wish<Moving>>> = (0..self.notes.len())
+            .map(|i| {
+                manuals.get(i).copied().flatten().map(|manual| {
+                    self.wish(&mut arith, i, moving(manual.start), moving(manual.len))
                 })
             })
             .collect();
-        for i in 0..count {
-            let Some(wish) = self.infos[i].manual else {
-                continue;
+        // `i64` を超える値は、位置が `i64` を超える長さの音源でしか現れない。
+        let saturate = |value: i128| value.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
+        let linear = |value: Moving| Linear {
+            at: saturate(value.at),
+            slope: saturate(value.slope),
+        };
+        let spans = self
+            .place(&mut arith, &wishes)
+            .into_iter()
+            .map(|(start, len)| LinearSpan {
+                start: linear(start),
+                len: linear(len),
+            })
+            .collect();
+        (spans, arith.width)
+    }
+
+    fn solve_exact(&self, manuals: &[Option<OutputSpan>]) -> Vec<Placement> {
+        debug_assert_eq!(manuals.len(), self.notes.len());
+        let mut arith = Exact;
+        let wishes: Vec<Option<Wish<i128>>> = (0..self.notes.len())
+            .map(|i| {
+                manuals.get(i).copied().flatten().map(|manual| {
+                    let start = i128::from(manual.start.0);
+                    self.wish(&mut arith, i, start, i128::from(manual.len.0))
+                })
+            })
+            .collect();
+        self.place(&mut arith, &wishes)
+            .into_iter()
+            .map(|(start, len)| Placement {
+                start: to_u64(start),
+                len: to_u64(len),
+            })
+            .collect()
+    }
+
+    fn wish<A: Arith>(
+        &self,
+        arith: &mut A,
+        i: usize,
+        start: A::Value,
+        len: A::Value,
+    ) -> Wish<A::Value> {
+        let note = &self.notes[i];
+        let desired_len = if note.stretchable {
+            arith.max(len, A::constant(i128::from(note.min_len)))
+        } else {
+            A::constant(self.src_len(i))
+        };
+        Wish { start, desired_len }
+    }
+
+    fn src_start(&self, i: usize) -> i128 {
+        i128::from(self.notes[i].src.start.0)
+    }
+
+    fn src_len(&self, i: usize) -> i128 {
+        let src = self.notes[i].src;
+        i128::from(src.end.0.saturating_sub(src.start.0))
+    }
+
+    /// 音符 `i` の前の間 (`i == notes.len()` は終わりの間) が長さを変えないとき、その長さ。
+    /// くっついていれば `Some(0)`、短い間ならもとの長さ、ほかは `None`。 曲の頭と終わりは、0 フレームの
+    /// ときだけ `Some(0)`。
+    fn coupled(&self, i: usize) -> Option<i128> {
+        let gap = &self.gaps[i];
+        gap.keeps_len().then_some(i128::from(gap.len))
+    }
+
+    /// 次が、くっついているか短い間を挟む、手で決めていない伸ばせない音符か、終わりの間が 0 フレームの
+    /// 最後の音符か。 終わりが動かない音符で、手順 4 の例外を当てる。
+    fn has_fixed_end<V>(&self, i: usize, wishes: &[Option<Wish<V>>]) -> bool {
+        let count = self.notes.len();
+        if i + 1 == count {
+            self.coupled(count).is_some()
+        } else {
+            self.coupled(i + 1).is_some()
+                && wishes[i + 1].is_none()
+                && !self.notes[i + 1].stretchable
+        }
+    }
+
+    /// 音符ごとの (開始位置, 長さ)。 条件を満たす解がなければ、もとの配置。
+    fn place<A: Arith>(
+        &self,
+        arith: &mut A,
+        wishes: &[Option<Wish<A::Value>>],
+    ) -> Vec<(A::Value, A::Value)> {
+        if self.notes.is_empty() {
+            return Vec::new();
+        }
+        self.try_place(arith, wishes).unwrap_or_else(|| {
+            (0..self.notes.len())
+                .map(|i| (A::constant(self.src_start(i)), A::constant(self.src_len(i))))
+                .collect()
+        })
+    }
+
+    fn build_chain<A: Arith>(
+        &self,
+        arith: &mut A,
+        wishes: &[Option<Wish<A::Value>>],
+    ) -> Chain<A::Value> {
+        let count = self.notes.len();
+        let total = A::constant(i128::from(self.source_len));
+        // 鎖の無限大の代わり。 どの位置も [0, N] に収まるので、N 以上の差は制約にならない。
+        let big = total;
+        let zero = A::constant(0);
+        let vars = 2 * count;
+        let mut chain = Chain {
+            base: vec![
+                Interval {
+                    lo: zero,
+                    hi: total
+                };
+                vars
+            ],
+            step: vec![Interval { lo: zero, hi: big }; vars],
+        };
+        for (i, note) in self.notes.iter().enumerate() {
+            let src_len = A::constant(self.src_len(i));
+            let min_len = A::constant(i128::from(note.min_len));
+            let next_coupled_manual =
+                i + 1 < count && self.coupled(i + 1).is_some() && wishes[i + 1].is_some();
+            // 音符の長さの範囲。
+            chain.step[end_var(i)] = match wishes[i] {
+                _ if !note.stretchable => Interval::fixed(src_len),
+                None => Interval {
+                    lo: min_len,
+                    hi: big,
+                },
+                Some(_) if next_coupled_manual => Interval {
+                    lo: min_len,
+                    hi: big,
+                },
+                Some(wish) if i + 1 < count && self.coupled(i + 1).is_none() => Interval {
+                    lo: min_len,
+                    hi: wish.desired_len,
+                },
+                // 次がくっついているか短い間を挟む手で決めていない音符、または曲の終わり:
+                // もとと希望の間。
+                Some(wish) => Interval {
+                    lo: arith.min(src_len, wish.desired_len),
+                    hi: arith.max(src_len, wish.desired_len),
+                },
             };
-            let bounds = chain.bounds()?;
-            let start_var = start_var(i);
-            let (start_lo, start_hi) = (bounds.lo[start_var], bounds.hi[start_var]);
-            let start = if self.has_fixed_end(i) {
-                self.start_for_fixed_end(i, wish, &bounds)
-            } else {
-                clamp(wish.start, start_lo, start_hi)
-            };
-            chain.fix(start_var, start);
-            // 次が、くっついているか短い間を挟む手で決めていない音符 (C) なら、長さをここで決める。
-            let next_coupled_auto =
-                i + 1 < count && self.coupled[i + 1].is_some() && !self.infos[i + 1].is_manual();
-            if next_coupled_auto && !self.has_fixed_end(i) {
-                let end = self.end_with_hope(&chain, i, wish, &hoped)?;
-                chain.fix(end_var(i), end);
+            // 前の間。
+            if i > 0 {
+                chain.step[start_var(i)] = match self.coupled(i) {
+                    Some(len) => Interval::fixed(A::constant(len)),
+                    None => Interval {
+                        lo: A::constant(i128::from(self.gaps[i].limit_len)),
+                        hi: big,
+                    },
+                };
+            }
+            // 動かない開始位置: 手で決めていない音符は、手で決めた音符のすぐ後ろに、くっついているか
+            // 短い間を挟んで続く伸ばせるものだけが動く。
+            let follows_manual = i > 0 && self.coupled(i).is_some() && wishes[i - 1].is_some();
+            if wishes[i].is_none() && !(follows_manual && note.stretchable) {
+                chain.base[start_var(i)] = Interval::fixed(A::constant(self.src_start(i)));
+            }
+            // 手で決めていない音符の終わりは、もとの位置より後ろへ動かない (次が、くっついているか
+            // 短い間を挟む手で決めた音符のときを除く)。
+            if wishes[i].is_none() && !next_coupled_manual {
+                let cap = A::constant(i128::from(note.src.end.0));
+                chain.base[end_var(i)].hi = arith.min(chain.base[end_var(i)].hi, cap);
             }
         }
-        let bounds = chain.bounds()?;
-        let mut placements = Vec::with_capacity(count);
-        let mut cursor = 0i128;
-        for (i, info) in self.infos.iter().enumerate() {
-            let start = bounds.lo[start_var(i)];
-            let end = match info.manual {
-                Some(wish) => clamp(
-                    start.saturating_add(wish.desired_len),
-                    bounds.lo[end_var(i)],
-                    bounds.hi[end_var(i)],
-                ),
-                None => bounds.hi[end_var(i)],
+        // 曲の頭と終わり。
+        let head_limit = A::constant(i128::from(self.gaps[0].limit_len));
+        chain.base[0].lo = arith.max(chain.base[0].lo, head_limit);
+        if self.coupled(0).is_some() {
+            chain.base[0].hi = zero;
+        }
+        let last = end_var(count - 1);
+        let tail_end = A::sub(total, A::constant(i128::from(self.gaps[count].limit_len)));
+        chain.base[last].hi = arith.min(chain.base[last].hi, tail_end);
+        if self.coupled(count).is_some() {
+            chain.base[last].lo = total;
+        }
+        chain
+    }
+
+    /// 手順 1〜4。 音符は 1 つ以上。 条件を満たす解がなければ `None`。
+    fn try_place<A: Arith>(
+        &self,
+        arith: &mut A,
+        wishes: &[Option<Wish<A::Value>>],
+    ) -> Option<Vec<(A::Value, A::Value)>> {
+        let count = self.notes.len();
+        let chain = self.build_chain(arith, wishes);
+        let vars = 2 * count;
+        // 変数とその後ろの条件だけから決まる範囲。 値は前から順に決めるので、まだ決めていない変数では
+        // 変わらない。
+        let mut suffix = chain.base.clone();
+        for n in (1..vars).rev() {
+            suffix[n - 1] = before(arith, suffix[n - 1], suffix[n], chain.step[n]);
+        }
+        // 手順 1 の範囲の中の、`manual` の開始位置に最も近い値。 D の希望の位置。
+        let mut hoped: Vec<Option<A::Value>> = vec![None; count];
+        let mut range = suffix[0];
+        for n in 0..vars {
+            if n > 0 {
+                range = after(arith, suffix[n], range, chain.step[n]);
+            }
+            if is_empty(arith, range) {
+                return None;
+            }
+            if n == start_var(n / 2)
+                && let Some(wish) = wishes[n / 2]
+            {
+                hoped[n / 2] = Some(arith.clamp(wish.start, range.lo, range.hi));
+            }
+        }
+        // 変数とその手前の条件だけから決まる範囲 (決めた値を含む)。 前から順に求める。
+        let mut prefix = chain.base.clone();
+        for i in 0..count {
+            let (start_var, end_var) = (start_var(i), end_var(i));
+            if start_var > 0 {
+                prefix[start_var] = after(
+                    arith,
+                    prefix[start_var],
+                    prefix[start_var - 1],
+                    chain.step[start_var],
+                );
+            }
+            let open_start = prefix[start_var];
+            let open_end = after(arith, chain.base[end_var], open_start, chain.step[end_var]);
+            let Some(wish) = wishes[i] else {
+                prefix[end_var] = open_end;
+                continue;
             };
-            if start < cursor || end < start || end > i128::from(self.source_len) {
+            let start_range = intersect(arith, open_start, suffix[start_var]);
+            let fixed_end = self.has_fixed_end(i, wishes);
+            let start = if fixed_end {
+                let end_range = intersect(arith, open_end, suffix[end_var]);
+                self.start_for_fixed_end(arith, i, wish, open_start.lo, start_range, end_range.lo)
+            } else {
+                arith.clamp(wish.start, start_range.lo, start_range.hi)
+            };
+            prefix[start_var] = Interval::fixed(start);
+            prefix[end_var] = after(
+                arith,
+                chain.base[end_var],
+                prefix[start_var],
+                chain.step[end_var],
+            );
+            // 次が、くっついているか短い間を挟む手で決めていない音符 (C) なら、長さをここで決める。
+            let next_coupled_auto =
+                i + 1 < count && self.coupled(i + 1).is_some() && wishes[i + 1].is_none();
+            if next_coupled_auto && !fixed_end {
+                // 終わりの範囲。
+                let own = intersect(arith, prefix[end_var], suffix[end_var]);
+                // 次の手で決めた音符 D と、その希望の位置。
+                let next_manual = (i + 1..count).find_map(|j| hoped[j].map(|at| (j, at)));
+                let desired_end = A::add(start, wish.desired_len);
+                // 希望の長さから始め、D が希望の位置に置けないなら、もとの長さへ近づける (手順 3)。
+                let end = match next_manual {
+                    None => arith.clamp(desired_end, own.lo, own.hi),
+                    Some((j, at)) => {
+                        match end_range_with_start_at(
+                            arith,
+                            &chain,
+                            &suffix,
+                            prefix[end_var],
+                            (i, j),
+                            at,
+                        ) {
+                            // D が希望の位置に置ける範囲で、希望の長さに最も近く。
+                            Some(range) => arith.clamp(desired_end, range.lo, range.hi),
+                            // D が希望の位置に置けない: もとの長さまで戻し、D は後ろへ送られる。
+                            None => own.lo,
+                        }
+                    }
+                };
+                prefix[end_var] = Interval::fixed(end);
+            }
+        }
+        // 後ろで決めた値を手前へ伝えて、すべての変数の範囲にする。
+        for n in (1..vars).rev() {
+            prefix[n - 1] = before(arith, prefix[n - 1], prefix[n], chain.step[n]);
+        }
+        if prefix.iter().any(|&range| is_empty(arith, range)) {
+            return None;
+        }
+        let total = A::constant(i128::from(self.source_len));
+        let mut placements = Vec::with_capacity(count);
+        let mut cursor = A::constant(0);
+        for (i, wish) in wishes.iter().enumerate().take(count) {
+            let start = prefix[start_var(i)].lo;
+            let range = prefix[end_var(i)];
+            let end = match wish {
+                Some(wish) => arith.clamp(A::add(start, wish.desired_len), range.lo, range.hi),
+                None => range.hi,
+            };
+            if arith.lt(start, cursor) || arith.lt(end, start) || arith.lt(total, end) {
                 return None;
             }
             cursor = end;
-            placements.push(Placement {
-                start: to_u64(start),
-                len: to_u64(end - start),
-            });
+            placements.push((start, A::sub(end, start)));
         }
         Some(placements)
     }
 
-    /// 終わりが動かない音符の開始位置 (手順 4)。
-    fn start_for_fixed_end(&self, i: usize, wish: ManualWish, bounds: &Bounds) -> i128 {
-        let info = &self.infos[i];
-        let (start_lo, start_hi) = (bounds.lo[start_var(i)], bounds.hi[start_var(i)]);
-        let fixed_end = bounds.lo[end_var(i)];
+    /// 終わりが動かない音符の開始位置 (手順 4)。 `forward_lo` は前の音符との条件だけを含む下限。
+    fn start_for_fixed_end<A: Arith>(
+        &self,
+        arith: &mut A,
+        i: usize,
+        wish: Wish<A::Value>,
+        forward_lo: A::Value,
+        start_range: Interval<A::Value>,
+        fixed_end: A::Value,
+    ) -> A::Value {
         // `manual` の開始位置を、前の音符との条件だけに収めた位置。
-        let candidate = wish.start.max(bounds.forward_lo[start_var(i)]);
-        let len = fixed_end.saturating_sub(candidate);
-        let (between_min, between_max) = (
-            info.src_len.min(wish.desired_len),
-            info.src_len.max(wish.desired_len),
-        );
-        if (start_lo..=start_hi).contains(&candidate) && (between_min..=between_max).contains(&len)
+        let candidate = arith.max(wish.start, forward_lo);
+        let len = A::sub(fixed_end, candidate);
+        let src_len = A::constant(self.src_len(i));
+        let between_min = arith.min(src_len, wish.desired_len);
+        let between_max = arith.max(src_len, wish.desired_len);
+        if arith.le(start_range.lo, candidate)
+            && arith.le(candidate, start_range.hi)
+            && arith.le(between_min, len)
+            && arith.le(len, between_max)
         {
             candidate
         } else {
-            clamp(info.src_start, start_lo, start_hi)
+            let src_start = A::constant(self.src_start(i));
+            arith.clamp(src_start, start_range.lo, start_range.hi)
         }
-    }
-
-    /// 音符 `i` (開始を決めた後) の終わり。 希望の長さから始め、次の手で決めた音符 D が希望の位置に
-    /// 置けないなら、もとの長さへ近づける (手順 3)。
-    fn end_with_hope(
-        &self,
-        chain: &Chain,
-        i: usize,
-        wish: ManualWish,
-        hoped: &[Option<i128>],
-    ) -> Option<i128> {
-        let own = chain.bounds()?;
-        let end_var = end_var(i);
-        let (real_lo, real_hi) = (own.lo[end_var], own.hi[end_var]);
-        let desired_end = own.lo[start_var(i)].saturating_add(wish.desired_len);
-        let next_manual = (i + 1..self.infos.len()).find(|&j| self.infos[j].is_manual());
-        let tentative = next_manual.and_then(|j| {
-            let mut trial = chain.clone();
-            trial.fix(start_var(j), hoped[j]?);
-            trial.bounds()
-        });
-        Some(match (next_manual, tentative) {
-            // D が希望の位置に置ける範囲で、希望の長さに最も近く。
-            (_, Some(bounds)) => clamp(desired_end, bounds.lo[end_var], bounds.hi[end_var]),
-            // D が希望の位置に置けない: もとの長さまで戻し、D は後ろへ送られる。
-            (Some(_), None) => real_lo,
-            (None, None) => clamp(desired_end, real_lo, real_hi),
-        })
     }
 }
 
-fn clamp(value: i128, lo: i128, hi: i128) -> i128 {
-    value.max(lo).min(hi)
+/// 音符 `j` の開始を `at` に決めたときに、手前の音符 `i` の終わりが取れる範囲。 置けなければ `None`。
+/// `open_end` は、手前の条件から決まる音符 `i` の終わりの範囲。 鎖は書き換えない。
+fn end_range_with_start_at<A: Arith>(
+    arith: &mut A,
+    chain: &Chain<A::Value>,
+    suffix: &[Interval<A::Value>],
+    open_end: Interval<A::Value>,
+    (i, j): (usize, usize),
+    at: A::Value,
+) -> Option<Interval<A::Value>> {
+    let (from, to) = (end_var(i), start_var(j));
+    if !arith.le(suffix[to].lo, at) || !arith.le(at, suffix[to].hi) {
+        return None;
+    }
+    let mut range = Interval::fixed(at);
+    for n in (from + 1..=to).rev() {
+        let own = if n - 1 == from {
+            open_end
+        } else {
+            chain.base[n - 1]
+        };
+        range = before(arith, own, range, chain.step[n]);
+        if is_empty(arith, range) {
+            return None;
+        }
+    }
+    Some(range)
 }
 
 fn to_u64(value: i128) -> u64 {
@@ -422,10 +839,12 @@ fn to_u64(value: i128) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::super::fixture::*;
+    use super::super::full_propagation::resolve_placements_full;
     use super::super::layout::layout_track;
     use super::super::params::{TimeMapParams, lengths};
+    use super::super::resolve_time_map;
     use super::*;
-    use crate::{AnalysisFrames, FrameClass};
+    use crate::{AnalysisFrames, FrameClass, FrameCount, TrackFrame};
 
     /// (開始位置, 長さ, 開始位置の印, 長さの印)。
     type Out = (u64, u64, bool, bool);
@@ -1423,6 +1842,533 @@ mod tests {
         );
     }
 
+    fn input<'a>(
+        phrases: &'a [std::sync::Arc<crate::Phrase>],
+        frames: Option<&'a AnalysisFrames>,
+        source_len: u64,
+        params: &'a TimeMapParams,
+    ) -> TimeMapInput<'a> {
+        TimeMapInput {
+            phrases,
+            frames,
+            source_len: FrameCount(source_len),
+            sample_rate: SAMPLE_RATE,
+            params,
+        }
+    }
+
+    fn manuals_of(notes: &[Note]) -> Vec<Option<OutputSpan>> {
+        notes.iter().map(|note| note.timing.manual).collect()
+    }
+
+    fn span_of(placement: &Placement) -> OutputSpan {
+        OutputSpan {
+            start: TrackFrame(i64::try_from(placement.start).unwrap_or(i64::MAX)),
+            len: FrameCount(placement.len),
+        }
+    }
+
+    fn without_manual(notes: &[Note]) -> Vec<Note> {
+        notes
+            .iter()
+            .map(|note| {
+                let mut note = note.clone();
+                note.timing.manual = None;
+                note
+            })
+            .collect()
+    }
+
+    /// 音符 1〜12 個の場面。 `manual_mode` が 0 なら手の値なし、1 なら約半分、2 なら全部の音符に手の値がある。
+    /// 手の値は、負・巨大・隣と重なる値を混ぜる。 短い (伸ばせない) 音符も混ぜる。
+    fn dense_scene(rng: &mut Rng, manual_mode: u64) -> RandomScene {
+        let mut notes = Vec::new();
+        let mut cursor = if rng.below(3) == 0 { 0 } else { rng.below(300) };
+        let count = 1 + rng.below(12);
+        for index in 0..count {
+            if index > 0 {
+                cursor += match rng.below(5) {
+                    0 | 1 => 0,
+                    2 => 1 + rng.below(10),
+                    3 => 11,
+                    _ => 11 + rng.below(200),
+                };
+            }
+            let len = if rng.below(4) == 0 {
+                1 + rng.below(110)
+            } else {
+                1 + rng.below(400)
+            };
+            let has_manual = match manual_mode {
+                0 => false,
+                1 => rng.below(2) == 0,
+                _ => true,
+            };
+            let manual = has_manual.then(|| {
+                let start = match rng.below(12) {
+                    0 => i64::MIN,
+                    1 => i64::MAX,
+                    2 => -(rng.below(5000) as i64),
+                    // 隣の音符と重なる値。
+                    3 | 4 => cursor as i64 - rng.below(900) as i64,
+                    5 => cursor as i64 + rng.below(900) as i64,
+                    6 => cursor as i64,
+                    _ => cursor as i64 + rng.below(201) as i64 - 100,
+                };
+                let manual_len = match rng.below(10) {
+                    0 => 0,
+                    1 => u64::MAX,
+                    2 => len,
+                    _ => rng.below(700),
+                };
+                (start, manual_len)
+            });
+            notes.push((cursor, cursor + len, manual));
+            cursor += len;
+        }
+        let tail = if rng.below(3) == 0 { 0 } else { rng.below(300) };
+        let source_len = (cursor + tail).max(1) as usize;
+        let mut cells = Vec::with_capacity(source_len);
+        while cells.len() < source_len {
+            let len = 1 + rng.below(60) as usize;
+            let class = match rng.below(5) {
+                0..=2 => FrameClass::Voiced,
+                3 => FrameClass::Unvoiced,
+                _ => FrameClass::Silence,
+            };
+            let db = -5.0 - rng.below(65) as f32;
+            cells.resize((cells.len() + len).min(source_len), (class, db));
+        }
+        RandomScene { notes, cells }
+    }
+
+    #[test]
+    fn solve_matches_resolve_time_map() {
+        let mut rng = Rng(0x1234_5678_9ABC_DEF1);
+        let params = TimeMapParams::default();
+        for round in 0..1500 {
+            let mut scene = random_scene(&mut rng);
+            // 4 回に 1 回は、手の値のある音符の値を `src` と同じにする (時間マップは恒等を返す)。
+            if round % 4 == 0 {
+                for (start, end, manual) in &mut scene.notes {
+                    if manual.is_some() {
+                        *manual = Some((*start as i64, *end - *start));
+                    }
+                }
+            }
+            let n = scene.source_len();
+            let analysis = scene.build_frames();
+            let notes = build_notes(&scene.notes);
+            let phrases = phrases(notes.clone());
+            let input = input(&phrases, Some(&analysis), n, &params);
+            let map = resolve_time_map(&input);
+            let expected: Vec<OutputSpan> = map.notes().iter().map(|note| note.span).collect();
+            let solver = PlacementSolver::new(&input);
+            assert!(solver.is_some(), "round {round}");
+            let solved = solver.map(|solver| solver.solve(&manuals_of(&notes)));
+            assert_eq!(solved, Some(expected), "round {round}: {:?}", scene.notes);
+        }
+    }
+
+    #[test]
+    fn solve_matches_the_full_propagation() {
+        let mut rng = Rng(0xC0FF_EE00_DEAD_BEE7);
+        let params = TimeMapParams::default();
+        for round in 0..6000 {
+            let scene = dense_scene(&mut rng, round % 3);
+            let n = scene.source_len();
+            let analysis = scene.build_frames();
+            let notes = build_notes(&scene.notes);
+            let refs: Vec<&Note> = notes.iter().collect();
+            let layout = layout_track(&refs, &analysis, n, &lengths(&params, SAMPLE_RATE));
+            let expected = resolve_placements_full(&refs, &layout, n);
+            let context = format!("round {round}: {:?} n {n}", scene.notes);
+            assert_eq!(resolve_placements(&refs, &layout, n), expected, "{context}");
+            // 手の値を持たない版から作った解き手に、値を差し替えて解かせる。
+            let phrases = phrases(without_manual(&notes));
+            let solver = PlacementSolver::new(&input(&phrases, Some(&analysis), n, &params));
+            assert!(solver.is_some(), "{context}");
+            let solved = solver.map(|solver| solver.solve(&manuals_of(&notes)));
+            let expected: Vec<OutputSpan> = expected.iter().map(span_of).collect();
+            assert_eq!(solved, Some(expected), "{context}");
+        }
+    }
+
+    fn saturate(value: i128) -> i64 {
+        value.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
+    }
+
+    /// δ が `t` のときの値。
+    fn value_at(linear: Linear, t: u64) -> i128 {
+        i128::from(linear.at) + i128::from(linear.slope) * i128::from(t)
+    }
+
+    fn span_at(linear: LinearSpan, t: u64) -> OutputSpan {
+        OutputSpan {
+            start: TrackFrame(saturate(value_at(linear.start, t))),
+            len: FrameCount(u64::try_from(value_at(linear.len, t).max(0)).unwrap_or(u64::MAX)),
+        }
+    }
+
+    /// `solve_linear` の結果が、返った幅の中の δ で、値を入れ直した `solve` と一致することを確かめる。
+    fn assert_linear_holds(
+        solver: &PlacementSolver,
+        manuals: &[Option<LinearSpan>],
+        context: &str,
+    ) {
+        let (spans, width) = solver.solve_linear(manuals);
+        assert_eq!(spans.len(), manuals.len(), "{context}");
+        let limit = width.min(1_000_000);
+        let near_ends = (0..=limit.min(48)).chain(limit.saturating_sub(8)..=limit);
+        for t in near_ends.chain([1.min(limit), limit / 3, limit / 2]) {
+            let values: Vec<Option<OutputSpan>> = manuals
+                .iter()
+                .map(|manual| manual.map(|manual| span_at(manual, t)))
+                .collect();
+            let predicted: Vec<OutputSpan> = spans.iter().map(|&span| span_at(span, t)).collect();
+            assert_eq!(
+                predicted,
+                solver.solve(&values),
+                "{context}: δ = {t} (幅 {width}) {manuals:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn solve_linear_holds_until_its_bound() {
+        let mut rng = Rng(0x5EED_5EED_5EED_5EED);
+        let params = TimeMapParams::default();
+        for round in 0..3000 {
+            let scene = dense_scene(&mut rng, 1 + round % 2);
+            let n = scene.source_len();
+            let analysis = scene.build_frames();
+            let notes = build_notes(&scene.notes);
+            let phrases = phrases(notes.clone());
+            let solver = PlacementSolver::new(&input(&phrases, Some(&analysis), n, &params));
+            assert!(solver.is_some(), "round {round}");
+            let Some(solver) = solver else { continue };
+            // 同じ傾き (まとめて動かす) と、音符ごとに違う傾きを混ぜる。
+            let shared =
+                (round % 3 != 0).then(|| (rng.below(3) as i64 - 1, rng.below(3) as i64 - 1));
+            let manuals: Vec<Option<LinearSpan>> = notes
+                .iter()
+                .map(|note| {
+                    let (start_slope, len_slope) = shared
+                        .unwrap_or_else(|| (rng.below(3) as i64 - 1, rng.below(3) as i64 - 1));
+                    note.timing.manual.map(|manual| LinearSpan {
+                        start: Linear {
+                            at: manual.start.0,
+                            slope: start_slope,
+                        },
+                        len: Linear {
+                            at: i64::try_from(manual.len.0).unwrap_or(i64::MAX),
+                            slope: len_slope,
+                        },
+                    })
+                })
+                .collect();
+            let context = format!("round {round}: {:?} n {n}", scene.notes);
+            assert_linear_holds(&solver, &manuals, &context);
+        }
+    }
+
+    #[test]
+    fn solve_linear_does_not_panic_on_extreme_values() {
+        let params = TimeMapParams::default();
+        let analysis = standard_frames(&[(1000, 1300), (1300, 1600), (1700, 2000)], 3000);
+        let phrases = phrases(build_notes(&[
+            (1000, 1300, None),
+            (1300, 1600, None),
+            (1700, 2000, None),
+        ]));
+        let solver = PlacementSolver::new(&input(&phrases, Some(&analysis), 3000, &params));
+        assert!(solver.is_some());
+        let Some(solver) = solver else { return };
+        let ends = [i64::MIN, -1, 0, 1, i64::MAX];
+        for at in ends {
+            for slope in ends {
+                let linear = Linear { at, slope };
+                let span = LinearSpan {
+                    start: linear,
+                    len: linear,
+                };
+                let manuals = [Some(span), None, Some(span)];
+                assert_linear_holds(&solver, &manuals, &format!("at {at} slope {slope}"));
+            }
+        }
+    }
+
+    #[test]
+    fn solve_linear_reports_the_whole_width_of_one_formula() {
+        let params = TimeMapParams::default();
+        let analysis = standard_frames(&[(1000, 1300)], 3000);
+        let phrases = phrases(build_notes(&[(1000, 1300, None)]));
+        let solver = PlacementSolver::new(&input(&phrases, Some(&analysis), 3000, &params));
+        assert!(solver.is_some());
+        let Some(solver) = solver else { return };
+        let fixed = |at| Linear { at, slope: 0 };
+        let moving = |at| Linear { at, slope: 1 };
+        let span = |start, len| LinearSpan { start, len };
+        // 終わりの間の G は 10 なので、開始は 2690 まで (`track_ends_do_not_move`)。 そこまで同じ式。
+        assert_eq!(
+            solver.solve_linear(&[Some(span(moving(1000), fixed(300)))]),
+            (vec![span(moving(1000), fixed(300))], 1690)
+        );
+        // 止まった後は、どこまで進んでも同じ値。
+        assert_eq!(
+            solver.solve_linear(&[Some(span(moving(2691), fixed(300)))]),
+            (vec![span(fixed(2690), fixed(300))], u64::MAX)
+        );
+    }
+
+    #[test]
+    fn a_gap_keeps_its_len_when_touching_or_short() {
+        let gap = |len, is_short| GapLimits {
+            len,
+            limit_len: 1,
+            is_short,
+        };
+        assert!(gap(0, false).keeps_len());
+        assert!(gap(10, true).keeps_len());
+        assert!(!gap(11, false).keeps_len());
+    }
+
+    #[test]
+    fn a_gap_is_never_shorter_than_its_len_when_it_keeps_it_and_than_its_limit_otherwise() {
+        let gap = |len, is_short| GapLimits {
+            len,
+            limit_len: 3,
+            is_short,
+        };
+        assert_eq!(gap(0, false).shortest_len(), 0);
+        assert_eq!(gap(10, true).shortest_len(), 10);
+        assert_eq!(gap(11, false).shortest_len(), 3);
+    }
+
+    #[test]
+    fn solve_linear_reports_the_width_across_glued_and_short_gaps() {
+        let params = TimeMapParams::default();
+        let fixed = |at| Linear { at, slope: 0 };
+        let up = |at| Linear { at, slope: 1 };
+        let down = |at| Linear { at, slope: -1 };
+        let span = |start, len| LinearSpan { start, len };
+        let solve = |spec: &[NoteSpec], manuals: &[Option<LinearSpan>]| {
+            let ranges: Vec<(u64, u64)> =
+                spec.iter().map(|&(start, end, _)| (start, end)).collect();
+            let analysis = standard_frames(&ranges, 3000);
+            let phrases = phrases(build_notes(spec));
+            let solver = PlacementSolver::new(&input(&phrases, Some(&analysis), 3000, &params));
+            solver.map(|solver| solver.solve_linear(manuals))
+        };
+        // くっついた A・B・C の B を後ろへ。 C が最短の 100 になる δ = 200 まで同じ式。
+        let glued = [(1000, 1300, None), (1300, 1600, None), (1600, 1900, None)];
+        assert_eq!(
+            solve(&glued, &[None, Some(span(up(1300), fixed(300))), None]),
+            Some((
+                vec![
+                    span(fixed(1000), up(300)),
+                    span(up(1300), fixed(300)),
+                    span(up(1600), down(300)),
+                ],
+                200
+            ))
+        );
+        // 同じ場面で B を前へ。 A が最短の 100 になる δ = 200 まで。
+        assert_eq!(
+            solve(&glued, &[None, Some(span(down(1300), fixed(300))), None]),
+            Some((
+                vec![
+                    span(fixed(1000), down(300)),
+                    span(down(1300), fixed(300)),
+                    span(down(1600), up(300)),
+                ],
+                200
+            ))
+        );
+        // 間 10 (短い間) は長さを保つので、くっついた場面と同じ幅。
+        let short = [(1000, 1300, None), (1310, 1610, None), (1620, 1920, None)];
+        assert_eq!(
+            solve(&short, &[None, Some(span(up(1310), fixed(300))), None]),
+            Some((
+                vec![
+                    span(fixed(1000), up(300)),
+                    span(up(1310), fixed(300)),
+                    span(up(1620), down(300)),
+                ],
+                200
+            ))
+        );
+        // くっついた 2 音符をまとめて後ろへ。 終わりの間が G (10) になる δ = 1390 まで。
+        assert_eq!(
+            solve(
+                &glued[..2],
+                &[
+                    Some(span(up(1000), fixed(300))),
+                    Some(span(up(1300), fixed(300)))
+                ]
+            ),
+            Some((
+                vec![span(up(1000), fixed(300)), span(up(1300), fixed(300))],
+                1390
+            ))
+        );
+        // 短い間を挟む 3 音符をまとめて後ろへ。 δ = 2990 − 1920 = 1070 まで。
+        assert_eq!(
+            solve(
+                &short,
+                &[
+                    Some(span(up(1000), fixed(300))),
+                    Some(span(up(1310), fixed(300))),
+                    Some(span(up(1620), fixed(300)))
+                ]
+            ),
+            Some((
+                vec![
+                    span(up(1000), fixed(300)),
+                    span(up(1310), fixed(300)),
+                    span(up(1620), fixed(300)),
+                ],
+                1070
+            ))
+        );
+    }
+
+    #[test]
+    fn solver_is_none_without_frames_or_order() {
+        let params = TimeMapParams::default();
+        let analysis = standard_frames(&[(1000, 1300), (1400, 1700)], 3000);
+        let ordered = phrases(build_notes(&[(1000, 1300, None), (1400, 1700, None)]));
+        let solver = PlacementSolver::new(&input(&ordered, Some(&analysis), 3000, &params));
+        assert!(solver.is_some());
+        let Some(solver) = solver else { return };
+        let note_limits = |id, start, end| NoteLimits {
+            id: NoteId(id),
+            src: SourceRange {
+                start: crate::SourceFrame(start),
+                end: crate::SourceFrame(end),
+            },
+            min_len: 100,
+            stretchable: true,
+        };
+        assert_eq!(
+            solver.notes(),
+            [note_limits(1, 1000, 1300), note_limits(2, 1400, 1700)]
+        );
+        let gap = |len, limit_len| GapLimits {
+            len,
+            limit_len,
+            is_short: false,
+        };
+        assert_eq!(solver.gaps(), [gap(1000, 5), gap(100, 10), gap(1300, 10)]);
+
+        assert!(PlacementSolver::new(&input(&ordered, None, 3000, &params)).is_none());
+        // フレーズの間で、順が逆か重なる。
+        for spec in [[(1400, 1700), (1000, 1300)], [(1000, 1300), (1299, 1700)]] {
+            let broken: Vec<_> = spec
+                .iter()
+                .enumerate()
+                .flat_map(|(i, &(start, end))| phrases(vec![note(i as u64 + 1, start, end)]))
+                .collect();
+            let solver = PlacementSolver::new(&input(&broken, Some(&analysis), 3000, &params));
+            assert!(solver.is_none(), "{spec:?}");
+        }
+        // 音符がなくても作れる。
+        let empty = PlacementSolver::new(&input(&[], Some(&analysis), 3000, &params));
+        assert_eq!(empty.map(|solver| solver.gaps().len()), Some(1));
+    }
+
+    /// 3000 音符すべてに手の値がある場面の時間。 release で実行する
+    /// (`cargo test -p vox-model --release measure_solver -- --ignored --nocapture`)。
+    #[test]
+    #[ignore = "速さの計測"]
+    fn measure_solver_with_3000_manual_notes() {
+        let params = TimeMapParams::default();
+        // (場面の名前, 音符の間)。 くっついた場面は、値の変化が鎖の端まで伝わる。
+        for (name, gap) in [("くっつく", 0u64), ("間 100", 100)] {
+            let spec: Vec<NoteSpec> = (0..3000u64)
+                .map(|i| {
+                    let start = 1000 + i * (300 + gap);
+                    (start, start + 300, Some((start as i64 + 20, 300)))
+                })
+                .collect();
+            let n = 1000 + 3000 * (300 + gap) + 1000;
+            let ranges: Vec<(u64, u64)> =
+                spec.iter().map(|&(start, end, _)| (start, end)).collect();
+            let analysis = standard_frames(&ranges, n);
+            let notes = build_notes(&spec);
+            let refs: Vec<&Note> = notes.iter().collect();
+            let layout = layout_track(&refs, &analysis, n, &lengths(&params, SAMPLE_RATE));
+            let phrases = phrases(notes.clone());
+            let solver = PlacementSolver::new(&input(&phrases, Some(&analysis), n, &params));
+            assert!(solver.is_some());
+            let Some(solver) = solver else { continue };
+            let manuals = manuals_of(&notes);
+            let linear: Vec<Option<LinearSpan>> = manuals
+                .iter()
+                .map(|manual| {
+                    manual.map(|manual| LinearSpan {
+                        start: Linear {
+                            at: manual.start.0,
+                            slope: 1,
+                        },
+                        len: Linear { at: 300, slope: 0 },
+                    })
+                })
+                .collect();
+
+            let started = std::time::Instant::now();
+            let expected = resolve_placements_full(&refs, &layout, n);
+            let before = started.elapsed();
+            let started = std::time::Instant::now();
+            let solved = solver.solve(&manuals);
+            let after = started.elapsed();
+            let started = std::time::Instant::now();
+            let (_, width) = solver.solve_linear(&linear);
+            let linear_time = started.elapsed();
+            assert_eq!(solved, expected.iter().map(span_of).collect::<Vec<_>>());
+            eprintln!(
+                "{name}: 前 (全体の伝播) {before:?}、solve {after:?}、solve_linear {linear_time:?} (幅 {width})"
+            );
+        }
+    }
+
+    type Compare = fn(&mut Tracked, Moving, Moving) -> bool;
+    type Pick = fn(&mut Tracked, Moving, Moving) -> Moving;
+
+    /// 4 つの比較が記録する幅は、結果が δ = 0 と同じでいる最後の δ (過不足なし)。
+    #[test]
+    fn tracked_comparisons_record_the_last_unchanged_delta() {
+        // 右辺は 0 に固定し、左辺の値と傾きを小さい範囲で全部試す。 差が 0 になる δ は 20 以下。
+        for at in -20i128..=20 {
+            for slope in -3i128..=3 {
+                let left = Moving { at, slope };
+                let zero = Moving { at: 0, slope: 0 };
+                let value = |t: u64| at + slope * i128::from(t);
+                type Boolean = (Compare, fn(i128) -> bool);
+                let booleans: [Boolean; 2] = [(Tracked::le, |d| d <= 0), (Tracked::lt, |d| d < 0)];
+                for (compare, expected) in booleans {
+                    let mut arith = Tracked { width: u64::MAX };
+                    let outcome = compare(&mut arith, left, zero);
+                    let last = (0..100).take_while(|&t| expected(value(t)) == outcome);
+                    let last = last.last().filter(|&t| t < 99).unwrap_or(u64::MAX);
+                    assert_eq!(outcome, expected(at), "{at} {slope}");
+                    assert_eq!(arith.width, last, "{at} {slope}");
+                }
+                type Choice = (Pick, fn(i128, i128) -> i128);
+                let picks: [Choice; 2] = [(Tracked::max, i128::max), (Tracked::min, i128::min)];
+                for (pick, expected) in picks {
+                    let mut arith = Tracked { width: u64::MAX };
+                    let picked = pick(&mut arith, left, zero);
+                    let holds =
+                        |t: u64| picked.at + picked.slope * i128::from(t) == expected(value(t), 0);
+                    let last = (0..100).take_while(|&t| holds(t)).last();
+                    let last = last.filter(|&t| t < 99).unwrap_or(u64::MAX);
+                    assert_eq!(arith.width, last, "{at} {slope}");
+                }
+            }
+        }
+    }
+
     fn random_manual(rng: &mut Rng, n: u64) -> Option<(i64, u64)> {
         let start = match rng.below(8) {
             0 => i64::MIN,
@@ -1472,11 +2418,22 @@ mod tests {
             let lengths = lengths(&TimeMapParams::default(), SAMPLE_RATE);
             let layout = layout_track(&refs, &analysis, n, &lengths);
             // 重ならない音符なら、解は必ず見つかる (もとの配置へ逃げない)。
-            let problem = Problem::new(&refs, &layout, n);
-            let placements = problem
-                .solve()
-                .unwrap_or_else(|| panic!("round {round}: 解がない {spec:?} n {n}"));
-            assert_eq!(placements, resolve_placements(&refs, &layout, n));
+            let solver = PlacementSolver::from_layout(&refs, &layout, n);
+            let wishes: Vec<Option<Wish<i128>>> = notes
+                .iter()
+                .enumerate()
+                .map(|(i, note)| {
+                    note.timing.manual.map(|manual| {
+                        let start = i128::from(manual.start.0);
+                        solver.wish(&mut Exact, i, start, i128::from(manual.len.0))
+                    })
+                })
+                .collect();
+            assert!(
+                spec.is_empty() || solver.try_place(&mut Exact, &wishes).is_some(),
+                "round {round}: 解がない {spec:?} n {n}"
+            );
+            let placements = resolve_placements(&refs, &layout, n);
             assert_eq!(placements.len(), spec.len());
             let mut cursor = 0;
             for (i, placement) in placements.iter().enumerate() {

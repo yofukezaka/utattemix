@@ -17,9 +17,9 @@ use vox_io::project::{
 };
 use vox_io::{Decoder, DefaultDecoder, FileOps, LoadEnv, LoadError, LoadObserver, RealFileOps};
 use vox_model::{
-    AnalysisFrames, AnalysisHash, Document, PitchMarks, PitchMarksHash, Seconds, SourceFrame,
-    SourceHash, TimeMap, Track, TrackId, TrackRole, TrackTimebase, ViewSettings,
-    track_name_from_file_name,
+    AnalysisFrames, AnalysisHash, Document, NoteId, PitchMarks, PitchMarksHash, Seconds,
+    SourceFrame, SourceHash, TimeMap, TimeMapInput, TimeMapParams, Track, TrackId, TrackRole,
+    TrackTimebase, ViewSettings, track_name_from_file_name,
 };
 
 use crate::analysis_store::AnalysisStore;
@@ -28,7 +28,7 @@ use crate::audio_settings::{AudioSettings, BufferChoice, DeviceChoice, RateChoic
 use crate::autosave::{AutosaveSession, AutosaveSnapshot, AutosaveStatus};
 use crate::cache_cleaner::{CacheCleaner, CacheUsage};
 use crate::cache_limit::{BYTES_PER_GB, clamp_cache_limit_gb};
-use crate::command::Command;
+use crate::command::{Command, cover_vocal_analysis};
 use crate::compare::CompareTarget;
 use crate::export_audio::{ExportContent, MissingExportSources};
 use crate::export_job::{ExportFailure, ExportJob, StartExportError};
@@ -54,6 +54,7 @@ use crate::relink::RelinkJob;
 use crate::segment_planner::RenderInputs;
 use crate::settings_store::{RealSettingsFs, SettingsFs};
 use crate::time_map_store::TimeMapStore;
+use crate::timing_plan::{TimingEdit, TimingPlan, plan_timing};
 use crate::worker_pool::WorkerPool;
 
 /// `poll` が UI スレッドに返す出来事。
@@ -512,6 +513,37 @@ impl Session {
             source.frames,
             source.sample_rate,
         ))
+    }
+
+    /// 今の版 (`document`) の歌ってみたボーカルのトラック `track` の音符 `notes` を動かす計画を作る。 解析のフレームの
+    /// 値がない、選んだ音符がない、知らない音符を含む、歌ってみたボーカルでない、音符が元音源時刻の順でないときは `None`。
+    ///
+    /// ドラッグでは `begin_transaction` の前に 1 回だけ呼び、終わるまで同じ計画を使う。 トランザクションの最中に呼ぶと、
+    /// 仮の版が基準になり、動かした量が二重に効く。
+    pub fn plan_timing(
+        &self,
+        track: TrackId,
+        notes: &[NoteId],
+        edit: TimingEdit,
+    ) -> Option<TimingPlan> {
+        let document = self.document();
+        let analysis = cover_vocal_analysis(document, track)?;
+        let source = document
+            .tracks()
+            .iter()
+            .find(|candidate| candidate.id == track)?
+            .source;
+        let source = self.registry.get(&source)?;
+        let frames = self.analysis.get(&analysis.frames)?;
+        let m0 = self.time_map(track)?;
+        let input = TimeMapInput {
+            phrases: &analysis.phrases,
+            frames: Some(&frames),
+            source_len: source.frames,
+            sample_rate: source.sample_rate,
+            params: &TimeMapParams::default(),
+        };
+        plan_timing(track, &input, &m0, notes, edit)
     }
 
     /// `hash` の解析のフレームの値。 保持していなければ `None`。
