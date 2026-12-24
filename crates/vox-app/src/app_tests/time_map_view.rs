@@ -58,7 +58,7 @@ fn frames_of(cell: impl Fn(usize) -> (FrameClass, f32, f64)) -> AnalysisFrames {
 }
 
 /// `voiced` (始まり, 終わり) のフレームの範囲が有声 (−20 dBFS、6000 セント)、ほかは無音 (−60 dBFS) の解析のフレーム。
-fn voiced_at(voiced: &[(usize, usize)]) -> AnalysisFrames {
+pub(super) fn voiced_at(voiced: &[(usize, usize)]) -> AnalysisFrames {
     frames_of(|i| {
         if voiced.iter().any(|&(start, end)| (start..end).contains(&i)) {
             (FrameClass::Voiced, -20.0, 6000.0)
@@ -69,7 +69,7 @@ fn voiced_at(voiced: &[(usize, usize)]) -> AnalysisFrames {
 }
 
 /// 開始位置と長さを手で決めた (`timing.manual`) 音符。
-fn moved(mut made: Note, start: i64, len: u64) -> Note {
+pub(super) fn moved(mut made: Note, start: i64, len: u64) -> Note {
     made.timing.manual = Some(OutputSpan {
         start: TrackFrame(start),
         len: FrameCount(len),
@@ -78,7 +78,7 @@ fn moved(mut made: Note, start: i64, len: u64) -> Note {
 }
 
 /// 共通の場面に、音符 (1 音符ずつのフレーズ) と解析のフレームを入れる。
-fn scene(label: &str, notes: Vec<Note>, frames: Option<AnalysisFrames>) -> Fixture {
+pub(super) fn scene(label: &str, notes: Vec<Note>, frames: Option<AnalysisFrames>) -> Fixture {
     let mut fixture = Fixture::vocal_fixture_without_analysis(label);
     fixture.install_analysis(notes, frames);
     fixture.scroll_vocal_to(SCROLL_NOTCHES);
@@ -89,7 +89,7 @@ fn scene(label: &str, notes: Vec<Note>, frames: Option<AnalysisFrames>) -> Fixtu
 ///
 /// 解決: 音符 1 は (52800, 48000) → x 110〜210。 音符 2 は手で決めていないので、終わりはもとの 144000 のまま、
 /// くっついた開始が 100800 になる (長さ 43200) → x 210〜300。
-fn attached_scene(label: &str) -> Fixture {
+pub(super) fn attached_scene(label: &str) -> Fixture {
     scene(
         label,
         vec![
@@ -101,7 +101,7 @@ fn attached_scene(label: &str) -> Fixture {
 }
 
 /// 音符の本体 (塗りが `fill` の四角) の、右の領域の左上から測った四角を、左から順に返す。
-fn bodies(fixture: &Fixture, fill: Color32) -> Vec<Rect> {
+pub(super) fn bodies(fixture: &Fixture, fill: Color32) -> Vec<Rect> {
     let origin = fixture.vocal_area().min.to_vec2();
     let mut rects: Vec<Rect> = note_rects(fixture, fill)
         .iter()
@@ -113,7 +113,7 @@ fn bodies(fixture: &Fixture, fill: Color32) -> Vec<Rect> {
 
 /// 本体の四角の列が、`expected` の (左端, 右端, 上端) の列か。 高さは 16 px。
 #[track_caller]
-fn assert_bodies(fixture: &Fixture, fill: Color32, expected: &[(f32, f32, f32)]) {
+pub(super) fn assert_bodies(fixture: &Fixture, fill: Color32, expected: &[(f32, f32, f32)]) {
     let actual = bodies(fixture, fill);
     let expected: Vec<Rect> = expected
         .iter()
@@ -156,7 +156,7 @@ fn hover_at(fixture: &mut Fixture, x: f32, y: f32) -> Vec<String> {
 }
 
 /// 手で直した線 (4 点の多角形) の x の範囲を、右の領域の左端から測って返す。
-fn manual_line_ranges(fixture: &Fixture) -> Vec<(f32, f32)> {
+pub(super) fn manual_line_ranges(fixture: &Fixture) -> Vec<(f32, f32)> {
     let left = fixture.vocal_area().left();
     fixture
         .path_shapes()
@@ -170,7 +170,7 @@ fn manual_line_ranges(fixture: &Fixture) -> Vec<(f32, f32)> {
 }
 
 /// ピッチカーブの折れ線ごとの、点の x (右の領域の左端から)。
-fn curve_xs(fixture: &Fixture) -> Vec<Vec<f32>> {
+pub(super) fn curve_xs(fixture: &Fixture) -> Vec<Vec<f32>> {
     let left = fixture.vocal_area().left();
     curve_paths(fixture)
         .iter()
@@ -973,7 +973,7 @@ fn lane_time_map_of(fixture: &Fixture, index: usize) -> Option<Arc<TimeMap>> {
 }
 
 /// 歌ってみたボーカルのレーン (先頭。 高さ 80 px) の、山の縦線 (長さ 10 px を超えるもの) の x。
-fn peak_xs(fixture: &Fixture) -> Vec<f32> {
+pub(super) fn peak_xs(fixture: &Fixture) -> Vec<f32> {
     let left = must(fixture.app().layout().timeline, "timeline").left();
     let top = fixture.app().layout().lane_tops[0];
     let color = ROLE_COLORS[0];
@@ -998,7 +998,7 @@ fn peak_xs(fixture: &Fixture) -> Vec<f32> {
 
 /// 無音の中の元 48000 (音符の始まり) にだけ山がある、48000 Hz、10 秒のステレオの歌ってみたボーカルに、音符を +4800 動かした
 /// 解析結果を入れ、開始位置補正を `offset` にした場面。
-fn peak_scene(label: &str, offset: i64) -> Fixture {
+pub(super) fn peak_scene(label: &str, offset: i64) -> Fixture {
     let mut fixture = Fixture::new(label);
     let mut samples = vec![0i16; RATE as usize * 10 * 2];
     samples[48000 * 2] = 30000;

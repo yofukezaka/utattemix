@@ -411,20 +411,24 @@ fn pm3_three_pixels_is_a_click_and_four_pixels_is_a_drag() {
 
 #[test]
 fn pm3_a_horizontal_move_does_not_change_the_pitch() {
-    let mut fixture = three_notes_fixture("pm3d");
+    // 解析のフレームのある場面。 水平の動きは開始位置のドラッグになり、音高は変わらない
+    let mut fixture = Fixture::vocal_fixture("pm3d");
     let history = fixture.history();
     let press = at(&fixture, A_BODY.0, A_BODY.1);
     fixture.press_with(press, NONE);
     let to = at(&fixture, A_BODY.0 + 40.0, A_BODY.1);
     fixture.move_to(to);
     assert!(
-        !fixture.session().in_transaction(),
-        "水平の動きではドラッグにならない"
+        fixture.session().in_transaction(),
+        "水平の動きもドラッグになる"
     );
     fixture.release_with(to, NONE);
     fixture.harness.run();
-    assert_eq!(fixture.manual_of(1), None);
-    assert_eq!(fixture.history(), history);
+    assert_eq!(fixture.manual_of(1), None, "音高は変わらない");
+    // 40 px = 400 ms = 19200 フレーム。 48000 → 67200
+    let start = fixture.note_of(1).timing.manual.map(|span| span.start.0);
+    assert_eq!(start, Some(67200));
+    assert_eq!(fixture.history(), history + 1);
 }
 
 #[test]

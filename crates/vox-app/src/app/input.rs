@@ -18,7 +18,9 @@ use crate::edit_tool::{CancelKind, ToolEvent, ToolState};
 use crate::inspector::SliderLayouts;
 use crate::interaction::DRAG_THRESHOLD_PX;
 use crate::lower_pane::LowerBorderEnv;
-use crate::note_select_tool::{CurveDrawEnv, NoteSelectEnv, reference_note, selected_notes};
+use crate::note_select_tool::{
+    CurveDrawEnv, NoteSelectEnv, TimingDragEnv, reference_note, selected_notes,
+};
 use crate::panels::{self, PanelBorderEnv};
 use crate::pitch_move::{clamped_step, move_range, next_semitone_amount};
 use crate::scale_slider::NoteScaleEnv;
@@ -461,6 +463,7 @@ impl VoxApp {
             hop: data.hop,
             source_frame_at: &source_frame_at,
         });
+        let timing = self.timing_drag_env(target);
         let mut env = NoteSelectEnv {
             selection: &mut self.selection.notes,
             document: &document,
@@ -473,8 +476,25 @@ impl VoxApp {
             cents_per_px,
             draw_curve,
             draw,
+            timing,
         };
         self.note_select.handle(&mut self.session, &mut env, event);
+    }
+
+    /// 左右と右端のドラッグの換算。 表示対象のトラックに、解析のフレームの値と音源の登録があるときだけ `Some`。
+    fn timing_drag_env(&self, target: Option<TrackId>) -> Option<TimingDragEnv> {
+        let track = self
+            .session
+            .document()
+            .tracks()
+            .iter()
+            .find(|track| Some(track.id) == target)?;
+        self.session
+            .analysis_frames(&track.analysis.as_ref()?.frames)?;
+        Some(TimingDragEnv {
+            pixels_per_second: self.timeline.viewport.pixels_per_second,
+            sample_rate: self.session.registry().get(&track.source)?.sample_rate,
+        })
     }
 
     /// 右ボタンを押した。 ボーカル編集の右の領域の音符の本体の上なら、その音符が選ばれていなければ選択をその音符だけに
