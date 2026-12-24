@@ -16,6 +16,7 @@ mod input;
 mod menu;
 mod note_ops;
 mod project_flow;
+mod timing_nudge;
 
 use menu::EditAction;
 use project_flow::{Env, Flow};
@@ -229,6 +230,8 @@ pub struct VoxApp {
     /// 最後に作った分割の計画と結合の計画。 メニューを開いている間、毎フレーム作り直さないために覚える。
     split_plan: note_ops::PlanMemo<(NoteId, SourceFrame)>,
     merge_plan: note_ops::PlanMemo<BTreeSet<NoteId>>,
+    /// ステータス表示に出す、直前の操作の理由の文。 UI 状態で、保存しない。 出していなければ `None`。
+    operation_notice: Option<timing_nudge::OperationNotice>,
     /// 選んでいるトラック、時間の範囲、選んでいる音符。 UI 状態で、ドキュメントにも履歴にも入れず、保存しない。
     selection: SelectionState,
     /// 選んでいる音符を最後に改めたときの版 (トランザクションの仮の版を含む)。 版が変わったかを `Arc::ptr_eq` で比べる。
@@ -339,6 +342,7 @@ impl VoxApp {
             note_menu: None,
             split_plan: Default::default(),
             merge_plan: Default::default(),
+            operation_notice: None,
             selection: SelectionState::default(),
             note_selection_document: None,
             text_edit_was_focused: false,
@@ -509,8 +513,12 @@ impl VoxApp {
         let notices = self.session.status_notices();
         let project = self.project_status();
         let column_bottom_without_status = ui.available_rect_before_wrap().bottom();
-        let response = egui::Panel::bottom("status")
-            .show(ui, |ui| status::show(ui, &notices, &jobs, &project));
+        // メニューとツールバーの操作の後に比べて、古くなった理由の文は出さずに捨てる
+        self.drop_stale_operation_notice();
+        let operation_notice = self.operation_notice.as_ref().map(|notice| notice.text);
+        let response = egui::Panel::bottom("status").show(ui, |ui| {
+            status::show(ui, &notices, &jobs, &project, operation_notice)
+        });
         self.layout.status = Some(response.response.rect);
         // ステータス表示がプロジェクトの名前の行だけのときの、中央の下端。 ボーカル編集の縦位置はこの高さで合わせる。
         // このフレームのパネルは前のフレームの高さで置かれるため、今の中央の高さからは求めない。 丸めはパネルの矩形と同じ

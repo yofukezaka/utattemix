@@ -9,8 +9,7 @@ use vox_core::{
 };
 
 /// 開始位置と長さの変更が止まった理由の文 (design doc `2026-12-22-phase3-timing-edit-design.md` の
-/// `### 理由の文の一覧`)。 左右と右端のドラッグのポインターの近くに出す。 これから加える ← / → (f122、#249) の
-/// ステータス表示も、同じ文を使う。
+/// `### 理由の文の一覧`)。 左右と右端のドラッグのポインターの近くと、← / → のステータス表示に出す。
 pub fn timing_stop_message(stop: TimingStop) -> &'static str {
     match stop {
         TimingStop::NextNotStretchable => {

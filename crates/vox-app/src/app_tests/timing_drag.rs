@@ -21,17 +21,17 @@ use super::vocal_editor::{RATE, SCROLL_NOTCHES, near, note, note_fill};
 use super::*;
 
 /// 音符の本体の中心の y (6000 セント)。
-const BODY_Y: f32 = 41.5;
+pub(super) const BODY_Y: f32 = 41.5;
 /// 1 半音の高さ (px)。
 const SEMITONE_PX: f32 = 19.0;
 
 /// ms をフレーム (48000 Hz) にする。
-const fn frames_of_ms(ms: i64) -> i64 {
+pub(super) const fn frames_of_ms(ms: i64) -> i64 {
     ms * 48
 }
 
 /// 元の位置が `[start_ms, end_ms)` の、中心 6000 セントの音符。
-fn timed(id: u64, start_ms: i64, end_ms: i64) -> Note {
+pub(super) fn timed(id: u64, start_ms: i64, end_ms: i64) -> Note {
     note(
         id,
         frames_of_ms(start_ms),
@@ -42,12 +42,12 @@ fn timed(id: u64, start_ms: i64, end_ms: i64) -> Note {
 }
 
 /// `timed` に、開始位置と長さの手の値を持たせた音符。
-fn hand(made: Note, start_ms: i64, len_ms: i64) -> Note {
+pub(super) fn hand(made: Note, start_ms: i64, len_ms: i64) -> Note {
     moved(made, frames_of_ms(start_ms), frames_of_ms(len_ms) as u64)
 }
 
 /// `ranges` (ms) が有声の解析のフレーム (1 フレーム = 5 ms)。
-fn voiced(ranges: &[(usize, usize)]) -> AnalysisFrames {
+pub(super) fn voiced(ranges: &[(usize, usize)]) -> AnalysisFrames {
     let frames: Vec<(usize, usize)> = ranges
         .iter()
         .map(|&(start, end)| (start / 5, end / 5))
@@ -56,12 +56,12 @@ fn voiced(ranges: &[(usize, usize)]) -> AnalysisFrames {
 }
 
 /// 期待する (開始, 長さ)。 ms で書く。
-fn span(start_ms: i64, len_ms: i64) -> Option<(i64, u64)> {
+pub(super) fn span(start_ms: i64, len_ms: i64) -> Option<(i64, u64)> {
     Some((frames_of_ms(start_ms), frames_of_ms(len_ms) as u64))
 }
 
 /// 音符 1 つ (1000〜1300 ms。 x 100〜130) の場面。
-fn lone(label: &str) -> Fixture {
+pub(super) fn lone(label: &str) -> Fixture {
     scene(
         label,
         vec![timed(1, 1000, 1300)],
@@ -87,7 +87,7 @@ fn note_of(fixture: &Fixture, id: u64) -> Note {
 
 /// 音符 `id` の開始位置と長さの手の値 (フレーム)。
 #[track_caller]
-fn timing_of(fixture: &Fixture, id: u64) -> Option<(i64, u64)> {
+pub(super) fn timing_of(fixture: &Fixture, id: u64) -> Option<(i64, u64)> {
     note_of(fixture, id)
         .timing
         .manual
@@ -110,7 +110,7 @@ fn time_map(fixture: &Fixture) -> Arc<TimeMap> {
 
 /// 時間マップが解決した音符 `id` の (開始, 長さ)。
 #[track_caller]
-fn resolved(fixture: &Fixture, id: u64) -> Option<(i64, u64)> {
+pub(super) fn resolved(fixture: &Fixture, id: u64) -> Option<(i64, u64)> {
     time_map(fixture)
         .note(NoteId(id))
         .map(|note| (note.span.start.0, note.span.len.0))
@@ -134,7 +134,7 @@ impl Fixture {
         self.drag_notes((from, BODY_Y), &[(to, BODY_Y)]);
     }
 
-    fn click_note(&mut self, x: f32, mods: Modifiers) {
+    pub(super) fn click_note(&mut self, x: f32, mods: Modifiers) {
         let pos = at(self, x, BODY_Y);
         self.click_with(pos, mods);
     }
@@ -911,24 +911,26 @@ fn d5_no_resize_cursor_under_the_note_menu() {
 // ---- D11〜D13: ポインターの近くの文 ----
 
 const STRETCH_WARNING: &str = "伸び縮みが大きいため、不自然に聞こえることがあります。";
-const R1: &str = "後ろの音符が短すぎて伸び縮みできないため、これ以上動かせません。後ろの音符も一緒に選ぶと動かせます。";
-const R2: &str = "前の音符が短すぎて伸び縮みできないため、これ以上動かせません。前の音符も一緒に選ぶと動かせます。";
-const R3: &str =
+pub(super) const R1: &str = "後ろの音符が短すぎて伸び縮みできないため、これ以上動かせません。後ろの音符も一緒に選ぶと動かせます。";
+pub(super) const R2: &str = "前の音符が短すぎて伸び縮みできないため、これ以上動かせません。前の音符も一緒に選ぶと動かせます。";
+pub(super) const R3: &str =
     "後ろの音符を手で動かしてあるため、これ以上動かせません。後ろの音符も一緒に選ぶと動かせます。";
-const R4: &str = "後ろの音符が短いため、これ以上動かせません。後ろの音符も一緒に選ぶと動かせます。";
-const R5: &str = "前の音符が短いため、これ以上動かせません。前の音符も一緒に選ぶと動かせます。";
-const R6: &str =
+pub(super) const R4: &str =
+    "後ろの音符が短いため、これ以上動かせません。後ろの音符も一緒に選ぶと動かせます。";
+pub(super) const R5: &str =
+    "前の音符が短いため、これ以上動かせません。前の音符も一緒に選ぶと動かせます。";
+pub(super) const R6: &str =
     "後ろの音符との間が足りないため、これ以上動かせません。後ろの音符も一緒に選ぶと動かせます。";
 const R7: &str = "後ろの音符との間が足りないため、これ以上動かせません。先に後ろの音符だけを選んで右へ動かすと動かせます。";
-const R8: &str =
+pub(super) const R8: &str =
     "前の音符との間が足りないため、これ以上動かせません。前の音符も一緒に選ぶと動かせます。";
-const R9: &str = "曲の頭との間が足りないため、これ以上動かせません。トラック全体をずらすときは、「詳細」の「開始位置」を変えてください。";
-const R10: &str = "曲の終わりとの間が足りないため、これ以上動かせません。トラック全体をずらすときは、「詳細」の「開始位置」を変えてください。";
+pub(super) const R9: &str = "曲の頭との間が足りないため、これ以上動かせません。トラック全体をずらすときは、「詳細」の「開始位置」を変えてください。";
+pub(super) const R10: &str = "曲の終わりとの間が足りないため、これ以上動かせません。トラック全体をずらすときは、「詳細」の「開始位置」を変えてください。";
 const R11: &str = "選んだ音符が短すぎて伸び縮みできないため、長さを変えられません。つながった音符と結合すると変えられます。";
 const R12: &str = "選んだ音符が短いため、これ以上縮められません。終わりを早めるときは、音符を左へ動かしてください。";
-const R13_BEFORE: &str = "前の手で動かした音符が、動かした位置に置けていないため、動かせません。その音符も一緒に選ぶと動かせます。";
+pub(super) const R13_BEFORE: &str = "前の手で動かした音符が、動かした位置に置けていないため、動かせません。その音符も一緒に選ぶと動かせます。";
 const R14_BEFORE: &str = "前の手で動かした音符が、動かした位置に置けていないため、長さを変えられません。先にその音符の「タイミングを元に戻す」を使うと変えられます。";
-const R13_AFTER: &str = "後ろの手で動かした音符が、動かした位置に置けていないため、動かせません。その音符も一緒に選ぶと動かせます。";
+pub(super) const R13_AFTER: &str = "後ろの手で動かした音符が、動かした位置に置けていないため、動かせません。その音符も一緒に選ぶと動かせます。";
 const R14_AFTER: &str = "後ろの手で動かした音符が、動かした位置に置けていないため、長さを変えられません。先にその音符の「タイミングを元に戻す」を使うと変えられます。";
 
 /// 描いたドラッグの文の図形 (1 行目が量の文)。
@@ -1075,7 +1077,7 @@ fn check_held(case: Held) {
 }
 
 /// 接する 2 つ (1000〜1300、1300〜1600) と、手で決めた 3 つ目 (1600〜1900)。 2 の本体は x 130〜160。
-fn hand_third(label: &str) -> Fixture {
+pub(super) fn hand_third(label: &str) -> Fixture {
     scene(
         label,
         vec![
@@ -1088,7 +1090,7 @@ fn hand_third(label: &str) -> Fixture {
 }
 
 /// 間が 100 ms の 3 つ (1000〜1300、1400〜1700、1800〜2100)。 2 の本体は x 140〜170。
-fn gapped(label: &str) -> Fixture {
+pub(super) fn gapped(label: &str) -> Fixture {
     scene(
         label,
         vec![

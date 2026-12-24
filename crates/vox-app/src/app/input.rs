@@ -693,7 +693,11 @@ impl VoxApp {
     /// キーボードのショートカット (キーの割り当ては `ShortcutTable`)。 保存は、入力欄にフォーカスがあるときも
     /// 効く (確定してから保存するのは、実行する側が行う)。 文字列や数値の入力欄にフォーカスがあるときの
     /// 「元に戻す」「やり直す」は、その入力欄の中の取り消し・やり直しに任せ、ドキュメントの Undo/Redo はしない。
-    /// トランザクションの最中は vox-core が何もしない。
+    /// トランザクションの最中は vox-core が何もしない。 矢印キーの操作 (↑ / ↓ の音高、← / → の開始位置) は、
+    /// トランザクションの最中は実行する側で何もしない。
+    ///
+    /// 部品を描く前に動くので、消費したキーはフォーカスのある部品に届かない (音符を選んでいる間の ← / → は、
+    /// 補正率などのスライダーを動かさない)。
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         // 確認のダイアログの表示中は、ショートカットを受け付けない
         if self.modal_open() {
@@ -743,6 +747,12 @@ impl VoxApp {
                 | ShortcutAction::RaisePitchFine
                 | ShortcutAction::LowerPitchFine),
             ) => self.move_selected_notes(action),
+            Some(
+                action @ (ShortcutAction::MoveNotesEarlier
+                | ShortcutAction::MoveNotesLater
+                | ShortcutAction::MoveNotesEarlierFine
+                | ShortcutAction::MoveNotesLaterFine),
+            ) => self.nudge_selected_notes(action),
             Some(ShortcutAction::SplitNoteAtPointer) => {
                 // ポインターが画面の外にあるとき、浮いたウィンドウ・メニューの上にあるとき (下の音符は隠れている)、
                 // パネルの境界の上にあるときは、何もしない (この判定は `split_target_at` に入れない。

@@ -1,5 +1,5 @@
-//! ステータス表示。 プロジェクトの名前、オーディオ設定の知らせ (フォールバックなど)、保存の最中の行、
-//! 実行中のジョブを、それぞれ 1 行ずつ出す。
+//! ステータス表示。 プロジェクトの名前、操作が望んだ量だけできなかった理由、オーディオ設定の知らせ
+//! (フォールバックなど)、保存の最中の行、実行中のジョブを、それぞれ 1 行ずつ出す。
 
 use eframe::egui;
 use vox_core::{JobId, JobKind, JobStatus, Notice};
@@ -46,18 +46,23 @@ pub struct StatusOutput {
     pub extra_rows_height: f32,
 }
 
-/// プロジェクトの行、知らせの行 (vox-core が返す順。 サンプルレートの文が上、バッファサイズの文が下)、
+/// プロジェクトの行、操作の理由の行 (`operation_notice` があるとき)、知らせの行 (vox-core が返す順。 サンプルレートの文が上、バッファサイズの文が下)、
 /// 保存の最中の行 (「キャンセル」はない)、ジョブの行と「キャンセル」ボタンを描く。
 pub fn show(
     ui: &mut egui::Ui,
     notices: &[Notice],
     jobs: &[JobStatus],
     project: &ProjectStatus,
+    operation_notice: Option<&str>,
 ) -> StatusOutput {
     ui.label(project_line(&project.name, project.dirty));
     // 名前の行だけを置いた時点の中身の高さ (パネルの最小の高さの分を含む)。 後から足す行は、種類によらず
     // `extra_rows_height` に入る
     let name_only_height = ui.min_rect().height();
+    // 名前の行のすぐ下。 パネルは下端に付いて上へ伸びるので、ここに足しても、ジョブの行の画面上の位置は動かない
+    if let Some(text) = operation_notice {
+        ui.label(text);
+    }
     if project.history_lost {
         ui.label(HISTORY_LOST_NOTICE);
     }

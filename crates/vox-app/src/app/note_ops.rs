@@ -414,7 +414,7 @@ impl VoxApp {
 
     /// 表示対象のトラックと、そのトラックの音符として選んでいる音符の識別子。 選んでいる音符が表示対象のトラックのものでない、
     /// または 1 つもないときは `None`。
-    fn selected_notes_of_target(&self) -> Option<(TrackId, BTreeSet<NoteId>)> {
+    pub(super) fn selected_notes_of_target(&self) -> Option<(TrackId, BTreeSet<NoteId>)> {
         let track = vocal_editor_target(self.selection.track, self.session.document())?;
         let notes = self.selection.notes.ids();
         (self.selection.notes.target() == Some(track) && !notes.is_empty())

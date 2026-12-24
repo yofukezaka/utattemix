@@ -851,7 +851,7 @@ const DOWN: Key = Key::ArrowDown;
 impl Fixture {
     /// 修飾キー `mods` つきの `key` の押下を 1 フレームに入れて処理させる (`repeat` は繰り返しの押下か)。
     /// そのフレームの処理のあとにも、その押下が入力に残っているか (アプリも部品も消費しなかったか) を返す。
-    fn press_arrow(&mut self, mods: Modifiers, key: Key, repeat: bool) -> bool {
+    pub(super) fn press_arrow(&mut self, mods: Modifiers, key: Key, repeat: bool) -> bool {
         self.frame_with(vec![Event::Key {
             key,
             physical_key: None,
