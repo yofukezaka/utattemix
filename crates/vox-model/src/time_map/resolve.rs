@@ -63,6 +63,15 @@ impl GapLimits {
     pub fn keeps_len(&self) -> bool {
         self.len == 0 || self.is_short
     }
+
+    /// 解決した後の間が、これより短くならない長さ。 長さが変わらない間は `len`、ほかは `limit_len`。
+    pub fn shortest_len(&self) -> u64 {
+        if self.keeps_len() {
+            self.len
+        } else {
+            self.limit_len
+        }
+    }
 }
 
 /// 解決した後の音符の開始位置と長さ (開始位置補正を足す前の出力時刻)。
@@ -2122,6 +2131,18 @@ mod tests {
         assert!(gap(0, false).keeps_len());
         assert!(gap(10, true).keeps_len());
         assert!(!gap(11, false).keeps_len());
+    }
+
+    #[test]
+    fn a_gap_is_never_shorter_than_its_len_when_it_keeps_it_and_than_its_limit_otherwise() {
+        let gap = |len, is_short| GapLimits {
+            len,
+            limit_len: 3,
+            is_short,
+        };
+        assert_eq!(gap(0, false).shortest_len(), 0);
+        assert_eq!(gap(10, true).shortest_len(), 10);
+        assert_eq!(gap(11, false).shortest_len(), 3);
     }
 
     #[test]

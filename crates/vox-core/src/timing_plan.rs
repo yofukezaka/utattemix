@@ -13,8 +13,8 @@ use std::collections::HashSet;
 use std::ops::RangeInclusive;
 
 use vox_model::{
-    FrameCount, GapLimits, Linear, LinearSpan, NoteId, OutputSpan, PlacementSolver, TimeMap,
-    TimeMapInput, TrackFrame, TrackId,
+    FrameCount, Linear, LinearSpan, NoteId, OutputSpan, PlacementSolver, TimeMap, TimeMapInput,
+    TrackFrame, TrackId,
 };
 
 use crate::command::Command;
@@ -588,25 +588,17 @@ impl Operation {
     }
 
     /// 音符 `i` が、動かす向きの曲の端の間が縮む限界にあって、もう動けないか。 前へは先頭の音符が、後ろへは最後の
-    /// 音符が当たる。 後ろへは、限界にあっても縮んで開始を譲れるので、伸び縮みできないか最短の長さのときに限る。
+    /// 音符が当たる。 後ろへは、限界にあっても縮んで開始を譲れるので、もう縮まないときに限る。
     fn is_at_song_edge(&self, beyond: &Beyond, i: usize) -> bool {
-        // 端の間がこれより短くならない長さ。
-        let floor = |gap: &GapLimits| {
-            i128::from(if gap.keeps_len() {
-                gap.len
-            } else {
-                gap.limit_len
-            })
-        };
         let gaps = self.solver.gaps();
         let span = beyond.before[i];
         if beyond.direction < 0 {
-            return i == 0 && i128::from(span.start.0) <= floor(&gaps[0]);
+            return i == 0 && i128::from(span.start.0) <= i128::from(gaps[0].shortest_len());
         }
         let end = i128::from(span.start.0) + i128::from(span.len.0);
         i + 1 == self.m0.len()
-            && end >= i128::from(self.source_len) - floor(&gaps[i + 1])
-            && (!self.solver.notes()[i].stretchable || self.is_at_min(beyond, i))
+            && end >= i128::from(self.source_len) - i128::from(gaps[i + 1].shortest_len())
+            && self.is_at_floor_before_end(beyond, i)
     }
 
     /// 本体を動かすとき、音符 `i` が、止めた向きへまだ付いて来られる手で決めた音符か。 値の位置が止めた向きの
@@ -678,12 +670,12 @@ impl Operation {
         beyond.before[i].len.0 <= self.solver.notes()[i].min_len
     }
 
-    /// 曲の終わりの手前の音符 `i` が、それ以上縮まないか。 終わりの間が長いとき、手で決めた最後の音符は、
-    /// もとの長さと書いた長さの短い方までしか縮まない。
+    /// 曲の終わりの手前の音符 `i` が、それ以上縮まないか。 手で決めた最後の音符は、もとの長さと値の長さ (この
+    /// 操作で書く音符は、書いた長さ) の短い方までしか縮まない。
     fn is_at_floor_before_end(&self, beyond: &Beyond, i: usize) -> bool {
         let note = self.solver.notes()[i];
         let src_len = note.src.end.0.saturating_sub(note.src.start.0);
-        let written = self.writes[i].map_or(src_len, |rule| rule.span_at(0).len.0);
+        let written = self.rule(i).map_or(src_len, |rule| rule.span_at(0).len.0);
         !note.stretchable || beyond.before[i].len.0 <= src_len.min(written).max(note.min_len)
     }
 

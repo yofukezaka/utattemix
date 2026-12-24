@@ -1431,6 +1431,30 @@ fn p9_following_the_message_widens_the_range_around_the_song_edges() {
     }
 }
 
+#[test]
+fn p9_a_last_hand_note_cannot_follow_below_the_shorter_of_its_lengths() {
+    // 後ろの手で決めた最後の音符は、最短の長さ (20) より長い 21 だが、もとの長さ (21) と書いた長さ (23) の
+    // 短い方なので、もう縮まない。 曲の終わりの間の限界にあるので、後ろへ付いて来られない。 前の音符は付いて
+    // 来られるので、妨げているのは後ろの音符である。 終わりの間が 0 フレームの曲と、長い曲。
+    for source_len in [48, 50] {
+        let song = Song::new(
+            SMALL_RATE,
+            source_len,
+            &[
+                (10, 19, Some((30, 9))),
+                (19, 27, None),
+                (27, 48, Some((41, 23))),
+            ],
+        );
+        let (range, _, upper) = song.stops(&[2], TimingEdit::Move);
+        assert_eq!(
+            (range, upper),
+            ((0, 0), Some(TimingStop::NextFixedByHand)),
+            "N {source_len}"
+        );
+    }
+}
+
 // ---- 総当たり ----
 
 /// 総当たりの曲のサンプルレート。 出だし 10、最短 20、残す母音 10、短い間の上限 2 フレーム。
@@ -1898,6 +1922,11 @@ fn check_stops(
 /// 右端の操作では、行き止まりを誤りとするのは、音符を 1 つ足すだけで広がる場合に限る。 優先 1・4 は 11・12 より
 /// 先なので、後ろの音符を足した後に「選んだ音符は伸び縮みできない」で文が終わり、文の指さない手前の音符まで足すと
 /// 広がる配置がある。
+///
+/// ただし、右端で「1 つ足すだけで広がるのに行き止まれば誤り」は、いつも成り立つ性質ではない。 別の種の乱数の 120 万件
+/// では 5 件破れた (文の指さない手前の音符を足すと広がる、上と同じ種類の配置)。 この総当たりの曲では破れないだけ
+/// なので、曲の数や乱数の種を変えると落ちることがある。 右端の文か優先の順を設計で見直すと (判断の記録の 9)、この
+/// 照合の条件も変わる。
 fn check_advice(
     scene: &Scene,
     mask: u32,
@@ -2109,7 +2138,7 @@ fn cause_fact(
             && naive.song.notes[i].timing.manual.is_some_and(|manual| {
                 let value = manual.start.0;
                 let range = naive.m0[i].0.min(value)..=naive.m0[i].0.max(value);
-                // 端の間がこれより短くならない長さ。
+                // 端の間がこれより短くならない長さ。 本番の `GapLimits::shortest_len` を使わず、条件の側で独立に求める。
                 let floor = |g: usize| {
                     let gap = gaps[g];
                     if gap.keeps_len() {
@@ -2121,9 +2150,14 @@ fn cause_fact(
                 let pinned = if direction < 0 {
                     i == 0 && at_edge[i].0 <= floor(0)
                 } else {
+                    // 手で決めた最後の音符は、もとの長さと値の長さの短い方まで縮む。
+                    let src = naive.song.notes[i].src;
+                    let shortest = (src.end.0 - src.start.0)
+                        .min(manual.len.0)
+                        .max(notes[i].min_len);
                     i + 1 == count
                         && end(i) >= naive.song.source_len as i64 - floor(count)
-                        && (rigid(i) || at_min(i))
+                        && (rigid(i) || at_edge[i].1 <= shortest)
                 };
                 !pinned
                     && (value - at_edge[i].0).signum() == direction
