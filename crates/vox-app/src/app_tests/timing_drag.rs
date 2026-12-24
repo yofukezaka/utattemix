@@ -387,6 +387,8 @@ fn d6_a_lengthened_note_stops_with_its_length() {
             Some(voiced(&[(1000, 1920)])),
         );
         fixture.drag_x(115.0, 130.0);
+        // 時間マップも、延ばした長さのまま解決する
+        assert_eq!(resolved(&fixture, 1), span(1100, 400), "間 {gap} ms");
         assert_eq!(timing_of(&fixture, 1), span(1100, 400), "間 {gap} ms");
     }
 }

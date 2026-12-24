@@ -618,7 +618,7 @@ fn cd4_clicking_a_note_body_in_draw_mode_selects_it() {
 
 #[test]
 fn cd4_a_horizontal_move_from_the_note_body_is_a_click_at_3_px_and_draws_at_4_px() {
-    // ON の間は、本体を押しても距離は縦横の距離で測る (OFF では垂直だけで、水平の動きはドラッグにならない)
+    // ON の間も、本体を押した距離は縦横の距離で測る。 水平の動きは、開始位置を変えるドラッグ (OFF の間) にならず、カーブを描く
     let mut fixture = draw_fixture("cd4j");
     fixture.turn_draw_on();
     select_in_order(&mut fixture, &[2]);
