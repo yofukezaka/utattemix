@@ -21,6 +21,7 @@ use crate::lower_pane::LowerBorderEnv;
 use crate::note_select_tool::{
     CurveDrawEnv, NoteSelectEnv, TimingDragEnv, reference_note, selected_notes,
 };
+use crate::onset_line::onset_line_at;
 use crate::panels::{self, PanelBorderEnv};
 use crate::pitch_move::{clamped_step, move_range, next_semitone_amount};
 use crate::scale_slider::NoteScaleEnv;
@@ -301,10 +302,10 @@ impl VoxApp {
                 }
             }
         }
-        // 右端の範囲の上は左右の矢印のポインター (境界のカーソルは、これより後に設定して勝たせる)
+        // 右端の範囲と始まりの線の上は左右の矢印のポインター (境界のカーソルは、これより後に設定して勝たせる)
         if let Some(pos) = pos
             && !ctx.input(|i| i.pointer.any_down())
-            && self.over_right_edge(ctx, pos)
+            && (self.over_right_edge(ctx, pos) || self.over_onset_line(ctx, pos))
         {
             ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
@@ -326,12 +327,13 @@ impl VoxApp {
             .show_cursor(ctx, self.layout.lower_handle, pos);
         self.side_pane_width
             .show_cursor(ctx, self.layout.side_pane_handle, pos);
-        // 右端を横にドラッグしている間は、ポインターの位置によらず左右の矢印 (境界の上へ動いても変えないので、後に設定する)
-        if self
-            .note_select
-            .tool()
-            .timing_drag()
-            .is_some_and(|drag| drag.edit == TimingEdit::RightEdge)
+        // 右端と始まりの線を横にドラッグしている間は、ポインターの位置によらず左右の矢印 (境界の上へ動いても変えないので、
+        // 後に設定する)
+        let tool = self.note_select.tool();
+        if tool.onset_drag().is_some()
+            || tool
+                .timing_drag()
+                .is_some_and(|drag| drag.edit == TimingEdit::RightEdge)
         {
             ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
@@ -340,9 +342,10 @@ impl VoxApp {
     }
 
     /// `pos` が、右端のドラッグを始められる音符の右端の上か。 音符の領域の上で、ほかの層 (音符のメニューなど) に
-    /// 隠れておらず、「カーブを描く」が OFF で、表示対象に解析のフレームの値があるときだけ真になる。
+    /// 隠れておらず、「カーブを描く」と「発音位置を直す」が OFF で、表示対象に解析のフレームの値があるときだけ真になる。
     fn over_right_edge(&self, ctx: &egui::Context, pos: Pos2) -> bool {
         if self.vocal_editor.draw_curve
+            || self.onset_edit_active()
             || !self.layout.over_note_area(pos)
             || !panels::is_base_layer_at(ctx, pos)
         {
@@ -350,6 +353,19 @@ impl VoxApp {
         }
         let (target, notes) = self.note_body_rects();
         self.timing_drag_env(target).is_some() && right_edge_at(&notes, pos).is_some()
+    }
+
+    /// `pos` が、つかめる始まりの線の上か。 「発音位置を直す」が効いていて、音符の領域の上で、ほかの層に隠れていない
+    /// ときだけ真になる。
+    fn over_onset_line(&self, ctx: &egui::Context, pos: Pos2) -> bool {
+        if !self.onset_edit_active()
+            || !self.layout.over_note_area(pos)
+            || !panels::is_base_layer_at(ctx, pos)
+        {
+            return false;
+        }
+        let (_, notes) = self.note_body_rects();
+        onset_line_at(&notes, pos).is_some()
     }
 
     /// `pos` のホイールを受ける領域。 トラック一覧、タイムライン、「ボーカル編集」の中身の上 (声の大きさの欄と
@@ -494,6 +510,7 @@ impl VoxApp {
             source_frame_at: &source_frame_at,
         });
         let timing = self.timing_drag_env(target);
+        let edit_onsets = self.onset_edit_active();
         let mut env = NoteSelectEnv {
             selection: &mut self.selection.notes,
             document: &document,
@@ -506,12 +523,14 @@ impl VoxApp {
             cents_per_px,
             draw_curve,
             draw,
+            edit_onsets,
             timing,
         };
         self.note_select.handle(&mut self.session, &mut env, event);
     }
 
-    /// 左右と右端のドラッグの換算。 表示対象のトラックに、解析のフレームの値と音源の登録があるときだけ `Some`。
+    /// 左右と右端のドラッグ、始まりの線のドラッグの換算。 表示対象のトラックに、解析のフレームの値と音源の登録がある
+    /// ときだけ `Some`。
     fn timing_drag_env(&self, target: Option<TrackId>) -> Option<TimingDragEnv> {
         let track = self
             .session

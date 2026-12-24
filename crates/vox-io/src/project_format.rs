@@ -129,7 +129,7 @@ struct NoteJson {
     #[serde(deserialize_with = "required_option")]
     curve_override: Option<Vec<Vec<(i64, f64)>>>,
     muted: bool,
-    /// 分割・結合でできた音符なら真 (版 4)。 キーは必須。
+    /// 分割・結合でできた音符と、発音位置の修正で始まりか終わりが動いた音符なら真 (版 4)。 キーは必須。
     boundaries_edited: bool,
     /// 補正の保留の印 (版 6)。 キーは必須。 真は、`center.auto` を持ち、`center.manual` を持たず、手で直した音符のときだけ
     /// 許す (モデルへの変換 `note_from_json` が検査する)。

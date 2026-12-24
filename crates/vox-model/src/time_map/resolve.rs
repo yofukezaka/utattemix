@@ -20,6 +20,7 @@ use std::ops::Range;
 
 use crate::{FrameCount, Note, NoteId, OutputSpan, SourceRange, TrackFrame};
 
+use super::layout::layout_gap;
 use super::layout::{NoteLayout, TrackLayout, layout_note, layout_track};
 use super::params::lengths;
 use super::{TimeMapInput, notes_are_in_order};
@@ -518,6 +519,69 @@ impl PlacementSolver {
         joined.notes.splice(range, [merged]);
         joined.gaps.drain(inner);
         Some(joined)
+    }
+
+    /// 音符 `index` の始まりを元音源時刻 `at` に動かした版の口。 つながった前の音符 (間が 0 フレーム) は終わりも
+    /// `at` にする。 動かした版から `new` で作ったものと同じ材料になる。 触る音符と前の間の材料だけを求め直し、
+    /// ほかはこの口のものを使う。
+    ///
+    /// `input` はこの口を作ったものを渡す (`frames`・`params`・`sample_rate` を読み、`phrases` は読まない)。
+    /// 解析のフレームの値がないとき、ない音符、`at` が音符の終わり以後、つながった前の音符の始まり以前、
+    /// 間のある前の音符の終わりより前のときは `None`。
+    pub fn move_note_start(
+        &self,
+        index: usize,
+        at: crate::SourceFrame,
+        input: &TimeMapInput,
+    ) -> Option<PlacementSolver> {
+        debug_assert_eq!(
+            self.source_len, input.source_len.0,
+            "口を作ったのと違う入力"
+        );
+        let frames = input.frames?;
+        let note = self.notes.get(index)?;
+        let at = crate::SourceFrame(at.0.min(self.source_len));
+        if at >= note.src.end {
+            return None;
+        }
+        // 前の間の始まり。 つながっていれば `at` で、前の音符も終わりが変わる
+        let previous = index.checked_sub(1).map(|previous| &self.notes[previous]);
+        let joined = previous.filter(|_| self.gaps[index].len == 0);
+        let gap_start = match (joined, previous) {
+            (Some(previous), _) if at <= previous.src.start => return None,
+            (Some(_), _) => at,
+            (None, Some(previous)) if at < previous.src.end => return None,
+            (None, Some(previous)) => previous.src.end,
+            (None, None) => crate::SourceFrame(0),
+        };
+        let lengths = lengths(input.params, input.sample_rate);
+        let remade = |id: NoteId, start: crate::SourceFrame, end: crate::SourceFrame| {
+            NoteLimits::new(
+                id,
+                &layout_note(frames, SourceRange { start, end }, &lengths),
+            )
+        };
+        let gap = layout_gap(
+            frames,
+            SourceRange {
+                start: gap_start,
+                end: at,
+            },
+            index > 0,
+            true,
+            &lengths,
+        );
+        let mut moved = self.clone();
+        moved.notes[index] = remade(note.id, at, note.src.end);
+        if let Some(previous) = joined {
+            moved.notes[index - 1] = remade(previous.id, previous.src.start, at);
+        }
+        moved.gaps[index] = GapLimits {
+            len: at.0.saturating_sub(gap_start.0),
+            limit_len: gap.limit_len,
+            is_short: gap.is_short,
+        };
+        Some(moved)
     }
 
     /// 元音源時刻の順の音符。

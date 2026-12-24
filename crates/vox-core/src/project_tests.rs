@@ -2593,7 +2593,9 @@ pub(crate) mod f030 {
     use super::*;
     use crate::test_support::example_analysis;
     use crate::{AnalysisFrames, AnalysisHash, Cents, Document};
-    use vox_model::{FrameClass, NoteId, OutputSpan, TrackFrame, VocalAnalysis};
+    use vox_model::{
+        FrameClass, NoteId, OutputSpan, Phrase, SourceFrame, TrackFrame, VocalAnalysis,
+    };
 
     /// 解析結果の違い (サンプルレートと、1 つ目のフレームの F0)。
     pub(crate) type Spec = (u32, f64);
@@ -2768,6 +2770,61 @@ pub(crate) mod f030 {
         assert_eq!(history_header(&dir)[8..], [8, 0, 0, 0]);
         let reader = opened_in_new_session(&dir);
         assert_eq!(spans(&reader), written);
+    }
+
+    // ---- f123: 直した発音位置の保存 (O13) ----
+
+    #[test]
+    fn o13_a_moved_note_onset_is_the_same_after_save_and_open() {
+        let (mut rig, id) = rig_with_f_and_g(RigOptions::default());
+        // 音符 2 (別のフレーズ) の始まりを、音符 1 の終わり (9600) に接する版にする
+        let base = (**rig.session.document()).clone();
+        let mut analysis = base.tracks()[0].analysis.clone().expect("解析結果");
+        let mut second = analysis.phrases[1].notes()[0].clone();
+        second.src.start = SourceFrame(9600);
+        second.timing.base = OutputSpan {
+            start: TrackFrame(9600),
+            len: FrameCount(9600),
+        };
+        second.timing.manual = None;
+        analysis.phrases[1] = Arc::new(Phrase::new(vec![second]).expect("フレーズ"));
+        let joined = base.with_track_analysis(id, Some(analysis));
+        rig.session
+            .push_version_for_test(joined.expect("トラックがある"));
+
+        let bounds = |rig: &Rig| -> Vec<(u64, u64, i64, u64, bool)> {
+            let analysis = rig.session.document().tracks()[0].analysis.as_ref();
+            analysis
+                .expect("解析結果")
+                .phrases
+                .iter()
+                .flat_map(|phrase| phrase.notes())
+                .map(|note| {
+                    (
+                        note.src.start.0,
+                        note.src.end.0,
+                        note.timing.base.start.0,
+                        note.timing.base.len.0,
+                        note.boundaries_edited,
+                    )
+                })
+                .collect()
+        };
+        assert!(rig.session.apply(Command::MoveNoteOnset {
+            track: id,
+            note: NoteId(2),
+            at: SourceFrame(12000),
+            timings: Vec::new(),
+        }));
+        let moved = vec![
+            (4800, 12000, 4800, 7200, true),
+            (12000, 19200, 12000, 7200, true),
+        ];
+        assert_eq!(bounds(&rig), moved);
+        let dir = rig.dir("onset.voxproj");
+        assert_eq!(rig.save(&dir), vec![saved(&dir)]);
+        let reader = opened_in_new_session(&dir);
+        assert_eq!(bounds(&reader), moved);
     }
 
     // ---- 保持の場所 ----

@@ -207,7 +207,7 @@ fn is_merge_exception(
 }
 
 /// 手で決めた音符が 1 つでもあるか。
-fn has_hand_placed(analysis: &VocalAnalysis) -> bool {
+pub(crate) fn has_hand_placed(analysis: &VocalAnalysis) -> bool {
     analysis
         .phrases
         .iter()
@@ -216,7 +216,7 @@ fn has_hand_placed(analysis: &VocalAnalysis) -> bool {
 }
 
 /// `span` を `boundary` で分けた前後。 `boundary` が始まりか終わりなら、片方の長さが 0 になる。
-fn split_span(span: OutputSpan, boundary: TrackFrame) -> [OutputSpan; 2] {
+pub(crate) fn split_span(span: OutputSpan, boundary: TrackFrame) -> [OutputSpan; 2] {
     let end = span.start.0.saturating_add_unsigned(span.len.0);
     let len = |from: i64, to: i64| FrameCount(u64::try_from(to.saturating_sub(from)).unwrap_or(0));
     [

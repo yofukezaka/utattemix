@@ -13,7 +13,10 @@ use vox_core::{Command, FakeOutput, FrameOffset, Seconds, Track, TrackId};
 
 use super::audio::{device, read_left};
 use super::*;
+use crate::auto_correction_section::AUTO_CORRECTION_SECTION_HEIGHT;
+use crate::note_section::NOTE_SECTION_HEIGHT;
 use crate::shortcut_table::{ShortcutAction, ShortcutTable};
+use crate::window_placement::INITIAL_INNER_SIZE;
 use vox_testkit::wav_f32;
 
 const NO_TRACK: &str = "トラックを選んでください";
@@ -1667,4 +1670,188 @@ fn u10_no_label_of_out_of_scope_features_in_the_edit_menu_and_the_inspector() {
             "{word} を含むラベルがある: {scanned:?}"
         );
     }
+}
+
+// ---- 低い窓: インスペクターの縦のスクロール ----
+
+/// ウィンドウの大きさ `size` で起動して、「詳細」を出す。
+fn detail_at(label: &str, size: egui::Vec2) -> Fixture {
+    let mut fixture = Fixture::launch(label, size, |_, _| {}, |_, _| {}, |app| app, None);
+    fixture.show_detail();
+    fixture
+}
+
+impl Fixture {
+    /// インスペクターの見えている範囲 (右ペインの中身から、下の「音符」の欄と「自動補正」の欄を除いた部分)。
+    fn inspector_view(&self) -> egui::Rect {
+        let content = self.inspector_rect();
+        let below = NOTE_SECTION_HEIGHT + AUTO_CORRECTION_SECTION_HEIGHT;
+        egui::Rect::from_min_max(
+            content.min,
+            Pos2::new(content.right(), content.bottom() - below),
+        )
+    }
+
+    /// 名前が `label` の部品の位置。 見えている範囲の外にあっても返す。
+    fn node_rect(&self, label: &str) -> egui::Rect {
+        let node = self.harness.query_all_by_label(label).next();
+        assert!(node.is_some(), "「{label}」が描かれている");
+        node.map_or(egui::Rect::NOTHING, |node| node.rect())
+    }
+
+    /// インスペクターの上で、ホイールを `points` px 分回す (正は手前に回して、下の中身を出す向き)。
+    fn wheel_inspector(&mut self, points: f32) {
+        let pos = self.inspector_view().center();
+        self.hover(pos);
+        self.pixels(points, Modifiers::NONE);
+    }
+
+    /// `from` で押し、`to` まで 4 回に分けて動かして離す。 押す・動かす・離すは、別々の描画にする。
+    fn drag_in_frames(&mut self, from: Pos2, to: Pos2) {
+        self.harness.hover_at(from);
+        self.harness.drag_at(from);
+        self.harness.run();
+        for step in 1..=4u8 {
+            self.harness.hover_at(from.lerp(to, f32::from(step) / 4.0));
+            self.harness.run();
+        }
+        self.harness.drop_at(to);
+        self.harness.run();
+    }
+}
+
+#[test]
+fn the_start_offset_fields_are_reached_by_the_wheel_in_the_initial_window() {
+    let mut fixture = detail_at("i-low-a", INITIAL_INNER_SIZE);
+    fixture.load_and_select("a.wav", 44100, 100);
+    let view = fixture.inspector_view();
+    // 送る前は、見えている範囲の下にあって押せない
+    for label in ["開始位置", OFFSET_SAMPLES] {
+        let center = fixture.node_rect(label).center();
+        assert!(center.y > view.bottom(), "{label} {center:?} {view:?}");
+        fixture.click_at(center);
+        assert!(
+            !fixture.field(label).accesskit_node().is_focused(),
+            "{label}"
+        );
+    }
+
+    fixture.wheel_inspector(1000.0);
+    for (label, text, samples) in [("開始位置", "10.000", 441), (OFFSET_SAMPLES, "882", 882)] {
+        let rect = fixture.node_rect(label);
+        assert!(view.contains_rect(rect), "{label} {rect:?} {view:?}");
+        fixture.click_at(rect.center());
+        assert!(
+            fixture.field(label).accesskit_node().is_focused(),
+            "{label}"
+        );
+        fixture.enter_text(label, text);
+        assert_eq!(fixture.track_at(0).offset.0, samples, "{label}");
+    }
+}
+
+#[test]
+fn the_slider_hit_areas_follow_the_scroll_and_stay_in_the_visible_part() {
+    // 高さ 600 px: 音量のスライダーが、上の端で半分隠れるところまで送れる
+    let mut fixture = detail_at("i-low-b", vec2(1280.0, 600.0));
+    fixture.load_and_select("a.wav", 44100, 100);
+    let view = fixture.inspector_view();
+    let before = fixture.node_rect("音量スライダー");
+
+    fixture.wheel_inspector(before.center().y - view.top());
+    let volume = fixture.node_rect("音量スライダー");
+    assert!(
+        volume.top() < view.top() && volume.bottom() > view.top(),
+        "音量のスライダーが半分隠れている: {volume:?} {view:?}"
+    );
+    let hit = must_slider(fixture.app().layout().volume_slider, "volume_slider").rect;
+    assert_eq!(hit, volume.intersect(view), "音量の当たり判定");
+    let pan = fixture.node_rect("パンスライダー");
+    let pan_hit = must_slider(fixture.app().layout().pan_slider, "pan_slider").rect;
+    assert_eq!(pan_hit, pan, "パンの当たり判定");
+
+    // 見えている部分を押すと値が変わる
+    let pos = fixture.volume_slider_at(0.0);
+    fixture.click_at(pos);
+    assert_eq!(fixture.track_at(0).volume_db, -60.0);
+    // 隠れた部分を押しても変わらない
+    let history = fixture.history();
+    let x = fixture.volume_slider_at(1.0).x;
+    fixture.click_at(Pos2::new(x, view.top() - 3.0));
+    assert_eq!(fixture.track_at(0).volume_db, -60.0);
+    assert_eq!(fixture.history(), history);
+}
+
+#[test]
+fn selecting_another_track_shows_the_inspector_from_the_top() {
+    let mut fixture = detail_at("i-low-c", INITIAL_INNER_SIZE);
+    fixture.load_two();
+    fixture.click_row(0);
+    let top = fixture.node_rect("名前");
+
+    fixture.wheel_inspector(1000.0);
+    let scrolled = fixture.node_rect("名前");
+    assert!(scrolled.top() < top.top(), "{scrolled:?} {top:?}");
+    fixture.click_row(1);
+    assert_eq!(fixture.app().selected_track(), Some(fixture.track_id(1)));
+    assert_eq!(fixture.node_rect("名前"), top);
+}
+
+#[test]
+fn dragging_does_not_scroll_the_inspector() {
+    let mut fixture = detail_at("i-low-d", INITIAL_INNER_SIZE);
+    fixture.load_and_select("a.wav", 44100, 100);
+    let top = fixture.node_rect("名前");
+    fixture.wheel_inspector(30.0);
+    let scrolled = fixture.node_rect("名前");
+    assert!(scrolled.top() < top.top(), "{scrolled:?} {top:?}");
+
+    // 音量のスライダーのドラッグ
+    let from = fixture.volume_slider_at(0.5);
+    fixture.drag_in_frames(from, from + vec2(20.0, -60.0));
+    assert_eq!(fixture.node_rect("名前"), scrolled, "スライダー");
+    // 部品のない所 (入力欄の右の余白) のドラッグ
+    let view = fixture.inspector_view();
+    let from = Pos2::new(view.right() - 40.0, view.center().y);
+    fixture.drag_in_frames(from, from + vec2(0.0, -60.0));
+    assert_eq!(fixture.node_rect("名前"), scrolled, "余白の上向き");
+    fixture.drag_in_frames(from, from + vec2(0.0, 60.0));
+    assert_eq!(fixture.node_rect("名前"), scrolled, "余白の下向き");
+}
+
+#[test]
+fn dragging_the_scroll_bar_scrolls_the_inspector() {
+    let mut fixture = detail_at("i-low-f", INITIAL_INNER_SIZE);
+    fixture.load_and_select("a.wav", 44100, 100);
+    let view = fixture.inspector_view();
+    let top = fixture.node_rect("名前");
+
+    let from = Pos2::new(view.right() - 5.0, view.top() + 20.0);
+    fixture.hover(from);
+    fixture.drag_in_frames(from, from + vec2(0.0, 150.0));
+    let scrolled = fixture.node_rect("名前");
+    assert!(scrolled.top() < top.top(), "{scrolled:?} {top:?}");
+    assert!(view.contains_rect(fixture.node_rect(OFFSET_SAMPLES)));
+}
+
+#[test]
+fn a_field_scrolled_out_of_view_keeps_the_text_being_typed() {
+    let mut fixture = detail_at("i-low-e", INITIAL_INNER_SIZE);
+    fixture.load_and_select("a.wav", 44100, 100);
+    let name = fixture.track_at(0).name.clone();
+    let history = fixture.history();
+    fixture.replace_text("名前", "abc");
+
+    fixture.wheel_inspector(1000.0);
+    let view = fixture.inspector_view();
+    let hidden = fixture.node_rect("名前");
+    assert!(hidden.bottom() < view.top(), "{hidden:?} {view:?}");
+    assert_eq!(fixture.track_at(0).name, name, "まだ確定しない");
+    assert_eq!(fixture.history(), history);
+
+    fixture.harness.event(egui::Event::Text("d".to_string()));
+    fixture.harness.run();
+    fixture.press_enter();
+    assert_eq!(fixture.track_at(0).name, "abcd");
+    assert_eq!(fixture.history(), history + 1);
 }

@@ -242,7 +242,7 @@ pub(super) fn layout_note(
 }
 
 /// `gap` (`has_prev` は前に音符があるか、`has_next` は後ろに音符があるか) の配置の材料。
-fn layout_gap(
+pub(super) fn layout_gap(
     frames: &AnalysisFrames,
     gap: SourceRange,
     has_prev: bool,
