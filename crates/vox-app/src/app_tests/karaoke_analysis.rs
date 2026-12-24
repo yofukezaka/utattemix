@@ -266,6 +266,7 @@ fn j2_show_writes_the_percent_of_analyzing_as_given() {
                     crate::guide::GuideView {
                         cover: crate::guide::CoverVocalStep::NoVocal,
                         karaoke: KaraokeStep::Analyzing { percent },
+                        alignment: None,
                         correction_done: false,
                         load_enabled: true,
                         snap_to_semitone: &mut snap,

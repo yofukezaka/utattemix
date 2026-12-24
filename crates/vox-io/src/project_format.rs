@@ -15,12 +15,12 @@ use serde::de::{Deserializer, MapAccess, Visitor};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use vox_model::{
-    AnalysisHash, AutoPitchRecord, Cents, CurveOverride, CurveSpan, Document, Estimated,
-    ExpressionTag, FrameCount, FrameOffset, KeyChoice, KeyMode, Layered, MusicalKey, Note, NoteId,
-    OutputSpan, PAN_MAX, PAN_MIN, PanelVisibility, Phrase, PitchMarksHash, Seconds, SongKey,
-    SongTempo, Source, SourceFrame, SourceHash, SourceRange, TempoOrigin, TempoSection,
+    AlignmentOutcome, AnalysisHash, AutoPitchRecord, Cents, CurveOverride, CurveSpan, Document,
+    Estimated, ExpressionTag, FrameCount, FrameOffset, KeyChoice, KeyMode, Layered, MusicalKey,
+    Note, NoteId, OutputSpan, PAN_MAX, PAN_MIN, PanelVisibility, Phrase, PitchMarksHash, Seconds,
+    SongKey, SongTempo, Source, SourceFrame, SourceHash, SourceRange, TempoOrigin, TempoSection,
     TempoSections, TimeSignature, TimingLayers, Track, TrackFrame, TrackId, TrackKey, TrackRole,
-    VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings, VocalAnalysis,
+    VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings, VocalAlignment, VocalAnalysis,
 };
 
 use crate::project::{HistoryData, ProjectData};
@@ -33,6 +33,9 @@ pub(crate) const HISTORY_HEADER_LEN: usize = 12;
 /// `sources[].sample_rate` の下限と上限 (f003 の受け付ける範囲)。
 const SAMPLE_RATE_MIN: u64 = 8000;
 const SAMPLE_RATE_MAX: u64 = 384_000;
+
+/// `vocal_alignments[].found.others` の数の上限。
+const ALIGNMENT_OTHERS_MAX: usize = 2;
 
 // ---- 型定義 (書く側と読む側で共通) ----
 //
@@ -316,6 +319,25 @@ struct ViewJson {
     inspector_width: f64,
 }
 
+/// 歌い出しを試して見つけた合う位置 (版 8)。 秒はカラオケの開始位置に対する相対。
+#[derive(Serialize, Deserialize)]
+struct FoundJson {
+    best: f64,
+    others: Vec<f64>,
+}
+
+/// 歌い出しを試した結果の 1 件 (版 8)。 `found` が `null` は、合う位置がなかった。 キーは必須。
+#[derive(Serialize, Deserialize)]
+struct VocalAlignmentJson {
+    track: i64,
+    source: String,
+    karaoke: i64,
+    karaoke_source: String,
+    original: f64,
+    #[serde(deserialize_with = "required_option_object")]
+    found: Option<FoundJson>,
+}
+
 #[derive(Serialize, Deserialize)]
 struct ProjectJson {
     /// 読む側でも必須のキーにしてよい。 `read_project` が先に `schema_version` を確かめ、移行が関数を適用するたびに
@@ -329,8 +351,9 @@ struct ProjectJson {
     view: ViewJson,
     /// ピッチマークのファイルのハッシュ (64 桁の小文字の 16 進)。 欠けたキーは不正 (`default` を付けない)。
     pitch_marks: Vec<String>,
-    /// 歌い出しを試した結果 (版 8。 f135 が使う。 今は空の列)。 配列であることだけを確かめ、`ProjectData` には持たず、空で書く。
-    vocal_alignments: Vec<Value>,
+    /// 歌い出しを試した結果 (版 8)。
+    #[serde(deserialize_with = "objects")]
+    vocal_alignments: Vec<VocalAlignmentJson>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -769,6 +792,40 @@ fn document_json(document: &Document) -> Option<DocumentJson> {
     })
 }
 
+/// 有限の秒。 非有限の値は JSON では `null` になって読めなくなるので、書く側も読む側も `None` にする。
+fn finite_seconds(seconds: f64) -> Option<f64> {
+    seconds.is_finite().then_some(seconds)
+}
+
+/// ほかの候補が 2 つを超える、秒が有限でない、識別子が `i64` に収まらない結果は書けない (`None`)。 読む側
+/// (`vocal_alignments_from_json`) が不正とする残りの 2 つ (1 未満の識別子、組の重複) はここでは確かめない
+/// (識別子はドキュメントのトラックのもので、組の重複は保持の場所が許さない)。
+fn vocal_alignment_json(result: &VocalAlignment) -> Option<VocalAlignmentJson> {
+    let found = match &result.outcome {
+        AlignmentOutcome::NotFound => None,
+        AlignmentOutcome::Found { best, others } => {
+            if others.len() > ALIGNMENT_OTHERS_MAX {
+                return None;
+            }
+            Some(FoundJson {
+                best: finite_seconds(best.0)?,
+                others: others
+                    .iter()
+                    .map(|other| finite_seconds(other.0))
+                    .collect::<Option<Vec<_>>>()?,
+            })
+        }
+    };
+    Some(VocalAlignmentJson {
+        track: i64::try_from(result.track.0).ok()?,
+        source: result.source.to_string(),
+        karaoke: i64::try_from(result.karaoke.0).ok()?,
+        karaoke_source: result.karaoke_source.to_string(),
+        original: finite_seconds(result.original.0)?,
+        found,
+    })
+}
+
 /// `project.json` のバイト列。 ドキュメントの数値は有限である (NaN と無限大は JSON に書けない) ことを前提にする。
 pub(crate) fn encode_project(data: &ProjectData, schema_version: u32) -> Option<Vec<u8>> {
     let view = &data.view;
@@ -800,7 +857,11 @@ pub(crate) fn encode_project(data: &ProjectData, schema_version: u32) -> Option<
             inspector_width: view.inspector_width,
         },
         pitch_marks: data.pitch_marks.iter().map(ToString::to_string).collect(),
-        vocal_alignments: Vec::new(),
+        vocal_alignments: data
+            .vocal_alignments
+            .iter()
+            .map(vocal_alignment_json)
+            .collect::<Option<Vec<_>>>()?,
     };
     serde_json::to_vec_pretty(&json).ok()
 }
@@ -878,11 +939,13 @@ pub(crate) fn parse_project(value: &Value, file_version: u32) -> Option<ProjectD
     let document = document_from_json(&json.document, &sources, file_version)?;
     let view = view_from_json(&json.view);
     let pitch_marks = pitch_marks_from_json(&json.pitch_marks)?;
+    let vocal_alignments = vocal_alignments_from_json(&json.vocal_alignments)?;
     Some(ProjectData {
         sources,
         document,
         view,
         pitch_marks,
+        vocal_alignments,
     })
 }
 
@@ -898,6 +961,44 @@ fn pitch_marks_from_json(items: &[String]) -> Option<Vec<PitchMarksHash>> {
         hashes.push(hash);
     }
     Some(hashes)
+}
+
+/// 歌い出しを試した結果を読む。 識別子が 1 未満、ハッシュが 64 桁の小文字の 16 進でない、秒が有限でない、ほかの候補が
+/// 2 つを超える、(`track`、`source`) の組が 2 回あるときは `None`。 使ったカラオケが `sources` やトラックにあるかは
+/// 確かめない (カラオケを消した後も結果は残る)。
+fn vocal_alignments_from_json(items: &[VocalAlignmentJson]) -> Option<Vec<VocalAlignment>> {
+    let track_id = |id: i64| u64::try_from(id).ok().filter(|id| *id >= 1).map(TrackId);
+    let seconds = |value: f64| finite_seconds(value).map(Seconds);
+    let mut seen = HashSet::new();
+    let mut results = Vec::with_capacity(items.len());
+    for item in items {
+        let track = track_id(item.track)?;
+        let source = SourceHash::from_hex(&item.source)?;
+        if !seen.insert((track, source)) {
+            return None;
+        }
+        let outcome = match &item.found {
+            Some(found) if found.others.len() > ALIGNMENT_OTHERS_MAX => return None,
+            Some(found) => AlignmentOutcome::Found {
+                best: seconds(found.best)?,
+                others: found
+                    .others
+                    .iter()
+                    .map(|other| seconds(*other))
+                    .collect::<Option<Vec<_>>>()?,
+            },
+            None => AlignmentOutcome::NotFound,
+        };
+        results.push(VocalAlignment {
+            track,
+            source,
+            karaoke: track_id(item.karaoke)?,
+            karaoke_source: SourceHash::from_hex(&item.karaoke_source)?,
+            original: seconds(item.original)?,
+            outcome,
+        });
+    }
+    Some(results)
 }
 
 fn sources_from_json(items: &[SourceJson]) -> Option<Vec<Source>> {

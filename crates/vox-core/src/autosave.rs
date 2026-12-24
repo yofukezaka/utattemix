@@ -10,7 +10,9 @@ use std::thread::JoinHandle;
 use crossbeam_channel::{Receiver, Sender};
 use vox_io::autosave_files::{AutosaveFiles, AutosaveFs, SessionDir, session_json};
 use vox_io::project::{serialize_history, serialize_project};
-use vox_model::{AnalysisFrames, Document, PitchMarks, PitchMarksHash, Source, ViewSettings};
+use vox_model::{
+    AnalysisFrames, Document, PitchMarks, PitchMarksHash, Source, ViewSettings, VocalAlignment,
+};
 
 use crate::analysis_store::referenced_hashes;
 use crate::clock::Clock;
@@ -87,6 +89,8 @@ pub(crate) struct AutosaveSnapshot {
     /// 編集履歴のどれかの版が参照する組のピッチマーク (保持の場所が持つものだけ。 `Arc` の複製で、エンコードはワーカーが行う。
     /// `PitchMarksHash` の昇順)。
     pub(crate) pitch_marks: Vec<(Arc<PitchMarks>, PitchMarksHash)>,
+    /// 編集履歴のどれかの版にある組の、歌い出しを試した結果。
+    pub(crate) vocal_alignments: Vec<VocalAlignment>,
     /// ソースの登録簿の全ソースの写し。
     pub(crate) registry_sources: Vec<Source>,
     pub(crate) view: ViewSettings,
@@ -526,6 +530,7 @@ fn build_files(snapshot: &AutosaveSnapshot) -> Option<AutosaveFiles> {
         snapshot.position,
         &snapshot.registry_sources,
         &snapshot.pitch_marks,
+        &snapshot.vocal_alignments,
         snapshot.view,
         &snapshot.base_dir,
     );

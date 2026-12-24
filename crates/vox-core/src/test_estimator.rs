@@ -5,9 +5,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use vox_analysis::{AnalysisProgress, F0Estimator, F0Track, KeyAnalysis, Pyin, TempoAnalysis};
+use vox_analysis::{
+    AlignmentSearch, AnalysisProgress, F0Estimator, F0Track, KeyAnalysis, Pyin, ShiftRange,
+    TempoAnalysis,
+};
+use vox_model::Seconds;
 
-use crate::KaraokeAnalyzer;
+use crate::{KaraokeAnalyzer, VocalAligner};
 
 /// 止まったままのテストを失敗させるための待ちの上限。 同期は条件変数で取る。
 const WAIT_LIMIT: Duration = Duration::from_secs(30);
@@ -307,6 +311,173 @@ impl KaraokeAnalyzer for GatedKaraokeAnalyzer {
             assert!(
                 Instant::now() < deadline,
                 "止めた判定が放されない (テストの上限)"
+            );
+            gate = self
+                .changed
+                .wait_timeout(gate, CANCEL_CHECK_INTERVAL)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+}
+
+/// `GatedVocalAligner` の呼び出し 1 回の入力。
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlignerCall {
+    pub sample_rate: u32,
+    /// カラオケのモノラルの PCM のサンプルの数。
+    pub pcm_len: usize,
+    pub note_starts: Vec<Seconds>,
+    pub voiced_starts: Vec<Seconds>,
+    pub range: ShiftRange,
+}
+
+/// `GatedVocalAligner` の状態。
+struct AlignerGate {
+    release_all: bool,
+    /// 個別に放した呼び出し (入った順の番号。 0 から)。
+    released: Vec<usize>,
+    panic: bool,
+    cancelled: usize,
+    /// 止まっている呼び出しに報告させる割合。 報告したら `None` に戻す。
+    report: Option<f64>,
+    result: AlignmentSearch,
+    calls: Vec<AlignerCall>,
+}
+
+/// `align` に入った後、放されるまで止まり、決めた結果を返す歌い出しの探索。 止まっている間も、キャンセルの旗が立てば
+/// 止まるのをやめて `None` を返す。 結果は、`align` に入った時点で `set_result` に与えてあるもの。
+pub struct GatedVocalAligner {
+    gate: Mutex<AlignerGate>,
+    changed: Condvar,
+}
+
+impl GatedVocalAligner {
+    /// 結果が `result` の、まだ止めている探索。 `SessionConfig::vocal_aligner` に渡す `Arc` を返す。
+    pub fn new(result: AlignmentSearch) -> Arc<GatedVocalAligner> {
+        Arc::new(GatedVocalAligner {
+            gate: Mutex::new(AlignerGate {
+                release_all: false,
+                released: Vec::new(),
+                panic: false,
+                cancelled: 0,
+                report: None,
+                result,
+                calls: Vec::new(),
+            }),
+            changed: Condvar::new(),
+        })
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, AlignerGate> {
+        self.gate.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// これから `align` に入る呼び出しの結果を変える。
+    pub fn set_result(&self, result: AlignmentSearch) {
+        self.lock().result = result;
+    }
+
+    /// これより後の呼び出しも含めて、止めるのをやめる。
+    pub fn release(&self) {
+        self.lock().release_all = true;
+        self.changed.notify_all();
+    }
+
+    /// 入った順で `index` 番目 (0 から) の呼び出しだけを放す。
+    pub fn release_call(&self, index: usize) {
+        self.lock().released.push(index);
+        self.changed.notify_all();
+    }
+
+    /// `true` なら、`align` に入ったときに panic する。
+    pub fn set_panic(&self, panic: bool) {
+        self.lock().panic = panic;
+    }
+
+    /// これまでの呼び出しの入力 (入った順)。
+    pub fn calls(&self) -> Vec<AlignerCall> {
+        self.lock().calls.clone()
+    }
+
+    /// 条件が成り立つまで待つ。 上限を過ぎたら panic する。
+    fn wait_for(&self, what: &str, done: impl Fn(&AlignerGate) -> bool) {
+        let deadline = Instant::now() + WAIT_LIMIT;
+        let mut gate = self.lock();
+        while !done(&gate) {
+            assert!(Instant::now() < deadline, "{what}");
+            gate = self
+                .changed
+                .wait_timeout(gate, CANCEL_CHECK_INTERVAL)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
+    /// `align` に `count` 回入るまで待つ。
+    pub fn wait_entered(&self, count: usize) {
+        self.wait_for("探索に入らない", |gate| gate.calls.len() >= count);
+    }
+
+    /// キャンセルで `count` 回止まるまで待つ。
+    pub fn wait_cancelled(&self, count: usize) {
+        self.wait_for("探索がキャンセルで止まらない", |gate| {
+            gate.cancelled >= count
+        });
+    }
+
+    /// 止まっている呼び出しに、割合を報告させ、報告し終えるまで待つ。
+    pub fn report(&self, fraction: f64) {
+        self.lock().report = Some(fraction);
+        self.changed.notify_all();
+        self.wait_for("探索が割合を報告しない", |gate| {
+            gate.report.is_none()
+        });
+    }
+}
+
+impl VocalAligner for GatedVocalAligner {
+    fn align(
+        &self,
+        karaoke_pcm: &[f32],
+        sample_rate: u32,
+        note_starts: &[Seconds],
+        voiced_starts: &[Seconds],
+        range: ShiftRange,
+        progress: &dyn AnalysisProgress,
+    ) -> Option<AlignmentSearch> {
+        let (index, result, panic) = {
+            let mut gate = self.lock();
+            gate.calls.push(AlignerCall {
+                sample_rate,
+                pcm_len: karaoke_pcm.len(),
+                note_starts: note_starts.to_vec(),
+                voiced_starts: voiced_starts.to_vec(),
+                range,
+            });
+            self.changed.notify_all();
+            (gate.calls.len() - 1, gate.result.clone(), gate.panic)
+        };
+        assert!(!panic, "探索の計算の panic (テスト)");
+        let deadline = Instant::now() + WAIT_LIMIT;
+        let mut gate = self.lock();
+        loop {
+            if progress.is_cancelled() {
+                gate.cancelled += 1;
+                self.changed.notify_all();
+                return None;
+            }
+            if let Some(fraction) = gate.report {
+                progress.report(fraction);
+                gate.report = None;
+                self.changed.notify_all();
+            }
+            if gate.release_all || gate.released.contains(&index) {
+                return Some(result);
+            }
+            assert!(
+                Instant::now() < deadline,
+                "止めた探索が放されない (テストの上限)"
             );
             gate = self
                 .changed

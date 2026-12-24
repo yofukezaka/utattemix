@@ -143,6 +143,15 @@ mod timing_plan_playback_tests;
 #[cfg(test)]
 mod timing_plan_tests;
 mod track_plan;
+mod vocal_alignment;
+#[cfg(test)]
+mod vocal_alignment_flow_tests;
+mod vocal_alignment_job;
+#[cfg(test)]
+mod vocal_alignment_job_tests;
+mod vocal_alignment_store;
+#[cfg(test)]
+mod vocal_alignment_tests;
 mod worker_pool;
 
 pub use analyze_job::AnalysisFailure;
@@ -197,9 +206,11 @@ pub use settings_store::{
 pub use split_merge_plan::MergeDecision;
 pub use tempo_edit::{TEMPO_BPM_MAX, TEMPO_BPM_MIN, tempo_origin_seconds};
 pub use timing_plan::{NoteSide, TimingEdit, TimingPlan, TimingStep, TimingStop};
+pub use vocal_alignment::{AlignmentReport, ReportOutcome, VocalPosition, VocalPositionKind};
+pub use vocal_alignment_job::VocalAligner;
 pub use vox_analysis::{
-    AnalysisProgress, AnalyzedNote, F0Estimator, F0Frame, F0Track, KeyAnalysis, KeyCandidate, Pyin,
-    TempoAnalysis,
+    AlignmentPeak, AlignmentSearch, AnalysisProgress, AnalyzedNote, F0Estimator, F0Frame, F0Track,
+    KeyAnalysis, KeyCandidate, NoAlignment, Pyin, ShiftRange, TempoAnalysis,
 };
 pub use vox_engine::{
     AudioOutput, DeviceInfo, EngineConfig, FakeOutput, OpenError, OpenFailure, OutputStream,
@@ -219,15 +230,16 @@ pub use vox_io::{
 pub use vox_io::autosave_files::{AutosaveFs, LockHandle, RealAutosaveFs};
 pub use vox_io::project::{Migrations, SaveError, ensure_voxproj_suffix, has_voxproj_suffix};
 pub use vox_model::{
-    AnalysisFrames, AnalysisHash, AutoPitchRecord, BeatResolution, Cents, CurveOverride, CurveSpan,
-    Document, Estimated, ExpressionTag, FrameClass, FrameCount, FrameOffset, Grid, GridBeat,
-    GridPosition, KeyChoice, KeyMode, Layered, MusicalKey, Note, NoteId, OFFSET_LIMIT_SECONDS,
-    OutputSpan, PAN_MAX, PAN_MIN, PanelVisibility, Phrase, PitchMarks, PitchMarksHash,
-    ResolutionLine, ResolutionLines, ResolvedNote, Seconds, SongKey, SongTempo, Source,
-    SourceFrame, SourceHash, SourceRange, TempoMap, TempoOrigin, TempoSection, TempoSections,
-    TimeMap, TimeSignature, TimingLayers, Track, TrackFrame, TrackId, TrackKey, TrackRole,
-    TrackTimebase, VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings, VocalAnalysis, corrected_center,
-    correction_target, pitch_target_centers, track_name_from_file_name,
+    AlignmentOutcome, AnalysisFrames, AnalysisHash, AutoPitchRecord, BeatResolution, Cents,
+    CurveOverride, CurveSpan, Document, Estimated, ExpressionTag, FrameClass, FrameCount,
+    FrameOffset, Grid, GridBeat, GridPosition, KeyChoice, KeyMode, Layered, MusicalKey, Note,
+    NoteId, OFFSET_LIMIT_SECONDS, OutputSpan, PAN_MAX, PAN_MIN, PanelVisibility, Phrase,
+    PitchMarks, PitchMarksHash, ResolutionLine, ResolutionLines, ResolvedNote, Seconds, SongKey,
+    SongTempo, Source, SourceFrame, SourceHash, SourceRange, TempoMap, TempoOrigin, TempoSection,
+    TempoSections, TimeMap, TimeSignature, TimingLayers, Track, TrackFrame, TrackId, TrackKey,
+    TrackRole, TrackTimebase, VOLUME_DB_MAX, VOLUME_DB_MIN, ViewSettings, VocalAlignment,
+    VocalAnalysis, corrected_center, correction_target, pitch_target_centers,
+    track_name_from_file_name,
 };
 // vox-app のテストが、セッションなしで時間マップを組み立てるのに使う。 本番のビルドには入らない
 #[cfg(any(test, feature = "test-hooks"))]

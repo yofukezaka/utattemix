@@ -75,6 +75,7 @@ mod timing_menu;
 mod timing_nudge;
 mod toolbar;
 mod track_key;
+mod vocal_alignment;
 mod vocal_editor;
 
 /// 役割の色の literal (feature doc f020 の `### 役割の色`)。 波形の縦線とトラック一覧の帯の色。
